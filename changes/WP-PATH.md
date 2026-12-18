@@ -771,6 +771,13 @@ b5 sau WP-MSAA b6 (cấu hình công khai) và b0 (kết quả scissor).
 | 12 | `path_alpha_msaa4_1x.png` | tô alpha 0,5 có lỗ (EvenOdd, NonZero ngược chiều); nét alpha 0,5 tự cắt và nối Miter/Round: **cho thấy trộn hai lần** (C-P7) | 4 | b1 |
 | 13 | `path_extreme_msaa4_1x.png` | hình nhỏ hơn 1 px, nét 0,25 px, đoạn độ dài 0, điểm lặp, đường con một điểm xen kẽ, toạ độ lẻ 1/3 px | 4 | b1 |
 
+- **Trạng thái (2026-12-18): #1–#13 đã commit, PM duyệt từng ảnh.** #9–#11 duyệt 2026-12-18, commit `51df52a` cùng test so
+  `path_reference_matches_paint_goldens` (`graphics/path_ref.rs`; ảnh của `paint_cells_frame`, `CPU_TOLERANCE`, ngoại lệ 5‰,
+  không mặt nạ): đúng byte ứng viên, chép nhị phân, không sinh lại. `path_paint_msaa4_1x.png` 120×80, 5.038 B, SHA-256
+  `55e3c9a590319e1213c63c48b44c2507ad6ccb9ba5d03d85daa83bb42292ca41`; `path_paint_msaa4_2x.png` 240×160, 12.214 B,
+  `f01a76f8421ead4fdea542932c10d30655d3b480c9b6e2b6f93fe9fb6fc5ad75`; `path_paint_aliased_1x.png` 120×80, 3.567 B,
+  `579d7bdcd987a34c7f79121e673058137d08c16367da32d54abaa12ef7396887`. Thư mục `tests/golden/cpu/`: 21 tệp, 84.000 B
+  (82,0 KiB) < 100 KiB.
 - Golden có sẵn: 17 GPU, 4 `gradient_*`, 4 `path_*`: **không đổi tệp nào** (`path_*` giữ làm chuẩn nhìn mắt, G-3).
 - Không thêm golden GPU (`tests/golden/*.png`): GPU so với tham chiếu CPU.
 - Cỡ: bộ `path_*` hiện tại 13.696 B (đếm từ tệp); hai bộ mới cùng nội dung ≈ 27 KB, 5 tệp còn lại ước 10–20 KB ⇒ tổng
@@ -2226,7 +2233,167 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Chưa kiểm ở b3 fix3:** path trong `ClipGroup` chưa có test ảnh riêng (rustdoc dựa trên mã `draw.rs`: clip của lô path); van
     trên cửa sổ thật; `MAX_CHAIN_RESTARTS` = 4 vẫn là chọn, chưa đo trên ứng dụng thật; các mục "chưa kiểm" của b3, b3 fix1, b3
     fix2 vẫn còn.
-- Kết quả b4–b9: chưa có.
+- 2026-12-18, **b4: paint trên path (gradient cho tô và nét), 1 mẫu (`Off`)**. Nhánh `feat/wp-path-b4` từ `origin/main`
+  `4a4ce94` (vẫn là main sau `git fetch`), chưa push.
+  - **Commit.** `86ecccc` (test đỏ, commit riêng), `18469ad` (mã), `ab112df` (rustdoc, `SDK.md`, `RELEASE_NOTES.md`),
+    `8902a07` CODEMAP; commit ghi mục này.
+  - **Đỏ** (`pathb4-red2`, cây ở `86ecccc`): 6 test mới của hàng b4; 5 đỏ đúng lý do: `gradient_path_matches_the_reference`
+    (1x: 1.476 pixel lệch, GPU tô `PATH_INK` thay gradient), `gradient_follows_the_offset` (offset (0,0): 652 pixel lệch, cùng
+    lý do), `semi_transparent_gradient_stroke_crossing` (`(29,29)`: GPU `[242,140,26]`, mong đợi `[167,9,164]`),
+    `path_gradient_falls_back_to_colour` và `paint_buffer_with_32_bytes_left_draws_a_solid_record` (bộ đếm lùi
+    `FrameStopCap` 0, mong đợi 1). `paint_buffer_with_31_bytes_left_drops_the_path` **xanh ngay từ đỏ**: bước 2 của 3.8 (chỗ
+    bản ghi 32 B, bỏ path trước tessellation) đã có từ b3; test giữ làm bảo vệ hồi quy, móc `byte_cap` là mới. Test b3
+    `gradient_path_draws_its_colour_until_paint_lands` (khẳng định path gradient tô `color`) trái với b4: bỏ trong commit đỏ.
+  - **Mã.** `place_path` (`gpu/draw.rs`) theo đúng thứ tự 3.8: (1) không storage ở fragment ⇒ bỏ path; (2) chỗ bản ghi 32 B;
+    (3) gradient quy về pixel và dịch theo `offset` bằng `encode_translated` (hết `#[cfg(test)]`), dedupe trong lớp (phần dịch
+    nằm trong header nên nằm trong khoá: khác `offset` tải hai lần), lùi `Unsupported`/`FrameStopCap` qua `paint_cap_fallback`
+    dùng chung với hình chữ nhật (byte tính là `32 + byte gradient mới`); (4) ngân sách: `LayerRoom::admit` hỏi trước
+    `12·V + 4·I + 32 + byte gradient mới`, không vừa thì hỏi lại không có phần gradient và ghi `paint_refused` ⇒ lùi `Budget`;
+    không vừa cả hai ⇒ bỏ path như b3. Kiểm chỗ của path bị hoãn (`probe_path_room`) chỉ hỏi phần không có gradient. Lùi đếm
+    `effects_skipped` và lý do ở `PaintState` chỉ khi path thật sự vẽ. `PaintState` tách `storage` (có storage buffer ở
+    fragment) khỏi `supported` (thêm binding ≥ 656 B): b3 bỏ path khi `!supported`, b4 chỉ bỏ khi `!storage`, còn
+    `storage && !supported` thì path vẽ, gradient lùi `Unsupported`. Shader `fs_path`: `kind == 1` ⇒ `gradient_color` của
+    `paint_rect.wgsl` tại `position.xy` (tâm pixel, không sample shading). Không đổi `gpu/path.rs` (bản ghi và byte đã có từ b3).
+  - **Quyết định.** (a) "Device không hỗ trợ" kiểm bằng device thật có giới hạn thật: móc chỉ-test
+    `OffscreenRenderer::request_small_storage_binding` xin `max_storage_buffer_binding_size = 512` (< 656 B của gradient 32
+    stop, > 32 B của bản ghi), không dùng cờ giả; ca không storage dùng móc có sẵn `request_no_storage_buffers`. (b) Móc
+    `byte_cap`: `PaintState::set_byte_cap` qua `GpuContext::set_paint_byte_cap` (`#[cfg(test)]`). (c) Tham chiếu CPU
+    (`graphics/path_ref.rs`, `#[cfg(test)]`): `path_source` (màu đặc hay `sample(tâm pixel)` trong toạ độ path), `compare_masked`
+    (mặt nạ = hợp của mẫu không chắc và pixel sát gián đoạn của gradient, `ε_t = 1e-4·(1+|t|)`, WP-GRAD 2.6), `paint_cells`
+    (6 ô của `golden_cpu::path_shapes` với paint của 6.2), `paint_cells_frame`; struct `PaintCell` riêng để `graphics` không
+    phụ thuộc `display_list`.
+  - **G-4 (6.1)** ở `gradient_path_matches_the_reference` (log gate): 1x so 9.583, loại 17 (0,177 %); 1,25x 14.980 / 20
+    (0,133 %); 1,5x 21.575 / 25 (0,116 %); 2x 38.365 / 35 (0,091 %); mọi pixel loại đều là pixel sát gián đoạn của gradient
+    (không pixel nào loại vì mẫu không chắc ở cảnh này), test đòi ≤ 1 %. Ảnh tham chiếu của test bằng đúng ảnh và mặt nạ của
+    `paint_cells_frame` (tiền đề). G-3 (so tham chiếu 16 điểm) không áp dụng: không có golden 16 điểm cho cảnh paint.
+  - **Đột biến** (`pathb4-mut1`, trên bản sao ở home1, khôi phục tệp sau mỗi đột biến; nối bằng `;` có chủ ý, mã thật ở dòng
+    `MUT_EXIT`; trước đó `BASE_EXIT=0`): M1 `encode` thay `encode_translated` (bỏ dịch theo `offset`) ⇒
+    `gradient_follows_the_offset`, `gradient_path_matches_the_reference` đỏ; M2 `paint_refused` luôn `false` ⇒
+    `path_gradient_falls_back_to_colour` đỏ; M3 shader không nhận `kind = 1` ⇒ 4 test đỏ (gồm ca tự cắt); M4
+    `paint_cap_fallback(build, 0, 0)` cho path ⇒ `paint_buffer_with_32_bytes_left_draws_a_solid_record`,
+    `path_gradient_falls_back_to_colour` đỏ; M5 bỏ path khi `!supported` (hành vi b3) ⇒ `path_gradient_falls_back_to_colour`
+    đỏ. 5/5 bị bắt, mỗi cái `MUT_EXIT=101`.
+  - **Golden ứng viên #9–11 (6.2), CHƯA commit, chờ PM duyệt từng ảnh:** thư mục tạm ngoài repo (`README.md` mô tả sáu ô,
+    `zoom_*.png` để xem); ba ảnh đã duyệt nằm ở commit golden `51df52a` (mục kế tiếp). Sinh từ `paint_cells_frame` bằng test tạm không commit trong lượt `pathb4-mut1`:
+    `path_paint_msaa4_1x.png` 120×80, 5.038 B, SHA-256 `55e3c9a5…92ca41`, 19 pixel loại; `path_paint_msaa4_2x.png` 240×160,
+    12.214 B, `f01a76f8…6fc5ad75`, 37; `path_paint_aliased_1x.png` 120×80, 3.567 B, `579d7bdc…ef7396887`, 17. Cỡ PNG (8.3):
+    `tests/golden/cpu` từ 63.181 B lên 84.000 B nếu duyệt cả ba (< 100 KiB). Không ai chạy `MACON_UPDATE_GOLDEN`; test so ba
+    golden này vào commit riêng cùng ảnh sau khi duyệt.
+  - **A/B `rt1_ab` (I-P1):** hai cây `git archive` (`origin/main` `4a4ce94` và HEAD `8902a07`; `rt1_ab.rs` giống nhau); lệnh
+    `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture
+    --test-threads=1 && sha256sum target/tmp/rt1-ab/*`; `pathb4-ab-main`, `pathb4-ab-head` chạy lần lượt, cả hai `2 passed`,
+    `REMOTE_EXIT=0`. **82/82 tệp giống từng SHA-256.**
+  - **Bộ đếm** (test, tất định): lùi `FrameStopCap` (2.048 gradient 32 stop khác nhau trên hình chữ nhật trước path, đủ 65.536
+    stop của khung; hay còn đúng 32 B trong buffer paint), `Budget` (thiếu 1 B cho gradient), `Unsupported` (binding 512 B, 2 khung liền: không damage toàn khung):
+    `effects_skipped` +1 mỗi path, `paths_dropped` 0, `over_budget` 0; hai lý do đầu damage toàn khung (`Dropped`). Thiếu cả
+    phần lưới: `Err(Budget)`, `paths_dropped` và `over_budget` +1, `effects_skipped` không tăng. Không storage: hai path bỏ, `paths_dropped = 2`,
+    `effects_skipped = 0`. Còn 31 B: bỏ path (cả màu đặc lẫn gradient), không tessellate (cache miss 0). `instance_bytes` =
+    `2 · lưới + 64 + 76 · số gradient tải` (một lần khi cùng `offset`, hai lần khi khác). Đo thời gian mục 7: không cần cho b4
+    (hàng "Bộ nhớ khung" là bộ đếm tất định, kiểm ở trên), không chạy.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb4-red1` (lệnh sai: hai bộ lọc trước `--`, cargo từ chối, không có
+    kết quả test; clippy ở cây đỏ `CLIPPY_EXIT=0`; `REMOTE_EXIT=0` là của `echo` cuối), `pathb4-red2` (101, đỏ như trên),
+    `pathb4-green1` (0: fmt `--check`, clippy `-D warnings`, 118 test lọc `path_paint_tests`, `path_tests`, `paint_tests`,
+    `gpu::paint`, `gpu::path`, `graphics::path_ref` đều qua), `pathb4-mut1` (0 là của `echo` cuối; như trên),
+    `pathb4-ab-main`, `pathb4-ab-head` (0), `pathb4-gate1` (0).
+  - **Gate.** `pathb4-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `8902a07`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.532 qua (b3 fix3: 1.527, cộng 6 test mới, bỏ 1 test b3), 0 đỏ, 32 ignored; không dòng
+    `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn (`shadow_ref` 19, `gpu::targets` 6,
+    `resource::table` 3, `offscreen::retained_tests` 3). Dòng "check_user_docs: 1 vi phạm" là ca thử của chính công cụ.
+    `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe và VRAM của adapter phần mềm. 17 golden GPU và 8 golden
+    CPU không đổi (không tệp golden nào trong diff) và qua. Test `gpu::lock` xanh ngay lượt đầu.
+  - **API công khai:** `git diff origin/main` không có dòng `pub` nào thêm hay bỏ (trừ `pub(crate)`/`pub(super)`); `with_paint`
+    của `PathPrimitive` đã có từ b3, chỉ đổi tài liệu. Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`, golden.
+  - **Test GPU không dựa vào làm tròn của rasterizer** (bài học WARP của b3): so ảnh GPU với tham chiếu bỏ qua mẫu không chắc;
+    ca tự cắt chỉ đọc ba pixel trong lòng nét (bội đếm trên lưới thật ở tham chiếu CPU); ca lùi so ảnh GPU với ảnh GPU cùng lưới.
+  - **Chưa kiểm ở b4:** ba golden `path_paint_*` (chờ PM) và test so chúng; chế độ `X4` của ca tự cắt và của cảnh paint (b5);
+    WARP và GPU thật (CI Windows sẽ chạy); cửa sổ thật, trình duyệt; thời gian GPU của nhánh gradient trong `fs_path` (không
+    đo); device thật thiếu storage hay binding nhỏ (chỉ qua móc chỉ-test trên llvmpipe); path hoãn được kiểm chỗ không có phần
+    gradient nên khung sau có thể lùi `Budget` (đúng 3.8, chưa có test riêng); các mục "chưa kiểm" của b3 và các vòng sửa vẫn
+    còn.
+- 2026-12-18, **b4: golden #9–#11 (6.2) đã duyệt và commit.**
+  - **PM đã xem và duyệt** đúng ba ảnh ứng viên ở thư mục tạm ngoài repo (mục trên). Trước khi chép kiểm SHA-256 từng tệp (Python
+    `hashlib`, đọc nhị phân): khớp cả ba. Chép nhị phân (`shutil.copyfile`), kiểm lại sau chép và trên blob của commit
+    (`git show HEAD:… | sha256sum`): khớp. Không ai chạy `MACON_UPDATE_GOLDEN`, không sinh lại.
+    - #9 `path_paint_msaa4_1x.png`: 120×80, 5.038 B, `55e3c9a590319e1213c63c48b44c2507ad6ccb9ba5d03d85daa83bb42292ca41`.
+    - #10 `path_paint_msaa4_2x.png`: 240×160, 12.214 B, `f01a76f8421ead4fdea542932c10d30655d3b480c9b6e2b6f93fe9fb6fc5ad75`.
+    - #11 `path_paint_aliased_1x.png`: 120×80, 3.567 B, `579d7bdcd987a34c7f79121e673058137d08c16367da32d54abaa12ef7396887`.
+  - `tests/golden/cpu/`: 18 tệp 63.181 B ⇒ 21 tệp **84.000 B** (82,0 KiB) < 100 KiB; `cpu_golden_files_stay_small` xanh.
+  - **Commit `51df52a`** (ảnh, test, CODEMAP): test `path_reference_matches_paint_goldens` (`graphics/path_ref.rs`) so ảnh của
+    `paint_cells_frame(scale, mode)` (1x/2x `Msaa4`, 1x `Aliased`) với ba golden như `path_reference_matches_msaa4_and_aliased_goldens`
+    (`golden_cpu::check`, `CPU_TOLERANCE`, ngoại lệ 5‰); CPU so CPU nên không dùng mặt nạ gián đoạn. Tài liệu của
+    `paint_cells_frame` bỏ chữ "ứng viên". CODEMAP: `graphics` 202 ⇒ 203 test đơn vị.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb4-golden-red1` (101: test mới đỏ vì thiếu
+    `path_paint_msaa4_1x.png`, "missing CPU golden"; hai test golden path cũ xanh), `pathb4-golden-green1` (0: sau khi chép
+    ảnh, 3/3 test `path_reference_matches*` và 6/6 `offscreen::path_paint_tests` với `MACON_REQUIRE_GPU=1` qua).
+  - **Gate.** `pathb4-golden-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `51df52a`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.533 qua (b4: 1.532, cộng 1 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`, không
+    `Traceback`. 31 dòng `panicked`, cùng nơi và cùng số với `pathb4-gate1` (test chủ ý gây panic). Dòng "check_user_docs: 1
+    vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe và VRAM của
+    adapter phần mềm.
+  - Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`, API công khai; không đổi golden có sẵn nào.
+  - Mục "chưa kiểm ở b4" ở trên: phần golden `path_paint_*` và test so đã xong; các phần còn lại giữ nguyên.
+- 2026-12-18, **b4 fix1: vòng sửa sau Codex pathb4-r1** ("cần sửa trước khi merge", không chặn: 4 "nên sửa", 2 nhỏ). Nhánh
+  `feat/wp-path-b4`, đầu trước vòng này `018badc`, chưa push. Cả 6 mục kiểm trên mã thật: **đúng cả 6**, không mục nào bác bỏ.
+  - **Commit.** `98b7183` (test đỏ mục 1), `eec648f` (tiền đề ảnh màu đặc, mục 2), `863d5b1` (mã mục 1), `5c904c8` (mục 3),
+    `cf6f604` (mục 5), `a57d0d5` (mục 6), `1ef8623` (mục 4), `6b90497` CODEMAP; commit ghi mục này.
+  - **Mục 1 (đúng).** `LayerRoom::admit` gọi `instance_fits(bytes + paint_bytes)` trước: thiếu chỗ cho gradient vì CPU mà GPU
+    cũng thiếu cho phần đó thì lần xin này thả ô rảnh của pool (nhánh `R` vắng, `release_next_idle`) hay thả `R` (nhánh `R`
+    sống, `Admit::admit_with_scene`: `NoFit { scene_short }`), rồi vẫn thất bại; lần xin `bytes` sau đó lẽ ra vừa mà không thả
+    gì. Sửa: kiểm chỉ đọc `instance_room(bytes + paint_bytes)` trước, chỉ khi vừa mới gọi `instance_fits` cho cả gradient; không
+    vừa thì xin `bytes` như cũ. Test `a_cpu_short_gradient_releases_nothing_for_the_solid_record` (bộ vẽ giữ `R` 4.096 B, trần
+    GPU vừa lưới + bản ghi khi vẫn giữ `R`, trần CPU vừa đúng lưới + bản ghi): path vẽ bằng `color` (`Budget` +1,
+    `effects_skipped` +1, `paths_dropped` 0), `(byte R, byte GPU giữ)` không đổi; đối chứng CPU đủ cho cả gradient thì vẽ
+    gradient và thả `R`. **Đỏ trước** (`pathb4f1-red1`, cây `eec648f`): `(0, 4194304)` thay vì `(4096, 4198400)` (`R` bị thả).
+    Nhánh `R` vắng (ô rảnh của pool) đi cùng chỗ sửa nhưng chưa có test riêng.
+  - **Mục 2 (đúng).** Ca binding 512 B lấy `want` và `got` từ cùng bộ vẽ bị giới hạn. Thêm tiền đề trước khi dùng `want`:
+    `want` = tham chiếu CPU cùng lưới của hình vuông màu đặc (`assert_exact`), tâm hình vuông khác nền. Test xanh trên mã thật.
+  - **Đột biến** (`pathb4f1-mut1`, bản sao ngoài worktree, hai đột biến độc lập cùng một lượt; một lệnh `cargo test` lọc hai
+    test): M1 trả `LayerRoom::admit` về thứ tự cũ (bỏ `instance_room`) ⇒ test mục 1 đỏ (`(0, 4194304)`); M2 bỏ lệnh vẽ path ở
+    encode khi device không hỗ trợ gradient (`(BatchKind::Path, ..) if self.paint.supported()`) ⇒
+    `path_gradient_falls_back_to_colour` đỏ ở tiền đề mới ("binding nhỏ: màu đặc: 576 pixel lệch", ảnh là nền).
+    `REMOTE_EXIT=101`, 2/2 bị bắt. Không chạy M2 trên bản test cũ (trước `eec648f`).
+  - **Mục 3 (đúng).** `place_path` bỏ path (`paths_dropped`, không tô `color`) khi `!self.paint.storage()` hay khi buffer paint
+    không còn 32 B cho bản ghi; chỉ lùi về `color` khi bản ghi vừa mà gradient không vẽ được (binding nhỏ, trần stop, trần byte
+    của lớp, ngân sách). `paint_cap_fallback` trả cùng `FrameStopCap` cho trần stop và trần byte, và `drop_mark` tính
+    `FrameStopCap`. Sửa `RELEASE_NOTES.md`, `SDK.md` (phương án lùi và "Khi path không được vẽ"), rustdoc `PathPrimitive`
+    ("ba trường hợp sau" gồm trần stop) và rustdoc `place_path`.
+  - **Mục 4 (đúng).** Bỏ đường dẫn tuyệt đối máy dev khỏi hai mục golden ở trên; giữ tên ảnh, SHA-256 và commit `51df52a`.
+  - **Mục 5 (đúng).** Khoá dedupe là `PaintKey` (bảng stop, cờ, header đã mã hoá). Header tuyến tính phụ thuộc điểm đầu qua
+    `t0` (`linear_header`), nên gradient ngang (`dy = 0`) với hai `offset` chỉ khác theo Y cho cùng header và tải một lần. Câu
+    "khác `offset` tải hai lần" ở mục b4 trên là chưa chính xác (đúng với gradient xiên của test); sửa `SDK.md`, rustdoc
+    `encode_translated`, `PaintKey` và tài liệu test `gradient_follows_the_offset`.
+  - **Mục 6 (đúng).** So GPU với tham chiếu CPU có dung sai (3/255 mỗi kênh hay trong khoảng làm tròn khi trộn), bỏ pixel có mẫu
+    sát cạnh; gradient (G-4) bỏ thêm pixel sát điểm gián đoạn, test đòi ≤ 1 %. Sửa `SDK.md` và `RELEASE_NOTES.md` (bỏ chữ
+    "từng byte").
+  - **A/B `rt1_ab` (I-P1):** hai cây `git archive` (`origin/main` `4a4ce94`, vẫn là main sau `git fetch`, và HEAD `6b90497`;
+    `rt1_ab.rs` và `Cargo.lock` giống nhau); lệnh `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen
+    rt1_ab -- --ignored --nocapture --test-threads=1 && sha256sum target/tmp/rt1-ab/*`; `pathb4f1-ab-main`, `pathb4f1-ab-head`
+    chạy lần lượt, cả hai `2 passed`, `REMOTE_EXIT=0`, dòng `Compiling` nêu đúng thư mục của từng cây. **82/82 tệp giống từng
+    SHA-256.**
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb4f1-red1` (101, đỏ như trên; test mục 2 xanh), `pathb4f1-mut1` (101,
+    2/2 bị bắt), `pathb4f1-gate1` (0), `pathb4f1-ab-main`, `pathb4f1-ab-head` (0).
+  - **Gate.** `pathb4f1-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `6b90497`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.534 qua (b4 golden: 1.533, cộng 1 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`,
+    không `Traceback`. 31 dòng `panicked`, cùng nơi và cùng số với `pathb4-gate1` (test chủ ý gây panic). Dòng
+    "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của
+    llvmpipe và VRAM của adapter phần mềm. Cargo in "unused workspace dependency `macon-engine`" (cảnh báo manifest, có từ
+    trước, `Cargo.toml` không đổi).
+  - **API công khai:** `git diff 018badc..HEAD` không có dòng `pub` nào thêm hay bỏ (trừ `pub(crate)`/`pub(super)`). Không đổi
+    Cargo, deny, `rust-toolchain.toml`, `.github`, golden (ba ảnh `path_paint_*` giữ nguyên).
+  - **Chưa kiểm ở b4 fix1:** nhánh `R` vắng của mục 1 (ô rảnh của pool) chưa có test riêng; hình chữ nhật gradient
+    (`add_gradient_rect`, có từ WP-GRAD) và nhu cầu chung với bóng (`add_shadowed_rect`) vẫn gọi `instance_fits(quad + byte
+    gradient)` trước `instance_fits(quad)`, cùng dạng với mục 1 nhưng ngoài phạm vi vòng này (không sửa); WARP và GPU thật (CI
+    Windows); không khẳng định gì về cách bộ raster làm tròn. Các mục "chưa kiểm" của b4 vẫn còn.
+- Kết quả b5–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

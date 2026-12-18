@@ -26,14 +26,14 @@ use crate::headless::{HeadlessConfig, TimeMode};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent};
 
-const BACKGROUND: Color = golden_cpu::BACKGROUND;
+pub(super) const BACKGROUND: Color = golden_cpu::BACKGROUND;
 
-fn renderer() -> Option<OffscreenRenderer> {
+pub(super) fn renderer() -> Option<OffscreenRenderer> {
     renderer_with(false)
 }
 
 /// Bộ vẽ adapter phần mềm ở `Msaa::Off`; `retained`: bật render target bền vững `R`.
-fn renderer_with(retained: bool) -> Option<OffscreenRenderer> {
+pub(super) fn renderer_with(retained: bool) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
         .with_prefer_software(true)
         .with_retained_target(retained);
@@ -47,12 +47,12 @@ fn renderer_with(retained: bool) -> Option<OffscreenRenderer> {
     }
 }
 
-fn pt(x: f32, y: f32) -> Point {
+pub(super) fn pt(x: f32, y: f32) -> Point {
     Point::new(x, y)
 }
 
 /// Đa giác đóng qua `points` (dp).
-fn polygon(points: &[[f32; 2]]) -> Path {
+pub(super) fn polygon(points: &[[f32; 2]]) -> Path {
     let mut b = PathBuilder::new();
     b.move_to(pt(points[0][0], points[0][1]));
     for p in &points[1..] {
@@ -62,12 +62,12 @@ fn polygon(points: &[[f32; 2]]) -> Path {
     b.finish().expect("path")
 }
 
-fn rect_path(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
+pub(super) fn rect_path(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
     polygon(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
 }
 
 /// Đa giác đều `n` cạnh tâm `(cx, cy)` bán kính `r` (dp).
-fn regular(n: usize, cx: f32, cy: f32, r: f32) -> Path {
+pub(super) fn regular(n: usize, cx: f32, cy: f32, r: f32) -> Path {
     let points: Vec<[f32; 2]> = (0..n)
         .map(|i| {
             let a = i as f32 / n as f32 * std::f32::consts::TAU;
@@ -85,7 +85,7 @@ fn primitive(path: &Path, style: PathStyle, color: Color) -> PathPrimitive {
 }
 
 /// Lưới mà cache dựng cho `path` ở `scale` (tolerance hiệu lực của bộ vẽ), pixel vật lý, `offset = 0`.
-fn mesh_of(path: &Path, style: PathStyle, scale: f32) -> Mesh {
+pub(super) fn mesh_of(path: &Path, style: PathStyle, scale: f32) -> Mesh {
     let tolerance = effective_tolerance(path.pixel_extent(scale));
     match style {
         PathStyle::Fill(rule) => path.fill_mesh(rule, scale, tolerance),
@@ -96,7 +96,7 @@ fn mesh_of(path: &Path, style: PathStyle, scale: f32) -> Mesh {
 
 /// Tham chiếu CPU 1 mẫu của các path trong `list` (chỉ path, không lồng), cùng lưới bộ vẽ ghi: đỉnh pixel cộng dịch
 /// pixel của `offset` (`offset_pixels`, `f64`), rồi NDC `f32` như buffer.
-fn reference(list: &DisplayList, scale: f32, target: Target) -> Frame {
+pub(super) fn reference(list: &DisplayList, scale: f32, target: Target) -> Frame {
     let background = golden_cpu::composite([0.0; 4], BACKGROUND);
     let mut frame = Frame::new(target, Mode::Aliased, background);
     for p in list.iter() {
@@ -104,25 +104,26 @@ fn reference(list: &DisplayList, scale: f32, target: Target) -> Frame {
             panic!("tham chiếu chỉ dựng list toàn path");
         };
         let mesh = mesh_of(&p.path, p.style, scale);
-        let [ox, oy] = offset_pixels(p.offset, scale);
-        let positions: Vec<[f64; 2]> = mesh
-            .positions
-            .iter()
-            .map(|q| [f64::from(q[0]) + ox, f64::from(q[1]) + oy])
-            .collect();
-        let raster = Raster::from_pixels(&positions, &mesh.indices, target);
-        let src = path_ref::solid(p.color);
-        frame.draw(&raster, &|_, _| src);
+        let raster = path_ref::path_raster(&mesh, p.offset, scale, target);
+        frame.draw(
+            &raster,
+            &path_ref::path_source(p.color, p.paint.as_deref(), scale, p.offset),
+        );
     }
     frame
 }
 
-fn pixels(image: &Image) -> Vec<[u8; 4]> {
+pub(super) fn pixels(image: &Image) -> Vec<[u8; 4]> {
     image.rgba.as_chunks::<4>().0.to_vec()
 }
 
 /// Vẽ `list` (toàn path) ở `scale` trên đích `size` và so với tham chiếu cùng lưới (G-2 của 6.1).
-fn compare(r: &mut OffscreenRenderer, list: &DisplayList, size: Size, scale: f32) -> Comparison {
+pub(super) fn compare(
+    r: &mut OffscreenRenderer,
+    list: &DisplayList,
+    size: Size,
+    scale: f32,
+) -> Comparison {
     let image = r
         .render(list, size, scale, BACKGROUND, None)
         .expect("render");
@@ -130,7 +131,7 @@ fn compare(r: &mut OffscreenRenderer, list: &DisplayList, size: Size, scale: f32
     frame.compare(&pixels(&image))
 }
 
-fn assert_exact(what: &str, c: &Comparison) {
+pub(super) fn assert_exact(what: &str, c: &Comparison) {
     assert!(
         c.failures.is_empty(),
         "{what}: {} pixel lệch, đầu: {:?}",
@@ -149,13 +150,13 @@ fn golden_list() -> DisplayList {
     list
 }
 
-const GOLDEN_SIZE: Size = Size::new(
+pub(super) const GOLDEN_SIZE: Size = Size::new(
     golden_cpu::PATH_CELL * golden_cpu::PATH_COLS as f32,
     golden_cpu::PATH_CELL * golden_cpu::PATH_ROWS as f32,
 );
 
 /// Lệch lớn nhất giữa hai pixel (mỗi kênh).
-fn max_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+pub(super) fn max_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
     (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
 }
 
@@ -700,51 +701,6 @@ fn offset_moves_the_mesh_not_the_cache() {
         let want = if frame == 0 { (0, 1) } else { (1, 0) };
         assert_eq!((counters.hits, counters.misses), want, "khung {frame}");
     }
-}
-
-/// Path có gradient ở b3: tô bằng `color` (màu lùi) và đếm `effects_skipped` mỗi lần vẽ (gradient trên path là b4).
-#[test]
-fn gradient_path_draws_its_colour_until_paint_lands() {
-    let _watchdog = crate::gpu::test_watchdog();
-    let Some(mut r) = renderer() else { return };
-    let gradient = LinearGradient::new(
-        pt(0.0, 0.0),
-        pt(32.0, 0.0),
-        vec![
-            GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),
-            GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
-        ],
-        Spread::Clamp,
-    )
-    .expect("gradient");
-    let path = rect_path(4.0, 4.0, 28.0, 28.0);
-    let mut solid = DisplayList::new();
-    solid.push_path(PathPrimitive::fill(
-        path.clone(),
-        FillRule::NonZero,
-        golden_cpu::PATH_INK,
-    ));
-    let mut painted = DisplayList::new();
-    painted.push_path(
-        PathPrimitive::fill(path, FillRule::NonZero, golden_cpu::PATH_INK).with_paint(gradient),
-    );
-    let size = Size::new(32.0, 32.0);
-    let want = r
-        .render(&solid, size, 1.0, BACKGROUND, None)
-        .expect("render");
-    assert_ne!(
-        want.pixel(16, 16),
-        golden_cpu::composite([0.0; 4], BACKGROUND),
-        "path màu đặc có mực"
-    );
-    for n in 1..=2 {
-        let got = r
-            .render(&painted, size, 1.0, BACKGROUND, None)
-            .expect("render");
-        assert_eq!(got.rgba, want.rgba, "lần {n}");
-        assert_eq!(r.resource_stats().diagnostics.effects_skipped, n);
-    }
-    assert_eq!(r.resource_stats().diagnostics.paths_dropped, 0);
 }
 
 // ------------------------------------------------------------------ damage, `R`

@@ -59,7 +59,8 @@ use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
 };
 use super::paint::{
-    EncodedPaint, PaintFallback, PaintLayer, encode, exceeds_frame_cap, paint_instance, write_words,
+    EncodedPaint, PaintFallback, PaintLayer, encode, encode_translated, exceeds_frame_cap,
+    paint_instance, write_words,
 };
 use super::path::{
     Drawn, FrameRoom, INDEX_BYTES, PathCache, PathRequest, RECORD_BYTES, VERTEX_BYTES, frame_bytes,
@@ -217,12 +218,22 @@ impl<'a> LayerBuild<'a> {
 /// Sau đó xin chỗ ([`Gpu::instance_fits`]) cho `12·V + 4·I + 32` byte, có thể thả tài nguyên rảnh (ô rảnh của pool, rồi
 /// `R`) trước khi trả lời, không giữ chỗ: byte được ghi nhận khi bên gọi ghi lưới vào lớp ngay sau lần xin được nhận, nên
 /// `used()` của lớp tăng đúng ngần ấy. Kiểm chỗ ([`Gpu::instance_room`], 3.4) chỉ đọc: cùng đáp án mà không thả gì.
+///
+/// Path có gradient chưa có trong lớp (3.8 bước 4): lần xin chỗ KIỂM trước (chỉ đọc, [`Gpu::instance_room`])
+/// `12·V + 4·I + 32 + paint_bytes`, và chỉ khi vừa mới xin chỗ cho cả gradient (có thể thả); không vừa thì xin chỗ không có
+/// `paint_bytes`, vừa thì nhận và ghi `paint_refused` (gradient lùi `Budget`, path vẽ bằng `color`). Nhờ vậy tài nguyên chỉ
+/// bị thả cho cấu hình được chọn: gradient thiếu chỗ (vd. ngân sách CPU) không làm thả `R` hay ô rảnh khi lưới và bản ghi
+/// màu đặc vốn vừa. Kiểm chỗ của path bị hoãn chỉ hỏi phần không có gradient: path vẽ được khi phần đó vừa.
 struct LayerRoom<'g, 'b, 't> {
     gpu: &'g mut Gpu,
     build: &'b LayerBuild<'t>,
     here: u64,
     /// Có lần hỏi nào bị từ chối vì giới hạn buffer của lớp (không phải vì chỗ).
     over_limit: bool,
+    /// Byte gradient mới mà path cần thêm vào buffer paint của lớp (0: màu đặc, gradient đã có trong lớp hay chắc chắn lùi).
+    paint_bytes: u64,
+    /// Lần nhận chỗ gần nhất chỉ vừa khi bỏ `paint_bytes`.
+    paint_refused: bool,
 }
 
 impl LayerRoom<'_, '_, '_> {
@@ -252,10 +263,24 @@ impl FrameRoom for LayerRoom<'_, '_, '_> {
     }
 
     fn admit(&mut self, vertices: u64, indices: u64) -> bool {
-        !self.exceeds_limits(vertices, indices)
-            && self
-                .gpu
-                .instance_fits(self.build, self.here, frame_bytes(vertices, indices))
+        self.paint_refused = false;
+        if self.exceeds_limits(vertices, indices) {
+            return false;
+        }
+        let bytes = frame_bytes(vertices, indices);
+        // Cả gradient chỉ được xin (có thể thả tài nguyên) khi phép kiểm chỉ đọc đã thấy vừa: thiếu chỗ cho gradient (vd.
+        // CPU) thì không thả gì vì nó trước khi xin chỗ cho lưới và bản ghi màu đặc (Codex pathb4-r1 mục 1).
+        if self.paint_bytes > 0 {
+            let with_paint = bytes.saturating_add(self.paint_bytes);
+            if self.gpu.instance_room(self.build, self.here, with_paint)
+                && self.gpu.instance_fits(self.build, self.here, with_paint)
+            {
+                return true;
+            }
+        }
+        let fits = self.gpu.instance_fits(self.build, self.here, bytes);
+        self.paint_refused = fits && self.paint_bytes > 0;
+        fits
     }
 }
 
@@ -297,6 +322,8 @@ impl Gpu {
             build: &build,
             here: 0,
             over_limit: false,
+            paint_bytes: 0,
+            paint_refused: false,
         };
         let answer = if admit {
             room.admit(vertices, indices)
@@ -1861,11 +1888,11 @@ impl Gpu {
         Some([solid[0], solid[1], solid[2], solid[3]])
     }
 
-    /// Một path của lớp (WP-PATH 3.8, 3.12, 3.15), theo thứ tự: dịch hợp lệ và cull (`PathCache::screen`); device có
-    /// storage buffer ở fragment; buffer paint của lớp còn chỗ cho bản ghi 32 B; cache (tessellate trong công của khung,
-    /// rồi [`LayerRoom`]: buffer đỉnh và chỉ số của lớp không vượt `max_buffer_size`, kiểm TRƯỚC khi xin chỗ
-    /// `12·V + 4·I + 32` byte bằng phép nhận chỗ của lớp). Vẽ thì ghi đỉnh (đã dịch), chỉ số, bản ghi màu và báo hộp bao lưới đã dịch cho damage;
-    /// không vẽ thì đếm theo 3.15 và báo `None`. Gradient chưa vẽ trên path ở bản này: tô `color`, `effects_skipped += 1`.
+    /// Một path của lớp (WP-PATH 3.8, 3.12, 3.15), theo thứ tự: dịch hợp lệ và cull (`PathCache::screen`); thứ tự quyết
+    /// định của 3.8 ([`Gpu::place_path`]); cache (tessellate trong công của khung, rồi [`LayerRoom`]: buffer đỉnh và chỉ
+    /// số của lớp không vượt `max_buffer_size`, kiểm TRƯỚC khi xin chỗ `12·V + 4·I + 32` byte, cộng byte gradient mới nếu
+    /// có, bằng phép nhận chỗ của lớp). Vẽ thì ghi đỉnh (đã dịch), chỉ số, gradient (nếu chưa có trong lớp), bản ghi và báo
+    /// hộp bao lưới đã dịch cho damage; không vẽ thì đếm theo 3.15 và báo `None`.
     fn add_path(&mut self, build: &mut LayerBuild<'_>, path: &PathPrimitive, clip: PixelRect) {
         let b = clip.pixel_box();
         let request = PathRequest {
@@ -1882,7 +1909,21 @@ impl Gpu {
         self.record_leaf(build, || quad.and_then(|q| quad_box(q, clip.pixel_box())));
     }
 
-    /// Phần quyết định của [`Gpu::add_path`]; trả quad `[x, y, rộng, cao]` (pixel) của hộp bao lưới đã dịch nếu vẽ.
+    /// Phần quyết định của [`Gpu::add_path`]; trả quad `[x, y, rộng, cao]` (pixel) của hộp bao lưới đã dịch nếu vẽ. Thứ tự
+    /// quyết định của 3.8 (sau cull):
+    /// 1. device không có storage buffer ở fragment ⇒ bỏ path (`paths_dropped`): bản ghi màu nằm trong buffer paint;
+    /// 2. buffer paint của lớp không còn 32 B cho bản ghi ⇒ bỏ path (`paths_dropped`, góp `drop_mark`), trước tessellation;
+    /// 3. gradient (không phải `Solid`), quy về pixel của lớp và dịch theo `offset` (`encode_translated`), dedupe trong lớp:
+    ///    device có storage nhưng không hỗ trợ gradient (binding nhỏ hơn gradient lớn nhất) ⇒ lùi `Unsupported`; gradient
+    ///    chưa có trong lớp làm tổng stop của khung vượt trần, hay `byte paint + 32 + byte gradient` vượt trần của lớp ⇒ lùi
+    ///    `FrameStopCap` (cùng một lý do cho cả hai trần, [`Gpu::paint_cap_fallback`]);
+    /// 4. ngân sách instance `12·V + 4·I + 32 + byte gradient mới` ([`LayerRoom`]): chỉ vừa khi bỏ byte gradient ⇒ lùi
+    ///    `Budget`; không vừa cả khi bỏ ⇒ bỏ path (`paths_dropped`, `over_budget`).
+    ///
+    /// Lùi = cùng lưới, bản ghi màu đặc `color`, `effects_skipped += 1` (lý do đếm ở `PaintState`; `Budget` và
+    /// `FrameStopCap` góp `drop_mark`, nên cả trần stop lẫn trần byte của lớp làm damage toàn khung; `Unsupported` thì
+    /// không), chỉ đếm khi path thật sự được vẽ. Bước 1 và 2 không có màu lùi: path bị bỏ. `Some(Paint::Solid(c))` gán thẳng vẽ như `color = c`,
+    /// không đếm.
     fn place_path(
         &mut self,
         build: &mut LayerBuild<'_>,
@@ -1894,17 +1935,30 @@ impl Gpu {
         if let Some(early) = cache.screen(request) {
             return self.path_not_drawn(early);
         }
-        // Bản ghi màu nằm trong buffer paint: device không có storage buffer thì không vẽ được cả màu đặc (3.8).
-        if !self.paint.supported() {
+        // 1. Bản ghi màu nằm trong buffer paint: device không có storage buffer thì không vẽ được cả màu đặc.
+        if !self.paint.storage() {
             self.acct.diagnostics.paths_dropped += 1;
             return None;
         }
-        // Kiểm trước tessellation: path không vẽ được thì không tốn công lưới.
+        // 2. Kiểm trước gradient và trước tessellation: path không vẽ được thì không tốn công lưới.
         if build.paint.len().saturating_add(RECORD_BYTES) > self.paint.byte_cap() {
             self.acct.diagnostics.paths_dropped += 1;
             self.path.room_drops += 1;
             return None;
         }
+        // 3. Gradient: dữ liệu cần thêm vào lớp, hay lý do chắc chắn lùi (không phụ thuộc ngân sách instance).
+        let gradient = match path.paint.as_deref() {
+            None | Some(Paint::Solid(_)) => None,
+            Some(paint) => encode_translated(paint, build.scale, path.offset),
+        };
+        let existing = gradient.as_ref().and_then(|g| build.paint.find(g));
+        let (new_bytes, new_stops) = match (&gradient, existing) {
+            (Some(g), None) => (g.bytes(), u64::from(g.stop_count())),
+            _ => (0, 0),
+        };
+        let mut fallback = gradient.as_ref().and_then(|_| {
+            self.paint_cap_fallback(build, RECORD_BYTES.saturating_add(new_bytes), new_stops)
+        });
         let here = build.used();
         // Đã sàng lọc ở đầu hàm: không sàng lọc lại.
         let mut room = LayerRoom {
@@ -1912,9 +1966,11 @@ impl Gpu {
             build: &*build,
             here,
             over_limit: false,
+            paint_bytes: if fallback.is_some() { 0 } else { new_bytes },
+            paint_refused: false,
         };
         let drawn = cache.draw_screened(request, &mut room);
-        let over_limit = room.over_limit;
+        let (over_limit, paint_refused) = (room.over_limit, room.paint_refused);
         let cached = match drawn {
             Drawn::Mesh(cached) => cached,
             // Từ chối vì giới hạn buffer của lớp (đã kiểm trước phép nhận chỗ): giới hạn device, tất định theo list, không
@@ -1933,17 +1989,36 @@ impl Gpu {
         if indices == 0 {
             return None;
         }
+        if gradient.is_some() && fallback.is_none() && paint_refused {
+            fallback = Some(PaintFallback::Budget);
+        }
         let color = match path.paint.as_deref() {
-            None => path.color,
             // Gán thẳng `Some(Solid(c))` vào trường công khai: vẽ như `color = c`, không đếm (3.8).
             Some(Paint::Solid(color)) => *color,
-            Some(_) => {
-                self.acct.diagnostics.effects_skipped += 1;
-                path.color
-            }
+            _ => path.color,
         };
         let [r, g, b, a] = linear_rgba(color);
-        let record = build.paint.push_record([r * a, g * a, b * a, a], None);
+        let premultiplied = [r * a, g * a, b * a, a];
+        let record = match (&gradient, fallback) {
+            (Some(encoded), None) => {
+                let header = match existing {
+                    Some(header) => header,
+                    None => {
+                        self.paint.frame_stops += new_stops;
+                        build.paint.push(encoded)
+                    }
+                };
+                build
+                    .paint
+                    .push_record(premultiplied, Some((header, encoded)))
+            }
+            (Some(_), Some(reason)) => {
+                self.acct.diagnostics.effects_skipped += 1;
+                self.paint.record_fallback(reason);
+                build.paint.push_record(premultiplied, None)
+            }
+            (None, _) => build.paint.push_record(premultiplied, None),
+        };
         let offset = offset_pixels(path.offset, build.scale);
         write_mesh(
             mesh,

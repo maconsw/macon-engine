@@ -90,7 +90,8 @@ impl PaintFallback {
 }
 
 /// Khoá dedupe trong một lớp: cùng bảng stop (cùng `Arc`), cùng loại/spread, cùng header (hình học đã đổi
-/// sang pixel của lớp). Hai gradient cùng nội dung ở hai `Arc` khác nhau KHÔNG gộp.
+/// sang pixel của lớp, gồm phần dịch theo `offset` của path nếu có). Hai gradient cùng nội dung ở hai `Arc` khác nhau
+/// KHÔNG gộp; hai lần dịch cho cùng header thì gộp ([`encode_translated`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PaintKey {
     table: usize,
@@ -204,11 +205,12 @@ pub(super) fn encode(paint: &Paint, scale: f32) -> Option<EncodedPaint<'_>> {
     encode_shifted(paint, scale, [0.0, 0.0])
 }
 
-/// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.8):
+/// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.1, 3.8):
 /// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
-/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`]. Renderer gọi khi vẽ gradient trên path
-/// (WP-PATH b4); tới đó chỉ test gọi.
-#[cfg(test)]
+/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`]. Phần dịch nằm trong header, và khoá dedupe là
+/// (bảng stop, cờ, header đã mã hoá): hai path cùng gradient khác `offset` chỉ tải hai lần khi header khác. Header của
+/// gradient tuyến tính chỉ phụ thuộc điểm đầu qua `t0 = −(sx·dx + sy·dy) / |d|²`, nên gradient ngang (`dy = 0`) cho cùng
+/// header với hai `offset` chỉ khác nhau theo trục Y và dùng chung dữ liệu (gradient dọc: theo trục X).
 pub(super) fn encode_translated(
     paint: &Paint,
     scale: f32,
@@ -336,6 +338,8 @@ impl PaintLayer {
 /// ở pass đầu tiên cần nó với số mẫu đó, WP-MSAA 3.8), stop đã tải trong khung đang vẽ và bộ đếm lùi theo lý do
 /// (cộng dồn).
 pub(super) struct PaintState {
+    /// Device có storage buffer ở fragment shader (bản ghi path cần, WP-PATH 3.8 bước 1).
+    storage: bool,
     supported: bool,
     byte_cap: u64,
     format: wgpu::TextureFormat,
@@ -345,12 +349,16 @@ pub(super) struct PaintState {
     /// Stop đã tải (sau dedupe) của mọi lớp trong khung đang vẽ.
     pub(super) frame_stops: u64,
     fallbacks: [u64; 3],
+    /// Móc test: byte buffer paint tối đa của một lớp thay giới hạn của device (WP-PATH 3.8, ca 31 B / 32 B).
+    #[cfg(test)]
+    byte_cap_override: Option<u64>,
 }
 
 impl PaintState {
     pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let limits = device.limits();
         Self {
+            storage: device_has_fragment_storage(&limits),
             supported: device_supports_paint(&limits),
             byte_cap: layer_byte_cap(&limits),
             format,
@@ -359,6 +367,8 @@ impl PaintState {
             path_pipelines: PerSamples::default(),
             frame_stops: 0,
             fallbacks: [0; 3],
+            #[cfg(test)]
+            byte_cap_override: None,
         }
     }
 
@@ -367,9 +377,26 @@ impl PaintState {
         self.supported
     }
 
+    /// Device có storage buffer ở fragment shader không (`false` ⇒ path không vẽ được, kể cả màu đặc: bản ghi nằm trong
+    /// buffer paint, WP-PATH 3.8 bước 1). [`Self::supported`] kéo theo cái này; ngược lại thì không (binding nhỏ hơn
+    /// gradient lớn nhất: path vẽ được, gradient trên path lùi `Unsupported`).
+    pub(super) fn storage(&self) -> bool {
+        self.storage
+    }
+
     /// Byte buffer paint tối đa của một lớp.
     pub(super) fn byte_cap(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(cap) = self.byte_cap_override {
+            return cap;
+        }
         self.byte_cap
+    }
+
+    /// Đặt byte buffer paint tối đa của một lớp thay giới hạn của device (`None`: giới hạn của device; chỉ test).
+    #[cfg(test)]
+    pub(super) fn set_byte_cap(&mut self, cap: Option<u64>) {
+        self.byte_cap_override = cap;
     }
 
     /// Đầu khung: chưa tải stop nào.
@@ -431,15 +458,19 @@ pub(super) fn exceeds_frame_cap(frame_stops: u64, new_stops: u64) -> bool {
     frame_stops.saturating_add(new_stops) > MAX_FRAME_PAINT_STOPS
 }
 
-/// Device có vẽ được gradient không: một storage buffer ở fragment shader và binding đủ cho gradient lớn
-/// nhất (`16 + 20 · 32` byte).
-pub(super) fn device_supports_paint(limits: &wgpu::Limits) -> bool {
-    let largest = (HEADER_WORDS + STOP_WORDS * crate::graphics::gradient::MAX_GRADIENT_STOPS) * 4;
+/// Device có ít nhất một storage buffer ở fragment shader.
+pub(super) fn device_has_fragment_storage(limits: &wgpu::Limits) -> bool {
     limits
         .max_storage_buffers_per_shader_stage
         .min(limits.max_storage_buffers_in_fragment_stage)
         >= 1
-        && limits.max_storage_buffer_binding_size >= largest as u64
+}
+
+/// Device có vẽ được gradient không: một storage buffer ở fragment shader và binding đủ cho gradient lớn
+/// nhất (`16 + 20 · 32` byte).
+pub(super) fn device_supports_paint(limits: &wgpu::Limits) -> bool {
+    let largest = (HEADER_WORDS + STOP_WORDS * crate::graphics::gradient::MAX_GRADIENT_STOPS) * 4;
+    device_has_fragment_storage(limits) && limits.max_storage_buffer_binding_size >= largest as u64
 }
 
 /// Byte buffer paint tối đa của một lớp trên device có `limits`.
