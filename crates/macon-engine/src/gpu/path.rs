@@ -2556,6 +2556,37 @@ mod tests {
         assert_eq!(frames, 1 + MAX_CHAIN_RESTARTS as usize + 2);
     }
 
+    /// Codex pathb3-r3 mục 1, ngoại lệ đã ghi ở 3.5 và I-P11: đợt đã dùng hết [`MAX_CHAIN_RESTARTS`] lần mở lại thì lần
+    /// đổi list kế tiếp không mở chuỗi mới. Chuỗi đang chạy bắt đầu với 1 path hoãn và đã xin 1 khung, nên ở khung đầu của
+    /// list mới van thôi xin dù list còn path hoãn. Giữ nguyên list: khung kế tiếp (do ứng dụng xin) mở đợt mới và van
+    /// lại xin tới khi hết path hoãn.
+    #[test]
+    fn a_list_change_after_the_last_restart_waits_for_the_app() {
+        let mut state = PathState::new(Some(0));
+        let fresh = |n: usize| -> Vec<Path> {
+            (0..n)
+                .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+                .collect()
+        };
+        // Khung đầu đợt rồi `MAX_CHAIN_RESTARTS` lần mở lại: mỗi khung 2 `Path` mới, hoãn 1, mỗi chuỗi xin 1 khung.
+        for f in 0..=MAX_CHAIN_RESTARTS {
+            let paths = fresh(2);
+            let requests: Vec<_> = paths.iter().map(fill).collect();
+            assert_eq!(valve_frame(&mut state, &requests), (1, true), "khung {f}");
+        }
+        // Lần đổi thứ `MAX_CHAIN_RESTARTS + 1`: list C (3 `Path` mới, hoãn 2) không mở chuỗi, chuỗi cuối đã xin đủ 1 khung.
+        let c = fresh(3);
+        let c: Vec<_> = c.iter().map(fill).collect();
+        assert_eq!(
+            valve_frame(&mut state, &c),
+            (2, false),
+            "hết lần mở lại: van thôi xin ở khung đầu của C"
+        );
+        // Khung do ứng dụng xin, cùng C: đợt mới, path hoãn tiếp tục được vẽ tới hội tụ.
+        assert_eq!(valve_frame(&mut state, &c), (1, true));
+        assert_eq!(valve_frame(&mut state, &c), (0, false));
+    }
+
     /// Cùng tập khoá theo thứ tự khác là cùng list (dấu không phụ thuộc thứ tự): không mở chuỗi mới.
     #[test]
     fn reordering_the_same_paths_keeps_the_chain() {
