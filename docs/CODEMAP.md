@@ -82,22 +82,22 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 - Tệp: `src/display_list.rs`
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` L80, `ClipGroup` L507, `DisplayList` L763, `PathPrimitive` L345, `RectPrimitive` L140, `SegmentKey` L562, `SegmentPrimitive` L616, `TextPrimitive` L417, `ViewportPrimitive` L467
-  - enum: `ClipShape` L490, `Primitive` L688
+  - struct: `Border` L80, `ClipGroup` L508, `DisplayList` L764, `PathPrimitive` L346, `RectPrimitive` L140, `SegmentKey` L563, `SegmentPrimitive` L617, `TextPrimitive` L418, `ViewportPrimitive` L468
+  - enum: `ClipShape` L491, `Primitive` L689
   - const: `MAX_CLIP_DEPTH` L36, `MAX_SEGMENT_DEPTH` L75
 - Phương thức (`impl Type`):
   - `RectPrimitive` (`src/display_list.rs:165`): `new` L167, `with_paint` L205, `with_shadow` L234, `with_inner_shadow` L242, `rounded` L249, `bordered` L256, `effective_corner_radius` L267, `effective_border_width` L272
-  - `PathPrimitive` (`src/display_list.rs:360`): `fill` L362, `stroke` L367, `with_paint` L384, `with_offset` L397
-  - `TextPrimitive` (`src/display_list.rs:432`): `new` L434, `with_spans` L446
-  - `ViewportPrimitive` (`src/display_list.rs:476`): `new` L478
-  - `ClipGroup` (`src/display_list.rs:514`): `new` L519, `shape` L548, `content` L553
-  - `SegmentPrimitive` (`src/display_list.rs:624`): `new` L627, `key` L638, `content` L643
-  - `DisplayList` (`src/display_list.rs:847`): `new` L849, `push` L858, `push_rect` L872, `push_text` L877, `push_path` L882, `push_viewport` L887, `push_clip` L892, `push_segment` L897, `depth` L910, `iter` L978, `iter_flat` L1024, `len` L1056, `is_empty` L1061, `clear` L1066
+  - `PathPrimitive` (`src/display_list.rs:361`): `fill` L363, `stroke` L368, `with_paint` L385, `with_offset` L398
+  - `TextPrimitive` (`src/display_list.rs:433`): `new` L435, `with_spans` L447
+  - `ViewportPrimitive` (`src/display_list.rs:477`): `new` L479
+  - `ClipGroup` (`src/display_list.rs:515`): `new` L520, `shape` L549, `content` L554
+  - `SegmentPrimitive` (`src/display_list.rs:625`): `new` L628, `key` L639, `content` L644
+  - `DisplayList` (`src/display_list.rs:848`): `new` L850, `push` L859, `push_rect` L873, `push_text` L878, `push_path` L883, `push_viewport` L888, `push_clip` L893, `push_segment` L898, `depth` L911, `iter` L979, `iter_flat` L1025, `len` L1057, `is_empty` L1062, `clear` L1067
 - `impl Trait for Type`:
-  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:648`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:772`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:796`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:1106`): `next`
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:649`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:773`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:797`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:1107`): `next`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 25
@@ -258,7 +258,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `BatchPlan` (`src/gpu/batch.rs:52`): `has_path` L54, `push` L58
   - `InstanceBuffers` (`src/gpu/batch.rs:126`): `create` L129, `draw` L154
   - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
-  - `Gpu` (`src/gpu/context.rs:151`): `new` L154, `with_health` L170, `create_benchmark_timer` L239, `begin_attempt` L245, `times` L266, `legacy_timer` L272, `next_timed_pass` L279, `pass_timestamps` L292, `begin_plan` L304, `advance` L314, `open_frame` L327, `hold_frame` L342, `timer_mark` L348, `encode_in_frame` L354, `submit_frame` L370, `discard_frame` L397, `note_transient_peak` L434, `collect_legacy_timer` L440, `timed` L447, `end_attempt` L462, `attach_memory` L523, `scene_pool` L545, `fit_memory` L559, `fit_path_memory` L568, `memory_over_quota` L573, `idle_deadline` L579, `admit` L585, `scene_events` L603, `budget_key` L611, `holds_scene` L618, `scene_hold` L623, `finish_scene` L636, `finish_attachments` L647, `release_idle_attachments` L656, `release_idle_viewports` L662, `gpu_bytes_held` L670, `held_without_scene` L678, `held_outside_pool` L684, `create_texture` L724, `update_texture` L734, `destroy_texture` L747, `reclaim_textures` L753, `texture_info` L758, `publish_textures` L763, `frame_timer_pairs` L769 (test-only), `has_scene_texture` L775 (test-only), `pool_held_and_quota` L782 (test-only), `pool_slots_scanned` L789 (test-only), `pool_bytes` L795 (test-only), `set_msaa` L807, `set_samples` L816 (test-only), `ensure_scene_pipelines` L821, `set_transient_attachments` L833 (test-only), `msaa_targets` L839 (test-only), `release_scene_while_pinned` L852 (test-only), `plan_retired` L869 (test-only), `damage_reused` L875 (test-only), `fill_glyph_atlas` L881 (test-only), `drop_mark` L894, `set_path_frame_budget` L909, `wants_path_frame` L914, `paint_fallbacks` L921 (test-only), `shadow_pipeline_created` L927 (test-only), `shadow_budget_fallbacks` L935 (test-only), `path_counters` L941 (test-only), `set_path_buffer_limit` L948 (test-only), `set_paint_byte_cap` L955 (test-only), `path_room_drops` L961 (test-only), `four_sample_pipelines` L968 (test-only), `layer_flags_capacity` L986 (test-only), `path_pipeline_created` L992 (test-only), `paint_pipeline_created` L1000 (test-only), `restore_diagnostics` L1008, `stats` L1022
+  - `Gpu` (`src/gpu/context.rs:155`): `new` L158, `with_health` L174, `create_benchmark_timer` L245, `begin_attempt` L251, `times` L272, `legacy_timer` L278, `next_timed_pass` L285, `pass_timestamps` L298, `begin_plan` L310, `advance` L320, `open_frame` L333, `hold_frame` L348, `timer_mark` L354, `encode_in_frame` L360, `submit_frame` L376, `discard_frame` L403, `note_transient_peak` L440, `collect_legacy_timer` L446, `timed` L453, `end_attempt` L468, `attach_memory` L529, `scene_pool` L551, `fit_memory` L565, `fit_path_memory` L574, `memory_over_quota` L579, `idle_deadline` L585, `admit` L591, `scene_events` L609, `budget_key` L617, `holds_scene` L624, `scene_hold` L629, `finish_scene` L642, `finish_attachments` L653, `release_idle_attachments` L662, `release_idle_viewports` L668, `gpu_bytes_held` L676, `held_without_scene` L684, `held_outside_pool` L690, `create_texture` L730, `update_texture` L740, `destroy_texture` L753, `reclaim_textures` L759, `texture_info` L764, `publish_textures` L769, `frame_timer_pairs` L775 (test-only), `has_scene_texture` L781 (test-only), `pool_held_and_quota` L788 (test-only), `pool_slots_scanned` L795 (test-only), `pool_bytes` L801 (test-only), `set_msaa` L813, `set_samples` L822 (test-only), `ensure_scene_pipelines` L827, `set_transient_attachments` L839 (test-only), `msaa_targets` L845 (test-only), `release_scene_while_pinned` L858 (test-only), `plan_retired` L875 (test-only), `damage_reused` L881 (test-only), `fill_glyph_atlas` L887 (test-only), `drop_mark` L900, `set_path_frame_budget` L915, `wants_path_frame` L920, `paint_fallbacks` L927 (test-only), `shadow_pipeline_created` L933 (test-only), `shadow_budget_fallbacks` L941 (test-only), `path_counters` L947 (test-only), `set_path_buffer_limit` L954 (test-only), `set_paint_byte_cap` L961 (test-only), `path_room_drops` L967 (test-only), `four_sample_pipelines` L974 (test-only), `layer_flags_capacity` L992 (test-only), `path_pipeline_created` L998 (test-only), `paint_pipeline_created` L1006 (test-only), `restore_diagnostics` L1014, `stats` L1028
   - `Gpu` (`src/gpu/draw.rs:298`) (test-only): `path_room_base` L301, `probe_path_room` L311, `probe_add_path` L343
   - `Gpu` (`src/gpu/draw.rs:502`): `draw` L506, `draw_frame` L532
   - `GroupTimes` (`src/gpu/frame_timer.rs:65`): `total_ns` L67
@@ -364,7 +364,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:586`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 203
+- Test đơn vị trong module (`#[test]`): 204
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 16 test)
   - `clip.rs` (theo import; 11 test)
@@ -461,7 +461,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:96`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 200
+- Test đơn vị trong module (`#[test]`): 202
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
