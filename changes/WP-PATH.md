@@ -1680,6 +1680,11 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     - Bộ đếm `PathCounters` chưa đưa vào `FrameStats`: b3.
     - Snap I-P8 chỉ đảm bảo ở `offset = 0` (xem (a)).
     - A/B 82/82 không chạy (không bắt buộc ở b2).
+- **Bắt buộc của b3 (từ b2 fix1, review Codex pathb2-r1, mục 5).** Kiểm I-P8 (không mẫu nào bị phủ hai lần) khi `offset` **không
+  chia hết cho 1/256 px**: các ca tô của `fill_cases` (2.000 lưới) và hai ca 705, 1767, vẽ qua đường ghi lưới thật với vài offset lẻ
+  (vd. 1/512 px, 1/3 px, 0,1 px, cả âm), đếm bội mẫu như `fill_meshes_never_overlap`. Tới khi ca này xanh, phát biểu I-P8 ở
+  `docs/RELEASE_NOTES.md` và doc của `Path::fill_mesh` chỉ áp cho `offset = 0`. Đỏ thì snap phải tính sau khi cộng offset (lọc lúc
+  ghi lưới) hoặc offset phải được làm tròn về lưới 1/256 px trước khi ghi.
 - Kết quả b3–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
