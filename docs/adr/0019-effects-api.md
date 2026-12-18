@@ -405,6 +405,7 @@ impl RectPrimitive {
 #[non_exhaustive]
 pub struct BoxShadow {
     // Lúc vẽ, sau khi nhân scale, offset, spread và sigma còn bị kẹp vào ±2^14 px vật lý.
+    // (±2^14 px là giới hạn của implementation hiện tại, không phải hợp đồng bền vững của API: có thể đổi mà không đổi API.)
     pub offset: Point,   // vectơ dịch (dx, dy), dp; không hữu hạn ⇒ 0
     pub sigma: f32,      // dp, kẹp [0, MAX_EFFECT_SIGMA_DP]
     pub spread: f32,     // dp, âm được; không hữu hạn ⇒ 0
@@ -424,7 +425,7 @@ impl BoxShadow {
   3. `σ_px < SIGMA_IDENTITY_PX` (bóng sắc, QĐ-1) **và** `offset == 0` **và** `spread <= 0`. Bóng ngoài khi đó nằm trọn trong hình nên bị cắt hết (QĐ-2); bóng trong khi đó có lỗ chứa trọn hình nên không còn gì.
   - Ngoài ba trường hợp trên và hai trường hợp ở gạch "Không thuộc quy tắc bỏ" dưới đây, bóng được vẽ và đếm, **kể cả σ = 0**: bóng sắc có `offset` hoặc `spread > 0` lộ ra ngoài hình (bóng ngoài) hoặc trong hình (bóng trong). Quy tắc là bảo thủ: vài cấu hình σ = 0 vẫn bị che hết (vd. bóng ngoài có mỗi thành phần của `offset` nhỏ hơn `-spread` về trị tuyệt đối) nhưng vẫn vẽ và đếm, để điều kiện bỏ đơn giản và test đặt được giá trị chính xác (X11).
   - Với σ > 0, `offset == 0` và `spread == 0` **không** bỏ: phần mờ tràn ra ngoài mép hình vẫn nhìn thấy.
-  - **Không thuộc quy tắc bỏ:** (a) hình ngoài miền số (sau khi nhân `scale`: có số không hữu hạn, biên vượt `±2^15` px, hoặc rộng/cao quá `2^15` px) ⇒ không vẽ bóng nhưng **có đếm** `effects_skipped`, vì bóng có thể nhìn thấy; (b) quad của bóng nằm ngoài clip ⇒ không vẽ, không đếm (culling, QĐ-12).
+  - **Không thuộc quy tắc bỏ:** (a) hình ngoài miền số (sau khi nhân `scale`: có số không hữu hạn, biên vượt `±2^15` px, hoặc rộng/cao quá `2^15` px; miền ±2^15 px cũng là giới hạn của implementation hiện tại, không phải hợp đồng bền vững của API) ⇒ không vẽ bóng nhưng **có đếm** `effects_skipped`, vì bóng có thể nhìn thấy; (b) quad của bóng nằm ngoài clip ⇒ không vẽ, không đếm (culling, QĐ-12).
 - Lỗi: không (kẹp). Gradient sai đã bị chặn ở `LinearGradient::new`/`RadialGradient::new`.
 
 ### 4.3 `LayerPrimitive`, `LayerShape`, `CacheHint`
