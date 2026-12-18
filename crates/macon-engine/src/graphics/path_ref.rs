@@ -2001,14 +2001,14 @@ mod tests {
         }
     }
 
-    /// Một ca của bộ sinh lưới tô của I-P8 (seed cố định): chỉ số ca, path, luật tô, scale, lưới đã rasterize (`None` khi
-    /// `build`/`fill_mesh` từ chối).
+    /// Một ca của bộ sinh lưới tô của I-P8 (seed cố định): chỉ số ca, path, luật tô, scale, lưới đã rasterize (`Err` kèm
+    /// lý do khi `build`/`fill_mesh` từ chối).
     struct FillCase {
         case: usize,
         segs: Vec<Seg>,
         rule: FillRule,
         scale: f32,
-        raster: Option<Raster>,
+        raster: Result<Raster, String>,
     }
 
     /// 2.000 lưới tô ngẫu nhiên của I-P8 (6 loại hình, toạ độ thực hoặc lưới 0,5 dp, NonZero/EvenOdd, 4 scale).
@@ -2025,7 +2025,11 @@ mod tests {
                 };
                 let scale = SCALE_CHOICES[rng.below(4)];
                 let raster = build(&segs)
-                    .and_then(|p| p.fill_mesh(rule, scale, MESH_TOLERANCE).ok())
+                    .ok_or_else(|| "PathBuilder::finish từ chối".to_string())
+                    .and_then(|p| {
+                        p.fill_mesh(rule, scale, MESH_TOLERANCE)
+                            .map_err(|e| format!("fill_mesh: {e}"))
+                    })
                     .map(|mesh| Raster::from_mesh(&mesh, mesh_target(&mesh)));
                 FillCase {
                     case,
@@ -2067,13 +2071,20 @@ mod tests {
             "phép kiểm không thấy chồng ở đối chứng"
         );
 
-        let (mut meshes, mut skipped, mut covered) = (0, 0, 0_usize);
+        let cases = fill_cases();
+        let (mut meshes, mut covered) = (0, 0_usize);
         let mut kinds = BTreeMap::<&str, usize>::new();
-        let mut bad = Vec::new();
-        for c in fill_cases() {
-            let Some(raster) = &c.raster else {
-                skipped += 1;
-                continue;
+        let (mut bad, mut failed) = (Vec::new(), Vec::new());
+        for c in &cases {
+            let raster = match &c.raster {
+                Ok(raster) => raster,
+                Err(error) => {
+                    failed.push(format!(
+                        "ca {} {:?} scale {}: {error}; {:?}",
+                        c.case, c.rule, c.scale, c.segs
+                    ));
+                    continue;
+                }
             };
             meshes += 1;
             for e in raster.edges() {
@@ -2091,12 +2102,14 @@ mod tests {
             }
         }
         eprintln!(
-            "fill overlap: {meshes} lưới, {skipped} bỏ (finish/fill_mesh lỗi), {covered} mẫu phủ, cạnh {kinds:?}, \
-             {} ca chồng",
+            "fill overlap: {meshes} lưới, {} lỗi dựng lưới, {covered} mẫu phủ, cạnh {kinds:?}, {} ca chồng",
+            failed.len(),
             bad.len()
         );
+        // Không ca nào được phép bỏ qua: mọi ca của bộ sinh phải có lưới (lượt gate của b2: đủ 2.000).
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+        assert_eq!((cases.len(), meshes), (2000, 2000));
         assert!(bad.is_empty(), "{}", bad[..bad.len().min(5)].join("\n"));
-        assert!(meshes >= 1900, "{meshes} lưới");
     }
 
     /// Đường con đã làm phẳng của oracle (pixel `f64`).
