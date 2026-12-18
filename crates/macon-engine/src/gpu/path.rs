@@ -1065,6 +1065,52 @@ mod tests {
     }
 
     #[test]
+    fn invalid_style_or_scale_is_an_error_not_culled() {
+        // Path [10, 20]² nằm trong scissor [0, 100]². Đầu vào không hợp lệ làm biên cull sai (lề âm, hộp bao lật) nên
+        // phải tới đường kiểm tra lỗi, không được `Culled`.
+        let p = square(10.0, 10.0, 10.0);
+        let inside = |style: MeshStyle, scale: f32| PathRequest {
+            scissor: [0.0, 0.0, 100.0, 100.0],
+            ..PathRequest::new(&p, style, scale)
+        };
+        // `width` là trường công khai, sửa trực tiếp (không qua `StrokeStyle::new`): miter limit 4 cho lề
+        // 1 − 100/2 × 4 = −199, nên 20 − 199 < 0.
+        let mut negative = StrokeStyle::new(2.0).expect("style");
+        negative.width = -100.0;
+        let mut low_miter = StrokeStyle::new(2.0).expect("style");
+        low_miter.width = -100.0;
+        low_miter.miter_limit = 0.5;
+        let requests = [
+            inside(MeshStyle::Stroke(negative), 1.0),
+            inside(MeshStyle::Stroke(low_miter), 1.0),
+            // Scale âm lật hộp bao: [-20, -10]² nằm ngoài scissor.
+            inside(FILL, -1.0),
+        ];
+        for request in &requests {
+            let mut cache = PathCache::new();
+            cache.begin_frame(None);
+            let drawn = cache.draw(request, &mut |_| true);
+            assert!(
+                matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
+                "{:?} scale {}: {drawn:?}",
+                request.style,
+                request.scale
+            );
+            cache.end_frame();
+            assert_eq!(cache.counters().culled, 0);
+        }
+        // Kiểu hợp lệ thật sự ngoài scissor vẫn bị cull.
+        let far = square(200.0, 200.0, 10.0);
+        let stroke = MeshStyle::Stroke(StrokeStyle::new(2.0).expect("style"));
+        let mut cache = PathCache::new();
+        let request = PathRequest {
+            scissor: [0.0, 0.0, 100.0, 100.0],
+            ..PathRequest::new(&far, stroke, 1.0)
+        };
+        assert_eq!(frame(&mut cache, None, &[request]), [Kind::Culled]);
+    }
+
+    #[test]
     fn vertices_carry_the_offset_and_rebased_indices() {
         let mut cache = PathCache::new();
         let p = square(0.0, 0.0, 10.0);
