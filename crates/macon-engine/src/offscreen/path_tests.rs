@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use super::*;
 use crate::damage::PixelBox;
-use crate::display_list::{DisplayList, PathPrimitive, Primitive, RectPrimitive};
+use crate::display_list::{
+    DisplayList, PathPrimitive, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
+};
 use crate::geometry::{Point, Rect};
 use crate::gpu::{FRAME_TESSELLATION_UNITS, MAX_CHAIN_RESTARTS, effective_tolerance};
 use crate::graphics::golden_cpu;
@@ -962,6 +964,156 @@ fn changed_loose_path_damages_its_mesh_bounds() {
                         .rects
                         .iter()
                         .any(|r| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1),
+                    "pixel ({x}, {y}) đổi ngoài damage"
+                );
+            }
+        }
+    }
+    assert!(before.rgba != after.rgba, "path phải có mực");
+}
+
+/// Hộp damage mà bộ vẽ báo cho path vẽ được (`Gpu::place_path` rồi `quad_box` với clip `clip`): hộp bao lưới của cache
+/// (`min`/`max` của đỉnh, pixel vật lý, `offset = 0`) dịch theo `offset_pixels`, cùng phép tính số thực của bộ vẽ.
+fn mesh_damage_box(
+    path: &Path,
+    style: PathStyle,
+    scale: f32,
+    offset: Point,
+    clip: PixelBox,
+) -> Option<PixelBox> {
+    let mesh = mesh_of(path, style, scale);
+    let [x0, y0, x1, y1] = mesh.positions.iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        },
+    );
+    let o = offset_pixels(offset, scale);
+    crate::damage::quad_box(
+        [
+            (f64::from(x0) + o[0]) as f32,
+            (f64::from(y0) + o[1]) as f32,
+            x1 - x0,
+            y1 - y0,
+        ],
+        clip,
+    )
+}
+
+/// WP-PATH 3.12 (b6): path đổi trong một segment chỉ làm bẩn hộp bao LƯỚI của nó ở chỗ cũ và chỗ mới. Hộp đó nở theo nét
+/// (lớn hơn hẳn hộp điểm điều khiển: đột biến PA-19 đỏ ở đây). Damage trước gộp đúng bằng hai hộp đó: không cả segment
+/// (segment con không đổi của nó không bị tính), không segment anh em có path không đổi, không phần rời của gốc, không
+/// toàn khung; mọi pixel đổi nằm trong damage. Path là lệnh rời duy nhất của mức segment đó: mô hình damage so phần rời của
+/// một mức nguyên khối (`damage.rs`), nên lệnh rời khác cùng mức sẽ nằm trong cùng hộp.
+#[test]
+fn changed_path_in_segment_damages_only_its_bounds() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let scale = 1.5;
+    let size = Size::new(96.0, 64.0);
+    let stroke = PathStyle::Stroke(StrokeStyle::new(6.0).expect("style"));
+    let open = |points: &[[f32; 2]]| {
+        let mut b = PathBuilder::new();
+        b.move_to(pt(points[0][0], points[0][1]));
+        for p in &points[1..] {
+            b.line_to(pt(p[0], p[1]));
+        }
+        b.finish().expect("path")
+    };
+    let old = open(&[[8.0, 8.0], [20.0, 20.0], [32.0, 8.0]]);
+    let new = open(&[[10.0, 14.0], [24.0, 26.0], [36.0, 12.0], [44.0, 22.0]]);
+    let (old_offset, new_offset) = (pt(0.0, 0.0), pt(3.25, 2.5));
+    // Segment con không đổi (cùng `Arc`) của segment có path, và segment anh em có path không đổi.
+    let mut nested = DisplayList::new();
+    nested.push_rect(RectPrimitive::new(
+        Rect::new(pt(70.0, 4.0), Size::new(12.0, 8.0)),
+        Color::rgb(0.8, 0.4, 0.1),
+    ));
+    let nested = Arc::new(nested);
+    let mut sibling = DisplayList::new();
+    sibling.push_path(PathPrimitive::fill(
+        regular(6, 70.0, 44.0, 8.0),
+        FillRule::NonZero,
+        Color::rgb(0.2, 0.7, 0.4),
+    ));
+    let sibling = Arc::new(sibling);
+    let list_with = |path: &Path, offset: Point| {
+        let mut content = DisplayList::new();
+        content.push_path(primitive(path, stroke, golden_cpu::PATH_INK).with_offset(offset));
+        content.push_segment(SegmentPrimitive::new(SegmentKey(10), Arc::clone(&nested)));
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(
+            Rect::new(pt(40.0, 50.0), Size::new(10.0, 6.0)),
+            Color::WHITE,
+        ));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(1), content));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(2), Arc::clone(&sibling)));
+        list
+    };
+    let before = r
+        .render(&list_with(&old, old_offset), size, scale, BACKGROUND, None)
+        .expect("render");
+    let after = r
+        .render(&list_with(&new, new_offset), size, scale, BACKGROUND, None)
+        .expect("render");
+    let damage = r.last_damage();
+    assert_eq!(
+        damage.full, None,
+        "một path trong segment đổi: damage một phần"
+    );
+    let full = PixelBox::full((after.width, after.height)).expect("đích");
+    let boxes = [(&old, old_offset), (&new, new_offset)]
+        .map(|(path, offset)| mesh_damage_box(path, stroke, scale, offset, full).expect("hộp"));
+    // Tiền đề của PA-19: hộp lưới chứa hẳn hộp điểm điều khiển (cùng `quad_box`), rộng hơn ít nhất 2 px mỗi phía (nét
+    // rộng 6 dp ở scale 1,5; đầu nét `Butt` xiên nở ít nhất khoảng 1,9 dp).
+    for ((path, offset), mesh) in [(&old, old_offset), (&new, new_offset)]
+        .into_iter()
+        .zip(boxes)
+    {
+        let [cx0, cy0, cx1, cy1] = path.control_bounds();
+        let o = offset_pixels(offset, scale);
+        let control = crate::damage::quad_box(
+            [
+                (f64::from(cx0 * scale) + o[0]) as f32,
+                (f64::from(cy0 * scale) + o[1]) as f32,
+                (cx1 - cx0) * scale,
+                (cy1 - cy0) * scale,
+            ],
+            full,
+        )
+        .expect("hộp điểm điều khiển");
+        assert!(
+            mesh.x0 + 2 <= control.x0
+                && mesh.y0 + 2 <= control.y0
+                && control.x1 + 2 <= mesh.x1
+                && control.y1 + 2 <= mesh.y1,
+            "tiền đề: hộp lưới {mesh:?} phải nở theo nét quanh hộp điểm điều khiển {control:?}"
+        );
+    }
+    let mut want = boxes.to_vec();
+    want.sort_unstable();
+    want.dedup();
+    assert_eq!(want.len(), 2, "tiền đề: hai hộp khác nhau");
+    assert_eq!(
+        damage.raw, want,
+        "damage trước gộp phải đúng bằng hộp lưới cũ và mới của path"
+    );
+    for y in 0..after.height {
+        for x in 0..after.width {
+            if before.pixel(x, y) != after.pixel(x, y) {
+                let (x, y) = (i64::from(x), i64::from(y));
+                assert!(
+                    damage.rects.iter().any(|r| r.contains(x, y)),
                     "pixel ({x}, {y}) đổi ngoài damage"
                 );
             }
