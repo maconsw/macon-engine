@@ -906,8 +906,13 @@ fn changed_loose_path_damages_its_mesh_bounds() {
 
 /// 40 đa giác 400 cạnh rời nhau, nằm trong đích 128 × 80 dp; mỗi lần gọi là `Path` mới (số nhận dạng mới).
 fn heavy_list() -> DisplayList {
+    heavy_paths(40)
+}
+
+/// `count` (≤ 40) đa giác đầu của [`heavy_list`], `Path` mới.
+fn heavy_paths(count: usize) -> DisplayList {
     let mut list = DisplayList::new();
-    for i in 0..40 {
+    for i in 0..count {
         let (cx, cy) = (8.0 + 16.0 * (i % 8) as f32, 8.0 + 16.0 * (i / 8) as f32);
         list.push_path(PathPrimitive::fill(
             regular(400, cx, cy, 6.0),
@@ -1066,6 +1071,61 @@ fn deferred_paths_appear_within_the_bound() {
         "khung cuối đủ mọi path"
     );
     assert_ne!(images[0].rgba, want.rgba, "khung đầu thiếu path hoãn");
+}
+
+/// Codex pathb3-r2 mục 1: app đổi list ở khung tự xin (cùng scale, cùng cỡ đích). List A hoãn đúng 1 path; list B (40
+/// path mới) cần nhiều khung. Van mở chuỗi mới cho B nên B được tự xin tới hội tụ trong tối đa `N` khung kể từ khung đầu
+/// của B (`N` = 40 path trượt cache ở khung đó); ảnh cuối = offscreen không ngân sách của B.
+#[test]
+fn a_new_list_on_a_requested_frame_is_drawn_to_completion() {
+    let _watchdog = crate::gpu::test_watchdog();
+    // Số path nặng chạy trong một khung có ngân sách: cùng công, cùng scale với headless.
+    let Some(mut budgeted) = renderer() else {
+        return;
+    };
+    budgeted.set_path_frame_budget(Some(FRAME_TESSELLATION_UNITS));
+    budgeted
+        .render(&heavy_list(), HEAVY_SIZE, 1.0, BACKGROUND, None)
+        .expect("hoãn không phải lỗi");
+    let deferred = budgeted.resource_stats().diagnostics.paths_deferred as usize;
+    assert!(deferred > 0, "tiền đề: 40 path phải vượt công của khung");
+    let per_frame = 40 - deferred;
+    // A: đủ path để hoãn đúng 1 (mọi path cùng công).
+    let a = heavy_paths(per_frame + 1);
+    let b = heavy_list();
+    let shared = b.clone();
+    let mut calls = 0;
+    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, move || {
+        calls += 1;
+        if calls == 1 {
+            a.clone()
+        } else {
+            shared.clone()
+        }
+    }) else {
+        return;
+    };
+    assert!(log.len() >= 2, "{} khung", images.len());
+    assert_eq!(log[1].paths_deferred, 1, "A hoãn đúng 1 path: {:?}", log[1]);
+    // Khung 1 là A; B bắt đầu ở khung 2 và có tối đa 40 khung.
+    assert!(
+        (3..=1 + 40).contains(&images.len()),
+        "B phải được tự xin tới hội tụ trong 40 khung: {} khung",
+        images.len()
+    );
+    let want = unbudgeted_render(&b);
+    assert_eq!(
+        images.last().expect("khung").rgba,
+        want.rgba,
+        "khung cuối đủ mọi path của B"
+    );
+}
+
+/// Ảnh offscreen không ngân sách khung của `list` (cỡ [`HEAVY_SIZE`], scale 1) trên nền đen như headless.
+fn unbudgeted_render(list: &DisplayList) -> Image {
+    let mut r = renderer().expect("adapter");
+    r.render(list, HEAVY_SIZE, 1.0, Color::BLACK, None)
+        .expect("render")
 }
 
 /// Không hội tụ được (mỗi khung là các `Path` mới): bộ vẽ tự xin khung nhưng dừng sau tối đa số path hoãn ở khung đầu chuỗi

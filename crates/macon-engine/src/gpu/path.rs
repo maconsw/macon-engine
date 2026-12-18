@@ -2436,4 +2436,38 @@ mod tests {
         assert_eq!(cache.counters().deferred, 0);
         assert_eq!(cache.counters().units, work);
     }
+
+    /// Một khung qua `PathState` như bộ vẽ ở scale 1 trên đích 400 × 400: mở khung, vẽ mọi request (nhận chỗ hết), đóng
+    /// khung, submit; trả `(số path hoãn, van có xin khung tiếp không)`.
+    fn valve_frame(state: &mut PathState, requests: &[PathRequest<'_>]) -> (u64, bool) {
+        state.begin_frame();
+        for request in requests {
+            state.cache.draw(request, &mut Policy(|_| true));
+        }
+        state.end_frame(1.0, (400, 400));
+        state.submitted();
+        (state.cache.counters().deferred, state.valve.wants())
+    }
+
+    /// Codex pathb3-r2 mục 1: list đổi ở khung tự xin (cùng scale, cùng cỡ đích) mở chuỗi mới, đếm theo số path hoãn ở
+    /// khung đầu của list mới (3.5: mất một điều kiện hội tụ thì đếm lại với `N` mới), nên list mới được tự xin tới hội tụ.
+    #[test]
+    fn a_new_list_opens_a_new_redraw_chain() {
+        // Công 0: đúng một path trượt chạy mỗi khung.
+        let mut state = PathState::new(Some(0));
+        let a: Vec<Path> = (0..2)
+            .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+            .collect();
+        let b: Vec<Path> = (0..4)
+            .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 150.0, 20.0))
+            .collect();
+        let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(fill).collect(), b.iter().map(fill).collect());
+        assert_eq!(valve_frame(&mut state, &a), (1, true), "A hoãn 1 path");
+        let frames: Vec<(u64, bool)> = (0..4).map(|_| valve_frame(&mut state, &b)).collect();
+        assert_eq!(
+            frames,
+            [(3, true), (2, true), (1, true), (0, false)],
+            "B (3 path hoãn ở khung đầu) phải được tự xin tới hội tụ"
+        );
+    }
 }
