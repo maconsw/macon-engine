@@ -2047,11 +2047,20 @@ mod tests {
         Mode::ALL.map(|mode| raster.multiplicity(mode).iter().filter(|&&c| c > 1).count())
     }
 
+    /// Ca của [`fill_cases`] được so vùng phủ ở **mọi** mẫu (hai ca chồng của b1, nơi lọc I-P8 bỏ tam giác).
+    const FULL_COVERAGE_CASES: [usize; 2] = [705, 1767];
+    /// Số mẫu ngẫu nhiên so vùng phủ ở mỗi lưới khác của [`fill_cases`].
+    const COVERAGE_SAMPLES: usize = 128;
+
     /// I-P8 (đích của b2): lưới tô không chồng (bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm) trên **mọi** lưới của
     /// [`fill_cases`], không loại ca nào. b1 có hai ca chồng đã biết (705, 1767: tam giác mảnh đổi chiều hoặc chung
     /// cạnh cùng phía sau snap); b2 lọc tam giác suy biến hay ngược chiều sau snap trong tessellation CPU
     /// (`changes/WP-PATH.md` mục 10). Lưới đối chứng (hai tam giác chồng, không cạnh chung) chứng tỏ phép kiểm thấy
     /// được chồng.
+    ///
+    /// Bội ≤ 1 không đủ: lưới mất tam giác (lọc bỏ nhầm) vẫn không chồng. Nên test còn so **vùng phủ** với oracle số vòng
+    /// quấn (Oracle 2 của 6.4, [`Judge`], độc lập với lyon): ngoài khoảng an toàn, mẫu được phủ ⇔ oracle nói trong. So mọi
+    /// mẫu của [`FULL_COVERAGE_CASES`] và [`COVERAGE_SAMPLES`] mẫu ngẫu nhiên (seed cố định) của mỗi lưới khác.
     #[test]
     fn fill_meshes_never_overlap() {
         let control = Raster::from_pixels(
@@ -2075,6 +2084,10 @@ mod tests {
         let (mut meshes, mut covered) = (0, 0_usize);
         let mut kinds = BTreeMap::<&str, usize>::new();
         let (mut bad, mut failed) = (Vec::new(), Vec::new());
+        let mut sampler = Rng(0x5eed_c0fe_7a9e);
+        // Vùng phủ: mẫu so, mẫu oracle nói trong, mẫu lệch; và (mẫu so, mẫu trong) của từng ca so đủ.
+        let (mut compared, mut inside, mut lost) = (0_usize, 0_usize, Vec::<String>::new());
+        let mut full = BTreeMap::<usize, (usize, usize)>::new();
         for c in &cases {
             let raster = match &c.raster {
                 Ok(raster) => raster,
@@ -2100,16 +2113,79 @@ mod tests {
                     ));
                 }
             }
+            let judge = Judge::new(&OracleCase {
+                segs: c.segs.clone(),
+                style: None,
+                rule: c.rule,
+                scale: c.scale,
+            })
+            .expect("ca đã có lưới");
+            let every = FULL_COVERAGE_CASES.contains(&c.case);
+            let mut samples = Vec::new();
+            if every {
+                for mode in Mode::ALL {
+                    for y in 0..judge.target.height {
+                        for x in 0..judge.target.width {
+                            samples.extend((0..mode.count()).map(|s| (mode, x, y, s)));
+                        }
+                    }
+                }
+            } else {
+                for _ in 0..COVERAGE_SAMPLES {
+                    let mode = Mode::ALL[sampler.below(2)];
+                    let x = sampler.below(judge.target.width as usize) as u32;
+                    let y = sampler.below(judge.target.height as usize) as u32;
+                    samples.push((mode, x, y, sampler.below(mode.count())));
+                }
+            }
+            for (mode, x, y, s) in samples {
+                let Some((expected, m, distance)) = judge.verdict(mode, x, y, s) else {
+                    continue;
+                };
+                compared += 1;
+                inside += usize::from(expected);
+                if every {
+                    let entry = full.entry(c.case).or_default();
+                    entry.0 += 1;
+                    entry.1 += usize::from(expected);
+                }
+                if (m > 0) != expected {
+                    lost.push(format!(
+                        "ca {} {:?} scale {} {mode:?} ({x}, {y}) mẫu {s}: oracle {expected}, bội {m}, cách biên \
+                         {distance:.4}: {:?}",
+                        c.case, c.rule, c.scale, c.segs
+                    ));
+                }
+            }
         }
         eprintln!(
             "fill overlap: {meshes} lưới, {} lỗi dựng lưới, {covered} mẫu phủ, cạnh {kinds:?}, {} ca chồng",
             failed.len(),
             bad.len()
         );
+        eprintln!(
+            "fill coverage: {compared} mẫu so ({inside} oracle nói trong), so đủ (mẫu so, trong) {full:?}, {} mẫu lệch",
+            lost.len()
+        );
         // Không ca nào được phép bỏ qua: mọi ca của bộ sinh phải có lưới (lượt gate của b2: đủ 2.000).
         assert!(failed.is_empty(), "{}", failed.join("\n"));
         assert_eq!((cases.len(), meshes), (2000, 2000));
         assert!(bad.is_empty(), "{}", bad[..bad.len().min(5)].join("\n"));
+        assert!(
+            lost.is_empty(),
+            "{} mẫu lệch vùng phủ:\n{}",
+            lost.len(),
+            lost[..lost.len().min(5)].join("\n")
+        );
+        // Không qua rỗng: hai ca so đủ có mẫu trong vùng tô, và phần ngẫu nhiên so đủ nhiều mẫu.
+        for case in FULL_COVERAGE_CASES {
+            let (n, i) = full.get(&case).copied().unwrap_or_default();
+            assert!(n > 1000 && i > 100, "ca {case}: {n} mẫu so, {i} mẫu trong");
+        }
+        assert!(
+            compared > 100_000 && inside > 10_000,
+            "{compared} mẫu so, {inside} mẫu trong"
+        );
     }
 
     /// Đường con đã làm phẳng của oracle (pixel `f64`).
