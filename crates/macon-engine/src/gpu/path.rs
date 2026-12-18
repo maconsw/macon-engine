@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::geometry::Point;
 use crate::graphics::path::{
     FillRule, LineCap, LineJoin, MAX_PIXEL_COORD, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh,
-    MeshStyle, Path, Stop, WorkMeter, offset_pixels, stroke_pixel_width,
+    MeshStyle, Path, Stop, WorkMeter, check_resolution, offset_pixels, stroke_pixel_width,
 };
 use crate::memory::{CacheDesc, CacheKind, CacheLink, MemoryLedger, MemoryPressure};
 
@@ -147,9 +147,11 @@ impl<'a> PathRequest<'a> {
     /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull. Đầu vào mà tessellation từ chối
     /// (`scale` không hữu hạn dương; toạ độ tràn sau scale, cùng phép kiểm [`Path::check_pixel_range`] với
     /// tessellation; kiểu nét hay độ rộng pixel mà [`stroke_pixel_width`] từ chối, cùng hàm và cùng số học `f32` với
-    /// tessellation: các trường của `StrokeStyle` là công khai) không bao giờ cull: biên tính từ chúng sai (lề âm, hộp
-    /// bao lật) hay path đáng lẽ là lỗi, nên path phải tới đường kiểm tra lỗi của tessellation (`InvalidPath`). Dịch là
-    /// dịch pixel đã làm tròn ([`offset_pixels`]), đúng dịch bộ vẽ cộng vào đỉnh.
+    /// tessellation: các trường của `StrokeStyle` là công khai; path quá rộng so với tolerance hiệu lực
+    /// ([`Self::tolerance`]), cùng phép kiểm [`check_resolution`] với tessellation) không bao giờ cull: biên tính từ chúng
+    /// sai (lề âm, hộp bao lật) hay path đáng lẽ là lỗi, nên path phải tới đường kiểm tra lỗi của tessellation
+    /// (`InvalidPath`); kết quả vì thế không phụ thuộc chỗ đặt clip (3.3). Dịch là dịch pixel đã làm tròn
+    /// ([`offset_pixels`]), đúng dịch bộ vẽ cộng vào đỉnh.
     fn is_culled(&self) -> bool {
         let scale = self.scale;
         if !scale.is_finite() || scale <= 0.0 {
@@ -170,6 +172,11 @@ impl<'a> PathRequest<'a> {
         if self.path.check_pixel_range(scale).is_err() {
             return false;
         }
+        // Path quá rộng cho mọi tolerance (cạnh > trần × 2^20 px) cũng là lỗi dù nằm ngoài clip: cùng phép kiểm, cùng
+        // tolerance với tessellation.
+        if check_resolution(self.path.pixel_extent(scale), self.tolerance()).is_err() {
+            return false;
+        }
         let [x0, y0, x1, y1] = self.path.control_bounds();
         let [ox, oy] = offset_pixels(self.offset, scale);
         let [sx0, sy0, sx1, sy1] = self.scissor.map(f64::from);
@@ -177,6 +184,12 @@ impl<'a> PathRequest<'a> {
             || f64::from(x0 * scale) + ox - pad > sx1
             || f64::from(y1 * scale) + oy + pad < sy0
             || f64::from(y0 * scale) + oy - pad > sy1
+    }
+
+    /// Tolerance hiệu lực mà bộ vẽ tessellate path này ([`effective_tolerance`] của cạnh hộp bao pixel): dùng chung cho
+    /// tessellation và cull.
+    fn tolerance(&self) -> f32 {
+        effective_tolerance(self.path.pixel_extent(self.scale))
     }
 }
 
@@ -518,7 +531,7 @@ impl PathCache {
         self.counters.misses += 1;
         self.meter.begin_path(self.is_exempt(&key));
         self.missed = true;
-        let tolerance = effective_tolerance(request.path.pixel_extent(request.scale));
+        let tolerance = request.tolerance();
         let result =
             request
                 .path

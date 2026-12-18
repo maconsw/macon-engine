@@ -683,13 +683,7 @@ impl Prepared {
     /// tròn). Lỗi: tolerance nhỏ hơn độ phân giải theo kích thước path (`InvalidPath`), hoặc tổng
     /// bước vượt `MAX_FLATTEN_STEPS` (`Budget`).
     fn check_work(&self, tolerance: f32, extra_steps: u64) -> Result<(), Error> {
-        let floor = self.extent * MIN_RELATIVE_TOLERANCE;
-        if f64::from(tolerance) < floor {
-            return Err(Error::InvalidPath(format!(
-                "tolerance {tolerance} px is below {floor} px, the resolution of a path {} px across",
-                self.extent
-            )));
-        }
+        check_resolution(self.extent, tolerance)?;
         let total = self.steps.saturating_add(extra_steps);
         if total > MAX_FLATTEN_STEPS {
             return Err(Error::Budget(format!(
@@ -988,6 +982,19 @@ impl StrokeGeometryBuilder for Collector {
     ) -> Result<lyon::VertexId, lyon::GeometryBuilderError> {
         self.push(vertex.position().to_array())
     }
+}
+
+/// `tolerance` có phân giải được path có cạnh hộp bao `extent` pixel không (điều kiện 2 của module): `tolerance ≥
+/// MIN_RELATIVE_TOLERANCE × extent`, nếu không là `InvalidPath`. Phép kiểm DUY NHẤT, dùng chung cho tessellation và cull
+/// của bộ vẽ (`gpu/path.rs`): path quá rộng so với tolerance là lỗi của path dù nằm ngoài clip (WP-PATH 3.3).
+pub(crate) fn check_resolution(extent: f64, tolerance: f32) -> Result<(), Error> {
+    let floor = extent * MIN_RELATIVE_TOLERANCE;
+    if f64::from(tolerance) < floor {
+        return Err(Error::InvalidPath(format!(
+            "tolerance {tolerance} px is below {floor} px, the resolution of a path {extent} px across"
+        )));
+    }
+    Ok(())
 }
 
 fn check_scale_and_tolerance(scale: f32, tolerance: f32) -> Result<(), Error> {
