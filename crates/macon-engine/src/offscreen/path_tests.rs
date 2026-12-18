@@ -343,9 +343,35 @@ fn many_faint_layers_stay_in_the_blend_interval() {
     }
     let c = compare(&mut r, &list, Size::new(32.0, 32.0), 1.0);
     assert_exact("400 lớp mờ", &c);
+    // Độ nhạy của phép kiểm, tính trên tham chiếu CPU để không phụ thuộc cách bộ raster của adapter làm tròn (llvmpipe
+    // lệch khỏi giá trị chính xác nhiều hơn 3/255, WARP khớp nó): khoảng trộn phải rộng tới mức một đường làm tròn hợp lệ
+    // lệch khỏi ảnh chính xác quá dung sai, nên không thể thay bằng so ảnh chính xác ± 3/255.
+    let target = Target::new(32, 32);
+    let mut frame = Frame::new(
+        target,
+        Mode::Aliased,
+        golden_cpu::composite([0.0; 4], BACKGROUND),
+    );
+    let raster = Raster::from_pixels(
+        &[[4.0, 4.0], [28.0, 4.0], [28.0, 28.0], [4.0, 28.0]],
+        &[0, 1, 2, 0, 2, 3],
+        target,
+    );
+    let ink = path_ref::solid(faint);
+    for _ in 0..400 {
+        frame.draw(&raster, &|_, _| ink);
+    }
+    let (lo, hi) = frame.bounds();
+    let exact = frame.image();
+    let centre = 16 * 32 + 16;
+    let wider = (0..4).any(|k| {
+        hi[centre][k] > exact[centre][k].saturating_add(path_ref::PIXEL_TOLERANCE)
+            || lo[centre][k].saturating_add(path_ref::PIXEL_TOLERANCE) < exact[centre][k]
+    });
     assert!(
-        c.interval_only > 0,
-        "400 lần trộn phải có pixel chỉ qua nhờ khoảng trộn: {c:?}"
+        wider,
+        "400 lần trộn: khoảng trộn phải vượt dung sai quanh ảnh chính xác: lo {:?}, hi {:?}, chính xác {:?}",
+        lo[centre], hi[centre], exact[centre]
     );
     assert_eq!(r.gpu.path_counters().hits, 399, "một lưới dùng 400 lần");
 }
