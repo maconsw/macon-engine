@@ -1552,6 +1552,19 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - Không có test đột biến cho Oracle 2: theo nhánh (iv) oracle không đổi. Tập `known_*` khác 0 cho thấy oracle bắt được lệch
     thật của lưới.
   - Phần "chưa kiểm" của b1 vẫn còn: phép dò `b`/luật hoà/`ε_q` cho CI, NDC thật, WARP và lavapipe, so với ảnh GPU.
+- 2026-12-18, **b1: quyết định của PM sau fix1 và hai golden cuối.**
+  - **Golden #12 `path_alpha_msaa4_1x` và #13 `path_extreme_msaa4_1x`: PM đã xem và duyệt** đúng các byte (SHA-256 `fab17b34...3b00e28c`,
+    `d69f5e64...63f029a5`), thêm cùng test so golden. `tests/golden/cpu/` còn 63.181 B < 100 KiB. Hàng tô của #12 không mẫu nào trộn hai lần;
+    hàng nét có mẫu trộn hai lần ở chỗ tự cắt (C-P7); #13 có đúng một mẫu không chắc.
+  - **Phát hiện lyon (nét Round/Round phủ thừa tới 4,46 px ở tolerance 0,05): PM chấp nhận cho V1, có điều kiện.** Lý do: tham chiếu CPU
+    so GPU với **cùng lưới tam giác của lyon**, nên độ lệch của lyon so với hình học lý tưởng KHÔNG làm sai cổng GPU-so-CPU (đích của
+    b3 trở đi); đây là vấn đề chất lượng hình, tỉ lệ theo bề rộng nét (M1 tối đa 0,414 x nửa bề rộng; M2 tối đa khoảng 1,5 px trên ca đo).
+    Điều kiện: (a) b2/b3 ghi giới hạn này vào tài liệu người dùng (SDK.md) như giới hạn của V1; (b) b9 đo độ lệch trên các nét UI điển hình
+    (1 đến 4 px) và ghi số; (c) nếu số đó lộ ra mắt thường, mở bước sửa: tự làm phẳng đường cong trước khi stroke (loại M1) và xử lý nối
+    phía trong (M2). Không nới `known_*`: tập lệch chính xác 10 ca, 21 mẫu vẫn là đối chứng; đổi lyon hay cách dựng nét thì test đỏ để
+    xem lại. 5 ca phủ thiếu tới 0,65 px chưa rõ cơ chế: ghi là việc chẩn đoán còn mở của b2.
+  - **I-P8** vẫn là đích của b2 (lọc tam giác suy biến sau snap để khôi phục bội = 1); `known_overlap_cases_*` sẽ đỏ khi đó và đổi thành
+    test nghiêm ngặt.
 - Kết quả b2–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)

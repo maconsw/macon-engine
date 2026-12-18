@@ -29,9 +29,9 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use crate::geometry::Color;
+use crate::geometry::{Color, Point};
 use crate::graphics::golden_cpu::{SAMPLE_UNIT, STANDARD_POSITIONS};
-use crate::graphics::path::Mesh;
+use crate::graphics::path::{FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, StrokeStyle};
 
 /// Số bit điểm con của snap đỉnh (b0, llvmpipe home1: `b = 8`, làm tròn gần nhất).
 pub(crate) const SNAP_BITS: u32 = 8;
@@ -720,6 +720,264 @@ pub(crate) fn golden_cells(scale: f32, mode: Mode) -> Frame {
         frame.draw(&Raster::from_mesh(&mesh, target), &|_, _| ink);
     }
     frame
+}
+
+/// Path của một ô golden #12/#13, dựng bởi `build` (dp).
+fn cell_path(build: impl FnOnce(&mut PathBuilder)) -> Path {
+    let mut b = PathBuilder::new();
+    build(&mut b);
+    b.finish().expect("path golden")
+}
+
+/// Ảnh tham chiếu 1x của các lưới `layers` (lưới, màu), cùng cỡ đích với sáu ô `path_*` (3 × 2 ô `PATH_CELL` dp), mỗi
+/// lưới một lần vẽ theo thứ tự.
+fn one_x_frame(layers: Vec<(Mesh, Color)>, mode: Mode) -> Frame {
+    use crate::graphics::golden_cpu;
+    let (width, height) = golden_cpu::path_image_size(1.0);
+    let target = Target::new(width, height);
+    let background = golden_cpu::composite([0.0; 4], golden_cpu::BACKGROUND);
+    let mut frame = Frame::new(target, mode, background);
+    for (mesh, color) in layers {
+        let src = solid(color);
+        frame.draw(&Raster::from_mesh(&mesh, target), &|_, _| src);
+    }
+    frame
+}
+
+/// Điểm `(x, y)` dp của ô `cell` (thứ tự hàng, 3 cột như `path_*`).
+fn in_cell(cell: usize, x: f32, y: f32) -> Point {
+    use crate::graphics::golden_cpu::{PATH_CELL, PATH_COLS};
+    Point::new(
+        (cell % PATH_COLS) as f32 * PATH_CELL + x,
+        (cell / PATH_COLS) as f32 * PATH_CELL + y,
+    )
+}
+
+/// Tolerance làm phẳng của các ô golden (như `golden_cpu::path_meshes`).
+const CELL_TOLERANCE: f32 = 0.05;
+
+/// Golden #12 `path_alpha_msaa4_1x` (6.2, C-P7): mực `PATH_INK` alpha 0,5 ở 1x. Hàng trên là tô (mỗi mẫu trộn một lần):
+/// sao EvenOdd (lỗ giữa); hai vuông lồng NonZero, vuông trong ngược chiều (lỗ); hai vuông lồng NonZero cùng chiều (vùng
+/// trong quấn 2 lần, vẫn một lớp). Hàng dưới là nét, chỗ tự cắt và phía trong chỗ nối trộn hai lần (sẫm hơn): polyline tự
+/// cắt nét 4 dp Miter/Butt; cùng polyline Round/Round; vòng Bézier bậc 3 tự cắt nét 3 dp Round/Round.
+pub(crate) fn alpha_cells(mode: Mode) -> Frame {
+    use crate::graphics::golden_cpu::PATH_INK;
+    let ink = Color::new(PATH_INK.r, PATH_INK.g, PATH_INK.b, 0.5);
+    let star = cell_path(|b| {
+        let vertex = |i: usize| {
+            let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0;
+            in_cell(0, 20.0 + 16.0 * angle.cos(), 20.0 + 16.0 * angle.sin())
+        };
+        b.move_to(vertex(0));
+        for step in 1..5 {
+            b.line_to(vertex(step * 2 % 5));
+        }
+        b.close();
+    });
+    let squares = |cell: usize, reversed: bool| {
+        cell_path(|b| {
+            let p = |x: f32, y: f32| in_cell(cell, x, y);
+            b.move_to(p(6.0, 6.0))
+                .line_to(p(34.0, 6.0))
+                .line_to(p(34.0, 34.0))
+                .line_to(p(6.0, 34.0))
+                .close();
+            b.move_to(p(14.0, 14.0));
+            if reversed {
+                b.line_to(p(14.0, 26.0))
+                    .line_to(p(26.0, 26.0))
+                    .line_to(p(26.0, 14.0));
+            } else {
+                b.line_to(p(26.0, 14.0))
+                    .line_to(p(26.0, 26.0))
+                    .line_to(p(14.0, 26.0));
+            }
+            b.close();
+        })
+    };
+    let crossing = |cell: usize| {
+        cell_path(|b| {
+            let p = |x: f32, y: f32| in_cell(cell, x, y);
+            b.move_to(p(6.0, 32.0))
+                .line_to(p(34.0, 8.0))
+                .line_to(p(34.0, 32.0))
+                .line_to(p(6.0, 8.0));
+        })
+    };
+    let lp = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(5, x, y);
+        b.move_to(p(6.0, 32.0))
+            .cubic_to(p(50.0, -4.0), p(-10.0, -4.0), p(34.0, 32.0));
+    });
+    let miter = StrokeStyle::new(4.0).expect("style");
+    let round = |width: f32| {
+        StrokeStyle::new(width)
+            .expect("style")
+            .with_join(LineJoin::Round)
+            .with_cap(LineCap::Round)
+    };
+    let fill = |path: &Path, rule| path.fill_mesh(rule, 1.0, CELL_TOLERANCE).expect("mesh");
+    let stroke = |path: &Path, style: &StrokeStyle| {
+        path.stroke_mesh(style, 1.0, CELL_TOLERANCE).expect("mesh")
+    };
+    let layers = vec![
+        fill(&star, FillRule::EvenOdd),
+        fill(&squares(1, true), FillRule::NonZero),
+        fill(&squares(2, false), FillRule::NonZero),
+        stroke(&crossing(3), &miter),
+        stroke(&crossing(4), &round(4.0)),
+        stroke(&lp, &round(3.0)),
+    ];
+    one_x_frame(layers.into_iter().map(|m| (m, ink)).collect(), mode)
+}
+
+/// Golden #13 `path_extreme_msaa4_1x` (6.2): mực `PATH_INK` đặc ở 1x. Ô: 16 hình nhỏ hơn 1 px (vuông và tam giác cạnh
+/// 0,25–0,95 dp, lệch điểm con khác nhau); nét 0,25 px (ngang, dọc, chéo, gần ngang, cong); đoạn độ dài 0 (chấm tròn,
+/// chấm vuông, polyline có đoạn 0 ở giữa); điểm lặp (tô và nét Bevel); đường con một điểm xen kẽ (tô và nét); toạ độ lẻ
+/// 1/3 px (tô và nét).
+pub(crate) fn extreme_cells(mode: Mode) -> Frame {
+    use crate::graphics::golden_cpu::PATH_INK;
+    let tiny = cell_path(|b| {
+        let offsets = [0.0, 0.3, 0.55, 0.8];
+        let sizes = [0.25, 0.5, 0.75, 0.95];
+        for (j, (&shift, &s)) in offsets.iter().zip(&sizes).enumerate() {
+            for (i, &lift) in offsets.iter().enumerate() {
+                let (x, y) = (5.0 + 8.0 * i as f32 + shift, 5.0 + 8.0 * j as f32 + lift);
+                b.move_to(in_cell(0, x, y)).line_to(in_cell(0, x + s, y));
+                if i % 2 == 0 {
+                    b.line_to(in_cell(0, x + s, y + s));
+                }
+                b.line_to(in_cell(0, x, y + s)).close();
+            }
+        }
+    });
+    let hairlines = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(1, x, y);
+        b.move_to(p(4.0, 6.5)).line_to(p(36.0, 6.5));
+        b.move_to(p(6.5, 10.0)).line_to(p(6.5, 36.0));
+        b.move_to(p(10.0, 12.0)).line_to(p(36.0, 30.0));
+        b.move_to(p(10.0, 34.0)).line_to(p(36.0, 30.5));
+        b.move_to(p(10.0, 16.0))
+            .quad_to(p(24.0, 40.0), p(36.0, 14.0));
+    });
+    let dots = |cap: LineCap, x0: f32| {
+        cell_path(|b| {
+            let p = |x: f32, y: f32| in_cell(2, x0 + x, y);
+            b.move_to(p(0.0, 8.0)).line_to(p(0.0, 8.0));
+            b.move_to(p(8.0, 8.0))
+                .line_to(p(8.0, 8.0))
+                .line_to(p(8.0, 8.0));
+            b.move_to(p(0.0, 20.0 + x0 / 2.0))
+                .line_to(p(8.0, 20.0 + x0 / 2.0))
+                .line_to(p(8.0, 20.0 + x0 / 2.0))
+                .line_to(p(14.0, 34.0));
+        })
+        .stroke_mesh(
+            &StrokeStyle::new(3.0)
+                .expect("style")
+                .with_join(LineJoin::Round)
+                .with_cap(cap),
+            1.0,
+            CELL_TOLERANCE,
+        )
+        .expect("mesh")
+    };
+    let repeated_fill = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(3, x, y);
+        b.move_to(p(4.0, 4.0))
+            .line_to(p(4.0, 4.0))
+            .line_to(p(36.0, 4.0))
+            .line_to(p(36.0, 4.0))
+            .line_to(p(30.0, 20.0))
+            .line_to(p(18.0, 14.0))
+            .line_to(p(18.0, 14.0))
+            .line_to(p(4.0, 20.0))
+            .close();
+    });
+    let repeated_stroke = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(3, x, y);
+        b.move_to(p(4.0, 36.0))
+            .line_to(p(14.0, 26.0))
+            .line_to(p(14.0, 26.0))
+            .line_to(p(14.0, 26.0))
+            .line_to(p(24.0, 36.0))
+            .line_to(p(36.0, 26.0))
+            .line_to(p(36.0, 26.0));
+    });
+    let lone_fill = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(4, x, y);
+        b.move_to(p(4.0, 4.0));
+        b.move_to(p(6.0, 6.0))
+            .line_to(p(18.0, 6.0))
+            .line_to(p(12.0, 18.0))
+            .close();
+        b.move_to(p(22.0, 4.0));
+        b.move_to(p(24.0, 6.0))
+            .line_to(p(36.0, 6.0))
+            .line_to(p(30.0, 18.0))
+            .close();
+        b.move_to(p(20.0, 20.0));
+        b.move_to(p(6.0, 24.0))
+            .line_to(p(18.0, 24.0))
+            .line_to(p(12.0, 36.0))
+            .close();
+        b.move_to(p(30.0, 30.0));
+    });
+    let lone_stroke = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(4, x, y);
+        b.move_to(p(22.0, 24.0));
+        b.move_to(p(24.0, 26.0)).line_to(p(36.0, 26.0));
+        b.move_to(p(26.0, 36.0));
+        b.move_to(p(24.0, 30.0)).line_to(p(36.0, 34.0));
+    });
+    let third = |v: f32, k: f32| v + k / 3.0;
+    let thirds_fill = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(5, x, y);
+        b.move_to(p(third(4.0, 1.0), third(4.0, 2.0)))
+            .line_to(p(third(22.0, 2.0), third(6.0, 1.0)))
+            .line_to(p(third(20.0, 1.0), third(22.0, 1.0)))
+            .line_to(p(third(6.0, 2.0), third(20.0, 2.0)))
+            .close();
+    });
+    let thirds_stroke = cell_path(|b| {
+        let p = |x: f32, y: f32| in_cell(5, x, y);
+        b.move_to(p(third(24.0, 1.0), third(26.0, 2.0)))
+            .line_to(p(third(36.0, 2.0), third(30.0, 1.0)))
+            .line_to(p(third(26.0, 2.0), third(36.0, 1.0)));
+    });
+    let hair = StrokeStyle::new(0.25).expect("style");
+    let one = StrokeStyle::new(1.0).expect("style");
+    let fill = |path: &Path| {
+        path.fill_mesh(FillRule::NonZero, 1.0, CELL_TOLERANCE)
+            .expect("mesh")
+    };
+    let stroke = |path: &Path, style: &StrokeStyle| {
+        path.stroke_mesh(style, 1.0, CELL_TOLERANCE).expect("mesh")
+    };
+    let layers = vec![
+        fill(&tiny),
+        stroke(&hairlines, &hair),
+        dots(LineCap::Round, 0.0),
+        dots(LineCap::Square, 20.0),
+        fill(&repeated_fill),
+        stroke(
+            &repeated_stroke,
+            &StrokeStyle::new(2.0)
+                .expect("style")
+                .with_join(LineJoin::Bevel),
+        ),
+        fill(&lone_fill),
+        stroke(
+            &lone_stroke,
+            &StrokeStyle::new(1.5)
+                .expect("style")
+                .with_join(LineJoin::Round)
+                .with_cap(LineCap::Round),
+        ),
+        fill(&thirds_fill),
+        stroke(&thirds_stroke, &one),
+    ];
+    one_x_frame(layers.into_iter().map(|m| (m, PATH_INK)).collect(), mode)
 }
 
 mod tests {
@@ -2354,6 +2612,37 @@ mod tests {
                     5,
                 );
             }
+        }
+    }
+
+    /// Golden #12 `path_alpha_msaa4_1x` và #13 `path_extreme_msaa4_1x` (6.2): ảnh tham chiếu X4 ở 1x, so như `path_*`
+    /// (`CPU_TOLERANCE`, ngoại lệ 5‰). Ở #12: hàng tô không mẫu nào bị phủ hai lần, hàng nét có mẫu bị phủ hai lần (C-P7).
+    /// Ảnh do PM duyệt; không sinh lại bằng `MACON_UPDATE_GOLDEN` khi chưa được duyệt.
+    #[test]
+    fn path_reference_matches_alpha_and_extreme_goldens() {
+        let alpha = alpha_cells(Mode::Msaa4);
+        let (mut fill_twice, mut stroke_twice) = (0, 0);
+        for y in 0..alpha.target.height {
+            for x in 0..alpha.target.width {
+                for s in 0..Mode::Msaa4.count() {
+                    if alpha.coverage(x, y, s) > 1 {
+                        if (y as f32) < golden_cpu::PATH_CELL {
+                            fill_twice += 1;
+                        } else {
+                            stroke_twice += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(fill_twice, 0, "tô trộn hai lần");
+        assert!(stroke_twice > 0, "nét tự cắt không trộn hai lần");
+        for (name, frame) in [
+            ("path_alpha_msaa4_1x.png", alpha),
+            ("path_extreme_msaa4_1x.png", extreme_cells(Mode::Msaa4)),
+        ] {
+            let rgba = frame.image().concat();
+            golden_cpu::check(name, frame.target.width, frame.target.height, &rgba, 5);
         }
     }
 }
