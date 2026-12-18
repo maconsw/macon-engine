@@ -8,15 +8,20 @@ use std::collections::HashMap;
 
 use crate::error::Error;
 use crate::geometry::Point;
-use crate::graphics::path::{Mesh, MeshStyle, Path};
+use crate::graphics::path::{
+    FillRule, LineCap, LineJoin, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh, MeshStyle, Path,
+    Stop, WorkMeter,
+};
 use crate::memory::MemoryPressure;
 
 /// Tolerance làm phẳng (pixel vật lý), cùng hằng với golden CPU.
 pub(crate) const TOLERANCE_PX: f32 = 0.05;
 /// Trần byte của cache lưới khi không có tập đang dùng lớn hơn (3.4).
 pub(crate) const PATH_CACHE_BYTES: u64 = 8 << 20;
-/// Byte tính cho mỗi mục cache ngoài payload (khoá, giá trị, nút bảng băm, thứ tự LRU).
-pub(crate) const PATH_ENTRY_BYTES: u64 = 128;
+/// Byte tính cho mỗi mục cache ngoài payload (khoá, giá trị, nút bảng băm, thứ tự LRU). Chốt ở b2: cận dưới
+/// `size_of` khoá + mục + hai từ của bảng băm là 168 B trên 64 bit (test `cache_charges_capacity_and_entry_overhead`
+/// in số này); bảng băm còn một byte điều khiển mỗi ô và tải tối đa 7/8, nên lấy 256.
+pub(crate) const PATH_ENTRY_BYTES: u64 = 256;
 /// Ngân sách công tessellation của một khung (mục 7, chốt ở b0).
 pub(crate) const FRAME_TESSELLATION_UNITS: u64 = 4_000_000;
 /// Path đã bị hoãn chừng ấy khung liền thì được chạy bất kể ngân sách (chống bỏ đói, 3.5).
@@ -28,17 +33,25 @@ pub(crate) const INDEX_BYTES: u64 = 4;
 /// Byte một bản ghi path trong buffer paint của lớp.
 pub(crate) const RECORD_BYTES: u64 = 32;
 
+/// Lề cull (pixel): đỉnh của lưới có thể lệch khỏi hộp bao điểm điều khiển vì sai số `f32`; cull chỉ là tối ưu
+/// nên lề rộng không sai.
+const CULL_MARGIN_PX: f64 = 1.0;
+
 /// Tolerance hiệu lực cho path có cạnh hộp bao `extent_px` pixel: `max(TOLERANCE_PX, extent × 2^−20 × 1,01)`,
 /// kẹp `MAX_TOLERANCE` (3.3).
 pub(crate) fn effective_tolerance(extent_px: f64) -> f32 {
-    let _ = extent_px;
-    todo!()
+    let relative = extent_px * MIN_RELATIVE_TOLERANCE * 1.01;
+    f64::from(TOLERANCE_PX)
+        .max(relative)
+        .min(f64::from(MAX_TOLERANCE)) as f32
 }
 
 /// Byte khung của một path có `vertices` đỉnh và `indices` chỉ số: `12·V + 4·I + 32` (3.5), bão hoà.
 pub(crate) fn frame_bytes(vertices: u64, indices: u64) -> u64 {
-    let _ = (vertices, indices);
-    todo!()
+    VERTEX_BYTES
+        .saturating_mul(vertices)
+        .saturating_add(INDEX_BYTES.saturating_mul(indices))
+        .saturating_add(RECORD_BYTES)
 }
 
 /// Khoá cache (3.4): `PathId`, bit của kiểu, bit của `scale`, bit của tolerance xin (tolerance hiệu lực là hàm
@@ -52,9 +65,43 @@ pub(crate) struct PathKey {
 }
 
 impl PathKey {
+    /// Khoá của `path` vẽ theo `style` ở `scale`. Khoá dùng `PathId`, KHÔNG dùng địa chỉ dữ liệu: địa chỉ của path
+    /// đã thả có thể được cấp lại cho path mới (PA-33).
     pub(crate) fn new(path: &Path, style: &MeshStyle, scale: f32) -> Self {
-        let _ = (path, style, scale);
-        todo!()
+        let style = match style {
+            MeshStyle::Fill(rule) => {
+                let rule = match rule {
+                    FillRule::NonZero => 0,
+                    FillRule::EvenOdd => 1,
+                };
+                [0, rule, 0, 0, 0]
+            }
+            MeshStyle::Stroke(stroke) => {
+                let join = match stroke.join {
+                    LineJoin::Miter => 0,
+                    LineJoin::Round => 1,
+                    LineJoin::Bevel => 2,
+                };
+                let cap = match stroke.cap {
+                    LineCap::Butt => 0,
+                    LineCap::Round => 1,
+                    LineCap::Square => 2,
+                };
+                [
+                    1,
+                    stroke.width.to_bits(),
+                    stroke.miter_limit.to_bits(),
+                    join,
+                    cap,
+                ]
+            }
+        };
+        Self {
+            id: path.id(),
+            style,
+            scale: scale.to_bits(),
+            tolerance: TOLERANCE_PX.to_bits(),
+        }
     }
 }
 
@@ -80,6 +127,30 @@ impl<'a> PathRequest<'a> {
             scissor: [-1.0e9, -1.0e9, 1.0e9, 1.0e9],
         }
     }
+
+    /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới nửa độ rộng nét × `max(miter_limit, √2)` và lề
+    /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull.
+    fn is_culled(&self) -> bool {
+        let scale = self.scale;
+        let pad = CULL_MARGIN_PX
+            + match &self.style {
+                MeshStyle::Fill(_) => 0.0,
+                MeshStyle::Stroke(stroke) => {
+                    f64::from(stroke.width) * f64::from(scale) / 2.0
+                        * f64::from(stroke.miter_limit).max(std::f64::consts::SQRT_2)
+                }
+            };
+        let [x0, y0, x1, y1] = self.path.control_bounds();
+        let (ox, oy) = (
+            f64::from(self.offset.x) * f64::from(scale),
+            f64::from(self.offset.y) * f64::from(scale),
+        );
+        let [sx0, sy0, sx1, sy1] = self.scissor.map(f64::from);
+        f64::from(x1 * scale) + ox + pad < sx0
+            || f64::from(x0 * scale) + ox - pad > sx1
+            || f64::from(y1 * scale) + oy + pad < sy0
+            || f64::from(y0 * scale) + oy - pad > sy1
+    }
 }
 
 /// Lưới trong cache: pixel vật lý, `offset = 0`, kèm hộp bao.
@@ -90,6 +161,7 @@ pub(crate) struct CachedMesh {
 }
 
 impl CachedMesh {
+    /// Lưới (pixel vật lý, `offset = 0`).
     pub(crate) fn mesh(&self) -> &Mesh {
         &self.mesh
     }
@@ -97,6 +169,46 @@ impl CachedMesh {
     /// Hộp bao `[min_x, min_y, max_x, max_y]` của lưới (pixel vật lý, `offset = 0`).
     pub(crate) fn bounds(&self) -> [f32; 4] {
         self.bounds
+    }
+
+    fn new(mut mesh: Mesh) -> Self {
+        mesh.positions.shrink_to_fit();
+        mesh.indices.shrink_to_fit();
+        let bounds = if mesh.positions.is_empty() {
+            [0.0; 4]
+        } else {
+            mesh.positions.iter().fold(
+                [
+                    f32::INFINITY,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                ],
+                |b, p| {
+                    [
+                        b[0].min(p[0]),
+                        b[1].min(p[1]),
+                        b[2].max(p[0]),
+                        b[3].max(p[1]),
+                    ]
+                },
+            )
+        };
+        Self { mesh, bounds }
+    }
+
+    fn counts(&self) -> (u64, u64) {
+        (
+            self.mesh.positions.len() as u64,
+            self.mesh.indices.len() as u64,
+        )
+    }
+
+    /// Byte tính vào trần (3.4): `8·capacity(positions) + 4·capacity(indices) + PATH_ENTRY_BYTES`.
+    fn bytes(&self) -> u64 {
+        8 * self.mesh.positions.capacity() as u64
+            + 4 * self.mesh.indices.capacity() as u64
+            + PATH_ENTRY_BYTES
     }
 }
 
@@ -128,14 +240,79 @@ pub(crate) struct PathCounters {
     pub(crate) indices: u64,
 }
 
+/// Giá trị của một mục cache.
+#[derive(Debug)]
+enum Value {
+    /// Lưới.
+    Mesh(CachedMesh),
+    /// Lỗi tất định (không gồm hoãn).
+    Failed(Error),
+    /// Lưới bị từ chối chỗ cả một khung: chỉ giữ cỡ để khung sau xin chỗ trước khi tessellate lại.
+    Size { vertices: u64, indices: u64 },
+}
+
+#[derive(Debug)]
+struct Entry {
+    value: Value,
+    /// Byte hạch toán của mục.
+    bytes: u64,
+    /// Công của lần tessellate đã cho giá trị này.
+    units: u64,
+    /// Khung dùng gần nhất; bằng khung hiện tại là được ghim.
+    last_used: u64,
+    /// Thứ tự thêm vào, phá hoà khi thu hồi LRU.
+    order: u64,
+    /// Trong khung `last_used`: có lần dùng được nhận chỗ / bị từ chối chỗ.
+    admitted: bool,
+    refused: bool,
+}
+
+/// Path bị hoãn ở các khung liền nhau.
+#[derive(Debug, Clone, Copy)]
+struct Deferral {
+    /// Số khung liền bị hoãn.
+    count: u32,
+    /// Thứ tự lần hoãn đầu (nhỏ là cũ).
+    seq: u64,
+    /// Có được vẽ (và hoãn) trong khung hiện tại.
+    seen: bool,
+}
+
+/// Kết quả tra cache, trước khi chạy tessellation.
+enum Lookup {
+    Mesh,
+    Refused,
+    Failed(Error),
+    Size {
+        vertices: u64,
+        indices: u64,
+        units: u64,
+    },
+    Miss,
+}
+
 /// Cache lưới path qua khung (3.4, 3.5).
 #[derive(Debug)]
 pub(crate) struct PathCache {
-    entries: HashMap<PathKey, ()>,
+    entries: HashMap<PathKey, Entry>,
+    deferrals: HashMap<PathKey, Deferral>,
     cap: u64,
+    bytes: u64,
+    /// Số khung đã bắt đầu.
+    frame: u64,
+    next_order: u64,
+    next_seq: u64,
+    meter: WorkMeter,
+    /// Đã có path trượt trong khung (path trượt đầu tiên được miễn ngân sách).
+    missed: bool,
+    /// Path bị hoãn lâu nhất đã tới `DEFER_MAX`: được chạy bất kể ngân sách ở khung này.
+    starved: Option<PathKey>,
+    pressure: MemoryPressure,
+    counters: PathCounters,
 }
 
 impl PathCache {
+    /// Cache trần [`PATH_CACHE_BYTES`].
     pub(crate) fn new() -> Self {
         Self::with_cap(PATH_CACHE_BYTES)
     }
@@ -144,14 +321,32 @@ impl PathCache {
     pub(crate) fn with_cap(cap: u64) -> Self {
         Self {
             entries: HashMap::new(),
+            deferrals: HashMap::new(),
             cap,
+            bytes: 0,
+            frame: 0,
+            next_order: 0,
+            next_seq: 0,
+            meter: WorkMeter::unlimited(),
+            missed: false,
+            starved: None,
+            pressure: MemoryPressure::Normal,
+            counters: PathCounters::default(),
         }
     }
 
     /// Đầu khung; `budget` = ngân sách công (`None`: không có, như offscreen).
     pub(crate) fn begin_frame(&mut self, budget: Option<u64>) {
-        let _ = budget;
-        todo!()
+        self.frame += 1;
+        self.meter = budget.map_or_else(WorkMeter::unlimited, WorkMeter::frame);
+        self.missed = false;
+        self.counters = PathCounters::default();
+        self.starved = self
+            .deferrals
+            .iter()
+            .filter(|(_, d)| d.count >= DEFER_MAX)
+            .min_by_key(|(_, d)| d.seq)
+            .map(|(key, _)| *key);
     }
 
     /// Vẽ một path: cull, tra cache, tessellate trong ngân sách, xin chỗ bằng `admit(byte khung)`.
@@ -160,34 +355,253 @@ impl PathCache {
         request: &PathRequest<'_>,
         admit: &mut dyn FnMut(u64) -> bool,
     ) -> Drawn<'_> {
-        let _ = (request, admit);
-        todo!()
+        if request.is_culled() {
+            self.counters.culled += 1;
+            return Drawn::Culled;
+        }
+        let key = PathKey::new(request.path, &request.style, request.scale);
+        let lookup = match self.entries.get_mut(&key) {
+            None => Lookup::Miss,
+            Some(entry) => {
+                if entry.last_used != self.frame {
+                    entry.last_used = self.frame;
+                    entry.admitted = false;
+                    entry.refused = false;
+                }
+                match &entry.value {
+                    Value::Mesh(cached) => {
+                        self.counters.hits += 1;
+                        let (vertices, indices) = cached.counts();
+                        if admit(frame_bytes(vertices, indices)) {
+                            entry.admitted = true;
+                            self.counters.vertices += vertices;
+                            self.counters.indices += indices;
+                            Lookup::Mesh
+                        } else {
+                            entry.refused = true;
+                            Lookup::Refused
+                        }
+                    }
+                    Value::Failed(error) => {
+                        self.counters.hits += 1;
+                        Lookup::Failed(error.clone())
+                    }
+                    Value::Size { vertices, indices } => Lookup::Size {
+                        vertices: *vertices,
+                        indices: *indices,
+                        units: entry.units,
+                    },
+                }
+            }
+        };
+        match lookup {
+            Lookup::Mesh => self.mesh_at(&key),
+            Lookup::Refused => Drawn::Refused,
+            Lookup::Failed(error) => Drawn::Failed(error),
+            Lookup::Miss => self.tessellate(request, key, admit, false),
+            Lookup::Size {
+                vertices,
+                indices,
+                units,
+            } => {
+                // Biết trước công và cỡ: hoãn nếu công không vừa, rồi xin chỗ, rồi mới tessellate lại.
+                self.meter.begin_path(self.is_exempt(&key));
+                if !self.meter.fits_frame(units) {
+                    self.counters.misses += 1;
+                    return self.defer(key);
+                }
+                if !admit(frame_bytes(vertices, indices)) {
+                    self.counters.hits += 1;
+                    if let Some(entry) = self.entries.get_mut(&key) {
+                        entry.refused = true;
+                    }
+                    return Drawn::Refused;
+                }
+                self.tessellate(request, key, admit, true)
+            }
+        }
+    }
+
+    /// Path trượt đầu tiên của khung và path bị bỏ đói được chạy bất kể ngân sách khung.
+    fn is_exempt(&self, key: &PathKey) -> bool {
+        !self.missed || self.starved == Some(*key)
+    }
+
+    /// Tessellate path trượt (hay mục cỡ, `admitted` = đã nhận chỗ) và lưu kết quả, trừ khi bị hoãn.
+    fn tessellate(
+        &mut self,
+        request: &PathRequest<'_>,
+        key: PathKey,
+        admit: &mut dyn FnMut(u64) -> bool,
+        admitted: bool,
+    ) -> Drawn<'_> {
+        self.counters.misses += 1;
+        self.meter.begin_path(self.is_exempt(&key));
+        self.missed = true;
+        let tolerance = effective_tolerance(request.path.pixel_extent(request.scale));
+        let result =
+            request
+                .path
+                .tessellate(&request.style, request.scale, tolerance, &mut self.meter);
+        let units = self.meter.path_units();
+        match result {
+            Err(Stop::Deferred) => self.defer(key),
+            Err(Stop::Failed(error)) => {
+                self.ran(key);
+                self.insert(key, Value::Failed(error.clone()), units, false);
+                Drawn::Failed(error)
+            }
+            Ok(mesh) => {
+                self.ran(key);
+                let cached = CachedMesh::new(mesh);
+                let (vertices, indices) = cached.counts();
+                let admitted = admitted || admit(frame_bytes(vertices, indices));
+                if admitted {
+                    self.counters.vertices += vertices;
+                    self.counters.indices += indices;
+                }
+                self.insert(key, Value::Mesh(cached), units, admitted);
+                if admitted {
+                    self.mesh_at(&key)
+                } else {
+                    Drawn::Refused
+                }
+            }
+        }
+    }
+
+    /// Ghi một lần hoãn của `key` (đếm một lần mỗi khung).
+    fn defer(&mut self, key: PathKey) -> Drawn<'_> {
+        self.counters.deferred += 1;
+        let next_seq = &mut self.next_seq;
+        let deferral = self.deferrals.entry(key).or_insert_with(|| {
+            *next_seq += 1;
+            Deferral {
+                count: 0,
+                seq: *next_seq,
+                seen: false,
+            }
+        });
+        if !deferral.seen {
+            deferral.seen = true;
+            deferral.count = deferral.count.saturating_add(1);
+        }
+        Drawn::Deferred
+    }
+
+    /// `key` đã chạy xong (có lưới hay lỗi): không còn bị hoãn.
+    fn ran(&mut self, key: PathKey) {
+        self.deferrals.remove(&key);
+        if self.starved == Some(key) {
+            self.starved = None;
+        }
+    }
+
+    fn insert(&mut self, key: PathKey, value: Value, units: u64, admitted: bool) {
+        let bytes = match &value {
+            Value::Mesh(cached) => cached.bytes(),
+            Value::Failed(_) | Value::Size { .. } => PATH_ENTRY_BYTES,
+        };
+        // Chỉ lưới bị từ chối chỗ mới thành mục cỡ cuối khung.
+        let refused = matches!(value, Value::Mesh(_)) && !admitted;
+        self.next_order += 1;
+        let entry = Entry {
+            value,
+            bytes,
+            units,
+            last_used: self.frame,
+            order: self.next_order,
+            admitted,
+            refused,
+        };
+        self.bytes += bytes;
+        if let Some(old) = self.entries.insert(key, entry) {
+            self.bytes -= old.bytes;
+        }
+    }
+
+    fn mesh_at(&self, key: &PathKey) -> Drawn<'_> {
+        match self.entries.get(key).map(|entry| &entry.value) {
+            Some(Value::Mesh(cached)) => Drawn::Mesh(cached),
+            _ => Drawn::Refused,
+        }
     }
 
     /// Cuối khung: đổi lưới bị từ chối cả khung thành mục cỡ, thu hồi LRU ngoài tập đang dùng.
     pub(crate) fn end_frame(&mut self) {
-        todo!()
+        for entry in self.entries.values_mut() {
+            if entry.last_used != self.frame || entry.admitted || !entry.refused {
+                continue;
+            }
+            if let Value::Mesh(cached) = &entry.value {
+                let (vertices, indices) = cached.counts();
+                entry.value = Value::Size { vertices, indices };
+                self.bytes -= entry.bytes;
+                entry.bytes = PATH_ENTRY_BYTES;
+                self.bytes += entry.bytes;
+            }
+        }
+        // Path không được vẽ (hay không bị hoãn) ở khung này: đếm lại từ đầu nếu sau này bị hoãn.
+        self.deferrals
+            .retain(|_, deferral| std::mem::take(&mut deferral.seen));
+        self.evict_to(self.cap);
     }
 
-    /// Mức áp lực bộ nhớ; hành động chỉ khi chuyển mức.
+    /// Thu hồi mục không dùng ở khung gần nhất, cũ nhất trước, tới khi byte ≤ `cap` hay hết mục không ghim.
+    fn evict_to(&mut self, cap: u64) {
+        if self.bytes <= cap {
+            return;
+        }
+        let mut unpinned: Vec<(u64, u64, PathKey)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.last_used != self.frame)
+            .map(|(key, entry)| (entry.last_used, entry.order, *key))
+            .collect();
+        unpinned.sort_unstable_by_key(|(last_used, order, _)| (*last_used, *order));
+        for (_, _, key) in unpinned {
+            if self.bytes <= cap {
+                break;
+            }
+            if let Some(entry) = self.entries.remove(&key) {
+                self.bytes -= entry.bytes;
+            }
+        }
+    }
+
+    /// Mức áp lực bộ nhớ; hành động chỉ khi chuyển mức: `Low` thu hồi mọi mục không dùng ở khung gần nhất,
+    /// `Hidden` xoá hết.
     pub(crate) fn set_pressure(&mut self, pressure: MemoryPressure) {
-        let _ = pressure;
-        todo!()
+        if pressure == self.pressure {
+            return;
+        }
+        self.pressure = pressure;
+        match pressure {
+            MemoryPressure::Low => self.evict_to(0),
+            MemoryPressure::Hidden => {
+                self.entries.clear();
+                self.bytes = 0;
+            }
+            _ => {}
+        }
     }
 
     /// Byte đang hạch toán (`path_cache_bytes`).
     pub(crate) fn bytes(&self) -> u64 {
-        todo!()
+        self.bytes
     }
 
     /// Số mục.
     pub(crate) fn entries(&self) -> usize {
-        todo!()
+        self.entries.len()
     }
 
-    /// Bộ đếm của khung gần nhất.
+    /// Bộ đếm của khung gần nhất (hay đang vẽ).
     pub(crate) fn counters(&self) -> PathCounters {
-        todo!()
+        PathCounters {
+            units: self.meter.used(),
+            ..self.counters
+        }
     }
 }
 
@@ -200,39 +614,44 @@ thread_local! {
 /// Đăng ký địa chỉ giả `address` cho `PathId` của `path` (chỉ test).
 #[cfg(test)]
 pub(crate) fn register_cache_address(path: &Path, address: usize) {
-    let _ = (path, address);
-    todo!()
+    FAKE_ADDRESSES.with(|map| map.borrow_mut().insert(path.id(), address));
 }
 
 /// Địa chỉ giả đã đăng ký cho `PathId` của `path`, không có thì địa chỉ khối dữ liệu (chỉ test). Mã sản phẩm
 /// không gọi; chỉ bản vá đột biến PA-33 gọi.
 #[cfg(test)]
 pub(crate) fn cache_address(path: &Path) -> usize {
-    let _ = path;
-    todo!()
+    FAKE_ADDRESSES
+        .with(|map| map.borrow().get(&path.id()).copied())
+        .unwrap_or_else(|| path.data_address())
 }
 
 /// Cận dưới của `PATH_ENTRY_BYTES`: khoá + mục + hai từ của bảng băm (chỉ test).
 #[cfg(test)]
 fn entry_overhead_floor() -> usize {
-    todo!()
+    size_of::<PathKey>() + size_of::<Entry>() + 2 * size_of::<usize>()
 }
 
 #[cfg(test)]
 impl PathCache {
     /// Tổng byte tính lại từ từng mục.
     fn recount(&self) -> u64 {
-        todo!()
+        self.entries.values().map(|entry| entry.bytes).sum()
     }
 
     /// `B_dùng`: byte hạch toán của các mục dùng ở khung gần nhất.
     fn used_bytes(&self) -> u64 {
-        todo!()
+        self.entries
+            .values()
+            .filter(|entry| entry.last_used == self.frame)
+            .map(|entry| entry.bytes)
+            .sum()
     }
 }
 
 /// Ghi lưới `mesh` (pixel, `offset = 0`) vào buffer đỉnh/chỉ số của lớp: cộng `offset_px`, đổi sang NDC của đích
-/// `target` (tính `f64`, ghi `f32`), gắn `record`, cộng `base` vào chỉ số.
+/// `target` (tính `f64`, ghi `f32`), gắn `record`, cộng `base` vào chỉ số. Bên gọi giữ `base + số đỉnh ≤ u32::MAX`
+/// (vượt thì chỉ số bão hoà, không panic).
 pub(crate) fn write_mesh(
     mesh: &Mesh,
     offset_px: [f64; 2],
@@ -242,8 +661,21 @@ pub(crate) fn write_mesh(
     vertices: &mut Vec<u8>,
     indices: &mut Vec<u8>,
 ) {
-    let _ = (mesh, offset_px, target, record, base, vertices, indices);
-    todo!()
+    let (width, height) = (f64::from(target.0), f64::from(target.1));
+    vertices.reserve(VERTEX_BYTES as usize * mesh.positions.len());
+    for p in &mesh.positions {
+        let x = f64::from(p[0]) + offset_px[0];
+        let y = f64::from(p[1]) + offset_px[1];
+        let ndc_x = (x / width * 2.0 - 1.0) as f32;
+        let ndc_y = (1.0 - y / height * 2.0) as f32;
+        vertices.extend_from_slice(&ndc_x.to_le_bytes());
+        vertices.extend_from_slice(&ndc_y.to_le_bytes());
+        vertices.extend_from_slice(&record.to_le_bytes());
+    }
+    indices.reserve(INDEX_BYTES as usize * mesh.indices.len());
+    for index in &mesh.indices {
+        indices.extend_from_slice(&index.saturating_add(base).to_le_bytes());
+    }
 }
 
 #[cfg(test)]
@@ -251,6 +683,7 @@ mod tests {
     use super::*;
     use crate::graphics::path::{
         FillRule, LineCap, LineJoin, MAX_TOLERANCE, PathBuilder, StrokeStyle, U_PATH, WorkSplit,
+        fill_front_units,
     };
 
     fn pt(x: f32, y: f32) -> Point {
@@ -459,8 +892,12 @@ mod tests {
             PathRequest::new(&failed, FILL, 20.0),
             fill(&deferred),
         ];
+        // Ngân sách đủ cho lưới đầu và phần đầu (trước khi chạm đoạn) của path lỗi: path lỗi tới được bước kiểm
+        // toạ độ, path thứ ba bị hoãn.
+        let budget =
+            total(units_of(&requests[0])) + fill_front_units(failed.segment_count() as u64);
         assert_eq!(
-            frame(&mut cache, Some(0), &requests),
+            frame(&mut cache, Some(budget), &requests),
             [Kind::Mesh, Kind::Failed, Kind::Deferred]
         );
         assert_eq!(cache.entries(), 2);
@@ -476,6 +913,7 @@ mod tests {
 
     #[test]
     fn cache_charges_capacity_and_entry_overhead() {
+        eprintln!("entry overhead floor: {} B", entry_overhead_floor());
         assert!(
             PATH_ENTRY_BYTES as usize >= entry_overhead_floor(),
             "{} < {}",
@@ -567,7 +1005,8 @@ mod tests {
             frame(&mut cache, None, &[with(fill(&far), pt(-150.0, -150.0))]),
             [Kind::Mesh]
         );
-        // Đường đứng ở x = 110: tô bị cull; nét rộng 30 (nửa rộng × √2 > 10) chạm scissor nên không bị cull.
+        // Đường đứng ở x = 110: tô bị cull; nét rộng 30 (nửa rộng × miter limit 4 = 60 > 10) chạm scissor nên
+        // không bị cull.
         let mut b = PathBuilder::new();
         b.move_to(pt(110.0, 50.0)).line_to(pt(110.0, 60.0));
         let line = b.finish().expect("path");

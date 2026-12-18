@@ -263,12 +263,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameTimer` (`src/gpu/frame_timer.rs:116`): `new` L118, `begin` L159, `next_pass` L178, `mark` L199, `rewind` L212, `writes` L222, `finish_recording` L235, `encode_resolve` L254, `after_submit` L262, `release` L290, `take_untimed` L295, `harvest` L308
   - `PaintFallback` (`src/gpu/paint.rs:79`): `index` L81
   - `EncodedPaint` (`src/gpu/paint.rs:107`): `stop_count` L109, `bytes` L114, `flags` L119
-  - `PaintLayer` (`src/gpu/paint.rs:253`): `find` L255, `push` L263, `len` L281, `push_record` L288
-  - `PaintState` (`src/gpu/paint.rs:311`): `new` L312, `supported` L325, `byte_cap` L330, `begin_frame` L335, `record_fallback` L340, `fallbacks` L345, `ensure_pipeline` L351, `pipeline` L359
-  - `PathKey` (`src/gpu/path.rs:54`): `new` L55
-  - `PathRequest` (`src/gpu/path.rs:72`): `new` L74
-  - `CachedMesh` (`src/gpu/path.rs:92`): `mesh` L93, `bounds` L98
-  - `PathCache` (`src/gpu/path.rs:138`): `new` L139, `with_cap` L144, `begin_frame` L152, `draw` L158, `end_frame` L168, `set_pressure` L173, `bytes` L179, `entries` L184, `counters` L189
+  - `PaintLayer` (`src/gpu/paint.rs:278`): `find` L280, `push` L288, `len` L306, `push_record` L313
+  - `PaintState` (`src/gpu/paint.rs:347`): `new` L348, `supported` L361, `byte_cap` L366, `begin_frame` L371, `record_fallback` L376, `fallbacks` L381, `ensure_pipeline` L387, `pipeline` L395
+  - `PathKey` (`src/gpu/path.rs:67`): `new` L70
+  - `PathRequest` (`src/gpu/path.rs:119`): `new` L121
+  - `CachedMesh` (`src/gpu/path.rs:163`): `mesh` L165, `bounds` L170
+  - `PathCache` (`src/gpu/path.rs:314`): `new` L316, `with_cap` L321, `begin_frame` L339, `draw` L353, `end_frame` L531, `set_pressure` L574, `bytes` L590, `entries` L595, `counters` L600
   - `PerSamples` (`src/gpu/pipeline.rs:34`): `ensure` L47, `get` L59
   - `PassGroup` (`src/gpu/plan.rs:70`): `index` L75
   - `Lifetimes` (`src/gpu/plan.rs:220`): `span` L224, `peak_bytes` L229
@@ -341,19 +341,20 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
   - `DecodeLimits` (`src/graphics/image.rs:73`): `new` L76, `with_max_workspace_bytes` L86, `total_budget_bytes` L93
   - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
-  - `PathBuilder` (`src/graphics/path.rs:127`): `new` L129, `move_to` L175, `line_to` L201, `quad_to` L209, `cubic_to` L220, `close` L231, `finish` L241
-  - `Path` (`src/graphics/path.rs:307`): `segment_count` L309
-  - `StrokeStyle` (`src/graphics/path.rs:685`): `new` L689, `with_join` L705, `with_cap` L712, `with_miter_limit` L718
+  - `PathBuilder` (`src/graphics/path.rs:136`): `new` L138, `move_to` L184, `line_to` L210, `quad_to` L218, `cubic_to` L229, `close` L240, `finish` L250
+  - `Path` (`src/graphics/path.rs:364`): `segment_count` L366
+  - `StrokeStyle` (`src/graphics/path.rs:818`): `new` L822, `with_join` L838, `with_cap` L845, `with_miter_limit` L851
 - `impl Trait for Type`:
   - `From<Color> for Paint` (`src/graphics/gradient.rs:369`): `from`
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
   - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
-  - `Default for Bounds` (`src/graphics/path.rs:497`): `default`
-  - `GeometryBuilder for Collector` (`src/graphics/path.rs:783`): `add_triangle`
-  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:796`): `add_fill_vertex`
-  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:805`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:951`): `from`
+  - `PartialEq for Path` (`src/graphics/path.rs:356`): `eq`
+  - `Default for Bounds` (`src/graphics/path.rs:572`): `default`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:916`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:929`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:938`): `add_stroke_vertex`
+  - `From<Error> for Stop` (`src/graphics/path.rs:1216`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:170`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:586`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`

@@ -149,10 +149,20 @@ fn phase(t: f64, period: f64) -> f64 {
     }
 }
 
-fn linear_header(g: &LinearGradient, scale: f64) -> [f32; HEADER_WORDS] {
-    let (sx, sy) = (f64::from(g.start().x), f64::from(g.start().y));
-    let dx = f64::from(g.end().x) - sx;
-    let dy = f64::from(g.end().y) - sy;
+/// Toạ độ `value` (dp) dời `by` (dp), tính `f64`; `by = 0` trả đúng `value` (giữ từng bit của [`encode`], kể cả `-0`).
+fn shifted(value: f32, by: f32) -> f64 {
+    if by == 0.0 {
+        f64::from(value)
+    } else {
+        f64::from(value) + f64::from(by)
+    }
+}
+
+/// Header của gradient tuyến tính có điểm đầu `start` (dp, `f64`, đã dời); hướng lấy từ `g`.
+fn linear_header(g: &LinearGradient, start: [f64; 2], scale: f64) -> [f32; HEADER_WORDS] {
+    let [sx, sy] = start;
+    let dx = f64::from(g.end().x) - f64::from(g.start().x);
+    let dy = f64::from(g.end().y) - f64::from(g.start().y);
     // `LinearGradient::new` từ chối `|d|² = 0` (và tràn) ở `f32`, nên ở `f64` càng dương.
     let length_squared = dx * dx + dy * dy;
     let t0 = -(sx * dx + sy * dy) / length_squared;
@@ -175,11 +185,9 @@ fn linear_header(g: &LinearGradient, scale: f64) -> [f32; HEADER_WORDS] {
     ]
 }
 
-fn radial_header(g: &RadialGradient, scale: f64) -> [f32; HEADER_WORDS] {
-    let (cx, cy) = (
-        f64::from(g.center().x) * scale,
-        f64::from(g.center().y) * scale,
-    );
+/// Header của gradient xuyên tâm có tâm `center` (dp, `f64`, đã dời); bán kính lấy từ `g`.
+fn radial_header(g: &RadialGradient, center: [f64; 2], scale: f64) -> [f32; HEADER_WORDS] {
+    let (cx, cy) = (center[0] * scale, center[1] * scale);
     let inv_r = 1.0 / (f64::from(g.radius()) * scale);
     // Tâm và pixel chia cùng `2^m` (bán kính bù vào `k`): tỉ lệ khoảng cách/bán kính giữ nguyên.
     let m = excess_exponent(cx.abs().max(cy.abs()).max(PIXEL_BOUND));
@@ -191,18 +199,48 @@ fn radial_header(g: &RadialGradient, scale: f64) -> [f32; HEADER_WORDS] {
 /// Quy gradient `paint` về pixel vật lý của lớp (`scale` = pixel/dp, hữu hạn và dương). `None` với
 /// `Paint::Solid` (bộ vẽ coi như `fill`).
 pub(super) fn encode(paint: &Paint, scale: f32) -> Option<EncodedPaint<'_>> {
+    encode_shifted(paint, scale, [0.0, 0.0])
+}
+
+/// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.8):
+/// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
+/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`].
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn encode_translated(
+    paint: &Paint,
+    scale: f32,
+    offset: crate::geometry::Point,
+) -> Option<EncodedPaint<'_>> {
+    encode_shifted(paint, scale, [offset.x, offset.y])
+}
+
+fn encode_shifted(paint: &Paint, scale: f32, offset: [f32; 2]) -> Option<EncodedPaint<'_>> {
     let scale = f64::from(scale);
     let (header, flags, table, stops, colors) = match paint {
         Paint::Solid(_) => return None,
         Paint::Linear(g) => (
-            linear_header(g, scale),
+            linear_header(
+                g,
+                [
+                    shifted(g.start().x, offset[0]),
+                    shifted(g.start().y, offset[1]),
+                ],
+                scale,
+            ),
             spread_bits(g.spread()) << 1,
             g.table_id(),
             g.stops(),
             g.premultiplied(),
         ),
         Paint::Radial(g) => (
-            radial_header(g, scale),
+            radial_header(
+                g,
+                [
+                    shifted(g.center().x, offset[0]),
+                    shifted(g.center().y, offset[1]),
+                ],
+                scale,
+            ),
             KIND_RADIAL | spread_bits(g.spread()) << 1,
             g.table_id(),
             g.stops(),
@@ -218,19 +256,6 @@ pub(super) fn encode(paint: &Paint, scale: f32) -> Option<EncodedPaint<'_>> {
         stops,
         colors,
     })
-}
-
-/// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.8):
-/// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
-/// gradient mới bằng `f32`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn encode_translated(
-    paint: &Paint,
-    scale: f32,
-    offset: crate::geometry::Point,
-) -> Option<EncodedPaint<'_>> {
-    let _ = (paint, scale, offset);
-    todo!()
 }
 
 /// Loại bản ghi path: màu đặc.
@@ -290,8 +315,19 @@ impl PaintLayer {
         color: [f32; 4],
         gradient: Option<(u32, &EncodedPaint<'_>)>,
     ) -> u32 {
-        let _ = (color, gradient);
-        todo!()
+        let word = (self.bytes.len() / 4) as u32;
+        for channel in color {
+            self.bytes
+                .extend_from_slice(&channel.to_bits().to_le_bytes());
+        }
+        let tail = match gradient {
+            None => [0, 0, 0, RECORD_SOLID],
+            Some((header, paint)) => [header, paint.stop_count(), paint.flags(), RECORD_GRADIENT],
+        };
+        for bits in tail {
+            self.bytes.extend_from_slice(&bits.to_le_bytes());
+        }
+        word
     }
 }
 
@@ -1069,7 +1105,8 @@ mod tests {
             let scale = [1.0_f32, 1.25, 1.5, 2.0][case % 4];
             let spread = [Spread::Clamp, Spread::Repeat, Spread::Reflect][rng.below(3) as usize];
             let stops = random_stops(&mut rng);
-            let origin = Point::new(rng.range(200.0, 600.0), rng.range(200.0, 600.0));
+            // Gốc đủ xa trục để mọi điểm thử (gốc ± 1,5 × 200 ± 150) có pixel dương.
+            let origin = Point::new(rng.range(500.0, 900.0), rng.range(500.0, 900.0));
             let offset = Point::new(rng.range(-150.0, 150.0), rng.range(-150.0, 150.0));
             let radial = rng.below(2) == 1;
             let length = rng.range(10.0, 200.0);
