@@ -347,6 +347,17 @@ fn path_gradient_falls_back_to_colour() {
     let want = r
         .render(&single(square(false)), SQUARE_SIZE, 1.0, BACKGROUND, None)
         .expect("render");
+    // Tiền đề (Codex pathb4-r1 mục 2): ảnh màu đặc của device này thật sự có path: bằng tham chiếu CPU cùng lưới (lòng
+    // hình vuông tô `color`) và tâm hình vuông khác nền, để phép so `got == want` không qua nhờ hai ảnh nền.
+    assert_exact(
+        "binding nhỏ: màu đặc",
+        &reference(&single(square(false)), 1.0, Target::new(32, 32)).compare(&pixels(&want)),
+    );
+    let centre = want.pixel(16, 16);
+    assert!(
+        max_diff(centre, golden_cpu::composite([0.0; 4], BACKGROUND)) > 40,
+        "binding nhỏ: tâm hình vuông là nền: {centre:?}"
+    );
     for n in 1..=2 {
         let got = r
             .render(&single(square(true)), SQUARE_SIZE, 1.0, BACKGROUND, None)
