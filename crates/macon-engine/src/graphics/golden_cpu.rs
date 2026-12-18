@@ -31,8 +31,9 @@ use crate::geometry::{Color, Point};
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
 use crate::graphics::path::{FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, StrokeStyle};
 
-const SCALES: [(f32, &str); 4] = [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (2.0, "2x")];
-const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
+pub(crate) const SCALES: [(f32, &str); 4] =
+    [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (2.0, "2x")];
+pub(crate) const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
 /// Dung sai so ảnh CPU với ảnh đã lưu (khác biệt `powf` giữa nền tảng).
 const CPU_TOLERANCE: u8 = 1;
 
@@ -63,7 +64,7 @@ fn linear(color: Color) -> [f32; 3] {
 }
 
 /// `src` (Linear RGB premultiplied + alpha) trên `background` -> sRGB 8 bit RGBA đặc.
-fn composite(src: [f32; 4], background: Color) -> [u8; 4] {
+pub(crate) fn composite(src: [f32; 4], background: Color) -> [u8; 4] {
     let bg = linear(background);
     let rgb = [0, 1, 2].map(|i| linear_to_srgb8(src[i] + bg[i] * (1.0 - src[3])));
     [rgb[0], rgb[1], rgb[2], 255]
@@ -302,9 +303,14 @@ fn gradient_golden_spot_checks_do_not_depend_on_the_stored_files() {
 
 // -------------------------------------------------------------------- path
 
-const PATH_CELL: f32 = 40.0;
-const PATH_COLS: usize = 3;
-const PATH_ROWS: usize = 2;
+/// Cạnh một ô path (dp).
+pub(crate) const PATH_CELL: f32 = 40.0;
+/// Số cột ô path.
+pub(crate) const PATH_COLS: usize = 3;
+/// Số hàng ô path.
+pub(crate) const PATH_ROWS: usize = 2;
+/// Mực của mọi ô path.
+pub(crate) const PATH_INK: Color = Color::rgb(0.95, 0.55, 0.1);
 const SUBSAMPLES: u32 = 4;
 
 fn star(origin: Point) -> Path {
@@ -357,7 +363,7 @@ fn thin_curve(origin: Point) -> Path {
 
 /// Sáu ô path: sao NonZero, sao EvenOdd, cong Bézier, zigzag miter/butt, zigzag round/round, nét
 /// mảnh 0,5 dp đầu vuông. Trả về các lưới ở pixel vật lý.
-fn path_meshes(scale: f32) -> Vec<Mesh> {
+pub(crate) fn path_meshes(scale: f32) -> Vec<Mesh> {
     let origin = |index: usize| {
         pt(
             (index % PATH_COLS) as f32 * PATH_CELL,
@@ -399,7 +405,7 @@ fn path_meshes(scale: f32) -> Vec<Mesh> {
 }
 
 /// Độ phủ mỗi pixel của hợp các tam giác trong `meshes` (một lưới = một lớp màu).
-fn coverage(mesh: &Mesh, width: u32, height: u32) -> Vec<f32> {
+pub(crate) fn coverage(mesh: &Mesh, width: u32, height: u32) -> Vec<f32> {
     let n = SUBSAMPLES;
     let (sw, sh) = (width * n, height * n);
     let mut hit = vec![false; (sw * sh) as usize];
@@ -440,11 +446,18 @@ fn coverage(mesh: &Mesh, width: u32, height: u32) -> Vec<f32> {
     out
 }
 
-fn render_paths(scale: f32) -> (u32, u32, Vec<u8>) {
-    let width = (PATH_CELL * PATH_COLS as f32 * scale).ceil() as u32;
-    let height = (PATH_CELL * PATH_ROWS as f32 * scale).ceil() as u32;
-    let ink = Color::rgb(0.95, 0.55, 0.1);
-    let ink_linear = linear(ink);
+/// Cỡ ảnh path (pixel) ở `scale`.
+pub(crate) fn path_image_size(scale: f32) -> (u32, u32) {
+    (
+        (PATH_CELL * PATH_COLS as f32 * scale).ceil() as u32,
+        (PATH_CELL * PATH_ROWS as f32 * scale).ceil() as u32,
+    )
+}
+
+/// Ảnh path 16 điểm con (golden `path_*`) ở `scale`: `(rộng, cao, RGBA)`.
+pub(crate) fn render_paths(scale: f32) -> (u32, u32, Vec<u8>) {
+    let (width, height) = path_image_size(scale);
+    let ink_linear = linear(PATH_INK);
     let mut covered = vec![0.0_f32; (width * height) as usize];
     for mesh in path_meshes(scale) {
         for (total, c) in covered.iter_mut().zip(coverage(&mesh, width, height)) {
