@@ -14,7 +14,7 @@ use super::*;
 use crate::damage::PixelBox;
 use crate::display_list::{DisplayList, PathPrimitive, Primitive, RectPrimitive};
 use crate::geometry::{Point, Rect};
-use crate::gpu::{FRAME_TESSELLATION_UNITS, effective_tolerance};
+use crate::gpu::{FRAME_TESSELLATION_UNITS, MAX_CHAIN_RESTARTS, effective_tolerance};
 use crate::graphics::golden_cpu;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::path::{
@@ -1263,7 +1263,8 @@ fn unbudgeted_render(list: &DisplayList) -> Image {
         .expect("render")
 }
 
-/// Không hội tụ được (mỗi khung là các `Path` mới): bộ vẽ tự xin khung nhưng dừng sau tối đa số path hoãn ở khung đầu chuỗi
+/// Không hội tụ được (mỗi khung là các `Path` mới, nên list đổi mọi khung): bộ vẽ tự xin khung, mở lại chuỗi tối đa
+/// `MAX_CHAIN_RESTARTS` lần (list đổi, Codex pathb3-r2 mục 1), rồi chuỗi cuối dừng sau tối đa số path hoãn ở khung đầu của nó
 /// (I-P11, van redraw), dù vẫn còn path hoãn.
 #[test]
 fn self_requested_redraws_stop_within_the_bound() {
@@ -1271,17 +1272,32 @@ fn self_requested_redraws_stop_within_the_bound() {
     let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, heavy_list) else {
         return;
     };
-    assert!(images.len() >= 2, "van phải xin ít nhất một khung");
-    let first_deferred = log[1].paths_deferred;
-    assert!(first_deferred > 0);
+    let restarts = MAX_CHAIN_RESTARTS as usize;
+    // `log[i]` là `Diagnostics` (cộng dồn) đầu khung `i + 1`: số path hoãn của khung `i` là hiệu hai mục liền nhau.
     assert!(
-        images.len() as u64 <= 1 + first_deferred,
-        "{} khung, khung đầu hoãn {first_deferred}",
+        log.len() > restarts + 1,
+        "mỗi khung hoãn path: van phải mở đủ chuỗi: {} khung",
+        images.len()
+    );
+    let deferred = |i: usize| log[i].paths_deferred - log[i - 1].paths_deferred;
+    let first = deferred(1);
+    assert!(first > 0);
+    // Chuỗi cuối bắt đầu ở khung `1 + MAX_CHAIN_RESTARTS`; mọi chuỗi trước xin đúng một khung.
+    let last_head = deferred(restarts + 1);
+    let bound = 1 + restarts as u64 + last_head;
+    assert!(
+        images.len() as u64 <= bound,
+        "{} khung, cận 1 + {restarts} + {last_head}",
+        images.len()
+    );
+    assert!(
+        images.len() as u64 > 1 + first,
+        "list đổi mở chuỗi mới: {} khung, khung đầu hoãn {first}",
         images.len()
     );
     let last = log.last().expect("log");
     assert!(
-        last.paths_deferred > first_deferred,
+        last.paths_deferred > first,
         "vẫn còn path hoãn ở các khung sau: {last:?}"
     );
 }

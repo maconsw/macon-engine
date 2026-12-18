@@ -3,6 +3,7 @@
 //! hoãn, ghi đỉnh NDC/chỉ số đã cộng gốc, và liên kết của cache với sổ bộ nhớ (mức áp lực, byte ghi nhận).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use crate::error::Error;
 use crate::geometry::Point;
@@ -30,6 +31,10 @@ pub(crate) const PATH_ENTRY_BYTES: u64 = 256;
 pub(crate) const FRAME_TESSELLATION_UNITS: u64 = 4_000_000;
 /// Path đã bị hoãn chừng ấy khung liền thì được chạy bất kể ngân sách (chống bỏ đói, 3.5).
 pub(crate) const DEFER_MAX: u32 = 4;
+/// Số lần tối đa một đợt tự xin của van redraw mở chuỗi mới vì tập khoá path của khung đổi ([`RedrawValve`], 3.5, I-P11).
+/// Nhỏ: list đổi đúng ở khung bộ vẽ tự xin là hiếm (ứng dụng đổi list liên tục thường tự xin khung); cận này chặn vòng
+/// tự xin khi mỗi khung là các `Path` mới.
+pub(crate) const MAX_CHAIN_RESTARTS: u32 = 4;
 /// Cận byte (tính như trần, [`PATH_ENTRY_BYTES`] gồm cả) của các lưới **mới** tessellate mà bị từ chối chỗ, được giữ
 /// nguyên payload tới cuối khung để lần dùng sau trong cùng khung (cùng khoá, vd. path vẽ ở hai lớp) nhận chỗ mà không
 /// tessellate lại. Vượt cận thì lưới mới bị từ chối chỉ còn cỡ ngay (mục cỡ). Không có cận thì khung có nhiều khoá bị
@@ -369,6 +374,9 @@ pub(crate) struct PathCache {
     held: u64,
     pressure: MemoryPressure,
     counters: PathCounters,
+    /// Dấu của tập khoá path đã tới [`Self::draw_screened`] trong khung: tổng (cộng vòng) băm cố định của từng khoá, không
+    /// phụ thuộc thứ tự. Van redraw so dấu của hai khung liền nhau để biết list đổi (3.5).
+    keys: u64,
 }
 
 impl PathCache {
@@ -393,6 +401,7 @@ impl PathCache {
             held: 0,
             pressure: MemoryPressure::Normal,
             counters: PathCounters::default(),
+            keys: 0,
         }
     }
 
@@ -403,6 +412,7 @@ impl PathCache {
         self.missed = false;
         self.held = 0;
         self.counters = PathCounters::default();
+        self.keys = 0;
         self.starved = self
             .deferrals
             .iter()
@@ -459,6 +469,10 @@ impl PathCache {
         room: &mut dyn FrameRoom,
     ) -> Drawn<'_> {
         let key = PathKey::new(request.path, &request.style, request.scale);
+        // Băm cố định (`DefaultHasher::new`, không ngẫu nhiên): dấu tất định theo list.
+        self.keys = self
+            .keys
+            .wrapping_add(BuildHasherDefault::<DefaultHasher>::default().hash_one(key));
         let lookup = match self.entries.get_mut(&key) {
             None => Lookup::Miss,
             Some(entry) => {
@@ -733,6 +747,12 @@ impl PathCache {
         self.entries.len()
     }
 
+    /// Dấu của tập khoá path của khung gần nhất (hay đang vẽ): bằng nhau khi hai khung vẽ cùng tập khoá (cùng `Path`,
+    /// kiểu, scale), kể cả khác thứ tự.
+    pub(crate) fn frame_keys(&self) -> u64 {
+        self.keys
+    }
+
     /// Bộ đếm của khung gần nhất (hay đang vẽ).
     pub(crate) fn counters(&self) -> PathCounters {
         PathCounters {
@@ -794,11 +814,14 @@ impl PathCache {
     }
 }
 
-/// Van redraw tự xin cho path bị hoãn (3.5, I-P11, bảo đảm không điều kiện). Một *chuỗi redraw* bắt đầu ở khung không do
-/// bộ vẽ tự xin (khung trước không xin, hay scale hoặc cỡ đích đổi) và gồm các khung liền sau mà bộ vẽ đã xin. Bộ vẽ chỉ
-/// xin khung tiếp khi khung này có path hoãn **và** số khung đã xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu
-/// chuỗi; vậy mỗi chuỗi có tối đa ngần ấy khung tự xin. Khung được vẽ ngay sau một lần xin mà thật ra do bên ngoài xin
-/// (ứng dụng xin cùng lúc) vẫn tính vào chuỗi: van chỉ chặt hơn, không lỏng hơn.
+/// Van redraw tự xin cho path bị hoãn (3.5, I-P11, bảo đảm không điều kiện). Một *đợt tự xin* bắt đầu ở khung không do bộ
+/// vẽ tự xin (khung trước không xin, hay scale hoặc cỡ đích đổi) và gồm các khung liền sau mà bộ vẽ đã xin. Trong một đợt,
+/// một *chuỗi* bắt đầu ở khung đầu đợt, hoặc ở khung có tập khoá path khác khung trước (list đổi: mất điều kiện 1 của hội
+/// tụ, đếm lại với `N` mới), tối đa [`MAX_CHAIN_RESTARTS`] lần mỗi đợt. Bộ vẽ chỉ xin khung tiếp khi khung này có path
+/// hoãn **và** số khung đã xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu chuỗi. Vậy mỗi đợt có tối đa
+/// `1 + MAX_CHAIN_RESTARTS` chuỗi, mỗi chuỗi tối đa ngần ấy khung tự xin: đợt luôn dừng, kể cả khi mỗi khung là các `Path`
+/// mới. Khung được vẽ ngay sau một lần xin mà thật ra do bên ngoài xin (ứng dụng xin cùng lúc) vẫn tính vào đợt: van chỉ
+/// chặt hơn, không lỏng hơn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RedrawValve {
     /// Khung vẽ gần nhất có xin khung tiếp.
@@ -807,25 +830,47 @@ pub(crate) struct RedrawValve {
     chain_deferred: u64,
     /// Số khung đã xin trong chuỗi.
     asked_in_chain: u64,
+    /// Số chuỗi đã mở lại vì list đổi trong đợt.
+    restarts: u32,
     /// Bit của scale và cỡ đích (pixel) của khung vẽ gần nhất.
     env: Option<(u32, (u32, u32))>,
+    /// Dấu tập khoá path ([`PathCache::frame_keys`]) của khung vẽ gần nhất.
+    keys: u64,
 }
 
 impl RedrawValve {
-    /// Ghi một khung đã vẽ xong (đã submit) có `deferred` path hoãn, ở `scale` trên đích `physical`; trả có xin khung
-    /// tiếp không.
-    pub(crate) fn frame(&mut self, deferred: u64, scale: f32, physical: (u32, u32)) -> bool {
+    /// Ghi một khung đã vẽ xong (đã submit) có `deferred` path hoãn, dấu tập khoá `keys`, ở `scale` trên đích `physical`;
+    /// trả có xin khung tiếp không.
+    pub(crate) fn frame(
+        &mut self,
+        deferred: u64,
+        keys: u64,
+        scale: f32,
+        physical: (u32, u32),
+    ) -> bool {
         let env = Some((scale.to_bits(), physical));
         if !(self.asked && self.env == env) {
-            self.chain_deferred = deferred;
-            self.asked_in_chain = 0;
+            // Đợt mới.
+            self.restarts = 0;
+            self.open_chain(deferred);
+        } else if keys != self.keys && self.restarts < MAX_CHAIN_RESTARTS {
+            // List đổi ở khung tự xin: chuỗi mới trong cùng đợt.
+            self.restarts += 1;
+            self.open_chain(deferred);
         }
         self.env = env;
+        self.keys = keys;
         self.asked = deferred > 0 && self.asked_in_chain < self.chain_deferred;
         if self.asked {
             self.asked_in_chain += 1;
         }
         self.asked
+    }
+
+    /// Mở chuỗi ở khung có `deferred` path hoãn.
+    fn open_chain(&mut self, deferred: u64) {
+        self.chain_deferred = deferred;
+        self.asked_in_chain = 0;
     }
 
     /// Khung vẽ gần nhất có xin khung tiếp không.
@@ -844,9 +889,9 @@ pub(crate) struct PathState {
     pub(crate) budget: Option<u64>,
     /// Van redraw tự xin.
     pub(crate) valve: RedrawValve,
-    /// Khung đã vẽ mà chưa submit: `(số path hoãn, scale, cỡ đích)`; van chỉ nhận khung đã submit (khung vẽ lại vì atlas
-    /// đầy ghi đè lần vẽ trước).
-    pub(crate) pending: Option<(u64, f32, (u32, u32))>,
+    /// Khung đã vẽ mà chưa submit: `(số path hoãn, dấu tập khoá, scale, cỡ đích)`; van chỉ nhận khung đã submit (khung vẽ
+    /// lại vì atlas đầy ghi đè lần vẽ trước).
+    pub(crate) pending: Option<(u64, u64, f32, (u32, u32))>,
     /// Path bị bỏ vì chỗ của lớp (buffer paint không còn 32 B, vượt `max_buffer_size`), cộng dồn: góp `drop_mark` vì chỗ
     /// còn lại phụ thuộc các lệnh trước trong lớp (3.8, 3.15).
     pub(crate) room_drops: u64,
@@ -926,13 +971,18 @@ impl PathState {
     pub(crate) fn end_frame(&mut self, scale: f32, physical: (u32, u32)) {
         self.cache.end_frame();
         self.report();
-        self.pending = Some((self.cache.counters().deferred, scale, physical));
+        self.pending = Some((
+            self.cache.counters().deferred,
+            self.cache.frame_keys(),
+            scale,
+            physical,
+        ));
     }
 
     /// Khung đã submit: cập nhật van.
     pub(crate) fn submitted(&mut self) {
-        if let Some((deferred, scale, physical)) = self.pending.take() {
-            self.valve.frame(deferred, scale, physical);
+        if let Some((deferred, keys, scale, physical)) = self.pending.take() {
+            self.valve.frame(deferred, keys, scale, physical);
         }
     }
 
@@ -2474,5 +2524,45 @@ mod tests {
             [(3, true), (2, true), (1, true), (0, false)],
             "B (3 path hoãn ở khung đầu) phải được tự xin tới hội tụ"
         );
+    }
+
+    /// Mỗi khung là các `Path` mới (list đổi mọi khung, không hội tụ): van mở lại chuỗi tối đa [`MAX_CHAIN_RESTARTS`] lần
+    /// mỗi đợt, rồi chuỗi cuối dừng theo số path hoãn ở khung đầu của nó. Với `d` = 2 path hoãn mỗi khung, đợt có đúng
+    /// `1 + MAX_CHAIN_RESTARTS + d` khung, dù vẫn còn path hoãn (I-P11, không điều kiện).
+    #[test]
+    fn new_paths_every_frame_still_stop_the_valve() {
+        let mut state = PathState::new(Some(0));
+        let mut frames = 0;
+        loop {
+            let paths: Vec<Path> = (0..3)
+                .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+                .collect();
+            let requests: Vec<_> = paths.iter().map(fill).collect();
+            let (deferred, asked) = valve_frame(&mut state, &requests);
+            assert_eq!(deferred, 2);
+            frames += 1;
+            if !asked {
+                break;
+            }
+            assert!(frames < 100, "van không dừng");
+        }
+        assert_eq!(frames, 1 + MAX_CHAIN_RESTARTS as usize + 2);
+    }
+
+    /// Cùng tập khoá theo thứ tự khác là cùng list (dấu không phụ thuộc thứ tự): không mở chuỗi mới.
+    #[test]
+    fn reordering_the_same_paths_keeps_the_chain() {
+        let paths: Vec<Path> = (0..3)
+            .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+            .collect();
+        let forward: Vec<_> = paths.iter().map(fill).collect();
+        let backward: Vec<_> = paths.iter().rev().map(fill).collect();
+        let mut cache = PathCache::new();
+        frame(&mut cache, None, &forward);
+        let keys = cache.frame_keys();
+        frame(&mut cache, None, &backward);
+        assert_eq!(cache.frame_keys(), keys);
+        frame(&mut cache, None, &forward[..2]);
+        assert_ne!(cache.frame_keys(), keys, "bớt một path là list khác");
     }
 }

@@ -91,7 +91,7 @@ pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 pub(crate) use paint::PaintFallback;
 pub(crate) use path::FRAME_TESSELLATION_UNITS;
 #[cfg(test)]
-pub(crate) use path::{PathCounters, effective_tolerance};
+pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
