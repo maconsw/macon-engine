@@ -2171,4 +2171,25 @@ mod tests {
         );
         assert!(compared > 200_000, "{compared} mẫu so");
     }
+
+    // ------------------------------------------------------------------ golden (6.2)
+
+    /// Golden `path_msaa4_*` (G-1) và `path_aliased_*` (G-2) của 6.2: ảnh tham chiếu của sáu ô ở mọi scale, so như `path_*`
+    /// (`CPU_TOLERANCE`, ngoại lệ 5‰). Ảnh do PM duyệt; không sinh lại bằng `MACON_UPDATE_GOLDEN` khi chưa được duyệt.
+    #[test]
+    fn path_reference_matches_msaa4_and_aliased_goldens() {
+        for (mode, prefix) in [(Mode::Msaa4, "path_msaa4"), (Mode::Aliased, "path_aliased")] {
+            for (scale, name) in golden_cpu::SCALES {
+                let frame = golden_cells(scale, mode);
+                let rgba = frame.image().concat();
+                golden_cpu::check(
+                    &format!("{prefix}_{name}.png"),
+                    frame.target.width,
+                    frame.target.height,
+                    &rgba,
+                    5,
+                );
+            }
+        }
+    }
 }

@@ -118,7 +118,7 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
 const OUTLIER_LIMIT: u8 = 64;
 
 /// So `rgba` (`width` x `height`) với golden `name`, hoặc ghi lại khi `MACON_UPDATE_GOLDEN` có đặt.
-fn check(name: &str, width: u32, height: u32, rgba: &[u8], outlier_permille: usize) {
+pub(crate) fn check(name: &str, width: u32, height: u32, rgba: &[u8], outlier_permille: usize) {
     let path = golden_dir().join(name);
     if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
         write_png(&path, width, height, rgba);
