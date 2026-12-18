@@ -439,10 +439,137 @@ fn check_path_clips(r: &mut OffscreenRenderer, msaa: Msaa, samples: u32) -> (Lea
     (leak, scenes)
 }
 
+/// Một lượt clip 4 mẫu của [`path_clips_at_four_samples`]: cấu hình, adapter của bộ vẽ, kết quả dò scissor (`verdict`,
+/// pixel lọt của phép dò `probed`) trên CHÍNH device đã vẽ lượt đó, pixel lọt của các cảnh clip và số cảnh.
+#[derive(Debug, Clone)]
+struct ClipRun {
+    msaa: Msaa,
+    adapter: String,
+    verdict: Verdict,
+    probed: Leak,
+    leak: Leak,
+    scenes: usize,
+}
+
+/// Kết luận của một lượt clip 4 mẫu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipOutcome {
+    /// Dò sạch và mọi cảnh clip đúng từng pixel.
+    Exact,
+    /// Dò thấy kiểu lọt đã biết và cảnh clip lọt đúng kiểu đó (hàng kề trên và cột kề trái).
+    KnownLeak,
+}
+
+/// Kết luận của một lượt theo kết quả dò `verdict`: `Clean` đòi không pixel lọt nào; `KnownLeak` đòi lọt ở cả hàng kề trên
+/// và cột kề trái (kiểu lọt khác đã đỏ ở `classify_scene`); `Other` là đỏ. Lỗi nêu cấu hình và adapter của chính lượt đó.
+fn judge_clip_run(verdict: &Verdict, run: &ClipRun) -> Result<ClipOutcome, String> {
+    let ClipRun {
+        msaa,
+        adapter,
+        leak,
+        scenes,
+        ..
+    } = run;
+    match verdict {
+        Verdict::Clean if *leak == Leak::default() => Ok(ClipOutcome::Exact),
+        Verdict::Clean => Err(format!(
+            "{msaa:?} trên \"{adapter}\": dò sạch mà {scenes} cảnh clip lọt {leak:?}"
+        )),
+        Verdict::KnownLeak if leak.top_row > 0 && leak.left_column > 0 => {
+            Ok(ClipOutcome::KnownLeak)
+        }
+        Verdict::KnownLeak => Err(format!(
+            "{msaa:?} trên \"{adapter}\": dò lọt mà cảnh clip không lọt đúng kiểu: {leak:?}"
+        )),
+        Verdict::Other(detail) => Err(format!(
+            "{msaa:?} trên \"{adapter}\": scissor 4 mẫu lệch kiểu lạ: {detail}"
+        )),
+    }
+}
+
+/// Kết luận của từng lượt, theo thứ tự của `runs`; lượt đầu không đạt thì trả lỗi của nó.
+fn clip_outcomes(runs: &[ClipRun]) -> Result<Vec<ClipOutcome>, String> {
+    let verdict = &runs[0].verdict;
+    runs.iter()
+        .map(|run| {
+            if run.verdict != *verdict {
+                return Err(format!("{:?}: cùng adapter, cùng kết quả dò", run.msaa));
+            }
+            judge_clip_run(verdict, run)
+        })
+        .collect()
+}
+
+/// Mỗi lượt clip được xét theo kết quả dò trên CHÍNH device của nó (review pathb5-r3): hai lượt dò khác nhau (một sạch, một
+/// lọt) mà ảnh của mỗi lượt đúng với phép dò của nó thì cả hai đạt; lượt sai thì lỗi nêu đúng adapter của lượt đó. Thuần
+/// CPU, không GPU.
+#[test]
+fn clip_runs_are_judged_by_their_own_probe() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let leaky = Leak {
+        top_row: 3,
+        left_column: 2,
+        ..Leak::default()
+    };
+    let run = |msaa, adapter: &str, verdict, leak: &Leak| ClipRun {
+        msaa,
+        adapter: adapter.to_owned(),
+        verdict,
+        probed: leak.clone(),
+        leak: leak.clone(),
+        scenes: 28,
+    };
+    let clean = Leak::default();
+    let (exact, known) = (ClipOutcome::Exact, ClipOutcome::KnownLeak);
+    let cases = [
+        (
+            [
+                run(Msaa::X4, "A", Verdict::Clean, &clean),
+                run(Msaa::Auto, "A", Verdict::Clean, &clean),
+            ],
+            vec![exact, exact],
+        ),
+        (
+            [
+                run(Msaa::X4, "A", Verdict::Clean, &clean),
+                run(Msaa::Auto, "B", Verdict::KnownLeak, &leaky),
+            ],
+            vec![exact, known],
+        ),
+        (
+            [
+                run(Msaa::X4, "B", Verdict::KnownLeak, &leaky),
+                run(Msaa::Auto, "A", Verdict::Clean, &clean),
+            ],
+            vec![known, exact],
+        ),
+    ];
+    for (runs, expected) in cases {
+        assert_eq!(clip_outcomes(&runs), Ok(expected), "{runs:?}");
+    }
+    let wrong = [
+        (Verdict::Clean, &leaky, "dò sạch"),
+        (Verdict::KnownLeak, &clean, "không lọt đúng kiểu"),
+        (Verdict::Other("lạ".into()), &clean, "kiểu lạ"),
+    ];
+    for (verdict, leak, reason) in wrong {
+        let runs = [
+            run(Msaa::X4, "A", Verdict::Clean, &clean),
+            run(Msaa::Auto, "B", verdict, leak),
+        ];
+        let err = clip_outcomes(&runs).expect_err(reason);
+        assert!(
+            err.starts_with("Auto trên \"B\"") && err.contains(reason),
+            "{err}"
+        );
+    }
+}
+
 /// Clip của path ở `X4` và `Auto` theo WP-MSAA 3.9. `Off` phải đúng từng pixel trước. Rồi mọi cảnh được vẽ ở 4 mẫu với
-/// cả hai cấu hình và phân loại từng pixel (bằng chứng 3: pixel sai chỉ ở hàng kề trên, cột kề trái). Adapter dò `Clean`:
-/// không pixel sai nào. Adapter dò `KnownLeak` (phép dò chạy trong lượt này trên device của bộ vẽ): đúng một dòng
-/// `SKIPPED-CAPABILITY: msaa-scissor-leak` cho phần "đúng từng pixel ở 4 mẫu". Kết quả dò khác là đỏ.
+/// cả hai cấu hình và phân loại từng pixel (bằng chứng 3: pixel sai chỉ ở hàng kề trên, cột kề trái). Mỗi lượt xét theo
+/// phép dò chạy trong lượt này trên device của CHÍNH bộ vẽ đó ([`clip_outcomes`]) và in adapter, kết quả dò của chính nó.
+/// Lượt dò `Clean`: không pixel sai nào. Lượt dò `KnownLeak`: phần "đúng từng pixel ở 4 mẫu" của nó được bỏ qua, và test
+/// in đúng một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak` nêu từng lượt bị bỏ qua. Kết quả dò khác là đỏ.
 #[test]
 fn path_clips_at_four_samples() {
     const TEST: &str = "offscreen::path_msaa_tests::path_clips_at_four_samples";
@@ -463,55 +590,64 @@ fn path_clips_at_four_samples() {
         };
         let (verdict, probed) = probe(&r);
         let (leak, scenes) = check_path_clips(&mut r, msaa, MSAA_SAMPLES);
-        runs.push((
+        runs.push(ClipRun {
             msaa,
-            r.adapter_name().to_owned(),
+            adapter: r.adapter_name().to_owned(),
             verdict,
             probed,
             leak,
             scenes,
-        ));
+        });
     }
-    let (_, adapter, verdict, probed, _, _) = runs[0].clone();
-    for (msaa, _, v, _, leak, scenes) in &runs {
+    for run in &runs {
+        let ClipRun {
+            msaa,
+            adapter,
+            verdict,
+            probed,
+            leak,
+            scenes,
+        } = run;
         line(&format!(
-            "MEASURED path-msaa-clip msaa={msaa:?} adapter=\"{adapter}\" probe={v:?} scenes={scenes} top_row={} \
-             left_column={} corner={}",
-            leak.top_row, leak.left_column, leak.corner
+            "MEASURED path-msaa-clip msaa={msaa:?} adapter=\"{adapter}\" probe={verdict:?} probe_top_row={} \
+             probe_left_column={} probe_corner={} scenes={scenes} top_row={} left_column={} corner={}",
+            probed.top_row,
+            probed.left_column,
+            probed.corner,
+            leak.top_row,
+            leak.left_column,
+            leak.corner
         ));
-        assert_eq!(*v, verdict, "{msaa:?}: cùng adapter, cùng kết quả dò");
     }
-    match verdict {
-        Verdict::Clean => {
-            for (msaa, _, _, _, leak, scenes) in &runs {
-                assert_eq!(*leak, Leak::default(), "{msaa:?}: {scenes} cảnh clip");
-            }
-            line(&format!(
-                "PASS msaa-scissor-exact test={TEST} adapter=\"{adapter}\" scenes={}",
-                2 * off_scenes
-            ));
+    let outcomes = clip_outcomes(&runs).unwrap_or_else(|e| panic!("{e}"));
+    let mut skipped = Vec::new();
+    for (run, outcome) in runs.iter().zip(outcomes) {
+        match outcome {
+            ClipOutcome::Exact => line(&format!(
+                "PASS msaa-scissor-exact test={TEST} msaa={:?} adapter=\"{}\" scenes={}",
+                run.msaa, run.adapter, run.scenes
+            )),
+            ClipOutcome::KnownLeak => skipped.push(format!(
+                "msaa={:?} adapter=\"{}\" probe=known-leak top_row={} left_column={} corner={} values={}",
+                run.msaa,
+                run.adapter,
+                run.probed.top_row,
+                run.probed.left_column,
+                run.probed.corner,
+                run.probed.values_text()
+            )),
         }
-        Verdict::KnownLeak => {
-            for (msaa, _, _, _, leak, _) in &runs {
-                assert!(
-                    leak.top_row > 0 && leak.left_column > 0,
-                    "{msaa:?}: {leak:?}"
-                );
-            }
-            line(&format!(
-                "SKIPPED-CAPABILITY: msaa-scissor-leak test={TEST} skipped=exact-path-clip-at-4-samples \
-                 adapter=\"{adapter}\" probe=known-leak top_row={} left_column={} corner={} values={} \
-                 evidence: (1) probe ran in this run on the device of each renderer; (2) this line; (3) every \
-                 path clip scene was drawn at 4 samples (X4 and Auto) in this test and its wrong pixels are only \
-                 in the row above and the column left of the clip; (4) all {off_scenes} clip scenes are exact at 1 \
-                 sample, asserted before the probe",
-                probed.top_row,
-                probed.left_column,
-                probed.corner,
-                probed.values_text()
-            ));
-        }
-        Verdict::Other(detail) => panic!("{adapter}: scissor 4 mẫu lệch kiểu lạ: {detail}"),
+    }
+    if !skipped.is_empty() {
+        line(&format!(
+            "SKIPPED-CAPABILITY: msaa-scissor-leak test={TEST} skipped=exact-path-clip-at-4-samples runs={} [{}] \
+             evidence: (1) probe ran in this run on the device of each renderer; (2) this line; (3) every \
+             path clip scene of each skipped run was drawn at 4 samples in this test and its wrong pixels are only \
+             in the row above and the column left of the clip; (4) all {off_scenes} clip scenes are exact at 1 \
+             sample, asserted before the probe",
+            skipped.len(),
+            skipped.join("; ")
+        ));
     }
 }
 
