@@ -2273,8 +2273,8 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     `paint_cap_fallback(build, 0, 0)` cho path ⇒ `paint_buffer_with_32_bytes_left_draws_a_solid_record`,
     `path_gradient_falls_back_to_colour` đỏ; M5 bỏ path khi `!supported` (hành vi b3) ⇒ `path_gradient_falls_back_to_colour`
     đỏ. 5/5 bị bắt, mỗi cái `MUT_EXIT=101`.
-  - **Golden ứng viên #9–11 (6.2), CHƯA commit, chờ PM duyệt từng ảnh:** `D:\maconsw\tmp-path-b4-golden\` (`README.md` mô tả
-    sáu ô, `zoom_*.png` để xem). Sinh từ `paint_cells_frame` bằng test tạm không commit trong lượt `pathb4-mut1`:
+  - **Golden ứng viên #9–11 (6.2), CHƯA commit, chờ PM duyệt từng ảnh:** thư mục tạm ngoài repo (`README.md` mô tả sáu ô,
+    `zoom_*.png` để xem); ba ảnh đã duyệt nằm ở commit golden `51df52a` (mục kế tiếp). Sinh từ `paint_cells_frame` bằng test tạm không commit trong lượt `pathb4-mut1`:
     `path_paint_msaa4_1x.png` 120×80, 5.038 B, SHA-256 `55e3c9a5…92ca41`, 19 pixel loại; `path_paint_msaa4_2x.png` 240×160,
     12.214 B, `f01a76f8…6fc5ad75`, 37; `path_paint_aliased_1x.png` 120×80, 3.567 B, `579d7bdc…ef7396887`, 17. Cỡ PNG (8.3):
     `tests/golden/cpu` từ 63.181 B lên 84.000 B nếu duyệt cả ba (< 100 KiB). Không ai chạy `MACON_UPDATE_GOLDEN`; test so ba
@@ -2314,7 +2314,7 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     gradient nên khung sau có thể lùi `Budget` (đúng 3.8, chưa có test riêng); các mục "chưa kiểm" của b3 và các vòng sửa vẫn
     còn.
 - 2026-12-18, **b4: golden #9–#11 (6.2) đã duyệt và commit.**
-  - **PM đã xem và duyệt** đúng ba ảnh ứng viên ở `D:\maconsw\tmp-path-b4-golden\`. Trước khi chép kiểm SHA-256 từng tệp (Python
+  - **PM đã xem và duyệt** đúng ba ảnh ứng viên ở thư mục tạm ngoài repo (mục trên). Trước khi chép kiểm SHA-256 từng tệp (Python
     `hashlib`, đọc nhị phân): khớp cả ba. Chép nhị phân (`shutil.copyfile`), kiểm lại sau chép và trên blob của commit
     (`git show HEAD:… | sha256sum`): khớp. Không ai chạy `MACON_UPDATE_GOLDEN`, không sinh lại.
     - #9 `path_paint_msaa4_1x.png`: 120×80, 5.038 B, `55e3c9a590319e1213c63c48b44c2507ad6ccb9ba5d03d85daa83bb42292ca41`.
