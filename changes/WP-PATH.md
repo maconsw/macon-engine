@@ -1903,7 +1903,110 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   (vd. 1/512 px, 1/3 px, 0,1 px, cả âm), đếm bội mẫu như `fill_meshes_never_overlap`. Tới khi ca này xanh, phát biểu I-P8 ở
   `docs/RELEASE_NOTES.md` và doc của `Path::fill_mesh` chỉ áp cho `offset = 0`. Đỏ thì snap phải tính sau khi cộng offset (lọc lúc
   ghi lưới) hoặc offset phải được làm tròn về lưới 1/256 px trước khi ghi.
-- Kết quả b3–b9: chưa có.
+- 2026-12-18, **b3: API công khai, vẽ path màu đặc ở 1 mẫu, nối bộ vẽ path vào renderer.** Nhánh `feat/wp-path-b3` (từ
+  `78b0fb4`), chưa push.
+  - **Commit.**
+    - `7ce55d1` test đỏ trước, cùng API công khai và phần CPU mà test cần biên dịch (`PathStyle`, `PathPrimitive`,
+      `Primitive::Path`, `push_path`, `paths_dropped`/`paths_deferred`, `#[non_exhaustive]` cho `FillRule`/`LineJoin`/`LineCap`;
+      nhánh `draw.rs` còn là `record_leaf(build, || None)`);
+    - `1d1092f` CPU: `offset_pixels` làm tròn dịch về lưới 1/256 px; `Path::check_pixel_range` là phép kiểm duy nhất cho
+      tessellation và cull (nợ 1 của b2); `PathCache::screen`; test I-P8 dịch lẻ thành tập ca đã biết (dưới đây); CODEMAP;
+    - `8d2613a` GPU: `BatchKind::Path`, `create_path_pipeline` + `gpu/path.wgsl` (layout buffer paint dùng chung với gradient,
+      `PaintState` tạo lười), nhánh path của `add_list` (`add_path`/`place_path`, `LayerRoom` cài `FrameRoom` trên
+      `instance_fits`), `encode_pass` vẽ bằng `draw_indexed`, byte path trong `used()`, đếm 3.15 (`path_not_drawn`, `room_drops`
+      góp `drop_mark`), `record_leaf` với hộp bao lưới đã dịch, van redraw (`RedrawValve`, cập nhật ở `submit_frame`) và kênh xin
+      khung ở headless (`use_window_path_budget`, `needs_redraw`) và cửa sổ (`SurfaceRenderer::wants_path_frame`), cache đăng ký
+      lười `macon.path_mesh` (`CacheKind::Other`, Q-P9) và nhận mức áp lực (`Gpu::fit_path_memory`, cả ở `OffscreenRenderer::fit_memory`
+      không cần khoá GPU); bỏ hết `allow(dead_code)` của path (C-P13): mục chỉ test dùng (`fill_mesh`, `stroke_mesh`,
+      `Stop::into_error`, `PathRequest::new`, `encode_translated` chờ b4) thành `#[cfg(test)]`; doc `instance_bytes`,
+      `bytes_uploaded`, `buffers_created`; câu C-P14 ở `display_list.rs`, `lib.rs`; CODEMAP;
+    - `554193c` `docs/SDK.md` (mục 4 "Path", `Primitive` sáu biến thể, `Diagnostics`, mục 9) và `docs/RELEASE_NOTES.md`
+      ("Chưa phát hành": phá vỡ, hành vi, thêm mới);
+    - commit ghi mục này.
+  - **Đỏ trước, xanh sau.** `path-b3-red1-1218`, `-red2-`, `-red3-1218` (`REMOTE_EXIT=101`): 22 test đỏ đúng lý do (path không
+    vẽ, bộ đếm 0, `Culled` thay `InvalidPath`, I-P8 dịch lẻ 6 lần chồng). Xanh: `path-b3-green5-1218` (`REMOTE_EXIT=0`): clippy
+    `-D warnings` rồi `offscreen::path_tests`, `gpu::path`, `graphics::path`, `gpu::pipeline_tests`: 139 qua. Các lượt giữa:
+    `green1` (lỗi biên dịch `paint.pipeline`), `green2` (6 lỗi `dead_code` sau khi bỏ `allow`), `green3` (clippy sạch), `green4`
+    (136 qua, 3 đỏ: ba điều dưới đây), cả bốn `REMOTE_EXIT` đúng như kết quả. `path-b3-diag1-1218`, `path-b3-diag2-1218`
+    (`REMOTE_EXIT=101`: test chẩn đoán tạm chủ ý `panic!` sau khi in). `path-b3-full1-1218` (`REMOTE_EXIT=0`, cây cuối trước khi
+    tách commit): `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --test-threads=1`, 37 nhóm, 1.515 qua, 0 đỏ, 32 ignored.
+    `path-b3-c1-1218` (`REMOTE_EXIT=0`, cây của `1d1092f` đúng từng tệp): fmt `--check`, clippy `-D warnings`, 116 test `gpu::path`
+    và `graphics::path` qua (test GPU của renderer vẫn đỏ ở commit này, như mong đợi).
+  - **Ba test đỏ ở `green4`, kiểm bằng mã thật:**
+    1. `huge_coordinates_are_counted_not_panicking`: `(3, 0)` thay `(2, 0)`. Lượt chẩn đoán `path-b3-diag1-1218` (test tạm, không
+       commit): tam giác "khổng lồ trong miền" ±4e5 dp × 20 có bề ngang 1,6e7 px, cần tolerance ≥ 15,26 px > `MAX_TOLERANCE` 10, nên
+       `InvalidPath` là đúng. Lỗi ở dữ liệu test, không ở bộ vẽ: đổi thành ±2e5 dp (bề ngang 8e6 px, cần 7,6 px).
+    2. `changed_loose_path_damages_its_mesh_bounds`: test đòi hộp lưới cũ, mới là đúng một hình damage; mô hình damage gộp mọi lá rời
+       của một mức (`open.loose`), nên hình là hộp gộp với hình chữ nhật không đổi (`{9,9,107,62}` = lưới cũ ∪ hình chữ nhật). Hành
+       vi có sẵn, chung với hình chữ nhật; test đã nói quá: nay đòi mỗi hộp lưới nằm trong một hình damage và mọi hình nằm trong hộp
+       bao của hai hộp lưới và hộp hình chữ nhật (nới 3 px), giữ khẳng định mọi pixel đổi nằm trong damage.
+    3. I-P8 dịch lẻ: còn 3 lần chồng sau khi làm tròn về 1/256 px (6 khi chưa làm tròn). Giả thuyết "hoà làm tròn chẵn đổi chiều
+       khi dịch lẻ số nút" bị bác: làm tròn về 1/128 px vẫn 3 lần (ca khác) ở `diag1`. `path-b3-diag2-1218` (test tạm): cả 5 lần chồng
+       đã thấy là hai tam giác mảnh **cùng hướng** với lọc, không đỉnh nào gần điểm giữa hai nút; chúng chồng nhau thật sau snap,
+       ở `offset = 0` không mẫu nào rơi vào phần chồng. Lọc I-P8 (chỉ bỏ tam giác lật) và cả hai cách sửa của mục "Bắt buộc của b3"
+       đều không bỏ được loại này. Làm theo phương án lùi đã ghi: giữ làm tròn 1/256 px (bỏ được 3 ca do snap), test thành
+       `fill_overlaps_at_odd_offsets_are_the_recorded_ones` (tập đúng `(272, 0,1 px, [1, 0])`, `(614, (−2,6; 0,7), [1, 0])`,
+       `(1623, 1/3 px, [0, 1])` theo `[X4, Off]`), phát biểu I-P8 ở `RELEASE_NOTES.md`, `SDK.md` và doc `Path::fill_mesh`,
+       `offset_pixels` chỉ cho `offset = 0` kèm số đo dịch lẻ (3 trên 8.000 lần dịch). **Cần PM chọn:** giữ vậy; làm tròn dịch về
+       pixel nguyên (I-P8 như ở `offset = 0`, đổi lại lệch tới 0,5 px khi cuộn); hay lọc thêm phần chồng cùng hướng (việc lớn).
+  - **A/B `rt1_ab` (I-P1).** Hai cây `git archive` (`origin/main` `78b0fb4` và HEAD `554193c`), cùng một `rt1_ab.rs` tạm in
+    `last_frame_stats()` và `resource_stats()` sau mỗi ca (API công khai, mức `Counters`; không commit); lệnh
+    `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1 &&
+    sha256sum target/tmp/rt1-ab/*`; `path-b3-ab-main-1218`, `path-b3-ab-head-1218`, cả hai `2 passed`, `REMOTE_EXIT=0`.
+    **82/82 tệp giống từng SHA-256** (81 ảnh và `flood_first.err`). Dòng số chọn lọc của 58 ca (`passes`, `batches`,
+    `instance_bytes`, `bytes_uploaded`, `buffers_created`, `targets_created`, `gpu_bytes_held`): 58/58 giống. Dòng `Debug` đủ hai
+    struct: 58/58 giống sau khi bỏ hai trường mới của `Diagnostics` (`paths_dropped: 0, paths_deferred: 0` ở cả 58 ca). Số submit
+    và mô tả pipeline không có ở API công khai: `path_free_lists_create_no_path_pipeline` kiểm không có pipeline path, số buffer
+    và số lượt.
+  - **Các cổng riêng của b3.** F == D từng byte với path ở `Off`: `retained_equals_direct_with_paths_off` (F đi đường không
+    `Direct` ít nhất một lần, tâm ngôi sao có mực). Byte khung đúng `12V + 4I + 32`: `short_budget_drops_a_path_and_errs` (ngân
+    sách đúng bằng ⇒ `Ok`, `instance_bytes` bằng; thiếu 1 byte ⇒ `Err(Budget)`, `(paths_dropped, over_budget) = (1, 1)`). Golden 17
+    GPU và 8 CPU: test có sẵn xanh trong lượt đầy đủ, không ghi golden mới, không chạy `MACON_UPDATE_GOLDEN`. Doctest
+    `display_list::PathPrimitive` qua. Diff sản phẩm so `main` (trừ test, tham chiếu CPU): +941 −145 dòng, dưới 1.500.
+  - **Nợ 2 của b2: thời gian bản release sát `U_PATH`.** Cây `git archive` HEAD + test đo tạm `meas_b3.rs` (không commit) và kit
+    chờ máy rảnh của b2 fix3; `path-b3-meas1-1218` (`REMOTE_EXIT=0`): đầu lượt có `cargo test` của `macon-ui` (loadavg 5,5), kit chờ
+    673 s tới loadavg 0,99, không cargo khác, tải ngoài 0,007 lõi, `taskset` 4 lõi. Tolerance như cache (0,05). 5 vòng × 5 lần;
+    trung vị các trung vị [khoảng 5 vòng], lần chậm nhất:
+
+    | Hình | Đoạn | Công (triệu) | Trong trần | Thời gian (ms) | Chậm nhất (ms) |
+    |---|---|---|---|---|---|
+    | lò xo 453 (lớn nhất trong trần) | 465 | 15,99 | có | **13,80 [13,70..13,87]** | 14,88 |
+    | lò xo 454 | 466 | 16,01 | không | 13,83 [13,75..13,96] | 14,26 |
+    | quạt 26 | 78 | 3,87 | có | 2,00 [2,00..2,01] | 2,21 |
+    | quạt 52 (lớn nhất: trần cặp 4.096, không phải `U_PATH`) | 156 | 12,64 | có | 5,70 [5,66..5,78] | 6,02 |
+    | quạt 53 | 159 | — | không (`Budget`, trần cặp) | 0,05 | 0,08 |
+    | chữ S dày 818 | 832 | 8,00 | có | 3,96 [3,92..4,04] | 4,34 |
+    | chữ S dày 1.637 (lớn nhất trong trần) | 1.665 | 15,99 | có | **7,91 [7,80..8,02]** | 8,92 |
+    | chữ S dày 1.638 | 1.666 | 16,00 | không | 7,91 [7,82..8,15] | 8,49 |
+
+    "Chữ S dày" là cách hiểu của b3 (giao việc không định nghĩa): đường mở gồm `n` cung S Bézier bậc 3 (bước 30 px, hàng 60 cung),
+    nét 48 px nối và đầu `Round`. **Không bố cục nào trong trần vượt 16 ms** (lớn nhất 13,80 ms, lần chậm nhất 14,88 ms): không dừng.
+  - **API công khai so `origin/main`** (`git diff` dòng `pub` không giới hạn, và tập mục `pub` của `CODEMAP.json`; công cụ
+    `tools/api_surface.py` không có ở repo engine, bản của `macon-ui` cần khoá `crate_api` mà CODEMAP engine không có): thêm
+    `display_list::PathPrimitive` (`#[non_exhaustive]`; trường `path`, `style`, `color`, `paint`, `offset`; `fill`, `stroke`,
+    `with_paint`, `with_offset`), `Primitive::Path(PathPrimitive)`, `DisplayList::push_path`, `graphics::path::PathStyle`
+    (`#[non_exhaustive]`, `Fill(FillRule)`, `Stroke(StrokeStyle)`), `Diagnostics::paths_dropped`, `Diagnostics::paths_deferred`;
+    `#[non_exhaustive]` cho `FillRule`, `LineJoin`, `LineCap`. Không mục công khai nào khác, không bỏ dòng `pub` nào.
+  - **Khác giao việc, bác bỏ hay tự quyết:**
+    - `docs/RELEASE_NOTES.md:112` (C-P14, nay dòng 117) nằm trong "Giới hạn đã biết", phần mô tả alpha.1 tại tag; đầu tệp ghi
+      KHÔNG sửa nội dung của alpha.1, nên không sửa dòng đó; thay bằng mục "Chưa phát hành".
+    - Test GPU của b3 ở `src/offscreen/path_tests.rs` (cần móc nội bộ: bộ đếm cache, `last_damage`, ngân sách công), không ở
+      `tests/offscreen/path.rs` như bảng bước; không thêm test tích hợp nên không đổi `GPU_TESTS` (cũng không được đổi `.github`).
+    - Đăng ký cache vào sổ và nhận mức áp lực không có tên trong dòng b3 của bảng bước nhưng là 3.4 (Q-P9 đã duyệt), và cần để bỏ
+      `allow(dead_code)` của `set_pressure`; đăng ký lười để list không path không đổi sổ (A/B trên).
+  - **Gate.** `path-b3-gate1-1218` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `554193c` cộng mục này chưa commit, chỉ
+    `changes/WP-PATH.md`): fmt `--check`, clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace
+    --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), CODEMAP `--check` (khớp),
+    `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`, không lọc qua grep. 37 nhóm test: 1.515 qua (b2 fix3:
+    1.492), 0 đỏ, 32 ignored; không dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn
+    (`shadow_ref` 19, `gpu::targets` 6, `resource::table` 3, `offscreen::retained_tests` 3). Dòng "check_user_docs: 1 vi phạm" là ca
+    thử của chính công cụ; `E0599` là doctest `compile_fail` có sẵn (`CacheHandle` không `Clone`). `SKIPPED-CAPABILITY` chỉ là
+    `msaa-scissor-leak` đã biết của llvmpipe và VRAM của adapter phần mềm. Test `gpu::lock` (issue #157) xanh ngay lượt đầu.
+  - **Chưa kiểm ở b3:** path ở `Msaa::X4` (b5; doc ghi chưa kiểm); cửa sổ thật (đường `wants_path_frame` của cửa sổ chỉ biên dịch,
+    headless có test `deferred_paths_appear_within_the_bound`, `self_requested_redraws_stop_within_the_bound`); trình duyệt;
+    WARP, GPU thật; gradient trên path (b4); áp lực bộ nhớ trên cache path qua đường cửa sổ và headless (test b2 kiểm `set_pressure`
+    trực tiếp, chưa có test qua `fit_memory`); số submit của I-P1 (không có ở API công khai).
+- Kết quả b4–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
