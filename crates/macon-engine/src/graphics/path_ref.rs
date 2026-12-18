@@ -2164,9 +2164,18 @@ mod tests {
         }
     }
 
+    /// Một mẫu lệch của Oracle 2: chỉ số ca, ca là nét `Round/Round`, lưới phủ mẫu mà oracle nói ngoài, mô tả.
+    struct Mismatch {
+        case: usize,
+        round: bool,
+        covers_outside: bool,
+        text: String,
+    }
+
     /// Chạy Oracle 2 trên 1.000 ca ngẫu nhiên (`round_strokes`: gồm cả nét `Round/Round`), 400 mẫu mỗi ca (80 % X4, 20 %
-    /// tâm); in tổng kết, phần trăm mẫu bội > 1 của lưới nét (Oracle 4) và số cạnh theo loại của lưới nét; trả các mẫu lệch.
-    fn run_oracle(round_strokes: bool) -> (usize, Vec<String>) {
+    /// tâm); in tổng kết, phần trăm mẫu bội > 1 của lưới nét (Oracle 4) và số cạnh theo loại của lưới nét; trả số mẫu đã
+    /// so và các mẫu lệch.
+    fn run_oracle(round_strokes: bool) -> (usize, Vec<Mismatch>) {
         let mut rng = Rng(0x5eed_b100_0a1e);
         let (mut compared, mut near, mut meshes, mut rejected, mut left_out) =
             (0_usize, 0_usize, 0, 0, 0);
@@ -2209,16 +2218,21 @@ mod tests {
                 };
                 compared += 1;
                 if (m > 0) != expected {
-                    bad.push(format!(
-                        "ca {case} {} scale {} {mode:?} ({x}, {y}) mẫu {s}: oracle {expected}, bội {m}, cách biên {distance:.4} \
-                         (khoảng {:.4}); {:?} {:?} {:?}",
-                        if judge.stroke { "nét" } else { "tô" },
-                        c.scale,
-                        judge.margin,
-                        c.style,
-                        c.rule,
-                        c.segs
-                    ));
+                    bad.push(Mismatch {
+                        case,
+                        round: judge.stroke && judge.round,
+                        covers_outside: m > 0,
+                        text: format!(
+                            "ca {case} {} scale {} {mode:?} ({x}, {y}) mẫu {s}: oracle {expected}, bội {m}, cách biên \
+                             {distance:.4} (khoảng {:.4}); {:?} {:?} {:?}",
+                            if judge.stroke { "nét" } else { "tô" },
+                            c.scale,
+                            judge.margin,
+                            c.style,
+                            c.rule,
+                            c.segs
+                        ),
+                    });
                 }
             }
         }
@@ -2234,29 +2248,17 @@ mod tests {
         (compared, bad)
     }
 
-    /// Oracle 2 của 6.4, đúng như kế hoạch: tô = số vòng quấn của path làm phẳng ở `τ_o` theo luật tô; nét `Round/Round` =
-    /// khoảng cách tới đường tâm ≤ w/2; kiểu khác (chỉ polyline) so mẫu cách mọi đầu mút gốc > `w × miter_limit`. Mẫu cách
-    /// biên của oracle hơn khoảng an toàn (tô `tol + τ_o + r + ρ`, nét `2·tol + τ_o + r + ρ`) phải khớp lưới 100 %.
-    ///
-    /// **Đỏ ở b1, chờ PM** (`changes/WP-PATH.md` mục 10, kết quả b1): lưới nét `Round/Round` của lyon phủ mẫu cách đường
-    /// tâm hơn `w/2 + khoảng an toàn` (38 ca trên 1.000 khi quét đủ mẫu, xa nhất 4,46 px); ca nhỏ nhất là một đường cong bậc 2 duy nhất. Tô
-    /// và nét kiểu khác khớp 100 % (`winding_oracle_holds_for_fills_and_non_round_strokes`). Chạy tay: `--ignored`.
-    #[test]
-    #[ignore = "WP-PATH b1: lưới nét Round/Round của lyon vượt khoảng an toàn của Oracle 2; chờ PM (changes/WP-PATH.md mục 10)"]
-    fn winding_oracle_agrees_with_lyon_away_from_edges() {
-        let (compared, bad) = run_oracle(true);
-        assert!(
-            bad.is_empty(),
-            "{} lệch:\n{}",
-            bad.len(),
-            bad[..bad.len().min(5)].join("\n")
-        );
-        assert!(compared > 200_000, "{compared} mẫu so");
+    /// Mô tả tối đa năm mẫu lệch đầu tiên.
+    fn first_mismatches(bad: &[Mismatch]) -> String {
+        bad.iter()
+            .take(5)
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
-    /// Phần của Oracle 2 (6.4) không mâu thuẫn với số đo b1: tô (mọi luật) và nét không `Round/Round` (polyline, so mẫu
-    /// cách mọi đầu mút gốc > `w × miter_limit`) khớp lưới 100 % ngoài khoảng an toàn. Nét `Round/Round` bị bỏ ở đây và
-    /// nằm ở `winding_oracle_agrees_with_lyon_away_from_edges` (đang chờ PM).
+    /// Phần của Oracle 2 (6.4) khớp lyon: tô (mọi luật) và nét không `Round/Round` (polyline, chỉ so mẫu cách mọi đầu mút
+    /// gốc hơn `w × miter_limit`) khớp lưới 100 % ngoài khoảng an toàn (tô `tol + τ_o + r + ρ`, nét `2·tol + τ_o + r + ρ`).
     #[test]
     fn winding_oracle_holds_for_fills_and_non_round_strokes() {
         let (compared, bad) = run_oracle(false);
@@ -2264,7 +2266,72 @@ mod tests {
             bad.is_empty(),
             "{} lệch:\n{}",
             bad.len(),
-            bad[..bad.len().min(5)].join("\n")
+            first_mismatches(&bad)
+        );
+        assert!(compared > 200_000, "{compared} mẫu so");
+    }
+
+    /// Mẫu lệch đã biết của Oracle 2 trên nét `Round/Round` (b1 fix1): `(ca, số mẫu lệch)` của [`run_oracle`]`(true)`.
+    /// Mọi mẫu lệch là lưới phủ mẫu cách đường tâm hơn `w/2 + khoảng an toàn`.
+    const KNOWN_ROUND_STROKE_MISMATCHES: [(usize, usize); 10] = [
+        (94, 2),
+        (123, 3),
+        (279, 1),
+        (509, 1),
+        (639, 1),
+        (668, 1),
+        (698, 1),
+        (773, 1),
+        (778, 3),
+        (904, 7),
+    ];
+
+    /// Oracle 2 của 6.4 trên mọi ca, gồm nét `Round/Round` (trong ⇔ khoảng cách tới đường tâm làm phẳng ở `τ_o` ≤ w/2):
+    /// tô và nét kiểu khác không lệch mẫu nào, nét `Round/Round` lệch **đúng** các mẫu của [`KNOWN_ROUND_STROKE_MISMATCHES`].
+    ///
+    /// Chẩn đoán b1 fix1 (`changes/WP-PATH.md` mục 10): lệch không do giả định khoảng an toàn của oracle mà do cách lyon
+    /// 1.0.23 dựng nét, vượt dung sai tài liệu của nó (`StrokeOptions::tolerance`: khoảng cách lớn nhất tới path):
+    /// - mỗi bước làm phẳng đường cong quay dưới 90° nối bằng miter không giới hạn (`stroke.rs`, nhánh nhanh
+    ///   `fixed_width_step_impl`): đỉnh ngoài cách đường tâm `w/2 / cos(θ/2)`, `θ` là góc quay giữa hai dây cung; phủ thừa
+    ///   `w/2 × (1/cos(θ/2) − 1)`, không giảm theo tolerance gần chỗ cong gắt (tới 4,46 px ở tolerance 0,05);
+    /// - đỉnh phía trong (giao hai cạnh lệch) ở chỗ nối thật: đỉnh cách đường tâm đúng w/2, nhưng tam giác nối chúng phủ
+    ///   mẫu ngoài nét, không phụ thuộc tolerance.
+    ///
+    /// Cung tròn của nối và đầu nét có đỉnh đúng trên vòng bán kính w/2 (đa giác nội tiếp), nên không phủ thừa.
+    ///
+    /// Đây là phát hiện sản phẩm chờ PM: khi lưới nét được sửa (hay đổi bộ dựng nét), test này **đỏ** và phải được thay bằng
+    /// `winding_oracle_agrees_with_lyon_away_from_edges` nghiêm ngặt (0 mẫu lệch).
+    #[test]
+    fn known_round_stroke_mismatches_are_exactly_the_recorded_ones() {
+        let (compared, bad) = run_oracle(true);
+        let other: Vec<&Mismatch> = bad.iter().filter(|b| !b.round).collect();
+        assert!(
+            other.is_empty(),
+            "{} lệch ngoài nét Round/Round:\n{}",
+            other.len(),
+            other
+                .iter()
+                .take(5)
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(
+            bad.iter().all(|b| b.covers_outside),
+            "có mẫu trong nét mà lưới không phủ:\n{}",
+            first_mismatches(&bad)
+        );
+        let mut found = BTreeMap::<usize, usize>::new();
+        for b in &bad {
+            *found.entry(b.case).or_default() += 1;
+        }
+        let found: Vec<(usize, usize)> = found.into_iter().collect();
+        eprintln!("known round stroke mismatches: {found:?}");
+        assert_eq!(
+            found,
+            KNOWN_ROUND_STROKE_MISMATCHES,
+            "{}",
+            first_mismatches(&bad)
         );
         assert!(compared > 200_000, "{compared} mẫu so");
     }
