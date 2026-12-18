@@ -1848,7 +1848,8 @@ impl Gpu {
             return None;
         }
         let here = build.used();
-        let drawn = cache.draw(
+        // Đã sàng lọc ở đầu hàm: không sàng lọc lại.
+        let drawn = cache.draw_screened(
             request,
             &mut LayerRoom {
                 gpu: self,

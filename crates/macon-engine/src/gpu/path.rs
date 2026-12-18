@@ -411,8 +411,9 @@ impl PathCache {
             .map(|(key, _)| *key);
     }
 
-    /// Phần đầu của [`Self::draw`], không chạm cache hay chỗ: dịch không hợp lệ ⇒ `Failed(InvalidPath)`; ngoài scissor ⇒
-    /// `Culled` (đếm `culled`). `None`: path phải đi tiếp. Bộ vẽ gọi trước để kiểm giới hạn của device sau cull (3.8).
+    /// Sàng lọc một path, không chạm cache hay chỗ: dịch không hợp lệ ⇒ `Failed(InvalidPath)`; ngoài scissor ⇒ `Culled`
+    /// (đếm `culled`). `None`: path phải đi tiếp tới [`Self::draw_screened`]. Bộ vẽ gọi một lần mỗi path, rồi kiểm giới
+    /// hạn của device và chỗ bản ghi của lớp sau cull, trước tessellation (3.8).
     pub(crate) fn screen(&mut self, request: &PathRequest<'_>) -> Option<Drawn<'static>> {
         #[cfg(test)]
         {
@@ -436,15 +437,27 @@ impl PathCache {
         None
     }
 
-    /// Vẽ một path: [`Self::screen`], tra cache, tessellate trong ngân sách, xin chỗ bằng `room.admit(byte khung)`.
+    /// Vẽ một path: [`Self::screen`] rồi [`Self::draw_screened`] (chỉ test; bộ vẽ gọi hai bước riêng để kiểm giới hạn của
+    /// device ở giữa).
+    #[cfg(test)]
     pub(crate) fn draw(
         &mut self,
         request: &PathRequest<'_>,
         room: &mut dyn FrameRoom,
     ) -> Drawn<'_> {
-        if let Some(early) = self.screen(request) {
-            return early;
+        match self.screen(request) {
+            Some(early) => early,
+            None => self.draw_screened(request, room),
         }
+    }
+
+    /// Vẽ một path đã qua [`Self::screen`] (`None`): tra cache, tessellate trong ngân sách, xin chỗ bằng
+    /// `room.admit(byte khung)` (hay chỉ kiểm bằng `room.fits` khi hoãn).
+    pub(crate) fn draw_screened(
+        &mut self,
+        request: &PathRequest<'_>,
+        room: &mut dyn FrameRoom,
+    ) -> Drawn<'_> {
         let key = PathKey::new(request.path, &request.style, request.scale);
         let lookup = match self.entries.get_mut(&key) {
             None => Lookup::Miss,
