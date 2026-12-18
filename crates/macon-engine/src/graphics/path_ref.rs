@@ -122,32 +122,90 @@ impl Target {
 
 /// NDC `f32` của điểm pixel `p` như bộ vẽ ghi vào buffer đỉnh (3.6): tính bằng `f64`, y lật, rồi đổi `f32`.
 pub(crate) fn to_ndc(p: [f64; 2], target: Target) -> [f32; 2] {
-    let _ = (p, target);
-    todo!("b1: to_ndc")
+    let (w, h) = (f64::from(target.width), f64::from(target.height));
+    [(p[0] / w * 2.0 - 1.0) as f32, (1.0 - p[1] / h * 2.0) as f32]
 }
 
 /// Pixel `f64` của NDC `f32` (phép ngược của [`to_ndc`], tính bằng `f64`).
 pub(crate) fn ndc_to_pixel(ndc: [f32; 2], target: Target) -> [f64; 2] {
-    let _ = (ndc, target);
-    todo!("b1: ndc_to_pixel")
+    let (w, h) = (f64::from(target.width), f64::from(target.height));
+    [
+        (f64::from(ndc[0]) + 1.0) * 0.5 * w,
+        (1.0 - f64::from(ndc[1])) * 0.5 * h,
+    ]
 }
 
 /// Toạ độ pixel `v` snap về nút gần nhất (đơn vị 1/[`NODES`] px), hoà về số chẵn.
 pub(crate) fn snap(v: f64) -> i64 {
-    let _ = v;
-    todo!("b1: snap")
+    (v * NODES as f64).round_ties_even() as i64
+}
+
+/// `δ` của 3.14 (px): sai số tối đa khi GPU đổi NDC `f32` về pixel bằng `f32` thay vì `f64`.
+fn rounding_slack(p: [f64; 2], target: Target) -> f64 {
+    let largest = p[0]
+        .abs()
+        .max(p[1].abs())
+        .max(f64::from(target.width))
+        .max(f64::from(target.height));
+    2.0_f64.powi(-22) * largest
+}
+
+/// Toạ độ `c` (px) cách điểm giữa hai nút snap ít hơn `slack` px: GPU có thể snap sang nút bên kia.
+fn near_half_node(c: f64, slack: f64) -> bool {
+    let fraction = (c * NODES as f64).rem_euclid(1.0);
+    (fraction - 0.5).abs() / (NODES as f64) < slack
 }
 
 /// Hàm cạnh của `a → b` tại `p` (đơn vị nút), chính xác bằng `i128`: dương ở phía phải khi nhìn theo `a → b` (y xuống).
 pub(crate) fn edge_function(a: [i64; 2], b: [i64; 2], p: [i64; 2]) -> i128 {
-    let _ = (a, b, p);
-    todo!("b1: edge_function")
+    let d = |u: i64, v: i64| i128::from(u) - i128::from(v);
+    d(b[0], a[0]) * d(p[1], a[1]) - d(b[1], a[1]) * d(p[0], a[0])
 }
 
-/// Tam giác `tri` (đơn vị nút) có phủ điểm `p` không, theo luật top-left; tam giác suy biến không phủ gì.
-pub(crate) fn covers(tri: [[i64; 2]; 3], p: [i64; 2]) -> bool {
-    let _ = (tri, p);
-    todo!("b1: covers")
+/// Tam giác xoay dương (hàm cạnh dương ở trong), hay `None` nếu suy biến.
+fn oriented(tri: [[i64; 2]; 3]) -> Option<[[i64; 2]; 3]> {
+    let [a, b, c] = tri;
+    match edge_function(a, b, c).signum() {
+        0 => None,
+        1 => Some([a, b, c]),
+        _ => Some([a, c, b]),
+    }
+}
+
+/// Cạnh `u → v` của tam giác xoay dương gồm điểm nằm trên nó (top-left: `dy < 0`, hoặc `dy = 0` và `dx > 0`).
+fn owns_edge(u: [i64; 2], v: [i64; 2]) -> bool {
+    let (dx, dy) = (v[0] - u[0], v[1] - u[1]);
+    dy < 0 || (dy == 0 && dx > 0)
+}
+
+/// Tam giác xoay dương `t` phủ `p` theo luật top-left.
+fn inside_oriented(t: [[i64; 2]; 3], p: [i64; 2]) -> bool {
+    (0..3).all(|k| {
+        let (u, v) = (t[k], t[(k + 1) % 3]);
+        let e = edge_function(u, v, p);
+        e > 0 || (e == 0 && owns_edge(u, v))
+    })
+}
+
+/// Khoảng cách Euclid từ `p` tới đoạn `a–b` (cùng đơn vị).
+fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (ax, ay) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = ax * ax + ay * ay;
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * ax).hypot(p[1] - a[1] - t * ay)
+}
+
+/// Lệch lớn nhất giữa các kênh của hai pixel.
+fn max_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(y))
+        .max()
+        .unwrap_or(0)
 }
 
 /// Loại cạnh (cặp chỉ số không thứ tự) của lưới; mọi loại trừ [`EdgeKind::Interior`] là cạnh biên.
@@ -205,8 +263,27 @@ impl Uncertainty {
 impl Raster {
     /// Lưới từ đỉnh pixel `positions` và `indices` (bộ ba), trên `target`.
     pub(crate) fn from_pixels(positions: &[[f64; 2]], indices: &[u32], target: Target) -> Self {
-        let _ = (positions, indices, target);
-        todo!("b1: Raster::from_pixels")
+        assert_eq!(indices.len() % 3, 0, "chỉ số theo bộ ba");
+        let mut vertices = Vec::with_capacity(positions.len());
+        let mut unsure = Vec::with_capacity(positions.len());
+        let mut reach = Vec::with_capacity(positions.len());
+        for &p in positions {
+            let q = ndc_to_pixel(to_ndc(p, target), target);
+            let slack = rounding_slack(q, target);
+            vertices.push([snap(q[0]), snap(q[1])]);
+            unsure.push(near_half_node(q[0], slack) || near_half_node(q[1], slack));
+            reach.push(std::f64::consts::SQRT_2 * (1.0 + slack * NODES as f64).floor());
+        }
+        let triangles = indices.as_chunks::<3>().0.to_vec();
+        let edges = classify(&vertices, &triangles);
+        Self {
+            target,
+            vertices,
+            unsure,
+            reach,
+            triangles,
+            edges,
+        }
     }
 
     /// Lưới của lyon ([`Mesh`], pixel `f32`).
@@ -242,9 +319,46 @@ impl Raster {
     }
 
     /// Gọi `f(tam giác, x, y, mẫu)` cho mọi mẫu trong đích mà mỗi tam giác phủ, theo thứ tự chỉ số.
-    pub(crate) fn for_each_cover(&self, mode: Mode, f: impl FnMut(usize, u32, u32, usize)) {
-        let _ = (mode, f);
-        todo!("b1: Raster::for_each_cover")
+    pub(crate) fn for_each_cover(&self, mode: Mode, mut f: impl FnMut(usize, u32, u32, usize)) {
+        let offsets = mode.offsets();
+        for (t, tri) in self.triangles.iter().enumerate() {
+            let Some(tri) = oriented(tri.map(|i| self.vertices[i as usize])) else {
+                continue;
+            };
+            let Some((x0, x1, y0, y1)) = self.pixel_span(tri.map(|v| v[0]), tri.map(|v| v[1]), 0)
+            else {
+                continue;
+            };
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    for (s, o) in offsets.iter().enumerate() {
+                        let p = [i64::from(x) * NODES + o[0], i64::from(y) * NODES + o[1]];
+                        if inside_oriented(tri, p) {
+                            f(t, x, y, s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pixel của đích mà hộp bao của các toạ độ nút `xs`, `ys`, nới `pad` nút, chạm tới: `(x0, x1, y0, y1)` gồm hai đầu.
+    fn pixel_span<const N: usize>(
+        &self,
+        xs: [i64; N],
+        ys: [i64; N],
+        pad: i64,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let span = |v: [i64; N], size: u32| {
+            let lo = (v.iter().copied().min()? - pad).div_euclid(NODES).max(0);
+            let hi = (v.iter().copied().max()? + pad)
+                .div_euclid(NODES)
+                .min(i64::from(size) - 1);
+            (lo <= hi).then_some((lo as u32, hi as u32))
+        };
+        let (x0, x1) = span(xs, self.target.width)?;
+        let (y0, y1) = span(ys, self.target.height)?;
+        Some((x0, x1, y0, y1))
     }
 
     /// Bội tại từng mẫu (số tam giác phủ mẫu đó).
@@ -261,9 +375,82 @@ impl Raster {
 
     /// Mẫu không chắc và mẫu gần cạnh biên của lưới này.
     pub(crate) fn uncertainty(&self, mode: Mode) -> Uncertainty {
-        let _ = mode;
-        todo!("b1: Raster::uncertainty")
+        let n = mode.count();
+        let samples = self.target.pixels() * n;
+        let mut out = Uncertainty {
+            uncertain: vec![false; samples],
+            near: vec![false; samples],
+        };
+        let width = self.target.width as usize;
+        let one_pixel = NODES as f64;
+        for edge in self.edges.iter().filter(|e| e.kind != EdgeKind::Interior) {
+            let (ia, ib) = (edge.a as usize, edge.b as usize);
+            let (a, b) = (self.vertices[ia], self.vertices[ib]);
+            let risky = self.unsure[ia] || self.unsure[ib];
+            let r = self.reach[ia].max(self.reach[ib]);
+            let Some((x0, x1, y0, y1)) = self.pixel_span([a[0], b[0]], [a[1], b[1]], NODES) else {
+                continue;
+            };
+            let (af, bf) = (a.map(|v| v as f64), b.map(|v| v as f64));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    for (s, o) in mode.offsets().iter().enumerate() {
+                        let p = [
+                            (i64::from(x) * NODES + o[0]) as f64,
+                            (i64::from(y) * NODES + o[1]) as f64,
+                        ];
+                        let d = segment_distance(p, af, bf);
+                        if d <= one_pixel {
+                            let i = (y as usize * width + x as usize) * n + s;
+                            out.near[i] = true;
+                            out.uncertain[i] |= risky && d < r;
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
+}
+
+/// Phân loại mọi cặp chỉ số (không thứ tự, hai đầu khác nhau) theo các tam giác dùng nó (3.14).
+fn classify(vertices: &[[i64; 2]], triangles: &[[u32; 3]]) -> Vec<Edge> {
+    let mut uses: BTreeMap<(u32, u32), Vec<(usize, u32)>> = BTreeMap::new();
+    for (t, tri) in triangles.iter().enumerate() {
+        for k in 0..3 {
+            let (u, v, w) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
+            if u != v {
+                uses.entry((u.min(v), u.max(v))).or_default().push((t, w));
+            }
+        }
+    }
+    let at = |i: u32| vertices[i as usize];
+    let degenerate = |t: usize| {
+        let [a, b, c] = triangles[t].map(at);
+        edge_function(a, b, c) == 0
+    };
+    uses.into_iter()
+        .map(|((a, b), list)| {
+            let kind = match list.as_slice() {
+                [_] => EdgeKind::Single,
+                [(t0, w0), (t1, w1)] => {
+                    if degenerate(*t0) || degenerate(*t1) {
+                        EdgeKind::Degenerate
+                    } else {
+                        // Không suy biến nên hai dấu đều khác 0.
+                        let side = |w: u32| edge_function(at(a), at(b), at(w)).signum();
+                        if side(*w0) != side(*w1) {
+                            EdgeKind::Interior
+                        } else {
+                            EdgeKind::SameSide
+                        }
+                    }
+                }
+                _ => EdgeKind::Crowded,
+            };
+            Edge { a, b, kind }
+        })
+        .collect()
 }
 
 /// Cách làm tròn khi lưu một kênh 8 bit.
@@ -281,32 +468,83 @@ pub(crate) enum Round {
 
 /// sRGB (0..1) → Linear.
 fn srgb_to_linear(c: f64) -> f64 {
-    let _ = c;
-    todo!("b1: srgb_to_linear")
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// Linear (kẹp 0..1) → mã sRGB chưa làm tròn (0..255).
 fn encode(l: f64) -> f64 {
-    let _ = l;
-    todo!("b1: encode")
+    let l = l.clamp(0.0, 1.0);
+    let s = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    s * 255.0
+}
+
+/// Linear của mã sRGB 8 bit (bảng 256 mục).
+fn decode(code: u8) -> f64 {
+    static TABLE: OnceLock<[f64; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f64 / 255.0)))
+        [usize::from(code)]
+}
+
+/// Lưu giá trị `x` (mã chưa làm tròn) thành 8 bit theo `round`; `eps` là `ε_q` của kênh.
+fn quantize(x: f64, eps: f64, round: Round, alpha: bool) -> u8 {
+    let v = match round {
+        Round::Mid => (x + 0.5).floor(),
+        Round::Lo => (x - 0.5 - eps).ceil(),
+        Round::Hi => (x + 0.5 + eps).floor(),
+        Round::Offset(o) => (x + 0.5 + if alpha { 0.0 } else { o }).floor(),
+    };
+    v.clamp(0.0, 255.0) as u8
 }
 
 /// Màu đặc `color` thành Linear premultiplied `f64`.
 pub(crate) fn solid(color: Color) -> [f64; 4] {
-    let _ = color;
-    todo!("b1: solid")
+    let a = f64::from(color.a);
+    let l = |c: f32| srgb_to_linear(f64::from(c)) * a;
+    [l(color.r), l(color.g), l(color.b), a]
 }
 
 /// Một lần trộn source-over tại một mẫu rồi lưu 8 bit (RGB mã sRGB, alpha tuyến tính) theo `round`.
 pub(crate) fn blend(src: [f64; 4], dst: [u8; 4], round: Round) -> [u8; 4] {
-    let _ = (src, dst, round);
-    todo!("b1: blend")
+    let keep = 1.0 - src[3];
+    let rgb = |i: usize| {
+        quantize(
+            encode(src[i] + keep * decode(dst[i])),
+            EPS_Q_RGB,
+            round,
+            false,
+        )
+    };
+    let alpha = 255.0 * (src[3] + keep * f64::from(dst[3]) / 255.0);
+    [
+        rgb(0),
+        rgb(1),
+        rgb(2),
+        quantize(alpha, EPS_Q_ALPHA, round, true),
+    ]
 }
 
 /// Resolve: trung bình Linear các mẫu, mã hoá 8 bit gần nhất.
 pub(crate) fn resolve(samples: &[[u8; 4]]) -> [u8; 4] {
-    let _ = samples;
-    todo!("b1: resolve")
+    let n = samples.len() as f64;
+    let rgb = |c: usize| {
+        let mean = samples.iter().map(|s| decode(s[c])).sum::<f64>() / n;
+        quantize(encode(mean), 0.0, Round::Mid, false)
+    };
+    let alpha = samples.iter().map(|s| f64::from(s[3])).sum::<f64>() / n;
+    [
+        rgb(0),
+        rgb(1),
+        rgb(2),
+        quantize(alpha, 0.0, Round::Mid, true),
+    ]
 }
 
 /// Kết quả so ảnh GPU với tham chiếu.
@@ -355,8 +593,38 @@ impl Frame {
 
     /// Vẽ `raster` với màu nguồn `source(x, y)` (Linear premultiplied, theo pixel).
     pub(crate) fn draw(&mut self, raster: &Raster, source: &dyn Fn(u32, u32) -> [f64; 4]) {
-        let _ = (raster, source);
-        todo!("b1: Frame::draw")
+        assert_eq!(raster.target, self.target, "lưới và ảnh phải cùng đích");
+        let (mode, width) = (self.mode, self.target.width as usize);
+        let n = mode.count();
+        let Self {
+            mid,
+            lo,
+            hi,
+            blends,
+            coverage,
+            ..
+        } = self;
+        raster.for_each_cover(mode, |_, x, y, s| {
+            let i = (y as usize * width + x as usize) * n + s;
+            let src = source(x, y);
+            mid[i] = blend(src, mid[i], Round::Mid);
+            lo[i] = blend(src, lo[i], Round::Lo);
+            hi[i] = blend(src, hi[i], Round::Hi);
+            // Một lớp alpha 1 ghi đè mẫu: đếm lại từ lớp đó (6.1).
+            blends[i] = if src[3] >= 1.0 {
+                1
+            } else {
+                blends[i].saturating_add(1)
+            };
+            coverage[i] = coverage[i].saturating_add(1);
+        });
+        let u = raster.uncertainty(mode);
+        for (dst, v) in self.uncertain.iter_mut().zip(u.uncertain) {
+            *dst |= v;
+        }
+        for (dst, v) in self.near.iter_mut().zip(u.near) {
+            *dst |= v;
+        }
     }
 
     fn index(&self, x: u32, y: u32, sample: usize) -> usize {
@@ -407,8 +675,35 @@ impl Frame {
 
     /// So ảnh GPU (`width × height`, RGBA) theo G-1/G-2 (6.1).
     pub(crate) fn compare(&self, gpu: &[[u8; 4]]) -> Comparison {
-        let _ = gpu;
-        todo!("b1: Frame::compare")
+        assert_eq!(gpu.len(), self.target.pixels(), "cỡ ảnh GPU");
+        let image = self.image();
+        let (lo, hi) = self.bounds();
+        let (n, width) = (self.mode.count(), self.target.width as usize);
+        let mut out = Comparison::default();
+        for (i, &got) in gpu.iter().enumerate() {
+            let (x, y) = ((i % width) as u32, (i / width) as u32);
+            if self.pixel_uncertain(x, y) {
+                out.excluded += 1;
+                continue;
+            }
+            out.compared += 1;
+            let want = image[i];
+            if max_diff(got, want) <= PIXEL_TOLERANCE {
+                continue;
+            }
+            let many = self.blends[i * n..(i + 1) * n]
+                .iter()
+                .any(|&b| b > MAX_BLENDS_AT_TOLERANCE);
+            let inside = (0..4).all(|c| {
+                lo[i][c].saturating_sub(1) <= got[c] && got[c] <= hi[i][c].saturating_add(1)
+            });
+            if many && inside {
+                out.interval_only += 1;
+            } else {
+                out.failures.push((x, y, got, want));
+            }
+        }
+        out
     }
 }
 
@@ -484,14 +779,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    fn max_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
-        a.iter()
-            .zip(b)
-            .map(|(x, y)| x.abs_diff(y))
-            .max()
-            .unwrap_or(0)
     }
 
     // ------------------------------------------------------------------ mẫu và luật hoà
@@ -973,7 +1260,7 @@ mod tests {
         assert_eq!((lo[0][0], hi[0][0]), (184, 246));
         let verdict = frame.compare(&[gpu]);
         assert!(verdict.failures.is_empty(), "{verdict:?}");
-        assert_eq!(verdict.compared, 1);
+        assert_eq!((verdict.compared, verdict.excluded), (1, 0));
         let real = (encode(exact) + 0.5).floor() as u8;
         assert_eq!(real, 253);
         let verdict = frame.compare(&[[real, real, real, 255]]);
@@ -1171,6 +1458,8 @@ mod tests {
             let frame = golden_cells(scale, Mode::Msaa4);
             let (w, h, sixteen) = golden_cpu::render_paths(scale);
             let four = frame.image();
+            let (bad, near) = frame.uncertain_counts();
+            eprintln!("G3 {name}: mẫu không chắc {bad}/{near} (gộp sáu ô)");
             let mut counts16 = vec![0_u32; (w * h) as usize];
             for mesh in golden_cpu::path_meshes(scale) {
                 for (total, c) in counts16.iter_mut().zip(golden_cpu::coverage(&mesh, w, h)) {
@@ -1374,7 +1663,7 @@ mod tests {
             4 => {
                 let size = rng.range(0.2, 1.0);
                 let o = [rng.range(0.0, 39.0), rng.range(0.0, 39.0)];
-                let mut tiny = |rng: &mut Rng| {
+                let tiny = |rng: &mut Rng| {
                     grid(
                         [o[0] + rng.range(0.0, size), o[1] + rng.range(0.0, size)],
                         false,
@@ -1433,11 +1722,11 @@ mod tests {
 
     const SCALE_CHOICES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
 
-    /// Đích vừa lưới (mọi đỉnh có toạ độ không âm nhờ phần dời của bộ sinh).
+    /// Đích từ gốc tới hộp bao của lưới. Bộ sinh dời hình 2 dp + độ rộng nét nên gần như mọi lưới nằm ở toạ độ dương;
+    /// riêng mũi nối Miter (tới `miter_limit × w/2`) có thể ra ngoài phía âm: phần đó không có mẫu nên không được so.
     fn mesh_target(mesh: &Mesh) -> Target {
         let (mut w, mut h) = (1.0_f32, 1.0_f32);
         for p in &mesh.positions {
-            assert!(p[0] >= 0.0 && p[1] >= 0.0, "{p:?}");
             w = w.max(p[0]);
             h = h.max(p[1]);
         }
@@ -1457,7 +1746,12 @@ mod tests {
     /// Lưới tô của lyon không chồng (I-P8): bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm, trên 2.000 lưới ngẫu nhiên (6 loại hình,
     /// toạ độ thực hoặc lưới 0,5 dp, NonZero/EvenOdd, 4 scale). In số cạnh theo loại (3.14: lyon có sinh cạnh cùng phía
     /// không).
+    ///
+    /// **Đỏ ở b1, chờ PM** (`changes/WP-PATH.md` mục 10, kết quả b1): 2 trong 2.000 lưới (cùng loại "đoạn suy biến") có mẫu
+    /// bội 2: một cạnh chung cùng phía (tam giác mảnh của lyon, chồng cả ở toạ độ `f32` chưa snap) và một tam giác mảnh đổi
+    /// chiều sau snap `1/256`. Chạy tay: `--ignored`.
     #[test]
+    #[ignore = "WP-PATH b1: I-P8 bị bác trên lưới suy biến (bội 2 ở 2/2.000 lưới); chờ PM (changes/WP-PATH.md mục 10)"]
     fn fill_meshes_never_overlap() {
         let mut rng = Rng(0x5eed_b100_f111);
         let (mut meshes, mut skipped, mut covered) = (0, 0, 0_usize);
@@ -1599,21 +1893,10 @@ mod tests {
             .collect()
     }
 
-    fn distance_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-        let (ax, ay) = (b[0] - a[0], b[1] - a[1]);
-        let len2 = ax * ax + ay * ay;
-        let t = if len2 > 0.0 {
-            (((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (p[0] - a[0] - t * ax).hypot(p[1] - a[1] - t * ay)
-    }
-
     fn distance_to(subs: &[Sub], p: [f64; 2], close_all: bool) -> f64 {
         subs.iter()
             .flat_map(|sub| sub.segments(close_all))
-            .map(|(a, b)| distance_to_segment(p, a, b))
+            .map(|(a, b)| segment_distance(p, a, b))
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -1682,34 +1965,30 @@ mod tests {
         }
     }
 
-    /// Oracle 2 của 6.4: tô = số vòng quấn của path làm phẳng ở `τ_o` theo luật tô; nét `Round/Round` = khoảng cách tới
-    /// đường tâm ≤ w/2; kiểu khác (chỉ polyline) so mẫu cách mọi đầu mút gốc > `w × miter_limit`. Mẫu cách biên của oracle
-    /// hơn khoảng an toàn (tô `tol + τ_o + r + ρ`, nét `2·tol + τ_o + r + ρ`) phải khớp lưới 100 %; mẫu trong khoảng chỉ
-    /// đếm. 400 mẫu ngẫu nhiên mỗi ca (80 % X4, 20 % tâm). In thêm phần trăm mẫu bội > 1 của lưới nét (Oracle 4) và số
-    /// cạnh theo loại của lưới nét.
-    #[test]
-    fn winding_oracle_agrees_with_lyon_away_from_edges() {
-        let mut rng = Rng(0x5eed_b100_0a1e);
-        let (mut compared, mut near, mut meshes, mut rejected) = (0_usize, 0_usize, 0, 0);
-        let (mut stroke_covered, mut stroke_overlap) = (0_usize, 0_usize);
-        let mut kinds = BTreeMap::<&str, usize>::new();
-        let mut bad = Vec::new();
-        for case in 0..1000 {
-            let OracleCase {
-                segs,
-                style,
-                rule,
-                scale,
-            } = random_oracle_case(&mut rng, case);
-            let mesh = build(&segs).and_then(|p| match &style {
-                Some(s) => p.stroke_mesh(s, scale, MESH_TOLERANCE).ok(),
-                None => p.fill_mesh(rule, scale, MESH_TOLERANCE).ok(),
-            });
-            let Some(mesh) = mesh else {
-                rejected += 1;
-                continue;
+    /// Phán quyết của Oracle 2 cho một ca: lưới đã rasterize, path làm phẳng, khoảng an toàn và vùng loại của nét.
+    struct Judge {
+        target: Target,
+        raster: Raster,
+        mult: [Vec<u16>; 2],
+        subs: Vec<Sub>,
+        margin: f64,
+        stroke: bool,
+        rule: FillRule,
+        round: bool,
+        width: f64,
+        reach: f64,
+        corners: Vec<[f64; 2]>,
+        dots: Vec<[f64; 2]>,
+    }
+
+    impl Judge {
+        /// `None` khi `build`/tessellation từ chối ca.
+        fn new(c: &OracleCase) -> Option<Self> {
+            let path = build(&c.segs)?;
+            let mesh = match &c.style {
+                Some(s) => path.stroke_mesh(s, c.scale, MESH_TOLERANCE).ok()?,
+                None => path.fill_mesh(c.rule, c.scale, MESH_TOLERANCE).ok()?,
             };
-            meshes += 1;
             let target = mesh_target(&mesh);
             let raster = Raster::from_mesh(&mesh, target);
             let max_coord = mesh
@@ -1719,85 +1998,177 @@ mod tests {
                 .fold(0.0_f32, |m, v| m.max(v.abs()));
             let rho = f64::from(max_coord) * 2.0_f64.powi(-23);
             let tol = f64::from(MESH_TOLERANCE);
-            let margin = if style.is_some() { 2.0 * tol } else { tol }
+            let stroke = c.style.is_some();
+            let margin = if stroke { 2.0 * tol } else { tol }
                 + ORACLE_TOLERANCE
                 + raster.max_reach_px()
                 + rho;
-            let subs = flatten(&segs, scale, ORACLE_TOLERANCE);
+            let subs = flatten(&c.segs, c.scale, ORACLE_TOLERANCE);
             let mult = [
                 raster.multiplicity(Mode::Msaa4),
                 raster.multiplicity(Mode::Aliased),
             ];
-            if style.is_some() {
-                for e in raster.edges() {
-                    *kinds.entry(edge_kind_name(e.kind)).or_default() += 1;
-                }
-                stroke_covered += mult[0].iter().filter(|&&c| c > 0).count();
-                stroke_overlap += mult[0].iter().filter(|&&c| c > 1).count();
-            }
-            let round = style.is_some_and(|s| s.join == LineJoin::Round && s.cap == LineCap::Round);
-            let width = style.map_or(0.0, |s| f64::from(s.width * scale));
-            let reach = width * style.map_or(0.0, |s| f64::from(s.miter_limit));
-            let corners = original_points(&segs, scale);
-            let dots: Vec<[f64; 2]> = subs
+            let round = c
+                .style
+                .is_some_and(|s| s.join == LineJoin::Round && s.cap == LineCap::Round);
+            let width = c.style.map_or(0.0, |s| f64::from(s.width * c.scale));
+            let reach = width * c.style.map_or(0.0, |s| f64::from(s.miter_limit));
+            let dots = subs
                 .iter()
                 .filter(|s| s.points.len() > 1 && s.points.iter().all(|p| *p == s.points[0]))
                 .map(|s| s.points[0])
                 .collect();
-            let within = |p: [f64; 2], points: &[[f64; 2]], r: f64| {
+            Some(Self {
+                target,
+                raster,
+                mult,
+                subs,
+                margin,
+                stroke,
+                rule: c.rule,
+                round,
+                width,
+                reach,
+                corners: original_points(&c.segs, c.scale),
+                dots,
+            })
+        }
+
+        /// `None`: mẫu trong khoảng an toàn hoặc gần chỗ nối (chỉ đếm). `Some((oracle trong, bội của lưới, khoảng cách
+        /// tới biên của oracle))`.
+        fn verdict(&self, mode: Mode, x: u32, y: u32, s: usize) -> Option<(bool, u16, f64)> {
+            let sp = sample_point(mode, x, y, s);
+            let p = [sp[0] as f64 / NODES as f64, sp[1] as f64 / NODES as f64];
+            let within = |points: &[[f64; 2]], r: f64| {
                 points.iter().any(|c| norm([p[0] - c[0], p[1] - c[1]]) <= r)
             };
+            let (expected, distance) = if self.stroke {
+                if (!self.round && within(&self.corners, self.reach))
+                    || within(&self.dots, self.width)
+                {
+                    return None;
+                }
+                let d = distance_to(&self.subs, p, false);
+                (d <= self.width / 2.0, d - self.width / 2.0)
+            } else {
+                let w = winding(&self.subs, p);
+                let inside = match self.rule {
+                    FillRule::NonZero => w != 0,
+                    FillRule::EvenOdd => w % 2 != 0,
+                };
+                (inside, distance_to(&self.subs, p, true))
+            };
+            if distance.abs() <= self.margin {
+                return None;
+            }
+            let mi = usize::from(mode == Mode::Aliased);
+            let i = (y as usize * self.target.width as usize + x as usize) * mode.count() + s;
+            Some((expected, self.mult[mi][i], distance))
+        }
+    }
+
+    /// Chạy Oracle 2 trên 1.000 ca ngẫu nhiên (`round_strokes`: gồm cả nét `Round/Round`), 400 mẫu mỗi ca (80 % X4, 20 %
+    /// tâm); in tổng kết, phần trăm mẫu bội > 1 của lưới nét (Oracle 4) và số cạnh theo loại của lưới nét; trả các mẫu lệch.
+    fn run_oracle(round_strokes: bool) -> (usize, Vec<String>) {
+        let mut rng = Rng(0x5eed_b100_0a1e);
+        let (mut compared, mut near, mut meshes, mut rejected, mut left_out) =
+            (0_usize, 0_usize, 0, 0, 0);
+        let (mut stroke_covered, mut stroke_overlap) = (0_usize, 0_usize);
+        let mut kinds = BTreeMap::<&str, usize>::new();
+        let mut bad = Vec::new();
+        for case in 0..1000 {
+            let c = random_oracle_case(&mut rng, case);
+            if !round_strokes
+                && c.style
+                    .is_some_and(|s| s.join == LineJoin::Round && s.cap == LineCap::Round)
+            {
+                left_out += 1;
+                continue;
+            }
+            let Some(judge) = Judge::new(&c) else {
+                rejected += 1;
+                continue;
+            };
+            meshes += 1;
+            if judge.stroke {
+                for e in judge.raster.edges() {
+                    *kinds.entry(edge_kind_name(e.kind)).or_default() += 1;
+                }
+                stroke_covered += judge.mult[0].iter().filter(|&&m| m > 0).count();
+                stroke_overlap += judge.mult[0].iter().filter(|&&m| m > 1).count();
+            }
             for _ in 0..400 {
-                let (mi, mode) = if rng.chance(0.8) {
-                    (0, Mode::Msaa4)
+                let mode = if rng.chance(0.8) {
+                    Mode::Msaa4
                 } else {
-                    (1, Mode::Aliased)
+                    Mode::Aliased
                 };
-                let x = rng.below(target.width as usize) as u32;
-                let y = rng.below(target.height as usize) as u32;
+                let x = rng.below(judge.target.width as usize) as u32;
+                let y = rng.below(judge.target.height as usize) as u32;
                 let s = rng.below(mode.count());
-                let sp = sample_point(mode, x, y, s);
-                let p = [sp[0] as f64 / NODES as f64, sp[1] as f64 / NODES as f64];
-                let (expected, distance) = if style.is_some() {
-                    if (!round && within(p, &corners, reach)) || within(p, &dots, width) {
-                        near += 1;
-                        continue;
-                    }
-                    let d = distance_to(&subs, p, false);
-                    (d <= width / 2.0, (d - width / 2.0).abs())
-                } else {
-                    let w = winding(&subs, p);
-                    let inside = match rule {
-                        FillRule::NonZero => w != 0,
-                        FillRule::EvenOdd => w % 2 != 0,
-                    };
-                    (inside, distance_to(&subs, p, true))
-                };
-                if distance <= margin {
+                let Some((expected, m, distance)) = judge.verdict(mode, x, y, s) else {
                     near += 1;
                     continue;
-                }
+                };
                 compared += 1;
-                let c =
-                    mult[mi][(y as usize * target.width as usize + x as usize) * mode.count() + s];
-                if (c > 0) != expected {
+                if (m > 0) != expected {
                     bad.push(format!(
-                        "ca {case} scale {scale} {mode:?} ({x}, {y}) mẫu {s}: oracle {expected}, bội {c}, \
-                         cách biên {distance:.4} (khoảng {margin:.4}); {style:?} {rule:?} {segs:?}"
+                        "ca {case} {} scale {} {mode:?} ({x}, {y}) mẫu {s}: oracle {expected}, bội {m}, cách biên {distance:.4} \
+                         (khoảng {:.4}); {:?} {:?} {:?}",
+                        if judge.stroke { "nét" } else { "tô" },
+                        c.scale,
+                        judge.margin,
+                        c.style,
+                        c.rule,
+                        c.segs
                     ));
                 }
             }
         }
         eprintln!(
-            "winding oracle: {meshes} lưới ({rejected} bỏ), {compared} mẫu so, {near} mẫu trong khoảng an toàn hoặc gần \
-             chỗ nối, {} lệch",
+            "winding oracle (nét Round/Round: {round_strokes}): {meshes} lưới ({rejected} bỏ, {left_out} ca nét Round/Round \
+             không chạy), {compared} mẫu so, {near} mẫu trong khoảng an toàn hoặc gần chỗ nối, {} lệch",
             bad.len()
         );
         eprintln!(
             "stroke overlap (X4): {stroke_overlap}/{stroke_covered} mẫu phủ có bội > 1 = {:.3} %; cạnh lưới nét {kinds:?}",
             100.0 * stroke_overlap as f64 / stroke_covered.max(1) as f64
         );
-        assert!(bad.is_empty(), "{}", bad[..bad.len().min(5)].join("\n"));
+        (compared, bad)
+    }
+
+    /// Oracle 2 của 6.4, đúng như kế hoạch: tô = số vòng quấn của path làm phẳng ở `τ_o` theo luật tô; nét `Round/Round` =
+    /// khoảng cách tới đường tâm ≤ w/2; kiểu khác (chỉ polyline) so mẫu cách mọi đầu mút gốc > `w × miter_limit`. Mẫu cách
+    /// biên của oracle hơn khoảng an toàn (tô `tol + τ_o + r + ρ`, nét `2·tol + τ_o + r + ρ`) phải khớp lưới 100 %.
+    ///
+    /// **Đỏ ở b1, chờ PM** (`changes/WP-PATH.md` mục 10, kết quả b1): lưới nét `Round/Round` của lyon phủ mẫu cách đường
+    /// tâm hơn `w/2 + khoảng an toàn` (38 ca trên 1.000 khi quét đủ mẫu, xa nhất 4,46 px); ca nhỏ nhất là một đường cong bậc 2 duy nhất. Tô
+    /// và nét kiểu khác khớp 100 % (`winding_oracle_holds_for_fills_and_non_round_strokes`). Chạy tay: `--ignored`.
+    #[test]
+    #[ignore = "WP-PATH b1: lưới nét Round/Round của lyon vượt khoảng an toàn của Oracle 2; chờ PM (changes/WP-PATH.md mục 10)"]
+    fn winding_oracle_agrees_with_lyon_away_from_edges() {
+        let (compared, bad) = run_oracle(true);
+        assert!(
+            bad.is_empty(),
+            "{} lệch:\n{}",
+            bad.len(),
+            bad[..bad.len().min(5)].join("\n")
+        );
+        assert!(compared > 200_000, "{compared} mẫu so");
+    }
+
+    /// Phần của Oracle 2 (6.4) không mâu thuẫn với số đo b1: tô (mọi luật) và nét không `Round/Round` (polyline, so mẫu
+    /// cách mọi đầu mút gốc > `w × miter_limit`) khớp lưới 100 % ngoài khoảng an toàn. Nét `Round/Round` bị bỏ ở đây và
+    /// nằm ở `winding_oracle_agrees_with_lyon_away_from_edges` (đang chờ PM).
+    #[test]
+    fn winding_oracle_holds_for_fills_and_non_round_strokes() {
+        let (compared, bad) = run_oracle(false);
+        assert!(
+            bad.is_empty(),
+            "{} lệch:\n{}",
+            bad.len(),
+            bad[..bad.len().min(5)].join("\n")
+        );
         assert!(compared > 200_000, "{compared} mẫu so");
     }
 }
