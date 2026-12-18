@@ -1664,6 +1664,10 @@ mod random {
     const CLUSTER_COPIES: std::ops::RangeInclusive<usize> = 100..=250;
     /// Số dòng chi tiết tối đa khi đỏ.
     const DETAIL_LINES: usize = 60;
+    /// Số pixel đỏ tối đa được phân loại (khoảng cách tới cạnh biên, đắt) mỗi scale; pixel đỏ sau đó vẫn đỏ, chỉ không phân
+    /// loại. Giữ test đỏ nhanh (dưới hạn watchdog, có thông báo) khi lỗi thô làm đỏ hàng trăm nghìn pixel; trên home1 lượt
+    /// xanh có 42 pixel đỏ đã ghi trên cả bốn scale.
+    const CLASSIFY_LIMIT: usize = 2_000;
 
     /// PRNG tất định (xorshift64*), như các test ngẫu nhiên khác của crate.
     #[derive(Debug, Clone)]
@@ -2860,7 +2864,13 @@ mod random {
             None,
             &|| *START,
         );
-        image.expect("render")
+        // Oracle 3 (3.15): lớp sai chỉ bị bỏ và đếm, không thành lỗi khung.
+        assert!(
+            image.is_ok(),
+            "render phải Ok (lớp sai không phải lỗi khung): {:?}",
+            image.as_ref().err()
+        );
+        image.expect("đã kiểm ở trên")
     }
 
     /// Khoảng cách nhỏ nhất (nút 1/256 px) từ một mẫu của pixel `(x, y)` tới cạnh biên của mọi lớp:
@@ -3131,6 +3141,7 @@ mod random {
         let mut tally: [Tally; 3] = Default::default();
         let mut problems: Vec<String> = Vec::new();
         let mut first_bad: Option<usize> = None;
+        let (mut classified, mut unclassified) = (0_usize, 0_usize);
         // Thời gian (giây) của ba phần: vẽ GPU (gồm chờ khoá), dựng tham chiếu, so.
         let mut seconds = [0.0_f64; 3];
         // Pixel đỏ có mẫu cách cạnh biên ra ngoài đích < 1 nút: `(scale, chế độ, render, x, y)` và dòng chi tiết.
@@ -3242,6 +3253,11 @@ mod random {
                     if only.is_some() {
                         dump(refr, &placed, &image_pixels, x, y);
                     }
+                    if classified == CLASSIFY_LIMIT {
+                        unclassified += 1;
+                        continue;
+                    }
+                    classified += 1;
                     let (leaving, inside) = nearest_boundary(&placed, target, refr.mode, x, y);
                     let class = if leaving < 1.0 {
                         0
@@ -3319,23 +3335,30 @@ mod random {
                 }
             }
         }
-        if !problems.is_empty() {
-            let c = first_bad.unwrap_or(0);
-            panic!(
-                "path-random {name} (seed 0x{SEED:x}): {} pixel ngoài dung sai, {} dòng lỗi (in tối đa {DETAIL_LINES}):\n{}\n\
-                 ca đầu tiên: {}\ntái hiện: {}",
-                tally.iter().map(|t| t.failures).sum::<usize>(),
-                problems.len(),
-                problems
-                    .iter()
-                    .filter(|p| !p.is_empty())
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                generate(scale_index, c).describe(),
-                repro(test, scale_index, c)
+        if unclassified > 0 {
+            problems.insert(
+                0,
+                format!(
+                    "{unclassified} pixel đỏ không phân loại (quá {CLASSIFY_LIMIT} pixel đỏ ở scale này)"
+                ),
             );
         }
+        let c = first_bad.unwrap_or(0);
+        assert!(
+            problems.is_empty(),
+            "path-random {name} (seed 0x{SEED:x}): {} pixel ngoài dung sai, {} dòng lỗi (in tối đa {DETAIL_LINES}):\n{}\n\
+                 ca đầu tiên: {}\ntái hiện: {}",
+            tally.iter().map(|t| t.failures).sum::<usize>(),
+            problems.len(),
+            problems
+                .iter()
+                .filter(|p| !p.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n"),
+            generate(scale_index, c).describe(),
+            repro(test, scale_index, c)
+        );
         if only.is_none() {
             for (m, t) in tally.iter().enumerate().take(2) {
                 assert!(

@@ -359,10 +359,13 @@ fn out_of_domain_paths_are_dropped_and_counted() {
                     );
                 }
                 _ => {
-                    let image = result.unwrap_or_else(|e| {
-                        panic!("{what}: lỗi của path không phải lỗi khung: {e}")
-                    });
                     assert_eq!(changed, [1, 0, 0, 0, 0], "{what}");
+                    assert!(
+                        result.is_ok(),
+                        "{what}: lỗi của path không phải lỗi khung: {:?}",
+                        result.as_ref().err()
+                    );
+                    let image = result.expect("đã kiểm ở trên");
                     assert!(
                         image.rgba == without.rgba,
                         "{what}: ảnh khác list không có path bị bỏ"
