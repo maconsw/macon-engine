@@ -1198,7 +1198,7 @@ pub(crate) fn paint_cells() -> Vec<PaintCell> {
 /// Ảnh tham chiếu của [`paint_cells`] ở `scale` và `mode` (đích cỡ `golden_cpu::path_image_size`, nền `BACKGROUND`), mỗi
 /// path một lần vẽ theo thứ tự: lưới tolerance 0,05 px như `golden_cpu::path_meshes`, đỉnh cộng `offset_pixels` (như bộ
 /// vẽ), màu nguồn [`path_source`]. Kèm mặt nạ (theo pixel) của pixel mà một path gradient phủ và tâm gần điểm gián đoạn
-/// ([`near_discontinuity`]). Nguồn của golden ứng viên `path_paint_*` và đích so G-4 của bộ vẽ GPU.
+/// ([`near_discontinuity`]). Nguồn của golden `path_paint_*` (#9–11, PM đã duyệt) và đích so G-4 của bộ vẽ GPU.
 pub(crate) fn paint_cells_frame(scale: f32, mode: Mode) -> (Frame, Vec<bool>) {
     use crate::graphics::golden_cpu;
     let (width, height) = golden_cpu::path_image_size(scale);
@@ -3103,6 +3103,22 @@ mod tests {
             ("path_alpha_msaa4_1x.png", alpha),
             ("path_extreme_msaa4_1x.png", extreme_cells(Mode::Msaa4)),
         ] {
+            let rgba = frame.image().concat();
+            golden_cpu::check(name, frame.target.width, frame.target.height, &rgba, 5);
+        }
+    }
+
+    /// Golden #9 `path_paint_msaa4_1x`, #10 `path_paint_msaa4_2x` và #11 `path_paint_aliased_1x` (6.2, b4): ảnh tham chiếu
+    /// [`paint_cells_frame`] của sáu ô path tô `Paint`, so như `path_*` (`CPU_TOLERANCE`, ngoại lệ 5‰). CPU so với CPU nên
+    /// không dùng mặt nạ gián đoạn. Ảnh do PM duyệt; không sinh lại bằng `MACON_UPDATE_GOLDEN` khi chưa được duyệt.
+    #[test]
+    fn path_reference_matches_paint_goldens() {
+        for (scale, mode, name) in [
+            (1.0, Mode::Msaa4, "path_paint_msaa4_1x.png"),
+            (2.0, Mode::Msaa4, "path_paint_msaa4_2x.png"),
+            (1.0, Mode::Aliased, "path_paint_aliased_1x.png"),
+        ] {
+            let (frame, _) = paint_cells_frame(scale, mode);
             let rgba = frame.image().concat();
             golden_cpu::check(name, frame.target.width, frame.target.height, &rgba, 5);
         }
