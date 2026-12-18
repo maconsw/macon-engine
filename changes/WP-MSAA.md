@@ -5,9 +5,9 @@ QĐ-10), ADR 0019 (Q1, K3, 4.5, mục 9), ADR 0013 R-5, ADR 0014 9.7, ADR 0018 m
 dòng WP-MSAA, WP-PATH; `changes/WP-RT1.md`, `changes/WP-SHADOW.md`, `changes/WP-GRAD.md` (mẫu cấu trúc). Nhánh
 `feat/wp-msaa-plan` từ `origin/main` `3ec7ca5`.
 
-**Trạng thái: b0 đến b8 đã merge (mục 10; b8 kèm fix1, PR #150); kết quả WARP và lavapipe của CI cho b8 chưa ghi vào tệp
-này; b9 chưa.** PM đã trả lời (9.4). Chủ dự án đã duyệt Q-M1, Q-M2, Q-M3 và Q-M11 theo khuyến nghị (2026-12-17, 9.5). Nợ GPU
-thật và cửa sổ thật vẫn mở ở #116.
+**Trạng thái: b0 đến b9 đã có mã (mục 10); WP-MSAA hoàn tất phần mã.** Còn nợ #116 (GPU thật, +0,1 ms, cửa sổ thật: `PostMultiplied`
+và thu nhỏ/mở lại; đo lại ABBA trên máy yên tĩnh vì b9 ra CHƯA ĐỦ DỮ LIỆU). PM đã trả lời (9.4); chủ dự án đã duyệt Q-M1 đến Q-M3 và
+Q-M11 (2026-12-17, 9.5).
 
 **RT1-b đã merge** (PR #136, `main` `5401a67`). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở
 `origin/feat/wp-rt1-b` **`d9707f2`**, trừ khi ghi `main` (khi đó là `3ec7ca5`, trước RT1-b). `crates/` của `5401a67`
@@ -784,6 +784,33 @@ Kết luận cho từng số đo, xét từ trên xuống:
 %; `render` cảnh viewport IQR −12,9..+12,5 %. Nên CHƯA ĐỦ DỮ LIỆU là kết quả dễ gặp ở home1,
 và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 
+**Đăng ký b9 (2026-12-18, cùng commit với công cụ, TRƯỚC lượt đo đầu tiên và trước phép kiểm thước đo).**
+
+- **B** = `d13ad55` (merge #140): commit liền trước merge của PR #141 (b1) trên `main`, tìm bằng
+  `git log --first-parent origin/main`. Không có commit nào khác giữa `d13ad55` và `49444fd` (merge #141). So với `2afadaa`
+  (merge #139, dùng làm "`main` trước b1" ở b5 fix1), `d13ad55` không đổi gì dưới `crates/`.
+- **A** = `9e6ad9c` (`origin/main`, merge #150, sau b8), cấu hình mặc định `Off` (`frame_report` không đặt `Msaa`).
+  `examples/frame_report.rs` và `Cargo.lock` của A và B giống hệt (`git diff d13ad55 9e6ad9c` chỉ thêm
+  `examples/msaa_window.rs` trong `examples/`), nên khác với RT1, B không cần chép tệp nào từ A.
+- Công cụ: `changes/WP-MSAA-perf/` (`prepare.sh` dựng cây ngoài repo; `run.sh` chế độ `abba` và `gauge`; `parse.py`;
+  `test_parse.py`). Lịch, bench, `NOISE`, `LOAD` như `changes/WP-RT1-perf`; `changes/WP-RT1-perf` không đổi, số RT1-b
+  không tính lại.
+- **Cách đọc `tải_ngoài`** (`parse.py`): mỗi vòng hai ảnh chụp ghi bằng builtin của bash (không fork) ngay trước lần chạy
+  đầu và ngay sau lần chạy cuối của vòng; `busy` = tám cột đầu của dòng `cpu` trừ `idle`, `iowait`; CPU của cây bench =
+  `utime + stime + cutime + cstime` của chính shell `run.sh` (cột 14–17 của `/proc/<pid>/stat`); Δt từ `/proc/uptime`.
+  Vòng bị loại vì tải khi `tải_ngoài ≥ 1,0`; loadavg 1 phút thô (lớn nhất của hai ảnh chụp, như RT1) chỉ in ra.
+- **Chờ lúc bắt đầu**: như RT1, chờ loadavg 1 phút < 0,30 tối đa 30 phút; khác RT1, hết giờ chờ thì **vẫn đo** và ghi
+  `LOAD_WAIT=timeout` (vòng nhiễm đã do `tải_ngoài` loại; bỏ cả lượt thì mất một trong hai lượt định trước).
+- **Kiểm thước đo** (`MODE=gauge`, 6 vòng cùng lịch và cùng bench, k = 0 1 2 2 1 0 tiến trình bận một lõi, ghim lõi 0..k−1,
+  ngoài 4 lõi của bench). Đạt khi **mọi** vòng nằm trong dải: k = 0 ⇒ `tải_ngoài` < 0,25; k = 1 ⇒ 0,75..1,25; k = 2 ⇒
+  1,75..2,25 (nên vòng bị loại). Không đạt ⇒ không dùng đại lượng này, dừng và báo PM.
+- **Diễn giải đã chốt trong mã** (chữ ở trên không nói rõ): "vòng sạch" tính riêng cho từng số đo và từng phép so (A/B
+  và A/A'); "cả hai lượt có ≥ 8 vòng sạch" ở nhánh hồi quy lớn nghĩa là ≥ 8 ở cả A/B lẫn A/A'; "chênh lớn nhất của A/A'"
+  là |chênh| lớn nhất trên các vòng sạch A/A' (bề rộng sàn về cả hai phía); IQR là phân vị 0,25 và 0,75 nội suy tuyến
+  tính (hàm `quantile` của RT1); biên được nhận: trung vị A/B đúng +2 % là ĐẠT, IQR chạm đúng ±2 % là đủ phân giải.
+- Mỗi kết luận có ca tính tay trong `test_parse.py` (hàm thuần và log đầy đủ 24 vòng × 2 lượt). Lượt thứ nhất và thứ hai
+  là hai lần gọi `remote-check.sh` riêng, mỗi lần dựng lại cả ba cây.
+
 ## 8. WP-PATH cần gì từ đây (chỉ giao diện)
 
 - `create_*_pipeline(.., samples)` và `PerSamples`: thêm pipeline path là thêm một trường.
@@ -856,7 +883,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 | Web: chạy thật trong trình duyệt | nợ chung của repo |
 | Đường P với MSAA | E-D3b |
 | Vòng module khi `runtime/` nhập `Msaa` | **b7: không có vòng** (`check_boundaries.py` qua; `graphics` không phụ thuộc `runtime`) |
-| Cách đo tải 7.3 | b9, trước khi đo |
+| Cách đo tải 7.3 | **b9: đăng ký ở `120a335` trước khi đo; kiểm thước đo ĐẠT** (mục 10) |
 | Bộ nhớ GPU thật khi attachment tạo lại mỗi khung, nhiều khung đang bay (7.1) | #116 |
 | GPU hết bộ nhớ thật khi tạo attachment dù sổ còn chỗ: error scope làm hỏng khung, và khung sau thử lại y hệt. `R` có thời gian chờ (`RETRY_AFTER_FRAMES`), attachment chưa có gì tương đương | **đã chốt ở b4** như đề xuất (`AttachmentRetry`, mục 10): offscreen. Cửa sổ: **nối ở b7** (`surface::settle_frame`) |
 
@@ -876,6 +903,8 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo mục 8: gom với các đề xuất sửa chữ ADR chờ
   chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
 
+- **Chủ dự án** (2026-12-17, nhật ký PM ngoài repo, 22:21): duyệt khối quyết định MSAA Q-M1, Q-M2, Q-M3, Q-M11 và cho hoàn thành
+  b8, b9; nợ GPU và cửa sổ thật giữ ở #116.
 - **Q-M13** (PM, 2026-12-17): trần tính theo sổ (byte danh nghĩa đang sở hữu), phần tài nguyên đang chờ GPU nằm ngoài sổ: **có**; ghi rõ trong rustdoc.
   **Q-M14** (PM, 2026-12-17): I-9 đọc "MSAA bật" theo **số mẫu của khung**, không theo cấu hình: **có**. Làm rõ (PM xác nhận
   2026-12-17): với `Auto`, "của khung" là số mẫu **của pass gốc** sau khi chọn nhánh N1–N4.
@@ -2456,4 +2485,106 @@ Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
 - 2026-12-18, **ghi quyết định của chủ dự án** (9.5) và cập nhật trạng thái, 9.3, 9.4. Chỉ tài liệu. Các chỗ "chờ chủ dự án" ở b6 và b7
   phía trên là trạng thái lúc đó. Cùng PR: sửa chữ C-6, C-7 ở ADR 0015 (sửa 14; chủ dự án xem trước khi merge). C-13 nằm ở
   `ENGINE-FX-PLAN.md` (ngoài repo), PM sửa riêng.
-- Kết quả b9: chưa có.
+- 2026-12-18, **b9: đo ABBA CPU `Off` theo 7.3, `RELEASE_NOTES`** (nhánh `feat/wp-msaa-b9` từ `origin/main` `9e6ad9c`). Không đổi
+  mã sản phẩm (`src/`), shader, golden, `Cargo.*`, `deny.toml`, `.github`, ADR; không tag, không release.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `120a335` Register the b9 ABBA load rule and verdict parser | **trước mọi lượt đo**: `changes/WP-MSAA-perf/` (`prepare.sh`, `run.sh`, `parse.py`, `test_parse.py`); mục 7.3 ghi SHA A, B, dải kiểm thước đo và các diễn giải |
+  | `33c8d22` Describe the MSAA option in the release notes | `docs/RELEASE_NOTES.md`, mục "Chưa phát hành" |
+  | `2a5e8c2` Note the partial real-window MSAA check in the SDK | `docs/SDK.md`, mục MSAA, gạch "Cửa sổ" |
+  | `95b57e6` Record the b9 ABBA results of WP-MSAA | `changes/WP-MSAA-perf.md` (đầu ra nguyên văn), mục 9.3, 9.4, 10 và trạng thái của tệp này, một câu số đo CPU trong `RELEASE_NOTES` |
+  | (commit này) | đoạn Gate dưới đây |
+
+  **Commit 1, quy tắc thành mã.** `tải_ngoài` thay loadavg thô trong quyết định loại vòng (loadavg thô vẫn in); `NOISE = 0.03`, `LOAD = 1.0`
+  không đổi (test so với `changes/WP-RT1-perf/parse.py:44-45`); `BUDGET = 2.0`, `MIN_CLEAN = 8`, `RUNS = 2`; kết luận ba mức và kết luận chung
+  theo bảng 7.3 (`verdict`, `overall`). `test_parse.py`: 49 test, mỗi kết luận có ca tính tay ở hàm thuần và ở log đầy đủ 24 vòng × 2 lượt
+  (ĐẠT: A/B +1 %, A/A' ±1 %; KHÔNG ĐẠT: +3 %/±1 %, và +10 %/±5 % qua nhánh hồi quy lớn; CHƯA ĐỦ: +3 %/±5 %, 7 vòng sạch, hai lượt trái nhau),
+  ca `tải_ngoài` tính tay (0,5 lõi khi loadavg thô 12,5; đúng 1,0 thì loại), và một test chạy hàm `snap` thật của `run.sh` trên `/proc` (chỉ
+  Linux). Windows: 48 qua, 1 bỏ qua (test `/proc`); home1 (`msaab9-parsetest`): 49 qua. Thử biết đỏ, 11 đột biến vá `parse.py` trong bộ nhớ (loại
+  theo loadavg thô, `busy` giữ iowait, không trừ CPU của cây bench, `<` thay `≤` ở ngân sách, bỏ nhánh hồi quy lớn, |max| thành max có dấu,
+  `MIN_CLEAN = 7`, bỏ kiểm IQR, `any` thay `all`, kết luận chung lấy mức tốt nhất, nới dải k = 1): **11/11 bị bắt** (script ngoài repo, không commit).
+
+  **Kiểm thước đo: ĐẠT** (`msaab9-gauge1`, 6 vòng cùng lịch và bench, mọi vòng trong dải đăng ký):
+
+  | k tiến trình bận | `tải_ngoài` (lõi) | loadavg thô | Dải | Kết quả |
+  |---:|---|---|---|---|
+  | 0 | 0,033; 0,030 | 2,48; 3,78 | < 0,25 | đạt, vòng không bị loại |
+  | 1 | 1,025; 1,029 | 3,44; 4,75 | 0,75..1,25 | đạt |
+  | 2 | 2,032; 2,031 | 4,86; 4,86 | 1,75..2,25 | đạt, vòng bị loại |
+
+  CPU của bench đo được 2,47–2,50 lõi mỗi vòng ở cả ba lượt (không phải 4: `LP_NUM_THREADS=4` mà bench không bận đủ 4 lõi). loadavg thô sau vòng đầu luôn
+  ≥ 2,35 kể cả khi máy chỉ có bench: đúng vấn đề 7.3 nêu.
+
+  **SHA.** B = `d13ad55` (merge #140, commit liền trước merge #141 của b1 trên `git log --first-parent origin/main`); A = A' = `9e6ad9c`, `Off`
+  (mặc định của `frame_report`). Ở cả ba lượt home1: dòng `Compiling macon-engine (…)` đúng thư mục của từng cây, mỗi cây một
+  `CARGO_TARGET_DIR`; SHA-256 nhị phân A = A' = `564e9449…`, B = `81ccd56e…`, giống nhau giữa các lượt.
+
+  **ABBA, hai lượt × 24 vòng** (`msaab9-abba1` từ 19:46, `msaab9-abba2` từ 21:07 giờ home1, 2026-12-18; trước mỗi lượt không có
+  `measure.sh`/`bisect.sh`; `LOAD_WAIT=ok`; `FRAME_COUNTERS_SAME=1`, dòng "khung cuối" của A, A', B giống nhau ở cả bảy mục). Đầu ra nguyên văn:
+  `changes/WP-MSAA-perf.md`. p50 là trung vị qua 24 vòng của trung bình hai lần chạy (bảng chưa lọc); trung vị A/B, IQR A/A' trên vòng sạch:
+
+  | Số đo | Lượt | p50 A / B / A' (ms) | Trung vị A/B % | IQR A/A' % | Vòng sạch A/B, A/A' (bị loại) | Đủ phân giải | Kết luận |
+  |---|---:|---|---:|---|---|---|---|
+  | `render:Off` | 1 | 31,128 / 31,054 / 31,089 | +0,66 | −0,63..+1,17 | 13, 13 (11, 11) | có | **CHƯA ĐỦ DỮ LIỆU** |
+  | | 2 | 31,109 / 30,942 / 31,074 | +0,00 | −0,99..+1,65 | **6**, 11 (18, 13) | không | |
+  | `render:Counters` | 1 | 31,477 / 31,410 / 31,358 | +0,37 | +0,00..+1,51 | 14, 8 (10, 16) | có | ĐẠT |
+  | | 2 | 31,349 / 31,401 / 31,333 | +0,49 | −0,25..+1,37 | 8, 13 (16, 11) | có | |
+  | `render:Timings` | 1 | 31,467 / 31,486 / 31,560 | +0,44 | −1,17..+0,85 | 15, 8 (9, 16) | có | ĐẠT |
+  | | 2 | 31,316 / 31,384 / 31,334 | −0,52 | −0,20..+1,62 | 15, 13 (9, 11) | có | |
+  | `render:GpuTimings` | 1 | 29,370 / 29,121 / 29,023 | +0,89 | +0,32..**+2,61** | 12, 10 (12, 14) | không | **CHƯA ĐỦ DỮ LIỆU** |
+  | | 2 | 29,159 / 28,999 / 29,027 | −0,26 | −0,61..+2,00 | 14, 13 (10, 11) | có | |
+  | `vp:render:M0` | 1 | 5,920 / 5,857 / 5,886 | +1,09 | −0,68..**+2,40** | 13, 15 (11, 9) | không | **CHƯA ĐỦ DỮ LIỆU** |
+  | | 2 | 5,901 / 5,942 / 5,907 | −1,50 | −1,93..+1,43 | 12, 11 (12, 13) | có | |
+  | `vp:render:M4` | 1 | 7,111 / 7,062 / 7,126 | +1,24 | −0,08..+1,97 | 17, 11 (7, 13) | có | ĐẠT |
+  | | 2 | 7,088 / 7,111 / 7,079 | −0,08 | −0,86..+0,77 | 11, 19 (13, 5) | có | |
+  | `vp:render:M15` | 1 | 11,041 / 11,047 / 11,028 | +0,26 | −0,52..+1,03 | 19, 19 (5, 5) | có | ĐẠT |
+  | | 2 | 11,093 / 11,090 / 11,068 | −0,21 | −0,27..+0,98 | 19, 17 (5, 7) | có | |
+
+  **Kết luận chung theo 7.3: CHƯA ĐỦ DỮ LIỆU** (mức xấu nhất; không số đo nào KHÔNG ĐẠT; 4/7 ĐẠT). Ba số đo chưa đủ vì một lượt không đủ phân
+  giải: `render:Off` lượt 2 chỉ 6 vòng sạch A/B (< 8); `render:GpuTimings` lượt 1 IQR A/A' tới +2,61 %; `vp:render:M0` lượt 1 IQR A/A' tới
+  +2,40 %. Nhánh hồi quy lớn không áp được ở cả ba: trung vị A/B lớn nhất là +1,09 % (≤ +2 %). **Không nới ngưỡng, không lọc lại bảng, không
+  chạy thêm lượt** (số lượt định trước là hai; không lượt nào `PARSE_ERROR`).
+
+  Đọc số (không phải kết luận): ở cả hai lượt **không vòng nào bị loại vì tải** (`tải_ngoài` 0,020–0,038 lõi; loadavg thô 2,35–3,25, quy tắc
+  RT1 sẽ lại loại 24/24). Mọi vòng bị loại là do hai lần **cùng nhãn** trong một vòng chênh > 3 % (`NOISE`), tức dao động của chính bench trên
+  llvmpipe giữa hai lần chạy cách nhau vài chục giây, khi máy gần như chỉ có bench. Vậy "home1 không phân giải 2 %" của 7.3 không chỉ do máy
+  bận: với 24 vòng, phép lọc 3 % để lại 6–19 vòng sạch mỗi số đo. Trung vị A/B của bảy số đo nằm trong −1,50..+1,24 %, đổi dấu giữa hai lượt ở
+  năm số đo.
+
+  **Bằng chứng tất định** (cho merge khi kết luận là CHƯA ĐỦ DỮ LIỆU, cùng PM duyệt rõ):
+  - **A/B `Off` ở HEAD** (`msaab9-ab1`, kịch bản b5 fix1/b7 ngoài repo: hai cây `git archive`, mỗi cây một `CARGO_TARGET_DIR`, tệp đo tạm in số
+    quanh `render_attempt` kèm `CARGO_MANIFEST_DIR`): `main` `d13ad55` (trước b1) và nhánh `2a5e8c2` (mã sản phẩm = `9e6ad9c`). **82/82 tệp giống
+    từng SHA-256, 82/82 dòng số đo giống** (`AB_OK`, `REMOTE_EXIT=0`). Nhị phân thuộc đúng cây: dòng `Compiling` nêu `…/main/…` rồi `…/head/…`,
+    SHA-256 `fd581f27…` và `61d3d3f7…`, mỗi dòng đo in `CARGO_MANIFEST_DIR` của đúng cây. Tổng 82 khung, hai bên bằng nhau: submit 82, pass 416,
+    lô vẽ 778, `instance_bytes` 164.064, `targets_created` 161, `transient_peak_bytes` 1.233.420, `scene_target_bytes` 1.100.800, byte giữ cộng
+    các khung 347.568.100, `effects_skipped` 0 (cùng số với b7).
+  - **Bộ đếm của bench ABBA**: dòng "khung cuối" (primitive, lượt vẽ, pass, byte instance, byte tải lên) của A và B giống nhau ở cả bảy mục,
+    cả hai lượt (không có dòng `FRAME_COUNTERS_AB`).
+  - **Mô tả pipeline ở `Off`** (đọc mã, `git diff d13ad55 HEAD -- crates/macon-engine/src/gpu/pipeline.rs`): bốn dòng
+    `multisample: wgpu::MultisampleState::default()` thành `multisample(samples)` = `MultisampleState { count: samples, ..Default::default() }`,
+    tức đúng mặc định cũ khi 1 mẫu; các trường khác của mô tả không đổi. `off_creates_only_single_sample_pipelines` (b2) chạy trong gate.
+
+  **Tài liệu.** `docs/RELEASE_NOTES.md`: dòng "MSAA chưa có" (dòng 114) **không sửa**: nó nằm trong phần mô tả alpha.1, mà biểu ngữ dòng 3
+  của chính tệp cấm sửa ("KHÔNG sửa vào nội dung của alpha.1"; ở tag `v0.1.0-alpha.1` dòng đó đúng), và gradient, bóng đã làm cùng cách (dòng
+  "chưa vẽ được … gradient" giữ nguyên, mục mới ở "Chưa phát hành"). Sự thật mới nằm ở "Chưa phát hành": mục "Thêm mới" về MSAA 4 mẫu
+  (`Msaa`, `with_msaa` của ba cấu hình, mặc định `Off`, engine không tự bật, byte, hạ mẫu và `effects_degraded`, `Error::Unsupported`; chưa có
+  hoặc chưa kiểm: GPU thật/#116 và +0,1 ms không tuyên bố đạt, cửa sổ thật mới xem tay một phần (Windows 11, 2026-12-17: `X4` mở, đổi cỡ,
+  `gpu_bytes_held` hơn `Off` đúng 600 × 300 × 4 B × 4), `PostMultiplied` chưa xem, tham chiếu 4 mẫu cho path làm cùng WP-PATH, scissor của
+  llvmpipe LLVM 15, trình duyệt) và một mục "Thay đổi hành vi nhỏ" về byte theo định dạng thật (b1). `docs/RELEASE_ALPHA_BETA.md`: dòng
+  duy nhất có MSAA là điều kiện của Desktop Beta ("MSAA hoàn tất"), không phải trạng thái: không đổi. `docs/SDK.md`: câu "Chưa xem tay trên
+  cửa sổ thật" đã sai một phần, sửa theo lần xem tay ngày 2026-12-17. Nguồn của lần xem tay: nhật ký PM (`STATUS.md` ngoài repo,
+  2026-12-17 22:29 và 22:40), không có log trong repo. `python tools/check_user_docs.py`: `check_user_docs: OK`.
+
+  **Chưa kiểm sau b9:** ABBA trên máy yên tĩnh hơn hoặc với bench ít dao động hơn (nợ đo lại, ghi vào #116); thời gian GPU thật và +0,1 ms
+  (#116); `PostMultiplied` và thu nhỏ/mở lại trên cửa sổ thật; WARP và lavapipe của CI cho các commit này (chưa đẩy).
+
+  **Bác bỏ:** "sửa dòng 'MSAA chưa có' (khoảng dòng 114)" của nhiệm vụ, lý do ở đoạn **Tài liệu**: thay bằng mục trong "Chưa phát hành".
+
+  **Gate đầy đủ** (home1, `msaab9-gate1` ở `95b57e6`, sau cả ba lượt đo và A/B, không đo gì trong lúc gate; lệnh gate của nhiệm vụ nguyên văn,
+  không lọc, thêm `&& echo GATE_EXIT=0`; đếm từ log đã lưu sau lượt): **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả,
+  **1419 qua, 0 đỏ, 32 bỏ qua** (`#[ignore]` có sẵn; như gate b8 fix1, b9 không thêm test Rust); số dòng `SKIPPED:` = **0**; `SKIPPED-CAPABILITY`:
+  10 dòng, như b8 fix1 (9 dòng `msaa-scissor-leak`, 1 dòng adapter phần mềm không có VRAM riêng); 0 dòng `FAILED` (các dòng `error[E0639]` là
+  doctest `compile_fail`). Unittest công cụ 282 qua; `Ranh giới kiến trúc: OK`; `CODEMAP: khớp mã`; `check_user_docs: OK` (dòng "1 vi phạm" là
+  của một unittest dựng tệp giả); wasm `cargo check` qua. Adapter: llvmpipe LLVM 15.0.7. Bộ ngẫu nhiên trong gate `seconds=181.1`,
+  `excluded_pixels=9146` (như b8). Test của `changes/WP-MSAA-perf` không thuộc gate: chạy riêng ở `msaab9-parsetest` (49 qua).
