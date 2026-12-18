@@ -26,6 +26,12 @@ pub(crate) const PATH_ENTRY_BYTES: u64 = 256;
 pub(crate) const FRAME_TESSELLATION_UNITS: u64 = 4_000_000;
 /// Path đã bị hoãn chừng ấy khung liền thì được chạy bất kể ngân sách (chống bỏ đói, 3.5).
 pub(crate) const DEFER_MAX: u32 = 4;
+/// Cận byte (tính như trần, [`PATH_ENTRY_BYTES`] gồm cả) của các lưới **mới** tessellate mà bị từ chối chỗ, được giữ
+/// nguyên payload tới cuối khung để lần dùng sau trong cùng khung (cùng khoá, vd. path vẽ ở hai lớp) nhận chỗ mà không
+/// tessellate lại. Vượt cận thì lưới mới bị từ chối chỉ còn cỡ ngay (mục cỡ). Không có cận thì khung có nhiều khoá bị
+/// từ chối tích luỹ mọi lưới đầy đủ tới `end_frame`. 1 MiB = 1/8 [`PATH_CACHE_BYTES`]: đủ cho vài trăm lưới vài trăm đỉnh,
+/// và đỉnh bộ nhớ trong khung chỉ vượt byte cuối khung thêm ≤ 1 MiB cộng [`PATH_ENTRY_BYTES`] mỗi khoá mới.
+pub(crate) const REFUSED_HOLD_BYTES: u64 = 1 << 20;
 /// Byte một đỉnh trong buffer đỉnh: `pos: f32x2` NDC + `record: u32`.
 pub(crate) const VERTEX_BYTES: u64 = 12;
 /// Byte một chỉ số (`u32`).
@@ -1197,6 +1203,123 @@ mod tests {
         assert_eq!(cache.counters().misses, 1);
     }
 
+    /// `n` đa giác 2.000 cạnh rời nhau: mỗi lưới tô ≈ 40 KB.
+    fn big_polygons(n: usize) -> Vec<Path> {
+        (0..n)
+            .map(|i| polygon(2000, 300.0 * (i % 8) as f32, 300.0 * (i / 8) as f32, 100.0))
+            .collect()
+    }
+
+    /// Hộp bao lưới của `request` dựng riêng (cache mới, nhận chỗ).
+    fn bounds_alone(request: &PathRequest<'_>) -> [f32; 4] {
+        let mut cache = PathCache::new();
+        cache.begin_frame(None);
+        match cache.draw(request, &mut |_| true) {
+            Drawn::Mesh(m) => m.bounds(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn refused_new_meshes_beyond_the_hold_keep_only_their_size() {
+        let paths = big_polygons(64);
+        let requests: Vec<_> = paths.iter().map(fill).collect();
+        let n = requests.len() as u64;
+        let mut probe = PathCache::new();
+        frame(&mut probe, None, &requests);
+        assert!(
+            probe.bytes() > 2 * REFUSED_HOLD_BYTES,
+            "tiền đề: tổng lưới {} B phải vượt cận giữ",
+            probe.bytes()
+        );
+        let mut cache = PathCache::new();
+        cache.begin_frame(None);
+        for r in &requests {
+            assert_eq!(kind(&cache.draw(r, &mut |_| false)), Kind::Refused);
+        }
+        // Trước `end_frame`: payload giữ lại ≤ cận, mọi khoá khác chỉ còn cỡ.
+        let held: u64 = cache
+            .entries
+            .values()
+            .filter(|entry| matches!(entry.value, Value::Mesh(_)))
+            .map(|entry| entry.bytes)
+            .sum();
+        assert!(held <= REFUSED_HOLD_BYTES, "giữ {held} B");
+        assert!(
+            cache.bytes() <= REFUSED_HOLD_BYTES + n * PATH_ENTRY_BYTES,
+            "trước end_frame: {} B",
+            cache.bytes()
+        );
+        assert_eq!(cache.bytes(), cache.recount());
+        assert_eq!(cache.entries(), requests.len());
+        cache.end_frame();
+        assert_eq!(cache.bytes(), n * PATH_ENTRY_BYTES);
+        // Khung sau: mọi khoá xin chỗ bằng cỡ đã biết rồi tessellate lại.
+        assert_eq!(
+            frame(&mut cache, None, &requests),
+            vec![Kind::Mesh; requests.len()]
+        );
+        assert_eq!(cache.counters().misses, n);
+    }
+
+    #[test]
+    fn a_key_refused_then_admitted_in_the_same_frame_draws() {
+        // Trong cận giữ: lần nhận chỗ sau dùng lại lưới đã dựng, không tessellate lại.
+        let p = polygon(40, 30.0, 30.0, 20.0);
+        let want = bounds_alone(&fill(&p));
+        let mut cache = PathCache::new();
+        cache.begin_frame(None);
+        assert_eq!(kind(&cache.draw(&fill(&p), &mut |_| false)), Kind::Refused);
+        match cache.draw(&fill(&p), &mut |_| true) {
+            Drawn::Mesh(m) => assert_eq!(m.bounds(), want),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(cache.counters().misses, 1);
+        cache.end_frame();
+        assert!(
+            cache.bytes() > PATH_ENTRY_BYTES,
+            "lưới đã nhận chỗ được giữ"
+        );
+
+        // Ngoài cận giữ: khoá bị từ chối chỉ còn cỡ; lần nhận chỗ sau trong cùng khung tessellate lại và vẽ đúng.
+        let big = big_polygons(64);
+        let q = polygon(2000, 3000.0, 30.0, 100.0);
+        let want = bounds_alone(&fill(&q));
+        let mut cache = PathCache::new();
+        cache.begin_frame(None);
+        for b in &big {
+            assert_eq!(kind(&cache.draw(&fill(b), &mut |_| false)), Kind::Refused);
+        }
+        assert_eq!(kind(&cache.draw(&fill(&q), &mut |_| false)), Kind::Refused);
+        assert!(
+            matches!(
+                cache.entries[&PathKey::new(&q, &FILL, 1.0)].value,
+                Value::Size { .. }
+            ),
+            "tiền đề: lưới của q đã vượt cận giữ"
+        );
+        let misses = cache.counters().misses;
+        match cache.draw(&fill(&q), &mut |_| true) {
+            Drawn::Mesh(m) => assert_eq!(m.bounds(), want),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            cache.counters().misses,
+            misses + 1,
+            "tessellate lại từ mục cỡ"
+        );
+        assert_eq!(cache.bytes(), cache.recount());
+        cache.end_frame();
+        cache.begin_frame(None);
+        assert_eq!(kind(&cache.draw(&fill(&q), &mut |_| true)), Kind::Mesh);
+        assert_eq!(
+            cache.counters().misses,
+            0,
+            "lưới đã nhận chỗ được giữ qua khung"
+        );
+        cache.end_frame();
+    }
+
     #[test]
     fn a_rejected_mesh_is_not_tessellated_again() {
         let mut cache = PathCache::new();
@@ -1282,6 +1405,45 @@ mod tests {
         // `Hidden`: xoá hết.
         cache.set_pressure(MemoryPressure::Hidden);
         assert_eq!((cache.entries(), cache.bytes()), (0, 0));
+    }
+
+    #[test]
+    fn hidden_returns_table_memory_and_drops_deferral_history() {
+        let mut cache = PathCache::new();
+        let many: Vec<Path> = (0..200).map(|i| square(i as f32, 0.0, 5.0)).collect();
+        let requests: Vec<_> = many.iter().map(fill).collect();
+        frame(&mut cache, None, &requests);
+        assert!(cache.entries.capacity() >= 200);
+        // B bị hoãn 3 khung liền (mỗi khung một path mới đứng trước, như `a_changing_list_does_not_starve_an_old_miss`).
+        let b = polygon(64, 500.0, 500.0, 40.0);
+        let mut f = 0;
+        let mut next_frame = |cache: &mut PathCache| {
+            f += 1;
+            let fresh = polygon(64, f as f32 * 10.0, 0.0, 40.0);
+            frame(cache, Some(0), &[fill(&fresh), fill(&b)])[1]
+        };
+        for _ in 0..3 {
+            assert_eq!(next_frame(&mut cache), Kind::Deferred);
+        }
+        assert_eq!(cache.deferrals.len(), 1);
+        cache.set_pressure(MemoryPressure::Hidden);
+        // Trả cả vùng cấp phát của hai bảng, không chỉ đặt số mục về 0.
+        assert_eq!((cache.entries(), cache.bytes()), (0, 0));
+        assert_eq!(
+            cache.entries.capacity(),
+            0,
+            "bảng mục còn giữ vùng cấp phát"
+        );
+        assert!(cache.deferrals.is_empty(), "lịch sử hoãn phải bỏ");
+        assert_eq!(
+            cache.deferrals.capacity(),
+            0,
+            "bảng hoãn còn giữ vùng cấp phát"
+        );
+        cache.set_pressure(MemoryPressure::Normal);
+        // Lịch sử hoãn không qua lần chuyển: B lại đợi đủ `DEFER_MAX` khung như path mới.
+        let drawn_at = (1..=10).find(|_| next_frame(&mut cache) == Kind::Mesh);
+        assert_eq!(drawn_at, Some(DEFER_MAX as usize + 1));
     }
 
     // ------------------------------------------------------------ ngân sách công của khung (3.5)
