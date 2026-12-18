@@ -1414,6 +1414,66 @@ mod tests {
     }
 
     #[test]
+    fn a_path_too_wide_for_any_tolerance_is_an_error_wherever_the_clip_is() {
+        // Codex pathb3-r1 #2: x từ −8e6 tới +8e6 px (mỗi toạ độ trong ±`MAX_PIXEL_COORD`, qua `check_pixel_range`) nhưng
+        // bề ngang 1,6e7 px đòi tolerance ≈ 15,3 px > trần `MAX_TOLERANCE` 10 px: tessellation trả `InvalidPath` (3.3).
+        // Kết quả không được phụ thuộc chỗ đặt clip: scissor cắt qua path và scissor nằm hẳn ngoài path theo trục y cho
+        // cùng `InvalidPath`, không `Culled`.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(-8.0e6, 0.0))
+            .line_to(pt(8.0e6, 0.0))
+            .line_to(pt(0.0, 10.0))
+            .close();
+        let wide = b.finish().expect("path");
+        assert!(
+            wide.check_pixel_range(1.0).is_ok(),
+            "tiền đề: toạ độ trong miền"
+        );
+        assert!(
+            effective_tolerance(wide.pixel_extent(1.0))
+                < (wide.pixel_extent(1.0) / 1_048_576.0) as f32,
+            "tiền đề: tolerance hiệu lực dưới độ phân giải của path"
+        );
+        let stroke = MeshStyle::Stroke(StrokeStyle::new(2.0).expect("style"));
+        for style in [FILL, stroke] {
+            let at = |scissor: [f32; 4]| PathRequest {
+                scissor,
+                ..PathRequest::new(&wide, style, 1.0)
+            };
+            let mut seen = Vec::new();
+            for (what, request) in [
+                ("cắt qua", at([0.0, 0.0, 100.0, 100.0])),
+                ("ngoài theo y", at([0.0, 1000.0, 100.0, 1100.0])),
+            ] {
+                let mut cache = PathCache::new();
+                cache.begin_frame(None);
+                let drawn = cache.draw(&request, &mut Policy(|_| true));
+                assert!(
+                    matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
+                    "{style:?} {what}: {drawn:?}"
+                );
+                seen.push(kind(&drawn));
+                cache.end_frame();
+                assert_eq!(cache.counters().culled, 0, "{style:?} {what}");
+            }
+            assert_eq!(seen[0], seen[1], "{style:?}");
+        }
+        // Đối chứng: path hẹp (cần tolerance dưới trần) ở cùng chỗ ngoài scissor vẫn bị cull.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(-4.0e6, 0.0))
+            .line_to(pt(4.0e6, 0.0))
+            .line_to(pt(0.0, 10.0))
+            .close();
+        let narrow = b.finish().expect("path");
+        let mut cache = PathCache::new();
+        let request = PathRequest {
+            scissor: [0.0, 1000.0, 100.0, 1100.0],
+            ..PathRequest::new(&narrow, FILL, 1.0)
+        };
+        assert_eq!(frame(&mut cache, None, &[request]), [Kind::Culled]);
+    }
+
+    #[test]
     fn stroke_width_in_pixels_is_checked_like_tessellation_before_culling() {
         // Path [0, 1]² gần gốc, scissor [10, 100]²: với kiểu hợp lệ path nằm hẳn ngoài scissor. Kiểu nét mà tessellation
         // từ chối (`InvalidPath`) phải tới đường kiểm tra lỗi, không được `Culled`, dù từng thừa số tự nó hợp lệ.
