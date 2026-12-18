@@ -86,6 +86,7 @@ pub(crate) use frame::{
 };
 pub(crate) use lock::lock_gpu;
 #[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 #[cfg(test)]
 pub(crate) use paint::PaintFallback;

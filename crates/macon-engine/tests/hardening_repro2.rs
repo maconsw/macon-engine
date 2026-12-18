@@ -7,6 +7,9 @@
 //! Test nhẹ (d2, f1, f2) chạy trong CI.
 //! RAM tiến trình đo bằng `tasklist` (Windows) hoặc `/proc/self/status` (Linux): xu hướng, không phải số chính xác.
 
+// Dùng luồng; wasm32 không có luồng (ADR 0018).
+#![cfg(not(target_arch = "wasm32"))]
+
 mod common;
 
 use std::collections::HashSet;

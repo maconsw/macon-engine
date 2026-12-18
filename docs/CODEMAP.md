@@ -61,10 +61,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/damage/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/damage.rs`):
   - struct: `Damage` L255, `DamageTracker` L419, `FrameEnv` L215, `FrameEvents` L246, `PixelBox` L57
-  - enum: `FullReason` L190, `Mutation` L1271 (test-only)
-  - fn: `add_glyph_ink` L167, `quad_box` L145, `rect_raster_quad` L177, `union_area` L1203, `union_opt` L122
+  - enum: `FullReason` L190, `Mutation` L1273 (test-only)
+  - fn: `add_glyph_ink` L167, `quad_box` L145, `rect_raster_quad` L177, `union_area` L1205, `union_opt` L122
   - const: `RECT_AA_PX` L136
-  - mod: `merge` L1313, `model` L1315 (test-only), `stack_probe` L923 (test-only)
+  - mod: `merge` L1315, `model` L1317 (test-only), `stack_probe` L923 (test-only)
 - Phương thức (`impl Type`):
   - `PixelBox` (`src/damage.rs:64`): `new` L74, `full` L83, `intersect` L88, `union` L98, `area` L108, `contains` L116 (test-only)
   - `FrameEnv` (`src/damage.rs:223`): `new` L224
@@ -250,9 +250,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/window_msaa_tests.rs` (test-only): Đường cửa sổ ở `Msaa::X4` (WP-MSAA b7), kiểm không cần cửa sổ thật: home1 và CI không có màn hình, nên mọi test ở đây gọi đúng các hàm mà `Renderer` gọi, trên adapter phần mềm và texture đại diện cho bề mặt.
 - API (mục `pub` cấp tệp gốc `src/gpu/mod.rs`):
-  - fn: `non_test_lines` L119 (test-only)
+  - fn: `non_test_lines` L120 (test-only)
   - mod: `damage_tests` L41 (test-only), `msaa_probe_tests` L52 (test-only)
-  - `pub use`: `AdmitItem` L74, `FRAME_TESSELLATION_UNITS` L92, `Fault` L132 (test-only), `FaultPoint` L132 (test-only), `Gpu` L79, `MAX_CHAIN_RESTARTS` L94 (test-only), `MAX_FRAME_RETRIES` L97 (test-only), `MAX_PENDING_UPLOAD_BYTES` L132 (test-only), `MSAA_SAMPLES` L113 (test-only), `MUTATION` L100 (test-only), `Mutation` L100 (test-only), `PaintFallback` L91 (test-only), `PathCaps` L100 (test-only), `PathCounters` L94 (test-only), `PlanFault` L81 (test-only), `RETRY_AFTER_FRAMES` L100 (test-only), `Renderer` L110, `SCENE_TARGET_NAME` L104 (test-only), `TargetDesc` L113 (test-only), `TargetUsage` L113 (test-only), `admit_log` L76 (test-only), `admit_probe` L78 (test-only), `arm_fault` L132 (test-only), `checked_target_size` L111, `drawn_outcome` L82, `effective_tolerance` L94 (test-only), `lock_gpu` L87, `offscreen_result` L82, `presented_attempt_outcome` L85 (test-only), `recovery_after` L97 (test-only), `require_msaa` L114, `retained_mutated` L100 (test-only), `scene_drop_log` L104 (test-only), `scene_select_log` L104 (test-only), `set_destroy_hook` L89 (test-only), `set_lock_hook` L89 (test-only), `set_reserve_first` L105 (test-only), `set_test_blit_tint` L81 (test-only), `shadow_model` L109 (test-only), `surface_attempt_outcome` L85 (test-only), `surface_failure_outcome` L85 (test-only), `test_gpu` L89 (test-only), `test_watchdog` L89 (test-only)
+  - `pub use`: `AdmitItem` L74, `FRAME_TESSELLATION_UNITS` L93, `Fault` L133 (test-only), `FaultPoint` L133 (test-only), `Gpu` L79, `MAX_CHAIN_RESTARTS` L95 (test-only), `MAX_FRAME_RETRIES` L98 (test-only), `MAX_PENDING_UPLOAD_BYTES` L133 (test-only), `MSAA_SAMPLES` L114 (test-only), `MUTATION` L101 (test-only), `Mutation` L101 (test-only), `PaintFallback` L92 (test-only), `PathCaps` L101 (test-only), `PathCounters` L95 (test-only), `PlanFault` L81 (test-only), `RETRY_AFTER_FRAMES` L101 (test-only), `Renderer` L111, `SCENE_TARGET_NAME` L105 (test-only), `TargetDesc` L114 (test-only), `TargetUsage` L114 (test-only), `admit_log` L76 (test-only), `admit_probe` L78 (test-only), `arm_fault` L133 (test-only), `checked_target_size` L112, `drawn_outcome` L82, `effective_tolerance` L95 (test-only), `lock_gpu` L87, `offscreen_result` L82, `presented_attempt_outcome` L85 (test-only), `recovery_after` L98 (test-only), `require_msaa` L115, `retained_mutated` L101 (test-only), `scene_drop_log` L105 (test-only), `scene_select_log` L105 (test-only), `set_destroy_hook` L90 (test-only), `set_lock_hook` L90 (test-only), `set_reserve_first` L106 (test-only), `set_test_blit_tint` L81 (test-only), `shadow_model` L110 (test-only), `surface_attempt_outcome` L85 (test-only), `surface_failure_outcome` L85 (test-only), `test_gpu` L90 (test-only), `test_watchdog` L90 (test-only)
 - Phương thức (`impl Type`):
   - `Admit` (`src/gpu/admit.rs:99`): `new` L101, `absent` L107, `reclaim` L132, `room` L165, `admit` L172
   - `BatchPlan` (`src/gpu/batch.rs:52`): `push` L53
@@ -306,7 +306,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneStore for SceneRoom` (`src/gpu/draw.rs:463`): `pool`
   - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:469`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
-  - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
+  - `Drop for Watchdog` (`src/gpu/lock.rs:294`) (test-only): `drop`
   - `Default for PerSamples` (`src/gpu/pipeline.rs:25`): `default`
   - `SceneBudget for ScenePool` (`src/gpu/retained.rs:44`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `SceneStore for ScenePool` (`src/gpu/retained.rs:58`): `pool`
