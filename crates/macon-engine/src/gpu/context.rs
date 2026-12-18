@@ -650,7 +650,8 @@ impl Gpu {
     /// Kết cục của lần thử đối với attachment nhiều mẫu (`scope_error`: error scope của lần thử báo lỗi). Lần thử vừa TẠO
     /// attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
     /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó (trước khi biết lỗi) được giữ: chúng không
-    /// gắn với texture attachment nào và được dùng lại ở lần thử lại. `Off` không tạo attachment: không làm gì.
+    /// gắn với texture attachment nào và được dùng lại ở lần thử lại (đã kiểm với cờ lỗi tiêm,
+    /// `OffscreenRenderer::force_scope_error`; với lỗi GPU thật thì chưa kiểm). `Off` không tạo attachment: không làm gì.
     pub(crate) fn finish_attachments(&mut self, scope_error: bool) {
         let budget = self.budget_key();
         if self.attachment_retry.end_attempt(scope_error, budget) {
