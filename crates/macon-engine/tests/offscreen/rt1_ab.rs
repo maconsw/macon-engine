@@ -608,8 +608,10 @@ fn x4_matches_off_in_every_ab_case() {
 }
 
 /// `Msaa::Auto` trên mọi khung A/B (WP-PATH b5, I-P1): không khung nào có path nên mọi pass vẽ 1 mẫu như `Off`; 82/82 ảnh
-/// giống `Off` từng byte, cùng bộ đếm công việc (pass, lượt, byte instance, buffer và texture tạo mới, đường của `R`), không
-/// khung nào hạ mẫu (không pass nào xin attachment).
+/// giống `Off` từng byte, cùng bộ đếm công việc (pass, lượt, byte instance, đường của `R`), không khung nào hạ mẫu (không
+/// pass nào xin attachment). Số buffer và texture tạo mới không so: `render` dùng đồng hồ thật, ô rảnh của pool hết tuổi
+/// sau `T_IDLE`, nên hai lượt chạy nối tiếp có thể dùng lại khác nhau (lượt `pathb5-green1`: `viewports_m15_2x` tạo 14 và
+/// 15 texture).
 #[test]
 fn auto_path_free_frames_equal_off() {
     let _watchdog = super::common::watchdog!(300);
@@ -628,16 +630,7 @@ fn auto_path_free_frames_equal_off() {
     let mut equal = 0;
     for ((name, a, off_stats), (auto_name, b, auto_stats)) in off.iter().zip(&auto) {
         assert_eq!(name, auto_name);
-        let counts = |s: &FrameStats| {
-            (
-                s.passes,
-                s.batches,
-                s.instance_bytes,
-                s.buffers_created,
-                s.targets_created,
-                s.render_path,
-            )
-        };
+        let counts = |s: &FrameStats| (s.passes, s.batches, s.instance_bytes, s.render_path);
         assert_eq!(counts(off_stats), counts(auto_stats), "{name}");
         assert_eq!(auto_stats.effects_degraded, 0, "{name}: không hạ mẫu");
         assert_eq!(a, b, "{name}: Auto khác Off");
