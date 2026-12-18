@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use super::*;
 use crate::damage::PixelBox;
-use crate::display_list::{DisplayList, PathPrimitive, Primitive, RectPrimitive};
+use crate::display_list::{
+    DisplayList, PathPrimitive, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
+};
 use crate::geometry::{Point, Rect};
 use crate::gpu::{FRAME_TESSELLATION_UNITS, MAX_CHAIN_RESTARTS, effective_tolerance};
 use crate::graphics::golden_cpu;
@@ -968,6 +970,297 @@ fn changed_loose_path_damages_its_mesh_bounds() {
         }
     }
     assert!(before.rgba != after.rgba, "path phải có mực");
+}
+
+/// Hộp damage mà bộ vẽ báo cho path vẽ được (`Gpu::place_path` rồi `quad_box` với clip `clip`): hộp bao lưới của cache
+/// (`min`/`max` của đỉnh, pixel vật lý, `offset = 0`) dịch theo `offset_pixels`, cùng phép tính số thực của bộ vẽ.
+fn mesh_damage_box(
+    path: &Path,
+    style: PathStyle,
+    scale: f32,
+    offset: Point,
+    clip: PixelBox,
+) -> Option<PixelBox> {
+    let mesh = mesh_of(path, style, scale);
+    let [x0, y0, x1, y1] = mesh.positions.iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        },
+    );
+    let o = offset_pixels(offset, scale);
+    crate::damage::quad_box(
+        [
+            (f64::from(x0) + o[0]) as f32,
+            (f64::from(y0) + o[1]) as f32,
+            x1 - x0,
+            y1 - y0,
+        ],
+        clip,
+    )
+}
+
+/// Hai path nét (polyline hở, khác số điểm nên khác nội dung; hai lần `finish` nên khác số nhận dạng) của các test damage
+/// path trong segment (b6): path cũ và path mới.
+fn segment_paths() -> (Path, Path) {
+    let open = |points: &[[f32; 2]]| {
+        let mut b = PathBuilder::new();
+        b.move_to(pt(points[0][0], points[0][1]));
+        for p in &points[1..] {
+            b.line_to(pt(p[0], p[1]));
+        }
+        b.finish().expect("path")
+    };
+    (
+        open(&[[8.0, 8.0], [20.0, 20.0], [32.0, 8.0]]),
+        open(&[[10.0, 14.0], [24.0, 26.0], [36.0, 12.0], [44.0, 22.0]]),
+    )
+}
+
+/// Cảnh của các test damage path trong segment (WP-PATH 3.12, b6): hình chữ nhật rời ở gốc; segment khoá 1 chứa path (nét
+/// `stroke`, màu `PATH_INK`, `offset` cho trước) và segment con khoá 10 giữ nguyên `Arc`; segment anh em khoá 2 (path tô)
+/// giữ nguyên `Arc`. Path là lệnh rời duy nhất của mức segment khoá 1: mô hình damage so phần rời của một mức nguyên khối
+/// (`damage.rs`), nên lệnh rời khác cùng mức sẽ nằm trong cùng hộp.
+fn segment_path_scene(stroke: PathStyle) -> impl Fn(&Path, Point) -> DisplayList {
+    let mut nested = DisplayList::new();
+    nested.push_rect(RectPrimitive::new(
+        Rect::new(pt(70.0, 4.0), Size::new(12.0, 8.0)),
+        Color::rgb(0.8, 0.4, 0.1),
+    ));
+    let nested = Arc::new(nested);
+    let mut sibling = DisplayList::new();
+    sibling.push_path(PathPrimitive::fill(
+        regular(6, 70.0, 44.0, 8.0),
+        FillRule::NonZero,
+        Color::rgb(0.2, 0.7, 0.4),
+    ));
+    let sibling = Arc::new(sibling);
+    move |path: &Path, offset: Point| {
+        let mut content = DisplayList::new();
+        content.push_path(primitive(path, stroke, golden_cpu::PATH_INK).with_offset(offset));
+        content.push_segment(SegmentPrimitive::new(SegmentKey(10), Arc::clone(&nested)));
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(
+            Rect::new(pt(40.0, 50.0), Size::new(10.0, 6.0)),
+            Color::WHITE,
+        ));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(1), content));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(2), Arc::clone(&sibling)));
+        list
+    }
+}
+
+/// Mọi pixel khác nhau giữa `before` và `after` nằm trong một hình của `damage.rects`.
+fn changed_pixels_in_damage(before: &Image, after: &Image, damage: &crate::damage::Damage) {
+    for y in 0..after.height {
+        for x in 0..after.width {
+            if before.pixel(x, y) != after.pixel(x, y) {
+                let (x, y) = (i64::from(x), i64::from(y));
+                assert!(
+                    damage.rects.iter().any(|r| r.contains(x, y)),
+                    "pixel ({x}, {y}) đổi ngoài damage"
+                );
+            }
+        }
+    }
+}
+
+/// WP-PATH 3.12 (b6): path đổi trong một segment chỉ làm bẩn hộp bao LƯỚI của nó ở chỗ cũ và chỗ mới. Hộp đó nở theo nét
+/// (lớn hơn hẳn hộp điểm điều khiển: đột biến PA-19 đỏ ở đây). Damage trước gộp đúng bằng hai hộp đó: không cả segment
+/// (segment con không đổi của nó không bị tính), không segment anh em có path không đổi, không phần rời của gốc, không
+/// toàn khung; mọi pixel đổi nằm trong damage. Ca này đổi cả hình lẫn `offset`; ca chỉ đổi hình (PA-20) là
+/// `path_geometry_alone_damages_old_and_new_mesh_bounds`.
+#[test]
+fn changed_path_in_segment_damages_only_its_bounds() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let scale = 1.5;
+    let size = Size::new(96.0, 64.0);
+    let stroke = PathStyle::Stroke(StrokeStyle::new(6.0).expect("style"));
+    let (old, new) = segment_paths();
+    let (old_offset, new_offset) = (pt(0.0, 0.0), pt(3.25, 2.5));
+    let list_with = segment_path_scene(stroke);
+    let before = r
+        .render(&list_with(&old, old_offset), size, scale, BACKGROUND, None)
+        .expect("render");
+    let after = r
+        .render(&list_with(&new, new_offset), size, scale, BACKGROUND, None)
+        .expect("render");
+    let damage = r.last_damage();
+    assert_eq!(
+        damage.full, None,
+        "một path trong segment đổi: damage một phần"
+    );
+    let full = PixelBox::full((after.width, after.height)).expect("đích");
+    let boxes = [(&old, old_offset), (&new, new_offset)]
+        .map(|(path, offset)| mesh_damage_box(path, stroke, scale, offset, full).expect("hộp"));
+    // Tiền đề của PA-19: hộp lưới chứa hẳn hộp điểm điều khiển (cùng `quad_box`), rộng hơn ít nhất 2 px mỗi phía (nét
+    // rộng 6 dp ở scale 1,5; đầu nét `Butt` xiên nở ít nhất khoảng 1,9 dp).
+    for ((path, offset), mesh) in [(&old, old_offset), (&new, new_offset)]
+        .into_iter()
+        .zip(boxes)
+    {
+        let [cx0, cy0, cx1, cy1] = path.control_bounds();
+        let o = offset_pixels(offset, scale);
+        let control = crate::damage::quad_box(
+            [
+                (f64::from(cx0 * scale) + o[0]) as f32,
+                (f64::from(cy0 * scale) + o[1]) as f32,
+                (cx1 - cx0) * scale,
+                (cy1 - cy0) * scale,
+            ],
+            full,
+        )
+        .expect("hộp điểm điều khiển");
+        assert!(
+            mesh.x0 + 2 <= control.x0
+                && mesh.y0 + 2 <= control.y0
+                && control.x1 + 2 <= mesh.x1
+                && control.y1 + 2 <= mesh.y1,
+            "tiền đề: hộp lưới {mesh:?} phải nở theo nét quanh hộp điểm điều khiển {control:?}"
+        );
+    }
+    let mut want = boxes.to_vec();
+    want.sort_unstable();
+    want.dedup();
+    assert_eq!(want.len(), 2, "tiền đề: hai hộp khác nhau");
+    assert_eq!(
+        damage.raw, want,
+        "damage trước gộp phải đúng bằng hộp lưới cũ và mới của path"
+    );
+    changed_pixels_in_damage(&before, &after, &damage);
+    assert!(before.rgba != after.rgba, "path phải có mực");
+}
+
+/// WP-PATH 3.12 (b6, sửa sau review r1): cùng cảnh với `changed_path_in_segment_damages_only_its_bounds` nhưng CHỈ đổi
+/// hình: `offset` (lẻ, 3,25; 2,5), kiểu nét và màu giữ nguyên, hai `Path` khác nội dung và khác số nhận dạng. Primitive
+/// path chỉ còn khác nhau ở `Path`, nên damage chỉ thấy thay đổi qua phép so nội dung của `Path::eq`: đột biến PA-20 (coi
+/// hai path khác số nhận dạng là bằng nhau mà không so đoạn) làm damage rỗng và test đỏ. Đòi: damage trước gộp (`raw`)
+/// đúng bằng hộp lưới cũ và mới (không thêm hình nào); mọi pixel đổi nằm trong damage. Tiền đề không dùng `==` của `Path`
+/// (để PA-20 không đỏ ở tiền đề thay vì ở damage): khác số nhận dạng và khác số đoạn.
+#[test]
+fn path_geometry_alone_damages_old_and_new_mesh_bounds() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let scale = 1.5;
+    let size = Size::new(96.0, 64.0);
+    let stroke = PathStyle::Stroke(StrokeStyle::new(6.0).expect("style"));
+    let (old, new) = segment_paths();
+    assert_ne!(old.id(), new.id(), "tiền đề: khác số nhận dạng");
+    assert_ne!(
+        old.segment_count(),
+        new.segment_count(),
+        "tiền đề: khác nội dung"
+    );
+    let offset = pt(3.25, 2.5);
+    let list_with = segment_path_scene(stroke);
+    let before = r
+        .render(&list_with(&old, offset), size, scale, BACKGROUND, None)
+        .expect("render");
+    let after = r
+        .render(&list_with(&new, offset), size, scale, BACKGROUND, None)
+        .expect("render");
+    let damage = r.last_damage();
+    assert_eq!(damage.full, None, "chỉ đổi hình: damage một phần");
+    let full = PixelBox::full((after.width, after.height)).expect("đích");
+    let mut want = [&old, &new]
+        .map(|path| mesh_damage_box(path, stroke, scale, offset, full).expect("hộp"))
+        .to_vec();
+    want.sort_unstable();
+    want.dedup();
+    assert_eq!(want.len(), 2, "tiền đề: hai hộp khác nhau");
+    assert_eq!(
+        damage.raw, want,
+        "chỉ đổi hình: damage trước gộp phải đúng bằng hộp lưới cũ và mới của path"
+    );
+    changed_pixels_in_damage(&before, &after, &damage);
+    assert!(before.rgba != after.rgba, "path phải có mực");
+}
+
+/// WP-PATH 3.12 (b6): path giữ nguyên (`clone` của cùng `Path`, cùng số nhận dạng) KHÔNG bao giờ bị so nội dung, kể cả khi
+/// list và nội dung segment được dựng lại mỗi khung (`Arc` segment mới): bộ đếm chỉ test `content_compares` (số lần
+/// `Path::eq` so các đoạn) bằng 0 từ khung 2, không có damage, và cache không tessellate lại (`path_cache_misses` 0, công
+/// 0). Đối chứng (bộ đếm sống): dựng lại path CÙNG nội dung là `Path` mới (số nhận dạng mới), nên damage so nội dung (ít
+/// nhất một lần mỗi path; vẫn không damage vì nội dung bằng nhau) và cache tessellate lại (khoá theo số nhận dạng, 3.4).
+#[test]
+fn unchanged_path_arc_skips_content_compare() {
+    use crate::graphics::path::content_compares;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let size = Size::new(96.0, 64.0);
+    let scale = 1.25;
+    // Path nhiều đoạn: so nội dung tốn O(số đoạn).
+    let loose = || regular(240, 30.0, 30.0, 20.0);
+    let inner = || regular(120, 70.0, 40.0, 12.0);
+    let list_of = |a: &Path, b: &Path| {
+        let mut content = DisplayList::new();
+        content.push_path(PathPrimitive::stroke(
+            b.clone(),
+            StrokeStyle::new(2.0).expect("style"),
+            Color::rgb(0.2, 0.7, 0.4),
+        ));
+        let mut list = DisplayList::new();
+        list.push_path(PathPrimitive::fill(
+            a.clone(),
+            FillRule::NonZero,
+            golden_cpu::PATH_INK,
+        ));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(1), content));
+        list
+    };
+    let (a, b) = (loose(), inner());
+    content_compares::take();
+    r.render(&list_of(&a, &b), size, scale, BACKGROUND, None)
+        .expect("render");
+    for frame in 1..4 {
+        // List và nội dung segment mới mỗi khung; path là `clone` của cùng `Path`.
+        r.render(&list_of(&a, &b), size, scale, BACKGROUND, None)
+            .expect("render");
+        let what = format!("khung {frame}");
+        assert_eq!(
+            content_compares::take(),
+            0,
+            "{what}: path giữ nguyên bị so nội dung"
+        );
+        let damage = r.last_damage();
+        assert_eq!((damage.full, damage.px), (None, 0), "{what}: không damage");
+        let c = r.gpu.path_counters();
+        assert_eq!(
+            (c.hits, c.misses, c.units),
+            (2, 0, 0),
+            "{what}: không tessellate lại"
+        );
+    }
+    // Đối chứng: cùng nội dung, `Path` mới.
+    let (a2, b2) = (loose(), inner());
+    assert!(a2 == a && b2 == b, "tiền đề: cùng nội dung");
+    content_compares::take();
+    r.render(&list_of(&a2, &b2), size, scale, BACKGROUND, None)
+        .expect("render");
+    let compares = content_compares::take();
+    assert!(
+        compares >= 2,
+        "đối chứng: path mới cùng nội dung phải được so nội dung, {compares} lần"
+    );
+    let damage = r.last_damage();
+    assert_eq!(
+        (damage.full, damage.px),
+        (None, 0),
+        "đối chứng: cùng nội dung, không damage"
+    );
+    let c = r.gpu.path_counters();
+    assert_eq!((c.hits, c.misses), (0, 2), "đối chứng: khoá cache mới");
+    println!("MEASURED path-content-compares unchanged=0 rebuilt={compares}");
 }
 
 // ------------------------------------------------------------------ công tối đa mỗi khung (3.5)

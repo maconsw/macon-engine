@@ -347,19 +347,19 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `DecodeLimits` (`src/graphics/image.rs:73`): `new` L76, `with_max_workspace_bytes` L86, `total_budget_bytes` L93
   - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
   - `PathBuilder` (`src/graphics/path.rs:149`): `new` L151, `move_to` L197, `line_to` L223, `quad_to` L231, `cubic_to` L242, `close` L253, `finish` L263
-  - `Path` (`src/graphics/path.rs:377`): `segment_count` L379
-  - `StrokeStyle` (`src/graphics/path.rs:861`): `new` L865, `with_join` L881, `with_cap` L888, `with_miter_limit` L894
+  - `Path` (`src/graphics/path.rs:404`): `segment_count` L406
+  - `StrokeStyle` (`src/graphics/path.rs:888`): `new` L892, `with_join` L908, `with_cap` L915, `with_miter_limit` L921
 - `impl Trait for Type`:
   - `From<Color> for Paint` (`src/graphics/gradient.rs:369`): `from`
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
   - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
   - `PartialEq for Path` (`src/graphics/path.rs:369`): `eq`
-  - `Default for Bounds` (`src/graphics/path.rs:620`): `default`
-  - `GeometryBuilder for Collector` (`src/graphics/path.rs:956`): `add_triangle`
-  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:969`): `add_fill_vertex`
-  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:978`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:1287`): `from`
+  - `Default for Bounds` (`src/graphics/path.rs:647`): `default`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:983`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:996`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1005`): `add_stroke_vertex`
+  - `From<Error> for Stop` (`src/graphics/path.rs:1314`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:170`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:586`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
@@ -461,7 +461,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:96`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 205
+- Test đơn vị trong module (`#[test]`): 210
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

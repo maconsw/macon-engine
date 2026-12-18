@@ -370,7 +370,34 @@ impl PartialEq for Path {
     /// Cùng số nhận dạng thì bằng nhau (cùng `finish`, path bất biến); khác thì so các đoạn. Mọi toạ độ hữu hạn
     /// (kiểm ở [`PathBuilder::finish`]) nên không có NaN làm "cùng path mà khác nhau".
     fn eq(&self, other: &Self) -> bool {
-        self.data.id == other.data.id || self.data.segments == other.data.segments
+        if self.data.id == other.data.id {
+            return true;
+        }
+        #[cfg(test)]
+        content_compares::count();
+        self.data.segments == other.data.segments
+    }
+}
+
+/// Bộ đếm chỉ test (WP-PATH 3.12, b6): số lần [`Path::eq`] phải so các đoạn (hai path khác số nhận dạng), theo luồng.
+/// Cấu trúc nội bộ, không đo thời gian: test damage dùng nó để chứng minh path giữ nguyên (`clone` của cùng `Path`) không
+/// bao giờ bị so nội dung.
+#[cfg(test)]
+pub(crate) mod content_compares {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Một lần so nội dung.
+    pub(super) fn count() {
+        COUNT.with(|n| n.set(n.get() + 1));
+    }
+
+    /// Số lần so nội dung trên luồng này từ lần gọi trước, rồi đặt lại.
+    pub(crate) fn take() -> u64 {
+        COUNT.with(|n| n.replace(0))
     }
 }
 

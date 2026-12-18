@@ -12,7 +12,7 @@
 //! không so tiếp (thứ tự chỉ số mẫu không quan trọng, `golden_cpu::standard_positions_match`).
 
 use super::msaa_budget_tests::{
-    attachment_bytes, degraded, draw, fixed_bytes, image, same, target_bytes, text_system,
+    START, attachment_bytes, degraded, draw, fixed_bytes, image, same, target_bytes, text_system,
 };
 use super::msaa_tests::{CLIPS, clip_pixels, probe};
 use super::path_tests::{
@@ -1593,5 +1593,271 @@ fn degrading_to_one_sample_redraws_every_path() {
             assert_eq!(m.gpu.drawn_samples, [1], "{what}");
             same(&a, &b, &what);
         }
+    }
+}
+
+// ------------------------------------------------------------------ damage và `R` ở 4 mẫu (b6, 3.10, 3.12)
+
+/// Một khung `AREA` ở `scale`, không chữ, qua `render_attempt` với đồng hồ đứng yên (`START`: ô rảnh của pool chỉ già theo
+/// số khung) ở mức `Counters`; lần thử phải thành công.
+fn draw_at(
+    r: &mut OffscreenRenderer,
+    list: &DisplayList,
+    scale: f32,
+    what: &str,
+) -> (Image, FrameWork) {
+    let (result, work) = r.render_attempt(
+        1,
+        ProfileLevel::Counters,
+        list,
+        AREA,
+        scale,
+        BACKGROUND,
+        None,
+        &|| *START,
+    );
+    (image(result, what), work)
+}
+
+/// Số mẫu của pass lớp chính trong khung vừa vẽ (pass cuối của `drawn_samples`; viewport vẽ trước); `None` khi khung không
+/// vẽ pass nào (vd. đường C chỉ chép `R`).
+fn root_samples(r: &OffscreenRenderer) -> Option<u32> {
+    r.gpu.drawn_samples.last().copied()
+}
+
+/// Một khung của `retained_equals_direct_with_paths_x4`: path ở lớp chính (`None`: path chỉ trong một viewport nếu
+/// `viewport`, không thì không path nào) và màu dấu nhỏ.
+#[derive(Clone, Copy)]
+struct ChainFrame {
+    /// `(sao dời, sao đổi màu, có nét cong, zigzag đổi)`: path rời (sao tô, nét cong bán trong suốt) và path trong segment
+    /// K1 (nét zigzag, `Path` khác khi đổi).
+    root: Option<(bool, bool, bool, bool)>,
+    viewport: bool,
+    shade: f32,
+}
+
+/// Cảnh của một [`ChainFrame`]: hình nền rời, path (xem [`ChainFrame`]; segment K1 = khoá 11, viewport trong segment khoá
+/// 13), segment khoá 12 chỉ có hình, dấu nhỏ ([`mark`], khoá 1; khoá không trùng, nên không có damage toàn khung vì khoá
+/// trùng). Mỗi lần gọi dựng `Path` mới (số nhận dạng mới): damage so nội dung.
+fn chain_scene(frame: ChainFrame) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(4.0, 4.0), Size::new(70.0, 40.0)),
+        Color::rgb(0.3, 0.3, 0.6),
+    ));
+    if let Some((moved, recolored, curve, late)) = frame.root {
+        let offset = if moved {
+            Point::new(10.5, 3.25)
+        } else {
+            Point::new(0.0, 0.0)
+        };
+        let color = if recolored {
+            Color::rgb(0.2, 0.7, 1.0)
+        } else {
+            golden_cpu::PATH_INK
+        };
+        list.push_path(
+            PathPrimitive::fill(regular(5, 40.0, 30.0, 18.0), FillRule::NonZero, color)
+                .with_offset(offset),
+        );
+        if curve {
+            list.push_path(PathPrimitive::stroke(
+                regular(9, 100.0, 40.0, 16.0),
+                crate::graphics::path::StrokeStyle::new(3.0).expect("style"),
+                Color::new(0.1, 0.9, 0.3, 0.7),
+            ));
+        }
+        let y = if late { 70.0 } else { 66.0 };
+        let mut k1 = DisplayList::new();
+        k1.push_path(PathPrimitive::stroke(
+            polygon(&[[20.0, y], [36.0, y + 14.0], [52.0, y], [68.0, y + 14.0]]),
+            crate::graphics::path::StrokeStyle::new(2.5).expect("style"),
+            Color::rgb(0.9, 0.5, 0.1),
+        ));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(11), k1));
+    } else if frame.viewport {
+        let mut k3 = DisplayList::new();
+        k3.push_viewport(viewport(110.0, 60.0, 30.0, 24.0, true));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(13), k3));
+    }
+    let mut k2 = DisplayList::new();
+    k2.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(120.0, 8.0), Size::new(20.0, 12.0)),
+        Color::rgb(0.8, 0.2, 0.3),
+    ));
+    list.push_segment(SegmentPrimitive::new(SegmentKey(12), k2));
+    list.push_segment(mark(frame.shade));
+    list
+}
+
+/// Chuỗi khung của `retained_equals_direct_with_paths_x4`. Khung đổi phần rời của lớp chính có damage lớn (phần rời so
+/// nguyên khối); mỗi khung như vậy theo sau bởi một khung giữ nguyên (damage 0) để chuỗi damage lớn không tới
+/// `N_LARGE_STREAK` (đường D, không qua `R`).
+fn chain_frames() -> Vec<(&'static str, ChainFrame)> {
+    let at = |root, viewport, shade| ChainFrame {
+        root,
+        viewport,
+        shade,
+    };
+    vec![
+        (
+            "thêm path",
+            at(Some((false, false, false, false)), false, 0.0),
+        ),
+        (
+            "giữ nguyên",
+            at(Some((false, false, false, false)), false, 0.0),
+        ),
+        (
+            "thêm nét",
+            at(Some((false, false, true, false)), false, 0.0),
+        ),
+        (
+            "giữ nguyên",
+            at(Some((false, false, true, false)), false, 0.0),
+        ),
+        (
+            "đổi offset",
+            at(Some((true, false, true, false)), false, 0.0),
+        ),
+        (
+            "giữ nguyên",
+            at(Some((true, false, true, false)), false, 0.0),
+        ),
+        ("đổi màu", at(Some((true, true, true, false)), false, 0.0)),
+        (
+            "giữ nguyên",
+            at(Some((true, true, true, false)), false, 0.0),
+        ),
+        (
+            "đổi path trong segment",
+            at(Some((true, true, true, true)), false, 0.0),
+        ),
+        ("xoá nét", at(Some((true, true, false, true)), false, 0.0)),
+        (
+            "giữ nguyên",
+            at(Some((true, true, false, true)), false, 0.0),
+        ),
+        ("path chỉ trong viewport", at(None, true, 0.0)),
+        ("giữ nguyên", at(None, true, 0.0)),
+        ("dấu nhỏ đổi", at(None, true, 0.5)),
+        ("hết path", at(None, false, 0.5)),
+    ]
+}
+
+/// WP-PATH 3.12 (b6): `R` ở `X4` và `Auto` có path vẽ 4 mẫu. Qua chuỗi khung ([`chain_frames`]: thêm path, thêm nét, đổi
+/// `offset`, đổi màu, đổi path trong segment, xoá nét, path chỉ còn trong viewport, dấu nhỏ đổi, hết path; xen khung giữ
+/// nguyên), bộ vẽ có `R` cho ảnh giống từng byte bộ vẽ thẳng cùng cấu hình (không `R`), ở scale 1,25 (toạ độ lẻ), mọi khung
+/// đi qua `R` bằng đường F (năng lực thật của sản phẩm: P, C chưa có), và pass lớp chính có path vẽ 4 mẫu (`X4`: mọi khung;
+/// `Auto`: 1 mẫu khi path chỉ còn trong viewport, `R` vẽ lại theo I-10). Không dùng năng lực P/C giả: P giả (E-D3a) vẽ lại
+/// cả list lên `R` với `Load`, nên chỉ cho ảnh đúng với nội dung đục khớp biên pixel (mép khử răng cưa trộn hai lần); C giả
+/// ở khung có attachment 4 mẫu bị kế hoạch từ chối (`UnusedTransient`). Đường P theo số mẫu: test kế tiếp. Đồng hồ đứng yên.
+#[test]
+fn retained_equals_direct_with_paths_x4() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let scale = 1.25;
+    for msaa in [Msaa::X4, Msaa::Auto] {
+        let (Some(mut d), Some(mut f)) = (renderer_at(msaa, false), renderer_at(msaa, true)) else {
+            return;
+        };
+        let mut samples = Vec::new();
+        for (step, (name, frame)) in chain_frames().into_iter().enumerate() {
+            let what = format!("{msaa:?}, bước {step} ({name})");
+            let list = chain_scene(frame);
+            let (a, _) = draw_at(&mut d, &list, scale, &what);
+            let (b, work) = draw_at(&mut f, &list, scale, &what);
+            same(&a, &b, &what);
+            let want = if msaa == Msaa::X4 || frame.root.is_some() {
+                MSAA_SAMPLES
+            } else {
+                1
+            };
+            assert_eq!(root_samples(&f), Some(want), "{what}: số mẫu pass gốc");
+            assert_eq!(root_samples(&d), Some(want), "{what}: số mẫu pass gốc (D)");
+            assert_eq!(degraded(&f, &work), (0, 0), "{what}");
+            assert_eq!(
+                work.render_path,
+                Some(RenderPath::RetainedFull),
+                "{what}: F phải đi qua `R` ({:?}; damage toàn khung {}, a {}, px {})",
+                work.direct_reason,
+                work.full_redraw,
+                work.damage_fraction,
+                work.damage_px
+            );
+            samples.push(want);
+        }
+        println!("MEASURED path-retained-x4 msaa={msaa:?} root_samples={samples:?}");
+    }
+}
+
+/// WP-PATH 3.10, 3.12 (b6; I-9 của WP-MSAA): pass gốc vẽ 4 mẫu thì `R` KHÔNG BAO GIỜ đi đường một phần (P), kể cả khi bộ
+/// thực thi có năng lực P (giả) và damage nhỏ; đường của `R` theo số mẫu HIỆU LỰC của pass gốc, không theo cấu hình. Mỗi
+/// khung (trừ khung 0, `R` mới) chỉ đổi màu dấu nhỏ ở góc, và có thể thêm hay bỏ path ở lớp chính (segment riêng): damage
+/// nhỏ. `Off` và `Auto` có path chỉ trong viewport (pass gốc 1 mẫu) đi P (đối chứng: năng lực giả có hiệu lực); `X4` và
+/// `Auto` có path ở lớp chính (pass gốc 4 mẫu) đi F ở mọi khung. Lịch "chuyển" của `Auto` thêm path vào lớp chính khi `R`
+/// đang ở 1 mẫu (khung 1 → 4 mẫu: F; chỉ ở khung này quy tắc số mẫu của bộ vẽ không được lớp bảo vệ I-10 che, vì nội dung
+/// `R` cũng ở 1 mẫu), rồi bỏ (4 → 1: F theo I-10), rồi P lại. Ảnh của bộ vẽ có `R` giống từng byte bộ vẽ thẳng cùng cấu
+/// hình: P giả (E-D3a) vẽ lại cả list lên `R` với `Load`, nên chỉ đúng với nội dung đục khớp biên pixel như cảnh
+/// [`layered`] ở scale 1 (hình ở toạ độ nguyên, path 1 mẫu đục, viewport có nền đục).
+#[test]
+fn a_four_sample_root_pass_never_takes_the_partial_path() {
+    let _watchdog = crate::gpu::test_watchdog();
+    // (tên, cấu hình, path ở lớp chính theo từng khung).
+    let cases = [
+        ("Off", Msaa::Off, [true; 6]),
+        ("Auto, path chỉ trong viewport", Msaa::Auto, [false; 6]),
+        ("X4", Msaa::X4, [true; 6]),
+        ("X4, path chỉ trong viewport", Msaa::X4, [false; 6]),
+        ("Auto, path ở lớp chính", Msaa::Auto, [true; 6]),
+        (
+            "Auto, chuyển",
+            Msaa::Auto,
+            [false, false, true, true, false, false],
+        ),
+    ];
+    for (name, msaa, schedule) in cases {
+        let (Some(mut d), Some(mut f)) = (renderer_at(msaa, false), renderer_at(msaa, true)) else {
+            return;
+        };
+        f.gpu.path_caps = PathCaps {
+            partial: true,
+            copy_only: false,
+        };
+        let samples_at = |frame: usize| match msaa {
+            Msaa::X4 => MSAA_SAMPLES,
+            Msaa::Auto if schedule[frame] => MSAA_SAMPLES,
+            _ => 1,
+        };
+        let mut paths = Vec::new();
+        for (frame, &in_root) in schedule.iter().enumerate() {
+            let what = format!("{name}, khung {frame}, path ở lớp chính {in_root}");
+            let list = layered(true, in_root, frame as f32 / 8.0);
+            let (a, _) = draw_at(&mut d, &list, 1.0, &what);
+            let (b, work) = draw_at(&mut f, &list, 1.0, &what);
+            same(&a, &b, &what);
+            let samples = samples_at(frame);
+            assert_eq!(root_samples(&f), Some(samples), "{what}: số mẫu pass gốc");
+            assert_eq!(degraded(&f, &work), (0, 0), "{what}");
+            paths.push(work.render_path);
+            if frame == 0 {
+                continue;
+            }
+            // Tiền đề: damage nhỏ (dưới `T_partial`), `R` hợp lệ: bộ chọn chỉ còn xét số mẫu và năng lực.
+            assert!(
+                !work.full_redraw && work.damage_px > 0 && work.damage_fraction < 0.25,
+                "{what}: tiền đề damage nhỏ: full {}, px {}, a {}",
+                work.full_redraw,
+                work.damage_px,
+                work.damage_fraction
+            );
+            // 4 mẫu: F (quy tắc của b6). 1 mẫu: P, trừ khung vừa đổi số mẫu (I-10: `R` vẽ ở số mẫu khác).
+            let want = if samples > 1 || samples_at(frame - 1) != samples {
+                RenderPath::RetainedFull
+            } else {
+                RenderPath::RetainedPartial
+            };
+            assert_eq!(work.render_path, Some(want), "{what}: đường của R");
+        }
+        println!("MEASURED path-root-samples-p case=\"{name}\" paths={paths:?}");
     }
 }
