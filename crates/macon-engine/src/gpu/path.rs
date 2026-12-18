@@ -590,7 +590,7 @@ impl PathCache {
     /// lại mỗi khung; chi phí `O(số mục)` chỉ trả khi bảng đã co ít nhất 4 lần.
     fn shrink_tables(&mut self) {
         fn shrink<V>(table: &mut HashMap<PathKey, V>) {
-            if table.capacity() > TABLE_SHRINK_MIN && table.len() < table.capacity() / 4 {
+            if needs_shrink(table.len(), table.capacity()) {
                 table.shrink_to_fit();
             }
         }
@@ -663,6 +663,11 @@ impl PathCache {
             ..self.counters
         }
     }
+}
+
+/// Bảng `len` mục, dung lượng `capacity` có phải thu nhỏ không (chính sách của [`PathCache::shrink_tables`]).
+fn needs_shrink(len: usize, capacity: usize) -> bool {
+    capacity > TABLE_SHRINK_MIN && len < capacity / 4
 }
 
 // Bảng địa chỉ giả theo `PathId` (chỉ test, móc PA-33 của 3.4).
@@ -1676,6 +1681,40 @@ mod tests {
         assert_eq!((cache.entries(), cache.bytes()), (0, 0));
         assert!(cache.deferrals.is_empty());
         assert_tables_fit(&cache, "sau khung rỗng");
+    }
+
+    #[test]
+    fn the_shrink_rule_keeps_capacity_within_four_times_the_entries() {
+        // `HashMap::capacity` không luôn là bội số của 4: ô xoá để lại dấu, nên sau `remove`/`retain` dung lượng có thể
+        // là 1.710 (lượt đỏ của b2 fix2). Ca sát ngưỡng: 1.710 > 4 × 427 = 1.708 phải thu nhỏ.
+        assert!(needs_shrink(427, 1_710));
+        assert!(!needs_shrink(428, 1_712));
+        assert!(needs_shrink(0, TABLE_SHRINK_MIN + 1));
+        assert!(!needs_shrink(0, TABLE_SHRINK_MIN));
+        // Không thu nhỏ thì hậu điều kiện `capacity ≤ max(TABLE_SHRINK_MIN, 4 × len)` phải đã đúng, với mọi dung lượng
+        // (không chỉ bội số của 4).
+        for capacity in 0..2_000 {
+            for len in 0..=capacity {
+                assert!(
+                    needs_shrink(len, capacity) || capacity <= TABLE_SHRINK_MIN.max(4 * len),
+                    "dung lượng {capacity}, {len} mục: không thu nhỏ"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tables_with_entries_left_shrink_near_the_threshold() {
+        // Bảng còn mục: khung 1.000 mục rồi khung chỉ dùng lại 447 (trần 0: mục không dùng bị thu hồi). Dung lượng sau
+        // thu hồi nằm trong [447 + 792, 1.792] tuỳ số ô xoá còn dấu, quanh ngưỡng 4 × 447 = 1.788.
+        let mut cache = PathCache::with_cap(0);
+        let paths: Vec<Path> = (0..1000).map(|i| square(i as f32, 0.0, 5.0)).collect();
+        let requests: Vec<_> = paths.iter().map(fill).collect();
+        frame(&mut cache, None, &requests);
+        assert!(cache.entries.capacity() >= 1000);
+        frame(&mut cache, None, &requests[..447]);
+        assert_eq!(cache.entries(), 447);
+        assert_tables_fit(&cache, "còn 447 mục");
     }
 
     #[test]
