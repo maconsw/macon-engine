@@ -1272,7 +1272,121 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
   `render` p50 và lớn nhất mỗi khung, `tessellate_ns`, `tessellate_units`, `paths_deferred` (chưa có bộ vẽ: b3/b9); CPU khi cache
   trúng (≤ 0,1 µs/đỉnh: chưa có cache, b2/b9); công đếm `A` trong mã sản phẩm (chỉ có bản đo); hình xấu hơn các hình đã thử (vd.
   răng lược toàn cạnh dọc: `A` có thể gần `n²`, chưa đo). Ngưỡng chốt và đề xuất: mục 7.
-- Kết quả b1–b9: chưa có.
+- 2026-12-18, **b1: tham chiếu CPU (L-CPU, chỉ test).**
+  - Nhánh `feat/wp-path-b1` tách từ `main` `a2b002f`.
+  - Mã chỉ nằm ở hai chỗ:
+    - `src/graphics/path_ref.rs` (mới, `#[cfg(test)]`);
+    - `src/graphics/golden_cpu.rs`: một số mục chuyển sang `pub(crate)`, thêm `PATH_INK` và `path_image_size`, hành vi không đổi.
+  - Không đổi mã sản phẩm, Cargo, shader, CI hay API công khai.
+  - Commit:
+    - `e04103b`: test đỏ (thân hàm là `todo!`);
+    - `b1481db`: tham chiếu xanh, kèm CODEMAP.
+  - Log thô và ảnh nằm ở `pm/tmp-path-b1` (ngoài repo).
+
+  | Lượt `remote-check` | Lệnh | `REMOTE_EXIT` |
+  |---|---|---|
+  | `path-b1-red1-1218` | `cargo test … --lib graphics::path_ref`: 15/15 test của kế hoạch đỏ vì `todo!` (đỏ đúng lý do) | 101 |
+  | `path-b1-green1-1218` | clippy + test: clippy đỏ (`chunks_exact_to_as_chunks`, `unnecessary_lazy_evaluations`); đã sửa | 101 |
+  | `path-b1-green2-1218` | clippy + `--lib graphics::`: 178 qua, 2 đỏ (`fill_meshes_never_overlap`, `winding_oracle_agrees_with_lyon_away_from_edges`; xem dưới) | 101 |
+  | `path-b1-diag1-1218`, `path-b1-diag2-1218` | test chẩn đoán tạm, không commit: rút gọn ca đỏ, quét đủ mẫu cho oracle | 101 / 0 |
+  | `path-b1-green3-1218` | clippy sạch; `--lib graphics::` 179 qua, 0 đỏ, 3 bỏ qua; lượt `--ignored` của hai test chờ PM: cả hai đỏ như ghi dưới | 101 (chỉ do lượt `--ignored`) |
+  | `path-b1-cand1-1218` | test tạm, không commit: in base64 8 ảnh ứng viên golden | 0 |
+  | `path-b1-goldpatch1-1218` | tệp vá golden (không commit) với ảnh ứng viên chép tạm vào `tests/golden/cpu/`: clippy sạch, test xanh. Sau lượt này đã xoá ảnh và hoàn tác | 0 |
+  | `path-b1-gate1-1218` | cổng engine đầy đủ. Dừng ở phía máy dev sau khoảng 1 phút (giới hạn thời gian đặt thiếu). Kiểm qua `path-b1-pscheck1-1218`: không còn tiến trình nào trên home1 | không có |
+  | `path-b1-gate2-1218` | cổng engine đầy đủ ở `b1481db` + tài liệu: fmt, clippy, doc, `MACON_REQUIRE_GPU=1 cargo test --workspace` (1.433 qua, 0 đỏ, 34 bỏ qua), ranh giới, unittest tools, CODEMAP, `check_user_docs`, wasm | 0 |
+
+  **Mô hình đã dựng**, đúng 3.14 và 6.1:
+  - Đỉnh đi qua NDC `f32` rồi snap về lưới 1/256 px, làm tròn hoà về số chẵn.
+  - Hàm cạnh tính bằng `i128`. Luật hoà top-left. Tam giác suy biến không phủ mẫu nào.
+  - Vị trí mẫu: 4 vị trí chuẩn cho X4, tâm pixel cho Off.
+  - Mỗi tam giác trộn tại từng mẫu, lưu 8 bit: RGB là mã sRGB, alpha tuyến tính. Ba lượt `mid`, `lo`, `hi`.
+  - `ε_q` RGB = 0,40 (số đo b0). `ε_q` alpha = 0, vì `ceil`/`floor` đã gồm cả hai cách hoà.
+  - Mẫu không chắc theo `δ` và `r`. Cạnh biên là mọi cạnh trừ cạnh trong (đúng 2 tam giác, đỉnh đối ở hai phía).
+  - Cổng G-1/G-2: lệch ≤ 3/255. Riêng pixel có mẫu trộn quá 2 lần được qua nếu nằm trong `[resolve(lo) − 1, resolve(hi) + 1]`.
+  - Không nới hằng số nào; mọi hằng số theo kế hoạch hoặc theo số đo b0.
+
+  **Test.** 15 tên của hàng b1 đều có. Thêm `winding_oracle_holds_for_fills_and_non_round_strokes` (phần của Oracle 2 không
+  mâu thuẫn, xem dưới). Mọi test xanh trừ hai test đánh `#[ignore]` chờ PM (lý do ghi trong thuộc tính và doc). Golden mới:
+  không test nào cần (6.2).
+
+  **Số đo.**
+  - `msaa4_vs_16_point_statistics_are_recorded` (G-3): so tham chiếu X4 với ảnh 16 điểm (`render_paths`).
+    - Ở mọi ô và mọi scale, (a) lệch 0 và "khác" lệch 0.
+    - Bảng dưới là (b), cột "Gộp 4 scale" tính trên 14.100 pixel mỗi ô.
+    - Mẫu không chắc gộp sáu ô: 2/5.772 (1x), 0/7.294 (1,25x), 0/8.840 (1,5x), 3/11.940 (2x).
+
+    | Ô | Gộp 4 scale: pixel (b), lệch TB, max | 1x | 1,25x | 1,5x | 2x | Pixel loại (gộp) |
+    |---|---|---|---|---|---|---|
+    | sao NonZero | 582; 19,57; 71 | 90; 20,87; 71 | 140; 16,73; 71 | 168; 17,48; 71 | 184; 23,01; 71 | 0 |
+    | sao EvenOdd | 750; 19,82; 71 | 116; 20,28; 71 | 180; 17,32; 71 | 216; 17,89; 71 | 238; 23,24; 71 | 0 |
+    | blob Bézier | 492; 17,72; 90 | 84; 17,31; 90 | 114; 15,88; 71 | 126; 19,02; 71 | 168; 18,21; 71 | 2 |
+    | zigzag Miter/Butt | 850; 21,27; 90 | 152; 23,95; 90 | 185; 20,35; 71 | 220; 19,84; 90 | 293; 21,55; 71 | 0 |
+    | zigzag Round/Round | 798; 20,79; 90 | 143; 21,72; 90 | 170; 20,66; 71 | 209; 18,79; 71 | 276; 21,89; 71 | 2 |
+    | nét 0,5 dp Square | 579; 22,23; 153 | 86; 25,07; 153 | 112; 21,06; 71 | 156; 23,25; 71 | 225; 21,03; 90 | 1 |
+
+    Mô hình nửa mặt phẳng ở 6.1 dự kiến trung bình 17,09 và lớn nhất 71. Số thật lớn hơn ở đường cong và ở nét 0,5 dp tại 1x
+    (lớn nhất 153: nét mảnh hơn 1 px nên mẫu trượt gần cả pixel), đúng như 6.1 đã báo trước.
+  - `uncertain_samples_stay_under_one_percent_per_mode`: tỉ lệ mẫu không chắc lớn nhất là 0,269 % (1x, ô blob, X4: 2/744).
+    Ngoài ra chỉ có 2x ô Round/Round X4 (2/2.368) và 2x ô 0,5 dp X4 (1/1.402) khác 0. Off: 0 ở mọi ô.
+  - `blend_interval_contains_every_rounding`: sau 1..16 lần trộn, `mid` lệch khỏi `lo`/`hi` tối đa 1..16 mã.
+  - Lưới nét, oracle 4: phần trăm mẫu X4 có bội > 1 (không cổng).
+    - Bộ sinh của `fill_meshes_never_overlap`: 1.247.289/2.256.293 = 55,28 %.
+    - Bộ sinh của Oracle 2: 469.880/996.092 = 47,17 %.
+
+  **Mâu thuẫn với kế hoạch** (số đo bác kế hoạch; không phải mã sai so với kế hoạch). Hai test liên quan đánh
+  `#[ignore]`, không nới hằng số, chờ PM.
+  1. **I-P8 ("lưới tô của lyon không chồng") sai** (`fill_meshes_never_overlap`).
+     - 2.000 lưới tô ngẫu nhiên, 4.837.378 mẫu phủ. Có 2 lưới có mẫu bội 2, cả hai thuộc nhóm đoạn suy biến.
+     - Số cạnh: 123 cạnh chung cùng phía, 64.305 cạnh một tam giác, 29 suy biến, 57.778 cạnh trong.
+     - Ca 705 (NonZero, 1,25x), rút gọn còn `M(22.5,11.5) M(31.5,10.5) L(21.805128,15.720316) L(5.5,24.5) L(2,35.5)`:
+       - Hai tam giác mảnh của lyon chung một cạnh mà nằm cùng phía, nên chồng nhau ngay ở `f32` trước khi snap.
+       - Hai mẫu X4 nằm đúng trên cạnh chung.
+     - Ca 1767 (EvenOdd, 2x), rút gọn còn `M(22,7.5) L(17.212561,8.325420) L(7.5,10) L(5.5,24)`:
+       - Một tam giác mảnh đổi chiều sau snap (dấu diện tích ở `f32` là −1, sau snap là +1).
+       - Một mẫu Off bị phủ hai lần.
+     - Hệ quả: các ca này có pixel trộn hai lần (C-P7 cho tô), và tham chiếu có đếm.
+     - PM chọn một trong hai:
+       - đổi I-P8 thành "bội > 1 hiếm, có đếm";
+       - lọc tam giác mảnh hoặc cạnh cùng phía ở b2.
+  2. **Oracle 2 cho nét `Round/Round` đỏ** (`winding_oracle_agrees_with_lyon_away_from_edges`). Lưới của lyon phủ mẫu cách
+     đường tâm hơn `w/2 + khoảng an toàn`.
+     - Khoảng an toàn là `2·tol + τ_o + r + ρ` = 0,1155 px.
+     - Lượt thường (lấy mẫu): 1.000 lưới, 314.997 mẫu so, 85.003 mẫu trong khoảng an toàn, 21 mẫu lệch.
+     - Quét đủ mẫu (`diag2`): 38 trong 199 ca nét `Round/Round` lệch.
+       - Xa nhất: ca 394 (1,25x, w 38,76, 5 đoạn), 480 mẫu, 4,463 px; ca 904, 2,467 px.
+     - Ca rút gọn nhỏ nhất:
+       - ca 14: một `Quad` duy nhất `M(39.3839,29.8794) Q(52.378,41.7295; 28.3253,14.8893)`, w 11,48 dp, 1,5x, 1 mẫu, 0,133 px;
+       - ca 89: polyline 6 đoạn, w 6,76, 2x, 1 mẫu, 0,1296 px.
+     - Nguyên nhân chưa xác định: chưa tách được giữa cách lyon dựng nét và giả định "lyon làm phẳng trong đúng tolerance" của 6.4.
+     - Theo 6.4: không nới, đã ghi ca nhỏ nhất.
+     - Phần còn lại của Oracle 2 khớp 100 % ngoài khoảng an toàn: tô mọi luật, và nét kiểu khác. Lượt chạy:
+       801 lưới, 241.062 mẫu so, 79.338 mẫu bị loại.
+
+  **Lệch kế hoạch có chủ đích:**
+  - Nét kiểu khác (không `Round/Round`) trong Oracle 2 chỉ dùng polyline. Lý do: khi đó mọi chỗ nối là đầu mút gốc đã biết.
+  - Vùng loại quanh đầu mút có bán kính `w × miter_limit` (6.4). Thêm vùng loại bán kính `w` quanh đường con độ dài 0:
+    lyon vẽ đầu nét ở đó, còn khoảng cách tới đường tâm không mô tả được.
+  - `mesh_target` không đòi toạ độ dương: mũi nối Miter có thể ra phía âm, và phần đó không có mẫu để so.
+
+  **Golden (6.2): chưa commit, chờ PM duyệt từng ảnh.**
+  - Đã sinh 8 ảnh ứng viên `path_msaa4_{1x,1_25x,1_5x,2x}` và `path_aliased_*` từ `golden_cells`.
+  - Ảnh nằm ở `pm/tmp-path-b1/golden-candidates/`. Ở đó có:
+    - `README.md`: tên, cỡ, SHA-256, mô tả, số mẫu không chắc;
+    - ảnh hiệu so với `path_*` 16 điểm;
+    - ảnh phóng 8× vùng mép.
+  - Cỡ: 8 ảnh tổng 14.647 B. Thư mục `tests/golden/cpu/` sẽ thành 60.071 B < 100 KiB.
+  - Mẫu không chắc ở 1x X4: 2 mẫu.
+  - Tệp vá test so golden: `pm/tmp-path-b1/golden-tests.patch`.
+    - Nội dung: `check` thành `pub(crate)`, và test `path_reference_matches_msaa4_and_aliased_goldens` (ngoại lệ 5‰).
+    - Đã chạy xanh với ảnh ứng viên ở lượt `path-b1-goldpatch1-1218`.
+
+  **Chưa làm hoặc chưa kiểm ở b1:**
+  - Golden #12 `path_alpha_msaa4_1x` và #13 `path_extreme_msaa4_1x` của 6.2 (ghi bước b1): chưa sinh, chưa có cảnh.
+  - Phép dò `b`, luật hoà và `ε_q` cho CI (b0 mục 10 (5)): chưa làm. Bộ dò nằm ở `gpu/`, ngoài hai tệp được phép của b1.
+  - Tham chiếu chưa dùng NDC thật của bộ vẽ: đường đỉnh hiện tại là pixel → NDC `f32` → pixel. b2/b3 phải nối với biến đổi thật.
+  - WARP và lavapipe: chưa đo.
+  - Chưa so tham chiếu với ảnh GPU nào. `Frame::compare` mới chỉ được kiểm bằng dữ liệu tự dựng.
+- Kết quả b2–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
