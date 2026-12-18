@@ -102,7 +102,8 @@ pub(crate) mod weights {
     pub(crate) const STEP_STROKE: u64 = 100;
     /// Mỗi đơn vị hoạt động quét `A` (tô, phần lyon).
     pub(crate) const ACTIVITY: u64 = 7;
-    /// Mỗi bước làm phẳng khi ĐẾM `A` trong kiểm trước (tô).
+    /// Mỗi bước làm phẳng khi ĐẾM `A` trong kiểm trước (tô). Đo ở b2 (`Prepared::sweep_activity`, release, home1):
+    /// 35–152 ns mỗi bước ước lượng, lớn nhất ở vòng 99.998 đoạn (sắp xếp `n log n`), nên chốt 170.
     pub(crate) const ACTIVITY_COUNT: u64 = 170;
     /// Mỗi cặp xa (tô, phần lyon); cộng thêm `⌊far²/16⌋`.
     pub(crate) const FAR_PAIR: u64 = 1_300;
