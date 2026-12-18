@@ -208,7 +208,9 @@ impl PathPrimitive {
 - Tolerance theo **pixel vật lý**, nên không phụ thuộc DPI; scale (dp → px) đổi lưới, nên scale nằm trong khoá cache.
 - Cull trước tessellation: hộp bao điểm điều khiển (bao cả Bézier), nét nở thêm `w/2 × max(miter_limit, √2)` (đủ cho
   miter, đầu vuông, nối tròn), cộng `offset`, giao scissor của lệnh. Rỗng ⇒ không tessellate, không instance, không đếm
-  (như culling bóng, `gpu/draw.rs:1210-1212`, `gpu/shadow.rs:341-353`).
+  (như culling bóng, `gpu/draw.rs:1210-1212`, `gpu/shadow.rs:341-353`). `w` là độ rộng nét pixel do **cùng một hàm** với
+  tessellation tính và kiểm (`stroke_pixel_width`, tích `f32`, b2 fix3): kiểu hay độ rộng mà tessellation từ chối
+  (`InvalidPath`) không bao giờ bị cull.
 
 ### 3.4 Cache lưới (CPU, qua khung)
 
@@ -235,7 +237,9 @@ impl PathPrimitive {
   - *lỗi*: loại `Err`. Cùng khoá ⇒ cùng kết quả (tessellation tất định theo `Path`, kiểu, scale, tolerance), nên dùng lại
     không đổi ảnh, và path lỗi ở trần (C-P8, khoảng 0,25 s) không tốn lại công mỗi khung. Bộ đếm (3.15) vẫn cộng mỗi khung;
   - *cỡ*: chỉ `(V, I)`, cho lưới đã dựng mà bị từ chối chỗ (3.5). Khung sau xin chỗ bằng `(V, I)` **trước** khi tessellate:
-    vẫn không vừa thì bỏ luôn, không tốn công. Áp cho cả lưới **đã nằm trong cache**: khung nào mà mọi lần dùng nó đều bị từ chối
+    vẫn không vừa thì bỏ luôn, không tốn công. Thiếu chỗ đứng trước thiếu công (b2 fix3): công đã biết mà không vừa ngân sách
+    khung thì chỉ **kiểm** chỗ (`FrameRoom::fits`, không ghi nhận); không có chỗ ⇒ bỏ (`Refused`, không vào lịch sử hoãn), có
+    chỗ ⇒ hoãn mà không giữ chỗ. Áp cho cả lưới **đã nằm trong cache**: khung nào mà mọi lần dùng nó đều bị từ chối
     chỗ thì cuối khung nó đổi thành mục cỡ, để lưới không vẽ được không bị ghim. Lưới **mới** dựng mà bị từ chối chỗ chỉ giữ payload
     tới cuối khung (để lần dùng sau trong cùng khung nhận chỗ không phải tessellate lại) khi tổng byte các lưới như vậy của khung còn
     ≤ `REFUSED_HOLD_BYTES` = 1 MiB; vượt thì thành mục cỡ ngay (b2 fix1). Cận 1 MiB chỉ chặn **payload** của lưới mới bị từ chối
@@ -250,7 +254,8 @@ impl PathPrimitive {
   cỡ tính đúng số đó. Vậy trần bao cả payload lẫn metadata; dữ liệu `Path` thuộc về display list, không thuộc cache.
 - **Trần 8 MiB áp cho byte hạch toán theo mục, không cho dung lượng của bảng băm** (b2 fix2). `remove` và `retain` của `HashMap`
   giữ vùng cấp phát, nên sau một khung có tập ghim lớn rồi khung rỗng, byte hạch toán về 0 mà bảng mục và bảng hoãn vẫn giữ ô của
-  khung lớn. Chính sách thu nhỏ: cuối mỗi `end_frame` và khi chuyển sang `Low`, bảng nào (mục, hoãn) còn ít hơn 1/4 dung lượng mà
+  khung lớn. Chính sách thu nhỏ: cuối mỗi `end_frame` và khi chuyển sang `Low`, bảng nào (mục, hoãn) còn ít hơn 1/4 dung lượng
+  (so `4 × số mục < dung lượng`, không chia nguyên trước: dung lượng sau `remove` có thể không chia hết cho 4, b2 fix3) mà
   dung lượng lớn hơn `TABLE_SHRINK_MIN` = 64 mục thì `shrink_to_fit`. Hậu điều kiện: dung lượng mỗi bảng ≤ `max(64, 4 × số mục)`.
   Ngưỡng 1/4 để bảng dao động quanh một cỡ không cấp phát lại mỗi khung. `Hidden` vẫn thay cả hai bảng bằng bảng mới.
 - **Tập đang dùng được ghim.** Mục dùng ở khung gần nhất (kể cả mục lỗi, mục cỡ) không bị thu hồi. LRU chỉ thu hồi mục
@@ -282,7 +287,8 @@ impl PathPrimitive {
 
 - Mỗi lưới vẫn chịu `MAX_MESH_VERTICES`/`MAX_MESH_INDICES` (≤ 32 MiB) có sẵn.
 - Byte của path trong khung = `12·V + 4·I + 32` (3.6) cộng byte paint mới (nếu có). Xin chỗ **trước khi** ghi, qua
-  `instance_fits` (một phép nhận chỗ, có thể thả `R` theo E-D3). `LayerBuild::used()`/`BuiltLayer::used()` cộng byte path.
+  `instance_fits` (một phép nhận chỗ, có thể thả `R` theo E-D3). `PathCache::draw` nhận chỗ qua trait `FrameRoom` (b2 fix3):
+  `admit` xin và ghi nhận, `fits` chỉ kiểm (cho mục cỡ bị hoãn vì thiếu công); b3 cài cả hai trên phép nhận chỗ của lớp. `LayerBuild::used()`/`BuiltLayer::used()` cộng byte path.
 - Trần thiết bị: tổng byte đỉnh, hay tổng byte chỉ số, của **một lớp** vượt `max_buffer_size` ⇒ path làm vượt bị bỏ
   (đếm `paths_dropped`, góp `drop_mark`, không `over_budget`: giới hạn device, tất định theo list). Mặc định WebGPU
   256 MiB; hiếm.
@@ -895,6 +901,8 @@ số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, ch�
   hôm nay là một cặp nhưng gần như không tốn gì; sao 363 đỉnh: 65.340 cặp, đều là cặp xa; chuỗi 20.000 cung: 20.001 cặp, 0 cặp
   xa). **b2 fix2 siết định nghĩa**: chỉ miễn hai đoạn liền nhau của một đường con gặp nhau ở chỗ nối (cả hai thẳng, hoặc chung
   đúng một đầu mút); cặp chung đầu mút mà không liền nhau, và đường cong với dây cung của nó, là cặp xa (mục 10, b2 fix2, mục 2).
+  PM đã duyệt ngoại lệ `at_junction` (2026-12-18): hai Bézier liền nhau được miễn cả khi cắt nhau ở lòng; chi phí của nhóm này
+  đo ở b2 fix3 (mục 10).
   `A` = hoạt động quét (mục 10, (6)). `steps_gốc` = `Prepared::steps`, `steps_thêm` = `stroke_extra_steps`. Tách theo lúc tiêu:
   `u_kiểm = w_0 + w_n·n + w_t·tests + công đếm A`, phần còn lại là `u_lyon`.
 

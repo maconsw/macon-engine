@@ -603,8 +603,8 @@ impl PathCache {
 
     /// Chính sách thu nhỏ bảng (3.4): `remove`/`retain` của `HashMap` giữ vùng cấp phát, nên sau khung lớn rồi khung rỗng
     /// bảng vẫn giữ ô của khung lớn dù byte hạch toán đã về 0. Bảng nào còn ít hơn 1/4 dung lượng (`4 × len < capacity`,
-    /// [`needs_shrink`]) mà dung lượng lớn hơn [`TABLE_SHRINK_MIN`] thì `shrink_to_fit`. Ngưỡng 1/4 (không phải 1/2) để bảng dao động quanh một cỡ không cấp phát
-    /// lại mỗi khung; chi phí `O(số mục)` chỉ trả khi bảng đã co ít nhất 4 lần.
+    /// [`needs_shrink`]) mà dung lượng lớn hơn [`TABLE_SHRINK_MIN`] thì `shrink_to_fit`. Ngưỡng 1/4 (không phải 1/2) để
+    /// bảng dao động quanh một cỡ không cấp phát lại mỗi khung; chi phí `O(số mục)` chỉ trả khi bảng đã co ít nhất 4 lần.
     fn shrink_tables(&mut self) {
         fn shrink<V>(table: &mut HashMap<PathKey, V>) {
             if needs_shrink(table.len(), table.capacity()) {
