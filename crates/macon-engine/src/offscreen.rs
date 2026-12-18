@@ -1023,6 +1023,8 @@ mod tests {
     }
 
     /// Danh sách vẽ: một viewport 32x16 dp chứa một hình chữ nhật (pool viewport giữ một texture).
+    // Dùng luồng; wasm32 không có luồng (ADR 0018).
+    #[cfg(not(target_arch = "wasm32"))]
     fn viewport_list() -> DisplayList {
         use crate::display_list::{RectPrimitive, ViewportPrimitive};
         use crate::geometry::{Point, Rect};
@@ -1041,6 +1043,7 @@ mod tests {
     }
 
     /// Việc của luồng thử, theo đúng thứ tự xảy ra.
+    #[cfg(not(target_arch = "wasm32"))]
     #[derive(Debug, PartialEq)]
     enum Step {
         /// `f` sắp lấy khoá GPU.
@@ -1059,6 +1062,7 @@ mod tests {
     /// trước); khi khoá còn bị luồng này giữ thì `f` không làm gì thêm; mọi `Destroying` đều
     /// `holds_lock: true` (lấy khoá rồi thả trước khi huỷ cũng hỏng); và có ít nhất một `Destroying`
     /// (không thì test không chứng minh được gì).
+    #[cfg(not(target_arch = "wasm32"))]
     fn waits_for_the_gpu_lock(
         renderer: OffscreenRenderer,
         what: &str,
@@ -1127,6 +1131,8 @@ mod tests {
 
     /// Codex r0-mem-r2 (chặn): cắt pool viewport theo hạn mức (`fit_memory`) và đổi sổ
     /// (`attach_memory`) huỷ texture GPU nên phải tuần tự hoá bằng cùng khoá với `render`.
+    // Dùng luồng; wasm32 không có luồng (ADR 0018).
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn trimming_or_reattaching_the_viewport_pool_holds_the_gpu_lock() {
         use crate::memory::{CacheDesc, CacheKind};
@@ -1640,6 +1646,8 @@ mod tests {
     /// lá để damage so hết chiều sâu. Không tràn stack là đạt. Watchdog của phần vẽ được tạo TRONG luồng
     /// 1 MiB (luồng chờ khoá GPU), vì `lock_gpu` chỉ báo pha chờ khoá cho watchdog của chính luồng gọi nó
     /// (Codex e-d1-r4 (2)).
+    // Dùng luồng; wasm32 không có luồng (ADR 0018).
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn offscreen_segment_depth_fits_a_one_mib_stack() {
         use crate::damage::stack_probe;
