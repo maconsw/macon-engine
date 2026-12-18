@@ -2170,6 +2170,62 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     headless); giới hạn `max_buffer_size` thật của device (test hạ giới hạn bằng móc chỉ test, chưa dựng lớp vượt 256 MiB thật);
     `MAX_CHAIN_RESTARTS` = 4 là chọn, chưa đo trên ứng dụng thật; ca list đổi mà dấu băm trùng (chỉ làm van chặt hơn, không có test);
     các mục "chưa kiểm" của b3 và b3 fix1 vẫn còn.
+- 2026-12-18, **b3 fix3: vòng sửa cuối sau review Codex pathb3-r3** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 2 "nên sửa" + 3
+  nhỏ). Nhánh `feat/wp-path-b3` từ `85be82b`, chưa push. Mỗi mục kiểm trên mã thật trước khi sửa: **cả năm đúng** (mục 4 chỉ ghi
+  chú, mục 5 bổ sung bằng chứng).
+  - **Commit.** `439813a` (mục 3), `6b9409e` (mục 1, tài liệu), `245182e` (mục 1, test), `6fe22e5` (mục 2), `92d37b6` CODEMAP;
+    commit ghi mục này.
+  - **Mục 1 (van thôi xin ở lần đổi list thứ 5): đúng.** `RedrawValve::frame` bỏ qua lần đổi tập khoá khi `restarts` đã bằng
+    `MAX_CHAIN_RESTARTS`; chuỗi đang chạy bắt đầu với 1 path hoãn và đã xin 1 khung thì ở khung đầu của list mới `1 < 1` sai, van
+    trả `false` dù list mới còn path hoãn, trái câu "list đổi ở khung tự xin rồi giữ nguyên thì vẽ xong trước khi chạm van" của
+    3.5. **Quyết định PM: giữ hành vi** (trần 4 lần mở lại là cận trên bảo đảm đợt tự xin luôn dừng khi ứng dụng liên tục tạo
+    `Path` mới), sửa tài liệu: ghi ngoại lệ ở 3.5, I-P11, rustdoc `PathPrimitive` (`display_list.rs`) và `RedrawValve`
+    (`gpu/path.rs`). `SDK.md` và `RELEASE_NOTES.md` không đổi: cả hai chỉ hứa hội tụ khi list không đổi, và `SDK.md` ghi rằng ngoài
+    điều kiện đó engine có thể hết lượt tự xin khi còn path hoãn. Test CPU `a_list_change_after_the_last_restart_waits_for_the_app`
+    (`PathState`, công 0): khung đầu đợt và 4 lần mở lại, mỗi khung 2 `Path` mới ⇒ `(1, true)`; lần đổi thứ 5 (list C, 3 `Path`
+    mới) ⇒ `(2, false)`; giữ C, khung do ứng dụng xin ⇒ `(1, true)` rồi `(0, false)`. Test kiểm hành vi đúng như tài liệu mới
+    (mã không đổi) nên xanh ngay; tài liệu cũ hứa `(2, true)` ở khung đầu của C. Độ nhạy kiểm bằng đột biến bỏ trần (dưới).
+  - **Mục 2 (test van chỉ kiểm số khung sau khi chạy xong): đúng.** `run_headless` nhận thêm `max_frames`; app test nhận
+    `RedrawRequested` thứ `max_frames + 1` thì không vẽ, ghi cờ và `ctx.exit()`, vòng lặp headless dừng ngay tại khung đó rồi
+    `run_headless` panic "có yêu cầu vẽ khung thứ …: vượt cận … khung, đã dừng vòng lặp headless tại khung đó". Cận theo cận tĩnh
+    của từng test: `path_in_headless_matches_offscreen` 1, `deferred_paths_appear_within_the_bound` `OVER_BUDGET_PATHS`,
+    `a_new_list_on_a_requested_frame_is_drawn_to_completion` 1 + 40, `self_requested_redraws_stop_within_the_bound`
+    `1 + MAX_CHAIN_RESTARTS + 40` (`d` ≤ 40 path của `heavy_list`); các khẳng định sau khi chạy giữ nguyên.
+  - **Đột biến** (`pathb3-fix3-mut1`, bản sao ngoài worktree, bỏ `&& self.restarts < MAX_CHAIN_RESTARTS`; lệnh nối bằng `;` có chủ
+    ý, mã thật ở dòng `MUT_EXIT=101`): `a_list_change_after_the_last_restart_waits_for_the_app` đỏ (`(2, true)` thay `(2, false)`),
+    `new_paths_every_frame_still_stop_the_valve` đỏ ("van không dừng"), `self_requested_redraws_stop_within_the_bound` đỏ "có yêu cầu
+    vẽ khung thứ 46: vượt cận 45 khung, đã dừng vòng lặp headless tại khung đó"; cả ba trong 1,83 s, không watchdog, không SIGABRT
+    (fix2: chạy quá 60 s rồi SIGABRT).
+  - **Mục 3 (rustdoc lệch hành vi): đúng.** `TextPrimitive` còn câu "đường cửa sổ chưa lộ Diagnostics ra `Context`": sửa thành đọc
+    qua `ResourceStats::diagnostics` từ `OffscreenRenderer::resource_stats` hay `Context::resource_stats`. `ClipGroup` liệt kê
+    "rect, chữ và viewport" trong khi `draw.rs` truyền `clip` hiện hành vào `add_path` (lô `BatchKind::Path` mang clip): thêm path.
+  - **Mục 4 (subject của `7ce55d1`): đúng, không làm gì thêm.** Đã ghi ở mục b3 fix2 (mục 7); PM ghi phạm vi API trong mô tả PR.
+  - **Mục 5 (bộ đếm I-P1 chỉ có bằng chứng ở b3): đúng; đã so lại.** Kit ngoài repo `tmp-path-b3-ab` còn (`patch_ab.py` in
+    `ABSTAT`/`ABDEBUG` từ `last_frame_stats()` và `resource_stats()` sau mỗi ca, không commit). Hai cây `git archive` (`origin/main`
+    `78b0fb4`, vẫn là main sau `git fetch`, và HEAD `92d37b6`; `rt1_ab.rs` đã vá giống nhau ở hai cây); lệnh `MACON_REQUIRE_GPU=1
+    cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1 && sha256sum
+    target/tmp/rt1-ab/*`; `pathb3-fix3-ab-main`, `pathb3-fix3-ab-head` chạy lần lượt, cả hai `2 passed`, `REMOTE_EXIT=0`. **82/82
+    tệp giống từng SHA-256**; dòng số chọn lọc của 58 ca (`passes`, `batches`, `instance_bytes`, `bytes_uploaded`, `buffers_created`,
+    `targets_created`, `gpu_bytes_held`): **58/58 giống**, và cũng 58/58 giống dòng của HEAD b3 trong kit; dòng `Debug` đủ hai
+    struct: 58/58 giống sau khi bỏ hai trường mới của `Diagnostics` (`paths_dropped: 0, paths_deferred: 0` ở cả 58 ca của HEAD).
+    Bộ đếm là số tất định, không phải phép đo thời gian; loadavg đầu hai lượt 1,26 và 2,98 (không kiểm có tiến trình khác của người
+    dùng chung home1). Số submit và pipeline vẫn không có ở API công khai (như b3).
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb3-fix3-t1` (0: fmt `--check`, `MACON_REQUIRE_GPU=1 cargo test -p
+    macon-engine --lib` lọc `gpu::path::tests` và `offscreen::path_tests`: 68 qua, không `SKIPPED`), `pathb3-fix3-mut1` (như trên),
+    `pathb3-fix3-ab-main`, `pathb3-fix3-ab-head` (0, A/B), `pathb3-fix3-gate1` (0, gate).
+  - **Gate.** `pathb3-fix3-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `92d37b6`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace
+    --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), CODEMAP `--check` (khớp),
+    `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`, không lọc qua grep. 37 nhóm test: 1.527 qua (b3
+    fix2: 1.526, cộng 1 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý
+    gây panic có sẵn (`shadow_ref` 19, `gpu::targets` 6, `resource::table` 3, `offscreen::retained_tests` 3). Dòng
+    "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe
+    và VRAM của adapter phần mềm. Test `gpu::lock` xanh ngay lượt đầu.
+  - **API công khai:** `git diff 85be82b..HEAD` không có dòng `pub` nào thêm hay bỏ (trừ `pub(crate)`/`pub(super)`). Không đổi
+    Cargo, deny, `.github`, golden.
+  - **Chưa kiểm ở b3 fix3:** path trong `ClipGroup` chưa có test ảnh riêng (rustdoc dựa trên mã `draw.rs`: clip của lô path); van
+    trên cửa sổ thật; `MAX_CHAIN_RESTARTS` = 4 vẫn là chọn, chưa đo trên ứng dụng thật; các mục "chưa kiểm" của b3, b3 fix1, b3
+    fix2 vẫn còn.
 - Kết quả b4–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
