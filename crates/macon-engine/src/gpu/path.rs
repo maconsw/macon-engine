@@ -1722,17 +1722,28 @@ mod tests {
 
     #[test]
     fn offscreen_frames_have_no_frame_budget() {
-        let paths: Vec<Path> = (0..20)
-            .map(|i| polygon(200, 60.0 * i as f32, 0.0, 25.0))
+        let paths: Vec<Path> = (0..40)
+            .map(|i| polygon(400, 60.0 * i as f32, 0.0, 25.0))
             .collect();
         let requests: Vec<_> = paths.iter().map(fill).collect();
-        let mut cache = PathCache::new();
+        let work: u64 = requests.iter().map(|r| total(units_of(r))).sum();
         assert!(
-            frame(&mut cache, None, &requests)
-                .iter()
-                .all(|k| *k == Kind::Mesh)
+            work > FRAME_TESSELLATION_UNITS,
+            "tiền đề: tổng công {work} phải vượt ngân sách khung"
+        );
+        // Cùng tập path, ngân sách khung của cửa sổ: có path bị hoãn.
+        let mut cache = PathCache::new();
+        let kinds = frame(&mut cache, Some(FRAME_TESSELLATION_UNITS), &requests);
+        assert!(kinds.contains(&Kind::Deferred), "{kinds:?}");
+        assert!(cache.counters().deferred > 0);
+        assert!(cache.counters().units < work);
+        // Không ngân sách (offscreen): mọi path có lưới trong một khung, tiêu đủ tổng công.
+        let mut cache = PathCache::new();
+        assert_eq!(
+            frame(&mut cache, None, &requests),
+            vec![Kind::Mesh; requests.len()]
         );
         assert_eq!(cache.counters().deferred, 0);
-        assert!(cache.counters().units > FRAME_TESSELLATION_UNITS / 100);
+        assert_eq!(cache.counters().units, work);
     }
 }
