@@ -346,11 +346,17 @@ impl PathPrimitive {
     | mười lưới 1 MiB | 0 khung đủ, path thứ mười không bao giờ hiện | đủ từ khung 10, cache 10 MiB |
     | tám lưới 1 MiB (vừa trần) | đủ từ khung 8 | đủ từ khung 8 |
 
-  - **Redraw tự xin phải dừng** (bảo đảm riêng, **không** cần điều kiện nào của phần hội tụ). Một *chuỗi redraw* bắt đầu ở khung
-    không do bộ vẽ tự xin (ứng dụng xin, đổi scale, đổi cỡ) và gồm các khung tự xin liền sau. Bộ vẽ chỉ xin khung tiếp khi khung này
-    có path hoãn **và** số khung đã tự xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu chuỗi. Vậy số khung tự xin của **mỗi
-    chuỗi** ≤ số path hoãn ở khung đầu chuỗi đó; số chuỗi thì do bên ngoài quyết. Đủ điều kiện hội tụ thì chuỗi vẽ xong trước khi
-    chạm van. Thiếu điều kiện thì van có thể chạm: dừng xin, ảnh thiếu path, `paths_deferred` còn lớn hơn 0 nên ứng dụng thấy được.
+  - **Redraw tự xin phải dừng** (bảo đảm riêng, **không** cần điều kiện nào của phần hội tụ). Một *đợt tự xin* bắt đầu ở khung
+    không do bộ vẽ tự xin (ứng dụng xin, đổi scale, đổi cỡ) và gồm các khung tự xin liền sau. Trong một đợt, một *chuỗi redraw* bắt
+    đầu ở khung đầu đợt, hoặc ở khung tự xin có **tập khoá path khác khung trước** (list đổi: mất điều kiện 1 của hội tụ, đếm lại
+    với `N` mới), tối đa `MAX_CHAIN_RESTARTS` = 4 lần mỗi đợt. Bộ vẽ chỉ xin khung tiếp khi khung này có path hoãn **và** số khung
+    đã tự xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu chuỗi. Vậy số khung tự xin của **mỗi chuỗi** ≤ số path hoãn ở khung
+    đầu chuỗi đó, mỗi đợt có ≤ `1 + MAX_CHAIN_RESTARTS` chuỗi, nên mỗi đợt dừng kể cả khi mỗi khung là các `Path` mới; số đợt thì
+    do bên ngoài quyết. Tập khoá là multiset `PathKey` đã tới `draw_screened` trong khung, so bằng dấu cộng vòng của băm cố định
+    (không phụ thuộc thứ tự; path bị cull không vào). Đủ điều kiện hội tụ (kể cả khi list đổi ở khung tự xin rồi giữ nguyên) thì
+    chuỗi vẽ xong trước khi chạm van. Thiếu điều kiện thì van có thể chạm: dừng xin, ảnh thiếu path, `paths_deferred` còn lớn hơn
+    0 nên ứng dụng thấy được. Cận số lần mở lại là hằng chứ không phải cận tổng số khung tự xin: một chuỗi hợp lệ cần tới `N`
+    khung với `N` không bị chặn bởi hằng nào, nên cận tổng bằng hằng sẽ phá cam kết hội tụ (b3 fix2, mục 10).
   - **Ai xin khung kế tiếp**: hôm nay bộ vẽ không tự xin khung; yêu cầu redraw đi từ lệnh của ứng dụng
     (`headless.rs:1242-1253`, `outcome.request_redraw`). Hoãn cần một kênh mới "khung chưa đủ, xin khung tiếp" từ bộ vẽ
     tới vòng lặp cửa sổ và headless. b3 đọc mã vòng lặp (`platform`, `headless`) để chọn chỗ nối trong ranh giới của
@@ -368,7 +374,9 @@ impl PathPrimitive {
     `deferral_is_never_cached_as_an_error`, `work_units_saturate`, `a_miss_is_deferred_only_for_the_work_left` (đo `u` của A và B khi
     chạy riêng; B có `tests > 0`. Ngân sách đúng `u_A + u_B`: cả hai chạy, `tessellate_units` = ngân sách. Bớt 1 đơn vị: B hoãn,
     `tessellate_units = u_A + u_kiểm_B`). Trần cache trong test đặt nhỏ bằng tham số, không dựng lưới
-    9 MiB thật. Van redraw (b3): `self_requested_redraws_stop_within_the_bound` (móc chỉ-test xoá cache mỗi khung).
+    9 MiB thật. Van redraw (b3): `self_requested_redraws_stop_within_the_bound` (móc chỉ-test xoá cache mỗi khung); b3 fix2:
+    `a_new_list_opens_a_new_redraw_chain`, `new_paths_every_frame_still_stop_the_valve`,
+    `reordering_the_same_paths_keeps_the_chain` (CPU), `a_new_list_on_a_requested_frame_is_drawn_to_completion` (headless).
   - Đo (chưa đo: b0/b9 cần home1): khung có 100 path khác `Arc` mỗi khung, 1.000 đoạn mỗi path (tô và nét), và khung có
     10 path ở trần chặn, cùng trượt cache; báo `tessellate_units`, `tessellate_ns`, `paths_deferred`, `render` p50 và lớn
     nhất mỗi khung, theo cách đo của mục 7.
@@ -661,7 +669,8 @@ impl PathPrimitive {
 - **I-P11** Hai bảo đảm riêng (3.5):
   - *hội tụ, có điều kiện*: list (gồm kiểu, clip), scale và cỡ đích không đổi, cửa sổ không chuyển sang `Hidden`, không path nào bị từ
     chối chỗ ⇒ mọi path có kết quả sau tối đa `N` khung, `N` = số path trượt cache ở khung đầu;
-  - *redraw, không điều kiện*: trong mỗi chuỗi redraw, số khung bộ vẽ tự xin ≤ số path hoãn ở khung đầu chuỗi.
+  - *redraw, không điều kiện*: trong mỗi chuỗi redraw, số khung bộ vẽ tự xin ≤ số path hoãn ở khung đầu chuỗi; mỗi đợt tự xin có
+    ≤ `1 + MAX_CHAIN_RESTARTS` chuỗi (chuỗi mới khi tập khoá path đổi ở khung tự xin), nên số khung tự xin liền nhau luôn hữu hạn.
 - **I-P7** `Auto`: pass không có path luôn 1 mẫu và không có attachment; pass có path 4 mẫu trừ khi N4; N4 ⇒ ảnh giống
   từng byte ảnh `Off` cùng list (I-7 của WP-MSAA).
 - **I-P8** Lưới tô của lyon không chồng (bội mẫu = 1). **I-P8 là đích của b2; ở b1 có 2 ca đã biết** (PM, 2026-12-18): b1 kiểm

@@ -285,10 +285,11 @@ impl RectPrimitive {
 /// Path không vẽ được thì không bị bỏ im lặng: tràn toạ độ sau scale, trường [`StrokeStyle`] gán thẳng
 /// không hợp lệ (vd. NaN) hay thiếu chỗ đều đếm ở `Diagnostics::paths_dropped`. Hết công tessellation
 /// của khung (chỉ cửa sổ và headless) thì path được hoãn, đếm ở `Diagnostics::paths_deferred`, và bộ vẽ tự
-/// xin khung tiếp. Số khung tự xin liền nhau không quá số path hoãn ở khung đầu chuỗi (không lặp vô tận).
-/// Path chắc chắn có kết quả sau tối đa `N` khung (`N` = số path chưa có lưới trong cache ở khung đầu) chỉ khi
-/// list, scale và cỡ đích không đổi, cửa sổ không bị ẩn và không path nào thiếu ngân sách; ngoài các điều kiện
-/// đó bộ vẽ có thể thôi tự xin khi còn path hoãn, và path đó chờ khung do ứng dụng hay sự kiện xin.
+/// xin khung tiếp. Số khung tự xin liền nhau luôn bị chặn (không lặp vô tận): mỗi chuỗi tự xin tối đa số path hoãn ở
+/// khung đầu chuỗi; list đổi ở khung tự xin (cùng scale, cùng cỡ đích) mở chuỗi mới, tối đa 4 lần liền. Path chắc chắn
+/// có kết quả sau tối đa `N` khung (`N` = số path chưa có lưới trong cache ở khung đầu) chỉ khi list, scale và cỡ đích
+/// không đổi, cửa sổ không bị ẩn và không path nào thiếu ngân sách; ngoài các điều kiện đó bộ vẽ có thể thôi tự xin
+/// khi còn path hoãn, và path đó chờ khung do ứng dụng hay sự kiện xin.
 ///
 /// Cache lưới có trần nội bộ 8 MiB (CPU) cho phần không ghim; tập lưới của chính khung đang vẽ được vượt trần.
 ///
