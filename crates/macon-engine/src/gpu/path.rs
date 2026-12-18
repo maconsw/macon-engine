@@ -140,13 +140,26 @@ impl<'a> PathRequest<'a> {
     }
 
     /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới nửa độ rộng nét × `max(miter_limit, √2)` và lề
-    /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull.
+    /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull. Đầu vào dùng để tính biên mà không
+    /// hợp lệ (`scale` không hữu hạn dương, kiểu nét mà `StrokeStyle::new`/`with_miter_limit` từ chối: các trường của
+    /// `StrokeStyle` là công khai) không bao giờ cull: lề âm hay hộp bao lật cho biên sai, nên path phải tới đường kiểm
+    /// tra lỗi của tessellation (`InvalidPath`).
     fn is_culled(&self) -> bool {
         let scale = self.scale;
+        if !scale.is_finite() || scale <= 0.0 {
+            return false;
+        }
         let pad = CULL_MARGIN_PX
             + match &self.style {
                 MeshStyle::Fill(_) => 0.0,
                 MeshStyle::Stroke(stroke) => {
+                    if !stroke.width.is_finite()
+                        || stroke.width <= 0.0
+                        || !stroke.miter_limit.is_finite()
+                        || stroke.miter_limit < 1.0
+                    {
+                        return false;
+                    }
                     f64::from(stroke.width) * f64::from(scale) / 2.0
                         * f64::from(stroke.miter_limit).max(std::f64::consts::SQRT_2)
                 }

@@ -2708,17 +2708,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 174,
+          "line": 187,
           "methods": [
             {
               "class": "production",
-              "line": 176,
+              "line": 189,
               "name": "mesh",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 181,
+              "line": 194,
               "name": "bounds",
               "vis": "pub(crate)"
             }
@@ -2730,59 +2730,59 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 329,
+          "line": 342,
           "methods": [
             {
               "class": "production",
-              "line": 331,
+              "line": 344,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 336,
+              "line": 349,
               "name": "with_cap",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 355,
+              "line": 368,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 370,
+              "line": 383,
               "name": "draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 553,
+              "line": 566,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 614,
+              "line": 627,
               "name": "set_pressure",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 636,
+              "line": 649,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 641,
+              "line": 654,
               "name": "entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 646,
+              "line": 659,
               "name": "counters",
               "vis": "pub(crate)"
             }

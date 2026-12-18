@@ -267,8 +267,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PaintState` (`src/gpu/paint.rs:347`): `new` L348, `supported` L361, `byte_cap` L366, `begin_frame` L371, `record_fallback` L376, `fallbacks` L381, `ensure_pipeline` L387, `pipeline` L395
   - `PathKey` (`src/gpu/path.rs:78`): `new` L81
   - `PathRequest` (`src/gpu/path.rs:130`): `new` L132
-  - `CachedMesh` (`src/gpu/path.rs:174`): `mesh` L176, `bounds` L181
-  - `PathCache` (`src/gpu/path.rs:329`): `new` L331, `with_cap` L336, `begin_frame` L355, `draw` L370, `end_frame` L553, `set_pressure` L614, `bytes` L636, `entries` L641, `counters` L646
+  - `CachedMesh` (`src/gpu/path.rs:187`): `mesh` L189, `bounds` L194
+  - `PathCache` (`src/gpu/path.rs:342`): `new` L344, `with_cap` L349, `begin_frame` L368, `draw` L383, `end_frame` L566, `set_pressure` L627, `bytes` L649, `entries` L654, `counters` L659
   - `PerSamples` (`src/gpu/pipeline.rs:34`): `ensure` L47, `get` L59
   - `PassGroup` (`src/gpu/plan.rs:70`): `index` L75
   - `Lifetimes` (`src/gpu/plan.rs:220`): `span` L224, `peak_bytes` L229
