@@ -1953,21 +1953,37 @@ mod tests {
     #[test]
     fn public_api_does_not_mention_lyon() {
         let source = include_str!("path.rs");
-        let production = source.split("#[cfg(test)]").next().expect("source");
+        // Mã sản phẩm: mọi thứ trước `#[cfg(test)]` của `mod tests` cuối tệp. Mục `#[cfg(test)]` giữa tệp (vd.
+        // `WorkMeter::uncapped`) không làm ngắn phạm vi quét.
+        let tests = source.rfind("\nmod tests {").expect("mod tests");
+        let end = source[..tests]
+            .rfind("#[cfg(test)]")
+            .expect("#[cfg(test)] của mod tests");
+        assert_eq!(source[end..tests].trim(), "#[cfg(test)]");
+        let production = &source[..end];
         // Phạm vi quét phải phủ tới cuối mã sản phẩm: mục cuối trước `mod tests` là `Collector::finish`, đứng sau các mục
-        // `#[cfg(test)]` giữa tệp (vd. `WorkMeter::uncapped`).
+        // `#[cfg(test)]` giữa tệp.
         assert!(
             production.contains("fn finish(self) -> Result<Mesh, Error>"),
             "phạm vi quét dừng trước cuối mã sản phẩm ({} dòng)",
             production.lines().count()
         );
-        for line in production.lines() {
-            let line = line.trim_start();
-            let public = line.starts_with("pub ") && !line.starts_with("pub(");
-            assert!(
-                !(public && line.contains("lyon")),
-                "lyon type leaks into the public API: {line}"
-            );
+        let lines: Vec<&str> = production.lines().map(str::trim_start).collect();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.starts_with("pub ") {
+                continue;
+            }
+            // Doc và thuộc tính ngay trên mục công khai cũng thuộc API công khai.
+            let above = lines[..i]
+                .iter()
+                .rev()
+                .take_while(|l| l.starts_with("///") || l.starts_with("#["));
+            for text in std::iter::once(line).chain(above) {
+                assert!(
+                    !text.contains("lyon"),
+                    "lyon leaks into the public API: {text}"
+                );
+            }
         }
     }
 
