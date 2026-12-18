@@ -346,9 +346,9 @@ mod tests {
 
     const SHORT: Duration = Duration::from_millis(60);
     const LONG: Duration = Duration::from_secs(30);
-    /// Hạn chờ đồng bộ thông thường: quá hạn thì test thất bại thay vì treo.
+    /// Hạn chờ đồng bộ thông thường và các bước không phụ thuộc hàng đợi khoá.
     const GIVE_UP: Duration = Duration::from_secs(10);
-    /// Khoá GPU toàn tiến trình có thể bị test khác giữ lâu; hạn này chỉ để phát hiện treo thật.
+    /// Hạn cho bước phụ thuộc hàng đợi khoá GPU toàn tiến trình, có thể bị test khác giữ lâu.
     const QUEUE_LIMIT: Duration = Duration::from_secs(300);
 
     /// Thời điểm `before` trước lúc này: dựng các lần chuyển pha "đã xảy ra, còn nằm trong kênh" như khi
@@ -517,7 +517,7 @@ mod tests {
             "luồng con báo đã giữ khoá"
         );
         assert_eq!(
-            next(QUEUE_LIMIT),
+            next(GIVE_UP),
             Err(mpsc::RecvTimeoutError::Disconnected),
             "luồng con xong"
         );
