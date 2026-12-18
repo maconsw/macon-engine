@@ -167,6 +167,11 @@ impl Renderer {
         self.gpu.end_attempt()
     }
 
+    /// Khung vừa vẽ có path bị hoãn mà van redraw còn cho xin khung tiếp (WP-PATH 3.5, I-P11).
+    pub(crate) fn wants_path_frame(&self) -> bool {
+        self.gpu.wants_path_frame()
+    }
+
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
         self.failed_frames >= MAX_FRAME_RETRIES

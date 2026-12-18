@@ -554,10 +554,20 @@ pub(crate) struct Comparison {
     pub(crate) compared: usize,
     /// Pixel có mẫu không chắc (không so, đếm).
     pub(crate) excluded: usize,
+    /// Pixel có mẫu cách cạnh biên ≤ 1 px (ở `Off`: tâm pixel), gồm cả pixel bị loại: mẫu số của cổng loại G-2 (6.1).
+    /// Mẫu không chắc luôn cách cạnh biên ≤ 1 px, nên `excluded ≤ near`.
+    pub(crate) near: usize,
     /// Pixel lệch > 3/255 nhưng nằm trong khoảng trộn ± 1 (chỉ khi có mẫu nhận > 2 lần trộn).
     pub(crate) interval_only: usize,
     /// Pixel ngoài dung sai: `(x, y, GPU, tham chiếu)`.
     pub(crate) failures: Vec<(u32, u32, [u8; 4], [u8; 4])>,
+}
+
+impl Comparison {
+    /// Cổng loại của G-2 trên một mục golden (6.1, 3.14): pixel bị loại ≤ 1 % số tâm pixel cách cạnh biên ≤ 1 px.
+    pub(crate) fn exclusion_within_gate(&self) -> bool {
+        self.excluded * 100 <= self.near
+    }
 }
 
 /// Ảnh tham chiếu đang dựng: ba lượt lưu (`mid`, `lo`, `hi`), số lần trộn, bội và mặt nạ không chắc của từng mẫu.
@@ -651,6 +661,11 @@ impl Frame {
         (0..self.mode.count()).any(|s| self.uncertain[self.index(x, y, s)])
     }
 
+    /// Pixel có mẫu cách cạnh biên ≤ 1 px.
+    pub(crate) fn pixel_near(&self, x: u32, y: u32) -> bool {
+        (0..self.mode.count()).any(|s| self.near[self.index(x, y, s)])
+    }
+
     /// `(mẫu không chắc, mẫu cách cạnh biên ≤ 1 px)` gộp mọi lần vẽ.
     pub(crate) fn uncertain_counts(&self) -> (usize, usize) {
         (
@@ -682,6 +697,9 @@ impl Frame {
         let mut out = Comparison::default();
         for (i, &got) in gpu.iter().enumerate() {
             let (x, y) = ((i % width) as u32, (i / width) as u32);
+            if self.pixel_near(x, y) {
+                out.near += 1;
+            }
             if self.pixel_uncertain(x, y) {
                 out.excluded += 1;
                 continue;
@@ -1620,6 +1638,23 @@ mod tests {
         }
     }
 
+    /// Cổng loại G-2 (6.1) đo trên tâm pixel cách cạnh biên ≤ 1 px, không trên toàn ảnh (Codex pathb3-r1 #3): ảnh lớn
+    /// 10.000 pixel có 100 tâm gần cạnh, loại 50 trong số đó (50 %) phải trượt cổng dù chỉ là 0,5 % toàn ảnh; loại 1 thì
+    /// qua; loại 2 trên 100 thì trượt.
+    #[test]
+    fn g2_exclusion_gate_counts_near_edge_centres() {
+        let at = |excluded: usize, near: usize| Comparison {
+            compared: 10_000 - excluded,
+            excluded,
+            near,
+            ..Comparison::default()
+        };
+        assert!(!at(50, 100).exclusion_within_gate(), "50/100 tâm gần cạnh");
+        assert!(at(1, 100).exclusion_within_gate(), "1/100");
+        assert!(!at(2, 100).exclusion_within_gate(), "2/100");
+        assert!(at(0, 0).exclusion_within_gate(), "không có cạnh");
+    }
+
     // ------------------------------------------------------------------ sáu ô golden
 
     /// Tỉ lệ mẫu không chắc trên mẫu cách cạnh biên ≤ 1 px, từng ô × scale × chế độ của tập golden: ≤ 1 % (3.14). In cả
@@ -2008,6 +2043,8 @@ mod tests {
         segs: Vec<Seg>,
         rule: FillRule,
         scale: f32,
+        /// Lưới tô (pixel, `offset = 0`), nếu dựng được.
+        mesh: Option<Mesh>,
         raster: Result<Raster, String>,
     }
 
@@ -2024,18 +2061,22 @@ mod tests {
                     FillRule::EvenOdd
                 };
                 let scale = SCALE_CHOICES[rng.below(4)];
-                let raster = build(&segs)
+                let mesh = build(&segs)
                     .ok_or_else(|| "PathBuilder::finish từ chối".to_string())
                     .and_then(|p| {
                         p.fill_mesh(rule, scale, MESH_TOLERANCE)
                             .map_err(|e| format!("fill_mesh: {e}"))
-                    })
-                    .map(|mesh| Raster::from_mesh(&mesh, mesh_target(&mesh)));
+                    });
+                let raster = mesh
+                    .as_ref()
+                    .map(|mesh| Raster::from_mesh(mesh, mesh_target(mesh)))
+                    .map_err(Clone::clone);
                 FillCase {
                     case,
                     segs,
                     rule,
                     scale,
+                    mesh: mesh.ok(),
                     raster,
                 }
             })
@@ -2051,6 +2092,64 @@ mod tests {
     const FULL_COVERAGE_CASES: [usize; 2] = [705, 1767];
     /// Số mẫu ngẫu nhiên so vùng phủ ở mỗi lưới khác của [`fill_cases`].
     const COVERAGE_SAMPLES: usize = 128;
+
+    /// Dịch (dp ở scale 1, không chia hết cho `1/2^SNAP_BITS` px, cả âm) của [`fill_overlaps_at_odd_offsets_are_the_recorded_ones`].
+    /// Mỗi lưới còn dời thêm `+4` px nguyên để nằm trọn trong đích (phần lẻ của toạ độ, thứ quyết định snap, không đổi).
+    const ODD_OFFSETS: [[f32; 2]; 4] = [
+        [1.0 / 512.0, -1.0 / 512.0],
+        [1.0 / 3.0, -1.0 / 3.0],
+        [0.1, -0.1],
+        [-2.6, 0.7],
+    ];
+
+    /// Ca chồng đã biết của [`fill_overlaps_at_odd_offsets_are_the_recorded_ones`]: `(ca, chỉ số trong [`ODD_OFFSETS`],
+    /// số mẫu bội > 1 theo [`Mode::ALL`])`. Cả ba là hai tam giác mảnh **cùng hướng**, không đỉnh nào gần điểm giữa hai
+    /// nút, chồng lên nhau sau snap (lượt chẩn đoán `path-b3-diag2-1218`): lọc I-P8 chỉ bỏ tam giác lật nên không bỏ được;
+    /// ở `offset = 0` không mẫu nào rơi vào phần chồng. Làm tròn dịch về lưới 1/256 px bỏ được ba ca khác (sáu ca khi
+    /// dịch không làm tròn, lượt `path-b3-red3-1218`).
+    const KNOWN_ODD_OFFSET_OVERLAPS: [(usize, usize, [usize; 2]); 3] =
+        [(272, 2, [1, 0]), (614, 3, [1, 0]), (1623, 1, [0, 1])];
+
+    /// I-P8 với `offset` (bắt buộc của b3, `changes/WP-PATH.md` mục 10): bộ vẽ cộng dịch pixel của `offset`
+    /// (`path::offset_pixels`, cùng hàm bộ vẽ dùng, làm tròn về lưới 1/256 px) vào đỉnh pixel (`f64`) **trước** khi đổi
+    /// NDC, nên GPU snap đỉnh đã dịch. Trên mọi lưới của [`fill_cases`] (gồm hai ca 705, 1767) dịch theo
+    /// [`ODD_OFFSETS`], tập lần có mẫu bội > 1 (4 mẫu chuẩn và tâm) đúng bằng [`KNOWN_ODD_OFFSET_OVERLAPS`]: I-P8 chỉ
+    /// khẳng định ở `offset = 0`. PM đã quyết 2026-12-18: chấp nhận giới hạn này (theo dõi bằng issue); test giữ các ca tái
+    /// hiện và đỏ khi tập đổi, kể cả khi ca nào hết chồng.
+    #[test]
+    fn fill_overlaps_at_odd_offsets_are_the_recorded_ones() {
+        let cases = fill_cases();
+        let (mut meshes, mut bad) = (0, Vec::new());
+        for c in &cases {
+            let Some(mesh) = &c.mesh else { continue };
+            meshes += 1;
+            let base = mesh_target(mesh);
+            let target = Target::new(base.width + 8, base.height + 8);
+            for (k, offset) in ODD_OFFSETS.into_iter().enumerate() {
+                let [ox, oy] = crate::graphics::path::offset_pixels(pt(offset[0], offset[1]), 1.0);
+                let (ox, oy) = (ox + 4.0, oy + 4.0);
+                let positions: Vec<[f64; 2]> = mesh
+                    .positions
+                    .iter()
+                    .map(|p| [f64::from(p[0]) + ox, f64::from(p[1]) + oy])
+                    .collect();
+                let raster = Raster::from_pixels(&positions, &mesh.indices, target);
+                let over = overlapping_samples(&raster);
+                if over != [0, 0] {
+                    bad.push((c.case, k, over));
+                }
+            }
+        }
+        assert!(meshes > 1900, "{meshes} lưới");
+        for case in FULL_COVERAGE_CASES {
+            assert!(cases[case].mesh.is_some(), "ca {case} có lưới");
+        }
+        assert_eq!(
+            bad,
+            KNOWN_ODD_OFFSET_OVERLAPS.to_vec(),
+            "(ca, dịch, mẫu bội > 1 [X4, Off]) khác tập đã biết"
+        );
+    }
 
     /// I-P8 (đích của b2): lưới tô không chồng (bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm) trên **mọi** lưới của
     /// [`fill_cases`], không loại ca nào. b1 có hai ca chồng đã biết (705, 1767: tam giác mảnh đổi chiều hoặc chung

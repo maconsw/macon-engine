@@ -1,5 +1,5 @@
 //! Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), bóng giải tích
-//! (pipeline riêng) và quad có texture (atlas glyph, viewport). Mỗi hàm `create_*_pipeline` nhận số mẫu của đích
+//! (pipeline riêng), path (lưới tam giác, WP-PATH) và quad có texture (atlas glyph, viewport). Mỗi hàm `create_*_pipeline` nhận số mẫu của đích
 //! (WP-MSAA 3.8); chủ của pipeline giữ các biến thể trong một bảng [`PerSamples`].
 
 #[cfg(test)]
@@ -147,28 +147,10 @@ pub(super) fn create_rect_pipeline(
     })
 }
 
-/// Pipeline hình tô gradient (WP-GRAD) và layout bind group của buffer paint.
-pub(super) struct PaintPipeline {
-    pub(super) pipeline: wgpu::RenderPipeline,
-    pub(super) layout: wgpu::BindGroupLayout,
-}
-
-/// Mã nguồn module gradient: `rect.wgsl` nguyên văn rồi `paint_rect.wgsl` (dùng lại hàm SDF và góc quad).
-const PAINT_RECT_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("paint_rect.wgsl"));
-
-/// Pipeline `paint_rect`: instance 64 B như hình màu đặc (`rect`, `paint` u32×4, viền, `params`), một
-/// storage buffer chỉ đọc ở fragment (buffer paint của lớp), cùng blend premultiplied. Riêng với pipeline
-/// màu đặc để đường không dùng gradient giữ nguyên shader, layout và instance.
-pub(super) fn create_paint_rect_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    samples: u32,
-) -> PaintPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("paint rect"),
-        source: wgpu::ShaderSource::Wgsl(PAINT_RECT_WGSL.into()),
-    });
-    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+/// Layout bind group của buffer paint (storage chỉ đọc ở fragment, binding 0). Pipeline gradient và pipeline path dùng
+/// chung MỘT layout, nên một bind group của lớp dùng được cho cả hai trong cùng pass.
+pub(super) fn paint_buffer_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("paint buffer"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -180,10 +162,28 @@ pub(super) fn create_paint_rect_pipeline(
             },
             count: None,
         }],
+    })
+}
+
+/// Mã nguồn module gradient: `rect.wgsl` nguyên văn rồi `paint_rect.wgsl` (dùng lại hàm SDF và góc quad).
+const PAINT_RECT_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("paint_rect.wgsl"));
+
+/// Pipeline `paint_rect`: instance 64 B như hình màu đặc (`rect`, `paint` u32×4, viền, `params`), một
+/// storage buffer chỉ đọc ở fragment (buffer paint của lớp, layout [`paint_buffer_layout`]), cùng blend
+/// premultiplied. Riêng với pipeline màu đặc để đường không dùng gradient giữ nguyên shader, layout và instance.
+pub(super) fn create_paint_rect_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    paint_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("paint rect"),
+        source: wgpu::ShaderSource::Wgsl(PAINT_RECT_WGSL.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("paint rect"),
-        bind_group_layouts: &[Some(&bind_group_layout)],
+        bind_group_layouts: &[Some(paint_layout)],
         ..Default::default()
     });
     let attributes = wgpu::vertex_attr_array![
@@ -192,7 +192,7 @@ pub(super) fn create_paint_rect_pipeline(
         2 => Float32x4,
         3 => Float32x4,
     ];
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("paint rect"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
@@ -220,11 +220,71 @@ pub(super) fn create_paint_rect_pipeline(
         multisample: multisample(samples),
         multiview_mask: None,
         cache: None,
+    })
+}
+
+/// Mã nguồn module path: `rect.wgsl`, `paint_rect.wgsl` rồi `path.wgsl` (dùng lại `paint_words`, `paint_f32`).
+const PATH_WGSL: &str = concat!(
+    include_str!("rect.wgsl"),
+    include_str!("paint_rect.wgsl"),
+    include_str!("path.wgsl")
+);
+
+/// Pipeline `path` (WP-PATH 3.7): đỉnh 12 B ([`super::path::VERTEX_BYTES`]: NDC `f32×2`, từ đầu bản ghi `u32`), chỉ số
+/// `u32`, danh sách tam giác không cull mặt (lưới của lyon có cả hai chiều), buffer paint của lớp (layout
+/// [`paint_buffer_layout`]) chứa bản ghi màu, cùng blend premultiplied.
+pub(super) fn create_path_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    paint_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("path"),
+        source: wgpu::ShaderSource::Wgsl(PATH_WGSL.into()),
     });
-    PaintPipeline {
-        pipeline,
-        layout: bind_group_layout,
-    }
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("path"),
+        bind_group_layouts: &[Some(paint_layout)],
+        ..Default::default()
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x2,
+        1 => Uint32,
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("path"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_path"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: super::path::VERTEX_BYTES as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_path"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: multisample(samples),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// Mã nguồn module bóng: `rect.wgsl` nguyên văn rồi `shadow.wgsl` (dùng lại hàm SDF và góc quad).

@@ -4,22 +4,24 @@
 //!
 //! # Primitive được hỗ trợ và giới hạn
 //! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`],
-//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau) và [`Primitive::Segment`] (nhóm lệnh có
-//! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
+//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau), [`Primitive::Segment`] (nhóm lệnh có
+//! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ) và [`Primitive::Path`] (path tô hay nét, màu
+//! đặc; xem [`PathPrimitive`]). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
 //! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
 //! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
-//! dụng, đường (path), gradient cho chữ hay viền, bóng cho chữ hay path, clip bo góc/path, blur, độ trong
-//! suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! dụng, gradient cho chữ, viền hay path (path có gradient được tô bằng màu của nó), bóng cho chữ hay path, clip bo
+//! góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
 //!
 //! # Cái bị bỏ thì đi đâu
 //! Không có primitive nào bị bỏ im lặng: glyph/viewport/hình bị bỏ vì giới hạn được đếm trong
-//! [`crate::Diagnostics`] (đọc qua `OffscreenRenderer::resource_stats`), và bộ vẽ offscreen trả
-//! [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa sổ không có kênh lỗi theo khung nên
-//! chỉ đếm; nó chưa lộ `Diagnostics` ra `Context` (giới hạn đã biết).
+//! [`crate::Diagnostics`] (đọc qua `ResourceStats::diagnostics`, lấy từ `OffscreenRenderer::resource_stats` hay
+//! `Context::resource_stats`), và bộ vẽ offscreen trả [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa
+//! sổ và headless không có kênh lỗi theo khung nên chỉ đếm: ứng dụng đọc bộ đếm qua `Context::resource_stats` (ảnh
+//! chụp lúc bắt đầu sự kiện).
 
 use std::sync::Arc;
 
@@ -27,6 +29,7 @@ use crate::error::Error;
 use crate::geometry::{Color, Point, Rect};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
+use crate::graphics::path::{FillRule, Path, PathStyle, StrokeStyle};
 use crate::text::{Span, TextLayoutError, TextStyle};
 
 /// Độ sâu lồng tối đa của [`ClipGroup`] (đề xuất ban đầu, chưa đo). Nhóm sâu hơn bị từ chối khi dựng.
@@ -272,6 +275,120 @@ impl RectPrimitive {
     }
 }
 
+/// Path 2D (dp) tô hoặc vẽ nét, có màu và có thể dịch.
+///
+/// Bộ vẽ tessellate path ở pixel vật lý và giữ lưới trong cache theo khoá ([`Path`], kiểu, scale), nên vẽ
+/// lại cùng một `Path` (cùng `Arc`, kể cả `clone`) ở khung sau không dựng lại lưới. `offset` dịch lưới sau
+/// tessellation: cuộn một hình chỉ đổi `offset`, không dựng lại `Path`. Ở `Msaa::Off` cạnh path có răng
+/// cưa (1 mẫu mỗi pixel). Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình, nhưng bản này chưa kiểm path ở `X4`. Gradient
+/// trên path chưa vẽ: path được tô bằng `color` và `Diagnostics::effects_skipped` tăng một.
+///
+/// Path không vẽ được thì không bị bỏ im lặng: tràn toạ độ sau scale, trường [`StrokeStyle`] gán thẳng
+/// không hợp lệ (vd. NaN) hay thiếu chỗ đều đếm ở `Diagnostics::paths_dropped`. Hết công tessellation
+/// của khung (chỉ cửa sổ và headless) thì path được hoãn, đếm ở `Diagnostics::paths_deferred`, và bộ vẽ tự
+/// xin khung tiếp. Số khung tự xin liền nhau luôn bị chặn (không lặp vô tận): mỗi chuỗi tự xin tối đa số path hoãn ở
+/// khung đầu chuỗi; list đổi ở khung tự xin (cùng scale, cùng cỡ đích) mở chuỗi mới, tối đa 4 lần liền. Ngoại lệ: từ
+/// lần đổi thứ 5 trong cùng đợt tự xin, list mới không mở chuỗi nên bộ vẽ có thể thôi tự xin ngay ở khung đầu của nó dù
+/// còn path hoãn; phần path hoãn còn lại chờ khung do ứng dụng tự yêu cầu (khung đó bắt đầu lại việc tự xin). Path chắc chắn
+/// có kết quả sau tối đa `N` khung (`N` = số path chưa có lưới trong cache ở khung đầu) chỉ khi list, scale và cỡ đích
+/// không đổi, cửa sổ không bị ẩn và không path nào thiếu ngân sách; ngoài các điều kiện đó bộ vẽ có thể thôi tự xin
+/// khi còn path hoãn, và path đó chờ khung do ứng dụng hay sự kiện xin.
+///
+/// Cache lưới có trần nội bộ 8 MiB (CPU) cho phần không ghim; tập lưới của chính khung đang vẽ được vượt trần.
+///
+/// Struct `#[non_exhaustive]`: ngoài crate dựng bằng [`PathPrimitive::fill`]/[`PathPrimitive::stroke`].
+///
+/// ```
+/// use macon_engine::display_list::{DisplayList, PathPrimitive};
+/// use macon_engine::geometry::{Color, Point};
+/// use macon_engine::graphics::path::{FillRule, PathBuilder, StrokeStyle};
+///
+/// let mut builder = PathBuilder::new();
+/// builder
+///     .move_to(Point::new(0.0, 0.0))
+///     .line_to(Point::new(40.0, 0.0))
+///     .line_to(Point::new(20.0, 30.0))
+///     .close();
+/// let triangle = builder.finish().expect("path hợp lệ");
+/// let red = Color::rgb(1.0, 0.0, 0.0);
+///
+/// let mut list = DisplayList::new();
+/// // Tô, dịch tới (10, 10): lưới trong cache vẫn là lưới ở gốc.
+/// list.push_path(
+///     PathPrimitive::fill(triangle.clone(), FillRule::NonZero, red)
+///         .with_offset(Point::new(10.0, 10.0)),
+/// );
+/// // Nét dày 2 dp của cùng path.
+/// let stroke = StrokeStyle::new(2.0).expect("độ rộng hợp lệ");
+/// list.push_path(PathPrimitive::stroke(triangle.clone(), stroke, Color::BLACK));
+/// assert_eq!(list.len(), 2);
+///
+/// // `Paint::Solid` thành màu, không phải paint.
+/// let blue = Color::rgb(0.0, 0.0, 1.0);
+/// let solid = PathPrimitive::fill(triangle, FillRule::EvenOdd, red).with_paint(blue);
+/// assert_eq!((solid.color, solid.paint), (blue, None));
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PathPrimitive {
+    /// Hình (dp). `Arc` bên trong: `clone` không cấp phát và giữ nguyên số nhận dạng (khoá cache).
+    pub path: Path,
+    /// Tô theo luật hay vẽ nét theo kiểu.
+    pub style: PathStyle,
+    /// Màu tô hay màu nét. Khi có `paint`, đây là **màu lùi**, như `RectPrimitive::fill`.
+    pub color: Color,
+    /// Gradient (thay `color`), đặt bằng [`PathPrimitive::with_paint`]; toạ độ cùng hệ với `path` (trước
+    /// `offset`). **Phiên bản này chưa vẽ gradient trên path**: bộ vẽ tô `color` và đếm mỗi lần vào
+    /// `Diagnostics::effects_skipped`, như khi gradient của hình chữ nhật phải lùi về màu.
+    pub paint: Option<Arc<Paint>>,
+    /// Dịch (dp), áp sau tessellation.
+    pub offset: Point,
+}
+
+impl PathPrimitive {
+    /// Tô `path` theo luật `rule` bằng màu `color`, không dịch.
+    pub fn fill(path: Path, rule: FillRule, color: Color) -> Self {
+        Self::new(path, PathStyle::Fill(rule), color)
+    }
+
+    /// Vẽ nét của `path` theo `style` bằng màu `color`, không dịch.
+    pub fn stroke(path: Path, style: StrokeStyle, color: Color) -> Self {
+        Self::new(path, PathStyle::Stroke(style), color)
+    }
+
+    fn new(path: Path, style: PathStyle, color: Color) -> Self {
+        Self {
+            path,
+            style,
+            color,
+            paint: None,
+            offset: Point::new(0.0, 0.0),
+        }
+    }
+
+    /// Đặt cách tô. `Paint::Solid(c)` chuẩn hoá thành `color = c`, `paint = None`; gradient đặt `paint` và
+    /// giữ `color` làm màu lùi. Phiên bản này chưa vẽ gradient trên path: path được tô bằng `color` và
+    /// mỗi lần vẽ đếm một `Diagnostics::effects_skipped` (xem trường `paint`).
+    #[must_use]
+    pub fn with_paint(mut self, paint: impl Into<Paint>) -> Self {
+        match paint.into() {
+            Paint::Solid(color) => {
+                self.color = color;
+                self.paint = None;
+            }
+            gradient => self.paint = Some(gradient.into()),
+        }
+        self
+    }
+
+    /// Đặt độ dịch (dp), áp sau tessellation; đổi nó không dựng lại lưới.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: Point) -> Self {
+        self.offset = offset;
+        self
+    }
+}
+
 /// Đoạn chữ.
 ///
 /// # Giới hạn glyph (đọc kỹ nếu vẽ nhiều chữ khác nhau)
@@ -280,8 +397,9 @@ impl RectPrimitive {
 /// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
 /// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
 /// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu COLR v1/SVG): ứng dụng PHẢI chủ động
-/// đọc qua `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`); đường cửa sổ chưa lộ
-/// Diagnostics ra `Context`. Cỡ chữ không hợp lệ (NaN, vô cực, <= 0) không vẽ gì; lớn hơn
+/// đọc qua `ResourceStats::diagnostics`, lấy từ `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`) hay
+/// `Context::resource_stats` (cửa sổ và headless, ảnh chụp lúc bắt đầu sự kiện). Cỡ chữ không hợp lệ (NaN, vô cực,
+/// <= 0) không vẽ gì; lớn hơn
 /// [`crate::text::MAX_FONT_DP`] bị kẹp.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -365,7 +483,7 @@ pub enum ClipShape {
 
 /// Nhóm clip: mọi lệnh trong `content` chỉ hiện trong `shape`; lệnh ngoài nhóm không bị ảnh hưởng.
 ///
-/// Clip lồng nhau **giao** với clip cha. Áp dụng cho rect, chữ và viewport (cắt phần ghép).
+/// Clip lồng nhau **giao** với clip cha. Áp dụng cho rect, chữ, path và viewport (cắt phần ghép).
 /// `content` của một viewport có toạ độ riêng: clip bên ngoài cắt ảnh ghép, clip bên trong chỉ có
 /// tác dụng trong viewport đó (độ sâu tính riêng từng viewport).
 ///
@@ -568,6 +686,8 @@ pub enum Primitive {
     /// Nhóm lệnh có khoá (xem [`SegmentPrimitive`]). Mã duyệt list mà muốn thấy mọi lệnh như trước khi
     /// có segment thì dùng [`DisplayList::iter_flat`].
     Segment(SegmentPrimitive),
+    /// Path 2D tô hoặc vẽ nét.
+    Path(PathPrimitive),
 }
 
 impl Primitive {
@@ -577,7 +697,7 @@ impl Primitive {
             Primitive::Segment(segment) => Some(&segment.content),
             Primitive::Clip(group) => Some(&group.content),
             Primitive::Viewport(viewport) => Some(&viewport.content),
-            Primitive::Rect(_) | Primitive::Text(_) => None,
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
         }
     }
 
@@ -614,7 +734,7 @@ impl Primitive {
                 group.depth = 1 + group.content.max_clip_depth();
             }
             Primitive::Viewport(viewport) => viewport.content.limit_depth(budget),
-            Primitive::Rect(_) | Primitive::Text(_) => {}
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => {}
         }
     }
 }
@@ -652,7 +772,7 @@ impl Drop for DisplayList {
                 Primitive::Segment(SegmentPrimitive { content, .. }) => Arc::into_inner(content),
                 Primitive::Clip(ClipGroup { content, .. }) => Some(*content),
                 Primitive::Viewport(ViewportPrimitive { content, .. }) => Some(*content),
-                Primitive::Rect(_) | Primitive::Text(_) => None,
+                Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
             };
             // `inner` rỗng sau khi dời: huỷ nó không đi vào nhánh này nữa.
             if let Some(mut inner) = inner {
@@ -677,6 +797,7 @@ impl PartialEq for DisplayList {
                 let same = match a {
                     Primitive::Rect(a) => matches!(b, Primitive::Rect(b) if a == b),
                     Primitive::Text(a) => matches!(b, Primitive::Text(b) if a == b),
+                    Primitive::Path(a) => matches!(b, Primitive::Path(b) if a == b),
                     Primitive::Viewport(a) => match b {
                         Primitive::Viewport(b)
                             if a.rect == b.rect && a.background == b.background =>
@@ -744,6 +865,11 @@ impl DisplayList {
     /// Thêm một đoạn chữ lên trên cùng.
     pub fn push_text(&mut self, text: TextPrimitive) {
         self.push(Primitive::Text(text));
+    }
+
+    /// Thêm một path lên trên cùng.
+    pub fn push_path(&mut self, path: PathPrimitive) {
+        self.push(Primitive::Path(path));
     }
 
     /// Thêm một viewport lên trên cùng.
@@ -1780,7 +1906,7 @@ pub(crate) mod deep {
             Primitive::Segment(s) => Some((Kind::Segment, &*s.content)),
             Primitive::Clip(g) => Some((Kind::Clip, &*g.content)),
             Primitive::Viewport(v) => Some((Kind::Viewport, &*v.content)),
-            Primitive::Rect(_) | Primitive::Text(_) => None,
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
         }
     }
 

@@ -37,7 +37,9 @@ use std::collections::HashMap;
 
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
 
-use super::pipeline::{PaintPipeline, PerSamples, create_paint_rect_pipeline};
+use super::pipeline::{
+    PerSamples, create_paint_rect_pipeline, create_path_pipeline, paint_buffer_layout,
+};
 
 /// Trần tổng số stop **mới tải** (gradient đã dedupe không cộng) của mọi lớp trong một khung. Gradient làm
 /// tổng vượt trần đi phương án lùi (`fill`), theo thứ tự vẽ.
@@ -204,8 +206,9 @@ pub(super) fn encode(paint: &Paint, scale: f32) -> Option<EncodedPaint<'_>> {
 
 /// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.8):
 /// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
-/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`].
-#[cfg_attr(not(test), allow(dead_code))]
+/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`]. Renderer gọi khi vẽ gradient trên path
+/// (WP-PATH b4); tới đó chỉ test gọi.
+#[cfg(test)]
 pub(super) fn encode_translated(
     paint: &Paint,
     scale: f32,
@@ -259,10 +262,8 @@ fn encode_shifted(paint: &Paint, scale: f32, offset: [f32; 2]) -> Option<Encoded
 }
 
 /// Loại bản ghi path: màu đặc.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const RECORD_SOLID: u32 = 0;
 /// Loại bản ghi path: gradient (`header_word`, `stop_count`, `flags` trỏ tới gradient trong cùng buffer).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const RECORD_GRADIENT: u32 = 1;
 
 /// Buffer paint của MỘT lớp đang dựng. Tạo lười: lớp không có gradient không cấp phát gì (`Vec::new` và
@@ -309,7 +310,6 @@ impl PaintLayer {
 
     /// Ghi bản ghi path (8 từ, 32 B): `color` Linear premultiplied, rồi `[header_word, stop_count, flags, kind]`
     /// (`gradient` = từ đầu header và gradient đã ghi trong lớp; `None` là màu đặc). Trả từ đầu bản ghi.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn push_record(
         &mut self,
         color: [f32; 4],
@@ -331,14 +331,17 @@ impl PaintLayer {
     }
 }
 
-/// Trạng thái gradient của một bộ vẽ: hỗ trợ của device (đọc một lần khi tạo), pipeline theo số mẫu (mỗi biến
-/// thể tạo lười ở pass đầu tiên có gradient với số mẫu đó, WP-MSAA 3.8), stop đã tải trong khung đang vẽ và bộ đếm
-/// lùi theo lý do (cộng dồn).
+/// Trạng thái buffer paint của một bộ vẽ: hỗ trợ của device (đọc một lần khi tạo), layout bind group dùng chung
+/// (tạo lười cùng pipeline đầu tiên cần nó), pipeline gradient và pipeline path theo số mẫu (mỗi biến thể tạo lười
+/// ở pass đầu tiên cần nó với số mẫu đó, WP-MSAA 3.8), stop đã tải trong khung đang vẽ và bộ đếm lùi theo lý do
+/// (cộng dồn).
 pub(super) struct PaintState {
     supported: bool,
     byte_cap: u64,
     format: wgpu::TextureFormat,
-    pipelines: PerSamples<PaintPipeline>,
+    layout: Option<wgpu::BindGroupLayout>,
+    pipelines: PerSamples<wgpu::RenderPipeline>,
+    path_pipelines: PerSamples<wgpu::RenderPipeline>,
     /// Stop đã tải (sau dedupe) của mọi lớp trong khung đang vẽ.
     pub(super) frame_stops: u64,
     fallbacks: [u64; 3],
@@ -351,7 +354,9 @@ impl PaintState {
             supported: device_supports_paint(&limits),
             byte_cap: layer_byte_cap(&limits),
             format,
+            layout: None,
             pipelines: PerSamples::default(),
+            path_pipelines: PerSamples::default(),
             frame_stops: 0,
             fallbacks: [0; 3],
         }
@@ -382,18 +387,42 @@ impl PaintState {
         self.fallbacks[reason.index()]
     }
 
-    /// Tạo biến thể `samples` mẫu của pipeline nếu chưa có (lỗi validation rơi vào error scope của khung như mọi
-    /// tài nguyên).
+    /// Tạo biến thể `samples` mẫu của pipeline gradient nếu chưa có (lỗi validation rơi vào error scope của khung như
+    /// mọi tài nguyên).
     pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
         let format = self.format;
+        let layout = self
+            .layout
+            .get_or_insert_with(|| paint_buffer_layout(device));
         self.pipelines.ensure(samples, |samples| {
-            create_paint_rect_pipeline(device, format, samples)
+            create_paint_rect_pipeline(device, format, samples, layout)
         });
     }
 
-    /// Biến thể `samples` mẫu của pipeline, nếu đã tạo.
-    pub(super) fn pipeline(&self, samples: u32) -> Option<&PaintPipeline> {
+    /// Tạo biến thể `samples` mẫu của pipeline path nếu chưa có (WP-PATH 3.7), như [`Self::ensure_pipeline`].
+    pub(super) fn ensure_path_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
+        let format = self.format;
+        let layout = self
+            .layout
+            .get_or_insert_with(|| paint_buffer_layout(device));
+        self.path_pipelines.ensure(samples, |samples| {
+            create_path_pipeline(device, format, samples, layout)
+        });
+    }
+
+    /// Biến thể `samples` mẫu của pipeline gradient, nếu đã tạo.
+    pub(super) fn pipeline(&self, samples: u32) -> Option<&wgpu::RenderPipeline> {
         self.pipelines.get(samples)
+    }
+
+    /// Biến thể `samples` mẫu của pipeline path, nếu đã tạo.
+    pub(super) fn path_pipeline(&self, samples: u32) -> Option<&wgpu::RenderPipeline> {
+        self.path_pipelines.get(samples)
+    }
+
+    /// Layout bind group của buffer paint, nếu đã có pipeline nào dùng nó.
+    pub(super) fn layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.layout.as_ref()
     }
 }
 

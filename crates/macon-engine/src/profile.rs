@@ -251,12 +251,14 @@ pub struct FrameStats {
     /// alpha (`PostMultiplied`) cộng thêm một pass cuối chia alpha.
     pub passes: u32,
     /// Byte dữ liệu instance đã dựng (hình, glyph, glyph màu, blit viewport), cộng byte dữ liệu gradient
-    /// (buffer paint: 16 B mỗi gradient cộng 20 B mỗi stop, gradient dùng chung trong một lớp tính một lần).
+    /// (buffer paint: 16 B mỗi gradient cộng 20 B mỗi stop, gradient dùng chung trong một lớp tính một lần), cộng
+    /// byte path (mỗi path vẽ: 12 B mỗi đỉnh, 4 B mỗi chỉ số và bản ghi màu 32 B trong buffer paint).
     pub instance_bytes: u64,
-    /// Byte tải lên GPU: dữ liệu instance (gồm buffer paint) cộng byte texel ghi vào atlas glyph.
+    /// Byte tải lên GPU: dữ liệu instance (gồm buffer paint và đỉnh, chỉ số của path) cộng byte texel ghi vào atlas
+    /// glyph.
     pub bytes_uploaded: u64,
-    /// Số buffer INSTANCE và buffer paint (dữ liệu gradient, một buffer mỗi lớp có gradient) GPU tạo trong
-    /// lần thử (cùng bộ đếm với `ResourceStats::buffers_created`, tính hiệu trong lần thử). Không gồm
+    /// Số buffer INSTANCE, buffer paint (dữ liệu gradient hay bản ghi màu path, một buffer mỗi lớp có gradient hay
+    /// path) và buffer đỉnh, chỉ số của path (hai buffer mỗi lớp có path) GPU tạo trong lần thử (cùng bộ đếm với `ResourceStats::buffers_created`, tính hiệu trong lần thử). Không gồm
     /// buffer đọc ảnh về của offscreen và buffer của chính profiler.
     pub buffers_created: u64,
     /// Số hiệu ứng vẽ bằng phương án lùi trong lần thử (cùng nghĩa với `Diagnostics::effects_skipped`,

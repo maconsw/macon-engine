@@ -147,6 +147,16 @@ pub struct Diagnostics {
     /// KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Đếm ở mọi mức đo của profiler. Luôn 0 ở
     /// `Msaa::Off`.
     pub effects_degraded: u64,
+    /// Path (`Primitive::Path`) không vẽ, mỗi lần vẽ đếm một: toạ độ tràn sau scale hay trường
+    /// `StrokeStyle` gán thẳng không hợp lệ (tất định theo list: không cộng `over_budget`, offscreen vẫn
+    /// `Ok`), lưới quá lớn hay thiếu ngân sách (cộng `over_budget`, offscreen trả lỗi), vượt cỡ buffer
+    /// của device hay buffer dữ liệu tô của lớp đã đầy, hoặc device không có storage buffer ở fragment
+    /// shader. Path nằm ngoài clip thì không vẽ và KHÔNG đếm.
+    pub paths_dropped: u64,
+    /// Path chưa vẽ ở khung này vì công tessellation của khung đã hết, mỗi lần vẽ đếm một. Bộ vẽ tự xin
+    /// khung tiếp (có giới hạn) để vẽ nó; không phải lỗi, không cộng `over_budget`. Chỉ cửa sổ và headless
+    /// đặt công tối đa mỗi khung; `OffscreenRenderer::render` không hoãn path nên luôn 0 ở đó.
+    pub paths_deferred: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
@@ -168,8 +178,8 @@ pub struct ResourceStats {
     pub viewport_textures: usize,
     /// Tổng số texture viewport đã tạo từ đầu.
     pub viewport_textures_created: u64,
-    /// Tổng số buffer instance và buffer paint (dữ liệu gradient: mỗi khung, mỗi lớp có gradient một
-    /// buffer) đã tạo từ đầu.
+    /// Tổng số buffer instance, buffer paint (dữ liệu gradient hay bản ghi màu path: mỗi khung, mỗi lớp có gradient
+    /// hay path một buffer) và buffer đỉnh, chỉ số của path (mỗi khung, mỗi lớp có path hai buffer) đã tạo từ đầu.
     pub buffers_created: u64,
     /// Những gì đã bị bỏ vì giới hạn.
     pub diagnostics: Diagnostics,

@@ -18,6 +18,7 @@ use crate::time::Instant;
 use super::admit::{Admit, Item};
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
 use super::paint::{PaintFallback, PaintState};
+use super::path::{FRAME_TESSELLATION_UNITS, PathState};
 use super::pipeline::{PerSamples, create_rect_pipeline};
 use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
@@ -68,6 +69,8 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Path (WP-PATH): cache lưới, công tối đa mỗi khung, van redraw tự xin.
+    pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
@@ -178,6 +181,7 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
             timer: None,
             acct: Accounting::default(),
@@ -365,6 +369,7 @@ impl Gpu {
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
         self.advance(PlanStep::Submit);
+        self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
             timer.after_submit(resolved);
         }
@@ -380,6 +385,7 @@ impl Gpu {
         };
         drop(encoder);
         self.advance(PlanStep::Discard);
+        self.path.discarded();
         if let (Some(mark), Some(frame_timer)) = (timer, &mut self.frame_timer) {
             frame_timer.rewind(mark);
         }
@@ -491,12 +497,13 @@ impl Gpu {
     }
 
     /// Gắn pool target và `R` (cache `GpuLayer` của engine) vào sổ cái `ledger`. `R` đang giữ bị bỏ
-    /// trước (byte của nó ở sổ cũ).
+    /// trước (byte của nó ở sổ cũ). Cache lưới path theo sổ mới (mức áp lực; đăng ký `macon.path_mesh` lười, ở
+    /// khung đầu có path).
     ///
     /// Lỗi (chỉ `CacheError::DuplicateName`: `ledger` đã có `macon.viewport_pool` hay `macon.scene_target` của
     /// một chủ khác còn sống; API công khai không gây được, vì `register_cache` từ chối tên `macon.`): `R` đã bị
     /// bỏ (byte trả về sổ cũ), pool và `R` rời MỌI sổ, như trước lần gắn đầu (không cache nào ở hai sổ khác
-    /// nhau). Gọi lại với một sổ hợp lệ thì gắn bình thường (Codex rt1b-r1).
+    /// nhau; cache lưới path cũng rời sổ). Gọi lại với một sổ hợp lệ thì gắn bình thường (Codex rt1b-r1).
     pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
         // `R` là ô của pool (WP-RT1 3.9): bỏ nó qua máy trạng thái TRƯỚC khi pool đổi sổ, để byte của nó trả
         // về sổ cũ của chính nó. Thứ tự đăng ký vào sổ mới giữ như trước (pool rồi `R`).
@@ -511,6 +518,9 @@ impl Gpu {
         if attached.is_err() {
             self.targets.detach();
             self.retained.detach();
+            self.path.detach();
+        } else {
+            self.path.attach(ledger);
         }
         attached
     }
@@ -528,11 +538,19 @@ impl Gpu {
 
     /// Bỏ texture rảnh của pool cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm); bỏ `R` nếu hạn
     /// mức của nó tụt dưới byte của nó (QĐ-9.1). `now`: nguồn thời gian của host (WP-RT1 3.2), pool đọc nó
-    /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin.
+    /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin. Cache lưới path theo mức áp lực
+    /// của sổ ([`Gpu::fit_path_memory`]).
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
         self.targets.fit_to_quota(&FramePins::EMPTY, now);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
+        self.fit_path_memory();
+    }
+
+    /// Cache lưới path (`macon.path_mesh`, CPU) áp mức áp lực của sổ và báo byte cho sổ (WP-PATH 3.4). Không đụng
+    /// GPU, nên không cần khoá GPU; chỉ lần chuyển mức mới thu hồi.
+    pub(crate) fn fit_path_memory(&mut self) {
+        self.path.fit_memory();
     }
 
     /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture của pool hoặc `R` (phần giữ vượt hạn mức hiện tại).
@@ -836,12 +854,13 @@ impl Gpu {
 
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
     /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
-    /// màu lùi vì ngân sách hay vì trần stop của khung (khung coi như thiếu: damage toàn khung, `R` Cũ).
+    /// màu lùi vì ngân sách hay vì trần stop của khung, hoặc path bị hoãn (hết công của khung) hay bị bỏ vì chỗ của lớp
+    /// (buffer paint, `max_buffer_size`) (khung coi như thiếu: damage toàn khung, `R` Cũ).
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
-    /// viewport bỏ vì rỗng/quá cỡ/lồng và gradient lùi vì device không hỗ trợ (tất định theo từng hình và
-    /// device, không làm ảnh lệch giữa hai khung).
+    /// viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
+    /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
         d.over_budget
@@ -852,6 +871,18 @@ impl Gpu {
             .saturating_add(self.paint.fallbacks(PaintFallback::Budget))
             .saturating_add(self.paint.fallbacks(PaintFallback::FrameStopCap))
             .saturating_add(self.shadow.budget_fallbacks())
+            .saturating_add(d.paths_deferred)
+            .saturating_add(self.path.room_drops)
+    }
+
+    /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None`: không giới hạn.
+    pub(crate) fn set_path_frame_budget(&mut self, budget: Option<u64>) {
+        self.path.budget = budget;
+    }
+
+    /// Khung đã submit gần nhất có path bị hoãn mà van còn cho xin khung tiếp (3.5, I-P11).
+    pub(crate) fn wants_path_frame(&self) -> bool {
+        self.path.valve.wants()
     }
 
     /// Số gradient đã vẽ bằng màu lùi vì `reason` (cộng dồn; chỉ test, công khai chỉ có
@@ -873,6 +904,33 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn shadow_budget_fallbacks(&self) -> u64 {
         self.shadow.budget_fallbacks()
+    }
+
+    /// Bộ đếm path của lần vẽ khung gần nhất (chỉ test, 3.15).
+    #[cfg(test)]
+    pub(crate) fn path_counters(&self) -> super::PathCounters {
+        self.path.cache.counters()
+    }
+
+    /// Hạ giới hạn byte của buffer đỉnh và chỉ số path của lớp thay `max_buffer_size` của device (`None`: giới hạn của
+    /// device; chỉ test).
+    #[cfg(test)]
+    pub(crate) fn set_path_buffer_limit(&mut self, limit: Option<u64>) {
+        self.path.buffer_limit = limit;
+    }
+
+    /// Số path đã bỏ vì chỗ của lớp, cộng dồn (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn path_room_drops(&self) -> u64 {
+        self.path.room_drops
+    }
+
+    /// Có biến thể nào (1 hay 4 mẫu) của pipeline path đã được tạo chưa (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn path_pipeline_created(&self) -> bool {
+        [1, super::targets::book::MSAA_SAMPLES]
+            .into_iter()
+            .any(|samples| self.paint.path_pipeline(samples).is_some())
     }
 
     /// Có biến thể nào (1 hay 4 mẫu) của pipeline gradient đã được tạo chưa (chỉ test).

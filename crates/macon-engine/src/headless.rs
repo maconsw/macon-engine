@@ -1245,6 +1245,12 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         if let Some(image) = drawn? {
             (self.on_frame)(&image);
         }
+        // Khung vừa vẽ có path bị hoãn và van còn cho xin (WP-PATH I-P11): tự xin khung kế tiếp, như cửa sổ.
+        let path_frame = settled_draw
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(OffscreenRenderer::wants_path_frame);
         let outcome = self.state.apply(
             &Commands {
                 clear: None,
@@ -1252,7 +1258,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                 ..commands
             },
             true,
-            false,
+            path_frame,
         );
         if outcome.request_redraw {
             let mut mark = now;
@@ -1308,6 +1314,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                 if let Some(budget) = self.budget {
                     created.set_budget(budget);
                 }
+                // Headless chạy như cửa sổ: path quá công của khung được hoãn và tự xin khung sau (WP-PATH 3.5).
+                created.use_window_path_budget();
                 if let Err(e) = created.attach_memory(&self.memory) {
                     return (Err(e), FrameWork::default());
                 }

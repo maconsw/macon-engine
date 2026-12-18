@@ -1,18 +1,21 @@
-//! Bộ vẽ path, phần CPU (WP-PATH b2): khoá cache, cache lưới qua khung có ghim tập đang dùng, tolerance
-//! hiệu lực, cull, ngân sách công tessellation của khung (hoãn path), và ghi đỉnh NDC/chỉ số đã cộng gốc.
-//! Chưa nối vào `draw.rs` (b3).
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! Bộ vẽ path, phần CPU (WP-PATH b2, nối vào `draw.rs` ở b3): khoá cache, cache lưới qua khung có ghim tập đang
+//! dùng, tolerance hiệu lực, cull, ngân sách công tessellation của khung (hoãn path), van redraw tự xin cho path
+//! hoãn, ghi đỉnh NDC/chỉ số đã cộng gốc, và liên kết của cache với sổ bộ nhớ (mức áp lực, byte ghi nhận).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use crate::error::Error;
 use crate::geometry::Point;
 use crate::graphics::path::{
-    FillRule, LineCap, LineJoin, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh, MeshStyle, Path,
-    Stop, WorkMeter, stroke_pixel_width,
+    FillRule, LineCap, LineJoin, MAX_PIXEL_COORD, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh,
+    MeshStyle, Path, Stop, WorkMeter, check_resolution, offset_pixels, stroke_pixel_width,
 };
-use crate::memory::MemoryPressure;
+use crate::memory::{CacheDesc, CacheKind, CacheLink, MemoryLedger, MemoryPressure};
+
+/// Tên của cache lưới path trong sổ bộ nhớ: `CacheKind::Other`, chỉ ghi nhận, hạn mức nội bộ [`PATH_CACHE_BYTES`] (3.4,
+/// C-P6, Q-P9).
+pub(crate) const PATH_CACHE_NAME: &str = "macon.path_mesh";
 
 /// Tolerance làm phẳng (pixel vật lý), cùng hằng với golden CPU.
 pub(crate) const TOLERANCE_PX: f32 = 0.05;
@@ -28,6 +31,10 @@ pub(crate) const PATH_ENTRY_BYTES: u64 = 256;
 pub(crate) const FRAME_TESSELLATION_UNITS: u64 = 4_000_000;
 /// Path đã bị hoãn chừng ấy khung liền thì được chạy bất kể ngân sách (chống bỏ đói, 3.5).
 pub(crate) const DEFER_MAX: u32 = 4;
+/// Số lần tối đa một đợt tự xin của van redraw mở chuỗi mới vì tập khoá path của khung đổi ([`RedrawValve`], 3.5, I-P11).
+/// Nhỏ: list đổi đúng ở khung bộ vẽ tự xin là hiếm (ứng dụng đổi list liên tục thường tự xin khung); cận này chặn vòng
+/// tự xin khi mỗi khung là các `Path` mới.
+pub(crate) const MAX_CHAIN_RESTARTS: u32 = 4;
 /// Cận byte (tính như trần, [`PATH_ENTRY_BYTES`] gồm cả) của các lưới **mới** tessellate mà bị từ chối chỗ, được giữ
 /// nguyên payload tới cuối khung để lần dùng sau trong cùng khung (cùng khoá, vd. path vẽ ở hai lớp) nhận chỗ mà không
 /// tessellate lại. Vượt cận thì lưới mới bị từ chối chỉ còn cỡ ngay (mục cỡ). Không có cận thì khung có nhiều khoá bị
@@ -130,6 +137,7 @@ pub(crate) struct PathRequest<'a> {
 
 impl<'a> PathRequest<'a> {
     /// Không dịch, scissor rất lớn.
+    #[cfg(test)]
     pub(crate) fn new(path: &'a Path, style: MeshStyle, scale: f32) -> Self {
         Self {
             path,
@@ -142,10 +150,13 @@ impl<'a> PathRequest<'a> {
 
     /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới nửa độ rộng nét pixel × `max(miter_limit, √2)` và lề
     /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull. Đầu vào mà tessellation từ chối
-    /// (`scale` không hữu hạn dương; kiểu nét hay độ rộng pixel mà [`stroke_pixel_width`] từ chối, cùng hàm và cùng số
-    /// học `f32` với tessellation: các trường của `StrokeStyle` là công khai) không bao giờ cull: biên tính từ chúng sai
-    /// (lề âm, hộp bao lật) hay path đáng lẽ là lỗi, nên path phải tới đường kiểm tra lỗi của tessellation
-    /// (`InvalidPath`).
+    /// (`scale` không hữu hạn dương; toạ độ tràn sau scale, cùng phép kiểm [`Path::check_pixel_range`] với
+    /// tessellation; kiểu nét hay độ rộng pixel mà [`stroke_pixel_width`] từ chối, cùng hàm và cùng số học `f32` với
+    /// tessellation: các trường của `StrokeStyle` là công khai; path quá rộng so với tolerance hiệu lực
+    /// ([`Self::tolerance`]), cùng phép kiểm [`check_resolution`] với tessellation) không bao giờ cull: biên tính từ chúng
+    /// sai (lề âm, hộp bao lật) hay path đáng lẽ là lỗi, nên path phải tới đường kiểm tra lỗi của tessellation
+    /// (`InvalidPath`); kết quả vì thế không phụ thuộc chỗ đặt clip (3.3). Dịch là dịch pixel đã làm tròn
+    /// ([`offset_pixels`]), đúng dịch bộ vẽ cộng vào đỉnh.
     fn is_culled(&self) -> bool {
         let scale = self.scale;
         if !scale.is_finite() || scale <= 0.0 {
@@ -162,16 +173,28 @@ impl<'a> PathRequest<'a> {
                     Err(_) => return false,
                 },
             };
+        // Toạ độ tràn là lỗi của path dù nằm ngoài clip: cùng phép kiểm với tessellation.
+        if self.path.check_pixel_range(scale).is_err() {
+            return false;
+        }
+        // Path quá rộng cho mọi tolerance (cạnh > trần × 2^20 px) cũng là lỗi dù nằm ngoài clip: cùng phép kiểm, cùng
+        // tolerance với tessellation.
+        if check_resolution(self.path.pixel_extent(scale), self.tolerance()).is_err() {
+            return false;
+        }
         let [x0, y0, x1, y1] = self.path.control_bounds();
-        let (ox, oy) = (
-            f64::from(self.offset.x) * f64::from(scale),
-            f64::from(self.offset.y) * f64::from(scale),
-        );
+        let [ox, oy] = offset_pixels(self.offset, scale);
         let [sx0, sy0, sx1, sy1] = self.scissor.map(f64::from);
         f64::from(x1 * scale) + ox + pad < sx0
             || f64::from(x0 * scale) + ox - pad > sx1
             || f64::from(y1 * scale) + oy + pad < sy0
             || f64::from(y0 * scale) + oy - pad > sy1
+    }
+
+    /// Tolerance hiệu lực mà bộ vẽ tessellate path này ([`effective_tolerance`] của cạnh hộp bao pixel): dùng chung cho
+    /// tessellation và cull.
+    fn tolerance(&self) -> f32 {
+        effective_tolerance(self.path.pixel_extent(self.scale))
     }
 }
 
@@ -234,15 +257,18 @@ impl CachedMesh {
     }
 }
 
-/// Chỗ của khung cho byte path (3.5), do bên gọi cài (b3: phép nhận chỗ của lớp). Tách phép **kiểm** khỏi phép
-/// **ghi nhận**: path bị hoãn vì thiếu công không được giữ chỗ, nhưng vẫn phải biết có chỗ hay không để thiếu chỗ
-/// (`Refused`) đứng trước thiếu công (`Deferred`).
+/// Chỗ của khung cho một lưới path `vertices` đỉnh, `indices` chỉ số (3.5), do bên gọi cài (b3: giới hạn buffer của lớp
+/// rồi phép nhận chỗ của lớp, cho [`frame_bytes`] byte khung). Tách phép **kiểm** khỏi phép **ghi nhận**: path bị hoãn vì
+/// thiếu công không được giữ chỗ, nhưng vẫn phải biết có chỗ hay không để thiếu chỗ (`Refused`) đứng trước thiếu công
+/// (`Deferred`).
 pub(crate) trait FrameRoom {
-    /// `bytes` byte khung có vừa chỗ không. KHÔNG ghi nhận chỗ: kết quả của các phép xin chỗ sau không đổi vì lần
-    /// kiểm này (được thả tài nguyên rảnh trước khi trả lời, như khi xin chỗ).
-    fn fits(&mut self, bytes: u64) -> bool;
-    /// Xin chỗ cho `bytes` byte khung; `true` là đã ghi nhận.
-    fn admit(&mut self, bytes: u64) -> bool;
+    /// Lưới có vừa chỗ không: cùng đáp án với [`FrameRoom::admit`] ở cùng trạng thái, nhưng chỉ KIỂM (3.4): không ghi
+    /// nhận chỗ và không đổi trạng thái tài nguyên (không thả `R` hay ô rảnh của pool), nên kết quả của các phép xin chỗ
+    /// sau không đổi vì lần kiểm này.
+    fn fits(&mut self, vertices: u64, indices: u64) -> bool;
+    /// Xin chỗ cho lưới; `true` là đã ghi nhận. Được thả tài nguyên rảnh trước khi trả lời (b3: thang của phép nhận chỗ,
+    /// rồi `R`), nhưng chỉ sau khi các phép kiểm không tác dụng phụ (giới hạn buffer của lớp) đã qua.
+    fn admit(&mut self, vertices: u64, indices: u64) -> bool;
 }
 
 /// Kết quả vẽ một path ở khung này.
@@ -271,6 +297,9 @@ pub(crate) struct PathCounters {
     pub(crate) units: u64,
     pub(crate) vertices: u64,
     pub(crate) indices: u64,
+    /// Số lần sàng lọc ([`PathCache::screen`]) trong khung (chỉ test): đường render sàng lọc mỗi path một lần.
+    #[cfg(test)]
+    pub(crate) screens: u64,
 }
 
 /// Giá trị của một mục cache.
@@ -346,6 +375,9 @@ pub(crate) struct PathCache {
     held: u64,
     pressure: MemoryPressure,
     counters: PathCounters,
+    /// Dấu của tập khoá path đã tới [`Self::draw_screened`] trong khung: tổng (cộng vòng) băm cố định của từng khoá, không
+    /// phụ thuộc thứ tự. Van redraw so dấu của hai khung liền nhau để biết list đổi (3.5).
+    keys: u64,
 }
 
 impl PathCache {
@@ -370,6 +402,7 @@ impl PathCache {
             held: 0,
             pressure: MemoryPressure::Normal,
             counters: PathCounters::default(),
+            keys: 0,
         }
     }
 
@@ -380,6 +413,7 @@ impl PathCache {
         self.missed = false;
         self.held = 0;
         self.counters = PathCounters::default();
+        self.keys = 0;
         self.starved = self
             .deferrals
             .iter()
@@ -388,17 +422,58 @@ impl PathCache {
             .map(|(key, _)| *key);
     }
 
-    /// Vẽ một path: cull, tra cache, tessellate trong ngân sách, xin chỗ bằng `room.admit(byte khung)`.
+    /// Sàng lọc một path, không chạm cache hay chỗ: dịch không hợp lệ ⇒ `Failed(InvalidPath)`; ngoài scissor ⇒ `Culled`
+    /// (đếm `culled`). `None`: path phải đi tiếp tới [`Self::draw_screened`]. Bộ vẽ gọi một lần mỗi path, rồi kiểm giới
+    /// hạn của device và chỗ bản ghi của lớp sau cull, trước tessellation (3.8).
+    pub(crate) fn screen(&mut self, request: &PathRequest<'_>) -> Option<Drawn<'static>> {
+        #[cfg(test)]
+        {
+            self.counters.screens += 1;
+        }
+        // `offset` là trường công khai: dịch pixel không hữu hạn hay vượt `MAX_PIXEL_COORD` là lỗi của path (không vào
+        // cache: khoá không gồm `offset`).
+        if offset_pixels(request.offset, request.scale)
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > f64::from(MAX_PIXEL_COORD))
+        {
+            return Some(Drawn::Failed(Error::InvalidPath(format!(
+                "path offset {:?} at scale {} is not a finite pixel offset within +/-{MAX_PIXEL_COORD}",
+                request.offset, request.scale
+            ))));
+        }
+        if request.is_culled() {
+            self.counters.culled += 1;
+            return Some(Drawn::Culled);
+        }
+        None
+    }
+
+    /// Vẽ một path: [`Self::screen`] rồi [`Self::draw_screened`] (chỉ test; bộ vẽ gọi hai bước riêng để kiểm giới hạn của
+    /// device ở giữa).
+    #[cfg(test)]
     pub(crate) fn draw(
         &mut self,
         request: &PathRequest<'_>,
         room: &mut dyn FrameRoom,
     ) -> Drawn<'_> {
-        if request.is_culled() {
-            self.counters.culled += 1;
-            return Drawn::Culled;
+        match self.screen(request) {
+            Some(early) => early,
+            None => self.draw_screened(request, room),
         }
+    }
+
+    /// Vẽ một path đã qua [`Self::screen`] (`None`): tra cache, tessellate trong ngân sách, xin chỗ bằng
+    /// `room.admit(byte khung)` (hay chỉ kiểm bằng `room.fits` khi hoãn).
+    pub(crate) fn draw_screened(
+        &mut self,
+        request: &PathRequest<'_>,
+        room: &mut dyn FrameRoom,
+    ) -> Drawn<'_> {
         let key = PathKey::new(request.path, &request.style, request.scale);
+        // Băm cố định (`DefaultHasher::new`, không ngẫu nhiên): dấu tất định theo list.
+        self.keys = self
+            .keys
+            .wrapping_add(BuildHasherDefault::<DefaultHasher>::default().hash_one(key));
         let lookup = match self.entries.get_mut(&key) {
             None => Lookup::Miss,
             Some(entry) => {
@@ -411,7 +486,7 @@ impl PathCache {
                     Value::Mesh(cached) => {
                         self.counters.hits += 1;
                         let (vertices, indices) = cached.counts();
-                        if room.admit(frame_bytes(vertices, indices)) {
+                        if room.admit(vertices, indices) {
                             entry.admitted = true;
                             self.counters.vertices += vertices;
                             self.counters.indices += indices;
@@ -446,13 +521,12 @@ impl PathCache {
                 // Biết trước công và cỡ. Thiếu chỗ đứng trước thiếu công: không có chỗ thì `Refused` dù công có vừa hay
                 // không (hoãn một path không nhận được chỗ làm sai phân loại và lịch sử hoãn). Công vừa thì xin chỗ (ghi
                 // nhận) rồi mới tessellate lại; công không vừa thì chỉ kiểm chỗ, rồi hoãn mà không giữ chỗ.
-                let bytes = frame_bytes(vertices, indices);
                 self.meter.begin_path(self.is_exempt(&key));
                 let work_fits = self.meter.fits_frame(units);
                 let has_room = if work_fits {
-                    room.admit(bytes)
+                    room.admit(vertices, indices)
                 } else {
-                    room.fits(bytes)
+                    room.fits(vertices, indices)
                 };
                 if !has_room {
                     self.counters.hits += 1;
@@ -486,7 +560,7 @@ impl PathCache {
         self.counters.misses += 1;
         self.meter.begin_path(self.is_exempt(&key));
         self.missed = true;
-        let tolerance = effective_tolerance(request.path.pixel_extent(request.scale));
+        let tolerance = request.tolerance();
         let result =
             request
                 .path
@@ -503,7 +577,7 @@ impl PathCache {
                 self.ran(key);
                 let cached = CachedMesh::new(mesh);
                 let (vertices, indices) = cached.counts();
-                if admitted || room.admit(frame_bytes(vertices, indices)) {
+                if admitted || room.admit(vertices, indices) {
                     self.counters.vertices += vertices;
                     self.counters.indices += indices;
                     self.insert(key, Value::Mesh(cached), units, true);
@@ -673,6 +747,12 @@ impl PathCache {
         self.entries.len()
     }
 
+    /// Dấu của tập khoá path của khung gần nhất (hay đang vẽ): bằng nhau khi hai khung vẽ cùng tập khoá (cùng `Path`,
+    /// kiểu, scale), kể cả khác thứ tự.
+    pub(crate) fn frame_keys(&self) -> u64 {
+        self.keys
+    }
+
     /// Bộ đếm của khung gần nhất (hay đang vẽ).
     pub(crate) fn counters(&self) -> PathCounters {
         PathCounters {
@@ -731,6 +811,189 @@ impl PathCache {
             .filter(|entry| entry.last_used == self.frame)
             .map(|entry| entry.bytes)
             .sum()
+    }
+}
+
+/// Van redraw tự xin cho path bị hoãn (3.5, I-P11, bảo đảm không điều kiện). Một *đợt tự xin* bắt đầu ở khung không do bộ
+/// vẽ tự xin (khung trước không xin, hay scale hoặc cỡ đích đổi) và gồm các khung liền sau mà bộ vẽ đã xin. Trong một đợt,
+/// một *chuỗi* bắt đầu ở khung đầu đợt, hoặc ở khung có tập khoá path khác khung trước (list đổi: mất điều kiện 1 của hội
+/// tụ, đếm lại với `N` mới), tối đa [`MAX_CHAIN_RESTARTS`] lần mỗi đợt. Bộ vẽ chỉ xin khung tiếp khi khung này có path
+/// hoãn **và** số khung đã xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu chuỗi. Vậy mỗi đợt có tối đa
+/// `1 + MAX_CHAIN_RESTARTS` chuỗi, mỗi chuỗi tối đa ngần ấy khung tự xin: đợt luôn dừng, kể cả khi mỗi khung là các `Path`
+/// mới. Khung được vẽ ngay sau một lần xin mà thật ra do bên ngoài xin (ứng dụng xin cùng lúc) vẫn tính vào đợt: van chỉ
+/// chặt hơn, không lỏng hơn.
+///
+/// Ngoại lệ của cam kết hội tụ (3.5, I-P11): list vừa đổi chỉ được đếm lại với `N` mới khi đợt chưa hết
+/// [`MAX_CHAIN_RESTARTS`] lần mở lại. Lần đổi sau đó giữ chuỗi đang chạy, nên van có thể thôi xin ngay ở khung đầu của
+/// list mới (vd. chuỗi bắt đầu với 1 path hoãn và đã xin 1 khung); phần path hoãn còn lại chờ khung do ứng dụng tự yêu
+/// cầu, và khung đó mở đợt mới.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RedrawValve {
+    /// Khung vẽ gần nhất có xin khung tiếp.
+    asked: bool,
+    /// Số path hoãn ở khung đầu chuỗi.
+    chain_deferred: u64,
+    /// Số khung đã xin trong chuỗi.
+    asked_in_chain: u64,
+    /// Số chuỗi đã mở lại vì list đổi trong đợt.
+    restarts: u32,
+    /// Bit của scale và cỡ đích (pixel) của khung vẽ gần nhất.
+    env: Option<(u32, (u32, u32))>,
+    /// Dấu tập khoá path ([`PathCache::frame_keys`]) của khung vẽ gần nhất.
+    keys: u64,
+}
+
+impl RedrawValve {
+    /// Ghi một khung đã vẽ xong (đã submit) có `deferred` path hoãn, dấu tập khoá `keys`, ở `scale` trên đích `physical`;
+    /// trả có xin khung tiếp không.
+    pub(crate) fn frame(
+        &mut self,
+        deferred: u64,
+        keys: u64,
+        scale: f32,
+        physical: (u32, u32),
+    ) -> bool {
+        let env = Some((scale.to_bits(), physical));
+        if !(self.asked && self.env == env) {
+            // Đợt mới.
+            self.restarts = 0;
+            self.open_chain(deferred);
+        } else if keys != self.keys && self.restarts < MAX_CHAIN_RESTARTS {
+            // List đổi ở khung tự xin: chuỗi mới trong cùng đợt.
+            self.restarts += 1;
+            self.open_chain(deferred);
+        }
+        self.env = env;
+        self.keys = keys;
+        self.asked = deferred > 0 && self.asked_in_chain < self.chain_deferred;
+        if self.asked {
+            self.asked_in_chain += 1;
+        }
+        self.asked
+    }
+
+    /// Mở chuỗi ở khung có `deferred` path hoãn.
+    fn open_chain(&mut self, deferred: u64) {
+        self.chain_deferred = deferred;
+        self.asked_in_chain = 0;
+    }
+
+    /// Khung vẽ gần nhất có xin khung tiếp không.
+    pub(crate) fn wants(&self) -> bool {
+        self.asked
+    }
+}
+
+/// Trạng thái path của một bộ vẽ (`Gpu`): cache lưới, công tối đa mỗi khung, van redraw, số path bị bỏ vì giới hạn
+/// chỗ của lớp, và sổ bộ nhớ đã gắn.
+pub(crate) struct PathState {
+    /// Cache lưới qua khung (3.4).
+    pub(crate) cache: PathCache,
+    /// Công tessellation tối đa mỗi khung (3.5): cửa sổ và headless đặt [`FRAME_TESSELLATION_UNITS`]; `None` (mặc định
+    /// của `OffscreenRenderer`) là không giới hạn.
+    pub(crate) budget: Option<u64>,
+    /// Van redraw tự xin.
+    pub(crate) valve: RedrawValve,
+    /// Khung đã vẽ mà chưa submit: `(số path hoãn, dấu tập khoá, scale, cỡ đích)`; van chỉ nhận khung đã submit (khung vẽ
+    /// lại vì atlas đầy ghi đè lần vẽ trước).
+    pub(crate) pending: Option<(u64, u64, f32, (u32, u32))>,
+    /// Path bị bỏ vì chỗ của lớp (buffer paint không còn 32 B, vượt `max_buffer_size`), cộng dồn: góp `drop_mark` vì chỗ
+    /// còn lại phụ thuộc các lệnh trước trong lớp (3.8, 3.15).
+    pub(crate) room_drops: u64,
+    /// Giới hạn byte thay `max_buffer_size` của device cho buffer đỉnh và chỉ số path của lớp (chỉ test).
+    #[cfg(test)]
+    pub(crate) buffer_limit: Option<u64>,
+    /// Sổ bộ nhớ đã gắn (`Gpu::attach_memory`): nguồn mức áp lực của cache.
+    ledger: Option<MemoryLedger>,
+    /// Đăng ký [`PATH_CACHE_NAME`] trong `ledger`, lười: chỉ khi cache có mục, nên list không có path không đổi sổ.
+    memory: Option<CacheLink>,
+}
+
+impl PathState {
+    /// Cache rỗng, công mỗi khung `budget`.
+    pub(crate) fn new(budget: Option<u64>) -> Self {
+        Self {
+            cache: PathCache::new(),
+            budget,
+            valve: RedrawValve::default(),
+            pending: None,
+            room_drops: 0,
+            #[cfg(test)]
+            buffer_limit: None,
+            ledger: None,
+            memory: None,
+        }
+    }
+
+    /// Gắn sổ `ledger` (thay sổ cũ): huỷ đăng ký ở sổ cũ; đăng ký lại lười ở sổ mới.
+    pub(crate) fn attach(&mut self, ledger: &MemoryLedger) {
+        self.memory = None;
+        self.ledger = Some(ledger.share());
+    }
+
+    /// Rời mọi sổ (sau khi `Gpu::attach_memory` lỗi), như trước lần gắn đầu.
+    pub(crate) fn detach(&mut self) {
+        self.memory = None;
+        self.ledger = None;
+    }
+
+    /// Áp mức áp lực của sổ cho cache (chỉ lần chuyển mức mới thu hồi, 3.4) rồi báo byte và số mục cho sổ. Gọi đầu
+    /// mỗi khung và khi host cho cache của engine cắt theo sổ (`Gpu::fit_memory`).
+    pub(crate) fn fit_memory(&mut self) {
+        if let Some(ledger) = &self.ledger {
+            self.cache.set_pressure(ledger.memory_pressure());
+        }
+        self.report();
+    }
+
+    /// Báo byte và số mục của cache cho sổ; đăng ký ở lần đầu cache có mục.
+    fn report(&mut self) {
+        let (bytes, entries) = (self.cache.bytes(), self.cache.entries() as u64);
+        if self.memory.is_none()
+            && entries > 0
+            && let Some(ledger) = &self.ledger
+        {
+            // Lỗi duy nhất có thể là tên trùng, tức sổ đã có bộ vẽ khác; khi đó `Gpu::attach_memory` đã lỗi ở
+            // `macon.viewport_pool` và gỡ sổ. Không đăng ký được thì cache vẫn chạy trong hạn mức nội bộ.
+            self.memory =
+                CacheLink::register(ledger, CacheDesc::new(PATH_CACHE_NAME, CacheKind::Other)).ok();
+        }
+        if let Some(link) = &self.memory {
+            link.report(bytes, entries);
+        }
+    }
+
+    /// Đầu một lần vẽ khung: áp mức áp lực của sổ, rồi mở khung của cache với công `budget`.
+    pub(crate) fn begin_frame(&mut self) {
+        if let Some(ledger) = &self.ledger {
+            self.cache.set_pressure(ledger.memory_pressure());
+        }
+        self.cache.begin_frame(self.budget);
+    }
+
+    /// Cuối một lần vẽ khung ở `scale` trên đích `physical` (chưa submit): đóng khung của cache (thu hồi theo trần) và
+    /// báo sổ.
+    pub(crate) fn end_frame(&mut self, scale: f32, physical: (u32, u32)) {
+        self.cache.end_frame();
+        self.report();
+        self.pending = Some((
+            self.cache.counters().deferred,
+            self.cache.frame_keys(),
+            scale,
+            physical,
+        ));
+    }
+
+    /// Khung đã submit: cập nhật van.
+    pub(crate) fn submitted(&mut self) {
+        if let Some((deferred, keys, scale, physical)) = self.pending.take() {
+            self.valve.frame(deferred, keys, scale, physical);
+        }
+    }
+
+    /// Khung bị bỏ không submit: van không đổi.
+    pub(crate) fn discarded(&mut self) {
+        self.pending = None;
     }
 }
 
@@ -841,12 +1104,12 @@ mod tests {
     struct Policy<F: FnMut(u64) -> bool>(F);
 
     impl<F: FnMut(u64) -> bool> FrameRoom for Policy<F> {
-        fn fits(&mut self, bytes: u64) -> bool {
-            (self.0)(bytes)
+        fn fits(&mut self, vertices: u64, indices: u64) -> bool {
+            (self.0)(frame_bytes(vertices, indices))
         }
 
-        fn admit(&mut self, bytes: u64) -> bool {
-            (self.0)(bytes)
+        fn admit(&mut self, vertices: u64, indices: u64) -> bool {
+            (self.0)(frame_bytes(vertices, indices))
         }
     }
 
@@ -859,12 +1122,14 @@ mod tests {
     }
 
     impl FrameRoom for Room {
-        fn fits(&mut self, bytes: u64) -> bool {
+        fn fits(&mut self, vertices: u64, indices: u64) -> bool {
+            let bytes = frame_bytes(vertices, indices);
             self.checked.push(bytes);
             bytes <= self.left
         }
 
-        fn admit(&mut self, bytes: u64) -> bool {
+        fn admit(&mut self, vertices: u64, indices: u64) -> bool {
+            let bytes = frame_bytes(vertices, indices);
             if bytes > self.left {
                 return false;
             }
@@ -1204,6 +1469,105 @@ mod tests {
         let request = PathRequest {
             scissor: [0.0, 0.0, 100.0, 100.0],
             ..PathRequest::new(&far, stroke, 1.0)
+        };
+        assert_eq!(frame(&mut cache, None, &[request]), [Kind::Culled]);
+    }
+
+    #[test]
+    fn overflowing_path_outside_the_scissor_is_an_error_not_culled() {
+        // Nợ của b2: toạ độ vượt `MAX_PIXEL_COORD` sau scale là lỗi của path (tất định theo list), dù path nằm ngoài
+        // scissor. Cull phải dùng cùng phép kiểm toạ độ với tessellation, nên kết quả không phụ thuộc chỗ đặt clip.
+        let p = overflowing(0);
+        let scissor = [0.0, 0.0, 100.0, 100.0];
+        let fill_at = |scale: f32| PathRequest {
+            scissor,
+            ..PathRequest::new(&p, FILL, scale)
+        };
+        let stroke = MeshStyle::Stroke(StrokeStyle::new(2.0).expect("style"));
+        let cases = [
+            ("tô, scale 20", fill_at(20.0)),
+            (
+                "nét, scale 20",
+                PathRequest {
+                    scissor,
+                    ..PathRequest::new(&p, stroke, 20.0)
+                },
+            ),
+        ];
+        for (what, request) in &cases {
+            let mut cache = PathCache::new();
+            cache.begin_frame(None);
+            let drawn = cache.draw(request, &mut Policy(|_| true));
+            assert!(
+                matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
+                "{what}: {drawn:?}"
+            );
+            cache.end_frame();
+            assert_eq!(cache.counters().culled, 0, "{what}");
+        }
+        // Cùng path ở scale 1 không tràn: ngoài scissor thì vẫn cull.
+        let mut cache = PathCache::new();
+        assert_eq!(frame(&mut cache, None, &[fill_at(1.0)]), [Kind::Culled]);
+    }
+
+    #[test]
+    fn a_path_too_wide_for_any_tolerance_is_an_error_wherever_the_clip_is() {
+        // Codex pathb3-r1 #2: ±8e5 dp ở scale 10 là x từ −8e6 tới +8e6 px (mỗi toạ độ trong ±`MAX_PIXEL_COORD`, qua
+        // `check_pixel_range`; dp trong ±`MAX_PATH_COORD`) nhưng
+        // bề ngang 1,6e7 px đòi tolerance ≈ 15,3 px > trần `MAX_TOLERANCE` 10 px: tessellation trả `InvalidPath` (3.3).
+        // Kết quả không được phụ thuộc chỗ đặt clip: scissor cắt qua path và scissor nằm hẳn ngoài path theo trục y cho
+        // cùng `InvalidPath`, không `Culled`.
+        const SCALE: f32 = 10.0;
+        let mut b = PathBuilder::new();
+        b.move_to(pt(-8.0e5, 0.0))
+            .line_to(pt(8.0e5, 0.0))
+            .line_to(pt(0.0, 10.0))
+            .close();
+        let wide = b.finish().expect("path");
+        assert!(
+            wide.check_pixel_range(SCALE).is_ok(),
+            "tiền đề: toạ độ trong miền"
+        );
+        assert!(
+            effective_tolerance(wide.pixel_extent(SCALE))
+                < (wide.pixel_extent(SCALE) / 1_048_576.0) as f32,
+            "tiền đề: tolerance hiệu lực dưới độ phân giải của path"
+        );
+        let stroke = MeshStyle::Stroke(StrokeStyle::new(2.0).expect("style"));
+        for style in [FILL, stroke] {
+            let at = |scissor: [f32; 4]| PathRequest {
+                scissor,
+                ..PathRequest::new(&wide, style, SCALE)
+            };
+            let mut seen = Vec::new();
+            for (what, request) in [
+                ("cắt qua", at([0.0, 0.0, 100.0, 100.0])),
+                ("ngoài theo y", at([0.0, 1000.0, 100.0, 1100.0])),
+            ] {
+                let mut cache = PathCache::new();
+                cache.begin_frame(None);
+                let drawn = cache.draw(&request, &mut Policy(|_| true));
+                assert!(
+                    matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
+                    "{style:?} {what}: {drawn:?}"
+                );
+                seen.push(kind(&drawn));
+                cache.end_frame();
+                assert_eq!(cache.counters().culled, 0, "{style:?} {what}");
+            }
+            assert_eq!(seen[0], seen[1], "{style:?}");
+        }
+        // Đối chứng: path hẹp (cần tolerance dưới trần) ở cùng chỗ ngoài scissor vẫn bị cull.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(-4.0e5, 0.0))
+            .line_to(pt(4.0e5, 0.0))
+            .line_to(pt(0.0, 10.0))
+            .close();
+        let narrow = b.finish().expect("path");
+        let mut cache = PathCache::new();
+        let request = PathRequest {
+            scissor: [0.0, 1000.0, 100.0, 1100.0],
+            ..PathRequest::new(&narrow, FILL, SCALE)
         };
         assert_eq!(frame(&mut cache, None, &[request]), [Kind::Culled]);
     }
@@ -2133,5 +2497,110 @@ mod tests {
         );
         assert_eq!(cache.counters().deferred, 0);
         assert_eq!(cache.counters().units, work);
+    }
+
+    /// Một khung qua `PathState` như bộ vẽ ở scale 1 trên đích 400 × 400: mở khung, vẽ mọi request (nhận chỗ hết), đóng
+    /// khung, submit; trả `(số path hoãn, van có xin khung tiếp không)`.
+    fn valve_frame(state: &mut PathState, requests: &[PathRequest<'_>]) -> (u64, bool) {
+        state.begin_frame();
+        for request in requests {
+            state.cache.draw(request, &mut Policy(|_| true));
+        }
+        state.end_frame(1.0, (400, 400));
+        state.submitted();
+        (state.cache.counters().deferred, state.valve.wants())
+    }
+
+    /// Codex pathb3-r2 mục 1: list đổi ở khung tự xin (cùng scale, cùng cỡ đích) mở chuỗi mới, đếm theo số path hoãn ở
+    /// khung đầu của list mới (3.5: mất một điều kiện hội tụ thì đếm lại với `N` mới), nên list mới được tự xin tới hội tụ.
+    #[test]
+    fn a_new_list_opens_a_new_redraw_chain() {
+        // Công 0: đúng một path trượt chạy mỗi khung.
+        let mut state = PathState::new(Some(0));
+        let a: Vec<Path> = (0..2)
+            .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+            .collect();
+        let b: Vec<Path> = (0..4)
+            .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 150.0, 20.0))
+            .collect();
+        let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(fill).collect(), b.iter().map(fill).collect());
+        assert_eq!(valve_frame(&mut state, &a), (1, true), "A hoãn 1 path");
+        let frames: Vec<(u64, bool)> = (0..4).map(|_| valve_frame(&mut state, &b)).collect();
+        assert_eq!(
+            frames,
+            [(3, true), (2, true), (1, true), (0, false)],
+            "B (3 path hoãn ở khung đầu) phải được tự xin tới hội tụ"
+        );
+    }
+
+    /// Mỗi khung là các `Path` mới (list đổi mọi khung, không hội tụ): van mở lại chuỗi tối đa [`MAX_CHAIN_RESTARTS`] lần
+    /// mỗi đợt, rồi chuỗi cuối dừng theo số path hoãn ở khung đầu của nó. Với `d` = 2 path hoãn mỗi khung, đợt có đúng
+    /// `1 + MAX_CHAIN_RESTARTS + d` khung, dù vẫn còn path hoãn (I-P11, không điều kiện).
+    #[test]
+    fn new_paths_every_frame_still_stop_the_valve() {
+        let mut state = PathState::new(Some(0));
+        let mut frames = 0;
+        loop {
+            let paths: Vec<Path> = (0..3)
+                .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+                .collect();
+            let requests: Vec<_> = paths.iter().map(fill).collect();
+            let (deferred, asked) = valve_frame(&mut state, &requests);
+            assert_eq!(deferred, 2);
+            frames += 1;
+            if !asked {
+                break;
+            }
+            assert!(frames < 100, "van không dừng");
+        }
+        assert_eq!(frames, 1 + MAX_CHAIN_RESTARTS as usize + 2);
+    }
+
+    /// Codex pathb3-r3 mục 1, ngoại lệ đã ghi ở 3.5 và I-P11: đợt đã dùng hết [`MAX_CHAIN_RESTARTS`] lần mở lại thì lần
+    /// đổi list kế tiếp không mở chuỗi mới. Chuỗi đang chạy bắt đầu với 1 path hoãn và đã xin 1 khung, nên ở khung đầu của
+    /// list mới van thôi xin dù list còn path hoãn. Giữ nguyên list: khung kế tiếp (do ứng dụng xin) mở đợt mới và van
+    /// lại xin tới khi hết path hoãn.
+    #[test]
+    fn a_list_change_after_the_last_restart_waits_for_the_app() {
+        let mut state = PathState::new(Some(0));
+        let fresh = |n: usize| -> Vec<Path> {
+            (0..n)
+                .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+                .collect()
+        };
+        // Khung đầu đợt rồi `MAX_CHAIN_RESTARTS` lần mở lại: mỗi khung 2 `Path` mới, hoãn 1, mỗi chuỗi xin 1 khung.
+        for f in 0..=MAX_CHAIN_RESTARTS {
+            let paths = fresh(2);
+            let requests: Vec<_> = paths.iter().map(fill).collect();
+            assert_eq!(valve_frame(&mut state, &requests), (1, true), "khung {f}");
+        }
+        // Lần đổi thứ `MAX_CHAIN_RESTARTS + 1`: list C (3 `Path` mới, hoãn 2) không mở chuỗi, chuỗi cuối đã xin đủ 1 khung.
+        let c = fresh(3);
+        let c: Vec<_> = c.iter().map(fill).collect();
+        assert_eq!(
+            valve_frame(&mut state, &c),
+            (2, false),
+            "hết lần mở lại: van thôi xin ở khung đầu của C"
+        );
+        // Khung do ứng dụng xin, cùng C: đợt mới, path hoãn tiếp tục được vẽ tới hội tụ.
+        assert_eq!(valve_frame(&mut state, &c), (1, true));
+        assert_eq!(valve_frame(&mut state, &c), (0, false));
+    }
+
+    /// Cùng tập khoá theo thứ tự khác là cùng list (dấu không phụ thuộc thứ tự): không mở chuỗi mới.
+    #[test]
+    fn reordering_the_same_paths_keeps_the_chain() {
+        let paths: Vec<Path> = (0..3)
+            .map(|i| polygon(16, 50.0 + 60.0 * i as f32, 50.0, 20.0))
+            .collect();
+        let forward: Vec<_> = paths.iter().map(fill).collect();
+        let backward: Vec<_> = paths.iter().rev().map(fill).collect();
+        let mut cache = PathCache::new();
+        frame(&mut cache, None, &forward);
+        let keys = cache.frame_keys();
+        frame(&mut cache, None, &backward);
+        assert_eq!(cache.frame_keys(), keys);
+        frame(&mut cache, None, &forward[..2]);
+        assert_ne!(cache.frame_keys(), keys, "bớt một path là list khác");
     }
 }

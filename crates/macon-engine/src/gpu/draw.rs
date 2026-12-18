@@ -10,6 +10,9 @@
 //! (`gpu/paint.rs`); không vẽ được thì tô `fill` như hình màu đặc và đếm `effects_skipped`
 //! (`Gpu::add_gradient_rect`).
 //!
+//! Path (WP-PATH) đi pipeline riêng (`BatchKind::Path`): lưới tam giác lấy từ cache (`gpu/path.rs`), đỉnh và chỉ số
+//! trong hai buffer của lớp, bản ghi màu 32 B trong buffer paint của lớp, vẽ bằng `draw_indexed` (`Gpu::add_path`).
+//!
 //! Hình có bóng (WP-SHADOW) vẽ theo thứ tự bóng ngoài → hình → bóng trong, cùng scissor; bóng đi pipeline
 //! riêng (`BatchKind::Shadow`, `gpu/shadow.rs`). Ngân sách không đủ cho hình cùng các bóng thì bỏ mọi bóng của
 //! hình và đếm `effects_skipped`; sau đó hình đi đường của hình không bóng: chỉ được vẽ khi ngân sách còn đủ cho
@@ -37,10 +40,12 @@
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
 
 use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
-use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive};
+use crate::display_list::{ClipShape, DisplayList, PathPrimitive, Primitive, RectPrimitive};
+use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
+use crate::graphics::path::offset_pixels;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
 use crate::text::TextSystem;
@@ -50,9 +55,15 @@ use super::admit::{Admit, Item, SceneHolder};
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
 use super::clip::PixelRect;
 use super::context::Gpu;
-use super::instance::{clear_value, rect_instance, rect_instance_filled, write_floats};
+use super::instance::{
+    clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
+};
 use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, encode, exceeds_frame_cap, paint_instance, write_words,
+};
+use super::path::{
+    Drawn, FrameRoom, INDEX_BYTES, PathCache, PathRequest, RECORD_BYTES, VERTEX_BYTES, frame_bytes,
+    write_mesh,
 };
 use super::plan::{
     DeclareError, FramePlan, LayerIndex, Load, PassGroup, PassWork, PlanEnv, PlanError, PlanPath,
@@ -124,6 +135,9 @@ struct LayerBuild<'a> {
     /// Instance glyph màu (atlas RGBA, pipeline riêng).
     color_bytes: Vec<u8>,
     blit_bytes: Vec<u8>,
+    /// Đỉnh path (12 B mỗi đỉnh, `gpu/path.rs`) và chỉ số path (`u32`, đã cộng gốc) của lớp.
+    path_vertices: Vec<u8>,
+    path_indices: Vec<u8>,
     /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
     /// thứ `k`). Chỉ lớp chính có (viewport không lồng).
     children: Vec<ChildLayer>,
@@ -141,7 +155,37 @@ struct LayerBuild<'a> {
     scene_live: bool,
 }
 
-impl LayerBuild<'_> {
+impl<'a> LayerBuild<'a> {
+    /// Lớp rỗng chưa dựng gì.
+    fn new(
+        text_system: Option<&'a mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+        allow_viewports: bool,
+        records_damage: bool,
+        scene_live: bool,
+    ) -> Self {
+        Self {
+            rect_bytes: Vec::new(),
+            paint_rect_bytes: Vec::new(),
+            paint: PaintLayer::default(),
+            shadow_bytes: Vec::new(),
+            glyph_bytes: Vec::new(),
+            color_bytes: Vec::new(),
+            blit_bytes: Vec::new(),
+            path_vertices: Vec::new(),
+            path_indices: Vec::new(),
+            children: Vec::new(),
+            plan: BatchPlan::default(),
+            text_system,
+            scale,
+            physical,
+            allow_viewports,
+            records_damage,
+            scene_live,
+        }
+    }
+
     /// Có đi phép nhận chỗ đầy đủ không (`scene_live`; dưới đột biến `AdmitEachPrimitive` luôn có).
     #[inline]
     fn live(&self) -> bool {
@@ -152,7 +196,7 @@ impl LayerBuild<'_> {
         self.scene_live
     }
 
-    /// Byte instance đã dựng trong lớp này (gồm buffer paint và instance bóng).
+    /// Byte instance đã dựng trong lớp này (gồm buffer paint, instance bóng, đỉnh và chỉ số path).
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
             + self.paint_rect_bytes.len()
@@ -160,7 +204,132 @@ impl LayerBuild<'_> {
             + self.shadow_bytes.len()
             + self.glyph_bytes.len()
             + self.color_bytes.len()
-            + self.blit_bytes.len()) as u64
+            + self.blit_bytes.len()
+            + self.path_vertices.len()
+            + self.path_indices.len()) as u64
+    }
+}
+
+/// Chỗ của khung cho một lưới path (`gpu/path.rs`, `FrameRoom`, 3.5) cài trên giới hạn buffer của lớp và phép nhận chỗ
+/// thật của lớp, với `here` byte đã dựng của lớp lúc hỏi. Trước hết kiểm giới hạn của device (chỉ đọc, không tác dụng
+/// phụ): buffer đỉnh hay chỉ số path của lớp vượt `max_buffer_size`, hay chỉ số đỉnh vượt `u32`, thì trả "không" và ghi
+/// `over_limit`, KHÔNG gọi phép nhận chỗ (Codex pathb3-r2 mục 2: path bị loại vì giới hạn không được làm thả tài nguyên).
+/// Sau đó xin chỗ ([`Gpu::instance_fits`]) cho `12·V + 4·I + 32` byte, có thể thả tài nguyên rảnh (ô rảnh của pool, rồi
+/// `R`) trước khi trả lời, không giữ chỗ: byte được ghi nhận khi bên gọi ghi lưới vào lớp ngay sau lần xin được nhận, nên
+/// `used()` của lớp tăng đúng ngần ấy. Kiểm chỗ ([`Gpu::instance_room`], 3.4) chỉ đọc: cùng đáp án mà không thả gì.
+struct LayerRoom<'g, 'b, 't> {
+    gpu: &'g mut Gpu,
+    build: &'b LayerBuild<'t>,
+    here: u64,
+    /// Có lần hỏi nào bị từ chối vì giới hạn buffer của lớp (không phải vì chỗ).
+    over_limit: bool,
+}
+
+impl LayerRoom<'_, '_, '_> {
+    /// Lưới `vertices` đỉnh, `indices` chỉ số có làm buffer đỉnh hay chỉ số path của lớp vượt giới hạn của device, hay chỉ
+    /// số đỉnh vượt `u32`, không (chỉ đọc). Ghi `over_limit` khi vượt.
+    fn exceeds_limits(&mut self, vertices: u64, indices: u64) -> bool {
+        let max = self.gpu.path_buffer_limit();
+        let base = self.build.path_vertices.len() as u64 / VERTEX_BYTES;
+        let vertex_bytes = (self.build.path_vertices.len() as u64)
+            .saturating_add(VERTEX_BYTES.saturating_mul(vertices));
+        let index_bytes = (self.build.path_indices.len() as u64)
+            .saturating_add(INDEX_BYTES.saturating_mul(indices));
+        let over = vertex_bytes > max
+            || index_bytes > max
+            || base.saturating_add(vertices) > u64::from(u32::MAX);
+        self.over_limit |= over;
+        over
+    }
+}
+
+impl FrameRoom for LayerRoom<'_, '_, '_> {
+    fn fits(&mut self, vertices: u64, indices: u64) -> bool {
+        !self.exceeds_limits(vertices, indices)
+            && self
+                .gpu
+                .instance_room(self.build, self.here, frame_bytes(vertices, indices))
+    }
+
+    fn admit(&mut self, vertices: u64, indices: u64) -> bool {
+        !self.exceeds_limits(vertices, indices)
+            && self
+                .gpu
+                .instance_fits(self.build, self.here, frame_bytes(vertices, indices))
+    }
+}
+
+/// Kết quả của [`Gpu::probe_path_room`] (chỉ test): đáp án, và `(byte R, byte GPU đang giữ)` trước và sau lần hỏi.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RoomProbe {
+    pub(crate) answer: bool,
+    pub(crate) before: (u64, u64),
+    pub(crate) after: (u64, u64),
+}
+
+#[cfg(test)]
+impl Gpu {
+    /// Tổng GPU mà phép nhận chỗ tính cho lớp chính rỗng, KHÔNG gồm `R`, cũng không trừ ô rảnh thả được (chỉ test):
+    /// trần GPU `base + bytes` thì `bytes` byte khung chỉ vừa khi thả `R`.
+    pub(crate) fn path_room_base(&self) -> u64 {
+        self.acct
+            .reserved_gpu
+            .saturating_add(self.held_without_scene())
+            .saturating_add(self.acct.pending_instance)
+    }
+
+    /// Móc test của [`LayerRoom`] (WP-PATH 3.4): hỏi chỗ cho lưới `vertices` đỉnh, `indices` chỉ số của một path ở lớp
+    /// chính rỗng (`R` sống nếu đang giữ, như `draw_frame`) bằng `FrameRoom::fits` (`admit = false`: path bị hoãn chỉ kiểm
+    /// chỗ) hay `FrameRoom::admit`, ngoài khung.
+    pub(crate) fn probe_path_room(
+        &mut self,
+        vertices: u64,
+        indices: u64,
+        admit: bool,
+    ) -> RoomProbe {
+        let state = |gpu: &Self| (gpu.targets.scene_bytes(), gpu.gpu_bytes_held());
+        let before = state(self);
+        let live = self.targets.scene_bytes() > 0;
+        let build = LayerBuild::new(None, 1.0, (1, 1), true, false, live);
+        let mut room = LayerRoom {
+            gpu: self,
+            build: &build,
+            here: 0,
+            over_limit: false,
+        };
+        let answer = if admit {
+            room.admit(vertices, indices)
+        } else {
+            room.fits(vertices, indices)
+        };
+        RoomProbe {
+            answer,
+            before,
+            after: state(self),
+        }
+    }
+
+    /// Móc test của [`Gpu::add_path`] (WP-PATH 3.5): vẽ `path` vào lớp chính rỗng cỡ `physical` ở scale 1 (`R` sống nếu
+    /// đang giữ, như `draw_frame`), ngoài khung, trong một khung path riêng không submit. `answer`: path được ghi vào lớp.
+    pub(crate) fn probe_add_path(
+        &mut self,
+        path: &PathPrimitive,
+        physical: (u32, u32),
+    ) -> RoomProbe {
+        let state = |gpu: &Self| (gpu.targets.scene_bytes(), gpu.gpu_bytes_held());
+        let before = state(self);
+        let live = self.targets.scene_bytes() > 0;
+        let mut build = LayerBuild::new(None, 1.0, physical, true, false, live);
+        self.path.begin_frame();
+        self.add_path(&mut build, path, PixelRect::full(physical));
+        self.path.end_frame(1.0, physical);
+        self.path.discarded();
+        RoomProbe {
+            answer: !build.path_indices.is_empty(),
+            before,
+            after: state(self),
+        }
     }
 }
 
@@ -173,6 +342,8 @@ struct BuiltLayer {
     glyph_bytes: Vec<u8>,
     color_bytes: Vec<u8>,
     blit_bytes: Vec<u8>,
+    path_vertices: Vec<u8>,
+    path_indices: Vec<u8>,
     plan: BatchPlan,
 }
 
@@ -235,7 +406,7 @@ fn plan_path(decision: Decision, physical: (u32, u32)) -> PlanPath {
 }
 
 impl BuiltLayer {
-    /// Byte instance của lớp, gồm buffer paint và instance bóng (bản CPU và buffer GPU cùng cỡ).
+    /// Byte instance của lớp, gồm buffer paint, instance bóng, đỉnh và chỉ số path (bản CPU và buffer GPU cùng cỡ).
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
             + self.paint_rect_bytes.len()
@@ -243,7 +414,9 @@ impl BuiltLayer {
             + self.shadow_bytes.len()
             + self.glyph_bytes.len()
             + self.color_bytes.len()
-            + self.blit_bytes.len()) as u64
+            + self.blit_bytes.len()
+            + self.path_vertices.len()
+            + self.path_indices.len()) as u64
     }
 }
 
@@ -372,6 +545,8 @@ impl Gpu {
         }
         // Trần stop gradient tính cho cả khung (mọi lớp: lớp chính và nội dung viewport).
         self.paint.begin_frame();
+        // Công tessellation và ghim cache path tính cho cả khung (mọi lớp), như trần stop.
+        self.path.begin_frame();
         // Bóng đã vẽ: lần vẽ lại của cùng lần thử (atlas glyph đầy) chỉ đếm lần vẽ sau, như `effects_skipped`.
         self.work.shadows = 0;
         self.work.effects_degraded = 0;
@@ -386,6 +561,7 @@ impl Gpu {
         let scene_live = retained && self.holds_scene();
         let (built, children) =
             self.build_layer(list, text_system, scale, physical, true, scene_live);
+        self.path.end_frame(scale, physical);
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
         let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
@@ -940,23 +1116,14 @@ impl Gpu {
         allow_viewports: bool,
         scene_live: bool,
     ) -> (BuiltLayer, Vec<ChildLayer>) {
-        let mut build = LayerBuild {
-            rect_bytes: Vec::new(),
-            paint_rect_bytes: Vec::new(),
-            paint: PaintLayer::default(),
-            shadow_bytes: Vec::new(),
-            glyph_bytes: Vec::new(),
-            color_bytes: Vec::new(),
-            blit_bytes: Vec::new(),
-            children: Vec::new(),
-            plan: BatchPlan::default(),
+        let mut build = LayerBuild::new(
             text_system,
             scale,
             physical,
             allow_viewports,
-            records_damage: allow_viewports && self.attempt_level.counts(),
+            allow_viewports && self.attempt_level.counts(),
             scene_live,
-        };
+        );
         self.add_list(&mut build, list, PixelRect::full(physical));
         let LayerBuild {
             rect_bytes,
@@ -966,6 +1133,8 @@ impl Gpu {
             glyph_bytes,
             color_bytes,
             blit_bytes,
+            path_vertices,
+            path_indices,
             children,
             plan,
             ..
@@ -978,6 +1147,8 @@ impl Gpu {
             glyph_bytes,
             color_bytes,
             blit_bytes,
+            path_vertices,
+            path_indices,
             plan,
         };
         (built, children)
@@ -1007,6 +1178,8 @@ impl Gpu {
             glyph_bytes,
             color_bytes,
             blit_bytes,
+            path_vertices,
+            path_indices,
             plan,
         } = built;
         let samples = target.samples;
@@ -1031,9 +1204,16 @@ impl Gpu {
             + shadow_bytes.len()
             + glyph_bytes.len()
             + color_bytes.len()
-            + blit_bytes.len()) as u64;
-        if !paint.bytes.is_empty() {
+            + blit_bytes.len()
+            + path_vertices.len()
+            + path_indices.len()) as u64;
+        // Buffer paint có thể chỉ chứa bản ghi path: pipeline gradient chỉ tạo khi lớp có hình gradient, pipeline path
+        // khi lớp có lưới (I-P1: list không path không tạo pipeline path).
+        if !paint_rect_bytes.is_empty() {
             self.paint.ensure_pipeline(&self.core.device, samples);
+        }
+        if !path_indices.is_empty() {
+            self.paint.ensure_path_pipeline(&self.core.device, samples);
         }
         if !shadow_bytes.is_empty() {
             self.shadow.ensure_pipeline(&self.core.device, samples);
@@ -1065,7 +1245,7 @@ impl Gpu {
                 |gpu| {
                     (
                         gpu.instance_buffers("paint rect instances", &paint_rect_bytes),
-                        gpu.paint_bind_group(&paint.bytes, samples),
+                        gpu.paint_bind_group(&paint.bytes),
                     )
                 },
             )
@@ -1084,6 +1264,25 @@ impl Gpu {
                         &shadow_bytes,
                         BYTES_PER_SHADOW,
                     )
+                },
+            )
+        };
+        // Lớp không có path: không buffer (hai `Vec` rỗng). Một buffer đỉnh và một buffer chỉ số cho cả lớp: phép nhận
+        // chỗ của path đã giữ mỗi buffer `<= max_buffer_size` (`Gpu::add_path`).
+        let path_buffers = if path_indices.is_empty() {
+            None
+        } else {
+            self.timed(
+                |work| &mut work.upload_ns,
+                |gpu| {
+                    Some((
+                        gpu.path_buffer(
+                            "path vertices",
+                            &path_vertices,
+                            wgpu::BufferUsages::VERTEX,
+                        ),
+                        gpu.path_buffer("path indices", &path_indices, wgpu::BufferUsages::INDEX),
+                    ))
                 },
             )
         };
@@ -1140,7 +1339,7 @@ impl Gpu {
                             &paint_group,
                             self.paint.pipeline(samples),
                         ) {
-                            pass.set_pipeline(&paint.pipeline);
+                            pass.set_pipeline(paint);
                             pass.set_bind_group(0, group, &[]);
                             buffers.draw(&mut pass, range);
                         }
@@ -1158,6 +1357,19 @@ impl Gpu {
                             pass.set_pipeline(pipeline);
                             pass.set_bind_group(0, &self.text.bind_group, &[]);
                             buffers.draw(&mut pass, range);
+                        }
+                    }
+                    (BatchKind::Path, _, _) => {
+                        if let (Some((vertices, indices)), Some(group), Some(pipeline)) = (
+                            &path_buffers,
+                            &paint_group,
+                            self.paint.path_pipeline(samples),
+                        ) {
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, group, &[]);
+                            pass.set_vertex_buffer(0, vertices.slice(..));
+                            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(range, 0, 0..1);
                         }
                     }
                     _ => {}
@@ -1393,6 +1605,7 @@ impl Gpu {
                         build.records_damage = true;
                     }
                 }
+                Primitive::Path(path) => self.add_path(build, path, clip),
             }
         }
     }
@@ -1421,6 +1634,24 @@ impl Gpu {
                     return false;
                 }
             }
+        }
+    }
+
+    /// Phép KIỂM chỉ đọc của [`Gpu::instance_fits`] (WP-PATH 3.4, `FrameRoom::fits` của path bị hoãn): trả đúng đáp án
+    /// mà `instance_fits` sẽ trả cho cùng `bytes`, nhưng không thả gì (không thả `R`, không thả ô rảnh của pool, không đọc
+    /// `R`). Đáp án của phép nhận chỗ đơn điệu theo phần giữ, và phép nhận chỗ chỉ thả khi còn thiếu chỗ GPU, nên đáp án
+    /// bằng phép so với phần giữ đã trừ mọi byte mà thang thả ô rảnh sẽ thả (`TargetPool::idle_reclaimable`). `R` thả được
+    /// nên không tính: "chỉ vừa khi thả `R`" (`Admission::FitsAfterShed`) là vừa, như phép nhận chỗ. Nhánh `R` sống so như
+    /// `Admit` (`Accounting::fits`), nhánh `R` vắng so như phép trước E-D3 (`Accounting::headroom`).
+    fn instance_room(&self, build: &LayerBuild<'_>, here: u64, bytes: u64) -> bool {
+        let held = self.held_without_scene().saturating_sub(
+            self.targets
+                .idle_reclaimable(self.samples, &self.frame_pins),
+        );
+        if build.live() {
+            self.acct.fits(held, here, Demand::instance(bytes))
+        } else {
+            self.acct.headroom(held, here) >= bytes
         }
     }
 
@@ -1630,12 +1861,142 @@ impl Gpu {
         Some([solid[0], solid[1], solid[2], solid[3]])
     }
 
-    /// Buffer paint (`STORAGE`, chỉ đọc ở fragment) của một lớp và bind group của nó, theo layout của biến thể
-    /// `samples` mẫu của pipeline gradient; `None` nếu lớp không có gradient hoặc biến thể đó chưa có. Buffer tính
-    /// vào `buffers_created`.
-    fn paint_bind_group(&self, bytes: &[u8], samples: u32) -> Option<wgpu::BindGroup> {
+    /// Một path của lớp (WP-PATH 3.8, 3.12, 3.15), theo thứ tự: dịch hợp lệ và cull (`PathCache::screen`); device có
+    /// storage buffer ở fragment; buffer paint của lớp còn chỗ cho bản ghi 32 B; cache (tessellate trong công của khung,
+    /// rồi [`LayerRoom`]: buffer đỉnh và chỉ số của lớp không vượt `max_buffer_size`, kiểm TRƯỚC khi xin chỗ
+    /// `12·V + 4·I + 32` byte bằng phép nhận chỗ của lớp). Vẽ thì ghi đỉnh (đã dịch), chỉ số, bản ghi màu và báo hộp bao lưới đã dịch cho damage;
+    /// không vẽ thì đếm theo 3.15 và báo `None`. Gradient chưa vẽ trên path ở bản này: tô `color`, `effects_skipped += 1`.
+    fn add_path(&mut self, build: &mut LayerBuild<'_>, path: &PathPrimitive, clip: PixelRect) {
+        let b = clip.pixel_box();
+        let request = PathRequest {
+            path: &path.path,
+            style: path.style,
+            scale: build.scale,
+            offset: path.offset,
+            scissor: [b.x0, b.y0, b.x1, b.y1].map(|v| v as f32),
+        };
+        // Cache ra khỏi `self` trong lúc vẽ: phép nhận chỗ của lớp cần `&mut self`. `PathCache::new` không cấp phát.
+        let mut cache = std::mem::replace(&mut self.path.cache, PathCache::new());
+        let quad = self.place_path(build, path, &request, &mut cache, clip);
+        self.path.cache = cache;
+        self.record_leaf(build, || quad.and_then(|q| quad_box(q, clip.pixel_box())));
+    }
+
+    /// Phần quyết định của [`Gpu::add_path`]; trả quad `[x, y, rộng, cao]` (pixel) của hộp bao lưới đã dịch nếu vẽ.
+    fn place_path(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        path: &PathPrimitive,
+        request: &PathRequest<'_>,
+        cache: &mut PathCache,
+        clip: PixelRect,
+    ) -> Option<[f32; 4]> {
+        if let Some(early) = cache.screen(request) {
+            return self.path_not_drawn(early);
+        }
+        // Bản ghi màu nằm trong buffer paint: device không có storage buffer thì không vẽ được cả màu đặc (3.8).
+        if !self.paint.supported() {
+            self.acct.diagnostics.paths_dropped += 1;
+            return None;
+        }
+        // Kiểm trước tessellation: path không vẽ được thì không tốn công lưới.
+        if build.paint.len().saturating_add(RECORD_BYTES) > self.paint.byte_cap() {
+            self.acct.diagnostics.paths_dropped += 1;
+            self.path.room_drops += 1;
+            return None;
+        }
+        let here = build.used();
+        // Đã sàng lọc ở đầu hàm: không sàng lọc lại.
+        let mut room = LayerRoom {
+            gpu: self,
+            build: &*build,
+            here,
+            over_limit: false,
+        };
+        let drawn = cache.draw_screened(request, &mut room);
+        let over_limit = room.over_limit;
+        let cached = match drawn {
+            Drawn::Mesh(cached) => cached,
+            // Từ chối vì giới hạn buffer của lớp (đã kiểm trước phép nhận chỗ): giới hạn device, tất định theo list, không
+            // `over_budget` (3.5); góp `drop_mark` vì chỗ còn lại phụ thuộc các path trước trong lớp.
+            Drawn::Refused if over_limit => {
+                self.acct.diagnostics.paths_dropped += 1;
+                self.path.room_drops += 1;
+                return None;
+            }
+            other => return self.path_not_drawn(other),
+        };
+        let mesh = cached.mesh();
+        let indices = mesh.indices.len() as u64;
+        // `LayerRoom` đã kiểm buffer của lớp và chỉ số đỉnh không vượt `u32` cho đúng lưới này, trước khi nhận chỗ.
+        let base = build.path_vertices.len() as u64 / VERTEX_BYTES;
+        if indices == 0 {
+            return None;
+        }
+        let color = match path.paint.as_deref() {
+            None => path.color,
+            // Gán thẳng `Some(Solid(c))` vào trường công khai: vẽ như `color = c`, không đếm (3.8).
+            Some(Paint::Solid(color)) => *color,
+            Some(_) => {
+                self.acct.diagnostics.effects_skipped += 1;
+                path.color
+            }
+        };
+        let [r, g, b, a] = linear_rgba(color);
+        let record = build.paint.push_record([r * a, g * a, b * a, a], None);
+        let offset = offset_pixels(path.offset, build.scale);
+        write_mesh(
+            mesh,
+            offset,
+            build.physical,
+            record,
+            base as u32,
+            &mut build.path_vertices,
+            &mut build.path_indices,
+        );
+        build.plan.push(BatchKind::Path, indices as u32, clip);
+        let [x0, y0, x1, y1] = cached.bounds();
+        Some([
+            (f64::from(x0) + offset[0]) as f32,
+            (f64::from(y0) + offset[1]) as f32,
+            x1 - x0,
+            y1 - y0,
+        ])
+    }
+
+    /// Byte tối đa của buffer đỉnh hay buffer chỉ số path của một lớp: `max_buffer_size` của device (test hạ được qua
+    /// `PathState::buffer_limit`).
+    fn path_buffer_limit(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(limit) = self.path.buffer_limit {
+            return limit;
+        }
+        self.core.device.limits().max_buffer_size
+    }
+
+    /// Đếm một path không vẽ theo 3.15 (cull: không đếm); trả `None` cho damage.
+    fn path_not_drawn(&mut self, drawn: Drawn<'_>) -> Option<[f32; 4]> {
+        let d = &mut self.acct.diagnostics;
+        match drawn {
+            Drawn::Culled | Drawn::Mesh(_) => {}
+            // Thiếu ngân sách (lưới hay công quá lớn, hay không vừa chỗ của khung): như hình không vừa ngân sách.
+            Drawn::Failed(Error::Budget(_)) | Drawn::Refused => {
+                d.paths_dropped += 1;
+                d.over_budget += 1;
+            }
+            // Lỗi tất định theo list (`InvalidPath`): không `over_budget`, offscreen vẫn `Ok`.
+            Drawn::Failed(_) => d.paths_dropped += 1,
+            Drawn::Deferred => d.paths_deferred += 1,
+        }
+        None
+    }
+
+    /// Buffer paint (`STORAGE`, chỉ đọc ở fragment) của một lớp và bind group của nó, theo layout dùng chung của
+    /// pipeline gradient và path; `None` nếu lớp không có gradient hay bản ghi path, hoặc chưa có pipeline nào dùng
+    /// layout. Buffer tính vào `buffers_created`.
+    fn paint_bind_group(&self, bytes: &[u8]) -> Option<wgpu::BindGroup> {
         use wgpu::util::DeviceExt;
-        let pipeline = self.paint.pipeline(samples).filter(|_| !bytes.is_empty())?;
+        let layout = self.paint.layout().filter(|_| !bytes.is_empty())?;
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1652,13 +2013,28 @@ impl Gpu {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("paint buffer"),
-                    layout: &pipeline.layout,
+                    layout,
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
                         resource: buffer.as_entire_binding(),
                     }],
                 }),
         )
+    }
+
+    /// Một buffer `usage` chứa `bytes` (đỉnh hay chỉ số path của lớp, không rỗng); tính vào `buffers_created`.
+    fn path_buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        use wgpu::util::DeviceExt;
+        self.acct
+            .buffers_created
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.core
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage,
+            })
     }
 
     /// Instance chia thành nhiều buffer, mỗi buffer không vượt `max_buffer_size` của device.
