@@ -587,7 +587,10 @@ impl PathCache {
     }
 
     /// Mức áp lực bộ nhớ; hành động chỉ khi chuyển mức: `Low` thu hồi mọi mục không dùng ở khung gần nhất,
-    /// `Hidden` xoá hết.
+    /// `Hidden` xoá hết và trả cả vùng cấp phát của hai bảng (`HashMap::clear` giữ vùng đó).
+    ///
+    /// Lịch sử hoãn **không** được giữ qua lần chuyển sang `Hidden`: cache trống nên mọi path lại trượt, cận hội tụ
+    /// đếm lại từ khung đầu sau đó (3.5, điều kiện 2), và path từng bị hoãn lại đợi đủ [`DEFER_MAX`] khung như path mới.
     pub(crate) fn set_pressure(&mut self, pressure: MemoryPressure) {
         if pressure == self.pressure {
             return;
@@ -596,7 +599,10 @@ impl PathCache {
         match pressure {
             MemoryPressure::Low => self.evict_to(0),
             MemoryPressure::Hidden => {
-                self.entries.clear();
+                self.entries = HashMap::new();
+                self.deferrals = HashMap::new();
+                self.starved = None;
+                self.held = 0;
                 self.bytes = 0;
             }
             _ => {}
