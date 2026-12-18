@@ -2891,7 +2891,9 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     b6, hoàn; `REMOTE_EXIT=0` là mã của lệnh cuối; `ORIG_LEFT=0`). `pathb6-mut1` (trước `3d2f942`): đối chứng qua; 5/6 bị bắt,
     **M4 sống**. Phân tích M4 (`draw.rs` gửi bộ chọn số mẫu 1 dù pass gốc 4): ở khung 4 mẫu ổn định, `content_samples` của
     `R` ghi theo kế hoạch thật (4) nên luật I-10 (`content_samples != samples` ⇒ F) vẫn đúng; lỗi chỉ lộ ở khung chuyển 1 → 4
-    mẫu. Thêm lịch "Auto, chuyển" vào test P (`3d2f942`). `pathb6-mut2`: đối chứng 4/4 qua; **6/6 bị bắt**:
+    mẫu. Thêm lịch "Auto, chuyển" vào test P (`3d2f942`). `pathb6-mut2`: đối chứng 4/4 qua; cả 6 làm test đỏ, nhưng theo
+    6.5 chỉ **4/6 bị bắt bởi assertion của test** (M1, M2, M5, M6); M3, M4 chỉ bị `debug_assert` bắt, là **2 khoảng trống**
+    (sửa ở b6 fix1; bản đầu ghi nhầm "6/6 bị bắt"; lượt release của fix1 cho thấy assertion của test bắt M3, M4):
     - M1 biên damage là hộp điểm điều khiển nhân scale (PA-19) ⇒ test segment đỏ: `raw` `[(11,11)–(49,31), (18,20)–(72,44)]`
       thay vì `[(7,7)–(53,38), (15,13)–(76,51)]`.
     - M2 segment đổi nội dung làm bẩn biên cả segment ⇒ test segment đỏ (`(7,4)–(125,38)`, `(15,4)–(125,51)`).
@@ -2902,7 +2904,7 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     - M6 bộ vẽ giữ `R` bỏ attachment (vẽ 1 mẫu) ⇒ test `R` 4 mẫu đỏ (`X4`, bước 1, lệch 204) và test P đỏ (`Auto`, path chỉ
       trong viewport, khung 1, lệch 178).
     Lưu ý: M3, M4 bị bắt qua `debug_assert` của kiểm kế hoạch trước khi tới phép so đường của test; ở bản build tắt
-    `debug_assert` chưa kiểm test có bắt không.
+    `debug_assert` chưa kiểm test có bắt không (đã kiểm ở b6 fix1).
   - **A/B `rt1_ab` (6.3, I-P1)**, kit của b5 fix3 (chỉ đổi nhãn): ba cây `git archive` ngoài repo (`origin/main` `fc9f00a`;
     nhánh `3d2f942` ở `Off`; cùng commit vá hai dòng test đo sang `Auto`), mỗi cây hai đồng hồ (thật, `tick`) và một lượt
     `main` thứ hai; lượt `pathb6-ab1` (`REMOTE_EXIT=0`, 8/8 lượt `2 passed`). **Mọi cột giống `main` ở `Off` và `Auto`, cả hai
@@ -2921,8 +2923,8 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     phí so sánh" (giữ `Path`/`clone` thì không so theo đoạn; dựng lại cùng nội dung thì so theo đoạn và tessellate lại).
     `RELEASE_NOTES.md` không đổi (không đổi hành vi thấy được).
   - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb6-red1`–`red5` (101, lỗi của test như trên), `pathb6-dbg1`,
-    `pathb6-dbg2` (101, bản in chẩn đoán, đã bỏ), `pathb6-red6` (0), `pathb6-mut1` (0 do lệnh cuối; 5/6), `pathb6-mut2` (0 do
-    lệnh cuối; 6/6), `pathb6-ab1` (0), `pathb6-sum1` (0, chỉ đọc lại kết quả `ab1`), `pathb6-gate1` (0).
+    `pathb6-dbg2` (101, bản in chẩn đoán, đã bỏ), `pathb6-red6` (0), `pathb6-mut1` (0 do lệnh cuối; 5/6 làm đỏ), `pathb6-mut2` (0 do
+    lệnh cuối; 6/6 làm đỏ, 4/6 bởi assertion của test), `pathb6-ab1` (0), `pathb6-sum1` (0, chỉ đọc lại kết quả `ab1`), `pathb6-gate1` (0).
   - **Gate.** `pathb6-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `3d2f942`, trước commit ghi mục này, chỉ khác
     `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
     `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
