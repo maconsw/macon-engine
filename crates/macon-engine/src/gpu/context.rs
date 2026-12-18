@@ -807,8 +807,8 @@ impl Gpu {
     }
 
     /// Đặt mức MSAA mà các lần vẽ sau dùng và tạo biến thể số mẫu của pass không path cho bốn pipeline tạo sớm (WP-MSAA
-    /// 3.8). `Auto` chỉ tạo biến thể 1 mẫu ở đây: biến thể 4 mẫu tạo lười ở khung đầu tiên cấp attachment cho một pass có
-    /// path (`Gpu::ensure_scene_pipelines`); gradient, path và bóng tạo lười ở pass đầu cần chúng. Gọi khi tạo bộ vẽ, sau khi
+    /// 3.8). `Auto` chỉ tạo biến thể 1 mẫu ở đây: biến thể 4 mẫu tạo lười ở khung đầu tiên cấp được mọi attachment cho các
+    /// pass có path, sau lần cấp cuối (`Gpu::ensure_scene_pipelines`); gradient, path và bóng tạo lười ở pass đầu cần chúng. Gọi khi tạo bộ vẽ, sau khi
     /// `require_msaa` đã chấp nhận định dạng đích.
     pub(crate) fn set_msaa(&mut self, msaa: Msaa) {
         let samples = requested_samples(msaa, false);

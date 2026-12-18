@@ -670,8 +670,8 @@ impl Gpu {
     /// trong pass của nó (WP-MSAA 3.3). Xin chỗ cho CẢ nhóm qua [`Gpu::grant_attachments`], với byte instance của lớp chính
     /// `root`; không đủ: rỗng và 1 mẫu cho cả khung. `Off`: trả ngay, không đặt cờ lớp (như trước WP-PATH b5). Khung không
     /// path ở `Auto`: chỉ đặt cờ cho từng lớp (vector cờ dùng lại qua khung, chỉ cấp phát khi số lớp vượt dung lượng đã có),
-    /// không hỏi ngân sách, không cấp attachment. Có cấp: tạo biến thể nhiều mẫu của pipeline tạo sớm nếu chưa có (`Auto`,
-    /// WP-PATH 3.10).
+    /// không hỏi ngân sách, không cấp attachment. Cấp được CẢ nhóm: tạo biến thể nhiều mẫu của pipeline tạo sớm nếu chưa có
+    /// (`Auto`, WP-PATH 3.10), SAU lần cấp cuối; thiếu chỗ hay một lần cấp lỗi thì không tạo.
     fn msaa_attachments(
         &mut self,
         children: &[ChildLayer],
@@ -709,7 +709,6 @@ impl Gpu {
         if choice == SampleChoice::Single {
             return (Vec::new(), 1);
         }
-        self.ensure_scene_pipelines(requested_samples(msaa, true));
         let mut attachments = Vec::with_capacity(descs.len());
         for (index, desc) in descs.into_iter().enumerate() {
             let created = self.targets.created();
@@ -731,6 +730,8 @@ impl Gpu {
             }
             attachments.push(MsaaAttachment { desc, slot });
         }
+        // Chỉ khi đã cấp được CẢ nhóm: nhánh thiếu chỗ và nhánh cấp lỗi ở trên không tạo pipeline 4 mẫu nào.
+        self.ensure_scene_pipelines(requested_samples(msaa, true));
         (attachments, pass_samples(msaa, choice, root_path))
     }
 
