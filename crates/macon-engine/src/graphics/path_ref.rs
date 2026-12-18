@@ -2114,7 +2114,8 @@ mod tests {
     /// (`path::offset_pixels`, cùng hàm bộ vẽ dùng, làm tròn về lưới 1/256 px) vào đỉnh pixel (`f64`) **trước** khi đổi
     /// NDC, nên GPU snap đỉnh đã dịch. Trên mọi lưới của [`fill_cases`] (gồm hai ca 705, 1767) dịch theo
     /// [`ODD_OFFSETS`], tập lần có mẫu bội > 1 (4 mẫu chuẩn và tâm) đúng bằng [`KNOWN_ODD_OFFSET_OVERLAPS`]: I-P8 chỉ
-    /// khẳng định ở `offset = 0`.
+    /// khẳng định ở `offset = 0`. PM đã quyết 2026-12-18: chấp nhận giới hạn này (theo dõi bằng issue); test giữ các ca tái
+    /// hiện và đỏ khi tập đổi, kể cả khi ca nào hết chồng.
     #[test]
     fn fill_overlaps_at_odd_offsets_are_the_recorded_ones() {
         let cases = fill_cases();

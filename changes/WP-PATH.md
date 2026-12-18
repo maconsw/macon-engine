@@ -1947,8 +1947,9 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
        đều không bỏ được loại này. Làm theo phương án lùi đã ghi: giữ làm tròn 1/256 px (bỏ được 3 ca do snap), test thành
        `fill_overlaps_at_odd_offsets_are_the_recorded_ones` (tập đúng `(272, 0,1 px, [1, 0])`, `(614, (−2,6; 0,7), [1, 0])`,
        `(1623, 1/3 px, [0, 1])` theo `[X4, Off]`), phát biểu I-P8 ở `RELEASE_NOTES.md`, `SDK.md` và doc `Path::fill_mesh`,
-       `offset_pixels` chỉ cho `offset = 0` kèm số đo dịch lẻ (3 trên 8.000 lần dịch). **Cần PM chọn:** giữ vậy; làm tròn dịch về
-       pixel nguyên (I-P8 như ở `offset = 0`, đổi lại lệch tới 0,5 px khi cuộn); hay lọc thêm phần chồng cùng hướng (việc lớn).
+       `offset_pixels` chỉ cho `offset = 0` kèm số đo dịch lẻ (3 trên 8.000 lần dịch). **PM đã quyết 2026-12-18: chấp nhận, theo
+       dõi bằng issue** (giữ vậy; không làm tròn dịch về pixel nguyên, không lọc thêm phần chồng cùng hướng; phạm vi bảo đảm ghi ở
+       `SDK.md`, `RELEASE_NOTES.md`, b3 fix1).
   - **A/B `rt1_ab` (I-P1).** Hai cây `git archive` (`origin/main` `78b0fb4` và HEAD `554193c`), cùng một `rt1_ab.rs` tạm in
     `last_frame_stats()` và `resource_stats()` sau mỗi ca (API công khai, mức `Counters`; không commit); lệnh
     `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1 &&
