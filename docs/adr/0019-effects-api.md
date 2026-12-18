@@ -5,7 +5,7 @@
 - **Phạm vi:**
   - API công khai để ứng dụng (và macon-ui) yêu cầu: tô gradient cho hình chữ nhật, bóng ngoài/bóng trong giải tích của hình chữ nhật bo góc, lớp (`Primitive::Layer`) với độ mờ cả nhóm và danh sách hiệu ứng (`Blur`, `DropShadow`, `Backdrop`, `ColorMatrix`, `Noise`, `Refraction`), preset kính `BackdropFilter::glass(..)`.
   - Với mỗi kiểu: chữ ký đề xuất, ngữ nghĩa (đơn vị dp, quy ước σ), giới hạn, lỗi, **phương án lùi bắt buộc** (ADR 0015 QĐ-6, QĐ-10, QĐ-15), bộ đếm, nhóm API theo ADR 0018 QĐ-13, ví dụ dùng.
-  - **Ngoài phạm vi:** cài đặt GPU (pass, shader, pool, kế hoạch pass: ADR 0015 QĐ-7..QĐ-15 và các WP của `ENGINE-FX-PLAN`), `render_to_texture` (ADR 0013 4.3, xem Q21), bản đồ dịch chuyển bằng texture cho `Refraction` (`with_displacement`, hoãn: QĐ-7, Q23), clip bo góc/path cho `ClipGroup`, biến đổi hình học (transform), hiệu ứng tuỳ biến do ứng dụng viết shader.
+  - **Ngoài phạm vi:** cài đặt GPU (pass, shader, pool, kế hoạch pass: ADR 0015 QĐ-7..QĐ-15 và các WP của `ENGINE-FX-PLAN`), `render_to_texture` (ADR 0013 4.3, xem Q21), bản đồ dịch chuyển bằng texture cho `Refraction` (`with_displacement`, hoãn: QĐ-7, Q23), clip bo góc/path cho `ClipGroup`, biến đổi hình học (transform), hiệu ứng tuỳ biến do ứng dụng viết shader, và `Primitive::Path`. Path (tô, nét, `Paint` trên path, lỗi lúc vẽ) được mô tả ở kế hoạch `changes/WP-PATH.md` (3.1, 3.8, 3.15; chưa có mã): `PathPrimitive` theo mẫu `RectPrimitive` (`color` là màu lùi khi có `paint`); path không vẽ được thì bị bỏ và đếm `Diagnostics::paths_dropped`, gradient lùi về `color` thì đếm `effects_skipped`; offscreen trả `Error::Budget` khi thiếu ngân sách hoặc lưới quá lớn.
 - **Liên quan:** ADR 0013 (Texture API, **Chấp nhận** 2026-12-14), ADR 0015 (hợp đồng tài nguyên GPU và hạ tầng đích vẽ dùng chung, **Chấp nhận** 2026-12-14), ADR 0017 (Retained UI và Incremental Rendering, **Chấp nhận** 2026-12-13), PR #101 (E-D1: `Primitive::Segment`, `SegmentKey`, `MAX_SEGMENT_DEPTH`, kẹp độ sâu lúc dựng; **đã merge** vào `main` ở `4254b50`, QĐ-3 và QĐ-4 dựa trên nó), ADR 0018 (Web platform, **Chấp nhận** 2026-12-14; đã merge vào `main` qua PR #100 ở `0ca9067`, văn bản trùng bản `9c2e8f5` đã đọc lúc soạn).
 - **Số hiệu:** 0019. ADR 0015 (phạm vi, dòng "API hiệu ứng công khai là ADR sau (kế hoạch PM gọi là ADR 0018)") và ADR 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") nhắc ADR này bằng số cũ 0018; số 0018 đã cấp cho ADR Web platform (PR #100), bản ADR 0018 ghi số 0019 giữ cho ADR này. Xem mục 11, mâu thuẫn M-1.
 - **Nguồn kế hoạch:** `ENGINE-FX-PLAN.md` của PM (ngoài repo, 2026-12-13): hàng ADR-FX (mục 4.0), mục 4.1–4.8, 5, 6, 8 (D-1..D-12).
@@ -110,7 +110,7 @@ Ngữ nghĩa:
 - **`fill` giữ nguyên tên và kiểu** (`Color`). Khi `paint` là `None`, hình tô `fill` như hôm nay. Khi có `paint`, `fill` **không** được vẽ mà là **màu lùi** của paint (QĐ-8). `with_paint(Paint::Solid(c))` chuẩn hoá thành `fill = c`, `paint = None`, nên chỉ có một cách biểu diễn màu đặc.
 - **Paint chỉ áp cho nền**; viền vẫn là `Border { width, color }`.
 - **Bóng ngoài** (`shadow`): ngữ nghĩa CSS `box-shadow` không `inset`. Hình bóng là rect bo góc dịch `offset`, nới `spread` mỗi cạnh (âm thì co), bán kính `max(0, r + spread)` (CSS có công thức riêng khi `r < |spread|`; khác biệt này **chưa so**, ghi vào tài liệu), mờ Gaussian σ, màu `color`. Bóng **bị cắt bỏ trong vùng của chính hình** (không vẽ dưới hình), như CSS, nên hình nền trong suốt vẫn không thấy bóng của chính nó. Vẽ ngay trước nền của hình, cùng vị trí trong thứ tự vẽ.
-- **Bóng trong** (`inner_shadow`): ngữ nghĩa CSS `inset`. Vẽ trên nền, dưới viền; chỉ trong hình; hình "lỗ" là rect co `spread`, bán kính `max(0, r − spread)`, dịch `offset`.
+- **Bóng trong** (`inner_shadow`): ngữ nghĩa CSS `inset`. Vẽ ngay sau hình, cắt theo vùng bên trong viền (không viền: cả hình); hình "lỗ" là rect co `spread`, bán kính `max(0, r − spread)`, dịch `offset`.
 - **Đúng tối đa MỘT bóng ngoài và MỘT bóng trong mỗi hình** (`Option`, Q14). Nhiều bóng: thêm hình trong suốt chỉ mang bóng (ví dụ ở mục 5). Danh sách bóng (`with_shadows`) **không** thuộc ADR này; muốn thêm thì cần quyết định mới của chủ dự án.
 - Tính **giải tích** trong shader, không texture (kế hoạch WP-SHADOW); không cần `Layer`.
 
@@ -386,27 +386,29 @@ pub struct RectPrimitive {
     /// Gradient của nền. `None`: tô `fill`. `with_paint` không bao giờ đặt `Paint::Solid` (chuẩn hoá
     /// vào `fill`); trường công khai vẫn gán thẳng được, nên lúc vẽ `Some(Paint::Solid(c))` được xử lý
     /// như `fill = c` (chuẩn hoá lại, không lỗi).
-    pub paint: Option<Paint>,
-    pub shadow: Option<BoxShadow>,
-    pub inner_shadow: Option<BoxShadow>,
+    pub paint: Option<Arc<Paint>>,              // `Arc`: clone của hình không cấp phát
+    pub shadow: Option<Arc<BoxShadow>>,
+    pub inner_shadow: Option<Arc<BoxShadow>>,
 }
 impl RectPrimitive {
     // new, rounded, bordered, effective_* giữ nguyên chữ ký.
     /// Tô nền bằng `paint`. `Paint::Solid(c)` ⇒ `fill = c`, `paint = None`.
     #[must_use] pub fn with_paint(self, paint: impl Into<Paint>) -> Self;
     /// Bóng ngoài (ngữ nghĩa CSS box-shadow, QĐ-2).
-    #[must_use] pub const fn with_shadow(self, shadow: BoxShadow) -> Self;
+    #[must_use] pub fn with_shadow(self, shadow: BoxShadow) -> Self;
     /// Bóng trong (ngữ nghĩa CSS inset, QĐ-2).
-    #[must_use] pub const fn with_inner_shadow(self, shadow: BoxShadow) -> Self;
+    #[must_use] pub fn with_inner_shadow(self, shadow: BoxShadow) -> Self;
 }
 
 // graphics/effect.rs
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct BoxShadow {
-    pub offset: Point,   // vectơ dịch (dx, dy), dp
+    // Lúc vẽ, sau khi nhân scale, offset, spread và sigma còn bị kẹp vào ±2^14 px vật lý.
+    // (±2^14 px là giới hạn của implementation hiện tại, không phải hợp đồng bền vững của API: có thể đổi mà không đổi API.)
+    pub offset: Point,   // vectơ dịch (dx, dy), dp; không hữu hạn ⇒ 0
     pub sigma: f32,      // dp, kẹp [0, MAX_EFFECT_SIGMA_DP]
-    pub spread: f32,     // dp, âm được; kẹp sao cho hình bóng không âm
+    pub spread: f32,     // dp, âm được; không hữu hạn ⇒ 0
     pub color: Color,
 }
 impl BoxShadow {
@@ -421,8 +423,9 @@ impl BoxShadow {
   1. alpha của `color` bằng 0; hoặc
   2. bóng ngoài: hình bóng sau `spread` rỗng (rộng hoặc cao `<= 0`); hoặc
   3. `σ_px < SIGMA_IDENTITY_PX` (bóng sắc, QĐ-1) **và** `offset == 0` **và** `spread <= 0`. Bóng ngoài khi đó nằm trọn trong hình nên bị cắt hết (QĐ-2); bóng trong khi đó có lỗ chứa trọn hình nên không còn gì.
-  - Ngoài ba trường hợp trên, bóng được vẽ và đếm, **kể cả σ = 0**: bóng sắc có `offset` hoặc `spread > 0` lộ ra ngoài hình (bóng ngoài) hoặc trong hình (bóng trong). Quy tắc là bảo thủ: vài cấu hình σ = 0 vẫn bị che hết (vd. bóng ngoài có mỗi thành phần của `offset` nhỏ hơn `-spread` về trị tuyệt đối) nhưng vẫn vẽ và đếm, để điều kiện bỏ đơn giản và test đặt được giá trị chính xác (X11).
+  - Ngoài ba trường hợp trên và hai trường hợp ở gạch "Không thuộc quy tắc bỏ" dưới đây, bóng được vẽ và đếm, **kể cả σ = 0**: bóng sắc có `offset` hoặc `spread > 0` lộ ra ngoài hình (bóng ngoài) hoặc trong hình (bóng trong). Quy tắc là bảo thủ: vài cấu hình σ = 0 vẫn bị che hết (vd. bóng ngoài có mỗi thành phần của `offset` nhỏ hơn `-spread` về trị tuyệt đối) nhưng vẫn vẽ và đếm, để điều kiện bỏ đơn giản và test đặt được giá trị chính xác (X11).
   - Với σ > 0, `offset == 0` và `spread == 0` **không** bỏ: phần mờ tràn ra ngoài mép hình vẫn nhìn thấy.
+  - **Không thuộc quy tắc bỏ:** (a) hình ngoài miền số (sau khi nhân `scale`: có số không hữu hạn, biên vượt `±2^15` px, hoặc rộng/cao quá `2^15` px; miền ±2^15 px cũng là giới hạn của implementation hiện tại, không phải hợp đồng bền vững của API) ⇒ không vẽ bóng nhưng **có đếm** `effects_skipped`, vì bóng có thể nhìn thấy; (b) quad của bóng nằm ngoài clip ⇒ không vẽ, không đếm (culling, QĐ-12).
 - Lỗi: không (kẹp). Gradient sai đã bị chặn ở `LinearGradient::new`/`RadialGradient::new`.
 
 ### 4.3 `LayerPrimitive`, `LayerShape`, `CacheHint`
@@ -971,3 +974,4 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 - 2026-12-14: **Chấp nhận.** Chủ dự án chấp nhận Q1–Q24 theo cột khuyến nghị (gồm các câu đã đề xuất duyệt trước đó: Q1, Q2, Q6, Q10, Q12, Q14, Q15, Q18, Q21, Q22; Q1: gradient và bóng trước, phần WP-LAYER → WP-BLUR trước hay sau MSAA/PATH theo khuyến nghị cũ). Nguồn: chủ dự án trả lời trong phiên PM. M-25: ghi vào WP-LAYER/WP-BLUR theo chủ dự án. Mục 10 thêm cột "Trạng thái". Chữ ký Rust vẫn là đề xuất cho tới khi từng WP freeze; tham số số (ms, MiB, `MAX_*`, preset `glass`, `α`) vẫn là đề xuất chưa đo. `docs/adr/README.md` cập nhật trạng thái.
 - 2026-12-14 (sửa 8): (A) theo review Codex r5 (không chặn; hai điểm nên sửa, một điểm nhỏ), đã kiểm từng điểm với văn bản ADR. (1) 4.4: `BackdropFilter::fallback` thành `Option<Color>` (`None` = dẫn xuất từ `tint`, `Some` = đặt riêng), thêm `effective_fallback()`; `with_tint` chỉ đổi `tint`; `with_fallback` với màu bằng màu dẫn xuất vẫn là đặt riêng; QĐ-5, QĐ-8, X1 (ca của review và đột biến), X4 sửa theo. (2) QĐ-3: định nghĩa một mặt nạ `M = clamp(d_px + 0,5, 0, 1)` (dải `[−0,5 px, +0,5 px]`, `M = 0` chỉ khi độ phủ 0); QĐ-7: lấy mẫu và khúc xạ theo `M` chứ không theo dấu `d`, `Δ₀` dùng `d⁺ = max(d, 0)` nên dải ngoài mép có độ lệch của mép, `Δmax` không đổi; thêm X21 và mục "Chưa kiểm". (3) 8.2: thế hệ device `e_D` riêng (không dùng `h_B`, vì `h_B` tăng cả khi hạ); kết quả của khung lập trên device cũ bị bỏ hoàn toàn (không cập nhật `P_sạch`, không hạ, không chốt lần thử); X18 (4), (8), (9) thêm ca, ca đối chứng cùng device và đột biến. (B) Ghi quyết định của chủ dự án 2026-12-14 (bảng): M-5 và M-7 chấp nhận (QĐ-8, QĐ-9, mục 11); M-9 chấp nhận và ghi vào ADR 0017 QĐ-8 (mục "Lớp và hiệu ứng", "Sửa đổi", "Lịch sử sửa" của 0017; QĐ-3 và mục 11 của ADR này); 8.2 chấp nhận cơ chế `B_eff` tại `FramePlan`, không đổi trần cứng `ResourceLedger`, không vi phạm pin, hệ số hạ (`α`) chỉ có hiệu lực sau nghiệm thu thực tế (ĐO-OOM); Q1: MSAA/PATH đi trước WP-LAYER/WP-BLUR, Beta không trễ vì Blur, chuỗi ưu tiên và phụ thuộc kỹ thuật (không đổi) ở mục 9, sửa dòng Q1, Q2, đoạn "Chấp nhận" của mục 10, R-7, "Chưa kiểm". Trạng thái giữ **Chấp nhận**.
 - 2026-12-14 (issue #112, chỉ thêm dòng trỏ, không đổi quyết định): 8.2, đoạn "Quan hệ với ADR 0018 QĐ-9 mục 6" ghi ADR 0018 QĐ-9 mục 6 nay đã sửa chữ trỏ về 8.2. Dòng M-25 ở mục 11 giữ nguyên vì là bản tự rà soát tại thời điểm viết.
+- 2026-12-18 (sửa 9): **đồng bộ chữ với API đã có** (chủ dự án duyệt chủ trương 2026-12-17: gom vào một PR tài liệu riêng, không mở rộng phạm vi; từng chỗ chờ chủ dự án xem trong PR đó). Không thêm quyết định. 4.2 theo mã đã merge: `paint`, `shadow`, `inner_shadow` nằm sau `Arc` (`changes/WP-GRAD.md` G-1, `changes/WP-SHADOW.md` S-1); `with_shadow`/`with_inner_shadow` không `const` (P-2); kẹp `offset`/`spread`/σ và hình ngoài miền số có đếm `effects_skipped` (P-9, 10.11, 10.12). QĐ-2: bóng trong cắt theo vùng trong viền thay cho "dưới viền" (P-4 (a), 10.4). Phạm vi: ghi `Primitive::Path` nằm ngoài ADR này và trỏ tới kế hoạch WP-PATH (C-P3).
