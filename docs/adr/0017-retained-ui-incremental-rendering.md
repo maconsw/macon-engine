@@ -603,7 +603,7 @@ Sửa bởi ADR 0015 mục 9.2: điểm 2c (khung có backdrop không đi D, tr�
   - Mỗi pixel cuối chỉ phụ thuộc màu xoá và chuỗi primitive phủ nó theo thứ tự. Scissor không đổi phép rasterize. Không dùng MSAA (`sample_count: 1`, `gpu/viewport.rs:67`).
   - Vì vậy vẽ lại vùng (xoá vùng rồi vẽ lại mọi primitive cắt vùng) **phải** cho pixel **trùng khít** với vẽ toàn khung. Điều kiện: `R` cùng định dạng sRGB và quad nền ghi đè đúng màu xoá.
   - Đây là khẳng định suy từ mã, **chưa kiểm**. CI kiểm bằng so ảnh (QĐ-16).
-  - **MSAA bật** (sửa bởi ADR 0015 mục 9.2, điểm 5; ADR 0015 QĐ-10): lập luận trùng khít ở trên dựa trên tiền đề không dùng MSAA và **không** được khẳng định khi MSAA bật. Quy tắc: MSAA bật ⇒ không đi đường P (khung có `a > 0` vẽ toàn khung, QĐ-9.2) cho tới khi test oracle `max_channel_diff == Some(0)` của E-D3, chạy với MSAA bật, qua trên lavapipe và RTX 5060. Đây là tiêu chí của WP-MSAA (kế hoạch FX của PM).
+  - **MSAA bật** (sửa bởi ADR 0015 mục 9.2, điểm 5; ADR 0015 QĐ-10): lập luận trùng khít ở trên dựa trên tiền đề không dùng MSAA và **không** được khẳng định khi MSAA bật. Quy tắc: MSAA bật ⇒ không đi đường P (khung có `a > 0` vẽ toàn khung, QĐ-9.2) cho tới khi test oracle `max_channel_diff == Some(0)` của E-D3, chạy với MSAA bật, qua trên lavapipe và RTX 5060. Đây là tiêu chí của E-D3b, không phải của WP-MSAA, vì engine chưa có đường P (ADR 0015 mục 9.2, điểm 5). Tiêu chí kiểm thử và dung sai không đổi.
 - **Chữ:**
   - Atlas dùng chung cho mọi lớp. Atlas reset giữa khung (1.2) ⇒ khung sau vẽ toàn khung (QĐ-8).
   - Glyph đã nằm trong `R` không phụ thuộc atlas nữa.
