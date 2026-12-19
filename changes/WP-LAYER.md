@@ -399,11 +399,30 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 
 ### 3.14 Retained `R` và damage (ADR 0017 QĐ-8)
 
-- Lớp là khối nguyên: nội dung dựng với `records_damage = false`. Lớp ghi **một** lá: biên `paint` (= `E`, chưa giao
-  clip) giao clip, toạ độ khung.
-- Lớp không đổi khi `Arc::ptr_eq(content)` (hoặc `==` sâu) và `opacity`, `shape`, `cache_hint` bằng nhau. Đổi ⇒ damage
-  = cũ ∪ mới.
-- `opacity` 0 → 0,5: biên mới là `E` (lớp culled vẫn có biên `paint` để tính damage).
+- Lớp là khối nguyên: nội dung dựng với `records_damage = false`. Lớp ghi **một** lá (`damage.leaf`) vào phần rời của mức
+  chứa nó, toạ độ khung.
+- **Biên damage tách khỏi quyết định vẽ.** Biên của lá là vùng pixel lớp có thể đổi trong khung này, đọc từ **kết quả**
+  của 3.4 sau khi quyết định xong; nó không phải đầu vào của quyết định, và không lượt nào duyệt nội dung chỉ để lấy biên
+  damage (3.4 bước 1 giữ nguyên: `o == 0` không duyệt nội dung):
+  - culled (`o == 0`, `E` rỗng hoặc `V` rỗng): `None`, như lá không phủ pixel nào hôm nay (`damage.rs:661-664`);
+  - có target: `V` (quad ghép, đã nằm trong `K ∩ D`);
+  - làm phẳng hoặc lùi: `ink ∩ S ∩ K` của 3.6 (hợp mực đã phát vào cha).
+- Lớp không đổi khi `Arc::ptr_eq(content)` (hoặc `==` sâu) và `opacity`, `shape`, `cache_hint` bằng nhau. Đổi ⇒ phần rời
+  của mức khác khung trước ⇒ damage = biên cũ ∪ biên mới của phần rời (`damage.rs:15-16`). Biên cũ của lớp lấy từ bản ghi
+  khung trước, biên mới theo quy tắc trên.
+- Chuyển đổi opacity (cùng nội dung; ở `0,5` lớp có target):
+
+  | Khung trước → khung này | Biên cũ | Biên mới | Lớp góp vào damage | Pixel đổi do lớp |
+  |---|---|---|---|---|
+  | `0 → 0,5` | `None` | `V_mới` | `V_mới` | ⊆ `V_mới` |
+  | `0,5 → 0` | `V_cũ` | `None` | `V_cũ` | ⊆ `V_cũ` |
+  | `0 → 0`, nội dung đổi | `None` | `None` | ∅ | ∅ |
+  | `0 → 0`, nội dung không đổi | (phần rời bằng nhau) | | ∅ | ∅ |
+
+- Test b8 (`damage_layer_opacity_0_to_half`, `damage_layer_opacity_half_to_0`, `damage_layer_opacity_0_to_0`): lớp là lá
+  rời duy nhất của một segment trên nền đục. Kỳ vọng: biên lá khung sau đúng cột "Biên mới"; damage của khung sau chứa mọi
+  pixel khác nhau giữa hai ảnh F của hai khung (so từng pixel, I-L8); ca `0 → 0` nội dung đổi có `damage_px` của segment
+  bằng 0 (suy ra từ `damage.rs:15-20`, kiểm ở b8).
 - Lớp trong segment không đổi: dùng lại bản ghi của segment như hôm nay.
 - `R`: khung có lớp đi F/P/D bình thường. Ảnh P == F == D từng byte (X10 vế ảnh, I-L8). P thật sự (vẽ vùng hỏng) chờ
   E-D3b (C-L18).
@@ -447,7 +466,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape` | Ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one` | 1 và 4 mẫu ở pass cha lệch 0 | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8, `alpha_scale` qua mọi loại lá, X4 hàng `Layer` (ép sổ từ chối) | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
-| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers` | P == F == D từng byte | M |
+| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
 | **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation | I-L10 | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/layer_random.rs`, móc nội bộ ở `src/offscreen/layer_tests.rs` | — | 6.4 | L |
@@ -552,6 +571,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-24 | Mực có hiệu lực bỏ `∩ S` (3.6) | `layer_content_larger_than_shape` |
 | PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
 | PL-26 | Target con kế thừa `alpha_scale` của cha (áp hai lần) | `fallback_parent_half_child_target_half` |
+| PL-27 | Lá damage của lớp có target ghi `None` | `damage_layer_opacity_half_to_0` |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
