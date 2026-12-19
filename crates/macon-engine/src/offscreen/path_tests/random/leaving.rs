@@ -1,7 +1,7 @@
 //! Cạnh ra ngoài đích (b7 fix1, `changes/WP-PATH.md` 3.14 và mục 10): phép dò cắt theo khối cắt trên chính device mà
-//! Oracle 1 dùng để chọn mô hình tham chiếu ([`clipping_on`]), ca tối giản một render, và các thí nghiệm của ba giả
-//! thuyết: H1 (đổi NDC → pixel bằng `f32`, quét khoảng cách, `#[ignore]`), H2 (GPU cắt tam giác, sinh đỉnh mới) và H3
-//! (đỉnh gửi lên GPU khác đỉnh tham chiếu, CPU).
+//! Oracle 1 dùng để chọn mô hình tham chiếu ([`clipping_on`]), ca tối giản một render (H2: GPU cắt tam giác, sinh đỉnh
+//! mới) và H3 (đỉnh gửi lên GPU khác đỉnh tham chiếu, CPU). Phép quét khoảng cách của H1 chỉ còn trong mục 10 (số đo
+//! và cách tái hiện), không còn mã.
 
 use super::*;
 use crate::graphics::path_ref::Clipping;
@@ -55,9 +55,9 @@ fn leaving_triangle(rng: &mut Rng, d: f64) -> [[f64; 2]; 3] {
     [a, b, apex]
 }
 
-/// List một tam giác tô mực đục, dời `dy` px theo y (toạ độ `k/1024` px nên `f32` và phép dời nguyên đều chính xác).
-fn triangle_list(t: [[f64; 2]; 3], dy: f64) -> DisplayList {
-    let p = |v: [f64; 2]| [v[0] as f32, (v[1] + dy) as f32];
+/// List một tam giác tô mực đục (toạ độ `k/1024` px nên `f32` chính xác).
+fn triangle_list(t: [[f64; 2]; 3]) -> DisplayList {
+    let p = |v: [f64; 2]| [v[0] as f32, v[1] as f32];
     let mut list = DisplayList::new();
     list.push_path(PathPrimitive::fill(
         polygon(&[p(t[0]), p(t[1]), p(t[2])]),
@@ -99,7 +99,7 @@ pub(super) fn clipping_on(renderers: &mut [OffscreenRenderer]) -> Clipping {
             let (tri, frames) = (0..PROBE_TRIES)
                 .find_map(|_| {
                     let tri = leaving_triangle(&mut rng, d);
-                    let list = triangle_list(tri, 0.0);
+                    let list = triangle_list(tri);
                     let frames = [Clipping::None, Clipping::Exact]
                         .map(|c| frame_of(&list, 1.0, target, mode, c));
                     let (a, b) = (frames[0].image(), frames[1].image());
@@ -117,7 +117,7 @@ pub(super) fn clipping_on(renderers: &mut [OffscreenRenderer]) -> Clipping {
                         mode.name()
                     )
                 });
-            let gpu = gpu_pixels(&mut renderers[m], &triangle_list(tri, 0.0));
+            let gpu = gpu_pixels(&mut renderers[m], &triangle_list(tri));
             let fails = frames.each_ref().map(|f| f.compare(&gpu).failures.len());
             let verdict = match fails {
                 [0, f] if f > 0 => Some(Clipping::None),
@@ -183,7 +183,7 @@ fn leaving_edge_minimal_case() {
     let Some(mut r) = renderer_at(Msaa::X4) else {
         return;
     };
-    let list = triangle_list(MINIMAL, 0.0);
+    let list = triangle_list(MINIMAL);
     let gpu = gpu_pixels(&mut r, &list);
     let target = Target::new(SIDE as u32, SIDE as u32);
     let mode = Mode::Msaa4;
@@ -267,78 +267,6 @@ fn leaving_edge_minimal_case() {
         "\"{}\": ảnh GPU không khớp đúng một mô hình cắt: pixel ngoài dung sai (none, exact, float) = {fails:?}",
         r.adapter_name()
     );
-}
-
-/// Khoảng cách của đỉnh ngoài đích trong thí nghiệm H1 (px trên mép trên). d = 10.000 không chạy: vượt watchdog 300 s
-/// ở build dev, và cận của đỉnh mới làm mẫu phân biệt thành không chắc (xem [`PROBE_DISTANCES`]).
-const SWEEP: [f64; 5] = [0.5, 2.0, 10.0, 100.0, 1_000.0];
-/// Số tam giác mỗi khoảng cách.
-const SWEEP_TRIANGLES: usize = 150;
-/// Khoảng cách lớn nhất có đối chứng (đích cao `SIDE + d + 16` ở 4 mẫu đắt ở build dev; d = 1.000 vượt watchdog).
-const SWEEP_CONTROL_MAX: f64 = 100.0;
-
-/// H1/H2: tam giác `A B C` với `A`, `B` trong đích và `C` cách mép trên `d` px, cạnh xiên ngẫu nhiên; ảnh GPU so với ba
-/// mô hình. Đối chứng: cùng tam giác dời xuống một số nguyên px trên đích cao hơn (mọi đỉnh trong đích).
-#[test]
-#[ignore = "chẩn đoán b7 fix1: chạy tay với --ignored --nocapture"]
-fn leaving_edge_distance_sweep() {
-    let _watchdog = crate::gpu::test_watchdog();
-    let mut renderers = Vec::new();
-    for msaa in [Msaa::Off, Msaa::X4] {
-        let Some(r) = renderer_at(msaa) else { return };
-        renderers.push(r);
-    }
-    let modes = [Mode::Aliased, Mode::Msaa4];
-    let target = Target::new(SIDE as u32, SIDE as u32);
-    for d in SWEEP {
-        let mut rng = Rng::new(0x5eed_b007_f1c0_0000 ^ d.to_bits());
-        // [chế độ][mô hình]: (pixel lệch, tam giác có pixel lệch, pixel loại).
-        let mut fails = [[(0_usize, 0_usize, 0_usize); 3]; 2];
-        // Đối chứng (mô hình None): (pixel lệch, tam giác có pixel lệch, pixel loại).
-        let mut control = [(0_usize, 0_usize, 0_usize); 2];
-        for _ in 0..SWEEP_TRIANGLES {
-            let tri = leaving_triangle(&mut rng, d);
-            let list = triangle_list(tri, 0.0);
-            for (m, r) in renderers.iter_mut().enumerate() {
-                let gpu = gpu_pixels(r, &list);
-                for (k, model) in MODELS.into_iter().enumerate() {
-                    let c = frame_of(&list, 1.0, target, modes[m], model).compare(&gpu);
-                    fails[m][k].0 += c.failures.len();
-                    fails[m][k].1 += usize::from(!c.failures.is_empty());
-                    fails[m][k].2 += c.excluded;
-                }
-                if d <= SWEEP_CONTROL_MAX {
-                    let shift = d.ceil() + 16.0;
-                    let moved = triangle_list(tri, shift);
-                    let size = Size::new(SIDE, SIDE + shift as f32);
-                    let image = r
-                        .render(&moved, size, 1.0, BACKGROUND, None)
-                        .expect("render");
-                    let tall = Target::new(image.width, image.height);
-                    let c = frame_of(&moved, 1.0, tall, modes[m], Clipping::None)
-                        .compare(&pixels(&image));
-                    control[m].0 += c.failures.len();
-                    control[m].1 += usize::from(!c.failures.is_empty());
-                    control[m].2 += c.excluded;
-                }
-            }
-        }
-        for m in 0..2 {
-            eprintln!(
-                "MEASURED leaving-sweep d={d} mode={} triangles={SWEEP_TRIANGLES} (fail_px, fail_triangles, \
-                 excluded_px): none={:?} exact={:?} float={:?} control_inside_none={}",
-                modes[m].name(),
-                fails[m][0],
-                fails[m][1],
-                fails[m][2],
-                if d <= SWEEP_CONTROL_MAX {
-                    format!("{:?}", control[m])
-                } else {
-                    "not-run".into()
-                }
-            );
-        }
-    }
 }
 
 /// H3 (CPU): đỉnh mà sản phẩm ghi vào buffer (`gpu::write_mesh`, cùng lưới, `offset_pixels` và đích như `gpu/draw.rs`)
