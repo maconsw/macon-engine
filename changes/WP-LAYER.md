@@ -38,7 +38,7 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 
 | # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
 |---|---|---|---|
-| C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6). Ví dụ S20 (20 lớp 400×300 dp ở 1,5x, bố trí 7.2, mọi lớp trong đích): 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau. Q-L1: chủ dự án định nghĩa lại tiêu chí bộ nhớ |
+| C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6). Ví dụ S20 (20 lớp 400×300 dp ở 1,5x, bố trí 7.2, mọi lớp trong đích): 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau. Theo tiêu chí hiện hành, S20 (anh em, không lồng) chỉ được 1.080.000 B: (A) gấp 20 lần. Q-L1: chủ dự án định nghĩa lại tiêu chí bộ nhớ, **chốt trước b3**; tới lúc đó N-4 là tiêu chí có điều kiện |
 | C-L2 | ADR 0019 QĐ-8 (`0019:250`), bảng 2 (a)/(b) (`0019:276-277`), 8.2 "Phục hồi" (`0019:817-822`) | Phục hồi `B_eff` và thử lại phần tử lùi dựa vào ADR 0015 QĐ-15: `deficient`, `quality_used`, `budget_generation`, `T_RETRY`, khung `RedrawReason::QualityRetry`. **Không có trong mã**: grep `deficient`, `quality_used`, `QualityRetry`, `RedrawReason`, `budget_generation`, `T_RETRY` dưới `src/` đều rỗng. WP-GRAD đã gặp cùng chỗ hở (G-9) và lùi bằng `drop_mark` (damage toàn khung khung sau, `gpu/context.rs:903`). Cách đó không có hạn đánh thức, nên cửa sổ đứng yên không bao giờ thử lại | Q-L2. Khuyến nghị: WP-LAYER cài QĐ-15 **tối thiểu** ở bước riêng b9 (3.12), đủ cho X15 và X18. Phương án khác: một WP riêng đi trước b10 |
 | C-L3 | ADR 0019 X15, X18: "điểm tiêm lỗi sau cấp phát của ADR 0015 (T-ledger, T-pin)" | Không có điểm tiêm OOM cấp khung. Test hiện có chỉ dựng tay `DrawReport` (`gpu/frame.rs:285`, `:311`, `:321`). Đường thật: `out_of_memory` (`gpu/frame.rs:91`, `:112`), scope (`gpu/scope.rs:8`, `:22`), offscreen (`offscreen.rs:490`) | Thêm móc `#[cfg(test)]` thay kết quả scope của khung (một lần hoặc kéo dài). Không đổi API (b9) |
 | C-L4 | ADR 0015 QĐ-3, QĐ-4: một sổ duy nhất, loại `EffectTransient` | `ResourceLedger` có `ResourceKind::EffectTransient` (`resource/ledger.rs:155`), nhưng chỉ kho texture của ứng dụng dùng sổ này (`gpu/textures.rs:79`). Pool target (viewport, attachment, `R`) đi đường cũ: `Demand` (`resource/mod.rs:279`) so `ResourceBudget`, cộng hạn mức `GpuLayer` của `MemoryLedger` (`gpu/targets.rs:163`) | Target lớp đi **đường của viewport hôm nay**: `Demand`, thang thả mục rảnh, `TargetKind::Layer` mới (`gpu/targets/book.rs:182` đã ghi "WP sau thêm `EffectTransient`, `Layer`"). `B_eff` áp ở `FramePlan` **trước** `Demand` (8.2). Chuyển pool sang `ResourceLedger` ngoài phạm vi. Ghi để PM biết |
@@ -667,7 +667,7 @@ scissor llvmpipe cũ: quy tắc của WP-MSAA 3.9.
 
 (1) cơ chế `B_eff` có trong mã, target lớp đi qua nó; (2) X18 xanh với target lớp; (3) ĐO-OOM có số (WP-BLUR chốt `α`);
 (4) X2, X5, X7, X14 (phần lớp), X15, X21 (a) xanh; (5) A/B 82/82; (6) kit ≥ 15 KILLED; (7) số RTX hoặc nhãn "ngân sách
-chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP.
+chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt theo tiêu chí bộ nhớ Q-L1 đã chốt (trước b3).
 
 ## 7. Ngân sách hiệu năng
 
@@ -678,7 +678,7 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP.
 | N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1, chưa đo: cần home1 |
 | N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt **trước** b13 | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
-| N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). S20-phẳng: 0 B | bộ đếm, CI |
+| N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí có điều kiện, phụ thuộc Q-L1.** (a) Nếu chủ dự án duyệt Q-L1 (đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố): = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). (b) Nếu giữ tiêu chí hiện hành "Σ biên lớp lồng sâu nhất": S20 không lồng, chuỗi sâu nhất là một lớp, trần 1.080.000 B; (A) cho 21.600.000 B, **gấp 20 lần**, KHÔNG ĐẠT, và phải đổi sang (B) tách pass (C-L1), tức đổi kiến trúc pass. **Mốc:** Q-L1 chốt trước khi bắt đầu b3 (b3 cài cây hậu tố trong `frame_plan`). S20-phẳng: 0 B ở cả hai | bộ đếm, CI |
 | N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b3, b4 |
 | ĐO-OOM | Hạ `B_eff` sau OOM thật, `α` ∈ {0,5; 0,75; 0,9} | Bảng số theo 8.1 | RTX, chưa đo: cần RTX |
 
@@ -694,6 +694,8 @@ lớp nằm trọn trong đích nên `V` = ô của lớp. Mỗi lớp `o = 0,9`
 trong ô). Vì vậy `E` = ô lớp = 600 × 450 px (tính; lề chữ kiểm bằng `content_bounds` ở b3). Toạ độ và biên của 20 lớp: A.2.
 Bố trí cũ (chồng 10 %, bước 540 × 405 px) cần 2.760 × 1.665 px: tràn đích, 8 lớp rỗng sau clip, Σ byte sau clip
 9.828.000 B (tính, A.2), không phải 21.600.000 B; bỏ.
+S20 có 20 lớp **anh em**, không lồng: chuỗi lồng sâu nhất có một lớp, nên theo tiêu chí hiện hành của C-L1 đỉnh là
+1.080.000 B; thiết kế (A) cho 21.600.000 B, gấp 20 lần (N-4 có điều kiện, Q-L1).
 S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng nội dung đặt thẳng, không `Layer`. S0: cảnh
 `viewports` của `frame_report` với M = 0 (khung không lớp, N-1).
 
@@ -729,7 +731,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 
 | # | Câu hỏi | Khuyến nghị |
 |---|---|---|
-| Q-L1 | Tiêu chí bộ nhớ "Σ biên lớp lồng sâu nhất" không đạt được với một pass mỗi lớp (C-L1). Đổi thành "đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố, bằng mô hình"? | Đồng ý đổi cho V1; tách pass cha (B) là việc sau, có số đo |
+| Q-L1 | Tiêu chí bộ nhớ "Σ biên lớp lồng sâu nhất" không đạt được với một pass mỗi lớp (C-L1): với S20 chênh 20 lần (1.080.000 B so 21.600.000 B, N-4). Đổi thành "đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố, bằng mô hình"? **Phải chốt trước b3** (kiến trúc pass); N-4 là tiêu chí có điều kiện tới lúc đó | Đồng ý đổi cho V1; tách pass cha (B) là việc sau, có số đo |
 | Q-L2 | QĐ-15 chưa có (C-L2). (a) WP-LAYER cài tối thiểu (3.12, một lịch cho cả khung); (b) WP riêng trước b10; (c) chỉ `drop_mark` như G-9, không phục hồi theo hạn | (a). (c) không đủ cho X18 (khung thử theo hạn) |
 | Q-L3 | Công khai `Effect`/`with_effects`/`effects()` ở WP-LAYER? (C-L6) | Hoãn sang WP-BLUR (mục 9 của ADR: không công khai thứ chưa vẽ được) |
 | Q-L4 | `DisplayList::layer_depth()` công khai? | `pub(crate)`; công khai sau nếu macon-ui cần |
