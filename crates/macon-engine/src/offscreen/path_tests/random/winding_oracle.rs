@@ -127,9 +127,10 @@ pub(super) fn winding(subs: &[Sub], p: [f64; 2]) -> i32 {
     w
 }
 
-/// Hộp bao `[x0, y0, x1, y1]` (pixel, `offset = 0`) của lưới và của các điểm path nới nửa bề rộng nét: lưới rỗng (hình
-/// con) vẫn có vùng mẫu, và lưới thiếu tam giác vẫn bị so. Đích của Oracle 2 đi từ gốc tới góc dưới phải (phần toạ độ
-/// âm không có mẫu để so).
+/// Hộp bao `[x0, y0, x1, y1]` (pixel, `offset = 0`) của lưới và của các điểm path (đầu mút và điểm điều khiển) nới
+/// **cả** bề rộng nét `w·scale` mỗi phía (gấp đôi nửa bề rộng mà nét phủ quanh đường tâm: dư cho đầu nét vuông,
+/// `w/2·√2`; mũi miter dài hơn nằm trong lưới): lưới rỗng (hình con) vẫn có vùng mẫu, và lưới thiếu tam giác vẫn bị so.
+/// Đích của Oracle 2 đi từ gốc tới góc dưới phải (phần toạ độ âm không có mẫu để so).
 fn layer_bounds(layer: &Layer, mesh: &Mesh, scale: f32) -> [f64; 4] {
     let reach = match layer.style {
         PathStyle::Stroke(s) => f64::from(s.width * scale),
