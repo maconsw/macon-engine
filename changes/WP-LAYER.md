@@ -108,12 +108,19 @@ b0 chạy trên `main` trước mọi thay đổi, nên chỉ đo được **bas
 
 ### 3.1 API công khai (chỉ mục ADR 0019 đã duyệt)
 
+**Phác thảo chữ ký, không biên dịch nguyên văn:** thân hàm lược thành `;`, thiếu `///` và `use`. Derive ghi đủ vì là
+một phần API (`Default` cần cho `#[default]`; `Copy` cần vì `cache_hint` trả theo giá trị; `Rect`, `SegmentKey` đều
+`Copy`, `geometry.rs:22`, `display_list.rs:562`).
+
 ```rust
 // display_list.rs
 pub const MAX_LAYER_DEPTH: usize = 8;                 // đề xuất, Q17; chốt ở WP (không freeze)
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive] pub enum LayerShape { #[non_exhaustive] RoundedRect { rect: Rect, radius: f32 } }
 impl LayerShape { pub fn rounded_rect(rect: Rect, radius: f32) -> Result<Self, Error>; }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive] pub enum CacheHint { #[default] None, Retain(SegmentKey) }
+#[derive(Debug, Clone)]   // PartialEq viết tay như SegmentPrimitive (display_list.rs:649): Arc::ptr_eq trước, rồi so sâu
 pub struct LayerPrimitive { /* riêng tư */ }
 impl LayerPrimitive {
     pub fn new(content: impl Into<Arc<DisplayList>>) -> Result<Self, Error>;   // vượt MAX_LAYER_DEPTH ⇒ InvalidEffect
