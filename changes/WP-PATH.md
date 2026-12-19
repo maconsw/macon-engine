@@ -938,13 +938,13 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3; b9: khớp ở H1..H3 |
 | Ví dụ: nét polyline 10.000 đoạn (Miter/Butt, rộng 2) | **đo b0**: V = 30.665, I = 63.351 ⇒ 621.416 B ≈ 0,59 MiB mỗi khung (ước cũ theo dải 2 đỉnh mỗi điểm: V ≈ 20.002, I ≈ 60.000, 0,46 MiB) | bench b0 (mục 10) | đã đo |
 | Cache CPU | ≤ `max(PATH_CACHE_BYTES = 8 MiB, B_dùng)`, byte hạch toán thật (I-P6; đề xuất, Q-P19) | `path_cache_bytes` sau chuỗi thao tác ngẫu nhiên, gồm path lỗi và path bị từ chối chỗ | tất định |
-| Tessellation khi trượt cache | **chốt**: nét Butt/Miter của polyline ≤ 2 µs/đoạn (đo 0,12–0,14 ở 1.000–100.000 đoạn). **Đề xuất đổi** (PM duyệt): bỏ "tô ≤ 1 µs/đoạn" và "nét Bézier ≤ 2 µs/đoạn" (đo: tô 0,63–24 µs/đoạn polyline, 3,6–33 Bézier; nét Bézier tới 2,35), thay bằng: mọi ca bench có `ns đo ≤ u` của mô hình công (khối dưới bảng) | bench b0; b9 so `tessellate_ns` với `tessellate_units` | nét polyline: chốt; b9 **đạt** (126–149 ns/đoạn ở 1.000 và 10.000 đoạn; 99.999 đoạn: `U_PATH` từ chối, không áp dụng); `ns ≤ u` (D-4): b9 **đạt**, 30/30 ca, ns/u ≤ 0,76 |
+| Tessellation khi trượt cache | **chốt**: nét Butt/Miter của polyline ≤ 2 µs/đoạn (đo 0,12–0,14 ở 1.000–100.000 đoạn). **Đề xuất đổi** (PM duyệt): bỏ "tô ≤ 1 µs/đoạn" và "nét Bézier ≤ 2 µs/đoạn" (đo: tô 0,63–24 µs/đoạn polyline, 3,6–33 Bézier; nét Bézier tới 2,35), thay bằng: mọi ca bench có `ns đo ≤ u` của mô hình công (khối dưới bảng) | bench b0; b9 (7.1): Δ p50 `encode_ns` (khối `miss` − khối `hit`) / số đoạn của `frame_report path`, và probe kit đo thẳng `Path::tessellate` (ns) so với `tessellate_units`; `tessellate_ns` chưa cài | nét polyline: chốt; b9 **đạt** (126–149 ns/đoạn ở 1.000 và 10.000 đoạn; 99.999 đoạn: `U_PATH` từ chối, không áp dụng); `ns ≤ u` (D-4): b9 **đạt**, 30/30 ca, ns/u ≤ 0,76 |
 | Một path (trường hợp xấu nhất) | **chốt**: ≤ 16 ms (release, home1), không nới. Đo b0: **không đạt** (236–929 ms ở các trần hôm nay; 2,34–2,37 s ở path không chạm trần nào) ⇒ Q-P12: đề xuất `U_PATH` và trần thô mới (hai hàng dưới) | `stress_*`, bench b0 (mục 10) | đã đo, không đạt; đề xuất chờ PM |
 | Trần công mỗi path `U_PATH` (mới) | **đề xuất** 16.000.000 đơn vị: `u` (mô hình dưới bảng) vượt ⇒ `Err(Budget)` ở mọi chế độ, vào cache như lỗi khác; phần kiểm trước cộng dồn và dừng ngay khi vượt | bench b0: mọi cấu hình đo có `u ≤ U_PATH` tốn ≤ 15,05 ms | chờ PM (thiết kế mới) |
 | Trần thô (chốt chặn cuối, Q-P12) | **đề xuất**: `MAX_CROSSING_PAIRS` 65.536 → 4.096 và chỉ đếm **cặp xa** (hai đoạn không chung đầu mút); `MAX_FLATTEN_STEPS` 2^21 → 2^18; giữ `MAX_OVERLAP_TESTS` = 4.194.304 (đo 7,3–7,9 ms), `MAX_MESH_VERTICES`, `MAX_MESH_INDICES` | bench b0 | chờ PM |
 | Công tessellation cộng dồn mỗi khung | **chốt** `FRAME_TESSELLATION_UNITS` = 4.000.000 đơn vị, 1 đơn vị = 1 ns release home1 (tức 4 ms như đã đăng ký): ngân sách **công**, không phải deadline; trọng số ở khối dưới bảng | bench b0 (mục 10); `tessellate_units` tất định | chốt; hạng mới của mô hình chờ PM |
 | Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số. Bench b0 (không ngân sách): 100 tô 63,9–76,1 ms, 100 nét Miter 12,1–13,2 ms, 100 nét Bézier `s2` 185–237 ms, 10 path W1 2,51–2,59 s; theo mô hình: 5 / 19 / 1 path mỗi khung ⇒ 20 / 6 / 100 khung (tính) | `frame_report path` (b9), bench b0 | b9: I-P9 **đạt** (công lớn nhất mỗi khung ≤ 3.997.826, 0 khung vượt cận), I-P11 **đạt** (50 / 6 / 100 khung cho 100 path, app tự xin 0); `render`, `paths_deferred`: số ở mục 10, b9 |
-| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | `tessellate_ns`, `encode_ns` ở mức `Timings` | b9 **đạt**: Δ`encode_ns` 6,8–18,6 ns/đỉnh (H1..H3, hai lượt) |
+| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | b9 (7.1): (p50 `encode_ns` cảnh − p50 nền) / V ở mức `Timings` (`frame_report path`, phần `hit`; V, I từ probe `path_counters` của khung trúng); `tessellate_ns` chưa cài, không dùng | b9 **đạt**: Δ`encode_ns` 6,8–18,6 ns/đỉnh (H1..H3, hai lượt) |
 | Số draw call | = số lượt `Path` sau gộp (vd. 100 path liên tiếp cùng clip ⇒ 1) | `FrameStats::batches` | tất định |
 | Số pass | không đổi vì path | `FrameStats::passes` | tất định |
 | Bộ nhớ MSAA | đúng công thức WP-MSAA 7.1, chỉ cho cỡ của lớp có path (`Auto`) | `ResourceStats`, `transient_peak_bytes` | tất định, b5 |
@@ -3904,6 +3904,22 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     Dòng `error[E0639]`/`E0004`/`E0599` là 17 doctest `compile fail` (cả 17 `ok`); dòng "check_user_docs: 1 vi phạm" là
     đầu ra của unittest `tools`. Cargo in cảnh báo manifest `unused workspace dependency macon-engine` (`Cargo.toml`,
     không đổi).
+- 2026-12-20, **b9 fix1: vòng sửa sau Codex `pathb9-r1`** ("cần sửa trước khi merge": 4 chặn, 7 nên sửa, 3 nhỏ; mọi
+  mục ở kit đo và quy trình). Mã sản phẩm không đổi (`git diff 9e3c9eb -- crates/macon-engine/src` rỗng), không dòng `pub`
+  mới, đăng ký 7.1, ngưỡng và quy tắc kết luận không đổi. Phần này ghi TRƯỚC khi đo lại; số và kết luận ở các ý sau.
+  - **Sai lệch phương pháp của b9 (mục 4 của Codex, đúng).** 7.1 đăng ký hai khối `miss`/`hit` của phần trượt cache với
+    "thứ tự đảo theo vòng". `run.sh` của b9 chạy mỗi vòng ngoài bằng một tiến trình mới `frame_report path --rounds 1`,
+    nên vòng trong của ví dụ luôn là 0: ở cả 5 vòng của `path-b9-p1` và `path-b9-p2`, khối `miss` luôn chạy trước khối
+    `hit`; thứ tự cảnh của phần `hit` (mã định xoay theo vòng, 7.1 không đăng ký) luôn là nền, H1, H2, H3. Hai lượt này
+    **bỏ vì sai lệch thứ tự**: không dùng cho kết luận nào; số giữ nguyên văn ở `WP-PATH-perf.md`. Đăng ký 7.1 không sửa.
+    Sửa kit: `frame_report path --first-round <vòng ngoài>` (chỉ nhận ở chế độ `path`, mặc định 0; sáu chế độ cũ không
+    đổi), `run.sh` truyền `--first-round $i`, `parse.py` kiểm thứ tự khối, thứ tự cảnh và trường `round` mỗi vòng (sai ⇒
+    `PARSE_ERROR`). Lượt ABBA `Off`/`Auto` và kiểm thước đo không dùng chế độ `path`: không bị ảnh hưởng, không đo lại vì
+    mục này.
+  - **Kế hoạch đo lại** (cùng quy tắc 7.1): hai lượt mới `path-b9-pfix1`, `path-b9-pfix2` (`MODE=path`, 5 vòng), cây
+    `prepare.sh path` của commit kit đã sửa, home1 một mình (`OTHERS_START` = `OTHERS_END` = 0, `tải_ngoài` mỗi vòng; lượt
+    có tải ngoài ⇒ bỏ, chạy lại tên mới). Mọi hàng của chế độ `path` ở mục 7 (cache trúng, trượt cache, `ns ≤ u`, đếm `A`,
+    I-P9, I-P11, `create_buffer_init`) lấy theo hai lượt này, bằng `parse.py --path-verdict` đã sửa.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
