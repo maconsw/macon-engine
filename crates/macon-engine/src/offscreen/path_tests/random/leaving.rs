@@ -96,27 +96,26 @@ pub(super) fn clipping_on(renderers: &mut [OffscreenRenderer]) -> Clipping {
     for d in PROBE_DISTANCES {
         for (m, mode) in [Mode::Aliased, Mode::Msaa4].into_iter().enumerate() {
             let mut rng = Rng::new(PROBE_SEED ^ d.to_bits() ^ m as u64);
-            let (tri, frames) = (0..PROBE_TRIES)
-                .find_map(|_| {
-                    let tri = leaving_triangle(&mut rng, d);
-                    let list = triangle_list(tri);
-                    let frames = [Clipping::None, Clipping::Exact]
-                        .map(|c| frame_of(&list, 1.0, target, mode, c));
-                    let (a, b) = (frames[0].image(), frames[1].image());
-                    let differs = (0..target.pixels()).any(|i| {
-                        let (x, y) = ((i as u32) % target.width, (i as u32) / target.width);
-                        max_diff(a[i], b[i]) > path_ref::PIXEL_TOLERANCE
-                            && !frames[0].pixel_uncertain(x, y)
-                            && !frames[1].pixel_uncertain(x, y)
-                    });
-                    differs.then_some((tri, frames))
-                })
-                .unwrap_or_else(|| {
-                    panic!(
-                        "phép dò cắt: không tìm được tam giác phân biệt ở d={d} {}",
-                        mode.name()
-                    )
+            let found = (0..PROBE_TRIES).find_map(|_| {
+                let tri = leaving_triangle(&mut rng, d);
+                let list = triangle_list(tri);
+                let frames = [Clipping::None, Clipping::Exact]
+                    .map(|c| frame_of(&list, 1.0, target, mode, c));
+                let (a, b) = (frames[0].image(), frames[1].image());
+                let differs = (0..target.pixels()).any(|i| {
+                    let (x, y) = ((i as u32) % target.width, (i as u32) / target.width);
+                    max_diff(a[i], b[i]) > path_ref::PIXEL_TOLERANCE
+                        && !frames[0].pixel_uncertain(x, y)
+                        && !frames[1].pixel_uncertain(x, y)
                 });
+                differs.then_some((tri, frames))
+            });
+            assert!(
+                found.is_some(),
+                "phép dò cắt: không tìm được tam giác phân biệt ở d={d} {}",
+                mode.name()
+            );
+            let (tri, frames) = found.expect("đã kiểm ở trên");
             let gpu = gpu_pixels(&mut renderers[m], &triangle_list(tri));
             let fails = frames.each_ref().map(|f| f.compare(&gpu).failures.len());
             let verdict = match fails {
