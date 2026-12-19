@@ -1435,30 +1435,34 @@ fn leak_zone_is_the_row_above_and_the_column_left() {
 
 /// Kiểm lại "chỉ qua nhờ khoảng trộn" bằng số lần trộn hiệu lực: `Frame` đếm lần vẽ trong suốt ngoài scissor là một
 /// lần trộn; một pixel lệch quá 3/255 chỉ được nhận khi có mẫu nhận > 2 lần trộn THẬT. Không GPU.
+///
+/// Không dựng được ảnh mà phép so gốc (`Frame::compare`) nhận nhờ khoảng trộn trong khi số lần trộn thật ≤ 2: lần "trộn"
+/// trong suốt ngoài scissor giữ nguyên `mid`/`lo`/`hi` (khoảng không rộng ra), và sau ≤ 2 lần trộn thật `lo`/`hi` cách
+/// `mid` ≤ 2 mã nên khoảng ± 1 không vượt dung sai 3 (review pathb7-r2 mục 3: phần ngoài scissor dưới đây đã bị phép so gốc
+/// từ chối). Vì vậy nhánh kiểm lại của [`judge`] được kiểm bằng dữ liệu tổng hợp: phép so gốc nhận pixel nhờ khoảng trộn
+/// (khẳng định trước), rồi số lần trộn hiệu lực của pixel đó bị ghi đè còn [`path_ref::MAX_BLENDS_AT_TOLERANCE`].
 #[test]
 fn interval_acceptance_needs_real_blends() {
     let target = Target::new(8, 8);
-    let solid = |c: Color| Placed {
+    // 400 lớp mờ, nhưng scissor chỉ giữ cột 0..4: cột 4..8 không nhận lần trộn thật nào.
+    let faint = || Placed {
         slot: 0,
         raster: Raster::from_pixels(
             &[[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]],
             &[0, 1, 2, 0, 2, 3],
             target,
         ),
-        color: c,
+        color: Color::new(0.9, 0.5, 0.2, 0.01),
         paint: None,
         offset: pt(0.0, 0.0),
-        copies: 1,
-        scissor: Some([0, 0, 8, 8]),
+        copies: 400,
+        scissor: Some([0, 0, 4, 8]),
     };
-    // 400 lớp mờ, nhưng scissor chỉ giữ cột 0..4: cột 4..8 không nhận lần trộn thật nào.
-    let mut faint = solid(Color::new(0.9, 0.5, 0.2, 0.01));
-    faint.copies = 400;
-    faint.scissor = Some([0, 0, 4, 8]);
-    let reference = reference(&[faint], 1.0, target, Mode::Aliased);
-    let exact = reference.frame.image();
-    let (_, hi) = reference.frame.bounds();
+    let base = reference(&[faint()], 1.0, target, Mode::Aliased);
+    let exact = base.frame.image();
+    let (_, hi) = base.frame.bounds();
     let none = vec![false; target.pixels()];
+    let positions = |j: &Judged| j.failures.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>();
     // Trong scissor: một kênh ở cận khoảng trộn, lệch ảnh chính xác quá dung sai: nhận, `interval_only`.
     let centre = 4 * 8 + 1;
     let k = (0..3)
@@ -1466,25 +1470,32 @@ fn interval_acceptance_needs_real_blends() {
         .expect("khoảng trộn rộng hơn dung sai sau 400 lớp");
     let mut image = exact.clone();
     image[centre][k] = hi[centre][k];
-    let judged = judge(&reference, &image, &none);
+    let plain = base.frame.compare(&image);
+    assert!(plain.failures.is_empty(), "phép so gốc: {plain:?}");
+    assert_eq!(plain.interval_only, 1, "phép so gốc nhận nhờ khoảng trộn");
+    let judged = judge(&base, &image, &none);
     assert!(judged.failures.is_empty(), "{:?}", judged.failures);
     assert_eq!(judged.interval_only, 1);
-    // Ngoài scissor (cột 6): `Frame` đếm 400 lần trộn trong suốt nên nhận nhờ khoảng nếu lệch nằm trong khoảng; số lần
-    // trộn thật là 0, nên lệch quá 3/255 phải đỏ.
+    // Cùng ảnh, nhưng số lần trộn hiệu lực của pixel đó (tổng hợp) chỉ còn 2: phép so gốc vẫn nhận (nó đọc số lần trộn
+    // của `Frame`), `judge` phải đỏ.
+    let mut forged = reference(&[faint()], 1.0, target, Mode::Aliased);
+    forged.blends[centre] = path_ref::MAX_BLENDS_AT_TOLERANCE;
+    let plain = forged.frame.compare(&image);
+    assert!(plain.failures.is_empty(), "phép so gốc: {plain:?}");
+    assert_eq!(plain.interval_only, 1, "phép so gốc nhận nhờ khoảng trộn");
+    let judged = judge(&forged, &image, &none);
+    assert_eq!(positions(&judged), [(1, 4)], "Frame: {plain:?}");
+    assert_eq!(judged.interval_only, 0);
+    // Ngoài scissor (cột 6): `Frame` đếm 400 lần trộn trong suốt nhưng khoảng trộn không rộng ra, nên phép so gốc đã từ
+    // chối lệch 4 mã; `judge` giữ nguyên lỗi đó.
     let outside = 4 * 8 + 6;
     let mut image = exact.clone();
     image[outside][0] = image[outside][0].saturating_add(4);
-    let plain = reference.frame.compare(&image);
-    let judged = judge(&reference, &image, &none);
-    assert_eq!(
-        judged
-            .failures
-            .iter()
-            .map(|f| (f.0, f.1))
-            .collect::<Vec<_>>(),
-        [(6, 4)],
-        "Frame: {plain:?}"
-    );
+    let plain = base.frame.compare(&image);
+    assert_eq!(plain.failures.len(), 1, "phép so gốc: {plain:?}");
+    assert_eq!(plain.interval_only, 0);
+    let judged = judge(&base, &image, &none);
+    assert_eq!(positions(&judged), [(6, 4)], "Frame: {plain:?}");
     assert_eq!(judged.interval_only, 0);
 }
 
