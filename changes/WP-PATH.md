@@ -4070,6 +4070,16 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Kiểm kit trên home1** (cây `prepare.sh path`, không đo): `pathb9-fix2-kit1` `REMOTE_EXIT=1` (`cargo fmt --check`: hai
     chỗ xuống dòng ở probe, sửa trước `1fa24bd`), `pathb9-fix2-kit2` và `pathb9-fix2-kit3` `REMOTE_EXIT=0` (fmt, clippy
     `-D warnings`, 6 `kit_` qua; bộ lọc của lượt đo liệt kê đúng 2 test).
+  - **Gate cuối** (ở `19ad597`): `pathb9f2-gate1` dừng tay khi clippy còn dựng phụ thuộc (hạn giờ của lệnh nền cục bộ
+    quá ngắn; chưa test nào chạy, kiểm sau đó không còn tiến trình cargo trên home1), không phải kết quả. `pathb9f2-gate2`
+    (`REMOTE_EXIT=0`, in `GATE_ALL_OK`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings` (gồm
+    `examples/`), doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh
+    giới kiến trúc: OK"), unittest `tools` (282 OK), unittest kit `WP-PATH-perf` (182 OK, 0 bỏ qua trên Linux: test ảnh
+    chụp `/proc` và test `bench` có chạy), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` và `cargo
+    check --tests` với `-D warnings`, nối bằng `&&`, không lọc qua `tail` hay `grep`. 37 nhóm test: **1.590 qua**, 0 đỏ,
+    **32 ignored** (như b9 fix1). 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`,
+    15 `SKIPPED-CAPABILITY`, 34 dòng `error` (17 doctest `compile fail`, cả 17 `ok`): như b9 fix1. Dòng `check_user_docs: 1
+    vi phạm` giữa đầu ra là của test `tools` (dữ liệu giả), lượt kiểm thật in `OK`. Commit này (chỉ tài liệu) ghi sau gate.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

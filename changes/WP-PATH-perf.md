@@ -1286,6 +1286,9 @@ cũng bị từ chối `[run.others_lines]`; đọc lại bằng đầu ra đầ
 | `pathb9-fix2-kit2` (cây `1fa24bd`) | như trên | `REMOTE_EXIT=0`: fmt sạch, clippy `-D warnings` sạch, 6 test `kit_` qua (`6 passed; 0 failed`) |
 | `pathb9-fix2-kit3` (cây `9eff4ad`) | như trên, thêm `cargo test -p macon-engine --lib --locked -- perf_probe --skip kit_ --list` | `REMOTE_EXIT=0`: 6 `kit_` qua; bộ lọc của lượt đo liệt kê đúng 2 test (`perf_probe_tess`, `perf_probe_frame`) |
 
+Cổng cuối của repo (không đo): `pathb9f2-gate2` ở `19ad597`, `REMOTE_EXIT=0`, `GATE_ALL_OK`, 1.590 test qua, 32 ignored,
+unittest kit 182 OK (chi tiết: `WP-PATH.md` mục 10, b9 fix2).
+
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
 ### Số thô (ms) từng lần chạy
