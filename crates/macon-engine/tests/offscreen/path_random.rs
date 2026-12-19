@@ -309,8 +309,9 @@ fn delta(after: [u64; 5], before: [u64; 5]) -> [u64; 5] {
 #[test]
 fn out_of_domain_paths_are_dropped_and_counted() {
     let _watchdog = common::watchdog!(300);
-    let mut seen = std::collections::BTreeMap::<Class, usize>::new();
-    for msaa in [Msaa::Off, Msaa::X4] {
+    // Số lượt theo `(lớp, chế độ)`: mỗi chế độ chạy đủ `CASES` ca.
+    let mut seen = std::collections::BTreeMap::<(Class, &str), usize>::new();
+    for (msaa, mode) in [(Msaa::Off, "Off"), (Msaa::X4, "X4")] {
         let Some(mut r) = renderer_at(msaa) else {
             return;
         };
@@ -372,17 +373,19 @@ fn out_of_domain_paths_are_dropped_and_counted() {
                     );
                 }
             }
-            *seen.entry(case.class).or_default() += 1;
+            *seen.entry((case.class, mode)).or_default() += 1;
         }
     }
     eprintln!(
         "MEASURED path-random-out-of-domain seed=0x{SEED:x} cases={CASES} per_class_and_mode={seen:?}"
     );
     for class in CLASSES {
-        assert!(
-            seen.get(&class).copied().unwrap_or(0) >= 2 * 20,
-            "{class:?}: {seen:?}"
-        );
+        for mode in ["Off", "X4"] {
+            assert!(
+                seen.get(&(class, mode)).copied().unwrap_or(0) >= 20,
+                "{class:?} {mode}: {seen:?}"
+            );
+        }
     }
 }
 
