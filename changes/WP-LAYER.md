@@ -488,7 +488,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `interval_contains_ideal_rounding`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once` | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `fallback_b4_budget_denied_matches_scaled_direct` | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `fallback_b4_budget_denied_matches_scaled_direct`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); **công khai** `LayerShape`, `with_shape`, `shape` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | Ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one` | 1 và 4 mẫu ở pass cha lệch 0 | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
@@ -539,9 +539,15 @@ Cỡ PNG ước dưới 2 KiB mỗi ảnh (màu phẳng; chưa kiểm). Tổng p
 |---|---|---|---|
 | `layer_opacity_1x`, `layer_opacity_1_5x` | 192 × 64 | 1; 1,5 | Ba ô 64 × 64: nền trắng, nền tối 0,1, trong suốt. Mỗi ô: lớp `o = 0,5` chứa rect đỏ `(220, 40, 40)` [8, 8]–[40, 48] và xanh `(30, 60, 200)` [24, 16]–[56, 56] chồng nhau (màu là mã sRGB) |
 | `layer_shape_1x`, `layer_shape_2x` | 96 × 64 | 1; 2 | Nền kẻ ô đen/trắng 8 dp; lớp hình `RoundedRect` [12, 8]–[84, 56] bán kính 12 dp, `o = 1` (nửa trái) và `0,75` (nửa phải), nội dung rect xanh lá đục phủ cả lớp |
-| `layer_nested_1x` | 96 × 64 | 1 | Lớp `o = 0,5` chứa rect đỏ và lớp con `o = 0,5` chứa rect xanh; ô bên cạnh: cùng nội dung làm phẳng (`o = 1`) để so |
+| `layer_nested_1x` | 96 × 64 | 1 | Nền trắng. Ô trái [0, 0]–[48, 64]: lớp ngoài `o = 0,75` chứa rect đỏ `(220, 40, 40)` [4, 8]–[28, 40] rồi lớp con `o = 0,75` chứa rect xanh `(30, 60, 200)` [16, 24]–[44, 56]. Ô phải: cùng nội dung dời +48 dp, cả hai lớp `o = 1` (làm phẳng) để so. Pixel ô trái (tính, A.4, bề rộng 0): chỉ đỏ `[229, 141, 141, 255]`, chỉ xanh `[178, 181, 226, 255]`, xanh trên đỏ `[168, 144, 200, 255]` |
 
 Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
+
+- `layer_nested_1x` đổi opacity từ `0,5`/`0,5` (bản đầu) sang `0,75`/`0,75`: với `0,5`/`0,5`, vùng xanh trên đỏ có bề rộng 1
+  ở kênh đỏ (`[215–216, 190, 211, 255]`), trái G-L1 (golden chỉ dùng pixel bề rộng 0). Quét 9 cặp opacity
+  `{0,25; 0,5; 0,75}²` chỉ ba cặp cho bề rộng 0 ở cả ba loại pixel (A.4).
+- Gradient và chữ **không** vào golden: màu gradient không phải mã nguyên và mép glyph có độ phủ phần lẻ, nên bề rộng
+  khoảng không bằng 0 (G-L1 không áp được). Hai loại lá này có test riêng với oracle xác định (6.4).
 
 ### 6.3 A/B từng byte
 
@@ -557,9 +563,25 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   hậu tố, đời sống từ pass ghi đầu tới pass đọc cuối), phân hoạch đếm 3.13. Mô hình **không** gọi `FramePlan`,
   `Lifetimes` hay `content_bounds`.
 - **GPU (b11):** ≥ 2.000 ca, ảnh 96 × 64 dp, scale ∈ {1; 1,25; 1,5; 2}. Nội dung: rect đục màu mã nguyên, rect alpha
-  `k/4`, path đơn giản. Oracle: (i) ảnh ∈ khoảng của `layer_ref.rs` (G-L2); (ii) pixel đổi so với ảnh không lớp nằm trong
-  hợp `V` (I-L5); (iii) bộ đếm bằng mô hình CPU. Báo tỉ lệ pixel bề rộng > 3. Tham chiếu tính từ list bằng mã riêng
-  (không dùng mã vẽ của engine, chỉ dùng hàm sRGB `f64` độc lập).
+  `k/4`, path đơn giản, rect gradient tuyến tính (2–4 stop mã nguyên đục, hướng ngẫu nhiên; ≥ 25 % ca), một dòng chữ
+  (≥ 25 % ca; phông test của repo). Oracle: (i) ảnh ∈ khoảng của `layer_ref.rs` (G-L2); (ii) pixel đổi so với ảnh không
+  lớp nằm trong hợp `V` (I-L5); (iii) bộ đếm bằng mô hình CPU. Báo tỉ lệ pixel bề rộng > 3, riêng theo loại lá. Tham chiếu
+  tính từ list bằng mã riêng (không dùng mã vẽ của engine, chỉ dùng hàm sRGB `f64` độc lập), trừ hai loại dưới:
+  - **Gradient:** màu nội dung tại tâm pixel lấy từ `LinearGradient::sample` (tham chiếu CPU của WP-GRAD, dùng ở
+    `tests/offscreen/paint_random.rs`), toạ độ **khung**; rồi mô hình khoảng như trên. Cổng `GPU ∈ [lo − 3, hi + 3]`: 3 là
+    cổng sai số lấy mẫu gradient của WP-GRAD (≤ 3/255), cộng vào khoảng làm tròn.
+  - **Chữ:** oracle vi sai. Mỗi ca có chữ thêm một `render` nội dung của lớp, đặt thẳng, không lớp, trên nền trong suốt,
+    cùng scale; vùng `V` của ảnh đó là nội dung target lớp `T` (cùng định dạng, cùng thứ tự trộn; gốc `g` nguyên nên vị trí
+    phần lẻ của glyph không đổi, suy ra từ mã, kiểm ở b4). Tham chiếu `round(codes(over(o · load(T), B)))` trên CPU; cổng
+    `|GPU − ref| ≤ 1` (làm tròn đầu ra). Pixel không chạm glyph vẫn dùng oracle (i).
+- **Test cố định (b4)**, để PL-5 và đột biến gốc của chữ có test xác định, không phụ thuộc bộ sinh ngẫu nhiên:
+  - `layer_gradient_origin`: canvas 96 × 64 dp nền trắng, scale 1 và 1,5. Lớp `o = 0,5`, không hình, chứa rect
+    [32, 16]–[96, 64] dp tô gradient tuyến tính từ (32, 0) dp đen `(0, 0, 0)` tới (96, 0) dp trắng `(255, 255, 255)`. Gốc
+    `g = (32, 16)` dp. Oracle như ca gradient ở trên. Bỏ trừ gốc ở bản ghi gradient (PL-5) dời `t` đi `32 / 64 = 0,5`, kênh
+    lệch hàng chục mã ⇒ đỏ.
+  - `layer_text_matches_direct`: canvas 96 × 32 dp nền trắng, scale 1 và 1,5. Lớp `o = 0,5` [32, 0]–[96, 32] dp chứa chữ
+    "Ag" đen cỡ 16 dp tại (40, 8) dp. Oracle vi sai như ca chữ ở trên. Bỏ trừ gốc ở instance glyph (PL-28) đặt glyph lệch
+    `g.x = 32` dp trong target 64 dp ⇒ đỏ.
 - **Mô hình `B_eff` (b10, X18 (8)):** chuỗi ngẫu nhiên OOM/sạch/validation/mất device/`set_budget`/damage/thời gian
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
@@ -576,7 +598,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-2 | Ghép `o²` (nhân opacity hai lần) | X5 |
 | PL-3 | Opacity áp từng hình thay vì nhóm (vẽ thẳng có `alpha_scale` khi cấp được target) | X5 vùng chồng |
 | PL-4 | Bỏ trừ gốc `g` ở instance rect | X5, I-L5 |
-| PL-5 | Bỏ trừ gốc ở bản ghi gradient | 6.4 GPU ca gradient, `layer_nested_1x` (nếu có gradient) |
+| PL-5 | Bỏ trừ gốc ở bản ghi gradient | `layer_gradient_origin` (b4); 6.4 GPU ca gradient |
 | PL-6 | Gốc lệch 1 pixel (làm tròn xuống thay ra ngoài) | `layer_texel_edges_exact` |
 | PL-7 | Làm phẳng khi `o < 1` | X5, `layers_flattened` của X7 |
 | PL-8 | Không làm phẳng khi đủ điều kiện | I-L2 (`targets_created`) |
@@ -599,6 +621,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
 | PL-26 | Target con kế thừa `alpha_scale` của cha (áp hai lần) | `fallback_parent_half_child_target_half` |
 | PL-27 | Lá damage của lớp có target ghi `None` | `damage_layer_opacity_half_to_0` |
+| PL-28 | Bỏ trừ gốc ở instance glyph | `layer_text_matches_direct` (b4); 6.4 GPU ca chữ |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
@@ -661,7 +684,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 
 | # | Rủi ro | Giảm |
 |---|---|---|
-| R-1 | Biên chữ bảo thủ sai với phông lạ ⇒ dựng lại nhiều | Dựng lại tối đa một lần, đếm `layer_rebuilds`; 6.4 GPU có chữ |
+| R-1 | Biên chữ bảo thủ sai với phông lạ ⇒ dựng lại nhiều | Dựng lại tối đa một lần, đếm `layer_rebuilds` (3.6); 6.4 GPU có ca chữ (≥ 25 % ca, oracle vi sai) và báo `layer_rebuilds` theo ca; `layer_text_matches_direct` |
 | R-2 | `alpha_scale` qua mọi loại lá làm đổi byte khung không lớp | Nhân với 1,0 chính xác; A/B 82/82 ở b4, b7 |
 | R-3 | QĐ-15 tối thiểu chạm `platform`/`headless`, vượt ranh giới `runtime/` | Kiểu trung tính trong kết quả khung; `check_boundaries.py` mỗi bước; Q-L2 |
 | R-4 | Không tạo được OOM thật ⇒ không nghiệm thu | PM quyết theo 8.1 ("không coi là đạt") |
@@ -875,4 +898,58 @@ Kết quả (`(lo, hi)`, bề rộng 0 cả ba):
 đúng (0,5·0,5 một lần) ([117, 16, 16, 64], [117, 16, 16, 64])
 áp hai lần ([84, 9, 9, 32], [84, 9, 9, 32])
 quên hệ số kế thừa ([161, 26, 26, 128], [161, 26, 26, 128])
+```
+
+### A.4 Golden `layer_nested_1x` (6.2)
+
+Dùng các hàm của A.1 (`enc`, `dec`, `rnd_opts`, `load`, `over`, `scale`, `codes`, `EPS = 0,4`). Mỗi lần ghi vào target
+trung gian (con, rồi cha) cho tập mã có thể; ghép cha lên nền là lần ghi cuối, làm tròn đúng:
+
+```python
+R=lambda v:[math.floor(x+0.5) for x in v]
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0); W=(1,1,1,1)
+def write(states,p):
+    new=set()
+    for t in states:
+        for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+    return new
+def nested(parent_prims, child_prims, oc, op, bg):
+    cs={(0,0,0,0)}
+    for p in child_prims: cs=write(cs,p)
+    ps={(0,0,0,0)}
+    for p in parent_prims: ps=write(ps,p)
+    ps2=set()
+    for t in ps:
+        for c in cs: ps2|=write({t},scale(c,oc))
+    B=load(R(codes(bg)))
+    outs=[codes(over(scale(t,op),B)) for t in ps2]
+    lo=[min(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    hi=[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    return lo,hi
+for oc in (0.25,0.5,0.75):
+    for op in (0.25,0.5,0.75):
+        ws=[]
+        for pp,cp in [([red],[]),([],[blue]),([red],[blue])]:
+            lo,hi=nested(pp,cp,oc,op,W); ws.append(max(hi[i]-lo[i] for i in range(4)))
+        print("oc",oc,"op",op,"bề rộng",ws)
+for name,pp,cp in [("chỉ đỏ",[red],[]),("chỉ xanh",[],[blue]),("xanh trên đỏ",[red],[blue])]:
+    print(name, nested(pp,cp,0.75,0.75,W), "| 0,5/0,5:", nested(pp,cp,0.5,0.5,W))
+```
+
+Kết quả (bề rộng theo thứ tự chỉ đỏ, chỉ xanh, xanh trên đỏ):
+
+```
+oc 0.25 op 0.25 bề rộng [0, 0, 1]
+oc 0.25 op 0.5 bề rộng [0, 0, 1]
+oc 0.25 op 0.75 bề rộng [0, 0, 0]
+oc 0.5 op 0.25 bề rộng [0, 0, 0]
+oc 0.5 op 0.5 bề rộng [0, 0, 1]
+oc 0.5 op 0.75 bề rộng [0, 1, 1]
+oc 0.75 op 0.25 bề rộng [0, 0, 1]
+oc 0.75 op 0.5 bề rộng [0, 1, 1]
+oc 0.75 op 0.75 bề rộng [0, 0, 0]
+chỉ đỏ ([229, 141, 141, 255], [229, 141, 141, 255]) | 0,5/0,5: ([238, 189, 189, 255], [238, 189, 189, 255])
+chỉ xanh ([178, 181, 226, 255], [178, 181, 226, 255]) | 0,5/0,5: ([225, 226, 243, 255], [225, 226, 243, 255])
+xanh trên đỏ ([168, 144, 200, 255], [168, 144, 200, 255]) | 0,5/0,5: ([215, 190, 211, 255], [216, 190, 211, 255])
 ```
