@@ -1046,6 +1046,49 @@ fn render_failures_name_the_drawn_cases() {
     assert!(!reproduce(1, None).contains(ONLY_ENV));
 }
 
+/// Số mẫu không chắc và gần cạnh biên của một ca đếm mỗi mẫu một lần dù nhiều lớp của ca cùng đánh dấu nó (review
+/// pathb7-r3 mục 7), như mặt nạ của `Frame` (hợp bằng OR): hai lớp cùng ô có chung cạnh dọc không chắc nên mẫu không chắc
+/// và vùng gần cạnh chồng nhau; số của ca bằng số của hợp mặt nạ (`Frame::uncertain_counts`, chỉ có một ca) và nhỏ hơn
+/// tổng số của từng lớp. Không GPU.
+#[test]
+fn case_uncertainty_counts_overlapping_layers_once() {
+    let target = Target::new(16, 16);
+    for mode in Mode::ALL {
+        // Cạnh dọc ở điểm giữa hai nút snap (đỉnh không chắc), cách một mẫu của cột 4 nửa nút.
+        let x = match mode {
+            Mode::Aliased => 4.5,
+            Mode::Msaa4 => 4.375,
+        } + 1.0 / 512.0;
+        let layer = |far: f64| Placed {
+            slot: 3,
+            raster: Raster::from_pixels(&[[x, -2.0], [x, 18.0], [far, 18.0]], &[0, 1, 2], target),
+            color: Color::new(0.2, 0.4, 0.8, 0.5),
+            paint: None,
+            offset: pt(0.0, 0.0),
+            copies: 1,
+            scissor: Some([0, 0, 16, 16]),
+        };
+        let single =
+            [12.0, 14.0].map(|far| reference(&[layer(far)], 1.0, target, mode).uncertain[3]);
+        let both = reference(&[layer(12.0), layer(14.0)], 1.0, target, mode);
+        let union = both.frame.uncertain_counts();
+        let name = mode.name();
+        assert!(
+            union.0 > 0 && union.1 > 0,
+            "{name}: có mẫu không chắc và gần cạnh {union:?}"
+        );
+        assert!(
+            single[0].0 + single[1].0 > union.0 && single[0].1 + single[1].1 > union.1,
+            "{name}: hai lớp phải chồng nhau: từng lớp {single:?}, hợp {union:?}"
+        );
+        assert_eq!(
+            both.uncertain[3], union,
+            "{name}: mỗi mẫu của ca đếm một lần"
+        );
+        assert_eq!(both.uncertain[0], (0, 0), "{name}: ô không có lớp");
+    }
+}
+
 /// Biến chọn ca không đặt thì không chọn ca nào; đặt mà không phải Unicode thì là lỗi, không phải "không đặt" (review
 /// pathb7-r2 mục 7); giá trị hợp lệ hay sai dạng như [`parse_only`].
 #[test]

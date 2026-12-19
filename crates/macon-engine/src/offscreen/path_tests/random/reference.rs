@@ -136,7 +136,8 @@ pub(super) struct Reference {
     pub(super) owners: Vec<u8>,
     /// Số lần trộn hiệu lực của từng mẫu, chỉ trong scissor, đếm lại từ lớp alpha 1 như `Frame::draw`.
     pub(super) blends: Vec<u16>,
-    /// `(mẫu không chắc, mẫu cách cạnh biên ≤ 1 px)` của từng ô, trong scissor của ca.
+    /// `(mẫu không chắc, mẫu cách cạnh biên ≤ 1 px)` của từng ô, trong scissor của ca. Mỗi mẫu đếm một lần dù nhiều lớp
+    /// của ca cùng đánh dấu nó (hợp theo mẫu như mặt nạ của `Frame`, review pathb7-r3 mục 7).
     pub(super) uncertain: [(usize, usize); PER_RENDER],
 }
 
@@ -153,6 +154,9 @@ pub(super) fn reference(placed: &[Placed], scale: f32, target: Target, mode: Mod
     let owners = RefCell::new(vec![0_u8; target.pixels()]);
     let mut blends = vec![0_u16; target.pixels() * n];
     let mut uncertain = [(0, 0); PER_RENDER];
+    // Mặt nạ `(không chắc, gần cạnh biên)` theo mẫu của từng ô: hợp mọi lớp của ca (như `Frame::draw_scissored` hợp bằng
+    // OR) rồi mới đếm, để mẫu thuộc nhiều lớp không bị đếm trùng.
+    let mut masks: Vec<Option<(Vec<bool>, Vec<bool>)>> = vec![None; PER_RENDER];
     for p in placed {
         let Some(s) = p.scissor else { continue };
         let inside = |x: u32, y: u32| {
@@ -194,14 +198,26 @@ pub(super) fn reference(placed: &[Placed], scale: f32, target: Target, mode: Mod
             }
         });
         let u = p.raster.uncertainty(mode);
+        let (unsure, near) = masks[p.slot].get_or_insert_with(|| {
+            (
+                vec![false; target.pixels() * n],
+                vec![false; target.pixels() * n],
+            )
+        });
         for y in s[1]..s[3] {
             for x in s[0]..s[2] {
                 for i in 0..n {
                     let k = (y as usize * width + x as usize) * n + i;
-                    uncertain[p.slot].0 += usize::from(u.uncertain[k]);
-                    uncertain[p.slot].1 += usize::from(u.near[k]);
+                    unsure[k] |= u.uncertain[k];
+                    near[k] |= u.near[k];
                 }
             }
+        }
+    }
+    for (count, mask) in uncertain.iter_mut().zip(&masks) {
+        if let Some((unsure, near)) = mask {
+            let set = |m: &[bool]| m.iter().filter(|&&v| v).count();
+            *count = (set(unsure), set(near));
         }
     }
     Reference {
