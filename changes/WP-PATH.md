@@ -1023,6 +1023,98 @@ số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, ch�
 - **ABBA b9**: B = `main` ngay trước b3 (SHA ghi lúc đăng ký), A = cây cuối, cấu hình `Off` (và một lượt `Auto` để kiểm
   I-P1 về thời gian). Quy tắc kết luận và "đủ phân giải" đúng như WP-MSAA 7.3; không áp ngược cho số cũ.
 
+### 7.1 Đăng ký b9 (2026-12-19)
+
+Ghi trước mọi số đo của b9, commit riêng; không sửa sau khi có số. Lỗi của kit lộ ra khi đo chỉ được sửa như sửa lỗi, ghi ở mục
+10 (b9), không đổi quy tắc dưới đây. Không ngưỡng, hằng ngân sách, trọng số mô hình nào đổi; `Msaa` mặc định giữ `Off`.
+Trước commit này chỉ có lượt thử kit trên cây làm việc (biên dịch, clippy, một vòng `path` dừng ở B4; mục 10, b9): số của nó
+không dùng cho kết luận nào; điều duy nhất nó đổi là B4 đo ở offscreen thay vì headless (dưới).
+
+- **Kit.** `changes/WP-PATH-perf/` (`prepare.sh`, `run.sh`, `parse.py`, `test_parse.py`, `probe_tess.rs`, `probe_frame.rs`),
+  chép từ `changes/WP-MSAA-perf/` có chỉnh; phần ABBA, `tải_ngoài`, phép kiểm thước đo giữ nguyên. Chế độ mới `path` của
+  `examples/frame_report.rs` (chỉ thêm; sáu chế độ cũ không đổi) dùng hình chung `examples/frame_report/path_fixtures.rs`.
+  Cây đo dựng bằng `git archive` NGOÀI repo (`prepare.sh`), chép sang home1 bằng `remote-check.sh`.
+- **Cây.** B = `78b0fb4185760d11cb6cd01922e3ea1a68d23440` (merge #159, b2): commit first-parent của `main` ngay trước
+  `4a4ce94` (merge #161, b3). A = `9e3c9eb0fc1b8178fc10ccb88e52196b19bbdb85` (`origin/main` sau b8, merge #170).
+  `git diff 78b0fb4 9e3c9eb` không chạm `crates/macon-engine/examples`, `Cargo.toml`, `crates/macon-engine/Cargo.toml`,
+  `Cargo.lock`: `frame_report.rs` của A và B giống nhau.
+- **Máy.** home1, một mình: không cargo, agent hay bench khác. `run.sh` in tiến trình khác ở đầu và cuối lượt
+  (`OTHERS_START`, `OTHERS_END`); khác 0 ⇒ lượt không dùng, chạy lại. Release, `taskset` bốn lõi cuối (24–27),
+  `LP_NUM_THREADS=4`, llvmpipe (`--software`); loadavg và `tải_ngoài` mỗi vòng. Lượt dài chạy nền, log ra tệp, `REMOTE_EXIT`
+  thật. Số llvmpipe không phải ms GPU thật.
+- **Hàng "Khung không path: CPU `render` p50".** ABBA đúng WP-MSAA 7.3: 24 vòng (chẵn A B B A, lẻ B A A B, hai A' chèn đối
+  xứng, xoay theo `(vòng / 2) mod 3`), mỗi lần `frame_report overhead` rồi `viewports`, `--software --rounds 2`; 7 khoá
+  `render:{Off,Counters,Timings,GpuTimings}`, `vp:render:M{0,4,15}`; `NOISE = 0.03`, `LOAD = 1.0`; ngưỡng +2 %; "đủ phân
+  giải" = ≥ 8 vòng sạch cả A/B lẫn A/A' và IQR A/A' trong ±2 %; ba kết luận; kết luận chung là khoá xấu nhất.
+  - Trước ABBA: một lượt `MODE=gauge` (6 vòng, k = 0 1 2 2 1 0 tiến trình bận) phải in `GAUGE=PASS`. Không đạt ⇒ không chạy
+    ABBA, báo PM.
+  - `Off`: hai lượt đầy đủ (`prepare.sh abba`), kết luận bằng `parse.py --verdict <lượt 1> <lượt 2> --rounds 24`. Hàng ĐẠT
+    khi và chỉ khi `VERDICT=ĐẠT`.
+  - `Auto`: một lượt (`prepare.sh auto`). A và A' là A thêm đúng một dòng `.with_msaa(macon_engine::graphics::msaa::Msaa::Auto)`
+    sau `.with_profile_level(level)` của `frame_report.rs`; B giữ nguyên (ở B chưa có `Msaa::Auto`), tức so `Auto` của cây
+    cuối với `main` trước path. Kết luận một lượt (`parse.py --verdict-one`), mỗi khoá: KHÔNG ĐẠT nếu đủ phân giải và trung vị
+    A/B > +2 %, hoặc ≥ 8 vòng sạch hai phía và trung vị A/B > +2 % và > |A/A'| lớn nhất; ĐẠT nếu đủ phân giải và trung vị
+    ≤ +2 %; còn lại CHƯA ĐỦ DỮ LIỆU. Lượt này là bằng chứng I-P1 về thời gian ở `Auto`, không đổi kết luận của hàng (theo
+    `Off`, hai lượt); KHÔNG ĐẠT hay CHƯA ĐỦ DỮ LIỆU ghi đúng như vậy và báo PM.
+- **Chế độ `path`.** `prepare.sh path`: cây = HEAD, mã sản phẩm phải giống A (`git diff --quiet A HEAD --
+  crates/macon-engine/src crates/macon-engine/Cargo.toml Cargo.toml Cargo.lock`), cộng hai probe `cfg(test)` chép vào cây đo
+  (`src/graphics/path/perf_probe.rs`, `src/offscreen/perf_probe.rs`), không vào repo, như mã đo tạm của b0/b2. Lý do:
+  `tessellate_ns` không có trong mã (3.15 định là bộ đếm `pub(crate)`, chưa cài) và `tessellate_units` chỉ đọc được qua
+  `#[cfg(test)] Gpu::path_counters`; ví dụ chỉ dùng API công khai và b9 không đổi mã sản phẩm hay API. `MODE=path`: 5 vòng,
+  mỗi vòng `frame_report path --software --rounds 1 --frames 60` rồi bản test release `perf_probe` (`MACON_REQUIRE_GPU=1`).
+  Hai lượt P1, P2.
+  - Mỗi số của một vòng là trung vị trong vòng; báo trung vị và khoảng qua các vòng sạch (`tải_ngoài < 1,0`). Cần ≥ 3 vòng
+    sạch, không thì mọi hàng thời gian là CHƯA ĐỦ DỮ LIỆU.
+  - Số tất định (V, I, byte, công, số khung, I-P9) phải giống nhau ở mọi vòng; lệch ⇒ `parse.py` trả mã 1 và hàng dựa trên
+    số đó là CHƯA ĐỦ DỮ LIỆU (trừ khi kịch bản khác đã KHÔNG ĐẠT rõ).
+  - Hàng thời gian, một lượt: ĐẠT nếu mọi khoá có trung vị qua vòng sạch ≤ ngưỡng; KHÔNG ĐẠT nếu có khoá mà trung vị VÀ giá
+    trị nhỏ nhất qua vòng sạch đều > ngưỡng; còn lại CHƯA ĐỦ DỮ LIỆU. Hai lượt (`parse.py --path-verdict`): cùng ĐẠT ⇒ ĐẠT,
+    cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, còn lại CHƯA ĐỦ DỮ LIỆU.
+- **Từng hàng** (khoá `PATH_VERDICT` của `parse.py` trong ngoặc):
+  - *Khung có path, cache trúng: CPU thêm* (`hit_cpu_per_vertex`): offscreen, `Timings`, 60 khung mỗi cảnh mỗi vòng sau khởi
+    động. Nền = cảnh `viewports` M = 0 (400 hình); H1 = nền + 100 đa giác lồi 64 đỉnh (V = 6.400), H2 = nền + một đa giác
+    10.000 đỉnh, H3 = nền + nét biểu đồ 10.000 đoạn Miter/Butt rộng 2. Số = (p50 `encode_ns` của cảnh − p50 của nền) / V; V, I
+    lấy từ probe (`path_counters`, khung cache trúng) và chỉ dùng khi Δ`instance_bytes` của ví dụ = `12V + 4I + 32P` của probe
+    = `instance_bytes` của probe (không khớp ⇒ CHƯA ĐỦ DỮ LIỆU). Khung trúng không tessellate, nên phần CPU thêm nằm trong
+    `encode_ns`. Ngưỡng ≤ 100 ns/đỉnh ở cả ba cảnh. Báo thêm, không kết luận: Δ(`encode_ns` + `upload_ns`)/V, Δ`render`/V.
+  - *Tessellation khi trượt cache, nét Butt/Miter polyline* (`miss_stroke_per_segment`): offscreen (không ngân sách khung),
+    nét biểu đồ 1.000 / 10.000 / 99.999 đoạn vẽ; khối `miss` dựng `Path` mới mỗi khung (dựng ngoài phần đo), khối `hit` dùng
+    lại một `Path`, thứ tự đảo theo vòng. Số = (p50 `encode_ns` miss − p50 hit) / số đoạn vẽ. Ngưỡng ≤ 2.000 ns/đoạn. Số này
+    gồm cả việc ngoài tessellation (chèn cache, thu hồi), nên KHÔNG ĐẠT chỉ khi probe đo thẳng `Path::tessellate` (ca
+    `poly-miter-*-s1`) cũng KHÔNG ĐẠT theo cùng quy tắc; không thì CHƯA ĐỦ DỮ LIỆU. Ca mà mọi khung trả lỗi (99.999 đoạn: dự
+    kiến `U_PATH` từ chối, D-2) ghi "không áp dụng", không vào kết luận và không tính là đạt.
+  - *`ns ≤ u`, D-4* (`ns_le_u`): probe `tess`, 30 ca: biểu đồ tô / nét Miter-Butt / nét Round-Round ở 1.000, 10.000,
+    100.000 đoạn, chuỗi Bézier tô / Miter / Round ở 1.000 và 10.000 cubic, scale 1 và 2; tolerance hiệu lực của bộ vẽ;
+    `WorkMeter::unlimited()` (như offscreen); 3–30 lần tới ≥ 0,2 s, trung vị trong vòng. Số = ns trung vị / `units` (công đã
+    tiêu, chính là `tessellate_units` của path; ca bị từ chối so thời gian tới lúc từ chối với công đã tiêu tới đó; ca có
+    `units` = 0 không có tỉ số). Ngưỡng ns/u ≤ 1 ở mọi ca. Báo thêm ns/u của lần chậm nhất và ns/đoạn (8.3, "công của lyon
+    tuyến tính"), không kết luận. KHÔNG ĐẠT không nới mô hình: báo ca và tỉ số cho PM.
+  - *Chi phí đếm `A`*, điều kiện (c) của PM (`acount`): probe gọi `Prepared::sweep_activity` của mã sản phẩm trên mọi ca tô của
+    `tess` và đa giác đều 1.000 / 10.000 / 99.999 đỉnh, scale 1. Số = ns trung vị / `Prepared::steps`. Ngưỡng ≤
+    `weights::ACTIVITY_COUNT` = 170 ns/bước (công mô hình tính cho việc đếm) ở mọi ca. KHÔNG ĐẠT: không nới `U_PATH`, đề
+    xuất PM cách đếm rẻ hơn.
+  - *Nhiều path trượt cache cùng khung*: B1 = 100 vùng tô biểu đồ × 1.000 đoạn, B2 = 100 nét Miter × 1.000 đoạn, B3 = 100
+    nét chuỗi Bézier × 1.000 cubic ở scale 2, B4 = 10 sao `{363/181}` (W1 của b0, dự kiến trần cặp từ chối trong kiểm trước);
+    mọi path mới mỗi đợt. B4 không chạy ở headless: path bị từ chối làm khung trả `Err(Budget)` (I-P4) và `headless::run`
+    dừng ở lỗi khung đầu (hành vi có sẵn, test `set_budget_is_applied_by_the_headless_driver`; thấy ở lượt thử kit, mục 10
+    b9); B4 đo ở offscreen (phần `reject`: mỗi khung 10 path mới, báo p50 `encode_ns`, p50 `render`, số khung lỗi, số path
+    bị bỏ) và ở probe (I-P9).
+    - I-P9 (`ip9`, tất định): probe, offscreen với `set_path_frame_budget(FRAME_TESSELLATION_UNITS)`, vẽ lại list tới khung
+      đầu không còn path hoãn; mỗi khung `units` ≤ 4.000.000 + tổng hai `min(u, U_PATH)` lớn nhất của list (`u` không tính
+      được ⇒ `U_PATH`). ĐẠT khi không khung nào vượt.
+    - I-P11 (`ip11_frames`, tất định): headless, đồng hồ ảo, ngân sách cửa sổ; 1 đợt khởi động + 1 đợt đo mỗi vòng. Số khung
+      từ khung đầu của đợt tới khung đầu không còn path hoãn ≤ số path, và app không phải tự xin khung nào (khung sau do bộ vẽ
+      tự xin). ĐẠT khi B1, B2, B3 đều thoả.
+    - Báo số, không ngưỡng: `frame_ns`, `encode_ns`, `upload_ns` lớn nhất mỗi khung, Σ`paths_deferred`, Σ`paths_dropped`
+      của đợt đo.
+  - *`create_buffer_init`* (8.3, R-10): buffer đỉnh/chỉ số của path tạo trong `upload_ns` (`Gpu::path_buffer`). Báo Δ`upload_ns`
+    của H1..H3 so nền (µs/khung, µs/MiB) và `upload_ns` lớn nhất của đợt; không ngưỡng.
+  - *Bộ nhớ khung của path*: cột "khớp" của phần `hit` (tất định).
+  - *Chưa đo ở b9*: GPU RTX (biểu đồ 10.000 đoạn ≤ 0,5 ms), `path-clip-probe` trên adapter thật, GPU path ở `Off`/`X4`/`Auto`,
+    `Msaa::Auto` làm mặc định: nợ #116. Độ lệch trên các nét UI điển hình 1–4 px (PM b1 (b)): không có công cụ đo độ lệch trên
+    nét tùy ý (oracle `path_ref` chỉ chạy bộ ca ngẫu nhiên cố định của b1); làm công cụ mới ngoài phạm vi b9 ⇒ "chưa đo",
+    đề xuất PM.
+
 ## 8. Rủi ro, câu hỏi, chưa kiểm
 
 ### 8.1 Rủi ro
