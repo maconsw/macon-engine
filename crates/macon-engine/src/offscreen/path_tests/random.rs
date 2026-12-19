@@ -1178,10 +1178,18 @@ fn random_meshes_match_the_winding_oracle() {
 
 // -------------------------------------------------------------- hàm thuần của bộ ngẫu nhiên
 
-/// Nhãn kiểu và nguồn màu của một lớp hợp lệ, tính từ lớp cuối cùng của ca (sau mọi biến đổi của bộ sinh, vd. cụm lớp
-/// mờ ghi đè màu và bỏ gradient): không tin nhãn ghi lúc sinh.
-fn layer_features(layer: &Layer) -> Vec<&'static str> {
+/// Nhãn kiểu, nguồn màu và lượng tử của một lớp hợp lệ ở `scale`, tính từ lớp cuối cùng của ca (sau mọi biến đổi của bộ
+/// sinh, vd. cụm lớp mờ ghi đè màu và bỏ gradient, bước đặt giữa hai nút snap dời điểm): không tin nhãn ghi lúc sinh.
+/// "lattice": mọi toạ độ là bội của 0,5 dp ([`on_lattice`]); "half-snap": mọi toạ độ ở điểm giữa hai nút
+/// ([`on_half_nodes`]).
+fn layer_features(layer: &Layer, scale: f32) -> Vec<&'static str> {
     let mut out = Vec::new();
+    if on_lattice(&layer.segs) {
+        out.push("lattice");
+    }
+    if on_half_nodes(&layer.segs, scale) {
+        out.push("half-snap");
+    }
     match layer.style {
         PathStyle::Stroke(s) => {
             out.push("stroke");
@@ -1224,9 +1232,54 @@ fn layer_features(layer: &Layer) -> Vec<&'static str> {
     out
 }
 
+/// Mọi điểm (đầu mút và điểm điều khiển) của `segs`.
+fn seg_points(segs: &[Seg]) -> Vec<[f32; 2]> {
+    segs.iter()
+        .flat_map(|s| match *s {
+            Seg::Move(p) | Seg::Line(p) => vec![p],
+            Seg::Quad(c, p) => vec![c, p],
+            Seg::Cubic(c1, c2, p) => vec![c1, c2, p],
+            Seg::Close => Vec::new(),
+        })
+        .collect()
+}
+
+/// Mọi toạ độ của `segs` là bội của 0,5 dp (lưới của `local_point(.., true)`; gốc ô là bội của 32 dp).
+fn on_lattice(segs: &[Seg]) -> bool {
+    let points = seg_points(segs);
+    !points.is_empty()
+        && points
+            .iter()
+            .flatten()
+            .all(|&v| (f64::from(v) * 2.0).fract() == 0.0)
+}
+
+/// Mọi toạ độ của `segs` nhân `scale` (`f32`, như `Path::prepare`) cách điểm giữa hai nút snap 1/256 px dưới 1/64 nút
+/// (kết quả của `half_node`; sai số `f32` của nó dưới 0,01 nút ở toạ độ ≤ 256 px).
+fn on_half_nodes(segs: &[Seg], scale: f32) -> bool {
+    let points = seg_points(segs);
+    !points.is_empty()
+        && points.iter().flatten().all(|&v| {
+            let f = (f64::from(v * scale) * 256.0).rem_euclid(1.0);
+            (f - 0.5).abs() < 1.0 / 64.0
+        })
+}
+
+/// Nhãn tính năng mà test phủ đếm cho `case`: nhãn của ca ghi lúc sinh, cộng nhãn của từng lớp hợp lệ cuối cùng
+/// ([`layer_features`]).
+fn counted_tags(case: &Case) -> Vec<&'static str> {
+    let scale = golden_cpu::SCALES[case.scale_index].0;
+    let layered = case
+        .layers
+        .iter()
+        .filter(|l| l.valid)
+        .flat_map(|l| layer_features(l, scale));
+    case.tags.iter().copied().chain(layered).collect()
+}
+
 /// Bộ sinh phủ đủ danh sách của 6.4 trên 2.000 ca (mỗi tính năng ít nhất 10 lần; cụm lớp mờ có 100–250 lớp), và tất
-/// định: cùng hạt cho cùng ca. Nhãn kiểu và nguồn màu đếm trên lớp cuối cùng ([`layer_features`]): cụm lớp mờ (màu
-/// đặc alpha nhỏ) không được đếm là gradient.
+/// định: cùng hạt cho cùng ca. Nhãn kiểu, nguồn màu và lượng tử đếm trên lớp cuối cùng ([`counted_tags`]): cụm lớp mờ
+/// (màu đặc alpha nhỏ) không được đếm là gradient.
 #[test]
 fn random_generator_covers_the_6_4_list() {
     let mut tags = BTreeMap::<&str, usize>::new();
@@ -1234,13 +1287,7 @@ fn random_generator_covers_the_6_4_list() {
     for scale_index in 0..golden_cpu::SCALES.len() {
         for index in 0..CASES_PER_SCALE {
             let case = generate(scale_index, index);
-            // Nhãn hình và ca ghi lúc sinh; nhãn kiểu và nguồn màu tính từ lớp cuối cùng.
-            let layered = case
-                .layers
-                .iter()
-                .filter(|l| l.valid)
-                .flat_map(layer_features);
-            for t in case.tags.iter().copied().chain(layered) {
+            for t in counted_tags(&case) {
                 *tags.entry(t).or_default() += 1;
             }
             if case.kind == Kind::Cluster {
@@ -1306,6 +1353,35 @@ fn random_generator_covers_the_6_4_list() {
     let (a, b) = (generate(2, 317), generate(2, 317));
     assert_eq!(a.describe(), b.describe(), "cùng hạt, cùng ca");
     assert_ne!(a.describe(), generate(2, 318).describe());
+}
+
+/// Nhãn lượng tử chỉ được đếm cho lớp mà điểm cuối cùng thật sự nằm trên lưới đó (review pathb7-r2 mục 6): số nhãn
+/// "lattice" của một ca bằng số lớp hợp lệ có mọi toạ độ là bội của 0,5 dp, số nhãn "half-snap" bằng số lớp hợp lệ có mọi
+/// toạ độ ở điểm giữa hai nút. Hình không dùng lưới (sao, cụm, lỗ, hình nhỏ) và lớp đã dời về điểm giữa hai nút không được
+/// đếm là "lattice".
+#[test]
+fn quantization_tags_match_the_final_points() {
+    for scale_index in 0..golden_cpu::SCALES.len() {
+        let scale = golden_cpu::SCALES[scale_index].0;
+        for index in 0..CASES_PER_SCALE {
+            let case = generate(scale_index, index);
+            let tags = counted_tags(&case);
+            let count = |want: &str| tags.iter().filter(|&&t| t == want).count();
+            let valid = || case.layers.iter().filter(|l| l.valid);
+            assert_eq!(
+                count("lattice"),
+                valid().filter(|l| on_lattice(&l.segs)).count(),
+                "nhãn lattice: {}",
+                case.describe()
+            );
+            assert_eq!(
+                count("half-snap"),
+                valid().filter(|l| on_half_nodes(&l.segs, scale)).count(),
+                "nhãn half-snap: {}",
+                case.describe()
+            );
+        }
+    }
 }
 
 /// Cạnh của lớp bị clip (scissor rỗng hay không chứa pixel) không góp màu nên không phân loại pixel đỏ: chỉ lớp có

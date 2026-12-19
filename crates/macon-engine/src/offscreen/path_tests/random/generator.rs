@@ -245,7 +245,9 @@ pub(super) fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
-/// Hình ngẫu nhiên loại `kind` vào `pen`; ghi nhãn tính năng vào `tags`.
+/// Hình ngẫu nhiên loại `kind` vào `pen`; ghi nhãn tính năng vào `tags`. Nhãn lượng tử ("lattice", "half-snap") không
+/// ghi ở đây mà tính từ điểm cuối cùng của lớp (`layer_features`): hình sao, cụm, lỗ và hình nhỏ không dùng `lattice`,
+/// và bước đặt giữa hai nút snap dời điểm sau khi sinh.
 pub(super) fn random_shape(
     rng: &mut Rng,
     kind: Kind,
@@ -254,9 +256,6 @@ pub(super) fn random_shape(
     tags: &mut Vec<&'static str>,
 ) {
     let lattice = rng.chance(0.3);
-    if lattice {
-        tags.push("lattice");
-    }
     let c = f64::from(TILE) / 2.0;
     match kind {
         Kind::Star | Kind::Cluster => {
@@ -659,9 +658,6 @@ pub(super) fn try_case(rng: &mut Rng, scale_index: usize, index: usize) -> Optio
         SHAPES[rng.below(SHAPES.len())]
     };
     let half_snap = kind != Kind::Cluster && rng.chance(0.1);
-    if half_snap {
-        tags.push("half-snap");
-    }
     let count = if kind != Kind::Cluster && rng.chance(0.2) {
         2 + rng.below(2)
     } else {
