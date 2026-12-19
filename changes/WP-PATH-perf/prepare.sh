@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Dựng cây đo của changes/WP-PATH-perf/run.sh NGOÀI repo (máy dev, chạy từ gốc repo). Theo changes/WP-MSAA-perf/prepare.sh,
 # thêm cấu hình `Auto` và cây của chế độ `path`. Quy tắc: changes/WP-PATH.md mục 7.1, "Đăng ký b9".
-#   bash changes/WP-PATH-perf/prepare.sh abba <thư mục ra, chưa tồn tại> <A> <B>
-#   bash changes/WP-PATH-perf/prepare.sh auto <thư mục ra, chưa tồn tại> <A> <B>
-#   bash changes/WP-PATH-perf/prepare.sh path <thư mục ra, chưa tồn tại> <A>
+#   bash changes/WP-PATH-perf/prepare.sh abba <thư mục ra: tuyệt đối, ngoài repo, chưa tồn tại> <A> <B>
+#   bash changes/WP-PATH-perf/prepare.sh auto <thư mục ra: tuyệt đối, ngoài repo, chưa tồn tại> <A> <B>
+#   bash changes/WP-PATH-perf/prepare.sh path <thư mục ra: tuyệt đối, ngoài repo, chưa tồn tại> <A>
 # abba: gốc = git archive A; .bench/main = git archive B; .bench/a2 = git archive A (A'). Cấu hình `Off` (frame_report không
 #   đặt Msaa). Dùng cho MODE=abba và MODE=gauge của run.sh.
 # auto: như abba, rồi trong frame_report.rs của gốc và .bench/a2 (KHÔNG của B) thêm đúng một dòng
@@ -17,8 +17,13 @@
 # Công cụ đo (chỉ thư mục changes/WP-PATH-perf) lấy từ HEAD (git archive, không từ cây làm việc), đè lên gốc. `.bench/commits` ghi SHA đầy đủ, `.bench/config`
 # ghi chế độ dựng (Off, Auto, path) để run.sh in ra và kiểm.
 # Sau đó: bash <remote-check.sh> <thư mục ra> <tên> "MODE=... bash changes/WP-PATH-perf/run.sh".
+# Thư mục ra (b9 fix3, mục 1 của Codex pathb9-r3): đường dẫn tuyệt đối dạng POSIX, khác rỗng, chưa tồn tại, thư mục cha
+# đã có; chuẩn hoá bằng `cd -P` + `pwd -P` của thư mục cha; phải nằm NGOÀI repo. Thư mục ra được tạo bằng `mkdir` KHÔNG
+# `-p` (độc quyền: đã có thì lỗi) TRƯỚC mọi bước giải nén hay xoá; mọi `rm -rf` chỉ qua `remove_under`, nhận đúng đường
+# dẫn bắt đầu bằng "$out/". Kiểm trước mọi lệnh git; sai ⇒ mã 2, không tạo hay xoá gì.
 set -euo pipefail
 usage() { echo "dùng: prepare.sh abba|auto <thư mục ra> <A> <B> | prepare.sh path <thư mục ra> <A>"; exit 2; }
+die() { echo "prepare.sh: $*" >&2; exit 2; }
 [ "$#" -ge 3 ] || usage
 kind=$1
 out=$2
@@ -27,9 +32,29 @@ case $kind in
   path) [ "$#" = 3 ] || usage ;;
   *) usage ;;
 esac
+[ -n "$out" ] || die "thư mục ra rỗng"
+case $out in /*) ;; *) die "thư mục ra phải là đường dẫn tuyệt đối (POSIX): $out" ;; esac
+out=${out%/}
+[ -n "$out" ] || die "thư mục ra không được là /"
+base=${out##*/}
+case $base in ""|.|..) die "tên thư mục ra không hợp lệ: $out" ;; esac
+parent=${out%/*}
+[ -n "$parent" ] || parent=/
+[ -d "$parent" ] || die "thư mục cha chưa có: $parent"
+parent=$(cd -P -- "$parent" && pwd -P) || die "không chuẩn hoá được $parent"
+out=${parent%/}/$base
+[ ! -e "$out" ] && [ ! -L "$out" ] || die "$out đã tồn tại"
+repo=$(git rev-parse --show-toplevel) || die "không ở trong một repo git"
+repo=$(cd -P -- "$repo" && pwd -P) || die "không chuẩn hoá được gốc repo"
+case $out/ in "$repo"/*) die "thư mục ra nằm trong repo ($repo): $out" ;; esac
+# Xoá đệ quy chỉ dưới thư mục ra đã kiểm.
+remove_under() {
+  case $1 in "$out"/?*) rm -rf -- "$1" ;; *) die "từ chối xoá ngoài thư mục ra: $1" ;; esac
+}
 a=$(git rev-parse --verify "$3^{commit}")
 tools=$(git rev-parse --verify HEAD)
-[ ! -e "$out" ] || { echo "$out đã tồn tại"; exit 2; }
+if [ "$kind" != path ]; then b=$(git rev-parse --verify "$4^{commit}"); fi
+mkdir -- "$out" || die "không tạo được $out (đã có?)"
 src=crates/macon-engine/src
 fr=crates/macon-engine/examples/frame_report.rs
 if [ "$kind" = path ]; then
@@ -52,12 +77,11 @@ if [ "$kind" = path ]; then
   printf "A  %s\nHEAD %s\ntools %s\n" "$a" "$tools" "$tools" > "$out/.bench/commits"
   echo path > "$out/.bench/config"
 else
-  b=$(git rev-parse --verify "$4^{commit}")
   mkdir -p "$out/.bench/main" "$out/.bench/a2"
   git archive "$a" | tar -x -C "$out"
   git archive "$b" | tar -x -C "$out/.bench/main"
   git archive "$a" | tar -x -C "$out/.bench/a2"
-  rm -rf "$out/changes/WP-PATH-perf"
+  remove_under "$out/changes/WP-PATH-perf"
   git archive "$tools" changes/WP-PATH-perf | tar -x -C "$out"
   if [ "$kind" = auto ]; then
     for t in "$out" "$out/.bench/a2"; do

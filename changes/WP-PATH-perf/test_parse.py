@@ -2022,6 +2022,76 @@ class RunShTest(unittest.TestCase):
             self.assertLess(start, k, needle)
             self.assertLess(k, done, needle)
 
+    @unittest.skipUnless(BASH and shutil.which("git"), "cần bash và git")
+    def test_prepare_rejects_a_bad_output_dir_before_touching_anything(self):
+        # Mục 1 của Codex pathb9-r3: `out=$2` rỗng từng thành `/.bench/main` và `rm -rf /changes/WP-PATH-perf`. Chạy
+        # prepare.sh THẬT trong một repo git tạm. Với thư mục ra sai, mọi lệnh ghi (mkdir, rm, tar, cp, sed) là bản giả
+        # ghi lại lời gọi rồi trả lỗi: script phải thoát 2 TRƯỚC lời gọi đầu tiên (bản cũ gọi `mkdir -p /.bench/main`).
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = folder.name
+        repo = os.path.join(root, "repo")
+        os.makedirs(os.path.join(repo, "changes", "WP-PATH-perf"))
+        with open(os.path.join(repo, "changes", "WP-PATH-perf", "kit.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("kit\n")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "init"]):
+            subprocess.run(git + args, cwd=repo, check=True, capture_output=True, timeout=60)
+        stub = os.path.join(root, "stub")
+        os.mkdir(stub)
+        for name in ("mkdir", "rm", "tar", "cp", "sed"):
+            with open(os.path.join(stub, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(f'#!/bin/sh\necho "{name} $*" >> "$STUB_LOG"\nexit 1\n')
+            os.chmod(os.path.join(stub, name), 0o755)
+        os.mkdir(os.path.join(root, "exists"))
+        log = os.path.join(root, "calls.log")
+        prepare = os.path.join(HERE, "prepare.sh").replace("\\", "/")
+
+        def run(out, stubbed=True):
+            script = ('p() { cygpath -u "$1" 2>/dev/null || printf "%s" "$1"; }\n'
+                      'if [ -n "$STUBBED" ]; then export PATH="$(p "$STUB"):$PATH"; fi\n'
+                      'export STUB_LOG="$(p "$LOG")"\n'
+                      'out=$OUT_RAW; case $out in @*) out="$(p "$ROOT")/${out#@}" ;; esac\n'
+                      'bash "$(p "$PREPARE")" abba "$out" HEAD HEAD\n')
+            env = {**os.environ, "STUB": stub, "LOG": log, "ROOT": root, "PREPARE": prepare, "OUT_RAW": out,
+                   "STUBBED": "1" if stubbed else ""}
+            proc = subprocess.run([BASH, "-c", script], cwd=repo, capture_output=True, text=True, encoding="utf-8",
+                                  timeout=60, env=env)
+            calls = ""
+            if os.path.exists(log):
+                with open(log, encoding="utf-8") as f:
+                    calls = f.read()
+                os.remove(log)
+            return proc.returncode, proc.stdout + proc.stderr, calls
+
+        bad = {"rỗng": "", "tương đối": "rel/out", "chỉ /": "/", "trong repo": "@repo/sub",
+               "trong repo qua ..": "@exists/../repo/sub2", "đã tồn tại": "@exists", "cha chưa có": "@no/such/out",
+               "chính gốc repo": "@repo"}
+        for label, out in bad.items():
+            with self.subTest(out=label):
+                code, text, calls = run(out)
+                self.assertEqual(code, 2, text)
+                self.assertEqual(calls, "", f"{label}: lệnh ghi đã chạy trước khi từ chối:\n{calls}")
+        # Thư mục ra hợp lệ (tuyệt đối, ngoài repo, chưa có, cha có): dựng đủ bằng lệnh thật.
+        code, text, calls = run("@exists/../tree", stubbed=False)
+        self.assertEqual(code, 0, text)
+        tree = os.path.join(root, "tree")
+        with open(os.path.join(tree, ".bench", "config"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "Off\n")
+        self.assertTrue(os.path.isfile(os.path.join(tree, ".bench", "main", "changes", "WP-PATH-perf", "kit.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(tree, "changes", "WP-PATH-perf", "kit.txt")))
+        # Dựng lần hai vào cùng chỗ: đã tồn tại ⇒ 2.
+        code, text, calls = run("@tree")
+        self.assertEqual((code, calls), (2, ""), text)
+
+    def test_prepare_removes_only_under_the_checked_output_dir(self):
+        text = self.read("prepare.sh")
+        self.assertEqual(re.findall(r"(?m)^\s*[^#\n]*\brm -rf\b.*$", text),
+                         ['  case $1 in "$out"/?*) rm -rf -- "$1" ;; *) die "từ chối xoá ngoài thư mục ra: $1" ;; esac'])
+        self.assertNotRegex(text, r'mkdir -p "\$out"(\s|$)')
+        body = text[text.index("set -euo pipefail"):]
+        self.assertLess(body.index('mkdir -- "$out"'), body.index("git archive"))
+
     def test_prepare_copies_the_probes_from_the_archived_tree(self):
         # Mục 8 của Codex pathb9-r1: probe phải là của `git archive $tools`, không của cây làm việc.
         text = self.read("prepare.sh")
