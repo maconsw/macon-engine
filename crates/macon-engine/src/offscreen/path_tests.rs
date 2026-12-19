@@ -2887,8 +2887,9 @@ mod random {
         image.expect("đã kiểm ở trên")
     }
 
-    /// Khoảng cách nhỏ nhất (nút 1/256 px) từ một mẫu của pixel `(x, y)` tới cạnh biên của mọi lớp:
-    /// `(cạnh có đầu mút ngoài đích, cạnh nằm trong đích)`. Chỉ để phân loại pixel đỏ.
+    /// Khoảng cách nhỏ nhất (nút 1/256 px) từ một mẫu của pixel `(x, y)` tới cạnh biên của các lớp **góp được màu vào
+    /// pixel**: `(cạnh có đầu mút ngoài đích, cạnh nằm trong đích)`. Lớp có scissor rỗng hay không chứa pixel bị bỏ qua, như
+    /// [`reference`] (nguồn ngoài scissor trong suốt). Chỉ để phân loại pixel đỏ.
     fn nearest_boundary(
         placed: &[Placed],
         target: Target,
@@ -2902,7 +2903,11 @@ mod random {
         );
         let outside = |v: [i64; 2]| v[0] < 0 || v[1] < 0 || v[0] > w || v[1] > h;
         let mut best = (f64::INFINITY, f64::INFINITY);
-        for p in placed {
+        let (px, py) = (i64::from(x), i64::from(y));
+        for p in placed.iter().filter(|p| {
+            p.scissor
+                .is_some_and(|s| s[0] <= px && px < s[2] && s[1] <= py && py < s[3])
+        }) {
             let v = p.raster.vertices();
             for e in p
                 .raster
@@ -3810,6 +3815,41 @@ mod random {
         let (a, b) = (generate(2, 317), generate(2, 317));
         assert_eq!(a.describe(), b.describe(), "cùng hạt, cùng ca");
         assert_ne!(a.describe(), generate(2, 318).describe());
+    }
+
+    /// Cạnh của lớp bị clip (scissor rỗng hay không chứa pixel) không góp màu nên không phân loại pixel đỏ: chỉ lớp có
+    /// scissor chứa pixel được tính. Đối chứng: cùng lớp, scissor chứa pixel, cạnh cách mẫu dưới 1 nút.
+    #[test]
+    fn nearest_boundary_ignores_layers_clipped_away_from_the_pixel() {
+        let target = Target::new(16, 16);
+        // Cạnh biên dọc từ (x, −2) (ngoài đích) tới (x, 12), x = 4,5 + 1/1024 snap về 4,5: qua tâm pixel (4, 5).
+        let x = 4.5 + 1.0 / 1024.0;
+        let raster = Raster::from_pixels(&[[x, -2.0], [x, 12.0], [12.0, 12.0]], &[0, 1, 2], target);
+        let layer = |scissor: Option<[i64; 4]>| Placed {
+            slot: 0,
+            raster: raster.clone(),
+            color: Color::WHITE,
+            paint: None,
+            offset: pt(0.0, 0.0),
+            copies: 1,
+            scissor,
+        };
+        let near = |scissor| nearest_boundary(&[layer(scissor)], target, Mode::Aliased, 4, 5).0;
+        assert!(
+            near(Some([0, 0, 16, 16])) < 1.0,
+            "đối chứng: cạnh ra ngoài đích cách mẫu < 1 nút"
+        );
+        assert_eq!(near(None), f64::INFINITY, "scissor rỗng: lớp không vẽ");
+        assert_eq!(
+            near(Some([8, 0, 16, 16])),
+            f64::INFINITY,
+            "scissor không chứa pixel"
+        );
+        assert_eq!(
+            near(Some([0, 0, 16, 5])),
+            f64::INFINITY,
+            "scissor dừng ngay trên pixel"
+        );
     }
 
     /// Scissor của chuỗi clip theo quy tắc `PixelRect::from_clip` (gốc làm tròn, cỡ `ceil`), giao dần, cắt theo đích; rỗng
