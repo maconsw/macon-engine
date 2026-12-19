@@ -445,6 +445,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen/path_tests/random/generator.rs` (test-only): Bộ sinh của Oracle 1–4 (WP-PATH b7, 6.4): PRNG tất định, đoạn path, loại hình, lớp, ca và chọn một ca bằng `MACON_PATH_RANDOM_CASE`. Mỗi ca có hạt riêng theo (scale, chỉ số) nên tái hiện được một mình.
   - `src/offscreen/path_tests/random/leaving.rs` (test-only): Cạnh ra ngoài đích (b7 fix1, `changes/WP-PATH.md` 3.14 và mục 10): phép dò cắt theo khối cắt trên chính device mà Oracle 1 dùng để chọn mô hình tham chiếu ([`clipping_on`]), ca tối giản một render (H2: GPU cắt tam giác, sinh đỉnh mới) và H3 (đỉnh gửi lên GPU khác đỉnh tham chiếu, CPU). Phép quét khoảng cách của H1 chỉ còn trong mục 10 (số đo và cách tái hiện), không còn mã.
   - `src/offscreen/path_tests/random/reference.rs` (test-only): Dựng tham chiếu và so của Oracle 1 (WP-PATH b7, 6.1, 3.14): list của một lần vẽ, scissor và vùng lọt của clip, lớp đặt trên đích theo mô hình cắt của adapter, tham chiếu `path_ref::Frame` theo thứ tự list, và phép so G-1/G-2/G-4.
+  - `src/offscreen/path_tests/random/winding_oracle.rs` (test-only): Oracle 2 và Oracle 4 của bộ ngẫu nhiên (WP-PATH b7, 6.4; CPU, cùng bộ sinh, `offset = 0`): số vòng quấn và khoảng cách tới đường tâm làm phẳng ở `τ_o` theo đúng khoảng an toàn của 6.4; lưới tô bội ≤ 1; lưới nét: in phần trăm mẫu bội > 1. Tách khỏi `random.rs` ở b7 fix4 (chỉ dời mã, không đổi logic); hàm hình học dùng chung (làm phẳng, khoảng cách, số vòng quấn) là `pub(super)` cho Oracle 1 và nhãn hình của bộ sinh.
   - `src/offscreen/plan_tests.rs` (test-only): Khung vẽ qua kế hoạch (WP-RT1 b2): kế toán instance khi hoãn encode (3.5), đường lùi của bản phát hành khi `FramePlan::validate` từ chối (3.3 "Sai trong bản phát hành"), và nguồn thời gian của host nối vào pool (3.2 "Đồng hồ", P-11).
   - `src/offscreen/retained_tests.rs` (test-only): Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái, các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, lỗi cấp `R`, atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.
   - `src/offscreen/scene_pool_tests.rs` (test-only): `R` là ô bền của pool target (WP-RT1 b4, 3.9): byte `R` nằm trong pool và được đếm đúng một lần (B-1), `R` bị pin suốt khung dùng nó (C-18), yêu cầu thả hay đổi cỡ `R` lúc đang bị pin được hoãn tới khi pin nhả (3.8, P-12, `scene_release_pending`). Mỗi ca in một dòng `MEASURED rt1 b4` cho `changes/WP-RT1.md` mục 11.
@@ -465,7 +466,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:96`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 230
+- Test đơn vị trong module (`#[test]`): 235
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

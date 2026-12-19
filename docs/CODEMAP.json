@@ -6480,6 +6480,12 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Oracle 2 và Oracle 4 của bộ ngẫu nhiên (WP-PATH b7, 6.4; CPU, cùng bộ sinh, `offset = 0`): số vòng quấn và khoảng cách tới đường tâm làm phẳng ở `τ_o` theo đúng khoảng an toàn của 6.4; lưới tô bội ≤ 1; lưới nét: in phần trăm mẫu bội > 1. Tách khỏi `random.rs` ở b7 fix4 (chỉ dời mã, không đổi logic); hàm hình học dùng chung (làm phẳng, khoảng cách, số vòng quấn) là `pub(super)` cho Oracle 1 và nhãn hình của bộ sinh.",
+          "path": "src/offscreen/path_tests/random/winding_oracle.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Khung vẽ qua kế hoạch (WP-RT1 b2): kế toán instance khi hoãn encode (3.5), đường lùi của bản phát hành khi `FramePlan::validate` từ chối (3.3 \"Sai trong bản phát hành\"), và nguồn thời gian của host nối vào pool (3.2 \"Đồng hồ\", P-11).",
           "path": "src/offscreen/plan_tests.rs"
         },
@@ -6814,7 +6820,7 @@
             "tests": 4
           }
         ],
-        "unit": 230
+        "unit": 235
       },
       "used_by": [
         "headless"
@@ -10420,7 +10426,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1229,
+  "src_tests": 1234,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
