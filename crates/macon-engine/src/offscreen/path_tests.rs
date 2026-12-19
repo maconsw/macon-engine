@@ -1670,6 +1670,9 @@ mod random {
     /// loại. Giữ test đỏ nhanh (dưới hạn watchdog, có thông báo) khi lỗi thô làm đỏ hàng trăm nghìn pixel; lượt xanh có 0
     /// pixel đỏ.
     const CLASSIFY_LIMIT: usize = 2_000;
+    /// Số pixel đỏ tối đa được in chi tiết ([`dump`], đắt: dựng lại ảnh, khoảng trộn, độ phủ và cạnh của mọi lớp) khi chạy
+    /// một ca ([`ONLY_ENV`]); pixel đỏ sau đó vẫn đỏ và vẫn được phân loại trong [`CLASSIFY_LIMIT`].
+    const DUMP_LIMIT: usize = 20;
 
     /// PRNG tất định (xorshift64*), như các test ngẫu nhiên khác của crate.
     #[derive(Debug, Clone)]
@@ -3048,7 +3051,7 @@ mod random {
         let mut tally: [Tally; 3] = Default::default();
         let mut problems: Vec<String> = Vec::new();
         let mut first_bad: Option<usize> = None;
-        let (mut classified, mut unclassified) = (0_usize, 0_usize);
+        let (mut classified, mut unclassified, mut dumped) = (0_usize, 0_usize, 0_usize);
         // Thời gian (giây) của ba phần: vẽ GPU (gồm chờ khoá), dựng tham chiếu, so.
         let mut seconds = [0.0_f64; 3];
         let indices: Vec<usize> = (0..CASES_PER_SCALE).collect();
@@ -3154,14 +3157,16 @@ mod random {
                     if let Some(&c) = hit.first().or(tile.as_ref()) {
                         first_bad.get_or_insert(c);
                     }
-                    if only.is_some() {
-                        dump(refr, &placed, &image_pixels, x, y);
-                    }
+                    // Giới hạn kiểm trước mọi thao tác đắt (phân loại, `dump`): lỗi diện rộng vẫn đỏ nhanh, có thông báo.
                     if classified == CLASSIFY_LIMIT {
                         unclassified += 1;
                         continue;
                     }
                     classified += 1;
+                    if only.is_some() && dumped < DUMP_LIMIT {
+                        dumped += 1;
+                        dump(refr, &placed, &image_pixels, x, y);
+                    }
                     let (leaving, inside) = nearest_boundary(&placed, target, refr.mode, x, y);
                     let class = if leaving < 1.0 {
                         0
