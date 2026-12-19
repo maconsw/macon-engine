@@ -924,6 +924,9 @@ class PathPureTest(unittest.TestCase):
             self.assertEqual(parse.HIT_PATHS[k], paths, k)
             want = None if closed == "None" else int(closed[5:-1].replace("_", ""))
             self.assertEqual(parse.HIT_CLOSED[k], want, k)
+        # `miss` của ví dụ và ca probe `poly-miter-*-s1` cùng hình: segments = lines + 1 ở cả hai bảng.
+        for case, lines in parse.MISS_CASES.items():
+            self.assertEqual(parse.tess_segments(parse.MISS_PROBE[case]), lines + 1, case)
         with open(os.path.join(root, "src", "graphics", "path.rs"), encoding="utf-8") as f:
             self.assertIn(f"pub(crate) const U_PATH: u64 = {parse.U_PATH:_};", f.read())
         with open(os.path.join(HERE, "probe_frame.rs"), encoding="utf-8") as f:
