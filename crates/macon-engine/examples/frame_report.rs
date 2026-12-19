@@ -1,6 +1,6 @@
 //! Công cụ profiler khung (ADR 0017 R0-PROFILE): in bảng p50/p95/p99 từ chuỗi `FrameStats` và đo chi phí.
 //!
-//! Sáu chế độ (đối số đầu):
+//! Bảy chế độ (đối số đầu):
 //!
 //! - `overhead` (mặc định): lưới terminal R×C (mặc định 60×200 = 12.000 ô, tải của `term_grid_bench`) vẽ
 //!   bằng MỘT `OffscreenRenderer`, đổi mức đo `Off`/`Counters`/`Timings`/`GpuTimings` xen kẽ theo khối để
@@ -32,8 +32,17 @@
 //!   cuối" (primitive, lượt vẽ, pass, byte instance) của mỗi cảnh. Sau đó, mức `GpuTimings` như chế độ `gradient`
 //!   (5 khung khởi động, 200 khung đo, mẫu GPU ghép theo `attempt_id`). Chỉ dùng API có từ trước WP-RT1, nên cùng
 //!   tệp này dựng được trên `main` để so ABBA. Số trên adapter phần mềm không phải số ms của GPU thật.
+//! - `path` (WP-PATH b9, quy tắc đo đăng ký ở `changes/WP-PATH.md` mục 7.1, "Đăng ký b9"; kit
+//!   `changes/WP-PATH-perf`): mức `Timings`, đích 1280 × 720 dp, hình ở `frame_report/path_fixtures.rs`. Bốn phần,
+//!   in dòng máy đọc `PATHM ...`: `hit` (offscreen: nền UI 400 hình, và nền cộng H1/H2/H3 với cache path trúng: p50
+//!   `encode_ns`, `upload_ns`, `render`, byte instance), `miss` (offscreen, không ngân sách khung: một nét biểu đồ
+//!   1.000/10.000/99.999 đoạn, `Path` mới mỗi khung so với cùng `Path`), `reject` (offscreen: 10 path mới mỗi khung
+//!   bị trần chặn, B4), `burst` (headless đồng hồ ảo, công tessellation mỗi khung như cửa sổ: B1..B3, nhiều path
+//!   mới cùng lúc; mỗi khung `frame_ns`, `encode_ns`, `upload_ns`, số path hoãn, số khung tới khi hết hàng). Chỉ
+//!   dùng API công khai: `tessellate_ns`, `tessellate_units` không có trong API nên phần nội bộ đo bằng kit. Không
+//!   có trên `main` trước WP-PATH b3.
 //!
-//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports] [--rows 60] [--cols 200]
+//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports|path] [--rows 60] [--cols 200]
 //! [--frames 60] [--rounds 8] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
 //!
 //! Số đo là của máy chạy, bị nhiễu bởi tải nền; chạy lại vài lần. Không dùng thời gian làm cổng CI.
@@ -42,18 +51,25 @@
 #[path = "term_grid_bench/workload.rs"]
 mod workload;
 
+#[path = "frame_report/path_fixtures.rs"]
+mod path_fixtures;
+
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
-use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
+use macon_engine::display_list::{
+    DisplayList, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::graphics::effect::BoxShadow;
 use macon_engine::graphics::gradient::{
     GradientStop, LinearGradient, Paint, RadialGradient, Spread,
 };
+use macon_engine::graphics::path::{FillRule, LineCap, LineJoin, Path, PathBuilder, StrokeStyle};
+use macon_engine::headless::{self, HeadlessConfig, TimeMode};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
 use macon_engine::platform::{self, App, Context, PlatformEvent, RedrawMode, WindowConfig};
 use macon_engine::profile::{FrameReport, FrameStats, GpuSample, Percentiles, ProfileLevel};
@@ -1170,6 +1186,467 @@ fn run_viewports(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+// --- path: WP-PATH b9 (mục 7.1, "Đăng ký b9") ----------------------------------------------------
+
+/// Đích (dp) của mọi cảnh của chế độ `path`.
+const PATH_TARGET: Size = Size::new(path_fixtures::TARGET_W, path_fixtures::TARGET_H);
+/// Thời gian ảo chờ sau khung cuối của một chuỗi trước khi kết luận đợt đã hết hàng (headless, phần `burst`).
+const BURST_SETTLE: Duration = Duration::from_secs(1);
+/// Số khung do app tự xin tối đa trong một đợt (chỉ khi van redraw dừng mà path vẫn hoãn); vượt là lỗi.
+const BURST_MAX_APP_FRAMES: usize = 1_000;
+
+/// In một dòng `PATHM <phần> k=v ...` (máy đọc: `changes/WP-PATH-perf/parse.py`). Giá trị không chứa khoảng trắng.
+fn pathm(section: &str, fields: &[(&str, String)]) {
+    let rest: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    println!("PATHM {section} {}", rest.join(" "));
+}
+
+/// Trung vị (p50 của `Percentiles`); rỗng ⇒ `-`.
+fn p50_text(values: &[u64]) -> String {
+    Percentiles::of(values.to_vec()).map_or("-".into(), |p| p.p50.to_string())
+}
+
+fn elapsed_ns(t: Instant) -> u64 {
+    u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Phần `hit`: nền UI 400 hình (cảnh `viewports` M = 0) và nền + H1/H2/H3 (path dựng một lần, cache trúng từ khung
+/// thứ hai), offscreen, mức `Timings`. Mỗi vòng, mỗi cảnh `frames` khung (thứ tự cảnh xoay theo vòng); in p50 của
+/// `encode_ns`, `upload_ns` và đồng hồ tường của `render`, cùng bộ đếm của khung cuối.
+fn path_hit(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
+    let clear = Color::rgb(0.95, 0.95, 0.95);
+    let base = viewport_scene(0);
+    let mut scenes: Vec<(&str, DisplayList, usize, Option<u64>)> =
+        vec![("base", base.clone(), 0, Some(0))];
+    for (name, paths, count, verts) in path_fixtures::hit_scenes()? {
+        let mut list = base.clone();
+        for p in paths.iter() {
+            list.push(p.clone());
+        }
+        scenes.push((name, list, count, verts));
+    }
+    // Khởi động: lưới vào cache (khung đầu trượt), pipeline và driver ấm.
+    for (_, list, _, _) in &scenes {
+        for _ in 0..args.frames {
+            r.render(list, PATH_TARGET, 1.0, clear, None)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let n = scenes.len();
+    for round in 0..args.rounds {
+        for k in 0..n {
+            let (name, list, paths, verts) = &scenes[(k + round) % n];
+            let (mut wall, mut encode, mut upload) = (Vec::new(), Vec::new(), Vec::new());
+            let mut last = FrameStats::default();
+            let dropped = r.resource_stats().diagnostics.paths_dropped;
+            for _ in 0..args.frames {
+                let t = Instant::now();
+                r.render(list, PATH_TARGET, 1.0, clear, None)
+                    .map_err(|e| e.to_string())?;
+                wall.push(elapsed_ns(t));
+                last = r.last_frame_stats();
+                encode.extend(last.encode_ns);
+                upload.extend(last.upload_ns);
+            }
+            pathm(
+                "hit",
+                &[
+                    ("scene", (*name).to_string()),
+                    ("round", round.to_string()),
+                    ("paths", paths.to_string()),
+                    ("verts", verts.map_or("-".into(), |v| v.to_string())),
+                    ("frames", args.frames.to_string()),
+                    ("encode_p50_ns", p50_text(&encode)),
+                    ("upload_p50_ns", p50_text(&upload)),
+                    ("render_p50_ns", p50_text(&wall)),
+                    ("instance_bytes", last.instance_bytes.to_string()),
+                    ("bytes_uploaded", last.bytes_uploaded.to_string()),
+                    ("buffers", last.buffers_created.to_string()),
+                    ("batches", last.batches.to_string()),
+                    ("passes", last.passes.to_string()),
+                    (
+                        "dropped",
+                        (r.resource_stats().diagnostics.paths_dropped - dropped).to_string(),
+                    ),
+                ],
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Phần `miss`: một path mỗi khung, offscreen (không ngân sách khung), mức `Timings`. Khối `miss`: mỗi khung một
+/// `Path` mới cùng hình (`PathId` mới ⇒ trượt cache; dựng path nằm ngoài phần đo); khối `hit`: cùng một `Path` mỗi
+/// khung (trúng). Thứ tự hai khối đảo theo vòng. `tessellate_ns` (không có trong API công khai) ước bằng
+/// p50 `encode_ns` của `miss` trừ của `hit` (`parse.py`).
+fn path_miss(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
+    let clear = Color::rgb(0.95, 0.95, 0.95);
+    for (case, lines) in path_fixtures::MISS_CASES {
+        let mut hit = DisplayList::new();
+        let fixed = path_fixtures::miss_path(lines)?;
+        let segments = fixed.path.segment_count();
+        hit.push_path(fixed);
+        // Khởi động: path cố định vào cache (lưới, hay `Err` khi bị trần từ chối).
+        for _ in 0..3 {
+            let _ = r.render(&hit, PATH_TARGET, 1.0, clear, None);
+        }
+        for round in 0..args.rounds {
+            let kinds = if round % 2 == 0 {
+                ["miss", "hit"]
+            } else {
+                ["hit", "miss"]
+            };
+            for kind in kinds {
+                let (mut wall, mut encode) = (Vec::new(), Vec::new());
+                let mut errors = 0usize;
+                let mut last = FrameStats::default();
+                let before = r.resource_stats().diagnostics;
+                for _ in 0..args.frames {
+                    let list = if kind == "miss" {
+                        let mut list = DisplayList::new();
+                        list.push_path(path_fixtures::miss_path(lines)?);
+                        list
+                    } else {
+                        hit.clone()
+                    };
+                    let t = Instant::now();
+                    let result = r.render(&list, PATH_TARGET, 1.0, clear, None);
+                    wall.push(elapsed_ns(t));
+                    if let Err(e) = result {
+                        if errors == 0 && round == 0 {
+                            println!("# {case} {kind}: render trả lỗi: {e}");
+                        }
+                        errors += 1;
+                    }
+                    last = r.last_frame_stats();
+                    encode.extend(last.encode_ns);
+                }
+                let after = r.resource_stats().diagnostics;
+                pathm(
+                    "miss",
+                    &[
+                        ("case", case.to_string()),
+                        ("kind", kind.to_string()),
+                        ("round", round.to_string()),
+                        ("lines", lines.to_string()),
+                        ("segments", segments.to_string()),
+                        ("frames", args.frames.to_string()),
+                        ("encode_p50_ns", p50_text(&encode)),
+                        ("render_p50_ns", p50_text(&wall)),
+                        ("errors", errors.to_string()),
+                        (
+                            "dropped",
+                            (after.paths_dropped - before.paths_dropped).to_string(),
+                        ),
+                        ("instance_bytes", last.instance_bytes.to_string()),
+                    ],
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Một khung của phần `burst` (lần thử ghi ở sự kiện kế tiếp: `Context::frame_stats` là của lần thử trước).
+struct BurstFrame {
+    burst: usize,
+    frame: usize,
+    stats: FrameStats,
+    deferred: u64,
+    dropped: u64,
+}
+
+/// App headless của phần `burst`: đợt 0 khởi động rồi `bursts - 1` đợt đo; mỗi đợt một list mới toàn path mới, vẽ
+/// lại đúng list đó ở mọi khung tới khi một khung không còn path hoãn. Khung sau khung đầu do bộ vẽ tự xin (van
+/// redraw, I-P11); khi van dừng mà path còn hoãn, app tự xin khung và đếm `app_requested` (khác 0 là lệch I-P11).
+struct BurstApp {
+    name: &'static str,
+    bursts: usize,
+    burst: usize,
+    frame_in_burst: usize,
+    list: DisplayList,
+    started: bool,
+    last_attempt: u64,
+    deferred: u64,
+    dropped: u64,
+    last_delta: Option<u64>,
+    timer: Option<TimerId>,
+    app_requested: Arc<Mutex<Vec<usize>>>,
+    frames: Arc<Mutex<Vec<BurstFrame>>>,
+    summary: Arc<Mutex<Vec<usize>>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl BurstApp {
+    fn fail(&mut self, ctx: &mut Context, message: String) {
+        *self.error.lock().unwrap() = Some(message);
+        ctx.exit();
+    }
+
+    /// Ghi lần thử vừa xong (nếu có lần mới); lỗi nếu lỡ một lần thử.
+    fn observe(&mut self, ctx: &Context) -> Result<(), String> {
+        let stats = ctx.frame_stats();
+        if stats.frame_attempt_id <= self.last_attempt {
+            return Ok(());
+        }
+        if stats.frame_attempt_id != self.last_attempt + 1 {
+            return Err(format!(
+                "{}: lỡ lần thử {} (lần trước {})",
+                self.name, stats.frame_attempt_id, self.last_attempt
+            ));
+        }
+        self.last_attempt = stats.frame_attempt_id;
+        let d = ctx.resource_stats().diagnostics;
+        let deferred = d.paths_deferred - self.deferred;
+        let dropped = d.paths_dropped - self.dropped;
+        self.deferred = d.paths_deferred;
+        self.dropped = d.paths_dropped;
+        self.last_delta = Some(deferred);
+        self.frames.lock().unwrap().push(BurstFrame {
+            burst: self.burst,
+            frame: self.frame_in_burst,
+            stats,
+            deferred,
+            dropped,
+        });
+        Ok(())
+    }
+
+    fn arm(&mut self, ctx: &mut Context) -> Result<(), String> {
+        if let Some(old) = self.timer.take() {
+            ctx.cancel_timer(old);
+        }
+        self.timer = Some(
+            ctx.set_timer_after(BURST_SETTLE)
+                .map_err(|e| e.to_string())?,
+        );
+        Ok(())
+    }
+
+    fn start_burst(&mut self, ctx: &mut Context) -> Result<(), String> {
+        self.list = path_fixtures::burst_list(self.name, self.burst)?;
+        self.frame_in_burst = 0;
+        self.last_delta = None;
+        self.app_requested.lock().unwrap().push(0);
+        ctx.request_redraw();
+        Ok(())
+    }
+
+    fn step(&mut self, event: PlatformEvent, ctx: &mut Context) -> Result<(), String> {
+        match event {
+            PlatformEvent::Resized { .. } if !self.started => {
+                self.started = true;
+                ctx.set_profile_level(ProfileLevel::Timings);
+                self.start_burst(ctx)?;
+            }
+            PlatformEvent::RedrawRequested => {
+                self.observe(ctx)?;
+                self.frame_in_burst += 1;
+                ctx.draw(self.list.clone());
+                self.arm(ctx)?;
+            }
+            PlatformEvent::Timer(id) if Some(id) == self.timer => {
+                self.timer = None;
+                self.observe(ctx)?;
+                if self.last_delta == Some(0) {
+                    self.summary.lock().unwrap().push(self.frame_in_burst);
+                    self.burst += 1;
+                    if self.burst == self.bursts {
+                        ctx.exit();
+                    } else {
+                        self.start_burst(ctx)?;
+                    }
+                } else {
+                    let mut all = self.app_requested.lock().unwrap();
+                    let asked = all.last_mut().ok_or("chưa có đợt")?;
+                    *asked += 1;
+                    if *asked > BURST_MAX_APP_FRAMES {
+                        return Err(format!("{}: đợt {} không hết hàng", self.name, self.burst));
+                    }
+                    ctx.request_redraw();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl App for BurstApp {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        if let Err(e) = self.step(event, ctx) {
+            self.fail(ctx, e);
+        }
+    }
+}
+
+/// Phần `reject`: kịch bản `B4` (10 sao bị trần cặp từ chối trong kiểm trước) ở offscreen, mức `Timings`: mỗi khung
+/// một list mới (path mới), khung trả `Err(Budget)` vì path bị bỏ (I-P4). In p50 `encode_ns` và đồng hồ tường của
+/// `render`, số khung lỗi và số path bị bỏ. Headless không đo được B4: lỗi khung đầu kết thúc `headless::run`.
+fn path_reject(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
+    let clear = Color::rgb(0.95, 0.95, 0.95);
+    let (name, scale, paths) = path_fixtures::BURSTS[3];
+    let mut serial = 0;
+    let mut next = || -> Result<DisplayList, String> {
+        serial += 1;
+        path_fixtures::burst_list(name, serial)
+    };
+    for _ in 0..3 {
+        let list = next()?;
+        let _ = r.render(&list, PATH_TARGET, scale, clear, None);
+    }
+    for round in 0..args.rounds {
+        let (mut wall, mut encode) = (Vec::new(), Vec::new());
+        let mut errors = 0usize;
+        let before = r.resource_stats().diagnostics;
+        for _ in 0..args.frames {
+            let list = next()?;
+            let t = Instant::now();
+            let result = r.render(&list, PATH_TARGET, scale, clear, None);
+            wall.push(elapsed_ns(t));
+            if result.is_err() {
+                errors += 1;
+            }
+            encode.extend(r.last_frame_stats().encode_ns);
+        }
+        let after = r.resource_stats().diagnostics;
+        pathm(
+            "reject",
+            &[
+                ("scenario", name.to_string()),
+                ("round", round.to_string()),
+                ("paths", paths.to_string()),
+                ("frames", args.frames.to_string()),
+                ("encode_p50_ns", p50_text(&encode)),
+                ("render_p50_ns", p50_text(&wall)),
+                ("errors", errors.to_string()),
+                (
+                    "dropped",
+                    (after.paths_dropped - before.paths_dropped).to_string(),
+                ),
+            ],
+        );
+    }
+    Ok(())
+}
+
+/// Phần `burst`: headless (đồng hồ ảo, công tessellation mỗi khung như cửa sổ), mức `Timings`, kịch bản B1..B3 của
+/// `path_fixtures::BURSTS` (B4 ở phần `reject`), 1 đợt khởi động + `rounds` đợt đo. In mỗi khung một dòng `bframe` và
+/// mỗi đợt một dòng `bsum` (số khung, số khung app tự xin).
+fn path_bursts(args: &Args) -> Result<(), String> {
+    for (name, scale, paths) in path_fixtures::BURSTS.into_iter().take(3) {
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let summary = Arc::new(Mutex::new(Vec::new()));
+        let error = Arc::new(Mutex::new(None));
+        let app_requested = Arc::new(Mutex::new(Vec::new()));
+        let app = BurstApp {
+            name,
+            bursts: args.rounds + 1,
+            burst: 0,
+            frame_in_burst: 0,
+            list: DisplayList::new(),
+            started: false,
+            last_attempt: 0,
+            deferred: 0,
+            dropped: 0,
+            last_delta: None,
+            timer: None,
+            app_requested: app_requested.clone(),
+            frames: frames.clone(),
+            summary: summary.clone(),
+            error: error.clone(),
+        };
+        let config = HeadlessConfig::new(PATH_TARGET)
+            .with_scale_factor(scale)
+            .with_time(TimeMode::Virtual)
+            .with_prefer_software(args.software);
+        let result = headless::run(config, app, |_| {});
+        match result {
+            Ok(()) => {}
+            Err(e @ Error::NoAdapter(_)) => {
+                println!("SKIPPED: {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        if let Some(e) = error.lock().unwrap().take() {
+            return Err(e);
+        }
+        let summary = summary.lock().unwrap();
+        let asked = app_requested.lock().unwrap();
+        if summary.len() != args.rounds + 1 {
+            return Err(format!(
+                "{name}: {} đợt xong, cần {}",
+                summary.len(),
+                args.rounds + 1
+            ));
+        }
+        for f in frames.lock().unwrap().iter() {
+            let s = &f.stats;
+            pathm(
+                "bframe",
+                &[
+                    ("scenario", name.to_string()),
+                    ("scale", scale.to_string()),
+                    ("burst", f.burst.to_string()),
+                    ("frame", f.frame.to_string()),
+                    ("frame_ns", s.frame_ns.map_or("-".into(), |v| v.to_string())),
+                    (
+                        "encode_ns",
+                        s.encode_ns.map_or("-".into(), |v| v.to_string()),
+                    ),
+                    (
+                        "upload_ns",
+                        s.upload_ns.map_or("-".into(), |v| v.to_string()),
+                    ),
+                    ("deferred", f.deferred.to_string()),
+                    ("dropped", f.dropped.to_string()),
+                    ("instance_bytes", s.instance_bytes.to_string()),
+                    ("outcome", format!("{:?}", s.outcome)),
+                ],
+            );
+        }
+        for (burst, frames_used) in summary.iter().enumerate() {
+            pathm(
+                "bsum",
+                &[
+                    ("scenario", name.to_string()),
+                    ("burst", burst.to_string()),
+                    ("paths", paths.to_string()),
+                    ("frames", frames_used.to_string()),
+                    (
+                        "app_requested",
+                        asked.get(burst).copied().unwrap_or(0).to_string(),
+                    ),
+                ],
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Chế độ `path` (WP-PATH b9): bốn phần `hit`, `miss`, `reject` (offscreen) và `burst` (headless), xem các hàm trên.
+fn run_path(args: &Args) -> Result<(), String> {
+    let Some(mut r) = renderer(args.software, ProfileLevel::Timings)? else {
+        return Ok(());
+    };
+    println!(
+        "## path (WP-PATH b9): {} khung x {} vòng, mức Timings, đích {}x{} dp, adapter {}\n",
+        args.frames,
+        args.rounds,
+        PATH_TARGET.width,
+        PATH_TARGET.height,
+        r.adapter_name()
+    );
+    path_hit(&mut r, args)?;
+    path_miss(&mut r, args)?;
+    path_reject(&mut r, args)?;
+    drop(r);
+    path_bursts(args)?;
+    println!("PATHM done");
+    Ok(())
+}
+
 // --- window: FrameReport trên cửa sổ thật -----------------------------------------------------
 
 struct WindowProbe {
@@ -1284,8 +1761,9 @@ fn main() -> ExitCode {
         "gradient" => run_gradient(&args),
         "shadow" => run_shadow(&args),
         "viewports" => run_viewports(&args),
+        "path" => run_path(&args),
         other => Err(format!(
-            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow|viewports)"
+            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow|viewports|path)"
         )),
     };
     match result {
