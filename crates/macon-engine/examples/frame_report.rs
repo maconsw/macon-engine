@@ -40,10 +40,12 @@
 //!   bị trần chặn, B4), `burst` (headless đồng hồ ảo, công tessellation mỗi khung như cửa sổ: B1..B3, nhiều path
 //!   mới cùng lúc; mỗi khung `frame_ns`, `encode_ns`, `upload_ns`, số path hoãn, số khung tới khi hết hàng). Chỉ
 //!   dùng API công khai: `tessellate_ns`, `tessellate_units` không có trong API nên phần nội bộ đo bằng kit. Không
-//!   có trên `main` trước WP-PATH b3.
+//!   có trên `main` trước WP-PATH b3. `--first-round N` (chỉ chế độ này, mặc định 0): số của vòng đầu, để kit chạy
+//!   mỗi vòng ngoài một tiến trình (`--rounds 1`) mà thứ tự cảnh của `hit` và thứ tự khối `miss`/`hit` vẫn đổi theo
+//!   vòng ngoài; dòng `PATHM` ghi `round` là số vòng này.
 //!
 //! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports|path] [--rows 60] [--cols 200]
-//! [--frames 60] [--rounds 8] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
+//! [--frames 60] [--rounds 8] [--first-round 0] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
 //!
 //! Số đo là của máy chạy, bị nhiễu bởi tải nền; chạy lại vài lần. Không dùng thời gian làm cổng CI.
 
@@ -92,6 +94,8 @@ struct Args {
     cols: usize,
     frames: usize,
     rounds: usize,
+    /// Số của vòng đầu (chỉ chế độ `path`; `None` = 0).
+    first_round: Option<usize>,
     software: bool,
     seconds: u64,
     level: ProfileLevel,
@@ -114,6 +118,7 @@ fn parse_args() -> Result<Args, String> {
         cols: 200,
         frames: 60,
         rounds: 8,
+        first_round: None,
         software: false,
         seconds: 10,
         level: ProfileLevel::GpuTimings,
@@ -132,6 +137,9 @@ fn parse_args() -> Result<Args, String> {
             "--cols" => args.cols = number(value("--cols")?, "--cols")?,
             "--frames" => args.frames = number(value("--frames")?, "--frames")?,
             "--rounds" => args.rounds = number(value("--rounds")?, "--rounds")?,
+            "--first-round" => {
+                args.first_round = Some(number(value("--first-round")?, "--first-round")?)
+            }
             "--seconds" => args.seconds = number(value("--seconds")?, "--seconds")? as u64,
             "--level" => args.level = parse_level(&value("--level")?)?,
             "--software" => args.software = true,
@@ -140,6 +148,9 @@ fn parse_args() -> Result<Args, String> {
     }
     if args.rows == 0 || args.cols == 0 || args.frames == 0 || args.rounds == 0 {
         return Err("rows, cols, frames, rounds phải > 0".into());
+    }
+    if args.first_round.is_some() && args.command != "path" {
+        return Err("--first-round chỉ dùng cho chế độ path".into());
     }
     Ok(args)
 }
@@ -1211,8 +1222,8 @@ fn elapsed_ns(t: Instant) -> u64 {
 }
 
 /// Phần `hit`: nền UI 400 hình (cảnh `viewports` M = 0) và nền + H1/H2/H3 (path dựng một lần, cache trúng từ khung
-/// thứ hai), offscreen, mức `Timings`. Mỗi vòng, mỗi cảnh `frames` khung (thứ tự cảnh xoay theo vòng); in p50 của
-/// `encode_ns`, `upload_ns` và đồng hồ tường của `render`, cùng bộ đếm của khung cuối.
+/// thứ hai), offscreen, mức `Timings`. Mỗi vòng, mỗi cảnh `frames` khung (thứ tự cảnh xoay theo số vòng, tính từ
+/// `--first-round`); in p50 của `encode_ns`, `upload_ns` và đồng hồ tường của `render`, cùng bộ đếm của khung cuối.
 fn path_hit(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
     let clear = Color::rgb(0.95, 0.95, 0.95);
     let base = viewport_scene(0);
@@ -1233,7 +1244,8 @@ fn path_hit(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
         }
     }
     let n = scenes.len();
-    for round in 0..args.rounds {
+    for local in 0..args.rounds {
+        let round = args.first_round.unwrap_or(0) + local;
         for k in 0..n {
             let (name, list, paths, verts) = &scenes[(k + round) % n];
             let (mut wall, mut encode, mut upload) = (Vec::new(), Vec::new(), Vec::new());
@@ -1277,8 +1289,10 @@ fn path_hit(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
 
 /// Phần `miss`: một path mỗi khung, offscreen (không ngân sách khung), mức `Timings`. Khối `miss`: mỗi khung một
 /// `Path` mới cùng hình (`PathId` mới ⇒ trượt cache; dựng path nằm ngoài phần đo); khối `hit`: cùng một `Path` mỗi
-/// khung (trúng). Thứ tự hai khối đảo theo vòng. `tessellate_ns` (không có trong API công khai) ước bằng
-/// p50 `encode_ns` của `miss` trừ của `hit` (`parse.py`).
+/// khung (trúng). Thứ tự hai khối đảo theo số vòng (tính từ `--first-round`): chẵn `miss` trước, lẻ `hit` trước.
+/// `tessellate_ns` (không có trong API công khai) ước bằng p50 `encode_ns` của `miss` trừ của `hit` (`parse.py`).
+/// `errors` đếm mọi khung trả `Err`, `budget_errors` chỉ khung trả `Error::Budget` (path bị trần từ chối, D-2);
+/// `parse.py` chỉ nhận ca bị từ chối khi mọi khung của cả hai khối là lỗi `Budget`.
 fn path_miss(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
     let clear = Color::rgb(0.95, 0.95, 0.95);
     for (case, lines) in path_fixtures::MISS_CASES {
@@ -1290,7 +1304,8 @@ fn path_miss(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
         for _ in 0..3 {
             let _ = r.render(&hit, PATH_TARGET, 1.0, clear, None);
         }
-        for round in 0..args.rounds {
+        for local in 0..args.rounds {
+            let round = args.first_round.unwrap_or(0) + local;
             let kinds = if round % 2 == 0 {
                 ["miss", "hit"]
             } else {
@@ -1298,7 +1313,7 @@ fn path_miss(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
             };
             for kind in kinds {
                 let (mut wall, mut encode) = (Vec::new(), Vec::new());
-                let mut errors = 0usize;
+                let (mut errors, mut budget_errors) = (0usize, 0usize);
                 let mut last = FrameStats::default();
                 let before = r.resource_stats().diagnostics;
                 for _ in 0..args.frames {
@@ -1313,10 +1328,13 @@ fn path_miss(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
                     let result = r.render(&list, PATH_TARGET, 1.0, clear, None);
                     wall.push(elapsed_ns(t));
                     if let Err(e) = result {
-                        if errors == 0 && round == 0 {
+                        if errors == 0 && local == 0 {
                             println!("# {case} {kind}: render trả lỗi: {e}");
                         }
                         errors += 1;
+                        if matches!(e, Error::Budget(_)) {
+                            budget_errors += 1;
+                        }
                     }
                     last = r.last_frame_stats();
                     encode.extend(last.encode_ns);
@@ -1334,6 +1352,7 @@ fn path_miss(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
                         ("encode_p50_ns", p50_text(&encode)),
                         ("render_p50_ns", p50_text(&wall)),
                         ("errors", errors.to_string()),
+                        ("budget_errors", budget_errors.to_string()),
                         (
                             "dropped",
                             (after.paths_dropped - before.paths_dropped).to_string(),
@@ -1482,7 +1501,8 @@ impl App for BurstApp {
 
 /// Phần `reject`: kịch bản `B4` (10 sao bị trần cặp từ chối trong kiểm trước) ở offscreen, mức `Timings`: mỗi khung
 /// một list mới (path mới), khung trả `Err(Budget)` vì path bị bỏ (I-P4). In p50 `encode_ns` và đồng hồ tường của
-/// `render`, số khung lỗi và số path bị bỏ. Headless không đo được B4: lỗi khung đầu kết thúc `headless::run`.
+/// `render`, số khung lỗi (mọi lỗi, và riêng lỗi `Budget`) và số path bị bỏ. Headless không đo được B4: lỗi khung đầu
+/// kết thúc `headless::run`.
 fn path_reject(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
     let clear = Color::rgb(0.95, 0.95, 0.95);
     let (name, scale, paths) = path_fixtures::BURSTS[3];
@@ -1495,17 +1515,21 @@ fn path_reject(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
         let list = next()?;
         let _ = r.render(&list, PATH_TARGET, scale, clear, None);
     }
-    for round in 0..args.rounds {
+    for local in 0..args.rounds {
+        let round = args.first_round.unwrap_or(0) + local;
         let (mut wall, mut encode) = (Vec::new(), Vec::new());
-        let mut errors = 0usize;
+        let (mut errors, mut budget_errors) = (0usize, 0usize);
         let before = r.resource_stats().diagnostics;
         for _ in 0..args.frames {
             let list = next()?;
             let t = Instant::now();
             let result = r.render(&list, PATH_TARGET, scale, clear, None);
             wall.push(elapsed_ns(t));
-            if result.is_err() {
+            if let Err(e) = result {
                 errors += 1;
+                if matches!(e, Error::Budget(_)) {
+                    budget_errors += 1;
+                }
             }
             encode.extend(r.last_frame_stats().encode_ns);
         }
@@ -1520,6 +1544,7 @@ fn path_reject(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
                 ("encode_p50_ns", p50_text(&encode)),
                 ("render_p50_ns", p50_text(&wall)),
                 ("errors", errors.to_string()),
+                ("budget_errors", budget_errors.to_string()),
                 (
                     "dropped",
                     (after.paths_dropped - before.paths_dropped).to_string(),
