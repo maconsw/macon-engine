@@ -3349,6 +3349,94 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Chưa kiểm ở fix2:** dòng `path-clip-probe` trong log CI thật của lavapipe và WARP (cần CI chạy sau khi push;
     WARP: dòng ghi thẳng phải hiện dù không `--nocapture`, đã kiểm cách đó trên home1 chứ chưa trên Windows); số Oracle 1
     của gate chưa so từng chữ số với fix1. Các mục "chưa kiểm" khác của fix1 vẫn còn.
+- 2026-12-19, **b7 fix3: sửa theo review pathb7-r2 (1 chặn, 5 nên sửa, 4 nhỏ); chỉ test và tài liệu.** Nhánh
+  `feat/wp-path-b7` tiếp `be9a29f`, chưa push. `graphics/path_ref.rs` là `#[cfg(test)]`, còn lại là module test, tài
+  liệu và CODEMAP; mã sản phẩm không đổi, không golden mới, không đổi `ci.yml`, Cargo, deny, `rust-toolchain.toml`.
+  Mỗi mục được kiểm trên mã thật trước khi sửa.
+  - **Mục 1 (chặn): đúng, đã sửa.** `reference()` trộn mặt nạ `uncertain`/`near` của từng lớp trên cả đích, bỏ qua
+    scissor của lớp: cạnh không chắc của một lớp nằm ngoài scissor vẫn loại pixel của lớp khác. Sửa: `Frame::draw_scissored`
+    (`pub(crate)` trong module test) chỉ trộn mặt nạ trong scissor (nguồn ngoài scissor vẫn trong suốt như trước);
+    `draw` gọi cùng thân với scissor rỗng. Test CPU hai lớp
+    `uncertain_edges_outside_the_layer_scissor_do_not_mask_other_layers`: lớp A có cạnh không chắc ở x = 4,5 (`Off`) hoặc
+    4,375 (`X4`) + 1/512, scissor [8, 0, 16, 16], đối chứng scissor cả đích; lớp B phủ kín. Cộng 10 vào kênh 0 của (4, 5):
+    phán quyết phải là đúng [(4, 5)], pixel không bị loại. **Đỏ trước** (`pathb7f3-red1`: `X4` cho `[]` thay vì
+    `[(4, 5)]`), xanh sau. Oracle 1, 2.000 ca, llvmpipe home1:
+
+    | chế độ | excluded trước → sau | uncertain trước → sau | near_px trước → sau | pixel đỏ |
+    |---|---|---|---|---|
+    | `Off` | 868 → 812 | 808 → 752 | 805.332 → 738.318 | 0 → 0 |
+    | `X4` | 12.611 → 12.401 | 3.245 → 3.031 | 993.673 → 910.782 | 0 → 0 |
+    | `Auto` (256 ca) | 1.976 → 1.948 | 320 → 291 | 126.325 → 113.181 | 0 → 0 |
+
+    `gradient` (60/65/10), `leak` (0/9.305/1.647), `inked`, `interval_only` (11.854/12.577/3.541) không đổi.
+  - **Mục 2: mô tả đúng, cách sửa đề xuất bác.** `Clipper::triangle` coi đỉnh nằm trên mặt cắt (`d = 0`) là "khác phía"
+    và sinh đỉnh trùng (t = 0 khi vào, t = 1 khi ra) cùng tam giác suy biến. Không đổi: dấu chép theo bộ cắt của thiết bị
+    (`DIFFERENT_SIGNS` của Mesa, `x·y ≤ 0 && x − y ≠ 0`; **chưa đối chiếu mã nguồn Mesa**, không tải được), phủ không
+    đổi (tam giác suy biến không phủ mẫu), đỉnh trùng mang `CLIP_SLACK` tính cả đỉnh cha vì GPU tính `out + 1·(in − out)`
+    bằng `f32` có thể lệch; giá là thêm cạnh biên (thận trọng, chỉ loại thêm). Đếm tạm trong `pathb7f3-red1`: 2.574 lớp
+    bị cắt, **0** lần đỉnh nằm đúng mặt cắt trong 2.000 ca. Ghi lý do vào rustdoc và thêm test mô tả hành vi
+    `clipping_a_vertex_on_a_plane_keeps_the_coverage` (một đỉnh trên mặt x = W; hai tam giác chung cạnh cắt qua mặt: đỉnh
+    chung một nút, cạnh chung vẫn `Interior`, bội phủ tối đa 1). Test xanh trên mã cũ (mô tả, không phải sửa lỗi); đột
+    biến F2 (dấu nghiêm `d·d_prev < 0`) làm nó đỏ.
+  - **Mục 3: đúng, đã sửa.** Test cũ qua cả khi bỏ `if !many`. Không dựng được ca thật (pha trong suốt giữ nguyên
+    mid/lo/hi; ≤ 2 lần trộn thật cho ≤ 2 mã), nên test giả số lần trộn: khung gốc so thẳng không lỗi và `interval_only` =
+    1, rồi `forged.blends[tâm] = MAX_BLENDS_AT_TOLERANCE` phải làm `judge` đỏ đúng ở (1, 4). Đột biến F3 (`if !many &&
+    many`) bị bắt.
+  - **Mục 4: đúng, đã sửa.** `run_scale` thoát sớm khi `MACON_PATH_RANDOM_CASE` chọn scale khác, nên `--exact …at_1x`
+    với `1:66` xanh sau 0,00 s mà không vẽ gì (`pathb7f3-red1`). Bốn test scale nay bỏ qua bộ chọn (in một dòng nhắc) và
+    luôn vẽ đủ 500 ca (`pathb7f3-green1`: 75,76 s); bộ chọn chỉ áp dụng cho test mới `random_selected_case` (không đặt
+    biến thì in và về; `1:66` vẽ ca 66 ở 1,25x: `Off` 1 ca, `X4` 1 ca, `Auto` 0). Thông báo tái hiện ghi tên test này.
+  - **Mục 5: đúng, đã sửa.** Thủ phạm lỗi render là `chunk[0]` dù đã chọn ca; nay là `Culprit::Render(ca đã vẽ)` (chỉ
+    ca được chọn khi có bộ chọn), và lỗi `drawn_samples` cũng ghi thủ phạm. Test `render_failures_name_the_drawn_cases`.
+    Không có lượt đỏ trước (hàm mới); F5a (`drawn[0]`, tức hành vi cũ) và F5b (bỏ lọc theo ca chọn) bị bắt. Mục 4 và 5
+    cùng một commit (cùng hàm `run_scale`).
+  - **Mục 6: đúng, đã sửa.** Nhãn `lattice` và `half-snap` gắn lúc sinh, trước khi biến đổi/lượng tử cuối, nên sai với
+    điểm thật (ca 4 ở 1x, `Star`, gắn `lattice` mà điểm cuối không trên lưới). Nay tính từ đoạn cuối của lớp
+    (`layer_features`, `counted_tags`). Test `quantization_tags_match_the_final_points`: **đỏ trước**, xanh sau. Đếm của
+    bộ sinh: `half-snap` 201 → 252, `lattice` → 333 (số trước bị cắt trong log, không ghi được).
+  - **Mục 7: đúng, đã sửa.** `only_case` coi `NotUnicode` như chưa đặt. Nay `only_from` trả lỗi và `only_case` panic.
+    Test `only_case_rejects_non_unicode_values` (hàm mới, không có lượt đỏ trước); F7 (`Err(_) => Ok(None)`, hành vi cũ)
+    bị bắt.
+  - **Mục 8: đúng, đã sửa thông báo.** So `KNOWN` theo đa tập (giữ), nhưng thông báo chỉ liệt kê thừa/thiếu theo tập nên
+    lệch số lần in "thừa [], thiếu []". Nay thêm `(id, số tìm thấy, số đã biết)`. Test
+    `known_mismatches_report_count_differences`: **đỏ trước**, xanh sau.
+  - **Mục 9: đúng, tài liệu.** 3.14 và rustdoc module `path_ref` nay nêu bốn tiền đề (bản trước ghi "ba"); tiền đề 4
+    (cắt theo khối cắt) chọn bằng phép dò `clipping_on` và chỉ áp dụng cho Oracle 1; các tham chiếu khác (golden,
+    `path_tests`, `path_paint_tests`) dùng `Clipping::None`. Đã đo: llvmpipe home1; WARP, lavapipe CI, RTX chưa đo số.
+  - **Mục 10: đúng, tài liệu.** Miền chính xác "δ ≤ 2^−9 ở ≤ 2^13 px" chỉ đúng cho đỉnh gốc. Đỉnh cắt có
+    `CLIP_SLACK = 2^−19·M` (M tính cả đỉnh cha): ở M = 2^13 là δ_cắt = 2^−6 px = 4 nút, bán kính 5√2 nút, không có bảo
+    đảm "luôn chắc". Tách hai trường hợp ở 3.14 và rustdoc `CLIP_SLACK`.
+  - **Commit:** `874dc1d` (1), `7a5f4dc` (3), `7151f37` (8), `e7a7537` (7), `b051b69` (6), `fb13fe9` (4, 5), `ea67a07` (2),
+    `062a7e6` (9), `b5947a1` (10), `b3262d9` (CODEMAP), và commit ghi mục này. Các commit chia từ một lần sửa; lượt
+    `pathb7f3-stages1` (`git archive` từng commit trung gian s1–s9): fmt `--check` và clippy `--workspace --all-targets
+    -D warnings` sạch ở cả chín (`STAGE_OK_s1` … `STAGE_OK_s9`).
+  - **API công khai:** `git diff be9a29f -- crates` chỉ thêm `pub(crate) fn draw_scissored` (`path_ref`, `#[cfg(test)]`)
+    và `pub(super) fn only_from` (module test); không mục `pub` nào. Mã sản phẩm không đổi nên **không chạy A/B `rt1_ab`**.
+  - **Kit đột biến** (`pathb7f3-mutAB1`, bản chép `git archive b3262d9` ngoài worktree, build dev,
+    `MACON_REQUIRE_GPU=1`, áp/hoàn từng đột biến, `ORIG_LEFT=0`). Đối chứng xanh (lib `random::` 20 qua; tích hợp
+    `path_random` 2 qua; bộ CPU 17 qua).
+    - 14 đột biến của fix1, **cả 14 đỏ ở `assert*!`**: C1 (5 đỏ, `leaving.rs` 120, 277), C2 (4, Oracle 1), PA01, PA02, X1
+      (oracle winding), PA03 (5, gồm H3), PA10, PA11, PA12 (4, Oracle 1), PA16 (4 lib ở Oracle 3 "render phải Ok" + tích hợp
+      `out_of_domain_paths_are_dropped_and_counted`), PA25 (6), C3, C4, C5.
+    - 12 đột biến mới, **11 đỏ ở `assert*!`**: F1 (`*dst |= v || …`, bỏ lọc scissor), F2, F3, F5a, F5b, F6a, F6b (gắn lại
+      nhãn lúc sinh), F7, F8 (đa tập thành tập).
+    - **F4** (gắn lại lệnh thoát sớm vào `run_all_cases`): **chỉ bắt được qua log**, không qua `assert*!` (`1:66`,
+      `--exact …at_1x`: đối chứng 95,77 s, có dòng `cases=500`; đột biến 0,00 s, không dòng đó). Test không đặt được biến
+      môi trường (`std::env::set_var` là `unsafe` ở edition 2024, crate `forbid(unsafe_code)`).
+  - **Lượt remote-check:** `pathb7f3-red1` (0; `REMOTE_EXIT` là của `grep` cuối, 3 đỏ như trên), `pathb7f3-green1` (0;
+    21 qua), `pathb7f3-stages1` (0), `pathb7f3-mutAB1` (0), `pathb7f3-gate1` (0).
+  - **Gate.** `pathb7f3-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; worktree ở `b3262d9`, trước commit ghi mục này, chỉ
+    khác `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries, unittest `tools` (282 OK), CODEMAP
+    `--check`, `check_user_docs`, wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`. 37 nhóm
+    test: **1.583 qua** (fix2: 1.576; thêm 7 test mới), 0 đỏ, **32 ignored**. 0 dòng `FAILED`, `Traceback`, `SKIPPED:`,
+    `HANG:`, `UNMEASURED-MODEL-GAP`; 31 dòng `panicked`, 17 dòng `error[E…]` (doctest `compile_fail`),
+    `SKIPPED-CAPABILITY` 15: như fix2. 16 dòng `path-random-clipping`, 4 dòng `path-clip-probe` (`clips=true`, mọi ô
+    `[1, 0]`). Ba dòng Oracle 1 `scale=all` có cùng excluded/uncertain/near_px như `pathb7f3-green1` (bảng mục 1); trường
+    `failures` bị cắt khỏi dòng in, nhưng bốn test Oracle 1 qua (chúng `assert!` không có pixel ngoài dung sai).
+  - **Chưa kiểm ở fix3:** mã nguồn bộ cắt của Mesa (mục 2 dựa trên trí nhớ); dòng phép dò trên WARP và lavapipe CI (như
+    fix2); F4 chỉ bắt bằng log; nhánh thủ phạm `drawn_samples` chưa gặp lỗi GPU thật; mục 5 và 7 không có lượt đỏ trước
+    (bằng chứng là đột biến khôi phục hành vi cũ).
 - Kết quả b8–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
