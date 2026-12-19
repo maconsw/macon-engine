@@ -23,8 +23,14 @@
 //!    nằm ở hai phía khác nhau, khác 0; mọi cạnh khác là cạnh biên ([`EdgeKind`]).
 //!
 //! # Tiền đề
-//! Tham chiếu chỉ đúng trên adapter có bốn mẫu ở vị trí chuẩn, snap `1/2^b` gần nhất và một luật hoà cố định (3.14). Mới
-//! đo trên llvmpipe home1 (b0, `changes/WP-PATH.md` mục 10); WARP, lavapipe CI và RTX chưa đo snap, luật hoà hay `ε_q`.
+//! Tham chiếu chỉ đúng trên adapter có đủ bốn điều (3.14): bốn mẫu ở vị trí chuẩn, snap `1/2^b` gần nhất, một luật hoà cố
+//! định, và tam giác có đỉnh ngoài khối cắt NDC được xử lý theo đúng một mô hình [`Clipping`]: rasterize nguyên
+//! ([`Clipping::None`]) hay cắt theo khối cắt rồi snap đỉnh mới ([`Clipping::Exact`]). Mô hình cắt không chọn theo tên
+//! adapter: Oracle 1 của bộ ngẫu nhiên chạy phép dò `clipping_on` trên chính device trước khi so (tam giác có đỉnh ngoài
+//! đích; mô hình khớp ảnh GPU được chọn, bốn phán quyết không cùng một mô hình thì đỏ). Các tham chiếu khác (`path_raster`:
+//! golden, `path_tests`, `path_paint_tests`) dùng [`Clipping::None`]; với tam giác nằm hẳn trong khối cắt hai mô hình cho
+//! cùng raster. Đo trên llvmpipe home1: snap, luật hoà, `ε_q` (b0) và cắt (b7 fix1, `changes/WP-PATH.md` mục 10); WARP,
+//! lavapipe CI và RTX chưa đo snap, luật hoà hay `ε_q` (phép dò cắt chạy trên hai adapter CI từ b7 fix1).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

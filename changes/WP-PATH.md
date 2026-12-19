@@ -583,7 +583,8 @@ impl PathPrimitive {
   3. Mẫu có hàm cạnh = 0 quyết bằng **luật hoà của adapter** (b0 dò; mặc định top-left: với tam giác xoay dương trong hệ
      y xuống, cạnh `u → v` gồm điểm trên nó khi `dy < 0`, hoặc `dy = 0` và `dx > 0`). Hai tam giác chung cạnh chéo qua tâm
      pixel: mỗi tâm thuộc đúng một tam giác (A.4, kết quả `[1, 1, 1, 1]`). Mẫu trên cạnh **không bị loại**.
-- **Tiền đề của tham chiếu** (không phải hệ quả của việc bật MSAA). Tham chiếu chỉ đúng trên adapter có đủ ba điều:
+- **Tiền đề của tham chiếu** (không phải hệ quả của việc bật MSAA). Tham chiếu chỉ đúng trên adapter có đủ bốn điều (điều
+  4 thêm ở b7 fix1; "ba điều" ở bản trước b7 fix3 là sót):
   1. *Bốn mẫu ở vị trí chuẩn.* **Đã đo** ở WP-MSAA b0 (`changes/WP-MSAA.md` mục 10): llvmpipe LLVM 15 (home1), lavapipe LLVM 22
      (CI Linux) và WARP (CI Windows) đều trả `(6,2) (14,6) (2,10) (10,14)`/16. RTX: chưa đo (#116). Vị trí khác thì tham chiếu
      sai dù GPU đúng: dải `x ∈ [0; 3/16)` phủ một mẫu chuẩn (137 trên nền đen) nhưng không phủ mẫu nào của lưới 2×2 ở
@@ -597,7 +598,12 @@ impl PathPrimitive {
      khớp ảnh (0 pixel ngoài dung sai) khi mô hình kia lệch; bốn phán quyết phải trùng nhau, không thì **đỏ**, không so.
      **Đã đo** trên llvmpipe LLVM 15.0.7 (home1): cắt. Lavapipe CI (LLVM 22.1.2): log b7 cho đúng cùng tập pixel lệch như
      home1 với mô hình không cắt (10 ở 1x, 21 ở 1,5x), tức cùng hành vi; phép dò chạy ở đó từ b7 fix1. WARP, RTX: chưa đo
-     (phép dò chạy trong job `check` Windows từ b7 fix1).
+     (phép dò chạy trong job `check` Windows từ b7 fix1). **Phạm vi:** chỉ Oracle 1 của bộ ngẫu nhiên (cùng phép dò và ca
+     tối giản `leaving_edge_minimal_case`) dùng mô hình do phép dò chọn; các tham chiếu khác (`path_ref::path_raster`:
+     golden, `path_tests`, `path_paint_tests`) dựng bằng `Clipping::None`. Với tam giác nằm hẳn trong khối cắt hai mô hình
+     cho cùng raster; các test đó chưa được kiểm riêng là không có tam giác vượt khối cắt (chúng xanh trên llvmpipe, adapter
+     có cắt). Đỉnh nằm đúng trên mặt cắt sinh đỉnh trùng và tam giác suy biến theo luật dấu của bộ cắt, giữ có chủ đích (b7
+     fix3, mục 10).
 
   Vài phép dò không chứng minh mọi phép viewport transform và snap đều theo mô hình; bộ ngẫu nhiên b7 mới là chỗ mô hình bị
   bác nếu sai. **b7 đã bác mô hình bản đầu ở đúng chỗ này** (42 pixel, cạnh có đầu mút ngoài đích) và b7 fix1 sửa bằng tiền
