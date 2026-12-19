@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 use super::path_tests::renderer;
+use crate::Error;
 use crate::display_list::{DisplayList, PathPrimitive, Primitive};
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::{FRAME_TESSELLATION_UNITS, effective_tolerance};
@@ -42,21 +43,26 @@ fn path_caps(list: &DisplayList, scale: f32) -> Vec<u64> {
         .collect()
 }
 
+/// Khung cache trúng của H1..H3 (khung thứ hai của cùng list): bộ đếm của khung đó. `parse.py` chỉ dùng V, I khi
+/// `hits` = số path, `misses` = 0, `culled` = 0 và không path nào bị bỏ (`dropped`, cả hai khung).
 fn hitv(r: &mut super::OffscreenRenderer) {
     for (name, list, paths, closed) in fixtures::hit_scenes().expect("cảnh") {
+        let dropped = r.resource_stats().diagnostics.paths_dropped;
         for _ in 0..2 {
             r.render(&list, target(), 1.0, Color::WHITE, None)
                 .expect("render");
         }
+        let dropped = r.resource_stats().diagnostics.paths_dropped - dropped;
         let c = r.gpu.path_counters();
         let s = r.last_frame_stats();
         println!(
-            "PROBE hitv scene={name} paths={paths} verts={} indices={} hits={} misses={} bytes={} instance_bytes={} \
-             closed_verts={}",
+            "PROBE hitv scene={name} paths={paths} verts={} indices={} hits={} misses={} culled={} dropped={dropped} \
+             bytes={} instance_bytes={} closed_verts={}",
             c.vertices,
             c.indices,
             c.hits,
             c.misses,
+            c.culled,
             12 * c.vertices + 4 * c.indices + 32 * paths as u64,
             s.instance_bytes,
             closed.map_or("-".into(), |v| v.to_string())
@@ -64,8 +70,14 @@ fn hitv(r: &mut super::OffscreenRenderer) {
     }
 }
 
+/// Số khung tối đa của một kịch bản I-P9; chạm mà còn path hoãn là lỗi (test đỏ, không in `ip9sum`).
+const IP9_MAX_FRAMES: u64 = 1_000;
+
 /// I-P9 trên đợt 1 của mỗi kịch bản (list như đợt đo đầu tiên của `frame_report path`), offscreen với ngân sách khung
-/// của cửa sổ: vẽ lại cùng list tới khi một khung không còn path hoãn (tối đa 1.000 khung).
+/// của cửa sổ: vẽ lại cùng list tới khi một khung không còn path hoãn (tối đa `IP9_MAX_FRAMES` khung). Mỗi khung ghi
+/// kết quả của `render`: `ok`, hay `budget` (`Error::Budget`) chỉ được nhận ở B4 (path bị trần từ chối, khung trả lỗi
+/// như thiết kế, I-P4). Lỗi khác, lỗi ở B1..B3, hay chạm `IP9_MAX_FRAMES` mà còn path hoãn ⇒ panic: test đỏ, bản test
+/// thoát khác 0, `run.sh` ghi `RUN_FAILED` và `parse.py` báo lỗi dữ liệu.
 fn ip9(r: &mut super::OffscreenRenderer) {
     r.set_path_frame_budget(Some(FRAME_TESSELLATION_UNITS));
     for (name, scale, paths) in fixtures::BURSTS {
@@ -78,19 +90,29 @@ fn ip9(r: &mut super::OffscreenRenderer) {
         let mut worst = 0u64;
         loop {
             frames += 1;
-            let _ = r.render(&list, target(), scale, Color::WHITE, None);
+            let result = match r.render(&list, target(), scale, Color::WHITE, None) {
+                Ok(_) => "ok",
+                Err(Error::Budget(_)) if name == "B4" => "budget",
+                Err(e) => panic!("{name} khung {frames}: render lỗi ngoài dự kiến: {e}"),
+            };
             let c = r.gpu.path_counters();
             max_units = max_units.max(c.units);
             if c.units > bound {
                 worst += 1;
             }
             println!(
-                "PROBE ip9 scenario={name} frame={frames} units={} bound={bound} deferred={} misses={} hits={}",
+                "PROBE ip9 scenario={name} frame={frames} units={} bound={bound} deferred={} misses={} hits={} \
+                 result={result}",
                 c.units, c.deferred, c.misses, c.hits
             );
-            if c.deferred == 0 || frames == 1_000 {
+            if c.deferred == 0 {
                 break;
             }
+            assert!(
+                frames < IP9_MAX_FRAMES,
+                "{name}: còn {} path hoãn sau {IP9_MAX_FRAMES} khung (không hội tụ)",
+                c.deferred
+            );
         }
         println!(
             "PROBE ip9sum scenario={name} paths={paths} frames={frames} max_units={max_units} bound={bound} \

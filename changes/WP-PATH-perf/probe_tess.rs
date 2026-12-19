@@ -12,10 +12,15 @@
 //! 3 tới 30 lần tới khi tổng ≥ 0,2 s; in trung vị và lần chậm nhất (ns), công đã tiêu (`units`, chính là
 //! `tessellate_units` của path đó) và công đầy đủ của mô hình (`u_full`, `work_split` không trần; `-` khi kiểm trước
 //! từ chối trước khi tính được).
+//!
+//! Phạm vi đo (sửa b9 fix1): khoảng đo của một lần chỉ gồm đúng lời gọi `Path::tessellate` (hay
+//! `Prepared::sweep_activity`). Dựng `WorkMeter`, đọc công đã tiêu, định dạng kết quả và huỷ lưới nằm ngoài khoảng đo;
+//! đối số và kết quả đi qua `std::hint::black_box` để trình biên dịch không bỏ hay dời lời gọi ra khỏi khoảng đo.
 
 #![allow(dead_code)]
 
-use std::time::Instant;
+use std::hint::black_box;
+use std::time::{Duration, Instant};
 
 use super::{
     FillRule, LineCap, LineJoin, MeshStyle, Path, PathBuilder, StrokeStyle, WorkMeter, weights,
@@ -97,14 +102,13 @@ fn median(mut xs: Vec<u128>) -> u128 {
     xs[xs.len() / 2]
 }
 
-/// Lặp `f` 3..30 lần tới khi tổng ≥ 0,2 s; trả thời gian từng lần (ns).
-fn repeat(mut f: impl FnMut()) -> Vec<u128> {
+/// Lặp `f` 3..30 lần tới khi tổng ≥ 0,2 s; trả thời gian từng lần (ns). `f` tự đo khoảng của nó và trả độ dài
+/// khoảng đó: phần chuẩn bị và xử lý kết quả của `f` không vào số đo.
+fn repeat(mut f: impl FnMut() -> Duration) -> Vec<u128> {
     let mut times = Vec::new();
     let mut total = 0u128;
     while times.len() < MIN_REPS || (total < TARGET_NS && times.len() < MAX_REPS) {
-        let t = Instant::now();
-        f();
-        let ns = t.elapsed().as_nanos();
+        let ns = f().as_nanos();
         total += ns;
         times.push(ns);
     }
@@ -118,7 +122,14 @@ fn tess(c: &Case) {
     let times = repeat(|| {
         let mut meter = WorkMeter::unlimited();
         meter.begin_path(false);
-        let result = c.path.tessellate(&c.style, c.scale, tolerance, &mut meter);
+        let t = Instant::now();
+        let result = black_box(c.path.tessellate(
+            black_box(&c.style),
+            black_box(c.scale),
+            black_box(tolerance),
+            &mut meter,
+        ));
+        let elapsed = t.elapsed();
         units = meter.path_units();
         outcome = match &result {
             Ok(mesh) => format!(
@@ -129,6 +140,7 @@ fn tess(c: &Case) {
             Err(_) => "result=err verts=- indices=-".into(),
         };
         drop(result);
+        elapsed
     });
     let u_full = c
         .path
@@ -159,7 +171,13 @@ fn acount(name: &str, path: &Path, scale: f32) {
         }
     };
     let mut activity = 0;
-    let times = repeat(|| activity = prepared.sweep_activity(tolerance));
+    let times = repeat(|| {
+        let t = Instant::now();
+        let a = black_box(prepared.sweep_activity(black_box(tolerance)));
+        let elapsed = t.elapsed();
+        activity = a;
+        elapsed
+    });
     let ns = median(times.clone());
     println!(
         "PROBE acount case={name} result=ok steps={} activity={activity} reps={} ns_median={ns} ns_per_step={:.2} \
