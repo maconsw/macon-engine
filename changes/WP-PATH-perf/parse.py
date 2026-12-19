@@ -278,10 +278,18 @@ def parse(path):
                 continue
             if cur is None:
                 continue
+            # Ba phần của một lần chạy theo đúng thứ tự overhead → viewports → viewports GpuTimings, mỗi phần một lần
+            # (b9 fix3: đột biến hoá tìm ra dòng đầu phần nhân đôi vẫn được nhận) [abba.sections].
             if line.startswith("## viewports, mức GpuTimings"):
+                if part != "vp":
+                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `viewports, mức GpuTimings` lặp lại "
+                            f"hay sai chỗ (cần đúng một lần, sau phần viewports) [abba.sections]")
                 part = "vpgpu"
                 continue
             if line.startswith("## viewports:"):
+                if part != "overhead":
+                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `viewports` lặp lại hay sai chỗ (cần "
+                            f"đúng một lần, sau phần overhead) [abba.sections]")
                 part, section = "vp", None
                 continue
             m = LAST.match(line)

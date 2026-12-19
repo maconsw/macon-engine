@@ -710,6 +710,27 @@ class DataErrorTest(unittest.TestCase):
             self.assertEqual(code, 2, args)
 
 
+class SectionHeaderTest(unittest.TestCase):
+    """Ba phần của một lần chạy ABBA (overhead → viewports → viewports GpuTimings), mỗi phần đúng một lần, đúng thứ tự
+    [abba.sections] (b9 fix3, phần B: định luật đột biến tìm ra)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def test_repeated_or_misplaced_section_header(self):
+        # Đột biến tìm ra: dòng `## viewports, mức GpuTimings` nhân đôi vẫn được nhận.
+        lines = log_lines(3)
+        for head in ("## viewports, mức GpuTimings", "## viewports:"):
+            with self.subTest(head=head):
+                k = next(k for k, line in enumerate(lines) if line.startswith(head))
+                path = write(self.folder, "bench.log", lines[:k + 1] + [lines[k]] + lines[k + 1:])
+                code, out, err = call([path, "--rounds", "3"])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("[abba.sections]", err)
+
+
 class VerdictOneTest(unittest.TestCase):
     """Kết luận một lượt (`Auto`, đăng ký b9): điều kiện 7.3 áp cho đúng một lượt."""
 
