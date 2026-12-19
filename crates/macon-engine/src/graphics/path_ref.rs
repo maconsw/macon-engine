@@ -609,7 +609,14 @@ impl Clipper<'_> {
         v
     }
 
-    /// Cắt tam giác `tri` và nối các tam giác kết quả vào `out`.
+    /// Cắt tam giác `tri` và nối các tam giác kết quả vào `out` (Sutherland–Hodgman, quạt từ đỉnh đầu). Luật dấu chép theo
+    /// bộ cắt của Mesa (`DIFFERENT_SIGNS` của `draw_pipe_clip.c`; chưa đối chiếu lại với mã nguồn, b7 fix1 và fix3): giữ
+    /// đỉnh có `dp ≥ 0`, tạo đỉnh mới khi `d · d_prev ≤ 0` và `d ≠ d_prev`. Một đầu nằm đúng trên mặt (`dp = 0`) vì vậy
+    /// sinh thêm đỉnh trùng vị trí (khác chỉ số; `t = 0` khi vào, `t = 1` khi ra) và tam giác suy biến trong quạt: giữ có
+    /// chủ đích (review pathb7-r2 mục 2). Tam giác suy biến không phủ mẫu nào nên độ phủ không đổi. Đỉnh trùng mang cận
+    /// [`CLIP_SLACK`] theo cả đỉnh cha: với `t = 1` GPU tính `out + 1 × (in − out)` bằng `f32`, có thể lệch khỏi đỉnh gốc
+    /// tới cỡ `ulp` của đỉnh cha ở xa, mà `δ` của đỉnh gốc không tính đỉnh cha; bỏ đỉnh trùng là bỏ cận đó. Cái giá là
+    /// cạnh biên thừa (loại thêm, không bớt). Trên 2.000 ca của bộ ngẫu nhiên: 0 lần (b7 fix3).
     fn triangle(&mut self, tri: [u32; 3], out: &mut Vec<[u32; 3]>) {
         let codes = tri.map(|v| self.outcode(v));
         let any = codes[0] | codes[1] | codes[2];
@@ -3364,6 +3371,70 @@ mod tests {
             let (frame, _) = paint_cells_frame(scale, mode);
             let rgba = frame.image().concat();
             golden_cpu::check(name, frame.target.width, frame.target.height, &rgba, 5);
+        }
+    }
+
+    /// Đầu mút nằm đúng trên mặt cắt (review pathb7-r2 mục 2; hành vi giữ nguyên, xem `Clipper::triangle`): luật dấu của bộ
+    /// cắt sinh hai đỉnh trùng vị trí P (khác chỉ số) và hai tam giác suy biến; độ phủ vẫn bằng đúng đa giác `P, Q, X` không
+    /// có đỉnh trùng, và không có cạnh nào thành cạnh trong. Hai tam giác chung cạnh qua mặt cắt dùng chung đỉnh mới trên
+    /// cạnh đó: đoạn còn lại của cạnh chung là cạnh trong, không mẫu nào bị phủ hai lần.
+    #[test]
+    fn clipping_a_vertex_on_a_plane_keeps_the_coverage() {
+        let target = Target::new(16, 16);
+        // P nằm đúng trên mặt x = W (NDC x = 1), Q trong, R ngoài; X = giao của Q–R với x = 16 (chính xác: (16, 10)).
+        let (p, q, r, x) = ([16.0, 4.0], [8.0, 8.0], [24.0, 12.0], [16.0, 10.0]);
+        let clipped = Raster::from_pixels_clipped(&[p, q, r], &[0, 1, 2], target, Clipping::Exact);
+        let plain = Raster::from_pixels(&[p, q, x], &[0, 1, 2], target);
+        for mode in Mode::ALL {
+            assert_eq!(
+                clipped.multiplicity(mode),
+                plain.multiplicity(mode),
+                "{}: độ phủ như đa giác không có đỉnh trùng",
+                mode.name()
+            );
+        }
+        let node = |v: [f64; 2]| [snap(v[0]), snap(v[1])];
+        let at_p = clipped.vertices().iter().filter(|&&v| v == node(p)).count();
+        assert_eq!(
+            at_p, 3,
+            "đỉnh gốc P và hai đỉnh trùng (t = 0 khi vào, t = 1 khi ra)"
+        );
+        assert!(
+            clipped.edges().iter().all(|e| e.kind != EdgeKind::Interior),
+            "{:?}",
+            clipped.edges()
+        );
+
+        // Q–R là cạnh chung của hai tam giác, A và B ở hai phía của nó, cả hai tam giác cắt qua mặt x = 16.
+        let (a, b) = ([12.0, 2.0], [12.0, 15.0]);
+        let pair = Raster::from_pixels_clipped(
+            &[q, r, a, b],
+            &[0, 1, 2, 0, 3, 1],
+            target,
+            Clipping::Exact,
+        );
+        let shared: Vec<usize> = pair
+            .vertices()
+            .iter()
+            .enumerate()
+            .filter(|&(_, &v)| v == node(x))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(shared.len(), 1, "một đỉnh mới chung cho cạnh chung");
+        let kind = pair
+            .edges()
+            .iter()
+            .find(|e| (e.a.min(e.b), e.a.max(e.b)) == (0, shared[0] as u32))
+            .map(|e| e.kind);
+        assert_eq!(kind, Some(EdgeKind::Interior), "Q–X là cạnh trong");
+        for mode in Mode::ALL {
+            let most = pair.multiplicity(mode).into_iter().max();
+            assert_eq!(
+                most,
+                Some(1),
+                "{}: không mẫu nào bị phủ hai lần",
+                mode.name()
+            );
         }
     }
 }
