@@ -9,10 +9,10 @@ A/B 82 ca). Nhánh `docs/wp-layer-plan` từ `origin/main` `adea5f5`.
 
 **Trạng thái: kế hoạch chờ duyệt, chưa có mã sản phẩm.** Chưa chạy cargo nào cho kế hoạch này: máy dev không chạy cargo,
 home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (đề bài). Mọi số cần GPU hay cần chạy Rust ghi
-"chưa đo: cần home1" và nằm trong bước b0.
+"chưa đo: cần home1" và nằm ở bước ghi trong 2.3 (b0 chỉ đo baseline trên `main`; số sau thay đổi đo ở b2–b4).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = số học hoặc mô hình Python cục bộ (lệnh ở phụ lục A).
-"đếm từ tệp" = đọc tệp trong repo. "chưa đo: cần home1" = bước b0. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run`
+"đếm từ tệp" = đọc tệp trong repo. "chưa đo: cần home1" = bước ghi trong 2.3. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run`
 (nợ #116). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` đọc ở `adea5f5`.
 
 ## 0. Quyết định đã có, không đổi trong WP này
@@ -46,7 +46,7 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 | C-L6 | ADR 0019 4.3 (`with_effects`, `effects()`), mục 9 (`0019:851`) | 4.3 đặt `with_effects`/`effects()` trên `LayerPrimitive`, nhận `Effect` (4.4, sáu biến thể). Mục 9 vừa đề xuất "WP-LAYER: `Layer`, `Blur`/`DropShadow` khai báo nhưng chưa có thì lùi…" vừa cấm công khai kiểu chưa vẽ được, trừ khi phương án lùi đã cài và có test. Công khai `Effect` ở đây buộc WP này cài và test phương án lùi của cả sáu hàng QĐ-8 (X4 mỗi hàng), gồm `Backdrop` (màu lùi trong hình) | Q-L3. Khuyến nghị: V1 **không** công khai `Effect`, `with_effects`, `effects()`; WP-BLUR thêm cùng lúc vẽ được `Blur`. Bên trong vẫn để chỗ cho danh sách hiệu ứng (3.3) |
 | C-L7 | ADR 0019 QĐ-3 (`0019:147-165`), Q24 | Mã chỉ có một tầng con: `LayerBuild.children` phẳng, comment "Chỉ lớp chính có (viewport không lồng)" (`gpu/draw.rs:128-158`). Viewport trong viewport bị bỏ (`display_list.rs:15`; `viewports_skipped`). ADR cho lớp lồng tới `MAX_LAYER_DEPTH` = 8 và lớp trong nội dung viewport (`0019:165`). Viewport **trong** lớp: ADR không nói | Cây target trải theo thứ tự hậu tố (3.5). Viewport trong lớp được vẽ. Tầng viewport tính theo đường đi, lớp không tính: viewport trong viewport vẫn bị bỏ như hôm nay, kể cả khi có lớp xen giữa. Chủ dự án xác nhận ở Q-L7 |
 | C-L8 | ADR 0019 QĐ-3: "Toạ độ nội dung là toạ độ của cha" (`0019:120`) | Mọi shader lá tính NDC từ toạ độ pixel và cỡ đích trong instance: `rect.wgsl:7`, `:29-30`; `paint_rect.wgsl:36-37` (`:108-110` ghi rõ "Thêm viewport/offset… phải xem lại"); `text.wgsl:7`, `:28`; `shadow.wgsl:38`, `:137`. `path.wgsl:13`, `:26` nhận NDC tính sẵn. Viewport tránh được vì nội dung có toạ độ riêng. Target lớp nhỏ hơn đích nên phải trừ **gốc của lớp** ở mọi instance. Không dùng `set_viewport`: theo hiểu biết của người viết, WebGPU kiểm viewport nằm trong attachment (chưa kiểm) | Gốc nguyên pixel, trừ lúc ghi instance (3.6). Shader có sẵn không đổi |
-| C-L9 | ADR 0019 QĐ-3 (`0019:143`): vùng target = biên `paint` ∩ (clip tổ tiên ∩ đích) | Biên phải biết **trước** khi cấp target và ghi instance, nhưng `build_layer` (`gpu/draw.rs:1211`) ghi byte ngay trong một lượt, và chữ cần layout mới biết biên | Một lượt tính biên bảo thủ trên CPU đi trước. Nếu lúc dựng thấy mực tràn biên, dựng lại một lần (3.6). Chi phí lượt biên: chưa đo: cần home1 (b0) |
+| C-L9 | ADR 0019 QĐ-3 (`0019:143`): vùng target = biên `paint` ∩ (clip tổ tiên ∩ đích) | Biên phải biết **trước** khi cấp target và ghi instance, nhưng `build_layer` (`gpu/draw.rs:1211`) ghi byte ngay trong một lượt, và chữ cần layout mới biết biên | Một lượt tính biên bảo thủ trên CPU đi trước. Nếu lúc dựng thấy mực tràn biên, dựng lại một lần (3.6). Chi phí lượt biên: chưa đo: cần home1 (b3 riêng, b4 trong khung) |
 | C-L10 | `ENGINE-FX-PLAN.md:140`, X5: khớp tham chiếu CPU ≤ 3/255 | Target lớp là sRGB 8 bit, alpha lưu 8 bit tuyến tính. Mô hình khoảng làm tròn (tính, A.1): 20.000 ca màu và alpha ngẫu nhiên cho bề rộng khoảng p50 1, p99 3, lớn nhất 5 mã; 0,03 % ca vượt 3. Nguồn là các lần ghi trung gian nằm gần điểm hoà, nhất là alpha gần 1 trên nền sáng. Cùng loại với C-13 của WP-MSAA: cổng không khả thi nếu so với **một** giá trị tham chiếu cho mọi cảnh | Oracle là **khoảng** (6.1): GPU phải nằm trong `[lo − 1, hi + 1]` ở mọi pixel. Golden dùng cảnh "chắc" (bề rộng 0): ở đó ≤ 3/255 khả thi, kỳ vọng ≤ 1 |
 | C-L11 | ADR 0019 mục 6, `ENGINE-FX-PLAN.md:140` "lavapipe + RTX" | Ngân sách ms (20 lớp ≤ 0,3 ms ở 1080p) chỉ nghiệm thu được trên RTX (nợ #116) | Merge với nhãn "ngân sách chưa nghiệm thu" (FX mục 6 cổng 4) nếu chưa có số RTX |
 | C-L12 | ADR 0019 8.1 ĐO-OOM, 8.2 điều kiện (3) | OOM thật cần GPU thật (RTX qua `gpu-run`, lịch Q7). Tạo OOM trên llvmpipe ở home1 sẽ ép RAM của một máy dùng chung | WP-LAYER có thể merge mã (PM lập lịch, `0019:843`) nhưng **chưa nghiệm thu** tới khi ĐO-OOM có số. Không chạy ĐO-OOM trên home1 |
@@ -90,11 +90,19 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 - **Chưa có tham chiếu CPU cho ghép lớp, opacity nhóm hay mặt nạ SDF của lớp: cần mới** (b1).
 - A/B: `tests/offscreen/rt1_ab.rs` có 82 ca (58 ca `rt1_ab_images` cộng `short_pool`), chạy `--ignored`, so sha256.
 
-### 2.3 Số chưa có (chưa đo: cần home1, đưa vào b0)
+### 2.3 Số chưa có (chưa đo: cần home1)
 
-`ε_q` của kênh alpha khi ghi target `*Srgb` trên llvmpipe/WARP (của kênh màu đã có 0,3997 trên llvmpipe home1, WP-PATH
-A.12). Chi phí lượt biên CPU. Thời gian `render` và `encode_ns` của cảnh 20 lớp so với cùng nội dung làm phẳng. Biến
-thiên của phép đo trên home1 (để đặt số vòng ABBA). `size_of::<Primitive>()` trước và sau khi thêm `Layer`.
+b0 chạy trên `main` trước mọi thay đổi, nên chỉ đo được **baseline**. Số cần mã của WP đo ở bước đầu tiên có mã đó.
+
+| Số | Bước | Ghi chú |
+|---|---|---|
+| `ε_q` của kênh alpha khi ghi target `*Srgb`, llvmpipe/WARP (kênh màu đã có 0,3997 trên llvmpipe home1, WP-PATH A.12) | b0 | Không cần lớp: bench tạm ghi rect vào target |
+| `render`, `encode_ns` và biến thiên của **S20-thẳng** (cùng nội dung S20 đặt thẳng, không `Layer`) | b0 | Baseline và độ phân giải đo, để đặt số vòng ABBA |
+| 82 sha256 của `rt1_ab` | b0 | Gốc cho I-L1 |
+| `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` **trước** | b0 | |
+| `size_of::<Primitive>()` **sau** khi thêm `Layer` | b2 | b2 thêm biến thể; tăng so với b0 thì nêu trong PR b2 (có thể `Box` nội dung lớp, Q cho chủ dự án) |
+| Chi phí `content_bounds` (µs mỗi lớp, mỗi lá) trên S20 | b3 | b3 thêm hàm; bench `cfg(test)` CPU |
+| `render`, `encode_ns` của S20 so S20-phẳng (`o = 1`, làm phẳng), 3 lượt × 200 khung; chi phí lượt biên trong khung | b4 | Bước đầu tiên vẽ được lớp |
 
 ## 3. Thiết kế
 
@@ -275,7 +283,7 @@ Mọi bước chỉ dùng list, scale, clip, đích và trạng thái ngân sác
   - `layer_content_larger_than_shape` (b5): hình `RoundedRect` [12, 8]–[84, 56] dp, nội dung rect [0, 0]–[96, 64] dp, 1x.
     Kỳ vọng `layer_rebuilds == 0`, target 72 × 48 px, `transient_peak_bytes == 72 × 48 × 4 = 13.824` B. Đột biến "bỏ `∩ S`
     trong `I`" gây dựng lại với target 96 × 64 ⇒ đỏ.
-- Chi phí lượt biên: chưa đo: cần home1 (b0). Layout chữ dùng cache (`layout_cache_hits`) nên
+- Chi phí lượt biên: chưa đo: cần home1 (b3 đo `content_bounds` riêng, b4 đo trong khung). Layout chữ dùng cache (`layout_cache_hits`) nên
   lần dựng sau trúng cache (suy ra từ mã, chưa kiểm).
 - Phương án bác bỏ: (O1) target = `K ∩ D`: đúng nhưng tốn bộ nhớ (một danh sách cuộn trong lớp chiếm cả vùng clip); (O3)
   luôn dựng hai lần: gấp đôi CPU; (O4) sửa byte instance sau khi dựng: cần mã sửa riêng cho từng định dạng instance, dễ
@@ -476,11 +484,11 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
-| **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) Chi phí lượt biên: bench tạm (module `cfg(test)`, như snippet ĐO-RAM) trên cảnh S20 (20 lớp × 30 hình + 1 dòng chữ). (3) `render` và `encode_ns` của S20 và S20-phẳng (cùng nội dung, `o = 1`) để biết độ phân giải đo, 3 lượt × 200 khung. (4) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (5) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()`. **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay mọi "chưa đo: cần home1" của 2.3 | S |
+| **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `interval_contains_ideal_rounding`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once` | Trần golden CPU < 100 KiB | M |
-| **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | — | M |
-| **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên | L |
-| **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `fallback_b4_budget_denied_matches_scaled_direct` | A/B 82/82 (I-L1) | L |
+| **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
+| **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
+| **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `fallback_b4_budget_denied_matches_scaled_direct` | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); **công khai** `LayerShape`, `with_shape`, `shape` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | Ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one` | 1 và 4 mẫu ở pass cha lệch 0 | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
@@ -537,7 +545,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
 
 ### 6.3 A/B từng byte
 
-- **I-L1:** `rt1_ab --ignored` trên nhánh và trên `main` (b0 (4)): 82/82 sha256 bằng nhau, và mọi bộ đếm có sẵn bằng nhau.
+- **I-L1:** `rt1_ab --ignored` trên nhánh và trên `main` (b0 (3)): 82/82 sha256 bằng nhau, và mọi bộ đếm có sẵn bằng nhau.
   Chạy ở b4, b7, b10 (các bước chạm đường vẽ chung).
 - **I-L2:** cặp cảnh mới (lớp `o = 1` không hình; lớp có hình rect bán kính 0 trùng lưới; lớp lồng toàn làm phẳng) so với
   cùng nội dung đặt thẳng: ảnh bằng nhau từng byte, `targets_created` và `passes` bằng nhau.
@@ -612,10 +620,10 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP.
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
 | N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1, chưa đo: cần home1 |
-| N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b0 cho số, PM chốt **trước** b13 | home1, chưa đo: cần home1 |
+| N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt **trước** b13 | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
 | N-4 | Bộ nhớ đỉnh tạm của S20 | = mô hình CPU, tất định; 21.600.000 B nếu đích là 4 B/pixel (tính, C-L1) | bộ đếm, CI |
-| N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b0 |
+| N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b3, b4 |
 | ĐO-OOM | Hạ `B_eff` sau OOM thật, `α` ∈ {0,5; 0,75; 0,9} | Bảng số theo 8.1 | RTX, chưa đo: cần RTX |
 
 Số trên adapter phần mềm không phải số ms của GPU thật; N-3 không nghiệm thu trên home1.
@@ -664,7 +672,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S0: cảnh `viewports` c�
 | Q-L5 | `effects_deficient`, `effects_retried` (ADR 0015) ở WP-LAYER? `effect_passes` ở WP-LAYER hay WP-BLUR? Bộ đếm "target dùng lại" công khai? | Thêm hai trường đầu nếu Q-L2 (a); `effect_passes` ở WP-BLUR; "dùng lại" chỉ `pub(crate)` |
 | Q-L6 | Phân hoạch đếm 3.13 (lớp lùi chỉ đếm `effects_skipped`); lớp có hình không nội dung ở V1 đếm `layers_culled` (C-L14) | Đồng ý cả hai |
 | Q-L7 | Viewport trong lớp được vẽ; viewport trong viewport vẫn bỏ kể cả khi có lớp xen giữa (C-L7) | Đồng ý |
-| Q-L8 | Ngân sách N-2 (+20 % CPU) chưa có cơ sở | Chốt sau b0, trước b13 |
+| Q-L8 | Ngân sách N-2 (+20 % CPU) chưa có cơ sở | Chốt sau b4, trước b13 |
 | Q-L9 | Merge từ b4 với nhãn "chưa nghiệm thu" trước khi có ĐO-OOM? | Có: mã có ích ngay; nghiệm thu khi đủ 6.7 |
 | Q-L10 | Ước lượng 2,5 V (C-L17) | PM xem lại sau b0 |
 
