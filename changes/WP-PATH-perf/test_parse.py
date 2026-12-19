@@ -293,7 +293,7 @@ class VerdictFromLogsTest(unittest.TestCase):
 
     def verdict_of(self, run1, run2):
         p1 = write(self.folder, "l1.log", log_lines(24, **run1))
-        p2 = write(self.folder, "l2.log", log_lines(24, **run2))
+        p2 = write(self.folder, "l2.log", log_lines(24, run=1, **run2))
         code, out, err = call(["--verdict", p1, p2, "--rounds", "24"])
         self.assertEqual(code, 0, out + err)
         keys = dict(re.findall(r"^VERDICT_KEY (\S+)=(.+)$", out, re.M))
@@ -352,17 +352,19 @@ class VerdictFromLogsTest(unittest.TestCase):
     def test_overall_is_the_worst_key(self):
         # Chỉ p50 render của M=15 ở A và A2 nhân thêm 1,02: A/B = 1,01 · 1,02 − 1 = +3,02 % (KHÔNG ĐẠT), A/A' giữ
         # ±1 %; sáu số đo còn lại ĐẠT ⇒ kết luận chung KHÔNG ĐẠT.
-        lines = log_lines(24, factor=pattern(1.0, 1.0))
-        label = None
-        for k, line in enumerate(lines):
-            h = parse.HEAD.match(line)
-            if h:
-                label = h.group(2)
-            m = re.match(r"^(\| M=15 \| )(\S+)( \|.*\| 20\.0 \|.*)$", line)
-            if m and label in ("A", "A2"):
-                lines[k] = f"{m.group(1)}{float(m.group(2)) * 1.02:.6f}{m.group(3)}"
-        p1 = write(self.folder, "l1.log", lines)
-        p2 = write(self.folder, "l2.log", lines)
+        def run(run_id):
+            lines = log_lines(24, factor=pattern(1.0, 1.0), run=run_id)
+            label = None
+            for k, line in enumerate(lines):
+                h = parse.HEAD.match(line)
+                if h:
+                    label = h.group(2)
+                m = re.match(r"^(\| M=15 \| )(\S+)( \|.*\| 20\.0 \|.*)$", line)
+                if m and label in ("A", "A2"):
+                    lines[k] = f"{m.group(1)}{float(m.group(2)) * 1.02:.6f}{m.group(3)}"
+            return lines
+        p1 = write(self.folder, "l1.log", run(0))
+        p2 = write(self.folder, "l2.log", run(1))
         code, text, err = call(["--verdict", p1, p2, "--rounds", "24"])
         self.assertEqual(code, 0, text + err)
         keys = dict(re.findall(r"^VERDICT_KEY (\S+)=(.+)$", text, re.M))
@@ -430,6 +432,37 @@ class ExactBoundaryTest(unittest.TestCase):
         load = parse.load_and_check(path, 1)[3][0]
         self.assertEqual(load.external, 1)
         self.assertTrue(parse.loaded(load))
+
+
+class DistinctRunsTest(unittest.TestCase):
+    """Mục 3 của Codex pathb9-r3: kết luận hai lượt từng đếm cùng một log truyền hai lần là hai lượt xác nhận."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def check(self, mode, run0, run1, rounds):
+        a = write(self.folder, "a.log", run0)
+        copy = write(self.folder, "copy.log", run0)
+        # Cùng lượt, khác nội dung: log bench tách từ đầu ra đầy đủ (thêm dòng đầu và cuối của run.sh).
+        extract = write(self.folder, "full.log", ["== MODE x, nproc 28", "TREE_CHECK_OK"] + run0 + ["BENCH_RC=0"])
+        b = write(self.folder, "b.log", run1)
+        for label, pair in (("cùng tệp", [a, a]), ("bản chép", [a, copy]), ("đầu ra đầy đủ của cùng lượt", [a, extract]),
+                            ("bản chép, thứ tự ngược", [copy, a])):
+            with self.subTest(mode=mode, pair=label):
+                code, out, err = call([mode] + pair + ["--rounds", str(rounds)])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("[run.distinct]", err)
+                self.assertNotIn("VERDICT", out)
+        code, out, err = call([mode, a, b, "--rounds", str(rounds)])
+        self.assertEqual(code, 0, out + err)
+
+    def test_abba_needs_two_runs(self):
+        self.check("--verdict", log_lines(8, factor=pattern(1.0, 1.0)), log_lines(8, factor=pattern(1.0, 1.0), run=1), 8)
+
+    def test_path_needs_two_runs(self):
+        self.check("--path-verdict", PathLog().lines(), PathLog(run=1).lines(), 5)
 
 
 class GaugeTest(unittest.TestCase):
@@ -572,7 +605,7 @@ class DataErrorTest(unittest.TestCase):
 
     def test_verdict_checks_both_logs_before_printing(self):
         good = write(self.folder, "good.log", log_lines(2))
-        broken = write(self.folder, "broken.log", log_lines(2, clk=False))
+        broken = write(self.folder, "broken.log", log_lines(2, clk=False, run=1))
         code, out, err = call(["--verdict", good, broken, "--rounds", "2"])
         self.assertEqual(code, 2)
         self.assertNotIn("# Lượt 1", out)
@@ -714,7 +747,8 @@ class PathLog:
     - `external(vòng)`: tải_ngoài (mặc định 0,1);
     - `others`: (OTHERS_START, OTHERS_END), `None` ⇒ không ghi dòng đó (mặc định (0, 0));
     - `fix1`: dạng log của kit b9 fix1 (`ip9sum` không có `cap1`, `cap2`), chỉ đọc với `--fix1-log`;
-    - `legacy_order`: như log cũ của b9 (mọi dòng `round=0`, khối miss luôn trước, cảnh hit không xoay).
+    - `legacy_order`: như log cũ của b9 (mọi dòng `round=0`, khối miss luôn trước, cảnh hit không xoay);
+    - `run`: số thứ tự lượt giả (uptime của ảnh chụp khác nhau giữa các lượt, b9 fix3).
     """
 
     def __init__(self, rounds=5, **kw):
@@ -737,6 +771,7 @@ class PathLog:
         self.others = kw.get("others", (0, 0))
         self.fix1 = kw.get("fix1", False)
         self.legacy_order = kw.get("legacy_order", False)
+        self.run = kw.get("run", 0)
 
     @staticmethod
     def kv(head, fields):
@@ -848,7 +883,7 @@ class PathLog:
         out = (["== MODE path, config path"] + ([] if start_others is None else [f"OTHERS_START={start_others}"])
                + [f"CLK_TCK {CLK}"])
         for r in range(self.rounds):
-            start, done = snap_lines(r, self.external(r))
+            start, done = snap_lines(r, self.external(r), run=self.run)
             out.append(start)
             out.append(f"=== round {r} path frame_report")
             out += self.frame_report(r)
@@ -1048,6 +1083,7 @@ CROSS_MUTATIONS = {
     "run.others_zero": ("E", lambda: L(others=(0, 1)), None),
     "run.skipped": ("E", lambda: _insert_after(L(), "=== round 1 path probe", "SKIPPED: không có adapter"), None),
     "run.registered_rounds": ("V", lambda: PathLog(rounds=4).lines(), None),
+    "run.distinct": ("V", lambda: L(), None),
     "fr.round": ("E", lambda: edit_line(L(), "PATHM reject ", "round=2", "round=0", round_=2), None),
     "fr.order": ("E", lambda: L(legacy_order=True), None),
     "fr.frames": ("E", lambda: edit_line(L(), "PATHM hit scene=H2 ", "frames=60", "frames=59"), None),
@@ -1130,10 +1166,21 @@ class CrossRuleTest(PathCase):
         for rule, (kind, build, row) in sorted(CROSS_MUTATIONS.items()):
             with self.subTest(rule=rule):
                 tag = f"[{rule}]"
+                if rule == "run.distinct":
+                    # Hai đầu vào là cùng một lượt (hai bản chép giống hệt): không kết luận; `--path` từng bản vẫn đọc.
+                    p1 = write(self.folder, "v1.log", build())
+                    p2 = write(self.folder, "v2.log", build())
+                    code, out, err = call(["--path-verdict", p1, p2, "--rounds", "5"])
+                    self.assertEqual(code, 2, out + err)
+                    self.assertIn(tag, err)
+                    self.assertNotIn("PATH_VERDICT ", out)
+                    code, out, err = call(["--path", p2, "--rounds", "5"])
+                    self.assertEqual(code, 0, out + err)
+                    continue
                 if kind == "V":
                     # Kết luận hai lượt chỉ theo số vòng đăng ký (5); `--path` một lượt vẫn đọc được lượt thử ngắn.
                     p1 = write(self.folder, "v1.log", build())
-                    p2 = write(self.folder, "v2.log", build())
+                    p2 = write(self.folder, "v2.log", PathLog(rounds=4, run=1).lines())
                     code, out, err = call(["--path-verdict", p1, p2, "--rounds", "4"])
                     self.assertEqual(code, 2, out + err)
                     self.assertIn(tag, err)
@@ -1880,6 +1927,9 @@ class PathVerdictTest(unittest.TestCase):
         self.folder = folder.name
 
     def both(self, log1, log2, code=0):
+        # Hai lượt thật luôn có ảnh chụp khác nhau (`run.distinct`): lượt 2 mặc định là lượt giả số 1.
+        if log2.run == log1.run:
+            log2.run = log1.run + 1
         p1 = write(self.folder, "p1.log", log1.lines())
         p2 = write(self.folder, "p2.log", log2.lines())
         c, out, err = call(["--path-verdict", p1, p2, "--rounds", "5"])
@@ -1900,8 +1950,7 @@ class PathVerdictTest(unittest.TestCase):
         self.assertIn(f"| hit_cpu_per_vertex | {parse.PASS} | {parse.FAIL} | {parse.INSUFFICIENT} |", out)
 
     def test_two_failing_runs_fail(self):
-        bad = PathLog(acount_ns=lambda r, c: 200)
-        v, _ = self.both(bad, bad)
+        v, _ = self.both(PathLog(acount_ns=lambda r, c: 200), PathLog(acount_ns=lambda r, c: 200))
         self.assertEqual(v["acount"], parse.FAIL)
 
     def test_a_mismatch_in_one_run_returns_one(self):
@@ -1910,7 +1959,7 @@ class PathVerdictTest(unittest.TestCase):
 
     def test_a_broken_run_prints_no_verdict(self):
         p1 = write(self.folder, "p1.log", PathLog().lines())
-        p2 = write(self.folder, "p2.log", [line for line in PathLog().lines() if line != "PATHM done"])
+        p2 = write(self.folder, "p2.log", [line for line in PathLog(run=1).lines() if line != "PATHM done"])
         code, out, err = call(["--path-verdict", p1, p2, "--rounds", "5"])
         self.assertEqual(code, 2)
         self.assertNotIn("PATH_VERDICT ", out)

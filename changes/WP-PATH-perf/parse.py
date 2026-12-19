@@ -75,6 +75,8 @@ lượt, xét từ trên xuống: KHÔNG ĐẠT nếu đủ phân giải và tru
 A/B > +2 % và > |chênh| lớn nhất của A/A'; ĐẠT nếu đủ phân giải và trung vị A/B ≤ +2 %; còn lại CHƯA ĐỦ DỮ LIỆU.
 """
 
+import hashlib
+import os
 import re
 import statistics
 import sys
@@ -602,10 +604,45 @@ def report(path, rounds_wanted, rows):
     return 0, summaries
 
 
+def run_identity(path):
+    """Định danh lượt đo của một log: ảnh chụp `start` đầu tiên (uptime và mọi bộ đếm `cpu`, `tree`). Hai lượt thật trên
+    cùng máy không có cùng ảnh chụp (uptime tăng); một log tách từ đầu ra đầy đủ có cùng định danh với đầu ra đó."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = SNAP_LINE.match(line)
+            if m and m.group(2) == "start":
+                return m.group(4), m.group(5), tuple(m.group(k) for k in range(6, 10))
+    return None
+
+
+def distinct_runs(paths):
+    """Kết luận hai lượt cần HAI lượt đo khác nhau (b9 fix3, mục 3 của Codex pathb9-r3): từ chối hai đầu vào là cùng
+    một tệp (`os.path.samefile`), có nội dung giống hệt (SHA-256) hay cùng định danh lượt (`run_identity`). Sai ⇒
+    `DataError` [run.distinct]."""
+    seen = []
+    for path in paths:
+        with open(path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        ident = run_identity(path)
+        for other, other_digest, other_ident in seen:
+            if os.path.samefile(path, other):
+                why = "cùng một tệp"
+            elif digest == other_digest:
+                why = f"nội dung giống hệt (SHA-256 {digest[:12]}…)"
+            elif ident is not None and ident == other_ident:
+                why = f"cùng định danh lượt đo (ảnh chụp start đầu tiên: uptime {ident[0]})"
+            else:
+                continue
+            raise DataError(f"{path}:1: {other} và {path} là {why}: kết luận hai lượt cần hai lượt đo khác nhau "
+                            f"[run.distinct]")
+        seen.append((path, digest, ident))
+
+
 def verdict_report(paths, rounds_wanted):
     """Báo cáo từng lượt rồi kết luận 7.3. Mã: lớn nhất của các lượt (2 lỗi dữ liệu, 1 bộ đếm lệch)."""
     codes, per_run = [], []
     # Kiểm dữ liệu của mọi lượt trước khi in bảng nào (lỗi ⇒ không in bảng, như một lượt).
+    distinct_runs(paths)
     for path in paths:
         load_abba(path, rounds_wanted)
     for k, path in enumerate(paths, 1):
@@ -720,7 +757,7 @@ def verdict_one_report(path, rounds_wanted):
 #
 # | dòng | trường: kiểu | cùng dòng | dòng khác / qua vòng | đăng ký 7.1 |
 # |---|---|---|---|---|
-# | (lượt) | `OTHERS_START`, `OTHERS_END`: uint, mỗi dòng đúng một lần | — | START trước ảnh chụp đầu, END sau ảnh chụp cuối [run.others_lines] | cả hai = 0, không thì lượt không dùng [run.others_zero]; dòng `SKIPPED` trong một vòng là log sai [run.skipped]; `--path-verdict` chỉ với 5 vòng [run.registered_rounds] |
+# | (lượt) | `OTHERS_START`, `OTHERS_END`: uint, mỗi dòng đúng một lần | — | START trước ảnh chụp đầu, END sau ảnh chụp cuối [run.others_lines] | cả hai = 0, không thì lượt không dùng [run.others_zero]; dòng `SKIPPED` trong một vòng là log sai [run.skipped]; `--path-verdict` chỉ với 5 vòng [run.registered_rounds]; hai đầu vào của kết luận hai lượt là hai lượt khác nhau (khác tệp, nội dung, ảnh chụp start đầu) [run.distinct] |
 # | ảnh chụp | loadavg, uptime: real ≥ 0 / > 0; cpu 8 cột, tree 4 cột: uint | — | start trước done, không lồng vòng; uptime tăng, bộ đếm không giảm | `tải_ngoài` < 1,0 ⇒ vòng sạch |
 # | `hit` | scene: enum base/H1..H3; round: uint; paths: uint; verts: uint hay `-`; frames: uint > 0; encode/upload/render_p50_ns: uint hay `-`; instance_bytes, bytes_uploaded, buffers, batches, passes, dropped: uint | — | round = vòng ngoài [fr.round]; thứ tự cảnh xoay theo vòng [fr.order]; Δinstance_bytes (cảnh − base) = 12V+4I+32P của `hitv` [hit.bytes, I]; Δinstance_bytes, paths, verts, Δbuffers giống mọi vòng [hit.det, D]; mẫu chỉ khi dropped = 0 ở cảnh và base | frames = 60 [fr.frames]; paths = `HIT_PATHS` [hit.paths]; verts = `HIT_CLOSED` (`-` ở H3) [hit.verts] |
 # | `miss` | case: enum; kind: miss/hit; round, lines, segments, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped, instance_bytes: uint | budget_errors ≤ errors ≤ frames [miss.errors]; dropped ≤ frames (một path mỗi khung) [miss.dropped]; segments = lines + 1 (move_to) [miss.segments] | round, thứ tự khối đảo theo vòng [fr.round, fr.order]; phân loại "từ chối"/"sạch" giống mọi vòng [miss.det, D]; segments = `segments` của probe `poly-miter-*-s1` (suy ra từ hai bảng, kiểm ở test) | frames = 60; lines = `MISS_CASES` [miss.lines] |
@@ -803,6 +840,7 @@ CROSS_RULES = {
     "run.others_zero": ("E", "OTHERS_START = OTHERS_END = 0 (7.1 Máy), không thì lượt không dùng"),
     "run.skipped": ("E", "không dòng SKIPPED nào trong một vòng (không adapter là không đo)"),
     "run.registered_rounds": ("V", "kết luận hai lượt chỉ với 5 vòng đăng ký"),
+    "run.distinct": ("V", "kết luận hai lượt cần hai lượt đo khác nhau: khác tệp, khác nội dung, khác ảnh chụp start đầu"),
     "fr.round": ("E", "trường round của hit/miss/reject = vòng ngoài"),
     "fr.order": ("E", "thứ tự cảnh hit xoay, thứ tự khối miss/hit đảo theo vòng"),
     "fr.frames": ("E", "frames của hit/miss/reject = 60"),
@@ -1798,6 +1836,7 @@ def path_verdict_report(paths, rounds_wanted, check_order=True, fix1=False):
     if rounds_wanted != PATH_ROUNDS:
         raise DataError(f"{paths[0]}:1: kết luận hai lượt `path` cần {PATH_ROUNDS} vòng (7.1), --rounds là "
                         f"{rounds_wanted} [run.registered_rounds]")
+    distinct_runs(paths)
     loaded_runs = [load_path(p, rounds_wanted, check_order, fix1) for p in paths]
     per_run, codes = [], []
     if fix1:
