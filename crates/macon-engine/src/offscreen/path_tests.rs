@@ -510,6 +510,38 @@ fn two_paths_share_one_draw_and_keep_colours() {
     assert_exact("hai path", &c);
 }
 
+/// Nét gập (kit đột biến WP-PATH b8, PA-11): nét rộng 10 px quanh đa giác đều bán kính 3 px, cạnh ngắn hơn nửa độ rộng,
+/// nên phía trong của nét gập lại và lưới lyon có tam giác cả hai hướng (tiền đề, kiểm trên CPU). Mực trong suốt: tam
+/// giác chồng nhau trộn nhiều lần, và tham chiếu đếm đúng bội đó. Pipeline path phải vẽ mọi tam giác bất kể hướng
+/// (`cull_mode: None`); bỏ mặt sau thì ảnh lệch tham chiếu. Lưới của golden và của các test có tên khác chỉ có một hướng
+/// (b8: chỉ bộ ngẫu nhiên bắt được `cull_mode: Back`).
+#[test]
+fn folded_stroke_draws_triangles_of_both_orientations() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let path = regular(12, 16.0, 16.0, 3.0);
+    let style = PathStyle::Stroke(StrokeStyle::new(10.0).expect("style"));
+    let mesh = mesh_of(&path, style, 1.0);
+    let (mut positive, mut negative) = (0, 0);
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize].map(f64::from));
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area > 0.0 {
+            positive += 1;
+        } else if area < 0.0 {
+            negative += 1;
+        }
+    }
+    assert!(
+        positive > 0 && negative > 0,
+        "tiền đề: lưới nét có tam giác cả hai hướng ({positive} dương, {negative} âm)"
+    );
+    let Some(mut r) = renderer() else { return };
+    let mut list = DisplayList::new();
+    list.push_path(primitive(&path, style, Color::new(0.2, 0.5, 0.9, 0.5)));
+    let c = compare(&mut r, &list, Size::new(32.0, 32.0), 1.0);
+    assert_exact("nét gập", &c);
+}
+
 // ------------------------------------------------------------------ ngân sách, bộ đếm (3.15)
 
 /// Byte khung của một path = `12·V + 4·I + 32` (3.5): ngân sách CPU vừa đúng thì vẽ, thiếu 1 byte thì bỏ path, đếm
