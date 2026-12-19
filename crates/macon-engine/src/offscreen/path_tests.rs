@@ -1581,3 +1581,7 @@ fn self_requested_redraws_stop_within_the_bound() {
         "vẫn còn path hoãn ở các khung sau: {last:?}"
     );
 }
+
+// ------------------------------------------------------------------ b7: ngẫu nhiên GPU và oracle CPU (6.4)
+
+mod random;
