@@ -183,8 +183,12 @@ Với lớp `L` có cha `P` (gốc, viewport hay lớp khác), clip tổ tiên `
 4. **Làm phẳng** khi và chỉ khi `o == 1`, không hiệu ứng, và (không hình, hoặc hình có bán kính đã kẹp đúng 0 và bốn cạnh
    nhân `s` là số nguyên chính xác). Vẽ nội dung thẳng vào `P` như một `ClipGroup` (scissor = hộp hình nếu có).
    `layers_flattened += 1`, không target.
-5. Ngược lại cần target cỡ `V`: kiểm `B_eff` (3.11) rồi xin chỗ (3.8). Được ⇒ dựng vào target (3.5–3.7),
-   `layers += 1`. Không được ⇒ phương án lùi (3.10).
+5. Ngược lại cần target cỡ `V`: **kiểm trước** `B_eff` (3.11) và chỗ (3.8) mà **chưa** `acquire`. Được ⇒ dựng nội dung,
+   rồi kiểm lại và `acquire` theo trình tự 3.6 (i)–(v); `layers += 1` khi `acquire` thành công. Không được ở bất kỳ lần
+   kiểm nào ⇒ phương án lùi (3.10).
+
+`K` của lớp con = `K` của cha ∩ hộp hình `S` của cha (nếu có) ∩ clip trong nội dung cha, toạ độ khung. `K` của con
+**không** giao `V` của cha, nên quyết định của con không phụ thuộc `V` hay gốc `g` của cha (cần cho dựng lại, 3.6).
 
 Mọi bước chỉ dùng list, scale, clip, đích và trạng thái ngân sách; `targets_created` dự đoán được.
 
@@ -210,7 +214,7 @@ Mọi bước chỉ dùng list, scale, clip, đích và trạng thái ngân sác
   nhân scale. Phép trừ số nguyên chính xác trong `f32` khi toạ độ < 2^24, nên vị trí phần lẻ của mép như khi vẽ vào cha
   (ghép với `o = 1` chỉ khác do lượng tử của target). Cỡ đích trong instance = cỡ `V`.
 - Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
-  trong lớp trừ `g` rồi kẹp vào target. Bản ghi damage (nếu có) cộng lại `g` (3.12).
+  trong lớp trừ `g` rồi kẹp vào target. Bản ghi damage (nếu có) cộng lại `g` (3.14).
 - **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> Option<PixelRect>`, bảo thủ:
   - rect: quad của hình hợp quad bóng từ `effect_chain_bounds` (`gpu/shadow.rs:325`);
   - path: hộp bao lưới, như WP-PATH mục 9;
@@ -218,12 +222,54 @@ Mọi bước chỉ dùng list, scale, clip, đích và trạng thái ngân sác
   - viewport: rect của viewport;
   - clip: giao với scissor của clip;
   - segment, lớp lồng: đệ quy (lớp lồng dùng chính `V` của nó).
-- **Bảo vệ khi biên sai:** lúc dựng, mỗi lá đã có quad (`record_leaf`, `gpu/draw.rs:1485`). Quad tràn khỏi `V` ⇒ huỷ bản
-  dựng của lớp này, dựng lại **một lần** với `V' = (V ∪ hợp quad mực) ∩ K ∩ D`. Lần hai tràn nữa thì `debug_assert` và cắt
-  (không thể xảy ra nếu quad mực tất định). Đếm bằng bộ đếm `pub(crate)` `layer_rebuilds`; test khẳng định bằng 0 trên
-  cảnh golden.
-- Chi phí lượt biên: chưa đo: cần home1 (b0). Layout chữ dùng cache (`layout_cache_hits`) nên lần dựng sau trúng cache
-  (suy ra từ mã, chưa kiểm).
+- **Mực của lá trong lớp (mới).** `LayerBuild` thêm `ink: Option<PixelBox>`: hợp biên pixel (toạ độ khung, qua
+  `quad_box`, đã cắt theo clip của lá) của mọi lá lớp này tự phát, cộng quad ghép (`V`) của mỗi lớp con có target.
+  Tính **bất kể** `records_damage`: hôm nay `record_leaf` (`gpu/draw.rs:1485-1489`) chỉ gọi closure `ink` khi
+  `records_damage`, mà nội dung lớp dựng với `records_damage = false` (3.14), nên không dùng lại nguyên trạng được.
+- **Mực có hiệu lực** `I = ink ∩ S ∩ K ∩ D`, `S` = hộp pixel của hình (làm tròn ra ngoài; không hình ⇒ `S` là cả mặt
+  phẳng). Mực ngoài `S` bị mặt nạ (hoặc scissor khi lùi) xoá, nên không làm lớp lớn ra. **Tràn** khi `I ⊄ V`; khi đó
+  `V' = (V ∪ I) ∩ S ∩ K ∩ D`. Hai vế của hợp đều đã nằm trong `S ∩ K ∩ D` (bước 2–3 của 3.4); ghi đủ phép giao để cài
+  đặt không bỏ sót `S`.
+- **Trình tự cấp target của lớp** (khác viewport: viewport `acquire` trước khi dựng con, `gpu/draw.rs:1619`):
+  - (i) Kiểm trước (3.4 bước 5): `B_eff` và `Demand` cho cỡ `V`, gồm thang thả mục rảnh, **không** `acquire`, không pin
+    gì. Thiếu ⇒ lùi (3.10) trước khi dựng.
+  - (ii) Dựng nội dung vào `LayerBuild` mới với gốc `g`. Lớp con gặp trong nội dung được quyết định và dựng **trọn** (kể cả
+    dựng lại và `acquire` của chính nó) trước khi trả về. `pending_instance` giữ byte đã dựng của cha trong lúc dựng con,
+    như nhánh viewport (`gpu/draw.rs:1633-1647`).
+  - (iii) `I ⊆ V`: kiểm lại `B_eff` và `Demand` cho cỡ `V` (con đã tiêu ngân sách trong (ii)) rồi
+    `acquire(TargetKind::Layer)`. Đây là lần pin duy nhất của lớp.
+  - (iv) Tràn: dựng lại **một lần** với `V'`, gốc `g'`. **Không có target cũ** vì (i) không `acquire` (`FramePins` không có
+    thao tác bỏ pin: `gpu/targets/book.rs:221` chỉ có `insert`, nên target đã pin sẽ giữ chỗ tới hết khung). Byte instance
+    của lần một bị bỏ (vector CPU, chưa upload). Nút con đã dựng **giữ nguyên**: không dựng lại, không `acquire` lại,
+    không đếm lại; lần hai chỉ ghi lại instance ghép của chúng với gốc `g'`, theo thứ tự gặp. Lá riêng của lớp ghi lại ở
+    chế độ **phát lại**: bộ đếm đã cộng ở lần một (`primitives`, `nested_too_deep`, `over_budget` của chữ, đếm cache
+    layout) không cộng lần nữa; glyph đã vào atlas ở lần một nên không tải lại (suy ra từ mã, kiểm ở b4). Rồi kiểm `B_eff`
+    và `Demand` cho cỡ `V'` và `acquire`.
+  - (v) Kiểm ở (iii) hoặc (iv) thất bại (`B_eff`, `Demand`, `TooLarge`) ⇒ lùi (3.10): lá riêng phát lại vào cha với
+    `alpha_scale` (vẫn không đếm lại); nút con giữ target của nó và ghép vào cha với hệ số kế thừa (3.10). Lớp đếm là lùi,
+    không vào `layers`.
+  - (vi) Lần hai vẫn tràn: không xảy ra (lá riêng tất định, con không đổi). `debug_assert`; bản phát hành cắt theo `V'`
+    (scissor = target).
+- Bộ đếm `pub(crate)` `layer_rebuilds` (+1 mỗi lần (iv)); test khẳng định bằng 0 trên cảnh golden. `targets_created`,
+  `passes`, `transient_peak_bytes` chỉ thấy target cuối (mỗi lớp có target đúng một target), nên mô hình CPU (6.4) vẫn
+  đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
+  `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E` lại `k` px ở cạnh phải để ép tràn tất định.
+- **Test dựng lại** (b4, trừ ca có hình ở b5):
+  - `layer_rebuild_once_on_overflow`: lớp `o = 0,5` không hình, móc thu `E` 8 px. Kỳ vọng `layer_rebuilds == 1`,
+    `layers == 1`, `targets_created == 1` với đúng cỡ `V'`, `passes` +1, `transient_peak_bytes == bytes(V')`, ảnh trong
+    khoảng của `layer_ref` (G-L2).
+  - `layer_rebuild_budget_fits_one_target`: GPU của `ResourceBudget` = byte đang giữ + `bytes(V')`: đủ đúng một target cỡ
+    `V'`, không đủ `bytes(V) + bytes(V')`. Kỳ vọng như ca trên, `over_budget` không đổi. Đột biến "`acquire` ở (i) như
+    viewport" làm target `V` bị pin, `V'` không vừa, lớp lùi, `layers == 0` ⇒ đỏ.
+  - `layer_rebuild_budget_fits_v_only`: ngân sách đủ `bytes(V)`, không đủ `bytes(V')`. Kỳ vọng lùi sau dựng lại:
+    `layers == 0`, `effects_skipped == 1`, `targets_created == 0`, ảnh bằng tham chiếu lùi, offscreen `Ok`.
+  - `layer_rebuild_keeps_child_target`: cha bị ép tràn, có một lớp con có target. Kỳ vọng `targets_created == 2` (con một
+    lần), `passes` +2, con ghép tại `V_con − g'` (ảnh trong khoảng), `primitives` bằng ca không ép (không đếm lại).
+  - `layer_content_larger_than_shape` (b5): hình `RoundedRect` [12, 8]–[84, 56] dp, nội dung rect [0, 0]–[96, 64] dp, 1x.
+    Kỳ vọng `layer_rebuilds == 0`, target 72 × 48 px, `transient_peak_bytes == 72 × 48 × 4 = 13.824` B. Đột biến "bỏ `∩ S`
+    trong `I`" gây dựng lại với target 96 × 64 ⇒ đỏ.
+- Chi phí lượt biên: chưa đo: cần home1 (b0). Layout chữ dùng cache (`layout_cache_hits`) nên
+  lần dựng sau trúng cache (suy ra từ mã, chưa kiểm).
 - Phương án bác bỏ: (O1) target = `K ∩ D`: đúng nhưng tốn bộ nhớ (một danh sách cuộn trong lớp chiếm cả vùng clip); (O3)
   luôn dựng hai lần: gấp đôi CPU; (O4) sửa byte instance sau khi dựng: cần mã sửa riêng cho từng định dạng instance, dễ
   sót. (O5) thêm uniform gốc vào mọi shader: đổi shader có sẵn, rủi ro cho I-L1.
@@ -246,7 +292,9 @@ Mọi bước chỉ dùng list, scale, clip, đích và trạng thái ngân sác
 
 - Byte của một target lớp = `w × h × bpp` của định dạng đích (`output_format`, `gpu/targets.rs:32`). Lớp mà pass nội dung
   4 mẫu thêm một attachment (`TargetKind::MsaaAttachment`, đường có sẵn).
-- Mỗi lớp cần target, lúc dựng (CPU, trước khi tạo tài nguyên GPU):
+- Mỗi lớp cần target, lúc dựng (CPU, trước khi tạo tài nguyên GPU). Các bước dưới chạy ở **mọi** lần kiểm của 3.6: kiểm
+  trước (i, không `acquire`) và kiểm cuối ngay trước `acquire` (iii hoặc iv, cỡ `V` hoặc `V'`). Byte của bước 0 gồm target
+  lớp đã `acquire` trong khung, kể cả lớp con vừa `acquire` trong (ii):
   0. `B_eff` (3.11): byte target lớp đã cấp trong khung + byte lớp này > `B_k` ⇒ lùi ngay. Bước 1–4 không chạy vì `B_eff`
      (`0019:771`).
   1. `Demand { gpu: byte }` như viewport. Thiếu ⇒ thả mục rảnh: attachment, rồi viewport, rồi target lớp rảnh (thứ tự cũ
@@ -384,8 +432,8 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `interval_contains_ideal_rounding`, `x19_identity_filter_keeps_pixels`, `mask_band_values` | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | — | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên | L |
-| **b4** | Vẽ và **công khai** API: `push_layer`, `pub` cho kiểu của b2, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi **tối thiểu** (lớp không target vẽ thẳng, nhân `alpha_scale`, hình ⇒ scissor hộp bao), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0` | A/B 82/82 (I-L1) | L |
-| **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`) | Ảnh khớp CPU theo 6.1 | M |
+| **b4** | Vẽ và **công khai** API: `push_layer`, `pub` cho kiểu của b2, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi **tối thiểu** (lớp không target vẽ thẳng, nhân `alpha_scale`, hình ⇒ scissor hộp bao), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6) | A/B 82/82 (I-L1) | L |
+| **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape` | Ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one` | 1 và 4 mẫu ở pass cha lệch 0 | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8, `alpha_scale` qua mọi loại lá, X4 hàng `Layer` (ép sổ từ chối) | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity` | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers` | P == F == D từng byte | M |
@@ -489,6 +537,9 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-20 | Lùi cộng `over_budget` (offscreen trả `Err`) | `fallback_offscreen_is_ok` |
 | PL-21 | `B_eff` hạ theo `B_eff` thay `min(B_eff, U_k)` | X18 (2) |
 | PL-22 | `B_eff` bỏ sàn `P_sạch` | X18 (2) |
+| PL-23 | Lớp `acquire` ở lần kiểm trước (3.6 (i)), như viewport | `layer_rebuild_budget_fits_one_target` |
+| PL-24 | Mực có hiệu lực bỏ `∩ S` (3.6) | `layer_content_larger_than_shape` |
+| PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
