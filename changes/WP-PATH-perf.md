@@ -5,6 +5,12 @@ của đầu ra được hạ một bậc (thêm một `#`) để nằm dưới 
 trước khi đo: `WP-PATH.md` mục 7.1 (commit `5542440`; kit `8de3d95`, chế độ `path` của `frame_report` `57219d3`). Kết
 luận và cách đọc: `WP-PATH.md` mục 10, b9.
 
+**b9 fix1 (2026-12-20).** Hai lượt `path-b9-p1`, `path-b9-p2` dưới đây **bỏ vì sai lệch thứ tự** (khối `miss`/`hit` không
+đảo theo vòng như 7.1 đăng ký: mỗi vòng ngoài là một tiến trình `--rounds 1`, vòng trong luôn là 0); số của chúng giữ
+nguyên văn nhưng không dùng cho kết luận nào. Kết luận của chế độ `path` lấy từ hai lượt đo lại `path-b9-pfix1`,
+`path-b9-pfix2` ở mục "b9 fix1" cuối phần `path` (sau "Kết luận hai lượt `path`" của b9). ABBA `Off`/`Auto` và kiểm
+thước đo không bị ảnh hưởng.
+
 - **Cây ABBA, kiểm thước đo** (dựng NGOÀI repo bằng công cụ của `5542440`):
   `bash changes/WP-PATH-perf/prepare.sh abba <thư mục> 9e3c9eb0fc1b8178fc10ccb88e52196b19bbdb85
   78b0fb4185760d11cb6cd01922e3ea1a68d23440`. A = `git archive 9e3c9eb` (`origin/main` sau b8, cấu hình `Off`); B =
@@ -36,8 +42,8 @@ luận và cách đọc: `WP-PATH.md` mục 10, b9.
 | ABBA `Off` 1 | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-off1`) | 11:04 | 0,25 / 3,03 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
 | ABBA `Off` 2 (**bỏ**) | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-off2`) | 12:21 | 0,28 / 2,88 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0`; vòng 14, 15 `tải_ngoài` 6,018 / 3,029 lõi: có tiến trình khác giữa lượt, không dùng |
 | ABBA `Auto` | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-auto1`) | 13:37 | 0,23 / 2,62 | `PARSE_RC=0`, `VERDICT_ONE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
-| `path` P1 | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-p1`) | 14:53 | 0,27 / 3,87 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
-| `path` P2 | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-p2`) | 15:13 | 0,24 / 3,00 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+| `path` P1 (**bỏ**, b9 fix1) | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-p1`) | 14:53 | 0,27 / 3,87 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0`; bỏ vì sai lệch thứ tự `miss`/`hit` |
+| `path` P2 (**bỏ**, b9 fix1) | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-p2`) | 15:13 | 0,24 / 3,00 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0`; bỏ vì sai lệch thứ tự `miss`/`hit` |
 | ABBA `Off` 2, chạy lại | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-off2b`) | 15:35 | 0,22 / 2,03 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
 
 "loadavg đầu" là dòng `loadavg at start` của `run.sh`, sau khi chờ loadavg 1 phút < 0,30 (`LOAD_WAIT=ok` ở mọi lượt);
@@ -526,7 +532,10 @@ VERDICT_ONE_KEY vp:render:M4=CHƯA ĐỦ DỮ LIỆU
 VERDICT_ONE_KEY vp:render:M15=ĐẠT
 VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU
 
-## Hai lượt `path` (`path-b9-p1`, `path-b9-p2`; `parse.py --path-verdict bench-p1.log bench-p2.log --rounds 5`)
+## Hai lượt `path` (`path-b9-p1`, `path-b9-p2`; `parse.py --path-verdict bench-p1.log bench-p2.log --rounds 5`) — BỎ vì sai lệch thứ tự (b9 fix1)
+
+Đầu ra của parser b9 (trước sửa), giữ nguyên văn. Hai lượt này không dùng cho kết luận: khối `miss` luôn chạy trước khối
+`hit` ở mọi vòng (đăng ký: đảo theo vòng). Kết luận của chế độ `path`: mục "b9 fix1" ngay sau phần này.
 
 ## Lượt path 1: bench-p1.log
 
@@ -764,6 +773,456 @@ PATH_VERDICT acount=ĐẠT
 PATH_VERDICT ip9=ĐẠT
 | ip11_frames | ĐẠT | ĐẠT | ĐẠT |
 PATH_VERDICT ip11_frames=ĐẠT
+
+## b9 fix1 (2026-12-20): hai lượt `path` đo lại (`path-b9-pfix1`, `path-b9-pfix2`)
+
+Sau vòng sửa Codex `pathb9-r1` (mục 10 của `WP-PATH.md`, b9 fix1). Cùng quy tắc 7.1, không đổi ngưỡng hay quy tắc kết
+luận; kit sửa: thứ tự khối `miss`/`hit` và thứ tự cảnh `hit` đổi theo vòng ngoài (`--first-round`), lỗi `Budget` đếm
+riêng, probe dừng (test đỏ) khi `render` lỗi ngoài dự kiến hay I-P9 không hội tụ trong 1.000 khung, probe `tess` chỉ đo
+lời gọi, parser kiểm đủ khoá, mẫu, trường và tính nhất quán theo bảng ở đầu phần `path` của `parse.py`.
+
+- **Cây**: `bash changes/WP-PATH-perf/prepare.sh path <thư mục> 9e3c9eb0fc1b8178fc10ccb88e52196b19bbdb85` ở HEAD `e4c994d`
+  (kit `ff68ee1`, `f84157a`, `5de6825`, `6dae9b9`, `7fb3048`; mã sản phẩm giống `9e3c9eb`, `git diff --quiet` trong
+  `prepare.sh`); probe chép từ cây đã giải nén. `.bench/commits`: `A 9e3c9eb…`, `HEAD`/`tools` `e4c994d202086b0f798bc4f7f56e5aae105cefc6`.
+- **SHA-256**: `frame_report` release
+  `e62d088c9f163bf2b3f4f7bdeb1383c7b646cc1ec8804857ec76213faa22aec0` ở cả hai lượt (và ở lượt thử kit 2); bản test
+  release của lib (gồm probe) pfix1 `22c02c6c9e9d280a4e5ac7e62ba90999a6dfc0fa098ccaef19195d5e9b148b30`, pfix2
+  `e55d00df92acbe30296779137c652e0e00c3769fcf5762ee7eb45cd79e9fdaa7` (khác nhau vì đường dẫn cây nhúng vào bản test, như
+  P1/P2 của b9).
+- Mỗi vòng `frame_report path --software --rounds 1 --first-round <vòng> --frames 60` rồi bản test release `perf_probe
+  --nocapture --test-threads=1` (`MACON_REQUIRE_GPU=1`); `taskset` lõi 24–27 (`nproc` 28), `LP_NUM_THREADS=4`, llvmpipe.
+
+| Lượt | Lệnh (`remote-check.sh`, tên) | Bắt đầu | loadavg đầu / cuối | `tải_ngoài` lớn nhất | Kết quả |
+|---|---|---|---|---|---|
+| thử kit 1 (không dùng số) | clippy cây, `rustfmt --check` probe, `MODE=path ROUNDS=2` (`path-b9f1-dry1`), cây ở `6dae9b9` | — | — | — | `REMOTE_EXIT=1`: `rustfmt --check` báo một dòng chưa định dạng ở `probe_tess.rs` (có từ b9); sửa ở `7fb3048` |
+| thử kit 2 (không dùng số) | như trên (`path-b9f1-dry2`), cây ở `7fb3048` | 17:25 | 0,26 / 3,25 | — | clippy cây `-D warnings` sạch, `rustfmt --check` sạch, `PARSE_RC=0`, `REMOTE_EXIT=0`; 2 vòng ⇒ hàng thời gian CHƯA ĐỦ DỮ LIỆU như dự kiến; `OTHERS=1` là chính dòng lệnh ssh của lượt (chứa `cargo clippy`) |
+| `path` pfix1 | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-pfix1`) | 17:36 | 0,22 / 3,64 | 0,051 | `OTHERS_START=0`, `OTHERS_END=0`, `LOAD_WAIT=ok`, `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+| `path` pfix2 | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-pfix2`) | 18:00 | 0,24 / 3,52 | 0,049 | `OTHERS_START=0`, `OTHERS_END=0`, `LOAD_WAIT=ok`, `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+
+Không lượt nào có tải ngoài (mọi vòng `tải_ngoài` < 0,06 lõi), không lượt nào bỏ. Hai lượt chạy nối tiếp, không lệnh cargo
+nào khác của vòng này trên home1 trong lúc đo. Log bench tách từ đầu ra từng lượt (từ dòng `CLK_TCK` tới trước
+`BENCH_RC=`); `parse.py --path` tính lại cục bộ giống từng dòng đầu ra trên home1 (`diff --strip-trailing-cr`).
+
+### Đầu ra `parse.py --path-verdict bench-pfix1.log bench-pfix2.log --rounds 5` (mã 0)
+
+## Lượt path 1: bench-pfix1.log
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.050 | 3.22 | 167.5 | 3.076 | 3.125 | không |
+| 1 | 0.043 | 3.22 | 167.0 | 3.080 | 3.123 | không |
+| 2 | 0.049 | 3.63 | 167.1 | 3.076 | 3.125 | không |
+| 3 | 0.045 | 3.65 | 167.1 | 3.076 | 3.121 | không |
+| 4 | 0.051 | 3.65 | 167.0 | 3.088 | 3.140 | không |
+
+Vòng sạch (tải_ngoài < 1.0): 5/5
+
+### Khung có path, cache trúng (`hit`): CPU thêm mỗi đỉnh = (p50 `encode_ns` cảnh − p50 nền) / V
+
+| cảnh | path | V (probe) | I (probe) | Δ byte instance | 12V+4I+32P (probe) | V đóng | khớp | mẫu | Δencode ns/đỉnh | Δ(encode+upload) ns/đỉnh | Δrender ns/đỉnh | Δupload µs/khung | Δupload µs/MiB | Δbuffer |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| H1 | 100 | 6400 | 18600 | 154400 | 154400 | 6400 | có | 5 | 18.08 [17.25..19.88] | 23.14 [22.20..24.84] | 1454.05 [1335.50..1507.49] | 31.7 [31.7..32.4] | 215.5 [215.1..219.7] | 3 |
+| H2 | 1 | 10000 | 21510 | 206072 | 206072 | 10000 | có | 5 | 7.08 [6.97..7.32] | 10.90 [10.83..11.19] | 650.50 [633.90..758.64] | 38.4 [37.7..38.7] | 195.3 [191.9..196.9] | 3 |
+| H3 | 1 | 22754 | 61206 | 517904 | 517904 | - | có | 5 | 7.15 [7.01..7.17] | 10.37 [10.24..10.42] | 885.57 [875.36..920.81] | 73.6 [73.2..73.8] | 149.0 [148.3..149.5] | 3 |
+
+### Trượt cache một path mỗi khung (`miss`): ns/đoạn = (p50 `encode_ns` miss − p50 hit) / số đoạn vẽ
+
+| ca | đoạn vẽ | từ chối | vòng không hợp lệ | mẫu Δ / probe | Δencode ns/đoạn | Δrender ns/đoạn | probe `tessellate` ns/đoạn | probe units | trạng thái Δ / probe |
+|---|---:|---|---|---:|---:|---:|---:|---:|---|
+| stroke1k | 1000 | không | — | 5 / 5 | 143.0 [141.8..152.9] | 349.5 [-471.9..567.8] | 125.9 [125.8..126.3] | 208200 | ĐẠT / ĐẠT |
+| stroke10k | 10000 | không | — | 5 / 5 | 126.8 [125.1..129.8] | 219.9 [-0.4..335.9] | 114.8 [114.2..115.0] | 2008200 | ĐẠT / ĐẠT |
+| stroke100k | 99999 | có (U_PATH, D-2) | — | 0 / 0 | — | — | — | 10008000 | không áp dụng / — |
+
+### `tessellate_ns` so với `tessellate_units` (probe, mọi ca; D-4: ns ≤ u)
+
+| ca | đoạn | kết quả | units | u đầy đủ | mẫu | ns trung vị | ns/u | ns/u lần chậm nhất | ns/đoạn | trạng thái |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| poly-fill-1k-s1 | 1004 | ok | 1405957 | 1405957 | 5 | 1034995 [1030159..1052346] | 0.736 [0.733..0.748] | 0.967 | 1030.9 [1026.1..1048.2] | ĐẠT |
+| poly-miter-1k-s1 | 1001 | ok | 208200 | 208200 | 5 | 125906 [125800..126273] | 0.605 [0.604..0.606] | 0.881 | 125.8 [125.7..126.1] | ĐẠT |
+| poly-round-1k-s1 | 1001 | ok | 358500 | 358500 | 5 | 240798 [240571..241563] | 0.672 [0.671..0.674] | 0.870 | 240.6 [240.3..241.3] | ĐẠT |
+| poly-fill-10k-s1 | 10004 | err | 3269119 | 92679328 | 5 | 1703773 [1670231..1707005] | 0.521 [0.511..0.522] | 0.589 | 170.3 [167.0..170.6] | ĐẠT |
+| poly-miter-10k-s1 | 10001 | ok | 2008200 | 2008200 | 5 | 1148444 [1141519..1149974] | 0.572 [0.568..0.573] | 0.640 | 114.8 [114.1..115.0] | ĐẠT |
+| poly-round-10k-s1 | 10001 | ok | 3508500 | 3508500 | 5 | 2385798 [2379243..2388162] | 0.680 [0.678..0.681] | 0.765 | 238.6 [237.9..238.8] | ĐẠT |
+| poly-fill-100k-s1 | 100000 | err | 15607985 | 8752874333 | 5 | 8575880 [8550484..8963448] | 0.549 [0.548..0.574] | 0.798 | 85.8 [85.5..89.6] | ĐẠT |
+| poly-miter-100k-s1 | 100000 | err | 10008000 | 20008000 | 5 | 2341679 [2337344..2391862] | 0.234 [0.234..0.239] | 0.256 | 23.4 [23.4..23.9] | ĐẠT |
+| poly-round-100k-s1 | 100000 | err | 10008000 | - | 5 | 2336262 [2334186..2380312] | 0.233 [0.233..0.238] | 0.249 | 23.4 [23.3..23.8] | ĐẠT |
+| poly-fill-1k-s2 | 1004 | ok | 1405957 | 1405957 | 5 | 1031736 [1030687..1032942] | 0.734 [0.733..0.735] | 1.012 | 1027.6 [1026.6..1028.8] | ĐẠT |
+| poly-miter-1k-s2 | 1001 | ok | 208200 | 208200 | 5 | 126244 [125504..126419] | 0.606 [0.603..0.607] | 0.835 | 126.1 [125.4..126.3] | ĐẠT |
+| poly-round-1k-s2 | 1001 | ok | 418620 | 418620 | 5 | 313241 [312282..388337] | 0.748 [0.746..0.928] | 1.022 | 312.9 [312.0..387.9] | ĐẠT |
+| poly-fill-10k-s2 | 10004 | err | 3269119 | 92679328 | 5 | 1675609 [1670899..1931218] | 0.513 [0.511..0.591] | 0.709 | 167.5 [167.0..193.0] | ĐẠT |
+| poly-miter-10k-s2 | 10001 | ok | 2008200 | 2008200 | 5 | 1145716 [1142526..1289032] | 0.571 [0.569..0.642] | 0.768 | 114.6 [114.2..128.9] | ĐẠT |
+| poly-round-10k-s2 | 10001 | ok | 4108620 | 4108620 | 5 | 3087076 [3079686..3484649] | 0.751 [0.750..0.848] | 1.015 | 308.7 [307.9..348.4] | ĐẠT |
+| poly-fill-100k-s2 | 100000 | err | 15607985 | 8752874333 | 5 | 8530216 [8516197..8741418] | 0.547 [0.546..0.560] | 0.606 | 85.3 [85.2..87.4] | ĐẠT |
+| poly-miter-100k-s2 | 100000 | err | 10008000 | 20008000 | 5 | 2306628 [2305971..2340490] | 0.230 [0.230..0.234] | 0.255 | 23.1 [23.1..23.4] | ĐẠT |
+| poly-round-100k-s2 | 100000 | err | 10008000 | - | 5 | 2302648 [2301906..2334662] | 0.230 [0.230..0.233] | 0.258 | 23.0 [23.0..23.3] | ĐẠT |
+| bez-fill-1k-s1 | 1004 | err | 8843619 | 68770982 | 5 | 4345971 [4341448..4358807] | 0.491 [0.491..0.493] | 0.529 | 4328.7 [4324.2..4341.4] | ĐẠT |
+| bez-miter-1k-s1 | 1001 | ok | 5213200 | 5213200 | 5 | 3679536 [3678601..3681182] | 0.706 [0.706..0.706] | 0.746 | 3675.9 [3674.9..3677.5] | ĐẠT |
+| bez-round-1k-s1 | 1001 | ok | 5813500 | 5813500 | 5 | 3910149 [3908582..3912424] | 0.673 [0.672..0.673] | 0.734 | 3906.2 [3904.7..3908.5] | ĐẠT |
+| bez-fill-10k-s1 | 10004 | err | 1508600 | - | 5 | 719184 [718473..720007] | 0.477 [0.476..0.477] | 0.568 | 71.9 [71.8..72.0] | ĐẠT |
+| bez-miter-10k-s1 | 10001 | err | 1008100 | - | 5 | 719017 [718154..719720] | 0.713 [0.712..0.714] | 0.763 | 71.9 [71.8..72.0] | ĐẠT |
+| bez-round-10k-s1 | 10001 | err | 1008100 | - | 5 | 719005 [718470..719681] | 0.713 [0.713..0.714] | 0.807 | 71.9 [71.8..72.0] | ĐẠT |
+| bez-fill-1k-s2 | 1004 | err | 12401549 | 96872918 | 5 | 6136186 [6123700..6207510] | 0.495 [0.494..0.501] | 0.630 | 6111.7 [6099.3..6182.8] | ĐẠT |
+| bez-miter-1k-s2 | 1001 | ok | 7306100 | 7306100 | 5 | 5031140 [5025446..5032184] | 0.689 [0.688..0.689] | 0.747 | 5026.1 [5020.4..5027.2] | ĐẠT |
+| bez-round-1k-s2 | 1001 | ok | 8146520 | 8146520 | 5 | 5357919 [5352752..5358124] | 0.658 [0.657..0.658] | 0.712 | 5352.6 [5347.4..5352.8] | ĐẠT |
+| bez-fill-10k-s2 | 10004 | err | 1508600 | - | 5 | 767575 [767431..871511] | 0.509 [0.509..0.578] | 0.721 | 76.7 [76.7..87.1] | ĐẠT |
+| bez-miter-10k-s2 | 10001 | err | 1008100 | - | 5 | 767908 [767627..873085] | 0.762 [0.761..0.866] | 1.077 | 76.8 [76.8..87.3] | ĐẠT |
+| bez-round-10k-s2 | 10001 | err | 1008100 | - | 5 | 767771 [767435..842710] | 0.762 [0.761..0.836] | 1.040 | 76.8 [76.7..84.3] | ĐẠT |
+
+### Chi phí đếm `A` (`Prepared::sweep_activity`) mỗi bước, so với `ACTIVITY_COUNT` = 170
+
+| ca | kết quả | bước | A | mẫu | ns/bước | trạng thái |
+|---|---|---:|---:|---:|---:|---|
+| poly-fill-1k-s1 | ok | 1003 | 121454 | 5 | 57.9 [57.8..57.9] | ĐẠT |
+| poly-fill-10k-s1 | ok | 10003 | 12458507 | 5 | 91.4 [91.4..100.8] | ĐẠT |
+| poly-fill-100k-s1 | ok | 99999 | 1242609534 | 5 | 118.7 [118.1..125.3] | ĐẠT |
+| poly-fill-1k-s2 | ok | 1003 | 121454 | 5 | 57.8 [57.7..57.9] | ĐẠT |
+| poly-fill-10k-s2 | ok | 10003 | 12458507 | 5 | 91.3 [91.2..91.4] | ĐẠT |
+| poly-fill-100k-s2 | ok | 99999 | 1242609534 | 5 | 119.0 [118.8..123.0] | ĐẠT |
+| bez-fill-1k-s1 | ok | 51053 | 6956529 | 5 | 82.6 [82.4..84.9] | ĐẠT |
+| bez-fill-10k-s1 | ok | 296116 | 267146087 | 5 | 113.3 [113.1..114.1] | ĐẠT |
+| bez-fill-1k-s2 | ok | 71982 | 9805047 | 5 | 83.5 [83.4..84.9] | ĐẠT |
+| bez-fill-10k-s2 | ok | 416751 | 375618326 | 5 | 125.3 [124.4..126.2] | ĐẠT |
+| ring-1000-s1 | ok | 1000 | 552 | 5 | 58.5 [58.4..66.6] | ĐẠT |
+| ring-10000-s1 | ok | 10000 | 5016 | 5 | 87.3 [87.2..87.6] | ĐẠT |
+| ring-99999-s1 | ok | 99999 | 99704 | 5 | 110.4 [109.8..117.9] | ĐẠT |
+
+### Nhiều path trượt cache cùng khung (`burst`, đợt đo; B1..B3 headless, ngân sách cửa sổ; B4 offscreen)
+
+| kịch bản | path | khung tới hết hàng | app tự xin | Σ hoãn | Σ bỏ | `frame_ns` lớn nhất ms | `encode_ns` lớn nhất ms | `upload_ns` lớn nhất ms | probe: khung | công lớn nhất | cận I-P9 | vượt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| B1 | 100 | 50 | 0 | 2450 | 0 | 74.37 [71.80..81.84] | 8.85 [7.93..9.01] | 0.69 [0.67..0.73] | 50 | 3997826 | 6996980 | 0 |
+| B2 | 100 | 6 | 0 | 215 | 0 | 190.46 [183.71..209.74] | 11.24 [8.63..14.86] | 1.71 [1.68..1.87] | 6 | 3955800 | 4416400 | 0 |
+| B3 | 100 | 100 | 0 | 4950 | 0 | 906.08 [892.35..940.37] | 83.19 [82.99..112.13] | 47.50 [39.32..51.15] | 100 | 3989400 | 8947700 | 0 |
+| B4 | 10 | — (phần `reject`) | — | — | — | — | — | — | 1 | 749300 | 36000000 | 0 |
+
+`reject` (B4, offscreen, mỗi khung 10 path mới): 60 khung, khung lỗi 60 (lỗi Budget 60), path bị bỏ 600, mọi path bị bỏ ở mọi khung, chỉ lỗi Budget: có; p50 `encode_ns` ms 0.549 [0.534..0.641]; p50 `render` ms 0.590 [0.570..0.684].
+
+### Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix1)
+
+PATH_KEY hit_cpu_per_vertex H1=ĐẠT mẫu=5
+PATH_KEY create_buffer_init H1=BÁO SỐ mẫu=5
+PATH_KEY hit_cpu_per_vertex H2=ĐẠT mẫu=5
+PATH_KEY create_buffer_init H2=BÁO SỐ mẫu=5
+PATH_KEY hit_cpu_per_vertex H3=ĐẠT mẫu=5
+PATH_KEY create_buffer_init H3=BÁO SỐ mẫu=5
+PATH_KEY miss_stroke_per_segment stroke1k=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke1k:probe=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke10k=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke10k:probe=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke100k=không áp dụng mẫu=0 (bị từ chối như dự kiến)
+PATH_KEY ns_le_u poly-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-100k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-100k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-100k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-100k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-100k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-100k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-10k-s2=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-100k-s1=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-100k-s2=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY acount ring-1000-s1=ĐẠT mẫu=5
+PATH_KEY acount ring-10000-s1=ĐẠT mẫu=5
+PATH_KEY acount ring-99999-s1=ĐẠT mẫu=5
+PATH_KEY ip9 B1=ĐẠT mẫu=5
+PATH_KEY ip11_frames B1=ĐẠT mẫu=5
+PATH_KEY create_buffer_init B1=BÁO SỐ mẫu=5
+PATH_KEY ip9 B2=ĐẠT mẫu=5
+PATH_KEY ip11_frames B2=ĐẠT mẫu=5
+PATH_KEY create_buffer_init B2=BÁO SỐ mẫu=5
+PATH_KEY ip9 B3=ĐẠT mẫu=5
+PATH_KEY ip11_frames B3=ĐẠT mẫu=5
+PATH_KEY create_buffer_init B3=BÁO SỐ mẫu=5
+PATH_KEY ip9 B4=ĐẠT mẫu=5
+
+### Kết luận một lượt (quy tắc đăng ký b9)
+
+| hàng | ngưỡng | kết luận |
+|---|---|---|
+| hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+| miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối như dự kiến | ĐẠT |
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+| ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+| acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
+PATH_VERDICT_KEY acount=ĐẠT
+| ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip9=ĐẠT
+| ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip11_frames=ĐẠT
+| create_buffer_init | báo số, không ngưỡng (đủ mẫu ⇒ BÁO SỐ) | BÁO SỐ |
+PATH_VERDICT_KEY create_buffer_init=BÁO SỐ
+PATH_DETERMINISTIC_SAME=1
+
+## Lượt path 2: bench-pfix2.log
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.046 | 2.74 | 166.6 | 3.085 | 3.131 | không |
+| 1 | 0.048 | 2.87 | 167.5 | 3.077 | 3.125 | không |
+| 2 | 0.049 | 3.60 | 168.9 | 3.062 | 3.111 | không |
+| 3 | 0.043 | 3.60 | 167.0 | 3.077 | 3.120 | không |
+| 4 | 0.045 | 3.52 | 166.9 | 3.084 | 3.129 | không |
+
+Vòng sạch (tải_ngoài < 1.0): 5/5
+
+### Khung có path, cache trúng (`hit`): CPU thêm mỗi đỉnh = (p50 `encode_ns` cảnh − p50 nền) / V
+
+| cảnh | path | V (probe) | I (probe) | Δ byte instance | 12V+4I+32P (probe) | V đóng | khớp | mẫu | Δencode ns/đỉnh | Δ(encode+upload) ns/đỉnh | Δrender ns/đỉnh | Δupload µs/khung | Δupload µs/MiB | Δbuffer |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| H1 | 100 | 6400 | 18600 | 154400 | 154400 | 6400 | có | 5 | 17.52 [17.10..18.80] | 22.44 [21.97..23.84] | 1350.60 [1328.84..1508.63] | 31.8 [31.2..32.2] | 215.7 [211.6..218.9] | 3 |
+| H2 | 1 | 10000 | 21510 | 206072 | 206072 | 10000 | có | 5 | 6.99 [6.82..7.26] | 10.77 [10.56..11.14] | 723.57 [627.84..767.88] | 37.9 [37.4..38.8] | 192.7 [190.3..197.3] | 3 |
+| H3 | 1 | 22754 | 61206 | 517904 | 517904 | - | có | 5 | 7.03 [6.90..7.15] | 10.25 [10.07..10.36] | 988.02 [888.86..1001.61] | 73.0 [72.2..73.9] | 147.9 [146.1..149.7] | 3 |
+
+### Trượt cache một path mỗi khung (`miss`): ns/đoạn = (p50 `encode_ns` miss − p50 hit) / số đoạn vẽ
+
+| ca | đoạn vẽ | từ chối | vòng không hợp lệ | mẫu Δ / probe | Δencode ns/đoạn | Δrender ns/đoạn | probe `tessellate` ns/đoạn | probe units | trạng thái Δ / probe |
+|---|---:|---|---|---:|---:|---:|---:|---:|---|
+| stroke1k | 1000 | không | — | 5 / 5 | 145.9 [142.0..148.4] | 326.1 [81.1..853.6] | 125.7 [125.3..125.9] | 208200 | ĐẠT / ĐẠT |
+| stroke10k | 10000 | không | — | 5 / 5 | 126.1 [125.8..127.3] | 217.4 [134.3..337.6] | 114.9 [114.1..114.9] | 2008200 | ĐẠT / ĐẠT |
+| stroke100k | 99999 | có (U_PATH, D-2) | — | 0 / 0 | — | — | — | 10008000 | không áp dụng / — |
+
+### `tessellate_ns` so với `tessellate_units` (probe, mọi ca; D-4: ns ≤ u)
+
+| ca | đoạn | kết quả | units | u đầy đủ | mẫu | ns trung vị | ns/u | ns/u lần chậm nhất | ns/đoạn | trạng thái |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| poly-fill-1k-s1 | 1004 | ok | 1405957 | 1405957 | 5 | 1029351 [1025992..1056326] | 0.732 [0.730..0.751] | 0.892 | 1025.2 [1021.9..1052.1] | ĐẠT |
+| poly-miter-1k-s1 | 1001 | ok | 208200 | 208200 | 5 | 125678 [125334..125857] | 0.604 [0.602..0.605] | 0.889 | 125.6 [125.2..125.7] | ĐẠT |
+| poly-round-1k-s1 | 1001 | ok | 358500 | 358500 | 5 | 240363 [239876..240725] | 0.670 [0.669..0.671] | 0.873 | 240.1 [239.6..240.5] | ĐẠT |
+| poly-fill-10k-s1 | 10004 | err | 3269119 | 92679328 | 5 | 1703477 [1669034..1707026] | 0.521 [0.511..0.522] | 0.578 | 170.3 [166.8..170.6] | ĐẠT |
+| poly-miter-10k-s1 | 10001 | ok | 2008200 | 2008200 | 5 | 1148622 [1141481..1149072] | 0.572 [0.568..0.572] | 0.650 | 114.9 [114.1..114.9] | ĐẠT |
+| poly-round-10k-s1 | 10001 | ok | 3508500 | 3508500 | 5 | 2381091 [2374642..2386714] | 0.679 [0.677..0.680] | 0.779 | 238.1 [237.4..238.6] | ĐẠT |
+| poly-fill-100k-s1 | 100000 | err | 15607985 | 8752874333 | 5 | 8573625 [8556324..9003183] | 0.549 [0.548..0.577] | 0.778 | 85.7 [85.6..90.0] | ĐẠT |
+| poly-miter-100k-s1 | 100000 | err | 10008000 | 20008000 | 5 | 2341736 [2337179..2389613] | 0.234 [0.234..0.239] | 0.255 | 23.4 [23.4..23.9] | ĐẠT |
+| poly-round-100k-s1 | 100000 | err | 10008000 | - | 5 | 2337466 [2332393..2381210] | 0.234 [0.233..0.238] | 0.249 | 23.4 [23.3..23.8] | ĐẠT |
+| poly-fill-1k-s2 | 1004 | ok | 1405957 | 1405957 | 5 | 1031241 [1028366..1032803] | 0.733 [0.731..0.735] | 0.853 | 1027.1 [1024.3..1028.7] | ĐẠT |
+| poly-miter-1k-s2 | 1001 | ok | 208200 | 208200 | 5 | 125822 [125505..126799] | 0.604 [0.603..0.609] | 0.786 | 125.7 [125.4..126.7] | ĐẠT |
+| poly-round-1k-s2 | 1001 | ok | 418620 | 418620 | 5 | 313091 [312987..313648] | 0.748 [0.748..0.749] | 1.014 | 312.8 [312.7..313.3] | ĐẠT |
+| poly-fill-10k-s2 | 10004 | err | 3269119 | 92679328 | 5 | 1675584 [1672700..1678188] | 0.513 [0.512..0.513] | 0.586 | 167.5 [167.2..167.8] | ĐẠT |
+| poly-miter-10k-s2 | 10001 | ok | 2008200 | 2008200 | 5 | 1145275 [1142481..1152886] | 0.570 [0.569..0.574] | 0.625 | 114.5 [114.2..115.3] | ĐẠT |
+| poly-round-10k-s2 | 10001 | ok | 4108620 | 4108620 | 5 | 3084764 [3081562..3146548] | 0.751 [0.750..0.766] | 0.857 | 308.4 [308.1..314.6] | ĐẠT |
+| poly-fill-100k-s2 | 100000 | err | 15607985 | 8752874333 | 5 | 8533473 [8524473..8643369] | 0.547 [0.546..0.554] | 0.590 | 85.3 [85.2..86.4] | ĐẠT |
+| poly-miter-100k-s2 | 100000 | err | 10008000 | 20008000 | 5 | 2411335 [2304469..2665696] | 0.241 [0.230..0.266] | 0.355 | 24.1 [23.0..26.7] | ĐẠT |
+| poly-round-100k-s2 | 100000 | err | 10008000 | - | 5 | 2305270 [2301409..2459901] | 0.230 [0.230..0.246] | 0.309 | 23.1 [23.0..24.6] | ĐẠT |
+| bez-fill-1k-s1 | 1004 | err | 8843619 | 68770982 | 5 | 4349738 [4344091..4370722] | 0.492 [0.491..0.494] | 0.530 | 4332.4 [4326.8..4353.3] | ĐẠT |
+| bez-miter-1k-s1 | 1001 | ok | 5213200 | 5213200 | 5 | 3679402 [3677817..3855906] | 0.706 [0.705..0.740] | 1.015 | 3675.7 [3674.1..3852.1] | ĐẠT |
+| bez-round-1k-s1 | 1001 | ok | 5813500 | 5813500 | 5 | 3911451 [3908140..4075890] | 0.673 [0.672..0.701] | 0.923 | 3907.5 [3904.2..4071.8] | ĐẠT |
+| bez-fill-10k-s1 | 10004 | err | 1508600 | - | 5 | 719045 [718527..719347] | 0.477 [0.476..0.477] | 0.627 | 71.9 [71.8..71.9] | ĐẠT |
+| bez-miter-10k-s1 | 10001 | err | 1008100 | - | 5 | 719270 [718944..722276] | 0.713 [0.713..0.716] | 0.864 | 71.9 [71.9..72.2] | ĐẠT |
+| bez-round-10k-s1 | 10001 | err | 1008100 | - | 5 | 718844 [718489..719239] | 0.713 [0.713..0.713] | 0.906 | 71.9 [71.8..71.9] | ĐẠT |
+| bez-fill-1k-s2 | 1004 | err | 12401549 | 96872918 | 5 | 6143409 [6135176..6701736] | 0.495 [0.495..0.540] | 0.665 | 6118.9 [6110.7..6675.0] | ĐẠT |
+| bez-miter-1k-s2 | 1001 | ok | 7306100 | 7306100 | 5 | 5030735 [5025523..5036732] | 0.689 [0.688..0.689] | 0.815 | 5025.7 [5020.5..5031.7] | ĐẠT |
+| bez-round-1k-s2 | 1001 | ok | 8146520 | 8146520 | 5 | 5363639 [5355233..5935801] | 0.658 [0.657..0.729] | 0.861 | 5358.3 [5349.9..5929.9] | ĐẠT |
+| bez-fill-10k-s2 | 10004 | err | 1508600 | - | 5 | 768111 [767141..768649] | 0.509 [0.509..0.510] | 0.584 | 76.8 [76.7..76.8] | ĐẠT |
+| bez-miter-10k-s2 | 10001 | err | 1008100 | - | 5 | 768457 [767360..821960] | 0.762 [0.761..0.815] | 1.075 | 76.8 [76.7..82.2] | ĐẠT |
+| bez-round-10k-s2 | 10001 | err | 1008100 | - | 5 | 767554 [767274..768778] | 0.761 [0.761..0.763] | 0.911 | 76.7 [76.7..76.9] | ĐẠT |
+
+### Chi phí đếm `A` (`Prepared::sweep_activity`) mỗi bước, so với `ACTIVITY_COUNT` = 170
+
+| ca | kết quả | bước | A | mẫu | ns/bước | trạng thái |
+|---|---|---:|---:|---:|---:|---|
+| poly-fill-1k-s1 | ok | 1003 | 121454 | 5 | 57.9 [57.7..58.1] | ĐẠT |
+| poly-fill-10k-s1 | ok | 10003 | 12458507 | 5 | 91.5 [91.4..91.6] | ĐẠT |
+| poly-fill-100k-s1 | ok | 99999 | 1242609534 | 5 | 118.9 [117.9..120.3] | ĐẠT |
+| poly-fill-1k-s2 | ok | 1003 | 121454 | 5 | 57.8 [57.7..58.0] | ĐẠT |
+| poly-fill-10k-s2 | ok | 10003 | 12458507 | 5 | 91.3 [91.3..91.7] | ĐẠT |
+| poly-fill-100k-s2 | ok | 99999 | 1242609534 | 5 | 118.5 [117.9..118.9] | ĐẠT |
+| bez-fill-1k-s1 | ok | 51053 | 6956529 | 5 | 82.5 [82.3..85.0] | ĐẠT |
+| bez-fill-10k-s1 | ok | 296116 | 267146087 | 5 | 113.4 [112.6..114.2] | ĐẠT |
+| bez-fill-1k-s2 | ok | 71982 | 9805047 | 5 | 83.5 [83.2..84.0] | ĐẠT |
+| bez-fill-10k-s2 | ok | 416751 | 375618326 | 5 | 124.7 [124.4..125.5] | ĐẠT |
+| ring-1000-s1 | ok | 1000 | 552 | 5 | 58.4 [58.4..58.5] | ĐẠT |
+| ring-10000-s1 | ok | 10000 | 5016 | 5 | 87.2 [87.2..87.4] | ĐẠT |
+| ring-99999-s1 | ok | 99999 | 99704 | 5 | 109.9 [109.8..113.5] | ĐẠT |
+
+### Nhiều path trượt cache cùng khung (`burst`, đợt đo; B1..B3 headless, ngân sách cửa sổ; B4 offscreen)
+
+| kịch bản | path | khung tới hết hàng | app tự xin | Σ hoãn | Σ bỏ | `frame_ns` lớn nhất ms | `encode_ns` lớn nhất ms | `upload_ns` lớn nhất ms | probe: khung | công lớn nhất | cận I-P9 | vượt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| B1 | 100 | 50 | 0 | 2450 | 0 | 71.38 [66.61..75.85] | 8.89 [8.39..9.09] | 0.68 [0.62..0.74] | 50 | 3997826 | 6996980 | 0 |
+| B2 | 100 | 6 | 0 | 215 | 0 | 180.56 [179.97..196.18] | 9.28 [9.12..9.53] | 1.62 [1.54..1.76] | 6 | 3955800 | 4416400 | 0 |
+| B3 | 100 | 100 | 0 | 4950 | 0 | 918.04 [904.73..930.22] | 88.45 [84.77..113.93] | 47.96 [46.32..48.67] | 100 | 3989400 | 8947700 | 0 |
+| B4 | 10 | — (phần `reject`) | — | — | — | — | — | — | 1 | 749300 | 36000000 | 0 |
+
+`reject` (B4, offscreen, mỗi khung 10 path mới): 60 khung, khung lỗi 60 (lỗi Budget 60), path bị bỏ 600, mọi path bị bỏ ở mọi khung, chỉ lỗi Budget: có; p50 `encode_ns` ms 0.537 [0.533..0.650]; p50 `render` ms 0.590 [0.573..0.735].
+
+### Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix1)
+
+PATH_KEY hit_cpu_per_vertex H1=ĐẠT mẫu=5
+PATH_KEY create_buffer_init H1=BÁO SỐ mẫu=5
+PATH_KEY hit_cpu_per_vertex H2=ĐẠT mẫu=5
+PATH_KEY create_buffer_init H2=BÁO SỐ mẫu=5
+PATH_KEY hit_cpu_per_vertex H3=ĐẠT mẫu=5
+PATH_KEY create_buffer_init H3=BÁO SỐ mẫu=5
+PATH_KEY miss_stroke_per_segment stroke1k=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke1k:probe=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke10k=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke10k:probe=ĐẠT mẫu=5
+PATH_KEY miss_stroke_per_segment stroke100k=không áp dụng mẫu=0 (bị từ chối như dự kiến)
+PATH_KEY ns_le_u poly-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-100k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-100k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-100k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-fill-100k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-miter-100k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u poly-round-100k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-1k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-10k-s1=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-1k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-miter-10k-s2=ĐẠT mẫu=5
+PATH_KEY ns_le_u bez-round-10k-s2=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-100k-s1=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY acount poly-fill-100k-s2=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-1k-s1=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-10k-s1=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-1k-s2=ĐẠT mẫu=5
+PATH_KEY acount bez-fill-10k-s2=ĐẠT mẫu=5
+PATH_KEY acount ring-1000-s1=ĐẠT mẫu=5
+PATH_KEY acount ring-10000-s1=ĐẠT mẫu=5
+PATH_KEY acount ring-99999-s1=ĐẠT mẫu=5
+PATH_KEY ip9 B1=ĐẠT mẫu=5
+PATH_KEY ip11_frames B1=ĐẠT mẫu=5
+PATH_KEY create_buffer_init B1=BÁO SỐ mẫu=5
+PATH_KEY ip9 B2=ĐẠT mẫu=5
+PATH_KEY ip11_frames B2=ĐẠT mẫu=5
+PATH_KEY create_buffer_init B2=BÁO SỐ mẫu=5
+PATH_KEY ip9 B3=ĐẠT mẫu=5
+PATH_KEY ip11_frames B3=ĐẠT mẫu=5
+PATH_KEY create_buffer_init B3=BÁO SỐ mẫu=5
+PATH_KEY ip9 B4=ĐẠT mẫu=5
+
+### Kết luận một lượt (quy tắc đăng ký b9)
+
+| hàng | ngưỡng | kết luận |
+|---|---|---|
+| hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+| miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối như dự kiến | ĐẠT |
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+| ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+| acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
+PATH_VERDICT_KEY acount=ĐẠT
+| ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip9=ĐẠT
+| ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip11_frames=ĐẠT
+| create_buffer_init | báo số, không ngưỡng (đủ mẫu ⇒ BÁO SỐ) | BÁO SỐ |
+PATH_VERDICT_KEY create_buffer_init=BÁO SỐ
+PATH_DETERMINISTIC_SAME=1
+
+## Kết luận hai lượt `path` (đăng ký b9)
+
+| hàng | lượt 1 | lượt 2 | kết luận |
+|---|---|---|---|
+| hit_cpu_per_vertex | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT hit_cpu_per_vertex=ĐẠT
+| miss_stroke_per_segment | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT miss_stroke_per_segment=ĐẠT
+| ns_le_u | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT ns_le_u=ĐẠT
+| acount | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT acount=ĐẠT
+| ip9 | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT ip9=ĐẠT
+| ip11_frames | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT ip11_frames=ĐẠT
+| create_buffer_init | BÁO SỐ | BÁO SỐ | BÁO SỐ |
+PATH_VERDICT create_buffer_init=BÁO SỐ
+
+### Đọc lại log cũ P1/P2 bằng parser b9 fix1
+
+- Nghiêm ngặt (`parse.py --path-verdict bench-p1.log bench-p2.log --rounds 5`): `PARSE_ERROR bench-p1.log:10: PATHM miss:
+  thiếu trường budget_errors`, mã 2: log cũ thiếu ba trường mới (`budget_errors` của `miss`/`reject`, `culled`/`dropped`
+  của `hitv`, `result` của `ip9`).
+- Thêm ba trường theo giả định, KHÔNG đổi số nào khác (script ngoài repo, chỉ để đọc lại): A1 `budget_errors = errors`
+  (bằng chứng trên log cũ: 20/20 dòng "render trả lỗi" đầu khối là `resource budget exceeded`; 30 khối có lỗi đều lỗi ở
+  60/60 khung); A2 `culled=0 dropped=0` ở `hitv` (bằng chứng: 30/30 dòng `hitv` có `hits` = số path, `misses` = 0); A3
+  `result=ok` ở B1..B3, `result=budget` ở B4 (không kiểm được: probe cũ bỏ qua kết quả của `render`). Đọc với kiểm thứ tự
+  bật: `PARSE_ERROR bench-p1-reread.log:562: vòng 1: thứ tự cảnh hit ['base', 'H1', 'H2', 'H3'], cần ['H1', 'H2', 'H3',
+  'base'] (xoay theo vòng)` (đúng sai lệch của mục 4). Đọc với kiểm thứ tự tắt (`load_path(..., check_order=False)`): mã 0,
+  `PATH_DETERMINISTIC_SAME=1` ở cả hai lượt, mọi khung `ip9`/`bframe` khớp tóm tắt (khung 1..N liền, khung cuối hết hoãn,
+  `over` tính lại = 0), mọi `acount` `result=ok`; kết luận hai lượt: 6 hàng ĐẠT, `create_buffer_init` BÁO SỐ; mọi số
+  trong bảng giống từng chữ số bảng của parser b9 ở trên. Tức là: dưới giả định A1–A3 và bỏ qua thứ tự, các kiểm mới
+  không lật kết luận cũ nào; nhưng hai lượt vẫn bỏ vì sai lệch thứ tự, kết luận lấy theo pfix1/pfix2.
+
+### Phân tích giai đoạn C: bốn khoá không phân giải của `Off` và `Auto` (không đo thêm)
+
+Tính lại bằng `parse.py` (`run_summaries`) trên `bench-off1.log`, `bench-off2b.log`, `bench-auto1.log`. Mỗi hàng là một cặp
+(lượt, khoá) không "đủ phân giải"; (i) = < 8 vòng sạch A/B hay A/A' (thêm vòng giúp được), (ii) = IQR A/A' trên vòng sạch
+ra ngoài ±2 % (thêm vòng không thu hẹp IQR: IQR là bề rộng của phân bố chênh A/A', số vòng chỉ làm ước lượng của nó ổn
+định hơn).
+
+| lượt | khoá | vòng sạch A/B | vòng sạch A/A' | IQR A/A' vòng sạch % | bề rộng IQR (điểm %) | IQR A/A' 24 vòng chưa lọc % | trung vị A/B % | nguyên nhân |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `off1` | `render:Counters` | 17 | 13 | −0,935..+2,021 | 2,96 | −0,99..+1,91 | +0,09 | (ii) |
+| `off2b` | `render:Counters` | 17 | 16 | −1,506..+2,298 | 3,80 | −1,22..+2,03 | +0,81 | (ii) |
+| `off2b` | `render:Timings` | 12 | 15 | −2,412..+1,028 | 3,44 | −1,97..+0,73 | −0,68 | (ii) |
+| `off2b` | `render:GpuTimings` | 9 | 9 | −2,408..+0,519 | 2,93 | −2,43..+1,29 | +1,25 | (ii) |
+| `off2b` | `vp:render:M4` | 9 | 7 | −0,771..+2,045 | 2,82 | −0,00..+2,13 | +1,65 | (i) và (ii) |
+| `auto1` | `render:Off` | 9 | 12 | −2,004..+1,411 | 3,42 | −1,99..+0,84 | −0,68 | (ii) |
+| `auto1` | `render:Timings` | 9 | 9 | −2,702..+0,036 | 2,74 | −1,86..+0,84 | +0,01 | (ii) |
+| `auto1` | `render:GpuTimings` | 11 | 9 | −0,951..+2,926 | 3,88 | −1,78..+2,62 | +0,27 | (ii) |
+| `auto1` | `vp:render:M4` | 17 | 19 | −2,239..+0,159 | 2,40 | −2,02..+0,82 | −0,44 | (ii) |
+
+8/9 cặp chỉ do (ii); cặp duy nhất có (i) (`vp:render:M4` lượt 2, 7 vòng sạch A/A') cũng có (ii). Bề rộng IQR A/A' 2,40–3,88
+điểm %, trong khi "trong ±2 %" chỉ cho tối đa 4 điểm và chỉ khi tâm đúng 0: tâm của IQR lệch ±0,3..1 điểm giữa các lượt,
+nên khoá nằm sát biên ±2 % và "đủ phân giải" sẽ phụ thuộc may rủi của mẫu, không phải lượng thông tin. Mỗi lượt, 2–12 trong
+24 vòng có hai lần chạy cùng nhị phân chênh > 3 % (`NOISE`) ở một khoá: nhiễu chạy lại của llvmpipe trên home1. Theo quy tắc
+của PM cho vòng này ((ii) chiếm ưu thế ⇒ không đo thêm), **không đăng ký và không chạy lượt mới**; hàng giữ CHƯA ĐỦ DỮ
+LIỆU. Không nới `NOISE` hay IQR.
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
