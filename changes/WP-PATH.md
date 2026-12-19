@@ -4005,6 +4005,71 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     `tail` hay `grep`. 37 nhóm test: **1.590 qua**, 0 đỏ, **32 ignored** (như b9). 0 dòng `FAILED`, `Traceback`,
     `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked` (test chủ ý gây panic có sẵn), 15 `SKIPPED-CAPABILITY`: như
     b9. 34 dòng `error` là 17 doctest `compile fail` (cả 17 `ok`). Commit này (chỉ tài liệu) ghi sau gate.
+- 2026-12-20, **b9 fix2: vòng sửa sau Codex `pathb9-r2`** (không chặn; 6 nên sửa, 4 nhỏ; cùng một lớp lỗi: kit và parser
+  nhận dữ liệu không nhất quán rồi vẫn kết luận ĐẠT). Mã sản phẩm, `Cargo.*`, `.github`, golden không đổi (`git diff
+  74d539b -- crates/macon-engine/src Cargo.toml Cargo.lock .github` rỗng), không dòng `pub` mới; đăng ký 7.1, ngưỡng và
+  quy tắc kết luận không đổi. **Không đo thêm**: không hàng nào thành KHÔNG ĐẠT hay CHƯA ĐỦ DỮ LIỆU khi đọc lại.
+  - **Cách sửa: bảng ràng buộc chéo** (đầu phần "Chế độ `path`" của `parse.py`). Với mỗi loại dòng của log (`OTHERS_*`,
+    ảnh chụp, `PATHM hit|miss|reject|bframe|bsum`, `PROBE hitv|tess|acount|ip9|ip9sum`) và mỗi trường: kiểu, miền, quan hệ
+    với trường khác cùng dòng, với dòng khác (cùng vòng; chi tiết với tóm tắt; cùng ca qua các vòng), với đăng ký 7.1
+    (scale, kịch bản, cận, số vòng). Mỗi ô có mã (`CROSS_RULES`, 56 ô: 42 E log sai ⇒ `PARSE_ERROR` mã 2; 10 D lệch tất
+    định ⇒ mã 1, khoá CHƯA ĐỦ DỮ LIỆU; 3 I không dùng số ⇒ khoá CHƯA ĐỦ DỮ LIỆU; 1 V `--path-verdict` chỉ với 5 vòng) và
+    đúng một đột biến trong `test_parse.py` (`CrossRuleTest`: đòi đúng mã thoát và đúng mã ô; kiểm phủ tập mã). Parser
+    viết lại phần kiểm theo bảng, không vá từng chỗ.
+  - **Kiểm từng mục của Codex** (trên mã thật trước khi sửa; không mục nào bác). Phản ví dụ trên parser cũ (`74d539b`,
+    log dạng fix1): 1 `bound=999999999` ở mọi dòng `ip9`/`ip9sum` ⇒ mã 0, `ip9` ĐẠT (đúng); 2 `bframe` B3 `scale=1` ⇒ mã 0
+    ĐẠT (đúng); 3 `poly-miter-1k-s2` `scale=1` ⇒ mã 0 ĐẠT (đúng); 4 probe `tess`/`acount` ghi đè `units`, kết quả, `A`
+    mỗi lần lặp, không so (đúng, đọc mã); 5 `same()` trả `None` khi lệch, trùng với "không có số": V ví dụ H1 đổi ở một
+    vòng ⇒ mã 1 nhưng `hit` vẫn ĐẠT (đúng); 6 `OTHERS_START=1` ⇒ mã 0 ĐẠT, parser không đọc dòng này (đúng); 7 `result=err
+    verts=123 indices=-` ⇒ mã 0 ĐẠT (đúng); 8 trung vị probe `xs[len/2]` khác `statistics.median` của parser khi số lần
+    chẵn (đúng, đọc mã); 9 test `run.sh` chỉ so chuỗi (đúng); 10 docstring "chép NGUYÊN" mâu thuẫn với sửa fix1 ở gauge
+    (đúng).
+  - **Sửa**: 1 probe in `cap1`, `cap2` (hai `min(u, U_PATH)` lớn nhất, hàm `top_two`), parser tính lại `bound = 4.000.000
+    + cap1 + cap2` và kiểm `cap2 ≤ cap1 ≤ U_PATH`, `cap1 + cap2 ≤ sum_caps ≤ cap1 + (paths − 1)·cap2`; log fix1 (không cap)
+    chỉ đọc với `--fix1-log`, khi đó cận phải nằm trong khoảng suy từ `sum_caps`. 2 scale đăng ký từng kịch bản
+    (`BURST_SCALES`, B3 = 2), kiểm mọi `bframe`; fixture test B3 = 2. 3 scale `tess` = hậu tố `-s1`/`-s2`, scale, tol,
+    verts, indices vào bộ tất định. 4 probe gom kết quả từng lần lặp sau `elapsed()`, `same_every_rep` panic khi khác
+    (bản test thoát khác 0 ⇒ `RUN_FAILED` ⇒ `PARSE_ERROR`). 5 dấu lệch riêng `DIFF` (in `≠`), lệch ⇒ khoá CHƯA ĐỦ DỮ
+    LIỆU và mã 1 (`hit`, `tess`, `acount`, `ip9` gồm cả chuỗi khung, `ip11` gồm cả Σ hoãn/bỏ). 6 `run.sh` ghi
+    `OTHERS_START`/`OTHERS_END` vào log bench (đầu ra đầy đủ có đúng một dòng mỗi loại), in `RUN_ELIGIBLE=1` hay
+    `RUN_ELIGIBLE=0 ...` và thoát mã 10 riêng trước parser ("chạy xong" `BENCH_RC=0` tách khỏi "dùng được"); parser kiểm
+    (`machine_check`, mọi chế độ kể cả ABBA và gauge): đúng một dòng mỗi loại, START trước vòng đầu, END sau vòng cuối,
+    cả hai 0; kiểm tải từng vòng giữ nguyên. 7 nhánh `ok`/`err` của `tess` kiểm riêng (ok: verts, indices > 0, indices
+    chia hết cho 3, `u_full = units ≤ U_PATH`; err: cả hai `-`, `u_full` `-` hay > `U_PATH`). 8 trung vị probe = trung bình
+    hai phần tử giữa khi chẵn, in số thực, parser nhận `ns_median` số thực; test Rust `kit_*`. 9 `run.sh` tách phần hàm
+    (`RUN_SH_FUNCTIONS_ONLY=1 source run.sh` chỉ nạp hàm); test hành vi: lịch vòng bằng `parse.schedule`, `bench` phân
+    loại thành công / `RUN_FAILED` / `RUN_TIMEOUT` (taskset giả, `RUN_TIMEOUT=1`), lọc tiến trình khác, đếm dòng, cổng
+    `eligible`; mọi tiến trình con có hạn 60 s; giới hạn khung và phân loại kết quả I-P9 là hàm thuần `ip9_next`,
+    `ip9_result` có test Rust. Test chuỗi còn giữ, có lý do ghi trong test: thân lượt đo (cần cây dựng, cargo, taskset,
+    `/proc` của home1), `frame_report.rs` (ví dụ `test = false`, Cargo.toml không được đổi), khoảng đo của probe. 10
+    docstring nêu phần kế thừa từ WP-MSAA và đúng hai chỗ khác (cận mở k = 0 ở fix1, `OTHERS_*` ở fix2). Thêm: lượt đo
+    chạy bản test với `--skip kit_` để tiến trình đo vẫn chỉ gồm `perf_probe_tess`, `perf_probe_frame` như fix1.
+  - **Tự soát `frame_report.rs` phần `path`** (Codex không xem vì diff bị cắt), theo bảng: `--first-round` chỉ nhận ở
+    `path` (chế độ khác ⇒ lỗi tham số); `round = first_round + vòng trong` ở `hit`/`miss`/`reject`; thứ tự khối `miss`/`hit`
+    theo `round.is_multiple_of(2)`, thứ tự cảnh xoay theo `round` (parser kiểm cả hai, ô `fr.order`); `errors` đếm mọi
+    `Err`, `budget_errors` chỉ `Error::Budget` (ô `miss.errors`, `reject.errors`); khung khởi động bỏ qua lỗi (không vào
+    số); không adapter: `renderer()` in `SKIPPED` và không in `PATHM done` (log sai), `path_bursts` in `SKIPPED` rồi
+    `PATHM done` vẫn in nên log thiếu `bsum` (log sai) và nay còn bị ô `run.skipped` bắt trực tiếp; scale `bframe` in từ
+    fixture (ô `bframe.scale`); V đóng của `hit` từ fixture (ô `hit.verts`); p50 qua `Percentiles` (hạng gần nhất).
+    Không thấy lỗi mới; không sửa.
+  - **Đọc lại log cũ bằng parser cuối** (chi tiết: `WP-PATH-perf.md`, mục "b9 fix2"). Log fix1 không có hai dòng `OTHERS_*`
+    trong log bench (chỉ in ra stdout) và không có `cap1`, `cap2`: đọc đầu ra ĐẦY ĐỦ của `run.sh` (bằng chứng `OTHERS_START=0`,
+    `OTHERS_END=0` nằm trong chính đầu ra gốc), với `--fix1-log`. `pfix1` + `pfix2`: mã 0, `PATH_DETERMINISTIC_SAME=1`, 6
+    hàng **ĐẠT** và `create_buffer_init` **BÁO SỐ**, KHÔNG ĐỔI; mọi bảng giống từng dòng đầu ra parser fix1. Cận I-P9 của
+    log thật nằm trong khoảng suy từ `sum_caps` ở cả bốn kịch bản; mọi ô E mới khác thoả không cần giả định. Log fix1
+    không chứng minh được: trung vị probe là phần tử giữa trên (không nhỏ hơn trung vị mới, nên ĐẠT theo nó vẫn ĐẠT) và các
+    lần lặp trong một vòng cùng kết quả (chỉ thấy lần cuối; giữa các vòng không lệch). ABBA `off1` + `off2b`, `auto1`,
+    gauge (loader dùng chung thêm `machine_check`): đầu ra giống hệt parser fix1, `VERDICT=CHƯA ĐỦ DỮ LIỆU`,
+    `VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`, `GAUGE=PASS`, như trước.
+  - **Test**: kit `test_parse.py` 182 test (cục bộ Windows 1 bỏ qua: ảnh chụp `/proc` chỉ có trên Linux). Bộ test mới
+    (176 test lúc đó, chưa có test hành vi `run.sh`) chạy trên parser cũ: `FAILED (failures=160, errors=4)` (phần lớn vì
+    log giả nay có `cap1`, `cap2`); trên kit mới `OK (skipped=1)`. Test Rust
+    `kit_*` (6) là mới cùng hàm thuần mới (không có bản đỏ riêng: hàm chưa tồn tại trước sửa).
+  - **Commit** (nhánh `feat/wp-path-b9`, không push): `1fa24bd` (parser theo bảng, probe, `run.sh`, test), `9eff4ad` (lượt
+    đo bỏ qua test `kit_`), `0dd9227` (test số đoạn `miss`/probe), và commit tài liệu này.
+  - **Kiểm kit trên home1** (cây `prepare.sh path`, không đo): `pathb9-fix2-kit1` `REMOTE_EXIT=1` (`cargo fmt --check`: hai
+    chỗ xuống dòng ở probe, sửa trước `1fa24bd`), `pathb9-fix2-kit2` và `pathb9-fix2-kit3` `REMOTE_EXIT=0` (fmt, clippy
+    `-D warnings`, 6 `kit_` qua; bộ lọc của lượt đo liệt kê đúng 2 test).
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

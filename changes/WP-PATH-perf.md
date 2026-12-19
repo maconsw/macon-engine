@@ -11,6 +11,10 @@ nguyên văn nhưng không dùng cho kết luận nào. Kết luận của chế
 `path-b9-pfix2` ở mục "b9 fix1" cuối phần `path` (sau "Kết luận hai lượt `path`" của b9). ABBA `Off`/`Auto` và kiểm
 thước đo không bị ảnh hưởng.
 
+**b9 fix2 (2026-12-20).** Không đo thêm. Kit và parser kiểm từng trường của log theo bảng ràng buộc chéo; mọi lượt dùng ở
+trên (gauge, `off1`, `off2b`, `auto1`, `pfix1`, `pfix2`) đọc lại bằng parser cuối ra cùng kết luận; cách đọc log cũ ở mục
+"b9 fix2" trước phần số thô.
+
 - **Cây ABBA, kiểm thước đo** (dựng NGOÀI repo bằng công cụ của `5542440`):
   `bash changes/WP-PATH-perf/prepare.sh abba <thư mục> 9e3c9eb0fc1b8178fc10ccb88e52196b19bbdb85
   78b0fb4185760d11cb6cd01922e3ea1a68d23440`. A = `git archive 9e3c9eb` (`origin/main` sau b8, cấu hình `Off`); B =
@@ -1223,6 +1227,64 @@ nên khoá nằm sát biên ±2 % và "đủ phân giải" sẽ phụ thuộc ma
 24 vòng có hai lần chạy cùng nhị phân chênh > 3 % (`NOISE`) ở một khoá: nhiễu chạy lại của llvmpipe trên home1. Theo quy tắc
 của PM cho vòng này ((ii) chiếm ưu thế ⇒ không đo thêm), **không đăng ký và không chạy lượt mới**; hàng giữ CHƯA ĐỦ DỮ
 LIỆU. Không nới `NOISE` hay IQR.
+
+## b9 fix2 (2026-12-20): đọc lại mọi lượt bằng parser kiểm ràng buộc chéo (không đo thêm)
+
+Sau Codex `pathb9-r2` (mục 10 của `WP-PATH.md`, b9 fix2). Không lượt đo mới; chỉ kiểm kit trên home1 và cổng cuối.
+
+### Bảng ràng buộc chéo
+
+Bảng đầy đủ ở đầu phần "Chế độ `path`" của `parse.py`: mỗi loại dòng (`OTHERS_*`, ảnh chụp, `PATHM hit|miss|reject|bframe|
+bsum`, `PROBE hitv|tess|acount|ip9|ip9sum`) liệt kê từng trường với kiểu, miền, ràng buộc với trường khác cùng dòng, với
+dòng khác (cùng vòng; chi tiết với tóm tắt; cùng ca qua các vòng) và với đăng ký 7.1 (scale, kịch bản, cận, số vòng). Mỗi
+ô có mã (`CROSS_RULES`, 56 ô) và một trong bốn loại kết quả: E log sai (`PARSE_ERROR`, mã 2; 42 ô), D số tất định lệch giữa
+các vòng (`PATH_DETERMINISTIC_DIFF ... [mã]`, mã 1, khoá liên quan CHƯA ĐỦ DỮ LIỆU; 10 ô), I điều kiện dùng số không thoả
+(khoá CHƯA ĐỦ DỮ LIỆU, lý do có mã; 3 ô), V kết luận hai lượt chỉ với 5 vòng đăng ký (1 ô). Theo nhóm: lượt 4, ví dụ chung
+3, `hit` 4, `hitv` 7, `miss` 5, `reject` 4, `bframe` 5, `bsum` 2, `tess` 7, `acount` 4, `ip9` 5, `ip9sum` 6. Test
+`CrossRuleTest` có đúng một đột biến cho mỗi mã (kiểm phủ: tập mã của test = tập mã của parser, cùng loại) và đòi đúng mã
+thoát và đúng mã ô trong thông báo.
+
+### Đọc lại `pfix1`, `pfix2` (log kit b9 fix1)
+
+- Đầu vào: đầu ra ĐẦY ĐỦ của `run.sh` mỗi lượt (không phải log bench tách ra), vì hai dòng `OTHERS_START=0`,
+  `OTHERS_END=0` của lượt cũ chỉ in ra stdout (dòng 8 và 2.801 ở cả hai tệp), không vào log bench. Parser đọc được đầu ra
+  đầy đủ (dòng khác bị bỏ qua; đầu ra parser cũ của chính lượt và `RUN_DONE` nằm sau `OTHERS_END`). Log bench tách cũ
+  ⇒ `PARSE_ERROR ...:1: thiếu dòng OTHERS_START=<n> ... [run.others_lines]`, đúng như thiết kế.
+- `parse.py --path-verdict pfix1.log pfix2.log --rounds 5 --fix1-log`: mã 0, `PATH_DETERMINISTIC_SAME=1` ở cả hai lượt;
+  kết luận: `hit_cpu_per_vertex`, `miss_stroke_per_segment`, `ns_le_u`, `acount`, `ip9`, `ip11_frames` **ĐẠT**,
+  `create_buffer_init` **BÁO SỐ**: KHÔNG ĐỔI. So với đầu ra của parser b9 fix1 (`74d539b`, trên log bench tách): mọi
+  dòng giống hệt (`diff --strip-trailing-cr`), chỉ khác dòng ghi chú `--fix1-log` ở đầu và tiêu đề "bảng đầy đủ của
+  parser, b9 fix2".
+- Không `--fix1-log`: `PARSE_ERROR ...:456: PROBE ip9sum: thiếu trường cap1, cap2` (log fix1 không có hai trường mới).
+  Với `--fix1-log`, `ip9sum` không có cap nên ô `ip9sum.bound` kiểm theo khoảng suy từ `sum_caps`:
+  `4.000.000 + ⌈2·sum_caps/paths⌉ ≤ bound ≤ 4.000.000 + min(sum_caps, 2·U_PATH)` (hai cap lớn nhất ≥ hai lần trung bình,
+  mỗi cap ≤ `U_PATH`). Số thật thoả: B1 cận 6.996.980, Σcap 143.268.489; B2 4.416.400 / 20.820.000 (đúng cận dưới: mọi
+  path cùng cap); B3 8.947.700 / 242.834.900; B4 36.000.000 / 160.000.000 (10 path cùng ở `U_PATH`).
+- Mọi ô E mới khác đều thoả trên log thật, không cần giả định: B3 `bframe` scale 2; `tess` scale khớp hậu tố, số đoạn
+  khớp công thức (tô n + 4, nét n + 1, tổng ≤ 100.000) ở 30/30 ca; ca nhận `u_full = units ≤ U_PATH`, ca từ chối
+  `verts=- indices=-` và `u_full` `-` hay > `U_PATH`; `hit` V ví dụ = V đóng đăng ký; `ip9` `hits + misses ≤ paths`,
+  `deferred ≤ misses`; `miss` `segments = lines + 1`.
+- Hai điều log fix1 KHÔNG chứng minh được (ghi chú in ở đầu đầu ra `--fix1-log`): (a) trung vị của probe fix1 là phần tử
+  giữa TRÊN khi số lần lặp chẵn (`xs[len/2]`); trung vị mới (trung bình hai phần tử giữa) không lớn hơn, nên một khoá ĐẠT
+  theo trung vị cũ vẫn ĐẠT theo trung vị mới (`ns_le_u`, `acount`, khoá `:probe` của trượt cache: ngưỡng là cận trên);
+  (b) probe fix1 không kiểm `units`, kết quả, số đỉnh/chỉ số, `A` giống nhau giữa các lần lặp trong một vòng (chỉ có giá
+  trị lần cuối); giữa các vòng chúng giống nhau (ô D không báo lệch ở 10 vòng).
+
+### Đọc lại ABBA và kiểm thước đo (loader dùng chung thêm `machine_check`)
+
+Đầu ra đầy đủ của `path-b9-gauge`, `path-b9-off1`, `path-b9-off2b`, `path-b9-auto1` (mỗi tệp đúng một `OTHERS_START=0`
+trước vòng đầu và một `OTHERS_END=0` sau vòng cuối): `--gauge ... --rounds 6`, `--verdict off1 off2b --rounds 24`,
+`--verdict-one auto1 --rounds 24` cho đầu ra giống hệt parser b9 fix1 (`diff --strip-trailing-cr` rỗng ở cả ba), mã 0:
+`GAUGE=PASS`, `VERDICT=CHƯA ĐỦ DỮ LIỆU`, `VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`, như trước. Log bench tách của các lượt này
+cũng bị từ chối `[run.others_lines]`; đọc lại bằng đầu ra đầy đủ.
+
+### Kiểm kit trên home1 (cây `prepare.sh path` của commit kit, không đo)
+
+| Lượt (`remote-check.sh`, tên) | Lệnh | Kết quả |
+|---|---|---|
+| `pathb9-fix2-kit1` (cây `414bcf7`, commit sau đó sửa lại thành `1fa24bd`) | `cargo fmt --check && cargo clippy -p macon-engine --all-targets --locked -- -D warnings && cargo test -p macon-engine --lib --locked -- perf_probe::kit_ --nocapture` | `REMOTE_EXIT=1`: `cargo fmt --check` báo hai chỗ xuống dòng ở probe (một `panic!`, một `assert!`); sửa đúng như diff của rustfmt |
+| `pathb9-fix2-kit2` (cây `1fa24bd`) | như trên | `REMOTE_EXIT=0`: fmt sạch, clippy `-D warnings` sạch, 6 test `kit_` qua (`6 passed; 0 failed`) |
+| `pathb9-fix2-kit3` (cây `9eff4ad`) | như trên, thêm `cargo test -p macon-engine --lib --locked -- perf_probe --skip kit_ --list` | `REMOTE_EXIT=0`: 6 `kit_` qua; bộ lọc của lượt đo liệt kê đúng 2 test (`perf_probe_tess`, `perf_probe_frame`) |
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
