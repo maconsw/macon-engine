@@ -14,7 +14,7 @@
 #   với A (kiểm bằng git diff). Chép hai probe `cfg(test)` của kit vào gốc: probe_tess.rs thành
 #   src/graphics/path/perf_probe.rs, probe_frame.rs thành src/offscreen/perf_probe.rs, và thêm `#[cfg(test)] mod perf_probe;`
 #   vào cuối src/graphics/path.rs, src/offscreen.rs. Chỉ cây đo bị sửa; bản build không phải test không có hai module đó.
-# Công cụ đo (chỉ thư mục changes/WP-PATH-perf) lấy từ HEAD, đè lên gốc. `.bench/commits` ghi SHA đầy đủ, `.bench/config`
+# Công cụ đo (chỉ thư mục changes/WP-PATH-perf) lấy từ HEAD (git archive, không từ cây làm việc), đè lên gốc. `.bench/commits` ghi SHA đầy đủ, `.bench/config`
 # ghi chế độ dựng (Off, Auto, path) để run.sh in ra và kiểm.
 # Sau đó: bash <remote-check.sh> <thư mục ra> <tên> "MODE=... bash changes/WP-PATH-perf/run.sh".
 set -euo pipefail
@@ -43,8 +43,10 @@ if [ "$kind" = path ]; then
   done
   ! grep -q "mod perf_probe" "$out/$src/graphics/path.rs" "$out/$src/offscreen.rs" || { echo "đã có mod perf_probe"; exit 2; }
   mkdir -p "$out/$src/graphics/path"
-  cp changes/WP-PATH-perf/probe_tess.rs "$out/$src/graphics/path/perf_probe.rs"
-  cp changes/WP-PATH-perf/probe_frame.rs "$out/$src/offscreen/perf_probe.rs"
+  # Probe lấy từ cây vừa giải nén (git archive của $tools), không từ cây làm việc: SHA ghi ở .bench/commits xác định
+  # đúng mã đo kể cả khi cây làm việc có sửa chưa commit.
+  cp "$out/changes/WP-PATH-perf/probe_tess.rs" "$out/$src/graphics/path/perf_probe.rs"
+  cp "$out/changes/WP-PATH-perf/probe_frame.rs" "$out/$src/offscreen/perf_probe.rs"
   printf "\n#[cfg(test)]\nmod perf_probe;\n" >> "$out/$src/graphics/path.rs"
   printf "\n#[cfg(test)]\nmod perf_probe;\n" >> "$out/$src/offscreen.rs"
   printf "A  %s\nHEAD %s\ntools %s\n" "$a" "$tools" "$tools" > "$out/.bench/commits"
