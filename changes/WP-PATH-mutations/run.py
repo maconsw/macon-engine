@@ -2,20 +2,29 @@
 
 Dựng theo kit WP-MSAA (`changes/WP-MSAA-mutations/run.py`) và WP-GRAD: cùng cách vá (thay chuỗi, đúng một lần khớp mỗi
 điểm, kiểm mọi điểm trong bộ nhớ trước khi ghi), cùng cách chạy (mỗi oracle một lần `cargo test --exact`, nhóm tiến trình
-riêng, timeout giết cả nhóm), cùng loại kết quả. Khác ở bốn điểm (bài học b7, mục 10 của WP-PATH):
+riêng, timeout giết cả nhóm), cùng loại kết quả. Khác ở các điểm sau (bài học b7, mục 10 của WP-PATH; b8 fix1):
 
 1. Kit TỰ chép cây vào một thư mục tạm ngoài repo (`tempfile.mkdtemp`, bỏ `target` và `.git`), vá và chạy cargo ở đó với
    `CARGO_TARGET_DIR` riêng trong bản chép, rồi xoá bản chép ở `finally` (`--keep` để giữ lại xem). Cây gọi kit không bao
-   giờ bị ghi.
-2. `KILLED` chỉ khi luồng test panic ở một dòng `assert!`/`assert_eq!`/`assert_ne!` (KHÔNG `debug_assert*!`, không
-   `expect`/`unwrap`/`panic!` thuần) nằm trong MÃ TEST của crate: mọi tệp dưới `tests/` (kể cả `tests/offscreen/...` và
-   `tests/common/...`; ở b7 kit chỉ nhận `src/` nên PA16 bị xếp sai), và ở `src/`: phần `#[cfg(test)]` của tệp (mục hay
-   module nội tuyến) hoặc cả tệp khi module của nó được khai dưới `#[cfg(test)]` ở tệp cha, xét lên tới `lib.rs`
-   (`in_test_code`, dùng bộ quét `tools/rust_scan.py` của cổng).
-3. Panic ở dòng `debug_assert*!` (của engine hay của test) là `DEBUG_ASSERT_GAP`: khoảng trống kiểm chứng, báo riêng,
-   KHÔNG tính vào cổng (6.5: "đột biến chỉ wgpu hay `debug_assert` bắt ghi là khoảng trống, không tính").
-4. Cổng 6.5: `KIT_STATUS=0` chỉ khi mọi lượt nền `PASS`, mọi lần chạy oracle dự kiến `KILLED`, và số đột biến `KILLED`
-   (mọi oracle dự kiến của nó `KILLED`) ≥ `GATE_KILLED` (15).
+   giờ bị ghi: thư mục tạm có đường dẫn thật (`realpath`) nằm trong repo thì dừng trước khi chép; điểm vá có đường dẫn
+   thật ngoài bản chép (symlink của tệp hay thư mục cha trỏ ra ngoài) thì dừng trước lượt nền, không ghi tệp nào; xoá bản
+   chép lỗi thì lượt có `KIT_STATUS=1` (dòng `KIT_STATUS` cuối của log).
+2. `KILLED` chỉ khi luồng test panic tại một lời gọi `assert!`/`assert_eq!`/`assert_ne!`/`assert_matches!` (KHÔNG
+   `debug_assert*!`, không `expect`/`unwrap`/`panic!` thuần): macro phải BẮT ĐẦU đúng ở dòng và cột rustc báo, trên văn
+   bản đã che chuỗi (thường, thô) và comment (`//`, `/* */` lồng nhau) (`macro_at`); chữ `assert` trong chuỗi, comment hay
+   ở chỗ khác của dòng (vd. `unwrap()` trong biểu thức của `assert!`) không tính. Khẳng định đó phải nằm trong MÃ TEST của
+   crate: mọi tệp dưới `tests/` (kể cả `tests/offscreen/...` và `tests/common/...`; ở b7 kit chỉ nhận `src/` nên PA16 bị
+   xếp sai), và ở `src/`: phần `#[cfg(test)]` của tệp (mục hay module nội tuyến) hoặc cả tệp khi module của nó được khai
+   dưới `#[cfg(test)]` ở tệp cha, xét lên tới `lib.rs` (`in_test_code`, dùng bộ quét `tools/rust_scan.py` của cổng).
+3. Khẳng định đó còn phải nằm trong TỆP ORACLE ĐÃ KHAI (6.5): tệp chứa hàm test của oracle (`ORACLE_SOURCES`) cộng helper
+   dùng chung khai riêng cho oracle đó (`ORACLE_HELPERS`, `assertion_files`). Khẳng định của mã test ở tệp khác là
+   `FOREIGN_ASSERT`: báo riêng, không tính là `KILLED`.
+4. Panic ở `debug_assert*!` (của engine hay của test) là `DEBUG_ASSERT_GAP`: khoảng trống kiểm chứng, báo riêng, KHÔNG
+   tính vào cổng (6.5: "đột biến chỉ wgpu hay `debug_assert` bắt ghi là khoảng trống, không tính").
+5. Cổng 6.5: `KIT_STATUS=0` chỉ khi mọi lượt nền `PASS` và mọi lần chạy oracle dự kiến `KILLED`; ở lượt ĐẦY ĐỦ còn đòi số
+   đột biến `KILLED` (mọi oracle dự kiến của nó `KILLED`) ≥ `GATE_KILLED` (15). Lượt `--only` KHÔNG áp ngưỡng 15 (chỉ đòi
+   mọi lần chạy của các đột biến đã chọn `KILLED`), nên `KIT_STATUS=0` của nó không phải là cổng 6.5. Số đột biến
+   (`KILLED_MUTANTS`) khác số lần chạy oracle (`ORACLE_RUNS`): một đột biến có thể có nhiều oracle dự kiến.
 
 Chỉ POSIX (home1 là Linux): timeout giết cả nhóm tiến trình (`start_new_session` + `os.killpg`).
 
@@ -30,15 +39,20 @@ Các bước:
 2. Mỗi đột biến: kiểm MỌI điểm vá trong bộ nhớ (thay chuỗi, đúng một lần khớp mỗi điểm, theo thứ tự), rồi mới ghi tệp
    của bản chép; chạy riêng từng oracle DỰ KIẾN (`--exact`, có timeout); khôi phục byte gốc ở `finally` và kiểm lại.
 3. Mỗi lần chạy oracle một loại (`classify`):
-   - `KILLED`: exit 101, đúng một test chạy và `FAILED`, luồng test panic ở dòng `assert*!` (không `debug_`) trong mã
-     test (điểm 2 ở trên);
+   - `KILLED`: exit 101, đúng một test chạy và `FAILED`, luồng test panic tại lời gọi `assert*!` (không `debug_`) trong
+     mã test và trong tệp oracle đã khai (điểm 2, 3 ở trên);
    - `SURVIVED`: đúng một test chạy và qua; `PASS`: như vậy trên cây không đột biến;
-   - `DEBUG_ASSERT_GAP`: như `KILLED` nhưng dòng panic là `debug_assert*!`;
+   - `DEBUG_ASSERT_GAP`: như `KILLED` nhưng panic tại `debug_assert*!`;
+   - `FOREIGN_ASSERT`: như `KILLED` nhưng khẳng định ở tệp mã test ngoài danh sách của oracle;
    - `BUILD_ERROR`: lỗi rustc trước khi test chạy;
    - `TIMEOUT`: vượt `--timeout` giây (giết cả nhóm, rồi đọc nốt đầu ra tối đa `DRAIN_TIMEOUT` giây);
    - `INFRA_ERROR`: mọi trường hợp khác (không tìm thấy test, `SKIPPED`, panic ngoài macon-engine như lỗi validation của
      wgpu, `assert*!` ngoài mã test, `expect`/`unwrap`/`panic!`, mã thoát lạ).
-4. In bảng, số đột biến `KILLED`, các khoảng trống và `KIT_STATUS`.
+4. In bảng, số đột biến `KILLED`, số lần chạy `KILLED`, các khoảng trống, khẳng định ngoài tệp oracle và `KIT_STATUS`.
+
+`--compare` chỉ so hai log ĐỦ (`check_log`): mỗi log có dòng `KIT_STATUS`, không khoá trùng, và đúng tập lần chạy dự kiến
+của tập đột biến của lượt (lượt đầy đủ: mọi oracle ở nền và mọi oracle dự kiến của mọi đột biến); hai lượt cùng tập đột
+biến. Không thì in `INVALID ...`, `SAME=unknown` và thoát mã 2; khác nhau thoát 1, giống thoát 0.
 
 Self-test của bộ phân loại, của mọi điểm vá và tên oracle trên cây thật (không cargo), chạy từ gốc repo:
 `python -m unittest discover -s changes/WP-PATH-mutations -p "test_*.py"`.
@@ -136,11 +150,16 @@ OG_31 = ("lib", OG + "paint_buffer_with_31_bytes_left_drops_the_path")
 RT_ROOT = ("lib", RT + "root_samples_decide_the_retained_path")
 RT_SELECTOR = ("lib", RT + "selector_branches")
 TR_DOMAIN = ("offscreen", TR + "out_of_domain_paths_are_dropped_and_counted")
+# Oracle thêm ở b8 fix1 (Codex pathb8-r1): golden G-1/G-2 của 6.2 (ảnh `path_msaa4_*`, `path_aliased_*` đã duyệt) mà 6.5
+# đòi cho PA-1 (ô sao) và PA-2 (ô zigzag ở 1,25–2x). Test GPU G-1/G-2 (`path_cells_match_the_*_reference`) so với tham
+# chiếu dựng từ CÙNG lưới sản phẩm (`golden_cpu::path_meshes` gọi `fill_mesh`/`stroke_mesh`), nên đột biến của phép
+# tessellation đổi cả hai vế như nhau; golden thì cố định.
+PR_GOLDENS = ("lib", PR + "path_reference_matches_msaa4_and_aliased_goldens")
 
 ALL_ORACLES = [GP_SCALE_STYLE, GP_CAP, GP_OVERSIZED, GP_FAILED, GP_DEAD, GP_CHARGED, GP_BUDGET, GP_STARVE, GP_VALVE,
                GP_CULL, GP_HUGE, GP_OFFSET, GP_WORK_LEFT, GR_RULE, GR_WIDTH, GR_CAP, GR_MITER, GR_SNAP, GR_EQ, GR_PAIRS,
-               PR_DIAGONAL, PR_EDGE, PR_ALPHA, PR_ODD, PR_SAME_SIDE, PR_INTERVAL, OP_ALIASED, OP_FAINT, OP_TWO,
-               OP_FOLDED, OP_OFFSET, OP_SEGMENT, OP_GEOMETRY, OP_ARC, OM_AUTO, OM_MSAA4, OM_CLIP1, OG_OFFSET,
+               PR_DIAGONAL, PR_EDGE, PR_ALPHA, PR_ODD, PR_SAME_SIDE, PR_INTERVAL, PR_GOLDENS, OP_ALIASED, OP_FAINT,
+               OP_TWO, OP_FOLDED, OP_OFFSET, OP_SEGMENT, OP_GEOMETRY, OP_ARC, OM_AUTO, OM_MSAA4, OM_CLIP1, OG_OFFSET,
                OG_FALLBACK, OG_31, RT_ROOT, RT_SELECTOR, TR_DOMAIN]
 
 # Tệp chứa các oracle của từng tiền tố (binary, tiền tố): `test_classify.py` kiểm mỗi oracle là một hàm `#[test]` có thật.
@@ -154,6 +173,31 @@ ORACLE_SOURCES = {
     ("lib", RT): f"{SRC}/gpu/retained/tests.rs",
     ("offscreen", TR): f"{TESTS}/offscreen/path_random.rs",
 }
+
+# Helper khẳng định dùng chung mà một oracle gọi có chủ đích, ngoài tệp của chính nó (6.5: `KILLED` chỉ khi panic ở
+# `assert*!` của tệp oracle đã khai). Oracle không có ở đây chỉ nhận tệp của nó.
+ORACLE_HELPERS = {
+    # `gradient_follows_the_offset` so ảnh với tham chiếu bằng `path_tests::assert_exact`.
+    OG_OFFSET: [f"{SRC}/offscreen/path_tests.rs"],
+    # Golden G-1/G-2 so ảnh bằng `golden_cpu::check`.
+    PR_GOLDENS: [f"{SRC}/graphics/golden_cpu.rs"],
+}
+
+
+def oracle_source(oracle):
+    """Tệp chứa hàm test của `oracle` (tiền tố dài nhất khớp trong `ORACLE_SOURCES`)."""
+    binary, name = oracle
+    prefix = max((p for b, p in ORACLE_SOURCES if b == binary and name.startswith(p)), key=len)
+    return ORACLE_SOURCES[(binary, prefix)]
+
+
+def assertion_files(name):
+    """Tệp mà khẳng định gây panic của oracle tên `name` được phép nằm (tệp của nó cộng `ORACLE_HELPERS`); rỗng nếu kit
+    không có oracle tên đó."""
+    for oracle in ALL_ORACLES:
+        if oracle[1] == name:
+            return {oracle_source(oracle)} | set(ORACLE_HELPERS.get(oracle, []))
+    return set()
 
 # Vùng của 6.5 mà mỗi đột biến thuộc về (cột "vùng" của bảng).
 AREAS = {
@@ -203,12 +247,12 @@ MUTANTS = [
         "                    FillRule::EvenOdd => lyon::path::FillRule::EvenOdd,\n",
         "                    FillRule::NonZero => lyon::path::FillRule::EvenOdd,\n"
         "                    FillRule::EvenOdd => lyon::path::FillRule::NonZero,\n")],
-     [GR_RULE]),
+     [GR_RULE, PR_GOLDENS]),
     # --- nét
     ("PA-2", "stroke", "Không nhân `scale` vào độ rộng nét", [(GRAPHICS_PATH,
         "    let width = checked.width * scale;\n",
         "    let width = checked.width;\n")],
-     [GR_WIDTH]),
+     [GR_WIDTH, PR_GOLDENS]),
     ("PA-46", "stroke", "Đầu nét `Square` thành `Butt`", [(GRAPHICS_PATH,
         "                    LineCap::Square => lyon::LineCap::Square,\n",
         "                    LineCap::Square => lyon::LineCap::Butt,\n")],
@@ -344,6 +388,10 @@ MUTANTS = [
         "        Msaa::Auto if !has_path => 1,\n",
         "        Msaa::Auto => 1,\n")],
      [OM_MSAA4]),
+    # Hằng `true` là đúng cờ "có pass nào xin 4 mẫu" của 6.5: dòng vá chỉ tới được khi có pass như vậy (`Off`, `sizes`
+    # rỗng và nhánh `Single` đều trả sớm; `test_classify.py` giữ điều này). Oracle của 6.5
+    # `auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled` gọi thẳng `pass_samples`, không qua
+    # `msaa_attachments`, nên không thấy đột biến này; oracle GPU dưới kiểm số mẫu từng pass và đường của `R`.
     ("PA-42", "msaa", "Bộ chọn đường nhận \"có pass 4 mẫu\" thay số mẫu của pass gốc", [(DRAW,
         "        (attachments, pass_samples(msaa, choice, root_path))\n",
         "        (attachments, pass_samples(msaa, choice, true))\n")],
@@ -394,11 +442,13 @@ MUTANTS = [
      [PR_INTERVAL]),
 ]
 
-VERDICTS = ["PASS", "KILLED", "SURVIVED", "DEBUG_ASSERT_GAP", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
-# Lời gọi macro khẳng định tính cho `KILLED` (sau khi bỏ comment `//`): `assert!`, `assert_eq!`, `assert_ne!`, không có
-# chữ cái/số/`_` ngay trước (nên không khớp `debug_assert!`).
-ASSERT_RE = re.compile(r"(?<![\w])assert(?:_eq|_ne)?!\s*[(\[{]")
-DEBUG_ASSERT_RE = re.compile(r"\bdebug_assert(?:_eq|_ne)?!\s*[(\[{]")
+VERDICTS = ["PASS", "KILLED", "SURVIVED", "DEBUG_ASSERT_GAP", "FOREIGN_ASSERT", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
+# Lời gọi macro BẮT ĐẦU đúng tại vị trí panic (`match` tại cột rustc báo, trên văn bản đã che chuỗi/comment): khẳng định
+# tính cho `KILLED` (`assert!`, `assert_eq!`, `assert_ne!`, `assert_matches!`, có thể kèm `std::`/`core::`), và khẳng định
+# chỉ có ở bản debug (`debug_assert*!`). Không chữ cái/số/`_` ngay trước, nên `debug_assert!` không khớp `ASSERT_AT`.
+_MACRO_PATH = r"(?<![\w])(?:(?:::)?(?:std|core)::)?"
+ASSERT_AT = re.compile(_MACRO_PATH + r"assert(?:_eq|_ne|_matches)?!\s*[(\[{]")
+DEBUG_ASSERT_AT = re.compile(_MACRO_PATH + r"debug_assert(?:_eq|_ne|_matches)?!\s*[(\[{]")
 
 
 def test_cmd(oracle):
@@ -419,13 +469,14 @@ def write(path, text):
 
 
 def panic_site(out, name):
-    """(đường dẫn, dòng, [dòng panic + tối đa 3 dòng thông báo]) của panic đầu tiên của luồng test `name`, hay None."""
+    """(đường dẫn, dòng, cột, [dòng panic + tối đa 3 dòng thông báo]) của panic đầu tiên của luồng test `name`, hay None.
+    Dòng và cột (từ 1) là của ĐẦU lời gọi gây panic (macro `assert*!` ngoài cùng, hay lời gọi `#[track_caller]`)."""
     lines = out.splitlines()
-    pat = re.compile(r"^thread '" + re.escape(name) + r"' (?:\(\d+\) )?panicked at (.+?):(\d+):\d+:")
+    pat = re.compile(r"^thread '" + re.escape(name) + r"' (?:\(\d+\) )?panicked at (.+?):(\d+):(\d+):")
     for i, line in enumerate(lines):
         m = pat.match(line)
         if m:
-            return m.group(1).replace("\\", "/"), int(m.group(2)), lines[i:i + 4]
+            return m.group(1).replace("\\", "/"), int(m.group(2)), int(m.group(3)), lines[i:i + 4]
     return None
 
 
@@ -484,6 +535,28 @@ def module_is_test(path, depth=0):
     return False
 
 
+def macro_at(path, line, col):
+    """"assert" / "debug_assert" / None: loại macro khẳng định mà lời gọi BẮT ĐẦU đúng tại dòng `line`, cột `col` (từ 1,
+    đếm ký tự như rustc) của `path`, trên văn bản đã che chuỗi (thường, thô) và comment (`//`, `/* */` lồng nhau) bằng
+    `rust_scan.mask`. Chữ `assert` trong chuỗi, comment, hay ở chỗ khác của dòng (biểu thức con, lời gọi sau) không tính;
+    macro nhiều dòng tính theo dòng và cột của tên macro."""
+    masked = _masked(path)
+    if masked is None:
+        return None
+    starts = [0] + [m.end() for m in re.finditer("\n", masked)]
+    if not 1 <= line <= len(starts) or col < 1:
+        return None
+    end = masked.find("\n", starts[line - 1])
+    pos = starts[line - 1] + col - 1
+    if pos >= (len(masked) if end == -1 else end):
+        return None
+    if DEBUG_ASSERT_AT.match(masked, pos):
+        return "debug_assert"
+    if ASSERT_AT.match(masked, pos):
+        return "assert"
+    return None
+
+
 def in_test_code(path, line):
     """Dòng `line` của `path` là mã test của crate: tệp dưới `tests/`, hay tệp dưới `src/` mà cả tệp là mã test
     (`module_is_test`), hay dòng nằm trong một phạm vi `#[cfg(test)]` của tệp (`rust_scan.cfg_test_spans`)."""
@@ -524,19 +597,22 @@ def classify(out, code, timed_out, name, mutated):
     site = panic_site(out, name)
     if site is None:
         return "INFRA_ERROR", "test failed without a panic of its thread"
-    path, line, _message = site
+    path, line, col, _message = site
     if code != 101:
         return "INFRA_ERROR", f"unexpected exit {code} (crash?)"
     if not path.startswith(f"{ENG}/"):
         return "INFRA_ERROR", f"panic outside macon-engine at {path}:{line}"
-    code_text = source_line(path, line).split("//")[0]
-    if DEBUG_ASSERT_RE.search(code_text):
+    macro = macro_at(path, line, col)
+    if macro == "debug_assert":
         return "DEBUG_ASSERT_GAP", f"debug_assert at {path}:{line} (not counted)"
-    if ASSERT_RE.search(code_text):
-        if in_test_code(path, line):
-            return "KILLED", f"assertion at {path}:{line}"
+    if macro != "assert":
+        text = source_line(path, line)
+        return "INFRA_ERROR", f"panic at {path}:{line}:{col} is not an assertion: {text[col - 1:].strip()[:80]}"
+    if not in_test_code(path, line):
         return "INFRA_ERROR", f"assertion outside test code at {path}:{line}"
-    return "INFRA_ERROR", f"panic at {path}:{line} is not an assertion: {code_text.strip()[:80]}"
+    if path not in assertion_files(name):
+        return "FOREIGN_ASSERT", f"assertion at {path}:{line} is not in the oracle's assertion files (not counted)"
+    return "KILLED", f"assertion at {path}:{line}"
 
 
 def platform_problem(name=os.name, has_killpg=hasattr(os, "killpg")):
@@ -592,7 +668,7 @@ def run(label, oracle, timeout, mutated, env):
              if l.startswith("MEASURED") or "panicked" in l or l.startswith("test result")
              or l.startswith("error") or "SKIPPED" in l]
     site = panic_site(out, oracle[1])
-    msg = site[2] if site else []
+    msg = site[3] if site else []
     print(f"--- {label} {oracle[1]}: exit {code}, ran={ran}, verdict={verdict} ({reason}), "
           f"{time.time() - started:.0f} s", flush=True)
     for l in lines[-6:]:
@@ -638,21 +714,37 @@ def select(only):
 
 
 def copy_tree(source, dest):
-    """Chép cây `source` vào `dest` (chưa tồn tại), bỏ `target` và `.git` ở mọi cấp."""
+    """Chép cây `source` vào `dest` (chưa tồn tại), bỏ `target` và `.git` ở mọi cấp. Symlink được giữ nguyên là liên kết;
+    `run_kit` từ chối điểm vá mà đường dẫn thật nằm ngoài bản chép (`inside_copy`)."""
     shutil.copytree(source, dest, ignore=shutil.ignore_patterns("target", ".git"), symlinks=True)
 
 
+def inside(path, root):
+    """Đường dẫn THẬT (`realpath`, đã giải mọi symlink, kể cả của thư mục cha) của `path` là `root` hay nằm dưới nó."""
+    real, base = os.path.realpath(path), os.path.realpath(root)
+    try:
+        return os.path.commonpath([real, base]) == base
+    except ValueError:  # hai ổ đĩa khác nhau (Windows)
+        return False
+
+
+def inside_copy(path, root):
+    """Điểm vá `path` (tương đối với bản chép `root`) ghi được mà không ra ngoài bản chép: đường dẫn thật nằm dưới `root`."""
+    return inside(os.path.join(root, path), root)
+
+
 def gate(table, full):
-    """(trạng thái, số đột biến KILLED, khoảng trống, sống sót) của bảng `[(mã, mô tả, [(oracle, loại)])]`. Đột biến
-    KILLED khi mọi oracle dự kiến của nó KILLED. Trạng thái 0 khi mọi lần chạy KILLED và (lượt đầy đủ, `full`) số đột
-    biến KILLED ≥ `GATE_KILLED`."""
+    """(trạng thái, đột biến KILLED, khoảng trống, sống sót, khẳng định ngoài tệp oracle) của bảng
+    `[(mã, mô tả, [(oracle, loại)])]`. Đột biến KILLED khi mọi oracle dự kiến của nó KILLED. Trạng thái 0 khi mọi lần chạy
+    KILLED và, CHỈ ở lượt đầy đủ (`full`), số đột biến KILLED ≥ `GATE_KILLED`; lượt `--only` không áp ngưỡng này."""
     killed = [mid for mid, _, results in table if results and all(v == "KILLED" for _, v in results)]
     gaps = [mid for mid, _, results in table if any(v == "DEBUG_ASSERT_GAP" for _, v in results)]
     survived = [mid for mid, _, results in table if any(v == "SURVIVED" for _, v in results)]
+    foreign = [mid for mid, _, results in table if any(v == "FOREIGN_ASSERT" for _, v in results)]
     status = 0 if all(v == "KILLED" for _, _, results in table for _, v in results) else 1
     if full and len(killed) < GATE_KILLED:
         status = 1
-    return status, killed, gaps, survived
+    return status, killed, gaps, survived, foreign
 
 
 def main(timeout, only=None, keep=False):
@@ -669,27 +761,55 @@ def main(timeout, only=None, keep=False):
         return 1
     sys.stdout.reconfigure(line_buffering=True)
     started = time.time()
-    # Nguồn là cây chứa kit (không phải thư mục hiện tại), để kit không bao giờ chép hay vá nhầm cây.
+    # Nguồn là cây chứa kit (không phải thư mục hiện tại), để kit không bao giờ chép hay vá nhầm cây. Thư mục tạm phải
+    # nằm NGOÀI cây đó (TMPDIR trong repo: bản chép chép cả chính nó, và cây gọi kit bị ghi).
+    base = tempfile.gettempdir()
+    if inside(base, REPO):
+        print(f"INFRA_ERROR: the temporary folder {base} is inside the repository {REPO}")
+        print("KIT_STATUS=1")
+        return 1
     cwd = os.getcwd()
     copy = tempfile.mkdtemp(prefix="wp-path-mut-")
+    if inside(copy, REPO):
+        os.rmdir(copy)
+        print(f"INFRA_ERROR: the temporary folder {copy} is inside the repository {REPO}")
+        print("KIT_STATUS=1")
+        return 1
     tree = os.path.join(copy, "tree")
     print(f"=== COPY {REPO} -> {tree} (target: {tree}/target)")
+    status = 1
     try:
         copy_tree(REPO, tree)
         os.chdir(tree)
-        return run_kit(mutants, oracles, timeout, child_env(os.path.join(tree, "target")), only is None, started)
+        status = run_kit(mutants, oracles, timeout, child_env(os.path.join(tree, "target")), only is None, started)
     finally:
         os.chdir(cwd)
         if keep:
             print(f"=== KEPT {copy}")
         else:
-            shutil.rmtree(copy, ignore_errors=True)
-            print(f"=== REMOVED {copy} (exists afterwards: {os.path.exists(copy)})")
+            try:
+                shutil.rmtree(copy)
+            except OSError as e:
+                print(f"CLEANUP_ERROR {copy}: {e}")
+            left = os.path.exists(copy)
+            print(f"=== REMOVED {copy} (exists afterwards: {left})")
+            if left:
+                # Sau `KIT_STATUS` của `run_kit`: dòng `KIT_STATUS` CUỐI của log là trạng thái của lượt.
+                print("KIT_STATUS=1 (cleanup failed)")
+                status = 1
+    return status
 
 
 def run_kit(mutants, oracles, timeout, env, full, started):
     """Lượt nền rồi từng đột biến, trong thư mục hiện tại (bản chép); trả `KIT_STATUS`."""
-    pristine = {path: read(path) for path in {p for _, _, _, patches, _ in mutants for p, _, _ in patches}}
+    root = os.getcwd()
+    sites = sorted({p for _, _, _, patches, _ in mutants for p, _, _ in patches})
+    escaped = [p for p in sites if not inside_copy(p, root)]
+    if escaped:
+        print(f"INFRA_ERROR: patch sites outside the copy (symlink?): {', '.join(escaped)}")
+        print("KIT_STATUS=1 (patch site outside the copy)")
+        return 1
+    pristine = {path: read(path) for path in sites}
     status = 0
     if not full:
         print(f"=== ONLY {','.join(m[0] for m in mutants)}")
@@ -741,9 +861,12 @@ def run_kit(mutants, oracles, timeout, env, full, started):
             counts[verdict] = counts.get(verdict, 0) + 1
             print(f"MUTANT {mid} | {desc} | {name} | {verdict}")
     print("COUNTS " + ", ".join(f"{v}={counts[v]}" for v in VERDICTS + ["PATCH_ERROR"] if v in counts))
-    status, killed, gaps, survived = gate(table, full)
+    status, killed, gaps, survived, foreign = gate(table, full)
+    runs = sum(len(results) for _, _, results in table)
     print(f"KILLED_MUTANTS={len(killed)}/{len(table)} (gate {GATE_KILLED}{'' if full else ', not applied with --only'})")
+    print(f"ORACLE_RUNS={counts.get('KILLED', 0)}/{runs} KILLED")
     print(f"DEBUG_ASSERT_GAPS={','.join(gaps) or '-'}")
+    print(f"FOREIGN_ASSERTS={','.join(foreign) or '-'}")
     print(f"SURVIVED_MUTANTS={','.join(survived) or '-'}")
     print(f"ELAPSED={time.time() - started:.0f} s")
     print(f"KIT_STATUS={status}")
@@ -754,15 +877,20 @@ HEAD_RE = re.compile(r"^--- (\S+) (\S+): exit (-?\d+), ran=(True|False), verdict
 
 
 def parse_log(path):
-    """Các khối của log: {(nhãn, tên test): (mã thoát, đã chạy, loại, lý do, giây, [dòng chi tiết])} và dòng
-    `KIT_STATUS`."""
-    blocks, status, key = {}, None, None
+    """Log của một lượt: `(khối, KIT_STATUS, khoá trùng, chọn)`. Khối: {(nhãn, tên test): (mã thoát, đã chạy, loại, lý do,
+    giây, [dòng chi tiết])} (khoá gặp lại thì giữ lần đầu, ghi vào khoá trùng); KIT_STATUS: dòng `KIT_STATUS=` CUỐI hay
+    None; chọn: mã của dòng `=== ONLY` (lượt `--only`) hay None (lượt đầy đủ)."""
+    blocks, status, dups, only, key = {}, None, [], None, None
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     for line in text.splitlines():
         m = HEAD_RE.match(line)
         if m:
             key = (m.group(1), m.group(2))
+            if key in blocks:
+                dups.append(key)
+                key = None
+                continue
             blocks[key] = (int(m.group(3)), m.group(4) == "True", m.group(5), m.group(6), int(m.group(7)), [])
         elif line.startswith("    ") and key:
             blocks[key][5].append(line[4:])
@@ -770,21 +898,73 @@ def parse_log(path):
             key = None
             if line.startswith("KIT_STATUS="):
                 status = line
-    return blocks, status
+            elif line.startswith("=== ONLY "):
+                only = only_ids(line[len("=== ONLY "):])
+    return blocks, status, dups, only
+
+
+def expected_runs(only):
+    """Tập khoá (nhãn, tên test) mà một lượt đủ của `select(only)` in: nền cho mỗi oracle, rồi mỗi oracle dự kiến của mỗi
+    đột biến."""
+    mutants, oracles = select(only)
+    return ({("BASE", name) for _, name in oracles}
+            | {(mid, name) for mid, _, _, _, predicted in mutants for _, name in predicted})
+
+
+def check_log(path):
+    """Log `path` đã parse, sau khi kiểm nó là log ĐỦ của một lượt: có dòng `KIT_STATUS` (lượt chạy tới cuối), không khoá
+    trùng, và đúng tập lần chạy dự kiến của tập đột biến của lượt (`expected_runs`; lượt đầy đủ hiện là 44 nền và 53 lần
+    chạy đột biến). ValueError nếu không."""
+    blocks, status, dups, only = parse_log(path)
+    problems = []
+    if status is None:
+        problems.append("no KIT_STATUS line (run cut short?)")
+    if dups:
+        problems.append(f"duplicate runs: {', '.join(f'{k[0]} {k[1]}' for k in dups[:5])}")
+    try:
+        want = expected_runs(only)
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
+    missing, extra = sorted(want - set(blocks)), sorted(set(blocks) - want)
+    if missing:
+        problems.append(f"{len(missing)} expected runs missing, first {missing[0][0]} {missing[0][1]}")
+    if extra:
+        problems.append(f"{len(extra)} unexpected runs, first {extra[0][0]} {extra[0][1]}")
+    if problems:
+        raise ValueError(f"{path}: " + "; ".join(problems))
+    return blocks, status, only
 
 
 def compare_logs(a, b):
-    """Dòng khác nhau giữa hai log về (loại, lý do) của mọi lần chạy (nền và đột biến); rỗng là tất định. Lý do gồm chỗ
-    panic (tệp:dòng), nên cùng loại mà đỏ ở khẳng định khác cũng là khác."""
-    left, _ = parse_log(a)
-    right, _ = parse_log(b)
+    """Dòng khác nhau giữa hai log về (loại, lý do) của mọi lần chạy (nền và đột biến) và về dòng `KIT_STATUS`; rỗng là
+    tất định. Lý do gồm chỗ panic (tệp:dòng), nên cùng loại mà đỏ ở khẳng định khác cũng là khác. ValueError nếu một log
+    không đủ (`check_log`) hay hai lượt chọn tập đột biến khác nhau (không so được)."""
+    left, left_status, left_only = check_log(a)
+    right, right_status, right_only = check_log(b)
+    if left_only != right_only:
+        raise ValueError(f"the runs select different mutants: {left_only or 'all'} != {right_only or 'all'}")
     diffs = []
-    for key in sorted(set(left) | set(right)):
-        x = left.get(key, (None, None, "KHÔNG CHẠY", "", 0, []))[2:4]
-        y = right.get(key, (None, None, "KHÔNG CHẠY", "", 0, []))[2:4]
+    for key in sorted(left):
+        x, y = left[key][2:4], right[key][2:4]
         if x != y:
             diffs.append(f"{key[0]} {key[1]}: {x} != {y}")
+    if left_status != right_status:
+        diffs.append(f"KIT_STATUS: {left_status} != {right_status}")
     return diffs
+
+
+def compare_command(a, b):
+    """`--compare a b`: in các dòng khác và `SAME=..`; mã 0 khi giống, 1 khi khác, 2 khi một log không so được."""
+    try:
+        differences = compare_logs(a, b)
+    except ValueError as e:
+        print(f"INVALID {e}")
+        print("SAME=unknown")
+        return 2
+    for d in differences:
+        print("DIFF " + d)
+    print(f"SAME={'yes' if not differences else 'no'} ({len(differences)} differences)")
+    return 1 if differences else 0
 
 
 def fenced(lines, lang=""):
@@ -794,7 +974,7 @@ def fenced(lines, lang=""):
 def report(path):
     """Markdown: bảng tóm tắt (mã, vùng, oracle, loại, chỗ panic), lượt nền, rồi từng đột biến với bản vá chính xác, lệnh và
     chi tiết ghi trong log `path`."""
-    blocks, status = parse_log(path)
+    blocks, status, _dups, _only = parse_log(path)
     counts = {}
     for (label, _), value in blocks.items():
         if label != "BASE":
@@ -868,9 +1048,5 @@ if __name__ == "__main__":
         sys.stdout.write(report(value))
         sys.exit(0)
     if command == "compare":
-        differences = compare_logs(*value)
-        for d in differences:
-            print("DIFF " + d)
-        print(f"SAME={'yes' if not differences else 'no'} ({len(differences)} differences)")
-        sys.exit(1 if differences else 0)
+        sys.exit(compare_command(*value))
     sys.exit(main(*value))
