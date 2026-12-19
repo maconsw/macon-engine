@@ -375,9 +375,19 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   attachment (`targets_created`, bộ đếm của WP-MSAA). Đột biến "cờ theo lớp chứa path trong list" (PL-38) cho pass gốc 1
   mẫu ở hai ca đầu ⇒ đỏ.
 - Target lớp luôn 1 mẫu. Pass 4 mẫu của lớp vẽ vào attachment rồi resolve vào target lớp (`Store::Discard` + resolve, K13).
-- Ghép trong pass cha có thể là 4 mẫu (cha có path). Quad ghép nguyên pixel nên cả bốn mẫu cùng giá trị, ảnh như 1 mẫu.
-  Ghép có hình: fragment chạy một lần mỗi pixel, mặt nạ tính trong shader. Lệch giữa 1 và 4 mẫu ở pass cha phải bằng 0
-  (test b6).
+- Ghép trong pass cha có thể là 4 mẫu (cha có path). Quad ghép nguyên pixel nên **độ phủ của quad** như nhau ở cả bốn
+  mẫu; ghép có hình: fragment chạy một lần mỗi pixel, mặt nạ tính trong shader. Điều đó chỉ cho "ảnh như 1 mẫu" khi **nền**
+  `B` của bốn mẫu như nhau. Ở pixel mép path của cha, bốn mẫu có nền khác nhau (path phủ một phần mẫu), và chính path
+  đã vẽ khác giữa 1 và 4 mẫu, nên không có khẳng định "lệch 0" ở đó. Hai test b6:
+  - `layer_parent_four_samples_equal_one`: cha có path đặt **tách** khỏi quad ghép (hộp bao path nới 1 px không giao `V`).
+    So 1 và 4 mẫu chỉ trên pixel ngoài hộp bao path nới 1 px: bằng từng byte. Pixel trong hộp đó không so ở test này.
+  - `layer_over_path_edge_four_samples`: quad ghép `o = 0,5` (nội dung đục mã nguyên) phủ mép path của cha, 4 mẫu. Oracle
+    riêng: độ phủ từng mẫu của path lấy từ tham chiếu 4 mẫu có sẵn (`graphics/golden_cpu.rs:508-525`, vị trí chuẩn; tiền
+    đề `standard_positions_match` như WP-PATH 3.14, trượt thì test báo `SKIPPED-CAPABILITY` theo WP-MSAA 3.9); mỗi mẫu
+    nền `B_s` = màu path hoặc nền, ghi 8 bit sRGB với tập làm tròn của 6.1, ghép `over(o · C, B_s)` mỗi mẫu; resolve lấy
+    **cả hai** cách (trung bình tuyến tính và trung bình mã sRGB, vì cách resolve của định dạng `*Srgb` chưa kiểm, 8.3);
+    khoảng = bao của mọi tổ hợp; cổng G-L2 `[lo − 1, hi + 1]`. Pixel không ở mép path trong cảnh này vẫn phải bằng ảnh
+    1 mẫu từng byte như test trên.
 - Không cấp được attachment cho pass lớp ⇒ hạ pass đó về 1 mẫu (`single_sample_plan` theo pass), `effects_degraded` như
   WP-MSAA.
 - Lỗi scissor của llvmpipe cũ (WP-MSAA 3.9, `msaa-scissor-leak`) áp cho clip trong lớp ở 4 mẫu: dùng cùng quy tắc bỏ
@@ -569,7 +579,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
 | **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); **công khai** `LayerShape`, `with_shape`, `shape` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
-| **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha lệch 0 | M |
+| **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
 | **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps` | I-L10 | L |
@@ -829,6 +839,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - `ε_q` của alpha; mô hình A.1 dùng `ε_q = 0,4` của kênh màu.
 - WebGPU có cấm viewport ra ngoài attachment không (C-L8): không dùng nên không chặn.
 - Blit lấy mẫu đúng một texel khi quad và uv nguyên (3.7): kiểm ở b4.
+- Resolve của attachment `*Srgb` trung bình trong tuyến tính hay trong mã sRGB (3.9): oracle b6 bao cả hai.
 - Lề 1 em có đủ cho mực của chữ (3.6).
 - Pool có bước bảo trì riêng không (3.8 bước 4).
 - Cách dùng chung bản ghi paint giữa primitive (3.10).
