@@ -74,6 +74,12 @@ const PER_RENDER: usize = COLS * ROWS;
 const CANVAS: Size = Size::new(TILE * COLS as f32, TILE * ROWS as f32);
 /// Số lần vẽ đầu của mỗi scale cũng vẽ ở `Msaa::Auto` (tập con: 64 ca mỗi scale).
 const AUTO_RENDERS: usize = 8;
+/// Số ca so ở `Msaa::Auto` mỗi scale.
+const AUTO_CASES: usize = if AUTO_RENDERS * PER_RENDER < CASES_PER_SCALE {
+    AUTO_RENDERS * PER_RENDER
+} else {
+    CASES_PER_SCALE
+};
 /// `τ_o` của Oracle 2 (6.4), px.
 const ORACLE_TOLERANCE: f64 = 0.01;
 /// Số mẫu Oracle 2 bốc ngẫu nhiên mỗi lưới (80 % ở 4 mẫu chuẩn, 20 % ở tâm).
@@ -107,7 +113,9 @@ const MODES: [Msaa; 3] = [Msaa::Off, Msaa::X4, Msaa::Auto];
 struct Tally {
     renders: usize,
     cases: usize,
-    /// Ca có ít nhất một pixel mực (phủ trong scissor) được so.
+    /// Ca có ít nhất một pixel mực được so: pixel mà **tham chiếu CPU** phủ bằng một mẫu của ca trong scissor của ca
+    /// ([`Reference::owners`]) và không bị loại. Đo độ phủ của tham chiếu được so, không đo mực trên ảnh GPU (ảnh GPU
+    /// thiếu mực ở pixel đó thì phép so đã đỏ).
     inked: usize,
     pixels: usize,
     compared: usize,
@@ -515,6 +523,32 @@ fn reproduce(scale_index: usize, culprit: Option<&Culprit>) -> String {
     )
 }
 
+/// `(pixel mực, pixel mực được so)` của từng ô: pixel mà tham chiếu phủ bằng một mẫu của ca ô đó trong scissor của ca
+/// (`owners`), và trong số đó pixel không bị loại (`excluded`).
+fn case_ink(owners: &[u8], excluded: &[bool]) -> [(usize, usize); PER_RENDER] {
+    let mut ink = [(0, 0); PER_RENDER];
+    for (&o, &skip) in owners.iter().zip(excluded) {
+        for (slot, (px, compared)) in ink.iter_mut().enumerate() {
+            if o & (1 << slot) != 0 {
+                *px += 1;
+                *compared += usize::from(!skip);
+            }
+        }
+    }
+    ink
+}
+
+/// Kết luận về mực của một ca khi chạy riêng (review pathb7-r3 mục 1): `inked` (có pixel mực được so), `no-ink` (tham
+/// chiếu không phủ mẫu nào của ca trong scissor: ca rỗng hợp lệ, vd. hình nhỏ hơn mẫu hay scissor rỗng; chỉ nền được so)
+/// hay `ink-all-excluded` (có mực nhưng mọi pixel mực bị loại: lần chạy này không kiểm được mực của ca).
+fn ink_status((pixels, compared): (usize, usize)) -> &'static str {
+    match (pixels, compared) {
+        (0, _) => "no-ink",
+        (_, 0) => "ink-all-excluded",
+        _ => "inked",
+    }
+}
+
 /// Oracle 1 và bộ đếm trong khung (Oracle 3) của scale thứ `scale_index` (một test mỗi scale để thư viện chạy song song
 /// phần CPU; khoá GPU tuần tự hoá phần vẽ). `selected`: chỉ vẽ ca này ([`random_selected_case`]); `None`: mọi ca.
 fn run_scale(scale_index: usize, selected: Option<usize>) {
@@ -621,6 +655,15 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
             let refr = &references[usize::from(m > 0)];
             let leak = if leaks[m] { &zone } else { &clean };
             let judged = judge(refr, &pixels(image), leak);
+            // Ảnh không có pixel nào được so là đỏ, kể cả khi chạy một ca (review pathb7-r3 mục 1): mọi pixel bị loại
+            // thì "0 pixel ngoài dung sai" không nói gì.
+            assert!(
+                judged.comparison.compared > 0,
+                "path-random {name} {:?} render {render}: không pixel nào được so ({} bị loại); ca {drawn:?}\n{}",
+                MODES[m],
+                judged.comparison.excluded,
+                reproduce(scale_index, Some(&culprit_of(&drawn)))
+            );
             let t = &mut tally[m];
             t.renders += 1;
             t.cases += cases.len();
@@ -636,16 +679,20 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
             let (bad, near) = refr.frame.uncertain_counts();
             t.uncertain_samples += bad;
             t.near_samples += near;
-            let mut inked = [false; PER_RENDER];
-            for (i, &owners) in refr.owners.iter().enumerate() {
-                if owners != 0 && !judged.excluded[i] {
-                    for (slot, hit) in inked.iter_mut().enumerate() {
-                        *hit |= owners & (1 << slot) != 0;
-                    }
-                }
-            }
+            let ink = case_ink(&refr.owners, &judged.excluded);
             for case in &cases {
-                t.inked += usize::from(inked[case.slot()]);
+                let (px, compared) = ink[case.slot()];
+                t.inked += usize::from(compared > 0);
+                if selected.is_some() {
+                    // Chạy một ca: nói rõ mực của ca có được so không (ca rỗng hợp lệ khác ca bị loại hết).
+                    eprintln!(
+                        "MEASURED path-random-selected-ink scale={name} case={} mode={:?} ink_px={px} \
+                         ink_compared_px={compared} status={}",
+                        case.index,
+                        MODES[m],
+                        ink_status((px, compared))
+                    );
+                }
                 let (bad, near) = refr.uncertain[case.slot()];
                 t.note_case((bad, near, scale_index, case.index));
             }
@@ -763,7 +810,14 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
         reproduce(scale_index, first_bad.as_ref())
     );
     if selected.is_none() {
-        for (m, t) in tally.iter().enumerate().take(2) {
+        // Số ca đúng từng chế độ (review pathb7-r3 mục 2: bớt lần vẽ `Auto` phải đỏ), rồi độ phủ mực riêng từng chế độ,
+        // cả `Auto`.
+        assert_eq!(
+            [tally[0].cases, tally[1].cases, tally[2].cases],
+            [CASES_PER_SCALE, CASES_PER_SCALE, AUTO_CASES],
+            "{name}: số ca đã so (Off, X4, Auto)"
+        );
+        for (m, t) in tally.iter().enumerate() {
             assert!(
                 t.inked * 100 >= t.cases * MIN_INKED_PERCENT,
                 "{name} {:?}: chỉ {}/{} ca có pixel mực được so (seed 0x{SEED:x})",
@@ -772,9 +826,6 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
                 t.cases
             );
         }
-        assert_eq!(tally[0].cases, CASES_PER_SCALE, "{name}: số ca Off");
-        assert_eq!(tally[1].cases, CASES_PER_SCALE, "{name}: số ca X4");
-        assert!(tally[2].cases > 0, "{name}: tập con Auto");
     }
 }
 
@@ -1338,6 +1389,25 @@ fn render_errors_carry_the_drawing_context() {
         );
     }
     assert!(text.contains(&repro_scale(1)), "{text}");
+}
+
+/// Mực của từng ca (review pathb7-r3 mục 1): pixel mực của một ô là pixel tham chiếu phủ bằng mẫu của ca ô đó; pixel mực
+/// được so là pixel mực không bị loại. Khi chạy một ca, ca không có mực (rỗng hợp lệ) khác ca có mực mà mọi pixel mực bị
+/// loại. Không GPU.
+#[test]
+fn case_ink_tells_an_empty_case_from_a_masked_one() {
+    // Ô 0 phủ hai pixel (một bị loại), ô 5 chung pixel bị loại với ô 0, ô 2 phủ một pixel bị loại, ô 1 không phủ gì.
+    let owners = [0b0000_0001, 0b0010_0001, 0b0000_0100, 0];
+    let excluded = [false, true, true, false];
+    let ink = case_ink(&owners, &excluded);
+    assert_eq!(
+        [ink[0], ink[1], ink[2], ink[5]],
+        [(2, 1), (0, 0), (1, 0), (1, 0)]
+    );
+    assert_eq!(ink_status(ink[0]), "inked");
+    assert_eq!(ink_status(ink[1]), "no-ink");
+    assert_eq!(ink_status(ink[2]), "ink-all-excluded");
+    assert_eq!(ink_status(ink[5]), "ink-all-excluded");
 }
 
 /// Số mẫu không chắc và gần cạnh biên của một ca đếm mỗi mẫu một lần dù nhiều lớp của ca cùng đánh dấu nó (review
