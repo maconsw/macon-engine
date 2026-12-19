@@ -619,7 +619,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 22)
+### 6.5 Kit đột biến (≥ 15; dự kiến 28)
 
 Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
 lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
