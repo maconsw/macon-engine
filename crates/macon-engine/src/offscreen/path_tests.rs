@@ -1607,9 +1607,9 @@ mod random {
     //! loại gộp, tỉ lệ lớn nhất của một ca và số pixel chỉ qua nhờ khoảng trộn. Không khẳng định gì về cách bộ raster làm
     //! tròn ngoài mẫu chuẩn (tiền đề 3.14 dò trên chính device trước khi so).
     //!
-    //! **Phát hiện b7 về mô hình 3.14** (mục 10 b7, chờ PM): pixel đỏ duy nhất của Oracle 1 trên home1 là pixel có mẫu cách
-    //! dưới 1 nút một cạnh biên có đầu mút **ngoài đích**. Chúng được khẳng định đúng tập [`KNOWN_LEAVING_EDGE_PIXELS`] trên
-    //! adapter đã đo; pixel đỏ lớp khác đỏ ở mọi adapter. Không pixel nào bị loại trước khi so.
+    //! **Cắt theo khối cắt** (3.14, b7 fix1): trước khi so, phép dò [`leaving::clipping_on`] vẽ tam giác có đỉnh ngoài đích
+    //! trên chính device và chọn mô hình tham chiếu khớp (`path_ref::Clipping`): llvmpipe cắt tam giác theo viewport rồi
+    //! snap đỉnh mới, nên tham chiếu cắt như vậy. Không có ngoại lệ theo adapter: mọi pixel ngoài dung sai đều đỏ (G-1/G-2).
     //!
     //! **Oracle 3** (3.15) trong khung: mỗi `render` cộng `paths_dropped` đúng số lớp sai của list, các bộ đếm khác 0.
     //!
@@ -1633,6 +1633,8 @@ mod random {
     use crate::graphics::path::{LineCap, LineJoin};
     use crate::offscreen::msaa_budget_tests::START;
     use crate::offscreen::msaa_tests::probe;
+
+    mod leaving;
 
     /// Hạt giống của bộ sinh (in ở đầu mỗi test và trong mọi thông báo đỏ).
     pub(super) const SEED: u64 = 0x5eed_b007_0064_2000;
@@ -1665,8 +1667,8 @@ mod random {
     /// Số dòng chi tiết tối đa khi đỏ.
     const DETAIL_LINES: usize = 60;
     /// Số pixel đỏ tối đa được phân loại (khoảng cách tới cạnh biên, đắt) mỗi scale; pixel đỏ sau đó vẫn đỏ, chỉ không phân
-    /// loại. Giữ test đỏ nhanh (dưới hạn watchdog, có thông báo) khi lỗi thô làm đỏ hàng trăm nghìn pixel; trên home1 lượt
-    /// xanh có 42 pixel đỏ đã ghi trên cả bốn scale.
+    /// loại. Giữ test đỏ nhanh (dưới hạn watchdog, có thông báo) khi lỗi thô làm đỏ hàng trăm nghìn pixel; lượt xanh có 0
+    /// pixel đỏ.
     const CLASSIFY_LIMIT: usize = 2_000;
 
     /// PRNG tất định (xorshift64*), như các test ngẫu nhiên khác của crate.
@@ -2516,7 +2518,13 @@ mod random {
         scissor: Option<[i64; 4]>,
     }
 
-    fn place(cases: &[Case], scale: f32, target: Target) -> Vec<Placed> {
+    /// Lớp hợp lệ của `cases` trên đích, raster theo mô hình cắt `clipping` của adapter ([`leaving::clipping_on`]).
+    fn place(
+        cases: &[Case],
+        scale: f32,
+        target: Target,
+        clipping: path_ref::Clipping,
+    ) -> Vec<Placed> {
         let mut placed = Vec::new();
         for case in cases {
             let scissor = scissor(&case.clips, scale, (target.width, target.height));
@@ -2529,7 +2537,13 @@ mod random {
                 });
                 placed.push(Placed {
                     slot: case.slot(),
-                    raster: path_ref::path_raster(&mesh, layer.offset, scale, target),
+                    raster: path_ref::path_raster_clipped(
+                        &mesh,
+                        layer.offset,
+                        scale,
+                        target,
+                        clipping,
+                    ),
                     color: layer.color,
                     paint: layer.paint.clone(),
                     offset: layer.offset,
@@ -2999,106 +3013,6 @@ mod random {
         }
     }
 
-    /// Adapter đã đo tập [`KNOWN_LEAVING_EDGE_PIXELS`] (home1).
-    const MEASURED_ADAPTER: &str = "llvmpipe (LLVM 15.0.7, 256 bits)";
-
-    /// Pixel đỏ của Oracle 1 đã ghi ở mục 10 b7 (phát hiện về mô hình 3.14, chờ PM): mọi pixel có một mẫu cách một **cạnh biên
-    /// có đầu mút ngoài đích** dưới 1 nút (1/256 px), và GPU phủ mẫu đó khác tham chiếu. `(chỉ số scale, chế độ 0 Off / 1 X4
-    /// / 2 Auto, render, x, y)`, đo trên [`MEASURED_ADAPTER`]. Tập đúng, không nới.
-    const KNOWN_LEAVING_EDGE_PIXELS: [(usize, usize, usize, u32, u32); 42] = [
-        (0, 0, 14, 86, 60),
-        (0, 0, 17, 123, 6),
-        (0, 0, 31, 49, 4),
-        (0, 0, 31, 94, 15),
-        (0, 1, 14, 1, 23),
-        (0, 1, 17, 127, 5),
-        (0, 1, 29, 2, 43),
-        (0, 1, 29, 39, 20),
-        (0, 1, 39, 5, 55),
-        (0, 1, 59, 6, 48),
-        (1, 0, 40, 159, 35),
-        (1, 0, 40, 159, 66),
-        (1, 1, 8, 97, 0),
-        (1, 1, 26, 148, 79),
-        (1, 1, 47, 2, 25),
-        (1, 1, 47, 18, 4),
-        (1, 1, 48, 20, 75),
-        (2, 0, 3, 191, 32),
-        (2, 0, 16, 189, 82),
-        (2, 0, 38, 147, 1),
-        (2, 0, 47, 134, 51),
-        (2, 0, 50, 121, 43),
-        (2, 0, 52, 17, 27),
-        (2, 1, 10, 180, 93),
-        (2, 1, 18, 0, 35),
-        (2, 1, 18, 35, 34),
-        (2, 1, 23, 24, 64),
-        (2, 1, 25, 125, 25),
-        (2, 1, 25, 153, 66),
-        (2, 1, 28, 190, 13),
-        (2, 1, 32, 5, 7),
-        (2, 1, 32, 16, 17),
-        (2, 1, 33, 125, 80),
-        (2, 1, 40, 119, 59),
-        (2, 1, 40, 122, 87),
-        (2, 1, 46, 99, 76),
-        (2, 1, 46, 107, 94),
-        (2, 1, 47, 51, 11),
-        (3, 0, 0, 135, 1),
-        (3, 1, 24, 255, 38),
-        (3, 1, 33, 201, 4),
-        (3, 1, 50, 148, 4),
-    ];
-
-    /// Pixel đỏ lớp "cạnh ra ngoài đích" của một scale: trên [`MEASURED_ADAPTER`] phải đúng tập
-    /// [`KNOWN_LEAVING_EDGE_PIXELS`] (thêm hay thiếu một pixel đều đỏ); adapter khác chưa đo tập này nên chỉ in, mỗi test đúng
-    /// một dòng `UNMEASURED-MODEL-GAP`. Pixel đỏ lớp khác luôn đỏ ở mọi adapter (không qua hàm này).
-    fn check_leaving_edge(
-        test: &str,
-        adapter: &str,
-        scale_index: usize,
-        found: &[(usize, usize, usize, u32, u32)],
-        lines: &[String],
-        problems: &mut Vec<String>,
-    ) {
-        let mut found = found.to_vec();
-        found.sort_unstable();
-        let mut known: Vec<_> = KNOWN_LEAVING_EDGE_PIXELS
-            .iter()
-            .copied()
-            .filter(|k| k.0 == scale_index)
-            .collect();
-        known.sort_unstable();
-        eprintln!(
-            "MEASURED path-random-leaving-edge test={test} adapter=\"{adapter}\" pixels={} {found:?}",
-            found.len()
-        );
-        if adapter == MEASURED_ADAPTER {
-            if found != known {
-                problems.push(format!(
-                    "pixel lớp \"cạnh ra ngoài đích\" khác tập đã ghi: thêm {:?}, thiếu {:?}\n{}",
-                    found
-                        .iter()
-                        .filter(|f| !known.contains(f))
-                        .collect::<Vec<_>>(),
-                    known
-                        .iter()
-                        .filter(|k| !found.contains(k))
-                        .collect::<Vec<_>>(),
-                    lines.join("\n")
-                ));
-            }
-        } else if !found.is_empty() {
-            eprintln!(
-                "UNMEASURED-MODEL-GAP: path-leaving-edge test=offscreen::path_tests::random::{test} adapter=\"{adapter}\" \
-                 pixels={} not asserted: every one has a sample < 1/256 px from a boundary edge with an endpoint outside \
-                 the target (WP-PATH 10 b7); the exact set is recorded only for \"{MEASURED_ADAPTER}\"; every other \
-                 failing pixel is still red",
-                found.len()
-            );
-        }
-    }
-
     /// Lệnh tái hiện một ca.
     fn repro(test: &str, scale_index: usize, index: usize) -> String {
         format!(
@@ -3126,6 +3040,8 @@ mod random {
         }
         require_standard_positions(&renderers[1], Msaa::X4);
         require_standard_positions(&renderers[2], Msaa::Auto);
+        // Tiền đề mới của 3.14 (b7 fix1): adapter cắt tam giác theo khối cắt hay không, dò trên chính device.
+        let clipping = leaving::clipping_on(&mut renderers);
         let leaks = [
             false,
             scissor_leaks(&renderers[1], Msaa::X4),
@@ -3144,9 +3060,6 @@ mod random {
         let (mut classified, mut unclassified) = (0_usize, 0_usize);
         // Thời gian (giây) của ba phần: vẽ GPU (gồm chờ khoá), dựng tham chiếu, so.
         let mut seconds = [0.0_f64; 3];
-        // Pixel đỏ có mẫu cách cạnh biên ra ngoài đích < 1 nút: `(scale, chế độ, render, x, y)` và dòng chi tiết.
-        let mut leaving_edge: Vec<(usize, usize, usize, u32, u32)> = Vec::new();
-        let mut leaving_lines: Vec<String> = Vec::new();
         let indices: Vec<usize> = (0..CASES_PER_SCALE).collect();
         for (render, chunk) in indices.chunks(PER_RENDER).enumerate() {
             let cases: Vec<Case> = chunk
@@ -3191,7 +3104,7 @@ mod random {
             seconds[0] += phase.elapsed().as_secs_f64();
             let phase = Instant::now();
             let target = Target::new(images[0].width, images[0].height);
-            let placed = place(&cases, scale, target);
+            let placed = place(&cases, scale, target, clipping);
             let scissors: Vec<[i64; 4]> = cases
                 .iter()
                 .filter(|c| !c.clips.is_empty())
@@ -3273,11 +3186,7 @@ mod random {
                          trong đích {inside:.3} nút",
                         MODES[m]
                     );
-                    if class == 0 && only.is_none() {
-                        // Lớp đã ghi ở mục 10 b7: so cả tập sau vòng lặp, không bỏ qua từng pixel.
-                        leaving_edge.push((scale_index, m, render, x, y));
-                        leaving_lines.push(line);
-                    } else if problems.len() < DETAIL_LINES {
+                    if problems.len() < DETAIL_LINES {
                         problems.push(line);
                     } else {
                         problems.push(String::new());
@@ -3285,16 +3194,6 @@ mod random {
                 }
             }
             seconds[2] += phase.elapsed().as_secs_f64();
-        }
-        if only.is_none() {
-            check_leaving_edge(
-                test,
-                renderers[0].adapter_name(),
-                scale_index,
-                &leaving_edge,
-                &leaving_lines,
-                &mut problems,
-            );
         }
         if leaks[1] || leaks[2] {
             eprintln!(

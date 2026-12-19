@@ -299,6 +299,49 @@ impl Raster {
         Self::from_pixels(&positions, &mesh.indices, target)
     }
 
+    /// Như [`Raster::from_pixels`], rồi đưa mọi tam giác có đỉnh ngoài khối cắt NDC `|x|, |y| ≤ 1` qua `clipping` (b7 fix1,
+    /// 3.14): tam giác nằm hẳn ngoài một mặt bị bỏ, tam giác cắt qua mặt thành đa giác (Sutherland–Hodgman, mặt `x ≤ 1`,
+    /// `x ≥ −1`, `y ≤ 1`, `y ≥ −1` theo thứ tự đó) rồi quạt từ đỉnh đầu. Đỉnh mới: giao điểm tính từ đỉnh ngoài về đỉnh
+    /// trong (`out + t × (in − out)`, `t = dp_out / (dp_out − dp_in)`), đổi về pixel, snap như đỉnh gốc; cùng cạnh cắt
+    /// cùng mặt cho cùng một đỉnh mới (chung chỉ số). Đỉnh mới **không chắc** khi một toạ độ cách điểm giữa hai nút ít hơn
+    /// [`CLIP_SLACK`] × `max(|toạ độ| của nó và hai đỉnh cha, W, H)`: cận sai số `f32` của phép giao, không phải của phép
+    /// đổi viewport.
+    pub(crate) fn from_pixels_clipped(
+        positions: &[[f64; 2]],
+        indices: &[u32],
+        target: Target,
+        clipping: Clipping,
+    ) -> Self {
+        let mut raster = Self::from_pixels(positions, indices, target);
+        if clipping == Clipping::None {
+            return raster;
+        }
+        let ndc: Vec<[f32; 2]> = positions.iter().map(|&p| to_ndc(p, target)).collect();
+        let size = ndc
+            .iter()
+            .map(|&v| {
+                let q = ndc_to_pixel(v, target);
+                q[0].abs().max(q[1].abs())
+            })
+            .collect();
+        let mut clipper = Clipper {
+            clipping,
+            target,
+            exact: ndc.iter().map(|v| v.map(f64::from)).collect(),
+            ndc,
+            size,
+            raster: &mut raster,
+            shared: BTreeMap::new(),
+        };
+        let mut triangles = Vec::new();
+        for tri in indices.as_chunks::<3>().0 {
+            clipper.triangle(*tri, &mut triangles);
+        }
+        raster.triangles = triangles;
+        raster.edges = classify(&raster.vertices, &raster.triangles);
+        raster
+    }
+
     pub(crate) fn target(&self) -> Target {
         self.target
     }
@@ -454,6 +497,159 @@ fn classify(vertices: &[[i64; 2]], triangles: &[[u32; 3]]) -> Vec<Edge> {
             Edge { a, b, kind }
         })
         .collect()
+}
+
+/// Cách đưa tam giác có đỉnh ngoài khối cắt NDC `|x|, |y| ≤ 1` (đích, vì viewport là cả đích) vào raster (b7 fix1,
+/// `changes/WP-PATH.md` mục 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Clipping {
+    /// Rasterize cả tam giác, đỉnh ngoài đích snap như đỉnh trong (mô hình b1; adapter không cắt trong miền của bộ ngẫu
+    /// nhiên, vd. có guard band).
+    None,
+    /// Cắt theo bốn mặt của khối cắt; giao điểm tính bằng `f64` từ NDC `f32` của đỉnh, đổi về pixel bằng `f64`. Mô hình
+    /// của Oracle 1 trên adapter mà phép dò thấy cắt (llvmpipe, mục 10 b7 fix1).
+    Exact,
+    /// Như [`Clipping::Exact`] nhưng mọi phép tính bằng `f32` theo thứ tự: `dp = (a·x + b·y) + 1` với mặt `(a, b)`,
+    /// `t`, `out + t × (in − out)`, pixel `x × (W/2) + W/2` và `y × (−H/2) + H/2` (viewport lật y). Chỉ để đối chiếu
+    /// (thí nghiệm H2): cho cùng kết quả với `Exact` trên 2.000 ca.
+    Float,
+}
+
+/// Cận tương đối của sai số khi GPU tính đỉnh mới của phép cắt bằng `f32` (3.14, b7 fix1): `2^−19`. Chuỗi `dp` (1 làm
+/// tròn mỗi đầu), `dp_out − dp_in` (1, không triệt tiêu vì hai dấu ngược nhau), `t` (1), `in − out` (1), `t × (…)` (1),
+/// `out + …` (1), rồi `× W/2` và `+ W/2` (2): lệch so với giao điểm chính xác ≤ `6u·|in − out| + 3u·M ≤ 15u·M` px với
+/// `u = 2^−24` và `M = max(|toạ độ| của hai đỉnh cha và đỉnh mới, W, H)` (vì `|in − out| ≤ 2M`); `15u < 2^−20`, nhân 2
+/// dự phòng như `δ` của đỉnh gốc.
+pub(crate) const CLIP_SLACK: f64 = 1.0 / (1u64 << 19) as f64;
+
+/// Mặt cắt `(a, b)`: điểm NDC `(x, y)` (w = 1) ở trong khi `a·x + b·y + 1 ≥ 0`.
+const CLIP_PLANES: [(f32, f32); 4] = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)];
+
+/// Trạng thái cắt của [`Raster::from_pixels_clipped`]: NDC của mọi đỉnh (gốc và mới), đỉnh mới ghi thẳng vào raster.
+struct Clipper<'a> {
+    clipping: Clipping,
+    target: Target,
+    ndc: Vec<[f32; 2]>,
+    exact: Vec<[f64; 2]>,
+    /// `max(|x|, |y|)` (px) của từng đỉnh và mọi đỉnh cha của nó: thang của sai số phép giao.
+    size: Vec<f64>,
+    raster: &'a mut Raster,
+    /// Đỉnh mới theo `(mặt, đỉnh ngoài, đỉnh trong)`.
+    shared: BTreeMap<(usize, u32, u32), u32>,
+}
+
+impl Clipper<'_> {
+    /// `dp` của đỉnh `v` với mặt `k`: âm là ngoài.
+    fn dp(&self, k: usize, v: u32) -> f64 {
+        let (a, b) = CLIP_PLANES[k];
+        match self.clipping {
+            Clipping::Float => {
+                let [x, y] = self.ndc[v as usize];
+                f64::from((a * x + b * y) + 1.0)
+            }
+            _ => {
+                let [x, y] = self.exact[v as usize];
+                f64::from(a) * x + f64::from(b) * y + 1.0
+            }
+        }
+    }
+
+    fn outcode(&self, v: u32) -> u8 {
+        (0..4).fold(0, |m, k| m | (u8::from(self.dp(k, v) < 0.0) << k))
+    }
+
+    /// Đỉnh mới trên mặt `k` giữa đỉnh ngoài `out` và đỉnh trong `inn` (`dp` của chúng `d_out < 0 ≤ d_in` hay ngược lại
+    /// theo luật dấu của bộ cắt).
+    fn intersect(&mut self, k: usize, out: u32, inn: u32, d_out: f64, d_in: f64) -> u32 {
+        if let Some(&v) = self.shared.get(&(k, out, inn)) {
+            return v;
+        }
+        let (w, h) = (f64::from(self.target.width), f64::from(self.target.height));
+        let (ndc, exact, pixel) = match self.clipping {
+            Clipping::Float => {
+                let t = (d_out as f32) / ((d_out as f32) - (d_in as f32));
+                let (o, i) = (self.ndc[out as usize], self.ndc[inn as usize]);
+                let p = [o[0] + t * (i[0] - o[0]), o[1] + t * (i[1] - o[1])];
+                let (sx, sy) = (
+                    self.target.width as f32 * 0.5,
+                    self.target.height as f32 * 0.5,
+                );
+                let q = [p[0] * sx + sx, p[1] * -sy + sy];
+                (p, p.map(f64::from), q.map(f64::from))
+            }
+            _ => {
+                let t = d_out / (d_out - d_in);
+                let (o, i) = (self.exact[out as usize], self.exact[inn as usize]);
+                let p = [o[0] + t * (i[0] - o[0]), o[1] + t * (i[1] - o[1])];
+                (
+                    p.map(|c| c as f32),
+                    p,
+                    [(p[0] + 1.0) * 0.5 * w, (1.0 - p[1]) * 0.5 * h],
+                )
+            }
+        };
+        let size = self.size[out as usize]
+            .max(self.size[inn as usize])
+            .max(pixel[0].abs())
+            .max(pixel[1].abs());
+        let slack = CLIP_SLACK * size.max(w).max(h);
+        let raster = &mut *self.raster;
+        let v = raster.vertices.len() as u32;
+        raster.vertices.push([snap(pixel[0]), snap(pixel[1])]);
+        raster
+            .unsure
+            .push(near_half_node(pixel[0], slack) || near_half_node(pixel[1], slack));
+        raster
+            .reach
+            .push(std::f64::consts::SQRT_2 * (1.0 + slack * NODES as f64).floor());
+        self.ndc.push(ndc);
+        self.exact.push(exact);
+        self.size.push(size);
+        self.shared.insert((k, out, inn), v);
+        v
+    }
+
+    /// Cắt tam giác `tri` và nối các tam giác kết quả vào `out`.
+    fn triangle(&mut self, tri: [u32; 3], out: &mut Vec<[u32; 3]>) {
+        let codes = tri.map(|v| self.outcode(v));
+        let any = codes[0] | codes[1] | codes[2];
+        if any == 0 {
+            out.push(tri);
+            return;
+        }
+        if codes[0] & codes[1] & codes[2] != 0 {
+            return;
+        }
+        let mut poly = tri.to_vec();
+        for k in (0..4).filter(|k| any & (1 << k) != 0) {
+            let n = poly.len();
+            if n < 3 {
+                return;
+            }
+            let mut next = Vec::with_capacity(n + 1);
+            let (mut prev, mut d_prev) = (poly[0], self.dp(k, poly[0]));
+            for i in 1..=n {
+                let v = poly[i % n];
+                let d = self.dp(k, v);
+                if d_prev >= 0.0 {
+                    next.push(prev);
+                }
+                if d * d_prev <= 0.0 && d - d_prev != 0.0 {
+                    let new = if d < 0.0 {
+                        self.intersect(k, v, prev, d, d_prev)
+                    } else {
+                        self.intersect(k, prev, v, d_prev, d)
+                    };
+                    next.push(new);
+                }
+                (prev, d_prev) = (v, d);
+            }
+            poly = next;
+        }
+        for i in 2..poly.len() {
+            out.push([poly[0], poly[i - 1], poly[i]]);
+        }
+    }
 }
 
 /// Cách làm tròn khi lưu một kênh 8 bit.
@@ -1227,13 +1423,24 @@ pub(crate) fn paint_cells_frame(scale: f32, mode: Mode) -> (Frame, Vec<bool>) {
 /// Raster của lưới `mesh` (pixel vật lý, `offset = 0`) dịch theo `offset` (dp) đúng như bộ vẽ: `offset_pixels` (`f64`,
 /// bội 1/256 px), rồi NDC `f32`.
 pub(crate) fn path_raster(mesh: &Mesh, offset: Point, scale: f32, target: Target) -> Raster {
+    path_raster_clipped(mesh, offset, scale, target, Clipping::None)
+}
+
+/// Như [`path_raster`], với mô hình cắt `clipping` cho tam giác có đỉnh ngoài khối cắt.
+pub(crate) fn path_raster_clipped(
+    mesh: &Mesh,
+    offset: Point,
+    scale: f32,
+    target: Target,
+    clipping: Clipping,
+) -> Raster {
     let [ox, oy] = offset_pixels(offset, scale);
     let positions: Vec<[f64; 2]> = mesh
         .positions
         .iter()
         .map(|q| [f64::from(q[0]) + ox, f64::from(q[1]) + oy])
         .collect();
-    Raster::from_pixels(&positions, &mesh.indices, target)
+    Raster::from_pixels_clipped(&positions, &mesh.indices, target, clipping)
 }
 
 /// Đánh dấu vào `mask` mọi pixel mà `raster` phủ (ở `mode`) và có tâm gần điểm gián đoạn của `paint` (hệ của path).
