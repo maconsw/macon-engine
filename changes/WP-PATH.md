@@ -3272,6 +3272,73 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     ở đó; Oracle 1 dựa vào mẫu không chắc); mã Mesa của bước cắt không đọc được (mô hình rút từ số đo, không từ mã nguồn);
     C1 ở bốn test Oracle 1 dừng ở `panic!` của phép dò, không ở `assert*!`; thời gian trên CI của bước lib `gpu-linux`
     (home1 thêm khoảng 60 s mỗi test). Các mục "chưa kiểm" của b7 vẫn còn, trừ tập pixel cạnh ra ngoài đích (đã giải).
+- 2026-12-19, **b7 fix2: bỏ `#[ignore]` của phép quét, `assert!` trong phép dò, dòng kết luận của phép dò; chỉ test.**
+  Nhánh `feat/wp-path-b7` tiếp `b11365b`, chưa push. Chỉ đổi `random/leaving.rs` (cộng CODEMAP); mã sản phẩm không đổi,
+  không golden mới, không đổi `ci.yml`, Cargo, deny, `rust-toolchain.toml`.
+  - **Mục 1. Bỏ phép quét `leaving_edge_distance_sweep` (`#[ignore]`, chẩn đoán tạm của fix1).** Xoá test, `SWEEP`,
+    `SWEEP_TRIANGLES`, `SWEEP_CONTROL_MAX` và tham số `dy` của `triangle_list` (chỉ đối chứng của phép quét dùng). Giữ
+    `leaving_triangle`, `quarter`, `frame_of`, `gpu_pixels`, `MODELS`: phép dò và ca tối giản dùng chúng. H3
+    (`product_vertices_equal_reference_ndc`) không dùng hàm nào của phép quét; không có phần chung nào phải tách. Số đo
+    của phép quét ở mục b7 fix1 (bảng H1) không đổi. Số `ignored` của cổng: 33 (fix1) → **32**, như b7.
+  - **Cách tái hiện phép quét H1** (dựng lại thành test tạm khi cần, không commit; mã gốc ở `random/leaving.rs` của
+    commit `b11365b`):
+    - Hai renderer `Msaa::Off` và `Msaa::X4` (`renderer_at`, `prefer_software`); đích 128 × 128, scale 1, nền
+      `BACKGROUND`. Tham chiếu: `frame_of(list, 1.0, target, mode, clipping)` với `Mode::Aliased`/`Mode::Msaa4`, so bằng
+      `Frame::compare` với ảnh GPU.
+    - d (px trên mép trên) ∈ {0,5; 2; 10; 100; 1.000}; 150 tam giác mỗi d; hạt `Rng::new(0x5eed_b007_f1c0_0000 ^
+      d.to_bits())` (PRNG của `random/generator.rs`), một luồng cho cả hai chế độ (mỗi tam giác vẽ ở `Off` rồi `X4`).
+    - `leaving_triangle(rng, d)`: rút theo thứ tự `a.x`, `a.y`, `b.x`, `b.y`, `apex.x`; `a`, `b` =
+      (`quarter(U[8, 120))`, `quarter(U[24, 120))`), đỉnh thứ ba = (`quarter(U[8, 120))`, `quarter(−d)`), với
+      `quarter(v) = (⌊256·v⌋ + 0,25)/256` (cách nút và điểm giữa hai nút đúng 1/4 nút). Tô `FillRule::NonZero`, mực
+      `golden_cpu::PATH_INK`, `polygon` ba đỉnh, toạ độ đổi sang `f32` (chính xác).
+    - Mỗi tam giác, mỗi chế độ, mỗi mô hình (`Clipping::None`, `Exact`, `Float`): cộng số pixel ngoài dung sai, số tam
+      giác có pixel ngoài dung sai và số pixel loại (`excluded`).
+    - Đối chứng dời vào trong (chỉ d ≤ 100): cùng tam giác dời xuống `⌈d⌉ + 16` px (phép dời nguyên, chính xác) trên
+      đích 128 × (128 + `⌈d⌉ + 16`), so với `Clipping::None`; mọi đỉnh trong đích nên phải 0 lệch.
+    - Một dòng mỗi (d, chế độ): `MEASURED leaving-sweep d=… mode=… triangles=150 (fail_px, fail_triangles,
+      excluded_px): none=… exact=… float=… control_inside_none=…`.
+    - **Treo, đã bỏ:** đối chứng ở d = 1.000 (đích cao 1.144 px ở 4 mẫu) vượt watchdog 300 s ở build dev (lượt
+      `pathb7f1-diag1`), nên đối chứng chỉ chạy d ≤ 100; d = 10.000 cũng vượt watchdog (`pathb7f1-run2`), và ở đó cận
+      `CLIP_SLACK` làm mọi mẫu phân biệt thành không chắc, nên bỏ khỏi dải. Chạy lại phải giữ hai giới hạn này.
+  - **Mục 2. Phép dò không tìm được tam giác thì đỏ ở `assert!`.** `unwrap_or_else(|| panic!(..))` thành
+    `assert!(found.is_some(), "phép dò cắt: không tìm được tam giác phân biệt ở d=… …")` (cùng thông báo). Chạy lại riêng C1
+    (lượt `pathb7f2-c1`; bản chép ngoài worktree của `d295591`, đột biến `if clipping == Clipping::None` thành `if true ||
+    …` trong `Raster::from_pixels_clipped`; bộ `offscreen::path_tests::random::`, build dev): 9 qua, **5 đỏ, cả năm ở
+    `assert!`**. Bốn test Oracle 1 dừng ở `leaving.rs:120` ("không tìm được tam giác phân biệt ở d=2 Off"); ca tối giản ở
+    `leaving.rs:277` ("ca tối giản phải phân biệt hai mô hình ở (64, 56)"). Mục "chưa kiểm" tương ứng của fix1 đã giải.
+  - **Mục 3. Dòng kết luận của phép dò trên mọi adapter.** `clipping_on` in, trước `assert!` cuối, một dòng
+    `MEASURED path-clip-probe adapter="…" clips=<true|false|unknown> verdicts=[…] failures(none,exact)=[d=2/Off:[…] …]`
+    (`true`: cắt theo khối cắt, `false`: không cắt, `unknown`: bốn phán quyết không cùng một mô hình, test đỏ ngay sau
+    dòng đó). Không đổi logic chọn mô hình. Yêu cầu ghi `eprintln!`, nhưng kiểm trên mã thật thấy không đủ: job `check`
+    Windows (WARP) chạy `cargo test --workspace --locked` không `--nocapture` (`ci.yml`), libtest giữ lại `eprintln!`
+    của test qua, nên WARP sẽ vẫn không có số. Dòng này ghi thẳng vào stderr của tiến trình bằng `scissor_probe::line`
+    (cách WP-MSAA b0 đã dùng cho cùng lý do); các dòng `MEASURED path-random-clipping` của từng ô vẫn là `eprintln!`.
+    Bước tóm tắt của job `gpu-linux` gom mọi dòng `MEASURED` nên dòng mới cũng vào step summary của lavapipe. Kiểm
+    `pathb7f2-run1` (lib `offscreen::path_tests::random::` **không** `--nocapture`): dòng hiện 4 lần (mỗi test Oracle 1
+    một lần), `clips=true`, mọi ô `[1, 0]`; 14 qua, 0 đỏ, 0 ignored.
+  - **Commit:** `828621e` (bỏ phép quét), `8f72ca7` (`assert!`), `d295591` (dòng kết luận), `96b817a` (CODEMAP), và
+    commit ghi mục này. Ba commit đầu chia từ một lần sửa bằng cách stage bản trung gian; `pathb7f2-stages1` (cây
+    `git archive 8f72ca7`, đặt lần lượt `leaving.rs` của `828621e` rồi của `8f72ca7`): fmt `--check` và clippy
+    `--workspace --all-targets --locked -D warnings` sạch ở cả hai (`STAGE1_OK`, `STAGE2_OK`).
+  - **API công khai:** `git diff b11365b -- crates` không thêm, bỏ hay đổi dòng nào có `pub` (kể cả `pub(super)`,
+    `pub(crate)`). Mã sản phẩm không đổi nên **không chạy A/B `rt1_ab`**.
+  - **Lượt remote-check:** `pathb7f2-run1` (0: fmt `--check`, clippy `-D warnings`, lib `random::` như trên;
+    `REMOTE_EXIT` là của `grep` cuối, kết quả đọc ở dòng test), `pathb7f2-c1` (1: là của `grep -c` đếm 0 dòng
+    `path-clip-probe`, đúng vì `assert!` của phép dò dừng trước dòng đó; 5 đỏ như trên), `pathb7f2-gate1` (0),
+    `pathb7f2-stages1` (0).
+  - **Gate.** `pathb7f2-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `96b817a`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries, unittest `tools` (282 OK), CODEMAP
+    `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`.
+    37 nhóm test: 1.576 qua (như fix1), 0 đỏ, **32 ignored** (fix1: 33). Không dòng `FAILED`, `Traceback`, `SKIPPED:`,
+    `HANG:`, `UNMEASURED-MODEL-GAP`; 31 dòng `panicked`, 17 dòng `error[E…]` (doctest `compile_fail`): như fix1.
+    `SKIPPED-CAPABILITY` 15; 16 dòng `path-random-clipping` (mọi ô `Exact`); 4 dòng `path-clip-probe`, cùng nội dung
+    (`clips=true`). Ca tối giản `failures(none,exact,float)=[1, 0, 0]`, H3 122.224 đỉnh, như fix1. Các dòng
+    `MEASURED path-random` đã xem (1x ba chế độ, 1,5x ba chế độ, 2x `Off`) đều `failures=0`; không so từng chữ số với
+    `pathb7f1-run3`.
+  - **Chưa kiểm ở fix2:** dòng `path-clip-probe` trong log CI thật của lavapipe và WARP (cần CI chạy sau khi push;
+    WARP: dòng ghi thẳng phải hiện dù không `--nocapture`, đã kiểm cách đó trên home1 chứ chưa trên Windows); số Oracle 1
+    của gate chưa so từng chữ số với fix1. Các mục "chưa kiểm" khác của fix1 vẫn còn.
 - Kết quả b8–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
