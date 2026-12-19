@@ -766,8 +766,8 @@ def verdict_one_report(path, rounds_wanted):
 # | `reject` | scenario: B4; round, paths, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped: uint | budget_errors ≤ errors ≤ frames [reject.errors]; dropped ≤ frames · paths [reject.dropped] | (paths, frames, errors, budget_errors, dropped) giống mọi vòng [reject.det, D] | paths = 10 [reject.paths]; frames = 60 |
 # | `bframe` | scenario: B1..B3; scale: real > 0; burst, frame: uint; frame_ns, encode_ns, upload_ns: uint hay `-`; deferred, dropped, instance_bytes: uint; outcome: chữ (chỉ báo) | deferred ≤ paths, dropped ≤ paths [bframe.counts] | có `bsum` cùng (kịch bản, đợt) [bframe.burst]; khung 1..N liền, N = `frames` của `bsum`, khung N hết hoãn, khung trước còn hoãn [bframe.frames]; Σdeferred, Σdropped của đợt 1 giống mọi vòng [bframe.det, D] | scale = `BURST_SCALES` (B3 = 2) [bframe.scale] |
 # | `bsum` | scenario: B1..B3; burst, paths, frames, app_requested: uint | — | burst ∈ {0, 1}; (frames, app_requested) đợt 1 giống mọi vòng [bsum.det, D] | paths = `BURSTS` [bsum.paths] |
-# | `tess` | case: enum `TESS_CASES`; segments: uint > 0; scale, tol: real > 0; result: ok/err; verts, indices: uint hay `-`; reps, ns_max: uint > 0; ns_median: real > 0 (trung bình hai phần tử giữa khi số lần chẵn, b9 fix2); units: uint; u_full: uint hay `-` | ok ⇔ verts, indices là số, > 0, indices chia hết cho 3; err ⇔ cả hai `-` [tess.result]; ok ⇒ u_full = units ≤ `U_PATH`; err ⇒ units ≤ `U_PATH` và u_full `-` hay > `U_PATH` [tess.units]; reps 3..30 [tess.reps]; ns_max ≥ ns_median [tess.ns] | (segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng [tess.det, D] | scale = hậu tố tên ca [tess.scale]; segments = `tess_segments(ca)` [tess.segments] |
-# | `acount` ok | case: enum; steps, reps, ns_median > 0; activity, weight: uint; ns_per_step: real ≥ 0 | ns_per_step = ns_median/steps ± 0,006 [acount.ns_per_step]; reps 3..30 [acount.reps] | (result, steps, activity) giống mọi vòng [acount.det, D] | weight = 170 [acount.weight] |
+# | `tess` | case: enum `TESS_CASES`; segments: uint > 0; scale, tol: real > 0; result: ok/err; verts, indices: uint hay `-`; reps, ns_max: uint > 0; ns_median: real > 0 (trung bình hai phần tử giữa khi số lần chẵn, b9 fix2); units: uint; u_full: uint hay `-` | ok ⇔ verts, indices là số, > 0, indices chia hết cho 3; err ⇔ cả hai `-` [tess.result]; ok ⇒ u_full = units ≤ `U_PATH`; err ⇒ units ≤ `U_PATH` và u_full `-` hay > `U_PATH` [tess.units]; reps 3..30 [tess.reps]; ns_max ≥ ns_median [tess.ns]; reps lẻ ⇒ ns_median nguyên, chẵn ⇒ bội 0,5 [tess.median] | (segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng [tess.det, D] | scale = hậu tố tên ca [tess.scale]; segments = `tess_segments(ca)` [tess.segments] |
+# | `acount` ok | case: enum; steps, reps, ns_median > 0; activity, weight: uint; ns_per_step: real ≥ 0 | ns_per_step = ns_median/steps ± 0,006 [acount.ns_per_step]; reps 3..30 [acount.reps]; reps lẻ ⇒ ns_median nguyên, chẵn ⇒ bội 0,5 [acount.median] | (result, steps, activity) giống mọi vòng [acount.det, D] | weight = 170 [acount.weight] |
 # | `acount` err | case; reason: chữ | — | như trên | khoá không có số ⇒ CHƯA ĐỦ |
 # | `hitv` | scene: H1..H3; paths: uint > 0; verts, indices, hits, misses, culled, dropped, bytes, instance_bytes: uint; closed_verts: uint hay `-` | bytes = 12V+4I+32P [hitv.bytes]; indices chia hết cho 3, V = 0 ⇔ I = 0 [hitv.mesh]; hits = paths, misses = culled = dropped = 0 [hitv.cache, I]; closed_verts là số ⇒ = V [hitv.v_closed, I]; instance_bytes = bytes [hit.bytes, I] | cả dòng giống mọi vòng [hitv.det, D] | paths = `HIT_PATHS` [hitv.paths]; closed_verts = `HIT_CLOSED` [hitv.closed] |
 # | `ip9` | scenario: B1..B4; frame: uint > 0; units, bound, deferred, misses, hits: uint; result: ok/budget | hits + misses ≤ paths, deferred ≤ misses [ip9.counts] | khung 1..N liền, N = `frames` của `ip9sum` ≤ 1.000, khung N hết hoãn, khung trước còn hoãn [ip9.frames]; bound = `bound` tóm tắt [ip9.bound_line]; chuỗi (units, deferred, misses, hits, result) giống mọi vòng [ip9.det, D] | result = ok, B4 ok hay budget [ip9.result] |
@@ -882,9 +882,11 @@ CROSS_RULES = {
     "tess.units": ("E", "ok ⇒ u_full = units ≤ U_PATH; err ⇒ units ≤ U_PATH, u_full `-` hay > U_PATH"),
     "tess.reps": ("E", "reps 3..30"),
     "tess.ns": ("E", "ns_max ≥ ns_median"),
+    "tess.median": ("E", "reps lẻ ⇒ ns_median nguyên; reps chẵn ⇒ 2·ns_median nguyên (trung vị probe, b9 fix3)"),
     "tess.det": ("D", "(segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng"),
     "acount.weight": ("E", "weight = 170"),
     "acount.reps": ("E", "reps 3..30"),
+    "acount.median": ("E", "reps lẻ ⇒ ns_median nguyên; reps chẵn ⇒ 2·ns_median nguyên (trung vị probe, b9 fix3)"),
     "acount.ns_per_step": ("E", "ns_per_step = ns_median/steps ± 0,006"),
     "acount.det": ("D", "(result, steps, activity) giống mọi vòng"),
     "ip9.frames": ("E", "khung 1..N liền, N = frames tóm tắt ≤ 1.000, khung N hết hoãn, khung trước còn hoãn"),
@@ -1180,6 +1182,13 @@ def parse_path(path, schemas=SCHEMA):
     return rounds, snaps, clk, n
 
 
+def median_fits_reps(f):
+    """Trung vị probe (b9 fix2: phần tử giữa khi số lần lẻ, trung bình hai phần tử giữa khi chẵn, trên thời gian ns
+    nguyên): reps lẻ ⇒ ns_median nguyên; reps chẵn ⇒ 2·ns_median nguyên (b9 fix3, mục 8 của Codex pathb9-r3)."""
+    m = Fraction(f["ns_median"])
+    return (m.denominator == 1) if f["reps"] % 2 else ((2 * m).denominator == 1)
+
+
 def _frames_of(path, rows, label, want_frames, rule, max_frames=None):
     """Dòng khung (`bframe` hay `ip9`) của một chuỗi: khung 1..N liền, không trùng, theo thứ tự log; N = `want_frames`;
     khung N `deferred` = 0, khung trước > 0. Sai ⇒ `DataError` mang mã ô `rule`. Trả danh sách trường."""
@@ -1373,6 +1382,9 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
                 raise DataError(f"{at} reps={f['reps']} ngoài {TESS_REPS} [tess.reps]")
             if f["ns_max"] < f["ns_median"]:
                 raise DataError(f"{at} ns_max < ns_median [tess.ns]")
+            if not median_fits_reps(f):
+                raise DataError(f"{at}: ns_median={num(f['ns_median'], 'f')} không là trung vị của {f['reps']} lần đo ns "
+                                f"nguyên (lẻ ⇒ nguyên, chẵn ⇒ bội 0,5) [tess.median]")
             if f["scale"] != tess_scale(c):
                 raise DataError(f"{at}: scale={float(f['scale']):g} khác hậu tố tên ca (scale {float(tess_scale(c)):g}) "
                                 f"[tess.scale]")
@@ -1405,6 +1417,10 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
                 if not TESS_REPS[0] <= f["reps"] <= TESS_REPS[1]:
                     raise DataError(f"{path}:{n}: vòng {r}: acount {c} reps={f['reps']} ngoài {TESS_REPS} "
                                     f"[acount.reps]")
+                if not median_fits_reps(f):
+                    raise DataError(f"{path}:{n}: vòng {r}: acount {c} ns_median={num(f['ns_median'], 'f')} không là "
+                                    f"trung vị của {f['reps']} lần đo ns nguyên (lẻ ⇒ nguyên, chẵn ⇒ bội 0,5) "
+                                    f"[acount.median]")
                 if abs(f["ns_per_step"] - f["ns_median"] / f["steps"]) > Q(0.006):
                     raise DataError(f"{path}:{n}: vòng {r}: acount {c} ns_per_step={float(f['ns_per_step'])} khác "
                                     f"ns_median/steps = {num(f['ns_median'] / f['steps'], '.4f')} [acount.ns_per_step]")

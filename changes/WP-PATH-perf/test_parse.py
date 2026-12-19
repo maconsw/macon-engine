@@ -1133,9 +1133,11 @@ CROSS_MUTATIONS = {
     "tess.units": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"u_full": 1_004_001})), None),
     "tess.reps": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"reps": 31})), None),
     "tess.ns": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_max": 1})), None),
+    "tess.median": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_median": "502000.5"})), None),
     "tess.det": ("D", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1" and r == 2, {"verts": 3013})), "ns_le_u"),
     "acount.weight": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"weight": 171})), None),
     "acount.reps": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"reps": 2})), None),
+    "acount.median": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_median": "600000.5"})), None),
     "acount.ns_per_step": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_per_step": "61.00"})), None),
     "acount.det": ("D", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1" and r == 1, {
         "steps": 20_000, "ns_median": 60 * 20_000})), "acount"),
@@ -1300,13 +1302,23 @@ class PathFix2Test(PathCase):
                 self.bad(L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", over)), "[tess.units]")
 
     def test_item8_ns_median_may_be_a_half(self):
-        # Mục 8: probe lấy trung bình hai phần tử giữa khi số lần lặp chẵn ⇒ `ns_median` có thể là x,5.
+        # Mục 8: probe lấy trung bình hai phần tử giữa khi số lần lặp CHẴN ⇒ `ns_median` có thể là x,5 (b9 fix3, mục 8
+        # của Codex pathb9-r3: test cũ dùng reps=5, số lần lẻ thì probe thật chỉ cho số nguyên).
         v, _, out = self.run_log(PathLog(tess=lambda r, c: _only(c == "poly-fill-1k-s1",
-                                                                  {"ns_median": "502000.5", "ns_max": 502011})))
+                                                                  {"reps": 6, "ns_median": "502000.5", "ns_max": 502011})))
         self.assertEqual(v["ns_le_u"], parse.PASS)
         v, _, _ = self.run_log(PathLog(acount=lambda r, c: _only(c == "ring-1000-s1", {
-            "ns_median": "600000.5", "ns_per_step": "60.00"})))
+            "reps": 6, "ns_median": "600000.5", "ns_per_step": "60.00"})))
         self.assertEqual(v["acount"], parse.PASS)
+
+    def test_median_must_be_possible_for_the_rep_count(self):
+        # Số lần lẻ ⇒ trung vị là một phần tử (u128) ⇒ số nguyên; chẵn ⇒ trung bình hai phần tử ⇒ bội của 0,5.
+        self.bad(L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"reps": 5, "ns_median": "502000.5",
+                                                                     "ns_max": 502011})), "[tess.median]")
+        self.bad(L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"reps": 6, "ns_median": "502000.25",
+                                                                     "ns_max": 502011})), "[tess.median]")
+        self.bad(L(acount=lambda r, c: _only(c == "ring-1000-s1", {"reps": 7, "ns_median": "600000.5",
+                                                                    "ns_per_step": "60.00"})), "[acount.median]")
 
     def test_full_run_output_is_read(self):
         # Đầu ra đầy đủ của run.sh (phần dựng, `BENCH_RC`, đầu ra parser của chính lượt) đọc được như log bench: đây
