@@ -769,7 +769,7 @@ fn random_selected_case() {
 /// "lattice": mọi toạ độ là bội của 0,5 dp ([`on_lattice`]); "half-snap": mọi toạ độ ở điểm giữa hai nút
 /// ([`on_half_nodes`]).
 fn layer_features(layer: &Layer, scale: f32) -> Vec<&'static str> {
-    let mut out = Vec::new();
+    let mut out = shape_tags(layer.kind, &layer.segs);
     if on_lattice(&layer.segs) {
         out.push("lattice");
     }
@@ -816,6 +816,82 @@ fn layer_features(layer: &Layer, scale: f32) -> Vec<&'static str> {
         out.push("offset-odd");
     }
     out
+}
+
+/// Nhãn hình của một lớp loại `kind` theo đoạn cuối `segs` (review pathb7-r3 mục 3, 4): sao/cụm là "star" khi đường
+/// đi thật sự tự cắt ([`crosses_itself`]), không thì "star-repeated" (`{n/k}` với `gcd(n, k) > 1` đi lặp một đa giác
+/// nhỏ hơn); lỗ là "holes" khi mỗi vòng nằm hẳn trong vòng trước ([`rings_nested`]), thêm "holes-both-directions" khi có
+/// vòng quay mỗi chiều (dấu diện tích), không thì "holes-crossing" (vòng cắt hay chạm vòng ngoài: không phải lỗ lồng).
+fn shape_tags(kind: Kind, segs: &[Seg]) -> Vec<&'static str> {
+    match kind {
+        Kind::Star | Kind::Cluster if crosses_itself(segs) => vec!["star"],
+        Kind::Star | Kind::Cluster => vec!["star-repeated"],
+        Kind::Holes => {
+            let rings = flatten(segs, 1.0, ORACLE_TOLERANCE / 10.0);
+            if !rings_nested(&rings) {
+                return vec!["holes-crossing"];
+            }
+            let area = |r: &Sub| {
+                r.segments(true)
+                    .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+                    .sum::<f64>()
+            };
+            let (cw, ccw) = (
+                rings.iter().any(|r| area(r) < 0.0),
+                rings.iter().any(|r| area(r) > 0.0),
+            );
+            if cw && ccw {
+                vec!["holes", "holes-both-directions"]
+            } else {
+                vec!["holes"]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Dấu của tích có hướng `(b − a) × (c − a)`.
+fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Hai đoạn cắt nhau thật (mỗi đoạn có hai đầu mút ở hai phía nghiêm của đường kia).
+fn segments_cross(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    orient(a, b, c) * orient(a, b, d) < 0.0 && orient(c, d, a) * orient(c, d, b) < 0.0
+}
+
+/// Có hai cạnh không kề nhau của cùng một đường con (đóng ngầm) cắt nhau thật: chung đầu mút hay trùng nhau (đi lặp)
+/// không tính.
+fn crosses_itself(segs: &[Seg]) -> bool {
+    flatten(segs, 1.0, ORACLE_TOLERANCE / 10.0)
+        .iter()
+        .any(|sub| {
+            let edges: Vec<([f64; 2], [f64; 2])> = sub.segments(true).collect();
+            let n = edges.len();
+            (0..n).any(|i| {
+                (i + 2..n)
+                    .filter(|&j| !(i == 0 && j == n - 1))
+                    .any(|j| segments_cross(edges[i].0, edges[i].1, edges[j].0, edges[j].1))
+            })
+        })
+}
+
+/// Mỗi vòng (đường con đóng ngầm) nằm hẳn trong vòng trước: mọi điểm của nó có số vòng quấn khác 0 đối với vòng trước
+/// và cách vòng trước hơn `ORACLE_TOLERANCE`, và không cạnh nào của hai vòng cắt nhau. Ít hơn hai vòng là `false`.
+fn rings_nested(rings: &[Sub]) -> bool {
+    rings.len() >= 2
+        && rings.windows(2).all(|pair| {
+            let outer = &pair[..1];
+            pair[1]
+                .points
+                .iter()
+                .all(|&p| winding(outer, p) != 0 && distance_to(outer, p, true) > ORACLE_TOLERANCE)
+                && !pair[1].segments(true).any(|(a, b)| {
+                    pair[0]
+                        .segments(true)
+                        .any(|(c, d)| segments_cross(a, b, c, d))
+                })
+        })
 }
 
 /// Mọi điểm (đầu mút và điểm điều khiển) của `segs`.
@@ -939,6 +1015,96 @@ fn random_generator_covers_the_6_4_list() {
     let (a, b) = (generate(2, 317), generate(2, 317));
     assert_eq!(a.describe(), b.describe(), "cùng hạt, cùng ca");
     assert_ne!(a.describe(), generate(2, 318).describe());
+}
+
+/// Đoạn của một vòng đóng qua `points` (dp).
+fn ring_segs(points: &[[f64; 2]]) -> Vec<Seg> {
+    let p = |v: [f64; 2]| [v[0] as f32, v[1] as f32];
+    let mut segs = vec![Seg::Move(p(points[0]))];
+    segs.extend(points[1..].iter().map(|&v| Seg::Line(p(v))));
+    segs.push(Seg::Close);
+    segs
+}
+
+/// Đỉnh của đa giác đều `sides` cạnh, bán kính `r`, tâm (16, 16), góc đầu `a0`, chiều `dir` (±1).
+fn regular(sides: usize, r: f64, a0: f64, dir: f64) -> Vec<[f64; 2]> {
+    (0..sides)
+        .map(|i| {
+            let a = a0 + dir * TAU * i as f64 / sides as f64;
+            [16.0 + r * a.cos(), 16.0 + r * a.sin()]
+        })
+        .collect()
+}
+
+/// Nhãn hình đếm theo hình học của lớp cuối (review pathb7-r3 mục 3, 4). Đối chứng: sao `{6/2}` đi lặp tam giác hai lần,
+/// không tự cắt, là "star-repeated"; `{5/2}` là "star". Lỗ: tam giác bán kính 13 với lục giác bán kính 9,1 thò ra ngoài
+/// (bán kính nội tiếp của tam giác 6,5) là "holes-crossing"; lục giác 13 chứa tam giác 9,1 là "holes", thêm
+/// "holes-both-directions" khi vòng trong quay ngược. Trên 2.000 ca: mọi lớp sao không tự cắt có đỉnh lặp (đường đi lặp,
+/// không phải lỗi phép kiểm), và in số lớp mỗi nhãn. Không GPU.
+#[test]
+fn shape_tags_follow_the_geometry() {
+    assert_eq!(star_order(6, 2), [0, 2, 4, 0, 2, 4]);
+    assert_eq!(star_order(5, 2), [0, 2, 4, 1, 3]);
+    let star = |n: usize, k: usize| {
+        let points: Vec<[f64; 2]> = star_order(n, k)
+            .into_iter()
+            .map(|v| regular(n, 10.0, 0.3, 1.0)[v])
+            .collect();
+        ring_segs(&points)
+    };
+    assert_eq!(shape_tags(Kind::Star, &star(6, 2)), ["star-repeated"]);
+    assert_eq!(shape_tags(Kind::Cluster, &star(6, 2)), ["star-repeated"]);
+    assert_eq!(shape_tags(Kind::Star, &star(5, 2)), ["star"]);
+    assert_eq!(shape_tags(Kind::Star, &star(7, 3)), ["star"]);
+    let holes = |rings: &[Vec<[f64; 2]>]| {
+        let segs: Vec<Seg> = rings.iter().flat_map(|r| ring_segs(r)).collect();
+        shape_tags(Kind::Holes, &segs)
+    };
+    assert_eq!(
+        holes(&[regular(3, 13.0, 0.0, 1.0), regular(6, 9.1, 0.0, 1.0)]),
+        ["holes-crossing"]
+    );
+    assert_eq!(
+        holes(&[regular(6, 13.0, 0.0, 1.0), regular(3, 9.1, 0.0, 1.0)]),
+        ["holes"]
+    );
+    assert_eq!(
+        holes(&[regular(6, 13.0, 0.0, 1.0), regular(3, 9.1, 0.0, -1.0)]),
+        ["holes", "holes-both-directions"]
+    );
+    // Vòng thứ ba cắt vòng thứ hai: cả nhóm không phải lỗ lồng.
+    assert_eq!(
+        holes(&[
+            regular(6, 13.0, 0.0, 1.0),
+            regular(3, 9.1, 0.0, -1.0),
+            regular(6, 5.2, 0.0, 1.0)
+        ]),
+        ["holes-crossing"]
+    );
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for scale_index in 0..golden_cpu::SCALES.len() {
+        for index in 0..CASES_PER_SCALE {
+            let case = generate(scale_index, index);
+            for layer in case.layers.iter().filter(|l| l.valid) {
+                let tags = shape_tags(layer.kind, &layer.segs);
+                for t in &tags {
+                    *counts.entry(t).or_default() += 1;
+                }
+                if tags == ["star-repeated"] {
+                    let points = seg_points(&layer.segs);
+                    assert!(
+                        points
+                            .iter()
+                            .enumerate()
+                            .any(|(i, p)| points[..i].contains(p)),
+                        "sao không tự cắt mà không có đỉnh lặp: {}",
+                        case.describe()
+                    );
+                }
+            }
+        }
+    }
+    eprintln!("MEASURED path-random-shape-tags {counts:?}");
 }
 
 /// Nhãn lượng tử chỉ được đếm cho lớp mà điểm cuối cùng thật sự nằm trên lưới đó (review pathb7-r2 mục 6): số nhãn

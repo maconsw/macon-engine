@@ -109,6 +109,9 @@ pub(super) const SHAPES: [Kind; 7] = [
 /// Một lớp path của ca.
 #[derive(Debug, Clone)]
 pub(super) struct Layer {
+    /// Loại hình đã sinh lớp này (nhãn hình học "star", "holes" tính từ đoạn cuối của lớp theo loại này,
+    /// `layer_features`).
+    pub(super) kind: Kind,
     pub(super) segs: Vec<Seg>,
     pub(super) path: Path,
     pub(super) style: PathStyle,
@@ -245,9 +248,18 @@ pub(super) fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
-/// Hình ngẫu nhiên loại `kind` vào `pen`; ghi nhãn tính năng vào `tags`. Nhãn lượng tử ("lattice", "half-snap") không
-/// ghi ở đây mà tính từ điểm cuối cùng của lớp (`layer_features`): hình sao, cụm, lỗ và hình nhỏ không dùng `lattice`,
-/// và bước đặt giữa hai nút snap dời điểm sau khi sinh.
+/// Thứ tự đỉnh của đa giác sao `{n/k}`: `(i·k) mod n`. Khi `gcd(n, k) > 1` (vd. `{6/2}`: `0, 2, 4, 0, 2, 4`) đường đi
+/// lặp một đa giác nhỏ hơn, không tự cắt (review pathb7-r3 mục 3): giữ làm ca suy biến (cạnh trùng, số vòng quấn 2) và
+/// đếm dưới nhãn riêng (`layer_features`).
+pub(super) fn star_order(n: usize, k: usize) -> Vec<usize> {
+    (0..n).map(|i| (i * k) % n).collect()
+}
+
+/// Hình ngẫu nhiên loại `kind` vào `pen`; ghi nhãn tính năng vào `tags`. Nhãn lượng tử ("lattice", "half-snap") và nhãn
+/// hình ("star", "holes", "holes-both-directions") không ghi ở đây mà tính từ điểm cuối cùng của lớp
+/// (`layer_features`): hình sao, cụm, lỗ và hình nhỏ không dùng `lattice`, bước đặt giữa hai nút snap dời điểm sau khi
+/// sinh, sao `{n/k}` với `gcd(n, k) > 1` không tự cắt, và các vòng của hình lỗ có thể cắt nhau (bán kính, số cạnh và
+/// góc quay chọn độc lập từng vòng).
 pub(super) fn random_shape(
     rng: &mut Rng,
     kind: Kind,
@@ -264,8 +276,8 @@ pub(super) fn random_shape(
             let r = rng.range(6.0, c - MARGIN);
             let (cx, cy) = (c + rng.range(-1.5, 1.5), c + rng.range(-1.5, 1.5));
             let a0 = rng.range(0.0, TAU);
-            for i in 0..n {
-                let a = a0 + TAU * ((i * k) % n) as f64 / n as f64;
+            for (i, v) in star_order(n, k).into_iter().enumerate() {
+                let a = a0 + TAU * v as f64 / n as f64;
                 let p = [cx + r * a.cos(), cy + r * a.sin()];
                 if i == 0 {
                     pen.move_to(p)
@@ -274,15 +286,12 @@ pub(super) fn random_shape(
                 }
             }
             pen.close();
-            tags.push("star");
         }
         Kind::Holes => {
             let rings = 2 + rng.below(2);
-            let mut dirs = [false; 2];
             for j in 0..rings {
                 let r = (c - MARGIN) * (1.0 - 0.3 * j as f64);
                 let forward = rng.chance(0.5);
-                dirs[usize::from(forward)] = true;
                 let dir = if forward { 1.0 } else { -1.0 };
                 let a0 = rng.range(0.0, TAU);
                 let at = |a: f64| [c + r * a.cos(), c + r * a.sin()];
@@ -317,10 +326,6 @@ pub(super) fn random_shape(
                     }
                 }
                 pen.close();
-            }
-            tags.push("holes");
-            if dirs == [true, true] {
-                tags.push("holes-both-directions");
             }
         }
         Kind::Bezier => {
@@ -569,6 +574,7 @@ pub(super) fn random_layer(
         odd_offset(rng)
     };
     Some(Layer {
+        kind,
         path: build(&segs)?,
         segs,
         style,
@@ -617,6 +623,7 @@ pub(super) fn invalid_layer(
         "invalid-offset"
     });
     Some(Layer {
+        kind: Kind::Polyline,
         path: build(&pen.segs)?,
         segs: pen.segs,
         style: PathStyle::Stroke(style),
