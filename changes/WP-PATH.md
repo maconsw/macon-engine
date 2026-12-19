@@ -3658,6 +3658,66 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Chưa kiểm ở b8:** PA-14, PA-27, PA-39, PA-41 (không có trong kit); kit chỉ chạy trên llvmpipe home1; unittest `tools`
     cục bộ trên Windows có 1 lỗi có sẵn (`test_cli_help_says_check_compares_files_on_disk`: stdout cp1252 không in được
     tiếng Việt của `--help`), không liên quan kit, trên home1 282 OK.
+- 2026-12-19, **b8 fix1: vòng sửa sau Codex `pathb8-r1`** ("cần sửa trước khi merge", không chặn: 7 "nên sửa", 2 "nhỏ",
+  đều ở mức kit và tài liệu). Mỗi mục kiểm trên mã thật trước khi sửa; mỗi sửa của kit có self-test đỏ trước (lượt
+  `pathb8-fix1-red`, kit cũ) rồi xanh. Chi tiết, bảng mới và phân tích: [`WP-PATH-mutations.md`](WP-PATH-mutations.md).
+  - **1. Cột panic (đúng).** Kit cũ tìm `assert*!` ở bất kỳ đâu trên dòng panic (chỉ bỏ `//`): `panic!("assert!(false)")`,
+    comment khối, chuỗi thô có `//`, `unwrap()` trong biểu thức của `assert!` đều thành `KILLED` (đỏ trước: cây giả). Nay
+    `macro_at`: macro phải BẮT ĐẦU đúng ở dòng và cột rustc báo, trên văn bản đã che chuỗi/comment (`rust_scan.mask`, gồm
+    chuỗi thô và `/* */` lồng nhau); nhận `assert!`, `assert_eq!`, `assert_ne!`, `assert_matches!` (có thể kèm
+    `std::`/`core::`), `debug_assert*!` (cả `_matches`) là khoảng trống. Trước khi sửa: cột của mọi chỗ panic trong 51
+    lần chạy của `pathb8-mut3` trỏ đúng đầu macro (kể cả giữa dòng, cột 25, 31, 33), kiểm trên văn bản đã vá của từng
+    đột biến; sau khi sửa: 53/53 lần chạy vẫn `KILLED` (dưới).
+  - **2. Tệp oracle đã khai (đúng).** `ORACLE_SOURCES` chỉ dùng trong self-test; PA-23 đỏ ở `path_tests.rs:142` dù oracle ở
+    `path_paint_tests.rs`. Nay `assertion_files`: tệp của hàm test cộng helper khai riêng (`ORACLE_HELPERS`:
+    `path_tests.rs` cho `gradient_follows_the_offset`, `golden_cpu.rs` cho golden G-1/G-2); khẳng định của mã test ngoài
+    danh sách là loại mới `FOREIGN_ASSERT` (báo riêng, không `KILLED`, đỏ cổng). Lượt mới: 0 `FOREIGN_ASSERT`.
+  - **3. `--compare` (đúng).** Hai log rỗng, hai log cùng bị cắt cho `SAME=yes`; khoá trùng ghi đè; `KIT_STATUS` bị bỏ qua.
+    Nay `check_log`: phải có dòng `KIT_STATUS`, không khoá trùng, đúng tập lần chạy dự kiến của tập đột biến của lượt (đầy
+    đủ: 44 nền, 53 lần chạy đột biến), hai lượt cùng tập đột biến; `KIT_STATUS` khác là khác; không so được thì
+    `INVALID`, `SAME=unknown`, mã 2.
+  - **4. Symlink (đúng).** Bản chép giữ symlink và `write` đi theo liên kết. Nay `run_kit` từ chối (trước lượt nền, không
+    ghi tệp nào) điểm vá có `realpath` ngoài bản chép, kể cả khi thư mục cha là liên kết. Cây hiện tại không có liên kết
+    như vậy (lượt mới chạy bình thường).
+  - **5. Thư mục tạm, dọn dẹp (đúng).** Nay kit dừng trước khi chép nếu `realpath` của thư mục tạm nằm trong repo; xoá bản
+    chép lỗi thì in `CLEANUP_ERROR` và dòng cuối `KIT_STATUS=1 (cleanup failed)` (không còn `ignore_errors=True`).
+  - **6. PA-1, PA-2 (đúng), PA-42 (sai).** PA-1/PA-2: thêm oracle golden G-1/G-2 của 6.2
+    `path_reference_matches_msaa4_and_aliased_goldens`, cả hai `KILLED` (PA-1 ở `path_msaa4_1x.png`, PA-2 ở
+    `path_msaa4_1_25x.png`). Test GPU G-1/G-2 so với tham chiếu dựng từ CÙNG lưới sản phẩm, nên về cấu trúc không thấy đột
+    biến ở phép tessellation; không thêm làm oracle. PA-42: hằng `true` đúng là cờ "có pass nào xin 4 mẫu", vì dòng vá chỉ
+    tới được khi có pass như vậy (`Off`, `sizes` rỗng, nhánh `Single` đều trả sớm; `X4` xin 4 ở mọi pass); không sửa bản
+    vá, thêm self-test giữ các lối trả sớm. Oracle của 6.5 cho PA-42 gọi thẳng `pass_samples`, không qua `draw.rs`, nên
+    không thấy đột biến; giữ oracle GPU `auto_gives_attachments_only_to_path_layers`.
+  - **7. `CleanupTest` (đúng).** Test cũ để lại tiến trình `setsid` sống sau test và mở tệp PID vô điều kiện dù cháu chưa
+    sẵn sàng (đỏ trước bằng hai probe tạm, không commit: `FileNotFoundError` khi cháu chậm 4 s; còn một tiến trình
+    `setsid` sau test). Nay `Popen` của kit được bọc để chỉ trả khi cháu đã ghi PID (đồng hồ timeout chạy sau khi sẵn
+    sàng), mỗi PID cháu được dọn ở cleanup (kể cả khi test đỏ), và cleanup cuối kiểm không còn tiến trình con.
+  - **8. `--only` (đúng).** Tài liệu và docstring ghi rõ: lượt `--only` không áp ngưỡng 15, `KIT_STATUS=0` của nó không phải
+    cổng 6.5; log in riêng `KILLED_MUTANTS` và `ORACLE_RUNS`. Dòng `pathb8-probe` sửa thành 2/2 đột biến (3/3 lần chạy).
+  - **9. Comment nét gập (đúng).** Thu hẹp về kết quả thực nghiệm (`path_tests.rs`, chỉ comment của test), cùng câu tương
+    tự trong phân tích PA-11 của tệp kit.
+  - **Kit:** self-test **47 OK** (34 cũ + 13 mới). `pathb8-fix1-mut1` và `pathb8-fix1-mut2` (cây `68d1604`): **47/47
+    `KILLED`**, nền 44/44 `PASS`, 53/53 lần chạy `KILLED`, 0 `FOREIGN_ASSERT`, 0 `DEBUG_ASSERT_GAP`, 0 `SURVIVED`, 0
+    `INFRA_ERROR`, `KIT_STATUS=0`; 997 s và 953 s; `--compare`: `SAME=yes (0 differences)`. Không đột biến nào đổi trạng
+    thái so với `pathb8-mut3`/`mut4`; thêm hai lần chạy (golden của PA-1, PA-2).
+  - **Mã:** mã sản phẩm không đổi; trong `crates` chỉ đổi comment của một test (`path_tests.rs`); `git diff 61a754b --
+    crates` không có dòng `pub`; không golden, không Cargo, không `.github`. CODEMAP `--check` khớp (không sinh lại).
+  - **Commit:** `33c8cd0` (comment test), `68d1604` (kit, self-test), và commit ghi mục này cùng tệp kit.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb8-fix1-red` (0; lệnh lọc bằng `grep`, kết quả thật: 16 đỏ,
+    7 lỗi như dự kiến), `pathb8-fix1-green` (0; 2 đỏ của chính test mới, sửa test), `pathb8-fix1-selftest` (0, 47 OK),
+    `pathb8-fix1-mut1` (0), `pathb8-fix1-report` (0), `pathb8-fix1-mut2` (0), `pathb8-fix1-compare` (0),
+    `pathb8-fix1-gate1` (0).
+  - **Gate.** `pathb8-fix1-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây `68d1604` cộng hai tệp tài liệu này chưa commit):
+    fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo
+    test --workspace --locked -- --nocapture`, boundaries, unittest `tools` (282 OK), unittest kit (47 OK), CODEMAP
+    `--check`, `check_user_docs`, wasm `cargo check` và `cargo check --tests` với `-D warnings`. 37 nhóm test: **1.590
+    qua** (như b8), 0 đỏ, **32 ignored**. 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31
+    dòng `panicked`, `SKIPPED-CAPABILITY` 15: như b8. Hai bước unittest đi qua `| tail -3` nên mã thoát của chúng không
+    chặn chuỗi `&&`; kết quả đọc ở log (`Ran 282 tests ... OK`, `Ran 47 tests ... OK`). Cargo in cảnh báo manifest
+    `unused workspace dependency macon-engine` (`Cargo.toml`, không đổi ở nhánh này).
+  - **Chưa kiểm ở b8 fix1:** PA-14, PA-27, PA-39, PA-41 vẫn không có trong kit; kit chỉ chạy trên llvmpipe home1; cột panic
+    đếm theo ký tự (như `Location::column` của rustc) và chỉ kiểm trên dòng mà phần trước macro là ASCII (mọi chỗ panic
+    thật của b8); test cột với ký tự nhiều byte trước macro trên cùng dòng chưa có.
 - Kết quả b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
