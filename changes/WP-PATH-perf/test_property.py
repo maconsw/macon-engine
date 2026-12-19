@@ -21,6 +21,9 @@ Ba lớp kiểm:
      mỗi mục có lý do theo quy tắc đăng ký; mô hình vẫn phải khớp đúng). Trường trong `MEANINGLESS` (danh sách nhỏ,
      mỗi mục có lý do) phải cho (a) hoặc (c).
    - Mọi lần chạy: không bao giờ có lỗi nội bộ (Traceback); có mã 0/1 thì in đủ mọi hàng kết luận.
+   - Quét có hệ thống (`SweepTest`, đường `path`): mọi lớp trường (loại dòng × kết quả ok/err × trường, mọi cột ảnh chụp)
+     nhận mọi giá trị đúng kiểu gần giá trị cũ (`near_values`: ±1 đơn vị, 0, `-` ↔ số, giá trị khác của enum); cùng
+     mô hình và định luật. Đột biến ngẫu nhiên hiếm khi chạm trường hiếm (vd. `cap1` của `ip9sum`), lượt quét thì luôn.
 3. Ca của các vòng review trước bị các định luật này khoá: xem bảng "tái tạo lỗi cũ" ở `changes/WP-PATH-perf.md`.
 
 Seed cố định, in ra stderr; đổi bằng biến môi trường `WP_PATH_PROP_SEED`. Số log và số biến đổi: `WP_PATH_PROP_SCALE`
@@ -1624,16 +1627,52 @@ def mutate_case(rng, case, tally, n_text, n_field, field_mutation, label):
         runs = copy.deepcopy(case.runs)
         target = rng.randrange(nruns)
         cls, descr = field_mutation(rng, runs[target])
-        res = case.call([[line for line, _, _ in case.render(run)] for run in runs])
-        where = f"{label} lượt {target + 1}: {descr}"
-        problem = model_problem(case, runs, res)
-        if not problem:
-            law = "reject_or_same" if cls in MEANINGLESS else "not_better"
-            problem = law_problem(case, law, res, nruns)
-            if problem and law == "not_better" and cls in LEGIT_BETTER:
-                tally.legit[cls] = tally.legit.get(cls, 0) + 1
-                problem = None
-        tally.add("trường", problem, where)
+        field_check(case, runs, cls, f"{label} lượt {target + 1}: {descr}", tally)
+
+
+def field_check(case, runs, cls, where, tally, group="trường"):
+    """Một biến đổi mức trường (đã áp lên `runs`): mô hình làm đáp án, rồi định luật (b)/(c)."""
+    res = case.call([[line for line, _, _ in case.render(run)] for run in runs])
+    problem = model_problem(case, runs, res)
+    if not problem:
+        law = "reject_or_same" if cls in MEANINGLESS else "not_better"
+        problem = law_problem(case, law, res, len(runs))
+        if problem and law == "not_better" and cls in LEGIT_BETTER:
+            tally.legit[cls] = tally.legit.get(cls, 0) + 1
+            problem = None
+    tally.add(group, problem, where)
+
+
+INT_TEXT = re.compile(r"^\d+$")
+REAL_TEXT = re.compile(r"^(\d+)\.(\d+)$")
+
+
+def near_values(name, old):
+    """Giá trị ĐÚNG KIỂU, gần giá trị cũ (lượt quét): lệch một đơn vị, 0, `-` ↔ số, giá trị khác của enum."""
+    if name in ALT:
+        return [v for v in ALT[name] if v != old][:2]
+    if old == "-":
+        return ["0", "1"]
+    m = REAL_TEXT.match(old)
+    if m:
+        unit = Fr(1, 10 ** len(m.group(2)))
+        return [show(Fr(old) + unit, len(m.group(2))), "0"]
+    if INT_TEXT.match(old):
+        v = int(old)
+        out = [str(v + 1)] + ([str(v - 1)] if v > 0 else []) + (["0"] if v > 1 else [])
+        return out + ["-"]
+    return [old + "x"]
+
+
+def sweep_classes(run):
+    """Mọi lớp trường của một lượt `path`: {(phần, loại dòng, kết quả, trường): [(vòng, phần, chỉ số)]}."""
+    out = {}
+    for r, rd in enumerate(run["rounds"]):
+        for area in ("fr", "pt", "pf"):
+            for k, (sec, f) in enumerate(rd[area]):
+                for name in f:
+                    out.setdefault((area, sec, f.get("result", ""), name), []).append((r, area, k))
+    return out
 
 
 # --- Test ------------------------------------------------------------------------------------------------------------
@@ -1752,6 +1791,58 @@ class MutationTest(unittest.TestCase):
             self.assertEqual(case.base["sig"], case.want, f"log gốc {i}")
             mutate_case(rng, case, tally, 8, 12, path_field_mutation, f"path {i}")
         self.finish(tally, "path", count(1000))
+
+
+class SweepTest(unittest.TestCase):
+    """(2') Quét có hệ thống (b9 fix3): đột biến ngẫu nhiên hiếm khi chạm một trường hiếm với giá trị đúng kiểu (vd. `cap1`
+    của `ip9sum`, `verts` của dòng `tess` `result=err`), nên lỗi cũ ở đó không bị bắt (bảng "tái tạo lỗi cũ"). Ở đây MỌI
+    lớp trường (loại dòng × kết quả ok/err × trường, và mọi cột ảnh chụp) bị thay bằng mọi giá trị gần đúng của
+    `near_values` trên một dòng chọn ngẫu nhiên; mô hình làm đáp án, định luật như MutationTest."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def test_path(self):
+        import copy
+        tally, classes = Tally(), set()
+        for i in range(max(1, round(2 * SCALE))):
+            rng = random.Random(f"{SEED}:path-sweep:{i}")
+            case = Case(self.folder, "--path", [gen_path(rng, 5, 0, knobs=rng.random())], 5, render_path, expect_path)
+            self.assertEqual(case.base["sig"], case.want, f"log gốc {i}")
+            for cls, places in sorted(sweep_classes(case.runs[0]).items()):
+                classes.add(cls)
+                r, area, k = rng.choice(places)
+                sec, f = case.runs[0]["rounds"][r][area][k]
+                name = cls[3]
+                for tok in near_values(name, f[name]):
+                    runs = copy.deepcopy(case.runs)
+                    runs[0]["rounds"][r][area][k][1][name] = tok
+                    field_check(case, runs, (sec, name), f"quét {i}: vòng {r} {sec} dòng {k}: {name}={tok!r}", tally,
+                                "quét")
+            for r in range(5):
+                for kind in (0, 1):
+                    s = case.runs[0]["snaps"][r][kind]
+                    for field in ("load", "up", "up2", "cpu", "tree"):
+                        cols = range(len(s[field])) if field in ("cpu", "tree") else [None]
+                        for j in cols:
+                            old = s[field] if j is None else s[field][j]
+                            for tok in near_values(field, old):
+                                runs = copy.deepcopy(case.runs)
+                                t = runs[0]["snaps"][r][kind]
+                                if j is None:
+                                    t[field] = tok
+                                else:
+                                    t[field][j] = tok
+                                cls = (("snap", "tree:start0") if (field, r, kind) == ("tree", 0, 0) else
+                                       ("snap", field))
+                                field_check(case, runs, cls, f"quét {i}: vòng {r} {'start' if kind == 0 else 'done'} "
+                                            f"{field}{'' if j is None else [j]}={tok!r}", tally, "quét")
+        total = sum(tally.n.values())
+        _report(f"[test_property] quét path: {len(classes)} lớp trường, {total} biến đổi, vi phạm {len(tally.problems)}, "
+                f"tốt lên hợp lệ (LEGIT_BETTER) {tally.legit}")
+        self.assertEqual(tally.problems[:8], [])
 
 
 if __name__ == "__main__":
