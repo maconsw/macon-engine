@@ -739,7 +739,9 @@ def verdict_one_report(path, rounds_wanted):
 # `=== round <i> path frame_report` rồi đầu ra của `frame_report path --rounds 1 --first-round <i>` (dòng
 # `PATHM <phần> k=v ...`, cuối là `PATHM done`), và `=== round <i> path probe` rồi đầu ra của bản test (dòng
 # `PROBE <phần> k=v ...`, `PROBE end tess`, `PROBE end frame`); sau vòng cuối `OTHERS_END=<n>`. Đọc được cả log bench
-# lẫn đầu ra đầy đủ của run.sh (dòng khác bị bỏ qua).
+# lẫn đầu ra đầy đủ của run.sh (dòng khác bị bỏ qua). Mỗi nhóm dòng có trạng thái kết thúc riêng (`PART_GROUPS`, b9 fix3):
+# PATHM chỉ trước `PATHM done`; `tess`, `acount` chỉ trước `PROBE end tess`; `hitv`, `ip9`, `ip9sum` chỉ giữa `PROBE end
+# tess` và `PROBE end frame`; dòng kết thúc đúng phần, đúng thứ tự, một lần [probe.order].
 #
 # Ba loại kết quả của một ô ràng buộc, tách rõ (mã ô trong ngoặc vuông ở cuối mỗi thông báo, `CROSS_RULES`):
 # - E, log sai: PARSE_ERROR, mã 2, không in kết luận. Gồm: thiếu vòng, phần, dòng kết thúc hay dòng của một khoá; trường
@@ -839,6 +841,9 @@ CROSS_RULES = {
     "run.others_lines": ("E", "đúng một OTHERS_START trước vòng đầu và một OTHERS_END sau vòng cuối, giá trị uint"),
     "run.others_zero": ("E", "OTHERS_START = OTHERS_END = 0 (7.1 Máy), không thì lượt không dùng"),
     "run.skipped": ("E", "không dòng SKIPPED nào trong một vòng (không adapter là không đo)"),
+    "probe.order": ("E", "dòng dữ liệu trong đúng nhóm: PATHM trước `PATHM done`; tess, acount trước `PROBE end tess`; "
+                         "hitv, ip9, ip9sum sau `PROBE end tess`, trước `PROBE end frame`; dòng kết thúc đúng phần, đúng "
+                         "thứ tự, một lần"),
     "run.registered_rounds": ("V", "kết luận hai lượt chỉ với 5 vòng đăng ký"),
     "run.distinct": ("V", "kết luận hai lượt cần hai lượt đo khác nhau: khác tệp, khác nội dung, khác ảnh chụp start đầu"),
     "fr.round": ("E", "trường round của hit/miss/reject = vòng ngoài"),
@@ -992,8 +997,17 @@ SCHEMA_FIX1[("PROBE", "ip9sum")] = {k: v for k, v in SCHEMA[("PROBE", "ip9sum")]
 
 
 def new_round():
-    return {"parts": {}, "flags": {}, "hit": [], "miss": [], "reject": [], "bframe": [], "bsum": [], "tess": {},
-            "acount": {}, "hitv": {}, "ip9": [], "ip9sum": {}}
+    return {"parts": {}, "flags": {}, "stage": {}, "hit": [], "miss": [], "reject": [], "bframe": [], "bsum": [],
+            "tess": {}, "acount": {}, "hitv": {}, "ip9": [], "ip9sum": {}}
+
+
+# Nhóm dòng của mỗi phần, theo thứ tự in (b9 fix3, mục 4 của Codex pathb9-r3): `(các loại dòng, dòng kết thúc)`. Bản test
+# chạy `perf_probe_tess` rồi `perf_probe_frame` (libtest xếp theo tên, `--test-threads=1`), nên nhóm `tess` kết thúc
+# trước khi nhóm `frame` bắt đầu. Mỗi nhóm có trạng thái kết thúc riêng: dòng dữ liệu chỉ hợp lệ khi nhóm của nó đang mở.
+PART_GROUPS = {
+    "frame_report": [({"hit", "miss", "reject", "bframe", "bsum"}, "done")],
+    "probe": [({"tess", "acount"}, "end_tess"), ({"hitv", "ip9", "ip9sum"}, "end_frame")],
+}
 
 
 def parse_fields(path, n, source, section, text, schemas=SCHEMA):
@@ -1135,17 +1149,26 @@ def parse_path(path, schemas=SCHEMA):
             if m.group(1) != want:
                 fail(n, f"dòng {m.group(1)} trong phần {part}")
             data = rounds[open_round]
-            ends = {"frame_report": ["done"], "probe": ["end_tess", "end_frame"]}[part]
+            groups = PART_GROUPS[part]
+            stage = data["stage"].get(part, 0)
             if m.re is END_LINE:
                 flag = m.group(2).replace(" ", "_")
-                if flag in data["flags"]:
-                    fail(n, f"vòng {open_round}: {flag} lặp lại")
+                if stage >= len(groups) or flag != groups[stage][1]:
+                    want_end = "hết (đã đủ dòng kết thúc)" if stage >= len(groups) else groups[stage][1]
+                    fail(n, f"vòng {open_round}: dòng kết thúc `{line.strip()}` sai chỗ trong phần {part} (cần "
+                            f"{want_end}; lặp lại, sai thứ tự hay của phần khác) [probe.order]")
                 data["flags"][flag] = n
+                data["stage"][part] = stage + 1
                 continue
-            if any(e in data["flags"] for e in ends[-1:]):
-                fail(n, f"vòng {open_round}: dòng {m.group(1)} sau dòng kết thúc của phần {part}")
             section = m.group(2)
             fields = parse_fields(path, n, m.group(1), section, m.group(3), schemas)
+            home = next(k for k, (sections, _) in enumerate(groups) if section in sections)
+            if home != stage:
+                if home < stage:
+                    where_ = f"sau dòng kết thúc `{groups[home][1]}` của nhóm nó"
+                else:
+                    where_ = f"trước dòng kết thúc `{groups[stage][1]}` của nhóm trước"
+                fail(n, f"vòng {open_round}: dòng {m.group(1)} {section} {where_} (phần {part}) [probe.order]")
             table = data.get(section)
             if section in ("hit", "miss", "reject", "bframe", "bsum", "ip9"):
                 table.append((n, fields))

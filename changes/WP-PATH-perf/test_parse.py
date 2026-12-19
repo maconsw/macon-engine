@@ -1082,6 +1082,7 @@ CROSS_MUTATIONS = {
     "run.others_lines": ("E", lambda: L(others=(None, 0)), None),
     "run.others_zero": ("E", lambda: L(others=(0, 1)), None),
     "run.skipped": ("E", lambda: _insert_after(L(), "=== round 1 path probe", "SKIPPED: không có adapter"), None),
+    "probe.order": ("E", lambda: move_line(L(), "PROBE end tess", -1, round_=2), None),
     "run.registered_rounds": ("V", lambda: PathLog(rounds=4).lines(), None),
     "run.distinct": ("V", lambda: L(), None),
     "fr.round": ("E", lambda: edit_line(L(), "PATHM reject ", "round=2", "round=0", round_=2), None),
@@ -1415,8 +1416,9 @@ class PathSchemaTest(PathCase):
 
     def test_missing_end_lines(self):
         self.bad(drop_lines(PathLog().lines(), lambda l: l == "PATHM done", 2), "vòng 2: thiếu dòng `PATHM done`")
+        # Thiếu `PROBE end tess`: dòng hitv đầu tiên rơi vào nhóm tess còn mở (b9 fix3: nhóm theo thứ tự).
         self.bad(drop_lines(PathLog().lines(), lambda l: l == "PROBE end tess", 2),
-                 "vòng 2: thiếu dòng `PROBE end tess`")
+                 "vòng 2: dòng PROBE hitv trước dòng kết thúc `end_tess`", "[probe.order]")
         self.bad(drop_lines(PathLog().lines(), lambda l: l == "PROBE end frame", 2),
                  "vòng 2: thiếu dòng `PROBE end frame`")
 
@@ -1473,6 +1475,52 @@ class PathSchemaTest(PathCase):
         self.bad(edit_line(PathLog().lines(), "PATHM hit scene=H2 ", "frames=60", "frames=59"), "frames=59, cần 60")
         self.bad(edit_line(PathLog().lines(), "PATHM miss case=stroke1k kind=hit ", "frames=60", "frames=61"),
                  "frames=61, cần 60")
+
+
+def move_line(lines, startswith, offset, round_=None):
+    """Chuyển dòng đầu tiên bắt đầu bằng `startswith` (trong vòng `round_` nếu có) đi `offset` vị trí."""
+    out, r = list(lines), None
+    for k, line in enumerate(out):
+        m = re.match(r"^== round (\d+) start", line)
+        if m:
+            r = int(m.group(1))
+        if (round_ is None or r == round_) and line.startswith(startswith):
+            item = out.pop(k)
+            out.insert(k + offset, item)
+            return out
+    raise AssertionError(startswith)
+
+
+class PathMarkerTest(PathCase):
+    """Mục 4 của Codex pathb9-r3: dòng kết thúc là trạng thái RIÊNG của từng nhóm; dòng dữ liệu sau dòng kết thúc của
+    đúng nhóm (hay trước dòng kết thúc của nhóm trước), dòng kết thúc sai phần, sai thứ tự hay lặp ⇒ log sai (mã 2)."""
+
+    def test_tess_group_line_after_its_end_line(self):
+        # `PROBE end tess` lên trước dòng acount cuối: dòng acount nằm sau dòng kết thúc của nhóm tess.
+        self.bad(move_line(L(), "PROBE end tess", -1, round_=2), "[probe.order]")
+        self.bad(move_line(L(), "PROBE end tess", -14, round_=1), "[probe.order]")
+
+    def test_frame_group_line_before_the_tess_end_line(self):
+        self.bad(move_line(L(), "PROBE hitv scene=H1 ", -3, round_=3), "[probe.order]")
+
+    def test_end_lines_out_of_order(self):
+        lines = L()
+        k1 = next(k for k, line in enumerate(lines) if line == "PROBE end tess")
+        k2 = next(k for k, line in enumerate(lines) if line == "PROBE end frame")
+        lines[k1], lines[k2] = lines[k2], lines[k1]
+        self.bad(lines, "[probe.order]")
+
+    def test_end_line_of_another_part(self):
+        # Phần frame_report mất `PATHM done`, phần probe có `PROBE done`: bản cũ lưu cờ `done` bất kể phần ⇒ ĐẠT.
+        lines = drop_lines(L(), lambda l: l == "PATHM done", 2)
+        k = next(k for k, line in enumerate(lines) if line == "=== round 2 path probe")
+        lines.insert(k + 1, "PROBE done")
+        self.bad(lines, "[probe.order]")
+        self.bad(edit_line(L(), "PATHM done", "PATHM done", "PATHM end tess", round_=1), "[probe.order]")
+
+    def test_data_line_after_the_last_end_line(self):
+        self.bad(move_line(L(), "PROBE end frame", -1, round_=0), "[probe.order]")
+        self.bad(move_line(L(), "PATHM done", -1, round_=4), "[probe.order]")
 
 
 class PathOrderTest(PathCase):
