@@ -200,17 +200,24 @@ fn vertex_chain(p: [f64; 2], target: Target) -> String {
 }
 
 /// Ca tối giản, một render `X4`: in giá trị GPU và tham chiếu của từng mô hình ở [`MINIMAL_PIXEL`], 4 vị trí mẫu, độ phủ
-/// từng mẫu, khoảng cách mẫu tới cạnh biên gần nhất (nút) của từng mô hình, và chuỗi biến đổi đỉnh. Khẳng định: hai mô
-/// hình khác nhau ở pixel đó (CPU, mọi adapter), và ảnh GPU khớp (0 pixel ngoài dung sai) đúng mô hình "không cắt" hoặc
-/// đúng các mô hình "cắt" (`Exact` và `Float` cùng khớp).
+/// từng mẫu, khoảng cách mẫu tới cạnh biên gần nhất (nút) của từng mô hình, và chuỗi biến đổi đỉnh. Trước đó, trên cùng
+/// device, tiền đề 1 (vị trí 4 mẫu) và phép dò [`clipping_on`] như Oracle 1 (review pathb7-r3 mục 8). Khẳng định: hai mô
+/// hình khác nhau ở pixel đó (CPU, mọi adapter), và ảnh GPU khớp (0 pixel ngoài dung sai) đúng mô hình mà phép dò chọn:
+/// "không cắt" (`None` khớp, `Exact` và `Float` lệch) hay "cắt" (`Exact` và `Float` cùng khớp, `None` lệch). Ca tối giản
+/// là bằng chứng thứ hai, độc lập với tam giác của phép dò: hai kết luận khác nhau là đỏ.
 #[test]
 fn leaving_edge_minimal_case() {
     let _watchdog = crate::gpu::test_watchdog();
-    let Some(mut r) = renderer_at(Msaa::X4) else {
-        return;
-    };
+    let mut renderers = Vec::new();
+    for msaa in [Msaa::Off, Msaa::X4] {
+        let Some(r) = renderer_at(msaa) else { return };
+        renderers.push(r);
+    }
+    require_standard_positions(&renderers[1], Msaa::X4);
+    let probed = clipping_on(&mut renderers);
+    let r = &mut renderers[1];
     let list = triangle_list(MINIMAL);
-    let gpu = gpu_pixels(&mut r, &list);
+    let gpu = gpu_pixels(r, &list);
     let target = Target::new(SIDE as u32, SIDE as u32);
     let mode = Mode::Msaa4;
     let (x, y) = MINIMAL_PIXEL;
@@ -288,9 +295,15 @@ fn leaving_edge_minimal_case() {
     );
     let clipped = fails[1] == 0 && fails[2] == 0 && fails[0] > 0;
     let unclipped = fails[0] == 0 && fails[1] > 0 && fails[2] > 0;
+    let agrees = match probed {
+        Clipping::Exact => clipped,
+        Clipping::None => unclipped,
+        _ => false,
+    };
     assert!(
-        clipped || unclipped,
-        "\"{}\": ảnh GPU không khớp đúng một mô hình cắt: pixel ngoài dung sai (none, exact, float) = {fails:?}",
+        agrees,
+        "\"{}\": phép dò chọn {probed:?} nhưng ảnh GPU của ca tối giản không khớp đúng mô hình đó: pixel ngoài dung sai \
+         (none, exact, float) = {fails:?}",
         r.adapter_name()
     );
 }
