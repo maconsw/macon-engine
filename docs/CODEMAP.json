@@ -6468,7 +6468,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Cạnh ra ngoài đích (b7 fix1, `changes/WP-PATH.md` 3.14 và mục 10): phép dò cắt theo khối cắt trên chính device mà Oracle 1 dùng để chọn mô hình tham chiếu ([`clipping_on`]), ca tối giản một render, và các thí nghiệm của ba giả thuyết: H1 (đổi NDC → pixel bằng `f32`, quét khoảng cách, `#[ignore]`), H2 (GPU cắt tam giác, sinh đỉnh mới) và H3 (đỉnh gửi lên GPU khác đỉnh tham chiếu, CPU).",
+          "doc": "Cạnh ra ngoài đích (b7 fix1, `changes/WP-PATH.md` 3.14 và mục 10): phép dò cắt theo khối cắt trên chính device mà Oracle 1 dùng để chọn mô hình tham chiếu ([`clipping_on`]), ca tối giản một render (H2: GPU cắt tam giác, sinh đỉnh mới) và H3 (đỉnh gửi lên GPU khác đỉnh tham chiếu, CPU). Phép quét khoảng cách của H1 chỉ còn trong mục 10 (số đo và cách tái hiện), không còn mã.",
           "path": "src/offscreen/path_tests/random/leaving.rs"
         },
         {
@@ -6814,7 +6814,7 @@
             "tests": 4
           }
         ],
-        "unit": 225
+        "unit": 224
       },
       "used_by": [
         "headless"
@@ -10420,7 +10420,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1223,
+  "src_tests": 1222,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
