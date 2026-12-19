@@ -3553,27 +3553,67 @@ mod random {
         }
     }
 
+    /// Danh tính một mẫu lệch của Oracle 2: `(chỉ số scale, ca, lớp, chế độ 0 Off / 1 X4, x, y, chỉ số mẫu, lưới phủ mẫu)`.
+    /// `lưới phủ = true`: lưới phủ mà oracle nói ngoài; `false`: oracle nói trong mà lưới không phủ.
+    type MismatchId = (usize, usize, usize, u8, u32, u32, usize, bool);
+
     /// Mẫu lệch của Oracle 2.
     struct Mismatch {
-        key: (usize, usize, usize),
+        id: MismatchId,
         round: bool,
-        covers_outside: bool,
         text: String,
     }
 
-    /// Mẫu lệch đã biết của Oracle 2 trên nét `Round/Round` của bộ sinh b7, đo ở b7 (cùng phát hiện lyon của b1 fix1, còn chờ
-    /// PM): `(chỉ số scale, ca, lớp, số mẫu lưới phủ mà oracle nói ngoài, số mẫu oracle nói trong mà lưới không phủ)`. Tập
-    /// đúng, không nới: mẫu lệch mới hay mẫu đã ghi biến mất đều đỏ.
-    const KNOWN_ROUND_STROKE_MISMATCHES: [(usize, usize, usize, usize, usize); 7] = [
-        (0, 419, 0, 2, 0),
-        (1, 45, 0, 1, 0),
-        (1, 236, 0, 2, 0),
-        (1, 245, 0, 3, 0),
-        (3, 4, 0, 9, 0),
-        (3, 301, 0, 4, 0),
+    /// Mẫu lệch đã biết của Oracle 2 trên nét `Round/Round` của bộ sinh b7, đo ở b7 (cùng phát hiện lyon của b1 fix1, chưa
+    /// sửa), theo danh tính từng mẫu ([`MismatchId`]). Tập đúng, không nới: một mẫu lệch mới, một mẫu đã ghi biến mất, hay
+    /// một mẫu đổi chỗ trong cùng lớp và cùng chiều đều đỏ ([`check_known_mismatches`]).
+    const KNOWN_ROUND_STROKE_MISMATCHES: [MismatchId; 22] = [
+        (0, 419, 0, 1, 112, 17, 0, true),
+        (0, 419, 0, 1, 112, 17, 2, true),
+        (1, 45, 0, 1, 73, 52, 2, true),
+        (1, 236, 0, 0, 24, 52, 0, true),
+        (1, 236, 0, 1, 21, 46, 1, true),
+        (1, 245, 0, 0, 44, 42, 0, true),
+        (1, 245, 0, 0, 49, 38, 0, true),
+        (1, 245, 0, 1, 86, 61, 1, true),
+        (3, 4, 0, 0, 8, 79, 0, true),
+        (3, 4, 0, 0, 17, 67, 0, true),
+        (3, 4, 0, 1, 14, 66, 2, true),
+        (3, 4, 0, 1, 15, 81, 3, true),
+        (3, 4, 0, 1, 16, 68, 2, true),
+        (3, 4, 0, 1, 16, 76, 0, true),
+        (3, 4, 0, 1, 19, 73, 1, true),
+        (3, 4, 0, 1, 19, 74, 2, true),
+        (3, 4, 0, 1, 22, 75, 0, true),
+        (3, 301, 0, 0, 100, 106, 0, true),
+        (3, 301, 0, 1, 97, 106, 0, true),
+        (3, 301, 0, 1, 98, 129, 0, true),
+        (3, 301, 0, 1, 99, 106, 1, true),
         // Chiều ngược của phát hiện b1: mẫu cách biên −0,1218 px (khoảng an toàn 0,1156 px) mà lưới không phủ.
-        (3, 375, 2, 0, 1),
+        (3, 375, 2, 1, 247, 41, 1, false),
     ];
+
+    /// So tập mẫu lệch `found` với tập đã ghi `known` theo danh tính (không theo số lượng): `Err` liệt kê mẫu thừa và thiếu.
+    fn check_known_mismatches(found: &[MismatchId], known: &[MismatchId]) -> Result<(), String> {
+        let mut found = found.to_vec();
+        found.sort_unstable();
+        let mut known = known.to_vec();
+        known.sort_unstable();
+        if found == known {
+            return Ok(());
+        }
+        Err(format!(
+            "mẫu lệch Round/Round khác tập đã ghi: thừa {:?}, thiếu {:?}",
+            found
+                .iter()
+                .filter(|f| !known.contains(f))
+                .collect::<Vec<_>>(),
+            known
+                .iter()
+                .filter(|k| !found.contains(k))
+                .collect::<Vec<_>>()
+        ))
+    }
 
     /// Oracle 2 và Oracle 4 (6.4) trên mọi lớp hợp lệ của bộ sinh (4 scale × 500 ca, `offset = 0`, lưới của cache):
     /// - Oracle 2: ngoài khoảng an toàn (tô `tol + τ_o + r + ρ`, nét `2·tol + τ_o + r + ρ`) lưới phủ mẫu ⇔ oracle nói
@@ -3664,9 +3704,17 @@ mod random {
                             [(y as usize * target.width as usize + x as usize) * mode.count() + s];
                         if (m > 0) != inside {
                             bad.push(Mismatch {
-                                key: (scale_index, index, li),
+                                id: (
+                                    scale_index,
+                                    index,
+                                    li,
+                                    u8::from(mode == Mode::Msaa4),
+                                    x,
+                                    y,
+                                    s,
+                                    m > 0,
+                                ),
                                 round: layer.round(),
-                                covers_outside: m > 0,
                                 text: format!(
                                     "{scale_index}:{index} lớp {li} {} ({x}, {y}) mẫu {s}: oracle {inside}, bội {m}, cách \
                                      biên {distance:.4} (khoảng {:.4}); {}",
@@ -3708,24 +3756,24 @@ mod random {
             first(&other)
         );
         let round: Vec<&Mismatch> = bad.iter().filter(|b| b.round).collect();
-        let mut found = BTreeMap::<(usize, usize, usize), [usize; 2]>::new();
-        for b in &round {
-            found.entry(b.key).or_default()[usize::from(!b.covers_outside)] += 1;
+        let mut found: Vec<MismatchId> = round.iter().map(|b| b.id).collect();
+        found.sort_unstable();
+        // Tóm tắt theo lớp và chiều (như b7), rồi danh tính đầy đủ.
+        let mut per_layer = BTreeMap::<(usize, usize, usize), [usize; 2]>::new();
+        for id in &found {
+            per_layer.entry((id.0, id.1, id.2)).or_default()[usize::from(!id.7)] += 1;
         }
-        let found: Vec<(usize, usize, usize, usize, usize)> = found
-            .into_iter()
-            .map(|((s, c, l), [out, hole])| (s, c, l, out, hole))
-            .collect();
-        eprintln!("MEASURED path-random-round-stroke-mismatches {found:?}");
-        let holes: Vec<&Mismatch> = round
-            .iter()
-            .copied()
-            .filter(|b| !b.covers_outside)
-            .collect();
-        assert_eq!(
-            found,
-            KNOWN_ROUND_STROKE_MISMATCHES,
-            "seed 0x{SEED:x}:\n{}\nmẫu trong nét mà lưới không phủ:\n{}",
+        eprintln!("MEASURED path-random-round-stroke-mismatches {per_layer:?}");
+        eprintln!(
+            "MEASURED path-random-round-stroke-mismatch-ids n={} {found:?}",
+            found.len()
+        );
+        let holes: Vec<&Mismatch> = round.iter().copied().filter(|b| !b.id.7).collect();
+        let verdict = check_known_mismatches(&found, &KNOWN_ROUND_STROKE_MISMATCHES);
+        assert!(
+            verdict.is_ok(),
+            "seed 0x{SEED:x}: {}\n{}\nmẫu trong nét mà lưới không phủ:\n{}",
+            verdict.as_ref().err().map_or("", String::as_str),
             first(&round),
             first(&holes)
         );
@@ -3849,6 +3897,41 @@ mod random {
             near(Some([0, 0, 16, 5])),
             f64::INFINITY,
             "scissor dừng ngay trên pixel"
+        );
+    }
+
+    /// So mẫu lệch Oracle 2 theo danh tính: đổi một mẫu đã ghi bằng mẫu khác **cùng lớp, cùng chiều** (số lượng theo lớp và
+    /// chiều không đổi) vẫn đỏ; thêm, bớt một mẫu cũng đỏ; cùng tập khác thứ tự thì qua.
+    #[test]
+    fn known_mismatches_compare_identities_not_counts() {
+        let known = [
+            (1, 45, 0, 1, 10, 20, 2, true),
+            (1, 45, 0, 1, 11, 20, 0, true),
+            (3, 375, 2, 0, 40, 41, 0, false),
+        ];
+        let mut reordered = known;
+        reordered.reverse();
+        assert_eq!(check_known_mismatches(&reordered, &known), Ok(()));
+        let mut swapped = known;
+        swapped[0] = (1, 45, 0, 1, 12, 20, 2, true);
+        assert!(
+            check_known_mismatches(&swapped, &known).is_err(),
+            "đổi chỗ cùng lớp, cùng chiều"
+        );
+        let mut moved = known;
+        moved[1].6 = 3;
+        assert!(
+            check_known_mismatches(&moved, &known).is_err(),
+            "đổi chỉ số mẫu"
+        );
+        assert!(
+            check_known_mismatches(&known[..2], &known).is_err(),
+            "thiếu một mẫu"
+        );
+        let extra = [known[0], known[1], known[2], (0, 1, 0, 0, 1, 1, 0, true)];
+        assert!(
+            check_known_mismatches(&extra, &known).is_err(),
+            "thừa một mẫu"
         );
     }
 
