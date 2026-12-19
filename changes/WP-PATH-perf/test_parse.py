@@ -6,6 +6,7 @@ lượt `Auto`), chế độ `path` (mọi hàng đăng ký, mỗi kết luận 
 Chạy từ gốc repo: python -m unittest discover -s changes/WP-PATH-perf -p "test_*.py"
 """
 
+import ast
 import contextlib
 import io
 import os
@@ -140,9 +141,12 @@ class ConstantsTest(unittest.TestCase):
     def test_thresholds_are_the_registered_ones(self):
         # 7.3: ngưỡng không đổi so với changes/WP-RT1-perf/parse.py:44-45; chỉ đổi đại lượng.
         self.assertEqual((parse.NOISE, parse.LOAD, parse.BUDGET, parse.MIN_CLEAN, parse.RUNS), (0.03, 1.0, 2.0, 8, 2))
+        # Đọc hằng theo TÊN (AST), không theo vị trí dòng: thêm dòng hay comment ở kit RT1 không làm đỏ test này.
         with open(os.path.join(HERE, "..", "WP-RT1-perf", "parse.py"), encoding="utf-8") as f:
-            rt1 = f.read().splitlines()
-        self.assertEqual(rt1[43:45], ["NOISE = 0.03", "LOAD = 1.0"])
+            tree = ast.parse(f.read())
+        rt1 = {t.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
+               for t in node.targets if isinstance(t, ast.Name) and isinstance(node.value, ast.Constant)}
+        self.assertEqual((rt1["NOISE"], rt1["LOAD"]), (parse.NOISE, parse.LOAD))
 
     def test_bound_keys_are_the_seven_render_p50(self):
         self.assertEqual(parse.BOUND, ["render:Off", "render:Counters", "render:Timings", "render:GpuTimings",
@@ -386,6 +390,20 @@ class GaugeTest(unittest.TestCase):
         self.assertIn("GAUGE_BAD vòng 5 (k = 0)", out)
         self.assertIn("GAUGE=FAIL", out)
 
+    def test_band_edges(self):
+        # Đăng ký: k = 0 ⇒ < 0,25 (cận trên mở); k = 1 ⇒ 0,75..1,25 và k = 2 ⇒ 1,75..2,25 (gồm hai đầu). Số tick của
+        # `snap_lines` cho đúng các giá trị này (Δ = 100 s, CLK_TCK 100).
+        code, out, _ = self.gauge([0.05, 1.25, 2.25, 1.75, 0.75, 0.25])
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("GAUGE_BAD"), 1, out)
+        self.assertIn("GAUGE_BAD vòng 5 (k = 0)", out)
+        code, out, _ = self.gauge([0.05, 1.25, 2.25, 1.75, 0.75, 0.2499])
+        self.assertEqual(code, 0, out)
+        code, out, _ = self.gauge([0.05, 1.2501, 2.25, 1.7499, 0.7499, 0.1])
+        self.assertEqual(code, 1)
+        for r in (1, 3, 4):
+            self.assertIn(f"GAUGE_BAD vòng {r} ", out)
+
     def test_one_spinner_outside_the_band_fails(self):
         code, out, _ = self.gauge([0.05, 0.70, 2.01, 1.98, 0.97, 0.12])
         self.assertEqual(code, 1)
@@ -560,6 +578,7 @@ BASE_BYTES = 25600
 BASE_ENCODE = 1_000_000
 BASE_UPLOAD = 200_000
 TESS_SEGMENTS = {"1k": 1_000, "10k": 10_000, "100k": 100_000}
+ACOUNT_STEPS = 10_000
 
 
 def hit_bytes(scene):
@@ -568,103 +587,138 @@ def hit_bytes(scene):
 
 
 class PathLog:
-    """Log giả của `MODE=path bash run.sh`. Mặc định mọi hàng ĐẠT; mọi số là hàm của vòng để test đổi từng chỗ.
+    """Log giả, HỢP LỆ ĐẦY ĐỦ, của `MODE=path bash run.sh` (b9 fix1): mỗi dòng tóm tắt khớp các dòng khung của nó, thứ
+    tự `hit`/`miss` theo vòng, trường đúng `parse.SCHEMA`. Mặc định mọi hàng ĐẠT (`create_buffer_init`: BÁO SỐ). Mọi
+    số là hàm của vòng để test đổi từng chỗ:
 
     - `hit_ns(vòng, cảnh)`: ns/đỉnh thêm vào `encode_ns` (mặc định H1 50, H2 30, H3 20);
+    - `hit(vòng, cảnh)`, `hitv(cảnh, vòng)`: ghi đè trường dòng `hit` của ví dụ / `hitv` của probe (`bytes` của
+      `hitv` tính lại từ V, I, P trừ khi ghi đè);
     - `miss_ns(vòng, ca)`: ns/đoạn thêm vào `encode_ns` của khối miss (mặc định 150);
-    - `ratio(vòng, ca)`: ns/u của probe (mặc định 0,5; units = 1000 · số đoạn);
-    - `acount_ns(vòng, ca)`: ns/bước (mặc định 60);
+    - `miss(vòng, ca, khối)`: ghi đè trường dòng `miss` (ca stroke100k mặc định bị từ chối: 60 lỗi Budget mỗi khối);
+    - `ratio(vòng, ca)`: ns/u của probe (mặc định 0,5; units = 1000 · số đoạn); `tess(vòng, ca)`: ghi đè;
+    - `acount_ns(vòng, ca)`: ns/bước (mặc định 60); `acount(vòng, ca)`: ghi đè (vd. `{"result": "err"}`);
+    - `burst(kịch bản, vòng)`: `(số khung, app tự xin)` của đợt 1 (mặc định (3, 0)); khung bframe sinh khớp;
+    - `ip9_units(kịch bản, vòng)`: công từng khung (mặc định 3 khung 4,1 triệu; B4 1 khung, `result=budget`);
+      `ip9sum` tính từ đó, `ip9sum(kịch bản, vòng)` ghi đè;
     - `external(vòng)`: tải_ngoài (mặc định 0,1);
-    - `bsum`, `ip9sum`: ghi đè trường theo (kịch bản, vòng).
+    - `legacy_order`: như log cũ của b9 (mọi dòng `round=0`, khối miss luôn trước, cảnh hit không xoay).
     """
 
     def __init__(self, rounds=5, **kw):
         self.rounds = rounds
         self.hit_ns = kw.get("hit_ns", lambda r, s: {"H1": 50, "H2": 30, "H3": 20}[s])
+        self.hit = kw.get("hit", lambda r, s: {})
+        self.hitv = kw.get("hitv", lambda s, r: {})
         self.miss_ns = kw.get("miss_ns", lambda r, c: 150)
+        self.miss = kw.get("miss", lambda r, c, k: {})
         self.ratio = kw.get("ratio", lambda r, c: 0.5)
+        self.tess = kw.get("tess", lambda r, c: {})
         self.acount_ns = kw.get("acount_ns", lambda r, c: 60)
-        self.external = kw.get("external", lambda r: 0.1)
-        self.bsum = kw.get("bsum", lambda name, r: {})
+        self.acount = kw.get("acount", lambda r, c: {})
+        self.burst = kw.get("burst", lambda name, r: (3, 0))
+        self.ip9_units = kw.get("ip9_units", lambda name, r: [749_300] if name == "B4" else [4_100_000] * 3)
         self.ip9sum = kw.get("ip9sum", lambda name, r: {})
-        self.hitv = kw.get("hitv", lambda scene, r: {})
+        self.external = kw.get("external", lambda r: 0.1)
+        self.legacy_order = kw.get("legacy_order", False)
 
     @staticmethod
     def kv(head, fields):
         return head + " " + " ".join(f"{k}={v}" for k, v in fields.items())
 
     def frame_report(self, r):
+        rr = 0 if self.legacy_order else r
         out = ["## path (WP-PATH b9): 60 khung x 1 vòng, mức Timings, đích 1280x720 dp, adapter giả", ""]
-        out.append(self.kv("PATHM hit", {"scene": "base", "round": 0, "paths": 0, "verts": 0, "frames": 60,
-                                         "encode_p50_ns": BASE_ENCODE, "upload_p50_ns": BASE_UPLOAD,
-                                         "render_p50_ns": 5_000_000, "instance_bytes": BASE_BYTES,
-                                         "bytes_uploaded": BASE_BYTES, "buffers": 2, "batches": 1, "passes": 1,
-                                         "dropped": 0}))
+        rows = {"base": {"scene": "base", "round": rr, "paths": 0, "verts": 0, "frames": 60,
+                         "encode_p50_ns": BASE_ENCODE, "upload_p50_ns": BASE_UPLOAD, "render_p50_ns": 5_000_000,
+                         "instance_bytes": BASE_BYTES, "bytes_uploaded": BASE_BYTES, "buffers": 2, "batches": 1,
+                         "passes": 1, "dropped": 0}}
         for scene, (v, _, p) in HIT_VIP.items():
-            enc = BASE_ENCODE + self.hit_ns(r, scene) * v
-            out.append(self.kv("PATHM hit", {
-                "scene": scene, "round": 0, "paths": p, "verts": "-" if scene == "H3" else v, "frames": 60,
-                "encode_p50_ns": enc, "upload_p50_ns": BASE_UPLOAD + 1_000_000, "render_p50_ns": 5_000_000 + 2 * v,
-                "instance_bytes": BASE_BYTES + hit_bytes(scene), "bytes_uploaded": BASE_BYTES + hit_bytes(scene),
-                "buffers": 4, "batches": 2, "passes": 1, "dropped": 0}))
+            rows[scene] = {
+                "scene": scene, "round": rr, "paths": p, "verts": "-" if scene == "H3" else v, "frames": 60,
+                "encode_p50_ns": BASE_ENCODE + self.hit_ns(r, scene) * v, "upload_p50_ns": BASE_UPLOAD + 1_000_000,
+                "render_p50_ns": 5_000_000 + 2 * v, "instance_bytes": BASE_BYTES + hit_bytes(scene),
+                "bytes_uploaded": BASE_BYTES + hit_bytes(scene), "buffers": 5, "batches": 2, "passes": 1, "dropped": 0}
+        for scene in rows:
+            rows[scene].update(self.hit(r, scene))
+        n = len(parse.HIT_ALL)
+        for k in range(n):
+            out.append(self.kv("PATHM hit", rows[parse.HIT_ALL[(k + rr) % n]]))
         for case, lines in parse.MISS_CASES.items():
             rejected = case == "stroke100k"
-            for kind in ("miss", "hit"):
-                hit_enc = 100_000
-                enc = "-" if rejected else hit_enc + (self.miss_ns(r, case) * lines if kind == "miss" else 0)
-                out.append(self.kv("PATHM miss", {
-                    "case": case, "kind": kind, "round": 0, "lines": lines, "segments": lines + 1, "frames": 60,
-                    "encode_p50_ns": enc, "render_p50_ns": 300_000 + (200 * lines if kind == "miss" else 0),
-                    "errors": 60 if rejected else 0, "dropped": 0, "instance_bytes": 0 if rejected else 32}))
-        out.append(self.kv("PATHM reject", {"scenario": "B4", "round": 0, "paths": 10, "frames": 60,
+            kinds = ("miss", "hit") if rr % 2 == 0 else ("hit", "miss")
+            for kind in kinds:
+                enc = "-" if rejected else 100_000 + (self.miss_ns(r, case) * lines if kind == "miss" else 0)
+                fields = {"case": case, "kind": kind, "round": rr, "lines": lines, "segments": lines + 1,
+                          "frames": 60, "encode_p50_ns": enc,
+                          "render_p50_ns": 300_000 + (200 * lines if kind == "miss" else 0),
+                          "errors": 60 if rejected else 0, "budget_errors": 60 if rejected else 0,
+                          "dropped": 60 if rejected else 0, "instance_bytes": 0 if rejected else 32}
+                fields.update(self.miss(r, case, kind))
+                out.append(self.kv("PATHM miss", fields))
+        out.append(self.kv("PATHM reject", {"scenario": "B4", "round": rr, "paths": 10, "frames": 60,
                                             "encode_p50_ns": 2_000_000, "render_p50_ns": 3_000_000, "errors": 60,
-                                            "dropped": 600}))
+                                            "budget_errors": 60, "dropped": 600}))
         for name in parse.HEADLESS_BURSTS:
             paths = parse.BURSTS[name]
+            sums = []
             for burst in (0, 1):
-                for f in range(1, 4):
+                frames, asked = (3, 0) if burst == 0 else self.burst(name, r)
+                for f in range(1, frames + 1):
                     out.append(self.kv("PATHM bframe", {
                         "scenario": name, "scale": 1, "burst": burst, "frame": f, "frame_ns": 9_000_000 + f,
-                        "encode_ns": 4_000_000, "upload_ns": 1_000_000, "deferred": 0 if f == 3 else 40,
+                        "encode_ns": 4_000_000, "upload_ns": 1_000_000, "deferred": 0 if f == frames else 40,
                         "dropped": 0, "instance_bytes": 1000, "outcome": "Presented"}))
-            for burst in (0, 1):
-                fields = {"scenario": name, "burst": burst, "paths": paths, "frames": 3, "app_requested": 0}
-                fields.update(self.bsum(name, r) if burst == 1 else {})
-                out.append(self.kv("PATHM bsum", fields))
+                sums.append({"scenario": name, "burst": burst, "paths": paths, "frames": frames,
+                             "app_requested": asked})
+            out += [self.kv("PATHM bsum", s) for s in sums]
         out.append("PATHM done")
         return out
 
     def probe(self, r):
-        out = ["", "running 2 tests", ""]
+        out = ["", "running 2 tests", "test graphics::path::perf_probe::perf_probe_tess ... "]
         for case in parse.TESS_CASES:
             segs = TESS_SEGMENTS[case.split("-")[2]]
             units = 1000 * segs
             rejected = case.startswith("poly-miter-100k") or case.startswith("poly-round-100k")
             ns = round(self.ratio(r, case) * units)
-            out.append(self.kv("PROBE tess", {
-                "case": case, "segments": segs, "scale": case[-1], "tol": 0.05,
-                "result": "err" if rejected else "ok", "verts": "-" if rejected else 3 * segs,
-                "indices": "-" if rejected else 6 * segs, "reps": 5, "ns_median": ns, "ns_max": ns + 10,
-                "units": units, "u_full": "-" if rejected else units}))
+            fields = {"case": case, "segments": segs, "scale": case[-1], "tol": 0.05,
+                      "result": "err" if rejected else "ok", "verts": "-" if rejected else 3 * segs,
+                      "indices": "-" if rejected else 6 * segs, "reps": 5, "ns_median": ns, "ns_max": ns + 10,
+                      "units": units, "u_full": "-" if rejected else units}
+            fields.update(self.tess(r, case))
+            out.append(self.kv("PROBE tess", fields))
         for case in parse.ACOUNT_CASES:
-            out.append(self.kv("PROBE acount", {
-                "case": case, "result": "ok", "steps": 10_000, "activity": 5, "reps": 5,
-                "ns_median": 600_000, "ns_per_step": f"{self.acount_ns(r, case):.2f}", "weight": 170}))
-        out.append("PROBE end tess")
+            ns_per_step = self.acount_ns(r, case)
+            fields = {"case": case, "result": "ok", "steps": ACOUNT_STEPS, "activity": 5, "reps": 5,
+                      "ns_median": ns_per_step * ACOUNT_STEPS, "ns_per_step": f"{ns_per_step:.2f}", "weight": 170}
+            over = self.acount(r, case)
+            if over.get("result") == "err":
+                fields = {"case": case, "result": "err", "reason": "invalid_path:_quá_lớn"}
+            fields.update({k: v for k, v in over.items() if k != "result" or v != "err"})
+            out.append(self.kv("PROBE acount", fields))
+        out += ["PROBE end tess", "ok", "test offscreen::perf_probe::perf_probe_frame ... "]
         for scene, (v, i, p) in HIT_VIP.items():
-            fields = {"scene": scene, "paths": p, "verts": v, "indices": i, "hits": p, "misses": 0,
-                      "bytes": hit_bytes(scene), "instance_bytes": hit_bytes(scene),
+            fields = {"scene": scene, "paths": p, "verts": v, "indices": i, "hits": p, "misses": 0, "culled": 0,
+                      "dropped": 0, "bytes": None, "instance_bytes": hit_bytes(scene),
                       "closed_verts": "-" if scene == "H3" else v}
             fields.update(self.hitv(scene, r))
+            if fields["bytes"] is None:
+                fields["bytes"] = 12 * fields["verts"] + 4 * fields["indices"] + 32 * fields["paths"]
             out.append(self.kv("PROBE hitv", fields))
         for name, paths in parse.BURSTS.items():
-            out.append(self.kv("PROBE ip9", {"scenario": name, "frame": 1, "units": 4_100_000,
-                                             "bound": 5_000_000, "deferred": 40, "misses": 60, "hits": 0}))
-            fields = {"scenario": name, "paths": paths, "frames": 3, "max_units": 4_100_000, "bound": 5_000_000,
-                      "over": 0, "sum_caps": 40_000_000}
+            units = self.ip9_units(name, r)
+            bound = 36_000_000 if name == "B4" else 5_000_000
+            for k, u in enumerate(units, 1):
+                out.append(self.kv("PROBE ip9", {
+                    "scenario": name, "frame": k, "units": u, "bound": bound,
+                    "deferred": 0 if k == len(units) else 40, "misses": 60, "hits": 0,
+                    "result": "budget" if name == "B4" else "ok"}))
+            fields = {"scenario": name, "paths": paths, "frames": len(units), "max_units": max(units),
+                      "bound": bound, "over": sum(u > bound for u in units), "sum_caps": 40_000_000}
             fields.update(self.ip9sum(name, r))
             out.append(self.kv("PROBE ip9sum", fields))
-        out += ["PROBE end frame", "test offscreen::perf_probe::perf_probe_frame ... ok"]
+        out += ["PROBE end frame", "ok"]
         return out
 
     def lines(self):
@@ -689,32 +743,85 @@ def path_verdicts(out):
     return dict(re.findall(r"^PATH_VERDICT_KEY (\S+)=(.+)$", out, re.M))
 
 
+def path_keys(out):
+    """`{(hàng, khoá): (trạng thái, số mẫu)}` từ các dòng `PATH_KEY`."""
+    return {(row, key): (status, int(n))
+            for row, key, status, n in re.findall(r"^PATH_KEY (\S+) (\S+)=(.+?) mẫu=(\d+)", out, re.M)}
+
+
+def drop_lines(lines, predicate, round_=None):
+    """Bỏ các dòng thoả `predicate` (chỉ trong vòng `round_` nếu có)."""
+    out, r = [], None
+    for line in lines:
+        m = re.match(r"^== round (\d+) start", line)
+        if m:
+            r = int(m.group(1))
+        if (round_ is None or r == round_) and predicate(line):
+            continue
+        out.append(line)
+    return out
+
+
+def edit_line(lines, startswith, old, new, round_=None, count=1):
+    """Thay `old` bằng `new` trong `count` dòng đầu bắt đầu bằng `startswith` (chỉ vòng `round_` nếu có)."""
+    out, r, done = [], None, 0
+    for line in lines:
+        m = re.match(r"^== round (\d+) start", line)
+        if m:
+            r = int(m.group(1))
+        if done < count and (round_ is None or r == round_) and line.startswith(startswith):
+            assert old in line, (old, line)
+            line = line.replace(old, new)
+            done += 1
+        out.append(line)
+    assert done == count, (startswith, old, done)
+    return out
+
+
 class PathPureTest(unittest.TestCase):
-    def test_limit_verdict_by_hand(self):
+    def test_key_status_by_hand(self):
         lim = 100.0
-        self.assertEqual(parse.limit_verdict({"a": [50, 60, 99], "b": [100]}, lim, True), parse.PASS)
-        # trung vị 110 > 100 và nhỏ nhất 101 > 100 ⇒ KHÔNG ĐẠT dù khoá khác đạt.
-        self.assertEqual(parse.limit_verdict({"a": [50], "b": [101, 110, 120]}, lim, True), parse.FAIL)
+        self.assertEqual(parse.key_status([50, 60, 99], lim), parse.PASS)
+        # trung vị 110 > 100 và nhỏ nhất 101 > 100 ⇒ KHÔNG ĐẠT.
+        self.assertEqual(parse.key_status([101, 110, 120], lim), parse.FAIL)
         # trung vị 110 > 100 nhưng nhỏ nhất 90 ≤ 100 ⇒ chưa đủ.
-        self.assertEqual(parse.limit_verdict({"a": [90, 110, 120]}, lim, True), parse.INSUFFICIENT)
+        self.assertEqual(parse.key_status([90, 110, 120], lim), parse.INSUFFICIENT)
         # trung vị 100 (biên được nhận) ⇒ đạt.
-        self.assertEqual(parse.limit_verdict({"a": [90, 100, 130]}, lim, True), parse.PASS)
-        self.assertEqual(parse.limit_verdict({"a": [50]}, lim, False), parse.INSUFFICIENT)
-        self.assertEqual(parse.limit_verdict({"a": []}, lim, True), parse.INSUFFICIENT)
-        self.assertEqual(parse.limit_verdict({}, lim, True), parse.INSUFFICIENT)
+        self.assertEqual(parse.key_status([90, 100, 130], lim), parse.PASS)
+        # ít hơn 3 mẫu hợp lệ ⇒ chưa đủ, kể cả khi mọi mẫu rất xa ngưỡng.
+        self.assertEqual(parse.key_status([500, 500], lim), parse.INSUFFICIENT)
+        self.assertEqual(parse.key_status([1, 1], lim), parse.INSUFFICIENT)
+        self.assertEqual(parse.key_status([], lim), parse.INSUFFICIENT)
+
+    def test_limit_verdict_needs_every_required_key(self):
+        lim = 100.0
+        req = ["a", "b"]
+        self.assertEqual(parse.limit_verdict({"a": [50] * 3, "b": [60] * 3}, lim, req), parse.PASS)
+        # Khoá b thiếu (hay rỗng) ⇒ không còn bị loại như trước fix1: CHƯA ĐỦ DỮ LIỆU.
+        self.assertEqual(parse.limit_verdict({"a": [50] * 3}, lim, req), parse.INSUFFICIENT)
+        self.assertEqual(parse.limit_verdict({"a": [50] * 3, "b": []}, lim, req), parse.INSUFFICIENT)
+        self.assertEqual(parse.limit_verdict({"a": [50] * 3, "b": [60] * 2}, lim, req), parse.INSUFFICIENT)
+        # Khoá khác đủ bằng chứng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT thắng khoá thiếu.
+        self.assertEqual(parse.limit_verdict({"a": [150] * 3}, lim, req), parse.FAIL)
+        self.assertEqual(parse.limit_verdict({}, lim, req), parse.INSUFFICIENT)
+        self.assertEqual(parse.row_verdict({}, []), parse.INSUFFICIENT)
 
     def test_combine(self):
         self.assertEqual(parse.combine(parse.PASS, parse.PASS), parse.PASS)
         self.assertEqual(parse.combine(parse.FAIL, parse.FAIL), parse.FAIL)
+        self.assertEqual(parse.combine(parse.REPORT, parse.REPORT), parse.REPORT)
         self.assertEqual(parse.combine(parse.PASS, parse.FAIL), parse.INSUFFICIENT)
         self.assertEqual(parse.combine(parse.INSUFFICIENT, parse.INSUFFICIENT), parse.INSUFFICIENT)
         self.assertEqual(parse.combine(parse.PASS, parse.INSUFFICIENT), parse.INSUFFICIENT)
+        self.assertEqual(parse.combine(parse.REPORT, parse.INSUFFICIENT), parse.INSUFFICIENT)
 
     def test_registered_limits(self):
         self.assertEqual((parse.HIT_LIMIT_NS, parse.MISS_LIMIT_NS, parse.RATIO_LIMIT, parse.ACTIVITY_COUNT,
-                          parse.MIN_CLEAN_PATH, parse.FRAME_UNITS), (100.0, 2000.0, 1.0, 170, 3, 4_000_000))
+                          parse.MIN_CLEAN_PATH, parse.FRAME_UNITS, parse.PATH_FRAMES, parse.IP9_MAX_FRAMES),
+                         (100.0, 2000.0, 1.0, 170, 3, 4_000_000, 60, 1_000))
         self.assertEqual(len(parse.TESS_CASES), 30)
         self.assertEqual(len(parse.ACOUNT_CASES), 13)
+        self.assertEqual(parse.MISS_EXPECTED_REJECT, {"stroke100k"})
 
     def test_cases_match_the_fixtures_and_the_probe(self):
         root = os.path.join(HERE, "..", "..")
@@ -733,171 +840,133 @@ class PathPureTest(unittest.TestCase):
         self.assertIn('format!("poly-{kind}-{tag}-s{scale}")', probe)
         self.assertIn('format!("bez-{kind}-{tag}-s{scale}")', probe)
         self.assertIn('format!("ring-{n}-s1")', probe)
+        self.assertIn("const MIN_REPS: usize = 3;", probe)
+        self.assertIn("const MAX_REPS: usize = 30;", probe)
+        with open(os.path.join(HERE, "probe_frame.rs"), encoding="utf-8") as f:
+            self.assertIn("const IP9_MAX_FRAMES: u64 = 1_000;", f.read())
 
 
-class PathReportTest(unittest.TestCase):
+class PathCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
+
+    def run_lines(self, lines, rounds=5, code=0):
+        c, out, err = path_call(self.folder, lines, rounds)
+        self.assertEqual(c, code, out + err)
+        return path_verdicts(out), path_keys(out), out
 
     def run_log(self, log, rounds=5, code=0):
-        c, out, err = path_call(self.folder, log.lines(), rounds)
-        self.assertEqual(c, code, out + err)
-        return path_verdicts(out), out
-
-    def test_default_log_passes_every_row(self):
-        v, out = self.run_log(PathLog())
-        self.assertEqual(v, {row: parse.PASS for row in parse.PATH_ROWS})
-        self.assertIn("Vòng sạch (tải_ngoài < 1.0): 5/5", out)
-        self.assertIn("PATH_DETERMINISTIC_SAME=1", out)
-        # H1: Δencode = 50 · 6400 ns ⇒ 50 ns/đỉnh; Δupload = 1000 µs; Δbyte = 154400 = 12V + 4I + 32P.
-        self.assertIn("| H1 | 100 | 6400 | 18600 | 154400 | 154400 | 6400 | có | 50.00 [50.00..50.00] |", out)
-        # H3: V chỉ có từ probe (frame_report in `-`), không có V đóng.
-        self.assertIn("| H3 | 1 | 40000 | 120000 | 960032 | 960032 | - | có | 20.00 [20.00..20.00] |", out)
-        # Ca 100k bị từ chối: không vào kết luận; ca khác 150 ns/đoạn; probe 0,5 · 1000 = 500 ns/đoạn.
-        self.assertIn("| stroke100k | 99999 | có (U_PATH, D-2) | — |", out)
-        self.assertIn("| stroke1k | 1000 | không | 150.0 [150.0..150.0] | 200.0 [200.0..200.0] | "
-                      "500.0 [500.0..500.0] |", out)
-        self.assertIn("| poly-fill-1k-s1 | 1000 | ok | 1000000 | 1000000 | 500000 [500000..500000] | "
-                      "0.500 [0.500..0.500] | 0.500 |", out)
-        self.assertIn("| ring-1000-s1 | 10000 | 5 | 60.0 [60.0..60.0] |", out)
-        self.assertIn("| B1 | 100 | 3 | 0 | 80 | 0 | 9.00 [9.00..9.00] |", out)
-        self.assertIn("| B4 | 10 | — (phần `reject`) | — | — | — | — | — | — | 3 | 4100000 | 5000000 | 0 |", out)
-        self.assertIn("`reject` (B4, offscreen, mỗi khung 10 path mới): 60 khung, khung lỗi 60, path bị bỏ 600, mọi path "
-                      "bị bỏ ở mọi khung: có; p50 `encode_ns` ms 2.000 [2.000..2.000]; p50 `render` ms "
-                      "3.000 [3.000..3.000].", out)
-
-    def test_headless_bursts_skip_the_rejected_scenario(self):
-        self.assertEqual(parse.HEADLESS_BURSTS, ["B1", "B2", "B3"])
-        self.assertEqual(parse.REJECT, "B4")
-        # B4 không có dòng bsum: ip11 chỉ xét B1..B3, kể cả khi B4 có 10 path và 1 khung nào đó.
-        v, _ = self.run_log(PathLog())
-        self.assertEqual(v["ip11_frames"], parse.PASS)
-
-    def test_hit_above_the_limit_in_every_round_fails(self):
-        v, out = self.run_log(PathLog(hit_ns=lambda r, s: 150 if s == "H2" else 50))
-        self.assertEqual(v["hit_cpu_per_vertex"], parse.FAIL)
-
-    def test_hit_with_a_median_above_but_a_minimum_below_is_insufficient(self):
-        # H1: 110, 110, 110, 90, 90 ⇒ trung vị 110 > 100, nhỏ nhất 90.
-        v, _ = self.run_log(PathLog(hit_ns=lambda r, s: (110 if r < 3 else 90) if s == "H1" else 50))
-        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
-
-    def test_hit_bytes_that_do_not_match_the_probe_are_insufficient(self):
-        # Probe đếm thêm một đỉnh ở H2 ⇒ 12V + 4I + 32P khác Δbyte của frame_report ⇒ không biết V chắc chắn.
-        v, out = self.run_log(PathLog(hitv=lambda s, r: {"bytes": hit_bytes("H2") + 12} if s == "H2" else {}))
-        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
-        self.assertIn("| KHÔNG |", out)
-
-    def test_miss_fail_needs_the_direct_probe_too(self):
-        # Δencode 2500 ns/đoạn > 2000, probe 0,5 ns/u ⇒ 500 ns/đoạn ⇒ chưa đủ (Δencode gồm việc ngoài tessellate).
-        v, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500))
-        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
-        # Probe cũng 2,5 ns/u · 1000 u/đoạn = 2500 ns/đoạn ⇒ KHÔNG ĐẠT.
-        v, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500, ratio=lambda r, c: 2.5))
-        self.assertEqual(v["miss_stroke_per_segment"], parse.FAIL)
-        self.assertEqual(v["ns_le_u"], parse.FAIL)
-
-    def test_rejected_case_does_not_decide_the_miss_row(self):
-        # Ca 100k bị từ chối: số của nó (dù lớn) không vào kết luận.
-        v, _ = self.run_log(PathLog(miss_ns=lambda r, c: 5000 if c == "stroke100k" else 150))
-        self.assertEqual(v["miss_stroke_per_segment"], parse.PASS)
-
-    def test_one_case_above_one_ns_per_unit_fails(self):
-        v, out = self.run_log(PathLog(ratio=lambda r, c: 1.2 if c == "bez-round-10k-s2" else 0.5))
-        self.assertEqual(v["ns_le_u"], parse.FAIL)
-        self.assertIn("| bez-round-10k-s2 | 10000 | ok | 10000000 | 10000000 | 12000000 [12000000..12000000] | "
-                      "1.200 [1.200..1.200] |", out)
-
-    def test_activity_count_above_the_weight_fails(self):
-        v, _ = self.run_log(PathLog(acount_ns=lambda r, c: 180 if c == "ring-99999-s1" else 60))
-        self.assertEqual(v["acount"], parse.FAIL)
-
-    def test_ip9_over_the_bound_fails(self):
-        v, _ = self.run_log(PathLog(ip9sum=lambda name, r: {"over": 1} if name == "B3" else {}))
-        self.assertEqual(v["ip9"], parse.FAIL)
-
-    def test_ip11_more_frames_than_paths_fails(self):
-        v, _ = self.run_log(PathLog(bsum=lambda name, r: {"frames": 101} if name == "B3" else {}))
-        self.assertEqual(v["ip11_frames"], parse.FAIL)
-        v, _ = self.run_log(PathLog(bsum=lambda name, r: {"frames": 100} if name == "B3" else {}))
-        self.assertEqual(v["ip11_frames"], parse.PASS)
-
-    def test_ip11_app_requested_frames_fail(self):
-        v, _ = self.run_log(PathLog(bsum=lambda name, r: {"app_requested": 1} if name == "B1" else {}))
-        self.assertEqual(v["ip11_frames"], parse.FAIL)
-
-    def test_deterministic_mismatch_returns_one_and_names_the_value(self):
-        v, out = self.run_log(PathLog(hitv=lambda s, r: {"verts": 6401} if s == "H1" and r == 2 else {}), code=1)
-        self.assertIn("PATH_DETERMINISTIC_SAME=0", out)
-        self.assertIn("PATH_DETERMINISTIC_DIFF hitv H1 verts", out)
-        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
-
-    def test_ip9_and_ip11_mismatch_is_insufficient_not_fail(self):
-        v, out = self.run_log(PathLog(ip9sum=lambda name, r: {"over": r % 2} if name == "B2" else {},
-                                      bsum=lambda name, r: {"frames": 3 + r % 2} if name == "B2" else {}), code=1)
-        self.assertEqual(v["ip9"], parse.INSUFFICIENT)
-        self.assertEqual(v["ip11_frames"], parse.INSUFFICIENT)
-        # Một kịch bản khác vượt rõ ràng ⇒ KHÔNG ĐẠT vẫn thắng.
-        v, _ = self.run_log(PathLog(ip9sum=lambda name, r: {"over": r % 2} if name == "B2" else
-                                    ({"over": 2} if name == "B1" else {})), code=1)
-        self.assertEqual(v["ip9"], parse.FAIL)
-
-    def test_loaded_rounds_leave_too_few_clean_rounds(self):
-        # Vòng 0..2 tải_ngoài 1,5 ⇒ 2 vòng sạch < 3 ⇒ mọi hàng thời gian chưa đủ, hàng tất định vẫn kết luận.
-        v, out = self.run_log(PathLog(external=lambda r: 1.5 if r < 3 else 0.1))
-        self.assertIn("Vòng sạch (tải_ngoài < 1.0): 2/5 — ít hơn 3", out)
-        for row in ("hit_cpu_per_vertex", "miss_stroke_per_segment", "ns_le_u", "acount"):
-            self.assertEqual(v[row], parse.INSUFFICIENT, row)
-        self.assertEqual((v["ip9"], v["ip11_frames"]), (parse.PASS, parse.PASS))
-
-    def test_loaded_rounds_do_not_count(self):
-        # Vòng 0, 1 tải nặng và số xấu; ba vòng sạch còn lại đạt ⇒ ĐẠT.
-        v, _ = self.run_log(PathLog(external=lambda r: 1.5 if r < 2 else 0.1,
-                                    hit_ns=lambda r, s: 500 if r < 2 else 50))
-        self.assertEqual(v["hit_cpu_per_vertex"], parse.PASS)
-
-
-class PathDataErrorTest(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = folder.name
+        return self.run_lines(log.lines(), rounds, code)
 
     def bad(self, lines, *words, rounds=5):
         code, out, err = path_call(self.folder, lines, rounds)
         self.assertEqual(code, 2, out + err)
         self.assertNotIn("PATH_VERDICT_KEY", out)
+        self.assertNotIn("Traceback", err)
         for word in words:
             self.assertIn(word, err)
+        return err
 
-    def without(self, text, round_=2):
-        lines, r, out = PathLog().lines(), None, []
-        for line in lines:
-            m = re.match(r"^== round (\d+) start", line)
-            if m:
-                r = int(m.group(1))
-            if r == round_ and line.startswith(text):
-                continue
-            out.append(line)
-        return out
+
+class PathReportTest(PathCase):
+    """Log mặc định hợp lệ và số tính tay."""
+
+    def test_default_log_passes_every_row(self):
+        v, keys, out = self.run_log(PathLog())
+        want = {row: parse.PASS for row in parse.PATH_ROWS}
+        want["create_buffer_init"] = parse.REPORT
+        self.assertEqual(v, want)
+        self.assertIn("Vòng sạch (tải_ngoài < 1.0): 5/5", out)
+        self.assertIn("PATH_DETERMINISTIC_SAME=1", out)
+        # H1: Δencode = 50 · 6400 ns ⇒ 50 ns/đỉnh; Δupload = 1000 µs; Δbyte = 154400 = 12V + 4I + 32P.
+        self.assertIn("| H1 | 100 | 6400 | 18600 | 154400 | 154400 | 6400 | có | 5 | 50.00 [50.00..50.00] |", out)
+        # H3: V chỉ có từ probe (frame_report in `-`), không có V đóng.
+        self.assertIn("| H3 | 1 | 40000 | 120000 | 960032 | 960032 | - | có | 5 | 20.00 [20.00..20.00] |", out)
+        # Ca 100k bị từ chối như dự kiến: không áp dụng; ca khác 150 ns/đoạn; probe 0,5 · 1000 = 500 ns/đoạn.
+        self.assertIn("| stroke100k | 99999 | có (U_PATH, D-2) | — | 0 / 0 | — |", out)
+        self.assertIn("| stroke1k | 1000 | không | — | 5 / 5 | 150.0 [150.0..150.0] | 200.0 [200.0..200.0] | "
+                      "500.0 [500.0..500.0] |", out)
+        self.assertIn("| poly-fill-1k-s1 | 1000 | ok | 1000000 | 1000000 | 5 | 500000 [500000..500000] | "
+                      "0.500 [0.500..0.500] | 0.500 |", out)
+        self.assertIn("| ring-1000-s1 | ok | 10000 | 5 | 5 | 60.0 [60.0..60.0] | ĐẠT |", out)
+        self.assertIn("| B1 | 100 | 3 | 0 | 80 | 0 | 9.00 [9.00..9.00] |", out)
+        self.assertIn("| B4 | 10 | — (phần `reject`) | — | — | — | — | — | — | 1 | 749300 | 36000000 | 0 |", out)
+        self.assertIn("`reject` (B4, offscreen, mỗi khung 10 path mới): 60 khung, khung lỗi 60 (lỗi Budget 60), path bị "
+                      "bỏ 600, mọi path bị bỏ ở mọi khung, chỉ lỗi Budget: có; p50 `encode_ns` ms 2.000 [2.000..2.000]; "
+                      "p50 `render` ms 3.000 [3.000..3.000].", out)
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke100k")], (parse.NA, 0))
+        self.assertEqual(keys[("hit_cpu_per_vertex", "H2")], (parse.PASS, 5))
+        self.assertEqual(len([k for k in keys if k[0] == "ns_le_u"]), 30)
+        self.assertEqual(len([k for k in keys if k[0] == "acount"]), 13)
+
+    def test_internal_error_is_a_parse_error_not_a_traceback_exit(self):
+        p = write(self.folder, "p.log", PathLog().lines())
+        old = parse.path_analysis
+        parse.path_analysis = lambda *a: 1 / 0
+        try:
+            code, out, err = call(["--path", p, "--rounds", "5"])
+        finally:
+            parse.path_analysis = old
+        self.assertEqual(code, 2)
+        self.assertIn("PARSE_ERROR lỗi nội bộ", out)
+
+
+class PathSchemaTest(PathCase):
+    """Cột (c) chung: schema, miền, trường bắt buộc, khoá trùng (mục 7 của Codex pathb9-r1)."""
+
+    def test_clk_tck_zero_is_a_parse_error_not_a_division_by_zero(self):
+        lines = PathLog().lines()
+        lines[1] = "CLK_TCK 0"
+        self.bad(lines, "CLK_TCK phải dương")
+
+    def test_non_numeric_field_is_a_parse_error(self):
+        lines = edit_line(PathLog().lines(), "PROBE tess case=poly-fill-1k-s1 ", "ns_median=500000", "ns_median=abc")
+        self.bad(lines, "trường ns_median='abc'")
+
+    def test_nan_and_negative_values_are_rejected(self):
+        self.bad(edit_line(PathLog().lines(), "PROBE acount case=ring-1000-s1 ", "ns_per_step=60.00",
+                           "ns_per_step=nan"), "ns_per_step='nan'")
+        self.bad(edit_line(PathLog().lines(), "PATHM hit scene=H1 ", "dropped=0", "dropped=-1"), "dropped='-1'")
+        lines = PathLog().lines()
+        lines[2] = lines[2].replace("loadavg 0.50", "loadavg nan")
+        self.bad(lines, "loadavg/uptime sai")
+
+    def test_required_fields(self):
+        for start, field in (("PATHM hit scene=H2 ", " paths=1"), ("PROBE tess case=bez-fill-10k-s2 ", " u_full=10000000"),
+                             ("PROBE acount case=ring-99999-s1 ", " steps=10000"),
+                             ("PROBE acount case=ring-99999-s1 ", " activity=5"),
+                             ("PATHM miss case=stroke1k kind=miss ", " budget_errors=0"),
+                             ("PROBE hitv scene=H1 ", " culled=0"), ("PROBE ip9 scenario=B2 ", " result=ok")):
+            with self.subTest(field=field):
+                lines = edit_line(PathLog().lines(), start, field, "")
+                self.bad(lines, f"thiếu trường {field.strip().split('=')[0]}")
+
+    def test_duplicate_and_unknown_fields(self):
+        self.bad(edit_line(PathLog().lines(), "PATHM hit scene=H1 ", " dropped=0", " dropped=0 dropped=0"),
+                 "trường dropped lặp lại")
+        self.bad(edit_line(PathLog().lines(), "PATHM hit scene=H1 ", " dropped=0", " dropped=0 extra=1"),
+                 "trường lạ extra")
+
+    def test_enum_domains(self):
+        self.bad(edit_line(PathLog().lines(), "PROBE tess case=poly-fill-1k-s1 ", "result=ok", "result=maybe"),
+                 "trường result='maybe'")
+        self.bad(edit_line(PathLog().lines(), "PROBE acount case=ring-1000-s1 ", "result=ok", "result=maybe"),
+                 "result phải là ok hay err")
 
     def test_missing_end_lines(self):
-        self.bad(self.without("PATHM done"), "vòng 2: thiếu dòng `PATHM done`")
-        self.bad(self.without("PROBE end tess"), "vòng 2: thiếu dòng `PROBE end tess`")
-        self.bad(self.without("PROBE end frame"), "vòng 2: thiếu dòng `PROBE end frame`")
+        self.bad(drop_lines(PathLog().lines(), lambda l: l == "PATHM done", 2), "vòng 2: thiếu dòng `PATHM done`")
+        self.bad(drop_lines(PathLog().lines(), lambda l: l == "PROBE end tess", 2),
+                 "vòng 2: thiếu dòng `PROBE end tess`")
+        self.bad(drop_lines(PathLog().lines(), lambda l: l == "PROBE end frame", 2),
+                 "vòng 2: thiếu dòng `PROBE end frame`")
 
-    def test_missing_registered_key(self):
-        self.bad(self.without("PROBE tess case=bez-fill-10k-s2 "), "vòng 2: thiếu tess bez-fill-10k-s2")
-        self.bad(self.without("PATHM hit scene=H2 "), "vòng 2: thiếu hit H2")
-        self.bad(self.without("PATHM bsum scenario=B3 burst=1 "), "vòng 2: thiếu bsum ('B3', '1')")
-        self.bad(self.without("PROBE ip9sum scenario=B1 "), "vòng 2: thiếu ip9sum B1")
-
-    def test_missing_field(self):
-        lines = [line.replace(" ns_max=", " nsmax=") if "case=poly-fill-1k-s1 " in line else line
-                 for line in PathLog().lines()]
-        self.bad(lines, "tess poly-fill-1k-s1 thiếu trường ns_max")
+    def test_line_after_the_end_line(self):
+        lines = PathLog().lines()
+        k = lines.index("PATHM done")
+        lines.insert(k + 1, lines[k - 1])
+        self.bad(lines, "sau dòng kết thúc")
 
     def test_missing_part(self):
         lines = [line for line in PathLog().lines() if line != "=== round 3 path probe"]
@@ -908,15 +977,9 @@ class PathDataErrorTest(unittest.TestCase):
         lines.insert(10, "RUN_FAILED round 0 path probe (exit 101)")
         self.bad(lines, "lần chạy lỗi")
 
-    def test_duplicated_key(self):
-        lines = PathLog().lines()
-        k = next(k for k, line in enumerate(lines) if line.startswith("PATHM hit scene=H1 "))
-        lines.insert(k, lines[k])
-        self.bad(lines, "vòng 0: H1 lặp lại")
-
     def test_line_outside_a_part(self):
         lines = PathLog().lines()
-        k = next(k for k, line in enumerate(lines) if line == "=== round 1 path frame_report")
+        k = lines.index("=== round 1 path frame_report")
         lines.insert(k, "PATHM hit scene=H9 round=0")
         self.bad(lines, "ngoài phần nào")
 
@@ -942,14 +1005,462 @@ class PathDataErrorTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("vòng 5 ngoài 5 vòng", err)
 
-    def test_missing_reject(self):
-        self.bad(self.without("PATHM reject "), "vòng 2: thiếu reject B4")
-
     def test_skipped_probe_is_not_a_pass(self):
         # Không adapter: bản test không in gì sau `println!()` ⇒ thiếu dòng kết thúc.
         lines = [line for line in PathLog().lines()
                  if not (line.startswith("PROBE hitv") or line.startswith("PROBE ip9") or line == "PROBE end frame")]
         self.bad(lines, "thiếu dòng `PROBE end frame`")
+
+    def test_frames_must_be_the_registered_sixty(self):
+        self.bad(edit_line(PathLog().lines(), "PATHM hit scene=H2 ", "frames=60", "frames=59"), "frames=59, cần 60")
+        self.bad(edit_line(PathLog().lines(), "PATHM miss case=stroke1k kind=hit ", "frames=60", "frames=61"),
+                 "frames=61, cần 60")
+
+
+class PathOrderTest(PathCase):
+    """Mục 4 của Codex pathb9-r1: thứ tự khối miss/hit và cảnh hit phải đổi theo vòng ngoài."""
+
+    def test_alternating_order_is_accepted(self):
+        lines = PathLog().lines()
+        r1 = lines.index("=== round 1 path frame_report")
+        first_miss = next(line for line in lines[r1:] if line.startswith("PATHM miss"))
+        self.assertIn("kind=hit round=1", first_miss)
+        first_hit = next(line for line in lines[r1:] if line.startswith("PATHM hit"))
+        self.assertIn("scene=H1 round=1", first_hit)
+        self.run_lines(lines)
+
+    def test_legacy_order_of_the_old_b9_logs_is_a_parse_error(self):
+        # Log cũ: mỗi vòng ngoài là tiến trình mới `--rounds 1` ⇒ round=0, khối miss luôn trước.
+        err = self.bad(PathLog(legacy_order=True).lines(), "vòng 1: thứ tự")
+        self.assertIn("xoay theo vòng", err)
+
+    def test_round_field_must_be_the_outer_round(self):
+        self.bad(edit_line(PathLog().lines(), "PATHM reject ", "round=2", "round=0", round_=2),
+                 "dòng ghi round=0 (thiếu --first-round?)")
+
+    def test_order_check_can_be_skipped_only_for_rereading_old_logs(self):
+        p = write(self.folder, "old.log", PathLog(legacy_order=True).lines())
+        data, _ = parse.load_path(p, 5, check_order=False)
+        self.assertEqual(sorted(data), [0, 1, 2, 3, 4])
+
+
+class PathHitRowTest(PathCase):
+    """Hàng `hit_cpu_per_vertex` (và cột "khớp")."""
+
+    def test_a_missing_scene_line_is_a_parse_error(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PATHM hit scene=H2 "), 2), "vòng 2: thiếu hit H2")
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PROBE hitv scene=H1 "), 2),
+                 "vòng 2: thiếu hitv H1")
+
+    def test_duplicated_scene_line(self):
+        lines = PathLog().lines()
+        k = next(k for k, line in enumerate(lines) if line.startswith("PATHM hit scene=H1 "))
+        lines.insert(k, lines[k])
+        self.bad(lines, "hit H1 lặp lại")
+
+    def test_three_valid_samples_are_enough_two_are_not(self):
+        # Khung có path bị bỏ (`dropped` > 0) ⇒ vòng đó không có mẫu.
+        v, keys, _ = self.run_log(PathLog(hit=lambda r, s: {"dropped": 1} if s == "H1" and r < 2 else {}))
+        self.assertEqual(keys[("hit_cpu_per_vertex", "H1")], (parse.PASS, 3))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.PASS)
+        v, keys, _ = self.run_log(PathLog(hit=lambda r, s: {"dropped": 1} if s == "base" and r < 3 else {}))
+        self.assertEqual(keys[("hit_cpu_per_vertex", "H1")], (parse.INSUFFICIENT, 2))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
+
+    def test_missing_encode_p50_is_not_a_sample(self):
+        v, keys, _ = self.run_log(PathLog(hit=lambda r, s: {"encode_p50_ns": "-"} if s == "H3" and r != 4 else {}))
+        self.assertEqual(keys[("hit_cpu_per_vertex", "H3")], (parse.INSUFFICIENT, 1))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
+
+    def test_probe_misses_mean_the_cache_did_not_hit(self):
+        # Mục 11 của Codex: hits=0, misses>0 không còn được dùng cho số "cache trúng".
+        v, keys, out = self.run_log(PathLog(hitv=lambda s, r: {"hits": 0, "misses": 1} if s == "H2" else {}))
+        self.assertEqual(keys[("hit_cpu_per_vertex", "H2")][0], parse.INSUFFICIENT)
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
+        self.assertIn("probe hits=0 misses=1", out)
+
+    def test_culled_or_dropped_paths_in_the_probe(self):
+        for over in ({"culled": 1}, {"dropped": 1}, {"hits": 99}):
+            with self.subTest(over=over):
+                v, _, _ = self.run_log(PathLog(hitv=lambda s, r: over if s == "H1" else {}))
+                self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
+
+    def test_probe_bytes_must_be_its_own_formula(self):
+        self.bad(PathLog(hitv=lambda s, r: {"bytes": hit_bytes("H2") + 12} if s == "H2" else {}).lines(),
+                 "hitv H2 bytes=240020 khác 12V+4I+32P = 240008")
+
+    def test_example_bytes_that_do_not_match_the_probe_are_insufficient(self):
+        # Probe đếm thêm một đỉnh ở H2 (V, byte của probe tự nhất quán) ⇒ khác Δbyte của ví dụ ⇒ V không chắc.
+        v, _, out = self.run_log(PathLog(hitv=lambda s, r: {"verts": 10001, "closed_verts": 10001,
+                                                             "instance_bytes": hit_bytes("H2") + 12}
+                                         if s == "H2" else {}))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
+        self.assertIn("| KHÔNG |", out)
+
+    def test_probe_mismatch_across_rounds_returns_one(self):
+        v, _, out = self.run_log(PathLog(hitv=lambda s, r: {"verts": 6401, "closed_verts": 6401}
+                                         if s == "H1" and r == 2 else {}), code=1)
+        self.assertIn("PATH_DETERMINISTIC_SAME=0", out)
+        self.assertIn("PATH_DETERMINISTIC_DIFF hitv H1", out)
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
+
+    def test_above_the_limit_in_every_round_fails(self):
+        v, _, _ = self.run_log(PathLog(hit_ns=lambda r, s: 150 if s == "H2" else 50))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.FAIL)
+
+    def test_a_median_above_but_a_minimum_below_is_insufficient(self):
+        # H1: 110, 110, 110, 90, 90 ⇒ trung vị 110 > 100, nhỏ nhất 90.
+        v, _, _ = self.run_log(PathLog(hit_ns=lambda r, s: (110 if r < 3 else 90) if s == "H1" else 50))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.INSUFFICIENT)
+
+    def test_a_clear_fail_wins_over_a_key_without_evidence(self):
+        v, _, _ = self.run_log(PathLog(hit_ns=lambda r, s: 150 if s == "H2" else 50,
+                                       hitv=lambda s, r: {"hits": 0, "misses": 100} if s == "H1" else {}))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.FAIL)
+
+
+class PathMissRowTest(PathCase):
+    """Hàng `miss_stroke_per_segment` (mục 1, 5, 6 của Codex pathb9-r1)."""
+
+    def test_a_missing_block_is_a_parse_error(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PATHM miss case=stroke10k kind=hit "), 1),
+                 "vòng 1: thiếu miss ('stroke10k', 'hit')")
+
+    def test_error_counts_must_be_consistent(self):
+        self.bad(PathLog(miss=lambda r, c, k: {"errors": 3, "budget_errors": 4} if c == "stroke1k" else {}).lines(),
+                 "cần budget_errors ≤ errors ≤ frames")
+        self.bad(PathLog(miss=lambda r, c, k: {"errors": 61} if c == "stroke1k" else {}).lines(),
+                 "cần budget_errors ≤ errors ≤ frames")
+        self.bad(PathLog(miss=lambda r, c, k: {"lines": 999} if c == "stroke1k" else {}).lines(),
+                 "lines=999, cần 1000")
+
+    def test_non_budget_errors_are_not_a_rejection(self):
+        # Mọi khung lỗi nhưng KHÔNG phải lỗi Budget (vd. lỗi thiết bị): trước fix1 là "có (U_PATH, D-2)".
+        v, keys, out = self.run_log(PathLog(miss=lambda r, c, k: {"budget_errors": 0} if c == "stroke100k" else {}))
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke100k")][0], parse.INSUFFICIENT)
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+        self.assertIn("lỗi ngoài dự kiến hay một phần", out)
+
+    def test_partial_errors_drop_the_sample(self):
+        # stroke1k: khối miss lỗi Budget ở 30/60 khung trong vòng 0..2 ⇒ còn 2 mẫu ⇒ CHƯA ĐỦ (trước fix1: vẫn đo).
+        v, keys, _ = self.run_log(PathLog(miss=lambda r, c, k: {"errors": 30, "budget_errors": 30, "dropped": 30}
+                                          if c == "stroke1k" and k == "miss" and r < 3 else {}))
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke1k")], (parse.INSUFFICIENT, 2))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+        # Chỉ vòng 0, 1 ⇒ còn 3 mẫu ⇒ ĐẠT.
+        v, keys, _ = self.run_log(PathLog(miss=lambda r, c, k: {"errors": 30, "budget_errors": 30, "dropped": 30}
+                                          if c == "stroke1k" and k == "miss" and r < 2 else {}))
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke1k")], (parse.PASS, 3))
+
+    def test_rejection_needs_both_blocks(self):
+        # stroke100k: khối hit không lỗi ⇒ không phải "từ chối", cũng không "sạch".
+        v, keys, _ = self.run_log(PathLog(miss=lambda r, c, k: {"errors": 0, "budget_errors": 0, "dropped": 0}
+                                          if c == "stroke100k" and k == "hit" else {}))
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke100k")][0], parse.INSUFFICIENT)
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+
+    def test_unexpected_rejection_is_insufficient(self):
+        rej = {"errors": 60, "budget_errors": 60, "dropped": 60, "encode_p50_ns": "-"}
+        v, keys, out = self.run_log(PathLog(miss=lambda r, c, k: rej if c == "stroke10k" else {}))
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke10k")], (parse.INSUFFICIENT, 0))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+        self.assertIn("có, NGOÀI DỰ KIẾN", out)
+
+    def test_rejection_in_some_rounds_only_returns_one(self):
+        rej = {"errors": 60, "budget_errors": 60, "dropped": 60, "encode_p50_ns": "-"}
+        v, _, out = self.run_log(PathLog(miss=lambda r, c, k: rej if c == "stroke10k" and r == 4 else {}), code=1)
+        self.assertIn("PATH_DETERMINISTIC_DIFF miss stroke10k từ chối ở 1/5 vòng", out)
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+
+    def test_accepted_100k_case_is_measured(self):
+        ok = {"errors": 0, "budget_errors": 0, "dropped": 0}
+
+        def miss(r, c, k):
+            if c != "stroke100k":
+                return {}
+            return dict(ok, encode_p50_ns=100_000 + (150 * 99_999 if k == "miss" else 0))
+        v, keys, _ = self.run_log(PathLog(miss=miss))
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke100k")], (parse.PASS, 5))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.PASS)
+
+    def test_fail_needs_the_direct_probe_too(self):
+        # Δencode 2500 ns/đoạn > 2000, probe 0,5 ns/u ⇒ 500 ns/đoạn ⇒ chưa đủ (Δencode gồm việc ngoài tessellate).
+        v, _, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+        # Probe cũng 2,5 ns/u · 1000 u/đoạn = 2500 ns/đoạn ⇒ KHÔNG ĐẠT.
+        v, _, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500, ratio=lambda r, c: 2.5))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.FAIL)
+        self.assertEqual(v["ns_le_u"], parse.FAIL)
+
+    def test_crossed_failures_in_different_cases_are_insufficient(self):
+        # Mục 5 của Codex: Δencode vượt chỉ ở stroke1k, probe đo thẳng vượt chỉ ở stroke10k ⇒ không ca nào được xác
+        # nhận bằng cả hai phép ⇒ CHƯA ĐỦ DỮ LIỆU (trước fix1: KHÔNG ĐẠT).
+        v, keys, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500 if c == "stroke1k" else 150,
+                                          ratio=lambda r, c: 2.5 if c == "poly-miter-10k-s1" else 0.5))
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke1k")][0], parse.FAIL)
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke10k:probe")][0], parse.FAIL)
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+
+    def test_probe_without_three_samples_cannot_confirm_a_fail(self):
+        v, _, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500, ratio=lambda r, c: 2.5,
+                                       external=lambda r: 1.5 if r < 2 else 0.1))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.FAIL)
+        v, _, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500, ratio=lambda r, c: 2.5,
+                                       tess=lambda r, c: {"result": "err", "verts": "-", "indices": "-"}
+                                       if c == "poly-miter-1k-s1" and r < 3 else {}), code=1)
+        # stroke1k: probe chỉ còn 2 mẫu (result=err ở 3 vòng); stroke10k vẫn vượt ở cả hai phép ⇒ KHÔNG ĐẠT.
+        self.assertEqual(v["miss_stroke_per_segment"], parse.FAIL)
+
+    def test_rejected_case_does_not_decide_the_row(self):
+        v, _, _ = self.run_log(PathLog(miss_ns=lambda r, c: 5000 if c == "stroke100k" else 150))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.PASS)
+
+
+class PathRatioRowTest(PathCase):
+    """Hàng `ns_le_u`."""
+
+    def test_a_missing_case_is_a_parse_error(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PROBE tess case=bez-fill-10k-s2 "), 2),
+                 "vòng 2: thiếu tess bez-fill-10k-s2")
+
+    def test_duplicated_case(self):
+        lines = PathLog().lines()
+        k = next(k for k, line in enumerate(lines) if line.startswith("PROBE tess case=poly-fill-1k-s1 "))
+        lines.insert(k, lines[k])
+        self.bad(lines, "tess poly-fill-1k-s1 lặp lại")
+
+    def test_field_domains(self):
+        self.bad(PathLog(tess=lambda r, c: {"reps": 31} if c == "poly-fill-1k-s1" else {}).lines(), "reps=31 ngoài")
+        self.bad(PathLog(tess=lambda r, c: {"ns_max": 1} if c == "poly-fill-1k-s1" else {}).lines(),
+                 "ns_max < ns_median")
+        self.bad(PathLog(tess=lambda r, c: {"verts": "-"} if c == "poly-fill-1k-s1" else {}).lines(),
+                 "verts/indices phải là số khi và chỉ khi result=ok")
+
+    def test_zero_units_has_no_ratio_and_is_not_a_pass(self):
+        v, keys, _ = self.run_log(PathLog(tess=lambda r, c: {"units": 0} if c == "bez-fill-1k-s1" else {}))
+        self.assertEqual(keys[("ns_le_u", "bez-fill-1k-s1")], (parse.INSUFFICIENT, 0))
+        self.assertEqual(v["ns_le_u"], parse.INSUFFICIENT)
+
+    def test_units_that_differ_between_rounds_return_one(self):
+        v, keys, out = self.run_log(PathLog(tess=lambda r, c: {"units": 999} if c == "bez-fill-1k-s1" and r == 1
+                                            else {}), code=1)
+        self.assertEqual(keys[("ns_le_u", "bez-fill-1k-s1")][0], parse.INSUFFICIENT)
+        self.assertIn("PATH_DETERMINISTIC_DIFF tess bez-fill-1k-s1", out)
+
+    def test_few_clean_rounds(self):
+        v, keys, _ = self.run_log(PathLog(external=lambda r: 1.5 if r < 3 else 0.1))
+        self.assertEqual(keys[("ns_le_u", "poly-fill-1k-s1")], (parse.INSUFFICIENT, 2))
+
+    def test_one_case_above_one_ns_per_unit_fails(self):
+        v, _, out = self.run_log(PathLog(ratio=lambda r, c: 1.2 if c == "bez-round-10k-s2" else 0.5))
+        self.assertEqual(v["ns_le_u"], parse.FAIL)
+        self.assertIn("| bez-round-10k-s2 | 10000 | ok | 10000000 | 10000000 | 5 | 12000000 [12000000..12000000] | "
+                      "1.200 [1.200..1.200] |", out)
+
+
+class PathAcountRowTest(PathCase):
+    """Hàng `acount` (mục 1 của Codex: 12/13 ca ok, ca còn lại lỗi `prepare`)."""
+
+    def test_a_case_that_failed_to_prepare_is_not_a_pass(self):
+        v, keys, out = self.run_log(PathLog(acount=lambda r, c: {"result": "err"} if c == "bez-fill-10k-s2" else {}))
+        self.assertEqual(keys[("acount", "bez-fill-10k-s2")], (parse.INSUFFICIENT, 0))
+        self.assertEqual(v["acount"], parse.INSUFFICIENT)
+        self.assertIn("| bez-fill-10k-s2 | err |", out)
+
+    def test_result_that_differs_between_rounds_returns_one(self):
+        v, keys, out = self.run_log(PathLog(acount=lambda r, c: {"result": "err"} if c == "ring-1000-s1" and r < 2
+                                            else {}), code=1)
+        self.assertEqual(keys[("acount", "ring-1000-s1")][0], parse.INSUFFICIENT)
+        self.assertIn("PATH_DETERMINISTIC_DIFF acount ring-1000-s1", out)
+        self.assertEqual(v["acount"], parse.INSUFFICIENT)
+
+    def test_three_clean_rounds_are_enough_two_are_not(self):
+        v, keys, _ = self.run_log(PathLog(external=lambda r: 1.5 if r < 2 else 0.1))
+        self.assertEqual(keys[("acount", "ring-1000-s1")], (parse.PASS, 3))
+        v, keys, _ = self.run_log(PathLog(external=lambda r: 1.5 if r < 3 else 0.1))
+        self.assertEqual(keys[("acount", "ring-1000-s1")], (parse.INSUFFICIENT, 2))
+
+    def test_a_missing_case_is_a_parse_error(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PROBE acount case=ring-10000-s1 "), 3),
+                 "vòng 3: thiếu acount ring-10000-s1")
+
+    def test_printed_ns_per_step_must_match(self):
+        self.bad(PathLog(acount=lambda r, c: {"ns_per_step": "61.00"} if c == "ring-1000-s1" else {}).lines(),
+                 "ns_per_step=61.0 khác ns_median/steps")
+        self.bad(PathLog(acount=lambda r, c: {"weight": 171} if c == "ring-1000-s1" else {}).lines(),
+                 "weight=171, cần 170")
+
+    def test_steps_that_differ_between_rounds_return_one(self):
+        def over(r, c):
+            if c == "ring-1000-s1" and r == 1:
+                return {"steps": 20_000, "ns_median": 60 * 20_000}
+            return {}
+        v, keys, out = self.run_log(PathLog(acount=over), code=1)
+        self.assertEqual(keys[("acount", "ring-1000-s1")][0], parse.INSUFFICIENT)
+        self.assertIn("PATH_DETERMINISTIC_DIFF acount ring-1000-s1", out)
+
+    def test_activity_count_above_the_weight_fails(self):
+        v, _, _ = self.run_log(PathLog(acount_ns=lambda r, c: 180 if c == "ring-99999-s1" else 60))
+        self.assertEqual(v["acount"], parse.FAIL)
+
+    def test_a_clear_fail_wins_over_a_missing_case(self):
+        v, _, _ = self.run_log(PathLog(acount_ns=lambda r, c: 180 if c == "ring-99999-s1" else 60,
+                                       acount=lambda r, c: {"result": "err"} if c == "ring-1000-s1" else {}))
+        self.assertEqual(v["acount"], parse.FAIL)
+
+
+class PathIp9RowTest(PathCase):
+    """Hàng `ip9` (mục 2, 3 của Codex: khung bị bỏ, trùng, tóm tắt sai, khung cuối còn hoãn)."""
+
+    def test_missing_summary(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PROBE ip9sum scenario=B1 "), 2),
+                 "vòng 2: thiếu ip9sum B1")
+
+    def test_all_frames_removed_but_summary_kept(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PROBE ip9 scenario=B1 ")),
+                 "ip9 B1: không có dòng khung nào")
+
+    def test_one_frame_removed(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PROBE ip9 scenario=B2 frame=2 "), 3),
+                 "vòng 3: ip9 B2: khung phải là 1..N liền")
+
+    def test_duplicated_frame(self):
+        lines = PathLog().lines()
+        k = next(k for k, line in enumerate(lines) if line.startswith("PROBE ip9 scenario=B3 frame=2 "))
+        lines.insert(k, lines[k])
+        self.bad(lines, "ip9 B3: khung phải là 1..N liền, không trùng")
+
+    def test_summary_must_match_the_frames(self):
+        self.bad(PathLog(ip9sum=lambda n, r: {"over": 1} if n == "B3" else {}).lines(),
+                 "ip9sum B3 over=1 khác số khung vượt cận tính lại 0")
+        self.bad(PathLog(ip9sum=lambda n, r: {"max_units": 1} if n == "B1" else {}).lines(),
+                 "ip9sum B1 max_units=1 khác max của khung")
+        self.bad(PathLog(ip9sum=lambda n, r: {"frames": 4} if n == "B1" else {}).lines(),
+                 "tóm tắt khai 4 khung, log có 3 dòng khung")
+        self.bad(PathLog(ip9sum=lambda n, r: {"paths": 99} if n == "B1" else {}).lines(), "paths=99, cần 100")
+
+    def test_last_frame_with_deferred_paths(self):
+        # Chạm giới hạn khung mà còn hoãn: dòng tóm tắt vẫn in (probe cũ) ⇒ log sai, không phải ĐẠT.
+        self.bad(edit_line(PathLog().lines(), "PROBE ip9 scenario=B2 frame=3 ", "deferred=0", "deferred=5"),
+                 "ip9 B2: khung kết thúc 3 còn 5 path hoãn")
+
+    def test_frames_over_the_cap(self):
+        self.bad(PathLog(ip9_units=lambda n, r: [4_000_000] * 1001 if n == "B3" else
+                         ([749_300] if n == "B4" else [4_100_000] * 3)).lines(), "1001 khung > 1000")
+
+    def test_only_b4_may_have_budget_errors(self):
+        self.bad(edit_line(PathLog().lines(), "PROBE ip9 scenario=B2 frame=1 ", "result=ok", "result=budget"),
+                 "chỉ B4 được lỗi Budget")
+
+    def test_a_frame_over_the_bound_fails(self):
+        v, keys, _ = self.run_log(PathLog(ip9_units=lambda n, r: [4_100_000, 5_000_001, 1] if n == "B3" else
+                                          ([749_300] if n == "B4" else [4_100_000] * 3)))
+        self.assertEqual(keys[("ip9", "B3")][0], parse.FAIL)
+        self.assertEqual(v["ip9"], parse.FAIL)
+
+    def test_mismatch_is_insufficient_unless_another_scenario_fails(self):
+        units = (lambda n, r: [4_100_000, 5_000_001 if r % 2 else 1, 1] if n == "B2" else
+                 ([749_300] if n == "B4" else [4_100_000] * 3))
+        v, _, _ = self.run_log(PathLog(ip9_units=units), code=1)
+        self.assertEqual(v["ip9"], parse.INSUFFICIENT)
+        units2 = (lambda n, r: [4_100_000, 9_000_000, 1] if n == "B1" else units(n, r))
+        v, _, _ = self.run_log(PathLog(ip9_units=units2), code=1)
+        self.assertEqual(v["ip9"], parse.FAIL)
+
+
+class PathIp11RowTest(PathCase):
+    """Hàng `ip11_frames` (mục 2 của Codex: bỏ toàn bộ `bframe` mà giữ tóm tắt)."""
+
+    def test_missing_summary(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PATHM bsum scenario=B3 burst=1 "), 2),
+                 "vòng 2: thiếu bsum ('B3', 1)")
+
+    def test_all_frames_removed_but_summary_kept(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PATHM bframe ")),
+                 "bframe B1 đợt 0: không có dòng khung nào")
+
+    def test_frames_of_one_burst_removed(self):
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PATHM bframe scenario=B2 scale=1 burst=1 frame=3 ")),
+                 "bframe B2 đợt 1: tóm tắt khai 3 khung, log có 2 dòng khung")
+
+    def test_duplicated_frame(self):
+        lines = PathLog().lines()
+        k = next(k for k, line in enumerate(lines) if line.startswith("PATHM bframe scenario=B1 scale=1 burst=1 frame=2 "))
+        lines.insert(k, lines[k])
+        self.bad(lines, "bframe B1 đợt 1: khung phải là 1..N liền, không trùng")
+
+    def test_last_frame_with_deferred_paths(self):
+        self.bad(edit_line(PathLog().lines(), "PATHM bframe scenario=B1 scale=1 burst=1 frame=3 ", "deferred=0",
+                           "deferred=7"), "bframe B1 đợt 1: khung kết thúc 3 còn 7 path hoãn")
+
+    def test_an_early_drained_frame_is_inconsistent(self):
+        self.bad(edit_line(PathLog().lines(), "PATHM bframe scenario=B1 scale=1 burst=1 frame=2 ", "deferred=40",
+                           "deferred=0"), "khung 2 đã hết path hoãn nhưng chuỗi chưa kết thúc")
+
+    def test_wrong_path_count(self):
+        self.bad(edit_line(PathLog().lines(), "PATHM bsum scenario=B1 burst=1 ", "paths=100", "paths=99"),
+                 "bsum B1 paths=99, cần 100")
+
+    def test_more_frames_than_paths_fails(self):
+        v, _, _ = self.run_log(PathLog(burst=lambda name, r: (101, 0) if name == "B3" else (3, 0)))
+        self.assertEqual(v["ip11_frames"], parse.FAIL)
+        v, _, _ = self.run_log(PathLog(burst=lambda name, r: (100, 0) if name == "B3" else (3, 0)))
+        self.assertEqual(v["ip11_frames"], parse.PASS)
+
+    def test_app_requested_frames_fail(self):
+        v, _, _ = self.run_log(PathLog(burst=lambda name, r: (3, 1) if name == "B1" else (3, 0)))
+        self.assertEqual(v["ip11_frames"], parse.FAIL)
+
+    def test_mismatch_is_insufficient_unless_another_scenario_fails(self):
+        v, _, out = self.run_log(PathLog(burst=lambda name, r: (3 + r % 2, 0) if name == "B2" else (3, 0)), code=1)
+        self.assertEqual(v["ip11_frames"], parse.INSUFFICIENT)
+        self.assertIn("PATH_DETERMINISTIC_DIFF bsum B2 đợt 1", out)
+        v, _, _ = self.run_log(PathLog(burst=lambda name, r: (3 + r % 2, 0) if name == "B2" else
+                                       ((3, 2) if name == "B1" else (3, 0))), code=1)
+        self.assertEqual(v["ip11_frames"], parse.FAIL)
+
+    def test_b4_is_measured_by_reject_only(self):
+        self.assertEqual(parse.HEADLESS_BURSTS, ["B1", "B2", "B3"])
+        self.assertEqual(parse.REJECT, "B4")
+        lines = PathLog().lines()
+        lines.insert(lines.index("PATHM done"), "PATHM bsum scenario=B4 burst=1 paths=10 frames=1 app_requested=0")
+        self.bad(lines, "trường scenario='B4'")
+
+
+class PathReportRowTest(PathCase):
+    """Hàng `create_buffer_init` (báo số) và phần `reject`."""
+
+    def test_missing_upload_numbers_are_insufficient(self):
+        v, keys, _ = self.run_log(PathLog(hit=lambda r, s: {"upload_p50_ns": "-"} if s == "H1" and r < 3 else {}))
+        self.assertEqual(keys[("create_buffer_init", "H1")], (parse.INSUFFICIENT, 2))
+        self.assertEqual(v["create_buffer_init"], parse.INSUFFICIENT)
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.PASS)
+
+    def test_reject_counts_must_be_consistent(self):
+        self.bad(edit_line(PathLog().lines(), "PATHM reject ", "budget_errors=60", "budget_errors=61"),
+                 "cần budget_errors ≤ errors ≤ frames")
+        self.bad(drop_lines(PathLog().lines(), lambda l: l.startswith("PATHM reject "), 2), "vòng 2: thiếu reject B4")
+
+    def test_reject_with_other_errors_is_reported(self):
+        _, _, out = self.run_lines(edit_line(PathLog().lines(), "PATHM reject ", "budget_errors=60", "budget_errors=0",
+                                             count=5))
+        self.assertIn("chỉ lỗi Budget: KHÔNG", out)
+
+
+class PathLoadTest(PathCase):
+    def test_loaded_rounds_leave_too_few_clean_rounds(self):
+        # Vòng 0..2 tải_ngoài 1,5 ⇒ 2 vòng sạch < 3 ⇒ mọi hàng thời gian chưa đủ, hàng tất định vẫn kết luận.
+        v, _, out = self.run_log(PathLog(external=lambda r: 1.5 if r < 3 else 0.1))
+        self.assertIn("Vòng sạch (tải_ngoài < 1.0): 2/5 — ít hơn 3", out)
+        for row in ("hit_cpu_per_vertex", "miss_stroke_per_segment", "ns_le_u", "acount", "create_buffer_init"):
+            self.assertEqual(v[row], parse.INSUFFICIENT, row)
+        self.assertEqual((v["ip9"], v["ip11_frames"]), (parse.PASS, parse.PASS))
+
+    def test_loaded_rounds_do_not_count(self):
+        # Vòng 0, 1 tải nặng và số xấu; ba vòng sạch còn lại đạt ⇒ ĐẠT.
+        v, _, _ = self.run_log(PathLog(external=lambda r: 1.5 if r < 2 else 0.1,
+                                       hit_ns=lambda r, s: 500 if r < 2 else 50))
+        self.assertEqual(v["hit_cpu_per_vertex"], parse.PASS)
 
 
 class PathVerdictTest(unittest.TestCase):
@@ -967,7 +1478,9 @@ class PathVerdictTest(unittest.TestCase):
 
     def test_two_passing_runs_pass(self):
         v, out = self.both(PathLog(), PathLog())
-        self.assertEqual(v, {row: parse.PASS for row in parse.PATH_ROWS})
+        want = {row: parse.PASS for row in parse.PATH_ROWS}
+        want["create_buffer_init"] = parse.REPORT
+        self.assertEqual(v, want)
         self.assertIn("# Lượt path 1:", out)
         self.assertIn("# Lượt path 2:", out)
 
@@ -982,7 +1495,8 @@ class PathVerdictTest(unittest.TestCase):
         self.assertEqual(v["acount"], parse.FAIL)
 
     def test_a_mismatch_in_one_run_returns_one(self):
-        v, _ = self.both(PathLog(), PathLog(hitv=lambda s, r: {"verts": 1} if r == 0 and s == "H3" else {}), code=1)
+        self.both(PathLog(), PathLog(hitv=lambda s, r: {"verts": 1, "closed_verts": "-"} if r == 0 and s == "H3"
+                                     else {}), code=1)
 
     def test_a_broken_run_prints_no_verdict(self):
         p1 = write(self.folder, "p1.log", PathLog().lines())
@@ -1016,7 +1530,8 @@ class RunShTest(unittest.TestCase):
 
     def test_path_mode_runs_frame_report_and_the_probe(self):
         text = self.read()
-        self.assertIn('bench "round $i path frame_report" "${BIN[P]}" path --software --rounds 1 --frames 60', text)
+        self.assertIn('bench "round $i path frame_report" "${BIN[P]}" path --software --rounds 1 --first-round "$i" '
+                      '--frames 60', text)
         self.assertIn('env MACON_REQUIRE_GPU=1 "${BIN[T]}" perf_probe --nocapture --test-threads=1', text)
         self.assertIn('echo "=== round $i path frame_report"', text)
         self.assertIn('echo "=== round $i path probe"', text)
@@ -1053,6 +1568,49 @@ class RunShTest(unittest.TestCase):
             k = text.index(needle, loop)
             self.assertLess(start, k, needle)
             self.assertLess(k, done, needle)
+
+    def test_prepare_copies_the_probes_from_the_archived_tree(self):
+        # Mục 8 của Codex pathb9-r1: probe phải là của `git archive $tools`, không của cây làm việc.
+        text = self.read("prepare.sh")
+        self.assertIn('cp "$out/changes/WP-PATH-perf/probe_tess.rs" "$out/$src/graphics/path/perf_probe.rs"', text)
+        self.assertIn('cp "$out/changes/WP-PATH-perf/probe_frame.rs" "$out/$src/offscreen/perf_probe.rs"', text)
+        self.assertNotRegex(text, r"(?m)^\s*cp changes/")
+
+    def test_frame_report_takes_the_outer_round_and_counts_budget_errors(self):
+        # Mục 4, 6: số vòng ngoài vào ví dụ; lỗi `Budget` đếm riêng ở `miss` và `reject`.
+        with open(os.path.join(HERE, "..", "..", "crates", "macon-engine", "examples", "frame_report.rs"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('"--first-round" =>', text)
+        self.assertIn('return Err("--first-round chỉ dùng cho chế độ path".into());', text)
+        self.assertEqual(text.count("let round = args.first_round.unwrap_or(0) + local;"), 3)
+        self.assertEqual(text.count("if matches!(e, Error::Budget(_)) {"), 2)
+        self.assertEqual(text.count('("budget_errors", budget_errors.to_string()),'), 2)
+
+    def test_probe_frame_rejects_unexpected_errors_and_non_convergence(self):
+        # Mục 3: không bỏ qua lỗi của `render`; chạm giới hạn khung mà còn hoãn là lỗi; mục 11: in culled, dropped.
+        text = self.read("probe_frame.rs")
+        self.assertNotIn("let _ = r.render", text)
+        self.assertIn('Err(Error::Budget(_)) if name == "B4" => "budget",', text)
+        self.assertIn('Err(e) => panic!("{name} khung {frames}: render lỗi ngoài dự kiến: {e}"),', text)
+        self.assertNotIn("frames == 1_000", text)
+        self.assertIn("frames < IP9_MAX_FRAMES,", text)
+        self.assertIn("culled={} dropped={dropped}", text)
+
+    def test_probe_tess_times_only_the_call(self):
+        # Mục 9: khoảng đo chỉ gồm `tessellate` / `sweep_activity`; định dạng và huỷ kết quả nằm sau `elapsed`.
+        text = self.read("probe_tess.rs")
+        body = text[text.index("fn tess(c: &Case)"):text.index("fn acount(")]
+        meter, start, call_, stop = (body.index("WorkMeter::unlimited()"), body.index("Instant::now()"),
+                                     body.index("c.path.tessellate("), body.index("t.elapsed()"))
+        self.assertLess(meter, start)
+        self.assertLess(start, call_)
+        self.assertLess(call_, stop)
+        self.assertLess(stop, body.index("format!("))
+        self.assertLess(stop, body.index("drop(result)"))
+        self.assertIn("black_box(c.path.tessellate(", body)
+        acount = text[text.index("fn acount("):]
+        self.assertIn("black_box(prepared.sweep_activity(black_box(tolerance)))", acount)
 
     def test_kit_has_no_absolute_paths_or_addresses(self):
         for name in ("run.sh", "prepare.sh", "parse.py", "probe_tess.rs", "probe_frame.rs"):
