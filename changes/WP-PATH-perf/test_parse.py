@@ -465,6 +465,67 @@ class DistinctRunsTest(unittest.TestCase):
         self.check("--path-verdict", PathLog().lines(), PathLog(run=1).lines(), 5)
 
 
+MACHINE = re.compile(r"^(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|PATH_VERDICT|PATH_VERDICT_KEY|PATH_KEY|"
+                     r"PATH_DETERMINISTIC_\w+|GAUGE\w*|FRAME_COUNTERS_\w+)[ =]")
+
+
+def layout_problems(text):
+    """Mục 10 của Codex pathb9-r3: dòng máy đọc chỉ nằm trong khối mã; bảng Markdown (các dòng `|` liền nhau) kết thúc
+    bằng dòng trống hay hết tệp, không bị dòng văn bản nối vào (GFM coi dòng đó là một hàng nữa)."""
+    problems, fence, prev_table = [], False, False
+    for k, line in enumerate(text.splitlines(), 1):
+        if line.startswith("```"):
+            if prev_table:
+                problems.append(f"{k}: khối mã dính ngay sau bảng")
+            fence, prev_table = not fence, False
+            continue
+        if fence:
+            continue
+        if MACHINE.match(line):
+            problems.append(f"{k}: dòng máy đọc ngoài khối mã: {line}")
+        table = line.startswith("|")
+        if prev_table and not table and line.strip():
+            problems.append(f"{k}: dòng văn bản nối vào bảng: {line}")
+        prev_table = table
+    return problems
+
+
+class LayoutTest(unittest.TestCase):
+    """Mục 10 của Codex pathb9-r3: in cả bảng trước, rồi các dòng máy đọc trong khối mã riêng, ở mọi chế độ."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def check(self, args, code=0):
+        c, out, err = call(args)
+        self.assertEqual(c, code, out + err)
+        self.assertEqual(layout_problems(out), [])
+        self.assertRegex(out, r"(?m)^```text$")
+        return out
+
+    def test_every_mode(self):
+        a = write(self.folder, "a.log", log_lines(8, factor=pattern(1.0, 1.0)))
+        b = write(self.folder, "b.log", log_lines(8, factor=pattern(1.0, 1.0), run=1))
+        self.check([a, "--rounds", "8", "--rows"])
+        self.check(["--verdict", a, b, "--rounds", "8"])
+        self.check(["--verdict-one", a, "--rounds", "8"])
+        g = write(self.folder, "g.log", log_lines(6, spinners=lambda i: GaugeTest.K[i],
+                                                  external=lambda i: [0.05, 1.0, 2.0, 2.0, 1.0, 0.1][i]))
+        self.check(["--gauge", g, "--rounds", "6"])
+        p1 = write(self.folder, "p1.log", PathLog().lines())
+        p2 = write(self.folder, "p2.log", PathLog(run=1, hitv=lambda s, r: _only(s == "H1" and r == 2, {
+            "indices": 18603, "instance_bytes": hit_bytes("H1") + 12})).lines())
+        self.check(["--path", p1, "--rounds", "5"])
+        self.check(["--path-verdict", p1, p2, "--rounds", "5"], code=1)
+        # Bộ đếm khung lệch (mã 1): dòng FRAME_COUNTERS_DIFF cũng trong khối mã.
+        lines = log_lines(8, factor=pattern(1.0, 1.0))
+        k = next(k for k, line in enumerate(lines) if line.startswith("### FrameReport mức Timings"))
+        lines[k] = lines[k].replace("60 primitive", "61 primitive")
+        self.check([write(self.folder, "c.log", lines), "--rounds", "8", "--rows"], code=1)
+
+
 class GaugeTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

@@ -514,6 +514,12 @@ def load_and_check(path, rounds_wanted):
     return runs, frames, orders, loads, where, spinners
 
 
+def machine_block(lines):
+    """Dòng máy đọc (`VERDICT_KEY`, `PATH_KEY`, `GAUGE_*`, ...) trong một khối mã riêng SAU bảng Markdown (b9 fix3, mục
+    10 của Codex pathb9-r3): không xen giữa các hàng của bảng. Trả danh sách dòng để in."""
+    return ["", "```text"] + list(lines) + ["```"]
+
+
 def fmt(value, spec="+.2f"):
     return "—" if value is None else num(value, spec)
 
@@ -581,9 +587,9 @@ def report(path, rounds_wanted, rows):
         for text, labels in seen.items():
             print(f"- {item}: `{text}` ở {', '.join(sorted(labels))}")
     mismatches = counter_mismatches(path, frames, where)
-    print(f"FRAME_COUNTERS_SAME={int(not mismatches)}")
-    for item, a, b in ab_differences(frames):
-        print(f"FRAME_COUNTERS_AB {item}: A `{a}` / B `{b}`")
+    print("\n".join(machine_block([f"FRAME_COUNTERS_SAME={int(not mismatches)}"]
+                                  + [f"FRAME_COUNTERS_AB {item}: A `{a}` / B `{b}`" for item, a, b in ab_differences(frames)]
+                                  + [f"FRAME_COUNTERS_DIFF {m}" for m in mismatches])))
     if rows:
         print("\n## Số thô (ms) từng lần chạy\n")
         print("| vòng | thứ tự | tải_ngoài | loadavg | lần | " + " | ".join(KEYS) + " |")
@@ -599,7 +605,6 @@ def report(path, rounds_wanted, rows):
     if mismatches:
         for m in mismatches:
             print(f"FRAME_COUNTERS_DIFF {m}", file=sys.stderr)
-            print(f"FRAME_COUNTERS_DIFF {m}")
         return 1, summaries
     return 0, summaries
 
@@ -662,8 +667,8 @@ def verdict_report(paths, rounds_wanted):
         verdicts.append(v)
         cells = " | ".join(f"{fmt(s.med_ab)} | {'có' if resolved(s) else 'không'}" for s in ss)
         print(f"| {key} | {cells} | {v} |")
-        print(f"VERDICT_KEY {key}={v}")
-    print(f"VERDICT={overall(verdicts)}")
+    print("\n".join(machine_block([f"VERDICT_KEY {key}={v}" for key, v in zip(BOUND, verdicts)]
+                                  + [f"VERDICT={overall(verdicts)}"])))
     return max(codes)
 
 
@@ -679,6 +684,7 @@ def gauge_report(path, rounds_wanted):
             raise DataError(f"{path}:{spinners[r][1]}: vòng {r}: số tiến trình bận {spinners[r][0]} ngoài "
                             f"{sorted(GAUGE_BANDS)}")
     print_load_table(loads, rounds, spinners)
+    block = []
     bad = []
     for r in rounds:
         k = spinners[r][0]
@@ -694,10 +700,9 @@ def gauge_report(path, rounds_wanted):
         if not vals:
             bad.append(f"không có vòng nào với k = {k}")
         else:
-            print(f"GAUGE_K{k} vòng={len(vals)} tải_ngoài={', '.join(num(v, '.3f') for v in vals)}")
-    for b in bad:
-        print(f"GAUGE_BAD {b}")
-    print(f"GAUGE={'PASS' if not bad else 'FAIL'}")
+            block.append(f"GAUGE_K{k} vòng={len(vals)} tải_ngoài={', '.join(num(v, '.3f') for v in vals)}")
+    block += [f"GAUGE_BAD {b}" for b in bad] + [f"GAUGE={'PASS' if not bad else 'FAIL'}"]
+    print("\n".join(machine_block(block)))
     return 0 if not bad else 1
 
 
@@ -728,8 +733,8 @@ def verdict_one_report(path, rounds_wanted):
         v = verdict_one(s)
         verdicts.append(v)
         print(f"| {key} | {fmt(s.med_ab)} | {'có' if resolved(s) else 'không'} | {v} |")
-        print(f"VERDICT_ONE_KEY {key}={v}")
-    print(f"VERDICT_ONE={overall(verdicts)}")
+    print("\n".join(machine_block([f"VERDICT_ONE_KEY {key}={v}" for key, v in zip(BOUND, verdicts)]
+                                  + [f"VERDICT_ONE={overall(verdicts)}"])))
     return code
 
 
@@ -1583,7 +1588,7 @@ def path_analysis(data, loads):
             "| cảnh | path | V (probe) | I (probe) | Δ byte instance | 12V+4I+32P (probe) | V đóng | khớp | mẫu | "
             "Δencode ns/đỉnh | Δ(encode+upload) ns/đỉnh | Δrender ns/đỉnh | Δupload µs/khung | Δupload µs/MiB | Δbuffer |",
             "|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
-    hit_status, upload_status = {}, {}
+    hit_status, upload_status, hit_notes = {}, {}, []
     for scene in HIT_SCENES:
         probe = same(f"hitv {scene} [hitv.det]", lambda r: tuple(sorted(data[r]["hitv"][scene].items())))
         dbytes = same(f"hit {scene} Δinstance_bytes [hit.det]",
@@ -1648,7 +1653,9 @@ def path_analysis(data, loads):
                    f"{rng(stats(rows['eu']), '.2f')} | {rng(stats(rows['ren']), '.2f')} | {rng(stats(rows['up']), '.1f')} | "
                    f"{rng(stats(rows['upmib']), '.1f')} | {dash(dbuf)} |")
         if not ok:
-            out.append(f"- {scene}: không dùng số: {'; '.join(reasons)}.")
+            hit_notes.append(f"- {scene}: không dùng số: {'; '.join(reasons)}.")
+    if hit_notes:
+        out += [""] + hit_notes
     verdicts["hit_cpu_per_vertex"] = row_verdict(hit_status, HIT_SCENES)
 
     # --- miss_stroke_per_segment ---
@@ -1836,7 +1843,7 @@ def path_analysis(data, loads):
     out += ["", f"`reject` ({REJECT}, offscreen, mỗi khung {rj[0]} path mới): {rj[1]} khung, khung lỗi {rj[2]} (lỗi Budget "
             f"{rj[3]}), path bị bỏ {rj[4]}, mọi path bị bỏ ở mọi khung, chỉ lỗi Budget: {all_dropped}; p50 `encode_ns` ms "
             f"{rng(stats(rj_enc), '.3f')}; p50 `render` ms {rng(stats(rj_ren), '.3f')}."]
-    out += ["", "## Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix2)", ""] + keylines
+    out += ["", "## Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix2)"] + machine_block(keylines)
     out += ["", "## Kết luận một lượt (quy tắc đăng ký b9)", "", "| hàng | ngưỡng | kết luận |", "|---|---|---|"]
     limits = {"hit_cpu_per_vertex": "≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3",
               "miss_stroke_per_segment": "≤ 2.000 ns/đoạn, mọi ca không bị từ chối như dự kiến",
@@ -1846,10 +1853,9 @@ def path_analysis(data, loads):
               "create_buffer_init": "báo số, không ngưỡng (đủ mẫu ⇒ BÁO SỐ)"}
     for row in PATH_ROWS:
         out.append(f"| {row} | {limits[row]} | {verdicts[row]} |")
-        out.append(f"PATH_VERDICT_KEY {row}={verdicts[row]}")
-    out.append(f"PATH_DETERMINISTIC_SAME={int(not mismatches)}")
-    for m in mismatches:
-        out.append(f"PATH_DETERMINISTIC_DIFF {m}")
+    out += machine_block([f"PATH_VERDICT_KEY {row}={verdicts[row]}" for row in PATH_ROWS]
+                         + [f"PATH_DETERMINISTIC_SAME={int(not mismatches)}"]
+                         + [f"PATH_DETERMINISTIC_DIFF {m}" for m in mismatches])
     return out, verdicts, len(mismatches)
 
 
@@ -1902,10 +1908,10 @@ def path_verdict_report(paths, rounds_wanted, check_order=True, fix1=False):
     print("# Kết luận hai lượt `path` (đăng ký b9)\n")
     print("| hàng | lượt 1 | lượt 2 | kết luận |")
     print("|---|---|---|---|")
+    final = {row: combine(per_run[0][row], per_run[1][row]) for row in PATH_ROWS}
     for row in PATH_ROWS:
-        v = combine(per_run[0][row], per_run[1][row])
-        print(f"| {row} | {per_run[0][row]} | {per_run[1][row]} | {v} |")
-        print(f"PATH_VERDICT {row}={v}")
+        print(f"| {row} | {per_run[0][row]} | {per_run[1][row]} | {final[row]} |")
+    print("\n".join(machine_block([f"PATH_VERDICT {row}={final[row]}" for row in PATH_ROWS])))
     return max(codes)
 
 
