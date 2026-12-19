@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# WP-PATH b9: ABBA CPU (`Off`, và một lượt `Auto`) theo WP-MSAA 7.3, phép kiểm thước đo `tải_ngoài`, và chế độ `path`.
+# Quy tắc đăng ký trước khi đo: changes/WP-PATH.md mục 7.1, "Đăng ký b9". Lịch, bench, NOISE, LOAD, ảnh chụp tải giữ
+# nguyên như changes/WP-MSAA-perf/run.sh (chép có chỉnh).
+# Chạy từ gốc một cây do prepare.sh dựng NGOÀI repo, chép sang home1 bằng remote-check.sh.
+# Cây abba/auto (prepare.sh abba|auto):
+#   A  = gốc cây     = git archive của A (`origin/main` sau b8, cấu hình theo .bench/config: Off hay Auto)
+#   B  = .bench/main = git archive của B (`main` ngay trước b3)
+#   A2 = .bench/a2   = git archive của cùng A (A', sàn nhiễu A/A; cùng cấu hình với A)
+# Mỗi cây dựng release `frame_report` vào MỘT CARGO_TARGET_DIR riêng (target/A, target/B, target/A2) và phải chứng minh
+# nhị phân đúng cây: dòng `Compiling macon-engine (...)` nêu đúng thư mục của cây, SHA-256 của A khác của B.
+# frame_report.rs: Off ⇒ A, A2, B giống từng byte (cmp); Auto ⇒ A = A2 (cmp), A khác B đúng một dòng `.with_msaa(...Auto)`.
+# Cây path (prepare.sh path): gốc = HEAD + hai probe cfg(test). Dựng release `frame_report` và bản test release của lib.
+# Chế độ:
+#   MODE=abba (mặc định): ROUNDS vòng (mặc định 24), 6 lần mỗi vòng: vòng chẵn A B B A, vòng lẻ B A A B, hai lần A2
+#     chèn đối xứng, vị trí xoay theo k = (vòng / 2) mod 3 (như RT1). Mỗi lần: `frame_report overhead --software
+#     --rounds 2` rồi `frame_report viewports --software --rounds 2`, taskset 4 lõi cuối, LP_NUM_THREADS=4.
+#   MODE=gauge: kiểm thước đo (WP-MSAA 7.3). ROUNDS vòng (mặc định 6) cùng lịch và cùng bench; vòng i có
+#     k = (0 1 2 2 1 0)[i mod 6] tiến trình bận một lõi, ghim lõi 0..k-1, ngoài lõi của bench, chạy suốt vòng.
+#   MODE=path: ROUNDS vòng (mặc định 5), mỗi vòng `frame_report path --software --rounds 1 --frames 60` rồi bản test
+#     `perf_probe --nocapture --test-threads=1` (MACON_REQUIRE_GPU=1), cùng taskset và LP_NUM_THREADS.
+# Mỗi vòng ghi hai ảnh chụp (`== round i start|done, loadavg .., uptime .., cpu <8 cột>, tree <4 cột>`) chỉ bằng
+# builtin của bash (không fork), nên CPU của chính phép đọc không rơi vào khoảng giữa hai ảnh chụp.
+# Trước khi đo: chờ loadavg 1 phút < 0,30 tối đa 30 phút; không đạt thì VẪN đo và ghi LOAD_WAIT=timeout.
+# Mỗi vòng `touch` gốc cây: remote-check.sh xoá thư mục ~/macon-build/* cũ hơn 3 giờ, lượt có thể dài hơn thế.
+# Mã thoát: 3 dựng lỗi hay nhị phân không chứng minh được cây; 7 một lần chạy bench lỗi hay quá hạn; 8 parser báo dữ
+# liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau (1); 9 thước đo không đạt (MODE=gauge); còn lại mã của lệnh lỗi qua
+# `set -e`. 0 khi đo xong VÀ parser trả 0.
+set -euo pipefail
+tmp=$(mktemp -d)
+spin_pids=()
+cleanup() {
+  if [ "${#spin_pids[@]}" -gt 0 ]; then kill "${spin_pids[@]}" 2>/dev/null || true; fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+MODE=${MODE:-abba}
+case $MODE in
+  abba) ROUNDS=${ROUNDS:-24} ;;
+  gauge) ROUNDS=${ROUNDS:-6} ;;
+  path) ROUNDS=${ROUNDS:-5} ;;
+  *) echo "MODE phải là abba, gauge hoặc path: $MODE"; exit 2 ;;
+esac
+RUN_TIMEOUT=${RUN_TIMEOUT:-900}
+top=$PWD
+N=$(nproc)
+if [ "$N" -ge 8 ]; then CORES="$((N - 4))-$((N - 1))"; else echo "cần >= 8 lõi để tách lõi bench và lõi bận"; exit 2; fi
+CLK=$(getconf CLK_TCK)
+CONFIG=$(cat .bench/config)
+echo "== MODE $MODE, config $CONFIG, nproc $N, ghim lõi $CORES, $ROUNDS vòng, CLK_TCK $CLK"
+cat .bench/commits
+case "$MODE/$CONFIG" in
+  path/path|abba/Off|abba/Auto|gauge/Off) ;;
+  *) echo "MODE $MODE không dùng cây $CONFIG"; exit 2 ;;
+esac
+uptime
+OTHERS="cargo (build|test|run|check|clippy|doc)|rustc |frame_report|perf_probe|measure\.sh|bisect\.sh"
+echo "== other cargo/rustc/bench processes at start:"
+# Mẫu cần lệnh con của cargo: dòng lệnh ssh của remote-check.sh có `. ~/.cargo/env`, không phải tiến trình cargo.
+others=$(ps -eo etime,user,cmd | grep -E "$OTHERS" | grep -v grep || true)
+echo "${others:-(none)}"
+echo "OTHERS_START=$(printf "%s" "$others" | grep -c . || true)"
+
+fr=crates/macon-engine/examples/frame_report.rs
+declare -A BIN
+if [ "$MODE" = path ]; then
+  dir=$(pwd)
+  echo "== build path tree in $dir, CARGO_TARGET_DIR=$top/target/P"
+  CARGO_TARGET_DIR="$top/target/P" cargo build --release --locked -p macon-engine --example frame_report \
+    > "$tmp/build-P.log" 2>&1 || { tail -40 "$tmp/build-P.log"; exit 3; }
+  CARGO_TARGET_DIR="$top/target/P" cargo test --release --locked -p macon-engine --lib --no-run \
+    > "$tmp/build-T.log" 2>&1 || { tail -40 "$tmp/build-T.log"; exit 3; }
+  BIN[P]=$top/target/P/release/examples/frame_report
+  BIN[T]=$(sed -n "s/.*Executable unittests src\/lib.rs (\(.*\))$/\1/p" "$tmp/build-T.log")
+  [ -n "${BIN[T]}" ] || { tail -20 "$tmp/build-T.log"; echo "TREE_CHECK_FAILED: no test executable"; exit 3; }
+  case ${BIN[T]} in /*) ;; *) BIN[T]=$top/${BIN[T]} ;; esac
+  sha256sum "${BIN[P]}" "${BIN[T]}"
+  grep -q "^mod perf_probe;" crates/macon-engine/src/graphics/path.rs || { echo "TREE_CHECK_FAILED: no probe"; exit 3; }
+  grep -q "^mod perf_probe;" crates/macon-engine/src/offscreen.rs || { echo "TREE_CHECK_FAILED: no probe"; exit 3; }
+  echo "TREE_CHECK_OK"
+else
+  declare -A TREE=([A]=. [B]=.bench/main [A2]=.bench/a2)
+  for w in A B A2; do
+    dir=$(cd "${TREE[$w]}" && pwd)
+    echo "== build $w in $dir, CARGO_TARGET_DIR=$top/target/$w"
+    (cd "$dir" && CARGO_TARGET_DIR="$top/target/$w" cargo build --release --locked -p macon-engine --example frame_report) \
+      > "$tmp/build-$w.log" 2>&1 || { tail -40 "$tmp/build-$w.log"; exit 3; }
+    line=$(grep -E "Compiling macon-engine " "$tmp/build-$w.log") || { echo "TREE_CHECK_FAILED $w: no Compiling line"; exit 3; }
+    echo "$line"
+    [[ $line == *"($dir/crates/macon-engine)"* ]] || { echo "TREE_CHECK_FAILED $w: Compiling line is not of $dir"; exit 3; }
+    BIN[$w]=$top/target/$w/release/examples/frame_report
+    sha256sum "${BIN[$w]}"
+  done
+  cmp "$fr" ".bench/a2/$fr"
+  if [ "$CONFIG" = Off ]; then
+    cmp "$fr" ".bench/main/$fr"
+  else
+    # Auto: bỏ đúng dòng vá và trả dấu `;` về chỗ cũ thì phải ra đúng tệp của B.
+    sed "/^        \.with_msaa(macon_engine::graphics::msaa::Msaa::Auto);$/d; s/^        \.with_profile_level(level)$/        .with_profile_level(level);/" \
+      "$fr" > "$tmp/unpatched.rs"
+    cmp "$tmp/unpatched.rs" ".bench/main/$fr"
+    ! cmp -s "$fr" ".bench/main/$fr" || { echo "TREE_CHECK_FAILED: Auto tree is not patched"; exit 3; }
+  fi
+  sha_a=$(sha256sum "${BIN[A]}" | cut -d" " -f1)
+  sha_b=$(sha256sum "${BIN[B]}" | cut -d" " -f1)
+  [ "$sha_a" != "$sha_b" ] || { echo "TREE_CHECK_FAILED: A and B binaries are identical"; exit 3; }
+  echo "TREE_CHECK_OK"
+fi
+
+echo "== wait for loadavg < 0.30"
+ok=0
+for i in $(seq 1 90); do
+  l=$(cut -d" " -f1 /proc/loadavg)
+  if awk -v l="$l" "BEGIN { exit !(l < 0.30) }"; then ok=1; break; fi
+  touch "$top"
+  sleep 20
+done
+echo "loadavg at start: $(cat /proc/loadavg)"
+if [ "$ok" = 1 ]; then echo "LOAD_WAIT=ok"; else echo "LOAD_WAIT=timeout"; fi
+
+order() {
+  local i=$1 k=$(( ($1 / 2) % 3 )) seq
+  case $k in
+    0) seq="A2 X Y Y X A2" ;;
+    1) seq="X A2 Y Y A2 X" ;;
+    *) seq="X Y A2 A2 Y X" ;;
+  esac
+  if [ $((i % 2)) = 0 ]; then seq=${seq//X/A}; seq=${seq//Y/B}; else seq=${seq//X/B}; seq=${seq//Y/A}; fi
+  echo "$seq"
+}
+
+# Ảnh chụp của vòng: chỉ builtin (read, echo), không fork. Cột của /proc/self/stat sau "comm) ": $1 = state (cột 3),
+# nên utime, stime, cutime, cstime (cột 14-17) là ${12}..${15}.
+snap() {
+  local kind=$1 round=$2 la up u n s i w q sq st rest f
+  read -r la < /proc/loadavg
+  read -r up rest < /proc/uptime
+  read -r _ u n s i w q sq st rest < /proc/stat
+  read -r f < "/proc/$$/stat"
+  f=${f##*) }
+  set -- $f
+  echo "== round $round $kind, loadavg $la, uptime $up, cpu $u $n $s $i $w $q $sq $st, tree ${12} ${13} ${14} ${15}"
+}
+
+# Một lần chạy có hạn giờ; lỗi hay quá hạn ⇒ ghi dòng RUN_* và trả 1.
+bench() {
+  local what=$1 code=0
+  shift
+  timeout -k 10 "$RUN_TIMEOUT" taskset -c "$CORES" "$@" >> "$tmp/bench.log" 2>&1 || code=$?
+  if [ "$code" = 124 ] || [ "$code" = 137 ]; then
+    echo "RUN_TIMEOUT $what after ${RUN_TIMEOUT}s (exit $code)" >> "$tmp/bench.log"
+    return 1
+  elif [ "$code" != 0 ]; then
+    echo "RUN_FAILED $what (exit $code)" >> "$tmp/bench.log"
+    return 1
+  fi
+}
+
+GAUGE_K=(0 1 2 2 1 0)
+rc=0
+export LP_NUM_THREADS=4
+echo "CLK_TCK $CLK" >> "$tmp/bench.log"
+for i in $(seq 0 $((ROUNDS - 1))); do
+  touch "$top"
+  if [ "$MODE" = gauge ]; then
+    k=${GAUGE_K[$((i % 6))]}
+    echo "== round $i spinners $k" >> "$tmp/bench.log"
+    spin_pids=()
+    for c in $(seq 0 $((k - 1))); do
+      taskset -c "$c" bash -c "while :; do :; done" &
+      spin_pids+=($!)
+    done
+    sleep 2
+  fi
+  snap start "$i" >> "$tmp/bench.log"
+  if [ "$MODE" = path ]; then
+    echo "=== round $i path frame_report" >> "$tmp/bench.log"
+    bench "round $i path frame_report" "${BIN[P]}" path --software --rounds 1 --frames 60 || { rc=1; break; }
+    echo "=== round $i path probe" >> "$tmp/bench.log"
+    bench "round $i path probe" env MACON_REQUIRE_GPU=1 "${BIN[T]}" perf_probe --nocapture --test-threads=1 \
+      || { rc=1; break; }
+  else
+    seq=$(order "$i")
+    declare -A count=([A]=0 [B]=0 [A2]=0)
+    for w in $seq; do
+      count[$w]=$((count[$w] + 1))
+      echo "=== round $i run $w ${count[$w]} order ${seq// /,}" >> "$tmp/bench.log"
+      for mode in overhead viewports; do
+        bench "round $i run $w ${count[$w]} mode $mode" "${BIN[$w]}" "$mode" --software --rounds 2 || { rc=1; break 3; }
+      done
+    done
+  fi
+  snap done "$i" >> "$tmp/bench.log"
+  if [ "${#spin_pids[@]}" -gt 0 ]; then
+    kill "${spin_pids[@]}"
+    wait "${spin_pids[@]}" 2>/dev/null || true
+    spin_pids=()
+  fi
+done
+cat "$tmp/bench.log"
+echo "BENCH_RC=$rc"
+[ "$rc" = 0 ] || exit 7
+echo "loadavg at end: $(cat /proc/loadavg)"
+echo "== other cargo/rustc/bench processes at end:"
+others=$(ps -eo etime,user,cmd | grep -E "$OTHERS" | grep -v grep || true)
+echo "${others:-(none)}"
+echo "OTHERS_END=$(printf "%s" "$others" | grep -c . || true)"
+echo "== parse"
+prc=0
+case $MODE in
+  gauge)
+    python3 changes/WP-PATH-perf/parse.py --gauge "$tmp/bench.log" --rounds "$ROUNDS" || prc=$?
+    echo "PARSE_RC=$prc"
+    [ "$prc" = 0 ] || { [ "$prc" = 1 ] && exit 9; exit 8; }
+    ;;
+  path)
+    python3 changes/WP-PATH-perf/parse.py --path "$tmp/bench.log" --rounds "$ROUNDS" || prc=$?
+    echo "PARSE_RC=$prc"
+    [ "$prc" = 0 ] || exit 8
+    ;;
+  *)
+    python3 changes/WP-PATH-perf/parse.py "$tmp/bench.log" --rounds "$ROUNDS" --rows || prc=$?
+    echo "PARSE_RC=$prc"
+    [ "$prc" = 0 ] || exit 8
+    if [ "$CONFIG" = Auto ]; then
+      python3 changes/WP-PATH-perf/parse.py --verdict-one "$tmp/bench.log" --rounds "$ROUNDS" || prc=$?
+      echo "VERDICT_ONE_RC=$prc"
+      [ "$prc" = 0 ] || exit 8
+    fi
+    ;;
+esac
+echo "RUN_DONE status=0"
