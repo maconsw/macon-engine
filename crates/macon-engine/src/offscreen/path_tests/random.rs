@@ -1487,3 +1487,72 @@ fn interval_acceptance_needs_real_blends() {
     );
     assert_eq!(judged.interval_only, 0);
 }
+
+/// Mặt nạ mẫu không chắc của một lớp chỉ có hiệu lực trong scissor của lớp đó (review pathb7-r2, mục chặn): cạnh không
+/// chắc của lớp A nằm ngoài scissor của A không được che lỗi của lớp B ở cùng pixel. Đối chứng: cùng A, scissor chứa
+/// pixel, thì pixel có mẫu không chắc (bị loại). Không GPU.
+#[test]
+fn uncertain_edges_outside_the_layer_scissor_do_not_mask_other_layers() {
+    let target = Target::new(16, 16);
+    let (px, py) = (4_u32, 5_u32);
+    let i = (py * target.width + px) as usize;
+    let none = vec![false; target.pixels()];
+    for mode in Mode::ALL {
+        // Cạnh dọc của A đúng ở điểm giữa hai nút snap (đỉnh không chắc), cách một mẫu của pixel (4, 5) nửa nút: tâm
+        // pixel ở `Off`, mẫu `(6, 2)/16` ở `X4`.
+        let x = match mode {
+            Mode::Aliased => 4.5,
+            Mode::Msaa4 => 4.375,
+        } + 1.0 / 512.0;
+        let a = |scissor| Placed {
+            slot: 0,
+            raster: Raster::from_pixels(&[[x, -2.0], [x, 18.0], [12.0, 18.0]], &[0, 1, 2], target),
+            color: Color::new(0.2, 0.4, 0.8, 1.0),
+            paint: None,
+            offset: pt(0.0, 0.0),
+            copies: 1,
+            scissor,
+        };
+        // B: lớp đục phủ cả đích, scissor cả đích, vẽ sau A.
+        let b = || Placed {
+            slot: 1,
+            raster: Raster::from_pixels(
+                &[[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]],
+                &[0, 1, 2, 0, 2, 3],
+                target,
+            ),
+            color: Color::new(0.6, 0.3, 0.1, 1.0),
+            paint: None,
+            offset: pt(0.0, 0.0),
+            copies: 1,
+            scissor: Some([0, 0, 16, 16]),
+        };
+        let control = reference(&[a(Some([0, 0, 16, 16])), b()], 1.0, target, mode);
+        assert!(
+            control.frame.pixel_uncertain(px, py),
+            "{}: đối chứng (scissor của A chứa pixel) phải có mẫu không chắc",
+            mode.name()
+        );
+        // A chỉ vẽ ở cột 8..16: cạnh không chắc của A ở cột 4 nằm ngoài scissor của A, B phủ pixel.
+        let r = reference(&[a(Some([8, 0, 16, 16])), b()], 1.0, target, mode);
+        let mut image = r.frame.image();
+        image[i][0] = image[i][0].saturating_add(10);
+        let judged = judge(&r, &image, &none);
+        assert_eq!(
+            judged
+                .failures
+                .iter()
+                .map(|f| (f.0, f.1))
+                .collect::<Vec<_>>(),
+            [(px, py)],
+            "{}: lệch 10 mã ở pixel của B phải đỏ",
+            mode.name()
+        );
+        assert!(!judged.excluded[i], "{}: pixel không bị loại", mode.name());
+        assert!(
+            !r.frame.pixel_uncertain(px, py),
+            "{}: mặt nạ không chắc của A không ra ngoài scissor của A",
+            mode.name()
+        );
+    }
+}

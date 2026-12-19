@@ -140,9 +140,11 @@ pub(super) struct Reference {
     pub(super) uncertain: [(usize, usize); PER_RENDER],
 }
 
-/// Vẽ `placed` theo thứ tự vào tham chiếu `mode`. Clip: nguồn ngoài scissor là `[0; 4]` (premultiplied trong suốt):
-/// `mid`/`lo`/`hi` của mẫu đó không đổi, nhưng `Frame` vẫn đếm nó là một lần trộn; vì vậy số lần trộn dùng để nhận nhờ
-/// khoảng trộn đếm lại riêng ở [`Reference::blends`], chỉ trong scissor ([`judge`]).
+/// Vẽ `placed` theo thứ tự vào tham chiếu `mode`, mỗi lớp dưới scissor của ca (`Frame::draw_scissored`). Clip: nguồn
+/// ngoài scissor là `[0; 4]` (premultiplied trong suốt): `mid`/`lo`/`hi` của mẫu đó không đổi, nhưng `Frame` vẫn đếm nó
+/// là một lần trộn; vì vậy số lần trộn dùng để nhận nhờ khoảng trộn đếm lại riêng ở [`Reference::blends`], chỉ trong
+/// scissor ([`judge`]). Mẫu không chắc và mẫu gần cạnh biên của lớp chỉ vào mặt nạ của `Frame` trong scissor của lớp:
+/// cạnh không chắc ở chỗ lớp bị cắt không loại pixel của lớp khác.
 pub(super) fn reference(placed: &[Placed], scale: f32, target: Target, mode: Mode) -> Reference {
     let background = golden_cpu::composite([0.0; 4], BACKGROUND);
     let mut frame = Frame::new(target, mode, background);
@@ -166,10 +168,10 @@ pub(super) fn reference(placed: &[Placed], scale: f32, target: Target, mode: Mod
             owners.borrow_mut()[y as usize * width + x as usize] |= bit;
             source(x, y)
         };
-        frame.draw(&p.raster, &first);
-        let clipped = |x: u32, y: u32| if inside(x, y) { source(x, y) } else { [0.0; 4] };
+        // Dưới scissor: nguồn và mặt nạ không chắc/gần cạnh biên ngoài scissor không vào ảnh (`Frame::draw_scissored`).
+        frame.draw_scissored(&p.raster, &first, s);
         for _ in 1..p.copies {
-            frame.draw(&p.raster, &clipped);
+            frame.draw_scissored(&p.raster, &source, s);
         }
         let copies = u16::try_from(p.copies).unwrap_or(u16::MAX);
         p.raster.for_each_cover(mode, |_, x, y, i| {

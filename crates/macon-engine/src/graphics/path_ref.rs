@@ -802,7 +802,38 @@ impl Frame {
 
     /// Vẽ `raster` với màu nguồn `source(x, y)` (Linear premultiplied, theo pixel).
     pub(crate) fn draw(&mut self, raster: &Raster, source: &dyn Fn(u32, u32) -> [f64; 4]) {
+        self.draw_in(raster, source, None);
+    }
+
+    /// Như [`Frame::draw`] dưới scissor `scissor` (pixel `[x0, x1) × [y0, y1)`, như scissor của GPU): nguồn ngoài scissor là
+    /// `[0; 4]` (premultiplied trong suốt: `mid`/`lo`/`hi` không đổi nhưng mẫu vẫn đếm một lần trộn và một lần phủ), và mẫu
+    /// không chắc, mẫu gần cạnh biên của `raster` chỉ hợp vào ảnh trong scissor: cạnh của lớp ở chỗ lớp bị cắt không loại
+    /// pixel của lớp khác (review pathb7-r2).
+    pub(crate) fn draw_scissored(
+        &mut self,
+        raster: &Raster,
+        source: &dyn Fn(u32, u32) -> [f64; 4],
+        scissor: [i64; 4],
+    ) {
+        self.draw_in(raster, source, Some(scissor));
+    }
+
+    fn draw_in(
+        &mut self,
+        raster: &Raster,
+        source: &dyn Fn(u32, u32) -> [f64; 4],
+        scissor: Option<[i64; 4]>,
+    ) {
         assert_eq!(raster.target, self.target, "lưới và ảnh phải cùng đích");
+        let inside = |x: u32, y: u32| {
+            scissor.is_none_or(|s| {
+                let (x, y) = (i64::from(x), i64::from(y));
+                s[0] <= x && x < s[2] && s[1] <= y && y < s[3]
+            })
+        };
+        let source = |x: u32, y: u32| {
+            if inside(x, y) { source(x, y) } else { [0.0; 4] }
+        };
         let (mode, width) = (self.mode, self.target.width as usize);
         let n = mode.count();
         let Self {
@@ -828,11 +859,16 @@ impl Frame {
             coverage[i] = coverage[i].saturating_add(1);
         });
         let u = raster.uncertainty(mode);
-        for (dst, v) in self.uncertain.iter_mut().zip(u.uncertain) {
-            *dst |= v;
+        // Chỉ số mẫu `(y × W + x) × n + i` thuộc scissor.
+        let kept = |i: usize| {
+            let p = i / n;
+            inside((p % width) as u32, (p / width) as u32)
+        };
+        for (i, (dst, v)) in self.uncertain.iter_mut().zip(u.uncertain).enumerate() {
+            *dst |= v && kept(i);
         }
-        for (dst, v) in self.near.iter_mut().zip(u.near) {
-            *dst |= v;
+        for (i, (dst, v)) in self.near.iter_mut().zip(u.near).enumerate() {
+            *dst |= v && kept(i);
         }
     }
 
