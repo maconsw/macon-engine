@@ -752,6 +752,9 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - Cỡ PNG của golden mới.
 - Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
+- Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: suy ra từ mã, kiểm ở b4.
+- Oracle vi sai của chữ (6.4): target lớp bằng từng byte vùng `V` của ảnh vẽ thẳng trên nền trong suốt; kiểm ở b4.
+- `damage_px` của segment bằng 0 ở ca opacity `0 → 0` nội dung đổi (3.14): suy ra từ `damage.rs:15-20`, kiểm ở b8.
 
 ## 9. WP-BLUR cần gì từ WP-LAYER; tương tác E-D3b/E-D4
 
@@ -768,6 +771,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 ## 10. Lịch sử và kết quả
 
 - 2026-12-20: bản đầu (bước 0). Chưa chạy cargo; số đo ghi "chưa đo".
+- 2026-12-20: layerplan-fix1, sửa theo review Codex layerplan-r1 (12 mục, bảng cuối tệp). Chưa chạy cargo.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -1038,3 +1042,24 @@ cảnh thiết kế tối 0,1 ([67, 76, 157, 255], [67, 76, 157, 255]) lý tư�
 cảnh thiết kế trong suốt ([19, 41, 146, 128], [19, 41, 146, 128]) lý tưởng [19, 41, 146, 128]
 lồng 2 tầng: trong 4942 / 5000; ngoài 1 mã: 58 ; ngoài 2+: 0
 ```
+
+## Nhật ký sửa layerplan-fix1
+
+Nguồn: review Codex layerplan-r1 trên `b59de4f` (10 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với văn bản kế hoạch và mã ở
+`adea5f5` (`gpu/draw.rs`, `gpu/targets.rs`, `gpu/targets/book.rs`, `gpu/plan.rs`, `display_list.rs`, `damage.rs`) hoặc
+bằng mô hình Python (A.2–A.5). Cả 12 mục đúng; không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | `V'` của 3.6 thiếu giao với hộp hình | Đúng: 3.4 bước 2 giao `S`, `V'` thì không; nội dung lớn hơn hình sẽ gây dựng lại và target lớn hơn cần | 3.6: mực có hiệu lực `I = ink ∩ S ∩ K ∩ D`, `V' = (V ∪ I) ∩ S ∩ K ∩ D`; test `layer_content_larger_than_shape` (b5); PL-24 |
+| 2 | Dựng lại một lần chưa quy định target cũ, `B_eff`, con, bộ đếm, cấp lại thất bại | Đúng. Thêm: `record_leaf` (`gpu/draw.rs:1485-1489`) chỉ tính mực khi `records_damage`, mà nội dung lớp dựng với `false`, nên phép bảo vệ cũ không chạy; `FramePins` không bỏ pin được (`gpu/targets/book.rs:221`) | 3.4 bước 5, 3.6 trình tự (i)–(vi): kiểm trước không `acquire`, `acquire` sau khi nội dung xong (không có target cũ), kiểm lại `B_eff`/`Demand` cho `V'`, con giữ nguyên, phát lại không đếm lại, thất bại ⇒ lùi; 3.8; bốn test `layer_rebuild_*` gồm ngân sách chỉ đủ một target; PL-23, PL-25 |
+| 3 | `alpha_scale` có thể áp hai lần qua target con | Đúng: 3.10 không nói điểm đặt lại | 3.10: hệ số thuộc một `LayerBuild`, target mới bắt đầu 1, hệ số kế thừa áp một lần ở tint ghép; ca `fallback_parent_half_child_target_half` (CPU b1, GPU b7) đúng `[117, 16, 16, 64]`, áp hai lần `[84, 9, 9, 32]`, quên `[161, 26, 26, 128]` (A.3); PL-26 |
+| 4 | `o == 0` không duyệt nội dung nhưng 3.14 cần biên `paint` cho damage | Đúng: hai quy tắc mâu thuẫn | 3.14: biên lá damage đọc từ kết quả vẽ (culled `None`, target `V`, phẳng/lùi `ink ∩ S ∩ K`); bảng `0 → 0,5`, `0,5 → 0`, `0 → 0`; ba test `damage_layer_opacity_*` (b8); PL-27 |
+| 5 | Công khai API hình ở b4 khi lùi chưa có test | Đúng: test lùi ở b7, mặt nạ ở b5 | Chọn cả hai: b4 có lùi đủ mọi loại lá và test từng byte `fallback_b4_budget_denied_matches_scaled_direct` (lùi chạm được qua `ResourceBudget` công khai); `LayerShape`/`with_shape`/`shape` hoãn công khai tới b5 cùng mặt nạ và `fallback_shape_scissors_bbox`. Lý do: ADR 0019 mục 9 cấm công khai thứ chưa vẽ được; ở b4 lớp có hình chỉ có đường lùi; b4–b5 liền nhau (3.1, 3.10, mục 5) |
+| 6 | b0 đo những thứ chỉ có sau b2–b4 | Đúng: S20 có lớp, `content_bounds`, `size_of` sau không đo được trên `main` | 2.3 thành bảng số → bước; b0 chỉ baseline (gồm S20-thẳng); `size_of` sau ở b2, lượt biên ở b3, S20/S20-phẳng ở b4; C-L9, 3.6, N-2, N-5, Q-L8 |
+| 7 | Lưới 5 × 4 chồng 10 % của lớp 600 × 450 px không vừa 1920 × 1080 | Đúng: cần 2.760 × 1.665 px; tính lại: 8 lớp rỗng sau clip, Σ sau clip 9.828.000 B, nên số 21.600.000 B cũ sai với bố trí cũ | 7.2: bước (330, 210) px = (220, 140) dp, 20 lớp trọn trong đích, toạ độ từng lớp ở A.2; N-4 = 21.600.000 B ≈ 20,6 MiB (giờ đúng với bố trí); C-L1 |
+| 8 | PL-5 và R-1 dựa vào ca gradient/chữ không có | Đúng. Thêm: golden `layer_nested_1x` với `0,5`/`0,5` có bề rộng 1 ở vùng chồng, trái G-L1 | 6.4: ca gradient (oracle `LinearGradient::sample` + khoảng, ±3) và chữ (oracle vi sai), test cố định `layer_gradient_origin`, `layer_text_matches_direct` (b4); PL-5, PL-28, R-1; `layer_nested_1x` đổi `0,75`/`0,75`, toạ độ và màu cụ thể (A.4); gradient/chữ không vào golden (lý do ở 6.2) |
+| 9 | I-L10 xanh cả khi không thử lần nào (đồng hồ đứng yên) | Đúng | §4: `retry_schedule_steps_through_deadlines` (đồng hồ nhảy tới `d_k − 1 ns` rồi `d_k`, đúng 6 khung ở 0,5; 1,5; 3,5; 7,5; 15,5; 23,5 s, dừng sau lần 6, `set_budget` thử lại) và `retry_schedule_fixed_steps` (bước 10 ms); b9 |
+| 10 | G-L3 không định nghĩa `f64` lý tưởng, A.1 không kiểm containment | Đúng, và nặng hơn: phép kiểm (A.5) cho thấy G-L3 bản đầu **sai**: 131/20.000 ca ngẫu nhiên và 58/5.000 ca lồng có lý tưởng ngoài `[lo, hi]` đúng 1 mã | 6.1: định nghĩa (không lượng tử hoá trung gian, làm tròn một lần ở đầu ra); G-L3a lý tưởng ∈ `[lo − 1, hi + 1]`, G-L3b cảnh golden lý tưởng = `lo = hi`; test b1 đổi tên; A.5 |
+| 11 | Đoạn Rust 3.1 không biên dịch (`#[default]` thiếu derive, thân `;`) | Đúng | 3.1: ghi "phác thảo chữ ký", thêm derive (`Default`, `Copy` cho `CacheHint`; `PartialEq` của `LayerPrimitive` viết tay như `SegmentPrimitive`) |
+| 12 | 3.6 tham chiếu 3.12 cho damage | Đúng: damage ở 3.14 | Sửa thành 3.14 |
