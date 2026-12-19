@@ -1140,15 +1140,28 @@ fn random_generator_covers_the_6_4_list() {
         "một cụm mỗi {CLUSTER_EVERY} ca"
     );
     // Tất định, và mỗi ca một hạt: so dữ liệu của ca, không có chỉ số (review pathb7-r3 mục 10: `describe` luôn khác
-    // nhờ chỉ số); 317 và 325 cùng ô nên chỉ hạt làm chúng khác nhau.
-    let a = generate(2, 317);
-    assert_eq!(a.content(), generate(2, 317).content(), "cùng hạt, cùng ca");
-    assert_eq!(a.slot(), generate(2, 325).slot(), "cùng ô");
-    assert_ne!(
-        a.content(),
-        generate(2, 325).content(),
-        "hai ca cùng ô, khác hạt"
+    // nhờ chỉ số). 317 và 333 cùng ô và không ca nào là cụm (chỉ số `% CLUSTER_EVERY == 25`), nên ngoài hạt không gì
+    // phân biệt chúng: đối chứng là ca 333 dựng bằng hạt của 317 cho đúng ca 317.
+    let (i, j) = (317, 333);
+    assert_eq!(generate(2, i).slot(), generate(2, j).slot(), "cùng ô");
+    assert!(
+        i % CLUSTER_EVERY != 25 && j % CLUSTER_EVERY != 25,
+        "không ca nào là cụm"
     );
+    let with_seed = |seed: u64, index: usize| {
+        let mut rng = Rng::new(seed);
+        (0..64)
+            .find_map(|_| try_case(&mut rng, 2, index))
+            .map(|c| c.content())
+    };
+    let a = generate(2, i).content();
+    assert_eq!(a, generate(2, i).content(), "cùng hạt, cùng ca");
+    assert_eq!(
+        with_seed(case_seed(2, i), j),
+        Some(a.clone()),
+        "đối chứng: cùng hạt thì ca {j} trùng ca {i}"
+    );
+    assert_ne!(a, generate(2, j).content(), "hai ca cùng ô, khác hạt");
 }
 
 /// Đoạn của một vòng đóng qua `points` (dp).
