@@ -329,6 +329,17 @@ Mọi bước chỉ dùng list, scale, clip, đích và trạng thái ngân sác
   của mọi lớp lùi trên đường), nhân vào màu premultiplied lúc ghi instance của: rect (nền, viền), bóng, chữ, path, màu
   stop gradient (bản ghi paint riêng mỗi primitive; cách dùng chung bản ghi giữa các primitive: chưa kiểm), tint blit của
   viewport, tint ghép của lớp con có target.
+- **Phạm vi của `alpha_scale` (áp đúng một lần).** Hệ số thuộc về **một** `LayerBuild` (một target đích: gốc, viewport hay
+  lớp). `LayerBuild` mới của một target luôn bắt đầu với `alpha_scale = 1`: nội dung của viewport con hay lớp con có
+  target **không** kế thừa hệ số của cha. Hệ số kế thừa `a` của cha áp **một lần**, lúc ghi instance ghép của con vào
+  build của cha: tint `(1, 1, 1, o_con · a)` cho lớp con, `(1, 1, 1, a)` cho viewport. Lớp con **lùi** thì không có target
+  mới: nó vẽ vào cùng build của cha với `alpha_scale = a · o_con` trong phạm vi nội dung của nó, rồi trả lại `a` khi ra.
+- **Ca kiểm** `fallback_parent_half_child_target_half` (CPU b1, GPU b7): cha lùi `o = 0,5` (ép sổ từ chối cho cha), con có
+  target `o = 0,5` chứa rect đỏ đục `(220, 40, 40)`, nền khung trong suốt, scale 1. Pixel giữa rect theo mô hình A.1
+  (tính, A.3): đúng (hệ số `0,25` áp một lần) `[117, 16, 16, 64]`, bề rộng 0. Áp hai lần (nội dung con nhân `a` rồi ghép
+  nhân `a` nữa, `0,125`) cho `[84, 9, 9, 32]`; quên hệ số kế thừa (`0,5`) cho `[161, 26, 26, 128]`; cả hai lệch ≥ 32 mã
+  kênh alpha ⇒ đỏ. Oracle CPU (`layer_ref.rs`) mô hình hoá đúng quy tắc trên: mỗi target một bộ đệm với hệ số 1, hệ số
+  kế thừa nhân vào phép ghép; test b1 `layer_ref_fallback_scale_once` khẳng định ba giá trị trên.
 - Hình bo góc ⇒ scissor theo hộp bao của hình (`0019:235`).
 - `effects_skipped += 1` mỗi lớp lùi (V1 không có hiệu ứng nên không có +1 thêm). Phần tử `deficient` (3.12).
 - Sai ở chỗ chồng nhau: có tài liệu (rustdoc, SDK).
@@ -429,13 +440,13 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
 | **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) Chi phí lượt biên: bench tạm (module `cfg(test)`, như snippet ĐO-RAM) trên cảnh S20 (20 lớp × 30 hình + 1 dòng chữ). (3) `render` và `encode_ns` của S20 và S20-phẳng (cùng nội dung, `o = 1`) để biết độ phân giải đo, 3 lượt × 200 khung. (4) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (5) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()`. **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay mọi "chưa đo: cần home1" của 2.3 | S |
-| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `interval_contains_ideal_rounding`, `x19_identity_filter_keeps_pixels`, `mask_band_values` | Trần golden CPU < 100 KiB | M |
+| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `interval_contains_ideal_rounding`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once` | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | — | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên | L |
 | **b4** | Vẽ và **công khai** API: `push_layer`, `pub` cho kiểu của b2, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi **tối thiểu** (lớp không target vẽ thẳng, nhân `alpha_scale`, hình ⇒ scissor hộp bao), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6) | A/B 82/82 (I-L1) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape` | Ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one` | 1 và 4 mẫu ở pass cha lệch 0 | M |
-| **b7** | Ngân sách và lùi đầy đủ: thang 3.8, `alpha_scale` qua mọi loại lá, X4 hàng `Layer` (ép sổ từ chối) | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity` | I-L4 | M |
+| **b7** | Ngân sách và lùi đầy đủ: thang 3.8, `alpha_scale` qua mọi loại lá, X4 hàng `Layer` (ép sổ từ chối) | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers` | P == F == D từng byte | M |
 | **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation | I-L10 | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
@@ -540,6 +551,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-23 | Lớp `acquire` ở lần kiểm trước (3.6 (i)), như viewport | `layer_rebuild_budget_fits_one_target` |
 | PL-24 | Mực có hiệu lực bỏ `∩ S` (3.6) | `layer_content_larger_than_shape` |
 | PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
+| PL-26 | Target con kế thừa `alpha_scale` của cha (áp hai lần) | `fallback_parent_half_child_target_half` |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
@@ -739,3 +751,22 @@ tệ nhất: nội dung gần đục (alpha 0,94) lên nền sáng xanh lá; đ�
 
 `400 × 1,5 = 600`, `300 × 1,5 = 450`; `600 × 450 × 4 = 1.080.000 B` mỗi lớp; `× 20 = 21.600.000 B ≈ 20,6 MiB`. Golden CPU:
 tổng 21 tệp = 84.000 B (đếm từ tệp), trần `100 × 1024 = 102.400 B`, còn 18.400 B.
+
+### A.3 Hệ số `alpha_scale` của lớp con có target (3.10)
+
+Dùng các hàm `enc`, `dec`, `interval`, `scale` của A.1 (cùng phiên, `EPS = 0,4`):
+
+```python
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0)
+for name,k in {"đúng (0,5·0,5 một lần)":0.25,"áp hai lần":0.125,"quên hệ số kế thừa":0.5}.items():
+    print(name,interval([red],k,(0,0,0,0)))
+```
+
+Kết quả (`(lo, hi)`, bề rộng 0 cả ba):
+
+```
+đúng (0,5·0,5 một lần) ([117, 16, 16, 64], [117, 16, 16, 64])
+áp hai lần ([84, 9, 9, 32], [84, 9, 9, 32])
+quên hệ số kế thừa ([161, 26, 26, 128], [161, 26, 26, 128])
+```
