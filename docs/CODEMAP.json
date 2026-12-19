@@ -1714,6 +1714,14 @@
           "name": "test_watchdog",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
+        },
+        {
+          "class": "test-only",
+          "kind": "use",
+          "line": 95,
+          "name": "write_mesh",
+          "path": "src/gpu/mod.rs",
+          "vis": "pub(crate)"
         }
       ],
       "depends_on": [
@@ -6448,6 +6456,30 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Ngẫu nhiên GPU của path (WP-PATH b7, `changes/WP-PATH.md` 6.4, 6.1, 3.14, 3.15): bộ sinh tất định, Oracle 1 và bộ đếm trong khung trên GPU, Oracle 2 và Oracle 4 trên CPU. Đặt trong thư viện vì Oracle 1 cần lưới của cache (`Path::fill_mesh`/`stroke_mesh`, `pub(crate)`) và tham chiếu `cfg(test)` (`graphics::path_ref`): test tích hợp ở `tests/offscreen/` không thấy chúng. Phần chỉ cần API công khai (Oracle 3 ngoài miền) nằm ở `tests/offscreen/path_random.rs`.",
+          "path": "src/offscreen/path_tests/random.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Bộ sinh của Oracle 1–4 (WP-PATH b7, 6.4): PRNG tất định, đoạn path, loại hình, lớp, ca và chọn một ca bằng `MACON_PATH_RANDOM_CASE`. Mỗi ca có hạt riêng theo (scale, chỉ số) nên tái hiện được một mình.",
+          "path": "src/offscreen/path_tests/random/generator.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Cạnh ra ngoài đích (b7 fix1, `changes/WP-PATH.md` 3.14 và mục 10): phép dò cắt theo khối cắt trên chính device mà Oracle 1 dùng để chọn mô hình tham chiếu ([`clipping_on`]), ca tối giản một render, và các thí nghiệm của ba giả thuyết: H1 (đổi NDC → pixel bằng `f32`, quét khoảng cách, `#[ignore]`), H2 (GPU cắt tam giác, sinh đỉnh mới) và H3 (đỉnh gửi lên GPU khác đỉnh tham chiếu, CPU).",
+          "path": "src/offscreen/path_tests/random/leaving.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Dựng tham chiếu và so của Oracle 1 (WP-PATH b7, 6.1, 3.14): list của một lần vẽ, scissor và vùng lọt của clip, lớp đặt trên đích theo mô hình cắt của adapter, tham chiếu `path_ref::Frame` theo thứ tự list, và phép so G-1/G-2/G-4.",
+          "path": "src/offscreen/path_tests/random/reference.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Khung vẽ qua kế hoạch (WP-RT1 b2): kế toán instance khi hoãn encode (3.5), đường lùi của bản phát hành khi `FramePlan::validate` từ chối (3.3 \"Sai trong bản phát hành\"), và nguồn thời gian của host nối vào pool (3.2 \"Đồng hồ\", P-11).",
           "path": "src/offscreen/plan_tests.rs"
         },
@@ -6782,7 +6814,7 @@
             "tests": 4
           }
         ],
-        "unit": 219
+        "unit": 225
       },
       "used_by": [
         "headless"
@@ -10388,7 +10420,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1217,
+  "src_tests": 1223,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
