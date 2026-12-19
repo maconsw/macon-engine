@@ -952,8 +952,9 @@ struct Mismatch {
 }
 
 /// Mẫu lệch đã biết của Oracle 2 trên nét `Round/Round` của bộ sinh b7, đo ở b7 (cùng phát hiện lyon của b1 fix1, chưa
-/// sửa), theo danh tính từng mẫu ([`MismatchId`]). Tập đúng, không nới: một mẫu lệch mới, một mẫu đã ghi biến mất, hay
-/// một mẫu đổi chỗ trong cùng lớp và cùng chiều đều đỏ ([`check_known_mismatches`]).
+/// sửa), theo danh tính từng mẫu ([`MismatchId`]), mỗi danh tính một lần. Đúng đa tập, không nới: một mẫu lệch mới, một
+/// mẫu đã ghi biến mất, một danh tính lặp, hay một mẫu đổi chỗ trong cùng lớp và cùng chiều đều đỏ
+/// ([`check_known_mismatches`]).
 const KNOWN_ROUND_STROKE_MISMATCHES: [MismatchId; 22] = [
     (0, 419, 0, 1, 112, 17, 0, true),
     (0, 419, 0, 1, 112, 17, 2, true),
@@ -980,25 +981,28 @@ const KNOWN_ROUND_STROKE_MISMATCHES: [MismatchId; 22] = [
     (3, 375, 2, 1, 247, 41, 1, false),
 ];
 
-/// So tập mẫu lệch `found` với tập đã ghi `known` theo danh tính (không theo số lượng): `Err` liệt kê mẫu thừa và thiếu.
+/// So mẫu lệch `found` với `known` theo danh tính, như **đa tập** (không theo số lượng gộp): Oracle 2 bốc mẫu có hoàn
+/// lại nên một danh tính có thể xuất hiện nhiều lần, và số lần đó là một phần của kết quả tất định. `Err` liệt kê mọi
+/// danh tính có số lần khác nhau: `(danh tính, số lần tìm thấy, số lần đã ghi)`.
 fn check_known_mismatches(found: &[MismatchId], known: &[MismatchId]) -> Result<(), String> {
-    let mut found = found.to_vec();
-    found.sort_unstable();
-    let mut known = known.to_vec();
-    known.sort_unstable();
-    if found == known {
+    let mut counts = BTreeMap::<MismatchId, (usize, usize)>::new();
+    for &id in found {
+        counts.entry(id).or_default().0 += 1;
+    }
+    for &id in known {
+        counts.entry(id).or_default().1 += 1;
+    }
+    let differ: Vec<(MismatchId, usize, usize)> = counts
+        .into_iter()
+        .filter(|(_, (f, k))| f != k)
+        .map(|(id, (f, k))| (id, f, k))
+        .collect();
+    if differ.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "mẫu lệch Round/Round khác tập đã ghi: thừa {:?}, thiếu {:?}",
-        found
-            .iter()
-            .filter(|f| !known.contains(f))
-            .collect::<Vec<_>>(),
-        known
-            .iter()
-            .filter(|k| !found.contains(k))
-            .collect::<Vec<_>>()
+        "mẫu lệch Round/Round khác đa tập đã ghi ở {} danh tính (danh tính, số lần tìm thấy, số lần đã ghi): {differ:?}",
+        differ.len()
     ))
 }
 
@@ -1372,6 +1376,31 @@ fn known_mismatches_compare_identities_not_counts() {
         check_known_mismatches(&extra, &known).is_err(),
         "thừa một mẫu"
     );
+}
+
+/// So đa tập (Oracle 2 bốc mẫu có hoàn lại nên một danh tính có thể lặp): khác số lần xuất hiện là lỗi, và thông báo nêu
+/// danh tính cùng hai số lần (review pathb7-r2 mục 8: `[A, A]` so với `[A]` từng báo "thừa [], thiếu []").
+#[test]
+fn known_mismatches_report_count_differences() {
+    let a = (1, 45, 0, 1, 10, 20, 2, true);
+    let b = (3, 375, 2, 0, 40, 41, 0, false);
+    // `Ok` thành chuỗi rỗng: phép `contains` dưới đây đỏ ở `assert!`.
+    let twice = check_known_mismatches(&[a, a, b], &[a, b])
+        .err()
+        .unwrap_or_default();
+    assert!(
+        twice.contains(&format!("({a:?}, 2, 1)")),
+        "A hai lần, đã ghi một lần: {twice:?}"
+    );
+    assert!(!twice.contains(&format!("{b:?}")), "B khớp số lần: {twice}");
+    let once = check_known_mismatches(&[a], &[a, a])
+        .err()
+        .unwrap_or_default();
+    assert!(
+        once.contains(&format!("({a:?}, 1, 2)")),
+        "A một lần, đã ghi hai lần: {once:?}"
+    );
+    assert_eq!(check_known_mismatches(&[b, a, a], &[a, b, a]), Ok(()));
 }
 
 /// [`ONLY_ENV`] ngoài miền hay sai dạng là lỗi, không phải "không chọn ca nào" (bốn test cùng bỏ qua hay chạy rỗng).
