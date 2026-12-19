@@ -1,0 +1,1251 @@
+# WP-PATH b9: số đo hiệu năng theo đăng ký 7.1
+
+Đầu ra nguyên văn của `changes/WP-PATH-perf/parse.py` cho các lượt home1 ngày 2026-12-19 (giờ home1); chỉ tiêu đề Markdown
+của đầu ra được hạ một bậc (thêm một `#`) để nằm dưới tiêu đề mục của tệp này. Quy tắc, đăng ký
+trước khi đo: `WP-PATH.md` mục 7.1 (commit `5542440`; kit `8de3d95`, chế độ `path` của `frame_report` `57219d3`). Kết
+luận và cách đọc: `WP-PATH.md` mục 10, b9.
+
+- **Cây ABBA, kiểm thước đo** (dựng NGOÀI repo bằng công cụ của `5542440`):
+  `bash changes/WP-PATH-perf/prepare.sh abba <thư mục> 9e3c9eb0fc1b8178fc10ccb88e52196b19bbdb85
+  78b0fb4185760d11cb6cd01922e3ea1a68d23440`. A = `git archive 9e3c9eb` (`origin/main` sau b8, cấu hình `Off`); B =
+  `git archive 78b0fb4` (`main` ngay trước b3); A' = `git archive 9e3c9eb`. `frame_report.rs` giống hệt ở ba cây (`cmp`
+  trong `run.sh`).
+- **Cây `Auto`**: `prepare.sh auto` cùng hai SHA. A và A' thêm đúng một dòng
+  `.with_msaa(macon_engine::graphics::msaa::Msaa::Auto)` sau `.with_profile_level(level)` (hàm `renderer` của
+  `frame_report.rs`); B giữ nguyên (ở B chưa có `Msaa::Auto`). `run.sh` kiểm: bỏ dòng vá thì tệp của A trùng tệp của B.
+- **Cây `path`**: `prepare.sh path <thư mục> 9e3c9eb…` = `git archive 5542440` (mã sản phẩm giống `9e3c9eb`: `git diff
+  --quiet` trên `crates/macon-engine/src`, hai `Cargo.toml`, `Cargo.lock`) cộng hai probe `cfg(test)` của kit chép vào
+  `src/graphics/path/perf_probe.rs`, `src/offscreen/perf_probe.rs` (chỉ trong cây đo).
+- Mỗi cây ABBA một `CARGO_TARGET_DIR` (`target/A`, `target/B`, `target/A2`); ở cả năm lượt ABBA/kiểm thước đo, dòng
+  `Compiling macon-engine` nêu đúng thư mục của cây và `TREE_CHECK_OK`. SHA-256 `frame_report` release:
+  - `Off` (kiểm thước đo, ABBA 1, ABBA 2 bỏ, ABBA 2 chạy lại; giống nhau ở bốn lượt): A = A' = `7aa274bc…c5260e416`, B = `fad9d668…6de0b85cc29e`;
+  - `Auto`: A = A' = `af85b5ff…eb618f6911`, B = `fad9d668…6de0b85cc29e` (cùng B của `Off`).
+  - `path` P1 và P2: `frame_report` = `1927db74…5c31aea` ở cả hai; bản test release của lib (gồm probe) P1
+    `be0623ea…5d645a5989`, P2 `b92ce62f…cf98d12` (cùng mã; khác vì đường dẫn cây khác nhau được nhúng vào bản test,
+    `frame_report` thì trùng).
+- 6 lần mỗi vòng ABBA (2 A, 2 B, 2 A'), vòng chẵn A B B A, lẻ B A A B, A' chèn đối xứng xoay ba vị trí; mỗi lần
+  `frame_report overhead --software --rounds 2` rồi `frame_report viewports --software --rounds 2`. `path`: 5 vòng, mỗi
+  vòng `frame_report path --software --rounds 1 --frames 60` rồi bản test release `perf_probe --nocapture
+  --test-threads=1` (`MACON_REQUIRE_GPU=1`). Mọi lượt: `taskset` lõi 24–27 (`nproc` 28), `LP_NUM_THREADS=4`, bản
+  release, adapter llvmpipe (LLVM 15.0.7, 256 bits).
+- Số llvmpipe, KHÔNG phải ms GPU thật. Ngân sách GPU trên RTX là nợ #116, không tuyên bố đạt.
+
+| Lượt | Lệnh (`remote-check.sh`, tên) | Bắt đầu | loadavg đầu / cuối | Kết quả |
+|---|---|---|---|---|
+| kiểm thước đo | `MODE=gauge bash changes/WP-PATH-perf/run.sh` (`path-b9-gauge`) | 10:37 | 0,23 / 2,21 | `GAUGE=PASS`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+| ABBA `Off` 1 | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-off1`) | 11:04 | 0,25 / 3,03 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+| ABBA `Off` 2 (**bỏ**) | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-off2`) | 12:21 | 0,28 / 2,88 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0`; vòng 14, 15 `tải_ngoài` 6,018 / 3,029 lõi: có tiến trình khác giữa lượt, không dùng |
+| ABBA `Auto` | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-auto1`) | 13:37 | 0,23 / 2,62 | `PARSE_RC=0`, `VERDICT_ONE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+| `path` P1 | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-p1`) | 14:53 | 0,27 / 3,87 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+| `path` P2 | `MODE=path bash changes/WP-PATH-perf/run.sh` (`path-b9-p2`) | 15:13 | 0,24 / 3,00 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+| ABBA `Off` 2, chạy lại | `MODE=abba bash changes/WP-PATH-perf/run.sh` (`path-b9-off2b`) | 15:35 | 0,22 / 2,03 | `PARSE_RC=0`, `RUN_DONE status=0`, `REMOTE_EXIT=0` |
+
+"loadavg đầu" là dòng `loadavg at start` của `run.sh`, sau khi chờ loadavg 1 phút < 0,30 (`LOAD_WAIT=ok` ở mọi lượt);
+"cuối" là `loadavg at end` (gồm tải của chính bench). Mọi lượt: `OTHERS_START=0` và `OTHERS_END=0` (không tiến trình
+`cargo build|test|run|check|clippy|doc`, `rustc`, `frame_report`, `perf_probe`, `measure.sh`, `bisect.sh` nào khác lúc
+bắt đầu và kết thúc); các lượt chạy nối tiếp, không chồng nhau, và không có lệnh cargo nào khác của b9 trên home1 trong
+lúc đo. `tải_ngoài` lớn nhất mỗi vòng ở các lượt dùng: ABBA 1 0,044, ABBA 2 chạy lại 0,040, `Auto` 0,039, P1 0,047, P2
+0,050 lõi (không vòng nào bị loại vì tải). Lượt `path-b9-off2` có vòng 14 và 15 ở 6,018 và 3,029 lõi (loadavg thô 8,47):
+một tiến trình khác chạy giữa lượt, bắt đầu sau `OTHERS_START` và xong trước `OTHERS_END`. Quy tắc 7.3 vẫn loại hai vòng
+đó, nhưng theo yêu cầu của b9 (lượt có tiến trình khác không dùng được) cả lượt bị bỏ và chạy lại thành `path-b9-off2b`.
+Bảng tải của lượt bỏ ở cuối tệp; không số nào của nó vào kết luận.
+
+Kết luận tính lại cục bộ trên các log bench tách từ đầu ra của từng lượt (từ dòng `CLK_TCK` tới trước `BENCH_RC=`):
+`parse.py --gauge`, `parse.py --verdict <off1> <off2b> --rounds 24`, `parse.py --verdict-one <auto1> --rounds 24`,
+`parse.py --path-verdict <p1> <p2> --rounds 5`, đều mã 0. Đầu ra `--rows`, `--gauge`, `--path` tính lại cục bộ giống
+từng dòng đầu ra `run.sh` in trên home1 (so bằng `diff --strip-trailing-cr`).
+
+Trước các lượt trên có ba lượt thử kit trên cây làm việc, chưa commit (`path-b9-dry1`: clippy đỏ vì kiểu phức tạp và
+`duplicate_mod` của probe; `path-b9-dry2`: một vòng `path`, dừng ở B4 headless; `path-b9-dry3`: một vòng `path` đủ, mã
+0). Số của chúng không dùng (WP-PATH.md mục 7.1 và mục 10, b9).
+
+## Kiểm thước đo (`path-b9-gauge`, `parse.py --gauge`)
+
+k tiến trình bận một lõi (vòng lặp rỗng, ghim lõi 0..k−1), dải đăng ký: k = 0 ⇒ < 0,25; k = 1 ⇒ 0,75..1,25; k = 2 ⇒
+1,75..2,25.
+
+| vòng | tiến trình bận | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0 | 0.123 | 2.99 | 163.9 | 2.503 | 2.625 | không |
+| 1 | 1 | 1.128 | 3.12 | 166.8 | 2.496 | 3.624 | có |
+| 2 | 2 | 2.037 | 4.68 | 166.4 | 2.495 | 4.532 | có |
+| 3 | 2 | 2.042 | 4.46 | 166.8 | 2.493 | 4.535 | có |
+| 4 | 1 | 1.047 | 4.43 | 165.2 | 2.489 | 3.536 | có |
+| 5 | 0 | 0.037 | 3.70 | 161.2 | 2.489 | 2.527 | không |
+GAUGE_K0 vòng=2 tải_ngoài=0.123, 0.037
+GAUGE_K1 vòng=2 tải_ngoài=1.128, 1.047
+GAUGE_K2 vòng=2 tải_ngoài=2.037, 2.042
+GAUGE=PASS
+
+## Hai lượt ABBA `Off` và kết luận 7.3 (`parse.py --verdict bench-off1.log bench-off2b.log --rounds 24`)
+
+Lượt 1 = `path-b9-off1`, lượt 2 = `path-b9-off2b`.
+
+## Lượt 1: bench-off1.log
+
+24 vòng đủ 6 lần chạy (2 A, 2 B, 2 A2); vòng nhiễm: hai lần cùng loại chênh > 3 % (theo số đo) hoặc tải_ngoài >= 1.0 lõi (loadavg thô chỉ báo cáo)
+Vòng tải_ngoài >= 1.0 (loại mọi số đo): 0/24
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.037 | 2.63 | 160.1 | 2.489 | 2.526 | không |
+| 1 | 0.034 | 2.63 | 164.1 | 2.466 | 2.501 | không |
+| 2 | 0.033 | 2.60 | 160.4 | 2.491 | 2.524 | không |
+| 3 | 0.039 | 2.73 | 160.0 | 2.497 | 2.536 | không |
+| 4 | 0.037 | 2.73 | 160.6 | 2.488 | 2.525 | không |
+| 5 | 0.044 | 2.46 | 161.8 | 2.481 | 2.525 | không |
+| 6 | 0.044 | 2.39 | 160.4 | 2.487 | 2.531 | không |
+| 7 | 0.032 | 2.57 | 159.4 | 2.497 | 2.529 | không |
+| 8 | 0.039 | 2.57 | 161.0 | 2.482 | 2.521 | không |
+| 9 | 0.032 | 2.30 | 161.1 | 2.485 | 2.516 | không |
+| 10 | 0.035 | 2.68 | 159.8 | 2.487 | 2.522 | không |
+| 11 | 0.036 | 2.90 | 160.6 | 2.492 | 2.527 | không |
+| 12 | 0.034 | 2.90 | 160.2 | 2.488 | 2.522 | không |
+| 13 | 0.032 | 2.56 | 161.1 | 2.488 | 2.520 | không |
+| 14 | 0.044 | 2.71 | 160.9 | 2.487 | 2.532 | không |
+| 15 | 0.029 | 2.93 | 160.2 | 2.486 | 2.516 | không |
+| 16 | 0.040 | 2.93 | 160.7 | 2.487 | 2.527 | không |
+| 17 | 0.036 | 3.45 | 161.3 | 2.482 | 2.518 | không |
+| 18 | 0.035 | 3.45 | 161.0 | 2.486 | 2.521 | không |
+| 19 | 0.039 | 2.65 | 161.7 | 2.483 | 2.522 | không |
+| 20 | 0.022 | 2.65 | 160.7 | 2.488 | 2.510 | không |
+| 21 | 0.036 | 2.32 | 160.2 | 2.495 | 2.531 | không |
+| 22 | 0.033 | 2.88 | 160.5 | 2.486 | 2.519 | không |
+| 23 | 0.037 | 3.03 | 160.5 | 2.492 | 2.529 | không |
+
+### A (nhánh) / B (main), chưa lọc
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 24 | +0.30 | -1.21..+1.66 | -4.35..+3.46 | 14/24 | 31.357 / 31.186 | 0 |
+| render:Counters | 24 | +0.29 | -0.87..+1.25 | -3.21..+2.97 | 14/24 | 31.599 / 31.381 | 0 |
+| render:Timings | 24 | -0.36 | -1.25..+0.36 | -3.45..+2.86 | 9/24 | 31.473 / 31.581 | 0 |
+| render:GpuTimings | 24 | +0.27 | -1.14..+1.60 | -2.17..+4.41 | 14/24 | 29.306 / 29.223 | 0 |
+| encode:Timings | 24 | -1.05 | -4.30..+2.37 | -9.16..+13.57 | 10/24 | 2.944 / 2.982 | 0 |
+| encode:GpuTimings | 24 | +1.12 | -2.33..+3.56 | -6.77..+9.29 | 14/24 | 2.680 / 2.643 | 0 |
+| vp:render:M0 | 24 | +0.03 | -1.13..+0.82 | -3.12..+4.54 | 12/24 | 5.912 / 5.908 | 0 |
+| vp:render:M4 | 24 | -0.32 | -1.35..+0.44 | -3.37..+2.76 | 9/24 | 7.152 / 7.162 | 0 |
+| vp:render:M15 | 24 | +0.33 | -0.53..+0.91 | -3.07..+4.93 | 16/24 | 11.144 / 11.126 | 0 |
+| vp:render95:M0 | 24 | +0.41 | -0.78..+1.36 | -2.99..+3.32 | 15/24 | 7.277 / 7.258 | 0 |
+| vp:render95:M4 | 24 | -0.21 | -1.01..+0.75 | -2.78..+3.29 | 10/24 | 9.012 / 9.021 | 0 |
+| vp:render95:M15 | 24 | +0.54 | -0.10..+1.50 | -2.15..+3.41 | 16/24 | 13.791 / 13.684 | 0 |
+| vp:encode:M0 | 24 | +0.95 | -0.16..+4.01 | -1.91..+7.10 | 13/24 | 0.079 / 0.078 | 0 |
+| vp:encode:M4 | 24 | +0.79 | +0.30..+1.30 | -2.32..+2.81 | 18/24 | 0.127 / 0.126 | 0 |
+| vp:encode:M15 | 24 | +0.41 | -0.21..+0.93 | -1.81..+2.51 | 15/24 | 0.243 / 0.242 | 0 |
+
+### A (nhánh) / B (main), đã loại vòng nhiễm
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 14 | +0.63 | -1.13..+1.68 | -4.35..+3.46 | 10/14 | 31.456 / 31.145 | 10 |
+| render:Counters | 17 | +0.09 | -0.89..+1.18 | -3.21..+2.95 | 9/17 | 31.665 / 31.532 | 7 |
+| render:Timings | 16 | -0.27 | -1.43..+1.42 | -3.45..+2.86 | 7/16 | 31.564 / 31.595 | 8 |
+| render:GpuTimings | 11 | +0.12 | -1.03..+0.52 | -2.11..+1.33 | 6/11 | 29.323 / 29.281 | 13 |
+| encode:Timings | 4 | +2.47 | -2.60..+8.56 | -4.53..+13.57 | 2/4 | 3.044 / 2.996 | 20 |
+| encode:GpuTimings | 0 | — | — | — | — | — | 24 |
+| vp:render:M0 | 17 | -0.01 | -1.41..+0.51 | -2.35..+3.96 | 8/17 | 5.907 / 5.908 | 7 |
+| vp:render:M4 | 12 | -0.08 | -1.13..+1.00 | -2.92..+2.76 | 6/12 | 7.147 / 7.151 | 12 |
+| vp:render:M15 | 16 | +0.40 | -0.14..+0.93 | -1.26..+3.26 | 11/16 | 11.138 / 11.102 | 8 |
+| vp:render95:M0 | 12 | +0.35 | -0.28..+1.36 | -2.99..+1.77 | 7/12 | 7.286 / 7.292 | 12 |
+| vp:render95:M4 | 18 | -0.11 | -0.89..+0.69 | -2.34..+3.29 | 8/18 | 9.012 / 9.020 | 6 |
+| vp:render95:M15 | 22 | +0.54 | -0.09..+1.42 | -1.24..+2.22 | 15/22 | 13.791 / 13.674 | 2 |
+| vp:encode:M0 | 11 | +1.97 | +0.32..+4.21 | -1.91..+5.88 | 8/11 | 0.079 / 0.077 | 13 |
+| vp:encode:M4 | 21 | +0.80 | +0.40..+1.59 | -0.40..+2.81 | 17/21 | 0.127 / 0.126 | 3 |
+| vp:encode:M15 | 22 | +0.52 | +0.00..+1.13 | -0.62..+2.51 | 15/22 | 0.243 / 0.242 | 2 |
+
+### A / A' (sàn nhiễu A/A), chưa lọc
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 24 | +0.63 | -0.32..+1.31 | -7.49..+3.48 | 15/24 | 31.357 / 31.074 | 0 |
+| render:Counters | 24 | +0.66 | -0.99..+1.91 | -9.99..+2.87 | 14/24 | 31.599 / 31.457 | 0 |
+| render:Timings | 24 | +0.38 | -0.82..+0.99 | -5.85..+1.98 | 13/24 | 31.473 / 31.393 | 0 |
+| render:GpuTimings | 24 | +0.78 | -0.32..+1.58 | -5.41..+5.65 | 17/24 | 29.306 / 29.095 | 0 |
+| encode:Timings | 24 | +2.56 | -3.23..+3.81 | -10.09..+6.55 | 17/24 | 2.944 / 2.919 | 0 |
+| encode:GpuTimings | 24 | +1.44 | -1.50..+4.56 | -6.23..+12.33 | 17/24 | 2.680 / 2.621 | 0 |
+| vp:render:M0 | 24 | -0.04 | -1.51..+1.42 | -3.22..+4.81 | 12/24 | 5.912 / 5.922 | 0 |
+| vp:render:M4 | 24 | +0.07 | -0.74..+1.06 | -2.14..+2.50 | 12/24 | 7.152 / 7.123 | 0 |
+| vp:render:M15 | 24 | +0.44 | -0.86..+1.05 | -2.20..+6.12 | 14/24 | 11.144 / 11.127 | 0 |
+| vp:render95:M0 | 24 | +0.27 | -0.66..+0.79 | -4.42..+4.88 | 13/24 | 7.277 / 7.284 | 0 |
+| vp:render95:M4 | 24 | -0.02 | -0.46..+1.16 | -3.04..+2.90 | 12/24 | 9.012 / 8.974 | 0 |
+| vp:render95:M15 | 24 | +0.39 | -0.16..+1.38 | -1.73..+3.59 | 16/24 | 13.791 / 13.677 | 0 |
+| vp:encode:M0 | 24 | -0.31 | -2.01..+1.26 | -6.06..+6.41 | 9/24 | 0.079 / 0.080 | 0 |
+| vp:encode:M4 | 24 | -0.39 | -1.17..+0.40 | -1.95..+1.20 | 9/24 | 0.127 / 0.127 | 0 |
+| vp:encode:M15 | 24 | -0.31 | -0.62..+0.41 | -1.63..+1.45 | 7/24 | 0.243 / 0.244 | 0 |
+
+### A / A' (sàn nhiễu A/A), đã loại vòng nhiễm
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 14 | +0.84 | -0.19..+1.81 | -0.95..+3.48 | 9/14 | 31.380 / 31.024 | 10 |
+| render:Counters | 13 | +0.83 | -0.94..+2.02 | -3.23..+2.87 | 8/13 | 31.709 / 31.433 | 11 |
+| render:Timings | 13 | -0.27 | -0.92..+0.82 | -3.47..+1.78 | 5/13 | 31.483 / 31.588 | 11 |
+| render:GpuTimings | 11 | +0.90 | +0.31..+1.61 | -0.83..+2.75 | 9/11 | 29.289 / 29.059 | 13 |
+| encode:Timings | 3 | +2.81 | +2.52..+4.47 | +2.23..+6.14 | 3/3 | 2.984 / 2.919 | 21 |
+| encode:GpuTimings | 3 | +4.37 | +0.63..+4.76 | -3.11..+5.14 | 2/3 | 2.688 / 2.614 | 21 |
+| vp:render:M0 | 13 | +0.35 | -1.95..+1.28 | -3.22..+4.81 | 7/13 | 5.931 / 5.922 | 11 |
+| vp:render:M4 | 12 | +0.07 | -0.77..+1.14 | -2.14..+2.50 | 6/12 | 7.131 / 7.110 | 12 |
+| vp:render:M15 | 17 | -0.52 | -1.24..+0.69 | -2.20..+1.62 | 8/17 | 11.138 / 11.144 | 7 |
+| vp:render95:M0 | 9 | +0.25 | -1.12..+1.34 | -3.15..+2.37 | 5/9 | 7.275 / 7.300 | 15 |
+| vp:render95:M4 | 17 | +0.11 | -0.29..+1.33 | -1.43..+2.90 | 10/17 | 9.017 / 8.967 | 7 |
+| vp:render95:M15 | 21 | +0.24 | -0.29..+1.38 | -1.73..+3.33 | 13/21 | 13.791 / 13.699 | 3 |
+| vp:encode:M0 | 13 | +0.64 | -0.64..+1.31 | -3.12..+2.53 | 7/13 | 0.079 / 0.079 | 11 |
+| vp:encode:M4 | 21 | -0.40 | -1.17..+0.40 | -1.95..+1.20 | 8/21 | 0.127 / 0.128 | 3 |
+| vp:encode:M15 | 22 | -0.31 | -0.62..+0.41 | -1.63..+1.45 | 7/22 | 0.243 / 0.244 | 2 |
+
+### Quy tắc 7.3 của lượt này (bảy số đo bị ràng buộc, chỉ vòng sạch)
+
+| số đo | vòng sạch A/B | trung vị A/B % | vòng sạch A/A' | IQR A/A' % | max abs A/A' % | đủ phân giải |
+|---|---:|---:|---:|---:|---:|---|
+| render:Off | 14 | +0.63 | 14 | -0.19..+1.81 | 3.48 | có |
+| render:Counters | 17 | +0.09 | 13 | -0.94..+2.02 | 3.23 | không |
+| render:Timings | 16 | -0.27 | 13 | -0.92..+0.82 | 3.47 | có |
+| render:GpuTimings | 11 | +0.12 | 11 | +0.31..+1.61 | 2.75 | có |
+| vp:render:M0 | 17 | -0.01 | 13 | -1.95..+1.28 | 4.81 | có |
+| vp:render:M4 | 12 | -0.08 | 12 | -0.77..+1.14 | 2.50 | có |
+| vp:render:M15 | 16 | +0.40 | 17 | -1.24..+0.69 | 2.20 | có |
+
+### Dòng `khung cuối` (mọi lần chạy)
+
+- Off: `0 primitive, 0 lượt vẽ, 0 pass, 0 byte instance, 0 byte tải lên` ở A, A2, B
+- Counters: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- Timings: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- GpuTimings: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- M0: `400 primitive, 1 lượt vẽ, 1 pass, 25600 byte instance` ở A, A2, B
+- M4: `524 primitive, 9 lượt vẽ, 5 pass, 33536 byte instance` ở A, A2, B
+- M15: `865 primitive, 31 lượt vẽ, 16 pass, 55360 byte instance` ở A, A2, B
+FRAME_COUNTERS_SAME=1
+
+## Lượt 2: bench-off2b.log
+
+24 vòng đủ 6 lần chạy (2 A, 2 B, 2 A2); vòng nhiễm: hai lần cùng loại chênh > 3 % (theo số đo) hoặc tải_ngoài >= 1.0 lõi (loadavg thô chỉ báo cáo)
+Vòng tải_ngoài >= 1.0 (loại mọi số đo): 0/24
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.036 | 2.04 | 160.1 | 2.494 | 2.530 | không |
+| 1 | 0.038 | 2.04 | 160.0 | 2.487 | 2.525 | không |
+| 2 | 0.030 | 2.65 | 160.0 | 2.491 | 2.522 | không |
+| 3 | 0.027 | 2.86 | 159.7 | 2.494 | 2.521 | không |
+| 4 | 0.034 | 2.86 | 159.5 | 2.494 | 2.528 | không |
+| 5 | 0.036 | 2.66 | 160.0 | 2.493 | 2.528 | không |
+| 6 | 0.026 | 2.66 | 160.3 | 2.492 | 2.518 | không |
+| 7 | 0.034 | 2.33 | 160.4 | 2.490 | 2.524 | không |
+| 8 | 0.037 | 2.55 | 159.6 | 2.496 | 2.533 | không |
+| 9 | 0.037 | 2.55 | 159.4 | 2.494 | 2.530 | không |
+| 10 | 0.034 | 2.34 | 159.6 | 2.494 | 2.527 | không |
+| 11 | 0.034 | 2.07 | 159.8 | 2.495 | 2.530 | không |
+| 12 | 0.027 | 2.78 | 160.2 | 2.491 | 2.518 | không |
+| 13 | 0.029 | 2.78 | 159.8 | 2.489 | 2.519 | không |
+| 14 | 0.028 | 2.58 | 160.1 | 2.490 | 2.518 | không |
+| 15 | 0.039 | 2.58 | 163.3 | 2.470 | 2.509 | không |
+| 16 | 0.035 | 2.35 | 159.4 | 2.491 | 2.526 | không |
+| 17 | 0.024 | 2.30 | 158.9 | 2.501 | 2.525 | không |
+| 18 | 0.034 | 2.30 | 160.5 | 2.487 | 2.521 | không |
+| 19 | 0.040 | 2.22 | 159.3 | 2.496 | 2.536 | không |
+| 20 | 0.036 | 2.30 | 160.2 | 2.493 | 2.529 | không |
+| 21 | 0.036 | 2.30 | 160.0 | 2.496 | 2.531 | không |
+| 22 | 0.035 | 2.83 | 160.0 | 2.488 | 2.523 | không |
+| 23 | 0.028 | 2.83 | 159.5 | 2.491 | 2.520 | không |
+
+### A (nhánh) / B (main), chưa lọc
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 24 | -0.05 | -1.52..+1.12 | -4.51..+2.54 | 12/24 | 30.916 / 30.881 | 0 |
+| render:Counters | 24 | +0.61 | -1.16..+1.94 | -2.93..+3.91 | 14/24 | 31.241 / 31.141 | 0 |
+| render:Timings | 24 | -0.54 | -1.22..+1.11 | -6.62..+3.56 | 8/24 | 31.196 / 31.156 | 0 |
+| render:GpuTimings | 24 | +0.21 | -1.14..+1.27 | -4.88..+2.83 | 13/24 | 28.884 / 28.933 | 0 |
+| encode:Timings | 24 | +1.67 | -1.58..+4.44 | -9.08..+14.91 | 16/24 | 2.981 / 2.912 | 0 |
+| encode:GpuTimings | 24 | -0.86 | -4.25..+3.62 | -10.21..+7.87 | 10/24 | 2.597 / 2.600 | 0 |
+| vp:render:M0 | 24 | +1.23 | -0.09..+2.88 | -2.74..+6.11 | 17/24 | 5.962 / 5.900 | 0 |
+| vp:render:M4 | 24 | +1.30 | +0.47..+1.78 | -3.47..+4.32 | 19/24 | 7.175 / 7.108 | 0 |
+| vp:render:M15 | 24 | +1.00 | +0.29..+1.53 | -1.85..+3.11 | 19/24 | 11.139 / 11.043 | 0 |
+| vp:render95:M0 | 24 | +0.50 | -1.24..+1.73 | -5.16..+3.69 | 14/24 | 7.280 / 7.233 | 0 |
+| vp:render95:M4 | 24 | +0.50 | -0.07..+1.55 | -1.63..+2.58 | 18/24 | 9.037 / 9.007 | 0 |
+| vp:render95:M15 | 24 | +0.60 | -0.51..+1.22 | -4.05..+2.70 | 17/24 | 13.723 / 13.688 | 0 |
+| vp:encode:M0 | 24 | +0.63 | -0.63..+3.18 | -4.27..+7.89 | 14/24 | 0.080 / 0.079 | 0 |
+| vp:encode:M4 | 24 | +1.19 | +0.00..+1.60 | -4.85..+2.82 | 17/24 | 0.128 / 0.126 | 0 |
+| vp:encode:M15 | 24 | +0.62 | -0.05..+0.83 | -2.79..+2.94 | 16/24 | 0.243 / 0.242 | 0 |
+
+### A (nhánh) / B (main), đã loại vòng nhiễm
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 12 | -0.65 | -1.72..+1.28 | -4.51..+2.54 | 5/12 | 30.697 / 30.881 | 12 |
+| render:Counters | 17 | +0.81 | -1.15..+1.95 | -2.93..+3.91 | 11/17 | 31.346 / 31.174 | 7 |
+| render:Timings | 12 | -0.68 | -1.68..-0.40 | -6.62..+3.56 | 2/12 | 30.920 / 31.342 | 12 |
+| render:GpuTimings | 9 | +1.25 | +0.38..+1.47 | -2.25..+2.09 | 7/9 | 29.001 / 28.892 | 15 |
+| encode:Timings | 2 | +0.90 | +0.48..+1.31 | +0.07..+1.72 | 2/2 | 2.836 / 2.811 | 22 |
+| encode:GpuTimings | 1 | +7.87 | +7.87..+7.87 | +7.87..+7.87 | 1/1 | 2.776 / 2.574 | 23 |
+| vp:render:M0 | 13 | +0.41 | -0.46..+1.63 | -2.72..+4.35 | 8/13 | 5.946 / 5.896 | 11 |
+| vp:render:M4 | 9 | +1.65 | +1.27..+2.53 | -0.64..+3.96 | 8/9 | 7.161 / 7.053 | 15 |
+| vp:render:M15 | 18 | +0.95 | +0.06..+1.38 | -1.85..+3.11 | 13/18 | 11.096 / 11.043 | 6 |
+| vp:render95:M0 | 8 | +1.00 | +0.02..+1.84 | -1.24..+3.69 | 6/8 | 7.329 / 7.252 | 16 |
+| vp:render95:M4 | 18 | +0.41 | -0.25..+1.50 | -1.63..+2.58 | 13/18 | 9.037 / 8.986 | 6 |
+| vp:render95:M15 | 20 | +0.73 | -0.61..+1.48 | -4.05..+2.70 | 14/20 | 13.758 / 13.682 | 4 |
+| vp:encode:M0 | 11 | +0.65 | +0.32..+3.85 | -0.64..+5.19 | 8/11 | 0.079 / 0.079 | 13 |
+| vp:encode:M4 | 18 | +1.19 | +0.50..+1.90 | -0.78..+2.82 | 15/18 | 0.127 / 0.125 | 6 |
+| vp:encode:M15 | 19 | +0.62 | +0.10..+0.83 | -0.41..+1.45 | 14/19 | 0.243 / 0.242 | 5 |
+
+### A / A' (sàn nhiễu A/A), chưa lọc
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 24 | +0.05 | -1.14..+0.97 | -3.65..+6.08 | 12/24 | 30.916 / 30.898 | 0 |
+| render:Counters | 24 | +0.29 | -1.22..+2.03 | -3.44..+4.65 | 14/24 | 31.241 / 31.313 | 0 |
+| render:Timings | 24 | -0.61 | -1.97..+0.73 | -4.85..+4.22 | 10/24 | 31.196 / 31.421 | 0 |
+| render:GpuTimings | 24 | -0.65 | -2.43..+1.29 | -4.18..+3.96 | 11/24 | 28.884 / 29.224 | 0 |
+| encode:Timings | 24 | -1.34 | -4.74..+4.38 | -11.37..+9.67 | 11/24 | 2.981 / 3.005 | 0 |
+| encode:GpuTimings | 24 | -2.61 | -4.65..+0.62 | -14.50..+17.39 | 6/24 | 2.597 / 2.641 | 0 |
+| vp:render:M0 | 24 | +1.28 | +0.12..+2.43 | -2.06..+5.46 | 19/24 | 5.962 / 5.918 | 0 |
+| vp:render:M4 | 24 | +0.74 | -0.00..+2.13 | -2.87..+4.81 | 18/24 | 7.175 / 7.121 | 0 |
+| vp:render:M15 | 24 | +0.42 | -0.49..+1.56 | -1.92..+3.65 | 14/24 | 11.139 / 11.085 | 0 |
+| vp:render95:M0 | 24 | +0.53 | -0.63..+1.83 | -4.52..+4.72 | 14/24 | 7.280 / 7.254 | 0 |
+| vp:render95:M4 | 24 | +0.87 | -0.20..+1.45 | -2.22..+4.29 | 17/24 | 9.037 / 9.006 | 0 |
+| vp:render95:M15 | 24 | +0.24 | -0.32..+0.74 | -1.25..+1.80 | 14/24 | 13.723 / 13.704 | 0 |
+| vp:encode:M0 | 24 | +0.00 | -1.87..+2.08 | -3.11..+4.46 | 12/24 | 0.080 / 0.079 | 0 |
+| vp:encode:M4 | 24 | +0.39 | -0.10..+0.89 | -2.71..+1.59 | 16/24 | 0.128 / 0.127 | 0 |
+| vp:encode:M15 | 24 | -0.31 | -1.01..+0.26 | -1.42..+1.45 | 9/24 | 0.243 / 0.244 | 0 |
+
+### A / A' (sàn nhiễu A/A), đã loại vòng nhiễm
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 12 | -0.23 | -1.61..+0.62 | -3.65..+0.91 | 6/12 | 30.767 / 30.992 | 12 |
+| render:Counters | 16 | +0.23 | -1.51..+2.30 | -2.89..+4.46 | 9/16 | 31.308 / 31.367 | 8 |
+| render:Timings | 15 | -0.35 | -2.41..+1.03 | -4.85..+4.22 | 7/15 | 30.997 / 31.229 | 9 |
+| render:GpuTimings | 9 | -1.27 | -2.41..+0.52 | -3.42..+2.86 | 4/9 | 28.873 / 29.268 | 15 |
+| encode:Timings | 1 | -5.84 | -5.84..-5.84 | -5.84..-5.84 | 0/1 | 3.008 / 3.195 | 23 |
+| encode:GpuTimings | 1 | +4.34 | +4.34..+4.34 | +4.34..+4.34 | 1/1 | 2.610 / 2.502 | 23 |
+| vp:render:M0 | 15 | +1.09 | -0.10..+1.88 | -2.06..+2.58 | 11/15 | 5.951 / 5.917 | 9 |
+| vp:render:M4 | 7 | +1.01 | -0.77..+2.04 | -2.87..+2.22 | 4/7 | 7.161 / 7.089 | 17 |
+| vp:render:M15 | 18 | +0.08 | -0.62..+1.26 | -1.92..+3.65 | 9/18 | 11.096 / 11.063 | 6 |
+| vp:render95:M0 | 7 | +0.20 | -0.14..+1.02 | -1.21..+3.17 | 4/7 | 7.351 / 7.288 | 17 |
+| vp:render95:M4 | 18 | +1.02 | -0.41..+1.46 | -2.22..+2.48 | 12/18 | 9.037 / 8.989 | 6 |
+| vp:render95:M15 | 18 | +0.37 | -0.15..+1.02 | -1.25..+1.80 | 11/18 | 13.723 / 13.689 | 6 |
+| vp:encode:M0 | 10 | -0.63 | -1.26..+1.92 | -2.50..+2.58 | 4/10 | 0.079 / 0.079 | 14 |
+| vp:encode:M4 | 16 | +0.39 | -0.10..+0.89 | -2.71..+1.19 | 11/16 | 0.127 / 0.127 | 8 |
+| vp:encode:M15 | 22 | -0.31 | -0.97..+0.21 | -1.42..+1.23 | 8/22 | 0.243 / 0.244 | 2 |
+
+### Quy tắc 7.3 của lượt này (bảy số đo bị ràng buộc, chỉ vòng sạch)
+
+| số đo | vòng sạch A/B | trung vị A/B % | vòng sạch A/A' | IQR A/A' % | max abs A/A' % | đủ phân giải |
+|---|---:|---:|---:|---:|---:|---|
+| render:Off | 12 | -0.65 | 12 | -1.61..+0.62 | 3.65 | có |
+| render:Counters | 17 | +0.81 | 16 | -1.51..+2.30 | 4.46 | không |
+| render:Timings | 12 | -0.68 | 15 | -2.41..+1.03 | 4.85 | không |
+| render:GpuTimings | 9 | +1.25 | 9 | -2.41..+0.52 | 3.42 | không |
+| vp:render:M0 | 13 | +0.41 | 15 | -0.10..+1.88 | 2.58 | có |
+| vp:render:M4 | 9 | +1.65 | 7 | -0.77..+2.04 | 2.87 | không |
+| vp:render:M15 | 18 | +0.95 | 18 | -0.62..+1.26 | 3.65 | có |
+
+### Dòng `khung cuối` (mọi lần chạy)
+
+- Off: `0 primitive, 0 lượt vẽ, 0 pass, 0 byte instance, 0 byte tải lên` ở A, A2, B
+- Counters: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- Timings: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- GpuTimings: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- M0: `400 primitive, 1 lượt vẽ, 1 pass, 25600 byte instance` ở A, A2, B
+- M4: `524 primitive, 9 lượt vẽ, 5 pass, 33536 byte instance` ở A, A2, B
+- M15: `865 primitive, 31 lượt vẽ, 16 pass, 55360 byte instance` ở A, A2, B
+FRAME_COUNTERS_SAME=1
+
+## Kết luận theo WP-MSAA 7.3 (hai lượt)
+
+| số đo | lượt 1: trung vị A/B % | lượt 1 đủ phân giải | lượt 2: trung vị A/B % | lượt 2 đủ phân giải | kết luận |
+|---|---:|---|---:|---|---|
+| render:Off | +0.63 | có | -0.65 | có | ĐẠT |
+VERDICT_KEY render:Off=ĐẠT
+| render:Counters | +0.09 | không | +0.81 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_KEY render:Counters=CHƯA ĐỦ DỮ LIỆU
+| render:Timings | -0.27 | có | -0.68 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_KEY render:Timings=CHƯA ĐỦ DỮ LIỆU
+| render:GpuTimings | +0.12 | có | +1.25 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_KEY render:GpuTimings=CHƯA ĐỦ DỮ LIỆU
+| vp:render:M0 | -0.01 | có | +0.41 | có | ĐẠT |
+VERDICT_KEY vp:render:M0=ĐẠT
+| vp:render:M4 | -0.08 | có | +1.65 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_KEY vp:render:M4=CHƯA ĐỦ DỮ LIỆU
+| vp:render:M15 | +0.40 | có | +0.95 | có | ĐẠT |
+VERDICT_KEY vp:render:M15=ĐẠT
+VERDICT=CHƯA ĐỦ DỮ LIỆU
+
+## Lượt `Auto` và kết luận một lượt (`path-b9-auto1`, `parse.py --verdict-one bench-auto1.log --rounds 24`)
+
+24 vòng đủ 6 lần chạy (2 A, 2 B, 2 A2); vòng nhiễm: hai lần cùng loại chênh > 3 % (theo số đo) hoặc tải_ngoài >= 1.0 lõi (loadavg thô chỉ báo cáo)
+Vòng tải_ngoài >= 1.0 (loại mọi số đo): 0/24
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.034 | 3.05 | 161.1 | 2.483 | 2.517 | không |
+| 1 | 0.033 | 3.05 | 159.8 | 2.491 | 2.523 | không |
+| 2 | 0.039 | 2.44 | 160.7 | 2.491 | 2.530 | không |
+| 3 | 0.033 | 2.44 | 160.2 | 2.488 | 2.521 | không |
+| 4 | 0.031 | 1.95 | 160.9 | 2.487 | 2.518 | không |
+| 5 | 0.031 | 2.29 | 160.8 | 2.490 | 2.521 | không |
+| 6 | 0.038 | 2.65 | 159.9 | 2.493 | 2.531 | không |
+| 7 | 0.029 | 2.81 | 160.8 | 2.490 | 2.518 | không |
+| 8 | 0.034 | 2.81 | 160.5 | 2.487 | 2.521 | không |
+| 9 | 0.032 | 2.56 | 160.3 | 2.490 | 2.522 | không |
+| 10 | 0.027 | 2.64 | 160.4 | 2.484 | 2.510 | không |
+| 11 | 0.033 | 2.64 | 161.1 | 2.486 | 2.519 | không |
+| 12 | 0.036 | 2.62 | 160.9 | 2.489 | 2.525 | không |
+| 13 | 0.033 | 2.75 | 160.4 | 2.490 | 2.523 | không |
+| 14 | 0.033 | 2.78 | 160.2 | 2.494 | 2.527 | không |
+| 15 | 0.039 | 2.87 | 160.1 | 2.490 | 2.529 | không |
+| 16 | 0.029 | 2.87 | 159.4 | 2.488 | 2.517 | không |
+| 17 | 0.034 | 2.76 | 160.1 | 2.488 | 2.522 | không |
+| 18 | 0.032 | 2.93 | 160.4 | 2.488 | 2.520 | không |
+| 19 | 0.027 | 2.93 | 159.3 | 2.493 | 2.520 | không |
+| 20 | 0.030 | 2.81 | 162.6 | 2.475 | 2.505 | không |
+| 21 | 0.037 | 2.81 | 160.5 | 2.490 | 2.527 | không |
+| 22 | 0.036 | 3.13 | 160.6 | 2.484 | 2.521 | không |
+| 23 | 0.034 | 3.13 | 161.9 | 2.481 | 2.515 | không |
+
+### A (nhánh) / B (main), chưa lọc
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 24 | -0.77 | -1.51..+0.16 | -2.97..+7.15 | 7/24 | 30.872 / 31.130 | 0 |
+| render:Counters | 24 | -0.80 | -1.59..+1.41 | -3.72..+3.59 | 9/24 | 31.621 / 31.551 | 0 |
+| render:Timings | 24 | +0.07 | -1.85..+1.44 | -4.47..+7.70 | 13/24 | 31.477 / 31.555 | 0 |
+| render:GpuTimings | 24 | -0.46 | -1.64..+2.35 | -5.84..+9.58 | 11/24 | 29.064 / 29.243 | 0 |
+| encode:Timings | 24 | +4.75 | -1.87..+6.77 | -11.93..+13.31 | 16/24 | 3.048 / 2.948 | 0 |
+| encode:GpuTimings | 24 | -0.20 | -1.27..+5.20 | -9.56..+13.02 | 11/24 | 2.667 / 2.632 | 0 |
+| vp:render:M0 | 24 | -0.81 | -2.64..+0.30 | -4.36..+3.44 | 10/24 | 5.886 / 5.921 | 0 |
+| vp:render:M4 | 24 | -0.32 | -1.74..+0.79 | -3.01..+3.61 | 11/24 | 7.075 / 7.106 | 0 |
+| vp:render:M15 | 24 | -0.13 | -0.61..+0.83 | -3.58..+3.84 | 11/24 | 11.076 / 11.105 | 0 |
+| vp:render95:M0 | 24 | -0.35 | -1.48..+1.21 | -3.29..+2.65 | 11/24 | 7.242 / 7.269 | 0 |
+| vp:render95:M4 | 24 | -0.21 | -0.85..+0.86 | -2.58..+2.75 | 10/24 | 8.953 / 8.958 | 0 |
+| vp:render95:M15 | 24 | -0.11 | -1.06..+0.57 | -2.57..+1.52 | 10/24 | 13.692 / 13.752 | 0 |
+| vp:encode:M0 | 24 | +1.29 | -1.25..+3.23 | -4.97..+4.55 | 14/24 | 0.079 / 0.078 | 0 |
+| vp:encode:M4 | 24 | +1.19 | +0.40..+1.61 | -0.79..+3.21 | 19/24 | 0.127 / 0.126 | 0 |
+| vp:encode:M15 | 24 | +1.04 | +0.73..+1.77 | +0.00..+2.49 | 23/24 | 0.243 / 0.240 | 0 |
+
+### A (nhánh) / B (main), đã loại vòng nhiễm
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 9 | -0.68 | -1.48..-0.20 | -2.07..+0.55 | 2/9 | 30.882 / 31.227 | 15 |
+| render:Counters | 13 | -0.84 | -1.57..-0.19 | -3.72..+3.42 | 3/13 | 31.489 / 31.595 | 11 |
+| render:Timings | 9 | +0.01 | -1.02..+1.21 | -2.59..+1.98 | 5/9 | 31.371 / 31.570 | 15 |
+| render:GpuTimings | 11 | +0.27 | -1.15..+1.19 | -1.89..+3.55 | 6/11 | 29.108 / 29.215 | 13 |
+| encode:Timings | 0 | — | — | — | — | — | 24 |
+| encode:GpuTimings | 4 | -0.40 | -3.31..+0.48 | -9.56..+0.68 | 2/4 | 2.633 / 2.685 | 20 |
+| vp:render:M0 | 12 | -0.81 | -3.05..+0.15 | -4.36..+3.14 | 5/12 | 5.895 / 5.942 | 12 |
+| vp:render:M4 | 17 | -0.44 | -2.05..+0.67 | -3.01..+3.61 | 7/17 | 7.060 / 7.088 | 7 |
+| vp:render:M15 | 15 | -0.14 | -0.57..+0.72 | -1.66..+2.59 | 6/15 | 11.072 / 11.030 | 9 |
+| vp:render95:M0 | 15 | -0.45 | -1.25..+0.89 | -3.29..+1.75 | 7/15 | 7.269 / 7.267 | 9 |
+| vp:render95:M4 | 22 | -0.29 | -0.92..+0.64 | -2.58..+1.81 | 8/22 | 8.949 / 8.958 | 2 |
+| vp:render95:M15 | 22 | -0.11 | -1.09..+0.56 | -2.57..+1.52 | 9/22 | 13.686 / 13.745 | 2 |
+| vp:encode:M0 | 11 | +3.18 | +1.28..+4.15 | -1.27..+4.55 | 9/11 | 0.081 / 0.078 | 13 |
+| vp:encode:M4 | 21 | +0.80 | +0.40..+1.60 | -0.79..+3.21 | 16/21 | 0.127 / 0.126 | 3 |
+| vp:encode:M15 | 22 | +1.04 | +0.52..+1.67 | +0.00..+2.49 | 21/22 | 0.243 / 0.240 | 2 |
+
+### A / A' (sàn nhiễu A/A), chưa lọc
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 24 | -0.74 | -1.99..+0.84 | -4.11..+9.36 | 8/24 | 30.872 / 31.060 | 0 |
+| render:Counters | 24 | -0.09 | -0.63..+0.81 | -3.59..+5.53 | 12/24 | 31.621 / 31.444 | 0 |
+| render:Timings | 24 | -0.21 | -1.86..+0.84 | -4.30..+7.84 | 12/24 | 31.477 / 31.544 | 0 |
+| render:GpuTimings | 24 | -0.15 | -1.78..+2.62 | -5.12..+8.98 | 12/24 | 29.064 / 29.218 | 0 |
+| encode:Timings | 24 | +1.34 | -2.19..+6.18 | -6.07..+12.50 | 13/24 | 3.048 / 2.986 | 0 |
+| encode:GpuTimings | 24 | +1.29 | -2.85..+5.60 | -9.69..+11.74 | 16/24 | 2.667 / 2.612 | 0 |
+| vp:render:M0 | 24 | -0.08 | -1.47..+1.13 | -4.68..+2.71 | 11/24 | 5.886 / 5.917 | 0 |
+| vp:render:M4 | 24 | -1.12 | -2.02..+0.82 | -3.67..+4.30 | 7/24 | 7.075 / 7.132 | 0 |
+| vp:render:M15 | 24 | +0.08 | -0.52..+1.06 | -2.89..+2.83 | 12/24 | 11.076 / 11.082 | 0 |
+| vp:render95:M0 | 24 | -0.07 | -0.90..+1.87 | -3.12..+3.27 | 11/24 | 7.242 / 7.216 | 0 |
+| vp:render95:M4 | 24 | -0.13 | -0.65..+0.24 | -1.91..+3.13 | 11/24 | 8.953 / 8.969 | 0 |
+| vp:render95:M15 | 24 | +0.19 | -0.28..+1.00 | -2.07..+1.72 | 14/24 | 13.692 / 13.678 | 0 |
+| vp:encode:M0 | 24 | -0.31 | -1.87..+1.27 | -4.17..+3.25 | 9/24 | 0.079 / 0.080 | 0 |
+| vp:encode:M4 | 24 | +0.00 | -0.79..+0.50 | -4.49..+1.59 | 10/24 | 0.127 / 0.127 | 0 |
+| vp:encode:M15 | 24 | +0.10 | -0.67..+0.72 | -1.84..+1.46 | 12/24 | 0.243 / 0.244 | 0 |
+
+### A / A' (sàn nhiễu A/A), đã loại vòng nhiễm
+
+| số đo | vòng | trung vị chênh % | IQR % | dải % | vòng X chậm hơn | trung vị ms X / Y | vòng loại |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| render:Off | 12 | -0.75 | -2.00..+1.41 | -3.11..+3.10 | 5/12 | 30.883 / 31.037 | 12 |
+| render:Counters | 9 | -0.51 | -0.92..+0.34 | -1.88..+1.98 | 4/9 | 31.613 / 31.507 | 15 |
+| render:Timings | 9 | -1.17 | -2.70..+0.04 | -2.92..+2.24 | 4/9 | 31.371 / 31.766 | 15 |
+| render:GpuTimings | 9 | +0.98 | -0.95..+2.93 | -2.97..+3.53 | 6/9 | 29.235 / 28.996 | 15 |
+| encode:Timings | 2 | -1.35 | -1.86..-0.84 | -2.36..-0.34 | 0/2 | 3.028 / 3.071 | 22 |
+| encode:GpuTimings | 2 | +3.05 | +1.75..+4.34 | +0.46..+5.64 | 2/2 | 2.679 / 2.600 | 22 |
+| vp:render:M0 | 12 | +0.02 | -0.62..+1.34 | -4.68..+2.52 | 6/12 | 5.900 / 5.917 | 12 |
+| vp:render:M4 | 19 | -1.31 | -2.24..+0.16 | -3.67..+4.30 | 5/19 | 7.060 / 7.144 | 5 |
+| vp:render:M15 | 15 | -0.03 | -0.52..+0.51 | -2.89..+1.66 | 6/15 | 11.072 / 11.059 | 9 |
+| vp:render95:M0 | 8 | -0.13 | -1.37..+1.90 | -3.12..+2.57 | 4/8 | 7.310 / 7.300 | 16 |
+| vp:render95:M4 | 19 | -0.14 | -0.55..+0.20 | -1.91..+1.87 | 8/19 | 8.946 / 8.963 | 5 |
+| vp:render95:M15 | 19 | -0.02 | -0.45..+0.60 | -2.07..+1.50 | 9/19 | 13.669 / 13.694 | 5 |
+| vp:encode:M0 | 14 | +0.63 | -1.75..+2.35 | -3.73..+3.25 | 8/14 | 0.080 / 0.080 | 10 |
+| vp:encode:M4 | 19 | +0.00 | -0.59..+0.79 | -2.71..+1.59 | 9/19 | 0.127 / 0.126 | 5 |
+| vp:encode:M15 | 21 | +0.00 | -0.61..+1.02 | -1.84..+1.46 | 10/21 | 0.243 / 0.243 | 3 |
+
+### Quy tắc 7.3 của lượt này (bảy số đo bị ràng buộc, chỉ vòng sạch)
+
+| số đo | vòng sạch A/B | trung vị A/B % | vòng sạch A/A' | IQR A/A' % | max abs A/A' % | đủ phân giải |
+|---|---:|---:|---:|---:|---:|---|
+| render:Off | 9 | -0.68 | 12 | -2.00..+1.41 | 3.11 | không |
+| render:Counters | 13 | -0.84 | 9 | -0.92..+0.34 | 1.98 | có |
+| render:Timings | 9 | +0.01 | 9 | -2.70..+0.04 | 2.92 | không |
+| render:GpuTimings | 11 | +0.27 | 9 | -0.95..+2.93 | 3.53 | không |
+| vp:render:M0 | 12 | -0.81 | 12 | -0.62..+1.34 | 4.68 | có |
+| vp:render:M4 | 17 | -0.44 | 19 | -2.24..+0.16 | 4.30 | không |
+| vp:render:M15 | 15 | -0.14 | 15 | -0.52..+0.51 | 2.89 | có |
+
+### Dòng `khung cuối` (mọi lần chạy)
+
+- Off: `0 primitive, 0 lượt vẽ, 0 pass, 0 byte instance, 0 byte tải lên` ở A, A2, B
+- Counters: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- Timings: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- GpuTimings: `60 primitive, 1 lượt vẽ, 1 pass, 630720 byte instance, 630720 byte tải lên` ở A, A2, B
+- M0: `400 primitive, 1 lượt vẽ, 1 pass, 25600 byte instance` ở A, A2, B
+- M4: `524 primitive, 9 lượt vẽ, 5 pass, 33536 byte instance` ở A, A2, B
+- M15: `865 primitive, 31 lượt vẽ, 16 pass, 55360 byte instance` ở A, A2, B
+FRAME_COUNTERS_SAME=1
+
+## Kết luận một lượt (lượt `Auto`, I-P1 về thời gian; đăng ký b9)
+
+| số đo | trung vị A/B % | đủ phân giải | kết luận |
+|---|---:|---|---|
+| render:Off | -0.68 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_ONE_KEY render:Off=CHƯA ĐỦ DỮ LIỆU
+| render:Counters | -0.84 | có | ĐẠT |
+VERDICT_ONE_KEY render:Counters=ĐẠT
+| render:Timings | +0.01 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_ONE_KEY render:Timings=CHƯA ĐỦ DỮ LIỆU
+| render:GpuTimings | +0.27 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_ONE_KEY render:GpuTimings=CHƯA ĐỦ DỮ LIỆU
+| vp:render:M0 | -0.81 | có | ĐẠT |
+VERDICT_ONE_KEY vp:render:M0=ĐẠT
+| vp:render:M4 | -0.44 | không | CHƯA ĐỦ DỮ LIỆU |
+VERDICT_ONE_KEY vp:render:M4=CHƯA ĐỦ DỮ LIỆU
+| vp:render:M15 | -0.14 | có | ĐẠT |
+VERDICT_ONE_KEY vp:render:M15=ĐẠT
+VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU
+
+## Hai lượt `path` (`path-b9-p1`, `path-b9-p2`; `parse.py --path-verdict bench-p1.log bench-p2.log --rounds 5`)
+
+## Lượt path 1: bench-p1.log
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.047 | 3.53 | 166.6 | 3.080 | 3.127 | không |
+| 1 | 0.047 | 4.17 | 166.7 | 3.081 | 3.128 | không |
+| 2 | 0.046 | 4.17 | 166.6 | 3.084 | 3.130 | không |
+| 3 | 0.046 | 3.75 | 167.4 | 3.078 | 3.125 | không |
+| 4 | 0.045 | 3.87 | 167.9 | 3.074 | 3.119 | không |
+
+Vòng sạch (tải_ngoài < 1.0): 5/5
+
+### Khung có path, cache trúng (`hit`): CPU thêm mỗi đỉnh = (p50 `encode_ns` cảnh − p50 nền) / V
+
+| cảnh | path | V (probe) | I (probe) | Δ byte instance | 12V+4I+32P (probe) | V đóng | khớp | Δencode ns/đỉnh | Δ(encode+upload) ns/đỉnh | Δrender ns/đỉnh | Δupload µs/khung | Δupload µs/MiB | Δbuffer |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| H1 | 100 | 6400 | 18600 | 154400 | 154400 | 6400 | có | 18.10 [17.66..19.57] | 23.06 [22.62..24.61] | 1437.24 [1368.01..1471.49] | 31.8 [31.5..32.5] | 215.8 [214.0..220.4] | 3 |
+| H2 | 1 | 10000 | 21510 | 206072 | 206072 | 10000 | có | 7.04 [6.86..7.29] | 10.82 [10.66..11.14] | 639.52 [574.42..744.47] | 37.9 [37.7..38.6] | 193.0 [191.7..196.2] | 3 |
+| H3 | 1 | 22754 | 61206 | 517904 | 517904 | - | có | 7.09 [6.95..7.21] | 10.31 [10.15..10.41] | 943.63 [899.29..997.98] | 73.2 [72.9..73.4] | 148.2 [147.6..148.5] | 3 |
+
+### Trượt cache một path mỗi khung (`miss`): ns/đoạn = (p50 `encode_ns` miss − p50 hit) / số đoạn vẽ
+
+| ca | đoạn vẽ | từ chối | Δencode ns/đoạn | Δrender ns/đoạn | probe `tessellate` ns/đoạn | probe units |
+|---|---:|---|---:|---:|---:|---:|
+| stroke1k | 1000 | không | 149.3 [141.8..153.1] | 605.6 [-203.4..741.8] | 125.8 [125.1..135.0] | 208200 |
+| stroke10k | 10000 | không | 126.2 [125.9..128.0] | 282.0 [124.9..358.4] | 114.7 [114.0..115.3] | 2008200 |
+| stroke100k | 99999 | có (U_PATH, D-2) | 26.3 [26.1..27.6] | 22.3 [22.1..24.5] | 23.4 [23.4..23.9] | 10008000 |
+
+### `tessellate_ns` so với `tessellate_units` (probe, mọi ca; D-4: ns ≤ u)
+
+| ca | đoạn | kết quả | units | u đầy đủ | ns trung vị | ns/u | ns/u lần chậm nhất | ns/đoạn |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| poly-fill-1k-s1 | 1004 | ok | 1405957 | 1405957 | 1039902 [1036449..1110094] | 0.740 [0.737..0.790] | 0.938 | 1035.8 [1032.3..1105.7] |
+| poly-miter-1k-s1 | 1001 | ok | 208200 | 208200 | 125832 [125130..134994] | 0.604 [0.601..0.648] | 0.959 | 125.7 [125.0..134.9] |
+| poly-round-1k-s1 | 1001 | ok | 358500 | 358500 | 240696 [240236..256919] | 0.671 [0.670..0.717] | 0.840 | 240.5 [240.0..256.7] |
+| poly-fill-10k-s1 | 10004 | err | 3269119 | 92679328 | 1726650 [1696449..1728828] | 0.528 [0.519..0.529] | 0.632 | 172.6 [169.6..172.8] |
+| poly-miter-10k-s1 | 10001 | ok | 2008200 | 2008200 | 1146862 [1140143..1152904] | 0.571 [0.568..0.574] | 0.639 | 114.7 [114.0..115.3] |
+| poly-round-10k-s1 | 10001 | ok | 3508500 | 3508500 | 2385529 [2371499..2388160] | 0.680 [0.676..0.681] | 0.762 | 238.5 [237.1..238.8] |
+| poly-fill-100k-s1 | 100000 | err | 15607985 | 8752874333 | 8608161 [8552982..9033050] | 0.552 [0.548..0.579] | 0.773 | 86.1 [85.5..90.3] |
+| poly-miter-100k-s1 | 100000 | err | 10008000 | 20008000 | 2341750 [2337941..2385500] | 0.234 [0.234..0.238] | 0.256 | 23.4 [23.4..23.9] |
+| poly-round-100k-s1 | 100000 | err | 10008000 | - | 2337188 [2334009..2377055] | 0.234 [0.233..0.238] | 0.246 | 23.4 [23.3..23.8] |
+| poly-fill-1k-s2 | 1004 | ok | 1405957 | 1405957 | 1036873 [1035055..1037989] | 0.737 [0.736..0.738] | 0.839 | 1032.7 [1030.9..1033.9] |
+| poly-miter-1k-s2 | 1001 | ok | 208200 | 208200 | 125945 [125814..126341] | 0.605 [0.604..0.607] | 0.654 | 125.8 [125.7..126.2] |
+| poly-round-1k-s2 | 1001 | ok | 418620 | 418620 | 313392 [313045..314537] | 0.749 [0.748..0.751] | 0.866 | 313.1 [312.7..314.2] |
+| poly-fill-10k-s2 | 10004 | err | 3269119 | 92679328 | 1700106 [1697827..1730340] | 0.520 [0.519..0.529] | 0.731 | 169.9 [169.7..173.0] |
+| poly-miter-10k-s2 | 10001 | ok | 2008200 | 2008200 | 1147594 [1144984..1362648] | 0.571 [0.570..0.679] | 0.817 | 114.7 [114.5..136.3] |
+| poly-round-10k-s2 | 10001 | ok | 4108620 | 4108620 | 3092707 [3077836..3268220] | 0.753 [0.749..0.795] | 1.012 | 309.2 [307.8..326.8] |
+| poly-fill-100k-s2 | 100000 | err | 15607985 | 8752874333 | 8530294 [8517499..8957886] | 0.547 [0.546..0.574] | 0.598 | 85.3 [85.2..89.6] |
+| poly-miter-100k-s2 | 100000 | err | 10008000 | 20008000 | 2310391 [2305390..2388829] | 0.231 [0.230..0.239] | 0.264 | 23.1 [23.1..23.9] |
+| poly-round-100k-s2 | 100000 | err | 10008000 | - | 2303923 [2301000..2378279] | 0.230 [0.230..0.238] | 0.249 | 23.0 [23.0..23.8] |
+| bez-fill-1k-s1 | 1004 | err | 8843619 | 68770982 | 4438531 [4435901..4459490] | 0.502 [0.502..0.504] | 0.531 | 4420.8 [4418.2..4441.7] |
+| bez-miter-1k-s1 | 1001 | ok | 5213200 | 5213200 | 3688611 [3681785..3717188] | 0.708 [0.706..0.713] | 0.780 | 3684.9 [3678.1..3713.5] |
+| bez-round-1k-s1 | 1001 | ok | 5813500 | 5813500 | 3901599 [3896853..3907748] | 0.671 [0.670..0.672] | 0.747 | 3897.7 [3893.0..3903.8] |
+| bez-fill-10k-s1 | 10004 | err | 1508600 | - | 716866 [716346..719407] | 0.475 [0.475..0.477] | 0.512 | 71.7 [71.6..71.9] |
+| bez-miter-10k-s1 | 10001 | err | 1008100 | - | 716896 [716539..719504] | 0.711 [0.711..0.714] | 0.755 | 71.7 [71.6..71.9] |
+| bez-round-10k-s1 | 10001 | err | 1008100 | - | 716890 [716291..719133] | 0.711 [0.711..0.713] | 0.815 | 71.7 [71.6..71.9] |
+| bez-fill-1k-s2 | 1004 | err | 12401549 | 96872918 | 6273261 [6264482..6309485] | 0.506 [0.505..0.509] | 0.551 | 6248.3 [6239.5..6284.3] |
+| bez-miter-1k-s2 | 1001 | ok | 7306100 | 7306100 | 5044656 [5040310..5049134] | 0.690 [0.690..0.691] | 0.917 | 5039.6 [5035.3..5044.1] |
+| bez-round-1k-s2 | 1001 | ok | 8146520 | 8146520 | 5341623 [5338443..5351815] | 0.656 [0.655..0.657] | 0.732 | 5336.3 [5333.1..5346.5] |
+| bez-fill-10k-s2 | 10004 | err | 1508600 | - | 765465 [764297..770071] | 0.507 [0.507..0.510] | 0.548 | 76.5 [76.4..77.0] |
+| bez-miter-10k-s2 | 10001 | err | 1008100 | - | 765817 [764208..770664] | 0.760 [0.758..0.764] | 0.850 | 76.6 [76.4..77.1] |
+| bez-round-10k-s2 | 10001 | err | 1008100 | - | 765765 [764275..769568] | 0.760 [0.758..0.763] | 0.933 | 76.6 [76.4..76.9] |
+
+### Chi phí đếm `A` (`Prepared::sweep_activity`) mỗi bước, so với `ACTIVITY_COUNT` = 170
+
+| ca | bước | A | ns/bước |
+|---|---:|---:|---:|
+| poly-fill-1k-s1 | 1003 | 121454 | 60.1 [60.1..63.9] |
+| poly-fill-10k-s1 | 10003 | 12458507 | 93.9 [93.8..94.3] |
+| poly-fill-100k-s1 | 99999 | 1242609534 | 121.1 [121.0..122.6] |
+| poly-fill-1k-s2 | 1003 | 121454 | 60.1 [60.1..60.2] |
+| poly-fill-10k-s2 | 10003 | 12458507 | 94.0 [93.8..94.0] |
+| poly-fill-100k-s2 | 99999 | 1242609534 | 121.4 [121.0..121.8] |
+| bez-fill-1k-s1 | 51053 | 6956529 | 84.3 [84.2..92.2] |
+| bez-fill-10k-s1 | 296116 | 267146087 | 115.4 [114.5..124.9] |
+| bez-fill-1k-s2 | 71982 | 9805047 | 85.2 [85.2..85.3] |
+| bez-fill-10k-s2 | 416751 | 375618326 | 127.0 [126.3..128.5] |
+| ring-1000-s1 | 1000 | 552 | 60.8 [60.7..60.9] |
+| ring-10000-s1 | 10000 | 5016 | 89.7 [89.7..89.8] |
+| ring-99999-s1 | 99999 | 99704 | 112.4 [112.4..113.0] |
+
+### Nhiều path trượt cache cùng khung (`burst`, đợt đo; B1..B3 headless, ngân sách cửa sổ; B4 offscreen)
+
+| kịch bản | path | khung tới hết hàng | app tự xin | Σ hoãn | Σ bỏ | `frame_ns` lớn nhất ms | `encode_ns` lớn nhất ms | `upload_ns` lớn nhất ms | probe: khung | công lớn nhất | cận I-P9 | vượt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| B1 | 100 | 50 | 0 | 2450 | 0 | 72.21 [70.06..74.88] | 8.29 [7.53..8.87] | 0.66 [0.64..0.81] | 50 | 3997826 | 6996980 | 0 |
+| B2 | 100 | 6 | 0 | 215 | 0 | 192.90 [180.58..203.83] | 8.78 [8.51..11.25] | 1.75 [1.57..1.87] | 6 | 3955800 | 4416400 | 0 |
+| B3 | 100 | 100 | 0 | 4950 | 0 | 917.24 [905.61..925.63] | 85.49 [83.37..90.79] | 49.11 [48.05..52.34] | 100 | 3989400 | 8947700 | 0 |
+| B4 | 10 | — (phần `reject`) | — | — | — | — | — | — | 1 | 749300 | 36000000 | 0 |
+
+`reject` (B4, offscreen, mỗi khung 10 path mới): 60 khung, khung lỗi 60, path bị bỏ 600, mọi path bị bỏ ở mọi khung: có; p50 `encode_ns` ms 0.556 [0.552..0.568]; p50 `render` ms 0.602 [0.595..0.648].
+
+### Kết luận một lượt (quy tắc đăng ký b9)
+
+| hàng | ngưỡng | kết luận |
+|---|---|---|
+| hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+| miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối | ĐẠT |
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+| ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+| acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
+PATH_VERDICT_KEY acount=ĐẠT
+| ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip9=ĐẠT
+| ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip11_frames=ĐẠT
+PATH_DETERMINISTIC_SAME=1
+
+## Lượt path 2: bench-p2.log
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.046 | 3.42 | 166.9 | 3.072 | 3.117 | không |
+| 1 | 0.046 | 3.98 | 169.8 | 3.047 | 3.093 | không |
+| 2 | 0.048 | 3.98 | 166.4 | 3.083 | 3.131 | không |
+| 3 | 0.050 | 3.41 | 169.5 | 3.052 | 3.102 | không |
+| 4 | 0.049 | 3.00 | 166.5 | 3.087 | 3.135 | không |
+
+Vòng sạch (tải_ngoài < 1.0): 5/5
+
+### Khung có path, cache trúng (`hit`): CPU thêm mỗi đỉnh = (p50 `encode_ns` cảnh − p50 nền) / V
+
+| cảnh | path | V (probe) | I (probe) | Δ byte instance | 12V+4I+32P (probe) | V đóng | khớp | Δencode ns/đỉnh | Δ(encode+upload) ns/đỉnh | Δrender ns/đỉnh | Δupload µs/khung | Δupload µs/MiB | Δbuffer |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| H1 | 100 | 6400 | 18600 | 154400 | 154400 | 6400 | có | 18.63 [17.82..19.33] | 23.55 [22.76..24.42] | 1423.89 [1336.25..1492.17] | 31.7 [31.4..33.4] | 215.0 [213.3..226.9] | 3 |
+| H2 | 1 | 10000 | 21510 | 206072 | 206072 | 10000 | có | 6.84 [6.74..7.00] | 10.60 [10.54..10.81] | 678.32 [603.88..732.82] | 38.0 [37.5..38.1] | 193.4 [190.9..194.0] | 3 |
+| H3 | 1 | 22754 | 61206 | 517904 | 517904 | - | có | 7.15 [7.00..7.17] | 10.32 [10.21..10.38] | 895.44 [888.05..978.45] | 73.1 [72.1..73.5] | 147.9 [145.9..148.9] | 3 |
+
+### Trượt cache một path mỗi khung (`miss`): ns/đoạn = (p50 `encode_ns` miss − p50 hit) / số đoạn vẽ
+
+| ca | đoạn vẽ | từ chối | Δencode ns/đoạn | Δrender ns/đoạn | probe `tessellate` ns/đoạn | probe units |
+|---|---:|---|---:|---:|---:|---:|
+| stroke1k | 1000 | không | 142.5 [141.7..150.6] | 278.6 [-267.1..556.8] | 125.2 [125.0..133.0] | 208200 |
+| stroke10k | 10000 | không | 125.9 [125.2..126.8] | 255.5 [139.0..284.1] | 115.1 [114.0..128.8] | 2008200 |
+| stroke100k | 99999 | có (U_PATH, D-2) | 25.9 [22.4..27.5] | 22.5 [18.7..24.1] | 23.4 [23.4..23.9] | 10008000 |
+
+### `tessellate_ns` so với `tessellate_units` (probe, mọi ca; D-4: ns ≤ u)
+
+| ca | đoạn | kết quả | units | u đầy đủ | ns trung vị | ns/u | ns/u lần chậm nhất | ns/đoạn |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| poly-fill-1k-s1 | 1004 | ok | 1405957 | 1405957 | 1040049 [1033390..1145481] | 0.740 [0.735..0.815] | 0.928 | 1035.9 [1029.3..1140.9] |
+| poly-miter-1k-s1 | 1001 | ok | 208200 | 208200 | 125210 [125009..132954] | 0.601 [0.600..0.639] | 0.931 | 125.1 [124.9..132.8] |
+| poly-round-1k-s1 | 1001 | ok | 358500 | 358500 | 240189 [239448..255180] | 0.670 [0.668..0.712] | 0.929 | 239.9 [239.2..254.9] |
+| poly-fill-10k-s1 | 10004 | err | 3269119 | 92679328 | 1731109 [1693818..1841148] | 0.530 [0.518..0.563] | 0.719 | 173.0 [169.3..184.0] |
+| poly-miter-10k-s1 | 10001 | ok | 2008200 | 2008200 | 1150706 [1140192..1287502] | 0.573 [0.568..0.641] | 0.834 | 115.1 [114.0..128.7] |
+| poly-round-10k-s1 | 10001 | ok | 3508500 | 3508500 | 2467706 [2376387..2688596] | 0.703 [0.677..0.766] | 0.979 | 246.7 [237.6..268.8] |
+| poly-fill-100k-s1 | 100000 | err | 15607985 | 8752874333 | 8760544 [8557426..9287856] | 0.561 [0.548..0.595] | 0.773 | 87.6 [85.6..92.9] |
+| poly-miter-100k-s1 | 100000 | err | 10008000 | 20008000 | 2340371 [2335752..2387184] | 0.234 [0.233..0.239] | 0.302 | 23.4 [23.4..23.9] |
+| poly-round-100k-s1 | 100000 | err | 10008000 | - | 2339500 [2333811..2430040] | 0.234 [0.233..0.243] | 0.313 | 23.4 [23.3..24.3] |
+| poly-fill-1k-s2 | 1004 | ok | 1405957 | 1405957 | 1037759 [1035246..1041457] | 0.738 [0.736..0.741] | 0.806 | 1033.6 [1031.1..1037.3] |
+| poly-miter-1k-s2 | 1001 | ok | 208200 | 208200 | 125891 [125120..126091] | 0.605 [0.601..0.606] | 0.783 | 125.8 [125.0..126.0] |
+| poly-round-1k-s2 | 1001 | ok | 418620 | 418620 | 313241 [313170..313568] | 0.748 [0.748..0.749] | 0.972 | 312.9 [312.9..313.3] |
+| poly-fill-10k-s2 | 10004 | err | 3269119 | 92679328 | 1700070 [1695233..1728031] | 0.520 [0.519..0.529] | 0.605 | 169.9 [169.5..172.7] |
+| poly-miter-10k-s2 | 10001 | ok | 2008200 | 2008200 | 1146378 [1142640..1153977] | 0.571 [0.569..0.575] | 0.636 | 114.6 [114.3..115.4] |
+| poly-round-10k-s2 | 10001 | ok | 4108620 | 4108620 | 3080078 [3078510..3089146] | 0.750 [0.749..0.752] | 0.814 | 308.0 [307.8..308.9] |
+| poly-fill-100k-s2 | 100000 | err | 15607985 | 8752874333 | 8549162 [8523857..8951954] | 0.548 [0.546..0.574] | 0.694 | 85.5 [85.2..89.5] |
+| poly-miter-100k-s2 | 100000 | err | 10008000 | 20008000 | 2335185 [2300032..2392776] | 0.233 [0.230..0.239] | 0.295 | 23.4 [23.0..23.9] |
+| poly-round-100k-s2 | 100000 | err | 10008000 | - | 2301312 [2298965..2378661] | 0.230 [0.230..0.238] | 0.253 | 23.0 [23.0..23.8] |
+| bez-fill-1k-s1 | 1004 | err | 8843619 | 68770982 | 4447771 [4433858..4607024] | 0.503 [0.501..0.521] | 0.623 | 4430.1 [4416.2..4588.7] |
+| bez-miter-1k-s1 | 1001 | ok | 5213200 | 5213200 | 3686317 [3683370..3726442] | 0.707 [0.707..0.715] | 0.795 | 3682.6 [3679.7..3722.7] |
+| bez-round-1k-s1 | 1001 | ok | 5813500 | 5813500 | 3900083 [3897257..3909325] | 0.671 [0.670..0.672] | 0.733 | 3896.2 [3893.4..3905.4] |
+| bez-fill-10k-s1 | 10004 | err | 1508600 | - | 717044 [715554..719160] | 0.475 [0.474..0.477] | 0.616 | 71.7 [71.5..71.9] |
+| bez-miter-10k-s1 | 10001 | err | 1008100 | - | 717180 [715847..718936] | 0.711 [0.710..0.713] | 0.846 | 71.7 [71.6..71.9] |
+| bez-round-10k-s1 | 10001 | err | 1008100 | - | 716859 [715717..718877] | 0.711 [0.710..0.713] | 0.799 | 71.7 [71.6..71.9] |
+| bez-fill-1k-s2 | 1004 | err | 12401549 | 96872918 | 6271813 [6268427..6542647] | 0.506 [0.505..0.528] | 0.689 | 6246.8 [6243.5..6516.6] |
+| bez-miter-1k-s2 | 1001 | ok | 7306100 | 7306100 | 5042682 [5041181..5208431] | 0.690 [0.690..0.713] | 0.887 | 5037.6 [5036.1..5203.2] |
+| bez-round-1k-s2 | 1001 | ok | 8146520 | 8146520 | 5350613 [5343660..5436521] | 0.657 [0.656..0.667] | 0.729 | 5345.3 [5338.3..5431.1] |
+| bez-fill-10k-s2 | 10004 | err | 1508600 | - | 764753 [764455..766678] | 0.507 [0.507..0.508] | 0.578 | 76.4 [76.4..76.6] |
+| bez-miter-10k-s2 | 10001 | err | 1008100 | - | 764836 [764776..766862] | 0.759 [0.759..0.761] | 0.885 | 76.5 [76.5..76.7] |
+| bez-round-10k-s2 | 10001 | err | 1008100 | - | 764641 [764227..766988] | 0.758 [0.758..0.761] | 0.894 | 76.5 [76.4..76.7] |
+
+### Chi phí đếm `A` (`Prepared::sweep_activity`) mỗi bước, so với `ACTIVITY_COUNT` = 170
+
+| ca | bước | A | ns/bước |
+|---|---:|---:|---:|
+| poly-fill-1k-s1 | 1003 | 121454 | 60.1 [60.1..60.3] |
+| poly-fill-10k-s1 | 10003 | 12458507 | 94.0 [93.9..94.0] |
+| poly-fill-100k-s1 | 99999 | 1242609534 | 121.7 [120.8..122.1] |
+| poly-fill-1k-s2 | 1003 | 121454 | 60.1 [60.1..60.1] |
+| poly-fill-10k-s2 | 10003 | 12458507 | 94.0 [93.9..94.0] |
+| poly-fill-100k-s2 | 99999 | 1242609534 | 121.5 [121.0..123.1] |
+| bez-fill-1k-s1 | 51053 | 6956529 | 84.3 [84.2..85.1] |
+| bez-fill-10k-s1 | 296116 | 267146087 | 115.5 [114.6..115.7] |
+| bez-fill-1k-s2 | 71982 | 9805047 | 85.2 [85.2..85.4] |
+| bez-fill-10k-s2 | 416751 | 375618326 | 127.2 [126.5..127.7] |
+| ring-1000-s1 | 1000 | 552 | 60.9 [60.8..60.9] |
+| ring-10000-s1 | 10000 | 5016 | 89.7 [89.7..89.8] |
+| ring-99999-s1 | 99999 | 99704 | 112.5 [112.4..113.0] |
+
+### Nhiều path trượt cache cùng khung (`burst`, đợt đo; B1..B3 headless, ngân sách cửa sổ; B4 offscreen)
+
+| kịch bản | path | khung tới hết hàng | app tự xin | Σ hoãn | Σ bỏ | `frame_ns` lớn nhất ms | `encode_ns` lớn nhất ms | `upload_ns` lớn nhất ms | probe: khung | công lớn nhất | cận I-P9 | vượt |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| B1 | 100 | 50 | 0 | 2450 | 0 | 72.84 [71.34..76.99] | 8.86 [8.66..9.27] | 0.72 [0.70..0.79] | 50 | 3997826 | 6996980 | 0 |
+| B2 | 100 | 6 | 0 | 215 | 0 | 181.78 [158.84..187.66] | 8.72 [7.16..13.63] | 1.51 [1.32..1.91] | 6 | 3955800 | 4416400 | 0 |
+| B3 | 100 | 100 | 0 | 4950 | 0 | 906.37 [892.85..925.77] | 90.57 [83.29..111.19] | 47.49 [47.33..51.95] | 100 | 3989400 | 8947700 | 0 |
+| B4 | 10 | — (phần `reject`) | — | — | — | — | — | — | 1 | 749300 | 36000000 | 0 |
+
+`reject` (B4, offscreen, mỗi khung 10 path mới): 60 khung, khung lỗi 60, path bị bỏ 600, mọi path bị bỏ ở mọi khung: có; p50 `encode_ns` ms 0.566 [0.549..0.572]; p50 `render` ms 0.598 [0.590..0.615].
+
+### Kết luận một lượt (quy tắc đăng ký b9)
+
+| hàng | ngưỡng | kết luận |
+|---|---|---|
+| hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+| miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối | ĐẠT |
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+| ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+| acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
+PATH_VERDICT_KEY acount=ĐẠT
+| ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip9=ĐẠT
+| ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
+PATH_VERDICT_KEY ip11_frames=ĐẠT
+PATH_DETERMINISTIC_SAME=1
+
+## Kết luận hai lượt `path` (đăng ký b9)
+
+| hàng | lượt 1 | lượt 2 | kết luận |
+|---|---|---|---|
+| hit_cpu_per_vertex | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT hit_cpu_per_vertex=ĐẠT
+| miss_stroke_per_segment | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT miss_stroke_per_segment=ĐẠT
+| ns_le_u | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT ns_le_u=ĐẠT
+| acount | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT acount=ĐẠT
+| ip9 | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT ip9=ĐẠT
+| ip11_frames | ĐẠT | ĐẠT | ĐẠT |
+PATH_VERDICT ip11_frames=ĐẠT
+
+## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
+
+### Số thô (ms) từng lần chạy
+
+| vòng | thứ tự | tải_ngoài | loadavg | lần | render:Off | render:Counters | render:Timings | render:GpuTimings | encode:Timings | encode:GpuTimings | vp:render:M0 | vp:render:M4 | vp:render:M15 | vp:render95:M0 | vp:render95:M4 | vp:render95:M15 | vp:encode:M0 | vp:encode:M4 | vp:encode:M15 |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | A2,A,B,B,A,A2 | 0.037 | 2.63 | A1 | 31.247 | 31.260 | 31.400 | 29.160 | 3.009 | 2.757 | 5.864 | 7.168 | 11.085 | 7.168 | 9.047 | 13.764 | 0.078 | 0.128 | 0.243 |
+| 0 | A2,A,B,B,A,A2 | 0.037 | 2.63 | A2 | 30.583 | 31.804 | 30.757 | 29.579 | 2.749 | 2.741 | 5.714 | 7.154 | 11.153 | 7.416 | 9.059 | 13.574 | 0.078 | 0.125 | 0.243 |
+| 0 | A2,A,B,B,A,A2 | 0.037 | 2.63 | B1 | 31.348 | 31.639 | 31.825 | 29.006 | 2.898 | 2.541 | 5.827 | 7.053 | 10.984 | 7.138 | 8.920 | 13.666 | 0.078 | 0.126 | 0.240 |
+| 0 | A2,A,B,B,A,A2 | 0.037 | 2.63 | B2 | 31.812 | 31.991 | 31.365 | 29.664 | 2.731 | 2.726 | 5.948 | 7.216 | 11.051 | 7.405 | 9.069 | 13.698 | 0.078 | 0.128 | 0.243 |
+| 0 | A2,A,B,B,A,A2 | 0.037 | 2.63 | A21 | 30.752 | 29.872 | 31.110 | 28.327 | 2.743 | 2.627 | 5.975 | 7.161 | 11.146 | 7.288 | 9.111 | 13.636 | 0.078 | 0.128 | 0.245 |
+| 0 | A2,A,B,B,A,A2 | 0.037 | 2.63 | A22 | 30.851 | 31.835 | 31.217 | 29.862 | 2.764 | 2.602 | 5.833 | 6.929 | 10.939 | 7.228 | 9.009 | 13.713 | 0.077 | 0.124 | 0.246 |
+| 1 | A2,B,A,A,B,A2 | 0.034 | 2.63 | A1 | 32.100 | 30.923 | 32.650 | 29.809 | 3.289 | 2.721 | 5.755 | 7.156 | 11.114 | 7.199 | 9.025 | 13.961 | 0.077 | 0.126 | 0.246 |
+| 1 | A2,B,A,A,B,A2 | 0.034 | 2.63 | A2 | 30.728 | 31.582 | 32.167 | 29.657 | 3.282 | 2.866 | 6.080 | 7.112 | 11.116 | 7.184 | 9.055 | 13.816 | 0.078 | 0.126 | 0.245 |
+| 1 | A2,B,A,A,B,A2 | 0.034 | 2.63 | B1 | 31.168 | 31.544 | 31.528 | 29.295 | 2.852 | 2.700 | 6.056 | 7.282 | 11.044 | 7.353 | 9.107 | 13.690 | 0.080 | 0.127 | 0.241 |
+| 1 | A2,B,A,A,B,A2 | 0.034 | 2.63 | B2 | 31.193 | 31.520 | 31.515 | 29.490 | 2.934 | 2.709 | 5.881 | 7.222 | 10.975 | 7.294 | 9.083 | 13.696 | 0.077 | 0.126 | 0.241 |
+| 1 | A2,B,A,A,B,A2 | 0.034 | 2.63 | A21 | 37.251 | 37.185 | 37.686 | 34.122 | 3.465 | 3.162 | 5.669 | 7.013 | 11.202 | 7.289 | 8.831 | 13.709 | 0.080 | 0.126 | 0.244 |
+| 1 | A2,B,A,A,B,A2 | 0.034 | 2.63 | A22 | 30.667 | 32.260 | 31.158 | 28.743 | 2.887 | 2.301 | 5.953 | 7.108 | 10.801 | 7.257 | 8.865 | 13.689 | 0.080 | 0.127 | 0.240 |
+| 2 | A,A2,B,B,A2,A | 0.033 | 2.60 | A1 | 30.253 | 30.637 | 30.962 | 29.166 | 3.114 | 2.469 | 6.054 | 7.130 | 11.175 | 7.425 | 9.047 | 13.763 | 0.078 | 0.127 | 0.243 |
+| 2 | A,A2,B,B,A2,A | 0.033 | 2.60 | A2 | 31.794 | 32.017 | 31.396 | 30.119 | 2.702 | 2.956 | 5.840 | 7.147 | 11.225 | 7.031 | 9.109 | 14.032 | 0.077 | 0.127 | 0.246 |
+| 2 | A,A2,B,B,A2,A | 0.033 | 2.60 | B1 | 30.995 | 30.463 | 30.503 | 28.314 | 2.879 | 2.540 | 5.731 | 7.322 | 11.005 | 6.950 | 9.116 | 13.616 | 0.076 | 0.126 | 0.241 |
+| 2 | A,A2,B,B,A2,A | 0.033 | 2.60 | B2 | 31.481 | 31.586 | 31.964 | 28.655 | 3.021 | 2.424 | 5.646 | 6.993 | 11.003 | 7.118 | 8.879 | 13.576 | 0.078 | 0.125 | 0.242 |
+| 2 | A,A2,B,B,A2,A | 0.033 | 2.60 | A21 | 30.677 | 31.928 | 31.246 | 29.115 | 2.847 | 2.481 | 5.761 | 7.176 | 11.255 | 7.191 | 8.995 | 13.769 | 0.079 | 0.126 | 0.242 |
+| 2 | A,A2,B,B,A2,A | 0.033 | 2.60 | A22 | 31.048 | 31.331 | 31.931 | 29.805 | 3.190 | 2.615 | 5.879 | 6.943 | 11.261 | 7.222 | 8.964 | 13.878 | 0.077 | 0.127 | 0.244 |
+| 3 | B,A2,A,A,A2,B | 0.039 | 2.73 | A1 | 30.689 | 31.013 | 30.365 | 28.646 | 2.455 | 2.594 | 5.941 | 7.137 | 11.188 | 7.275 | 9.053 | 13.769 | 0.077 | 0.126 | 0.243 |
+| 3 | B,A2,A,A,A2,B | 0.039 | 2.73 | A2 | 31.183 | 30.897 | 31.474 | 29.491 | 2.953 | 2.750 | 5.787 | 7.232 | 11.347 | 7.322 | 9.116 | 13.977 | 0.080 | 0.126 | 0.243 |
+| 3 | B,A2,A,A,A2,B | 0.039 | 2.73 | B1 | 31.931 | 31.347 | 31.680 | 29.632 | 3.098 | 2.725 | 5.807 | 7.229 | 11.340 | 7.176 | 9.007 | 13.965 | 0.077 | 0.126 | 0.242 |
+| 3 | B,A2,A,A,A2,B | 0.039 | 2.73 | B2 | 30.590 | 30.505 | 30.697 | 28.079 | 2.855 | 2.562 | 5.862 | 7.102 | 11.312 | 7.233 | 9.035 | 13.939 | 0.080 | 0.125 | 0.242 |
+| 3 | B,A2,A,A,A2,B | 0.039 | 2.73 | A21 | 31.203 | 31.657 | 31.465 | 29.237 | 2.962 | 2.596 | 6.149 | 7.080 | 11.010 | 7.320 | 8.793 | 13.651 | 0.081 | 0.128 | 0.244 |
+| 3 | B,A2,A,A,A2,B | 0.039 | 2.73 | A22 | 30.822 | 32.319 | 30.706 | 29.186 | 2.719 | 2.695 | 5.851 | 7.084 | 11.165 | 7.332 | 8.864 | 13.782 | 0.081 | 0.126 | 0.244 |
+| 4 | A,B,A2,A2,B,A | 0.037 | 2.73 | A1 | 31.436 | 31.947 | 31.423 | 29.187 | 2.981 | 2.782 | 5.957 | 7.030 | 11.198 | 7.453 | 9.072 | 13.783 | 0.082 | 0.129 | 0.246 |
+| 4 | A,B,A2,A2,B,A | 0.037 | 2.73 | A2 | 31.252 | 31.463 | 31.756 | 28.951 | 2.987 | 2.519 | 6.116 | 6.933 | 11.407 | 7.621 | 8.963 | 13.872 | 0.080 | 0.126 | 0.244 |
+| 4 | A,B,A2,A2,B,A | 0.037 | 2.73 | B1 | 31.313 | 31.167 | 31.923 | 29.399 | 3.093 | 2.741 | 5.823 | 7.195 | 11.215 | 7.324 | 9.187 | 13.696 | 0.078 | 0.126 | 0.243 |
+| 4 | A,B,A2,A2,B,A | 0.037 | 2.73 | B2 | 30.669 | 30.843 | 31.267 | 28.576 | 3.158 | 2.684 | 5.922 | 7.188 | 10.949 | 7.524 | 8.925 | 13.480 | 0.076 | 0.125 | 0.243 |
+| 4 | A,B,A2,A2,B,A | 0.037 | 2.73 | A21 | 30.405 | 31.108 | 31.970 | 28.739 | 2.878 | 2.694 | 5.860 | 7.166 | 11.122 | 7.326 | 9.082 | 13.749 | 0.078 | 0.129 | 0.243 |
+| 4 | A,B,A2,A2,B,A | 0.037 | 2.73 | A22 | 31.586 | 31.140 | 31.501 | 28.697 | 2.960 | 2.566 | 5.832 | 7.103 | 11.189 | 7.046 | 9.034 | 13.400 | 0.082 | 0.128 | 0.242 |
+| 5 | B,A,A2,A2,A,B | 0.044 | 2.46 | A1 | 32.022 | 32.036 | 31.780 | 29.689 | 3.047 | 2.724 | 5.933 | 6.902 | 11.077 | 7.347 | 8.863 | 13.816 | 0.084 | 0.128 | 0.244 |
+| 5 | B,A,A2,A2,A,B | 0.044 | 2.46 | A2 | 31.248 | 31.382 | 31.526 | 29.651 | 2.962 | 2.651 | 5.863 | 7.337 | 11.200 | 6.846 | 9.132 | 13.801 | 0.077 | 0.127 | 0.241 |
+| 5 | B,A,A2,A2,A,B | 0.044 | 2.46 | B1 | 31.494 | 31.284 | 31.963 | 29.648 | 3.061 | 2.748 | 6.019 | 7.198 | 11.250 | 7.123 | 9.004 | 13.725 | 0.079 | 0.126 | 0.243 |
+| 5 | B,A,A2,A2,A,B | 0.044 | 2.46 | B2 | 31.595 | 31.607 | 31.675 | 28.914 | 2.915 | 2.618 | 5.949 | 7.191 | 11.031 | 7.330 | 9.041 | 13.733 | 0.080 | 0.127 | 0.244 |
+| 5 | B,A,A2,A2,A,B | 0.044 | 2.46 | A21 | 31.210 | 32.154 | 31.839 | 29.118 | 2.989 | 2.590 | 6.094 | 7.063 | 10.977 | 7.412 | 9.010 | 13.978 | 0.080 | 0.128 | 0.246 |
+| 5 | B,A,A2,A2,A,B | 0.044 | 2.46 | A22 | 31.300 | 31.560 | 30.954 | 29.095 | 2.807 | 2.560 | 6.085 | 7.419 | 11.184 | 7.438 | 9.107 | 13.743 | 0.081 | 0.130 | 0.240 |
+| 6 | A2,A,B,B,A,A2 | 0.044 | 2.39 | A1 | 30.428 | 30.737 | 30.787 | 29.689 | 3.082 | 2.786 | 5.995 | 7.106 | 11.259 | 7.377 | 9.196 | 13.744 | 0.082 | 0.127 | 0.243 |
+| 6 | A2,A,B,B,A,A2 | 0.044 | 2.39 | A2 | 30.003 | 31.356 | 31.128 | 28.129 | 2.996 | 2.609 | 5.867 | 7.091 | 11.005 | 7.212 | 9.090 | 13.604 | 0.080 | 0.130 | 0.246 |
+| 6 | A2,A,B,B,A,A2 | 0.044 | 2.39 | B1 | 31.649 | 30.760 | 32.179 | 29.362 | 3.068 | 2.522 | 5.919 | 7.138 | 11.369 | 7.136 | 8.860 | 13.701 | 0.078 | 0.125 | 0.240 |
+| 6 | A2,A,B,B,A,A2 | 0.044 | 2.39 | B2 | 31.529 | 31.036 | 31.668 | 29.462 | 3.131 | 2.522 | 5.952 | 7.120 | 11.180 | 7.220 | 8.843 | 13.547 | 0.078 | 0.127 | 0.241 |
+| 6 | A2,A,B,B,A,A2 | 0.044 | 2.39 | A21 | 30.545 | 30.990 | 31.266 | 29.007 | 2.868 | 2.637 | 5.949 | 7.236 | 11.199 | 7.566 | 9.002 | 13.916 | 0.079 | 0.129 | 0.249 |
+| 6 | A2,A,B,B,A,A2 | 0.044 | 2.39 | A22 | 31.644 | 32.236 | 32.259 | 30.669 | 3.044 | 2.834 | 5.965 | 7.105 | 11.206 | 7.497 | 9.021 | 13.416 | 0.079 | 0.126 | 0.240 |
+| 7 | A2,B,A,A,B,A2 | 0.032 | 2.57 | A1 | 30.634 | 31.569 | 31.332 | 28.455 | 2.974 | 2.389 | 5.970 | 6.965 | 11.824 | 7.295 | 8.862 | 13.956 | 0.079 | 0.127 | 0.241 |
+| 7 | A2,B,A,A,B,A2 | 0.032 | 2.57 | A2 | 30.462 | 30.434 | 31.158 | 28.704 | 2.649 | 2.530 | 5.700 | 7.229 | 10.883 | 7.019 | 9.018 | 13.626 | 0.081 | 0.127 | 0.244 |
+| 7 | A2,B,A,A,B,A2 | 0.032 | 2.57 | B1 | 30.092 | 30.880 | 31.955 | 28.950 | 3.179 | 2.595 | 5.818 | 7.378 | 11.225 | 6.895 | 9.174 | 13.784 | 0.077 | 0.127 | 0.241 |
+| 7 | A2,B,A,A,B,A2 | 0.032 | 2.57 | B2 | 31.294 | 31.113 | 31.586 | 29.439 | 2.978 | 2.681 | 5.925 | 7.183 | 11.418 | 7.238 | 9.042 | 13.816 | 0.076 | 0.125 | 0.243 |
+| 7 | A2,B,A,A,B,A2 | 0.032 | 2.57 | A21 | 30.724 | 29.855 | 30.239 | 28.839 | 2.864 | 2.657 | 5.794 | 7.124 | 11.241 | 7.381 | 8.853 | 13.739 | 0.081 | 0.126 | 0.244 |
+| 7 | A2,B,A,A,B,A2 | 0.032 | 2.57 | A22 | 30.716 | 31.869 | 31.575 | 28.228 | 2.960 | 2.579 | 5.938 | 7.029 | 11.367 | 7.260 | 9.008 | 14.010 | 0.080 | 0.125 | 0.244 |
+| 8 | A,A2,B,B,A2,A | 0.039 | 2.57 | A1 | 31.462 | 32.365 | 31.798 | 29.336 | 3.095 | 2.390 | 5.900 | 7.255 | 11.137 | 7.215 | 8.924 | 14.055 | 0.078 | 0.125 | 0.243 |
+| 8 | A,A2,B,B,A2,A | 0.039 | 2.57 | A2 | 31.242 | 31.261 | 31.803 | 29.243 | 2.895 | 2.728 | 6.094 | 7.118 | 11.139 | 7.408 | 9.205 | 13.652 | 0.081 | 0.129 | 0.245 |
+| 8 | A,A2,B,B,A2,A | 0.039 | 2.57 | B1 | 31.225 | 32.145 | 31.193 | 29.249 | 2.913 | 2.626 | 5.937 | 7.416 | 11.086 | 7.314 | 9.163 | 13.405 | 0.080 | 0.127 | 0.242 |
+| 8 | A,A2,B,B,A2,A | 0.039 | 2.57 | B2 | 30.030 | 30.572 | 30.800 | 29.529 | 2.926 | 2.647 | 5.929 | 7.182 | 11.156 | 7.310 | 9.044 | 13.730 | 0.080 | 0.126 | 0.244 |
+| 8 | A,A2,B,B,A2,A | 0.039 | 2.57 | A21 | 31.042 | 31.790 | 31.803 | 29.401 | 3.183 | 2.602 | 5.859 | 6.996 | 11.438 | 7.161 | 8.998 | 13.628 | 0.080 | 0.126 | 0.241 |
+| 8 | A,A2,B,B,A2,A | 0.039 | 2.57 | A22 | 31.244 | 31.172 | 31.895 | 28.789 | 3.002 | 2.443 | 5.995 | 7.303 | 11.338 | 7.383 | 9.012 | 13.629 | 0.080 | 0.133 | 0.250 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.30 | A1 | 31.587 | 31.712 | 31.637 | 29.045 | 2.936 | 2.481 | 5.960 | 7.227 | 11.076 | 7.325 | 9.178 | 13.956 | 0.077 | 0.126 | 0.242 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.30 | A2 | 31.479 | 32.074 | 31.530 | 29.080 | 3.030 | 2.716 | 5.806 | 7.182 | 11.038 | 7.260 | 8.966 | 13.660 | 0.078 | 0.125 | 0.242 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.30 | B1 | 30.828 | 31.865 | 32.339 | 29.113 | 3.217 | 2.631 | 5.943 | 7.221 | 11.208 | 7.368 | 8.962 | 13.842 | 0.077 | 0.125 | 0.241 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.30 | B2 | 31.195 | 31.272 | 31.702 | 29.093 | 2.882 | 2.582 | 5.873 | 7.090 | 11.110 | 7.159 | 8.895 | 13.803 | 0.075 | 0.124 | 0.240 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.30 | A21 | 31.368 | 31.254 | 31.172 | 28.537 | 2.777 | 2.573 | 5.716 | 7.079 | 11.052 | 6.965 | 9.141 | 13.676 | 0.077 | 0.128 | 0.241 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.30 | A22 | 31.073 | 31.078 | 31.391 | 28.806 | 2.822 | 2.592 | 5.968 | 7.508 | 10.963 | 7.409 | 9.055 | 13.683 | 0.076 | 0.127 | 0.243 |
+| 10 | A,B,A2,A2,B,A | 0.035 | 2.68 | A1 | 29.886 | 30.980 | 30.784 | 28.400 | 2.977 | 2.584 | 5.852 | 7.007 | 11.336 | 7.223 | 8.959 | 13.782 | 0.079 | 0.127 | 0.244 |
+| 10 | A,B,A2,A2,B,A | 0.035 | 2.68 | A2 | 31.463 | 31.456 | 30.342 | 29.540 | 2.632 | 2.627 | 5.869 | 7.079 | 10.963 | 7.007 | 8.930 | 13.783 | 0.078 | 0.125 | 0.242 |
+| 10 | A,B,A2,A2,B,A | 0.035 | 2.68 | B1 | 31.229 | 32.048 | 31.275 | 29.473 | 2.904 | 2.654 | 6.063 | 7.421 | 11.055 | 7.435 | 9.415 | 13.636 | 0.080 | 0.127 | 0.242 |
+| 10 | A,B,A2,A2,B,A | 0.035 | 2.68 | B2 | 31.281 | 32.456 | 32.034 | 29.055 | 3.245 | 2.487 | 5.903 | 7.156 | 11.214 | 7.158 | 8.985 | 13.579 | 0.077 | 0.126 | 0.243 |
+| 10 | A,B,A2,A2,B,A | 0.035 | 2.68 | A21 | 31.014 | 31.901 | 31.161 | 27.377 | 2.940 | 2.347 | 5.947 | 6.994 | 11.082 | 7.035 | 8.924 | 13.643 | 0.077 | 0.127 | 0.247 |
+| 10 | A,B,A2,A2,B,A | 0.035 | 2.68 | A22 | 31.468 | 31.471 | 31.533 | 28.971 | 2.948 | 2.557 | 6.008 | 7.098 | 11.041 | 7.319 | 9.010 | 13.273 | 0.078 | 0.128 | 0.246 |
+| 11 | B,A,A2,A2,A,B | 0.036 | 2.90 | A1 | 30.568 | 30.585 | 30.656 | 28.919 | 2.987 | 2.764 | 5.951 | 7.042 | 11.124 | 7.277 | 8.926 | 13.588 | 0.077 | 0.126 | 0.242 |
+| 11 | B,A,A2,A2,A,B | 0.036 | 2.90 | A2 | 31.954 | 31.776 | 32.069 | 30.466 | 3.077 | 2.661 | 5.928 | 7.389 | 11.032 | 7.120 | 8.896 | 13.682 | 0.077 | 0.127 | 0.247 |
+| 11 | B,A,A2,A2,A,B | 0.036 | 2.90 | B1 | 31.624 | 31.676 | 31.295 | 28.958 | 2.941 | 2.748 | 5.865 | 7.139 | 11.134 | 7.362 | 8.987 | 13.690 | 0.078 | 0.126 | 0.243 |
+| 11 | B,A,A2,A2,A,B | 0.036 | 2.90 | B2 | 31.613 | 31.132 | 31.712 | 29.037 | 3.189 | 2.604 | 6.006 | 7.072 | 10.939 | 7.479 | 9.259 | 13.446 | 0.079 | 0.125 | 0.242 |
+| 11 | B,A,A2,A2,A,B | 0.036 | 2.90 | A21 | 31.928 | 31.727 | 32.009 | 29.278 | 3.121 | 2.641 | 5.904 | 7.400 | 11.176 | 6.890 | 9.041 | 13.809 | 0.080 | 0.126 | 0.244 |
+| 11 | B,A,A2,A2,A,B | 0.036 | 2.90 | A22 | 30.706 | 30.893 | 30.545 | 29.238 | 2.720 | 2.597 | 5.905 | 7.099 | 10.886 | 7.384 | 9.040 | 13.590 | 0.078 | 0.127 | 0.243 |
+| 12 | A2,A,B,B,A,A2 | 0.034 | 2.90 | A1 | 30.905 | 31.064 | 31.607 | 28.811 | 2.778 | 2.488 | 5.981 | 6.938 | 10.864 | 7.332 | 8.856 | 13.675 | 0.079 | 0.127 | 0.244 |
+| 12 | A2,A,B,B,A,A2 | 0.034 | 2.90 | A2 | 31.887 | 32.404 | 31.921 | 28.759 | 3.116 | 2.687 | 5.831 | 7.197 | 11.443 | 7.218 | 8.932 | 13.734 | 0.083 | 0.128 | 0.245 |
+| 12 | A2,A,B,B,A,A2 | 0.034 | 2.90 | B1 | 31.542 | 30.872 | 31.258 | 29.923 | 2.939 | 2.881 | 5.955 | 7.093 | 11.033 | 7.235 | 8.968 | 13.265 | 0.078 | 0.127 | 0.244 |
+| 12 | A2,A,B,B,A,A2 | 0.034 | 2.90 | B2 | 30.022 | 30.764 | 31.148 | 28.921 | 2.892 | 2.537 | 5.981 | 7.500 | 11.075 | 7.271 | 9.070 | 13.647 | 0.076 | 0.124 | 0.242 |
+| 12 | A2,A,B,B,A,A2 | 0.034 | 2.90 | A21 | 31.742 | 32.088 | 32.051 | 28.665 | 2.960 | 2.455 | 5.766 | 7.138 | 11.120 | 7.192 | 8.922 | 13.876 | 0.082 | 0.126 | 0.247 |
+| 12 | A2,A,B,B,A,A2 | 0.034 | 2.90 | A22 | 30.681 | 31.036 | 30.811 | 28.645 | 2.718 | 2.546 | 5.823 | 7.121 | 11.085 | 7.166 | 8.793 | 13.889 | 0.080 | 0.127 | 0.244 |
+| 13 | A2,B,A,A,B,A2 | 0.032 | 2.56 | A1 | 31.411 | 32.399 | 31.723 | 28.969 | 2.882 | 2.780 | 6.007 | 7.134 | 11.331 | 7.385 | 9.006 | 13.862 | 0.079 | 0.126 | 0.246 |
+| 13 | A2,B,A,A,B,A2 | 0.032 | 2.56 | A2 | 31.590 | 31.687 | 31.435 | 29.273 | 2.962 | 2.636 | 5.886 | 7.169 | 11.309 | 7.339 | 8.977 | 13.684 | 0.079 | 0.129 | 0.245 |
+| 13 | A2,B,A,A,B,A2 | 0.032 | 2.56 | B1 | 30.530 | 31.068 | 32.241 | 29.655 | 3.137 | 2.646 | 5.999 | 7.285 | 10.904 | 7.237 | 8.943 | 13.714 | 0.077 | 0.124 | 0.239 |
+| 13 | A2,B,A,A,B,A2 | 0.032 | 2.56 | B2 | 30.363 | 31.583 | 31.459 | 29.839 | 2.951 | 2.608 | 5.874 | 7.063 | 11.021 | 7.014 | 8.925 | 13.577 | 0.078 | 0.126 | 0.240 |
+| 13 | A2,B,A,A,B,A2 | 0.032 | 2.56 | A21 | 30.899 | 32.115 | 31.825 | 29.587 | 2.759 | 2.907 | 5.962 | 7.284 | 11.013 | 7.164 | 9.663 | 13.771 | 0.079 | 0.127 | 0.243 |
+| 13 | A2,B,A,A,B,A2 | 0.032 | 2.56 | A22 | 30.955 | 31.446 | 30.711 | 28.282 | 2.747 | 2.434 | 6.226 | 7.031 | 11.275 | 7.472 | 8.884 | 13.709 | 0.082 | 0.128 | 0.242 |
+| 14 | A,A2,B,B,A2,A | 0.044 | 2.71 | A1 | 31.796 | 31.489 | 31.024 | 27.919 | 2.899 | 2.299 | 5.848 | 7.326 | 11.188 | 7.074 | 9.011 | 14.026 | 0.079 | 0.128 | 0.242 |
+| 14 | A,A2,B,B,A2,A | 0.044 | 2.71 | A2 | 31.660 | 31.896 | 31.740 | 29.708 | 3.175 | 2.868 | 5.967 | 7.048 | 11.120 | 7.216 | 8.830 | 13.639 | 0.079 | 0.128 | 0.247 |
+| 14 | A,A2,B,B,A2,A | 0.044 | 2.71 | B1 | 30.735 | 31.577 | 31.602 | 29.123 | 3.104 | 2.710 | 5.970 | 7.026 | 11.226 | 7.019 | 9.010 | 13.534 | 0.079 | 0.124 | 0.240 |
+| 14 | A,A2,B,B,A2,A | 0.044 | 2.71 | B2 | 31.466 | 30.839 | 31.017 | 28.895 | 2.648 | 2.588 | 6.129 | 7.257 | 11.208 | 7.511 | 9.047 | 13.773 | 0.080 | 0.125 | 0.241 |
+| 14 | A,A2,B,B,A2,A | 0.044 | 2.71 | A21 | 30.621 | 31.860 | 31.965 | 29.768 | 2.990 | 2.668 | 5.967 | 6.935 | 11.276 | 7.442 | 8.934 | 13.622 | 0.078 | 0.125 | 0.243 |
+| 14 | A,A2,B,B,A2,A | 0.044 | 2.71 | A22 | 31.920 | 30.900 | 31.381 | 29.907 | 2.839 | 2.788 | 5.634 | 7.111 | 11.206 | 6.932 | 9.000 | 13.666 | 0.079 | 0.128 | 0.246 |
+| 15 | B,A2,A,A,A2,B | 0.029 | 2.93 | A1 | 31.451 | 31.430 | 31.822 | 29.417 | 3.114 | 2.735 | 5.968 | 7.174 | 10.875 | 7.263 | 9.117 | 13.572 | 0.082 | 0.128 | 0.244 |
+| 15 | B,A2,A,A,A2,B | 0.029 | 2.93 | A2 | 31.707 | 31.302 | 31.277 | 29.456 | 3.074 | 2.800 | 5.745 | 7.311 | 11.093 | 7.212 | 9.030 | 13.450 | 0.076 | 0.125 | 0.242 |
+| 15 | B,A2,A,A,A2,B | 0.029 | 2.93 | B1 | 30.740 | 31.407 | 31.058 | 29.164 | 2.951 | 2.672 | 5.949 | 7.020 | 11.310 | 7.297 | 9.037 | 14.191 | 0.080 | 0.125 | 0.247 |
+| 15 | B,A2,A,A,A2,B | 0.029 | 2.93 | B2 | 31.388 | 31.983 | 31.237 | 29.267 | 2.723 | 2.502 | 5.679 | 7.187 | 10.953 | 7.047 | 9.031 | 13.424 | 0.079 | 0.127 | 0.240 |
+| 15 | B,A2,A,A,A2,B | 0.029 | 2.93 | A21 | 31.020 | 30.979 | 30.913 | 28.674 | 3.005 | 2.669 | 5.883 | 7.091 | 11.155 | 7.255 | 8.979 | 13.607 | 0.080 | 0.129 | 0.244 |
+| 15 | B,A2,A,A,A2,B | 0.029 | 2.93 | A22 | 31.086 | 31.275 | 31.878 | 28.625 | 3.014 | 2.578 | 5.992 | 7.041 | 11.089 | 7.410 | 8.903 | 13.399 | 0.080 | 0.127 | 0.244 |
+| 16 | A,B,A2,A2,B,A | 0.040 | 2.93 | A1 | 30.342 | 31.537 | 30.930 | 29.457 | 2.889 | 2.707 | 5.826 | 7.242 | 11.125 | 7.244 | 9.031 | 13.831 | 0.079 | 0.126 | 0.242 |
+| 16 | A,B,A2,A2,B,A | 0.040 | 2.93 | A2 | 31.507 | 31.905 | 31.872 | 29.717 | 2.990 | 2.717 | 5.767 | 7.254 | 11.331 | 7.285 | 9.362 | 13.751 | 0.076 | 0.127 | 0.243 |
+| 16 | A,B,A2,A2,B,A | 0.040 | 2.93 | B1 | 31.538 | 33.135 | 31.812 | 29.877 | 2.849 | 2.649 | 5.839 | 7.039 | 11.134 | 7.130 | 8.998 | 13.814 | 0.078 | 0.126 | 0.243 |
+| 16 | A,B,A2,A2,B,A | 0.040 | 2.93 | B2 | 31.227 | 31.553 | 32.158 | 30.330 | 3.091 | 2.876 | 5.920 | 7.068 | 11.134 | 7.337 | 9.008 | 13.674 | 0.077 | 0.126 | 0.242 |
+| 16 | A,B,A2,A2,B,A | 0.040 | 2.93 | A21 | 30.737 | 31.055 | 31.331 | 28.506 | 3.005 | 2.474 | 5.950 | 7.342 | 11.337 | 7.156 | 9.330 | 13.887 | 0.083 | 0.130 | 0.249 |
+| 16 | A,B,A2,A2,B,A | 0.040 | 2.93 | A22 | 30.347 | 30.616 | 30.315 | 30.088 | 2.832 | 2.733 | 6.029 | 7.205 | 11.376 | 7.165 | 9.112 | 13.774 | 0.082 | 0.124 | 0.243 |
+| 17 | B,A,A2,A2,A,B | 0.036 | 3.45 | A1 | 31.137 | 31.428 | 31.550 | 29.414 | 2.977 | 2.617 | 6.077 | 7.289 | 11.061 | 7.327 | 9.033 | 13.768 | 0.081 | 0.128 | 0.242 |
+| 17 | B,A,A2,A2,A,B | 0.036 | 3.45 | A2 | 31.658 | 31.295 | 31.376 | 29.723 | 2.782 | 2.593 | 6.061 | 7.018 | 10.987 | 7.351 | 8.781 | 13.787 | 0.085 | 0.125 | 0.244 |
+| 17 | B,A,A2,A2,A,B | 0.036 | 3.45 | B1 | 31.915 | 31.990 | 31.258 | 28.465 | 2.754 | 2.538 | 5.772 | 7.075 | 10.930 | 6.994 | 9.204 | 13.667 | 0.075 | 0.133 | 0.251 |
+| 17 | B,A,A2,A2,A,B | 0.036 | 3.45 | B2 | 31.874 | 31.542 | 31.654 | 29.748 | 3.259 | 2.803 | 5.904 | 7.278 | 11.025 | 7.495 | 9.037 | 13.511 | 0.080 | 0.126 | 0.240 |
+| 17 | B,A,A2,A2,A,B | 0.036 | 3.45 | A21 | 32.089 | 31.391 | 32.781 | 29.896 | 3.219 | 2.650 | 5.754 | 6.987 | 10.850 | 7.235 | 8.823 | 13.339 | 0.077 | 0.127 | 0.243 |
+| 17 | B,A,A2,A2,A,B | 0.036 | 3.45 | A22 | 31.309 | 31.924 | 32.409 | 29.735 | 3.186 | 2.727 | 5.827 | 7.188 | 11.290 | 7.365 | 9.088 | 13.885 | 0.079 | 0.128 | 0.243 |
+| 18 | A2,A,B,B,A,A2 | 0.035 | 3.45 | A1 | 31.511 | 32.181 | 31.766 | 29.418 | 3.057 | 2.577 | 6.043 | 7.085 | 11.413 | 7.480 | 8.937 | 13.926 | 0.081 | 0.126 | 0.243 |
+| 18 | A2,A,B,B,A,A2 | 0.035 | 3.45 | A2 | 31.453 | 31.683 | 32.050 | 29.775 | 3.043 | 2.799 | 6.002 | 7.238 | 11.197 | 7.378 | 9.043 | 14.066 | 0.082 | 0.125 | 0.244 |
+| 18 | A2,A,B,B,A,A2 | 0.035 | 3.45 | B1 | 31.385 | 31.994 | 31.307 | 28.067 | 2.876 | 2.605 | 5.742 | 7.357 | 11.121 | 7.293 | 9.128 | 13.944 | 0.076 | 0.124 | 0.242 |
+| 18 | A2,A,B,B,A,A2 | 0.035 | 3.45 | B2 | 30.996 | 32.018 | 30.736 | 29.036 | 2.831 | 2.640 | 5.895 | 7.008 | 11.352 | 7.306 | 9.023 | 13.572 | 0.080 | 0.130 | 0.254 |
+| 18 | A2,A,B,B,A,A2 | 0.035 | 3.45 | A21 | 30.504 | 30.997 | 31.577 | 29.055 | 2.883 | 2.505 | 5.981 | 7.101 | 11.177 | 7.106 | 8.958 | 13.433 | 0.082 | 0.129 | 0.243 |
+| 18 | A2,A,B,B,A,A2 | 0.035 | 3.45 | A22 | 30.341 | 31.602 | 31.782 | 29.064 | 3.080 | 2.795 | 6.189 | 6.901 | 11.183 | 7.639 | 8.937 | 13.658 | 0.081 | 0.127 | 0.242 |
+| 19 | A2,B,A,A,B,A2 | 0.039 | 2.65 | A1 | 31.151 | 31.654 | 31.238 | 30.427 | 2.884 | 2.753 | 5.911 | 7.151 | 11.663 | 7.333 | 8.883 | 14.120 | 0.079 | 0.126 | 0.244 |
+| 19 | A2,B,A,A,B,A2 | 0.039 | 2.65 | A2 | 30.899 | 31.349 | 31.639 | 29.037 | 2.998 | 2.593 | 5.875 | 6.958 | 11.209 | 7.215 | 8.942 | 13.895 | 0.081 | 0.127 | 0.248 |
+| 19 | A2,B,A,A,B,A2 | 0.039 | 2.65 | B1 | 31.237 | 31.727 | 31.333 | 29.416 | 2.951 | 2.600 | 5.878 | 7.166 | 11.412 | 7.371 | 9.025 | 14.009 | 0.078 | 0.126 | 0.241 |
+| 19 | A2,B,A,A,B,A2 | 0.039 | 2.65 | B2 | 31.952 | 31.826 | 32.311 | 29.046 | 2.982 | 2.685 | 5.909 | 7.126 | 11.302 | 7.311 | 8.930 | 13.950 | 0.077 | 0.126 | 0.245 |
+| 19 | A2,B,A,A,B,A2 | 0.039 | 2.65 | A21 | 30.938 | 31.963 | 31.657 | 30.110 | 3.061 | 2.796 | 5.975 | 7.011 | 11.180 | 7.192 | 8.873 | 13.933 | 0.079 | 0.126 | 0.243 |
+| 19 | A2,B,A,A,B,A2 | 0.039 | 2.65 | A22 | 31.135 | 31.726 | 31.718 | 30.226 | 3.056 | 2.776 | 5.869 | 7.197 | 11.129 | 7.019 | 8.947 | 13.787 | 0.078 | 0.124 | 0.245 |
+| 20 | A,A2,B,B,A2,A | 0.022 | 2.65 | A1 | 31.410 | 31.592 | 31.506 | 29.616 | 2.994 | 2.607 | 5.905 | 7.061 | 10.861 | 7.145 | 8.909 | 13.740 | 0.078 | 0.128 | 0.243 |
+| 20 | A,A2,B,B,A2,A | 0.022 | 2.65 | A2 | 31.788 | 31.908 | 31.460 | 29.031 | 2.882 | 2.631 | 5.992 | 7.195 | 10.932 | 7.358 | 9.106 | 13.544 | 0.079 | 0.128 | 0.241 |
+| 20 | A,A2,B,B,A2,A | 0.022 | 2.65 | B1 | 31.447 | 31.841 | 32.075 | 29.466 | 3.141 | 2.751 | 5.985 | 7.195 | 11.299 | 7.459 | 8.978 | 13.874 | 0.081 | 0.126 | 0.242 |
+| 20 | A,A2,B,B,A2,A | 0.022 | 2.65 | B2 | 31.652 | 31.750 | 31.058 | 29.029 | 3.102 | 2.639 | 5.830 | 7.184 | 10.876 | 6.877 | 9.062 | 13.753 | 0.076 | 0.125 | 0.243 |
+| 20 | A,A2,B,B,A2,A | 0.022 | 2.65 | A21 | 30.303 | 31.110 | 30.538 | 28.968 | 2.644 | 2.622 | 5.806 | 7.118 | 11.029 | 7.160 | 8.971 | 13.600 | 0.081 | 0.127 | 0.243 |
+| 20 | A,A2,B,B,A2,A | 0.022 | 2.65 | A22 | 31.001 | 31.519 | 31.327 | 29.158 | 3.054 | 2.714 | 5.941 | 7.113 | 11.092 | 7.430 | 9.114 | 13.717 | 0.081 | 0.128 | 0.244 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.32 | A1 | 31.024 | 31.764 | 31.901 | 29.511 | 3.043 | 2.688 | 6.034 | 6.995 | 10.994 | 7.435 | 8.947 | 13.686 | 0.081 | 0.126 | 0.242 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.32 | A2 | 31.837 | 32.413 | 30.932 | 28.594 | 2.723 | 2.629 | 5.914 | 7.168 | 11.056 | 7.246 | 8.860 | 13.552 | 0.077 | 0.126 | 0.242 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.32 | B1 | 30.458 | 30.921 | 31.292 | 29.894 | 2.888 | 2.756 | 5.682 | 7.066 | 11.034 | 7.048 | 8.864 | 13.657 | 0.076 | 0.125 | 0.244 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.32 | B2 | 31.214 | 31.415 | 31.171 | 29.118 | 2.719 | 2.574 | 5.889 | 7.251 | 10.999 | 7.364 | 8.959 | 13.674 | 0.078 | 0.124 | 0.243 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.32 | A21 | 31.728 | 31.582 | 30.883 | 30.030 | 2.885 | 3.027 | 5.985 | 7.284 | 11.347 | 7.380 | 9.212 | 13.599 | 0.081 | 0.130 | 0.246 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.32 | A22 | 30.547 | 31.283 | 30.733 | 28.228 | 2.751 | 2.643 | 5.921 | 7.117 | 11.076 | 7.265 | 8.925 | 13.615 | 0.081 | 0.127 | 0.246 |
+| 22 | A,B,A2,A2,B,A | 0.033 | 2.88 | A1 | 31.026 | 30.716 | 30.957 | 29.301 | 2.845 | 2.809 | 5.821 | 7.189 | 10.908 | 7.280 | 9.049 | 13.515 | 0.080 | 0.128 | 0.241 |
+| 22 | A,B,A2,A2,B,A | 0.033 | 2.88 | A2 | 30.865 | 31.744 | 32.449 | 29.179 | 3.251 | 2.674 | 5.915 | 7.297 | 11.006 | 7.277 | 9.129 | 13.814 | 0.077 | 0.127 | 0.242 |
+| 22 | A,B,A2,A2,B,A | 0.033 | 2.88 | B1 | 30.642 | 31.147 | 31.595 | 28.191 | 3.000 | 2.561 | 5.967 | 7.150 | 11.014 | 7.213 | 9.061 | 13.636 | 0.079 | 0.126 | 0.243 |
+| 22 | A,B,A2,A2,B,A | 0.033 | 2.88 | B2 | 31.050 | 30.942 | 31.636 | 29.352 | 3.015 | 2.672 | 6.147 | 7.030 | 11.595 | 7.355 | 8.929 | 13.780 | 0.081 | 0.126 | 0.242 |
+| 22 | A,B,A2,A2,B,A | 0.033 | 2.88 | A21 | 31.377 | 32.181 | 31.301 | 27.757 | 2.975 | 2.528 | 6.013 | 7.104 | 11.202 | 7.442 | 8.990 | 13.955 | 0.081 | 0.128 | 0.243 |
+| 22 | A,B,A2,A2,B,A | 0.033 | 2.88 | A22 | 30.893 | 31.509 | 31.480 | 29.636 | 2.882 | 2.647 | 5.833 | 7.236 | 11.063 | 7.182 | 8.949 | 13.856 | 0.078 | 0.126 | 0.243 |
+| 23 | B,A,A2,A2,A,B | 0.037 | 3.03 | A1 | 31.136 | 31.847 | 31.268 | 29.510 | 2.862 | 2.759 | 5.949 | 6.967 | 11.191 | 7.200 | 8.955 | 13.865 | 0.082 | 0.126 | 0.242 |
+| 23 | B,A,A2,A2,A,B | 0.037 | 3.03 | A2 | 31.589 | 31.483 | 31.768 | 30.755 | 2.935 | 2.944 | 6.029 | 7.366 | 11.927 | 7.530 | 9.295 | 14.439 | 0.080 | 0.125 | 0.242 |
+| 23 | B,A,A2,A2,A,B | 0.037 | 3.03 | B1 | 31.655 | 30.943 | 31.855 | 29.216 | 3.239 | 2.734 | 5.927 | 7.151 | 11.164 | 7.241 | 9.135 | 13.870 | 0.076 | 0.126 | 0.241 |
+| 23 | B,A,A2,A2,A,B | 0.037 | 3.03 | B2 | 30.334 | 31.649 | 31.637 | 28.504 | 2.969 | 2.588 | 6.026 | 7.141 | 10.867 | 7.599 | 8.904 | 13.501 | 0.077 | 0.125 | 0.243 |
+| 23 | B,A,A2,A2,A,B | 0.037 | 3.03 | A21 | 30.896 | 31.408 | 31.284 | 28.096 | 2.769 | 2.578 | 5.900 | 7.211 | 10.855 | 7.392 | 8.907 | 13.572 | 0.078 | 0.126 | 0.245 |
+| 23 | B,A,A2,A2,A,B | 0.037 | 3.03 | A22 | 30.346 | 30.433 | 31.236 | 28.945 | 3.003 | 2.499 | 5.995 | 7.150 | 10.930 | 7.370 | 9.030 | 13.750 | 0.080 | 0.128 | 0.245 |
+
+## Số thô ABBA `Off` lượt 2 (`path-b9-off2b`, `parse.py --rows`)
+
+### Số thô (ms) từng lần chạy
+
+| vòng | thứ tự | tải_ngoài | loadavg | lần | render:Off | render:Counters | render:Timings | render:GpuTimings | encode:Timings | encode:GpuTimings | vp:render:M0 | vp:render:M4 | vp:render:M15 | vp:render95:M0 | vp:render95:M4 | vp:render95:M15 | vp:encode:M0 | vp:encode:M4 | vp:encode:M15 |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | A2,A,B,B,A,A2 | 0.036 | 2.04 | A1 | 31.023 | 31.198 | 31.216 | 28.393 | 2.920 | 2.609 | 5.877 | 7.058 | 11.066 | 7.252 | 8.815 | 13.785 | 0.080 | 0.125 | 0.243 |
+| 0 | A2,A,B,B,A,A2 | 0.036 | 2.04 | A2 | 30.015 | 31.157 | 30.672 | 28.353 | 2.789 | 2.593 | 6.302 | 7.278 | 11.130 | 7.546 | 9.121 | 13.841 | 0.076 | 0.127 | 0.244 |
+| 0 | A2,A,B,B,A,A2 | 0.036 | 2.04 | B1 | 31.847 | 32.148 | 31.970 | 29.144 | 2.943 | 2.555 | 5.870 | 6.816 | 11.064 | 7.251 | 8.736 | 13.758 | 0.077 | 0.126 | 0.243 |
+| 0 | A2,A,B,B,A,A2 | 0.036 | 2.04 | B2 | 30.568 | 31.196 | 30.623 | 28.906 | 2.873 | 2.434 | 6.036 | 7.066 | 10.920 | 7.792 | 9.020 | 13.662 | 0.083 | 0.125 | 0.242 |
+| 0 | A2,A,B,B,A,A2 | 0.036 | 2.04 | A21 | 30.337 | 31.221 | 30.768 | 28.593 | 2.938 | 2.471 | 5.796 | 7.048 | 11.450 | 7.035 | 8.950 | 13.978 | 0.081 | 0.126 | 0.243 |
+| 0 | A2,A,B,B,A,A2 | 0.036 | 2.04 | A22 | 31.397 | 31.543 | 31.690 | 29.852 | 2.994 | 2.955 | 5.772 | 7.207 | 11.181 | 7.096 | 9.177 | 13.679 | 0.080 | 0.130 | 0.243 |
+| 1 | A2,B,A,A,B,A2 | 0.038 | 2.04 | A1 | 30.783 | 30.865 | 30.457 | 28.121 | 2.824 | 2.473 | 6.067 | 7.290 | 11.219 | 7.281 | 9.052 | 13.708 | 0.081 | 0.127 | 0.242 |
+| 1 | A2,B,A,A,B,A2 | 0.038 | 2.04 | A2 | 31.951 | 30.817 | 31.870 | 28.860 | 3.150 | 2.583 | 5.979 | 7.180 | 11.092 | 7.031 | 9.104 | 13.679 | 0.081 | 0.127 | 0.245 |
+| 1 | A2,B,A,A,B,A2 | 0.038 | 2.04 | B1 | 30.737 | 31.054 | 31.542 | 29.429 | 2.933 | 2.739 | 5.807 | 7.065 | 11.094 | 7.186 | 9.036 | 13.489 | 0.079 | 0.127 | 0.242 |
+| 1 | A2,B,A,A,B,A2 | 0.038 | 2.04 | B2 | 30.694 | 30.102 | 30.796 | 28.330 | 2.908 | 2.306 | 5.737 | 7.041 | 11.087 | 7.384 | 8.832 | 13.868 | 0.078 | 0.125 | 0.241 |
+| 1 | A2,B,A,A,B,A2 | 0.038 | 2.04 | A21 | 31.605 | 31.458 | 31.802 | 30.172 | 2.814 | 2.609 | 5.927 | 7.010 | 10.956 | 7.223 | 8.895 | 13.550 | 0.079 | 0.125 | 0.241 |
+| 1 | A2,B,A,A,B,A2 | 0.038 | 2.04 | A22 | 32.607 | 31.660 | 31.735 | 29.292 | 2.861 | 2.661 | 5.921 | 7.149 | 10.989 | 7.142 | 9.128 | 13.735 | 0.079 | 0.127 | 0.244 |
+| 2 | A,A2,B,B,A2,A | 0.030 | 2.65 | A1 | 30.736 | 31.442 | 31.392 | 29.445 | 2.954 | 2.597 | 6.111 | 7.113 | 11.764 | 7.435 | 9.067 | 14.082 | 0.081 | 0.127 | 0.242 |
+| 2 | A,A2,B,B,A2,A | 0.030 | 2.65 | A2 | 31.354 | 31.446 | 32.645 | 28.591 | 3.213 | 2.749 | 6.040 | 7.342 | 11.262 | 7.307 | 9.099 | 13.825 | 0.079 | 0.127 | 0.241 |
+| 2 | A,A2,B,B,A2,A | 0.030 | 2.65 | B1 | 31.124 | 31.504 | 31.820 | 28.933 | 3.068 | 2.601 | 5.471 | 7.302 | 11.405 | 6.822 | 9.046 | 13.567 | 0.077 | 0.124 | 0.240 |
+| 2 | A,A2,B,B,A2,A | 0.030 | 2.65 | B2 | 30.484 | 30.677 | 30.854 | 28.264 | 2.951 | 2.564 | 5.980 | 7.040 | 10.979 | 7.414 | 8.892 | 13.936 | 0.076 | 0.126 | 0.242 |
+| 2 | A,A2,B,B,A2,A | 0.030 | 2.65 | A21 | 30.590 | 31.144 | 31.706 | 28.458 | 3.031 | 2.525 | 5.924 | 6.759 | 11.070 | 7.291 | 8.916 | 14.100 | 0.081 | 0.126 | 0.244 |
+| 2 | A,A2,B,B,A2,A | 0.030 | 2.65 | A22 | 31.073 | 31.652 | 31.954 | 29.993 | 3.218 | 2.890 | 5.936 | 7.033 | 11.221 | 7.421 | 8.867 | 13.776 | 0.081 | 0.126 | 0.245 |
+| 3 | B,A2,A,A,A2,B | 0.027 | 2.86 | A1 | 29.994 | 30.756 | 30.400 | 28.616 | 2.901 | 2.449 | 5.845 | 7.103 | 11.220 | 7.182 | 8.933 | 13.687 | 0.079 | 0.126 | 0.239 |
+| 3 | B,A2,A,A,A2,B | 0.027 | 2.86 | A2 | 30.363 | 30.630 | 30.833 | 29.636 | 2.825 | 2.605 | 5.849 | 7.279 | 11.192 | 6.847 | 9.089 | 13.721 | 0.080 | 0.126 | 0.245 |
+| 3 | B,A2,A,A,A2,B | 0.027 | 2.86 | B1 | 31.718 | 31.235 | 31.295 | 29.679 | 2.860 | 2.552 | 6.029 | 7.219 | 11.043 | 7.306 | 9.031 | 13.660 | 0.078 | 0.125 | 0.241 |
+| 3 | B,A2,A,A,A2,B | 0.027 | 2.86 | B2 | 31.490 | 31.436 | 31.688 | 29.135 | 2.862 | 2.625 | 5.992 | 6.931 | 11.032 | 7.487 | 8.896 | 13.627 | 0.080 | 0.125 | 0.240 |
+| 3 | B,A2,A,A,A2,B | 0.027 | 2.86 | A21 | 31.052 | 31.721 | 31.605 | 28.620 | 2.963 | 2.491 | 5.918 | 6.952 | 10.823 | 7.222 | 8.953 | 13.639 | 0.078 | 0.125 | 0.245 |
+| 3 | B,A2,A,A,A2,B | 0.027 | 2.86 | A22 | 31.590 | 31.489 | 30.972 | 30.955 | 2.842 | 2.893 | 5.858 | 7.118 | 11.254 | 7.292 | 8.942 | 13.656 | 0.077 | 0.126 | 0.242 |
+| 4 | A,B,A2,A2,B,A | 0.034 | 2.86 | A1 | 30.937 | 31.422 | 30.702 | 29.408 | 2.982 | 2.765 | 5.864 | 7.076 | 11.270 | 7.168 | 9.061 | 13.542 | 0.078 | 0.127 | 0.243 |
+| 4 | A,B,A2,A2,B,A | 0.034 | 2.86 | A2 | 31.109 | 31.533 | 31.291 | 28.382 | 3.184 | 2.596 | 6.057 | 7.488 | 11.323 | 7.257 | 9.358 | 13.898 | 0.079 | 0.133 | 0.243 |
+| 4 | A,B,A2,A2,B,A | 0.034 | 2.86 | B1 | 30.607 | 30.911 | 30.257 | 28.149 | 2.567 | 2.564 | 5.659 | 7.242 | 11.156 | 6.928 | 9.244 | 13.377 | 0.087 | 0.141 | 0.254 |
+| 4 | A,B,A2,A2,B,A | 0.034 | 2.86 | B2 | 31.761 | 31.306 | 31.539 | 29.413 | 2.895 | 2.548 | 5.942 | 7.130 | 11.126 | 7.253 | 9.090 | 13.821 | 0.077 | 0.126 | 0.240 |
+| 4 | A,B,A2,A2,B,A | 0.034 | 2.86 | A21 | 29.914 | 31.217 | 30.684 | 27.629 | 2.792 | 2.324 | 5.984 | 7.187 | 10.862 | 7.268 | 8.985 | 13.567 | 0.079 | 0.129 | 0.242 |
+| 4 | A,B,A2,A2,B,A | 0.034 | 2.86 | A22 | 31.168 | 31.489 | 31.529 | 29.091 | 3.263 | 2.243 | 5.921 | 7.327 | 11.005 | 7.178 | 9.234 | 13.676 | 0.081 | 0.127 | 0.245 |
+| 5 | B,A,A2,A2,A,B | 0.036 | 2.66 | A1 | 30.640 | 30.728 | 31.001 | 29.431 | 2.839 | 2.207 | 5.929 | 7.375 | 11.175 | 7.351 | 9.157 | 13.887 | 0.080 | 0.130 | 0.244 |
+| 5 | B,A,A2,A2,A,B | 0.036 | 2.66 | A2 | 30.730 | 31.158 | 30.269 | 28.176 | 2.778 | 2.613 | 6.056 | 7.007 | 11.013 | 7.437 | 8.871 | 13.767 | 0.082 | 0.125 | 0.239 |
+| 5 | B,A,A2,A2,A,B | 0.036 | 2.66 | B1 | 31.542 | 31.628 | 31.307 | 29.199 | 2.781 | 2.609 | 5.924 | 7.150 | 11.123 | 7.328 | 8.859 | 13.537 | 0.077 | 0.127 | 0.241 |
+| 5 | B,A,A2,A2,A,B | 0.036 | 2.66 | B2 | 30.663 | 30.430 | 30.908 | 28.384 | 2.741 | 2.582 | 5.869 | 7.069 | 11.121 | 7.038 | 8.832 | 13.710 | 0.078 | 0.125 | 0.242 |
+| 5 | B,A,A2,A2,A,B | 0.036 | 2.66 | A21 | 31.560 | 31.590 | 32.240 | 29.677 | 3.028 | 2.577 | 5.785 | 7.196 | 11.023 | 6.887 | 8.891 | 13.676 | 0.081 | 0.127 | 0.246 |
+| 5 | B,A,A2,A2,A,B | 0.036 | 2.66 | A22 | 31.789 | 31.835 | 32.154 | 29.396 | 3.211 | 2.682 | 5.905 | 7.236 | 11.051 | 7.296 | 9.136 | 13.672 | 0.077 | 0.127 | 0.241 |
+| 6 | A2,A,B,B,A,A2 | 0.026 | 2.66 | A1 | 31.337 | 32.326 | 31.048 | 28.682 | 2.936 | 2.594 | 5.921 | 7.236 | 11.604 | 7.237 | 9.072 | 13.779 | 0.081 | 0.127 | 0.242 |
+| 6 | A2,A,B,B,A,A2 | 0.026 | 2.66 | A2 | 31.479 | 31.991 | 32.028 | 30.499 | 3.001 | 2.755 | 6.006 | 7.463 | 11.171 | 7.319 | 9.198 | 13.872 | 0.078 | 0.129 | 0.242 |
+| 6 | A2,A,B,B,A,A2 | 0.026 | 2.66 | B1 | 30.762 | 31.433 | 30.978 | 28.784 | 2.832 | 2.557 | 5.791 | 6.888 | 11.086 | 7.161 | 8.845 | 13.551 | 0.080 | 0.124 | 0.243 |
+| 6 | A2,A,B,B,A,A2 | 0.026 | 2.66 | B2 | 31.075 | 30.596 | 30.062 | 29.247 | 2.578 | 2.587 | 5.968 | 7.202 | 11.300 | 7.410 | 8.965 | 13.789 | 0.076 | 0.125 | 0.243 |
+| 6 | A2,A,B,B,A,A2 | 0.026 | 2.66 | A21 | 31.430 | 31.254 | 31.630 | 29.319 | 2.957 | 2.369 | 5.973 | 7.226 | 11.402 | 7.290 | 9.023 | 13.632 | 0.078 | 0.127 | 0.246 |
+| 6 | A2,A,B,B,A,A2 | 0.026 | 2.66 | A22 | 30.397 | 31.341 | 31.138 | 27.879 | 3.062 | 2.607 | 5.946 | 7.213 | 10.938 | 7.285 | 9.065 | 13.861 | 0.078 | 0.128 | 0.244 |
+| 7 | A2,B,A,A,B,A2 | 0.034 | 2.33 | A1 | 31.821 | 32.195 | 32.129 | 29.128 | 3.082 | 2.504 | 5.911 | 7.326 | 11.031 | 7.192 | 9.012 | 13.664 | 0.078 | 0.127 | 0.244 |
+| 7 | A2,B,A,A,B,A2 | 0.034 | 2.33 | A2 | 30.740 | 31.630 | 30.860 | 29.168 | 2.769 | 2.604 | 6.079 | 7.084 | 11.060 | 7.429 | 8.917 | 13.585 | 0.086 | 0.128 | 0.245 |
+| 7 | A2,B,A,A,B,A2 | 0.034 | 2.33 | B1 | 31.110 | 31.340 | 32.356 | 28.754 | 3.186 | 2.600 | 5.875 | 7.217 | 11.131 | 7.198 | 8.987 | 13.921 | 0.075 | 0.125 | 0.243 |
+| 7 | A2,B,A,A,B,A2 | 0.034 | 2.33 | B2 | 31.444 | 31.170 | 31.614 | 28.539 | 2.958 | 2.649 | 5.948 | 7.147 | 10.964 | 7.255 | 9.123 | 13.461 | 0.077 | 0.125 | 0.242 |
+| 7 | A2,B,A,A,B,A2 | 0.034 | 2.33 | A21 | 31.218 | 31.353 | 30.947 | 29.158 | 2.941 | 2.565 | 5.893 | 6.975 | 10.991 | 7.211 | 8.883 | 13.341 | 0.079 | 0.129 | 0.248 |
+| 7 | A2,B,A,A,B,A2 | 0.034 | 2.33 | A22 | 30.641 | 31.108 | 32.591 | 28.988 | 3.083 | 2.651 | 5.881 | 7.100 | 11.487 | 7.176 | 8.848 | 13.906 | 0.078 | 0.125 | 0.245 |
+| 8 | A,A2,B,B,A2,A | 0.037 | 2.55 | A1 | 30.947 | 31.225 | 31.083 | 28.127 | 2.962 | 2.488 | 5.900 | 7.023 | 11.314 | 7.475 | 9.285 | 14.011 | 0.078 | 0.127 | 0.242 |
+| 8 | A,A2,B,B,A2,A | 0.037 | 2.55 | A2 | 31.037 | 30.610 | 31.373 | 29.088 | 2.800 | 2.583 | 6.002 | 7.226 | 11.103 | 7.294 | 9.216 | 13.847 | 0.077 | 0.127 | 0.242 |
+| 8 | A,A2,B,B,A2,A | 0.037 | 2.55 | B1 | 30.115 | 30.657 | 30.251 | 29.225 | 2.707 | 2.561 | 6.024 | 7.130 | 11.248 | 7.262 | 9.144 | 13.698 | 0.076 | 0.128 | 0.241 |
+| 8 | A,A2,B,B,A2,A | 0.037 | 2.55 | B2 | 31.192 | 30.771 | 31.319 | 28.439 | 2.963 | 2.554 | 5.933 | 7.211 | 10.963 | 7.254 | 8.954 | 13.620 | 0.078 | 0.126 | 0.243 |
+| 8 | A,A2,B,B,A2,A | 0.037 | 2.55 | A21 | 31.409 | 31.807 | 31.979 | 28.362 | 3.013 | 2.497 | 5.907 | 7.079 | 11.218 | 7.220 | 9.137 | 13.846 | 0.078 | 0.127 | 0.244 |
+| 8 | A,A2,B,B,A2,A | 0.037 | 2.55 | A22 | 30.497 | 30.709 | 32.105 | 28.558 | 3.266 | 2.674 | 5.832 | 7.390 | 10.976 | 7.376 | 9.025 | 13.701 | 0.079 | 0.127 | 0.245 |
+| 9 | B,A2,A,A,A2,B | 0.037 | 2.55 | A1 | 30.907 | 31.369 | 31.355 | 28.274 | 2.970 | 2.617 | 5.929 | 7.206 | 11.150 | 7.398 | 9.087 | 13.697 | 0.083 | 0.130 | 0.247 |
+| 9 | B,A2,A,A,A2,B | 0.037 | 2.55 | A2 | 30.586 | 30.769 | 31.305 | 29.340 | 2.949 | 2.667 | 5.919 | 6.933 | 10.982 | 7.216 | 8.991 | 13.757 | 0.077 | 0.127 | 0.246 |
+| 9 | B,A2,A,A,A2,B | 0.037 | 2.55 | B1 | 31.843 | 30.568 | 31.093 | 28.732 | 2.745 | 2.413 | 6.057 | 7.278 | 10.981 | 7.362 | 9.085 | 13.854 | 0.078 | 0.125 | 0.245 |
+| 9 | B,A2,A,A,A2,B | 0.037 | 2.55 | B2 | 30.589 | 31.425 | 31.584 | 28.468 | 3.018 | 2.526 | 5.937 | 7.244 | 10.925 | 7.170 | 8.949 | 13.780 | 0.079 | 0.125 | 0.241 |
+| 9 | B,A2,A,A,A2,B | 0.037 | 2.55 | A21 | 31.747 | 31.680 | 31.292 | 29.650 | 2.798 | 2.749 | 5.874 | 7.112 | 11.053 | 6.914 | 8.926 | 13.645 | 0.076 | 0.126 | 0.244 |
+| 9 | B,A2,A,A,A2,B | 0.037 | 2.55 | A22 | 29.761 | 29.845 | 30.481 | 29.506 | 2.958 | 2.896 | 6.006 | 6.981 | 11.149 | 7.514 | 8.839 | 13.708 | 0.082 | 0.128 | 0.243 |
+| 10 | A,B,A2,A2,B,A | 0.034 | 2.34 | A1 | 31.088 | 31.526 | 30.938 | 28.588 | 2.728 | 2.757 | 5.981 | 7.146 | 10.880 | 7.307 | 8.985 | 13.521 | 0.077 | 0.126 | 0.244 |
+| 10 | A,B,A2,A2,B,A | 0.034 | 2.34 | A2 | 30.374 | 30.405 | 30.897 | 28.872 | 2.994 | 2.796 | 5.910 | 7.001 | 11.133 | 7.198 | 8.785 | 13.902 | 0.081 | 0.127 | 0.244 |
+| 10 | A,B,A2,A2,B,A | 0.034 | 2.34 | B1 | 30.023 | 30.563 | 30.982 | 27.905 | 3.152 | 2.600 | 5.886 | 7.011 | 10.957 | 7.301 | 8.912 | 13.847 | 0.082 | 0.126 | 0.243 |
+| 10 | A,B,A2,A2,B,A | 0.034 | 2.34 | B2 | 31.419 | 31.029 | 31.257 | 28.377 | 2.835 | 2.548 | 6.021 | 7.049 | 10.918 | 7.386 | 8.942 | 13.905 | 0.076 | 0.124 | 0.242 |
+| 10 | A,B,A2,A2,B,A | 0.034 | 2.34 | A21 | 30.555 | 31.688 | 32.195 | 29.490 | 3.247 | 2.743 | 5.982 | 6.922 | 11.240 | 7.235 | 8.890 | 13.966 | 0.079 | 0.127 | 0.246 |
+| 10 | A,B,A2,A2,B,A | 0.034 | 2.34 | A22 | 31.918 | 32.448 | 32.041 | 28.710 | 3.197 | 2.582 | 5.851 | 7.157 | 10.926 | 7.504 | 8.989 | 13.592 | 0.082 | 0.129 | 0.242 |
+| 11 | B,A,A2,A2,A,B | 0.034 | 2.07 | A1 | 30.945 | 31.438 | 31.853 | 30.376 | 3.033 | 2.817 | 6.017 | 7.124 | 10.987 | 7.286 | 9.038 | 13.558 | 0.077 | 0.126 | 0.244 |
+| 11 | B,A,A2,A2,A,B | 0.034 | 2.07 | A2 | 30.734 | 32.128 | 31.563 | 28.908 | 3.031 | 2.642 | 5.960 | 7.325 | 10.955 | 7.099 | 9.033 | 13.837 | 0.085 | 0.125 | 0.243 |
+| 11 | B,A,A2,A2,A,B | 0.034 | 2.07 | B1 | 29.549 | 30.796 | 31.058 | 28.730 | 3.135 | 2.556 | 5.828 | 7.011 | 11.117 | 6.913 | 9.032 | 13.767 | 0.079 | 0.127 | 0.246 |
+| 11 | B,A,A2,A2,A,B | 0.034 | 2.07 | B2 | 31.489 | 31.553 | 31.170 | 28.921 | 2.972 | 2.551 | 6.025 | 7.203 | 10.979 | 7.283 | 8.974 | 13.919 | 0.078 | 0.124 | 0.242 |
+| 11 | B,A,A2,A2,A,B | 0.034 | 2.07 | A21 | 30.777 | 30.979 | 30.695 | 28.823 | 3.040 | 2.431 | 5.934 | 7.098 | 11.186 | 7.335 | 8.983 | 13.634 | 0.080 | 0.130 | 0.243 |
+| 11 | B,A,A2,A2,A,B | 0.034 | 2.07 | A22 | 30.343 | 30.654 | 31.186 | 29.708 | 2.774 | 2.839 | 5.816 | 7.340 | 11.092 | 7.226 | 9.106 | 13.971 | 0.077 | 0.128 | 0.246 |
+| 12 | A2,A,B,B,A,A2 | 0.027 | 2.78 | A1 | 30.715 | 31.051 | 30.222 | 30.035 | 2.748 | 2.752 | 5.746 | 7.383 | 10.961 | 6.918 | 9.043 | 13.639 | 0.078 | 0.128 | 0.245 |
+| 12 | A2,A,B,B,A,A2 | 0.027 | 2.78 | A2 | 30.671 | 31.642 | 29.824 | 28.335 | 2.747 | 2.615 | 6.451 | 7.146 | 11.056 | 7.497 | 9.011 | 13.591 | 0.080 | 0.127 | 0.240 |
+| 12 | A2,A,B,B,A,A2 | 0.027 | 2.78 | B1 | 31.563 | 31.535 | 32.228 | 29.581 | 3.078 | 2.803 | 6.131 | 7.024 | 10.779 | 7.366 | 8.949 | 13.421 | 0.078 | 0.127 | 0.244 |
+| 12 | A2,A,B,B,A,A2 | 0.027 | 2.78 | B2 | 31.245 | 31.929 | 32.074 | 28.503 | 2.966 | 2.640 | 5.819 | 7.247 | 11.141 | 7.313 | 9.102 | 13.558 | 0.079 | 0.125 | 0.242 |
+| 12 | A2,A,B,B,A,A2 | 0.027 | 2.78 | A21 | 30.393 | 30.649 | 31.018 | 27.340 | 3.146 | 2.215 | 5.953 | 7.138 | 11.010 | 7.067 | 8.906 | 14.010 | 0.080 | 0.130 | 0.248 |
+| 12 | A2,A,B,B,A,A2 | 0.027 | 2.78 | A22 | 31.372 | 31.871 | 31.414 | 28.892 | 3.054 | 2.682 | 5.613 | 7.092 | 11.164 | 6.846 | 8.962 | 13.445 | 0.079 | 0.126 | 0.244 |
+| 13 | A2,B,A,A,B,A2 | 0.029 | 2.78 | A1 | 30.825 | 30.864 | 30.840 | 29.791 | 3.032 | 2.866 | 5.913 | 7.109 | 11.443 | 7.478 | 9.177 | 13.938 | 0.079 | 0.127 | 0.249 |
+| 13 | A2,B,A,A,B,A2 | 0.029 | 2.78 | A2 | 31.228 | 31.534 | 30.946 | 29.204 | 3.151 | 2.530 | 6.008 | 7.457 | 10.960 | 7.307 | 9.195 | 13.468 | 0.079 | 0.127 | 0.241 |
+| 13 | A2,B,A,A,B,A2 | 0.029 | 2.78 | B1 | 30.891 | 31.808 | 31.582 | 29.474 | 2.956 | 2.608 | 6.091 | 7.083 | 11.261 | 7.297 | 9.178 | 13.721 | 0.079 | 0.125 | 0.243 |
+| 13 | A2,B,A,A,B,A2 | 0.029 | 2.78 | B2 | 30.443 | 31.313 | 31.219 | 29.005 | 2.987 | 2.606 | 5.790 | 7.240 | 11.076 | 7.181 | 9.109 | 13.668 | 0.079 | 0.126 | 0.243 |
+| 13 | A2,B,A,A,B,A2 | 0.029 | 2.78 | A21 | 30.891 | 30.877 | 30.576 | 28.745 | 2.753 | 2.820 | 5.692 | 7.119 | 11.157 | 6.764 | 8.992 | 13.694 | 0.083 | 0.130 | 0.250 |
+| 13 | A2,B,A,A,B,A2 | 0.029 | 2.78 | A22 | 29.981 | 30.468 | 30.751 | 28.610 | 2.944 | 2.596 | 6.046 | 7.209 | 11.041 | 7.395 | 9.115 | 13.550 | 0.080 | 0.127 | 0.245 |
+| 14 | A,A2,B,B,A2,A | 0.028 | 2.58 | A1 | 30.772 | 32.084 | 31.198 | 29.808 | 2.889 | 2.726 | 5.900 | 7.329 | 11.235 | 7.026 | 9.082 | 13.504 | 0.078 | 0.129 | 0.247 |
+| 14 | A,A2,B,B,A2,A | 0.028 | 2.58 | A2 | 29.945 | 30.483 | 30.317 | 29.211 | 3.061 | 2.255 | 6.110 | 7.091 | 11.183 | 7.565 | 9.020 | 13.537 | 0.080 | 0.126 | 0.242 |
+| 14 | A,A2,B,B,A2,A | 0.028 | 2.58 | B1 | 30.850 | 31.981 | 31.484 | 29.268 | 2.875 | 2.568 | 5.668 | 7.095 | 11.080 | 7.161 | 8.937 | 13.717 | 0.079 | 0.124 | 0.242 |
+| 14 | A,A2,B,B,A2,A | 0.028 | 2.58 | B2 | 30.836 | 30.879 | 31.206 | 30.350 | 2.758 | 2.687 | 6.351 | 7.243 | 11.024 | 7.615 | 8.932 | 13.772 | 0.080 | 0.124 | 0.241 |
+| 14 | A,A2,B,B,A2,A | 0.028 | 2.58 | A21 | 31.306 | 30.853 | 31.604 | 29.192 | 2.977 | 2.621 | 5.984 | 7.242 | 10.960 | 7.289 | 9.189 | 13.542 | 0.078 | 0.125 | 0.241 |
+| 14 | A,A2,B,B,A2,A | 0.028 | 2.58 | A22 | 31.229 | 30.958 | 31.348 | 29.522 | 3.245 | 2.675 | 5.888 | 7.139 | 11.126 | 7.152 | 8.898 | 13.543 | 0.077 | 0.127 | 0.247 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.58 | A1 | 33.120 | 33.761 | 33.568 | 30.722 | 3.031 | 2.603 | 6.010 | 7.001 | 11.295 | 7.400 | 8.823 | 14.027 | 0.081 | 0.127 | 0.245 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.58 | A2 | 31.623 | 31.812 | 31.879 | 29.059 | 3.173 | 2.444 | 6.181 | 7.140 | 11.245 | 7.302 | 9.039 | 13.863 | 0.081 | 0.128 | 0.246 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.58 | B1 | 34.876 | 35.610 | 35.444 | 32.710 | 3.298 | 3.065 | 5.924 | 7.143 | 11.107 | 7.155 | 8.958 | 13.593 | 0.078 | 0.134 | 0.252 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.58 | B2 | 30.927 | 31.273 | 30.591 | 28.781 | 2.888 | 2.556 | 5.882 | 7.395 | 10.754 | 7.339 | 9.200 | 13.564 | 0.076 | 0.128 | 0.242 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.58 | A21 | 31.254 | 32.022 | 32.334 | 29.540 | 3.096 | 2.646 | 5.925 | 7.171 | 11.352 | 7.318 | 9.033 | 13.677 | 0.079 | 0.127 | 0.244 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.58 | A22 | 29.780 | 30.640 | 30.582 | 27.963 | 2.859 | 2.623 | 5.959 | 7.156 | 11.219 | 7.259 | 8.922 | 13.724 | 0.080 | 0.127 | 0.244 |
+| 16 | A,B,A2,A2,B,A | 0.035 | 2.35 | A1 | 30.689 | 31.303 | 32.423 | 29.070 | 3.093 | 2.590 | 5.921 | 7.139 | 11.245 | 7.003 | 9.066 | 13.514 | 0.076 | 0.127 | 0.244 |
+| 16 | A,B,A2,A2,B,A | 0.035 | 2.35 | A2 | 30.457 | 30.966 | 30.315 | 28.263 | 2.905 | 2.594 | 5.878 | 7.075 | 11.460 | 7.106 | 8.944 | 14.026 | 0.079 | 0.126 | 0.247 |
+| 16 | A,B,A2,A2,B,A | 0.035 | 2.35 | B1 | 31.040 | 31.133 | 32.134 | 29.399 | 2.868 | 2.822 | 5.525 | 7.040 | 11.033 | 7.057 | 8.899 | 13.732 | 0.078 | 0.126 | 0.244 |
+| 16 | A,B,A2,A2,B,A | 0.035 | 2.35 | B2 | 30.841 | 30.633 | 29.986 | 28.551 | 2.610 | 2.616 | 5.788 | 6.971 | 10.987 | 7.229 | 8.824 | 13.673 | 0.080 | 0.124 | 0.240 |
+| 16 | A,B,A2,A2,B,A | 0.035 | 2.35 | A21 | 30.668 | 31.484 | 31.455 | 29.526 | 3.120 | 2.841 | 5.833 | 7.364 | 11.013 | 6.904 | 9.245 | 13.959 | 0.079 | 0.128 | 0.244 |
+| 16 | A,B,A2,A2,B,A | 0.035 | 2.35 | A22 | 30.835 | 31.582 | 31.920 | 29.517 | 3.053 | 2.729 | 5.839 | 7.270 | 10.893 | 7.202 | 9.174 | 13.658 | 0.079 | 0.126 | 0.242 |
+| 17 | B,A,A2,A2,A,B | 0.024 | 2.30 | A1 | 30.915 | 31.055 | 30.705 | 28.005 | 2.753 | 2.590 | 5.931 | 7.096 | 11.073 | 7.206 | 8.921 | 13.582 | 0.077 | 0.124 | 0.241 |
+| 17 | B,A,A2,A2,A,B | 0.024 | 2.30 | A2 | 30.475 | 31.853 | 30.922 | 28.478 | 2.832 | 2.596 | 5.739 | 7.226 | 11.206 | 6.899 | 8.983 | 13.675 | 0.079 | 0.131 | 0.250 |
+| 17 | B,A,A2,A2,A,B | 0.024 | 2.30 | B1 | 31.338 | 31.623 | 31.544 | 29.862 | 2.926 | 2.721 | 6.112 | 6.885 | 10.838 | 7.299 | 8.922 | 13.415 | 0.079 | 0.125 | 0.238 |
+| 17 | B,A,A2,A2,A,B | 0.024 | 2.30 | B2 | 29.733 | 30.074 | 30.428 | 28.301 | 2.759 | 2.569 | 5.887 | 7.084 | 11.101 | 7.084 | 8.957 | 13.746 | 0.078 | 0.126 | 0.239 |
+| 17 | B,A,A2,A2,A,B | 0.024 | 2.30 | A21 | 30.462 | 30.267 | 30.346 | 27.961 | 2.997 | 2.561 | 5.965 | 7.132 | 11.051 | 7.348 | 9.145 | 13.851 | 0.078 | 0.126 | 0.243 |
+| 17 | B,A,A2,A2,A,B | 0.024 | 2.30 | A22 | 30.563 | 31.420 | 31.311 | 28.860 | 3.098 | 2.818 | 5.945 | 7.047 | 11.323 | 7.424 | 8.900 | 13.750 | 0.079 | 0.125 | 0.241 |
+| 18 | A2,A,B,B,A,A2 | 0.034 | 2.30 | A1 | 31.323 | 32.146 | 32.202 | 29.688 | 3.265 | 2.700 | 5.799 | 7.271 | 11.024 | 7.441 | 9.050 | 13.784 | 0.077 | 0.129 | 0.243 |
+| 18 | A2,A,B,B,A,A2 | 0.034 | 2.30 | A2 | 30.907 | 31.932 | 31.821 | 29.106 | 3.200 | 2.718 | 5.894 | 7.085 | 11.251 | 7.124 | 8.943 | 13.847 | 0.081 | 0.126 | 0.242 |
+| 18 | A2,A,B,B,A,A2 | 0.034 | 2.30 | B1 | 30.872 | 31.211 | 31.941 | 29.285 | 2.948 | 2.766 | 5.947 | 7.055 | 10.967 | 7.160 | 8.978 | 13.726 | 0.079 | 0.126 | 0.241 |
+| 18 | A2,A,B,B,A,A2 | 0.034 | 2.30 | B2 | 30.023 | 30.453 | 30.278 | 28.783 | 2.678 | 2.654 | 5.840 | 7.051 | 11.019 | 7.208 | 9.077 | 13.451 | 0.080 | 0.128 | 0.241 |
+| 18 | A2,A,B,B,A,A2 | 0.034 | 2.30 | A21 | 30.937 | 31.293 | 31.331 | 29.823 | 2.791 | 2.618 | 5.861 | 7.254 | 10.830 | 7.417 | 9.116 | 13.478 | 0.080 | 0.126 | 0.244 |
+| 18 | A2,A,B,B,A,A2 | 0.034 | 2.30 | A22 | 31.127 | 31.137 | 32.234 | 30.422 | 3.210 | 2.863 | 5.982 | 7.137 | 11.150 | 7.222 | 9.023 | 13.935 | 0.082 | 0.128 | 0.242 |
+| 19 | A2,B,A,A,B,A2 | 0.040 | 2.22 | A1 | 30.331 | 30.293 | 30.535 | 29.084 | 2.936 | 2.621 | 6.010 | 6.917 | 11.062 | 7.425 | 8.784 | 13.650 | 0.082 | 0.128 | 0.245 |
+| 19 | A2,B,A,A,B,A2 | 0.040 | 2.22 | A2 | 31.071 | 30.965 | 31.311 | 28.917 | 3.065 | 2.599 | 5.964 | 7.341 | 11.034 | 7.040 | 9.092 | 13.602 | 0.078 | 0.127 | 0.241 |
+| 19 | A2,B,A,A,B,A2 | 0.040 | 2.22 | B1 | 30.540 | 31.518 | 30.960 | 28.797 | 2.907 | 2.554 | 5.817 | 7.081 | 11.108 | 7.214 | 8.977 | 13.771 | 0.082 | 0.129 | 0.245 |
+| 19 | A2,B,A,A,B,A2 | 0.040 | 2.22 | B2 | 30.929 | 31.590 | 31.327 | 28.986 | 2.924 | 2.711 | 5.762 | 7.104 | 10.926 | 7.191 | 9.046 | 13.643 | 0.077 | 0.128 | 0.240 |
+| 19 | A2,B,A,A,B,A2 | 0.040 | 2.22 | A21 | 31.289 | 31.319 | 31.747 | 29.278 | 2.800 | 2.534 | 6.060 | 6.991 | 11.093 | 7.437 | 8.819 | 13.596 | 0.082 | 0.130 | 0.249 |
+| 19 | A2,B,A,A,B,A2 | 0.040 | 2.22 | A22 | 30.169 | 31.338 | 30.790 | 27.972 | 2.935 | 2.469 | 5.809 | 7.137 | 10.952 | 7.174 | 8.985 | 13.660 | 0.077 | 0.125 | 0.242 |
+| 20 | A,A2,B,B,A2,A | 0.036 | 2.30 | A1 | 31.173 | 32.015 | 31.820 | 29.040 | 2.988 | 2.609 | 6.297 | 7.204 | 11.555 | 7.592 | 9.119 | 13.907 | 0.081 | 0.127 | 0.242 |
+| 20 | A,A2,B,B,A2,A | 0.036 | 2.30 | A2 | 31.413 | 31.543 | 32.057 | 28.388 | 3.028 | 2.221 | 5.988 | 7.114 | 11.023 | 7.467 | 8.994 | 13.763 | 0.078 | 0.128 | 0.245 |
+| 20 | A,A2,B,B,A2,A | 0.036 | 2.30 | B1 | 30.229 | 30.759 | 30.701 | 28.240 | 2.925 | 2.528 | 5.839 | 6.865 | 10.923 | 7.168 | 8.926 | 13.525 | 0.080 | 0.126 | 0.241 |
+| 20 | A,A2,B,B,A2,A | 0.036 | 2.30 | B2 | 30.808 | 31.589 | 30.981 | 29.274 | 2.630 | 2.509 | 5.890 | 6.907 | 11.014 | 7.355 | 8.908 | 13.694 | 0.081 | 0.126 | 0.242 |
+| 20 | A,A2,B,B,A2,A | 0.036 | 2.30 | A21 | 31.203 | 31.925 | 31.867 | 29.334 | 3.233 | 2.845 | 5.804 | 7.041 | 10.899 | 7.218 | 8.960 | 13.454 | 0.081 | 0.125 | 0.246 |
+| 20 | A,A2,B,B,A2,A | 0.036 | 2.30 | A22 | 30.962 | 31.436 | 31.639 | 30.125 | 3.156 | 2.804 | 6.034 | 7.011 | 11.103 | 7.378 | 8.895 | 13.728 | 0.079 | 0.127 | 0.243 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.30 | A1 | 30.849 | 30.436 | 31.794 | 28.194 | 3.047 | 2.675 | 5.844 | 7.174 | 11.115 | 7.268 | 9.031 | 13.744 | 0.078 | 0.127 | 0.244 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.30 | A2 | 30.298 | 31.281 | 31.325 | 29.261 | 2.967 | 2.585 | 5.826 | 7.161 | 10.990 | 7.101 | 9.327 | 13.868 | 0.078 | 0.128 | 0.241 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.30 | B1 | 30.914 | 31.637 | 31.334 | 29.472 | 3.105 | 2.438 | 5.801 | 7.063 | 10.974 | 7.152 | 8.982 | 13.678 | 0.078 | 0.125 | 0.240 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.30 | B2 | 31.585 | 30.987 | 32.120 | 30.929 | 3.002 | 2.795 | 5.824 | 7.276 | 10.842 | 7.154 | 9.097 | 13.693 | 0.076 | 0.125 | 0.242 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.30 | A21 | 31.132 | 31.715 | 31.271 | 29.058 | 2.969 | 2.675 | 5.790 | 6.882 | 11.260 | 6.835 | 8.655 | 13.561 | 0.080 | 0.126 | 0.242 |
+| 21 | B,A2,A,A,A2,B | 0.036 | 2.30 | A22 | 30.740 | 30.669 | 31.033 | 29.750 | 2.692 | 2.703 | 5.604 | 7.089 | 11.126 | 7.194 | 8.947 | 13.646 | 0.080 | 0.126 | 0.242 |
+| 22 | A,B,A2,A2,B,A | 0.035 | 2.83 | A1 | 31.094 | 30.952 | 31.776 | 28.462 | 2.934 | 2.171 | 5.807 | 7.251 | 10.982 | 7.079 | 9.067 | 13.604 | 0.083 | 0.129 | 0.243 |
+| 22 | A,B,A2,A2,B,A | 0.035 | 2.83 | A2 | 31.059 | 31.202 | 30.228 | 29.283 | 2.954 | 2.599 | 5.968 | 7.091 | 11.047 | 7.631 | 9.176 | 13.976 | 0.079 | 0.126 | 0.244 |
+| 22 | A,B,A2,A2,B,A | 0.035 | 2.83 | B1 | 30.037 | 31.183 | 30.400 | 28.691 | 2.808 | 2.619 | 5.882 | 7.052 | 11.311 | 7.022 | 9.179 | 13.849 | 0.090 | 0.138 | 0.256 |
+| 22 | A,B,A2,A2,B,A | 0.035 | 2.83 | B2 | 31.226 | 31.188 | 31.836 | 28.293 | 3.191 | 2.591 | 5.845 | 7.110 | 11.018 | 7.174 | 8.886 | 13.536 | 0.079 | 0.130 | 0.245 |
+| 22 | A,B,A2,A2,B,A | 0.035 | 2.83 | A21 | 31.091 | 31.797 | 31.637 | 29.465 | 2.944 | 2.483 | 6.080 | 7.130 | 11.095 | 7.314 | 8.917 | 14.128 | 0.081 | 0.127 | 0.248 |
+| 22 | A,B,A2,A2,B,A | 0.035 | 2.83 | A22 | 31.622 | 31.117 | 31.375 | 29.072 | 2.738 | 2.484 | 5.943 | 6.894 | 10.951 | 7.210 | 8.885 | 13.577 | 0.077 | 0.127 | 0.245 |
+| 23 | B,A,A2,A2,A,B | 0.028 | 2.83 | A1 | 31.564 | 31.221 | 32.087 | 28.358 | 3.206 | 2.444 | 5.901 | 6.933 | 11.050 | 6.887 | 9.021 | 13.639 | 0.078 | 0.126 | 0.243 |
+| 23 | B,A,A2,A2,A,B | 0.028 | 2.83 | A2 | 30.574 | 31.612 | 31.504 | 29.199 | 2.975 | 2.600 | 5.918 | 7.207 | 11.014 | 7.296 | 9.181 | 13.541 | 0.084 | 0.130 | 0.248 |
+| 23 | B,A,A2,A2,A,B | 0.028 | 2.83 | B1 | 30.907 | 31.025 | 31.537 | 28.207 | 2.923 | 2.719 | 5.835 | 7.623 | 11.228 | 7.169 | 9.341 | 14.176 | 0.078 | 0.130 | 0.246 |
+| 23 | B,A,A2,A2,A,B | 0.028 | 2.83 | B2 | 31.507 | 30.553 | 32.463 | 30.176 | 3.169 | 2.721 | 5.867 | 7.025 | 11.252 | 7.143 | 9.092 | 14.150 | 0.076 | 0.128 | 0.240 |
+| 23 | B,A,A2,A2,A,B | 0.028 | 2.83 | A21 | 30.100 | 30.106 | 30.449 | 28.605 | 2.772 | 2.620 | 5.863 | 7.275 | 11.068 | 7.101 | 9.024 | 13.731 | 0.080 | 0.126 | 0.247 |
+| 23 | B,A,A2,A2,A,B | 0.028 | 2.83 | A22 | 30.456 | 30.044 | 30.567 | 28.239 | 2.864 | 2.581 | 5.929 | 7.102 | 10.927 | 7.402 | 8.979 | 13.684 | 0.079 | 0.129 | 0.242 |
+
+## Số thô lượt `Auto` (`path-b9-auto1`, `parse.py --rows`)
+
+### Số thô (ms) từng lần chạy
+
+| vòng | thứ tự | tải_ngoài | loadavg | lần | render:Off | render:Counters | render:Timings | render:GpuTimings | encode:Timings | encode:GpuTimings | vp:render:M0 | vp:render:M4 | vp:render:M15 | vp:render95:M0 | vp:render95:M4 | vp:render95:M15 | vp:encode:M0 | vp:encode:M4 | vp:encode:M15 |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | A2,A,B,B,A,A2 | 0.034 | 3.05 | A1 | 30.831 | 32.160 | 32.090 | 28.793 | 3.031 | 2.524 | 5.929 | 7.153 | 11.308 | 7.263 | 9.064 | 13.791 | 0.077 | 0.126 | 0.241 |
+| 0 | A2,A,B,B,A,A2 | 0.034 | 3.05 | A2 | 30.936 | 31.097 | 31.535 | 28.699 | 2.975 | 2.427 | 5.739 | 7.074 | 10.814 | 7.234 | 8.904 | 13.404 | 0.081 | 0.126 | 0.244 |
+| 0 | A2,A,B,B,A,A2 | 0.034 | 3.05 | B1 | 31.169 | 31.939 | 30.787 | 28.773 | 2.714 | 2.640 | 5.941 | 6.886 | 11.196 | 7.084 | 8.820 | 13.853 | 0.077 | 0.125 | 0.240 |
+| 0 | A2,A,B,B,A,A2 | 0.034 | 3.05 | B2 | 31.610 | 32.450 | 31.601 | 29.770 | 2.903 | 2.556 | 6.021 | 7.283 | 11.057 | 7.592 | 8.996 | 13.921 | 0.085 | 0.126 | 0.241 |
+| 0 | A2,A,B,B,A,A2 | 0.034 | 3.05 | A21 | 32.041 | 32.430 | 31.501 | 28.814 | 2.817 | 2.633 | 5.728 | 7.066 | 11.057 | 6.884 | 8.953 | 13.554 | 0.079 | 0.127 | 0.242 |
+| 0 | A2,A,B,B,A,A2 | 0.034 | 3.05 | A22 | 31.483 | 31.430 | 32.030 | 30.555 | 3.040 | 2.849 | 5.947 | 7.227 | 11.169 | 7.343 | 8.957 | 13.696 | 0.079 | 0.127 | 0.242 |
+| 1 | A2,B,A,A,B,A2 | 0.033 | 3.05 | A1 | 31.193 | 31.365 | 31.591 | 29.501 | 2.840 | 2.767 | 5.927 | 6.836 | 11.046 | 7.257 | 8.908 | 13.616 | 0.079 | 0.126 | 0.243 |
+| 1 | A2,B,A,A,B,A2 | 0.033 | 3.05 | A2 | 30.339 | 30.500 | 30.483 | 28.953 | 2.807 | 2.643 | 5.832 | 7.010 | 11.111 | 7.330 | 8.903 | 13.761 | 0.080 | 0.128 | 0.248 |
+| 1 | A2,B,A,A,B,A2 | 0.033 | 3.05 | B1 | 31.014 | 31.665 | 32.552 | 29.427 | 3.152 | 2.732 | 5.922 | 7.167 | 11.264 | 7.194 | 8.710 | 13.921 | 0.077 | 0.126 | 0.242 |
+| 1 | A2,B,A,A,B,A2 | 0.033 | 3.05 | B2 | 31.440 | 31.146 | 32.427 | 28.718 | 3.260 | 2.690 | 5.836 | 7.009 | 11.019 | 7.292 | 8.874 | 13.654 | 0.078 | 0.125 | 0.239 |
+| 1 | A2,B,A,A,B,A2 | 0.033 | 3.05 | A21 | 30.130 | 30.309 | 30.853 | 28.818 | 2.844 | 2.412 | 5.758 | 6.994 | 11.466 | 6.859 | 8.794 | 13.985 | 0.077 | 0.126 | 0.242 |
+| 1 | A2,B,A,A,B,A2 | 0.033 | 3.05 | A22 | 31.052 | 31.452 | 32.214 | 31.023 | 3.168 | 2.736 | 5.878 | 7.129 | 11.064 | 7.266 | 9.037 | 13.972 | 0.077 | 0.126 | 0.243 |
+| 2 | A,A2,B,B,A2,A | 0.039 | 2.44 | A1 | 30.590 | 32.294 | 30.977 | 29.386 | 2.807 | 2.752 | 5.921 | 7.099 | 11.482 | 7.292 | 8.941 | 13.973 | 0.080 | 0.127 | 0.248 |
+| 2 | A,A2,B,B,A2,A | 0.039 | 2.44 | A2 | 31.174 | 31.347 | 32.503 | 29.502 | 3.329 | 2.600 | 6.062 | 7.062 | 11.183 | 7.277 | 9.040 | 13.587 | 0.080 | 0.125 | 0.242 |
+| 2 | A,A2,B,B,A2,A | 0.039 | 2.44 | B1 | 30.846 | 30.118 | 30.446 | 28.785 | 2.876 | 2.650 | 5.704 | 6.990 | 11.719 | 6.943 | 8.955 | 13.791 | 0.076 | 0.124 | 0.243 |
+| 2 | A,A2,B,B,A2,A | 0.039 | 2.44 | B2 | 31.342 | 31.961 | 31.736 | 29.038 | 2.908 | 2.722 | 5.891 | 6.900 | 10.924 | 7.250 | 8.868 | 13.725 | 0.079 | 0.125 | 0.242 |
+| 2 | A,A2,B,B,A2,A | 0.039 | 2.44 | A21 | 31.842 | 31.463 | 31.921 | 29.085 | 3.245 | 2.594 | 5.902 | 7.134 | 11.377 | 7.348 | 8.944 | 13.966 | 0.080 | 0.126 | 0.249 |
+| 2 | A,A2,B,B,A2,A | 0.039 | 2.44 | A22 | 31.318 | 32.034 | 31.845 | 29.232 | 2.977 | 2.754 | 5.923 | 7.215 | 10.851 | 7.124 | 8.928 | 13.599 | 0.079 | 0.126 | 0.243 |
+| 3 | B,A2,A,A,A2,B | 0.033 | 2.44 | A1 | 31.213 | 31.740 | 31.877 | 29.646 | 3.188 | 2.768 | 5.881 | 7.010 | 11.009 | 7.131 | 8.845 | 13.636 | 0.081 | 0.125 | 0.242 |
+| 3 | B,A2,A,A,A2,B | 0.033 | 2.44 | A2 | 31.301 | 30.119 | 31.687 | 28.836 | 3.036 | 2.577 | 5.915 | 7.111 | 11.019 | 7.252 | 9.060 | 13.616 | 0.080 | 0.130 | 0.244 |
+| 3 | B,A2,A,A,A2,B | 0.033 | 2.44 | B1 | 31.827 | 32.473 | 31.992 | 29.483 | 3.027 | 2.677 | 6.000 | 7.144 | 11.076 | 7.371 | 9.048 | 13.517 | 0.081 | 0.128 | 0.243 |
+| 3 | B,A2,A,A,A2,B | 0.033 | 2.44 | B2 | 31.206 | 31.619 | 31.494 | 29.568 | 2.919 | 2.709 | 5.847 | 7.092 | 10.983 | 7.294 | 8.944 | 13.427 | 0.080 | 0.124 | 0.241 |
+| 3 | B,A2,A,A,A2,B | 0.033 | 2.44 | A21 | 30.702 | 31.243 | 31.234 | 28.002 | 2.825 | 2.609 | 5.851 | 7.153 | 11.109 | 7.326 | 9.024 | 13.663 | 0.089 | 0.139 | 0.253 |
+| 3 | B,A2,A,A,A2,B | 0.033 | 2.44 | A22 | 29.932 | 30.746 | 30.938 | 28.488 | 2.818 | 2.598 | 5.929 | 7.284 | 10.881 | 7.226 | 9.048 | 13.574 | 0.079 | 0.128 | 0.242 |
+| 4 | A,B,A2,A2,B,A | 0.031 | 1.95 | A1 | 31.087 | 32.209 | 31.619 | 30.175 | 3.003 | 2.781 | 5.755 | 7.194 | 11.127 | 7.047 | 9.082 | 13.537 | 0.080 | 0.127 | 0.243 |
+| 4 | A,B,A2,A2,B,A | 0.031 | 1.95 | A2 | 30.742 | 31.264 | 30.887 | 29.193 | 2.879 | 2.676 | 6.023 | 7.270 | 11.476 | 7.373 | 9.364 | 13.861 | 0.081 | 0.128 | 0.243 |
+| 4 | A,B,A2,A2,B,A | 0.031 | 1.95 | B1 | 31.302 | 31.635 | 32.553 | 29.614 | 3.221 | 2.632 | 5.847 | 7.080 | 11.359 | 6.839 | 9.034 | 13.620 | 0.077 | 0.125 | 0.240 |
+| 4 | A,B,A2,A2,B,A | 0.031 | 1.95 | B2 | 30.649 | 30.922 | 31.342 | 28.354 | 2.950 | 2.409 | 5.947 | 7.091 | 11.059 | 7.328 | 8.918 | 13.565 | 0.077 | 0.127 | 0.241 |
+| 4 | A,B,A2,A2,B,A | 0.031 | 1.95 | A21 | 32.006 | 31.273 | 32.215 | 28.802 | 3.173 | 2.740 | 5.981 | 6.969 | 11.061 | 7.270 | 9.038 | 13.751 | 0.080 | 0.129 | 0.246 |
+| 4 | A,B,A2,A2,B,A | 0.031 | 1.95 | A22 | 31.809 | 31.978 | 32.173 | 28.928 | 3.002 | 2.616 | 5.912 | 7.059 | 10.921 | 7.161 | 9.036 | 13.328 | 0.079 | 0.128 | 0.244 |
+| 5 | B,A,A2,A2,A,B | 0.031 | 2.29 | A1 | 31.250 | 31.651 | 32.274 | 29.346 | 3.044 | 2.821 | 6.019 | 6.951 | 10.914 | 7.485 | 8.906 | 13.725 | 0.082 | 0.126 | 0.243 |
+| 5 | B,A,A2,A2,A,B | 0.031 | 2.29 | A2 | 30.478 | 31.649 | 30.584 | 28.313 | 3.039 | 2.571 | 5.895 | 7.010 | 10.944 | 7.228 | 8.978 | 13.487 | 0.076 | 0.125 | 0.242 |
+| 5 | B,A,A2,A2,A,B | 0.031 | 2.29 | B1 | 31.786 | 32.624 | 32.109 | 29.934 | 2.955 | 2.466 | 5.921 | 7.113 | 10.928 | 7.239 | 8.891 | 13.757 | 0.078 | 0.126 | 0.241 |
+| 5 | B,A,A2,A2,A,B | 0.031 | 2.29 | B2 | 31.245 | 31.884 | 31.865 | 29.075 | 3.073 | 2.589 | 6.142 | 7.282 | 11.057 | 7.512 | 9.057 | 13.791 | 0.081 | 0.127 | 0.240 |
+| 5 | B,A,A2,A2,A,B | 0.031 | 2.29 | A21 | 31.180 | 31.517 | 32.203 | 29.094 | 3.101 | 2.321 | 5.839 | 7.170 | 11.089 | 7.113 | 9.019 | 13.537 | 0.078 | 0.130 | 0.245 |
+| 5 | B,A,A2,A2,A,B | 0.031 | 2.29 | A22 | 31.009 | 32.122 | 31.443 | 29.208 | 2.902 | 2.618 | 5.897 | 7.118 | 10.887 | 7.286 | 8.920 | 13.446 | 0.081 | 0.128 | 0.243 |
+| 6 | A2,A,B,B,A,A2 | 0.038 | 2.65 | A1 | 30.148 | 30.628 | 31.017 | 28.081 | 3.053 | 2.480 | 5.863 | 7.256 | 10.927 | 7.176 | 8.910 | 13.592 | 0.081 | 0.126 | 0.241 |
+| 6 | A2,A,B,B,A,A2 | 0.038 | 2.65 | A2 | 31.272 | 31.108 | 30.711 | 29.332 | 2.833 | 2.824 | 5.920 | 7.260 | 11.208 | 7.362 | 8.820 | 13.494 | 0.081 | 0.127 | 0.241 |
+| 6 | A2,A,B,B,A,A2 | 0.038 | 2.65 | B1 | 31.015 | 31.218 | 31.342 | 30.249 | 2.925 | 2.736 | 5.900 | 6.925 | 11.118 | 7.241 | 8.921 | 13.687 | 0.077 | 0.126 | 0.240 |
+| 6 | A2,A,B,B,A,A2 | 0.038 | 2.65 | B2 | 29.705 | 32.012 | 32.028 | 29.890 | 2.866 | 2.800 | 6.024 | 7.085 | 10.884 | 7.291 | 8.996 | 13.436 | 0.079 | 0.126 | 0.241 |
+| 6 | A2,A,B,B,A,A2 | 0.038 | 2.65 | A21 | 31.165 | 31.608 | 31.743 | 29.271 | 3.039 | 2.642 | 5.962 | 6.910 | 11.029 | 7.297 | 8.896 | 13.420 | 0.079 | 0.126 | 0.244 |
+| 6 | A2,A,B,B,A,A2 | 0.038 | 2.65 | A22 | 30.582 | 31.312 | 31.724 | 29.206 | 2.975 | 2.580 | 5.949 | 7.008 | 11.015 | 7.352 | 8.885 | 13.760 | 0.080 | 0.125 | 0.242 |
+| 7 | A2,B,A,A,B,A2 | 0.029 | 2.81 | A1 | 30.741 | 31.620 | 32.170 | 29.751 | 3.196 | 2.680 | 5.834 | 7.158 | 11.119 | 7.304 | 8.952 | 13.556 | 0.080 | 0.127 | 0.244 |
+| 7 | A2,B,A,A,B,A2 | 0.029 | 2.81 | A2 | 30.280 | 32.018 | 31.110 | 29.938 | 2.594 | 2.769 | 5.522 | 7.104 | 11.367 | 7.238 | 8.888 | 14.018 | 0.078 | 0.126 | 0.247 |
+| 7 | A2,B,A,A,B,A2 | 0.029 | 2.81 | B1 | 29.918 | 32.072 | 31.985 | 29.511 | 2.934 | 2.571 | 5.940 | 7.119 | 11.313 | 7.226 | 8.941 | 13.940 | 0.078 | 0.126 | 0.241 |
+| 7 | A2,B,A,A,B,A2 | 0.029 | 2.81 | B2 | 31.811 | 31.685 | 32.183 | 28.248 | 3.122 | 2.633 | 5.719 | 7.048 | 11.328 | 7.382 | 8.938 | 13.914 | 0.078 | 0.124 | 0.240 |
+| 7 | A2,B,A,A,B,A2 | 0.029 | 2.81 | A21 | 30.881 | 31.903 | 31.325 | 29.145 | 2.984 | 2.765 | 5.939 | 7.145 | 11.174 | 7.463 | 9.013 | 13.752 | 0.080 | 0.125 | 0.243 |
+| 7 | A2,B,A,A,B,A2 | 0.029 | 2.81 | A22 | 31.344 | 30.863 | 31.727 | 28.847 | 2.833 | 2.396 | 5.909 | 7.019 | 10.944 | 7.376 | 8.924 | 13.420 | 0.082 | 0.127 | 0.243 |
+| 8 | A,A2,B,B,A2,A | 0.034 | 2.81 | A1 | 30.951 | 30.842 | 31.432 | 30.248 | 3.054 | 2.685 | 5.899 | 7.009 | 11.234 | 7.239 | 8.995 | 13.926 | 0.079 | 0.128 | 0.244 |
+| 8 | A,A2,B,B,A2,A | 0.034 | 2.81 | A2 | 30.793 | 32.221 | 31.714 | 30.153 | 3.145 | 2.906 | 5.961 | 7.099 | 11.177 | 7.216 | 8.936 | 13.589 | 0.079 | 0.128 | 0.243 |
+| 8 | A,A2,B,B,A2,A | 0.034 | 2.81 | B1 | 30.925 | 31.057 | 31.110 | 29.349 | 2.741 | 2.607 | 5.954 | 7.130 | 11.264 | 7.155 | 8.942 | 13.760 | 0.078 | 0.123 | 0.239 |
+| 8 | A,A2,B,B,A2,A | 0.034 | 2.81 | B2 | 32.083 | 31.713 | 32.029 | 28.165 | 3.173 | 2.408 | 5.881 | 7.046 | 10.880 | 7.223 | 9.026 | 13.674 | 0.078 | 0.127 | 0.240 |
+| 8 | A,A2,B,B,A2,A | 0.034 | 2.81 | A21 | 30.181 | 31.068 | 31.367 | 28.799 | 3.152 | 2.492 | 5.795 | 7.312 | 11.330 | 6.885 | 9.276 | 13.807 | 0.079 | 0.126 | 0.239 |
+| 8 | A,A2,B,B,A2,A | 0.034 | 2.81 | A22 | 30.884 | 31.521 | 31.765 | 30.098 | 3.197 | 2.647 | 5.994 | 7.229 | 11.397 | 7.364 | 8.906 | 13.668 | 0.078 | 0.126 | 0.243 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.56 | A1 | 30.783 | 30.920 | 31.466 | 29.232 | 2.941 | 2.742 | 6.087 | 7.433 | 11.220 | 7.428 | 9.329 | 14.067 | 0.078 | 0.125 | 0.244 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.56 | A2 | 29.728 | 31.066 | 31.276 | 28.983 | 3.418 | 2.728 | 6.054 | 7.116 | 10.927 | 7.313 | 8.985 | 13.660 | 0.080 | 0.127 | 0.245 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.56 | B1 | 31.018 | 31.508 | 31.715 | 29.582 | 3.074 | 2.698 | 5.836 | 7.054 | 11.334 | 7.289 | 8.860 | 13.705 | 0.076 | 0.124 | 0.239 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.56 | B2 | 30.973 | 31.465 | 31.673 | 29.753 | 2.867 | 2.735 | 5.935 | 7.271 | 11.187 | 7.199 | 9.049 | 13.607 | 0.077 | 0.126 | 0.242 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.56 | A21 | 30.925 | 31.053 | 31.908 | 29.330 | 3.019 | 2.563 | 5.891 | 6.908 | 11.203 | 7.228 | 8.749 | 13.716 | 0.079 | 0.130 | 0.243 |
+| 9 | B,A2,A,A,A2,B | 0.032 | 2.56 | A22 | 30.925 | 32.235 | 31.798 | 29.444 | 2.985 | 2.615 | 5.951 | 7.080 | 11.158 | 7.440 | 9.009 | 13.744 | 0.081 | 0.126 | 0.243 |
+| 10 | A,B,A2,A2,B,A | 0.027 | 2.64 | A1 | 31.781 | 31.286 | 32.807 | 29.751 | 3.322 | 2.661 | 5.912 | 7.105 | 11.001 | 7.350 | 9.028 | 13.468 | 0.082 | 0.127 | 0.246 |
+| 10 | A,B,A2,A2,B,A | 0.027 | 2.64 | A2 | 29.448 | 31.692 | 31.454 | 29.264 | 2.985 | 2.626 | 6.133 | 6.985 | 10.996 | 7.472 | 8.935 | 13.871 | 0.081 | 0.126 | 0.247 |
+| 10 | A,B,A2,A2,B,A | 0.027 | 2.64 | B1 | 31.052 | 32.153 | 31.048 | 29.422 | 2.896 | 2.888 | 5.810 | 7.260 | 10.852 | 7.214 | 9.108 | 13.784 | 0.078 | 0.126 | 0.239 |
+| 10 | A,B,A2,A2,B,A | 0.027 | 2.64 | B2 | 30.699 | 31.308 | 31.813 | 29.428 | 3.014 | 2.958 | 5.834 | 7.208 | 10.908 | 7.371 | 8.957 | 13.630 | 0.078 | 0.125 | 0.242 |
+| 10 | A,B,A2,A2,B,A | 0.027 | 2.64 | A21 | 31.511 | 31.504 | 30.898 | 29.355 | 2.823 | 2.762 | 5.863 | 7.085 | 11.514 | 7.296 | 8.909 | 13.774 | 0.079 | 0.126 | 0.245 |
+| 10 | A,B,A2,A2,B,A | 0.027 | 2.64 | A22 | 31.232 | 32.059 | 31.571 | 28.629 | 2.918 | 2.588 | 5.864 | 7.156 | 10.848 | 7.154 | 9.080 | 13.717 | 0.079 | 0.130 | 0.243 |
+| 11 | B,A,A2,A2,A,B | 0.033 | 2.64 | A1 | 31.468 | 31.344 | 31.640 | 29.476 | 3.146 | 2.740 | 5.974 | 7.010 | 10.882 | 7.370 | 8.973 | 13.534 | 0.080 | 0.126 | 0.242 |
+| 11 | B,A,A2,A2,A,B | 0.033 | 2.64 | A2 | 30.323 | 30.877 | 30.873 | 28.405 | 2.939 | 2.602 | 5.794 | 7.268 | 11.070 | 7.099 | 9.151 | 13.672 | 0.082 | 0.127 | 0.243 |
+| 11 | B,A,A2,A2,A,B | 0.033 | 2.64 | B1 | 31.419 | 32.275 | 31.636 | 30.991 | 3.075 | 2.948 | 5.793 | 6.893 | 10.959 | 6.997 | 8.831 | 13.490 | 0.078 | 0.125 | 0.243 |
+| 11 | B,A,A2,A2,A,B | 0.033 | 2.64 | B2 | 32.264 | 32.353 | 32.782 | 30.482 | 3.322 | 2.797 | 5.944 | 7.041 | 11.086 | 7.362 | 8.971 | 13.817 | 0.079 | 0.124 | 0.242 |
+| 11 | B,A,A2,A2,A,B | 0.033 | 2.64 | A21 | 31.297 | 31.782 | 32.280 | 29.145 | 3.271 | 2.491 | 6.032 | 7.094 | 11.383 | 7.459 | 8.833 | 13.918 | 0.081 | 0.127 | 0.245 |
+| 11 | B,A,A2,A2,A,B | 0.033 | 2.64 | A22 | 30.622 | 30.672 | 30.611 | 29.454 | 3.040 | 2.848 | 6.008 | 7.015 | 11.222 | 7.324 | 8.958 | 13.709 | 0.082 | 0.126 | 0.242 |
+| 12 | A2,A,B,B,A,A2 | 0.036 | 2.62 | A1 | 30.174 | 30.182 | 31.031 | 27.631 | 2.944 | 2.509 | 5.700 | 7.182 | 10.993 | 7.121 | 9.060 | 13.514 | 0.077 | 0.126 | 0.241 |
+| 12 | A2,A,B,B,A,A2 | 0.036 | 2.62 | A2 | 31.308 | 31.739 | 31.611 | 29.437 | 3.058 | 2.559 | 5.799 | 7.185 | 11.179 | 7.122 | 8.972 | 13.791 | 0.076 | 0.133 | 0.251 |
+| 12 | A2,A,B,B,A,A2 | 0.036 | 2.62 | B1 | 31.196 | 31.320 | 30.487 | 28.898 | 2.676 | 2.501 | 6.038 | 7.126 | 11.022 | 7.375 | 9.099 | 13.815 | 0.076 | 0.125 | 0.242 |
+| 12 | A2,A,B,B,A,A2 | 0.036 | 2.62 | B2 | 31.136 | 31.638 | 31.193 | 30.211 | 3.068 | 2.546 | 5.985 | 7.169 | 11.028 | 7.352 | 9.082 | 13.824 | 0.079 | 0.126 | 0.244 |
+| 12 | A2,A,B,B,A,A2 | 0.036 | 2.62 | A21 | 33.755 | 33.042 | 34.764 | 31.621 | 3.384 | 2.831 | 5.987 | 7.045 | 10.986 | 7.300 | 8.877 | 13.622 | 0.080 | 0.130 | 0.246 |
+| 12 | A2,A,B,B,A,A2 | 0.036 | 2.62 | A22 | 30.362 | 31.184 | 30.507 | 28.528 | 2.941 | 2.575 | 6.077 | 7.070 | 11.052 | 7.402 | 9.151 | 13.587 | 0.078 | 0.128 | 0.244 |
+| 13 | A2,B,A,A,B,A2 | 0.033 | 2.75 | A1 | 31.802 | 31.372 | 31.650 | 28.725 | 3.033 | 2.654 | 5.911 | 7.183 | 11.009 | 7.300 | 8.952 | 13.793 | 0.081 | 0.127 | 0.244 |
+| 13 | A2,B,A,A,B,A2 | 0.033 | 2.75 | A2 | 30.773 | 31.854 | 32.362 | 30.017 | 3.104 | 2.582 | 5.893 | 7.093 | 10.982 | 7.397 | 8.870 | 13.745 | 0.083 | 0.130 | 0.246 |
+| 13 | A2,B,A,A,B,A2 | 0.033 | 2.75 | B1 | 30.973 | 31.933 | 32.296 | 28.714 | 2.958 | 2.570 | 5.973 | 7.009 | 10.995 | 7.225 | 9.032 | 13.663 | 0.079 | 0.124 | 0.239 |
+| 13 | A2,B,A,A,B,A2 | 0.033 | 2.75 | B2 | 30.436 | 30.428 | 30.828 | 27.744 | 2.798 | 2.300 | 5.815 | 7.242 | 11.034 | 7.316 | 8.865 | 13.699 | 0.078 | 0.125 | 0.240 |
+| 13 | A2,B,A,A,B,A2 | 0.033 | 2.75 | A21 | 31.106 | 31.315 | 31.885 | 29.411 | 3.251 | 2.775 | 6.005 | 7.419 | 11.005 | 7.212 | 9.143 | 13.401 | 0.079 | 0.129 | 0.244 |
+| 13 | A2,B,A,A,B,A2 | 0.033 | 2.75 | A22 | 31.001 | 31.698 | 30.735 | 28.890 | 2.947 | 2.634 | 5.967 | 7.001 | 10.988 | 7.217 | 8.974 | 13.730 | 0.081 | 0.127 | 0.244 |
+| 14 | A,A2,B,B,A2,A | 0.033 | 2.78 | A1 | 31.022 | 31.961 | 32.030 | 29.035 | 3.147 | 2.590 | 5.859 | 7.119 | 11.438 | 7.053 | 8.915 | 13.801 | 0.077 | 0.127 | 0.242 |
+| 14 | A,A2,B,B,A2,A | 0.033 | 2.78 | A2 | 30.665 | 31.047 | 30.356 | 28.550 | 2.958 | 2.734 | 5.981 | 7.184 | 10.974 | 7.631 | 8.992 | 13.426 | 0.081 | 0.128 | 0.244 |
+| 14 | A,A2,B,B,A2,A | 0.033 | 2.78 | B1 | 30.240 | 30.030 | 31.171 | 28.383 | 3.028 | 2.700 | 5.737 | 7.074 | 11.238 | 7.190 | 9.092 | 13.893 | 0.076 | 0.127 | 0.241 |
+| 14 | A,A2,B,B,A2,A | 0.033 | 2.78 | B2 | 31.304 | 31.549 | 30.943 | 29.048 | 2.780 | 2.634 | 5.989 | 7.065 | 11.395 | 7.176 | 9.003 | 14.052 | 0.078 | 0.126 | 0.244 |
+| 14 | A,A2,B,B,A2,A | 0.033 | 2.78 | A21 | 30.903 | 31.738 | 31.999 | 28.814 | 3.120 | 2.727 | 5.999 | 7.012 | 11.298 | 7.463 | 8.902 | 13.791 | 0.079 | 0.126 | 0.243 |
+| 14 | A,A2,B,B,A2,A | 0.033 | 2.78 | A22 | 31.425 | 31.592 | 32.176 | 29.970 | 3.151 | 2.747 | 5.896 | 6.964 | 10.886 | 7.231 | 8.968 | 13.597 | 0.081 | 0.125 | 0.242 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.87 | A1 | 30.580 | 31.796 | 31.115 | 29.390 | 3.017 | 2.656 | 5.941 | 6.857 | 11.179 | 7.231 | 8.861 | 14.038 | 0.077 | 0.125 | 0.243 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.87 | A2 | 30.910 | 31.466 | 30.692 | 28.651 | 2.754 | 2.588 | 5.720 | 7.242 | 10.966 | 6.963 | 9.031 | 13.791 | 0.078 | 0.128 | 0.242 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.87 | B1 | 31.114 | 31.982 | 31.815 | 29.428 | 2.904 | 2.651 | 6.017 | 7.275 | 11.106 | 7.216 | 8.967 | 13.840 | 0.078 | 0.126 | 0.241 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.87 | B2 | 30.798 | 31.599 | 31.484 | 29.549 | 2.888 | 2.658 | 5.985 | 7.059 | 11.065 | 7.358 | 8.895 | 13.727 | 0.079 | 0.123 | 0.239 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.87 | A21 | 31.196 | 31.805 | 31.302 | 28.869 | 2.828 | 2.632 | 5.874 | 7.181 | 11.120 | 7.357 | 8.986 | 13.910 | 0.077 | 0.126 | 0.245 |
+| 15 | B,A2,A,A,A2,B | 0.039 | 2.87 | A22 | 30.762 | 30.572 | 31.236 | 28.986 | 2.769 | 2.588 | 5.985 | 6.990 | 11.032 | 7.293 | 8.871 | 13.449 | 0.080 | 0.125 | 0.245 |
+| 16 | A,B,A2,A2,B,A | 0.029 | 2.87 | A1 | 31.840 | 31.143 | 30.886 | 29.246 | 3.107 | 2.605 | 5.520 | 7.102 | 10.829 | 7.084 | 8.970 | 13.517 | 0.077 | 0.127 | 0.243 |
+| 16 | A,B,A2,A2,B,A | 0.029 | 2.87 | A2 | 29.905 | 30.480 | 29.507 | 29.224 | 2.925 | 2.958 | 5.937 | 7.035 | 11.141 | 7.199 | 9.032 | 14.250 | 0.082 | 0.130 | 0.246 |
+| 16 | A,B,A2,A2,B,A | 0.029 | 2.87 | B1 | 31.992 | 31.054 | 31.845 | 27.864 | 3.134 | 2.417 | 5.979 | 7.176 | 10.912 | 7.254 | 8.947 | 13.511 | 0.080 | 0.125 | 0.239 |
+| 16 | A,B,A2,A2,B,A | 0.029 | 2.87 | B2 | 30.835 | 31.359 | 31.142 | 28.603 | 3.079 | 2.505 | 5.943 | 7.105 | 11.874 | 7.222 | 8.966 | 14.104 | 0.081 | 0.125 | 0.240 |
+| 16 | A,B,A2,A2,B,A | 0.029 | 2.87 | A21 | 31.046 | 31.230 | 31.097 | 28.533 | 2.748 | 2.294 | 5.896 | 7.214 | 10.980 | 6.942 | 9.053 | 13.721 | 0.080 | 0.130 | 0.241 |
+| 16 | A,B,A2,A2,B,A | 0.029 | 2.87 | A22 | 31.154 | 31.184 | 32.010 | 28.102 | 3.119 | 2.724 | 5.988 | 7.325 | 11.008 | 7.459 | 8.946 | 13.750 | 0.079 | 0.127 | 0.241 |
+| 17 | B,A,A2,A2,A,B | 0.034 | 2.76 | A1 | 31.182 | 31.520 | 31.157 | 28.373 | 2.973 | 2.610 | 5.882 | 6.873 | 11.248 | 7.375 | 8.861 | 13.698 | 0.080 | 0.128 | 0.244 |
+| 17 | B,A,A2,A2,A,B | 0.034 | 2.76 | A2 | 31.827 | 31.816 | 32.241 | 29.570 | 3.213 | 2.642 | 5.862 | 6.976 | 11.116 | 7.031 | 9.024 | 13.691 | 0.080 | 0.126 | 0.245 |
+| 17 | B,A,A2,A2,A,B | 0.034 | 2.76 | B1 | 31.309 | 31.637 | 31.485 | 29.190 | 2.936 | 2.575 | 6.136 | 7.211 | 11.198 | 7.512 | 9.044 | 13.921 | 0.079 | 0.124 | 0.243 |
+| 17 | B,A,A2,A2,A,B | 0.034 | 2.76 | B2 | 31.357 | 31.553 | 31.369 | 29.201 | 2.945 | 2.734 | 6.087 | 6.988 | 11.426 | 7.263 | 8.870 | 13.591 | 0.076 | 0.125 | 0.245 |
+| 17 | B,A,A2,A2,A,B | 0.034 | 2.76 | A21 | 30.432 | 30.916 | 30.890 | 29.883 | 2.912 | 2.745 | 6.010 | 7.233 | 11.284 | 7.265 | 9.014 | 13.771 | 0.079 | 0.126 | 0.243 |
+| 17 | B,A,A2,A2,A,B | 0.034 | 2.76 | A22 | 30.841 | 31.191 | 31.780 | 29.102 | 3.060 | 2.828 | 5.617 | 7.144 | 11.195 | 7.170 | 8.901 | 13.658 | 0.077 | 0.126 | 0.246 |
+| 18 | A2,A,B,B,A,A2 | 0.032 | 2.93 | A1 | 30.127 | 30.947 | 30.688 | 28.960 | 2.958 | 2.649 | 5.950 | 6.999 | 11.908 | 7.240 | 9.017 | 13.908 | 0.078 | 0.127 | 0.243 |
+| 18 | A2,A,B,B,A,A2 | 0.032 | 2.93 | A2 | 31.232 | 31.537 | 31.171 | 29.071 | 2.955 | 2.530 | 5.815 | 6.932 | 11.119 | 7.113 | 9.014 | 13.883 | 0.077 | 0.127 | 0.243 |
+| 18 | A2,A,B,B,A,A2 | 0.032 | 2.93 | B1 | 30.892 | 31.569 | 30.949 | 29.471 | 2.924 | 2.660 | 5.847 | 6.961 | 11.006 | 7.133 | 8.899 | 13.554 | 0.076 | 0.124 | 0.241 |
+| 18 | A2,A,B,B,A,A2 | 0.032 | 2.93 | B2 | 30.626 | 31.445 | 31.374 | 28.959 | 3.080 | 2.534 | 6.068 | 6.998 | 11.170 | 7.338 | 8.963 | 13.928 | 0.084 | 0.126 | 0.240 |
+| 18 | A2,A,B,B,A,A2 | 0.032 | 2.93 | A21 | 31.063 | 31.883 | 31.648 | 29.757 | 2.950 | 2.932 | 5.821 | 7.222 | 11.488 | 6.966 | 8.923 | 14.037 | 0.080 | 0.125 | 0.242 |
+| 18 | A2,A,B,B,A,A2 | 0.032 | 2.93 | A22 | 31.277 | 30.881 | 31.929 | 28.638 | 2.983 | 2.609 | 5.789 | 7.183 | 11.026 | 7.202 | 9.096 | 13.826 | 0.081 | 0.130 | 0.244 |
+| 19 | A2,B,A,A,B,A2 | 0.027 | 2.93 | A1 | 30.851 | 32.175 | 31.701 | 28.969 | 3.031 | 2.562 | 6.022 | 7.049 | 10.886 | 7.378 | 8.920 | 13.526 | 0.077 | 0.126 | 0.243 |
+| 19 | A2,B,A,A,B,A2 | 0.027 | 2.93 | A2 | 30.742 | 31.325 | 30.951 | 28.978 | 2.928 | 2.636 | 5.947 | 6.971 | 10.972 | 7.388 | 8.896 | 13.283 | 0.080 | 0.125 | 0.242 |
+| 19 | A2,B,A,A,B,A2 | 0.027 | 2.93 | B1 | 30.343 | 30.394 | 30.369 | 28.154 | 3.052 | 2.427 | 5.907 | 6.950 | 10.999 | 7.178 | 8.732 | 13.681 | 0.078 | 0.125 | 0.240 |
+| 19 | A2,B,A,A,B,A2 | 0.027 | 2.93 | B2 | 31.167 | 31.008 | 32.321 | 28.477 | 3.188 | 2.611 | 6.012 | 7.054 | 11.466 | 7.355 | 8.963 | 13.816 | 0.077 | 0.127 | 0.240 |
+| 19 | A2,B,A,A,B,A2 | 0.027 | 2.93 | A21 | 30.222 | 31.732 | 31.688 | 29.567 | 3.075 | 2.755 | 5.724 | 6.996 | 10.940 | 6.938 | 8.961 | 13.688 | 0.076 | 0.126 | 0.242 |
+| 19 | A2,B,A,A,B,A2 | 0.027 | 2.93 | A22 | 31.912 | 31.752 | 30.758 | 29.262 | 2.805 | 2.624 | 6.058 | 7.191 | 10.947 | 7.396 | 9.038 | 13.666 | 0.081 | 0.125 | 0.245 |
+| 20 | A,A2,B,B,A2,A | 0.030 | 2.81 | A1 | 36.271 | 35.860 | 36.272 | 33.350 | 3.402 | 2.963 | 5.788 | 7.076 | 11.307 | 6.978 | 9.004 | 13.841 | 0.081 | 0.127 | 0.241 |
+| 20 | A,A2,B,B,A2,A | 0.030 | 2.81 | A2 | 31.014 | 30.102 | 31.684 | 30.458 | 3.098 | 2.879 | 5.792 | 6.976 | 11.120 | 7.239 | 8.991 | 13.556 | 0.077 | 0.126 | 0.240 |
+| 20 | A,A2,B,B,A2,A | 0.030 | 2.81 | B1 | 30.930 | 32.044 | 31.440 | 29.372 | 2.802 | 2.730 | 5.835 | 7.285 | 11.060 | 7.266 | 9.334 | 13.594 | 0.077 | 0.126 | 0.241 |
+| 20 | A,A2,B,B,A2,A | 0.030 | 2.81 | B2 | 31.866 | 31.634 | 31.658 | 28.860 | 2.997 | 2.491 | 5.606 | 7.103 | 11.182 | 7.284 | 9.097 | 13.828 | 0.078 | 0.127 | 0.239 |
+| 20 | A,A2,B,B,A2,A | 0.030 | 2.81 | A21 | 30.773 | 30.724 | 31.164 | 29.847 | 2.793 | 2.742 | 5.558 | 7.136 | 11.037 | 6.913 | 8.999 | 13.598 | 0.083 | 0.128 | 0.246 |
+| 20 | A,A2,B,B,A2,A | 0.030 | 2.81 | A22 | 30.754 | 31.784 | 31.853 | 28.704 | 3.174 | 2.486 | 5.946 | 7.161 | 11.137 | 7.337 | 8.907 | 13.733 | 0.080 | 0.127 | 0.244 |
+| 21 | B,A2,A,A,A2,B | 0.037 | 2.81 | A1 | 30.946 | 31.931 | 32.051 | 28.756 | 3.170 | 2.579 | 5.699 | 7.068 | 10.954 | 7.144 | 8.939 | 13.593 | 0.076 | 0.125 | 0.242 |
+| 21 | B,A2,A,A,A2,B | 0.037 | 2.81 | A2 | 31.480 | 31.534 | 31.000 | 29.177 | 2.970 | 2.678 | 5.755 | 7.053 | 11.310 | 7.260 | 8.887 | 13.774 | 0.077 | 0.128 | 0.244 |
+| 21 | B,A2,A,A,A2,B | 0.037 | 2.81 | B1 | 29.939 | 30.975 | 30.644 | 29.357 | 2.733 | 2.549 | 5.885 | 7.163 | 11.113 | 7.249 | 9.139 | 13.730 | 0.082 | 0.127 | 0.241 |
+| 21 | B,A2,A,A,A2,B | 0.037 | 2.81 | B2 | 31.515 | 31.222 | 30.873 | 29.359 | 2.953 | 2.489 | 5.846 | 7.253 | 10.943 | 7.280 | 9.159 | 13.657 | 0.079 | 0.126 | 0.240 |
+| 21 | B,A2,A,A,A2,B | 0.037 | 2.81 | A21 | 30.779 | 31.341 | 31.058 | 29.891 | 2.840 | 2.627 | 6.131 | 7.098 | 11.005 | 7.544 | 8.951 | 13.846 | 0.079 | 0.126 | 0.247 |
+| 21 | B,A2,A,A,A2,B | 0.037 | 2.81 | A22 | 30.907 | 31.516 | 31.537 | 29.816 | 2.899 | 2.577 | 5.865 | 7.076 | 11.048 | 7.200 | 8.974 | 13.320 | 0.077 | 0.128 | 0.248 |
+| 22 | A,B,A2,A2,B,A | 0.036 | 3.13 | A1 | 30.285 | 31.030 | 31.385 | 28.303 | 3.073 | 2.555 | 5.890 | 7.065 | 10.971 | 7.231 | 8.843 | 13.586 | 0.078 | 0.125 | 0.241 |
+| 22 | A,B,A2,A2,B,A | 0.036 | 3.13 | A2 | 31.833 | 32.432 | 32.278 | 29.610 | 3.447 | 2.691 | 5.796 | 7.099 | 11.005 | 7.102 | 8.908 | 13.605 | 0.079 | 0.128 | 0.247 |
+| 22 | A,B,A2,A2,B,A | 0.036 | 3.13 | B1 | 31.366 | 32.100 | 31.915 | 29.428 | 2.996 | 2.778 | 6.067 | 7.016 | 10.801 | 7.330 | 8.967 | 13.857 | 0.077 | 0.125 | 0.242 |
+| 22 | A,B,A2,A2,B,A | 0.036 | 3.13 | B2 | 31.200 | 32.159 | 30.986 | 29.251 | 2.758 | 2.711 | 6.126 | 7.210 | 10.992 | 7.449 | 8.954 | 13.783 | 0.082 | 0.126 | 0.241 |
+| 22 | A,B,A2,A2,B,A | 0.036 | 3.13 | A21 | 30.650 | 31.314 | 32.043 | 28.649 | 3.085 | 2.453 | 5.897 | 7.175 | 11.083 | 7.340 | 9.141 | 13.529 | 0.079 | 0.126 | 0.241 |
+| 22 | A,B,A2,A2,B,A | 0.036 | 3.13 | A22 | 31.870 | 32.284 | 31.597 | 28.803 | 2.888 | 2.629 | 5.801 | 7.220 | 10.746 | 7.017 | 8.956 | 13.261 | 0.076 | 0.126 | 0.240 |
+| 23 | B,A,A2,A2,A,B | 0.034 | 3.13 | A1 | 31.531 | 32.429 | 33.102 | 31.183 | 3.374 | 3.003 | 5.901 | 6.920 | 11.368 | 7.359 | 8.778 | 13.904 | 0.081 | 0.126 | 0.241 |
+| 23 | B,A,A2,A2,A,B | 0.034 | 3.13 | A2 | 30.733 | 31.391 | 31.535 | 29.061 | 3.122 | 2.605 | 5.924 | 7.356 | 11.572 | 7.339 | 8.959 | 13.760 | 0.078 | 0.126 | 0.249 |
+| 23 | B,A,A2,A2,A,B | 0.034 | 3.13 | B1 | 32.254 | 32.258 | 31.660 | 30.216 | 2.835 | 2.728 | 6.046 | 7.147 | 11.302 | 7.486 | 9.048 | 13.912 | 0.081 | 0.127 | 0.241 |
+| 23 | B,A,A2,A2,A,B | 0.034 | 3.13 | B2 | 30.912 | 32.330 | 32.319 | 30.171 | 3.011 | 2.961 | 6.114 | 7.211 | 11.058 | 7.385 | 8.972 | 13.714 | 0.080 | 0.126 | 0.238 |
+| 23 | B,A,A2,A2,A,B | 0.034 | 3.13 | A21 | 30.078 | 31.524 | 31.327 | 28.287 | 3.052 | 2.521 | 5.886 | 7.361 | 11.221 | 7.200 | 9.207 | 13.710 | 0.078 | 0.126 | 0.246 |
+| 23 | B,A,A2,A2,A,B | 0.034 | 3.13 | A22 | 30.937 | 31.029 | 31.259 | 29.323 | 2.722 | 2.602 | 5.963 | 7.091 | 11.361 | 7.204 | 8.799 | 13.705 | 0.084 | 0.128 | 0.243 |
+
+## Lượt bỏ `path-b9-off2`: bảng tải (`parse.py --rows`, hai dòng đầu và bảng vòng)
+
+24 vòng đủ 6 lần chạy (2 A, 2 B, 2 A2); vòng nhiễm: hai lần cùng loại chênh > 3 % (theo số đo) hoặc tải_ngoài >= 1.0 lõi (loadavg thô chỉ báo cáo)
+Vòng tải_ngoài >= 1.0 (loại mọi số đo): 2/24 (14, 15)
+
+| vòng | tải_ngoài (lõi) | loadavg thô | Δt s | CPU bench (lõi) | busy (lõi) | loại vì tải |
+|---:|---:|---:|---:|---:|---:|---|
+| 0 | 0.031 | 2.38 | 160.8 | 2.487 | 2.518 | không |
+| 1 | 0.034 | 2.38 | 160.9 | 2.489 | 2.523 | không |
+| 2 | 0.040 | 2.34 | 160.2 | 2.497 | 2.537 | không |
+| 3 | 0.039 | 2.80 | 161.0 | 2.488 | 2.526 | không |
+| 4 | 0.030 | 3.06 | 159.8 | 2.497 | 2.527 | không |
+| 5 | 0.042 | 3.06 | 160.6 | 2.491 | 2.534 | không |
+| 6 | 0.037 | 2.66 | 160.9 | 2.490 | 2.527 | không |
+| 7 | 0.029 | 2.66 | 159.6 | 2.495 | 2.524 | không |
+| 8 | 0.066 | 2.58 | 160.8 | 2.495 | 2.561 | không |
+| 9 | 0.059 | 2.86 | 161.8 | 2.485 | 2.545 | không |
+| 10 | 0.037 | 2.86 | 160.0 | 2.492 | 2.529 | không |
+| 11 | 0.047 | 2.71 | 160.4 | 2.492 | 2.539 | không |
+| 12 | 0.033 | 2.98 | 159.9 | 2.496 | 2.529 | không |
+| 13 | 0.184 | 2.98 | 161.3 | 2.487 | 2.671 | không |
+| 14 | 6.018 | 8.47 | 173.6 | 2.497 | 8.516 | có |
+| 15 | 3.029 | 8.47 | 167.2 | 2.491 | 5.521 | có |
+| 16 | 0.038 | 4.22 | 160.3 | 2.489 | 2.526 | không |
+| 17 | 0.040 | 2.77 | 160.5 | 2.493 | 2.533 | không |
+| 18 | 0.039 | 2.96 | 159.7 | 2.493 | 2.532 | không |
+| 19 | 0.029 | 2.96 | 159.9 | 2.490 | 2.519 | không |
+| 20 | 0.033 | 2.77 | 160.2 | 2.491 | 2.524 | không |
+| 21 | 0.030 | 2.54 | 159.9 | 2.495 | 2.525 | không |
+| 22 | 0.033 | 2.75 | 161.2 | 2.490 | 2.523 | không |
+| 23 | 0.028 | 2.88 | 159.5 | 2.496 | 2.524 | không |
