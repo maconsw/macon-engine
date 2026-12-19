@@ -17,10 +17,12 @@
 //!    trung bình Linear của các mẫu, mã hoá 8 bit.
 //! 6. **Khoảng trộn** (6.1): hai lượt nữa với ngưỡng làm tròn dời `−ε_q` (`lo`) và `+ε_q` (`hi`) ở mỗi lần lưu.
 //!    `ε_q` RGB = [`EPS_Q_RGB`] (b0 đo 0,3997 trên llvmpipe); alpha = [`EPS_Q_ALPHA`].
-//! 7. **Mẫu không chắc** (3.14): đỉnh không chắc khi một toạ độ cách điểm giữa hai nút snap ít hơn
-//!    `δ = 2^−22 × max(|x|, |y|, W, H)` px; mẫu không chắc khi cách một **cạnh biên** có đầu mút không chắc ít hơn
-//!    `r = √2 × 2^−b × ⌊1 + δ / 2^−b⌋` px. Cạnh trong = cặp chỉ số thuộc đúng hai tam giác không suy biến mà hai đỉnh còn lại
-//!    nằm ở hai phía khác nhau, khác 0; mọi cạnh khác là cạnh biên ([`EdgeKind`]).
+//! 7. **Mẫu không chắc** (3.14): đỉnh gốc không chắc khi một toạ độ cách điểm giữa hai nút snap ít hơn
+//!    `δ = 2^−22 × max(|x|, |y|, W, H)` px; đỉnh mới của phép cắt ([`Clipping::Exact`]) dùng cận riêng
+//!    `δ_cắt = 2^−19 × M` ([`CLIP_SLACK`], `M` gồm cả toạ độ hai đỉnh cha); mẫu không chắc khi cách một **cạnh biên** có
+//!    đầu mút không chắc ít hơn `r = √2 × 2^−b × ⌊1 + δ / 2^−b⌋` px (`δ_cắt` thay `δ` ở đỉnh mới). Cạnh trong = cặp chỉ số
+//!    thuộc đúng hai tam giác không suy biến mà hai đỉnh còn lại nằm ở hai phía khác nhau, khác 0; mọi cạnh khác là cạnh
+//!    biên ([`EdgeKind`]).
 //!
 //! # Tiền đề
 //! Tham chiếu chỉ đúng trên adapter có đủ bốn điều (3.14): bốn mẫu ở vị trí chuẩn, snap `1/2^b` gần nhất, một luật hoà cố
@@ -526,6 +528,11 @@ pub(crate) enum Clipping {
 /// `out + …` (1), rồi `× W/2` và `+ W/2` (2): lệch so với giao điểm chính xác ≤ `6u·|in − out| + 3u·M ≤ 15u·M` px với
 /// `u = 2^−24` và `M = max(|toạ độ| của hai đỉnh cha và đỉnh mới, W, H)` (vì `|in − out| ≤ 2M`); `15u < 2^−20`, nhân 2
 /// dự phòng như `δ` của đỉnh gốc.
+///
+/// Cận này lớn hơn `δ = 2^−22 × M` của đỉnh gốc 8 lần, và `M` gồm cả toạ độ đỉnh cha (ngoài đích). Vì vậy miền chính xác
+/// của đỉnh gốc (mọi toạ độ và cỡ đích `≤ 2^13` px ⇒ `δ ≤ 2^−9` px, đỉnh trên lưới 1/4 px luôn chắc, `r = √2` nút) **không**
+/// áp cho đỉnh mới: ở `M = 2^13` px, `δ_cắt = 2^−6` px = 4 nút và `r = 5√2` nút; đỉnh mới không nằm trên lưới nên không có
+/// bảo đảm "luôn chắc" nào (review pathb7-r2).
 pub(crate) const CLIP_SLACK: f64 = 1.0 / (1u64 << 19) as f64;
 
 /// Mặt cắt `(a, b)`: điểm NDC `(x, y)` (w = 1) ở trong khi `a·x + b·y + 1 ≥ 0`.

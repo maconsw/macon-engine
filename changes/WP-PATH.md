@@ -619,7 +619,9 @@ impl PathPrimitive {
   px, `u = 2^−24`, `M = max(|toạ độ| của hai đỉnh cha và đỉnh mới, W, H)`; nhân 2 dự phòng: `δ_cắt = 2^−19 × M`
   (`path_ref::CLIP_SLACK`). Đỉnh mới không chắc khi cách điểm giữa hai nút ít hơn `δ_cắt`, rồi như mọi đỉnh không chắc. Cận
   này tỉ lệ với toạ độ đỉnh cha: ≈ 0,12 nút khi `M` = 256 px, ≈ 0,5 nút ở 1.000 px, ≈ 5 nút ở 10.000 px (khi đó mọi mẫu mà hai
-  mô hình khác nhau đều không chắc, nên phép dò dừng ở 1.000 px).
+  mô hình khác nhau đều không chắc, nên phép dò dừng ở 1.000 px). `δ_cắt` lớn hơn `δ` của đỉnh gốc 8 lần ở cùng `M`, và `M`
+  gồm cả đỉnh cha ngoài đích: miền chính xác dưới đây (`δ ≤ 2^−9`, đỉnh trên lưới luôn chắc, `r = √2 × 2^−b`) chỉ nói về đỉnh
+  gốc (b7 fix3).
 - **Mẫu không chắc** (thay ε): GPU đổi NDC `f32` về pixel bằng `f32`, lệch so với `f64` tối đa
   `δ(v) = 2^−22 × max(|x_v|, |y_v|, W, H)` px (hai phép làm tròn `f32`, mỗi phép ≤ `2^−24 × max(|x|, W)`, nhân 2 dự phòng).
   Toạ độ đỉnh **không chắc** khi cách điểm giữa hai nút snap < `δ(v)` (GPU có thể snap sang nút bên kia). Đỉnh trên lưới
@@ -649,10 +651,12 @@ impl PathPrimitive {
   không chắc, X4 0,474 %, Off 0,484 %. Trần cũ (pixel có mẫu cách cạnh < 2/256 px, trên pixel mép) **không khả thi cả với
   ảnh đúng**: mô hình 2.4 cho 6,51 % pixel mép 16 điểm bị loại ở X4 (4,90 % mọi pixel bị cắt), 1,19 % ở Off; và một cạnh
   đứng tại `x = k + 0,5` loại 100 % pixel dọc cạnh ở Off.
-- **Miền chính xác** (ghi rustdoc, như gradient): mọi đỉnh và cỡ đích `≤ 2^13` px ⇒ `δ ≤ 2^−9` (đỉnh trên lưới vẫn chắc chắn vì phép so là `<`), `r = √2 × 2^−b`, GPU khớp
-  tham chiếu theo G-1/G-2 ở mọi pixel trừ pixel có mẫu không chắc; tỉ lệ pixel bị loại phụ thuộc hình, không có cận chung. Ngoài
-  miền: `r` lớn dần, ảnh hữu hạn,
-  không panic; test ngoài miền chỉ kiểm hữu hạn và bộ đếm, không kiểm G-1.
+- **Miền chính xác** (ghi rustdoc, như gradient): mọi đỉnh và cỡ đích `≤ 2^13` px ⇒ với **đỉnh gốc** `δ ≤ 2^−9` (đỉnh trên
+  lưới vẫn chắc chắn vì phép so là `<`), `r = √2 × 2^−b`. **Đỉnh mới của phép cắt** (`Clipping::Exact`, b7 fix3 tách riêng):
+  `δ_cắt = 2^−19 × M` với `M` gồm hai đỉnh cha, nên ở `M = 2^13` px `δ_cắt = 2^−6` px = 4 nút và `r = √2 × ⌊1 + 4⌋ = 5√2`
+  nút; đỉnh mới không nằm trên lưới nên không có bảo đảm "luôn chắc" (rustdoc `path_ref::CLIP_SLACK`). Trong miền, GPU khớp
+  tham chiếu theo G-1/G-2 ở mọi pixel trừ pixel có mẫu không chắc; tỉ lệ pixel bị loại phụ thuộc hình, không có cận chung.
+  Ngoài miền: `r` lớn dần, ảnh hữu hạn, không panic; test ngoài miền chỉ kiểm hữu hạn và bộ đếm, không kiểm G-1.
 - **Ca bắt buộc** (b1 CPU, b3 `Off`, b5 `X4`): `edge_through_a_standard_sample` (cạnh `(0,0)–(24,8)` px: qua mẫu `(6,2)/16`
   mỗi 3 px), `diagonal_through_pixel_centres` (tam giác `(0,0) (40,40) (0,40)` ở 1x: cạnh chéo qua mọi tâm `(k+½, k+½)`),
   `vertical_edges_through_pixel_centres` (hình chữ nhật dp `x ∈ [1, 21]` ở 1,5x: cạnh `x = 1,5` và `31,5` qua mọi tâm của
