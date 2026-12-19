@@ -4080,6 +4080,55 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     **32 ignored** (như b9 fix1). 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`,
     15 `SKIPPED-CAPABILITY`, 34 dòng `error` (17 doctest `compile fail`, cả 17 `ok`): như b9 fix1. Dòng `check_user_docs: 1
     vi phạm` giữa đầu ra là của test `tools` (dữ liệu giả), lượt kiểm thật in `OK`. Commit này (chỉ tài liệu) ghi sau gate.
+- 2026-12-20, **b9 fix3: vòng sửa sau Codex `pathb9-r3`, thiết kế lại phần kiểm chứng** (1 chặn, 6 nên sửa, 3 nhỏ; cùng
+  lớp lỗi với r1 và r2: kit hay parser nhận dữ liệu không hợp lệ rồi kết luận sai). Mã sản phẩm, `Cargo.*`, `.github`,
+  golden không đổi (`git diff c206c01 -- crates/macon-engine/src Cargo.toml Cargo.lock .github` rỗng), không dòng `pub`
+  mới; đăng ký 7.1, ngưỡng và quy tắc kết luận không đổi. **Không đo thêm.**
+  - **Vì sao thiết kế lại.** Đây là vòng thứ ba của cùng một lớp lỗi. r1 vá từng chỗ; r2 thêm bảng ràng buộc chéo, mỗi ô
+    một đột biến. Cả hai chỉ khoá đúng ca mà người viết nghĩ ra, nên mỗi vòng review lại tìm ra ca mới. Fix3 thêm một
+    lớp kiểm không do người chọn ca (`test_property.py`):
+    - bộ sinh log hợp lệ có đáp án biết trước, sinh ở dạng cấu trúc rồi mới in ra văn bản;
+    - mô hình tham chiếu viết lại độc lập từ 7.1/7.3 và bảng ràng buộc chéo, không gọi mã parser;
+    - đột biến hoá tự động, mỗi lần MỘT biến đổi (văn bản, trường, hai lượt), cộng lượt quét có hệ thống mọi lớp
+      trường với giá trị đúng kiểu gần giá trị cũ;
+    - định luật: (a) từ chối, (b) không tốt hơn gốc ở mọi hàng, (c) đúng kết luận gốc cho trường vô nghĩa; không lỗi nội
+      bộ. Hai danh sách khai tường minh, mỗi mục có lý do, chờ PM duyệt: `MEANINGLESS` (25 trường chỉ báo số hay không
+      dùng) và `LEGIT_BETTER` (8: bộ lọc nhiễu 7.3 của 7 số đo `render` ABBA; giá trị đầu của cột cây bench ở ảnh chụp
+      start vòng đầu, không có mốc trước).
+  - **Phần A, 10 mục của Codex: cả 10 ĐÚNG**, không mục nào bác; mỗi mục test đỏ trên mã cũ, xanh sau sửa. 1 `prepare.sh`
+    từ chối thư mục ra rỗng, tương đối, `/`, trong repo, đã có, cha chưa có, trước mọi lệnh git; tạo bằng `mkdir` không
+    `-p`; `rm -rf` chỉ dưới thư mục đã kiểm (`b01cd55`). 2 số học hữu tỉ chính xác ở mọi phép so với ngưỡng (`00b9ae5`).
+    3 từ chối cùng một lượt truyền hai lần: cùng tệp, bản chép, cùng ảnh chụp start đầu [run.distinct] (`4f03d92`).
+    4 dòng kết thúc theo từng nhóm probe [probe.order] (`0f13b06`). 5 tính nhất quán của probe trước hàng `miss`; probe
+    lệch không xác nhận gì (`fc99409`). 6, 7 `run.sh` phân loại tiến trình theo tên chương trình từ `/proc`, không in dòng
+    lệnh (`42fc9dc`). 8 `reps` lẻ ⇒ `ns_median` nguyên [tess.median, acount.median] (`3d4c55d`). 9 số tải của lượt dùng
+    (`7b9b610`). 10 dòng máy đọc trong khối mã sau bảng, ở mọi chế độ và trong `WP-PATH-perf.md` (`c9fcb0e`, `372250e`).
+  - **Phần B, kết quả** (seed `20261220`, in ra; seed 1, 2, 3 cũng sạch): parser = mô hình trên 350 log ABBA và 350 log
+    `path`; 4.116 biến đổi (ABBA 1.085, `path` 1.220, quét `path` 1.811 trên 119 lớp trường), 0 vi phạm sau sửa.
+    **Lỗi mới định luật tìm thấy: 2, đã sửa cả 2**:
+    - dòng đầu phần ABBA nhân đôi vẫn mã 0 ⇒ `[abba.sections]` (`3faa18a`);
+    - ảnh chụp hỏng mà đúng dạng làm kết luận TỐT LÊN (`CLK_TCK=1e30`, cột cây bench về 0, uptime lùi) ⇒ bốn ô E
+      `[snap.clk]` (`CLK_TCK` = 100), `[snap.tree]` (Δcây ≤ Δbusy), `[snap.order]` (không lùi giữa hai vòng),
+      `[snap.cpus]` (số CPU suy ra gần cùng một số nguyên ở mọi vòng) (`a544e93`).
+
+    Bảng ràng buộc chéo: 64 ô (49 E, 10 D, 3 I, 2 V).
+  - **Tái tạo lỗi cũ ⇒ định luật đỏ.** 19 lỗi của r1, r2, r3 (r1.1 tính hai lỗi) (mục 2, 3, 4, 5, 8) và 2 lỗi mới, mỗi lỗi dựng lại trong một bản
+    chép `parse.py` ngoài repo, chạy cả `test_property.py` với `WP_PATH_PARSE`: mọi bản đều ĐỎ (bảng:
+    `WP-PATH-perf.md`, mục "b9 fix3"). Một ngoại lệ có lý do: riêng phần "`main` không bắt mọi ngoại lệ" của r1.7 không
+    quan sát được khi đứng riêng (parser hiện tại không còn lỗi nội bộ nào để bắt); lỗi gốc đầy đủ (`CLK_TCK` 0 không
+    kiểm và không bắt) thì đỏ. Lượt đầu, r2.1 (cận I-P9) và r2.7 (`tess` `err` có số đỉnh) KHÔNG đỏ, vì đột biến ngẫu
+    nhiên hiếm khi chạm hai trường đó. Đây là lỗ hổng của chính lớp kiểm; đã vá bằng lượt quét có hệ thống (`4346723`),
+    sau đó cả hai đỏ.
+  - **Đọc lại log cũ bằng parser cuối**: `pfix1` + `pfix2` (`--fix1-log`) mã 0, 6 hàng **ĐẠT**, `create_buffer_init`
+    **BÁO SỐ**; ABBA `off1` + `off2b` CHƯA ĐỦ DỮ LIỆU; `auto1` CHƯA ĐỦ DỮ LIỆU; thước đo PASS. **KHÔNG ĐỔI**: mọi dòng máy
+    đọc giống hệt parser ở `c206c01`. Luật ảnh chụp mới thoả trên log thật (`CLK_TCK` 100, số CPU suy ra 27,915..27,982).
+  - **Gate cuối** (ở `4346723`): `pathb9f3-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`): `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` với `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, `check_boundaries.py`, unittest `tools`, unittest kit `WP-PATH-perf` (gồm `test_property.py`), CODEMAP `--check`, `check_user_docs.py`, wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`, không lọc qua `tail` hay `grep`. 37 nhóm
+    test: **1.590 qua**, 0 đỏ, **32 ignored** (như b9 fix2); unittest `tools` 282 OK, unittest kit 213 OK. 0 dòng `FAILED`,
+    `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`, 15 `SKIPPED-CAPABILITY` như b9 fix2. Commit này
+    (chỉ tài liệu) ghi sau gate.
+  - **Commit** (nhánh `feat/wp-path-b9`, không push): `b01cd55`, `00b9ae5`, `4f03d92`, `0f13b06`, `fc99409`, `42fc9dc`,
+    `3d4c55d`, `c9fcb0e`, `372250e`, `7b9b610` (phần A); `3faa18a`, `a544e93`, `dbfb626`, `4346723` (phần B); và commit
+    tài liệu này.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

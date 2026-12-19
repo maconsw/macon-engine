@@ -15,6 +15,10 @@ thước đo không bị ảnh hưởng.
 trên (gauge, `off1`, `off2b`, `auto1`, `pfix1`, `pfix2`) đọc lại bằng parser cuối ra cùng kết luận; cách đọc log cũ ở mục
 "b9 fix2" trước phần số thô.
 
+**b9 fix3 (2026-12-20).** Không đo thêm. Phần kiểm chứng của kit được thiết kế lại: mô hình tham chiếu viết độc lập và
+đột biến hoá tự động (`test_property.py`). Đọc lại mọi lượt trên bằng parser cuối: kết luận không đổi. Chi tiết ở mục
+"b9 fix3" trước phần số thô.
+
 - **Cây ABBA, kiểm thước đo** (dựng NGOÀI repo bằng công cụ của `5542440`):
   `bash changes/WP-PATH-perf/prepare.sh abba <thư mục> 9e3c9eb0fc1b8178fc10ccb88e52196b19bbdb85
   78b0fb4185760d11cb6cd01922e3ea1a68d23440`. A = `git archive 9e3c9eb` (`origin/main` sau b8, cấu hình `Off`); B =
@@ -1329,6 +1333,168 @@ cũng bị từ chối `[run.others_lines]`; đọc lại bằng đầu ra đầ
 
 Cổng cuối của repo (không đo): `pathb9f2-gate2` ở `19ad597`, `REMOTE_EXIT=0`, `GATE_ALL_OK`, 1.590 test qua, 32 ignored,
 unittest kit 182 OK (chi tiết: `WP-PATH.md` mục 10, b9 fix2).
+
+## b9 fix3 (2026-12-20): thiết kế lại phần kiểm chứng của kit (không đo thêm)
+
+Sau Codex `pathb9-r3` (mục 10 của `WP-PATH.md`, b9 fix3). Đây là vòng thứ ba của cùng một lớp lỗi: kit hay parser nhận
+dữ liệu không hợp lệ rồi vẫn kết luận. r1 và r2 vá từng chỗ (r2 thêm bảng ràng buộc chéo, mỗi ô một test). Mỗi test chỉ
+khoá đúng ca mà người viết nghĩ ra, nên mỗi vòng review lại tìm ra ca mới. Vì vậy fix3 thêm một lớp kiểm không do người
+chọn ca: mô hình tham chiếu viết độc lập và đột biến hoá tự động có định luật.
+
+### Phần A: các mục của Codex `pathb9-r3`
+
+Mỗi mục được kiểm trên mã thật trước khi sửa. Cả 10 mục ĐÚNG, không mục nào bác. Với mỗi mục, test mới chạy trên parser
+hay script cũ cho kết quả ĐỎ, rồi XANH sau khi sửa.
+
+| Mục | Kiểm trên mã thật | Sửa (commit) | Test đỏ → xanh |
+|---|---|---|---|
+| 1 (chặn) `prepare.sh` với `out` rỗng, tương đối, trong repo | ĐÚNG: `out=""` qua `[ ! -e ]`, rồi `mkdir -p "/.bench/main"` và `rm -rf "/changes/WP-PATH-perf"` | trước mọi lệnh git: từ chối `out` rỗng, tương đối, là `/`, tên `.`/`..`, thư mục cha chưa có, đã tồn tại, hay nằm trong repo (sau chuẩn hoá `cd -P`); tạo thư mục ra bằng `mkdir` không `-p` trước mọi bước giải nén; mọi `rm -rf` chỉ qua `remove_under`, nhận đúng đường dẫn dưới `$out/` (`b01cd55`) | `RunShTest`: 6 đỏ trên script cũ |
+| 2 phép tính float ở ngưỡng | ĐÚNG: `(30,6 / 30 − 1)·100` = 2,0000000000000018 > 2 | đọc mọi số thập phân thành `Fraction`, mọi phép so với ngưỡng là số hữu tỉ chính xác, in số bằng `Decimal` `ROUND_HALF_UP` (`00b9ae5`) | `ExactBoundaryTest` (chênh đúng 2 %, nhiễu đúng 3 %, tải đúng 1 lõi): 3 đỏ |
+| 3 cùng một log truyền hai lần | ĐÚNG: `--verdict a a` và `--path-verdict a a` được nhận | `distinct_runs`: khác tệp, khác nội dung, khác ảnh chụp start đầu (bắt cả bản chép và đầu ra đầy đủ của cùng lượt) [run.distinct] (`4f03d92`) | `DistinctRunsTest`: 8 đỏ |
+| 4 dòng kết thúc của nhóm probe | ĐÚNG: chỉ xét `ends[-1:]`, dòng `PROBE tess` sau `PROBE end tess` vẫn được nhận | mỗi nhóm (`tess`/`acount`, `hitv`/`ip9`/`ip9sum`) có trạng thái kết thúc riêng; dòng dữ liệu chỉ hợp lệ khi nhóm của nó đang mở; dòng kết thúc đúng loại, đúng thứ tự [probe.order] (`0f13b06`) | `PathMarkerTest` và ô `probe.order`: 6 đỏ |
+| 5 probe lệch vẫn xác nhận hàng `miss` | ĐÚNG: probe `[tess.det]` lệch vẫn cho khoá `:probe` KHÔNG ĐẠT | tính tính nhất quán của từng ca `tess` trước mọi hàng dùng nó; probe lệch ⇒ khoá `:probe` CHƯA ĐỦ DỮ LIỆU (`fc99409`) | `PathMissRowTest`: 1 đỏ |
+| 6 `run.sh` lọc tiến trình theo chữ | ĐÚNG: `grep -v grep` bỏ `cargo test ... grep_filter`; dòng SSH chứa `cargo clippy` bị đếm nhầm | đọc bảng tiến trình từ `/proc`, phân loại theo tên chương trình (`/proc/<pid>/comm`) và đối số thật, không khớp chuỗi trên cả dòng lệnh; loại đúng PID của `run.sh` và mọi hậu duệ (`42fc9dc`) | `RunShTest`: lọc và đếm, 3 đỏ (chung với mục 7) |
+| 7 in command line | ĐÚNG: `ps -eo etime,user,cmd` in nguyên văn | mỗi tiến trình chỉ in `pid`, `comm`, tuổi; không in dòng lệnh (`42fc9dc`) | `test_run_sh_never_prints_command_lines` |
+| 8 `reps` lẻ với `ns_median` nửa đơn vị | ĐÚNG: log giả `reps=5`, `ns_median=502000.5` vẫn ĐẠT; probe thật không tạo được | `median_fits_reps`: lẻ ⇒ nguyên, chẵn ⇒ bội 0,5 [tess.median, acount.median]; test nửa đơn vị dùng `reps` chẵn (`3d4c55d`) | 3 đỏ |
+| 9 số tải P1/P2 trong danh sách lượt dùng | ĐÚNG | ghi số của pfix1 0,051, pfix2 0,049; P1/P2 ghi là số lịch sử của lượt đã bỏ (`7b9b610`) | — (tài liệu) |
+| 10 dòng máy đọc xen giữa bảng | ĐÚNG | in hết bảng trước, các dòng máy đọc vào khối mã riêng sau bảng, ở mọi chế độ; báo cáo này sắp lại bố cục (không đổi số) (`c9fcb0e`, `372250e`) | `LayoutTest`: 1 đỏ; `test_committed_report` khoá tệp này |
+
+### Phần B: mô hình tham chiếu và đột biến hoá (`test_property.py`)
+
+- **Bộ sinh log hợp lệ có đáp án biết trước.** Mỗi log được sinh ở dạng CẤU TRÚC (vòng, ảnh chụp, từng trường của từng
+  dòng, viết sẵn thành chữ) rồi mới in ra văn bản. Mỗi dòng mang một vai trò: `ignore` (parser không đọc), `data` hay
+  `marker`. Bộ sinh chọn chế độ theo từng hàng (đạt, không đạt, chưa đủ, lệch, nặng tải, sát ngưỡng) để mọi kết luận của
+  mọi hàng đều xuất hiện, kể cả mã 1.
+- **Mô hình tham chiếu viết lại độc lập** từ quy tắc đăng ký (7.3 cho ABBA, 7.1 và bảng ràng buộc chéo cho `path`). Nó
+  đọc cấu trúc, không đọc văn bản, không gọi hàm nào của `parse.py`. Hằng, kiểu trường, phép làm tròn, trung vị, phân vị
+  kiểu 7 và luật từ chối là của riêng nó. Parser phải cho đúng các dòng máy đọc, bảng 7.3 từng lượt, cột tải và mã thoát
+  của mô hình.
+- **Đột biến hoá, mỗi lần đúng MỘT biến đổi:**
+  - mức văn bản: xoá, nhân đôi, di chuyển dòng cấu trúc, hoán đổi hai dòng liền nhau, cắt cụt, bỏ dòng cuối, lặp cả tệp,
+    chèn `RUN_FAILED`/`RUN_TIMEOUT`, hai đầu vào là cùng một lượt (cùng tệp, bản chép, bản chép có sửa một dòng bỏ qua);
+  - mức trường: giá trị biên `0`, `-1`, `nan`, `inf`, `1e30`, `10^30`, chữ, rỗng, `1.5`, `-`; giá trị hợp lệ khác của
+    khoá, scale, tên ca, kịch bản, kết quả; đổi tên trường; ảnh chụp, `CLK_TCK`, `OTHERS_*`, lịch ABBA, dòng khung cuối,
+    số tiến trình bận của thước đo;
+  - quét có hệ thống (`SweepTest`, đường `path`): MỌI lớp trường (loại dòng × kết quả ok/err × trường, và mọi cột ảnh
+    chụp) nhận mọi giá trị đúng kiểu gần giá trị cũ (±1 đơn vị, `0`, `-` ↔ số, giá trị khác của enum).
+- **Định luật:**
+  - (a) TỪ CHỐI (mã 2) khi biến đổi văn bản chạm dòng `data`/`marker`, và khi hai đầu vào là cùng một lượt;
+  - (c) ĐÚNG KẾT LUẬN GỐC khi chỉ chạm dòng `ignore`; di chuyển hay hoán đổi chỉ qua dòng `ignore`/`marker` thì (a)
+    hoặc (c);
+  - mức trường: mô hình làm đáp án (từ chối hay kết luận đầy đủ), parser phải khớp; thêm (b) KHÔNG TỐT HƠN gốc ở mọi
+    hàng (không bao giờ nâng CHƯA ĐỦ/KHÔNG ĐẠT lên ĐẠT), trừ `LEGIT_BETTER`; trường trong `MEANINGLESS` chỉ được (a)
+    hoặc (c);
+  - mọi lần chạy: không lỗi nội bộ (Traceback); có mã 0/1 thì in đủ mọi hàng kết luận.
+- **Số đo của lớp kiểm** (seed mặc định `20261220`, in ra stderr; đổi bằng `WP_PATH_PROP_SEED`):
+
+| Test | Số log hay biến đổi | Vi phạm |
+|---|---|---|
+| `ModelAgreementTest.test_abba` | 350 log hợp lệ (`--verdict`, `--verdict-one`, `--gauge`) | parser = mô hình ở 350 |
+| `ModelAgreementTest.test_path` | 350 log hợp lệ (`--path-verdict`, `--path`) | parser = mô hình ở 350 |
+| `MutationTest.test_abba` | 1.085 biến đổi (480 văn bản, 600 trường, 5 hai lượt) | 0 |
+| `MutationTest.test_path` | 1.220 biến đổi (480 văn bản, 720 trường, 20 hai lượt) | 0 |
+| `SweepTest.test_path` | 1.811 biến đổi trên 119 lớp trường | 0 |
+
+  Tổng 4.116 biến đổi. Seed 1, 2, 3 cũng 0 vi phạm (seed 1 và 2 cho lượt quét). Thời gian cục bộ (Windows) khoảng 3
+  phút cho cả `test_property.py`.
+
+### Lỗi mới định luật tìm thấy (cả hai đã sửa)
+
+1. **`[abba.sections]`**: nhân đôi dòng `## viewports, mức GpuTimings` (hay `## viewports:`) vẫn cho mã 0. Ba phần của một
+   lần chạy ABBA nay phải đúng thứ tự overhead → viewports → viewports GpuTimings, mỗi phần một lần (`3faa18a`,
+   `SectionHeaderTest` đỏ 2 trên parser trước đó).
+2. **Ảnh chụp hỏng mà đúng dạng làm kết luận TỐT LÊN** (`CLK_TCK=1e30`: `tải_ngoài` ≈ 0 ở mọi vòng nên vòng bị loại vì tải
+   thành vòng sạch; cột cây bench của ảnh chụp start đặt về 0; uptime start lùi xa). Bốn ô E mới, chung ABBA, thước đo và
+   `path` (`a544e93`; `SnapshotRuleTest` và 4 ô của `CrossRuleTest`, 10 đỏ trên parser trước đó):
+   - `[snap.clk]` `CLK_TCK` = 100 (USER_HZ của Linux, x86_64 và aarch64);
+   - `[snap.tree]` Δcây bench ≤ Δbusy mỗi vòng;
+   - `[snap.order]` uptime và mọi bộ đếm không lùi giữa hai vòng liền nhau;
+   - `[snap.cpus]` số CPU suy ra Σ tick / (Δt · CLK_TCK) gần một số nguyên k ≥ 1 (sai số ≤ 2 % k), cùng k ở mọi vòng.
+     Log thật: 27,915..27,982 (k = 28) ở mọi lượt b9.
+
+Định luật còn tìm ra một chỗ KHÔNG phải lỗi: giá trị đầu của 4 cột cây bench ở ảnh chụp start vòng đầu không có mốc
+trước để đối chiếu. Giá trị nhỏ hơn mà vẫn qua `[snap.tree]` là log hợp lệ, và `tải_ngoài` tính đúng từ nó. Chỗ này vào
+`LEGIT_BETTER` (dưới). Bảng ràng buộc chéo nay có 64 ô: 49 E, 10 D, 3 I, 2 V.
+
+### Danh sách trường vô nghĩa (`MEANINGLESS`, 25 mục) và tốt lên hợp lệ (`LEGIT_BETTER`, 8 mục)
+
+Hai danh sách khai tường minh trong `test_property.py`, mỗi mục có lý do; cần PM duyệt.
+
+| Danh sách | Trường | Lý do |
+|---|---|---|
+| `MEANINGLESS` | ảnh chụp: loadavg 1 phút (`load`), cột thứ hai của `/proc/uptime` (`up2`) | loadavg chỉ in ở bảng tải (7.3 loại vòng theo `tải_ngoài`); `up2` (giây rảnh) không đại lượng nào dùng |
+| `MEANINGLESS` | ABBA: p50 `encode` ở `Timings`, `GpuTimings`; viewports p95 `render` và p50 `encode` ở M0, M4, M15 (8 mục) | chỉ báo số, không thuộc bảy số đo bị ràng buộc của 7.3 |
+| `MEANINGLESS` | `hit`: `render_p50_ns`, `bytes_uploaded`, `batches`, `passes` | `render` chỉ là cột báo số; ba trường còn lại không dùng |
+| `MEANINGLESS` | `miss`: `render_p50_ns`, `instance_bytes`; `reject`: `encode_p50_ns`, `render_p50_ns` | cột báo số hay không dùng (`reject` là B4 ở offscreen, chỉ báo số) |
+| `MEANINGLESS` | `bframe`: `frame_ns`, `encode_ns`, `instance_bytes`, `outcome` | chỉ cột "lớn nhất" báo số; `instance_bytes` không dùng; `outcome` là chữ chỉ báo |
+| `MEANINGLESS` | `tess`: `ns_max` | lần chậm nhất chỉ báo số (7.1 kết luận theo trung vị); vẫn phải ≥ `ns_median` [tess.ns] |
+| `MEANINGLESS` | `acount`: `ns_per_step`, `reason` | `ns_per_step` là bản in sẵn, parser tính lại từ `ns_median`/`steps` và kiểm [acount.ns_per_step]; `reason` chỉ báo |
+| `LEGIT_BETTER` | ABBA: `render` ở `Off`, `Counters`, `Timings`, `GpuTimings`; viewports `render` ở M0, M4, M15 (7 mục) | 7.3: hai lần cùng loại chênh > 3 % ⇒ vòng nhiễu, bỏ; bỏ một vòng có thể đổi trung vị và IQR theo chiều tốt hơn, đúng quy tắc |
+| `LEGIT_BETTER` | ảnh chụp start vòng đầu: 4 cột cây bench | không có ảnh chụp trước làm mốc (xem trên) |
+
+Ở seed mặc định, không biến đổi nào cần đến `LEGIT_BETTER` (đếm in ra stderr: `{}`). Mô hình vẫn phải khớp đúng ở các
+trường này.
+
+### Tái tạo lỗi cũ ⇒ định luật đỏ
+
+Mỗi lỗi của r1, r2, r3 (mục 2, 3, 4, 5, 8) và hai lỗi mới ở trên được dựng lại trong một bản chép `parse.py` NGOÀI repo,
+mỗi bản đúng một lỗi. Cả `test_property.py` chạy trên bản chép bằng `WP_PATH_PARSE=<bản chép>`, seed mặc định.
+
+| Lỗi cũ (tái tạo) | Test của `test_property.py` đỏ |
+|---|---|
+| r1.1 khoá không có kết luận bị bỏ khỏi danh sách bắt buộc của hàng | ModelAgreement path, Mutation path, Sweep path |
+| r1.1 ca `acount` `prepare` lỗi bị bỏ qua | ModelAgreement path, Mutation path |
+| r1.2 dòng khung `bframe`/`ip9` không đối chiếu với tóm tắt | Mutation path, Sweep path |
+| r1.5 `miss` KHÔNG ĐẠT ghép chéo ca | ModelAgreement path, Mutation path |
+| r1.6 phân loại từ chối của `miss` chỉ theo errors = frames | ModelAgreement path, Mutation path, Sweep path |
+| r1.7 `CLK_TCK` 0 không kiểm, `main` chỉ bắt `DataError` (lỗi gốc) | Mutation ABBA, Mutation path (`ZeroDivisionError` thoát ra) |
+| r1.7, chỉ phần `CLK_TCK` không kiểm | Mutation ABBA, Mutation path (lỗi nội bộ) |
+| r1.7, chỉ phần `main` không bắt mọi ngoại lệ | **không đỏ**: parser hiện tại không còn đường nào ném lỗi ngoài dự kiến, nên lưới bắt ngoại lệ không quan sát được khi đứng riêng; hai dòng trên cho thấy định luật "không Traceback" đỏ ngay khi có lỗi nội bộ |
+| r1.11 không kiểm cache trúng của probe `hitv` | ModelAgreement path, Mutation path |
+| r1.12 dải thước đo k = 0 nhận đúng biên 0,25 | ModelAgreement ABBA, Mutation ABBA |
+| r2.1 không kiểm cận I-P9 của `ip9sum` | Sweep path |
+| r2.2 không kiểm scale của `bframe` | Mutation path, Sweep path |
+| r2.3 không kiểm scale của `tess` | Mutation path, Sweep path |
+| r2.5 `same()` trả `None` khi lệch | ModelAgreement path, Mutation path, Sweep path |
+| r2.6 không kiểm 7.1 Máy (`OTHERS_*`) | Mutation ABBA, Mutation path |
+| r2.7 `tess` `result=err` không đòi `verts`/`indices` là `-` | Sweep path |
+| r3 mục 2 số học float | ModelAgreement ABBA và path, Mutation ABBA và path, Sweep path |
+| r3 mục 3 nhận cùng một lượt hai lần | Mutation ABBA, Mutation path |
+| r3 mục 4 dòng kết thúc không theo nhóm | Mutation path |
+| r3 mục 5 `miss` dùng probe lệch | Mutation path |
+| r3 mục 8 không kiểm `ns_median` theo số lần lặp | Mutation path, Sweep path |
+| fix3 mới: dòng đầu phần ABBA lặp lại | Mutation ABBA |
+| fix3 mới: không kiểm ảnh chụp như máy thật | Mutation ABBA, Mutation path, Sweep path |
+
+Lượt đầu (chưa có `SweepTest`), r2.1 và r2.7 KHÔNG đỏ. Lý do: đột biến ngẫu nhiên hiếm khi chạm `cap1` của `ip9sum` hay
+`verts` của một dòng `tess` `result=err` với một giá trị đúng kiểu. Đó là lỗ hổng của chính lớp kiểm. Đã vá bằng lượt
+quét có hệ thống (`4346723`), rồi chạy lại cả bảng.
+
+### Đọc lại log cũ bằng parser cuối
+
+Cùng đầu vào như b9 fix2 (đầu ra đầy đủ của `run.sh`):
+
+- `--path-verdict pfix1 pfix2 --rounds 5 --fix1-log`: mã 0, 6 hàng **ĐẠT**, `create_buffer_init` **BÁO SỐ**;
+- `--verdict off1 off2b --rounds 24`: mã 0, CHƯA ĐỦ DỮ LIỆU;
+- `--verdict-one auto1 --rounds 24`: mã 0, CHƯA ĐỦ DỮ LIỆU;
+- `--gauge gauge --rounds 6`: mã 0, PASS.
+
+Mọi dòng máy đọc giống hệt đầu ra của parser ở đầu fix3 (`c206c01`): 151 dòng `--path-verdict`, 10 `--verdict`, 9
+`--verdict-one`, 4 `--gauge`. Toàn bộ đầu ra giống hệt bản sau mục 10. Luật ảnh chụp mới đều thoả trên log thật:
+`CLK_TCK` 100, số CPU suy ra 27,915..27,982 (k = 28).
+
+### Cổng cuối (home1, không đo)
+
+`pathb9f3-gate1` ở `4346723` (mọi thay đổi mã và test của fix3; sau đó chỉ commit tài liệu): `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` với `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, `check_boundaries.py`, unittest `tools`, unittest kit `WP-PATH-perf` (gồm `test_property.py`), CODEMAP `--check`, `check_user_docs.py`, wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`, không lọc qua `tail` hay `grep`.
+Kết quả `REMOTE_EXIT=0`, in `GATE_ALL_OK`:
+
+- 37 nhóm test: **1.590 qua**, 0 đỏ, **32 ignored** (như b9 fix2);
+- unittest `tools` 282 OK; unittest kit 213 OK (0 bỏ qua trên Linux);
+- `test_property.py` trên home1 in đúng các số ở trên (350/350 log, 1.085, 1.220, 1.811 biến đổi, 0 vi phạm);
+- "Ranh giới kiến trúc: OK", CODEMAP khớp, `check_user_docs: OK`;
+- 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`, 15 `SKIPPED-CAPABILITY` như b9
+  fix2. Dòng có chữ `error` là của 17 doctest `compile fail` (cả 17 `ok`), của test stress ngân sách và hai dòng
+  `uncaptured GPU error: oom` giữa các test `resource::tests` (các test đó qua; mã sản phẩm không đổi từ `c206c01`).
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
