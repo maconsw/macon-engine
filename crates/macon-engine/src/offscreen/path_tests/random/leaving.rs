@@ -85,6 +85,14 @@ const PROBE_TRIES: usize = 4_000;
 /// Hạt của phép dò.
 const PROBE_SEED: u64 = 0x5eed_b007_c11b_0000;
 
+/// Hạt của luồng tam giác ở khoảng cách `d` và chế độ thứ `m` (0 `Off`, 1 `X4`): mỗi (khoảng cách, chế độ) một luồng
+/// riêng, nên hai chế độ dò trên hai tam giác độc lập (hai bằng chứng). `m` vào bit 32: bit 0 bị `Rng::new` đặt lại
+/// (`seed | 1`), nên phép XOR ở bit 0 (bản trước b7 fix4) cho hai chế độ cùng một luồng (review pathb7-r3 mục 11); các
+/// bit thấp 32 của `d.to_bits()` ở hai khoảng cách của [`PROBE_DISTANCES`] đều 0.
+fn probe_seed(d: f64, m: usize) -> u64 {
+    PROBE_SEED ^ d.to_bits() ^ ((m as u64) << 32)
+}
+
 /// Tiền đề mới của 3.14 (b7 fix1), dò trên device của `renderers` (`[Off, X4, ..]`) trước mọi phép so: với mỗi khoảng
 /// cách của [`PROBE_DISTANCES`] và mỗi chế độ, tìm (CPU, tất định) tam giác đầu tiên có một pixel được so mà
 /// `Clipping::None` và `Clipping::Exact` cho ảnh khác nhau, vẽ nó, và chọn mô hình khớp ảnh GPU (0 pixel ngoài dung sai)
@@ -102,7 +110,7 @@ pub(super) fn clipping_on(renderers: &mut [OffscreenRenderer]) -> Clipping {
     let mut cells = Vec::new();
     for d in PROBE_DISTANCES {
         for (m, mode) in [Mode::Aliased, Mode::Msaa4].into_iter().enumerate() {
-            let mut rng = Rng::new(PROBE_SEED ^ d.to_bits() ^ m as u64);
+            let mut rng = Rng::new(probe_seed(d, m));
             let found = (0..PROBE_TRIES).find_map(|_| {
                 let tri = leaving_triangle(&mut rng, d);
                 let list = triangle_list(tri);
@@ -285,6 +293,16 @@ fn leaving_edge_minimal_case() {
         "\"{}\": ảnh GPU không khớp đúng một mô hình cắt: pixel ngoài dung sai (none, exact, float) = {fails:?}",
         r.adapter_name()
     );
+}
+
+/// Hai chế độ của phép dò rút tam giác từ hai luồng khác nhau ở cùng khoảng cách (review pathb7-r3 mục 11): tam giác
+/// đầu tiên của hai luồng khác nhau. Không GPU.
+#[test]
+fn probe_modes_draw_from_independent_streams() {
+    for d in PROBE_DISTANCES {
+        let first = |m: usize| leaving_triangle(&mut Rng::new(probe_seed(d, m)), d);
+        assert_ne!(first(0), first(1), "d = {d}: hai chế độ cùng một luồng");
+    }
 }
 
 /// H3 (CPU): đỉnh mà sản phẩm ghi vào buffer (`gpu::write_mesh`, cùng lưới, `offset_pixels` và đích như `gpu/draw.rs`)
