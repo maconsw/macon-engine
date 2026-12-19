@@ -2484,10 +2484,11 @@ class RunShTest(unittest.TestCase):
         code, text, calls = run("@tree")
         self.assertEqual((code, calls), (2, ""), text)
 
-    def test_prepare_removes_only_under_the_checked_output_dir(self):
+    def test_prepare_never_removes_anything(self):
+        # b9 fix4 (mục chặn của Codex pathb9-r4): không còn lệnh xoá nào; kit của A bị loại ngay trong archive.
         text = self.read("prepare.sh")
-        self.assertEqual(re.findall(r"(?m)^\s*[^#\n]*\brm -rf\b.*$", text),
-                         ['  case $1 in "$out"/?*) rm -rf -- "$1" ;; *) die "từ chối xoá ngoài thư mục ra: $1" ;; esac'])
+        self.assertEqual(re.findall(r"(?m)^\s*[^#\n]*\b(?:rm|rmdir|unlink)\b.*$", text), [])
+        self.assertIn('git archive "$a" -- . ":(exclude)$kit" | tar -x -C "$out"', text)
         self.assertNotRegex(text, r'mkdir -p "\$out"(\s|$)')
         body = text[text.index("set -euo pipefail"):]
         self.assertLess(body.index('mkdir -- "$out"'), body.index("git archive"))
@@ -2544,6 +2545,212 @@ class RunShTest(unittest.TestCase):
             text = self.read(name)
             self.assertNotRegex(text, r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", name)
             self.assertNotRegex(text, r"(/home/|/d/maconsw|[A-Z]:[\\/])", name)
+
+
+@unittest.skipUnless(BASH and shutil.which("git") and shutil.which("tar"), "cần bash, git và tar")
+class PrepareTreeTest(unittest.TestCase):
+    """b9 fix4, mục chặn của Codex pathb9-r4: cây do `git archive` giải nén có thể chứa symlink (vd. `changes` trỏ ra
+    ngoài). prepare.sh cũ `rm -rf "$out/changes/WP-PATH-perf"` đi xuyên symlink và xoá ngoài thư mục ra. Mỗi test dựng
+    một repo git tạm, chạy prepare.sh THẬT, rồi khẳng định thư mục đánh dấu NGOÀI cây đo (có tệp canary) không đổi."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
+        self.repo = os.path.join(self.root, "repo")
+        os.mkdir(self.repo)
+        self.git("init", "-q")
+        # Thư mục đánh dấu ngoài cây đo, có canary ở đúng chỗ mà bản cũ xoá hay ghi qua symlink.
+        self.victim = os.path.join(self.root, "victim")
+        for rel, text in (("canary.txt", "canary\n"), ("WP-PATH-perf/canary.txt", "canary kit\n"),
+                          ("frame_report.rs", "    let r = R::new()\n        .with_profile_level(level);\n")):
+            self.put(os.path.join(self.victim, rel), text)
+
+    def git(self, *args):
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+               "-c", "core.autocrlf=false", *args]
+        return subprocess.run(cmd, cwd=self.repo, check=True, capture_output=True, text=True, timeout=60).stdout
+
+    @staticmethod
+    def put(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def base_tree(self, kit="tools"):
+        files = {"Cargo.toml": "[workspace]\n", "Cargo.lock": "# lock\n",
+                 "crates/macon-engine/Cargo.toml": "[package]\n",
+                 "crates/macon-engine/src/graphics/path.rs": "// path\n",
+                 "crates/macon-engine/src/offscreen.rs": "// offscreen\n",
+                 "crates/macon-engine/src/offscreen/gpu.rs": "// gpu\n",
+                 "crates/macon-engine/examples/frame_report.rs":
+                     "fn renderer() {\n    let r = R::new()\n        .with_profile_level(level);\n}\n",
+                 "changes/WP-PATH-perf.md": "doc\n",
+                 f"changes/WP-PATH-perf/{kit}.txt": f"{kit}\n",
+                 "changes/WP-PATH-perf/probe_tess.rs": f"// tess {kit}\n",
+                 "changes/WP-PATH-perf/probe_frame.rs": f"// frame {kit}\n"}
+        for rel, text in files.items():
+            self.put(os.path.join(self.repo, rel), text)
+
+    def commit(self, msg):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", msg)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def symlink(self, rel, target):
+        path = os.path.join(self.repo, rel)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            os.remove(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(target, path)
+
+    def unlink(self, rel):
+        path = os.path.join(self.repo, rel)
+        if os.path.islink(path) or os.path.isfile(path):
+            os.remove(path)
+
+    def prepare(self, *args):
+        script = ('p() { cygpath -u "$1" 2>/dev/null || printf "%s" "$1"; }\n'
+                  'bash "$(p "$PREPARE")" "$KIND" "$(p "$OUT")" "$@"\n')
+        env = {**os.environ, "PREPARE": os.path.join(HERE, "prepare.sh"), "KIND": args[0],
+               "OUT": os.path.join(self.root, "out")}
+        proc = subprocess.run([BASH, "-c", script, "prepare", *args[1:]], cwd=self.repo, capture_output=True,
+                              text=True, encoding="utf-8", timeout=120, env=env)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    @staticmethod
+    def snapshot(top):
+        seen = {}
+        for d, dirs, files in os.walk(top):
+            for name in dirs + files:
+                path = os.path.join(d, name)
+                rel = os.path.relpath(path, top)
+                if os.path.islink(path):
+                    seen[rel] = "-> " + os.readlink(path)
+                elif os.path.isfile(path):
+                    with open(path, encoding="utf-8") as f:
+                        seen[rel] = f.read()
+                else:
+                    seen[rel] = "<dir>"
+        return seen
+
+    def assert_refused_and_victim_intact(self, code, text, before):
+        self.assertEqual(self.snapshot(self.victim), before, text)
+        self.assertEqual(code, 2, text)
+        self.assertIn("symlink", text)
+
+    def read_out(self, rel):
+        with open(os.path.join(self.root, "out", rel), encoding="utf-8") as f:
+            return f.read()
+
+    def test_builds_every_kind_with_the_kit_of_head_and_no_kit_of_a(self):
+        # Dựng thật cả ba chế độ: gốc có kit của HEAD, không còn tệp kit nào chỉ có ở A; `.bench/main` và `.bench/a2`
+        # nguyên archive của B và A; tài liệu `changes/WP-PATH-perf.md` của A không bị loại theo kit.
+        self.base_tree("b_only")
+        b = self.commit("B")
+        self.unlink("changes/WP-PATH-perf/b_only.txt")
+        self.base_tree("a_only")
+        a = self.commit("A")
+        self.unlink("changes/WP-PATH-perf/a_only.txt")
+        self.base_tree("tools")
+        self.commit("tools")
+        out = os.path.join(self.root, "out")
+        for kind in ("abba", "auto"):
+            with self.subTest(kind=kind):
+                code, text = self.prepare(kind, a, b)
+                self.assertEqual(code, 0, text)
+                kit = sorted(os.listdir(os.path.join(out, "changes", "WP-PATH-perf")))
+                self.assertEqual(kit, ["probe_frame.rs", "probe_tess.rs", "tools.txt"])
+                self.assertEqual(self.read_out("changes/WP-PATH-perf.md"), "doc\n")
+                self.assertTrue(os.path.isfile(os.path.join(out, ".bench", "main", "changes", "WP-PATH-perf",
+                                                            "b_only.txt")))
+                self.assertTrue(os.path.isfile(os.path.join(out, ".bench", "a2", "changes", "WP-PATH-perf",
+                                                            "a_only.txt")))
+                self.assertEqual(self.read_out(".bench/config"), "Auto\n" if kind == "auto" else "Off\n")
+                patched = "with_msaa(macon_engine::graphics::msaa::Msaa::Auto);"
+                for rel in ("crates/macon-engine/examples/frame_report.rs",
+                            ".bench/a2/crates/macon-engine/examples/frame_report.rs"):
+                    self.assertEqual(self.read_out(rel).count(patched), 1 if kind == "auto" else 0, rel)
+                self.assertNotIn(patched, self.read_out(".bench/main/crates/macon-engine/examples/frame_report.rs"))
+                shutil.rmtree(out)
+        code, text = self.prepare("path", "HEAD")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.read_out("crates/macon-engine/src/graphics/path/perf_probe.rs"), "// tess tools\n")
+        self.assertEqual(self.read_out("crates/macon-engine/src/offscreen/perf_probe.rs"), "// frame tools\n")
+        self.assertTrue(self.read_out("crates/macon-engine/src/offscreen.rs").endswith("mod perf_probe;\n"))
+        self.assertEqual(self.read_out(".bench/config"), "path\n")
+
+    @unittest.skipIf(os.name == "nt", "symlink trong git archive cần hệ POSIX")
+    def test_changes_symlink_in_a_is_refused_and_not_followed(self):
+        # Đúng ca của Codex: ở A, `changes` là symlink tới thư mục ngoài cây đo. Bản cũ xoá victim/WP-PATH-perf.
+        self.base_tree()
+        b = self.commit("B")
+        self.symlink("changes", self.victim)
+        a = self.commit("A")
+        self.unlink("changes")
+        self.base_tree()
+        self.commit("tools")
+        before = self.snapshot(self.victim)
+        code, text = self.prepare("abba", a, b)
+        self.assert_refused_and_victim_intact(code, text, before)
+
+    @unittest.skipIf(os.name == "nt", "symlink trong git archive cần hệ POSIX")
+    def test_kit_symlink_in_a_is_excluded_and_not_followed(self):
+        # Ở A, chính `changes/WP-PATH-perf` là symlink: bị loại ngay trong archive, kit của HEAD vào thư mục thật.
+        self.base_tree()
+        b = self.commit("B")
+        self.symlink("changes/WP-PATH-perf", os.path.join(self.victim, "WP-PATH-perf"))
+        a = self.commit("A")
+        self.unlink("changes/WP-PATH-perf")
+        self.base_tree()
+        self.commit("tools")
+        before = self.snapshot(self.victim)
+        code, text = self.prepare("abba", a, b)
+        self.assertEqual(self.snapshot(self.victim), before, text)
+        self.assertEqual(code, 0, text)
+        kit = os.path.join(self.root, "out", "changes", "WP-PATH-perf")
+        self.assertFalse(os.path.islink(kit))
+        self.assertEqual(sorted(os.listdir(kit)), ["probe_frame.rs", "probe_tess.rs", "tools.txt"])
+
+    @unittest.skipIf(os.name == "nt", "symlink trong git archive cần hệ POSIX")
+    def test_examples_symlink_in_a_is_refused_before_the_auto_patch(self):
+        # `sed -i` của chế độ auto không được sửa frame_report.rs ngoài cây qua thư mục `examples` là symlink.
+        self.base_tree()
+        b = self.commit("B")
+        self.symlink("crates/macon-engine/examples", self.victim)
+        a = self.commit("A")
+        self.unlink("crates/macon-engine/examples")
+        self.base_tree()
+        self.commit("tools")
+        before = self.snapshot(self.victim)
+        code, text = self.prepare("auto", a, b)
+        self.assert_refused_and_victim_intact(code, text, before)
+
+    @unittest.skipIf(os.name == "nt", "symlink trong git archive cần hệ POSIX")
+    def test_bench_symlink_in_a_is_refused(self):
+        # `.bench` của A là symlink: không được giải nén B vào đó hay ghi `.bench/commits` ra ngoài.
+        self.base_tree()
+        b = self.commit("B")
+        self.symlink(".bench", self.victim)
+        a = self.commit("A")
+        self.unlink(".bench")
+        self.base_tree()
+        self.commit("tools")
+        before = self.snapshot(self.victim)
+        code, text = self.prepare("abba", a, b)
+        self.assert_refused_and_victim_intact(code, text, before)
+
+    @unittest.skipIf(os.name == "nt", "symlink trong git archive cần hệ POSIX")
+    def test_path_tree_symlink_is_refused_before_copying_the_probes(self):
+        # Chế độ path: `src/offscreen` của HEAD là symlink; bản cũ chép probe vào victim/perf_probe.rs.
+        self.base_tree()
+        self.symlink("crates/macon-engine/src/offscreen", self.victim)
+        self.commit("tools")
+        before = self.snapshot(self.victim)
+        code, text = self.prepare("path", "HEAD")
+        self.assert_refused_and_victim_intact(code, text, before)
 
 
 if __name__ == "__main__":
