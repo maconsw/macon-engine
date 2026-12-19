@@ -37,8 +37,6 @@
 # Phần hàm dưới không có tác dụng phụ; `RUN_SH_FUNCTIONS_ONLY=1 source run.sh` chỉ nạp hàm rồi trả về (test_parse.py
 # kiểm hành vi của chúng).
 
-OTHERS="cargo (build|test|run|check|clippy|doc)|rustc |frame_report|perf_probe|measure\.sh|bisect\.sh"
-
 # Thứ tự sáu lần chạy của vòng $1 (lịch ABBA, như `schedule` của parse.py).
 order() {
   local i=$1 k=$(( ($1 / 2) % 3 )) seq
@@ -79,10 +77,67 @@ bench() {
   fi
 }
 
-# Dòng của các tiến trình khớp $OTHERS trong danh sách tiến trình ở stdin (`ps -eo etime,user,cmd`).
-# Mẫu cần lệnh con của cargo: dòng lệnh ssh của remote-check.sh có `. ~/.cargo/env`, không phải tiến trình cargo.
+# Bảng tiến trình từ /proc (b9 fix3, mục 6, 7 của Codex pathb9-r3), mỗi tiến trình một dòng, cột cách nhau bằng tab:
+# pid, ppid, tuổi (s), tên chương trình (`/proc/<pid>/comm`, ký tự ngoài [A-Za-z0-9._+-] thành `_`), đối số thật
+# (`/proc/<pid>/cmdline`, NUL thành dấu cách). Chỉ builtin của bash (không fork mỗi tiến trình); tiến trình biến mất
+# giữa chừng bị bỏ qua.
+proc_records() {
+  local d pid comm stat start up rest clk args argv
+  clk=$(getconf CLK_TCK)
+  read -r up rest < /proc/uptime
+  up=${up%.*}
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}
+    { read -r comm < "$d/comm" && read -r stat < "$d/stat"; } 2>/dev/null || continue
+    comm=${comm//[^A-Za-z0-9._+-]/_}
+    stat=${stat##*) }
+    set -- $stat
+    start=${20}
+    argv=()
+    mapfile -d '' -t argv < "$d/cmdline" 2>/dev/null || true
+    args="${argv[*]}"
+    args=${args//[$'\t\n']/ }
+    printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$2" "$((up - start / clk))" "$comm" "$args"
+  done
+}
+
+# 7.1 "Máy": tiến trình khác trong bảng `proc_records` ở stdin, phân loại theo TÊN chương trình và đối số thật (không
+# khớp chuỗi trên cả dòng lệnh): `cargo` với lệnh con build|test|run|check|clippy|doc (bỏ qua `+toolchain` và cờ),
+# `rustc`, `frame_report`, bản test của engine (`macon_engine-*`) chạy với đối số `perf_probe`, `measure.sh`, `bisect.sh`
+# (chạy thẳng hay qua bash/sh/dash, không tính `-c`). Loại ĐÚNG PID $1 (run.sh) và mọi hậu duệ của nó (ps, awk, subshell
+# của chính phép kiểm). In mỗi tiến trình một dòng `pid=.. comm=.. age=..s`: KHÔNG in dòng lệnh (có thể chứa bí mật).
 others_in() {
-  grep -E "$OTHERS" | grep -v grep || true
+  awk -F '\t' -v root="$1" '
+    { pid[NR] = $1; ppid[$1] = $2; age[NR] = $3; comm[NR] = $4; args[NR] = $5 }
+    function own(p,   n) {
+      for (n = 0; p != "" && n < 100000; n++) { if (p == root) return 1; p = ppid[p] }
+      return 0
+    }
+    function counted(i,   a, n, k, prog, sc, word) {
+      n = split(args[i], a, " ")
+      prog = comm[i]
+      if (prog == "cargo") {
+        for (k = 2; k <= n; k++) if (a[k] !~ /^[-+]/) { sc = a[k]; break }
+        return sc ~ /^(build|test|run|check|clippy|doc)$/
+      }
+      if (prog == "rustc" || prog == "frame_report" || prog == "measure.sh" || prog == "bisect.sh") return 1
+      if (prog ~ /^macon_engine-/) {
+        for (k = 2; k <= n; k++) if (a[k] == "perf_probe") return 1
+        return 0
+      }
+      if (prog ~ /^(bash|sh|dash)$/) {
+        for (k = 2; k <= n; k++) {
+          if (a[k] == "-c") return 0
+          if (a[k] !~ /^-/) { word = a[k]; sub(/.*\//, "", word); return word ~ /^(measure|bisect)\.sh$/ }
+        }
+      }
+      return 0
+    }
+    END {
+      for (i = 1; i <= NR; i++)
+        if (pid[i] != root && !own(ppid[pid[i]]) && counted(i))
+          printf "pid=%s comm=%s age=%ss\n", pid[i], comm[i], age[i]
+    }'
 }
 
 # Số dòng khác rỗng của $1 (0 khi rỗng).
@@ -132,8 +187,8 @@ case "$MODE/$CONFIG" in
   *) echo "MODE $MODE không dùng cây $CONFIG"; exit 2 ;;
 esac
 uptime
-echo "== other cargo/rustc/bench processes at start:"
-others=$(ps -eo etime,user,cmd | others_in)
+echo "== other cargo/rustc/bench processes at start (pid, tên, tuổi; không in dòng lệnh):"
+others=$(proc_records | others_in "$$")
 echo "${others:-(none)}"
 # Dòng OTHERS_START vào log bench (không in riêng ra stdout): đầu ra đầy đủ có đúng một dòng.
 others_start=$(count_lines "$others")
@@ -240,14 +295,14 @@ for i in $(seq 0 $((ROUNDS - 1))); do
     spin_pids=()
   fi
 done
-others=$(ps -eo etime,user,cmd | others_in)
+others=$(proc_records | others_in "$$")
 others_end=$(count_lines "$others")
 echo "OTHERS_END=$others_end" >> "$tmp/bench.log"
 cat "$tmp/bench.log"
 echo "BENCH_RC=$rc"
 [ "$rc" = 0 ] || exit 7
 echo "loadavg at end: $(cat /proc/loadavg)"
-echo "== other cargo/rustc/bench processes at end:"
+echo "== other cargo/rustc/bench processes at end (pid, tên, tuổi; không in dòng lệnh):"
 echo "${others:-(none)}"
 eligible "$others_start" "$others_end" || exit 10
 echo "== parse"

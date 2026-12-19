@@ -2066,9 +2066,10 @@ class RunShTest(unittest.TestCase):
 
     @unittest.skipUnless(BASH, "cần bash")
     def test_sourcing_loads_only_the_functions(self):
-        out = self.sh("echo LOADED; for f in order snap bench others_in count_lines eligible; do type $f >/dev/null "
-                      "&& echo $f; done")
-        self.assertEqual(out.split(), ["LOADED", "order", "snap", "bench", "others_in", "count_lines", "eligible"])
+        out = self.sh("echo LOADED; for f in order snap bench proc_records others_in count_lines eligible; do "
+                      "type $f >/dev/null && echo $f; done")
+        self.assertEqual(out.split(), ["LOADED", "order", "snap", "bench", "proc_records", "others_in", "count_lines",
+                                       "eligible"])
         # Chạy (không nạp) với cờ: thoát 0, không làm gì (không dựng, không đo).
         proc = subprocess.run([BASH, "run.sh"], cwd=HERE, capture_output=True, text=True, encoding="utf-8", timeout=60,
                               env={**os.environ, "RUN_SH_FUNCTIONS_ONLY": "1"})
@@ -2106,22 +2107,66 @@ class RunShTest(unittest.TestCase):
         for line in log[3:]:
             self.assertTrue(line.startswith(("RUN_FAILED", "RUN_TIMEOUT")))
 
+    # Bảng tiến trình giả (định dạng `proc_records`: pid, ppid, tuổi, tên, đối số; tab). run.sh có PID 100.
+    PROCS = [
+        ("1", "0", "9000", "systemd", "/sbin/init"),
+        ("100", "90", "60", "bash", "bash changes/WP-PATH-perf/run.sh"),
+        ("101", "100", "50", "cargo", "cargo build --release -p macon-engine"),
+        ("102", "101", "40", "rustc", "rustc --crate-name macon_engine"),
+        ("103", "100", "0", "awk", "awk -F \\t -v root=100"),
+        ("90", "1", "61", "bash", "bash -c . ~/.cargo/env; cd ~/macon-build/x && cargo clippy --workspace && MODE=path bash run.sh"),
+        ("200", "1", "30", "cargo", "cargo test -p macon-engine grep_filter"),
+        ("201", "1", "29", "bash", "bash -c . ~/.cargo/env; cd ~/macon-build/y && cargo clippy --workspace"),
+        ("202", "1", "28", "rustc", "rustc --crate-name other"),
+        ("203", "1", "27", "frame_report", "target/release/examples/frame_report overhead --software"),
+        ("204", "1", "26", "macon_engine-1a", "target/P/release/deps/macon_engine-1a2b perf_probe --nocapture"),
+        ("205", "1", "25", "bash", "bash /home/u/measure.sh"),
+        ("206", "1", "24", "bash", "bash -x bisect.sh good bad"),
+        ("207", "1", "23", "grep", "grep -E cargo (build|test)"),
+        ("208", "1", "22", "cargo", "cargo --version"),
+        ("209", "1", "21", "cargo", "cargo +nightly build"),
+        ("210", "1", "20", "vim", "vim notes.txt"),
+        ("211", "1", "19", "cargo", "cargo run -- --token=SECRET123"),
+        ("212", "1", "18", "sshd", "sshd: u@notty"),
+        ("213", "1", "17", "macon_engine-1a", "target/debug/deps/macon_engine-1a2b offscreen_"),
+        ("214", "1", "16", "measure.sh", "/home/u/measure.sh"),
+    ]
+
     @unittest.skipUnless(BASH, "cần bash")
     def test_other_process_filter_and_count(self):
-        ps = "\n".join([
-            "   01:02 u bash -c . ~/.cargo/env && cd ~/macon-build/x && MODE=path bash run.sh",
-            "   00:10 u /home/u/.cargo/bin/cargo test --workspace",
-            "   00:09 u rustc --crate-name macon_engine",
-            "   00:08 u target/release/examples/frame_report overhead",
-            "   00:07 u grep -E cargo (build|test)",
-            "   00:06 u vim notes.txt",
-        ])
-        out = self.sh('lines=$(printf "%s\\n" "$PS" | others_in); printf "%s\\n" "$lines"; '
-                      'echo "N=$(count_lines "$lines")"; echo "E=$(count_lines "")"', env={"PS": ps})
+        # Mục 6, 7 của Codex pathb9-r3. Bản cũ (`grep -E "$OTHERS" | grep -v grep` trên `ps -eo etime,user,cmd`) bỏ
+        # `cargo test ... grep_filter` (có chữ grep) và đếm dòng `bash -c ... cargo clippy` của ssh; còn in nguyên dòng
+        # lệnh. Nay: theo tên chương trình và đối số thật, loại đúng run.sh (PID 100) và cây con của nó.
+        table = "\n".join("\t".join(row) for row in self.PROCS)
+        out = self.sh('lines=$(printf "%s\\n" "$PROCS" | others_in 100); printf "%s\\n" "$lines"; '
+                      'echo "N=$(count_lines "$lines")"; echo "E=$(count_lines "")"', env={"PROCS": table})
         got = out.splitlines()
-        self.assertEqual(got[-2:], ["N=3", "E=0"])
-        self.assertEqual([line.split()[2] for line in got[:-2]],
-                         ["/home/u/.cargo/bin/cargo", "rustc", "target/release/examples/frame_report"])
+        self.assertEqual(got[-2:], ["N=9", "E=0"])
+        self.assertEqual(got[:-2], ["pid=200 comm=cargo age=30s", "pid=202 comm=rustc age=28s",
+                                    "pid=203 comm=frame_report age=27s", "pid=204 comm=macon_engine-1a age=26s",
+                                    "pid=205 comm=bash age=25s", "pid=206 comm=bash age=24s",
+                                    "pid=209 comm=cargo age=21s", "pid=211 comm=cargo age=19s",
+                                    "pid=214 comm=measure.sh age=16s"])
+        # Mục 7: không bao giờ in đối số (có thể chứa bí mật).
+        self.assertNotIn("SECRET123", out)
+        self.assertNotIn("--", out)
+
+    def test_run_sh_never_prints_command_lines(self):
+        text = self.read()
+        self.assertNotIn("ps -eo", text)
+        self.assertNotRegex(text, r"\bcmd\b|\bargs=\)")
+        self.assertEqual(text.count('others=$(proc_records | others_in "$$")'), 2)
+
+    @unittest.skipUnless(os.path.exists("/proc/self/stat") and BASH, "cần Linux /proc và bash")
+    def test_proc_records_reads_the_real_process_table(self):
+        out = self.sh('sleep 30 & sp=$!; proc_records | awk -F "\\t" -v p=$$ -v s=$sp '
+                      '"\\$1 == p || \\$1 == s"; kill $sp')
+        rows = [line.split("\t") for line in out.splitlines()]
+        self.assertEqual(len(rows), 2, out)
+        self.assertTrue(all(len(r) == 5 for r in rows), out)
+        sleep = next(r for r in rows if r[3] == "sleep")
+        self.assertEqual(sleep[4], "sleep 30")
+        self.assertTrue(sleep[2].isdigit(), sleep)
 
     @unittest.skipUnless(BASH, "cần bash")
     def test_eligibility_needs_zero_other_processes_at_both_ends(self):
