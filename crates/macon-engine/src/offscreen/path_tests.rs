@@ -513,8 +513,9 @@ fn two_paths_share_one_draw_and_keep_colours() {
 /// Nét gập (kit đột biến WP-PATH b8, PA-11): nét rộng 10 px quanh đa giác đều bán kính 3 px, cạnh ngắn hơn nửa độ rộng,
 /// nên phía trong của nét gập lại và lưới lyon có tam giác cả hai hướng (tiền đề, kiểm trên CPU). Mực trong suốt: tam
 /// giác chồng nhau trộn nhiều lần, và tham chiếu đếm đúng bội đó. Pipeline path phải vẽ mọi tam giác bất kể hướng
-/// (`cull_mode: None`); bỏ mặt sau thì ảnh lệch tham chiếu. Lưới của golden và của các test có tên khác chỉ có một hướng
-/// (b8: chỉ bộ ngẫu nhiên bắt được `cull_mode: Back`).
+/// (`cull_mode: None`); bỏ mặt sau thì ảnh lệch tham chiếu. Kết quả thực nghiệm b8 (không đếm hướng tam giác của
+/// các lưới đó): với `cull_mode: Back`, golden và các test có tên khác của `offscreen::path`, `graphics::path` và
+/// `gpu::path` vẫn qua; chỉ bộ ngẫu nhiên đỏ.
 #[test]
 fn folded_stroke_draws_triangles_of_both_orientations() {
     let _watchdog = crate::gpu::test_watchdog();
