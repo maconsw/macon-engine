@@ -501,7 +501,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
 | **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
-| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `interval_contains_ideal_rounding`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once` | Trần golden CPU < 100 KiB | M |
+| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once` | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
 | **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `fallback_b4_budget_denied_matches_scaled_direct`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
@@ -543,7 +543,17 @@ Cổng:
   sai số `f32` của SDF, trên 1 mã ở dưới 0,1 % pixel dải (chưa kiểm; b5 đo và đặt trần).
 - **G-L2 (mọi test GPU):** mọi pixel `GPU ∈ [lo − 1, hi + 1]` (1 cho làm tròn của đầu ra), không ngoại lệ. Báo bề rộng
   lớn nhất và tỉ lệ pixel bề rộng > 3.
-- **G-L3 (tham chiếu với lý tưởng):** mô hình khoảng chứa đầu ra `f64` lý tưởng làm tròn ở mọi ca CPU (test b1).
+- **G-L3 (tham chiếu với lý tưởng).** *`f64` lý tưởng* = mọi phép tính trong `f64`, **không** lượng tử hoá trung gian:
+  nội dung lớp hợp trong tuyến tính premultiplied `f64`, không làm tròn 8 bit của target lớp; nền `B` là mã đã lưu (nền
+  thật là target 8 bit); chỉ đầu ra làm tròn **một** lần, `floor(255 · enc(x) + 0,5)` (alpha `floor(255 · a + 0,5)`).
+  Phép kiểm containment riêng (tính, A.5; không dùng thống kê bề rộng làm bằng chứng): 20.000 ca ngẫu nhiên của A.1 có
+  19.869 ca (99,345 %) lý tưởng nằm trong `[lo, hi]`, 131 ca (0,655 %) nằm ngoài đúng 1 mã, 0 ca ngoài ≥ 2 mã; lồng hai
+  tầng 4.942/5.000 trong, 58 ngoài 1 mã, 0 ngoài ≥ 2; ba cảnh thiết kế: lý tưởng bằng `lo = hi`. Nghĩa là "khoảng chứa lý
+  tưởng" (bản đầu) **sai**: target lớp làm tròn 8 bit thật, lý tưởng bỏ qua bước đó, nên lệch trung gian nhân `o` có thể đẩy
+  đầu ra qua một ngưỡng làm tròn. Khoảng mô tả GPU, không phải tập chứa lý tưởng. Cổng sửa lại:
+  - **G-L3a:** mọi ca CPU: lý tưởng ∈ `[lo − 1, hi + 1]` mỗi kênh (khoảng không bị lệch chỗ). Test b1
+    `ideal_within_one_code_of_interval`, in riêng số ca trong `[lo, hi]` và số ca ngoài 1 mã.
+  - **G-L3b:** mọi pixel cảnh golden (bề rộng 0): lý tưởng = `lo = hi`. Test b1 `design_scenes_interval_equals_ideal`.
 - `ε_q` alpha đo ở b0 lớn hơn 0,4 ⇒ chạy lại A.1 với số đo và ghi lại trước b4.
 
 ### 6.2 Golden mới (PM duyệt từng ảnh; không chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt)
@@ -968,4 +978,56 @@ oc 0.75 op 0.75 bề rộng [0, 0, 0]
 chỉ đỏ ([229, 141, 141, 255], [229, 141, 141, 255]) | 0,5/0,5: ([238, 189, 189, 255], [238, 189, 189, 255])
 chỉ xanh ([178, 181, 226, 255], [178, 181, 226, 255]) | 0,5/0,5: ([225, 226, 243, 255], [225, 226, 243, 255])
 xanh trên đỏ ([168, 144, 200, 255], [168, 144, 200, 255]) | 0,5/0,5: ([215, 190, 211, 255], [216, 190, 211, 255])
+```
+
+### A.5 Containment của G-L3 (6.1)
+
+Dùng các hàm và bộ sinh của A.1 (cùng seed, cùng thứ tự gọi `random`, nên cùng 20.000 và 5.000 ca). `ideal` không lượng
+tử hoá trung gian; `outside` là khoảng cách (mã) từ lý tưởng tới `[lo, hi]`, lớn nhất trên bốn kênh:
+
+```python
+R=lambda v:[math.floor(x+0.5) for x in v]
+def ideal(prims,o,bg):
+    t=(0,0,0,0)
+    for p in prims: t=over(p,t)
+    B=load(R(codes(bg)))
+    return R(codes(over(scale(t,o),B)))
+def outside(lo,hi,v): return max(max(lo[i]-v[i],v[i]-hi[i],0) for i in range(4))
+random.seed(20261220); exc=[0]*8
+for n in range(20000):
+    prims=[]
+    for _ in range(random.choice([1,2,3])):
+        a=random.random(); c=[random.random() for _ in range(3)]
+        prims.append((c[0]*a,c[1]*a,c[2]*a,a))
+    o=random.random(); ba=random.choice([0,0.5,1.0,random.random()])
+    bg=tuple(random.random()*ba for _ in range(3))+(ba,)
+    lo,hi=interval(prims,o,bg); exc[outside(lo,hi,ideal(prims,o,bg))]+=1
+print("ngẫu nhiên: trong [lo,hi]",exc[0],"/ 20000; ngoài 1 mã:",exc[1],"; ngoài 2+:",sum(exc[2:]))
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0)
+for name,bg in {"trắng":(1,1,1,1),"tối 0,1":(0.1,0.1,0.1,1),"trong suốt":(0,0,0,0)}.items():
+    print("cảnh thiết kế",name,interval([red,blue],0.5,bg),"lý tưởng",ideal([red,blue],0.5,bg))
+random.seed(7); e2=[0]*8
+for n in range(5000):
+    c1=tuple(ex(random.randrange(256)) for _ in range(3))+(1.0,)
+    c2=tuple(ex(random.randrange(256)) for _ in range(3))+(1.0,)
+    o1=random.random(); o2=random.random()
+    states=set()
+    for c in itertools.product(*[rnd_opts(x) for x in codes(over(scale(c2,o2),c1))]): states.add(load(c))
+    bg=(ex(128),)*3+(1.0,)
+    outs=[codes(over(scale(t,o1),bg)) for t in states]
+    lo=[min(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    hi=[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    e2[outside(lo,hi,R(codes(over(scale(over(scale(c2,o2),c1),o1),bg))))]+=1
+print("lồng 2 tầng: trong",e2[0],"/ 5000; ngoài 1 mã:",e2[1],"; ngoài 2+:",sum(e2[2:]))
+```
+
+Kết quả:
+
+```
+ngẫu nhiên: trong [lo,hi] 19869 / 20000; ngoài 1 mã: 131 ; ngoài 2+: 0
+cảnh thiết kế trắng ([189, 191, 230, 255], [189, 191, 230, 255]) lý tưởng [189, 191, 230, 255]
+cảnh thiết kế tối 0,1 ([67, 76, 157, 255], [67, 76, 157, 255]) lý tưởng [67, 76, 157, 255]
+cảnh thiết kế trong suốt ([19, 41, 146, 128], [19, 41, 146, 128]) lý tưởng [19, 41, 146, 128]
+lồng 2 tầng: trong 4942 / 5000; ngoài 1 mã: 58 ; ngoài 2+: 0
 ```
