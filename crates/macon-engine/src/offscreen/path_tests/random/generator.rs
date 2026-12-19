@@ -720,11 +720,24 @@ pub(super) fn generate(scale_index: usize, index: usize) -> Case {
     panic!("seed 0x{SEED:x}: ca {scale_index}:{index} không dựng được sau 64 lần thử");
 }
 
-/// Ca được chọn bằng [`ONLY_ENV`], nếu có. Giá trị sai dạng hay ngoài miền là lỗi ([`parse_only`]): không để bốn test
-/// cùng bỏ qua, hay một test chạy mà không so ảnh nào.
+/// Ca được chọn bằng [`ONLY_ENV`], nếu có. Giá trị không phải Unicode, sai dạng hay ngoài miền là lỗi ([`only_from`]):
+/// không để test chọn ca chạy mà không so ảnh nào.
 pub(super) fn only_case() -> Option<(usize, usize)> {
-    let v = std::env::var(ONLY_ENV).ok()?;
-    Some(parse_only(&v).unwrap_or_else(|e| panic!("{e}")))
+    only_from(std::env::var(ONLY_ENV)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Ca được chọn từ giá trị đọc được của [`ONLY_ENV`]: không đặt là `Ok(None)`; không phải Unicode là lỗi (không coi như
+/// không đặt, review pathb7-r2 mục 7); còn lại theo [`parse_only`].
+pub(super) fn only_from(
+    value: Result<String, std::env::VarError>,
+) -> Result<Option<(usize, usize)>, String> {
+    match value {
+        Ok(v) => parse_only(&v).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(format!(
+            "{ONLY_ENV}={raw:?}: không phải Unicode, cần <chỉ số scale>:<chỉ số ca>, vd. 2:317"
+        )),
+    }
 }
 
 /// `<chỉ số scale>:<chỉ số ca>` với scale `< golden_cpu::SCALES.len()` và ca `< CASES_PER_SCALE`.

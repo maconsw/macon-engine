@@ -1415,6 +1415,21 @@ fn only_case_rejects_out_of_range_values() {
     }
 }
 
+/// Biến chọn ca không đặt thì không chọn ca nào; đặt mà không phải Unicode thì là lỗi, không phải "không đặt" (review
+/// pathb7-r2 mục 7); giá trị hợp lệ hay sai dạng như [`parse_only`].
+#[test]
+fn only_case_rejects_non_unicode_values() {
+    use std::env::VarError;
+    assert_eq!(only_from(Err(VarError::NotPresent)), Ok(None));
+    let raw = std::ffi::OsString::from("1:66");
+    assert!(
+        only_from(Err(VarError::NotUnicode(raw))).is_err(),
+        "giá trị không phải Unicode phải bị từ chối"
+    );
+    assert_eq!(only_from(Ok("1:66".to_owned())), Ok(Some((1, 66))));
+    assert!(only_from(Ok("1:500".to_owned())).is_err());
+}
+
 /// Scissor của chuỗi clip theo quy tắc `PixelRect::from_clip` (gốc làm tròn, cỡ `ceil`), giao dần, cắt theo đích; rỗng
 /// là `None`.
 #[test]
