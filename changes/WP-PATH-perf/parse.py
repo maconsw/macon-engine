@@ -75,11 +75,12 @@ lượt, xét từ trên xuống: KHÔNG ĐẠT nếu đủ phân giải và tru
 A/B > +2 % và > |chênh| lớn nhất của A/A'; ĐẠT nếu đủ phân giải và trung vị A/B ≤ +2 %; còn lại CHƯA ĐỦ DỮ LIỆU.
 """
 
-import math
 import re
 import statistics
 import sys
 from collections import namedtuple
+from decimal import ROUND_HALF_UP, Decimal, localcontext
+from fractions import Fraction
 
 LEVELS = ["Off", "Counters", "Timings", "GpuTimings"]
 VIEWPORTS = [0, 4, 15]
@@ -102,6 +103,42 @@ SEVERITY = [FAIL, INSUFFICIENT, PASS]
 GAUGE_BANDS = {0: (None, 0.25), 1: (0.75, 1.25), 2: (1.75, 2.25)}
 # k có cận trên MỞ (đăng ký: k = 0 ⇒ `tải_ngoài` < 0,25); các cận còn lại đóng (0,75..1,25 và 1,75..2,25 gồm hai đầu).
 GAUGE_OPEN_UPPER = {0}
+
+
+# --- Số học chính xác (b9 fix3, mục 2 của Codex pathb9-r3) ---------------------------------------------------------
+# Mọi số đọc từ log là số thập phân viết ra, nên đọc thẳng thành `Fraction` (không qua float) và MỌI phép tính dẫn tới
+# một so sánh với ngưỡng (chênh, nhiễu, tải_ngoài, IQR, dải thước đo, ns/đỉnh, ns/đoạn, ns/u, ns/bước) là số hữu tỉ
+# chính xác. Bản float cho 30,6 / 30 − 1 = 2,0000000000000018 % > 2 %. Số in ra làm tròn từ giá trị đúng (`num`).
+
+
+def Q(x):
+    """Giá trị hữu tỉ chính xác của một hằng thập phân (vd. `Q(0.03)` = 3/100, không phải float gần 0,03)."""
+    return Fraction(str(x))
+
+
+NOISE_Q, LOAD_Q, BUDGET_Q = Q(NOISE), Q(LOAD), Q(BUDGET)
+GAUGE_BANDS_Q = {k: (None if lo is None else Q(lo), Q(hi)) for k, (lo, hi) in GAUGE_BANDS.items()}
+QUARTER, THREE_QUARTERS = Fraction(1, 4), Fraction(3, 4)
+DECIMAL_TEXT = re.compile(r"\d+(?:\.\d+)?")
+
+
+def decimal_value(text):
+    """Số thập phân không âm viết trong log (chữ số, tuỳ chọn một dấu chấm) ⇒ `Fraction` đúng. Dạng khác (dấu, mũ,
+    `nan`, `inf`, `_`, rỗng) ⇒ `ValueError`."""
+    if not DECIMAL_TEXT.fullmatch(text):
+        raise ValueError("cần số thập phân không âm (chữ số, tuỳ chọn một dấu chấm)")
+    return Fraction(text)
+
+
+def num(value, spec):
+    """In `value` (Fraction hay int) theo `spec` kiểu `format` ('+.2f', '.3f', ...), làm tròn nửa ra xa 0 từ giá trị
+    ĐÚNG (Decimal 60 chữ số), không qua float."""
+    value = Fraction(value)
+    with localcontext() as ctx:
+        ctx.prec = 60
+        ctx.rounding = ROUND_HALF_UP
+        d = Decimal(value.numerator) / Decimal(value.denominator)
+        return format(d, spec)
 
 
 def schedule(i):
@@ -148,11 +185,11 @@ def parse(path):
         if key in runs[cur]:
             fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} lặp lại (dòng {where[cur][key]})")
         try:
-            value = float(text)
+            value = decimal_value(text)
         except ValueError:
-            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} không phải số: {text!r}")
-        if not (math.isfinite(value) and value > 0):
-            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} phải hữu hạn và dương: {text!r}")
+            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} không phải số thập phân: {text!r}")
+        if not value > 0:
+            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} phải dương: {text!r}")
         runs[cur][key] = value
         where[cur][key] = n
 
@@ -164,12 +201,11 @@ def parse(path):
 
     def number(n, r, kind, name, text, positive=False):
         try:
-            value = float(text)
+            value = decimal_value(text)
         except ValueError:
-            fail(n, f"vòng {r}: {name} của dòng {kind} không phải số: {text!r}")
-        if not (math.isfinite(value) and (value > 0 if positive else value >= 0)):
-            fail(n, f"vòng {r}: {name} của dòng {kind} phải hữu hạn và {'dương' if positive else 'không âm'}: "
-                    f"{text!r}")
+            fail(n, f"vòng {r}: {name} của dòng {kind} không phải số thập phân không âm: {text!r}")
+        if positive and not value > 0:
+            fail(n, f"vòng {r}: {name} của dòng {kind} phải dương: {text!r}")
         return value
 
     n = 0
@@ -338,12 +374,13 @@ def round_load(snap, clk):
     cáo), `seconds` = Δt, `bench` = CPU của cây bench chia Δt (lõi), `busy` = Δbusy chia Δt (lõi)."""
     start, done = snap["start"], snap["done"]
     dt = done.uptime - start.uptime
-    dbusy = (busy(done.cpu) - busy(start.cpu)) / clk
-    dtree = (sum(done.tree) - sum(start.tree)) / clk
+    dbusy = Fraction(busy(done.cpu) - busy(start.cpu), clk)
+    dtree = Fraction(sum(done.tree) - sum(start.tree), clk)
     return Load((dbusy - dtree) / dt, max(start.loadavg, done.loadavg), dt, dtree / dt, dbusy / dt)
 
 
 def quantile(xs, q):
+    """Phân vị nội suy tuyến tính (kiểu 7); với `xs` và `q` hữu tỉ thì kết quả chính xác."""
     xs = sorted(xs)
     pos = (len(xs) - 1) * q
     lo = int(pos)
@@ -352,12 +389,12 @@ def quantile(xs, q):
 
 
 def noisy(vals):
-    return abs(vals[0] - vals[1]) / min(vals) > NOISE
+    return abs(vals[0] - vals[1]) / min(vals) > NOISE_Q
 
 
 def loaded(load):
     """Vòng bị loại vì tải: `tải_ngoài >= LOAD` (không dùng loadavg thô)."""
-    return load.external >= LOAD
+    return load.external >= LOAD_Q
 
 
 def compare(runs, loads, rounds, x, y, key):
@@ -366,7 +403,7 @@ def compare(runs, loads, rounds, x, y, key):
     for r in rounds:
         xs = [runs[(r, x, n)][key] for n in (1, 2)]
         ys = [runs[(r, y, n)][key] for n in (1, 2)]
-        mx, my = statistics.mean(xs), statistics.mean(ys)
+        mx, my = (xs[0] + xs[1]) / 2, (ys[0] + ys[1]) / 2
         out.append((r, (mx / my - 1) * 100, noisy(xs) or noisy(ys) or loaded(loads[r]), mx, my))
     return out
 
@@ -380,8 +417,8 @@ def summarize(ab, aa):
     return Summary(
         len(ab), len(aa),
         statistics.median(ab) if ab else None,
-        quantile(aa, 0.25) if aa else None,
-        quantile(aa, 0.75) if aa else None,
+        quantile(aa, QUARTER) if aa else None,
+        quantile(aa, THREE_QUARTERS) if aa else None,
         max(abs(d) for d in aa) if aa else None,
     )
 
@@ -392,18 +429,18 @@ def enough_rounds(s):
 
 def resolved(s):
     """Lượt đủ phân giải: ≥ 8 vòng sạch ở A/B và ở A/A', IQR của A/A' nằm trọn trong ±2 %."""
-    return enough_rounds(s) and -BUDGET <= s.q25_aa and s.q75_aa <= BUDGET
+    return enough_rounds(s) and -BUDGET_Q <= s.q25_aa and s.q75_aa <= BUDGET_Q
 
 
 def verdict(summaries):
     """Kết luận 7.3 cho một số đo từ tóm tắt của đúng `RUNS` lượt, xét từ trên xuống."""
     if len(summaries) != RUNS:
         raise ValueError(f"cần đúng {RUNS} lượt, có {len(summaries)}")
-    if all(resolved(s) and s.med_ab > BUDGET for s in summaries):
+    if all(resolved(s) and s.med_ab > BUDGET_Q for s in summaries):
         return FAIL
-    if all(enough_rounds(s) and s.med_ab > BUDGET and s.med_ab > s.max_aa for s in summaries):
+    if all(enough_rounds(s) and s.med_ab > BUDGET_Q and s.med_ab > s.max_aa for s in summaries):
         return FAIL
-    if all(resolved(s) and s.med_ab <= BUDGET for s in summaries):
+    if all(resolved(s) and s.med_ab <= BUDGET_Q for s in summaries):
         return PASS
     return INSUFFICIENT
 
@@ -431,9 +468,10 @@ def row(key, rows, excluded):
     mx = statistics.median([m for _, _, _, m, _ in rows])
     my = statistics.median([m for _, _, _, _, m in rows])
     return (
-        f"| {key} | {len(diffs)} | {statistics.median(diffs):+.2f} | "
-        f"{quantile(diffs, 0.25):+.2f}..{quantile(diffs, 0.75):+.2f} | {min(diffs):+.2f}..{max(diffs):+.2f} | "
-        f"{slower}/{len(diffs)} | {mx:.3f} / {my:.3f} | {excluded} |"
+        f"| {key} | {len(diffs)} | {num(statistics.median(diffs), '+.2f')} | "
+        f"{num(quantile(diffs, QUARTER), '+.2f')}..{num(quantile(diffs, THREE_QUARTERS), '+.2f')} | "
+        f"{num(min(diffs), '+.2f')}..{num(max(diffs), '+.2f')} | "
+        f"{slower}/{len(diffs)} | {num(mx, '.3f')} / {num(my, '.3f')} | {excluded} |"
     )
 
 
@@ -475,7 +513,7 @@ def load_and_check(path, rounds_wanted):
 
 
 def fmt(value, spec="+.2f"):
-    return "—" if value is None else format(value, spec)
+    return "—" if value is None else num(value, spec)
 
 
 def print_load_table(loads, rounds, spinners=None):
@@ -485,8 +523,8 @@ def print_load_table(loads, rounds, spinners=None):
     for r in rounds:
         ld = loads[r]
         spin = f"{spinners[r][0]} | " if spinners is not None else ""
-        print(f"| {r} | {spin}{ld.external:.3f} | {ld.raw:.2f} | {ld.seconds:.1f} | {ld.bench:.3f} | {ld.busy:.3f} | "
-              f"{'có' if loaded(ld) else 'không'} |")
+        print(f"| {r} | {spin}{num(ld.external, '.3f')} | {num(ld.raw, '.2f')} | {num(ld.seconds, '.1f')} | "
+              f"{num(ld.bench, '.3f')} | {num(ld.busy, '.3f')} | {'có' if loaded(ld) else 'không'} |")
 
 
 def print_rule_table(summaries):
@@ -494,7 +532,7 @@ def print_rule_table(summaries):
     print("|---|---:|---:|---:|---:|---:|---|")
     for key in BOUND:
         s = summaries[key]
-        iqr = "—" if s.q25_aa is None else f"{s.q25_aa:+.2f}..{s.q75_aa:+.2f}"
+        iqr = "—" if s.q25_aa is None else f"{num(s.q25_aa, '+.2f')}..{num(s.q75_aa, '+.2f')}"
         print(f"| {key} | {s.n_ab} | {fmt(s.med_ab)} | {s.n_aa} | {iqr} | {fmt(s.max_aa, '.2f')} | "
               f"{'có' if resolved(s) else 'không'} |")
 
@@ -553,8 +591,8 @@ def report(path, rounds_wanted, rows):
             for label in LABELS:
                 for n in (1, 2):
                     vals = runs[(r, label, n)]
-                    cells = [f"{vals[k]:.3f}" for k in KEYS]
-                    print(f"| {r} | {order} | {loads[r].external:.3f} | {loads[r].raw:.2f} | {label}{n} | "
+                    cells = [num(vals[k], ".3f") for k in KEYS]
+                    print(f"| {r} | {order} | {num(loads[r].external, '.3f')} | {num(loads[r].raw, '.2f')} | {label}{n} | "
                           + " | ".join(cells) + " |")
     if mismatches:
         for m in mismatches:
@@ -607,19 +645,19 @@ def gauge_report(path, rounds_wanted):
     bad = []
     for r in rounds:
         k = spinners[r][0]
-        lo, hi = GAUGE_BANDS[k]
+        lo, hi = GAUGE_BANDS_Q[k]
         value = loads[r].external
         if (lo is not None and value < lo) or (value >= hi if k in GAUGE_OPEN_UPPER else value > hi):
-            bad.append(f"vòng {r} (k = {k}): tải_ngoài {value:.3f} ngoài dải "
-                       f"{'-∞' if lo is None else lo}..{hi}")
+            bad.append(f"vòng {r} (k = {k}): tải_ngoài {num(value, '.3f')} ngoài dải "
+                       f"{'-∞' if lo is None else GAUGE_BANDS[k][0]}..{GAUGE_BANDS[k][1]}")
         if k == 2 and not loaded(loads[r]):
-            bad.append(f"vòng {r} (k = 2): không bị loại (tải_ngoài {value:.3f} < {LOAD})")
+            bad.append(f"vòng {r} (k = 2): không bị loại (tải_ngoài {num(value, '.3f')} < {LOAD})")
     for k in sorted(GAUGE_BANDS):
         vals = [loads[r].external for r in rounds if spinners[r][0] == k]
         if not vals:
             bad.append(f"không có vòng nào với k = {k}")
         else:
-            print(f"GAUGE_K{k} vòng={len(vals)} tải_ngoài={', '.join(f'{v:.3f}' for v in vals)}")
+            print(f"GAUGE_K{k} vòng={len(vals)} tải_ngoài={', '.join(num(v, '.3f') for v in vals)}")
     for b in bad:
         print(f"GAUGE_BAD {b}")
     print(f"GAUGE={'PASS' if not bad else 'FAIL'}")
@@ -631,11 +669,11 @@ def gauge_report(path, rounds_wanted):
 
 def verdict_one(s):
     """Kết luận một lượt cho một số đo (điều kiện 7.3 áp cho đúng một lượt), xét từ trên xuống."""
-    if resolved(s) and s.med_ab > BUDGET:
+    if resolved(s) and s.med_ab > BUDGET_Q:
         return FAIL
-    if enough_rounds(s) and s.med_ab > BUDGET and s.med_ab > s.max_aa:
+    if enough_rounds(s) and s.med_ab > BUDGET_Q and s.med_ab > s.max_aa:
         return FAIL
-    if resolved(s) and s.med_ab <= BUDGET:
+    if resolved(s) and s.med_ab <= BUDGET_Q:
         return PASS
     return INSUFFICIENT
 
@@ -830,7 +868,7 @@ def tess_segments(case):
 
 def tess_scale(case):
     """Scale theo hậu tố tên ca (`-s1`, `-s2`)."""
-    return float(case.rsplit("-s", 1)[1])
+    return Fraction(case.rsplit("-s", 1)[1])
 
 
 def _uint(text):
@@ -851,12 +889,9 @@ def _uint_or_dash(text):
 
 
 def _real(text, positive=False):
-    try:
-        v = float(text)
-    except ValueError:
-        raise ValueError("cần số thực") from None
-    if not math.isfinite(v) or v < 0 or (positive and v == 0):
-        raise ValueError("cần số hữu hạn " + ("dương" if positive else "không âm"))
+    v = decimal_value(text)
+    if positive and v == 0:
+        raise ValueError("cần số dương")
     return v
 
 
@@ -1256,7 +1291,7 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
                 raise DataError(f"{path}:{n}: vòng {r}: bframe của ({s}, đợt {f['burst']}) không có bsum "
                                 f"[bframe.burst]")
             if f["scale"] != BURST_SCALES[s]:
-                raise DataError(f"{path}:{n}: vòng {r}: bframe {s} scale={f['scale']:g}, kịch bản {s} đăng ký scale "
+                raise DataError(f"{path}:{n}: vòng {r}: bframe {s} scale={float(f['scale']):g}, kịch bản {s} đăng ký scale "
                                 f"{BURST_SCALES[s]:g} (7.1) [bframe.scale]")
             if f["deferred"] > BURSTS[s] or f["dropped"] > BURSTS[s]:
                 raise DataError(f"{path}:{n}: vòng {r}: bframe {s} khung {f['frame']}: deferred={f['deferred']}, "
@@ -1278,7 +1313,7 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
             if f["ns_max"] < f["ns_median"]:
                 raise DataError(f"{at} ns_max < ns_median [tess.ns]")
             if f["scale"] != tess_scale(c):
-                raise DataError(f"{at}: scale={f['scale']:g} khác hậu tố tên ca (scale {tess_scale(c):g}) "
+                raise DataError(f"{at}: scale={float(f['scale']):g} khác hậu tố tên ca (scale {float(tess_scale(c)):g}) "
                                 f"[tess.scale]")
             if f["segments"] != tess_segments(c):
                 raise DataError(f"{at}: segments={f['segments']}, ca đăng ký có {tess_segments(c)} đoạn "
@@ -1309,9 +1344,9 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
                 if not TESS_REPS[0] <= f["reps"] <= TESS_REPS[1]:
                     raise DataError(f"{path}:{n}: vòng {r}: acount {c} reps={f['reps']} ngoài {TESS_REPS} "
                                     f"[acount.reps]")
-                if abs(f["ns_per_step"] - f["ns_median"] / f["steps"]) > 0.006:
-                    raise DataError(f"{path}:{n}: vòng {r}: acount {c} ns_per_step={f['ns_per_step']} khác "
-                                    f"ns_median/steps = {f['ns_median'] / f['steps']:.4f} [acount.ns_per_step]")
+                if abs(f["ns_per_step"] - f["ns_median"] / f["steps"]) > Q(0.006):
+                    raise DataError(f"{path}:{n}: vòng {r}: acount {c} ns_per_step={float(f['ns_per_step'])} khác "
+                                    f"ns_median/steps = {num(f['ns_median'] / f['steps'], '.4f')} [acount.ns_per_step]")
         for s in HIT_SCENES:
             if s not in d["hitv"]:
                 raise DataError(f"{where}: thiếu hitv {s}")
@@ -1373,6 +1408,7 @@ def key_status(values, limit):
     if len(values) < MIN_CLEAN_PATH:
         return INSUFFICIENT
     med = statistics.median(values)
+    limit = Q(limit)
     if med > limit and min(values) > limit:
         return FAIL
     if med <= limit:
@@ -1412,7 +1448,7 @@ def rng(st, spec=".1f"):
     med, lo, hi = st
     if med is None:
         return "—"
-    return f"{format(med, spec)} [{format(lo, spec)}..{format(hi, spec)}]"
+    return f"{num(med, spec)} [{num(lo, spec)}..{num(hi, spec)}]"
 
 
 class _Diff:
@@ -1502,17 +1538,17 @@ def path_analysis(data, loads):
                 continue
             if h["upload_p50_ns"] is not None and b["upload_p50_ns"] is not None:
                 up = h["upload_p50_ns"] - b["upload_p50_ns"]
-                rows["up"].append(up / 1000)
+                rows["up"].append(Fraction(up, 1000))
                 if dbytes is not DIFF and dbytes:
-                    rows["upmib"].append(up / 1000 / (dbytes / 2**20))
+                    rows["upmib"].append(Fraction(up, 1000) / Fraction(dbytes, 2**20))
             if h["encode_p50_ns"] is None or b["encode_p50_ns"] is None or not verts:
                 continue
             enc = h["encode_p50_ns"] - b["encode_p50_ns"]
-            rows["enc"].append(enc / verts)
+            rows["enc"].append(Fraction(enc, verts))
             if h["upload_p50_ns"] is not None and b["upload_p50_ns"] is not None:
-                rows["eu"].append((enc + h["upload_p50_ns"] - b["upload_p50_ns"]) / verts)
+                rows["eu"].append(Fraction(enc + h["upload_p50_ns"] - b["upload_p50_ns"], verts))
             if h["render_p50_ns"] is not None and b["render_p50_ns"] is not None:
-                rows["ren"].append((h["render_p50_ns"] - b["render_p50_ns"]) / verts)
+                rows["ren"].append(Fraction(h["render_p50_ns"] - b["render_p50_ns"], verts))
         if ok:
             hit_status[scene] = note("hit_cpu_per_vertex", scene, key_status(rows["enc"], HIT_LIMIT_NS),
                                      len(rows["enc"]))
@@ -1553,12 +1589,12 @@ def path_analysis(data, loads):
         for r in clean:
             m, h = data[r]["miss"][(case, "miss")], data[r]["miss"][(case, "hit")]
             if cls[r] == "sạch" and m["encode_p50_ns"] is not None and h["encode_p50_ns"] is not None:
-                enc.append((m["encode_p50_ns"] - h["encode_p50_ns"]) / lines)
+                enc.append(Fraction(m["encode_p50_ns"] - h["encode_p50_ns"], lines))
                 if m["render_p50_ns"] is not None and h["render_p50_ns"] is not None:
-                    ren.append((m["render_p50_ns"] - h["render_p50_ns"]) / lines)
+                    ren.append(Fraction(m["render_p50_ns"] - h["render_p50_ns"], lines))
             t = data[r]["tess"][MISS_PROBE[case]]
             if t["result"] == "ok":
-                probe.append(t["ns_median"] / lines)
+                probe.append(Fraction(t["ns_median"]) / lines)
         units = same(f"tess {MISS_PROBE[case]} units [tess.det]",
                      lambda r: data[r]["tess"][MISS_PROBE[case]]["units"])
         if rejected and len(rejected) != len(order):
@@ -1609,15 +1645,15 @@ def path_analysis(data, loads):
         else:
             values = dict(zip(det_keys, det))
             result, units, u_full, segs = values["result"], values["units"], values["u_full"], values["segments"]
-            ratios = [x / units for x in ns] if units else []
+            ratios = [Fraction(x) / units for x in ns] if units else []
             reason = "" if units else "units = 0: không có tỉ số"
         status = key_status(ratios, RATIO_LIMIT) if not reason else INSUFFICIENT
         ratio_status[case] = note("ns_le_u", case, status, len(ratios), reason)
-        slow_ratio = max(slow) / units if slow and units else None
+        slow_ratio = Fraction(max(slow), units) if slow and units else None
         out.append(f"| {case} | {dash(segs)} | {result} | {dash(units)} | {dash(u_full)} | {len(ratios)} | "
                    f"{rng(stats(ns), '.0f')} | {rng(stats(ratios), '.3f')} | "
-                   f"{'—' if slow_ratio is None else format(slow_ratio, '.3f')} | "
-                   f"{rng(stats([x / segs for x in ns] if segs else []), '.1f')} | {status} |")
+                   f"{'—' if slow_ratio is None else num(slow_ratio, '.3f')} | "
+                   f"{rng(stats([Fraction(x) / segs for x in ns] if segs else []), '.1f')} | {status} |")
     verdicts["ns_le_u"] = row_verdict(ratio_status, TESS_CASES)
 
     # --- acount ---
@@ -1627,7 +1663,7 @@ def path_analysis(data, loads):
     for case in ACOUNT_CASES:
         det = same(f"acount {case} result/steps/activity [acount.det]",
                    lambda r: tuple(data[r]["acount"][case].get(k) for k in ("result", "steps", "activity")))
-        values = [data[r]["acount"][case]["ns_median"] / data[r]["acount"][case]["steps"] for r in clean
+        values = [Fraction(data[r]["acount"][case]["ns_median"]) / data[r]["acount"][case]["steps"] for r in clean
                   if data[r]["acount"][case]["result"] == "ok"]
         if det is DIFF:
             status = note("acount", case, INSUFFICIENT, len(values), "lệch giữa các vòng [acount.det]")
@@ -1683,7 +1719,7 @@ def path_analysis(data, loads):
             for k in mx:
                 vals = [f[k] for f in fs if f[k] is not None]
                 if vals:
-                    mx[k].append(max(vals) / 1e6)
+                    mx[k].append(Fraction(max(vals), 10**6))
         upload_status[name] = note("create_buffer_init", name,
                                    REPORT if len(mx["upload_ns"]) >= MIN_CLEAN_PATH else INSUFFICIENT,
                                    len(mx["upload_ns"]))
@@ -1706,8 +1742,10 @@ def path_analysis(data, loads):
         rj = ("≠",) * 5
     else:
         all_dropped = "có" if rj[2] == rj[3] == rj[1] and rj[4] == rj[0] * rj[1] else "KHÔNG"
-    rj_enc = [data[r]["reject"]["encode_p50_ns"] / 1e6 for r in clean if data[r]["reject"]["encode_p50_ns"] is not None]
-    rj_ren = [data[r]["reject"]["render_p50_ns"] / 1e6 for r in clean if data[r]["reject"]["render_p50_ns"] is not None]
+    rj_enc = [Fraction(data[r]["reject"]["encode_p50_ns"], 10**6) for r in clean
+              if data[r]["reject"]["encode_p50_ns"] is not None]
+    rj_ren = [Fraction(data[r]["reject"]["render_p50_ns"], 10**6) for r in clean
+              if data[r]["reject"]["render_p50_ns"] is not None]
     out += ["", f"`reject` ({REJECT}, offscreen, mỗi khung {rj[0]} path mới): {rj[1]} khung, khung lỗi {rj[2]} (lỗi Budget "
             f"{rj[3]}), path bị bỏ {rj[4]}, mọi path bị bỏ ở mọi khung, chỉ lỗi Budget: {all_dropped}; p50 `encode_ns` ms "
             f"{rng(stats(rj_enc), '.3f')}; p50 `render` ms {rng(stats(rj_ren), '.3f')}."]

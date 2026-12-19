@@ -35,29 +35,30 @@ HAND_DONE = "== round 0 done, loadavg 12.50 11.10 10.00 3/900 4243, uptime 1100.
             "cpu 46000 0 500 290000 300 0 0 0, tree 1 1 40100 100"
 
 
-def run_block(label, factor):
+def run_block(label, factor, digits=6):
     """Đầu ra rút gọn của `frame_report overhead` rồi `viewports`; MỌI số đo = giá trị gốc × `factor`, nên chênh
-    A/B của mọi số đo là fA / fB − 1."""
+    A/B của mọi số đo là fA / fB − 1. `digits`: số chữ số thập phân in ra (b9 fix3: test biên chính xác cần > 6)."""
+    d = f".{digits}f"
     lines = ["## overhead: lưới 60x200 (12000 ô), 60 khung x 2 vòng mỗi mức, adapter giả", "",
              "| mức | render p50 ms | p95 ms | p99 ms | n | p50 so với Off | trung bình ms | trung bình so với Off |",
              "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for k, level in enumerate(parse.LEVELS):
-        lines.append(f"| {level} | {(30 + k) * factor:.6f} | 41.0 | 45.0 | 120 | +0.00 % | 35.0 | +0.00 % |")
+        lines.append(f"| {level} | {(30 + k) * factor:{d}} | 41.0 | 45.0 | 120 | +0.00 % | 35.0 | +0.00 % |")
     lines.append("")
     for level in parse.LEVELS:
         text = OFF_FRAME if level == "Off" else FRAME
         lines += [f"### FrameReport mức {level} (khung cuối: {text})", "",
                   "| pha | n | p50 ms | p95 ms | p99 ms | max ms |", "|---|---:|---:|---:|---:|---:|"]
         timed = level in ("Timings", "GpuTimings")
-        lines.append(f"| encode | 120 | {3.5 * factor:.6f} | 3.6 | 3.7 | 3.8 |" if timed
+        lines.append(f"| encode | 120 | {3.5 * factor:{d}} | 3.6 | 3.7 | 3.8 |" if timed
                      else "| encode | 0 | — | — | — | — |")
         lines.append("")
     lines += ["## viewports: cảnh UI 1280x720 (400 hình) cộng M viewport, mức Timings, adapter giả", "",
               "| viewports | render p50 ms | p95 ms | p99 ms | n | encode p50 ms | encode p95 ms | encode p99 ms | n |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for m in parse.VIEWPORTS:
-        lines.append(f"| M={m} | {(8 + m) * factor:.6f} | {(10 + m) * factor:.6f} | 20.0 | 120 | "
-                     f"{(1 + m / 10) * factor:.6f} | 1.2 | 1.3 | 120 |")
+        lines.append(f"| M={m} | {(8 + m) * factor:{d}} | {(10 + m) * factor:{d}} | 20.0 | 120 | "
+                     f"{(1 + m / 10) * factor:{d}} | 1.2 | 1.3 | 120 |")
     lines.append("")
     for m in parse.VIEWPORTS:
         lines.append(f"### viewports M={m} (khung cuối: {VP_FRAME[m]})")
@@ -69,10 +70,11 @@ def run_block(label, factor):
     return lines
 
 
-def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0):
+def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0, run=0):
     """Hai dòng ảnh chụp của vòng `i` cho `tải_ngoài` = `external` (lõi): Δbusy = (external + bench) · Δt,
-    Δcây = bench · Δt, tính bằng tick (CLK_TCK = 100). Bộ đếm cộng dồn theo vòng."""
-    t0 = 1000.0 + i * 1000.0
+    Δcây = bench · Δt, tính bằng tick (CLK_TCK = 100). Bộ đếm cộng dồn theo vòng. `run`: số thứ tự lượt giả; mỗi lượt
+    bắt đầu ở uptime khác (hai lượt thật không bao giờ có cùng ảnh chụp, b9 fix3)."""
+    t0 = 1000.0 + run * 1_000_000.0 + i * 1000.0
     busy0, tree0, idle0 = 10_000 + i * 1_000_000, 500 + i * 500_000, 50_000 + i * 2_000_000
     dbusy = round((external + bench_cores) * seconds * CLK)
     dtree = round(bench_cores * seconds * CLK)
@@ -82,10 +84,11 @@ def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0):
             f"cpu {busy0 + dbusy} 0 0 {idle0 + 12_345} 0 0 0 0, tree 3 2 {tree0 + dtree} 0")
 
 
-def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None, clk=True, others=(0, 0)):
+def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None, clk=True, others=(0, 0), digits=6,
+              run=0):
     """Log giả của run.sh. `factor(vòng, nhãn, lần)` (mặc định 1), `external(vòng)` (mặc định 0,1), `loadavg(vòng)`
     (mặc định 0,5), `spinners(vòng)` (chỉ log gauge), `others` = (OTHERS_START, OTHERS_END) (b9 fix2: run.sh ghi hai dòng
-    này vào log bench; `None` ⇒ không ghi dòng đó)."""
+    này vào log bench; `None` ⇒ không ghi dòng đó), `run`: số thứ tự lượt (uptime khác nhau giữa các lượt)."""
     factor = factor or (lambda i, w, n: 1.0)
     external = external or (lambda i: 0.1)
     loadavg = loadavg or (lambda i: 0.5)
@@ -96,12 +99,12 @@ def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None
         count = {"A": 0, "B": 0, "A2": 0}
         if spinners:
             lines.append(f"== round {i} spinners {spinners(i)}")
-        start, done = snap_lines(i, external(i), loadavg(i))
+        start, done = snap_lines(i, external(i), loadavg(i), run=run)
         lines.append(start)
         for w in seq:
             count[w] += 1
             lines.append(f"=== round {i} run {w} {count[w]} order {','.join(seq)}")
-            lines += run_block(w, factor(i, w, count[w]))
+            lines += run_block(w, factor(i, w, count[w]), digits)
         lines.append(done)
     if others[1] is not None:
         lines.append(f"OTHERS_END={others[1]}")
@@ -367,6 +370,66 @@ class VerdictFromLogsTest(unittest.TestCase):
         self.assertEqual(set(keys.values()), {parse.PASS})
         self.assertIn(f"VERDICT={parse.FAIL}", text)
         self.assertIn("| vp:render:M15 | 24 | +3.02 | 24 | -1.00..+1.00 |", text)
+
+
+class ExactBoundaryTest(unittest.TestCase):
+    """Mục 2 của Codex pathb9-r3: mọi so sánh với ngưỡng tính bằng số hữu tỉ chính xác từ chữ số của log, xuyên suốt
+    từ log. Bản float: 30,6 / 30 − 1 = 2,0000000000000018 % > 2 % (KHÔNG ĐẠT), 0,9 / 30 = 0,030000000000000072 > 3 %
+    (nhiễu), tải_ngoài đúng 1,0 lõi tính ra 0,99999999999968 (vòng sạch)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def both(self, factor, digits=6, code=0):
+        p1 = write(self.folder, "l1.log", log_lines(8, factor=factor, digits=digits))
+        p2 = write(self.folder, "l2.log", log_lines(8, factor=factor, digits=digits, run=1))
+        c, out, err = call(["--verdict", p1, p2, "--rounds", "8"])
+        self.assertEqual(c, code, out + err)
+        return dict(re.findall(r"^VERDICT_KEY (\S+)=(.+)$", out, re.M)), out
+
+    def test_exactly_two_percent_passes(self):
+        # A/B đúng +2,000000 % ở mọi vòng (30,600000 / 30,000000), A/A' ±1 % ⇒ trung vị đúng ngưỡng ⇒ ĐẠT.
+        keys, out = self.both(pattern(2.0, 1.0))
+        self.assertEqual(keys["render:Off"], parse.PASS, out)
+        self.assertIn("| render:Off | 8 | +2.00 | 8 |", out)
+
+    def test_just_above_two_percent_fails(self):
+        # +2,0000001 % (in 9 chữ số thập phân để giữ phần lẻ) ⇒ KHÔNG ĐẠT.
+        keys, out = self.both(pattern(2.0000001, 1.0), digits=9)
+        self.assertEqual(keys["render:Off"], parse.FAIL, out)
+
+    def test_exactly_three_percent_noise_is_clean(self):
+        # Hai lần A (và A') chênh đúng 3 % (33,000000 và 33,990000) ở mọi vòng: không nhiễu (> 3 % mới nhiễu) ⇒ 8 vòng
+        # sạch; A/B = +1,5 %, A/A' = 0 ⇒ ĐẠT. Bản float: 0,99 / 33 = 0,03000000000000006 ⇒ mọi vòng nhiễm ⇒ CHƯA ĐỦ.
+        def f(i, w, n):
+            return 1.1 if w == "B" else (1.1 if n == 1 else 1.133)
+        keys, out = self.both(f)
+        self.assertEqual(keys["render:Off"], parse.PASS, out)
+        self.assertIn("| render:Off | 8 | +1.50 | 8 | +0.00..+0.00 |", out)
+
+    def test_just_above_three_percent_noise_is_noisy(self):
+        def f(i, w, n):
+            return 1.0 if w == "B" else (1.0 if n == 1 else 1.0300001)
+        keys, out = self.both(f, digits=9)
+        self.assertEqual(keys["render:Off"], parse.INSUFFICIENT, out)
+        self.assertIn("| render:Off | 0 | — | 0 |", out)
+
+    def test_external_load_of_exactly_one_core_is_loaded(self):
+        # uptime 634071,21 → 634202,38 (Δt 131,17 s), Δbusy − Δcây = 13117 tick = đúng 131,17 s ⇒ tải_ngoài = 1 lõi.
+        start = ("== round 0 start, loadavg 0.10 0.10 0.10 1/9 9, uptime 634071.21 1.00, "
+                 "cpu 1000 0 0 50000 0 0 0 0, tree 0 0 1000 0")
+        done = ("== round 0 done, loadavg 0.10 0.10 0.10 1/9 9, uptime 634202.38 1.00, "
+                "cpu 66585 0 0 351691 0 0 0 0, tree 0 0 53468 0")
+        lines = log_lines(1)
+        k0 = next(k for k, line in enumerate(lines) if line.startswith("== round 0 start"))
+        k1 = next(k for k, line in enumerate(lines) if line.startswith("== round 0 done"))
+        lines[k0], lines[k1] = start, done
+        path = write(self.folder, "one.log", lines)
+        load = parse.load_and_check(path, 1)[3][0]
+        self.assertEqual(load.external, 1)
+        self.assertTrue(parse.loaded(load))
 
 
 class GaugeTest(unittest.TestCase):
