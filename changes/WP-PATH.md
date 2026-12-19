@@ -3932,7 +3932,7 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Commit** (nhánh `feat/wp-path-b9`, không push): `ff68ee1` (ví dụ `frame_report path`: `--first-round`, đếm lỗi
     `Budget`), `f84157a` (probe dừng khi lỗi, chỉ đo lời gọi), `5de6825` (`run.sh` truyền vòng ngoài, `prepare.sh` chép probe
     từ cây đã giải nén), `6dae9b9` (parser `path` dựng lại trên bảng khoá), `7fb3048` (định dạng probe `tess`), `e4c994d`
-    (ghi sai lệch và kế hoạch đo lại), cùng commit ghi số này. `src/` không đổi; ví dụ `frame_report` là mã ví dụ.
+    (ghi sai lệch và kế hoạch đo lại), `eb573fc`, `e147729` (ghi số), `2f0e27d` (sửa clippy, ý gate dưới). `src/` không đổi; ví dụ `frame_report` là mã ví dụ.
   - **Bảng khoá của parser `path`** (chú thích ở đầu phần `path` của `parse.py`): mỗi hàng (cache trúng, trượt cache, `ns ≤
     u`, đếm `A`, I-P9, I-P11, `create_buffer_init`) có (a) khoá bắt buộc (H1..H3; `stroke1k`, `stroke10k`, `stroke100k` và
     khoá `:probe`; 30 ca `tess`; 13 ca `acount`; B1..B4), (b) số mẫu hợp lệ tối thiểu mỗi khoá (= `--rounds`, mặc định 5;
@@ -3994,6 +3994,17 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Quan sát thêm cho PM**: probe `tess` sau sửa (chỉ đo lời gọi) có lần lặp chậm nhất ns/u 1,01–1,08 ở 5 / 3 ca (hàng
     `ns ≤ u` kết luận theo trung vị như 7.1, nên vẫn ĐẠT). Nếu PM muốn biên an toàn cho cả lần lặp chậm, cần quyết ở bước
     sau (vd. hệ số của mô hình công), không sửa ở vòng này.
+  - **Gate cuối** (sau khi đo): `pathb9f1-gate1` **đỏ** (`REMOTE_EXIT=101`): clippy `manual_is_multiple_of` ở
+    `round % 2 == 0` của `frame_report path` (`ff68ee1`; hai lượt thử kit chỉ chạy clippy trên cây probe, không trên ví
+    dụ). Sửa ở `2f0e27d` (`round.is_multiple_of(2)`, cùng nghĩa: thứ tự khối không đổi, nên số của `pfix1`/`pfix2`, đo bằng
+    nhị phân trước sửa, vẫn dùng được; SHA-256 `frame_report` của cây mới sẽ khác `e62d088c…`). `pathb9f1-gate2` ở
+    `2f0e27d` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`,
+    doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến
+    trúc: OK"), unittest `tools` (282 OK), unittest kit `WP-PATH-perf` (162 OK), CODEMAP `--check` (khớp),
+    `check_user_docs` (OK), wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`, không lọc qua
+    `tail` hay `grep`. 37 nhóm test: **1.590 qua**, 0 đỏ, **32 ignored** (như b9). 0 dòng `FAILED`, `Traceback`,
+    `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked` (test chủ ý gây panic có sẵn), 15 `SKIPPED-CAPABILITY`: như
+    b9. 34 dòng `error` là 17 doctest `compile fail` (cả 17 `ok`). Commit này (chỉ tài liệu) ghi sau gate.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
