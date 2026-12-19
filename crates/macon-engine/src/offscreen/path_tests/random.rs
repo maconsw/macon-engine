@@ -262,8 +262,12 @@ fn counters(r: &OffscreenRenderer) -> [u64; 5] {
     ]
 }
 
-/// Vẽ `list` lên `CANVAS` ở `scale`, đồng hồ đứng yên (không thời gian thật).
-fn draw_list(r: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Result<Image, Error> {
+/// Vẽ `list` lên `CANVAS` ở `scale`, đồng hồ đứng yên (không thời gian thật); kèm công việc của lần vẽ.
+fn draw_list(
+    r: &mut OffscreenRenderer,
+    list: &DisplayList,
+    scale: f32,
+) -> (Result<Image, Error>, crate::profile::FrameWork) {
     r.render_attempt(
         1,
         crate::profile::ProfileLevel::Counters,
@@ -274,7 +278,6 @@ fn draw_list(r: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Resul
         None,
         &|| *START,
     )
-    .0
 }
 
 /// Một lần vẽ của Oracle 1: scale thứ `scale_index`, chế độ, số thứ tự lần vẽ và các ca đã vẽ.
@@ -293,8 +296,9 @@ fn draw_checked(
     list: &DisplayList,
     scale: f32,
     at: &Drawing,
-) -> Result<Image, String> {
-    draw_list(r, list, scale).map_err(|e| {
+) -> Result<(Image, crate::profile::FrameWork), String> {
+    let (image, work) = draw_list(r, list, scale);
+    image.map(|image| (image, work)).map_err(|e| {
         format!(
             "path-random {} {:?} render {}: render phải Ok (lớp sai không phải lỗi khung), nhận {e:?}; ca {:?}\n{}",
             golden_cpu::SCALES[at.scale_index].1,
@@ -613,7 +617,7 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
                 "{}",
                 image.as_ref().err().map_or("", String::as_str)
             );
-            let image = image.expect("đã kiểm ở trên");
+            let (image, work) = image.expect("đã kiểm ở trên");
             let after = counters(r);
             let delta: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
             if delta != [dropped, 0, 0, 0, 0] {
@@ -624,7 +628,13 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
                 ));
                 first_bad.get_or_insert_with(|| culprit_of(&drawn));
             }
-            let samples = if m == 0 { 1 } else { MSAA_SAMPLES };
+            // `Auto` chỉ xin 4 mẫu cho lớp có lượt path (3.10, `requested_samples`); list chỉ có path nên lần vẽ không
+            // có lô nào (mọi path bị cull hay bỏ: ca rỗng chạy riêng, vd. `0:3`) là pass 1 mẫu.
+            let samples = match MODES[m] {
+                Msaa::Off => 1,
+                Msaa::Auto if work.batches == 0 => 1,
+                _ => MSAA_SAMPLES,
+            };
             if r.gpu.drawn_samples != [samples] {
                 problems.push(format!(
                     "{name} {:?} render {render}: số mẫu của pass {:?}, mong đợi [{samples}]; ca {drawn:?}",
