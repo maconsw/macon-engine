@@ -356,8 +356,24 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
 
 ### 3.9 Tương tác MSAA
 
-- Cờ "có path" (`layer_flags`, `gpu/draw.rs:968`) tính **theo lớp**: path trong lớp bật 4 mẫu cho pass nội dung của lớp
-  ở `Auto`/`X4`. Cờ không lan lên cha (WP-PATH mục 9: "cờ lan vào target lớp").
+- Cờ "có path" tính **theo pass thực sự nhận lệnh vẽ path, sau mọi quyết định của 3.4 và 3.6**, không theo vị trí của path
+  trong list. Hôm nay cờ đọc `child.built.plan.has_path()` của từng lớp đã dựng (`gpu/draw.rs:699-705`, sao chép ở
+  `layer_flags`, `:968`), tức của `LayerBuild` đã **nhận** instance path; giữ đúng nguồn đó:
+  - lớp có target: path trong nội dung bật 4 mẫu cho pass của **lớp** ở `Auto`/`X4`; cờ không lan lên cha (WP-PATH mục 9:
+    "cờ lan vào target lớp");
+  - lớp **làm phẳng** (3.4 bước 4) hoặc **lùi** (3.10): path phát vào `LayerBuild` của cha, nên cờ thuộc pass của **cha**
+    (cha là gốc, viewport hay lớp có target gần nhất trên đường);
+  - lùi sau khi đã dựng (3.6 (v)): `LayerBuild` tạm của lớp bị bỏ cùng cờ của nó; chỉ lần phát lại vào cha đặt cờ. Không
+    pass, không attachment nào được khai cho lớp không có target.
+  Attachment của pass cha (cỡ cha) vì vậy có thể xuất hiện do lớp con lùi; nó đi đường cấp chung `msaa_attachments`
+  (`gpu/draw.rs:673-720`), thiếu chỗ thì hạ 1 mẫu như WP-MSAA.
+- **Test** (b6, `Auto`, cha là gốc không có path riêng, một lớp con chứa một path tam giác):
+  `msaa_flag_follows_flattened_child` (con `o = 1` không hình ⇒ làm phẳng): pass gốc 4 mẫu, có một attachment cỡ đích,
+  không pass lớp; `msaa_flag_follows_fallback_child` (con `o = 0,5`, móc `DENY_LAYER_TARGETS` ⇒ lùi sau kiểm trước, và
+  biến thể lùi sau dựng ở (iii)): pass gốc 4 mẫu, không attachment cỡ `V` của con; `msaa_flag_stays_in_child_target` (con
+  có target): pass lớp 4 mẫu, pass gốc 1 mẫu. Số mẫu đọc từ kế hoạch của khung (móc test như WP-PATH b5) và từ số
+  attachment (`targets_created`, bộ đếm của WP-MSAA). Đột biến "cờ theo lớp chứa path trong list" (PL-38) cho pass gốc 1
+  mẫu ở hai ca đầu ⇒ đỏ.
 - Target lớp luôn 1 mẫu. Pass 4 mẫu của lớp vẽ vào attachment rồi resolve vào target lớp (`Store::Discard` + resolve, K13).
 - Ghép trong pass cha có thể là 4 mẫu (cha có path). Quad ghép nguyên pixel nên cả bốn mẫu cùng giá trị, ảnh như 1 mẫu.
   Ghép có hình: fragment chạy một lần mỗi pixel, mặt nạ tính trong shader. Lệch giữa 1 và 4 mẫu ở pass cha phải bằng 0
@@ -553,7 +569,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
 | **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); **công khai** `LayerShape`, `with_shape`, `shape` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
-| **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one` | 1 và 4 mẫu ở pass cha lệch 0 | M |
+| **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha lệch 0 | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
 | **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps` | I-L10 | L |
