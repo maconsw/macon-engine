@@ -1306,7 +1306,7 @@ fn path_miss(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
         }
         for local in 0..args.rounds {
             let round = args.first_round.unwrap_or(0) + local;
-            let kinds = if round % 2 == 0 {
+            let kinds = if round.is_multiple_of(2) {
                 ["miss", "hit"]
             } else {
                 ["hit", "miss"]
