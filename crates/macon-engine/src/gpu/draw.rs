@@ -1865,7 +1865,8 @@ impl Gpu {
             let demand = BYTES_PER_QUAD as u64
                 + self.new_paint_bytes(build, rect)
                 + BYTES_PER_SHADOW as u64 * count;
-            if !self.instance_fits(build, here, demand) {
+            if !self.instance_room(build, here, demand) || !self.instance_fits(build, here, demand)
+            {
                 self.acct.diagnostics.effects_skipped += count;
                 self.shadow.record_budget_fallback(count);
                 outer = None;
@@ -1933,8 +1934,9 @@ impl Gpu {
         let fallback = self
             .paint_cap_fallback(build, new_bytes, new_stops)
             .or_else(|| {
-                (!self.instance_fits(build, here, quad + new_bytes))
-                    .then_some(PaintFallback::Budget)
+                (!(self.instance_room(build, here, quad + new_bytes)
+                    && self.instance_fits(build, here, quad + new_bytes)))
+                .then_some(PaintFallback::Budget)
             });
         if fallback.is_some() && !self.instance_fits(build, here, quad) {
             self.acct.diagnostics.rects_dropped += 1;
