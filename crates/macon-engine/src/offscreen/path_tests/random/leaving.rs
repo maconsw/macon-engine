@@ -4,6 +4,7 @@
 //! và cách tái hiện), không còn mã.
 
 use super::*;
+use crate::gpu::msaa_probe_tests::scissor_probe;
 use crate::graphics::path_ref::Clipping;
 
 /// Ba mô hình so cùng ảnh GPU.
@@ -89,10 +90,16 @@ const PROBE_SEED: u64 = 0x5eed_b007_c11b_0000;
 /// `Clipping::None` và `Clipping::Exact` cho ảnh khác nhau, vẽ nó, và chọn mô hình khớp ảnh GPU (0 pixel ngoài dung sai)
 /// trong khi mô hình kia không khớp. Bốn phán quyết phải cùng một mô hình; không thì **đỏ** với lý do riêng (adapter cắt
 /// theo cách khác, vd. guard band hữu hạn): không so G-1/G-2 với mô hình sai, không ngoại lệ theo adapter.
+///
+/// Trước khi khẳng định, in kết luận thành một dòng `MEASURED path-clip-probe adapter="…" clips=<true|false|unknown> …`
+/// thẳng vào stderr của tiến trình bằng `scissor_probe::line` (không qua `eprintln!`): job Windows (WARP)
+/// chạy `cargo test` không `--nocapture` nên giữ lại `eprintln!` của test qua, còn dòng ghi thẳng vẫn có trong log CI.
+/// `unknown`: bốn phán quyết không cùng một mô hình (test đỏ ngay sau đó).
 pub(super) fn clipping_on(renderers: &mut [OffscreenRenderer]) -> Clipping {
     let target = Target::new(SIDE as u32, SIDE as u32);
     let adapter = renderers[0].adapter_name().to_owned();
     let mut verdicts = Vec::new();
+    let mut cells = Vec::new();
     for d in PROBE_DISTANCES {
         for (m, mode) in [Mode::Aliased, Mode::Msaa4].into_iter().enumerate() {
             let mut rng = Rng::new(PROBE_SEED ^ d.to_bits() ^ m as u64);
@@ -129,11 +136,23 @@ pub(super) fn clipping_on(renderers: &mut [OffscreenRenderer]) -> Clipping {
                 mode.name()
             );
             verdicts.push(verdict);
+            cells.push(format!("d={d}/{}:{fails:?}", mode.name()));
         }
     }
     let first = verdicts[0];
+    let unique = first.is_some() && verdicts.iter().all(|v| *v == first);
+    let clips = match first {
+        Some(Clipping::None) if unique => "false",
+        Some(Clipping::Exact) if unique => "true",
+        _ => "unknown",
+    };
+    scissor_probe::line(&format!(
+        "MEASURED path-clip-probe adapter=\"{adapter}\" clips={clips} verdicts={verdicts:?} \
+         failures(none,exact)=[{}]",
+        cells.join(" ")
+    ));
     assert!(
-        first.is_some() && verdicts.iter().all(|v| *v == first),
+        unique,
         "\"{adapter}\": phép dò cắt {verdicts:?} (d = {PROBE_DISTANCES:?}, Off/X4): adapter không khớp một mô hình cắt duy \
          nhất (không cắt, hay cắt theo khối cắt) ở mọi khoảng cách: tiền đề 3.14 không đạt, không so G-1/G-2"
     );
