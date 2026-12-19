@@ -934,21 +934,21 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Đại lượng | Ngưỡng | Cách đo | Trạng thái |
 |---|---|---|---|
 | Khung không path: ảnh, bộ đếm | 82/82 giống `main`; I-P1 | 6.3 | tất định, mọi bước từ b3 |
-| Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9 |
-| Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3 |
+| Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9: **chưa đủ dữ liệu** (3/7 khoá đạt, 4 không phân giải, 0 không đạt; trung vị A/B −0,68..+1,65 %; mục 10, b9). `Auto` một lượt: chưa đủ dữ liệu (3/7 đạt, 0 không đạt) |
+| Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3; b9: khớp ở H1..H3 |
 | Ví dụ: nét polyline 10.000 đoạn (Miter/Butt, rộng 2) | **đo b0**: V = 30.665, I = 63.351 ⇒ 621.416 B ≈ 0,59 MiB mỗi khung (ước cũ theo dải 2 đỉnh mỗi điểm: V ≈ 20.002, I ≈ 60.000, 0,46 MiB) | bench b0 (mục 10) | đã đo |
 | Cache CPU | ≤ `max(PATH_CACHE_BYTES = 8 MiB, B_dùng)`, byte hạch toán thật (I-P6; đề xuất, Q-P19) | `path_cache_bytes` sau chuỗi thao tác ngẫu nhiên, gồm path lỗi và path bị từ chối chỗ | tất định |
-| Tessellation khi trượt cache | **chốt**: nét Butt/Miter của polyline ≤ 2 µs/đoạn (đo 0,12–0,14 ở 1.000–100.000 đoạn). **Đề xuất đổi** (PM duyệt): bỏ "tô ≤ 1 µs/đoạn" và "nét Bézier ≤ 2 µs/đoạn" (đo: tô 0,63–24 µs/đoạn polyline, 3,6–33 Bézier; nét Bézier tới 2,35), thay bằng: mọi ca bench có `ns đo ≤ u` của mô hình công (khối dưới bảng) | bench b0; b9 so `tessellate_ns` với `tessellate_units` | nét polyline: chốt; phần còn lại chờ PM |
+| Tessellation khi trượt cache | **chốt**: nét Butt/Miter của polyline ≤ 2 µs/đoạn (đo 0,12–0,14 ở 1.000–100.000 đoạn). **Đề xuất đổi** (PM duyệt): bỏ "tô ≤ 1 µs/đoạn" và "nét Bézier ≤ 2 µs/đoạn" (đo: tô 0,63–24 µs/đoạn polyline, 3,6–33 Bézier; nét Bézier tới 2,35), thay bằng: mọi ca bench có `ns đo ≤ u` của mô hình công (khối dưới bảng) | bench b0; b9 so `tessellate_ns` với `tessellate_units` | nét polyline: chốt; b9 **đạt** (126–149 ns/đoạn ở 1.000 và 10.000 đoạn; 99.999 đoạn: `U_PATH` từ chối, không áp dụng); `ns ≤ u` (D-4): b9 **đạt**, 30/30 ca, ns/u ≤ 0,76 |
 | Một path (trường hợp xấu nhất) | **chốt**: ≤ 16 ms (release, home1), không nới. Đo b0: **không đạt** (236–929 ms ở các trần hôm nay; 2,34–2,37 s ở path không chạm trần nào) ⇒ Q-P12: đề xuất `U_PATH` và trần thô mới (hai hàng dưới) | `stress_*`, bench b0 (mục 10) | đã đo, không đạt; đề xuất chờ PM |
 | Trần công mỗi path `U_PATH` (mới) | **đề xuất** 16.000.000 đơn vị: `u` (mô hình dưới bảng) vượt ⇒ `Err(Budget)` ở mọi chế độ, vào cache như lỗi khác; phần kiểm trước cộng dồn và dừng ngay khi vượt | bench b0: mọi cấu hình đo có `u ≤ U_PATH` tốn ≤ 15,05 ms | chờ PM (thiết kế mới) |
 | Trần thô (chốt chặn cuối, Q-P12) | **đề xuất**: `MAX_CROSSING_PAIRS` 65.536 → 4.096 và chỉ đếm **cặp xa** (hai đoạn không chung đầu mút); `MAX_FLATTEN_STEPS` 2^21 → 2^18; giữ `MAX_OVERLAP_TESTS` = 4.194.304 (đo 7,3–7,9 ms), `MAX_MESH_VERTICES`, `MAX_MESH_INDICES` | bench b0 | chờ PM |
 | Công tessellation cộng dồn mỗi khung | **chốt** `FRAME_TESSELLATION_UNITS` = 4.000.000 đơn vị, 1 đơn vị = 1 ns release home1 (tức 4 ms như đã đăng ký): ngân sách **công**, không phải deadline; trọng số ở khối dưới bảng | bench b0 (mục 10); `tessellate_units` tất định | chốt; hạng mới của mô hình chờ PM |
-| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số. Bench b0 (không ngân sách): 100 tô 63,9–76,1 ms, 100 nét Miter 12,1–13,2 ms, 100 nét Bézier `s2` 185–237 ms, 10 path W1 2,51–2,59 s; theo mô hình: 5 / 19 / 1 path mỗi khung ⇒ 20 / 6 / 100 khung (tính) | `frame_report path` (b9), bench b0 | phần bench đã đo; `render`, `paths_deferred`: b9 |
-| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | `tessellate_ns`, `encode_ns` ở mức `Timings` | chưa đo: b0 chưa có cache (b2); đo ở b9 |
+| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số. Bench b0 (không ngân sách): 100 tô 63,9–76,1 ms, 100 nét Miter 12,1–13,2 ms, 100 nét Bézier `s2` 185–237 ms, 10 path W1 2,51–2,59 s; theo mô hình: 5 / 19 / 1 path mỗi khung ⇒ 20 / 6 / 100 khung (tính) | `frame_report path` (b9), bench b0 | b9: I-P9 **đạt** (công lớn nhất mỗi khung ≤ 3.997.826, 0 khung vượt cận), I-P11 **đạt** (50 / 6 / 100 khung cho 100 path, app tự xin 0); `render`, `paths_deferred`: số ở mục 10, b9 |
+| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | `tessellate_ns`, `encode_ns` ở mức `Timings` | b9 **đạt**: Δ`encode_ns` 6,8–18,6 ns/đỉnh (H1..H3, hai lượt) |
 | Số draw call | = số lượt `Path` sau gộp (vd. 100 path liên tiếp cùng clip ⇒ 1) | `FrameStats::batches` | tất định |
 | Số pass | không đổi vì path | `FrameStats::passes` | tất định |
 | Bộ nhớ MSAA | đúng công thức WP-MSAA 7.1, chỉ cho cỡ của lớp có path (`Auto`) | `ResourceStats`, `transient_peak_bytes` | tất định, b5 |
-| GPU: biểu đồ 10.000 đoạn | ≤ 0,5 ms (1080p, RTX) (`ENGINE-FX-PLAN.md:134`) | `GpuTimings` trên RTX | nợ #116; llvmpipe chỉ cho tỉ số, không suy ms RTX |
+| GPU: biểu đồ 10.000 đoạn | ≤ 0,5 ms (1080p, RTX) (`ENGINE-FX-PLAN.md:134`) | `GpuTimings` trên RTX | nợ #116; llvmpipe chỉ cho tỉ số, không suy ms RTX; b9: chưa đo |
 
 **Chốt ở b0 (2026-12-18; số đo và tên lượt ở mục 10).** "Chốt" là ngưỡng đã có số và không đổi gì đã đăng ký; "đề xuất" là chỗ
 số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, chờ PM duyệt (D-1 đến D-4 ở cuối khối). Không ngưỡng nào bị nới.
@@ -1191,14 +1191,14 @@ không dùng cho kết luận nào; điều duy nhất nó đổi là B4 đo ở
 | Lyon không chèn tam giác chồng giữa đoạn thẳng của nét (bội 2/1/1 ở ca tự cắt) | b1 |
 | Trọng số công `w_0`, `w_n`, `w_s`, `w_p`, `w_t`, `FRAME_TESSELLATION_UNITS` | b0 |
 | Thời gian của phần kiểm trước ở `MAX_OVERLAP_TESTS` (comment mã: vài chục ms) | b0 |
-| Công của lyon có thật sự tuyến tính theo `steps` và `pairs` không (mô hình `u`) | b0; b9 so `tessellate_units` với `tessellate_ns` |
+| Công của lyon có thật sự tuyến tính theo `steps` và `pairs` không (mô hình `u`) | b0; b9 so `tessellate_units` với `tessellate_ns` (đã đo, mục 10 b9) |
 | `PATH_ENTRY_BYTES`, `size_of` của `Segment` (28 B là tính) | b2 |
 | Chỗ nối kênh "xin khung tiếp" trong vòng lặp cửa sổ và headless | đầu b3 |
 | Lưới tô lyon không chồng, không cạnh chữ T | b1 (oracle 2, 4) |
 | Thống kê tham chiếu 4 mẫu so 16 điểm trên 6 ô thật | b1 |
 | Cỡ PNG golden mới | b1, b4 |
 | Resolve 4 mẫu của GPU ≤ 2/255 so tham chiếu số thực trên WARP, RTX | b5; RTX: #116 |
-| Chi phí `create_buffer_init` đỉnh/chỉ số mỗi khung | b9 |
+| Chi phí `create_buffer_init` đỉnh/chỉ số mỗi khung | b9 (đã đo, không ngưỡng, mục 10 b9) |
 | ms trên GPU thật | #116 |
 | `Auto` trên cửa sổ thật, `PostMultiplied` | sau WP-MSAA b7; tay |
 | Web: chạy trong trình duyệt | nợ chung |
@@ -3810,7 +3810,100 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Chưa kiểm ở b8 fix1:** PA-14, PA-27, PA-39, PA-41 vẫn không có trong kit; kit chỉ chạy trên llvmpipe home1; cột panic
     đếm theo ký tự (như `Location::column` của rustc) và chỉ kiểm trên dòng mà phần trước macro là ASCII (mọi chỗ panic
     thật của b8); test cột với ký tự nhiều byte trước macro trên cùng dòng chưa có.
-- Kết quả b9: chưa có.
+- 2026-12-19, **b9: đo hiệu năng theo đăng ký 7.1** (bước cuối của WP-PATH). Số nguyên văn, lệnh, SHA hai cây, SHA-256 nhị
+  phân, loadavg: [`WP-PATH-perf.md`](WP-PATH-perf.md). Số llvmpipe home1, KHÔNG phải ms GPU thật.
+  - **Commit.** Trước khi đo: `57219d3` (chế độ `path` của `frame_report`, hình chung `frame_report/path_fixtures.rs`,
+    dòng `SDK.md`), `8de3d95` (kit `changes/WP-PATH-perf/`, self-test), `5542440` (đăng ký 7.1). Sau khi đo: commit ghi
+    `WP-PATH-perf.md`, cột "Trạng thái" của bảng mục 7 và mục này. Mã sản phẩm không đổi: `git diff 9e3c9eb --
+    crates/macon-engine/src` rỗng; không dòng `pub` mới; không golden, Cargo, `.github`.
+  - **Lượt thử kit trước đăng ký** (cây làm việc, chưa commit; số không dùng): `path-b9-dry1` (`REMOTE_EXIT=101`: clippy
+    đỏ ở `type_complexity` của `hit_scenes` và `duplicate_mod` vì hai probe cùng nạp tệp hình; sửa: kiểu `HitScene`,
+    `#[allow(clippy::duplicate_mod)]` ở hai probe); `path-b9-dry2` (`REMOTE_EXIT=7`: B4 làm `headless::run` trả
+    `Err(Budget)` ở khung đầu, xem dưới; sửa: B4 đo ở offscreen, phần `reject`, ghi vào 7.1 trước commit); `path-b9-dry3`
+    (`REMOTE_EXIT=0`, một vòng `path` đủ, parser đọc hết).
+  - **Lượt đo** (home1, nối tiếp, `OTHERS_START=0`, `OTHERS_END=0`, `LOAD_WAIT=ok` ở mọi lượt): `path-b9-gauge`
+    (`GAUGE=PASS`: k = 0 ⇒ 0,123 và 0,037; k = 1 ⇒ 1,128 và 1,047; k = 2 ⇒ 2,037 và 2,042 lõi), `path-b9-off1`,
+    `path-b9-off2` (**bỏ**: vòng 14 và 15 có `tải_ngoài` 6,018 và 3,029 lõi, tức một tiến trình khác chạy giữa lượt mà
+    không có lúc bắt đầu hay kết thúc; theo yêu cầu "lượt có tiến trình khác không dùng được", chạy lại), `path-b9-off2b`,
+    `path-b9-auto1`, `path-b9-p1`, `path-b9-p2`; mọi lượt `REMOTE_EXIT=0`. `tải_ngoài` lớn nhất mỗi vòng của các lượt dùng:
+    ABBA 1 0,044, ABBA 2 chạy lại 0,040, `Auto` 0,039, P1 0,047, P2 0,050 lõi.
+  - **Từng hàng của mục 7** (ngưỡng / số đo / kết luận theo 7.1; "P1/P2" là trung vị qua 5 vòng sạch của hai lượt `path`,
+    trong ngoặc là khoảng qua vòng):
+    - *Khung không path, CPU `render` p50* (≤ +2 %, hai lượt `Off`): **CHƯA ĐỦ DỮ LIỆU** (`VERDICT=CHƯA ĐỦ DỮ LIỆU`; lượt 1
+      `path-b9-off1`, lượt 2 `path-b9-off2b`). ĐẠT: `render:Off` (+0,63 / −0,65 %), `vp:render:M0` (−0,01 / +0,41 %),
+      `vp:render:M15` (+0,40 / +0,95 %). Không đủ phân giải ở ít nhất một lượt: `render:Counters` (+0,09 / +0,81 %; IQR
+      A/A' −0,94..+2,02 và −1,51..+2,30), `render:Timings` (−0,27 / −0,68 %; lượt 2 IQR −2,41..+1,03), `render:GpuTimings`
+      (+0,12 / +1,25 %; lượt 2 IQR −2,41..+0,52), `vp:render:M4` (−0,08 / +1,65 %; lượt 2 chỉ 7 vòng sạch A/A' < 8). Không
+      khoá nào KHÔNG ĐẠT (không trung vị > +2 % đủ phân giải, không hồi quy lớn). Hàng giữ ngưỡng +2 %, không tuyên bố đạt.
+    - *Lượt `Auto`* (I-P1 về thời gian, một lượt, không đổi kết luận hàng trên): `VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`. ĐẠT:
+      `render:Counters` −0,84 %, `vp:render:M0` −0,81 %, `vp:render:M15` −0,14 %; không đủ phân giải (IQR A/A' vượt ±2 %):
+      `render:Off` −0,68 %, `render:Timings` +0,01 %, `render:GpuTimings` +0,27 %, `vp:render:M4` −0,44 %. Không khoá nào
+      KHÔNG ĐẠT. Dòng "khung cuối" (primitive, lượt vẽ, pass, byte instance, byte tải lên) giống nhau ở A, A', B
+      (`FRAME_COUNTERS_SAME=1`).
+    - *Khung có path, cache trúng: CPU thêm* (≤ 0,1 µs = 100 ns/đỉnh): **ĐẠT**. Δ`encode_ns`/V: H1 (V = 6.400) 18,10
+      [17,66..19,57] / 18,63 [17,82..19,33]; H2 (V = 10.000) 7,04 / 6,84; H3 (nét 10.000 đoạn, V = 22.754) 7,09 / 7,15
+      ns/đỉnh. Δ`instance_bytes` = `12V + 4I + 32P` của probe ở cả ba cảnh (H1 154.400, H2 206.072, H3 517.904 B): hàng
+      "Bộ nhớ khung của path" khớp. Báo thêm Δ(`encode_ns` + `upload_ns`)/V: 23,06 / 10,82 / 10,31 ns/đỉnh (P1).
+    - *Tessellation khi trượt cache, nét Butt/Miter polyline* (≤ 2 µs/đoạn): **ĐẠT**. Δ`encode_ns`/đoạn: 1.000 đoạn 149,3
+      [141,8..153,1] / 142,5; 10.000 đoạn 126,2 / 125,9 ns/đoạn; probe đo thẳng `tessellate`: 125,8 / 125,2 và 114,7 / 115,1.
+      99.999 đoạn: **không áp dụng**, `U_PATH` từ chối ở mọi khung (`u` đầy đủ 20.008.000; kiểm trước tiêu 10.008.000 đơn
+      vị, 23,4 ns/đoạn tới lúc từ chối); không tính là đạt.
+    - *`ns ≤ u` (D-4)*: **ĐẠT**, 30/30 ca. 14 ca được nhận: ns/u trung vị 0,571–0,753 (lớn nhất `poly-round-10k-s2`, P1;
+      P2 0,750), lớn nhất qua vòng 0,815 (P2). 16 ca bị từ chối (`result=err`), tỉ số so thời gian tới lúc từ chối với công
+      đã tiêu: 0,230–0,760. Ca bị từ chối: tô biểu đồ 10.000 và 100.000 đoạn (`u` đầy đủ 92,7 triệu và 8,75 tỉ), nét
+      100.000 đoạn Miter và Round, tô Bézier 1.000 cubic (`u` 68,8 / 96,9 triệu ở `s1` / `s2`), mọi ca Bézier 10.000 cubic
+      (`work_split` lỗi ở kiểm trước: tô có 296.116 / 416.751 bước > `MAX_FLATTEN_STEPS` = 262.144), mỗi ca ở cả hai scale.
+      Báo thêm (không kết luận, như b0): ns/u của lần lặp chậm nhất vượt 1 một lần, `poly-round-10k-s2` 1,012 ở P1 (P2:
+      lớn nhất 0,979).
+    - *Chi phí đếm `A`* (≤ `ACTIVITY_COUNT` = 170 ns/bước): **ĐẠT**, 13/13 ca. 60,1 (biểu đồ 1.000 đoạn) đến 127,0 / 127,2
+      ns/bước (tô Bézier 10.000 cubic `s2`, 416.751 bước), lớn nhất qua vòng 128,5; vòng 99.999 đỉnh 112,4 / 112,5.
+    - *Nhiều path trượt cache cùng khung*: **I-P9 ĐẠT** (tất định, giống nhau ở 10 vòng): công lớn nhất mỗi khung B1
+      3.997.826, B2 3.955.800, B3 3.989.400, B4 749.300 đơn vị, đều ≤ ngân sách 4.000.000 (cận I-P9: 6.996.980 / 4.416.400
+      / 8.947.700 / 36.000.000), 0 khung vượt. **I-P11 ĐẠT** (tất định): khung tới hết hàng B1 50, B2 6, B3 100 cho 100
+      path; app tự xin 0; Σ hoãn 2.450 / 215 / 4.950; Σ bỏ 0. (b0 tính theo mô hình cũ 20 / 6 / 100 khung; B1 nay 50 khung, 2 path
+      mỗi khung, với mô hình sau D-1: tổng `min(u, U_PATH)` của B1 là 143,3 triệu.) Báo số, không ngưỡng, P1 / P2: `frame_ns` lớn nhất B1 72,21 / 72,84 ms, B2 192,90 /
+      181,78 ms, B3 917,24 / 906,37 ms (thời gian của llvmpipe cho cả khung); `encode_ns` lớn nhất B1 8,29 / 8,86, B2 8,78
+      / 8,72, B3 85,49 / 90,57 ms; `upload_ns` lớn nhất 0,66 / 0,72, 1,75 / 1,51, 49,11 / 47,49 ms. B4 (offscreen, phần
+      `reject`): 10/10 path bị bỏ ở 60/60 khung, p50 `encode_ns` 0,556 / 0,566 ms, p50 `render` 0,602 / 0,598 ms.
+    - *`create_buffer_init`* (8.3, R-10; báo số): Δ`upload_ns` so nền H1 31,8 µs/khung (215,8 µs/MiB), H2 37,9 (193,0),
+      H3 73,2 (148,2) (P1; P2 trong 1 %); +3 buffer tạo mỗi khung có path. Đợt B3 (khung cuối vẽ cả 100 lưới Bézier `s2`):
+      `upload_ns` lớn nhất 47–49 ms, `encode_ns` 85–91 ms.
+    - *Công của lyon tuyến tính* (8.3; báo số): ns/đoạn của probe gần như không đổi theo cỡ ở ca được nhận: nét Miter
+      125,7 (1.000) / 114,7 (10.000), nét Round 240,5 / 238,5 (`s1`, P1); ns/u 0,571–0,753 ở mọi ca được nhận.
+    - *GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms trên RTX*: **chưa đo** (nợ #116).
+  - **Không đo ở b9:** mọi số trên GPU thật (nợ #116, thêm vào danh sách nợ: biểu đồ 10.000 đoạn ≤ 0,5 ms; `path-clip-probe`
+    trên adapter thật; GPU path ở `Off`, `X4`, `Auto`; `Msaa::Auto` làm mặc định); độ lệch trên các nét UI điển hình 1–4 px
+    (PM b1 (b)): **chưa đo**, không có công cụ đo độ lệch trên nét tùy ý (oracle `path_ref` chỉ chạy bộ ca ngẫu nhiên cố
+    định của b1), làm công cụ mới ngoài phạm vi b9; vòng lặp cửa sổ thật (burst chỉ chạy headless); web.
+  - **Quan sát và đề xuất cho PM** (không sửa gì, không nới ngưỡng):
+    1. Hàng CPU `render` p50 CHƯA ĐỦ DỮ LIỆU: 3/7 khoá ĐẠT, 4 khoá không phân giải được vì sàn nhiễu A/A' của
+       llvmpipe home1 ở 24 vòng (IQR vượt ±2 % ở một lượt; nhiều vòng bị loại vì hai lần cùng loại chênh > 3 %, vd.
+       `render:GpuTimings` lượt 2 còn 9 vòng sạch). Trung vị A/B mọi khoá −0,68..+1,65 %, không khoá nào vượt. Lượt bỏ
+       `path-b9-off2` không được dùng. Đề xuất PM chọn: (a) đăng ký trước một cặp lượt mới với nhiều vòng hơn (vd. 48) ở
+       bước sau; hoặc (b) chấp nhận hàng ở trạng thái "chưa đủ dữ liệu" kèm các số này. b9 không chạy thêm lượt ngoài
+       đăng ký và không gọi hàng này là đạt.
+    2. Lượt `Auto` CHƯA ĐỦ DỮ LIỆU (4/7 khoá không đủ phân giải, không khoá nào vượt): như mục 1.
+    3. Path bị trần từ chối làm khung offscreen trả `Err(Budget)` (bảng 3.15, đúng thiết kế) và vì vậy `headless::run` dừng
+       ở lỗi khung đầu (hành vi có sẵn của headless: lỗi khung là lỗi chạy, test `set_budget_is_applied_by_the_headless_driver`),
+       trong khi cửa sổ bỏ path, đếm và vẫn present. "Headless chạy như cửa sổ" (3.13) nên không đúng ở ca này. Đề xuất PM
+       quyết có ghi rõ ở `SDK.md` hay đổi headless ở bước sau; b9 không đổi.
+    4. `U_PATH` (D-2) từ chối vùng tô biểu đồ 10.000 điểm (`u` 92,7 triệu: hạng cặp xa của đường nhiễu) và tô Bézier
+       1.000 cubic ở tolerance của bộ vẽ. Đây là hành vi đã duyệt, nhưng chạm biểu đồ thật; đề xuất PM xem có cần đường
+       khác cho tô biểu đồ dày (vd. dải hình thang, không qua lyon) ở WP sau.
+    5. Khung trúng cache có nhiều đỉnh vẫn đắt trên CPU dù ≤ 0,1 µs/đỉnh: khung cuối của B3 (100 nét Bézier `s2`) tốn 85–91
+       ms `encode_ns` và 47–49 ms `upload_ns`. Đề xuất ghi vào R-10 như số đo, không ngưỡng mới.
+    6. Thêm công cụ đo độ lệch nét UI 1–4 px (PM b1 (b)) vào một bước sau, nếu PM còn cần số này.
+  - **Gate cuối** (một lần, sau khi đo): `path-b9-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây `5542440` cộng
+    `WP-PATH-perf.md` và mục này chưa commit, chỉ tài liệu): fmt `--check`, clippy `--workspace --all-targets --locked
+    -D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries
+    ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), unittest kit `WP-PATH-perf` (97 OK), CODEMAP `--check`
+    (khớp), `check_user_docs` (OK), wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`, không
+    lọc qua `tail` hay `grep`. 37 nhóm test: **1.590 qua** (như b8 fix1; b9 không thêm test sản phẩm), 0 đỏ, **32
+    ignored**. 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 dòng `panicked` (test chủ ý
+    gây panic có sẵn), `SKIPPED-CAPABILITY` 15 (`msaa-scissor-leak` của llvmpipe và VRAM của adapter phần mềm): như b8.
+    Dòng `error[E0639]`/`E0004`/`E0599` là 17 doctest `compile fail` (cả 17 `ok`); dòng "check_user_docs: 1 vi phạm" là
+    đầu ra của unittest `tools`. Cargo in cảnh báo manifest `unused workspace dependency macon-engine` (`Cargo.toml`,
+    không đổi).
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
