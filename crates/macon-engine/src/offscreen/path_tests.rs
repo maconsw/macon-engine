@@ -2421,11 +2421,31 @@ mod random {
         panic!("seed 0x{SEED:x}: ca {scale_index}:{index} không dựng được sau 64 lần thử");
     }
 
-    /// Ca được chọn bằng [`ONLY_ENV`], nếu có.
+    /// Ca được chọn bằng [`ONLY_ENV`], nếu có. Giá trị sai dạng hay ngoài miền là lỗi ([`parse_only`]): không để bốn test
+    /// cùng bỏ qua, hay một test chạy mà không so ảnh nào.
     fn only_case() -> Option<(usize, usize)> {
         let v = std::env::var(ONLY_ENV).ok()?;
-        let (s, i) = v.split_once(':')?;
-        Some((s.trim().parse().ok()?, i.trim().parse().ok()?))
+        Some(parse_only(&v).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// `<chỉ số scale>:<chỉ số ca>` với scale `< golden_cpu::SCALES.len()` và ca `< CASES_PER_SCALE`.
+    fn parse_only(v: &str) -> Result<(usize, usize), String> {
+        let parsed = v.split_once(':').and_then(|(s, i)| {
+            Some((
+                s.trim().parse::<usize>().ok()?,
+                i.trim().parse::<usize>().ok()?,
+            ))
+        });
+        match parsed {
+            Some((s, i)) if s < golden_cpu::SCALES.len() && i < CASES_PER_SCALE => Ok((s, i)),
+            Some(_) => Err(format!(
+                "{ONLY_ENV}={v}: chỉ số scale phải < {}, chỉ số ca phải < {CASES_PER_SCALE}",
+                golden_cpu::SCALES.len()
+            )),
+            None => Err(format!(
+                "{ONLY_ENV}={v:?}: cần <chỉ số scale>:<chỉ số ca>, vd. 2:317"
+            )),
+        }
     }
 
     /// List của một lần vẽ: mỗi ca theo thứ tự, lớp theo thứ tự (`copies` lần mỗi lớp), trong chuỗi clip của ca.
@@ -3200,6 +3220,15 @@ mod random {
             }
             seconds[2] += phase.elapsed().as_secs_f64();
         }
+        if let Some((_, c)) = only {
+            // Chạy một ca: phải đúng một ca được vẽ và so ở mỗi chế độ (`Auto` chỉ khi ca nằm trong các lần vẽ đầu).
+            let auto = usize::from(c / PER_RENDER < AUTO_RENDERS);
+            assert_eq!(
+                [tally[0].cases, tally[1].cases, tally[2].cases],
+                [1, 1, auto],
+                "{ONLY_ENV}={scale_index}:{c}: số ca đã so (Off, X4, Auto)"
+            );
+        }
         if leaks[1] || leaks[2] {
             eprintln!(
                 "SKIPPED-CAPABILITY: msaa-scissor-leak test=offscreen::path_tests::random::{test} \
@@ -3933,6 +3962,18 @@ mod random {
             check_known_mismatches(&extra, &known).is_err(),
             "thừa một mẫu"
         );
+    }
+
+    /// [`ONLY_ENV`] ngoài miền hay sai dạng là lỗi, không phải "không chọn ca nào" (bốn test cùng bỏ qua hay chạy rỗng).
+    #[test]
+    fn only_case_rejects_out_of_range_values() {
+        assert_eq!(parse_only("1:66"), Ok((1, 66)));
+        assert_eq!(parse_only(" 3 : 499 "), Ok((3, 499)));
+        for bad in [
+            "4:0", "0:500", "9:9", "abc", "1", "1:", ":2", "-1:3", "1:2:3",
+        ] {
+            assert!(parse_only(bad).is_err(), "{bad:?} phải bị từ chối");
+        }
     }
 
     /// Scissor của chuỗi clip theo quy tắc `PixelRect::from_clip` (gốc làm tròn, cỡ `ceil`), giao dần, cắt theo đích; rỗng
