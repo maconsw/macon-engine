@@ -255,8 +255,8 @@ fn counters(r: &OffscreenRenderer) -> [u64; 5] {
 }
 
 /// Vẽ `list` lên `CANVAS` ở `scale`, đồng hồ đứng yên (không thời gian thật).
-fn draw_list(r: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Image {
-    let (image, _) = r.render_attempt(
+fn draw_list(r: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Result<Image, Error> {
+    r.render_attempt(
         1,
         crate::profile::ProfileLevel::Counters,
         list,
@@ -265,14 +265,37 @@ fn draw_list(r: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Image
         BACKGROUND,
         None,
         &|| *START,
-    );
-    // Oracle 3 (3.15): lớp sai chỉ bị bỏ và đếm, không thành lỗi khung.
-    assert!(
-        image.is_ok(),
-        "render phải Ok (lớp sai không phải lỗi khung): {:?}",
-        image.as_ref().err()
-    );
-    image.expect("đã kiểm ở trên")
+    )
+    .0
+}
+
+/// Một lần vẽ của Oracle 1: scale thứ `scale_index`, chế độ, số thứ tự lần vẽ và các ca đã vẽ.
+struct Drawing<'a> {
+    scale_index: usize,
+    msaa: Msaa,
+    render: usize,
+    drawn: &'a [usize],
+}
+
+/// Như [`draw_list`]; lỗi thành thông báo đủ để tái hiện (review pathb7-r3 mục 5): scale, chế độ, lần vẽ, các ca đã
+/// vẽ và phần tái hiện của [`reproduce`] (lệnh từng ca và lệnh cả scale). Oracle 3 (3.15): lớp sai chỉ bị bỏ và đếm,
+/// không thành lỗi khung, nên mọi `Err` là đỏ.
+fn draw_checked(
+    r: &mut OffscreenRenderer,
+    list: &DisplayList,
+    scale: f32,
+    at: &Drawing,
+) -> Result<Image, String> {
+    draw_list(r, list, scale).map_err(|e| {
+        format!(
+            "path-random {} {:?} render {}: render phải Ok (lớp sai không phải lỗi khung), nhận {e:?}; ca {:?}\n{}",
+            golden_cpu::SCALES[at.scale_index].1,
+            at.msaa,
+            at.render,
+            at.drawn,
+            reproduce(at.scale_index, Some(&culprit_of(at.drawn)))
+        )
+    })
 }
 
 /// Khoảng cách nhỏ nhất (nút 1/256 px) từ một mẫu của pixel `(x, y)` tới cạnh biên của các lớp **góp được màu vào
@@ -544,7 +567,19 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
         let phase = Instant::now();
         for (m, r) in renderers.iter_mut().enumerate().take(modes) {
             let before = counters(r);
-            let image = draw_list(r, &list, scale);
+            let at = Drawing {
+                scale_index,
+                msaa: MODES[m],
+                render,
+                drawn: &drawn,
+            };
+            let image = draw_checked(r, &list, scale, &at);
+            assert!(
+                image.is_ok(),
+                "{}",
+                image.as_ref().err().map_or("", String::as_str)
+            );
+            let image = image.expect("đã kiểm ở trên");
             let after = counters(r);
             let delta: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
             if delta != [dropped, 0, 0, 0, 0] {
@@ -1267,6 +1302,42 @@ fn render_failures_name_the_drawn_cases() {
     // Tên test của lệnh cả scale là tên thật của bốn test theo scale.
     assert_eq!(scale_test(0), "random_paths_match_the_reference_at_1x");
     assert_eq!(scale_test(3), "random_paths_match_the_reference_at_2x");
+}
+
+/// Nhánh render `Err` của Oracle 1 (review pathb7-r3 mục 5): lỗi thật của `render_attempt` (scale 0 ⇒ đích cỡ 0,
+/// `Error::InvalidSize`) thành thông báo có scale, chế độ, số lần vẽ, các ca đã vẽ, lệnh tái hiện từng ca và lệnh cả
+/// scale. Đối chứng: cùng list ở scale của ca thì `Ok`.
+#[test]
+fn render_errors_carry_the_drawing_context() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer_at(Msaa::Off) else {
+        return;
+    };
+    let drawn: Vec<usize> = (64..72).collect();
+    let cases: Vec<Case> = drawn.iter().map(|&i| generate(1, i)).collect();
+    let list = batch_list(&cases);
+    let at = Drawing {
+        scale_index: 1,
+        msaa: Msaa::Off,
+        render: 8,
+        drawn: &drawn,
+    };
+    let control = draw_checked(&mut r, &list, golden_cpu::SCALES[1].0, &at);
+    assert!(control.is_ok(), "đối chứng: {:?}", control.as_ref().err());
+    // `Err` thành chuỗi rỗng: các phép `contains` dưới đây đỏ ở `assert!`.
+    let text = draw_checked(&mut r, &list, 0.0, &at)
+        .err()
+        .unwrap_or_default();
+    assert!(text.contains("InvalidSize"), "{text}");
+    assert!(text.contains("path-random 1_25x Off render 8:"), "{text}");
+    assert!(text.contains(&format!("ca {drawn:?}")), "{text}");
+    for c in &drawn {
+        assert!(
+            text.contains(&format!("{ONLY_ENV}=1:{c} ")),
+            "ca {c}: {text}"
+        );
+    }
+    assert!(text.contains(&repro_scale(1)), "{text}");
 }
 
 /// Số mẫu không chắc và gần cạnh biên của một ca đếm mỗi mẫu một lần dù nhiều lớp của ca cùng đánh dấu nó (review
