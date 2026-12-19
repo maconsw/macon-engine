@@ -788,7 +788,7 @@ def verdict_one_report(path, rounds_wanted):
 # | hàng | (a) khoá bắt buộc | (b) mẫu hợp lệ tối thiểu | (c) điều kiện dùng số | (d) kết luận |
 # |---|---|---|---|---|
 # | `hit_cpu_per_vertex` | H1, H2, H3 (nền `base` là mốc) | 3 vòng sạch mỗi cảnh | mọi ô của `hit`, `hitv` không D/I; mẫu: `encode_p50_ns` của cảnh và nền là số, `dropped` = 0 ở cả hai | quy tắc khoá, ngưỡng 100 ns/đỉnh |
-# | `miss_stroke_per_segment` | stroke1k, stroke10k; stroke100k: N/A nếu bị từ chối (dự kiến, D-2), không thì như khoá khác | 3 vòng sạch cho Δencode; 3 cho probe khi xét KHÔNG ĐẠT | mỗi vòng: ca "từ chối" = cả hai khối có `errors` = `budget_errors` = `frames` và `dropped` = `frames`; ca "sạch" = cả hai khối `errors` = `dropped` = 0, p50 là số; còn lại ⇒ vòng đó không có mẫu. Từ chối ở mọi vòng nhưng không dự kiến ⇒ CHƯA ĐỦ; ở một số vòng ⇒ [miss.det]. Probe: `tess` của `poly-miter-*-s1`, `result=ok` | KHÔNG ĐẠT chỉ khi CÙNG một ca có Δencode KHÔNG ĐẠT và probe KHÔNG ĐẠT; ĐẠT khi mọi khoá không N/A có Δencode ĐẠT; ngưỡng 2.000 ns/đoạn |
+# | `miss_stroke_per_segment` | stroke1k, stroke10k; stroke100k: N/A nếu bị từ chối (dự kiến, D-2), không thì như khoá khác | 3 vòng sạch cho Δencode; 3 cho probe khi xét KHÔNG ĐẠT | mỗi vòng: ca "từ chối" = cả hai khối có `errors` = `budget_errors` = `frames` và `dropped` = `frames`; ca "sạch" = cả hai khối `errors` = `dropped` = 0, p50 là số; còn lại ⇒ vòng đó không có mẫu. Từ chối ở mọi vòng nhưng không dự kiến ⇒ CHƯA ĐỦ; ở một số vòng ⇒ [miss.det]. Probe: `tess` của `poly-miter-*-s1`, `result=ok`, và ca probe không lệch giữa các vòng [tess.det] (b9 fix3: lệch ⇒ khoá `:probe` CHƯA ĐỦ, không xác nhận gì) | KHÔNG ĐẠT chỉ khi CÙNG một ca có Δencode KHÔNG ĐẠT và probe KHÔNG ĐẠT; ĐẠT khi mọi khoá không N/A có Δencode ĐẠT; ngưỡng 2.000 ns/đoạn |
 # | `ns_le_u` | 30 ca `TESS_CASES` | 3 vòng sạch mỗi ca | không [tess.det]; `units` > 0 (không thì không có tỉ số ⇒ CHƯA ĐỦ) | quy tắc khoá trên ns/u, ngưỡng 1 |
 # | `acount` | 13 ca `ACOUNT_CASES` | 3 vòng sạch có `result=ok` mỗi ca | không [acount.det]; mẫu = `ns_median/steps` | quy tắc khoá, ngưỡng 170 ns/bước |
 # | `ip9` | B1, B2, B3, B4, mọi vòng | mọi vòng (tất định) | không [ip9sum.det], [ip9.det] | KHÔNG ĐẠT nếu một kịch bản tất định có over > 0; ĐẠT nếu cả bốn tất định và over = 0 |
@@ -1550,6 +1550,14 @@ def path_analysis(data, loads):
         keylines.append(f"PATH_KEY {row} {key}={status} mẫu={n}" + (f" ({reason})" if reason else ""))
         return status
 
+    # Tính nhất quán [tess.det] của TỪNG ca `tess` trước mọi hàng dùng nó (b9 fix3, mục 5 của Codex pathb9-r3): probe
+    # lệch giữa các vòng không xác nhận gì ở `miss_stroke_per_segment` lẫn `ns_le_u`. Mỗi ca lệch ghi đúng một lần.
+    det_keys = ("segments", "scale", "tol", "result", "verts", "indices", "units", "u_full")
+    tess_det = {case: same(f"tess {case} {'/'.join(det_keys)} [tess.det]",
+                           lambda r: tuple(data[r]["tess"][case][k] for k in det_keys))
+                for case in TESS_CASES}
+    tess_fixed = {case: None if v is DIFF else dict(zip(det_keys, v)) for case, v in tess_det.items()}
+
     out.append(f"Vòng sạch (tải_ngoài < {LOAD:.1f}): {len(clean)}/{len(order)}"
                + ("" if len(clean) >= MIN_CLEAN_PATH else
                   f" — ít hơn {MIN_CLEAN_PATH}: mọi hàng thời gian là {INSUFFICIENT}"))
@@ -1647,17 +1655,17 @@ def path_analysis(data, loads):
         rejected = {r for r in order if cls[r] == "từ chối"}
         bad = [f"{r}: {cls[r]}" for r in order if cls[r] not in ("từ chối", "sạch")]
         enc, ren, probe = [], [], []
+        fixed = tess_fixed[MISS_PROBE[case]]
         for r in clean:
             m, h = data[r]["miss"][(case, "miss")], data[r]["miss"][(case, "hit")]
             if cls[r] == "sạch" and m["encode_p50_ns"] is not None and h["encode_p50_ns"] is not None:
                 enc.append(Fraction(m["encode_p50_ns"] - h["encode_p50_ns"], lines))
                 if m["render_p50_ns"] is not None and h["render_p50_ns"] is not None:
                     ren.append(Fraction(m["render_p50_ns"] - h["render_p50_ns"], lines))
-            t = data[r]["tess"][MISS_PROBE[case]]
-            if t["result"] == "ok":
-                probe.append(Fraction(t["ns_median"]) / lines)
-        units = same(f"tess {MISS_PROBE[case]} units [tess.det]",
-                     lambda r: data[r]["tess"][MISS_PROBE[case]]["units"])
+            # Mẫu probe chỉ khi ca probe nhất quán giữa các vòng và kết quả `ok`.
+            if fixed is not None and fixed["result"] == "ok":
+                probe.append(Fraction(data[r]["tess"][MISS_PROBE[case]]["ns_median"]) / lines)
+        units = DIFF if fixed is None else fixed["units"]
         if rejected and len(rejected) != len(order):
             mismatches.append(f"miss {case} từ chối ở {len(rejected)}/{len(order)} vòng [miss.det]")
             label = "≠"
@@ -1676,8 +1684,12 @@ def path_analysis(data, loads):
             required.append(case)
             miss_status[case] = note("miss_stroke_per_segment", case, key_status(enc, MISS_LIMIT_NS), len(enc),
                                      "; ".join(bad))
-            direct_status[case] = note("miss_stroke_per_segment", f"{case}:probe", key_status(probe, MISS_LIMIT_NS),
-                                       len(probe))
+            if fixed is None:
+                direct_status[case] = note("miss_stroke_per_segment", f"{case}:probe", INSUFFICIENT, 0,
+                                           f"probe {MISS_PROBE[case]} lệch giữa các vòng [tess.det]")
+            else:
+                direct_status[case] = note("miss_stroke_per_segment", f"{case}:probe",
+                                           key_status(probe, MISS_LIMIT_NS), len(probe))
         out.append(f"| {case} | {lines} | {label} | {'; '.join(bad) if bad else '—'} | {len(enc)} / {len(probe)} | "
                    f"{rng(stats(enc))} | {rng(stats(ren))} | {rng(stats(probe))} | {dash(units)} | "
                    f"{miss_status[case]} / {direct_status.get(case, '—')} |")
@@ -1695,10 +1707,8 @@ def path_analysis(data, loads):
             "| ca | đoạn | kết quả | units | u đầy đủ | mẫu | ns trung vị | ns/u | ns/u lần chậm nhất | ns/đoạn | trạng thái |",
             "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     ratio_status = {}
-    det_keys = ("segments", "scale", "tol", "result", "verts", "indices", "units", "u_full")
     for case in TESS_CASES:
-        det = same(f"tess {case} {'/'.join(det_keys)} [tess.det]",
-                   lambda r: tuple(data[r]["tess"][case][k] for k in det_keys))
+        det = tess_det[case]
         ns = [data[r]["tess"][case]["ns_median"] for r in clean]
         slow = [data[r]["tess"][case]["ns_max"] for r in clean]
         if det is DIFF:

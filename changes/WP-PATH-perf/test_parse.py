@@ -1717,6 +1717,24 @@ class PathMissRowTest(PathCase):
         # stroke1k: probe chỉ còn 2 mẫu (result=err ở 3 vòng); stroke10k vẫn vượt ở cả hai phép ⇒ KHÔNG ĐẠT.
         self.assertEqual(v["miss_stroke_per_segment"], parse.FAIL)
 
+    def test_a_probe_that_differs_between_rounds_confirms_nothing(self):
+        # Mục 5 của Codex pathb9-r3: CHỈ stroke1k vượt (Δencode 2500 ns/đoạn, probe 2,5 ns/u ⇒ 2502,5 ns/đoạn) và chính
+        # probe của nó (`poly-miter-1k-s1`) lệch giữa các vòng (V ở vòng 2). Probe lệch không được xác nhận KHÔNG ĐẠT
+        # (bản cũ: KHÔNG ĐẠT, vì mẫu probe và trạng thái khoá tính trước phần kiểm `[tess.det]` đầy đủ).
+        v, keys, out = self.run_log(PathLog(
+            miss_ns=lambda r, c: 2500 if c == "stroke1k" else 150,
+            ratio=lambda r, c: 2.5 if c == "poly-miter-1k-s1" else 0.5,
+            tess=lambda r, c: {"verts": 3 * 1001 + 3} if c == "poly-miter-1k-s1" and r == 2 else {}), code=1)
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke1k")][0], parse.FAIL)
+        self.assertEqual(keys[("miss_stroke_per_segment", "stroke1k:probe")][0], parse.INSUFFICIENT)
+        self.assertRegex(out, r"(?m)^PATH_KEY miss_stroke_per_segment stroke1k:probe=CHƯA ĐỦ DỮ LIỆU .*\[tess\.det\]")
+        self.assertEqual(v["miss_stroke_per_segment"], parse.INSUFFICIENT)
+        self.assertEqual(out.count("PATH_DETERMINISTIC_DIFF tess poly-miter-1k-s1"), 1, out)
+        # Cùng log, probe KHÔNG lệch ⇒ KHÔNG ĐẠT (cả hai phép cùng ca).
+        v, _, _ = self.run_log(PathLog(miss_ns=lambda r, c: 2500 if c == "stroke1k" else 150,
+                                       ratio=lambda r, c: 2.5 if c == "poly-miter-1k-s1" else 0.5))
+        self.assertEqual(v["miss_stroke_per_segment"], parse.FAIL)
+
     def test_rejected_case_does_not_decide_the_row(self):
         v, _, _ = self.run_log(PathLog(miss_ns=lambda r, c: 5000 if c == "stroke100k" else 150))
         self.assertEqual(v["miss_stroke_per_segment"], parse.PASS)
