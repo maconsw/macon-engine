@@ -29,8 +29,9 @@
 //! **Oracle 2 và 4** (CPU, cùng bộ sinh, `offset = 0`): số vòng quấn và khoảng cách tới đường tâm làm phẳng ở `τ_o`
 //! theo đúng khoảng an toàn của 6.4; lưới tô bội ≤ 1; lưới nét: in phần trăm mẫu bội > 1.
 //!
-//! Tái hiện một ca: `MACON_PATH_RANDOM_CASE=<scale>:<ca>` (scale là chỉ số trong `golden_cpu::SCALES`) chỉ vẽ ca đó, ở
-//! đúng ô và đích của nó; test in lệnh đầy đủ khi đỏ.
+//! Tái hiện một ca: `MACON_PATH_RANDOM_CASE=<scale>:<ca>` (scale là chỉ số trong `golden_cpu::SCALES`) với test
+//! [`random_selected_case`] chỉ vẽ ca đó, ở đúng ô và đích của nó; bốn test theo scale luôn chạy đủ mọi ca, có đặt biến
+//! hay không. Test in lệnh đầy đủ khi đỏ.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -397,26 +398,71 @@ fn dump(reference: &Reference, placed: &[Placed], gpu: &[[u8; 4]], x: u32, y: u3
     }
 }
 
-/// Lệnh tái hiện một ca.
-fn repro(test: &str, scale_index: usize, index: usize) -> String {
+/// Tên test chạy một ca do [`ONLY_ENV`] chọn.
+const SELECTED_TEST: &str = "random_selected_case";
+
+/// Lệnh tái hiện một ca (test [`random_selected_case`]).
+fn repro(scale_index: usize, index: usize) -> String {
     format!(
         "MACON_REQUIRE_GPU=1 {ONLY_ENV}={scale_index}:{index} cargo test -p macon-engine --lib --locked -- \
-         offscreen::path_tests::random::{test} --exact --nocapture"
+         offscreen::path_tests::random::{SELECTED_TEST} --exact --nocapture"
     )
 }
 
+/// Chỉ số ca của lô `chunk` được vẽ: cả lô, hay chỉ ca `selected` nếu nó thuộc lô.
+fn drawn_cases(chunk: &[usize], selected: Option<usize>) -> Vec<usize> {
+    chunk
+        .iter()
+        .copied()
+        .filter(|&i| selected.is_none_or(|c| c == i))
+        .collect()
+}
+
+/// Nơi cần tái hiện khi Oracle 1 đỏ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Culprit {
+    /// Đúng một ca: ca phủ (hay có ô chứa) pixel đỏ, hoặc ca duy nhất của lần vẽ có lỗi.
+    Case(usize),
+    /// Lỗi của cả một lần vẽ nhiều ca (bộ đếm, số mẫu của pass): chưa biết ca nào gây ra.
+    Render(Vec<usize>),
+}
+
+/// Nơi gây lỗi của cả một lần vẽ đã vẽ các ca `drawn` (review pathb7-r2 mục 5: không phải ca đầu của lô trước khi lọc).
+fn render_culprit(drawn: &[usize]) -> Culprit {
+    match drawn {
+        [c] => Culprit::Case(*c),
+        _ => Culprit::Render(drawn.to_vec()),
+    }
+}
+
+/// Phần "tái hiện" của thông báo đỏ ở scale thứ `scale_index`: mô tả và lệnh của ca gây lỗi; với lỗi của cả một lần vẽ
+/// nhiều ca, lệnh của từng ca trong lần vẽ đó.
+fn reproduce(scale_index: usize, culprit: Option<&Culprit>) -> String {
+    match culprit {
+        Some(Culprit::Case(c)) => format!(
+            "ca đầu tiên: {}\ntái hiện: {}",
+            generate(scale_index, *c).describe(),
+            repro(scale_index, *c)
+        ),
+        Some(Culprit::Render(cases)) => format!(
+            "lỗi đầu tiên thuộc một lần vẽ gồm các ca {cases:?}, chưa xác định ca: tái hiện từng ca:\n{}",
+            cases
+                .iter()
+                .map(|&c| repro(scale_index, c))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        None => "không xác định được ca gây lỗi".to_owned(),
+    }
+}
+
 /// Oracle 1 và bộ đếm trong khung (Oracle 3) của scale thứ `scale_index` (một test mỗi scale để thư viện chạy song song
-/// phần CPU; khoá GPU tuần tự hoá phần vẽ).
-fn run_scale(scale_index: usize, test: &str) {
+/// phần CPU; khoá GPU tuần tự hoá phần vẽ). `selected`: chỉ vẽ ca này ([`random_selected_case`]); `None`: mọi ca.
+fn run_scale(scale_index: usize, test: &str, selected: Option<usize>) {
     let _watchdog = crate::gpu::test_watchdog();
     // Chỉ để in thời gian chạy; không quyết định gì theo nó.
     let started = Instant::now();
     let (scale, name) = golden_cpu::SCALES[scale_index];
-    let only = only_case();
-    if only.is_some_and(|(s, _)| s != scale_index) {
-        eprintln!("path-random {name}: {ONLY_ENV} chọn scale khác, bỏ qua");
-        return;
-    }
     let mut renderers = Vec::new();
     for msaa in MODES {
         let Some(r) = renderer_at(msaa) else { return };
@@ -440,21 +486,18 @@ fn run_scale(scale_index: usize, test: &str) {
     );
     let mut tally: [Tally; 3] = Default::default();
     let mut problems: Vec<String> = Vec::new();
-    let mut first_bad: Option<usize> = None;
+    let mut first_bad: Option<Culprit> = None;
     let (mut classified, mut unclassified, mut dumped) = (0_usize, 0_usize, 0_usize);
     // Thời gian (giây) của ba phần: vẽ GPU (gồm chờ khoá), dựng tham chiếu, so.
     let mut seconds = [0.0_f64; 3];
     let indices: Vec<usize> = (0..CASES_PER_SCALE).collect();
     for (render, chunk) in indices.chunks(PER_RENDER).enumerate() {
-        let cases: Vec<Case> = chunk
-            .iter()
-            .filter(|&&i| only.is_none_or(|(_, c)| c == i))
-            .map(|&i| generate(scale_index, i))
-            .collect();
-        if cases.is_empty() {
+        let drawn = drawn_cases(chunk, selected);
+        if drawn.is_empty() {
             continue;
         }
-        if only.is_some() {
+        let cases: Vec<Case> = drawn.iter().map(|&i| generate(scale_index, i)).collect();
+        if selected.is_some() {
             eprintln!("{}", cases[0].describe());
         }
         let list = batch_list(&cases);
@@ -470,18 +513,18 @@ fn run_scale(scale_index: usize, test: &str) {
             if delta != [dropped, 0, 0, 0, 0] {
                 problems.push(format!(
                     "{name} {:?} render {render}: bộ đếm (dropped, over_budget, effects_skipped, degraded, \
-                     deferred) {delta:?}, mong đợi [{dropped}, 0, 0, 0, 0]; ca {:?}",
-                    MODES[m],
-                    chunk
+                     deferred) {delta:?}, mong đợi [{dropped}, 0, 0, 0, 0]; ca {drawn:?}",
+                    MODES[m]
                 ));
-                first_bad.get_or_insert(chunk[0]);
+                first_bad.get_or_insert_with(|| render_culprit(&drawn));
             }
             let samples = if m == 0 { 1 } else { MSAA_SAMPLES };
             if r.gpu.drawn_samples != [samples] {
                 problems.push(format!(
-                    "{name} {:?} render {render}: số mẫu của pass {:?}, mong đợi [{samples}]",
+                    "{name} {:?} render {render}: số mẫu của pass {:?}, mong đợi [{samples}]; ca {drawn:?}",
                     MODES[m], r.gpu.drawn_samples
                 ));
+                first_bad.get_or_insert_with(|| render_culprit(&drawn));
             }
             images.push(image);
         }
@@ -543,17 +586,18 @@ fn run_scale(scale_index: usize, test: &str) {
                     .map(|c| c.index)
                     .collect();
                 // Không ca nào của tham chiếu phủ pixel: quy cho ca của ô chứa pixel.
-                let tile = tile_case(chunk, x, y, scale);
-                if let Some(&c) = hit.first().or(tile.as_ref()) {
-                    first_bad.get_or_insert(c);
-                }
+                let tile = tile_case(&drawn, x, y, scale);
+                match hit.first().or(tile.as_ref()) {
+                    Some(&c) => first_bad.get_or_insert(Culprit::Case(c)),
+                    None => first_bad.get_or_insert_with(|| render_culprit(&drawn)),
+                };
                 // Giới hạn kiểm trước mọi thao tác đắt (phân loại, `dump`): lỗi diện rộng vẫn đỏ nhanh, có thông báo.
                 if classified == CLASSIFY_LIMIT {
                     unclassified += 1;
                     continue;
                 }
                 classified += 1;
-                if only.is_some() && dumped < DUMP_LIMIT {
+                if selected.is_some() && dumped < DUMP_LIMIT {
                     dumped += 1;
                     dump(refr, &placed, &image_pixels, x, y);
                 }
@@ -568,7 +612,7 @@ fn run_scale(scale_index: usize, test: &str) {
                 t.classes[class] += 1;
                 let line = format!(
                     "{name} {:?} render {render} ({x}, {y}): GPU {got:?}, tham chiếu {want:?}, ca phủ {hit:?} \
-                     (ca của render {chunk:?}); cạnh biên gần nhất cách mẫu: ra ngoài đích {leaving:.3} nút, \
+                     (ca của render {drawn:?}); cạnh biên gần nhất cách mẫu: ra ngoài đích {leaving:.3} nút, \
                      trong đích {inside:.3} nút",
                     MODES[m]
                 );
@@ -581,7 +625,7 @@ fn run_scale(scale_index: usize, test: &str) {
         }
         seconds[2] += phase.elapsed().as_secs_f64();
     }
-    if let Some((_, c)) = only {
+    if let Some(c) = selected {
         // Chạy một ca: phải đúng một ca được vẽ và so ở mỗi chế độ (`Auto` chỉ khi ca nằm trong các lần vẽ đầu).
         let auto = usize::from(c / PER_RENDER < AUTO_RENDERS);
         assert_eq!(
@@ -615,7 +659,7 @@ fn run_scale(scale_index: usize, test: &str) {
         seconds[1],
         seconds[2]
     );
-    if only.is_none() {
+    if selected.is_none() {
         let mut totals = TOTALS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -637,11 +681,9 @@ fn run_scale(scale_index: usize, test: &str) {
             ),
         );
     }
-    let c = first_bad.unwrap_or(0);
     assert!(
         problems.is_empty(),
-        "path-random {name} (seed 0x{SEED:x}): {} pixel ngoài dung sai, {} dòng lỗi (in tối đa {DETAIL_LINES}):\n{}\n\
-             ca đầu tiên: {}\ntái hiện: {}",
+        "path-random {name} (seed 0x{SEED:x}): {} pixel ngoài dung sai, {} dòng lỗi (in tối đa {DETAIL_LINES}):\n{}\n{}",
         tally.iter().map(|t| t.failures).sum::<usize>(),
         problems.len(),
         problems
@@ -650,10 +692,9 @@ fn run_scale(scale_index: usize, test: &str) {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n"),
-        generate(scale_index, c).describe(),
-        repro(test, scale_index, c)
+        reproduce(scale_index, first_bad.as_ref())
     );
-    if only.is_none() {
+    if selected.is_none() {
         for (m, t) in tally.iter().enumerate().take(2) {
             assert!(
                 t.inked * 100 >= t.cases * MIN_INKED_PERCENT,
@@ -669,29 +710,54 @@ fn run_scale(scale_index: usize, test: &str) {
     }
 }
 
+/// Oracle 1 của mọi ca ở scale thứ `scale_index` (test theo scale): [`ONLY_ENV`] không áp dụng ở đây (review pathb7-r2
+/// mục 4: test của scale khác từng xanh mà không vẽ ca nào khi biến chọn ca của scale khác); có đặt thì chỉ nhắc test chạy
+/// ca được chọn.
+fn run_all_cases(scale_index: usize, test: &str) {
+    if std::env::var_os(ONLY_ENV).is_some() {
+        eprintln!(
+            "path-random {}: {ONLY_ENV} chỉ áp dụng cho {SELECTED_TEST}; test này vẫn vẽ đủ {CASES_PER_SCALE} ca",
+            golden_cpu::SCALES[scale_index].1
+        );
+    }
+    run_scale(scale_index, test, None);
+}
+
 /// Oracle 1 (6.4): 500 ca ở 1x, vẽ ở `Off` và `X4` (tập con ở `Auto`), ảnh GPU = tham chiếu cùng lưới theo G-1/G-2/G-4;
 /// bộ đếm của mỗi lần vẽ đúng lớp ca (3.15).
 #[test]
 fn random_paths_match_the_reference_at_1x() {
-    run_scale(0, "random_paths_match_the_reference_at_1x");
+    run_all_cases(0, "random_paths_match_the_reference_at_1x");
 }
 
 /// Như [`random_paths_match_the_reference_at_1x`], ở 1,25x.
 #[test]
 fn random_paths_match_the_reference_at_1_25x() {
-    run_scale(1, "random_paths_match_the_reference_at_1_25x");
+    run_all_cases(1, "random_paths_match_the_reference_at_1_25x");
 }
 
 /// Như [`random_paths_match_the_reference_at_1x`], ở 1,5x.
 #[test]
 fn random_paths_match_the_reference_at_1_5x() {
-    run_scale(2, "random_paths_match_the_reference_at_1_5x");
+    run_all_cases(2, "random_paths_match_the_reference_at_1_5x");
 }
 
 /// Như [`random_paths_match_the_reference_at_1x`], ở 2x.
 #[test]
 fn random_paths_match_the_reference_at_2x() {
-    run_scale(3, "random_paths_match_the_reference_at_2x");
+    run_all_cases(3, "random_paths_match_the_reference_at_2x");
+}
+
+/// Tái hiện một ca của Oracle 1: vẽ đúng ca do [`ONLY_ENV`] chọn (`<chỉ số scale>:<chỉ số ca>`), ở ô và đích của nó, và
+/// khẳng định đã so đúng một ca ở mỗi chế độ. Không đặt biến thì không có gì để tái hiện: test không vẽ gì (bốn test theo
+/// scale chạy mọi ca).
+#[test]
+fn random_selected_case() {
+    let Some((scale_index, case)) = only_case() else {
+        eprintln!("path-random: {ONLY_ENV} không đặt, không có ca nào để tái hiện");
+        return;
+    };
+    run_scale(scale_index, SELECTED_TEST, Some(case));
 }
 
 // -------------------------------------------------------------- Oracle 2 và Oracle 4 (CPU)
@@ -1479,7 +1545,7 @@ fn known_mismatches_report_count_differences() {
     assert_eq!(check_known_mismatches(&[b, a, a], &[a, b, a]), Ok(()));
 }
 
-/// [`ONLY_ENV`] ngoài miền hay sai dạng là lỗi, không phải "không chọn ca nào" (bốn test cùng bỏ qua hay chạy rỗng).
+/// [`ONLY_ENV`] ngoài miền hay sai dạng là lỗi, không phải "không chọn ca nào" (test chọn ca chạy rỗng).
 #[test]
 fn only_case_rejects_out_of_range_values() {
     assert_eq!(parse_only("1:66"), Ok((1, 66)));
@@ -1489,6 +1555,35 @@ fn only_case_rejects_out_of_range_values() {
     ] {
         assert!(parse_only(bad).is_err(), "{bad:?} phải bị từ chối");
     }
+}
+
+/// Lỗi của cả một lần vẽ quy về đúng các ca đã vẽ (review pathb7-r2 mục 5): chạy một ca thì là ca đó, không phải ca đầu
+/// của lô trước khi lọc (`1:66` thuộc lô 64..72 từng hướng dẫn tái hiện `1:64`); chạy cả lô thì chưa biết ca nào, nên
+/// phần tái hiện liệt kê lệnh của từng ca trong lô. Lệnh tái hiện gọi [`random_selected_case`]. Không GPU.
+#[test]
+fn render_failures_name_the_drawn_cases() {
+    let chunk: Vec<usize> = (64..72).collect();
+    let one = drawn_cases(&chunk, Some(66));
+    assert_eq!(one, [66]);
+    assert!(drawn_cases(&chunk, Some(3)).is_empty(), "ca ngoài lô");
+    assert_eq!(drawn_cases(&chunk, None), chunk);
+    assert_eq!(render_culprit(&one), Culprit::Case(66));
+    let text = reproduce(1, Some(&render_culprit(&one)));
+    assert!(text.contains(&format!("{ONLY_ENV}=1:66 ")), "{text}");
+    assert!(
+        text.contains(&format!("random::{SELECTED_TEST} --exact")),
+        "{text}"
+    );
+    let batch = render_culprit(&chunk);
+    assert_eq!(batch, Culprit::Render(chunk.clone()));
+    let text = reproduce(1, Some(&batch));
+    for c in &chunk {
+        assert!(
+            text.contains(&format!("{ONLY_ENV}=1:{c} ")),
+            "ca {c}: {text}"
+        );
+    }
+    assert!(!reproduce(1, None).contains(ONLY_ENV));
 }
 
 /// Biến chọn ca không đặt thì không chọn ca nào; đặt mà không phải Unicode thì là lỗi, không phải "không đặt" (review
