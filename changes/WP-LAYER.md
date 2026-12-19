@@ -288,7 +288,10 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
   `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E` lại `k` px ở cạnh phải để ép tràn tất định; móc
   `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng.
-- **Test dựng lại** (b4, trừ ca có hình ở b5):
+- **Test dựng lại** (b4, trừ ca có hình ở b5). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
+  `retained_target = false`, và khẳng định trước khung đo rằng pool không có ô rảnh (3.10, `fallback_b4_real_budget_denied`):
+  ngân sách tính tay chỉ có nghĩa khi thang thả không thu hồi được gì, và `targets_created` khi đó bằng số target logic
+  (I-L6b). "Byte đang giữ" = `held_without_scene` (`gpu/context.rs:686`).
   - `layer_rebuild_once_on_overflow`: lớp `o = 0,5` không hình, móc thu `E` 8 px. Kỳ vọng `layer_rebuilds == 1`,
     `layers == 1`, `targets_created == 1` với đúng cỡ `V'`, `passes` +1, `transient_peak_bytes == bytes(V')`, ảnh trong
     khoảng của `layer_ref` (G-L2).
@@ -296,7 +299,8 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
     `V'`, không đủ `bytes(V) + bytes(V')`. Kỳ vọng như ca trên, `over_budget` không đổi. Đột biến "`acquire` ở (i) như
     viewport" làm target `V` bị pin, `V'` không vừa, lớp lùi, `layers == 0` ⇒ đỏ.
   - `layer_rebuild_budget_fits_v_only`: ngân sách đủ `bytes(V)`, không đủ `bytes(V')`. Kỳ vọng lùi sau dựng lại:
-    `layers == 0`, `effects_skipped == 1`, `targets_created == 0`, ảnh bằng tham chiếu lùi, offscreen `Ok`.
+    `layers == 0`, `effects_skipped == 1`, `targets_created == 0`, `layer_denials` = 1 (`Demand`, ở (iv)), ảnh bằng tham
+    chiếu lùi, offscreen `Ok`.
   - `layer_rebuild_keeps_child_target`: cha bị ép tràn, có một lớp con có target. Kỳ vọng `targets_created == 2` (con một
     lần), `passes` +2, con ghép tại `V_con − g'` (ảnh trong khoảng), `primitives` bằng ca không ép (không đếm lại).
   - `layer_text_estimate_outside_clip_not_culled` (3.4 bước 3): canvas 96 × 32 dp nền trắng, scale 1, `Clip`
@@ -390,12 +394,29 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
 - **Test lùi trước khi công khai** (oracle từng byte, không cần mô hình khoảng): với `o = 0,5` (lũy thừa của 2), nhân
   `alpha_scale` và tự nhân alpha của từng màu với 0,5 cho cùng số `f32` (nhân với lũy thừa của 2 là chính xác, và giao
   hoán chính xác với nội suy tuyến tính của stop gradient khi không có số dưới chuẩn).
+  - **Vì sao không ép bằng ngân sách tính tay khi pool có mục rảnh.** Thang 3.8 bước 1 thả attachment rảnh, viewport rảnh
+    rồi target lớp rảnh, và `admit` bỏ `R`, **trước** khi kết luận thiếu (nhánh viewport `gpu/draw.rs:1587-1612`).
+    `held_without_scene` (`gpu/context.rs:686`) tính cả ô tạm rảnh của pool (`targets.bytes_transient()`), nên ngân sách
+    "byte đang giữ + `bytes(V)` − 1" không bảo đảm thiếu: sau khung khởi động có viewport và path, ô viewport và attachment
+    rảnh được thả và lớp vừa. Hai test dưới tách hai việc: ảnh lùi (móc từ chối) và nhánh từ chối thật (pool không còn gì
+    thu hồi). Bộ đếm `pub(crate)` `layer_denials` (+1 mỗi lần kiểm của 3.6 (i), (iii), (iv) kết luận thiếu, tách theo
+    nguyên nhân `B_eff` / `Demand` / `TooLarge`) cho biết nhánh nào đã chạy.
   - `fallback_b4_budget_denied_matches_scaled_direct` (b4, `src/offscreen/layer_tests.rs`): lớp `o = 0,5` không hình chứa
-    một lá mỗi loại của V1 (rect có viền, rect có bóng, rect gradient tuyến tính, path, một dòng chữ, viewport). GPU của
-    `ResourceBudget` = byte đang giữ sau khung khởi động + `bytes(V) − 1` ⇒ `Demand` thiếu ⇒ lùi. Tham chiếu: cùng nội dung
-    vẽ thẳng, không lớp, alpha của mọi màu (nền, viền, bóng, stop, paint của path, chữ) tự nhân 0,5, tint viewport 0,5 qua
-    `set_test_blit_tint` (`gpu/draw.rs:101`). Kỳ vọng ảnh bằng tham chiếu **từng byte**, `layers == 0`,
-    `effects_skipped == 1`, `targets_created == 0`, `over_budget` không đổi, offscreen `Ok`.
+    một lá mỗi loại của V1 (rect có viền, rect có bóng, rect gradient tuyến tính, path, một dòng chữ, viewport). Ép lùi
+    bằng móc `#[cfg(test)]` `DENY_LAYER_TARGETS`: kiểm trước (i) kết luận thiếu (`Demand`) **không** chạy thang thả, nên
+    pool giữ nguyên. Khung khởi động vẽ tham chiếu để pool có sẵn ô viewport và attachment của cảnh. Tham chiếu: cùng nội
+    dung vẽ thẳng, không lớp, alpha của mọi màu (nền, viền, bóng, stop, paint của path, chữ) tự nhân 0,5, tint viewport 0,5
+    qua `set_test_blit_tint` (`gpu/draw.rs:101`). Kỳ vọng ảnh bằng tham chiếu **từng byte**, `layer_denials` = 1 (`Demand`),
+    `layers == 0`, `effects_skipped == 1`, `targets_created` bằng của khung tham chiếu thứ hai (0: viewport và attachment
+    dùng lại), `over_budget` không đổi, offscreen `Ok`.
+  - `fallback_b4_real_budget_denied` (b4): nhánh `Demand` thật. Offscreen mới, `retained_target = false` (mặc định,
+    `offscreen.rs:144`), nội dung không viewport, không path (rect có viền, rect gradient, một dòng chữ): không có ô nào
+    thả được. Khung khởi động vẽ cùng nội dung không lớp (atlas có glyph, không ô pool nào được tạo). Điều kiện đầu, khẳng
+    định trước khung đo: pool không có ô rảnh (`TargetPool::book`, `gpu/targets.rs:496`), `scene_bytes() == 0`. GPU của
+    `ResourceBudget` = `held_without_scene` + `bytes(V)` − 1. Kỳ vọng: `layer_denials` = 1 (`Demand`, ở (i)), thang thả
+    trả 0 byte, ảnh bằng tham chiếu tự nhân 0,5 từng byte, `layers == 0`, `targets_created == 0`, offscreen `Ok`. Đột biến
+    "kiểm trước bỏ `Demand`" (PL-37) vẫn lùi ở (iii) nhưng `layer_denials` ghi ở (iii) và có byte instance của lớp đã dựng
+    ⇒ đỏ ở khẳng định "(i)".
   - `fallback_shape_scissors_bbox` (b5): như trên, lớp có `RoundedRect` bán kính 8 dp. Tham chiếu: nội dung tự nhân 0,5
     đặt trong `ClipGroup` bằng hộp bao của hình. Ảnh bằng từng byte.
 
@@ -530,7 +551,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); **công khai** `LayerShape`, `with_shape`, `shape` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one` | 1 và 4 mẫu ở pass cha lệch 0 | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
