@@ -397,15 +397,66 @@ fn half_snap_edge_matches_one_snap_state() {
 
 /// Path trắng phủ cả đích trong một clip `r`, trên nền đen.
 fn path_clip_scene(r: Rect) -> DisplayList {
-    let mut content = DisplayList::new();
-    content.push_path(PathPrimitive::fill(
-        rect_path(-8.0, -8.0, AREA.width + 8.0, AREA.height + 8.0),
-        FillRule::NonZero,
-        Color::WHITE,
-    ));
+    path_clips_scene(&[r])
+}
+
+/// Mỗi clip của `clips` (theo thứ tự) một nhóm chứa path trắng phủ cả đích: các path cùng lớp, mỗi path một scissor.
+fn path_clips_scene(clips: &[Rect]) -> DisplayList {
     let mut list = DisplayList::new();
-    list.push_clip(ClipGroup::new(ClipShape::Rect(r), content).expect("clip"));
+    for &r in clips {
+        let mut content = DisplayList::new();
+        content.push_path(PathPrimitive::fill(
+            rect_path(-8.0, -8.0, AREA.width + 8.0, AREA.height + 8.0),
+            FillRule::NonZero,
+            Color::WHITE,
+        ));
+        list.push_clip(ClipGroup::new(ClipShape::Rect(r), content).expect("clip"));
+    }
     list
+}
+
+/// Clip của path ở `Off` (một mẫu), tách khỏi [`path_clips_at_four_samples`] và bộ ngẫu nhiên: trên adapter lọt scissor
+/// (llvmpipe) hai test đó in `SKIPPED-CAPABILITY` cho phần 4 mẫu, và phần `Off` của [`check_path_clips`] báo sai bằng
+/// `panic!`, nên kit đột biến (WP-PATH b8, PA-12, PA-13) cần oracle một mẫu khẳng định bằng `assert*!`. Mỗi cảnh: path
+/// trắng phủ cả đích trong một clip, hay hai clip rời nhau liên tiếp (hai lượt `Path` cùng lớp, khác scissor). Ở bốn
+/// scale, pixel trong hợp các ô clip ([`clip_pixels`]) phải trắng, ngoài phải đen, đúng từng pixel.
+#[test]
+fn path_clips_at_one_sample() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer_at(Msaa::Off, false) else {
+        return;
+    };
+    let mut scenes: Vec<Vec<Rect>> = CLIPS.iter().map(|&clip| vec![clip]).collect();
+    scenes.push(vec![CLIPS[1], CLIPS[3]]);
+    scenes.push(vec![CLIPS[3], CLIPS[0]]);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for clips in &scenes {
+            let image = r
+                .render(&path_clips_scene(clips), AREA, scale, Color::BLACK, None)
+                .expect("render");
+            assert_eq!(r.gpu.drawn_samples, [1], "{clips:?} scale {scale}");
+            let size = (image.width, image.height);
+            let rects: Vec<_> = clips
+                .iter()
+                .map(|&clip| clip_pixels(clip, scale, size))
+                .collect();
+            let wrong: Vec<(u32, u32, [u8; 4])> = (0..size.1)
+                .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+                .filter_map(|(x, y)| {
+                    let inside = rects.iter().any(|p| p.contains(x, y));
+                    let want = if inside { [255; 4] } else { [0, 0, 0, 255] };
+                    let got = image.pixel(x, y);
+                    (got != want).then_some((x, y, got))
+                })
+                .collect();
+            assert!(
+                wrong.is_empty(),
+                "{clips:?} scale {scale}: {} pixel sai, đầu: {:?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(8)]
+            );
+        }
+    }
 }
 
 /// Vẽ mọi cảnh clip của `msaa_tests` (ô clip lệch lưới, ở gốc, chạm mép, hình nhỏ) ở bốn scale bằng path, và đối chiếu

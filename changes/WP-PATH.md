@@ -3566,7 +3566,159 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     nhiều ca phủ và nhánh `draw_checked` chưa gặp lỗi GPU thật (chỉ test hàm thuần và lỗi `InvalidSize`); cổng mực
     `Auto` 1x sát ngưỡng (87,5 %); F4 vẫn chỉ bắt bằng log; các mục "chưa kiểm" của fix3 (mã nguồn Mesa, phép dò trên
     WARP và lavapipe CI) vẫn còn.
-- Kết quả b8–b9: chưa có.
+- 2026-12-19, **b8: kit đột biến (6.5).** Bảng đầy đủ, bản vá và chi tiết từng lần chạy:
+  [`WP-PATH-mutations.md`](WP-PATH-mutations.md); kit [`WP-PATH-mutations/run.py`](WP-PATH-mutations/run.py), self-test
+  [`WP-PATH-mutations/test_classify.py`](WP-PATH-mutations/test_classify.py) (34 test, không gọi cargo; 2 test dọn nhóm
+  tiến trình chỉ chạy trên POSIX).
+  - **Kit.** Tự chép cây vào thư mục tạm ngoài repo (bỏ `target`, `.git`), vá đúng một lần khớp mỗi điểm (kiểm mọi điểm
+    trong bộ nhớ trước khi ghi), chạy riêng từng oracle dự kiến bằng `cargo test --exact` với `MACON_REQUIRE_GPU=1`,
+    khôi phục và kiểm byte gốc, xoá bản chép. `KILLED` chỉ khi exit 101, đúng một test chạy và `FAILED`, panic ở dòng
+    `assert!`/`assert_eq!`/`assert_ne!` trong mã test (mọi tệp `tests/`; ở `src/` phần `#[cfg(test)]` hay tệp có module
+    khai dưới `#[cfg(test)]`, xét lên tới `lib.rs` bằng `tools/rust_scan.py`). `debug_assert*!` là `DEBUG_ASSERT_GAP`
+    (không tính); `expect`/`panic!`, `assert*!` của mã sản phẩm, test in `SKIPPED` là `INFRA_ERROR`. Kit không có trong
+    `ci.yml`.
+  - **Đột biến:** 47 = 40 của bảng 6.5 (trừ PA-14, PA-27, PA-39, PA-41: lý do ở tệp kit, không kiểm ở b8) + 7 thêm
+    (PA-45 đến PA-51). Đủ các vùng của nhiệm vụ: snap và luật hoà, vòng quấn và luật tô, ngân sách và cull
+    (`paths_dropped`, `over_budget`), cache (trúng, thu hồi), `offset` và làm tròn 1/256, nét (join, cap, miter), gradient
+    trên path, MSAA `X4`/`Auto` và đường P/F của `R`, bộ đếm so nội dung, scissor và clip.
+  - **Kết quả** (home1, llvmpipe): `pathb8-mut3` và `pathb8-mut4` trên cây cuối: **47/47 `KILLED`**, nền 43/43 `PASS`, 51/51
+    lần chạy oracle dự kiến `KILLED`, 0 `SURVIVED`, 0 `DEBUG_ASSERT_GAP`, 0 `INFRA_ERROR`, `KIT_STATUS=0`; 991 s và 948 s.
+    `run.py --compare` hai log: `SAME=yes (0 differences)` (loại và chỗ panic của cả 94 lần chạy).
+
+    | đột biến | vùng | oracle | kết quả |
+    |---|---|---|---|
+    | PA-31 | snap | `path_ref::tests::shared_diagonal_counts_each_centre_once` | `KILLED` |
+    | PA-38 | snap | `path_ref::tests::edge_function_is_exact_at_the_coordinate_limit` | `KILLED` |
+    | PA-45 | snap | `graphics::path::tests::fill_meshes_keep_one_orientation_after_snapping` | `KILLED` |
+    | PA-37 | snap | `path_ref::tests::same_side_shared_edge_is_a_boundary_edge` | `KILLED` |
+    | PA-11 | luật tô | `path_tests::folded_stroke_draws_triangles_of_both_orientations` (mới) | `KILLED` |
+    | PA-1 | luật tô | `graphics::path::tests::even_odd_and_non_zero_differ_on_a_nested_same_direction_hole` | `KILLED` |
+    | PA-2 | nét | `graphics::path::tests::stroke_width_scales_with_dpi_and_supports_thin_lines` | `KILLED` |
+    | PA-46 | nét | `graphics::path::tests::stroke_line_area_depends_on_cap` | `KILLED` |
+    | PA-47 | nét | `graphics::path::tests::miter_over_the_limit_becomes_a_bevel` | `KILLED` |
+    | PA-5, PA-6 | cache | `gpu::path::tests::cache_key_separates_scale_and_style` | `KILLED` |
+    | PA-7 | cache | `gpu::path::tests::cache_stays_within_cap_or_working_set` | `KILLED` |
+    | PA-32 | cache | `gpu::path::tests::an_oversized_mesh_does_not_starve_the_next_path` | `KILLED` |
+    | PA-29 | cache | `gpu::path::tests::failed_tessellation_is_cached_and_not_rerun` | `KILLED` |
+    | PA-33 | cache | `gpu::path::tests::a_new_path_never_hits_a_dead_paths_entry` | `KILLED` |
+    | PA-44 | cache | `gpu::path::tests::pinned_error_and_size_entries_are_charged` | `KILLED` |
+    | PA-28 | ngân sách | `gpu::path::tests::frame_budget_defers_misses_and_counts_them` | `KILLED` |
+    | PA-35 | ngân sách | `gpu::path::tests::a_changing_list_does_not_starve_an_old_miss` | `KILLED` |
+    | PA-36 | ngân sách | `gpu::path::tests::new_paths_every_frame_still_stop_the_valve` | `KILLED` |
+    | PA-17 | cull | `gpu::path::tests::culled_path_is_never_tessellated` | `KILLED` |
+    | PA-18 | ngân sách | `gpu::path::tests::huge_path_gets_a_coarser_tolerance_not_an_error` | `KILLED` |
+    | PA-34 | ngân sách | `graphics::path::tests::overlap_count_stops_at_the_remaining_budget` | `KILLED` |
+    | PA-43 | ngân sách | `gpu::path::tests::a_miss_is_deferred_only_for_the_work_left` | `KILLED` |
+    | PA-15, PA-16 | bộ đếm bỏ | `path_random::out_of_domain_paths_are_dropped_and_counted` (binary `offscreen`) | `KILLED` |
+    | PA-3, PA-4 | offset | `gpu::path::tests::vertices_carry_the_offset_and_rebased_indices`, `path_tests::offset_moves_the_mesh_not_the_cache` | `KILLED` |
+    | PA-48 | 1/256 | `path_ref::tests::fill_overlaps_at_odd_offsets_are_the_recorded_ones` | `KILLED` |
+    | PA-25 | ghi đỉnh | `path_tests::path_cells_match_the_aliased_reference` | `KILLED` |
+    | PA-8, PA-9 | ghi đỉnh | `path_tests::two_paths_share_one_draw_and_keep_colours` | `KILLED` |
+    | PA-23 | gradient | `path_paint_tests::gradient_follows_the_offset` | `KILLED` |
+    | PA-24 | gradient | `path_paint_tests::path_gradient_falls_back_to_colour` | `KILLED` |
+    | PA-26 | gradient | `path_paint_tests::paint_buffer_with_31_bytes_left_drops_the_path` | `KILLED` |
+    | PA-10 | màu | `path_tests::many_faint_layers_stay_in_the_blend_interval` | `KILLED` |
+    | PA-40, PA-51 | tham chiếu trộn | `path_ref::tests::alpha_channel_is_stored_linear`, `path_ref::tests::blend_interval_contains_every_rounding` | `KILLED` |
+    | PA-21, PA-42 | MSAA | `path_msaa_tests::auto_gives_attachments_only_to_path_layers` | `KILLED` |
+    | PA-22 | MSAA | `path_msaa_tests::path_cells_match_the_msaa4_reference` | `KILLED` |
+    | PA-49 | đường P/F | `gpu::retained::tests::root_samples_decide_the_retained_path`, `selector_branches` | `KILLED` |
+    | PA-19 | damage | `path_tests::changed_path_in_segment_damages_only_its_bounds` | `KILLED` |
+    | PA-20 | so nội dung | `path_tests::path_geometry_alone_damages_old_and_new_mesh_bounds`, `graphics::path::tests::equality_uses_the_id_first_then_the_content` | `KILLED` |
+    | PA-50 | so nội dung | `path_tests::unchanged_path_arc_skips_content_compare` | `KILLED` |
+    | PA-30 | damage | `path_tests::path_geometry_alone_damages_old_and_new_mesh_bounds` | `KILLED` |
+    | PA-12, PA-13 | clip | `path_msaa_tests::path_clips_at_one_sample` (mới) | `KILLED` |
+
+  - **Lượt trước và việc làm** (chi tiết ở tệp kit): `pathb8-mut1` nền đỏ vì oracle của PA-12 (bộ ngẫu nhiên 1x) in
+    `SKIPPED-CAPABILITY` trên llvmpipe; `pathb8-mut2` 44/47, ba lần không `KILLED`:
+    - PA-11 (`cull_mode: Back`) **sống** ở golden: lỗ test thật (chỉ bộ ngẫu nhiên bắt, lượt `pathb8-pa11`: bốn test
+      `random_paths_match_the_reference_at_*` đỏ ở ca nét gập; 199 test khác của `offscreen::path`, `graphics::path`,
+      `gpu::path` (lib) và 3 test `path` của binary `offscreen` qua). Thêm test
+      `folded_stroke_draws_triangles_of_both_orientations` (nét trong suốt có lưới hai hướng, so tham chiếu cùng lưới): đỏ
+      trước dưới đột biến (`pathb8-fold`, 36 pixel lệch), xanh trên cây gốc.
+    - PA-30 **sống** với `retained_equals_direct_with_paths_off`: dự đoán sai (P chưa bật nên damage không đổi ảnh); đổi
+      oracle sang test damage.
+    - PA-49 chỉ `debug_assert!` (`draw.rs:907`) bắt trong test GPU: dự đoán sai, không phải khoảng trống; bộ chọn đường có
+      test CPU đỏ ở `assert_eq!`. Đổi oracle.
+    - PA-12, PA-13: thêm test `path_clips_at_one_sample` (`Off`, có hai clip liên tiếp cùng lớp), đỏ trước ở `pathb8-mut2`.
+    Không đột biến nào xếp tương đương. Khoảng trống `debug_assert`: không còn (PA-49 ở trên có oracle khẳng định).
+  - **Mã:** chỉ thêm hai test trong module test (`offscreen/path_msaa_tests.rs`, `offscreen/path_tests.rs`) và hàm phụ
+    `path_clips_scene` (`path_clip_scene` gọi nó); mã sản phẩm không đổi, `git diff 0393e87 -- crates` không có dòng
+    `pub` nào; không golden, không Cargo, không `.github`. CODEMAP sinh lại (2 test mới).
+  - **Commit:** `0d751c5` (hai test, CODEMAP), `77e4481` (kit), và commit ghi mục này cùng tệp kit.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb8-probe` (0), `pathb8-mut1` (1, nền đỏ như trên),
+    `pathb8-mut2` (1, `KIT_STATUS=1`), `pathb8-pa11` (0), `pathb8-pa11b` (0), `pathb8-fold` (0), `pathb8-mut3` (0),
+    `pathb8-mut4` (0), `pathb8-gate1` (0).
+  - **Gate.** `pathb8-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây `77e4481` cộng tệp kit `WP-PATH-mutations.md` và
+    mục này chưa commit, chỉ tài liệu): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc
+    `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries, unittest `tools` (282
+    OK), unittest kit (34 OK), CODEMAP `--check`, `check_user_docs`, wasm `cargo check` và `cargo check --tests` với
+    `-D warnings`, nối bằng `&&`. 37 nhóm test: **1.590 qua** (b7 fix4: 1.588; thêm 2 test mới), 0 đỏ, **32 ignored**.
+    0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 dòng `panicked`, `SKIPPED-CAPABILITY`
+    15: như b7 fix4.
+  - **Chưa kiểm ở b8:** PA-14, PA-27, PA-39, PA-41 (không có trong kit); kit chỉ chạy trên llvmpipe home1; unittest `tools`
+    cục bộ trên Windows có 1 lỗi có sẵn (`test_cli_help_says_check_compares_files_on_disk`: stdout cp1252 không in được
+    tiếng Việt của `--help`), không liên quan kit, trên home1 282 OK.
+- 2026-12-19, **b8 fix1: vòng sửa sau Codex `pathb8-r1`** ("cần sửa trước khi merge", không chặn: 7 "nên sửa", 2 "nhỏ",
+  đều ở mức kit và tài liệu). Mỗi mục kiểm trên mã thật trước khi sửa; mỗi sửa của kit có self-test đỏ trước (lượt
+  `pathb8-fix1-red`, kit cũ) rồi xanh. Chi tiết, bảng mới và phân tích: [`WP-PATH-mutations.md`](WP-PATH-mutations.md).
+  - **1. Cột panic (đúng).** Kit cũ tìm `assert*!` ở bất kỳ đâu trên dòng panic (chỉ bỏ `//`): `panic!("assert!(false)")`,
+    comment khối, chuỗi thô có `//`, `unwrap()` trong biểu thức của `assert!` đều thành `KILLED` (đỏ trước: cây giả). Nay
+    `macro_at`: macro phải BẮT ĐẦU đúng ở dòng và cột rustc báo, trên văn bản đã che chuỗi/comment (`rust_scan.mask`, gồm
+    chuỗi thô và `/* */` lồng nhau); nhận `assert!`, `assert_eq!`, `assert_ne!`, `assert_matches!` (có thể kèm
+    `std::`/`core::`), `debug_assert*!` (cả `_matches`) là khoảng trống. Trước khi sửa: cột của mọi chỗ panic trong 51
+    lần chạy của `pathb8-mut3` trỏ đúng đầu macro (kể cả giữa dòng, cột 25, 31, 33), kiểm trên văn bản đã vá của từng
+    đột biến; sau khi sửa: 53/53 lần chạy vẫn `KILLED` (dưới).
+  - **2. Tệp oracle đã khai (đúng).** `ORACLE_SOURCES` chỉ dùng trong self-test; PA-23 đỏ ở `path_tests.rs:142` dù oracle ở
+    `path_paint_tests.rs`. Nay `assertion_files`: tệp của hàm test cộng helper khai riêng (`ORACLE_HELPERS`:
+    `path_tests.rs` cho `gradient_follows_the_offset`, `golden_cpu.rs` cho golden G-1/G-2); khẳng định của mã test ngoài
+    danh sách là loại mới `FOREIGN_ASSERT` (báo riêng, không `KILLED`, đỏ cổng). Lượt mới: 0 `FOREIGN_ASSERT`.
+  - **3. `--compare` (đúng).** Hai log rỗng, hai log cùng bị cắt cho `SAME=yes`; khoá trùng ghi đè; `KIT_STATUS` bị bỏ qua.
+    Nay `check_log`: phải có dòng `KIT_STATUS`, không khoá trùng, đúng tập lần chạy dự kiến của tập đột biến của lượt (đầy
+    đủ: 44 nền, 53 lần chạy đột biến), hai lượt cùng tập đột biến; `KIT_STATUS` khác là khác; không so được thì
+    `INVALID`, `SAME=unknown`, mã 2.
+  - **4. Symlink (đúng).** Bản chép giữ symlink và `write` đi theo liên kết. Nay `run_kit` từ chối (trước lượt nền, không
+    ghi tệp nào) điểm vá có `realpath` ngoài bản chép, kể cả khi thư mục cha là liên kết. Cây hiện tại không có liên kết
+    như vậy (lượt mới chạy bình thường).
+  - **5. Thư mục tạm, dọn dẹp (đúng).** Nay kit dừng trước khi chép nếu `realpath` của thư mục tạm nằm trong repo; xoá bản
+    chép lỗi thì in `CLEANUP_ERROR` và dòng cuối `KIT_STATUS=1 (cleanup failed)` (không còn `ignore_errors=True`).
+  - **6. PA-1, PA-2 (đúng), PA-42 (sai).** PA-1/PA-2: thêm oracle golden G-1/G-2 của 6.2
+    `path_reference_matches_msaa4_and_aliased_goldens`, cả hai `KILLED` (PA-1 ở `path_msaa4_1x.png`, PA-2 ở
+    `path_msaa4_1_25x.png`). Test GPU G-1/G-2 so với tham chiếu dựng từ CÙNG lưới sản phẩm, nên về cấu trúc không thấy đột
+    biến ở phép tessellation; không thêm làm oracle. PA-42: hằng `true` đúng là cờ "có pass nào xin 4 mẫu", vì dòng vá chỉ
+    tới được khi có pass như vậy (`Off`, `sizes` rỗng, nhánh `Single` đều trả sớm; `X4` xin 4 ở mọi pass); không sửa bản
+    vá, thêm self-test giữ các lối trả sớm. Oracle của 6.5 cho PA-42 gọi thẳng `pass_samples`, không qua `draw.rs`, nên
+    không thấy đột biến; giữ oracle GPU `auto_gives_attachments_only_to_path_layers`.
+  - **7. `CleanupTest` (đúng).** Test cũ để lại tiến trình `setsid` sống sau test và mở tệp PID vô điều kiện dù cháu chưa
+    sẵn sàng (đỏ trước bằng hai probe tạm, không commit: `FileNotFoundError` khi cháu chậm 4 s; còn một tiến trình
+    `setsid` sau test). Nay `Popen` của kit được bọc để chỉ trả khi cháu đã ghi PID (đồng hồ timeout chạy sau khi sẵn
+    sàng), mỗi PID cháu được dọn ở cleanup (kể cả khi test đỏ), và cleanup cuối kiểm không còn tiến trình con.
+  - **8. `--only` (đúng).** Tài liệu và docstring ghi rõ: lượt `--only` không áp ngưỡng 15, `KIT_STATUS=0` của nó không phải
+    cổng 6.5; log in riêng `KILLED_MUTANTS` và `ORACLE_RUNS`. Dòng `pathb8-probe` sửa thành 2/2 đột biến (3/3 lần chạy).
+  - **9. Comment nét gập (đúng).** Thu hẹp về kết quả thực nghiệm (`path_tests.rs`, chỉ comment của test), cùng câu tương
+    tự trong phân tích PA-11 của tệp kit.
+  - **Kit:** self-test **47 OK** (34 cũ + 13 mới). `pathb8-fix1-mut1` và `pathb8-fix1-mut2` (cây `68d1604`): **47/47
+    `KILLED`**, nền 44/44 `PASS`, 53/53 lần chạy `KILLED`, 0 `FOREIGN_ASSERT`, 0 `DEBUG_ASSERT_GAP`, 0 `SURVIVED`, 0
+    `INFRA_ERROR`, `KIT_STATUS=0`; 997 s và 953 s; `--compare`: `SAME=yes (0 differences)`. Không đột biến nào đổi trạng
+    thái so với `pathb8-mut3`/`mut4`; thêm hai lần chạy (golden của PA-1, PA-2).
+  - **Mã:** mã sản phẩm không đổi; trong `crates` chỉ đổi comment của một test (`path_tests.rs`); `git diff 61a754b --
+    crates` không có dòng `pub`; không golden, không Cargo, không `.github`. CODEMAP `--check` khớp (không sinh lại).
+  - **Commit:** `33c8cd0` (comment test), `68d1604` (kit, self-test), và commit ghi mục này cùng tệp kit.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb8-fix1-red` (0; lệnh lọc bằng `grep`, kết quả thật: 16 đỏ,
+    7 lỗi như dự kiến), `pathb8-fix1-green` (0; 2 đỏ của chính test mới, sửa test), `pathb8-fix1-selftest` (0, 47 OK),
+    `pathb8-fix1-mut1` (0), `pathb8-fix1-report` (0), `pathb8-fix1-mut2` (0), `pathb8-fix1-compare` (0),
+    `pathb8-fix1-gate1` (0).
+  - **Gate.** `pathb8-fix1-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây `68d1604` cộng hai tệp tài liệu này chưa commit):
+    fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo
+    test --workspace --locked -- --nocapture`, boundaries, unittest `tools` (282 OK), unittest kit (47 OK), CODEMAP
+    `--check`, `check_user_docs`, wasm `cargo check` và `cargo check --tests` với `-D warnings`. 37 nhóm test: **1.590
+    qua** (như b8), 0 đỏ, **32 ignored**. 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31
+    dòng `panicked`, `SKIPPED-CAPABILITY` 15: như b8. Hai bước unittest đi qua `| tail -3` nên mã thoát của chúng không
+    chặn chuỗi `&&`; kết quả đọc ở log (`Ran 282 tests ... OK`, `Ran 47 tests ... OK`). Cargo in cảnh báo manifest
+    `unused workspace dependency macon-engine` (`Cargo.toml`, không đổi ở nhánh này).
+  - **Chưa kiểm ở b8 fix1:** PA-14, PA-27, PA-39, PA-41 vẫn không có trong kit; kit chỉ chạy trên llvmpipe home1; cột panic
+    đếm theo ký tự (như `Location::column` của rustc) và chỉ kiểm trên dòng mà phần trước macro là ASCII (mọi chỗ panic
+    thật của b8); test cột với ký tự nhiều byte trước macro trên cùng dòng chưa có.
+- Kết quả b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
