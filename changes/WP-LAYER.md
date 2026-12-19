@@ -38,7 +38,7 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 
 | # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
 |---|---|---|---|
-| C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6). Ví dụ 20 lớp 400×300 dp ở 1,5x: 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau. Q-L1: chủ dự án định nghĩa lại tiêu chí bộ nhớ |
+| C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6). Ví dụ S20 (20 lớp 400×300 dp ở 1,5x, bố trí 7.2, mọi lớp trong đích): 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau. Q-L1: chủ dự án định nghĩa lại tiêu chí bộ nhớ |
 | C-L2 | ADR 0019 QĐ-8 (`0019:250`), bảng 2 (a)/(b) (`0019:276-277`), 8.2 "Phục hồi" (`0019:817-822`) | Phục hồi `B_eff` và thử lại phần tử lùi dựa vào ADR 0015 QĐ-15: `deficient`, `quality_used`, `budget_generation`, `T_RETRY`, khung `RedrawReason::QualityRetry`. **Không có trong mã**: grep `deficient`, `quality_used`, `QualityRetry`, `RedrawReason`, `budget_generation`, `T_RETRY` dưới `src/` đều rỗng. WP-GRAD đã gặp cùng chỗ hở (G-9) và lùi bằng `drop_mark` (damage toàn khung khung sau, `gpu/context.rs:903`). Cách đó không có hạn đánh thức, nên cửa sổ đứng yên không bao giờ thử lại | Q-L2. Khuyến nghị: WP-LAYER cài QĐ-15 **tối thiểu** ở bước riêng b9 (3.12), đủ cho X15 và X18. Phương án khác: một WP riêng đi trước b10 |
 | C-L3 | ADR 0019 X15, X18: "điểm tiêm lỗi sau cấp phát của ADR 0015 (T-ledger, T-pin)" | Không có điểm tiêm OOM cấp khung. Test hiện có chỉ dựng tay `DrawReport` (`gpu/frame.rs:285`, `:311`, `:321`). Đường thật: `out_of_memory` (`gpu/frame.rs:91`, `:112`), scope (`gpu/scope.rs:8`, `:22`), offscreen (`offscreen.rs:490`) | Thêm móc `#[cfg(test)]` thay kết quả scope của khung (một lần hoặc kéo dài). Không đổi API (b9) |
 | C-L4 | ADR 0015 QĐ-3, QĐ-4: một sổ duy nhất, loại `EffectTransient` | `ResourceLedger` có `ResourceKind::EffectTransient` (`resource/ledger.rs:155`), nhưng chỉ kho texture của ứng dụng dùng sổ này (`gpu/textures.rs:79`). Pool target (viewport, attachment, `R`) đi đường cũ: `Demand` (`resource/mod.rs:279`) so `ResourceBudget`, cộng hạn mức `GpuLayer` của `MemoryLedger` (`gpu/targets.rs:163`) | Target lớp đi **đường của viewport hôm nay**: `Demand`, thang thả mục rảnh, `TargetKind::Layer` mới (`gpu/targets/book.rs:182` đã ghi "WP sau thêm `EffectTransient`, `Layer`"). `B_eff` áp ở `FramePlan` **trước** `Demand` (8.2). Chuyển pool sang `ResourceLedger` ngoài phạm vi. Ghi để PM biết |
@@ -622,7 +622,7 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP.
 | N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1, chưa đo: cần home1 |
 | N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt **trước** b13 | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
-| N-4 | Bộ nhớ đỉnh tạm của S20 | = mô hình CPU, tất định; 21.600.000 B nếu đích là 4 B/pixel (tính, C-L1) | bộ đếm, CI |
+| N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). S20-phẳng: 0 B | bộ đếm, CI |
 | N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b3, b4 |
 | ĐO-OOM | Hạ `B_eff` sau OOM thật, `α` ∈ {0,5; 0,75; 0,9} | Bảng số theo 8.1 | RTX, chưa đo: cần RTX |
 
@@ -630,8 +630,16 @@ Số trên adapter phần mềm không phải số ms của GPU thật; N-3 khô
 
 ### 7.2 Cảnh đo
 
-S20: 1920 × 1080, scale 1,5, 20 lớp 400 × 300 dp xếp lưới 5 × 4 chồng 10 %, mỗi lớp `o = 0,9` chứa 30 rect và 1 dòng chữ.
-S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S0: cảnh `viewports` của `frame_report` với M = 0 (khung không lớp, N-1).
+S20: đích 1920 × 1080 px, scale 1,5 (1280 × 720 dp). 20 lớp 400 × 300 dp (600 × 450 px) xếp lưới 5 × 4; gốc lớp `(i, j)`
+tại `(220·i, 140·j)` dp = `(330·i, 210·j)` px, `i ∈ 0..5`, `j ∈ 0..4`. Lớp cuối [880, 420]–[1280, 720] dp chạm đúng mép
+đích. Chồng ngang 270 px (45 %), dọc 240 px (53,3 %), phủ 100 % đích; mọi toạ độ nguyên pixel ở 1,5x (tính, A.2). Mọi
+lớp nằm trọn trong đích nên `V` = ô của lớp. Mỗi lớp `o = 0,9`, chứa 30 rect và 1 dòng chữ: rect đầu là nền đục phủ đúng
+ô lớp, 29 rect nhỏ nằm trong ô, chữ "Lớp NN" cỡ 16 dp đặt tại (+24, +24) dp so gốc lớp (hộp layout cộng lề 1 em, 3.6, nằm
+trong ô). Vì vậy `E` = ô lớp = 600 × 450 px (tính; lề chữ kiểm bằng `content_bounds` ở b3). Toạ độ và biên của 20 lớp: A.2.
+Bố trí cũ (chồng 10 %, bước 540 × 405 px) cần 2.760 × 1.665 px: tràn đích, 8 lớp rỗng sau clip, Σ byte sau clip
+9.828.000 B (tính, A.2), không phải 21.600.000 B; bỏ.
+S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng nội dung đặt thẳng, không `Layer`. S0: cảnh
+`viewports` của `frame_report` với M = 0 (khung không lớp, N-1).
 
 ### 7.3 Quy tắc đo (đăng ký trước khi đo, dùng lại WP-MSAA 7.3)
 
@@ -794,10 +802,61 @@ lồng 2 tầng, nội dung đục mã nguyên: p50 1 p99 1 max 1
 Ghi chú: "từng hình" trong mô hình cũng đi qua một target (`o = 1`), chỉ để minh hoạ độ lệch giữa nhóm và từng hình. Ca
 tệ nhất: nội dung gần đục (alpha 0,94) lên nền sáng xanh lá; độ lệch nằm ở kênh xanh lá (153–158).
 
-### A.2 Số học bộ nhớ (C-L1, N-4)
+### A.2 Số học bộ nhớ và bố trí S20 (C-L1, N-4, 7.2)
 
 `400 × 1,5 = 600`, `300 × 1,5 = 450`; `600 × 450 × 4 = 1.080.000 B` mỗi lớp; `× 20 = 21.600.000 B ≈ 20,6 MiB`. Golden CPU:
 tổng 21 tệp = 84.000 B (đếm từ tệp), trần `100 × 1024 = 102.400 B`, còn 18.400 B.
+
+Bố trí S20 (layerplan-fix1), `PYTHONIOENCODING=utf-8 python -`, Python 3.10:
+
+```python
+S=1.5; W,H=1920,1080; lw,lh=round(400*S),round(300*S)
+sx,sy=(W-lw)//4,(H-lh)//3
+lay=[(sx*i,sy*j,sx*i+lw,sy*j+lh) for j in range(4) for i in range(5)]
+assert all(0<=x0 and x1<=W and 0<=y0 and y1<=H for x0,y0,x1,y1 in lay)
+print("bước px",sx,sy,"= dp",sx/S,sy/S,"; chồng ngang",lw-sx,"px",round((lw-sx)/lw*100,1),"%; dọc",lh-sy,"px",round((lh-sy)/lh*100,1),"%")
+for k,(x0,y0,x1,y1) in enumerate(lay): print(f"L{k:02d} px [{x0},{y0}]–[{x1},{y1}] dp [{x0/S:g},{y0/S:g}]–[{x1/S:g},{y1/S:g}]")
+per=lw*lh*4; print("mỗi lớp",lw,"x",lh,"x 4 =",per,"B; Σ 20 =",per*20,"B =",round(per*20/2**20,2),"MiB")
+cov=set()
+for x0,y0,x1,y1 in lay:
+    for y in range(y0,y1,10):
+        for x in range(x0,x1,10): cov.add((x,y))
+print("phủ đích (lưới 10 px):",round(len(cov)/((W//10)*(H//10))*100,1),"%")
+# bố trí cũ (chồng 10 %): diện tích sau clip
+old=[(540*i,405*j,540*i+600,405*j+450) for j in range(4) for i in range(5)]
+cl=[(max(0,x0),max(0,y0),min(W,x1),min(H,y1)) for x0,y0,x1,y1 in old]
+a=[max(0,x1-x0)*max(0,y1-y0) for x0,y0,x1,y1 in cl]
+print("bố trí cũ: lớp rỗng sau clip",sum(1 for v in a if v==0),"; Σ byte sau clip",sum(a)*4)
+```
+
+Kết quả (`V` của lớp `Lk` = ô của nó; biên nội dung `E` = ô, 7.2):
+
+```
+bước px 330 210 = dp 220.0 140.0 ; chồng ngang 270 px 45.0 %; dọc 240 px 53.3 %
+L00 px [0,0]–[600,450] dp [0,0]–[400,300]
+L01 px [330,0]–[930,450] dp [220,0]–[620,300]
+L02 px [660,0]–[1260,450] dp [440,0]–[840,300]
+L03 px [990,0]–[1590,450] dp [660,0]–[1060,300]
+L04 px [1320,0]–[1920,450] dp [880,0]–[1280,300]
+L05 px [0,210]–[600,660] dp [0,140]–[400,440]
+L06 px [330,210]–[930,660] dp [220,140]–[620,440]
+L07 px [660,210]–[1260,660] dp [440,140]–[840,440]
+L08 px [990,210]–[1590,660] dp [660,140]–[1060,440]
+L09 px [1320,210]–[1920,660] dp [880,140]–[1280,440]
+L10 px [0,420]–[600,870] dp [0,280]–[400,580]
+L11 px [330,420]–[930,870] dp [220,280]–[620,580]
+L12 px [660,420]–[1260,870] dp [440,280]–[840,580]
+L13 px [990,420]–[1590,870] dp [660,280]–[1060,580]
+L14 px [1320,420]–[1920,870] dp [880,280]–[1280,580]
+L15 px [0,630]–[600,1080] dp [0,420]–[400,720]
+L16 px [330,630]–[930,1080] dp [220,420]–[620,720]
+L17 px [660,630]–[1260,1080] dp [440,420]–[840,720]
+L18 px [990,630]–[1590,1080] dp [660,420]–[1060,720]
+L19 px [1320,630]–[1920,1080] dp [880,420]–[1280,720]
+mỗi lớp 600 x 450 x 4 = 1080000 B; Σ 20 = 21600000 B = 20.6 MiB
+phủ đích (lưới 10 px): 100.0 %
+bố trí cũ: lớp rỗng sau clip 8 ; Σ byte sau clip 9828000
+```
 
 ### A.3 Hệ số `alpha_scale` của lớp con có target (3.10)
 
