@@ -1992,7 +1992,8 @@ class RunShTest(unittest.TestCase):
         text = self.read()
         self.assertIn('bench "round $i path frame_report" "${BIN[P]}" path --software --rounds 1 --first-round "$i" '
                       '--frames 60', text)
-        self.assertIn('env MACON_REQUIRE_GPU=1 "${BIN[T]}" perf_probe --nocapture --test-threads=1', text)
+        self.assertIn('env MACON_REQUIRE_GPU=1 "${BIN[T]}" perf_probe --nocapture --test-threads=1 \\\n'
+                      '      --skip kit_ || { rc=1; break; }', text)
         self.assertIn('echo "=== round $i path frame_report"', text)
         self.assertIn('echo "=== round $i path probe"', text)
         self.assertIn("path) ROUNDS=${ROUNDS:-5} ;;", text)

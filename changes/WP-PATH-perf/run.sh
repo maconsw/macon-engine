@@ -18,7 +18,8 @@
 #   MODE=gauge: kiểm thước đo (WP-MSAA 7.3). ROUNDS vòng (mặc định 6) cùng lịch và cùng bench; vòng i có
 #     k = (0 1 2 2 1 0)[i mod 6] tiến trình bận một lõi, ghim lõi 0..k-1, ngoài lõi của bench, chạy suốt vòng.
 #   MODE=path: ROUNDS vòng (mặc định 5), mỗi vòng i `frame_report path --software --rounds 1 --first-round i --frames 60`
-#     rồi bản test `perf_probe --nocapture --test-threads=1` (MACON_REQUIRE_GPU=1), cùng taskset và LP_NUM_THREADS.
+#     rồi bản test `perf_probe --nocapture --test-threads=1 --skip kit_` (MACON_REQUIRE_GPU=1), cùng taskset và
+#     LP_NUM_THREADS.
 #     `--first-round i` (sửa b9 fix1): mỗi vòng ngoài là một tiến trình mới, nên thiếu nó thì vòng trong luôn là 0 và
 #     thứ tự khối `miss`/`hit` (và thứ tự cảnh của `hit`) không đổi theo vòng như đăng ký; parse.py kiểm thứ tự này.
 # Mỗi vòng ghi hai ảnh chụp (`== round i start|done, loadavg .., uptime .., cpu <8 cột>, tree <4 cột>`) chỉ bằng
@@ -217,8 +218,10 @@ for i in $(seq 0 $((ROUNDS - 1))); do
     bench "round $i path frame_report" "${BIN[P]}" path --software --rounds 1 --first-round "$i" --frames 60 \
       || { rc=1; break; }
     echo "=== round $i path probe" >> "$tmp/bench.log"
+    # `--skip kit_`: test thuần của probe (b9 fix2) không chạy trong lượt đo; tiến trình đo chỉ gồm perf_probe_tess và
+    # perf_probe_frame như b9 fix1.
     bench "round $i path probe" env MACON_REQUIRE_GPU=1 "${BIN[T]}" perf_probe --nocapture --test-threads=1 \
-      || { rc=1; break; }
+      --skip kit_ || { rc=1; break; }
   else
     seq=$(order "$i")
     declare -A count=([A]=0 [B]=0 [A2]=0)
