@@ -525,6 +525,11 @@ class LayoutTest(unittest.TestCase):
         lines[k] = lines[k].replace("60 primitive", "61 primitive")
         self.check([write(self.folder, "c.log", lines), "--rounds", "8", "--rows"], code=1)
 
+    def test_committed_report(self):
+        # Báo cáo đã commit chép đầu ra của parser: cùng bố cục (chỉ đổi bố cục, không đổi số).
+        with open(os.path.join(HERE, "..", "WP-PATH-perf.md"), encoding="utf-8") as f:
+            self.assertEqual(layout_problems(f.read()), [])
+
 
 class GaugeTest(unittest.TestCase):
     def setUp(self):

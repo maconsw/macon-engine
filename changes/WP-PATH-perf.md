@@ -82,10 +82,13 @@ k tiến trình bận một lõi (vòng lặp rỗng, ghim lõi 0..k−1), dải
 | 3 | 2 | 2.042 | 4.46 | 166.8 | 2.493 | 4.535 | có |
 | 4 | 1 | 1.047 | 4.43 | 165.2 | 2.489 | 3.536 | có |
 | 5 | 0 | 0.037 | 3.70 | 161.2 | 2.489 | 2.527 | không |
+
+```text
 GAUGE_K0 vòng=2 tải_ngoài=0.123, 0.037
 GAUGE_K1 vòng=2 tải_ngoài=1.128, 1.047
 GAUGE_K2 vòng=2 tải_ngoài=2.037, 2.042
 GAUGE=PASS
+```
 
 ## Hai lượt ABBA `Off` và kết luận 7.3 (`parse.py --verdict bench-off1.log bench-off2b.log --rounds 24`)
 
@@ -224,7 +227,10 @@ Vòng tải_ngoài >= 1.0 (loại mọi số đo): 0/24
 - M0: `400 primitive, 1 lượt vẽ, 1 pass, 25600 byte instance` ở A, A2, B
 - M4: `524 primitive, 9 lượt vẽ, 5 pass, 33536 byte instance` ở A, A2, B
 - M15: `865 primitive, 31 lượt vẽ, 16 pass, 55360 byte instance` ở A, A2, B
+
+```text
 FRAME_COUNTERS_SAME=1
+```
 
 ## Lượt 2: bench-off2b.log
 
@@ -359,27 +365,33 @@ Vòng tải_ngoài >= 1.0 (loại mọi số đo): 0/24
 - M0: `400 primitive, 1 lượt vẽ, 1 pass, 25600 byte instance` ở A, A2, B
 - M4: `524 primitive, 9 lượt vẽ, 5 pass, 33536 byte instance` ở A, A2, B
 - M15: `865 primitive, 31 lượt vẽ, 16 pass, 55360 byte instance` ở A, A2, B
+
+```text
 FRAME_COUNTERS_SAME=1
+```
 
 ## Kết luận theo WP-MSAA 7.3 (hai lượt)
 
 | số đo | lượt 1: trung vị A/B % | lượt 1 đủ phân giải | lượt 2: trung vị A/B % | lượt 2 đủ phân giải | kết luận |
 |---|---:|---|---:|---|---|
 | render:Off | +0.63 | có | -0.65 | có | ĐẠT |
-VERDICT_KEY render:Off=ĐẠT
 | render:Counters | +0.09 | không | +0.81 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_KEY render:Counters=CHƯA ĐỦ DỮ LIỆU
 | render:Timings | -0.27 | có | -0.68 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_KEY render:Timings=CHƯA ĐỦ DỮ LIỆU
 | render:GpuTimings | +0.12 | có | +1.25 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_KEY render:GpuTimings=CHƯA ĐỦ DỮ LIỆU
 | vp:render:M0 | -0.01 | có | +0.41 | có | ĐẠT |
-VERDICT_KEY vp:render:M0=ĐẠT
 | vp:render:M4 | -0.08 | có | +1.65 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_KEY vp:render:M4=CHƯA ĐỦ DỮ LIỆU
 | vp:render:M15 | +0.40 | có | +0.95 | có | ĐẠT |
+
+```text
+VERDICT_KEY render:Off=ĐẠT
+VERDICT_KEY render:Counters=CHƯA ĐỦ DỮ LIỆU
+VERDICT_KEY render:Timings=CHƯA ĐỦ DỮ LIỆU
+VERDICT_KEY render:GpuTimings=CHƯA ĐỦ DỮ LIỆU
+VERDICT_KEY vp:render:M0=ĐẠT
+VERDICT_KEY vp:render:M4=CHƯA ĐỦ DỮ LIỆU
 VERDICT_KEY vp:render:M15=ĐẠT
 VERDICT=CHƯA ĐỦ DỮ LIỆU
+```
 
 ## Lượt `Auto` và kết luận một lượt (`path-b9-auto1`, `parse.py --verdict-one bench-auto1.log --rounds 24`)
 
@@ -514,27 +526,33 @@ Vòng tải_ngoài >= 1.0 (loại mọi số đo): 0/24
 - M0: `400 primitive, 1 lượt vẽ, 1 pass, 25600 byte instance` ở A, A2, B
 - M4: `524 primitive, 9 lượt vẽ, 5 pass, 33536 byte instance` ở A, A2, B
 - M15: `865 primitive, 31 lượt vẽ, 16 pass, 55360 byte instance` ở A, A2, B
+
+```text
 FRAME_COUNTERS_SAME=1
+```
 
 ## Kết luận một lượt (lượt `Auto`, I-P1 về thời gian; đăng ký b9)
 
 | số đo | trung vị A/B % | đủ phân giải | kết luận |
 |---|---:|---|---|
 | render:Off | -0.68 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_ONE_KEY render:Off=CHƯA ĐỦ DỮ LIỆU
 | render:Counters | -0.84 | có | ĐẠT |
-VERDICT_ONE_KEY render:Counters=ĐẠT
 | render:Timings | +0.01 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_ONE_KEY render:Timings=CHƯA ĐỦ DỮ LIỆU
 | render:GpuTimings | +0.27 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_ONE_KEY render:GpuTimings=CHƯA ĐỦ DỮ LIỆU
 | vp:render:M0 | -0.81 | có | ĐẠT |
-VERDICT_ONE_KEY vp:render:M0=ĐẠT
 | vp:render:M4 | -0.44 | không | CHƯA ĐỦ DỮ LIỆU |
-VERDICT_ONE_KEY vp:render:M4=CHƯA ĐỦ DỮ LIỆU
 | vp:render:M15 | -0.14 | có | ĐẠT |
+
+```text
+VERDICT_ONE_KEY render:Off=CHƯA ĐỦ DỮ LIỆU
+VERDICT_ONE_KEY render:Counters=ĐẠT
+VERDICT_ONE_KEY render:Timings=CHƯA ĐỦ DỮ LIỆU
+VERDICT_ONE_KEY render:GpuTimings=CHƯA ĐỦ DỮ LIỆU
+VERDICT_ONE_KEY vp:render:M0=ĐẠT
+VERDICT_ONE_KEY vp:render:M4=CHƯA ĐỦ DỮ LIỆU
 VERDICT_ONE_KEY vp:render:M15=ĐẠT
 VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU
+```
 
 ## Hai lượt `path` (`path-b9-p1`, `path-b9-p2`; `parse.py --path-verdict bench-p1.log bench-p2.log --rounds 5`) — BỎ vì sai lệch thứ tự (b9 fix1)
 
@@ -638,18 +656,21 @@ Vòng sạch (tải_ngoài < 1.0): 5/5
 | hàng | ngưỡng | kết luận |
 |---|---|---|
 | hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
-PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
 | miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối | ĐẠT |
-PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
 | ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
-PATH_VERDICT_KEY ns_le_u=ĐẠT
 | acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
-PATH_VERDICT_KEY acount=ĐẠT
 | ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
-PATH_VERDICT_KEY ip9=ĐẠT
 | ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
+
+```text
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+PATH_VERDICT_KEY acount=ĐẠT
+PATH_VERDICT_KEY ip9=ĐẠT
 PATH_VERDICT_KEY ip11_frames=ĐẠT
 PATH_DETERMINISTIC_SAME=1
+```
 
 ## Lượt path 2: bench-p2.log
 
@@ -748,35 +769,41 @@ Vòng sạch (tải_ngoài < 1.0): 5/5
 | hàng | ngưỡng | kết luận |
 |---|---|---|
 | hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
-PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
 | miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối | ĐẠT |
-PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
 | ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
-PATH_VERDICT_KEY ns_le_u=ĐẠT
 | acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
-PATH_VERDICT_KEY acount=ĐẠT
 | ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
-PATH_VERDICT_KEY ip9=ĐẠT
 | ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
+
+```text
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+PATH_VERDICT_KEY acount=ĐẠT
+PATH_VERDICT_KEY ip9=ĐẠT
 PATH_VERDICT_KEY ip11_frames=ĐẠT
 PATH_DETERMINISTIC_SAME=1
+```
 
 ## Kết luận hai lượt `path` (đăng ký b9)
 
 | hàng | lượt 1 | lượt 2 | kết luận |
 |---|---|---|---|
 | hit_cpu_per_vertex | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT hit_cpu_per_vertex=ĐẠT
 | miss_stroke_per_segment | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT miss_stroke_per_segment=ĐẠT
 | ns_le_u | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT ns_le_u=ĐẠT
 | acount | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT acount=ĐẠT
 | ip9 | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT ip9=ĐẠT
 | ip11_frames | ĐẠT | ĐẠT | ĐẠT |
+
+```text
+PATH_VERDICT hit_cpu_per_vertex=ĐẠT
+PATH_VERDICT miss_stroke_per_segment=ĐẠT
+PATH_VERDICT ns_le_u=ĐẠT
+PATH_VERDICT acount=ĐẠT
+PATH_VERDICT ip9=ĐẠT
 PATH_VERDICT ip11_frames=ĐẠT
+```
 
 ## b9 fix1 (2026-12-20): hai lượt `path` đo lại (`path-b9-pfix1`, `path-b9-pfix2`)
 
@@ -903,6 +930,7 @@ Vòng sạch (tải_ngoài < 1.0): 5/5
 
 ### Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix1)
 
+```text
 PATH_KEY hit_cpu_per_vertex H1=ĐẠT mẫu=5
 PATH_KEY create_buffer_init H1=BÁO SỐ mẫu=5
 PATH_KEY hit_cpu_per_vertex H2=ĐẠT mẫu=5
@@ -967,26 +995,30 @@ PATH_KEY ip9 B3=ĐẠT mẫu=5
 PATH_KEY ip11_frames B3=ĐẠT mẫu=5
 PATH_KEY create_buffer_init B3=BÁO SỐ mẫu=5
 PATH_KEY ip9 B4=ĐẠT mẫu=5
+```
 
 ### Kết luận một lượt (quy tắc đăng ký b9)
 
 | hàng | ngưỡng | kết luận |
 |---|---|---|
 | hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
-PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
 | miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối như dự kiến | ĐẠT |
-PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
 | ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
-PATH_VERDICT_KEY ns_le_u=ĐẠT
 | acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
-PATH_VERDICT_KEY acount=ĐẠT
 | ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
-PATH_VERDICT_KEY ip9=ĐẠT
 | ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
-PATH_VERDICT_KEY ip11_frames=ĐẠT
 | create_buffer_init | báo số, không ngưỡng (đủ mẫu ⇒ BÁO SỐ) | BÁO SỐ |
+
+```text
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+PATH_VERDICT_KEY acount=ĐẠT
+PATH_VERDICT_KEY ip9=ĐẠT
+PATH_VERDICT_KEY ip11_frames=ĐẠT
 PATH_VERDICT_KEY create_buffer_init=BÁO SỐ
 PATH_DETERMINISTIC_SAME=1
+```
 
 ## Lượt path 2: bench-pfix2.log
 
@@ -1082,6 +1114,7 @@ Vòng sạch (tải_ngoài < 1.0): 5/5
 
 ### Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix1)
 
+```text
 PATH_KEY hit_cpu_per_vertex H1=ĐẠT mẫu=5
 PATH_KEY create_buffer_init H1=BÁO SỐ mẫu=5
 PATH_KEY hit_cpu_per_vertex H2=ĐẠT mẫu=5
@@ -1146,45 +1179,52 @@ PATH_KEY ip9 B3=ĐẠT mẫu=5
 PATH_KEY ip11_frames B3=ĐẠT mẫu=5
 PATH_KEY create_buffer_init B3=BÁO SỐ mẫu=5
 PATH_KEY ip9 B4=ĐẠT mẫu=5
+```
 
 ### Kết luận một lượt (quy tắc đăng ký b9)
 
 | hàng | ngưỡng | kết luận |
 |---|---|---|
 | hit_cpu_per_vertex | ≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3 | ĐẠT |
-PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
 | miss_stroke_per_segment | ≤ 2.000 ns/đoạn, mọi ca không bị từ chối như dự kiến | ĐẠT |
-PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
 | ns_le_u | ns/u ≤ 1, mọi ca | ĐẠT |
-PATH_VERDICT_KEY ns_le_u=ĐẠT
 | acount | ≤ 170 ns/bước, mọi ca | ĐẠT |
-PATH_VERDICT_KEY acount=ĐẠT
 | ip9 | công mỗi khung ≤ ngân sách + hai path (tất định) | ĐẠT |
-PATH_VERDICT_KEY ip9=ĐẠT
 | ip11_frames | khung tới hết hàng ≤ số path, app tự xin = 0 (tất định) | ĐẠT |
-PATH_VERDICT_KEY ip11_frames=ĐẠT
 | create_buffer_init | báo số, không ngưỡng (đủ mẫu ⇒ BÁO SỐ) | BÁO SỐ |
+
+```text
+PATH_VERDICT_KEY hit_cpu_per_vertex=ĐẠT
+PATH_VERDICT_KEY miss_stroke_per_segment=ĐẠT
+PATH_VERDICT_KEY ns_le_u=ĐẠT
+PATH_VERDICT_KEY acount=ĐẠT
+PATH_VERDICT_KEY ip9=ĐẠT
+PATH_VERDICT_KEY ip11_frames=ĐẠT
 PATH_VERDICT_KEY create_buffer_init=BÁO SỐ
 PATH_DETERMINISTIC_SAME=1
+```
 
 ## Kết luận hai lượt `path` (đăng ký b9)
 
 | hàng | lượt 1 | lượt 2 | kết luận |
 |---|---|---|---|
 | hit_cpu_per_vertex | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT hit_cpu_per_vertex=ĐẠT
 | miss_stroke_per_segment | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT miss_stroke_per_segment=ĐẠT
 | ns_le_u | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT ns_le_u=ĐẠT
 | acount | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT acount=ĐẠT
 | ip9 | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT ip9=ĐẠT
 | ip11_frames | ĐẠT | ĐẠT | ĐẠT |
-PATH_VERDICT ip11_frames=ĐẠT
 | create_buffer_init | BÁO SỐ | BÁO SỐ | BÁO SỐ |
+
+```text
+PATH_VERDICT hit_cpu_per_vertex=ĐẠT
+PATH_VERDICT miss_stroke_per_segment=ĐẠT
+PATH_VERDICT ns_le_u=ĐẠT
+PATH_VERDICT acount=ĐẠT
+PATH_VERDICT ip9=ĐẠT
+PATH_VERDICT ip11_frames=ĐẠT
 PATH_VERDICT create_buffer_init=BÁO SỐ
+```
 
 ### Đọc lại log cũ P1/P2 bằng parser b9 fix1
 
