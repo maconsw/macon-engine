@@ -54,8 +54,9 @@ trên (gauge, `off1`, `off2b`, `auto1`, `pfix1`, `pfix2`) đọc lại bằng pa
 "cuối" là `loadavg at end` (gồm tải của chính bench). Mọi lượt: `OTHERS_START=0` và `OTHERS_END=0` (không tiến trình
 `cargo build|test|run|check|clippy|doc`, `rustc`, `frame_report`, `perf_probe`, `measure.sh`, `bisect.sh` nào khác lúc
 bắt đầu và kết thúc); các lượt chạy nối tiếp, không chồng nhau, và không có lệnh cargo nào khác của b9 trên home1 trong
-lúc đo. `tải_ngoài` lớn nhất mỗi vòng ở các lượt dùng: ABBA 1 0,044, ABBA 2 chạy lại 0,040, `Auto` 0,039, P1 0,047, P2
-0,050 lõi (không vòng nào bị loại vì tải). Lượt `path-b9-off2` có vòng 14 và 15 ở 6,018 và 3,029 lõi (loadavg thô 8,47):
+lúc đo. `tải_ngoài` lớn nhất mỗi vòng ở các lượt dùng: ABBA 1 0,044, ABBA 2 chạy lại 0,040, `Auto` 0,039, `path`
+pfix1 0,051, pfix2 0,049 lõi (không vòng nào bị loại vì tải; hai lượt `path` dùng là pfix1/pfix2 của b9 fix1, xem mục
+dưới). Hai lượt P1 0,047 và P2 0,050 lõi là số lịch sử của lượt đã bỏ, không vào kết luận. Lượt `path-b9-off2` có vòng 14 và 15 ở 6,018 và 3,029 lõi (loadavg thô 8,47):
 một tiến trình khác chạy giữa lượt, bắt đầu sau `OTHERS_START` và xong trước `OTHERS_END`. Quy tắc 7.3 vẫn loại hai vòng
 đó, nhưng theo yêu cầu của b9 (lượt có tiến trình khác không dùng được) cả lượt bị bỏ và chạy lại thành `path-b9-off2b`.
 Bảng tải của lượt bỏ ở cuối tệp; không số nào của nó vào kết luận.
