@@ -166,7 +166,10 @@ fn acount(name: &str, path: &Path, scale: f32) {
     let prepared = match path.prepare(scale, tolerance) {
         Ok(p) => p,
         Err(e) => {
-            println!("PROBE acount case={name} result=err reason={}", e.to_string().replace(' ', "_"));
+            println!(
+                "PROBE acount case={name} result=err reason={}",
+                e.to_string().replace(' ', "_")
+            );
             return;
         }
     };
