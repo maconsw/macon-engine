@@ -1012,9 +1012,16 @@ fn random_generator_covers_the_6_4_list() {
         4 * CASES_PER_SCALE / CLUSTER_EVERY,
         "một cụm mỗi {CLUSTER_EVERY} ca"
     );
-    let (a, b) = (generate(2, 317), generate(2, 317));
-    assert_eq!(a.describe(), b.describe(), "cùng hạt, cùng ca");
-    assert_ne!(a.describe(), generate(2, 318).describe());
+    // Tất định, và mỗi ca một hạt: so dữ liệu của ca, không có chỉ số (review pathb7-r3 mục 10: `describe` luôn khác
+    // nhờ chỉ số); 317 và 325 cùng ô nên chỉ hạt làm chúng khác nhau.
+    let a = generate(2, 317);
+    assert_eq!(a.content(), generate(2, 317).content(), "cùng hạt, cùng ca");
+    assert_eq!(a.slot(), generate(2, 325).slot(), "cùng ô");
+    assert_ne!(
+        a.content(),
+        generate(2, 325).content(),
+        "hai ca cùng ô, khác hạt"
+    );
 }
 
 /// Đoạn của một vòng đóng qua `points` (dp).

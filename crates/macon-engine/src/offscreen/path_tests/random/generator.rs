@@ -169,6 +169,17 @@ impl Case {
 
     /// Mô tả đầy đủ (không có số nhận dạng của `Path`): đủ để dựng lại ca.
     pub(super) fn describe(&self) -> String {
+        format!(
+            "ca {} scale {} {}",
+            self.index,
+            golden_cpu::SCALES[self.scale_index].1,
+            self.content()
+        )
+    }
+
+    /// Dữ liệu của ca (loại, clip, lớp), không có chỉ số ca hay scale (review pathb7-r3 mục 10: so hai ca bằng
+    /// [`Case::describe`] luôn khác nhờ chỉ số).
+    pub(super) fn content(&self) -> String {
         let layers: Vec<String> = self
             .layers
             .iter()
@@ -180,9 +191,7 @@ impl Case {
             })
             .collect();
         format!(
-            "ca {} scale {} ({:?}), clip {:?}, lớp [{}]",
-            self.index,
-            golden_cpu::SCALES[self.scale_index].1,
+            "({:?}), clip {:?}, lớp [{}]",
             self.kind,
             self.clips,
             layers.join(", ")
