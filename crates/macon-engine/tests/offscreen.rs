@@ -9,6 +9,9 @@ mod msaa;
 /// Gradient của hình chữ nhật (WP-GRAD): module con để dùng chung mục `offscreen` trong danh sách test GPU.
 #[path = "offscreen/paint.rs"]
 mod paint;
+/// Ngẫu nhiên ngoài miền của path qua API công khai (WP-PATH b7, Oracle 3 của 6.4).
+#[path = "offscreen/path_random.rs"]
+mod path_random;
 /// Ảnh A/B của WP-RT1 (`#[ignore]`, chỉ ghi byte ảnh để so `main` với nhánh).
 #[path = "offscreen/rt1_ab.rs"]
 mod rt1_ab;

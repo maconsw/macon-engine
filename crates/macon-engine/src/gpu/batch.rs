@@ -20,6 +20,9 @@ pub(super) enum BatchKind {
     ColorGlyph,
     /// Mỗi viewport là một lượt riêng (texture riêng), không gộp.
     Viewport,
+    /// Lưới path (pipeline `path`, WP-PATH): `count` là số **chỉ số** (không phải instance), `first` là chỉ số đầu
+    /// trong buffer chỉ số của lớp; vẽ bằng `draw_indexed`.
+    Path,
 }
 
 /// Một lượt vẽ liên tiếp cùng loại và cùng vùng clip: `count` instance bắt đầu từ `first` trong
@@ -43,9 +46,15 @@ pub(super) struct BatchPlan {
     glyphs: u32,
     color_glyphs: u32,
     viewports: u32,
+    path_indices: u32,
 }
 
 impl BatchPlan {
+    /// Lớp có ít nhất một lượt path (cờ "lớp có path" của `Msaa::Auto`, WP-PATH 3.10).
+    pub(super) fn has_path(&self) -> bool {
+        self.path_indices > 0
+    }
+
     pub(super) fn push(&mut self, kind: BatchKind, count: u32, scissor: PixelRect) {
         if count == 0 {
             return;
@@ -57,6 +66,7 @@ impl BatchPlan {
             BatchKind::Glyph => &mut self.glyphs,
             BatchKind::ColorGlyph => &mut self.color_glyphs,
             BatchKind::Viewport => &mut self.viewports,
+            BatchKind::Path => &mut self.path_indices,
         };
         let first = *total;
         *total += count;

@@ -187,8 +187,19 @@ fn msaa_formats_support_four_samples_and_resolve() {
 /// `1 << i`). Ở cột `k`, hình phủ từ mép trái (trục x) hoặc mép trên (trục y) của pixel tới `(k + 0,5)/16` pixel, phủ
 /// trọn trục kia. Mẫu được phủ ⇒ pixel ra 137 (1/4 tuyến tính) thay vì 0. Vị trí của mẫu trên trục = cột đầu tiên được
 /// phủ: mọi cột từ đó về sau phải được phủ, mọi cột trước không. Panic nếu không đúng (phép dò hỏng). Mức 1/4 mẫu lấy từ
-/// tham chiếu CPU.
+/// tham chiếu CPU. Độ phân giải: kết quả `k` chỉ nói tọa độ nằm trong ô 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)` (mép ô
+/// tuỳ luật hoà của adapter), không phải tọa độ chính xác: `5,75/16` và `6/16` đều cho `6` (WP-PATH 3.14, tiền đề 1).
 fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
+    sample_positions_on(&probe.device, &probe.queue, &probe.label)
+}
+
+/// [`sample_positions`] trên một device bất kỳ, `label` cho thông báo lỗi: test path (`offscreen::path_msaa_tests`, WP-PATH
+/// 3.14) dò trên chính device của bộ vẽ trước khi so G-1. Người gọi giữ khoá GPU.
+pub(crate) fn sample_positions_on(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+) -> [(u32, u32); 4] {
     let quarter = golden_cpu::resolve_levels(Encoding::Srgb)[0];
     let (width, height) = (16_u32, 8_u32);
     let draws: Vec<Draw> = (0..8_u32)
@@ -211,14 +222,7 @@ fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
             }
         })
         .collect();
-    let pixels = scissor_probe::render(
-        &probe.device,
-        &probe.queue,
-        TARGET_FORMAT,
-        (width, height),
-        4,
-        &draws,
-    );
+    let pixels = scissor_probe::render(device, queue, TARGET_FORMAT, (width, height), 4, &draws);
     let mut found = [(0, 0); 4];
     for row in 0..height {
         let covered: Vec<bool> = (0..width)
@@ -229,24 +233,21 @@ fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
                         || p[..3]
                             .iter()
                             .all(|c| c.abs_diff(quarter) <= golden_cpu::LEVEL_TOLERANCE),
-                    "{}: vị trí mẫu, hàng {row} cột {k} = {p:?}: không phải 0 hay 1/4 mẫu",
-                    probe.label
+                    "{label}: vị trí mẫu, hàng {row} cột {k} = {p:?}: không phải 0 hay 1/4 mẫu"
                 );
                 p[0] != 0
             })
             .collect();
         let first = covered.iter().position(|&c| c).unwrap_or_else(|| {
             panic!(
-                "{}: mẫu {} không nằm trong pixel theo trục {}",
-                probe.label,
+                "{label}: mẫu {} không nằm trong pixel theo trục {}",
                 row / 2,
                 if row % 2 == 1 { "y" } else { "x" }
             )
         });
         assert!(
             covered[first..].iter().all(|&c| c),
-            "{}: hàng {row} không đơn điệu: {covered:?}",
-            probe.label
+            "{label}: hàng {row} không đơn điệu: {covered:?}"
         );
         let slot = &mut found[(row / 2) as usize];
         if row % 2 == 1 {
@@ -273,7 +274,7 @@ fn four_sample_positions_are_measured() {
             "MEASURED msaa-positions {} {} unit=1/16 standard={}",
             probe.label,
             samples.join(" "),
-            if found == STANDARD_POSITIONS {
+            if golden_cpu::standard_positions_match(found) {
                 "yes"
             } else {
                 "no"
@@ -515,8 +516,8 @@ fn compare_edges(
     (partial, worst)
 }
 
-/// 6.3: tham chiếu CPU của cạnh khớp GPU ở 4 mẫu. Trên mỗi adapter: vị trí mẫu đo được phải là bảng chuẩn (không thì
-/// tham chiếu không áp được: đỏ); rồi [`HALF_PLANES`] nửa mặt phẳng và `16 ×` [`TRIANGLE_IMAGES`] tam giác ngẫu nhiên
+/// 6.3: tham chiếu CPU của cạnh khớp GPU ở 4 mẫu. Trên mỗi adapter: vị trí mẫu đo được phải là tập bảng chuẩn, thứ tự chỉ
+/// số mẫu tuỳ ý (`golden_cpu::standard_positions_match`; không thì tham chiếu không áp được: đỏ); rồi [`HALF_PLANES`] nửa mặt phẳng và `16 ×` [`TRIANGLE_IMAGES`] tam giác ngẫu nhiên
 /// (hạt giống [`EDGE_SEED`]), trắng trên nền đen, vẽ ở 4 mẫu bằng wgpu thuần, so từng pixel với `golden_cpu::edge_image`,
 /// dung sai 1/255: sRGB (trung bình tuyến tính, cả `Rgba8UnormSrgb` và `Bgra8UnormSrgb`) và `Rgba8Unorm` nếu có 4 mẫu.
 #[test]
@@ -524,9 +525,9 @@ fn edges_match_the_cpu_reference_at_four_samples() {
     let _gpu = crate::gpu::test_gpu();
     for probe in probes() {
         let found = sample_positions(&probe);
-        assert_eq!(
-            found, STANDARD_POSITIONS,
-            "{}: vị trí 4 mẫu khác bảng chuẩn của tham chiếu CPU",
+        assert!(
+            golden_cpu::standard_positions_match(found),
+            "{}: vị trí 4 mẫu {found:?} khác tập bảng chuẩn {STANDARD_POSITIONS:?} của tham chiếu CPU",
             probe.label
         );
         let unorm = wgpu::TextureFormat::Rgba8Unorm;

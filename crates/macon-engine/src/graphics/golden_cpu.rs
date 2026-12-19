@@ -29,10 +29,13 @@ use std::path::PathBuf;
 
 use crate::geometry::{Color, Point};
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
-use crate::graphics::path::{FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, StrokeStyle};
+use crate::graphics::path::{
+    FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, PathStyle, StrokeStyle,
+};
 
-const SCALES: [(f32, &str); 4] = [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (2.0, "2x")];
-const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
+pub(crate) const SCALES: [(f32, &str); 4] =
+    [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (2.0, "2x")];
+pub(crate) const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
 /// Dung sai so ảnh CPU với ảnh đã lưu (khác biệt `powf` giữa nền tảng).
 const CPU_TOLERANCE: u8 = 1;
 
@@ -63,7 +66,7 @@ fn linear(color: Color) -> [f32; 3] {
 }
 
 /// `src` (Linear RGB premultiplied + alpha) trên `background` -> sRGB 8 bit RGBA đặc.
-fn composite(src: [f32; 4], background: Color) -> [u8; 4] {
+pub(crate) fn composite(src: [f32; 4], background: Color) -> [u8; 4] {
     let bg = linear(background);
     let rgb = [0, 1, 2].map(|i| linear_to_srgb8(src[i] + bg[i] * (1.0 - src[3])));
     [rgb[0], rgb[1], rgb[2], 255]
@@ -117,7 +120,7 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
 const OUTLIER_LIMIT: u8 = 64;
 
 /// So `rgba` (`width` x `height`) với golden `name`, hoặc ghi lại khi `MACON_UPDATE_GOLDEN` có đặt.
-fn check(name: &str, width: u32, height: u32, rgba: &[u8], outlier_permille: usize) {
+pub(crate) fn check(name: &str, width: u32, height: u32, rgba: &[u8], outlier_permille: usize) {
     let path = golden_dir().join(name);
     if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
         write_png(&path, width, height, rgba);
@@ -302,9 +305,14 @@ fn gradient_golden_spot_checks_do_not_depend_on_the_stored_files() {
 
 // -------------------------------------------------------------------- path
 
-const PATH_CELL: f32 = 40.0;
-const PATH_COLS: usize = 3;
-const PATH_ROWS: usize = 2;
+/// Cạnh một ô path (dp).
+pub(crate) const PATH_CELL: f32 = 40.0;
+/// Số cột ô path.
+pub(crate) const PATH_COLS: usize = 3;
+/// Số hàng ô path.
+pub(crate) const PATH_ROWS: usize = 2;
+/// Mực của mọi ô path.
+pub(crate) const PATH_INK: Color = Color::rgb(0.95, 0.55, 0.1);
 const SUBSAMPLES: u32 = 4;
 
 fn star(origin: Point) -> Path {
@@ -355,51 +363,54 @@ fn thin_curve(origin: Point) -> Path {
     b.finish().expect("thin curve")
 }
 
-/// Sáu ô path: sao NonZero, sao EvenOdd, cong Bézier, zigzag miter/butt, zigzag round/round, nét
-/// mảnh 0,5 dp đầu vuông. Trả về các lưới ở pixel vật lý.
-fn path_meshes(scale: f32) -> Vec<Mesh> {
+/// Sáu ô path dưới dạng path (dp) và kiểu: sao NonZero, sao EvenOdd, cong Bézier, zigzag miter/butt, zigzag
+/// round/round, nét mảnh 0,5 dp đầu vuông. Mỗi path đã đặt sẵn ở góc ô của nó (không cần `offset`). Bộ vẽ GPU dựng
+/// lại cùng các ô bằng `PathPrimitive` từ đây.
+pub(crate) fn path_shapes() -> Vec<(Path, PathStyle)> {
     let origin = |index: usize| {
         pt(
             (index % PATH_COLS) as f32 * PATH_CELL,
             (index / PATH_COLS) as f32 * PATH_CELL,
         )
     };
-    let tolerance = 0.05;
     let wide = StrokeStyle::new(4.0).expect("style");
     vec![
-        star(origin(0))
-            .fill_mesh(FillRule::NonZero, scale, tolerance)
-            .expect("mesh"),
-        star(origin(1))
-            .fill_mesh(FillRule::EvenOdd, scale, tolerance)
-            .expect("mesh"),
-        blob(origin(2))
-            .fill_mesh(FillRule::NonZero, scale, tolerance)
-            .expect("mesh"),
-        zigzag(origin(3))
-            .stroke_mesh(&wide, scale, tolerance)
-            .expect("mesh"),
-        zigzag(origin(4))
-            .stroke_mesh(
-                &wide.with_join(LineJoin::Round).with_cap(LineCap::Round),
-                scale,
-                tolerance,
-            )
-            .expect("mesh"),
-        thin_curve(origin(5))
-            .stroke_mesh(
-                &StrokeStyle::new(0.5)
+        (star(origin(0)), PathStyle::Fill(FillRule::NonZero)),
+        (star(origin(1)), PathStyle::Fill(FillRule::EvenOdd)),
+        (blob(origin(2)), PathStyle::Fill(FillRule::NonZero)),
+        (zigzag(origin(3)), PathStyle::Stroke(wide)),
+        (
+            zigzag(origin(4)),
+            PathStyle::Stroke(wide.with_join(LineJoin::Round).with_cap(LineCap::Round)),
+        ),
+        (
+            thin_curve(origin(5)),
+            PathStyle::Stroke(
+                StrokeStyle::new(0.5)
                     .expect("style")
                     .with_cap(LineCap::Square),
-                scale,
-                tolerance,
-            )
-            .expect("mesh"),
+            ),
+        ),
     ]
 }
 
+/// Lưới của sáu ô [`path_shapes`] ở pixel vật lý (tolerance 0,05 px).
+pub(crate) fn path_meshes(scale: f32) -> Vec<Mesh> {
+    let tolerance = 0.05;
+    path_shapes()
+        .into_iter()
+        .map(|(path, style)| {
+            match style {
+                PathStyle::Fill(rule) => path.fill_mesh(rule, scale, tolerance),
+                PathStyle::Stroke(stroke) => path.stroke_mesh(&stroke, scale, tolerance),
+            }
+            .expect("mesh")
+        })
+        .collect()
+}
+
 /// Độ phủ mỗi pixel của hợp các tam giác trong `meshes` (một lưới = một lớp màu).
-fn coverage(mesh: &Mesh, width: u32, height: u32) -> Vec<f32> {
+pub(crate) fn coverage(mesh: &Mesh, width: u32, height: u32) -> Vec<f32> {
     let n = SUBSAMPLES;
     let (sw, sh) = (width * n, height * n);
     let mut hit = vec![false; (sw * sh) as usize];
@@ -440,11 +451,18 @@ fn coverage(mesh: &Mesh, width: u32, height: u32) -> Vec<f32> {
     out
 }
 
-fn render_paths(scale: f32) -> (u32, u32, Vec<u8>) {
-    let width = (PATH_CELL * PATH_COLS as f32 * scale).ceil() as u32;
-    let height = (PATH_CELL * PATH_ROWS as f32 * scale).ceil() as u32;
-    let ink = Color::rgb(0.95, 0.55, 0.1);
-    let ink_linear = linear(ink);
+/// Cỡ ảnh path (pixel) ở `scale`.
+pub(crate) fn path_image_size(scale: f32) -> (u32, u32) {
+    (
+        (PATH_CELL * PATH_COLS as f32 * scale).ceil() as u32,
+        (PATH_CELL * PATH_ROWS as f32 * scale).ceil() as u32,
+    )
+}
+
+/// Ảnh path 16 điểm con (golden `path_*`) ở `scale`: `(rộng, cao, RGBA)`.
+pub(crate) fn render_paths(scale: f32) -> (u32, u32, Vec<u8>) {
+    let (width, height) = path_image_size(scale);
+    let ink_linear = linear(PATH_INK);
     let mut covered = vec![0.0_f32; (width * height) as usize];
     for mesh in path_meshes(scale) {
         for (total, c) in covered.iter_mut().zip(coverage(&mesh, width, height)) {
@@ -492,6 +510,23 @@ fn path_golden_spot_checks_do_not_depend_on_the_stored_files() {
 /// Vị trí chuẩn của 4 mẫu trong một pixel, đơn vị 1/[`SAMPLE_UNIT`] pixel từ góc trên-trái, theo chỉ số mẫu (vị trí chuẩn
 /// của Vulkan và D3D; b0 đo đúng bảng này ở llvmpipe LLVM 15 và 22, WARP).
 pub(crate) const STANDARD_POSITIONS: [(u32, u32); 4] = [(6, 2), (14, 6), (2, 10), (10, 14)];
+
+/// Tiền đề 1 của tham chiếu CPU 4 mẫu (WP-PATH 3.14): vị trí 4 mẫu `found` mà phép dò đo trên một adapter (mẫu `i` ở
+/// `found[i]`, phép dò ghi theo mặt nạ `1 << i`) là đúng TẬP của bảng chuẩn [`STANDARD_POSITIONS`], bất kể chỉ số. Tham
+/// chiếu không phụ thuộc chỉ số mẫu: mỗi pixel chỉ dùng số mẫu được phủ (resolve trung bình đều, màu nguồn theo pixel; mẫu
+/// không chắc, gần cạnh gộp theo pixel), và các phép so cạnh của WP-MSAA vẽ với mặt nạ mọi mẫu. Người gọi in `found` theo
+/// thứ tự gốc để chẩn đoán backend.
+///
+/// Độ phân giải: phép dò (`gpu::msaa_probe_tests::sample_positions_on`) trả cột đầu tiên được phủ với ngưỡng
+/// `(k + 0,5)/16`, nên giá trị `k` trên một trục nghĩa là tọa độ mẫu nằm trong ô 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)`
+/// (vd. `5,75/16` và `6/16` đều cho `6`). Hàm này vì thế xác nhận các ô đo trùng các ô của bảng chuẩn, không xác nhận tọa
+/// độ chính xác (WP-PATH 3.14, tiền đề 1).
+pub(crate) fn standard_positions_match(found: [(u32, u32); 4]) -> bool {
+    let (mut found, mut standard) = (found, STANDARD_POSITIONS);
+    found.sort_unstable();
+    standard.sort_unstable();
+    found == standard
+}
 
 /// Số đơn vị mỗi pixel của vị trí mẫu và đỉnh.
 pub(crate) const SAMPLE_UNIT: i64 = 16;
@@ -683,6 +718,39 @@ fn sample_masks_follow_the_standard_positions() {
     assert_eq!(top.sample_mask(0, 0, STANDARD_POSITIONS), Some(0b0011));
     // Đường đi qua đúng một mẫu là hoà: không đoán.
     assert_eq!(left(6).sample_mask(0, 0, STANDARD_POSITIONS), None);
+}
+
+/// Tiền đề 3.14 so TẬP vị trí, không so chỉ số mẫu (review pathb5-r2): tham chiếu CPU chỉ dùng số mẫu được phủ của mỗi
+/// pixel (resolve trung bình đều, màu nguồn theo pixel), nên adapter đánh số bốn vị trí chuẩn theo thứ tự khác vẫn áp được.
+/// Hoán chỉ số thì khớp; dời một toạ độ (một đơn vị 1/16 theo trục nào cũng vậy) hay lặp một vị trí thì không.
+#[test]
+fn standard_positions_match_ignores_sample_indices() {
+    assert!(standard_positions_match(STANDARD_POSITIONS));
+    let mut swapped = STANDARD_POSITIONS;
+    swapped.swap(0, 3);
+    assert!(
+        standard_positions_match(swapped),
+        "{swapped:?}: hoán chỉ số"
+    );
+    let mut reversed = STANDARD_POSITIONS;
+    reversed.reverse();
+    assert!(
+        standard_positions_match(reversed),
+        "{reversed:?}: đảo thứ tự"
+    );
+    for i in 0..4 {
+        for (dx, dy) in [(1, 0), (0, 1)] {
+            let mut moved = STANDARD_POSITIONS;
+            moved[i] = (moved[i].0 + dx, moved[i].1 + dy);
+            assert!(!standard_positions_match(moved), "{moved:?}: mẫu {i} dời");
+        }
+    }
+    let mut repeated = STANDARD_POSITIONS;
+    repeated[1] = repeated[0];
+    assert!(
+        !standard_positions_match(repeated),
+        "{repeated:?}: lặp vị trí"
+    );
 }
 
 /// Nửa mặt phẳng là đúng phía trái của `p → q` trong hình vuông, đỉnh ở lưới; ảnh tham chiếu mã hoá đúng mức.

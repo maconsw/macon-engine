@@ -790,7 +790,7 @@ fn x4_attachment_is_transient_only_when_it_saves_memory() {
 
 /// Ô clip (dp) của các cảnh clip: lệch lưới pixel, ở gốc đích (không có hàng/cột kề), chạm mép trái, chạm mép
 /// phải-dưới, và một hình nhỏ.
-const CLIPS: [Rect; 5] = [
+pub(super) const CLIPS: [Rect; 5] = [
     Rect::new(Point::new(10.4, 10.5), Size::new(40.0, 30.0)),
     Rect::new(Point::new(0.0, 0.0), Size::new(24.0, 24.0)),
     Rect::new(Point::new(0.0, 40.0), Size::new(30.0, 16.0)),
@@ -799,7 +799,7 @@ const CLIPS: [Rect; 5] = [
 ];
 
 /// Vùng pixel của clip `r`: gốc làm tròn, cỡ `ceil` (quy tắc của `tests/clip.rs`), cắt theo đích.
-fn clip_pixels(r: Rect, scale: f32, (width, height): (u32, u32)) -> PixelRect {
+pub(super) fn clip_pixels(r: Rect, scale: f32, (width, height): (u32, u32)) -> PixelRect {
     let x = (r.origin.x * scale).round() as u32;
     let y = (r.origin.y * scale).round() as u32;
     PixelRect::new(

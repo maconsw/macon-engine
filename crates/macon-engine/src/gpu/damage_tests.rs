@@ -306,6 +306,7 @@ impl Walk<'_> {
                         None => self.list(segment.content(), clip),
                     }
                 }
+                Primitive::Path(_) => panic!("mô hình damage chưa có path"),
             }
         }
     }

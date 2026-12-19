@@ -214,7 +214,7 @@ fn read_text(backend: &mut impl ClipboardBackend) -> Result<String, ClipboardErr
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
     use crate::geometry::Point;
@@ -223,6 +223,7 @@ mod tests {
     use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey, PointerButton};
     use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
     use crate::text::TextSystem;
+    use crate::time::Instant;
 
     const SECRET: &str = "mật-khẩu-bí-mật-42";
 

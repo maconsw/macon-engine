@@ -9,6 +9,7 @@ use crate::damage::Damage;
 use crate::damage::DamageTracker;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
+use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
@@ -18,10 +19,11 @@ use crate::time::Instant;
 use super::admit::{Admit, Item};
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
 use super::paint::{PaintFallback, PaintState};
+use super::path::{FRAME_TESSELLATION_UNITS, PathState};
 use super::pipeline::{PerSamples, create_rect_pipeline};
 use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
-use super::samples::AttachmentRetry;
+use super::samples::{AttachmentRetry, requested_samples};
 use super::shadow::ShadowState;
 use super::targets::book::{FramePins, pinned_over_quota};
 #[cfg(test)]
@@ -68,6 +70,8 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Path (WP-PATH): cache lưới, công tối đa mỗi khung, van redraw tự xin.
+    pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
@@ -91,9 +95,16 @@ pub(crate) struct Gpu {
     targets_mark: u64,
     atlas_mark: u64,
     effects_mark: u64,
-    /// Số mẫu mà khung xin cho mọi pass vẽ: 1 (`Off`) hoặc `MSAA_SAMPLES`. Khung vẽ nhiều mẫu khi đủ chỗ cho mọi
-    /// attachment của nó (`Gpu::msaa_attachments`). Đặt bằng `Gpu::set_samples` theo `Msaa` của cấu hình.
+    /// Mức MSAA của cấu hình: quyết số mẫu mà từng pass vẽ xin (`samples::requested_samples`). Khung vẽ nhiều mẫu ở các
+    /// pass xin nhiều mẫu khi đủ chỗ cho mọi attachment của chúng (`Gpu::msaa_attachments`). Đặt bằng `Gpu::set_msaa`.
+    pub(super) msaa: Msaa,
+    /// Số mẫu mà pass KHÔNG có path xin: 1 (`Off`, `Auto`) hoặc `MSAA_SAMPLES` (`X4`). Cũng là số mẫu của thang thả ô rảnh
+    /// (`SceneHold`, `TargetPool::release_next_idle`): `Auto` dùng thang của `Off`, nên khung không path giống `Off` từng
+    /// byte (WP-PATH 3.10).
     pub(super) samples: u32,
+    /// Pass vẽ nào của khung đang encode xin nhiều mẫu, theo chỉ số lớp (các viewport theo thứ tự dựng, rồi lớp chính):
+    /// `Gpu::msaa_attachments` đặt, `Gpu::frame_plan` chỉ gắn attachment cho các pass này.
+    pub(super) msaa_layers: Vec<bool>,
     /// Chờ sau khi cấp attachment nhiều mẫu lỗi (WP-MSAA b4).
     pub(super) attachment_retry: AttachmentRetry,
     /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
@@ -131,6 +142,14 @@ pub(crate) struct Gpu {
     /// encode (vd. hạ hạn mức của sổ cái giữa khung).
     #[cfg(test)]
     pub(crate) mid_frame: Option<Box<dyn FnOnce() + Send>>,
+    /// Số lần `Gpu::frame_plan` chép cờ lớp (`msaa_layers`) để gắn attachment (chỉ test, review pathb5-r1: không chép khi
+    /// khung không có attachment).
+    #[cfg(test)]
+    pub(crate) layer_flag_copies: u64,
+    /// Lỗi tiêm vào lần cấp attachment nhiều mẫu kế tiếp (chỉ test, review pathb5-r2): attachment thứ `n` (trong nhóm mô tả
+    /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
+    #[cfg(test)]
+    pub(crate) attachment_fault: Option<usize>,
 }
 
 impl Gpu {
@@ -178,6 +197,7 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
             timer: None,
             acct: Accounting::default(),
@@ -189,7 +209,9 @@ impl Gpu {
             targets_mark: 0,
             atlas_mark: 0,
             effects_mark: 0,
+            msaa: Msaa::Off,
             samples: 1,
+            msaa_layers: Vec::new(),
             attachment_retry: AttachmentRetry::default(),
             damage: DamageTracker::default(),
             retained: Retained::new(output),
@@ -211,6 +233,10 @@ impl Gpu {
             scene_pinned_frames: 0,
             #[cfg(test)]
             mid_frame: None,
+            #[cfg(test)]
+            layer_flag_copies: 0,
+            #[cfg(test)]
+            attachment_fault: None,
         })
     }
 
@@ -365,6 +391,7 @@ impl Gpu {
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
         self.advance(PlanStep::Submit);
+        self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
             timer.after_submit(resolved);
         }
@@ -380,6 +407,7 @@ impl Gpu {
         };
         drop(encoder);
         self.advance(PlanStep::Discard);
+        self.path.discarded();
         if let (Some(mark), Some(frame_timer)) = (timer, &mut self.frame_timer) {
             frame_timer.rewind(mark);
         }
@@ -491,12 +519,13 @@ impl Gpu {
     }
 
     /// Gắn pool target và `R` (cache `GpuLayer` của engine) vào sổ cái `ledger`. `R` đang giữ bị bỏ
-    /// trước (byte của nó ở sổ cũ).
+    /// trước (byte của nó ở sổ cũ). Cache lưới path theo sổ mới (mức áp lực; đăng ký `macon.path_mesh` lười, ở
+    /// khung đầu có path).
     ///
     /// Lỗi (chỉ `CacheError::DuplicateName`: `ledger` đã có `macon.viewport_pool` hay `macon.scene_target` của
     /// một chủ khác còn sống; API công khai không gây được, vì `register_cache` từ chối tên `macon.`): `R` đã bị
     /// bỏ (byte trả về sổ cũ), pool và `R` rời MỌI sổ, như trước lần gắn đầu (không cache nào ở hai sổ khác
-    /// nhau). Gọi lại với một sổ hợp lệ thì gắn bình thường (Codex rt1b-r1).
+    /// nhau; cache lưới path cũng rời sổ). Gọi lại với một sổ hợp lệ thì gắn bình thường (Codex rt1b-r1).
     pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
         // `R` là ô của pool (WP-RT1 3.9): bỏ nó qua máy trạng thái TRƯỚC khi pool đổi sổ, để byte của nó trả
         // về sổ cũ của chính nó. Thứ tự đăng ký vào sổ mới giữ như trước (pool rồi `R`).
@@ -511,6 +540,9 @@ impl Gpu {
         if attached.is_err() {
             self.targets.detach();
             self.retained.detach();
+            self.path.detach();
+        } else {
+            self.path.attach(ledger);
         }
         attached
     }
@@ -528,11 +560,19 @@ impl Gpu {
 
     /// Bỏ texture rảnh của pool cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm); bỏ `R` nếu hạn
     /// mức của nó tụt dưới byte của nó (QĐ-9.1). `now`: nguồn thời gian của host (WP-RT1 3.2), pool đọc nó
-    /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin.
+    /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin. Cache lưới path theo mức áp lực
+    /// của sổ ([`Gpu::fit_path_memory`]).
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
         self.targets.fit_to_quota(&FramePins::EMPTY, now);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
+        self.fit_path_memory();
+    }
+
+    /// Cache lưới path (`macon.path_mesh`, CPU) áp mức áp lực của sổ và báo byte cho sổ (WP-PATH 3.4). Không đụng
+    /// GPU, nên không cần khoá GPU; chỉ lần chuyển mức mới thu hồi.
+    pub(crate) fn fit_path_memory(&mut self) {
+        self.path.fit_memory();
     }
 
     /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture của pool hoặc `R` (phần giữ vượt hạn mức hiện tại).
@@ -609,7 +649,9 @@ impl Gpu {
 
     /// Kết cục của lần thử đối với attachment nhiều mẫu (`scope_error`: error scope của lần thử báo lỗi). Lần thử vừa TẠO
     /// attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
-    /// 1 mẫu một số khung (`AttachmentRetry`). `Off` không tạo attachment: không làm gì.
+    /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó (trước khi biết lỗi) được giữ: chúng không
+    /// gắn với texture attachment nào và được dùng lại ở lần thử lại (đã kiểm với cờ lỗi tiêm,
+    /// `OffscreenRenderer::force_scope_error`; với lỗi GPU thật thì chưa kiểm). `Off` không tạo attachment: không làm gì.
     pub(crate) fn finish_attachments(&mut self, scope_error: bool) {
         let budget = self.budget_key();
         if self.attachment_retry.end_attempt(scope_error, budget) {
@@ -766,10 +808,26 @@ impl Gpu {
         )
     }
 
-    /// Đặt số mẫu (`Msaa::samples`) mà các lần vẽ sau xin và tạo biến thể đó của bốn pipeline tạo sớm (WP-MSAA 3.8);
-    /// gradient và bóng tạo lười ở pass đầu cần chúng. Biến thể đã có thì không tạo lại. Gọi khi tạo bộ vẽ, sau khi
-    /// `require_msaa` đã chấp nhận định dạng đích.
+    /// Đặt mức MSAA mà các lần vẽ sau dùng và tạo biến thể số mẫu của pass không path cho bốn pipeline tạo sớm (WP-MSAA
+    /// 3.8). `Auto` chỉ tạo biến thể 1 mẫu ở đây: biến thể 4 mẫu tạo lười ở khung đầu tiên cấp ĐỒNG BỘ được mọi attachment
+    /// cho các pass có path, sau lần cấp cuối và trước khi encode (`Gpu::ensure_scene_pipelines`), tức trước khi error scope
+    /// của lần thử có thể báo lỗi GPU bất đồng bộ của các attachment đó; gradient, path và bóng tạo lười ở pass đầu cần chúng.
+    /// Gọi khi tạo bộ vẽ, sau khi `require_msaa` đã chấp nhận định dạng đích.
+    pub(crate) fn set_msaa(&mut self, msaa: Msaa) {
+        let samples = requested_samples(msaa, false);
+        self.ensure_scene_pipelines(samples);
+        self.msaa = msaa;
+        self.samples = samples;
+    }
+
+    /// `set_msaa` theo số mẫu: 1 là `Off`, còn lại là `X4` (chỉ test: ca đổi số mẫu giữa hai khung).
+    #[cfg(test)]
     pub(crate) fn set_samples(&mut self, samples: u32) {
+        self.set_msaa(if samples == 1 { Msaa::Off } else { Msaa::X4 });
+    }
+
+    /// Tạo biến thể `samples` mẫu của bốn pipeline tạo sớm (hình, chữ, chữ màu, ghép) nếu chưa có.
+    pub(super) fn ensure_scene_pipelines(&mut self, samples: u32) {
         let format = self.targets.format();
         let device = &self.core.device;
         self.core
@@ -777,7 +835,6 @@ impl Gpu {
             .ensure(samples, |n| create_rect_pipeline(device, format, n));
         self.text.ensure_pipelines(device, format, samples);
         self.targets.ensure_pipeline(device, samples);
-        self.samples = samples;
     }
 
     /// Coi như adapter báo `TRANSIENT_ATTACHMENT` có (hay không) tiết kiệm bộ nhớ (chỉ test, WP-MSAA 3.3).
@@ -836,12 +893,13 @@ impl Gpu {
 
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
     /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
-    /// màu lùi vì ngân sách hay vì trần stop của khung (khung coi như thiếu: damage toàn khung, `R` Cũ).
+    /// màu lùi vì ngân sách hay vì trần stop của khung, hoặc path bị hoãn (hết công của khung) hay bị bỏ vì chỗ của lớp
+    /// (buffer paint, `max_buffer_size`) (khung coi như thiếu: damage toàn khung, `R` Cũ).
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
-    /// viewport bỏ vì rỗng/quá cỡ/lồng và gradient lùi vì device không hỗ trợ (tất định theo từng hình và
-    /// device, không làm ảnh lệch giữa hai khung).
+    /// viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
+    /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
         d.over_budget
@@ -852,6 +910,18 @@ impl Gpu {
             .saturating_add(self.paint.fallbacks(PaintFallback::Budget))
             .saturating_add(self.paint.fallbacks(PaintFallback::FrameStopCap))
             .saturating_add(self.shadow.budget_fallbacks())
+            .saturating_add(d.paths_deferred)
+            .saturating_add(self.path.room_drops)
+    }
+
+    /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None`: không giới hạn.
+    pub(crate) fn set_path_frame_budget(&mut self, budget: Option<u64>) {
+        self.path.budget = budget;
+    }
+
+    /// Khung đã submit gần nhất có path bị hoãn mà van còn cho xin khung tiếp (3.5, I-P11).
+    pub(crate) fn wants_path_frame(&self) -> bool {
+        self.path.valve.wants()
     }
 
     /// Số gradient đã vẽ bằng màu lùi vì `reason` (cộng dồn; chỉ test, công khai chỉ có
@@ -873,6 +943,65 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn shadow_budget_fallbacks(&self) -> u64 {
         self.shadow.budget_fallbacks()
+    }
+
+    /// Bộ đếm path của lần vẽ khung gần nhất (chỉ test, 3.15).
+    #[cfg(test)]
+    pub(crate) fn path_counters(&self) -> super::PathCounters {
+        self.path.cache.counters()
+    }
+
+    /// Hạ giới hạn byte của buffer đỉnh và chỉ số path của lớp thay `max_buffer_size` của device (`None`: giới hạn của
+    /// device; chỉ test).
+    #[cfg(test)]
+    pub(crate) fn set_path_buffer_limit(&mut self, limit: Option<u64>) {
+        self.path.buffer_limit = limit;
+    }
+
+    /// Đặt byte buffer paint tối đa của một lớp thay giới hạn binding của device (`None`: giới hạn của device; chỉ test,
+    /// WP-PATH 3.8).
+    #[cfg(test)]
+    pub(crate) fn set_paint_byte_cap(&mut self, cap: Option<u64>) {
+        self.paint.set_byte_cap(cap);
+    }
+
+    /// Số path đã bỏ vì chỗ của lớp, cộng dồn (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn path_room_drops(&self) -> u64 {
+        self.path.room_drops
+    }
+
+    /// Số loại pipeline (hình, chữ, chữ màu, ghép, gradient, path, bóng) đã có biến thể 4 mẫu (chỉ test, WP-PATH 3.10:
+    /// `Msaa::Auto` tạo lười khi lần đầu cấp được attachment cho pass có path, khung không path không tạo gì).
+    #[cfg(test)]
+    pub(crate) fn four_sample_pipelines(&self) -> usize {
+        let n = super::targets::book::MSAA_SAMPLES;
+        [
+            self.core.rect_pipelines.get(n).is_some(),
+            self.text.pipelines.get(n).is_some(),
+            self.text.color_pipelines.get(n).is_some(),
+            self.targets.pipelines.get(n).is_some(),
+            self.paint.pipeline(n).is_some(),
+            self.paint.path_pipeline(n).is_some(),
+            self.shadow.pipeline(n).is_some(),
+        ]
+        .into_iter()
+        .filter(|&made| made)
+        .count()
+    }
+
+    /// Dung lượng của vector cờ lớp `msaa_layers` (chỉ test): 0 khi chưa khung nào đặt cờ (`Off` không đặt).
+    #[cfg(test)]
+    pub(crate) fn layer_flags_capacity(&self) -> usize {
+        self.msaa_layers.capacity()
+    }
+
+    /// Có biến thể nào (1 hay 4 mẫu) của pipeline path đã được tạo chưa (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn path_pipeline_created(&self) -> bool {
+        [1, super::targets::book::MSAA_SAMPLES]
+            .into_iter()
+            .any(|samples| self.paint.path_pipeline(samples).is_some())
     }
 
     /// Có biến thể nào (1 hay 4 mẫu) của pipeline gradient đã được tạo chưa (chỉ test).

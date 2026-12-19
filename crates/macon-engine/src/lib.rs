@@ -19,8 +19,9 @@
 //! - [`memory`]: sổ cái bộ nhớ cache dùng chung (`MemoryLedger`, hồ sơ, áp lực, hạn mức theo loại).
 //! - [`profile`]: số đo mỗi lần thử khung (`FrameStats`), mức đo (`ProfileLevel`) và bảng p50/p95/p99
 //!   (`FrameReport`).
-//! - [`graphics`]: phần CPU của đồ họa 2D (giải mã ảnh, path, gradient); chưa có trong `Primitive`
-//!   nên chưa vẽ được qua display list. Lựa chọn khử răng cưa nhiều mẫu của bộ vẽ: [`graphics::msaa::Msaa`].
+//! - [`graphics`]: phần CPU của đồ họa 2D (giải mã ảnh, path, gradient). Path vẽ qua display list bằng
+//!   `Primitive::Path`, gradient bằng `with_paint` của `RectPrimitive` hay `PathPrimitive`; ảnh chưa có trong
+//!   `Primitive`. Lựa chọn khử răng cưa nhiều mẫu của bộ vẽ: [`graphics::msaa::Msaa`].
 //! - [`scheduler`]: hẹn giờ và `Proxy` để luồng nền đánh thức vòng lặp.
 //! - [`time`]: đồng hồ của vòng lặp và kiểu [`time::Instant`] dùng chung cho mọi host (native là
 //!   `std::time::Instant`, wasm32 là `web_time::Instant`; ADR 0018 QĐ-2).

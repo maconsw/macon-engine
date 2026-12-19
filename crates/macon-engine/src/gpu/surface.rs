@@ -167,6 +167,11 @@ impl Renderer {
         self.gpu.end_attempt()
     }
 
+    /// Khung vừa vẽ có path bị hoãn mà van redraw còn cho xin khung tiếp (WP-PATH 3.5, I-P11).
+    pub(crate) fn wants_path_frame(&self) -> bool {
+        self.gpu.wants_path_frame()
+    }
+
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
         self.failed_frames >= MAX_FRAME_RETRIES
@@ -428,7 +433,7 @@ pub(super) fn window_gpu(
     // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
     // texture nào (WP-MSAA 7.1).
     let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
-    gpu.set_samples(msaa.samples());
+    gpu.set_msaa(msaa);
     let post = needs_unpremultiply(alpha_mode)
         .then(|| PostMultipliedOutput::new(&gpu.core.device, format))
         .transpose()?;

@@ -5,6 +5,9 @@
 //! Test nhẹ chạy trong CI (`gpu-linux`, `MACON_REQUIRE_GPU=1`): mỗi test có watchdog của `tests/common`.
 //! Test nặng (`c7`, `c9`) đánh dấu `#[ignore]`; chạy tay: `cargo test -p macon-engine --test hardening_repro -- --include-ignored`.
 
+// Dùng luồng; wasm32 không có luồng (ADR 0018).
+#![cfg(not(target_arch = "wasm32"))]
+
 mod common;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

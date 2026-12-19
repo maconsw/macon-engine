@@ -51,6 +51,7 @@ mod lock;
 #[cfg(test)]
 pub(crate) mod msaa_probe_tests;
 mod paint;
+mod path;
 mod pipeline;
 #[cfg(test)]
 mod pipeline_tests;
@@ -85,9 +86,13 @@ pub(crate) use frame::{
 };
 pub(crate) use lock::lock_gpu;
 #[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 #[cfg(test)]
 pub(crate) use paint::PaintFallback;
+pub(crate) use path::FRAME_TESSELLATION_UNITS;
+#[cfg(test)]
+pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, write_mesh};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};

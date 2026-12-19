@@ -6,7 +6,23 @@
 
 use super::retained::policy::RETRY_AFTER_FRAMES;
 use super::targets::book::{FramePins, PoolBook, Quota, TargetDesc, TargetOwner};
+use crate::graphics::msaa::Msaa;
 use crate::resource::{Accounting, Admission, Demand};
+
+/// Số mẫu mà một pass vẽ XIN theo cấu hình `msaa` (WP-PATH 3.10); `has_path`: pass có ít nhất một lượt path. `Off`: 1;
+/// `X4`: 4 cho mọi pass; `Auto`: 4 chỉ cho pass có path.
+pub(crate) fn requested_samples(msaa: Msaa, has_path: bool) -> u32 {
+    match msaa {
+        Msaa::Auto if !has_path => 1,
+        _ => msaa.samples(),
+    }
+}
+
+/// Số mẫu HIỆU LỰC của một pass: số nó xin ([`requested_samples`]) sau nhánh `choice` của khung. Pass gốc cho số mẫu mà
+/// bộ chọn đường của `R` nhận (I-9, WP-PATH 3.10).
+pub(crate) fn pass_samples(msaa: Msaa, choice: SampleChoice, has_path: bool) -> u32 {
+    choice.samples(requested_samples(msaa, has_path))
+}
 
 /// Nhánh của một khung xin attachment nhiều mẫu. Ba nhánh đầu vẽ nhiều mẫu; thứ tự là thang ADR 0015 QĐ-4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

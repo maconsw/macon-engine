@@ -31,6 +31,10 @@ thread_local! {
     /// Móc test: bộ vẽ tạo trên luồng này xin device KHÔNG có storage buffer nào (giới hạn thật của device
     /// thật), để kiểm phương án lùi "device không hỗ trợ" của gradient.
     static NO_STORAGE_BUFFERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Móc test: bộ vẽ tạo trên luồng này xin device có storage buffer ở fragment nhưng binding chỉ
+    /// [`SMALL_STORAGE_BINDING`] byte (giới hạn thật của device thật): vẽ được bản ghi path 32 B, không vẽ được gradient
+    /// lớn nhất (WP-PATH 3.8 bước 3, lùi `Unsupported`).
+    static SMALL_STORAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Móc test: adapter của bộ vẽ tạo trên luồng này coi như không có 4 mẫu ở định dạng đích (mọi adapter thật có:
     /// WebGPU bảo đảm cho `Rgba8UnormSrgb`).
     static NO_MSAA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -58,8 +62,20 @@ fn required_limits() -> wgpu::Limits {
             ..wgpu::Limits::default()
         };
     }
+    #[cfg(test)]
+    if SMALL_STORAGE.with(std::cell::Cell::get) {
+        return wgpu::Limits {
+            max_storage_buffer_binding_size: SMALL_STORAGE_BINDING,
+            ..wgpu::Limits::default()
+        };
+    }
     wgpu::Limits::default()
 }
+
+/// Binding storage (byte) của device dưới móc test `SMALL_STORAGE`: 16 bản ghi path, nhỏ hơn gradient lớn nhất
+/// (`16 + 20 · 32` = 656 B).
+#[cfg(test)]
+pub(crate) const SMALL_STORAGE_BINDING: u64 = 512;
 
 /// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
 struct Serialized(Option<Gpu>);
@@ -182,7 +198,7 @@ impl OffscreenConfig {
         self
     }
 
-    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi lần `render`. [`Msaa::X4`] cần adapter hỗ trợ: không thì
+    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi lần `render`. [`Msaa::X4`] và [`Msaa::Auto`] cần adapter hỗ trợ: không thì
     /// [`OffscreenRenderer::new`] trả [`Error::Unsupported`]. Xem [`Msaa`] về chi phí và khung thiếu ngân sách.
     ///
     /// ```
@@ -290,7 +306,10 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Gpu::new(device, queue, FORMAT)?;
-        gpu.set_samples(config.msaa.samples());
+        gpu.set_msaa(config.msaa);
+        // `render` là một lần vẽ không có hạn khung: không hoãn path vì công của khung (WP-PATH 3.5); ảnh thiếu path
+        // mà trả `Ok` trái I-P4. Mọi path vẫn chịu trần công của một path.
+        gpu.set_path_frame_budget(None);
         // Dùng độc lập: pool viewport và `R` giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
         gpu.attach_memory(&MemoryLedger::new())
             .map_err(|e| Error::Budget(e.to_string()))?;
@@ -319,8 +338,11 @@ impl OffscreenRenderer {
     /// `render`; không có gì để thả thì không chờ khoá (runner gọi sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng
     /// khác). Chi phí khi không có gì để thả: O(1), so mốc hết tuổi lưu sẵn của pool với `now` (đọc `now`
     /// một lần, chỉ khi pool có ô rảnh) và đọc cờ vượt hạn mức. `now`: nguồn thời gian của host cho pool
-    /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần.
+    /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần. Cache lưới path (CPU) theo
+    /// mức áp lực của sổ ở mỗi lần gọi, không cần khoá.
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
+        // Cache lưới path chỉ ở CPU: theo mức áp lực của sổ mà không chờ khoá GPU.
+        self.gpu.fit_path_memory();
         let deadline = self.gpu.idle_deadline();
         let mut clock = Some(now);
         let t = deadline.and_then(|_| clock.take()).map(|now| now());
@@ -495,10 +517,35 @@ impl OffscreenRenderer {
             .expect("đăng ký cache macon.scene_target");
     }
 
+    /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None` (mặc định của
+    /// `render`) là không giới hạn. Headless đặt công của cửa sổ qua đây; test bật nó cho offscreen.
+    pub(crate) fn set_path_frame_budget(&mut self, budget: Option<u64>) {
+        self.gpu.set_path_frame_budget(budget);
+    }
+
+    /// Dùng công tessellation mỗi khung của cửa sổ (`FRAME_TESSELLATION_UNITS`) như bộ vẽ trên surface: headless gọi
+    /// khi tạo bộ vẽ, để path quá công của khung được hoãn sang khung sau như ở cửa sổ (3.5).
+    pub(crate) fn use_window_path_budget(&mut self) {
+        self.set_path_frame_budget(Some(crate::gpu::FRAME_TESSELLATION_UNITS));
+    }
+
+    /// Lần vẽ gần nhất có path bị hoãn mà van redraw còn cho xin khung tiếp (WP-PATH 3.5, I-P11); headless đọc để tự
+    /// xin khung.
+    pub(crate) fn wants_path_frame(&self) -> bool {
+        self.gpu.wants_path_frame()
+    }
+
     /// Bộ vẽ tạo sau đó trên luồng này xin device không có storage buffer (chỉ test).
     #[cfg(test)]
     pub(crate) fn request_no_storage_buffers(enabled: bool) {
         NO_STORAGE_BUFFERS.with(|f| f.set(enabled));
+    }
+
+    /// Bộ vẽ tạo sau đó trên luồng này xin device có storage buffer nhưng binding chỉ [`SMALL_STORAGE_BINDING`] byte
+    /// (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn request_small_storage_binding(enabled: bool) {
+        SMALL_STORAGE.with(|f| f.set(enabled));
     }
 
     /// Bộ vẽ tạo sau đó trên luồng này coi như adapter không có 4 mẫu ở định dạng đích (chỉ test).
@@ -919,6 +966,12 @@ mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
+mod path_msaa_tests;
+#[cfg(test)]
+mod path_paint_tests;
+#[cfg(test)]
+mod path_tests;
+#[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
 mod retained_tests;
@@ -972,6 +1025,8 @@ mod tests {
     }
 
     /// Danh sách vẽ: một viewport 32x16 dp chứa một hình chữ nhật (pool viewport giữ một texture).
+    // Dùng luồng; wasm32 không có luồng (ADR 0018).
+    #[cfg(not(target_arch = "wasm32"))]
     fn viewport_list() -> DisplayList {
         use crate::display_list::{RectPrimitive, ViewportPrimitive};
         use crate::geometry::{Point, Rect};
@@ -990,6 +1045,7 @@ mod tests {
     }
 
     /// Việc của luồng thử, theo đúng thứ tự xảy ra.
+    #[cfg(not(target_arch = "wasm32"))]
     #[derive(Debug, PartialEq)]
     enum Step {
         /// `f` sắp lấy khoá GPU.
@@ -1008,6 +1064,7 @@ mod tests {
     /// trước); khi khoá còn bị luồng này giữ thì `f` không làm gì thêm; mọi `Destroying` đều
     /// `holds_lock: true` (lấy khoá rồi thả trước khi huỷ cũng hỏng); và có ít nhất một `Destroying`
     /// (không thì test không chứng minh được gì).
+    #[cfg(not(target_arch = "wasm32"))]
     fn waits_for_the_gpu_lock(
         renderer: OffscreenRenderer,
         what: &str,
@@ -1076,6 +1133,8 @@ mod tests {
 
     /// Codex r0-mem-r2 (chặn): cắt pool viewport theo hạn mức (`fit_memory`) và đổi sổ
     /// (`attach_memory`) huỷ texture GPU nên phải tuần tự hoá bằng cùng khoá với `render`.
+    // Dùng luồng; wasm32 không có luồng (ADR 0018).
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn trimming_or_reattaching_the_viewport_pool_holds_the_gpu_lock() {
         use crate::memory::{CacheDesc, CacheKind};
@@ -1589,6 +1648,8 @@ mod tests {
     /// lá để damage so hết chiều sâu. Không tràn stack là đạt. Watchdog của phần vẽ được tạo TRONG luồng
     /// 1 MiB (luồng chờ khoá GPU), vì `lock_gpu` chỉ báo pha chờ khoá cho watchdog của chính luồng gọi nó
     /// (Codex e-d1-r4 (2)).
+    // Dùng luồng; wasm32 không có luồng (ADR 0018).
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn offscreen_segment_depth_fits_a_one_mib_stack() {
         use crate::damage::stack_probe;

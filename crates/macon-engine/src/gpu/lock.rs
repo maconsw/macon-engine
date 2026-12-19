@@ -84,7 +84,9 @@ pub(crate) fn before_destroy() {
 }
 
 /// Đặt (`Some`) hoặc bỏ (`None`) điểm quan sát huỷ texture của luồng hiện tại (xem [`before_destroy`]).
+// Chỉ test dùng luồng gọi; wasm32 không có luồng nên không ai gọi (ADR 0018).
 #[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn set_destroy_hook(hook: Option<DestroyHook>) {
     ON_DESTROY.with(|slot| *slot.borrow_mut() = hook);
 }
@@ -100,7 +102,9 @@ fn before_lock() {
 
 /// Đặt (`Some`) hoặc bỏ (`None`) điểm quan sát `lock_gpu` của luồng hiện tại: test dùng nó để biết chắc
 /// một thao tác có lấy khoá GPU, không dựa vào thời gian chờ.
+// Chỉ test dùng luồng gọi; wasm32 không có luồng nên không ai gọi (ADR 0018).
 #[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn set_lock_hook(hook: Option<Box<dyn Fn()>>) {
     ON_LOCK.with(|slot| *slot.borrow_mut() = hook);
 }
@@ -346,9 +350,10 @@ mod tests {
 
     const SHORT: Duration = Duration::from_millis(60);
     const LONG: Duration = Duration::from_secs(30);
-    /// Hạn của mọi lần chờ đồng bộ trong test (nhận thông điệp, chờ luồng): quá hạn thì test thất bại
-    /// thay vì treo.
+    /// Hạn chờ đồng bộ thông thường và các bước không phụ thuộc hàng đợi khoá.
     const GIVE_UP: Duration = Duration::from_secs(10);
+    /// Hạn cho bước phụ thuộc hàng đợi khoá GPU toàn tiến trình, có thể bị test khác giữ lâu.
+    const QUEUE_LIMIT: Duration = Duration::from_secs(300);
 
     /// Thời điểm `before` trước lúc này: dựng các lần chuyển pha "đã xảy ra, còn nằm trong kênh" như khi
     /// watchdog chậm, không cần ngủ.
@@ -490,7 +495,7 @@ mod tests {
     /// Codex e-d1-r4 (2), r5 (2): pha chờ khoá chỉ được báo cho watchdog của CHÍNH luồng gọi `lock_gpu`;
     /// watchdog ở luồng cha không thấy luồng con xếp hàng chờ khoá, nên tính lúc đó vào thời gian chạy
     /// (lỗi của test 1 MiB trước r4). Kiểm bằng thông điệp, không bằng thời gian thực: luồng con xếp hàng
-    /// sau khoá luồng cha đang giữ; mọi lần chờ có hạn [`GIVE_UP`].
+    /// sau khoá luồng cha đang giữ; khoá toàn tiến trình có thể bị test khác giữ lâu.
     #[test]
     fn lock_waits_are_reported_only_to_the_waiting_thread() {
         let held = lock_gpu();
@@ -503,12 +508,20 @@ mod tests {
             // Huỷ người gửi: luồng cha thấy `Disconnected` khi phần thân của luồng con đã xong.
             WATCHDOG.with(|slot| *slot.borrow_mut() = None);
         });
-        let next = || child_rx.recv_timeout(GIVE_UP).map(|(phase, _)| phase);
-        assert_eq!(next(), Ok(Phase::Waiting), "luồng con báo bắt đầu chờ khoá");
-        drop(held);
-        assert_eq!(next(), Ok(Phase::Running), "luồng con báo đã giữ khoá");
+        let next = |limit| child_rx.recv_timeout(limit).map(|(phase, _)| phase);
         assert_eq!(
-            next(),
+            next(GIVE_UP),
+            Ok(Phase::Waiting),
+            "luồng con báo bắt đầu chờ khoá"
+        );
+        drop(held);
+        assert_eq!(
+            next(QUEUE_LIMIT),
+            Ok(Phase::Running),
+            "luồng con báo đã giữ khoá"
+        );
+        assert_eq!(
+            next(GIVE_UP),
             Err(mpsc::RecvTimeoutError::Disconnected),
             "luồng con xong"
         );
