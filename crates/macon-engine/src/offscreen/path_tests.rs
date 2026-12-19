@@ -2101,7 +2101,8 @@ mod random {
         ((nodes + 0.5) / 256.0 / f64::from(scale)) as f32
     }
 
-    fn random_stroke(rng: &mut Rng, tags: &mut Vec<&'static str>) -> Option<StrokeStyle> {
+    /// Kiểu nét ngẫu nhiên (nhãn tính năng tính lại từ lớp cuối cùng, [`layer_features`]).
+    fn random_stroke(rng: &mut Rng) -> Option<StrokeStyle> {
         let width = if rng.chance(0.1) {
             rng.range(12.0, 40.0)
         } else if rng.chance(0.25) {
@@ -2118,28 +2119,6 @@ mod random {
             )
         };
         let miter = rng.range(1.0, 50.0);
-        tags.push(match join {
-            LineJoin::Miter => "join-miter",
-            LineJoin::Round => "join-round",
-            _ => "join-bevel",
-        });
-        tags.push(match cap {
-            LineCap::Butt => "cap-butt",
-            LineCap::Round => "cap-round",
-            _ => "cap-square",
-        });
-        if width < 0.5 {
-            tags.push("stroke-thin");
-        }
-        if width > 30.0 {
-            tags.push("stroke-wide");
-        }
-        if miter < 2.0 {
-            tags.push("miter-low");
-        }
-        if miter > 40.0 {
-            tags.push("miter-high");
-        }
         StrokeStyle::new(width as f32)
             .ok()?
             .with_join(join)
@@ -2158,12 +2137,9 @@ mod random {
     }
 
     /// Gradient ngẫu nhiên quanh ô (hệ của path, dp): 2–4 stop trên lưới 0,25 (stop trùng offset là chuyển cứng), alpha
-    /// ngẫu nhiên ở 40 % stop, mọi `Spread`.
-    fn random_gradient(
-        rng: &mut Rng,
-        origin: [f64; 2],
-        tags: &mut Vec<&'static str>,
-    ) -> Option<Paint> {
+    /// ngẫu nhiên ở 40 % stop, mọi `Spread`. `None` khi constructor từ chối: bộ sinh sinh lại cả ca, không để lớp đã chọn
+    /// gradient rơi về màu đặc.
+    fn random_gradient(rng: &mut Rng, origin: [f64; 2]) -> Option<Paint> {
         let mut offsets: Vec<f32> = (0..2 + rng.below(3))
             .map(|_| rng.below(5) as f32 / 4.0)
             .collect();
@@ -2188,12 +2164,10 @@ mod random {
         if rng.chance(0.5) {
             let (a, length) = (rng.range(0.0, TAU), rng.range(4.0, 40.0));
             let end = [centre[0] + length * a.cos(), centre[1] + length * a.sin()];
-            tags.push("linear");
             LinearGradient::new(p(centre), p(end), stops, spread)
                 .ok()
                 .map(Paint::Linear)
         } else {
-            tags.push("radial");
             RadialGradient::new(p(centre), rng.range(2.0, 30.0) as f32, stops, spread)
                 .ok()
                 .map(Paint::Radial)
@@ -2244,34 +2218,26 @@ mod random {
             _ => rng.chance(0.4),
         };
         let style = if stroke {
-            tags.push("stroke");
-            PathStyle::Stroke(random_stroke(rng, tags)?)
+            PathStyle::Stroke(random_stroke(rng)?)
         } else if rng.chance(0.5) {
-            tags.push("nonzero");
             PathStyle::Fill(FillRule::NonZero)
         } else {
-            tags.push("evenodd");
             PathStyle::Fill(FillRule::EvenOdd)
         };
         let (color, paint) = match rng.below(10) {
-            0..=3 => {
-                tags.push("solid-opaque");
-                (random_color(rng, 1.0), None)
-            }
+            0..=3 => (random_color(rng, 1.0), None),
             4..=7 => {
-                tags.push("solid-alpha");
                 let alpha = rng.range(0.05, 0.95);
                 (random_color(rng, alpha), None)
             }
             _ => {
                 let fallback = random_color(rng, 1.0);
-                (fallback, random_gradient(rng, origin, tags))
+                (fallback, Some(random_gradient(rng, origin)?))
             }
         };
         let offset = if rng.chance(0.5) {
             pt(0.0, 0.0)
         } else {
-            tags.push("offset-odd");
             odd_offset(rng)
         };
         Some(Layer {
@@ -3817,8 +3783,55 @@ mod random {
 
     // -------------------------------------------------------------- hàm thuần của bộ ngẫu nhiên
 
+    /// Nhãn kiểu và nguồn màu của một lớp hợp lệ, tính từ lớp cuối cùng của ca (sau mọi biến đổi của bộ sinh, vd. cụm lớp
+    /// mờ ghi đè màu và bỏ gradient): không tin nhãn ghi lúc sinh.
+    fn layer_features(layer: &Layer) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        match layer.style {
+            PathStyle::Stroke(s) => {
+                out.push("stroke");
+                out.push(match s.join {
+                    LineJoin::Miter => "join-miter",
+                    LineJoin::Round => "join-round",
+                    _ => "join-bevel",
+                });
+                out.push(match s.cap {
+                    LineCap::Butt => "cap-butt",
+                    LineCap::Round => "cap-round",
+                    _ => "cap-square",
+                });
+                if s.width < 0.5 {
+                    out.push("stroke-thin");
+                }
+                if s.width > 30.0 {
+                    out.push("stroke-wide");
+                }
+                if s.miter_limit < 2.0 {
+                    out.push("miter-low");
+                }
+                if s.miter_limit > 40.0 {
+                    out.push("miter-high");
+                }
+            }
+            PathStyle::Fill(FillRule::NonZero) => out.push("nonzero"),
+            PathStyle::Fill(_) => out.push("evenodd"),
+        }
+        out.push(match &layer.paint {
+            Some(Paint::Linear(_)) => "linear",
+            Some(Paint::Radial(_)) => "radial",
+            Some(_) => "solid-paint",
+            None if layer.color.a >= 1.0 => "solid-opaque",
+            None => "solid-alpha",
+        });
+        if layer.offset != pt(0.0, 0.0) {
+            out.push("offset-odd");
+        }
+        out
+    }
+
     /// Bộ sinh phủ đủ danh sách của 6.4 trên 2.000 ca (mỗi tính năng ít nhất 10 lần; cụm lớp mờ có 100–250 lớp), và tất
-    /// định: cùng hạt cho cùng ca.
+    /// định: cùng hạt cho cùng ca. Nhãn kiểu và nguồn màu đếm trên lớp cuối cùng ([`layer_features`]): cụm lớp mờ (màu
+    /// đặc alpha nhỏ) không được đếm là gradient.
     #[test]
     fn random_generator_covers_the_6_4_list() {
         let mut tags = BTreeMap::<&str, usize>::new();
@@ -3826,7 +3839,13 @@ mod random {
         for scale_index in 0..golden_cpu::SCALES.len() {
             for index in 0..CASES_PER_SCALE {
                 let case = generate(scale_index, index);
-                for t in &case.tags {
+                // Nhãn hình và ca ghi lúc sinh; nhãn kiểu và nguồn màu tính từ lớp cuối cùng.
+                let layered = case
+                    .layers
+                    .iter()
+                    .filter(|l| l.valid)
+                    .flat_map(layer_features);
+                for t in case.tags.iter().copied().chain(layered) {
                     *tags.entry(t).or_default() += 1;
                 }
                 if case.kind == Kind::Cluster {
