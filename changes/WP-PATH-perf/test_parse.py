@@ -78,10 +78,12 @@ def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0, run=0):
     busy0, tree0, idle0 = 10_000 + i * 1_000_000, 500 + i * 500_000, 50_000 + i * 2_000_000
     dbusy = round((external + bench_cores) * seconds * CLK)
     dtree = round(bench_cores * seconds * CLK)
+    # Máy giả có 28 CPU như home1: Σ tick tám cột của vòng = 28 · Δt · CLK_TCK [snap.cpus].
+    didle = round(28 * seconds * CLK) - dbusy
     return (f"== round {i} start, loadavg {loadavg:.2f} 0.10 0.10 2/900 99, uptime {t0:.2f} 1.00, "
             f"cpu {busy0} 0 0 {idle0} 0 0 0 0, tree 3 2 {tree0} 0",
             f"== round {i} done, loadavg {loadavg:.2f} 0.10 0.10 2/900 99, uptime {t0 + seconds:.2f} 1.00, "
-            f"cpu {busy0 + dbusy} 0 0 {idle0 + 12_345} 0 0 0 0, tree 3 2 {tree0 + dtree} 0")
+            f"cpu {busy0 + dbusy} 0 0 {idle0 + didle} 0 0 0 0, tree 3 2 {tree0 + dtree} 0")
 
 
 def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None, clk=True, others=(0, 0), digits=6,
@@ -710,6 +712,16 @@ class DataErrorTest(unittest.TestCase):
             self.assertEqual(code, 2, args)
 
 
+def edit_snap(lines, head, fn):
+    """Sửa dòng ảnh chụp bắt đầu bằng `head` (vd. "== round 1 start"): `fn(uptime, cpu, tree)` trả bộ mới."""
+    k = next(k for k, line in enumerate(lines) if line.startswith(head))
+    m = re.match(r"^(.*uptime )(\S+)( .*cpu )([\d ]+)(, tree )([\d ]+)$", lines[k])
+    up, cpu, tree = fn(float(m.group(2)), [int(x) for x in m.group(4).split()], [int(x) for x in m.group(6).split()])
+    lines[k] = (f"{m.group(1)}{up:.2f}{m.group(3)}{' '.join(map(str, cpu))}{m.group(5)}"
+                f"{' '.join(map(str, tree))}")
+    return lines
+
+
 class SectionHeaderTest(unittest.TestCase):
     """Ba phần của một lần chạy ABBA (overhead → viewports → viewports GpuTimings), mỗi phần đúng một lần, đúng thứ tự
     [abba.sections] (b9 fix3, phần B: định luật đột biến tìm ra)."""
@@ -729,6 +741,66 @@ class SectionHeaderTest(unittest.TestCase):
                 code, out, err = call([path, "--rounds", "3"])
                 self.assertEqual(code, 2, out + err)
                 self.assertIn("[abba.sections]", err)
+
+
+class SnapshotRuleTest(unittest.TestCase):
+    """Ô ảnh chụp mới của b9 fix3 (phần B: định luật đột biến tìm ra; các vòng trước chưa thấy). Một trường ảnh chụp hỏng
+    làm vòng bị loại vì tải thành vòng sạch, nên kết luận có thể TỐT LÊN: CLK_TCK khác 100, cây bench lớn hơn busy, bộ
+    đếm hay uptime lùi giữa hai vòng, số CPU suy ra (Σ tick / (Δt · CLK_TCK)) đổi giữa các vòng. Chung ABBA và `path`."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def bad(self, lines, cell, rounds=3):
+        path = write(self.folder, "bench.log", lines)
+        code, out, err = call([path, "--rounds", str(rounds)])
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(f"[{cell}]", err)
+        p = write(self.folder, "path.log", self.path_variant(lines))
+        code, out, err = call(["--path", p, "--rounds", str(rounds)])
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(f"[{cell}]", err)
+
+    @staticmethod
+    def path_variant(abba_lines):
+        """Cùng ảnh chụp và dòng CLK_TCK trên log `path` hợp lệ (thay dòng ảnh chụp, CLK_TCK của PathLog)."""
+        snaps = [line for line in abba_lines if re.match(r"^== round \d+ (start|done)|^CLK_TCK", line)]
+        out, it = [], iter(snaps)
+        for line in PathLog(rounds=3).lines():
+            out.append(next(it) if re.match(r"^== round \d+ (start|done)|^CLK_TCK", line) else line)
+        return out
+
+    def test_valid_snapshots_pass(self):
+        lines = log_lines(3)
+        self.assertEqual(call([write(self.folder, "b.log", lines), "--rounds", "3"])[0], 0)
+        self.assertEqual(call(["--path", write(self.folder, "p.log", self.path_variant(lines)), "--rounds", "3"])[0], 0)
+
+    def test_clk_tck_is_linux_user_hz(self):
+        # Đột biến tìm ra: CLK_TCK rất lớn ⇒ tải_ngoài ≈ 0 ở mọi vòng ⇒ vòng bị loại thành sạch, kết luận tốt lên.
+        for value in ("1000", "1000000000000000000000000000000"):
+            with self.subTest(value=value):
+                self.bad([f"CLK_TCK {value}" if line.startswith("CLK_TCK") else line for line in log_lines(3)],
+                         "snap.clk")
+
+    def test_bench_tree_never_exceeds_busy(self):
+        self.bad(edit_snap(log_lines(3), "== round 1 done", lambda u, c, t: (u, c, t[:2] + [t[2] + 10 ** 7, t[3]])),
+                 "snap.tree")
+
+    def test_counters_and_uptime_never_go_back_between_rounds(self):
+        # Đột biến tìm ra: cột cây bench của ảnh chụp start đặt về 0 ⇒ Δcây lớn hơn ⇒ tải_ngoài nhỏ hơn.
+        self.bad(edit_snap(log_lines(3), "== round 1 start", lambda u, c, t: (u, c, [0, 0, 0, 0])), "snap.order")
+        self.bad(edit_snap(log_lines(3), "== round 2 start", lambda u, c, t: (u - 1500, c, t)), "snap.order")
+
+    def test_cpu_count_is_the_same_every_round(self):
+        # uptime của start lùi xa ⇒ Δt lớn ⇒ tải_ngoài nhỏ; số CPU suy ra của vòng đó lệch.
+        self.bad(edit_snap(log_lines(3), "== round 0 start", lambda u, c, t: (u - 50, c, t)), "snap.cpus")
+        self.bad(edit_snap(log_lines(3), "== round 1 done", lambda u, c, t: (u, c[:3] + [c[3] + 10 ** 6] + c[4:], t)),
+                 "snap.cpus")
+        # Một vòng: số CPU suy ra phải gần một số nguyên ≥ 1.
+        self.bad(edit_snap(log_lines(3), "== round 2 done", lambda u, c, t: (u, c[:3] + [c[3] + 140_000] + c[4:], t)),
+                 "snap.cpus")
 
 
 class VerdictOneTest(unittest.TestCase):
@@ -1172,6 +1244,12 @@ CROSS_MUTATIONS = {
     "probe.order": ("E", lambda: move_line(L(), "PROBE end tess", -1, round_=2), None),
     "run.registered_rounds": ("V", lambda: PathLog(rounds=4).lines(), None),
     "run.distinct": ("V", lambda: L(), None),
+    "snap.clk": ("E", lambda: [("CLK_TCK 1000" if line.startswith("CLK_TCK") else line) for line in L()], None),
+    "snap.tree": ("E", lambda: edit_snap(L(), "== round 1 done", lambda u, c, t: (u, c, t[:2] + [t[2] + 10 ** 7, t[3]])),
+                  None),
+    "snap.order": ("E", lambda: edit_snap(L(), "== round 2 start", lambda u, c, t: (u, c, [0, 0, 0, 0])), None),
+    "snap.cpus": ("E", lambda: edit_snap(L(), "== round 1 done", lambda u, c, t: (u, c[:3] + [c[3] + 10 ** 6] + c[4:], t)),
+                  None),
     "fr.round": ("E", lambda: edit_line(L(), "PATHM reject ", "round=2", "round=0", round_=2), None),
     "fr.order": ("E", lambda: L(legacy_order=True), None),
     "fr.frames": ("E", lambda: edit_line(L(), "PATHM hit scene=H2 ", "frames=60", "frames=59"), None),

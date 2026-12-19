@@ -369,11 +369,53 @@ def validate(path, rounds, runs, frames, orders, snaps, where, clk):
             if (label, n) != need:
                 raise DataError(f"{path}:{head}: vòng {r}: lần chạy thứ {pos + 1} là {label} {n}, lịch ABBA cần "
                                 f"{need[0]} {need[1]}")
+    check_snapshots(path, snaps, clk, rounds)
 
 
 def busy(cpu):
     """Tick bận của dòng `cpu`: tám cột trừ idle (cột 4) và iowait (cột 5)."""
     return sum(cpu) - cpu[3] - cpu[4]
+
+
+# Ảnh chụp như máy thật (b9 fix3, phần B: định luật đột biến tìm ra; chung ABBA, kiểm thước đo và `path`). Một trường
+# ảnh chụp hỏng mà vẫn đúng dạng làm `tải_ngoài` của vòng nhỏ đi, nên vòng bị loại vì tải thành vòng sạch và kết luận
+# có thể TỐT LÊN. Bốn ô E:
+# - [snap.clk] CLK_TCK = 100: `getconf CLK_TCK` (USER_HZ) của Linux trên x86_64 và aarch64 luôn là 100;
+# - [snap.tree] Δcây bench ≤ Δbusy mỗi vòng: CPU của cây bench nằm trong busy của /proc/stat;
+# - [snap.order] giữa hai vòng liền nhau, uptime và mọi bộ đếm (8 cột `cpu`, 4 cột cây) không lùi (done vòng r ≤ start
+#   vòng r + 1): cùng máy, cùng shell run.sh suốt lượt;
+# - [snap.cpus] số CPU suy ra n = Σ tick tám cột / (Δt · CLK_TCK) gần một số nguyên k ≥ 1 (|n − k| ≤ 2 % k) và k như
+#   nhau ở mọi vòng (máy không đổi số CPU giữa lượt). Log thật: n = 27,915..27,982 (k = 28) ở mọi lượt b9.
+# Còn lại một chỗ không kiểm được: giá trị đầu (ảnh chụp start vòng đầu) của 4 cột cây bench không có mốc trước; xem
+# `LEGIT_BETTER` của test_property.py.
+CLK_TCK_LINUX = 100
+CPUS_TOLERANCE = Fraction(2, 100)
+
+
+def check_snapshots(path, snaps, clk, rounds):
+    """[snap.clk], [snap.tree], [snap.order], [snap.cpus] trên ảnh chụp của `rounds` vòng (đã có đủ start/done, uptime
+    tăng, bộ đếm không giảm trong vòng). `clk = (CLK_TCK, dòng)`. Sai ⇒ `DataError`."""
+    if clk[0] != CLK_TCK_LINUX:
+        raise DataError(f"{path}:{clk[1]}: CLK_TCK {clk[0]}, cần {CLK_TCK_LINUX} (USER_HZ của Linux) [snap.clk]")
+    prev, cpus = None, None
+    for r in range(rounds):
+        start, done = snaps[r]["start"], snaps[r]["done"]
+        if prev is not None and (start.uptime < prev.uptime or any(
+                b < a for a, b in zip(prev.cpu + prev.tree, start.cpu + start.tree))):
+            raise DataError(f"{path}:{start.line}: vòng {r}: uptime hay bộ đếm lùi so với ảnh chụp done của vòng "
+                            f"{r - 1} (dòng {prev.line}) [snap.order]")
+        dbusy, dtree = busy(done.cpu) - busy(start.cpu), sum(done.tree) - sum(start.tree)
+        if dtree > dbusy:
+            raise DataError(f"{path}:{done.line}: vòng {r}: Δcây bench {dtree} tick > Δbusy {dbusy} tick (CPU của cây "
+                            f"bench nằm trong busy) [snap.tree]")
+        prev = done
+        n = Fraction(sum(done.cpu) - sum(start.cpu), clk[0]) / (done.uptime - start.uptime)
+        k = int(n + Fraction(1, 2))  # số nguyên gần nhất, nửa làm tròn lên (n ≥ 0)
+        if k < 1 or abs(n - k) > CPUS_TOLERANCE * k or (cpus is not None and k != cpus[0]):
+            want = "" if cpus is None else f", vòng {cpus[1]} có {cpus[0]}"
+            raise DataError(f"{path}:{done.line}: vòng {r}: số CPU suy ra Σ tick / (Δt · CLK_TCK) = {num(n, '.3f')} "
+                            f"không gần một số nguyên ≥ 1 như nhau ở mọi vòng (sai số ≤ 2 %{want}) [snap.cpus]")
+        cpus = cpus or (k, r)
 
 
 Load = namedtuple("Load", "external raw seconds bench busy")
@@ -773,7 +815,7 @@ def verdict_one_report(path, rounds_wanted):
 # | dòng | trường: kiểu | cùng dòng | dòng khác / qua vòng | đăng ký 7.1 |
 # |---|---|---|---|---|
 # | (lượt) | `OTHERS_START`, `OTHERS_END`: uint, mỗi dòng đúng một lần | — | START trước ảnh chụp đầu, END sau ảnh chụp cuối [run.others_lines] | cả hai = 0, không thì lượt không dùng [run.others_zero]; dòng `SKIPPED` trong một vòng là log sai [run.skipped]; `--path-verdict` chỉ với 5 vòng [run.registered_rounds]; hai đầu vào của kết luận hai lượt là hai lượt khác nhau (khác tệp, nội dung, ảnh chụp start đầu) [run.distinct] |
-# | ảnh chụp | loadavg, uptime: real ≥ 0 / > 0; cpu 8 cột, tree 4 cột: uint | — | start trước done, không lồng vòng; uptime tăng, bộ đếm không giảm | `tải_ngoài` < 1,0 ⇒ vòng sạch |
+# | ảnh chụp | loadavg, uptime: real ≥ 0 / > 0; cpu 8 cột, tree 4 cột: uint; CLK_TCK = 100 [snap.clk] | Δcây ≤ Δbusy [snap.tree] | start trước done, không lồng vòng; uptime tăng, bộ đếm không giảm; không lùi giữa hai vòng [snap.order]; số CPU suy ra như nhau [snap.cpus] | `tải_ngoài` < 1,0 ⇒ vòng sạch |
 # | `hit` | scene: enum base/H1..H3; round: uint; paths: uint; verts: uint hay `-`; frames: uint > 0; encode/upload/render_p50_ns: uint hay `-`; instance_bytes, bytes_uploaded, buffers, batches, passes, dropped: uint | — | round = vòng ngoài [fr.round]; thứ tự cảnh xoay theo vòng [fr.order]; Δinstance_bytes (cảnh − base) = 12V+4I+32P của `hitv` [hit.bytes, I]; Δinstance_bytes, paths, verts, Δbuffers giống mọi vòng [hit.det, D]; mẫu chỉ khi dropped = 0 ở cảnh và base | frames = 60 [fr.frames]; paths = `HIT_PATHS` [hit.paths]; verts = `HIT_CLOSED` (`-` ở H3) [hit.verts] |
 # | `miss` | case: enum; kind: miss/hit; round, lines, segments, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped, instance_bytes: uint | budget_errors ≤ errors ≤ frames [miss.errors]; dropped ≤ frames (một path mỗi khung) [miss.dropped]; segments = lines + 1 (move_to) [miss.segments] | round, thứ tự khối đảo theo vòng [fr.round, fr.order]; phân loại "từ chối"/"sạch" giống mọi vòng [miss.det, D]; segments = `segments` của probe `poly-miter-*-s1` (suy ra từ hai bảng, kiểm ở test) | frames = 60; lines = `MISS_CASES` [miss.lines] |
 # | `reject` | scenario: B4; round, paths, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped: uint | budget_errors ≤ errors ≤ frames [reject.errors]; dropped ≤ frames · paths [reject.dropped] | (paths, frames, errors, budget_errors, dropped) giống mọi vòng [reject.det, D] | paths = 10 [reject.paths]; frames = 60 |
@@ -859,6 +901,10 @@ CROSS_RULES = {
                          "thứ tự, một lần"),
     "run.registered_rounds": ("V", "kết luận hai lượt chỉ với 5 vòng đăng ký"),
     "run.distinct": ("V", "kết luận hai lượt cần hai lượt đo khác nhau: khác tệp, khác nội dung, khác ảnh chụp start đầu"),
+    "snap.clk": ("E", "CLK_TCK = 100 (USER_HZ của Linux)"),
+    "snap.tree": ("E", "Δcây bench ≤ Δbusy mỗi vòng"),
+    "snap.order": ("E", "uptime và bộ đếm không lùi giữa hai vòng liền nhau"),
+    "snap.cpus": ("E", "số CPU suy ra Σ tick / (Δt · CLK_TCK) gần một số nguyên ≥ 1, như nhau ở mọi vòng"),
     "fr.round": ("E", "trường round của hit/miss/reject = vòng ngoài"),
     "fr.order": ("E", "thứ tự cảnh hit xoay, thứ tự khối miss/hit đảo theo vòng"),
     "fr.frames": ("E", "frames của hit/miss/reject = 60"),
@@ -1490,6 +1536,7 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
             check_ip9_bound(path, n, r, s, summ, fix1)
             o["ip9"][s], o["ip9sum"][s] = frames, summ
         out[r] = o
+    check_snapshots(path, snaps, clk, rounds_wanted)
     return out
 
 
