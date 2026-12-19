@@ -25,9 +25,84 @@
 # builtin của bash (không fork), nên CPU của chính phép đọc không rơi vào khoảng giữa hai ảnh chụp.
 # Trước khi đo: chờ loadavg 1 phút < 0,30 tối đa 30 phút; không đạt thì VẪN đo và ghi LOAD_WAIT=timeout.
 # Mỗi vòng `touch` gốc cây: remote-check.sh xoá thư mục ~/macon-build/* cũ hơn 3 giờ, lượt có thể dài hơn thế.
-# Mã thoát: 3 dựng lỗi hay nhị phân không chứng minh được cây; 7 một lần chạy bench lỗi hay quá hạn; 8 parser báo dữ
-# liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau (1); 9 thước đo không đạt (MODE=gauge); còn lại mã của lệnh lỗi qua
-# `set -e`. 0 khi đo xong VÀ parser trả 0.
+# 7.1 "Máy" (b9 fix2): số tiến trình cargo/rustc/bench khác lúc đầu (`OTHERS_START`, trước khi dựng) và lúc cuối
+# (`OTHERS_END`, sau vòng cuối) ghi vào log bench, mỗi dòng đúng một lần; khác 0 ⇒ lượt chạy XONG nhưng KHÔNG dùng được:
+# dòng `RUN_ELIGIBLE=0 ...`, mã 10, không gọi parser. Chạy xong và dùng được là hai điều tách rời: `BENCH_RC=0` là chạy
+# xong, `RUN_ELIGIBLE=1` là dùng được; parser cũng tự kiểm hai dòng này (`machine_check`).
+# Mã thoát: 3 dựng lỗi hay nhị phân không chứng minh được cây; 7 một lần chạy bench lỗi hay quá hạn; 10 lượt không dùng
+# được (7.1 Máy); 8 parser báo dữ liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau (1); 9 thước đo không đạt
+# (MODE=gauge); còn lại mã của lệnh lỗi qua `set -e`. 0 khi đo xong, dùng được VÀ parser trả 0 (dòng `RUN_DONE`).
+#
+# Phần hàm dưới không có tác dụng phụ; `RUN_SH_FUNCTIONS_ONLY=1 source run.sh` chỉ nạp hàm rồi trả về (test_parse.py
+# kiểm hành vi của chúng).
+
+OTHERS="cargo (build|test|run|check|clippy|doc)|rustc |frame_report|perf_probe|measure\.sh|bisect\.sh"
+
+# Thứ tự sáu lần chạy của vòng $1 (lịch ABBA, như `schedule` của parse.py).
+order() {
+  local i=$1 k=$(( ($1 / 2) % 3 )) seq
+  case $k in
+    0) seq="A2 X Y Y X A2" ;;
+    1) seq="X A2 Y Y A2 X" ;;
+    *) seq="X Y A2 A2 Y X" ;;
+  esac
+  if [ $((i % 2)) = 0 ]; then seq=${seq//X/A}; seq=${seq//Y/B}; else seq=${seq//X/B}; seq=${seq//Y/A}; fi
+  echo "$seq"
+}
+
+# Ảnh chụp của vòng: chỉ builtin (read, echo), không fork. Cột của /proc/self/stat sau "comm) ": $1 = state (cột 3),
+# nên utime, stime, cutime, cstime (cột 14-17) là ${12}..${15}.
+snap() {
+  local kind=$1 round=$2 la up u n s i w q sq st rest f
+  read -r la < /proc/loadavg
+  read -r up rest < /proc/uptime
+  read -r _ u n s i w q sq st rest < /proc/stat
+  read -r f < "/proc/$$/stat"
+  f=${f##*) }
+  set -- $f
+  echo "== round $round $kind, loadavg $la, uptime $up, cpu $u $n $s $i $w $q $sq $st, tree ${12} ${13} ${14} ${15}"
+}
+
+# Một lần chạy có hạn giờ ($RUN_TIMEOUT giây), ghim lõi $CORES, đầu ra nối vào $tmp/bench.log; lỗi hay quá hạn ⇒ ghi
+# dòng RUN_* và trả 1.
+bench() {
+  local what=$1 code=0
+  shift
+  timeout -k 10 "$RUN_TIMEOUT" taskset -c "$CORES" "$@" >> "$tmp/bench.log" 2>&1 || code=$?
+  if [ "$code" = 124 ] || [ "$code" = 137 ]; then
+    echo "RUN_TIMEOUT $what after ${RUN_TIMEOUT}s (exit $code)" >> "$tmp/bench.log"
+    return 1
+  elif [ "$code" != 0 ]; then
+    echo "RUN_FAILED $what (exit $code)" >> "$tmp/bench.log"
+    return 1
+  fi
+}
+
+# Dòng của các tiến trình khớp $OTHERS trong danh sách tiến trình ở stdin (`ps -eo etime,user,cmd`).
+# Mẫu cần lệnh con của cargo: dòng lệnh ssh của remote-check.sh có `. ~/.cargo/env`, không phải tiến trình cargo.
+others_in() {
+  grep -E "$OTHERS" | grep -v grep || true
+}
+
+# Số dòng khác rỗng của $1 (0 khi rỗng).
+count_lines() {
+  printf "%s" "$1" | grep -c . || true
+}
+
+# 7.1 "Máy": in dòng RUN_ELIGIBLE; trả 0 chỉ khi OTHERS_START ($1) và OTHERS_END ($2) cùng bằng 0.
+eligible() {
+  if [ "$1" = 0 ] && [ "$2" = 0 ]; then
+    echo "RUN_ELIGIBLE=1"
+    return 0
+  fi
+  echo "RUN_ELIGIBLE=0 OTHERS_START=$1 OTHERS_END=$2: lượt chạy xong nhưng không dùng được (7.1 Máy), chạy lại"
+  return 1
+}
+
+if [ "${RUN_SH_FUNCTIONS_ONLY:-0}" = 1 ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
 set -euo pipefail
 tmp=$(mktemp -d)
 spin_pids=()
@@ -56,12 +131,12 @@ case "$MODE/$CONFIG" in
   *) echo "MODE $MODE không dùng cây $CONFIG"; exit 2 ;;
 esac
 uptime
-OTHERS="cargo (build|test|run|check|clippy|doc)|rustc |frame_report|perf_probe|measure\.sh|bisect\.sh"
 echo "== other cargo/rustc/bench processes at start:"
-# Mẫu cần lệnh con của cargo: dòng lệnh ssh của remote-check.sh có `. ~/.cargo/env`, không phải tiến trình cargo.
-others=$(ps -eo etime,user,cmd | grep -E "$OTHERS" | grep -v grep || true)
+others=$(ps -eo etime,user,cmd | others_in)
 echo "${others:-(none)}"
-echo "OTHERS_START=$(printf "%s" "$others" | grep -c . || true)"
+# Dòng OTHERS_START vào log bench (không in riêng ra stdout): đầu ra đầy đủ có đúng một dòng.
+others_start=$(count_lines "$others")
+echo "OTHERS_START=$others_start" >> "$tmp/bench.log"
 
 fr=crates/macon-engine/examples/frame_report.rs
 declare -A BIN
@@ -120,44 +195,6 @@ done
 echo "loadavg at start: $(cat /proc/loadavg)"
 if [ "$ok" = 1 ]; then echo "LOAD_WAIT=ok"; else echo "LOAD_WAIT=timeout"; fi
 
-order() {
-  local i=$1 k=$(( ($1 / 2) % 3 )) seq
-  case $k in
-    0) seq="A2 X Y Y X A2" ;;
-    1) seq="X A2 Y Y A2 X" ;;
-    *) seq="X Y A2 A2 Y X" ;;
-  esac
-  if [ $((i % 2)) = 0 ]; then seq=${seq//X/A}; seq=${seq//Y/B}; else seq=${seq//X/B}; seq=${seq//Y/A}; fi
-  echo "$seq"
-}
-
-# Ảnh chụp của vòng: chỉ builtin (read, echo), không fork. Cột của /proc/self/stat sau "comm) ": $1 = state (cột 3),
-# nên utime, stime, cutime, cstime (cột 14-17) là ${12}..${15}.
-snap() {
-  local kind=$1 round=$2 la up u n s i w q sq st rest f
-  read -r la < /proc/loadavg
-  read -r up rest < /proc/uptime
-  read -r _ u n s i w q sq st rest < /proc/stat
-  read -r f < "/proc/$$/stat"
-  f=${f##*) }
-  set -- $f
-  echo "== round $round $kind, loadavg $la, uptime $up, cpu $u $n $s $i $w $q $sq $st, tree ${12} ${13} ${14} ${15}"
-}
-
-# Một lần chạy có hạn giờ; lỗi hay quá hạn ⇒ ghi dòng RUN_* và trả 1.
-bench() {
-  local what=$1 code=0
-  shift
-  timeout -k 10 "$RUN_TIMEOUT" taskset -c "$CORES" "$@" >> "$tmp/bench.log" 2>&1 || code=$?
-  if [ "$code" = 124 ] || [ "$code" = 137 ]; then
-    echo "RUN_TIMEOUT $what after ${RUN_TIMEOUT}s (exit $code)" >> "$tmp/bench.log"
-    return 1
-  elif [ "$code" != 0 ]; then
-    echo "RUN_FAILED $what (exit $code)" >> "$tmp/bench.log"
-    return 1
-  fi
-}
-
 GAUGE_K=(0 1 2 2 1 0)
 rc=0
 export LP_NUM_THREADS=4
@@ -200,14 +237,16 @@ for i in $(seq 0 $((ROUNDS - 1))); do
     spin_pids=()
   fi
 done
+others=$(ps -eo etime,user,cmd | others_in)
+others_end=$(count_lines "$others")
+echo "OTHERS_END=$others_end" >> "$tmp/bench.log"
 cat "$tmp/bench.log"
 echo "BENCH_RC=$rc"
 [ "$rc" = 0 ] || exit 7
 echo "loadavg at end: $(cat /proc/loadavg)"
 echo "== other cargo/rustc/bench processes at end:"
-others=$(ps -eo etime,user,cmd | grep -E "$OTHERS" | grep -v grep || true)
 echo "${others:-(none)}"
-echo "OTHERS_END=$(printf "%s" "$others" | grep -c . || true)"
+eligible "$others_start" "$others_end" || exit 10
 echo "== parse"
 prc=0
 case $MODE in

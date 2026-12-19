@@ -73,28 +73,61 @@ fn hitv(r: &mut super::OffscreenRenderer) {
 /// Số khung tối đa của một kịch bản I-P9; chạm mà còn path hoãn là lỗi (test đỏ, không in `ip9sum`).
 const IP9_MAX_FRAMES: u64 = 1_000;
 
+/// Hai công lớn nhất của các path (`cap1` ≥ `cap2`; thiếu path thì 0). Cận I-P9 = `FRAME_TESSELLATION_UNITS` + cap1 +
+/// cap2; `parse.py` tính lại cận từ hai số này (mục 1 của Codex pathb9-r2).
+fn top_two(caps: &[u64]) -> (u64, u64) {
+    let mut sorted = caps.to_vec();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    (
+        sorted.first().copied().unwrap_or(0),
+        sorted.get(1).copied().unwrap_or(0),
+    )
+}
+
+/// Kết quả của một khung I-P9: `ok`, hay `budget` (`Error::Budget`) chỉ ở B4 (path bị trần từ chối, khung trả lỗi như
+/// thiết kế, I-P4). Lỗi khác, hay lỗi Budget ở B1..B3 ⇒ `Err` (lỗi ngoài dự kiến).
+fn ip9_result<T>(name: &str, frame: u64, result: Result<T, Error>) -> Result<&'static str, String> {
+    match result {
+        Ok(_) => Ok("ok"),
+        Err(Error::Budget(_)) if name == "B4" => Ok("budget"),
+        Err(e) => Err(format!(
+            "{name} khung {frame}: render lỗi ngoài dự kiến: {e}"
+        )),
+    }
+}
+
+/// Sau khung thứ `frames` còn `deferred` path hoãn: `Ok(true)` vẽ tiếp, `Ok(false)` xong (không còn path hoãn), `Err`
+/// khi đã tới `IP9_MAX_FRAMES` khung mà vẫn còn hoãn (không hội tụ).
+fn ip9_next(name: &str, frames: u64, deferred: u64) -> Result<bool, String> {
+    if deferred == 0 {
+        Ok(false)
+    } else if frames < IP9_MAX_FRAMES {
+        Ok(true)
+    } else {
+        Err(format!(
+            "{name}: còn {deferred} path hoãn sau {IP9_MAX_FRAMES} khung (không hội tụ)"
+        ))
+    }
+}
+
 /// I-P9 trên đợt 1 của mỗi kịch bản (list như đợt đo đầu tiên của `frame_report path`), offscreen với ngân sách khung
 /// của cửa sổ: vẽ lại cùng list tới khi một khung không còn path hoãn (tối đa `IP9_MAX_FRAMES` khung). Mỗi khung ghi
-/// kết quả của `render`: `ok`, hay `budget` (`Error::Budget`) chỉ được nhận ở B4 (path bị trần từ chối, khung trả lỗi
-/// như thiết kế, I-P4). Lỗi khác, lỗi ở B1..B3, hay chạm `IP9_MAX_FRAMES` mà còn path hoãn ⇒ panic: test đỏ, bản test
+/// kết quả của `render` (`ip9_result`). Lỗi ngoài dự kiến hay không hội tụ (`ip9_next`) ⇒ panic: test đỏ, bản test
 /// thoát khác 0, `run.sh` ghi `RUN_FAILED` và `parse.py` báo lỗi dữ liệu.
 fn ip9(r: &mut super::OffscreenRenderer) {
     r.set_path_frame_budget(Some(FRAME_TESSELLATION_UNITS));
     for (name, scale, paths) in fixtures::BURSTS {
         let list = fixtures::burst_list(name, 1).expect("list");
-        let mut caps = path_caps(&list, scale);
-        caps.sort_unstable_by(|a, b| b.cmp(a));
-        let bound = FRAME_TESSELLATION_UNITS + caps.iter().take(2).sum::<u64>();
+        let caps = path_caps(&list, scale);
+        let (cap1, cap2) = top_two(&caps);
+        let bound = FRAME_TESSELLATION_UNITS + cap1 + cap2;
         let mut frames = 0;
         let mut max_units = 0;
         let mut worst = 0u64;
         loop {
             frames += 1;
-            let result = match r.render(&list, target(), scale, Color::WHITE, None) {
-                Ok(_) => "ok",
-                Err(Error::Budget(_)) if name == "B4" => "budget",
-                Err(e) => panic!("{name} khung {frames}: render lỗi ngoài dự kiến: {e}"),
-            };
+            let rendered = r.render(&list, target(), scale, Color::WHITE, None);
+            let result = ip9_result(name, frames, rendered).unwrap_or_else(|e| panic!("{e}"));
             let c = r.gpu.path_counters();
             max_units = max_units.max(c.units);
             if c.units > bound {
@@ -105,18 +138,13 @@ fn ip9(r: &mut super::OffscreenRenderer) {
                  result={result}",
                 c.units, c.deferred, c.misses, c.hits
             );
-            if c.deferred == 0 {
+            if !ip9_next(name, frames, c.deferred).unwrap_or_else(|e| panic!("{e}")) {
                 break;
             }
-            assert!(
-                frames < IP9_MAX_FRAMES,
-                "{name}: còn {} path hoãn sau {IP9_MAX_FRAMES} khung (không hội tụ)",
-                c.deferred
-            );
         }
         println!(
             "PROBE ip9sum scenario={name} paths={paths} frames={frames} max_units={max_units} bound={bound} \
-             over={worst} sum_caps={}",
+             over={worst} sum_caps={} cap1={cap1} cap2={cap2}",
             caps.iter().sum::<u64>()
         );
     }
@@ -133,4 +161,38 @@ fn perf_probe_frame() {
     hitv(&mut r);
     ip9(&mut r);
     println!("PROBE end frame");
+}
+
+#[test]
+fn kit_top_two_takes_the_two_largest_caps() {
+    assert_eq!(top_two(&[3, 9, 5, 9]), (9, 9));
+    assert_eq!(top_two(&[4, 1, 7]), (7, 4));
+    assert_eq!(top_two(&[5]), (5, 0));
+    assert_eq!(top_two(&[]), (0, 0));
+}
+
+#[test]
+fn kit_ip9_result_accepts_budget_errors_only_in_b4() {
+    let budget = || Err::<(), _>(Error::Budget("trần".into()));
+    assert_eq!(ip9_result("B1", 1, Ok::<(), Error>(())), Ok("ok"));
+    assert_eq!(ip9_result("B4", 1, budget()), Ok("budget"));
+    for name in ["B1", "B2", "B3"] {
+        let e = ip9_result(name, 2, budget()).unwrap_err();
+        assert!(
+            e.starts_with(&format!("{name} khung 2: render lỗi ngoài dự kiến")),
+            "{e}"
+        );
+    }
+    let other = Err::<(), _>(Error::InvalidPath("x".into()));
+    assert!(ip9_result("B4", 3, other).is_err());
+}
+
+#[test]
+fn kit_ip9_next_stops_when_nothing_is_deferred_and_fails_at_the_frame_limit() {
+    assert_eq!(ip9_next("B1", 1, 0), Ok(false));
+    assert_eq!(ip9_next("B1", 1, 5), Ok(true));
+    assert_eq!(ip9_next("B1", IP9_MAX_FRAMES - 1, 5), Ok(true));
+    assert_eq!(ip9_next("B1", IP9_MAX_FRAMES, 0), Ok(false));
+    let e = ip9_next("B2", IP9_MAX_FRAMES, 3).unwrap_err();
+    assert!(e.contains("còn 3 path hoãn sau 1000 khung"), "{e}");
 }

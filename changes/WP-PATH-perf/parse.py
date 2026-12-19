@@ -1,15 +1,26 @@
 """Tách số của `changes/WP-PATH-perf/run.sh` (WP-PATH b9) và kết luận theo quy tắc đăng ký trước khi đo
-(`changes/WP-PATH.md` mục 7.1, "Đăng ký b9"). Phần ABBA và kiểm thước đo chép NGUYÊN từ `changes/WP-MSAA-perf/parse.py`
-(quy tắc WP-MSAA 7.3, không đổi hằng, không đổi cách tính); thêm `--verdict-one` (lượt `Auto` duy nhất) và phần
-`--path`, `--path-verdict` (chế độ `path` của `frame_report` cộng probe nội bộ của kit), ở cuối tệp.
+(`changes/WP-PATH.md` mục 7.1, "Đăng ký b9"). Phần ABBA và kiểm thước đo kế thừa từ `changes/WP-MSAA-perf/parse.py`
+(quy tắc WP-MSAA 7.3: cùng hằng `NOISE`, `LOAD`, `BUDGET`, `MIN_CLEAN`, cùng cách tính `tải_ngoài`, chênh, IQR, kết luận
+hai lượt), với đúng hai chỗ khác, cả hai là sửa theo review chứ không đổi quy tắc 7.3:
+- b9 fix1: cận trên của dải k = 0 ở `--gauge` là MỞ (`tải_ngoài` < 0,25 như đăng ký; bản chép đọc 0,25 là đạt), xem
+  `GAUGE_OPEN_UPPER`;
+- b9 fix2: mọi chế độ đòi dòng `OTHERS_START=0` và `OTHERS_END=0` (7.1 "Máy", `machine_check`), xem dưới.
+Thêm `--verdict-one` (lượt `Auto` duy nhất) và phần `--path`, `--path-verdict` (chế độ `path` của `frame_report` cộng
+probe nội bộ của kit), ở cuối tệp.
 
 Dùng:
   python3 changes/WP-PATH-perf/parse.py <bench.log> --rounds N [--rows]          báo cáo một lượt ABBA
   python3 changes/WP-PATH-perf/parse.py --verdict <lượt1.log> <lượt2.log> --rounds N   kết luận 7.3 của hai lượt `Off`
   python3 changes/WP-PATH-perf/parse.py --verdict-one <lượt.log> --rounds N      kết luận một lượt (`Auto`, I-P1)
   python3 changes/WP-PATH-perf/parse.py --gauge <gauge.log> --rounds N           kiểm thước đo `tải_ngoài`
-  python3 changes/WP-PATH-perf/parse.py --path <path.log> --rounds N             báo cáo một lượt `path`
-  python3 changes/WP-PATH-perf/parse.py --path-verdict <p1.log> <p2.log> --rounds N   kết luận hai lượt `path`
+  python3 changes/WP-PATH-perf/parse.py --path <path.log> --rounds N [--fix1-log]  báo cáo một lượt `path`
+  python3 changes/WP-PATH-perf/parse.py --path-verdict <p1.log> <p2.log> --rounds 5 [--fix1-log]
+                                                                                 kết luận hai lượt `path` (5 vòng, 7.1)
+
+Dòng 7.1 "Máy" (b9 fix2): log phải có đúng một `OTHERS_START=<n>` trước ảnh chụp vòng đầu và đúng một `OTHERS_END=<n>`
+sau ảnh chụp vòng cuối, cả hai bằng 0; khác ⇒ PARSE_ERROR (lượt không dùng). run.sh từ b9 fix2 ghi hai dòng này vào log
+bench; log bench tách từ lượt cũ không có chúng, nên đọc lượt cũ bằng đầu ra ĐẦY ĐỦ của run.sh (nơi hai dòng đã in ra
+stdout). `--fix1-log`: đọc log `path` của kit b9 fix1 (`ip9sum` chưa có `cap1`, `cap2`; xem đầu phần "Chế độ `path`").
 
 Phần tách log (lịch ABBA, sáu lần chạy mỗi vòng, số đo, dòng "khung cuối", kiểm dữ liệu) chép từ
 `changes/WP-RT1-perf/parse.py`. Hằng `NOISE = 0.03`, `LOAD = 1.0` giữ nguyên (`changes/WP-RT1-perf/parse.py:44-45`).
@@ -55,8 +66,9 @@ bảng. Dòng "khung cuối" khác nhau giữa các lần chạy cùng mã (A v�
 
 Mọi ngoại lệ khác khi đọc log (lỗi nội bộ của parser) cũng in `PARSE_ERROR` và trả mã 2, không bao giờ 0 hay 1.
 
-Phần `--path`, `--path-verdict` (b9 fix1): bảng đầy đủ (khoá bắt buộc, số mẫu hợp lệ tối thiểu, trường và miền, điều
-kiện kết luận) ở đầu phần "Chế độ `path`" dưới.
+Phần `--path`, `--path-verdict` (b9 fix1, bảng ràng buộc chéo b9 fix2): bảng đầy đủ (khoá bắt buộc, số mẫu hợp lệ tối
+thiểu, trường, miền và ràng buộc chéo của từng trường, điều kiện kết luận) ở đầu phần "Chế độ `path`" dưới. Mã: 2 log
+sai (ô E), 1 số tất định lệch giữa các vòng (ô D, hàng liên quan CHƯA ĐỦ DỮ LIỆU), 0 còn lại.
 
 `--verdict-one` (lượt `Auto`, chỉ một lượt nên quy tắc hai lượt không áp được; đăng ký b9): áp điều kiện của 7.3 cho một
 lượt, xét từ trên xuống: KHÔNG ĐẠT nếu đủ phân giải và trung vị A/B > +2 %, hoặc ≥ 8 vòng sạch (A/B và A/A') và trung vị
@@ -457,6 +469,7 @@ def load_and_check(path, rounds_wanted):
     """Đọc và kiểm một log; trả `(runs, frames, orders, loads, where, spinners)` với `loads[vòng] = Load`."""
     runs, frames, orders, snaps, where, clk, spinners = parse(path)
     validate(path, rounds_wanted, runs, frames, orders, snaps, where, clk)
+    machine_check(path, snaps)
     loads = {r: round_load(snaps[r], clk[0]) for r in range(rounds_wanted)}
     return runs, frames, orders, loads, where, spinners
 
@@ -645,39 +658,67 @@ def verdict_one_report(path, rounds_wanted):
     return code
 
 
-# --- Chế độ `path` (đăng ký b9; viết lại ở b9 fix1 theo bảng dưới) -------------------------------------------------
+# --- Chế độ `path` (đăng ký b9; viết lại ở b9 fix1, bảng ràng buộc chéo ở b9 fix2) ---------------------------------
 #
-# Log của `MODE=path bash run.sh`: mỗi vòng hai ảnh chụp như ABBA; giữa chúng `=== round <i> path frame_report` rồi đầu
-# ra của `frame_report path --rounds 1 --first-round <i>` (dòng `PATHM <phần> k=v ...`, cuối là `PATHM done`), và
-# `=== round <i> path probe` rồi đầu ra của bản test (dòng `PROBE <phần> k=v ...`, `PROBE end tess`, `PROBE end frame`).
+# Log của `MODE=path bash run.sh`: dòng `OTHERS_START=<n>` trước vòng đầu; mỗi vòng hai ảnh chụp như ABBA; giữa chúng
+# `=== round <i> path frame_report` rồi đầu ra của `frame_report path --rounds 1 --first-round <i>` (dòng
+# `PATHM <phần> k=v ...`, cuối là `PATHM done`), và `=== round <i> path probe` rồi đầu ra của bản test (dòng
+# `PROBE <phần> k=v ...`, `PROBE end tess`, `PROBE end frame`); sau vòng cuối `OTHERS_END=<n>`. Đọc được cả log bench
+# lẫn đầu ra đầy đủ của run.sh (dòng khác bị bỏ qua).
 #
-# Hai loại lỗi, tách rõ:
-# - Log sai (PARSE_ERROR, mã 2, không in kết luận): thiếu vòng, phần, dòng kết thúc hay dòng của một khoá đăng ký; trường
-#   thiếu, thừa, lặp, sai kiểu hay ngoài miền (`SCHEMA`); dòng lặp; log tự mâu thuẫn (dòng tóm tắt khác các dòng khung,
-#   khung thiếu, trùng, sai thứ tự, khung kết thúc còn path hoãn, số khung khác `--frames 60`, số lỗi lớn hơn số khung);
-#   thứ tự khối `miss`/`hit` hay thứ tự cảnh `hit` không theo vòng (mục 4 của Codex pathb9-r1).
-# - Thiếu bằng chứng (CHƯA ĐỦ DỮ LIỆU): log đúng dạng nhưng một khoá bắt buộc có < `MIN_CLEAN_PATH` mẫu hợp lệ, số tất
-#   định lệch giữa các vòng (thêm mã 1), hay điều kiện dùng số của khoá không thoả (vd. V không chắc). KHÔNG ĐẠT của một
-#   khoá đủ bằng chứng thắng CHƯA ĐỦ DỮ LIỆU của khoá khác.
+# Ba loại kết quả của một ô ràng buộc, tách rõ (mã ô trong ngoặc vuông ở cuối mỗi thông báo, `CROSS_RULES`):
+# - E, log sai: PARSE_ERROR, mã 2, không in kết luận. Gồm: thiếu vòng, phần, dòng kết thúc hay dòng của một khoá; trường
+#   thiếu, thừa, lặp, sai kiểu hay ngoài miền (`SCHEMA`, kiểm chung cho MỌI trường); dòng lặp; và mọi ô E dưới.
+# - D, số tất định lệch giữa các vòng: dòng `PATH_DETERMINISTIC_DIFF ... [ô]`, mã 1, khoá dựa trên số đó CHƯA ĐỦ DỮ LIỆU
+#   (trừ khi khoá khác của hàng đã KHÔNG ĐẠT rõ). Giá trị lệch là dấu riêng `DIFF`, không bao giờ là `None` (`None` là
+#   "không có số" hợp lệ, vd. V của H3; mục 5 của Codex pathb9-r2).
+# - I, log đúng nhưng điều kiện dùng số không thoả: khoá CHƯA ĐỦ DỮ LIỆU, lý do mang mã ô ở dòng `PATH_KEY`, mã 0.
+#
+# Bảng ràng buộc chéo (b9 fix2). Mỗi loại dòng, mỗi trường: kiểu/miền (cột "kiểu", kiểm ở `SCHEMA`), quan hệ với trường
+# khác cùng dòng, với dòng khác (cùng vòng; cùng ca qua các vòng; dòng khung với tóm tắt), với đăng ký 7.1. Hằng đăng ký:
+# `PATH_ROUNDS` = 5 vòng, `PATH_FRAMES` = 60 khung, `HIT_PATHS`/`HIT_CLOSED` (H1 = 100 đa giác 64 đỉnh, H2 = một đa giác
+# 10.000 đỉnh, H3 = một nét), `MISS_CASES`, `BURSTS` và `BURST_SCALES` (B3 scale 2), `TESS_CASES` (hậu tố `-s1`/`-s2` là
+# scale), cận I-P9 = `FRAME_UNITS` + hai `min(u, U_PATH)` lớn nhất.
+#
+# | dòng | trường: kiểu | cùng dòng | dòng khác / qua vòng | đăng ký 7.1 |
+# |---|---|---|---|---|
+# | (lượt) | `OTHERS_START`, `OTHERS_END`: uint, mỗi dòng đúng một lần | — | START trước ảnh chụp đầu, END sau ảnh chụp cuối [run.others_lines] | cả hai = 0, không thì lượt không dùng [run.others_zero]; dòng `SKIPPED` trong một vòng là log sai [run.skipped]; `--path-verdict` chỉ với 5 vòng [run.registered_rounds] |
+# | ảnh chụp | loadavg, uptime: real ≥ 0 / > 0; cpu 8 cột, tree 4 cột: uint | — | start trước done, không lồng vòng; uptime tăng, bộ đếm không giảm | `tải_ngoài` < 1,0 ⇒ vòng sạch |
+# | `hit` | scene: enum base/H1..H3; round: uint; paths: uint; verts: uint hay `-`; frames: uint > 0; encode/upload/render_p50_ns: uint hay `-`; instance_bytes, bytes_uploaded, buffers, batches, passes, dropped: uint | — | round = vòng ngoài [fr.round]; thứ tự cảnh xoay theo vòng [fr.order]; Δinstance_bytes (cảnh − base) = 12V+4I+32P của `hitv` [hit.bytes, I]; Δinstance_bytes, paths, verts, Δbuffers giống mọi vòng [hit.det, D]; mẫu chỉ khi dropped = 0 ở cảnh và base | frames = 60 [fr.frames]; paths = `HIT_PATHS` [hit.paths]; verts = `HIT_CLOSED` (`-` ở H3) [hit.verts] |
+# | `miss` | case: enum; kind: miss/hit; round, lines, segments, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped, instance_bytes: uint | budget_errors ≤ errors ≤ frames [miss.errors]; dropped ≤ frames (một path mỗi khung) [miss.dropped]; segments = lines + 1 (move_to) [miss.segments] | round, thứ tự khối đảo theo vòng [fr.round, fr.order]; phân loại "từ chối"/"sạch" giống mọi vòng [miss.det, D]; segments = `segments` của probe `poly-miter-*-s1` (suy ra từ hai bảng, kiểm ở test) | frames = 60; lines = `MISS_CASES` [miss.lines] |
+# | `reject` | scenario: B4; round, paths, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped: uint | budget_errors ≤ errors ≤ frames [reject.errors]; dropped ≤ frames · paths [reject.dropped] | (paths, frames, errors, budget_errors, dropped) giống mọi vòng [reject.det, D] | paths = 10 [reject.paths]; frames = 60 |
+# | `bframe` | scenario: B1..B3; scale: real > 0; burst, frame: uint; frame_ns, encode_ns, upload_ns: uint hay `-`; deferred, dropped, instance_bytes: uint; outcome: chữ (chỉ báo) | deferred ≤ paths, dropped ≤ paths [bframe.counts] | có `bsum` cùng (kịch bản, đợt) [bframe.burst]; khung 1..N liền, N = `frames` của `bsum`, khung N hết hoãn, khung trước còn hoãn [bframe.frames]; Σdeferred, Σdropped của đợt 1 giống mọi vòng [bframe.det, D] | scale = `BURST_SCALES` (B3 = 2) [bframe.scale] |
+# | `bsum` | scenario: B1..B3; burst, paths, frames, app_requested: uint | — | burst ∈ {0, 1}; (frames, app_requested) đợt 1 giống mọi vòng [bsum.det, D] | paths = `BURSTS` [bsum.paths] |
+# | `tess` | case: enum `TESS_CASES`; segments: uint > 0; scale, tol: real > 0; result: ok/err; verts, indices: uint hay `-`; reps, ns_max: uint > 0; ns_median: real > 0 (trung bình hai phần tử giữa khi số lần chẵn, b9 fix2); units: uint; u_full: uint hay `-` | ok ⇔ verts, indices là số, > 0, indices chia hết cho 3; err ⇔ cả hai `-` [tess.result]; ok ⇒ u_full = units ≤ `U_PATH`; err ⇒ units ≤ `U_PATH` và u_full `-` hay > `U_PATH` [tess.units]; reps 3..30 [tess.reps]; ns_max ≥ ns_median [tess.ns] | (segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng [tess.det, D] | scale = hậu tố tên ca [tess.scale]; segments = `tess_segments(ca)` [tess.segments] |
+# | `acount` ok | case: enum; steps, reps, ns_median > 0; activity, weight: uint; ns_per_step: real ≥ 0 | ns_per_step = ns_median/steps ± 0,006 [acount.ns_per_step]; reps 3..30 [acount.reps] | (result, steps, activity) giống mọi vòng [acount.det, D] | weight = 170 [acount.weight] |
+# | `acount` err | case; reason: chữ | — | như trên | khoá không có số ⇒ CHƯA ĐỦ |
+# | `hitv` | scene: H1..H3; paths: uint > 0; verts, indices, hits, misses, culled, dropped, bytes, instance_bytes: uint; closed_verts: uint hay `-` | bytes = 12V+4I+32P [hitv.bytes]; indices chia hết cho 3, V = 0 ⇔ I = 0 [hitv.mesh]; hits = paths, misses = culled = dropped = 0 [hitv.cache, I]; closed_verts là số ⇒ = V [hitv.v_closed, I]; instance_bytes = bytes [hit.bytes, I] | cả dòng giống mọi vòng [hitv.det, D] | paths = `HIT_PATHS` [hitv.paths]; closed_verts = `HIT_CLOSED` [hitv.closed] |
+# | `ip9` | scenario: B1..B4; frame: uint > 0; units, bound, deferred, misses, hits: uint; result: ok/budget | hits + misses ≤ paths, deferred ≤ misses [ip9.counts] | khung 1..N liền, N = `frames` của `ip9sum` ≤ 1.000, khung N hết hoãn, khung trước còn hoãn [ip9.frames]; bound = `bound` tóm tắt [ip9.bound_line]; chuỗi (units, deferred, misses, hits, result) giống mọi vòng [ip9.det, D] | result = ok, B4 ok hay budget [ip9.result] |
+# | `ip9sum` | scenario; paths, frames: uint > 0; max_units, bound, over, sum_caps, cap1, cap2: uint | bound = 4.000.000 + cap1 + cap2 [ip9sum.bound]; cap2 ≤ cap1 ≤ `U_PATH`, cap1 + cap2 ≤ sum_caps ≤ cap1 + (paths − 1)·cap2 (một path: cap2 = 0, sum_caps = cap1) [ip9sum.caps] | max_units = max khung [ip9sum.max]; over = số khung units > bound, tính lại [ip9sum.over]; (frames, max_units, bound, over, sum_caps, cap1, cap2) giống mọi vòng [ip9sum.det, D] | paths = `BURSTS` [ip9sum.paths]; cận theo công thức I-P9 |
+#
+# Log của kit b9 fix1 (`--fix1-log`, chỉ để đọc lại `path-b9-pfix1`/`pfix2`): `ip9sum` không có cap1, cap2, nên
+# [ip9sum.bound] kiểm khoảng suy ra được: `FRAME_UNITS + ⌈2·sum_caps/paths⌉ ≤ bound ≤ FRAME_UNITS + min(sum_caps,
+# 2·U_PATH)` (tổng hai cap lớn nhất ≥ hai lần trung bình, ≤ Σcap, mỗi cap ≤ `U_PATH`), và [ip9sum.caps] chỉ còn
+# `sum_caps ≤ paths · U_PATH`. Probe fix1 lấy phần tử giữa trên khi số lần lặp chẵn (mục 8) và không kiểm các lần lặp
+# cùng kết quả (mục 4): parser không thấy được hai điều đó từ log.
 #
 # Mẫu của một khoá thời gian ở vòng r: chỉ khi r sạch (`tải_ngoài < LOAD`) và điều kiện hợp lệ của hàng ở vòng r thoả.
 # Trạng thái khoá (`key_status`): < 3 mẫu ⇒ CHƯA ĐỦ DỮ LIỆU; trung vị > ngưỡng VÀ nhỏ nhất > ngưỡng ⇒ KHÔNG ĐẠT; trung vị
 # ≤ ngưỡng ⇒ ĐẠT; còn lại CHƯA ĐỦ DỮ LIỆU. Hàng (`row_verdict`): có khoá KHÔNG ĐẠT ⇒ KHÔNG ĐẠT; mọi khoá bắt buộc ĐẠT ⇒
 # ĐẠT; còn lại CHƯA ĐỦ DỮ LIỆU. Hai lượt: cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, cùng BÁO SỐ ⇒ BÁO SỐ, còn lại CHƯA
-# ĐỦ DỮ LIỆU. Bảng đầy đủ (khoá bắt buộc / mẫu tối thiểu / trường và miền / điều kiện):
+# ĐỦ DỮ LIỆU. Khoá bắt buộc, mẫu tối thiểu, kết luận của từng hàng (không đổi từ b9 fix1):
 #
-# | hàng | (a) khoá bắt buộc | (b) mẫu hợp lệ tối thiểu | (c) điều kiện dùng số (ngoài `SCHEMA`) | (d) kết luận |
+# | hàng | (a) khoá bắt buộc | (b) mẫu hợp lệ tối thiểu | (c) điều kiện dùng số | (d) kết luận |
 # |---|---|---|---|---|
-# | `hit_cpu_per_vertex` | H1, H2, H3 (nền `base` là mốc) | 3 vòng sạch mỗi cảnh | tất định qua vòng: `hitv` (V, I, P, hits, misses, culled, dropped, bytes, instance_bytes, V đóng), Δ`instance_bytes`; hits = P = `paths` của `hit`, misses = culled = dropped = 0, V > 0, `12V+4I+32P` = `bytes` (sai ⇒ log sai) = `instance_bytes` của probe = Δ`instance_bytes`, V đóng và `verts` của ví dụ `-` hay = V; mẫu: `encode_p50_ns` của cảnh và nền là số, `dropped` = 0 ở cả hai | quy tắc khoá, ngưỡng 100 ns/đỉnh |
-# | `miss_stroke_per_segment` | stroke1k, stroke10k; stroke100k: N/A nếu bị từ chối (dự kiến, D-2), không thì như khoá khác | 3 vòng sạch cho Δencode; 3 cho probe khi xét KHÔNG ĐẠT | mỗi vòng: ca "từ chối" = cả hai khối có `errors` = `budget_errors` = `frames` và `dropped` = `frames`; ca "sạch" = cả hai khối `errors` = `dropped` = 0, p50 là số; còn lại (lỗi một phần, lỗi khác `Budget`) ⇒ vòng đó không có mẫu. Từ chối ở mọi vòng nhưng không dự kiến ⇒ CHƯA ĐỦ; từ chối ở một số vòng ⇒ lệch tất định (mã 1), CHƯA ĐỦ. Probe: `tess` của `poly-miter-*-s1`, `result=ok` | KHÔNG ĐẠT chỉ khi CÙNG một ca có Δencode KHÔNG ĐẠT và probe KHÔNG ĐẠT; ĐẠT khi mọi khoá không N/A có Δencode ĐẠT; ngưỡng 2.000 ns/đoạn |
-# | `ns_le_u` | 30 ca `TESS_CASES` | 3 vòng sạch mỗi ca | tất định: `result`, `units`, `u_full`, `segments`; `units` > 0 (không thì không có tỉ số ⇒ CHƯA ĐỦ); `reps` 3..30, `ns_max` ≥ `ns_median` (sai ⇒ log sai) | quy tắc khoá trên ns/u, ngưỡng 1 |
-# | `acount` | 13 ca `ACOUNT_CASES` | 3 vòng sạch có `result=ok` mỗi ca | tất định: `result`, `steps`, `activity`; `ns_per_step` = `ns_median/steps` (± 0,006, sai ⇒ log sai), `weight` = 170; mẫu = `ns_median/steps` | quy tắc khoá, ngưỡng 170 ns/bước |
-# | `ip9` | B1, B2, B3, B4, mọi vòng | mọi vòng (tất định) | dòng `ip9` của kịch bản: khung 1..N liền, không trùng, N = `frames` của `ip9sum` ≤ 1.000, khung N `deferred` = 0 và khung trước > 0, `bound` mỗi khung = `bound` tóm tắt, `max_units` = max, `over` = số khung `units > bound` (tính lại), `result` = ok (B4: ok hay budget), `paths` đúng kịch bản (sai ⇒ log sai); (frames, max_units, bound, over) giống mọi vòng (lệch ⇒ mã 1, kịch bản CHƯA ĐỦ) | KHÔNG ĐẠT nếu một kịch bản tất định có over > 0; ĐẠT nếu cả bốn tất định và over = 0 |
-# | `ip11_frames` | B1, B2, B3, đợt 1, mọi vòng | mọi vòng (tất định) | mỗi (kịch bản, đợt 0/1): dòng `bframe` khung 1..N liền, không trùng, N = `frames` của `bsum`, khung N `deferred` = 0 và khung trước > 0, `paths` đúng kịch bản (sai ⇒ log sai); (frames, app_requested) của đợt 1 giống mọi vòng (lệch ⇒ mã 1, CHƯA ĐỦ); Σ hoãn, Σ bỏ báo số (lệch ⇒ mã 1) | KHÔNG ĐẠT nếu một kịch bản tất định có frames > P hay app_requested ≠ 0; ĐẠT nếu cả ba tất định và thoả |
+# | `hit_cpu_per_vertex` | H1, H2, H3 (nền `base` là mốc) | 3 vòng sạch mỗi cảnh | mọi ô của `hit`, `hitv` không D/I; mẫu: `encode_p50_ns` của cảnh và nền là số, `dropped` = 0 ở cả hai | quy tắc khoá, ngưỡng 100 ns/đỉnh |
+# | `miss_stroke_per_segment` | stroke1k, stroke10k; stroke100k: N/A nếu bị từ chối (dự kiến, D-2), không thì như khoá khác | 3 vòng sạch cho Δencode; 3 cho probe khi xét KHÔNG ĐẠT | mỗi vòng: ca "từ chối" = cả hai khối có `errors` = `budget_errors` = `frames` và `dropped` = `frames`; ca "sạch" = cả hai khối `errors` = `dropped` = 0, p50 là số; còn lại ⇒ vòng đó không có mẫu. Từ chối ở mọi vòng nhưng không dự kiến ⇒ CHƯA ĐỦ; ở một số vòng ⇒ [miss.det]. Probe: `tess` của `poly-miter-*-s1`, `result=ok` | KHÔNG ĐẠT chỉ khi CÙNG một ca có Δencode KHÔNG ĐẠT và probe KHÔNG ĐẠT; ĐẠT khi mọi khoá không N/A có Δencode ĐẠT; ngưỡng 2.000 ns/đoạn |
+# | `ns_le_u` | 30 ca `TESS_CASES` | 3 vòng sạch mỗi ca | không [tess.det]; `units` > 0 (không thì không có tỉ số ⇒ CHƯA ĐỦ) | quy tắc khoá trên ns/u, ngưỡng 1 |
+# | `acount` | 13 ca `ACOUNT_CASES` | 3 vòng sạch có `result=ok` mỗi ca | không [acount.det]; mẫu = `ns_median/steps` | quy tắc khoá, ngưỡng 170 ns/bước |
+# | `ip9` | B1, B2, B3, B4, mọi vòng | mọi vòng (tất định) | không [ip9sum.det], [ip9.det] | KHÔNG ĐẠT nếu một kịch bản tất định có over > 0; ĐẠT nếu cả bốn tất định và over = 0 |
+# | `ip11_frames` | B1, B2, B3, đợt 1, mọi vòng | mọi vòng (tất định) | không [bsum.det], [bframe.det] | KHÔNG ĐẠT nếu một kịch bản tất định có frames > P hay app_requested ≠ 0; ĐẠT nếu cả ba tất định và thoả |
 # | `create_buffer_init` (báo số, không ngưỡng) | Δ`upload_ns` H1..H3 so nền; `upload_ns` lớn nhất đợt 1 của B1..B3 | 3 vòng sạch mỗi khoá | như mẫu của `hit` với `upload_p50_ns`; đợt 1 có ít nhất một `upload_ns` là số | BÁO SỐ nếu mọi khoá đủ mẫu, không thì CHƯA ĐỦ DỮ LIỆU; không bao giờ ĐẠT/KHÔNG ĐẠT |
 #
-# `reject` (B4 ở offscreen, báo số): `errors` ≤ `frames`, `budget_errors` ≤ `errors` (sai ⇒ log sai); bảng in "mọi path bị
-# bỏ ở mọi khung, chỉ lỗi Budget" (có/KHÔNG).
+# `reject` (B4 ở offscreen, báo số): bảng in "mọi path bị bỏ ở mọi khung, chỉ lỗi Budget" (có/KHÔNG).
 
 HIT_LIMIT_NS = 100.0  # 0,1 µs/đỉnh (mục 7, "Khung có path, cache trúng")
 MISS_LIMIT_NS = 2000.0  # 2 µs/đoạn (mục 7, "Tessellation khi trượt cache", nét Butt/Miter polyline, chốt)
@@ -685,15 +726,22 @@ RATIO_LIMIT = 1.0  # ns ≤ u (D-4)
 ACTIVITY_COUNT = 170  # ns/bước, `weights::ACTIVITY_COUNT` (b2); không nới
 MIN_CLEAN_PATH = 3
 FRAME_UNITS = 4_000_000  # `FRAME_TESSELLATION_UNITS`
+U_PATH = 16_000_000  # `graphics::path::U_PATH` (trần công một path)
 PATH_FRAMES = 60  # `frame_report path --frames 60` (7.1)
+PATH_ROUNDS = 5  # `MODE=path`: 5 vòng (7.1)
 IP9_MAX_FRAMES = 1_000  # probe_frame.rs `IP9_MAX_FRAMES`
 TESS_REPS = (3, 30)  # probe_tess.rs `MIN_REPS`, `MAX_REPS`
 HIT_SCENES = ["H1", "H2", "H3"]
 HIT_ALL = ["base"] + HIT_SCENES
+# 7.1: H1 = nền + 100 đa giác lồi 64 đỉnh (V = 6.400), H2 = nền + một đa giác 10.000 đỉnh, H3 = nền + một nét (V không có
+# dạng đóng: `-`). `HIT_CLOSED` là V dạng đóng mà ví dụ in ở `hit` và probe in ở `closed_verts`.
+HIT_PATHS = {"base": 0, "H1": 100, "H2": 1, "H3": 1}
+HIT_CLOSED = {"base": 0, "H1": 6_400, "H2": 10_000, "H3": None}
 MISS_CASES = {"stroke1k": 1_000, "stroke10k": 10_000, "stroke100k": 99_999}
 MISS_PROBE = {"stroke1k": "poly-miter-1k-s1", "stroke10k": "poly-miter-10k-s1", "stroke100k": "poly-miter-100k-s1"}
 MISS_EXPECTED_REJECT = {"stroke100k"}  # 7.1: 99.999 đoạn dự kiến `U_PATH` từ chối (D-2) ⇒ "không áp dụng"
 BURSTS = {"B1": 100, "B2": 100, "B3": 100, "B4": 10}
+BURST_SCALES = {"B1": 1.0, "B2": 1.0, "B3": 2.0, "B4": 1.0}  # 7.1: B3 ở scale 2; còn lại theo `path_fixtures::BURSTS`
 HEADLESS_BURSTS = ["B1", "B2", "B3"]  # B4: path bị trần từ chối ⇒ khung `Err(Budget)`, headless dừng; đo ở `reject`
 REJECT = "B4"
 BURST_IDS = [0, 1]  # 1 đợt khởi động + 1 đợt đo (`--rounds 1`)
@@ -704,10 +752,85 @@ ACOUNT_CASES = [c for c in TESS_CASES if "-fill-" in c] + [f"ring-{n}-s1" for n 
 PATH_HEAD = re.compile(r"^=== round (\d+) path (frame_report|probe)\s*$")
 KV = re.compile(r"^(PATHM|PROBE) (\w+)((?: \S+=\S*)+)\s*$")
 END_LINE = re.compile(r"^(PATHM|PROBE) (done|end tess|end frame)\s*$")
+OTHERS_LINE = re.compile(r"^OTHERS_(START|END)=(.*?)\s*$")
 PATH_ROWS = ["hit_cpu_per_vertex", "miss_stroke_per_segment", "ns_le_u", "acount", "ip9", "ip11_frames",
              "create_buffer_init"]
 REPORT = "BÁO SỐ"
 NA = "không áp dụng"
+
+# Ô của bảng ràng buộc chéo: mã → (loại, nội dung). Loại E = log sai, D = lệch tất định, I = không dùng số, V = điều kiện
+# của `--path-verdict`. Mỗi ô có đúng một đột biến trong test (`CROSS_MUTATIONS` của test_parse.py).
+CROSS_RULES = {
+    "run.others_lines": ("E", "đúng một OTHERS_START trước vòng đầu và một OTHERS_END sau vòng cuối, giá trị uint"),
+    "run.others_zero": ("E", "OTHERS_START = OTHERS_END = 0 (7.1 Máy), không thì lượt không dùng"),
+    "run.skipped": ("E", "không dòng SKIPPED nào trong một vòng (không adapter là không đo)"),
+    "run.registered_rounds": ("V", "kết luận hai lượt chỉ với 5 vòng đăng ký"),
+    "fr.round": ("E", "trường round của hit/miss/reject = vòng ngoài"),
+    "fr.order": ("E", "thứ tự cảnh hit xoay, thứ tự khối miss/hit đảo theo vòng"),
+    "fr.frames": ("E", "frames của hit/miss/reject = 60"),
+    "hit.paths": ("E", "paths của hit = số path đăng ký của cảnh"),
+    "hit.verts": ("E", "verts của hit = V dạng đóng đăng ký (`-` ở H3)"),
+    "hit.bytes": ("I", "Δinstance_bytes của ví dụ = 12V+4I+32P = instance_bytes của probe"),
+    "hit.det": ("D", "Δinstance_bytes, paths, verts, Δbuffers của hit giống mọi vòng"),
+    "hitv.paths": ("E", "paths của hitv = số path đăng ký của cảnh"),
+    "hitv.closed": ("E", "closed_verts của hitv = V dạng đóng đăng ký"),
+    "hitv.bytes": ("E", "bytes của hitv = 12V+4I+32P"),
+    "hitv.mesh": ("E", "indices của hitv chia hết cho 3; V = 0 ⇔ I = 0"),
+    "hitv.cache": ("I", "khung trúng: hits = paths, misses = culled = dropped = 0"),
+    "hitv.v_closed": ("I", "V của probe = V dạng đóng (khi có)"),
+    "hitv.det": ("D", "dòng hitv giống mọi vòng"),
+    "miss.lines": ("E", "lines = số đoạn đăng ký của ca"),
+    "miss.segments": ("E", "segments = lines + 1"),
+    "miss.errors": ("E", "budget_errors ≤ errors ≤ frames"),
+    "miss.dropped": ("E", "dropped ≤ frames"),
+    "miss.det": ("D", "phân loại từ chối/sạch giống mọi vòng"),
+    "reject.paths": ("E", "paths của reject = 10"),
+    "reject.errors": ("E", "budget_errors ≤ errors ≤ frames"),
+    "reject.dropped": ("E", "dropped ≤ frames · paths"),
+    "reject.det": ("D", "số của reject giống mọi vòng"),
+    "bframe.scale": ("E", "scale của bframe = scale đăng ký của kịch bản (B3 = 2)"),
+    "bframe.burst": ("E", "mỗi bframe có bsum cùng (kịch bản, đợt), đợt ∈ {0, 1}"),
+    "bframe.frames": ("E", "khung 1..N liền, N = frames của bsum, khung N hết hoãn, khung trước còn hoãn"),
+    "bframe.counts": ("E", "deferred ≤ paths, dropped ≤ paths"),
+    "bframe.det": ("D", "Σdeferred, Σdropped của đợt 1 giống mọi vòng"),
+    "bsum.paths": ("E", "paths của bsum = số path đăng ký"),
+    "bsum.det": ("D", "(frames, app_requested) đợt 1 giống mọi vòng"),
+    "tess.scale": ("E", "scale = hậu tố -s1/-s2 của tên ca"),
+    "tess.segments": ("E", "segments = số đoạn của ca (tô n + 4, nét n + 1, tổng ≤ 100.000)"),
+    "tess.result": ("E", "ok ⇔ verts, indices là số > 0, indices chia hết cho 3; err ⇔ cả hai `-`"),
+    "tess.units": ("E", "ok ⇒ u_full = units ≤ U_PATH; err ⇒ units ≤ U_PATH, u_full `-` hay > U_PATH"),
+    "tess.reps": ("E", "reps 3..30"),
+    "tess.ns": ("E", "ns_max ≥ ns_median"),
+    "tess.det": ("D", "(segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng"),
+    "acount.weight": ("E", "weight = 170"),
+    "acount.reps": ("E", "reps 3..30"),
+    "acount.ns_per_step": ("E", "ns_per_step = ns_median/steps ± 0,006"),
+    "acount.det": ("D", "(result, steps, activity) giống mọi vòng"),
+    "ip9.frames": ("E", "khung 1..N liền, N = frames tóm tắt ≤ 1.000, khung N hết hoãn, khung trước còn hoãn"),
+    "ip9.bound_line": ("E", "bound mỗi khung = bound tóm tắt"),
+    "ip9.result": ("E", "result = ok (B4: ok hay budget)"),
+    "ip9.counts": ("E", "hits + misses ≤ paths, deferred ≤ misses"),
+    "ip9.det": ("D", "chuỗi khung (units, deferred, misses, hits, result) giống mọi vòng"),
+    "ip9sum.paths": ("E", "paths = số path đăng ký"),
+    "ip9sum.max": ("E", "max_units = max units của khung"),
+    "ip9sum.over": ("E", "over = số khung units > bound, tính lại"),
+    "ip9sum.bound": ("E", "bound = 4.000.000 + cap1 + cap2 (log fix1: trong khoảng suy từ sum_caps)"),
+    "ip9sum.caps": ("E", "cap2 ≤ cap1 ≤ U_PATH, cap1 + cap2 ≤ sum_caps ≤ cap1 + (paths − 1)·cap2"),
+    "ip9sum.det": ("D", "(frames, max_units, bound, over, sum_caps, cap1, cap2) giống mọi vòng"),
+}
+
+
+def tess_segments(case):
+    """Số đoạn (`Path::segment_count`, `move_to` tính một đoạn) của ca `tess` theo 7.1: n = 1.000 / 10.000 / 100.000;
+    vùng tô `n + 4` với n ≤ 99.996, nét `n + 1` với n ≤ 99.999 (tổng ≤ `MAX_PATH_SEGMENTS` = 100.000)."""
+    _, kind, size, _ = case.split("-")
+    n = {"1k": 1_000, "10k": 10_000, "100k": 100_000}[size]
+    return min(n, 99_996) + 4 if kind == "fill" else min(n, 99_999) + 1
+
+
+def tess_scale(case):
+    """Scale theo hậu tố tên ca (`-s1`, `-s2`)."""
+    return float(case.rsplit("-s", 1)[1])
 
 
 def _uint(text):
@@ -777,9 +900,9 @@ SCHEMA = {
                         "app_requested": _uint},
     ("PROBE", "tess"): {"case": _enum(TESS_CASES), "segments": _pint, "scale": _preal, "tol": _preal,
                         "result": _enum(["ok", "err"]), "verts": _uint_or_dash, "indices": _uint_or_dash,
-                        "reps": _pint, "ns_median": _pint, "ns_max": _pint, "units": _uint, "u_full": _uint_or_dash},
+                        "reps": _pint, "ns_median": _preal, "ns_max": _pint, "units": _uint, "u_full": _uint_or_dash},
     ("PROBE", "acount", "ok"): {"case": _enum(ACOUNT_CASES), "result": _enum(["ok"]), "steps": _pint,
-                                "activity": _uint, "reps": _pint, "ns_median": _pint, "ns_per_step": _real,
+                                "activity": _uint, "reps": _pint, "ns_median": _preal, "ns_per_step": _real,
                                 "weight": _uint},
     ("PROBE", "acount", "err"): {"case": _enum(ACOUNT_CASES), "result": _enum(["err"]), "reason": _text},
     ("PROBE", "hitv"): {"scene": _enum(HIT_SCENES), "paths": _pint, "verts": _uint, "indices": _uint, "hits": _uint,
@@ -788,8 +911,11 @@ SCHEMA = {
     ("PROBE", "ip9"): {"scenario": _enum(BURSTS), "frame": _pint, "units": _uint, "bound": _uint,
                        "deferred": _uint, "misses": _uint, "hits": _uint, "result": _enum(["ok", "budget"])},
     ("PROBE", "ip9sum"): {"scenario": _enum(BURSTS), "paths": _pint, "frames": _pint, "max_units": _uint,
-                          "bound": _uint, "over": _uint, "sum_caps": _uint},
+                          "bound": _uint, "over": _uint, "sum_caps": _uint, "cap1": _uint, "cap2": _uint},
 }
+# Dạng log của kit b9 fix1 (chỉ `--fix1-log`): `ip9sum` chưa có hai cap.
+SCHEMA_FIX1 = dict(SCHEMA)
+SCHEMA_FIX1[("PROBE", "ip9sum")] = {k: v for k, v in SCHEMA[("PROBE", "ip9sum")].items() if k not in ("cap1", "cap2")}
 
 
 def new_round():
@@ -797,8 +923,8 @@ def new_round():
             "acount": {}, "hitv": {}, "ip9": [], "ip9sum": {}}
 
 
-def parse_fields(path, n, source, section, text):
-    """Trường của một dòng `PATHM|PROBE <phần> k=v ...` theo `SCHEMA`: dict trường → giá trị đã đổi kiểu."""
+def parse_fields(path, n, source, section, text, schemas=SCHEMA):
+    """Trường của một dòng `PATHM|PROBE <phần> k=v ...` theo `schemas`: dict trường → giá trị đã đổi kiểu."""
     def fail(reason):
         raise DataError(f"{path}:{n}: {source} {section}: {reason}")
     raw = {}
@@ -812,13 +938,13 @@ def parse_fields(path, n, source, section, text):
     key = (source, section)
     if key == ("PROBE", "acount"):
         key = (source, section, raw.get("result"))
-    if key not in SCHEMA:
+    if key not in schemas:
         if source == "PROBE" and section == "acount":
             fail(f"result phải là ok hay err: {raw.get('result')!r}")
-        if (source, section) not in {k[:2] for k in SCHEMA}:
+        if (source, section) not in {k[:2] for k in schemas}:
             raise DataError(f"{path}:{n}: phần lạ: {section}")
         fail("dòng sai chỗ")
-    schema = SCHEMA[key]
+    schema = schemas[key]
     missing = [k for k in schema if k not in raw]
     if missing:
         fail(f"thiếu trường {', '.join(missing)}")
@@ -834,7 +960,43 @@ def parse_fields(path, n, source, section, text):
     return out
 
 
-def parse_path(path):
+def machine_check(path, snaps):
+    """7.1 "Máy" (mục 6 của Codex pathb9-r2), chung cho mọi chế độ: log có đúng một dòng `OTHERS_START=<n>` trước ảnh
+    chụp đầu tiên và đúng một `OTHERS_END=<n>` sau ảnh chụp cuối cùng, cả hai bằng 0. run.sh ghi hai dòng này vào log
+    bench (b9 fix2); log bench tách từ lượt cũ không có chúng: đọc đầu ra đầy đủ của run.sh của lượt đó, nơi hai dòng
+    đã in. Sai ⇒ `DataError` (lượt không dùng)."""
+    found = {"START": [], "END": []}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            m = OTHERS_LINE.match(line)
+            if m:
+                found[m.group(1)].append((n, m.group(2)))
+    lines = [s.line for r in snaps.values() for s in r.values()]
+    first, last = (min(lines), max(lines)) if lines else (0, 0)
+    values = {}
+    for kind in ("START", "END"):
+        rows = found[kind]
+        if not rows:
+            raise DataError(f"{path}:1: thiếu dòng OTHERS_{kind}=<n> (7.1 Máy; log bench tách từ lượt trước b9 fix2 "
+                            f"không có dòng này: đọc đầu ra đầy đủ của run.sh) [run.others_lines]")
+        if len(rows) > 1:
+            raise DataError(f"{path}:{rows[1][0]}: dòng OTHERS_{kind} lặp lại (dòng {rows[0][0]}) [run.others_lines]")
+        n, text = rows[0]
+        if not re.fullmatch(r"\d+", text):
+            raise DataError(f"{path}:{n}: OTHERS_{kind}={text!r} không phải số nguyên không âm [run.others_lines]")
+        if kind == "START" and lines and n > first:
+            raise DataError(f"{path}:{n}: OTHERS_START phải đứng trước vòng đầu (ảnh chụp dòng {first}) "
+                            f"[run.others_lines]")
+        if kind == "END" and lines and n < last:
+            raise DataError(f"{path}:{n}: OTHERS_END phải đứng sau vòng cuối (ảnh chụp dòng {last}) [run.others_lines]")
+        values[kind] = (int(text), n)
+    if values["START"][0] or values["END"][0]:
+        raise DataError(f"{path}:{values['START'][1]}: OTHERS_START={values['START'][0]} OTHERS_END="
+                        f"{values['END'][0]}: có tiến trình cargo/rustc/bench khác ở đầu hay cuối lượt ⇒ lượt không "
+                        f"dùng (7.1 Máy), chạy lại [run.others_zero]")
+
+
+def parse_path(path, schemas=SCHEMA):
     """Đọc log `path`. Trả `(rounds, snaps, clk, eof)`: `rounds[vòng]` như `new_round()`; các phần có thứ tự là list
     `(dòng, trường)`, các phần theo khoá là dict khoá → `(dòng, trường)`."""
     rounds, snaps, clk = {}, {}, None
@@ -848,6 +1010,8 @@ def parse_path(path):
         for n, line in enumerate(f, 1):
             if line.startswith("RUN_FAILED") or line.startswith("RUN_TIMEOUT"):
                 fail(n, f"lần chạy lỗi: {line.strip()}")
+            if line.startswith("SKIPPED") and open_round is not None:
+                fail(n, f"vòng {open_round}: {line.strip()} (không adapter: không phải số đo) [run.skipped]")
             m = CLK_LINE.match(line)
             if m:
                 if clk is not None or snaps:
@@ -908,7 +1072,7 @@ def parse_path(path):
             if any(e in data["flags"] for e in ends[-1:]):
                 fail(n, f"vòng {open_round}: dòng {m.group(1)} sau dòng kết thúc của phần {part}")
             section = m.group(2)
-            fields = parse_fields(path, n, m.group(1), section, m.group(3))
+            fields = parse_fields(path, n, m.group(1), section, m.group(3), schemas)
             table = data.get(section)
             if section in ("hit", "miss", "reject", "bframe", "bsum", "ip9"):
                 table.append((n, fields))
@@ -920,34 +1084,66 @@ def parse_path(path):
     return rounds, snaps, clk, n
 
 
-def _frames_of(path, rows, label, want_frames, max_frames=None):
+def _frames_of(path, rows, label, want_frames, rule, max_frames=None):
     """Dòng khung (`bframe` hay `ip9`) của một chuỗi: khung 1..N liền, không trùng, theo thứ tự log; N = `want_frames`;
-    khung N `deferred` = 0, khung trước > 0. Sai ⇒ `DataError`. Trả danh sách trường."""
+    khung N `deferred` = 0, khung trước > 0. Sai ⇒ `DataError` mang mã ô `rule`. Trả danh sách trường."""
+    tag = f" [{rule}]"
     if not rows:
-        raise DataError(f"{path}:{want_frames[1]}: {label}: không có dòng khung nào (tóm tắt khai {want_frames[0]})")
+        raise DataError(f"{path}:{want_frames[1]}: {label}: không có dòng khung nào (tóm tắt khai {want_frames[0]})"
+                        + tag)
     frames = [f for _, f in rows]
     numbers = [f["frame"] for f in frames]
     n_sum, at = want_frames
     if numbers != list(range(1, len(numbers) + 1)):
         raise DataError(f"{path}:{rows[0][0]}: {label}: khung phải là 1..N liền, không trùng, theo thứ tự; có {numbers[:12]}"
-                        + (" ..." if len(numbers) > 12 else ""))
+                        + (" ..." if len(numbers) > 12 else "") + tag)
     if len(numbers) != n_sum:
-        raise DataError(f"{path}:{at}: {label}: tóm tắt khai {n_sum} khung, log có {len(numbers)} dòng khung")
+        raise DataError(f"{path}:{at}: {label}: tóm tắt khai {n_sum} khung, log có {len(numbers)} dòng khung" + tag)
     if max_frames is not None and n_sum > max_frames:
-        raise DataError(f"{path}:{at}: {label}: {n_sum} khung > {max_frames}")
+        raise DataError(f"{path}:{at}: {label}: {n_sum} khung > {max_frames}" + tag)
     if frames[-1]["deferred"] != 0:
-        raise DataError(f"{path}:{rows[-1][0]}: {label}: khung kết thúc {n_sum} còn {frames[-1]['deferred']} path hoãn")
+        raise DataError(f"{path}:{rows[-1][0]}: {label}: khung kết thúc {n_sum} còn {frames[-1]['deferred']} path hoãn"
+                        + tag)
     early = [f["frame"] for f in frames[:-1] if f["deferred"] == 0]
     if early:
-        raise DataError(f"{path}:{rows[0][0]}: {label}: khung {early[0]} đã hết path hoãn nhưng chuỗi chưa kết thúc")
+        raise DataError(f"{path}:{rows[0][0]}: {label}: khung {early[0]} đã hết path hoãn nhưng chuỗi chưa kết thúc"
+                        + tag)
     return frames
 
 
-def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True):
-    """Kiểm cấu trúc và tính nhất quán của log (cột (c) của bảng phần "log sai"). Sai ⇒ `DataError`. Trả
+def check_ip9_bound(path, n, r, s, summ, fix1):
+    """[ip9sum.bound], [ip9sum.caps] của một dòng `ip9sum` (mục 1 của Codex pathb9-r2)."""
+    where = f"{path}:{n}: vòng {r}: ip9sum {s}"
+    paths, total, bound = summ["paths"], summ["sum_caps"], summ["bound"]
+    if total > paths * U_PATH:
+        raise DataError(f"{where}: sum_caps={total} > paths · U_PATH = {paths * U_PATH} [ip9sum.caps]")
+    if fix1:
+        top_low = total if paths == 1 else -(-2 * total // paths)
+        lo, hi = FRAME_UNITS + top_low, FRAME_UNITS + min(total, 2 * U_PATH)
+        if not lo <= bound <= hi:
+            raise DataError(f"{where}: bound={bound} ngoài khoảng suy từ sum_caps={total} (log fix1, không có cap): "
+                            f"{lo}..{hi} [ip9sum.bound]")
+        return
+    c1, c2 = summ["cap1"], summ["cap2"]
+    if bound != FRAME_UNITS + c1 + c2:
+        raise DataError(f"{where}: bound={bound} khác {FRAME_UNITS} + cap1 + cap2 = {FRAME_UNITS + c1 + c2} "
+                        f"[ip9sum.bound]")
+    if paths == 1:
+        ok = c2 == 0 and c1 == total and c1 <= U_PATH
+    else:
+        ok = c2 <= c1 <= U_PATH and c1 + c2 <= total <= c1 + (paths - 1) * c2
+    if not ok:
+        raise DataError(f"{where}: cap1={c1} cap2={c2} sum_caps={total} paths={paths} không là hai cap lớn nhất của "
+                        f"{paths} cap ≤ U_PATH (cần cap2 ≤ cap1 ≤ {U_PATH}, cap1 + cap2 ≤ sum_caps ≤ cap1 + "
+                        f"(paths − 1)·cap2) [ip9sum.caps]")
+
+
+def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True, fix1=False):
+    """Kiểm cấu trúc và mọi ô E của bảng ràng buộc chéo. Sai ⇒ `DataError` (mã ô ở cuối thông báo). Trả
     `{vòng: dữ liệu đã chuẩn hoá}`: `hit[cảnh]`, `miss[(ca, khối)]`, `reject`, `bsum[(kịch bản, đợt)]`,
     `bframes[(kịch bản, đợt)]`, `tess[ca]`, `acount[ca]`, `hitv[cảnh]`, `ip9[kịch bản]`, `ip9sum[kịch bản]`.
-    `check_order=False` chỉ để đọc lại log cũ của b9 (trước sửa thứ tự): bỏ kiểm số vòng và thứ tự của `hit`/`miss`."""
+    `check_order=False` chỉ để đọc lại log cũ của b9 (trước sửa thứ tự): bỏ kiểm số vòng và thứ tự của `hit`/`miss`.
+    `fix1=True`: log của kit b9 fix1 (`ip9sum` không có cap; xem đầu phần)."""
     if clk is None:
         raise DataError(f"{path}:1: thiếu dòng CLK_TCK")
     extra = sorted(r for r in set(rounds) | set(snaps) if not 0 <= r < rounds_wanted)
@@ -994,33 +1190,53 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
             want = [HIT_ALL[(k + r) % len(HIT_ALL)] for k in range(len(HIT_ALL))]
             got = [f["scene"] for _, f in d["hit"]]
             if got != want:
-                raise DataError(f"{path}:{d['hit'][0][0]}: vòng {r}: thứ tự cảnh hit {got}, cần {want} (xoay theo vòng)")
+                raise DataError(f"{path}:{d['hit'][0][0]}: vòng {r}: thứ tự cảnh hit {got}, cần {want} (xoay theo vòng) "
+                                f"[fr.order]")
             kinds = ["miss", "hit"] if r % 2 == 0 else ["hit", "miss"]
             want = [(c, k) for c in MISS_CASES for k in kinds]
             got = [(f["case"], f["kind"]) for _, f in d["miss"]]
             if got != want:
                 raise DataError(f"{path}:{d['miss'][0][0]}: vòng {r}: thứ tự khối miss/hit {got}, cần {want} (đảo theo "
-                                f"vòng, 7.1)")
+                                f"vòng, 7.1) [fr.order]")
             for n, f in d["hit"] + d["miss"] + d["reject"]:
                 if f["round"] != r:
-                    raise DataError(f"{path}:{n}: vòng {r}: dòng ghi round={f['round']} (thiếu --first-round?)")
+                    raise DataError(f"{path}:{n}: vòng {r}: dòng ghi round={f['round']} (thiếu --first-round?) "
+                                    f"[fr.round]")
         for n, f in d["hit"]:
+            s = f["scene"]
             if f["frames"] != PATH_FRAMES:
-                raise DataError(f"{path}:{n}: vòng {r}: hit {f['scene']} frames={f['frames']}, cần {PATH_FRAMES}")
-        if hit["base"][1]["paths"] != 0:
-            raise DataError(f"{path}:{hit['base'][0]}: vòng {r}: cảnh base phải có paths=0")
+                raise DataError(f"{path}:{n}: vòng {r}: hit {s} frames={f['frames']}, cần {PATH_FRAMES} [fr.frames]")
+            if f["paths"] != HIT_PATHS[s]:
+                raise DataError(f"{path}:{n}: vòng {r}: hit {s} paths={f['paths']}, cần {HIT_PATHS[s]} (cảnh base "
+                                f"phải có paths=0) [hit.paths]")
+            if f["verts"] != HIT_CLOSED[s]:
+                raise DataError(f"{path}:{n}: vòng {r}: hit {s} verts={dash(f['verts'])}, cần V dạng đóng đăng ký "
+                                f"{dash(HIT_CLOSED[s])} [hit.verts]")
         for n, f in d["miss"] + d["reject"]:
-            label = f"miss {f['case']} {f['kind']}" if "case" in f else f"reject {f['scenario']}"
+            kind = "miss" if "case" in f else "reject"
+            label = f"miss {f['case']} {f['kind']}" if kind == "miss" else f"reject {f['scenario']}"
             if f["frames"] != PATH_FRAMES:
-                raise DataError(f"{path}:{n}: vòng {r}: {label} frames={f['frames']}, cần {PATH_FRAMES}")
+                raise DataError(f"{path}:{n}: vòng {r}: {label} frames={f['frames']}, cần {PATH_FRAMES} [fr.frames]")
             if not f["budget_errors"] <= f["errors"] <= f["frames"]:
                 raise DataError(f"{path}:{n}: vòng {r}: {label}: cần budget_errors ≤ errors ≤ frames "
-                                f"({f['budget_errors']}, {f['errors']}, {f['frames']})")
-            if "case" in f and f["lines"] != MISS_CASES[f["case"]]:
-                raise DataError(f"{path}:{n}: vòng {r}: {label}: lines={f['lines']}, cần {MISS_CASES[f['case']]}")
-        if reject[REJECT][1]["paths"] != BURSTS[REJECT]:
-            raise DataError(f"{path}:{reject[REJECT][0]}: vòng {r}: reject paths={reject[REJECT][1]['paths']}, cần "
-                            f"{BURSTS[REJECT]}")
+                                f"({f['budget_errors']}, {f['errors']}, {f['frames']}) [{kind}.errors]")
+            if kind == "miss":
+                if f["lines"] != MISS_CASES[f["case"]]:
+                    raise DataError(f"{path}:{n}: vòng {r}: {label}: lines={f['lines']}, cần {MISS_CASES[f['case']]} "
+                                    f"[miss.lines]")
+                if f["segments"] != f["lines"] + 1:
+                    raise DataError(f"{path}:{n}: vòng {r}: {label}: segments={f['segments']}, cần lines + 1 = "
+                                    f"{f['lines'] + 1} [miss.segments]")
+                if f["dropped"] > f["frames"]:
+                    raise DataError(f"{path}:{n}: vòng {r}: {label}: dropped={f['dropped']} > frames={f['frames']} "
+                                    f"(một path mỗi khung) [miss.dropped]")
+            else:
+                if f["paths"] != BURSTS[REJECT]:
+                    raise DataError(f"{path}:{n}: vòng {r}: reject paths={f['paths']}, cần {BURSTS[REJECT]} "
+                                    f"[reject.paths]")
+                if f["dropped"] > f["frames"] * f["paths"]:
+                    raise DataError(f"{path}:{n}: vòng {r}: {label}: dropped={f['dropped']} > frames · paths = "
+                                    f"{f['frames'] * f['paths']} [reject.dropped]")
         o["hit"] = {k: f for k, (_, f) in hit.items()}
         o["miss"] = {k: f for k, (_, f) in miss.items()}
         o["reject"] = reject[REJECT][1]
@@ -1029,18 +1245,26 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
                         [(s, b) for s in HEADLESS_BURSTS for b in BURST_IDS], "bsum")
         for n, f in d["bsum"]:
             if f["burst"] not in BURST_IDS:
-                raise DataError(f"{path}:{n}: vòng {r}: bsum đợt {f['burst']} ngoài {BURST_IDS}")
+                raise DataError(f"{path}:{n}: vòng {r}: bsum đợt {f['burst']} ngoài {BURST_IDS} [bframe.burst]")
             if f["paths"] != BURSTS[f["scenario"]]:
                 raise DataError(f"{path}:{n}: vòng {r}: bsum {f['scenario']} paths={f['paths']}, cần "
-                                f"{BURSTS[f['scenario']]}")
+                                f"{BURSTS[f['scenario']]} [bsum.paths]")
         groups = {}
         for n, f in d["bframe"]:
-            if (f["scenario"], f["burst"]) not in bsum:
-                raise DataError(f"{path}:{n}: vòng {r}: bframe của ({f['scenario']}, đợt {f['burst']}) không có bsum")
-            groups.setdefault((f["scenario"], f["burst"]), []).append((n, f))
+            s = f["scenario"]
+            if (s, f["burst"]) not in bsum:
+                raise DataError(f"{path}:{n}: vòng {r}: bframe của ({s}, đợt {f['burst']}) không có bsum "
+                                f"[bframe.burst]")
+            if f["scale"] != BURST_SCALES[s]:
+                raise DataError(f"{path}:{n}: vòng {r}: bframe {s} scale={f['scale']:g}, kịch bản {s} đăng ký scale "
+                                f"{BURST_SCALES[s]:g} (7.1) [bframe.scale]")
+            if f["deferred"] > BURSTS[s] or f["dropped"] > BURSTS[s]:
+                raise DataError(f"{path}:{n}: vòng {r}: bframe {s} khung {f['frame']}: deferred={f['deferred']}, "
+                                f"dropped={f['dropped']} > {BURSTS[s]} path [bframe.counts]")
+            groups.setdefault((s, f["burst"]), []).append((n, f))
         o["bsum"] = {k: f for k, (_, f) in bsum.items()}
         o["bframes"] = {k: _frames_of(path, groups.get(k, []), f"vòng {r}: bframe {k[0]} đợt {k[1]}",
-                                      (f["frames"], n))
+                                      (f["frames"], n), "bframe.frames")
                         for k, (n, f) in bsum.items()}
         # probe: tess, acount, hitv theo khoá; ip9 khớp ip9sum.
         tess = d["tess"]
@@ -1048,31 +1272,62 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
             if c not in tess:
                 raise DataError(f"{where}: thiếu tess {c}")
             n, f = tess[c]
+            at = f"{path}:{n}: vòng {r}: tess {c}"
             if not TESS_REPS[0] <= f["reps"] <= TESS_REPS[1]:
-                raise DataError(f"{path}:{n}: vòng {r}: tess {c} reps={f['reps']} ngoài {TESS_REPS}")
+                raise DataError(f"{at} reps={f['reps']} ngoài {TESS_REPS} [tess.reps]")
             if f["ns_max"] < f["ns_median"]:
-                raise DataError(f"{path}:{n}: vòng {r}: tess {c} ns_max < ns_median")
-            if (f["result"] == "ok") != (f["verts"] is not None and f["indices"] is not None):
-                raise DataError(f"{path}:{n}: vòng {r}: tess {c}: verts/indices phải là số khi và chỉ khi result=ok")
+                raise DataError(f"{at} ns_max < ns_median [tess.ns]")
+            if f["scale"] != tess_scale(c):
+                raise DataError(f"{at}: scale={f['scale']:g} khác hậu tố tên ca (scale {tess_scale(c):g}) "
+                                f"[tess.scale]")
+            if f["segments"] != tess_segments(c):
+                raise DataError(f"{at}: segments={f['segments']}, ca đăng ký có {tess_segments(c)} đoạn "
+                                f"[tess.segments]")
+            v, i = f["verts"], f["indices"]
+            if f["result"] == "ok":
+                if v is None or i is None or v == 0 or i == 0 or i % 3:
+                    raise DataError(f"{at}: result=ok cần verts, indices là số > 0 và indices chia hết cho 3 "
+                                    f"(verts={dash(v)}, indices={dash(i)}) [tess.result]")
+                if f["u_full"] != f["units"] or f["units"] > U_PATH:
+                    raise DataError(f"{at}: result=ok cần u_full = units ≤ U_PATH (units={f['units']}, "
+                                    f"u_full={dash(f['u_full'])}) [tess.units]")
+            else:
+                if v is not None or i is not None:
+                    raise DataError(f"{at}: result=err cần verts=- và indices=- (verts={dash(v)}, indices={dash(i)}) "
+                                    f"[tess.result]")
+                if f["units"] > U_PATH or (f["u_full"] is not None and f["u_full"] <= U_PATH):
+                    raise DataError(f"{at}: result=err cần units ≤ U_PATH và u_full `-` hay > U_PATH (units="
+                                    f"{f['units']}, u_full={dash(f['u_full'])}) [tess.units]")
         for c in ACOUNT_CASES:
             if c not in d["acount"]:
                 raise DataError(f"{where}: thiếu acount {c}")
             n, f = d["acount"][c]
             if f["result"] == "ok":
                 if f["weight"] != ACTIVITY_COUNT:
-                    raise DataError(f"{path}:{n}: vòng {r}: acount {c} weight={f['weight']}, cần {ACTIVITY_COUNT}")
+                    raise DataError(f"{path}:{n}: vòng {r}: acount {c} weight={f['weight']}, cần {ACTIVITY_COUNT} "
+                                    f"[acount.weight]")
                 if not TESS_REPS[0] <= f["reps"] <= TESS_REPS[1]:
-                    raise DataError(f"{path}:{n}: vòng {r}: acount {c} reps={f['reps']} ngoài {TESS_REPS}")
+                    raise DataError(f"{path}:{n}: vòng {r}: acount {c} reps={f['reps']} ngoài {TESS_REPS} "
+                                    f"[acount.reps]")
                 if abs(f["ns_per_step"] - f["ns_median"] / f["steps"]) > 0.006:
                     raise DataError(f"{path}:{n}: vòng {r}: acount {c} ns_per_step={f['ns_per_step']} khác "
-                                    f"ns_median/steps = {f['ns_median'] / f['steps']:.4f}")
+                                    f"ns_median/steps = {f['ns_median'] / f['steps']:.4f} [acount.ns_per_step]")
         for s in HIT_SCENES:
             if s not in d["hitv"]:
                 raise DataError(f"{where}: thiếu hitv {s}")
             n, f = d["hitv"][s]
+            at = f"{path}:{n}: vòng {r}: hitv {s}"
+            if f["paths"] != HIT_PATHS[s]:
+                raise DataError(f"{at} paths={f['paths']}, cần {HIT_PATHS[s]} [hitv.paths]")
+            if f["closed_verts"] != HIT_CLOSED[s]:
+                raise DataError(f"{at} closed_verts={dash(f['closed_verts'])}, cần V dạng đóng đăng ký "
+                                f"{dash(HIT_CLOSED[s])} [hitv.closed]")
             if f["bytes"] != 12 * f["verts"] + 4 * f["indices"] + 32 * f["paths"]:
-                raise DataError(f"{path}:{n}: vòng {r}: hitv {s} bytes={f['bytes']} khác 12V+4I+32P = "
-                                f"{12 * f['verts'] + 4 * f['indices'] + 32 * f['paths']}")
+                raise DataError(f"{at} bytes={f['bytes']} khác 12V+4I+32P = "
+                                f"{12 * f['verts'] + 4 * f['indices'] + 32 * f['paths']} [hitv.bytes]")
+            if f["indices"] % 3 or (f["verts"] == 0) != (f["indices"] == 0):
+                raise DataError(f"{at}: verts={f['verts']} indices={f['indices']}: lưới tam giác cần indices chia hết "
+                                f"cho 3 và V = 0 ⇔ I = 0 [hitv.mesh]")
         o["tess"] = {k: f for k, (_, f) in tess.items()}
         o["acount"] = {k: f for k, (_, f) in d["acount"].items()}
         o["hitv"] = {k: f for k, (_, f) in d["hitv"].items()}
@@ -1085,22 +1340,29 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
                 raise DataError(f"{where}: thiếu ip9sum {s}")
             n, summ = d["ip9sum"][s]
             if summ["paths"] != BURSTS[s]:
-                raise DataError(f"{path}:{n}: vòng {r}: ip9sum {s} paths={summ['paths']}, cần {BURSTS[s]}")
-            frames = _frames_of(path, ip9rows.get(s, []), f"vòng {r}: ip9 {s}", (summ["frames"], n), IP9_MAX_FRAMES)
-            for f in frames:
+                raise DataError(f"{path}:{n}: vòng {r}: ip9sum {s} paths={summ['paths']}, cần {BURSTS[s]} "
+                                f"[ip9sum.paths]")
+            frames = _frames_of(path, ip9rows.get(s, []), f"vòng {r}: ip9 {s}", (summ["frames"], n), "ip9.frames",
+                                IP9_MAX_FRAMES)
+            for (fn, f) in ip9rows[s]:
                 if f["bound"] != summ["bound"]:
-                    raise DataError(f"{path}:{n}: vòng {r}: ip9 {s} khung {f['frame']} bound={f['bound']} khác tóm tắt "
-                                    f"{summ['bound']}")
+                    raise DataError(f"{path}:{fn}: vòng {r}: ip9 {s} khung {f['frame']} bound={f['bound']} khác tóm "
+                                    f"tắt {summ['bound']} [ip9.bound_line]")
                 if f["result"] != "ok" and s != REJECT:
-                    raise DataError(f"{path}:{n}: vòng {r}: ip9 {s} khung {f['frame']} result={f['result']}: chỉ B4 "
-                                    f"được lỗi Budget")
+                    raise DataError(f"{path}:{fn}: vòng {r}: ip9 {s} khung {f['frame']} result={f['result']}: chỉ B4 "
+                                    f"được lỗi Budget [ip9.result]")
+                if f["hits"] + f["misses"] > BURSTS[s] or f["deferred"] > f["misses"]:
+                    raise DataError(f"{path}:{fn}: vòng {r}: ip9 {s} khung {f['frame']}: hits={f['hits']} misses="
+                                    f"{f['misses']} deferred={f['deferred']}: cần hits + misses ≤ {BURSTS[s]} path và "
+                                    f"deferred ≤ misses [ip9.counts]")
             if summ["max_units"] != max(f["units"] for f in frames):
                 raise DataError(f"{path}:{n}: vòng {r}: ip9sum {s} max_units={summ['max_units']} khác max của khung "
-                                f"{max(f['units'] for f in frames)}")
+                                f"{max(f['units'] for f in frames)} [ip9sum.max]")
             over = sum(f["units"] > f["bound"] for f in frames)
             if summ["over"] != over:
                 raise DataError(f"{path}:{n}: vòng {r}: ip9sum {s} over={summ['over']} khác số khung vượt cận tính lại "
-                                f"{over}")
+                                f"{over} [ip9sum.over]")
+            check_ip9_bound(path, n, r, s, summ, fix1)
             o["ip9"][s], o["ip9sum"][s] = frames, summ
         out[r] = o
     return out
@@ -1153,7 +1415,19 @@ def rng(st, spec=".1f"):
     return f"{format(med, spec)} [{format(lo, spec)}..{format(hi, spec)}]"
 
 
+class _Diff:
+    """Dấu "lệch giữa các vòng" của `same()` (mục 5 của Codex pathb9-r2): khác `None`, là "không có số" hợp lệ."""
+
+    def __repr__(self):
+        return "≠"
+
+
+DIFF = _Diff()
+
+
 def dash(v):
+    if v is DIFF:
+        return "≠"
     return "-" if v is None else v
 
 
@@ -1168,11 +1442,11 @@ def path_analysis(data, loads):
     keylines = []
 
     def same(label, values):
-        """Giá trị tất định qua mọi vòng; lệch ⇒ ghi lệch, trả `None`."""
+        """Giá trị tất định qua mọi vòng; lệch ⇒ ghi lệch, trả `DIFF` (không bao giờ `None`: `None` là "không có số")."""
         vals = [values(r) for r in order]
         if any(v != vals[0] for v in vals[1:]):
             mismatches.append(label)
-            return None
+            return DIFF
         return vals[0]
 
     def note(row, key, status, n, reason=""):
@@ -1190,31 +1464,35 @@ def path_analysis(data, loads):
             "|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|"]
     hit_status, upload_status = {}, {}
     for scene in HIT_SCENES:
-        probe = same(f"hitv {scene}", lambda r: tuple(sorted(data[r]["hitv"][scene].items())))
-        dbytes = same(f"hit {scene} Δinstance_bytes",
+        probe = same(f"hitv {scene} [hitv.det]", lambda r: tuple(sorted(data[r]["hitv"][scene].items())))
+        dbytes = same(f"hit {scene} Δinstance_bytes [hit.det]",
                       lambda r: data[r]["hit"][scene]["instance_bytes"] - data[r]["hit"]["base"]["instance_bytes"])
-        paths = same(f"hit {scene} paths", lambda r: data[r]["hit"][scene]["paths"])
-        ex_verts = same(f"hit {scene} verts", lambda r: data[r]["hit"][scene]["verts"])
-        dbuf = same(f"hit {scene} Δbuffers",
+        paths = same(f"hit {scene} paths [hit.det]", lambda r: data[r]["hit"][scene]["paths"])
+        ex_verts = same(f"hit {scene} verts [hit.det]", lambda r: data[r]["hit"][scene]["verts"])
+        dbuf = same(f"hit {scene} Δbuffers [hit.det]",
                     lambda r: data[r]["hit"][scene]["buffers"] - data[r]["hit"]["base"]["buffers"])
-        p = dict(probe) if probe is not None else None
+        p = dict(probe) if probe is not DIFF else None
         reasons = []
-        if p is None:
-            reasons.append("probe lệch giữa các vòng")
-        else:
+        if probe is DIFF:
+            reasons.append("probe lệch giữa các vòng [hitv.det]")
+        diffs = [k for k, v in (("Δbyte", dbytes), ("path", paths), ("V", ex_verts), ("Δbuffer", dbuf)) if v is DIFF]
+        if diffs:
+            reasons.append(f"ví dụ lệch giữa các vòng ({', '.join(diffs)}) [hit.det]")
+        if p is not None:
             if not (p["hits"] == p["paths"] and p["misses"] == 0 and p["culled"] == 0 and p["dropped"] == 0):
                 reasons.append(f"probe hits={p['hits']} misses={p['misses']} culled={p['culled']} "
-                               f"dropped={p['dropped']} (cần hits = {p['paths']} path, còn lại 0)")
+                               f"dropped={p['dropped']} (cần hits = {p['paths']} path, còn lại 0) [hitv.cache]")
             if p["verts"] == 0:
                 reasons.append("V = 0")
-            if paths is None or paths != p["paths"]:
-                reasons.append(f"số path của ví dụ {paths} khác probe {p['paths']}")
-            if dbytes is None or not dbytes == p["bytes"] == p["instance_bytes"]:
-                reasons.append(f"Δbyte {dbytes} / 12V+4I+32P {p['bytes']} / byte probe {p['instance_bytes']} không khớp")
+            if paths is not DIFF and paths != p["paths"]:
+                reasons.append(f"số path của ví dụ {paths} khác probe {p['paths']} [hit.bytes]")
+            if dbytes is not DIFF and not dbytes == p["bytes"] == p["instance_bytes"]:
+                reasons.append(f"Δbyte {dbytes} / 12V+4I+32P {p['bytes']} / byte probe {p['instance_bytes']} không khớp "
+                               f"[hit.bytes]")
             if p["closed_verts"] is not None and p["closed_verts"] != p["verts"]:
-                reasons.append(f"V đóng {p['closed_verts']} khác V {p['verts']}")
-            if ex_verts is not None and ex_verts != p["verts"]:
-                reasons.append(f"V của ví dụ {ex_verts} khác probe {p['verts']}")
+                reasons.append(f"V đóng {p['closed_verts']} khác V {p['verts']} [hitv.v_closed]")
+            if ex_verts is not DIFF and ex_verts is not None and ex_verts != p["verts"]:
+                reasons.append(f"V của ví dụ {ex_verts} khác probe {p['verts']} [hitv.v_closed]")
         ok = not reasons
         verts = p["verts"] if p else None
         rows = {"enc": [], "eu": [], "ren": [], "up": [], "upmib": []}
@@ -1225,7 +1503,7 @@ def path_analysis(data, loads):
             if h["upload_p50_ns"] is not None and b["upload_p50_ns"] is not None:
                 up = h["upload_p50_ns"] - b["upload_p50_ns"]
                 rows["up"].append(up / 1000)
-                if dbytes:
+                if dbytes is not DIFF and dbytes:
                     rows["upmib"].append(up / 1000 / (dbytes / 2**20))
             if h["encode_p50_ns"] is None or b["encode_p50_ns"] is None or not verts:
                 continue
@@ -1281,11 +1559,13 @@ def path_analysis(data, loads):
             t = data[r]["tess"][MISS_PROBE[case]]
             if t["result"] == "ok":
                 probe.append(t["ns_median"] / lines)
-        units = same(f"tess {MISS_PROBE[case]} units", lambda r: data[r]["tess"][MISS_PROBE[case]]["units"])
+        units = same(f"tess {MISS_PROBE[case]} units [tess.det]",
+                     lambda r: data[r]["tess"][MISS_PROBE[case]]["units"])
         if rejected and len(rejected) != len(order):
-            mismatches.append(f"miss {case} từ chối ở {len(rejected)}/{len(order)} vòng")
+            mismatches.append(f"miss {case} từ chối ở {len(rejected)}/{len(order)} vòng [miss.det]")
             label = "≠"
-            miss_status[case] = note("miss_stroke_per_segment", case, INSUFFICIENT, len(enc), "từ chối ở một số vòng")
+            miss_status[case] = note("miss_stroke_per_segment", case, INSUFFICIENT, len(enc),
+                                     "từ chối ở một số vòng [miss.det]")
             required.append(case)
         elif rejected:
             label = "có (U_PATH, D-2)" if case in MISS_EXPECTED_REJECT else "có, NGOÀI DỰ KIẾN"
@@ -1318,15 +1598,17 @@ def path_analysis(data, loads):
             "| ca | đoạn | kết quả | units | u đầy đủ | mẫu | ns trung vị | ns/u | ns/u lần chậm nhất | ns/đoạn | trạng thái |",
             "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     ratio_status = {}
+    det_keys = ("segments", "scale", "tol", "result", "verts", "indices", "units", "u_full")
     for case in TESS_CASES:
-        det = same(f"tess {case} result/units/u_full/segments",
-                   lambda r: tuple(data[r]["tess"][case][k] for k in ("result", "units", "u_full", "segments")))
+        det = same(f"tess {case} {'/'.join(det_keys)} [tess.det]",
+                   lambda r: tuple(data[r]["tess"][case][k] for k in det_keys))
         ns = [data[r]["tess"][case]["ns_median"] for r in clean]
         slow = [data[r]["tess"][case]["ns_max"] for r in clean]
-        if det is None:
-            ratios, reason, units, segs, result, u_full = [], "lệch giữa các vòng", None, None, "≠", None
+        if det is DIFF:
+            ratios, reason, units, segs, result, u_full = [], "lệch giữa các vòng [tess.det]", None, None, "≠", None
         else:
-            result, units, u_full, segs = det
+            values = dict(zip(det_keys, det))
+            result, units, u_full, segs = values["result"], values["units"], values["u_full"], values["segments"]
             ratios = [x / units for x in ns] if units else []
             reason = "" if units else "units = 0: không có tỉ số"
         status = key_status(ratios, RATIO_LIMIT) if not reason else INSUFFICIENT
@@ -1343,12 +1625,12 @@ def path_analysis(data, loads):
             "", "| ca | kết quả | bước | A | mẫu | ns/bước | trạng thái |", "|---|---|---:|---:|---:|---:|---|"]
     step_status = {}
     for case in ACOUNT_CASES:
-        det = same(f"acount {case} result/steps/activity",
+        det = same(f"acount {case} result/steps/activity [acount.det]",
                    lambda r: tuple(data[r]["acount"][case].get(k) for k in ("result", "steps", "activity")))
         values = [data[r]["acount"][case]["ns_median"] / data[r]["acount"][case]["steps"] for r in clean
                   if data[r]["acount"][case]["result"] == "ok"]
-        if det is None:
-            status = note("acount", case, INSUFFICIENT, len(values), "lệch giữa các vòng")
+        if det is DIFF:
+            status = note("acount", case, INSUFFICIENT, len(values), "lệch giữa các vòng [acount.det]")
             det = ("≠", None, None)
         elif det[0] != "ok":
             status = note("acount", case, INSUFFICIENT, 0, "prepare lỗi (result=err): không có số")
@@ -1366,23 +1648,32 @@ def path_analysis(data, loads):
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     ip9_status, ip11_status = {}, {}
     for name, paths in BURSTS.items():
-        s9 = same(f"ip9sum {name}", lambda r: tuple(data[r]["ip9sum"][name][k]
-                                                    for k in ("frames", "max_units", "bound", "over")))
-        if s9 is None:
-            ip9_status[name] = note("ip9", name, INSUFFICIENT, len(order), "lệch giữa các vòng")
-            probe_cols = "≠ | ≠ | ≠ | ≠ |"
+        s9 = same(f"ip9sum {name} [ip9sum.det]",
+                  lambda r: tuple(data[r]["ip9sum"][name].get(k)
+                                  for k in ("frames", "max_units", "bound", "over", "sum_caps", "cap1", "cap2")))
+        seq = same(f"ip9 {name} khung [ip9.det]",
+                   lambda r: tuple(tuple(f[k] for k in ("units", "deferred", "misses", "hits", "result"))
+                                   for f in data[r]["ip9"][name]))
+        if s9 is DIFF or seq is DIFF:
+            ip9_status[name] = note("ip9", name, INSUFFICIENT, len(order),
+                                    "lệch giữa các vòng [" + ", ".join(t for t, v in (("ip9sum.det", s9), ("ip9.det", seq))
+                                                                       if v is DIFF) + "]")
         else:
             ip9_status[name] = note("ip9", name, FAIL if s9[3] else PASS, len(order))
-            probe_cols = f"{s9[0]} | {s9[1]} | {s9[2]} | {s9[3]} |"
+        probe_cols = ("≠ | ≠ | ≠ | ≠ |" if s9 is DIFF else f"{s9[0]} | {s9[1]} | {s9[2]} | {s9[3]} |")
         if name not in HEADLESS_BURSTS:
             out.append(f"| {name} | {paths} | — (phần `reject`) | — | — | — | — | — | — | {probe_cols}")
             continue
-        s11 = same(f"bsum {name} đợt 1", lambda r: (data[r]["bsum"][(name, 1)]["frames"],
-                                                    data[r]["bsum"][(name, 1)]["app_requested"]))
-        sdef = same(f"bframe {name} Σ hoãn", lambda r: sum(f["deferred"] for f in data[r]["bframes"][(name, 1)]))
-        sdrop = same(f"bframe {name} Σ bỏ", lambda r: sum(f["dropped"] for f in data[r]["bframes"][(name, 1)]))
-        if s11 is None:
-            ip11_status[name] = note("ip11_frames", name, INSUFFICIENT, len(order), "lệch giữa các vòng")
+        s11 = same(f"bsum {name} đợt 1 [bsum.det]", lambda r: (data[r]["bsum"][(name, 1)]["frames"],
+                                                               data[r]["bsum"][(name, 1)]["app_requested"]))
+        sdef = same(f"bframe {name} Σ hoãn [bframe.det]",
+                    lambda r: sum(f["deferred"] for f in data[r]["bframes"][(name, 1)]))
+        sdrop = same(f"bframe {name} Σ bỏ [bframe.det]",
+                     lambda r: sum(f["dropped"] for f in data[r]["bframes"][(name, 1)]))
+        lagging = [t for t, v in (("bsum.det", s11), ("bframe.det", sdef), ("bframe.det", sdrop)) if v is DIFF]
+        if lagging:
+            ip11_status[name] = note("ip11_frames", name, INSUFFICIENT, len(order),
+                                     f"lệch giữa các vòng [{', '.join(sorted(set(lagging)))}]")
         else:
             bad11 = s11[0] > paths or s11[1] != 0
             ip11_status[name] = note("ip11_frames", name, FAIL if bad11 else PASS, len(order))
@@ -1396,19 +1687,21 @@ def path_analysis(data, loads):
         upload_status[name] = note("create_buffer_init", name,
                                    REPORT if len(mx["upload_ns"]) >= MIN_CLEAN_PATH else INSUFFICIENT,
                                    len(mx["upload_ns"]))
-        frames, asked = s11 if s11 is not None else ("≠", "≠")
-        out.append(f"| {name} | {paths} | {frames} | {asked} | {dash(sdef) if sdef is not None else '≠'} | "
-                   f"{dash(sdrop) if sdrop is not None else '≠'} | {rng(stats(mx['frame_ns']), '.2f')} | "
-                   f"{rng(stats(mx['encode_ns']), '.2f')} | {rng(stats(mx['upload_ns']), '.2f')} | {probe_cols}")
+        frames, asked = s11 if s11 is not DIFF else ("≠", "≠")
+        out.append(f"| {name} | {paths} | {frames} | {asked} | {dash(sdef)} | {dash(sdrop)} | "
+                   f"{rng(stats(mx['frame_ns']), '.2f')} | {rng(stats(mx['encode_ns']), '.2f')} | "
+                   f"{rng(stats(mx['upload_ns']), '.2f')} | {probe_cols}")
+    # Một kịch bản KHÔNG ĐẠT rõ thắng kịch bản lệch (row_verdict).
     verdicts["ip9"] = row_verdict(ip9_status, list(BURSTS))
     verdicts["ip11_frames"] = row_verdict(ip11_status, HEADLESS_BURSTS)
     keys = HIT_SCENES + HEADLESS_BURSTS
     verdicts["create_buffer_init"] = REPORT if all(upload_status[k] == REPORT for k in keys) else INSUFFICIENT
 
     # B4 ở offscreen: mỗi khung một list mới, path bị trần chặn ⇒ khung `Err(Budget)`; báo số, không ngưỡng.
-    rj = same(f"reject {REJECT}", lambda r: tuple(data[r]["reject"][k]
-                                                  for k in ("paths", "frames", "errors", "budget_errors", "dropped")))
-    if rj is None:
+    rj = same(f"reject {REJECT} [reject.det]", lambda r: tuple(data[r]["reject"][k]
+                                                               for k in ("paths", "frames", "errors", "budget_errors",
+                                                                         "dropped")))
+    if rj is DIFF:
         all_dropped = "≠"
         rj = ("≠",) * 5
     else:
@@ -1418,7 +1711,7 @@ def path_analysis(data, loads):
     out += ["", f"`reject` ({REJECT}, offscreen, mỗi khung {rj[0]} path mới): {rj[1]} khung, khung lỗi {rj[2]} (lỗi Budget "
             f"{rj[3]}), path bị bỏ {rj[4]}, mọi path bị bỏ ở mọi khung, chỉ lỗi Budget: {all_dropped}; p50 `encode_ns` ms "
             f"{rng(stats(rj_enc), '.3f')}; p50 `render` ms {rng(stats(rj_ren), '.3f')}."]
-    out += ["", "## Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix1)", ""] + keylines
+    out += ["", "## Trạng thái từng khoá (bảng đầy đủ của parser, b9 fix2)", ""] + keylines
     out += ["", "## Kết luận một lượt (quy tắc đăng ký b9)", "", "| hàng | ngưỡng | kết luận |", "|---|---|---|"]
     limits = {"hit_cpu_per_vertex": "≤ 100 ns/đỉnh (0,1 µs), mọi cảnh H1..H3",
               "miss_stroke_per_segment": "≤ 2.000 ns/đoạn, mọi ca không bị từ chối như dự kiến",
@@ -1435,16 +1728,25 @@ def path_analysis(data, loads):
     return out, verdicts, len(mismatches)
 
 
-def load_path(path, rounds_wanted, check_order=True):
-    rounds, snaps, clk, eof = parse_path(path)
-    data = validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order)
+def load_path(path, rounds_wanted, check_order=True, fix1=False):
+    """Đọc, kiểm (mọi ô E, kể cả 7.1 "Máy") một log `path`. Trả `(dữ liệu, tải từng vòng)`."""
+    rounds, snaps, clk, eof = parse_path(path, SCHEMA_FIX1 if fix1 else SCHEMA)
+    data = validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order, fix1)
+    machine_check(path, snaps)
     loads = {r: round_load(snaps[r], clk[0]) for r in range(rounds_wanted)}
     return data, loads
 
 
-def path_report(path, rounds_wanted):
+FIX1_NOTE = ("Đọc theo dạng log của kit b9 fix1 (`--fix1-log`): `ip9sum` không có cap1, cap2 nên cận I-P9 chỉ kiểm theo "
+             "khoảng suy từ `sum_caps`; probe fix1 lấy phần tử giữa trên khi số lần lặp chẵn và không kiểm các lần lặp "
+             "cùng kết quả (mục 4, 8 của Codex pathb9-r2).")
+
+
+def path_report(path, rounds_wanted, fix1=False):
     """Báo cáo một lượt `path`. Mã 0, hay 1 khi số tất định khác nhau giữa các vòng."""
-    data, loads = load_path(path, rounds_wanted)
+    data, loads = load_path(path, rounds_wanted, fix1=fix1)
+    if fix1:
+        print(FIX1_NOTE + "\n")
     print_load_table(loads, list(range(rounds_wanted)))
     print()
     lines, _, bad = path_analysis(data, loads)
@@ -1452,10 +1754,16 @@ def path_report(path, rounds_wanted):
     return 1 if bad else 0
 
 
-def path_verdict_report(paths, rounds_wanted, check_order=True):
-    """Hai lượt `path`: báo cáo từng lượt rồi kết luận theo hàng (`combine`). Mã: lớn nhất của các lượt."""
-    loaded_runs = [load_path(p, rounds_wanted, check_order) for p in paths]
+def path_verdict_report(paths, rounds_wanted, check_order=True, fix1=False):
+    """Hai lượt `path`: báo cáo từng lượt rồi kết luận theo hàng (`combine`). Mã: lớn nhất của các lượt. Chỉ với số
+    vòng đăng ký (`PATH_ROUNDS`)."""
+    if rounds_wanted != PATH_ROUNDS:
+        raise DataError(f"{paths[0]}:1: kết luận hai lượt `path` cần {PATH_ROUNDS} vòng (7.1), --rounds là "
+                        f"{rounds_wanted} [run.registered_rounds]")
+    loaded_runs = [load_path(p, rounds_wanted, check_order, fix1) for p in paths]
     per_run, codes = [], []
+    if fix1:
+        print(FIX1_NOTE + "\n")
     for k, (path, (data, loads)) in enumerate(zip(paths, loaded_runs), 1):
         print(f"# Lượt path {k}: {path}\n")
         print_load_table(loads, list(range(rounds_wanted)))
@@ -1482,7 +1790,8 @@ def main(argv):
     args = argv[1:]
     usage = ("dùng: parse.py <bench.log> --rounds N [--rows] | parse.py --verdict <lượt1.log> <lượt2.log> --rounds N"
              " | parse.py --verdict-one <lượt.log> --rounds N | parse.py --gauge <gauge.log> --rounds N"
-             " | parse.py --path <path.log> --rounds N | parse.py --path-verdict <p1.log> <p2.log> --rounds N")
+             " | parse.py --path <path.log> --rounds N [--fix1-log]"
+             " | parse.py --path-verdict <p1.log> <p2.log> --rounds 5 [--fix1-log]")
     if "--rounds" not in args:
         print(usage, file=sys.stderr)
         return 2
@@ -1497,7 +1806,11 @@ def main(argv):
         print(usage, file=sys.stderr)
         return 2
     rows = "--rows" in rest
-    rest = [a for a in rest if a != "--rows"]
+    fix1 = "--fix1-log" in rest
+    rest = [a for a in rest if a not in ("--rows", "--fix1-log")]
+    if fix1 and rest[:1] not in (["--path"], ["--path-verdict"]):
+        print(usage, file=sys.stderr)
+        return 2
     try:
         if rest[:1] == ["--verdict"]:
             if len(rest) != 1 + RUNS:
@@ -1518,12 +1831,12 @@ def main(argv):
             if len(rest) != 2:
                 print(usage, file=sys.stderr)
                 return 2
-            return path_report(rest[1], rounds_wanted)
+            return path_report(rest[1], rounds_wanted, fix1=fix1)
         if rest[:1] == ["--path-verdict"]:
             if len(rest) != 1 + RUNS:
                 print(usage, file=sys.stderr)
                 return 2
-            return path_verdict_report(rest[1:], rounds_wanted)
+            return path_verdict_report(rest[1:], rounds_wanted, fix1=fix1)
         if len(rest) != 1 or rest[0].startswith("--"):
             print(usage, file=sys.stderr)
             return 2
