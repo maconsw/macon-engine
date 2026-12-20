@@ -37,10 +37,11 @@ INSTANCE_BYTES = 4  # mới (3.1): chỉ số bản ghi `u32` mỗi path, buffer
 B9_CHART_FILL_10K = {"segments": 10_004, "steps": 10_003, "A": 12_458_507, "u_full": 92_679_328}
 B9_CHART_FILL_1K = {"segments": 1_004, "steps": 1_003, "A": 121_454, "u_full": 1_405_957}
 B9_BEZ_FILL_1K_S1 = {"segments": 1_004, "steps": 51_053, "A": 6_956_529, "u_full": 68_770_982}
-B9_HIT_SCENES = {  # cảnh, số path, V, I (khung trúng cache)
-    "H1": (100, 6_400, 18_600),
-    "H2": (1, 10_000, 21_510),
-    "H3": (1, 22_754, 61_206),
+B9_HIT_SCENES = {  # cảnh: số path, V, I (khung trúng cache), path đứng riêng trong lượt (3.1, Q-F6)
+    "H1": (100, 6_400, 18_600, False),  # 100 path liên tiếp cùng clip: một lượt, mã hoá như `main`
+    "H2": (1, 10_000, 21_510, True),
+    "H3": (1, 22_754, 61_206, True),
+    "H4": (100, 6_400, 18_600, True),  # cảnh mới của f0: H1 xen hình chữ nhật, mỗi path đứng riêng (phần path)
 }
 
 
@@ -145,25 +146,34 @@ def part_a1(out):
 def part_a2(out):
     out.append("## A.2 Byte tải lên và buffer tạo mỗi khung trúng cache (P path, V đỉnh, I chỉ số)")
     res = {}
-    for name, (p, v, i) in B9_HIT_SCENES.items():
+    for name, (p, v, i, lone) in B9_HIT_SCENES.items():
         today = VERTEX_BYTES * v + INDEX_BYTES * i + RECORD_BYTES * p
-        # Bố cục mới, không thường trú: NDC 8 B mỗi đỉnh, chỉ số thô, bản ghi 32 B trong buffer paint, chỉ số bản ghi 4 B
-        # mỗi path trong buffer `step_mode: Instance` của lớp.
+        if not lone:
+            # Lượt nhiều path (Q-F6: một lời gọi mỗi lượt): mã hoá như `main`, không thường trú.
+            res[name] = (today, today, 0, today, lone)
+            out.append(f"- {name}: hôm nay {today:,} B/khung (+2 buffer path mỗi lớp); lượt nhiều path: như main, "
+                       f"{today:,} B/khung (1.000×), không thường trú")
+            continue
+        # Path đứng riêng, bố cục mới, không thường trú: NDC 8 B mỗi đỉnh, chỉ số thô, bản ghi 32 B trong buffer paint,
+        # chỉ số bản ghi 4 B mỗi path trong buffer `step_mode: Instance` của lớp.
         layout = 8 * v + INDEX_BYTES * i + (RECORD_BYTES + INSTANCE_BYTES) * p
         resident_once = 8 * v + INDEX_BYTES * i  # thường trú: tải một lần lúc nâng lên
         resident_frame = (RECORD_BYTES + INSTANCE_BYTES) * p  # mỗi khung: bản ghi + chỉ số bản ghi
-        res[name] = (today, layout, resident_once, resident_frame)
+        res[name] = (today, layout, resident_once, resident_frame, lone)
         out.append(
-            f"- {name}: hôm nay {today:,} B/khung (+2 buffer path mỗi lớp); bố cục mới không thường trú {layout:,} B/khung "
+            f"- {name}: hôm nay {today:,} B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú {layout:,} B/khung "
             f"({layout / today:.3f}×, +3 buffer path mỗi lớp); thường trú: {resident_once:,} B một lần, rồi "
             f"{resident_frame:,} B/khung ({resident_frame / today:.5f}×, +1 buffer path mỗi lớp)")
     k = 600  # 10 s ở 60 Hz
-    for name, (today, layout, once, frame) in res.items():
-        out.append(f"- {name}, {k} khung tĩnh: hôm nay {today * k:,} B; thường trú {once + frame * k:,} B; cuộn (offset đổi "
-                   f"mỗi khung, không nâng lên): {layout * k:,} B")
+    for name, (today, layout, once, frame, lone) in res.items():
+        if lone:
+            out.append(f"- {name}, {k} khung tĩnh: hôm nay {today * k:,} B; thường trú {once + frame * k:,} B; cuộn "
+                       f"(offset đổi mỗi khung, không nâng lên): {layout * k:,} B")
+    held_23 = res["H2"][2] + res["H3"][2]
     held = sum(r[2] for r in res.values())
-    out.append(f"- byte GPU thường trú của cả ba cảnh cùng lúc: {held:,} B ({held / 2**20:.2f} MiB)")
-    return res
+    out.append(f"- byte GPU thường trú, H2 và H3 cùng lúc: {held_23:,} B ({held_23 / 2**20:.2f} MiB); "
+               f"thêm H4: {held:,} B ({held / 2**20:.2f} MiB)")
+    return res, held_23, held
 
 
 def part_a3(out):
@@ -189,7 +199,7 @@ def main():
     check = "--check" in sys.argv[1:]
     out = []
     rows, best, floor = part_a1(out)
-    res = part_a2(out)
+    res, held_23, held = part_a2(out)
     table, worst = part_a3(out)
     print("\n".join(out))
     if check:
@@ -202,7 +212,9 @@ def main():
         ok &= best is not None and best >= 20_000
         ok &= rows[-1][6] == 7_240_282
         ok &= floor > U_PATH
-        ok &= all(r[3] < r[0] for r in res.values())
+        ok &= all(r[3] < r[0] for r in res.values() if r[4])  # đứng riêng, thường trú: ít byte mỗi khung hơn hôm nay
+        ok &= all(r[1] == r[0] for r in res.values() if not r[4])  # lượt nhiều path: đúng như hôm nay
+        ok &= (held_23, held) == (592_896, 718_496)
         print("MODEL_CHECK=" + ("OK" if ok else "FAIL"))
         sys.exit(0 if ok else 1)
 
