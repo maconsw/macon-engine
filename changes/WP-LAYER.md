@@ -1027,7 +1027,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
 | **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc **và** bộ đếm có sẵn của từng ca (6.3: bản thăm dò ghi `<ca>.stats`; bản vá thăm dò lưu nguyên văn trong mục 10 để b4 commit đúng nó). (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
-| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_counterexample_k50` (ba ca cố định `ε_q = EPS_Q_HIST = 0,4`), `interval_monotone_in_eps` (`ε_q` hiệu chuẩn), `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3: 34 loại pixel và duyệt toàn ảnh), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
+| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_counterexample_k50` (ba ca cố định `ε_q = EPS_Q_HIST = 0,4`), `interval_monotone_in_eps` (`ε_q` hiệu chuẩn), `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3: 34 loại pixel và duyệt toàn ảnh), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1: hộp mã bằng quét dày, đoạn `M` ở lần ghi trung gian chứa quét dày), `layer_cpu_goldens_match_stored_images` (thêm ở b1: PNG đã lưu, alpha thẳng 6.2) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, `layer_count` (3.3), nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ trừ các ca lỗi của `with_effects` (bộ lọc nội dung, `Backdrop`, `Refraction`: hoãn sang WP-BLUR cùng API, Q-L3; các ca độ sâu lớp, clip, segment, viewport và stack ở đây) (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION`, `layer_count_tracks_push_and_limit` (`push`, viewport gán thẳng, `limit_content`), `layer_count_saturates_shared_arc` (3.3) | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
 | **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
@@ -1081,9 +1081,10 @@ trong `ε_q` của điểm hoà (`ε_q = 0,4`, giá trị đo của kênh màu �
 ca `ideal_deviation_counterexample_*` dưới, chúng chỉ đúng khi `ε_q ≤ 0,41`), và `EPS_Q` hiệu chuẩn (b0; tới lúc đó
 0,4) cho mọi cổng (G-L2, G-L3) và số đo.
 
-- **Mô hình khoảng:** mỗi lần ghi trung gian (target lớp) có tập mã có thể (một hoặc hai mã); khoảng đầu ra `[lo, hi]` là
-  min/max trên mọi tổ hợp, đầu ra làm tròn đúng. 20.000 ca màu, alpha, opacity, nền ngẫu nhiên (1–3 hình): bề rộng p50 1,
-  p90 2, p99 3, lớn nhất 5 mã; 16,8 % ca bề rộng 0; 0,03 % ca bề rộng > 3 (tính).
+- **Mô hình khoảng:** mỗi lần ghi trung gian (target lớp) có tập mã có thể (một hoặc hai mã mỗi kênh; với đoạn `M` của
+  mặt nạ: bao theo kênh, dưới); khoảng đầu ra `[lo, hi]` là min/max trên mọi tổ hợp, đầu ra làm tròn đúng. 20.000 ca
+  màu, alpha, opacity, nền ngẫu nhiên (1–3 hình): bề rộng p50 1, p90 2, p99 3, lớn nhất 5 mã; 16,8 % ca bề rộng 0;
+  0,03 % ca bề rộng > 3 (tính).
 - **Cảnh thiết kế** (nội dung đục, màu là mã sRGB nguyên, `o = 0,5`): bề rộng 0 ở cả ba nền trắng, tối 0,1, trong suốt.
   Vùng chồng của nhóm khác hẳn vùng chồng khi opacity từng hình, ví dụ nền trắng: nhóm `[189, 191, 230, 255]`, từng hình
   `[176–177, 143–144, 194–195, 255]`, lệch tới 48 mã (tính).
@@ -1102,16 +1103,32 @@ Cổng:
   - mặt nạ hình: `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`; `ε_M` = sai số lớn nhất của cùng công thức SDF tính `f32` trên CPU so
     `f64`, quét dày dải mép, nhân 2 cho `sqrt`/`length` của WGSL không bắt buộc làm tròn đúng; chốt và ghi ở b5
     **trước** khi chạy test GPU có hình.
-  Mỗi bước của mô hình (ghép `over`, nhân `o`, nhân `M`, làm tròn) đơn điệu theo **từng** tham số đầu vào khi giữ các
-  tham số khác (màu nội dung tăng, alpha nội dung giảm kênh màu và tăng kênh alpha, `M` tuyến tính), nên khoảng đầu ra là
-  min/max trên mọi tổ hợp đầu mút của các tập; b1 kiểm bằng quét dày so với lấy mút
-  (`interval_endpoints_match_dense_sweep`).
+  Cách lấy khoảng đầu ra tuỳ **dạng** tập (b1 sửa; bản trước cho rằng đầu mút của mọi tập là đủ, kể cả `M`: sai):
+  - Tập là **tích theo kênh** (hộp mã gradient `sample ± 3`, hộp trạng thái `T_d ± 1`, giá trị đơn): mỗi bước (ghép
+    `over`, nhân `o`, làm tròn) đơn điệu theo **từng** mã đầu vào khi giữ các mã khác (màu nội dung tăng, alpha nội dung
+    giảm kênh màu và tăng kênh alpha), nên min/max trên các đỉnh của hộp là đủ.
+  - Mặt nạ `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`: đầu mút **không** đủ. `M` là một số vô hướng nhân **cả** bốn kênh của nội
+    dung khi ghép (`C' = M · C`, 3.7). Khi lớp có mặt nạ ghép vào target của một lớp khác (lần ghi **trung gian**),
+    `M` đẩy cả mã màu lẫn mã alpha của bộ đệm đó; ở lần ghép sau, màu của bộ đệm cộng vào đầu ra còn alpha của nó che
+    nền (ngược chiều), và hai kênh làm tròn lệch bậc nhau, nên cực trị của đầu ra có thể ở **giữa** đoạn. Phản ví dụ (b1, quét dày): lớp con có mặt nạ (đoạn `M`) ghép vào target của lớp cha: hai đầu mút của `M` cho
+    kênh G tối đa 175, một `M` ở giữa đoạn cho 176.
+  - Mô hình (`graphics/layer_ref.rs`, `step`): xét `M` **liên tục** trong mỗi lần ghi. Giá trị tuyến tính mỗi kênh bậc
+    nhất theo `M`, nên giá trị trước làm tròn (sau mã hoá sRGB) đơn điệu theo `M`; mỗi kênh lấy mọi mã từ mã thấp nhất
+    tới mã cao nhất được phép ở hai đầu, gồm mã kề của `ε_q` (**bao theo từng kênh**), rồi tổ hợp các kênh như mọi lần
+    ghi trung gian. Bao chứa mọi `M` của đoạn (an toàn, có thể rộng hơn thật). `M` một giá trị thì bao trùng mô hình
+    cũ, nên mọi số của 6.1, 6.2, phụ lục A và golden không đổi. Lần ghi **cuối** vào gốc làm tròn đúng, mỗi kênh đơn
+    điệu theo `M`, nên hai đầu đoạn đủ và bằng quét dày.
+  - Test b1 `interval_endpoints_match_dense_sweep` (tên giữ từ bản trước; nghĩa nay: mô hình so với quét dày), 360 ca:
+    hộp mã với đoạn `M` ở lần ghi cuối (gradient, `T_d ± 1`) và lồng với `M` con một giá trị: mô hình **bằng** quét
+    dày (mọi mã của hộp; 11 giá trị rời của `M`, ca lồng một giá trị) ở 360/360 ca; lồng với đoạn `M` con (lần ghi
+    trung gian): mô hình **chứa** quét dày 13 giá trị ở 120/120 ca, 22 ca rộng hơn (số in của test, báo cáo b1).
   Pixel có nhiều loại lá chồng (trong một lớp hay qua nhiều tầng lớp) lan tập đầu vào của **mọi** lá phủ nó qua cùng mô
   hình; không chọn một loại "trội". Ngoại lệ duy nhất là pixel glyph của lớp có chữ: `T_d` đã gồm mọi lá của lớp đó, nên
   tập `T_d ± 1` thay chuỗi lá của lớp đó (không lan thêm), còn các tầng lớp cha vẫn lan như thường.
 - **G-L1 (golden, X5):** pixel golden ngoài dải mặt nạ có bề rộng 0 ở mô hình. `|GPU − ref| ≤ 3/255` mỗi kênh (cổng của
   kế hoạch FX); kỳ vọng ≤ 1. Pixel dải mặt nạ có bề rộng do `ε_M` (không có lần ghi trung gian: nội dung đục mã nguyên,
-  mặt nạ tính trong shader); b5 báo bề rộng lớn nhất ở dải; G-L1 so với khoảng đó nới 3 mã.
+  mặt nạ tính trong shader, `M` chỉ ở lần ghi cuối nên hai đầu đoạn đủ); b5 báo bề rộng lớn nhất ở dải; G-L1 so với
+  khoảng đó nới 3 mã.
 - **G-L2 (mọi test GPU có oracle là mô hình CPU `layer_ref`, một cổng):** mọi pixel `GPU ∈ [lo − 1, hi + 1]` (1 cho làm tròn của đầu ra), `[lo, hi]` tính với
   tập đầu vào ở trên, không ngoại lệ, không cổng ±3 riêng cho gradient. Báo bề rộng lớn nhất và tỉ lệ pixel bề rộng > 3,
   riêng theo loại lá.
