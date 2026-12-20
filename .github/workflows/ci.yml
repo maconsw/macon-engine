@@ -41,6 +41,7 @@ jobs:
       - run: rustup show
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p macon-engine --target wasm32-unknown-unknown --locked
+      - run: cargo check -p macon-engine --tests --target wasm32-unknown-unknown --locked
 
   deny:
     name: cargo-deny
