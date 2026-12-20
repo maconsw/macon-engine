@@ -589,7 +589,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
 - Lớp con của lớp lùi vẫn có thể có target (quyết định riêng cho từng lớp theo 3.4).
 - Hệ số `alpha_scale` = 1 ở mọi khung không lùi. I-L1 bắt buộc: nhân với 1,0 phải cho **cùng byte** (phép nhân `f32`
   với 1,0 là chính xác; test A/B kiểm).
-- **Test lùi trước khi công khai** (oracle từng byte, không cần mô hình khoảng): với `o = 0,5` (lũy thừa của 2), nhân
+- **Test lùi trước khi công khai** (oracle từng byte so ảnh GPU vẽ thẳng; **không** chạy G-L2, xem danh sách ở 6.1): với `o = 0,5` (lũy thừa của 2), nhân
   `alpha_scale` và tự nhân alpha của từng màu với 0,5 cho cùng số `f32` (nhân với lũy thừa của 2 là chính xác, và giao
   hoán chính xác với nội suy tuyến tính của stop gradient khi không có số dưới chuẩn).
   - **Vì sao không ép bằng ngân sách tính tay khi pool có mục rảnh.** Thang 3.8 bước 1 thả attachment rảnh, viewport rảnh
@@ -851,7 +851,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 | I-L1 | Khung **không** có lớp: ảnh từng byte và mọi bộ đếm có sẵn bằng `main`; bộ đếm mới bằng 0/`None`/`false` | A/B 82/82 (6.3) |
 | I-L2 | Lớp làm phẳng: ảnh bằng cùng nội dung đặt thẳng (từng byte), `targets_created`, `passes` không đổi | A/B cảnh cặp (6.3) |
 | I-L3 | Lớp rơi vào D-L L1, L2, L3 hoặc L6: ảnh bằng cảnh không có lớp, không target, `layers_culled` đúng. Ước lượng chữ không bao giờ tự nó gây cull (D-L không dùng `V_t` để cull); lớp `F` (L4) không bao giờ bị cull theo mực | `layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_inside_clip_ink_outside_culled` (b4) |
-| I-L4 | Lớp lùi: ảnh bằng tham chiếu CPU của phương án lùi, khung `Ok`, offscreen `Ok`, `effects_skipped` đúng, `over_budget` không đổi | X4 hàng `Layer` (b7) |
+| I-L4 | Lớp lùi: ảnh bằng tham chiếu CPU của phương án lùi (G-L2 với đầu vào lùi của 6.1), khung `Ok`, offscreen `Ok`, `effects_skipped` đúng, `over_budget` không đổi | X4 hàng `Layer` (b7) |
 | I-L5 | Pixel đổi do lớp `L` nằm trong **biên kết quả** `Out(L)` = cột "Lá damage" của D-L: `V` (L7), `V'` (L9), `ink ∩ S ∩ K` (L4, L5, L8, L10), ∅ (L1–L3, L6); mọi `Out(L) ⊆ K ∩ D`. Bản trước ghi "ngoài `V`": sai khi `V = ∅` mà lớp dựng lại thành target `V'` (L9, `layer_text_estimate_outside_clip_not_culled`; review r4) | oracle biên (6.4) |
 | I-L6a | Đại lượng logic, không phụ thuộc pool: tập lớp có target và cỡ của chúng, `layers`, `passes`, `transient_peak_bytes` (từ `Lifetimes` của kế hoạch) bằng mô hình CPU của cây | 6.4 CPU (b3), 6.4 GPU (iii) |
 | I-L6b | `targets_created` (tạo mới) = Σ theo mô tả `max(0, cần(desc) − rảnh(desc))`, với `rảnh` = ô rảnh của pool đầu khung cùng mô tả **bất kể loại** (`book.rs:524-538` lọc theo `desc`, không theo `kind`: ô viewport rảnh cùng cỡ dùng được cho lớp), khi không bước thang nào thả ô giữa khung (ngân sách rộng). Pool rỗng ⇒ bằng số target logic | `layer_target_reuse_frames` (3.8), 6.4 GPU (iii) |
@@ -958,13 +958,25 @@ Cổng:
 - **G-L1 (golden, X5):** pixel golden ngoài dải mặt nạ có bề rộng 0 ở mô hình. `|GPU − ref| ≤ 3/255` mỗi kênh (cổng của
   kế hoạch FX); kỳ vọng ≤ 1. Pixel dải mặt nạ có bề rộng do `ε_M` (không có lần ghi trung gian: nội dung đục mã nguyên,
   mặt nạ tính trong shader); b5 báo bề rộng lớn nhất ở dải; G-L1 so với khoảng đó nới 3 mã.
-- **G-L2 (mọi test GPU, một cổng):** mọi pixel `GPU ∈ [lo − 1, hi + 1]` (1 cho làm tròn của đầu ra), `[lo, hi]` tính với
+- **G-L2 (mọi test GPU có oracle là mô hình CPU `layer_ref`, một cổng):** mọi pixel `GPU ∈ [lo − 1, hi + 1]` (1 cho làm tròn của đầu ra), `[lo, hi]` tính với
   tập đầu vào ở trên, không ngoại lệ, không cổng ±3 riêng cho gradient. Báo bề rộng lớn nhất và tỉ lệ pixel bề rộng > 3,
   riêng theo loại lá.
 - **Thứ tự áp cổng:** không cổng nào thay cổng nào; pixel phải qua **mọi** cổng áp cho nó. Golden: G-L2 và G-L1 (ngoài dải
   mặt nạ G-L2 chặt hơn: bề rộng 0 cho `[ref − 1, ref + 1]`; G-L1 vẫn chạy để báo số theo cổng của kế hoạch FX). Test GPU
-  khác: G-L2, cộng oracle riêng của test (từng byte ở 3.10, I-L5, bộ đếm). G-L3 là test CPU ở b1, chạy trước mọi test
-  GPU; trượt G-L3 thì mô hình sai và mọi kết quả G-L2 không có giá trị.
+  khác có oracle CPU: G-L2, cộng oracle riêng của test (I-L5, bộ đếm). G-L3 là test CPU ở b1, chạy trước mọi test GPU;
+  trượt G-L3 thì mô hình sai và mọi kết quả G-L2 không có giá trị.
+- **Test có oracle từng byte không chạy G-L2** (layerplan-fix4, review r4: 3.10 và G-L2 trước đây chỉ dẫn khác nhau).
+  Oracle là phép so từng byte với một ảnh GPU tham chiếu vẽ thẳng, không qua target lớp; nó chặt hơn khoảng, nên thêm
+  G-L2 không bắt thêm lỗi nào mà phải mô hình hoá thêm đường lùi từng lá. Danh sách đóng: test lùi của 3.10
+  (`fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`,
+  `fallback_shape_scissors_bbox`, `fallback_b6_viewport_and_child_scaled`, `layer_b4_skips_nested_content`), I-L2
+  (`layer_flatten_matches_direct`, `layer_text_estimate_outside_clip_flattened`, cặp cảnh 6.3), I-L3 (ảnh bằng cảnh không
+  lớp), `layer_texel_edges_exact`, `layer_parent_four_samples_equal_one`, P == F == D và ảnh retained = ảnh D (b8, R-D).
+  Các test này vẫn chạy I-L5 và bộ đếm. Test khác (gồm X4 hàng `Layer` ở b7, có oracle CPU theo ADR X4) chạy G-L2.
+- **Đầu vào mô hình khi lùi (X4 b7, b11).** Lá của lớp lùi vào mô hình với màu premultiplied nhân hệ số `alpha_scale`
+  (tích opacity các lớp lùi trên đường, 3.10) và ghi thẳng vào bộ đệm của target gần nhất trên đường (gốc, viewport hay
+  lớp có target): lớp lùi không có lần ghi trung gian riêng. Lớp con có target của lớp lùi có lần ghi trung gian như
+  thường và ghép với `o_con · a` (3.10). Tập đầu vào theo loại lá (ở trên) áp cho giá trị trước khi nhân hệ số.
 - **Lý tưởng `f64` là số đo, không là cổng (layerplan-fix4).** *`f64` lý tưởng* = mọi phép tính trong `f64`, **không**
   lượng tử hoá trung gian: nội dung lớp hợp trong tuyến tính premultiplied `f64`, không làm tròn 8 bit của target lớp;
   nền `B` là mã đã lưu (nền thật là target 8 bit); chỉ đầu ra làm tròn **một** lần, `floor(255 · enc(x) + 0,5)` (alpha
