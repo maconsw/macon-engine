@@ -5,6 +5,7 @@
 //! Chạy `cargo test -p macon-engine --lib layer_ref -- --nocapture` để thấy số đo.
 
 use super::*;
+use crate::graphics::golden_cpu;
 
 /// Sai số cho phép khi so hai dạng của một công thức `f64`.
 const TOL: f64 = 1e-12;
@@ -904,6 +905,14 @@ fn design_scenes_interval_equals_ideal() {
             class.name
         );
         println!("  {}: {n} pixel", class.name);
+    }
+}
+
+#[test]
+fn layer_cpu_goldens_match_stored_images() {
+    for (scene, scale, name) in GOLDENS {
+        let (w, h, rgba) = render_golden(scene, scale);
+        golden_cpu::check(name, w, h, &rgba, 0);
     }
 }
 
