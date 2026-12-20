@@ -68,8 +68,8 @@ use super::path::{
     write_mesh,
 };
 use super::plan::{
-    DeclareError, FramePlan, LayerIndex, Load, PassGroup, PassWork, PlanEnv, PlanError, PlanPath,
-    PlanStep, Store, TargetId, TargetRef,
+    DeclareError, FramePlan, LayerIndex, Load, NodeKind, PassGroup, PassWork, PlanEnv, PlanError,
+    PlanPath, PlanStep, Store, TargetId, TargetRef, TreeNode, tree_parents,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
@@ -375,13 +375,16 @@ struct BuiltLayer {
     plan: BatchPlan,
 }
 
-/// Viewport đã dựng, chờ encode trong encoder của khung: lớp nội dung, ô của pool (pin tới hết khung), cỡ
-/// texture và nền xoá.
+/// Nút có target đã dựng (viewport; lớp từ WP-LAYER b4), chờ encode trong encoder của khung: lớp nội dung, ô của pool
+/// (pin tới hết khung), cỡ texture, nền xoá, loại và số con trực tiếp. Các nút của khung trải theo thứ tự hậu tố
+/// (`plan::TreeNode`, WP-LAYER 3.5): `children` nút đứng ngay trước (cùng cây con của chúng) là con của nút này.
 struct ChildLayer {
     built: BuiltLayer,
     slot: PoolSlot,
     size: (u32, u32),
     clear: Color,
+    kind: NodeKind,
+    children: u32,
 }
 
 /// Attachment nhiều mẫu của MỘT cỡ trong khung, mọi pass cùng cỡ dùng chung (WP-MSAA 3.3): mô tả và ô của pool, pin tới hết
@@ -917,8 +920,11 @@ impl Gpu {
         });
         match child {
             Some(child) => {
+                // Cả cây con của nút bị bỏ theo (`FramePlan::tree`); chỉ viewport đếm `viewports_skipped`.
                 skipped[child] = true;
-                self.acct.diagnostics.viewports_skipped += 1;
+                if children[child].kind == NodeKind::Viewport {
+                    self.acct.diagnostics.viewports_skipped += 1;
+                }
             }
             None => decision = Decision::direct(DirectReason::Disabled),
         }
@@ -939,9 +945,11 @@ impl Gpu {
             Ok(peak) => self.note_transient_peak(peak),
             Err(error) => {
                 debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
-                for skip in skipped.iter_mut().filter(|skip| !**skip) {
+                for (skip, child) in skipped.iter_mut().zip(children) {
+                    if !*skip && child.kind == NodeKind::Viewport {
+                        self.acct.diagnostics.viewports_skipped += 1;
+                    }
                     *skip = true;
-                    self.acct.diagnostics.viewports_skipped += 1;
                 }
                 decision = Decision::direct(DirectReason::Disabled);
                 // Kế hoạch không viewport, 1 mẫu: không có target tạm, đỉnh 0.
@@ -976,13 +984,14 @@ impl Gpu {
         self.msaa_layers.clone()
     }
 
-    /// Kế hoạch của khung (3.3): pass của từng viewport chưa bị bỏ, theo thứ tự dựng (con trước cha), rồi pass
-    /// của lớp chính theo `path`. Pass xin nhiều mẫu (`Gpu::msaa_layers`) vẽ vào attachment cùng cỡ trong `attachments` (tăng
+    /// Kế hoạch của khung (3.3): pass của từng nút có target chưa bị bỏ (viewport; lớp từ WP-LAYER b4), theo cây hậu
+    /// tố của `children` (`FramePlan::tree`, WP-LAYER 3.5: con trước cha, cha lấy mẫu target của con), rồi pass của lớp
+    /// chính theo `path`. Pass xin nhiều mẫu (`Gpu::msaa_layers`) vẽ vào attachment cùng cỡ trong `attachments` (tăng
     /// dần theo cỡ; rỗng: cả khung 1 mẫu; pass không xin nhiều mẫu vẽ thẳng 1 mẫu) rồi resolve vào đích thật của nó: texture viewport, đích của khung (D) hay `R` (F). Attachment khai ở pass đầu
     /// tiên dùng nó, nên không attachment nào thừa (K10). Khai không được (`DeclareError`: hết `TargetId`, hay ô đã khai) một
     /// attachment hay một viewport của kế hoạch nhiều mẫu: dựng lại kế hoạch CẢ KHUNG ở 1 mẫu ([`Gpu::single_sample_plan`]),
-    /// vì mọi pass của khung cùng số mẫu và attachment không được làm mất viewport nào. Ở 1 mẫu, viewport khai không được bị
-    /// bỏ và đếm `viewports_skipped`.
+    /// vì mọi pass của khung cùng số mẫu và attachment không được làm mất viewport nào. Ở 1 mẫu, nút khai không được bị
+    /// bỏ cùng cả cây con của nó; viewport đếm `viewports_skipped`.
     fn frame_plan(
         &mut self,
         children: &[ChildLayer],
@@ -1013,41 +1022,38 @@ impl Gpu {
             }
             Ok::<_, DeclareError>(declared[i])
         };
-        let mut reads = Vec::new();
-        for (i, child) in children.iter().enumerate() {
-            if skipped[i] {
-                continue;
+        // Cây nút có target, hậu tố (WP-LAYER 3.5): pass của con trước pass của cha, cha đọc target của con.
+        let output = self.targets.output();
+        let nodes: Vec<TreeNode> = children
+            .iter()
+            .map(|child| TreeNode {
+                kind: child.kind,
+                desc: TargetDesc::viewport(child.size, output),
+                slot: child.slot,
+                clear: clear_rgba(child.clear),
+                children: child.children,
+            })
+            .collect();
+        let reads = match plan.tree(&nodes, skipped, !list.is_empty(), &mut attach) {
+            Ok(tree) => {
+                for &i in &tree.failed {
+                    if children[i].kind == NodeKind::Viewport {
+                        self.acct.diagnostics.viewports_skipped += 1;
+                    }
+                }
+                tree.root_reads
             }
-            let target = plan.viewport(
-                TargetDesc::viewport(child.size, self.targets.output()),
-                child.slot,
-                LayerIndex(i as u32),
-                clear_rgba(child.clear),
-            );
-            let target = target.and_then(|target| {
-                if let Some(id) = attach(&mut plan, i, child.size)? {
-                    plan.draw_last_through(id);
-                }
-                Ok(target)
-            });
-            match target {
-                Ok(target) => reads.push(target),
-                Err(_) if !list.is_empty() => {
-                    return self.single_sample_plan(
-                        children,
-                        skipped,
-                        path,
-                        color,
-                        physical,
-                        attachments,
-                    );
-                }
-                Err(_) => {
-                    skipped[i] = true;
-                    self.acct.diagnostics.viewports_skipped += 1;
-                }
+            Err(_) => {
+                return self.single_sample_plan(
+                    children,
+                    skipped,
+                    path,
+                    color,
+                    physical,
+                    attachments,
+                );
             }
-        }
+        };
         // C không vẽ lớp chính: không pass nào dùng attachment của nó.
         let attachment = match path {
             PlanPath::Cached => Ok(None),
@@ -1135,11 +1141,14 @@ impl Gpu {
         skipped: &[bool],
     ) {
         let root = children.len();
-        let blits: Vec<Option<PoolSlot>> = children
-            .iter()
-            .zip(skipped)
-            .map(|(child, &skip)| (!skip).then_some(child.slot))
-            .collect();
+        // Lượt ghép thứ `k` của một lớp vẽ target của con trực tiếp thứ `k` của nó (cây hậu tố, WP-LAYER 3.5); con bị
+        // bỏ thì lượt đó không vẽ.
+        let parents = tree_parents(children.iter().map(|child| child.children))
+            .unwrap_or_else(|| vec![None; root]);
+        let mut blits: Vec<Vec<Option<PoolSlot>>> = vec![Vec::new(); root + 1];
+        for ((child, &skip), parent) in children.iter().zip(skipped).zip(&parents) {
+            blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
+        }
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
             .map(|child| Some(child.built))
@@ -1184,7 +1193,7 @@ impl Gpu {
                         debug_assert!(false, "pass vẽ không có đích hoặc lớp (PL-1)");
                         continue;
                     };
-                    let viewports = if layer == root { &blits[..] } else { &[] };
+                    let viewports = blits.get(layer).map_or(&[][..], Vec::as_slice);
                     self.encode_pass(
                         &mut encoder,
                         &drawn,
@@ -1645,11 +1654,14 @@ impl Gpu {
                     // 3.5: byte instance của con sống tới khi khung submit (encode sau); `draw_frame` trừ lại.
                     // Blit của nó ghi ngay dưới đây vào lớp này, nên không cộng lần nữa.
                     self.acct.pending_instance += content.used();
+                    // Viewport lồng bị bỏ khi dựng nội dung (ở trên), lớp chưa có target (b4): không có nút con.
                     build.children.push(ChildLayer {
                         built: content,
                         slot,
                         size,
                         clear: viewport.background,
+                        kind: NodeKind::Viewport,
+                        children: 0,
                     });
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     #[cfg(not(test))]

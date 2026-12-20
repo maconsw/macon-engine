@@ -230,7 +230,7 @@ fn profiler_timer_splits_the_sample_by_pass_group() {
         return;
     };
     let supported = r.set_gpu_timing(false);
-    for (id, m, passes) in [(1, 0u32, [1, 0]), (2, 4, [1, 4]), (3, 16, [0, 16])] {
+    for (id, m, passes) in [(1, 0u32, [1, 0, 0]), (2, 4, [1, 4, 0]), (3, 16, [0, 16, 0])] {
         let work = attempt(&mut r, id, ProfileLevel::GpuTimings, &scene(m), None);
         let groups = r.gpu.gpu_groups;
         println!(
@@ -246,7 +246,8 @@ fn profiler_timer_splits_the_sample_by_pass_group() {
         assert_eq!(attempt_id, sample.attempt_id, "nhóm và mẫu cùng lần thử");
         assert_eq!(attempt_id, id);
         assert_eq!(groups.passes, passes, "m={m}: số pass theo nhóm");
-        let [scene, viewport] = groups.ns;
+        let [scene, viewport, layer] = groups.ns;
+        assert_eq!(layer, 0, "m={m}: khung không lớp, nhóm Layer rỗng");
         assert_eq!(scene + viewport, sample.ns, "m={m}: Scene + Viewport = ns");
         if m == 0 {
             assert_eq!(viewport, 0, "không viewport");
