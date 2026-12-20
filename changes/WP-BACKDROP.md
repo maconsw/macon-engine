@@ -533,3 +533,157 @@ WP-BLUR; nhánh song song được: `bk1` phần lý tưởng (CPU) sau khi kế
 Như WP-BLUR 5.2: implementer theo SDD một bước một PR; `bk1` (tham chiếu) và `bk3` (hàm thuần) do người khác người cài
 `bk6`/`bk9` viết, từ **văn bản** kế hoạch (oracle độc lập). Review: opus-review (đường GPU, hợp đồng; `ENGINE-FX-PLAN.md:281`)
 cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
+
+## 6. Kiểm chứng
+
+### 6.1 Dung sai và cổng (Q4, Q-B3, Q-L11)
+
+| Cổng | Đối tượng | Tiêu chí | Ở đâu |
+|---|---|---|---|
+| **G-K1** | Tầng nền mờ **trước** lọc màu (`N_blur`, bước 3 của 3.6) của thuật toán `f64` P-K (CPU, không lượng tử trung gian) so lý tưởng `f64` (Gaussian rời rạc độ phân giải đầy đủ trên nền kẹp theo `read_P`, nhân cắt 6σ), mã sRGB 8 bit | Q4 nguyên văn: `d = 1` max ≤ 3; `d > 1` max ≤ 8 **và** trung bình ≤ 1 (mã) | `bk1`, CPU, CI |
+| **G-K2** | Ảnh GPU (llvmpipe), ảnh cuối sau ghép | Mọi pixel-kênh trong `[lo − 1, hi + 1]` của mô hình khoảng 8 bit (mỗi lần ghi target 8 bit: `R`/gốc, `Down`, `H`, `V`, ghép; lọc màu, `tint`, công thức tính bằng **số học khoảng**: hệ số âm của ma trận bão hoà đổi đầu mút, phép chia bỏ nhân alpha lấy khoảng thương) | `bk6`, `bk7`, `bk8`, `bk12`, GPU |
+| **G-K3** | Phần lọc màu và công thức (bước 4–7 của 3.6) của tham chiếu CPU so ca tính tay | Đúng tới `1e-9` (A.4) | `bk1`, CPU |
+| **G-K4** | Ảnh thuật toán `f64` lượng tử của mỗi cảnh golden | sha256 ghim; đổi ⇒ PM duyệt ảnh ghi ra `target/` (không commit PNG, Q-B5) | `bk1` |
+| **ĐO-K4** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã) mỗi cảnh; không cổng | `bk6`–`bk8`, PR |
+
+- **Vì sao G-K1 đặt ở `N_blur`, không ở ảnh cuối.** Ma trận bão hoà `s = 1,8` có hàng `(1,63, −0,57, −0,06)` (tính từ
+  `ℓ`): sai số tuyến tính của `N_blur` khuếch đại tới tổng trị tuyệt đối hệ số (≈ 2,26 lần) trước khi kẹp. Q4 là tiêu chí
+  của **blur**; phần lọc màu là phép tính chính xác (G-K3), không có sai số thuật toán.
+- **Cảnh của cổng** (mỗi cảnh chạy σ ∈ {4, 12, 24, 48, 128} px, `s` ∈ {1; 1,8}, `b` ∈ {1; 0,6}, `tint` trong suốt và trắng
+  alpha 0,12): (a) nền bàn cờ đen/trắng ô 16 px dưới bảng; (b) nền gradient tối (khả năng dải màu, bằng chứng (1) của Q10);
+  (c) bảng sát mép đích (kẹp cạnh); (d) nền trong suốt một phần ở đích offscreen (X19 (c)); (e) lớp gốc có nội dung lệch
+  (kiểm `read_P` trả 0).
+- **Bề rộng khoảng chưa tính** (8.3): `bk1` chạy mô hình trên các cảnh trên và báo max/trung bình bề rộng; nếu một cảnh có bề
+  rộng > 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) thì `bk1` báo PM trước `bk6`, không tự nới.
+
+### 6.2 Mô hình CPU tham chiếu độc lập (`graphics/backdrop_ref.rs`, `cfg(test)`)
+
+Viết từ **văn bản** kế hoạch (3.3–3.8), không đọc mã `gpu/backdrop_plan.rs`; không gọi hàm nào của `gpu/`. Dùng lại
+`layer_ref` (`L-b1`, mặt nạ SDF `f64`, lượng tử khoảng `EPS_Q`) và `blur_ref` (`bl1`) cho phần mờ.
+
+- **(a) Lý tưởng:** nền vẽ bằng tham chiếu CPU có sẵn (`golden_cpu`, `layer_ref`); `N_blur` = Gaussian rời rạc 6σ trên
+  `read_P` của nền; lọc màu, `tint`, công thức `0019:134` ở `f64`.
+- **(b) Thuật toán:** đúng P-K ở `f64` (`Down` hộp trên lưới khung `8ℤ²`, nhân `⌈4σ'⌉` tính lại riêng, song tuyến ở ghép,
+  `B̂` chính xác, đọc ngoài target trung gian = 0).
+- **(c) Khoảng:** như (b), mỗi lần ghi target 8 bit sinh `[lo, hi]`; lọc màu và công thức bằng số học khoảng (6.1 G-K2).
+- **(d) Kế hoạch:** `Ŝ`, `A`, `G_P`, hạng, D-K, H-K (liệt kê theo thứ tự ưu tiên, không theo vòng lặp 3.8), byte P-K, byte
+  uniform, `backdrops`, `effect_passes`, `passes`, `backdrop_copies`, `effects_degraded`, `effects_skipped`.
+
+### 6.3 A/B từng byte (I-K1)
+
+Gốc ở `bk0`. Ở `bk4`, `bk5`, `bk6`, `bk9`, `bk10`: 82 ca `rt1_ab`, mọi cảnh lớp của WP-LAYER và cảnh hiệu ứng của WP-BLUR
+(không `Backdrop`) cho cùng sha256 ảnh và cùng bộ đếm tất định (danh sách trường của WP-BLUR 6.3 cộng `backdrops == 0`,
+`backdrop_copies == 0`). Ca offscreen có cờ retained: đường chép `R` mới (`Copy` theo hộp) cùng byte với đường cũ.
+
+### 6.4 Ngẫu nhiên có oracle độc lập
+
+- **CPU, `bk3`/`bk12`:** 100.000 ca (PRNG tự viết, seed cố định): 1..12 lớp backdrop, lồng tới 3 tầng (lớp, viewport),
+  hình bo góc ngẫu nhiên có cạnh lẻ pixel, σ dp ∈ [0, 64], scale ∈ {1; 1,25; 1,5; 2; 3}, clip tổ tiên, `o`, có/không nội
+  dung và bộ lọc nội dung, ngân sách ngẫu nhiên, `R` có/không. So `gpu/backdrop_plan.rs` với 6.2 (d): mọi trường bằng.
+- **GPU, `bk12`:** ≥ 2.000 cảnh trên hạ tầng `L-b11`, đích ≤ 256 × 256 (thời gian, N-K8). Nền: rect đục và nửa trong suốt,
+  vạch 1 px, chữ (≥ 25 % ca), ≥ 30 % ca nền tối với bảng sáng. Oracle: G-K2 mọi pixel-kênh; I-K3; bộ đếm bằng 6.2 (d); chạy
+  đôi cùng byte (I-K8). Ca lỗi in seed và chỉ số.
+
+### 6.5 Kit đột biến (≥ 15; dự kiến 30)
+
+Kỳ vọng "bắt bởi" là **dự đoán**, trừ PK-1..PK-3 và PK-8 có số tính tay (A.4, X19). Kết quả ghi trong mô tả PR `bk13`.
+
+| # | Đột biến | Bắt bởi |
+|---|---|---|
+| PK-1 | Ghép blend src-over `o · (C' over (M · N))` lên `B` (công thức cũ) | `backdrop_ref_x19_hand_cases` (a)(1)–(3); A.4 ca 5 (lệch 0,02 tuyến tính mọi kênh); `backdrop_identity_keeps_pixels` trên nền alpha 0,5 |
+| PK-2 | Quên `(1 − M) · B` | X19 (a)(3); `backdrop_gpu_in_interval_*` ở dải mặt nạ |
+| PK-3 | `opacity` chỉ nhân `C'` | X19 (a)(3), (a)(4); `backdrop_opacity_half` |
+| PK-4 | `B̂` chép lệch 1 px (`rect` dịch) | `backdrop_identity_keeps_pixels` |
+| PK-5 | Lưới vùng thu neo theo hình thay khung | `backdrop_static_background_panel_moves` |
+| PK-6 | `read_P` trả 0 ngoài `G_P` (thay kẹp) | `backdrop_edge_clamp_at_destination` |
+| PK-7 | `read_P` kẹp vào `T_P` (thay trả 0 trong `G_P ∖ T_P`) | `backdrop_nested_root_outside_content_transparent` |
+| PK-8 | Lọc màu trên premultiplied (không bỏ nhân alpha) | `backdrop_ref_filter_hand_cases` (A.4 ca 3: `brightness` 2 trên alpha 0,5 cho `(0,8, …, 0,5)` thay `(0,5, …, 0,5)`); G-K2 cảnh (d) |
+| PK-9 | Lọc màu trước khi mờ | G-K2 cảnh (a) với `s = 1,8` (kẹp phi tuyến) |
+| PK-10 | `tint` dưới thay trên (`N₁ over t`) | `backdrop_ref_filter_hand_cases` (A.4 ca 1) và G-K2 |
+| PK-11 | `MAX_BACKDROPS` lệch một (9 chạy) | `frame_stats_nine_backdrops` |
+| PK-12 | Hạng theo thứ tự pass (hậu tố) thay tiền tố | `backdrop_rank_preorder` (lớp lồng đứng trước trong list nhưng pass sau) |
+| PK-13 | Khung có backdrop đi D theo chuỗi damage lớn (`Mutation::BackdropTakesDirect`, có sẵn) | `damage_backdrop_background_change_full` qua `N_LARGE_STREAK` khung |
+| PK-14 | `scene_reads` luôn `false` (như hôm nay) | `backdrop_allocates_r_when_damage_off` |
+| PK-15 | Backdrop lồng lùi khi không có `R` | X6 ca "ép thiếu `R`" |
+| PK-16 | Lớp gốc lùi mà backdrop lồng vẫn chạy | `backdrop_parent_fallback_child_solid` |
+| PK-17 | Alpha `fallback` không ép khi gán thẳng | `backdrop_fallback_alpha_forced` |
+| PK-18 | Lùi cả lớp đếm 1 thay `1 + số hiệu ứng` | `backdrop_layer_fallback_counts` |
+| PK-19 | H-K lùi bộ lọc nội dung trước backdrop | `backdrop_ladder_drops_backdrop_before_content` |
+| PK-20 | `A` tính theo `reach` của bậc hiện tại | `backdrop_capture_stable_across_levels` |
+| PK-21 | `A` không gồm lề `r` (chỉ `Ŝ`) | `backdrop_clip_cut_matches_unclipped`, G-K2 cảnh (a) ở mép bảng |
+| PK-22 | `A` cắt theo clip tổ tiên trước khi nới (`(Ŝ ∩ K) ⊕ r` thay đúng, nhưng `K` thay `Ŝ`) | `backdrop_clip_cut_matches_unclipped` |
+| PK-23 | Đoạn tiếp nối `Load::Clear` | `plan_split_segments_valid`; mọi test ảnh có nội dung phía sau |
+| PK-24 | Attachment 4 mẫu của pass cắt `Discard` giữa đoạn | `backdrop_split_msaa_path_behind` |
+| PK-25 | Màu `tint` không nhân alpha | `backdrop_ref_filter_hand_cases`, G-K2 `tint` 0,12 |
+| PK-26 | `with_effects` nhận `tint` NaN | `with_effects_rejects_non_finite_backdrop_color` |
+| PK-27 | `effective_fallback` bỏ qua `Some` | `backdrop_fallback_state` |
+| PK-28 | Đích offscreen thiếu `COPY_DST` khi cờ tắt mà có backdrop | `offscreen_backdrop_without_retained_flag` (lỗi validation ⇒ đỏ) |
+| PK-29 | Thang `kiểm` bỏ `R` trong khung có `scene_reads` | `backdrop_r_not_shed_in_scene_read_frame` |
+| PK-30 | `U_k` không gồm target backdrop | `u_k_includes_backdrop_targets`, `x18_backdrop_*` |
+
+### 6.6 Adapter
+
+llvmpipe trên home1 và CI ubuntu: mọi test GPU. CI windows: adapter của job `check` (chưa xác nhận là adapter nào).
+RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adapter cục bộ ⇒ `SKIPPED`, không phải qua.
+
+### 6.7 Điều kiện nghiệm thu
+
+1. G-K1..G-K4, A/B, ngẫu nhiên CPU và GPU, kit đột biến (≥ 15 bắt; đột biến không bắt có giải thích) xanh.
+2. X1 (phần backdrop), X2 (hai ca backdrop), X4 hàng `Backdrop` (F1–F6), X6, X7 (9 backdrop), X10, X12 (a)(b)(d), X13
+   (phần backdrop), X15 (b)(c) với lớp backdrop, X18 ca backdrop, X19 (a)–(c).
+3. ĐO-OOM có số cho backdrop hoặc ghi "không tạo được OOM thật" (không coi là đạt, PM quyết; `α` 0,75 vẫn tạm, #114).
+4. N-K2, N-K3 (tất định) bằng mô hình; N-K4, N-K8 có kết luận trên home1; N-K1 có kết luận trên RTX hoặc "CHƯA ĐỦ DỮ LIỆU"
+   kèm #116.
+5. ĐO-K4 có bảng số; PM quyết có mở bằng chứng (1) của Q10 không (cảnh (b) gradient tối với `s = 1,8`).
+
+## 7. Ngân sách hiệu năng và bộ nhớ (đăng ký trước khi đo)
+
+### 7.1 Ngân sách (số đo: chưa đo; số mô hình: tính, A.1)
+
+| # | Hạng mục | Ngân sách / tiêu chí | Nguồn số | Đo ở đâu |
+|---|---|---|---|---|
+| N-K1 | GPU, S-BD4 trừ S-BD4-0 (bốn bảng 25 % màn hình, σ 24 px, **gồm** đoạn cắt, chép `B̂`, chép `R` sang đích) | ≤ 1,5 ms ở 1080p, ≤ 2,5 ms ở 1440p | ADR 0019 mục 6, `ENGINE-FX-PLAN.md:151` (C-K4) | RTX, chưa đo: cần RTX (#116) |
+| N-K2 | Byte target backdrop cấp trong khung (`backdrop_bytes`) | **Bằng mô hình P-K** (tất định, CI; Q-K10). 1080p: S-BD4 10.094.080 B (9,63 MiB); S-GL1 scale 1: 622.496 B; S-BDFS 9.637.632 B. 1440p: S-BD4 17.585.152 B (16,77 MiB); S-BDFS 16.991.232 B. S-GL1 scale 1,5 (2880 × 1620): 1.393.920 B; scale 2 (2560 × 1440): 2.057.088 B | tính, A.1 | CI (bộ đếm) |
+| N-K3 | Pass | **Bằng P-K:** S-BD4: `effect_passes` 12, `passes` = (S-BD4-0) + 4 đoạn + 12; `backdrop_copies` 4; `backdrops` 4. S-GL1: 3 / +1 đoạn / 1 / 1 | 3.4 | CI (bộ đếm) |
+| N-K4 | CPU: `encode_ns` S-BD4 so S-BD4-0; µs lập kế hoạch backdrop mỗi lớp | Báo số ở `bk6`; PM chốt trần trước `bk14` (như Q-L8); không đặt số trước khi đo | — | home1, chưa đo: cần home1 |
+| N-K5 | `R` (ngoài N-K2) | 1080p 8.294.400 B; 1440p 14.745.600 B (= `D` × 4; `scene_target_bytes`) | ADR 0015 QĐ-9 | CI |
+| N-K6 | Lần đọc texel mỗi khung (mô hình, chỉ báo) | S-BD4 1080p 36.013.440; 1440p 58.895.616; `k = 1`: 16.779.360 / 28.547.904; S-BDFS 1080p 26.822.592 | tính, A.1 | — |
+| N-K7 | Thêm so với S-BD4 khi σ ≤ 8 px (`d = 1`): S-BD4σ4 | Byte 27.955.200 B (26,66 MiB), đọc 166.348.800 (gấp 4,6 lần σ 24 px): chỉ báo; σ nhỏ trên bảng lớn là ca đắt nhất (R-K2) | tính, A.1 | RTX |
+| N-K8 | Thời gian thêm vào `cargo test --workspace` (llvmpipe home1) | Báo mỗi bước GPU; PM chốt trần sau `bk7` | — | home1 |
+| ĐO-OOM | Hạ `B_eff` sau OOM thật có lớp backdrop, `α` ∈ {0,5; 0,75; 0,9} | Bảng số theo ADR 8.1 (X18 ca backdrop); `α` 0,75 tạm tới lúc chủ dự án chốt (Q-B7, #114) | — | RTX, chưa đo: cần RTX (#114) |
+| ĐO-K2 | WebGPU: `copy_texture_to_texture` hộp con `Rgba8UnormSrgb`/`Bgra8UnormSrgb`, `COPY_SRC` trên render target, canvas có `COPY_DST` | Bảng có/không theo trình duyệt | — | sau E-W1b |
+| ĐO-K3 | Chi phí băng thông của attachment 4 mẫu `Store`/`Load` qua đoạn (Q-K8) | ms S-BD4 với `Msaa::X4` trừ `Msaa::Off`, so cùng hiệu của S-BD4-0 | — | RTX |
+| ĐO-K4 | Ảnh GPU so lý tưởng (6.1) | Bảng số | — | home1 |
+| ĐO-K5 | Dải màu ở cảnh gradient tối `s = 1,8` | Ảnh cho PM/chủ dự án xem (bằng chứng (1) của Q10) | — | home1 + người xem |
+
+- **So với ADR mục 6** (C-K3): "tạm ≤ 2 MiB ngoài `R`" chỉ đúng cho target mờ (S-BD4 1080p 1.799.680 B); `B̂` (bắt buộc
+  từ sửa 6) thêm 8.294.400 B. ADR viết "FramePlan dùng lại giữa các bảng thì đỉnh thêm một bản": V1 không dùng lại
+  (C-K18, #174), nên là bốn bản.
+- **`B̂` chiếm phần lớn byte và không hạ được** (3.5): S-BD4 1080p 82 % ở `k = 0`, 95 % ở `k = 1`. Nợ N-K2: dùng chung
+  `B̂` giữa các bảng (khoảng sống rời, cùng cỡ) giảm về một bản.
+- Số trên llvmpipe không phải ms GPU thật; N-K1 không nghiệm thu trên home1.
+
+### 7.2 Cảnh đo
+
+- **S-BD4** (1920 × 1080 và 2560 × 1440, scale 1): nền đục phủ đích gồm 200 rect lưới đều nhiều màu và một dòng chữ; bốn lớp
+  tấm trơn (không nội dung) hình bo góc 16 px phủ đúng bốn ô góc phần tư (`W/2 × H/2`), `Backdrop` σ 24 px, `s = 1,8`,
+  `tint` trắng alpha 0,12; `o = 1`. Cờ retained bật (offscreen), nên khung đi F. Pass đo (1080p): 5 đoạn gốc + 12 pass mờ
+  = 17 render pass > 16 (C-K11): cần Q-K11 trước khi đo.
+- **S-BD4-0:** cùng nền, không lớp. Hiệu là chi phí backdrop (gồm `R` và chép `R`: cờ retained bật ở cả hai để `R` có mặt
+  trong cả hai vế).
+- **S-GL1:** một bảng 400 × 300 dp tại (100, 100) dp, `Backdrop` σ 20 dp (giá trị preset đề xuất của ADR 4.4), scale 1;
+  1,5; 2. **S-GL1-0:** không bảng.
+- **S-BDFS:** một tấm phủ cả đích, σ 20 px. **S-BD-thẳng** (`bk0`): S-BD4 với bốn bảng vẽ bằng `RectPrimitive` màu
+  `tint` (baseline biến thiên).
+
+### 7.3 Quy tắc đo (dùng lại WP-BLUR 7.3)
+
+- ABBA 24 vòng, `NOISE = 0,03`, `LOAD = 1,0`, cột `tải_ngoài`; ba kết luận KHÔNG ĐẠT / ĐẠT / CHƯA ĐỦ DỮ LIỆU.
+- Khoá thêm: `scene`, `backdrops`, `backdrop_copies`, `backdrop_bytes`, `effect_passes`, `effects_degraded`, `effects_skipped`,
+  `gpu_passes_untimed`, `render_path`. Ràng buộc chéo chung: `gpu_passes_untimed == 0`, `effects_degraded == 0`,
+  `effects_skipped == 0`, `render_path == RetainedFull` ở mọi khung đo (S-BD4-0 cũng F vì cờ bật và `a > 0`: nền được
+  đánh dấu hỏng mỗi khung bằng một rect đổi màu nhỏ ở góc, cùng ở hai vế).
+- Theo cảnh: S-BD4 `backdrops == 4`, `backdrop_copies == 4`, `effect_passes == 12`, `backdrop_bytes` = N-K2; S-BD4-0 cả ba
+  bằng 0; S-GL1 `backdrops == 1`, `backdrop_bytes` = N-K2 theo scale.
+- Test của bộ đo (`bk14`): mỗi ràng buộc một đột biến làm lượt đo bị từ chối; `test_abba_bd4_pair_accepted`,
+  `test_abba_gl1_pair_accepted`, `test_unknown_scene_rejected`. Đổi quy tắc sau khi thấy số ⇒ lượt đo vô hiệu.
