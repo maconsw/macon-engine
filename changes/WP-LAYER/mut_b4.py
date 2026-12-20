@@ -143,6 +143,42 @@ MUTATIONS = [
         self.fallbacks = fallbacks;""",
      """        self.frame_stops = frame_stops;
         let _ = fallbacks;"""),
+    # Codex layerb4-r2 (fix2): cơ chế chụp/khôi phục tổng quát (`gpu/context/replay.rs`).
+    ("M22", "r2-1: nhóm PathCache không khôi phục (dấu tập khoá, đỉnh, chỉ số, hoãn cộng lại)", PATH,
+     """        self.counters = counters;
+        self.keys = keys;
+        before""",
+     """        let _ = (counters, keys);
+        before"""),
+    ("M23", "r2-1: lượt tra cache path của lần phát lại cộng lại (không thaw hits/misses/screens)", PATH,
+     "        self.counters.end_replay(before);",
+     "        let _ = before;"),
+    ("M24", "r2-2: layout_cache_hits của lần phát lại cộng lại", TEXT_SYSTEM,
+     "        self.layout_cache_hits = layout_cache_hits;",
+     "        let _ = layout_cache_hits;"),
+    ("M25", "r2-2: nhóm TextStats (glyph thiếu, dự phòng) không khôi phục", TEXT_SYSTEM,
+     """        self.stats.glyphs_missing = glyphs_missing;
+        self.stats.glyphs_fallback = glyphs_fallback;""",
+     """        let _ = (glyphs_missing, glyphs_fallback);"""),
+    ("M26", "nhóm Accounting (chẩn đoán) không khôi phục", RESOURCE,
+     "        self.diagnostics = diagnostics;",
+     "        let _ = diagnostics;"),
+    ("M27", "nhóm FrameWork: primitives không khôi phục", PROFILE,
+     "        *primitives = mark.primitives;",
+     "        let _ = primitives;"),
+    ("M28", "thêm trường vào LayerCounters mà không xếp loại ở hạch toán khi phát lại", LAYER,
+     """    pub(crate) reused: u32,
+""",
+     """    pub(crate) reused: u32,
+    /// Trường thử của đột biến.
+    pub(crate) mutant_extra: u32,
+""", "compile"),
+    ("M29", "thêm trường vào PathCounters mà không xếp loại (khôi phục hay không cộng)", PATH,
+     """    pub(crate) indices: u64,
+    /// Số lần sàng lọc""",
+     """    pub(crate) indices: u64,
+    pub(crate) mutant_extra: u64,
+    /// Số lần sàng lọc""", "compile"),
 ]
 
 TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests"]
