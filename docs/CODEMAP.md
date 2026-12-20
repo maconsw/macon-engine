@@ -322,8 +322,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/context.rs:158`): `new` L161, `with_health` L177, `create_benchmark_timer` L249, `begin_attempt` L255, `times` L276, `legacy_timer` L282, `next_timed_pass` L289, `pass_timestamps` L302, `begin_plan` L314, `advance` L324, `open_frame` L337, `hold_frame` L352, `timer_mark` L358, `encode_in_frame` L364, `submit_frame` L380, `discard_frame` L407, `note_transient_peak` L444, `collect_legacy_timer` L450, `timed` L457, `end_attempt` L472, `attach_memory` L533, `scene_pool` L555, `fit_memory` L569, `fit_path_memory` L578, `memory_over_quota` L583, `idle_deadline` L589, `admit` L595, `scene_events` L613, `budget_key` L621, `holds_scene` L628, `scene_hold` L633, `finish_scene` L646, `finish_attachments` L659, `release_idle_attachments` L668, `release_idle_viewports` L674, `gpu_bytes_held` L682, `held_without_scene` L690, `held_outside_pool` L696, `create_texture` L736, `update_texture` L746, `destroy_texture` L759, `reclaim_textures` L765, `texture_info` L770, `publish_textures` L775, `frame_timer_pairs` L781 (test-only), `has_scene_texture` L787 (test-only), `pool_held_and_quota` L794 (test-only), `pool_slots_scanned` L801 (test-only), `pool_bytes` L807 (test-only), `set_msaa` L820, `set_samples` L829 (test-only), `ensure_scene_pipelines` L834, `set_transient_attachments` L846 (test-only), `msaa_targets` L852 (test-only), `release_scene_while_pinned` L865 (test-only), `plan_retired` L882 (test-only), `damage_reused` L888 (test-only), `fill_glyph_atlas` L894 (test-only), `drop_mark` L908, `set_path_frame_budget` L924, `wants_path_frame` L929, `paint_fallbacks` L936 (test-only), `shadow_pipeline_created` L942 (test-only), `shadow_budget_fallbacks` L950 (test-only), `path_counters` L956 (test-only), `set_path_buffer_limit` L963 (test-only), `set_paint_byte_cap` L970 (test-only), `path_room_drops` L976 (test-only), `four_sample_pipelines` L983 (test-only), `layer_flags_capacity` L1001 (test-only), `path_pipeline_created` L1007 (test-only), `paint_pipeline_created` L1015 (test-only), `restore_diagnostics` L1023, `stats` L1037
   - `Gpu` (`src/gpu/draw.rs:416`) (test-only): `path_room_base` L419, `probe_path_room` L429, `probe_add_path` L461
   - `Gpu` (`src/gpu/draw.rs:629`): `draw` L633, `draw_frame` L659
-  - `LayerCounters` (`src/gpu/draw/layer.rs:106`): `begin_draw` L108, `denied` L117 (test-only)
-  - `Gpu` (`src/gpu/draw/layer.rs:145`): `add_layer` L149
+  - `LayerCounters` (`src/gpu/draw/layer.rs:107`): `begin_draw` L109, `denied` L118 (test-only)
+  - `Gpu` (`src/gpu/draw/layer.rs:152`): `add_layer` L156
   - `GroupTimes` (`src/gpu/frame_timer.rs:65`): `total_ns` L67
   - `FrameTimer` (`src/gpu/frame_timer.rs:116`): `new` L118, `begin` L159, `next_pass` L178, `mark` L199, `rewind` L212, `writes` L222, `finish_recording` L235, `encode_resolve` L254, `after_submit` L262, `release` L290, `take_untimed` L295, `harvest` L308
   - `ContentBounds` (`src/gpu/layer_decide.rs:38`): `merge` L40
@@ -333,7 +333,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PaintFallback` (`src/gpu/paint.rs:81`): `index` L83
   - `EncodedPaint` (`src/gpu/paint.rs:131`): `stop_count` L133, `bytes` L138, `flags` L143
   - `PaintLayer` (`src/gpu/paint.rs:340`): `find` L342, `push` L350, `len` L368, `push_record` L374
-  - `PaintState` (`src/gpu/paint.rs:416`): `new` L417, `supported` L435, `storage` L442, `byte_cap` L447, `set_byte_cap` L457 (test-only), `begin_frame` L462, `record_fallback` L467, `fallbacks` L472, `ensure_pipeline` L478, `ensure_path_pipeline` L489, `pipeline` L500, `path_pipeline` L505, `layout` L510
+  - `PaintState` (`src/gpu/paint.rs:416`): `new` L417, `supported` L435, `storage` L442, `byte_cap` L447, `set_byte_cap` L457 (test-only), `begin_frame` L462, `record_fallback` L467, `fallbacks` L472, `fallback_counts` L477, `set_fallback_counts` L482, `ensure_pipeline` L488, `ensure_path_pipeline` L499, `pipeline` L510, `path_pipeline` L515, `layout` L520
   - `PathKey` (`src/gpu/path.rs:86`): `new` L89
   - `PathRequest` (`src/gpu/path.rs:138`): `new` L141 (test-only), `conservative_box` L175
   - `CachedMesh` (`src/gpu/path.rs:222`): `mesh` L224, `bounds` L229
@@ -354,7 +354,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `AttachmentRetry` (`src/gpu/samples.rs:143`): `begin_attempt` L145, `blocks` L150, `created` L164, `end_attempt` L169
   - `Skip` (`src/gpu/shadow.rs:126`): `counted` L129
   - `EffectBounds` (`src/gpu/shadow.rs:311`): `paint` L314
-  - `ShadowState` (`src/gpu/shadow.rs:386`): `new` L387, `ensure_pipeline` L397, `pipeline` L405, `record_budget_fallback` L410, `budget_fallbacks` L415
+  - `ShadowState` (`src/gpu/shadow.rs:386`): `new` L387, `ensure_pipeline` L397, `pipeline` L405, `record_budget_fallback` L410, `budget_fallbacks` L415, `set_budget_fallbacks` L420
   - `Renderer` (`src/gpu/surface.rs:52`): `new` L56, `resize` L111, `attach_memory` L137, `fit_memory` L145, `set_budget` L151, `stats` L156, `begin_attempt` L161, `end_attempt` L166, `wants_path_frame` L171, `surface_stalled` L176, `render` L188
   - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L152, `attach` L163, `detach` L180, `begin_frame` L186, `acquire` L196, `ensure_scene` L225, `drop_scene` L258, `scene_bytes` L267, `scene_view` L279, `copy_scene_to` L285, `release_idle` L375, `release_next_idle` L384, `idle_reclaimable` L392, `release_idle_msaa` L397, `unreserve_msaa` L407, `end_frame` L415, `fit_to_quota` L427, `idle_deadline` L433, `over_quota` L439, `format` L444, `set_transient_attachments` L451 (test-only), `slot_of` L457 (test-only), `output` L467, `bytes` L472, `bytes_transient` L477, `viewport_count` L482, `created` L487, `viewport_created` L492, `book` L497, `view` L509, `bind_group` L514
   - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
@@ -537,7 +537,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:96`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 262
+- Test đơn vị trong module (`#[test]`): 266
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

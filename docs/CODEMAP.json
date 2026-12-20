@@ -3000,17 +3000,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 106,
+          "line": 107,
           "methods": [
             {
               "class": "production",
-              "line": 108,
+              "line": 109,
               "name": "begin_draw",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 117,
+              "line": 118,
               "name": "denied",
               "vis": "pub(crate)"
             }
@@ -3022,11 +3022,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 145,
+          "line": 152,
           "methods": [
             {
               "class": "production",
-              "line": 149,
+              "line": 156,
               "name": "add_layer",
               "vis": "pub(super)"
             }
@@ -3342,31 +3342,43 @@
             },
             {
               "class": "production",
-              "line": 478,
+              "line": 477,
+              "name": "fallback_counts",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 482,
+              "name": "set_fallback_counts",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 488,
               "name": "ensure_pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 489,
+              "line": 499,
               "name": "ensure_path_pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 500,
+              "line": 510,
               "name": "pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 505,
+              "line": 515,
               "name": "path_pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 510,
+              "line": 520,
               "name": "layout",
               "vis": "pub(super)"
             }
@@ -4172,6 +4184,12 @@
               "class": "production",
               "line": 415,
               "name": "budget_fallbacks",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 420,
+              "name": "set_budget_fallbacks",
               "vis": "pub(super)"
             }
           ],
@@ -7406,7 +7424,7 @@
             "tests": 4
           }
         ],
-        "unit": 262
+        "unit": 266
       },
       "used_by": [
         "headless"
@@ -11343,7 +11361,7 @@
       ]
     }
   ],
-  "src_tests": 1295,
+  "src_tests": 1299,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
