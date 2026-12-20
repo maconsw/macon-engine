@@ -481,7 +481,7 @@ mod tests {
 
     /// Như `paint_fragment_reads_no_interpolated_varying` cho đường màu đặc `fs_main` của `rect.wgsl` (issue #131):
     /// `VsOut` chỉ có trường `flat`, toạ độ so với tâm hình tính từ `in.position.xy`. Chỉ đọc văn bản shader (không
-    /// cần adapter); hai test GPU `paint::fractional_solid_rects_*` của `tests/offscreen.rs` kiểm ảnh.
+    /// cần adapter); ba test GPU `paint::fractional_solid_rects_*` của `tests/offscreen.rs` kiểm ảnh.
     #[test]
     fn rect_fragment_reads_no_interpolated_varying() {
         let source = code(include_str!("rect.wgsl"));

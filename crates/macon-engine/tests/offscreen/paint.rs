@@ -8,7 +8,8 @@
 //! (`src/graphics/golden_cpu.rs`).
 //!
 //! Cùng tham chiếu đó kiểm cả đường màu đặc (`rect.wgsl`) với toạ độ phân số ở `Msaa::Off` và `Msaa::X4` (issue #131,
-//! `fractional_solid_rects_cover_from_the_pixel_centre`, `fractional_solid_rects_draw_the_same_at_off_and_x4`).
+//! `fractional_solid_rects_cover_from_the_pixel_centre`, `fractional_solid_rects_cover_alike_far_from_the_origin`,
+//! `fractional_solid_rects_draw_the_same_at_off_and_x4`).
 
 use macon_engine::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
@@ -816,6 +817,12 @@ fn fraction_tile_origin(index: u32) -> (u32, u32) {
 /// trong đoạn tuyến tính của sRGB trên nền đen (mã ≈ 6). Có bo góc, viền (mép trong cũng phân số), hình mảnh 2 px, bán
 /// kính bị kẹp (viên thuốc), mép lẻ (`333`, `701`, gần nửa pixel `514`, `510`).
 fn fraction_shapes(scale: f32) -> Vec<RectPrimitive> {
+    fraction_shapes_at(scale, 0)
+}
+
+/// Như [`fraction_shapes`], mọi hình dời sang phải `shift` pixel vật lý (nguyên; mép vẫn là số `f32` chính xác khi
+/// `shift + 192 < 4096`).
+fn fraction_shapes_at(scale: f32, shift: u32) -> Vec<RectPrimitive> {
     let white = Color::WHITE;
     let cyan = Color::rgb(0.0, 0.8, 1.0);
     let edges = [q(4, 1022), q(3, 1022), q(27, 2), q(20, 2)];
@@ -857,7 +864,7 @@ fn fraction_shapes(scale: f32) -> Vec<RectPrimitive> {
             let (ox, oy) = fraction_tile_origin(v + copy * FRACTION_VARIANTS);
             let [l, t, r, b] = edges.map(|e| e as f32 * FRACTION_Q);
             let rect = Rect::new(
-                pt(dp(ox as f32 + l), dp(oy as f32 + t)),
+                pt(dp((shift + ox) as f32 + l), dp(oy as f32 + t)),
                 Size::new(dp(r - l), dp(b - t)),
             );
             let mut shape = RectPrimitive::new(rect, fill).rounded(dp(radius));
@@ -890,8 +897,10 @@ fn fraction_tile(image: &Image, index: u32) -> Vec<u8> {
 ///    đơn vị độ phủ đáng ≈ 3.300 mã, nên lệch toạ độ 1/512 px (snap đỉnh 1/256 của D3D, CI #130) đổi pixel mép
 ///    `2/1024` thành mã 0 hoặc ≈ 13 thay vì ≈ 6. Chỉ adapter snap đỉnh (WARP) mới lộ kiểu lệch này;
 /// 2. ba bản của mỗi dạng (dời nguyên pixel) giống nhau từng byte: không có gì phụ thuộc toạ độ tuyệt đối của đỉnh;
-/// 3. ảnh `X4` giống ảnh `Off` từng byte: fragment chạy một lần mỗi pixel tại tâm ở cả hai, còn varying được hai đường
-///    raster nội suy khác nhau (WP-MSAA mục 10: lệch cỡ `1e-4` px trên llvmpipe).
+/// 3. ảnh `X4` giống ảnh `Off` từng byte: fragment chạy một lần mỗi pixel tại tâm ở cả hai.
+///
+/// Trên llvmpipe ba khẳng định này vẫn qua nếu `fs_main` đọc lại varying `local` (đột biến, đo 2026-12-21): ở toạ độ nhỏ
+/// varying đủ chính xác. Đột biến đó bị [`fractional_solid_rects_cover_alike_far_from_the_origin`] bắt.
 #[test]
 fn fractional_solid_rects_cover_from_the_pixel_centre() {
     let _watchdog = common::watchdog!(300);
@@ -964,6 +973,79 @@ fn fractional_solid_rects_cover_from_the_pixel_centre() {
     }
 }
 
+/// Dời ngang (pixel vật lý) của bản xa ở [`fractional_solid_rects_cover_alike_far_from_the_origin`]: mép vẫn là số `f32`
+/// chính xác, còn `ulp` của toạ độ tuyệt đối ở `[2048; 4096)` là 2^-12 px.
+const FAR_SHIFT: u32 = 3072;
+
+/// Issue #131, bất biến "độ phủ không phụ thuộc vị trí đỉnh" ở toạ độ tuyệt đối lớn: cảnh [`fraction_shapes`] vẽ hai lần
+/// trong một ảnh, ở `x = 0` và dời [`FAR_SHIFT`] pixel; hai khối giống nhau từng byte, ở scale 1 và 2, `Msaa::Off` và
+/// `Msaa::X4`. Với toạ độ dyadic, `position.xy − (rect.xy + half_size)` chính xác ở cả hai chỗ. Varying nội suy giữa các
+/// đỉnh (`local` trước #131) mang sai số làm tròn cỡ `ulp` của toạ độ tuyệt đối, đủ đổi mã ở pixel mép trong đoạn tuyến
+/// tính của sRGB.
+#[test]
+fn fractional_solid_rects_cover_alike_far_from_the_origin() {
+    let _watchdog = common::watchdog!(300);
+    let software = |msaa| {
+        common::renderer_with(
+            OffscreenConfig::new()
+                .with_prefer_software(true)
+                .with_msaa(msaa),
+        )
+    };
+    let (Some(mut off), Some(mut x4)) = (software(Msaa::Off), software(Msaa::X4)) else {
+        return;
+    };
+    let width = FAR_SHIFT + FRACTION_IMAGE.0;
+    for scale in [1.0_f32, 2.0] {
+        let mut shapes = fraction_shapes(scale);
+        shapes.extend(fraction_shapes_at(scale, FAR_SHIFT));
+        let list = list_of(&shapes);
+        let size = Size::new(width as f32 / scale, FRACTION_IMAGE.1 as f32 / scale);
+        for (label, r) in [("Off", &mut off), ("X4", &mut x4)] {
+            let image = r
+                .render(&list, size, scale, Color::BLACK, None)
+                .expect("render");
+            assert_eq!(
+                (image.width, image.height),
+                (width, FRACTION_IMAGE.1),
+                "kích thước"
+            );
+            let pixel = |x: u32, y: u32| {
+                let i = ((y * width + x) * 4) as usize;
+                &image.rgba[i..i + 4]
+            };
+            let mut linear_segment = 0;
+            let mut differing = Vec::new();
+            for y in 0..FRACTION_IMAGE.1 {
+                for x in 0..FRACTION_IMAGE.0 {
+                    let (near, far) = (pixel(x, y), pixel(FAR_SHIFT + x, y));
+                    if near[..3].iter().any(|c| (1..=10).contains(c)) {
+                        linear_segment += 1;
+                    }
+                    if near != far {
+                        differing.push(format!("({x},{y}) gần {near:?} xa {far:?}"));
+                    }
+                }
+            }
+            eprintln!(
+                "MEASURED rect131 far scale={scale} {label} linear_segment_pixels={linear_segment} \
+                 far_vs_near_differing={}",
+                differing.len()
+            );
+            assert!(
+                linear_segment >= 100,
+                "scale {scale} {label}: cảnh phải có pixel ở đoạn tuyến tính"
+            );
+            assert!(
+                differing.is_empty(),
+                "scale {scale} {label}: bản dời {FAR_SHIFT} px khác bản gốc ở {} pixel: {:?}",
+                differing.len(),
+                &differing[..differing.len().min(12)]
+            );
+        }
+    }
+}
+
 /// Pixel khác nhau của ảnh `Off` và ảnh `X4` (toạ độ và hai giá trị).
 fn differing_pixels(off: &Image, x4: &Image) -> Vec<String> {
     assert_eq!((off.width, off.height), (x4.width, x4.height), "kích thước");
@@ -1020,9 +1102,9 @@ fn near_edge_shapes(scale: f32) -> Vec<RectPrimitive> {
 }
 
 /// Như [`fractional_solid_rects_cover_from_the_pixel_centre`] với toạ độ thường (không dyadic), scale 1 và 1,5: ảnh `X4`
-/// giống ảnh `Off` từng byte, và cả hai ≤ 3/255 so với tham chiếu CPU. Ở đây varying nội suy KHÔNG chính xác: trên
-/// llvmpipe `local` khác bit giữa đường raster 1 và 4 mẫu ở 16–31% số pixel, tới 1,4e-4 px (WP-MSAA mục 10, b3), đủ đổi mã
-/// ở một phần pixel mép ở đoạn tuyến tính của sRGB. `position.xy` và trường `flat` giống từng bit ở hai đường.
+/// giống ảnh `Off` từng byte, và cả hai ≤ 3/255 so với tham chiếu CPU. `position.xy` và trường `flat` giống từng bit ở hai
+/// đường raster 1 và 4 mẫu. Trên llvmpipe test này KHÔNG bắt đột biến đọc lại varying `local` (đo 2026-12-21: 0 pixel
+/// `X4` khác `Off`); nó giữ kết quả đúng với toạ độ không dyadic.
 #[test]
 fn fractional_solid_rects_draw_the_same_at_off_and_x4() {
     let _watchdog = common::watchdog!(300);
