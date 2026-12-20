@@ -1023,7 +1023,7 @@ hay mã GPU, nên ảnh của mọi cảnh không hiệu ứng giống `main` th
 `blur_ref_interval_contains_algorithm_unquantized_when_eps_large`, `blur_ref_plan_bytes_fixed`) cộng
 `blur_ref_dropshadow_algorithm_meets_q4` (Q4 cho `DropShadow` và `Blur` có mặt nạ), `blur_ref_reach_matches_pipeline_support`
 (tầm 3.3 bằng vết thật của thuật toán, bản Rust của A.1 (1)), `blur_ref_pipeline_passes_match_plan` (số pass thật bằng
-P-B, lỗi đầu vào, trần công việc), `blur_ref_cost_report` (số đo của trần, (3)). `blur_ref_kernel_independent_matches_plan`
+P-B, lỗi đầu vào, trần công việc), `blur_ref_cost_report` (số đo của trần, (4)). `blur_ref_kernel_independent_matches_plan`
 thuộc `bl2`: không cần chuẩn bị gì thêm, `blur_ref::kernel` đã là `pub(crate)`.
 (2) **Mô hình khoảng (6.2 (c)), điểm kế hoạch không nói.** Mọi pass đơn điệu tăng theo từng đầu vào (trọng số ≥ 0),
 **trừ** `Merge` và lần ghép cuối ở kênh màu: `Cm + (1 − a_Cm)·col·Ã` và `o·C + (1 − o·a_C)·B` giảm theo alpha, nên cận
