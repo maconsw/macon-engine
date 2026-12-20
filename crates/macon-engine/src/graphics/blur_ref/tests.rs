@@ -681,6 +681,74 @@ fn blur_ref_pipeline_passes_match_plan() {
     assert!(work(256, 256, &heavy[..1]) <= MAX_WORK);
 }
 
+/// Miền σ của [`run`] và [`ideal`] là `[0, MAX_BLUR_SIGMA_PX]` (3.3: `σ_px = min(σ_dp × scale, 256)`), kiểm trước
+/// khi ước lượng công việc: ngoài miền (lớn hơn 256 tới `f64::MAX`, `±∞`, NaN, âm) ⇒ `InvalidInput`, không tràn số;
+/// biên 256 thuộc miền.
+#[test]
+fn blur_ref_sigma_domain_checked_before_work() {
+    let max = f64::from(MAX_BLUR_SIGMA_PX);
+    let content = Bounds::exact(code_content(64, 64));
+    for sigma in [
+        max.next_up(),
+        300.0,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+        -1.0,
+        f64::NEG_INFINITY,
+    ] {
+        let steps = [
+            StepPx::Blur { sigma },
+            StepPx::DropShadow {
+                offset: [1.0, 2.0],
+                sigma,
+                color: [0.0, 0.0, 0.0, 0.5],
+            },
+        ];
+        for step in steps {
+            for d in [8, 1] {
+                assert_eq!(
+                    run(&content, None, &[(step, d)], Store::Exact).unwrap_err(),
+                    RefError::InvalidInput,
+                    "σ {sigma} d {d} {step:?}"
+                );
+            }
+            assert_eq!(
+                ideal(&content.lo, None, &[step]).unwrap_err(),
+                RefError::InvalidInput,
+                "σ {sigma} {step:?}"
+            );
+        }
+    }
+    // Biên trên thuộc miền (bậc 8 và ảnh 8 × 8 cho rẻ).
+    let small = Bounds::exact(code_content(8, 8));
+    let edge = StepPx::Blur { sigma: max };
+    assert!(run(&small, None, &[(edge, 8)], Store::Exact).is_ok());
+    assert!(ideal(&small.lo, None, &[edge]).is_ok());
+}
+
+/// [`work`] và [`ideal_work`] bão hoà thay vì tràn với mọi đầu vào (σ ngoài miền cho `K = usize::MAX`; cỡ cực lớn).
+#[test]
+fn blur_ref_work_estimates_saturate() {
+    assert_eq!(
+        work(8, 8, &[(StepPx::Blur { sigma: f64::MAX }, 1)]),
+        u64::MAX
+    );
+    assert_eq!(
+        work(8, 8, &[(StepPx::Blur { sigma: f64::MAX }, 8)]),
+        u64::MAX
+    );
+    assert_eq!(
+        work(usize::MAX, usize::MAX, &[(StepPx::Blur { sigma: 1.0 }, 1)]),
+        u64::MAX
+    );
+    assert_eq!(
+        ideal_work(8, 8, &[StepPx::Blur { sigma: f64::MAX }]),
+        u64::MAX
+    );
+    assert_eq!(ideal_work(usize::MAX, usize::MAX, &[]), u64::MAX);
+}
+
 /// Số đo đặt [`MAX_WORK`] (2.3, 6.2): thời gian của [`run`] ở khoảng `EPS_Q` (hai cận, bốn kênh) trên cảnh `Blur`
 /// của `bl5` (rect 64 × 64 trong `T` đủ lề, không clip; σ ∈ {1, 4, 8, 12, 24, 48, 128} px ở `d_σ`). Thời gian chỉ in
 /// (bản debug, máy khác nhau), không phải cổng. Khẳng định: mọi cảnh dưới trần và cảnh lớn nhất cách trần ít nhất 4

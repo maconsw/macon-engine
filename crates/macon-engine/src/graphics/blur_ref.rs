@@ -29,8 +29,9 @@
 //!
 //! # Trần công việc
 //! [`run`] ((b), (c)) và [`ideal`] ((a)) ước lượng công việc trước khi cấp bộ đệm ([`work`], [`ideal_work`] với nhân
-//! `⌈6σ⌉`); vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], như `MAX_CONVOLUTION_WORK` của `shadow_ref`. Số đo đặt
-//! trần: mục kết quả `bl1` của kế hoạch.
+//! `⌈6σ⌉`); vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], như `MAX_CONVOLUTION_WORK` của `shadow_ref`. Cả hai kiểm miền
+//! σ (`[0, 256]` px) trước khi ước lượng, và ước lượng bão hoà nên không tràn số. Số đo đặt trần: mục kết quả `bl1`
+//! của kế hoạch.
 
 #[cfg(test)]
 mod tests;
@@ -624,33 +625,39 @@ pub(crate) struct Run {
 /// Ước lượng công việc của [`run`] (cận trên, đơn vị: lần đọc texel mỗi kênh mỗi cận, cộng lần ghi): như A.3 nhân
 /// `w·h`, bốn kênh, hai cận.
 pub(crate) fn work(w: usize, h: usize, steps: &[(StepPx, u32)]) -> u64 {
-    let n = (w * h) as u64;
+    let n = (w as u64).saturating_mul(h as u64);
     let per_texel: u64 = steps
         .iter()
         .map(|&(s, d)| {
             let d = u64::from(d.max(1));
-            let k = if s.is_sharp() {
-                0
+            // `2K + 1` với `K = ⌈4σ'⌉`, bão hoà (σ ngoài miền cho `K` tới `usize::MAX`).
+            let t = if s.is_sharp() {
+                1
             } else {
-                level_radius(s.sigma(), d as u32) as u64
+                taps(s.sigma() / d as f64, CUT_SIGMAS)
             };
+            let hv = t.saturating_mul(2);
             let blur = if d == 1 {
-                2 * (2 * k + 1) + 2
+                hv.saturating_add(2)
             } else {
                 // Down đọc d² mỗi texel thấp (= 1 mỗi texel đầy đủ), H/V ở 1/d², Up 4 lần đọc.
-                1 + (2 * (2 * k + 1) + 3) / (d * d) + 1 + 4 + 1
+                (hv.saturating_add(3) / (d * d)).saturating_add(1 + 1 + 4 + 1)
             };
             match s {
                 StepPx::Blur { .. } => blur,
-                StepPx::DropShadow { .. } => blur + 8,
+                StepPx::DropShadow { .. } => blur.saturating_add(8),
             }
         })
-        .sum::<u64>()
-        + 1;
+        .fold(1, u64::saturating_add);
     n.saturating_mul(per_texel).saturating_mul(8)
 }
 
-/// Bước hợp lệ, không kể bậc (chung cho [`run`] và [`ideal`]): σ hữu hạn, không âm, `Blur` có `σ ≥ 0,25` (thuộc `E*`),
+/// σ trong miền `[0, MAX_BLUR_SIGMA_PX]` (3.3: `σ_px = min(σ_dp × scale, 256)`; NaN, `±∞`, âm ngoài miền).
+fn sigma_in_domain(sigma: f64) -> bool {
+    (0.0..=f64::from(MAX_BLUR_SIGMA_PX)).contains(&sigma)
+}
+
+/// Bước hợp lệ, không kể bậc (chung cho [`run`] và [`ideal`]): σ trong miền, `Blur` có `σ ≥ 0,25` (thuộc `E*`),
 /// `DropShadow` có màu trong `[0, 1]` và offset hữu hạn.
 fn step_ok(s: &StepPx) -> bool {
     let blur_ok = !matches!(*s, StepPx::Blur { sigma } if sigma < SIGMA_IDENTITY_PX);
@@ -660,7 +667,7 @@ fn step_ok(s: &StepPx) -> bool {
         }
         StepPx::Blur { .. } => true,
     };
-    s.sigma().is_finite() && s.sigma() >= 0.0 && blur_ok && color_ok
+    sigma_in_domain(s.sigma()) && blur_ok && color_ok
 }
 
 /// Chạy chuỗi `steps` (mỗi phần tử: bước và bậc của nó) trên nội dung `content` của target `T` theo bảng P-B (3.5).
