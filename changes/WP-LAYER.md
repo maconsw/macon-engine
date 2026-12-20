@@ -7,7 +7,9 @@ ADR 0018 mục 3; `ENGINE-FX-PLAN.md` (PM, ngoài repo) hàng WP-LAYER (`:140`),
 `feat/wp-path-b9`), `changes/WP-GRAD.md` (G-9), `changes/WP-SHADOW.md`, `changes/WP-RT1.md` (mẫu cấu trúc, kit đột biến,
 A/B 82 ca). Nhánh `docs/wp-layer-plan` từ `origin/main` `adea5f5`.
 
-**Trạng thái: kế hoạch chờ duyệt, chưa có mã sản phẩm.** Chưa chạy cargo nào cho kế hoạch này: máy dev không chạy cargo,
+**Trạng thái: kế hoạch, mọi câu hỏi 8.2 đã quyết (2026-12-20: Q-L1–Q-L4, Q-L11 chủ dự án; Q-L5–Q-L10 PM theo
+khuyến nghị); chờ review và CI của PR #173; chưa có mã sản phẩm.** Chưa chạy
+cargo nào cho kế hoạch này: máy dev không chạy cargo,
 home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (đề bài). Mọi số cần GPU hay cần chạy Rust ghi
 "chưa đo: cần home1" và nằm ở bước ghi trong 2.3 (b0 chỉ đo baseline trên `main`; số sau thay đổi đo ở b2–b4).
 
@@ -18,15 +20,21 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 ## 0. Quyết định đã có, không đổi trong WP này
 
 - ADR 0019, ADR 0013, ADR 0015 đã được chủ dự án duyệt. API công khai của WP này **chỉ** gồm mục của ADR 0019 4.3, 4.5,
-  QĐ-9, QĐ-10. Mọi mục `pub` khác là câu hỏi (8.2).
+  QĐ-9, QĐ-10. Mục `pub` từng là câu hỏi đã quyết ở 8.2 (Q-L3: `Effect` hoãn sang WP-BLUR; Q-L4: `layer_depth()`
+  `pub(crate)`; Q-L5).
 - Chỉ đạo 2026-12-14 (`ENGINE-FX-PLAN.md:287-289`; ADR 0019 8.2, `0019:745-843`): "Hạ ngân sách sau GPU OOM thật: GHI VÀO
   WP-LAYER/WP-BLUR". Cơ chế `B_eff` ở `FramePlan` là **phạm vi** và **điều kiện nghiệm thu** của WP này (3.11, 5, 6.7).
   ADR 0015 không sửa. Chủ dự án chấp nhận cơ chế; hệ số `α` chỉ có hiệu lực sau khi nghiệm thu thực tế (ĐO-OOM).
+- Quyết định 2026-12-20 (bảng 8.2 là nguồn): chủ dự án duyệt Q-L1 (A) cho V1, Q-L2 (a), Q-L3 hoãn `Effect` sang
+  WP-BLUR, Q-L4 `pub(crate)`, Q-L11 oracle khoảng độc lập và giữ ≤ 3/255 cho golden; PM quyết Q-L5–Q-L10 theo khuyến
+  nghị. Không bỏ nợ kỹ thuật sau merge.
 - Q1 (`ENGINE-FX-PLAN.md:289`): MSAA/PATH đi trước WP-LAYER/WP-BLUR. WP-MSAA đã merge (b0–b8). Mã path (WP-PATH b0–b8)
   có trên `main`. WP-PATH b9 (PR #171, chỉ công cụ đo) chưa merge; WP này không phụ thuộc mã của b9, chỉ dùng lại bài học
   thiết kế bộ đo của nó (7.3).
 - WebGPU Core, không xin thêm feature, không compute shader (ADR 0015 Q11).
-- Không đổi `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml`, `.github`, ADR. Không đổi shader **có sẵn**.
+- Không đổi `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml`, `.github`, ADR. Sửa ADR 0019 theo Q-L1 và
+  Q-L11 (tiêu chí bộ nhớ, oracle khoảng của X5) đi PR tài liệu riêng `docs/adr-layer-decisions`, chủ dự án xem; PR mã
+  của WP không đổi ADR. Không mở rộng phạm vi sang Blur/Glass (chỉ đạo 2026-12-20). Không đổi shader **có sẵn**.
   Shader **mới** (`gpu/layer.wgsl`, ghép có mặt nạ) chỉ từ bước b5.
 - Không thêm phụ thuộc. PRNG trong test tự viết, seed cố định.
 - Test GPU mới của WP là **unit test của crate** trong `src/offscreen/layer*_tests.rs` (tiền lệ:
@@ -42,23 +50,23 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 
 | # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
 |---|---|---|---|
-| C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6a). Ví dụ S20 (20 lớp 400×300 dp ở 1,5x, bố trí 7.2, mọi lớp trong đích): 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau. Theo tiêu chí hiện hành, S20 (anh em, không lồng) chỉ được 1.080.000 B: (A) gấp 20 lần. Q-L1: chủ dự án định nghĩa lại tiêu chí bộ nhớ, **chốt trước b3**; tới lúc đó N-4 là tiêu chí có điều kiện |
-| C-L2 | ADR 0019 QĐ-8 (`0019:250`), bảng 2 (a)/(b) (`0019:276-277`), 8.2 "Phục hồi" (`0019:817-822`) | Phục hồi `B_eff` và thử lại phần tử lùi dựa vào ADR 0015 QĐ-15: `deficient`, `quality_used`, `budget_generation`, `T_RETRY`, khung `RedrawReason::QualityRetry`. **Không có trong mã**: grep `deficient`, `quality_used`, `QualityRetry`, `RedrawReason`, `budget_generation`, `T_RETRY` dưới `src/` đều rỗng. WP-GRAD đã gặp cùng chỗ hở (G-9) và lùi bằng `drop_mark` (damage toàn khung khung sau, `gpu/context.rs:903`). Cách đó không có hạn đánh thức, nên cửa sổ đứng yên không bao giờ thử lại | Q-L2. Khuyến nghị: WP-LAYER cài QĐ-15 **tối thiểu** ở bước riêng b9 (3.12), đủ cho X15 và X18. Phương án khác: một WP riêng đi trước b10 |
+| C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6a). Ví dụ S20 (20 lớp 400×300 dp ở 1,5x, bố trí 7.2, mọi lớp trong đích): 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau V1. Theo tiêu chí cũ, S20 (anh em, không lồng) chỉ được 1.080.000 B: (A) gấp 20 lần. **Q-L1 đã quyết (chủ dự án, 2026-12-20): duyệt (A) cho V1.** Tiêu chí bộ nhớ của V1 = đỉnh Σ target sống cùng lúc theo mô hình; chênh 20 lần so tiêu chí cũ (1.080.000 B so 21.600.000 B ở S20) được ghi nhận, không phải đạt tiêu chí cũ. Tối ưu tái sử dụng target sau V1: issue #174. N-4 là tiêu chí xác định (7.1) |
+| C-L2 | ADR 0019 QĐ-8 (`0019:250`), bảng 2 (a)/(b) (`0019:276-277`), 8.2 "Phục hồi" (`0019:817-822`) | Phục hồi `B_eff` và thử lại phần tử lùi dựa vào ADR 0015 QĐ-15: `deficient`, `quality_used`, `budget_generation`, `T_RETRY`, khung `RedrawReason::QualityRetry`. **Không có trong mã**: grep `deficient`, `quality_used`, `QualityRetry`, `RedrawReason`, `budget_generation`, `T_RETRY` dưới `src/` đều rỗng. WP-GRAD đã gặp cùng chỗ hở (G-9) và lùi bằng `drop_mark` (damage toàn khung khung sau, `gpu/context.rs:903`). Cách đó không có hạn đánh thức, nên cửa sổ đứng yên không bao giờ thử lại | **Q-L2 đã quyết (chủ dự án, 2026-12-20): chọn (a).** WP-LAYER cài QĐ-15 **tối thiểu** ở bước riêng b9 (3.12), cùng điểm tiêm OOM (C-L3), đủ cho X15 và X18; b10 (`B_eff`) đi sau b9. QĐ-15 đầy đủ thuộc WP sau (3.12) |
 | C-L3 | ADR 0019 X15, X18: "điểm tiêm lỗi sau cấp phát của ADR 0015 (T-ledger, T-pin)" | Không có điểm tiêm OOM cấp khung. Test hiện có chỉ dựng tay `DrawReport` (`gpu/frame.rs:285`, `:311`, `:321`). Đường thật: `out_of_memory` (`gpu/frame.rs:91`, `:112`), scope (`gpu/scope.rs:8`, `:22`), offscreen (`offscreen.rs:490`) | Thêm móc `#[cfg(test)]` thay kết quả scope của khung (một lần hoặc kéo dài). Không đổi API (b9) |
 | C-L4 | ADR 0015 QĐ-3, QĐ-4: một sổ duy nhất, loại `EffectTransient` | `ResourceLedger` có `ResourceKind::EffectTransient` (`resource/ledger.rs:155`), nhưng chỉ kho texture của ứng dụng dùng sổ này (`gpu/textures.rs:79`). Pool target (viewport, attachment, `R`) đi đường cũ: `Demand` (`resource/mod.rs:279`) so `ResourceBudget`, cộng hạn mức `GpuLayer` của `MemoryLedger` (`gpu/targets.rs:163`) | Target lớp đi **đường của viewport hôm nay**: `Demand`, thang thả mục rảnh, `TargetKind::Layer` mới (`gpu/targets/book.rs:182` đã ghi "WP sau thêm `EffectTransient`, `Layer`"). `B_eff` áp ở `FramePlan` **trước** `Demand` (8.2). Chuyển pool sang `ResourceLedger` ngoài phạm vi. Ghi để PM biết |
 | C-L5 | ADR 0019 QĐ-12, X14(e): một hàm chung `effect_chain_bounds` | Hàm hiện có chỉ cho bóng của rect: `effect_chain_bounds(rect, scale, outer)` (`gpu/shadow.rs:325-337`). Chưa có chuỗi `Effect` | V1 không có `Effect` (C-L6), nên lề hiệu ứng của lớp = 0. Biên lớp = hợp biên `paint` của nội dung (bóng của rect vẫn đi qua `effect_chain_bounds` có sẵn). WP-BLUR tổng quát hoá hàm cho danh sách `Effect` (mục 9) |
-| C-L6 | ADR 0019 4.3 (`with_effects`, `effects()`), mục 9 (`0019:851`) | 4.3 đặt `with_effects`/`effects()` trên `LayerPrimitive`, nhận `Effect` (4.4, sáu biến thể). Mục 9 vừa đề xuất "WP-LAYER: `Layer`, `Blur`/`DropShadow` khai báo nhưng chưa có thì lùi…" vừa cấm công khai kiểu chưa vẽ được, trừ khi phương án lùi đã cài và có test. Công khai `Effect` ở đây buộc WP này cài và test phương án lùi của cả sáu hàng QĐ-8 (X4 mỗi hàng), gồm `Backdrop` (màu lùi trong hình) | Q-L3. Khuyến nghị: V1 **không** công khai `Effect`, `with_effects`, `effects()`; WP-BLUR thêm cùng lúc vẽ được `Blur`. Bên trong vẫn để chỗ cho danh sách hiệu ứng (3.3) |
-| C-L7 | ADR 0019 QĐ-3 (`0019:147-165`), Q24 | Mã chỉ có một tầng con: `LayerBuild.children` phẳng, comment "Chỉ lớp chính có (viewport không lồng)" (`gpu/draw.rs:128-158`). Viewport trong viewport bị bỏ (`display_list.rs:15`; `viewports_skipped`). ADR cho lớp lồng tới `MAX_LAYER_DEPTH` = 8 và lớp trong nội dung viewport (`0019:165`). Viewport **trong** lớp: ADR không nói | Cây target trải theo thứ tự hậu tố (3.5). Viewport trong lớp được vẽ. Tầng viewport tính theo đường đi, lớp không tính: viewport trong viewport vẫn bị bỏ như hôm nay, kể cả khi có lớp xen giữa. Chủ dự án xác nhận ở Q-L7 |
+| C-L6 | ADR 0019 4.3 (`with_effects`, `effects()`), mục 9 (`0019:851`) | 4.3 đặt `with_effects`/`effects()` trên `LayerPrimitive`, nhận `Effect` (4.4, sáu biến thể). Mục 9 vừa đề xuất "WP-LAYER: `Layer`, `Blur`/`DropShadow` khai báo nhưng chưa có thì lùi…" vừa cấm công khai kiểu chưa vẽ được, trừ khi phương án lùi đã cài và có test. Công khai `Effect` ở đây buộc WP này cài và test phương án lùi của cả sáu hàng QĐ-8 (X4 mỗi hàng), gồm `Backdrop` (màu lùi trong hình) | **Q-L3 đã quyết (chủ dự án, 2026-12-20): hoãn sang WP-BLUR.** V1 **không** công khai `Effect`, `with_effects`, `effects()`; WP-BLUR thêm cùng lúc vẽ được `Blur`. Bên trong vẫn để chỗ cho danh sách hiệu ứng (3.3) |
+| C-L7 | ADR 0019 QĐ-3 (`0019:147-165`), Q24 | Mã chỉ có một tầng con: `LayerBuild.children` phẳng, comment "Chỉ lớp chính có (viewport không lồng)" (`gpu/draw.rs:128-158`). Viewport trong viewport bị bỏ (`display_list.rs:15`; `viewports_skipped`). ADR cho lớp lồng tới `MAX_LAYER_DEPTH` = 8 và lớp trong nội dung viewport (`0019:165`). Viewport **trong** lớp: ADR không nói | Cây target trải theo thứ tự hậu tố (3.5). Viewport trong lớp được vẽ. Tầng viewport tính theo đường đi, lớp không tính: viewport trong viewport vẫn bị bỏ như hôm nay, kể cả khi có lớp xen giữa. Q-L7: PM quyết 2026-12-20 theo khuyến nghị |
 | C-L8 | ADR 0019 QĐ-3: "Toạ độ nội dung là toạ độ của cha" (`0019:120`) | Mọi shader lá tính NDC từ toạ độ pixel và cỡ đích trong instance: `rect.wgsl:7`, `:29-30`; `paint_rect.wgsl:36-37` (`:108-110` ghi rõ "Thêm viewport/offset… phải xem lại"); `text.wgsl:7`, `:28`; `shadow.wgsl:38`, `:137`. `path.wgsl:13`, `:26` nhận NDC tính sẵn. Viewport tránh được vì nội dung có toạ độ riêng. Target lớp nhỏ hơn đích nên phải trừ **gốc của lớp** ở mọi instance. Không dùng `set_viewport`: theo hiểu biết của người viết, WebGPU kiểm viewport nằm trong attachment (chưa kiểm) | Gốc nguyên pixel, trừ lúc ghi instance (3.6). Shader có sẵn không đổi |
 | C-L9 | ADR 0019 QĐ-3 (`0019:143`): vùng target = biên `paint` ∩ (clip tổ tiên ∩ đích) | Biên phải biết **trước** khi cấp target và ghi instance, nhưng `build_layer` (`gpu/draw.rs:1211`) ghi byte ngay trong một lượt, và chữ cần layout mới biết biên | Một lượt tính biên bảo thủ trên CPU đi trước. Nếu lúc dựng thấy mực tràn biên, dựng lại một lần (3.6). Chi phí lượt biên: chưa đo: cần home1 (b3 riêng, b4 trong khung) |
-| C-L10 | `ENGINE-FX-PLAN.md:140`, X5: khớp tham chiếu CPU ≤ 3/255 | Target lớp là sRGB 8 bit, alpha lưu 8 bit tuyến tính. Mô hình khoảng làm tròn (tính, A.1): 20.000 ca màu và alpha ngẫu nhiên cho bề rộng khoảng p50 1, p99 3, lớn nhất 5 mã (kết quả tìm kiếm, không phải cận); 0,03 % ca vượt 3. Nguồn là các lần ghi trung gian nằm gần điểm hoà, nhất là alpha gần 1 trên nền sáng. Bằng chứng tách theo ngưỡng (layerplan-fix5, review r5): **±1**: ≥ 1 % ca bề rộng ≥ 3 (p99), nên **một** tham chiếu ±1 (phủ 3 mã) không phủ được cả hai đầu khoảng: so với một giá trị ±1 không khả thi (cùng loại C-13 của WP-MSAA). **±3**: bề rộng lớn nhất 5 **không** bác ngưỡng 3: khoảng `[153, 158]` của ca tệ nhất (A.1) vẫn có tham chiếu 155 hoặc 156 cách mọi đầu ≤ 3. Phản ví dụ trực tiếp cho ±3 chỉ có khi tham chiếu là lý tưởng `f64`: ca `k = 50` (A.10 (1b)) cho khoảng `[0, 0]`, lý tưởng 4 (suy ra từ mô hình bằng `Fraction`, chưa đo GPU). Với tham chiếu là điểm giữa khoảng 8 bit: chưa có phản ví dụ, cũng chưa có cận | Oracle là **khoảng** (6.1): GPU phải nằm trong `[lo − 1, hi + 1]` ở mọi pixel. Golden dùng cảnh "chắc" (bề rộng 0): ở đó ≤ 3/255 khả thi, kỳ vọng ≤ 1. So với lý tưởng `f64` chỉ ở pixel golden; nơi khác lý tưởng là số đo, không cổng (6.1). Đây là **đề xuất đổi cách đọc tiêu chí** X5, chờ duyệt (Q-L11), không phải kết luận "≤ 3 bất khả thi" |
+| C-L10 | `ENGINE-FX-PLAN.md:140`, X5: khớp tham chiếu CPU ≤ 3/255 | Target lớp là sRGB 8 bit, alpha lưu 8 bit tuyến tính. Mô hình khoảng làm tròn (tính, A.1): 20.000 ca màu và alpha ngẫu nhiên cho bề rộng khoảng p50 1, p99 3, lớn nhất 5 mã (kết quả tìm kiếm, không phải cận); 0,03 % ca vượt 3. Nguồn là các lần ghi trung gian nằm gần điểm hoà, nhất là alpha gần 1 trên nền sáng. Bằng chứng tách theo ngưỡng (layerplan-fix5, review r5): **±1**: ≥ 1 % ca bề rộng ≥ 3 (p99), nên **một** tham chiếu ±1 (phủ 3 mã) không phủ được cả hai đầu khoảng: so với một giá trị ±1 không khả thi (cùng loại C-13 của WP-MSAA). **±3**: bề rộng lớn nhất 5 **không** bác ngưỡng 3: khoảng `[153, 158]` của ca tệ nhất (A.1) vẫn có tham chiếu 155 hoặc 156 cách mọi đầu ≤ 3. Phản ví dụ trực tiếp cho ±3 chỉ có khi tham chiếu là lý tưởng `f64`: ca `k = 50` (A.10 (1b)) cho khoảng `[0, 0]`, lý tưởng 4 (suy ra từ mô hình bằng `Fraction`, chưa đo GPU). Với tham chiếu là điểm giữa khoảng 8 bit: chưa có phản ví dụ, cũng chưa có cận | Oracle là **khoảng** (6.1): GPU phải nằm trong `[lo − 1, hi + 1]` ở mọi pixel. Golden dùng cảnh "chắc" (bề rộng 0): ở đó ≤ 3/255 khả thi, kỳ vọng ≤ 1. So với lý tưởng `f64` chỉ ở pixel golden; nơi khác lý tưởng là số đo, không cổng (6.1). **Q-L11 đã quyết (chủ dự án, 2026-12-20): duyệt oracle khoảng độc lập.** Tiêu chí ≤ 3/255 của `ENGINE-FX-PLAN` giữ cho golden (G-L1, G-L3: lý tưởng = `lo = hi`); mọi pixel khác dùng khoảng (G-L2); sai lệch với `f64` lý tưởng được ghi nhận (phản ví dụ `k = 1`, `k = 20`, `k = 50`), ĐO-L3 chỉ là số đo. ADR 0019 X5 cập nhật ở PR tài liệu riêng (mục 0) |
 | C-L11 | ADR 0019 mục 6, `ENGINE-FX-PLAN.md:140` "lavapipe + RTX" | Ngân sách ms (20 lớp ≤ 0,3 ms ở 1080p) chỉ nghiệm thu được trên RTX (nợ #116) | Merge với nhãn "ngân sách chưa nghiệm thu" (FX mục 6 cổng 4) nếu chưa có số RTX |
 | C-L12 | ADR 0019 8.1 ĐO-OOM, 8.2 điều kiện (3) | OOM thật cần GPU thật (RTX qua `gpu-run`, lịch Q7). Tạo OOM trên llvmpipe ở home1 sẽ ép RAM của một máy dùng chung | WP-LAYER có thể merge mã (PM lập lịch, `0019:843`) nhưng **chưa nghiệm thu** tới khi ĐO-OOM có số. Không chạy ĐO-OOM trên home1 |
-| C-L13 | ADR 0019 QĐ-3 (`0019:146`) và QĐ-10 (`0019:292`) | QĐ-3 nói `layers_culled` cho lớp rỗng hoặc ngoài đích. QĐ-10 ghi `layers_culled` (rỗng/ngoài đích/`opacity == 0`). ADR không nói lớp **lùi** được đếm ở bộ đếm nào | Đếm theo QĐ-10. Đề xuất phân hoạch (3.13): mỗi lớp được gặp rơi vào đúng một trong `layers`, `layers_flattened`, `layers_culled`, hoặc "lùi" (chỉ đếm `effects_skipped`). Q-L6 |
-| C-L14 | ADR 0019 QĐ-3 (`0019:146`): "Lớp có hình mà không có nội dung (tấm kính trơn) **không** rỗng" | Câu này đúng vì `Backdrop`. Ở V1 không có `Backdrop`: lớp có hình, không nội dung, cho `out = B` (công thức `0019:134` với `C' = 0`, `N := B`), không có gì để vẽ | V1 đếm `layers_culled`, không target. Ghi trong rustdoc. WP-BACKDROP đổi khi có `Backdrop`. Q-L6 |
+| C-L13 | ADR 0019 QĐ-3 (`0019:146`) và QĐ-10 (`0019:292`) | QĐ-3 nói `layers_culled` cho lớp rỗng hoặc ngoài đích. QĐ-10 ghi `layers_culled` (rỗng/ngoài đích/`opacity == 0`). ADR không nói lớp **lùi** được đếm ở bộ đếm nào | Đếm theo QĐ-10. Đề xuất phân hoạch (3.13): mỗi lớp được gặp rơi vào đúng một trong `layers`, `layers_flattened`, `layers_culled`, hoặc "lùi" (chỉ đếm `effects_skipped`). Q-L6: PM quyết 2026-12-20 theo khuyến nghị |
+| C-L14 | ADR 0019 QĐ-3 (`0019:146`): "Lớp có hình mà không có nội dung (tấm kính trơn) **không** rỗng" | Câu này đúng vì `Backdrop`. Ở V1 không có `Backdrop`: lớp có hình, không nội dung, cho `out = B` (công thức `0019:134` với `C' = 0`, `N := B`), không có gì để vẽ | V1 đếm `layers_culled`, không target. Ghi trong rustdoc. WP-BACKDROP đổi khi có `Backdrop`. Q-L6: PM quyết 2026-12-20 theo khuyến nghị |
 | C-L15 | ADR 0015 QĐ-4 bước 5 "hạ chất lượng" | Lớp không hiệu ứng không có bậc hạ (QĐ-8 chỉ cho blur/backdrop bậc độ phân giải) | Thiếu chỗ ⇒ lùi cả lớp (QĐ-8 hàng `Layer`). `effects_degraded` không tăng vì lớp |
-| C-L16 | ADR 0019 X2 dùng `layer_depth()` | 4.3 không liệt kê `DisplayList::layer_depth()`; `depth()` thì đang công khai (`display_list.rs:911`) | Q-L4. Khuyến nghị `pub(crate)` (test X2 nằm trong crate) |
-| C-L17 | `ENGINE-FX-PLAN.md:140`: tệp chạm `display_list.rs`, `gpu/plan.rs`, `gpu/draw.rs`; ước lượng 2,5 (2–4) V | Thêm `gpu/targets/book.rs`, `gpu/targets.rs`, `profile.rs`, `resource/mod.rs`, `error.rs`, `offscreen.rs`, `gpu/frame.rs`, `gpu/scope.rs`, shader mới `gpu/layer.wgsl`, mô hình CPU mới, và (nếu Q-L2 (a)) vòng lặp `platform`/`headless` cho khung `QualityRetry`. Ước lượng 2,5 V có thể thấp | PM xem lại ước lượng sau b0 |
+| C-L16 | ADR 0019 X2 dùng `layer_depth()` | 4.3 không liệt kê `DisplayList::layer_depth()`; `depth()` thì đang công khai (`display_list.rs:911`) | **Q-L4 đã quyết (chủ dự án, 2026-12-20): `layer_depth()` giữ `pub(crate)`** (test X2 nằm trong crate); không công khai trong WP này |
+| C-L17 | `ENGINE-FX-PLAN.md:140`: tệp chạm `display_list.rs`, `gpu/plan.rs`, `gpu/draw.rs`; ước lượng 2,5 (2–4) V | Thêm `gpu/targets/book.rs`, `gpu/targets.rs`, `profile.rs`, `resource/mod.rs`, `error.rs`, `offscreen.rs`, `gpu/frame.rs`, `gpu/scope.rs`, shader mới `gpu/layer.wgsl`, mô hình CPU mới, và (Q-L2 (a), b9) vòng lặp `platform`/`headless` cho khung `QualityRetry`. Ước lượng 2,5 V có thể thấp | PM xem lại ước lượng sau b0 (Q-L10, PM quyết 2026-12-20) |
 | C-L18 | ADR 0017 QĐ-8 "Lớp và hiệu ứng" (`0017:447-450`), X10 "WP-LAYER sau E-D3" | Đường P hôm nay vẽ cả đích: `RenderPath::RetainedPartial => PlanPath::Partial(PixelRect::full(physical))` (`gpu/draw.rs:437`). E-D3b chưa có | Damage của lớp được **ghi** (khối nguyên, cũ ∪ mới) và kiểm qua bộ đếm damage và oracle CPU. Ảnh P bằng F bằng D được kiểm (X10 vế ảnh). Phần "P chỉ vẽ vùng hỏng" chờ E-D3b (mục 9) |
 
 ## 2. Hiện trạng thật của mã (`adea5f5`)
@@ -70,7 +78,7 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 | `Primitive` | `display_list.rs:689-703`: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path`. `#[non_exhaustive]` | `Layer`. Thêm biến thể là cộng thêm |
 | Lồng và độ sâu | `nested` (`:707`), `nesting` (`:718`), `limit_content` (`:734`); `DisplayList { depth (:767), too_deep (:770) }`; `Drop` lặp (`:773`), `PartialEq` (`:797`), `push` kẹp (`:859`), `depth()` công khai (`:911`), `too_deep` (`:916`), `limit_depth` (`:924`), `max_clip_depth` (`:949`), `has_text` (`:965`), `iter_flat` (`:1025`). `MAX_CLIP_DEPTH` = 16 (`:36`), `MAX_SEGMENT_DEPTH` = 64 (`:75`). Hook đột biến `DEPTH_MUTATION`/`MutationGuard` (khoảng `:1591`) | `layer_depth`, `MAX_LAYER_DEPTH`, nhánh `Layer` trong mọi hàm trên |
 | Kiểu lớp | `SegmentKey(pub u64)` (`:563`), `SegmentPrimitive::new` (`:628`), `ClipGroup::new` (`:520`), `ViewportPrimitive::new` (`:479`) | `LayerPrimitive`, `LayerShape`, `CacheHint`, `push_layer` |
-| Hiệu ứng | `graphics/effect.rs`: `MAX_EFFECT_SIGMA_DP` (`:15`), `SIGMA_IDENTITY_PX` (`:26`), `BoxShadow` (`:87`) | `Effect` và tham số (hoãn, C-L6) |
+| Hiệu ứng | `graphics/effect.rs`: `MAX_EFFECT_SIGMA_DP` (`:15`), `SIGMA_IDENTITY_PX` (`:26`), `BoxShadow` (`:87`) | `Effect` và tham số (hoãn sang WP-BLUR, C-L6, Q-L3) |
 | Lỗi | `Error` `#[non_exhaustive]`, có `InvalidClip`, `InvalidGradient` | `Error::InvalidEffect(String)` |
 | Biên hiệu ứng | `reach_px` = ⌈3σ⌉ (`gpu/shadow.rs:292`), `EffectBounds` (`:303-321`), `effect_chain_bounds` cho bóng rect (`:325-337`), `clip_quad` (`:341`) | Biên nội dung của cả một `DisplayList` (lượt biên, 3.6) |
 | Kế hoạch khung | `gpu/plan.rs`: `TargetRef{Surface, Transient, Persistent}`, `Load`, `Store{Store, Discard}`, `LayerIndex(u32)` ("lớp chính hoặc một viewport"), `PassWork{Draw, Copy}` (comment "WP sau thêm Downsample, Blur, Composite (C-8)"), `PassGroup{Scene, Viewport}` (`COUNT` = 2), `PassDesc` (`:85-95`), `PlanErrorKind` K1–K13, `MAX_TRANSIENTS` = 1 << 16, `Lifetimes{spans, peak_bytes}` (`span()` ghi "Người nhận: WP-BLUR"), `FramePlan::{declare, push, viewport (:306-325), draw_last_through, root_samples, root (:354-400), validate (:407)}` | Nút lớp trong kế hoạch (pass vẽ vào target lớp, `Clear` trong suốt). Có thể thêm `PassGroup::Layer` (3.5) |
@@ -146,11 +154,14 @@ impl DisplayList { pub fn push_layer(&mut self, layer: LayerPrimitive); }
 ```
 
 - Kiểu số của ba bộ đếm lớp (`u32` hay `u64`) theo tiền lệ `shadows: u32` (`profile.rs:274`); chọn ở b4.
-- **Câu hỏi (mục `pub` ngoài 4.3 hoặc chưa rõ WP nào):** `with_effects`, `effects()`, `Effect` (Q-L3, khuyến nghị hoãn
-  sang WP-BLUR); `DisplayList::layer_depth()` (Q-L4, khuyến nghị `pub(crate)`); `FrameStats::effects_deficient`,
-  `effects_retried` (ADR 0015 QĐ-15, cần nếu Q-L2 (a)); `effect_passes` (ADR 0015 QĐ-12; V1 không có pass hiệu ứng,
-  khuyến nghị để WP-BLUR thêm); "target tái dùng" (không ADR nào có; khuyến nghị bộ đếm `pub(crate)` cho test, không
-  công khai) (Q-L5).
+- **Đã quyết (mục `pub` ngoài 4.3 hoặc chưa rõ WP nào; 8.2, 2026-12-20):** `with_effects`, `effects()`, `Effect`:
+  **hoãn sang WP-BLUR** (Q-L3, chủ dự án); `DisplayList::layer_depth()`: **`pub(crate)`** (Q-L4, chủ dự án);
+  `FrameStats::effects_deficient`, `effects_retried` (ADR 0015 QĐ-15, ADR 0019 QĐ-10): thêm ở b9 cùng QĐ-15 tối thiểu
+  (Q-L2 (a); Q-L5, PM); `effect_passes` (ADR 0015 QĐ-12; V1 không có pass hiệu ứng): WP-BLUR thêm (Q-L5, PM); "target
+  tái dùng" (không ADR nào có): bộ đếm `pub(crate)` cho test, không công khai (Q-L5, PM).
+- **Mục công khai sau b8** (ngoài đợt cuối b8 dưới): `effects_deficient`, `effects_retried` công khai ở b9 (bộ đếm của
+  QĐ-15 tối thiểu); `effect_budget_bytes`, `effect_budget_probe`, `Diagnostics::effect_budget_*` công khai ở b10 cùng
+  `B_eff`. Cả hai là trường cộng thêm của struct `#[non_exhaustive]` có trong ADR 0019 QĐ-10, 4.5.
 - `iter_flat` trả `Primitive::Layer` như một nút đục, không đi vào nội dung (ADR 0019 mục 7 (1), M-10).
 - Thứ tự công khai: kiểu và hàm dựng ở b2 là `pub(crate)`; mỗi mục đổi sang `pub` **cùng lúc** engine vẽ được nó **và**
   phương án lùi của nó có test (bài học G-3 của WP-GRAD; ADR 0019 mục 9, mục 0 ở trên). Nguyên tắc áp cho **mọi tổ hợp
@@ -185,12 +196,12 @@ target; lồng tới `MAX_LAYER_DEPTH`; lớp trong viewport và viewport trong 
 sách và thang từ chối; phương án lùi; `B_eff`; bộ đếm; `CacheHint` lưu mà không dùng.
 
 KHÔNG làm ở V1:
-- Mọi `Effect` (`Blur`, `DropShadow`, `ColorMatrix`, `Noise`, `Backdrop`, `Refraction`) và pass hiệu ứng (nếu Q-L3 theo
-  khuyến nghị).
+- Mọi `Effect` (`Blur`, `DropShadow`, `ColorMatrix`, `Noise`, `Backdrop`, `Refraction`), `with_effects`, `effects()`
+  và pass hiệu ứng: **hoãn sang WP-BLUR** (Q-L3, chủ dự án 2026-12-20). Không mở rộng phạm vi sang Blur/Glass.
 - Dùng `CacheHint` (WP-FXCACHE). `LayerCache` không có mục nào; bước 2 của thang từ chối không có gì để đuổi.
 - Hình khác `RoundedRect` (path, squircle), clip path.
 - Biến đổi (transform), chế độ trộn khác src-over.
-- Tách pass cha để đỉnh bộ nhớ chỉ bằng chuỗi sâu nhất (C-L1 (B)).
+- Tách pass cha để đỉnh bộ nhớ chỉ bằng chuỗi sâu nhất (C-L1 (B); tái sử dụng target sau V1, #174).
 - Target `Rgba16Float`.
 - Giữ nội dung target lớp qua khung (pool chỉ dùng lại **texture**, không dùng lại nội dung).
 - Đường P chỉ vẽ vùng hỏng (E-D3b).
@@ -201,8 +212,9 @@ KHÔNG làm ở V1:
 ### 3.3 Mô hình dữ liệu và độ sâu (X2)
 
 - `LayerPrimitive { content: Arc<DisplayList>, shape: Option<LayerShape>, opacity: f32, cache_hint: CacheHint,
-  depth: usize }`. Dự trữ trường `effects` riêng tư, rỗng, để WP-BLUR thêm mà không đổi bố cục `Primitive`.
-- `DisplayList` thêm `layer_depth` (số lớp lồng lớn nhất trên một đường, xuyên `Clip`, `Segment`, `Viewport`), cập nhật
+  depth: usize }`. Dự trữ trường `effects` riêng tư, rỗng, để WP-BLUR thêm mà không đổi bố cục `Primitive` (`Effect`
+  hoãn sang WP-BLUR, Q-L3).
+- `DisplayList` thêm `layer_depth` (`pub(crate)`, Q-L4; số lớp lồng lớn nhất trên một đường, xuyên `Clip`, `Segment`, `Viewport`), cập nhật
   trong `push` cùng chỗ với `depth`, tính lại khi `limit_content` kẹp bỏ lệnh.
 - `DisplayList` thêm `layer_count: u32` (số primitive `Layer` trong cây, đệ quy qua `Clip`, `Segment`, `Viewport`,
   `Layer`), cập nhật trong `push` cùng chỗ với `layer_depth` (nội dung viewport gán thẳng: tính ở `push`), tính lại khi
@@ -678,7 +690,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   Không thêm API công khai. Test X18 offscreen vì vậy nằm trong `src/offscreen/*_tests.rs`.
 - Bộ đếm `FrameStats::effect_budget_bytes`/`effect_budget_probe`, `Diagnostics::effect_budget_*` (`0019:835-839`).
 
-### 3.12 QĐ-15 tối thiểu (nếu Q-L2 chọn (a))
+### 3.12 QĐ-15 tối thiểu (b9; Q-L2 chọn (a), chủ dự án 2026-12-20)
 
 layerplan-fix3 viết lại mục này thành **bảng chuyển trạng thái R-L** (nguồn duy nhất), như D-L ở 3.4: văn xuôi bốn quy
 tắc của bản trước để hở ca sau khi hết lượt (`max` với `None`, `n = 7`) và cho cảnh động đặt lại `n` mãi (review r3).
@@ -825,7 +837,8 @@ trạng thái ngoài bảng (`n > 6`, hoặc `n = 6` mà có hạn), `|seen|` t�
   sinh đúng một khung `QualityRetry`. Cửa sổ ẩn: không thử theo hạn. Headless: cùng đường của scheduler. Ranh giới:
   `runtime/` không import `gpu` (`check_boundaries.py`), nên hạn đi qua kiểu dữ liệu trung tính của kết quả khung (chi
   tiết ở b9; chưa thiết kế xong).
-- `FrameStats::effects_deficient`, `effects_retried` (ADR 0015 QĐ-15) chỉ thêm nếu chủ dự án duyệt Q-L5.
+- `FrameStats::effects_deficient`, `effects_retried` (ADR 0015 QĐ-15) thêm và công khai ở b9 (Q-L5, PM quyết
+  2026-12-20; 3.1).
 - Đơn giản hoá so với QĐ-15: một lịch cho cả tập (R-L), không một lịch mỗi phần tử; đến hạn thì **mọi** phần tử còn
   thiếu cùng được thử (biên của chúng vào damage). Ghi trong mô tả PR; QĐ-15 đầy đủ thuộc WP sau (WP-FXCACHE cần
   `quality_used` theo khoá).
@@ -887,7 +900,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
   (`FullReason::Dropped`, `damage.rs:768`), và bản ghi khung mang cờ `dropped` nên khung **sau** cũng toàn khung
   (`FullReason::PreviousDropped`, `damage.rs:767`). Hai chiều vì vậy đều vẽ lại toàn khung; không thêm trường so sánh vào
   bản ghi của lớp. Lùi vì `TooLarge` không góp: tất định theo device và `V`, như viewport quá cỡ (`gpu/context.rs:900-902`).
-  Lớp lùi và khung OOM còn là phần tử `deficient` cho lịch thử lại (3.12) nếu Q-L2 (a); hai cơ chế độc lập.
+  Lớp lùi và khung OOM còn là phần tử `deficient` cho lịch thử lại (3.12, b9); hai cơ chế độc lập.
 
   | Dòng | Khung trước | Khung này | Damage do lớp | Đường `R` | Test (b8) |
   |---|---|---|---|---|---|
@@ -898,7 +911,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
   | D5 | lùi vì ngân sách | vẫn lùi | toàn khung (cả hai lý do; giá: ngân sách thiếu kéo dài thì mọi khung vẽ toàn khung, như bóng hôm nay) | F | `retained_layer_fallback_persists_full` |
   | D6 | lớp con có target dưới cha không đổi | lớp con lùi (hoặc ngược lại) | toàn khung (bộ đếm theo khung, không theo lớp) | F | `retained_child_mode_toggle_full` |
   | D7 | pass lớp 4 mẫu | pass lớp hạ 1 mẫu vì thiếu attachment (hoặc ngược lại) | toàn khung | F | `retained_layer_pass_degraded_full` |
-  | D8 | lớp có target, `R` hợp lệ | `set_budget` hạ ngân sách GPU, cùng `Arc` (E1 của R-L nếu có b9) | theo ca D8a–D8d dưới bảng | theo ca | `retained_layer_set_budget_toggle` (bốn ca) |
+  | D8 | lớp có target, `R` hợp lệ | `set_budget` hạ ngân sách GPU, cùng `Arc` (E1 của R-L từ b9; test b8 chạy trước b9) | theo ca D8a–D8d dưới bảng | theo ca | `retained_layer_set_budget_toggle` (bốn ca) |
   | D9 | — | lùi vì `TooLarge` | không góp `drop_mark`; theo D1/D2 | như D1/D2 | `retained_layer_too_large_not_dropped` (móc từ chối với nguyên nhân `TooLarge`) |
   | D10 | — | cull, làm phẳng, target `V` hay `V'` | tất định theo list, scale, clip, mực (D-L); theo D1/D2 | như D1/D2 | `retained_equals_direct_with_layers` |
   | D11 | — | khung OOM (`Err`) | theo đường có sẵn của khung lỗi (WP này không đổi; chưa kiểm cách bản ghi damage xử lý khung `Err`, đọc ở b8) | — | X15 (c) |
@@ -1022,7 +1035,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
-| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
+| **b9** | QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
@@ -1030,9 +1043,10 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 
 **Thứ tự và phương án lùi.** b0, b1 vô hại khi dừng. b2–b7 không công khai gì ngoài `Error::InvalidEffect`: dừng ở bất
 kỳ bước nào trong đó chỉ để lại mã `pub(crate)` có test. Cuối b8 công khai một đợt, khi mọi tổ hợp ứng dụng dựng được
-(lồng, viewport, path, hình, lùi lồng, retained) đã có hành vi và test (3.1). Nếu Q-L2 chọn WP riêng, b9 thay bằng phụ thuộc vào WP đó; b10 chờ.
-Nghiệm thu WP-LAYER cần b10 xanh **và** ĐO-OOM có số (8.2 điều kiện (1)–(3)); merge mã từ b4 trở đi là việc PM lập lịch,
-nhãn "chưa nghiệm thu" tới lúc đó.
+(lồng, viewport, path, hình, lùi lồng, retained) đã có hành vi và test (3.1). b9 thuộc WP này (Q-L2 (a)); b10 cần b9
+(phục hồi `B_eff` dùng lịch QĐ-15 tối thiểu, C-L2). Q-L1 (A) đã duyệt nên b3 cài cây hậu tố, một pass mỗi lớp, không
+chờ quyết định nào nữa. Nghiệm thu WP-LAYER cần b10 xanh **và** ĐO-OOM có số (ADR 0019 8.2 điều kiện (1)–(3); 6.7);
+merge mã từ b4 trở đi là việc PM lập lịch, nhãn "chưa nghiệm thu" tới lúc đó (Q-L9, PM quyết 2026-12-20).
 
 ## 6. Kiểm chứng
 
@@ -1150,8 +1164,13 @@ Cổng:
   `GPU ∈ [lo − 1, hi + 1]` (G-L2); độ lệch so với lý tưởng chỉ báo (ĐO-L3). Bằng chứng tách theo ngưỡng (C-L10): so
   với **một** tham chiếu ±1 bị bác (bề rộng ≥ 3 ở ≥ 1 % ca; lý tưởng lệch 2 mã ở `k = 1`); ±3 so với **lý tưởng** bị bác
   bằng ca `k = 50` (lệch 4, suy ra từ mô hình, chưa đo GPU); ±3 so với điểm giữa khoảng 8 bit **không** bị bác bởi bằng
-  chứng hiện có (bề rộng lớn nhất 5 ≤ 6) và cũng chưa có cận. Vì vậy cách đọc X5 ở đây là **đề xuất** đổi tiêu chí, chờ
-  chủ dự án/PM duyệt ở Q-L11, không phải kết luận "≤ 3/255 bất khả thi".
+  chứng hiện có (bề rộng lớn nhất 5 ≤ 6) và cũng chưa có cận.
+- **Quyết định Q-L11 (chủ dự án, 2026-12-20): duyệt oracle khoảng độc lập.** Cổng: G-L1 (golden, `|GPU − ref| ≤ 3/255`),
+  G-L2 (khoảng `[lo − 1, hi + 1]` ở mọi pixel có oracle CPU) và G-L3 (golden: lý tưởng = `lo = hi`, test CPU b1).
+  ĐO-L3 chỉ là số đo, không ngưỡng. Tiêu chí ≤ 3/255 của `ENGINE-FX-PLAN` giữ cho golden; mọi pixel khác dùng khoảng;
+  sai lệch với `f64` lý tưởng được ghi nhận (phản ví dụ `k = 1`: lệch 2 mã RGB; `k = 20`: lệch 2 mã alpha; `k = 50`:
+  lệch 4 mã alpha; ba test hồi quy b1). Không phải kết luận "≤ 3/255 bất khả thi", không nới tiêu chí golden. ADR 0019
+  X5 cập nhật theo quyết định này (PR tài liệu riêng, mục 0).
 - **`ε_q` hiệu chuẩn (b0) khác 0,4** ⇒ trước b1: đặt `EPS_Q`, chạy lại A.1, A.4, A.5, A.9 và A.10 (2), (3) với số đo, cập
   nhật số trong 6.1, 6.2, C-L10; G-L3 trượt ở số đo thì đổi cảnh golden (như đổi opacity của `layer_nested_1x`, 6.2) trước
   b1. A.6 và A.10 (1), (1b) là mô hình lịch sử: giữ `EPS = 0,4`, thêm một dòng như (1c) với số đo.
@@ -1349,8 +1368,9 @@ scissor llvmpipe cũ: quy tắc của WP-MSAA 3.9.
 ### 6.7 Điều kiện nghiệm thu (ADR 0019 8.2 cộng kế hoạch FX)
 
 (1) cơ chế `B_eff` có trong mã, target lớp đi qua nó; (2) X18 xanh với target lớp; (3) ĐO-OOM có số (WP-BLUR chốt `α`);
-(4) X2, X5 (cách đọc ≤ 3/255 của 6.1, Q-L11), X7, X14 (phần lớp), X15, X21 (a) xanh; (5) A/B 82/82; (6) kit ≥ 15 KILLED; (7) số RTX hoặc nhãn "ngân sách
-chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt theo tiêu chí bộ nhớ Q-L1 đã chốt (trước b3).
+(4) X2, X5 (cách đọc đã duyệt ở Q-L11: G-L1, G-L2, G-L3; 6.1), X7, X14 (phần lớp), X15, X21 (a) xanh; (5) A/B 82/82; (6) kit ≥ 15 KILLED; (7) số RTX hoặc nhãn "ngân sách
+chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `transient_peak_bytes` của S20 bằng mô hình
+(tiêu chí Q-L1 đã duyệt 2026-12-20; chênh 20 lần so tiêu chí cũ ghi nhận, #174).
 
 ## 7. Ngân sách hiệu năng
 
@@ -1359,9 +1379,9 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt theo 
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
 | N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1, chưa đo: cần home1 |
-| N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt **trước** b13 | home1, chưa đo: cần home1 |
+| N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt sau b4, **trước** b13 (Q-L8, PM quyết 2026-12-20) | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
-| N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí có điều kiện, phụ thuộc Q-L1.** (a) Nếu chủ dự án duyệt Q-L1 (đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố): = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). (b) Nếu giữ tiêu chí hiện hành "Σ biên lớp lồng sâu nhất": S20 không lồng, chuỗi sâu nhất là một lớp, trần 1.080.000 B; (A) cho 21.600.000 B, **gấp 20 lần**, KHÔNG ĐẠT, và phải đổi sang (B) tách pass (C-L1), tức đổi kiến trúc pass. **Mốc:** Q-L1 chốt trước khi bắt đầu b3 (b3 cài cây hậu tố trong `frame_plan`). S20-phẳng: 0 B ở cả hai | bộ đếm, CI |
+| N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
 | N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b3, b4 |
 | ĐO-OOM | Hạ `B_eff` sau OOM thật, `α` ∈ {0,5; 0,75; 0,9} | Bảng số theo 8.1 | RTX, chưa đo: cần RTX |
 
@@ -1377,8 +1397,9 @@ lớp nằm trọn trong đích nên `V` = ô của lớp. Mỗi lớp `o = 0,9`
 trong ô). Vì vậy `E` = ô lớp = 600 × 450 px (tính; lề chữ kiểm bằng `content_bounds` ở b3). Toạ độ và biên của 20 lớp: A.2.
 Bố trí cũ (chồng 10 %, bước 540 × 405 px) cần 2.760 × 1.665 px: tràn đích, 8 lớp rỗng sau clip, Σ byte sau clip
 9.828.000 B (tính, A.2), không phải 21.600.000 B; bỏ.
-S20 có 20 lớp **anh em**, không lồng: chuỗi lồng sâu nhất có một lớp, nên theo tiêu chí hiện hành của C-L1 đỉnh là
-1.080.000 B; thiết kế (A) cho 21.600.000 B, gấp 20 lần (N-4 có điều kiện, Q-L1).
+S20 có 20 lớp **anh em**, không lồng: chuỗi lồng sâu nhất có một lớp, nên theo tiêu chí cũ của C-L1 đỉnh là
+1.080.000 B; thiết kế (A) cho 21.600.000 B, gấp 20 lần (Q-L1: chủ dự án duyệt (A) cho V1, chênh lệch ghi nhận, tối ưu
+sau V1 ở #174; N-4).
 S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng nội dung đặt thẳng, không `Layer`. S0: cảnh
 `viewports` của `frame_report` với M = 0 (khung không lớp, N-1).
 
@@ -1410,21 +1431,24 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 | R-6 | `PassGroup::Layer` vượt trần query timestamp | `gpu_passes_untimed` đếm; kiểm ở b3 |
 | R-7 | Nhiều bước L (b3, b4, b9, b10, b11) khó review | Tách nhỏ hơn nếu reviewer yêu cầu; mỗi PR một ý |
 
-### 8.2 Câu hỏi cho chủ dự án (kèm khuyến nghị)
+### 8.2 Câu hỏi và quyết định (đã quyết hết, 2026-12-20)
 
-| # | Câu hỏi | Khuyến nghị |
-|---|---|---|
-| Q-L1 | Tiêu chí bộ nhớ "Σ biên lớp lồng sâu nhất" không đạt được với một pass mỗi lớp (C-L1): với S20 chênh 20 lần (1.080.000 B so 21.600.000 B, N-4). Đổi thành "đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố, bằng mô hình"? **Phải chốt trước b3** (kiến trúc pass); N-4 là tiêu chí có điều kiện tới lúc đó | Đồng ý đổi cho V1; tách pass cha (B) là việc sau, có số đo |
-| Q-L2 | QĐ-15 chưa có (C-L2). (a) WP-LAYER cài tối thiểu (3.12, một lịch cho cả khung); (b) WP riêng trước b10; (c) chỉ `drop_mark` như G-9, không phục hồi theo hạn | (a). (c) không đủ cho X18 (khung thử theo hạn) |
-| Q-L3 | Công khai `Effect`/`with_effects`/`effects()` ở WP-LAYER? (C-L6) | Hoãn sang WP-BLUR (mục 9 của ADR: không công khai thứ chưa vẽ được) |
-| Q-L4 | `DisplayList::layer_depth()` công khai? | `pub(crate)`; công khai sau nếu macon-ui cần |
-| Q-L5 | `effects_deficient`, `effects_retried` (ADR 0015) ở WP-LAYER? `effect_passes` ở WP-LAYER hay WP-BLUR? Bộ đếm "target dùng lại" công khai? | Thêm hai trường đầu nếu Q-L2 (a); `effect_passes` ở WP-BLUR; "dùng lại" chỉ `pub(crate)` |
-| Q-L6 | Phân hoạch đếm 3.13 (lớp lùi chỉ đếm `effects_skipped`); lớp có hình không nội dung ở V1 đếm `layers_culled` (C-L14) | Đồng ý cả hai |
-| Q-L7 | Viewport trong lớp được vẽ; viewport trong viewport vẫn bỏ kể cả khi có lớp xen giữa (C-L7) | Đồng ý |
-| Q-L8 | Ngân sách N-2 (+20 % CPU) chưa có cơ sở | Chốt sau b4, trước b13 |
-| Q-L9 | Merge từ b4 với nhãn "chưa nghiệm thu" trước khi có ĐO-OOM? | Có: mã có ích ngay; nghiệm thu khi đủ 6.7 |
-| Q-L10 | Ước lượng 2,5 V (C-L17) | PM xem lại sau b0 |
-| Q-L11 | **Đề xuất đổi tiêu chí** (không phải kết luận bất khả thi; review r5). X5 "khớp tham chiếu CPU ≤ 3/255": đề xuất đọc là so với lý tưởng `f64` chỉ trên pixel golden bề rộng 0 (tham chiếu = lý tưởng = khoảng, G-L3); nơi khác cổng là khoảng 8 bit `[lo − 1, hi + 1]` (G-L2), độ lệch so với lý tưởng chỉ báo (ĐO-L3, 6.1). Bằng chứng theo ngưỡng (C-L10): ±1 với một tham chiếu bị bác; ±3 với tham chiếu = lý tưởng bị bác bởi ca `k = 50` (lệch 4, suy ra từ mô hình, chưa đo GPU); ±3 với tham chiếu = điểm giữa khoảng 8 bit chưa bị bác và chưa có cận | Đồng ý đổi: G-L2 bám đúng hành vi lượng tử hoá của target 8 bit và chặt hơn ±3 ở pixel bề rộng nhỏ; nếu chủ dự án muốn giữ chữ "≤ 3/255" theo nghĩa đen thì phương án thay là tham chiếu = điểm giữa khoảng, cần thêm một cận (chưa có) |
+Chủ dự án quyết Q-L1–Q-L4 và Q-L11 (bản ghi quyết định 2026-12-20 của PM). Q-L5–Q-L10 chủ dự án không nêu: PM quyết theo
+cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ chữ lúc hỏi; thân kế hoạch đã sửa theo cột "Quyết định".
+
+| # | Câu hỏi | Khuyến nghị | Quyết định |
+|---|---|---|---|
+| Q-L1 | Tiêu chí bộ nhớ "Σ biên lớp lồng sâu nhất" không đạt được với một pass mỗi lớp (C-L1): với S20 chênh 20 lần (1.080.000 B so 21.600.000 B, N-4). Đổi thành "đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố, bằng mô hình"? Phải chốt trước b3 (kiến trúc pass) | Đồng ý đổi cho V1; tách pass cha (B) là việc sau, có số đo | **Chủ dự án, 2026-12-20: duyệt (A) cho V1.** Tiêu chí bộ nhớ = đỉnh Σ target sống cùng lúc theo mô hình. Ghi rõ chênh 20 lần ở S20 so tiêu chí cũ (C-L1, N-4, 7.2). Tối ưu tái sử dụng target sau V1: #174. ADR 0019 mục 6 sửa ở PR tài liệu riêng |
+| Q-L2 | QĐ-15 chưa có (C-L2). (a) WP-LAYER cài tối thiểu (3.12, một lịch cho cả khung); (b) WP riêng trước b10; (c) chỉ `drop_mark` như G-9, không phục hồi theo hạn | (a). (c) không đủ cho X18 (khung thử theo hạn) | **Chủ dự án, 2026-12-20: chọn (a).** QĐ-15 tối thiểu và điểm tiêm OOM ở b9 (3.12, C-L3, mục 5) |
+| Q-L3 | Công khai `Effect`/`with_effects`/`effects()` ở WP-LAYER? (C-L6) | Hoãn sang WP-BLUR (mục 9 của ADR: không công khai thứ chưa vẽ được) | **Chủ dự án, 2026-12-20: hoãn sang WP-BLUR** (3.1, 3.2, 3.3, mục 9) |
+| Q-L4 | `DisplayList::layer_depth()` công khai? | `pub(crate)`; công khai sau nếu macon-ui cần | **Chủ dự án, 2026-12-20: giữ `pub(crate)`** (3.1, 3.3, C-L16) |
+| Q-L5 | `effects_deficient`, `effects_retried` (ADR 0015) ở WP-LAYER? `effect_passes` ở WP-LAYER hay WP-BLUR? Bộ đếm "target dùng lại" công khai? | Thêm hai trường đầu nếu Q-L2 (a); `effect_passes` ở WP-BLUR; "dùng lại" chỉ `pub(crate)` | **PM quyết 2026-12-20 theo khuyến nghị:** Q-L2 là (a) nên hai trường đầu thêm và công khai ở b9; `effect_passes` ở WP-BLUR; "dùng lại" `pub(crate)` (3.1, 3.12) |
+| Q-L6 | Phân hoạch đếm 3.13 (lớp lùi chỉ đếm `effects_skipped`); lớp có hình không nội dung ở V1 đếm `layers_culled` (C-L14) | Đồng ý cả hai | **PM quyết 2026-12-20 theo khuyến nghị:** đồng ý cả hai |
+| Q-L7 | Viewport trong lớp được vẽ; viewport trong viewport vẫn bỏ kể cả khi có lớp xen giữa (C-L7) | Đồng ý | **PM quyết 2026-12-20 theo khuyến nghị:** đồng ý |
+| Q-L8 | Ngân sách N-2 (+20 % CPU) chưa có cơ sở | Chốt sau b4, trước b13 | **PM quyết 2026-12-20 theo khuyến nghị:** chốt sau b4, trước b13 (N-2) |
+| Q-L9 | Merge từ b4 với nhãn "chưa nghiệm thu" trước khi có ĐO-OOM? | Có: mã có ích ngay; nghiệm thu khi đủ 6.7 | **PM quyết 2026-12-20 theo khuyến nghị:** có; nhãn "chưa nghiệm thu" tới khi đủ 6.7 |
+| Q-L10 | Ước lượng 2,5 V (C-L17) | PM xem lại sau b0 | **PM quyết 2026-12-20 theo khuyến nghị:** xem lại sau b0 |
+| Q-L11 | Đề xuất đổi tiêu chí (không phải kết luận bất khả thi; review r5). X5 "khớp tham chiếu CPU ≤ 3/255": đề xuất đọc là so với lý tưởng `f64` chỉ trên pixel golden bề rộng 0 (tham chiếu = lý tưởng = khoảng, G-L3); nơi khác cổng là khoảng 8 bit `[lo − 1, hi + 1]` (G-L2), độ lệch so với lý tưởng chỉ báo (ĐO-L3, 6.1). Bằng chứng theo ngưỡng (C-L10): ±1 với một tham chiếu bị bác; ±3 với tham chiếu = lý tưởng bị bác bởi ca `k = 50` (lệch 4, suy ra từ mô hình, chưa đo GPU); ±3 với tham chiếu = điểm giữa khoảng 8 bit chưa bị bác và chưa có cận | Đồng ý đổi: G-L2 bám đúng hành vi lượng tử hoá của target 8 bit và chặt hơn ±3 ở pixel bề rộng nhỏ; nếu chủ dự án muốn giữ chữ "≤ 3/255" theo nghĩa đen thì phương án thay là tham chiếu = điểm giữa khoảng, cần thêm một cận (chưa có) | **Chủ dự án, 2026-12-20: duyệt oracle khoảng độc lập, giữ tiêu chí golden ≤ 3/255.** Cổng: G-L1, G-L2 (khoảng), G-L3 (golden `lo = hi`); ĐO-L3 chỉ là số đo; sai lệch với `f64` lý tưởng ghi nhận (phản ví dụ `k = 1`, `k = 20`, `k = 50`; 6.1). Không chọn phương án "tham chiếu = điểm giữa khoảng". ADR 0019 X5 cập nhật ở PR tài liệu riêng |
 
 ### 8.3 Chưa kiểm
 
@@ -1467,6 +1491,9 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 
 ## 9. WP-BLUR cần gì từ WP-LAYER; tương tác E-D3b/E-D4
 
+- **API hoãn từ WP-LAYER (Q-L3, chủ dự án 2026-12-20):** `Effect` (4.4 của ADR 0019), `LayerPrimitive::with_effects`,
+  `effects()`, công khai cùng lúc engine vẽ được `Blur` và phương án lùi của từng hàng QĐ-8 có test; trường `effects`
+  riêng tư đã dự trữ (3.3).
 - **WP-BLUR cần:** cây target hậu tố và `TargetKind::Layer` (ping-pong thêm loại `EffectTransient` của chính nó); `B_eff`
   (target ping-pong đi qua cùng `B_eff`, X18 thêm ca `Blur`, chốt `α`); `Lifetimes::span` để dùng lại target giữa bước
   blur; lượt biên và gốc toạ độ (lề hiệu ứng cộng vào `E` qua `effect_chain_bounds` tổng quát); chỗ dự trữ `effects` trong
@@ -2729,3 +2756,4 @@ khác nhau; (c) A.5 được 6.1 coi là nguồn G-L3 của golden opacity nhưn
 (tính tay, chưa có mô hình phụ lục); `u_i`, `u_iii`, `δ` của D8 (đọc lúc chạy, không có số trước) và đường khi `R` được
 cấp lại sau D8c; thời gian dựng list `m = 16` của `retry_identity_overflow_saturates` (mã chưa có). Mô hình Python chạy
 cục bộ (A.8 khoảng 1 phút, A.10 dưới 5 giây), không chạy trên mã Rust.
+
