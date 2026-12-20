@@ -950,6 +950,17 @@ class FileGroups(unittest.TestCase):
                 gc.build_model(make(d, GPU_TREE))
         self.assertIn("gone", str(cm.exception))
 
+    def test_key_listed_in_two_groups_raises(self):
+        # review docarch r1 (6): khoá trùng từng bị ghi đè im lặng (nhóm đầu rỗng, bộ sinh vẫn thành công)
+        dup = {"gpu": (("Vẽ", ("draw", "tests/common/probe.rs")), ("Kế hoạch", ("plan", "draw")))}
+        with mock.patch.dict(gc.FILE_GROUPS, dup, clear=True), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(gc.GroupError) as cm:
+                gc.build_model(make(d, GPU_TREE))
+        msg = str(cm.exception)
+        self.assertIn("'draw'", msg)
+        self.assertIn("'Vẽ'", msg)
+        self.assertIn("'Kế hoạch'", msg)
+
     def test_cli_exits_1_in_check_and_write_mode_when_the_real_table_does_not_match(self):
         # cây giả có module `gpu` khác cây thật: bảng thật lệch (tệp chưa xếp nhóm và khoá thừa) -> thoát 1, không ghi
         with tempfile.TemporaryDirectory() as d:

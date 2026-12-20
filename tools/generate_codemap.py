@@ -9,10 +9,11 @@ của dependency ngoài. Không bịa mô tả: "trách nhiệm" là đoạn đ�
 sau nếu đoạn đầu kết thúc bằng `:` (`doc_summary`); thiếu thì ghi "(chưa có tài liệu module)".
 
 Phần viết tay duy nhất là hai bảng nhóm chức năng: `MODULE_GROUPS` (mục lục theo nhóm; module ngoài bảng vào nhóm
-"Chưa xếp nhóm", test `RealTree` đỏ) và `FILE_GROUPS` (tệp của module lớn, hiện là `gpu`; tệp chưa xếp nhóm hay khoá
-thừa thì bộ sinh dừng với `GroupError`, thoát 1 cả khi `--check`). Markdown có liên kết tương đối tới dòng mã
-(`[L12](../crates/macon-engine/src/x.rs#L12)`, tính từ thư mục của tệp ra) cho mục API, và mục "Shader (WGSL)":
-mỗi tệp `.wgsl`, điểm vào `@vertex`/`@fragment`/`@compute`, và mọi `include_str!` trỏ tới nó kèm `fn`/`const` bao quanh.
+"Chưa xếp nhóm", test `RealTree` đỏ) và `FILE_GROUPS` (tệp của module lớn, hiện là `gpu`; tệp chưa xếp nhóm, khoá
+thừa hay khoá nêu ở hai nhóm thì bộ sinh dừng với `GroupError`, thoát 1 cả khi `--check`). Markdown có liên kết tương
+đối tới dòng mã (`[L12](../crates/macon-engine/src/x.rs#L12)`, tính từ thư mục của tệp ra) cho mục API, và mục
+"Shader (WGSL)": mỗi tệp `.wgsl`, điểm vào `@vertex`/`@fragment`/`@compute`, và mọi `include_str!` trỏ tới nó kèm
+`fn`/`const` bao quanh.
 
 Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `tools/check_boundaries.py`. Với mỗi module cấp cao:
   - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục, hoặc
@@ -170,7 +171,7 @@ FILE_GROUPS = {
 
 
 class GroupError(ValueError):
-    """Bảng `FILE_GROUPS` lệch cây mã (tệp chưa xếp nhóm hoặc khoá thừa)."""
+    """Bảng `FILE_GROUPS` lệch cây mã (tệp chưa xếp nhóm, khoá thừa hoặc khoá trùng giữa hai nhóm)."""
 
 
 def _group_key(path, module_dir):
@@ -184,7 +185,7 @@ def _group_key(path, module_dir):
 
 def file_groups(module, files, root):
     """`[{title, files}]` của module theo `FILE_GROUPS` (rỗng nếu module không có bảng). Ném `GroupError` nếu có tệp
-    (khác tệp gốc `root`) không thuộc nhóm nào hoặc khoá của bảng không khớp tệp nào."""
+    (khác tệp gốc `root`) không thuộc nhóm nào, khoá của bảng không khớp tệp nào, hoặc một khoá nêu ở hai nhóm."""
     table = FILE_GROUPS.get(module)
     if not table:
         return []
@@ -192,6 +193,12 @@ def file_groups(module, files, root):
     owner = {}
     for title, keys in table:
         for k in keys:
+            if k in owner:
+                raise GroupError(
+                    f"bảng FILE_GROUPS[{module!r}] của tools/generate_codemap.py nêu khoá {k!r} ở hai nhóm "
+                    f"({owner[k]!r} và {title!r}). Mỗi khoá thuộc đúng một nhóm: sửa bảng rồi chạy lại "
+                    "`python tools/generate_codemap.py`."
+                )
             owner[k] = title
     out = {title: [] for title, _ in table}
     used, stray = set(), []
