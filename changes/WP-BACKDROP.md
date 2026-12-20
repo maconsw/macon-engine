@@ -118,3 +118,330 @@ số đo GPU. Không chạy cargo nào cho kế hoạch này.
 | `encode_ns`, `render` của S-BD-thẳng (7.2) | `bk0` | Baseline và biến thiên |
 | ms GPU của S-BD4, S-GL1, S-BDFS | `bk14` | chưa đo: cần RTX (#116) |
 | OOM thật có backdrop (ĐO-OOM, X18) | `bk11`, `bk14` | chưa đo: cần RTX (#114) |
+
+## 3. Thiết kế
+
+### 3.1 API (chỉ mục ADR 0019 đã duyệt; `pub(crate)` tới bước công khai, Q-K1)
+
+**Phác thảo chữ ký, không biên dịch nguyên văn** (thân hàm lược thành `;`):
+
+```rust
+// graphics/effect.rs
+pub const MAX_BACKDROPS: usize = 8;                  // mỗi khung, mọi gốc; Q9 (D-9), số chốt sau M-V3
+pub(crate) const MAX_BACKDROP_GAIN: f32 = 4.0;       // trần saturation/brightness, đề xuất (Q-K3)
+pub enum Effect { Blur(Blur), DropShadow(DropShadow), Backdrop(BackdropFilter) }   // + biến thể của WP-GLASS
+#[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
+pub struct BackdropFilter {
+    pub sigma: f32, pub saturation: f32, pub brightness: f32, pub tint: Color,
+    pub noise: f32, pub highlight: f32, pub fallback: Option<Color>,
+}
+impl BackdropFilter {
+    pub fn new(sigma: f32) -> Self;     // saturation 1, brightness 1, tint trong suốt, noise 0, highlight 0, fallback None
+    pub fn css(radius: f32) -> Self;    // backdrop-filter: blur(r): σ = r
+    #[must_use] pub fn with_saturation(self, s: f32) -> Self;
+    #[must_use] pub fn with_brightness(self, b: f32) -> Self;
+    #[must_use] pub fn with_tint(self, tint: Color) -> Self;      // chỉ đổi tint
+    #[must_use] pub fn with_fallback(self, color: Color) -> Self; // Some(color), alpha ép 1
+    pub fn effective_fallback(&self) -> Color;                    // None ⇒ tint alpha 1; Some(c) ⇒ c alpha 1
+}
+// FrameStats: pub backdrops: u32   (ADR 4.5)
+```
+
+- `noise`, `highlight` là trường của ADR; ở WP này chúng được **lưu và kẹp** (`[0, 1]`, NaN ⇒ 0) nhưng **không vẽ**
+  (shader bỏ qua). Vì vậy không gì ở đây được công khai trước WP-GLASS `gl6` (Q-K1, C-K6). `with_noise`, `with_highlight`,
+  `glass` thuộc WP-GLASS.
+- **Kẹp (X1, ADR 4.4, Q-K3):** σ như `Blur` (NaN, âm ⇒ 0; `> 64` hoặc `+∞` ⇒ 64 dp). `saturation`, `brightness`: NaN
+  ⇒ 1; `< 0` ⇒ 0; `> MAX_BACKDROP_GAIN` (gồm `+∞`) ⇒ 4. `noise`, `highlight`: NaN ⇒ 0, kẹp `[0, 1]`. Hàm dựng kẹp;
+  `with_effects` kẹp **lại** và lưu bản đã kẹp (C-B11 của WP-BLUR), `effects()` trả bản đã kẹp.
+- **Màu (Q-K2 (a), khuyến nghị; C-K13):** `with_effects` trả `Error::InvalidEffect` khi `tint` có kênh `r`, `g`, `b`, `a`
+  không hữu hạn, hoặc `fallback = Some(c)` có `c.r`, `c.g`, `c.b` không hữu hạn. Alpha của `fallback` (mọi giá trị, kể cả
+  NaN) **ép về 1** ở `with_fallback` và lại ở `with_effects` (lưu `Some(c')`, `c'.a = 1`), nên `fallback` gán thẳng alpha
+  0,3 hay NaN vẫn cho cùng `effects()` và cùng ảnh lùi (X4). Kênh hữu hạn ngoài `[0, 1]` giữ nguyên bit (như `BoxShadow`,
+  `DropShadow`); lúc vẽ màu premultiplied tuyến tính kẹp `[0, 1]` từng kênh trước khi dùng (`tint.a` kẹp `[0, 1]`, RGB kẹp
+  `[0, tint.a]` sau khi nhân), để `N` là premultiplied hợp lệ.
+- **`effective_fallback()`** đúng ADR 4.4 (`None` ⇒ `tint` alpha 1, tính lúc đọc; `Some(c)` ⇒ `c` alpha 1). Ba đột biến
+  của X1 (ADR `0019:709`) là test của `bk2`.
+- **Luật danh sách** (`check_chain` của WP-BLUR `bl3`; thẻ `EffectKind::Backdrop` thành thật): hơn một `Backdrop` ⇒ lỗi;
+  `Backdrop` trên lớp không hình ⇒ lỗi (X2). `Backdrop` không tính vào trần `MAX_EFFECTS_PER_LAYER` (`0019:478`). Vị trí
+  của `Backdrop` trong danh sách không đổi ảnh (thứ tự dựng ảnh cố định, QĐ-3), nhưng có trong `==` (danh sách lưu nguyên thứ
+  tự); không chuẩn hoá vị trí.
+- **`DisplayList::backdrop_count`** (`pub(crate)`): số lớp có `Backdrop`, đệ quy qua mọi lệnh lồng, cập nhật trong `push`
+  và `limit_depth` cùng chỗ với `layer_count` (`display_list.rs:951-952`, `:1035-1038`), bão hoà `u32::MAX`, không tham gia
+  `==`. Dùng **trước** khi dựng để báo `scene_reads` (3.9). Đột biến PK-14.
+
+### 3.2 Phạm vi V1 và những gì KHÔNG làm
+
+Làm: `Effect::Backdrop` với `sigma`, `saturation`, `brightness`, `tint`, `fallback`; chụp nền ở mọi loại gốc (`R`, lớp,
+viewport); chuỗi mờ dùng lại pass `Down`/`H`/`V` của WP-BLUR; bản chụp `B̂`; pass ghép tắt blend theo công thức duy nhất;
+backdrop chồng backdrop; `MAX_BACKDROPS`; `scene_reads` cho `R` (offscreen, headless); thang hạ H-K và phương án lùi
+(`Backdrop`, cả lớp); damage; QĐ-15; `B_eff` nhận target backdrop (X18); bộ đếm; tham chiếu CPU, oracle khoảng, ngẫu nhiên,
+kit đột biến, bộ đo.
+
+KHÔNG làm ở WP này:
+- `noise`, `highlight`, `BackdropFilter::glass`, `ColorMatrix`, `Noise`, X8, X16, X12 (c), công khai API: WP-GLASS.
+- `Refraction`, X9, X17, X21 (b)–(d): WP-REFRACT (phần B của `changes/WP-GLASS.md`).
+- `R` cho cửa sổ (chép/blit sang swapchain, capabilities `COPY_DST`, alpha mode): WP-SCENE còn lại (C-K7, Q-K9).
+- Cache qua khung (`CacheHint::Retain`, `effects_cached`, X20): WP-FXCACHE (QĐ-4: tầng nền không bao giờ cache).
+- Vẽ một phần khung có backdrop (WP-FX-BACKDROP-PARTIAL của ADR 0015 QĐ-9): khung có backdrop và `a > 0` luôn toàn khung.
+- Dùng chung target giữa các bảng (#174, N-4 của WP-BLUR); `Rgba16Float` (Q10); compute shader.
+
+### 3.3 Hằng, ký hiệu, hàm thuần (nguồn duy nhất: `gpu/backdrop_plan.rs`, thuần dữ liệu, `pub(crate)`)
+
+Mọi số là pixel vật lý, toạ độ khung. Hàm của WP-BLUR 3.3 dùng lại nguyên văn: `σ_px = min(σ_dp × scale,
+MAX_BLUR_SIGMA_PX)`, `d_σ`, `K = ⌈4σ'⌉`, trọng số, `reach(σ_px) = 8·⌈σ_px/2⌉ + 11` (tầm ở bậc thô nhất `d = 8`).
+
+| Ký hiệu | Định nghĩa | Ghi chú |
+|---|---|---|
+| `P` | gốc backdrop của lớp `L` (QĐ-5): danh sách cấp cao nhất (`R`), lớp tổ tiên gần nhất có target, hoặc viewport gần nhất | gốc là cái gần nhất trong ba |
+| `T_P` | hộp target của gốc, toạ độ khung: `R` ⇒ đích `D`; lớp ⇒ `T_L` của lớp đó (WP-LAYER 3.7); viewport ⇒ hộp target viewport | texel `(i, j)` là pixel `T_P.min + (i, j)` |
+| `G_P` | **vùng có thể có nội dung** của gốc: `R` ⇒ `D`; lớp ⇒ `box(S_P) ∩ K_P ∩ D` (không hình: `K_P ∩ D`); viewport ⇒ hộp clip viewport `∩ K ∩ D` | `T_P ⊆ G_P` (WP-LAYER `V' ⊆ S ∩ K ∩ D`) |
+| `Ŝ` | **hộp ghép**: `box(S) ∩ K ∩ D` của lớp `L` (`box` = hộp pixel làm tròn ra ngoài, như WP-LAYER) | vùng pass ghép tắt blend ghi; cỡ `B̂` |
+| `r` | `reach(σ_px)` khi `σ_px ≥ SIGMA_IDENTITY_PX`; 0 khi không | WP-REFRACT cộng `⌈Δmax × scale⌉` **trong** hàm này (`0019:346`) |
+| `A` | **vùng thu**: `align8((Ŝ ⊕ r))`, `align8` nới ra lưới `8ℤ²` của **toạ độ khung** (Q-K6) | không kẹp vào `G_P` (hàm đọc kẹp, dưới) |
+| `d(k)` | `min(8, d_σ · 2^k)`, `k = 0..3` | như WP-BLUR |
+| `read_P(q)` | `q' = clamp(q, G_P)`; `q' ∈ T_P` ⇒ texel của gốc tại `q'`; ngược lại 0 (trong suốt) | **hàm đọc gốc duy nhất** (Q-K4, C-K12) |
+
+**Vì sao `read_P` như vậy.** Ngoài `G_P`, nội dung của gốc không tồn tại trong khung (ngoài đích, ngoài clip của gốc, ngoài
+hình của lớp gốc): giá trị thật không biết, kẹp cạnh cho "kéo màu" có tài liệu (ADR QĐ-7, `0019:227`) thay vì viền tối do
+đọc 0. Trong `G_P` mà ngoài `T_P`: lớp gốc không có nội dung ở đó (`T_L` là biên nội dung, WP-LAYER 3.4), giá trị thật
+là trong suốt, đọc 0 là **chính xác**. Gốc `R`: `T_P = G_P = D`, `read_P` là kẹp cạnh thuần. Đột biến PK-6, PK-7.
+
+**Vì sao `A = Ŝ ⊕ r` đủ ở mọi bậc (chứng minh như WP-BLUR 3.4).** Pixel ghép `p ∈ Ŝ` chỉ phụ thuộc giá trị gốc tại các
+điểm trong `p ⊕ ρ_d`, `ρ_d` là tầm của chuỗi `Down`/`H`/`V`/lấy mẫu song tuyến ở bậc `d` (WP-BLUR 3.3: `d·K + 3d/2 − 1`
+cho `d > 1`, `K` cho `d = 1`), và `ρ_d ≤ r` ở mọi `d` (WP-BLUR A.1 (2)). Mọi texel trung gian ảnh hưởng `p` nằm trong `A`;
+texel gần biên `A` có thể sai (đọc ngoài target trung gian trả 0, như WP-BLUR) nhưng không ảnh hưởng `Ŝ`. `A` không phụ
+thuộc `k` (I-K6). Mọi lần đọc gốc của `Down` (hoặc `H` khi `d = 1`) đi qua `read_P`, nên phần `A` ngoài `G_P` mang giá trị
+kẹp đúng.
+
+**Lưới neo theo khung (Q-K6).** `A` và mọi mức `A/d` bám lưới `8ℤ²` của toạ độ khung, không theo lớp. Hệ quả: bảng di
+chuyển nguyên pixel trên nền đứng yên ⇒ `N(p)` tại mỗi pixel khung không đổi (I-K5, test
+`backdrop_static_background_panel_moves`); khác WP-BLUR (Q-B10), nơi nội dung đi cùng lớp. Đột biến PK-5 (neo theo hình).
+
+**Hạng `MAX_BACKDROPS` (Q-K5).** `rank(L)` = thứ tự của `L` trong các lớp có `Backdrop` **đủ điều kiện** (không bị cull ở
+D-K, gốc có target hoặc `R` đã cấp lúc đầu khung, 3.9), theo duyệt **tiền tố** của display list (lớp được đếm khi gặp,
+trước nội dung của nó). `rank ≤ MAX_BACKDROPS` ⇒ vào thang H-K; `rank > MAX_BACKDROPS` ⇒ lùi đặc, `effects_skipped += 1`,
+`backdrop_rank_skipped += 1`. Hạng tính trước thang ngân sách và không đổi theo ngân sách.
+
+### 3.4 Đường GPU: cắt pass của gốc, chuỗi pass P-K
+
+**Vì sao phải cắt.** Backdrop đọc "những gì đã vẽ phía sau" (QĐ-5). Hôm nay mỗi nút có target là **một** pass `Draw`
+(`gpu/draw.rs:1190-1204`, WP-LAYER 3.5), ghép lớp con là một lệnh vẽ trong pass của cha. Nền phía sau lớp `L` chỉ đầy đủ
+khi các batch đứng trước `L` trong pass của gốc đã chạy, và pass đọc nền không được trùng pass ghi gốc (K3,
+`gpu/plan.rs:616-625`). Vì vậy pass của gốc `P` được cắt thành **đoạn** tại mỗi lớp backdrop chạy thật.
+
+**Kế hoạch cho một lớp backdrop `L` chạy thật trong gốc `P`** (thứ tự trong `FramePlan`; mọi pass hiệu ứng 1 mẫu,
+`Load::Clear` trong suốt, nhóm `PassGroup::Backdrop` mới):
+
+| # | Pass (đọc → ghi) | Loại | Khi nào |
+|---|---|---|---|
+| 0 | Pass nội dung của `L` và bộ lọc nội dung (WP-LAYER, WP-BLUR P-B) ⇒ ảnh `C'` | có sẵn | `L` có nội dung |
+| 1 | Đoạn `j` của `P`: batch `[c_{j−1}, c_j)` → `T_P`; `Load::Clear` nếu `j = 0`, ngược lại `Load::Load`; `Store` | `Draw { layer, batches }` | luôn |
+| 2 | Chép `B̂`: hộp `Ŝ` của `T_P` → target `B̂` cỡ `Ŝ` | `Copy { src, rect, dst_origin }` | luôn (backdrop chạy) |
+| 3a | `σ_px ≥ 0,25`, `d = 1`: `H`: `read_P` → `X` (cỡ `A`); `V`: `X → Y` | `Effect` | |
+| 3b | `σ_px ≥ 0,25`, `d > 1`: `Down`: `read_P` → `L1` (cỡ `A/d`); `H`: `L1 → L2`; `V`: `L2 → L1` | `Effect` | |
+| 3c | `σ_px < 0,25`: không pass; `N` đọc từ `B̂` | — | |
+| 4 | Đoạn `j + 1` của `P`, batch đầu là **lệnh ghép** của `L` (pipeline `backdrop`, tắt blend, scissor `Ŝ` ∩ scissor hiện hành của `P`), đọc `B̂`, `N` (`Y`, `L1` hoặc `B̂`), `C'` | `Draw` | luôn |
+| 5 | Cùng đoạn, ngay sau lệnh ghép: **dải tràn** của `C'` ngoài `Ŝ` (bóng, mép mờ: tối đa bốn hình chữ nhật `T_C' ∖ Ŝ`), blit src-over `(1, 1, 1, o)` có sẵn | `Draw` | `L` có bộ lọc nội dung chạy (`E* ≠ ∅`): `C'` tràn ra ngoài hình |
+
+- **Đúng công thức.** Trong `Ŝ`: shader tính `out` của `0019:134` và **ghi thay** (tắt blend), đọc `B` từ `B̂` đúng texel
+  (`textureLoad`), đúng cách thực hiện bắt buộc của `0019:140`. Ngoài `Ŝ`: `M = 0` nên `out = (o · C') over B`, blend
+  src-over thường (`0019:140` (3)). Pixel của `Ŝ` ngoài góc bo có `M = 0`, công thức cho đúng giá trị đó. Khi
+  `E* = ∅`, `C' = M · C` (QĐ-3 bước 2; WP-BLUR C-B15): shader ghép nhân `M` vào `C` (cờ), và không có dải tràn.
+- **`B̂` đúng là `B`.** Giữa pass 2 và lệnh ghép ở pass 4 không pass nào ghi `T_P` (pass 3 ghi target riêng), nên `B̂` bằng
+  nền gốc lúc ghép (`0019:140` (1)). Pass 2 chạy **trước** pass 3 hay sau đều đúng; kế hoạch đặt trước (giữ `B̂` và chuỗi mờ
+  đọc cùng một trạng thái của `T_P` theo thứ tự pass dễ kiểm).
+- **Backdrop chồng backdrop.** Hai lớp backdrop `L₁`, `L₂` trong cùng gốc, `L₁` trước: cắt tại `c₁ < c₂`; vùng thu của `L₂`
+  đọc `T_P` sau đoạn chứa lệnh ghép của `L₁`, nên thấy `L₁` (QĐ-5). Lớp backdrop là **cuối** đoạn đầu tiên nó tham gia;
+  `n` lớp backdrop chạy thật trong `P` ⇒ `n + 1` đoạn.
+- **Lồng.** Lớp backdrop `L` nằm trong lớp `Q` có target: gốc là `Q`, pass của `Q` (pass nội dung của `Q`) bị cắt; chuỗi
+  không đọc `R` (I-K14). Lớp `Q` vẫn ghép vào cha của nó như WP-LAYER/WP-BLUR (hoặc như lớp backdrop nếu `Q` cũng có
+  `Backdrop`). Viewport: tương tự, cắt pass của viewport.
+- **Gốc của lớp cha thấy lớp backdrop.** Lượt biên `content_bounds` (WP-LAYER 3.6) trả biên của lớp con có `Backdrop` gồm
+  `Ŝ` của nó (QĐ-12: `paint = R_n ∪ hình`), nên `T_P ⊇ Ŝ` của mọi lớp backdrop trong `P` và chép `B̂` không ra ngoài `T_P`.
+  Bổ sung một dòng vào lượt biên ở `bk3` (cùng chỗ WP-BLUR thêm lề lớp con), test `content_bounds_includes_backdrop_shape`.
+- **MSAA (Q-K8 (a)).** Pass của `P` chạy 4 mẫu (`Msaa::X4`, hoặc `Auto` và `P` có path, WP-MSAA 3.9) mà bị cắt: attachment
+  của nó dùng mô tả **không** `TRANSIENT`; đoạn `j` `Store` attachment và resolve vào `T_P`, đoạn `j + 1` `Load` attachment
+  rồi resolve lại; đoạn cuối `Discard`. K13 thêm ngoại lệ: pass có cờ `continuation` được `Load`/`Store` attachment nhiều
+  mẫu. Lệnh ghép dùng biến thể pipeline 4 mẫu, ghi cùng `out` cho mọi mẫu được phủ (quad phủ trọn pixel), nên resolve ra
+  đúng `out`. Byte attachment không đổi (ADR 0015 QĐ-10 đã tính đủ byte kể cả khi `TRANSIENT`); băng thông thêm một lần ghi
+  và một lần đọc attachment mỗi đoạn (chưa đo). Pass hiệu ứng luôn 1 mẫu. Dò ở `bk0` (D-5).
+- **Đoạn và `LayerIndex`.** `PassWork::Draw(LayerIndex)` thành `Draw { layer: LayerIndex, batches: Range<u32> }`; mọi
+  đoạn của một nút dùng chung `BuiltLayer` (instance dựng một lần). Lớp không backdrop: một đoạn phủ mọi batch, giống
+  hôm nay từng byte (I-K1).
+- **`Copy`.** `PassWork::Copy { src, rect, dst_origin }`; K8 kiểm `rect ⊆ src`, `dst_origin + size(rect) ⊆ dst`, định dạng,
+  1 mẫu, `COPY_SRC`/`COPY_DST`; chép phủ **trọn** đích thì đích có nội dung (K2), ngược lại không (giữ chữ hiện có). Encode
+  bằng `copy_texture_to_texture` theo hộp; đường chép `R` → đích hiện có thành một ca (`rect` = cả `R`, `dst_origin` 0).
+- **`validate`** (K1–K13) không đổi luật nào ngoài K8 (hai hộp) và K13 (đoạn tiếp nối). Ca test mới: đoạn `j + 1` đọc
+  `Load` sau `Store` của đoạn `j` (K4); pass `Down` đọc `T_P` khi đoạn của `P` đã đóng (K3 không vi phạm); lệnh ghép đọc
+  `B̂`, `N`, `C'` khác `T_P` (K3); ngoại lệ K13 chỉ cho pass có cờ.
+
+**Pass và bộ đếm của một lớp backdrop chạy thật** (bậc `d` của backdrop): render pass thêm `1` (đoạn mới) `+ {2, 3, 0}`
+(3a/3b/3c); chép thêm 1. `effect_passes += {2, 3, 0}`; `passes += 1 + {2, 3, 0}`; `backdrop_copies += 1`;
+`backdrops += 1`. Lệnh ghép và dải tràn là batch trong đoạn, không là pass.
+
+### 3.5 Bộ nhớ và mô hình byte P-K (nguồn duy nhất; tính, A.1)
+
+Target của một lớp backdrop chạy thật ở bậc `d` (định dạng đích, 4 B/px; `|·|` là diện tích pixel):
+
+| Target | Loại | Cỡ | Sống từ → tới |
+|---|---|---|---|
+| `B̂` | `EffectTransient` (`COPY_DST | SAMPLED`) | `Ŝ` | pass 2 → lệnh ghép (pass 4) |
+| `X`, `Y` (`d = 1`) | `EffectTransient` | `A` | pass 3a → lệnh ghép |
+| `L1`, `L2` (`d > 1`) | `EffectTransient` | `A/d` | pass 3b → lệnh ghép |
+
+`bytes_bd(k) = 4·|Ŝ| + [σ_px ≥ 0,25] · 2·4·|A| / d(k)²`. Cộng với byte nội dung của lớp (WP-LAYER `T_L`, WP-BLUR P-B).
+Byte uniform: `(số pass hiệu ứng + 1 ô ghép) × stride` (768 B ở `Limits::default()`, WP-BLUR 3.7), vào `kiểm` qua
+`Demand::instance`.
+
+**Tiêu chí bộ nhớ (Q-K10, khuyến nghị):** tổng byte target backdrop **cấp trong khung** bằng đúng mô hình (bộ đếm `pub(crate)`
+`backdrop_bytes`, CI). `transient_peak_bytes` (đỉnh theo khoảng sống, C-K18) chỉ báo. Số của 7.1 (N-K2).
+
+Ví dụ (tính, A.1): S-BD4 (bốn ô góc phần tư 960 × 540, σ 24 px ⇒ `d_σ = 4`, `r = 107`): mỗi bảng `A` 1.184 × 760,
+`L1`/`L2` 296 × 190 (449.920 B cả hai), `B̂` 2.073.600 B; bốn bảng 10.094.080 B (9,63 MiB); ngoài `R` 8.294.400 B.
+Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không giảm khi hạ**, nên thang hạ chỉ cứu được phần nhỏ
+(R-K3).
+
+### 3.6 Shader và dữ liệu mỗi pass
+
+- **`Down`/`H` đọc gốc.** Dùng `fs_down`/`fs_blur` của WP-BLUR (`gpu/effect.wgsl`), thêm cờ `flags` bit 1 "đọc gốc":
+  texel nguồn `q` đọc qua `read_P` (3.3) thay vì "ngoài biên ⇒ 0". `EffectParams` thêm hai trường `read_box: vec4<i32>`
+  (`T_P`) và `clamp_box: vec4<i32>` (`G_P`): `SIZE` 612 + 32 = 644 ⇒ `roundUp(16, 644) = 656` B; stride ở alignment
+  256 vẫn `roundUp(256, 656) = 768` B (tính, A.2). Đổi `SIZE` thì chạy lại `uniform_slots_do_not_overlap` và
+  `effect_uniform_size_matches_wgsl` của WP-BLUR (R-B10). Không mặt nạ ở chuỗi backdrop (cờ bit 0 tắt).
+- **`gpu/backdrop.wgsl`** (mới, `bk5` biến thể lùi, `bk6` biến thể chạy): entry `fs_backdrop` và `fs_backdrop_solid`,
+  pipeline theo (entry, định dạng, số mẫu). Mỗi fragment tại tâm pixel `p` (toạ độ khung):
+  1. `M` = mặt nạ SDF của hình (hàm dùng chung với `gpu/layer.wgsl`, `L-b5`).
+  2. `B = textureLoad(B̂, p − Ŝ.min)`.
+  3. `N₀` (premultiplied tuyến tính): `d = 1` ⇒ `textureLoad(Y, p − A.min)`; `d > 1` ⇒ song tuyến viết tay bốn
+     `textureLoad` của `L1` tại `u = (p − A.min + 0,5)/d − 0,5` (texel ngoài mức ⇒ 0, như `Up` của WP-BLUR);
+     `σ_px < 0,25` ⇒ `N₀ = B`.
+  4. Lọc màu (ADR QĐ-6 năm bước, một lần kẹp; C-K21): `a = N₀.a`; `a = 0` ⇒ `N₁ = 0`; ngược lại bỏ nhân alpha, nhân ma
+     trận `W = brightness(b) · saturate(s)` (3 × 3 trên RGB, alpha giữ), kẹp `[0, 1]`, nhân alpha lại.
+     `saturate(s)`: `W_s = (1 − s)·[ℓ ℓ ℓ]ᵀ-hàng + s·I` với `ℓ = (0,2126, 0,7152, 0,0722)`; `brightness(b) = b·I`.
+  5. `N = t + (1 − t.a) · N₁`, `t` = `tint` premultiplied tuyến tính đã kẹp (3.1).
+  6. `C'`: `textureLoad(C, p − T_C.min)` (ngoài `T_C` ⇒ 0); cờ `E* = ∅` ⇒ nhân `M`; lớp không nội dung ⇒ 0.
+  7. `out = (1 − o)·B + o·(C' + (1 − a_C')·(M·N + (1 − M)·B))`, ghi thay.
+  `fs_backdrop_solid` (lùi, blend src-over premultiplied, không đọc `B̂`, không đọc `N`): `S = o·(C' + (1 − a_C')·M·F)`,
+  `F` = `effective_fallback()` premultiplied tuyến tính (alpha 1). Đúng công thức với `N := F` đục (rút gọn `0019:139`).
+- **Uniform của lệnh ghép:** struct WGSL riêng `BackdropParams` đặt trong **cùng** bố trí ô U-B của WP-BLUR (cửa sổ `SIZE`
+  byte, cùng stride, cùng khối): `w_rows: array<vec4<f32>, 3>` (48), `tint` (16), `fallback` (16), `mask_rect`,
+  `mask_radii` (32), `bhat_origin`, `n_origin`, `c_origin` (`vec2<i32>` × 3, 24), `opacity: f32`, `d: u32`, `flags: u32`
+  (12) ⇒ 148 ⇒ `roundUp(16) = 160` B ≤ `SIZE` (tính, A.2). `min_binding_size` của layout ghép = 160; test
+  `backdrop_uniform_size_matches_wgsl` (cùng cách WP-BLUR). Nhóm 0 uniform, nhóm 1 ba texture (`B̂`, `N`, `C`; thiếu thì
+  bind texture 1 × 1 trong suốt dùng chung): 3 ≤ `max_sampled_textures_per_shader_stage` 16.
+- Đọc mọi texture bằng `textureLoad` có kiểm biên tường minh (WP-BLUR R-B5), không sampler.
+
+### 3.7 Hợp đồng với `Layer`: bảng D-K (mở rộng D-L/D-B, không thêm cơ chế)
+
+Lớp `L` có `Backdrop` (luôn có hình, QĐ-9 bảng 1). D-K = D-B của WP-BLUR với các thay thế:
+
+| # | Thay thế | Lý do |
+|---|---|---|
+| K-1 | `F` (làm phẳng) luôn sai | có hiệu ứng (`E*` của WP-BLUR **không** bỏ `Backdrop`, kể cả σ 0, `saturation` 1, `brightness` 1, `tint` trong suốt: `N = B` vẫn cần pass ghép đúng công thức) |
+| K-2 | L3 (cull vì nội dung rỗng) **không** áp: lớp không nội dung là "tấm trơn" (`0019:146`). `V_p := V_p ∪ Ŝ` khi xét điều kiện `G` | ADR QĐ-3 "Lớp có hình mà không có nội dung không rỗng" |
+| K-3 | Tấm trơn: không target nội dung (`C' = 0`, `0019:125`), `pre_ok`/`fin_ok` chỉ xét byte backdrop (thang H-K) | không có gì để vẽ vào `C` |
+| K-4 | L1 (`o == 0`), L2 (`Ŝ = ∅`, tức `SKD = ∅`) giữ nguyên: cull, không chụp, không đếm `backdrops`, không đếm hạng | QĐ-3 `opacity == 0`; ngoài đích |
+| K-5 | Lùi cả lớp (L5, L8, L10): ảnh theo QĐ-8 hàng `Layer` (3.8 dòng F4) | |
+
+Kết cục của lớp backdrop vì vậy là một trong: cull (K-4); tấm trơn chạy/lùi; lớp có `C` chạy/lùi; lùi cả lớp. Test CPU
+`backdrop_decision_table_exhaustive` (`bk3`) vét cạn như `layer_decision_table_exhaustive`, thêm hai đầu vào bool (có
+`Backdrop`; có nội dung).
+
+### 3.8 Thang hạ H-K và phương án lùi (QĐ-8; thông số đủ để test đặt giá trị)
+
+**Thang H-K** (hàm thuần `plan_backdrop_layer(Ŝ, A, σ_b, chuỗi E*, kiểm)`, thứ tự ưu tiên; mỗi bước gọi `kiểm(Demand {
+gpu: byte target, instance: byte uniform })` của WP-LAYER 3.8/WP-BLUR 3.6, trả kế hoạch đầu tiên vừa):
+
+1. `k = 0, 1, 2, 3`: backdrop chạy ở `d_b(k)`, mọi bước của `E*` chạy ở bậc `k` (H-B của WP-BLUR với `m = n`).
+   `effects_degraded = log2(d_b(k)/d_σb) + Σ_i log2(d_i/d_σ(i))`.
+2. (WP-REFRACT chèn ở đây: `Refraction` lùi, backdrop chạy, `k = 0..3`.)
+3. Backdrop lùi đặc (`fs_backdrop_solid`, không `B̂`, không target mờ): `effects_skipped += 1`; rồi H-B của WP-BLUR
+   nguyên văn cho `E*` (`m = n..0`, `k = 0..3`; `effects_skipped += n − m`).
+4. Không gì vừa ⇒ lùi cả lớp: `effects_skipped += 1 + (số hiệu ứng của lớp)` (QĐ-8 "Quy tắc đếm").
+
+Thứ tự đúng `0019:246`: hạ độ phân giải (bước 1) trước; rồi lùi theo Refraction → Backdrop → bộ lọc nội dung (bước 2, 3);
+cả lớp cuối cùng (bước 4). Hai cài đặt (thủ tục và liệt kê) so khớp ở `bk3` (`backdrop_ladder_matches_enumeration`,
+mô hình độc lập 6.2 (d)). `B̂` không giảm theo `k` (3.5): nếu bước 1 ở `k = 3` không vừa thì thường chỉ bước 3 vừa.
+
+**Bảng phương án lùi** (ảnh, khi nào, đếm; mọi ca khung `Ok`, offscreen `Ok`, không cộng `over_budget`, `0019:268`):
+
+| # | Ca | Ảnh | Đếm | Test |
+|---|---|---|---|---|
+| F1 | Gốc cấp cao nhất không có `R` (đường D: `NoBudget`, `Resizing`, mất device; cửa sổ trước WP-SCENE) | `fs_backdrop_solid` trong hình; nội dung lớp như thường | `effects_skipped += 1` | `backdrop_root_no_r_falls_back` (ép `R` từ chối) |
+| F2 | Hạng `> MAX_BACKDROPS` (3.3) | như F1 | `+1`; `backdrop_rank_skipped += 1` | X7 9 backdrop: `backdrops == 8`, `effects_skipped == 1` |
+| F3 | Thang H-K bước 3 | như F1; bộ lọc nội dung theo H-B | `+1 + (n − m)`; `effects_degraded` theo bậc của `E*` | `backdrop_ladder_fixed_budgets` (3.8 ca cố định) |
+| F4 | Lùi cả lớp (H-K bước 4; WP-LAYER L5, L8, L10) | hình đặc `F` vẽ thẳng vào cha bằng `fs_backdrop_solid` với `C' = 0`, alpha `o` (`alpha_scale` của tổ tiên lùi nhân vào, WP-LAYER 3.10), **trước** nội dung lớp phát thẳng vào cha | `+1 + số hiệu ứng` | `backdrop_layer_fallback_counts` |
+| F5 | Gốc lớp `Q` của backdrop lồng bị lùi (không target) | như F1 cho backdrop lồng (không còn gốc để đọc, `0019:189`) | `+1` cho backdrop lồng (cộng phần của `Q`) | X6 ca "lớp gốc lùi" |
+| F6 | `fallback` gán thẳng alpha 0,3 / NaN | bằng ảnh alpha 1 từng byte (`max_channel_diff == Some(0)`) | như ca gốc | X4 ca gán thẳng |
+
+- Ảnh tham chiếu của F1–F5: CPU `backdrop_ref` (6.2) với `N := F`, và A/B trên GPU: cùng cảnh dựng lại với hình đặc `F`
+  vẽ bằng `fs_backdrop_solid` qua móc `FORCE_BACKDROP_SOLID` (`#[cfg(test)]`): so **từng byte**.
+- Ép lùi: móc `DENY_BACKDROP_BYTES` (`#[cfg(test)]`, như `DENY_EFFECT_BYTES` của WP-BLUR, chỉ so ngưỡng phần target) và
+  ngân sách thật (`backdrop_ladder_real_budget`).
+- **Ca cố định của thang** (`backdrop_ladder_fixed_budgets`, tính A.3): tấm trơn `Ŝ` 256 × 256 tại `(0, 0)`, đích 512 × 512,
+  σ 24 px (`d_σ = 4`, `r = 107`, `A` 376 × 376). Byte: `k = 0` 262.144 + 2·94·94·4 = 332.832; `k = 1` (`d = 8`) 262.144 +
+  2·47·47·4 = 279.816; `k = 2, 3` như `k = 1`. Kỳ vọng theo byte còn trống (phần target): 332.832 ⇒ `k = 0`, degraded 0;
+  332.831 ⇒ `k = 1`, degraded 1; 279.816 ⇒ `k = 1`; 279.815 ⇒ lùi đặc (bước 3), skipped 1, degraded 0, byte target 0;
+  phần uniform luôn vừa (4 ô ở `k = 0`, 4 ô ở `k = 1`: 3.072 B).
+
+### 3.9 Gốc backdrop, `R`, `scene_reads`
+
+- **Đầu khung (Q-K14, khuyến nghị):** `scene_reads := list.backdrop_count() > 0` truyền vào `Retained::begin_frame`
+  (thay `false`, `gpu/retained.rs:251-253`). Nếu `R` được muốn, Vắng, không đổi cỡ, không chờ thử lại: **cấp `R` trước khi
+  dựng** (hàm mới `Retained::ensure_for_scene_reads`, cùng đường cấp của `select`, `gpu/retained/policy.rs:467-476`) và đánh
+  dấu `R` là cần của khung: thang `kiểm` của lớp (bước 3 "bỏ `R`", WP-LAYER 3.8) **không** bỏ `R` trong khung có
+  `scene_reads`. Lý do: dựng chạy trước chọn đường (`gpu/draw.rs:599-600`, rồi `:848`), nên không cấp sớm thì (i) hạng và
+  quyết định lùi F1 không biết trước `R` có hay không, (ii) target backdrop có thể thắng `R` trong thang rồi chính các backdrop
+  cấp cao nhất lùi vì mất `R` (tốn target mà vẫn lùi).
+- Không cấp được `R` ⇒ mọi backdrop có gốc `R` lùi F1 (biết trước dựng, không vào hạng), backdrop lồng vẫn chạy (gốc là
+  target lớp/viewport, QĐ-5, X6).
+- `select` giữ nguyên (`gpu/retained/policy.rs:438-466`): khung có backdrop và `a > 0` đi F; `a = 0` đi C khi cờ bật và
+  `R` Hợp lệ; không đi D theo chuỗi damage lớn.
+- **Offscreen:** đích có `COPY_DST` khi cờ retained bật **hoặc** `list.backdrop_count() > 0` (C-K19). Đích không có
+  `SAMPLED`, nên backdrop không đọc đích thẳng (dùng `R`); bỏ `R` cho offscreen là nợ N-K5.
+- **Cửa sổ:** `Gpu::draw` không có `output` ⇒ luôn D ⇒ mọi backdrop cấp cao nhất lùi F1 tới khi WP-SCENE cho cửa sổ có `R`
+  (C-K7, Q-K9). Backdrop lồng trong lớp vẫn chạy ở cửa sổ.
+- **`K_SCENE`:** `R` còn được muốn 60 khung sau khung có backdrop (đã có); `R` khi đó là Cũ/Hợp lệ theo máy trạng thái.
+
+### 3.10 Damage, retained, QĐ-15, `B_eff`
+
+- **Damage.** Khung có backdrop và `a > 0` vẽ toàn khung (đã có ở `select`); lá damage của lớp backdrop là `Ŝ ∪ Out(C')`
+  (QĐ-12 `paint`), cũ ∪ mới khi lớp đổi (X10). Bảng DM-K (mở rộng DM-B của WP-BLUR, cùng `drop_mark`):
+
+  | Dòng | Khung trước → khung này | Damage | Test (`bk10`) |
+  |---|---|---|---|
+  | DM-K1 | Backdrop `Full` → `Full`, lớp `==`, nền không đổi | `a = 0` ⇒ C (cờ bật, `R` Hợp lệ) | `damage_backdrop_unchanged_copy_only` |
+  | DM-K2 | Nền phía sau đổi (lớp `==`) | `a > 0` ⇒ toàn khung (F) | `damage_backdrop_background_change_full` |
+  | DM-K3 | `Full` ↔ hạ/lùi vì ngân sách (H-K), hoặc vẫn hạ ở cả hai khung | toàn khung (`Dropped` / `PreviousDropped`, cộng `layer_budget_fallbacks`) | `retained_backdrop_degrade_toggle_full` |
+  | DM-K4 | Đổi hạng (thêm backdrop thứ 9 phía trước) | lớp đổi ⇒ cũ ∪ mới; khung có backdrop ⇒ toàn khung | `damage_backdrop_rank_shift` |
+  | DM-K5 | Lùi F1 vì `R` từ chối ↔ chạy | toàn khung (lùi vì ngân sách góp `drop_mark`) | `retained_backdrop_r_denied_toggle` |
+
+  Ảnh P == F == D từng byte ở mọi dòng (X10 vế ảnh). P thật (vẽ vùng hỏng) không áp cho khung có backdrop (ADR 0015 QĐ-9).
+- **QĐ-15.** Lớp backdrop hạ/lùi vì ngân sách (`B_eff`, `Demand`, `R` từ chối) là phần tử `deficient`, danh tính
+  `LayerOrdinal` (WP-LAYER 3.12); khung thử chạy lại H-K. Lùi vì hạng (F2) **không** `deficient` (tất định theo list).
+- **`B_eff`.** `B̂`, `X`/`Y`/`L1`/`L2` là `EffectTransient` nhóm Khung: vào bước 0 của `kiểm` và vào `U_k` (bản ghi khung).
+  `R` **không** (`SceneTarget`, `0019:763`). X18 thêm ca backdrop (`bk11`): hai lớp backdrop, `U_1 = 2F_b`; kỳ vọng tính từ
+  mô hình P-K, không viết cứng byte (như WP-BLUR C-B10). `α = 0,75` tạm (Q-B7, #114).
+
+### 3.11 Bộ đếm
+
+| Bộ đếm | Thay đổi | Nguồn |
+|---|---|---|
+| `FrameStats::backdrops` (mới; công khai ở WP-GLASS `gl6`) | + 1 mỗi backdrop chạy thật (không đếm lùi) | ADR 4.5, QĐ-10 |
+| `passes` | + đoạn cắt + pass mờ (3.4) | `profile.rs:252` |
+| `effect_passes` (WP-BLUR) | + pass mờ (`{2, 3, 0}`) | WP-BLUR 3.11 |
+| `effects_degraded`, `effects_skipped` | theo H-K và bảng lùi 3.8 | QĐ-8 |
+| `targets_created`, `transient_peak_bytes` | gồm target backdrop | `profile.rs:346`, `:351` |
+| `backdrop_copies`, `backdrop_bytes`, `backdrop_rank_skipped` (`pub(crate)`, mới) | chép `B̂`; byte target backdrop cấp trong khung; lùi vì hạng | 3.4, 3.5, 3.3 |
+| `backdrop_plan_log` (`pub(crate)`, chỉ test) | `(LayerOrdinal, rank, gốc, Ŝ, A, k, kết cục, byte)` mỗi lớp | 6.2 (d), 6.4 |
+| `layer_budget_fallbacks` (WP-LAYER) | + 1 mỗi lớp backdrop hạ/lùi vì ngân sách (gồm F1 vì `R` từ chối) | DM-K3, DM-K5 |
+
+### 3.12 Offscreen, headless, web (ADR 0018)
+
+- Offscreen/headless: hạ/lùi ⇒ `Ok`; OOM thật ⇒ `Err(Error::Budget)` (X15 (c)); `R` theo 3.9.
+- **Web:** mọi bước là lệnh GPU trong cùng encoder, **không đọc về CPU**, không chờ đồng bộ (ADR 0018 QĐ-9: kết quả lỗi tới
+  bất đồng bộ, X15 (d) sau E-W1b). `copy_texture_to_texture`, `textureLoad`, `COPY_SRC` trên render target đều thuộc
+  WebGPU Core (chưa kiểm trên trình duyệt, ĐO-K2). Không `Instant::now`, `std::thread`, `pollster`; hạn thử lại qua
+  `crate::time`. Giới hạn hiệu lực `Limits::default()` (WP-BLUR 3.12): `max_texture_dimension_2d` 8.192 ⇒ `A` vượt cạnh ⇒
+  `TooLarge` ⇒ lùi F3 (σ 256 px: `A` rộng hơn `Ŝ` 2 · (1.035 + 7) px). `R` trên web (canvas cần `COPY_DST`) là việc của
+  E-W1b/WP-SCENE, chưa kiểm.
