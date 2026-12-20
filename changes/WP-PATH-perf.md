@@ -1496,6 +1496,110 @@ Kết quả `REMOTE_EXIT=0`, in `GATE_ALL_OK`:
   fix2. Dòng có chữ `error` là của 17 doctest `compile fail` (cả 17 `ok`), của test stress ngân sách và hai dòng
   `uncaptured GPU error: oom` giữa các test `resource::tests` (các test đó qua; mã sản phẩm không đổi từ `c206c01`).
 
+## b9 fix5 (2026-12-20): định danh lượt và metadata của lượt đo (không đo thêm)
+
+Hai mục chặn của Codex sau fix4. Cả hai được kiểm trên mã thật trước khi sửa, cả hai ĐÚNG.
+
+### Mục 1: định danh lượt lấy từ ảnh chụp đã đọc (`472ca4c`)
+
+Trước sửa, `distinct_runs` so ảnh chụp start đầu theo CHỮ. Hai log cùng số đo mà viết số khác dạng (`0.50` và `0.5`)
+được nhận là hai lượt khác nhau. Nay định danh lượt là giá trị đã đọc của ảnh chụp [run.distinct]. `DistinctRunsTest`
+(hai chế độ `--verdict`, `--path-verdict`) và `test_identity_uses_parsed_snapshots` chạy trên home1 (Python 3.10.12,
+`python3 -I`) với kit của `4a14505` lấy bằng `git archive` vào thư mục mới ngoài repo: ĐỎ (2 FAIL: cả hai chế độ nhận
+cùng giá trị số với mã 0; 2 ERROR). Trên kit `472ca4c`: 3 test XANH.
+
+### Mục 2: metadata của lượt đo
+
+Trước sửa, `load_abba` chỉ phân biệt log có dòng `spinners`. Một log `Off` hợp lệ dùng được cho kết luận `Auto`.
+`--verdict-one` luôn in tiêu đề `Auto`. Một log `Off` ghép với một log `Auto` (hay hai cặp SHA, hai phiên bản kit) vẫn
+thành "hai lượt" của `--verdict`.
+
+Sửa (`1959fd6`):
+
+- `run.sh` ghi dòng ĐẦU TIÊN của log bench (hàm `kit_meta`; lỗi ⇒ `KIT_META_FAILED`, mã 3):
+  `KIT_META meta=1 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA> kit=<băm> rounds=<N>`.
+  SHA lấy từ `.bench/commits` của `prepare.sh`. Băm kit là SHA-256 của danh sách "tên tệp, SHA-256 nội dung" của 7 tệp
+  trong `KIT_FILES`.
+- Mọi chế độ của `parse.py` đòi dòng này và kiểm theo `META_RULES`: `meta.missing`, `meta.lines` (đúng một dòng, trước
+  mọi dòng cấu trúc), `meta.fields` (đúng tập trường, đúng miền), `meta.mode`, `meta.config` (`--verdict` `Off`,
+  `--verdict-one` `Auto`, `--gauge` `Off`, `path` `path`), `meta.commits` (abba và gauge: a ≠ b; path: b = `-`),
+  `meta.rounds` (= `--rounds`), `meta.same` (hai lượt của một kết luận cùng mọi trường), `meta.legacy`. Sai ⇒
+  PARSE_ERROR, mã 2, không bao giờ ĐẠT.
+- Báo cáo in dòng "Metadata (`KIT_META`)" của từng lượt. Tiêu đề kết luận lấy cấu hình từ metadata, không cố định `Auto`.
+
+Test (`MetadataTest`, 8 test; `RunShTest` thêm 3 test cho `kit_meta`):
+
+- log `Off` bị từ chối ở kết luận `Auto`, log `Auto` bị từ chối ở `--verdict`;
+- cặp `Off` + `Auto` bị từ chối; khác `a`, `b`, `tools`, `kit` (cả `path`) bị từ chối;
+- thiếu metadata bị từ chối ở cả 7 cách gọi, kể cả khi chỉ thiếu ở lượt 2;
+- 64 ca phủ mọi luật của `META_RULES`;
+- log tổng hợp hợp lệ qua ở mọi chế độ, đúng tiêu đề;
+- `kit_meta` thật của `run.sh`, trên chính các tệp kit, cho dòng mà `check_meta` nhận; băm khớp băm tính bằng Python.
+
+### Đọc log cũ: `--legacy-log NHÃN`
+
+Mọi log của b9 trước fix5 (`off1`, `off2b`, `auto1`, `gauge`, `pfix1`, `pfix2`) không có `KIT_META`. Không có cờ thì
+mọi chế độ từ chối chúng [meta.missing]. Với `--legacy-log NHÃN`, parser vẫn đọc và kiểm mọi luật khác, nhưng:
+
+- dòng đầu là `**LỊCH SỬ, KHÔNG CÓ METADATA**`, kèm khối máy đọc `EVIDENCE=legacy label=NHÃN`;
+- mọi dòng máy đọc mang tiền tố `LEGACY_` (`LEGACY_VERDICT=…`), nên không dòng nào đọc được như kết luận nghiệm thu;
+- tiêu đề ghi "cấu hình không rõ (log lịch sử)";
+- log CÓ `KIT_META` mà kèm cờ ⇒ từ chối [meta.legacy]; `--fix1-log` chỉ dùng được cùng `--legacy-log`.
+
+Đọc lại 6 log cũ (cục bộ): `off1`+`off2b` `LEGACY_VERDICT=CHƯA ĐỦ DỮ LIỆU`; `auto1` `LEGACY_VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`;
+`gauge` `LEGACY_GAUGE=PASS`; `pfix1`+`pfix2` 6 hàng ĐẠT, `create_buffer_init` BÁO SỐ. Mọi chế độ mã 0, 0 dòng máy đọc
+trần. Bỏ tiền tố thì các dòng giống hệt đầu ra của parser `472ca4c`: 10, 9, 4, 151 dòng.
+
+Các mục kết luận ở trên (ABBA `Off`, `Auto`, thước đo, `pfix1`/`pfix2`) là đầu ra của parser trước fix5 trên log không có
+metadata. Từ fix5, chúng chỉ là số liệu lịch sử, KHÔNG phải bằng chứng nghiệm thu.
+
+### Lớp kiểm thuộc tính (`b494447`)
+
+Bộ sinh gắn một dòng `KIT_META` hợp lệ cho mỗi kết luận (hai lượt cùng metadata). Mô hình tham chiếu kiểm metadata bằng
+mã riêng. Đột biến hoá thêm biến đổi của dòng này: thay giá trị, đổi tên, bỏ, nhân đôi, thêm trường, đảo thứ tự. Mỗi
+log hợp lệ thứ tư còn được đọc lại bằng `--legacy-log` (bỏ dòng `KIT_META`): phải ra đúng kết luận của mô hình, chỉ với
+dòng `LEGACY_`. Định luật của lớp metadata: TỪ CHỐI, hoặc kết luận GIỐNG gốc; không bao giờ tốt hơn.
+
+Số đo (seed mặc định `20261220`; cục bộ, Windows, 290 giây):
+
+| Test | Số log hay biến đổi | Vi phạm |
+|---|---|---|
+| `ModelAgreementTest.test_abba` | 350 log hợp lệ, 89 lần đọc lại bằng `--legacy-log` | parser = mô hình ở 350 |
+| `ModelAgreementTest.test_path` | 350 log hợp lệ, 38 lần đọc lại bằng `--legacy-log` | parser = mô hình ở 350 |
+| `MutationTest.test_abba` | 1.085 biến đổi (480 văn bản, 513 trường, 87 metadata, 5 hai lượt) | 0 |
+| `MutationTest.test_path` | 1.219 biến đổi (480 văn bản, 617 trường, 103 metadata, 19 hai lượt) | 0 |
+| `SweepTest.test_meta` (mới) | 1.014 biến đổi metadata: mọi khoá, 5 chế độ, từng lượt (951 từ chối, 63 giống gốc) | 0 |
+| `SweepTest.test_path` | 1.811 biến đổi trên 119 lớp trường | 0 |
+
+63 ca "giống gốc" là biến đổi để lại metadata vẫn hợp lệ: đảo thứ tự trường, giá trị bằng chính nó, hay SHA hoặc băm kit
+khác mà đúng miền ở chế độ một lượt. Metadata không vào số đo, nên kết luận phải giữ nguyên; mô hình và parser cùng giữ.
+
+### Tái tạo lỗi cũ ⇒ test đỏ
+
+Mỗi lỗi cũ được dựng lại trong một bản chép `parse.py` NGOÀI repo (kit `1959fd6`, mỗi bản đúng một chỗ sửa). Chạy trên
+home1 (Python 3.10.12, `python3 -I`): `MetadataTest` của `test_parse.py`, rồi `ModelAgreementTest`, `MutationTest`,
+`SweepTest.test_meta` của `test_property.py` với `WP_PATH_PARSE=<bản chép>`, seed mặc định. Bản không sửa (đối chứng): mọi
+test XANH.
+
+| Lỗi cũ (tái tạo) | `MetadataTest` | `test_property.py` đỏ |
+|---|---|---|
+| m1: không kiểm cấu hình theo kết luận (log `Off` cho kết luận `Auto`) | 6 FAIL | `SweepTest.test_meta` (6 vi phạm) |
+| m2: `--verdict` nhận cả `Off` và `Auto`, không so metadata hai lượt (ghép `Off` + `Auto`, khác SHA, khác kit) | 8 FAIL | `MutationTest` (1), `SweepTest.test_meta` (28) |
+| m3: không đòi metadata (như trước fix5) | 89 FAIL | cả ba lớp (mô hình khớp 261/350; 55 và 951 vi phạm) |
+| m4: tiêu đề `--verdict-one` cố định `Auto` | 2 FAIL | không (lớp này so dòng máy đọc, không so tiêu đề) |
+| m5: log lịch sử in dòng máy đọc trần, không `LEGACY_` | 9 FAIL | `ModelAgreementTest` (khớp 261/350) |
+
+Đột biến ngẫu nhiên của `MutationTest` không bắt m1: 87 biến đổi metadata ABBA không có ca nào đổi `config` sang cấu
+hình hợp lệ mà sai kết luận. Lượt quét có hệ thống bắt được, và `MetadataTest` cũng bắt được.
+
+### Đo lại
+
+Không đo lại ở fix5. PM lên kế hoạch đo lại (ABBA `Off`/`Auto` và `path`, chạy một mình trên home1) bằng kit có
+`KIT_META`.
+
+Chưa kiểm ở fix5: thân chính của `run.sh` (dựng cây, đo) chưa chạy đầu-cuối với dòng `KIT_META`. Chỉ hàm `kit_meta` và
+thứ tự ghi log được test. Lượt đo đầu tiên của PM là lần chạy thật đầu tiên.
+
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
 ### Số thô (ms) từng lần chạy

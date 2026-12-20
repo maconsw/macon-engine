@@ -4130,6 +4130,7 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     `3d4c55d`, `c9fcb0e`, `372250e`, `7b9b610` (phần A); `3faa18a`, `a544e93`, `dbfb626`, `4346723` (phần B); và commit
     tài liệu này.
 - 2026-12-20, **b9 fix4: mục chặn của Codex `pathb9-r4`** (ĐÚNG: sau `git archive`, `changes` là symlink thì `rm -rf` của `remove_under` xoá ngoài cây đo): `prepare.sh` không còn lệnh xoá nào; kit của A loại ngay trong archive (`:(exclude)changes/WP-PATH-perf`), kit của HEAD giải nén vào thư mục riêng vừa tạo; trước mọi lệnh ghi, chép, vá, `guard` từ chối đường dẫn có thành phần symlink hay `realpath` ra ngoài thư mục ra; giữ mọi kiểm của fix3. `PrepareTreeTest` (repo git tạm, symlink tới thư mục có canary ngoài cây đo): 4 đỏ trên script cũ (canary bị xoá, `frame_report.rs` và probe ghi ra ngoài; `.bench` chỉ khác thông báo), xanh sau sửa. Các mục nên sửa, nhỏ của r4 chưa sửa (PM ghi thành giới hạn hay issue).
+- 2026-12-20, **b9 fix5: hai mục chặn của Codex sau fix4** (cả hai ĐÚNG): định danh lượt lấy từ giá trị đã đọc của ảnh chụp (`472ca4c`); `run.sh` ghi dòng `KIT_META` (cấu hình, SHA A/B/công cụ, băm kit, số vòng) ở đầu log bench, `parse.py` đòi dòng này ở mọi chế độ, kiểm cấu hình theo kết luận và đòi hai lượt cùng metadata; log cũ chỉ đọc qua `--legacy-log`, ra dòng `LEGACY_`, không là bằng chứng nghiệm thu, nên mọi lượt đo b9 trước đó thành lịch sử và PM đo lại (`1959fd6`, `b494447`; chi tiết ở `WP-PATH-perf.md`, mục "b9 fix5").
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
