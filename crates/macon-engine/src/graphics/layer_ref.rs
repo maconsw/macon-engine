@@ -9,13 +9,16 @@
 //!   **tập** mã có thể. Giá trị trước làm tròn nằm cách điểm hoà `.5` ít hơn `ε_q` thì GPU được phép cho cả hai mã
 //!   kề; ngược lại chỉ mã làm tròn đúng ([`round_options`]). Lần ghi **cuối** vào target gốc (đầu ra) làm tròn
 //!   đúng; cổng G-L2 cộng ±1 cho nó.
-//! - **Khoảng** ([`Interval`]): `[lo, hi]` mỗi kênh là min/max trên mọi tổ hợp mã của các lần ghi trung gian và mọi
-//!   phần tử của **tập đầu vào** (6.1: tập giá trị nội dung của lá, tập `M` của mặt nạ, tập trạng thái target thay
-//!   chuỗi lá của chữ). Tập là **tích theo kênh** (hộp mã của gradient `sample ± 3`, hộp trạng thái `T_d ± 1`) thì đầu
-//!   mút đủ: mỗi bước đơn điệu theo từng mã. `M` thì không: một số vô hướng đẩy cả màu và alpha của bộ đệm trung gian,
-//!   nên khi lớp có mặt nạ ghép vào một target lớp khác, cực trị có thể nằm giữa đoạn (b1 tìm ra, trái giả thiết của
-//!   6.1). Mô hình vì vậy xét `M` liên tục trong từng lần ghi (bao theo kênh, [`Mask`]); test
-//!   `interval_endpoints_match_dense_sweep` so với quét dày: bằng nhau với hộp mã, chứa quét dày với đoạn `M`.
+//! - **Khoảng** ([`Interval`]): `[lo, hi]` mỗi kênh gom mọi tổ hợp mã của các lần ghi trung gian và mọi phần tử
+//!   của **tập đầu vào** (6.1: tập giá trị nội dung của lá, tập `M` của mặt nạ, tập trạng thái target thay chuỗi lá
+//!   của chữ). Tập là **tích theo kênh** (hộp mã của gradient `sample ± 3`, hộp trạng thái `T_d ± 1`) thì đầu mút đủ:
+//!   mỗi bước đơn điệu theo từng mã, và `[lo, hi]` là min/max chính xác. `M` thì không: một số vô hướng đẩy cả màu
+//!   và alpha của bộ đệm trung gian, nên khi lớp có mặt nạ ghép vào một target lớp khác, cực trị có thể nằm giữa
+//!   đoạn (b1 tìm ra, trái giả thiết của 6.1). Mô hình vì vậy xét `M` liên tục trong từng lần ghi và **bao** mã
+//!   theo kênh ([`Mask`]): khi mặt nạ là một đoạn, `[lo, hi]` là khoảng bao **bảo thủ** (chứa mọi trạng thái thực),
+//!   không luôn là cực trị chính xác của chúng (bao theo kênh bỏ tương quan giữa các kênh). Test
+//!   `interval_endpoints_match_dense_sweep` so với quét dày: bằng nhau với hộp mã (và đoạn `M` chỉ ở lần ghi cuối);
+//!   với đoạn `M` ở lần ghi trung gian chỉ kiểm khoảng **chứa** quét dày, có ca rộng hơn.
 //! - **`f64` lý tưởng** ([`ideal`]): mọi phép trong `f64`, không lượng tử hoá trung gian; nền là mã đã lưu; đầu ra
 //!   làm tròn **một** lần. Chỉ là số đo (ĐO-L3), không là cổng, trừ pixel golden (G-L3: lý tưởng = `lo = hi`).
 //!

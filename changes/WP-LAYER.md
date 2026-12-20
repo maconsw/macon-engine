@@ -1082,7 +1082,8 @@ ca `ideal_deviation_counterexample_*` dưới, chúng chỉ đúng khi `ε_q ≤
 0,4) cho mọi cổng (G-L2, G-L3) và số đo.
 
 - **Mô hình khoảng:** mỗi lần ghi trung gian (target lớp) có tập mã có thể (một hoặc hai mã mỗi kênh; với đoạn `M` của
-  mặt nạ: bao theo kênh, dưới); khoảng đầu ra `[lo, hi]` là min/max trên mọi tổ hợp, đầu ra làm tròn đúng. 20.000 ca
+  mặt nạ: bao theo kênh, dưới); khoảng đầu ra `[lo, hi]` là min/max trên mọi tổ hợp của các tập đó (có đoạn `M` thì
+  là khoảng bao bảo thủ, không luôn là cực trị chính xác của các trạng thái thực), đầu ra làm tròn đúng. 20.000 ca
   màu, alpha, opacity, nền ngẫu nhiên (1–3 hình): bề rộng p50 1, p90 2, p99 3, lớn nhất 5 mã; 16,8 % ca bề rộng 0;
   0,03 % ca bề rộng > 3 (tính).
 - **Cảnh thiết kế** (nội dung đục, màu là mã sRGB nguyên, `o = 0,5`): bề rộng 0 ở cả ba nền trắng, tối 0,1, trong suốt.

@@ -1,7 +1,8 @@
 //! Test của tham chiếu CPU lớp (`super`, WP-LAYER b1, `changes/WP-LAYER.md` mục 5 hàng b1, 6.1, 6.2): ca tính tay
 //! của kế hoạch (A.1, A.3, A.4, A.9, A.10) và ADR 0019 X19 (a), ba phản ví dụ lịch sử (`ε_q = EPS_Q_HIST`), tham số
 //! `ε_q`, số đo ĐO-L3 (chỉ in), G-L3 trên 34 loại pixel và toàn bộ ảnh golden, X19 (b) phần không `Backdrop`,
-//! X21 (a) trên hàm mặt nạ, hệ số lùi áp một lần, tập đầu vào (đầu mút so với quét dày), golden CPU `layer_*`.
+//! X21 (a) trên hàm mặt nạ, hệ số lùi áp một lần, tập đầu vào so với quét dày (hộp mã: bằng nhau; đoạn `M` ở lần ghi
+//! trung gian: khoảng bao chứa quét dày), golden CPU `layer_*` (so từng byte với ảnh đã lưu).
 //! Chạy `cargo test -p macon-engine --lib layer_ref -- --nocapture` để thấy số đo.
 
 use super::*;
@@ -1087,7 +1088,7 @@ fn layer_ref_fallback_scale_once() {
     );
 }
 
-// ---------------------------------------------------------------- tập đầu vào: đầu mút so với quét dày
+// ---------------------------------------------------------------- tập đầu vào: khoảng so với quét dày
 
 /// Mọi mã trong `[lo, hi]` mỗi kênh của màu đục.
 fn dense_opaque(nominal: [u8; 3], lo: [u8; 3], hi: [u8; 3]) -> Input {
