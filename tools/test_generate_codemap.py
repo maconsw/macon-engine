@@ -1157,6 +1157,25 @@ class Shaders(unittest.TestCase):
                 self.assertTrue(any(key in e for e in errs), errs)
 
 
+API_LINK = re.compile(r"`([^`]+)` \[L(\d+)\]\(\.\./(crates/macon-engine/[^)#]+)#L(\d+)\)")
+
+
+def api_link_errors(md, root):
+    """Lỗi của mọi liên kết API `` `Tên` [Ln](../<tệp>#Ln) `` trong `md` (gốc repo `root`): nhãn và neo lệch nhau,
+    dòng ngoài tệp, hoặc dòng đích không chứa tên khai báo như một định danh (khai báo `pub`, hoặc lá `pub use`)."""
+    errors = []
+    for name, label, path, anchor in API_LINK.findall(md):
+        lines = (Path(root) / path).read_text(encoding="utf-8").split("\n")
+        n = int(anchor)
+        if label != anchor:
+            errors.append(f"{name}: nhãn L{label} khác neo #L{anchor} ({path})")
+        elif not 1 <= n <= len(lines):
+            errors.append(f"{name}: {path}:{n} ngoài tệp ({len(lines)} dòng)")
+        elif not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", lines[n - 1]):
+            errors.append(f"{name}: {path}:{n} không chứa tên khai báo: {lines[n - 1].strip()!r}")
+    return errors
+
+
 class LineLinks(unittest.TestCase):
     """(e) của review CODEMAP: mục API có liên kết tới dòng, tương đối từ thư mục của tệp Markdown."""
 
@@ -1172,13 +1191,24 @@ class LineLinks(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("`Api` [L8](../crates/macon-engine/src/api.rs#L8)", (Path(d) / "docs/CODEMAP.md").read_text(encoding="utf-8"))
 
-    def test_every_api_link_of_the_real_map_points_at_an_existing_line(self):
+    def test_every_api_link_of_the_real_map_points_at_its_declaration(self):
         md = gc.render(REPO)
-        links = re.findall(r"\]\(\.\./(crates/macon-engine/[^)#]+)#L(\d+)\)", md)
-        self.assertGreater(len(links), 100)
-        for path, line in links:
-            lines = (REPO / path).read_text(encoding="utf-8").split("\n")
-            self.assertLessEqual(int(line), len(lines), (path, line))
+        self.assertEqual(len(API_LINK.findall(md)), len(re.findall(r"\]\(\.\./crates/macon-engine/[^)#]+#L\d+\)", md)))
+        self.assertGreater(len(API_LINK.findall(md)), 100)
+        self.assertEqual(api_link_errors(md, REPO), [])
+
+    def test_shifted_api_link_is_reported(self):
+        # review docarch r1 (7): liên kết lệch dòng mà vẫn trong tệp phải làm test đỏ
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            md = gc.render(Path(d))
+            self.assertIn("`Api` [L8](../crates/macon-engine/src/api.rs#L8)", md)
+            self.assertEqual(api_link_errors(md, Path(d)), [])
+            shifted = md.replace("`Api` [L8](../crates/macon-engine/src/api.rs#L8)", "`Api` [L9](../crates/macon-engine/src/api.rs#L9)")
+            errors = api_link_errors(shifted, Path(d))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("Api", errors[0])
+        self.assertIn("api.rs:9", errors[0])
 
     def test_no_relative_path_is_a_named_error_not_a_guess(self):
         # review docarch r1 (5): khác ổ đĩa (Windows) `relpath` ném ValueError; trước đây rơi về "..", liên kết sai im lặng
