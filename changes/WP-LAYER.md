@@ -253,8 +253,33 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
 ### 3.6 Gốc toạ độ và lượt biên
 
 - **Gốc** `g = (V.x0, V.y0)`, số nguyên pixel. Mọi lá trong nội dung lớp được ghi với toạ độ pixel trừ `g` **sau** khi
-  nhân scale. Phép trừ số nguyên chính xác trong `f32` khi toạ độ < 2^24, nên vị trí phần lẻ của mép như khi vẽ vào cha
-  (ghép với `o = 1` chỉ khác do lượng tử của target). Cỡ đích trong instance = cỡ `V`.
+  nhân scale. Cỡ đích trong instance = cỡ `V`.
+- **Miền và điều kiện chính xác của phép trừ** (bản trước ghi "chính xác khi toạ độ < 2^24": quá rộng, ví dụ
+  `0,25 − 8.388.608 = −8.388.607,75` không biểu diễn được trong `f32`). Miền: `V ⊆ D` và cạnh đích ≤
+  `max_texture_dimension_2d` (`offscreen.rs:683`; mặc định WebGPU 8.192), nên `0 ≤ g ≤ 2^13` mỗi trục. Với `x` là `f32`,
+  `|x| < 2^24`, `g` nguyên trong miền đó:
+  - `x ≥ g`: `ulp(x) ≤ 1` nên `g` là bội của `ulp(x)`; hiệu là bội của `ulp(x)` và `0 ≤ x − g ≤ x`, nên biểu diễn được:
+    **chính xác**;
+  - `g/2 ≤ x < g`: bổ đề Sterbenz: **chính xác**;
+  - `x < g/2` (mép nằm trước gốc lớp hơn `g/2` px, kể cả toạ độ âm): **có thể làm tròn**, ví dụ `0,1 − 8.191` cần 13 bit
+    phần nguyên cộng phần lẻ của `0,1f32`. Sai số ≤ `ulp(x − g)/2`, ≤ 2^-10 px khi `|x − g| < 2^14`. Mép đó nằm ngoài
+    target hơn `g/2` px, nhưng shader rect tính tâm và nửa cỡ từ hai mép (`rect.wgsl:28-33`), nên sai số lan sang mép
+    thấy được cùng cỡ.
+  Điều kiện cần thật sự cho phép so **từng byte** giữa target lớp và vẽ thẳng là mạnh hơn: shader không bất biến tịnh tiến
+  chính xác ngay cả khi phép trừ chính xác (`rect.wgsl:28-33` nới 1 px, tính tâm `x + w/2` và `local = pos − tâm` theo toạ
+  độ tuyệt đối; NDC chia cho cỡ đích, khác giữa `D` và `V`), nên độ phủ mép có phần lẻ lệch cỡ `ulp` của toạ độ (≤ 2^-10
+  px trong miền), đủ lật một lần làm tròn 8 bit. Vì vậy: khẳng định từng byte **chỉ** cho mép nguyên pixel
+  (`layer_texel_edges_exact`, golden mép bội 2 dp, lùi với cha là gốc `g = 0`); mép có phần lẻ dùng mô hình khoảng (độ
+  phủ `f64`, `ε_q` của 6.1 hấp thụ lệch nhỏ) và chữ dùng `T_d` ± 1 (6.1, 6.4).
+- **Test** `layer_fractional_coords` (b4): lớp `o = 0,5` không hình, oracle G-L2 và I-L5, ba ca: (a) biên clip phân số:
+  scale 1,25, `Clip` [32, 8]–[64, 40] dp (= [40, 10]–[80, 50] px), rect [31,9; 12,3]–[50,1; 30,7] dp (mép trái 39,875 px,
+  ngay ngoài clip, `g.x` = 40, `x ≥ g/2`); (b) gốc lớn: offscreen 8.192 × 64 px, scale 1, `Clip` [8.000, 0]–[8.192, 64]
+  dp chứa lớp với rect [8.003,25; 16,5]–[8.100,75; 40,25] dp (`E` làm tròn ra ngoài nên `g.x` = 8.003, `x ≥ g`); (c) toạ
+  độ âm và `x < g/2`: `Clip` [16, 0]–[48, 32] dp chứa lớp với rect [−10,75; 4,25]–[20,5; 30,75] dp (`g.x` = 16), và ca
+  gốc lớn của (b) với rect từ `x = 0,1` dp tới 8.100 dp (`g.x` = 8.000, phép trừ làm tròn, tính bằng `struct` trong
+  Python: `0,1f32 − 8.191` không biểu diễn được). Kỳ vọng mọi
+  pixel trong khoảng, pixel ngoài `V` không đổi, `layer_overflow_after_rebuild == 0`. Đột biến gốc lệch 1 pixel (PL-6)
+  làm mép lệch 1 px ⇒ đỏ.
 - Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
   trong lớp trừ `g` rồi kẹp vào target. Bản ghi damage (nếu có) cộng lại `g` (3.14).
 - **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> Option<PixelRect>`, bảo thủ:
@@ -646,7 +671,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_target_reuse_frames`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
