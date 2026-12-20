@@ -27,8 +27,6 @@
 //!
 //! bl2: bộ vẽ chỉ gọi đường bóng của hình (`rect_shadow_bounds`); bước `Blur`/`DropShadow` dùng từ bl4.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::damage::{PixelBox, RECT_AA_PX, rect_raster_quad, union_opt};
 use crate::display_list::RectPrimitive;
 use crate::geometry::Point;
@@ -89,6 +87,8 @@ impl Insets {
     }
 
     /// Lề "đối xứng" (trái ↔ phải, trên ↔ dưới): vùng nguồn cần cho một vùng thấy (ADR 0019 QĐ-12).
+    // Chỉ test gọi ở bl2; kế hoạch lớp dùng từ bl4 (`SKD_fx`, target `T`, `changes/WP-BLUR.md` 3.4).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn swapped(self) -> Self {
         Self {
             left: self.right,
@@ -114,12 +114,16 @@ impl Insets {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum EffectStep {
     /// `Effect::Blur`: σ (dp, đã kẹp vào `[0, MAX_EFFECT_SIGMA_DP]`).
+    // Chỉ test dựng ở bl2; bộ vẽ dựng từ bl4 (chuỗi hiệu dụng `E*` của lớp, `changes/WP-BLUR.md` mục 5).
+    #[cfg_attr(not(test), allow(dead_code))]
     Blur {
         /// σ (dp).
         sigma: f32,
     },
     /// `Effect::DropShadow`: `offset` (dp, hữu hạn), σ (dp, đã kẹp). Màu không góp vào biên (bước alpha `<= 0` bị
     /// bỏ khỏi chuỗi hiệu dụng trước khi gọi, 3.4).
+    // Chỉ test dựng ở bl2; bộ vẽ dựng từ bl4, như `Blur`.
+    #[cfg_attr(not(test), allow(dead_code))]
     DropShadow {
         /// Độ dịch (dp).
         offset: Point,
@@ -134,6 +138,9 @@ pub(crate) enum EffectStep {
         sigma_px: f32,
     },
     /// Bóng trong của hình: không nở.
+    // Chỉ test dựng ở bl2: `rect_shadow_bounds` bỏ bóng trong (lề 0); bộ vẽ dựng từ bl4 nếu chuỗi của lớp gồm bóng
+    // của hình.
+    #[cfg_attr(not(test), allow(dead_code))]
     BoxShadowInner,
 }
 

@@ -9,8 +9,7 @@
 //! ở test `blur_reach_covers_every_level`).
 //!
 //! bl2: chưa có bộ vẽ gọi (`Blur` vẽ từ bl5); biên của chuỗi hiệu ứng dùng [`sigma_px`], [`offset_px`], [`reach`].
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! Mục chỉ test dùng ở bl2 mang `allow(dead_code)` riêng (ngoài `cfg(test)`), kèm bước sẽ dùng nó.
 
 use super::shadow::PARAM_CLAMP_PX;
 use crate::graphics::effect::SIGMA_IDENTITY_PX;
@@ -28,16 +27,22 @@ pub(crate) const MAX_BLUR_SIGMA_PX: f32 = 256.0;
 pub(crate) const KERNEL_CUT_SIGMAS: f64 = 4.0;
 
 /// Các bậc hạ mẫu cho phép, từ mịn tới thô (ADR 0019 QĐ-8).
+// Chỉ test dùng ở bl2; thang H-B của kế hoạch khung dùng từ bl4 (`changes/WP-BLUR.md` 3.6).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const DIVISORS: [u32; 4] = [1, 2, 4, 8];
 
 /// Bậc hạ mẫu thô nhất (`d = 8`); `reach` lấy tầm ở bậc này để biên không đổi khi hạ (ADR 0019 QĐ-12).
 pub(crate) const MAX_DIVISOR: u32 = 8;
 
 /// σ' (σ ở độ phân giải hạ) tối đa của bậc `d_σ`: `d_σ` là bậc nhỏ nhất có `σ_px / d <= 8` (ADR 0019 QĐ-8).
+// Chỉ test dùng ở bl2 (qua `base_divisor`); kế hoạch khung dùng từ bl4.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_SIGMA_PER_LEVEL_PX: f32 = 8.0;
 
 /// Bán kính nhân lớn nhất ở mọi bậc dùng được (`d >= d_σ`): σ' `<= 8` ở `d < 8`, σ' `<= 256 / 8 = 32` ở `d = 8`, nên
 /// `K <= ⌈4 × 32⌉ = 128` (129 trọng số một phía).
+// Chỉ test dùng ở bl2; bố trí uniform `EffectParams` (số trọng số tối đa) dùng từ bl5 (3.7).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_KERNEL_RADIUS: u32 = 128;
 
 /// σ ở pixel vật lý của σ `sigma_dp` (dp, đã kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` ở hàm dựng) ở `scale` (hữu hạn,
@@ -63,6 +68,8 @@ pub(crate) fn offset_px(v_dp: f32, scale: f32) -> f32 {
 
 /// Bậc gốc `d_σ` của σ `sigma_px`: `d` nhỏ nhất trong [`DIVISORS`] có `σ_px / d <= 8`; không có thì 8 (ADR 0019
 /// QĐ-8). Chia cho luỹ thừa 2 trong `f32` là chính xác.
+// Chỉ test gọi ở bl2; kế hoạch khung (bậc gốc của thang H-B) gọi từ bl4 (3.6).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn base_divisor(sigma_px: f32) -> u32 {
     DIVISORS
         .into_iter()
@@ -71,6 +78,8 @@ pub(crate) fn base_divisor(sigma_px: f32) -> u32 {
 }
 
 /// Bậc hạ mẫu sau khi hạ `k` bậc từ `base` (= `d_σ`): `min(8, base × 2^k)`; `k = 0` là chất lượng `Full`.
+// Chỉ test gọi ở bl2; thang H-B gọi từ bl4 (3.6).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn level_divisor(base: u32, k: u32) -> u32 {
     // `k >= 3` đã chạm bậc thô nhất với mọi `base >= 1`.
     base.saturating_mul(1 << k.min(3)).min(MAX_DIVISOR)
@@ -99,6 +108,8 @@ pub(crate) fn kernel_radius(sigma_px: f32, d: u32) -> u32 {
 /// Trọng số một phía `w_0..=w_K` của nhân ở bậc `d`: `w_j ∝ exp(−j² / (2σ'²))`, chuẩn hoá trong `f64` để
 /// `w_0 + 2 Σ_{j>=1} w_j = 1` (nhân đối xứng `−K..=K`), rồi đổi `f32`. `K = 0` (σ' = 0, không tới được từ bước
 /// không đồng nhất) cho `[1]`. Đối số ngoài miền bị kẹp ([`level_args`]): tối đa 1.025 phần tử.
+// Chỉ test gọi ở bl2; uniform trọng số của `fs_blur` dùng từ bl5 (3.7).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn kernel_weights(sigma_px: f32, d: u32) -> Vec<f32> {
     let (sigma_px, d) = level_args(sigma_px, d);
     let radius = kernel_radius(sigma_px, d);

@@ -3001,17 +3001,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 67,
+          "line": 65,
           "methods": [
             {
               "class": "production",
-              "line": 72,
+              "line": 70,
               "name": "uniform",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 82,
+              "line": 80,
               "name": "plus",
               "vis": "pub(crate)"
             },
@@ -3035,17 +3035,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 153,
+          "line": 160,
           "methods": [
             {
               "class": "production",
-              "line": 155,
+              "line": 162,
               "name": "box_shadow_outer",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 164,
+              "line": 171,
               "name": "insets",
               "vis": "pub(crate)"
             }
@@ -3057,11 +3057,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 268,
+          "line": 275,
           "methods": [
             {
               "class": "production",
-              "line": 271,
+              "line": 278,
               "name": "paint",
               "vis": "pub(super)"
             }
