@@ -81,7 +81,9 @@ pub(crate) fn base_divisor(sigma_px: f32) -> u32 {
 pub(crate) fn level_divisor(base: u32, k: u32) -> u32 {
     // `base` ngoài [`DIVISORS`] được đưa về bậc lớn nhất của tập không vượt nó (như [`level_args`]), nên kết quả luôn
     // thuộc [`DIVISORS`]: `level_divisor(3, 0) = 2`, `level_divisor(0, 1) = 2`. `k >= 3` đã chạm bậc thô nhất.
-    divisor_floor(base).saturating_mul(1 << k.min(3)).min(MAX_DIVISOR)
+    divisor_floor(base)
+        .saturating_mul(1 << k.min(3))
+        .min(MAX_DIVISOR)
 }
 
 /// Bậc **lớn nhất của [`DIVISORS`] không vượt `max(d, 1)`** (0, 1 ⇒ 1; 2, 3 ⇒ 2; 4..=7 ⇒ 4; `>= 8` ⇒ 8). Một nơi duy

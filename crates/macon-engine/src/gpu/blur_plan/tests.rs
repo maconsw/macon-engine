@@ -84,7 +84,10 @@ fn blur_kernel_cut_4_sigma() {
         (1, u32::MAX, 8),
     ] {
         assert_eq!(level_divisor(b, k), d, "base {b} k {k}");
-        assert!(DIVISORS.contains(&level_divisor(b, k)), "base {b} k {k} ngoài DIVISORS");
+        assert!(
+            DIVISORS.contains(&level_divisor(b, k)),
+            "base {b} k {k} ngoài DIVISORS"
+        );
     }
     // `MAX_KERNEL_RADIUS` là cận đúng: mọi σ trên lưới 1/16 px tới 256 px, mọi bậc dùng được (`d >= d_σ`).
     let mut worst = 0;
