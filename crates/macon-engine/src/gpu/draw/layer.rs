@@ -20,10 +20,12 @@
 //! # Lùi (3.10)
 //! Nội dung vẽ thẳng vào build cha với `alpha_scale` nhân thêm `o` (hệ số chỉ trong phạm vi nội dung lớp, rồi trả lại).
 //! `effects_skipped` +1 mỗi lớp lùi, không `over_budget`, offscreen vẫn `Ok`. Lùi vì ngân sách (không phải `TooLarge`)
-//! góp `drop_mark` (3.14). Bộ đếm theo nội dung CUỐI CÙNG: trước lần phát lại (dựng lại, lùi sau dựng), bộ đếm chẩn
-//! đoán, chữ, `primitives`, `shadows`, lớp bị bỏ, số stop của khung và lần lùi/bỏ cộng dồn (gradient, bóng, path) về mốc
-//! trước lần dựng đầu ([`CounterMark`]) rồi lần phát lại tự đếm; cull sau dựng (L6) hoàn trả số stop của khung. Riêng
-//! `layout_cache_hits` (bộ đếm của `TextSystem`) vẫn đếm lần tra bộ nhớ đệm của mọi lần dựng.
+//! góp `drop_mark` (3.14). Hạch toán theo nội dung CUỐI CÙNG (`gpu/context/replay.rs`, bảng phân loại ở đó): trước lần
+//! dựng đầu bộ vẽ chụp toàn bộ trạng thái hạch toán của khung; trước mỗi lần phát lại (dựng lại, lùi sau dựng) mọi
+//! trường "khôi phục" (chẩn đoán, chữ, `primitives`, `shadows`, lớp bị bỏ, số stop, lần lùi/bỏ cộng dồn, bộ đếm và dấu
+//! tập khoá path) về bản chụp rồi lần phát lại tự đếm; lượt tra cache (path `hits`/`misses`, `layout_cache_hits` của
+//! `TextSystem`) của lần phát lại không cộng (3.6 (iv)); trạng thái và công thật (cache, atlas, công tessellation,
+//! shaping) giữ. Cull sau dựng (L6) hoàn trả số stop của khung.
 //!
 //! # Hạn chế của b4 (3.1)
 //! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
@@ -36,7 +38,7 @@ use crate::display_list::layer::LayerPrimitive;
 use crate::geometry::Color;
 use crate::gpu::batch::BatchKind;
 use crate::gpu::clip::PixelRect;
-use crate::gpu::context::Gpu;
+use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::instance::write_floats;
 use crate::gpu::layer_bounds::{content_bounds, layer_shape_box, quad_pixels};
 use crate::gpu::layer_decide::{
@@ -44,7 +46,7 @@ use crate::gpu::layer_decide::{
 };
 use crate::gpu::plan::NodeKind;
 use crate::gpu::targets::book::{TargetDesc, TargetKind};
-use crate::resource::{BYTES_PER_QUAD, Demand, Diagnostics};
+use crate::resource::{BYTES_PER_QUAD, Demand};
 
 use super::{BuiltLayer, ChildLayer, LayerBuild};
 
@@ -113,6 +115,29 @@ impl LayerCounters {
         };
     }
 
+    /// Trước một lần phát lại nội dung lớp (3.6 (iv), (v); bảng phân loại ở `gpu/context/replay.rs`): bộ đếm của nội
+    /// dung về `mark` (bản chụp trước lần dựng đầu). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay
+    /// giữ) là lỗi biên dịch.
+    pub(crate) fn begin_replay(&mut self, mark: &Self) {
+        let Self {
+            // Khôi phục: lớp và viewport lồng bị bỏ trong nội dung (b4 vẽ một tầng); lần phát lại gặp và đếm lại.
+            nested_skipped,
+            // Giữ: quyết định của chính lớp đang phát lại (`rebuilds` cộng TRƯỚC lần dựng lại; lùi và lần kiểm thiếu cộng
+            // sau lần phát lại), và lớp con đã dựng trọn ở lần dựng đầu (3.6 (iv): giữ, không dựng lại, không đếm lại;
+            // b6). `budget_fallbacks` cộng dồn qua mọi lần vẽ.
+            layers: _,
+            flattened: _,
+            culled: _,
+            fallbacks: _,
+            rebuilds: _,
+            overflow_after_rebuild: _,
+            denials: _,
+            reused: _,
+            budget_fallbacks: _,
+        } = self;
+        *nested_skipped = mark.nested_skipped;
+    }
+
     /// Số lần kiểm thiếu ở lần kiểm `check` vì `cause`.
     #[cfg(test)]
     pub(crate) fn denied(&self, check: Check, cause: Denial) -> u32 {
@@ -124,23 +149,6 @@ impl LayerCounters {
 /// `[floor(x), ceil(x + w))` của lượt biên (`gpu/layer_bounds.rs`), để lá đã chứng minh không bao giờ vượt `E_p`.
 pub(super) fn leaf_ink(quad: [f32; 4], clip: PixelRect) -> Option<PixelBox> {
     quad_pixels(quad).and_then(|b| b.intersect(clip.pixel_box()))
-}
-
-/// Bộ đếm trước lần dựng đầu của một lớp cần target (3.6 (iv), (v)). Lần phát lại thay nội dung của lần dựng bị bỏ,
-/// nên bộ đếm về mốc này TRƯỚC khi phát lại rồi đếm phần của chính lần phát lại: kết quả theo nội dung CUỐI CÙNG
-/// (chẩn đoán, lá bỏ hay lùi vì ngân sách, số stop đã tải của khung), không trùng, không mất.
-#[derive(Clone, Copy)]
-struct CounterMark {
-    diagnostics: Diagnostics,
-    text: (u64, u64, u64),
-    primitives: u64,
-    shadows: u32,
-    nested: u32,
-    frame_stops: u64,
-    /// Lần lùi gradient theo lý do, bóng và path bỏ vì ngân sách hay chỗ của lớp: cộng dồn, góp `Gpu::drop_mark`.
-    paint_fallbacks: [u64; 3],
-    shadow_fallbacks: u64,
-    path_room_drops: u64,
 }
 
 /// Một lần dựng nội dung lớp: phần đã dựng và mực của nó.
@@ -252,8 +260,9 @@ impl Gpu {
             debug_assert!(false, "lớp cần target có SKD rỗng");
             return None;
         };
-        // Bộ đếm trước lần dựng đầu: lần phát lại và cull sau dựng hạch toán lại từ mốc này.
-        let mark = self.counter_mark();
+        // Trạng thái hạch toán trước lần dựng đầu (`gpu/context/replay.rs`): lần phát lại và cull sau dựng hạch toán lại
+        // từ bản chụp này.
+        let mark = self.replay_mark(build.text_system.as_deref());
         let first = self.layer_content(build, layer, inner, w, None, log);
         facts.ink = Ink::Built(first.ink);
         match decide(facts) {
@@ -261,7 +270,7 @@ impl Gpu {
                 // L6: mực thật rỗng, bỏ byte đã dựng. Stop của nội dung bị bỏ không được tải: hoàn trả trần stop của
                 // khung (`gpu/paint.rs`), như lớp cull ở giai đoạn A. Chẩn đoán của lần dựng (lá bỏ vì ngân sách) giữ
                 // nguyên: lần dựng này là kết quả cuối của lớp.
-                self.paint.frame_stops = mark.frame_stops;
+                self.refund_frame_stops(&mark);
                 self.layer_counts.culled += 1;
                 log.row = Row::L6;
                 None
@@ -277,7 +286,7 @@ impl Gpu {
                     inner,
                     clip,
                     Check::Final,
-                    mark,
+                    &mark,
                     log,
                 )
             }
@@ -285,7 +294,7 @@ impl Gpu {
                 // (iv) Tràn: dựng lại MỘT lần với `W = V'`, ở chế độ phát lại.
                 self.layer_counts.rebuilds += 1;
                 drop(first);
-                let second = self.layer_content(build, layer, inner, v2, Some(mark), log);
+                let second = self.layer_content(build, layer, inner, v2, Some(&mark), log);
                 let ink = second.ink.and_then(|i| skd.and_then(|s| i.intersect(s)));
                 if !contains(Some(v2), ink) {
                     // (vi): không xảy ra với cài đặt đúng; scissor (= target) cắt phần tràn.
@@ -304,7 +313,7 @@ impl Gpu {
                             inner,
                             clip,
                             Check::Rebuilt,
-                            mark,
+                            &mark,
                             log,
                         )
                     }
@@ -322,15 +331,16 @@ impl Gpu {
     }
 
     /// Dựng nội dung lớp vào một build mới có gốc và cỡ của hộp dựng `w` (3.6). Trong lúc dựng, build cha giữ instance
-    /// đã dựng và chỗ cho instance ghép (như nhánh viewport). `replay`: lần phát lại, bộ đếm về mốc trước lần dựng đầu
-    /// TRƯỚC khi dựng (bỏ phần của lần dựng bị loại), rồi đếm phần của lần này.
+    /// đã dựng và chỗ cho instance ghép (như nhánh viewport). `replay`: lần phát lại, trạng thái hạch toán về bản chụp
+    /// trước lần dựng đầu TRƯỚC khi dựng (bỏ phần của lần dựng bị loại), rồi đếm phần của lần này, trừ lượt tra cache
+    /// (`gpu/context/replay.rs`).
     fn layer_content(
         &mut self,
         build: &mut LayerBuild<'_>,
         layer: &LayerPrimitive,
         inner: Option<PixelBox>,
         w: PixelBox,
-        replay: Option<CounterMark>,
+        replay: Option<&ReplayMark>,
         log: &mut LayerLog,
     ) -> Content {
         log.builds.push(w);
@@ -339,9 +349,7 @@ impl Gpu {
             u32::try_from(w.y1 - w.y0).unwrap_or(u32::MAX),
         );
         let reserved = build.used() + BYTES_PER_QUAD as u64;
-        if let Some(mark) = replay {
-            self.restore_counters(mark);
-        }
+        let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
         self.acct.pending_instance += reserved;
         let mut content = LayerBuild::new(
             build.text_system.as_deref_mut(),
@@ -366,11 +374,14 @@ impl Gpu {
         let (built, children) = content.finish();
         debug_assert!(children.is_empty(), "b4: không nút con trong nội dung lớp");
         self.acct.pending_instance -= reserved;
+        if let Some(before) = before {
+            self.end_replay(before, build.text_system.as_deref_mut());
+        }
         Content { built, ink }
     }
 
     /// Lần kiểm cuối ((iii) cỡ `V`, (iv) cỡ `V'`) rồi `acquire` và ghép (L7, L9); thiếu ⇒ lùi sau dựng (L8, L10), phát
-    /// lại từ mốc bộ đếm `mark` của lần dựng đầu.
+    /// lại từ bản chụp `mark` trước lần dựng đầu.
     #[allow(clippy::too_many_arguments)]
     fn layer_finish(
         &mut self,
@@ -382,7 +393,7 @@ impl Gpu {
         inner: Option<PixelBox>,
         clip: PixelRect,
         check: Check,
-        mark: CounterMark,
+        mark: &ReplayMark,
         log: &mut LayerLog,
     ) -> Option<PixelBox> {
         let size = (
@@ -472,7 +483,7 @@ impl Gpu {
     }
 
     /// Phương án lùi (3.10, D-L L5, L8, L10): nội dung vẽ thẳng vào build cha với hệ số nhân thêm `o`, đếm. `replay`:
-    /// lùi sau dựng (lá phát lại từ mốc bộ đếm của lần dựng đầu).
+    /// lùi sau dựng (lá phát lại từ bản chụp trước lần dựng đầu).
     fn layer_fallback(
         &mut self,
         build: &mut LayerBuild<'_>,
@@ -480,7 +491,7 @@ impl Gpu {
         inner: Option<PixelBox>,
         check: Check,
         cause: Denial,
-        replay: Option<CounterMark>,
+        replay: Option<&ReplayMark>,
     ) -> Option<PixelBox> {
         let out = self.layer_into_parent(build, layer, inner, layer.opacity(), replay);
         let counts = &mut self.layer_counts;
@@ -495,19 +506,32 @@ impl Gpu {
 
     /// Nội dung lớp vẽ thẳng vào `build` (làm phẳng: `factor = 1`; lùi: `factor = o`), cắt theo `inner` = `K ∩ S`, không
     /// ghi damage từng lá; trả mực đã phát (`Out(L)` = `ink ∩ S ∩ K`, mực đã cắt theo clip của lá nằm trong `inner`).
-    /// `replay`: lá phát lại sau một lần dựng bị bỏ; bộ đếm về `mark` trước khi phát (kể cả khi `inner` rỗng).
+    /// `replay`: lá phát lại sau một lần dựng bị bỏ; trạng thái hạch toán về bản chụp trước khi phát (kể cả khi `inner`
+    /// rỗng), lượt tra cache của lần phát lại không đếm (`gpu/context/replay.rs`).
     fn layer_into_parent(
         &mut self,
         build: &mut LayerBuild<'_>,
         layer: &LayerPrimitive,
         inner: Option<PixelBox>,
         factor: f32,
-        replay: Option<CounterMark>,
+        replay: Option<&ReplayMark>,
     ) -> Option<PixelBox> {
-        if let Some(mark) = replay {
-            self.restore_counters(mark);
+        let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
+        let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
+        if let Some(before) = before {
+            self.end_replay(before, build.text_system.as_deref_mut());
         }
-        let inner = inner?;
+        ink
+    }
+
+    /// Phần vẽ của [`Gpu::layer_into_parent`] khi `inner` khác rỗng.
+    fn leaves_into_parent(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        inner: PixelBox,
+        factor: f32,
+    ) -> Option<PixelBox> {
         let saved = (
             build.records_damage,
             build.in_layer,
@@ -568,40 +592,6 @@ impl Gpu {
         } else {
             Err(Denial::Demand)
         }
-    }
-
-    /// Bộ đếm trước lần dựng đầu của một lớp cần target.
-    fn counter_mark(&self) -> CounterMark {
-        CounterMark {
-            diagnostics: self.acct.diagnostics,
-            text: (
-                self.text.glyphs_dropped(),
-                self.text.glyphs_unsupported(),
-                self.text.texts_skipped(),
-            ),
-            primitives: self.work.primitives,
-            shadows: self.work.shadows,
-            nested: self.layer_counts.nested_skipped,
-            frame_stops: self.paint.frame_stops,
-            paint_fallbacks: self.paint.fallback_counts(),
-            shadow_fallbacks: self.shadow.budget_fallbacks(),
-            path_room_drops: self.path.room_drops,
-        }
-    }
-
-    /// Trả bộ đếm về `mark` TRƯỚC một lần phát lại: phần của lần dựng bị bỏ không còn, lần phát lại tự đếm phần của
-    /// nó.
-    fn restore_counters(&mut self, mark: CounterMark) {
-        self.acct.diagnostics = mark.diagnostics;
-        let (dropped, unsupported, skipped) = mark.text;
-        self.text.set_counters(dropped, unsupported, skipped);
-        self.work.primitives = mark.primitives;
-        self.work.shadows = mark.shadows;
-        self.layer_counts.nested_skipped = mark.nested;
-        self.paint.frame_stops = mark.frame_stops;
-        self.paint.set_fallback_counts(mark.paint_fallbacks);
-        self.shadow.set_budget_fallbacks(mark.shadow_fallbacks);
-        self.path.room_drops = mark.path_room_drops;
     }
 }
 

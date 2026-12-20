@@ -290,6 +290,43 @@ pub(crate) struct Accounting {
     pub(crate) buffers_created: std::sync::atomic::AtomicU64,
 }
 
+/// Phần của [`Accounting`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v); bảng
+/// phân loại ở `gpu/context/replay.rs`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AccountingMark {
+    diagnostics: Diagnostics,
+}
+
+impl Accounting {
+    /// Chụp trước lần dựng đầu của một lớp cần target. Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục
+    /// hay giữ) là lỗi biên dịch.
+    pub(crate) fn replay_mark(&self) -> AccountingMark {
+        let Self {
+            // Khôi phục: mọi chẩn đoán là số đếm của nội dung (cả trường thêm sau này của `Diagnostics`).
+            diagnostics,
+            // Giữ: cấu hình và byte giữ ngoài lần dựng (đặt ngoài phần dựng instance).
+            budget: _,
+            reserved_gpu: _,
+            reserved_cpu: _,
+            surface_bytes: _,
+            staging_bytes: _,
+            // Giữ: chỗ đang giữ thật của build cha (cộng rồi trừ cân bằng quanh mỗi lần dựng), không phải số đếm.
+            pending_instance: _,
+            // Giữ: buffer tạo thật (không tạo trong lúc dựng).
+            buffers_created: _,
+        } = self;
+        AccountingMark {
+            diagnostics: *diagnostics,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`.
+    pub(crate) fn begin_replay(&mut self, mark: &AccountingMark) {
+        let AccountingMark { diagnostics } = *mark;
+        self.diagnostics = diagnostics;
+    }
+}
+
 /// Nhu cầu chỗ của MỘT bước sắp làm trong lúc vẽ (xem [`Accounting::admission`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Demand {

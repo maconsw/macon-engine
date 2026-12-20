@@ -442,6 +442,71 @@ impl FrameWork {
         self.damage_px = px;
         self.damage_px_merged = px_merged;
     }
+
+    /// Trước một lần phát lại nội dung lớp (WP-LAYER 3.6 (iv), (v); bảng phân loại ở `gpu/context/replay.rs`): bộ đếm
+    /// của nội dung về `mark` (bản chụp trước lần dựng đầu), lần phát lại tự đếm phần của nó. Destructure đầy đủ: thêm
+    /// trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(crate) fn begin_replay(&mut self, mark: &FrameWork) {
+        let Self {
+            // Khôi phục: số đếm của nội dung đã dựng (`primitives`, `shadows` tăng trong lúc dựng; phần còn lại chỉ đặt
+            // sau phần dựng, khôi phục không đổi gì).
+            primitives,
+            shadows,
+            batches,
+            passes,
+            instance_bytes,
+            effects_skipped,
+            effects_degraded,
+            full_redraw,
+            damage_rects,
+            damage_px,
+            damage_px_merged,
+            duplicate_segment_keys,
+            render_path,
+            direct_reason,
+            damage_fraction,
+            scene_target,
+            scene_target_bytes,
+            layers,
+            layers_flattened,
+            layers_culled,
+            // Giữ: sự kiện và thời gian thật của lần thử (submit, byte tải, buffer và target tạo, thời gian, mẫu GPU).
+            submits: _,
+            bytes_uploaded: _,
+            buffers_created: _,
+            targets_created: _,
+            transient_peak_bytes: _,
+            pinned_over_quota_bytes: _,
+            encode_ns: _,
+            upload_ns: _,
+            acquire_ns: _,
+            present_ns: _,
+            presented_at: _,
+            gpu: _,
+            gpu_samples_dropped: _,
+            gpu_passes_untimed: _,
+        } = self;
+        *primitives = mark.primitives;
+        *shadows = mark.shadows;
+        *batches = mark.batches;
+        *passes = mark.passes;
+        *instance_bytes = mark.instance_bytes;
+        *effects_skipped = mark.effects_skipped;
+        *effects_degraded = mark.effects_degraded;
+        *full_redraw = mark.full_redraw;
+        *damage_rects = mark.damage_rects;
+        *damage_px = mark.damage_px;
+        *damage_px_merged = mark.damage_px_merged;
+        *duplicate_segment_keys = mark.duplicate_segment_keys;
+        *render_path = mark.render_path;
+        *direct_reason = mark.direct_reason;
+        *damage_fraction = mark.damage_fraction;
+        *scene_target = mark.scene_target;
+        *scene_target_bytes = mark.scene_target_bytes;
+        *layers = mark.layers;
+        *layers_flattened = mark.layers_flattened;
+        *layers_culled = mark.layers_culled;
+    }
 }
 
 /// Cộng `elapsed` vào một trường thời gian (ns, bão hoà).

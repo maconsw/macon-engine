@@ -392,6 +392,13 @@ impl PaintLayer {
     }
 }
 
+/// Phần của [`PaintState`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PaintMark {
+    frame_stops: u64,
+    fallbacks: [u64; 3],
+}
+
 /// Trạng thái buffer paint của một bộ vẽ: hỗ trợ của device (đọc một lần khi tạo), layout bind group dùng chung
 /// (tạo lười cùng pipeline đầu tiên cần nó), pipeline gradient và pipeline path theo số mẫu (mỗi biến thể tạo lười
 /// ở pass đầu tiên cần nó với số mẫu đó, WP-MSAA 3.8), stop đã tải trong khung đang vẽ và bộ đếm lùi theo lý do
@@ -473,14 +480,44 @@ impl PaintState {
         self.fallbacks[reason.index()]
     }
 
-    /// Mọi bộ đếm lùi, theo [`PaintFallback::index`] (mốc trước một lần dựng nội dung lớp có thể bị bỏ, WP-LAYER 3.6).
-    pub(super) fn fallback_counts(&self) -> [u64; 3] {
-        self.fallbacks
+    /// Chụp trước lần dựng đầu của một lớp cần target (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(super) fn replay_mark(&self) -> PaintMark {
+        let Self {
+            // Khôi phục: stop đã tải của khung (nội dung bị bỏ không tải) và lần lùi theo lý do (góp `drop_mark`).
+            frame_stops,
+            fallbacks,
+            // Giữ: hỗ trợ của device, giới hạn, pipeline và layout tạo lười.
+            storage: _,
+            supported: _,
+            byte_cap: _,
+            format: _,
+            layout: _,
+            pipelines: _,
+            path_pipelines: _,
+            #[cfg(test)]
+                byte_cap_override: _,
+        } = self;
+        PaintMark {
+            frame_stops: *frame_stops,
+            fallbacks: *fallbacks,
+        }
     }
 
-    /// Trả mọi bộ đếm lùi về `counts` (của [`Self::fallback_counts`]) trước một lần phát lại nội dung lớp.
-    pub(super) fn set_fallback_counts(&mut self, counts: [u64; 3]) {
-        self.fallbacks = counts;
+    /// Trước một lần phát lại: phần khôi phục về `mark`.
+    pub(super) fn begin_replay(&mut self, mark: &PaintMark) {
+        let PaintMark {
+            frame_stops,
+            fallbacks,
+        } = *mark;
+        self.frame_stops = frame_stops;
+        self.fallbacks = fallbacks;
+    }
+
+    /// Cull sau dựng (WP-LAYER L6): nội dung bị bỏ không được tải, stop của khung về `mark` (như lớp cull trước dựng).
+    /// Lần lùi gradient của lần dựng đó giữ: lần dựng là kết quả cuối của lớp.
+    pub(super) fn refund_stops(&mut self, mark: &PaintMark) {
+        self.frame_stops = mark.frame_stops;
     }
 
     /// Tạo biến thể `samples` mẫu của pipeline gradient nếu chưa có (lỗi validation rơi vào error scope của khung như

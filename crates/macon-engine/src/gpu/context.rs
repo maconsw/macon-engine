@@ -32,6 +32,9 @@ use super::targets::{TargetPool, output_format};
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
 
+mod replay;
+pub(super) use replay::ReplayMark;
+
 /// Encoder của khung đang mở (WP-RT1 3.4): `Gpu::draw_frame` ghi mọi pass vào đây; người gọi thêm việc của khung
 /// (chép ảnh về, pass chia alpha) qua [`Gpu::encode_in_frame`], rồi [`Gpu::submit_frame`] gửi MỘT lần, hoặc
 /// [`Gpu::discard_frame`] bỏ (vẽ lại vì atlas đầy).

@@ -20,6 +20,7 @@ SRC = "crates/macon-engine/src/"
 LAYER = SRC + "gpu/draw/layer.rs"
 DRAW = SRC + "gpu/draw.rs"
 TEXT = SRC + "gpu/text_render.rs"
+PAINT = SRC + "gpu/paint.rs"
 
 MUTATIONS = [
     ("M1", "PL-2: tint ghép o² (alpha áp hai lần)", LAYER,
@@ -30,14 +31,14 @@ MUTATIONS = [
                 // L6: mực thật rỗng, bỏ byte đã dựng. Stop của nội dung bị bỏ không được tải: hoàn trả trần stop của
                 // khung (`gpu/paint.rs`), như lớp cull ở giai đoạn A. Chẩn đoán của lần dựng (lá bỏ vì ngân sách) giữ
                 // nguyên: lần dựng này là kết quả cuối của lớp.
-                self.paint.frame_stops = mark.frame_stops;
+                self.refund_frame_stops(&mark);
                 self.layer_counts.culled += 1;
                 log.row = Row::L6;
                 None
             }""",
      """            Step::Cull => {
                 log.row = Row::L6;
-                self.layer_finish(build, layer, facts, first, w, inner, clip, Check::Final, mark, log)
+                self.layer_finish(build, layer, facts, first, w, inner, clip, Check::Final, &mark, log)
             }"""),
     ("M3", "PL-6: gốc instance rect lệch 1 texel (g + (1, 0))", DRAW,
      "instance[0] -= self.origin.0 as f32;",
@@ -77,13 +78,12 @@ MUTATIONS = [
     ("M11", "Mực của chữ không ghi (I bỏ chữ)", DRAW,
      "build.note_ink(ink);",
      "let _ = ink;"),
-    ("M12", "PL-25: lùi sau dựng đếm lại lá (không trả bộ đếm về mốc trước lần dựng đầu)", LAYER,
-     """        if let Some(mark) = replay {
-            self.restore_counters(mark);
-        }
-        let inner = inner?;""",
-     """        let _ = replay;
-        let inner = inner?;"""),
+    ("M12", "PL-25: lùi sau dựng đếm lại lá (không trả hạch toán về bản chụp trước lần dựng đầu)", LAYER,
+     """        let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
+        let ink = inner""",
+     """        let before = None;
+        let _ = replay;
+        let ink = inner"""),
     ("M13", "Viewport trong lớp bị bỏ mà không đếm", DRAW,
      """                        self.layer_counts.nested_skipped += 1;
                         continue;""",
@@ -104,29 +104,30 @@ MUTATIONS = [
      "            let ink = if self.layer_target { ink.and_then(|i| w.and_then(|w| i.intersect(w))) } else { ink };\n"
      "            self.ink = union_opt(self.ink, ink);"),
     # Codex layerb4-r1 (fix1): hạch toán khi phát lại.
-    ("M18", "r1-1: dựng lại không về mốc trước lần dựng đầu (stop và chẩn đoán tính trùng)", LAYER,
-     """        if let Some(mark) = replay {
-            self.restore_counters(mark);
-        }
+    ("M18", "r1-1: dựng lại không về bản chụp trước lần dựng đầu (stop và chẩn đoán tính trùng)", LAYER,
+     """        let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
         self.acct.pending_instance += reserved;""",
-     """        let _ = replay;
+     """        let before = None;
+        let _ = replay;
         self.acct.pending_instance += reserved;"""),
     ("M19", "r1-2: chẩn đoán của lần phát lại bị ghi đè bằng giá trị trước nó", LAYER,
-     """        self.add_list(build, layer.content(), PixelRect::from_box(Some(inner)));
-        let ink = build.ink;""",
+     """        let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
+        if let Some(before) = before {""",
      """        let kept = replay.map(|_| self.acct.diagnostics);
-        self.add_list(build, layer.content(), PixelRect::from_box(Some(inner)));
+        let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
         if let Some(d) = kept {
             self.acct.diagnostics = d;
         }
-        let ink = build.ink;"""),
+        if let Some(before) = before {"""),
     ("M20", "r1-3: cull sau dựng (L6) không hoàn trả stop của khung", LAYER,
-     """                self.paint.frame_stops = mark.frame_stops;
+     """                self.refund_frame_stops(&mark);
                 self.layer_counts.culled += 1;""",
      """                self.layer_counts.culled += 1;"""),
-    ("M21", "r1-1: lần lùi gradient của lần dựng bị bỏ rò vào bộ đếm cộng dồn", LAYER,
-     "self.paint.set_fallback_counts(mark.paint_fallbacks);",
-     "let _ = mark.paint_fallbacks;"),
+    ("M21", "r1-1: lần lùi gradient của lần dựng bị bỏ rò vào bộ đếm cộng dồn (nhóm PaintState.fallbacks)", PAINT,
+     """        self.frame_stops = frame_stops;
+        self.fallbacks = fallbacks;""",
+     """        self.frame_stops = frame_stops;
+        let _ = fallbacks;"""),
 ]
 
 TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests"]

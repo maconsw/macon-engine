@@ -166,6 +166,15 @@ impl GlyphPlace {
     }
 }
 
+/// Phần của [`TextRenderer`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TextMark {
+    glyphs_dropped: u64,
+    glyphs_unsupported: u64,
+    texts_skipped: u64,
+    over_budget: u64,
+}
+
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
 const MAX_CACHE_ENTRIES: usize = 4096;
 
@@ -316,6 +325,53 @@ impl TextRenderer {
         self.texts_skipped = skipped;
         self.glyphs_dropped = dropped;
         self.glyphs_unsupported = unsupported;
+    }
+
+    /// Chụp trước lần dựng đầu của một lớp cần target (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(super) fn replay_mark(&self) -> TextMark {
+        let Self {
+            // Khôi phục: số đếm của nội dung (glyph bỏ, glyph màu chưa hỗ trợ, chữ bỏ nguyên khối) và số đếm tạm của
+            // lần `queue_text` đang chạy.
+            glyphs_dropped,
+            glyphs_unsupported,
+            texts_skipped,
+            over_budget,
+            // Giữ: atlas và cache glyph thật (glyph đã nạp ở lần dựng đầu không tải lại, 3.6 (iv)), byte texel đã ghi
+            // thật, pipeline và tài nguyên.
+            pipelines: _,
+            bind_group: _,
+            color_pipelines: _,
+            layout: _,
+            sampler: _,
+            color_atlas: _,
+            texture: _,
+            packer: _,
+            slots: _,
+            atlas_full: _,
+            uploaded_bytes: _,
+            unsupported: _,
+        } = self;
+        TextMark {
+            glyphs_dropped: *glyphs_dropped,
+            glyphs_unsupported: *glyphs_unsupported,
+            texts_skipped: *texts_skipped,
+            over_budget: *over_budget,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`.
+    pub(super) fn begin_replay(&mut self, mark: &TextMark) {
+        let TextMark {
+            glyphs_dropped,
+            glyphs_unsupported,
+            texts_skipped,
+            over_budget,
+        } = *mark;
+        self.glyphs_dropped = glyphs_dropped;
+        self.glyphs_unsupported = glyphs_unsupported;
+        self.texts_skipped = texts_skipped;
+        self.over_budget = over_budget;
     }
 
     pub(crate) fn cache_entries(&self) -> usize {
