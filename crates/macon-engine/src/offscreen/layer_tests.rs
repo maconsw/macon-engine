@@ -1,0 +1,1744 @@
+//! Vẽ lớp một tầng trên GPU (WP-LAYER b4, `changes/WP-LAYER.md` 3.4–3.10, 3.13, 6.1–6.4): golden opacity (X5), bộ
+//! đếm (X7, I-L9), làm phẳng (I-L2), cull (I-L3), gốc toạ độ của target lớp, dựng lại một lần, ước lượng chữ, lùi
+//! (`alpha_scale`), bỏ nội dung lồng của b4 và dùng lại target qua các khung.
+//!
+//! Test đơn vị của crate (lớp chưa công khai tới b8), chạy trên adapter phần mềm như `idle_tests`; mỗi test bật
+//! `test_watchdog` ở dòng đầu. Mọi khung đi qua [`Rig::draw`], khẳng định `layer_overflow_after_rebuild == 0` (3.6 (vi)).
+//! Đọc `V`, `W`, `g`, target cuối `T_L`, quad ghép và `Out(L)` qua móc bản ghi lớp (`gpu::layer_hooks`).
+//!
+//! # Oracle
+//! - **Khoảng (G-L2):** mô hình `graphics::layer_ref` cho khoảng mã target `[lo, hi]` của pixel; ảnh đọc về là alpha
+//!   **thẳng**, nên pixel đạt khi alpha nằm trong `[lo − 1, hi + 1]` và mỗi kênh màu nằm giữa
+//!   `straight_channel(lo − 1, α)` và `straight_channel(hi + 1, α)` (đổi alpha thẳng của bộ đọc về, đơn điệu tăng theo
+//!   mã, `α` là alpha của chính pixel).
+//! - **Độ phủ của rect** theo shader (`rect.wgsl`: `clamp(0,5 − d)`, `d` là khoảng cách có dấu tới mép, tâm pixel),
+//!   tính `f64`.
+//! - **Gradient:** `LinearGradient::sample` tại tâm pixel (toạ độ khung), hộp mã `sample ± 3` (6.1).
+//! - **Chữ (`T_d ± 1`, 6.4):** `T_d` là toàn bộ nội dung lớp vẽ thẳng trên nền trong suốt trong cùng clip; trạng thái
+//!   target tại pixel glyph là mọi mã premultiplied cho ra đúng pixel `T_d` (alpha thẳng) ± 1, thay chuỗi lá của lớp.
+//! - **Từng byte:** làm phẳng, cull, lùi (`o = 0,5`, lũy thừa của 2: nhân `alpha_scale` bằng tự nhân alpha màu, 3.10)
+//!   và nội dung lồng bị bỏ so với ảnh tham chiếu vẽ trên cùng bộ vẽ.
+//!
+//! # Lệch kế hoạch (ghi ở "Ghi chú thực thi b4")
+//! `layer_texel_edges_exact` không đọc texture target lớp (không có móc đọc texture): thay bằng ảnh cuối với mép
+//! nguyên, mọi pixel trong `V` bằng nhau từng byte, nằm trong khoảng (bề rộng 0), mọi pixel ngoài `V` là nền từng byte.
+
+use std::sync::{Arc, LazyLock};
+
+use super::*;
+use crate::damage::PixelBox;
+use crate::display_list::layer::{LayerPrimitive, LayerShape};
+use crate::display_list::{
+    ClipGroup, ClipShape, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+};
+use crate::geometry::{Point, Rect};
+use crate::gpu::damage_tests::FONT;
+use crate::gpu::layer_hooks::{self, Deny, Edges, LayerLog, Select, Shrink};
+use crate::gpu::{LayerCheck, LayerDenial, LayerRow};
+use crate::graphics::effect::BoxShadow;
+use crate::graphics::golden_cpu;
+use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
+use crate::graphics::layer_ref::{self as lr, Code, Interval, Node};
+use crate::graphics::path::{FillRule, PathBuilder};
+use crate::resource::ResourceBudget;
+use crate::text::TextStyle;
+
+/// Đồng hồ đứng yên: ô rảnh của pool chỉ già theo số khung (`T_IDLE` không tới).
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+const TRANSPARENT: Color = Color::new(0.0, 0.0, 0.0, 0.0);
+
+fn color(c: [u8; 3]) -> Color {
+    Color::rgb(
+        f32::from(c[0]) / 255.0,
+        f32::from(c[1]) / 255.0,
+        f32::from(c[2]) / 255.0,
+    )
+}
+
+/// `c` với alpha nhân `k` (tham chiếu của phương án lùi, 3.10).
+fn faded(c: Color, k: f32) -> Color {
+    Color::new(c.r, c.g, c.b, c.a * k)
+}
+
+/// Rect `[x0, y0]–[x1, y1]` (dp).
+fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+    Rect::new(Point::new(x0, y0), Size::new(x1 - x0, y1 - y0))
+}
+
+fn pixel_box(x0: i64, y0: i64, x1: i64, y1: i64) -> PixelBox {
+    PixelBox::new(x0, y0, x1, y1).expect("hộp khác rỗng")
+}
+
+fn solid(r: Rect, c: Color) -> RectPrimitive {
+    RectPrimitive::new(r, c)
+}
+
+fn list_of(rects: &[RectPrimitive]) -> DisplayList {
+    let mut list = DisplayList::new();
+    for r in rects {
+        list.push_rect(r.clone());
+    }
+    list
+}
+
+fn layer(content: impl Into<Arc<DisplayList>>, opacity: f32) -> LayerPrimitive {
+    LayerPrimitive::new(content)
+        .expect("độ sâu lớp")
+        .with_opacity(opacity)
+}
+
+fn clipped(r: Rect, content: DisplayList) -> ClipGroup {
+    ClipGroup::new(ClipShape::Rect(r), content).expect("clip hợp lệ")
+}
+
+fn text(origin: (f32, f32), c: Color, size: f32) -> TextPrimitive {
+    TextPrimitive::new(
+        Point::new(origin.0, origin.1),
+        "Ag",
+        c,
+        TextStyle::new(size),
+    )
+}
+
+/// Bỏ mọi móc lớp lúc tạo và lúc huỷ (test đỏ giữa chừng không để móc cho test sau trên cùng luồng).
+struct Hooks;
+
+impl Hooks {
+    fn new() -> Self {
+        layer_hooks::reset();
+        Self
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        layer_hooks::reset();
+    }
+}
+
+/// Bộ vẽ offscreen phần mềm, `TextSystem` của nó và số khung.
+struct Rig {
+    r: OffscreenRenderer,
+    text: TextSystem,
+    frame: u64,
+}
+
+impl Rig {
+    fn new() -> Option<Self> {
+        let r = match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+            Ok(r) => r,
+            Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                eprintln!("SKIPPED: {e}");
+                return None;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        Some(Self {
+            r,
+            text: TextSystem::with_font_data(FONT.to_vec()).expect("font thử"),
+            frame: 0,
+        })
+    }
+
+    /// Một khung `list` cỡ `size` dp ở `scale`, nền `clear`: ảnh phải ra, không lớp nào còn tràn sau dựng lại.
+    fn draw(
+        &mut self,
+        list: &DisplayList,
+        size: (f32, f32),
+        scale: f32,
+        clear: Color,
+    ) -> (Image, FrameWork) {
+        self.frame += 1;
+        let (result, work) = self.r.render_attempt(
+            self.frame,
+            ProfileLevel::Counters,
+            list,
+            Size::new(size.0, size.1),
+            scale,
+            clear,
+            Some(&mut self.text),
+            &|| *START,
+        );
+        let image = match result {
+            Ok(image) => image,
+            Err(e) => panic!("khung {}: {e}", self.frame),
+        };
+        assert_eq!(
+            self.r.gpu.layer_counts.overflow_after_rebuild, 0,
+            "khung {}: layer_overflow_after_rebuild",
+            self.frame
+        );
+        (image, work)
+    }
+
+    /// Byte giữ ngoài pool (atlas glyph, atlas màu, staging) cộng đích offscreen và buffer đọc về cỡ `size` px: phần
+    /// mọi lần kiểm ngân sách thấy trước instance và target (như `msaa_budget_tests`).
+    fn base_bytes(&self, size: (u32, u32)) -> u64 {
+        let fixed = self.r.resource_stats().gpu_bytes_held - self.r.gpu.pool_bytes().2;
+        let row = (u64::from(size.0) * 4).next_multiple_of(256);
+        fixed + u64::from(size.0) * u64::from(size.1) * 4 + row * u64::from(size.1)
+    }
+}
+
+/// Bản ghi duy nhất của lần vẽ gần nhất.
+fn only_record(what: &str) -> LayerLog {
+    let records = layer_hooks::records();
+    assert_eq!(records.len(), 1, "{what}: số bản ghi lớp {records:?}");
+    records.into_iter().next().expect("một bản ghi")
+}
+
+fn bytes(b: PixelBox) -> u64 {
+    ((b.x1 - b.x0) * (b.y1 - b.y0) * 4) as u64
+}
+
+fn contains(b: PixelBox, x: u32, y: u32) -> bool {
+    let (x, y) = (i64::from(x), i64::from(y));
+    (b.x0..b.x1).contains(&x) && (b.y0..b.y1).contains(&y)
+}
+
+/// Quad ghép mong đợi của target `t` ở lớp chính (gốc của cha 0).
+fn quad_of(t: PixelBox) -> [f32; 4] {
+    [
+        t.x0 as f32,
+        t.y0 as f32,
+        (t.x1 - t.x0) as f32,
+        (t.y1 - t.y0) as f32,
+    ]
+}
+
+/// Hai ảnh bằng nhau từng byte.
+fn same(got: &Image, want: &Image, what: &str) {
+    assert_eq!(
+        (got.width, got.height),
+        (want.width, want.height),
+        "{what}: cỡ"
+    );
+    if got.rgba != want.rgba {
+        let i = got
+            .rgba
+            .iter()
+            .zip(&want.rgba)
+            .position(|(a, b)| a != b)
+            .expect("có byte khác")
+            / 4;
+        let (x, y) = (i as u32 % got.width, i as u32 / got.width);
+        panic!(
+            "{what}: khác từng byte, pixel đầu ({x}, {y}): {:?} thay {:?}",
+            got.pixel(x, y),
+            want.pixel(x, y)
+        );
+    }
+}
+
+/// Pixel đọc về (alpha thẳng) nằm trong khoảng mã target `[lo − 1, hi + 1]` (G-L2).
+fn within(p: [u8; 4], iv: &Interval) -> bool {
+    let a = p[3];
+    let alpha = (iv.lo[3].saturating_sub(1)..=iv.hi[3].saturating_add(1)).contains(&a);
+    alpha
+        && (0..3).all(|i| {
+            let lo = straight_channel(iv.lo[i].saturating_sub(1), a);
+            let hi = straight_channel(iv.hi[i].saturating_add(1), a);
+            (lo..=hi).contains(&p[i])
+        })
+}
+
+/// Mọi pixel của `image` nằm trong khoảng của mô hình `model(x, y) = (nền, cây)` (G-L2). Trả số pixel đã kiểm có ít
+/// nhất một nút.
+fn check_model(
+    image: &Image,
+    what: &str,
+    mut model: impl FnMut(u32, u32) -> (Code, Vec<Node>),
+) -> usize {
+    let mut bad = Vec::new();
+    let mut modelled = 0;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let (bg, nodes) = model(x, y);
+            modelled += usize::from(!nodes.is_empty());
+            let iv = lr::interval(bg, &nodes, lr::EPS_Q);
+            let p = image.pixel(x, y);
+            if !within(p, &iv) {
+                bad.push((x, y, p, iv));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{what}: {} pixel ngoài khoảng (G-L2), đầu: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(4)]
+    );
+    modelled
+}
+
+/// Độ phủ của rect `r` (px, `[x0, y0, x1, y1]`, không bo góc) tại tâm pixel `(x, y)` theo `rect.wgsl`.
+fn coverage(r: [f64; 4], x: u32, y: u32) -> f64 {
+    let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+    let qx = (cx - 0.5 * (r[0] + r[2])).abs() - 0.5 * (r[2] - r[0]);
+    let qy = (cy - 0.5 * (r[1] + r[3])).abs() - 0.5 * (r[3] - r[1]);
+    let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0);
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
+/// Lá màu đục mã `rgb` của rect `r` (px) tại pixel, nếu phủ.
+fn rect_leaf(rgb: [u8; 3], r: [f64; 4], x: u32, y: u32) -> Option<Node> {
+    let c = coverage(r, x, y);
+    (c > 0.0).then(|| Node::leaf(lr::scale(lr::opaque(rgb), c)))
+}
+
+/// Lá gradient đục tại tâm pixel `(x, y)` ở `scale`: hộp mã `sample ± 3` (6.1).
+fn gradient_leaf(g: &LinearGradient, scale: f64, x: u32, y: u32) -> Node {
+    let p = Point::new(
+        ((f64::from(x) + 0.5) / scale) as f32,
+        ((f64::from(y) + 0.5) / scale) as f32,
+    );
+    let s = g.sample(p).map(f64::from);
+    let code = lr::store_exact(s);
+    let nominal = [code[0], code[1], code[2]];
+    Node::Leaf(lr::Input::opaque_box(
+        nominal,
+        nominal.map(|c| c.saturating_sub(3)),
+        nominal.map(|c| c.saturating_add(3)),
+    ))
+}
+
+/// Mọi mã premultiplied `c` cho ra kênh alpha thẳng `s` ở alpha `a` (bộ đọc về), dạng `[min, max]`.
+fn premultiplied_codes(s: u8, a: u8) -> (u8, u8) {
+    if a == 0 {
+        return (0, 0);
+    }
+    let mut codes = (0..=255u8).filter(|&c| straight_channel(c, a) == s);
+    let first = codes.next().unwrap_or(s);
+    let last = codes.last().unwrap_or(first);
+    (first, last)
+}
+
+/// Trạng thái target `T_d ± 1` (6.4) từ pixel `td` (alpha thẳng) của ảnh vẽ thẳng trên nền trong suốt.
+fn state_from(td: [u8; 4]) -> Node {
+    let a = td[3];
+    let [r, g, b] = [td[0], td[1], td[2]].map(|s| premultiplied_codes(s, a));
+    Node::state_box(
+        [r.0, g.0, b.0, a],
+        [r.0, g.0, b.0, a].map(|c| c.saturating_sub(1)),
+        [r.1, g.1, b.1, a].map(|c| c.saturating_add(1)),
+    )
+}
+
+/// Pixel ngoài `out` bằng nền `bg` từng byte (I-L5); trả số pixel khác `reference` trong `out`.
+fn unchanged_outside(image: &Image, reference: &Image, out: Option<PixelBox>, what: &str) -> usize {
+    let mut changed_inside = 0;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let inside = out.is_some_and(|b| contains(b, x, y));
+            let differs = image.pixel(x, y) != reference.pixel(x, y);
+            if inside {
+                changed_inside += usize::from(differs);
+            } else {
+                assert!(
+                    !differs,
+                    "{what}: pixel ({x}, {y}) ngoài Out(L) = {out:?} đổi: {:?} thay {:?}",
+                    image.pixel(x, y),
+                    reference.pixel(x, y)
+                );
+            }
+        }
+    }
+    changed_inside
+}
+
+// ---------------------------------------------------------------- X5, X7, I-L9
+
+/// Cảnh golden opacity (6.2): ô trắng, ô tối 0,1, ô trong suốt (nền xoá), mỗi ô một lớp `o = 0,5` chứa rect đỏ rồi
+/// xanh chồng nhau.
+fn opacity_scene() -> DisplayList {
+    let dark = lr::dark();
+    let mut list = DisplayList::new();
+    list.push_rect(solid(rect(0.0, 0.0, 64.0, 64.0), Color::WHITE));
+    list.push_rect(solid(
+        rect(64.0, 0.0, 128.0, 64.0),
+        color([dark[0], dark[1], dark[2]]),
+    ));
+    for cell in 0..3 {
+        let (red, blue) = lr::opacity_rects(cell);
+        let r = |b: [f64; 4]| rect(b[0] as f32, b[1] as f32, b[2] as f32, b[3] as f32);
+        let content = list_of(&[
+            solid(r(red), color(lr::RED)),
+            solid(r(blue), color(lr::BLUE)),
+        ]);
+        list.push_layer(layer(content, 0.5));
+    }
+    list
+}
+
+/// X5: golden `layer_opacity_1x`, `layer_opacity_1_5x` (G-L1 ≤ 3/255 so ảnh CPU đã duyệt, G-L2 so khoảng của
+/// `layer_ref`); ba lớp D-L L7 với target = `V` = hộp bao đỏ ∪ xanh (48 dp vuông), không dựng lại
+/// (`layer_rebuilds == 0`), bốn pass, ba target tạo mới trên pool rỗng.
+#[test]
+fn layer_opacity_golden() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    for (scale, name) in [
+        (1.0f32, "layer_opacity_1x.png"),
+        (1.5, "layer_opacity_1_5x.png"),
+    ] {
+        let Some(mut rig) = Rig::new() else {
+            return;
+        };
+        let (image, work) = rig.draw(&opacity_scene(), (192.0, 64.0), scale, TRANSPARENT);
+        let what = name.to_string();
+        let c = rig.r.gpu.layer_counts;
+        assert_eq!(
+            (c.layers, c.flattened, c.culled, c.fallbacks, c.rebuilds),
+            (3, 0, 0, 0, 0),
+            "{what}: bộ đếm"
+        );
+        assert_eq!(work.layers, 3, "{what}: FrameWork::layers");
+        assert_eq!(work.passes, 4, "{what}: passes");
+        assert_eq!(work.targets_created, 3, "{what}: targets_created");
+        let side = (48.0 * scale) as i64;
+        assert_eq!(
+            work.transient_peak_bytes,
+            3 * (side * side * 4) as u64,
+            "{what}: transient_peak_bytes"
+        );
+        let records = layer_hooks::records();
+        assert_eq!(records.len(), 3, "{what}: bản ghi");
+        for (cell, record) in records.iter().enumerate() {
+            let (red, blue) = lr::opacity_rects(cell);
+            let s = f64::from(scale);
+            let v = pixel_box(
+                (red[0].min(blue[0]) * s) as i64,
+                (red[1].min(blue[1]) * s) as i64,
+                (red[2].max(blue[2]) * s) as i64,
+                (red[3].max(blue[3]) * s) as i64,
+            );
+            assert_eq!(record.row, LayerRow::L7, "{what} ô {cell}");
+            assert_eq!(record.v, Some(v), "{what} ô {cell}: V");
+            assert_eq!(record.builds, [v], "{what} ô {cell}: W");
+            assert_eq!(record.target, Some(v), "{what} ô {cell}: T_L");
+            assert_eq!(record.quad, Some(quad_of(v)), "{what} ô {cell}: quad");
+            assert_eq!(record.out, Some(v), "{what} ô {cell}: Out(L)");
+        }
+        // G-L1: so golden CPU đã duyệt, mọi kênh ≤ 3/255.
+        let (w, h, golden) = golden_cpu::stored(name);
+        assert_eq!((w, h), (image.width, image.height), "{what}: cỡ golden");
+        let worst = image
+            .rgba
+            .iter()
+            .zip(&golden)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        println!("MEASURED layer b4 golden {name} max_diff={worst}");
+        assert!(worst <= 3, "{what}: lệch golden {worst} > 3 (G-L1)");
+        // G-L2: khoảng của mô hình 8 bit theo lần ghi.
+        check_model(&image, &what, |x, y| {
+            lr::pixel_nodes(lr::Scene::Opacity, f64::from(scale), x, y)
+        });
+    }
+}
+
+/// X7 và I-L9 (3.13): một khung có đúng một lớp mỗi dòng L7, L4, L1, L3 (nội dung ngoài clip), L3 (nội dung rỗng),
+/// L5 (móc từ chối lần kiểm trước): `layers` 1, `layers_flattened` 1, `layers_culled` 3, lùi 1, `effects_skipped`
+/// 1, hai pass; tổng bốn bộ đếm = số lớp. `FrameStats` của `render` mang ba bộ đếm; khung không lớp cho 0.
+#[test]
+fn layer_counters_exact() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let red = color(lr::RED);
+    let fallback = Arc::new(list_of(&[solid(rect(120.0, 4.0, 136.0, 20.0), red)]));
+    let mut list = DisplayList::new();
+    list.push_rect(solid(rect(0.0, 0.0, 160.0, 32.0), Color::WHITE));
+    list.push_layer(layer(
+        list_of(&[solid(rect(4.0, 4.0, 20.0, 20.0), red)]),
+        0.5,
+    ));
+    list.push_layer(layer(
+        list_of(&[solid(rect(24.0, 4.0, 40.0, 20.0), red)]),
+        1.0,
+    ));
+    list.push_layer(layer(
+        list_of(&[solid(rect(44.0, 4.0, 60.0, 20.0), red)]),
+        0.0,
+    ));
+    let mut outside = DisplayList::new();
+    outside.push_layer(layer(
+        list_of(&[solid(rect(100.0, 4.0, 116.0, 20.0), red)]),
+        0.5,
+    ));
+    list.push_clip(clipped(rect(64.0, 0.0, 96.0, 32.0), outside));
+    list.push_layer(layer(DisplayList::new(), 0.5));
+    list.push_layer(layer(fallback.clone(), 0.5));
+    layer_hooks::set_deny(Some(Deny {
+        check: LayerCheck::Pre,
+        cause: LayerDenial::Demand,
+        select: Select::content(&fallback),
+    }));
+    let (_, work) = rig.draw(&list, (160.0, 32.0), 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    let rows: Vec<LayerRow> = layer_hooks::records().iter().map(|r| r.row).collect();
+    assert_eq!(
+        rows,
+        [
+            LayerRow::L7,
+            LayerRow::L4,
+            LayerRow::L1,
+            LayerRow::L3,
+            LayerRow::L3,
+            LayerRow::L5
+        ]
+    );
+    assert_eq!(
+        (c.layers, c.flattened, c.culled, c.fallbacks),
+        (1, 1, 3, 1),
+        "bộ đếm"
+    );
+    assert_eq!(c.layers + c.flattened + c.culled + c.fallbacks, 6, "I-L9");
+    assert_eq!(
+        (work.layers, work.layers_flattened, work.layers_culled),
+        (1, 1, 3),
+        "FrameWork"
+    );
+    assert_eq!(work.effects_skipped, 1, "effects_skipped");
+    assert_eq!(work.passes, 2, "passes");
+    assert_eq!(
+        c.denied(LayerCheck::Pre, LayerDenial::Demand),
+        1,
+        "layer_denials (i)"
+    );
+    assert_eq!((c.rebuilds, c.nested_skipped), (0, 0));
+    // `FrameStats` của `render` công khai.
+    rig.r.set_profile_level(ProfileLevel::Counters);
+    rig.r
+        .render(
+            &list,
+            Size::new(160.0, 32.0),
+            1.0,
+            Color::WHITE,
+            Some(&mut rig.text),
+        )
+        .expect("render");
+    let stats = rig.r.last_frame_stats();
+    assert_eq!(
+        (stats.layers, stats.layers_flattened, stats.layers_culled),
+        (1, 1, 3),
+        "FrameStats"
+    );
+    layer_hooks::reset();
+    let plain = list_of(&[solid(rect(0.0, 0.0, 160.0, 32.0), Color::WHITE)]);
+    rig.r
+        .render(
+            &plain,
+            Size::new(160.0, 32.0),
+            1.0,
+            Color::WHITE,
+            Some(&mut rig.text),
+        )
+        .expect("render");
+    let stats = rig.r.last_frame_stats();
+    assert_eq!(
+        (stats.layers, stats.layers_flattened, stats.layers_culled),
+        (0, 0, 0),
+        "khung không lớp"
+    );
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!(
+        (c.layers, c.flattened, c.culled, c.fallbacks),
+        (0, 0, 0, 0),
+        "khung không lớp: bộ đếm về 0"
+    );
+}
+
+// ---------------------------------------------------------------- I-L2, I-L3
+
+/// Một lá mỗi loại của V1 (rect có viền, rect có bóng, rect gradient, path tuỳ chọn, chữ), alpha mọi màu nhân `k`.
+fn leaves(k: f32, with_path: bool) -> DisplayList {
+    let a = |c: Color| faded(c, k);
+    let mut list = DisplayList::new();
+    list.push_rect(
+        solid(rect(4.0, 4.0, 28.0, 24.0), a(color(lr::RED)))
+            .rounded(4.0)
+            .bordered(2.0, a(color(lr::BLUE))),
+    );
+    list.push_rect(
+        solid(rect(36.0, 6.0, 56.0, 22.0), a(color(lr::GREEN))).with_shadow(BoxShadow::css(
+            2.0,
+            2.0,
+            4.0,
+            0.0,
+            a(Color::new(0.0, 0.0, 0.0, 0.5)),
+        )),
+    );
+    let gradient = LinearGradient::new(
+        Point::new(4.0, 0.0),
+        Point::new(44.0, 0.0),
+        vec![
+            GradientStop::new(0.0, a(color(lr::RED))),
+            GradientStop::new(1.0, a(color(lr::BLUE))),
+        ],
+        Spread::Clamp,
+    )
+    .expect("gradient hợp lệ");
+    list.push_rect(solid(rect(4.0, 30.0, 44.0, 58.0), a(color(lr::RED))).with_paint(gradient));
+    if with_path {
+        let mut b = PathBuilder::new();
+        b.move_to(Point::new(50.0, 30.0))
+            .line_to(Point::new(90.0, 30.0))
+            .line_to(Point::new(70.0, 58.0))
+            .close();
+        let path = b.finish().expect("path hợp lệ");
+        list.push_path(PathPrimitive::fill(
+            path,
+            FillRule::NonZero,
+            a(color(lr::RED)),
+        ));
+    }
+    list.push_text(text((60.0, 4.0), a(Color::BLACK), 14.0));
+    list
+}
+
+/// I-L2: lớp `o = 1` (D-L L4) vẽ như nội dung đặt thẳng: từng byte, cùng `passes` và `targets_created`, không target;
+/// cả khi lớp nằm trong `Clip` (clip của nội dung = clip tổ tiên), scale 1,25.
+#[test]
+fn layer_flatten_matches_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 64.0);
+    for in_clip in [false, true] {
+        let what = format!("trong clip: {in_clip}");
+        let wrap = |content: DisplayList| {
+            let mut list = DisplayList::new();
+            list.push_rect(solid(rect(0.0, 0.0, 96.0, 64.0), Color::WHITE));
+            if in_clip {
+                list.push_clip(clipped(rect(10.0, 8.0, 80.0, 50.0), content));
+            } else {
+                for p in content.iter() {
+                    list.push(p.clone());
+                }
+            }
+            list
+        };
+        let mut layered = DisplayList::new();
+        layered.push_layer(layer(leaves(1.0, true), 1.0));
+        let (direct, direct_work) = rig.draw(&wrap(leaves(1.0, true)), size, 1.25, TRANSPARENT);
+        let (got, work) = rig.draw(&wrap(layered), size, 1.25, TRANSPARENT);
+        let c = rig.r.gpu.layer_counts;
+        assert_eq!((c.flattened, c.layers, c.culled), (1, 0, 0), "{what}");
+        assert_eq!(only_record(&what).row, LayerRow::L4, "{what}");
+        assert_eq!(work.passes, direct_work.passes, "{what}: passes");
+        assert_eq!(work.targets_created, direct_work.targets_created, "{what}");
+        // Lệnh `Layer` tự nó là một primitive; nội dung đếm một lần.
+        assert_eq!(
+            work.primitives,
+            direct_work.primitives + 1,
+            "{what}: primitives"
+        );
+        same(&got, &direct, &what);
+    }
+}
+
+/// Mọi loại lá trong target lớp (gốc `g` trừ ở rect, viền, bóng, gradient, path, chữ; 3.6): lớp `o = 0,5` chứa một lá
+/// mỗi loại, scale 1,25, nền trắng. Oracle `T_d ± 1` (6.4) cho **mọi** pixel của `T_L`: `T_d` là cùng nội dung vẽ thẳng
+/// trên nền trong suốt. Test thêm ngoài danh sách b4: không test nào khác so ảnh của bóng, viền hay path trong target.
+#[test]
+fn layer_leaves_in_target_match_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 64.0);
+    let (td, _) = rig.draw(&leaves(1.0, true), size, 1.25, TRANSPARENT);
+    let mut list = DisplayList::new();
+    list.push_layer(layer(leaves(1.0, true), 0.5));
+    let (image, _) = rig.draw(&list, size, 1.25, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.layers, c.rebuilds), (1, 0), "bộ đếm");
+    let record = only_record("lá trong target");
+    assert_eq!(record.row, LayerRow::L7);
+    let t = record.target.expect("T_L");
+    assert!(t.x0 > 0 && t.y0 > 0, "gốc khác 0: {t:?}");
+    check_text(
+        &image,
+        &td,
+        t,
+        "lá trong target",
+        |_, _| true,
+        |_, _| Vec::new(),
+    );
+}
+
+/// Lớp chỉ có một rect đỏ `r` (dp) với opacity `o`.
+fn red_layer(r: Rect, o: f32) -> LayerPrimitive {
+    layer(list_of(&[solid(r, color(lr::RED))]), o)
+}
+
+/// Ảnh có lớp bị cull bằng ảnh không lớp từng byte, không target, cùng số pass, `layers_culled == 1`, dòng D-L `row`,
+/// `Out(L) = ∅`.
+fn assert_culled(
+    rig: &mut Rig,
+    with_layer: &DisplayList,
+    without: &DisplayList,
+    size: (f32, f32),
+    row: LayerRow,
+    what: &str,
+) {
+    let (want, want_work) = rig.draw(without, size, 1.0, Color::WHITE);
+    let (got, work) = rig.draw(with_layer, size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!(
+        (c.culled, c.layers, c.flattened, c.fallbacks),
+        (1, 0, 0, 0),
+        "{what}"
+    );
+    assert_eq!(work.layers_culled, 1, "{what}: FrameWork");
+    let record = only_record(what);
+    assert_eq!(
+        (record.row, record.out, record.target),
+        (row, None, None),
+        "{what}"
+    );
+    assert_eq!(work.targets_created, 0, "{what}: targets_created");
+    assert_eq!(work.passes, want_work.passes, "{what}: passes");
+    same(&got, &want, what);
+}
+
+/// I-L3, D-L L1: `o == 0` (kể cả NaN và âm, kẹp về 0) bỏ lớp không vẽ gì.
+#[test]
+fn layer_cull_opacity_zero() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let base = list_of(&[solid(rect(2.0, 2.0, 12.0, 12.0), color(lr::BLUE))]);
+    for o in [0.0, f32::NAN, -1.0] {
+        let mut list = base.clone();
+        list.push_layer(red_layer(rect(10.0, 6.0, 30.0, 26.0), o));
+        assert_culled(
+            &mut rig,
+            &list,
+            &base,
+            (64.0, 32.0),
+            LayerRow::L1,
+            &format!("o = {o}"),
+        );
+    }
+}
+
+/// I-L3: nội dung nằm ngoài clip tổ tiên (D-L L3: `V_p = ∅` sau khi cắt), và lớp có hình nằm ngoài clip (L2:
+/// `S ∩ K = ∅`). Không hình thì `K` luôn nằm trong `D`: L2 cần hình.
+#[test]
+fn layer_cull_outside_clip() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let clip = rect(0.0, 0.0, 32.0, 32.0);
+    let base = || list_of(&[solid(rect(2.0, 2.0, 12.0, 12.0), color(lr::BLUE))]);
+    let with_clip = |inner: Option<LayerPrimitive>| {
+        let mut list = base();
+        let mut content = DisplayList::new();
+        if let Some(l) = inner {
+            content.push_layer(l);
+        }
+        list.push_clip(clipped(clip, content));
+        list
+    };
+    assert_culled(
+        &mut rig,
+        &with_clip(Some(red_layer(rect(40.0, 6.0, 60.0, 26.0), 0.5))),
+        &with_clip(None),
+        (64.0, 32.0),
+        LayerRow::L3,
+        "nội dung ngoài clip",
+    );
+    let shape = LayerShape::rounded_rect(rect(40.0, 4.0, 60.0, 28.0), 4.0).expect("hình");
+    let shaped = layer(
+        list_of(&[solid(rect(0.0, 0.0, 64.0, 32.0), color(lr::RED))]),
+        0.5,
+    )
+    .with_shape(shape);
+    assert_culled(
+        &mut rig,
+        &with_clip(Some(shaped)),
+        &with_clip(None),
+        (64.0, 32.0),
+        LayerRow::L2,
+        "hình ngoài clip",
+    );
+}
+
+/// I-L3, D-L L3: nội dung rỗng, hoặc chỉ có rect cỡ 0, không vẽ gì.
+#[test]
+fn layer_cull_empty_content() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let base = list_of(&[solid(rect(2.0, 2.0, 12.0, 12.0), color(lr::BLUE))]);
+    for (what, content) in [
+        ("rỗng", DisplayList::new()),
+        (
+            "rect cỡ 0",
+            list_of(&[solid(rect(10.0, 6.0, 10.0, 26.0), color(lr::RED))]),
+        ),
+    ] {
+        let mut list = base.clone();
+        list.push_layer(layer(content, 0.5));
+        assert_culled(&mut rig, &list, &base, (64.0, 32.0), LayerRow::L3, what);
+    }
+}
+
+// ---------------------------------------------------------------- gốc toạ độ, mép
+
+/// Mép nguyên pixel (3.6): rect đỏ [10, 6]–[30, 26] trong lớp `o = 0,5` trên nền trắng: `V` = target = [10, 6]–[30, 26],
+/// `g` = (10, 6), quad = `V`. Mọi pixel trong `V` (gồm hàng và cột biên) bằng nhau từng byte và nằm trong khoảng (bề
+/// rộng 0), mọi pixel ngoài `V` (gồm hàng và cột ngay ngoài) là nền trắng từng byte: blit lấy đúng một texel. Gốc lệch
+/// 1 pixel (PL-6) làm cột x = 29 trong suốt trong target ⇒ khác pixel giữa.
+#[test]
+fn layer_texel_edges_exact() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let mut list = DisplayList::new();
+    list.push_layer(red_layer(rect(10.0, 6.0, 30.0, 26.0), 0.5));
+    let (image, work) = rig.draw(&list, (64.0, 32.0), 1.0, Color::WHITE);
+    let v = pixel_box(10, 6, 30, 26);
+    let record = only_record("mép");
+    assert_eq!(record.row, LayerRow::L7);
+    assert_eq!(record.v, Some(v), "V");
+    assert_eq!(record.builds, [v], "W (gốc g = (10, 6))");
+    assert_eq!(record.target, Some(v), "T_L");
+    assert_eq!(record.quad, Some([10.0, 6.0, 20.0, 20.0]), "quad");
+    assert_eq!(work.transient_peak_bytes, bytes(v));
+    let center = image.pixel(20, 16);
+    let model = lr::interval(
+        lr::WHITE,
+        &[Node::target(
+            0.5,
+            1.0,
+            vec![Node::leaf(lr::opaque(lr::RED))],
+        )],
+        lr::EPS_Q,
+    );
+    assert_eq!(model.width(), 0, "mép nguyên: bề rộng khoảng 0");
+    assert!(
+        within(center, &model),
+        "pixel giữa {center:?} ngoài {model:?}"
+    );
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let want = if contains(v, x, y) { center } else { [255; 4] };
+            assert_eq!(image.pixel(x, y), want, "pixel ({x}, {y})");
+        }
+    }
+}
+
+/// Một ca của `layer_fractional_coords`: lớp `o = 0,5` chứa rect đỏ `r` (dp) trong `Clip` `clip` (dp), canvas `size`
+/// dp ở `scale`, nền trắng. Khẳng định trước ảnh: không dựng lại, dòng L7, `T_L = V`, góc `g` = `origin`, cỡ target
+/// `dims` (nếu có). Ảnh: pixel trong `T_L` theo khoảng (độ phủ `f64` của rect ∩ `K`), pixel ngoài `T_L` trắng từng byte.
+#[allow(clippy::too_many_arguments)]
+fn fractional_case(
+    rig: &mut Rig,
+    what: &str,
+    size: (f32, f32),
+    scale: f32,
+    clip: Rect,
+    r: [f32; 4],
+    origin: (i64, i64),
+    dims: Option<(i64, i64)>,
+) {
+    let mut content = DisplayList::new();
+    content.push_layer(red_layer(rect(r[0], r[1], r[2], r[3]), 0.5));
+    let mut list = DisplayList::new();
+    list.push_clip(clipped(clip, content));
+    let (image, _) = rig.draw(&list, size, scale, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!(
+        (c.layers, c.rebuilds),
+        (1, 0),
+        "{what}: layers, layer_rebuilds"
+    );
+    let record = only_record(what);
+    assert_eq!(record.row, LayerRow::L7, "{what}");
+    let v = record.v.expect("V");
+    assert_eq!((v.x0, v.y0), origin, "{what}: g");
+    if let Some(dims) = dims {
+        assert_eq!((v.x1 - v.x0, v.y1 - v.y0), dims, "{what}: cỡ target");
+    }
+    assert_eq!(record.target, Some(v), "{what}: T_L = V");
+    assert_eq!(record.quad, Some(quad_of(v)), "{what}: quad");
+    let s = f64::from(scale);
+    let px = [r[0], r[1], r[2], r[3]].map(|c| f64::from(c) * s);
+    let modelled = check_model(&image, what, |x, y| {
+        if !contains(v, x, y) {
+            return (lr::WHITE, Vec::new());
+        }
+        let leaves: Vec<Node> = rect_leaf(lr::RED, px, x, y).into_iter().collect();
+        if leaves.is_empty() {
+            return (lr::WHITE, Vec::new());
+        }
+        (lr::WHITE, vec![Node::target(0.5, 1.0, leaves)])
+    });
+    assert!(modelled > 0, "{what}: lớp không phủ pixel nào");
+    for y in 0..image.height {
+        for x in 0..image.width {
+            if !contains(v, x, y) {
+                assert_eq!(
+                    image.pixel(x, y),
+                    [255; 4],
+                    "{what}: ({x}, {y}) ngoài Out(L)"
+                );
+            }
+        }
+    }
+}
+
+/// Toạ độ phân số và gốc lớn (3.6, I-L5, G-L2): (a) mép rect phân số ngay ngoài clip nguyên ở 1,25x, `g.x` = 40; (b)
+/// gốc 8.003 trên offscreen 8.192 px (`E_p` làm tròn ra ngoài: `g.x` = 8.003, không 8.004); (c) toạ độ âm (`g.x` = 16)
+/// và rect từ 0,1 dp tới 8.100 dp trong clip [8.000, 8.192] (`g.x` = 8.000, phép trừ gốc làm tròn); (d) clip cạnh phân
+/// số ở 1,25x: `K` theo `PixelRect::from_clip` = [40, 11]–[80, 52], `g` = (40, 11), target 40 × 41, hàng 51 vẽ, hàng
+/// 52 không đổi.
+#[test]
+fn layer_fractional_coords() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    fractional_case(
+        &mut rig,
+        "(a) mép phân số ngoài clip nguyên",
+        (96.0, 64.0),
+        1.25,
+        rect(32.0, 8.0, 64.0, 40.0),
+        [31.9, 12.3, 50.1, 30.7],
+        (40, 15),
+        None,
+    );
+    fractional_case(
+        &mut rig,
+        "(c) toạ độ âm",
+        (64.0, 32.0),
+        1.0,
+        rect(16.0, 0.0, 48.0, 32.0),
+        [-10.75, 4.25, 20.5, 30.75],
+        (16, 4),
+        None,
+    );
+    fractional_case(
+        &mut rig,
+        "(d) clip cạnh phân số",
+        (96.0, 64.0),
+        1.25,
+        Rect::new(Point::new(32.3, 8.5), Size::new(31.7, 32.3)),
+        [30.0, 6.0, 70.0, 46.0],
+        (40, 11),
+        Some((40, 41)),
+    );
+    if rig.r.max_texture_dimension() < 8192 {
+        println!(
+            "SKIPPED-CAPABILITY layer_fractional_coords (b): max_texture_dimension {} < 8192",
+            rig.r.max_texture_dimension()
+        );
+        return;
+    }
+    fractional_case(
+        &mut rig,
+        "(b) gốc lớn",
+        (8192.0, 64.0),
+        1.0,
+        rect(8000.0, 0.0, 8192.0, 64.0),
+        [8003.25, 16.5, 8100.75, 40.25],
+        (8003, 16),
+        Some((98, 25)),
+    );
+    fractional_case(
+        &mut rig,
+        "(c) gốc lớn, rect từ 0,1 dp",
+        (8192.0, 64.0),
+        1.0,
+        rect(8000.0, 0.0, 8192.0, 64.0),
+        [0.1, 4.25, 8100.0, 30.75],
+        (8000, 4),
+        Some((100, 27)),
+    );
+}
+
+/// Bản ghi gradient trừ gốc `g` (PL-5): lớp `o = 0,5` chứa rect [32, 16]–[96, 64] dp tô gradient ngang đen → trắng từ
+/// x = 32 tới 96 dp, nền trắng, 1x và 1,5x; `g` = (32, 16) dp. Oracle: `sample ± 3` tại tâm pixel (toạ độ khung).
+#[test]
+fn layer_gradient_origin() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let gradient = LinearGradient::new(
+        Point::new(32.0, 0.0),
+        Point::new(96.0, 0.0),
+        vec![
+            GradientStop::new(0.0, Color::BLACK),
+            GradientStop::new(1.0, Color::WHITE),
+        ],
+        Spread::Clamp,
+    )
+    .expect("gradient hợp lệ");
+    let mut list = DisplayList::new();
+    list.push_layer(layer(
+        list_of(&[solid(rect(32.0, 16.0, 96.0, 64.0), Color::BLACK).with_paint(gradient.clone())]),
+        0.5,
+    ));
+    for scale in [1.0f32, 1.5] {
+        let what = format!("gradient {scale}x");
+        let (image, _) = rig.draw(&list, (96.0, 64.0), scale, Color::WHITE);
+        let s = f64::from(scale);
+        let t = pixel_box(
+            (32.0 * s) as i64,
+            (16.0 * s) as i64,
+            (96.0 * s) as i64,
+            (64.0 * s) as i64,
+        );
+        let record = only_record(&what);
+        assert_eq!(
+            (record.row, record.target),
+            (LayerRow::L7, Some(t)),
+            "{what}: g"
+        );
+        assert_eq!(rig.r.gpu.layer_counts.rebuilds, 0, "{what}");
+        let modelled = check_model(&image, &what, |x, y| {
+            if contains(t, x, y) {
+                let leaf = gradient_leaf(&gradient, s, x, y);
+                (lr::WHITE, vec![Node::target(0.5, 1.0, vec![leaf])])
+            } else {
+                (lr::WHITE, Vec::new())
+            }
+        });
+        assert_eq!(modelled as u64, bytes(t) / 4, "{what}");
+    }
+}
+
+// ---------------------------------------------------------------- chữ
+
+/// Nội dung chữ "Ag" đen 16 dp tại `origin` (dp) và lá phía trước tuỳ chọn.
+fn text_content(origin: (f32, f32), before: Option<RectPrimitive>) -> DisplayList {
+    let mut list = DisplayList::new();
+    if let Some(r) = before {
+        list.push_rect(r);
+    }
+    list.push_text(text(origin, Color::BLACK, 16.0));
+    list
+}
+
+/// `content` trong `Clip` `clip`, hoặc lớp `o` chứa `content` trong `Clip` `clip`.
+fn in_clip(clip: Rect, content: DisplayList, opacity: Option<f32>) -> DisplayList {
+    let inner = match opacity {
+        Some(o) => {
+            let mut list = DisplayList::new();
+            list.push_layer(layer(content, o));
+            list
+        }
+        None => content,
+    };
+    let mut list = DisplayList::new();
+    list.push_clip(clipped(clip, inner));
+    list
+}
+
+/// Oracle chữ (6.4): pixel trong `t` theo `T_d ± 1` ghép `o = 0,5` lên trắng (thay chuỗi lá của lớp) khi `glyph(x, y)`,
+/// ngược lại theo `other`; pixel ngoài `t` là nền.
+fn check_text(
+    image: &Image,
+    td: &Image,
+    t: PixelBox,
+    what: &str,
+    glyph: impl Fn(u32, u32) -> bool,
+    other: impl Fn(u32, u32) -> Vec<Node>,
+) {
+    check_model(image, what, |x, y| {
+        if !contains(t, x, y) {
+            return (lr::WHITE, Vec::new());
+        }
+        let content = if glyph(x, y) {
+            vec![state_from(td.pixel(x, y))]
+        } else {
+            other(x, y)
+        };
+        (lr::WHITE, vec![Node::target(0.5, 1.0, content)])
+    });
+}
+
+/// D-L L9 và L6 (3.4, R-1): ước lượng chữ không bao giờ tự nó gây cull. Ca chính: chữ tại (40, 8) dp trong `Clip`
+/// [32, 0]–[64, 32] dp, móc dời `E_t` −64 px nên `V = ∅`; lần dựng đầu có `W = SKD` = [32, 0]–[64, 32] px, mực thật
+/// tràn ⇒ dựng lại một lần với `V'` khác rỗng, quad ghép = `T_L = V'`, pixel đổi nằm trong `Out(L) = V'` và có, ảnh
+/// theo oracle chữ. Ca phụ (L6): chữ tại (0, 8) dp, mực ngoài clip ⇒ cull, ảnh bằng ảnh không lớp từng byte.
+#[test]
+fn layer_text_estimate_outside_clip_not_culled() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let clip = rect(32.0, 0.0, 64.0, 32.0);
+    let size = (96.0, 32.0);
+    let (blank, _) = rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
+    let (td, _) = rig.draw(
+        &in_clip(clip, text_content((40.0, 8.0), None), None),
+        size,
+        1.0,
+        TRANSPARENT,
+    );
+    layer_hooks::set_text_shift(Some((-64, 0)));
+    let (image, work) = rig.draw(
+        &in_clip(clip, text_content((40.0, 8.0), None), Some(0.5)),
+        size,
+        1.0,
+        Color::WHITE,
+    );
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.culled, c.rebuilds, c.layers), (0, 1, 1), "ca chính");
+    let record = only_record("ca chính");
+    assert_eq!((record.row, record.v), (LayerRow::L9, None), "ca chính");
+    assert_eq!(record.builds.len(), 2, "hai lần dựng");
+    assert_eq!(record.builds[0], pixel_box(32, 0, 64, 32), "W = SKD");
+    let t = record.target.expect("T_L = V'");
+    assert_eq!(record.builds[1], t, "lần dựng hai có W = V'");
+    assert!(t.x0 >= 32 && t.x1 <= 64, "V' ⊆ K: {t:?}");
+    assert_eq!(record.quad, Some(quad_of(t)), "quad = T_L");
+    assert_eq!(record.out, Some(t), "Out(L) = V'");
+    assert_eq!(work.transient_peak_bytes, bytes(t));
+    let changed = unchanged_outside(&image, &blank, Some(t), "ca chính");
+    assert!(
+        changed > 0,
+        "ca chính: không pixel nào trong clip đổi (glyph mất)"
+    );
+    check_text(&image, &td, t, "ca chính", |_, _| true, |_, _| Vec::new());
+    // Ca phụ (L6, `V = ∅`).
+    let (image, work) = rig.draw(
+        &in_clip(clip, text_content((0.0, 8.0), None), Some(0.5)),
+        size,
+        1.0,
+        Color::WHITE,
+    );
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.culled, c.rebuilds, c.layers), (1, 0, 0), "ca phụ");
+    let record = only_record("ca phụ");
+    assert_eq!((record.row, record.v), (LayerRow::L6, None), "ca phụ");
+    assert_eq!(work.targets_created, 0, "ca phụ: không target");
+    same(&image, &blank, "ca phụ");
+}
+
+/// D-L L4 xét trước mực (PL-49): cùng cảnh và móc với ca chính ở trên nhưng `o = 1` ⇒ làm phẳng, không target,
+/// không dựng lại, cùng số pass, ảnh bằng chữ đặt thẳng trong cùng `Clip` từng byte.
+#[test]
+fn layer_text_estimate_outside_clip_flattened() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let clip = rect(32.0, 0.0, 64.0, 32.0);
+    let size = (96.0, 32.0);
+    let (direct, direct_work) = rig.draw(
+        &in_clip(clip, text_content((40.0, 8.0), None), None),
+        size,
+        1.0,
+        Color::WHITE,
+    );
+    layer_hooks::set_text_shift(Some((-64, 0)));
+    let (image, work) = rig.draw(
+        &in_clip(clip, text_content((40.0, 8.0), None), Some(1.0)),
+        size,
+        1.0,
+        Color::WHITE,
+    );
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!(
+        (c.flattened, c.layers, c.culled, c.rebuilds),
+        (1, 0, 0, 0),
+        "bộ đếm"
+    );
+    assert_eq!(only_record("làm phẳng").row, LayerRow::L4);
+    assert_eq!(work.targets_created, 0, "targets_created");
+    assert_eq!(work.passes, direct_work.passes, "passes");
+    same(&image, &direct, "làm phẳng");
+}
+
+/// D-L L6 với `V ≠ ∅` (PL-48): chữ tại (0, 8) dp (mực ngoài `Clip` [32, 0]–[64, 32]), móc dời `E_t` +40 px nên
+/// `V ≠ ∅`; mực thật rỗng ⇒ cull sau dựng: không target, cùng số pass, ảnh bằng ảnh không lớp từng byte.
+#[test]
+fn layer_text_estimate_inside_clip_ink_outside_culled() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let clip = rect(32.0, 0.0, 64.0, 32.0);
+    let size = (96.0, 32.0);
+    let (blank, blank_work) = rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
+    layer_hooks::set_text_shift(Some((40, 0)));
+    let (image, work) = rig.draw(
+        &in_clip(clip, text_content((0.0, 8.0), None), Some(0.5)),
+        size,
+        1.0,
+        Color::WHITE,
+    );
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.culled, c.layers, c.rebuilds), (1, 0, 0), "bộ đếm");
+    let record = only_record("L6");
+    assert_eq!(record.row, LayerRow::L6);
+    assert!(record.v.is_some(), "V ≠ ∅");
+    assert_eq!(work.targets_created, 0, "targets_created");
+    assert_eq!(work.passes, blank_work.passes, "passes");
+    same(&image, &blank, "L6");
+}
+
+/// Định nghĩa `V` (3.4, PL-50): `V` là hộp bao của các phần đã cắt, không cắt hộp bao. `Clip` [32, 0]–[64, 32] dp chứa
+/// lớp `o = 0,5` với rect đục [36, 4]–[44, 12] dp và chữ tại (90, 8) dp (`E_t` ngoài clip): `V` = [36, 4]–[44, 12] px,
+/// `transient_peak_bytes` = 256.
+#[test]
+fn layer_bounds_union_of_clipped_parts() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let content = text_content(
+        (90.0, 8.0),
+        Some(solid(rect(36.0, 4.0, 44.0, 12.0), color(lr::RED))),
+    );
+    let (_, work) = rig.draw(
+        &in_clip(rect(32.0, 0.0, 64.0, 32.0), content, Some(0.5)),
+        (128.0, 32.0),
+        1.0,
+        Color::WHITE,
+    );
+    let v = pixel_box(36, 4, 44, 12);
+    let record = only_record("hợp phần đã cắt");
+    assert_eq!(
+        (record.row, record.v, record.target),
+        (LayerRow::L7, Some(v), Some(v))
+    );
+    assert_eq!(rig.r.gpu.layer_counts.rebuilds, 0, "layer_rebuilds");
+    assert_eq!(work.transient_peak_bytes, 256, "transient_peak_bytes");
+}
+
+/// Chữ trong target lớp (PL-28): canvas 96 × 32 dp nền trắng, `Clip` [32, 0]–[96, 32] dp chứa lớp `o = 0,5` với chữ
+/// "Ag" đen 16 dp tại (40, 8) dp, 1x và 1,5x. Gốc dự kiến tính độc lập: `E_t` bắt đầu (24, −8) dp, cắt clip ⇒ `g` =
+/// (32, 0) dp. Khẳng định `g`, `I ⊆ V` (dòng L7) và `layer_rebuilds == 0` trước ảnh; ảnh theo `T_d ± 1`.
+#[test]
+fn layer_text_matches_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let clip = rect(32.0, 0.0, 96.0, 32.0);
+    for scale in [1.0f32, 1.5] {
+        let what = format!("chữ {scale}x");
+        let (td, _) = rig.draw(
+            &in_clip(clip, text_content((40.0, 8.0), None), None),
+            (96.0, 32.0),
+            scale,
+            TRANSPARENT,
+        );
+        let (image, _) = rig.draw(
+            &in_clip(clip, text_content((40.0, 8.0), None), Some(0.5)),
+            (96.0, 32.0),
+            scale,
+            Color::WHITE,
+        );
+        let record = only_record(&what);
+        assert_eq!(record.row, LayerRow::L7, "{what}: I ⊆ V");
+        assert_eq!(rig.r.gpu.layer_counts.rebuilds, 0, "{what}: layer_rebuilds");
+        let t = record.target.expect("T_L");
+        assert_eq!((t.x0, t.y0), ((32.0 * scale) as i64, 0), "{what}: g");
+        check_text(&image, &td, t, &what, |_, _| true, |_, _| Vec::new());
+    }
+}
+
+/// Chữ chồng gradient trong cùng lớp (PL-3 ở lõi glyph): nội dung là rect [32, 0]–[96, 32] dp tô gradient đỏ → xanh
+/// rồi chữ "Ag" đen tại (40, 8) dp, cùng `Clip` và lớp như test trên; `V` = `K ∩ D`, `g` = (32, 0) dp. Pixel glyph
+/// (ảnh chữ riêng có alpha khác 0 trong lân cận 1 px) theo `T_d ± 1`, pixel khác theo `sample ± 3`.
+#[test]
+fn layer_text_over_gradient() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let clip = rect(32.0, 0.0, 96.0, 32.0);
+    let gradient = LinearGradient::new(
+        Point::new(32.0, 0.0),
+        Point::new(96.0, 0.0),
+        vec![
+            GradientStop::new(0.0, color(lr::RED)),
+            GradientStop::new(1.0, color(lr::BLUE)),
+        ],
+        Spread::Clamp,
+    )
+    .expect("gradient hợp lệ");
+    let base = solid(rect(32.0, 0.0, 96.0, 32.0), color(lr::RED)).with_paint(gradient.clone());
+    for scale in [1.0f32, 1.5] {
+        let what = format!("chữ trên gradient {scale}x");
+        let size = (96.0, 32.0);
+        let (glyphs, _) = rig.draw(
+            &in_clip(clip, text_content((40.0, 8.0), None), None),
+            size,
+            scale,
+            TRANSPARENT,
+        );
+        let (td, _) = rig.draw(
+            &in_clip(clip, text_content((40.0, 8.0), Some(base.clone())), None),
+            size,
+            scale,
+            TRANSPARENT,
+        );
+        let (image, _) = rig.draw(
+            &in_clip(
+                clip,
+                text_content((40.0, 8.0), Some(base.clone())),
+                Some(0.5),
+            ),
+            size,
+            scale,
+            Color::WHITE,
+        );
+        let record = only_record(&what);
+        let s = f64::from(scale);
+        let k = pixel_box(
+            (32.0 * s) as i64,
+            0,
+            image.width.into(),
+            image.height.into(),
+        );
+        assert_eq!(
+            (record.row, record.target),
+            (LayerRow::L7, Some(k)),
+            "{what}: V = K ∩ D"
+        );
+        assert_eq!(rig.r.gpu.layer_counts.rebuilds, 0, "{what}: layer_rebuilds");
+        let glyph = |x: u32, y: u32| {
+            (x.saturating_sub(1)..=(x + 1).min(glyphs.width - 1)).any(|gx| {
+                (y.saturating_sub(1)..=(y + 1).min(glyphs.height - 1))
+                    .any(|gy| glyphs.pixel(gx, gy)[3] > 0)
+            })
+        };
+        let glyph_pixels = (0..image.height)
+            .flat_map(|y| (0..image.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| glyph(x, y))
+            .count();
+        assert!(glyph_pixels > 0, "{what}: có glyph");
+        check_text(&image, &td, k, &what, glyph, |x, y| {
+            vec![gradient_leaf(&gradient, s, x, y)]
+        });
+    }
+}
+
+// ---------------------------------------------------------------- dựng lại (3.6 (iv))
+
+/// Cảnh dựng lại: lớp `o = 0,5` chứa rect đỏ [8, 4]–[40, 28] dp, canvas 48 × 32 dp nền trắng (lớp là lệnh duy nhất).
+/// Móc thu `E` 8 px ở cạnh phải: `V` = [8, 4]–[32, 28] (2.304 B), mực tràn ⇒ `V'` = [8, 4]–[40, 28] (3.072 B).
+const REBUILD_SIZE: (u32, u32) = (48, 32);
+
+fn rebuild_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_layer(red_layer(rect(8.0, 4.0, 40.0, 28.0), 0.5));
+    list
+}
+
+/// `V` sau móc thu 8 px ở `edges`.
+fn rebuild_v(edges: Edges) -> PixelBox {
+    match edges {
+        Edges::Right => pixel_box(8, 4, 32, 28),
+        Edges::LeftTop => pixel_box(16, 12, 40, 28),
+    }
+}
+
+fn rebuild_v2() -> PixelBox {
+    pixel_box(8, 4, 40, 28)
+}
+
+/// Bộ vẽ mới, khung khởi động không lớp, pool không có ô nào (ngân sách tính tay có nghĩa), móc thu `edges` đặt sẵn.
+fn rebuild_rig(edges: Edges) -> Option<Rig> {
+    let mut rig = Rig::new()?;
+    let size = (REBUILD_SIZE.0 as f32, REBUILD_SIZE.1 as f32);
+    rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
+    assert_eq!(
+        rig.r.gpu.pool_bytes(),
+        (0, 0, 0),
+        "pool rỗng trước khung đo"
+    );
+    layer_hooks::set_shrink(Some(Shrink {
+        px: 8,
+        edges,
+        select: Select::All,
+    }));
+    Some(rig)
+}
+
+/// Khung dựng lại thành công (L9): lần dựng đầu có `W = V` (gốc `g` = góc của `V`), lần hai `W = V'` (gốc `g'`), một
+/// target cỡ `V'`, quad = `V'`, ảnh theo khoảng.
+fn assert_rebuilt(rig: &mut Rig, edges: Edges, what: &str) {
+    let size = (REBUILD_SIZE.0 as f32, REBUILD_SIZE.1 as f32);
+    let (image, work) = rig.draw(&rebuild_scene(), size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.rebuilds, c.layers, c.fallbacks), (1, 1, 0), "{what}");
+    assert_eq!(work.targets_created, 1, "{what}: targets_created");
+    assert_eq!(work.passes, 2, "{what}: passes");
+    assert_eq!(
+        work.transient_peak_bytes,
+        bytes(rebuild_v2()),
+        "{what}: bytes(V')"
+    );
+    let record = only_record(what);
+    assert_eq!(record.row, LayerRow::L9, "{what}");
+    assert_eq!(record.v, Some(rebuild_v(edges)), "{what}: V");
+    assert_eq!(record.builds, [rebuild_v(edges), rebuild_v2()], "{what}: W");
+    assert_eq!(record.target, Some(rebuild_v2()), "{what}: T_L");
+    assert_eq!(record.quad, Some(quad_of(rebuild_v2())), "{what}: quad");
+    let red = [8.0, 4.0, 40.0, 28.0];
+    check_model(&image, what, |x, y| match rect_leaf(lr::RED, red, x, y) {
+        Some(leaf) if contains(rebuild_v2(), x, y) => {
+            (lr::WHITE, vec![Node::target(0.5, 1.0, vec![leaf])])
+        }
+        _ => (lr::WHITE, Vec::new()),
+    });
+}
+
+/// `layer_rebuild_once_on_overflow` (3.6 (iv), PL-52, PL-58): ngân sách mặc định. Thu cạnh phải (`g' = g`), và thu
+/// cạnh trái và trên (`g = (16, 12)`, `g' = (8, 4) ≠ g`: lần hai ghi instance với gốc mới).
+#[test]
+fn layer_rebuild_once_on_overflow() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for (edges, what) in [
+        (Edges::Right, "thu cạnh phải"),
+        (Edges::LeftTop, "thu cạnh trái và trên"),
+    ] {
+        let _hooks = Hooks::new();
+        let Some(mut rig) = rebuild_rig(edges) else {
+            return;
+        };
+        assert_rebuilt(&mut rig, edges, what);
+    }
+}
+
+/// `layer_rebuild_budget_fits_one_target` (PL-23): ngân sách đủ đúng một target cỡ `V'` (cộng chỗ instance), không
+/// đủ `bytes(V) + bytes(V')`: lớp có target, `over_budget` không đổi.
+#[test]
+fn layer_rebuild_budget_fits_one_target() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = rebuild_rig(Edges::Right) else {
+        return;
+    };
+    let budget = rig.base_bytes(REBUILD_SIZE) + bytes(rebuild_v2()) + 1024;
+    assert!(1024 < bytes(rebuild_v(Edges::Right)), "không đủ V + V'");
+    rig.r.set_budget(ResourceBudget::new(budget, u64::MAX));
+    let over = rig.r.resource_stats().diagnostics.over_budget;
+    assert_rebuilt(&mut rig, Edges::Right, "ngân sách một target");
+    assert_eq!(
+        rig.r.resource_stats().diagnostics.over_budget,
+        over,
+        "over_budget"
+    );
+}
+
+/// `layer_rebuild_budget_fits_v_only` (D-L L10): ngân sách đủ `bytes(V)`, không đủ `bytes(V')`: lùi sau dựng lại
+/// (`layer_denials` ở (iv), `Demand`), không target, ảnh bằng rect vẽ thẳng với alpha 0,5 từng byte.
+#[test]
+fn layer_rebuild_budget_fits_v_only() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = rebuild_rig(Edges::Right) else {
+        return;
+    };
+    let v = rebuild_v(Edges::Right);
+    let budget = rig.base_bytes(REBUILD_SIZE) + bytes(v) + 512;
+    assert!(bytes(v) + 512 < bytes(rebuild_v2()), "không đủ V'");
+    rig.r.set_budget(ResourceBudget::new(budget, u64::MAX));
+    let size = (REBUILD_SIZE.0 as f32, REBUILD_SIZE.1 as f32);
+    let (image, work) = rig.draw(&rebuild_scene(), size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.rebuilds, c.layers, c.fallbacks), (1, 0, 1), "bộ đếm");
+    assert_eq!(
+        c.denied(LayerCheck::Rebuilt, LayerDenial::Demand),
+        1,
+        "layer_denials (iv)"
+    );
+    assert_eq!(work.effects_skipped, 1, "effects_skipped");
+    assert_eq!(work.targets_created, 0, "targets_created");
+    assert_eq!(only_record("L10").row, LayerRow::L10);
+    layer_hooks::reset();
+    rig.r.set_budget(ResourceBudget::default());
+    let direct = list_of(&[solid(
+        rect(8.0, 4.0, 40.0, 28.0),
+        faded(color(lr::RED), 0.5),
+    )]);
+    let (want, _) = rig.draw(&direct, size, 1.0, Color::WHITE);
+    same(&image, &want, "lùi sau dựng lại");
+}
+
+// ---------------------------------------------------------------- lùi (3.10)
+
+/// `fallback_b4_budget_denied_matches_scaled_direct` (D-L L5, PL-18): lớp `o = 0,5` chứa một lá mỗi loại (rect có
+/// viền, rect có bóng, rect gradient, path, chữ), móc từ chối lần kiểm trước (`Demand`). Ảnh bằng cùng nội dung vẽ
+/// thẳng với alpha mọi màu tự nhân 0,5 từng byte; `layer_denials` (i) = 1, không target, `effects_skipped` = 1,
+/// `over_budget` không đổi.
+#[test]
+fn fallback_b4_budget_denied_matches_scaled_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 64.0);
+    let reference = leaves(0.5, true);
+    rig.draw(&reference, size, 1.0, Color::WHITE);
+    let mut list = DisplayList::new();
+    list.push_layer(layer(leaves(1.0, true), 0.5));
+    layer_hooks::set_deny(Some(Deny {
+        check: LayerCheck::Pre,
+        cause: LayerDenial::Demand,
+        select: Select::All,
+    }));
+    let over = rig.r.resource_stats().diagnostics.over_budget;
+    let (image, work) = rig.draw(&list, size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.layers, c.fallbacks), (0, 1), "bộ đếm");
+    assert_eq!(
+        c.denied(LayerCheck::Pre, LayerDenial::Demand),
+        1,
+        "layer_denials (i)"
+    );
+    assert_eq!(only_record("L5").row, LayerRow::L5);
+    assert_eq!(work.effects_skipped, 1, "effects_skipped");
+    assert_eq!(
+        rig.r.resource_stats().diagnostics.over_budget,
+        over,
+        "over_budget"
+    );
+    layer_hooks::reset();
+    let (want, want_work) = rig.draw(&reference, size, 1.0, Color::WHITE);
+    assert_eq!(want_work.effects_skipped, 0, "tham chiếu không lùi gì");
+    assert_eq!(
+        work.targets_created, want_work.targets_created,
+        "targets_created"
+    );
+    same(&image, &want, "lùi trước dựng");
+}
+
+/// `fallback_after_build_denied` (D-L L8): cùng cảnh, móc từ chối lần kiểm cuối (iii). Ảnh bằng tham chiếu từng byte,
+/// `layer_denials` (iii) = 1, không dựng lại, `primitives` bằng khung không ép (lá phát lại không đếm lại).
+#[test]
+fn fallback_after_build_denied() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 64.0);
+    let reference = leaves(0.5, true);
+    let (want, _) = rig.draw(&reference, size, 1.0, Color::WHITE);
+    let mut list = DisplayList::new();
+    list.push_layer(layer(leaves(1.0, true), 0.5));
+    let (_, free) = rig.draw(&list, size, 1.0, Color::WHITE);
+    assert_eq!(rig.r.gpu.layer_counts.layers, 1, "khung không ép có target");
+    layer_hooks::set_deny(Some(Deny {
+        check: LayerCheck::Final,
+        cause: LayerDenial::Demand,
+        select: Select::All,
+    }));
+    let (image, work) = rig.draw(&list, size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.layers, c.fallbacks, c.rebuilds), (0, 1, 0), "bộ đếm");
+    assert_eq!(
+        c.denied(LayerCheck::Final, LayerDenial::Demand),
+        1,
+        "layer_denials (iii)"
+    );
+    assert_eq!(only_record("L8").row, LayerRow::L8);
+    assert_eq!(work.effects_skipped, 1, "effects_skipped");
+    assert_eq!(work.primitives, free.primitives, "primitives không đếm lại");
+    same(&image, &want, "lùi sau dựng");
+}
+
+/// `fallback_b4_real_budget_denied` (PL-37): nhánh `Demand` thật. Bộ vẽ mới, nội dung không viewport, không path; khung
+/// khởi động vẽ nội dung thẳng (atlas có glyph, pool không ô nào). Ngân sách GPU = phần đang giữ + đích + `bytes(V)` −
+/// 1: lần kiểm trước kết luận thiếu (`layer_denials` (i)), thang thả không có gì, ảnh bằng tham chiếu tự nhân 0,5.
+#[test]
+fn fallback_b4_real_budget_denied() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 64.0);
+    let px = (96, 64);
+    rig.draw(&leaves(1.0, false), size, 1.0, Color::WHITE);
+    let mut list = DisplayList::new();
+    list.push_layer(layer(leaves(1.0, false), 0.5));
+    // `V` của lớp: một khung thăm dò với móc từ chối (không cấp target, pool vẫn rỗng).
+    layer_hooks::set_deny(Some(Deny {
+        check: LayerCheck::Pre,
+        cause: LayerDenial::Demand,
+        select: Select::All,
+    }));
+    rig.draw(&list, size, 1.0, Color::WHITE);
+    let v = only_record("thăm dò").v.expect("V");
+    layer_hooks::reset();
+    assert_eq!(
+        rig.r.gpu.pool_bytes(),
+        (0, 0, 0),
+        "pool rỗng trước khung đo"
+    );
+    let budget = rig.base_bytes(px) + bytes(v) - 1;
+    rig.r.set_budget(ResourceBudget::new(budget, u64::MAX));
+    let (image, work) = rig.draw(&list, size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.layers, c.fallbacks), (0, 1), "bộ đếm");
+    assert_eq!(
+        c.denied(LayerCheck::Pre, LayerDenial::Demand),
+        1,
+        "layer_denials (i)"
+    );
+    assert_eq!(
+        c.denied(LayerCheck::Final, LayerDenial::Demand),
+        0,
+        "không ở (iii)"
+    );
+    assert_eq!(work.targets_created, 0, "targets_created");
+    assert_eq!(rig.r.gpu.pool_bytes(), (0, 0, 0), "thang thả không có gì");
+    rig.r.set_budget(ResourceBudget::default());
+    let (want, _) = rig.draw(&leaves(0.5, false), size, 1.0, Color::WHITE);
+    same(&image, &want, "lùi vì ngân sách thật");
+}
+
+// ---------------------------------------------------------------- hạn chế b4, dùng lại target
+
+/// Hạn chế b4 (3.1): viewport và lớp con trong nội dung lớp bị bỏ và đếm (`nested_skipped == 2`), ảnh bằng lớp chỉ
+/// chứa rect; lớp trong nội dung viewport cũng bị bỏ và đếm.
+#[test]
+fn layer_b4_skips_nested_content() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 32.0);
+    let red = solid(rect(8.0, 4.0, 24.0, 20.0), color(lr::RED));
+    let mut nested = list_of(std::slice::from_ref(&red));
+    nested.push_viewport(ViewportPrimitive::new(
+        rect(28.0, 4.0, 44.0, 20.0),
+        color(lr::GREEN),
+        list_of(&[solid(rect(2.0, 2.0, 8.0, 8.0), color(lr::BLUE))]),
+    ));
+    nested.push_layer(red_layer(rect(48.0, 4.0, 64.0, 20.0), 0.5));
+    let mut list = DisplayList::new();
+    list.push_layer(layer(nested, 0.5));
+    let (image, _) = rig.draw(&list, size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!(
+        (c.nested_skipped, c.layers),
+        (2, 1),
+        "lớp chứa viewport và lớp con"
+    );
+    let mut plain = DisplayList::new();
+    plain.push_layer(layer(list_of(&[red]), 0.5));
+    let (want, _) = rig.draw(&plain, size, 1.0, Color::WHITE);
+    assert_eq!(rig.r.gpu.layer_counts.nested_skipped, 0);
+    same(&image, &want, "nội dung lồng bị bỏ");
+    // Lớp trong nội dung viewport.
+    let viewport = |content: DisplayList| {
+        let mut list = DisplayList::new();
+        list.push_viewport(ViewportPrimitive::new(
+            rect(4.0, 4.0, 60.0, 28.0),
+            Color::WHITE,
+            content,
+        ));
+        list
+    };
+    let mut inner = list_of(&[solid(rect(2.0, 2.0, 10.0, 10.0), color(lr::BLUE))]);
+    let (want, _) = rig.draw(&viewport(inner.clone()), size, 1.0, Color::WHITE);
+    inner.push_layer(red_layer(rect(12.0, 2.0, 30.0, 18.0), 0.5));
+    let (image, _) = rig.draw(&viewport(inner), size, 1.0, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.nested_skipped, c.layers), (1, 0), "lớp trong viewport");
+    same(&image, &want, "lớp trong viewport bị bỏ");
+}
+
+/// Dùng lại target qua các khung (3.8, I-L6a, I-L6b, PL-39): bộ vẽ mới (pool rỗng), ba lớp `o = 0,5`, hai cùng cỡ.
+/// Khung 1 tạo 3; khung 2 cùng cảnh dùng lại 3, tạo 0, `layers`/`passes`/`transient_peak_bytes` như khung 1; khung 3
+/// đổi cỡ một lớp: tạo 1; khung 4 thay lớp đầu bằng viewport cùng cỡ: tạo 0 (viewport lấy ô rảnh của lớp); khung 5
+/// đổi lại: tạo 0, ô viewport rảnh được lớp dùng lại.
+#[test]
+fn layer_target_reuse_frames() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    assert_eq!(rig.r.gpu.pool_bytes(), (0, 0, 0), "pool rỗng");
+    let size = (128.0, 32.0);
+    let scene = |third: Rect, first_viewport: bool| {
+        let mut list = DisplayList::new();
+        let first = rect(4.0, 4.0, 20.0, 20.0);
+        if first_viewport {
+            list.push_viewport(ViewportPrimitive::new(
+                first,
+                color(lr::GREEN),
+                DisplayList::new(),
+            ));
+        } else {
+            list.push_layer(red_layer(first, 0.5));
+        }
+        list.push_layer(red_layer(rect(24.0, 4.0, 40.0, 20.0), 0.5));
+        list.push_layer(red_layer(third, 0.5));
+        list
+    };
+    let big = rect(44.0, 4.0, 68.0, 28.0);
+    let small = rect(44.0, 4.0, 64.0, 24.0);
+    let frames = [
+        (big, false, 3, 0, 3),
+        (big, false, 0, 3, 3),
+        (small, false, 1, 2, 3),
+        (small, true, 0, 2, 2),
+        (small, false, 0, 3, 3),
+    ];
+    let mut first: Option<FrameWork> = None;
+    // Khung 2 so khung 1 (I-L6a).
+    for (i, (third, viewport, created, reused, layers)) in frames.into_iter().enumerate() {
+        let what = format!("khung {}", i + 1);
+        let (_, work) = rig.draw(&scene(third, viewport), size, 1.0, Color::WHITE);
+        let c = rig.r.gpu.layer_counts;
+        println!(
+            "MEASURED layer b4 reuse {what} targets_created={} reused={} layers={}",
+            work.targets_created, c.reused, c.layers
+        );
+        assert_eq!(work.targets_created, created, "{what}: targets_created");
+        assert_eq!(c.reused, reused, "{what}: dùng lại");
+        assert_eq!(c.layers, layers, "{what}: layers");
+        if i == 0 {
+            first = Some(work);
+        } else if i == 1 {
+            let f = first.as_ref().expect("khung 1");
+            assert_eq!(
+                (work.layers, work.passes, work.transient_peak_bytes),
+                (f.layers, f.passes, f.transient_peak_bytes),
+                "{what}: I-L6a không đổi theo pool"
+            );
+        }
+    }
+}
