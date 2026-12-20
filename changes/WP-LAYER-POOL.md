@@ -131,7 +131,7 @@ khoảng sống của kế hoạch thật.
   `end_frame` như hôm nay (QĐ-14): wgpu chèn rào giữa các pass ghi rồi lấy mẫu cùng texture trong một encoder.
 - **Attachment.** Đã dùng chung một ô mỗi cỡ cho cả khung (`gpu/draw.rs:721`); A1 không đổi gì thêm cho attachment
   (khoá đầy đủ khác cỡ không dùng chung).
-- **Bộ đếm.** `targets_created` giảm (ít texture tạo hơn), `ResourceStats::viewport_textures` có thể giảm (ít ô hơn),
+- **Bộ đếm (Q-P12).** `targets_created` giảm (ít texture tạo hơn), `ResourceStats::viewport_textures` có thể giảm (ít ô hơn),
   `transient_peak_bytes` **không** đổi (đỉnh khoảng sống của cùng kế hoạch). Thêm `pub(crate)`
   `FrameWork::transient_physical_bytes` = Σ byte ô phân biệt dùng trong lần thử (cho test, bộ đo, và `U_k`).
 
@@ -466,6 +466,7 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 | Q-P9 (PM) | Thứ tự với WP-BLUR: phần A trước `bl4` (để `EffectTransient` hưởng A1 ngay) hay sau `bl9` | Không | Phần A sau WP-LAYER b8, trước `bl4` nếu lịch cho phép; nếu không, sau `bl9` kèm việc rebase ghi trong PR |
 | Q-P10 | Cho ô **to hơn** mô tả dùng chung (A.1: byte trung bình 0,701 so 0,775) | Đổi khoá tái dùng QĐ-7, uv ghép | Không ở WP này; nợ |
 | Q-P11 | Cho phép nhận thêm lớp nhờ đỉnh vật lý thấp hơn (ngân sách theo vật lý dự kiến) | Có: ít lớp lùi hơn ở ngân sách sát | Không ở WP này (I-P1 giữ quyết định y hôm nay); nợ |
+| Q-P12 | A1 (pa2b) làm **giá trị** `FrameStats::targets_created` và `ResourceStats::viewport_textures` nhỏ hơn ở cảnh có target cùng khoá khoảng sống rời (S10x2, cây lồng); nghĩa trong doc không đổi. Chấp nhận như hệ quả của #174? | Có: cùng cảnh, bộ đếm công khai báo số khác `main` (test của ứng dụng so số tuyệt đối sẽ đổi) | Có (đó là mục đích của #174); PR liệt kê cảnh và số mới theo mô hình |
 
 ### 8.3 Chưa kiểm
 
@@ -515,6 +516,9 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 ## 10. Lịch sử và kết quả
 
 - 2026-12-20: bản đầu (bước 0). Hai mô hình Python cục bộ (phụ lục A) đã chạy; chưa chạy cargo.
+- 2026-12-21: kiểm lại các `tệp:dòng` chính (plan, book, draw, profile, ledger, context, policy, frame_timer, wgpu
+  `queue.rs:328`) ở `2518887`: khớp. Chạy lại A.1 (khớp từng dòng). Thêm 5.1 (điều kiện bắt đầu), 6.7 (điều kiện đóng
+  issue), Q-P12 (giá trị bộ đếm công khai giảm ở A1, trước đây kế hoạch coi là được phép mà chưa hỏi).
 
 ## Phụ lục A. Mô hình Python (cục bộ, tệp trong `changes/WP-LAYER-POOL-model/`)
 
