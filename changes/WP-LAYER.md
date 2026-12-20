@@ -340,8 +340,9 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   độ âm và `x < g/2`: `Clip` [16, 0]–[48, 32] dp chứa lớp với rect [−10,75; 4,25]–[20,5; 30,75] dp (`g.x` = 16), và ca
   gốc lớn của (b) với rect từ `x = 0,1` dp tới 8.100 dp (`g.x` = 8.000, phép trừ làm tròn, tính bằng `struct` trong
   Python: `0,1f32 − 8.191` không biểu diễn được). Kỳ vọng mọi
-  pixel trong khoảng, pixel ngoài `V` không đổi, `layer_overflow_after_rebuild == 0`. Đột biến gốc lệch 1 pixel (PL-6)
-  làm mép lệch 1 px ⇒ đỏ.
+  pixel trong khoảng, pixel ngoài `V` không đổi, `layer_overflow_after_rebuild == 0`. Đột biến làm tròn góc trên-trái của
+  `E_p` vào trong (PL-43) cho `g.x` = 8.004 ở ca (b): cột 8.003 (rect phủ 0,75) không được vẽ ⇒ ngoài khoảng ⇒ đỏ. Đột
+  biến gốc lệch 1 pixel (PL-6) làm mép lệch 1 px ở mọi ca ⇒ đỏ.
 - Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
   trong lớp trừ `g` rồi kẹp vào target. Bản ghi damage (nếu có) cộng lại `g` (3.14).
 - **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> ContentBounds` (kiểu ở 3.4: `E_p`, `E_t`, cờ có
@@ -1023,7 +1024,8 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-3 | Opacity áp từng hình thay vì nhóm (vẽ thẳng có `alpha_scale` khi cấp được target) | X5 vùng chồng |
 | PL-4 | Bỏ trừ gốc `g` ở instance rect | X5, I-L5 |
 | PL-5 | Bỏ trừ gốc ở bản ghi gradient | `layer_gradient_origin` (b4); 6.4 GPU ca gradient |
-| PL-6 | Gốc lệch 1 pixel (làm tròn xuống thay ra ngoài) | `layer_texel_edges_exact` |
+| PL-6 | Instance trừ `g + (1, 0)` thay `g` (gốc lệch 1 pixel; target và `V` giữ nguyên). Bản trước ghi "làm tròn xuống thay ra ngoài": ở góc trên-trái làm tròn ra ngoài chính là `floor`, đột biến không đổi gì | `layer_texel_edges_exact` (mép lệch 1 px) |
+| PL-43 | Góc trên-trái của `E_p` làm tròn vào trong (`ceil`) | `layer_fractional_coords` ca (b) (`g.x` = 8.004 thay 8.003, cột 8.003 phủ 0,75 mất) |
 | PL-7 | Làm phẳng khi `o < 1` | X5, `layers_flattened` của X7 |
 | PL-8 | Không làm phẳng khi đủ điều kiện | I-L2 (`targets_created`) |
 | PL-9 | Cull `o == 0` bị bỏ (vẫn tạo target) | I-L3 (`targets_created`) |
