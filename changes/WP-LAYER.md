@@ -694,21 +694,21 @@ K1–K5); sự kiện ngoài khung là E1–E4. Điều kiện trong mỗi nhóm
 |---|---|---|---|---|
 | P1 | Lập kế hoạch khung tại `t` | `d ≠ None`, `t ≥ d` | khung thử theo hạn (`QualityRetry`): biên của `R` vào damage; `last = t`, `gs = g` | `retry_schedule_steps_through_deadlines`, `retry_schedule_odd_steps` |
 | P2 | 〃 | không P1; `seen ≠ ∅`, `g ≠ gs`, (`last = None` hoặc `t ≥ last + T_MIN`) | khung thử theo (a) (QĐ-15 (a)); `last = t`, `gs = g` | `retry_schedule_generation_after_stop` |
-| P3 | 〃 | không P1; `seen ≠ ∅`, `g ≠ gs`, `last ≠ None`, `t < last + T_MIN` | khung thường; `gs` giữ (lần thử (a) chờ tới `last + T_MIN`) | `retry_schedule_generation_after_stop` |
+| P3 | 〃 | không P1; `seen ≠ ∅`, `g ≠ gs`, `last ≠ None`, `t < last + T_MIN` | khung thường; `gs` giữ (lần thử (a) chờ tới `last + T_MIN`) | `retry_schedule_generation_after_stop`, `retry_schedule_wake_only_after_p3` |
 | P4 | 〃 | không P1; `seen = ∅` hoặc `g = gs` | khung thường; `gs = g` | mọi test có khung thường |
 | K1 | Kết quả khung, tập `R'` | `R' = ∅` | `n = 0`, `d = None`, `seen = ∅`, `gs = g`, `R = ∅`; `last` giữ | `retry_schedule_two_elements_staggered` |
 | K2 | 〃 | `R' ≠ ∅`, `R' ∖ seen ≠ ∅`, `|seen| < SEEN_MAX` | thêm phần tử mới vào `seen` theo chỉ số tăng, cắt ở `SEEN_MAX`; `n = 0`; `d = max(min(d_c, t + T(1)), last + T_MIN)` (bỏ vế `last` khi `last = None`), `d_c` = `d` nếu `d ≠ None` và `d > t`, ngược lại `+∞`; `R = R'` | `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_seen_capped` |
 | K3 | 〃 | `R' ≠ ∅`, không K2, khung là P1 | `n += 1`; `d = t + T(n + 1)` nếu `n < N_RETRY_MAX`, `d = None` nếu `n == N_RETRY_MAX`; `R = R'` | bốn test I-L10, `retry_schedule_moving_layer_no_reset` |
 | K4 | 〃 | `R' ≠ ∅`, không K2, khung là P2 | `n` giữ; `d = None` nếu `d = None`, ngược lại `d = max(d, t + T_MIN)`; `R = R'` | `retry_schedule_generation_after_stop` |
 | K5 | 〃 | `R' ≠ ∅`, không K2, khung là P3 hoặc P4 | giữ `n`, `d`, `seen`; `R = R'` | `retry_schedule_oscillating_set_bounded` |
-| E1 | `budget_generation` tăng (`set_budget`, thả do bảo trì, `R` về/đi, đổi cỡ) | — | máy không đổi; vòng lặp xin một khung (P2 hoặc P3 xử lý) | `retry_schedule_generation_after_stop` |
+| E1 | `budget_generation` tăng (`set_budget`, thả do bảo trì, `R` về/đi, đổi cỡ) | — | máy không đổi; vòng lặp xin một khung (P2 hoặc P3 xử lý) | `retry_schedule_generation_after_stop`, `retry_schedule_wake_only_after_p3` |
 | E2 | Đồng hồ qua hạn đánh thức mà không có khung (cửa sổ ẩn, vòng lặp bận) | — | không đổi; khung kế gặp P1 hoặc P2 | `retry_schedule_overdue_jump` |
 | E3 | Khung không có kết quả (lỗi validation, khung bỏ trước submit) | — | áp K1–K5 với `R' = R`: khung P1 vẫn tiêu một lượt, nên lỗi lặp lại không sinh lần thử liên tục | `retry_schedule_validation_counts_as_attempt` |
 | E4 | Mất device | — | như K1 (`last` giữ) | `retry_schedule_device_lost_clears` |
 
 Hạn đánh thức báo cho vòng lặp: `min(d, last + T_MIN)`, vế sau chỉ khi `seen ≠ ∅` và `g ≠ gs`.
 
-**Bất biến** (A.8 kiểm sau mỗi sự kiện):
+**Bất biến** (A.8 kiểm sau **mọi** sự kiện: khung, E1, E2, E4):
 1. `n ≤ N_RETRY_MAX`, và `d ≠ None ⇒ n < N_RETRY_MAX`. Không còn `n = 7`: K4 không đổi `n`, `max` với `None` cho `None`,
    nên sau khi hết lượt chỉ (a) (P2) hoặc phần tử mới (K2) gây thử.
 2. `|seen| ≤ SEEN_MAX`; `seen = ∅ ⇒ n = 0 ∧ d = None`.
@@ -719,10 +719,13 @@ Hạn đánh thức báo cho vòng lặp: `min(d, last + T_MIN)`, vế sau chỉ
    kéo dài, khung OOM đầu đưa mọi lớp vào `seen` cùng lúc (một lần K2), nên đúng `N_RETRY_MAX` khung P1 (I-L10).
 6. Mỗi cặp (trạng thái, sự kiện) khớp đúng một dòng của nhóm tương ứng; không có trạng thái ngoài bảng.
 
-**Kiểm (tính, A.8).** 100.000 chuỗi ngẫu nhiên, 20–80 sự kiện mỗi chuỗi (khung với tập ngẫu nhiên trên 4, 8 hoặc 80 danh
-tính, khung không kết quả, `set_budget`, mất device, đồng hồ bước 16/17/33 ms, nhảy tới hạn đánh thức ±1–7 ms, nhảy xa
-tới 30 s, hạn tới mà không có khung): 1.247.927 lần thử (1.171.321 P1, 76.606 P2), 0 vi phạm bất biến 1–6, khoảng giữa
-hai lần thử nhỏ nhất ≥ 500 ms, `|seen|` lớn nhất 64. Cài đặt thứ hai viết theo văn xuôi 3.12 r2 với các sửa tối thiểu
+**Kiểm (tính, A.8; chạy lại ở layerplan-fix4).** 100.000 chuỗi ngẫu nhiên, 20–80 sự kiện mỗi chuỗi (khung với tập ngẫu
+nhiên trên 4, 8 hoặc 80 danh tính, khung không kết quả, `set_budget`, mất device, đồng hồ bước 16/17/33 ms, nhảy tới hạn
+đánh thức ±1–7 ms, nhảy xa tới 30 s, hạn tới mà không có khung): 4.225.638 khung (337.466 không kết quả, E3), 249.885
+E1, 469.344 E2, 49.604 E4; bất biến 1–6 kiểm sau **mọi** sự kiện, 4.994.471 lần kiểm, 0 vi phạm; 1.247.927 lần thử
+(1.171.321 P1, 76.606 P2), khoảng giữa hai lần thử nhỏ nhất ≥ 500 ms, `|seen|` lớn nhất 64. Bản fix3 chỉ kiểm sau khung
+có kết quả (E1, E2, mất device `continue` trước khối `assert`), không đặt lại bộ đếm đợt khi mất device và không kiểm vế
+P2 của bất biến 5 (review r4); số lần thử không đổi vì cùng seed và cùng thứ tự gọi `random`. Cài đặt thứ hai viết theo văn xuôi 3.12 r2 với các sửa tối thiểu
 (danh tính chỉ số, `max(None, x) = None`, khoảng cho (a), chặn `seen`, E3) cho đúng cùng trạng thái sau mọi sự kiện. Văn
 xuôi r2 nguyên văn trên cùng chuỗi (danh tính gồm biên, 30 % chuỗi có lớp di chuyển, `max(None, x) = x`): 1.592 bước có
 trạng thái ngoài bảng (`n > 6`, hoặc `n = 6` mà có hạn), `|seen|` tới 280.
@@ -751,7 +754,15 @@ trạng thái ngoài bảng (`n > 6`, hoặc `n = 6` mà có hạn), `|seen|` t�
   - `retry_schedule_generation_after_stop`: lỗi kéo dài, khung mỗi 10 ms. Sáu khung P1 tới 23.500, `d = None`.
     `set_budget` ở 60.000 ⇒ khung P2 ở 60.000, thất bại (K4): `n == 6`, `d == None`. `set_budget` ở 60.200 ⇒ P3 (chờ),
     khung P2 ở 60.500. Từ 60.510 tới 120.000: 0 khung thử. Đột biến "K4 đặt `d = t + T_MIN` khi `d = None`" (PL-46, văn xuôi
-    r2) biến khung 60.500 thành P1 và cho `n == 7` ⇒ đỏ; đột biến "P2 bỏ khoảng `T_MIN`" (PL-47) thử ở 60.200 ⇒ đỏ.
+    r2) biến khung 60.500 thành P1 và cho `n == 7` ⇒ đỏ; đột biến "P2 bỏ khoảng `T_MIN`" (PL-47) thử ở 60.200 ⇒ đỏ. Test
+    này cấp khung mỗi 10 ms, nên khung 60.500 có sẵn dù hạn đánh thức của P3 bị thiếu (review r4); test dưới kiểm hạn đó.
+  - `retry_schedule_wake_only_after_p3`: lỗi kéo dài; vòng lặp mô phỏng **chỉ** sinh khung ở hạn `wake()` (dòng "Hạn
+    đánh thức" dưới bảng) hoặc khi được xin (E1 xin một khung; ứng dụng chỉ có khung t = 0). `set_budget` ở 60.000 và
+    60.200. Kỳ vọng (tính, A.8 `drive`) khung đúng ở 0; 500; 1.500; 3.500; 7.500; 15.500; 23.500; 60.000 (E1, P2); 60.200
+    (E1, P3); 60.500 (từ hạn `last + T_MIN`, P2), không khung nào khác tới 120.000; lần thử đúng một ở 60.500. Đột biến
+    "hạn đánh thức bỏ vế `last + T_MIN`" (PL-55) không có khung 60.500, lần thử cuối ở 60.000 ⇒ đỏ. Bản headless
+    `retry_headless_wake_after_p3` (b9; `HeadlessRunner` với đồng hồ giả, ứng dụng không xin vẽ sau khung đầu; cách đưa
+    `ManualClock` vào headless chưa kiểm, đọc ở b9): cùng danh sách khung, đếm qua bộ đếm lần submit.
   - `retry_schedule_validation_counts_as_attempt` (E3): A thiếu ở 0; thử ở 500 thất bại; khung P1 ở 1.500 lỗi validation
     (không kết quả) ⇒ `n == 2`, `d == 3.500`; khung thường ở 1.516 không thử.
   - `retry_schedule_device_lost_clears` (E4): A thiếu, thử ở 500 thất bại; mất device ở 800 ⇒ `seen = ∅`, `d = None`;
@@ -893,7 +904,8 @@ khớp ADR 0015 QĐ-15).
 - Đột biến của lịch, đều trong bảng kit 6.5: không thử lại (0 khung, PL-29), thử mỗi khung (PL-30), không dừng sau
   `N_RETRY_MAX` (khung thứ 7 ở 31,5 s, PL-31), khoảng không gấp đôi (mọi lần cách 0,5 s, PL-32), `now == deadline` (PL-33),
   đuổi kịp lịch (PL-34), phần tử mới không đặt lại lịch (PL-35), `seen` = tập trước (PL-41), danh tính gồm biên (PL-44),
-  `seen` không chặn (PL-45), K4 tạo hạn khi `d = None` (PL-46), P2 bỏ khoảng `T_MIN` (PL-47) ⇒ mỗi đột biến làm danh sách
+  `seen` không chặn (PL-45), K4 tạo hạn khi `d = None` (PL-46), P2 bỏ khoảng `T_MIN` (PL-47), hạn đánh thức thiếu vế
+  `last + T_MIN` (PL-55) ⇒ mỗi đột biến làm danh sách
   thời điểm hoặc trạng thái sai ⇒ đỏ.
 
 ## 5. Các bước (PR nhỏ, tuần tự)
@@ -914,7 +926,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8) | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
-| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, tám test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`), `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
+| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
@@ -1101,7 +1113,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 54)
+### 6.5 Kit đột biến (≥ 15; dự kiến 55)
 
 Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
 lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
@@ -1163,6 +1175,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-52 | Mực của lá cắt theo hộp dựng `W` (3.6) | `layer_rebuild_once_on_overflow` (`layer_rebuilds == 0`, mép phải mất) |
 | PL-53 | Dựng lại ghi instance ghép của lớp con với gốc `g` cũ thay `g'` (3.6 (iv)) | `layer_rebuild_keeps_child_target` ca (b) (con lệch 8 px) |
 | PL-54 | `kiểm` dừng sau bước 1, không bỏ `R` (3.8; `pre_ok` của fix3) | `layer_budget_fits_only_after_dropping_retained` (`layers == 0`) |
+| PL-55 | Hạn đánh thức bỏ vế `last + T_MIN` (3.12) | `retry_schedule_wake_only_after_p3`, `retry_headless_wake_after_p3` (không khung 60.500) |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
@@ -1798,9 +1811,13 @@ lệch với văn xuôi r2 nguyên văn (dòng, văn xuôi cũ, bảng): số ca
 
 ### A.8 Bảng R-L: chuỗi sự kiện ngẫu nhiên và các ca cố định (3.12)
 
-`PYTHONIOENCODING=utf-8 python retry.py`, Python 3.10, seed 20261220, khoảng 1 phút. `do_plan`/`do_result` là bảng R-L
-(mỗi bước khẳng định đúng một dòng khớp); `Prose` là cài đặt thứ hai viết theo văn xuôi r2 có sửa tối thiểu, so trạng thái
-sau mỗi sự kiện; `Old` là văn xuôi r2 nguyên văn. Phần cuối in thời điểm cho các test của 3.12 và I-L10:
+`PYTHONIOENCODING=utf-8 python retry.py`, Python 3.10, seed 20261220, khoảng 1 phút (chạy lại ở layerplan-fix4).
+`do_plan`/`do_result` là bảng R-L (mỗi bước khẳng định đúng một dòng khớp); `Prose` là cài đặt thứ hai viết theo văn
+xuôi r2 có sửa tối thiểu, so trạng thái sau mỗi sự kiện; `Old` là văn xuôi r2 nguyên văn. `run_seq` kiểm bất biến 1–6 sau **mọi** sự kiện (khung, E1, E2, E4;
+E3 nằm trong khung) và đặt lại bộ đếm theo đợt ở K1 và E4 (layerplan-fix4: bản fix3 `continue` trước khối `assert` ở E1,
+E2, mất device, chỉ kiểm sau khung, không đặt lại bộ đếm đợt khi mất device, và không kiểm vế P2 của bất biến 5; chú
+thích E3/E4 trong mã bị đảo so với bảng). Phần cuối in thời điểm cho các test của 3.12 và I-L10; `drive` là vòng lặp
+chỉ sinh khung ở hạn `wake()` hoặc khi được xin (E1, khung của ứng dụng), không có khung thường:
 
 ```python
 import random
@@ -1852,7 +1869,7 @@ def wake(s, g):
     if s["seen"] and g != s["gs"] and s["last"] is not None: w.append(s["last"] + TMIN)
     return min(w) if w else None
 # Cài đặt thứ hai: viết lại theo văn xuôi 3.12 r2 (quy tắc 1–4, đoạn "đến hạn (a)"), sửa tối thiểu:
-# danh tính = chỉ số hậu tố, max với None = None, khoảng 0,5 s cho lần thử (a), seen chặn 64, khung không kết quả = R.
+# danh tính = LayerOrdinal (3.12), max với None = None, khoảng 0,5 s cho lần thử (a), seen chặn 64, khung không kết quả = R.
 class Prose:
     def __init__(self): self.n, self.d, self.seen, self.gs, self.last, self.R = 0, None, set(), 0, None, set()
     def frame(self, t, g, Rn):
@@ -1894,45 +1911,59 @@ class Old:
         if gen: self.d = t + TMIN if self.d is None else max(self.d, t + TMIN)
 def run_seq(rng, L):
     s, p, o, g, t = fresh(), Prose(), Old(), 0, 0
-    stats = dict(att=0, dl=0, gen=0, resets=0, gch=0, viol=0, old_out=0, maxseen=0, old_seen=0)
-    last_att, ids_pool, epi_dl, epi_res = None, rng.choice([4, 8, 80]), 0, 0
+    stats = dict(att=0, dl=0, gen=0, resets=0, gch=0, viol=0, old_out=0, maxseen=0, old_seen=0,
+                 checks=0, ev_e1=0, ev_e2=0, ev_e3=0, ev_e4=0, frames=0)
+    last_att, ids_pool, t_frame = None, rng.choice([4, 8, 80]), None
+    ep = dict(dl=0, res=0, p2=0, gch=0)          # bộ đếm theo đợt (bất biến 5): đặt lại ở K1 và E4
     moving = rng.random() < 0.3
+    def check():                                  # bất biến 1-5, chạy sau MỌI sự kiện (6: assert trong do_plan/do_result)
+        stats["checks"] += 1
+        assert s["n"] <= N and (s["d"] is None or s["n"] < N), s
+        assert len(s["seen"]) <= SEEN_MAX
+        assert s["seen"] or (s["n"] == 0 and s["d"] is None), s
+        assert s["d"] is None or t_frame is None or s["d"] > t_frame, (s, t_frame)
+        assert s["d"] is None or s["last"] is None or s["d"] >= s["last"] + TMIN, s
+        assert ep["res"] <= SEEN_MAX and ep["dl"] <= (N + 1) * ep["res"] + N, ep
+        assert ep["p2"] <= ep["gch"], ep
+        assert state_of(p) == tup(s), (state_of(p), tup(s))
     for step in range(L):
         r = rng.random()
-        if r < 0.05: g += 1; stats["gch"] += 1; continue                    # E1 set_budget
-        if r < 0.06: s = dict(fresh(g), last=s["last"]); p.lost(g); o.__init__(); o.gs = g; continue  # E3 mất device
+        if r < 0.05:                                                           # E1 set_budget
+            g += 1; stats["gch"] += 1; stats["ev_e1"] += 1
+            if s["seen"]: ep["gch"] += 1
+            check(); continue
+        if r < 0.06:                                                           # E4 mất device
+            s = dict(fresh(g), last=s["last"]); p.lost(g); o.__init__(); o.gs = g
+            for k in ep: ep[k] = 0
+            stats["ev_e4"] += 1; check(); continue
         w = wake(s, g)
         jump = rng.random()
         if w is not None and jump < 0.3: t = max(t, w + rng.choice([-1, 0, 0, 1, 7]))
         elif jump < 0.8: t += rng.choice([16, 17, 33])
         else: t += rng.choice([1, 250, 499, 500, 5000, 30000])
-        if rng.random() < 0.1: continue                                       # E2 hạn tới, không khung
+        if rng.random() < 0.1: stats["ev_e2"] += 1; check(); continue        # E2 đồng hồ tiến, không khung
+        stats["frames"] += 1
         s2, kind, prow = do_plan(s, t, g)
         if kind != "thường":
             stats["att"] += 1; stats["dl" if kind == "hạn" else "gen"] += 1
-            if kind == "hạn": epi_dl += 1
+            if kind == "hạn": ep["dl"] += 1
+            else: ep["p2"] += 1
             if last_att is not None and t - last_att < TMIN: stats["viol"] += 1
             last_att = t
         q = rng.random()
-        if q < 0.08: Rn = None                                                # E4 khung không có kết quả
+        if q < 0.08: Rn = None; stats["ev_e3"] += 1                         # E3 khung không có kết quả
         elif q < 0.3: Rn = frozenset()
         elif q < 0.6 and s["R"]: Rn = s["R"]
         else: Rn = frozenset(rng.sample(range(ids_pool), rng.randint(1, min(ids_pool, 12))))
         Rv = s2["R"] if Rn is None else Rn
         s3, krow = do_result(s2, t, g, kind, Rv)
-        if krow == "K2": stats["resets"] += 1; epi_res += 1
-        if krow == "K1": epi_dl, epi_res = 0, 0
-        # bất biến
-        assert s3["n"] <= N and (s3["d"] is None or s3["n"] < N), s3
-        assert len(s3["seen"]) <= SEEN_MAX
-        assert s3["seen"] or (s3["n"] == 0 and s3["d"] is None)
-        assert s3["d"] is None or s3["d"] > t
-        assert s3["d"] is None or s3["last"] is None or s3["d"] >= s3["last"] + TMIN
-        assert epi_res <= SEEN_MAX and epi_dl <= (N + 1) * epi_res + N, (epi_dl, epi_res)
-        s = s3
+        if krow == "K2": stats["resets"] += 1; ep["res"] += 1
+        if krow == "K1":
+            for k in ep: ep[k] = 0
+        s, t_frame = s3, t
         stats["maxseen"] = max(stats["maxseen"], len(s["seen"]))
         p.frame(t, g, None if Rn is None else set(Rn))
-        assert state_of(p) == tup(s), (state_of(p), tup(s))
+        check()
         # bản cũ: danh tính gồm biên; lớp di chuyển ⇒ biên mới mỗi khung
         Ro = set() if Rv == frozenset() else {(i, (t if moving else 0)) for i in Rv}
         o.frame(t, g, Ro)
@@ -1943,7 +1974,9 @@ rng = random.Random(20261220); S = 100000; agg = {}
 for i in range(S):
     st = run_seq(rng, rng.randint(20, 80))
     for k, v in st.items(): agg[k] = max(agg.get(k, 0), v) if k in ("maxseen", "old_seen") else agg.get(k, 0) + v
-print("chuỗi", S, "; tổng lần thử", agg["att"], "(hạn", agg["dl"], ", (a)", agg["gen"], "); vi phạm khoảng 0,5 s:", agg["viol"],
+print("chuỗi", S, "; khung", agg["frames"], "; E1", agg["ev_e1"], "E2", agg["ev_e2"], "E3", agg["ev_e3"], "E4", agg["ev_e4"],
+      "; lần kiểm bất biến", agg["checks"], "; vi phạm bất biến 1-6: 0 (assert)")
+print("tổng lần thử", agg["att"], "(hạn", agg["dl"], ", (a)", agg["gen"], "); vi phạm khoảng 0,5 s:", agg["viol"],
       "; |seen| lớn nhất", agg["maxseen"], "; lệch cài đặt thứ hai: 0 (assert)")
 print("văn xuôi r2 nguyên văn: số bước có trạng thái ngoài bảng (n > 6 hoặc n = 6 có hạn):", agg["old_out"],
       "; |seen| lớn nhất", agg["old_seen"])
@@ -1977,7 +2010,7 @@ ev = [("f", t, A) for t in range(0, 60000, 10)] + [("budget", 0, None), ("f", 60
      [("f", t, A) for t in range(60010, 60200, 10)] + [("budget", 0, None)] + [("f", t, A) for t in range(60200, 120001, 10)]
 out, s = scenario(ev)
 print("sau khi hết lượt + set_budget 60.000, 60.200:", out, "; n", s["n"], "d", s["d"])
-# Lớp di chuyển (danh tính chỉ số 0 không đổi), khung 16 ms
+# Lớp di chuyển (danh tính 0 không đổi), khung 16 ms
 out, s = scenario([("f", t, A) for t in range(0, 60001, 16)])
 print("lớp di chuyển 16 ms:", [t for t, _ in out], "; |seen|", len(s["seen"]))
 # seen bị chặn: khung k có tập {0..k}, 16 ms, 60 s
@@ -2003,12 +2036,33 @@ print("oscillating_set_bounded:", out)
 # Khung không có kết quả (validation) ở lần thử thứ 2
 out, s = scenario([("f", 0, A), ("f", 500, A), ("f", 1500, None), ("f", 1516, A), ("f", 3500, A)])
 print("validation ở lần thử:", out, "; n", s["n"], "d", s["d"])
+# Vòng lặp chỉ sinh khung từ hạn đánh thức (`wake`) hoặc khi được xin (E1, khung của ứng dụng): không có khung thường.
+def drive(app, budgets, t_end, wake_fn=wake):
+    s, g, frames, att, t = fresh(), 0, [], [], 0
+    app, budgets, req = dict(app), sorted(budgets), set()
+    while True:
+        w = wake_fn(s, g)
+        cand = [x for x in list(app) + budgets + list(req) if x >= t] + ([max(w, t)] if w is not None else [])
+        if not cand or min(cand) > t_end: break
+        t = min(cand)
+        if t in budgets: budgets.remove(t); g += 1; req.add(t); continue     # E1: vòng lặp xin một khung
+        req.discard(t); Rn = app.pop(t, A)                                  # lỗi kéo dài: tập {A}
+        s2, kind, row = do_plan(s, t, g); frames.append(t)
+        if kind != "thường": att.append((t, row))
+        s, _ = do_result(s2, t, g, kind, frozenset(Rn)); t += 1
+    return frames, att, s
+def wake_no_tmin(s, g): return s["d"]                     # đột biến PL-55: hạn đánh thức bỏ vế last + T_MIN
+fr, at, s = drive({0: A}, [60000, 60200], 120000)
+print("chỉ khung từ wake: khung", fr, "; lần thử", at, "; n", s["n"], "d", s["d"])
+fr, at, s = drive({0: A}, [60000, 60200], 120000, wake_no_tmin)
+print("đột biến PL-55: khung", fr, "; lần thử", [t for t, _ in at])
 ```
 
 Kết quả:
 
 ```
-chuỗi 100000 ; tổng lần thử 1247927 (hạn 1171321 , (a) 76606 ); vi phạm khoảng 0,5 s: 0 ; |seen| lớn nhất 64 ; lệch cài đặt thứ hai: 0 (assert)
+chuỗi 100000 ; khung 4225638 ; E1 249885 E2 469344 E3 337466 E4 49604 ; lần kiểm bất biến 4994471 ; vi phạm bất biến 1-6: 0 (assert)
+tổng lần thử 1247927 (hạn 1171321 , (a) 76606 ); vi phạm khoảng 0,5 s: 0 ; |seen| lớn nhất 64 ; lệch cài đặt thứ hai: 0 (assert)
 văn xuôi r2 nguyên văn: số bước có trạng thái ngoài bảng (n > 6 hoặc n = 6 có hạn): 1592 ; |seen| lớn nhất 280
 nhảy đúng hạn: [500, 1500, 3500, 7500, 15500, 23500]
 bước 10 ms: [500, 1500, 3500, 7500, 15500, 23500]
@@ -2021,6 +2075,8 @@ two_elements_staggered: [500, 1500, 2500]
 new_element_after_stop: [500, 1500, 3500, 7500, 15500, 23500, 30500] d 31500
 oscillating_set_bounded: [500, 1000, 2000, 4000, 8000, 16000, 24000]
 validation ở lần thử: [(500, 'hạn'), (1500, 'hạn'), (3500, 'hạn')] ; n 3 d 7500
+chỉ khung từ wake: khung [0, 500, 1500, 3500, 7500, 15500, 23500, 60000, 60200, 60500] ; lần thử [(500, 'P1'), (1500, 'P1'), (3500, 'P1'), (7500, 'P1'), (15500, 'P1'), (23500, 'P1'), (60000, 'P2'), (60500, 'P2')] ; n 6 d None
+đột biến PL-55: khung [0, 500, 1500, 3500, 7500, 15500, 23500, 60000, 60200] ; lần thử [500, 1500, 3500, 7500, 15500, 23500, 60000]
 ```
 
 ### A.9 Pixel của golden `layer_shape_*` (6.2)
