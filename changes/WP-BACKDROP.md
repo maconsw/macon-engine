@@ -59,11 +59,11 @@ số đo GPU. Không chạy cargo nào cho kế hoạch này.
 
 | # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
 |---|---|---|---|
-| C-K1 | ADR 0019 QĐ-5 (`0019:187`): "Đọc gốc không phải `R`: kế hoạch pass chép vùng thu sang target tạm trước khi lấy mẫu (`PassWork::Copy` … vì không pass nào vừa đọc vừa ghi cùng target)"; QĐ-3 (`0019:140`): gốc không phải `R` dùng bản chép vùng thu làm `B̂` | Lý do của chép là K3 (`gpu/plan.rs:616-625`): pass ghi gốc không được đọc gốc. Thiết kế 3.4 **cắt** pass của gốc tại mỗi backdrop, nên pass `Down` (hoặc `H` khi `d = 1`) đọc gốc khi không pass nào đang ghi nó: K3 không vi phạm, ở mọi loại gốc. Chép vùng thu độ phân giải đầy đủ tốn `4·|A|` byte (S-BD4 1080p: 3.599.360 B mỗi bảng, A.1) mà không cần | Q-K7: mọi gốc đọc trực tiếp ở pass đầu của chuỗi mờ; `B̂` luôn là bản chép **hộp hình** (như nhánh gốc `R` của ADR). Chữ QĐ-5/QĐ-3 làm rõ ở PR tài liệu riêng (N-K9) |
+| C-K1 | ADR 0019 QĐ-5 (`0019:187`): "Đọc gốc không phải `R`: kế hoạch pass chép vùng thu sang target tạm trước khi lấy mẫu (`PassWork::Copy` … vì không pass nào vừa đọc vừa ghi cùng target)"; QĐ-3 (`0019:140`): gốc không phải `R` dùng bản chép vùng thu làm `B̂` | Lý do của chép là K3 (`gpu/plan.rs:616-625`): pass ghi gốc không được đọc gốc. Thiết kế 3.4 **cắt** pass của gốc tại mỗi backdrop, nên pass `Down` (hoặc `H` khi `d = 1`) đọc gốc khi không pass nào đang ghi nó: K3 không vi phạm, ở mọi loại gốc. Chép vùng thu độ phân giải đầy đủ tốn `4·|A|` byte (S-BD4 1080p: 3.599.360 B mỗi bảng, A.1) mà không cần | Q-K7: mọi gốc đọc trực tiếp ở pass đầu của chuỗi mờ; `B̂` luôn là bản chép **hộp hình** (như nhánh gốc `R` của ADR). Chữ QĐ-5/QĐ-3 làm rõ ở PR tài liệu riêng (NK-9) |
 | C-K2 | `ENGINE-FX-PLAN.md:151`: "chép vùng thu (bounds + 3σ, kẹp vào khung) từ `R` → downsample → blur → `Composite`" | Như C-K1 cho gốc `R`; `3σ` khác `reach` của WP-BLUR (`8·⌈σ_px/2⌉ + 11`, WP-BLUR 3.3) | Theo 3.3, 3.4 |
 | C-K3 | `ENGINE-FX-PLAN.md:151`, ADR 0019 mục 6 (`0019:676`): bộ nhớ "tạm ≤ 2 MiB (1080p, `d = 4`) ngoài `R`" cho 4 bảng 25 % màn hình, σ 24 px; ADR sửa 6 thêm `B̂` 1,98 MiB mỗi bảng | Mô hình (A.1): target mờ của 4 bảng 1.799.680 B (1,72 MiB, đạt 2 MiB); thêm `B̂` 4 × 2.073.600 B ⇒ tổng 10.094.080 B (9,63 MiB). Không dùng lại target giữa bảng (C-B8, K12) nên đỉnh cấp phát là tổng, không phải "thêm một bản" | Q-K10: tiêu chí bộ nhớ = byte theo mô hình P-K (3.5), như Q-B11; số ADR ghi để so (7.1) |
 | C-K4 | ADR 0019 mục 6 (`0019:676`): ms backdrop "soạn trước sửa 6: chưa gồm pass chép `B̂`" | Số ms đăng ký phải nói có gồm `B̂` không | N-K1 giữ ≤ 1,5 / ≤ 2,5 ms và **gồm** mọi pass (chép `B̂`, đoạn cắt của gốc); trượt thì báo, chủ dự án quyết (7.1) |
-| C-K5 | ADR 0019 QĐ-5 (`0019:190`): `MAX_BACKDROPS` "đếm mọi backdrop chạy thật"; "Backdrop thứ 9 trở đi theo thứ tự vẽ dùng phương án lùi" | "Chạy thật" chỉ biết sau thang ngân sách, mà thang chạy theo thứ tự hậu tố (con trước cha, WP-LAYER 3.5), khác thứ tự vẽ. Xếp hạng sau ngân sách làm tập bị lùi phụ thuộc ngân sách và thứ tự pass | Q-K5: hạng theo thứ tự **tiền tố** của display list, đếm backdrop **đủ điều kiện** (không bị cull, gốc có target) **trước** thang ngân sách; 8 hạng đầu được thử, từ hạng 9 lùi. Backdrop hạng ≤ 8 lùi vì ngân sách không nhường chỗ cho hạng 9 (3.8) |
+| C-K5 | ADR 0019 QĐ-5 (`0019:190`): `MAX_BACKDROPS` "đếm mọi backdrop chạy thật"; "Backdrop thứ 9 trở đi theo thứ tự vẽ dùng phương án lùi" | "Chạy thật" chỉ biết sau thang ngân sách, mà thang chạy theo thứ tự hậu tố (con trước cha, WP-LAYER 3.5), khác thứ tự vẽ. Xếp hạng sau ngân sách làm tập bị lùi phụ thuộc ngân sách và thứ tự pass | Q-K5: hạng theo thứ tự **tiền tố** của display list, đếm backdrop **đủ điều kiện** (không bị cull, gốc có target) **trước** thang ngân sách; 8 hạng đầu được thử, từ hạng 9 lùi. Backdrop hạng ≤ 8 lùi vì ngân sách không nhường chỗ cho hạng 9 (3.3) |
 | C-K6 | ADR 0019 4.4: `BackdropFilter` có trường công khai `noise`, `highlight`; "viền sáng trong" **không** có công thức trong ADR | Công khai `BackdropFilter` trước khi vẽ được `noise`/`highlight` là hứa thứ chưa vẽ (ADR mục 9, `0019:855`); công thức `highlight` là thẩm mỹ, cần chủ dự án (M-V3) | Q-K1: `bk*` giữ mọi thứ `pub(crate)`; công khai một đợt ở WP-GLASS (`gl6`) khi `noise`, `highlight`, `glass` vẽ được |
 | C-K7 | `ENGINE-FX-PLAN.md:150` WP-SCENE riêng ("`SceneTarget` … chép/blit sang swapchain … RTX + cửa sổ") | Phần máy trạng thái đã có: `R` là ô của `TargetPool` (`TargetKind::Scene`, `gpu/targets/book.rs:186`), quy tắc `wanted` có nhánh pass đọc cảnh (`gpu/retained/policy.rs:341-344`), `select` ép toàn khung và không đi D theo chuỗi khi có backdrop (`:438-466`). Còn thiếu: (a) đầu vào `scene_reads` luôn `false` (`gpu/retained.rs:251-253`); (b) cửa sổ không có `R`: `Gpu::draw` truyền `output = None` ⇒ luôn D (`gpu/draw.rs:527-531`); (c) offscreen chỉ thêm `COPY_DST` khi cờ retained bật (`offscreen.rs:729-734`) | Q-K9: (a), (c) làm ở `bk5` (offscreen, headless); (b) là WP-SCENE còn lại (cửa sổ), điều kiện của bước công khai (WP-GLASS `gl6`), không chặn `bk*` |
 | C-K8 | `gpu/plan.rs:676-684` K13: pass vẽ vào attachment nhiều mẫu phải `Clear`, `Discard`, resolve; ADR 0015 QĐ-10: attachment dùng `TRANSIENT_ATTACHMENT` khi có | Cắt pass của gốc 4 mẫu (`Msaa::X4`, hoặc `Auto` khi gốc có path) tại backdrop cần đoạn sau `Load` attachment của đoạn trước: trái K13 và trái `TRANSIENT` | Q-K8 (a): attachment của pass bị cắt không `TRANSIENT`, `Store` giữa các đoạn, `Load` ở đoạn sau; K13 thêm ngoại lệ "đoạn tiếp nối" (3.4). Dò ở `bk0` (D-5) |
@@ -398,7 +398,7 @@ mô hình độc lập 6.2 (d)). `B̂` không giảm theo `k` (3.5): nếu bư�
 - `select` giữ nguyên (`gpu/retained/policy.rs:438-466`): khung có backdrop và `a > 0` đi F; `a = 0` đi C khi cờ bật và
   `R` Hợp lệ; không đi D theo chuỗi damage lớn.
 - **Offscreen:** đích có `COPY_DST` khi cờ retained bật **hoặc** `list.backdrop_count() > 0` (C-K19). Đích không có
-  `SAMPLED`, nên backdrop không đọc đích thẳng (dùng `R`); bỏ `R` cho offscreen là nợ N-K5.
+  `SAMPLED`, nên backdrop không đọc đích thẳng (dùng `R`); bỏ `R` cho offscreen là nợ NK-5.
 - **Cửa sổ:** `Gpu::draw` không có `output` ⇒ luôn D ⇒ mọi backdrop cấp cao nhất lùi F1 tới khi WP-SCENE cho cửa sổ có `R`
   (C-K7, Q-K9). Backdrop lồng trong lớp vẫn chạy ở cửa sổ.
 - **`K_SCENE`:** `R` còn được muốn 60 khung sau khung có backdrop (đã có); `R` khi đó là Cũ/Hợp lệ theo máy trạng thái.
@@ -441,7 +441,7 @@ mô hình độc lập 6.2 (d)). `B̂` không giảm theo `k` (3.5): nếu bư�
 - Offscreen/headless: hạ/lùi ⇒ `Ok`; OOM thật ⇒ `Err(Error::Budget)` (X15 (c)); `R` theo 3.9.
 - **Web:** mọi bước là lệnh GPU trong cùng encoder, **không đọc về CPU**, không chờ đồng bộ (ADR 0018 QĐ-9: kết quả lỗi tới
   bất đồng bộ, X15 (d) sau E-W1b). `copy_texture_to_texture`, `textureLoad`, `COPY_SRC` trên render target đều thuộc
-  WebGPU Core (chưa kiểm trên trình duyệt, ĐO-K2). Không `Instant::now`, `std::thread`, `pollster`; hạn thử lại qua
+  WebGPU Core (chưa kiểm trên trình duyệt, ĐO-K1). Không `Instant::now`, `std::thread`, `pollster`; hạn thử lại qua
   `crate::time`. Giới hạn hiệu lực `Limits::default()` (WP-BLUR 3.12): `max_texture_dimension_2d` 8.192 ⇒ `A` vượt cạnh ⇒
   `TooLarge` ⇒ lùi F3 (σ 256 px: `A` rộng hơn `Ŝ` 2 · (1.035 + 7) px). `R` trên web (canvas cần `COPY_DST`) là việc của
   E-W1b/WP-SCENE, chưa kiểm.
@@ -480,8 +480,8 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk2** | API `pub(crate)` (3.1): `Effect::Backdrop`, `BackdropFilter`, `kind()`, kẹp, kiểm màu, ép alpha `fallback`, `effective_fallback`, `MAX_BACKDROPS`, `MAX_BACKDROP_GAIN`, `DisplayList::backdrop_count` | `backdrop_ctor_clamps` (X1 phần backdrop, Q-K3), `backdrop_fallback_state` (X1 (i)–(iv) và ba đột biến của X1), `with_effects_backdrop_errors` (X2: hai `Backdrop`; `Backdrop` không hình), `with_effects_rejects_non_finite_backdrop_color` (Q-K2: 4 kênh `tint` × NaN/`±∞`, 3 kênh RGB `fallback` × NaN/`±∞` ⇒ `Err`; alpha `fallback` NaN ⇒ `Ok`, lưu 1), `with_effects_forces_fallback_alpha`, `backdrop_count_tracks_push_and_limit` | `bl3` | S |
 | **bk3** | Hàm thuần `gpu/backdrop_plan.rs` (3.3, 3.5, 3.7, 3.8): `Ŝ`, `A`, `G_P`, `read_box`, hạng, byte P-K, D-K, H-K; lượt biên thấy `Ŝ` của lớp con backdrop | `backdrop_capture_region_cases` (A.1), `backdrop_bytes_fixed` (A.1, A.3), `backdrop_rank_preorder`, `backdrop_decision_table_exhaustive`, `backdrop_ladder_matches_enumeration` (A.3, ≥ 20.000 ca), `content_bounds_includes_backdrop_shape`, `backdrop_plan_matches_model` (10.000 ca CPU, so 6.2 (d)) | `bl4`, `L-b3` | M |
 | **bk4** | Kế hoạch khung: `Draw { layer, batches }` (cắt đoạn), `Copy { src, rect, dst_origin }` và K8 hai hộp, encode chép theo hộp, ngoại lệ K13 `continuation`, `PassGroup::Backdrop`, `COPY_SRC` cho `TargetDesc::viewport` (D-4), mô tả `B̂` | `plan_split_segments_valid`, `plan_copy_dst_origin_k8`, `plan_k13_continuation_only_flagged`, `plan_single_segment_matches_old` (I-K1 trên kế hoạch), `copy_subrect_matches_cpu` (GPU, nhỏ), `backdrop_nested_reads_parent_not_r` (I-K14, kế hoạch) | bk3, `L-b4` | M |
-| **bk5** | `R` và lùi: `scene_reads`, `Retained::ensure_for_scene_reads`, không bỏ `R` trong khung có `scene_reads` (Q-K14), `COPY_DST` offscreen (C-K19), hạng, `gpu/backdrop.wgsl` biến thể `fs_backdrop_solid`, F1, F2, F4, F6 | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame`, `backdrop_root_no_r_falls_back`, `backdrop_rank_ninth_falls_back` (mọi backdrop lùi đặc trong ca này: kiểm hạng và `backdrop_rank_skipped`), `backdrop_fallback_alpha_forced` (X4 F6), `backdrop_layer_fallback_counts` (F4), `offscreen_backdrop_without_retained_flag` | bk4, `L-b5`, `L-b7` | M |
-| **bk6** | Backdrop chạy ở gốc `R`, tấm trơn (`C' = 0`): pass 2–4 của 3.4, cờ đọc gốc trong `effect.wgsl`, `fs_backdrop`, bão hoà/độ sáng/`tint` | G-K2 `backdrop_gpu_in_interval_*` (6.1), ĐO-K4 báo số, `backdrop_identity_keeps_pixels` (X19 (c) gốc `R`), `backdrop_edge_clamp_at_destination`, `backdrop_static_background_panel_moves` (I-K5), `backdrop_clip_cut_matches_unclipped` (I-K4), `backdrop_over_backdrop_sees_lower`, `backdrop_passes_counted`, `backdrop_sigma_zero_reads_bhat`, `backdrop_large_sigma_scale2` (X13 phần backdrop), `backdrop_uniform_size_matches_wgsl` | bk5, `bl5` | M |
+| **bk5** | `R` và lùi: `scene_reads`, `Retained::ensure_for_scene_reads`, không bỏ `R` trong khung có `scene_reads` (Q-K14), `COPY_DST` offscreen (C-K19), hạng, `gpu/backdrop.wgsl` biến thể `fs_backdrop_solid`, F1, F2, F4, F6 | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame`, `backdrop_root_no_r_falls_back`, `backdrop_rank_ninth_falls_back` (trước `bk6` chưa có đường chạy: backdrop đủ hạng cũng vẽ bằng `fs_backdrop_solid`, nội bộ; test chỉ kiểm hạng, `backdrop_rank_skipped == 1` và ảnh lùi của hạng 9), `backdrop_fallback_alpha_forced` (X4 F6), `backdrop_layer_fallback_counts` (F4), `offscreen_backdrop_without_retained_flag` | bk4, `L-b5`, `L-b7` | M |
+| **bk6** | Backdrop chạy ở gốc `R`, tấm trơn (`C' = 0`): pass 2–4 của 3.4, cờ đọc gốc trong `effect.wgsl`, `fs_backdrop`, bão hoà/độ sáng/`tint` | G-K2 `backdrop_gpu_in_interval_*` (6.1), ĐO-K3 báo số, `backdrop_identity_keeps_pixels` (X19 (c) gốc `R`), `backdrop_edge_clamp_at_destination`, `backdrop_static_background_panel_moves` (I-K5), `backdrop_clip_cut_matches_unclipped` (I-K4), `backdrop_over_backdrop_sees_lower`, `backdrop_passes_counted`, `backdrop_sigma_zero_reads_bhat`, `backdrop_large_sigma_scale2` (X13 phần backdrop), `backdrop_uniform_size_matches_wgsl` | bk5, `bl5` | M |
 | **bk7** | Lớp backdrop có nội dung: `C'` từ WP-LAYER/WP-BLUR, nhân `M` khi `E* = ∅`, dải tràn, `opacity` | `backdrop_with_content_in_interval`, `backdrop_content_mask_when_no_filter`, `backdrop_spill_strips_outside_shape`, `backdrop_opacity_half`, X12 (a) `backdrop_content_blur_does_not_blur_backdrop`, X12 (b) `backdrop_x12_formula`, X12 (d) `backdrop_dropshadow_over_backdrop`, `backdrop_x12_counts` (X12: `targets_created`, `effect_passes` chính xác) | bk6, `bl6` | M |
 | **bk8** | Gốc lớp và viewport, lồng, MSAA cắt pass (Q-K8), F5 | X6 `backdrop_root_semantics_x6` (năm ca của X6), X19 (c) `backdrop_identity_nested_keeps_pixels`, `backdrop_in_viewport`, `backdrop_nested_root_outside_content_transparent` (`read_P` trả 0 trong `G_P` ngoài `T_P`), `backdrop_split_msaa_path_behind`, `backdrop_parent_fallback_child_solid` (F5) | bk7, `L-b6`, `bl8` | M |
 | **bk9** | Thang H-K trong khung, móc `DENY_BACKDROP_BYTES`, `FORCE_BACKDROP_SOLID`, X13, X7 | `backdrop_ladder_fixed_budgets` (3.8), `backdrop_ladder_real_budget`, `backdrop_ladder_drops_backdrop_before_content`, `backdrop_capture_stable_across_levels` (I-K6), `backdrop_x13_forced_short_falls_back` (σ 128 px ép thiếu ⇒ lùi ngay), `frame_stats_nine_backdrops` (X7: 9 backdrop chạy được ⇒ `backdrops == 8`, `effects_skipped == 1`) | bk8, `bl7` | M |
@@ -513,7 +513,7 @@ Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bướ
 | `bl1` | `bk1` (phần lý tưởng `f64` làm được trước, không cần `bl1`) |
 | `bl3` | `bk2` |
 | `bl4` | `bk3` |
-| — (chỉ bk3) | `bk4` |
+| (`L-b4` đã cần từ `bk0`) | `bk4` |
 | `L-b5`, `L-b7` | `bk5` |
 | `bl5` | `bk6` |
 | `bl6` | `bk7` |
@@ -544,7 +544,7 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
 | **G-K2** | Ảnh GPU (llvmpipe), ảnh cuối sau ghép | Mọi pixel-kênh trong `[lo − 1, hi + 1]` của mô hình khoảng 8 bit (mỗi lần ghi target 8 bit: `R`/gốc, `Down`, `H`, `V`, ghép; lọc màu, `tint`, công thức tính bằng **số học khoảng**: hệ số âm của ma trận bão hoà đổi đầu mút, phép chia bỏ nhân alpha lấy khoảng thương) | `bk6`, `bk7`, `bk8`, `bk12`, GPU |
 | **G-K3** | Phần lọc màu và công thức (bước 4–7 của 3.6) của tham chiếu CPU so ca tính tay | Đúng tới `1e-9` (A.4) | `bk1`, CPU |
 | **G-K4** | Ảnh thuật toán `f64` lượng tử của mỗi cảnh golden | sha256 ghim; đổi ⇒ PM duyệt ảnh ghi ra `target/` (không commit PNG, Q-B5) | `bk1` |
-| **ĐO-K4** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã) mỗi cảnh; không cổng | `bk6`–`bk8`, PR |
+| **ĐO-K3** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã) mỗi cảnh; không cổng | `bk6`–`bk8`, PR |
 
 - **Vì sao G-K1 đặt ở `N_blur`, không ở ảnh cuối.** Ma trận bão hoà `s = 1,8` có hàng `(1,63, −0,57, −0,06)` (tính từ
   `ℓ`): sai số tuyến tính của `N_blur` khuếch đại tới tổng trị tuyệt đối hệ số (≈ 2,26 lần) trước khi kẹp. Q4 là tiêu chí
@@ -634,7 +634,7 @@ RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adap
 3. ĐO-OOM có số cho backdrop hoặc ghi "không tạo được OOM thật" (không coi là đạt, PM quyết; `α` 0,75 vẫn tạm, #114).
 4. N-K2, N-K3 (tất định) bằng mô hình; N-K4, N-K8 có kết luận trên home1; N-K1 có kết luận trên RTX hoặc "CHƯA ĐỦ DỮ LIỆU"
    kèm #116.
-5. ĐO-K4 có bảng số; PM quyết có mở bằng chứng (1) của Q10 không (cảnh (b) gradient tối với `s = 1,8`).
+5. ĐO-K3 có bảng số; PM quyết có mở bằng chứng (1) của Q10 không (cảnh (b) gradient tối với `s = 1,8`).
 
 ## 7. Ngân sách hiệu năng và bộ nhớ (đăng ký trước khi đo)
 
@@ -651,15 +651,15 @@ RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adap
 | N-K7 | Thêm so với S-BD4 khi σ ≤ 8 px (`d = 1`): S-BD4σ4 | Byte 27.955.200 B (26,66 MiB), đọc 166.348.800 (gấp 4,6 lần σ 24 px): chỉ báo; σ nhỏ trên bảng lớn là ca đắt nhất (R-K2) | tính, A.1 | RTX |
 | N-K8 | Thời gian thêm vào `cargo test --workspace` (llvmpipe home1) | Báo mỗi bước GPU; PM chốt trần sau `bk7` | — | home1 |
 | ĐO-OOM | Hạ `B_eff` sau OOM thật có lớp backdrop, `α` ∈ {0,5; 0,75; 0,9} | Bảng số theo ADR 8.1 (X18 ca backdrop); `α` 0,75 tạm tới lúc chủ dự án chốt (Q-B7, #114) | — | RTX, chưa đo: cần RTX (#114) |
-| ĐO-K2 | WebGPU: `copy_texture_to_texture` hộp con `Rgba8UnormSrgb`/`Bgra8UnormSrgb`, `COPY_SRC` trên render target, canvas có `COPY_DST` | Bảng có/không theo trình duyệt | — | sau E-W1b |
-| ĐO-K3 | Chi phí băng thông của attachment 4 mẫu `Store`/`Load` qua đoạn (Q-K8) | ms S-BD4 với `Msaa::X4` trừ `Msaa::Off`, so cùng hiệu của S-BD4-0 | — | RTX |
-| ĐO-K4 | Ảnh GPU so lý tưởng (6.1) | Bảng số | — | home1 |
-| ĐO-K5 | Dải màu ở cảnh gradient tối `s = 1,8` | Ảnh cho PM/chủ dự án xem (bằng chứng (1) của Q10) | — | home1 + người xem |
+| ĐO-K1 | WebGPU: `copy_texture_to_texture` hộp con `Rgba8UnormSrgb`/`Bgra8UnormSrgb`, `COPY_SRC` trên render target, canvas có `COPY_DST` | Bảng có/không theo trình duyệt | — | sau E-W1b |
+| ĐO-K2 | Chi phí băng thông của attachment 4 mẫu `Store`/`Load` qua đoạn (Q-K8) | ms S-BD4 với `Msaa::X4` trừ `Msaa::Off`, so cùng hiệu của S-BD4-0 | — | RTX |
+| ĐO-K3 | Ảnh GPU so lý tưởng (6.1) | Bảng số | — | home1 |
+| ĐO-K4 | Dải màu ở cảnh gradient tối `s = 1,8` | Ảnh cho PM/chủ dự án xem (bằng chứng (1) của Q10) | — | home1 + người xem |
 
 - **So với ADR mục 6** (C-K3): "tạm ≤ 2 MiB ngoài `R`" chỉ đúng cho target mờ (S-BD4 1080p 1.799.680 B); `B̂` (bắt buộc
   từ sửa 6) thêm 8.294.400 B. ADR viết "FramePlan dùng lại giữa các bảng thì đỉnh thêm một bản": V1 không dùng lại
   (C-K18, #174), nên là bốn bản.
-- **`B̂` chiếm phần lớn byte và không hạ được** (3.5): S-BD4 1080p 82 % ở `k = 0`, 95 % ở `k = 1`. Nợ N-K2: dùng chung
+- **`B̂` chiếm phần lớn byte và không hạ được** (3.5): S-BD4 1080p 82 % ở `k = 0`, 95 % ở `k = 1`. Nợ NK-2: dùng chung
   `B̂` giữa các bảng (khoảng sống rời, cùng cỡ) giảm về một bản.
 - Số trên llvmpipe không phải ms GPU thật; N-K1 không nghiệm thu trên home1.
 
@@ -696,13 +696,13 @@ RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adap
 |---|---|---|
 | R-K1 | WP-LAYER/WP-BLUR đổi tên, móc, bố trí U-B khi cài (C-K23) | `bk0` D-6 và đầu mỗi bước đối chiếu; sửa kế hoạch trong cùng PR |
 | R-K2 | σ nhỏ trên bảng lớn (`d = 1`) đắt: S-BD4σ4 đọc 166 M texel mỗi khung 1080p (N-K7) | Đo ở `bk14`; preset dùng σ 20 dp (`d = 4` ở scale 1); trượt thì báo, không tự đổi `d_σ` |
-| R-K3 | `B̂` chiếm 82–95 % byte và không hạ được: ngân sách hẹp làm backdrop lùi đặc thay vì hạ chất lượng | Ghi trong SDK; nợ N-K2 (dùng chung `B̂`); `R` không bị bỏ trong khung backdrop (Q-K14) để không mất cả `R` |
+| R-K3 | `B̂` chiếm 82–95 % byte và không hạ được: ngân sách hẹp làm backdrop lùi đặc thay vì hạ chất lượng | Ghi trong SDK; nợ NK-2 (dùng chung `B̂`); `R` không bị bỏ trong khung backdrop (Q-K14) để không mất cả `R` |
 | R-K4 | Cắt pass làm tăng render pass (S-BD4: +16 so S-BD4-0): chi phí đổi pass trên GPU tile-based (di động, web) chưa biết | Đo N-K1; số đoạn ≤ `MAX_BACKDROPS + 1` mỗi gốc |
-| R-K5 | MSAA `Store`/`Load` qua đoạn tốn băng thông (Q-K8) | ĐO-K3; mặc định `Msaa::Off` nên chỉ ứng dụng bật MSAA chịu |
+| R-K5 | MSAA `Store`/`Load` qua đoạn tốn băng thông (Q-K8) | ĐO-K2; mặc định `Msaa::Off` nên chỉ ứng dụng bật MSAA chịu |
 | R-K6 | Kẹp cạnh ở mép đích kéo màu thấy được với σ lớn (bảng sát mép) | Có tài liệu (ADR QĐ-7); M-V3 xem bằng mắt; Q-K4 |
 | R-K7 | Cửa sổ chưa có `R`: mọi backdrop cấp cao nhất ở cửa sổ lùi đặc tới WP-SCENE | Không công khai trước WP-SCENE (Q-K1, Q-K9) |
-| R-K8 | Khoảng 8 bit rộng (lọc màu khuếch đại, chia alpha) ⇒ G-K2 yếu | `bk1` báo bề rộng trước `bk6` (6.1); cảnh nền đục cho G-K2 chặt; ĐO-K4 |
-| R-K9 | Băng thông chép `B̂` + `R` → đích mỗi khung ở 4K | N-K1 đo; nợ N-K5 (offscreen không cần `R`) |
+| R-K8 | Khoảng 8 bit rộng (lọc màu khuếch đại, chia alpha) ⇒ G-K2 yếu | `bk1` báo bề rộng trước `bk6` (6.1); cảnh nền đục cho G-K2 chặt; ĐO-K3 |
+| R-K9 | Băng thông chép `B̂` + `R` → đích mỗi khung ở 4K | N-K1 đo; nợ NK-5 (offscreen không cần `R`) |
 | R-K10 | Lớp backdrop trong danh sách cuộn dài: `Ŝ` nhỏ nhưng nhiều lớp đủ điều kiện ⇒ hạng 9+ lùi đặc khi cuộn | `MAX_BACKDROPS` chốt sau M-V3 (Q9); hạng chỉ đếm lớp đủ điều kiện (đã cull ngoài clip) |
 
 ### 8.2 Câu hỏi cho chủ dự án / PM (chưa quyết)
@@ -719,7 +719,7 @@ Mọi API công khai mới và mọi đổi hành vi nhìn thấy là câu hỏi
 | Q-K5 | Chủ dự án | Cách xếp hạng `MAX_BACKDROPS` (C-K5) | Tiền tố, lớp đủ điều kiện, trước ngân sách | Tập bị lùi không phụ thuộc ngân sách | "Chạy thật" theo chữ ADR: tập lùi đổi theo ngân sách và thứ tự pass; hạng 9 có thể chạy khi hạng 3 lùi | |
 | Q-K6 | Chủ dự án | Lưới hạ mẫu của vùng thu neo theo khung (C-K15) | Neo khung `8ℤ²` | Nền đứng yên không "rung" khi bảng di chuyển (I-K5) | Neo theo lớp (như WP-BLUR): nền mờ đổi pha khi bảng di chuyển 1 px | |
 | Q-K7 | PM | Bỏ chép vùng thu cho gốc không phải `R`; `B̂` luôn là hộp hình (C-K1) | Đồng ý; PR tài liệu làm rõ QĐ-5/QĐ-3 | S-BD4 bớt 3,6 MB mỗi bảng nếu gốc là lớp; một đường cho mọi gốc | Theo chữ ADR: hai đường (gốc `R` đọc thẳng, gốc lớp chép), thêm byte | |
-| Q-K8 | PM (không đổi ảnh nếu (a)) | MSAA khi cắt pass 4 mẫu (C-K8) | (a) attachment không `TRANSIENT`, `Store`/`Load` qua đoạn, ngoại lệ K13 | Ảnh như không cắt (D-5); thêm băng thông (ĐO-K3) | (b) ép 1 mẫu cho gốc có backdrop: path răng cưa (đổi hành vi nhìn thấy, cần chủ dự án); (c) backdrop lùi đặc khi gốc 4 mẫu (đổi hành vi) | |
+| Q-K8 | PM (không đổi ảnh nếu (a)) | MSAA khi cắt pass 4 mẫu (C-K8) | (a) attachment không `TRANSIENT`, `Store`/`Load` qua đoạn, ngoại lệ K13 | Ảnh như không cắt (D-5); thêm băng thông (ĐO-K2) | (b) ép 1 mẫu cho gốc có backdrop: path răng cưa (đổi hành vi nhìn thấy, cần chủ dự án); (c) backdrop lùi đặc khi gốc 4 mẫu (đổi hành vi) | |
 | Q-K9 | PM | WP-SCENE (C-K7) | Phần offscreen/headless (`scene_reads`, `COPY_DST`) vào `bk5`; phần cửa sổ là WP-SCENE riêng, điều kiện của `gl6` và M-V3 | WP-BACKDROP không chờ cửa sổ; công khai không hứa thứ cửa sổ chưa làm | WP-SCENE trước WP-BACKDROP: chậm cả chuỗi; bỏ WP-SCENE: cửa sổ không bao giờ có kính | |
 | Q-K10 | Chủ dự án | Tiêu chí bộ nhớ (C-K3, C-K18) | Byte cấp trong khung bằng mô hình P-K (như Q-B11, Q-L1); số ADR "≤ 2 MiB ngoài `R`" ghi để so | Tiêu chí tất định, đạt được; chênh lệch có số | Giữ "≤ 2 MiB": không đạt được khi có `B̂` (9,63 MiB ở S-BD4 1080p) | |
 | Q-K11 | PM | Nâng `MAX_TIMED_PASSES` 16 → 32 (C-K11) | Đồng ý ở `bk14`, trước khi đo | S-BD4 đo được (17 pass) | Đo cảnh ba bảng thay S-BD4: khác cảnh ADR | |
@@ -735,9 +735,9 @@ Mọi API công khai mới và mọi đổi hành vi nhìn thấy là câu hỏi
 - `size_of::<Effect>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
   (chỗ dự trữ `effects` của `L-b2`).
 - Hệ số độ chói `ℓ` Rec. 709 cho bão hoà (C-K21): chưa so ảnh với trình duyệt; WP-GLASS dùng cùng hằng.
-- Mọi số ms (N-K1, N-K4, N-K7, ĐO-K3): chưa có số đo nào.
+- Mọi số ms (N-K1, N-K4, N-K7, ĐO-K2): chưa có số đo nào.
 - Hành vi CSS `backdrop-filter` ở mép (kẹp hay phản chiếu): chưa đọc đặc tả cho WP này; Q-K4 dựa vào chữ ADR QĐ-7.
-- `R` trên web (canvas `COPY_DST`) và WebGPU `copy_texture_to_texture` định dạng `*Srgb`: ĐO-K2.
+- `R` trên web (canvas `COPY_DST`) và WebGPU `copy_texture_to_texture` định dạng `*Srgb`: ĐO-K1.
 - Lượt biên `content_bounds` của `L-b3` (đã merge) nhận thêm `Ŝ` của lớp con backdrop: chưa đọc chỗ chèn (`bk3`).
 - Băng thông/chi phí render pass trên GPU tile-based (R-K4).
 - Mọi tên WP-LAYER `L-b4`+ và WP-BLUR (C-K23).
@@ -746,15 +746,15 @@ Mọi API công khai mới và mọi đổi hành vi nhìn thấy là câu hỏi
 
 | Khoản | Nguồn |
 |---|---|
-| N-K1 Vẽ một phần khung có backdrop (WP-FX-BACKDROP-PARTIAL, ADR 0015 QĐ-9 ba điều kiện) | 3.2 |
-| N-K2 Dùng chung `B̂`/target mờ giữa các bảng (khoảng sống rời) | C-K18, R-K3, #174 |
-| N-K3 Target mờ cỡ tối thiểu (`H` chỉ cần `Ŝ.x × A.y`, `V` chỉ `Ŝ`) | 3.5 |
-| N-K4 `MAX_TIMED_PASSES` theo cấu hình thay hằng | Q-K11 |
-| N-K5 Offscreen đọc đích thẳng (thêm `SAMPLED`) thay `R` | 3.9 |
-| N-K6 Cache tầng nền theo damage (ADR QĐ-4 "cần ADR hoặc WP riêng") | 3.2 |
-| N-K7 Web: chạy trên trình duyệt, X15 (d)/X18 (6) cho backdrop | 3.12 |
-| N-K8 Số ms RTX (N-K1, ĐO-K3), ĐO-OOM backdrop | #116, #114 |
-| N-K9 PR tài liệu làm rõ ADR 0019 QĐ-5/QĐ-3 (chép vùng thu), mục 6 (bộ nhớ có `B̂`), ADR 0015 QĐ-4 (thứ tự thang khi có `scene_reads`) theo quyết định 8.2 | C-K1, C-K3, Q-K14 |
+| NK-1 Vẽ một phần khung có backdrop (WP-FX-BACKDROP-PARTIAL, ADR 0015 QĐ-9 ba điều kiện) | 3.2 |
+| NK-2 Dùng chung `B̂`/target mờ giữa các bảng (khoảng sống rời) | C-K18, R-K3, #174 |
+| NK-3 Target mờ cỡ tối thiểu (`H` chỉ cần `Ŝ.x × A.y`, `V` chỉ `Ŝ`) | 3.5 |
+| NK-4 `MAX_TIMED_PASSES` theo cấu hình thay hằng | Q-K11 |
+| NK-5 Offscreen đọc đích thẳng (thêm `SAMPLED`) thay `R` | 3.9 |
+| NK-6 Cache tầng nền theo damage (ADR QĐ-4 "cần ADR hoặc WP riêng") | 3.2 |
+| NK-7 Web: chạy trên trình duyệt, X15 (d)/X18 (6) cho backdrop | 3.12 |
+| NK-8 Số ms RTX (N-K1, ĐO-K2), ĐO-OOM backdrop | #116, #114 |
+| NK-9 PR tài liệu làm rõ ADR 0019 QĐ-5/QĐ-3 (chép vùng thu), mục 6 (bộ nhớ có `B̂`), ADR 0015 QĐ-4 (thứ tự thang khi có `scene_reads`) theo quyết định 8.2 | C-K1, C-K3, Q-K14 |
 
 ## 9. WP sau cần gì từ WP-BACKDROP
 
