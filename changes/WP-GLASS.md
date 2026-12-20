@@ -243,7 +243,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M). Thứ tự `gl6` trư�
 
 | # | Nguồn | Vấn đề | Xử lý |
 |---|---|---|---|
-| C-R1 | ADR QĐ-7: `Δmax` là supremum "chính xác"; X17 (a) ca (2) lề `⌈12 × 2⌉ = 24` px | Tính bằng `f64`: `(1 + 0,5·1)·2·12·(1 − 1/1,5)` = `12,000000000000002` ⇒ `⌈24,000000000000004⌉ = 25` (tính, C.3); bằng `f32` có thể 24 hoặc 25 | Q-G8: `Δmax` tính bằng số hữu tỉ/`f64` rồi làm tròn **lên** có dung sai `1e-6` px **không** được (thiếu vùng); khuyến nghị giữ `⌈·⌉` thô (bảo thủ, có thể +1 px) và kỳ vọng X17 (a) tính bằng **cùng hàm** (ADR: "test viết kỳ vọng theo hằng thật") |
+| C-R1 | ADR QĐ-7: `Δmax` là supremum "chính xác"; X17 (a) ca (2) lề `⌈12 × 2⌉ = 24` px, ca (3) 20 px; X17 (a) là "ca số tính tay", "test viết kỳ vọng theo hằng thật" (`0019:725`) | `f64` theo thứ tự công thức ADR: ca (2) `12,000000000000002` dp ⇒ `⌈24,000000000000004⌉ = 25`; ca (3) `10,000000000000002` ⇒ 21; `f32` cho 24 và 20 (tính, C.4). Bản đầu khuyến nghị kỳ vọng X17 (a) tính bằng **cùng hàm** đang kiểm: hàm sai thì kỳ vọng sai theo, test không bắt được (review r1) | Q-G8: quy tắc `m = ⌈c⌉`, `c = Δmax × scale` tính `f64` đúng thứ tự công thức ADR, không dung sai. `c` lệch giá trị thật vài ulp: dư 1 px khi giá trị thật nguyên (ca (2), (3)); thiếu chỉ khi giá trị thật vượt một số nguyên dưới vài ulp (< 1e-13 px), phần đó nằm trong lề vết lọc mà X17 (b) kiểm. Kỳ vọng X17 (a) là **bảng số viết sẵn** (B.2) cho `K_DISP = 0,5`, không gọi hàm nào của `gpu/`; đổi `K_DISP` ⇒ PR đó tính lại bảng ngoài repo và sửa kế hoạch. Quy tắc làm tròn kiểm riêng (`refraction_margin_rounding_rule`, B.3) |
 | C-R2 | `ENGINE-FX-PLAN.md:164`: lấy mẫu "backdrop đã blur nhẹ (σ nhỏ)"; ADR không đặt σ cho `Refraction` | σ nhỏ (≤ 8 px) ⇒ `d = 1` ⇒ hai target cỡ `A` (WP-BACKDROP R-K2): phần tử 25 % màn hình 1080p σ 8 px: 7.630.848 B (tính, C.3) | Ngân sách RF-2 đăng ký theo mô hình; M-V4 dùng σ do chủ dự án chọn |
 | C-R3 | ADR 4.4 `specular`: "Fresnel Schlick + đèn hướng cố định", không hằng | Cần `F0`, hướng đèn, mũ | Q-G9: đề xuất `F0 = ((ior − 1)/(ior + 1))²`, đèn hướng `normalize(−1, −1, 1)`, Blinn-Phong mũ 32; chốt ở M-V4 |
 | C-R4 | ADR `K_DISP` (0,5 trong ví dụ) | Chốt ở WP-REFRACT bằng mắt | Q-G10; `rf0` dựng ảnh mẫu 0,25/0,5/1 cho chủ dự án |
@@ -255,8 +255,32 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M). Thứ tự `gl6` trư�
   `with_specular`; kẹp: `thickness` NaN/âm ⇒ 0, `+∞` ⇒ `MAX_REFRACTION_OFFSET_DP` (dp; `Δ` còn bị kẹp theo QĐ-7); `ior`
   NaN ⇒ 1, kẹp `[1, 3]`; `bevel` NaN/âm ⇒ 0 (kẹp lúc vẽ vào `[0, min(w, h)/2]`); `dispersion`, `specular` NaN ⇒ 0, kẹp
   `[0, 1]`. Luật danh sách: `Refraction` cần `Backdrop`, tối đa một (`check_chain` có sẵn). Không texture (Q23 hoãn).
-- **Biên:** `gpu/backdrop_plan.rs` cộng `⌈Δmax × scale⌉` vào `r` (WP-BACKDROP 3.3), `Δmax` theo QĐ-7 (nhánh `b = 0` ⇒ 0;
-  trần sau tán sắc). Một chỗ (`0019:346`).
+- **Biên:** `gpu/backdrop_plan.rs` đặt `m_Δ` của WP-BACKDROP 3.3: `m_Δ = ⌈Δmax × scale⌉ + [σ_px < 0,25]` khi
+  `Δmax > 0`, ngược lại 0; `Δmax` theo QĐ-7 (nhánh `b = 0` ⇒ 0; trần sau tán sắc), làm tròn theo C-R1. Một chỗ (`0019:346`).
+- **Đường thu mở rộng khi σ 0** (review r1 CHẶN 1; WP-BACKDROP C-K25, 3.4 dòng 3d). `Backdrop` có `σ_px < 0,25` và
+  `Refraction` có `Δmax > 0`: `N_Δ` lấy mẫu tại `p + Δ_c` có thể ra ngoài `Ŝ`, nên `B̂` (cỡ `Ŝ`) không đủ. Thêm pass `Cap`
+  (`fs_blur` với `K = 0`, cờ đọc gốc): `read_P` → `X` cỡ `A`, `A = align8(Ŝ ⊕ m_Δ)`. Lệnh ghép đọc `N₀` bằng song tuyến
+  bốn `textureLoad` của `X` tại toạ độ texel `p − A.min + Δ_c` (số nguyên = tâm texel); `B` vẫn từ `B̂` tại `p`. Vì sao
+  `+1`: song tuyến chạm texel `⌊x⌋` và `⌊x⌋ + 1`, nên chỉ số lệch tối đa `⌊Δmax × scale⌋ + 1 ≤ m_Δ`; đây là "phần thiếu"
+  của vết lấy mẫu mà `0019:346` cho cộng trong hàm biên. Khi `σ_px ≥ 0,25` không cộng: phần dư của `reach` (≥ `K + 11`
+  ở `d = 1`) phủ vết này, X17 (b) kiểm. Bộ đếm: `effect_passes += 1`, `passes += 2` (đoạn mới + `Cap`), byte
+  `4·|Ŝ| + 4·|A|` (WP-BACKDROP 3.5), chỉ `k = 0` (không mờ thì không hạ mẫu). Thang: bước 1 chỉ `k = 0`; bước 2 bỏ `X`,
+  `m_Δ = 0`, `N` từ `B̂` (đường 3c, `Δ = 0`). X21 (c) (σ 0) chạy đúng đường này.
+- **Bảng kỳ vọng X17 (a) viết sẵn** (`K_DISP = 0,5`; tính ngoài repo, C.4; cột "ADR" là số minh hoạ của `0019:725`):
+
+  | Ca | Tham số (`thickness` dp, `ior`, `bevel` dp, `dispersion`, scale, σ_b) | `Δmax` dp (`f64`) | `c = Δmax × scale` | lề `m` kỳ vọng (px) | ADR | lề của `backdrop_read` |
+  |---|---|---|---|---|---|---|
+  | (1) | 12; 1,5; 18; 0; 2; σ_b > 0 | 8,0 | 16,0 | 16 | 16 | `reach(σ_b) + 16` |
+  | (2) | 12; 1,5; 18; 1; 2; σ_b > 0 | 12,000000000000002 | 24,000000000000004 | **25** | 24 | `reach(σ_b) + 25` |
+  | (3) | 12; 1,5; 18; 0,5; 2; σ_b > 0 | 10,000000000000002 | 20,000000000000004 | **21** | 20 | `reach(σ_b) + 21` |
+  | (4) | 60; 2; 18; 1; 1; σ_b > 0 | 64,0 (trần sau tán sắc) | 64,0 | 64 | 64 | `reach(σ_b) + 64` |
+  | (5) | 100; 3; 18; 0; 1; σ_b > 0 | 64,0 | 64,0 | 64 | 64 | `reach(σ_b) + 64` |
+  | (6) | 12; 1,5; **0**; 1; 2; σ_b > 0 | 0 | 0 | 0 | 0 | `reach(σ_b)` |
+  | (7) | 10; 1,33; 18; 0; 1,5; σ_b > 0 | 4,962406015037595 | 7,443609022556393 | 8 | — | `reach(σ_b) + 8` |
+  | (8) | như (1), **σ_b = 0** | 8,0 | 16,0 | 16 | — | `16 + 1 = 17` (đường 3d) |
+
+  Ca (2), (3) lệch số minh hoạ của ADR 1 px theo quy tắc C-R1 (bảo thủ, đọc dư); ca (7) có `ior` không nhị phân; ca (8)
+  là đường σ 0.
 - **Lấy mẫu** trong `fs_backdrop` (thay bước 3 của WP-BACKDROP 3.6): `M(p) > 0` ⇒ `N_Δ(p)` theo QĐ-7 (một mẫu khi
   `dispersion = 0`, ba mẫu và kẹp `[0, N_Δ.a]` khi `> 0`), `Δ` dùng `d⁺`; `B` vẫn tại `p` (không lệch). Lọc màu, `tint`,
   hạt, viền áp sau, như phần A. `specular` cộng vào `N` (QĐ-7 "một phần của tầng nền đã lọc").
@@ -265,28 +289,43 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M). Thứ tự `gl6` trư�
 - **Ngân sách:** RF-1 GPU thêm ≤ 0,3 ms mỗi phần tử 25 % màn hình 1080p (`dispersion = 0`) so glass; RF-2 byte = mô hình P-K
   với `r` nới (CI); RF-3 3 điều khiển 1440p ≤ 2 ms tổng (M-V4); RF-4 `dispersion = 1`: chưa có ngân sách (ADR), đo và báo.
   Ví dụ (tính, C.3): S-GL1 scale 2, `thickness` 12 dp, `ior` 1,5, `bevel` 18 dp: `dispersion` 0 ⇒ lề 16 px, byte
-  2.065.632 B (so 2.057.088 B không khúc xạ); `dispersion` 1 (`K_DISP` 0,5) ⇒ lề 25 px (C-R1), 2.070.000 B.
+  2.065.632 B (so 2.057.088 B không khúc xạ); `dispersion` 1 (`K_DISP` 0,5) ⇒ lề 25 px (C-R1), 2.070.000 B. Cùng bảng với
+  σ 0 (đường 3d; WP-BACKDROP A.5): `dispersion` 0 ⇒ `m_Δ = 17`, 4.118.016 B; `dispersion` 1 ⇒ `m_Δ = 26`, 4.214.784 B (so
+  1.920.000 B khi σ 0 không khúc xạ): `X` cỡ `A` độ phân giải đầy đủ làm σ 0 có khúc xạ đắt hơn σ 40 px có khúc xạ.
 
 ## B.3 Các bước (mọi bước ≤ M)
 
 | Bước | Nội dung | Test | Cần | Cỡ |
 |---|---|---|---|---|
 | **rf0** | Dò/ảnh mẫu trên home1 (không commit mã): ảnh `K_DISP` ∈ {0,25; 0,5; 1}, `bevel` > bán kính, `specular` cho chủ dự án (C-R3–C-R5); chi phí ba mẫu (llvmpipe, chỉ tương đối) | (báo cáo, ảnh) | `gl6` | S |
-| **rf1** | Tham chiếu CPU: trường `Δ_c` (QĐ-7), `Δmax`, lấy mẫu theo kênh, mặt nạ ở dải; X17 (a), (b), X21 (b) | `refraction_delta_max_cases` (X17 (a) sáu ca), `refraction_reads_inside_capture` (X17 (b)), `refraction_band_delta_equals_edge` (X21 (b)), `refraction_field_symmetric` | `rf0` | M |
+| **rf1** | Tham chiếu CPU: trường `Δ_c` (QĐ-7), `Δmax`, lấy mẫu theo kênh, mặt nạ ở dải; X17 (a), (b), X21 (b) | `refraction_delta_max_cases` (X17 (a): tám ca của bảng B.2, kỳ vọng là hằng viết sẵn, không gọi hàm của `gpu/`), `refraction_margin_rounding_rule` (hàm làm tròn đứng riêng, đầu vào `c` viết sẵn: 16,0 ⇒ 16; 24,000000000000004 ⇒ 25; 20,000000000000004 ⇒ 21; 7,443609022556393 ⇒ 8; 0 ⇒ 0; 23,999999999999996 ⇒ 24), `refraction_reads_inside_capture` (X17 (b), gồm σ_b = 0 với vết song tuyến trên `X`), `refraction_band_delta_equals_edge` (X21 (b)), `refraction_field_symmetric` | `rf0` | M |
 | **rf2** | API `pub(crate)` `Refraction`, kẹp, `check_chain` ca thật (X2: hai `Refraction`, không `Backdrop`) | `refraction_ctor_clamps`, `with_effects_refraction_errors` | `rf1` | S |
-| **rf3** | Kế hoạch: `r += ⌈Δmax × scale⌉`, H-K bước 2, byte, X14 (a) ca `Backdrop + Refraction` | `refraction_capture_region`, `refraction_ladder_step2`, `effect_bounds_backdrop_refraction` | `rf2` | M |
-| **rf4** | GPU: `N_Δ`, `specular`; X9, X17 (c), X21 (c) | `refraction_zero_thickness_matches_backdrop` (≤ 1/255, `specular = 0`), `refraction_flat_center_matches_backdrop`, `refraction_bevel_zero_matches_backdrop`, `refraction_symmetric_image`, X17 (c) `refraction_dispersion_inside_capture_gpu`, X21 (c) `refraction_band_gpu` | `rf3` | M |
-| **rf5** | Lùi, damage, `B_eff` (X18 ca refraction), X15, ngẫu nhiên, kit đột biến (X17 (d), X21 (d) và PR-1..PR-8) | `refraction_fallback_counts_two`, `x18_refraction_*`, `refraction_random_gpu_scenes`, kit | `rf4` | M |
+| **rf3** | Kế hoạch: `r += ⌈Δmax × scale⌉`, H-K bước 2, byte, X14 (a) ca `Backdrop + Refraction` | `refraction_capture_region` (gồm σ 0: `m_Δ` có `+1`, byte `4·|Ŝ| + 4·|A|`), `refraction_ladder_step2` (gồm σ 0: bước 1 chỉ `k = 0`, bước 2 bỏ `X`), `effect_bounds_backdrop_refraction` | `rf2` | M |
+| **rf4** | GPU: `N_Δ`, `specular`, đường thu mở rộng σ 0 (pass `Cap`, B.2); X9, X17 (c), X21 (c) | `refraction_zero_thickness_matches_backdrop` (≤ 1/255, `specular = 0`), `refraction_flat_center_matches_backdrop`, `refraction_bevel_zero_matches_backdrop`, `refraction_symmetric_image`, X17 (c) `refraction_dispersion_inside_capture_gpu`, X21 (c) `refraction_band_gpu` (σ 0 ⇒ đường 3d), `refraction_sigma_zero_capture_gpu` (σ 0, `dispersion` 0 và 1, dải màu đánh dấu ngay trong mép `A`: ảnh khớp tham chiếu CPU, không kẹp cạnh; `effect_passes == 1`, `backdrop_bytes` bằng mô hình) | `rf3` | M |
+| **rf5** | Lùi, damage, `B_eff` (X18 ca refraction), X15, ngẫu nhiên, kit đột biến (X17 (d), X21 (d) và PR-1..PR-8 của B.3) | `refraction_fallback_counts_two`, `x18_refraction_*`, `refraction_random_gpu_scenes`, kit | `rf4` | M |
 | **rf6** | Công khai `Refraction` (chủ dự án), `SDK.md`, ví dụ M-V4 (điều khiển nút/thanh trượt/tab, cửa sổ; CI chỉ biên dịch), đo RF-1, RF-3; 2 vòng chủ dự án | `check_user_docs.py`, doctest, bộ đo | `rf5`, WP-SCENE | M |
 
 Tổng phần B: **7 bước** (2 S: `rf0`, `rf2`; 5 M).
+
+Kit PR (ngoài đột biến của X17 (d), X21 (d); "bắt bởi" là dự đoán):
+
+| # | Đột biến | Bắt bởi |
+|---|---|---|
+| PR-1 | Lề `⌊c⌋` thay `⌈c⌉` | `refraction_margin_rounding_rule`; X17 (a) ca (2), (3), (7) |
+| PR-2 | Lề làm tròn gần nhất | `refraction_margin_rounding_rule`; X17 (a) ca (2), (7) |
+| PR-3 | Lề `⌈c − 1e-6⌉` (có dung sai) | `refraction_margin_rounding_rule`; X17 (a) ca (2), (3) |
+| PR-4 | `Δmax` tính bằng `f32` (cho 24 và 20 ở ca (2), (3), C.4) | X17 (a) ca (2), (3) |
+| PR-5 | σ 0 có khúc xạ đọc `B̂` kẹp vào `Ŝ` (không pass `Cap`) | X21 (c) `refraction_band_gpu`, `refraction_sigma_zero_capture_gpu` |
+| PR-6 | `m_Δ` không cộng `+1` khi σ 0 | X17 (a) ca (8); X17 (b) σ_b = 0 |
+| PR-7 | `B` lấy tại `p + Δ` thay `p` | X21 (c) (dải `0 < M < 1`) |
+| PR-8 | `Backdrop` lùi mà `Refraction` không đếm (`+1` thay `+2`) | `refraction_fallback_counts_two` |
 
 ## B.4 Câu hỏi (phần B)
 
 | # | Người quyết | Câu hỏi | Khuyến nghị | Quyết định |
 |---|---|---|---|---|
 | Q-G7 | Chủ dự án | Tách Liquid Glass thành WP-REFRACT riêng, sau WP-GLASS, công khai riêng (B.0) | Đồng ý | |
-| Q-G8 | PM | Làm tròn `Δmax` (C-R1) | `⌈·⌉` bảo thủ, kỳ vọng test tính bằng cùng hàm | |
+| Q-G8 | PM | Làm tròn `Δmax` (C-R1) | `m = ⌈c⌉` trên `f64` theo thứ tự công thức ADR (bảo thủ, có thể dư 1 px); kỳ vọng X17 (a) là bảng viết sẵn B.2, quy tắc làm tròn kiểm riêng | |
 | Q-G9 | Chủ dự án | Hằng `specular` (C-R3) | Đề xuất ở B.1, chốt M-V4 | |
 | Q-G10 | Chủ dự án | `K_DISP` (C-R4) | Chọn trên ảnh `rf0`; mặc định 0,5 tới đó | |
 | Q-G11 | Chủ dự án | `bevel` > bán kính góc (C-R5) | Giữ (ADR), xem ở M-V4 | |
@@ -307,6 +346,7 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 - `size_of::<Effect>()` với `ColorMatrix` 80 B; RAM display list.
 - Vị trí tệp `MANUAL-CHECKS.md` (C-G8).
 - Chi phí ba mẫu khúc xạ; `Δmax` ở `f32` (C-R1); đường nối góc (C-R5).
+- Đường thu mở rộng σ 0 (B.2): `+1` vết song tuyến suy ra từ văn bản, chưa chạy; X17 (b) kiểm.
 - Mọi tên của WP-BACKDROP/WP-BLUR/WP-LAYER chưa có mã (C-K23).
 
 ## Lịch sử
@@ -382,3 +422,34 @@ R25 1080p disp 1 px 13 bytes 7768064 vs 7412736 reads 93571840 87797760
 
 Đọc: dòng 2 cho lề 25 px thay 24 vì `1,5 × 8` trong `f64` là `12,000000000000002` (C-R1). R25: phần tử 960 × 540 giữa
 màn hình 1080p, σ 8 px (`d = 1`).
+
+### C.4 Bảng X17 (a) và các biến thể làm tròn (B.2, C-R1, PR-1..PR-4) — glassplan-fix1, 2026-12-21
+
+```python
+import math, struct
+def f32(x): return struct.unpack('f', struct.pack('f', x))[0]
+K=0.5
+def dmax64(th, ior, bevel, disp, cap=64.0):
+    if bevel <= 0: return 0.0
+    return min(cap, (1+K*disp)*2*th*(1-1/ior))
+def dmax32(th, ior, bevel, disp, cap=64.0):
+    if bevel <= 0: return 0.0
+    t = f32(f32(1)+f32(K*disp)); t = f32(t*2); t = f32(t*th); inv=f32(1/f32(ior)); u=f32(1-inv)
+    return min(cap, f32(t*u))
+cases = [('1',12,1.5,18,0,2),('2',12,1.5,18,1,2),('3',12,1.5,18,0.5,2),('4',60,2,18,1,1),('5',100,3,18,0,1),('6',12,1.5,0,1,2),('7',10,1.33,18,0,1.5)]
+for n,th,ior,bv,disp,sc in cases:
+    d=dmax64(th,ior,bv,disp); c=d*sc
+    print('X17', n, 'dmax', repr(d), 'c', repr(c), 'ceil', math.ceil(c), 'floor', math.floor(c), 'round', round(c), 'ceil-1e-6', math.ceil(c-1e-6), 'f32', repr(f32(dmax32(th,ior,bv,disp)*sc)), math.ceil(f32(dmax32(th,ior,bv,disp)*sc)))
+```
+
+```
+X17 1 dmax 8.0 c 16.0 ceil 16 floor 16 round 16 ceil-1e-6 16 f32 15.999999046325684 16
+X17 2 dmax 12.000000000000002 c 24.000000000000004 ceil 25 floor 24 round 24 ceil-1e-6 24 f32 23.999998092651367 24
+X17 3 dmax 10.000000000000002 c 20.000000000000004 ceil 21 floor 20 round 20 ceil-1e-6 20 f32 19.999998092651367 20
+X17 4 dmax 64.0 c 64.0 ceil 64 floor 64 round 64 ceil-1e-6 64 f32 64.0 64
+X17 5 dmax 64.0 c 64.0 ceil 64 floor 64 round 64 ceil-1e-6 64 f32 64.0 64
+X17 6 dmax 0.0 c 0.0 ceil 0 floor 0 round 0 ceil-1e-6 0 f32 0.0 0
+X17 7 dmax 4.962406015037595 c 7.443609022556393 ceil 8 floor 7 round 7 ceil-1e-6 8 f32 7.443609237670898 8
+```
+
+Ca (8) là ca (1) với σ_b = 0: `m_Δ = 16 + 1 = 17` (B.2). Cột `f32` cho thấy PR-4 bị ca (2), (3) bắt (24, 20 thay 25, 21).
