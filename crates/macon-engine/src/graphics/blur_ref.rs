@@ -28,8 +28,9 @@
 //!   A.6), không theo vòng lặp của 3.6.
 //!
 //! # Trần công việc
-//! [`run`] ước lượng công việc trước khi cấp bộ đệm ([`work`]); vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], như
-//! `MAX_CONVOLUTION_WORK` của `shadow_ref`. Số đo đặt trần: mục kết quả `bl1` của kế hoạch.
+//! [`run`] ((b), (c)) và [`ideal`] ((a)) ước lượng công việc trước khi cấp bộ đệm ([`work`], [`ideal_work`] với nhân
+//! `⌈6σ⌉`); vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], như `MAX_CONVOLUTION_WORK` của `shadow_ref`. Số đo đặt
+//! trần: mục kết quả `bl1` của kế hoạch.
 
 #[cfg(test)]
 mod tests;
@@ -56,9 +57,9 @@ pub(crate) const GRID_PX: i64 = 8;
 pub(crate) const OFFSET_CLAMP_PX: f32 = 16_384.0;
 /// Byte mỗi texel của mọi target (định dạng đích 8 bit RGBA, C-B7).
 pub(crate) const BYTES_PER_TEXEL: u64 = 4;
-/// Trần công việc của một lần [`run`] (đơn vị của [`work`]). Số đo `bl1` trên home1 (bản debug, khoảng `EPS_Q`,
-/// `blur_ref_cost_report`): 27–48 ns mỗi đơn vị, nên trần ≈ 30–50 s; cảnh `Blur` lớn nhất của `bl5` (σ 128 px, `T`
-/// 1.120 × 1.120) cần 120.422.400 đơn vị (3,3 s), dưới trần 8,9 lần.
+/// Trần công việc của một lần [`run`] hay [`ideal`] (đơn vị của [`work`], [`ideal_work`]). Số đo `bl1` trên home1
+/// (bản debug, khoảng `EPS_Q`, `blur_ref_cost_report`): 27–48 ns mỗi đơn vị, nên trần ≈ 30–50 s; cảnh `Blur` lớn nhất
+/// của `bl5` (σ 128 px, `T` 1.120 × 1.120) cần 120.422.400 đơn vị (3,3 s), dưới trần 8,9 lần.
 pub(crate) const MAX_WORK: u64 = 1 << 30;
 
 /// Lỗi của tham chiếu: đầu vào ngoài miền hoặc quá lớn; không kẹp.
@@ -76,6 +77,13 @@ pub(crate) enum RefError {
 /// Bán kính nhân `⌈cut · σ⌉`.
 pub(crate) fn kernel_radius(sigma: f64, cut: f64) -> usize {
     (cut * sigma).ceil() as usize
+}
+
+/// Số mẫu `2K + 1` của nhân `⌈cut · σ⌉`, bão hoà: không tràn kể cả khi σ ngoài miền (`K` có thể là `usize::MAX`).
+fn taps(sigma: f64, cut: f64) -> u64 {
+    (kernel_radius(sigma, cut) as u64)
+        .saturating_mul(2)
+        .saturating_add(1)
 }
 
 /// Nhân Gaussian rời rạc `w_j = exp(−j²/(2σ²))`, `|j| ≤ ⌈cut · σ⌉`, chuẩn hoá tổng 1 (`f64`). Chỉ số `j + K`.
@@ -642,6 +650,19 @@ pub(crate) fn work(w: usize, h: usize, steps: &[(StepPx, u32)]) -> u64 {
     n.saturating_mul(per_texel).saturating_mul(8)
 }
 
+/// Bước hợp lệ, không kể bậc (chung cho [`run`] và [`ideal`]): σ hữu hạn, không âm, `Blur` có `σ ≥ 0,25` (thuộc `E*`),
+/// `DropShadow` có màu trong `[0, 1]` và offset hữu hạn.
+fn step_ok(s: &StepPx) -> bool {
+    let blur_ok = !matches!(*s, StepPx::Blur { sigma } if sigma < SIGMA_IDENTITY_PX);
+    let color_ok = match *s {
+        StepPx::DropShadow { color, offset, .. } => {
+            color.iter().all(|c| (0.0..=1.0).contains(c)) && offset.iter().all(|o| o.is_finite())
+        }
+        StepPx::Blur { .. } => true,
+    };
+    s.sigma().is_finite() && s.sigma() >= 0.0 && blur_ok && color_ok
+}
+
 /// Chạy chuỗi `steps` (mỗi phần tử: bước và bậc của nó) trên nội dung `content` của target `T` theo bảng P-B (3.5).
 /// `mask` là `M` tại tâm từng texel (không hình ⇒ `None`, `M ≡ 1`). `store` chọn thuật toán (b) hay khoảng (c).
 pub(crate) fn run(
@@ -652,17 +673,8 @@ pub(crate) fn run(
 ) -> Result<Run, RefError> {
     let (w, h) = content.size();
     let valid_step = |&(s, d): &(StepPx, u32)| {
-        let sigma_ok = s.sigma().is_finite() && s.sigma() >= 0.0;
         let level_ok = [1, 2, 4, 8].contains(&d) && (!s.is_sharp() || d == 1);
-        let blur_ok = !matches!(s, StepPx::Blur { sigma } if sigma < SIGMA_IDENTITY_PX);
-        let color_ok = match s {
-            StepPx::DropShadow { color, offset, .. } => {
-                color.iter().all(|c| (0.0..=1.0).contains(c))
-                    && offset.iter().all(|o| o.is_finite())
-            }
-            StepPx::Blur { .. } => true,
-        };
-        sigma_ok && level_ok && blur_ok && color_ok
+        step_ok(&s) && level_ok
     };
     let same = |img: &Rgba| img.iter().all(|p| (p.w, p.h) == (w, h));
     if w % GRID_PX as usize != 0
@@ -803,8 +815,19 @@ pub(crate) fn composite(bg: Code, layer: &Bounds, opacity: f64, store: Store) ->
 
 /// Lý tưởng `f64` của chuỗi `chain` (không bậc, không lượng tử): `src = M·C` ở bước đầu; `Blur` chập tách hai trục
 /// với nhân `⌈6σ⌉`; `DropShadow` `Cm + (1 − a_Cm)·col·Ã`, `Ã` là [`ideal_shift_line`] theo hai trục (bóng mờ) hoặc
-/// song tuyến tại `p − off` (bóng sắc). Chuỗi rỗng ⇒ `M·C`.
-pub(crate) fn ideal(content: &Rgba, mask: Option<&Plane>, chain: &[StepPx]) -> Rgba {
+/// song tuyến tại `p − off` (bóng sắc). Chuỗi rỗng ⇒ `M·C`. Bước ngoài miền (như [`run`], không kể bậc) ⇒
+/// [`RefError::InvalidInput`]; [`ideal_work`] vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], trước khi chập.
+pub(crate) fn ideal(
+    content: &Rgba,
+    mask: Option<&Plane>,
+    chain: &[StepPx],
+) -> Result<Rgba, RefError> {
+    if !chain.iter().all(step_ok) {
+        return Err(RefError::InvalidInput);
+    }
+    if ideal_work(content[0].w, content[0].h, chain) > MAX_WORK {
+        return Err(RefError::TooLarge);
+    }
     let mut cur = content.clone();
     for (i, step) in chain.iter().enumerate() {
         let src = if i == 0 {
@@ -846,7 +869,31 @@ pub(crate) fn ideal(content: &Rgba, mask: Option<&Plane>, chain: &[StepPx]) -> R
     if chain.is_empty() {
         cur = masked(&cur, mask);
     }
-    cur
+    Ok(cur)
+}
+
+/// Ước lượng công việc của [`ideal`] (cận trên, cùng đơn vị với [`work`] nhưng một cận): mỗi bước, mỗi texel, bốn
+/// kênh chập hai trục với nhân `⌈6σ⌉` (`2·(2K + 1)` lần đọc, 2 lần ghi; bóng chỉ chập kênh alpha và mỗi mẫu của nó
+/// tính `exp` một lần, cả hai tính một đơn vị), cộng 12 cho `Merge` của `DropShadow`; cộng 4 cho mặt nạ. Bão hoà,
+/// không tràn với mọi đầu vào.
+pub(crate) fn ideal_work(w: usize, h: usize, chain: &[StepPx]) -> u64 {
+    let n = (w as u64).saturating_mul(h as u64);
+    let per_texel = chain
+        .iter()
+        .map(|s| {
+            let t = if s.is_sharp() {
+                1
+            } else {
+                taps(s.sigma(), IDEAL_CUT_SIGMAS)
+            };
+            let conv = t.saturating_mul(2).saturating_add(2).saturating_mul(4);
+            match s {
+                StepPx::Blur { .. } => conv,
+                StepPx::DropShadow { .. } => conv.saturating_add(12),
+            }
+        })
+        .fold(4, u64::saturating_add);
+    n.saturating_mul(per_texel)
 }
 
 // ---------------------------------------------------------------- (d): kế hoạch

@@ -134,7 +134,7 @@ fn blur_ref_ideal_separable_matches_direct_2d() {
     let img = random_rgba(&mut rng, 20, 16);
     // Blur: bản tách hai trục (`ideal`) bằng chập 2D trực tiếp trong 1e-12, mọi kênh.
     for sigma in [0.3, 1.0, 2.5] {
-        let sep = ideal(&img, None, &[StepPx::Blur { sigma }]);
+        let sep = ideal(&img, None, &[StepPx::Blur { sigma }]).expect("lý tưởng");
         for c in 0..4 {
             let d = max_diff(&sep[c], &direct_blur(&img[c], sigma, IDEAL_CUT_SIGMAS));
             assert!(d <= 1e-12, "Blur σ {sigma} kênh {c}: {d:e}");
@@ -142,7 +142,7 @@ fn blur_ref_ideal_separable_matches_direct_2d() {
     }
     // Ca âm: chập 2D cắt 3σ lệch lý tưởng (6σ) rõ hơn ngưỡng nhiều bậc, nên phép so trên phân biệt được cắt.
     let cut3 = direct_blur(&img[3], 2.5, 3.0);
-    let sep = ideal(&img, None, &[StepPx::Blur { sigma: 2.5 }]);
+    let sep = ideal(&img, None, &[StepPx::Blur { sigma: 2.5 }]).expect("lý tưởng");
     assert!(
         max_diff(&sep[3], &cut3) > 1e-4,
         "{:e}",
@@ -165,7 +165,7 @@ fn blur_ref_ideal_separable_matches_direct_2d() {
         sigma: 1.5,
         color,
     };
-    let sep = ideal(&img, Some(&mask), &[step]);
+    let sep = ideal(&img, Some(&mask), &[step]).expect("lý tưởng");
     let src: Rgba = img.clone().map(|p| p.zip(&mask, |a, m| m * a));
     let shadow = direct_shift(&src[3], 1.5, off);
     for c in 0..4 {
@@ -180,7 +180,7 @@ fn blur_ref_ideal_separable_matches_direct_2d() {
         assert!(d <= 1e-12, "DropShadow kênh {c}: {d:e}");
     }
     // Ca âm: bỏ mặt nạ thì khác (mặt nạ thật sự vào nguồn bóng).
-    let unmasked = ideal(&img, None, &[step]);
+    let unmasked = ideal(&img, None, &[step]).expect("lý tưởng");
     assert!(max_diff(&unmasked[3], &sep[3]) > 1e-3);
 
     // Offset nguyên: bóng dịch lý tưởng đúng bằng chập dịch nguyên texel.
@@ -549,7 +549,7 @@ fn blur_ref_dropshadow_algorithm_meets_q4() {
         let alg = composite(WHITE, &alg.image, 1.0, Store::Exact);
         let ide = composite(
             WHITE,
-            &Bounds::exact(ideal(&content, Some(&mask), chain)),
+            &Bounds::exact(ideal(&content, Some(&mask), chain).expect("lý tưởng")),
             1.0,
             Store::Exact,
         );
@@ -685,7 +685,8 @@ fn blur_ref_pipeline_passes_match_plan() {
 /// của `bl5` (rect 64 × 64 trong `T` đủ lề, không clip; σ ∈ {1, 4, 8, 12, 24, 48, 128} px ở `d_σ`). Thời gian chỉ in
 /// (bản debug, máy khác nhau), không phải cổng. Khẳng định: mọi cảnh dưới trần và cảnh lớn nhất cách trần ít nhất 4
 /// lần (chỗ cho chuỗi hai bước hay `DropShadow` của `bl6`). Ca âm: cùng cảnh σ 128 px ép `d = 1` vượt trần, bị từ chối
-/// trước khi chập.
+/// trước khi chập. Lý tưởng (a): in thời gian của [`ideal`] trên cảnh nhỏ (đơn vị [`ideal_work`]); cảnh σ 128 px 2D
+/// vượt trần, bị từ chối.
 #[test]
 fn blur_ref_cost_report() {
     let v = IRect::new(0, 0, 64, 64);
@@ -731,6 +732,72 @@ fn blur_ref_cost_report() {
         run(&content, None, &[(step, 1)], store).unwrap_err(),
         RefError::TooLarge
     );
+
+    // Lý tưởng (a), [`ideal_work`]: chỉ in thời gian trên cảnh nhỏ (σ lớn tốn nhiều giây ở bản debug); `DropShadow`
+    // (mỗi mẫu một `exp`) đo riêng. σ 128 px 2D vượt trần: `ideal` từ chối trước khi chập.
+    let ds8 = StepPx::DropShadow {
+        offset: [2.25, -1.5],
+        sigma: 8.0,
+        color: [0.0, 0.0, 0.0, 0.5],
+    };
+    for (sigma, step) in [(1.0, None), (4.0, None), (8.0, None), (8.0, Some(ds8))] {
+        let (blur, content) = scene(sigma);
+        let step = step.unwrap_or(blur);
+        let (w, h) = (content.lo[0].w, content.lo[0].h);
+        let units = ideal_work(w, h, &[step]);
+        let started = crate::time::Instant::now();
+        ideal(&content.lo, None, &[step]).expect("lý tưởng dưới trần");
+        let elapsed = started.elapsed();
+        println!(
+            "lý tưởng {step:?}, T {w} × {h}: công việc {units}, {:.1} ms, {:.2} ns/đơn vị",
+            elapsed.as_secs_f64() * 1e3,
+            elapsed.as_secs_f64() * 1e9 / units as f64
+        );
+    }
+    let (step, content) = scene(128.0);
+    let (w, h) = (content.lo[0].w, content.lo[0].h);
+    println!("lý tưởng σ 128 px: công việc {}", ideal_work(w, h, &[step]));
+    assert!(ideal_work(w, h, &[step]) > MAX_WORK);
+    assert_eq!(
+        ideal(&content.lo, None, &[step]).unwrap_err(),
+        RefError::TooLarge
+    );
+}
+
+/// Trần công việc của [`ideal`] (6.2: trần cho cả (a)–(c)): [`ideal_work`] bằng số tính tay; cảnh vượt [`MAX_WORK`]
+/// bị từ chối bằng `TooLarge` trước khi chập (như [`run`]); cảnh nhỏ chạy. Biên: σ 256 px trên 216 × 208 vượt trần,
+/// trên 208 × 208 thì không (không chạy: ~1e9 đơn vị).
+#[test]
+fn blur_ref_ideal_work_capped() {
+    let blur = |sigma| StepPx::Blur { sigma };
+    let ds = |sigma| StepPx::DropShadow {
+        offset: [2.25, -1.5],
+        sigma,
+        color: [0.0, 0.0, 0.0, 0.5],
+    };
+    // 20 × 16 = 320 texel. Blur σ 1 ⇒ K 6, 13 mẫu: 4·(2·13 + 2) = 112, cộng 4 (mặt nạ) = 116 mỗi texel.
+    assert_eq!(ideal_work(20, 16, &[]), 4 * 320);
+    assert_eq!(ideal_work(20, 16, &[blur(1.0)]), 116 * 320);
+    // DropShadow σ 1,5 ⇒ K 9, 19 mẫu: 4·(2·19 + 2) + 12 = 172 (+ 4); bóng sắc: 4·(2 + 2) + 12 = 28 (+ 4).
+    assert_eq!(ideal_work(20, 16, &[ds(1.5)]), 176 * 320);
+    assert_eq!(ideal_work(20, 16, &[ds(0.0)]), 32 * 320);
+    assert_eq!(
+        ideal_work(20, 16, &[blur(1.0), ds(1.5)]),
+        (112 + 172 + 4) * 320
+    );
+    // σ 256 ⇒ K 1.536, 3.073 mẫu: 4·(2·3.073 + 2) + 4 = 24.596 mỗi texel.
+    let edge = [blur(f64::from(MAX_BLUR_SIGMA_PX))];
+    assert_eq!(ideal_work(1, 1, &edge), 24_596);
+    assert!(ideal_work(208, 208, &edge) <= MAX_WORK);
+    assert!(ideal_work(216, 208, &edge) > MAX_WORK);
+    let big = filled(216, 208, [0.25, 0.125, 0.0, 0.5]);
+    assert_eq!(ideal(&big, None, &edge).unwrap_err(), RefError::TooLarge);
+    // Dưới trần: chạy, giá trị hữu hạn.
+    let small = filled(16, 8, [0.25, 0.125, 0.0, 0.5]);
+    for chain in [&edge[..], &[ds(1.5)], &[blur(1.0), ds(0.0)]] {
+        let out = ideal(&small, None, chain).expect("dưới trần");
+        assert!(out.iter().all(|p| p.v.iter().all(|v| v.is_finite())));
+    }
 }
 
 // ---------------------------------------------------------------- (d) kế hoạch
