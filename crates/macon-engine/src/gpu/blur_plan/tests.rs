@@ -232,3 +232,47 @@ fn blur_reach_covers_every_level() {
     // Ca âm: `⌈3σ⌉` không phủ tầm của bậc hạ (σ 8 px, d = 4: 24 < 37).
     assert!(((3.0_f32 * 8.0).ceil() as u32) < level_reach(8.0, 4));
 }
+
+/// Đối số ngoài miền của các hàm theo bậc bị kẹp (`level_args`, codex blurbl2 r1): `d = 0` từng chia cho 0
+/// (`σ 1, d 0` ⇒ `K = u32::MAX`, `kernel_weights` cố cấp `2^32` phần tử), σ khổng lồ cũng cho `K = u32::MAX`. Kỳ vọng
+/// tính tay: `d` kẹp vào `[1, 8]`, σ_px vào `[0, 256]`, `K = ⌈4σ/d⌉`, tầm `K` ở `d = 1` và `d·K + 3d/2 − 1` ở `d > 1`.
+/// Bán kính được kiểm TRƯỚC trọng số để đột biến bỏ kẹp đỏ ở phép so, không ở lần cấp `2^32` phần tử.
+#[test]
+fn blur_level_args_out_of_domain_are_clamped() {
+    let tiny = f32::from_bits(1); // σ dương nhỏ nhất (≈ 1,4e-45)
+    // (σ_px, d, K, tầm): d = 0 như d = 1; d lớn như d = 8; σ khổng lồ, vô cực như 256; σ âm, NaN như 0.
+    let cases: [(f32, u32, u32, u32); 12] = [
+        (1.0, 0, 4, 4),
+        (16.0, 0, 64, 64),
+        (1.0, 9, 1, 19), // ⌈4/8⌉ = 1; 8 + 12 − 1
+        (1.0, u32::MAX, 1, 19),
+        (256.0, u32::MAX, 128, 1035),
+        (f32::MAX, 1, 1024, 1024),
+        (f32::INFINITY, 0, 1024, 1024),
+        (f32::MAX, 8, 128, 1035),
+        (tiny, 1, 1, 1), // ⌈4 × 1,4e-45⌉ = 1
+        (tiny, 0, 1, 1),
+        (-1.0, 1, 0, 0),
+        (f32::NAN, 0, 0, 0),
+    ];
+    for (sigma, d, k, level) in cases {
+        assert_eq!(kernel_radius(sigma, d), k, "σ {sigma} d {d}");
+        assert_eq!(level_reach(sigma, d), level, "σ {sigma} d {d}");
+    }
+    // σ âm ở bậc hạ: như σ 0 (nhân một mẫu, tầm của hạ và phóng `3d/2 − 1`).
+    assert_eq!(level_reach(-1.0, 4), 5);
+    assert_eq!(level_reach(f32::NEG_INFINITY, 0), 0);
+    for (sigma, d, k, _) in cases {
+        let w = kernel_weights(sigma, d);
+        assert_eq!(w.len(), k as usize + 1, "σ {sigma} d {d}");
+        // Nhân đối xứng `−K..=K` vẫn chuẩn hoá (tổng 1) và hữu hạn.
+        let total = f64::from(w[0]) + 2.0 * w[1..].iter().map(|&v| f64::from(v)).sum::<f64>();
+        assert!(
+            w.iter().all(|v| v.is_finite()) && (total - 1.0).abs() < 1e-6,
+            "σ {sigma} d {d}: {w:?}"
+        );
+    }
+    // σ nhỏ nhất: `K = 1` nhưng `w_1 ∝ exp(−1/(2σ²))` về 0, nhân thành đồng nhất.
+    assert_eq!(kernel_weights(tiny, 1), [1.0, 0.0]);
+    assert_eq!(kernel_weights(f32::NAN, 0), [1.0]);
+}
