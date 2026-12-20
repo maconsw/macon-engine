@@ -652,6 +652,58 @@ fn blur_ref_pipeline_passes_match_plan() {
     assert!(work(256, 256, &heavy[..1]) <= MAX_WORK);
 }
 
+/// Số đo đặt [`MAX_WORK`] (2.3, 6.2): thời gian của [`run`] ở khoảng `EPS_Q` (hai cận, bốn kênh) trên cảnh `Blur`
+/// của `bl5` (rect 64 × 64 trong `T` đủ lề, không clip; σ ∈ {1, 4, 8, 12, 24, 48, 128} px ở `d_σ`). Thời gian chỉ in
+/// (bản debug, máy khác nhau), không phải cổng. Khẳng định: mọi cảnh dưới trần và cảnh lớn nhất cách trần ít nhất 4
+/// lần (chỗ cho chuỗi hai bước hay `DropShadow` của `bl6`). Ca âm: cùng cảnh σ 128 px ép `d = 1` vượt trần, bị từ chối
+/// trước khi chập.
+#[test]
+fn blur_ref_cost_report() {
+    let v = IRect::new(0, 0, 64, 64);
+    let kd = IRect::new(-4096, -4096, 4096, 4096);
+    let scene = |sigma: f64| {
+        let step = StepPx::Blur { sigma };
+        let t = target(v, kd, step.insets(), [0, 0]).expect("T");
+        let (w, h) = (t.width() as usize, t.height() as usize);
+        let (x, y) = ((-t.x0) as usize, (-t.y0) as usize);
+        let content = rect_image(w, h, [x, y, x + 64, y + 64], opaque(RED));
+        (step, Bounds::exact(content))
+    };
+    let store = Store::Quantize {
+        eps: layer_ref::EPS_Q,
+    };
+    let mut largest = 0;
+    for sigma in [1.0, 4.0, 8.0, 12.0, 24.0, 48.0, 128.0] {
+        let (step, content) = scene(sigma);
+        let d = step.full_level();
+        let (w, h) = (content.lo[0].w, content.lo[0].h);
+        let steps = [(step, d)];
+        let units = work(w, h, &steps);
+        let started = crate::time::Instant::now();
+        let out = run(&content, None, &steps, store).expect("cảnh bl5 dưới trần");
+        let elapsed = started.elapsed();
+        assert_eq!(out.passes, step.passes(d), "σ {sigma}");
+        println!(
+            "σ {sigma} px, d {d}, T {w} × {h}: công việc {units}, {:.1} ms, {:.2} ns/đơn vị",
+            elapsed.as_secs_f64() * 1e3,
+            elapsed.as_secs_f64() * 1e9 / units as f64
+        );
+        largest = largest.max(units);
+    }
+    println!("trần {MAX_WORK}, cảnh lớn nhất {largest}");
+    assert!(
+        largest.saturating_mul(4) <= MAX_WORK,
+        "cảnh lớn nhất {largest}"
+    );
+    let (step, content) = scene(128.0);
+    let (w, h) = (content.lo[0].w, content.lo[0].h);
+    assert!(work(w, h, &[(step, 1)]) > MAX_WORK);
+    assert_eq!(
+        run(&content, None, &[(step, 1)], store).unwrap_err(),
+        RefError::TooLarge
+    );
+}
+
 // ---------------------------------------------------------------- (d) kế hoạch
 
 fn blur_dp(sigma: f32) -> EffectDp {
