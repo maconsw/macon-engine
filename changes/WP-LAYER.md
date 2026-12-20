@@ -3080,7 +3080,7 @@ sửa: bốn test mới chạy trên `7d58d97` (mã chưa sửa) cộng tệp te
 **Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::layer_tests`
 trên `97ce0cf`): 28 passed, 0 failed, không `SKIPPED`.
 
-**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `cc859db`, home1): baseline 28/28 xanh,
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `5cff52b`, home1): baseline 28/28 xanh,
 `MUT_SUMMARY killed=21/21`. M1–M17 vẫn bị bắt (M2, M10, M12, M14, M17 thêm test mới trong danh sách đỏ). Dòng đổi và mới:
 
 | # | Đột biến | Test đỏ |
