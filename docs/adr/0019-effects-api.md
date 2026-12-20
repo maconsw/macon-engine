@@ -667,7 +667,7 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | Gradient | 1.000 rect, 8 stop | ≤ 0,25 / ≤ 0,4 ms | như trên | WP-GRAD |
 | Bóng | 100 thẻ 300×200 dp, σ = 16 dp | ≤ 0,3 / ≤ 0,5 ms | 0 texture, +1 instance/bóng | WP-SHADOW |
 | Bóng | 1 bóng toàn màn hình | ≤ 0,1 / ≤ 0,15 ms | như trên | WP-SHADOW |
-| Lớp | 20 lớp 400×300 dp ở 1,5x | ≤ 0,3 ms (1080p) | đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`) | WP-LAYER |
+| Lớp | 20 lớp 400×300 dp ở 1,5x | ≤ 0,3 ms (1080p) | **V1 (sửa 10, chủ dự án duyệt 2026-12-20):** đỉnh tạm = Σ target lớp sống cùng lúc theo mô hình (`transient_peak_bytes` bằng mô hình CPU của cây target, một pass mỗi lớp). Thay tiêu chí cũ "Σ biên lớp lồng sâu nhất": với 20 lớp anh em 600 × 450 px (không lồng) V1 dùng 20 × 1.080.000 = 21.600.000 B ≈ 20,6 MiB, **gấp 20 lần** 1.080.000 B của tiêu chí cũ (số tính). Chênh lệch được ghi nhận, không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target sau V1: issue #174 | WP-LAYER |
 | Blur | toàn màn hình, σ ≤ 8 px | ≤ 0,6 / ≤ 1,0 ms | `d=1`: 15,82 / 28,13 MiB | WP-BLUR |
 | Blur | toàn màn hình, 8 < σ ≤ 64 px | ≤ 0,5 / ≤ 0,9 ms | `d=2`: 3,96 / 7,03; `d=4`: 0,99 / 1,76 MiB | WP-BLUR |
 | Blur | toàn màn hình, 64 < σ ≤ 256 px (`d = 8`, nhân rộng, QĐ-8) | chưa đặt (kế hoạch không nêu) | `d=8`: 0,25 / 0,44 MiB (số tính, cùng cách tính hai hàng trên) | WP-BLUR |
