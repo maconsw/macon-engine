@@ -82,6 +82,8 @@ số đo GPU. Không chạy cargo nào cho kế hoạch này.
 | C-K21 | ADR 0019 QĐ-6 nói `saturate` theo `feColorMatrix` nhưng không nêu hệ số độ chói | Bão hoà của backdrop cần hệ số ngay ở WP này | Hệ số Rec. 709 tuyến tính `(0,2126, 0,7152, 0,0722)`, một hằng dùng chung với `ColorMatrix::saturate` của WP-GLASS (3.6) |
 | C-K22 | ADR 0019 mục 6: Backdrop ms đo trên "4 bảng × 25 % màn hình" không nói vị trí | Byte và lề phụ thuộc vị trí (bảng sát mép đích có vùng thu ra ngoài đích) | Cảnh S-BD4 cố định ở 7.2: bốn ô góc phần tư |
 | C-K23 | WP-LAYER `L-b4`..`L-b13`, WP-BLUR `bl0`..`bl14`: kế hoạch, chưa có mã | Mọi tên trích (`kiểm`, `DENY_LAYER_TARGETS`, `EffectParams`, `effect.wgsl`, `layer_budget_fallbacks`, H-B, `EPS_Q` …) có thể đổi khi cài | R-K1; mỗi `bk*` bắt đầu bằng đối chiếu tên với mã đã merge (5.1) |
+| C-K24 | ADR 0019 QĐ-3 (`0019:140`): pass ghép **tắt blend**, đọc `B` từ `B̂` đúng texel; gốc 4 mẫu (Q-K8) | `B̂` chép từ `T_P` đã resolve (chép hộp con texture nhiều mẫu không có trong WebGPU, theo hiểu biết, chưa kiểm), lệnh ghép ghi **cùng** `out` lên mọi mẫu: thông tin theo mẫu của nền trong `Ŝ` mất, primitive vẽ **sau** backdrop có biên khử răng cưa bị trộn với giá trị đã resolve (ví dụ tính tay ở 3.4: 0,75 thay 1) | Q-K15: hợp đồng "backdrop đọc nền đã resolve, ghi mẫu đồng nhất" (3.4 MSAA), I-K17, test `backdrop_msaa_identity_between_aa_edges` |
+| C-K25 | ADR 0019 X21 (c) (`0019:729`): `Backdrop` σ 0 + `Refraction`; 3.4 (bản đầu) khi `σ_px < 0,25` chỉ đọc `B̂` cỡ `Ŝ` | `N_Δ` lấy mẫu tại `p + Δ_c` ngoài `Ŝ`; nới `A` mà không cấp target chứa `A` không đọc được gì ngoài `Ŝ` | Đường thu mở rộng 3d (3.4): pass `Cap` `read_P` → `X` cỡ `A`, `m_Δ` có `+1` vết song tuyến (3.3), byte 3.5, thang 3.8; test và đột biến ở WP-GLASS B.2, B.3 |
 
 ## 2. Hiện trạng thật của mã (`2518887`)
 
@@ -196,7 +198,8 @@ MAX_BLUR_SIGMA_PX)`, `d_σ`, `K = ⌈4σ'⌉`, trọng số, `reach(σ_px) = 8·
 | `T_P` | hộp target của gốc, toạ độ khung: `R` ⇒ đích `D`; lớp ⇒ `T_L` của lớp đó (WP-LAYER 3.7); viewport ⇒ hộp target viewport | texel `(i, j)` là pixel `T_P.min + (i, j)` |
 | `G_P` | **vùng có thể có nội dung** của gốc: `R` ⇒ `D`; lớp ⇒ `box(S_P) ∩ K_P ∩ D` (không hình: `K_P ∩ D`); viewport ⇒ hộp clip viewport `∩ K ∩ D` | `T_P ⊆ G_P` (WP-LAYER `V' ⊆ S ∩ K ∩ D`) |
 | `Ŝ` | **hộp ghép**: `box(S) ∩ K ∩ D` của lớp `L` (`box` = hộp pixel làm tròn ra ngoài, như WP-LAYER) | vùng pass ghép tắt blend ghi; cỡ `B̂` |
-| `r` | `reach(σ_px)` khi `σ_px ≥ SIGMA_IDENTITY_PX`; 0 khi không | WP-REFRACT cộng `⌈Δmax × scale⌉` **trong** hàm này (`0019:346`) |
+| `r` | `[σ_px ≥ SIGMA_IDENTITY_PX] · reach(σ_px) + m_Δ`; `m_Δ = 0` khi không có `Refraction` hoặc `Δmax = 0` | WP-REFRACT đặt `m_Δ = ⌈Δmax × scale⌉ + [σ_px < 0,25]` **trong** hàm này (`0019:346`); `+1` khi σ 0 là vết lọc song tuyến của `N_Δ` trên `X` (WP-GLASS B.2) |
+| `m_Δ` | lề khúc xạ (px), `0` ở WP này | `m_Δ > 0` và `σ_px < 0,25` ⇒ đường thu mở rộng 3d (3.4) |
 | `A` | **vùng thu**: `align8((Ŝ ⊕ r))`, `align8` nới ra lưới `8ℤ²` của **toạ độ khung** (Q-K6) | không kẹp vào `G_P` (hàm đọc kẹp, dưới) |
 | `d(k)` | `min(8, d_σ · 2^k)`, `k = 0..3` | như WP-BLUR |
 | `read_P(q)` | `q' = clamp(q, G_P)`; `q' ∈ T_P` ⇒ texel của gốc tại `q'`; ngược lại 0 (trong suốt) | **hàm đọc gốc duy nhất** (Q-K4, C-K12) |
@@ -239,8 +242,9 @@ khi các batch đứng trước `L` trong pass của gốc đã chạy, và pass
 | 2 | Chép `B̂`: hộp `Ŝ` của `T_P` → target `B̂` cỡ `Ŝ` | `Copy { src, rect, dst_origin }` | luôn (backdrop chạy) |
 | 3a | `σ_px ≥ 0,25`, `d = 1`: `H`: `read_P` → `X` (cỡ `A`); `V`: `X → Y` | `Effect` | |
 | 3b | `σ_px ≥ 0,25`, `d > 1`: `Down`: `read_P` → `L1` (cỡ `A/d`); `H`: `L1 → L2`; `V`: `L2 → L1` | `Effect` | |
-| 3c | `σ_px < 0,25`: không pass; `N` đọc từ `B̂` | — | |
-| 4 | Đoạn `j + 1` của `P`, batch đầu là **lệnh ghép** của `L` (pipeline `backdrop`, tắt blend, scissor `Ŝ` ∩ scissor hiện hành của `P`), đọc `B̂`, `N` (`Y`, `L1` hoặc `B̂`), `C'` | `Draw` | luôn |
+| 3c | `σ_px < 0,25`, `m_Δ = 0`: không pass; `N` đọc từ `B̂` | — | |
+| 3d | `σ_px < 0,25`, `m_Δ > 0` (chỉ khi có `Refraction` với `Δmax > 0`, WP-REFRACT): `Cap`: `read_P` → `X` (cỡ `A`), là `fs_blur` của WP-BLUR với `K = 0` (một mẫu, trọng số 1) và cờ đọc gốc | `Effect` | `N_Δ` lấy mẫu tại `p + Δ` có thể ra ngoài `Ŝ`, mà `B̂` chỉ phủ `Ŝ` (C-K25) |
+| 4 | Đoạn `j + 1` của `P`, batch đầu là **lệnh ghép** của `L` (pipeline `backdrop`, tắt blend, scissor `Ŝ` ∩ scissor hiện hành của `P`), đọc `B̂`, `N` (`Y`, `L1`, `X` hoặc `B̂`), `C'` | `Draw` | luôn |
 | 5 | Cùng đoạn, ngay sau lệnh ghép: **dải tràn** của `C'` ngoài `Ŝ` (bóng, mép mờ: tối đa bốn hình chữ nhật `T_C' ∖ Ŝ`), blit src-over `(1, 1, 1, o)` có sẵn | `Draw` | `L` có bộ lọc nội dung chạy (`E* ≠ ∅`): `C'` tràn ra ngoài hình |
 
 - **Đúng công thức.** Trong `Ŝ`: shader tính `out` của `0019:134` và **ghi thay** (tắt blend), đọc `B` từ `B̂` đúng texel
@@ -275,9 +279,10 @@ khi các batch đứng trước `L` trong pass của gốc đã chạy, và pass
   `Load` sau `Store` của đoạn `j` (K4); pass `Down` đọc `T_P` khi đoạn của `P` đã đóng (K3 không vi phạm); lệnh ghép đọc
   `B̂`, `N`, `C'` khác `T_P` (K3); ngoại lệ K13 chỉ cho pass có cờ.
 
-**Pass và bộ đếm của một lớp backdrop chạy thật** (bậc `d` của backdrop): render pass thêm `1` (đoạn mới) `+ {2, 3, 0}`
-(3a/3b/3c); chép thêm 1. `effect_passes += {2, 3, 0}`; `passes += 1 + {2, 3, 0}`; `backdrop_copies += 1`;
-`backdrops += 1`. Lệnh ghép và dải tràn là batch trong đoạn, không là pass.
+**Pass và bộ đếm của một lớp backdrop chạy thật** (bậc `d` của backdrop): render pass thêm `1` (đoạn mới) `+ {2, 3, 0, 1}`
+(3a/3b/3c/3d); chép thêm 1. `effect_passes += {2, 3, 0, 1}`; `passes += 1 + {2, 3, 0, 1}`; `backdrop_copies += 1`;
+`backdrops += 1`. Lệnh ghép và dải tràn là batch trong đoạn, không là pass. Ca 3d chỉ có từ WP-REFRACT; mọi số của WP này
+(7.1) không có `Refraction`.
 
 ### 3.5 Bộ nhớ và mô hình byte P-K (nguồn duy nhất; tính, A.1)
 
@@ -288,8 +293,13 @@ Target của một lớp backdrop chạy thật ở bậc `d` (định dạng đ
 | `B̂` | `EffectTransient` (`COPY_DST | SAMPLED`) | `Ŝ` | pass 2 → lệnh ghép (pass 4) |
 | `X`, `Y` (`d = 1`) | `EffectTransient` | `A` | pass 3a → lệnh ghép |
 | `L1`, `L2` (`d > 1`) | `EffectTransient` | `A/d` | pass 3b → lệnh ghép |
+| `X` (3d, WP-REFRACT) | `EffectTransient` | `A` | pass 3d → lệnh ghép |
 
-`bytes_bd(k) = 4·|Ŝ| + [σ_px ≥ 0,25] · 2·4·|A| / d(k)²`. Cộng với byte nội dung của lớp (WP-LAYER `T_L`, WP-BLUR P-B).
+`bytes_bd(k) = 4·|Ŝ| + [σ_px ≥ 0,25] · 2·4·|A| / d(k)² + [σ_px < 0,25 ∧ m_Δ > 0] · 4·|A|`. Ca 3d chỉ có `k = 0` (không
+mờ nên không hạ mẫu: hạ mẫu là làm mờ). Cộng với byte nội dung của lớp (WP-LAYER `T_L`, WP-BLUR P-B). Ví dụ 3d (tính,
+A.5): S-GL1 scale 2 với σ 0, `Refraction` `thickness` 12 dp, `ior` 1,5, `bevel` 18 dp: `dispersion` 0 ⇒ `m_Δ = 17`, `A`
+848 × 648, `B̂` 1.920.000 + `X` 2.198.016 = 4.118.016 B (so 1.920.000 B khi σ 0 không khúc xạ); `dispersion` 1 ⇒
+`m_Δ = 26`, 4.214.784 B.
 Byte uniform: `(số pass hiệu ứng + 1 ô ghép) × stride` (768 B ở `Limits::default()`, WP-BLUR 3.7), vào `kiểm` qua
 `Demand::instance`.
 
@@ -315,7 +325,8 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
   2. `B = textureLoad(B̂, p − Ŝ.min)`.
   3. `N₀` (premultiplied tuyến tính): `d = 1` ⇒ `textureLoad(Y, p − A.min)`; `d > 1` ⇒ song tuyến viết tay bốn
      `textureLoad` của `L1` tại `u = (p − A.min + 0,5)/d − 0,5` (texel ngoài mức ⇒ 0, như `Up` của WP-BLUR);
-     `σ_px < 0,25` ⇒ `N₀ = B`.
+     `σ_px < 0,25`, `m_Δ = 0` ⇒ `N₀ = B`. (WP-REFRACT thay bước này bằng lấy mẫu tại `p + Δ_c`; ca 3d đọc `X` bằng
+     song tuyến bốn `textureLoad` tại toạ độ texel `p − A.min + Δ_c` (số nguyên = tâm texel), WP-GLASS B.2.)
   4. Lọc màu (ADR QĐ-6 năm bước, một lần kẹp; C-K21): `a = N₀.a`; `a = 0` ⇒ `N₁ = 0`; ngược lại bỏ nhân alpha, nhân ma
      trận `W = brightness(b) · saturate(s)` (3 × 3 trên RGB, alpha giữ), kẹp `[0, 1]`, nhân alpha lại.
      `saturate(s)`: `W_s = (1 − s)·[ℓ ℓ ℓ]ᵀ-hàng + s·I` với `ℓ = (0,2126, 0,7152, 0,0722)`; `brightness(b) = b·I`.
@@ -355,7 +366,8 @@ gpu: byte target, instance: byte uniform })` của WP-LAYER 3.8/WP-BLUR 3.6, tr�
 
 1. `k = 0, 1, 2, 3`: backdrop chạy ở `d_b(k)`, mọi bước của `E*` chạy ở bậc `k` (H-B của WP-BLUR với `m = n`).
    `effects_degraded = log2(d_b(k)/d_σb) + Σ_i log2(d_i/d_σ(i))`.
-2. (WP-REFRACT chèn ở đây: `Refraction` lùi, backdrop chạy, `k = 0..3`.)
+2. (WP-REFRACT chèn ở đây: `Refraction` lùi, backdrop chạy, `k = 0..3`. Khi σ 0 có khúc xạ, bước 1 chỉ có `k = 0`
+   (đường 3d, `X` cỡ `A`); bước 2 bỏ `X`, `m_Δ = 0`, `N` đọc từ `B̂` (3c).)
 3. Backdrop lùi đặc (`fs_backdrop_solid`, không `B̂`, không target mờ): `effects_skipped += 1`; rồi H-B của WP-BLUR
    nguyên văn cho `E*` (`m = n..0`, `k = 0..3`; `effects_skipped += n − m`).
 4. Không gì vừa ⇒ lùi cả lớp: `effects_skipped += 1 + (số hiệu ứng của lớp)` (QĐ-8 "Quy tắc đếm").
@@ -775,8 +787,9 @@ Mọi API công khai mới và mọi đổi hành vi nhìn thấy là câu hỏi
 - **WP-GLASS:** `gpu/backdrop.wgsl` (thêm số hạng `noise`, `highlight` ở bước 5–6 của 3.6, cùng pass ghép, không thêm
   pass), `BackdropParams` (còn chỗ: 160 B ≤ `SIZE`), `ℓ` dùng chung, bộ đếm, thang H-K, kit đột biến. Công khai một đợt
   (Q-K1).
-- **WP-REFRACT:** `A` cộng `⌈Δmax × scale⌉` trong `gpu/backdrop_plan.rs` (một chỗ, `0019:346`), bước 2 của H-K, lấy mẫu `N`
-  tại `p + Δ_c` trong `fs_backdrop` (thay bước 3), `read_P` cho phần vùng thu ngoài gốc.
+- **WP-REFRACT:** `m_Δ` trong `gpu/backdrop_plan.rs` (một chỗ, `0019:346`), bước 2 của H-K, lấy mẫu `N` tại `p + Δ_c`
+  trong `fs_backdrop` (thay bước 3), `read_P` cho phần vùng thu ngoài gốc, và đường thu mở rộng 3d khi σ 0 có khúc xạ
+  (pass `Cap`, target `X` cỡ `A`, byte theo 3.5; C-K25).
 - **WP-SCENE:** cửa sổ có `R` (chép/blit sang swapchain); khi có, `Gpu::draw` truyền `output` và mọi test `bk5`–`bk10` chạy
   thêm đường cửa sổ mức hàm.
 - **WP-FXCACHE:** `C'` của lớp backdrop là phần cache được (QĐ-4); `N`, `B̂`, `out` không bao giờ.
@@ -865,8 +878,9 @@ S-BD8 buttons scale2 4k total 1890000 1.802 MiB [(8, 171, (744|752, 472), 43896|
 sigma0 quadrant total 2088960 1.992 MiB [(None, 0, (960, 544), 0, 2088960)] passes 0 reads 0
 ```
 
-Ghi chú: (1) với σ 0 mô hình lấy `B̂` cỡ `A` (căn 8); thiết kế 3.4 lấy `B̂` cỡ `Ŝ` (960 × 540 = 2.073.600 B) khi không có
-`Refraction`; số trong 7.1 không dùng ca này. (2) Chép vùng thu độ phân giải đầy đủ (phương án ADR cho gốc không phải
+Ghi chú: (1) với σ 0 mô hình này lấy `B̂` cỡ `A` (căn 8), **không** đúng thiết kế: 3.4 lấy `B̂` cỡ `Ŝ` (960 × 540 =
+2.073.600 B) khi không có `Refraction`, và thêm `X` cỡ `A` khi có (3d); mô hình đúng cho σ 0 ở A.5. Số trong 7.1 không
+dùng dòng "sigma0 quadrant". (2) Chép vùng thu độ phân giải đầy đủ (phương án ADR cho gốc không phải
 `R`, C-K1) tốn `4·|A|` = 4 · 1.184 · 760 = 3.599.360 B mỗi bảng S-BD4 1080p. (3) "reads" đếm `Down` `d²`/texel mức, `H`+`V`
 `2K+1`/texel mức, ghép 1 (`B̂`) + 1 hoặc 4 (`N`) mỗi pixel `Ŝ`; không gồm chép và nội dung.
 
@@ -952,3 +966,50 @@ print('5', [round(x,6) for x in out], 'old', [round(x,6) for x in old])
 không hằng số giao hoán với nhân alpha (như ADR X16 ghi), nên **không** bắt PK-8; ca 3 (`brightness` 2 trên alpha 0,5) bắt
 PK-8. Ca 4: `N` đục ⇒ công thức mới bằng src-over cũ (rút gọn `0019:139`), không bắt PK-1; ca 5: `N` alpha 0,2 ⇒ lệch 0,02
 ở RGB và 0,04 ở alpha, bắt PK-1.
+
+### A.5 Byte của đường σ 0 (3c, 3d; 3.5) — glassplan-fix1, 2026-12-21
+
+```python
+import math
+def dmax(th, ior, bevel, disp, K=0.5, cap=64.0):   # ADR 0019 QĐ-7, f64, thứ tự công thức của ADR
+    if bevel <= 0: return 0.0
+    return min(cap, (1+K*disp)*2*th*(1-1/ior))
+def a8(b,r): return (math.floor((b[0]-r)/8)*8, math.floor((b[1]-r)/8)*8, math.ceil((b[2]+r)/8)*8, math.ceil((b[3]+r)/8)*8)
+def s0(box, D, m):   # m = ceil(dmax*scale); m_delta = m + 1 khi m > 0 (vết song tuyến, 3.3)
+    ex=(max(box[0],0),max(box[1],0),min(box[2],D[0]),min(box[3],D[1])); sb=(ex[2]-ex[0])*(ex[3]-ex[1])
+    r = m+1 if m>0 else 0
+    if r==0: return dict(r=0,A=None,bhat=4*sb,X=0,total=4*sb,passes=0)
+    A=a8(ex,r); aw,ah=A[2]-A[0],A[3]-A[1]
+    return dict(r=r,A=(aw,ah),bhat=4*sb,X=4*aw*ah,total=4*sb+4*aw*ah,passes=1,reads=aw*ah + sb*(1+4))
+for disp in (0,1):
+    m=math.ceil(dmax(12,1.5,18,disp)*2)
+    print('S-GL1 scale2 sigma0 refr disp',disp, s0((200,200,1000,800),(2560,1440),m))
+print('S-GL1 scale2 sigma0 no refr', s0((200,200,1000,800),(2560,1440),0))
+m=math.ceil(dmax(12,1.5,18,0)*1)
+print('R25 1080p sigma0 refr disp0', s0((480,270,1440,810),(1920,1080),m))
+```
+
+```
+S-GL1 scale2 sigma0 refr disp 0 {'r': 17, 'A': (848, 648), 'bhat': 1920000, 'X': 2198016, 'total': 4118016, 'passes': 1, 'reads': 2949504}
+S-GL1 scale2 sigma0 refr disp 1 {'r': 26, 'A': (864, 664), 'bhat': 1920000, 'X': 2294784, 'total': 4214784, 'passes': 1, 'reads': 2973696}
+S-GL1 scale2 sigma0 no refr {'r': 0, 'A': None, 'bhat': 1920000, 'X': 0, 'total': 1920000, 'passes': 0}
+R25 1080p sigma0 refr disp0 {'r': 9, 'A': (992, 568), 'bhat': 2073600, 'X': 2253824, 'total': 4327424, 'passes': 1, 'reads': 3155456}
+```
+
+Đọc: "reads" của 3d = `|A|` (pass `Cap`) + mỗi pixel `Ŝ` đọc `B̂` một lần và `X` bốn lần (song tuyến). `dispersion` 1 cho
+`m = 25` (không phải 24 của ví dụ ADR) vì `1,5 × 8` trong `f64` là `12,000000000000002` (WP-GLASS C-R1).
+
+### A.6 Ca tính tay MSAA (3.4, C-K24, Q-K15) — glassplan-fix1, 2026-12-21
+
+```python
+bg=[0,0,1,1]; B=sum(bg)/4; after=[B]*4; prim=[1,1,None,None]
+res_bd=sum((p if p is not None else a) for p,a in zip(prim,after))/4
+res_ref=sum((p if p is not None else a) for p,a in zip(prim,bg))/4
+print('MSAA resolve before', B, 'with backdrop', res_bd, 'without', res_ref)
+print('S-BD4 1080p per-sample Bhat', 4*4*960*540*4, 'vs', 4*960*540*4)
+```
+
+```
+MSAA resolve before 0.5 with backdrop 0.75 without 1.0
+S-BD4 1080p per-sample Bhat 33177600 vs 8294400
+```
