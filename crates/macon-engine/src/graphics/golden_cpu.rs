@@ -100,6 +100,12 @@ fn read_png(path: &std::path::Path) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, data)
 }
 
+/// Ảnh golden `name` đã lưu, giải mã: `(rộng, cao, RGBA8)`. Cho test cần so chặt hơn [`check`] (vd. golden lớp so
+/// từng byte, dung sai 0).
+pub(crate) fn stored(name: &str) -> (u32, u32, Vec<u8>) {
+    read_png(&golden_dir().join(name))
+}
+
 fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
     std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
     let file = std::fs::File::create(path).expect("create golden");

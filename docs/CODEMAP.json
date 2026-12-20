@@ -5078,6 +5078,18 @@
           "path": "src/graphics/image.rs"
         },
         {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Tham chiếu CPU của lớp (`Primitive::Layer`): ghép nhóm có opacity, lồng, lùi, mặt nạ SDF của hình (WP-LAYER b1, `changes/WP-LAYER.md` 3.7, 3.10, 6.1, 6.2; chỉ test, không thuộc API, không gọi mã vẽ của engine).",
+          "path": "src/graphics/layer_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của tham chiếu CPU lớp (`super`, WP-LAYER b1, `changes/WP-LAYER.md` mục 5 hàng b1, 6.1, 6.2): ca tính tay của kế hoạch (A.1, A.3, A.4, A.9, A.10) và ADR 0019 X19 (a), ba phản ví dụ lịch sử (`ε_q = EPS_Q_HIST`), tham số `ε_q`, số đo ĐO-L3 (chỉ in), G-L3 trên 34 loại pixel và toàn bộ ảnh golden, X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ, hệ số lùi áp một lần, tập đầu vào so với quét dày (hộp mã: bằng nhau; đoạn `M` ở lần ghi trung gian: khoảng bao chứa quét dày), golden CPU `layer_*` (so từng byte với ảnh đã lưu). Chạy `cargo test -p macon-engine --lib layer_ref -- --nocapture` để thấy số đo.",
+          "path": "src/graphics/layer_ref/tests.rs"
+        },
+        {
           "class": "production",
           "declared": true,
           "doc": "Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.",
@@ -5659,7 +5671,7 @@
             "tests": 20
           }
         ],
-        "unit": 205
+        "unit": 217
       },
       "used_by": [
         "display_list",
@@ -10454,7 +10466,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1253,
+  "src_tests": 1265,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
