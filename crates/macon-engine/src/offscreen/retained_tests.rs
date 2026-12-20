@@ -650,10 +650,11 @@ fn ledger_scene_bytes(ledger: &MemoryLedger) -> Option<u64> {
         .map(|cache| cache.held)
 }
 
-/// Lần `render` trả `Error::Device` nêu "thiết bị GPU đã mất" (issue #128); khác (kể cả `Ok`) ⇒ lỗi nêu `what`.
+/// Lần `render` trả `Error::Device` với thông báo BẮT ĐẦU bằng "thiết bị GPU đã mất" (hợp đồng ở `docs/SDK.md`,
+/// issue #128); khác (kể cả `Ok`) ⇒ lỗi nêu `what`.
 fn device_error(result: Result<Image, Error>, what: &str) -> Result<(), String> {
     match result {
-        Err(Error::Device(message)) if message.contains("thiết bị GPU đã mất") => Ok(()),
+        Err(Error::Device(message)) if message.starts_with("thiết bị GPU đã mất") => Ok(()),
         other => Err(format!(
             "{what}: phải Error::Device(\"thiết bị GPU đã mất: …\"), được {:?}",
             other.map(|_| ())
