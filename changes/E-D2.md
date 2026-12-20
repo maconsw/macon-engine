@@ -74,7 +74,9 @@ CPU, **CHƯA CHỐT**: E-D4 chốt cùng bench đường vẽ GPU.
 - **`damage_px` giữ diện tích trước gộp** (theo brief); `damage_px_merged` mới cho diện tích sau gộp.
   **Lưu ý cho E-D4 / PM:** QĐ-9 định nghĩa `a = damage_px / (rộng × cao)` "tính sau khi gộp vùng (E-D2)".
   Theo nghĩa đó `a` phải dùng `damage_px_merged` (phần thật sự sẽ vẽ), không phải `damage_px` như tên
-  trường gợi ý. Chưa sửa ADR (ngoài phạm vi); E-D4 cần chọn và ghi rõ.
+  trường gợi ý. Chưa sửa ADR (ngoài phạm vi); E-D4 cần chọn và ghi rõ. **Đã chốt** (chủ dự án,
+  2026-12-17, nhắc lại 2026-12-20, issue #111): `a` dùng `damage_px_merged`; ADR 0017 QĐ-9 ghi
+  `a = damage_px_merged / (rộng × cao vật lý)`.
 - **Đề xuất mặc định K = 8, ngưỡng 25 %** (số trong `MergeConfig::DEFAULT`, chưa chốt):
   - K: từ 8 lên 16 chỉ giảm thừa vừa phải ở hình dạng rải (đường chéo 45 → 30 %, hai cụm (ngưỡng 0–10 %)
     25 → 16,7 %, 24 hàng chữ 80 → 40 %) mà gấp đôi số vùng tối đa (mỗi vùng là một vùng scissor/pass của
@@ -236,7 +238,7 @@ E-D2 0,088–0,120 ms p50 nóng: vẫn đạt.
   hưởng bao phủ hay số hình). Khung thật (<= 16 384²) không chạm.
 - Thời gian đo trên bản test (có hook đột biến, đọc một lần mỗi lời gọi), chưa đo trên bản phát hành;
   home1 dùng chung, dao động 2–2,5 lần giữa các phiên. Chưa đo trên RTX 5060 / Windows.
-- Nghĩa của `a` ở QĐ-9 (dùng `damage_px` hay `damage_px_merged`) chưa chốt: mục 2.
+- Nghĩa của `a` ở QĐ-9: đã chốt dùng `damage_px_merged` (chủ dự án, issue #111; mục 2).
 - Ngoài phạm vi: không đổi đường vẽ (E-D3/E-D4), không có cờ công khai đổi K/ngưỡng.
 
 ## 6. Đã chạy
