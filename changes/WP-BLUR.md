@@ -1039,6 +1039,29 @@ dung sai CPU–CPU 1/255 "cho khác biệt `powf` giữa nền tảng". Sửa k�
 `bl5` chọn một trong hai, PM duyệt: (a) ghim sha256 kèm khẳng định không giá trị trước làm tròn nào cách `x,5` dưới
 `1e-9` mã (nếu có thì cảnh đó dùng (b)); (b) so ảnh đã lưu với dung sai 1 mã như `golden_cpu`. Đã sửa cột "Ở đâu" của
 G-B4 ở bảng 6.1; chọn (a) hay (b) chờ PM.
+(4) **Số (home1, x86-64 Linux, bản debug; tính bằng mô hình, không phải số đo GPU).** G-B1 trên cảnh A.4 (19 σ × ba
+hình × ba cặp màu, ở `d_σ`): đạt hết; max 2 mã; trung bình lớn nhất trắng/đen 0,2005 (σ 33 px `d = 8`), trùng số của
+A.4 và 6.1. Ca âm cắt `3σ` (đen/trắng `d = 1`, rect 64): max 4, 6, 8 ở σ 2, 4, 8 px, trùng A.4. `DropShadow`/mặt nạ ở
+`d_σ` (`blur_ref_dropshadow_algorithm_meets_q4`): max 1–2, trung bình ≤ 0,0333. Bề rộng khoảng `EPS_Q` trên sáu cảnh
+của test khoảng: 2–10 mã (ε 0,5: 2–12); đường `ε_q = 0` ra ngoài thuật toán ở 9.029 pixel-kênh (ca âm của test).
+**Trần công việc** (`blur_ref_cost_report`, cảnh `Blur` của `bl5`: rect 64 × 64, `T` đủ lề, khoảng `EPS_Q`):
+
+| σ (px) | `d` | `T` | Đơn vị `work` | Thời gian | ns/đơn vị |
+|---|---|---|---|---|---|
+| 1 | 1 | 112 × 112 | 2.107.392 | 100,6 ms | 47,75 |
+| 4 | 1 | 128 × 128 | 9.043.968 | 335,2 ms | 37,06 |
+| 8 | 1 | 160 × 160 | 27.238.400 | 980,1 ms | 35,98 |
+| 12 | 2 | 192 × 192 | 9.732.096 | 351,3 ms | 36,10 |
+| 24 | 4 | 288 × 288 | 9.289.728 | 291,7 ms | 31,40 |
+| 48 | 8 | 480 × 480 | 16.588.800 | 442,2 ms | 26,66 |
+| 128 | 8 | 1.120 × 1.120 | 120.422.400 | 3.311,7 ms | 27,50 |
+
+`MAX_WORK = 2^30` (1.073.741.824 đơn vị) ≈ 30–50 s ở bản debug: chặn ca lỡ tay (σ 128 px ép `d = 1` cần ~2·10^10 đơn
+vị, bị từ chối trước khi chập), còn cảnh lớn nhất của `bl5` dưới trần 8,9 lần (test khẳng định ≥ 4 lần). Một lần chạy
+đo, máy dùng chung: thời gian chỉ là cỡ, không phải cổng.
+(5) **Lỗi tự tìm khi chạy gate, đã sửa:** ca `E*` của `blur_ref_plan_bytes_fixed` coi `Blur` 0,1 dp ở scale 5 là bước
+đồng nhất, nhưng `σ_px = 0,5 ≥ 0,25` nên mô hình giữ là đúng (ngưỡng trên `σ_px`, 3.3); test đổi sang 0,04 dp (0,2 px) và
+thêm ca 0,1 dp ở scale 1 (bỏ), 2,5 và 5 (giữ). Clippy `type_complexity` ở bộ cảnh khoảng: thêm bí danh kiểu.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
