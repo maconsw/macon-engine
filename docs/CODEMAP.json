@@ -5194,6 +5194,18 @@
       "doc": "Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.",
       "files": [
         {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Tham chiếu và mô hình CPU của `Blur`/`DropShadow` trên lớp (WP-BLUR `bl1`, `changes/WP-BLUR.md` 6.2; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ **văn bản** kế hoạch (3.3–3.7, phụ lục A), không đọc mã sản phẩm của blur (`gpu/blur_plan.rs` chưa có ở bước này).",
+          "path": "src/graphics/blur_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của tham chiếu blur (WP-BLUR `bl1`, `changes/WP-BLUR.md` 6.1, 6.2, phụ lục A). Số kỳ vọng lấy từ phụ lục A (mô hình Python của kế hoạch) hoặc tính tay; mỗi test có ca âm cho thấy phép so phân biệt được.",
+          "path": "src/graphics/blur_ref/tests.rs"
+        },
+        {
           "class": "production",
           "declared": true,
           "doc": "Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`).",
@@ -5811,7 +5823,7 @@
             "tests": 20
           }
         ],
-        "unit": 217
+        "unit": 224
       },
       "used_by": [
         "display_list",
@@ -10606,7 +10618,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1272,
+  "src_tests": 1279,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
