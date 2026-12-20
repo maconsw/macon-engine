@@ -494,7 +494,8 @@ pub(crate) mod drop_log {
 
 /// Nhật ký bộ chọn của luồng này (chỉ test; Codex ed3a-r5): mỗi lần [`Retained::select`] ghi quyết định và
 /// trạng thái `R` ngay sau đó (sau cả lúc tạo texture nếu vừa cấp). Cho test biết bộ chọn ĐÃ chạy và chọn
-/// gì, kể cả khi lần vẽ panic về sau (vd. trong wgpu khi encode trên device đã huỷ, issue #128).
+/// gì, kể cả khi lần vẽ panic về sau; nhật ký rỗng sau một lần `render` nghĩa là bộ chọn không chạy (vd. mất
+/// device được phát hiện trước khi vẽ, issue #128).
 #[cfg(test)]
 pub(crate) mod select_log {
     use std::cell::RefCell;

@@ -146,6 +146,10 @@ pub(crate) struct Gpu {
     /// khung không có attachment).
     #[cfg(test)]
     pub(crate) layer_flag_copies: u64,
+    /// Số lần `begin_attempt` gọi `FrameTimer::new` (chỉ test, fix128: trên device đã mất `render` không được tạo timer
+    /// GPU). Đếm lần GỌI, kể cả khi device không có `TIMESTAMP_QUERY` (`new` trả `None`). Cộng dồn.
+    #[cfg(test)]
+    pub(crate) frame_timer_inits: u64,
     /// Lỗi tiêm vào lần cấp attachment nhiều mẫu kế tiếp (chỉ test, review pathb5-r2): attachment thứ `n` (trong nhóm mô tả
     /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
     #[cfg(test)]
@@ -240,6 +244,8 @@ impl Gpu {
             #[cfg(test)]
             layer_flag_copies: 0,
             #[cfg(test)]
+            frame_timer_inits: 0,
+            #[cfg(test)]
             attachment_fault: None,
             #[cfg(test)]
             layers_not_drawn: 0,
@@ -266,6 +272,10 @@ impl Gpu {
         self.effects_mark = self.acct.diagnostics.effects_skipped;
         if level.gpu_times() && !self.legacy_timer() {
             if self.frame_timer.is_none() {
+                #[cfg(test)]
+                {
+                    self.frame_timer_inits += 1;
+                }
                 self.frame_timer = FrameTimer::new(&self.core.device, &self.core.queue);
             }
             if let Some(timer) = &mut self.frame_timer {
@@ -617,6 +627,18 @@ impl Gpu {
         let budget = self.budget_key();
         let (retained, pool) = self.scene_pool();
         retained.frame_events(lost, budget, pool);
+    }
+
+    /// Device đã mất (callback `set_device_lost_callback` của wgpu đã ghi `GpuHealth`, issue #128) ⇒
+    /// `Error::Device` nêu "thiết bị GPU đã mất" kèm lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá,
+    /// không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
+    /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng, và
+    /// `create_buffer_init` panic khi map buffer hỏng.
+    pub(crate) fn check_device(&self) -> Result<(), Error> {
+        match self.textures.lost_message() {
+            None => Ok(()),
+            Some(reason) => Err(Error::Device(format!("thiết bị GPU đã mất: {reason}"))),
+        }
     }
 
     /// Ngân sách hiện tại `(GPU, CPU)`: đổi thì phép cấp vừa lỗi (`R`, attachment) được thử lại ngay.
