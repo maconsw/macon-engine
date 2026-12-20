@@ -910,7 +910,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 39,
+          "line": 40,
           "name": "Error",
           "path": "src/error.rs",
           "vis": "pub"
@@ -930,11 +930,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 74,
+          "line": 77,
           "methods": [
             {
               "class": "production",
-              "line": 75,
+              "line": 78,
               "name": "fmt",
               "vis": ""
             }
@@ -946,7 +946,7 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 97,
+          "line": 101,
           "methods": [],
           "path": "src/error.rs",
           "trait": "std::error::Error",
@@ -1046,7 +1046,7 @@
             "tests": 4
           }
         ],
-        "unit": 1
+        "unit": 2
       },
       "used_by": [
         "display_list",
@@ -10426,7 +10426,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1237,
+  "src_tests": 1238,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
