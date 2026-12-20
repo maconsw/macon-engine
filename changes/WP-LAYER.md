@@ -51,7 +51,7 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 | C-L7 | ADR 0019 QĐ-3 (`0019:147-165`), Q24 | Mã chỉ có một tầng con: `LayerBuild.children` phẳng, comment "Chỉ lớp chính có (viewport không lồng)" (`gpu/draw.rs:128-158`). Viewport trong viewport bị bỏ (`display_list.rs:15`; `viewports_skipped`). ADR cho lớp lồng tới `MAX_LAYER_DEPTH` = 8 và lớp trong nội dung viewport (`0019:165`). Viewport **trong** lớp: ADR không nói | Cây target trải theo thứ tự hậu tố (3.5). Viewport trong lớp được vẽ. Tầng viewport tính theo đường đi, lớp không tính: viewport trong viewport vẫn bị bỏ như hôm nay, kể cả khi có lớp xen giữa. Chủ dự án xác nhận ở Q-L7 |
 | C-L8 | ADR 0019 QĐ-3: "Toạ độ nội dung là toạ độ của cha" (`0019:120`) | Mọi shader lá tính NDC từ toạ độ pixel và cỡ đích trong instance: `rect.wgsl:7`, `:29-30`; `paint_rect.wgsl:36-37` (`:108-110` ghi rõ "Thêm viewport/offset… phải xem lại"); `text.wgsl:7`, `:28`; `shadow.wgsl:38`, `:137`. `path.wgsl:13`, `:26` nhận NDC tính sẵn. Viewport tránh được vì nội dung có toạ độ riêng. Target lớp nhỏ hơn đích nên phải trừ **gốc của lớp** ở mọi instance. Không dùng `set_viewport`: theo hiểu biết của người viết, WebGPU kiểm viewport nằm trong attachment (chưa kiểm) | Gốc nguyên pixel, trừ lúc ghi instance (3.6). Shader có sẵn không đổi |
 | C-L9 | ADR 0019 QĐ-3 (`0019:143`): vùng target = biên `paint` ∩ (clip tổ tiên ∩ đích) | Biên phải biết **trước** khi cấp target và ghi instance, nhưng `build_layer` (`gpu/draw.rs:1211`) ghi byte ngay trong một lượt, và chữ cần layout mới biết biên | Một lượt tính biên bảo thủ trên CPU đi trước. Nếu lúc dựng thấy mực tràn biên, dựng lại một lần (3.6). Chi phí lượt biên: chưa đo: cần home1 (b3 riêng, b4 trong khung) |
-| C-L10 | `ENGINE-FX-PLAN.md:140`, X5: khớp tham chiếu CPU ≤ 3/255 | Target lớp là sRGB 8 bit, alpha lưu 8 bit tuyến tính. Mô hình khoảng làm tròn (tính, A.1): 20.000 ca màu và alpha ngẫu nhiên cho bề rộng khoảng p50 1, p99 3, lớn nhất 5 mã; 0,03 % ca vượt 3. Nguồn là các lần ghi trung gian nằm gần điểm hoà, nhất là alpha gần 1 trên nền sáng. Cùng loại với C-13 của WP-MSAA: cổng không khả thi nếu so với **một** giá trị tham chiếu cho mọi cảnh | Oracle là **khoảng** (6.1): GPU phải nằm trong `[lo − 1, hi + 1]` ở mọi pixel. Golden dùng cảnh "chắc" (bề rộng 0): ở đó ≤ 3/255 khả thi, kỳ vọng ≤ 1 |
+| C-L10 | `ENGINE-FX-PLAN.md:140`, X5: khớp tham chiếu CPU ≤ 3/255 | Target lớp là sRGB 8 bit, alpha lưu 8 bit tuyến tính. Mô hình khoảng làm tròn (tính, A.1): 20.000 ca màu và alpha ngẫu nhiên cho bề rộng khoảng p50 1, p99 3, lớn nhất 5 mã; 0,03 % ca vượt 3. Nguồn là các lần ghi trung gian nằm gần điểm hoà, nhất là alpha gần 1 trên nền sáng. Cùng loại với C-13 của WP-MSAA: cổng không khả thi nếu so với **một** giá trị tham chiếu cho mọi cảnh | Oracle là **khoảng** (6.1): GPU phải nằm trong `[lo − 1, hi + 1]` ở mọi pixel. Golden dùng cảnh "chắc" (bề rộng 0): ở đó ≤ 3/255 khả thi, kỳ vọng ≤ 1. So với lý tưởng `f64` chỉ ở pixel golden; nơi khác lý tưởng là số đo, không cổng (6.1, Q-L11) |
 | C-L11 | ADR 0019 mục 6, `ENGINE-FX-PLAN.md:140` "lavapipe + RTX" | Ngân sách ms (20 lớp ≤ 0,3 ms ở 1080p) chỉ nghiệm thu được trên RTX (nợ #116) | Merge với nhãn "ngân sách chưa nghiệm thu" (FX mục 6 cổng 4) nếu chưa có số RTX |
 | C-L12 | ADR 0019 8.1 ĐO-OOM, 8.2 điều kiện (3) | OOM thật cần GPU thật (RTX qua `gpu-run`, lịch Q7). Tạo OOM trên llvmpipe ở home1 sẽ ép RAM của một máy dùng chung | WP-LAYER có thể merge mã (PM lập lịch, `0019:843`) nhưng **chưa nghiệm thu** tới khi ĐO-OOM có số. Không chạy ĐO-OOM trên home1 |
 | C-L13 | ADR 0019 QĐ-3 (`0019:146`) và QĐ-10 (`0019:292`) | QĐ-3 nói `layers_culled` cho lớp rỗng hoặc ngoài đích. QĐ-10 ghi `layers_culled` (rỗng/ngoài đích/`opacity == 0`). ADR không nói lớp **lùi** được đếm ở bộ đếm nào | Đếm theo QĐ-10. Đề xuất phân hoạch (3.13): mỗi lớp được gặp rơi vào đúng một trong `layers`, `layers_flattened`, `layers_culled`, hoặc "lùi" (chỉ đếm `effects_skipped`). Q-L6 |
@@ -849,7 +849,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
 | **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
-| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval` (miền `k ≤ 3`), `ideal_outside_domain_counterexample`, `ideal_accumulated_error_report`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
+| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
 | **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
@@ -910,34 +910,42 @@ Cổng:
   riêng theo loại lá.
 - **Thứ tự áp cổng:** không cổng nào thay cổng nào; pixel phải qua **mọi** cổng áp cho nó. Golden: G-L2 và G-L1 (ngoài dải
   mặt nạ G-L2 chặt hơn: bề rộng 0 cho `[ref − 1, ref + 1]`; G-L1 vẫn chạy để báo số theo cổng của kế hoạch FX). Test GPU
-  khác: G-L2, cộng oracle riêng của test (từng byte ở 3.10, I-L5, bộ đếm). G-L3a/b là test CPU ở b1, chạy trước mọi test
+  khác: G-L2, cộng oracle riêng của test (từng byte ở 3.10, I-L5, bộ đếm). G-L3 là test CPU ở b1, chạy trước mọi test
   GPU; trượt G-L3 thì mô hình sai và mọi kết quả G-L2 không có giá trị.
-- **G-L3 (tham chiếu với lý tưởng).** *`f64` lý tưởng* = mọi phép tính trong `f64`, **không** lượng tử hoá trung gian:
-  nội dung lớp hợp trong tuyến tính premultiplied `f64`, không làm tròn 8 bit của target lớp; nền `B` là mã đã lưu (nền
-  thật là target 8 bit); chỉ đầu ra làm tròn **một** lần, `floor(255 · enc(x) + 0,5)` (alpha `floor(255 · a + 0,5)`).
-  Phép kiểm containment riêng (tính, A.5; không dùng thống kê bề rộng làm bằng chứng): 20.000 ca ngẫu nhiên của A.1 có
-  19.869 ca (99,345 %) lý tưởng nằm trong `[lo, hi]`, 131 ca (0,655 %) nằm ngoài đúng 1 mã, 0 ca ngoài ≥ 2 mã; lồng hai
-  tầng 4.942/5.000 trong, 58 ngoài 1 mã, 0 ngoài ≥ 2; ba cảnh thiết kế: lý tưởng bằng `lo = hi`. Nghĩa là "khoảng chứa lý
-  tưởng" (bản đầu) **sai**: target lớp làm tròn 8 bit thật, lý tưởng bỏ qua bước đó, nên lệch trung gian nhân `o` có thể đẩy
-  đầu ra qua một ngưỡng làm tròn. Khoảng mô tả GPU, không phải tập chứa lý tưởng. Cổng sửa lại:
-  - **G-L3a (miền khai báo):** pixel có `k ≤ 3` lần ghi trung gian (lần ghi vào target lớp, kể cả tầng lồng): lý tưởng ∈
-    `[lo − 1, hi + 1]` mỗi kênh. Bản trước ghi "mọi ca CPU": **sai**. Phản ví dụ (review r3, tính lại ở A.6): 20 primitive
-    đen alpha `0,09/255`, `o = 0,99`, nền trong suốt; mỗi lần ghi alpha trước làm tròn là `0,09` mã, phần lẻ cách điểm hoà
-    `0,41 > ε_q = 0,4`, nên mô hình chỉ cho mã 0 và alpha lưu luôn bằng 0: khoảng `[0, 0]`; lý tưởng
-    `255 × 0,99 × (1 − (1 − 0,09/255)^20) ≈ 1,776` ⇒ 2, ngoài khoảng 2 mã. Sai số mỗi lần ghi bị ép làm tròn một chiều
-    (phần lẻ ngoài `(0,5 − ε_q, 0,5 + ε_q)`) tới gần `0,5 − ε_q = 0,1` mã và cộng dồn theo `k`. Lập luận cho kênh alpha
-    (tuyến tính): lần ghi có hai mã khả dĩ cho một đường đi giữ sai số tích luỹ ≤ 0,5 mã, lần ghi bị ép thêm < 0,1 mã, hệ
-    số `(1 − a)` và `o` không khuếch đại; với `k ≤ 3` sai số trước lần làm tròn cuối < 0,8 mã ⇒ lệch ≤ 1 mã sau làm tròn.
-    Kênh màu (độ dốc sRGB thay đổi) **không chứng minh**, chỉ có bằng chứng tìm kiếm: A.5 (25.000 ca, `k ≤ 3`) và tìm
-    kiếm đối nghịch A.6 (12.000 ca `k ≤ 3` với alpha và màu đặt sát ngưỡng làm tròn): lớn nhất 1 mã. Miền đủ cho mọi cảnh
-    dùng G-L3: A.1 (1–3 hình), lồng hai tầng (2 lần ghi), cảnh golden (≤ 2 lần ghi). Ngoài miền (`k ≥ 4`): **không** có
-    cổng G-L3a; b1 chỉ báo phân bố khoảng cách. G-L3 là kiểm mô hình CPU; G-L2 (cổng GPU) so với khoảng, không dùng lý
-    tưởng, nên giới hạn miền không nới cổng GPU nào. Test b1 `ideal_within_one_code_of_interval` (miền `k ≤ 3`, in riêng
-    số ca trong `[lo, hi]` và ngoài 1 mã), `ideal_outside_domain_counterexample` (khẳng định đúng phản ví dụ trên: khoảng
-    `[0, 0]`, lý tưởng 2, để giới hạn miền là có chủ đích; nếu mô hình đổi làm ca này vào khoảng ±1 thì test báo để xem lại
-    miền), `ideal_accumulated_error_report` (`k` ∈ {4; 6; 10; 20}, chỉ in).
-  - **G-L3b:** mọi pixel cảnh golden ngoài dải mặt nạ (bề rộng 0): lý tưởng = `lo = hi`. Test b1
-    `design_scenes_interval_equals_ideal`.
+- **Lý tưởng `f64` là số đo, không là cổng (layerplan-fix4).** *`f64` lý tưởng* = mọi phép tính trong `f64`, **không**
+  lượng tử hoá trung gian: nội dung lớp hợp trong tuyến tính premultiplied `f64`, không làm tròn 8 bit của target lớp;
+  nền `B` là mã đã lưu (nền thật là target 8 bit); chỉ đầu ra làm tròn **một** lần, `floor(255 · enc(x) + 0,5)` (alpha
+  `floor(255 · a + 0,5)`). Khoảng `[lo, hi]` là oracle của GPU (G-L2); lý tưởng chỉ để báo độ lệch.
+  - **Vì sao bỏ cổng G-L3a.** Ba bản trước đặt cổng "lý tưởng ∈ `[lo − 1, hi + 1]`" rồi thu hẹp miền khi có phản ví dụ:
+    bản đầu "lý tưởng ∈ `[lo, hi]`" (A.5: 131/20.000 ca ngoài 1 mã), fix1 "mọi ca CPU" (r3: `k = 20`, A.6), fix3 "miền
+    `k ≤ 3`" dựa trên tìm kiếm ngẫu nhiên (A.6). Review r4 bác miền `k ≤ 3` bằng một ca `k = 1`, kiểm **chính xác**
+    bằng `fractions.Fraction` (A.10): primitive đen alpha `254,91/255`, `o = 1 − 0,035/255`, nền trắng, `ε_q = 0,4`.
+    Alpha trước làm tròn `254,91`, phần lẻ cách 0,5 là `0,41 ≥ ε_q`, nên mô hình chỉ cho mã 255 và RGB của target bằng 0;
+    RGB đầu ra trước làm tròn `255 × 12,92 × 0,035/255 = 0,4522` ⇒ `[lo, hi] = [0, 0]`; lý tưởng
+    `255 × 12,92 × (1 − o · a)/255 = 1,6148404` ⇒ 2; alpha 255 ở cả hai. Cơ chế (suy dẫn, không tìm kiếm): lần ghi có giá
+    trị ngoài vùng hoà chỉ có một mã, sai số của nó tới `0,5 − ε_q = 0,1` mã đi tiếp sang đầu ra; ở kênh màu, sai số alpha
+    của target nhân với độ dốc sRGB tại đầu ra, tới 12,92 ở nhánh tuyến tính (giá trị tuyến tính ≤ 0,0031308), nên
+    `0,1` mã alpha thành tới `1,292` mã màu trước làm tròn ngay ở `k = 1`, và hai phép làm tròn cho lệch 2 mã. Không có
+    miền `k ≥ 1` nào mà ±1 đúng cho kênh màu; thu hẹp thêm chỉ chờ phản ví dụ kế. Lệch này là hành vi **đúng** của target
+    8 bit (GPU cũng lưu mã 255), không phải lỗi của oracle.
+  - **G-L3 (cổng CPU, b1, chỉ pixel golden):** mọi pixel cảnh golden ngoài dải mặt nạ có bề rộng 0 và lý tưởng = `lo =
+    hi` (bằng đúng). Đây là phép kiểm trên **đúng** các pixel đó (hữu hạn, liệt kê hết), không phải cận chung: ba nền của
+    `layer_opacity_*` (A.5), ba loại pixel của `layer_nested_1x` và bốn tổ hợp opacity × nền của `layer_shape_*` (A.10).
+    Test b1 `design_scenes_interval_equals_ideal`.
+  - **ĐO-L3 (số đo, không cổng):** b1 `ideal_deviation_report` in khoảng cách lớn nhất từ lý tưởng tới `[lo, hi]` và phân
+    bố, theo `k` và riêng kênh màu/alpha, trên bộ ca của A.1, lồng hai tầng và bộ đối nghịch của A.10; b11 in
+    `|GPU − lý tưởng|` lớn nhất theo loại lá. Không ngưỡng pass/fail. Số hiện có (tính): A.5 131/20.000 ca và 58/5.000 ca
+    lồng lệch 1 mã; A.10 đối nghịch lệch màu lớn nhất 2 mã ở `k = 1` và `k = 2` (kết quả tìm kiếm, không phải cận).
+  - **Test hồi quy b1:** `ideal_deviation_counterexample_k1` (ca r4: khẳng định RGB `[lo, hi] = [0, 0]`, alpha `[255,
+    255]`, lý tưởng RGB 2, alpha 255: khoảng **không** chứa 2, và đó là hành vi đúng) và `ideal_deviation_counterexample_k20`
+    (ca r3, kênh alpha: khoảng `[0, 0]`, lý tưởng 2). Mô hình đổi làm một trong hai ca vào khoảng ⇒ test đỏ: mô hình đã
+    thôi mô tả làm tròn 8 bit của target, phải xem lại trước khi dùng cho G-L2.
+- **Hệ quả cho tiêu chí ≤ 3/255 (`ENGINE-FX-PLAN.md:140`, X5).** So với lý tưởng chỉ còn ở pixel mà lý tưởng bằng khoảng
+  đã được kiểm: pixel golden ngoài dải mặt nạ (G-L3: tham chiếu = lý tưởng = `lo = hi`; G-L1 `|GPU − ref| ≤ 3`; G-L2 cho
+  ≤ 1). Lớp làm phẳng và lùi (không lần ghi trung gian của chính lớp) dùng oracle từng byte so ảnh vẽ thẳng (I-L2, 3.10),
+  không cần lý tưởng. Mọi pixel khác có ít nhất một lần ghi vào target lớp (ngẫu nhiên b11, gradient, chữ, dải mặt nạ,
+  `layer_fractional_coords`, `layer_over_path_edge_four_samples`, test dựng lại, lớp con trong X4 b7): tiêu chí là
+  `GPU ∈ [lo − 1, hi + 1]` (G-L2); độ lệch so với lý tưởng chỉ báo (ĐO-L3). PM xác nhận cách đọc X5 này ở Q-L11.
 - `ε_q` alpha đo ở b0 lớn hơn 0,4 ⇒ chạy lại A.1 với số đo và ghi lại trước b4.
 
 ### 6.2 Golden mới (PM duyệt từng ảnh; không chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt)
@@ -1155,6 +1163,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 | Q-L8 | Ngân sách N-2 (+20 % CPU) chưa có cơ sở | Chốt sau b4, trước b13 |
 | Q-L9 | Merge từ b4 với nhãn "chưa nghiệm thu" trước khi có ĐO-OOM? | Có: mã có ích ngay; nghiệm thu khi đủ 6.7 |
 | Q-L10 | Ước lượng 2,5 V (C-L17) | PM xem lại sau b0 |
+| Q-L11 | X5 "khớp tham chiếu CPU ≤ 3/255": so với lý tưởng `f64` chỉ trên pixel golden bề rộng 0 (tham chiếu = lý tưởng = khoảng, G-L3); nơi khác cổng là khoảng 8 bit `[lo − 1, hi + 1]` (G-L2), độ lệch so với lý tưởng chỉ báo (ĐO-L3, 6.1) | Đồng ý: target 8 bit không cho cận chung (phản ví dụ r4: lệch 2 mã với một lần ghi, A.10) |
 
 ### 8.3 Chưa kiểm
 
@@ -1172,7 +1181,8 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
 - Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: suy ra từ mã, kiểm ở b4.
-- Kênh màu của G-L3a trong miền `k ≤ 3`: chỉ có bằng chứng tìm kiếm (A.5, A.6), không có chứng minh (6.1).
+- Cận trên của độ lệch lý tưởng–khoảng (ĐO-L3): không có, và không cần (lý tưởng không là cổng, 6.1). Số trong A.5, A.10
+  là kết quả tìm kiếm.
 - Cách bản ghi damage xử lý khung `Err` (OOM) khi `R` bật (R-D D11, 3.14): đọc ở b8.
 - Chỉ số hậu tố làm danh tính của R-L ổn định khi cấu trúc cây không đổi (suy ra từ 3.5; lớp chỉ di chuyển không đổi chỉ
   số).
@@ -1421,7 +1431,7 @@ chỉ xanh ([178, 181, 226, 255], [178, 181, 226, 255]) | 0,5/0,5: ([225, 226, 2
 xanh trên đỏ ([168, 144, 200, 255], [168, 144, 200, 255]) | 0,5/0,5: ([215, 190, 211, 255], [216, 190, 211, 255])
 ```
 
-### A.5 Containment của G-L3 (6.1)
+### A.5 Lý tưởng so với khoảng: số đo ĐO-L3 và G-L3 của cảnh opacity (6.1)
 
 Dùng các hàm và bộ sinh của A.1 (cùng seed, cùng thứ tự gọi `random`, nên cùng 20.000 và 5.000 ca). `ideal` không lượng
 tử hoá trung gian; `outside` là khoảng cách (mã) từ lý tưởng tới `[lo, hi]`, lớn nhất trên bốn kênh:
@@ -1473,7 +1483,7 @@ cảnh thiết kế trong suốt ([19, 41, 146, 128], [19, 41, 146, 128]) lý t�
 lồng 2 tầng: trong 4942 / 5000; ngoài 1 mã: 58 ; ngoài 2+: 0
 ```
 
-### A.6 Miền của G-L3a: phản ví dụ và tìm kiếm đối nghịch (6.1)
+### A.6 Phản ví dụ r3 và tìm kiếm đối nghịch của fix3 (số đo ĐO-L3, 6.1)
 
 `PYTHONIOENCODING=utf-8 python gl3a.py`, Python 3.10, seed 20261221, khoảng 2 phút. Hàm như A.1 (`EPS = 0,4`). Tìm kiếm
 đối nghịch đặt alpha và màu của từng lá sát ngưỡng làm tròn bị ép (phần lẻ 0,01–0,099 hoặc 0,901–0,99) hoặc ngẫu nhiên;
@@ -1547,7 +1557,10 @@ ngoài [lo, hi] lớn nhất theo k (đối nghịch): {1: (1, 4000), 2: (1, 400
 ```
 
 Tìm kiếm ngẫu nhiên không gặp lại khoảng cách 2 ở `k = 20` (phản ví dụ cần cùng một lá rất nhạt lặp lại với phần lẻ
-nằm đúng trong vùng bị ép), nên kết quả tìm kiếm chỉ là bằng chứng cho miền `k ≤ 3`, không phải cận trên cho `k ≥ 4`.
+nằm đúng trong vùng bị ép). fix3 coi kết quả này là bằng chứng cho miền `k ≤ 3`: **sai** (layerplan-fix4, review r4).
+Bộ sinh ở trên hiếm khi cho cùng lúc màu nội dung gần 0, alpha gần 1 với phần lẻ bị ép, `o` sát 1 (khác 1) và nền sáng,
+tức đúng chỗ độ dốc 12,92 của nhánh tuyến tính sRGB khuếch đại sai số alpha; A.10 có phản ví dụ `k = 1` kiểm chính xác.
+Khối này giữ lại làm số đo (ĐO-L3), không làm bằng chứng cho cổng nào.
 
 ### A.7 Bảng D-L: vét cạn và so với cài đặt thủ tục (3.4)
 
@@ -1944,6 +1957,143 @@ Kết quả:
 0.75 trắng [141, 190, 145] 255
 0.75 đen [34, 140, 52] 255
 ```
+
+### A.10 Phản ví dụ r4 tính chính xác, số đo ĐO-L3 và G-L3 của mọi golden (6.1)
+
+`PYTHONIOENCODING=utf-8 python gl3.py`, Python 3.10, seed 20261222, dưới 5 giây. Phần (1) tính ca r4 bằng
+`fractions.Fraction` (không `float`): mọi giá trị tuyến tính của ca nằm ở nhánh `12,92 · x` của `enc` và mã nền/target là
+0 hoặc 255 (`dec(0) = 0`, `dec(1) = 1` chính xác), nên cả phép tính là hữu tỉ; rồi chạy lại cùng ca qua mô hình `float`
+nguyên văn của A.1 để chắc rằng test b1 (`f64`) thấy cùng kết quả. Phần (2) là số đo (không cổng): tìm kiếm đối nghịch
+quanh cơ chế của 6.1 (alpha gần 1 với phần lẻ bị ép, màu gần 0, `o` sát 1, nền sáng). Phần (3) kiểm G-L3 trên mọi pixel
+golden ngoài dải mặt nạ:
+
+```python
+import random, math, itertools
+from fractions import Fraction as F
+# --- Hàm A.1 (float), nguyên văn ---
+def enc(x):
+    x=min(max(x,0.0),1.0)
+    return 12.92*x if x<=0.0031308 else 1.055*x**(1/2.4)-0.055
+def dec(v):
+    return v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4
+EPS=0.4
+q_col=lambda x:255*enc(x)
+q_a=lambda a:255*min(max(a,0),1)
+def rnd_opts(v):
+    f=v-math.floor(v)
+    if abs(f-0.5)<EPS: return {math.floor(v),math.floor(v)+1}
+    return {math.floor(v+0.5)}
+def load(c): return tuple(dec(c[i]/255) for i in range(3))+(c[3]/255,)
+def over(s,d): return tuple(s[i]+(1-s[3])*d[i] for i in range(4))
+def scale(p,o): return tuple(o*c for c in p)
+def codes(v): return [q_col(v[0]),q_col(v[1]),q_col(v[2]),q_a(v[3])]
+R=lambda v:[math.floor(x+0.5) for x in v]
+def interval(prims,o,bg):
+    states=[(0,0,0,0)]
+    for p in prims:
+        new=set()
+        for t in states:
+            for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+        states=list(new)
+    B=load(R(codes(bg)))
+    outs=[codes(over(scale(t,o),B)) for t in states]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def ideal(prims,o,bg):
+    t=(0,0,0,0)
+    for p in prims: t=over(p,t)
+    return R(codes(over(scale(t,o),load(R(codes(bg))))))
+def outside(lo,hi,v): return max(max(lo[i]-v[i],v[i]-hi[i],0) for i in range(4))
+# --- (1) Phản ví dụ r4, chính xác bằng Fraction (mọi giá trị ở nhánh 12,92x; dec(0) = 0, dec(1) = 1 chính xác) ---
+TH=F(31308,10**7); FE=F(2,5); H=F(1,2)
+def enc_q(x):
+    assert 0<=x<=TH; return F(1292,100)*x
+def opts_q(v):
+    fl=math.floor(v); return {fl,fl+1} if abs(v-fl-H)<FE else {math.floor(v+H)}
+a=F(25491,100)/255; o=1-F(35,1000)/255
+A=opts_q(255*a)
+pre_iv=[255*enc_q(1-o*F(c,255)) for c in A]
+pre_id=255*enc_q(1-o*a)
+lo=min(math.floor(v+H) for v in pre_iv); hi=max(math.floor(v+H) for v in pre_iv)
+print("Fraction: alpha trước làm tròn",255*a,"tập mã",sorted(A),"; RGB khoảng trước làm tròn",[str(v) for v in pre_iv],
+      "=> [lo,hi]",[lo,hi],"; lý tưởng",pre_id,"=",float(pre_id),"=>",math.floor(pre_id+H))
+# cùng ca qua mô hình float của A.1
+af=254.91/255; of=1-0.035/255
+print("float A.1: khoảng",interval([(0,0,0,af)],of,(1,1,1,1)),"lý tưởng",ideal([(0,0,0,af)],of,(1,1,1,1)))
+# Cơ chế: sai số làm tròn bị ép của alpha lưu (< 0,5 − EPS = 0,1 mã) nhân độ dốc 12,92 của nhánh tuyến tính sRGB
+print("cận dưới của độ khuếch đại: 12,92 × 0,1 =",12.92*0.1,"mã trước làm tròn (k = 1)")
+# --- (2) Số đo (không cổng): độ lệch lý tưởng–khoảng theo k và kênh, tìm kiếm đối nghịch quanh cơ chế trên ---
+def adv(rng):
+    a=(rng.randrange(200,255)+rng.choice([0.901,0.91,0.95,0.99]))/255 if rng.random()<0.7 else rng.random()
+    a=min(a,1.0); c=[rng.choice([0.0,rng.random()*0.003,rng.random()]) for _ in range(3)]
+    return (c[0]*a,c[1]*a,c[2]*a,a)
+rng=random.Random(20261222); rep={}
+for k in (1,2,3):
+    m=[0,0]; n=6000
+    for _ in range(n):
+        prims=[adv(rng) for _ in range(k)]
+        o=rng.choice([1-rng.random()*0.001,1-rng.random()*0.05,rng.random()])
+        bg=rng.choice([(1,1,1,1),(0.9,0.9,0.9,1),(0,0,0,0)])
+        lo_,hi_=interval(prims,o,bg); v=ideal(prims,o,bg)
+        col=max(max(lo_[i]-v[i],v[i]-hi_[i],0) for i in range(3)); al=max(lo_[3]-v[3],v[3]-hi_[3],0)
+        m=[max(m[0],col),max(m[1],al)]
+    rep[k]=(m,n)
+print("số đo: lệch lớn nhất [màu, alpha] theo k (đối nghịch):",rep)
+# --- (3) G-L3 (golden): lý tưởng = lo = hi cho cả ba họ golden ---
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0); W=(1,1,1,1)
+for name,bg in {"trắng":W,"tối 0,1":(0.1,0.1,0.1,1),"trong suốt":(0,0,0,0)}.items():
+    lo_,hi_=interval([red,blue],0.5,bg); print("opacity",name,lo_==hi_==ideal([red,blue],0.5,bg))
+def write(states,p):
+    new=set()
+    for t in states:
+        for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+    return new
+def nested(pp,cp,oc,op,bg):
+    cs={(0,0,0,0)}
+    for p in cp: cs=write(cs,p)
+    ps={(0,0,0,0)}
+    for p in pp: ps=write(ps,p)
+    ps2=set()
+    for t in ps:
+        for c in cs: ps2|=write({t},scale(c,oc))
+    B=load(R(codes(bg))); outs=[codes(over(scale(t,op),B)) for t in ps2]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def nested_ideal(pp,cp,oc,op,bg):
+    c=(0,0,0,0)
+    for p in cp: c=over(p,c)
+    t=(0,0,0,0)
+    for p in pp: t=over(p,t)
+    t=over(scale(c,oc),t)
+    return R(codes(over(scale(t,op),load(R(codes(bg))))))
+for name,pp,cp in [("chỉ đỏ",[red],[]),("chỉ xanh",[],[blue]),("xanh trên đỏ",[red],[blue])]:
+    lo_,hi_=nested(pp,cp,0.75,0.75,W); print("lồng",name,lo_,hi_,"lý tưởng",nested_ideal(pp,cp,0.75,0.75,W))
+g=(ex(40),ex(160),ex(60),1.0)
+for o_ in (1.0,0.75):
+    for name,bg in (("trắng",W),("đen",(0,0,0,1))):
+        lo_,hi_=interval([g],o_,bg); print("hình",o_,name,lo_,hi_,"lý tưởng",ideal([g],o_,bg))
+```
+
+Kết quả:
+
+```
+Fraction: alpha trước làm tròn 25491/100 tập mã [255] ; RGB khoảng trước làm tròn ['2261/5000'] => [lo,hi] [0, 0] ; lý tưởng 4037101/2500000 = 1.6148404 => 2
+float A.1: khoảng ([0, 0, 0, 255], [0, 0, 0, 255]) lý tưởng [2, 2, 2, 255]
+cận dưới của độ khuếch đại: 12,92 × 0,1 = 1.292 mã trước làm tròn (k = 1)
+số đo: lệch lớn nhất [màu, alpha] theo k (đối nghịch): {1: ([2, 1], 6000), 2: ([2, 1], 6000), 3: ([1, 1], 6000)}
+opacity trắng True
+opacity tối 0,1 True
+opacity trong suốt True
+lồng chỉ đỏ [229, 141, 141, 255] [229, 141, 141, 255] lý tưởng [229, 141, 141, 255]
+lồng chỉ xanh [178, 181, 226, 255] [178, 181, 226, 255] lý tưởng [178, 181, 226, 255]
+lồng xanh trên đỏ [168, 144, 200, 255] [168, 144, 200, 255] lý tưởng [168, 144, 200, 255]
+hình 1.0 trắng [40, 160, 60, 255] [40, 160, 60, 255] lý tưởng [40, 160, 60, 255]
+hình 1.0 đen [40, 160, 60, 255] [40, 160, 60, 255] lý tưởng [40, 160, 60, 255]
+hình 0.75 trắng [141, 190, 145, 255] [141, 190, 145, 255] lý tưởng [141, 190, 145, 255]
+hình 0.75 đen [34, 140, 52, 255] [34, 140, 52, 255] lý tưởng [34, 140, 52, 255]
+```
+
+Kết luận: phản ví dụ r4 **đúng** (`[lo, hi] = [0, 0]`, lý tưởng `4037101/2500000 = 1,6148404` ⇒ 2, ngoài `[−1, 1]`);
+G-L3 đúng trên cả ba họ golden (lý tưởng = `lo = hi`).
 
 ## Nhật ký sửa layerplan-fix1
 
