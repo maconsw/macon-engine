@@ -320,9 +320,9 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
     trong mã sản phẩm che oracle của kit, 6.5): bộ đếm `pub(crate)` `layer_overflow_after_rebuild` +1, cắt theo `V'`
     (scissor = target), giống nhau ở debug và release. Helper test chung của mọi test lớp GPU khẳng định bộ đếm này bằng
     0.
-- Bộ đếm `pub(crate)` `layer_rebuilds` (+1 mỗi lần (iv)); test khẳng định bằng 0 trên cảnh golden. `targets_created`,
-  `passes`, `transient_peak_bytes` chỉ thấy target cuối (mỗi lớp có target đúng một target), nên mô hình CPU (6.4) vẫn
-  đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
+- Bộ đếm `pub(crate)` `layer_rebuilds` (+1 mỗi lần (iv)); test khẳng định bằng 0 trên cảnh golden. `passes`,
+  `transient_peak_bytes` và số target logic chỉ thấy target cuối (mỗi lớp có target đúng một target; `targets_created`
+  cũng vậy khi pool rỗng, I-L6b), nên mô hình CPU (6.4) vẫn đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
   `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E` lại `k` px ở cạnh phải để ép tràn tất định; móc
   `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng.
 - **Test dựng lại** (b4, trừ ca có hình ở b5 và ca có lớp con ở b6, khi lồng vẽ được). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
@@ -538,6 +538,9 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   `d = max(d, t + T(1))` (khoảng tối thiểu 0,5 s của QĐ-15). Trần: với nội dung tĩnh, `seen` chỉ lớn lên tới số danh
   tính phân biệt `m` của khung, mỗi lần đặt lại cần một danh tính mới, nên số khung thử theo hạn ≤ `(N_RETRY_MAX + 1) × m`;
   với lỗi tiêm kéo dài, khung OOM đầu đưa mọi lớp vào `seen` cùng lúc (bảng 2 (b)), nên đúng `N_RETRY_MAX` (I-L10).
+  Lịch thử nâng `B_eff` (3.11, ADR 0019 8.2) là máy trạng thái **riêng** của `gpu/effect_budget.rs`, không gộp vào lịch
+  này: renderer báo cho vòng lặp `min` của hai hạn; một khung `QualityRetry` do hạn của `B_eff` chỉ là "khung thử theo
+  hạn" của quy tắc 3 khi cũng có `t ≥ d`, ngược lại là khung thường (quy tắc 4).
 - **Test lịch** (b9, CPU trên `gpu/retry.rs`, thời gian ms):
   - `retry_schedule_two_elements_staggered`: A thiếu ở t = 0 (`d` = 500); thử ở 500 thất bại (`n` = 1, `d` = 1.500); B
     bắt đầu thiếu ở khung thường t = 1.200 (`n` = 0, `d = min(1.500, 1.700)` = 1.500); thử ở 1.500: A phục hồi, B thất
@@ -950,6 +953,8 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - WebGPU có cấm viewport ra ngoài attachment không (C-L8): không dùng nên không chặn.
 - Blit lấy mẫu đúng một texel khi quad và uv nguyên (3.7): kiểm ở b4.
 - Resolve của attachment `*Srgb` trung bình trong tuyến tính hay trong mã sRGB (3.9): oracle b6 bao cả hai.
+- `ε_M` (sai số `f32` của mặt nạ SDF trên GPU so CPU `f32`): b5 chốt trước test GPU có hình (6.1).
+- `max_texture_dimension_2d` = 8.192 trên llvmpipe và WARP (miền `g` của 3.6, offscreen 8.192 px của `layer_fractional_coords`).
 - Lề 1 em có đủ cho mực của chữ (3.6).
 - Pool có bước bảo trì riêng không (3.8 bước 4).
 - Cách dùng chung bản ghi paint giữa primitive (3.10).
