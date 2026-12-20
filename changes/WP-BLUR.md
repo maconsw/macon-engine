@@ -110,7 +110,7 @@ và oracle `graphics/layer_ref.rs` với `EPS_Q` (`L-b1`). Bảng phụ thuộc 
 | `ε_q` kênh alpha khi ghi target `*Srgb` | `L-b0` (WP-LAYER đo); `bl0` chỉ đọc lại | Mọi bề rộng khoảng ở A.4 dùng `ε_q = 0,4` của kênh màu (WP-PATH A.12) cho cả alpha |
 | sha256 ảnh và bộ đếm có sẵn của `rt1_ab` (82 ca) và cảnh lớp của WP-LAYER, trên `main` có WP-LAYER | `bl0` | Gốc cho I-B1 (6.3) |
 | `size_of::<Primitive>()`, `size_of::<LayerPrimitive>()` trước và sau khi `effects` có kiểu thật | `bl0`, `bl3` | Tăng thì nêu trong PR `bl3` |
-| `max_texture_dimension_2d`, `min_uniform_buffer_offset_alignment` hiệu lực trên llvmpipe home1 | `bl0` | Miền của `T` (3.4) và cách bố trí buffer trọng số (3.7) |
+| `adapter.limits()` và `device.limits()` trên llvmpipe home1 và adapter CI windows | `bl0` | Giới hạn **hiệu lực** là `Limits::default()` (suy ra từ mã, 2.1): alignment 256, `max_texture_dimension_2d` 8.192, `max_uniform_buffer_binding_size` 65.536, `max_buffer_size` 256 MiB; bố trí 3.7 tính với các số đó (A.7). `bl0` chỉ khẳng định `device.limits()` bằng chúng; số của adapter chỉ ghi lại |
 | Thời gian chạy của tham chiếu CPU `blur_ref` (bản debug) trên cảnh lớn nhất của `bl5` | `bl1` | Như `MAX_CONVOLUTION_WORK` của `shadow_ref`: đặt trần công việc theo số đo |
 | `render`, `encode_ns` của S-FS-thẳng (7.2) | `bl0` | Baseline và biến thiên, để đặt số vòng ABBA |
 | Chi phí CPU của `effect_chain_bounds` + thang H-B + dựng pass mỗi lớp | `bl2` (hàm thuần), `bl5` (trong khung) | N-B4 |
@@ -470,8 +470,10 @@ Thời gian GPU theo nhóm (`PassGroup::Effect`) giữ nội bộ (Q-B6).
 - **Viewport:** `K` gồm clip viewport; không gì riêng.
 - **MSAA:** pass nội dung của `C` theo WP-LAYER 3.9 (`L-b6`); pass hiệu ứng luôn 1 mẫu.
 - **Offscreen/headless:** như WP-LAYER; offscreen `Ok` khi hạ/lùi, `Err(Error::Budget)` chỉ khi OOM tiêm (X15 (c)).
-- **Web:** không compute, không feature, không `std::time` ngoài seam. `max_texture_dimension_2d` mặc định WebGPU là 8.192
-  (cần đối chiếu `bl0`), nên `TooLarge` (3.4) có thể xảy ra ở đích lớn với σ lớn: lùi, có tài liệu.
+- **Web:** không compute, không feature, không `std::time` ngoài seam. Giới hạn hiệu lực ở mọi nền là
+  `Limits::default()` (3.7; trùng mặc định của WebGPU): `max_texture_dimension_2d` 8.192, nên `TooLarge` (3.4) có thể
+  xảy ra ở đích lớn với σ lớn (σ 256 px: đích rộng quá 8.192 − 2 · (1.035 + 7) = 6.108 px): lùi, có tài liệu.
+  `min_uniform_buffer_offset_alignment` 256, stride ô 768 B như native.
 
 ## 4. Bất biến
 
@@ -497,7 +499,7 @@ Cỡ: S ≤ 1 ngày, M 2–3 ngày, L ≥ 4 ngày (ước lượng, như WP-LAYE
 
 | Bước | Nội dung | Test (tên) | Cần | Cỡ |
 |---|---|---|---|---|
-| **bl0** | Đo và đối chiếu, không đổi hành vi: đọc `ε_q` alpha từ `L-b0`; sha256 ảnh và bộ đếm của `rt1_ab` (82 ca) và cảnh lớp của WP-LAYER làm gốc A/B; `max_texture_dimension_2d`, `min_uniform_buffer_offset_alignment` trên llvmpipe home1; `size_of` của `Primitive`, `LayerPrimitive`; baseline S-FS-thẳng (7.2); đối chiếu mọi tên WP-LAYER trích ở đây với mã đã merge, sửa kế hoạch nếu lệch (C-B19) | (chỉ đo, báo cáo trong PR tài liệu) | `L-b0`; WP-LAYER đã merge tới bước cao nhất có thể | S |
+| **bl0** | Đo và đối chiếu, không đổi hành vi: đọc `ε_q` alpha từ `L-b0`; sha256 ảnh và bộ đếm của `rt1_ab` (82 ca) và cảnh lớp của WP-LAYER làm gốc A/B; in `adapter.limits()` và `device.limits()` trên llvmpipe home1 và adapter CI windows, khẳng định `device.limits()` bằng `Limits::default()` ở các trường của 3.7 (alignment 256, `max_uniform_buffer_binding_size` 65.536, `max_buffer_size` 256 MiB, `max_texture_dimension_2d` 8.192, `max_bind_groups` 4); `size_of` của `Primitive`, `LayerPrimitive`; baseline S-FS-thẳng (7.2); đối chiếu mọi tên WP-LAYER trích ở đây với mã đã merge, sửa kế hoạch nếu lệch (C-B19) | (chỉ đo, báo cáo trong PR tài liệu) | `L-b0`; WP-LAYER đã merge tới bước cao nhất có thể | S |
 | **bl1** | Tham chiếu và mô hình CPU `graphics/blur_ref.rs` (6.2): lý tưởng `f64`, thuật toán `f64` của P-B, khoảng 8 bit, mô hình kế hoạch (byte, H-B, `T`, bộ đếm); cổng G-B1 | `blur_ref_ideal_separable_matches_direct_2d`, `blur_algorithm_meets_q4` (G-B1, cảnh A.4), `blur_ref_interval_contains_algorithm_unquantized_when_eps_large`, `blur_ref_plan_bytes_fixed` (A.2, A.6, A.7 (6)), `blur_ref_kernel_independent_matches_plan` (chạy ở `bl2`) | `L-b1` (`layer_ref`, `EPS_Q`) | L |
 | **bl2** | Hàm thuần `gpu/blur_plan.rs` (3.3: `σ_px`, `d_σ`, `K`, trọng số, `reach`, tầm theo bậc) và `gpu/effect_bounds.rs` (`effect_chain_bounds` tổng quát; bóng của hình chuyển sang, giữ `⌈3σ⌉`) | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_reach_table` (bảng 3.3), `blur_reach_covers_every_level` (bản Rust của A.1 (1)(2)), `dropshadow_insets_cover_footprint` (A.1 (3)), X14 (a) `effect_bounds_hand_cases` (gồm `(94, 90, 94, 98)`), X14 (c) `effect_bounds_order_independent`, `box_shadow_bounds_unchanged` (A/B quad bóng) | — (chỉ `gpu/shadow.rs` có sẵn) | M |
 | **bl3** | API `pub(crate)`: `Effect`, `Blur`, `DropShadow`, `EffectKind`, `check_chain`, `with_effects`, `effects()` vào chỗ dự trữ của `LayerPrimitive`; `==`, `Debug` | X1 phần `Blur`/`DropShadow` `effect_ctor_clamps`, X2 `with_effects_errors` (5 bộ lọc; bốn ca thẻ qua `check_chain`), X3 `effect_css_matches_new`, `with_effects_stores_clamped`, `with_effects_replaces_list`, `effects_kind_counts_content_filters` | `L-b2` | S |
@@ -773,7 +775,8 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
   lại (PB-6..PB-26, PB-28), là dự đoán.
 - Tên và móc WP-LAYER (`kiểm`, `DENY_LAYER_TARGETS`, `layer_budget_fallbacks`, `content_bounds`, `decide`, `EPS_Q`,
   `L-b11` hạ tầng ngẫu nhiên): là kế hoạch, chưa có mã (C-B19).
-- Giới hạn `max_texture_dimension_2d`, `min_uniform_buffer_offset_alignment` trên llvmpipe và adapter CI windows (`bl0`).
+- Giới hạn hiệu lực bằng `Limits::default()`: suy ra từ mã (2.1), chưa in `device.limits()` trên llvmpipe home1 và adapter
+  CI windows (`bl0`). Alignment thật của adapter và của trình duyệt (web) chưa đọc; kế hoạch không dựa vào chúng (R-B10).
 - Bố trí U-B (`SIZE` 624, offset từng trường, A.7 (1)) tính theo luật WGSL, chưa qua naga/wgpu: kiểm ở `bl5`
   (`effect_uniform_size_matches_wgsl`). Test đó dựa vào việc wgpu từ chối pipeline khi `min_binding_size` nhỏ hơn cỡ
   struct trong shader: suy ra, chưa kiểm trên wgpu 31.0.1.
@@ -825,7 +828,8 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
 - 2026-12-20 (blurplan-fix1, Codex review r1, mục chặn): ô uniform mỗi pass cách đúng `min_uniform_buffer_offset_alignment`
   (256 B) trong khi riêng trọng số đã 528 B ⇒ ô chồng nhau. Sửa: bố trí U-B (3.7, `SIZE` 624 B, stride
   `roundUp(alignment, SIZE)` = 768 B), khối theo `max_buffer_size`, byte uniform vào ngân sách qua `Demand::instance`
-  (3.6, C-B21), I-B13, năm test (`bl4`, `bl5`), PB-27, PB-28, R-B10, R-B11, N-11, mô hình A.7. A.1, A.2/A.3,
+  (3.6, C-B21), I-B13, năm test (`bl4`, `bl5`), PB-27, PB-28, R-B10, R-B11, N-11, mô hình A.7. Rà cùng loại: giới hạn
+  device do kế hoạch định "đọc trên llvmpipe" là `Limits::default()` theo mã (2.1, 2.3, 3.12, 8.3 sửa). A.1, A.2/A.3,
   A.4 (ba lần chạy màu), A.5, A.6 chạy lại cho đầu ra trùng nguyên văn (lần chạy `CUT=3` không chạy lại).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
