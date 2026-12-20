@@ -112,20 +112,24 @@ def part_a1(out):
         # quét (đếm cặp dùng hộp bao, `overlapping_pairs`).
         rest = ref["u_full"] - fill_u(ref["segments"], ref["steps"], ref["A"], 0, 0)
         u_x = fill_u(ref["segments"], ref["steps"], a_x, 0, 0) + rest
-        rows.append((lines, a_y, ref["A"], a_x, rest, ref["u_full"], u_x))
+        # Quy tắc 3.3: chỉ quét ngang khi u dọc > U_PATH, và lần đếm A thứ hai cũng tiêu ACTIVITY_COUNT·steps.
+        u_x2 = u_x + ACTIVITY_COUNT * ref["steps"]
+        rows.append((lines, a_y, ref["A"], a_x, rest, ref["u_full"], u_x2))
         out.append(
             f"- biểu đồ {lines} đoạn: A dọc (bản sao) = {a_y:,}, A dọc (probe b9) = {ref['A']:,}; "
-            f"A ngang = {a_x:,}; phần đếm cặp suy ra = {rest:,}; u dọc = {ref['u_full']:,}; u ngang = {u_x:,}; "
-            f"u ngang ≤ U_PATH: {u_x <= U_PATH}")
-    # Cỡ lớn nhất của biểu đồ còn trong U_PATH khi quét ngang (phần đếm cặp lấy theo tỉ lệ đoạn của ca 10k: ước lượng).
+            f"A ngang = {a_x:,}; phần đếm cặp suy ra = {rest:,}; u dọc = {ref['u_full']:,}; u ngang (một lần đếm) = "
+            f"{u_x:,}; u ngang gồm lần đếm A thứ hai = {u_x2:,}; ≤ U_PATH: {u_x2 <= U_PATH}")
+    # Cỡ lớn nhất của biểu đồ còn trong U_PATH khi quét ngang, gồm lần đếm A thứ hai (phần đếm cặp lấy theo tỉ lệ đoạn
+    # của ca 10k: ước lượng).
     rest_per_seg = rows[-1][4] / B9_CHART_FILL_10K["segments"]
     best = None
-    for lines in (20_000, 25_000, 26_000, 27_000, 28_000, 30_000):
+    for lines in (15_000, 20_000, 21_000, 22_000, 23_000, 25_000):
         pts = chart_fill_points(lines)
         a_x = sweep_activity(pts, 0)
         seg, steps = lines + 4, lines + 3
-        u_x = fill_u(seg, steps, a_x, 0, 0) + int(rest_per_seg * seg)
-        out.append(f"- biểu đồ {lines} đoạn, quét ngang: A = {a_x:,}, u ước = {u_x:,} (≤ U_PATH: {u_x <= U_PATH})")
+        u_x = fill_u(seg, steps, a_x, 0, 0) + int(rest_per_seg * seg) + ACTIVITY_COUNT * steps
+        out.append(f"- biểu đồ {lines} đoạn, quét ngang (gồm đếm hai lần): A = {a_x:,}, u ước = {u_x:,} "
+                   f"(≤ U_PATH: {u_x <= U_PATH})")
         if u_x <= U_PATH:
             best = lines
     out.append(f"- cỡ biểu đồ lớn nhất trong lưới thử còn ≤ U_PATH khi quét ngang: {best} đoạn")
@@ -193,6 +197,7 @@ def main():
             ok &= a_x < a_y
         ok &= rows[-1][6] <= U_PATH < rows[-1][5]
         ok &= best is not None and best >= 20_000
+        ok &= rows[-1][6] == 7_240_282
         ok &= floor > U_PATH
         ok &= all(r[3] < r[0] for r in res.values())
         print("MODEL_CHECK=" + ("OK" if ok else "FAIL"))

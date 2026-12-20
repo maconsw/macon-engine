@@ -112,14 +112,14 @@ byte, nên giảm byte là đòn bẩy chính.
   hai (1.000 đoạn: 121.454; 10.000: 12,46 triệu; probe 100.000: 1,24 tỉ) vì biểu đồ trải ngang: mỗi đường quét ngang cắt
   phần lớn các cạnh. Chi phí này là thật của lyon (b0: tô polyline 0,63–24 µs/đoạn), nên **tăng `U_PATH` là sai**: nó đưa
   path tốn hàng trăm ms trở lại.
-- Cùng hình quét **ngang**: `A` = **9.999** (tuyến tính), `u` = **5.539.772** ≤ `U_PATH` (A.1; phần đếm cặp 60.009 đơn vị
-  không phụ thuộc hướng). lyon 1.0.23 có sẵn `FillOptions::with_sweep_orientation(Orientation::Horizontal)`
+- Cùng hình quét **ngang**: `A` = **9.999** (tuyến tính), `u` = 5.539.772 với một lần đếm `A`, **7.240.282** khi cộng cả
+  lần đếm `A` dọc đã tiêu trước đó (quy tắc 3.3), ≤ `U_PATH` (A.1; phần đếm cặp 60.009 đơn vị không phụ thuộc hướng). lyon 1.0.23 có sẵn `FillOptions::with_sweep_orientation(Orientation::Horizontal)`
   (`lyon_tessellation-1.0.23/src/lib.rs:306-309`, `:463`, `:521-523`): sự kiện được xoay `(x, y) → (−y, x)`
   (`event_queue.rs:13-15`, `:498-505`), đỉnh ra xoay ngược (`fill.rs:905`, `:2287-2289`). Phép xoay là đổi chỗ và đổi dấu,
   **chính xác** trong `f32`.
 - Không cứu được (A.1): tô Bézier 1.000 cubic ở `s1` có `steps` = 51.053 nên riêng `390·steps` đã là 20,07 triệu > `U_PATH`
-  (hướng quét không liên quan); biểu đồ quét ngang vượt `U_PATH` từ khoảng 29.000 đoạn (28.000: 15,49 triệu; 30.000: 16,60
-  triệu, ước với phần đếm cặp tỉ lệ theo đoạn).
+  (hướng quét không liên quan); biểu đồ quét ngang (gồm hai lần đếm `A`) vượt `U_PATH` từ khoảng 23.000 đoạn (22.000:
+  15,92 triệu; 23.000: 16,64 triệu, ước với phần đếm cặp tỉ lệ theo đoạn).
 
 ### 2.4 Headless và `Err(Budget)`
 
@@ -229,7 +229,7 @@ GPU qua khung; bản ghi màu không còn nằm trong đỉnh mà đi qua `@buil
   ngang bằng móc test), Oracle 2 (`winding_oracle`) 0 lệch cho tô quét ngang.
 - **Hành vi đổi**: path hôm nay bị `Err(Budget)` vì `A` dọc nay được vẽ (`over_budget` không còn tăng; offscreen `Ok`).
   Ghi `RELEASE_NOTES.md` "Thay đổi hành vi" và `SDK.md:339`. Không đổi API. Q-F3.
-- **Không giải quyết** (ghi tài liệu, không làm): tô Bézier dày (`steps` lớn), biểu đồ > khoảng 28.000 đoạn, nét 100.000
+- **Không giải quyết** (ghi tài liệu, không làm): tô Bézier dày (`steps` lớn), biểu đồ > khoảng 22.000 đoạn, nét 100.000
   đoạn (`u` nét = 20 triệu; không có hạng `A`). Đường riêng không qua lyon (dải hình thang cho biểu đồ đơn điệu, b9 đề xuất 4)
   bị **bác ở đây**: lưới mới khác lyon ⇒ ảnh path đang vẽ được đổi, thêm một bộ tessellate phải kiểm I-P8, Oracle 2 riêng;
   quét ngang đạt mục tiêu với một tham số của lyon.
