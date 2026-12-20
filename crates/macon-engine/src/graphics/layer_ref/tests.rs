@@ -908,11 +908,30 @@ fn design_scenes_interval_equals_ideal() {
     }
 }
 
+/// Golden `layer_*` là kết quả tất định của mô hình (`f64`, mã 8 bit làm tròn đúng), nên ảnh đã lưu phải trùng ảnh
+/// sinh ra **từng byte**: `golden_cpu::check` (dung sai `CPU_TOLERANCE` = 1 cho `powf` khác nền tảng của
+/// gradient/path) để lọt ảnh lệch một mức. Có `MACON_UPDATE_GOLDEN` thì `check` ghi ảnh trước, phép so sau đọc lại
+/// đúng ảnh vừa ghi.
 #[test]
 fn layer_cpu_goldens_match_stored_images() {
     for (scene, scale, name) in GOLDENS {
         let (w, h, rgba) = render_golden(scene, scale);
         golden_cpu::check(name, w, h, &rgba, 0);
+        let (sw, sh, stored) = golden_cpu::stored(name);
+        assert_eq!((sw, sh), (w, h), "{name}: cỡ ảnh đã lưu");
+        let diffs: Vec<usize> = (0..rgba.len()).filter(|&i| rgba[i] != stored[i]).collect();
+        if let Some(&i) = diffs.first() {
+            let px = (i / 4) as u32;
+            panic!(
+                "{name}: {} byte khác ảnh đã lưu (dung sai 0); đầu tiên ở pixel ({}, {}) kênh {}: sinh {}, lưu {}",
+                diffs.len(),
+                px % w,
+                px / w,
+                i % 4,
+                rgba[i],
+                stored[i]
+            );
+        }
     }
 }
 
