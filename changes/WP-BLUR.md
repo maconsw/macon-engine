@@ -757,3 +757,1049 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
   cục bộ; một lỗi của chính mô hình (khoảng của A.4 còn cứng nhân `3σ` trong khi thuật toán dùng `CUT`, cho số sai "lý
   tưởng ngoài khoảng tới 7 mã" ở nhân `4σ`) đã sửa trước khi lấy số; số trong tệp là số sau sửa. Mô hình bộ nhớ A.2c bản
   nháp tính `T` của `DropShadow` bằng lề `(r, r, r, r + dy)` thay công thức 3.4; đã sửa (đỉnh 26,76 MiB thay 27,13 MiB).
+
+## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
+
+Python 3.10.11, numpy 2.2.6 (chỉ A.4, A.5). Mỗi script chạy trong một thư mục tạm, lệnh
+`PYTHONIOENCODING=utf-8 python <tệp>` (biến môi trường ghi ở từng mục). Script chép nguyên văn; kết quả là đầu ra
+nguyên văn của lần chạy cuối (sau mọi sửa ghi ở mục 10). "Toạ độ khung" trong chú thích của script là toạ độ tính từ
+gốc lưới; kết quả chỉ phụ thuộc pha so với lưới nên đúng cho gốc neo `a` của 3.3. Số học bộ nhớ, tầm và thang dùng
+`fractions.Fraction`/số nguyên; A.4, A.5 dùng `f64` của numpy.
+
+### A.1 Tầm `reach`, lề `DropShadow` (3.3, 3.4, C-B6, C-B16)
+
+```python
+"""A.1: tầm ảnh hưởng (reach) của một bước làm mờ và lề của DropShadow, vét cạn bằng Fraction.
+
+Thuật toán 1D (một trục; hai trục độc lập vì mọi phép tách được):
+- d = 1: out(p) đọc nguồn q trong [p - K, p + K], K = ceil(CUT sigma), CUT = 4 (A.4).
+- d > 1: Down hộp d x d neo bội d theo toạ độ khung (khối j = [d j, d j + d - 1]);
+  Gauss ở 1/d với K = ceil(CUT sigma / d); Up song tuyến tại u = (p + 0,5)/d - 0,5
+  (đọc j0 = floor(u) trọng số 1 - f, j0 + 1 trọng số f; chỉ tính trọng số khác 0).
+- DropShadow: mẫu alpha tại tâm dịch (p + 0,5 - s), tức u = (p + 0,5 - s)/d - 0,5 song tuyến; sắc
+  (không mờ) là d = 1, K = 0.
+"""
+from fractions import Fraction as F
+import math, random
+
+def ceil(x):
+    return -((-x.numerator) // x.denominator) if isinstance(x, F) else math.ceil(x)
+
+def floor(x):
+    return x.numerator // x.denominator if isinstance(x, F) else math.floor(x)
+
+def footprint(p, d, K, s=F(0)):
+    """Tập nguồn q (toạ độ full-res) có ảnh hưởng khác 0 lên out(p)."""
+    if d == 1:
+        u = F(p) - s                       # (p + 0,5 - s) - 0,5
+    else:
+        u = (F(p) + F(1, 2) - s) / d - F(1, 2)
+    j0 = floor(u)
+    f = u - j0
+    js = [j0] if f == 0 else [j0, j0 + 1]
+    out = set()
+    for j in js:
+        for k in range(j - K, j + K + 1):
+            if d == 1:
+                out.add(k)
+            else:
+                out.update(range(d * k, d * k + d))
+    return out
+
+def extents(d, K, s=F(0)):
+    """(left, right): left = max(q - p) (nguồn bên phải), right = max(p - q); vét cạn một chu kỳ."""
+    period = d if s.denominator == 1 else d * s.denominator
+    lft = rgt = -10**9
+    for p in range(0, 4 * period + 1):
+        fp = footprint(p, d, K, s)
+        lft = max(lft, max(q - p for q in fp))
+        rgt = max(rgt, max(p - q for q in fp))
+    return lft, rgt
+
+CUT = 4
+
+def reach_level(sigma_px, d):
+    """Tầm của cài đặt ở bậc d (công thức): d = 1: K; d > 1: d K + 3d/2 - 1."""
+    K = ceil(CUT * sigma_px / d) if d > 1 else ceil(CUT * sigma_px)
+    return K if d == 1 else d * K + 3 * d // 2 - 1
+
+def reach(sigma_px):
+    """reach(sigma) của ADR 0019 QĐ-12: tầm ở bậc thô nhất d = 8."""
+    return reach_level(sigma_px, 8)
+
+# (1) Công thức tầm theo bậc khớp vét cạn, mọi d, K nhỏ.
+for d in (1, 2, 4, 8):
+    for K in range(0, 13):
+        l, r = extents(d, K)
+        want = K if d == 1 else d * K + 3 * d // 2 - 1
+        assert (l, r) == (want, want), (d, K, l, r, want)
+print("(1) tầm theo bậc: d=1 -> K; d>1 -> dK + 3d/2 - 1; đối xứng; khớp vét cạn d in {1,2,4,8}, K in 0..12")
+
+# (2) reach(sigma) (bậc d = 8) >= tầm ở mọi bậc d <= 8 và >= ceil(3 sigma), lưới sigma bước 1/16 px tới 256 px.
+worst = None
+for n in range(4, 256 * 16 + 1):           # sigma từ 0,25 px (SIGMA_IDENTITY_PX) tới 256 px
+    s = F(n, 16)
+    r8 = reach(s)
+    assert r8 >= ceil(3 * s)
+    for d in (1, 2, 4):
+        assert r8 >= reach_level(s, d), (s, d)
+    gap = r8 - ceil(3 * s)
+    worst = max(worst or (0, 0), (gap, float(s)))
+print("(2) reach(sigma) = 8 ceil(4 sigma/8) + 11 >= tầm mọi bậc và >= ceil(3 sigma) trên lưới 1/16 px, 0,25..256 px;"
+      f" chênh lớn nhất so ceil(3 sigma): {worst[0]} px (tại sigma {worst[1]} px)")
+for s in (F(1, 4), F(1, 2), 1, 2, 4, 8, 10, 12, 16, 24, 32, 48, 64, 128, 256):
+    s = F(s)
+    print(f"    sigma {float(s):7.3f} px: ceil(3s) = {ceil(3*s):4d}, d1 {reach_level(s,1):4d}, d2 {reach_level(s,2):4d},"
+          f" d4 {reach_level(s,4):4d}, reach = d8 {reach(s):4d}, 8 ceil(3s/8)+11 = {8*ceil(3*s/8)+11:4d}")
+
+# (3) Lề DropShadow của ADR (left = ceil(r - dx)+, right = ceil(r + dx)+) phủ vết thật ở mọi bậc,
+#     dx hữu tỉ ngẫu nhiên (cả âm, cả nguyên), seed cố định.
+rng = random.Random(20261220)
+def pos(x):
+    return max(0, x)
+cases = 0
+tight = 0
+for _ in range(3000):
+    sharp = rng.random() < 0.25
+    s_px = F(rng.randrange(4, 64 * 16), 16)
+    dx = F(rng.randrange(-40 * 8, 40 * 8 + 1), 8)
+    if sharp:
+        levels = [(1, 0)]
+        r = 0
+    else:
+        r = reach(s_px)
+        levels = [(1, ceil(CUT * s_px))] + [(d, ceil(CUT * s_px / d)) for d in (2, 4, 8)]
+    for d, K in levels:
+        l, rr = extents(d, K, dx)
+        # vết của merge gồm cả chính C tại p (hợp với đồng nhất): lề >= 0
+        out_left = pos(l)     # bóng tràn sang trái của R: nguồn ở bên phải p
+        out_right = pos(rr)
+        assert out_left <= pos(ceil(r - dx)), (d, K, dx, r, l)
+        assert out_right <= pos(ceil(r + dx)), (d, K, dx, r, rr)
+        if d == 8 and dx.denominator == 1 and (out_left, out_right) == (pos(ceil(r - dx)), pos(ceil(r + dx))):
+            tight += 1
+        cases += 1
+print(f"(3) lề DropShadow của ADR phủ vết thật: {cases} tổ hợp (bậc x dx x sigma, 25% sắc), 0 vi phạm;"
+      f" bằng đúng ở d = 8, dx nguyên: {tight} ca")
+
+# (4) Ví dụ số của ADR QĐ-12 với reach thật: base [0,0,100,100], scale 1, [Blur(10), DropShadow((0,4), 8)].
+r10, r8_ = reach(F(10)), reach(F(8))
+print(f"(4) reach(10) = {r10}, reach(8) = {r8_}; insets [Blur 10, DS (0,4) 8] = "
+      f"({r10 + r8_}, {r10 + r8_ - 4}, {r10 + r8_}, {r10 + r8_ + 4}) (ADR với reach = 3 sigma: (54, 50, 54, 58))")
+```
+
+```text
+(1) tầm theo bậc: d=1 -> K; d>1 -> dK + 3d/2 - 1; đối xứng; khớp vét cạn d in {1,2,4,8}, K in 0..12
+(2) reach(sigma) = 8 ceil(4 sigma/8) + 11 >= tầm mọi bậc và >= ceil(3 sigma) trên lưới 1/16 px, 0,25..256 px; chênh lớn nhất so ceil(3 sigma): 272 px (tại sigma 254.3125 px)
+    sigma   0.250 px: ceil(3s) =    1, d1    1, d2    4, d4    9, reach = d8   19, 8 ceil(3s/8)+11 =   19
+    sigma   0.500 px: ceil(3s) =    2, d1    2, d2    4, d4    9, reach = d8   19, 8 ceil(3s/8)+11 =   19
+    sigma   1.000 px: ceil(3s) =    3, d1    4, d2    6, d4    9, reach = d8   19, 8 ceil(3s/8)+11 =   19
+    sigma   2.000 px: ceil(3s) =    6, d1    8, d2   10, d4   13, reach = d8   19, 8 ceil(3s/8)+11 =   19
+    sigma   4.000 px: ceil(3s) =   12, d1   16, d2   18, d4   21, reach = d8   27, 8 ceil(3s/8)+11 =   27
+    sigma   8.000 px: ceil(3s) =   24, d1   32, d2   34, d4   37, reach = d8   43, 8 ceil(3s/8)+11 =   35
+    sigma  10.000 px: ceil(3s) =   30, d1   40, d2   42, d4   45, reach = d8   51, 8 ceil(3s/8)+11 =   43
+    sigma  12.000 px: ceil(3s) =   36, d1   48, d2   50, d4   53, reach = d8   59, 8 ceil(3s/8)+11 =   51
+    sigma  16.000 px: ceil(3s) =   48, d1   64, d2   66, d4   69, reach = d8   75, 8 ceil(3s/8)+11 =   59
+    sigma  24.000 px: ceil(3s) =   72, d1   96, d2   98, d4  101, reach = d8  107, 8 ceil(3s/8)+11 =   83
+    sigma  32.000 px: ceil(3s) =   96, d1  128, d2  130, d4  133, reach = d8  139, 8 ceil(3s/8)+11 =  107
+    sigma  48.000 px: ceil(3s) =  144, d1  192, d2  194, d4  197, reach = d8  203, 8 ceil(3s/8)+11 =  155
+    sigma  64.000 px: ceil(3s) =  192, d1  256, d2  258, d4  261, reach = d8  267, 8 ceil(3s/8)+11 =  203
+    sigma 128.000 px: ceil(3s) =  384, d1  512, d2  514, d4  517, reach = d8  523, 8 ceil(3s/8)+11 =  395
+    sigma 256.000 px: ceil(3s) =  768, d1 1024, d2 1026, d4 1029, reach = d8 1035, 8 ceil(3s/8)+11 =  779
+(3) lề DropShadow của ADR phủ vết thật: 9768 tổ hợp (bậc x dx x sigma, 25% sắc), 0 vi phạm; bằng đúng ở d = 8, dx nguyên: 302 ca
+(4) reach(10) = 51, reach(8) = 43; insets [Blur 10, DS (0,4) 8] = (94, 90, 94, 98) (ADR với reach = 3 sigma: (54, 50, 54, 58))
+```
+
+### A.2, A.3 Bộ nhớ và chi phí đọc (3.5, 7.1, C-B4)
+
+```python
+"""A.2 số học bộ nhớ, A.3 mô hình chi phí (số tính, Fraction; không phải số đo)."""
+from fractions import Fraction as F
+import math
+
+MIB = 1 << 20
+
+def ceil(x):
+    x = F(x)
+    return -((-x.numerator) // x.denominator)
+
+CUT = 4
+
+def reach(s):
+    return 8 * ceil(F(CUT) * F(s) / 8) + 11
+
+def d_sigma(s):
+    for d in (1, 2, 4, 8):
+        if F(s) / d <= 8:
+            return d
+    return 8
+
+def align8(x0, y0, x1, y1):
+    return (8 * math.floor(x0 / 8), 8 * math.floor(y0 / 8), 8 * ceil(F(x1, 8)), 8 * ceil(F(y1, 8)))
+
+def mib(b):
+    return float(F(b) / MIB)
+
+print("(A.2a) số của ADR 0019 mục 6 (hai target ở 1/d, 4 B/px), kiểm lại:")
+for name, (w, h) in (("1080p", (1920, 1080)), ("1440p", (2560, 1440))):
+    row = []
+    for d in (1, 2, 4, 8):
+        b = 2 * (w // d) * (h // d) * 4
+        row.append(f"d={d}: {b} B = {mib(b):.4f} MiB")
+    print(f"   {name}: " + "; ".join(row))
+
+print("(A.2b) thiết kế kế hoạch: lớp phủ cả đích, Blur sigma, T = align8(D nới reach); byte hiệu ứng (ngoài target"
+      " nội dung C) và đỉnh của lớp (C + hiệu ứng):")
+for name, (w, h) in (("1080p", (1920, 1080)), ("1440p", (2560, 1440))):
+    for s in (4, 8, 16, 32, 64, 128, 256):
+        d = d_sigma(s)
+        r = reach(s)
+        x0, y0, x1, y1 = align8(-r, -r, w + r, h + r)
+        tw, th = x1 - x0, y1 - y0
+        full = tw * th * 4
+        if d == 1:
+            fx = full                      # X
+        else:
+            fx = 2 * (tw // d) * (th // d) * 4   # L1, L2
+        peak = full + fx
+        print(f"   {name} sigma {s:3d} px: d={d}, reach {r}, T {tw}x{th} (+{tw*th/(w*h)-1:.2%} so D),"
+              f" hiệu ứng {fx} B = {mib(fx):.2f} MiB, đỉnh lớp {peak} B = {mib(peak):.2f} MiB")
+
+def ins_ds(r, dx, dy):
+    """Lề DropShadow của ADR 0019 QĐ-12: (trái, trên, phải, dưới)."""
+    pos = lambda v: max(0, ceil(v))
+    return (pos(r - dx), pos(r - dy), pos(r + dx), pos(r + dy))
+
+def target_of(V, KD, ins):
+    """T = align8((V nới ins) giao (KD nới swap(ins))), kế hoạch 3.4; V, KD = (x0, y0, x1, y1)."""
+    l, t, r_, b = ins
+    a = (V[0] - l, V[1] - t, V[2] + r_, V[3] + b)
+    c = (KD[0] - r_, KD[1] - b, KD[2] + l, KD[3] + t)      # swap(ins) = (phải, dưới, trái, trên)
+    x0, y0, x1, y1 = max(a[0], c[0]), max(a[1], c[1]), min(a[2], c[2]), min(a[3], c[3])
+    return align8(x0, y0, x1, y1)
+
+print("(A.2c) DropShadow toàn đích (trường hợp xấu), sigma 8 px (d=1) offset (0, 4) và 16 px (d=2) offset (0, 8),"
+      " 1080p, T theo 3.4:")
+w, h = 1920, 1080
+for s, dx, dy in ((8, 0, 4), (16, 0, 8)):
+    d = d_sigma(s)
+    r = reach(s)
+    x0, y0, x1, y1 = target_of((0, 0, w, h), (0, 0, w, h), ins_ds(r, dx, dy))
+    tw, th = x1 - x0, y1 - y0
+    full = tw * th * 4
+    if d == 1:
+        fx = 2 * full                      # X, Z
+    else:
+        fx = full + 2 * (tw // d) * (th // d) * 4   # X + L1 + L2
+    print(f"   sigma {s} px d={d}: ins {ins_ds(r, dx, dy)}, T {tw}x{th}, hiệu ứng {fx} B = {mib(fx):.2f} MiB,"
+          f" đỉnh lớp {full + fx} B = {mib(full + fx):.2f} MiB")
+
+print("(A.2d) cảnh S-DS: một dòng chữ 320 x 24 dp ở scale 1 đặt tại gốc (bội 8), cửa sổ 1280 x 720,"
+      " DropShadow offset (0, 2) dp, sigma 4 dp:")
+s, dy = 4, 2
+r = reach(s)
+x0, y0, x1, y1 = target_of((0, 0, 320, 24), (-1000, -1000, 1280, 720), ins_ds(r, 0, dy))
+tw, th = x1 - x0, y1 - y0
+full = tw * th * 4
+print(f"   reach {r}, ins {ins_ds(r, 0, dy)}, T {tw}x{th}, ba target full-res (C, X, Z) {3*full} B = {mib(3*full):.3f} MiB")
+
+print("(A.3) mô hình chi phí: lần đọc texel (textureLoad, nhân chính xác, không mẹo song tuyến) mỗi pixel full-res;"
+      " so mô hình mẹo song tuyến của ENGINE-FX-PLAN 4.4 (ceil(3 sigma/d) + 1 mỗi pass):")
+for s in (1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 128, 256):
+    d = d_sigma(s)
+    if d == 1:
+        K = ceil(CUT * F(s))
+        loads = 2 * (2 * K + 1)
+        writes = F(2)
+        passes = 2
+    else:
+        K = ceil(F(CUT * s, d))
+        loads = 1 + 4 + F(2 * (2 * K + 1), d * d)
+        writes = F(3, d * d) + 1
+        passes = 4
+    fx = 2 * ceil(F(3 * s, d) + 1) * F(1, d * d) if d > 1 else 2 * ceil(F(3 * s) + 1)
+    mloads = float(loads * 1920 * 1080 / F(10**6))
+    print(f"   sigma {s:3d} px: d={d}, K={K}, pass {passes}, đọc/px {float(loads):7.3f}, ghi/px {float(writes):.4f},"
+          f" 1080p {mloads:8.2f} M lần đọc; mô hình FX (chỉ pass mờ) {float(fx):.3f}/px")
+```
+
+```text
+(A.2a) số của ADR 0019 mục 6 (hai target ở 1/d, 4 B/px), kiểm lại:
+   1080p: d=1: 16588800 B = 15.8203 MiB; d=2: 4147200 B = 3.9551 MiB; d=4: 1036800 B = 0.9888 MiB; d=8: 259200 B = 0.2472 MiB
+   1440p: d=1: 29491200 B = 28.1250 MiB; d=2: 7372800 B = 7.0312 MiB; d=4: 1843200 B = 1.7578 MiB; d=8: 460800 B = 0.4395 MiB
+(A.2b) thiết kế kế hoạch: lớp phủ cả đích, Blur sigma, T = align8(D nới reach); byte hiệu ứng (ngoài target nội dung C) và đỉnh của lớp (C + hiệu ứng):
+   1080p sigma   4 px: d=1, reach 27, T 1984x1144 (+9.46% so D), hiệu ứng 9078784 B = 8.66 MiB, đỉnh lớp 18157568 B = 17.32 MiB
+   1080p sigma   8 px: d=1, reach 43, T 2016x1176 (+14.33% so D), hiệu ứng 9483264 B = 9.04 MiB, đỉnh lớp 18966528 B = 18.09 MiB
+   1080p sigma  16 px: d=2, reach 75, T 2080x1240 (+24.38% so D), hiệu ứng 5158400 B = 4.92 MiB, đỉnh lớp 15475200 B = 14.76 MiB
+   1080p sigma  32 px: d=4, reach 139, T 2208x1368 (+45.67% so D), hiệu ứng 1510272 B = 1.44 MiB, đỉnh lớp 13592448 B = 12.96 MiB
+   1080p sigma  64 px: d=8, reach 267, T 2464x1624 (+92.98% so D), hiệu ứng 500192 B = 0.48 MiB, đỉnh lớp 16506336 B = 15.74 MiB
+   1080p sigma 128 px: d=8, reach 523, T 2976x2136 (+206.56% so D), hiệu ứng 794592 B = 0.76 MiB, đỉnh lớp 26221536 B = 25.01 MiB
+   1080p sigma 256 px: d=8, reach 1035, T 4000x3160 (+509.57% so D), hiệu ứng 1580000 B = 1.51 MiB, đỉnh lớp 52140000 B = 49.72 MiB
+   1440p sigma   4 px: d=1, reach 27, T 2624x1504 (+7.06% so D), hiệu ứng 15785984 B = 15.05 MiB, đỉnh lớp 31571968 B = 30.11 MiB
+   1440p sigma   8 px: d=1, reach 43, T 2656x1536 (+10.67% so D), hiệu ứng 16318464 B = 15.56 MiB, đỉnh lớp 32636928 B = 31.12 MiB
+   1440p sigma  16 px: d=2, reach 75, T 2720x1600 (+18.06% so D), hiệu ứng 8704000 B = 8.30 MiB, đỉnh lớp 26112000 B = 24.90 MiB
+   1440p sigma  32 px: d=4, reach 139, T 2848x1728 (+33.50% so D), hiệu ứng 2460672 B = 2.35 MiB, đỉnh lớp 22146048 B = 21.12 MiB
+   1440p sigma  64 px: d=8, reach 267, T 3104x1984 (+67.06% so D), hiệu ứng 769792 B = 0.73 MiB, đỉnh lớp 25403136 B = 24.23 MiB
+   1440p sigma 128 px: d=8, reach 523, T 3616x2496 (+144.83% so D), hiệu ứng 1128192 B = 1.08 MiB, đỉnh lớp 37230336 B = 35.51 MiB
+   1440p sigma 256 px: d=8, reach 1035, T 4640x3520 (+343.06% so D), hiệu ứng 2041600 B = 1.95 MiB, đỉnh lớp 67372800 B = 64.25 MiB
+(A.2c) DropShadow toàn đích (trường hợp xấu), sigma 8 px (d=1) offset (0, 4) và 16 px (d=2) offset (0, 8), 1080p, T theo 3.4:
+   sigma 8 px d=1: ins (43, 39, 43, 47), T 2016x1160, hiệu ứng 18708480 B = 17.84 MiB, đỉnh lớp 28062720 B = 26.76 MiB
+   sigma 16 px d=2: ins (75, 67, 75, 83), T 2080x1224, hiệu ứng 15275520 B = 14.57 MiB, đỉnh lớp 25459200 B = 24.28 MiB
+(A.2d) cảnh S-DS: một dòng chữ 320 x 24 dp ở scale 1 đặt tại gốc (bội 8), cửa sổ 1280 x 720, DropShadow offset (0, 2) dp, sigma 4 dp:
+   reach 27, ins (27, 25, 27, 29), T 384x88, ba target full-res (C, X, Z) 405504 B = 0.387 MiB
+(A.3) mô hình chi phí: lần đọc texel (textureLoad, nhân chính xác, không mẹo song tuyến) mỗi pixel full-res; so mô hình mẹo song tuyến của ENGINE-FX-PLAN 4.4 (ceil(3 sigma/d) + 1 mỗi pass):
+   sigma   1 px: d=1, K=4, pass 2, đọc/px  18.000, ghi/px 2.0000, 1080p    37.32 M lần đọc; mô hình FX (chỉ pass mờ) 8.000/px
+   sigma   2 px: d=1, K=8, pass 2, đọc/px  34.000, ghi/px 2.0000, 1080p    70.50 M lần đọc; mô hình FX (chỉ pass mờ) 14.000/px
+   sigma   4 px: d=1, K=16, pass 2, đọc/px  66.000, ghi/px 2.0000, 1080p   136.86 M lần đọc; mô hình FX (chỉ pass mờ) 26.000/px
+   sigma   8 px: d=1, K=32, pass 2, đọc/px 130.000, ghi/px 2.0000, 1080p   269.57 M lần đọc; mô hình FX (chỉ pass mờ) 50.000/px
+   sigma  12 px: d=2, K=24, pass 4, đọc/px  29.500, ghi/px 1.7500, 1080p    61.17 M lần đọc; mô hình FX (chỉ pass mờ) 9.500/px
+   sigma  16 px: d=2, K=32, pass 4, đọc/px  37.500, ghi/px 1.7500, 1080p    77.76 M lần đọc; mô hình FX (chỉ pass mờ) 12.500/px
+   sigma  24 px: d=4, K=24, pass 4, đọc/px  11.125, ghi/px 1.1875, 1080p    23.07 M lần đọc; mô hình FX (chỉ pass mờ) 2.375/px
+   sigma  32 px: d=4, K=32, pass 4, đọc/px  13.125, ghi/px 1.1875, 1080p    27.22 M lần đọc; mô hình FX (chỉ pass mờ) 3.125/px
+   sigma  48 px: d=8, K=24, pass 4, đọc/px   6.531, ghi/px 1.0469, 1080p    13.54 M lần đọc; mô hình FX (chỉ pass mờ) 0.594/px
+   sigma  64 px: d=8, K=32, pass 4, đọc/px   7.031, ghi/px 1.0469, 1080p    14.58 M lần đọc; mô hình FX (chỉ pass mờ) 0.781/px
+   sigma 128 px: d=8, K=64, pass 4, đọc/px   9.031, ghi/px 1.0469, 1080p    18.73 M lần đọc; mô hình FX (chỉ pass mờ) 1.531/px
+   sigma 256 px: d=8, K=128, pass 4, đọc/px  13.031, ghi/px 1.0469, 1080p    27.02 M lần đọc; mô hình FX (chỉ pass mờ) 3.031/px
+```
+
+### A.4 Chất lượng: G-B1, bậc hạ, bề rộng khoảng, ĐO-B3 (6.1, C-B2, C-B3)
+
+Biến môi trường: `CUT` (mặc định 4), `COLOR` (sRGB 8 bit, mặc định `220,40,40`), `BGV` (nền tuyến tính, mặc định 1,0
+= trắng). Bốn lần chạy: mặc định (đỏ/trắng); `COLOR=0,0,0` (đen/trắng); `COLOR=255,255,255 BGV=0.0` (trắng/đen);
+`CUT=3 COLOR=0,0,0` (cắt `3σ`, chỉ chép phần (1)).
+
+```python
+"""A.4: (1) thuật toán f64 (không lượng tử) so Gaussian lý tưởng f64 (cổng Q4 đề xuất cho CPU, G-B1);
+(2) mô hình khoảng 8 bit của đường ống (oracle G-B2): bề rộng khoảng; (3) lý tưởng so khoảng (số đo ĐO-B3).
+Số tính, không phải số đo GPU. Seed không dùng (cảnh cố định).
+
+Thuật toán (kế hoạch WP-BLUR 3.4): d_sigma theo sigma/d <= 8; d = 1: H, V nhân rời rạc exp(-k^2/2s^2), |k| <= ceil(CUT s) (CUT = 4 theo kết quả A.4; 3 để so),
+chuẩn hoá; d > 1: Down hộp d x d (neo bội d), H, V ở 1/d với s/d, Up song tuyến u = (p + 0,5)/d - 0,5; ngoài T là 0.
+Lý tưởng: nhân rời rạc ở full-res, |k| <= ceil(6s), chuẩn hoá (khối lượng bỏ < 2e-9).
+Cảnh: rect đục màu mã sRGB (220, 40, 40) cỡ w x h px (mép nguyên) trong lớp o = 1, ghép lên nền trắng đục.
+"""
+import math
+import os
+import numpy as np
+
+EPS_Q = 0.4
+
+def enc(x):
+    x = np.clip(x, 0.0, 1.0)
+    return np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055)
+
+def dec(c):
+    c = np.asarray(c, dtype=np.float64) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, np.power((c + 0.055) / 1.055, 2.4))
+
+def d_sigma(s):
+    for d in (1, 2, 4, 8):
+        if s / d <= 8:
+            return d
+    return 8
+
+def reach(s):
+    return 8 * math.ceil(4 * s / 8) + 11
+
+def kernel(s, cut):
+    K = math.ceil(cut * s)
+    k = np.arange(-K, K + 1, dtype=np.float64)
+    w = np.exp(-k * k / (2 * s * s))
+    return w / w.sum()
+
+def conv1(a, w, axis):
+    K = (len(w) - 1) // 2
+    return np.apply_along_axis(lambda v: np.convolve(v, w)[K:K + len(v)], axis, a)
+
+def down(a, d):
+    h, w = a.shape
+    return a.reshape(h // d, d, w // d, d).mean(axis=(1, 3))
+
+def up_idx(n_full, d):
+    p = np.arange(n_full, dtype=np.float64)
+    u = (p + 0.5) / d - 0.5
+    j0 = np.floor(u).astype(int)
+    f = u - j0
+    return j0, f
+
+def up(L, d, shape):
+    H, W = shape
+    jy, fy = up_idx(H, d)
+    jx, fx = up_idx(W, d)
+    h, w = L.shape
+    Lp = np.pad(L, 1)                                   # zero ngoài T
+    def g(jy_, jx_):
+        return Lp[np.clip(jy_ + 1, 0, h + 1)[:, None], np.clip(jx_ + 1, 0, w + 1)[None, :]]
+    return ((1 - fy)[:, None] * (1 - fx)[None, :] * g(jy, jx) + (1 - fy)[:, None] * fx[None, :] * g(jy, jx + 1)
+            + fy[:, None] * (1 - fx)[None, :] * g(jy + 1, jx) + fy[:, None] * fx[None, :] * g(jy + 1, jx + 1))
+
+CUT = int(os.environ.get("CUT", "4"))
+
+def blur_algo(a, s, d):
+    """a: 2D tuyến tính premultiplied (một kênh). Thuật toán f64, không lượng tử."""
+    if d == 1:
+        w = kernel(s, CUT)
+        return conv1(conv1(a, w, 1), w, 0)
+    L = down(a, d)
+    w = kernel(s / d, CUT)
+    L = conv1(conv1(L, w, 1), w, 0)
+    return up(L, d, a.shape)
+
+def blur_ideal(a, s):
+    w = kernel(s, 6)
+    return conv1(conv1(a, w, 1), w, 0)
+
+import os
+COLOR = np.array([int(v) for v in os.environ.get("COLOR", "220,40,40").split(",")])
+BG = float(os.environ.get("BGV", "1.0"))
+
+def scene(s, rw, rh, phase=0):
+    """Trả (alpha full-res, lề). Miền = hộp rect (căn bội 8) nới reach (căn bội 8) hai phía; rect dời `phase` px."""
+    r = reach(s)
+    pad = 8 * math.ceil(r / 8) + 8
+    bw = 8 * math.ceil((rw + phase) / 8)
+    bh = 8 * math.ceil((rh + phase) / 8)
+    W, H = bw + 2 * pad, bh + 2 * pad
+    a = np.zeros((H, W))
+    a[pad + phase:pad + phase + rh, pad + phase:pad + phase + rw] = 1.0
+    return a, pad
+
+def to_codes(alpha_img):
+    """Ghép rect màu COLOR (đục, alpha theo ảnh) lên nền trắng, trả mã sRGB 3 kênh (làm tròn một lần)."""
+    lin = dec(COLOR)
+    out = [255.0 * enc(lin[c] * alpha_img + (1 - alpha_img) * BG) for c in range(3)]
+    return np.stack([np.floor(o + 0.5) for o in out])
+
+def q4(s, d, rw, rh, phase=0):
+    a, pad = scene(s, rw, rh, phase)
+    alg = to_codes(blur_algo(a, s, d))
+    ide = to_codes(blur_ideal(a, s))
+    diff = np.abs(alg - ide)
+    return diff.max(), diff.mean(), diff.shape[1] * diff.shape[2]
+
+print("(1) G-B1: thuật toán f64 so lý tưởng f64, mã sRGB 8 bit trên nền trắng, max / trung bình trên cả hộp paint")
+print("    (d = d_sigma: cổng Q4 đề xuất: d = 1 max <= 3; d > 1 max <= 8 và trung bình <= 1)")
+rows = []
+for s in (0.25, 0.5, 1, 2, 4, 8, 9, 12, 16, 17, 24, 32, 33, 48, 64, 96, 128, 192, 256):
+    d = d_sigma(s)
+    for name, rw, rh in (("rect 64x64", 64, 64), ("vạch 2x64", 2, 64), ("vạch 1x64", 1, 64)):
+        res = [q4(s, d, rw, rh, ph) for ph in ((0, 3, 5) if rw < 8 else (0, 3))]
+        mx = max(r[0] for r in res); mean = max(r[1] for r in res); n = res[0][2]
+        rows.append((s, d, name, mx, mean))
+        ok = (mx <= 3) if d == 1 else (mx <= 8 and mean <= 1)
+        print(f"    sigma {s:6.2f} px d={d} {name:10s}: max {int(mx):2d}, trung bình {mean:.4f} ({'đạt' if ok else 'KHÔNG ĐẠT'})")
+
+print("(1b) bậc hạ (Reduced, không thuộc cổng Q4; chỉ để biết chất lượng giảm bao nhiêu):")
+for s in (1, 4, 8, 16):
+    for d in (2, 4, 8):
+        if d <= d_sigma(s):
+            continue
+        mx, mean, _ = q4(s, d, 64, 64)
+        print(f"    sigma {s:3d} px ép d={d}: max {int(mx):3d}, trung bình {mean:.3f}")
+
+# (2) Mô hình khoảng 8 bit. Mỗi target lưu mã; kênh màu sRGB của tuyến tính premultiplied, alpha tuyến tính.
+def qlo(v):
+    f = v - np.floor(v)
+    amb = np.abs(f - 0.5) < EPS_Q
+    return np.where(amb, np.floor(v), np.floor(v + 0.5))
+
+def qhi(v):
+    f = v - np.floor(v)
+    amb = np.abs(f - 0.5) < EPS_Q
+    return np.where(amb, np.floor(v) + 1, np.floor(v + 0.5))
+
+def store(lin_lo, lin_hi, alpha):
+    if alpha:
+        return qlo(255.0 * np.clip(lin_lo, 0, 1)), qhi(255.0 * np.clip(lin_hi, 0, 1))
+    return qlo(255.0 * enc(lin_lo)), qhi(255.0 * enc(lin_hi))
+
+def load(lo, hi, alpha):
+    if alpha:
+        return lo / 255.0, hi / 255.0
+    return dec(lo), dec(hi)
+
+def pass_lin(lo, hi, alpha, fn):
+    a, b = load(lo, hi, alpha)
+    return store(fn(a), fn(b), alpha)
+
+def interval_pipeline(s, d, rw, rh):
+    a, pad = scene(s, rw, rh)
+    lin = dec(COLOR)
+    chans = []
+    for c in range(4):
+        alpha = c == 3
+        val = a * (1.0 if alpha else lin[c])
+        lo, hi = store(val, val, alpha)               # pass nội dung: mã chính xác (mép nguyên, màu mã nguyên)
+        assert (lo == hi).all()
+        if d == 1:
+            w = kernel(s, CUT)
+            lo, hi = pass_lin(lo, hi, alpha, lambda x: conv1(x, w, 1))
+            lo, hi = pass_lin(lo, hi, alpha, lambda x: conv1(x, w, 0))
+        else:
+            w = kernel(s / d, CUT)
+            lo, hi = pass_lin(lo, hi, alpha, lambda x: down(x, d))
+            lo, hi = pass_lin(lo, hi, alpha, lambda x: conv1(x, w, 1))
+            lo, hi = pass_lin(lo, hi, alpha, lambda x: conv1(x, w, 0))
+            lo, hi = pass_lin(lo, hi, alpha, lambda x: up(x, d, a.shape))
+        chans.append((lo, hi))
+    # Ghép blit o = 1 lên nền trắng đục (gốc sRGB): out = C + (1 - a_C) * bg; đơn điệu theo từng biến.
+    alo, ahi = load(*chans[3], True)
+    out = []
+    for c in range(3):
+        clo, chi = load(*chans[c], False)
+        olo, ohi = store(clo + (1 - ahi) * BG, chi + (1 - alo) * BG, False)
+        out.append((olo, ohi))
+    ide = to_codes(blur_ideal(a, s))
+    alg = to_codes(blur_algo(a, s, d))
+    widths = np.stack([h - l for l, h in out])
+    def dist(x):
+        return np.stack([np.maximum(0, np.maximum(l - x[c], x[c] - h)) for c, (l, h) in enumerate(out)])
+    return widths, dist(ide), dist(alg)
+
+print("(2) G-B2: bề rộng khoảng 8 bit (hi - lo, mã) của ảnh cuối, eps_q = 0,4; (3) ĐO-B3: khoảng cách lý tưởng f64 tới"
+      " khoảng; thuật toán f64 không lượng tử tới khoảng")
+for s, rw, rh in ((1, 64, 64), (4, 64, 64), (8, 64, 64), (12, 64, 64), (24, 64, 64), (48, 64, 64), (128, 64, 64),
+                  (4, 2, 64), (12, 2, 64), (48, 2, 64)):
+    d = d_sigma(s)
+    wd, di, da = interval_pipeline(s, d, rw, rh)
+    hist = np.bincount(wd.astype(int).ravel())
+    p99 = np.percentile(wd, 99)
+    print(f"    sigma {s:4d} px d={d} rect {rw}x{rh}: bề rộng max {int(wd.max())}, p99 {p99:.0f}, phân bố {hist.tolist()};"
+          f" lý tưởng ngoài khoảng max {int(di.max())} mã ({(di > 0).mean():.2%} pixel-kênh);"
+          f" thuật toán f64 ngoài khoảng max {int(da.max())} ({(da > 0).mean():.2%})")
+```
+
+Đỏ/trắng (mặc định):
+
+```text
+(1) G-B1: thuật toán f64 so lý tưởng f64, mã sRGB 8 bit trên nền trắng, max / trung bình trên cả hộp paint
+    (d = d_sigma: cổng Q4 đề xuất: d = 1 max <= 3; d > 1 max <= 8 và trung bình <= 1)
+    sigma   0.25 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   4.00 px d=1 rect 64x64: max  1, trung bình 0.0008 (đạt)
+    sigma   4.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   4.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   8.00 px d=1 rect 64x64: max  1, trung bình 0.0021 (đạt)
+    sigma   8.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   8.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   9.00 px d=2 rect 64x64: max  2, trung bình 0.0583 (đạt)
+    sigma   9.00 px d=2 vạch 2x64 : max  1, trung bình 0.0048 (đạt)
+    sigma   9.00 px d=2 vạch 1x64 : max  1, trung bình 0.0090 (đạt)
+    sigma  12.00 px d=2 rect 64x64: max  1, trung bình 0.0309 (đạt)
+    sigma  12.00 px d=2 vạch 2x64 : max  1, trung bình 0.0013 (đạt)
+    sigma  12.00 px d=2 vạch 1x64 : max  1, trung bình 0.0057 (đạt)
+    sigma  16.00 px d=2 rect 64x64: max  1, trung bình 0.0156 (đạt)
+    sigma  16.00 px d=2 vạch 2x64 : max  1, trung bình 0.0007 (đạt)
+    sigma  16.00 px d=2 vạch 1x64 : max  1, trung bình 0.0030 (đạt)
+    sigma  17.00 px d=4 rect 64x64: max  2, trung bình 0.0383 (đạt)
+    sigma  17.00 px d=4 vạch 2x64 : max  1, trung bình 0.0096 (đạt)
+    sigma  17.00 px d=4 vạch 1x64 : max  1, trung bình 0.0069 (đạt)
+    sigma  24.00 px d=4 rect 64x64: max  1, trung bình 0.0147 (đạt)
+    sigma  24.00 px d=4 vạch 2x64 : max  1, trung bình 0.0047 (đạt)
+    sigma  24.00 px d=4 vạch 1x64 : max  1, trung bình 0.0024 (đạt)
+    sigma  32.00 px d=4 rect 64x64: max  1, trung bình 0.0061 (đạt)
+    sigma  32.00 px d=4 vạch 2x64 : max  1, trung bình 0.0022 (đạt)
+    sigma  32.00 px d=4 vạch 1x64 : max  1, trung bình 0.0015 (đạt)
+    sigma  33.00 px d=8 rect 64x64: max  2, trung bình 0.0260 (đạt)
+    sigma  33.00 px d=8 vạch 2x64 : max  1, trung bình 0.0056 (đạt)
+    sigma  33.00 px d=8 vạch 1x64 : max  1, trung bình 0.0030 (đạt)
+    sigma  48.00 px d=8 rect 64x64: max  1, trung bình 0.0076 (đạt)
+    sigma  48.00 px d=8 vạch 2x64 : max  1, trung bình 0.0021 (đạt)
+    sigma  48.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  64.00 px d=8 rect 64x64: max  1, trung bình 0.0028 (đạt)
+    sigma  64.00 px d=8 vạch 2x64 : max  1, trung bình 0.0005 (đạt)
+    sigma  64.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  96.00 px d=8 rect 64x64: max  1, trung bình 0.0007 (đạt)
+    sigma  96.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  96.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 128.00 px d=8 rect 64x64: max  1, trung bình 0.0002 (đạt)
+    sigma 128.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 128.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 rect 64x64: max  1, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 rect 64x64: max  1, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+(1b) bậc hạ (Reduced, không thuộc cổng Q4; chỉ để biết chất lượng giảm bao nhiêu):
+    sigma   1 px ép d=2: max  27, trung bình 0.361
+    sigma   1 px ép d=4: max  35, trung bình 0.709
+    sigma   1 px ép d=8: max 111, trung bình 3.254
+    sigma   4 px ép d=2: max   2, trung bình 0.105
+    sigma   4 px ép d=4: max   9, trung bình 0.299
+    sigma   4 px ép d=8: max  29, trung bình 0.966
+    sigma   8 px ép d=2: max   1, trung bình 0.032
+    sigma   8 px ép d=4: max   3, trung bình 0.092
+    sigma   8 px ép d=8: max   9, trung bình 0.355
+    sigma  16 px ép d=4: max   1, trung bình 0.017
+    sigma  16 px ép d=8: max   3, trung bình 0.075
+(2) G-B2: bề rộng khoảng 8 bit (hi - lo, mã) của ảnh cuối, eps_q = 0,4; (3) ĐO-B3: khoảng cách lý tưởng f64 tới khoảng; thuật toán f64 không lượng tử tới khoảng
+    sigma    1 px d=1 rect 64x64: bề rộng max 8, p99 3, phân bố [44572, 2780, 1264, 44, 12, 464, 8, 0, 8]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma    4 px d=1 rect 64x64: bề rộng max 8, p99 4, phân bố [43348, 8504, 6952, 1344, 1500, 376, 24, 88, 72]; lý tưởng ngoài khoảng max 1 mã (0.06% pixel-kênh); thuật toán f64 ngoài khoảng max 1 (0.01%)
+    sigma    8 px d=1 rect 64x64: bề rộng max 8, p99 6, phân bố [54660, 20108, 11620, 3140, 1720, 656, 312, 144, 568]; lý tưởng ngoài khoảng max 1 mã (0.01% pixel-kênh); thuật toán f64 ngoài khoảng max 1 (0.01%)
+    sigma   12 px d=2 rect 64x64: bề rộng max 11, p99 6, phân bố [72180, 23428, 20416, 7236, 3644, 1548, 620, 320, 256, 40, 80, 24]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   24 px d=4 rect 64x64: bề rộng max 5, p99 3, phân bố [146976, 66060, 51300, 11728, 1148, 36]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   48 px d=8 rect 64x64: bề rộng max 4, p99 3, phân bố [385636, 224360, 120020, 8024, 8]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma  128 px d=8 rect 64x64: bề rộng max 2, p99 2, phân bố [2236908, 1390320, 244260]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma    4 px d=1 rect 2x64: bề rộng max 3, p99 2, phân bố [31352, 5636, 1024, 4]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   12 px d=2 rect 2x64: bề rộng max 3, p99 2, phân bố [67668, 17628, 8860, 692]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   48 px d=8 rect 2x64: bề rộng max 2, p99 1, phân bố [469632, 180936, 4152]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+```
+
+Đen/trắng (`COLOR=0,0,0`):
+
+```text
+(1) G-B1: thuật toán f64 so lý tưởng f64, mã sRGB 8 bit trên nền trắng, max / trung bình trên cả hộp paint
+    (d = d_sigma: cổng Q4 đề xuất: d = 1 max <= 3; d > 1 max <= 8 và trung bình <= 1)
+    sigma   0.25 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   4.00 px d=1 rect 64x64: max  1, trung bình 0.0027 (đạt)
+    sigma   4.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   4.00 px d=1 vạch 1x64 : max  1, trung bình 0.0002 (đạt)
+    sigma   8.00 px d=1 rect 64x64: max  1, trung bình 0.0056 (đạt)
+    sigma   8.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   8.00 px d=1 vạch 1x64 : max  1, trung bình 0.0002 (đạt)
+    sigma   9.00 px d=2 rect 64x64: max  2, trung bình 0.0957 (đạt)
+    sigma   9.00 px d=2 vạch 2x64 : max  1, trung bình 0.0031 (đạt)
+    sigma   9.00 px d=2 vạch 1x64 : max  1, trung bình 0.0123 (đạt)
+    sigma  12.00 px d=2 rect 64x64: max  1, trung bình 0.0469 (đạt)
+    sigma  12.00 px d=2 vạch 2x64 : max  1, trung bình 0.0029 (đạt)
+    sigma  12.00 px d=2 vạch 1x64 : max  1, trung bình 0.0077 (đạt)
+    sigma  16.00 px d=2 rect 64x64: max  1, trung bình 0.0218 (đạt)
+    sigma  16.00 px d=2 vạch 2x64 : max  1, trung bình 0.0011 (đạt)
+    sigma  16.00 px d=2 vạch 1x64 : max  1, trung bình 0.0041 (đạt)
+    sigma  17.00 px d=4 rect 64x64: max  2, trung bình 0.0539 (đạt)
+    sigma  17.00 px d=4 vạch 2x64 : max  1, trung bình 0.0131 (đạt)
+    sigma  17.00 px d=4 vạch 1x64 : max  1, trung bình 0.0089 (đạt)
+    sigma  24.00 px d=4 rect 64x64: max  1, trung bình 0.0232 (đạt)
+    sigma  24.00 px d=4 vạch 2x64 : max  1, trung bình 0.0063 (đạt)
+    sigma  24.00 px d=4 vạch 1x64 : max  1, trung bình 0.0042 (đạt)
+    sigma  32.00 px d=4 rect 64x64: max  1, trung bình 0.0085 (đạt)
+    sigma  32.00 px d=4 vạch 2x64 : max  1, trung bình 0.0030 (đạt)
+    sigma  32.00 px d=4 vạch 1x64 : max  1, trung bình 0.0022 (đạt)
+    sigma  33.00 px d=8 rect 64x64: max  2, trung bình 0.0362 (đạt)
+    sigma  33.00 px d=8 vạch 2x64 : max  1, trung bình 0.0081 (đạt)
+    sigma  33.00 px d=8 vạch 1x64 : max  1, trung bình 0.0047 (đạt)
+    sigma  48.00 px d=8 rect 64x64: max  1, trung bình 0.0105 (đạt)
+    sigma  48.00 px d=8 vạch 2x64 : max  1, trung bình 0.0031 (đạt)
+    sigma  48.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  64.00 px d=8 rect 64x64: max  1, trung bình 0.0038 (đạt)
+    sigma  64.00 px d=8 vạch 2x64 : max  1, trung bình 0.0008 (đạt)
+    sigma  64.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  96.00 px d=8 rect 64x64: max  1, trung bình 0.0009 (đạt)
+    sigma  96.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  96.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 128.00 px d=8 rect 64x64: max  1, trung bình 0.0002 (đạt)
+    sigma 128.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 128.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 rect 64x64: max  1, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 rect 64x64: max  1, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+(1b) bậc hạ (Reduced, không thuộc cổng Q4; chỉ để biết chất lượng giảm bao nhiêu):
+    sigma   1 px ép d=2: max  41, trung bình 0.756
+    sigma   1 px ép d=4: max  38, trung bình 1.219
+    sigma   1 px ép d=8: max 134, trung bình 5.473
+    sigma   4 px ép d=2: max   3, trung bình 0.186
+    sigma   4 px ép d=4: max  12, trung bình 0.554
+    sigma   4 px ép d=8: max  38, trung bình 1.784
+    sigma   8 px ép d=2: max   1, trung bình 0.048
+    sigma   8 px ép d=4: max   3, trung bình 0.145
+    sigma   8 px ép d=8: max  12, trung bình 0.602
+    sigma  16 px ép d=4: max   1, trung bình 0.025
+    sigma  16 px ép d=8: max   4, trung bình 0.100
+(2) G-B2: bề rộng khoảng 8 bit (hi - lo, mã) của ảnh cuối, eps_q = 0,4; (3) ĐO-B3: khoảng cách lý tưởng f64 tới khoảng; thuật toán f64 không lượng tử tới khoảng
+    sigma    1 px d=1 rect 64x64: bề rộng max 13, p99 10, phân bố [44568, 2316, 1536, 12, 0, 12, 0, 0, 0, 0, 696, 0, 0, 12]; lý tưởng ngoài khoảng max 1 mã (0.02% pixel-kênh); thuật toán f64 ngoài khoảng max 1 (0.02%)
+    sigma    4 px d=1 rect 64x64: bề rộng max 22, p99 13, phân bố [43404, 9348, 5592, 528, 1068, 48, 540, 84, 480, 0, 108, 0, 0, 960, 0, 0, 0, 0, 0, 0, 0, 0, 48]; lý tưởng ngoài khoảng max 2 mã (1.56% pixel-kênh); thuật toán f64 ngoài khoảng max 2 (1.52%)
+    sigma    8 px d=1 rect 64x64: bề rộng max 22, p99 13, phân bố [54696, 21864, 10068, 1980, 876, 468, 408, 312, 312, 24, 420, 180, 0, 780, 0, 0, 0, 240, 0, 0, 0, 0, 300]; lý tưởng ngoài khoảng max 2 mã (0.30% pixel-kênh); thuật toán f64 ngoài khoảng max 2 (0.23%)
+    sigma   12 px d=2 rect 64x64: bề rộng max 14, p99 6, phân bố [72180, 24252, 24072, 4548, 2172, 660, 672, 456, 276, 156, 192, 60, 60, 0, 36]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   24 px d=4 rect 64x64: bề rộng max 4, p99 3, phân bố [146976, 67776, 57468, 4956, 72]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   48 px d=8 rect 64x64: bề rộng max 3, p99 2, phân bố [385620, 225240, 125448, 1740]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma  128 px d=8 rect 64x64: bề rộng max 2, p99 2, phân bố [2236884, 1338156, 296448]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma    4 px d=1 rect 2x64: bề rộng max 2, p99 2, phân bố [31764, 5280, 972]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   12 px d=2 rect 2x64: bề rộng max 3, p99 2, phân bố [67668, 16068, 10416, 696]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   48 px d=8 rect 2x64: bề rộng max 2, p99 1, phân bố [469632, 178860, 6228]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+```
+
+Trắng/đen (`COLOR=255,255,255 BGV=0.0`):
+
+```text
+(1) G-B1: thuật toán f64 so lý tưởng f64, mã sRGB 8 bit trên nền trắng, max / trung bình trên cả hộp paint
+    (d = d_sigma: cổng Q4 đề xuất: d = 1 max <= 3; d > 1 max <= 8 và trung bình <= 1)
+    sigma   0.25 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 rect 64x64: max  1, trung bình 0.0005 (đạt)
+    sigma   2.00 px d=1 vạch 2x64 : max  1, trung bình 0.0004 (đạt)
+    sigma   2.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   4.00 px d=1 rect 64x64: max  1, trung bình 0.0004 (đạt)
+    sigma   4.00 px d=1 vạch 2x64 : max  1, trung bình 0.0003 (đạt)
+    sigma   4.00 px d=1 vạch 1x64 : max  1, trung bình 0.0009 (đạt)
+    sigma   8.00 px d=1 rect 64x64: max  1, trung bình 0.0106 (đạt)
+    sigma   8.00 px d=1 vạch 2x64 : max  1, trung bình 0.0002 (đạt)
+    sigma   8.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   9.00 px d=2 rect 64x64: max  2, trung bình 0.1647 (đạt)
+    sigma   9.00 px d=2 vạch 2x64 : max  1, trung bình 0.0532 (đạt)
+    sigma   9.00 px d=2 vạch 1x64 : max  2, trung bình 0.1654 (đạt)
+    sigma  12.00 px d=2 rect 64x64: max  1, trung bình 0.1039 (đạt)
+    sigma  12.00 px d=2 vạch 2x64 : max  1, trung bình 0.0312 (đạt)
+    sigma  12.00 px d=2 vạch 1x64 : max  2, trung bình 0.1206 (đạt)
+    sigma  16.00 px d=2 rect 64x64: max  1, trung bình 0.0592 (đạt)
+    sigma  16.00 px d=2 vạch 2x64 : max  1, trung bình 0.0160 (đạt)
+    sigma  16.00 px d=2 vạch 1x64 : max  1, trung bình 0.0760 (đạt)
+    sigma  17.00 px d=4 rect 64x64: max  1, trung bình 0.1621 (đạt)
+    sigma  17.00 px d=4 vạch 2x64 : max  2, trung bình 0.1932 (đạt)
+    sigma  17.00 px d=4 vạch 1x64 : max  2, trung bình 0.1914 (đạt)
+    sigma  24.00 px d=4 rect 64x64: max  1, trung bình 0.0853 (đạt)
+    sigma  24.00 px d=4 vạch 2x64 : max  2, trung bình 0.1156 (đạt)
+    sigma  24.00 px d=4 vạch 1x64 : max  2, trung bình 0.1100 (đạt)
+    sigma  32.00 px d=4 rect 64x64: max  1, trung bình 0.0458 (đạt)
+    sigma  32.00 px d=4 vạch 2x64 : max  1, trung bình 0.0674 (đạt)
+    sigma  32.00 px d=4 vạch 1x64 : max  1, trung bình 0.0613 (đạt)
+    sigma  33.00 px d=8 rect 64x64: max  2, trung bình 0.2005 (đạt)
+    sigma  33.00 px d=8 vạch 2x64 : max  2, trung bình 0.1823 (đạt)
+    sigma  33.00 px d=8 vạch 1x64 : max  2, trung bình 0.1280 (đạt)
+    sigma  48.00 px d=8 rect 64x64: max  1, trung bình 0.0856 (đạt)
+    sigma  48.00 px d=8 vạch 2x64 : max  1, trung bình 0.0866 (đạt)
+    sigma  48.00 px d=8 vạch 1x64 : max  1, trung bình 0.0554 (đạt)
+    sigma  64.00 px d=8 rect 64x64: max  1, trung bình 0.0397 (đạt)
+    sigma  64.00 px d=8 vạch 2x64 : max  1, trung bình 0.0435 (đạt)
+    sigma  64.00 px d=8 vạch 1x64 : max  1, trung bình 0.0257 (đạt)
+    sigma  96.00 px d=8 rect 64x64: max  1, trung bình 0.0128 (đạt)
+    sigma  96.00 px d=8 vạch 2x64 : max  1, trung bình 0.0143 (đạt)
+    sigma  96.00 px d=8 vạch 1x64 : max  1, trung bình 0.0082 (đạt)
+    sigma 128.00 px d=8 rect 64x64: max  1, trung bình 0.0053 (đạt)
+    sigma 128.00 px d=8 vạch 2x64 : max  1, trung bình 0.0063 (đạt)
+    sigma 128.00 px d=8 vạch 1x64 : max  1, trung bình 0.0036 (đạt)
+    sigma 192.00 px d=8 rect 64x64: max  1, trung bình 0.0014 (đạt)
+    sigma 192.00 px d=8 vạch 2x64 : max  1, trung bình 0.0020 (đạt)
+    sigma 192.00 px d=8 vạch 1x64 : max  1, trung bình 0.0011 (đạt)
+    sigma 256.00 px d=8 rect 64x64: max  1, trung bình 0.0006 (đạt)
+    sigma 256.00 px d=8 vạch 2x64 : max  1, trung bình 0.0008 (đạt)
+    sigma 256.00 px d=8 vạch 1x64 : max  1, trung bình 0.0002 (đạt)
+(1b) bậc hạ (Reduced, không thuộc cổng Q4; chỉ để biết chất lượng giảm bao nhiêu):
+    sigma   1 px ép d=2: max  32, trung bình 0.808
+    sigma   1 px ép d=4: max  31, trung bình 1.272
+    sigma   1 px ép d=8: max 106, trung bình 5.844
+    sigma   4 px ép d=2: max   2, trung bình 0.231
+    sigma   4 px ép d=4: max   9, trung bình 0.700
+    sigma   4 px ép d=8: max  28, trung bình 2.352
+    sigma   8 px ép d=2: max   1, trung bình 0.068
+    sigma   8 px ép d=4: max   3, trung bình 0.235
+    sigma   8 px ép d=8: max   9, trung bình 0.991
+    sigma  16 px ép d=4: max   1, trung bình 0.069
+    sigma  16 px ép d=8: max   3, trung bình 0.296
+(2) G-B2: bề rộng khoảng 8 bit (hi - lo, mã) của ảnh cuối, eps_q = 0,4; (3) ĐO-B3: khoảng cách lý tưởng f64 tới khoảng; thuật toán f64 không lượng tử tới khoảng
+    sigma    1 px d=1 rect 64x64: bề rộng max 2, p99 1, phân bố [44484, 4512, 156]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma    4 px d=1 rect 64x64: bề rộng max 2, p99 2, phân bố [41604, 17508, 3096]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma    8 px d=1 rect 64x64: bề rộng max 2, p99 2, phân bố [52020, 29604, 11304]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   12 px d=2 rect 64x64: bề rộng max 3, p99 3, phân bố [61740, 18096, 36408, 13548]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   24 px d=4 rect 64x64: bề rộng max 3, p99 3, phân bố [114312, 54180, 87540, 21216]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   48 px d=8 rect 64x64: bề rộng max 3, p99 3, phân bố [274224, 172452, 241044, 50328]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma  128 px d=8 rect 64x64: bề rộng max 3, p99 3, phân bố [1492476, 1390464, 921264, 67284]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma    4 px d=1 rect 2x64: bề rộng max 2, p99 2, phân bố [30828, 6120, 1068]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   12 px d=2 rect 2x64: bề rộng max 3, p99 3, phân bố [58464, 13464, 16584, 6336]; lý tưởng ngoài khoảng max 0 mã (0.00% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+    sigma   48 px d=8 rect 2x64: bề rộng max 3, p99 3, phân bố [358920, 166308, 108396, 21096]; lý tưởng ngoài khoảng max 1 mã (0.03% pixel-kênh); thuật toán f64 ngoài khoảng max 0 (0.00%)
+```
+
+Cắt `3σ`, đen/trắng (`CUT=3 COLOR=0,0,0`), phần (1):
+
+```text
+(1) G-B1: thuật toán f64 so lý tưởng f64, mã sRGB 8 bit trên nền trắng, max / trung bình trên cả hộp paint
+    (d = d_sigma: cổng Q4 đề xuất: d = 1 max <= 3; d > 1 max <= 8 và trung bình <= 1)
+    sigma   0.25 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.25 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 rect 64x64: max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   0.50 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   1.00 px d=1 rect 64x64: max  1, trung bình 0.0161 (đạt)
+    sigma   1.00 px d=1 vạch 2x64 : max  1, trung bình 0.0130 (đạt)
+    sigma   1.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 rect 64x64: max  4, trung bình 0.0713 (KHÔNG ĐẠT)
+    sigma   2.00 px d=1 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   2.00 px d=1 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma   4.00 px d=1 rect 64x64: max  6, trung bình 0.1242 (KHÔNG ĐẠT)
+    sigma   4.00 px d=1 vạch 2x64 : max  1, trung bình 0.0009 (đạt)
+    sigma   4.00 px d=1 vạch 1x64 : max  1, trung bình 0.0016 (đạt)
+    sigma   8.00 px d=1 rect 64x64: max  8, trung bình 0.1705 (KHÔNG ĐẠT)
+    sigma   8.00 px d=1 vạch 2x64 : max  1, trung bình 0.0030 (đạt)
+    sigma   8.00 px d=1 vạch 1x64 : max  1, trung bình 0.0042 (đạt)
+    sigma   9.00 px d=2 rect 64x64: max  5, trung bình 0.0815 (đạt)
+    sigma   9.00 px d=2 vạch 2x64 : max  1, trung bình 0.0025 (đạt)
+    sigma   9.00 px d=2 vạch 1x64 : max  1, trung bình 0.0123 (đạt)
+    sigma  12.00 px d=2 rect 64x64: max  5, trung bình 0.0680 (đạt)
+    sigma  12.00 px d=2 vạch 2x64 : max  1, trung bình 0.0024 (đạt)
+    sigma  12.00 px d=2 vạch 1x64 : max  1, trung bình 0.0077 (đạt)
+    sigma  16.00 px d=2 rect 64x64: max  2, trung bình 0.0522 (đạt)
+    sigma  16.00 px d=2 vạch 2x64 : max  1, trung bình 0.0013 (đạt)
+    sigma  16.00 px d=2 vạch 1x64 : max  1, trung bình 0.0041 (đạt)
+    sigma  17.00 px d=4 rect 64x64: max  1, trung bình 0.0257 (đạt)
+    sigma  17.00 px d=4 vạch 2x64 : max  1, trung bình 0.0131 (đạt)
+    sigma  17.00 px d=4 vạch 1x64 : max  1, trung bình 0.0089 (đạt)
+    sigma  24.00 px d=4 rect 64x64: max  1, trung bình 0.0274 (đạt)
+    sigma  24.00 px d=4 vạch 2x64 : max  1, trung bình 0.0063 (đạt)
+    sigma  24.00 px d=4 vạch 1x64 : max  1, trung bình 0.0043 (đạt)
+    sigma  32.00 px d=4 rect 64x64: max  1, trung bình 0.0208 (đạt)
+    sigma  32.00 px d=4 vạch 2x64 : max  1, trung bình 0.0031 (đạt)
+    sigma  32.00 px d=4 vạch 1x64 : max  1, trung bình 0.0022 (đạt)
+    sigma  33.00 px d=8 rect 64x64: max  1, trung bình 0.0311 (đạt)
+    sigma  33.00 px d=8 vạch 2x64 : max  1, trung bình 0.0081 (đạt)
+    sigma  33.00 px d=8 vạch 1x64 : max  1, trung bình 0.0047 (đạt)
+    sigma  48.00 px d=8 rect 64x64: max  1, trung bình 0.0103 (đạt)
+    sigma  48.00 px d=8 vạch 2x64 : max  1, trung bình 0.0031 (đạt)
+    sigma  48.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  64.00 px d=8 rect 64x64: max  1, trung bình 0.0057 (đạt)
+    sigma  64.00 px d=8 vạch 2x64 : max  1, trung bình 0.0008 (đạt)
+    sigma  64.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  96.00 px d=8 rect 64x64: max  1, trung bình 0.0029 (đạt)
+    sigma  96.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma  96.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 128.00 px d=8 rect 64x64: max  1, trung bình 0.0017 (đạt)
+    sigma 128.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 128.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 rect 64x64: max  1, trung bình 0.0009 (đạt)
+    sigma 192.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 192.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 rect 64x64: max  1, trung bình 0.0005 (đạt)
+    sigma 256.00 px d=8 vạch 2x64 : max  0, trung bình 0.0000 (đạt)
+    sigma 256.00 px d=8 vạch 1x64 : max  0, trung bình 0.0000 (đạt)
+```
+
+### A.5 Đột biến của thuật toán so khoảng (6.5; dự đoán cho kit, không phải kết quả GPU)
+
+Chạy trong cùng thư mục với `a4_quality.py` (script đọc các hàm của A.4). Mặc định trắng trên nền đen.
+
+```python
+"""A.5: đột biến của thuật toán, mô phỏng f64 (không lượng tử), so khoảng 8 bit của thuật toán đúng.
+Đột biến 'phát hiện được bằng ảnh' khi có pixel-kênh mà mã của đột biến nằm ngoài [lo - 1 - 1, hi + 1 + 1]
+(nới thêm 1 cho lượng tử của chính đột biến). Dự đoán cho kit, không phải kết quả GPU."""
+import os, math, numpy as np
+os.environ.setdefault("COLOR", "255,255,255")
+src = open('a4_quality.py', encoding='utf-8').read().split('print("(1) G-B1')[0]
+exec(src)
+_full = open('a4_quality.py', encoding='utf-8').read()
+exec(_full[_full.index('def qlo'):_full.index('def interval_pipeline')])
+BG = float(os.environ.get("BGV", "0.0"))
+globals()['BG'] = BG
+
+def algo(a, s, d, cut=4, up_mode="bilinear", down_mode="box", sigma_low=None, center="ok"):
+    if d == 1:
+        w = kernel(s, cut)
+        return conv1(conv1(a, w, 1), w, 0)
+    if down_mode == "box":
+        L = down(a, d)
+    else:
+        L = a[::d, ::d].copy()
+    w = kernel(sigma_low if sigma_low else s / d, cut)
+    L = conv1(conv1(L, w, 1), w, 0)
+    if up_mode == "nearest":
+        return np.kron(L, np.ones((d, d)))
+    if center == "half":
+        H, W = a.shape
+        def idx(n):
+            u = np.arange(n) / d
+            j0 = np.floor(u).astype(int); return j0, u - j0
+        jy, fy = idx(H); jx, fx = idx(W)
+        h, w_ = L.shape; Lp = np.pad(L, 1)
+        g = lambda jy_, jx_: Lp[np.clip(jy_ + 1, 0, h + 1)[:, None], np.clip(jx_ + 1, 0, w_ + 1)[None, :]]
+        return ((1-fy)[:,None]*(1-fx)[None,:]*g(jy,jx)+(1-fy)[:,None]*fx[None,:]*g(jy,jx+1)
+                +fy[:,None]*(1-fx)[None,:]*g(jy+1,jx)+fy[:,None]*fx[None,:]*g(jy+1,jx+1))
+    return up(L, d, a.shape)
+
+def codes_of(alpha_img):
+    lin = dec(COLOR)
+    return np.stack([np.floor(255.0 * enc(lin[c] * alpha_img + (1 - alpha_img) * BG) + 0.5) for c in range(3)])
+
+# khoảng của thuật toán đúng (sao chép interval_pipeline với BG tham số)
+def interval(s, d, a):
+    lin = dec(COLOR); chans = []
+    for c in range(4):
+        alpha = c == 3
+        val = a * (1.0 if alpha else lin[c]); lo, hi = store(val, val, alpha)
+        if d == 1:
+            w = kernel(s, 4)
+            lo, hi = pass_lin(lo, hi, alpha, lambda x: conv1(x, w, 1)); lo, hi = pass_lin(lo, hi, alpha, lambda x: conv1(x, w, 0))
+        else:
+            w = kernel(s / d, 4)
+            for fn in (lambda x: down(x, d), lambda x: conv1(x, w, 1), lambda x: conv1(x, w, 0), lambda x: up(x, d, a.shape)):
+                lo, hi = pass_lin(lo, hi, alpha, fn)
+        chans.append((lo, hi))
+    alo, ahi = load(*chans[3], True); out = []
+    for c in range(3):
+        clo, chi = load(*chans[c], False)
+        out.append(store(clo + (1 - ahi) * BG, chi + (1 - alo) * BG, False))
+    return out
+
+muts = {
+  "M1 cắt nhân 3 sigma": dict(cut=3),
+  "M2 Up gần nhất": dict(up_mode="nearest"),
+  "M3 Down lấy mẫu điểm": dict(down_mode="point"),
+  "M5 sigma thấp không chia d": dict(sigma_low="full"),
+  "M6 Up lệch nửa texel": dict(center="half"),
+}
+for s in (8, 12, 48):
+    d = d_sigma(s)
+    a, pad = scene(s, 64, 64, 3)
+    out = interval(s, d, a)
+    for name, kw in muts.items():
+        if d == 1 and name != "M1 cắt nhân 3 sigma":
+            continue
+        kw = dict(kw)
+        if kw.get("sigma_low") == "full": kw["sigma_low"] = s
+        m = codes_of(algo(a, s, d, **kw))
+        ex = max(float(np.max(np.maximum(lo - 2 - m[c], m[c] - hi - 2))) for c, (lo, hi) in enumerate(out))
+        n = sum(int(np.sum((m[c] < lo - 2) | (m[c] > hi + 2))) for c, (lo, hi) in enumerate(out))
+        print(f"  màu {tuple(COLOR)} nền {BG}: sigma {s} d={d} {name}: vượt khoảng nới 2 tối đa {ex:.0f} mã, {n} pixel-kênh"
+              f" => {'PHÁT HIỆN' if n > 0 else 'KHÔNG phát hiện bằng ảnh'}")
+```
+
+```text
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 8 d=1 M1 cắt nhân 3 sigma: vượt khoảng nới 2 tối đa 2 mã, 2280 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 12 d=2 M1 cắt nhân 3 sigma: vượt khoảng nới 2 tối đa 1 mã, 168 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 12 d=2 M2 Up gần nhất: vượt khoảng nới 2 tối đa 2 mã, 4800 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 12 d=2 M3 Down lấy mẫu điểm: vượt khoảng nới 2 tối đa 6 mã, 26400 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 12 d=2 M5 sigma thấp không chia d: vượt khoảng nới 2 tối đa 62 mã, 109236 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 12 d=2 M6 Up lệch nửa texel: vượt khoảng nới 2 tối đa 2 mã, 4557 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 48 d=8 M1 cắt nhân 3 sigma: vượt khoảng nới 2 tối đa 0 mã, 0 pixel-kênh => KHÔNG phát hiện bằng ảnh
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 48 d=8 M2 Up gần nhất: vượt khoảng nới 2 tối đa 3 mã, 20910 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 48 d=8 M3 Down lấy mẫu điểm: vượt khoảng nới 2 tối đa 6 mã, 132654 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 48 d=8 M5 sigma thấp không chia d: vượt khoảng nới 2 tối đa 118 mã, 730746 pixel-kênh => PHÁT HIỆN
+  màu (np.int64(255), np.int64(255), np.int64(255)) nền 0.0: sigma 48 d=8 M6 Up lệch nửa texel: vượt khoảng nới 2 tối đa 3 mã, 76467 pixel-kênh => PHÁT HIỆN
+```
+
+### A.6 Thang H-B và byte theo P-B (3.5, 3.6)
+
+```python
+"""A.6: thang hạ H-B (kế hoạch 3.6) và byte theo bảng P-B (3.5), Fraction/số nguyên; ca cố định của test
+`effect_ladder_fixed_budgets`. Hai cài đặt: (i) bảng P-B + thang; (ii) liệt kê mọi tổ hợp (bậc, tập bước còn chạy)
+rồi chọn theo thứ tự ưu tiên của văn bản; so trên chuỗi ngẫu nhiên."""
+import itertools, random
+
+def ceil_div(a, b):
+    return -(-a // b)
+
+def bytes_of(T, steps, bpp=4):
+    """steps: list (loại, d, sắc). Byte của mọi target của lớp theo bảng P-B."""
+    tw, th = T
+    full = tw * th * bpp
+    x = any(k == "blur" and d == 1 for k, d, sh in steps) or any(k == "ds" for k, d, sh in steps)
+    z = any(k == "ds" and d == 1 and not sh for k, d, sh in steps)
+    ds = sorted({d for k, d, sh in steps if d > 1 and not sh})
+    low = sum(2 * (tw // d) * (th // d) * bpp for d in ds)
+    return full * (1 + x + z) + low
+
+def ladder(T, chain, avail):
+    """chain: list (loại, d_sigma, sắc). Trả ('layer_fallback', skipped) hoặc (plan, degraded, skipped)."""
+    alive = list(range(len(chain)))
+    skipped = 0
+    while True:
+        for k in range(4):
+            steps = [(chain[i][0], 1 if chain[i][2] else min(8, chain[i][1] << k), chain[i][2]) for i in alive]
+            if bytes_of(T, steps) <= avail:
+                deg = sum((s[1] // chain[i][1]).bit_length() - 1 for s, i in zip(steps, alive) if not chain[i][2])
+                return (steps, deg, skipped)
+        if not alive:
+            return ("layer_fallback", 1 + len(chain))
+        alive.pop()          # bỏ bước cuối danh sách
+        skipped += 1
+
+def ladder_enum(T, chain, avail):
+    """Cài đặt thứ hai: thứ tự ưu tiên = (số bước bỏ ít nhất, rồi bậc k nhỏ nhất); bước bỏ luôn là đuôi."""
+    n = len(chain)
+    for drop in range(n + 1):
+        alive = list(range(n - drop))
+        for k in range(4):
+            steps = [(chain[i][0], 1 if chain[i][2] else min(8, chain[i][1] * 2 ** k), chain[i][2]) for i in alive]
+            if bytes_of(T, steps) <= avail:
+                deg = sum(int(round(__import__('math').log2(s[1] / chain[i][1]))) for s, i in zip(steps, alive) if not chain[i][2])
+                return (steps, deg, drop)
+    return ("layer_fallback", 1 + n)
+
+T = (256, 256)
+chain = [("blur", 2, False), ("ds", 1, False)]    # Blur sigma 12 px (d_sigma 2), DropShadow sigma 4 px (d_sigma 1)
+print("(A.6a) byte theo bậc, T 256x256, [Blur 12 px, DropShadow 4 px]:")
+for k in range(4):
+    steps = [(c[0], min(8, c[1] << k), c[2]) for c in chain]
+    print(f"   k={k}: {steps} -> {bytes_of(T, steps)} B")
+for k in range(4):
+    steps = [(chain[0][0], min(8, chain[0][1] << k), False)]
+    print(f"   chỉ Blur, k={k}: {bytes_of(T, steps)} B")
+print(f"   không bước nào: {bytes_of(T, [])} B")
+print("(A.6b) ca cố định (ngân sách còn trống cho lớp -> kết cục, effects_degraded, effects_skipped):")
+for avail in (10**7, 917504, 917503, 600000, 550000, 532480, 532479, 500000, 300000, 270000, 262144, 262143):
+    r = ladder(T, chain, avail)
+    assert r == ladder_enum(T, chain, avail), (avail, r, ladder_enum(T, chain, avail))
+    if r[0] == "layer_fallback":
+        print(f"   {avail:>9}: lùi cả lớp, degraded 0, skipped {r[1]}")
+    else:
+        print(f"   {avail:>9}: {r[0]}, degraded {r[1]}, skipped {r[2]}")
+rng = random.Random(20261220)
+n = 0
+for _ in range(20000):
+    T = (8 * rng.randrange(1, 64), 8 * rng.randrange(1, 64))
+    chain = []
+    for _ in range(rng.randrange(1, 5)):
+        sharp = rng.random() < 0.2
+        chain.append((rng.choice(["blur", "ds"]) if not sharp else "ds", 1 if sharp else rng.choice([1, 2, 4, 8]), sharp))
+    full = bytes_of(T, [(c[0], c[1], c[2]) for c in chain])
+    avail = rng.randrange(0, full + full // 2 + 1)
+    assert ladder(T, chain, avail) == ladder_enum(T, chain, avail)
+    n += 1
+print(f"(A.6c) hai cài đặt thang khớp trên {n} ca ngẫu nhiên (seed 20261220)")
+```
+
+```text
+(A.6a) byte theo bậc, T 256x256, [Blur 12 px, DropShadow 4 px]:
+   k=0: [('blur', 2, False), ('ds', 1, False)] -> 917504 B
+   k=1: [('blur', 4, False), ('ds', 2, False)] -> 688128 B
+   k=2: [('blur', 8, False), ('ds', 4, False)] -> 565248 B
+   k=3: [('blur', 8, False), ('ds', 8, False)] -> 532480 B
+   chỉ Blur, k=0: 393216 B
+   chỉ Blur, k=1: 294912 B
+   chỉ Blur, k=2: 270336 B
+   chỉ Blur, k=3: 270336 B
+   không bước nào: 262144 B
+(A.6b) ca cố định (ngân sách còn trống cho lớp -> kết cục, effects_degraded, effects_skipped):
+    10000000: [('blur', 2, False), ('ds', 1, False)], degraded 0, skipped 0
+      917504: [('blur', 2, False), ('ds', 1, False)], degraded 0, skipped 0
+      917503: [('blur', 4, False), ('ds', 2, False)], degraded 2, skipped 0
+      600000: [('blur', 8, False), ('ds', 4, False)], degraded 4, skipped 0
+      550000: [('blur', 8, False), ('ds', 8, False)], degraded 5, skipped 0
+      532480: [('blur', 8, False), ('ds', 8, False)], degraded 5, skipped 0
+      532479: [('blur', 2, False)], degraded 0, skipped 1
+      500000: [('blur', 2, False)], degraded 0, skipped 1
+      300000: [('blur', 4, False)], degraded 1, skipped 1
+      270000: [], degraded 0, skipped 2
+      262144: [], degraded 0, skipped 2
+      262143: lùi cả lớp, degraded 0, skipped 3
+(A.6c) hai cài đặt thang khớp trên 20000 ca ngẫu nhiên (seed 20261220)
+```
