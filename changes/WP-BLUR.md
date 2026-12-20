@@ -1141,39 +1141,45 @@ llvmpipe, xanh).
 **Đột biến (home1, `.mut-bl2/run.py` ngoài repo: thay chuỗi, chạy `cargo test -p macon-engine --lib --
 gpu::blur_plan gpu::effect_bounds gpu::shadow::tests`, khôi phục).** PB của 6.5 mà bl2 chạm: PB-1, PB-6, PB-7, PB-8;
 X14 (d) (chỉ bước cuối, bỏ dịch, quên spread); cộng đột biến riêng của mã bl2. Bảng dưới là lượt chạy lại **cả kit**
-ở blurbl2-fix1 (cây ở `8562b1e`, kit thêm 5 đột biến cuối bảng cho mã fix1; regex nhận test fail của kit sửa để bắt
-cả dòng `- should panic ... FAILED`): lượt gốc (không đột biến) 31 test qua (27 của bl2 cộng 4 test mới), **23/23 đột
-biến ĐỎ** (test fail, không phải lỗi biên dịch); cột "Bắt bởi" là danh sách test fail thật của lượt này. So với lượt
-đầu (cây `7e4f7f8`, 18 đột biến, cũng đều đỏ): test mới bắt thêm ở nhiều hàng; `M-sigma-cap` nay chỉ còn
+ở blurbl2-fix2 (mã ở `64b28fb`, tên lượt `eng-blur-bl2-fix2-mut`, `REMOTE_EXIT=0`): kit 26 đột biến, gồm 23 của fix1
+(chuỗi gốc của PB-8, X14 (d) bỏ dịch, M-d-clamp, M-k-sigma-clamp viết lại theo mã fix2, cùng phép đột biến) và 3 đột
+biến mới cuối bảng cho mã fix2; lượt gốc (không đột biến) 33 test qua (31 của fix1 cộng 2 test mới), **26/26 đột biến
+ĐỎ** (test fail, không phải lỗi biên dịch); cột "Bắt bởi" là danh sách test fail thật của lượt này. `M-ceil-after-add`
+chỉ `dropshadow_insets_exact_near_integers` bắt: test vết (kể cả ca `m/1024` mới) không thấy lỗi làm tròn đó, đúng
+nhận xét của codex r2. Lượt trước: fix1 (cây `8562b1e`, 23 đột biến, regex nhận cả dòng `- should panic ... FAILED`,
+đều đỏ); lượt đầu (cây `7e4f7f8`, 18 đột biến, đều đỏ). Từ fix1: test mới bắt thêm ở nhiều hàng; `M-sigma-cap` chỉ còn
 `blur_reach_table` bắt (không còn `effect_bounds_hand_cases`), vì `level_args` kẹp σ_px lần nữa trong `kernel_radius`
 nên σ 320 px chưa kẹp vẫn cho `reach` 1.035; phép kẹp của `sigma_px` vẫn được kiểm trực tiếp
 (`sigma_px(64, 5) == MAX_BLUR_SIGMA_PX`).
 
 | Đột biến | Thay đổi | Bắt bởi |
 |---|---|---|
-| PB-1 | `KERNEL_CUT_SIGMAS` 4 → 3 | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_level_args_out_of_domain_are_clamped`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
-| PB-6 | `reach = ⌈3σ_px⌉` | `blur_reach_covers_every_level`, `blur_reach_table`, `box_shadow_bounds_unchanged`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| PB-1 | `KERNEL_CUT_SIGMAS` 4 → 3 | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_level_args_out_of_domain_are_clamped`, `blur_level_args_round_d_down_to_a_divisor`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `dropshadow_insets_exact_near_integers`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| PB-6 | `reach = ⌈3σ_px⌉` | `blur_reach_covers_every_level`, `blur_reach_table`, `box_shadow_bounds_unchanged`, `dropshadow_insets_cover_footprint`, `dropshadow_insets_exact_near_integers`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
 | PB-7 | Lề chuỗi lấy max từng cạnh thay tổng | `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
-| PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | `dropshadow_insets_cover_footprint`, `dropshadow_insets_exact_near_integers`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
 | X14 (d) chỉ bước cuối | Biên = `base` nới lề của bước cuối | `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
-| X14 (d) bỏ dịch | `dx = dy = 0` trong `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| X14 (d) bỏ dịch | `dx = dy = 0` trong `DropShadow` | `dropshadow_insets_cover_footprint`, `dropshadow_insets_exact_near_integers`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
 | X14 (d) quên spread | Bóng ngoài bỏ `spread` (`plan_shadow`) | `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters` và 13 test `gpu::shadow::tests` (gồm `effect_chain_bounds_by_hand`, `shadow_instance_bytes_are_exact`, `plan_matches_the_exact_oracle_in_the_domain`) |
 | M-dsigma | `d_σ`: `σ_px / d < 8` thay `<= 8` | `blur_kernel_cut_4_sigma` (ca `(8,0; d_σ 1)`, `(16,0; 2)`, `(32,0; 4)`) |
 | M-norm | Chuẩn hoá chia `Σ_{j>=0} w_j` (thiếu nửa đối xứng) | `blur_kernel_weights_sum_symmetric`, `blur_level_args_out_of_domain_are_clamped` |
 | M-sigma-d (PB-4 ở mức hàm) | Trọng số dùng σ_px thay σ' = σ_px / d | `blur_kernel_weights_sum_symmetric` |
-| M-level | Tầm bậc `d > 1`: `d·K + 3d/2` (thừa 1) | `blur_level_args_out_of_domain_are_clamped`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
-| M-identity | `reach` không về 0 dưới `SIGMA_IDENTITY_PX` | `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases` |
+| M-level | Tầm bậc `d > 1`: `d·K + 3d/2` (thừa 1) | `blur_level_args_out_of_domain_are_clamped`, `blur_level_args_round_d_down_to_a_divisor`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `dropshadow_insets_exact_near_integers`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| M-identity | `reach` không về 0 dưới `SIGMA_IDENTITY_PX` | `blur_reach_table`, `dropshadow_insets_cover_footprint`, `dropshadow_insets_exact_near_integers`, `effect_bounds_hand_cases` |
 | M-offset-clamp | `offset_px` không kẹp `±2^14` | `blur_reach_table`, `effect_bounds_hand_cases` |
 | M-sigma-cap | `sigma_px` không kẹp 256 | `blur_reach_table` |
 | M-box-4sigma | Bóng của hình nới `⌈4σ⌉` thay `⌈3σ⌉` | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters`, `effect_chain_bounds_by_hand` |
 | M-box-blur-reach | Bóng của hình dùng `reach` của blur | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters`, `effect_chain_bounds_by_hand` |
 | M-box-no-aa | Quad bóng bỏ vòng khử răng cưa 1 px | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters`, `effect_chain_bounds_by_hand` |
 | M-swapped | `Insets::swapped` trả nguyên lề | `effect_bounds_hand_cases` |
-| M-d-clamp | `level_args` không kẹp `d` (`d = 0` chia cho 0) | `blur_level_args_out_of_domain_are_clamped` |
+| M-d-clamp | `level_args` dùng thẳng `d` (`d = 0` chia cho 0) | `blur_level_args_out_of_domain_are_clamped`, `blur_level_args_round_d_down_to_a_divisor` |
 | M-k-sigma-clamp | `level_args` không kẹp σ_px (σ `f32::MAX` ⇒ `K = u32::MAX`) | `blur_level_args_out_of_domain_are_clamped` |
 | M-chain-check | Bỏ `debug_assert!(is_supported_chain(..))` của `effect_chain_bounds` | `effect_chain_rejects_shape_step_after_filter` |
 | M-chain-two-outer | `is_supported_chain` cho phép hai bóng ngoài | `effect_chain_supported_combinations` |
 | M-mix-outer | Bộ lọc sau bóng ngoài nở cả quad `outer` | `effect_chain_mixes_shape_shadow_and_filters` |
+| M-ceil-after-add | Lề `DropShadow` lấy trần của tổng `f64` `r ± dx` (mã trước fix2) | `dropshadow_insets_exact_near_integers` |
+| M-d-interval | `level_args` kẹp `d` vào đoạn `[1, 8]` (mã trước fix2: lọt `d = 3, 5, 6, 7`) | `blur_level_args_round_d_down_to_a_divisor` |
+| M-d-round-up | `level_args` làm tròn `d` lên bậc thô hơn của `DIVISORS` | `blur_level_args_round_d_down_to_a_divisor` |
 
 PB khác của 6.5 thuộc bước sau (shader, H-B, mặt nạ, API, khung): bl2 không có mã của chúng.
 
