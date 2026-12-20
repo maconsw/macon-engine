@@ -8,7 +8,7 @@ ADR 0018 mục 3; `ENGINE-FX-PLAN.md` (PM, ngoài repo) hàng WP-LAYER (`:140`),
 A/B 82 ca). Nhánh `docs/wp-layer-plan` từ `origin/main` `adea5f5`.
 
 **Trạng thái: kế hoạch, mọi câu hỏi 8.2 đã quyết (2026-12-20: Q-L1–Q-L4, Q-L11 chủ dự án; Q-L5–Q-L10 PM theo
-khuyến nghị); chờ review và CI của PR #173; chưa có mã sản phẩm.** Chưa chạy
+khuyến nghị); chờ review và CI của PR #173; chưa có mã sản phẩm.** Điều kiện bắt đầu implementation: 5.1. Chưa chạy
 cargo nào cho kế hoạch này: máy dev không chạy cargo,
 home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (đề bài). Mọi số cần GPU hay cần chạy Rust ghi
 "chưa đo: cần home1" và nằm ở bước ghi trong 2.3 (b0 chỉ đo baseline trên `main`; số sau thay đổi đo ở b2–b4).
@@ -27,7 +27,7 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
   ADR 0015 không sửa. Chủ dự án chấp nhận cơ chế; hệ số `α` chỉ có hiệu lực sau khi nghiệm thu thực tế (ĐO-OOM).
 - Quyết định 2026-12-20 (bảng 8.2 là nguồn): chủ dự án duyệt Q-L1 (A) cho V1, Q-L2 (a), Q-L3 hoãn `Effect` sang
   WP-BLUR, Q-L4 `pub(crate)`, Q-L11 oracle khoảng độc lập và giữ ≤ 3/255 cho golden; PM quyết Q-L5–Q-L10 theo khuyến
-  nghị. Không bỏ nợ kỹ thuật sau merge.
+  nghị. Không bỏ nợ kỹ thuật sau merge: mỗi khoản có issue hoặc được nêu để tạo issue (8.4).
 - Q1 (`ENGINE-FX-PLAN.md:289`): MSAA/PATH đi trước WP-LAYER/WP-BLUR. WP-MSAA đã merge (b0–b8). Mã path (WP-PATH b0–b8)
   có trên `main`. WP-PATH b9 (PR #171, chỉ công cụ đo) chưa merge; WP này không phụ thuộc mã của b9, chỉ dùng lại bài học
   thiết kế bộ đo của nó (7.3).
@@ -51,7 +51,7 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 | # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
 |---|---|---|---|
 | C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6a). Ví dụ S20 (20 lớp 400×300 dp ở 1,5x, bố trí 7.2, mọi lớp trong đích): 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau V1. Theo tiêu chí cũ, S20 (anh em, không lồng) chỉ được 1.080.000 B: (A) gấp 20 lần. **Q-L1 đã quyết (chủ dự án, 2026-12-20): duyệt (A) cho V1.** Tiêu chí bộ nhớ của V1 = đỉnh Σ target sống cùng lúc theo mô hình; chênh 20 lần so tiêu chí cũ (1.080.000 B so 21.600.000 B ở S20) được ghi nhận, không phải đạt tiêu chí cũ. Tối ưu tái sử dụng target sau V1: issue #174. N-4 là tiêu chí xác định (7.1) |
-| C-L2 | ADR 0019 QĐ-8 (`0019:250`), bảng 2 (a)/(b) (`0019:276-277`), 8.2 "Phục hồi" (`0019:817-822`) | Phục hồi `B_eff` và thử lại phần tử lùi dựa vào ADR 0015 QĐ-15: `deficient`, `quality_used`, `budget_generation`, `T_RETRY`, khung `RedrawReason::QualityRetry`. **Không có trong mã**: grep `deficient`, `quality_used`, `QualityRetry`, `RedrawReason`, `budget_generation`, `T_RETRY` dưới `src/` đều rỗng. WP-GRAD đã gặp cùng chỗ hở (G-9) và lùi bằng `drop_mark` (damage toàn khung khung sau, `gpu/context.rs:903`). Cách đó không có hạn đánh thức, nên cửa sổ đứng yên không bao giờ thử lại | **Q-L2 đã quyết (chủ dự án, 2026-12-20): chọn (a).** WP-LAYER cài QĐ-15 **tối thiểu** ở bước riêng b9 (3.12), cùng điểm tiêm OOM (C-L3), đủ cho X15 và X18; b10 (`B_eff`) đi sau b9. QĐ-15 đầy đủ thuộc WP sau (3.12) |
+| C-L2 | ADR 0019 QĐ-8 (`0019:250`), bảng 2 (a)/(b) (`0019:276-277`), 8.2 "Phục hồi" (`0019:817-822`) | Phục hồi `B_eff` và thử lại phần tử lùi dựa vào ADR 0015 QĐ-15: `deficient`, `quality_used`, `budget_generation`, `T_RETRY`, khung `RedrawReason::QualityRetry`. **Không có trong mã**: grep `deficient`, `quality_used`, `QualityRetry`, `RedrawReason`, `budget_generation`, `T_RETRY` dưới `src/` đều rỗng. WP-GRAD đã gặp cùng chỗ hở (G-9) và lùi bằng `drop_mark` (damage toàn khung khung sau, `gpu/context.rs:903`). Cách đó không có hạn đánh thức, nên cửa sổ đứng yên không bao giờ thử lại | **Q-L2 đã quyết (chủ dự án, 2026-12-20): chọn (a).** WP-LAYER cài QĐ-15 **tối thiểu** ở bước riêng b9 (3.12), cùng điểm tiêm OOM (C-L3), đủ cho X15 và X18; b10 (`B_eff`) đi sau b9. QĐ-15 đầy đủ thuộc WP sau (3.12, 8.4) |
 | C-L3 | ADR 0019 X15, X18: "điểm tiêm lỗi sau cấp phát của ADR 0015 (T-ledger, T-pin)" | Không có điểm tiêm OOM cấp khung. Test hiện có chỉ dựng tay `DrawReport` (`gpu/frame.rs:285`, `:311`, `:321`). Đường thật: `out_of_memory` (`gpu/frame.rs:91`, `:112`), scope (`gpu/scope.rs:8`, `:22`), offscreen (`offscreen.rs:490`) | Thêm móc `#[cfg(test)]` thay kết quả scope của khung (một lần hoặc kéo dài). Không đổi API (b9) |
 | C-L4 | ADR 0015 QĐ-3, QĐ-4: một sổ duy nhất, loại `EffectTransient` | `ResourceLedger` có `ResourceKind::EffectTransient` (`resource/ledger.rs:155`), nhưng chỉ kho texture của ứng dụng dùng sổ này (`gpu/textures.rs:79`). Pool target (viewport, attachment, `R`) đi đường cũ: `Demand` (`resource/mod.rs:279`) so `ResourceBudget`, cộng hạn mức `GpuLayer` của `MemoryLedger` (`gpu/targets.rs:163`) | Target lớp đi **đường của viewport hôm nay**: `Demand`, thang thả mục rảnh, `TargetKind::Layer` mới (`gpu/targets/book.rs:182` đã ghi "WP sau thêm `EffectTransient`, `Layer`"). `B_eff` áp ở `FramePlan` **trước** `Demand` (8.2). Chuyển pool sang `ResourceLedger` ngoài phạm vi. Ghi để PM biết |
 | C-L5 | ADR 0019 QĐ-12, X14(e): một hàm chung `effect_chain_bounds` | Hàm hiện có chỉ cho bóng của rect: `effect_chain_bounds(rect, scale, outer)` (`gpu/shadow.rs:325-337`). Chưa có chuỗi `Effect` | V1 không có `Effect` (C-L6), nên lề hiệu ứng của lớp = 0. Biên lớp = hợp biên `paint` của nội dung (bóng của rect vẫn đi qua `effect_chain_bounds` có sẵn). WP-BLUR tổng quát hoá hàm cho danh sách `Effect` (mục 9) |
@@ -1048,6 +1048,27 @@ kỳ bước nào trong đó chỉ để lại mã `pub(crate)` có test. Cuối
 chờ quyết định nào nữa. Nghiệm thu WP-LAYER cần b10 xanh **và** ĐO-OOM có số (ADR 0019 8.2 điều kiện (1)–(3); 6.7);
 merge mã từ b4 trở đi là việc PM lập lịch, nhãn "chưa nghiệm thu" tới lúc đó (Q-L9, PM quyết 2026-12-20).
 
+### 5.1 Điều kiện bắt đầu implementation
+
+Chỉ đạo 2026-12-20: hoàn thiện kế hoạch và chuẩn bị implementation **sau khi** quyết định được ghi đủ, review và CI đạt.
+
+1. **Quyết định đã ghi:** Q-L1–Q-L11 ghi ở 8.2 (ngày, người quyết) và trong thân kế hoạch (bản layerplan-decisions).
+   Phần của ADR 0019 (tiêu chí bộ nhớ Q-L1, oracle khoảng của X5 Q-L11) ở PR tài liệu riêng `docs/adr-layer-decisions`,
+   chủ dự án xem và merge.
+2. **Review:** PR #173 (kế hoạch) qua review độc lập sau bản này, không còn mục chặn; mục "nên sửa" đã sửa hoặc bác có lý
+   do trong nhật ký.
+3. **CI:** PR #173 xanh mọi job (`check`, `boundaries`, `wasm`) trên commit cuối.
+4. **Thứ tự:** b0 (đo baseline, không đổi sản phẩm) bắt đầu khi 1–3 đạt. PR b1 (oracle theo Q-L11) và PR b3 (kiến trúc
+   pass theo Q-L1) không merge trước khi PR ADR ở (1) được chủ dự án merge, để mã không đi trước chữ của ADR.
+5. Không mở rộng phạm vi sang Blur/Glass; `Effect` thuộc WP-BLUR (Q-L3).
+
+### 5.2 Giao việc
+
+- **Thực hiện b1–b13:** Codex `main` nếu còn credit; nếu không, Claude (tài khoản Phước). Mỗi bước một PR, theo thứ tự
+  mục 5. b0 (đo baseline trên home1): PM xếp lịch home1 và chọn người làm.
+- **Review:** reviewer độc lập với người thực hiện bước đó.
+- **Đo ngoài CI:** ms RTX và ĐO-OOM qua `gpu-run` khi chủ dự án xếp lịch (8.4).
+
 ## 6. Kiểm chứng
 
 ### 6.1 Dung sai ≤ 3/255 và cách chứng minh khả thi (C-L10)
@@ -1488,6 +1509,22 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
   xếp loại lại trước b4.
 - `LayerOrdinal::OVERFLOW` (3.12): ca `m = 16` dựng list có hơn 4,5 tỉ lớp ảo qua `Arc` dùng chung; giả định "lớp
   `o = 0` cộng `layer_count` mà không duyệt nội dung" (L1) suy ra từ 3.4 và 3.12, chưa có mã. Kiểm ở b9.
+
+### 8.4 Nợ kỹ thuật sau V1
+
+Chỉ đạo 2026-12-20: không bỏ nợ kỹ thuật sau merge; mỗi khoản có issue. Bảng dưới là danh sách đóng các khoản V1 để lại;
+khoản chưa có issue được nêu để PM tạo issue (bản này không tạo issue), không phải bỏ qua.
+
+| Khoản | Nguồn trong kế hoạch | Issue |
+|---|---|---|
+| Tái sử dụng target sau V1 (tách pass cha, C-L1 (B)): S20 dùng 21.600.000 B, gấp 20 lần tiêu chí cũ 1.080.000 B | C-L1, N-4, Q-L1 | #174 |
+| Số đo nghiệm thu của ADR 0019: OOM thật (ĐO-OOM), hệ số hạ `α`, backdrop | C-L12, 6.7 (3), ĐO-OOM | #114 |
+| Số ms GPU trên RTX (N-3, 20 lớp ≤ 0,3 ms ở 1080p); đường đo RTX 5060 thật | C-L11, N-3, 6.6, 6.7 (7) | #116, #177 (đường đo, mở cho WP-PATH b9; WP-LAYER dùng lại) |
+| `Effect`, `with_effects`, `effects()`, pass hiệu ứng, `effect_passes`, `effect_chain_bounds` tổng quát | C-L5, C-L6, Q-L3, Q-L5, mục 9 | Thuộc phạm vi WP-BLUR (`ENGINE-FX-PLAN`), không phải nợ của V1; chưa có issue riêng |
+| QĐ-15 đầy đủ (lịch theo phần tử, `quality_used` theo khoá) thay một lịch cho cả tập | 3.12 | chưa có: PM tạo (hoặc ghi vào phạm vi WP-FXCACHE) |
+| Pool target chuyển sang `ResourceLedger` (`EffectTransient`) | C-L4, 3.2 | chưa có: PM tạo |
+| Đường P chỉ vẽ vùng hỏng; chạy lại P == F == D khi E-D3b merge | C-L18, 3.14, mục 9 | chưa có: PM tạo (hoặc ghi vào WP E-D3b) |
+| Web: thứ tự kết quả đảo (X15 (d), X18 (6)), chạy trên trình duyệt | 3.2, 6.4 | chưa có: PM tạo (hoặc ghi vào E-W1b) |
 
 ## 9. WP-BLUR cần gì từ WP-LAYER; tương tác E-D3b/E-D4
 
