@@ -1,0 +1,979 @@
+//! Test của tham chiếu blur (WP-BLUR `bl1`, `changes/WP-BLUR.md` 6.1, 6.2, phụ lục A). Số kỳ vọng lấy từ phụ lục A
+//! (mô hình Python của kế hoạch) hoặc tính tay; mỗi test có ca âm cho thấy phép so phân biệt được.
+
+use super::*;
+use crate::graphics::layer_ref::{BLACK, RED, RoundedBox, WHITE, opaque};
+
+// ---------------------------------------------------------------- tiện ích
+
+/// PRNG tự viết (xorshift64*), seed cố định.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+fn random_rgba(rng: &mut Rng, w: usize, h: usize) -> Rgba {
+    let mut px: Vec<Lin> = Vec::with_capacity(w * h);
+    for _ in 0..w * h {
+        let a = rng.unit();
+        px.push([rng.unit() * a, rng.unit() * a, rng.unit() * a, a]);
+    }
+    [0, 1, 2, 3].map(|c| Plane::new(w, h, px.iter().map(|p| p[c]).collect()))
+}
+
+fn max_diff(a: &Plane, b: &Plane) -> f64 {
+    a.v.iter()
+        .zip(&b.v)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max)
+}
+
+fn get(p: &Plane, x: i64, y: i64) -> f64 {
+    if x < 0 || y < 0 || x >= p.w as i64 || y >= p.h as i64 {
+        0.0
+    } else {
+        p.at(x as usize, y as usize)
+    }
+}
+
+/// Chập 2D trực tiếp với nhân `w(i)·w(j)` (không tách).
+fn direct_blur(p: &Plane, sigma: f64, cut: f64) -> Plane {
+    let w = kernel(sigma, cut);
+    let k = (w.len() / 2) as i64;
+    let v = (0..p.w * p.h)
+        .map(|n| {
+            let (x, y) = ((n % p.w) as i64, (n / p.w) as i64);
+            let mut acc = 0.0;
+            for j in -k..=k {
+                for i in -k..=k {
+                    acc += w[(i + k) as usize] * w[(j + k) as usize] * get(p, x + i, y + j);
+                }
+            }
+            acc
+        })
+        .collect();
+    Plane::new(p.w, p.h, v)
+}
+
+/// Bóng dịch `off` lý tưởng, 2D trực tiếp: `Σ g(x − ox − qx)·g(y − oy − qy)·src(q)`, chuẩn hoá theo từng trục.
+fn direct_shift(p: &Plane, sigma: f64, off: [f64; 2]) -> Plane {
+    let r = kernel_radius(sigma, IDEAL_CUT_SIGMAS) as f64;
+    let g = |t: f64| (-(t * t) / (2.0 * sigma * sigma)).exp();
+    let v = (0..p.w * p.h)
+        .map(|n| {
+            let (bx, by) = ((n % p.w) as f64 - off[0], (n / p.w) as f64 - off[1]);
+            let (mut acc, mut sx, mut sy) = (0.0, 0.0, 0.0);
+            for qy in (by - r).ceil() as i64..=(by + r).floor() as i64 {
+                sy += g(by - qy as f64);
+            }
+            for qx in (bx - r).ceil() as i64..=(bx + r).floor() as i64 {
+                sx += g(bx - qx as f64);
+                for qy in (by - r).ceil() as i64..=(by + r).floor() as i64 {
+                    acc += g(bx - qx as f64) * g(by - qy as f64) * get(p, qx, qy);
+                }
+            }
+            acc / (sx * sy)
+        })
+        .collect();
+    Plane::new(p.w, p.h, v)
+}
+
+// ---------------------------------------------------------------- (a) lý tưởng
+
+#[test]
+fn blur_ref_ideal_separable_matches_direct_2d() {
+    // Nhân: tổng 1, đối xứng, bán kính ⌈cut·σ⌉.
+    for sigma in [0.3, 1.0, 2.5, 7.0] {
+        let w = kernel(sigma, IDEAL_CUT_SIGMAS);
+        assert_eq!(w.len(), 2 * (6.0 * sigma).ceil() as usize + 1, "σ {sigma}");
+        assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-15, "σ {sigma}");
+        assert!(
+            w.iter().zip(w.iter().rev()).all(|(a, b)| a == b),
+            "σ {sigma}"
+        );
+    }
+    assert_eq!(kernel(2.5, CUT_SIGMAS).len(), 21, "⌈4 · 2,5⌉ = 10");
+
+    let mut rng = Rng(0x00b1_0e01);
+    let img = random_rgba(&mut rng, 20, 16);
+    // Blur: bản tách hai trục (`ideal`) bằng chập 2D trực tiếp trong 1e-12, mọi kênh.
+    for sigma in [0.3, 1.0, 2.5] {
+        let sep = ideal(&img, None, &[StepPx::Blur { sigma }]);
+        for c in 0..4 {
+            let d = max_diff(&sep[c], &direct_blur(&img[c], sigma, IDEAL_CUT_SIGMAS));
+            assert!(d <= 1e-12, "Blur σ {sigma} kênh {c}: {d:e}");
+        }
+    }
+    // Ca âm: chập 2D cắt 3σ lệch lý tưởng (6σ) rõ hơn ngưỡng nhiều bậc, nên phép so trên phân biệt được cắt.
+    let cut3 = direct_blur(&img[3], 2.5, 3.0);
+    let sep = ideal(&img, None, &[StepPx::Blur { sigma: 2.5 }]);
+    assert!(
+        max_diff(&sep[3], &cut3) > 1e-4,
+        "{:e}",
+        max_diff(&sep[3], &cut3)
+    );
+
+    // DropShadow mờ, offset lẻ, có mặt nạ: tách hai trục bằng 2D trực tiếp trên `src = M·C`.
+    let shape = RoundedBox {
+        x0: 3.5,
+        y0: 2.0,
+        x1: 15.25,
+        y1: 13.0,
+        radius: 3.0,
+    };
+    let mask = mask_plane(20, 16, [0.0, 0.0], &shape);
+    let color = [0.1, 0.05, 0.02, 0.6];
+    let off = [2.25, -1.5];
+    let step = StepPx::DropShadow {
+        offset: off,
+        sigma: 1.5,
+        color,
+    };
+    let sep = ideal(&img, Some(&mask), &[step]);
+    let src: Rgba = img.clone().map(|p| p.zip(&mask, |a, m| m * a));
+    let shadow = direct_shift(&src[3], 1.5, off);
+    for c in 0..4 {
+        let want = Plane::new(
+            20,
+            16,
+            (0..320)
+                .map(|i| src[c].v[i] + (1.0 - src[3].v[i]) * color[c] * shadow.v[i])
+                .collect(),
+        );
+        let d = max_diff(&sep[c], &want);
+        assert!(d <= 1e-12, "DropShadow kênh {c}: {d:e}");
+    }
+    // Ca âm: bỏ mặt nạ thì khác (mặt nạ thật sự vào nguồn bóng).
+    let unmasked = ideal(&img, None, &[step]);
+    assert!(max_diff(&unmasked[3], &sep[3]) > 1e-3);
+
+    // Offset nguyên: bóng dịch lý tưởng đúng bằng chập dịch nguyên texel.
+    let line: Vec<f64> = (0..40).map(|_| rng.unit()).collect();
+    let shifted = ideal_shift_line(&line, 1.25, 3.0);
+    let w = kernel(1.25, IDEAL_CUT_SIGMAS);
+    let k = (w.len() / 2) as i64;
+    for (p, got) in shifted.iter().enumerate() {
+        let want: f64 = (-k..=k)
+            .zip(&w)
+            .map(|(j, wj)| {
+                wj * usize::try_from(p as i64 - 3 + j)
+                    .ok()
+                    .and_then(|q| line.get(q))
+                    .unwrap_or(&0.0)
+            })
+            .sum();
+        assert!((got - want).abs() < 1e-15, "p {p}");
+    }
+}
+
+// ---------------------------------------------------------------- (b) G-B1
+
+/// Ba cặp màu của 6.1 (mã sRGB rect, nền tuyến tính).
+const PAIRS: [(&str, [u8; 3], f64); 3] = [
+    ("đỏ/trắng", RED, 1.0),
+    ("đen/trắng", [0, 0, 0], 1.0),
+    ("trắng/đen", [255, 255, 255], 0.0),
+];
+
+/// σ của A.4 (1).
+const A4_SIGMAS: [f64; 19] = [
+    0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 9.0, 12.0, 16.0, 17.0, 24.0, 32.0, 33.0, 48.0, 64.0, 96.0,
+    128.0, 192.0, 256.0,
+];
+
+/// Cảnh của A.4 `scene`: hai trục chỉ thị của rect `rw × rh` dời `phase`, miền = hộp căn 8 nới lề `pad` hai phía.
+fn scene_axes(sigma: f64, rw: usize, rh: usize, phase: usize) -> (Vec<f64>, Vec<f64>) {
+    let pad = 8 * (reach(sigma) as usize).div_ceil(8) + 8;
+    let axis = |len: usize| {
+        let n = 8 * (len + phase).div_ceil(8) + 2 * pad;
+        (0..n)
+            .map(|i| f64::from(u8::from((pad + phase..pad + phase + len).contains(&i))))
+            .collect::<Vec<f64>>()
+    };
+    (axis(rw), axis(rh))
+}
+
+/// Max và trung bình (mã, ba kênh, mọi pixel) của `|mã(a_alg) − mã(a_ide)|` với ảnh `a = ax ⊗ ay`, ghép rect màu
+/// `rgb` đục lên nền tuyến tính `bg`: `lin_c·a + (1 − a)·bg`, làm tròn một lần.
+fn q4_stats(rgb: [u8; 3], bg: f64, alg: (&[f64], &[f64]), ide: (&[f64], &[f64])) -> (u8, f64) {
+    let lin = opaque(rgb);
+    let mut channels: Vec<(f64, u32)> = Vec::new();
+    for &c in &lin[..3] {
+        match channels.iter_mut().find(|(v, _)| *v == c) {
+            Some((_, n)) => *n += 1,
+            None => channels.push((c, 1)),
+        }
+    }
+    let code =
+        |c: f64, a: f64| layer_ref::round_exact(255.0 * layer_ref::encode(c * a + (1.0 - a) * bg));
+    let symmetric = alg.0 == alg.1 && ide.0 == ide.1;
+    let (mut max, mut sum) = (0u8, 0.0f64);
+    for (j, (&ay, &iy)) in alg.1.iter().zip(ide.1).enumerate() {
+        for (i, (&ax, &ix)) in alg.0.iter().zip(ide.0).enumerate() {
+            if symmetric && i > j {
+                break;
+            }
+            let weight = if symmetric && i < j { 2.0 } else { 1.0 };
+            let (a, b) = (ax * ay, ix * iy);
+            for &(c, n) in &channels {
+                let d = code(c, a).abs_diff(code(c, b));
+                max = max.max(d);
+                sum += weight * f64::from(n) * f64::from(d);
+            }
+        }
+    }
+    (max, sum / (3 * alg.0.len() * alg.1.len()) as f64)
+}
+
+fn q4_ok(d: u32, max: u8, mean: f64) -> bool {
+    if d == 1 {
+        max <= 3
+    } else {
+        max <= 8 && mean <= 1.0
+    }
+}
+
+/// G-B1 (6.1): thuật toán `f64` của P-B (CPU, không lượng tử trung gian) so lý tưởng `f64`, ảnh cuối ghép trên nền,
+/// mã sRGB 8 bit: `d = 1` max ≤ 3; `d > 1` max ≤ 8 và trung bình ≤ 1. Cảnh A.4: σ của A.4 (1) ở `d_σ`, rect 64 × 64 và
+/// vạch 2 × 64, 1 × 64 với các pha của A.4, ba cặp màu. Rect tách được nên ảnh 2D là tích ngoài của hai trục
+/// ([`blur_line`]); phần đầu khẳng định điều đó với [`run`] 2D ở mọi bậc.
+#[test]
+fn blur_algorithm_meets_q4() {
+    // Tích ngoài của hai trục bằng `run` 2D (bốn kênh) ở bốn bậc; mã ghép bằng `composite`.
+    let red = opaque(RED);
+    for sigma in [4.0, 12.0, 24.0, 48.0] {
+        let d = d_sigma(sigma);
+        let (ax, ay) = scene_axes(sigma, 64, 64, 3);
+        let (w, h) = (ax.len(), ay.len());
+        let pad = 8 * (reach(sigma) as usize).div_ceil(8) + 8;
+        let content = rect_image(w, h, [pad + 3, pad + 3, pad + 67, pad + 67], red);
+        let out = run(
+            &Bounds::exact(content),
+            None,
+            &[(StepPx::Blur { sigma }, d)],
+            Store::Exact,
+        )
+        .expect("run");
+        assert_eq!(out.image.lo, out.image.hi);
+        let (bx, by) = (blur_line(&ax, sigma, d), blur_line(&ay, sigma, d));
+        let outer = Plane::new(w, h, (0..w * h).map(|i| bx[i % w] * by[i / w]).collect());
+        for c in 0..4 {
+            let want = outer.map(|a| red[c] * a);
+            let diff = max_diff(&out.image.lo[c], &want);
+            assert!(diff <= 1e-12, "σ {sigma} d {d} kênh {c}: {diff:e}");
+        }
+        let codes = composite(WHITE, &out.image, 1.0, Store::Exact);
+        assert_eq!(codes.lo, codes.hi);
+        let mismatched = (0..w * h)
+            .filter(|&i| {
+                let a = bx[i % w] * by[i / w];
+                let want: [u8; 3] = [0, 1, 2].map(|c| {
+                    layer_ref::round_exact(255.0 * layer_ref::encode(red[c] * a + (1.0 - a)))
+                });
+                codes.lo[i][..3] != want
+            })
+            .count();
+        assert_eq!(mismatched, 0, "σ {sigma}: mã ghép 2D khác mã tích ngoài");
+    }
+
+    // Cổng G-B1 trên cảnh A.4.
+    let mut report = Vec::new();
+    for &(name, rgb, bg) in &PAIRS {
+        for sigma in A4_SIGMAS {
+            let d = d_sigma(sigma);
+            for (shape, rw, rh, phases) in [
+                ("rect 64x64", 64, 64, &[0, 3][..]),
+                ("vạch 2x64", 2, 64, &[0, 3, 5][..]),
+                ("vạch 1x64", 1, 64, &[0, 3, 5][..]),
+            ] {
+                let (mut max, mut mean) = (0u8, 0.0f64);
+                for &phase in phases {
+                    let (ax, ay) = scene_axes(sigma, rw, rh, phase);
+                    let alg = (blur_line(&ax, sigma, d), blur_line(&ay, sigma, d));
+                    let ide = (ideal_line(&ax, sigma), ideal_line(&ay, sigma));
+                    let (m, a) = q4_stats(rgb, bg, (&alg.0, &alg.1), (&ide.0, &ide.1));
+                    max = max.max(m);
+                    mean = mean.max(a);
+                }
+                report.push(format!(
+                    "{name} σ {sigma} d {d} {shape}: max {max}, trung bình {mean:.4}"
+                ));
+                assert!(
+                    q4_ok(d, max, mean),
+                    "G-B1 trượt: {}",
+                    report.last().unwrap()
+                );
+            }
+        }
+    }
+    println!(
+        "G-B1 (thuật toán f64 so lý tưởng, mã):\n{}",
+        report.join("\n")
+    );
+
+    // Ca âm (C-B2): cắt 3σ trượt Q4 ở đen/trắng d = 1, A.4 CUT=3: σ 2, 4, 8 px rect 64 max 4, 6, 8.
+    for (sigma, want) in [(2.0, 4u8), (4.0, 6), (8.0, 8)] {
+        let mut max = 0;
+        for phase in [0, 3] {
+            let (ax, ay) = scene_axes(sigma, 64, 64, phase);
+            let alg = (
+                blur_line_cut(&ax, sigma, 1, 3.0),
+                blur_line_cut(&ay, sigma, 1, 3.0),
+            );
+            let ide = (ideal_line(&ax, sigma), ideal_line(&ay, sigma));
+            max = max.max(q4_stats([0, 0, 0], 1.0, (&alg.0, &alg.1), (&ide.0, &ide.1)).0);
+        }
+        assert_eq!(max, want, "cắt 3σ, σ {sigma}");
+        assert!(!q4_ok(1, max, 0.0));
+    }
+}
+
+// ---------------------------------------------------------------- (c) khoảng
+
+/// Nội dung là trạng thái mã của target nội dung: nền trong suốt, rect đục đỏ và rect nửa trong suốt (mã bất kỳ là
+/// trạng thái hợp lệ của target `*Srgb`).
+fn code_content(w: usize, h: usize) -> Rgba {
+    let solid = layer_ref::load([220, 40, 40, 255]);
+    let half = layer_ref::load([90, 140, 30, 128]);
+    let mut img = rect_image(w, h, [16, 16, 40, 44], solid);
+    let other = rect_image(w, h, [30, 8, 52, 24], half);
+    for (c, plane) in img.iter_mut().enumerate() {
+        *plane = plane.zip(&other[c], |a, b| if b > 0.0 { b } else { a });
+    }
+    img
+}
+
+/// Cảnh cho phép so khoảng: (tên, chuỗi có bậc, có mặt nạ, nền).
+fn interval_scenes() -> Vec<(&'static str, Vec<(StepPx, u32)>, bool, Code)> {
+    let black = |a: f64| [0.0, 0.0, 0.0, a];
+    let ds = |offset: [f64; 2], sigma: f64, color: Lin| StepPx::DropShadow {
+        offset,
+        sigma,
+        color,
+    };
+    vec![
+        (
+            "Blur 3 d=1",
+            vec![(StepPx::Blur { sigma: 3.0 }, 1)],
+            false,
+            WHITE,
+        ),
+        (
+            "Blur 12 d=2",
+            vec![(StepPx::Blur { sigma: 12.0 }, 2)],
+            false,
+            BLACK,
+        ),
+        (
+            "Blur 5 ép d=8",
+            vec![(StepPx::Blur { sigma: 5.0 }, 8)],
+            true,
+            WHITE,
+        ),
+        (
+            "DS sắc lẻ",
+            vec![(ds([2.5, -1.25], 0.0, black(0.6)), 1)],
+            true,
+            WHITE,
+        ),
+        (
+            "DS 2 d=1 + Blur 1",
+            vec![
+                (ds([1.5, 3.0], 2.0, black(1.0)), 1),
+                (StepPx::Blur { sigma: 1.0 }, 1),
+            ],
+            true,
+            WHITE,
+        ),
+        (
+            "Blur 2 + DS 10 d=2 màu",
+            vec![
+                (StepPx::Blur { sigma: 2.0 }, 1),
+                (ds([-3.0, 2.0], 10.0, [0.2, 0.05, 0.4, 0.7]), 2),
+            ],
+            false,
+            BLACK,
+        ),
+    ]
+}
+
+/// Đếm pixel-kênh mà `inner` nằm ngoài `[outer.lo, outer.hi]`.
+fn outside(outer: &CodeImage, inner: &CodeImage) -> usize {
+    assert_eq!(outer.w, inner.w);
+    let mut n = 0;
+    for i in 0..outer.lo.len() {
+        for c in 0..4 {
+            let (lo, hi) = (outer.lo[i][c], outer.hi[i][c]);
+            assert!(lo <= hi);
+            n += usize::from(inner.lo[i][c] < lo || inner.hi[i][c] > hi);
+        }
+    }
+    n
+}
+
+/// Ở `ε_q = 0,5` mỗi lần ghi cho hai mã kẹp giá trị trước làm tròn, mọi pass đơn điệu, nên khoảng chứa ảnh của thuật
+/// toán `f64` không lượng tử (làm tròn một lần) ở mọi pixel-kênh. Ca âm: `ε_q = 0` (một đường lượng tử như GPU
+/// "làm tròn đúng") **không** chứa thuật toán ở mọi pixel, nên phép kiểm không phải hằng đúng. Thêm: khoảng `EPS_Q`
+/// chứa đường lượng tử `ε_q = 0`, và khoảng rộng dần theo `ε_q`.
+#[test]
+fn blur_ref_interval_contains_algorithm_unquantized_when_eps_large() {
+    let (w, h) = (64, 64);
+    let content = Bounds::exact(code_content(w, h));
+    let shape = RoundedBox {
+        x0: 10.5,
+        y0: 12.0,
+        x1: 47.25,
+        y1: 50.0,
+        radius: 6.0,
+    };
+    let mask = mask_plane(w, h, [0.0, 0.0], &shape);
+    let mut nominal_misses = 0;
+    for (name, steps, with_mask, bg) in interval_scenes() {
+        let m = with_mask.then_some(&mask);
+        let runs = |store| run(&content, m, &steps, store).expect(name);
+        let alg = composite(bg, &runs(Store::Exact).image, 1.0, Store::Exact);
+        let wide = composite(
+            bg,
+            &runs(Store::Quantize { eps: 0.5 }).image,
+            1.0,
+            Store::Quantize { eps: 0.5 },
+        );
+        assert_eq!(
+            outside(&wide, &alg),
+            0,
+            "{name}: khoảng ε 0,5 không chứa thuật toán f64"
+        );
+        let q0 = Store::Quantize { eps: 0.0 };
+        let nominal = composite(bg, &runs(q0).image, 1.0, q0);
+        assert_eq!(nominal.lo, nominal.hi, "{name}: ε 0 là một đường");
+        nominal_misses += outside(&nominal, &alg);
+        let gate = Store::Quantize {
+            eps: layer_ref::EPS_Q,
+        };
+        let gate = composite(bg, &runs(gate).image, 1.0, gate);
+        assert_eq!(
+            outside(&gate, &nominal),
+            0,
+            "{name}: khoảng EPS_Q không chứa đường ε 0"
+        );
+        assert_eq!(
+            outside(&wide, &gate),
+            0,
+            "{name}: khoảng ε 0,5 không chứa khoảng EPS_Q"
+        );
+        let width = |c: &CodeImage| {
+            c.lo.iter()
+                .zip(&c.hi)
+                .map(|(l, h)| (0..4).map(|k| h[k] - l[k]).max().unwrap())
+                .max()
+                .unwrap()
+        };
+        println!(
+            "{name}: bề rộng lớn nhất EPS_Q {}, ε 0,5 {}",
+            width(&gate),
+            width(&wide)
+        );
+    }
+    assert!(
+        nominal_misses > 0,
+        "ε 0 phải trượt ở ít nhất một pixel-kênh"
+    );
+    println!("ε 0: {nominal_misses} pixel-kênh ngoài đường lượng tử");
+}
+
+// ---------------------------------------------------------------- (b) DropShadow, mặt nạ
+
+/// Thuật toán `f64` của `DropShadow` (và `Blur` có mặt nạ) so lý tưởng theo con số Q4 ở `d_σ`; bóng sắc offset nguyên
+/// bằng lý tưởng từng mã. Ca âm: ép σ 2 px xuống `d = 8` trượt Q4 (phép so phân biệt bậc).
+#[test]
+fn blur_ref_dropshadow_algorithm_meets_q4() {
+    let (w, h) = (96, 96);
+    let shape = RoundedBox {
+        x0: 30.0,
+        y0: 28.0,
+        x1: 62.5,
+        y1: 60.0,
+        radius: 5.0,
+    };
+    let mask = mask_plane(w, h, [0.0, 0.0], &shape);
+    let content = rect_image(w, h, [24, 24, 68, 66], opaque(RED));
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let stats = |chain: &[StepPx], levels: &[u32]| {
+        let steps: Vec<(StepPx, u32)> = chain.iter().copied().zip(levels.iter().copied()).collect();
+        let alg = run(
+            &Bounds::exact(content.clone()),
+            Some(&mask),
+            &steps,
+            Store::Exact,
+        )
+        .expect("run");
+        let alg = composite(WHITE, &alg.image, 1.0, Store::Exact);
+        let ide = composite(
+            WHITE,
+            &Bounds::exact(ideal(&content, Some(&mask), chain)),
+            1.0,
+            Store::Exact,
+        );
+        let diffs: Vec<u8> = alg
+            .lo
+            .iter()
+            .zip(&ide.lo)
+            .flat_map(|(a, b)| (0..3).map(move |c| a[c].abs_diff(b[c])))
+            .collect();
+        let max = *diffs.iter().max().unwrap();
+        let mean = diffs.iter().map(|&d| f64::from(d)).sum::<f64>() / diffs.len() as f64;
+        (max, mean)
+    };
+    let ds = |offset: [f64; 2], sigma: f64| StepPx::DropShadow {
+        offset,
+        sigma,
+        color: black,
+    };
+    for (chain, name) in [
+        (vec![ds([1.5, 3.0], 2.0)], "DS 2 d=1"),
+        (vec![ds([-4.0, 6.5], 12.0)], "DS 12 d=2"),
+        (vec![StepPx::Blur { sigma: 3.0 }], "Blur 3 mặt nạ"),
+        (
+            vec![StepPx::Blur { sigma: 1.0 }, ds([2.0, 2.0], 9.0)],
+            "Blur 1 + DS 9",
+        ),
+    ] {
+        let levels: Vec<u32> = chain.iter().map(StepPx::full_level).collect();
+        let (max, mean) = stats(&chain, &levels);
+        let d = levels.iter().copied().max().unwrap();
+        println!("{name}: max {max}, trung bình {mean:.4}");
+        assert!(q4_ok(d, max, mean), "{name}: max {max}, trung bình {mean}");
+    }
+    let sharp = [ds([3.0, -2.0], 0.0)];
+    assert_eq!(stats(&sharp, &[1]), (0, 0.0), "bóng sắc offset nguyên");
+    let (max, mean) = stats(&[ds([1.5, 3.0], 2.0)], &[8]);
+    assert!(
+        !q4_ok(8, max, mean),
+        "ép d = 8 ở σ 2 px: max {max}, trung bình {mean}"
+    );
+}
+
+// ---------------------------------------------------------------- (b) tầm, số pass
+
+/// Tầm của [`reach_at`] bằng vết thật của [`blur_line`]: đáp ứng xung tại mọi pha khác 0 đúng trong `±tầm` và chạm
+/// mép (bản Rust của A.1 (1), qua thuật toán chứ không qua công thức).
+#[test]
+fn blur_ref_reach_matches_pipeline_support() {
+    for sigma in [0.25, 0.5, 1.0, 1.3, 2.0, 3.7, 8.0, 9.5, 16.0, 31.0, 64.0] {
+        for d in [1, 2, 4, 8] {
+            let r = reach_at(sigma, d);
+            let n = (2 * r as usize + 64).div_ceil(8) * 8;
+            let mut extent = 0;
+            for phase in 0..8 {
+                let q = n / 2 - 4 + phase;
+                let mut line = vec![0.0; n];
+                line[q] = 1.0;
+                let out = blur_line(&line, sigma, d);
+                for (p, v) in out.iter().enumerate() {
+                    if *v != 0.0 {
+                        extent = extent.max((p as i64 - q as i64).abs());
+                    }
+                }
+            }
+            assert_eq!(extent, r, "σ {sigma} d {d}");
+        }
+    }
+    // Ca âm: tầm `⌈3σ⌉` (PB-6) nhỏ hơn vết thật ở σ 8 px.
+    assert!(24 < reach_at(8.0, 1));
+}
+
+/// Số pass mà [`run`] thực chạy bằng bảng P-B của mô hình kế hoạch ([`plan_passes`]); và lỗi đầu vào.
+#[test]
+fn blur_ref_pipeline_passes_match_plan() {
+    let content = Bounds::exact(code_content(64, 64));
+    let ds = |sigma: f64| StepPx::DropShadow {
+        offset: [1.0, -2.5],
+        sigma,
+        color: [0.0, 0.0, 0.0, 0.5],
+    };
+    let chain = [
+        StepPx::Blur { sigma: 6.0 },
+        ds(0.0),
+        ds(3.0),
+        StepPx::Blur { sigma: 20.0 },
+    ];
+    for k in 0..4 {
+        for m in 0..=chain.len() {
+            let plan: Vec<(StepPx, u32)> = chain[..m].iter().map(|&s| (s, s.level(k))).collect();
+            let got = run(&content, None, &plan, Store::Exact)
+                .expect("run")
+                .passes;
+            assert_eq!(got, plan_passes(&plan), "k {k} m {m}");
+        }
+    }
+    let full: Vec<(StepPx, u32)> = chain.iter().map(|&s| (s, s.level(0))).collect();
+    assert_eq!(plan_passes(&full), 2 + 1 + 3 + 4);
+
+    // Lỗi đầu vào.
+    let bad_size = Bounds::exact(code_content(60, 64));
+    let blur = (StepPx::Blur { sigma: 2.0 }, 1);
+    assert_eq!(
+        run(&bad_size, None, &[blur], Store::Exact).unwrap_err(),
+        RefError::InvalidInput
+    );
+    for bad in [
+        (ds(0.0), 2),
+        (StepPx::Blur { sigma: 0.2 }, 1),
+        (StepPx::Blur { sigma: 2.0 }, 3),
+    ] {
+        assert_eq!(
+            run(&content, None, &[bad], Store::Exact).unwrap_err(),
+            RefError::InvalidInput
+        );
+    }
+    let small_mask = Plane::filled(8, 8, 1.0);
+    assert_eq!(
+        run(&content, Some(&small_mask), &[blur], Store::Exact).unwrap_err(),
+        RefError::InvalidInput
+    );
+    // Trần công việc: bốn bước σ 64 px ở d = 1 trên 256 × 256 vượt trần, từ chối trước khi chập.
+    let big = Bounds::exact(filled(256, 256, [0.0; 4]));
+    let heavy = [(StepPx::Blur { sigma: 64.0 }, 1); 4];
+    assert!(work(256, 256, &heavy) > MAX_WORK);
+    assert_eq!(
+        run(&big, None, &heavy, Store::Exact).unwrap_err(),
+        RefError::TooLarge
+    );
+    assert!(work(256, 256, &heavy[..1]) <= MAX_WORK);
+}
+
+// ---------------------------------------------------------------- (d) kế hoạch
+
+fn blur_dp(sigma: f32) -> EffectDp {
+    EffectDp::Blur { sigma }
+}
+
+fn ds_dp(offset: [f32; 2], sigma: f32, alpha: f64) -> EffectDp {
+    EffectDp::DropShadow {
+        offset,
+        sigma,
+        color: [0.0, 0.0, 0.0, alpha],
+    }
+}
+
+/// Byte, `T`, pass, uniform và thang của mô hình kế hoạch bằng số của phụ lục A (A.1 (2)(4), A.2b, A.2c, A.2d, A.6a,
+/// A.6b, A.7 (1)(3)(6)(8)) và bảng 3.6.
+#[test]
+fn blur_ref_plan_bytes_fixed() {
+    // A.7 (1), (3): bố trí `EffectParams`, `SIZE` 624, stride.
+    let (offsets, size) = effect_params_layout();
+    assert_eq!(offsets, [0, 528, 544, 560, 576, 584, 592, 600, 604, 608]);
+    assert_eq!(size, 624);
+    assert_eq!([32, 64, 128, 256].map(slot_stride), [640, 640, 640, 768]);
+    let stride = slot_stride(256);
+
+    // A.1 (2): bảng reach; ca âm: 8·⌈3σ/8⌉ + 11 (cắt 3σ) khác ở σ 8 px.
+    for (sigma, want) in [
+        (0.25, 19),
+        (0.5, 19),
+        (1.0, 19),
+        (2.0, 19),
+        (4.0, 27),
+        (8.0, 43),
+        (10.0, 51),
+        (12.0, 59),
+        (16.0, 75),
+        (24.0, 107),
+        (32.0, 139),
+        (48.0, 203),
+        (64.0, 267),
+        (128.0, 523),
+        (256.0, 1035),
+    ] {
+        assert_eq!(reach(sigma), want, "reach σ {sigma}");
+    }
+    assert_ne!(reach(8.0), 35);
+    // A.1 (4): [Blur 10, DS (0, 4) 8] ⇒ (94, 90, 94, 98); ca âm: đổi dấu dy cho (94, 98, 94, 90).
+    let chain = effective_chain(&[blur_dp(10.0), ds_dp([0.0, 4.0], 8.0, 0.5)], 1.0);
+    assert_eq!(chain_insets(&chain), [94, 90, 94, 98]);
+    let flipped = effective_chain(&[blur_dp(10.0), ds_dp([0.0, -4.0], 8.0, 0.5)], 1.0);
+    assert_eq!(chain_insets(&flipped), [94, 98, 94, 90]);
+
+    // E* (Q-B8): σ_px < 0,25 bỏ, alpha <= 0 bỏ (0, −0,0, −0,5), MIN_POSITIVE giữ; σ 51,2 × 5 = 256; offset kẹp 2^14.
+    let e = effective_chain(
+        &[
+            blur_dp(0.1),
+            ds_dp([1.0, 1.0], 4.0, 0.0),
+            ds_dp([1.0, 1.0], 4.0, -0.0),
+            ds_dp([1.0, 1.0], 4.0, -0.5),
+            ds_dp([1.0, 1.0], 4.0, f64::MIN_POSITIVE),
+            blur_dp(51.2),
+            ds_dp([3e38, -3e38], 0.0, 1.0),
+        ],
+        5.0,
+    );
+    assert_eq!(e.len(), 3, "{e:?}");
+    assert_eq!(e[1], StepPx::Blur { sigma: 256.0 });
+    assert!(matches!(
+        e[2],
+        StepPx::DropShadow {
+            offset: [16_384.0, -16_384.0],
+            ..
+        }
+    ));
+    assert!(e[2].is_sharp());
+    assert_eq!(
+        effective_chain(&[blur_dp(0.1)], 2.5)[0],
+        StepPx::Blur { sigma: 0.25 }
+    );
+
+    // A.2b: lớp phủ cả đích, Blur σ; T và đỉnh lớp (C + hiệu ứng).
+    for (w, h, rows) in [
+        (
+            1920,
+            1080,
+            &[
+                (4.0, 1984, 1144, 18_157_568, 2),
+                (8.0, 2016, 1176, 18_966_528, 2),
+                (16.0, 2080, 1240, 15_475_200, 4),
+                (32.0, 2208, 1368, 13_592_448, 4),
+                (64.0, 2464, 1624, 16_506_336, 4),
+                (96.0, 2720, 1880, 21_093_600, 4),
+                (128.0, 2976, 2136, 26_221_536, 4),
+                (192.0, 3488, 2648, 38_099_424, 4),
+                (256.0, 4000, 3160, 52_140_000, 4),
+            ][..],
+        ),
+        (
+            2560,
+            1440,
+            &[
+                (4.0, 2624, 1504, 31_571_968, 2),
+                (8.0, 2656, 1536, 32_636_928, 2),
+                (16.0, 2720, 1600, 26_112_000, 4),
+                (32.0, 2848, 1728, 22_146_048, 4),
+                (64.0, 3104, 1984, 25_403_136, 4),
+                (96.0, 3360, 2240, 31_046_400, 4),
+                (128.0, 3616, 2496, 37_230_336, 4),
+                (192.0, 4128, 3008, 51_220_224, 4),
+                (256.0, 4640, 3520, 67_372_800, 4),
+            ][..],
+        ),
+    ] {
+        let d = IRect::new(0, 0, w, h);
+        for &(sigma, tw, th, peak, passes) in rows {
+            let p = plan_layer(d, d, [0, 0], &[blur_dp(sigma as f32)], 1.0, stride, |_| {
+                true
+            })
+            .unwrap();
+            assert_eq!(
+                (p.target.width(), p.target.height()),
+                (tw, th),
+                "{w}x{h} σ {sigma}"
+            );
+            assert_eq!(p.out, Some(d));
+            match p.outcome {
+                Outcome::Plan {
+                    demand,
+                    effect_passes,
+                    effects_degraded: 0,
+                    effects_skipped: 0,
+                    ..
+                } => {
+                    assert_eq!(demand.gpu, peak, "{w}x{h} σ {sigma}");
+                    assert_eq!(effect_passes, passes);
+                    assert_eq!(demand.instance, u64::from(passes) * 768);
+                }
+                ref o => panic!("{o:?}"),
+            }
+        }
+    }
+
+    // A.2c: DropShadow toàn đích 1080p.
+    let d = IRect::new(0, 0, 1920, 1080);
+    for (offset, sigma, ins, tw, th, peak) in [
+        ([0.0, 4.0], 8.0, [43, 39, 43, 47], 2016, 1160, 28_062_720),
+        ([0.0, 8.0], 16.0, [75, 67, 75, 83], 2080, 1224, 25_459_200),
+    ] {
+        let p = plan_layer(
+            d,
+            d,
+            [0, 0],
+            &[ds_dp(offset, sigma, 0.4)],
+            1.0,
+            stride,
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(p.insets, ins);
+        assert_eq!((p.target.width(), p.target.height()), (tw, th));
+        assert!(
+            matches!(p.outcome, Outcome::Plan { demand: Demand { gpu, .. }, .. } if gpu == peak)
+        );
+    }
+    // A.2d: S-DS.
+    let p = plan_layer(
+        IRect::new(0, 0, 320, 24),
+        IRect::new(-1000, -1000, 1280, 720),
+        [0, 0],
+        &[ds_dp([0.0, 2.0], 4.0, 0.4)],
+        1.0,
+        stride,
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(p.insets, [27, 25, 27, 29]);
+    assert_eq!(p.target, IRect::new(-32, -32, 352, 56));
+    assert_eq!(p.out, Some(IRect::new(-32, -32, 352, 56)));
+    assert!(matches!(
+        p.outcome,
+        Outcome::Plan {
+            demand: Demand {
+                gpu: 405_504,
+                instance: 2304
+            },
+            effect_passes: 3,
+            ..
+        }
+    ));
+    // Gốc neo: cùng V, KD dời 3 px và neo dời 3 px ⇒ T dời đúng 3 px (lưới theo lớp, Q-B10); neo (0, 0) thì khác.
+    let shifted = target(
+        IRect::new(3, 0, 323, 24),
+        IRect::new(-997, -1000, 1283, 720),
+        p.insets,
+        [3, 0],
+    );
+    assert_eq!(shifted, Some(IRect::new(-29, -32, 355, 56)));
+    let frame = target(
+        IRect::new(3, 0, 323, 24),
+        IRect::new(-997, -1000, 1283, 720),
+        p.insets,
+        [0, 0],
+    );
+    assert_eq!(frame, Some(IRect::new(-24, -32, 352, 56)));
+    // Out(L) = T ∩ KD khi KD cắt; V ngoài tầm ⇒ T rỗng.
+    let clipped = plan_layer(
+        d,
+        IRect::new(100, 100, 300, 200),
+        [0, 0],
+        &[blur_dp(8.0)],
+        1.0,
+        stride,
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(clipped.target, IRect::new(56, 56, 344, 248));
+    assert_eq!(clipped.out, Some(IRect::new(100, 100, 300, 200)));
+    let far = IRect::new(5000, 5000, 5100, 5100);
+    assert_eq!(
+        plan_layer(far, d, [5000, 5000], &[blur_dp(8.0)], 1.0, stride, |_| true),
+        None
+    );
+    assert_eq!(
+        plan_layer(d, d, [0, 0], &[blur_dp(0.1)], 1.0, stride, |_| true),
+        None
+    );
+
+    // A.6a, A.7 (6): T 256 × 256, [Blur 12 px (d_σ 2), DropShadow 4 px (d_σ 1)].
+    let chain = [
+        StepPx::Blur { sigma: 12.0 },
+        StepPx::DropShadow {
+            offset: [0.0, 0.0],
+            sigma: 4.0,
+            color: [0.0, 0.0, 0.0, 1.0],
+        },
+    ];
+    let at_k = |steps: &[StepPx], k| steps.iter().map(|&s| (s, s.level(k))).collect::<Vec<_>>();
+    for (k, bytes, passes) in [
+        (0, 917_504, 7),
+        (1, 688_128, 8),
+        (2, 565_248, 8),
+        (3, 532_480, 8),
+    ] {
+        assert_eq!(target_bytes(256, 256, &at_k(&chain, k)), bytes, "k {k}");
+        assert_eq!(plan_passes(&at_k(&chain, k)), passes, "k {k}");
+    }
+    for (k, bytes) in [(0, 393_216), (1, 294_912), (2, 270_336), (3, 270_336)] {
+        assert_eq!(
+            target_bytes(256, 256, &at_k(&chain[..1], k)),
+            bytes,
+            "chỉ Blur k {k}"
+        );
+        assert_eq!(u64::from(plan_passes(&at_k(&chain[..1], k))) * stride, 3072);
+    }
+    assert_eq!(target_bytes(256, 256, &[]), 262_144);
+
+    // A.6b, bảng 3.6: ngân sách chỉ phần target (móc DENY_EFFECT_BYTES); (byte, bậc, degraded, skipped).
+    let table: [(u64, Option<&[u32]>, u32, u32); 12] = [
+        (10_000_000, Some(&[2, 1]), 0, 0),
+        (917_504, Some(&[2, 1]), 0, 0),
+        (917_503, Some(&[4, 2]), 2, 0),
+        (600_000, Some(&[8, 4]), 4, 0),
+        (550_000, Some(&[8, 8]), 5, 0),
+        (532_480, Some(&[8, 8]), 5, 0),
+        (532_479, Some(&[2]), 0, 1),
+        (500_000, Some(&[2]), 0, 1),
+        (300_000, Some(&[4]), 1, 1),
+        (270_000, Some(&[]), 0, 2),
+        (262_144, Some(&[]), 0, 2),
+        (262_143, None, 0, 3),
+    ];
+    for (avail, levels, degraded, skipped) in table {
+        let got = ladder(256, 256, &chain, stride, |dm| dm.gpu <= avail);
+        match (levels, got) {
+            (
+                Some(want),
+                Outcome::Plan {
+                    levels,
+                    effects_degraded,
+                    effects_skipped,
+                    ..
+                },
+            ) => {
+                assert_eq!(levels, want, "{avail}");
+                assert_eq!(
+                    (effects_degraded, effects_skipped),
+                    (degraded, skipped),
+                    "{avail}"
+                );
+            }
+            (None, Outcome::LayerFallback { effects_skipped }) => {
+                assert_eq!(effects_skipped, skipped)
+            }
+            (want, got) => panic!("{avail}: muốn {want:?}, được {got:?}"),
+        }
+    }
+
+    // A.7 (8): T 8 × 8 Blur d = 1: 512 + 1536 = 2048 B; d = 2: 384 + 3072 = 3456 B (hạ bậc tăng tổng). Với nhu cầu
+    // hai phần, 2047 B không vừa bậc nào (k = 1..3 còn lớn hơn) ⇒ bỏ bước; 2048 vừa k = 0. Ca âm: bỏ uniform
+    // (PB-28) thì 2047 B vừa k = 0.
+    let blur = [StepPx::Blur { sigma: 1.0 }];
+    assert_eq!(target_bytes(8, 8, &[(blur[0], 1)]) + 2 * stride, 2048);
+    assert_eq!(target_bytes(8, 8, &[(blur[0], 2)]) + 4 * stride, 3456);
+    let two_part = |avail: u64| move |dm: Demand| dm.gpu + dm.instance <= avail;
+    assert!(matches!(
+        ladder(8, 8, &blur, stride, two_part(2047)),
+        Outcome::Plan { ref levels, effects_skipped: 1, .. } if levels.is_empty()
+    ));
+    assert!(matches!(
+        ladder(8, 8, &blur, stride, two_part(2048)),
+        Outcome::Plan { ref levels, effects_skipped: 0, demand: Demand { gpu: 512, instance: 1536 }, .. }
+            if *levels == [1]
+    ));
+    assert!(matches!(
+        ladder(8, 8, &blur, stride, |dm| dm.gpu <= 2047),
+        Outcome::Plan {
+            effects_skipped: 0,
+            ..
+        }
+    ));
+    assert_eq!(
+        ladder(8, 8, &blur, stride, two_part(255)),
+        Outcome::LayerFallback { effects_skipped: 2 }
+    );
+}
