@@ -750,7 +750,37 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 - Lớp trong segment không đổi: dùng lại bản ghi của segment như hôm nay.
 - `R`: khung có lớp đi F/P/D bình thường. Ảnh P == F == D từng byte (X10 vế ảnh, I-L8). P thật sự (vẽ vùng hỏng) chờ
   E-D3b (C-L18).
-- Lớp lùi (phụ thuộc ngân sách) và khung OOM: phần tử `deficient` (3.12). Nếu Q-L2 chưa có, dùng `drop_mark` như G-9.
+- **Kết quả vẽ đổi giữa target và lùi (bảng R-D).** Cùng `Arc`, opacity, hình, hint và clip, lớp vẫn đổi giữa target
+  (D-L L7, L9) và lùi (L5, L8, L10) khi chỉ ngân sách đổi; vùng chồng lệch tới 48 mã (6.1), nên điều kiện "lớp không đổi"
+  ở trên không đủ: bản ghi retained của khung trước sai, và đường C "chỉ chép `R`" (`gpu/retained/policy.rs:508-513`, chạy
+  khi damage rỗng) sẽ giữ ảnh cũ. Cơ chế: mỗi lớp lùi vì ngân sách (`B_eff`, `Demand`) và mỗi pass lớp hạ 1 mẫu vì thiếu
+  attachment cộng bộ đếm `pub(crate)` `layer_budget_fallbacks`, góp vào `drop_mark` (`gpu/context.rs:903-915`), như lùi
+  vì ngân sách của bóng hôm nay. `drop_mark` đổi trong khung ⇒ `FrameEvents::dropped` ⇒ damage toàn khung
+  (`FullReason::Dropped`, `damage.rs:768`), và bản ghi khung mang cờ `dropped` nên khung **sau** cũng toàn khung
+  (`FullReason::PreviousDropped`, `damage.rs:767`). Hai chiều vì vậy đều vẽ lại toàn khung; không thêm trường so sánh vào
+  bản ghi của lớp. Lùi vì `TooLarge` không góp: tất định theo device và `V`, như viewport quá cỡ (`gpu/context.rs:900-902`).
+  Lớp lùi và khung OOM còn là phần tử `deficient` cho lịch thử lại (3.12) nếu Q-L2 (a); hai cơ chế độc lập.
+
+  | Dòng | Khung trước | Khung này | Damage do lớp | Đường `R` | Test (b8) |
+  |---|---|---|---|---|---|
+  | D1 | không lùi/hạ vì ngân sách | không lùi/hạ; lớp không đổi | ∅ (dùng lại bản ghi) | C được nếu cả khung damage rỗng | `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers` |
+  | D2 | không lùi/hạ | không lùi/hạ; lớp đổi (nội dung, opacity, hình, hint, clip) | cũ ∪ mới (bảng opacity ở trên) | F/P | `changed_layer_damages_old_and_new`, ba test `damage_layer_opacity_*` |
+  | D3 | lớp có target | cùng lớp lùi vì ngân sách | toàn khung (`Dropped`) | F | `retained_layer_target_to_fallback_same_arc` |
+  | D4 | lớp lùi vì ngân sách | cùng lớp có target | toàn khung (`PreviousDropped`) | F | `retained_layer_fallback_to_target_same_arc` |
+  | D5 | lùi vì ngân sách | vẫn lùi | toàn khung (cả hai lý do; giá: ngân sách thiếu kéo dài thì mọi khung vẽ toàn khung, như bóng hôm nay) | F | `retained_layer_fallback_persists_full` |
+  | D6 | lớp con có target dưới cha không đổi | lớp con lùi (hoặc ngược lại) | toàn khung (bộ đếm theo khung, không theo lớp) | F | `retained_child_mode_toggle_full` |
+  | D7 | pass lớp 4 mẫu | pass lớp hạ 1 mẫu vì thiếu attachment (hoặc ngược lại) | toàn khung | F | `retained_layer_pass_degraded_full` |
+  | D8 | ngân sách đổi bằng `set_budget` (đổi `budget_generation`) | lớp đổi target ↔ lùi | như D3/D4 | F | `retained_layer_set_budget_toggle` |
+  | D9 | — | lùi vì `TooLarge` | không góp `drop_mark`; theo D1/D2 | như D1/D2 | `retained_layer_too_large_not_dropped` (móc từ chối với nguyên nhân `TooLarge`) |
+  | D10 | — | cull, làm phẳng, target `V` hay `V'` | tất định theo list, scale, clip, mực (D-L); theo D1/D2 | như D1/D2 | `retained_equals_direct_with_layers` |
+  | D11 | — | khung OOM (`Err`) | theo đường có sẵn của khung lỗi (WP này không đổi; chưa kiểm cách bản ghi damage xử lý khung `Err`, đọc ở b8) | — | X15 (c) |
+
+  Test D3/D4 (cùng `Arc` qua ba khung): cảnh golden `layer_opacity_1x` ô trắng (vùng chồng lệch 48 mã giữa nhóm và từng
+  hình), `R` bật, khả năng `copy_only` bật và `partial` tắt (cấu hình như `offscreen/msaa_scene_tests.rs:471`). Khung 1
+  ngân sách rộng (target); khung 2 móc `DENY_LAYER_TARGETS` (không đổi `budget_generation`) ⇒ lùi; khung 3 bỏ móc ⇒
+  target. Mỗi khung: ảnh của đường retained bằng ảnh D cùng khung từng byte, `damage` toàn khung ở khung 2 và 3. D8 lặp
+  lại bằng `set_budget` thay móc. Đột biến "lùi của lớp không góp `drop_mark`" (PL-42): khung 2 có damage rỗng, đường C
+  chép `R` của khung 1 ⇒ vùng chồng lệch tới 48 mã ⇒ đỏ.
 
 ### 3.15 Offscreen, headless, web
 
@@ -821,7 +851,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
-| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
+| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
 | **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, tám test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/layer_random.rs`, móc nội bộ ở `src/offscreen/layer_tests.rs` | — | 6.4 | L |
