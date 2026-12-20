@@ -578,7 +578,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 | I-L7 | Tổng byte không vượt `ResourceBudget`; khung lập sau lần hạ có byte target lớp ≤ `B_k` | X18, ngẫu nhiên b10 |
 | I-L8 | Retained: P == F == D từng byte với lớp; damage ⊇ biên cũ ∪ mới | X10 vế ảnh (b8) |
 | I-L9 | Bất biến đếm 3.13; mọi bộ đếm tất định với cùng đầu vào và đồng hồ giả (K11) | X7, 6.4 |
-| I-L10 | Không vòng OOM: lỗi tiêm kéo dài, đồng hồ giả **tiến qua từng hạn** trong 60 s mô phỏng ⇒ đúng 6 khung `QualityRetry` ở các thời điểm của lịch, không khung nào ngoài hạn, dừng sau lần 6 (thoả trần `≤ N_RETRY_MAX + 1` của X15 (b)) | `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps` (dưới), X15 (b), X18 (2) |
+| I-L10 | Không vòng OOM: lỗi tiêm kéo dài, đồng hồ giả **tiến qua từng hạn** trong 60 s mô phỏng ⇒ đúng 6 khung `QualityRetry` ở các thời điểm của lịch, không khung nào ngoài hạn, dừng sau lần 6 (thoả trần `≤ N_RETRY_MAX + 1` của X15 (b)) | `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump` (dưới), X15 (b), X18 (2) |
 
 **Test I-L10** (b9 mức hàm và headless; b10 lặp lại cho lần thử nâng `B_eff` của X18 (2)). Đồng hồ đứng yên không đủ: hạn
 không bao giờ tới nên test xanh cả khi không có lần thử nào. Lịch: `T_RETRY(n + 1) = min(0,5 s × 2^n, 8 s)`, khoảng
@@ -591,10 +591,22 @@ khớp ADR 0015 QĐ-15).
   OOM (lần thử bắt buộc đã chạy: bộ đếm lần submit tăng 1), `n` tăng. Sau lần 6: `next_retry_at == None`. Tiến đồng hồ
   theo bước 10 ms từ 23,5 s tới 60 s (3.650 bước) ⇒ 0 khung. Cuối cùng `set_budget` ở t = 60 s ⇒ đúng một khung thử (cách
   lần trước ≥ 0,5 s, QĐ-15 (a)).
-- `retry_schedule_fixed_steps`: cùng ca, đồng hồ tiến đều 10 ms từ 0 tới 60 s (6.000 bước, không nhảy đúng hạn). Kỳ vọng
-  đúng 6 khung, mỗi khung là bước đầu tiên có `now ≥ d_k`, danh sách thời điểm như trên.
-- Đột biến (ghi trong mô tả PR): không thử lại (0 khung), thử mỗi khung, không dừng sau `N_RETRY_MAX` (khung thứ 7 ở
-  31,5 s), khoảng không gấp đôi (mọi lần cách 0,5 s) ⇒ mỗi đột biến làm danh sách thời điểm sai ⇒ đỏ.
+- `retry_schedule_fixed_steps`: cùng ca, đồng hồ tiến đều 10 ms từ 0 tới 60 s (6.000 bước, không nhảy). Kỳ vọng đúng 6
+  khung, mỗi khung là bước đầu tiên có `now ≥ d_k`, danh sách thời điểm như trên. Cả sáu hạn là bội của 10 ms, nên test
+  này (như test trên) luôn **gặp đúng hạn**: đột biến `now == deadline` thay `now >= deadline` vẫn xanh ở cả hai. Hai test
+  dưới bắt nó.
+- `retry_schedule_odd_steps`: cùng ca, bước 17 ms từ 0 tới 60 s (3.529 bước); không hạn nào là bội của 17 ms. Hạn tính từ
+  thời điểm thử thật (3.12 quy tắc 3), nên kỳ vọng đúng 6 khung ở 510; 1.513; 3.519; 7.531; 15.538; 23.545 ms (tính, mô
+  hình Python của quy tắc 3), mỗi khung là bước đầu tiên có `now ≥ d_k`, đúng một lần thử mỗi hạn. Đột biến
+  `now == deadline` (PL-33) cho 0 khung; đột biến "hạn tính từ hạn cũ" (đuổi kịp lịch, PL-34) cho 510; 1.513; 3.502;
+  7.514; 15.504; 23.511 ⇒ đỏ cả hai.
+- `retry_schedule_overdue_jump`: cùng ca. Với k = 1..6, tiến đồng hồ tới `d_k + 1 ns` (không bao giờ đúng hạn) ⇒ đúng một
+  khung, `d_{k+1} = d_k + 1 ns + T(k + 1)`. Riêng k = 3: nhảy tới `d_3 + 5 s` (quá hạn xa) ⇒ đúng **một** khung; hỏi lại
+  `due` ở cùng thời điểm, không tiến đồng hồ ⇒ sai, 0 khung thêm; `next_retry_at = d_3 + 5 s + 4 s`. Đột biến PL-33 cho 0
+  khung; PL-34 đặt hạn kế `d_3 + 4 s`, đã qua, nên sinh khung thứ hai ngay ⇒ đỏ.
+- Đột biến của lịch, đều trong bảng kit 6.5: không thử lại (0 khung, PL-29), thử mỗi khung (PL-30), không dừng sau
+  `N_RETRY_MAX` (khung thứ 7 ở 31,5 s, PL-31), khoảng không gấp đôi (mọi lần cách 0,5 s, PL-32), `now == deadline` (PL-33),
+  đuổi kịp lịch (PL-34), phần tử mới không đặt lại lịch (PL-35, 3.12) ⇒ mỗi đột biến làm danh sách thời điểm sai ⇒ đỏ.
 
 ## 5. Các bước (PR nhỏ, tuần tự)
 
@@ -614,7 +626,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
-| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, ba test lịch của 3.12 (`retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`) | I-L10 | L |
+| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, ba test lịch của 3.12 (`retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`) | I-L10 | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/layer_random.rs`, móc nội bộ ở `src/offscreen/layer_tests.rs` | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
