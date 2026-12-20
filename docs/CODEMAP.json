@@ -3057,11 +3057,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 275,
+          "line": 278,
           "methods": [
             {
               "class": "production",
-              "line": 278,
+              "line": 281,
               "name": "paint",
               "vis": "pub(super)"
             }
@@ -5496,7 +5496,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 366
+        "unit": 368
       },
       "used_by": [
         "offscreen",
@@ -11355,7 +11355,7 @@
       ]
     }
   ],
-  "src_tests": 1284,
+  "src_tests": 1286,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
