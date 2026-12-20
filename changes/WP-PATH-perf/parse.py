@@ -405,13 +405,23 @@ def busy(cpu):
 #   nhau ở mọi vòng (máy không đổi số CPU giữa lượt). Log thật: n = 27,915..27,982 (k = 28) ở mọi lượt b9.
 # Còn lại một chỗ không kiểm được: giá trị đầu (ảnh chụp start vòng đầu) của 4 cột cây bench không có mốc trước; xem
 # `LEGIT_BETTER` của test_property.py.
+# b9 fix6 (mục 3 của QC pathb9-fix5: log ghép vòng 0..3 của lượt 1 với vòng 4..7 của lượt 2 từng được nhận) thêm ô thứ
+# năm:
+# - [snap.gap] giữa hai vòng liền nhau, uptime(start vòng r + 1) − uptime(done vòng r) ≤ `ROUND_GAP_MAX` = 10 s. Giữa hai
+#   ảnh chụp đó run.sh chỉ `touch` gốc cây (gauge thêm: dừng tiến trình bận cũ, khởi tiến trình bận mới, `sleep 2`).
+#   Đo trên log thật của 9 lượt b9 (`off1`, `off2`, `off2b`, `auto1`, `gauge`, `p1`, `p2`, `pfix1`, `pfix2`; 113
+#   khoảng): ABBA và path 0,00..0,01 s (108 khoảng), gauge 2,00..2,01 s (5 khoảng); mỗi vòng dài 158,95..173,60 s. Trần
+#   10 s gấp 5 lần khoảng lớn nhất đã thấy. Ở chỗ ghép vòng r → r + 1 của một log ghép từ lượt X (vòng ≤ r) và lượt Y
+#   (vòng > r) cùng máy, cùng lần khởi động: Y chạy sau X ⇒ khoảng ≥ thời gian dựng của Y cộng r + 1 vòng của Y
+#   (> 158 s; thực tế hàng giờ) ⇒ [snap.gap]; Y chạy trước X ⇒ uptime lùi ⇒ [snap.order].
 CLK_TCK_LINUX = 100
 CPUS_TOLERANCE = Fraction(2, 100)
+ROUND_GAP_MAX = Fraction(10)
 
 
 def check_snapshots(path, snaps, clk, rounds):
-    """[snap.clk], [snap.tree], [snap.order], [snap.cpus] trên ảnh chụp của `rounds` vòng (đã có đủ start/done, uptime
-    tăng, bộ đếm không giảm trong vòng). `clk = (CLK_TCK, dòng)`. Sai ⇒ `DataError`."""
+    """[snap.clk], [snap.tree], [snap.order], [snap.gap], [snap.cpus] trên ảnh chụp của `rounds` vòng (đã có đủ
+    start/done, uptime tăng, bộ đếm không giảm trong vòng). `clk = (CLK_TCK, dòng)`. Sai ⇒ `DataError`."""
     if clk[0] != CLK_TCK_LINUX:
         raise DataError(f"{path}:{clk[1]}: CLK_TCK {clk[0]}, cần {CLK_TCK_LINUX} (USER_HZ của Linux) [snap.clk]")
     prev, cpus = None, None
@@ -421,6 +431,10 @@ def check_snapshots(path, snaps, clk, rounds):
                 b < a for a, b in zip(prev.cpu + prev.tree, start.cpu + start.tree))):
             raise DataError(f"{path}:{start.line}: vòng {r}: uptime hay bộ đếm lùi so với ảnh chụp done của vòng "
                             f"{r - 1} (dòng {prev.line}) [snap.order]")
+        if prev is not None and start.uptime - prev.uptime > ROUND_GAP_MAX:
+            raise DataError(f"{path}:{start.line}: vòng {r}: ảnh chụp start cách ảnh chụp done của vòng {r - 1} (dòng "
+                            f"{prev.line}) {num(start.uptime - prev.uptime, '.2f')} s > {ROUND_GAP_MAX} s; giữa hai vòng "
+                            f"run.sh chỉ `touch` (gauge thêm `sleep 2`), nên đây là log ghép từ hai lượt [snap.gap]")
         dbusy, dtree = busy(done.cpu) - busy(start.cpu), sum(done.tree) - sum(start.tree)
         if dtree > dbusy:
             raise DataError(f"{path}:{done.line}: vòng {r}: Δcây bench {dtree} tick > Δbusy {dbusy} tick (CPU của cây "
@@ -831,38 +845,49 @@ def report(path, rounds_wanted, rows, configs=("Off", "Auto")):
     return 0, summaries
 
 
-def run_identity(snaps):
-    """Định danh lượt đo của một log: ảnh chụp `start` đầu tiên (uptime và mọi bộ đếm `cpu`, `tree`). Hai lượt thật trên
-    cùng máy không có cùng ảnh chụp (uptime tăng); một log tách từ đầu ra đầy đủ có cùng định danh với đầu ra đó."""
-    starts = [pair["start"] for pair in snaps.values() if "start" in pair]
-    if not starts:
-        return None
-    start = min(starts, key=lambda snap: snap.line)
-    return start.uptime, tuple(start.cpu), tuple(start.tree)
+def snapshot_keys(snaps):
+    """Định danh lượt đo của một log (b9 fix6, mục 2 của QC pathb9-fix5): MỌI ảnh chụp, mỗi ảnh chụp cho hai khoá theo
+    GIÁ TRỊ đã đọc (b9 fix5: không theo chữ, nên `1000.0` = `1000.00`, `010` = `10`): `("uptime", Fraction)` và
+    `("cpu", 8 bộ đếm)`. Trả `{khoá: (vòng, start|done, dòng)}`. Hai lượt thật không chung khoá nào: uptime của một máy
+    tăng theo thời gian và hai lượt không chạy chồng nhau; 8 bộ đếm `cpu` của cả máy (idle tăng liên tục) không lặp
+    lại. Bốn cột `tree` (shell run.sh) không làm khoá riêng: ở đầu lượt chúng nhỏ và có thể trùng giữa hai lượt; trùng cả
+    bộ ba thì đã trùng uptime."""
+    keys = {}
+    for r, pair in sorted(snaps.items()):
+        for kind, snap in sorted(pair.items(), key=lambda item: item[1].line):
+            for key in (("uptime", snap.uptime), ("cpu", tuple(snap.cpu))):
+                keys.setdefault(key, (r, kind, snap.line))
+    return keys
 
 
 def distinct_runs(paths, path_mode=False, fix1=False):
     """Kết luận hai lượt cần HAI lượt đo khác nhau (b9 fix3, mục 3 của Codex pathb9-r3): từ chối hai đầu vào là cùng
-    một tệp (`os.path.samefile`), có nội dung giống hệt (SHA-256) hay cùng định danh lượt (`run_identity`). Sai ⇒
-    `DataError` [run.distinct]."""
+    một tệp (`os.path.samefile`), có nội dung giống hệt (SHA-256) hay dùng chung BẤT KỲ ảnh chụp nào (`snapshot_keys`;
+    b9 fix6: trước đó chỉ so ảnh chụp start đầu, nên sửa một trường của một ảnh chụp, hay ghép vòng của lượt này vào
+    lượt kia, thành "hai lượt"). Sai ⇒ `DataError` [run.distinct]."""
     seen = []
     for path in paths:
         with open(path, "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
         snaps = parse_path(path, SCHEMA_FIX1 if fix1 else SCHEMA)[1] if path_mode else parse(path)[3]
-        ident = run_identity(snaps)
-        for other, other_digest, other_ident in seen:
+        keys = snapshot_keys(snaps)
+        for other, other_digest, other_keys in seen:
+            shared = sorted(keys.keys() & other_keys.keys(), key=lambda k: keys[k][2])
             if os.path.samefile(path, other):
                 why = "cùng một tệp"
             elif digest == other_digest:
                 why = f"nội dung giống hệt (SHA-256 {digest[:12]}…)"
-            elif ident is not None and ident == other_ident:
-                why = f"cùng định danh lượt đo (ảnh chụp start đầu tiên: uptime {ident[0]})"
+            elif shared:
+                name, value = shared[0]
+                (r, kind, line), (r2, kind2, line2) = keys[shared[0]], other_keys[shared[0]]
+                shown = num(value, ".2f") if name == "uptime" else " ".join(map(str, value))
+                why = (f"cùng lượt đo: dùng chung {len(shared)} giá trị ảnh chụp, đầu tiên {name} {shown} (vòng {r} "
+                       f"{kind}, dòng {line}; ở {other}: vòng {r2} {kind2}, dòng {line2})")
             else:
                 continue
             raise DataError(f"{path}:1: {other} và {path} là {why}: kết luận hai lượt cần hai lượt đo khác nhau "
                             f"[run.distinct]")
-        seen.append((path, digest, ident))
+        seen.append((path, digest, keys))
 
 
 def verdict_report(paths, rounds_wanted):

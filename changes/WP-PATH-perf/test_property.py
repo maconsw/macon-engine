@@ -31,6 +31,10 @@ Ba lớp kiểm:
    độ, từng lượt. Định luật cho lớp `("meta", …)`: từ chối hay ĐÚNG kết luận gốc (metadata không vào số đo). Đọc lại
    bằng `--legacy-log` (log bỏ dòng `KIT_META`) phải cho đúng kết luận gốc với mọi dòng máy đọc mang tiền tố `LEGACY_`;
    log có `KIT_META` kèm cờ đó bị từ chối.
+5. Định danh lượt (b9 fix6, mục 2, 3, 10 của QC pathb9-fix5): mô hình coi hai lượt là một khi chúng dùng chung BẤT KỲ
+   ảnh chụp nào (cùng uptime hay cùng 8 bộ đếm cpu, so theo giá trị), và từ chối khoảng giữa hai vòng > 10 s
+   ([snap.gap]); bộ sinh có một khoảng đúng 10 s ở mỗi lượt lẻ. Biến đổi hai lượt thêm: cùng lượt khác dạng số, cùng
+   lượt đổi một ảnh chụp, log ghép từ hai lượt (`SameRunTest` chạy đủ ba loại trên mọi log gốc; đáp án [run.distinct]).
 
 Seed cố định, in ra stderr; đổi bằng biến môi trường `WP_PATH_PROP_SEED`. Số log và số biến đổi: `WP_PATH_PROP_SCALE`
 (hệ số, mặc định 1). Parser được kiểm: `WP_PATH_PARSE` (đường dẫn tệp, mặc định parse.py cùng thư mục), để chạy cùng
@@ -214,6 +218,10 @@ def abba_order(i):
 
 # --- Ảnh chụp (chung hai đường) ---------------------------------------------------------------------------------------
 
+# Trần khoảng giữa hai vòng (đăng ký b9 fix6 [snap.gap]): uptime(start r + 1) − uptime(done r) ≤ 10 s.
+GAP_MAX = Fr(10)
+
+
 def gen_snaps(rng, rounds, run_id, externals):
     """Ảnh chụp start/done của mỗi vòng cho `tải_ngoài` = externals[i] (Fraction, lõi), như máy thật: số CPU cố định,
     Σ tick tám cột = CPU · Δt · CLK, cây bench nằm trong busy, uptime không giảm qua các vòng."""
@@ -248,7 +256,10 @@ def gen_snaps(rng, rounds, run_id, externals):
         done = {"load": show(Fr(rng.randrange(0, 300), 100), 2), "up": show(up, 2), "up2": "1.00",
                 "cpu": [str(c) for c in cols], "tree": [str(t) for t in tree]}
         snaps.append((start, done))
-        up += Fr(rng.randrange(0, 300), 100)
+        gap = Fr(rng.randrange(0, 300), 100)
+        # b9 fix6: lượt lẻ có đúng một khoảng bằng trần [snap.gap] (10 s, vẫn hợp lệ); không lấy thêm số ngẫu nhiên nào,
+        # nên mọi log khác của bộ sinh giữ nguyên.
+        up += GAP_MAX if run_id % 2 == 1 and i == 0 else gap
         cols = [c + rng.randrange(0, 50) for c in cols]
     return clk, snaps
 
@@ -270,8 +281,8 @@ SNAP = re.compile(r"^== round ([0-9]+) (start|done), loadavg (\S+)[^,]*, uptime 
 
 def model_snaps(run):
     """Mô hình đọc ảnh chụp (định dạng dòng của run.sh) và kiểm: dạng dòng, loadavg ≥ 0, uptime > 0, done sau start,
-    uptime tăng, bộ đếm không giảm trong vòng; CLK_TCK = 100; giữa hai vòng không lùi; cây ≤ busy; số CPU suy ra gần
-    cùng một số nguyên ≥ 1 ở mọi vòng. Trả [(Δt, Δbusy tick, Δtree tick, Σ tick)]."""
+    uptime tăng, bộ đếm không giảm trong vòng; CLK_TCK = 100; giữa hai vòng không lùi và cách nhau ≤ 10 s; cây ≤ busy;
+    số CPU suy ra gần cùng một số nguyên ≥ 1 ở mọi vòng. Trả [(Δt, Δbusy tick, Δtree tick, Σ tick)]."""
     clk = run["clk"]
     if not re.fullmatch(r"[0-9]+", clk) or int(clk) != 100:
         raise Reject("CLK_TCK")
@@ -295,6 +306,8 @@ def model_snaps(run):
             raise Reject("counter")
         if last is not None and (u0 < last[0] or any(b < a for a, b in zip(last[1], c0 + t0))):
             raise Reject("snap.order")
+        if last is not None and u0 - last[0] > GAP_MAX:
+            raise Reject("snap.gap")
         last = (u1, c1 + t1)
         busy = lambda c: sum(c) - c[3] - c[4]  # noqa: E731
         if sum(t1) - sum(t0) > busy(c1) - busy(c0):
@@ -620,7 +633,7 @@ def expect_abba(mode, runs, rounds):
         rules += rule_rows(m)
         machine.append(("FRAME_COUNTERS_SAME", str(m["same"])))
     if mode == "--verdict":
-        if abba_identity(runs[0]) == abba_identity(runs[1]):
+        if shares_snapshot(runs[0], runs[1]):
             raise Reject("run.distinct")
         vs = [verdict_two(ms[0]["summ"][k], ms[1]["summ"][k]) for k in A_BOUND]
         machine += [("VERDICT_KEY", f"{k}={v}") for k, v in zip(A_BOUND, vs)] + [("VERDICT", worst(vs))]
@@ -631,11 +644,23 @@ def expect_abba(mode, runs, rounds):
     return {"code": code, "loads": loads, "rules": rules, "machine": sorted(machine), "gauge_bad": 0}
 
 
-def abba_identity(run):
-    """Định danh lượt của mô hình: GIÁ TRỊ đã đọc của ảnh chụp start đầu (như parser, mục chặn 1 của pathb9-fix5)."""
-    s = run["snaps"][0][0]
-    as_int = lambda t: int(t) if re.fullmatch(r"[0-9]+", t) else t  # noqa: E731
-    return dec(s["up"]), tuple(map(as_int, s["cpu"])), tuple(map(as_int, s["tree"]))
+def snapshot_values(run):
+    """Định danh lượt của mô hình (đăng ký b9 fix6): GIÁ TRỊ đã đọc của MỌI ảnh chụp, mỗi ảnh chụp hai khoá: uptime
+    (số thập phân) và 8 bộ đếm `cpu` (số nguyên). Chữ không đọc được không thành khoá (log đó bị từ chối vì lý do khác)."""
+    out = set()
+    for pair in run["snaps"]:
+        for s in pair:
+            up = dec(s["up"])
+            if up is not None:
+                out.add(("up", up))
+            if all(re.fullmatch(r"[0-9]+", t) for t in s["cpu"]):
+                out.add(("cpu", tuple(int(t) for t in s["cpu"])))
+    return out
+
+
+def shares_snapshot(a, b):
+    """Hai lượt dùng chung một ảnh chụp (cùng uptime hay cùng 8 bộ đếm cpu) ⇒ là một lượt [run.distinct]."""
+    return bool(snapshot_values(a) & snapshot_values(b))
 
 
 def expect_gauge(run, rounds):
@@ -1375,7 +1400,7 @@ def expect_path(mode, runs, rounds):
     if mode == "--path-verdict":
         if rounds != 5:
             raise Reject("run.registered_rounds")
-        if abba_identity(runs[0]) == abba_identity(runs[1]):
+        if shares_snapshot(runs[0], runs[1]):
             raise Reject("run.distinct")
     machine, loads, verdicts, code = [], [], [], 0
     for run in runs:
@@ -1573,21 +1598,84 @@ TEXT_KINDS = ["delete", "delete", "delete", "dup", "dup", "dup", "move", "move",
               "cut_last", "repeat", "foreign"]
 
 
-def two_run_mutation(rng, case):
-    """Hai đầu vào của kết luận hai lượt là CÙNG một lượt: cùng tệp, bản chép, bản chép đổi một dòng `ignore`."""
+def numeric_form(rng, run):
+    """Cùng lượt, khác dạng số (b9 fix6, mục 10 của QC pathb9-fix5): ở một số ảnh chụp (ít nhất một), uptime thêm số 0
+    ở hai đầu, cột cpu hay tree thêm số 0 đứng đầu. Giá trị không đổi. Sửa `run` tại chỗ; trả mô tả."""
+    fields = rng.sample(["up", "cpu", "tree"], rng.randrange(1, 4))
+    places = [(r, k) for r in range(len(run["snaps"])) for k in (0, 1)]
+    picked = rng.sample(places, rng.randrange(1, len(places) + 1))
+    for r, k in picked:
+        s = run["snaps"][r][k]
+        for field in fields:
+            if field == "up":
+                s["up"] = "0" + s["up"] + ("0" if "." in s["up"] else "")
+            else:
+                s[field] = ["0" * rng.randrange(1, 3) + t for t in s[field]]
+    return f"khác dạng số ({'+'.join(fields)}) ở {len(picked)} ảnh chụp"
+
+
+def one_snapshot(rng, run):
+    """Cùng lượt, MỘT ảnh chụp đổi giá trị (mục 2 của QC: sửa uptime start vòng 0 từ 1000.00 thành 1000.01): uptime
+    +0,01 s, hay một cột cpu/tree +1. Sửa `run` tại chỗ; trả mô tả."""
+    r, k = rng.randrange(len(run["snaps"])), rng.randrange(2)
+    s = run["snaps"][r][k]
+    field = rng.choice(["up", "cpu", "tree"])
+    if field == "up":
+        s["up"] = show(dec(s["up"]) + Fr(1, 100), 2)
+    else:
+        j = rng.randrange(len(s[field]))
+        s[field][j] = str(int(s[field][j]) + 1)
+    return f"một ảnh chụp đổi (vòng {r} {'start' if k == 0 else 'done'} {field})"
+
+
+def spliced(rng, first, second):
+    """Log ghép (mục 3 của QC): vòng 0..k − 1 của `first`, vòng k.. của `second` (một KIT_META, OTHERS_START của
+    `first`, OTHERS_END của `second`)."""
+    import copy
+    k = rng.randrange(1, len(first["snaps"]))
+    out = copy.deepcopy(first)
+    out["snaps"][k:] = copy.deepcopy(second["snaps"][k:])
+    out["rounds"][k:] = copy.deepcopy(second["rounds"][k:])
+    out["others"][1] = second["others"][1]
+    return k, out
+
+
+TWO_RUN_KINDS = ["same_path", "copy", "copy_edit", "numeric_form", "one_snapshot", "splice"]
+
+
+def two_run_mutation(rng, case, kind=None):
+    """Hai đầu vào của kết luận hai lượt là CÙNG một lượt (hay có chung vòng): cùng tệp, bản chép, bản chép đổi một dòng
+    `ignore`; và (b9 fix6) cùng lượt khác dạng số, cùng lượt đổi một ảnh chụp, log ghép từ hai lượt đặt cạnh một lượt
+    có chung vòng với nó. Trả `(mô tả, kết quả, chữ phải có trong stderr hay None)`."""
+    import copy
     lines = [line for line, _, _ in case.texts[0]]
-    kind = rng.choice(["same_path", "copy", "copy_edit"])
+    kind = kind or rng.choice(TWO_RUN_KINDS)
+    need = None
     if kind == "same_path":
         p = write(case.folder, "same.log", lines)
         code, out, err = run_parser([case.mode, p, p, "--rounds", str(case.rounds)])
-    else:
+    elif kind in ("copy", "copy_edit"):
         other = list(lines)
         if kind == "copy_edit":
             other[0] = other[0] + " (chép lại)"
         p1, p2 = write(case.folder, "one.log", lines), write(case.folder, "two.log", other)
         code, out, err = run_parser([case.mode, p1, p2, "--rounds", str(case.rounds)])
+    else:
+        need = "[run.distinct]"
+        if kind == "splice":
+            pick = rng.randrange(2)
+            at, mixed = spliced(rng, case.runs[0], case.runs[1])
+            pair = [mixed, case.runs[pick]] if rng.random() < 0.5 else [case.runs[pick], mixed]
+            kind = f"log ghép tại vòng {at}, cạnh lượt {pick + 1}"
+        else:
+            other = copy.deepcopy(case.runs[0])
+            kind = (numeric_form if kind == "numeric_form" else one_snapshot)(rng, other)
+            pair = [case.runs[0], other] if rng.random() < 0.5 else [other, case.runs[0]]
+        texts = [[line for line, _, _ in case.render(run)] for run in pair]
+        p1, p2 = write(case.folder, "one.log", texts[0]), write(case.folder, "two.log", texts[1])
+        code, out, err = run_parser([case.mode, p1, p2, "--rounds", str(case.rounds)])
     res = {"code": code, "out": out, "err": err, "sig": signature(code, out), "rows": rows_of(out, case.mode)}
-    return f"hai đầu vào cùng một lượt ({kind})", res
+    return f"hai đầu vào cùng một lượt ({kind})", res, need
 
 
 def path_field_targets(run):
@@ -1744,8 +1832,11 @@ def mutate_case(rng, case, tally, n_text, n_field, field_mutation, label):
         res = case.call(files)
         tally.add("văn bản", law_problem(case, law, res, nruns), f"{label} lượt {target + 1}: {descr}")
     if nruns == 2 and rng.random() < 0.3:
-        descr, res = two_run_mutation(rng, case)
-        tally.add("hai lượt", law_problem(case, "reject", res, nruns), f"{label}: {descr}")
+        descr, res, need = two_run_mutation(rng, case)
+        problem = law_problem(case, "reject", res, nruns)
+        if not problem and need and need not in res["err"]:
+            problem = f"từ chối nhưng không phải {need}: {res['err'][:200]}"
+        tally.add("hai lượt", problem, f"{label}: {descr}")
     for _ in range(n_field):
         runs = copy.deepcopy(case.runs)
         target = rng.randrange(nruns)
@@ -1947,6 +2038,53 @@ class MutationTest(unittest.TestCase):
             self.assertEqual(case.base["sig"], case.want, f"log gốc {i}")
             mutate_case(rng, case, tally, 8, 12, path_field_mutation, f"path {i}")
         self.finish(tally, "path", count(1000))
+
+
+class SameRunTest(unittest.TestCase):
+    """(2'') b9 fix6, mục 2, 3, 10 của QC pathb9-fix5: định danh lượt từng chỉ là ảnh chụp start đầu, và bộ sinh không
+    tạo hai bản của cùng một lượt, nên đột biến đưa định danh về chuỗi thô vẫn XANH. Ở đây mọi log gốc hai lượt nhận đủ
+    ba biến đổi (mỗi loại hai lần): cùng lượt khác dạng số (uptime, cpu, tree có số 0 đầu), cùng lượt đổi đúng một ảnh
+    chụp, log ghép từ hai lượt đặt cạnh một lượt có chung vòng. Đáp án: từ chối (mã 2) với [run.distinct]."""
+
+    KINDS = ("numeric_form", "one_snapshot", "splice")
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def check(self, label, make_case):
+        tally = Tally()
+        for i in range(count(15)):
+            case = make_case(i)
+            self.assertEqual(case.base["sig"], case.want, f"log gốc {label} {i}")
+            rng = random.Random(f"{SEED}:same-run:{label}:{i}")
+            for kind in self.KINDS:
+                for _ in range(2):
+                    descr, res, need = two_run_mutation(rng, case, kind)
+                    problem = law_problem(case, "reject", res, 2)
+                    if not problem and need not in res["err"]:
+                        problem = f"từ chối nhưng không phải {need}: {res['err'][:200]}"
+                    tally.add(kind, problem, f"{label} {i}: {descr}")
+        _report(f"[test_property] cùng lượt {label}: {sum(tally.n.values())} cặp {tally.n}, vi phạm "
+                f"{len(tally.problems)}")
+        self.assertEqual(tally.problems[:8], [])
+        self.assertEqual(set(tally.n), set(self.KINDS))
+
+    def test_abba(self):
+        def make(i):
+            rng = random.Random(f"{SEED}:same-run-abba:{i}")
+            rounds = rng.choice([8, 9])
+            runs = with_meta("--verdict", [gen_abba(rng, rounds, 0), gen_abba(rng, rounds, 1)], rounds, rng)
+            return Case(self.folder, "--verdict", runs, rounds, render_abba, expect_abba)
+        self.check("abba", make)
+
+    def test_path(self):
+        def make(i):
+            rng = random.Random(f"{SEED}:same-run-path:{i}")
+            runs = with_meta("--path-verdict", [gen_path(rng, 5, 0), gen_path(rng, 5, 1)], 5, rng)
+            return Case(self.folder, "--path-verdict", runs, 5, render_path, expect_path)
+        self.check("path", make)
 
 
 class SweepTest(unittest.TestCase):

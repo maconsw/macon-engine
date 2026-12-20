@@ -71,12 +71,13 @@ def run_block(label, factor, digits=6):
     return lines
 
 
-def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0, run=0):
+def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0, run=0, gap=1.0):
     """Hai dòng ảnh chụp của vòng `i` cho `tải_ngoài` = `external` (lõi): Δbusy = (external + bench) · Δt,
-    Δcây = bench · Δt, tính bằng tick (CLK_TCK = 100). Bộ đếm cộng dồn theo vòng. `run`: số thứ tự lượt giả; mỗi lượt
-    bắt đầu ở uptime khác (hai lượt thật không bao giờ có cùng ảnh chụp, b9 fix3)."""
-    t0 = 1000.0 + run * 1_000_000.0 + i * 1000.0
-    busy0, tree0, idle0 = 10_000 + i * 1_000_000, 500 + i * 500_000, 50_000 + i * 2_000_000
+    Δcây = bench · Δt, tính bằng tick (CLK_TCK = 100). Bộ đếm cộng dồn theo vòng; giữa hai vòng `gap` giây ([snap.gap],
+    b9 fix6: log thật 0,00..2,01 s). `run`: số thứ tự lượt giả; mỗi lượt có uptime và bộ đếm `cpu` khác (hai lượt thật
+    không bao giờ có chung ảnh chụp nào, b9 fix3, fix6)."""
+    t0 = 1000.0 + run * 1_000_000.0 + i * (seconds + gap)
+    busy0, tree0, idle0 = 10_000 + i * 1_000_000, 500 + i * 500_000, 50_000 + run * 1_000 + i * 2_000_000
     dbusy = round((external + bench_cores) * seconds * CLK)
     dtree = round(bench_cores * seconds * CLK)
     # Máy giả có 28 CPU như home1: Σ tick tám cột của vòng = 28 · Δt · CLK_TCK [snap.cpus].
@@ -103,7 +104,7 @@ def meta_line(mode="abba", config="Off", rounds=24, over=None):
 
 
 def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None, clk=True, others=(0, 0), digits=6,
-              run=0, config="Off", meta=True):
+              run=0, config="Off", meta=True, gap=1.0):
     """Log giả của run.sh. `factor(vòng, nhãn, lần)` (mặc định 1), `external(vòng)` (mặc định 0,1), `loadavg(vòng)`
     (mặc định 0,5), `spinners(vòng)` (chỉ log gauge), `others` = (OTHERS_START, OTHERS_END) (b9 fix2: run.sh ghi hai dòng
     này vào log bench; `None` ⇒ không ghi dòng đó), `run`: số thứ tự lượt (uptime khác nhau giữa các lượt). Dòng đầu
@@ -123,7 +124,7 @@ def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None
         count = {"A": 0, "B": 0, "A2": 0}
         if spinners:
             lines.append(f"== round {i} spinners {spinners(i)}")
-        start, done = snap_lines(i, external(i), loadavg(i), run=run)
+        start, done = snap_lines(i, external(i), loadavg(i), run=run, gap=gap)
         lines.append(start)
         for w in seq:
             count[w] += 1
@@ -497,17 +498,138 @@ class DistinctRunsTest(unittest.TestCase):
     def test_path_needs_two_runs(self):
         self.check("--path-verdict", PathLog().lines(), PathLog(run=1).lines(), 5)
 
-    def test_identity_uses_parsed_snapshots(self):
-        for name, lines, parser, index in (
-            ("abba", log_lines(8), parse.parse, 3),
-            ("path", PathLog().lines(), parse.parse_path, 1),
-        ):
-            with self.subTest(mode=name):
-                path = write(self.folder, name + ".log", lines)
-                snaps = parser(path)[index]
-                start = snaps[0]["start"]
-                self.assertEqual(parse.run_identity(snaps),
-                                 (start.uptime, tuple(start.cpu), tuple(start.tree)))
+    # Hai chế độ hai lượt: (cờ, log lượt 1, log lượt 2, cờ một lượt, số vòng).
+    def modes(self):
+        return (("--verdict", log_lines(8, factor=pattern(1.0, 1.0)), log_lines(8, factor=pattern(1.0, 1.0), run=1),
+                 [], 8),
+                ("--path-verdict", PathLog().lines(), PathLog(run=1).lines(), ["--path"], 5))
+
+    def valid_alone(self, one, lines, rounds):
+        code, out, err = call(one + [write(self.folder, "alone.log", lines), "--rounds", str(rounds)])
+        self.assertEqual(code, 0, out + err)
+
+    def same_run(self, mode, a, b, rounds):
+        code, out, err = call([mode, write(self.folder, "a.log", a), write(self.folder, "b.log", b),
+                               "--rounds", str(rounds)])
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("[run.distinct]", err)
+        self.assertNotRegex(out, r"(?m)^(PATH_)?VERDICT")
+
+    def test_one_changed_snapshot_is_still_the_same_run(self):
+        # b9 fix6, mục 2 của QC pathb9-fix5: định danh từng chỉ là ảnh chụp start đầu; sửa uptime start vòng 0 từ
+        # `1000.00` thành `1000.01` (15/16 ảnh chụp còn lại trùng) ⇒ `VERDICT=ĐẠT`, mã 0. Nay mọi ảnh chụp được so.
+        edits = (("== round 0 start", lambda u, c, t: (u + 0.01, c, t)),
+                 ("== round 1 done", lambda u, c, t: (u + 0.01, c, t)),
+                 ("== round 2 done", lambda u, c, t: (u, c[:3] + [c[3] + 1] + c[4:], t)),
+                 ("== round 3 start", lambda u, c, t: (u, c, t[:2] + [t[2] - 1, t[3]])))
+        for mode, a, _, one, rounds in self.modes():
+            for head, fn in edits:
+                with self.subTest(mode=mode, edit=head):
+                    changed = edit_snap(list(a), head, fn)
+                    self.assertNotEqual(changed, a)
+                    self.valid_alone(one, changed, rounds)
+                    self.same_run(mode, a, changed, rounds)
+
+    def test_numeric_forms_of_every_snapshot_are_the_same_run(self):
+        # Mục 10 của QC: cùng lượt viết số khác dạng ở MỌI ảnh chụp (uptime có số 0 ở hai đầu; cpu, tree có số 0 đứng
+        # đầu) là cùng giá trị ⇒ cùng lượt.
+        def reform(line):
+            m = re.match(r"^(== round [0-9]+ (?:start|done), loadavg [^,]*, uptime )(\S+)( [^,]*, cpu )([0-9 ]+)"
+                         r"(, tree )([0-9 ]+)$", line)
+            if not m:
+                return line
+            zeros = lambda s: " ".join("00" + x for x in s.split())  # noqa: E731
+            return f"{m.group(1)}0{m.group(2)}0{m.group(3)}{zeros(m.group(4))}{m.group(5)}{zeros(m.group(6))}"
+
+        for mode, a, _, one, rounds in self.modes():
+            with self.subTest(mode=mode):
+                changed = [reform(line) for line in a]
+                self.assertEqual(sum(x != y for x, y in zip(a, changed)), 2 * rounds)
+                self.valid_alone(one, changed, rounds)
+                self.same_run(mode, a, changed, rounds)
+
+    def test_identity_compares_values_not_text(self):
+        # Kiểm hành vi (không chép biểu thức của mã): chỉ cột `tree` khác ở mọi ảnh chụp ⇒ vẫn cùng lượt (cùng uptime,
+        # cùng bộ đếm cpu); uptime VÀ cpu khác ở mọi ảnh chụp ⇒ hai lượt (đối chứng, mã 0).
+        for mode, a, _, one, rounds in self.modes():
+            heads = [f"== round {r} {kind}" for r in range(rounds) for kind in ("start", "done")]
+            tree_only, shifted = list(a), list(a)
+            for head in heads:
+                edit_snap(tree_only, head, lambda u, c, t: (u, c, [t[0] + 1] + t[1:]))
+                edit_snap(shifted, head, lambda u, c, t: (u + 0.01, [c[0] + 1] + c[1:], t))
+            with self.subTest(mode=mode, change="tree"):
+                self.valid_alone(one, tree_only, rounds)
+                self.same_run(mode, a, tree_only, rounds)
+            with self.subTest(mode=mode, change="uptime và cpu"):
+                code, out, err = call([mode, write(self.folder, "a.log", a), write(self.folder, "s.log", shifted),
+                                       "--rounds", str(rounds)])
+                self.assertEqual(code, 0, out + err)
+
+
+def splice(first, second, at):
+    """Log ghép: phần đầu của `first` tới hết vòng `at` − 1, rồi phần của `second` từ vòng `at` tới cuối (QC pathb9-fix5,
+    mục 3: một dòng KIT_META, OTHERS_START của lượt 1, OTHERS_END của lượt 2)."""
+    def cut(lines):
+        return next(k for k, line in enumerate(lines) if re.match(rf"^== round {at} (start|spinners)", line))
+    return first[:cut(first)] + second[cut(second):]
+
+
+class SpliceTest(unittest.TestCase):
+    """b9 fix6, mục 3 của QC pathb9-fix5: log ghép vòng 0..3 của lượt 1 với vòng 4..7 của lượt 2 qua `--rows` (mã 0) và
+    `--verdict ghép lượt2` (`VERDICT=ĐẠT`). Nay: [snap.gap] (khoảng giữa hai vòng ≤ 10 s) cho log ghép, [run.distinct]
+    cho kết luận hai lượt có chung ảnh chụp."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def call_on(self, args, *logs):
+        return call(args[:1] + [write(self.folder, f"s{k}.log", lines) for k, lines in enumerate(logs)] + args[1:])
+
+    def test_spliced_log_is_rejected(self):
+        for label, one, x, y, rounds, at in (
+                ("abba", [], log_lines(8, factor=pattern(1.0, 1.0)), log_lines(8, factor=pattern(1.0, 1.0), run=1), 8, 4),
+                ("path", ["--path"], PathLog().lines(), PathLog(run=1).lines(), 5, 3)):
+            with self.subTest(mode=label, order="lượt 1 rồi lượt 2"):
+                code, out, err = call(one + [write(self.folder, "g.log", splice(x, y, at)), "--rounds", str(rounds)])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(f"vòng {at}: ảnh chụp start cách ảnh chụp done của vòng {at - 1}", err)
+                self.assertIn("[snap.gap]", err)
+            with self.subTest(mode=label, order="lượt 2 rồi lượt 1"):
+                code, out, err = call(one + [write(self.folder, "g.log", splice(y, x, at)), "--rounds", str(rounds)])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("[snap.order]", err)
+        # Kết luận hai lượt: log ghép với lượt có chung vòng ⇒ không bao giờ là hai lượt.
+        for mode, x, y, rounds, at in (
+                ("--verdict", log_lines(8, factor=pattern(1.0, 1.0)), log_lines(8, factor=pattern(1.0, 1.0), run=1), 8, 4),
+                ("--path-verdict", PathLog().lines(), PathLog(run=1).lines(), 5, 3)):
+            with self.subTest(mode=mode):
+                code, out, err = call([mode, write(self.folder, "g.log", splice(x, y, at)),
+                                       write(self.folder, "y.log", y), "--rounds", str(rounds)])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("[run.distinct]", err)
+                self.assertNotRegex(out, r"(?m)^(PATH_)?VERDICT")
+
+    def test_round_gap_ceiling(self):
+        # Trần 10 s (log thật: 0,00..0,01 s ABBA/path, 2,00..2,01 s gauge): 10,00 s và khoảng của gauge qua, 10,01 s
+        # bị từ chối; cùng luật ở ABBA và path (cùng ảnh chụp trên log path hợp lệ).
+        for gap, ok in ((0.0, True), (2.01, True), (10.0, True), (10.01, False), (600.0, False)):
+            lines = log_lines(3, gap=gap)
+            for label, args in (("abba", [write(self.folder, "b.log", lines)]),
+                                ("path", ["--path", write(self.folder, "p.log", SnapshotRuleTest.path_variant(lines))])):
+                with self.subTest(gap=gap, mode=label):
+                    code, out, err = call(args + ["--rounds", "3"])
+                    if ok:
+                        self.assertEqual(code, 0, out + err)
+                    else:
+                        self.assertEqual(code, 2, out + err)
+                        self.assertIn("[snap.gap]", err)
+        # gauge thật: `sleep 2` giữa hai vòng.
+        g = log_lines(6, spinners=lambda i: GaugeTest.K[i], gap=2.01)
+        code, out, err = call(["--gauge", write(self.folder, "g.log", g), "--rounds", "6"])
+        self.assertIn(code, (0, 1), out + err)
+        self.assertNotIn("[snap.gap]", err)
 
 
 class AsciiDigitsTest(unittest.TestCase):
@@ -724,7 +846,8 @@ class DataErrorTest(unittest.TestCase):
     def test_uptime_must_grow(self):
         lines = log_lines(2)
         k = next(k for k, line in enumerate(lines) if line.startswith("== round 1 done"))
-        lines[k] = re.sub(r"uptime \S+", "uptime 2000.00", lines[k])
+        start = next(line for line in lines if line.startswith("== round 1 start"))
+        lines[k] = re.sub(r"uptime \S+", re.search(r"uptime \S+", start).group(0), lines[k])
         self.bad(lines, f":{k + 1}: vòng 1: uptime không tăng")
 
     def test_counters_must_not_go_down(self):
@@ -872,7 +995,7 @@ class SnapshotRuleTest(unittest.TestCase):
     def test_counters_and_uptime_never_go_back_between_rounds(self):
         # Đột biến tìm ra: cột cây bench của ảnh chụp start đặt về 0 ⇒ Δcây lớn hơn ⇒ tải_ngoài nhỏ hơn.
         self.bad(edit_snap(log_lines(3), "== round 1 start", lambda u, c, t: (u, c, [0, 0, 0, 0])), "snap.order")
-        self.bad(edit_snap(log_lines(3), "== round 2 start", lambda u, c, t: (u - 1500, c, t)), "snap.order")
+        self.bad(edit_snap(log_lines(3), "== round 2 start", lambda u, c, t: (u - 150, c, t)), "snap.order")
 
     def test_cpu_count_is_the_same_every_round(self):
         # uptime của start lùi xa ⇒ Δt lớn ⇒ tải_ngoài nhỏ; số CPU suy ra của vòng đó lệch.
