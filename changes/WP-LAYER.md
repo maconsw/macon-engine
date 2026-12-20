@@ -1757,6 +1757,9 @@ cảnh thiết kế trong suốt ([19, 41, 146, 128], [19, 41, 146, 128]) lý t�
 lồng 2 tầng: trong 4942 / 5000; ngoài 1 mã: 58 ; ngoài 2+: 0
 ```
 
+Ba dòng "cảnh thiết kế" chỉ là pixel chồng của golden opacity. Nguồn kiểm G-L3 cho golden là A.10 (3) (đủ mọi loại pixel,
+`assert`; layerplan-fix5).
+
 ### A.6 Phản ví dụ r3 và tìm kiếm đối nghịch của fix3 (số đo ĐO-L3, 6.1)
 
 `PYTHONIOENCODING=utf-8 python gl3a.py`, Python 3.10, seed 20261221, khoảng 2 phút. Hàm như A.1 (`EPS = 0,4`). Tìm kiếm
@@ -1834,7 +1837,8 @@ Tìm kiếm ngẫu nhiên không gặp lại khoảng cách 2 ở `k = 20` (ph�
 nằm đúng trong vùng bị ép). fix3 coi kết quả này là bằng chứng cho miền `k ≤ 3`: **sai** (layerplan-fix4, review r4).
 Bộ sinh ở trên hiếm khi cho cùng lúc màu nội dung gần 0, alpha gần 1 với phần lẻ bị ép, `o` sát 1 (khác 1) và nền sáng,
 tức đúng chỗ độ dốc 12,92 của nhánh tuyến tính sRGB khuếch đại sai số alpha; A.10 có phản ví dụ `k = 1` kiểm chính xác.
-Khối này giữ lại làm số đo (ĐO-L3), không làm bằng chứng cho cổng nào.
+Khối này giữ lại làm số đo (ĐO-L3), không làm bằng chứng cho cổng nào. Mô hình lịch sử: chạy với `EPS = 0,4` cố định
+(`EPS_Q_HIST`, 6.1) kể cả khi b1 hiệu chỉnh `EPS_Q` khác; số ở đây không chạy lại khi `EPS_Q` đổi (layerplan-fix5).
 
 ### A.7 Bảng D-L: vét cạn và so với cài đặt thủ tục (3.4)
 
@@ -1985,13 +1989,18 @@ lệch với văn xuôi r2 nguyên văn (dòng, văn xuôi cũ, bảng): số ca
 
 ### A.8 Bảng R-L: chuỗi sự kiện ngẫu nhiên và các ca cố định (3.12)
 
-`PYTHONIOENCODING=utf-8 python retry.py`, Python 3.10, seed 20261220, khoảng 1 phút (chạy lại ở layerplan-fix4).
+`PYTHONIOENCODING=utf-8 python retry.py`, Python 3.10, seed 20261220, khoảng 1 phút (chạy lại ở layerplan-fix5).
 `do_plan`/`do_result` là bảng R-L (mỗi bước khẳng định đúng một dòng khớp); `Prose` là cài đặt thứ hai viết theo văn
 xuôi r2 có sửa tối thiểu, so trạng thái sau mỗi sự kiện; `Old` là văn xuôi r2 nguyên văn. `run_seq` kiểm bất biến 1–6 sau **mọi** sự kiện (khung, E1, E2, E4;
 E3 nằm trong khung) và đặt lại bộ đếm theo đợt ở K1 và E4 (layerplan-fix4: bản fix3 `continue` trước khối `assert` ở E1,
 E2, mất device, chỉ kiểm sau khung, không đặt lại bộ đếm đợt khi mất device, và không kiểm vế P2 của bất biến 5; chú
 thích E3/E4 trong mã bị đảo so với bảng). Phần cuối in thời điểm cho các test của 3.12 và I-L10; `drive` là vòng lặp
-chỉ sinh khung ở hạn `wake()` hoặc khi được xin (E1, khung của ứng dụng), không có khung thường:
+chỉ sinh khung ở hạn `wake()` hoặc khi được xin (E1, khung của ứng dụng), không có khung thường.
+layerplan-fix5 (review r5): bất biến 4 (hai lần thử cách nhau ≥ 0,5 s) là `assert` sau mỗi lần thử, không còn chỉ đếm
+rồi in; bộ đếm theo đợt được kiểm (`ep_ok`, bất biến 5 và 6) **trước** khi xoá ở K1 và E4 (`end_ep`), số đợt đóng in ra;
+dòng tổng kết chỉ in sau mọi `assert`; mọi ca cố định `assert` giá trị mong đợi trước khi in; thêm hai ca đợt đóng bằng
+P1/P2 thành công đúng ở lần thử cuối của pha (`episode_ends`, ảnh chụp bộ đợt lúc kiểm). Số của chuỗi ngẫu nhiên không
+đổi so với fix4:
 
 ```python
 import random
@@ -2083,13 +2092,19 @@ class Old:
         if due:
             self.n += 1; self.d = t + T(self.n + 1) if self.n < N else None; return
         if gen: self.d = t + TMIN if self.d is None else max(self.d, t + TMIN)
+def ep_ok(ep):                                    # bất biến 5 trên bộ đếm của một đợt
+    return ep["res"] <= SEEN_MAX and ep["dl"] <= (N + 1) * ep["res"] + N and ep["p2"] <= ep["gch"]
 def run_seq(rng, L):
     s, p, o, g, t = fresh(), Prose(), Old(), 0, 0
-    stats = dict(att=0, dl=0, gen=0, resets=0, gch=0, viol=0, old_out=0, maxseen=0, old_seen=0,
-                 checks=0, ev_e1=0, ev_e2=0, ev_e3=0, ev_e4=0, frames=0)
+    stats = dict(att=0, dl=0, gen=0, resets=0, gch=0, old_out=0, maxseen=0, old_seen=0,
+                 checks=0, ep_end=0, ev_e1=0, ev_e2=0, ev_e3=0, ev_e4=0, frames=0)
     last_att, ids_pool, t_frame = None, rng.choice([4, 8, 80]), None
     ep = dict(dl=0, res=0, p2=0, gch=0)          # bộ đếm theo đợt (bất biến 5): đặt lại ở K1 và E4
     moving = rng.random() < 0.3
+    def end_ep():                                 # đợt kết thúc (K1, E4): kiểm bộ đếm của đợt TRƯỚC khi xoá (fix5)
+        assert ep_ok(ep), ep
+        stats["ep_end"] += 1
+        for k in ep: ep[k] = 0
     def check():                                  # bất biến 1-5, chạy sau MỌI sự kiện (6: assert trong do_plan/do_result)
         stats["checks"] += 1
         assert s["n"] <= N and (s["d"] is None or s["n"] < N), s
@@ -2097,8 +2112,7 @@ def run_seq(rng, L):
         assert s["seen"] or (s["n"] == 0 and s["d"] is None), s
         assert s["d"] is None or t_frame is None or s["d"] > t_frame, (s, t_frame)
         assert s["d"] is None or s["last"] is None or s["d"] >= s["last"] + TMIN, s
-        assert ep["res"] <= SEEN_MAX and ep["dl"] <= (N + 1) * ep["res"] + N, ep
-        assert ep["p2"] <= ep["gch"], ep
+        assert ep_ok(ep), ep
         assert state_of(p) == tup(s), (state_of(p), tup(s))
     for step in range(L):
         r = rng.random()
@@ -2108,7 +2122,7 @@ def run_seq(rng, L):
             check(); continue
         if r < 0.06:                                                           # E4 mất device
             s = dict(fresh(g), last=s["last"]); p.lost(g); o.__init__(); o.gs = g
-            for k in ep: ep[k] = 0
+            end_ep()
             stats["ev_e4"] += 1; check(); continue
         w = wake(s, g)
         jump = rng.random()
@@ -2122,7 +2136,7 @@ def run_seq(rng, L):
             stats["att"] += 1; stats["dl" if kind == "hạn" else "gen"] += 1
             if kind == "hạn": ep["dl"] += 1
             else: ep["p2"] += 1
-            if last_att is not None and t - last_att < TMIN: stats["viol"] += 1
+            assert last_att is None or t - last_att >= TMIN, (t, last_att)   # bất biến 4 (fix5: assert)
             last_att = t
         q = rng.random()
         if q < 0.08: Rn = None; stats["ev_e3"] += 1                         # E3 khung không có kết quả
@@ -2132,8 +2146,7 @@ def run_seq(rng, L):
         Rv = s2["R"] if Rn is None else Rn
         s3, krow = do_result(s2, t, g, kind, Rv)
         if krow == "K2": stats["resets"] += 1; ep["res"] += 1
-        if krow == "K1":
-            for k in ep: ep[k] = 0
+        if krow == "K1": end_ep()                 # khung vừa đóng đợt đã cộng vào ep: kiểm rồi mới xoá
         s, t_frame = s3, t
         stats["maxseen"] = max(stats["maxseen"], len(s["seen"]))
         p.frame(t, g, None if Rn is None else set(Rn))
@@ -2148,9 +2161,12 @@ rng = random.Random(20261220); S = 100000; agg = {}
 for i in range(S):
     st = run_seq(rng, rng.randint(20, 80))
     for k, v in st.items(): agg[k] = max(agg.get(k, 0), v) if k in ("maxseen", "old_seen") else agg.get(k, 0) + v
+# Tới đây mọi assert của 100.000 chuỗi đã chạy (bất biến 1-6, bất biến 4 ở mỗi lần thử, bất biến 5 trước mỗi lần xoá
+# bộ đếm đợt, lệch cài đặt thứ hai); chỉ in kết luận sau đó.
+assert agg["maxseen"] <= SEEN_MAX and agg["ep_end"] > 0
 print("chuỗi", S, "; khung", agg["frames"], "; E1", agg["ev_e1"], "E2", agg["ev_e2"], "E3", agg["ev_e3"], "E4", agg["ev_e4"],
-      "; lần kiểm bất biến", agg["checks"], "; vi phạm bất biến 1-6: 0 (assert)")
-print("tổng lần thử", agg["att"], "(hạn", agg["dl"], ", (a)", agg["gen"], "); vi phạm khoảng 0,5 s:", agg["viol"],
+      "; lần kiểm bất biến", agg["checks"], "; đợt đóng (kiểm trước khi xoá)", agg["ep_end"], "; vi phạm bất biến 1-6: 0 (assert)")
+print("tổng lần thử", agg["att"], "(hạn", agg["dl"], ", (a)", agg["gen"], "); khoảng 0,5 s giữa hai lần thử: assert",
       "; |seen| lớn nhất", agg["maxseen"], "; lệch cài đặt thứ hai: 0 (assert)")
 print("văn xuôi r2 nguyên văn: số bước có trạng thái ngoài bảng (n > 6 hoặc n = 6 có hạn):", agg["old_out"],
       "; |seen| lớn nhất", agg["old_seen"])
@@ -2175,29 +2191,35 @@ def jump_hits(R=lambda t: A):
     while s["d"] is not None:
         t = s["d"]; s2, kind, _ = do_plan(s, t, g); out.append(t); s, _ = do_result(s2, t, g, kind, frozenset(R(t)))
     return out, s
-print("nhảy đúng hạn:", jump_hits()[0])
+HITS = [500, 1500, 3500, 7500, 15500, 23500]
+assert jump_hits()[0] == HITS; print("nhảy đúng hạn:", jump_hits()[0])
+EXP = {10: HITS, 16: [512, 1520, 3520, 7520, 15520, 23520], 17: [510, 1513, 3519, 7531, 15538, 23545]}
 for dt in (10, 16, 17):
     out, _ = scenario([("f", t, A) for t in range(0, 60001, dt)])
-    print("bước", dt, "ms:", [t for t, _ in out])
+    assert [t for t, _ in out] == EXP[dt]; print("bước", dt, "ms:", [t for t, _ in out])
 # Sau khi hết lượt: set_budget ở 60.000 và 60.200, khung mỗi 10 ms tới 120.000
 ev = [("f", t, A) for t in range(0, 60000, 10)] + [("budget", 0, None), ("f", 60000, A)] + \
      [("f", t, A) for t in range(60010, 60200, 10)] + [("budget", 0, None)] + [("f", t, A) for t in range(60200, 120001, 10)]
 out, s = scenario(ev)
+assert out == [(t, "hạn") for t in HITS] + [(60000, "gen"), (60500, "gen")] and (s["n"], s["d"]) == (6, None)
 print("sau khi hết lượt + set_budget 60.000, 60.200:", out, "; n", s["n"], "d", s["d"])
 # Lớp di chuyển (danh tính 0 không đổi), khung 16 ms
 out, s = scenario([("f", t, A) for t in range(0, 60001, 16)])
+assert [t for t, _ in out] == EXP[16] and len(s["seen"]) == 1
 print("lớp di chuyển 16 ms:", [t for t, _ in out], "; |seen|", len(s["seen"]))
 # seen bị chặn: khung k có tập {0..k}, 16 ms, 60 s
 out, s = scenario([("f", 16 * k, set(range(k + 1))) for k in range(3751)])
 ts = [t for t, _ in out]
+assert ts == [512, 1024, 2032, 4032, 8032, 16032, 24032] and len(s["seen"]) == 64
 print("seen chặn: số lần thử", len(ts), "đầu", ts[:4], "cuối", ts[-3:], "; |seen|", len(s["seen"]),
       "; khoảng nhỏ nhất", min(b - a for a, b in zip(ts, ts[1:])))
 # Ba test lịch có sẵn
 B = {1}
 out, _ = scenario([("f", 0, A), ("f", 500, A), ("f", 1200, A | B), ("f", 1500, B), ("f", 2500, set())])
-print("two_elements_staggered:", [t for t, _ in out])
+assert [t for t, _ in out] == [500, 1500, 2500]; print("two_elements_staggered:", [t for t, _ in out])
 ev = [("f", 0, A)] + [("f", t, A) for t in (500, 1500, 3500, 7500, 15500, 23500)] + [("f", 30000, A | B), ("f", 30500, A | B), ("f", 31000, A | B)]
 out, s = scenario(ev)
+assert [t for t, _ in out] == HITS + [30500] and s["d"] == 31500
 print("new_element_after_stop:", [t for t, _ in out], "d", s["d"])
 s, g, out, cur = fresh(), 0, [], A
 s, _ = do_result(do_plan(s, 0, g)[0], 0, g, "thường", frozenset(A))
@@ -2206,9 +2228,10 @@ while s["d"] is not None and s["d"] <= 120000:
     t = s["d"]; s2, kind, _ = do_plan(s, t, g); out.append(t)
     cur = (A | B) if flip else A; flip = not flip
     s, _ = do_result(s2, t, g, kind, frozenset(cur))
-print("oscillating_set_bounded:", out)
+assert out == [500, 1000, 2000, 4000, 8000, 16000, 24000]; print("oscillating_set_bounded:", out)
 # Khung không có kết quả (validation) ở lần thử thứ 2
 out, s = scenario([("f", 0, A), ("f", 500, A), ("f", 1500, None), ("f", 1516, A), ("f", 3500, A)])
+assert out == [(500, "hạn"), (1500, "hạn"), (3500, "hạn")] and (s["n"], s["d"]) == (3, 7500)
 print("validation ở lần thử:", out, "; n", s["n"], "d", s["d"])
 # Vòng lặp chỉ sinh khung từ hạn đánh thức (`wake`) hoặc khi được xin (E1, khung của ứng dụng): không có khung thường.
 def drive(app, budgets, t_end, wake_fn=wake):
@@ -2227,16 +2250,42 @@ def drive(app, budgets, t_end, wake_fn=wake):
     return frames, att, s
 def wake_no_tmin(s, g): return s["d"]                     # đột biến PL-55: hạn đánh thức bỏ vế last + T_MIN
 fr, at, s = drive({0: A}, [60000, 60200], 120000)
+assert fr == [0] + HITS + [60000, 60200, 60500] and [t for t, r in at if r == "P2"] == [60000, 60500]
 print("chỉ khung từ wake: khung", fr, "; lần thử", at, "; n", s["n"], "d", s["d"])
 fr, at, s = drive({0: A}, [60000, 60200], 120000, wake_no_tmin)
+assert 60500 not in fr and [t for t, _ in at][-1] == 60000
 print("đột biến PL-55: khung", fr, "; lần thử", [t for t, _ in at])
+# Bất biến 5 kiểm bộ đếm của đợt TRƯỚC khi xoá (fix5): đợt đóng bằng lần thử THÀNH CÔNG (K1) vẫn tính lần thử đó.
+def episode_ends(events):
+    s, g, ep, ends = fresh(), 0, dict(dl=0, res=0, p2=0, gch=0), []
+    for ev in events:
+        if ev[0] == "budget":
+            g += 1
+            if s["seen"]: ep["gch"] += 1
+            continue
+        _, t, Rn = ev
+        s2, kind, row = do_plan(s, t, g)
+        if row == "P1": ep["dl"] += 1
+        elif row == "P2": ep["p2"] += 1
+        s, krow = do_result(s2, t, g, kind, frozenset(Rn))
+        if krow == "K2": ep["res"] += 1
+        if krow == "K1": ends.append((t, row, dict(ep))); ep = dict.fromkeys(ep, 0)
+    return ends
+p1_last = [("f", 0, A)] + [("f", t, A) for t in HITS[:-1]] + [("f", 23500, set())]
+p2_last = [("f", 0, A)] + [("f", t, A) for t in HITS] + [("budget", 0, None), ("f", 60000, set())]
+for name, evs, exp in (("P1", p1_last, (23500, "P1", dict(dl=6, res=1, p2=0, gch=0))),
+                       ("P2", p2_last, (60000, "P2", dict(dl=6, res=1, p2=1, gch=1)))):
+    ends = episode_ends(evs)
+    assert ends == [exp], ends
+    assert ep_ok(ends[0][2])          # bộ đếm lúc kiểm GỒM lần thử thành công cuối (thứ tự fix4 kiểm toàn 0)
+    print("đợt đóng bằng", name, "thành công ở", ends[0][0], ": bộ đếm đợt lúc kiểm", ends[0][2])
 ```
 
 Kết quả:
 
 ```
-chuỗi 100000 ; khung 4225638 ; E1 249885 E2 469344 E3 337466 E4 49604 ; lần kiểm bất biến 4994471 ; vi phạm bất biến 1-6: 0 (assert)
-tổng lần thử 1247927 (hạn 1171321 , (a) 76606 ); vi phạm khoảng 0,5 s: 0 ; |seen| lớn nhất 64 ; lệch cài đặt thứ hai: 0 (assert)
+chuỗi 100000 ; khung 4225638 ; E1 249885 E2 469344 E3 337466 E4 49604 ; lần kiểm bất biến 4994471 ; đợt đóng (kiểm trước khi xoá) 1069155 ; vi phạm bất biến 1-6: 0 (assert)
+tổng lần thử 1247927 (hạn 1171321 , (a) 76606 ); khoảng 0,5 s giữa hai lần thử: assert ; |seen| lớn nhất 64 ; lệch cài đặt thứ hai: 0 (assert)
 văn xuôi r2 nguyên văn: số bước có trạng thái ngoài bảng (n > 6 hoặc n = 6 có hạn): 1592 ; |seen| lớn nhất 280
 nhảy đúng hạn: [500, 1500, 3500, 7500, 15500, 23500]
 bước 10 ms: [500, 1500, 3500, 7500, 15500, 23500]
@@ -2251,6 +2300,8 @@ oscillating_set_bounded: [500, 1000, 2000, 4000, 8000, 16000, 24000]
 validation ở lần thử: [(500, 'hạn'), (1500, 'hạn'), (3500, 'hạn')] ; n 3 d 7500
 chỉ khung từ wake: khung [0, 500, 1500, 3500, 7500, 15500, 23500, 60000, 60200, 60500] ; lần thử [(500, 'P1'), (1500, 'P1'), (3500, 'P1'), (7500, 'P1'), (15500, 'P1'), (23500, 'P1'), (60000, 'P2'), (60500, 'P2')] ; n 6 d None
 đột biến PL-55: khung [0, 500, 1500, 3500, 7500, 15500, 23500, 60000, 60200] ; lần thử [500, 1500, 3500, 7500, 15500, 23500, 60000]
+đợt đóng bằng P1 thành công ở 23500 : bộ đếm đợt lúc kiểm {'dl': 6, 'res': 1, 'p2': 0, 'gch': 0}
+đợt đóng bằng P2 thành công ở 60000 : bộ đếm đợt lúc kiểm {'dl': 6, 'res': 1, 'p2': 1, 'gch': 1}
 ```
 
 ### A.9 Pixel của golden `layer_shape_*` (6.2)
@@ -2282,7 +2333,11 @@ Kết quả:
 0 hoặc 255 (`dec(0) = 0`, `dec(1) = 1` chính xác), nên cả phép tính là hữu tỉ; rồi chạy lại cùng ca qua mô hình `float`
 nguyên văn của A.1 để chắc rằng test b1 (`f64`) thấy cùng kết quả. Phần (2) là số đo (không cổng): tìm kiếm đối nghịch
 quanh cơ chế của 6.1 (alpha gần 1 với phần lẻ bị ép, màu gần 0, `o` sát 1, nền sáng). Phần (3) kiểm G-L3 trên mọi pixel
-golden ngoài dải mặt nạ:
+golden ngoài dải mặt nạ.
+layerplan-fix5 (review r5) thêm: (1b) ca `k = 50` suy ra chính xác bằng `Fraction` (kênh alpha tuyến tính, hữu tỉ) và
+chạy lại qua mô hình `float`; (1c) ba ca hồi quy với `ε_q = 0,4` và `0,42`: khoảng của cả ba đổi khi `ε_q` tăng, nên
+các test hồi quy ghim `EPS_Q_HIST = 0,4` (6.1); (3) viết lại: liệt kê đủ 34 loại pixel của ba họ golden (opacity 3 nền
+× 5 loại, lồng 5 + 4 ô phải, hình 10), mỗi loại `assert lý tưởng == lo == hi`, thay cho bản fix4 chỉ in một phần:
 
 ```python
 import random, math, itertools
@@ -2338,6 +2393,26 @@ af=254.91/255; of=1-0.035/255
 print("float A.1: khoảng",interval([(0,0,0,af)],of,(1,1,1,1)),"lý tưởng",ideal([(0,0,0,af)],of,(1,1,1,1)))
 # Cơ chế: sai số làm tròn bị ép của alpha lưu (< 0,5 − EPS = 0,1 mã) nhân độ dốc 12,92 của nhánh tuyến tính sRGB
 print("cận dưới của độ khuếch đại: 12,92 × 0,1 =",12.92*0.1,"mã trước làm tròn (k = 1)")
+# --- (1b) Ca k = 50 (review r5), chính xác bằng Fraction: 50 lá đen alpha 0,09/255, o = 0,99, nền trong suốt.
+# Kênh alpha tuyến tính (không enc) nên cả phép tính là hữu tỉ; RGB = 0 ở mọi bước (nội dung đen, nền trong suốt).
+a50=F(9,100)/255; o50=F(99,100); st=F(0)
+for _ in range(50):
+    v=255*(a50+(1-a50)*st/255)                    # alpha trước làm tròn của lần ghi: a + (1 − a)·t
+    A50=opts_q(v); assert A50=={0},(v,A50); st=F(0)   # phần lẻ 0,09: |0,09 − 0,5| = 0,41 ≥ ε_q ⇒ chỉ mã 0
+lo50=hi50=math.floor(255*o50*st/255+H)
+id50=255*o50*(1-(1-a50)**50)
+assert (lo50,hi50)==(0,0) and math.floor(id50+H)==4
+print("Fraction k=50: alpha mỗi lần ghi",float(255*a50),"tập mã {0}; [lo,hi] alpha",[lo50,hi50],"; lý tưởng",float(id50),"=>",math.floor(id50+H),
+      "; lệch",math.floor(id50+H)-hi50)
+l,h=interval([(0,0,0,0.09/255)]*50,0.99,(0,0,0,0)); idl=ideal([(0,0,0,0.09/255)]*50,0.99,(0,0,0,0))
+assert l==h==[0,0,0,0] and idl==[0,0,0,4]
+print("float A.1 k=50: khoảng",(l,h),"lý tưởng",idl)
+# --- (1c) Ba ca hồi quy phụ thuộc ε_q: với ε_q = 0,42 (> 0,41) phần lẻ 0,91 và 0,09 vào vùng hoà, khoảng đổi ---
+K1=([(0,0,0,254.91/255)],1-0.035/255,(1,1,1,1)); K20=([(0,0,0,0.09/255)]*20,0.99,(0,0,0,0)); K50=([(0,0,0,0.09/255)]*50,0.99,(0,0,0,0))
+for e in (0.4,0.42):
+    EPS=e
+    print("ε_q",e,{n:(interval(*c),ideal(*c)) for n,c in (("k1",K1),("k20",K20),("k50",K50))})
+EPS=0.4                                            # (2), (3) chạy với ε_q = 0,4
 # --- (2) Số đo (không cổng): độ lệch lý tưởng–khoảng theo k và kênh, tìm kiếm đối nghịch quanh cơ chế trên ---
 def adv(rng):
     a=(rng.randrange(200,255)+rng.choice([0.901,0.91,0.95,0.99]))/255 if rng.random()<0.7 else rng.random()
@@ -2355,11 +2430,9 @@ for k in (1,2,3):
         m=[max(m[0],col),max(m[1],al)]
     rep[k]=(m,n)
 print("số đo: lệch lớn nhất [màu, alpha] theo k (đối nghịch):",rep)
-# --- (3) G-L3 (golden): lý tưởng = lo = hi cho cả ba họ golden ---
+# --- (3) G-L3 (golden): MỌI loại pixel của mọi golden ngoài dải mặt nạ, assert lý tưởng = lo = hi ---
 ex=lambda k:dec(k/255)
-red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0); W=(1,1,1,1)
-for name,bg in {"trắng":W,"tối 0,1":(0.1,0.1,0.1,1),"trong suốt":(0,0,0,0)}.items():
-    lo_,hi_=interval([red,blue],0.5,bg); print("opacity",name,lo_==hi_==ideal([red,blue],0.5,bg))
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0); W=(1,1,1,1); BK=(0,0,0,1)
 def write(states,p):
     new=set()
     for t in states:
@@ -2382,12 +2455,36 @@ def nested_ideal(pp,cp,oc,op,bg):
     for p in pp: t=over(p,t)
     t=over(scale(c,oc),t)
     return R(codes(over(scale(t,op),load(R(codes(bg))))))
-for name,pp,cp in [("chỉ đỏ",[red],[]),("chỉ xanh",[],[blue]),("xanh trên đỏ",[red],[blue])]:
-    lo_,hi_=nested(pp,cp,0.75,0.75,W); print("lồng",name,lo_,hi_,"lý tưởng",nested_ideal(pp,cp,0.75,0.75,W))
-g=(ex(40),ex(160),ex(60),1.0)
-for o_ in (1.0,0.75):
-    for name,bg in (("trắng",W),("đen",(0,0,0,1))):
-        lo_,hi_=interval([g],o_,bg); print("hình",o_,name,lo_,hi_,"lý tưởng",ideal([g],o_,bg))
+def direct(prims,bg):                              # làm phẳng: lá ghi thẳng vào đích; lần ghi cuối làm tròn đúng
+    st={load(R(codes(bg)))}
+    for p in prims[:-1]: st=write(st,p)
+    outs=[codes(over(prims[-1],t)) for t in st] if prims else [codes(t) for t in st]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def direct_ideal(prims,bg):
+    t=load(R(codes(bg)))
+    for p in prims: t=over(p,t)
+    return R(codes(t))
+untouched=lambda bg:(R(codes(load(R(codes(bg))))),)*2  # ngoài V (lớp không ghi): mã nền
+cls=[]
+for bn,bg in (("trắng",W),("tối 0,1",(0.1,0.1,0.1,1)),("trong suốt",(0,0,0,0))):   # layer_opacity_1x, _1_5x
+    cls.append(("opacity "+bn+" ngoài V",*untouched(bg),R(codes(load(R(codes(bg)))))))
+    for pn,pr in (("trong V trống",[]),("chỉ đỏ",[red]),("chỉ xanh",[blue]),("chồng",[red,blue])):
+        cls.append(("opacity "+bn+" "+pn,*interval(pr,0.5,bg),ideal(pr,0.5,bg)))
+cls.append(("lồng ngoài V",*untouched(W),R(codes(W))))                        # layer_nested_1x, ô trái (0,75/0,75)
+for pn,pp,cp in (("trong V trống",[],[]),("chỉ đỏ",[red],[]),("chỉ xanh",[],[blue]),("xanh trên đỏ",[red],[blue])):
+    cls.append(("lồng "+pn,*nested(pp,cp,0.75,0.75,W),nested_ideal(pp,cp,0.75,0.75,W)))
+for pn,pr in (("nền",[]),("chỉ đỏ",[red]),("chỉ xanh",[blue]),("xanh trên đỏ",[red,blue])):   # ô phải: o = 1, làm phẳng
+    cls.append(("lồng ô phải "+pn,*direct(pr,W),direct_ideal(pr,W)))
+g=(ex(40),ex(160),ex(60),1.0)                                                  # layer_shape_1x, _2x
+for bn,bg in (("trắng",W),("đen",BK)):
+    cls.append(("hình nền "+bn,*untouched(bg),R(codes(bg))))
+    for ln,o_ in (("trái",1.0),("phải",0.75)):
+        for mn,m in (("M=1",1.0),("M=0",0.0)):
+            cls.append(("hình "+ln+" "+mn+" trên "+bn,*interval([g],o_*m,bg),ideal([g],o_*m,bg)))
+for name,lo_,hi_,idl in cls:
+    assert lo_==hi_==idl,(name,lo_,hi_,idl)
+    print("G-L3",name,lo_)
+print("G-L3: số loại pixel",len(cls),"; mọi loại lý tưởng = lo = hi (assert)")
 ```
 
 Kết quả:
@@ -2396,21 +2493,51 @@ Kết quả:
 Fraction: alpha trước làm tròn 25491/100 tập mã [255] ; RGB khoảng trước làm tròn ['2261/5000'] => [lo,hi] [0, 0] ; lý tưởng 4037101/2500000 = 1.6148404 => 2
 float A.1: khoảng ([0, 0, 0, 255], [0, 0, 0, 255]) lý tưởng [2, 2, 2, 255]
 cận dưới của độ khuếch đại: 12,92 × 0,1 = 1.292 mã trước làm tròn (k = 1)
+Fraction k=50: alpha mỗi lần ghi 0.09 tập mã {0}; [lo,hi] alpha [0, 0] ; lý tưởng 4.41669399336701 => 4 ; lệch 4
+float A.1 k=50: khoảng ([0, 0, 0, 0], [0, 0, 0, 0]) lý tưởng [0, 0, 0, 4]
+ε_q 0.4 {'k1': (([0, 0, 0, 255], [0, 0, 0, 255]), [2, 2, 2, 255]), 'k20': (([0, 0, 0, 0], [0, 0, 0, 0]), [0, 0, 0, 2]), 'k50': (([0, 0, 0, 0], [0, 0, 0, 0]), [0, 0, 0, 4])}
+ε_q 0.42 {'k1': (([0, 0, 0, 255], [13, 13, 13, 255]), [2, 2, 2, 255]), 'k20': (([0, 0, 0, 0], [0, 0, 0, 20]), [0, 0, 0, 2]), 'k50': (([0, 0, 0, 0], [0, 0, 0, 29]), [0, 0, 0, 4])}
 số đo: lệch lớn nhất [màu, alpha] theo k (đối nghịch): {1: ([2, 1], 6000), 2: ([2, 1], 6000), 3: ([1, 1], 6000)}
-opacity trắng True
-opacity tối 0,1 True
-opacity trong suốt True
-lồng chỉ đỏ [229, 141, 141, 255] [229, 141, 141, 255] lý tưởng [229, 141, 141, 255]
-lồng chỉ xanh [178, 181, 226, 255] [178, 181, 226, 255] lý tưởng [178, 181, 226, 255]
-lồng xanh trên đỏ [168, 144, 200, 255] [168, 144, 200, 255] lý tưởng [168, 144, 200, 255]
-hình 1.0 trắng [40, 160, 60, 255] [40, 160, 60, 255] lý tưởng [40, 160, 60, 255]
-hình 1.0 đen [40, 160, 60, 255] [40, 160, 60, 255] lý tưởng [40, 160, 60, 255]
-hình 0.75 trắng [141, 190, 145, 255] [141, 190, 145, 255] lý tưởng [141, 190, 145, 255]
-hình 0.75 đen [34, 140, 52, 255] [34, 140, 52, 255] lý tưởng [34, 140, 52, 255]
+G-L3 opacity trắng ngoài V [255, 255, 255, 255]
+G-L3 opacity trắng trong V trống [255, 255, 255, 255]
+G-L3 opacity trắng chỉ đỏ [238, 189, 189, 255]
+G-L3 opacity trắng chỉ xanh [189, 191, 230, 255]
+G-L3 opacity trắng chồng [189, 191, 230, 255]
+G-L3 opacity tối 0,1 ngoài V [89, 89, 89, 255]
+G-L3 opacity tối 0,1 trong V trống [89, 89, 89, 255]
+G-L3 opacity tối 0,1 chỉ đỏ [171, 70, 70, 255]
+G-L3 opacity tối 0,1 chỉ xanh [67, 76, 157, 255]
+G-L3 opacity tối 0,1 chồng [67, 76, 157, 255]
+G-L3 opacity trong suốt ngoài V [0, 0, 0, 0]
+G-L3 opacity trong suốt trong V trống [0, 0, 0, 0]
+G-L3 opacity trong suốt chỉ đỏ [161, 26, 26, 128]
+G-L3 opacity trong suốt chỉ xanh [19, 41, 146, 128]
+G-L3 opacity trong suốt chồng [19, 41, 146, 128]
+G-L3 lồng ngoài V [255, 255, 255, 255]
+G-L3 lồng trong V trống [255, 255, 255, 255]
+G-L3 lồng chỉ đỏ [229, 141, 141, 255]
+G-L3 lồng chỉ xanh [178, 181, 226, 255]
+G-L3 lồng xanh trên đỏ [168, 144, 200, 255]
+G-L3 lồng ô phải nền [255, 255, 255, 255]
+G-L3 lồng ô phải chỉ đỏ [220, 40, 40, 255]
+G-L3 lồng ô phải chỉ xanh [30, 60, 200, 255]
+G-L3 lồng ô phải xanh trên đỏ [30, 60, 200, 255]
+G-L3 hình nền trắng [255, 255, 255, 255]
+G-L3 hình trái M=1 trên trắng [40, 160, 60, 255]
+G-L3 hình trái M=0 trên trắng [255, 255, 255, 255]
+G-L3 hình phải M=1 trên trắng [141, 190, 145, 255]
+G-L3 hình phải M=0 trên trắng [255, 255, 255, 255]
+G-L3 hình nền đen [0, 0, 0, 255]
+G-L3 hình trái M=1 trên đen [40, 160, 60, 255]
+G-L3 hình trái M=0 trên đen [0, 0, 0, 255]
+G-L3 hình phải M=1 trên đen [34, 140, 52, 255]
+G-L3 hình phải M=0 trên đen [0, 0, 0, 255]
+G-L3: số loại pixel 34 ; mọi loại lý tưởng = lo = hi (assert)
 ```
 
 Kết luận: phản ví dụ r4 **đúng** (`[lo, hi] = [0, 0]`, lý tưởng `4037101/2500000 = 1,6148404` ⇒ 2, ngoài `[−1, 1]`);
-G-L3 đúng trên cả ba họ golden (lý tưởng = `lo = hi`).
+ca `k = 50` lệch 4 mã so với lý tưởng (suy ra từ mô hình, chưa đo GPU), nên lý tưởng `f64` không là tham chiếu ±3 ngoài
+pixel golden (C-L10, Q-L11); G-L3 đúng trên đủ 34 loại pixel của ba họ golden (lý tưởng = `lo = hi`, assert).
 
 ## Nhật ký sửa layerplan-fix1
 
