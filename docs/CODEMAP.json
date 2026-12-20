@@ -3001,29 +3001,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 58,
+          "line": 67,
           "methods": [
             {
               "class": "production",
-              "line": 63,
+              "line": 72,
               "name": "uniform",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 73,
+              "line": 82,
               "name": "plus",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 83,
+              "line": 92,
               "name": "swapped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 93,
+              "line": 102,
               "name": "grow",
               "vis": "pub(crate)"
             }
@@ -3035,17 +3035,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 131,
+          "line": 153,
           "methods": [
             {
               "class": "production",
-              "line": 133,
+              "line": 155,
               "name": "box_shadow_outer",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 142,
+              "line": 164,
               "name": "insets",
               "vis": "pub(crate)"
             }
@@ -3057,11 +3057,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 240,
+          "line": 268,
           "methods": [
             {
               "class": "production",
-              "line": 243,
+              "line": 271,
               "name": "paint",
               "vis": "pub(super)"
             }
@@ -5496,7 +5496,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 363
+        "unit": 366
       },
       "used_by": [
         "offscreen",
@@ -11355,7 +11355,7 @@
       ]
     }
   ],
-  "src_tests": 1281,
+  "src_tests": 1284,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

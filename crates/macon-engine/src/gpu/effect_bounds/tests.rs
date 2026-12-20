@@ -178,6 +178,135 @@ fn effect_bounds_hand_cases() {
     assert_eq!(b.shape, [9.0, 19.0, 42.0, 32.0]);
 }
 
+/// Bước bóng ngoài của hình dựng thẳng (hình bóng `T` bất kỳ), cho các test tổ hợp.
+fn box_outer(shadow: [f32; 4], sigma_px: f32) -> EffectStep {
+    EffectStep::BoxShadowOuter { shadow, sigma_px }
+}
+
+/// Tổ hợp bước được hỗ trợ (codex blurbl2 r1): bóng của hình đứng đầu, mỗi loại tối đa một lần, rồi chỉ bộ lọc. Ngoài
+/// tổ hợp: bóng của hình sau bộ lọc (hình bóng `T` tuyệt đối không nở theo bộ lọc đứng trước), hai bóng ngoài (`outer`
+/// chỉ giữ một quad), hai bóng trong.
+#[test]
+fn effect_chain_supported_combinations() {
+    let outer = box_outer([0.0, 0.0, 10.0, 10.0], 2.0);
+    let inner = EffectStep::BoxShadowInner;
+    let supported: [&[EffectStep]; 9] = [
+        &[],
+        &[outer],
+        &[inner],
+        &[outer, inner],
+        &[inner, outer],
+        &[blur(1.0), drop_shadow(1.0, 2.0, 3.0), blur(0.0)],
+        &[outer, blur(1.0)],
+        &[inner, blur(1.0)],
+        &[inner, outer, drop_shadow(0.0, 4.0, 8.0), blur(10.0)],
+    ];
+    let unsupported: [&[EffectStep]; 7] = [
+        &[blur(1.0), outer],
+        &[drop_shadow(1.0, 0.0, 0.0), inner],
+        &[outer, outer],
+        &[inner, inner],
+        &[inner, outer, inner],
+        &[outer, blur(1.0), outer],
+        &[inner, blur(1.0), drop_shadow(0.0, 0.0, 1.0), outer],
+    ];
+    for chain in supported {
+        assert!(is_supported_chain(chain), "{chain:?}");
+    }
+    for chain in unsupported {
+        assert!(!is_supported_chain(chain), "{chain:?}");
+    }
+}
+
+/// Chuỗi ngoài tổ hợp là lỗi lập trình: `effect_chain_bounds` dừng ở `debug_assert!` (đột biến bỏ kiểm tra ⇒ đỏ).
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "ngoài tổ hợp được hỗ trợ")]
+fn effect_chain_rejects_shape_step_after_filter() {
+    let chain = [blur(1.0), box_outer([0.0, 0.0, 10.0, 10.0], 2.0)];
+    let _ = effect_chain_bounds(Some(pixel_box(0, 0, 10, 10)), &chain, 1.0);
+}
+
+/// Chuỗi trộn bóng của hình và bộ lọc (hình có bóng nằm trong lớp có hiệu ứng). Kỳ vọng tính tay, không qua mã đang
+/// kiểm: quad bóng `T ⊕ (⌈3σ⌉ + 1)` (số của `effect_bounds_hand_cases`), vùng trước bộ lọc = pixel của hình ∪ pixel của
+/// quad, rồi nới **tổng** lề bộ lọc với `reach(σ) = 8·⌈σ_px / 2⌉ + 11` (A.1 (2)) và lề `DropShadow` `⌈r ∓ d⌉⁺`.
+/// `outer` giữ quad trước bộ lọc; thứ tự các bộ lọc sau bóng không đổi biên.
+#[test]
+fn effect_chain_mixes_shape_shadow_and_filters() {
+    // reach theo công thức đóng, σ px nguyên: ⌈σ/2⌉ = (σ + 1) / 2.
+    let reach = |sigma_px: i64| 8 * ((sigma_px + 1) / 2) + 11;
+    assert_eq!((reach(10), reach(8), reach(2)), (51, 43, 19));
+    assert_eq!(
+        (
+            blur_plan::reach(10.0),
+            blur_plan::reach(8.0),
+            blur_plan::reach(2.0)
+        ),
+        (51, 43, 19)
+    );
+    let rect = rect_dp(10.0, 20.0, 40.0, 30.0);
+    let shadow = |scale: f32, s: &BoxShadow| {
+        let g = plan_shadow(&rect, s, ShadowKind::Outer, scale).expect("vẽ");
+        EffectStep::box_shadow_outer(&g)
+    };
+    // Bóng (3, 5) dp, σ 2, scale 1: quad [6, 18, 54, 44]; hình px [10, 20, 50, 50]; hợp [6, 18, 60, 62].
+    let a = shadow(
+        1.0,
+        &BoxShadow::new(Point::new(3.0, 5.0), 2.0, Color::BLACK),
+    );
+    // Bóng (0, 4) dp, σ 1, spread −3, scale 2: quad [19, 47, 82, 62]; hình px [20, 40, 100, 100]; hợp [19, 40, 101, 109].
+    let c = shadow(
+        2.0,
+        &BoxShadow::new(Point::new(0.0, 4.0), 1.0, Color::BLACK).with_spread(-3.0),
+    );
+    // (chuỗi, scale, quad bóng, tổng lề bộ lọc, paint)
+    let cases = [
+        // Blur σ 10 px: r 51 mọi cạnh.
+        (
+            vec![a, blur(10.0)],
+            1.0,
+            [6.0, 18.0, 54.0, 44.0],
+            Insets::uniform(51),
+            pixel_box(6 - 51, 18 - 51, 60 + 51, 62 + 51),
+        ),
+        // Bóng trong (lề 0) + DropShadow (0, 4) σ 8 (r 43: 43, 39, 43, 47) + Blur σ 10 (51): (94, 90, 94, 98).
+        (
+            vec![
+                EffectStep::BoxShadowInner,
+                a,
+                drop_shadow(0.0, 4.0, 8.0),
+                blur(10.0),
+            ],
+            1.0,
+            [6.0, 18.0, 54.0, 44.0],
+            insets(94, 90, 94, 98),
+            pixel_box(6 - 94, 18 - 90, 60 + 94, 62 + 98),
+        ),
+        // Scale 2: Blur 5 dp = 10 px (51); DropShadow σ 1 dp = 2 px (r 19), dx 0,5 px: (19, 19, 20, 19).
+        (
+            vec![c, blur(5.0), drop_shadow(0.25, 0.0, 1.0)],
+            2.0,
+            [19.0, 47.0, 82.0, 62.0],
+            insets(70, 70, 71, 70),
+            pixel_box(19 - 70, 40 - 70, 101 + 71, 109 + 70),
+        ),
+        (
+            vec![c, drop_shadow(0.25, 0.0, 1.0), blur(5.0)],
+            2.0,
+            [19.0, 47.0, 82.0, 62.0],
+            insets(70, 70, 71, 70),
+            pixel_box(19 - 70, 40 - 70, 101 + 71, 109 + 70),
+        ),
+    ];
+    for (chain, scale, quad, want_insets, want_paint) in cases {
+        let base = quad_pixels(shape_px(&rect, scale));
+        let b = effect_chain_bounds(base, &chain, scale);
+        assert_eq!(b.outer, Some(quad), "{chain:?}: quad bóng trước bộ lọc");
+        assert_eq!(b.insets, want_insets, "{chain:?}");
+        assert_eq!(b.paint, Some(want_paint), "{chain:?}");
+    }
+}
+
 /// X14 (c): lề không phụ thuộc thứ tự (tổng giao hoán) và bằng tổng lề từng bước; tính tuần tự bằng tính tổng. Ví
 /// dụ ADR đảo thứ tự, rồi 2.000 chuỗi ngẫu nhiên 1..4 bước (σ dp ∈ [0, 64], offset ∈ [−40, 40] dp có phần lẻ, scale
 /// ∈ {1; 1,25; 1,5; 2; 3}) qua mọi hoán vị.

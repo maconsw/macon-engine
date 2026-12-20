@@ -16,6 +16,15 @@
 //! lấy max); tổng giao hoán nên biên không phụ thuộc thứ tự (ảnh thì có). `Backdrop`/`Refraction` (vùng đọc, `paint`
 //! cộng hình) thuộc WP-BACKDROP/WP-REFRACT: chưa có tham số `shape` của phác thảo ADR.
 //!
+//! **Tổ hợp bước được hỗ trợ** ([`is_supported_chain`]): các bước bóng của hình (`BoxShadowOuter`, `BoxShadowInner`)
+//! đứng **đầu** chuỗi, mỗi loại tối đa một lần (thứ tự giữa hai loại tuỳ ý), sau đó chỉ bộ lọc (`Blur`, `DropShadow`)
+//! theo thứ tự bất kỳ. Lý do: `BoxShadowOuter` mang hình bóng `T` **tuyệt đối** do `plan_shadow` tính từ hình, không từ
+//! `Rᵢ₋₁`, nên chỉ đúng khi vùng trước nó là hình (`base`, có thể sau bóng trong vốn không nở); một `RectPrimitive`
+//! có một bóng ngoài và một bóng trong, và [`EffectBounds::outer`] là quad của bóng ngoài duy nhất. Bộ lọc sau đó (hình
+//! có bóng nằm trong lớp có hiệu ứng) nở vùng đã gồm quad bóng; `outer` giữ quad trước bộ lọc (quad GPU rasterize cho
+//! bóng; bộ lọc của lớp áp sau, lên target của lớp). Chuỗi ngoài tổ hợp này là lỗi lập trình: `debug_assert!` ở
+//! [`effect_chain_bounds`] (như các bất biến nội bộ khác của `gpu`), bản release tính theo bảng trên mà không kiểm.
+//!
 //! bl2: bộ vẽ chỉ gọi đường bóng của hình (`rect_shadow_bounds`); bước `Blur`/`DropShadow` dùng từ bl4.
 
 #![cfg_attr(not(test), allow(dead_code))]
@@ -101,7 +110,7 @@ impl Insets {
 }
 
 /// Một bước của chuỗi hiệu ứng, tham số đã kẹp (ADR 0019 QĐ-12: phần tử của danh sách hiệu ứng của lớp, hoặc bóng
-/// của `RectPrimitive`).
+/// của `RectPrimitive`). Thứ tự được phép trong một chuỗi: xem [`is_supported_chain`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum EffectStep {
     /// `Effect::Blur`: σ (dp, đã kẹp vào `[0, MAX_EFFECT_SIGMA_DP]`).
@@ -126,6 +135,19 @@ pub(crate) enum EffectStep {
     },
     /// Bóng trong của hình: không nở.
     BoxShadowInner,
+}
+
+/// Chuỗi `chain` có thuộc tổ hợp được hỗ trợ của [`effect_chain_bounds`] không (bảng ở đầu module): các bước bóng của
+/// hình đứng đầu, mỗi loại (`BoxShadowOuter`, `BoxShadowInner`) tối đa một lần; sau đó chỉ `Blur`, `DropShadow`.
+fn is_supported_chain(chain: &[EffectStep]) -> bool {
+    let is_filter =
+        |s: &EffectStep| matches!(s, EffectStep::Blur { .. } | EffectStep::DropShadow { .. });
+    let shape_steps = chain.iter().take_while(|s| !is_filter(s));
+    let (outer, inner) = shape_steps.fold((0, 0), |(o, i), s| match s {
+        EffectStep::BoxShadowOuter { .. } => (o + 1, i),
+        _ => (o, i + 1),
+    });
+    outer <= 1 && inner <= 1 && chain.iter().skip(outer + inner).all(is_filter)
 }
 
 impl EffectStep {
@@ -172,17 +194,23 @@ pub(crate) struct EffectBounds {
     /// Tổng lề (cộng dồn từng cạnh) của các bước có lề nguyên (`Blur`, `DropShadow`, bóng trong). Bóng ngoài của
     /// hình không góp vào đây: quad của nó ở [`EffectBounds::outer`] và vùng của nó ở `paint`.
     pub(crate) insets: Insets,
-    /// Quad bóng ngoài `[x, y, rộng, cao]` (pixel, chưa cắt clip) của bước bóng ngoài cuối cùng: nguồn duy nhất của
-    /// quad mà GPU rasterize cho bóng.
+    /// Quad bóng ngoài `[x, y, rộng, cao]` (pixel, chưa cắt clip) của bước bóng ngoài (tối đa một trong chuỗi hỗ trợ):
+    /// nguồn duy nhất của quad mà GPU rasterize cho bóng. Bộ lọc đứng sau không nở quad này (chúng nở `paint`).
     pub(crate) outer: Option<[f32; 4]>,
 }
 
-/// Biên cộng dồn của `chain` áp lên `base` ở `scale` (ADR 0019 QĐ-12), tính tuần tự theo bảng ở đầu module.
+/// Biên cộng dồn của `chain` áp lên `base` ở `scale` (ADR 0019 QĐ-12), tính tuần tự theo bảng ở đầu module. `chain`
+/// phải thuộc tổ hợp được hỗ trợ ([`is_supported_chain`]: bóng của hình đứng đầu, mỗi loại tối đa một lần, rồi bộ
+/// lọc); ngoài tổ hợp đó là lỗi lập trình (`debug_assert!`).
 pub(crate) fn effect_chain_bounds(
     base: Option<PixelBox>,
     chain: &[EffectStep],
     scale: f32,
 ) -> EffectBounds {
+    debug_assert!(
+        is_supported_chain(chain),
+        "chuỗi hiệu ứng ngoài tổ hợp được hỗ trợ: {chain:?}"
+    );
     let mut out = EffectBounds {
         paint: base,
         insets: Insets::ZERO,
