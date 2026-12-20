@@ -243,7 +243,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
    cấp **C** (`:177`, `:202`), cao nhất chuỗi FX. Gộp vào WP-GLASS làm V1 (backdrop + glass) chờ vòng chỉnh của khúc xạ.
 2. **Mô hình số riêng chưa chốt:** `K_DISP` (QĐ-7, "chưa xem bằng mắt"), đường nối ở góc khi `bevel` lớn hơn bán kính
    (`0019:224`), Fresnel/đèn của `specular` chưa có hằng; ba bộ test riêng (X9, X17, X21 (b)–(d)).
-3. **Đổi hình học vùng thu:** `A` nới `⌈Δmax × scale⌉` (`0019:346`), thêm bước 2 của thang H-K, ba lần lấy mẫu khi
+3. **Đổi hình học vùng thu:** `A` nới `⌈Δmax × scale⌉` (`0019:346`; σ 0 thêm pass `Cap` và target `X` cỡ `A`, B.2), thêm bước 2 của thang H-K, ba lần lấy mẫu khi
    `dispersion > 0` (chi phí chưa đặt ngân sách, ADR mục 6).
 4. **Phụ thuộc một chiều:** khúc xạ chỉ đổi chỗ lấy mẫu `N` (QĐ-7 "Ghép"), nên WP-BACKDROP/WP-GLASS không cần gì của nó; ngược
    lại nó cần cả hai. Công khai `Refraction` là một đợt riêng (chủ dự án).
@@ -363,6 +363,7 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 | Ngày | Bản | Nội dung |
 |---|---|---|
 | 2026-12-20 | glassplan | Bản đầu, cùng nhánh với `changes/WP-BACKDROP.md`. Chưa chạy cargo |
+| 2026-12-21 | glassplan-fix1 | Sửa theo review Codex r1: đuôi bộ lọc có thẻ loại và thứ tự (A.3.3, C.1); đường thu mở rộng σ 0 có khúc xạ (B.2); kỳ vọng X17 (a) viết sẵn và test làm tròn riêng (C-R1, B.2, C.4); kit PR-1..PR-8; một khuyến nghị Q-G3 với đồ thị cho hai phương án (A.5); bỏ đường dẫn tuyệt đối. Chưa chạy cargo |
 
 ## Phụ lục C. Tính toán (Python cục bộ, ngoài repo)
 
