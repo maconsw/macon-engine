@@ -1148,6 +1148,12 @@ test đỏ trước khi sửa (home1: test mới chạy trên mã cũ cộng khu
   chạy `cargo test -p macon-engine --lib graphics::blur_ref` xanh trên home1.
 - **A/B:** không đổi mã vẽ hay `gpu/` (`git diff 392e1f1 -- crates/macon-engine/src` chỉ có `graphics/blur_ref.rs` và
   `graphics/blur_ref/tests.rs`, đều `cfg(test)`), nên không chạy lại.
+- **Gate** (home1, `remote-check.sh`, mã ở `43f4bbc`, đầu lệnh `set -o pipefail` để `grep` không che lỗi của
+  `cargo test`): `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked -- --skip
+  offscreen_` (lib 1.241 qua, 0 hỏng, 13 bỏ qua; mọi bộ khác qua), `python3 tools/check_boundaries.py` (OK);
+  `REMOTE_EXIT=0`. Cục bộ: `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` OK. Không chạy
+  test `offscreen_` hay job `wasm` (chỉ đổi mã `cfg(test)`).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
