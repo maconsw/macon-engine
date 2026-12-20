@@ -1030,7 +1030,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_counterexample_k50` (ba ca cố định `ε_q = EPS_Q_HIST = 0,4`), `interval_monotone_in_eps` (`ε_q` hiệu chuẩn), `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3: 34 loại pixel và duyệt toàn ảnh), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1: hộp mã bằng quét dày, đoạn `M` ở lần ghi trung gian chứa quét dày), `layer_cpu_goldens_match_stored_images` (thêm ở b1: PNG đã lưu, alpha thẳng 6.2) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, `layer_count` (3.3), nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ trừ các ca lỗi của `with_effects` (bộ lọc nội dung, `Backdrop`, `Refraction`: hoãn sang WP-BLUR cùng API, Q-L3; các ca độ sâu lớp, clip, segment, viewport và stack ở đây) (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION`, `layer_count_tracks_push_and_limit` (`push`, viewport gán thẳng, `limit_content`), `layer_count_saturates_shared_arc` (3.3) | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`, PNG alpha thẳng 6.2), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
@@ -1217,7 +1217,8 @@ Cổng:
 ### 6.2 Golden mới (PM duyệt từng ảnh; không chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt)
 
 Ảnh CPU trong `tests/golden/cpu/` (đích của GPU, sinh bằng `layer_ref.rs`), mép hình ở bội 2 dp để trùng lưới ở 1x và 1,5x.
-Cỡ PNG ước dưới 2 KiB mỗi ảnh (màu phẳng; chưa kiểm). Tổng phải < 18.400 B còn lại; b1 kiểm.
+Tổng phải < 18.400 B còn lại. b1 đếm từ tệp: 325–2.470 B mỗi ảnh (`layer_shape_2x` 2.470 B, vượt ước "dưới 2 KiB" của
+bản trước), tổng 5.036 B.
 
 | Tên | Cỡ (dp) | Scale | Nội dung |
 |---|---|---|---|
@@ -1226,6 +1227,13 @@ Cỡ PNG ước dưới 2 KiB mỗi ảnh (màu phẳng; chưa kiểm). Tổng p
 | `layer_nested_1x` | 96 × 64 | 1 | Nền trắng. Ô trái [0, 0]–[48, 64]: lớp ngoài `o = 0,75` chứa rect đỏ `(220, 40, 40)` [4, 8]–[28, 40] rồi lớp con `o = 0,75` chứa rect xanh `(30, 60, 200)` [16, 24]–[44, 56]. Ô phải: cùng nội dung dời +48 dp, cả hai lớp `o = 1` (làm phẳng) để so. Pixel ô trái (tính, A.4, bề rộng 0): chỉ đỏ `[229, 141, 141, 255]`, chỉ xanh `[178, 181, 226, 255]`, xanh trên đỏ `[168, 144, 200, 255]` |
 
 Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
+
+- **Quy ước alpha của PNG (b1; b4 và b5 so theo quy ước này).** Ảnh golden lưu theo hợp đồng của `offscreen::Image`
+  (sRGB 8 bit, alpha **thẳng**; `layer_ref::straight`, cùng phép đổi với `straight_channel` của `offscreen.rs` nhưng tính
+  `f64`), để so trực tiếp với ảnh GPU đọc về. Giá trị trong 6.1, 6.2, A.4, A.9, A.10 và G-L3 là **mã target**
+  (premultiplied); hai cách trùng nhau ở mọi pixel đục. Ô trong suốt của `layer_opacity_*` khác: chỉ đỏ là mã target
+  `[161, 26, 26, 128]`, trong PNG `[219, 39, 39, 128]`; chỉ xanh và chồng là `[19, 41, 146, 128]`, trong PNG
+  `[30, 59, 199, 128]` (test b1 `layer_ref_matches_hand_cases` khẳng định cả hai phép đổi).
 
 - `layer_nested_1x` đổi opacity từ `0,5`/`0,5` (bản đầu) sang `0,75`/`0,75`: với `0,5`/`0,5`, vùng xanh trên đỏ có bề rộng 1
   ở kênh đỏ (`[215–216, 190, 211, 255]`), trái G-L1 (golden chỉ dùng pixel bề rộng 0). Quét 9 cặp opacity
@@ -1496,12 +1504,16 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - Blit lấy mẫu đúng một texel khi quad và uv nguyên (3.7): kiểm ở b4.
 - Resolve của attachment `*Srgb` trung bình trong tuyến tính hay trong mã sRGB (3.9): oracle b6 bao cả hai.
 - `ε_M` (sai số `f32` của mặt nạ SDF trên GPU so CPU `f32`): b5 chốt trước test GPU có hình (6.1).
+- Ảnh GPU đọc về là alpha thẳng (6.2) còn `[lo, hi]` của G-L2 là mã target premultiplied: ở pixel alpha < 255, b4 phải
+  đổi một phía sang quy ước của phía kia trước khi so (chưa chọn cách; kế hoạch chưa nói). `layer_ref::straight` tính
+  `f64`, `straight_channel` của `offscreen.rs` tính `f32`: có thể lệch 1 mã nếu giá trị sát điểm hoà; các giá trị golden
+  b1 đã kiểm đều cách điểm hoà ≥ 0,22 mã (báo cáo b1, chưa có test ghim).
 - `max_texture_dimension_2d` = 8.192 trên llvmpipe (WARP trên CI windows: chưa xác nhận, xem 6.x/b0) (miền `g` của 3.6, offscreen 8.192 px của `layer_fractional_coords`).
 - Lề 1 em có đủ cho mực của chữ (3.6).
 - Pool có bước bảo trì riêng không (3.8 bước 4).
 - Cách dùng chung bản ghi paint giữa primitive (3.10).
 - Trần query timestamp khi thêm `PassGroup::Layer`.
-- Cỡ PNG của golden mới.
+- Cỡ PNG của golden mới: đã đếm ở b1 (6.2, tổng 5.036 B).
 - Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
 - Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: suy ra từ mã, kiểm ở b4.
