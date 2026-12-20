@@ -1000,6 +1000,19 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
   dòng PB-1..PB-31, tiêu đề "dự kiến 31", mọi `PB-n` ≤ 31, `bl13` "PB-1..PB-31"; 15 bước `bl0`–`bl14`, cỡ 2 S (`bl0`,
   `bl3`), 10 M, 3 L (`bl1`, `bl5`, `bl6`) khớp tổng ở mục 5 và C-B20; Q-B1–Q-B15 đều có quyết định; mọi tham chiếu
   "5.1 (n)" và "6.7 (3)" trỏ đúng mục. Không đổi thiết kế, số mô hình hay tên test; không chạy lại phụ lục A.
+- 2026-12-20 (blurplan-fix4, Codex review r4, ba điểm nên sửa): (1) 7.3 đòi `effect_passes` theo P-B và
+  `transient_peak_bytes` = N-B5 ở mọi khung đo, nhưng cảnh đối chứng của ABBA (S-0, S-DS-0) không có hiệu ứng: tách ràng
+  buộc chung (mọi khung) và bảng ràng buộc theo cảnh (cảnh đối chứng: `effect_passes = 0`; S-0 một target `T_L` = đích,
+  8.294.400 B ở 1080p, 14.745.600 B ở 1440p; S-DS-0 và S-FS-thẳng 0 B; `sigma_px`, `d` trống), khoá `scene`, và ba test
+  bộ đo ở `bl14` (`test_abba_fs_pair_accepted`, `test_abba_ds_pair_accepted`, `test_unknown_scene_rejected`). Rà thêm và
+  sửa: N-B5 chỉ có số cho một tập con cảnh (không có S-FS4/16/32 ở 1440p, không có σ 96, 192 của ĐO-SIGMA), nên quy tắc
+  cũ không định nghĩa được ở các cảnh đó: bảng mới lấy "đỉnh lớp" A.2b, và A.2b chạy lại thêm σ 96, 192 (cùng mã, các
+  hàng cũ ra y nguyên). (2) I-B14 kết luận "hai lớp dựng từ cùng đầu vào thô bằng nhau", sai khi nội dung là hai `Arc`
+  khác nhau chứa NaN (`LayerPrimitive::eq` so giá trị nội dung, `layer.rs:182` ở `887d975`): giới hạn bất biến vào
+  `effects()`, nêu điều kiện cùng `Arc` nội dung; sửa 3.1, đoạn dưới bảng DM-B, `damage_effect_nonfinite_inputs_stable`
+  (`bl9`: giữ một `Arc` nội dung qua hai khung), dòng nguồn đầu tệp (ngoại lệ "ở `887d975`"). (3) Ngày quyết định
+  2026-12-21 sửa thành 2026-12-20 (ngày chủ dự án chốt) ở mọi chỗ, kể cả dòng blurplan-decisions; ADR 0019 sửa 11 sửa
+  cùng ngày ở nhánh `docs/adr-blur-decisions`. Q-B và quyết định không đổi nội dung; không đổi số đột biến PB (31).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
