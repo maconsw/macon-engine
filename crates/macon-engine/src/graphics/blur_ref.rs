@@ -56,7 +56,9 @@ pub(crate) const GRID_PX: i64 = 8;
 pub(crate) const OFFSET_CLAMP_PX: f32 = 16_384.0;
 /// Byte mỗi texel của mọi target (định dạng đích 8 bit RGBA, C-B7).
 pub(crate) const BYTES_PER_TEXEL: u64 = 4;
-/// Trần công việc của một lần [`run`] (đơn vị của [`work`]). Đặt theo số đo `bl1` trên home1 (bản debug).
+/// Trần công việc của một lần [`run`] (đơn vị của [`work`]). Số đo `bl1` trên home1 (bản debug, khoảng `EPS_Q`,
+/// `blur_ref_cost_report`): 27–48 ns mỗi đơn vị, nên trần ≈ 30–50 s; cảnh `Blur` lớn nhất của `bl5` (σ 128 px, `T`
+/// 1.120 × 1.120) cần 120.422.400 đơn vị (3,3 s), dưới trần 8,9 lần.
 pub(crate) const MAX_WORK: u64 = 1 << 30;
 
 /// Lỗi của tham chiếu: đầu vào ngoài miền hoặc quá lớn; không kẹp.

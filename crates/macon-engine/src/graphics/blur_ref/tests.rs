@@ -759,10 +759,11 @@ fn blur_ref_plan_bytes_fixed() {
     let flipped = effective_chain(&[blur_dp(10.0), ds_dp([0.0, -4.0], 8.0, 0.5)], 1.0);
     assert_eq!(chain_insets(&flipped), [94, 98, 94, 90]);
 
-    // E* (Q-B8): σ_px < 0,25 bỏ, alpha <= 0 bỏ (0, −0,0, −0,5), MIN_POSITIVE giữ; σ 51,2 × 5 = 256; offset kẹp 2^14.
+    // E* (Q-B8): σ_px < 0,25 bỏ (0,04 dp × 5 = 0,2 px), alpha <= 0 bỏ (0, −0,0, −0,5), MIN_POSITIVE giữ;
+    // σ 51,2 × 5 = 256; offset kẹp 2^14.
     let e = effective_chain(
         &[
-            blur_dp(0.1),
+            blur_dp(0.04),
             ds_dp([1.0, 1.0], 4.0, 0.0),
             ds_dp([1.0, 1.0], 4.0, -0.0),
             ds_dp([1.0, 1.0], 4.0, -0.5),
@@ -782,9 +783,15 @@ fn blur_ref_plan_bytes_fixed() {
         }
     ));
     assert!(e[2].is_sharp());
+    // Ngưỡng tính trên σ_px, không trên σ_dp: cùng 0,1 dp bị bỏ ở scale 1, giữ ở scale 2,5 (0,25 px) và 5 (0,5 px).
+    assert!(effective_chain(&[blur_dp(0.1)], 1.0).is_empty());
     assert_eq!(
         effective_chain(&[blur_dp(0.1)], 2.5)[0],
         StepPx::Blur { sigma: 0.25 }
+    );
+    assert_eq!(
+        effective_chain(&[blur_dp(0.1)], 5.0),
+        [StepPx::Blur { sigma: 0.5 }]
     );
 
     // A.2b: lớp phủ cả đích, Blur σ; T và đỉnh lớp (C + hiệu ứng).
