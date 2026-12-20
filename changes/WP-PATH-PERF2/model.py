@@ -31,6 +31,7 @@ MAX_FLATTEN_STEPS = 1 << 18
 VERTEX_BYTES = 12
 INDEX_BYTES = 4
 RECORD_BYTES = 32
+INSTANCE_BYTES = 4  # mới (3.1): chỉ số bản ghi `u32` mỗi path, buffer `step_mode: Instance`
 
 # --- bộ đếm tất định của probe b9 (`WP-PATH-perf.md`, nhánh `feat/wp-path-b9`, lượt pfix1) ------------------------
 B9_CHART_FILL_10K = {"segments": 10_004, "steps": 10_003, "A": 12_458_507, "u_full": 92_679_328}
@@ -146,14 +147,16 @@ def part_a2(out):
     res = {}
     for name, (p, v, i) in B9_HIT_SCENES.items():
         today = VERTEX_BYTES * v + INDEX_BYTES * i + RECORD_BYTES * p
-        layout = 8 * v + INDEX_BYTES * i + RECORD_BYTES * p  # bố cục mới, không thường trú: NDC 8 B, chỉ số thô
+        # Bố cục mới, không thường trú: NDC 8 B mỗi đỉnh, chỉ số thô, bản ghi 32 B trong buffer paint, chỉ số bản ghi 4 B
+        # mỗi path trong buffer `step_mode: Instance` của lớp.
+        layout = 8 * v + INDEX_BYTES * i + (RECORD_BYTES + INSTANCE_BYTES) * p
         resident_once = 8 * v + INDEX_BYTES * i  # thường trú: tải một lần lúc nâng lên
-        resident_frame = RECORD_BYTES * p  # mỗi khung: chỉ bản ghi trong buffer paint
+        resident_frame = (RECORD_BYTES + INSTANCE_BYTES) * p  # mỗi khung: bản ghi + chỉ số bản ghi
         res[name] = (today, layout, resident_once, resident_frame)
         out.append(
             f"- {name}: hôm nay {today:,} B/khung (+2 buffer path mỗi lớp); bố cục mới không thường trú {layout:,} B/khung "
-            f"({layout / today:.3f}×); thường trú: {resident_once:,} B một lần, rồi {resident_frame:,} B/khung "
-            f"({resident_frame / today:.5f}×), 0 buffer path mỗi khung")
+            f"({layout / today:.3f}×, +3 buffer path mỗi lớp); thường trú: {resident_once:,} B một lần, rồi "
+            f"{resident_frame:,} B/khung ({resident_frame / today:.5f}×, +1 buffer path mỗi lớp)")
     k = 600  # 10 s ở 60 Hz
     for name, (today, layout, once, frame) in res.items():
         out.append(f"- {name}, {k} khung tĩnh: hôm nay {today * k:,} B; thường trú {once + frame * k:,} B; cuộn (offset đổi "
