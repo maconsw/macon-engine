@@ -145,7 +145,13 @@ Thêm test văn bản `gpu::pipeline::tests::rect_fragment_reads_no_interpolated
 Kết quả trên nhánh (home1, llvmpipe): cả ba qua; lệch lớn nhất so với tham chiếu CPU 1/255, 0 pixel vượt 3; `X4` khác
 `Off` 0 pixel; bản dời khác bản gốc 0 pixel.
 
-**Đột biến** (cây nhánh với `rect.wgsl` của `7337bb2`, tức đọc lại varying `in.local`), home1, llvmpipe:
+Ba test vẽ qua `common::MsaaRenderer::render` (helper `software_off_and_x4`, review r1): khung `X4` hạ xuống 1 mẫu
+(`effects_degraded` ≠ 0, hay đỉnh target tạm không chứa attachment 4 mẫu) là lỗi, nên `X4` = `Off` không xanh giả vì
+khung `X4` thật ra vẽ 1 mẫu. Adapter không vẽ được 4 mẫu (`Error::Unsupported` khi tạo bộ vẽ `X4`) thì test in
+`SKIPPED-CAPABILITY` và không so gì. Trên llvmpipe các khẳng định 4 mẫu này qua ở cả lượt đột biến và lượt gate dưới đây.
+
+**Đột biến** (cây nhánh với `rect.wgsl` của `7337bb2`, tức đọc lại varying `in.local`), home1, llvmpipe. Hàng
+`rect_fragment_reads_…` đo ở lượt đầu; ba test GPU đo lại ở `ca96f44` (sau review r1) và cho cùng kết quả:
 
 | test | kết quả với đột biến |
 |------|----------------------|
@@ -181,6 +187,14 @@ MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --no-fail-fast --lib --t
   đích), 0 dòng `SKIPPED:`, 0 `HANG:`, 15 dòng `SKIPPED-CAPABILITY` (không xem từng dòng; ở `main` đã có loại này). Dòng `panicked` trong log là của test `should_panic`/bắt lỗi có chủ đích.
 - Golden: sha256 của 43 tệp `tests/golden/*` và `tests/golden/cpu/*` trước và sau lượt GPU giống nhau; không test golden
   nào đỏ, nên không ảnh golden GPU nào đổi byte trên llvmpipe.
+
+Lượt lại sau review r1: cây nhánh ở `ca96f44`, cùng hai lệnh trên trong một lượt `remote-check.sh` (thêm
+`set -o pipefail`, để `cargo test | grep` không che mã lỗi), KHÔNG đặt `MACON_UPDATE_GOLDEN`: `REMOTE_EXIT=0`. Chuỗi
+đầu: mọi `test result: ok`; `Ranh giới kiến trúc: OK`; unittest `Ran 307 tests ... OK`; CODEMAP khớp. Lượt GPU: mã
+thoát 0, 21 dòng `test result: ok` (lib 1.258 qua), 0 `SKIPPED:`, 0 `HANG:`, 15 `SKIPPED-CAPABILITY` (14
+`msaa-scissor-leak`, 1 "adapter phần mềm, không có VRAM riêng"; không dòng nào của ba test #131). Sau r1 shader chỉ đổi
+chú thích (`paint_rect.wgsl`, `shadow.wgsl`), không đổi mã, nên A/B `rt1_ab` (mục 3) không chạy lại; sha256 golden không
+so lại ở lượt này.
 
 ## 6. Hiệu năng
 
