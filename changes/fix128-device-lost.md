@@ -145,3 +145,10 @@ panic); ba đột biến cũ vẫn bị bắt như mục 5.
 
 Chưa kiểm: dưới đột biến, ca "dựng ở `GpuTimings`" không chạy (kịch bản dừng ở ca đầu đã đỏ); adapter của home1 có
 `TIMESTAMP_QUERY` hay không không được ghi (bộ đếm không phụ thuộc điều này). Đường cửa sổ ở `GpuTimings` vẫn như mục 6.
+
+Gate (home1, lượt `eng-fix128-f1gate`, cây của `e0c6fe8`): `cargo fmt --check && cargo clippy --workspace --all-targets
+--locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && cargo test --workspace
+--locked -- --skip offscreen_ | grep … && python3 tools/check_boundaries.py`: 37/37 `test result: ok` (lib: 1220
+passed, 0 failed, 13 ignored), không `FAILED`/`panicked`/`error`, "Ranh giới kiến trúc: OK", `REMOTE_EXIT=0`.
+Cục bộ: `cargo fmt --all -- --check`, `python tools/generate_codemap.py --check`, `python tools/check_user_docs.py`,
+`python tools/check_boundaries.py`: OK.
