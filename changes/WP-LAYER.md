@@ -317,8 +317,11 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
 
 ### 3.6 Gốc toạ độ và lượt biên
 
-- **Gốc** `g = (V.x0, V.y0)`, số nguyên pixel. Mọi lá trong nội dung lớp được ghi với toạ độ pixel trừ `g` **sau** khi
-  nhân scale. Cỡ đích trong instance = cỡ `V`.
+- **Hộp dựng** `W` của một lần dựng: `W = V` khi `V ≠ ∅`; `W = SKD` khi `V = ∅` (chỉ xảy ra khi có chữ; `SKD ≠ ∅` vì lớp
+  thuộc `G` của D-L), nên `W` không bao giờ rỗng (review r4: bản trước cho cỡ đích = cỡ `V` = 0 ở lần dựng đầu); lần dựng
+  lại dùng `W = V'`. `W` chỉ là khung toạ độ của lần dựng, không cấp target: target cuối vẫn cỡ `V` hoặc `V'` (D-L).
+  **Gốc** `g` = góc trên-trái của `W`, số nguyên pixel. Mọi lá trong nội dung lớp được ghi với toạ độ pixel trừ `g`
+  **sau** khi nhân scale. Cỡ đích trong instance (NDC) = cỡ `W`; scissor kẹp vào `W`.
 - **Miền và điều kiện chính xác của phép trừ** (bản trước ghi "chính xác khi toạ độ < 2^24": quá rộng, ví dụ
   `0,25 − 8.388.608 = −8.388.607,75` không biểu diễn được trong `f32`). Miền: `V ⊆ D` và cạnh đích ≤
   `max_texture_dimension_2d` (`offscreen.rs:683`; mặc định WebGPU 8.192), nên `0 ≤ g ≤ 2^13` mỗi trục. Với `x` là `f32`,
@@ -347,7 +350,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   `E_p` vào trong (PL-43) cho `g.x` = 8.004 ở ca (b): cột 8.003 (rect phủ 0,75) không được vẽ ⇒ ngoài khoảng ⇒ đỏ. Đột
   biến gốc lệch 1 pixel (PL-6) làm mép lệch 1 px ở mọi ca ⇒ đỏ.
 - Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
-  trong lớp trừ `g` rồi kẹp vào target. Bản ghi damage (nếu có) cộng lại `g` (3.14).
+  trong lớp trừ `g` rồi kẹp vào `W` (hộp dựng; bằng target ở lần dựng cuối). Bản ghi damage (nếu có) cộng lại `g` (3.14).
 - **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> ContentBounds` (kiểu ở 3.4: `E_p`, `E_t`, cờ có
   chữ; mực thật `I` không thuộc lượt này mà đến từ lần dựng, `Ink` của 3.4). Bản trước trả `Option<PixelRect>`, một biên,
   không phân biệt được hai trường hợp cùng `None` (review r3). Bảo thủ:
@@ -363,7 +366,9 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
     `has_text` hợp (bản trước ghi "lớp lồng dùng chính `V` của nó", nhưng `V` của con chỉ có sau quyết định của con).
 - **Mực của lá trong lớp (mới).** `LayerBuild` thêm `ink: Option<PixelBox>`: hợp biên pixel (toạ độ khung, qua
   `quad_box`, đã cắt theo clip của lá) của mọi lá phát vào build này (kể cả lá của lớp con làm phẳng hoặc lùi), cộng quad
-  ghép (`V` hoặc `V'`) của mỗi lớp con có target.
+  ghép (`V` hoặc `V'`) của mỗi lớp con có target. Mực **không** cắt theo `W`: phép kẹp scissor vào `W` chỉ áp cho lệnh vẽ,
+  sau khi mực đã ghi. Cắt theo `W` thì `I ⊆ V` luôn đúng và tràn không bao giờ được phát hiện (PL-52). `I` giao `SKD`
+  ở bước sau, nên `W = SKD` của lần dựng đầu không làm mất phần mực có hiệu lực.
   Tính **bất kể** `records_damage`: hôm nay `record_leaf` (`gpu/draw.rs:1485-1489`) chỉ gọi closure `ink` khi
   `records_damage`, mà nội dung lớp dựng với `records_damage = false` (3.14), nên không dùng lại nguyên trạng được.
 - **Mực có hiệu lực** `I = ink ∩ S ∩ K ∩ D`, `S` = hộp pixel của hình (làm tròn ra ngoài; không hình ⇒ `S` là cả mặt
@@ -373,7 +378,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
 - **Trình tự cấp target của lớp** (khác viewport: viewport `acquire` trước khi dựng con, `gpu/draw.rs:1619`). Chỉ áp cho
   lớp `G` của D-L (3.4); điều kiện rẽ nhánh ở mỗi bước là dòng của D-L, không lặp lại ở đây:
   - (i) Kiểm trước (`pre_ok`, D-L L5) khi `V ≠ ∅`: `B_eff` và `Demand` cho cỡ `V`, gồm thang thả mục rảnh, **không**
-    `acquire`, không pin gì. `V = ∅` (chỉ xảy ra khi có chữ): không kiểm; gốc `g` = góc trên-trái của `SKD`.
+    `acquire`, không pin gì. `V = ∅` (chỉ xảy ra khi có chữ): không kiểm; dựng với `W = SKD` (cỡ tạm khác 0, không cấp target).
   - (ii) Dựng nội dung vào `LayerBuild` mới với gốc `g`. Lớp con gặp trong nội dung được quyết định và dựng **trọn** (kể cả
     dựng lại và `acquire` của chính nó) trước khi trả về. `pending_instance` giữ byte đã dựng của cha trong lúc dựng con,
     như nhánh viewport (`gpu/draw.rs:1633-1647`). Rồi đọc `I` và gọi `decide` giai đoạn B: L6 (`I = ∅`, cull, bỏ byte),
@@ -400,14 +405,16 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E_p` và `E_t` lại `k` px ở cạnh phải để ép tràn tất định; móc
   `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng. Móc
   `#[cfg(test)]` **bản ghi lớp**: mỗi lớp của khung ghi danh tính (3.12), dòng D-L, `V`, target cuối (`V` hoặc `V'`) và
-  biên kết quả `Out(L)` (I-L5); mọi test đọc `V`, `g`, target hay `R'` qua móc này.
+  hộp dựng `W` của từng lần dựng, biên kết quả `Out(L)` (I-L5); mọi test đọc `V`, `W`, `g`, target hay `R'` qua móc
+  này.
 - **Test dựng lại** (b4, trừ ca có hình ở b5 và ca có lớp con ở b6, khi lồng vẽ được). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
   `retained_target = false`, và khẳng định trước khung đo rằng pool không có ô rảnh (3.10, `fallback_b4_real_budget_denied`):
   ngân sách tính tay chỉ có nghĩa khi thang thả không thu hồi được gì, và `targets_created` khi đó bằng số target logic
   (I-L6b). "Byte đang giữ" = `held_without_scene` (`gpu/context.rs:686`).
   - `layer_rebuild_once_on_overflow`: lớp `o = 0,5` không hình, móc thu `E` 8 px. Kỳ vọng `layer_rebuilds == 1`,
     `layers == 1`, `targets_created == 1` với đúng cỡ `V'`, `passes` +1, `transient_peak_bytes == bytes(V')`, ảnh trong
-    khoảng của `layer_ref` (G-L2).
+    khoảng của `layer_ref` (G-L2). Đột biến "mực cắt theo `W`" (PL-52) cho `I ⊆ V`, `layer_rebuilds == 0`, 8 cột phải bị
+    scissor cắt ⇒ đỏ.
   - `layer_rebuild_budget_fits_one_target`: GPU của `ResourceBudget` = byte đang giữ + `bytes(V')`: đủ đúng một target cỡ
     `V'`, không đủ `bytes(V) + bytes(V')`. Kỳ vọng như ca trên, `over_budget` không đổi. Đột biến "`acquire` ở (i) như
     viewport" làm target `V` bị pin, `V'` không vừa, lớp lùi, `layers == 0` ⇒ đỏ.
@@ -419,7 +426,8 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   - `layer_text_estimate_outside_clip_not_culled` (D-L L9 và L6): canvas 96 × 32 dp nền trắng, scale 1, `Clip`
     [32, 0]–[64, 32] dp chứa lớp `o = 0,5` không hình với chữ "Ag" đen cỡ 16 dp tại (40, 8) dp; móc dời `E_t` −64 px theo
     x, nên `E_t ∩ K = ∅`, `E_p = ∅`, `V = ∅`. Kỳ vọng `layers_culled == 0`, `layer_rebuilds == 1`, `layers == 1`, target
-    cỡ `I ∩ K ∩ D` (mực thật trong clip), có pixel trong clip khác ảnh không lớp, ảnh theo oracle chữ (6.4). Ca phụ (L6,
+    cỡ `I ∩ K ∩ D` (mực thật trong clip), lần dựng đầu có `W = SKD` = [32, 0]–[64, 32] px (móc bản ghi lớp), có pixel
+    trong clip khác ảnh không lớp, pixel đổi nằm trong `Out(L) = V'` (I-L5), ảnh theo oracle chữ (6.4). Ca phụ (L6,
     `V = ∅`): chữ tại (0, 8) dp, mực nằm ngoài clip, cùng móc: `I = ∅` ⇒ `layers_culled == 1`, `layer_rebuilds == 0`,
     không target, ảnh bằng ảnh không lớp từng byte. Đột biến "cull theo `E` gồm ước lượng chữ" (PL-36) làm ca chính mất
     glyph ⇒ đỏ.
@@ -1051,7 +1059,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 51)
+### 6.5 Kit đột biến (≥ 15; dự kiến 52)
 
 Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
 lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
@@ -1110,6 +1118,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-49 | Làm phẳng xét sau giai đoạn mực (D-L L4, thứ tự văn xuôi r2) | `layer_text_estimate_outside_clip_flattened` (`layers == 1`) |
 | PL-50 | `V = (E_p ∪ E_t) ∩ SKD` thay hộp bao của `V_p ∪ V_t` (3.4) | `layer_bounds_union_of_clipped_parts` (3.584 B thay 256 B) |
 | PL-51 | Danh tính lớp không cộng `layer_count` khi bỏ qua nội dung (3.12) | `retry_identity_stable_across_modes` (khung 5 `{1}` thay `{2}`) |
+| PL-52 | Mực của lá cắt theo hộp dựng `W` (3.6) | `layer_rebuild_once_on_overflow` (`layer_rebuilds == 0`, mép phải mất) |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
