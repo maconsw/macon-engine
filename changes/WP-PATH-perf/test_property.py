@@ -36,6 +36,10 @@ Ba lớp kiểm:
    ảnh chụp nào (cùng uptime hay cùng 8 bộ đếm cpu, so theo giá trị), và từ chối khoảng giữa hai vòng > 10 s
    ([snap.gap]); bộ sinh có một khoảng đúng 10 s ở mỗi lượt lẻ. Biến đổi hai lượt thêm: cùng lượt khác dạng số, cùng
    lượt đổi một ảnh chụp, log ghép từ hai lượt (`SameRunTest` chạy đủ ba loại trên mọi log gốc; đáp án [run.distinct]).
+   b9 fix7 (mục 2, 3 của QC pathb9-fix6 r2): bộ sinh cho bộ đếm liền qua khoảng giữa hai vòng (Σ tick = CPU · khoảng ·
+   100, cây không đổi), mô hình có luật [snap.span] riêng; `SameRunTest` thêm log ghép ĐỨNG MỘT MÌNH, dịch để chỉ một ô
+   bắt được: bộ đếm liền mạch với khoảng uptime thật ⇒ [snap.gap]; uptime và cây dịch, cpu như lượt chạy sau ⇒
+   [snap.span].
 
 Seed cố định, in ra stderr; đổi bằng biến môi trường `WP_PATH_PROP_SEED`. Số log và số biến đổi: `WP_PATH_PROP_SCALE`
 (hệ số, mặc định 1). Parser được kiểm: `WP_PATH_PARSE` (đường dẫn tệp, mặc định parse.py cùng thư mục), để chạy cùng
@@ -232,13 +236,18 @@ def abba_order(i):
 
 # Trần khoảng giữa hai vòng (đăng ký b9 fix6 [snap.gap]): uptime(start r + 1) − uptime(done r) ≤ 10 s.
 GAP_MAX = Fr(10)
+# Bộ đếm liền qua khoảng giữa hai vòng (đăng ký b9 fix7 [snap.span]): sai số 0,1 s của Σ tick; cây tăng ≤ 10 tick.
+SPAN_SLACK = Fr(1, 10)
+TREE_GAP = 10
 
 
-def gen_snaps(rng, rounds, run_id, externals):
+def gen_snaps(rng, rounds, run_id, externals, cpus=None):
     """Ảnh chụp start/done của mỗi vòng cho `tải_ngoài` = externals[i] (Fraction, lõi), như máy thật: số CPU cố định,
     Σ tick tám cột = CPU · Δt · CLK, cây bench nằm trong busy, uptime không giảm qua các vòng."""
     clk = 100
-    cpus = rng.choice([8, 16, 28, 28])
+    # `cpus` ghi đè số CPU (b9 fix7: hai lượt ghép cùng một máy); vẫn lấy số ngẫu nhiên như trước.
+    drawn = rng.choice([8, 16, 28, 28])
+    cpus = cpus or drawn
     bench = rng.choice([Fr(5, 2), Fr(3), Fr(4)])
     up = Fr(rng.randrange(1_000, 900_000)) + run_id * 10_000_000
     cols = [rng.randrange(10 ** 6, 10 ** 8) for _ in range(8)]
@@ -271,8 +280,16 @@ def gen_snaps(rng, rounds, run_id, externals):
         gap = Fr(rng.randrange(0, 300), 100)
         # b9 fix6: lượt lẻ có đúng một khoảng bằng trần [snap.gap] (10 s, vẫn hợp lệ); không lấy thêm số ngẫu nhiên nào,
         # nên mọi log khác của bộ sinh giữ nguyên.
-        up += GAP_MAX if run_id % 2 == 1 and i == 0 else gap
-        cols = [c + rng.randrange(0, 50) for c in cols]
+        gap = GAP_MAX if run_id % 2 == 1 and i == 0 else gap
+        up += gap
+        # b9 fix7 [snap.span]: qua khoảng, Σ tick tám cột tăng đúng CPU · khoảng · CLK như máy thật (vẫn đúng tám số ngẫu
+        # nhiên như trước; idle bù phần còn lại), cây bench không đổi.
+        incs = [rng.randrange(0, 50) for _ in cols]
+        target = int(cpus * clk * gap)
+        if sum(incs) > target:
+            incs = [0] * len(cols)
+        incs[3] += target - sum(incs)
+        cols = [c + d for c, d in zip(cols, incs)]
     return clk, snaps
 
 
@@ -294,11 +311,12 @@ SNAP = re.compile(r"^== round ([0-9]+) (start|done), loadavg (\S+)[^,]*, uptime 
 def model_snaps(run):
     """Mô hình đọc ảnh chụp (định dạng dòng của run.sh) và kiểm: dạng dòng, loadavg ≥ 0, uptime > 0, done sau start,
     uptime tăng, bộ đếm không giảm trong vòng; CLK_TCK = 100; giữa hai vòng không lùi và cách nhau ≤ 10 s; cây ≤ busy;
-    số CPU suy ra gần cùng một số nguyên ≥ 1 ở mọi vòng. Trả [(Δt, Δbusy tick, Δtree tick, Σ tick)]."""
+    số CPU suy ra gần cùng một số nguyên ≥ 1 ở mọi vòng; bộ đếm liền với uptime qua khoảng giữa hai vòng (b9 fix7). Trả
+    [(Δt, Δbusy tick, Δtree tick, Σ tick)]."""
     clk = run["clk"]
     if not re.fullmatch(r"[0-9]+", clk) or int(clk) != 100:
         raise Reject("CLK_TCK")
-    out = []
+    out, seen = [], []
     last = None
     ncpu = None
     for r, (start, done) in enumerate(run["snaps"]):
@@ -330,6 +348,23 @@ def model_snaps(run):
             raise Reject("snap.cpus")
         ncpu = k
         out.append((u1 - u0, busy(c1) - busy(c0), sum(t1) - sum(t0), sum(c1) - sum(c0)))
+        seen.append(vals)
+    # b9 fix7 [snap.span], sau khi số CPU đã như nhau ở mọi vòng: qua khoảng giữa hai vòng (done r − 1 → start r), Σ tick
+    # tám cột lệch CPU · 100 · Δuptime không quá CPU · 100 · 0,1 s; cây tăng ≤ 10 tick, trừ khi vòng r − 1 có q tiến
+    # trình bận (dòng spinners đọc được thành số): khi đó thêm q · 100 · (uptime start r − mốc sinh), mốc sinh = uptime
+    # done vòng r − 2, hay start vòng 0 trừ 10 s khi r = 1.
+    for r in range(1, len(seen)):
+        (u_prev, c_prev, t_prev), (u0, c0, t0) = seen[r - 1][1], seen[r][0]
+        if abs(sum(c0) - sum(c_prev) - ncpu * 100 * (u0 - u_prev)) > ncpu * 100 * SPAN_SLACK:
+            raise Reject("snap.span cpu")
+        tok = run["rounds"][r - 1].get("spin") if r - 1 < len(run["rounds"]) else None
+        q = int(tok) if tok is not None and re.fullmatch(r"[0-9]+", tok) else 0
+        cap = TREE_GAP
+        if q:
+            born = seen[r - 2][1][0] if r >= 2 else seen[0][0][0] - GAP_MAX
+            cap += q * 100 * (u0 - born)
+        if sum(t0) - sum(t_prev) > cap:
+            raise Reject("snap.span tree")
     return int(clk), out
 
 
@@ -435,7 +470,7 @@ def model_metas(mode, runs, rounds):
 
 # --- ABBA: bộ sinh ---------------------------------------------------------------------------------------------------
 
-def gen_abba(rng, rounds, run_id, gauge=False, knobs=None):
+def gen_abba(rng, rounds, run_id, gauge=False, knobs=None, cpus=None):
     """Một lượt ABBA (hay kiểm thước đo) dưới dạng cấu trúc."""
     kn = random.Random(knobs) if knobs is not None else rng
     good = kn.random() < 0.3
@@ -451,7 +486,7 @@ def gen_abba(rng, rounds, run_id, gauge=False, knobs=None):
     else:
         ks = None
         externals = [pick_external(rng, 0.97 if good else 0.5 if kn.random() < 0.15 else 0.85) for _ in range(rounds)]
-    clk, snaps = gen_snaps(rng, rounds, run_id, externals)
+    clk, snaps = gen_snaps(rng, rounds, run_id, externals, cpus)
     digits = kn.choice([3, 3, 3, 6, 9])
     exact = kn.random() < 0.5
     effect, spread = {}, {}
@@ -822,7 +857,7 @@ M_SCHEMA = {
 
 # --- path: bộ sinh ----------------------------------------------------------------------------------------------------
 
-def gen_path(rng, rounds, run_id, knobs=None):
+def gen_path(rng, rounds, run_id, knobs=None, cpus=None):
     """Một lượt `path` dưới dạng cấu trúc: `rounds[r]` = {"fr": [(phần, {trường: chữ})], "pt": [...], "pf": [...]},
     với biến thể I (lệch ở mọi vòng), D (lệch ở một vòng), vòng bẩn, `-`, lỗi một phần, từ chối, biên ngưỡng đúng."""
     kn = random.Random(knobs) if knobs is not None else rng
@@ -834,7 +869,7 @@ def gen_path(rng, rounds, run_id, knobs=None):
         return rng.random() < p
     # Lượt "nặng": nhiều vòng bị loại vì tải (đột biến ảnh chụp làm vòng bẩn thành sạch phải bị bắt).
     externals = [pick_external(rng, 0.4 if kc(0.15) else 0.9) for _ in range(rounds)]
-    clk, snaps = gen_snaps(rng, rounds, run_id, externals)
+    clk, snaps = gen_snaps(rng, rounds, run_id, externals, cpus)
     jitter = kn.choice([0, 0, 1, 2, 5])
     messy = kc(0.35)
     good = kc(0.35)
@@ -1674,6 +1709,36 @@ def spliced(rng, first, second):
     return k, out
 
 
+def spliced_alone(rng, first, second, kind):
+    """Log ghép ĐỨNG MỘT MÌNH (b9 fix7, mục 3 của QC pathb9-fix6 r2: ca ghép của `SameRunTest` bị [run.distinct] chặn
+    trước, nên lớp thuộc tính không phủ riêng [snap.gap]). Phần sau (vòng ≥ k, của `second`) được dịch một hằng để chỉ
+    MỘT ô bắt được chỗ ghép:
+    - `gap`: 8 cột cpu và 4 cột cây liền mạch với khoảng uptime thật ở chỗ ghép (hai lượt của bộ sinh cách nhau hàng
+      triệu giây; Σ tick = CPU · 100 · Δuptime, cây không đổi) ⇒ chỉ [snap.gap];
+    - `span`: uptime và cây dịch cho khoảng 0,01 s, cây không đổi; cpu như lượt sau chạy sau lượt trước một giờ (kiểu
+      ghép log thật của QC: không sửa bộ đếm cpu nào, chúng vốn lớn hơn) ⇒ chỉ [snap.span].
+    Trả `(k, lượt ghép)`; bộ sinh cho trường hợp lệ nên đọc được thẳng."""
+    at, out = spliced(rng, first, second)
+    (s0, d0), prev, nxt = out["snaps"][0], out["snaps"][at - 1][1], out["snaps"][at][0]
+    cpus = (sum(map(int, d0["cpu"])) - sum(map(int, s0["cpu"]))) / (100 * (dec(d0["up"]) - dec(s0["up"])))
+    assert cpus.denominator == 1
+    up_p, up_n = dec(prev["up"]), dec(nxt["up"])
+    dcpu = [int(a) - int(b) for a, b in zip(prev["cpu"], nxt["cpu"])]
+    dtree = [int(a) - int(b) for a, b in zip(prev["tree"], nxt["tree"])]
+    if kind == "gap":
+        du = Fr(0)
+        dcpu[3] += int(cpus * 100 * (up_n - up_p))
+    else:
+        du = up_p + Fr(1, 100) - up_n
+        dcpu[3] += int(cpus * 100 * 3600)
+    for pair in out["snaps"][at:]:
+        for s in pair:
+            s["up"] = show(dec(s["up"]) + du, 2)
+            s["cpu"] = [str(int(x) + d) for x, d in zip(s["cpu"], dcpu)]
+            s["tree"] = [str(int(x) + d) for x, d in zip(s["tree"], dtree)]
+    return at, out
+
+
 TWO_RUN_KINDS = ["same_path", "copy", "copy_edit", "numeric_form", "one_snapshot", "splice"]
 
 
@@ -2088,9 +2153,13 @@ class SameRunTest(unittest.TestCase):
     """(2'') b9 fix6, mục 2, 3, 10 của QC pathb9-fix5: định danh lượt từng chỉ là ảnh chụp start đầu, và bộ sinh không
     tạo hai bản của cùng một lượt, nên đột biến đưa định danh về chuỗi thô vẫn XANH. Ở đây mọi log gốc hai lượt nhận đủ
     ba biến đổi (mỗi loại hai lần): cùng lượt khác dạng số (uptime, cpu, tree có số 0 đầu), cùng lượt đổi đúng một ảnh
-    chụp, log ghép từ hai lượt đặt cạnh một lượt có chung vòng. Đáp án: từ chối (mã 2) với [run.distinct]."""
+    chụp, log ghép từ hai lượt đặt cạnh một lượt có chung vòng. Đáp án: từ chối (mã 2) với [run.distinct]. b9 fix7 (mục
+    3 của QC pathb9-fix6 r2: bỏ hẳn [snap.gap] vẫn XANH ở lớp này): thêm log ghép ĐỨNG MỘT MÌNH (`spliced_alone`), mỗi
+    loại hai lần: bộ đếm liền mạch với khoảng uptime thật ⇒ [snap.gap]; uptime và cây dịch, cpu lớn như lượt chạy sau
+    ⇒ [snap.span]."""
 
     KINDS = ("numeric_form", "one_snapshot", "splice")
+    ALONE = {"alone_gap": ("gap", "[snap.gap]"), "alone_span": ("span", "[snap.span]")}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -2110,23 +2179,39 @@ class SameRunTest(unittest.TestCase):
                     if not problem and need not in res["err"]:
                         problem = f"từ chối nhưng không phải {need}: {res['err'][:200]}"
                     tally.add(kind, problem, f"{label} {i}: {descr}")
+            single = [] if case.mode == "--verdict" else ["--path"]
+            for name, (kind, need) in self.ALONE.items():
+                for _ in range(2):
+                    at, mixed = spliced_alone(rng, case.runs[0], case.runs[1], kind)
+                    p = write(case.folder, "alone.log", [line for line, _, _ in case.render(mixed)])
+                    code, out, err = run_parser(single + [p, "--rounds", str(case.rounds)])
+                    res = {"code": code, "out": out, "err": err, "sig": signature(code, out),
+                           "rows": rows_of(out, case.mode)}
+                    problem = law_problem(case, "reject", res, 1)
+                    if not problem and need not in err:
+                        problem = f"từ chối nhưng không phải {need}: {err[:200]}"
+                    tally.add(name, problem, f"{label} {i}: log ghép đứng một mình tại vòng {at} ({kind})")
         _report(f"[test_property] cùng lượt {label}: {sum(tally.n.values())} cặp {tally.n}, vi phạm "
                 f"{len(tally.problems)}")
         self.assertEqual(tally.problems[:8], [])
-        self.assertEqual(set(tally.n), set(self.KINDS))
+        self.assertEqual(set(tally.n), set(self.KINDS) | set(self.ALONE))
 
     def test_abba(self):
         def make(i):
             rng = random.Random(f"{SEED}:same-run-abba:{i}")
             rounds = rng.choice([8, 9])
-            runs = with_meta("--verdict", [gen_abba(rng, rounds, 0), gen_abba(rng, rounds, 1)], rounds, rng)
+            # Cùng số CPU (cùng một máy) để log ghép đứng một mình chỉ hỏng ở chỗ ghép (b9 fix7).
+            cpus = rng.choice([8, 16, 28])
+            runs = with_meta("--verdict", [gen_abba(rng, rounds, 0, cpus=cpus), gen_abba(rng, rounds, 1, cpus=cpus)],
+                             rounds, rng)
             return Case(self.folder, "--verdict", runs, rounds, render_abba, expect_abba)
         self.check("abba", make)
 
     def test_path(self):
         def make(i):
             rng = random.Random(f"{SEED}:same-run-path:{i}")
-            runs = with_meta("--path-verdict", [gen_path(rng, 5, 0), gen_path(rng, 5, 1)], 5, rng)
+            cpus = rng.choice([8, 16, 28])
+            runs = with_meta("--path-verdict", [gen_path(rng, 5, 0, cpus=cpus), gen_path(rng, 5, 1, cpus=cpus)], 5, rng)
             return Case(self.folder, "--path-verdict", runs, 5, render_path, expect_path)
         self.check("path", make)
 

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 
 import parse
 
@@ -72,21 +73,31 @@ def run_block(label, factor, digits=6):
     return lines
 
 
-def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0, run=0, gap=1.0):
-    """Hai dòng ảnh chụp của vòng `i` cho `tải_ngoài` = `external` (lõi): Δbusy = (external + bench) · Δt,
-    Δcây = bench · Δt, tính bằng tick (CLK_TCK = 100). Bộ đếm cộng dồn theo vòng; giữa hai vòng `gap` giây ([snap.gap],
-    b9 fix6: log thật 0,00..2,01 s). `run`: số thứ tự lượt giả; mỗi lượt có uptime và bộ đếm `cpu` khác (hai lượt thật
+def snap_rounds(rounds, external, loadavg=None, seconds=100.0, bench_cores=4.0, run=0, gap=1.0):
+    """Hai dòng ảnh chụp (start, done) của mỗi vòng trong `rounds` vòng, cho `tải_ngoài` = `external(vòng)` (lõi):
+    Δbusy = (external + bench) · Δt, Δcây = bench · Δt, tính bằng tick (CLK_TCK = 100). Giữa hai vòng `gap` giây
+    ([snap.gap], b9 fix6: log thật 0,00..2,01 s). Bộ đếm liền nhau như máy thật (b9 fix7, [snap.span]): qua khoảng giữa
+    hai vòng, Σ tick tám cột tăng đúng 28 · gap · CLK_TCK (1 tick bận, còn lại idle) và cột cây bench tăng 1 tick (shell
+    run.sh `touch`; log thật ≤ 2 tick). `run`: số thứ tự lượt giả; mỗi lượt có uptime và bộ đếm `cpu` khác (hai lượt thật
     không bao giờ có chung ảnh chụp nào, b9 fix3, fix6)."""
-    t0 = 1000.0 + run * 1_000_000.0 + i * (seconds + gap)
-    busy0, tree0, idle0 = 10_000 + i * 1_000_000, 500 + i * 500_000, 50_000 + run * 1_000 + i * 2_000_000
-    dbusy = round((external + bench_cores) * seconds * CLK)
-    dtree = round(bench_cores * seconds * CLK)
-    # Máy giả có 28 CPU như home1: Σ tick tám cột của vòng = 28 · Δt · CLK_TCK [snap.cpus].
-    didle = round(28 * seconds * CLK) - dbusy
-    return (f"== round {i} start, loadavg {loadavg:.2f} 0.10 0.10 2/900 99, uptime {t0:.2f} 1.00, "
-            f"cpu {busy0} 0 0 {idle0} 0 0 0 0, tree 3 2 {tree0} 0",
-            f"== round {i} done, loadavg {loadavg:.2f} 0.10 0.10 2/900 99, uptime {t0 + seconds:.2f} 1.00, "
-            f"cpu {busy0 + dbusy} 0 0 {idle0 + didle} 0 0 0 0, tree 3 2 {tree0 + dtree} 0")
+    loadavg = loadavg or (lambda i: 0.5)
+    busy, idle, tree = 10_000, 50_000 + run * 1_000, 500
+    out = []
+    for i in range(rounds):
+        t0 = 1000.0 + run * 1_000_000.0 + i * (seconds + gap)
+
+        def line(kind, t):
+            return (f"== round {i} {kind}, loadavg {loadavg(i):.2f} 0.10 0.10 2/900 99, uptime {t:.2f} 1.00, "
+                    f"cpu {busy} 0 0 {idle} 0 0 0 0, tree 3 2 {tree} 0")
+        start = line("start", t0)
+        # Máy giả có 28 CPU như home1: Σ tick tám cột của vòng = 28 · Δt · CLK_TCK [snap.cpus].
+        dbusy = round((external(i) + bench_cores) * seconds * CLK)
+        busy, idle = busy + dbusy, idle + round(28 * seconds * CLK) - dbusy
+        tree += round(bench_cores * seconds * CLK)
+        out.append((start, line("done", t0 + seconds)))
+        ticks = round(28 * gap * CLK)
+        busy, idle, tree = busy + min(1, ticks), idle + ticks - min(1, ticks), tree + 1
+    return out
 
 
 def kit_files(folder=HERE):
@@ -138,12 +149,13 @@ def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None
         head = [meta_line(mode, config, rounds, meta if isinstance(meta, dict) else None)]
     lines = (["== MODE giả"] + head + ([] if others[0] is None else [f"OTHERS_START={others[0]}"])
              + ([f"CLK_TCK {CLK}"] if clk else []))
+    snaps = snap_rounds(rounds, external, loadavg, run=run, gap=gap)
     for i in range(rounds):
         seq = parse.schedule(i)
         count = {"A": 0, "B": 0, "A2": 0}
         if spinners:
             lines.append(f"== round {i} spinners {spinners(i)}")
-        start, done = snap_lines(i, external(i), loadavg(i), run=run, gap=gap)
+        start, done = snaps[i]
         lines.append(start)
         for w in seq:
             count[w] += 1
@@ -805,7 +817,7 @@ class GaugeTest(unittest.TestCase):
 
     def test_band_edges(self):
         # Đăng ký: k = 0 ⇒ < 0,25 (cận trên mở); k = 1 ⇒ 0,75..1,25 và k = 2 ⇒ 1,75..2,25 (gồm hai đầu). Số tick của
-        # `snap_lines` cho đúng các giá trị này (Δ = 100 s, CLK_TCK 100).
+        # `snap_rounds` cho đúng các giá trị này (Δ = 100 s, CLK_TCK 100).
         code, out, _ = self.gauge([0.05, 1.25, 2.25, 1.75, 0.75, 0.25])
         self.assertEqual(code, 1, out)
         self.assertEqual(out.count("GAUGE_BAD"), 1, out)
@@ -1048,6 +1060,170 @@ class SnapshotRuleTest(unittest.TestCase):
         # Một vòng: số CPU suy ra phải gần một số nguyên ≥ 1.
         self.bad(edit_snap(log_lines(3), "== round 2 done", lambda u, c, t: (u, c[:3] + [c[3] + 140_000] + c[4:], t)),
                  "snap.cpus")
+
+    @staticmethod
+    def shift_from(lines, first, fn, rounds=3):
+        """Đổi MỌI ảnh chụp của vòng ≥ `first` bằng `fn(uptime, cpu, tree)` (dịch một hằng: trong các vòng đó và giữa
+        chúng không đổi gì, chỉ khoảng giữa vòng `first` − 1 và `first` đổi)."""
+        lines = list(lines)
+        for r in range(first, rounds):
+            for kind in ("start", "done"):
+                edit_snap(lines, f"== round {r} {kind}", fn)
+        return lines
+
+    def good(self, lines, rounds=3):
+        code, out, err = call([write(self.folder, "b.log", lines), "--rounds", str(rounds)])
+        self.assertEqual(code, 0, out + err)
+        code, out, err = call(["--path", write(self.folder, "p.log", self.path_variant(lines)), "--rounds", str(rounds)])
+        self.assertEqual(code, 0, out + err)
+
+    def test_counters_are_continuous_between_rounds(self):
+        # b9 fix7, mục 2 của QC pathb9-fix6 r2: log thật `off1` + `off2` ghép, phần sau dịch uptime và 4 cột cây một
+        # hằng (không sửa bộ đếm cpu nào) qua [snap.order], [snap.gap] ở 23/23 điểm cắt, dù Σ tick cpu qua khoảng 0,01 s
+        # ở chỗ ghép là 12 891 750 (28 CPU chỉ cho ≈ 28). [snap.span]: Σ tick tám cột qua khoảng giữa hai vòng = k · CLK_TCK
+        # · Δuptime, sai số ≤ k · CLK_TCK · 0,1 s (k = 28: 280 tick); cây bench tăng ≤ 10 tick qua khoảng (run.sh chỉ
+        # `touch`). Biên gồm hai đầu. Log giả: khoảng 1 s, Σ tick đúng 2800, cây +1.
+        idle = lambda d: lambda u, c, t: (u, c[:3] + [c[3] + d] + c[4:], t)  # noqa: E731
+        up = lambda d: lambda u, c, t: (u + d, c, t)  # noqa: E731
+        tree = lambda d: lambda u, c, t: (u, c, t[:2] + [t[2] + d, t[3]])  # noqa: E731
+        for label, fn, ok in (("cpu +280", idle(280), True), ("cpu −280", idle(-280), True),
+                              ("cpu +281", idle(281), False), ("cpu −281", idle(-281), False),
+                              ("uptime +0,10", up(0.10), True), ("uptime −0,10", up(-0.10), True),
+                              ("uptime +0,11", up(0.11), False), ("uptime −0,11", up(-0.11), False),
+                              ("cây +9", tree(9), True), ("cây +10", tree(10), False)):
+            for first in (1, 2):
+                with self.subTest(change=label, first=first):
+                    lines = self.shift_from(log_lines(3), first, fn)
+                    if ok:
+                        self.good(lines)
+                    else:
+                        self.bad(lines, "snap.span")
+
+    def test_bench_tree_may_reap_busy_processes_of_the_gauge(self):
+        # Log thật `gauge`: sau vòng có tiến trình bận, run.sh `kill` + `wait` chúng nên cột cutime của shell tăng 16 713..
+        # 33 757 tick qua khoảng (≈ một lõi mỗi tiến trình suốt vòng). Trần: k_bận · CLK_TCK · thời gian sống (từ ảnh chụp
+        # done hai vòng trước, hay start vòng 0 trừ 10 s, tới ảnh chụp start sau khoảng) + 10 tick. Log giả: vòng 100 s,
+        # khoảng 1 s ⇒ sống ≤ 102 s; sau vòng 1 (k = 1) trần 10 210 tick, sau vòng 0 (k = 0) 10 tick.
+        external = lambda i: [0.05, 1.0, 2.0, 2.0, 1.0, 0.1][i]  # noqa: E731
+
+        def run(spin, first, d):
+            lines = self.shift_from(log_lines(6, spinners=lambda i: spin[i], external=external), first,
+                                    lambda u, c, t: (u, c, t[:2] + [t[2] + d, t[3]]), rounds=6)
+            return call(["--gauge", write(self.folder, "g.log", lines), "--rounds", "6"])
+        for spin, first, d, ok in ((GaugeTest.K, 2, 10_209, True), (GaugeTest.K, 2, 10_210, False),
+                                   (GaugeTest.K, 3, 20_409, True), (GaugeTest.K, 3, 20_410, False),
+                                   (GaugeTest.K, 1, 9, True), (GaugeTest.K, 1, 10, False),
+                                   # Vòng 0 có tiến trình bận: sống từ start vòng 0 trừ 10 s ⇒ 111 s, trần 11 110.
+                                   ([1, 1, 2, 2, 1, 0], 1, 11_109, True), ([1, 1, 2, 2, 1, 0], 1, 11_110, False)):
+            with self.subTest(spinners=spin, first=first, d=d):
+                code, out, err = run(spin, first, d)
+                if ok:
+                    self.assertIn(code, (0, 1), out + err)
+                    self.assertNotIn("PARSE_ERROR", out + err)
+                else:
+                    self.assertEqual(code, 2, out + err)
+                    self.assertIn("[snap.span]", err)
+                    self.assertIn("cây bench", err)
+
+
+# Ảnh chụp của 9 lượt đo thật b9 (b9 fix7): xem đầu tệp real_snaps.txt.
+REAL_SNAPS = os.path.join(HERE, "real_snaps.txt")
+REAL_LABELS = ["off1", "off2", "off2b", "auto1", "gauge", "p1", "p2", "pfix1", "pfix2"]
+
+
+def real_logs():
+    """{nhãn: [dòng]} của real_snaps.txt (CLK_TCK, spinners, ảnh chụp; bỏ dòng chú thích)."""
+    logs, cur = {}, None
+    with open(REAL_SNAPS, encoding="utf-8") as f:
+        for line in f.read().splitlines():
+            m = re.match(r"^# log (\S+) ", line)
+            if m:
+                cur = logs.setdefault(m.group(1), [])
+            elif not line.startswith("#"):
+                cur.append(line)
+    return logs
+
+
+def snap_fields(line):
+    """(uptime Decimal, cpu, tree) của một dòng ảnh chụp."""
+    m = parse.SNAP_LINE.match(line)
+    return Decimal(m.group(4)), [int(x) for x in m.group(5).split()], [int(m.group(k)) for k in range(6, 10)]
+
+
+def shift_snap(line, du=Decimal(0), dcpu=(0,) * 8, dtree=(0,) * 4):
+    """Dòng ảnh chụp với uptime + `du`, mỗi cột cpu, tree cộng một hằng."""
+    u, c, t = snap_fields(line)
+    line = re.sub(r"uptime \S+,", f"uptime {u + du},", line, count=1)
+    line = re.sub(r"cpu [0-9 ]+,", "cpu " + " ".join(str(x + d) for x, d in zip(c, dcpu)) + ",", line, count=1)
+    return re.sub(r"tree [0-9 ]+$", "tree " + " ".join(str(x + d) for x, d in zip(t, dtree)), line, count=1)
+
+
+class RealSnapshotTest(unittest.TestCase):
+    """b9 fix7, mục 2 của QC pathb9-fix6 r2, trên ảnh chụp THẬT (real_snaps.txt): mọi lượt thật qua mọi ô ảnh chụp (kể
+    cả [snap.span] mới), và log ghép thật `off1` + `off2` (cùng lần khởi động home1) bị từ chối ở mọi điểm cắt, kể cả khi
+    phần sau được dịch uptime và cây bench một hằng (kiểu ghép của QC lọt fix6 ở 23/23 điểm cắt)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def error(self, lines):
+        """Lỗi ô ảnh chụp (`check_snapshots`) của log chỉ có dòng ảnh chụp, hay None."""
+        path = write(self.folder, "real.log", lines)
+        _, _, _, snaps, _, clk, spinners = parse.parse(path)
+        try:
+            parse.check_snapshots(path, snaps, clk, len(snaps), spinners)
+        except parse.DataError as e:
+            return str(e)
+        return None
+
+    def test_every_real_run_passes(self):
+        logs = real_logs()
+        self.assertEqual(list(logs), REAL_LABELS)
+        gaps, worst = 0, 0
+        for label, lines in logs.items():
+            with self.subTest(log=label):
+                self.assertIsNone(self.error(lines))
+                snaps = [snap_fields(line) for line in lines if parse.SNAP_LINE.match(line)]
+                for done, start in zip(snaps[1::2], snaps[2::2]):
+                    gaps += 1
+                    worst = max(worst, abs(sum(start[1]) - sum(done[1]) - 28 * 100 * (start[0] - done[0])))
+        # 113 khoảng; Σ tick lệch k · CLK_TCK · Δuptime nhiều nhất 27 tick (≈ 0,01 s, độ phân giải của uptime), dưới
+        # một phần mười trần 280 tick.
+        self.assertEqual(gaps, 113)
+        self.assertLessEqual(worst, 28)
+
+    def test_real_splices_are_rejected_at_every_cut(self):
+        logs = real_logs()
+        x = [line for line in logs["off1"] if parse.SNAP_LINE.match(line)]
+        y = [line for line in logs["off2"] if parse.SNAP_LINE.match(line)]
+        self.assertEqual((len(x), len(y)), (48, 48))
+        tally = {}
+        for at in range(1, 24):
+            (u0, c0, t0), (u1, c1, t1) = snap_fields(x[2 * at - 1]), snap_fields(y[2 * at])
+            same_cpu = [a - b for a, b in zip(c0, c1)]
+            same_tree = [a - b for a, b in zip(t0, t1)]
+            close = u0 + Decimal("0.01") - u1
+            # Biến thể: (tên, uptime, cpu, cây của phần sau, mã phải có).
+            variants = (
+                ("thô", Decimal(0), [0] * 8, [0] * 4, ("[snap.order]", "[snap.gap]", "[snap.span]")),
+                ("dịch uptime", close, [0] * 8, [0] * 4, ("[snap.order]", "[snap.span]")),
+                ("dịch uptime và cây (kiểu QC)", close, [0] * 8, same_tree, ("[snap.span]",)),
+                ("dịch uptime và cpu", close, same_cpu[:3] + [same_cpu[3] + 28] + same_cpu[4:], [0] * 4,
+                 ("[snap.order]", "[snap.span]")),
+                # Bộ đếm liền mạch với khoảng uptime thật (≥ 756 s): chỉ [snap.gap] bắt được.
+                ("khoảng dài liền mạch", Decimal(0),
+                 same_cpu[:3] + [same_cpu[3] + int(2800 * (u1 - u0))] + same_cpu[4:], same_tree, ("[snap.gap]",)))
+            for name, du, dc, dt, need in variants:
+                with self.subTest(at=at, variant=name):
+                    lines = (["CLK_TCK 100"] + x[:2 * at]
+                             + [shift_snap(line, du, dc, dt) for line in y[2 * at:]])
+                    err = self.error(lines)
+                    self.assertIsNotNone(err)
+                    self.assertTrue(any(tag in err for tag in need), err)
+                    tally[name] = tally.get(name, 0) + 1
+        self.assertEqual(set(tally.values()), {23})
 
 
 class VerdictOneTest(unittest.TestCase):
@@ -1294,8 +1470,9 @@ class PathLog:
             head = [meta_line("path", "path", self.rounds, self.meta if isinstance(self.meta, dict) else None)]
         out = (["== MODE path, config path"] + head + ([] if start_others is None else [f"OTHERS_START={start_others}"])
                + [f"CLK_TCK {CLK}"])
+        snaps = snap_rounds(self.rounds, self.external, run=self.run)
         for r in range(self.rounds):
-            start, done = snap_lines(r, self.external(r), run=self.run)
+            start, done = snaps[r]
             out.append(start)
             out.append(f"=== round {r} path frame_report")
             out += self.frame_report(r)

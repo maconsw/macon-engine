@@ -350,10 +350,10 @@ def parse(path):
     return runs, frames, orders, snaps, where, clk, spinners
 
 
-def validate(path, rounds, runs, frames, orders, snaps, where, clk):
+def validate(path, rounds, runs, frames, orders, snaps, where, clk, spinners=None):
     """Như RT1: đủ `rounds` vòng, mỗi vòng đủ sáu lần chạy theo lịch ABBA, mỗi lần đủ số đo và dòng khung cuối. Thêm:
     có đúng một dòng `CLK_TCK`; mỗi vòng đủ hai ảnh chụp; giữa start và done, uptime tăng và mọi bộ đếm (8 cột `cpu`,
-    4 cột của cây bench) không giảm. Sai ⇒ `DataError`."""
+    4 cột của cây bench) không giảm; `spinners` (log gauge) cho [snap.span]. Sai ⇒ `DataError`."""
     if clk is None:
         raise DataError(f"{path}:1: thiếu dòng CLK_TCK (run.sh ghi trước vòng đầu tiên)")
     extra = sorted(r for r in set(orders) | set(snaps) if not 0 <= r < rounds)
@@ -396,7 +396,7 @@ def validate(path, rounds, runs, frames, orders, snaps, where, clk):
             if (label, n) != need:
                 raise DataError(f"{path}:{head}: vòng {r}: lần chạy thứ {pos + 1} là {label} {n}, lịch ABBA cần "
                                 f"{need[0]} {need[1]}")
-    check_snapshots(path, snaps, clk, rounds)
+    check_snapshots(path, snaps, clk, rounds, spinners)
 
 
 def busy(cpu):
@@ -424,16 +424,35 @@ def busy(cpu):
 #   10 s gấp 5 lần khoảng lớn nhất đã thấy. Ở chỗ ghép vòng r → r + 1 của một log ghép từ lượt X (vòng ≤ r) và lượt Y
 #   (vòng > r) cùng máy, cùng lần khởi động: Y chạy sau X ⇒ khoảng ≥ thời gian dựng của Y cộng r + 1 vòng của Y
 #   (> 158 s; thực tế hàng giờ) ⇒ [snap.gap]; Y chạy trước X ⇒ uptime lùi ⇒ [snap.order].
+# b9 fix7 (mục 2 của QC pathb9-fix6 r2: log thật `off1` + `off2` ghép, phần sau dịch uptime và 4 cột cây một hằng, không
+# sửa bộ đếm cpu nào, lọt [snap.order] và [snap.gap] ở 23/23 điểm cắt) thêm ô thứ sáu:
+# - [snap.span] qua khoảng giữa hai vòng (done vòng r → start vòng r + 1), bộ đếm liền với uptime như trong vòng:
+#   (a) Σ tick tám cột tăng k · CLK_TCK · Δuptime, sai số tuyệt đối ≤ k · CLK_TCK · `SPAN_SLACK` (0,1 s), k của
+#   [snap.cpus]: mỗi CPU, bận hay rảnh, cộng đúng CLK_TCK tick mỗi giây. Log thật (9 lượt, 113 khoảng, k = 28): lệch
+#   −27..+12 tick (≤ 0,01 s, độ phân giải của uptime và thời gian giữa hai lần đọc /proc), trần 280 tick gấp 10 lần; ở
+#   chỗ ghép của QC Σ tick lệch 12 888 844..12 945 759 tick (Y chạy sau X ≥ 756 s; ≥ 4,6 · 10⁴ lần trần) ⇒ từ chối;
+#   (b) Σ 4 cột cây bench tăng ≤ `TREE_GAP_TICKS` (10) tick: giữa hai vòng shell run.sh chỉ `touch` (log thật ABBA, path:
+#   0..2 tick). Ngoại lệ gauge: sau vòng có k_bận > 0 tiến trình bận, run.sh `kill` + `wait` chúng nên cutime của
+#   shell nhận CPU của chúng (log thật: 16 713..33 757 tick). Mỗi tiến trình bận một luồng dùng ≤ một CPU suốt đời
+#   nó: sinh sau ảnh chụp done của vòng r − 1 (vòng 0: không có mốc, lấy start vòng 0 trừ `ROUND_GAP_MAX`), chết trước
+#   ảnh chụp start vòng r + 1 ⇒ trần k_bận · CLK_TCK · (uptime start r + 1 − mốc sinh) + 10 (log thật: dư 203..405
+#   tick, ≈ k_bận · 2 s của `sleep 2`).
+# Còn lọt: log ghép mà phần sau được dịch MỘT hằng ở CẢ uptime, 8 cột cpu và 4 cột cây của mọi ảnh chụp (sửa có chủ
+# đích mọi ảnh chụp của phần ghép, như giả KIT_META); ô ảnh chụp không phân biệt được với một lượt thật.
 CLK_TCK_LINUX = 100
 CPUS_TOLERANCE = Fraction(2, 100)
 ROUND_GAP_MAX = Fraction(10)
+SPAN_SLACK = Fraction(1, 10)
+TREE_GAP_TICKS = 10
 
 
-def check_snapshots(path, snaps, clk, rounds):
-    """[snap.clk], [snap.tree], [snap.order], [snap.gap], [snap.cpus] trên ảnh chụp của `rounds` vòng (đã có đủ
-    start/done, uptime tăng, bộ đếm không giảm trong vòng). `clk = (CLK_TCK, dòng)`. Sai ⇒ `DataError`."""
+def check_snapshots(path, snaps, clk, rounds, spinners=None):
+    """[snap.clk], [snap.tree], [snap.order], [snap.gap], [snap.cpus] rồi [snap.span] trên ảnh chụp của `rounds` vòng (đã
+    có đủ start/done, uptime tăng, bộ đếm không giảm trong vòng). `clk = (CLK_TCK, dòng)`; `spinners[vòng] = (k_bận,
+    dòng)` của log gauge (thiếu ⇒ 0). Sai ⇒ `DataError`."""
     if clk[0] != CLK_TCK_LINUX:
         raise DataError(f"{path}:{clk[1]}: CLK_TCK {clk[0]}, cần {CLK_TCK_LINUX} (USER_HZ của Linux) [snap.clk]")
+    spinners = spinners or {}
     prev, cpus = None, None
     for r in range(rounds):
         start, done = snaps[r]["start"], snaps[r]["done"]
@@ -457,6 +476,33 @@ def check_snapshots(path, snaps, clk, rounds):
             raise DataError(f"{path}:{done.line}: vòng {r}: số CPU suy ra Σ tick / (Δt · CLK_TCK) = {num(n, '.3f')} "
                             f"không gần một số nguyên ≥ 1 như nhau ở mọi vòng (sai số ≤ 2 %{want}) [snap.cpus]")
         cpus = cpus or (k, r)
+    # Lượt thứ hai, sau khi k đã như nhau ở mọi vòng: khoảng giữa hai vòng dùng k đó.
+    for r in range(1, rounds):
+        check_span(path, snaps, r, cpus[0], clk[0], spinners.get(r - 1, (0, None))[0])
+
+
+def check_span(path, snaps, r, k, clk, spin):
+    """[snap.span] của khoảng giữa ảnh chụp done vòng r − 1 và start vòng r (xem chú thích trên `CLK_TCK_LINUX`): `k` số
+    CPU của [snap.cpus], `clk` CLK_TCK, `spin` số tiến trình bận của vòng r − 1 (gauge; còn lại 0). Sai ⇒ `DataError`."""
+    prev, start = snaps[r - 1]["done"], snaps[r]["start"]
+    dt = start.uptime - prev.uptime
+    ticks = sum(start.cpu) - sum(prev.cpu)
+    want, slack = k * clk * dt, k * clk * SPAN_SLACK
+    if abs(ticks - want) > slack:
+        raise DataError(f"{path}:{start.line}: vòng {r}: từ ảnh chụp done của vòng {r - 1} (dòng {prev.line}), Σ tick tám "
+                        f"cột tăng {ticks}, còn {k} CPU · CLK_TCK · Δuptime {num(dt, '.2f')} s = {num(want, '.0f')} (sai "
+                        f"số ≤ {num(slack, '.0f')} tick, tức {num(SPAN_SLACK, '.1f')} s): bộ đếm cpu không liền với "
+                        f"uptime qua khoảng giữa hai vòng, log ghép hay bị sửa [snap.span]")
+    dtree = sum(start.tree) - sum(prev.tree)
+    cap = TREE_GAP_TICKS
+    if spin:
+        born = snaps[r - 2]["done"].uptime if r >= 2 else snaps[0]["start"].uptime - ROUND_GAP_MAX
+        cap += spin * clk * (start.uptime - born)
+    if dtree > cap:
+        why = (f"thu hồi {spin} tiến trình bận, mỗi tiến trình ≤ một CPU từ lúc sinh" if spin else
+               "giữa hai vòng run.sh chỉ `touch`")
+        raise DataError(f"{path}:{start.line}: vòng {r}: từ ảnh chụp done của vòng {r - 1} (dòng {prev.line}), cây bench "
+                        f"tăng {dtree} tick > trần {num(cap, '.0f')} tick ({why}): log ghép hay bị sửa [snap.span]")
 
 
 Load = namedtuple("Load", "external raw seconds bench busy")
@@ -796,7 +842,7 @@ def load_and_check(path, rounds_wanted, mode="abba", configs=("Off", "Auto")):
     với `loads[vòng] = Load`."""
     check_meta(path, mode, configs, rounds_wanted)
     runs, frames, orders, snaps, where, clk, spinners = parse(path)
-    validate(path, rounds_wanted, runs, frames, orders, snaps, where, clk)
+    validate(path, rounds_wanted, runs, frames, orders, snaps, where, clk, spinners)
     machine_check(path, snaps)
     loads = {r: round_load(snaps[r], clk[0]) for r in range(rounds_wanted)}
     return runs, frames, orders, loads, where, spinners
