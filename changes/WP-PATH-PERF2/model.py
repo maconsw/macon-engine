@@ -13,6 +13,7 @@ Phần:
        (`FillOptions::sweep_orientation = Horizontal`), và công mô hình `u` suy ra.
   A.2  Byte tải lên và số buffer tạo mỗi khung của các cách ghi lưới (hôm nay, bố cục mới, lưới thường trú).
   A.3  Phủ thừa M1 của nét `Round/Round` (lyon) theo bán kính cong nhỏ nhất, cho nét UI 1–4 dp.
+  A.4  Tập nét UI của H-4: số cấu hình, số lưới, bán kính cong nhỏ nhất của `UI-S`.
 
 Số "tất định đã ghi" dùng làm đầu vào (V, I, A, u đầy đủ của vài ca) là bộ đếm tất định của probe b9 (PR #171), không
 phải số thời gian; chúng chỉ dùng để đối chiếu bản sao của mô hình, không làm cơ sở nghiệm thu.
@@ -199,12 +200,45 @@ def part_a3(out):
     return table, worst
 
 
+# --- tập nét UI của H-4 (3.4, D7) ------------------------------------------------------------------------------------
+UI_FIXTURES = ["UI-C4", "UI-C8", "UI-C16", "UI-R2", "UI-R4", "UI-R8", "UI-K90", "UI-K60", "UI-V30", "UI-G200", "UI-S"]
+UI_WIDTHS_DP = (1.0, 1.5, 2.0, 3.0, 4.0)
+UI_SCALES = (1.0, 1.25, 1.5, 2.0)
+UI_S_CUBICS = (((8, 20), (8, 8), (12, 8), (12, 20)), ((12, 20), (12, 32), (16, 32), (16, 20)))
+
+
+def cubic_radius(c, t):
+    """Bán kính cong của cubic `c` tại `t` (dp): |B'|³ / |B' × B''|."""
+    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = c
+    u = 1 - t
+    dx = 3 * (u * u * (x1 - x0) + 2 * u * t * (x2 - x1) + t * t * (x3 - x2))
+    dy = 3 * (u * u * (y1 - y0) + 2 * u * t * (y2 - y1) + t * t * (y3 - y2))
+    ddx = 6 * (u * (x2 - 2 * x1 + x0) + t * (x3 - 2 * x2 + x1))
+    ddy = 6 * (u * (y2 - 2 * y1 + y0) + t * (y3 - 2 * y2 + y1))
+    cross = abs(dx * ddy - dy * ddx)
+    return math.inf if cross == 0 else (dx * dx + dy * dy) ** 1.5 / cross
+
+
+def part_a4(out):
+    out.append("## A.4 Tập nét UI của H-4 (3.4, D7)")
+    per_style = len(UI_FIXTURES) * len(UI_WIDTHS_DP) * len(UI_SCALES)
+    out.append(f"- {len(UI_FIXTURES)} cấu hình × {len(UI_WIDTHS_DP)} bề rộng × {len(UI_SCALES)} scale = {per_style} lưới "
+               f"Round/Round; cộng {per_style} lưới Miter/Butt đối chứng: {2 * per_style}")
+    # Bán kính cong nhỏ nhất của `UI-S`: quét t trên lưới 1/10.000 của mỗi cubic; giá trị tại t = 0,5 là 3·g²/(8·h) với
+    # g = 4, h = 12 (dp), đúng 0,5.
+    radii = [min(cubic_radius(c, k / 10_000) for k in range(10_001)) for c in UI_S_CUBICS]
+    at_half = [cubic_radius(c, 0.5) for c in UI_S_CUBICS]
+    out.append(f"- UI-S: bán kính cong nhỏ nhất (quét) = {min(radii):.6f} dp; tại t = 0,5: {at_half} dp")
+    return per_style, min(radii), at_half
+
+
 def main():
     check = "--check" in sys.argv[1:]
     out = []
     rows, best, floor = part_a1(out)
     res, held_23, held = part_a2(out)
     table, worst = part_a3(out)
+    per_style, s_min, s_half = part_a4(out)
     print("\n".join(out))
     if check:
         ok = True
@@ -227,6 +261,8 @@ def main():
             "H3": (426_892, 426_856, 36),
             "H4": (129_200, 125_600, 3_600),
         }
+        ok &= len(UI_FIXTURES) == len(set(UI_FIXTURES)) == 11 and per_style == 220
+        ok &= s_half == [0.5, 0.5] and s_min == 0.5
         print("MODEL_CHECK=" + ("OK" if ok else "FAIL"))
         sys.exit(0 if ok else 1)
 

@@ -325,20 +325,52 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
 
 ### 3.4 H-4 Oracle hình học độc lập cho nét `Round/Round`: công cụ đo, CHỌN (chỉ test)
 
-- **Không** thay Oracle 2 (đã độc lập). Thêm công cụ `#[cfg(test)]` `graphics/stroke_deviation.rs` đo **mọi** lưới nét:
-  - hình lý tưởng = tổng Minkowski của đường tâm với đĩa bán kính `w/2` (đầu tròn, nối tròn); khoảng cách điểm-đoạn tính
-    chính xác cho đoạn thẳng (`f64`); đường cong làm phẳng ở `τ_o` = 0,001 px bằng chia đôi có chứng nhận (chia tới khi
-    khoảng cách tới dây cung ≤ `τ_o` theo cận lồi của điểm điều khiển), cộng `τ_o` vào sai số;
-  - phủ của lưới = rasterize như `path_ref` (hàm cạnh nguyên trên đỉnh đã snap), tại lưới mẫu dày 1/16 px trong dải
-    `|d − w/2| ≤ 2 px`, cộng mẫu X4 và tâm pixel;
-  - báo: phủ thừa lớn nhất (mẫu được phủ, `d − w/2` lớn nhất), phủ thiếu lớn nhất (mẫu không phủ, `w/2 − d` lớn nhất), số mẫu
-    lệch vượt khoảng an toàn của Oracle 2 (`2τ + τ_o + r + ρ`), và số pixel X4/`Off` có mẫu lệch vượt khoảng.
-- **Đối chứng của công cụ**: trên bộ ca b1, công cụ phải tìm lại **đúng** tập `KNOWN_ROUND_STROKE_MISMATCHES` (cùng ca, cùng
-  mẫu theo danh tính) và phủ thừa lớn nhất 4,4625 px ở ca 394 (số b1 fix1, tất định). Không tìm lại được ⇒ công cụ sai, không đo.
-- **Tập nét UI điển hình** (đăng ký trước, mục 7 D7): bề rộng 1; 1,5; 2; 3; 4 dp × scale 1; 1,25; 1,5; 2 × hình: vòng tròn
-  bán kính 4, 8, 16 dp (bốn cubic), chữ nhật bo góc bán kính 2, 4, 8 dp, dấu tích (polyline 3 điểm, góc 90° và 60°), mũi tên
-  chevron 30°, biểu đồ 200 điểm (hạt giống 11), đường chữ S Bézier gắt (bán kính cong nhỏ nhất 0,5 dp). 9 hình × 5 × 4 = 180
-  lưới, cả `Round/Round` và (đối chứng) `Miter/Butt`.
+- **Không** thay Oracle 2 (đã độc lập). Thêm công cụ `#[cfg(test)]` `graphics/stroke_deviation.rs` đo **mọi** lưới nét. Lõi
+  là một hàm `deviation(p) = d(p) − w/2` (`d` = khoảng cách tới đường tâm làm phẳng ở `τ_o`) cộng phép phủ của lưới; hai
+  cách dùng **tách hẳn**, mỗi cách một tập mẫu và một `τ_o` riêng, không trộn số:
+  - **(R) Tái hiện tập lịch sử** (đối chứng của công cụ, cổng của f5). Chạy đúng dòng mẫu và tham số đã sinh ra các số đã
+    ghi, chỉ thay phép tính khoảng cách của oracle bằng `deviation`:
+    - R1: `run_oracle(true)` của `graphics/path_ref.rs:3161` (1.000 ca `Rng(0x5eed_b100_0a1e)`, 400 mẫu mỗi ca: 80 % X4,
+      20 % tâm; `τ_o` = `ORACLE_TOLERANCE` = 0,01, `:1532`; khoảng `2·tol + τ_o + r + ρ`) ⇒ số mẫu lệch theo ca bằng đúng
+      `KNOWN_ROUND_STROKE_MISMATCHES` của `path_ref.rs:3259` (10 ca, 21 mẫu);
+    - R2: bộ sinh b7 (`offscreen/path_tests/random/winding_oracle.rs`, 4 scale × 500 ca, cùng mẫu và khoảng) ⇒ đúng đa tập
+      22 danh tính của `winding_oracle.rs:271` (so bằng `check_known_mismatches`);
+    - R3: lượt quét của b1 fix1 (`changes/WP-PATH.md:1563-1569`: 183 lưới nét `Round/Round` của dòng ca `run_oracle(true)`,
+      **mọi** mẫu X4 và tâm, `τ_o` = 0,002, tolerance lưới 0,05) ⇒ 35 ca có mẫu phủ thừa vượt khoảng, phủ thừa lớn nhất
+      4,4625 px (ca 394), phủ thiếu lớn nhất 0,6547 px. Lượt b1 fix1 là test tạm không commit: R3 lệch thì **dừng, báo PM**
+      kèm danh sách khác biệt; không chỉnh công cụ cho khớp (R1, R2 có mã commit nên là cổng cứng).
+    R1–R3 dùng `τ_o` của lượt gốc (0,01; 0,01; 0,002), **không** dùng `τ_o` của phép đo dưới.
+  - **(M) Đo trên tập nét UI** (D7): lưới mẫu dày bước 1/16 px gốc ở góc pixel, trong dải `|d − w/2| ≤ 2 px`, `τ_o` = 0,001
+    px. Lưới này chứa mọi vị trí mẫu X4 (`STANDARD_POSITIONS` theo đơn vị 1/16 px, `graphics/golden_cpu.rs:518`, `:538`) và
+    tâm (8/16), nên tập mẫu lịch sử nằm trong tập dày (trong dải); số của (M) chỉ báo cho tập UI, không so với số R1–R3.
+  - Khoảng cách điểm-đoạn tính chính xác cho đoạn thẳng (`f64`); đường cong làm phẳng ở `τ_o` bằng chia đôi có chứng nhận
+    (chia tới khi khoảng cách tới dây cung ≤ `τ_o` theo cận lồi của điểm điều khiển). Phủ của lưới = rasterize như
+    `path_ref` (hàm cạnh nguyên trên đỉnh đã snap 1/256 px).
+  - Báo (mỗi lưới, cách M): phủ thừa lớn nhất (mẫu được phủ, `deviation` lớn nhất), phủ thiếu lớn nhất (mẫu không phủ,
+    `−deviation` lớn nhất), số mẫu lệch vượt khoảng an toàn của Oracle 2 (`2τ + τ_o + r + ρ`), số pixel X4/`Off` có mẫu lệch
+    vượt khoảng; thêm (không ngưỡng) phủ thừa lớn nhất **theo đỉnh** lưới (đỉnh đã snap, `deviation` tại đỉnh, như cột "theo
+    đỉnh" của b1 fix1).
+  - **Sai số của số đo M** (để đọc D7 đúng): số báo là cực đại trên **mẫu**, không phải trên miền liên tục. Ba nguồn: (i)
+    lấy mẫu: cực đại thật trên miền phủ có thể lớn hơn số báo (bước 1/16 px; không có cận chặt vì mẫu gần điểm cực đại có
+    thể nằm ngoài lưới); (ii) `τ_o`: đường tâm làm phẳng cách đường cong thật (Hausdorff) ≤ `τ_o`, nên `deviation` báo lệch
+    `deviation` thật ≤ `τ_o` (đoạn thẳng: 0); (iii) snap: đỉnh lưới đã dời ≤ √2/512 px ≈ 0,0028 px, phần này là của lưới thật
+    (GPU cũng vẽ đỉnh đã snap), không phải sai số. D7 so ngưỡng với số báo theo đúng định nghĩa này (đăng ký ở f0).
+- **Tập nét UI điển hình** (đăng ký ở f0, D7; Q-F9). Mã fixture, toạ độ theo dp, đường tâm trước scale; mọi đường cong là
+  cubic; tolerance lưới `TOLERANCE_PX` = 0,05; cỡ đích = hộp bao đường tâm + 8 dp mỗi phía, nhân scale, làm tròn lên; `k` =
+  0,5522847498 (cung một phần tư bằng một cubic):
+
+  | Mã | Hình | Đường tâm (dp) | Bán kính cong nhỏ nhất (dp) |
+  |---|---|---|---|
+  | `UI-C4`, `UI-C8`, `UI-C16` | vòng tròn đóng | tâm `(r + 8, r + 8)`, bán kính `r` ∈ {4, 8, 16}, bốn cubic hệ số `k` | ≈ `r` |
+  | `UI-R2`, `UI-R4`, `UI-R8` | chữ nhật bo góc đóng | góc trên-trái `(8, 8)`, 32 × 20, bán kính góc `r` ∈ {2, 4, 8}, góc là cubic hệ số `k` | ≈ `r` |
+  | `UI-K90`, `UI-K60` | dấu tích, polyline mở 3 điểm | đỉnh `P1 = (16, 24)`; `P0 = P1 + 8·(cos α0, sin α0)`, `P2 = P1 + 16·(cos α2, sin α2)`, `α0 = 270° − θ/2`, `α2 = 270° + θ/2` (y hướng xuống), `θ` ∈ {90°, 60°} | gãy (nối) |
+  | `UI-V30` | chevron, polyline mở 3 điểm | như `UI-K*` với `θ` = 30°, hai cạnh 12 dp, `P1 = (16, 24)` | gãy (nối) |
+  | `UI-G200` | biểu đồ, polyline mở 200 điểm | điểm `i` = 0..199 của công thức `chart_fill_points` (phụ lục A, bản sao `Lcg` hạt giống 11, 199 đoạn) trong vùng `(8, 8, 120, 40)`, bỏ hai điểm đóng | gãy (nối) |
+  | `UI-S` | chữ S, hai cubic mở | `M(8, 20) C(8, 8) (12, 8) (12, 20) C(12, 32) (16, 32) (16, 20)` (hai "kẹp tóc" nối G1) | **0,5** (đúng, tại `t` = 0,5 mỗi cubic; A.4) |
+
+  11 cấu hình × bề rộng {1; 1,5; 2; 3; 4} dp × scale {1; 1,25; 1,5; 2} = **220 lưới `Round/Round`**, cộng 220 lưới
+  `Miter/Butt` đối chứng (cùng hình; không tính vào quy tắc D7), tổng 440 (tính, A.4). Bản đầu ghi "9 hình × 5 × 4 = 180":
+  đếm sai (họ hình thay vì cấu hình); tập hình không đổi, số được sửa.
 - **Quy tắc "lộ ra mắt thường"** (đề xuất, PM chốt trước khi đo: Q-F9): mở bước sửa khi trên tập UI có lưới nào phủ thừa
   hoặc phủ thiếu **> 0,25 px**. Lý do: 0,25 px là 5 lần tolerance 0,05 px, cỡ khoảng cách giữa các mẫu X4 chuẩn theo một trục
   (1/4–1/2 px), nên lệch lớn hơn đổi được độ phủ một mẫu ở pixel mép trong mọi pha; mô hình M1 (A.3) dự đoán ≤ 0,211 px khi
@@ -398,8 +430,21 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   thứ hai, ≤ `U_PATH`, vượt thì `Err(Budget)`.
 - **I-F7 Cuộn không nâng.** Dịch đổi mỗi khung ⇒ 0 mục mới trong kho, 0 buffer thường trú tạo.
 - **I-F8 Headless.** Hành vi ghi ở `SDK.md` mục 5 đúng bằng hành vi test khẳng định (H-5).
-- **I-F9 Công cụ H-4 đúng.** Trên bộ ca b1, công cụ tìm lại đúng tập `KNOWN_ROUND_STROKE_MISMATCHES` và phủ thừa 4,4625 px
-  của ca 394; trên lưới tổng hợp biết trước (vòng tròn đa giác dời ra 0,3 px) báo 0,3 px ± `τ_o`.
+- **I-F9 Công cụ H-4 đúng.** (a) Tái hiện (3.4 cách R): R1 đúng `KNOWN_ROUND_STROKE_MISMATCHES` của `path_ref.rs` (10
+  ca, 21 mẫu), R2 đúng đa tập 22 danh tính của `winding_oracle.rs`, R3 đúng số b1 fix1 (35 ca; 4,4625 px ca 394; 0,6547
+  px), mỗi R với `τ_o` và tập mẫu của lượt gốc. (b) Ca tổng hợp có toạ độ biết trước (cách M, cùng lưới mẫu 1/16 px), số
+  kỳ vọng do test tính **từ toạ độ**, không qua công cụ:
+  - (b1) đoạn thẳng, không có sai số `τ_o`: đường tâm `(8, 8)–(40, 8)` px, `w` = 2 px, đầu tròn; lưới = hình chữ nhật hai
+    tam giác, đỉnh nằm sẵn trên lưới nút 1/256 px (snap không dời), `x` ∈ `[8 + 1/256, 40 − 1/256]`, `y` ∈ `[7 − 77/256,
+    9 + 77/256]` (dời ra 77/256 = 0,30078125 px; cố ý không có đầu tròn). Không cạnh nào trùng hàng hay cột mẫu 1/16 px,
+    nên không có ca hoà. Hàng mẫu ngoài cùng được phủ là `y = 9 + 4/16` (và `7 − 4/16`) ⇒ phủ thừa báo **đúng bằng** 0,25 px;
+    mẫu `(40, 8)` nằm trên đường tâm, ngay ngoài lưới ⇒ phủ thiếu báo **đúng bằng** 1 px (`f64` chính xác: mọi số dyadic).
+    Số 0,25 chứ không 0,30078125 chính là sai số lấy mẫu (i) của 3.4; test ghi cả hai;
+  - (b2) vòng tròn, có `τ_o`: đường tâm vòng tròn tâm `(40, 40)` px bán kính 24 px (bốn cubic hệ số `k`), `w` = 4 px; lưới
+    = vành đa giác 256 cạnh, đỉnh ngoài ở bán kính `26 + 0,3` px, đỉnh trong `22 − 0,3` px, rồi snap 1/256 px. Test tính
+    `m*` = phủ thừa lớn nhất trên **cùng tập mẫu** bằng khoảng cách tới **cubic** tính bằng phép chia đôi tới `1e-9` px (không
+    dùng hàm làm phẳng của công cụ), rồi khẳng định `m* ≤ số báo ≤ m* + τ_o + 1e-9`; tương tự cho phủ thiếu. Không khẳng
+    định "0,3 ± `τ_o`": lấy mẫu (bước 1/16 px) và snap (≤ 0,0028 px) làm số mẫu khác 0,3 nhiều hơn `τ_o` = 0,001 px.
 - **I-F10 Thay đổi hành vi do ngân sách: chỉ theo hướng đã nêu.** Đây chính là nội dung Q-F4 (byte khung) và Q-F1 (byte kho)
   của chủ dự án, cộng Q-F3 cho path chỉ vẽ được bằng quét ngang; không có thay đổi nào khác ngoài phạm vi I-F1. Cụ thể:
   - (a) path đứng riêng tốn `8·V + 4·I + 36` (thường trú: `36`) thay `12·V + 4·I + 32`, ít hơn khi `V ≥ 1`. Ngân sách nằm
@@ -450,7 +495,7 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 | **f2** | H-3: `graphics/path.rs` (`sweep_activity` theo trục, `plan`: quét ngang khi `u_dọc > U_PATH`, đếm lần hai cộng dồn), móc `#[cfg(test)]` ép hướng; `SDK.md:339`, `RELEASE_NOTES.md` "Thay đổi hành vi" | `chart_fill_is_accepted_by_a_horizontal_sweep` (10.000 đoạn: `main` `Err(Budget)`; sau: `Ok`, công = giá trị tính trong test bằng `A_x` vét cạn); `fills_within_the_cap_keep_the_vertical_mesh` (2.000 `fill_cases`, 3 ô tô của golden `path_*`, biểu đồ 1.000: lưới giống từng bit lưới ép dọc); `horizontal_activity_matches_a_brute_force_count`; `the_second_activity_count_is_charged`; `horizontal_fills_pass_the_winding_oracle` (2.000 ca ép ngang: Oracle 2 0 lệch, I-P8 nghiêm ngặt ở `offset = 0`); `a_path_over_the_cap_both_ways_is_still_a_budget_error` (tô Bézier 1.000 cubic `s1`; biểu đồ 30.000 đoạn); GPU `chart_fill_draws_and_matches_the_reference` (G-1/G-2 trên lưới quét ngang) | A/B 6.2 (ảnh path không đổi; chỉ ca mới vẽ thêm) | M |
 | **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (phân loại tĩnh "đứng riêng", `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt `LonePath` một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`BatchKind::LonePath`, không gộp), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); `SDK.md:336`, `RELEASE_NOTES.md` | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_path_classification_follows_the_list` (CPU: đứng riêng ⇔ hàng xóm trong lớp không phải path cùng clip; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, list trộn ⇒ đúng số lượt `Path` + `LonePath`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `a_budget_between_the_two_costs_draws_a_lone_path` và `a_dropped_neighbour_keeps_lone_batches_apart` (I-F10 (a), (b)); `vertex_base_is_capped_at_i32`; `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1**; `rt1_ab` 82/82 + bộ đếm (I-F3) | M |
 | **f4** | H-1 thường trú: mới `gpu/path_store.rs` (`PathGpuStore`, `ResidentKey`, nâng lên, ghim, LRU, áp lực, mất device), `gpu/draw.rs` (`place_path` tra kho, `PathDraw` trỏ buffer thường trú), phép nhận chỗ thả mục rảnh của kho (theo Q-F1), `gpu/context.rs` (đăng ký sổ lười), CODEMAP | `a_static_path_is_promoted_on_its_second_frame` (khung 1 không thường trú, khung 2 +2 buffer mỗi path nâng lên, từ khung 3: 1 buffer path mỗi lớp (bản ghi instance), Δ`instance_bytes` = 36·P); `a_scrolling_path_is_never_promoted` (I-F7); `resident_key_follows_offset_size_and_scale`; `resident_images_equal_non_resident_images` (móc tắt kho, `Off`/`X4`/`Auto`); `store_stays_within_its_cap` (trần nhỏ qua móc); `store_bytes_are_reported_and_budgeted`; `shrinking_the_budget_evicts_the_store_on_the_next_frame` (I-F4 (c)); `budget_admission_releases_idle_resident_meshes_first`; `pressure_low_and_hidden_release_the_store`; `device_loss_clears_the_store`; `path_free_lists_never_create_the_store`; `retained_equals_direct_with_resident_paths` (F == D); sáu test I-F12 (lịch sử, byte chờ trả, lần vẽ bị bỏ, lỗi scope; mục 4) | A/B 6.2 100 %; I-F2 bằng bộ đếm | L |
-| **f5** | H-4: `graphics/stroke_deviation.rs` (`#[cfg(test)]`), tập nét UI (3.4) | `tool_finds_the_known_round_stroke_mismatches` (I-F9), `tool_measures_a_known_offset_circle`; `ui_stroke_deviation_is_recorded` (in số 180 lưới, không ngưỡng: quyết định theo D7) | Số vào mục 9; quy tắc D7 áp đúng như đăng ký | M |
+| **f5** | H-4: `graphics/stroke_deviation.rs` (`#[cfg(test)]`), tập nét UI (3.4) | `tool_reproduces_the_recorded_mismatch_sets` (I-F9 (a): R1, R2; cổng cứng), `tool_reproduces_the_b1_fix1_sweep` (R3; lệch ⇒ dừng, báo PM), `tool_reports_an_exact_offset_rectangle` (I-F9 (b1)), `tool_bounds_an_offset_circle` (I-F9 (b2)); `ui_stroke_fixtures_are_the_registered_ones` (11 mã của 3.4, 220 + 220 lưới, bán kính nhỏ nhất của `UI-S` = 0,5 dp); `ui_stroke_deviation_is_recorded` (in số 220 lưới `Round/Round` và 220 đối chứng, không ngưỡng: quyết định theo D7) | Số vào mục 9; quy tắc D7 áp đúng như đăng ký | M |
 | **f6** | Kit đột biến: thêm PF-1..PF-20 (6.3) vào `changes/WP-PATH-mutations/run.py` (cách chạy như b8) | — | ≥ 16/20 `KILLED` (f4 vắng: ≥ 8/10, bỏ 10 PF của kho), nền `PASS` | M |
 | **f7** | Đo theo mục 7 (hai lượt ABBA, một lượt probe), một mình trên home1; kết luận ghi mục 9 | — | Mục 7 | M |
 
@@ -479,7 +524,7 @@ cho path đứng riêng). f4 bị Q-F1 chặn: không có quyết định thì d
 |---|---|---|
 | H-1 | (a) bit NDC so `write_mesh` cũ; (b) A/B ảnh với `main`; (c) G-1/G-2 với `path_ref` (có sẵn); (d) bộ đếm `instance_bytes`, `buffers_created`, `gpu_bytes_held` so công thức `8·V + 4·I + 36` (đứng riêng), `12·V + 4·I + 32` (lượt nhiều path) và byte buffer; (e) bộ đếm lời gọi `draw_indexed` của path so số lượt `Path` + `LonePath` (I-F11) | (a) mã cũ giữ nguyên làm oracle; (b) cây khác; (d) công thức tính độc lập từ `mesh.positions.len()`, `mesh.indices.len()`; (e) đếm ở chỗ gọi wgpu, không qua `BatchPlan` |
 | H-3 | Oracle 2 (`winding_oracle`), Oracle 4 (bội), G-1/G-2, `A_x` vét cạn O(n²) trong test | oracle không dùng lyon; `A_x` vét cạn không dùng sắp xếp/tìm kiếm nhị phân |
-| H-4 | lưới tổng hợp biết trước, tập `known_*` b1 | số đã có từ b1 fix1, tất định |
+| H-4 | (a) tái hiện R1–R3 trên đúng tập mẫu và `τ_o` của lượt gốc; (b) ca tổng hợp: số kỳ vọng tính từ toạ độ (b1: đúng bằng 0,25 px), hay khoảng cách tới cubic tính riêng (b2) | (a) tập `known_*` có từ b1/b7, tất định, sinh bằng oracle khác; (b) không qua hàm làm phẳng của công cụ |
 | H-5 | test khẳng định hành vi `run` | — |
 
 ### 6.2 A/B ảnh có path (`path_ab`, home1)
@@ -510,7 +555,7 @@ PF của kho (chỉ khi có f4): PF-1..PF-4, PF-12, PF-13, PF-17..PF-20 (10 PF);
 | PF-11 | Quét ngang dù `u_ngang > U_PATH` | `a_path_over_the_cap_both_ways_is_still_a_budget_error` |
 | PF-12 | `Hidden` không thả kho | `pressure_low_and_hidden_release_the_store` |
 | PF-13 | Phép nhận chỗ bỏ primitive trước khi thả mục rảnh của kho | `budget_admission_releases_idle_resident_meshes_first` |
-| PF-14 | Công cụ H-4 dùng khoảng an toàn gấp đôi | `tool_finds_the_known_round_stroke_mismatches` |
+| PF-14 | Công cụ H-4 dùng khoảng an toàn gấp đôi | `tool_reproduces_the_recorded_mismatch_sets` |
 | PF-15 | Bỏ điều kiện đứng riêng: mọi path đi bố cục mới, mỗi path một lời gọi | `path_draw_calls_equal_merged_batches` |
 | PF-16 | Phân loại bỏ qua clip (path liền kề khác clip coi là cùng lượt) | `lone_path_classification_follows_the_list` |
 | PF-17 | Đầu khung không thu hồi kho khi `gpu_bytes_held > max_gpu_bytes` (ngân sách vừa giảm) | `shrinking_the_budget_evicts_the_store_on_the_next_frame` |
@@ -541,7 +586,7 @@ hoặc báo PM; không đổi ngưỡng. "CHƯA ĐỦ DỮ LIỆU" không phải
 | D4 | Cảnh S1 (cuộn 60 khung) | kho 0 mục, 0 buffer thường trú; Δ`instance_bytes` = 426.892 B mỗi khung | A.2, I-F7 |
 | D5 | Biểu đồ tô 10.000 đoạn ở `s1` (offscreen) | vẽ, `over_budget` 0; công path = **7.240.282** đơn vị (bản sao `A_x` = 9.999, phần đếm cặp 60.009) | A.1 |
 | D6 | Ảnh có path | A/B 6.2, trong phạm vi I-F1: 100 % giống từng byte (f2 trừ ca chỉ HEAD vẽ được, f3, f4); nhóm "ngân sách": đúng hướng của I-F10 (a) ở mọi ca | 6.2 |
-| D7 | Nét UI (H-4, 180 lưới) | Báo phủ thừa/thiếu lớn nhất từng lưới. **Mở bước sửa** nếu có lưới > 0,25 px (Q-F9 chốt trước f5) | 3.4; A.3 dự đoán M1 ≤ 0,211 px khi `R` ≥ 1 px |
+| D7 | Nét UI (H-4, 11 mã fixture của 3.4 × 5 bề rộng × 4 scale = 220 lưới `Round/Round`; 220 lưới `Miter/Butt` chỉ báo) | Báo phủ thừa/thiếu lớn nhất (cực đại trên mẫu 1/16 px, cách M của 3.4) từng lưới. **Mở bước sửa** nếu có lưới `Round/Round` > 0,25 px (Q-F9: PM chấp nhận làm đề xuất, đăng ký ở f0) | 3.4; A.3 dự đoán M1 ≤ 0,211 px khi `R` ≥ 1 px |
 | D8 | List không path | `rt1_ab` 82/82 + bộ đếm giống `main` | I-F3 |
 | D9 | Số draw call (hàng gốc `changes/WP-PATH.md:948`, nghĩa giữ nguyên theo Q-F6, PM quyết 2026-12-20) | = số lượt `Path` sau gộp (100 path liên tiếp cùng clip ⇒ 1): `FrameStats::batches` bằng `main` ở H1..H4, và bộ đếm lời gọi `draw_indexed` của path (chỉ test) = số lượt `Path` + `LonePath`: H1 1, H2 1, H3 1, H4 100 | I-F11 |
 
@@ -579,7 +624,7 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
 | R-F5 | WP-LAYER sửa cùng chỗ ghi đỉnh | `FrameCoords.origin` để sẵn; f2..f5 sau WP-LAYER b4 (Q-F7, PM quyết 2026-12-20) |
 | R-F6 | Thứ tự thả trong phép nhận chỗ (kho, ô rảnh pool, `R`) đổi số `direct_no_budget_frames` hay đường `R` | thả mục rảnh của kho **trước** `R` (tạo lại kho rẻ hơn vẽ lại toàn khung); test `budget_admission_releases_idle_resident_meshes_first` kiểm `R` vẫn giữ khi kho đủ bù |
 | R-F7 | Path vừa qua ngưỡng `U_PATH` (thêm một điểm) đổi từ lưới dọc sang ngang: pixel dời nhẹ | chấp nhận, ghi `SDK.md` (cả hai lưới đều qua G-1/G-2, Oracle 2) |
-| R-F8 | Tập nét UI của H-4 không đại diện | Tập đề xuất PM đã chấp nhận (Q-F9, 2026-12-20); fixture liệt kê chính xác ở 3.4, đăng ký ở f0 |
+| R-F8 | Tập nét UI của H-4 không đại diện | Tập đề xuất PM đã chấp nhận (Q-F9, 2026-12-20); 11 mã fixture liệt kê chính xác ở 3.4 (220 lưới `Round/Round`; bản đầu đếm sai 180), đăng ký ở f0 |
 
 ### 8.2 Câu hỏi
 
@@ -617,7 +662,10 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
   2026-12-20: chấp nhận TẠM THỜI**; chốt chính thức bằng số đo f7 (byte kho đỉnh và số lần thu hồi của mọi cảnh f7, như cách
   chốt `α` của WP-BLUR), và còn phụ thuộc Q-F1 của chủ dự án (Q-F1 = không thì không có kho, trần không dùng).
 - **Q-F9** Tập nét UI (3.4) và ngưỡng "lộ ra mắt thường" 0,25 px (D7). **PM quyết 2026-12-20: chấp nhận làm ĐỀ XUẤT đăng ký**,
-  với điều kiện liệt kê fixture chính xác trước khi đăng ký. Bảng fixture ở 3.4; đăng ký D7 ở f0 cùng các ngưỡng khác.
+  với điều kiện liệt kê fixture chính xác trước khi đăng ký. Bảng fixture ở 3.4 (11 mã); đăng ký D7 ở f0 cùng các ngưỡng
+  khác. Lưu ý cho PM: quyết định ghi "180 lưới" theo bản đầu, vốn đếm sai; tập hình đã đề xuất cho **220** lưới
+  `Round/Round` (11 cấu hình × 5 bề rộng × 4 scale; A.4). Kế hoạch giữ nguyên tập hình và sửa số; nếu PM muốn đúng 180 thì
+  bỏ hai cấu hình (đề xuất `UI-C16`, `UI-R8`: bán kính lớn nhất, A.3 dự đoán phủ thừa nhỏ nhất) trước khi đăng ký ở f0.
 
 ### 8.3 Chưa kiểm
 
@@ -643,7 +691,7 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
 
 Lệnh (từ gốc repo): `python -X utf8 changes/WP-PATH-PERF2/model.py --check` (`-X utf8` cần trên Windows: bảng mã mặc
 định làm `print` lỗi `UnicodeEncodeError`). `--check` so **đúng bằng** mọi số đăng ký (A dọc của bản sao = bộ đếm probe b9
-ở 1.000 và 10.000 đoạn, `A` ngang, phần đếm cặp, `u` ngang, byte A.2), không dung sai; chỉ dòng 15.000–25.000 đoạn của A.1
+ở 1.000 và 10.000 đoạn, `A` ngang, phần đếm cặp, `u` ngang, byte A.2, số lưới và bán kính `UI-S` của A.4), không dung sai; chỉ dòng 15.000–25.000 đoạn của A.1
 là ước lượng, kiểm theo chiều (≤ `U_PATH` tới ít nhất 20.000 đoạn), không kiểm số. Đầu ra (2026-12-21):
 
 ```text
@@ -673,6 +721,9 @@ là ước lượng, kiểm theo chiều (≤ `U_PATH` tới ít nhất 20.000 �
 - R = 2.0 px: phủ thừa lớn nhất (w ≤ 4 dp, scale ≤ 2) = 0.1026 px
 - R = 4.0 px: phủ thừa lớn nhất (w ≤ 4 dp, scale ≤ 2) = 0.0506 px
 - cận không phụ thuộc R (θ → 90°): 0,414·h, ở w = 4 dp, scale 2: 1.657 px
+## A.4 Tập nét UI của H-4 (3.4, D7)
+- 11 cấu hình × 5 bề rộng × 4 scale = 220 lưới Round/Round; cộng 220 lưới Miter/Butt đối chứng: 440
+- UI-S: bán kính cong nhỏ nhất (quét) = 0.500000 dp; tại t = 0,5: [0.5, 0.5] dp
 MODEL_CHECK=OK
 ```
 
@@ -681,3 +732,5 @@ MODEL_CHECK=OK
   (đếm cặp dùng hộp bao). Cỡ lớn nhất (22.000 đoạn) là ước lượng: phần đếm cặp lấy tỉ lệ theo số đoạn.
 - A.2 chỉ dùng V, I, P (tất định). Không có số thời gian nào trong mô hình.
 - A.3 chỉ mô hình M1 trên cung tròn làm phẳng đúng `τ`; M2, M3 không có trong mô hình.
+- A.4 đếm tập nét UI của 3.4 (11 mã) và kiểm bán kính cong nhỏ nhất của `UI-S` = 0,5 dp đúng bằng (tại `t` = 0,5 mỗi
+  cubic: `3·g²/(8·h)`, `g` = 4, `h` = 12).
