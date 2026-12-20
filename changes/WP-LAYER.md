@@ -345,10 +345,13 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   dp chứa lớp với rect [8.003,25; 16,5]–[8.100,75; 40,25] dp (`E` làm tròn ra ngoài nên `g.x` = 8.003, `x ≥ g`); (c) toạ
   độ âm và `x < g/2`: `Clip` [16, 0]–[48, 32] dp chứa lớp với rect [−10,75; 4,25]–[20,5; 30,75] dp (`g.x` = 16), và ca
   gốc lớn của (b) với rect từ `x = 0,1` dp tới 8.100 dp (`g.x` = 8.000, phép trừ làm tròn, tính bằng `struct` trong
-  Python: `0,1f32 − 8.191` không biểu diễn được). Kỳ vọng mọi
-  pixel trong khoảng, pixel ngoài `Out(L)` (ở đây `V`, L7) không đổi, `layer_overflow_after_rebuild == 0`. Đột biến làm tròn góc trên-trái của
-  `E_p` vào trong (PL-43) cho `g.x` = 8.004 ở ca (b): cột 8.003 (rect phủ 0,75) không được vẽ ⇒ ngoài khoảng ⇒ đỏ. Đột
-  biến gốc lệch 1 pixel (PL-6) làm mép lệch 1 px ở mọi ca ⇒ đỏ.
+  Python: `0,1f32 − 8.191` không biểu diễn được). Kỳ vọng mọi pixel trong khoảng, pixel ngoài `Out(L)` (ở đây `V`, L7)
+  không đổi, `layer_overflow_after_rebuild == 0`, và (không chữ: mực nằm trong `E_p`, D-L L7) `layer_rebuilds == 0` ở
+  mọi ca. Ca (b) còn đọc `V` của giai đoạn A qua móc bản ghi lớp và khẳng định `g.x == 8003` **trước** khi kiểm ảnh.
+  Đột biến làm tròn góc trên-trái của `E_p` vào trong (PL-43) cho `V.x0` = 8.004 ở ca (b); mực cột 8.003 (rect phủ 0,75)
+  khi đó nằm ngoài `V`, nên lớp đi L9 và dựng lại với `V'` (góc 8.003): ảnh cuối **có thể đúng** (review r4; bản trước
+  dự đoán "cột 8.003 mất" là sai). Đỏ vì `g.x == 8004` và `layer_rebuilds == 1`, không vì ảnh. Đột biến gốc lệch 1
+  pixel (PL-6) làm mép lệch 1 px ở mọi ca ⇒ đỏ.
 - Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
   trong lớp trừ `g` rồi kẹp vào `W` (hộp dựng; bằng target ở lần dựng cuối). Bản ghi damage (nếu có) cộng lại `g` (3.14).
 - **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> ContentBounds` (kiểu ở 3.4: `E_p`, `E_t`, cờ có
@@ -1109,7 +1112,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-40 | Bỏ `∩ S` ở cả `I` và `V'` (3.6) | `layer_content_larger_than_shape` (target 96 × 64, 24.576 B) |
 | PL-41 | `seen` của lịch = tập `deficient` trước (3.12) | `retry_schedule_oscillating_set_bounded` |
 | PL-42 | Lùi của lớp vì ngân sách không góp `drop_mark` (3.14, R-D) | `retained_layer_target_to_fallback_same_arc` (đường C chép `R` cũ) |
-| PL-43 | Góc trên-trái của `E_p` làm tròn vào trong (`ceil`) | `layer_fractional_coords` ca (b) (`g.x` = 8.004 thay 8.003, cột 8.003 phủ 0,75 mất) |
+| PL-43 | Góc trên-trái của `E_p` làm tròn vào trong (`ceil`) | `layer_fractional_coords` ca (b) (`g.x` = 8.004 thay 8.003 ở `V` giai đoạn A, `layer_rebuilds == 1` thay 0; ảnh cuối có thể đúng nhờ dựng lại) |
 | PL-44 | Danh tính phần tử `deficient` gồm biên `paint` (R-L, văn xuôi r2) | `retry_schedule_moving_layer_no_reset` (7 khung thay 6) |
 | PL-45 | `seen` không chặn ở `SEEN_MAX` (R-L K2) | `retry_schedule_seen_capped` (117 khung, `|seen|` = 3.751) |
 | PL-46 | K4 đặt `d = t + T_MIN` khi `d = None` (văn xuôi r2 `max(None, x) = x`) | `retry_schedule_generation_after_stop` (`n == 7`), `retry_schedule_steps_through_deadlines` (khung P1 ở 60,5 s) |
