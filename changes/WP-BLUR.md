@@ -689,7 +689,7 @@ gọi hàm nào của `gpu/`. Bốn phần:
   trong `1e-12`. Đây **không** phải Gaussian liên tục của pixel hộp (khác rõ ở σ < 1 px); Q4 đọc theo nghĩa rời rạc này
   (8.3).
 - **(b) Thuật toán:** đúng P-B ở `f64`: Down hộp, nhân `⌈4σ'⌉` chuẩn hoá (tính **lại** trong `blur_ref`, không dùng
-  `blur_plan::kernel_weights`; `bl2` có test so hai bản ≤ 1e-7), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của
+  `blur_plan::kernel_weights`; test so hai bản ≤ 1e-7 là `blur_ref_kernel_independent_matches_plan`, **chưa có ở `bl2`**: nó cần `blur_ref.rs` của `bl1` (PR #200) chưa merge; viết và chạy ngay sau khi `bl1` vào `main`, trước `bl3`, xem 11.1 ghi chú 4), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của
   3.5 (`M(q)` nhân vào từng texel ở bước đầu, trước trung bình, chập và nội suy; nguồn bóng là `α(src)`), đọc ngoài `T` = 0.
 - **(c) Khoảng:** như (b) nhưng mỗi lần ghi target 8 bit sinh `[lo, hi]` theo `EPS_Q` (mở rộng `layer_ref` của `L-b1`:
   dùng chung hàm lượng tử khoảng, một định nghĩa).

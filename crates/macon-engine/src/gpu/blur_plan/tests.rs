@@ -67,6 +67,25 @@ fn blur_kernel_cut_4_sigma() {
     ] {
         assert_eq!(level_divisor(b, k), d, "d_σ {b} k {k}");
     }
+    // Hợp đồng đầu vào của `level_divisor` (Codex r3): `base` ngoài `DIVISORS` được đưa về bậc lớn nhất không vượt nó
+    // (như `level_args`), nên kết quả luôn thuộc `DIVISORS`. Kỳ vọng viết tay, không chép phép chiếu của mã.
+    for (b, k, d) in [
+        (0, 0, 1),
+        (0, 1, 2),
+        (3, 0, 2),
+        (3, 1, 4),
+        (5, 0, 4),
+        (5, 1, 8),
+        (6, 0, 4),
+        (7, 0, 4),
+        (9, 0, 8),
+        (u32::MAX, 0, 8),
+        (u32::MAX, u32::MAX, 8),
+        (1, u32::MAX, 8),
+    ] {
+        assert_eq!(level_divisor(b, k), d, "base {b} k {k}");
+        assert!(DIVISORS.contains(&level_divisor(b, k)), "base {b} k {k} ngoài DIVISORS");
+    }
     // `MAX_KERNEL_RADIUS` là cận đúng: mọi σ trên lưới 1/16 px tới 256 px, mọi bậc dùng được (`d >= d_σ`).
     let mut worst = 0;
     for n in 4..=256 * 16 {

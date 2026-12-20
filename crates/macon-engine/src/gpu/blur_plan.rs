@@ -79,8 +79,15 @@ pub(crate) fn base_divisor(sigma_px: f32) -> u32 {
 // Chỉ test gọi ở bl2; thang H-B gọi từ bl4 (3.6).
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn level_divisor(base: u32, k: u32) -> u32 {
-    // `k >= 3` đã chạm bậc thô nhất với mọi `base >= 1`.
-    base.saturating_mul(1 << k.min(3)).min(MAX_DIVISOR)
+    // `base` ngoài [`DIVISORS`] được đưa về bậc lớn nhất của tập không vượt nó (như [`level_args`]), nên kết quả luôn
+    // thuộc [`DIVISORS`]: `level_divisor(3, 0) = 2`, `level_divisor(0, 1) = 2`. `k >= 3` đã chạm bậc thô nhất.
+    divisor_floor(base).saturating_mul(1 << k.min(3)).min(MAX_DIVISOR)
+}
+
+/// Bậc **lớn nhất của [`DIVISORS`] không vượt `max(d, 1)`** (0, 1 ⇒ 1; 2, 3 ⇒ 2; 4..=7 ⇒ 4; `>= 8` ⇒ 8). Một nơi duy
+/// nhất định nghĩa phép chiếu miền của `d`, dùng chung cho [`level_args`] và [`level_divisor`].
+fn divisor_floor(d: u32) -> u32 {
+    DIVISORS.into_iter().rev().find(|&v| v <= d).unwrap_or(1)
 }
 
 /// Đối số của các hàm theo bậc (`kernel_radius`, `kernel_weights`, `level_reach`) đưa về miền hợp lệ, như
@@ -94,8 +101,7 @@ pub(crate) fn level_divisor(base: u32, k: u32) -> u32 {
 /// khổng lồ cho `K = u32::MAX`, `kernel_weights` cố cấp `2^32` phần tử; sau khi chiếu `K <= ⌈4 × 256⌉ = 1.024`. NaN
 /// giữ NaN, cho `K = 0`.
 fn level_args(sigma_px: f32, d: u32) -> (f32, u32) {
-    let level = DIVISORS.into_iter().rev().find(|&v| v <= d).unwrap_or(1);
-    (sigma_px.clamp(0.0, MAX_BLUR_SIGMA_PX), level)
+    (sigma_px.clamp(0.0, MAX_BLUR_SIGMA_PX), divisor_floor(d))
 }
 
 /// Bán kính nhân `K = ⌈KERNEL_CUT_SIGMAS × σ'⌉`, σ' = `sigma_px / d`, tính trong `f64` (đổi `f32` sang `f64` và chia
