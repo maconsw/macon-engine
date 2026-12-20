@@ -11,10 +11,10 @@ sau nếu đoạn đầu kết thúc bằng `:` (`doc_summary`); thiếu thì gh
 Phần viết tay duy nhất là hai bảng nhóm chức năng: `MODULE_GROUPS` (mục lục theo nhóm; module ngoài bảng vào nhóm
 "Chưa xếp nhóm", test `RealTree` đỏ) và `FILE_GROUPS` (tệp của module lớn, hiện là `gpu`; tệp chưa xếp nhóm, khoá
 thừa hay khoá nêu ở hai nhóm thì bộ sinh dừng với `GroupError`, thoát 1 cả khi `--check`). Markdown có liên kết tương
-đối tới dòng mã (`[L12](../crates/macon-engine/src/x.rs#L12)`, tính từ thư mục của tệp ra) cho mục API, và mục
-"Shader (WGSL)": mỗi tệp `.wgsl`, điểm vào `@vertex`/`@fragment`/`@compute` (bỏ qua comment, kể cả comment khối lồng
-nhau; comment khối không đóng thì dừng với `ShaderError`, thoát 1), và mọi `include_str!` trỏ tới nó kèm `fn`/`const`
-bao quanh.
+đối tới dòng mã (`[L12](../crates/macon-engine/src/x.rs#L12)`, tính từ thư mục của tệp ra; không có đường tương đối,
+vd. khác ổ đĩa trên Windows, thì dừng với `RelativeLinkError`, thoát 2) cho mục API, và mục "Shader (WGSL)": mỗi tệp
+`.wgsl`, điểm vào `@vertex`/`@fragment`/`@compute` (bỏ qua comment, kể cả comment khối lồng nhau; comment khối không
+đóng thì dừng với `ShaderError`, thoát 1), và mọi `include_str!` trỏ tới nó kèm `fn`/`const` bao quanh.
 
 Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `tools/check_boundaries.py`. Với mỗi module cấp cao:
   - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục, hoặc
@@ -951,6 +951,24 @@ def _same_path(a, b):
         return False
 
 
+class RelativeLinkError(ValueError):
+    """Không có đường dẫn tương đối từ thư mục tệp ra tới gốc repo (vd. khác ổ đĩa trên Windows)."""
+
+
+def relative_link_prefix(root, out_dir):
+    """Gốc của liên kết tương đối trong Markdown: đường từ `out_dir` (thư mục tệp ra) tới `root`, dấu `/`. Không có
+    đường tương đối (`os.path.relpath` ném `ValueError`, vd. khác ổ đĩa) thì ném `RelativeLinkError` nêu hai đường
+    dẫn, KHÔNG đoán một gốc mặc định (liên kết sẽ trỏ sai im lặng)."""
+    repo, out = os.path.abspath(root), os.path.abspath(out_dir)
+    try:
+        return os.path.relpath(repo, out).replace(os.sep, "/")
+    except ValueError as e:
+        raise RelativeLinkError(
+            f"không sinh được liên kết tương đối từ thư mục tệp ra {out} tới gốc repo {repo} ({e}); "
+            "đặt --out cùng ổ đĩa với --root."
+        ) from e
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="thư mục gốc repo (chứa crates/)")
@@ -970,9 +988,10 @@ def main(argv=None):
         )
         return 2
     try:  # liên kết trong Markdown tương đối thư mục của tệp ra
-        prefix = os.path.relpath(os.path.abspath(root), os.path.abspath(out_md.parent)).replace(os.sep, "/")
-    except ValueError:  # khác ổ đĩa (Windows): không có đường dẫn tương đối, dùng mặc định của `docs/`
-        prefix = DEFAULT_REPO_PREFIX
+        prefix = relative_link_prefix(root, out_md.parent)
+    except RelativeLinkError as e:
+        print(f"Không chạy được: {e}", file=sys.stderr)
+        return 2
     try:
         md, js = render_all(root, Links(prefix))
     except FileNotFoundError as e:

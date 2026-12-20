@@ -1180,6 +1180,29 @@ class LineLinks(unittest.TestCase):
             lines = (REPO / path).read_text(encoding="utf-8").split("\n")
             self.assertLessEqual(int(line), len(lines), (path, line))
 
+    def test_no_relative_path_is_a_named_error_not_a_guess(self):
+        # review docarch r1 (5): khác ổ đĩa (Windows) `relpath` ném ValueError; trước đây rơi về "..", liên kết sai im lặng
+        no_rel = mock.patch.object(gc.os.path, "relpath", side_effect=ValueError("path is on mount 'D:', start on mount 'C:'"))
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            out_dir = Path(d) / "other"
+            with no_rel, self.assertRaises(gc.RelativeLinkError) as cm:
+                gc.relative_link_prefix(d, out_dir)
+            self.assertIn(os.path.abspath(d), str(cm.exception))
+            self.assertIn(os.path.abspath(out_dir), str(cm.exception))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(no_rel)
+                stack.enter_context(contextlib.redirect_stdout(out))
+                stack.enter_context(contextlib.redirect_stderr(err))
+                code = gc.main(["--root", d, "--out", str(out_dir / "map.md")])
+            self.assertEqual(code, 2, err.getvalue())
+            self.assertIn("liên kết tương đối", err.getvalue())
+            self.assertIn(os.path.abspath(d), err.getvalue())
+            self.assertIn(os.path.abspath(out_dir), err.getvalue())
+            self.assertFalse(out_dir.exists())
+            self.assertFalse((Path(d) / "docs").exists())
+
 
 class DocBlock(unittest.TestCase):
     def test_doc_block_stops_at_code_and_skips_inner_attributes(self):
