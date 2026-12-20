@@ -650,7 +650,7 @@ toán `f64` (G-B1); cổng GPU là khoảng (G-B2); lệch GPU so lý tưởng c
 | **G-B1** | Thuật toán `f64` của P-B (CPU, không lượng tử trung gian) so lý tưởng `f64` (Gaussian **rời rạc** lấy mẫu trên lưới pixel ở độ phân giải đầy đủ, nhân cắt 6σ, chuẩn hoá; không hạ mẫu), ảnh cuối ghép trên nền, mã sRGB 8 bit | Q4 nguyên văn: `d = 1` max ≤ 3; `d > 1` max ≤ 8 **và** trung bình ≤ 1 (mã) | `bl1`, CPU, CI |
 | **G-B2** | Ảnh GPU (llvmpipe) | Mọi pixel-kênh trong khoảng `[lo, hi]` của mô hình 8 bit (`ε_q` của `L-b0`, kênh alpha nếu đo được riêng) | `bl5`, `bl6`, `bl12`, GPU |
 | **ĐO-B3** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã), mỗi cảnh; không cổng | `bl5`, `bl6`, báo trong PR |
-| **G-B4** | Ảnh thuật toán `f64` lượng tử (CPU) của mỗi cảnh golden | sha256 ghim trong test; đổi `blur_ref` mà đổi ảnh ⇒ đỏ, PM duyệt ảnh mới (PNG ghi ra `target/`, không commit). Ghim sha256 có thể lệch giữa OS (`powf`, `exp`): cách ghim (sha256 kèm khẳng định xa điểm hoà, hoặc dung sai 1 mã như `golden_cpu`) PM chọn ở `bl5` (ghi chú thực thi `bl1` (3)) | `bl5` (dời từ `bl1`: cảnh golden định nghĩa ở `bl5`) |
+| **G-B4** | Ảnh thuật toán `f64` lượng tử (CPU) của mỗi cảnh golden | sha256 ghim trong test; đổi `blur_ref` mà đổi ảnh ⇒ đỏ, PM duyệt ảnh mới (PNG ghi ra `target/`, không commit). Ghim sha256 có thể lệch giữa OS (`powf`, `exp`; ghi chú thực thi `bl1` (3)). **Quyết định của PM (2026-12-21):** (i) Q-B5 do chủ dự án quyết 2026-12-20 GIỮ NGUYÊN: không commit PNG, ghim sha256, PNG ra `target/`; (ii) PM chấp nhận dời GIAO G-B4 sang bl5 vì cảnh golden (bảy σ x ba cặp màu trên T 2D) chỉ được định nghĩa cùng test GPU của bl5; cổng KHÔNG bị bỏ: bl5 không được merge nếu thiếu G-B4; (iii) PM chọn phương án (a): ghim sha256 kèm khẳng định không giá trị trước làm tròn nào cách `x,5` dưới `1e-9` mã; cảnh nào không qua khẳng định đó mới dùng (b) (dung sai 1 mã như `golden_cpu`), và phải được ghi rõ từng cảnh. | `bl5` (dời từ `bl1`: cảnh golden định nghĩa ở `bl5`; `bl5` không merge nếu thiếu G-B4) |
 
 **Kết quả mô hình (tính, A.4; không phải số đo GPU).** Cảnh: rect 64 × 64 và vạch 1, 2 px trong lớp trong suốt trên nền
 đục; σ 0,25–256 px qua mọi `d`; ba cặp màu: đỏ `(220, 40, 40)` / trắng, đen / trắng, trắng / đen.
@@ -1035,10 +1035,8 @@ coi là chính xác (`ε_M` của SDF thêm ở `bl6` khi `L-b5` có mã). `ε_q
 và "cảnh golden" (bảy σ × ba cặp màu trên `T` 2D) chỉ được định nghĩa cùng test GPU của `bl5`. Thêm một lý do kỹ thuật:
 ghim sha256 của ảnh mã tính bằng `f64` qua `exp` và `powf` (mã sRGB) có thể đổi giữa hai OS của CI (ubuntu, windows) dù
 `blur_ref` không đổi: giá trị trước làm tròn cách `x,5` một ULP đổi mã. Repo đã gặp đúng điều này: `golden_cpu.rs` dùng
-dung sai CPU–CPU 1/255 "cho khác biệt `powf` giữa nền tảng". Sửa kế hoạch: G-B4 chuyển sang `bl5` (cùng cảnh golden), và
-`bl5` chọn một trong hai, PM duyệt: (a) ghim sha256 kèm khẳng định không giá trị trước làm tròn nào cách `x,5` dưới
-`1e-9` mã (nếu có thì cảnh đó dùng (b)); (b) so ảnh đã lưu với dung sai 1 mã như `golden_cpu`. Đã sửa cột "Ở đâu" của
-G-B4 ở bảng 6.1; chọn (a) hay (b) chờ PM.
+dung sai CPU–CPU 1/255 "cho khác biệt `powf` giữa nền tảng". Hai cách ghim: (a) ghim sha256 kèm khẳng định không giá
+trị trước làm tròn nào cách `x,5` dưới `1e-9` mã; (b) so ảnh đã lưu với dung sai 1 mã như `golden_cpu`. **Quyết định của PM (2026-12-21):** (i) Q-B5 do chủ dự án quyết 2026-12-20 GIỮ NGUYÊN: không commit PNG, ghim sha256, PNG ra `target/`; (ii) PM chấp nhận dời GIAO G-B4 sang bl5 vì cảnh golden (bảy σ x ba cặp màu trên T 2D) chỉ được định nghĩa cùng test GPU của bl5; cổng KHÔNG bị bỏ: bl5 không được merge nếu thiếu G-B4; (iii) PM chọn phương án (a): ghim sha256 kèm khẳng định không giá trị trước làm tròn nào cách `x,5` dưới `1e-9` mã; cảnh nào không qua khẳng định đó mới dùng (b) (dung sai 1 mã như `golden_cpu`), và phải được ghi rõ từng cảnh. Đã sửa cột "Tiêu chí" và "Ở đâu" của G-B4 ở bảng 6.1 theo quyết định này.
 (4) **Số (home1, x86-64 Linux, bản debug; tính bằng mô hình, không phải số đo GPU).** G-B1 trên cảnh A.4 (19 σ × ba
 hình × ba cặp màu, ở `d_σ`): đạt hết; max 2 mã; trung bình lớn nhất trắng/đen 0,2005 (σ 33 px `d = 8`), trùng số của
 A.4 và 6.1. Ca âm cắt `3σ` (đen/trắng `d = 1`, rect 64): max 4, 6, 8 ở σ 2, 4, 8 px, trùng A.4. `DropShadow`/mặt nạ ở
