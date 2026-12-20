@@ -25,6 +25,12 @@ Ba lớp kiểm:
      nhận mọi giá trị đúng kiểu gần giá trị cũ (`near_values`: ±1 đơn vị, 0, `-` ↔ số, giá trị khác của enum); cùng
      mô hình và định luật. Đột biến ngẫu nhiên hiếm khi chạm trường hiếm (vd. `cap1` của `ip9sum`), lượt quét thì luôn.
 3. Ca của các vòng review trước bị các định luật này khoá: xem bảng "tái tạo lỗi cũ" ở `changes/WP-PATH-perf.md`.
+4. Metadata (b9 fix5, mục chặn 2 của Codex): mọi log sinh ra mang dòng `KIT_META` (vai trò `marker`) hợp lệ cho chế độ
+   của nó, hai lượt của một kết luận cùng metadata. Mô hình có luật metadata riêng (`model_meta`, `model_metas`). Đột
+   biến hoá thêm biến đổi của dòng này (`meta_mutation`); `SweepTest.test_meta` quét mọi khoá × mọi giá trị ở cả năm chế
+   độ, từng lượt. Định luật cho lớp `("meta", …)`: từ chối hay ĐÚNG kết luận gốc (metadata không vào số đo). Đọc lại
+   bằng `--legacy-log` (log bỏ dòng `KIT_META`) phải cho đúng kết luận gốc với mọi dòng máy đọc mang tiền tố `LEGACY_`;
+   log có `KIT_META` kèm cờ đó bị từ chối.
 
 Seed cố định, in ra stderr; đổi bằng biến môi trường `WP_PATH_PROP_SEED`. Số log và số biến đổi: `WP_PATH_PROP_SCALE`
 (hệ số, mặc định 1). Parser được kiểm: `WP_PATH_PARSE` (đường dẫn tệp, mặc định parse.py cùng thư mục), để chạy cùng
@@ -317,6 +323,69 @@ def load_rows(loads):
     return [(r, show(x, 3), "có" if x >= LOAD else "không") for r, x in enumerate(loads)]
 
 
+# --- Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex; chung hai đường) ------------------------------------------
+# Dòng `KIT_META` do run.sh ghi ở đầu log bench. Cấu trúc: `run["meta"]` = danh sách cặp [khoá, chữ] (giữ thứ tự, cho
+# phép trùng, thiếu, thừa khi đột biến) hay None (log lịch sử). Luật của mô hình viết lại từ đăng ký fix5: đúng tám
+# khoá, mỗi khoá một lần; meta = 1; mode và cấu hình theo kết luận (`--verdict` abba/Off, `--verdict-one` abba/Auto,
+# `--gauge` gauge/Off, path path/path); a, tools 40 chữ số hex thường; b như vậy và khác a (abba, gauge) hay `-` (path);
+# kit 64 chữ số hex thường; rounds viết chuẩn và bằng `--rounds`; hai lượt của một kết luận: cùng mọi khoá.
+
+META_KEYS = ["meta", "mode", "config", "a", "b", "tools", "kit", "rounds"]
+META_OF_MODE = {"--verdict": ("abba", "Off"), "--verdict-one": ("abba", "Auto"), "--gauge": ("gauge", "Off"),
+                "--path": ("path", "path"), "--path-verdict": ("path", "path")}
+HEX = "0123456789abcdef"
+
+
+def hexs(rng, n):
+    return "".join(rng.choice(HEX) for _ in range(n))
+
+
+def gen_meta(rng, mode, rounds):
+    kind, config = META_OF_MODE[mode]
+    return [["meta", "1"], ["mode", kind], ["config", config], ["a", hexs(rng, 40)],
+            ["b", "-" if kind == "path" else hexs(rng, 40)], ["tools", hexs(rng, 40)], ["kit", hexs(rng, 64)],
+            ["rounds", str(rounds)]]
+
+
+def with_meta(mode, runs, rounds, rng):
+    """Bản chép của các lượt với cùng MỘT metadata hợp lệ cho `mode` (lượt thật của một kết luận dùng cùng kit, cấu hình,
+    cặp SHA)."""
+    import copy
+    meta = gen_meta(rng, mode, rounds)
+    out = copy.deepcopy(runs)
+    for run in out:
+        run["meta"] = copy.deepcopy(meta)
+    return out
+
+
+def add_meta(run, add):
+    if run.get("meta") is not None:
+        add("KIT_META " + " ".join(f"{k}={v}" for k, v in run["meta"]), "marker")
+
+
+def model_meta(run, mode, rounds):
+    pairs = run.get("meta")
+    if pairs is None:
+        raise Reject("meta.missing")
+    if sorted(k for k, _ in pairs) != sorted(META_KEYS):
+        raise Reject("meta.fields")
+    m = dict(pairs)
+    kind, config = META_OF_MODE[mode]
+    hex_ok = lambda t, n: len(t) == n and all(c in HEX for c in t)  # noqa: E731
+    ok = (m["meta"] == "1" and m["mode"] == kind and m["config"] == config and hex_ok(m["a"], 40)
+          and hex_ok(m["tools"], 40) and hex_ok(m["kit"], 64) and m["rounds"] == str(rounds))
+    ok = ok and (m["b"] == "-" if kind == "path" else hex_ok(m["b"], 40) and m["b"] != m["a"])
+    if not ok:
+        raise Reject("meta")
+    return m
+
+
+def model_metas(mode, runs, rounds):
+    ms = [model_meta(run, mode, rounds) for run in runs]
+    if any(m != ms[0] for m in ms):
+        raise Reject("meta.same")
+
+
 # --- ABBA: bộ sinh ---------------------------------------------------------------------------------------------------
 
 def gen_abba(rng, rounds, run_id, gauge=False, knobs=None):
@@ -394,6 +463,7 @@ def render_abba(run):
     def add(line, role, where=None):
         out.append((line, role, where))
     add(run["mode"], "ignore")
+    add_meta(run, add)
     add(f"OTHERS_START={run['others'][0]}", "marker")
     add(f"CLK_TCK {run['clk']}", "marker")
     for i, rd in enumerate(run["rounds"]):
@@ -540,6 +610,7 @@ def rule_rows(m):
 
 def expect_abba(mode, runs, rounds):
     """Chữ ký mong đợi (như `signature`) của `parse.py <mode>` trên các lượt `runs`; Reject nếu phải từ chối."""
+    model_metas(mode, runs, rounds)
     if mode == "--gauge":
         return expect_gauge(runs[0], rounds)
     ms = [model_abba(run, rounds) for run in runs]
@@ -561,8 +632,10 @@ def expect_abba(mode, runs, rounds):
 
 
 def abba_identity(run):
+    """Định danh lượt của mô hình: GIÁ TRỊ đã đọc của ảnh chụp start đầu (như parser, mục chặn 1 của pathb9-fix5)."""
     s = run["snaps"][0][0]
-    return s["up"], tuple(s["cpu"]), tuple(s["tree"])
+    as_int = lambda t: int(t) if re.fullmatch(r"\d+", t) else t  # noqa: E731
+    return dec(s["up"]), tuple(map(as_int, s["cpu"])), tuple(map(as_int, s["tree"]))
 
 
 def expect_gauge(run, rounds):
@@ -959,6 +1032,7 @@ def render_path(run):
     def add(line, role, where=None):
         out.append((line, role, where))
     add(run["mode"], "ignore")
+    add_meta(run, add)
     add(f"OTHERS_START={run['others'][0]}", "marker")
     add(f"CLK_TCK {run['clk']}", "marker")
     for r, rd in enumerate(run["rounds"]):
@@ -1297,6 +1371,7 @@ def model_path(run, rounds):
 
 def expect_path(mode, runs, rounds):
     """Chữ ký mong đợi của `--path` (một lượt) hay `--path-verdict` (hai lượt, 5 vòng)."""
+    model_metas(mode, runs, rounds)
     if mode == "--path-verdict":
         if rounds != 5:
             raise Reject("run.registered_rounds")
@@ -1409,12 +1484,12 @@ class Case:
         self.base = self.call([[line for line, _, _ in t] for t in self.texts])
         self.want = expect(mode, runs, rounds)
 
-    def call(self, files, raw=None, names=None):
+    def call(self, files, raw=None, names=None, extra=()):
         names = names or [f"run{k}.log" for k in range(len(files))]
         paths = []
         for k, (name, lines) in enumerate(zip(names, files)):
             paths.append(write(self.folder, name, lines, raw[k] if raw else None))
-        code, out, err = run_parser([self.mode] + paths + ["--rounds", str(self.rounds)])
+        code, out, err = run_parser([self.mode] + paths + ["--rounds", str(self.rounds)] + list(extra))
         return {"code": code, "out": out, "err": err, "sig": signature(code, out), "rows": rows_of(out, self.mode)}
 
 
@@ -1560,7 +1635,9 @@ def snap_mutation(rng, run):
 
 
 def path_field_mutation(rng, run):
-    """Một trường của một dòng `path` (hay ảnh chụp/CLK/OTHERS): `(lớp trường, mô tả)`; sửa `run` tại chỗ."""
+    """Một trường của một dòng `path` (hay ảnh chụp/CLK/OTHERS, KIT_META): `(lớp trường, mô tả)`; sửa `run` tại chỗ."""
+    if rng.random() < 0.1:
+        return meta_mutation(rng, run)
     if rng.random() < 0.25:
         return snap_mutation(rng, run)
     r, area, k, name = rng.choice(path_field_targets(run))
@@ -1575,7 +1652,10 @@ def path_field_mutation(rng, run):
 
 
 def abba_field_mutation(rng, run, gauge):
-    """Một trường của lượt ABBA: số đo, ảnh chụp, CLK/OTHERS, lịch, dòng khung cuối, số tiến trình bận (gauge)."""
+    """Một trường của lượt ABBA: số đo, ảnh chụp, CLK/OTHERS, KIT_META, lịch, dòng khung cuối, số tiến trình bận
+    (gauge)."""
+    if rng.random() < 0.1:
+        return meta_mutation(rng, run)
     pick = rng.random()
     if pick < 0.25:
         return snap_mutation(rng, run)
@@ -1597,11 +1677,54 @@ def abba_field_mutation(rng, run, gauge):
     return ("abba", key), f"vòng {i} {rn['label']}{rn['n']} {key}={rn['vals'][key]!r}"
 
 
+def meta_values(rng, key, old, pairs):
+    """Giá trị thay cho một khoá KIT_META: biên chung (`TOKENS`), giá trị hợp lệ khác (mode, cấu hình, SHA, kit khác; SHA
+    của khoá kia), dạng gần đúng (chữ hoa, thiếu/thừa một chữ số, số vòng ±1, số 0 đứng đầu)."""
+    m = dict((k, v) for k, v in pairs if k in META_KEYS)
+    near = {"meta": ["2", "01", "0"], "mode": ["abba", "gauge", "path", "ABBA"],
+            "config": ["Off", "Auto", "path", "off", "auto"],
+            "kit": [hexs(rng, 64), hexs(rng, 40), old.upper(), old[:-1], old + "0"]}
+    if key in ("a", "b", "tools"):
+        near[key] = [hexs(rng, 40), old.upper(), old[:-1], old + "0", "-"] + [m[k] for k in ("a", "b", "tools") if k in m]
+    if key == "rounds" and re.fullmatch(r"\d+", old):
+        near[key] = [str(int(old) + 1), str(max(0, int(old) - 1)), "0" + old, "0"]
+    return near.get(key, []) + TOKENS
+
+
+def meta_mutation(rng, run):
+    """Một biến đổi của dòng KIT_META (b9 fix5): thay giá trị một khoá, đổi tên, bỏ, nhân đôi khoá, thêm khoá lạ, đảo thứ
+    tự (hợp lệ), bỏ cả dòng. Sửa `run` tại chỗ; trả `(lớp trường, mô tả)`."""
+    pairs = run["meta"]
+    what = rng.choice(["value"] * 8 + ["rename", "drop", "dup", "extra", "shuffle", "none"])
+    if what == "none":
+        run["meta"] = None
+        return ("meta", "line"), "bỏ dòng KIT_META"
+    if what == "extra":
+        pairs.insert(rng.randrange(len(pairs) + 1), ["extra", "1"])
+        return ("meta", "extra"), "KIT_META thêm khoá lạ extra=1"
+    if what == "shuffle":
+        rng.shuffle(pairs)
+        return ("meta", "order"), "KIT_META đảo thứ tự khoá"
+    j = rng.randrange(len(pairs))
+    key, old = pairs[j]
+    if what == "rename":
+        pairs[j] = [key + "x", old]
+    elif what == "drop":
+        del pairs[j]
+    elif what == "dup":
+        pairs.insert(j + 1, [key, rng.choice([old, old + "0"])])
+    else:
+        pairs[j][1] = rng.choice(meta_values(rng, key, old, pairs))
+    return ("meta", key), f"KIT_META {what} {key}: {old!r} → {pairs[j][1]!r}" if what == "value" else \
+        f"KIT_META {what} {key}"
+
+
 class Tally:
     def __init__(self):
         self.n = {}
         self.problems = []
         self.legit = {}
+        self.last = None
 
     def add(self, group, problem, where):
         self.n[group] = self.n.get(group, 0) + 1
@@ -1627,15 +1750,17 @@ def mutate_case(rng, case, tally, n_text, n_field, field_mutation, label):
         runs = copy.deepcopy(case.runs)
         target = rng.randrange(nruns)
         cls, descr = field_mutation(rng, runs[target])
-        field_check(case, runs, cls, f"{label} lượt {target + 1}: {descr}", tally)
+        field_check(case, runs, cls, f"{label} lượt {target + 1}: {descr}", tally,
+                    "metadata" if cls[0] == "meta" else "trường")
 
 
 def field_check(case, runs, cls, where, tally, group="trường"):
     """Một biến đổi mức trường (đã áp lên `runs`): mô hình làm đáp án, rồi định luật (b)/(c)."""
     res = case.call([[line for line, _, _ in case.render(run)] for run in runs])
+    tally.last = res
     problem = model_problem(case, runs, res)
     if not problem:
-        law = "reject_or_same" if cls in MEANINGLESS else "not_better"
+        law = "reject_or_same" if cls in MEANINGLESS or cls[0] == "meta" else "not_better"
         problem = law_problem(case, law, res, len(runs))
         if problem and law == "not_better" and cls in LEGIT_BETTER:
             tally.legit[cls] = tally.legit.get(cls, 0) + 1
@@ -1693,51 +1818,78 @@ class ModelAgreementTest(unittest.TestCase):
         if case.base["sig"] != case.want:
             problems.append(f"{label}: {model_problem(case, case.runs, case.base)}")
 
+    def legacy(self, case, label, problems):
+        """b9 fix5: cùng log KHÔNG có KIT_META đọc bằng `--legacy-log` cho đúng kết luận gốc, nhưng mọi dòng máy đọc mang
+        tiền tố `LEGACY_` (không dòng nào đọc được như kết luận nghiệm thu); log CÓ KIT_META kèm cờ bị từ chối."""
+        files = [[line for line, _, _ in case.render(dict(run, meta=None))] for run in case.runs]
+        res = case.call(files, extra=["--legacy-log", "prop"])
+        stripped = "\n".join(l[len("LEGACY_"):] if l.startswith("LEGACY_") else l for l in res["out"].splitlines())
+        if res["sig"]["machine"] or signature(res["code"], stripped) != case.base["sig"] or \
+                "EVIDENCE=legacy label=prop" not in res["out"]:
+            problems.append(f"{label} --legacy-log: mã {res['code']}, khác kết luận gốc hay có dòng máy đọc không tiền tố")
+        res = case.call([[line for line, _, _ in t] for t in case.texts], extra=["--legacy-log", "prop"])
+        if res["code"] != 2 or "[meta.legacy]" not in res["out"]:
+            problems.append(f"{label}: log có KIT_META đọc bằng --legacy-log không bị từ chối (mã {res['code']})")
+        return 1
+
     def test_abba(self):
         _report(f"[test_property] seed {SEED} (WP_PATH_PROP_SEED)")
-        problems, seen, logs = [], set(), 0
+        problems, seen, logs, legacy = [], set(), 0, 0
         for i in range(count(150)):
             rng = random.Random(f"{SEED}:abba:{i}")
             rounds = rng.choice([8, 9, 10, 12])
             knobs = rng.random()
             a = gen_abba(rng, rounds, 0, knobs=knobs)
             b = gen_abba(rng, rounds, 1, knobs=knobs if rng.random() < 0.7 else None)
+            mrng = random.Random(f"{SEED}:abba-meta:{i}")
             for mode, runs in (("--verdict", [a, b]), ("--verdict-one", [a])):
-                case = Case(self.folder, mode, runs, rounds, render_abba, expect_abba)
+                case = Case(self.folder, mode, with_meta(mode, runs, rounds, mrng), rounds, render_abba, expect_abba)
                 self.agree(case, f"abba {i} {mode}", problems)
+                if i % 4 == 0:
+                    legacy += self.legacy(case, f"abba {i} {mode}", problems)
                 seen |= {v for k, v in case.want["machine"] if k in ("VERDICT", "VERDICT_ONE")}
                 seen |= {(mode, k, v) for k, v in case.want["machine"] if k.endswith("_KEY")}
             logs += 2
             if i % 3 == 0:
                 g = gen_abba(rng, rng.choice([3, 4, 6]), 2, gauge=True)
-                case = Case(self.folder, "--gauge", [g], len(g["rounds"]), render_abba, expect_abba)
+                case = Case(self.folder, "--gauge", with_meta("--gauge", [g], len(g["rounds"]), mrng), len(g["rounds"]),
+                            render_abba, expect_abba)
                 self.agree(case, f"gauge {i}", problems)
+                if i % 4 == 0:
+                    legacy += self.legacy(case, f"gauge {i}", problems)
                 seen |= {"gauge:" + v for k, v in case.want["machine"] if k == "GAUGE"}
                 logs += 1
-        _report(f"[test_property] ABBA: {logs} log hợp lệ, parser = mô hình ở {logs - len(problems)}")
+        _report(f"[test_property] ABBA: {logs} log hợp lệ, parser = mô hình ở {logs - len(problems)}; "
+                f"{legacy} lần đọc lại bằng --legacy-log")
         self.assertEqual(problems[:5], [])
         self.assertGreaterEqual(logs, count(300))
         for v in (PASS, FAIL, INSUF, "gauge:PASS", "gauge:FAIL"):
             self.assertIn(v, seen, "bộ sinh phải phủ mọi kết luận")
 
     def test_path(self):
-        problems, seen, logs = [], set(), 0
+        problems, seen, logs, legacy = [], set(), 0, 0
         for i in range(count(150)):
             rng = random.Random(f"{SEED}:path:{i}")
+            mrng = random.Random(f"{SEED}:path-meta:{i}")
             knobs = rng.random()
             a = gen_path(rng, 5, 0, knobs=knobs)
             b = gen_path(rng, 5, 1, knobs=knobs if rng.random() < 0.7 else None)
-            case = Case(self.folder, "--path-verdict", [a, b], 5, render_path, expect_path)
+            case = Case(self.folder, "--path-verdict", with_meta("--path-verdict", [a, b], 5, mrng), 5, render_path,
+                        expect_path)
             self.agree(case, f"path {i}", problems)
+            if i % 4 == 0:
+                legacy += self.legacy(case, f"path {i}", problems)
             seen |= {v for k, v in case.want["machine"] if k == "PATH_VERDICT"}
             seen.add(("code", case.want["code"]))
             logs += 2
             if i % 3 == 0:
                 rounds = rng.choice([1, 2, 3, 4, 6])
-                case = Case(self.folder, "--path", [gen_path(rng, rounds, 2)], rounds, render_path, expect_path)
+                case = Case(self.folder, "--path", with_meta("--path", [gen_path(rng, rounds, 2)], rounds, mrng), rounds,
+                            render_path, expect_path)
                 self.agree(case, f"path1 {i}", problems)
                 logs += 1
-        _report(f"[test_property] path: {logs} log hợp lệ, parser = mô hình ở {logs - len(problems)}")
+        _report(f"[test_property] path: {logs} log hợp lệ, parser = mô hình ở {logs - len(problems)}; "
+                f"{legacy} lần đọc lại bằng --legacy-log")
         self.assertEqual(problems[:5], [])
         self.assertGreaterEqual(logs, count(300))
         for row in PATH_ROWS:
@@ -1766,16 +1918,19 @@ class MutationTest(unittest.TestCase):
         for i in range(count(60)):
             rng = random.Random(f"{SEED}:abba-mut:{i}")
             rounds = rng.choice([8, 9, 10])
+            mrng = random.Random(f"{SEED}:abba-mut-meta:{i}")
             if i % 4 == 3:
                 g = gen_abba(rng, rng.choice([3, 4]), 0, gauge=True)
-                case = Case(self.folder, "--gauge", [g], len(g["rounds"]), render_abba, expect_abba)
+                case = Case(self.folder, "--gauge", with_meta("--gauge", [g], len(g["rounds"]), mrng), len(g["rounds"]),
+                            render_abba, expect_abba)
                 fm = lambda rng_, run: abba_field_mutation(rng_, run, True)  # noqa: E731
             elif i % 4 == 2:
-                case = Case(self.folder, "--verdict", [gen_abba(rng, rounds, 0), gen_abba(rng, rounds, 1)], rounds,
-                            render_abba, expect_abba)
+                runs = with_meta("--verdict", [gen_abba(rng, rounds, 0), gen_abba(rng, rounds, 1)], rounds, mrng)
+                case = Case(self.folder, "--verdict", runs, rounds, render_abba, expect_abba)
                 fm = lambda rng_, run: abba_field_mutation(rng_, run, False)  # noqa: E731
             else:
-                case = Case(self.folder, "--verdict-one", [gen_abba(rng, rounds, 0)], rounds, render_abba, expect_abba)
+                runs = with_meta("--verdict-one", [gen_abba(rng, rounds, 0)], rounds, mrng)
+                case = Case(self.folder, "--verdict-one", runs, rounds, render_abba, expect_abba)
                 fm = lambda rng_, run: abba_field_mutation(rng_, run, False)  # noqa: E731
             self.assertEqual(case.base["sig"], case.want, f"log gốc {i}")
             mutate_case(rng, case, tally, 8, 10, fm, f"abba {i} {case.mode}")
@@ -1786,8 +1941,9 @@ class MutationTest(unittest.TestCase):
         for i in range(count(60)):
             rng = random.Random(f"{SEED}:path-mut:{i}")
             knobs = rng.random()
-            case = Case(self.folder, "--path-verdict", [gen_path(rng, 5, 0, knobs=knobs), gen_path(rng, 5, 1)], 5,
-                        render_path, expect_path)
+            runs = with_meta("--path-verdict", [gen_path(rng, 5, 0, knobs=knobs), gen_path(rng, 5, 1)], 5,
+                             random.Random(f"{SEED}:path-mut-meta:{i}"))
+            case = Case(self.folder, "--path-verdict", runs, 5, render_path, expect_path)
             self.assertEqual(case.base["sig"], case.want, f"log gốc {i}")
             mutate_case(rng, case, tally, 8, 12, path_field_mutation, f"path {i}")
         self.finish(tally, "path", count(1000))
@@ -1809,7 +1965,9 @@ class SweepTest(unittest.TestCase):
         tally, classes = Tally(), set()
         for i in range(max(1, round(2 * SCALE))):
             rng = random.Random(f"{SEED}:path-sweep:{i}")
-            case = Case(self.folder, "--path", [gen_path(rng, 5, 0, knobs=rng.random())], 5, render_path, expect_path)
+            case = Case(self.folder, "--path", with_meta("--path", [gen_path(rng, 5, 0, knobs=rng.random())], 5,
+                                                         random.Random(f"{SEED}:path-sweep-meta:{i}")), 5,
+                        render_path, expect_path)
             self.assertEqual(case.base["sig"], case.want, f"log gốc {i}")
             for cls, places in sorted(sweep_classes(case.runs[0]).items()):
                 classes.add(cls)
@@ -1843,6 +2001,51 @@ class SweepTest(unittest.TestCase):
         _report(f"[test_property] quét path: {len(classes)} lớp trường, {total} biến đổi, vi phạm {len(tally.problems)}, "
                 f"tốt lên hợp lệ (LEGIT_BETTER) {tally.legit}")
         self.assertEqual(tally.problems[:8], [])
+
+    def test_meta(self):
+        """b9 fix5: MỌI khoá KIT_META × MỌI giá trị của `meta_values` (biên, giá trị hợp lệ khác, dạng gần đúng) và mọi
+        biến đổi cấu trúc của dòng (đổi tên, bỏ, nhân đôi khoá, khoá lạ, đảo thứ tự, bỏ cả dòng), ở cả năm chế độ và trên
+        TỪNG lượt của kết luận hai lượt. Mô hình làm đáp án; định luật: từ chối hay đúng kết luận gốc (metadata không vào số
+        đo nên không biến đổi nào được đổi kết luận, càng không được làm nó tốt lên)."""
+        import copy
+        tally, kept, rejected = Tally(), 0, 0
+        rng = random.Random(f"{SEED}:meta-sweep")
+        bases = [("--verdict", [gen_abba(rng, 8, 0), gen_abba(rng, 8, 1)], 8, render_abba, expect_abba),
+                 ("--verdict-one", [gen_abba(rng, 8, 0)], 8, render_abba, expect_abba),
+                 ("--gauge", [gen_abba(rng, 4, 0, gauge=True)], 4, render_abba, expect_abba),
+                 ("--path", [gen_path(rng, 5, 0)], 5, render_path, expect_path),
+                 ("--path-verdict", [gen_path(rng, 5, 0), gen_path(rng, 5, 1)], 5, render_path, expect_path)]
+        for mode, runs, rounds, render, expect in bases:
+            case = Case(self.folder, mode, with_meta(mode, runs, rounds, rng), rounds, render, expect)
+            self.assertEqual(case.base["sig"], case.want, mode)
+            for t in range(len(case.runs)):
+                pairs = case.runs[t]["meta"]
+                edits = []
+                for j, (key, old) in enumerate(pairs):
+                    vrng = random.Random(f"{SEED}:meta-sweep:{mode}:{t}:{key}")
+                    for tok in dict.fromkeys(meta_values(vrng, key, old, pairs)):
+                        edits.append((key, f"{key}={tok!r}", lambda p, j=j, tok=tok: p[:j] + [[p[j][0], tok]] + p[j + 1:]))
+                    edits += [(key, f"đổi tên {key}", lambda p, j=j: p[:j] + [[p[j][0] + "x", p[j][1]]] + p[j + 1:]),
+                              (key, f"bỏ {key}", lambda p, j=j: p[:j] + p[j + 1:]),
+                              (key, f"nhân đôi {key}", lambda p, j=j: p[:j + 1] + [list(p[j])] + p[j + 1:])]
+                edits += [("extra", "khoá lạ", lambda p: p + [["extra", "1"]]),
+                          ("order", "đảo thứ tự", lambda p: [list(x) for x in reversed(p)]),
+                          ("line", "bỏ cả dòng", lambda p: None)]
+                for key, descr, fn in edits:
+                    new = copy.deepcopy(case.runs)
+                    new[t]["meta"] = fn(copy.deepcopy(pairs))
+                    field_check(case, new, ("meta", key), f"quét metadata {mode} lượt {t + 1}: {descr}", tally,
+                                "metadata")
+                    if tally.last["code"] == 2:
+                        rejected += 1
+                    else:
+                        kept += 1
+        total = sum(tally.n.values())
+        _report(f"[test_property] quét metadata: {total} biến đổi ({rejected} từ chối, {kept} đúng kết luận gốc), vi phạm "
+                f"{len(tally.problems)}")
+        self.assertEqual(tally.problems[:8], [])
+        self.assertGreater(kept, 0)
+        self.assertGreater(rejected, kept)
 
 
 if __name__ == "__main__":
