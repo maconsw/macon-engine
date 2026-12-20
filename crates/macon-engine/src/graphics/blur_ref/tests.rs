@@ -354,7 +354,10 @@ fn code_content(w: usize, h: usize) -> Rgba {
 }
 
 /// Cảnh cho phép so khoảng: (tên, chuỗi có bậc, có mặt nạ, nền).
-fn interval_scenes() -> Vec<(&'static str, Vec<(StepPx, u32)>, bool, Code)> {
+type IntervalScene = (&'static str, Vec<(StepPx, u32)>, bool, Code);
+
+/// Sáu cảnh của phép so khoảng (`Blur` ba bậc, `DropShadow` sắc và mờ, chuỗi hai bước; có và không mặt nạ).
+fn interval_scenes() -> Vec<IntervalScene> {
     let black = |a: f64| [0.0, 0.0, 0.0, a];
     let ds = |offset: [f64; 2], sigma: f64, color: Lin| StepPx::DropShadow {
         offset,
