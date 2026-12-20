@@ -261,9 +261,10 @@ tự, test so tổng). Bóng của hình đi qua hàm mới phải cho **cùng**
   biên của con nới `ins` (dùng chung `effect_chain_bounds`, X14 (e)); không thì bóng của lớp con bị target của cha cắt.
 
 **Vì sao đọc ngoài `T` trả 0 là đúng (chứng minh, dùng ở C-B5).** Xét một bước `Blur` ở bậc `d` với tầm `ρ ≤ reach`.
-Pixel thấy `p ∈ KD` chỉ phụ thuộc giá trị trung gian tại các điểm trong `p ⊕ ρ`, và các giá trị đó chỉ phụ thuộc `C` trong
-`p ⊕ ρ` (tầm hợp của các pass, A.1 (1)). Một điểm `q` của vết đó nằm ngoài `T` thì hoặc (i) `q ∉ V ⊕ ins`: mọi điểm cách
-`q` không quá `ρ ≤ ins` nằm ngoài `V`, nên `C` và mọi giá trị trung gian tại `q` bằng 0, đọc 0 là đúng; hoặc (ii)
+Pixel thấy `p ∈ KD` chỉ phụ thuộc giá trị trung gian tại các điểm trong `p ⊕ ρ`, và các giá trị đó chỉ phụ thuộc `src`
+(3.5: `M·C` ở bước đầu) trong `p ⊕ ρ` (tầm hợp của các pass, A.1 (1)). Một điểm `q` của vết đó nằm ngoài `T` thì hoặc
+(i) `q ∉ V ⊕ ins`: mọi điểm cách `q` không quá `ρ ≤ ins` nằm ngoài `V`, nên `src` (ngoài `S` vì `M = 0`, dù `C` có
+nội dung ngoài hình; ngoài nội dung vì `C = 0`) và mọi giá trị trung gian tại `q` bằng 0, đọc 0 là đúng; hoặc (ii)
 `q ∉ KD ⊕ swap(ins)`: trái với `q ∈ p ⊕ ρ ⊆ KD ⊕ swap(ins)`. Chuỗi nhiều bước: quy nạp, mỗi bước dùng lề riêng trên vùng
 đã nở (cộng dồn). `DropShadow`: như trên với vết `(p − off) ⊕ ρ` và lề `⌈r ∓ dx⌉⁺`, `⌈r ∓ dy⌉⁺` (A.1 (3) kiểm số). Pixel của `T` ngoài
 vết của mọi pixel thấy có thể sai, nhưng không bao giờ được ghép ra (scissor `KD`). Test `blur_clip_cut_matches_unclipped`
@@ -278,20 +279,31 @@ Mỗi lớp có `E* ≠ ∅` có target nội dung `C` cỡ `T` (`TargetKind::La
 "Ảnh hiện tại" `cur ∈ {C, X}` bắt đầu là `C`; `oth` là target còn lại. Các bước chạy theo thứ tự danh sách. Mọi pass là
 một tam giác phủ cả target đích của pass, `Load::Clear` trong suốt, 1 mẫu, nhóm `PassGroup::Effect`.
 
+**Nguồn của bước** `src` (nguồn duy nhất của quy tắc mặt nạ; 3.7, 6.2 (b) và PB-11, PB-12, PB-31 dẫn về đây):
+`src(q) = M(q) · cur(q)` ở bước **đầu** (bước 0 của kế hoạch `P(m, k)` đang chạy, khi đó `cur = C`), `src(q) = cur(q)` ở
+bước sau. `M(q)` là mặt nạ tại tâm texel `q` (pixel khung `T.min + q + 0,5`, 3.7); không hình ⇒ `M ≡ 1`. `M` nhân vào
+**từng texel `q` được đọc**, trước mọi phép trung bình, chập hay nội suy song tuyến; không bao giờ là `M` tại điểm lấy
+mẫu nhân sau nội suy. `α(src)(q) = M(q) · a_cur(q)` (premultiplied: nhân `M` vào cả bốn kênh rồi lấy alpha). Mọi ô
+"`src`", "`α(src)`" của bảng dưới dùng định nghĩa này; vì vậy nguồn bóng của `DropShadow` đầu là `α(M·cur)`, không bao
+giờ là `α(cur)` của nội dung chưa mặt nạ (nội dung ngoài hình nằm trong `C` khi `T ⊋ S`, test
+`dropshadow_content_outside_shape_masked`, `bl6`).
+
 | Bước (bậc `d`) | Pass (đọc → ghi) | Ảnh hiện tại sau bước | Target thêm | Số pass |
 |---|---|---|---|---|
-| `Blur`, `d = 1` | `H`: `cur → oth`; `V`: `oth → cur` | `cur` | `X` (cỡ `T`) | 2 |
-| `Blur`, `d > 1` | `Down`: `cur → L1_d`; `H`: `L1_d → L2_d`; `V`: `L2_d → L1_d`; `Up`: `L1_d → cur` | `cur` | `L1_d`, `L2_d` (cỡ `T/d`) | 4 |
-| `DropShadow` sắc | `Merge`: (`cur`, `α(cur)` dịch) `→ oth` | `oth` (đổi vai) | `X` | 1 |
-| `DropShadow`, `d = 1` | `H`: `α(cur) → oth`; `V`: `oth → Z`; `Merge`: (`cur`, `Z`) `→ oth` | `oth` | `X`, `Z` (cỡ `T`) | 3 |
-| `DropShadow`, `d > 1` | `Down`: `α(cur) → L1_d`; `H`: `L1_d → L2_d`; `V`: `L2_d → L1_d`; `Merge`: (`cur`, `L1_d`) `→ oth` | `oth` | `X`, `L1_d`, `L2_d` | 4 |
+| `Blur`, `d = 1` | `H`: `src → oth`; `V`: `oth → cur` | `cur` | `X` (cỡ `T`) | 2 |
+| `Blur`, `d > 1` | `Down`: `src → L1_d`; `H`: `L1_d → L2_d`; `V`: `L2_d → L1_d`; `Up`: `L1_d → cur` | `cur` | `L1_d`, `L2_d` (cỡ `T/d`) | 4 |
+| `DropShadow` sắc | `Merge`: (`src`, `α(src)` dịch) `→ oth` | `oth` (đổi vai) | `X` | 1 |
+| `DropShadow`, `d = 1` | `H`: `α(src) → oth`; `V`: `oth → Z`; `Merge`: (`src`, `Z`) `→ oth` | `oth` | `X`, `Z` (cỡ `T`) | 3 |
+| `DropShadow`, `d > 1` | `Down`: `α(src) → L1_d`; `H`: `L1_d → L2_d`; `V`: `L2_d → L1_d`; `Merge`: (`src`, `L1_d`) `→ oth` | `oth` | `X`, `L1_d`, `L2_d` | 4 |
 
 - **Ghép:** ảnh hiện tại cuối ghép vào cha bằng blit `(1, 1, 1, o)` của WP-LAYER (3.7 "Không hình"), scissor của cha.
   Lớp có hình **không** dùng `layer.wgsl` khi có ít nhất một bước chạy (mặt nạ đã nhân ở bước đầu, bộ lọc được tràn ra
   ngoài hình, `0019:125`). Mọi bước bị lùi (H-B) ⇒ ghép bằng `layer.wgsl` có mặt nạ (C-B15).
-- **Mặt nạ `M`:** nhân theo từng texel (trước nội suy) ở **mọi** pass đọc `C` thô của bước đầu: `H`/`Down` của `Blur`
-  đầu; `H`/`Down`/`Merge` (cả `α(C)` lẫn `C`) của `DropShadow` đầu, hoặc `Merge` của bóng sắc. Hàm SDF dùng chung với
-  `gpu/layer.wgsl` (một định nghĩa, `L-b5`).
+- **Mặt nạ `M` (pass nào nhân):** đúng các pass đọc `cur = C` của bước đầu, tức các ô `src`/`α(src)` của bảng ở bước
+  đó: `H` (`Blur` `d = 1`) hoặc `Down` (`Blur` `d > 1`); `H` hoặc `Down` (đọc `α(src)`) **và** `Merge` (đọc `src` cho
+  `Cm`) của `DropShadow` mờ; `Merge` của bóng sắc, ở **cả hai** lần đọc (`Cm(p)` tại `p` và bốn texel song tuyến của
+  `α(src)` tại `p − off`). Pass `V`, `Up` và `H` sau `Down` đọc target trung gian đã mang mặt nạ, không nhân lại. Hàm
+  SDF dùng chung với `gpu/layer.wgsl` (một định nghĩa, `L-b5`).
 - **Target dùng chung trong lớp:** `X` một cái cho mọi bước; `Z` một cái; `L1_d`, `L2_d` một cặp cho mỗi `d` khác nhau
   có mặt trong kế hoạch. Byte của lớp:
   `bytes = |T|·4·(1 + [có X] + [có Z]) + Σ_{d ∈ bậc dùng, d>1} 2·|T/d|·4` (mô hình A.6, cũng là kỳ vọng của test).
@@ -364,20 +376,26 @@ pass đọc/ghi luân phiên cùng cặp target trong một lớp (ping-pong) h�
 ### 3.7 Shader và dữ liệu mỗi pass
 
 - Tệp mới `gpu/effect.wgsl`, một module, các entry `fs_blur` (hướng trong uniform), `fs_down`, `fs_up`, `fs_merge`; biến
-  thể "đọc `α`" của `fs_blur`/`fs_down` (ghi `(0, 0, 0, a)`: kênh alpha của target `*Srgb` lưu tuyến tính, không qua mã
-  sRGB). Một pipeline mỗi (entry, định dạng đích), tạo một lần mỗi device.
+  thể "đọc `α`" của `fs_blur`/`fs_down` (đọc `α(src)` của 3.5, tức `M(q)·a(q)` từng texel khi `flags` bit 0 bật; ghi
+  `(0, 0, 0, a)`: kênh alpha của target `*Srgb` lưu tuyến tính, không qua mã sRGB). Một pipeline mỗi (entry, định dạng đích), tạo một lần mỗi device.
 - **Đọc** bằng `textureLoad` (texel nguyên, không sampler), có kiểm biên tường minh: toạ độ ngoài `[0, w) × [0, h)` ⇒ 0.
   WGSL không bảo đảm giá trị của `textureLoad` ngoài biên, nên kiểm là bắt buộc (đột biến PB-9).
-- **Blur `H`/`V`:** `out(p) = Σ_{|j| ≤ K} w_j · src(p + j·e)`, `w` từ uniform (`array<vec4<f32>, 33>`, 129 trọng số một
-  phía, đối xứng). Nhân chính xác, không mẹo song tuyến (Q-B4).
-- **Down:** trung bình hộp `d × d` của `M·C` (hoặc `α`), texel `(i, j)` của mức `d` phủ pixel `T.min + d·(i, j) + [0, d)²`.
+- **Blur `H`/`V`:** `out(p) = Σ_{|j| ≤ K} w_j · in(p + j·e)`, `in` là ảnh đọc của pass theo bảng P-B (3.5): `src` hoặc
+  `α(src)` ở `H` của bước đầu `d = 1` (mặt nạ nhân vào từng texel `p + j·e` trước khi nhân trọng số), target trung gian ở
+  mọi pass khác. `w` từ uniform (`array<vec4<f32>, 33>`, 129 trọng số một phía, đối xứng). Nhân chính xác, không mẹo
+  song tuyến (Q-B4).
+- **Down:** trung bình hộp `d × d` của `src` (hoặc `α(src)`) theo 3.5, tức `M(q)·cur(q)` từng texel `q` của hộp ở bước
+  đầu, `cur(q)` ở bước sau; texel `(i, j)` của mức `d` phủ pixel `T.min + d·(i, j) + [0, d)²`.
 - **Up:** song tuyến tại `u = (p − T.min + 0,5)/d − 0,5` trong toạ độ mức `d`, texel ngoài mức ⇒ 0. Viết tay bằng 4 lần
   `textureLoad` (không sampler: hành vi lọc của sampler trên texture `*Srgb` và độ chính xác trọng số khác nhau giữa
   adapter).
-- **Merge** (`DropShadow`): `out(p) = Cm(p) + (1 − a_Cm(p)) · col · Ã(p − off)`, `Cm = M·cur` ở bước đầu (ngược lại
-  `cur`), `col` = màu premultiplied tuyến tính (alpha màu nhân vào), `Ã` là ảnh alpha đã mờ lấy mẫu song tuyến tại
-  `(p − off − T.min + 0,5)/d − 0,5` (bóng sắc: `α(cur)` ở `d = 1`). Đây là `(o·C') over B` của `0019:134` khi không có
-  `Backdrop`, với `C'` = nội dung trên bóng.
+- **Merge** (`DropShadow`): `out(p) = Cm(p) + (1 − a_Cm(p)) · col · Ã(p − off)`, `Cm(p) = src(p)` (3.5: `M(p)·cur(p)`
+  ở bước đầu, `cur(p)` ở bước sau), `col` = màu premultiplied tuyến tính (alpha màu nhân vào), `Ã` là ảnh bóng lấy mẫu
+  song tuyến tại `u = (p − off − T.min + 0,5)/d − 0,5`: `Ã(p − off) = Σ_{q ∈ 4 texel quanh u} β_q(u) · S(q)`, `β_q` là
+  trọng số song tuyến, `S` là `Z` (`d = 1`) hoặc `L1_d` (`d > 1`) của bóng mờ, và `S(q) = α(src)(q)` (`M(q)·a_cur(q)` ở
+  bước đầu) với bóng sắc (`d = 1`). Mặt nạ nằm **trong** tổng, tại tâm từng texel `q`, không phải `M(p − off)` nhân sau
+  tổng (PB-12) và không bị bỏ (PB-31). Đây là `(o·C') over B` của `0019:134` khi không có `Backdrop`, với `C'` = nội
+  dung trên bóng.
 - **Uniform (bố trí U-B, nguồn duy nhất; tính, A.7):** mỗi pass một **ô** chứa trọn cấu trúc `EffectParams` (một
   kiểu cho mọi entry, có cả trường của `Merge` từ `bl5` để `bl6` không đổi bố trí). Luật bố trí WGSL ở không gian địa
   chỉ uniform (mảng bước bội 16, struct căn 16):
@@ -522,14 +540,14 @@ Cỡ: S ≤ 1 ngày, M 2–3 ngày, L ≥ 4 ngày (ước lượng, như WP-LAYE
 | **bl3** | API `pub(crate)`: `Effect`, `Blur`, `DropShadow`, `EffectKind`, `check_chain`, `with_effects`, `effects()` vào chỗ dự trữ của `LayerPrimitive`; `==`, `Debug` | X1 phần `Blur`/`DropShadow` `effect_ctor_clamps`, X2 `with_effects_errors` (5 bộ lọc; bốn ca thẻ qua `check_chain`), X3 `effect_css_matches_new`, `with_effects_stores_clamped`, `with_effects_rejects_non_finite_color` (C-B22: 12 ca, mỗi kênh `r`, `g`, `b`, `a` × NaN, `+∞`, `−∞` gán thẳng vào `DropShadow::color` sau `new` ⇒ `Err(InvalidEffect)`; cùng danh sách với kênh hữu hạn `−0,0`, âm, `> 1` ⇒ `Ok`, `effects()` giữ đúng bit màu; `l == l.clone()` với mọi danh sách `Ok`), `with_effects_replaces_list`, `effects_kind_counts_content_filters` | `L-b2` | S |
 | **bl4** | Kế hoạch khung: `E*`, D-B (sửa `F` và `SKD_fx` trong `gpu/layer_decide.rs`), `T` và gốc neo, thang H-B thuần, `TargetKind::EffectTransient`, `PassGroup::Effect`, `PassWork::Effect`, `content_bounds` thấy lớp con nở | `effect_decision_table_exhaustive`, `effect_ladder_matches_enumeration` (A.6c; nhu cầu hai phần A.7 (8)), `effect_ladder_counts_uniform_bytes` (A.7 (6), (8): byte uniform vào `Demand::instance`, ca `T` 8 × 8 hạ bậc tăng tổng), `effect_chain_identity_dropped` (Q-B8; alpha `0`, `−0,0`, `−0,5` đều bị bỏ, alpha `f32::MIN_POSITIVE` thì không), `effect_target_formula_cases` (A.2b, A.2c, A.2d; offset `3e38` dp ở scale 3 ⇒ `dx` kẹp `2^14` px, `TooLarge`), `plan_validate_effect_ping_pong`, `content_bounds_includes_child_effect_insets` | `L-b3` | M |
 | **bl5** | GPU `Blur` không hình: `gpu/effect.wgsl` (`fs_blur`, `fs_down`, `fs_up`), uniform theo bố trí U-B (3.7: `EffectParams`, stride, khối, móc `UNIFORM_SLOTS_PER_CHUNK`), ghép blit; `effect_passes` (`pub(crate)`) | G-B2 `blur_gpu_in_interval_*` (cảnh 6.1, bảy σ × ba cảnh màu), ĐO-B3 báo số, `blur_identity_threshold_jump` (C-B18), `blur_translation_invariant_integer`, `blur_clip_cut_matches_unclipped`, `blur_passes_counted` (2 hoặc 4), `blur_large_sigma_scale5_clamped` (X13 phần ảnh), `blur_d8_large_sigma` (X13 σ 128 px), `uniform_slots_do_not_overlap` (CPU, A.7 (3), (4): 200 khung 1–39 pass, trọng số và tham số khác nhau, đọc lại từng ô từ buffer mô hình; alignment 32, 64, 128, 256; cả khối 3 ô), `effect_uniform_size_matches_wgsl` (GPU: pipeline với `min_binding_size = SIZE` không lỗi validation, với `SIZE − 16` có lỗi), `effect_uniform_slots_multi_layer` (GPU: một khung bốn lớp σ khác nhau, `d = 1` và `d > 1`, mỗi lớp bằng từng byte ảnh của chính lớp đó vẽ một mình), `effect_uniform_chunks_split_same_image` (GPU: `UNIFORM_SLOTS_PER_CHUNK = 3`, cùng byte với khối mặc định) | `L-b4` | L |
-| **bl6** | GPU `DropShadow` (sắc, `d = 1`, `d > 1`), `fs_merge`, mặt nạ ở bước đầu, chuỗi tới 4 bước | G-B2 `dropshadow_gpu_in_interval_*`, `dropshadow_fractional_offset`, `blur_spills_outside_shape`, `effect_chain_order_changes_image` (X14 (c) vế ảnh), `dropshadow_color_alpha_premultiplied`, `chain_four_steps_in_interval` | bl5, `L-b5` | L |
+| **bl6** | GPU `DropShadow` (sắc, `d = 1`, `d > 1`), `fs_merge`, mặt nạ ở bước đầu, chuỗi tới 4 bước | G-B2 `dropshadow_gpu_in_interval_*`, `dropshadow_fractional_offset`, `blur_spills_outside_shape`, `effect_chain_order_changes_image` (X14 (c) vế ảnh), `dropshadow_color_alpha_premultiplied`, `chain_four_steps_in_interval`, `dropshadow_content_outside_shape_masked` (PB-12, PB-31; quy tắc `src` của 3.5: lớp `o = 1`, scale 1, trên nền trắng đục; hình rect bán kính 0 `S = [8, 8 + w) × [8, 24)` px, gốc neo `a = (8, 8)`; nội dung đục `A = [8, 12) × [8, 24)` trong hình và `B = [8 + w, 16 + w) × [8, 24)` ngay ngoài cạnh phải: `B` nằm trong `T` (lề và lưới làm `T ⊋ S`) nên được vẽ vào `C`; `DropShadow` đen alpha 1, offset `(1/2, 0)` px lẻ; ba ca: sắc σ 0 `w = 16`, `d = 1` σ 2 px `w = 16`, `d = 2` σ 12 px `w = 64` (khe từ `A` tới `B` là 12, 12, 60 px, lớn hơn tầm của bậc cộng 1: 1, 9, 51). Kỳ vọng: mọi pixel `x ∈ [8 + w, 16 + w)`, `y ∈ [8, 24)` **bằng nền từng byte** (`Cm = 0` vì `M = 0`; `Ã = 0` vì texel đọc được ngoài hình có `M = 0` và texel trong hình thuộc khe trong suốt), cộng G-B2 mọi pixel-kênh theo 6.2 (c). Tính tay (`Fraction`) ca sắc, cột `x = 24` (`u = 23,5`, hai texel `23`, `24` trọng số 1/2): đúng `Ã = 1/2·M(23)·a(23) + 1/2·M(24)·a(24) = 1/2·1·0 + 1/2·0·1 = 0`, pixel tuyến tính `1 − Ã = 1`, mã 255; PB-31 (không `M`): `Ã = 1/2·0 + 1/2·1 = 1/2` (và 1 ở `x ∈ [25, 32)`), tuyến tính 1/2, mã ≠ 255; PB-12 (`M` tại điểm lấy mẫu `x = 24,0` trên cạnh, bằng 1/2, nhân sau song tuyến): `Ã = 1/2 · (1/2·0 + 1/2·1) = 1/4`, tuyến tính 3/4, mã ≠ 255. Ca mờ: đúng `Ã = 0` (như trên, `A` ngoài tầm); PB-31 cho `Ã > 0` từ `B`) | bl5, `L-b5` | L |
 | **bl7** | Ngân sách và lùi: H-B trong khung, móc `DENY_EFFECT_BYTES`, bảng 3.9 | `effect_ladder_fixed_budgets` (GPU, bảng 3.6), `effect_ladder_real_budget`, `effect_target_stable_across_levels`, bốn test của 3.9, X4 hai hàng, X13 phần "ép thiếu ở σ 128 px ⇒ lùi ngay" | `L-b7` | M |
 | **bl8** | Lồng, viewport, MSAA theo pass | `nested_child_shadow_not_cut`, `effect_layer_in_viewport`, `effect_layer_with_path_msaa`, `fallback_parent_scales_effect_child` | `L-b6` | M |
 | **bl9** | Damage DM-B, rồi **công khai** (3.1) cùng `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | năm test DM-B, `damage_effect_nonfinite_inputs_stable` (I-B14: mỗi khung dựng **lại** lớp từ cùng đầu vào thô, hai khung không đổi khác: (i) `Blur` σ NaN, `DropShadow` σ `+∞`, offset (NaN, `−∞`), alpha `−0,0`, gán thẳng ⇒ `with_effects` `Ok`; (ii) 12 ca màu của `bl3`, ứng dụng đẩy `with_effects(..).unwrap_or(lớp không hiệu ứng)`; mỗi ca khung 2 có lớp góp damage ∅ (DM1), `damage_px == 0`, đi đường C), X10, X7 phần bộ đếm hiệu ứng `frame_stats_effect_scene_exact` | `L-b8` (damage lớp; lớp đã công khai) | M |
 | **bl10** | QĐ-15: S-B, phần tử `deficient` do hiệu ứng, khung thử chạy lại H-B; X15 (b)(c) với lớp `Blur` | `retry_effect_degraded_upgrades_on_budget`, `retry_effect_upgrades_to_fitting_level`, X15 `oom_frame_with_blur_layer`, `offscreen_oom_blur_err_budget` | `L-b9` | M |
 | **bl11** | `B_eff`: `EffectTransient` vào `U_k` và bước 0; X18 ca `Blur` (1)–(5), (7)–(9); ĐO-OOM blur; chốt `α` (Q-B7) | `x18_blur_*` (mỗi phần một test), `u_k_includes_effect_transient` | `L-b10` | M |
 | **bl12** | Ngẫu nhiên GPU ≥ 2.000 cảnh có oracle độc lập (6.4) | `effect_random_gpu_scenes`, `effect_random_cpu_plan_100k` | `L-b11` | M |
-| **bl13** | Kit đột biến PB-1..PB-30 (6.5) | (kit, kết quả trong mô tả PR) | `L-b12` | M |
+| **bl13** | Kit đột biến PB-1..PB-31 (6.5) | (kit, kết quả trong mô tả PR) | `L-b12` | M |
 | **bl14** | Bộ đo hiệu năng (7.2, 7.3), số N-B trên home1, ĐO-SIGMA; báo RTX khi có (#116) | `test_parse.py`, `test_property.py` của bộ đo | `L-b13` | M |
 
 Tổng 15 bước: 2 S (`bl0`, `bl3`), 10 M, 3 L (`bl1`, `bl5`, `bl6`).
@@ -612,7 +630,8 @@ gọi hàm nào của `gpu/`. Bốn phần:
   trong `1e-12`. Đây **không** phải Gaussian liên tục của pixel hộp (khác rõ ở σ < 1 px); Q4 đọc theo nghĩa rời rạc này
   (8.3).
 - **(b) Thuật toán:** đúng P-B ở `f64`: Down hộp, nhân `⌈4σ'⌉` chuẩn hoá (tính **lại** trong `blur_ref`, không dùng
-  `blur_plan::weights`; `bl2` có test so hai bản ≤ 1e-7), Up song tuyến, Merge, mặt nạ ở bước đầu, đọc ngoài `T` = 0.
+  `blur_plan::weights`; `bl2` có test so hai bản ≤ 1e-7), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của 3.5
+  (`M(q)` nhân vào từng texel ở bước đầu, trước trung bình, chập và nội suy; nguồn bóng là `α(src)`), đọc ngoài `T` = 0.
 - **(c) Khoảng:** như (b) nhưng mỗi lần ghi target 8 bit sinh `[lo, hi]` theo `EPS_Q` (mở rộng `layer_ref` của `L-b1`:
   dùng chung hàm lượng tử khoảng, một định nghĩa).
 - **(d) Kế hoạch:** `T` (gốc neo, `align8_a`), `ins`, `E*`, H-B (nhu cầu hai phần, 3.6), byte theo 3.5, byte uniform
@@ -637,11 +656,12 @@ sha256 ảnh và cùng bộ đếm tất định (danh sách trường của WP-
   trắng trên nền tối (A.5). Oracle: G-B2 mọi pixel-kênh; I-B3 (pixel đổi ⊆ `(V ⊕ ins) ∩ KD`); bộ đếm bằng (d); chạy đôi
   cùng byte (I-B7). Ca lỗi ghi seed và chỉ số để chạy lại.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 30)
+### 6.5 Kit đột biến (≥ 15; dự kiến 31)
 
 Kỳ vọng "bắt bởi" là **dự đoán**; chỉ PB-1..PB-5 và PB-27 có mô hình (PB-27: A.7 (4); PB-1..PB-5: A.5: ảnh `f64` của
 đột biến so khoảng của thuật toán đúng nới thêm 2 mã, tức chặt hơn G-B2, nên "phát hiện" ở A.5 vẫn đúng nếu G-B2 phải
-nới tới 2 mã), còn lại xác nhận ở `bl13`. Kết quả từng đột biến ghi trong mô tả PR `bl13`.
+nới tới 2 mã); PB-12, PB-31 có số tính tay cho ca bóng sắc của `dropshadow_content_outside_shape_masked` (mục 5 `bl6`),
+không có mô hình script; còn lại xác nhận ở `bl13`. Kết quả từng đột biến ghi trong mô tả PR `bl13`.
 
 | # | Đột biến | Bắt bởi |
 |---|---|---|
@@ -656,7 +676,7 @@ nới tới 2 mã), còn lại xác nhận ở `bl13`. Kết quả từng đột
 | PB-9 | Đọc ngoài `T` kẹp toạ độ thay trả 0 | `blur_clip_cut_matches_unclipped` |
 | PB-10 | Lưới neo theo toạ độ khung | `blur_translation_invariant_integer` |
 | PB-11 | Mặt nạ ở pass ghép thay bước đầu | `blur_spills_outside_shape` |
-| PB-12 | Mặt nạ sau nội suy (`Down` hoặc song tuyến của bóng sắc) | G-B2 cảnh hình cạnh lẻ pixel (`dropshadow_gpu_in_interval_shape_fractional`) |
+| PB-12 | Mặt nạ sau nội suy: `M` tại điểm lấy mẫu nhân sau phép trung bình (`Down`) hoặc sau song tuyến của bóng sắc, thay `M(q)` từng texel (3.5 `src`) | G-B2 cảnh hình cạnh lẻ pixel (`dropshadow_gpu_in_interval_shape_fractional`); ca bóng sắc của `dropshadow_content_outside_shape_masked` (cột `x = 24`: `Ã` = 1/4 thay 0, tính tay ở `bl6`) |
 | PB-13 | Không mặt nạ khi mọi bước lùi | `fallback_all_effects_shape_masks_in_composite` |
 | PB-14 | Lùi cả lớp đếm 1 thay `1 + n` | `fallback_layer_with_blur_counts_one_plus_n` |
 | PB-15 | H-B bỏ bước đầu thay bước cuối | `effect_ladder_fixed_budgets` (dòng 532.479) |
@@ -675,6 +695,7 @@ nới tới 2 mã), còn lại xác nhận ở `bl13`. Kết quả từng đột
 | PB-28 | H-B bỏ byte uniform khỏi `kiểm` (`Demand::instance` = 0) | `effect_ladder_counts_uniform_bytes` |
 | PB-29 | `with_effects` không từ chối màu không hữu hạn (nhận NaN, `±∞`) | `with_effects_rejects_non_finite_color`; `damage_effect_nonfinite_inputs_stable` (ii): màu NaN vào lớp, khung 2 thành DM2 |
 | PB-30 | `E*` chỉ bỏ `DropShadow` alpha `== 0` (không bỏ alpha âm) | `effect_chain_identity_dropped` (ca alpha `−0,5`: lề và `effect_passes` khác 0) |
+| PB-31 | Nguồn bóng của `DropShadow` đầu là `α(cur)` không mặt nạ (`Merge` bóng sắc, `H`/`Down` bóng mờ), `Cm` vẫn nhân `M` | `dropshadow_content_outside_shape_masked` (bóng sắc: `Ã` = 1/2 ở cột `x = 24`, 1 ở `x ∈ [25, 32)`, thay 0; bóng mờ: `Ã > 0` ở cột của nội dung ngoài hình, thay 0) |
 
 ### 6.6 Adapter
 
@@ -792,7 +813,10 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
 - Mọi số ms (N-B1–N-B4, N-B8, N-B9, ĐO-OOM): chưa có số đo nào, kể cả trên home1.
 - Chi phí thật của nhân chính xác so mô hình đọc (A.3): mô hình đếm lần đọc, không mô hình cache texture.
 - Mô hình phát hiện đột biến chỉ chạy PB-1..PB-5 (A.5) và PB-27 (A.7 (4)) trên mô hình CPU; trên GPU, và các PB còn
-  lại (PB-6..PB-26, PB-28..PB-30), là dự đoán.
+  lại (PB-6..PB-26, PB-28..PB-31), là dự đoán; PB-12, PB-31 chỉ có số tính tay cho ca bóng sắc (`bl6`).
+- Số tính tay của `dropshadow_content_outside_shape_masked` giả định `M = clamp(d_px + 0,5, 0, 1)` của WP-LAYER 3.7 cho
+  rect bán kính 0 (tâm texel cách cạnh nguyên 0,5 px: `M` = 1 trong, 0 ngoài; điểm trên cạnh: 1/2) và sai số `ε_M` của
+  `L-b5` không làm đổi mã 8 bit của pixel kỳ vọng bằng nền; `L-b5` chưa có mã.
 - Tên và móc WP-LAYER (`kiểm`, `DENY_LAYER_TARGETS`, `layer_budget_fallbacks`, `content_bounds`, `decide`, `EPS_Q`,
   `L-b11` hạ tầng ngẫu nhiên): là kế hoạch, chưa có mã (C-B19).
 - Giới hạn hiệu lực bằng `Limits::default()`: suy ra từ mã (2.1), chưa in `device.limits()` trên llvmpipe home1 và adapter
@@ -868,6 +892,19 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
   (kẹp, từ chối rect không hữu hạn), không đổi; (6) NaN trong **nội dung** lớp: hành vi `==` có sẵn
   (`display_list.rs:586`), ngoài phạm vi. Không số mô hình nào đổi (mô hình A.1–A.7 không dùng giá trị màu ngoài miền),
   không chạy lại.
+- 2026-12-20 (blurplan-fix3, Codex review r3, nên sửa): bảng P-B ghi nguồn bóng là `α(cur)` (bóng sắc dịch, `H`/`Down`
+  của bóng mờ) và 3.7 `Merge` ghi "bóng sắc: `α(cur)`", trong khi đoạn mặt nạ của 3.5 đòi nhân `M` cho cả alpha lẫn nội
+  dung và PB-12 đòi nhân trước nội suy: cài theo bảng thì bóng lấy alpha của nội dung ngoài hình. Sửa: định nghĩa một
+  lần `src = M·cur` ở bước đầu (3.5), `M(q)` nhân vào từng texel trước trung bình, chập, nội suy; nguồn bóng là
+  `α(src)`; bảng P-B, đoạn mặt nạ, 3.7 (`fs_blur`/`fs_down` đọc `α`, `H`/`V`, `Down`, `Merge` với tổng song tuyến
+  tường minh), chứng minh 3.4, 6.2 (b), PB-12 dẫn về định nghĩa đó. Thêm test `dropshadow_content_outside_shape_masked`
+  (`bl6`, tính tay) và PB-31 (kit 31). Rà cùng loại (mô tả khác nhau của cùng công thức), sửa: (1) 3.7 `Down` "trung
+  bình của `M·C` (hoặc `α`)" nhân `M` ở mọi bước và không nhân cho alpha; (2) 3.7 `H`/`V` đọc `src` không nói mặt nạ;
+  (3) đoạn mặt nạ 3.5 ghi `Merge` của `DropShadow` mờ đọc "cả `α(C)` lẫn `C`" trong khi bảng cho nó đọc `Z`/`L1_d`;
+  (4) chứng minh 3.4 "`C` … bằng 0" ngoài `V`, sai khi `C` có nội dung ngoài hình (đúng là `M·C`). Đã đối chiếu, khớp:
+  `reach`, tầm theo bậc, lề `DropShadow`, `T`/`swap`, `d_σ`, `K`, công thức byte và số pass của P-B với A.1, A.2, A.6,
+  A.7; toạ độ song tuyến của `Up`/`Merge` với A.1; lý tưởng 6σ của 6.1, 6.2 (a), A.4. Mô hình A.1–A.7 không có mặt nạ
+  (vết của `DropShadow` không đổi khi nhân `M` từng điểm), không chạy lại.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
