@@ -1554,6 +1554,9 @@ khoản chưa có issue được nêu để PM tạo issue (bản này không t�
   `LayerOrdinal::OVERFLOW` (3.12), G-L3 34 loại pixel (A.10 (3)), ca `k = 50` và `EPS_Q_HIST` (6.1, A.10 (1b) (1c)),
   oracle chữ lớp lùi `T_f` (6.4), assert trong A.8, D1/D8 của R-D (3.14); bảng cuối tệp. Chưa chạy cargo cho thay đổi
   chỉ tài liệu.
+- 2026-12-20: layerplan-decisions, ghi quyết định Q-L1–Q-L11 (chủ dự án: Q-L1–Q-L4, Q-L11; PM: Q-L5–Q-L10) vào 8.2 và
+  thân kế hoạch; thêm 5.1 (điều kiện bắt đầu implementation), 5.2 (giao việc), 8.4 (nợ kỹ thuật sau V1); bảng cuối tệp.
+  Chỉ tài liệu.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -2794,3 +2797,39 @@ khác nhau; (c) A.5 được 6.1 coi là nguồn G-L3 của golden opacity nhưn
 cấp lại sau D8c; thời gian dựng list `m = 16` của `retry_identity_overflow_saturates` (mã chưa có). Mô hình Python chạy
 cục bộ (A.8 khoảng 1 phút, A.10 dưới 5 giây), không chạy trên mã Rust.
 
+## Nhật ký sửa layerplan-decisions
+
+Nguồn: quyết định của chủ dự án 2026-12-20 (Q-L1 duyệt (A) cho V1, ghi rõ chênh 20 lần, issue #174; Q-L2 (a); Q-L3 hoãn
+`Effect` sang WP-BLUR; Q-L4 `pub(crate)`; Q-L11 duyệt oracle khoảng độc lập, giữ golden ≤ 3/255, ghi nhận sai lệch với
+`f64`, cập nhật ADR; không mở rộng sang Blur/Glass; không bỏ nợ kỹ thuật) và PM quyết Q-L5–Q-L10 theo khuyến nghị. Chỉ
+tài liệu, không đổi thiết kế ngoài những chỗ các quyết định chạm tới. Issue #114, #116, #174, #177 kiểm là đang mở.
+
+| Quyết định | Sửa |
+|---|---|
+| Q-L1 | C-L1, N-4, 7.2, 6.7 (9), 3.2: tiêu chí V1 = đỉnh Σ target sống cùng lúc = mô hình; chênh 1.080.000 B so 21.600.000 B (gấp 20) ghi nhận, không coi là đạt tiêu chí cũ; #174; N-4 hết là tiêu chí có điều kiện |
+| Q-L2 | C-L2, C-L17, 3.12 (tiêu đề, bộ đếm), 3.14 (R-D, D8), mục 5 (b9 = QĐ-15 tối thiểu + điểm tiêm OOM + `effects_deficient`/`effects_retried`; bỏ nhánh "WP riêng"; b10 cần b9) |
+| Q-L3 | C-L6, 2.1, 3.1, 3.2, 3.3, mục 9 (dòng mới "API hoãn từ WP-LAYER"), 8.4 |
+| Q-L4 | C-L16, 3.1, 3.3 (`layer_depth` `pub(crate)`); không còn chỗ nào ngụ ý `pub` (grep `layer_depth`) |
+| Q-L5–Q-L10 | 3.1, 3.12, C-L7, C-L13, C-L14, C-L17, N-2, mục 5 "Thứ tự": ghi "PM quyết 2026-12-20" |
+| Q-L11 | C-L10, 6.1 (đoạn quyết định: cổng G-L1, G-L2, G-L3; ĐO-L3 số đo; ba phản ví dụ), 6.7 (4) |
+| Chung | Trạng thái đầu tệp, mục 0 (quyết định 2026-12-20; ADR sửa ở PR riêng), 8.2 (cột "Quyết định"), 5.1 (điều kiện bắt đầu implementation), 5.2 (giao việc), 8.4 (nợ kỹ thuật sau V1), mục 10 |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (đã sửa): (a) 3.1 chỉ nói "công khai một đợt cuối b8" và mục 5 nói
+"b2–b7 không công khai gì", nhưng không nói khi nào `effects_deficient`/`effects_retried` (b9) và `effect_budget_*`
+(b10, ADR 0019 QĐ-10, 4.5) thành `pub`: thêm một dòng ở 3.1; (b) mục 5 còn nhánh "Nếu Q-L2 chọn WP riêng"; (c) R-D D8
+ghi "E1 của R-L nếu có b9" trong khi test D8 thuộc b8, chạy trước b9: ghi lại thứ tự.
+
+**Rà, không thấy mâu thuẫn:** bảng 6.5 có 58 dòng PL-1–PL-58, tiêu đề "dự kiến 58", mọi `PL-n` trong tệp ≤ 58; bước
+b0–b13 liên tục, cỡ L của R-7 (b3, b4, b9, b10, b11) khớp bảng; mọi tên test trong bảng bước có trong thân hoặc thuộc
+nhóm được đếm (`damage_layer_opacity_*` ba test, `msaa_flag_*` ba test, `layer_rebuild_*` ba test một tầng, bảy test R-D
+D3–D9, chín test lịch R-L); G-L3 34 loại = 15 + 5 + 4 + 10; số tính lại bằng `fractions.Fraction`: `k = 1` lý tưởng
+`4037101/2500000 = 1,6148404` (khoảng trước làm tròn `0,4522`), `k = 20` alpha lý tưởng `1,776` ⇒ 2, `k = 50`
+`4,4167` ⇒ 4, S20 `600 × 450 × 4 = 1.080.000` B × 20 = 21.600.000 B ≈ 20,6 MiB.
+
+**Ghi nhận, không sửa:** tám test chỉ có tên trong bảng bước, không có mô tả riêng (`content_bounds_contains_ink`,
+`fallback_nested_multiplies_opacity`, `layer_in_viewport`, `layer_ref_matches_hand_cases`, `mask_band_values`,
+`plan_tree_matches_model`, `viewport_in_layer`, `x19_identity_filter_keeps_pixels`): có từ trước, tên và mục dẫn (X19,
+X21 (a), 6.4 CPU) đủ để viết ở bước tương ứng; không phải mâu thuẫn.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: thay đổi chỉ tài liệu). Bốn khoản nợ ở 8.4 chưa có issue (PM
+tạo). Văn bản ADR 0019 sau sửa nằm ở PR riêng, chưa được chủ dự án xem.
