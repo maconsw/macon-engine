@@ -1998,3 +1998,49 @@ bảng kit: nay là PL-29–PL-35, PL-41; bảng 6.5 có 41 dòng, tiêu đề "
 **Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo; home1 chỉ chạy cổng CI). Thời điểm của lịch và ví dụ `f32` tính
 bằng Python cục bộ, không chạy trên mã Rust.
 
+## Nhật ký sửa layerplan-fix3
+
+Nguồn: review Codex layerplan-r3 trên `594d0bf` (0 chặn, 11 "nên sửa", 2 "nhỏ" theo bảng của review). Lớp lỗi lặp ba vòng
+(r1–r3) là quyết định cull/làm phẳng/dựng lại/lùi của lớp và lịch thử lại viết bằng văn xuôi, nên phần đó được **thiết
+kế lại** thay vì vá: bảng D-L (3.4), bảng R-L (3.12), bảng R-D (3.14), mỗi bảng có mô hình Python tham chiếu (A.6–A.8).
+Mỗi mục được kiểm với văn bản kế hoạch, mã ở `adea5f5` (`display_list.rs`, `damage.rs`, `gpu/draw.rs`, `gpu/context.rs`,
+`gpu/retained/policy.rs`, danh sách `src/offscreen/*_tests.rs`, `tests/offscreen/`) hoặc mô hình Python. Cả 13 mục đúng;
+không mục nào bị bác bỏ.
+
+**Thiết kế lại (phần A).**
+
+| Bảng | Số liệu kiểm (tính) | Lỗi hoặc ca không phủ tìm thêm |
+|---|---|---|
+| D-L (3.4), 10 dòng, A.7 | 9.216 tổ hợp thô (2.448 hợp lệ): mỗi tổ hợp đúng một dòng, mọi dòng có tổ hợp; 100.000 ca hình học: 0 lệch với cài đặt thủ tục; văn xuôi r2: 8.796 ca khác | `V` lấy hộp bao của `E_p ∪ E_t` trước khi giao cho target lớn hơn hoặc khác rỗng ở khe giữa (mới; PL-50, `layer_bounds_union_of_clipped_parts`); lớp lồng trong lượt biên "dùng chính `V` của nó" là vòng (`V` của con có sau quyết định của con) |
+| R-L (3.12), 13 dòng P1–P4, K1–K5, E1–E4, A.8 | 100.000 chuỗi (20–80 sự kiện): 0 vi phạm bất biến, 0 lệch với cài đặt thứ hai, khoảng giữa hai lần thử ≥ 500 ms, `|seen|` ≤ 64; văn xuôi r2: 1.592 bước ngoài bảng, `|seen|` tới 280 | Bản nháp đầu của mô hình fix3 xoá `last` ở K1: 18.856 cặp lần thử cách < 0,5 s qua ranh giới hai đợt (A.8 bắt được; `last` nay giữ qua đợt); khung không có kết quả (validation) không được văn xuôi r2 nói tới: nếu bỏ qua, hạn ở quá khứ làm khung kế thử lại ngay (E3); `t` lấy lúc nhận kết quả hay lúc lập kế hoạch không rõ (chốt: đọc một lần lúc lập kế hoạch) |
+| R-D (3.14), 11 dòng | suy ra từ mã (`damage.rs:757-770`, `gpu/context.rs:903-915`, `gpu/retained/policy.rs:508-513`) | Phương án "chữ ký chế độ lớp trong bản ghi" bị bỏ: `drop_mark` có sẵn đã cho toàn khung ở khung lùi và khung sau, hai chiều, kể cả lớp con và pass hạ mẫu |
+
+**Từng mục của review.**
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | G-L3a "mọi ca CPU" có phản ví dụ (20 lá đen alpha `0,09/255`, `o = 0,99`) | Đúng: A.6 tái tạo (khoảng `[0, 0]`, lý tưởng 2) | 6.1: G-L3a chỉ cho miền `k ≤ 3` lần ghi trung gian (lập luận cho alpha, bằng chứng tìm kiếm cho màu: A.5, A.6 lớn nhất 1 mã); ngoài miền chỉ báo; test `ideal_outside_domain_counterexample`, `ideal_accumulated_error_report`; G-L2 không đổi |
+| 2 | `V ≠ ∅`, `I = ∅` vẫn `acquire` | Đúng (A.7 nhóm b) | D-L: L6 (`I = ∅`) loại trừ L7/L8; test `layer_text_estimate_inside_clip_ink_outside_culled`; PL-48 |
+| 3 | `V = ∅`, có chữ, `o = 1`: hai kết quả | Đúng (A.7 nhóm a) | D-L: làm phẳng ở giai đoạn A, trước mực (L4); test `layer_text_estimate_outside_clip_flattened`; PL-49; I-L3 viết lại |
+| 4 | `content_bounds -> Option<PixelRect>` không mang `E_p`, `E_t`, cờ chữ | Đúng | 3.4: `ContentBounds`, `Ink`, `LayerFacts`, hàm thuần `decide` (`gpu/layer_decide.rs`); 3.6 lượt biên trả `ContentBounds`; test `layer_decision_table_exhaustive` (b3) |
+| 5 | Sau sáu lần thất bại: `max` với `None`, `n = 7` | Đúng (A.8) | R-L: K4 giữ `n`, `None` giữ `None`; P2/P3 với khoảng `T_MIN`; bất biến 1; test `retry_schedule_generation_after_stop`, I-L10 thêm 60–120 s sau `set_budget`; PL-46, PL-47 |
+| 6 | Danh tính gồm biên `paint`: cảnh động đặt lại `n` mãi, `seen` không chặn | Đúng (A.8) | R-L: danh tính = `LayerIndex`, `SEEN_MAX = 64`, vòng đời `seen`; bất biến 2, 5; test `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`; PL-44, PL-45 |
+| 7 | Target ↔ lùi cùng `Arc` không vô hiệu bản ghi retained | Đúng: đường C chạy khi damage rỗng (`gpu/retained/policy.rs:508-513`) | 3.14: lùi vì ngân sách và pass hạ mẫu góp `drop_mark` (`layer_budget_fallbacks`); bảng R-D; bảy test b8 (hai chiều cùng `Arc`, đổi ngân sách bằng móc và `set_budget`, so ảnh retained với ảnh D); PL-42 |
+| 8 | Test lùi b4 chứa viewport; §3.1 b4 áp hệ số cho ghép lớp con | Đúng: viewport trong lớp và lồng thuộc b6 | 3.1, 3.10, mục 5: lá ở b4; viewport và lớp con trong lớp lùi ở b6 (`fallback_b6_viewport_and_child_scaled`); b4–b5 bỏ và đếm `nested_in_layer_skipped` (`layer_b4_skips_nested_content`, xoá ở b6) |
+| 9 | Test tích hợp không truy cập `layer_ref.rs` (`cfg(test)`) và mục `pub(crate)` | Đúng: `tests/` là crate riêng | Mục 0, b11, 6.4: mọi test GPU của WP là unit test trong `src/offscreen/layer*_tests.rs` (tiền lệ `msaa_random_tests.rs`); không mở API, không thêm feature |
+| 10 | Golden `layer_shape_*` một lớp hai opacity | Đúng: API một `o` mỗi lớp | 6.2: hai lớp, toạ độ, màu, nền kẻ ô, pixel kỳ vọng (A.9); PL-15 |
+| 11 | `layer_text_matches_direct`: `g.x = 32` không khớp layout (24 dp) | Đúng (`TextPrimitive::origin` là góc trên-trái hộp chữ, `display_list.rs:419-420`) | 6.4: thêm `Clip` [32, 0]–[96, 32] dp, `g` tính độc lập = (32, 0) dp, test đọc `V` thật và khẳng định `g`, `I ⊆ V` trước khi kiểm ảnh và PL-28 |
+| 12 | PL-6 "làm tròn xuống thay ra ngoài" không đổi góc trên-trái | Đúng | PL-6 = gốc `g + (1, 0)` (`layer_texel_edges_exact`); PL-43 = `ceil` góc trên-trái với `x0` phân số (`layer_fractional_coords` ca (b)) |
+| 13 | §8.3 còn "từng byte vùng `V`" cho chữ | Đúng | 8.3: tiêu chí G-L2 với `T_d ± 1`; phép đo độ lệch tách riêng, không là tiêu chí |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 13 mục, đã sửa): (a) 3.13, 3.14, I-L3 nhắc lại điều kiện cull
+với chữ khác nhau: nay chỉ tham chiếu dòng D-L; (b) I-L3 "mực thật rỗng ⇒ cull" trái làm phẳng không dựng thử: I-L3 loại
+lớp `F`; (c) mực của lớp cộng "quad ghép (`V`)" của lớp con, trong khi con dựng lại có quad `V'`; (d) 3.6 gán PL-6 cho
+`layer_fractional_coords`, bảng 6.5 gán cho `layer_texel_edges_exact`: nay PL-6 cả hai, PL-43 riêng ca (b); (e) bảng 6.5
+có 50 dòng PL-1–PL-50, tiêu đề "dự kiến 50", mọi `PL-n` trong tệp ≤ 50; (f) móc `DENY_LAYER_TARGETS` cần tham số lần kiểm
+(L5/L8) và nguyên nhân (R-D D9); (g) test lịch "B được thử đúng một khung ở 30.500" bỏ qua việc lịch mới của B tiếp tục
+(`d` = 31.500 sau đó).
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: đề bài không yêu cầu cổng cargo cho thay đổi chỉ tài liệu). Các
+mô hình Python chạy cục bộ (A.6–A.9), không chạy trên mã Rust. Kênh màu của G-L3a, cách damage xử lý khung `Err`,
+tính ổn định của chỉ số hậu tố: 8.3.
