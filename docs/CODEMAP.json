@@ -6702,43 +6702,43 @@
             },
             {
               "class": "production",
-              "line": 403,
+              "line": 406,
               "name": "render",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 613,
+              "line": 617,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 651,
+              "line": 655,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 667,
+              "line": 671,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 680,
+              "line": 684,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 687,
+              "line": 691,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 692,
+              "line": 696,
               "name": "max_texture_dimension",
               "vis": "pub"
             }

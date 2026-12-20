@@ -465,7 +465,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:128`): `new` L140, `with_prefer_software` L151, `with_profile_level` L169, `with_retained_target` L196, `with_msaa` L213
   - `Image` (`src/offscreen.rs:232`): `pixel` L234, `max_channel_diff` L249, `write_png` L261
-  - `OffscreenRenderer` (`src/offscreen.rs:280`): `new` L284, `set_profile_level` L358, `last_frame_stats` L365, `resource_stats` L370, `set_gpu_timing` L377, `take_gpu_time_ns` L388, `adapter_name` L393, `render` L403, `set_budget` L613, `create_texture` L651, `update_texture` L667, `destroy_texture` L680, `texture_info` L687, `max_texture_dimension` L692
+  - `OffscreenRenderer` (`src/offscreen.rs:280`): `new` L284, `set_profile_level` L358, `last_frame_stats` L365, `resource_stats` L370, `set_gpu_timing` L377, `take_gpu_time_ns` L388, `adapter_name` L393, `render` L406, `set_budget` L617, `create_texture` L655, `update_texture` L671, `destroy_texture` L684, `texture_info` L691, `max_texture_dimension` L696
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:83`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:90`): `deref_mut`

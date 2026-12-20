@@ -397,9 +397,12 @@ impl OffscreenRenderer {
     /// Vẽ `list` lên nền `clear`; ảnh có kích thước `ceil(size * scale_factor)` pixel. `text` có thể
     /// là `None` nếu `list` không có chữ; ngược lại trả `Error::Font`.
     ///
-    /// Thiết bị GPU đã mất (callback mất device của wgpu đã chạy: driver reset, device bị huỷ) ⇒ `Error::Device`
-    /// nêu "thiết bị GPU đã mất", ở lần gọi này và mọi lần sau, kiểm TRƯỚC mọi việc chạm GPU: không vẽ, không panic,
-    /// lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Bộ vẽ không tạo lại device: tạo `OffscreenRenderer` mới.
+    /// Mất thiết bị GPU (driver reset, device bị huỷ) đã được ghi nhận (callback mất device của wgpu đã chạy) trước
+    /// lần kiểm ở đầu lần gọi ⇒ `Error::Device` nêu "thiết bị GPU đã mất", ở lần gọi này và mọi lần sau, kiểm TRƯỚC
+    /// mọi việc chạm GPU: không vẽ, không panic, lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Chưa bảo đảm:
+    /// callback chưa chạy lúc kiểm (wgpu gọi callback của device bị huỷ ở lần `poll`/`submit` kế tiếp) và device mất
+    /// giữa lần vẽ; khi đó lần gọi ấy vẫn có thể panic trong wgpu. Bộ vẽ không tạo lại device: tạo
+    /// `OffscreenRenderer` mới.
     pub fn render(
         &mut self,
         list: &DisplayList,
@@ -453,7 +456,8 @@ impl OffscreenRenderer {
         // lần `render` kế tiếp). Sự kiện và damage của texture chưa có người nhận (WP-T3, WP-IMG).
         let _published = self.gpu.publish_textures();
         // Mất device (issue #128): kiểm TRƯỚC mọi việc chạm device (tạo timer, error scope, đích, buffer). Device còn:
-        // một lần đọc nguyên tử. Đã mất: `Error::Device` ở lần thử này và mọi lần sau, không panic.
+        // một lần đọc nguyên tử. Mất device đã được callback ghi nhận: `Error::Device` ở lần thử này và mọi lần sau,
+        // không panic. Callback chưa chạy, hay device mất sau lần kiểm này: không bảo đảm (xem `///` của `render`).
         #[cfg(test)]
         let check = !crate::gpu::retained_mutated(crate::gpu::Mutation::NoDeviceCheck);
         #[cfg(not(test))]
