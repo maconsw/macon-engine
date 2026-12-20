@@ -1852,7 +1852,8 @@ impl Gpu {
     /// số, áp điều kiện bỏ và mã hoá hình học (`shadow::plan_shadow`): ba điều kiện của ADR 4.2 ⇒ không vẽ, không
     /// đếm; hình ngoài miền (không hữu hạn hoặc vượt `2^15` px) ⇒ không vẽ, `effects_skipped += 1` (không góp vào
     /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad bóng của `rect_shadow_bounds`, tức
-    /// `effect_chain_bounds` của `gpu/effect_bounds.rs`, giao `clip` rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
+    /// `effect_chain_bounds` của `gpu/effect_bounds.rs`, giao `clip` rỗng ⇒ không instance, không đếm). Ngân
+    /// sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
     /// ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì device hay trần) + 96 B mỗi bóng; không vừa ⇒
     /// bỏ MỌI bóng của hình (`effects_skipped += số bóng`, góp vào `drop_mark`: khung coi như có primitive bị
     /// bỏ), rồi hình đi đúng đường của hình không bóng: gradient có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ
