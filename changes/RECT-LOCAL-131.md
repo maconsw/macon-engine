@@ -173,7 +173,7 @@ MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --no-fail-fast --lib --t
 
 - Chuỗi đầu: mọi `test result: ok`, 0 FAILED; `Ranh giới kiến trúc: OK`; unittest `Ran 282 tests ... OK`; CODEMAP khớp.
 - Lượt GPU (`--lib` và 20 tệp của `GPU_TESTS`): mã thoát 0, mọi `test result: ok` (lib 1.258 qua, 15 bỏ qua có chủ
-  đích), 0 dòng `SKIPPED:`, 0 `HANG:`. Dòng `panicked` trong log là của test `should_panic`/bắt lỗi có chủ đích.
+  đích), 0 dòng `SKIPPED:`, 0 `HANG:`, 15 dòng `SKIPPED-CAPABILITY` (không xem từng dòng; ở `main` đã có loại này). Dòng `panicked` trong log là của test `should_panic`/bắt lỗi có chủ đích.
 - Golden: sha256 của 43 tệp `tests/golden/*` và `tests/golden/cpu/*` trước và sau lượt GPU giống nhau; không test golden
   nào đỏ, nên không ảnh golden GPU nào đổi byte trên llvmpipe.
 
