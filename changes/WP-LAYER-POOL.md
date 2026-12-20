@@ -199,8 +199,9 @@ khác; ghi trong `//!`, câu hỏi phụ của Q-P4 nếu chủ dự án muốn 
 #### 3.3.3 Sổ của pool, chế độ bóng (B1)
 
 - `TargetPool` giữ một `ResourceLedger` riêng (ngân sách ∞ ở B1: không từ chối gì, chỉ hạch toán). Mỗi thao tác của sổ pool
-  có một thao tác sổ tương ứng, ở **đúng một** chỗ: `PoolBook::create` ⇒ `try_reserve(kind, Frame)` → `object_created` →
-  `commit`; `retire_where` giữ ⇒ `retain`; `unreserve_msaa` ⇒ `unretain`; `free` ⇒ `begin_release(last_submit)` rồi
+  có một thao tác sổ tương ứng, ở **đúng một** chỗ: `PoolBook::create` ⇒ `try_reserve(kind, Frame)`, rồi `object_created`
+  ngay khi `create_texture` trả về, rồi `commit` ở cuối lần thử khi có kết quả scope, **với mọi kết quả** (`ledger.rs:72-77`;
+  giữa hai mốc byte ở `reserved`, I-L1 cộng cả `reserved`); `retire_where` giữ ⇒ `retain`; `unreserve_msaa` ⇒ `unretain`; `free` ⇒ `begin_release(last_submit)` rồi
   `confirm_released` ngay (pool thả handle ngay); `ensure_persistent` ⇒ như `create`.
 - **Tiến độ GPU theo submit.** `Gpu` đếm submit; mỗi ô dùng trong khung `touch(id, submit)`; sau submit đăng ký
   `queue.on_submitted_work_done` (đọc mã wgpu: có trong wgpu 31; callback chạy khi `poll`/`maintain`) để báo
@@ -255,8 +256,8 @@ Trạng thái toàn cục: `last` (lần thử gần nhất, mọi loại), `gs`
 
 | Dòng | Sự kiện | Điều kiện | Chuyển |
 |---|---|---|---|
-| P1 | Lập khung tại `t`, thế hệ `g`, `headroom` | cửa sổ hiện; `H = {e : d_e ≤ t} ≠ ∅` hoặc (`g ≠ gs` và `A = {e : cost_e ≤ headroom} ≠ ∅`); và (`last = None` hoặc `t ≥ last + T_MIN`) | khung `QualityRetry`: damage ∪= biên của `H ∪ A` (chỉ phần tử đến hạn, QĐ-15); `last = t`, `gs = g` |
-| P2 | 〃 | không P1; `g ≠ gs`, `A ≠ ∅`, `t < last + T_MIN` | khung thường; `gs` giữ (chờ tới `last + T_MIN`) |
+| P1 | Lập khung tại `t`, thế hệ `g`, `headroom` | (`H ≠ ∅` hoặc `A ≠ ∅`) và (`last = None` hoặc `t ≥ last + T_MIN`); với `H = {e : d_e ≠ None, d_e ≤ t}` khi cửa sổ hiện, `H = ∅` khi ẩn (E4); `A = {e : cost_e ≤ headroom}` khi `g ≠ gs`, `A = ∅` khi `g = gs` | khung `QualityRetry`: damage ∪= biên của `H ∪ A` (chỉ phần tử đến hạn, QĐ-15); `last = t`, `gs = g` |
+| P2 | 〃 | không P1; `A ≠ ∅` (nên `t < last + T_MIN`) | khung thường; `gs` giữ (chờ tới `last + T_MIN`) |
 | P3 | 〃 | không P1, P2 | khung thường; `gs = g` (thế hệ đã xét) |
 | K1 | Kết quả khung | phần tử `Full` hoặc không còn trong list | xoá phần tử |
 | K2 | 〃 | phần tử thiếu, chưa theo dõi | `n = 0`, `d = max(t + T(1), last + T_MIN)` (bỏ vế sau khi `last = None`); quá `SEEN_MAX` ⇒ `OVERFLOW` |
