@@ -8,7 +8,7 @@
 //! (`src/graphics/golden_cpu.rs`).
 //!
 //! Cùng tham chiếu đó kiểm cả đường màu đặc (`rect.wgsl`) với toạ độ phân số ở `Msaa::Off` và `Msaa::X4` (issue #131,
-//! `fractional_solid_rects_cover_from_the_pixel_centre`).
+//! `fractional_solid_rects_cover_from_the_pixel_centre`, `fractional_solid_rects_draw_the_same_at_off_and_x4`).
 
 use macon_engine::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
@@ -913,12 +913,7 @@ fn fractional_solid_rects_cover_from_the_pixel_centre() {
             FRACTION_IMAGE.1 as f32 / scale,
         );
         let expected = reference(&shapes, size, scale, Color::BLACK);
-        // Pixel có kênh trong đoạn tuyến tính của sRGB (mã 1..=10): nơi lệch độ phủ nhỏ bị phóng đại.
-        let linear_segment = expected
-            .rgba
-            .chunks(4)
-            .filter(|p| p[..3].iter().any(|c| (1..=10).contains(c)))
-            .count();
+        let linear_segment = linear_segment_pixels(&expected);
         eprintln!("MEASURED rect131 scale={scale} linear_segment_pixels={linear_segment}");
         assert!(
             linear_segment >= 100,
@@ -941,18 +936,7 @@ fn fractional_solid_rects_cover_from_the_pixel_centre() {
             }
             images.push((label, image));
         }
-        let (a, b) = (&images[0].1, &images[1].1);
-        let differing: Vec<String> = a
-            .rgba
-            .chunks(4)
-            .zip(b.rgba.chunks(4))
-            .enumerate()
-            .filter(|(_, (off_pixel, x4_pixel))| off_pixel != x4_pixel)
-            .map(|(i, (off_pixel, x4_pixel))| {
-                let (x, y) = (i as u32 % a.width, i as u32 / a.width);
-                format!("({x},{y}) Off {off_pixel:?} X4 {x4_pixel:?}")
-            })
-            .collect();
+        let differing = differing_pixels(&images[0].1, &images[1].1);
         eprintln!(
             "MEASURED rect131 scale={scale} copies_differing={} x4_vs_off_differing={}",
             moved.len(),
@@ -971,6 +955,121 @@ fn fractional_solid_rects_cover_from_the_pixel_centre() {
             moved.is_empty(),
             "scale {scale}: bản dời nguyên pixel khác bản 0 (phụ thuộc vị trí đỉnh): {moved:?}"
         );
+        assert!(
+            differing.is_empty(),
+            "scale {scale}: X4 khác Off ở {} pixel: {:?}",
+            differing.len(),
+            &differing[..differing.len().min(12)]
+        );
+    }
+}
+
+/// Pixel khác nhau của ảnh `Off` và ảnh `X4` (toạ độ và hai giá trị).
+fn differing_pixels(off: &Image, x4: &Image) -> Vec<String> {
+    assert_eq!((off.width, off.height), (x4.width, x4.height), "kích thước");
+    off.rgba
+        .chunks(4)
+        .zip(x4.rgba.chunks(4))
+        .enumerate()
+        .filter(|(_, (off_pixel, x4_pixel))| off_pixel != x4_pixel)
+        .map(|(i, (off_pixel, x4_pixel))| {
+            let (x, y) = (i as u32 % off.width, i as u32 / off.width);
+            format!("({x},{y}) Off {off_pixel:?} X4 {x4_pixel:?}")
+        })
+        .collect()
+}
+
+/// Số pixel của `image` có kênh màu trong đoạn tuyến tính của sRGB (mã 1..=10): nơi lệch độ phủ nhỏ bị phóng đại.
+fn linear_segment_pixels(image: &Image) -> usize {
+    image
+        .rgba
+        .chunks(4)
+        .filter(|p| p[..3].iter().any(|c| (1..=10).contains(c)))
+        .count()
+}
+
+/// Cỡ ảnh (pixel vật lý) của [`near_edge_shapes`]: chia hết cho 2 và 3 nên cỡ dp ở scale 1,5 là số nguyên.
+const NEAR_EDGE_IMAGE: (u32, u32) = (252, 96);
+
+/// 24 hình 58–59 × 12–13 px, toạ độ KHÔNG là bội của luỹ thừa 2 nhỏ (nội suy varying không còn chính xác như ở
+/// [`fraction_shapes`]). Mỗi mép đặt tâm pixel ngay ngoài cạnh có độ phủ `ε ∈ [0,0005; 0,0029]` (mã 2–10 trên nền đen),
+/// nên mỗi hình có ≈ 140 pixel mép ở đoạn tuyến tính của sRGB; nửa số hình có viền 1 px (mép trong cũng vậy, ở kênh đỏ),
+/// một phần ba bo góc 2,3 px.
+fn near_edge_shapes(scale: f32) -> Vec<RectPrimitive> {
+    let cyan = Color::rgb(0.0, 0.8, 1.0);
+    let dp = |physical: f32| physical / scale;
+    (0..24_u32)
+        .map(|k| {
+            let eps = |j: u32| 0.0005 + 0.0001 * ((k * 4 + j) % 25) as f32;
+            let (x0, y0) = ((2 + (k % 4) * 62) as f32, (2 + (k / 4) * 15) as f32);
+            let (left, top) = (x0 + 1.0 - eps(0), y0 + 1.0 - eps(1));
+            let (right, bottom) = (x0 + 58.0 + eps(2), y0 + 12.0 + eps(3));
+            let rect = Rect::new(
+                pt(dp(left), dp(top)),
+                Size::new(dp(right - left), dp(bottom - top)),
+            );
+            let radius = if k % 3 == 1 { 2.3 } else { 0.0 };
+            let shape = RectPrimitive::new(rect, Color::WHITE).rounded(dp(radius));
+            if k % 2 == 1 {
+                shape.bordered(dp(1.0), cyan)
+            } else {
+                shape
+            }
+        })
+        .collect()
+}
+
+/// Như [`fractional_solid_rects_cover_from_the_pixel_centre`] với toạ độ thường (không dyadic), scale 1 và 1,5: ảnh `X4`
+/// giống ảnh `Off` từng byte, và cả hai ≤ 3/255 so với tham chiếu CPU. Ở đây varying nội suy KHÔNG chính xác: trên
+/// llvmpipe `local` khác bit giữa đường raster 1 và 4 mẫu ở 16–31% số pixel, tới 1,4e-4 px (WP-MSAA mục 10, b3), đủ đổi mã
+/// ở một phần pixel mép ở đoạn tuyến tính của sRGB. `position.xy` và trường `flat` giống từng bit ở hai đường.
+#[test]
+fn fractional_solid_rects_draw_the_same_at_off_and_x4() {
+    let _watchdog = common::watchdog!(300);
+    let software = |msaa| {
+        common::renderer_with(
+            OffscreenConfig::new()
+                .with_prefer_software(true)
+                .with_msaa(msaa),
+        )
+    };
+    let (Some(mut off), Some(mut x4)) = (software(Msaa::Off), software(Msaa::X4)) else {
+        return;
+    };
+    for scale in [1.0_f32, 1.5] {
+        let shapes = near_edge_shapes(scale);
+        let list = list_of(&shapes);
+        let size = Size::new(
+            NEAR_EDGE_IMAGE.0 as f32 / scale,
+            NEAR_EDGE_IMAGE.1 as f32 / scale,
+        );
+        let expected = reference(&shapes, size, scale, Color::BLACK);
+        let linear_segment = linear_segment_pixels(&expected);
+        let a = off
+            .render(&list, size, scale, Color::BLACK, None)
+            .expect("render Off");
+        let b = x4
+            .render(&list, size, scale, Color::BLACK, None)
+            .expect("render X4");
+        let differing = differing_pixels(&a, &b);
+        eprintln!(
+            "MEASURED rect131 near-edge scale={scale} linear_segment_pixels={linear_segment} \
+             x4_vs_off_differing={}",
+            differing.len()
+        );
+        assert!(
+            linear_segment >= 1000,
+            "scale {scale}: cảnh phải có pixel ở đoạn tuyến tính"
+        );
+        for (label, image) in [("Off", &a), ("X4", &b)] {
+            compare(
+                &format!("rect131 near-edge {scale} {label}"),
+                image,
+                &expected,
+                TOLERANCE,
+                |_, _, _| Channels::All,
+            );
+        }
         assert!(
             differing.is_empty(),
             "scale {scale}: X4 khác Off ở {} pixel: {:?}",
