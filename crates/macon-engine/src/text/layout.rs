@@ -217,6 +217,18 @@ impl TextLayout {
     }
 }
 
+/// Kết quả của [`TextSystem::layout_extent`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct TextExtent {
+    /// Kích thước hộp chữ (dp).
+    pub(crate) size: Size,
+    /// Cỡ chữ hiệu lực lớn nhất của kiểu và các span (dp, đã kẹp `MAX_FONT_DP`).
+    pub(crate) em: f32,
+    /// Bố cục có ít nhất một glyph.
+    pub(crate) glyphs: bool,
+}
+
 /// Kiểm và sắp span; trả bản đã sắp.
 pub(super) fn checked_spans(text: &str, spans: &[Span]) -> Result<Vec<Span>, TextLayoutError> {
     let mut sorted = spans.to_vec();
@@ -272,6 +284,32 @@ impl TextSystem {
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> Size {
         self.build_layout(text, style, &[], 1.0)
             .map_or(Size::new(0.0, 0.0), |layout| layout.size())
+    }
+
+    /// Hộp bố cục (dp), cỡ em lớn nhất (dp) và có glyph không của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
+    /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau trúng bộ nhớ đệm. Dùng cho
+    /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ
+    /// không được vẽ).
+    // Người nhận: bộ vẽ lớp (WP-LAYER b4); b3 chỉ test gọi.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn layout_extent(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[Span],
+        scale: f32,
+    ) -> Option<TextExtent> {
+        let spans = spans_for_draw(text, spans);
+        let layout = self.build_layout(text, style, &spans, scale)?;
+        let em = spans
+            .iter()
+            .filter_map(|span| span.size.and_then(effective_size))
+            .fold(effective_size(style.size)?, f32::max);
+        Some(TextExtent {
+            size: layout.size(),
+            em,
+            glyphs: layout.report.glyphs > 0,
+        })
     }
 
     /// Dàn `text` ở cỡ vật lý `style.size * scale`; glyph có vị trí bút làm tròn pixel. Đường vẽ dùng
