@@ -2,7 +2,7 @@
 
 Nguồn: ADR 0019 (QĐ-3 bước 1 và 4, QĐ-5, QĐ-6, QĐ-7, QĐ-8, QĐ-12, 4.4, mục 5.3, mục 6, mục 9, X1, X2, X8, X9, X12 (c), X14,
 X16, X17, X18, X21, 8.1 MC-GLASS, Q6, Q11, Q16, Q23, M-22), ADR 0015 (QĐ-10), ADR 0018 (mục 3, QĐ-7);
-`ENGINE-FX-PLAN.md` (PM, ngoài repo: `D:\maconsw\pm\macon-engine\plans\ENGINE-FX-PLAN.md`) mục 4.6 (WP-GLASS, `:157`), 4.7
+`ENGINE-FX-PLAN.md` (tài liệu PM `plans/ENGINE-FX-PLAN.md`, ngoài repo) mục 4.6 (WP-GLASS, `:157`), 4.7
 (Refraction, `:159-177`), mục 5 (M-V3, M-V4, `:212-215`); `changes/WP-BACKDROP.md` (toàn bộ; ký hiệu `Ŝ`, `A`, `G_P`,
 `read_P`, H-K, P-K, `gpu/backdrop.wgsl`, `BackdropParams`), `changes/WP-BLUR.md` (3.5, 3.7, C-B12, Q-B14, mục 9).
 Nhánh `docs/wp-glass-plan` từ `origin/main` `2518887`; `tệp:dòng` dưới `crates/macon-engine/src/` đọc ở `2518887`.

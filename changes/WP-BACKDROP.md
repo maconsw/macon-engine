@@ -2,8 +2,8 @@
 
 Nguồn: ADR 0019 (QĐ-1, QĐ-3 bước 1 và 4, QĐ-4, QĐ-5, QĐ-8, QĐ-9, QĐ-10, QĐ-12, 4.4, 4.5, mục 6, mục 9, X1, X2, X4,
 X6, X7, X10, X12, X13, X18, X19, 8.1, 8.2), ADR 0015 (QĐ-3, QĐ-4, QĐ-7, QĐ-9, QĐ-10, QĐ-12, QĐ-14, QĐ-15), ADR 0017
-(QĐ-8, QĐ-9, QĐ-9.1, QĐ-9.2, `0017:482-586`), ADR 0018 (mục 3, QĐ-7, QĐ-9, QĐ-13); `ENGINE-FX-PLAN.md` (PM, ngoài repo:
-`D:\maconsw\pm\macon-engine\plans\ENGINE-FX-PLAN.md`) hàng WP-SCENE và WP-BACKDROP (`:150-151`), mục 4.6–4.7, mục 5
+(QĐ-8, QĐ-9, QĐ-9.1, QĐ-9.2, `0017:482-586`), ADR 0018 (mục 3, QĐ-7, QĐ-9, QĐ-13); `ENGINE-FX-PLAN.md` (tài liệu PM
+`plans/ENGINE-FX-PLAN.md`, ngoài repo) hàng WP-SCENE và WP-BACKDROP (`:150-151`), mục 4.6–4.7, mục 5
 (M-V3), đường găng (`:72`); `changes/WP-LAYER.md` (D-L 3.4, 3.5, 3.7, 3.8, 3.10, 3.14, mục 5), `changes/WP-BLUR.md`
 (3.3–3.12, 6.1, 6.5, 7.3, mục 9). Nhánh `docs/wp-glass-plan` từ `origin/main` `2518887`. Mọi `tệp:dòng` dưới
 `crates/macon-engine/src/` đọc ở `2518887` (suy ra từ mã, chưa chạy).
@@ -297,7 +297,8 @@ Byte uniform: `(số pass hiệu ứng + 1 ô ghép) × stride` (768 B ở `Limi
 `backdrop_bytes`, CI). `transient_peak_bytes` (đỉnh theo khoảng sống, C-K18) chỉ báo. Số của 7.1 (N-K2).
 
 Ví dụ (tính, A.1): S-BD4 (bốn ô góc phần tư 960 × 540, σ 24 px ⇒ `d_σ = 4`, `r = 107`): mỗi bảng `A` 1.184 × 760,
-`L1`/`L2` 296 × 190 (449.920 B cả hai), `B̂` 2.073.600 B; bốn bảng 10.094.080 B (9,63 MiB); ngoài `R` 8.294.400 B.
+`L1`/`L2` 296 × 190 (449.920 B cả hai), `B̂` 2.073.600 B; bốn bảng 10.094.080 B (9,63 MiB), toàn bộ là bộ nhớ backdrop
+ngoài `R` (`R` tính riêng ở N-K5), trong đó riêng `B̂` 8.294.400 B.
 Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không giảm khi hạ**, nên thang hạ chỉ cứu được phần nhỏ
 (R-K3).
 
