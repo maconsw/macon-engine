@@ -1057,7 +1057,8 @@ Chỉ đạo 2026-12-20: hoàn thiện kế hoạch và chuẩn bị implementat
    chủ dự án xem và merge.
 2. **Review:** PR #173 (kế hoạch) qua review độc lập sau bản này, không còn mục chặn; mục "nên sửa" đã sửa hoặc bác có lý
    do trong nhật ký.
-3. **CI:** PR #173 xanh mọi job (`check`, `boundaries`, `wasm`) trên commit cuối.
+3. **CI:** PR #173 xanh mọi job của `.github/workflows/ci.yml` (`check`, `wasm`, `deny`, `boundaries`, `gpu-linux`)
+   trên commit cuối.
 4. **Thứ tự:** b0 (đo baseline, không đổi sản phẩm) bắt đầu khi 1–3 đạt. PR b1 (oracle theo Q-L11) và PR b3 (kiến trúc
    pass theo Q-L1) không merge trước khi PR ADR ở (1) được chủ dự án merge, để mã không đi trước chữ của ADR.
 5. Không mở rộng phạm vi sang Blur/Glass; `Effect` thuộc WP-BLUR (Q-L3).
