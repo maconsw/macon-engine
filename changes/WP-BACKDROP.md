@@ -643,8 +643,8 @@ RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adap
 | # | Hạng mục | Ngân sách / tiêu chí | Nguồn số | Đo ở đâu |
 |---|---|---|---|---|
 | N-K1 | GPU, S-BD4 trừ S-BD4-0 (bốn bảng 25 % màn hình, σ 24 px, **gồm** đoạn cắt, chép `B̂`, chép `R` sang đích) | ≤ 1,5 ms ở 1080p, ≤ 2,5 ms ở 1440p | ADR 0019 mục 6, `ENGINE-FX-PLAN.md:151` (C-K4) | RTX, chưa đo: cần RTX (#116) |
-| N-K2 | Byte target backdrop cấp trong khung (`backdrop_bytes`) | **Bằng mô hình P-K** (tất định, CI; Q-K10). 1080p: S-BD4 10.094.080 B (9,63 MiB); S-GL1 scale 1: 622.496 B; S-BDFS 9.637.632 B. 1440p: S-BD4 17.585.152 B (16,77 MiB); S-BDFS 16.991.232 B. S-GL1 scale 1,5 (2880 × 1620): 1.393.920 B; scale 2 (2560 × 1440): 2.057.088 B | tính, A.1 | CI (bộ đếm) |
-| N-K3 | Pass | **Bằng P-K:** S-BD4: `effect_passes` 12, `passes` = (S-BD4-0) + 4 đoạn + 12; `backdrop_copies` 4; `backdrops` 4. S-GL1: 3 / +1 đoạn / 1 / 1 | 3.4 | CI (bộ đếm) |
+| N-K2 | Byte target backdrop cấp trong khung (`backdrop_bytes`) | **Bằng mô hình P-K** (tất định, CI; Q-K10). 1080p: S-BD4 10.094.080 B (9,63 MiB); S-GL1 scale 1: 622.496 B; S-BDFS 9.637.632 B. 1440p: S-BD4 17.585.152 B (16,77 MiB); S-BDFS 16.991.232 B. S-GL1 (đích 2560 × 1440) scale 1,5: 1.393.920 B; scale 2: 2.057.088 B | tính, A.1 | CI (bộ đếm) |
+| N-K3 | Pass | **Bằng P-K:** S-BD4: `effect_passes` 12, `passes` = (S-BD4-0) + 4 đoạn + 12; `backdrop_copies` 4; `backdrops` 4. S-GL1: `effect_passes` 3, `passes` = (S-GL1-0) + 1 + 3, `backdrop_copies` 1, `backdrops` 1 | 3.4 | CI (bộ đếm) |
 | N-K4 | CPU: `encode_ns` S-BD4 so S-BD4-0; µs lập kế hoạch backdrop mỗi lớp | Báo số ở `bk6`; PM chốt trần trước `bk14` (như Q-L8); không đặt số trước khi đo | — | home1, chưa đo: cần home1 |
 | N-K5 | `R` (ngoài N-K2) | 1080p 8.294.400 B; 1440p 14.745.600 B (= `D` × 4; `scene_target_bytes`) | ADR 0015 QĐ-9 | CI |
 | N-K6 | Lần đọc texel mỗi khung (mô hình, chỉ báo) | S-BD4 1080p 36.013.440; 1440p 58.895.616; `k = 1`: 16.779.360 / 28.547.904; S-BDFS 1080p 26.822.592 | tính, A.1 | — |
@@ -687,3 +687,254 @@ RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adap
   bằng 0; S-GL1 `backdrops == 1`, `backdrop_bytes` = N-K2 theo scale.
 - Test của bộ đo (`bk14`): mỗi ràng buộc một đột biến làm lượt đo bị từ chối; `test_abba_bd4_pair_accepted`,
   `test_abba_gl1_pair_accepted`, `test_unknown_scene_rejected`. Đổi quy tắc sau khi thấy số ⇒ lượt đo vô hiệu.
+
+## 8. Rủi ro, câu hỏi, chưa kiểm, nợ
+
+### 8.1 Rủi ro
+
+| # | Rủi ro | Giảm |
+|---|---|---|
+| R-K1 | WP-LAYER/WP-BLUR đổi tên, móc, bố trí U-B khi cài (C-K23) | `bk0` D-6 và đầu mỗi bước đối chiếu; sửa kế hoạch trong cùng PR |
+| R-K2 | σ nhỏ trên bảng lớn (`d = 1`) đắt: S-BD4σ4 đọc 166 M texel mỗi khung 1080p (N-K7) | Đo ở `bk14`; preset dùng σ 20 dp (`d = 4` ở scale 1); trượt thì báo, không tự đổi `d_σ` |
+| R-K3 | `B̂` chiếm 82–95 % byte và không hạ được: ngân sách hẹp làm backdrop lùi đặc thay vì hạ chất lượng | Ghi trong SDK; nợ N-K2 (dùng chung `B̂`); `R` không bị bỏ trong khung backdrop (Q-K14) để không mất cả `R` |
+| R-K4 | Cắt pass làm tăng render pass (S-BD4: +16 so S-BD4-0): chi phí đổi pass trên GPU tile-based (di động, web) chưa biết | Đo N-K1; số đoạn ≤ `MAX_BACKDROPS + 1` mỗi gốc |
+| R-K5 | MSAA `Store`/`Load` qua đoạn tốn băng thông (Q-K8) | ĐO-K3; mặc định `Msaa::Off` nên chỉ ứng dụng bật MSAA chịu |
+| R-K6 | Kẹp cạnh ở mép đích kéo màu thấy được với σ lớn (bảng sát mép) | Có tài liệu (ADR QĐ-7); M-V3 xem bằng mắt; Q-K4 |
+| R-K7 | Cửa sổ chưa có `R`: mọi backdrop cấp cao nhất ở cửa sổ lùi đặc tới WP-SCENE | Không công khai trước WP-SCENE (Q-K1, Q-K9) |
+| R-K8 | Khoảng 8 bit rộng (lọc màu khuếch đại, chia alpha) ⇒ G-K2 yếu | `bk1` báo bề rộng trước `bk6` (6.1); cảnh nền đục cho G-K2 chặt; ĐO-K4 |
+| R-K9 | Băng thông chép `B̂` + `R` → đích mỗi khung ở 4K | N-K1 đo; nợ N-K5 (offscreen không cần `R`) |
+| R-K10 | Lớp backdrop trong danh sách cuộn dài: `Ŝ` nhỏ nhưng nhiều lớp đủ điều kiện ⇒ hạng 9+ lùi đặc khi cuộn | `MAX_BACKDROPS` chốt sau M-V3 (Q9); hạng chỉ đếm lớp đủ điều kiện (đã cull ngoài clip) |
+
+### 8.2 Câu hỏi cho chủ dự án / PM (chưa quyết)
+
+Mọi API công khai mới và mọi đổi hành vi nhìn thấy là câu hỏi cho **chủ dự án**; chi tiết nội bộ cho **PM**. Cột "Quyết
+định" để trống tới khi có người quyết.
+
+| # | Người quyết | Câu hỏi | Khuyến nghị | Hệ quả nếu theo | Hệ quả nếu không | Quyết định |
+|---|---|---|---|---|---|---|
+| Q-K1 | Chủ dự án | Khi nào công khai `Effect::Backdrop`, `BackdropFilter`, `MAX_BACKDROPS`, `FrameStats::backdrops` (C-K6, C-K7) | Một đợt ở WP-GLASS `gl6`, khi `noise`, `highlight`, `glass` vẽ được **và** WP-SCENE cho cửa sổ có `R` | API không hứa trường chưa vẽ (ADR mục 9); cửa sổ không thấy kính "luôn đặc" | (b) công khai cuối WP-BACKDROP: `noise`/`highlight` là trường công khai bị bỏ qua (trái mục 9), cửa sổ lùi đặc; (c) chuyển `noise`/`highlight` vào WP-BACKDROP: kéo phần thẩm mỹ (M-V3) vào đây | |
+| Q-K2 | Chủ dự án | Màu `tint`/`fallback` không hữu hạn (C-K13) | (a) `with_effects` trả `InvalidEffect` (như Q-B15); alpha `fallback` mọi giá trị ép 1 | `==` ổn định (I-K15); lỗi thấy ở chỗ dựng | (b) kẹp NaN ⇒ 0, `±∞` ⇒ `[0, 1]` (chữ ADR 4.4): không lỗi nhưng màu tuỳ tiện | |
+| Q-K3 | Chủ dự án | Miền của `saturation`, `brightness` (C-K14) | NaN ⇒ 1; `< 0` ⇒ 0; trần `MAX_BACKDROP_GAIN = 4` (nội bộ, chốt sau M-V3) | Không `∞` trong shader; preset 1,8 nằm trong miền | Không trần: `+∞` ⇒ NaN trong shader; trần khác: chủ dự án đặt | |
+| Q-K4 | Chủ dự án | Biên đọc của gốc (C-K12) | `read_P` của 3.3: kẹp cạnh ngoài `G_P`, trong suốt trong `G_P ∖ T_P` | Không viền tối ở mép đích; nền trong suốt thật của lớp gốc giữ đúng | (b) trong suốt ở mọi biên: viền tối khi bảng sát mép; (c) phản chiếu (mirror): không có trong ADR, thêm luật | |
+| Q-K5 | Chủ dự án | Cách xếp hạng `MAX_BACKDROPS` (C-K5) | Tiền tố, lớp đủ điều kiện, trước ngân sách | Tập bị lùi không phụ thuộc ngân sách | "Chạy thật" theo chữ ADR: tập lùi đổi theo ngân sách và thứ tự pass; hạng 9 có thể chạy khi hạng 3 lùi | |
+| Q-K6 | Chủ dự án | Lưới hạ mẫu của vùng thu neo theo khung (C-K15) | Neo khung `8ℤ²` | Nền đứng yên không "rung" khi bảng di chuyển (I-K5) | Neo theo lớp (như WP-BLUR): nền mờ đổi pha khi bảng di chuyển 1 px | |
+| Q-K7 | PM | Bỏ chép vùng thu cho gốc không phải `R`; `B̂` luôn là hộp hình (C-K1) | Đồng ý; PR tài liệu làm rõ QĐ-5/QĐ-3 | S-BD4 bớt 3,6 MB mỗi bảng nếu gốc là lớp; một đường cho mọi gốc | Theo chữ ADR: hai đường (gốc `R` đọc thẳng, gốc lớp chép), thêm byte | |
+| Q-K8 | PM (không đổi ảnh nếu (a)) | MSAA khi cắt pass 4 mẫu (C-K8) | (a) attachment không `TRANSIENT`, `Store`/`Load` qua đoạn, ngoại lệ K13 | Ảnh như không cắt (D-5); thêm băng thông (ĐO-K3) | (b) ép 1 mẫu cho gốc có backdrop: path răng cưa (đổi hành vi nhìn thấy, cần chủ dự án); (c) backdrop lùi đặc khi gốc 4 mẫu (đổi hành vi) | |
+| Q-K9 | PM | WP-SCENE (C-K7) | Phần offscreen/headless (`scene_reads`, `COPY_DST`) vào `bk5`; phần cửa sổ là WP-SCENE riêng, điều kiện của `gl6` và M-V3 | WP-BACKDROP không chờ cửa sổ; công khai không hứa thứ cửa sổ chưa làm | WP-SCENE trước WP-BACKDROP: chậm cả chuỗi; bỏ WP-SCENE: cửa sổ không bao giờ có kính | |
+| Q-K10 | Chủ dự án | Tiêu chí bộ nhớ (C-K3, C-K18) | Byte cấp trong khung bằng mô hình P-K (như Q-B11, Q-L1); số ADR "≤ 2 MiB ngoài `R`" ghi để so | Tiêu chí tất định, đạt được; chênh lệch có số | Giữ "≤ 2 MiB": không đạt được khi có `B̂` (9,63 MiB ở S-BD4 1080p) | |
+| Q-K11 | PM | Nâng `MAX_TIMED_PASSES` 16 → 32 (C-K11) | Đồng ý ở `bk14`, trước khi đo | S-BD4 đo được (17 pass) | Đo cảnh ba bảng thay S-BD4: khác cảnh ADR | |
+| Q-K12 | PM | Ước lượng (kế hoạch FX: WP-SCENE + WP-BACKDROP 5 (4–8,5) ngày-agent) so 15 bước (2 S, 13 M) | PM xem lại sau `bk0` (như Q-B12) | Ước lượng theo nhịp thật | — | |
+| Q-K13 | Chủ dự án | Khung đổi cỡ có backdrop (C-K20; chỉ khi cửa sổ có `R`) | Khung đổi cỡ có `scene_reads` cấp `R` cỡ mới (không đi D) | Kính không nhấp nháy về màu đặc khi kéo cửa sổ | Giữ D khi đổi cỡ: mọi bảng kính lùi đặc trong lúc kéo | |
+| Q-K14 | Chủ dự án | Khung có backdrop: cấp `R` trước khi dựng và thang `kiểm` không bỏ `R` trong khung đó (3.9) | Đồng ý; PR tài liệu ghi ngoại lệ thứ tự thang ADR 0015 QĐ-4 bước 3 cho khung có `scene_reads` | Hạng và F1 biết trước dựng; target backdrop không thắng `R` rồi lùi vô ích | Thang bỏ `R` trước hạ chất lượng (chữ ADR 0015): thiếu ngân sách thì mọi backdrop cấp cao nhất lùi đặc trước khi hạ bậc | |
+
+### 8.3 Chưa kiểm
+
+- Bề rộng khoảng 8 bit của ảnh backdrop (6.1): mô hình chưa chạy; `bk1`.
+- `copy_texture_to_texture` hộp con, `COPY_SRC` thêm vào mô tả viewport (ảnh hưởng nén khung đệm của driver), MSAA `Store`/
+  `Load` qua đoạn: suy ra từ API wgpu, chưa chạy (D-1, D-4, D-5).
+- `size_of::<Effect>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
+  (chỗ dự trữ `effects` của `L-b2`).
+- Hệ số độ chói `ℓ` Rec. 709 cho bão hoà (C-K21): chưa so ảnh với trình duyệt; WP-GLASS dùng cùng hằng.
+- Mọi số ms (N-K1, N-K4, N-K7, ĐO-K3): chưa có số đo nào.
+- Hành vi CSS `backdrop-filter` ở mép (kẹp hay phản chiếu): chưa đọc đặc tả cho WP này; Q-K4 dựa vào chữ ADR QĐ-7.
+- `R` trên web (canvas `COPY_DST`) và WebGPU `copy_texture_to_texture` định dạng `*Srgb`: ĐO-K2.
+- Lượt biên `content_bounds` của `L-b3` (đã merge) nhận thêm `Ŝ` của lớp con backdrop: chưa đọc chỗ chèn (`bk3`).
+- Băng thông/chi phí render pass trên GPU tile-based (R-K4).
+- Mọi tên WP-LAYER `L-b4`+ và WP-BLUR (C-K23).
+
+### 8.4 Nợ kỹ thuật sau V1 (PM tạo issue; kế hoạch này không tạo issue)
+
+| Khoản | Nguồn |
+|---|---|
+| N-K1 Vẽ một phần khung có backdrop (WP-FX-BACKDROP-PARTIAL, ADR 0015 QĐ-9 ba điều kiện) | 3.2 |
+| N-K2 Dùng chung `B̂`/target mờ giữa các bảng (khoảng sống rời) | C-K18, R-K3, #174 |
+| N-K3 Target mờ cỡ tối thiểu (`H` chỉ cần `Ŝ.x × A.y`, `V` chỉ `Ŝ`) | 3.5 |
+| N-K4 `MAX_TIMED_PASSES` theo cấu hình thay hằng | Q-K11 |
+| N-K5 Offscreen đọc đích thẳng (thêm `SAMPLED`) thay `R` | 3.9 |
+| N-K6 Cache tầng nền theo damage (ADR QĐ-4 "cần ADR hoặc WP riêng") | 3.2 |
+| N-K7 Web: chạy trên trình duyệt, X15 (d)/X18 (6) cho backdrop | 3.12 |
+| N-K8 Số ms RTX (N-K1, ĐO-K3), ĐO-OOM backdrop | #116, #114 |
+| N-K9 PR tài liệu làm rõ ADR 0019 QĐ-5/QĐ-3 (chép vùng thu), mục 6 (bộ nhớ có `B̂`), ADR 0015 QĐ-4 (thứ tự thang khi có `scene_reads`) theo quyết định 8.2 | C-K1, C-K3, Q-K14 |
+
+## 9. WP sau cần gì từ WP-BACKDROP
+
+- **WP-GLASS:** `gpu/backdrop.wgsl` (thêm số hạng `noise`, `highlight` ở bước 5–6 của 3.6, cùng pass ghép, không thêm
+  pass), `BackdropParams` (còn chỗ: 160 B ≤ `SIZE`), `ℓ` dùng chung, bộ đếm, thang H-K, kit đột biến. Công khai một đợt
+  (Q-K1).
+- **WP-REFRACT:** `A` cộng `⌈Δmax × scale⌉` trong `gpu/backdrop_plan.rs` (một chỗ, `0019:346`), bước 2 của H-K, lấy mẫu `N`
+  tại `p + Δ_c` trong `fs_backdrop` (thay bước 3), `read_P` cho phần vùng thu ngoài gốc.
+- **WP-SCENE:** cửa sổ có `R` (chép/blit sang swapchain); khi có, `Gpu::draw` truyền `output` và mọi test `bk5`–`bk10` chạy
+  thêm đường cửa sổ mức hàm.
+- **WP-FXCACHE:** `C'` của lớp backdrop là phần cache được (QĐ-4); `N`, `B̂`, `out` không bao giờ.
+- **E-D3b:** không đổi (khung có backdrop không đi P).
+
+## 10. Lịch sử
+
+| Ngày | Bản | Nội dung |
+|---|---|---|
+| 2026-12-20 | glassplan | Bản đầu (nhánh `docs/wp-glass-plan`), theo yêu cầu "xem lên plan cho glass" của chủ dự án. Đối chiếu mã ở `2518887`. Chưa chạy cargo; số là tính/mô hình (phụ lục A) |
+
+## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
+
+Chạy bằng Python 3 cục bộ ngày 2026-12-20, tệp tạm ngoài repo. Lệnh nguyên văn và kết quả.
+
+### A.1 Byte, pass, lần đọc theo P-K (3.5, 7.1)
+
+```python
+import math
+def reach(s):  # WP-BLUR 3.3, s = sigma_px
+    return 0 if s < 0.25 else 8*math.ceil(s/2)+11
+def dsig(s):
+    for d in (1,2,4,8):
+        if s/d <= 8: return d
+    return 8
+def K(s,d): return math.ceil(4*s/d)
+def a8lo(x): return math.floor(x/8)*8
+def a8hi(x): return math.ceil(x/8)*8
+def model(box, D, sigma_px, k=0, dmax_px=0):
+    x0,y0,x1,y1 = box
+    W,H = D
+    ex = max(x0,0),max(y0,0),min(x1,W),min(y1,H)
+    sb = (ex[2]-ex[0])*(ex[3]-ex[1])
+    if sigma_px < 0.25:
+        r = dmax_px
+        A = (a8lo(ex[0]-r),a8lo(ex[1]-r),a8hi(ex[2]+r),a8hi(ex[3]+r))
+        aw,ah = A[2]-A[0],A[3]-A[1]
+        return dict(d=None,r=r,A=(aw,ah),bhat=4*aw*ah,lvl=0,passes=0,total=4*aw*ah)
+    ds = dsig(sigma_px); d = min(8, ds*2**k)
+    r = reach(sigma_px) + dmax_px
+    A = (a8lo(ex[0]-r),a8lo(ex[1]-r),a8hi(ex[2]+r),a8hi(ex[3]+r))
+    aw,ah = A[2]-A[0],A[3]-A[1]
+    lw,lh = aw//d, ah//d
+    lvl = 2*lw*lh*4
+    bhat = 4*sb
+    passes = 2 if d==1 else 3
+    kk = K(sigma_px,d)
+    reads = (0 if d==1 else aw*ah) + 2*(2*kk+1)*lw*lh + sb*(1 + (1 if d==1 else 4))
+    return dict(d=d,ds=ds,r=r,A=(aw,ah),lvl=lvl,bhat=bhat,passes=passes,total=lvl+bhat,reads=reads,K=kk,sb=sb)
+def show(name, ms):
+    tot = sum(m['total'] for m in ms)
+    print(name, 'total', tot, round(tot/2**20,3),'MiB', [ (m['d'],m['r'],m['A'],m['lvl'],m['bhat']) for m in ms], 'passes', sum(m['passes'] for m in ms), 'reads', sum(m.get('reads',0) for m in ms))
+for (W,H) in ((1920,1080),(2560,1440)):
+    w,h = W//2,H//2
+    ms=[model((x,y,x+w,y+h),(W,H),24) for x in (0,w) for y in (0,h)]
+    show(f'S-BD4 {W}x{H}', ms)
+    for k in (1,2,3):
+        ms=[model((x,y,x+w,y+h),(W,H),24,k) for x in (0,w) for y in (0,h)]
+        show(f'  k={k}', ms)
+for s in (1,1.5,2):
+    box=(math.floor(100*s),math.floor(100*s),math.ceil(500*s),math.ceil(400*s))
+    show(f'S-GL1 scale {s}', [model(box,(int(1920*s) if s<=1 else 2560, int(1080*s) if s<=1 else 1440),20*s)])
+for (W,H) in ((1920,1080),(2560,1440)):
+    show(f'S-BDFS {W}x{H}', [model((0,0,W,H),(W,H),20)])
+show('S-BD4 sigma4 1080p', [model((x,y,x+960,y+540),(1920,1080),4) for x in (0,960) for y in (0,540)])
+ms=[model((100+i*450,200,100+i*450+400,320),(3840,2160),40) for i in range(8)]
+show('S-BD8 buttons scale2 4k', ms)
+show('sigma0 quadrant', [model((0,0,960,540),(1920,1080),0)])
+```
+
+Kết quả (rút gọn: mỗi bảng `(d, r, A, byte mờ, byte B̂)`):
+
+```
+S-BD4 1920x1080 total 10094080 9.626 MiB [(4, 107, (1184, 760), 449920, 2073600) ×4] passes 12 reads 36013440
+  k=1 total 8744320 8.339 MiB [(8, 107, (1184, 760), 112480, 2073600) ×4] passes 12 reads 16779360
+  k=2, k=3: như k=1
+S-BD4 2560x1440 total 17585152 16.771 MiB [(4, 107, (1504, 944), 709888, 3686400) ×4] passes 12 reads 58895616
+  k=1 total 15455488 14.74 MiB [(8, 107, (1504, 944), 177472, 3686400) ×4] passes 12 reads 28547904
+S-GL1 scale 1 total 622496 0.594 MiB [(4, 91, (584, 488), 142496, 480000)] passes 3 reads 2345576
+S-GL1 scale 1.5 total 1393920 1.329 MiB [(4, 131, (872, 720), 313920, 1080000)] passes 3 reads 6765120
+S-GL1 scale 2 total 2057088 1.962 MiB [(8, 171, (1152, 952), 137088, 1920000)] passes 3 reads 4901856
+S-BDFS 1920x1080 total 9637632 9.191 MiB [(4, 91, (2112, 1272), 1343232, 8294400)] passes 3 reads 26822592
+S-BDFS 2560x1440 total 16991232 16.204 MiB [(4, 91, (2752, 1632), 2245632, 14745600)] passes 3 reads 45940992
+S-BD4 sigma4 1080p total 27955200 26.66 MiB [(1, 27, (1024, 600), 4915200, 2073600) ×4] passes 8 reads 166348800
+S-BD8 buttons scale2 4k total 1890000 1.802 MiB [(8, 171, (744|752, 472), 43896|44368, 192000) ×8] passes 24 reads 8380500
+sigma0 quadrant total 2088960 1.992 MiB [(None, 0, (960, 544), 0, 2088960)] passes 0 reads 0
+```
+
+Ghi chú: (1) với σ 0 mô hình lấy `B̂` cỡ `A` (căn 8); thiết kế 3.4 lấy `B̂` cỡ `Ŝ` (960 × 540 = 2.073.600 B) khi không có
+`Refraction`; số trong 7.1 không dùng ca này. (2) Chép vùng thu độ phân giải đầy đủ (phương án ADR cho gốc không phải
+`R`, C-K1) tốn `4·|A|` = 4 · 1.184 · 760 = 3.599.360 B mỗi bảng S-BD4 1080p. (3) "reads" đếm `Down` `d²`/texel mức, `H`+`V`
+`2K+1`/texel mức, ghép 1 (`B̂`) + 1 hoặc 4 (`N`) mỗi pixel `Ŝ`; không gồm chép và nội dung.
+
+### A.2 Cỡ ô uniform (3.6)
+
+```python
+import math
+print('EffectParams', 612+32, math.ceil((612+32)/16)*16, 'stride', math.ceil(math.ceil((612+32)/16)*16/256)*256)
+bp=48+16+16+32+24+12; print('BackdropParams',bp, math.ceil(bp/16)*16)
+```
+
+```
+EffectParams 644 656 stride 768
+BackdropParams 148 160
+```
+
+### A.3 Ca cố định của thang H-K (3.8)
+
+```python
+import math
+def reach(s): return 0 if s<0.25 else 8*math.ceil(s/2)+11
+def dsig(s):
+    for d in (1,2,4,8):
+        if s/d<=8: return d
+    return 8
+def a8(b,r):
+    x0,y0,x1,y1=b
+    return (math.floor((x0-r)/8)*8, math.floor((y0-r)/8)*8, math.ceil((x1+r)/8)*8, math.ceil((y1+r)/8)*8)
+S=(0,0,256,256); s=24; r=reach(s); A=a8(S,r); aw,ah=A[2]-A[0],A[3]-A[1]
+print('r',r,'A',A,aw,ah,'dsig',dsig(s))
+sb=256*256*4
+for k in range(4):
+    d=min(8,dsig(s)*2**k); lvl=2*(aw//d)*(ah//d)*4
+    print('k',k,'d',d,'lvl',lvl,'total',sb+lvl,'uniform', (3+1)*768)
+```
+
+```
+r 107 A (-112, -112, 368, 368) 480 480 dsig 4
+k 0 d 4 lvl 115200 total 377344 uniform 3072
+k 1 d 8 lvl 28800 total 290944 uniform 3072
+k 2 d 8 lvl 28800 total 290944 uniform 3072
+k 3 d 8 lvl 28800 total 290944 uniform 3072
+```
+
+### A.4 Ca tính tay của lọc màu và công thức (3.6, G-K3, PK-1, PK-8, PK-10)
+
+```python
+L=(0.2126,0.7152,0.0722)
+def filt(n0,s,b,tint):
+    r,g,bb,a=n0
+    if a==0: n1=(0,0,0,0)
+    else:
+        c=(r/a,g/a,bb/a); Y=sum(l*x for l,x in zip(L,c))
+        c=[b*(Y+s*(x-Y)) for x in c]; c=[min(1,max(0,x)) for x in c]
+        n1=(c[0]*a,c[1]*a,c[2]*a,a)
+    t=tint
+    return tuple(t[i]+(1-t[3])*n1[i] for i in range(4))
+t=(0.12,0.12,0.12,0.12)
+print('1', [round(x,6) for x in filt((0.5,0.25,0.125,1),1.8,1,t)])
+print('2', [round(x,6) for x in filt((0.1,0.05,0.025,0.2),1.8,1,(0,0,0,0))])
+print('3', filt((0.4,0.4,0.4,0.5),1,2,(0,0,0,0)), 'mutant premul', (0.8,0.8,0.8,0.5))
+N=filt((0.5,0.25,0.125,1),1.8,1,t); B=(0.2,0.2,0.2,0.4); M=.5; o=.5; C=(0.3,0,0,0.5)
+out=[(1-o)*B[i]+o*(C[i]+(1-C[3])*(M*N[i]+(1-M)*B[i])) for i in range(4)]
+print('4', [round(x,6) for x in out])
+old=[ (o*(C[i]+(1-C[3])*(M*N[i]))) + (1-o*(C[3]+(1-C[3])*M*N[3]))*B[i] for i in range(4)]
+print('4 old src-over', [round(x,6) for x in old])
+N=filt((0.1,0.05,0.025,0.2),1.8,1,(0,0,0,0))
+out=[(1-o)*B[i]+o*(C[i]+(1-C[3])*(M*N[i]+(1-M)*B[i])) for i in range(4)]
+old=[ (o*(C[i]+(1-C[3])*(M*N[i]))) + (1-o*(C[3]+(1-C[3])*M*N[3]))*B[i] for i in range(4)]
+print('5', [round(x,6) for x in out], 'old', [round(x,6) for x in old])
+```
+
+```
+1 [0.704936, 0.308936, 0.12, 1.0]
+2 [0.13294, 0.04294, 0.0, 0.2]
+3 (0.5, 0.5, 0.5, 0.5) mutant premul (0.8, 0.8, 0.8, 0.5)
+4 [0.363117, 0.163617, 0.14, 0.625]
+4 old src-over [0.363117, 0.163617, 0.14, 0.625]
+5 [0.291617, 0.130367, 0.125, 0.525] old [0.311617, 0.150367, 0.145, 0.565]
+```
+
+Đọc: ca 1 `s = 1,8` đẩy kênh B xuống −0,0103 rồi kẹp 0, `tint` trắng 0,12 phủ trên. Ca 2: cùng màu thẳng, alpha 0,2: bão hoà
+không hằng số giao hoán với nhân alpha (như ADR X16 ghi), nên **không** bắt PK-8; ca 3 (`brightness` 2 trên alpha 0,5) bắt
+PK-8. Ca 4: `N` đục ⇒ công thức mới bằng src-over cũ (rút gọn `0019:139`), không bắt PK-1; ca 5: `N` alpha 0,2 ⇒ lệch 0,02
+ở RGB và 0,04 ở alpha, bắt PK-1.
