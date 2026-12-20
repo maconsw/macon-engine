@@ -127,9 +127,14 @@ impl TextureStore {
         self.textures.max_dimension()
     }
 
-    /// Device đã mất chưa (callback mất device đã chạy). Chỉ đọc, không báo sổ.
+    /// Device đã mất chưa (callback mất device đã chạy). Chỉ đọc, không báo sổ; một lần đọc nguyên tử.
     pub(crate) fn device_lost(&self) -> bool {
-        self.health.lost_message().is_some()
+        self.health.is_lost()
+    }
+
+    /// Lý do mất device nếu đã mất (device còn: một lần đọc nguyên tử, không cấp phát). Chỉ đọc, không báo sổ.
+    pub(crate) fn lost_message(&self) -> Option<String> {
+        self.health.lost_message()
     }
 
     /// Ghi nhận mất device như callback của wgpu (chỉ test: device thật vẫn chạy).

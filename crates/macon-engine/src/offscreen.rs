@@ -396,6 +396,13 @@ impl OffscreenRenderer {
 
     /// Vẽ `list` lên nền `clear`; ảnh có kích thước `ceil(size * scale_factor)` pixel. `text` có thể
     /// là `None` nếu `list` không có chữ; ngược lại trả `Error::Font`.
+    ///
+    /// Mất thiết bị GPU (driver reset, device bị huỷ) đã được ghi nhận (callback mất device của wgpu đã chạy) trước
+    /// lần kiểm ở đầu lần gọi ⇒ `Error::Device` nêu "thiết bị GPU đã mất", ở lần gọi này và mọi lần sau, kiểm TRƯỚC
+    /// mọi việc chạm GPU: không vẽ, không panic, lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Chưa bảo đảm:
+    /// callback chưa chạy lúc kiểm (wgpu gọi callback của device bị huỷ ở lần `poll`/`submit` kế tiếp) và device mất
+    /// giữa lần vẽ; khi đó lần gọi ấy vẫn có thể panic trong wgpu. Bộ vẽ không tạo lại device: tạo
+    /// `OffscreenRenderer` mới.
     pub fn render(
         &mut self,
         list: &DisplayList,
@@ -448,7 +455,27 @@ impl OffscreenRenderer {
         // Kết quả GPU của các thao tác texture từ lần vẽ trước (ADR 0013 QĐ-5: offscreen phân giải ở
         // lần `render` kế tiếp). Sự kiện và damage của texture chưa có người nhận (WP-T3, WP-IMG).
         let _published = self.gpu.publish_textures();
-        self.gpu.begin_attempt(attempt, level);
+        // Mất device (issue #128): kiểm TRƯỚC mọi việc chạm device (tạo timer, error scope, đích, buffer). Device còn:
+        // một lần đọc nguyên tử. Mất device đã được callback ghi nhận: `Error::Device` ở lần thử này và mọi lần sau,
+        // không panic. Callback chưa chạy, hay device mất sau lần kiểm này: không bảo đảm (xem `///` của `render`).
+        #[cfg(test)]
+        let check = !crate::gpu::retained_mutated(crate::gpu::Mutation::NoDeviceCheck);
+        #[cfg(not(test))]
+        let check = true;
+        #[cfg(test)]
+        let late_check =
+            crate::gpu::retained_mutated(crate::gpu::Mutation::DeviceCheckAfterBeginAttempt);
+        #[cfg(not(test))]
+        let late_check = false;
+        if late_check {
+            self.gpu.begin_attempt(attempt, level);
+        }
+        if check && let Err(e) = self.gpu.check_device() {
+            return (Err(e), self.lost_attempt());
+        }
+        if !late_check {
+            self.gpu.begin_attempt(attempt, level);
+        }
         // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
         // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
         let device = self.gpu.core.device.clone();
@@ -500,6 +527,26 @@ impl OffscreenRenderer {
             }
         }
         (result, work)
+    }
+
+    /// Phần còn lại của lần thử trên device đã mất (issue #128, đã giữ khoá GPU): KHÔNG chạm device, chỉ việc CPU giữ
+    /// trạng thái nhất quán như mọi lần thử trả sớm: sự kiện đầu lần thử của `R` (`Gpu::scene_events`: mất device
+    /// thả `R` và trả sổ) rồi kết cục của lần thử với `R`. Cờ tắt và `R` vắng: không gì. Lần thử không vẽ, không
+    /// submit: bộ đếm trống (`FrameWork::default()`), trừ trạng thái và byte của `R`.
+    fn lost_attempt(&mut self) -> FrameWork {
+        let mut work = FrameWork::default();
+        // Cùng móc đột biến với đường trả sớm của `render_attempt`: đây cũng là một lần thử trả sớm.
+        #[cfg(test)]
+        let events = !crate::gpu::retained_mutated(crate::gpu::Mutation::NoEventsBeforeEarlyReturn);
+        #[cfg(not(test))]
+        let events = true;
+        if self.gpu.retained.enabled() || self.gpu.holds_scene() {
+            if events {
+                self.gpu.scene_events();
+            }
+            (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(false);
+        }
+        work
     }
 
     /// Damage của lần vẽ gần nhất có ghi damage (chỉ test: `FrameStats` chỉ có tổng).
