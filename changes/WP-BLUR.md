@@ -129,7 +129,7 @@ thuộc ở 5.1.
 | `adapter.limits()` và `device.limits()` trên llvmpipe home1 và adapter CI windows | `bl0` | Giới hạn **hiệu lực** là `Limits::default()` (suy ra từ mã, 2.1): alignment 256, `max_texture_dimension_2d` 8.192, `max_uniform_buffer_binding_size` 65.536, `max_buffer_size` 256 MiB; bố trí 3.7 tính với các số đó (A.7). `bl0` chỉ khẳng định `device.limits()` bằng chúng; số của adapter chỉ ghi lại |
 | Thời gian chạy của tham chiếu CPU `blur_ref` (bản debug) trên cảnh lớn nhất của `bl5` | `bl1` | Như `MAX_CONVOLUTION_WORK` của `shadow_ref`: đặt trần công việc theo số đo |
 | `render`, `encode_ns` của S-FS-thẳng (7.2) | `bl0` | Baseline và biến thiên, để đặt số vòng ABBA |
-| Chi phí CPU của `effect_chain_bounds` + thang H-B + dựng pass mỗi lớp | `bl2` (hàm thuần), `bl5` (trong khung) | N-B4 |
+| Chi phí CPU của `effect_chain_bounds` + thang H-B + dựng pass mỗi lớp | `bl5` (hàm thuần và trong khung; `bl2` không đo, 11.1 ghi chú 7) | N-B4 |
 
 ## 3. Thiết kế
 
@@ -1069,24 +1069,45 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
 6. **Trọng số ở σ' rất nhỏ.** Ở bậc ép thô (vd. σ 0,25 px, `d = 8`: σ' = 1/32) `K = ⌈4σ'⌉ = 1` nhưng `w_1 ∝ e^-512`
    về 0 trong `f32`: đúng công thức (không phải lỗi), nhân thành đồng nhất. Bậc đó chỉ tới khi H-B hạ σ nhỏ xuống
    `d = 8` (C-B6, N-6).
-7. **N-B4 (chi phí CPU của `effect_chain_bounds`)**, hàng `bl2` của 2.3: **chưa đo** ở bl2 (không có bench trong
-   PR); đo trong khung ở `bl5`.
+7. **N-B4 (chi phí CPU của `effect_chain_bounds`)**: **chưa đo** ở bl2 (không có bench trong PR); đo cả hàm thuần và
+   trong khung ở `bl5`. Bảng 2.3 từng ghi mốc `bl2` cho phần hàm thuần; đồng bộ về `bl5` ở blurbl2-fix2 (codex r2).
 8. **Miền của hàm theo bậc (blurbl2-fix1, codex r1).** `kernel_radius` chia cho `d` rồi ép `u32`: `σ 1, d 0` cho
    `u32::MAX` và `kernel_weights` cố cấp `2^32` phần tử; σ khổng lồ (vd. `f32::MAX`, `d = 1`) cũng vậy; `level_reach`
    tràn `3d/2 − 1` ở `d = 0`. Module không dùng `Result`/`Option` mà **kẹp** đầu vào (`sigma_px`, `offset_px`), nên
    `level_args` kẹp theo cùng phong cách: σ_px vào `[0, MAX_BLUR_SIGMA_PX]`, `d` vào `[1, MAX_DIVISOR]`, dùng ở
    `kernel_radius`, `kernel_weights`, `level_reach`. Trong miền không đổi gì (mọi test cũ giữ nguyên kỳ vọng); ngoài miền
    `K <= 1.024`. Test `blur_level_args_out_of_domain_are_clamped` (d = 0, d lớn, σ nhỏ nhất `f32::from_bits(1)`, `f32::MAX`,
-   `±∞`, âm, NaN; bán kính kiểm trước trọng số để đột biến đỏ ở phép so, không ở lần cấp).
+   `±∞`, âm, NaN; bán kính kiểm trước trọng số để đột biến đỏ ở phép so, không ở lần cấp). **blurbl2-fix2 (codex r2):**
+   kẹp đoạn `[1, 8]` vẫn để lọt `d = 3, 5, 6, 7`, không thuộc `DIVISORS` (3.3: `d ∈ {1, 2, 4, 8}`); kế hoạch không có
+   bậc đó. Quy định: `d` thay bằng bậc **lớn nhất** của `DIVISORS` không vượt `max(d, 1)` (0, 1 ⇒ 1; 2, 3 ⇒ 2;
+   4..=7 ⇒ 4; `>= 8` ⇒ 8): bậc mịn hơn, không bao giờ thô hơn bậc được xin (chỉ H-B chủ động hạ bậc); hai đầu trùng phép
+   kẹp cũ; tầm ở bậc đã chiếu vẫn `<= reach(σ)` (`reach` phủ mọi bậc của `DIVISORS`), cận tầm ngoài miền nay 1.035.
+   Test `blur_level_args_round_d_down_to_a_divisor` (mọi `d` trong `0..=9`, 15, 16, 17, 1.000, `u32::MAX − 1`,
+   `u32::MAX`; σ px 0,25, 1,4375, 24, 256; `K`, tầm tính bằng số nguyên, trọng số bằng của bậc đã chiếu; ca tay σ 24 px
+   phân biệt chiếu xuống với dùng thẳng `d` và với làm tròn lên). `DIVISORS` nay được `level_args` dùng ngoài test nên bỏ
+   `allow(dead_code)` của nó (ghi chú 10).
 9. **Tổ hợp bước của chuỗi (blurbl2-fix1, codex r1)**: quy định ở 3.4 (bóng của hình đứng đầu, mỗi loại tối đa một lần,
    rồi bộ lọc), kiểm bằng `debug_assert!` (phong cách bất biến nội bộ của `gpu`); test ở 3.4.
 10. **`allow(dead_code)` (blurbl2-fix1, codex r1).** `#![cfg_attr(not(test), allow(dead_code))]` cấp module của
     `blur_plan.rs` và `effect_bounds.rs` bị bỏ; `#[cfg_attr(not(test), allow(dead_code))]` đặt riêng trên đúng các mục mà
-    rustc báo chết ngoài test, kèm chú thích bước dùng: `DIVISORS`, `MAX_SIGMA_PER_LEVEL_PX`, `base_divisor`,
-    `level_divisor` (thang H-B, bl4), `MAX_KERNEL_RADIUS`, `kernel_weights` (uniform của `fs_blur`, bl5),
+    rustc báo chết ngoài test, kèm chú thích bước dùng: `DIVISORS` (tới blurbl2-fix2, ghi chú 8),
+    `MAX_SIGMA_PER_LEVEL_PX`, `base_divisor`, `level_divisor` (thang H-B, bl4), `MAX_KERNEL_RADIUS`, `kernel_weights`
+    (uniform của `fs_blur`, bl5),
     `Insets::swapped` (`SKD_fx`, `T`, bl4), biến thể `Blur`, `DropShadow`, `BoxShadowInner` (chuỗi `E*` của lớp, bl4).
     Nhóm "Hiệu ứng" của `tools/generate_codemap.py` sửa mô tả: biên bóng của hình đã nối vào bộ vẽ
     (`draw.rs` `add_shadowed_rect` gọi `rect_shadow_bounds`), blur trên lớp còn thuần CPU, chờ tích hợp.
+11. **Lề `DropShadow` chính xác khi `dx` rất nhỏ (blurbl2-fix2, codex r2).** Mã cũ tính `⌈r + dx⌉` sau phép cộng `f64`:
+    với `r = 19`, `dx = 2^-50` px, `19 + 2^-50` làm tròn về `19` (ulp của `f64` ở 19 là `2^-48`), lề 19 thay vì 20
+    của công thức 3.4. Nay `r` (nguyên) cộng `⌈±dx⌉` trong số nguyên: `⌈r + x⌉ = r + ⌈x⌉` chính xác với mọi `x` hữu hạn,
+    `⌈x⌉` của `f32` trong `±2^14` chính xác. Các chỗ `ceil`/`floor` khác của `blur_plan.rs`, `effect_bounds.rs` đã kiểm,
+    không cùng lỗi: `kernel_radius` chỉ nhân, chia luỹ thừa 2 (chính xác); `⌈3σ⌉` của bóng hình là phép nhân `f32` giữ
+    từng bit như trước bl2; `quad_pixels` làm tròn chính quad `f32` mà GPU rasterize. Test
+    `dropshadow_insets_exact_near_integers`: offset px `±2^-50`, `±2^-30`, sát số nguyên `k ± 2^-F` (đúng `k ± 1 ulp` ở
+    scale luỹ thừa 2), số nguyên; `r` 0, 19, lớn; scale 0,5, 1, 1,25, 1,5, 2, 3, 4; kỳ vọng tính bằng số học nhị phân
+    chính xác trên số nguyên (tách bit của `f32`), không qua công thức của mã; 28 ca mà `r + dx` làm tròn trong `f64`.
+    `dropshadow_insets_cover_footprint` thêm ca ngoài lưới `m/8` (ghi chú 5): offset px `m/1024` cực nhỏ (`±1`, `±2`) và
+    sát số nguyên (`k·1024 ± 1`) so với vết ở mọi bậc; offset `2^-50` vượt sức vét cạn của `extents` nên chỉ test trên
+    kiểm.
 
 **A/B (I-B1).** Bước đổi đường vẽ (quad bóng trong `add_shadowed_rect`, biên trong `content_bounds`): (1)
 `box_shadow_bounds_unchanged` (CPU, mọi job): 20.000 ca ngẫu nhiên, quad hình và quad bóng bằng **từng bit** công thức
