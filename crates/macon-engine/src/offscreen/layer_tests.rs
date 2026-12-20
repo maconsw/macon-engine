@@ -1931,6 +1931,231 @@ fn layer_replay_keeps_its_own_drops() {
     same(&images[2], &images[1], "L8 = L5");
 }
 
+/// Ba path tam giác, khoá cache riêng, trong [4, 4]–[44, 28] dp. Path đầu (rộng cả vùng) là path trượt đầu tiên của
+/// khung nên luôn được tessellate (miễn ngân sách) và chạm mép phải: thu 8 px cạnh phải của biên thì mực tràn (L9).
+/// `Arc` dùng chung: đường không lớp và đường có lớp có cùng khoá, nên dấu tập khoá so được giữa hai bộ vẽ.
+fn three_paths() -> Arc<DisplayList> {
+    let mut list = DisplayList::new();
+    for (x0, x1, y1) in [(4.0, 44.0, 28.0), (8.0, 20.0, 20.0), (24.0, 36.0, 22.0)] {
+        let mut b = PathBuilder::new();
+        b.move_to(Point::new(x0, 4.0))
+            .line_to(Point::new(x1, 4.0))
+            .line_to(Point::new((x0 + x1) / 2.0, y1))
+            .close();
+        list.push_path(PathPrimitive::fill(
+            b.finish().expect("path hợp lệ"),
+            FillRule::NonZero,
+            color(lr::RED),
+        ));
+    }
+    Arc::new(list)
+}
+
+/// Bộ đếm path, dấu tập khoá path và van redraw sau một khung.
+type PathFrame = (crate::gpu::PathCounters, u64, crate::gpu::RedrawValve);
+
+/// Ba khung liền của `scene` cỡ 48 × 32 dp trên một bộ vẽ MỚI, công tessellation 1 đơn vị mỗi khung (path trượt đầu
+/// tiên của khung được miễn, path trượt sau bị hoãn); `hooks(khung)` đặt móc lớp trước mỗi khung. Trả số của từng khung
+/// và dòng D-L của các lớp trong khung đó.
+fn path_frames(
+    scene: &DisplayList,
+    hooks: impl Fn(u64),
+) -> Option<Vec<(PathFrame, Vec<LayerRow>)>> {
+    let mut rig = Rig::new()?;
+    rig.r.gpu.set_path_frame_budget(Some(1));
+    let mut frames = Vec::new();
+    for frame in 1..=3 {
+        hooks(frame);
+        rig.draw(scene, (48.0, 32.0), 1.0, Color::WHITE);
+        let gpu = &rig.r.gpu;
+        let rows = layer_hooks::records().iter().map(|r| r.row).collect();
+        frames.push((
+            (gpu.path_counters(), gpu.path_frame_keys(), gpu.path_valve()),
+            rows,
+        ));
+    }
+    Some(frames)
+}
+
+/// Hạch toán path khi phát lại (Codex layerb4-r2 mục 1): cùng ba path vẽ thẳng (không lớp) và trong lớp `o = 0,5` ở năm
+/// dòng của [`REPLAY_MODES`], mỗi cách một bộ vẽ mới, ba khung với công tessellation giới hạn (khung 1 hoãn hai path,
+/// khung 2 một, khung 3 không); móc ép dòng chỉ ở khung 1 (khung 2, 3 là L7). Mỗi khung, mọi bộ đếm path (`hits` …
+/// `indices`, `screens`), dấu tập khoá path và trạng thái van redraw bằng đường không lớp: lần phát lại (L9, L8, L10) không
+/// cộng lại khoá, đỉnh, chỉ số, lần hoãn hay lượt tra cache, nên khung 2, 3 không mở lại chuỗi redraw.
+#[test]
+fn layer_replay_path_accounting_matches_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let content = three_paths();
+    let mut direct = DisplayList::new();
+    for p in content.iter() {
+        direct.push(p.clone());
+    }
+    let Some(want) = path_frames(&direct, |_| layer_hooks::reset()) else {
+        return;
+    };
+    let deferred: Vec<u64> = want.iter().map(|((c, _, _), _)| c.deferred).collect();
+    assert_eq!(
+        deferred,
+        [2, 1, 0],
+        "tiền đề: path hoãn mỗi khung, không lớp"
+    );
+    let mut list = DisplayList::new();
+    list.push_layer(layer(content.clone(), 0.5));
+    for (row, shrink, deny) in REPLAY_MODES {
+        let hooks = |frame: u64| {
+            if frame == 1 {
+                set_replay_hooks(&content, shrink, deny);
+            } else {
+                layer_hooks::reset();
+            }
+        };
+        let Some(got) = path_frames(&list, hooks) else {
+            return;
+        };
+        for (i, ((got, rows), (want, _))) in got.iter().zip(&want).enumerate() {
+            let what = format!("{row:?} ở khung 1, khung {}", i + 1);
+            let expected = if i == 0 { row } else { LayerRow::L7 };
+            assert_eq!(rows, &[expected], "{what}: dòng D-L");
+            assert_eq!(got.0, want.0, "{what}: bộ đếm path");
+            assert_eq!(got.1, want.1, "{what}: dấu tập khoá path");
+            assert_eq!(got.2, want.2, "{what}: van redraw");
+        }
+    }
+}
+
+/// Lượt tra cache chữ khi phát lại (Codex layerb4-r2 mục 2; 3.6 (iv): đếm cache layout của lần dựng đầu không cộng lần
+/// nữa): lớp `o = 0,5` chứa rect và chữ "Ag一" (glyph cuối không có trong font thử, nên `glyphs_missing` tăng). Ở mỗi
+/// dòng của [`REPLAY_MODES`], phần tăng của `layout_cache_hits`, `shapes` và `glyphs_missing` của `TextSystem` trong khung
+/// bằng của dòng một lần dựng L7. Hai ca: `TextSystem` mới (lần dựng đầu dàn chữ thật, lần phát lại trúng cache) và cache
+/// đã ấm (một khung L7 trước).
+#[test]
+fn layer_replay_text_lookups_not_counted_again() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (48.0, 32.0);
+    let mut content = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::GREEN))]);
+    content.push_text(TextPrimitive::new(
+        Point::new(10.0, 8.0),
+        "Ag\u{4E00}",
+        color(lr::RED),
+        TextStyle::new(12.0),
+    ));
+    let content = Arc::new(content);
+    let mut list = DisplayList::new();
+    list.push_layer(layer(content.clone(), 0.5));
+    for warm in [false, true] {
+        let cache = if warm { "cache ấm" } else { "cache lạnh" };
+        let mut seen = Vec::new();
+        for (row, shrink, deny) in REPLAY_MODES {
+            let what = format!("{row:?}, {cache}");
+            rig.text = TextSystem::with_font_data(FONT.to_vec()).expect("font thử");
+            if warm {
+                layer_hooks::reset();
+                rig.draw(&list, size, 1.0, Color::WHITE);
+            }
+            set_replay_hooks(&content, shrink, deny);
+            let before = (
+                rig.text.layout_cache_hits(),
+                rig.text.stats().shapes,
+                rig.text.stats().glyphs_missing,
+            );
+            rig.draw(&list, size, 1.0, Color::WHITE);
+            assert_eq!(only_record(&what).row, row, "{what}");
+            let stats = rig.text.stats();
+            seen.push((
+                rig.text.layout_cache_hits() - before.0,
+                stats.shapes - before.1,
+                stats.glyphs_missing - before.2,
+            ));
+        }
+        assert!(seen[0].2 > 0, "tiền đề, {cache}: font thử thiếu glyph");
+        for ((row, ..), got) in REPLAY_MODES.iter().zip(&seen) {
+            assert_eq!(
+                got, &seen[0],
+                "{row:?}, {cache}: (layout_cache_hits, shapes, glyphs_missing) như L7"
+            );
+        }
+    }
+}
+
+/// I-L1 vế bộ đếm lớp (Codex layerb4-r2 mục 5): khung KHÔNG có lớp (mọi loại lá: rect viền, bóng, gradient, path, chữ;
+/// cả trong `Clip` và viewport) có `layers`, `layers_flattened`, `layers_culled` bằng 0 ở `FrameStats` của `render` và
+/// ở `FrameWork`, mọi bộ đếm lớp của lần vẽ bằng 0 và `budget_fallbacks` không đổi, kể cả ngay sau một khung có lớp.
+#[test]
+fn layer_counters_zero_without_layers() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 64.0);
+    let mut with_layers = DisplayList::new();
+    with_layers.push_layer(layer(leaves(1.0, true), 0.5));
+    with_layers.push_layer(red_layer(rect(60.0, 4.0, 90.0, 20.0), 1.0));
+    let mut clipped_leaves = DisplayList::new();
+    clipped_leaves.push_clip(clipped(rect(0.0, 0.0, 48.0, 40.0), leaves(1.0, true)));
+    let mut in_viewport = DisplayList::new();
+    in_viewport.push_viewport(ViewportPrimitive::new(
+        rect(4.0, 4.0, 92.0, 60.0),
+        Color::WHITE,
+        leaves(1.0, true),
+    ));
+    let scenes = [
+        ("lá trực tiếp", leaves(1.0, true)),
+        ("trong Clip", clipped_leaves),
+        ("trong viewport", in_viewport),
+    ];
+    rig.r.set_profile_level(ProfileLevel::Counters);
+    for (what, scene) in scenes {
+        // Khung có lớp ngay trước: bộ đếm của lần vẽ trước khác 0.
+        rig.draw(&with_layers, size, 1.0, Color::WHITE);
+        assert!(rig.r.gpu.layer_counts.layers > 0, "{what}: tiền đề");
+        let budget_fallbacks = rig.r.gpu.layer_counts.budget_fallbacks;
+        let (_, work) = rig.draw(&scene, size, 1.0, Color::WHITE);
+        assert_eq!(
+            (work.layers, work.layers_flattened, work.layers_culled),
+            (0, 0, 0),
+            "{what}: FrameWork"
+        );
+        let c = rig.r.gpu.layer_counts;
+        assert_eq!(
+            (c.layers, c.flattened, c.culled, c.fallbacks, c.rebuilds),
+            (0, 0, 0, 0, 0),
+            "{what}: bộ đếm lớp"
+        );
+        assert_eq!(
+            (
+                c.overflow_after_rebuild,
+                c.nested_skipped,
+                c.reused,
+                c.denials
+            ),
+            (0, 0, 0, [[0; 3]; 3]),
+            "{what}: bộ đếm lớp"
+        );
+        assert_eq!(c.budget_fallbacks, budget_fallbacks, "{what}: cộng dồn");
+        rig.r
+            .render(
+                &scene,
+                Size::new(size.0, size.1),
+                1.0,
+                Color::WHITE,
+                Some(&mut rig.text),
+            )
+            .expect("render");
+        let stats = rig.r.last_frame_stats();
+        assert_eq!(
+            (stats.layers, stats.layers_flattened, stats.layers_culled),
+            (0, 0, 0),
+            "{what}: FrameStats"
+        );
+    }
+}
+
 // ---------------------------------------------------------------- hạn chế b4, dùng lại target
 
 /// Hạn chế b4 (3.1): viewport và lớp con trong nội dung lớp bị bỏ và đếm (`nested_skipped == 2`), ảnh bằng lớp chỉ

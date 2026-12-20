@@ -982,6 +982,18 @@ impl Gpu {
         self.path.cache.counters()
     }
 
+    /// Dấu tập khoá path của lần vẽ khung gần nhất (chỉ test, 3.5).
+    #[cfg(test)]
+    pub(crate) fn path_frame_keys(&self) -> u64 {
+        self.path.cache.frame_keys()
+    }
+
+    /// Van redraw tự xin sau khung đã submit gần nhất (chỉ test, 3.5).
+    #[cfg(test)]
+    pub(crate) fn path_valve(&self) -> super::RedrawValve {
+        self.path.valve
+    }
+
     /// Hạ giới hạn byte của buffer đỉnh và chỉ số path của lớp thay `max_buffer_size` của device (`None`: giới hạn của
     /// device; chỉ test).
     #[cfg(test)]
