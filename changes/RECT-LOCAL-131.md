@@ -161,7 +161,21 @@ Windows của CI (WARP). Chưa chạy trên D3D/WARP: không khẳng định gì
 
 ## 5. Gate
 
-GATE_PLACEHOLDER
+home1 (llvmpipe), 2026-12-21, cây nhánh ở `3a27ec3`, một lượt `remote-check.sh`, KHÔNG đặt `MACON_UPDATE_GOLDEN`:
+
+```sh
+cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings \
+  && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked \
+  && cargo test --workspace --locked -- --skip offscreen_ && python3 tools/check_boundaries.py \
+  && python3 -m unittest discover -s tools -p "test_*.py" && python3 tools/generate_codemap.py --check
+MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --no-fail-fast --lib --test <20 tệp của GPU_TESTS> -- --nocapture
+```
+
+- Chuỗi đầu: mọi `test result: ok`, 0 FAILED; `Ranh giới kiến trúc: OK`; unittest `Ran 282 tests ... OK`; CODEMAP khớp.
+- Lượt GPU (`--lib` và 20 tệp của `GPU_TESTS`): mã thoát 0, mọi `test result: ok` (lib 1.258 qua, 15 bỏ qua có chủ
+  đích), 0 dòng `SKIPPED:`, 0 `HANG:`. Dòng `panicked` trong log là của test `should_panic`/bắt lỗi có chủ đích.
+- Golden: sha256 của 43 tệp `tests/golden/*` và `tests/golden/cpu/*` trước và sau lượt GPU giống nhau; không test golden
+  nào đỏ, nên không ảnh golden GPU nào đổi byte trên llvmpipe.
 
 ## 6. Hiệu năng
 
