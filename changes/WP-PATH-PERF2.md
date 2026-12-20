@@ -149,6 +149,15 @@ byte, nên giảm byte là đòn bẩy chính.
 
 ## 3. Thiết kế: năm hướng, chọn hay bác
 
+| Hướng | Quyết định | Tệp/hàm chính | Bất biến | Ngân sách (mục 7) | Bước |
+|---|---|---|---|---|---|
+| H-1a NDC trong vertex shader | **bác** (bit NDC, tiền đề `path_ref`, I-P8) | — | — | — | Q-F5 |
+| H-1b lưới thường trú, bit NDC y hệt | **chọn** | `gpu/path.rs` (`write_ndc`), `gpu/pipeline.rs`, `gpu/draw.rs` (`place_path`, `encode_pass`, `LayerRoom`), mới `gpu/path_store.rs` | I-F1..I-F4, I-F7 | D1–D4, D6, D8; T1, T1', T2, T3, T5, T6 | f3, f4 |
+| H-2 pool buffer | **bác** trong WP này (H-1b bỏ phần lớn cấp phát; ring chung là nợ Q-P17) | — | — | chỉ báo số | — |
+| H-3 `U_PATH` | **không tăng**; quét ngang khi quét dọc vượt trần | `graphics/path.rs` (`Path::plan`, `Prepared::sweep_activity`) | I-F5, I-F6, I-P8, Oracle 2 | D5, D6; T3, T4 | f2 |
+| H-4 oracle nét `Round/Round` | **chọn**: công cụ đo chỉ test + tập nét UI + quy tắc có số | mới `graphics/stroke_deviation.rs` (`cfg(test)`) | I-F9 | D7 | f5 |
+| H-5 headless `Err(Budget)` | **ghi tài liệu** (không đổi hành vi); đổi hành vi là Q-F2 | `docs/SDK.md` mục 5, rustdoc `headless::run`, `headless.rs:1317` | I-F8 | — | f1 |
+
 ### 3.1 H-1 Lưới ổn định trên GPU
 
 **1a. Chuyển `offset` và NDC sang vertex shader (lưới pixel thường trú, uniform/storage chứa dịch và cỡ đích): BÁC.**
@@ -210,7 +219,7 @@ lời gọi vẽ riêng mỗi path.
    thường trú `36` (bản ghi 32 B + chỉ số bản ghi 4 B). Bố cục đổi số công khai trong `SDK.md:336` (C-F4, Q-F4).
 4. **Bất biến phải giữ**: I-F1 (ảnh giống từng byte), I-F2 (byte hạch toán = byte cấp phát), I-F3 (list không path giống hệt
    `main`, I-P1), I-F4 (kho ≤ trần, sổ báo đúng). Chi tiết mục 4.
-5. **Cách đo**: mục 7 (T1–T3, T5; D1–D3, D5, D6).
+5. **Cách đo**: mục 7 (D1–D4, D6, D8; T1, T1', T2, T3, T5, T6): cache trúng (T1), cuộn (T2), trượt cache (T3), GPU time (T5), list không path (T6); llvmpipe, một mình trên home1.
 
 ### 3.2 H-2 Buffer pool thay cấp phát liên tục: BÁC (trong WP này)
 
