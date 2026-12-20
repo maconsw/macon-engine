@@ -1310,7 +1310,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - 2026-12-20: bản đầu (bước 0). Chưa chạy cargo; số đo ghi "chưa đo".
 - 2026-12-20: layerplan-fix1, sửa theo review Codex layerplan-r1 (12 mục, bảng cuối tệp). Chưa chạy cargo.
 - 2026-12-20: layerplan-fix2, sửa theo review Codex layerplan-r2 (12 mục, bảng cuối tệp). Chưa chạy cargo.
-- 2026-12-20: layerplan-fix3, thiết kế lại phần máy trạng thái (bảng D-L 3.4, R-L 3.12, R-D 3.14; mô hình A.6–A.8) và
+- 2026-12-20: layerplan-fix3, thiết kế lại phần máy trạng thái (bảng D-L 3.4, R-L 3.12, R-D 3.14; mô hình A.7, A.8) và
   sửa theo review Codex layerplan-r3 (bảng cuối tệp). Chưa chạy cargo.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
@@ -2295,7 +2295,9 @@ bằng Python cục bộ, không chạy trên mã Rust.
 
 Nguồn: review Codex layerplan-r3 trên `594d0bf` (0 chặn, 11 "nên sửa", 2 "nhỏ" theo bảng của review). Lớp lỗi lặp ba vòng
 (r1–r3) là quyết định cull/làm phẳng/dựng lại/lùi của lớp và lịch thử lại viết bằng văn xuôi, nên phần đó được **thiết
-kế lại** thay vì vá: bảng D-L (3.4), bảng R-L (3.12), bảng R-D (3.14), mỗi bảng có mô hình Python tham chiếu (A.6–A.8).
+kế lại** thay vì vá: bảng D-L (3.4), bảng R-L (3.12), bảng R-D (3.14). D-L và R-L có mô hình Python tham chiếu (A.7,
+A.8); R-D suy ra từ mã, không có mô hình; A.6 là phép kiểm của G-L3a (sửa ở layerplan-fix4, mục l: bản fix3 ghi "mỗi
+bảng có mô hình Python tham chiếu (A.6–A.8)").
 Mỗi mục được kiểm với văn bản kế hoạch, mã ở `adea5f5` (`display_list.rs`, `damage.rs`, `gpu/draw.rs`, `gpu/context.rs`,
 `gpu/retained/policy.rs`, danh sách `src/offscreen/*_tests.rs`, `tests/offscreen/`) hoặc mô hình Python. Cả 13 mục đúng;
 không mục nào bị bác bỏ.
