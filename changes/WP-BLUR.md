@@ -1125,10 +1125,16 @@ test đỏ trước khi sửa (home1: test mới chạy trên mã cũ cộng khu
   khi chập. Trước sửa `ideal` chạy hết cảnh vượt trần (`unwrap_err` trên `Ok`). Test `blur_ref_ideal_work_capped` (số
   tính tay; σ 256 px trên 216 × 208 vượt trần, 208 × 208 thì không). Số đo (`blur_ref_cost_report`, home1, bản debug):
   `Blur` 34–37 ns mỗi đơn vị, `DropShadow` 9,2 ns (đơn vị đếm dư cho bóng: chỉ kênh alpha được chập), nên trần ≈ 40 s.
-  **Hệ quả cho `bl5` (chưa quyết, nêu cho PM):** cảnh σ 128 px trên `T` 1.120 × 1.120 cần 15.439.155.200 đơn vị ở lý
+  **Hệ quả cho `bl5` (PM quyết 2026-12-21, xem cuối đoạn):** cảnh σ 128 px trên `T` 1.120 × 1.120 cần 15.439.155.200 đơn vị ở lý
   tưởng 2D (14,4 lần trần) nên `ideal` từ chối; σ 48 px (`T` 480 × 480) cần 1.066.291.200, ngay dưới trần (ước tính
   ~40 s bản debug, không đo). ĐO-B3 của `bl5` ở σ lớn cần đường khác (vd. tích ngoài hai trục như G-B1 cho cảnh tách được) hoặc trần riêng
   có số đo.
+  **Quyết định của PM (2026-12-21):** ĐO-B3 là phép đo CHỈ BÁO SỐ, không phải cổng (bảng 6.1), nên trần của `ideal` 2D không
+  chặn nghiệm thu nào. Ở `bl5`: (i) cảnh tách được (Blur không hình) đo ĐO-B3 ở σ lớn bằng đường tích ngoài hai trục
+  (cùng cách G-B1), đã được `blur_ref_ideal_separable_matches_direct_2d` chứng minh bằng ở σ nhỏ; (ii) `ideal` 2D trực
+  tiếp chỉ dùng cho cảnh dưới trần (σ nhỏ) và cho phép đối chiếu tích ngoài với 2D; (iii) KHÔNG nâng `MAX_WORK` để vừa cảnh
+  σ 128 px (trần hiện có số đo); (iv) cảnh nào không đo được thì ghi "không đo được, vượt trần" trong báo cáo PR thay vì
+  bỏ trống. Không tính là nợ của `bl1`.
 - **Miền σ và tràn số.** `run` và `ideal` nhận σ trong `[0, MAX_BLUR_SIGMA_PX]` (3.3); ngoài miền (lớn hơn 256 tới
   `f64::MAX`, `±∞`, NaN, âm) ⇒ `InvalidInput` trước khi ước lượng. `work` và `ideal_work` bão hoà mọi phép (số mẫu
   `2K + 1`, `w·h`, tổng). Trước sửa `work(8, 8, [(Blur σ = f64::MAX, 1)])` panic `attempt to multiply with overflow`
