@@ -848,7 +848,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
 | **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
-| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
+| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval` (miền `k ≤ 3`), `ideal_outside_domain_counterexample`, `ideal_accumulated_error_report`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
 | **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
@@ -919,8 +919,22 @@ Cổng:
   tầng 4.942/5.000 trong, 58 ngoài 1 mã, 0 ngoài ≥ 2; ba cảnh thiết kế: lý tưởng bằng `lo = hi`. Nghĩa là "khoảng chứa lý
   tưởng" (bản đầu) **sai**: target lớp làm tròn 8 bit thật, lý tưởng bỏ qua bước đó, nên lệch trung gian nhân `o` có thể đẩy
   đầu ra qua một ngưỡng làm tròn. Khoảng mô tả GPU, không phải tập chứa lý tưởng. Cổng sửa lại:
-  - **G-L3a:** mọi ca CPU: lý tưởng ∈ `[lo − 1, hi + 1]` mỗi kênh (khoảng không bị lệch chỗ). Test b1
-    `ideal_within_one_code_of_interval`, in riêng số ca trong `[lo, hi]` và số ca ngoài 1 mã.
+  - **G-L3a (miền khai báo):** pixel có `k ≤ 3` lần ghi trung gian (lần ghi vào target lớp, kể cả tầng lồng): lý tưởng ∈
+    `[lo − 1, hi + 1]` mỗi kênh. Bản trước ghi "mọi ca CPU": **sai**. Phản ví dụ (review r3, tính lại ở A.6): 20 primitive
+    đen alpha `0,09/255`, `o = 0,99`, nền trong suốt; mỗi lần ghi alpha trước làm tròn là `0,09` mã, phần lẻ cách điểm hoà
+    `0,41 > ε_q = 0,4`, nên mô hình chỉ cho mã 0 và alpha lưu luôn bằng 0: khoảng `[0, 0]`; lý tưởng
+    `255 × 0,99 × (1 − (1 − 0,09/255)^20) ≈ 1,776` ⇒ 2, ngoài khoảng 2 mã. Sai số mỗi lần ghi bị ép làm tròn một chiều
+    (phần lẻ ngoài `(0,5 − ε_q, 0,5 + ε_q)`) tới gần `0,5 − ε_q = 0,1` mã và cộng dồn theo `k`. Lập luận cho kênh alpha
+    (tuyến tính): lần ghi có hai mã khả dĩ cho một đường đi giữ sai số tích luỹ ≤ 0,5 mã, lần ghi bị ép thêm < 0,1 mã, hệ
+    số `(1 − a)` và `o` không khuếch đại; với `k ≤ 3` sai số trước lần làm tròn cuối < 0,8 mã ⇒ lệch ≤ 1 mã sau làm tròn.
+    Kênh màu (độ dốc sRGB thay đổi) **không chứng minh**, chỉ có bằng chứng tìm kiếm: A.5 (25.000 ca, `k ≤ 3`) và tìm
+    kiếm đối nghịch A.6 (12.000 ca `k ≤ 3` với alpha và màu đặt sát ngưỡng làm tròn): lớn nhất 1 mã. Miền đủ cho mọi cảnh
+    dùng G-L3: A.1 (1–3 hình), lồng hai tầng (2 lần ghi), cảnh golden (≤ 2 lần ghi). Ngoài miền (`k ≥ 4`): **không** có
+    cổng G-L3a; b1 chỉ báo phân bố khoảng cách. G-L3 là kiểm mô hình CPU; G-L2 (cổng GPU) so với khoảng, không dùng lý
+    tưởng, nên giới hạn miền không nới cổng GPU nào. Test b1 `ideal_within_one_code_of_interval` (miền `k ≤ 3`, in riêng
+    số ca trong `[lo, hi]` và ngoài 1 mã), `ideal_outside_domain_counterexample` (khẳng định đúng phản ví dụ trên: khoảng
+    `[0, 0]`, lý tưởng 2, để giới hạn miền là có chủ đích; nếu mô hình đổi làm ca này vào khoảng ±1 thì test báo để xem lại
+    miền), `ideal_accumulated_error_report` (`k` ∈ {4; 6; 10; 20}, chỉ in).
   - **G-L3b:** mọi pixel cảnh golden ngoài dải mặt nạ (bề rộng 0): lý tưởng = `lo = hi`. Test b1
     `design_scenes_interval_equals_ideal`.
 - `ε_q` alpha đo ở b0 lớn hơn 0,4 ⇒ chạy lại A.1 với số đo và ghi lại trước b4.
@@ -1430,6 +1444,82 @@ cảnh thiết kế tối 0,1 ([67, 76, 157, 255], [67, 76, 157, 255]) lý tư�
 cảnh thiết kế trong suốt ([19, 41, 146, 128], [19, 41, 146, 128]) lý tưởng [19, 41, 146, 128]
 lồng 2 tầng: trong 4942 / 5000; ngoài 1 mã: 58 ; ngoài 2+: 0
 ```
+
+### A.6 Miền của G-L3a: phản ví dụ và tìm kiếm đối nghịch (6.1)
+
+`PYTHONIOENCODING=utf-8 python gl3a.py`, Python 3.10, seed 20261221, khoảng 2 phút. Hàm như A.1 (`EPS = 0,4`). Tìm kiếm
+đối nghịch đặt alpha và màu của từng lá sát ngưỡng làm tròn bị ép (phần lẻ 0,01–0,099 hoặc 0,901–0,99) hoặc ngẫu nhiên;
+với `k ≥ 4` một nửa số ca lặp cùng một lá `k` lần (dạng của phản ví dụ):
+
+```python
+import random, math, itertools
+def enc(x):
+    x=min(max(x,0.0),1.0)
+    return 12.92*x if x<=0.0031308 else 1.055*x**(1/2.4)-0.055
+def dec(v):
+    return v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4
+EPS=0.4
+q_col=lambda x:255*enc(x)
+q_a=lambda a:255*min(max(a,0),1)
+def rnd_opts(v):
+    f=v-math.floor(v)
+    if abs(f-0.5)<EPS: return {math.floor(v),math.floor(v)+1}
+    return {math.floor(v+0.5)}
+def load(c): return tuple(dec(c[i]/255) for i in range(3))+(c[3]/255,)
+def over(s,d): return tuple(s[i]+(1-s[3])*d[i] for i in range(4))
+def scale(p,o): return tuple(o*c for c in p)
+def codes(v): return [q_col(v[0]),q_col(v[1]),q_col(v[2]),q_a(v[3])]
+R=lambda v:[math.floor(x+0.5) for x in v]
+def interval(prims,o,bg):
+    states=[(0,0,0,0)]
+    for p in prims:
+        new=set()
+        for t in states:
+            for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+        states=list(new)
+    B=load(R(codes(bg)))
+    outs=[codes(over(scale(t,o),B)) for t in states]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def ideal(prims,o,bg):
+    t=(0,0,0,0)
+    for p in prims: t=over(p,t)
+    return R(codes(over(scale(t,o),load(R(codes(bg))))))
+def outside(lo,hi,v): return max(max(lo[i]-v[i],v[i]-hi[i],0) for i in range(4))
+# Phản ví dụ của review r3: 20 primitive đen alpha 0,09/255, o = 0,99, nền trong suốt.
+a=0.09/255; prims=[(0,0,0,a)]*20
+lo,hi=interval(prims,0.99,(0,0,0,0)); idl=ideal(prims,0.99,(0,0,0,0))
+print("phản ví dụ k=20: khoảng",lo,hi,"lý tưởng",idl,"ngoài",outside(lo,hi,idl),
+      "; alpha lý tưởng trước làm tròn",round(255*0.99*(1-(1-a)**20),3))
+# Tìm kiếm đối nghịch theo số lần ghi k: alpha và màu đặt sát ngưỡng làm tròn bắt buộc (phần lẻ < 0,5 − EPS).
+def adv_prim(rng):
+    if rng.random()<0.5:
+        a=(rng.randrange(0,255)+rng.choice([0.01,0.05,0.09,0.099,0.901,0.95,0.99]))/255
+    else: a=rng.random()
+    a=min(a,1.0)
+    c=[dec(min((rng.randrange(0,255)+rng.choice([0.05,0.09,0.95,0.5,rng.random()]))/255,1)) for _ in range(3)]
+    return (c[0]*a,c[1]*a,c[2]*a,a)
+rng=random.Random(20261221); worst={}
+for k in (1,2,3,4,6,10,20):
+    w=0; cases=4000 if k<=3 else 1500
+    for _ in range(cases):
+        prims=[adv_prim(rng) for _ in range(k)]
+        if k>=4 and rng.random()<0.5: prims=[prims[0]]*k     # cùng một lá lặp k lần (như phản ví dụ)
+        o=rng.choice([rng.random(),0.99,1.0,0.5])
+        ba=rng.choice([0,1.0,rng.random()]); bg=tuple(rng.random()*ba for _ in range(3))+(ba,)
+        lo,hi=interval(prims,o,bg); w=max(w,outside(lo,hi,ideal(prims,o,bg)))
+    worst[k]=(w,cases)
+print("ngoài [lo, hi] lớn nhất theo k (đối nghịch):",worst)
+```
+
+Kết quả (`(khoảng cách lớn nhất, số ca)` theo `k`):
+
+```
+phản ví dụ k=20: khoảng [0, 0, 0, 0] [0, 0, 0, 0] lý tưởng [0, 0, 0, 2] ngoài 2 ; alpha lý tưởng trước làm tròn 1.776
+ngoài [lo, hi] lớn nhất theo k (đối nghịch): {1: (1, 4000), 2: (1, 4000), 3: (1, 4000), 4: (1, 1500), 6: (1, 1500), 10: (1, 1500), 20: (1, 1500)}
+```
+
+Tìm kiếm ngẫu nhiên không gặp lại khoảng cách 2 ở `k = 20` (phản ví dụ cần cùng một lá rất nhạt lặp lại với phần lẻ
+nằm đúng trong vùng bị ép), nên kết quả tìm kiếm chỉ là bằng chứng cho miền `k ≤ 3`, không phải cận trên cho `k ≥ 4`.
 
 ### A.7 Bảng D-L: vét cạn và so với cài đặt thủ tục (3.4)
 
