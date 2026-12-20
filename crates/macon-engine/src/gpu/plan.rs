@@ -47,7 +47,9 @@ pub(crate) enum Store {
     Discard,
 }
 
-/// Chỉ số lớp đã dựng của khung (`Vec<BuiltLayer>` ở RT1-b): lớp chính hoặc một viewport.
+/// Chỉ số lớp đã dựng của khung (`Vec<BuiltLayer>` ở RT1-b): lớp chính, một viewport hoặc một lớp (WP-LAYER 3.5).
+/// Là chỉ số trong danh sách nút có target trải theo thứ tự hậu tố (lớp chính đứng cuối), nên chỉ nút có target mới
+/// có chỉ số; không phải danh tính của lớp qua khung.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LayerIndex(pub(crate) u32);
 
@@ -61,21 +63,28 @@ pub(crate) enum PassWork {
 }
 
 /// Nhóm timestamp của pass (QĐ-12, 3.7). WP sau thêm `Blur`, `Composite`, ...
+///
+/// Trần đo là theo lần thử, không theo nhóm (`frame_timer::MAX_TIMED_PASSES` cặp query cho mọi nhóm cộng lại; pass
+/// vượt trần đếm ở `gpu_passes_untimed`), nên thêm nhóm không đổi số query (WP-LAYER R-6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PassGroup {
     Scene,
     Viewport,
+    /// Pass vẽ nội dung của một lớp vào target của nó (WP-LAYER 3.5): tách khỏi `Viewport` để thời gian của hai loại
+    /// không trộn.
+    Layer,
 }
 
 impl PassGroup {
     /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`).
-    pub(crate) const COUNT: usize = 2;
+    pub(crate) const COUNT: usize = 3;
 
     /// Chỉ số của nhóm trong mảng theo nhóm.
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::Scene => 0,
             Self::Viewport => 1,
+            Self::Layer => 2,
         }
     }
 }
@@ -124,6 +133,72 @@ impl PassDesc {
             .chain(self.resolve_to)
             .chain(self.sources())
     }
+}
+
+/// Loại của một nút có target trong cây của khung (WP-LAYER 3.5): viewport hoặc lớp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeKind {
+    Viewport,
+    /// Bộ vẽ chưa dựng nút lớp (b4); chỉ test kế hoạch tạo.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Layer,
+}
+
+impl NodeKind {
+    /// Loại target (QĐ-3) của nút.
+    pub(crate) const fn target(self) -> TargetKind {
+        match self {
+            Self::Viewport => TargetKind::Viewport,
+            Self::Layer => TargetKind::Layer,
+        }
+    }
+
+    /// Nhóm timestamp của pass vẽ nút.
+    pub(crate) const fn group(self) -> PassGroup {
+        match self {
+            Self::Viewport => PassGroup::Viewport,
+            Self::Layer => PassGroup::Layer,
+        }
+    }
+}
+
+/// Một nút có target của cây khung (WP-LAYER 3.5). Các nút trải phẳng theo thứ tự **hậu tố**: con trước cha, anh em
+/// theo thứ tự trong list; lớp chính không phải nút và đứng sau mọi nút. `children` cây con đứng ngay trước nút là con
+/// trực tiếp của nó; các cây con còn lại sau nút cuối là con của lớp chính ([`tree_parents`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TreeNode {
+    pub(crate) kind: NodeKind,
+    pub(crate) desc: TargetDesc,
+    pub(crate) slot: PoolSlot,
+    /// Màu xoá của pass (premultiplied tuyến tính): nền của viewport, trong suốt với lớp.
+    pub(crate) clear: [f64; 4],
+    pub(crate) children: u32,
+}
+
+/// Cha của từng nút trong danh sách hậu tố có số con `children` (`None`: con của lớp chính), dựng bằng một ngăn xếp.
+/// `None` nếu số con không tạo được rừng hậu tố (một nút đòi nhiều con hơn số cây con đang chờ).
+pub(crate) fn tree_parents(children: impl IntoIterator<Item = u32>) -> Option<Vec<Option<usize>>> {
+    let mut parents = Vec::new();
+    let mut pending: Vec<usize> = Vec::new();
+    for (i, count) in children.into_iter().enumerate() {
+        parents.push(None);
+        let count = usize::try_from(count).ok()?;
+        let start = pending.len().checked_sub(count)?;
+        for child in pending.drain(start..) {
+            parents[child] = Some(i);
+        }
+        pending.push(i);
+    }
+    Some(parents)
+}
+
+/// Kết quả của [`FramePlan::tree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TreeOutcome {
+    /// Target của các con trực tiếp của lớp chính, theo thứ tự (cho `reads` của pass lớp chính).
+    pub(crate) root_reads: Vec<TargetRef>,
+    /// Nút khai không được (chế độ không chặt), theo thứ tự gặp; cả cây con của chúng bị bỏ.
+    pub(crate) failed: Vec<usize>,
 }
 
 /// Target tạm đã khai: mô tả, loại (thống kê) và ô của sổ pool.
@@ -303,6 +378,7 @@ impl FramePlan {
     /// Khai target của một viewport và thêm pass vẽ nó (xoá bằng nền `clear`, lưu); trả tham chiếu để lớp cha
     /// đưa vào `reads`. Pass con phải đứng trước pass cha (thứ tự hậu tố, 3.3). Lỗi của `declare` thì không
     /// thêm gì.
+    #[cfg(test)]
     pub(crate) fn viewport(
         &mut self,
         desc: TargetDesc,
@@ -310,18 +386,115 @@ impl FramePlan {
         layer: LayerIndex,
         clear: [f64; 4],
     ) -> Result<TargetRef, DeclareError> {
-        let id = self.declare(desc, TargetKind::Viewport, slot)?;
+        let node = TreeNode {
+            kind: NodeKind::Viewport,
+            desc,
+            slot,
+            clear,
+            children: 0,
+        };
+        self.node(&node, layer, Vec::new())
+    }
+
+    /// Khai target của nút `node` (loại theo `node.kind`) và thêm pass vẽ nó vào target đó: xoá bằng `node.clear`, lưu,
+    /// lấy mẫu `reads` (target của các con trực tiếp, pass của chúng đã đứng trước: thứ tự hậu tố, WP-LAYER 3.5), nhóm
+    /// timestamp theo loại. Trả tham chiếu để cha đưa vào `reads`. Lỗi của `declare` thì không thêm gì.
+    pub(crate) fn node(
+        &mut self,
+        node: &TreeNode,
+        layer: LayerIndex,
+        reads: Vec<TargetRef>,
+    ) -> Result<TargetRef, DeclareError> {
+        let id = self.declare(node.desc, node.kind.target(), node.slot)?;
         self.push(PassDesc {
             target: TargetRef::Transient(id),
-            load: Load::Clear(clear),
+            load: Load::Clear(node.clear),
             store: Store::Store,
             resolve_to: None,
-            region: PixelRect::full(desc.size),
-            reads: Vec::new(),
+            region: PixelRect::full(node.desc.size),
+            reads,
             work: PassWork::Draw(layer),
-            group: PassGroup::Viewport,
+            group: node.kind.group(),
         });
         Ok(TargetRef::Transient(id))
+    }
+
+    /// Thêm pass của mọi nút có target của cây khung (WP-LAYER 3.5), theo đúng thứ tự hậu tố của `nodes`: nút `i` vẽ
+    /// với `LayerIndex(i)` và lấy mẫu target của các con trực tiếp của nó; trả target các con của lớp chính. Nút có
+    /// `skipped` bị bỏ cùng cả cây con của nó (`skipped` được ghi cho mọi nút con cháu, để bộ encode không ghép chúng).
+    /// Sau khi khai target của nút, `attach(plan, i, cỡ)` có thể trả attachment nhiều mẫu mà pass vừa thêm vẽ qua
+    /// ([`FramePlan::draw_last_through`]).
+    ///
+    /// Lỗi khai (của nút hay của `attach`): `strict` thì trả `Err(i)` ngay (người gọi dựng lại cả kế hoạch, như kế hoạch
+    /// nhiều mẫu); không `strict` thì bỏ cả cây con của nút `i` (xoá các pass và target tạm của cây con đã thêm, để
+    /// không còn target nào được ghi mà không ai đọc, K10), ghi `skipped` và báo `i` trong `failed`. Chế độ không
+    /// chặt chỉ dùng khi `attach` không khai gì (khung 1 mẫu), nên phép xoá không bỏ attachment nào. Số con không tạo
+    /// được rừng hậu tố (lỗi của bộ dựng): mọi nút bị bỏ.
+    pub(crate) fn tree(
+        &mut self,
+        nodes: &[TreeNode],
+        skipped: &mut [bool],
+        strict: bool,
+        mut attach: impl FnMut(&mut Self, usize, (u32, u32)) -> Result<Option<TargetId>, DeclareError>,
+    ) -> Result<TreeOutcome, usize> {
+        let mut outcome = TreeOutcome {
+            root_reads: Vec::new(),
+            failed: Vec::new(),
+        };
+        let Some(parents) = tree_parents(nodes.iter().map(|node| node.children)) else {
+            debug_assert!(false, "số con của cây khung không tạo được rừng hậu tố");
+            skipped.iter_mut().for_each(|skip| *skip = true);
+            return Ok(outcome);
+        };
+        // Cha đứng sau con: duyệt ngược để cờ bỏ của cha lan xuống mọi con cháu.
+        for i in (0..nodes.len()).rev() {
+            if let Some(parent) = parents[i]
+                && skipped[parent]
+            {
+                skipped[i] = true;
+            }
+        }
+        // Cây con của nút `i` là đoạn liền `[first[i], i]` của danh sách hậu tố.
+        let mut first: Vec<usize> = (0..nodes.len()).collect();
+        for (child, parent) in parents.iter().enumerate() {
+            if let Some(parent) = *parent {
+                first[parent] = first[parent].min(first[child]);
+            }
+        }
+        let mut reads: Vec<Vec<TargetRef>> = vec![Vec::new(); nodes.len()];
+        let mut marks = Vec::with_capacity(nodes.len());
+        for (i, node) in nodes.iter().enumerate() {
+            marks.push((self.passes.len(), self.transients.len()));
+            if skipped[i] {
+                continue;
+            }
+            let index = LayerIndex(u32::try_from(i).unwrap_or(u32::MAX));
+            let declared = self
+                .node(node, index, std::mem::take(&mut reads[i]))
+                .and_then(|target| {
+                    if let Some(id) = attach(self, i, node.desc.size)? {
+                        self.draw_last_through(id);
+                    }
+                    Ok(target)
+                });
+            match declared {
+                Ok(target) => match parents[i] {
+                    Some(parent) => reads[parent].push(target),
+                    None => outcome.root_reads.push(target),
+                },
+                Err(_) if strict => return Err(i),
+                Err(_) => {
+                    let (passes, transients) = marks[first[i]];
+                    self.passes.truncate(passes);
+                    self.transients.truncate(transients);
+                    skipped[first[i]..=i]
+                        .iter_mut()
+                        .for_each(|skip| *skip = true);
+                    outcome.failed.push(i);
+                }
+            }
+        }
+        Ok(outcome)
     }
 
     /// Pass vừa thêm vẽ qua attachment nhiều mẫu `attachment` đã khai: viewport khai đích TRƯỚC attachment, nên đích khai

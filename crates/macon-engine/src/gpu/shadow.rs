@@ -99,7 +99,7 @@ pub(super) struct ShadowGeometry {
 }
 
 /// Hình `S` của `rect` ở pixel vật lý, như `instance::rect_instance` (chỗ đổi đơn vị của hình).
-fn shape_px(rect: &RectPrimitive, scale: f32) -> [f32; 4] {
+pub(super) fn shape_px(rect: &RectPrimitive, scale: f32) -> [f32; 4] {
     [
         rect.rect.origin.x * scale,
         rect.rect.origin.y * scale,
