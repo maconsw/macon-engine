@@ -29,9 +29,13 @@ home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (�
 - Không đổi `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml`, `.github`, ADR. Không đổi shader **có sẵn**.
   Shader **mới** (`gpu/layer.wgsl`, ghép có mặt nạ) chỉ từ bước b5.
 - Không thêm phụ thuộc. PRNG trong test tự viết, seed cố định.
-- Test GPU mới đặt trong module con của `tests/offscreen.rs` (`tests/offscreen/layer*.rs`) hoặc `src/offscreen/*_tests.rs`,
-  nên **không** thêm dòng `GPU_TESTS` và không chạm `.github` (như WP-PATH). Cổng chung 6 của kế hoạch FX ("một dòng
-  `GPU_TESTS`") vì vậy không áp; ghi trong mô tả PR.
+- Test GPU mới của WP là **unit test của crate** trong `src/offscreen/layer*_tests.rs` (tiền lệ:
+  `src/offscreen/msaa_random_tests.rs`, `shadow_random_tests.rs`), kể cả bộ ngẫu nhiên b11. Lý do (review r3): chúng cần
+  API lớp `pub(crate)` (tới cuối b8), móc `#[cfg(test)]`, `TargetPool::book` (`pub(crate)`) và oracle
+  `graphics/layer_ref.rs` (`cfg(test)`); test tích hợp dưới `tests/` là crate riêng, chỉ thấy API công khai và không biên
+  dịch module `cfg(test)` của thư viện. Không mở API sản phẩm, không thêm feature Cargo để chia sẻ oracle. Vì vậy
+  **không** thêm dòng `GPU_TESTS` và không chạm `.github` (như WP-PATH). Cổng chung 6 của kế hoạch FX ("một dòng
+  `GPU_TESTS`") không áp; ghi trong mô tả PR.
 - ADR 0019 mục 9 (`0019:851`): không công khai kiểu mà engine chưa vẽ được, trừ khi phương án lùi của nó đã cài và có test.
 
 ## 1. Mâu thuẫn và chỗ ADR không nói (nêu, không chặn)
@@ -854,7 +858,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
 | **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, tám test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
-| **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/layer_random.rs`, móc nội bộ ở `src/offscreen/layer_tests.rs` | — | 6.4 | L |
+| **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
 | **b13** | Commit 1: quy tắc đo và bộ đo `changes/WP-LAYER-perf/` (parser có bảng khoá, ràng buộc chéo, mô hình tham chiếu ngẫu nhiên, 7.3), chế độ `layers` của `examples/frame_report.rs`, **đăng ký trước** khi đo. Commit 2+: đo trên home1, kết quả vào mục 10. ĐO-OOM và ms RTX chạy qua `gpu-run` khi chủ dự án xếp lịch | test của parser | Mục 7 | M |
 
@@ -954,7 +958,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   hậu tố, đời sống từ pass ghi đầu tới pass đọc cuối), phân hoạch đếm 3.13: các đại lượng logic của I-L6a. Test CPU này
   không có pool nên không nói gì về `targets_created` (I-L6b). Mô hình **không** gọi `FramePlan`,
   `Lifetimes` hay `content_bounds`.
-- **GPU (b11):** ≥ 2.000 ca, ảnh 96 × 64 dp, scale ∈ {1; 1,25; 1,5; 2}. Nội dung: rect đục màu mã nguyên, rect alpha
+- **GPU (b11, `src/offscreen/layer_random_tests.rs`):** ≥ 2.000 ca, ảnh 96 × 64 dp, scale ∈ {1; 1,25; 1,5; 2}. Nội dung: rect đục màu mã nguyên, rect alpha
   `k/4`, path đơn giản, rect gradient tuyến tính (2–4 stop mã nguyên đục, hướng ngẫu nhiên; ≥ 25 % ca), một dòng chữ
   (≥ 25 % ca; phông test của repo). Oracle: (i) ảnh ∈ khoảng của `layer_ref.rs` (G-L2); (ii) pixel đổi so với ảnh không
   lớp nằm trong hợp `V` (I-L5); (iii) bộ đếm bằng mô hình CPU (I-L6a; `targets_created` theo I-L6b với trạng thái pool đầu
