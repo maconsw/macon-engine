@@ -549,7 +549,7 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   - `retry_schedule_oscillating_set_bounded`: A thiếu ở t = 0; sau mỗi lần thử tập luân phiên `{A, B}` / `{A}`, 120 s
     đồng hồ giả. B đặt lại lịch đúng một lần (lần đầu vào `seen`); kỳ vọng đúng 7 khung thử ở 500; 1.000; 2.000; 4.000;
     8.000; 16.000; 24.000 (tính, mô hình Python của quy tắc 1–4), trong trần `(N_RETRY_MAX + 1) × 2`. Đột biến "`seen` = tập
-    trước `R`" (B tính là mới mỗi lần quay lại) thử mãi mỗi 0,5–1 s ⇒ đỏ.
+    trước `R`" (PL-41: B tính là mới mỗi lần quay lại) thử mãi mỗi 0,5–1 s ⇒ đỏ.
 - Cửa sổ: renderer báo `next_retry_at` cho vòng lặp; vòng lặp hợp nó vào hạn đánh thức (`platform/mod.rs:476`), tới hạn
   sinh đúng một khung `QualityRetry`. Cửa sổ ẩn: không thử theo hạn. Headless: cùng đường của scheduler. Ranh giới:
   `runtime/` không import `gpu` (`check_boundaries.py`), nên hạn đi qua kiểu dữ liệu trung tính của kết quả khung (chi
@@ -808,7 +808,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 28)
+### 6.5 Kit đột biến (≥ 15; dự kiến 41)
 
 Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
 lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
@@ -839,11 +839,24 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-21 | `B_eff` hạ theo `B_eff` thay `min(B_eff, U_k)` | X18 (2) |
 | PL-22 | `B_eff` bỏ sàn `P_sạch` | X18 (2) |
 | PL-23 | Lớp `acquire` ở lần kiểm trước (3.6 (i)), như viewport | `layer_rebuild_budget_fits_one_target` |
-| PL-24 | Mực có hiệu lực bỏ `∩ S` (3.6) | `layer_content_larger_than_shape` |
+| PL-24 | Mực có hiệu lực bỏ `∩ S` chỉ trong `I` (3.6; `V'` vẫn giao `S`) | `layer_content_larger_than_shape` (`layer_rebuilds == 1`, `layer_overflow_after_rebuild == 1`; cỡ target không đổi) |
 | PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
 | PL-26 | Target con kế thừa `alpha_scale` của cha (áp hai lần) | `fallback_parent_half_child_target_half` |
 | PL-27 | Lá damage của lớp có target ghi `None` | `damage_layer_opacity_half_to_0` |
 | PL-28 | Bỏ trừ gốc ở instance glyph | `layer_text_matches_direct` (b4); 6.4 GPU ca chữ |
+| PL-29 | Không thử lại theo hạn | `retry_schedule_steps_through_deadlines` (0 khung) |
+| PL-30 | Thử mỗi khung | `retry_schedule_fixed_steps` (khung ngoài hạn) |
+| PL-31 | Không dừng sau `N_RETRY_MAX` | `retry_schedule_steps_through_deadlines` (khung thứ 7 ở 31,5 s) |
+| PL-32 | Khoảng không gấp đôi (mọi lần 0,5 s) | `retry_schedule_steps_through_deadlines` (khoảng `d_k − d_{k−1}`) |
+| PL-33 | `due`: `now == deadline` thay `now >= deadline` | `retry_schedule_odd_steps` (0 khung), `retry_schedule_overdue_jump` |
+| PL-34 | Hạn kế tính từ hạn cũ (đuổi kịp lịch) thay từ thời điểm thử | `retry_schedule_odd_steps` (thời điểm), `retry_schedule_overdue_jump` (khung thứ hai ngay) |
+| PL-35 | Phần tử mới không đặt lại lịch (3.12 quy tắc 2) | `retry_schedule_two_elements_staggered` (3.500 thay 2.500) |
+| PL-36 | Cull theo `E` gồm ước lượng chữ (3.4 bước 3) | `layer_text_estimate_outside_clip_not_culled` |
+| PL-37 | Kiểm trước (3.6 (i)) bỏ `Demand` | `fallback_b4_real_budget_denied` (`layer_denials` ở (iii) thay (i)) |
+| PL-38 | Cờ path theo lớp chứa path trong list, không theo pass nhận lệnh vẽ (3.9) | `msaa_flag_follows_flattened_child`, `msaa_flag_follows_fallback_child` |
+| PL-39 | `acquire` không dùng lại ô rảnh | `layer_target_reuse_frames` (khung 2) |
+| PL-40 | Bỏ `∩ S` ở cả `I` và `V'` (3.6) | `layer_content_larger_than_shape` (target 96 × 64, 24.576 B) |
+| PL-41 | `seen` của lịch = tập `deficient` trước (3.12) | `retry_schedule_oscillating_set_bounded` |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
