@@ -31,11 +31,37 @@ fn random_rgba(rng: &mut Rng, w: usize, h: usize) -> Rgba {
     [0, 1, 2, 3].map(|c| Plane::new(w, h, px.iter().map(|p| p[c]).collect()))
 }
 
+/// Sai khác lớn nhất từng texel. Hai ảnh phải cùng cỡ và mọi giá trị hữu hạn, không thì panic: `zip` bỏ phần dư và
+/// `f64::max` bỏ qua NaN, nên thiếu hai khẳng định này phép so có thể xanh giả.
 fn max_diff(a: &Plane, b: &Plane) -> f64 {
+    assert_eq!(
+        (a.w, a.h, a.v.len()),
+        (b.w, b.h, b.v.len()),
+        "max_diff: hai ảnh khác cỡ"
+    );
+    assert!(
+        a.v.iter().chain(&b.v).all(|x| x.is_finite()),
+        "max_diff: giá trị không hữu hạn"
+    );
     a.v.iter()
         .zip(&b.v)
         .map(|(x, y)| (x - y).abs())
         .fold(0.0, f64::max)
+}
+
+/// [`max_diff`] từ chối hai ảnh khác cỡ: `zip` bỏ phần dư, nên không kiểm thì phép so chỉ xét phần chung (xanh giả).
+#[test]
+#[should_panic(expected = "max_diff: hai ảnh khác cỡ")]
+fn blur_ref_max_diff_rejects_size_mismatch() {
+    let _ = max_diff(&Plane::filled(4, 4, 0.0), &Plane::filled(4, 2, 0.0));
+}
+
+/// [`max_diff`] từ chối giá trị không hữu hạn: `f64::max` bỏ qua NaN, nên không kiểm thì ảnh hỏng cho sai khác 0.
+#[test]
+#[should_panic(expected = "max_diff: giá trị không hữu hạn")]
+fn blur_ref_max_diff_rejects_nan() {
+    let nan = Plane::new(2, 2, vec![0.0, f64::NAN, 0.0, 0.0]);
+    let _ = max_diff(&Plane::filled(2, 2, 0.0), &nan);
 }
 
 fn get(p: &Plane, x: i64, y: i64) -> f64 {

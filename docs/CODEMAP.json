@@ -6120,7 +6120,7 @@
             "tests": 20
           }
         ],
-        "unit": 225
+        "unit": 227
       },
       "used_by": [
         "display_list",
@@ -11284,7 +11284,7 @@
       ]
     }
   ],
-  "src_tests": 1281,
+  "src_tests": 1283,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
