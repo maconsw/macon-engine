@@ -75,11 +75,31 @@ Test GPU tích hợp không gọi được `device.destroy()` (kiểu `wgpu` kh�
 
 ## 4. Đột biến tay (device huỷ thật)
 
-KẾT QUẢ: xem mục 5 (điền sau khi chạy trên home1).
+Bản sao worktree (không commit), sửa đúng một dòng ở `render_attempt`:
+`if check && let Err(e) = self.gpu.check_device()` ⇒ `if false && check && let Err(e) = self.gpu.check_device()`.
+Trên home1 (llvmpipe), `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- destroyed_device
+device_lost_scenario retained_device_lost early_return --nocapture`: `test result: FAILED. 2 passed; 3 failed`.
 
-## 5. Lệnh thật
+- `destroyed_device_render_returns_device_error` ĐỎ: panic tại
+  `wgpu-31.0.1/src/util/device.rs:72:18` (đúng panic của #128).
+- `retained_device_lost_drops_the_target` ĐỎ: "khung 0 sau mất device: phải Error::Device(…), được Ok(())".
+- `retained_early_return_handles_frame_events` ĐỎ: "phải Error::Device(…), được Err(Budget(…))".
 
-(điền sau khi chạy)
+## 5. Lệnh thật (home1, `remote-check.sh`)
+
+- Gate: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && cargo test --workspace --locked --
+  --skip offscreen_ | grep … && python3 tools/check_boundaries.py`: mọi `test result: ok` (lib: 1219 passed,
+  0 failed, 13 ignored), không `FAILED`/`panicked`, "Ranh giới kiến trúc: OK".
+- Xanh, GPU bắt buộc: `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- device_lost destroyed_device
+  early_return health_records --nocapture`: `10 passed; 0 failed`, không `SKIPPED` (cả bốn cấu hình device thật
+  chạy). Đột biến tự động trong `device_lost_and_early_return_mutations_are_caught_on_the_gpu` bị bắt:
+  `NoDeviceCheck` ở `device_lost_scenario` ("được Ok(())") và `early_return_scenario` ("được Err(Budget(…))");
+  `NoEventsBeforeEarlyReturn` ở nhánh mất device ("phải đúng một lần [thả texture, trả byte]: []").
+- Cục bộ: `cargo fmt --all -- --check`, `python tools/check_boundaries.py`, `python tools/generate_codemap.py
+  --check`, `python tools/check_user_docs.py`: OK. `python -m unittest discover -s tools -p "test_*.py"`: 1 lỗi
+  `test_cli_help_says_check_compares_files_on_disk` do console Windows cp1252 không in được chữ có dấu; qua với
+  `PYTHONIOENCODING=utf-8`; nhánh không sửa `tools/`.
 
 ## 6. Chưa kiểm
 
@@ -94,3 +114,5 @@ KẾT QUẢ: xem mục 5 (điền sau khi chạy trên home1).
   vẫn có thể tạo timer GPU trên device đã mất ở `ProfileLevel::GpuTimings` (lỗi `DeviceLost` bị wgpu nuốt, không
   panic theo mã đã đọc; chưa chạy).
 - `Msaa::Auto` không có trong test device thật.
+- Test GPU tích hợp `offscreen_*` (golden) không chạy trong gate này (`--skip offscreen_`). Golden không đổi theo
+  lập luận mã (nhánh mới chỉ chạy khi device đã mất), chưa xác nhận bằng chạy.
