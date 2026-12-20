@@ -1013,6 +1013,67 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
   (`bl9`: giữ một `Arc` nội dung qua hai khung), dòng nguồn đầu tệp (ngoại lệ "ở `887d975`"). (3) Ngày quyết định
   2026-12-21 sửa thành 2026-12-20 (ngày chủ dự án chốt) ở mọi chỗ, kể cả dòng blurplan-decisions; ADR 0019 sửa 11 sửa
   cùng ngày ở nhánh `docs/adr-blur-decisions`. Q-B và quyết định không đổi nội dung; không đổi số đột biến PB (31).
+- 2026-12-20 (bl2, nhánh `feat/wp-blur-bl2` từ `origin/main` `2518887`): mã của bước `bl2` (mục 11.1). Kế hoạch sửa
+  bằng văn bản ở "Ghi chú thực thi bl2" (11.1), không đổi thiết kế, số mô hình hay tên test.
+
+## 11. Kết quả thực thi
+
+### 11.1 bl2: hàm thuần `gpu/blur_plan.rs`, biên chung `gpu/effect_bounds.rs`
+
+**Đã làm.** `gpu/blur_plan.rs` (thuần, `pub(crate)`, chưa nối vào bộ vẽ): `MAX_BLUR_SIGMA_PX = 256`,
+`KERNEL_CUT_SIGMAS = 4`, `DIVISORS`, `MAX_KERNEL_RADIUS = 128`, `sigma_px`, `is_identity`, `offset_px`, `base_divisor`
+(`d_σ`), `level_divisor` (`d(k)`), `kernel_radius` (`K = ⌈4σ'⌉`), `kernel_weights`, `level_reach` (tầm theo bậc),
+`reach`; mô hình vết `blur_plan/footprint.rs` (chỉ test, bản Rust của A.1). `gpu/effect_bounds.rs`: `Insets`,
+`EffectStep { Blur, DropShadow, BoxShadowOuter, BoxShadowInner }`, `EffectBounds { paint, insets, outer }`,
+`effect_chain_bounds`, `quad_pixels` (chuyển từ `gpu/layer_bounds.rs`, giữ nguyên thân); bóng của hình chuyển từ
+`gpu/shadow.rs` (`reach_px`, `EffectBounds`, `effect_chain_bounds` cũ bị bỏ) sang `rect_shadow_bounds` (gọi
+`effect_chain_bounds` với chuỗi một bước), giữ `⌈3σ⌉`. Nơi gọi: `gpu/draw.rs` (`add_shadowed_rect`),
+`gpu/layer_bounds.rs` (`rect_bounds`). Không `pub` mới, không `unsafe`, không `#[ignore]`, không đổi Cargo/CI/golden.
+
+**Ghi chú thực thi bl2 (kế hoạch so với mã thật; sửa bằng văn bản, có lý do).**
+
+1. **Chữ ký.** 3.4 ghi `effect_chain_bounds(base, shape, chain, scale)` theo phác thảo ADR QĐ-12. Mã: `base:
+   Option<PixelBox>` (lớp có hình mà không nội dung có `base` rỗng, ADR "Vùng vào `base`"), **không** có `shape`:
+   tham số đó chỉ dùng cho `paint ∪ hình` khi có `Backdrop` (WP-BACKDROP thêm, cùng chỗ với `backdrop_read`); thêm
+   bây giờ là tham số chết. Lề của chuỗi vẫn tính được khi `base` rỗng (cần cho `SKD_fx`, 3.4).
+2. **Bóng ngoài của hình là bước mang hình bóng đã mã hoá.** Hàng "Bóng ngoài của `RectPrimitive`" của QĐ-12
+   (`R ∪ ((R + d) ⊕ e)`, `e = s + reach` phân số) không cho được quad **từng bit** như hôm nay nếu tính lại từ `R`
+   (I-B1, test `box_shadow_bounds_unchanged`): quad cũ là `T ⊕ (⌈3σ⌉ + 1)` tính bằng `f32` trên hình bóng `T` mà
+   `plan_shadow` đã tính chính xác trên lưới `2^-32` px. Nên `EffectStep::BoxShadowOuter { shadow: T, sigma_px }` mang
+   `T` (nguồn duy nhất của hình bóng vẫn là `plan_shadow`), bước áp `R ∪ px(T ⊕ (⌈3σ⌉ + 1))`; `+1` là vòng khử răng
+   cưa của quad như trước. Lề của bước đó không nguyên nên không vào `EffectBounds::insets` (chỉ gồm `Blur`,
+   `DropShadow`, bóng trong); quad ở `EffectBounds::outer`, vùng ở `paint`. Damage của hình có bóng giữ phép cắt clip
+   **từng quad** rồi hợp (`ShapeBounds::paint`, tên mới của `EffectBounds` cũ), vì hợp hộp bao rồi mới cắt clip cho
+   biên khác khi một quad nằm ngoài clip.
+3. **Bước `Blur`/`DropShadow` nhận tham số dp đã kẹp và `scale`** (chưa có `Effect`, bl3): `Blur { sigma }`,
+   `DropShadow { offset, sigma }`; màu không vào biên (lọc alpha `<= 0` khỏi `E*` ở bl4). `offset_px` (3.1: kẹp
+   `±2^14` px) tính tích trong `f64`, kẹp, rồi đổi `f32` một lần: biên và bước vẽ (bl6) phải dùng **cùng** giá trị
+   `f32` này, vì `⌈r ∓ dx⌉` tính trên tích chính xác có thể nhỏ hơn 1 so với trên `dx` đã làm tròn `f32` mà GPU dùng.
+4. **`blur_ref_kernel_independent_matches_plan`** (hàng `bl1`, "chạy ở `bl2`") chưa chạy: `graphics/blur_ref.rs` chưa
+   có (bl1 chưa merge). Test đó thuộc PR merge sau trong hai PR `bl1`, `bl2`. Thay thế tạm trong `bl2`:
+   `blur_kernel_weights_sum_symmetric` so tỉ số `w_j / w_0` với `exp(−j²/(2σ'²))` tính độc lập và phương sai nhân.
+5. **A.1 (3) bằng PRNG Rust.** `dropshadow_insets_cover_footprint` dùng xorshift64* seed cố định (không chép được
+   `random.Random` của Python), scale 1, 2, 4 với tham số chọn để σ px `n/16`, offset px `m/8` chính xác; số tổ hợp khác
+   9.768 của A.1 (test đòi > 15.000 và có ca chặt), 0 vi phạm. Lề còn được so với công thức nguyên độc lập
+   `⌈(8r ∓ m)/8⌉⁺`.
+6. **Trọng số ở σ' rất nhỏ.** Ở bậc ép thô (vd. σ 0,25 px, `d = 8`: σ' = 1/32) `K = ⌈4σ'⌉ = 1` nhưng `w_1 ∝ e^-512`
+   về 0 trong `f32`: đúng công thức (không phải lỗi), nhân thành đồng nhất. Bậc đó chỉ tới khi H-B hạ σ nhỏ xuống
+   `d = 8` (C-B6, N-6).
+7. **N-B4 (chi phí CPU của `effect_chain_bounds`)**, hàng `bl2` của 2.3: **chưa đo** ở bl2 (không có bench trong
+   PR); đo trong khung ở `bl5`.
+
+**A/B (I-B1).** Bước đổi đường vẽ (quad bóng trong `add_shadowed_rect`, biên trong `content_bounds`): (1)
+`box_shadow_bounds_unchanged` (CPU, mọi job): 20.000 ca ngẫu nhiên, quad hình và quad bóng bằng **từng bit** công thức
+trước bl2 (chép nguyên văn từ `gpu/shadow.rs` ở `2518887`), cùng `paint(clip)` ở ba clip. (2) `rt1_ab` hai cây trên
+home1 (gốc: commit nền `2518887` của chính PR, 5.1 (5), 6.3): KẾT_QUẢ_AB.
+
+**Đột biến (home1, `.mut-bl2/run.py` ngoài repo: thay chuỗi, chạy `cargo test -p macon-engine --lib --
+gpu::blur_plan gpu::effect_bounds gpu::shadow::tests`, khôi phục).** PB của 6.5 mà bl2 chạm: PB-1, PB-6, PB-7, PB-8;
+X14 (d) (chỉ bước cuối, bỏ dịch, quên spread); cộng đột biến riêng của mã bl2.
+
+BẢNG_ĐỘT_BIẾN
+
+**Lệnh và kết quả (home1).** KẾT_QUẢ_GATE
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
