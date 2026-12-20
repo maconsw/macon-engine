@@ -302,7 +302,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/layer_decide.rs`: Quyết định cho mỗi lớp lúc vẽ (WP-LAYER 3.4, bảng D-L): kiểu kết quả của lượt biên ([`ContentBounds`], tính ở `gpu/layer_bounds.rs`), mực sau dựng ([`Ink`]), dữ kiện của một lớp ([`LayerFacts`]) và hàm thuần [`decide`].
     - `src/gpu/layer_decide/tests.rs` (test-only): (test đơn vị)
     - `src/gpu/layer_plan_tests.rs` (test-only): Test CPU của WP-LAYER b3 (6.4 CPU, 3.5, 3.6, 2.3): cây target hậu tố của kế hoạch khung so với một mô hình độc lập, lượt biên so với mực của từng lá, và số đo lượt biên trên S20.
-  - Hiệu ứng (WP-BLUR, thuần CPU, chưa nối vào bộ vẽ):
+  - Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp):
     - `src/gpu/blur_plan.rs`: Hằng và hàm thuần của làm mờ trên lớp (WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.3; ADR 0019 QĐ-6, QĐ-8, QĐ-12): σ ở pixel vật lý, bậc hạ mẫu `d_σ`, bán kính nhân `K`, trọng số Gaussian, tầm theo bậc và `reach`. Nguồn duy nhất của các số này cho biên (`gpu/effect_bounds.rs`), kế hoạch khung và shader của các bước sau.
     - `src/gpu/blur_plan/footprint.rs` (test-only): Mô hình vết lấy mẫu một trục của cài đặt làm mờ (chỉ test; bản Rust của `footprint`/`extents` ở phụ lục A.1 của `changes/WP-BLUR.md`), số học hữu tỉ chính xác trên số nguyên, viết từ văn bản kế hoạch, không gọi hàm nào của `blur_plan`.
     - `src/gpu/blur_plan/tests.rs` (test-only): (test đơn vị)

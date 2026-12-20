@@ -1948,7 +1948,7 @@
             "src/gpu/effect_bounds.rs",
             "src/gpu/effect_bounds/tests.rs"
           ],
-          "title": "Hiệu ứng (WP-BLUR, thuần CPU, chưa nối vào bộ vẽ)"
+          "title": "Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)"
         },
         {
           "files": [
