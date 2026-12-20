@@ -1212,7 +1212,9 @@ Cổng:
   X5 cập nhật theo quyết định này (PR tài liệu riêng, mục 0).
 - **`ε_q` hiệu chuẩn (b0) khác 0,4** ⇒ trước b1: đặt `EPS_Q`, chạy lại A.1, A.4, A.5, A.9 và A.10 (2), (3) với số đo, cập
   nhật số trong 6.1, 6.2, C-L10; G-L3 trượt ở số đo thì đổi cảnh golden (như đổi opacity của `layer_nested_1x`, 6.2) trước
-  b1. A.6 và A.10 (1), (1b) là mô hình lịch sử: giữ `EPS = 0,4`, thêm một dòng như (1c) với số đo.
+  b1. A.6 và A.10 (1), (1b) là mô hình lịch sử: giữ `EPS = 0,4`, thêm một dòng như (1c) với số đo. b1 đã làm trước b0
+  với `EPS_Q = 0,4` (mục 10): thủ tục này chạy khi b0 có số, trước mọi test GPU dùng G-L1 hay G-L2; golden đổi thì PM
+  duyệt lại ảnh.
 
 ### 6.2 Golden mới (PM duyệt từng ảnh; không chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt)
 
@@ -1589,6 +1591,7 @@ khoản chưa có issue được nêu để PM tạo issue (bản này không t�
   thân kế hoạch; thêm 5.1 (điều kiện bắt đầu implementation), 5.2 (giao việc), 8.4 (nợ kỹ thuật sau V1); bảng cuối tệp.
   Chỉ tài liệu.
 - 2026-12-20: b2 (nhánh `feat/wp-layer-b2`), ghi chú thực thi bên dưới.
+- 2026-12-20: b1 (nhánh `feat/wp-layer-b1`), ghi chú thực thi bên dưới.
 
 **Ghi chú thực thi b2 (quyết định PM 2026-12-20, thực thi, không đổi phạm vi).** `Primitive` là enum công khai nên biến thể
 `Primitive::Layer(LayerPrimitive)` làm lộ kiểu; kế hoạch ghi `pub(crate)` cho kiểu lớp mà không nói điểm này. Cách làm:
@@ -1605,6 +1608,13 @@ chỉ test `Gpu::layers_not_drawn` (b4 thay bằng bộ đếm 3.13); mô hình 
 `RectPrimitive` 88, `TextPrimitive` 112, `ViewportPrimitive` 40, `ClipGroup` 32, `SegmentPrimitive` 24, `PathPrimitive` 56,
 `LayerPrimitive` 88 (gồm trường dự trữ `effects` 16 B). `Primitive` bằng biến thể lớn nhất (`Text`), `Layer` nhỏ hơn, nên
 (suy ra) thêm `Layer` không làm tăng cỡ; số trước của b0 chưa đo, PM xác nhận bằng cùng test trên `main` nếu cần.
+
+**Ghi chú thực thi b1.** (1) Giả thiết sai của 6.1 đã sửa: bản trước cho rằng đầu mút của mọi tập đầu vào là đủ; quét
+dày bác điều đó với đoạn `M ± ε_M` khi lớp có mặt nạ ghép vào target của lớp khác (phản ví dụ G 175 so với 176, 6.1).
+`graphics/layer_ref.rs` xét `M` liên tục, lấy bao theo từng kênh; mọi số của kế hoạch và golden không đổi. Đột biến tạm
+"chỉ lấy đầu mút `M`" bị `interval_endpoints_match_dense_sweep` bắt. (2) `EPS_Q` tạm bằng `EPS_Q_HIST = 0,4`, **chờ
+b0**; khi b0 có số: đặt `EPS_Q`, chạy lại thủ tục cuối 6.1. (3) Golden: năm PNG `tests/golden/cpu/layer_*.png`, tổng
+5.036 B (thư mục 89.036 B, dưới trần 102.400 B), PM đã duyệt ảnh; PNG lưu alpha thẳng (6.2), b4 so theo quy ước đó.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
