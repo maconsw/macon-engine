@@ -1782,7 +1782,7 @@ dòng thay `parse.py` tại chỗ (bản của commit cha `0ea3fff`, hay một �
 
 | Mã của | `test_parse.py` | `test_property.py` (scale 0,3) |
 |---|---|---|
-| `521cd10` (đối chứng) | 249 OK | 8 OK |
+| `521cd10` (đối chứng) | 243 OK | 8 OK |
 | `0ea3fff` (parser fix6) | 24 FAIL, 124 ERROR: kit khác mã 0 và có `VERDICT=` (8); bộ đếm không liền qua khoảng được nhận (10); cây gauge (4); lượt thật và log ghép thật (124 ERROR + 2 FAIL, parser cha không nhận đối số `spinners`) | `SameRunTest` 2 FAIL (8 + 8 vi phạm: ghép đứng một mình) |
 | M1: bỏ [snap.gap] | 29 FAIL: log ghép thật "liền mạch" (23), trần 10 s (4), log ghép giả (2) | `SameRunTest` 2 FAIL (8 + 8 vi phạm) |
 | M2: định danh chỉ khoá uptime | 2 FAIL: "chỉ cpu khác ở mọi ảnh chụp" (ABBA, path) | OK |
@@ -1814,6 +1814,17 @@ vì bộ sinh của lớp thuộc tính không tạo tiến trình bận.
 - Máy ngủ (suspend) trong khoảng giữa hai vòng làm uptime tăng mà tick không tăng ⇒ [snap.span] từ chối. Đây là phía an
   toàn: lượt đó vốn không dùng được.
 - Thân chính của `run.sh` (dựng, đo) vẫn chưa chạy đầu-cuối; job này không đo.
+
+### Cổng cuối
+
+home1 (`pathb9f7-gate1`, mã như `cc7c87d`, Python 3.10.12), `REMOTE_EXIT=0`, `GATE_ALL_OK`. Lệnh: unittest kit (scale
+mặc định), unittest `tools`, `check_boundaries.py`, `generate_codemap.py --check`, `cargo fmt --check`,
+`clippy --all-targets -D warnings`, `cargo doc -D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace -- --skip
+offscreen_`.
+
+- unittest kit: 251 OK (243 `test_parse.py`, 8 `test_property.py`), 347 s. unittest `tools`: 282 OK.
+- `cargo test`: 37 dòng `test result: ok`, 1556 qua, 0 hỏng, 30 bỏ qua theo `#[ignore]` có sẵn, 36 lọc bởi
+  `--skip offscreen_`; không dòng `FAILED`, `panicked` hay `error`.
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
