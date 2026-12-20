@@ -2,6 +2,44 @@
   "crate": "macon-engine",
   "doc": "Macon Engine: nền tảng runtime và đồ họa dùng chung.",
   "missing_docs": [],
+  "module_groups": [
+    {
+      "modules": [
+        "runtime",
+        "platform",
+        "headless",
+        "time"
+      ],
+      "title": "Ứng dụng, vòng lặp và nền tảng"
+    },
+    {
+      "modules": [
+        "display_list",
+        "geometry",
+        "graphics",
+        "text",
+        "text_index"
+      ],
+      "title": "Mô tả cảnh (dữ liệu thuần, theo dp)"
+    },
+    {
+      "modules": [
+        "gpu",
+        "offscreen",
+        "damage"
+      ],
+      "title": "Vẽ (GPU, offscreen, damage phía CPU)"
+    },
+    {
+      "modules": [
+        "resource",
+        "memory",
+        "profile",
+        "error"
+      ],
+      "title": "Tài nguyên, bộ nhớ và chẩn đoán"
+    }
+  ],
   "modules": [
     {
       "api": [
@@ -139,35 +177,42 @@
         "geometry"
       ],
       "doc": "Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1, E-D2): biên pixel của quad đã phát, bản ghi khung trước, diff theo segment, các điều kiện rơi về toàn khung và gộp vùng ([`merge`]).",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1, E-D2): biên pixel của quad đã phát, bản ghi khung trước, diff theo segment, các điều kiện rơi về toàn khung và gộp vùng ([`merge`]).",
+          "doc_items": [],
           "path": "src/damage.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Gộp vùng damage (ADR 0017 QĐ-8 \"Gộp vùng\"; WP E-D2): biến danh sách hình chữ nhật hỏng (pixel vật lý, đã là cũ ∪ mới) thành nhiều nhất K hình. Chỉ phía CPU, không đổi cách vẽ.",
+          "doc_items": [],
           "path": "src/damage/merge.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của gộp vùng: bảng ví dụ cố định, mô hình tham chiếu ngẫu nhiên độc lập (bitmap trên lưới nhỏ), đột biến, khối lượng việc tất định (đếm số lần tính khoá) và bench (`merge_bench`, `#[ignore]`).",
+          "doc_items": [],
           "path": "src/damage/merge/tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Cảnh ngẫu nhiên có thể đột biến cho test damage (chỉ test): PRNG tự viết (splitmix64, hạt cố định), cây lệnh gồm hình, chữ, viewport, nhóm clip và segment lồng; mỗi segment giữ `Arc<DisplayList>` của lần dựng trước cho tới khi nhánh của nó bị sửa, nên khung sau dùng lại đúng con trỏ như lớp UI có cache (U-P1). Dùng chung cho mô hình CPU (`gpu/damage_tests.rs`) và test GPU (`offscreen.rs`).",
+          "doc_items": [],
           "path": "src/damage/model.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test thuần của `damage`: biên quad, diện tích hợp, dãy con tăng dài nhất, so phần rời, thứ tự ưu tiên và các điều kiện toàn khung mà chỉ bộ vẽ báo được (atlas, primitive bị bỏ). Bảng QĐ-8 với biên thật và mô hình ngẫu nhiên nằm ở `gpu/damage_tests.rs`.",
+          "doc_items": [],
           "path": "src/damage/tests.rs"
         }
       ],
@@ -435,23 +480,28 @@
         "text"
       ],
       "doc": "Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).",
+          "doc_items": [],
           "path": "src/display_list.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Lớp (`Primitive::Layer`, WP-LAYER, ADR 0019 QĐ-3): một nhóm lệnh vẽ vào target tạm rồi ghép một lần với opacity nhóm và hình tuỳ chọn. Bước b2 (`changes/WP-LAYER.md` 3.3) chỉ có mô hình dữ liệu: độ sâu lớp (`MAX_LAYER_DEPTH`, `DisplayList::layer_depth`), số lớp (`DisplayList::layer_count`) và các nhánh `Layer` của display list. Bộ vẽ CHƯA vẽ lớp: lớp bị bỏ qua cả khối (chỉ test đếm, `Gpu::layers_not_drawn`); b4 thay bằng bộ đếm 3.13.",
+          "doc_items": [],
           "path": "src/display_list/layer.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của WP-LAYER b2 (`changes/WP-LAYER.md` 3.3, hàng b2 của mục 5): mô hình dữ liệu của lớp trong display list. ADR 0019 X1 phần opacity; X2 trừ các ca lỗi của `with_effects` (hoãn sang WP-BLUR, Q-L3): độ sâu lớp xuyên `Clip`, `Segment`, `Viewport` (gồm `ViewportPrimitive::content` gán thẳng), độ sâu clip xuyên `Layer`, trần lồng chung có định danh hai đầu, ca stack 10 000 tầng trên luồng 1 MiB, ca vượt trần lớp, mô hình tham chiếu không kẹp mở rộng thêm nút lớp, và các đột biến `DEPTH_MUTATION` của X2; cộng `layer_count` (3.3). Phần \"vẽ\" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ) chờ bộ vẽ có lớp (b4, b6): ở b2 bộ vẽ bỏ qua cả lớp.",
+          "doc_items": [],
           "path": "src/display_list/layer_tests.rs"
         }
       ],
@@ -946,11 +996,14 @@
       ],
       "depends_on": [],
       "doc": "Lỗi của engine. Không để lộ kiểu của `winit` hay `wgpu`.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Lỗi của engine. Không để lộ kiểu của `winit` hay `wgpu`.",
+          "doc_items": [],
           "path": "src/error.rs"
         }
       ],
@@ -1126,11 +1179,14 @@
       ],
       "depends_on": [],
       "doc": "Kiểu hình học theo đơn vị logic (dp).",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Kiểu hình học theo đơn vị logic (dp).",
+          "doc_items": [],
           "path": "src/geometry.rs"
         }
       ],
@@ -1766,317 +1822,544 @@
         "time"
       ],
       "doc": "Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:",
+      "doc_items": [
+        "`context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.",
+        "`surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung; `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.",
+        "`pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).",
+        "`paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).",
+        "`shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).",
+        "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU, chưa nối vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`.",
+        "`text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).",
+        "`textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.",
+        "`retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`), texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ (thả `R` trước khi tạo tài nguyên hay bỏ primitive).",
+        "`plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K13) và pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.",
+        "`samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp attachment lỗi.",
+        "`layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.",
+        "`lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).",
+        "`limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.",
+        "`msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.",
+        "`damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.",
+        "`format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo định dạng thật.",
+        "`pipeline_tests` (chỉ test, WP-MSAA b2): bảng pipeline theo số mẫu (`PerSamples`) và số pipeline bộ vẽ tạo ở cấu hình `Off`.",
+        "`window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung gian và attachment rảnh)."
+      ],
+      "file_groups": [
+        {
+          "files": [
+            "src/gpu/context.rs",
+            "src/gpu/lock.rs",
+            "src/gpu/scope.rs"
+          ],
+          "title": "Ngữ cảnh thiết bị, khoá vòng đời, error scope"
+        },
+        {
+          "files": [
+            "src/gpu/frame.rs",
+            "src/gpu/recovery.rs",
+            "src/gpu/surface.rs",
+            "src/gpu/unpremultiply.rs"
+          ],
+          "title": "Bề mặt cửa sổ và kết quả khung"
+        },
+        {
+          "files": [
+            "src/gpu/batch.rs",
+            "src/gpu/clip.rs",
+            "src/gpu/draw.rs",
+            "src/gpu/instance.rs",
+            "src/gpu/target.rs"
+          ],
+          "title": "Dựng một khung: instance, lượt vẽ, clip, kích thước đích"
+        },
+        {
+          "files": [
+            "src/gpu/plan.rs",
+            "src/gpu/plan/tests.rs"
+          ],
+          "title": "Kế hoạch khung (`FramePlan`)"
+        },
+        {
+          "files": [
+            "src/gpu/pipeline.rs",
+            "src/gpu/pipeline_tests.rs"
+          ],
+          "title": "Pipeline"
+        },
+        {
+          "files": [
+            "src/gpu/paint.rs",
+            "src/gpu/shadow.rs",
+            "src/gpu/shadow/model.rs",
+            "src/gpu/shadow/tests.rs"
+          ],
+          "title": "Gradient và bóng"
+        },
+        {
+          "files": [
+            "src/gpu/path.rs"
+          ],
+          "title": "Path"
+        },
+        {
+          "files": [
+            "src/gpu/text_render.rs"
+          ],
+          "title": "Chữ (atlas glyph)"
+        },
+        {
+          "files": [
+            "src/gpu/format_tests.rs",
+            "src/gpu/msaa_probe_tests.rs",
+            "src/gpu/samples.rs",
+            "src/gpu/samples/tests.rs",
+            "src/gpu/targets.rs",
+            "src/gpu/targets/book.rs",
+            "src/gpu/targets/tests.rs",
+            "src/gpu/window_msaa_tests.rs",
+            "tests/common/scissor_probe.rs"
+          ],
+          "title": "Pool target và MSAA"
+        },
+        {
+          "files": [
+            "src/gpu/admit.rs",
+            "src/gpu/admit/attachment_tests.rs",
+            "src/gpu/admit/tests.rs",
+            "src/gpu/retained.rs",
+            "src/gpu/retained/policy.rs",
+            "src/gpu/retained/tests.rs"
+          ],
+          "title": "Render target bền vững `R` và phép nhận chỗ"
+        },
+        {
+          "files": [
+            "src/gpu/layer_bounds.rs",
+            "src/gpu/layer_decide.rs",
+            "src/gpu/layer_decide/tests.rs",
+            "src/gpu/layer_plan_tests.rs"
+          ],
+          "title": "Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)"
+        },
+        {
+          "files": [
+            "src/gpu/blur_plan.rs",
+            "src/gpu/blur_plan/footprint.rs",
+            "src/gpu/blur_plan/tests.rs",
+            "src/gpu/effect_bounds.rs",
+            "src/gpu/effect_bounds/tests.rs"
+          ],
+          "title": "Hiệu ứng (WP-BLUR, thuần CPU, chưa nối vào bộ vẽ)"
+        },
+        {
+          "files": [
+            "src/gpu/textures.rs"
+          ],
+          "title": "Texture của ứng dụng"
+        },
+        {
+          "files": [
+            "src/gpu/frame_timer.rs",
+            "src/gpu/timer.rs"
+          ],
+          "title": "Đo thời gian GPU"
+        },
+        {
+          "files": [
+            "src/gpu/damage_tests.rs",
+            "src/gpu/limits_probe.rs"
+          ],
+          "title": "Mô hình và phép đo chỉ cho test"
+        }
+      ],
       "files": [
         {
           "class": "test-only",
           "declared": true,
           "doc": "Phép dò adapter bằng wgpu thuần cho WP-MSAA (b0, `changes/WP-MSAA.md` 3.9): vẽ vài cảnh nhỏ ở 1 và 4 mẫu, đọc ảnh đã resolve về và phân loại scissor 4 mẫu thành `Clean` (sạch), `KnownLeak` (lọt đúng một hàng trên và một cột trái, như llvmpipe ở mục 2.4) hoặc `Other` (mọi sai khác còn lại).",
+          "doc_items": [],
           "path": "tests/common/scissor_probe.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Phép nhận chỗ duy nhất của bộ vẽ (bất biến \"thả `R` trước\" của E-D3; Codex ed3a-r1 #1, #2).",
+          "doc_items": [],
           "path": "src/gpu/admit.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test CPU của ô rảnh trong phép nhận chỗ (WP-MSAA b4, `changes/WP-MSAA.md` 3.5): attachment nhiều mẫu rảnh của khung trước, rồi ô rảnh khác, bị thả trước `R`, chỉ khi thiếu chỗ GPU, và chỗ được tính lại trước khi bỏ bước hay cắt chữ.",
+          "doc_items": [],
           "path": "src/gpu/admit/attachment_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test CPU của phép nhận chỗ (`gpu/admit.rs`, Codex ed3a-r1 #1, #2): ca viết tay; mô hình ngẫu nhiên (khung ngẫu nhiên, ngân sách ngẫu nhiên, 3.000 seed cố định) với oracle độc lập viết thẳng từ bất biến, kiểm sau MỖI bước: bước bị bỏ chỉ khi không vừa kể cả khi thả `R`; tổng GPU không vượt trần khi `R` còn; `R` bị thả TRƯỚC bước tạo/bỏ mà thả giúp được hay `R` góp vào phần thiếu; mỗi đột biến phải làm mô hình đỏ.",
+          "doc_items": [],
           "path": "src/gpu/admit/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer không vượt giới hạn của device.",
+          "doc_items": [],
           "path": "src/gpu/batch.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Hằng và hàm thuần của làm mờ trên lớp (WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.3; ADR 0019 QĐ-6, QĐ-8, QĐ-12): σ ở pixel vật lý, bậc hạ mẫu `d_σ`, bán kính nhân `K`, trọng số Gaussian, tầm theo bậc và `reach`. Nguồn duy nhất của các số này cho biên (`gpu/effect_bounds.rs`), kế hoạch khung và shader của các bước sau.",
+          "doc_items": [],
           "path": "src/gpu/blur_plan.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Mô hình vết lấy mẫu một trục của cài đặt làm mờ (chỉ test; bản Rust của `footprint`/`extents` ở phụ lục A.1 của `changes/WP-BLUR.md`), số học hữu tỉ chính xác trên số nguyên, viết từ văn bản kế hoạch, không gọi hàm nào của `blur_plan`.",
+          "doc_items": [],
           "path": "src/gpu/blur_plan/footprint.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của các hàm thuần làm mờ (WP-BLUR bl2, mục 5 hàng bl2): nhân cắt `⌈4σ'⌉`, trọng số, bảng `reach` của 3.3 và tầm theo bậc so với mô hình vết vét cạn (phụ lục A.1 (1), (2)). Kỳ vọng viết bằng số hoặc tính bằng số nguyên độc lập, không qua hàm đang kiểm.",
+          "doc_items": [],
           "path": "src/gpu/blur_plan/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Vùng clip theo pixel vật lý cho scissor (E5.1).",
+          "doc_items": [],
           "path": "src/gpu/clip.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool target, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.",
+          "doc_items": [],
           "path": "src/gpu/context.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Mô hình CPU tham chiếu của damage (chỉ test; ADR 0017 QĐ-8, WP E-D1).",
+          "doc_items": [],
           "path": "src/gpu/damage_tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Vẽ một khung: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, dựng và kiểm kế hoạch khung (`FramePlan`, WP-RT1), ghi buffer và encode mọi pass vào một encoder, submit một lần. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.",
+          "doc_items": [],
           "path": "src/gpu/draw.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Biên cộng dồn của chuỗi hiệu ứng (ADR 0019 QĐ-12; WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.4): hàm DUY NHẤT [`effect_chain_bounds`] tính lề của mọi bước hiệu ứng, gồm bóng của `RectPrimitive` (quad bóng, culling, damage) và bộ lọc nội dung của lớp (`Blur`, `DropShadow`; lớp dùng từ bl4). Không chỗ nào khác được tự cộng `3σ`, `reach` hay `offset`.",
+          "doc_items": [],
           "path": "src/gpu/effect_bounds.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của biên cộng dồn (WP-BLUR bl2; ADR 0019 X14 (a), (c)): ca tay, thứ tự, lề `DropShadow` phủ vết thật ở mọi bậc (A.1 (3)), và A/B quad bóng của hình so với công thức trước bl2 (chép nguyên văn từ `gpu/shadow.rs` ở `2518887`).",
+          "doc_items": [],
           "path": "src/gpu/effect_bounds/tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test GPU của byte theo định dạng thật (WP-MSAA b1, mục 7.1): bộ vẽ dựng thẳng bằng `Gpu::new` với đích `Rgba16Float` (8 byte mỗi pixel). Đích offscreen công khai luôn `Rgba8UnormSrgb` và chưa có máy nào cho surface 8 B/px (mục 9.3), nên đây là chỗ duy nhất kiểm trần cứng với đích rộng.",
+          "doc_items": [],
           "path": "src/gpu/format_tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.",
+          "doc_items": [],
           "path": "src/gpu/frame.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở mức `ProfileLevel::GpuTimings`.",
+          "doc_items": [],
           "path": "src/gpu/frame_timer.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.",
+          "doc_items": [],
           "path": "src/gpu/instance.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Lượt biên của lớp (WP-LAYER 3.6, C-L9): biên nội dung bảo thủ của một display list, tính trên CPU trước khi dựng instance hay cấp target, cùng hộp pixel và lớp của hình lớp. Kết quả là [`ContentBounds`] của bảng D-L (`gpu/layer_decide.rs`): `E_p` (biên đã chứng minh), `E_t` (ước lượng chữ) và cờ có chữ.",
+          "doc_items": [],
           "path": "src/gpu/layer_bounds.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Quyết định cho mỗi lớp lúc vẽ (WP-LAYER 3.4, bảng D-L): kiểu kết quả của lượt biên ([`ContentBounds`], tính ở `gpu/layer_bounds.rs`), mực sau dựng ([`Ink`]), dữ kiện của một lớp ([`LayerFacts`]) và hàm thuần [`decide`].",
+          "doc_items": [],
           "path": "src/gpu/layer_decide.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của bảng D-L (WP-LAYER 3.4, b3): bản Rust của mô hình A.7. Phần 1 vét cạn 9.216 tổ hợp thô của 12 đầu vào trừu tượng: mỗi tổ hợp khớp **đúng một** dòng của `ROWS`, và dòng đó cho cùng kết cục, số lần dựng và cỡ target với một cài đặt thủ tục viết riêng trong test (theo trình tự 3.6, không gọi hàm nào của module). Phần 2 sinh 100.000 ca hình học ngẫu nhiên (hộp nguyên trên lưới 16 × 16, như A.7), chạy `decide` qua đủ các giai đoạn như bộ vẽ sẽ gọi, và so với cài đặt thủ tục thứ hai đi thẳng trên hình học (phép giao, hợp, chứa của riêng test).",
+          "doc_items": [],
           "path": "src/gpu/layer_decide/tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test CPU của WP-LAYER b3 (6.4 CPU, 3.5, 3.6, 2.3): cây target hậu tố của kế hoạch khung so với một mô hình độc lập, lượt biên so với mực của từng lá, và số đo lượt biên trên S20.",
+          "doc_items": [],
           "path": "src/gpu/layer_plan_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "ĐO-WEBGPU (ADR 0019 mục 8.1, chỉ test): nhu cầu storage buffer của gradient (WP-GRAD) có nằm trong `Limits::default()` của wgpu không, và giới hạn thật của adapter phần mềm.",
+          "doc_items": [],
           "path": "src/gpu/limits_probe.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Khóa toàn cục tuần tự hoá vòng đời GPU (tạo/dùng/huỷ device) trong một tiến trình.",
+          "doc_items": [],
           "path": "src/gpu/lock.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:",
+          "doc_items": [
+            "`context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.",
+            "`surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung; `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.",
+            "`pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).",
+            "`paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).",
+            "`shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).",
+            "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU, chưa nối vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`.",
+            "`text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).",
+            "`textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.",
+            "`retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`), texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ (thả `R` trước khi tạo tài nguyên hay bỏ primitive).",
+            "`plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K13) và pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.",
+            "`samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp attachment lỗi.",
+            "`layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.",
+            "`lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).",
+            "`limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.",
+            "`msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.",
+            "`damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.",
+            "`format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo định dạng thật.",
+            "`pipeline_tests` (chỉ test, WP-MSAA b2): bảng pipeline theo số mẫu (`PerSamples`) và số pipeline bộ vẽ tạo ở cấu hình `Off`.",
+            "`window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung gian và attachment rảnh)."
+          ],
           "path": "src/gpu/mod.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "WP-MSAA b0 (chỉ test; `changes/WP-MSAA.md` 3.9, mục 5): dò khả năng 4 mẫu của adapter bằng wgpu thuần, không gọi và không đổi mã sản phẩm. Mỗi phép dò chạy trên từng adapter mà bộ vẽ offscreen có thể chọn (cùng yêu cầu như `OffscreenRenderer::new`: `force_fallback_adapter` bật và tắt, bỏ trùng theo tên và backend) và in một dòng ổn định `MEASURED msaa-<phép dò> adapter=\"...\" backend=...`, ghi thẳng vào stderr nên đọc được trong log CI cả khi không có `--nocapture` (lavapipe ở job `gpu-linux`, WARP ở job `check` Windows):",
+          "doc_items": [
+            "`msaa-format`: cờ khả năng của các định dạng; `Rgba8UnormSrgb` (đích offscreen, `offscreen.rs` `FORMAT`) và `Bgra8UnormSrgb` (định dạng sRGB thường gặp của surface) phải có `MULTISAMPLE_X4` và `MULTISAMPLE_RESOLVE` (WebGPU Core bảo đảm, 3.1); định dạng khác chỉ in.",
+            "`msaa-positions`: vị trí từng mẫu (đơn vị 1/16 pixel), so với bảng chuẩn (6, 2), (14, 6), (2, 10), (10, 14) (`graphics::golden_cpu::STANDARD_POSITIONS`). Lệch bảng chuẩn là phát hiện, chỉ in; mẫu không định vị được (ngoài pixel, không đơn điệu) là phép dò hỏng.",
+            "`msaa-resolve`: phủ 1/4..4/4 mẫu màu trắng trên nền đen; sRGB phải ra mức của tham chiếu CPU (`golden_cpu::resolve_levels`, trung bình tuyến tính: 137/188/225/255) ± 1, `Unorm` 64/128/191/255 ± 1.",
+            "`msaa-scissor`: phép dò ở `tests/common/scissor_probe.rs` (nạp bằng `#[path]`). `Clean` ⇒ in `PASS`; `KnownLeak` ⇒ in một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak` kèm bốn bằng chứng của 3.9, test vẫn xanh; `Other` ⇒ đỏ.",
+            "`msaa-edges` (b8, 6.3): nửa mặt phẳng và tam giác ngẫu nhiên (hạt giống cố định) vẽ ở 4 mẫu, so từng pixel với tham chiếu CPU của cạnh (`golden_cpu::edge_image`), dung sai 1/255. Adapter có vị trí mẫu khác bảng chuẩn thì đỏ: tham chiếu không áp được ở đó (b0 đo: llvmpipe LLVM 15 và 22, WARP đều đúng bảng)."
+          ],
           "path": "src/gpu/msaa_probe_tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Buffer paint của gradient (WP-GRAD): mã hoá gradient của hình chữ nhật thành mảng `u32` mà fragment shader `paint_rect.wgsl` đọc (storage buffer chỉ đọc), dedupe trong một lớp, trần stop của khung và lý do lùi.",
+          "doc_items": [],
           "path": "src/gpu/paint.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Bộ vẽ path, phần CPU (WP-PATH b2, nối vào `draw.rs` ở b3): khoá cache, cache lưới qua khung có ghim tập đang dùng, tolerance hiệu lực, cull, ngân sách công tessellation của khung (hoãn path), van redraw tự xin cho path hoãn, ghi đỉnh NDC/chỉ số đã cộng gốc, và liên kết của cache với sổ bộ nhớ (mức áp lực, byte ghi nhận).",
+          "doc_items": [],
           "path": "src/gpu/path.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), bóng giải tích (pipeline riêng), path (lưới tam giác, WP-PATH) và quad có texture (atlas glyph, viewport). Mỗi hàm `create_*_pipeline` nhận số mẫu của đích (WP-MSAA 3.8); chủ của pipeline giữ các biến thể trong một bảng [`PerSamples`].",
+          "doc_items": [],
           "path": "src/gpu/pipeline.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Pipeline vẽ theo số mẫu (WP-MSAA b2, mục 3.8): bảng `PerSamples` tạo mỗi biến thể (1 hoặc 4 mẫu) đúng một lần và chỉ khi được hỏi; bộ vẽ ở cấu hình `Msaa::Off` chỉ tạo biến thể 1 mẫu, mỗi loại một lần. Số pipeline đếm bằng bộ đếm chỉ có ở bản test của `gpu::pipeline` (`created_pipelines`): mỗi lời gọi `create_render_pipeline` của các hàm `create_*_pipeline` cộng một, theo số mẫu. Mỗi hàm `create_*_pipeline` dựng được pipeline dùng trong pass có đúng số mẫu được hỏi (đường vẽ 4 mẫu: `offscreen::msaa_tests`, b3).",
+          "doc_items": [],
           "path": "src/gpu/pipeline_tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode (luật K1–K11 và K13 của WP-MSAA 3.4; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).",
+          "doc_items": [],
           "path": "src/gpu/plan.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của kế hoạch khung: từng luật K1–K11 (WP-RT1 3.3), khoảng sống và đỉnh, kế hoạch P/C theo `R`, và bảng trạng thái một lần thử (4.3).",
+          "doc_items": [],
           "path": "src/gpu/plan/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).",
+          "doc_items": [],
           "path": "src/gpu/recovery.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Render target bền vững `R` của một bộ vẽ (ADR 0017 QĐ-9, QĐ-9.1, QĐ-9.2; ADR 0015 QĐ-9; WP E-D3a).",
+          "doc_items": [],
           "path": "src/gpu/retained.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Máy trạng thái của render target bền vững `R` và bộ chọn đường vẽ (ADR 0017 QĐ-9.1, QĐ-9.2; E-D3).",
+          "doc_items": [],
           "path": "src/gpu/retained/policy.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test CPU của máy trạng thái `R` (`policy`; `changes/E-D3.md` mục 5.1): mỗi ô của bảng trạng thái × sự kiện (mục 4.1) và mỗi nhánh của bộ chọn (mục 4.2) viết tay; mô hình tham chiếu ngẫu nhiên độc lập (≥ 3.000 chuỗi seed cố định) so sau MỖI bước; mỗi đột biến phải làm mô hình đỏ.",
+          "doc_items": [],
           "path": "src/gpu/retained/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Chọn số mẫu của khung theo ngân sách (WP-MSAA b4, `changes/WP-MSAA.md` 3.5): phần thuần CPU, không `wgpu`, chỉ đọc sổ của pool và [`Accounting`]. Hành động theo kết quả (thả ô, thả `R`, cấp attachment, đếm hạ mẫu) ở `draw.rs` (`Gpu::grant_attachments`).",
+          "doc_items": [],
           "path": "src/gpu/samples.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test CPU của `choose_samples` (WP-MSAA b4, `changes/WP-MSAA.md` 3.5, I-11): mô hình tham chiếu cộng bằng `u128`, vét cạn trần quanh mọi ngưỡng trên mọi tổ hợp ô rảnh, ô bị pin, `R`, cỡ trùng, `reserved_gpu`, `pending_instance`; tràn số ở từng số hạng; thời gian chờ sau khi cấp attachment lỗi.",
+          "doc_items": [],
           "path": "src/gpu/samples/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Error scope đồng bộ quanh MỘT khung: gom lỗi hết bộ nhớ và lỗi validation của mọi lệnh GPU chạy trong closure (cấu hình lại bề mặt, lấy texture, cấp phát, vẽ), để báo đúng khung thay vì chỉ in ra stderr.",
+          "doc_items": [],
           "path": "src/gpu/scope.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Bóng giải tích của hình chữ nhật (WP-SHADOW; ADR 0019 QĐ-2, mục 4.2): quy bóng về pixel vật lý của lớp, điều kiện bỏ và mã hoá instance cho `shadow.wgsl`. Biên (quad bóng `⌈3σ⌉ + 1` px, culling, damage) tính ở hàm chung `effect_chain_bounds` của `gpu/effect_bounds.rs` (ADR 0019 QĐ-12; chuyển sang ở WP-BLUR bl2).",
+          "doc_items": [],
           "path": "src/gpu/shadow.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Mô hình CPU của `fs_shadow` (chỉ test): cùng thuật toán, cùng phép và cùng thứ tự với `shadow.wgsl`, viết một lần, chạy bằng `f32` (mô hình của shader, đọc đúng instance do bộ mã hoá sinh, `n = SEGMENTS`) và bằng `f64` (mô hình của thuật toán, số đoạn `n` là tham số; `n` rất lớn thì gần tích phân đúng).",
+          "doc_items": [],
           "path": "src/gpu/shadow/model.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test CPU của bóng (chạy ở mọi job CI, không cần GPU): điều kiện bỏ, mã hoá instance theo byte, biên (`rect_shadow_bounds`, tức `effect_chain_bounds` của `gpu/effect_bounds.rs`), chọn số đoạn cầu phương `SEGMENTS` bằng đo so với tham chiếu CPU (`graphics::shadow_ref`), kiểm chéo mô hình `f64` (`n = 4.096`) với tham chiếu, và mô hình `f32` của shader (đọc đúng byte instance) so với mô hình `f64` trên ca ngẫu nhiên.",
+          "doc_items": [],
           "path": "src/gpu/shadow/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.",
+          "doc_items": [],
           "path": "src/gpu/surface.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kích thước đích vẽ theo pixel vật lý: đổi từ dp (một lần), kiểm giới hạn texture, đặt viewport.",
+          "doc_items": [],
           "path": "src/gpu/target.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Pool target của bộ vẽ (ADR 0015 QĐ-7, WP-RT1 3.2): `TargetPool` giữ texture, view và bind group của từng ô cùng pipeline ghép viewport; sổ thuần CPU (`book`) quyết ô nào được cấp, giữ hay thả. Thay `ViewportPool` (RT1-b bước b2). Từ bước b4, render target bền vững `R` cũng là một ô của pool: ô bền `TargetOwner::Scene` (3.9), do `Retained` quyết sống chết; pool giữ texture của nó và đếm byte của nó đúng một lần (B-1).",
+          "doc_items": [],
           "path": "src/gpu/targets.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Sổ của pool target (WP-RT1 3.2, bảng trạng thái 4.2): phần thuần CPU của `TargetPool`.",
+          "doc_items": [],
           "path": "src/gpu/targets/book.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của sổ pool target: mỗi dòng của bảng trạng thái 4.2 (WP-RT1) một test, bất biến P-1…P-11 trên ca cố định, và cài đặt `Quota` cho `CacheLink`.",
+          "doc_items": [],
           "path": "src/gpu/targets/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).",
+          "doc_items": [],
           "path": "src/gpu/text_render.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kho texture thật của một bộ vẽ (ADR 0013, ADR 0015 QĐ-3..QĐ-5): phần GPU (`wgpu::Texture`) của kho thuần CPU `graphics::texture::Textures`, byte qua sổ `ResourceLedger` của chính kho.",
+          "doc_items": [],
           "path": "src/gpu/textures.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Đo thời gian GPU của các render pass bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lần `render` chờ GPU xong để đọc số (offscreen vốn chờ lúc đọc ảnh về); đừng bật trong ứng dụng thật.",
+          "doc_items": [],
           "path": "src/gpu/timer.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, \"Surface — alpha mode\"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.",
+          "doc_items": [],
           "path": "src/gpu/unpremultiply.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Đường cửa sổ ở `Msaa::X4` (WP-MSAA b7), kiểm không cần cửa sổ thật: home1 và CI không có màn hình, nên mọi test ở đây gọi đúng các hàm mà `Renderer` gọi, trên adapter phần mềm và texture đại diện cho bề mặt.",
+          "doc_items": [],
           "path": "src/gpu/window_msaa_tests.rs"
         }
       ],
@@ -5278,95 +5561,112 @@
         "resource"
       ],
       "doc": "Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`).",
+          "doc_items": [],
           "path": "src/graphics/effect.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU. Ảnh gradient đã là đích của bộ vẽ GPU (`tests/offscreen/paint.rs` dựng lại tám ô bằng `RectPrimitive::with_paint`); ảnh path chờ phần GPU của E5.4. Test này khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).",
+          "doc_items": [],
           "path": "src/graphics/golden_cpu.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Gradient (E5.6): kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU. Vẽ qua display list bằng `RectPrimitive::with_paint` (bộ vẽ GPU, xem tài liệu của `RectPrimitive`).",
+          "doc_items": [],
           "path": "src/graphics/gradient.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.",
+          "doc_items": [],
           "path": "src/graphics/image.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Tham chiếu CPU của lớp (`Primitive::Layer`): ghép nhóm có opacity, lồng, lùi, mặt nạ SDF của hình (WP-LAYER b1, `changes/WP-LAYER.md` 3.7, 3.10, 6.1, 6.2; chỉ test, không thuộc API, không gọi mã vẽ của engine).",
+          "doc_items": [],
           "path": "src/graphics/layer_ref.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của tham chiếu CPU lớp (`super`, WP-LAYER b1, `changes/WP-LAYER.md` mục 5 hàng b1, 6.1, 6.2): ca tính tay của kế hoạch (A.1, A.3, A.4, A.9, A.10) và ADR 0019 X19 (a), ba phản ví dụ lịch sử (`ε_q = EPS_Q_HIST`), tham số `ε_q`, số đo ĐO-L3 (chỉ in), G-L3 trên 34 loại pixel và toàn bộ ảnh golden, X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ, hệ số lùi áp một lần, tập đầu vào so với quét dày (hộp mã: bằng nhau; đoạn `M` ở lần ghi trung gian: khoảng bao chứa quét dày), golden CPU `layer_*` (so từng byte với ảnh đã lưu). Chạy `cargo test -p macon-engine --lib layer_ref -- --nocapture` để thấy số đo.",
+          "doc_items": [],
           "path": "src/graphics/layer_ref/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.",
+          "doc_items": [],
           "path": "src/graphics/mod.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Khử răng cưa nhiều mẫu (MSAA) của bộ vẽ: lựa chọn công khai [`Msaa`]. Chỉ là dữ liệu; cấp attachment và vẽ ở `gpu/`.",
+          "doc_items": [],
           "path": "src/graphics/msaa.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Path 2D, phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`. Bộ vẽ (`gpu/path.rs`) giữ lưới qua khung và vẽ path của `Primitive::Path` (WP-PATH b3).",
+          "doc_items": [],
           "path": "src/graphics/path.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).",
+          "doc_items": [],
           "path": "src/graphics/path_ref.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Tham chiếu CPU cho bóng đổ của hình chữ nhật bo góc (chỉ test, không thuộc API công khai, không đổi hành vi sản phẩm). Tất định, tính bằng `f64`, không cần GPU, không thêm phụ thuộc. Là đích so sánh cho bóng giải tích của bộ vẽ GPU (bóng ngoài/bóng trong của hình chữ nhật bo góc) và cho các test biên của chuỗi hiệu ứng.",
+          "doc_items": [],
           "path": "src/graphics/shadow_ref.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của tham chiếu CPU bóng đổ (`super`): `erf`, bảng sai số của phép số so với lời giải đóng, mô hình ngẫu nhiên viết độc lập từ định nghĩa, tính chất của rect bo góc, σ = 0, hợp đồng lỗi và biên, công cụ so ảnh, đột biến. Chạy `cargo test -p macon-engine --lib shadow_ref -- --nocapture` để thấy bảng sai số.",
+          "doc_items": [],
           "path": "src/graphics/shadow_ref/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Texture của ứng dụng (ADR 0013): các kiểu công khai ([`TextureHandle`], [`TextureStatus`], [`TextureFailure`], [`TextureInfo`]; dùng qua `OffscreenRenderer::create_texture` và các hàm cùng nhóm), và phần thuần CPU của kho: kiểm kích thước, nhân alpha CPU, vòng đời tạo/cập nhật/huỷ với trạng thái và `content_revision` của ADR 0013 QĐ-5 trên `ResourceTable` và `ResourceLedger` (ADR 0015 QĐ-2, QĐ-4, QĐ-13).",
+          "doc_items": [],
           "path": "src/graphics/texture.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Mô hình sở hữu ngẫu nhiên (Codex wp-t1-r4, kiểm chứng độc lập): viết từ các bất biến của ADR 0015 (QĐ-4, QĐ-5) và ADR 0013 (QĐ-5), **không** từ cấu trúc của `ResourceLedger` hay `Textures`.",
+          "doc_items": [],
           "path": "src/graphics/texture/ownership_model.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "V2, V3 (ADR 0013 mục 7), kiểm kích thước, trạng thái/`content_revision` của tạo, cập nhật và huỷ (ADR 0013 QĐ-5), kết quả GPU gắn với từng thao tác và bản ghi damage (ADR 0015 QĐ-13) trên kho thuần CPU (phần GPU giả bằng `Vec<u8>` ghi lại byte đã tải). Tên test của từng ô bảng kiểm kê: `changes/WP-T2.md` mục 1.",
+          "doc_items": [],
           "path": "src/graphics/texture/tests.rs"
         }
       ],
@@ -5980,11 +6280,14 @@
         "time"
       ],
       "doc": "Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.",
+          "doc_items": [],
           "path": "src/headless.rs"
         }
       ],
@@ -6333,17 +6636,21 @@
       ],
       "depends_on": [],
       "doc": "Sổ cái bộ nhớ cache dùng chung (ADR 0017 QĐ-12, QĐ-12.1–12.4): đăng ký cache, đặt trước byte trước khi cấp phát, chia hạn mức theo loại, hồ sơ bộ nhớ và mức áp lực. Dữ liệu thuần, không gọi `wgpu`/`winit`.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Sổ cái bộ nhớ cache dùng chung (ADR 0017 QĐ-12, QĐ-12.1–12.4): đăng ký cache, đặt trước byte trước khi cấp phát, chia hạn mức theo loại, hồ sơ bộ nhớ và mức áp lực. Dữ liệu thuần, không gọi `wgpu`/`winit`.",
+          "doc_items": [],
           "path": "src/memory/mod.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test của sổ cái: vòng đời handle, chia hạn mức, hồ sơ/áp lực, và so với mô hình tham chiếu trên chuỗi thao tác ngẫu nhiên (xorshift tự viết, hạt giống cố định; ADR 0017 QĐ-12.4, QĐ-16.2).",
+          "doc_items": [],
           "path": "src/memory/tests.rs"
         }
       ],
@@ -6658,143 +6965,168 @@
         "time"
       ],
       "doc": "Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).",
+          "doc_items": [],
           "path": "src/offscreen.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Chính sách mục rảnh của pool target trên GPU (WP-RT1 b5, 3.2, 7.2): `N_IDLE = 2`, `T_IDLE = 1 s`, tuổi đo bằng nguồn thời gian của host (`render_attempt` nhận `now`), ở đây là đồng hồ giả. Bảng 2.3 (c) trên GPU phải bằng dòng \"Mô hình\" của kế hoạch (cũng là số của mô hình CPU, `gpu::targets::tests`); T-idle-first: ô rảnh quá `T_IDLE` bị thả ở khung kế dù `idle ≤ N_IDLE`. Sau mỗi khung phần pool giữ ≤ hạn mức (P-1). Mỗi ca in một dòng `MEASURED rt1 b5` cho `changes/WP-RT1.md` mục 11.",
+          "doc_items": [],
           "path": "src/offscreen/idle_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Ngân sách của vẽ 4 mẫu offscreen (WP-MSAA b4, `changes/WP-MSAA.md` 3.5, mục 4): khung xin chỗ cho attachment qua bốn nhánh N1–N4, hạ cả khung xuống 1 mẫu khi thiếu chỗ (đếm một lần mỗi lần thử), attachment rảnh không bao giờ làm bỏ primitive, và tổng byte giữ không vượt trần ở thời điểm nào. Bật 4 mẫu bằng `OffscreenConfig::with_msaa`; ca đổi số mẫu giữa hai khung gọi thẳng `Gpu::set_samples`.",
+          "doc_items": [],
           "path": "src/offscreen/msaa_budget_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Bộ ngẫu nhiên GPU của WP-MSAA b8 (`changes/WP-MSAA.md` 6.3, 6.5): 2.000 ca, hạt giống cố định [`SEED`], mỗi ca vẽ cùng một display list ở `Off` và `X4`. Cảnh: hình (bo góc, viền, alpha), gradient tuyến tính và xuyên tâm, bóng ngoài và trong, chữ, 0–4 viewport (cỡ trùng nhau, trùng cỡ đích, và khác nhau; có chữ và clip bên trong), clip lồng tới ba mức (cả quanh viewport), bốn scale, nền đục và trong suốt, cờ `R`. Ngân sách theo sáu loại: đủ, thiếu vừa, thiếu nhiều, `R` vừa khít và `R` thiếu một byte (hai điều kiện của 6.5, trên cảnh có viewport và ô rảnh của khung trước), và ngẫu nhiên quanh các ngưỡng. Làn `R` lặp lại nguyên khung trước ở nửa số khung: cảnh mới mỗi khung là damage lớn liên tiếp, engine vẽ thẳng và bỏ `R` (`N_LARGE_STREAK`), nên không có ca 6.5 nào nếu không lặp. Cỡ chữ lấy từ một tập nhỏ để atlas glyph không đầy (khung vẽ lại thì `instance_bytes` cộng cả lần vẽ bỏ dở).",
+          "doc_items": [],
           "path": "src/offscreen/msaa_random_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Vẽ 4 mẫu offscreen khi khung có viewport hoặc có `R` (WP-MSAA b5, `changes/WP-MSAA.md` 3.5–3.7, 6.5): attachment theo cỡ dùng chung, đường F resolve vào `R`, `R` và ngân sách, hạn mức lớp (bảng 3.7), đổi số mẫu giữa hai khung, và chuỗi khung ngẫu nhiên. Bật 4 mẫu như `msaa_budget_tests`.",
+          "doc_items": [],
           "path": "src/offscreen/msaa_scene_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Vẽ 4 mẫu offscreen (WP-MSAA b3, `changes/WP-MSAA.md` 3.3, 3.4, mục 5): đường D vẽ lớp chính vào MỘT attachment 4 mẫu của pool rồi resolve vào đích 1 mẫu trong cùng pass; số pass, submit; đường lùi của kế hoạch; ảnh so với `Off`; clip. Khung có viewport hoặc `R` (b5) có thêm `msaa_scene_tests`. Bật bằng cấu hình công khai (`OffscreenConfig::with_msaa`, b6).",
+          "doc_items": [],
           "path": "src/offscreen/msaa_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Phương án lùi của gradient trên adapter thật, phần cần đọc trạng thái trong crate (WP-GRAD 4.2 X4): lý do lùi theo bộ đếm nội bộ (`PaintFallback`), device không có storage buffer (móc test xin device với giới hạn 0: device thật, giới hạn thật), và damage: lùi vì ngân sách hay vì trần stop làm khung \"thiếu\" (toàn khung); lùi vì device thì không (tất định theo từng hình và device). Thêm damage khi chỉ đổi giá trị stop (Codex grad-r2): có damage phủ mọi pixel đổi, cùng nội dung ở `Arc` khác con trỏ thì không.",
+          "doc_items": [],
           "path": "src/offscreen/paint_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Path ở 4 mẫu (WP-PATH b5, `changes/WP-PATH.md` 3.9, 3.10, 3.14, 6.1) trên adapter thật: sáu ô golden ở `Msaa::X4` và `Msaa::Auto` so với tham chiếu CPU 4 mẫu cùng lưới (G-1) và thống kê so ảnh 16 điểm (G-3), bốn ca cạnh của 3.14 và một trạng thái snap ở `X4`, clip 4 mẫu theo quy tắc scissor của WP-MSAA 3.9, `Auto` chỉ cấp attachment (và pipeline 4 mẫu) cho pass có path, hạ về 1 mẫu khi thiếu chỗ (ảnh giống `Off`, đếm một lần), và đổi 4 → 1 mẫu vẽ lại mọi path. Khung không path ở `Auto` có đủ bộ đếm I-P1 như `Off` trên đồng hồ ảo, và cờ lớp không được đặt ở `Off` hay chép khi khung không có attachment.",
+          "doc_items": [],
           "path": "src/offscreen/path_msaa_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Gradient trên path ở `Msaa::Off` (WP-PATH b4, `changes/WP-PATH.md` 3.1, 3.8, 3.11, 3.15, 6.1 G-4): ảnh so với tham chiếu CPU (`graphics::path_ref`) của **cùng lưới**, màu nguồn `sample(tâm pixel)` trong hệ của path; gradient dịch cùng `offset`; thứ tự quyết định của 3.8 (chỗ cho bản ghi 32 B trước gradient; lùi về `color` vì trần stop, ngân sách hay device không hỗ trợ) và bộ đếm `effects_skipped`, `paths_dropped`.",
+          "doc_items": [],
           "path": "src/offscreen/path_paint_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Path trên adapter thật ở `Msaa::Off` (WP-PATH b3, `changes/WP-PATH.md` 3.5–3.15, 6.1): ảnh so với tham chiếu CPU (`graphics::path_ref`) của **cùng lưới** mà cache dựng, bốn ca cạnh của 3.14, một trạng thái snap cho cạnh nằm giữa hai nút, khoảng trộn khi nhiều lớp mờ, gộp lượt vẽ, ngân sách và bộ đếm của 3.15, `offset`, damage và `R`, headless (hoãn path, van redraw tự xin) và offscreen không áp công tối đa mỗi khung.",
+          "doc_items": [],
           "path": "src/offscreen/path_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Ngẫu nhiên GPU của path (WP-PATH b7, `changes/WP-PATH.md` 6.4, 6.1, 3.14, 3.15): bộ sinh tất định, Oracle 1 và bộ đếm trong khung trên GPU, Oracle 2 và Oracle 4 trên CPU. Đặt trong thư viện vì Oracle 1 cần lưới của cache (`Path::fill_mesh`/`stroke_mesh`, `pub(crate)`) và tham chiếu `cfg(test)` (`graphics::path_ref`): test tích hợp ở `tests/offscreen/` không thấy chúng. Phần chỉ cần API công khai (Oracle 3 ngoài miền) nằm ở `tests/offscreen/path_random.rs`.",
+          "doc_items": [],
           "path": "src/offscreen/path_tests/random.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Bộ sinh của Oracle 1–4 (WP-PATH b7, 6.4): PRNG tất định, đoạn path, loại hình, lớp, ca và chọn một ca bằng `MACON_PATH_RANDOM_CASE`. Mỗi ca có hạt riêng theo (scale, chỉ số) nên tái hiện được một mình.",
+          "doc_items": [],
           "path": "src/offscreen/path_tests/random/generator.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Cạnh ra ngoài đích (b7 fix1, `changes/WP-PATH.md` 3.14 và mục 10): phép dò cắt theo khối cắt trên chính device mà Oracle 1 dùng để chọn mô hình tham chiếu ([`clipping_on`]), ca tối giản một render (H2: GPU cắt tam giác, sinh đỉnh mới) và H3 (đỉnh gửi lên GPU khác đỉnh tham chiếu, CPU). Phép quét khoảng cách của H1 chỉ còn trong mục 10 (số đo và cách tái hiện), không còn mã.",
+          "doc_items": [],
           "path": "src/offscreen/path_tests/random/leaving.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Dựng tham chiếu và so của Oracle 1 (WP-PATH b7, 6.1, 3.14): list của một lần vẽ, scissor và vùng lọt của clip, lớp đặt trên đích theo mô hình cắt của adapter, tham chiếu `path_ref::Frame` theo thứ tự list, và phép so G-1/G-2/G-4.",
+          "doc_items": [],
           "path": "src/offscreen/path_tests/random/reference.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Oracle 2 và Oracle 4 của bộ ngẫu nhiên (WP-PATH b7, 6.4; CPU, cùng bộ sinh, `offset = 0`): số vòng quấn và khoảng cách tới đường tâm làm phẳng ở `τ_o` theo đúng khoảng an toàn của 6.4; lưới tô bội ≤ 1; lưới nét: in phần trăm mẫu bội > 1. Tách khỏi `random.rs` ở b7 fix4 (chỉ dời mã, không đổi logic); hàm hình học dùng chung (làm phẳng, khoảng cách, số vòng quấn) là `pub(super)` cho Oracle 1 và nhãn hình của bộ sinh.",
+          "doc_items": [],
           "path": "src/offscreen/path_tests/random/winding_oracle.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Khung vẽ qua kế hoạch (WP-RT1 b2): kế toán instance khi hoãn encode (3.5), đường lùi của bản phát hành khi `FramePlan::validate` từ chối (3.3 \"Sai trong bản phát hành\"), và nguồn thời gian của host nối vào pool (3.2 \"Đồng hồ\", P-11).",
+          "doc_items": [],
           "path": "src/offscreen/plan_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái, các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, lỗi cấp `R`, atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.",
+          "doc_items": [],
           "path": "src/offscreen/retained_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "`R` là ô bền của pool target (WP-RT1 b4, 3.9): byte `R` nằm trong pool và được đếm đúng một lần (B-1), `R` bị pin suốt khung dùng nó (C-18), yêu cầu thả hay đổi cỡ `R` lúc đang bị pin được hoãn tới khi pin nhả (3.8, P-12, `scene_release_pending`). Mỗi ca in một dòng `MEASURED rt1 b4` cho `changes/WP-RT1.md` mục 11.",
+          "doc_items": [],
           "path": "src/offscreen/scene_pool_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Ngẫu nhiên GPU của bóng (WP-SHADOW kế hoạch 4.4, SHADOW-b): 2.000 ca (500 ca × 4 scale), mỗi ca một ô 24 × 24 dp trên canvas 600 × 480 dp, bọc trong một `ClipGroup` đúng bằng ô (phần bóng ra ngoài ô bị cắt nên các ô không ảnh hưởng nhau). Mỗi scale vẽ HAI lần: nền đục `BG` và nền trong suốt (alpha 0).",
+          "doc_items": [],
           "path": "src/offscreen/shadow_random_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho bóng, damage qua segment, hai hình có bóng chồng nhau. Thêm theo Codex shadow-r2: bóng trên đích trong suốt (so RGB alpha thẳng ở `a >= 0,25` và alpha). Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).",
+          "doc_items": [],
           "path": "src/offscreen/shadow_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Ba trường `FrameStats` của WP-RT1 (3.10, QĐ-12, QĐ-14): `targets_created`, `transient_peak_bytes`, `pinned_over_quota_bytes`; và D-1: nợ hạn mức của ô bị pin được trả cuối lần thử, trước khung sau. Mỗi ca in một dòng `MEASURED rt1 b6` cho `changes/WP-RT1.md` mục 11.",
+          "doc_items": [],
           "path": "src/offscreen/stats_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Số lần gửi lệnh lên queue của một lần thử offscreen (WP-RT1 b1–b3, bảng 3.6, bất biến S-1): bộ đếm nội bộ `FrameWork::submits`, đếm ở `Gpu::submit_frame`. Từ b3 mọi việc của một lần thử (mọi pass, chép `R`, resolve timestamp của profiler và của timer cũ, chép ảnh về) nằm trong một encoder, một submit; lần vẽ bị bỏ vì atlas đầy không submit. Mỗi trường hợp in một dòng `MEASURED rt1 submits` để số đo vào được `changes/WP-RT1.md` mục 11.",
+          "doc_items": [],
           "path": "src/offscreen/submit_tests.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Texture của ứng dụng trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): V4, V5, V6 của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ, 100.000 vòng tạo/huỷ không vẽ. Bảng: `changes/WP-T2.md` mục 1.",
+          "doc_items": [],
           "path": "src/offscreen/texture_tests.rs"
         }
       ],
@@ -7156,23 +7488,28 @@
         "time"
       ],
       "doc": "Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.",
+          "doc_items": [],
           "path": "src/platform/clipboard.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).",
+          "doc_items": [],
           "path": "src/platform/input.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.",
+          "doc_items": [],
           "path": "src/platform/mod.rs"
         }
       ],
@@ -7394,11 +7731,14 @@
         "time"
       ],
       "doc": "Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).",
+          "doc_items": [],
           "path": "src/profile.rs"
         }
       ],
@@ -7618,35 +7958,42 @@
         "memory"
       ],
       "doc": "Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Sổ byte duy nhất của một bộ vẽ (ADR 0015 QĐ-4): tầng 1 và tầng 3, một đường cấp, chỗ tạm RAII, một vòng đời giải phóng.",
+          "doc_items": [],
           "path": "src/resource/ledger.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "T-ledger (ADR 0015 mục 7): mô hình tham chiếu ngẫu nhiên (seed cố định, xorshift tự viết) chạy song song với `ResourceLedger`, cộng các ca cố định.",
+          "doc_items": [],
           "path": "src/resource/ledger/tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.",
+          "doc_items": [],
           "path": "src/resource/mod.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).",
+          "doc_items": [],
           "path": "src/resource/table.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "T-table (ADR 0015 mục 7) và V1 (ADR 0013 mục 7): test bảng tay cầm, chuyển từ `graphics/image.rs` (bảng `ImageTable` cũ), cộng `content_revision`.",
+          "doc_items": [],
           "path": "src/resource/table/tests.rs"
         }
       ],
@@ -8631,65 +8978,77 @@
         "time"
       ],
       "doc": "Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, vòng lặp, input. Không biết `winit`/`wgpu`. Đồng hồ và `Instant` nằm ở module lá `crate::time` (ADR 0018 QĐ-2) để `profile`, mà runtime dùng, cũng lấy được mà không tạo vòng phụ thuộc.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Clipboard văn bản (ADR 0016 QĐ-8): kiểu lỗi, giới hạn byte, cổng cử chỉ người dùng + focus và logic áp lệnh sau `App::event`. Hàm thuần, không biết `winit` hay clipboard của hệ điều hành: phần gọi OS nằm ở `platform`, headless dùng clipboard trong bộ nhớ, nên mọi quy tắc test được trên mọi nền.",
+          "doc_items": [],
           "path": "src/runtime/clipboard.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "App và chuỗi sự kiện chuẩn dùng chung cho test \"đường cửa sổ mô phỏng\" và \"headless\" nhận cùng một chuỗi sự kiện.",
+          "doc_items": [],
           "path": "src/runtime/conformance.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "`Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.",
+          "doc_items": [],
           "path": "src/runtime/context.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.",
+          "doc_items": [],
           "path": "src/runtime/event.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kết quả của MỘT khung vẽ (kiểu dữ liệu thuần, không biết wgpu): runtime báo cho ứng dụng bằng `PlatformEvent::Frame`; phép ánh xạ từ kết quả GPU nằm ở `gpu/frame.rs`.",
+          "doc_items": [],
           "path": "src/runtime/frame.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Input thô theo kiểu của Macon (không lộ `winit`). Vị trí và delta cuộn tính bằng dp.",
+          "doc_items": [],
           "path": "src/runtime/input.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`: test bằng bộ đếm khung mà không cần cửa sổ.",
+          "doc_items": [],
           "path": "src/runtime/loop_state.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, vòng lặp, input. Không biết `winit`/`wgpu`. Đồng hồ và `Instant` nằm ở module lá `crate::time` (ADR 0018 QĐ-2) để `profile`, mà runtime dùng, cũng lấy được mà không tạo vòng phụ thuộc.",
+          "doc_items": [],
           "path": "src/runtime/mod.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.",
+          "doc_items": [],
           "path": "src/runtime/scheduler.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định \"đổi thì áp\". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.",
+          "doc_items": [],
           "path": "src/runtime/title.rs"
         }
       ],
@@ -9653,107 +10012,126 @@
         "text_index"
       ],
       "doc": "Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "test-only",
           "declared": true,
           "doc": "Tải giả lập lưới terminal cho `term_grid_bench`: chỉ dùng `std`, tất định (không ngẫu nhiên thật).",
+          "doc_items": [],
           "path": "examples/term_grid_bench/workload.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Bench CPU của đường VẼ chữ (`spans_for_draw` + `layout_spans`, đúng như bộ vẽ GPU gọi) trên tải lưới terminal của ví dụ `term_grid_bench`, ở scale tuỳ ý (API công khai chỉ dàn ở scale 1).",
+          "doc_items": [],
           "path": "src/text/bench_draw.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Bộ nhớ đệm các bố cục đã shape: LRU bảng băm (vùng chính) cộng vùng thử nhỏ cho chuỗi thấy lần đầu khi đã đầy; giới hạn tổng theo số mục và theo byte thật; tra cứu không cấp phát. Gắn sổ cái bộ nhớ (ADR 0017 QĐ-12) thì đặt trước byte trước khi lưu mục, tự đuổi LRU khi bị từ chối, và vẫn bị từ chối thì không lưu.",
+          "doc_items": [],
           "path": "src/text/cache.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá, vùng thử và bộ lọc \"đã thấy\" chống chuỗi dùng một lần.",
+          "doc_items": [],
           "path": "src/text/cache_tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Caret, hit test và vùng chọn tính từ glyph đã dàn của một `TextLayout` (cosmic-text không có caret theo affinity dùng được, xem `docs/research/e6-spike.md`).",
+          "doc_items": [],
           "path": "src/text/caret.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Nhận biết glyph màu mà backend (swash) KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph có thuộc COLR v1 / SVG không, và đếm chúng là \"không hỗ trợ\" thay vì vẽ sai.",
+          "doc_items": [],
           "path": "src/text/color.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Danh sách font dự phòng của app và bảng tên họ font dùng chung.",
+          "doc_items": [],
           "path": "src/text/fallback.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Nạp font, họ generic, cấu hình font và ngân sách byte font.",
+          "doc_items": [],
           "path": "src/text/font.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kế toán bộ nhớ THẬT của một bố cục chữ (ADR 0017 QĐ-13): cộng dung lượng các vùng nhớ bố cục giữ, đọc từ chính dữ liệu (dung lượng `Vec` của dòng, glyph đã shape, glyph đã dàn, điểm dừng caret, độ dài chuỗi), cộng phần đầu `Arc` và một phụ phí cố định mỗi khối cấp phát.",
+          "doc_items": [],
           "path": "src/text/footprint.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "Test thế hệ chữ (`TextSystem::generation`, E-TEXTGEN): tăng đơn điệu, tăng đúng ở các điểm đổi font, không tăng khi chỉ đo/vẽ/đổi scale/đuổi cache, và đột biến (bỏ một điểm tăng) làm test đỏ.",
+          "doc_items": [],
           "path": "src/text/generation_tests.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Bố cục chữ: span, lỗi, `TextLayout` và các đường đo/dàn (có bộ nhớ đệm).",
+          "doc_items": [],
           "path": "src/text/layout.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.",
+          "doc_items": [],
           "path": "src/text/mod.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Glyph đã dàn và rasterize glyph (swash).",
+          "doc_items": [],
           "path": "src/text/raster.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Báo cáo glyph (thiếu/dự phòng) và bộ đếm của hệ thống chữ.",
+          "doc_items": [],
           "path": "src/text/report.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Shaping (cosmic-text): dựng `Buffer` từ văn bản, kiểu và span.",
+          "doc_items": [],
           "path": "src/text/shaping.rs"
         },
         {
           "class": "production",
           "declared": true,
           "doc": "Kiểu chữ và quy đổi cỡ chữ (dp).",
+          "doc_items": [],
           "path": "src/text/style.rs"
         },
         {
           "class": "test-only",
           "declared": true,
           "doc": "",
+          "doc_items": [],
           "path": "src/text/tests.rs"
         }
       ],
@@ -10470,11 +10848,14 @@
       ],
       "depends_on": [],
       "doc": "Chỉ số trong chuỗi: UTF-8 byte offset là chỉ số chuẩn (chuỗi do UI giữ); các hàm ở đây kiểm ranh giới ký tự/grapheme (UAX #29) và đổi qua lại giữa byte, char, grapheme và UTF-16.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Chỉ số trong chuỗi: UTF-8 byte offset là chỉ số chuẩn (chuỗi do UI giữ); các hàm ở đây kiểm ranh giới ký tự/grapheme (UAX #29) và đổi qua lại giữa byte, char, grapheme và UTF-16.",
+          "doc_items": [],
           "path": "src/text_index.rs"
         }
       ],
@@ -10593,11 +10974,14 @@
       ],
       "depends_on": [],
       "doc": "Đồng hồ cho vòng lặp và scheduler. Thuần `std` (cộng `web-time` trên `wasm32`), không biết winit.",
+      "doc_items": [],
+      "file_groups": [],
       "files": [
         {
           "class": "production",
           "declared": true,
           "doc": "Đồng hồ cho vòng lặp và scheduler. Thuần `std` (cộng `web-time` trên `wasm32`), không biết winit.",
+          "doc_items": [],
           "path": "src/time.rs"
         }
       ],
@@ -10692,6 +11076,285 @@
     }
   ],
   "schema_version": 1,
+  "shaders": [
+    {
+      "doc": "Ghép texture viewport lên khung: quad 1:1, lấy mẫu RGBA. Mọi giá trị ở pixel vật lý.",
+      "entry_points": [
+        {
+          "line": 25,
+          "name": "vs_main",
+          "stage": "vertex"
+        },
+        {
+          "line": 37,
+          "name": "fs_main",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/blit.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "TargetPool::ensure_pipeline",
+          "line": 144,
+          "module": "gpu",
+          "path": "src/gpu/targets.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "pipelines_in_pass",
+          "line": 284,
+          "module": "gpu",
+          "path": "src/gpu/pipeline_tests.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`; `rect.wgsl` và pipeline màu đặc không đổi.",
+      "entry_points": [
+        {
+          "line": 32,
+          "name": "vs_paint",
+          "stage": "vertex"
+        },
+        {
+          "line": 103,
+          "name": "fs_paint",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/paint_rect.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "PAINT_RECT_WGSL",
+          "line": 169,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "production",
+          "item": "PATH_WGSL",
+          "line": 229,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "paint_fragment_reads_no_interpolated_varying",
+          "line": 459,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Path 2D (WP-PATH b3). Ghép SAU `rect.wgsl` và `paint_rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `paint_words` (buffer paint của lớp, cùng layout bind group với pipeline gradient) và `paint_f32`.",
+      "entry_points": [
+        {
+          "line": 24,
+          "name": "vs_path",
+          "stage": "vertex"
+        },
+        {
+          "line": 32,
+          "name": "fs_path",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/path.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "PATH_WGSL",
+          "line": 230,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Hình chữ nhật bo góc + viền bằng khoảng cách có dấu (SDF). Mọi giá trị ở pixel vật lý.",
+      "entry_points": [
+        {
+          "line": 25,
+          "name": "vs_main",
+          "stage": "vertex"
+        },
+        {
+          "line": 47,
+          "name": "fs_main",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/rect.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "create_rect_pipeline",
+          "line": 107,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "production",
+          "item": "PAINT_RECT_WGSL",
+          "line": 169,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "production",
+          "item": "PATH_WGSL",
+          "line": 228,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "production",
+          "item": "SHADOW_WGSL",
+          "line": 291,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "rect_raster_quad_matches_the_shader_expansion",
+          "line": 56,
+          "module": "damage",
+          "path": "src/damage/tests.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`; `rect.wgsl` và pipeline màu đặc không đổi. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.",
+      "entry_points": [
+        {
+          "line": 33,
+          "name": "vs_shadow",
+          "stage": "vertex"
+        },
+        {
+          "line": 135,
+          "name": "fs_shadow",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/shadow.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "SHADOW_WGSL",
+          "line": 291,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "shadow_fragment_reads_no_interpolated_varying",
+          "line": 487,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "segment_count_is_the_smallest_that_meets_the_budget",
+          "line": 972,
+          "module": "gpu",
+          "path": "src/gpu/shadow/tests.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Glyph: quad có mặt nạ alpha từ atlas R8. Mọi giá trị ở pixel vật lý.",
+      "entry_points": [
+        {
+          "line": 25,
+          "name": "vs_main",
+          "stage": "vertex"
+        },
+        {
+          "line": 37,
+          "name": "fs_main",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/text.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "TextRenderer::ensure_pipelines",
+          "line": 244,
+          "module": "gpu",
+          "path": "src/gpu/text_render.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "pipelines_in_pass",
+          "line": 268,
+          "module": "gpu",
+          "path": "src/gpu/pipeline_tests.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Glyph màu: quad lấy mẫu atlas RGBA8 (đã nhân alpha TRONG sRGB mã hoá, KHÔNG phải định dạng *Srgb). Bỏ nhân (`rgb / a`, sRGB mã hoá) → giải mã sRGB → nhân alpha trong không gian tuyến tính: đầu ra premultiplied tuyến tính như mọi shader khác (blend premultiplied). `color.a` là độ mờ của màu chữ (rgb bị bỏ qua).",
+      "entry_points": [
+        {
+          "line": 28,
+          "name": "vs_main",
+          "stage": "vertex"
+        },
+        {
+          "line": 46,
+          "name": "fs_main",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/text_color.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "TextRenderer::ensure_pipelines",
+          "line": 254,
+          "module": "gpu",
+          "path": "src/gpu/text_render.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "pipelines_in_pass",
+          "line": 276,
+          "module": "gpu",
+          "path": "src/gpu/pipeline_tests.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Pass cuối của bề mặt `PostMultiplied` (ADR 0015 QĐ-8): đọc khung premultiplied tuyến tính từ đích trung gian (cùng định dạng với bề mặt), chia RGB cho alpha TRONG không gian tuyến tính rồi ghi lên bề mặt; với định dạng *Srgb, `textureLoad` giải mã và phần cứng mã hoá sRGB khi ghi (sau phép chia). `α = 0` ⇒ RGB = 0. Một tam giác phủ cả đích, pixel 1:1, không trộn.",
+      "entry_points": [
+        {
+          "line": 9,
+          "name": "vs_main",
+          "stage": "vertex"
+        },
+        {
+          "line": 17,
+          "name": "fs_main",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/unpremultiply.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "PostMultipliedOutput::new",
+          "line": 73,
+          "module": "gpu",
+          "path": "src/gpu/unpremultiply.rs"
+        }
+      ]
+    }
+  ],
   "src_tests": 1280,
   "unmatched_integration_tests": [
     {

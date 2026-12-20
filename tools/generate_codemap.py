@@ -4,8 +4,17 @@ tệp TRÊN ĐĨA khớp mã (dùng checkout sạch khi cần xác nhận hai t�
 
 Hai tệp sinh cùng lúc từ CÙNG một mô hình dữ liệu (`build_model`): JSON là mô hình đó (khoá sắp xếp, LF), Markdown là
 bản đọc cho người. Nguồn: CHỈ cây module của `crates/macon-engine/src` (theo `mod x;` từ `lib.rs`, kể cả tệp nạp bằng
-`#[path]`) và `crates/macon-engine/tests/*.rs`. Không đọc `target/`, artefact build hay mã của dependency ngoài. Không
-bịa mô tả: "trách nhiệm" là đoạn đầu của `//!` ở tệp gốc của module; thiếu thì ghi "(chưa có tài liệu module)".
+`#[path]`), các tệp `.wgsl` dưới `src/` và `crates/macon-engine/tests/*.rs`. Không đọc `target/`, artefact build hay mã
+của dependency ngoài. Không bịa mô tả: "trách nhiệm" là đoạn đầu của `//!` ở tệp gốc của module, cộng danh sách liền
+sau nếu đoạn đầu kết thúc bằng `:` (`doc_summary`); thiếu thì ghi "(chưa có tài liệu module)".
+
+Phần viết tay duy nhất là hai bảng nhóm chức năng: `MODULE_GROUPS` (mục lục theo nhóm; module ngoài bảng vào nhóm
+"Chưa xếp nhóm", test `RealTree` đỏ) và `FILE_GROUPS` (tệp của module lớn, hiện là `gpu`; tệp chưa xếp nhóm, khoá
+thừa hay khoá nêu ở hai nhóm thì bộ sinh dừng với `GroupError`, thoát 1 cả khi `--check`). Markdown có liên kết tương
+đối tới dòng mã (`[L12](../crates/macon-engine/src/x.rs#L12)`, tính từ thư mục của tệp ra; không có đường tương đối,
+vd. khác ổ đĩa trên Windows, thì dừng với `RelativeLinkError`, thoát 2) cho mục API, và mục "Shader (WGSL)": mỗi tệp
+`.wgsl`, điểm vào `@vertex`/`@fragment`/`@compute` (bỏ qua comment, kể cả comment khối lồng nhau; comment khối không
+đóng thì dừng với `ShaderError`, thoát 1), và mọi `include_str!` trỏ tới nó kèm `fn`/`const` bao quanh.
 
 Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `tools/check_boundaries.py`. Với mỗi module cấp cao:
   - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục, hoặc
@@ -34,7 +43,7 @@ của module đó); không xét hiển thị của KIỂU khi liệt kê phươn
 
 Dùng:  python tools/generate_codemap.py [--root .] [--out docs/CODEMAP.md]       # ghi .md và .json cùng tên
        python tools/generate_codemap.py --check                                  # so cả hai tệp trên đĩa với bản sinh lại
-Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch, 2 nếu không chạy được (thiếu src, thiếu tệp khi --check, `--out`
+Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch hoặc bảng `FILE_GROUPS` lệch cây mã (cả khi ghi), 2 nếu không chạy được (thiếu src, thiếu tệp khi --check, `--out`
 trùng đường dẫn JSON, vd. `--out map.json`: kiểm trước khi đọc hay ghi; đích là thư mục hay không ghi được, xem
 `write_pair`). Ghi cặp là nguyên tử theo TỪNG tệp (tệp tạm + `os.replace`), KHÔNG nguyên tử giữa hai tệp: lỗi ghi
 được khôi phục cố gắng hết sức; tiến trình bị dừng giữa hai lần thay có thể để cặp lệch, khi đó chạy lại
@@ -45,6 +54,7 @@ import argparse
 import difflib
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -83,6 +93,295 @@ def first_paragraph(lines):
             continue
         para.append(line)
     return " ".join(para)
+
+
+_LIST_ITEM = re.compile(r"^(?:[-*]|\d+[.)])\s+")
+
+
+def _paragraphs(lines):
+    paras, cur = [], []
+    for line in lines:
+        if line:
+            cur.append(line)
+        elif cur:
+            paras.append(cur)
+            cur = []
+    if cur:
+        paras.append(cur)
+    return paras
+
+
+def doc_summary(lines):
+    """`(đoạn đầu, mục danh sách)` của khối `//!`. Quy ước: đoạn đầu kết thúc bằng `:` và đoạn KẾ TIẾP mở đầu bằng
+    mục danh sách (`- `, `* `, `1. `) thì danh sách đó thuộc mô tả (vd. "chia theo trách nhiệm:" rồi danh sách); mỗi
+    mục là một dòng bắt đầu bằng dấu mục cộng các dòng tiếp nối (bỏ dấu mục, nối bằng dấu cách). Ngược lại danh sách
+    rỗng: đoạn hai trở đi không vào CODEMAP."""
+    paras = _paragraphs(lines)
+    if not paras:
+        return "", []
+    first = " ".join(paras[0])
+    if not first.endswith(":") or len(paras) < 2 or not _LIST_ITEM.match(paras[1][0]):
+        return first, []
+    items = []
+    for line in paras[1]:
+        m = _LIST_ITEM.match(line)
+        if m:
+            items.append(line[m.end():])
+        else:
+            items[-1] += " " + line
+    return first, items
+
+
+# ------------------------------------------------------------------------------------------------- nhóm chức năng
+
+# Mục lục theo nhóm chức năng (thứ tự đọc: từ ứng dụng xuống GPU). Module không có trong bảng vào nhóm UNGROUPED;
+# test `RealTree` giữ bảng khớp cây thật (không module chưa xếp, không tên thừa).
+MODULE_GROUPS = (
+    ("Ứng dụng, vòng lặp và nền tảng", ("runtime", "platform", "headless", "time")),
+    ("Mô tả cảnh (dữ liệu thuần, theo dp)", ("display_list", "geometry", "graphics", "text", "text_index")),
+    ("Vẽ (GPU, offscreen, damage phía CPU)", ("gpu", "offscreen", "damage")),
+    ("Tài nguyên, bộ nhớ và chẩn đoán", ("resource", "memory", "profile", "error")),
+)
+UNGROUPED = "Chưa xếp nhóm"
+
+# Nhóm chức năng của tệp trong một module: khoá là tên module con trực tiếp (`src/gpu/plan.rs`, `src/gpu/plan/*`
+# -> `plan`) hoặc đường dẫn đầy đủ tương đối thư mục crate (tệp nạp bằng `#[path]` ngoài thư mục module). Tệp gốc
+# module không xếp nhóm. Module có trong bảng mà có tệp chưa xếp nhóm, hay bảng nêu khoá không khớp tệp nào, thì
+# bộ sinh dừng (`GroupError`, thoát 1, cả khi `--check`): sửa bảng cùng lúc với thêm/bỏ tệp.
+FILE_GROUPS = {
+    "gpu": (
+        ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "lock", "scope")),
+        ("Bề mặt cửa sổ và kết quả khung", ("surface", "recovery", "frame", "unpremultiply")),
+        ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "clip", "target")),
+        ("Kế hoạch khung (`FramePlan`)", ("plan",)),
+        ("Pipeline", ("pipeline", "pipeline_tests")),
+        ("Gradient và bóng", ("paint", "shadow")),
+        ("Path", ("path",)),
+        ("Chữ (atlas glyph)", ("text_render",)),
+        ("Pool target và MSAA", (
+            "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",
+            "tests/common/scissor_probe.rs",
+        )),
+        ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
+        ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("layer_bounds", "layer_decide", "layer_plan_tests")),
+        ("Hiệu ứng (WP-BLUR, thuần CPU, chưa nối vào bộ vẽ)", ("blur_plan", "effect_bounds")),
+        ("Texture của ứng dụng", ("textures",)),
+        ("Đo thời gian GPU", ("timer", "frame_timer")),
+        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "limits_probe")),
+    ),
+}
+
+
+class GroupError(ValueError):
+    """Bảng `FILE_GROUPS` lệch cây mã (tệp chưa xếp nhóm, khoá thừa hoặc khoá trùng giữa hai nhóm)."""
+
+
+def _group_key(path, module_dir):
+    """Khoá nhóm của tệp `path` (tương đối thư mục crate): tên module con trực tiếp dưới `module_dir`, hoặc None."""
+    prefix = module_dir + "/"
+    if not path.startswith(prefix):
+        return None
+    head = path[len(prefix):].split("/", 1)[0]
+    return head[:-3] if head.endswith(".rs") else head
+
+
+def file_groups(module, files, root):
+    """`[{title, files}]` của module theo `FILE_GROUPS` (rỗng nếu module không có bảng). Ném `GroupError` nếu có tệp
+    (khác tệp gốc `root`) không thuộc nhóm nào, khoá của bảng không khớp tệp nào, hoặc một khoá nêu ở hai nhóm."""
+    table = FILE_GROUPS.get(module)
+    if not table:
+        return []
+    module_dir = root.rsplit("/", 1)[0] if root.endswith("/mod.rs") else root[:-3]
+    owner = {}
+    for title, keys in table:
+        for k in keys:
+            if k in owner:
+                raise GroupError(
+                    f"bảng FILE_GROUPS[{module!r}] của tools/generate_codemap.py nêu khoá {k!r} ở hai nhóm "
+                    f"({owner[k]!r} và {title!r}). Mỗi khoá thuộc đúng một nhóm: sửa bảng rồi chạy lại "
+                    "`python tools/generate_codemap.py`."
+                )
+            owner[k] = title
+    out = {title: [] for title, _ in table}
+    used, stray = set(), []
+    for path in files:
+        if path == root:
+            continue
+        key = path if path in owner else _group_key(path, module_dir)
+        if key in owner:
+            out[owner[key]].append(path)
+            used.add(key)
+        else:
+            stray.append(path)
+    stale = sorted(set(owner) - used)
+    if stray or stale:
+        parts = []
+        if stray:
+            parts.append("tệp chưa xếp nhóm: " + ", ".join(stray))
+        if stale:
+            parts.append("khoá không khớp tệp nào: " + ", ".join(stale))
+        raise GroupError(
+            f"bảng FILE_GROUPS[{module!r}] của tools/generate_codemap.py lệch mã ({'; '.join(parts)}). "
+            "Sửa bảng rồi chạy lại `python tools/generate_codemap.py`."
+        )
+    return [{"title": title, "files": sorted(out[title])} for title, _ in table]
+
+
+def module_groups(names):
+    """`[{title, modules}]` theo `MODULE_GROUPS` (chỉ module có trong cây; nhóm rỗng bị bỏ), module chưa xếp vào nhóm
+    cuối `UNGROUPED`."""
+    present, seen, out = set(names), set(), []
+    for title, members in MODULE_GROUPS:
+        mods = [m for m in members if m in present]
+        seen |= set(mods)
+        if mods:
+            out.append({"title": title, "modules": mods})
+    rest = sorted(present - seen)
+    if rest:
+        out.append({"title": UNGROUPED, "modules": rest})
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------ shader
+
+_INCLUDE_STR = re.compile(r"\binclude_str\s*!\s*\(\s*")
+_STR_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_WGSL_ENTRY = re.compile(r"@(vertex|fragment|compute)\b[^;{]*?\bfn\s+([A-Za-z_]\w*)", re.S)
+_FN_NAME = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
+_CONST_NAME = re.compile(r"(?<![\w$#])(?:const|static)\s+([A-Za-z_]\w*)\s*:")
+_IMPL_HEAD = re.compile(r"(?<![\w$#])impl\b(?:\s*<[^{]*?>)?\s+(?:[^{]*?\bfor\s+)?([A-Za-z_]\w*)")
+
+
+class ShaderError(ValueError):
+    """Tệp WGSL không quét được (comment khối `/*` không đóng)."""
+
+
+def _blank_wgsl_comments(text):
+    """`text` với mọi comment WGSL thay bằng khoảng trắng, giữ `\\n` (vị trí và số dòng không đổi): `//` tới hết dòng;
+    `/* */` LỒNG NHAU như đặc tả WGSL (đếm độ sâu; trong comment khối `//` không có nghĩa, trong comment dòng `/*`
+    không có nghĩa). WGSL không có chuỗi ký tự nên không cần bỏ chuỗi. Comment khối không đóng: `ShaderError` (nêu
+    dòng mở), vòng quét luôn dừng vì mỗi bước tiến ít nhất một ký tự."""
+    out, i, n = [], 0, len(text)
+    depth, opened = 0, 0
+    while i < n:
+        pair = text[i:i + 2]
+        if depth == 0 and pair == "//":
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        elif pair == "/*":
+            if depth == 0:
+                opened = i
+            depth += 1
+            out.append("  ")
+            i += 2
+        elif depth and pair == "*/":
+            depth -= 1
+            out.append("  ")
+            i += 2
+        else:
+            c = text[i]
+            out.append(c if depth == 0 or c == "\n" else " ")
+            i += 1
+    if depth:
+        line = text.count("\n", 0, opened) + 1
+        raise ShaderError(f"comment khối `/*` mở ở dòng {line} không đóng (còn {depth} tầng mở ở cuối tệp)")
+    return "".join(out)
+
+
+def wgsl_entry_points(text):
+    """Điểm vào của một tệp WGSL: `[{stage, name, line}]` (hàm ngay sau `@vertex`/`@fragment`/`@compute`, bỏ qua
+    comment, kể cả comment khối lồng nhau; dòng là dòng của `fn`). Comment khối không đóng: `ShaderError`."""
+    code = _blank_wgsl_comments(text)
+    out = []
+    for m in _WGSL_ENTRY.finditer(code):
+        fn_pos = m.start(2)
+        out.append({"stage": m.group(1), "name": m.group(2), "line": code.count("\n", 0, fn_pos) + 1})
+    return out
+
+
+def wgsl_doc(text):
+    """Đoạn đầu của khối chú thích `//` đầu tệp WGSL (rỗng nếu tệp không mở đầu bằng chú thích)."""
+    lines = []
+    for line in text.split("\n"):
+        s = line.strip()
+        if not s.startswith("//"):
+            break
+        lines.append(s[2:].strip())
+    return first_paragraph(lines)
+
+
+def _head_before(masked, k):
+    """Đoạn văn bản ngay trước vị trí `k`, từ sau dấu `;`, `{` hoặc `}` gần nhất (đầu của mục/câu chứa `k`)."""
+    b = max(masked.rfind(c, 0, k) for c in ";{}")
+    return masked[b + 1:k]
+
+
+def _enclosing_item(masked, pos):
+    """Tên mục bao quanh vị trí `pos` của văn bản đã `mask`: hằng `const`/`static` chứa trực tiếp `pos`, hoặc `fn`
+    trong cùng nhất theo khối `{ }` bao quanh, thêm `Type::` nếu `fn` nằm trong `impl Type`. Rỗng nếu không thấy
+    (vd. khối cấp tệp không phải `fn`)."""
+    opens, depth = [], 0
+    for i in range(pos - 1, -1, -1):
+        c = masked[i]
+        if c == "}":
+            depth += 1
+        elif c == "{":
+            if depth:
+                depth -= 1
+            else:
+                opens.append(i)
+    m = _CONST_NAME.search(_head_before(masked, pos))
+    if m:
+        return m.group(1)
+    name = ""
+    for o in opens:
+        head = _head_before(masked, o)
+        if not name:
+            m = _FN_NAME.search(head)
+            if m:
+                name = m.group(1)
+            continue
+        im = _IMPL_HEAD.search(head)
+        if im:
+            return f"{im.group(1)}::{name}"
+    return name
+
+
+def shader_model(crate, crate_dir):
+    """`[{path, doc, entry_points, used_by}]` cho mọi tệp `.wgsl` dưới `src/` (sắp theo đường dẫn). `used_by`: mọi
+    `include_str!("...")` (ngoài comment) trong tệp `.rs` của cây module trỏ tới tệp, đường dẫn tính từ thư mục tệp
+    `.rs`; kèm module cấp cao, mục bao quanh và nhãn (`test-only` nếu tệp test-only hoặc nằm trong phạm vi
+    `cfg(test)`)."""
+    src = crate_dir / "src"
+    shaders = {}
+    for p in sorted(src.rglob("*.wgsl")):
+        rel = _crate_rel(p, crate_dir)
+        text = _read(p)
+        try:
+            entry_points = wgsl_entry_points(text)
+        except ShaderError as e:
+            raise ShaderError(f"{rel}: {e}") from None
+        shaders[rel] = {"path": rel, "doc": wgsl_doc(text), "entry_points": entry_points, "used_by": []}
+    for rel_src, f in sorted(crate.files.items()):
+        masked = f.masked
+        for m in _INCLUDE_STR.finditer(masked):
+            lit = _STR_LIT.match(f.text, m.end())
+            if not lit:
+                continue
+            target = _crate_rel(Path(f.path).parent / lit.group(1), crate_dir)
+            if target not in shaders:
+                continue
+            test = f.test_only or f.in_test(m.start())
+            shaders[target]["used_by"].append({
+                "path": _crate_rel(f.path, crate_dir), "line": masked.count("\n", 0, m.start()) + 1,
+                "module": f.module or "", "item": _enclosing_item(masked, m.start()),
+                "class": rs.CLASS_TEST if test else rs.CLASS_PRODUCTION,
+            })
+    for s in shaders.values():
+        s["used_by"].sort(key=lambda u: (u["class"] != rs.CLASS_PRODUCTION, u["path"], u["line"]))
+    return list(shaders.values())
 
 
 def _crate_rel(path, crate_dir):
@@ -164,7 +463,8 @@ def build_model(root):
         files, unit, impls = [], 0, []
         if mod.inline is not None:  # `mod m { .. }` trong lib.rs: tệp gốc là lib.rs, chỉ tính thân khối
             cls = rs.CLASS_TEST if mod.test_only else rs.CLASS_EXPERIMENTAL if mod.experimental else rs.CLASS_PRODUCTION
-            files.append({"path": _crate_rel(mod.root, crate_dir), "class": cls, "doc": first_paragraph(doc_block(mod.text)), "declared": True})
+            doc, items = doc_summary(doc_block(mod.text))
+            files.append({"path": _crate_rel(mod.root, crate_dir), "class": cls, "doc": doc, "doc_items": items, "declared": True})
             unit += len(_TEST_ATTR.findall(mod.masked))
             if not mod.test_only:
                 impls += _impls(mod.text, mod.masked, mod.test_only, mod.experimental, _crate_rel(mod.root, crate_dir), mod.visibility)
@@ -172,7 +472,8 @@ def build_model(root):
             rel = _crate_rel(f.path, crate_dir)
             lines = doc_block(f.text)
             cls = f.class_in(name)
-            files.append({"path": rel, "class": cls, "doc": first_paragraph(lines), "declared": f.declared})
+            doc, items = doc_summary(lines)
+            files.append({"path": rel, "class": cls, "doc": doc, "doc_items": items, "declared": f.declared})
             unit += len(_TEST_ATTR.findall(f.masked))
             if rel.startswith("src/") and f.name != "tests.rs" and not lines:
                 missing.append(rel)
@@ -187,12 +488,15 @@ def build_model(root):
         ]
         api.sort(key=lambda a: (KIND_ORDER.index(a["kind"]), a["name"], a["line"]))
         impls.sort(key=lambda m: (m["impl"] != "inherent", m["path"], m["line"]))
+        doc, doc_items = doc_summary(doc_block(mod.text))
         modules.append({
             "name": name,
             "visibility": mod.visibility,
-            "doc": first_paragraph(doc_block(mod.text)),
+            "doc": doc,
+            "doc_items": doc_items,
             "root": root_rel,
             "files": files,
+            "file_groups": file_groups(name, [f["path"] for f in files], root_rel),
             "api": api,
             "methods": impls,
             "reexported_at_crate_root": sorted(reexported[name]),
@@ -206,6 +510,8 @@ def build_model(root):
         "doc": first_paragraph(doc_block(crate.lib.text)) if crate.lib else "",
         "modules": modules,
         "missing_docs": sorted(set(missing)),
+        "module_groups": module_groups(m["name"] for m in modules),
+        "shaders": shader_model(crate, crate_dir),
         "unmatched_integration_tests": unmatched,
         # tổng theo TỆP: mỗi tệp dưới `src/` một lần (gồm `lib.rs` với test ở gốc và trong `mod m { }` nội tuyến, tệp
         # mồ côi); không cộng `tests.unit` vì module nội tuyến chung tệp `lib.rs` và tệp nạp ở nhiều module
@@ -219,13 +525,19 @@ _STR, _INT, _LIST, _DICT, _BOOL = str, int, list, dict, bool
 _SCHEMA = {
     "root": {
         "schema_version": _INT, "crate": _STR, "doc": _STR, "modules": _LIST, "missing_docs": _LIST,
-        "unmatched_integration_tests": _LIST, "src_tests": _INT,
+        "module_groups": _LIST, "shaders": _LIST, "unmatched_integration_tests": _LIST, "src_tests": _INT,
     },
     "module": {
-        "name": _STR, "visibility": _STR, "doc": _STR, "root": _STR, "files": _LIST, "api": _LIST, "methods": _LIST,
-        "reexported_at_crate_root": _LIST, "depends_on": _LIST, "used_by": _LIST, "tests": _DICT,
+        "name": _STR, "visibility": _STR, "doc": _STR, "doc_items": _LIST, "root": _STR, "files": _LIST,
+        "file_groups": _LIST, "api": _LIST, "methods": _LIST, "reexported_at_crate_root": _LIST, "depends_on": _LIST,
+        "used_by": _LIST, "tests": _DICT,
     },
-    "file": {"path": _STR, "class": _STR, "doc": _STR, "declared": _BOOL},
+    "file": {"path": _STR, "class": _STR, "doc": _STR, "doc_items": _LIST, "declared": _BOOL},
+    "file_group": {"title": _STR, "files": _LIST},
+    "module_group": {"title": _STR, "modules": _LIST},
+    "shader": {"path": _STR, "doc": _STR, "entry_points": _LIST, "used_by": _LIST},
+    "entry_point": {"stage": _STR, "name": _STR, "line": _INT},
+    "shader_use": {"path": _STR, "line": _INT, "module": _STR, "item": _STR, "class": _STR},
     "api": {"kind": _STR, "name": _STR, "path": _STR, "line": _INT, "class": _STR, "vis": _STR},
     "impl": {"impl": _STR, "type": _STR, "trait": (_STR, type(None)), "path": _STR, "line": _INT, "class": _STR, "methods": _LIST},
     "method": {"name": _STR, "line": _INT, "class": _STR, "vis": _STR},
@@ -233,7 +545,15 @@ _SCHEMA = {
     "integration": {"file": _STR, "tests": _INT, "match": _STR},
     "unmatched": {"file": _STR, "tests": _INT},
 }
-_ENUMS = {("module", "visibility"): VISIBILITY, ("impl", "impl"): ("inherent", "trait"), ("integration", "match"): ("name", "import")}
+_ENUMS = {
+    ("module", "visibility"): VISIBILITY, ("impl", "impl"): ("inherent", "trait"), ("integration", "match"): ("name", "import"),
+    ("entry_point", "stage"): ("vertex", "fragment", "compute"),
+}
+
+
+def _str_list(obj, key, where, errors):
+    if not all(isinstance(s, str) for s in _items(obj, key)):
+        errors.append(f"{where}.{key}: phải là danh sách chuỗi")
 
 
 def _check_obj(obj, kind, where, errors):
@@ -278,15 +598,29 @@ def schema_errors(data):
             errors.append(f"$.missing_docs[{i}]: phải là chuỗi")
     for i, u in enumerate(_items(data, "unmatched_integration_tests")):
         _check_obj(u, "unmatched", f"$.unmatched_integration_tests[{i}]", errors)
+    for i, g in enumerate(_items(data, "module_groups")):
+        if _check_obj(g, "module_group", f"$.module_groups[{i}]", errors):
+            _str_list(g, "modules", f"$.module_groups[{i}]", errors)
+    for i, s in enumerate(_items(data, "shaders")):
+        where = f"$.shaders[{i}]"
+        if not _check_obj(s, "shader", where, errors):
+            continue
+        for j, e in enumerate(_items(s, "entry_points")):
+            _check_obj(e, "entry_point", f"{where}.entry_points[{j}]", errors)
+        for j, u in enumerate(_items(s, "used_by")):
+            _check_obj(u, "shader_use", f"{where}.used_by[{j}]", errors)
     for i, mod in enumerate(_items(data, "modules")):
         where = f"$.modules[{i}]"
         if not _check_obj(mod, "module", where, errors):
             continue
-        for key in ("reexported_at_crate_root", "depends_on", "used_by"):
-            if not all(isinstance(s, str) for s in _items(mod, key)):
-                errors.append(f"{where}.{key}: phải là danh sách chuỗi")
+        for key in ("reexported_at_crate_root", "depends_on", "used_by", "doc_items"):
+            _str_list(mod, key, where, errors)
+        for j, g in enumerate(_items(mod, "file_groups")):
+            if _check_obj(g, "file_group", f"{where}.file_groups[{j}]", errors):
+                _str_list(g, "files", f"{where}.file_groups[{j}]", errors)
         for j, f in enumerate(_items(mod, "files")):
-            _check_obj(f, "file", f"{where}.files[{j}]", errors)
+            if _check_obj(f, "file", f"{where}.files[{j}]", errors):
+                _str_list(f, "doc_items", f"{where}.files[{j}]", errors)
         for j, a in enumerate(_items(mod, "api")):
             _check_obj(a, "api", f"{where}.api[{j}]", errors)
         for j, im in enumerate(_items(mod, "methods")):
@@ -307,7 +641,9 @@ HEADER = """Nguồn: cây module của `crates/macon-engine/src` (theo `mod x;` 
 Cách đọc:
 
 - Nhãn: tệp, mục hay phương thức không ghi nhãn là `production`; `test-only` là phạm vi của `cfg(test)`: mục sau `#[cfg(test)]`, thân khối có `#![cfg(test)]` ở đầu khối, cả tệp khi `#![cfg(test)]` ở đầu tệp, và mọi tệp con của module khai báo trong các phạm vi đó; tệp nạp ở nhiều module có mặt ở từng module, nhãn theo ngữ cảnh nạp của module đó; `experimental` là `#[doc(hidden)]` hoặc dòng `//! Trạng thái: experimental` đầu tệp. Không có nhãn `planned` (mã chưa có quy ước TODO/ADR liên kết để suy ra).
-- API: mục `pub` cấp tệp gốc của module (module nội bộ: mọi `pub(..)`) và lá `pub use`, kèm dòng (`L12`).
+- Trách nhiệm: đoạn đầu của `//!` ở tệp gốc; nếu đoạn đầu kết thúc bằng `:` và đoạn kế là danh sách thì danh sách đó đi kèm (cùng quy ước cho mô tả tệp).
+- Tệp: theo đường dẫn; module có bảng nhóm (`FILE_GROUPS` trong `tools/generate_codemap.py`, hiện là `gpu`) liệt kê tệp theo nhóm chức năng, bảng lệch cây mã thì bộ sinh dừng.
+- API: mục `pub` cấp tệp gốc của module (module nội bộ: mọi `pub(..)`) và lá `pub use`, kèm dòng là liên kết tương đối tới dòng mã (dạng `[L12](<tệp>#L12)`, mở được trên GitHub).
 - Phương thức: `impl Type` liệt kê phương thức hiển thị như API; `impl Trait for Type` liệt kê mọi `fn`. Chỉ khối `impl` cấp tệp trong tệp không phải test-only (với module nội tuyến `mod m { }` ở `lib.rs`: khối `impl` trực tiếp trong thân khối).
 - Phụ thuộc: cạnh `a -> b` khi mã không phải test của `a` nhắc tới `b` qua `crate::b` (cả trong biểu thức), nhóm `use crate::{..}`, `super::`/`self::`, bí danh `use .. as x`, tên re-export ở `lib.rs`, `$crate::b`, `pub use`. `tools/check_boundaries.py` dùng chung bộ quét này nhưng ở chế độ bảo thủ (thêm module theo vị trí tệp và tên viết sau `crate::`), nên đồ thị của cổng kiến trúc có thể có thêm cạnh không có ở đây.
 - Test đơn vị: số `#[test]` trong mọi tệp của module (kể cả test-only); test tích hợp ghép theo tên tệp hoặc theo import `macon_engine::x`.
@@ -316,9 +652,10 @@ Giới hạn (quét văn bản, không phải parser Rust): mục và đường 
 
 SCHEMA_DOC = """Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá sắp xếp, LF, không dấu thời gian. `schema_version` 1:
 
-- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `unmatched_integration_tests` (list `{file, tests}`), `src_tests` (int: số `#[test]` trong mọi tệp `.rs` dưới `src/`, mỗi tệp một lần, gồm `lib.rs`; khác tổng `tests.unit` của các module, vốn đếm theo thân khối và theo từng module nạp tệp).
-- `modules[]`: `name`, `visibility` (`pub` | `private` | `undeclared`), `doc` (đoạn đầu `//!` của tệp gốc, rỗng nếu thiếu), `root` (tệp gốc), `files[]` `{path, class, doc, declared}`, `api[]` `{kind, name, path, line, class, vis}`, `methods[]` `{impl (inherent | trait), type, trait (str | null), path, line, class, methods[] {name, line, class, vis}}`, `reexported_at_crate_root` (list str), `depends_on`, `used_by` (list str), `tests` `{unit (int), integration[] {file, tests, match (name | import)}}`.
-- `class`: `production` | `test-only` | `experimental`. Bỏ hay đổi kiểu một khoá thì tăng `schema_version`."""
+- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `module_groups` (list `{title, modules (list str)}`: mục lục theo nhóm chức năng, nhóm cuối `Chưa xếp nhóm` nếu có module ngoài bảng), `shaders` (list, xem dưới), `unmatched_integration_tests` (list `{file, tests}`), `src_tests` (int: số `#[test]` trong mọi tệp `.rs` dưới `src/`, mỗi tệp một lần, gồm `lib.rs`; khác tổng `tests.unit` của các module, vốn đếm theo thân khối và theo từng module nạp tệp).
+- `modules[]`: `name`, `visibility` (`pub` | `private` | `undeclared`), `doc` (đoạn đầu `//!` của tệp gốc, rỗng nếu thiếu), `doc_items` (list str: danh sách liền sau đoạn đầu khi đoạn đầu kết thúc bằng `:`, ngược lại rỗng), `root` (tệp gốc), `files[]` `{path, class, doc, doc_items, declared}`, `file_groups[]` `{title, files (list str)}` (rỗng nếu module không có bảng nhóm; không gồm tệp gốc), `api[]` `{kind, name, path, line, class, vis}`, `methods[]` `{impl (inherent | trait), type, trait (str | null), path, line, class, methods[] {name, line, class, vis}}`, `reexported_at_crate_root` (list str), `depends_on`, `used_by` (list str), `tests` `{unit (int), integration[] {file, tests, match (name | import)}}`.
+- `shaders[]`: `path` (tệp `.wgsl` dưới `src/`), `doc` (đoạn đầu chú thích `//` đầu tệp), `entry_points[]` `{stage (vertex | fragment | compute), name, line}`, `used_by[]` `{path, line, module, item, class}` (mỗi `include_str!` trỏ tới tệp; `item`: `fn`/`const` bao quanh, kèm `Type::` trong `impl`, rỗng nếu không thấy).
+- `class`: `production` | `test-only` | `experimental`. Bỏ hay đổi kiểu một khoá thì tăng `schema_version`; thêm khoá thì không (người đọc bỏ qua khoá không biết)."""
 
 
 MISSING_DOCS_SCOPE = (
@@ -331,7 +668,31 @@ def _label(cls):
     return "" if cls == rs.CLASS_PRODUCTION else f" ({cls})"
 
 
-def render_md(model):
+DEFAULT_REPO_PREFIX = ".."  # từ `docs/` (nơi có CODEMAP.md) về gốc repo
+SHADER_ANCHOR = "shader-wgsl"
+
+
+class Links:
+    """Liên kết tương đối từ thư mục của tệp Markdown: `repo_prefix` là đường dẫn từ đó về gốc repo."""
+
+    def __init__(self, repo_prefix=DEFAULT_REPO_PREFIX):
+        self.prefix = repo_prefix
+
+    def repo(self, rel):
+        return posixpath.join(self.prefix, rel) if self.prefix not in ("", ".") else rel
+
+    def code(self, crate_rel, line=None):
+        target = self.repo(posixpath.join(CRATE_DIR.as_posix(), crate_rel))
+        return f"{target}#L{line}" if line else target
+
+
+def _items_md(w, items, indent):
+    for item in items:
+        w(f"{indent}- {item}")
+
+
+def render_md(model, links=None):
+    links = links or Links()
     out = []
     w = out.append
     w(f"# CODEMAP: {model['crate']}")
@@ -344,6 +705,17 @@ def render_md(model):
     if model["doc"]:
         w(model["doc"])
         w("")
+    w(
+        f"Tổng quan kiến trúc (viết tay: các tầng, hành trình một khung, vòng đời tài nguyên, ranh giới, trạng thái "
+        f"tính năng): [`docs/ARCHITECTURE.md`]({links.repo('docs/ARCHITECTURE.md')}). Tệp này là bảng tra cứu sinh từ mã."
+    )
+    w("")
+    w("## Mục lục theo nhóm chức năng")
+    w("")
+    for g in model["module_groups"]:
+        w(f"- {g['title']}: " + ", ".join(f"[`{m}`](#{m})" for m in g["modules"]))
+    w(f"- Shader: [Shader (WGSL)](#{SHADER_ANCHOR}) ({len(model['shaders'])} tệp `.wgsl`)")
+    w("")
     w(HEADER)
     w("")
     w("## Dữ liệu máy đọc (`docs/CODEMAP.json`)")
@@ -351,6 +723,8 @@ def render_md(model):
     w(SCHEMA_DOC)
     w("")
     w("## Mục lục")
+    w("")
+    w("Tra cứu theo tên (thứ tự chữ cái):")
     w("")
     for mod in model["modules"]:
         w(f"- [`{mod['name']}`](#{mod['name']}): {VIS_LABEL[mod['visibility']]}")
@@ -368,7 +742,8 @@ def render_md(model):
         w("Không thiếu `//!` trong các tệp được kiểm.")
     w("")
     for mod in model["modules"]:
-        _render_module(w, mod)
+        _render_module(w, mod, links)
+    _render_shaders(w, model["shaders"], links)
     w("## Test tích hợp không ghép được với module nào")
     w("")
     if model["unmatched_integration_tests"]:
@@ -380,32 +755,50 @@ def render_md(model):
     return "\n".join(out)
 
 
-def _render_module(w, mod):
+def _file_line(w, f, root, indent):
+    if f is root:
+        desc = "(gốc module, mô tả ở trên)"
+    elif f["path"].endswith("/tests.rs"):
+        desc = "(test đơn vị)"
+    else:
+        desc = f["doc"] or NO_DOC
+    undeclared = "" if f["declared"] else " (không có khai báo `mod` dẫn tới)"
+    w(f"{indent}- `{f['path']}`{_label(f['class'])}{undeclared}: {desc}")
+    if f is not root:
+        _items_md(w, f["doc_items"], indent + "  ")
+
+
+def _render_module(w, mod, links=None):
+    links = links or Links()
     w(f"## {mod['name']}")
     w("")
     w(f"- Hiển thị: {VIS_LABEL[mod['visibility']]}")
     w(f"- Trách nhiệm: {mod['doc'] or NO_DOC}")
+    _items_md(w, mod["doc_items"], "  ")
     root = next(f for f in mod["files"] if f["path"] == mod["root"])
     if len(mod["files"]) == 1:
         w(f"- Tệp: `{root['path']}`{_label(root['class'])}")
+    elif mod["file_groups"]:
+        by_path = {f["path"]: f for f in mod["files"]}
+        w("- Tệp theo nhóm chức năng (bảng `FILE_GROUPS` của `tools/generate_codemap.py`):")
+        _file_line(w, root, root, "  ")
+        for g in mod["file_groups"]:
+            w(f"  - {g['title']}:")
+            for p in g["files"]:
+                _file_line(w, by_path[p], root, "    ")
     else:
         w("- Tệp:")
         for f in mod["files"]:
-            if f is root:
-                desc = "(gốc module, mô tả ở trên)"
-            elif f["path"].endswith("/tests.rs"):
-                desc = "(test đơn vị)"
-            else:
-                desc = f["doc"] or NO_DOC
-            undeclared = "" if f["declared"] else " (không có khai báo `mod` dẫn tới)"
-            w(f"  - `{f['path']}`{_label(f['class'])}{undeclared}: {desc}")
+            _file_line(w, f, root, "  ")
     if mod["api"]:
         w(f"- API (mục `pub` cấp tệp gốc `{root['path']}`):")
         for kind in KIND_ORDER:
             entries = [a for a in mod["api"] if a["kind"] == kind]
             if entries:
                 label = "`pub use`" if kind == "use" else kind
-                w(f"  - {label}: " + ", ".join(f"`{a['name']}` L{a['line']}{_label(a['class'])}" for a in entries))
+                w(f"  - {label}: " + ", ".join(
+                    f"`{a['name']}` [L{a['line']}]({links.code(a['path'], a['line'])}){_label(a['class'])}" for a in entries
+                ))
     else:
         w(f"- API (mục `pub` cấp tệp gốc `{root['path']}`): (không có)")
     if mod["reexported_at_crate_root"]:
@@ -438,17 +831,48 @@ def _render_module(w, mod):
     w("")
 
 
+def _render_shaders(w, shaders, links):
+    w("## Shader (WGSL)")
+    w("")
+    w(
+        "Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đầu tệp. Điểm vào: hàm ngay sau `@vertex`, "
+        "`@fragment` hoặc `@compute`. Dùng bởi: mỗi `include_str!` trỏ tới tệp (đường dẫn tính từ tệp `.rs` chứa nó), "
+        "kèm `fn`/`const` bao quanh; một module shader có thể ghép nhiều tệp (`concat!`)."
+    )
+    w("")
+    if not shaders:
+        w("Không có tệp `.wgsl`.")
+        w("")
+        return
+    for s in shaders:
+        w(f"- [`{s['path']}`]({links.code(s['path'])}): {s['doc'] or '(không có chú thích đầu tệp)'}")
+        if s["entry_points"]:
+            w("  - Điểm vào: " + ", ".join(f"`{e['name']}` ({e['stage']}, L{e['line']})" for e in s["entry_points"]))
+        else:
+            w("  - Điểm vào: (không có; chỉ được ghép vào module khác)")
+        if s["used_by"]:
+            w("  - Dùng bởi (`include_str!`): " + "; ".join(
+                f"`{u['path']}:{u['line']}`" + (f" `{u['item']}`" if u["item"] else "") + _label(u["class"])
+                for u in s["used_by"]
+            ))
+        else:
+            w("  - Dùng bởi (`include_str!`): (không thấy)")
+    w("")
+
+
 def render_json(model):
     return json.dumps(model, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
-def render_all(root):
-    """(Markdown, JSON) sinh từ cùng một mô hình. Mô hình sai schema là lỗi của script (ValueError)."""
+def render_all(root, links=None):
+    """(Markdown, JSON) sinh từ cùng một mô hình. Mô hình sai schema là lỗi của script (ValueError); bảng nhóm lệch
+    cây mã: `GroupError`; tệp WGSL có comment khối không đóng: `ShaderError`. `links`: gốc của liên kết tương đối
+    trong Markdown (mặc định cho `docs/CODEMAP.md`)."""
     model = build_model(root)
     errors = schema_errors(model)
     if errors:
         raise ValueError("mô hình CODEMAP sai schema: " + "; ".join(errors[:5]))
-    return render_md(model), render_json(model)
+    return render_md(model, links), render_json(model)
 
 
 def render(root):
@@ -528,6 +952,24 @@ def _same_path(a, b):
         return False
 
 
+class RelativeLinkError(ValueError):
+    """Không có đường dẫn tương đối từ thư mục tệp ra tới gốc repo (vd. khác ổ đĩa trên Windows)."""
+
+
+def relative_link_prefix(root, out_dir):
+    """Gốc của liên kết tương đối trong Markdown: đường từ `out_dir` (thư mục tệp ra) tới `root`, dấu `/`. Không có
+    đường tương đối (`os.path.relpath` ném `ValueError`, vd. khác ổ đĩa) thì ném `RelativeLinkError` nêu hai đường
+    dẫn, KHÔNG đoán một gốc mặc định (liên kết sẽ trỏ sai im lặng)."""
+    repo, out = os.path.abspath(root), os.path.abspath(out_dir)
+    try:
+        return os.path.relpath(repo, out).replace(os.sep, "/")
+    except ValueError as e:
+        raise RelativeLinkError(
+            f"không sinh được liên kết tương đối từ thư mục tệp ra {out} tới gốc repo {repo} ({e}); "
+            "đặt --out cùng ổ đĩa với --root."
+        ) from e
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="thư mục gốc repo (chứa crates/)")
@@ -546,11 +988,19 @@ def main(argv=None):
             "chọn tệp Markdown (vd. đuôi .md).", file=sys.stderr,
         )
         return 2
+    try:  # liên kết trong Markdown tương đối thư mục của tệp ra
+        prefix = relative_link_prefix(root, out_md.parent)
+    except RelativeLinkError as e:
+        print(f"Không chạy được: {e}", file=sys.stderr)
+        return 2
     try:
-        md, js = render_all(root)
+        md, js = render_all(root, Links(prefix))
     except FileNotFoundError as e:
         print(f"Không chạy được: {e}", file=sys.stderr)
         return 2
+    except (GroupError, ShaderError) as e:
+        print(f"CODEMAP: {e}", file=sys.stderr)
+        return 1
     targets = ((out_md, md, drift_report), (out_json, js, json_drift_report))
     if args.check:
         absent = [p for p, _, _ in targets if not p.is_file()]
