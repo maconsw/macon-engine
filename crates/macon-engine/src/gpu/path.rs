@@ -158,37 +158,48 @@ impl<'a> PathRequest<'a> {
     /// (`InvalidPath`); kết quả vì thế không phụ thuộc chỗ đặt clip (3.3). Dịch là dịch pixel đã làm tròn
     /// ([`offset_pixels`]), đúng dịch bộ vẽ cộng vào đỉnh.
     fn is_culled(&self) -> bool {
+        let Some([x0, y0, x1, y1]) = self.conservative_box() else {
+            return false;
+        };
+        let [sx0, sy0, sx1, sy1] = self.scissor.map(f64::from);
+        x1 < sx0 || x0 > sx1 || y1 < sy0 || y0 > sy1
+    }
+
+    /// Hộp bao `[x0, y0, x1, y1]` (pixel, đã cộng dịch) mà mọi đỉnh của lưới nằm trong: hộp bao điểm điều khiển nhân
+    /// scale, cộng dịch pixel đã làm tròn ([`offset_pixels`]), nới nửa độ rộng nét pixel × `max(miter_limit, √2)` và lề
+    /// [`CULL_MARGIN_PX`]. Dùng cho cull và cho biên nội dung của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` khi
+    /// tessellation từ chối đầu vào (path không được vẽ; các phép kiểm ở [`Self::is_culled`]). Có thể chứa `NaN`.
+    pub(crate) fn conservative_box(&self) -> Option<[f64; 4]> {
         let scale = self.scale;
         if !scale.is_finite() || scale <= 0.0 {
-            return false;
+            return None;
         }
         let pad = CULL_MARGIN_PX
             + match &self.style {
                 MeshStyle::Fill(_) => 0.0,
-                MeshStyle::Stroke(stroke) => match stroke_pixel_width(stroke, scale) {
-                    Ok(width) => {
-                        f64::from(width) / 2.0
-                            * f64::from(stroke.miter_limit).max(std::f64::consts::SQRT_2)
-                    }
-                    Err(_) => return false,
-                },
+                MeshStyle::Stroke(stroke) => {
+                    let width = stroke_pixel_width(stroke, scale).ok()?;
+                    f64::from(width) / 2.0
+                        * f64::from(stroke.miter_limit).max(std::f64::consts::SQRT_2)
+                }
             };
         // Toạ độ tràn là lỗi của path dù nằm ngoài clip: cùng phép kiểm với tessellation.
         if self.path.check_pixel_range(scale).is_err() {
-            return false;
+            return None;
         }
         // Path quá rộng cho mọi tolerance (cạnh > trần × 2^20 px) cũng là lỗi dù nằm ngoài clip: cùng phép kiểm, cùng
         // tolerance với tessellation.
         if check_resolution(self.path.pixel_extent(scale), self.tolerance()).is_err() {
-            return false;
+            return None;
         }
         let [x0, y0, x1, y1] = self.path.control_bounds();
         let [ox, oy] = offset_pixels(self.offset, scale);
-        let [sx0, sy0, sx1, sy1] = self.scissor.map(f64::from);
-        f64::from(x1 * scale) + ox + pad < sx0
-            || f64::from(x0 * scale) + ox - pad > sx1
-            || f64::from(y1 * scale) + oy + pad < sy0
-            || f64::from(y0 * scale) + oy - pad > sy1
+        Some([
+            f64::from(x0 * scale) + ox - pad,
+            f64::from(y0 * scale) + oy - pad,
+            f64::from(x1 * scale) + ox + pad,
+            f64::from(y1 * scale) + oy + pad,
+        ])
     }
 
     /// Tolerance hiệu lực mà bộ vẽ tessellate path này ([`effective_tolerance`] của cạnh hộp bao pixel): dùng chung cho
