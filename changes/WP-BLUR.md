@@ -1084,7 +1084,7 @@ qua. Mọi đột biến ĐỎ (test fail, không phải lỗi biên dịch); c�
 | X14 (d) chỉ bước cuối | Biên = `base` nới lề của bước cuối | `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
 | X14 (d) bỏ dịch | `dx = dy = 0` trong `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
 | X14 (d) quên spread | Bóng ngoài bỏ `spread` (`plan_shadow`) | `effect_bounds_hand_cases` và 13 test `gpu::shadow::tests` (gồm `effect_chain_bounds_by_hand`, `shadow_instance_bytes_are_exact`, `plan_matches_the_exact_oracle_in_the_domain`) |
-| M-dsigma | `d_σ`: `σ_px / d < 8` thay `<= 8` | KẾT_QUẢ_M_DSIGMA |
+| M-dsigma | `d_σ`: `σ_px / d < 8` thay `<= 8` | `blur_kernel_cut_4_sigma` (ca `(8,0; d_σ 1)`, `(16,0; 2)`, `(32,0; 4)`) |
 | M-norm | Chuẩn hoá chia `Σ_{j>=0} w_j` (thiếu nửa đối xứng) | `blur_kernel_weights_sum_symmetric` |
 | M-sigma-d (PB-4 ở mức hàm) | Trọng số dùng σ_px thay σ' = σ_px / d | `blur_kernel_weights_sum_symmetric` |
 | M-level | Tầm bậc `d > 1`: `d·K + 3d/2` (thừa 1) | `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
