@@ -1,0 +1,96 @@
+# fix128: `OffscreenRenderer::render` trả `Error::Device` sau khi mất device (issue #128)
+
+Trước đây `render` không kiểm mất device (RELEASE_NOTES E4.4; `changes/E-D3.md` mục "Chưa kiểm"): sau
+`device.destroy()` thật, một lần `render` hợp lệ PANIC trong wgpu (`create_buffer_init` của buffer instance ở
+`encode_layer`, sau bộ chọn), kể cả khi cờ `retained_target` tắt. Nay `render` kiểm ở đầu mỗi lần thử, trước mọi
+việc chạm device, và trả `Error::Device("thiết bị GPU đã mất: <lý do của wgpu>")` ở lần đó và mọi lần sau.
+
+## 1. Cơ chế phát hiện (đã đọc mã wgpu 31.0.1, `Cargo.lock`)
+
+Đọc trong `~/.cargo/registry/src/*/`:
+
+- `wgpu-31.0.1/src/api/device.rs`: `Device::destroy` (bỏ map các buffer rồi `inner.destroy()`),
+  `Device::set_device_lost_callback`. API công khai của `wgpu::Device` không có hàm hỏi "device còn hợp lệ".
+- `wgpu-core-31.0.1/src/device/resource.rs`:
+  - `Device::destroy`: chỉ `valid.store(false, Release)`; callback mất device KHÔNG chạy ngay.
+  - `Device::maintain`: khi `!device_valid && queue_empty`, lấy `device_lost_closure` và gọi với
+    `DeviceLostReason::Destroyed`, thông điệp rỗng; `maintain` chạy ở `Device::poll` và sau mỗi `Queue::submit`
+    (`wgpu-core-31.0.1/src/device/queue.rs`, `self.device.maintain(wgt::PollType::Poll, ..)`).
+  - `Device::lose` (mất device do driver/HAL, gọi từ `handle_hal_error` và khi submit lỗi): đặt `valid = false`
+    rồi gọi closure NGAY, đồng bộ.
+  - `Device::is_valid` là `AtomicBool` đọc `Acquire`, chỉ với tới qua `wgpu::Device::as_core()` (clone `Arc`,
+    chỉ có trên backend wgpu-core): không dùng.
+- `wgpu-core-31.0.1/src/error.rs`: `ErrorType::DeviceLost => return, // will be surfaced via callback`: lệnh trên
+  device đã mất KHÔNG báo lỗi qua error scope hay handler, chỉ trả tài nguyên hỏng.
+- `wgpu-31.0.1/src/util/device.rs`, `DeviceExt::create_buffer_init`: buffer `mapped_at_creation` rồi
+  `get_mapped_range_mut(..).expect("Failed to get mapped range for buffer created with mapped_at_creation")`:
+  trên device đã mất buffer hỏng nên `expect` panic (đúng panic của #128).
+
+Chọn: cờ do callback `set_device_lost_callback` đặt (đã gắn sẵn ở `Gpu::new` cho offscreen và `attach_health` cho
+cửa sổ). `GpuHealth` thêm `AtomicBool` `is_lost`: `record_lost` ghi lý do (Mutex) rồi `store(true, Release)`;
+`is_lost()` là một lần `load(Acquire)`; `lost_message()` trả `None` ngay khi cờ tắt (không khoá, không cấp phát),
+chỉ khoá Mutex và chép chuỗi khi đã mất. Không dùng `device.poll` mỗi khung (không rẻ) hay error scope (lỗi
+`DeviceLost` bị wgpu nuốt).
+
+## 2. Thay đổi
+
+- `resource/mod.rs`: `GpuHealth::is_lost` (cờ nguyên tử), `lost_message` đọc cờ trước.
+- `gpu/textures.rs`: `TextureStore::device_lost` đọc cờ; thêm `lost_message`.
+- `gpu/context.rs`: `Gpu::check_device() -> Result<(), Error>`: `Error::Device("thiết bị GPU đã mất: …")`.
+- `offscreen.rs`: `render_attempt` gọi `check_device` ngay sau `publish_textures` (thuần CPU: công bố
+  `TextureFailure::DeviceLost` và báo sổ texture), TRƯỚC `begin_attempt` (có thể tạo query set/buffer của timer),
+  error scope, đích, buffer. Mất device ⇒ `lost_attempt`: chỉ việc CPU như mọi lần thử trả sớm (`scene_events`
+  thả `R` và trả sổ, `finish_scene`), `FrameWork::default()` cùng trạng thái/byte của `R`. Headless dùng chung
+  `render_attempt`.
+- Đường cửa sổ: `Surface::render` (`gpu/surface.rs`) đã kiểm `health.lost_message()` trước error scope và
+  `prepare_and_draw`, trả `FrameOutcome::GpuError(Error::Device(..))`, và `surface_stalled` dừng vòng tự vẽ. Không
+  sửa (không nhân đôi): nó dùng cùng `GpuHealth`, nay rẻ hơn (một lần đọc nguyên tử khi device còn). Cửa sổ không
+  có `R`.
+- Chi phí mỗi khung khi device còn: một lần đọc nguyên tử, không cấp phát. Ảnh không đổi (nhánh chỉ chạy khi đã
+  mất device), golden không đổi.
+- Không thêm mục `pub` nào (`Error::Device(String)` có sẵn). `///` của `render` và `Error::Device`, `docs/SDK.md`
+  (mục 5 offscreen, mục `R`, mục 8 Lỗi) và `docs/RELEASE_NOTES.md` (Thay đổi hành vi) cập nhật.
+
+## 3. Test (`src/offscreen/retained_tests.rs`, test đơn vị của crate)
+
+Test GPU tích hợp không gọi được `device.destroy()` (kiểu `wgpu` không lộ ra ngoài crate), nên test nằm trong test
+đơn vị có sẵn, chạy trong `cargo test --workspace` (không thêm tệp, không sửa `GPU_TESTS`).
+
+- `destroyed_device_render_returns_device_error` (thay `retained_destroyed_device_never_reallocates`): mẫu device
+  thật của E-D3a (`device.destroy()` + `poll`), BỎ `catch_unwind`. Ở `Msaa::Off` và `Msaa::X4` (nếu adapter có),
+  mỗi mức với cờ `R` bật và tắt: lần `render` hợp lệ thứ nhất VÀ thứ hai đều `Err(Error::Device(m))`, `m` chứa
+  "thiết bị GPU đã mất"; nhật ký bộ chọn rỗng (không vẽ gì); `Failed`, `frame_attempt_id` tăng một, không
+  present; `R` Vắng, 0 byte, sổ 0 (cờ tắt: cache `R` chưa đăng ký), `scene_targets_created` không tăng. Panic là đỏ.
+- `retained_device_lost_drops_the_target` (mất device giả lập qua `GpuHealth`): 3 lần `render` sau mất device đều
+  `Error::Device`, `Failed`, `R` Vắng, sổ 0 (trước: vẽ thẳng `Disabled`, `Ok`).
+- `retained_early_return_handles_frame_events`: mất device + thiếu ngân sách CPU nay trả `Error::Device` (mất
+  device thắng), vẫn đúng một lần [thả texture, trả byte]; 2 lần sau đều `Error::Device`.
+- `device_lost_and_early_return_mutations_are_caught_on_the_gpu`: đột biến mới `NoDeviceCheck` (bỏ kiểm ở
+  `render_attempt`) phải làm đỏ `device_lost_scenario` và `early_return_scenario` (lỗi nêu "phải Error::Device");
+  giữ `NoEventsBeforeEarlyReturn`. Bỏ `ReallocateAfterDeviceLost` (ba ca GPU) và `PanicBeforeSelect` (cùng móc
+  panic giả ở `Gpu::choose_path`): sau mất device `render` trả lỗi trước bộ chọn, nên hai đột biến này không còn
+  với tới qua `render`; chốt "device mất" của máy trạng thái vẫn có test CPU (`gpu/retained/tests.rs`,
+  `table_device_lost_never_reallocates`, mô hình 3.000 chuỗi, đột biến `ReallocateAfterDeviceLost`).
+- `resource::tests::health_records_loss_once_and_counts_uncaptured`: thêm kiểm cờ `is_lost`.
+
+## 4. Đột biến tay (device huỷ thật)
+
+KẾT QUẢ: xem mục 5 (điền sau khi chạy trên home1).
+
+## 5. Lệnh thật
+
+(điền sau khi chạy)
+
+## 6. Chưa kiểm
+
+- `device.destroy()` rồi `render` NGAY, không `poll`/`submit` nào ở giữa: wgpu-core chưa gọi callback (chỉ gọi ở
+  `maintain`), nên cờ chưa bật và `render` vẫn có thể panic như #128. Ngoài crate không gọi được `destroy` (kiểu
+  `wgpu` không lộ), engine không tự gọi; mất device do driver đi qua `Device::lose`, gọi callback đồng bộ. Không
+  có test cho khoảng hở này.
+- Device mất GIỮA một lần `render` (sau khi kiểm): không đổi so với trước (wgpu có thể panic ở `create_buffer_init`);
+  không có test.
+- Thông báo `Error::Device` của texture (`create_texture`, …) vẫn là "GPU device lost: …" (tiếng Anh, không đổi).
+- Đường cửa sổ: chỉ đọc mã (không có test cửa sổ mới). `begin_attempt` của cửa sổ (gọi trước `Surface::render`)
+  vẫn có thể tạo timer GPU trên device đã mất ở `ProfileLevel::GpuTimings` (lỗi `DeviceLost` bị wgpu nuốt, không
+  panic theo mã đã đọc; chưa chạy).
+- `Msaa::Auto` không có trong test device thật.
