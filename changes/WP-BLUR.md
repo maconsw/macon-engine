@@ -1099,36 +1099,60 @@ vá `<ca>.stats` commit ở `b4`), nên lượt thứ hai (cây B ở `dbdddd0`,
 **cả hai** cây một bản vá thăm dò không commit: hai closure ghi ảnh ghi thêm `<ca>.stats` = `{:#?}` của `FrameStats`
 của đúng khung đó, đã đặt về `None`/0 tám trường không tất định của WP-LAYER 6.3 (`frame_ns`, `encode_ns`, `upload_ns`,
 `acquire_ns`, `present_ns`, `present_interval_ns`, `gpu`, `gpu_samples_dropped`). Kết quả: 164 tệp mỗi cây (81
-`.rgba`, 1 `.err`, 82 `.stats`), **164/164 sha256 bằng nhau**. `ResourceStats::diagnostics` sau ca không ghi (sink
-không có renderer); bl2 không đổi mã đếm nào. Giới hạn: chỉ 4/82 ca có bóng (`shadows: 4`), nên phần bóng dựa chủ yếu
-vào (1) và các test GPU bóng có sẵn (`offscreen/shadow_tests.rs`, `offscreen/shadow_random_tests.rs`: so tham chiếu
-CPU có dung sai, không phải A/B từng byte; chạy trong gate trên llvmpipe, xanh).
+`.rgba`, 1 `.err`, 82 `.stats`), **164/164 sha256 bằng nhau**. Lượt đó chưa ghi `ResourceStats::diagnostics` sau ca
+(vế còn thiếu của WP-LAYER 6.3, codex blurbl2 r1). (3) **Lượt thứ ba (blurbl2-fix1), đủ vế `diagnostics`:** không cần
+mục `pub` mới: `OffscreenRenderer::resource_stats()` và `Context::resource_stats()` đã công khai. Bản vá thăm dò thứ hai
+(không commit, chỉ sửa `tests/offscreen/rt1_ab.rs` của cây được vá; `.mut-bl2/stats_probe2.py`, chạy bởi
+`.mut-bl2/ab2.sh`, ngoài repo) giữ nguyên bản vá của lượt (2) và nối vào cuối mỗi `<ca>.stats` dòng `diagnostics:` =
+`{:#?}` của `ResourceStats::diagnostics` đọc ngay sau ca: 58 ca offscreen đọc `r.resource_stats()` sau `render` của ca
+(bộ đếm cộng dồn theo renderer, như định nghĩa của `Diagnostics`); 24 khung headless đọc `ctx.resource_stats()` ở lần hẹn
+giờ sau khung, cùng chỗ đọc `frame_stats`. Cây A là `git archive` của `origin/main` hiện tại `343906c` (khác `2518887`
+chỉ ở tài liệu và `tools/generate_codemap.py`, `tools/test_generate_codemap.py`: không mã Rust nào khác), cây B là
+nhánh ở `8562b1e` (mã cuối của fix1), cùng lượt, tuần tự, llvmpipe. Kết quả (`REMOTE_EXIT=0`): mỗi cây 164 tệp (81
+`.rgba`, 1 `.err`, 82 `.stats`), cả 82 tệp `.stats` mỗi cây có dòng `diagnostics`, **164/164 sha256 bằng nhau**
+(`AB2_IDENTICAL`; sha256 của danh sách `e204123f…f0e`). Giá trị không tầm thường: `glyphs_dropped` 191 ở 2 ca
+(`flood_first`, `flood_then_profile`), `viewports_skipped` 2–8 ở 38 ca (viewport lồng, cỡ 0; cộng dồn), mọi trường khác 0
+ở cả 82 ca. **Vế `diagnostics` của I-B1 đạt ở bl2.** bl2 không đổi mã đếm nào. Giới hạn: chỉ 4/82 ca có bóng
+(`shadows: 4`), nên phần bóng dựa chủ yếu vào (1) và các test GPU bóng có sẵn (`offscreen/shadow_tests.rs`,
+`offscreen/shadow_random_tests.rs`: so tham chiếu CPU có dung sai, không phải A/B từng byte; chạy trong gate trên
+llvmpipe, xanh).
 
 **Đột biến (home1, `.mut-bl2/run.py` ngoài repo: thay chuỗi, chạy `cargo test -p macon-engine --lib --
 gpu::blur_plan gpu::effect_bounds gpu::shadow::tests`, khôi phục).** PB của 6.5 mà bl2 chạm: PB-1, PB-6, PB-7, PB-8;
-X14 (d) (chỉ bước cuối, bỏ dịch, quên spread); cộng đột biến riêng của mã bl2. Lượt gốc (không đột biến): 27 test
-qua. Mọi đột biến ĐỎ (test fail, không phải lỗi biên dịch); cột "Bắt bởi" là danh sách test fail thật.
+X14 (d) (chỉ bước cuối, bỏ dịch, quên spread); cộng đột biến riêng của mã bl2. Bảng dưới là lượt chạy lại **cả kit**
+ở blurbl2-fix1 (cây ở `8562b1e`, kit thêm 5 đột biến cuối bảng cho mã fix1; regex nhận test fail của kit sửa để bắt
+cả dòng `- should panic ... FAILED`): lượt gốc (không đột biến) 31 test qua (27 của bl2 cộng 4 test mới), **23/23 đột
+biến ĐỎ** (test fail, không phải lỗi biên dịch); cột "Bắt bởi" là danh sách test fail thật của lượt này. So với lượt
+đầu (cây `7e4f7f8`, 18 đột biến, cũng đều đỏ): test mới bắt thêm ở nhiều hàng; `M-sigma-cap` nay chỉ còn
+`blur_reach_table` bắt (không còn `effect_bounds_hand_cases`), vì `level_args` kẹp σ_px lần nữa trong `kernel_radius`
+nên σ 320 px chưa kẹp vẫn cho `reach` 1.035; phép kẹp của `sigma_px` vẫn được kiểm trực tiếp
+(`sigma_px(64, 5) == MAX_BLUR_SIGMA_PX`).
 
 | Đột biến | Thay đổi | Bắt bởi |
 |---|---|---|
-| PB-1 | `KERNEL_CUT_SIGMAS` 4 → 3 | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
-| PB-6 | `reach = ⌈3σ_px⌉` | `blur_reach_covers_every_level`, `blur_reach_table`, `box_shadow_bounds_unchanged`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
-| PB-7 | Lề chuỗi lấy max từng cạnh thay tổng | `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
-| PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
-| X14 (d) chỉ bước cuối | Biên = `base` nới lề của bước cuối | `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
-| X14 (d) bỏ dịch | `dx = dy = 0` trong `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
-| X14 (d) quên spread | Bóng ngoài bỏ `spread` (`plan_shadow`) | `effect_bounds_hand_cases` và 13 test `gpu::shadow::tests` (gồm `effect_chain_bounds_by_hand`, `shadow_instance_bytes_are_exact`, `plan_matches_the_exact_oracle_in_the_domain`) |
+| PB-1 | `KERNEL_CUT_SIGMAS` 4 → 3 | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_level_args_out_of_domain_are_clamped`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| PB-6 | `reach = ⌈3σ_px⌉` | `blur_reach_covers_every_level`, `blur_reach_table`, `box_shadow_bounds_unchanged`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| PB-7 | Lề chuỗi lấy max từng cạnh thay tổng | `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| X14 (d) chỉ bước cuối | Biên = `base` nới lề của bước cuối | `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| X14 (d) bỏ dịch | `dx = dy = 0` trong `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
+| X14 (d) quên spread | Bóng ngoài bỏ `spread` (`plan_shadow`) | `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters` và 13 test `gpu::shadow::tests` (gồm `effect_chain_bounds_by_hand`, `shadow_instance_bytes_are_exact`, `plan_matches_the_exact_oracle_in_the_domain`) |
 | M-dsigma | `d_σ`: `σ_px / d < 8` thay `<= 8` | `blur_kernel_cut_4_sigma` (ca `(8,0; d_σ 1)`, `(16,0; 2)`, `(32,0; 4)`) |
-| M-norm | Chuẩn hoá chia `Σ_{j>=0} w_j` (thiếu nửa đối xứng) | `blur_kernel_weights_sum_symmetric` |
+| M-norm | Chuẩn hoá chia `Σ_{j>=0} w_j` (thiếu nửa đối xứng) | `blur_kernel_weights_sum_symmetric`, `blur_level_args_out_of_domain_are_clamped` |
 | M-sigma-d (PB-4 ở mức hàm) | Trọng số dùng σ_px thay σ' = σ_px / d | `blur_kernel_weights_sum_symmetric` |
-| M-level | Tầm bậc `d > 1`: `d·K + 3d/2` (thừa 1) | `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| M-level | Tầm bậc `d > 1`: `d·K + 3d/2` (thừa 1) | `blur_level_args_out_of_domain_are_clamped`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent`, `effect_chain_mixes_shape_shadow_and_filters` |
 | M-identity | `reach` không về 0 dưới `SIGMA_IDENTITY_PX` | `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases` |
 | M-offset-clamp | `offset_px` không kẹp `±2^14` | `blur_reach_table`, `effect_bounds_hand_cases` |
-| M-sigma-cap | `sigma_px` không kẹp 256 | `blur_reach_table`, `effect_bounds_hand_cases` |
-| M-box-4sigma | Bóng của hình nới `⌈4σ⌉` thay `⌈3σ⌉` | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_bounds_by_hand` |
-| M-box-blur-reach | Bóng của hình dùng `reach` của blur | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_bounds_by_hand` |
-| M-box-no-aa | Quad bóng bỏ vòng khử răng cưa 1 px | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_bounds_by_hand` |
+| M-sigma-cap | `sigma_px` không kẹp 256 | `blur_reach_table` |
+| M-box-4sigma | Bóng của hình nới `⌈4σ⌉` thay `⌈3σ⌉` | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters`, `effect_chain_bounds_by_hand` |
+| M-box-blur-reach | Bóng của hình dùng `reach` của blur | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters`, `effect_chain_bounds_by_hand` |
+| M-box-no-aa | Quad bóng bỏ vòng khử răng cưa 1 px | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_mixes_shape_shadow_and_filters`, `effect_chain_bounds_by_hand` |
 | M-swapped | `Insets::swapped` trả nguyên lề | `effect_bounds_hand_cases` |
+| M-d-clamp | `level_args` không kẹp `d` (`d = 0` chia cho 0) | `blur_level_args_out_of_domain_are_clamped` |
+| M-k-sigma-clamp | `level_args` không kẹp σ_px (σ `f32::MAX` ⇒ `K = u32::MAX`) | `blur_level_args_out_of_domain_are_clamped` |
+| M-chain-check | Bỏ `debug_assert!(is_supported_chain(..))` của `effect_chain_bounds` | `effect_chain_rejects_shape_step_after_filter` |
+| M-chain-two-outer | `is_supported_chain` cho phép hai bóng ngoài | `effect_chain_supported_combinations` |
+| M-mix-outer | Bộ lọc sau bóng ngoài nở cả quad `outer` | `effect_chain_mixes_shape_shadow_and_filters` |
 
 PB khác của 6.5 thuộc bước sau (shader, H-B, mặt nạ, API, khung): bl2 không có mã của chúng.
 
@@ -1139,6 +1163,16 @@ tools/check_boundaries.py && python3 tools/generate_codemap.py --check && python
 "test_*.py"`: thoát 0; test lib 1234 qua, 0 fail, 13 ignored (có sẵn); mọi binary test khác `ok`, không `FAILED`;
 ranh giới OK; CODEMAP khớp; 282 test python OK. Test GPU không lọc bởi `--skip offscreen_` chạy thật trên llvmpipe.
 Chưa chạy: job `wasm` (bl2 không thêm phụ thuộc hay API nền tảng), cargo-deny (không có trên home1).
+
+**Gate của blurbl2-fix1 (home1).** Lượt trên kết quả ghi cho `7e4f7f8`, trước khi gộp `origin/main` (`6464eb3`) và trước
+fix1. Lượt mới, cùng lệnh như trên (tên lượt `eng-blur-bl2-fix1-gate`, một lượt, không lọc kết quả), **chạy trên cây =
+`8562b1e`** (commit mã cuối của fix1, sau gộp `origin/main`); các commit sau `8562b1e` trên nhánh **chỉ đổi
+`changes/WP-BLUR.md`** (tài liệu). Dòng cuối nguyên văn: `REMOTE_EXIT=0`. fmt, clippy `-D warnings`, rustdoc `-D
+warnings` qua; test lib 1238 qua, 0 fail, 13 ignored (có sẵn; 1234 của bl2 cộng 4 test mới); mọi binary test khác `ok`,
+không `FAILED`, không `panicked`; ranh giới OK; CODEMAP khớp; 307 test python OK (unittest in một dòng
+`check_user_docs: 1 vi phạm` từ test của chính công cụ đó; tổng kết `OK`). Cảnh báo duy nhất của cargo là `unused
+workspace dependency macon-engine` của manifest gốc (có sẵn, không phải lint). Chưa chạy: job `wasm`, cargo-deny (như
+trên).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
