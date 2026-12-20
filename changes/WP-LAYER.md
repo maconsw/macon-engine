@@ -1559,6 +1559,23 @@ khoản chưa có issue được nêu để PM tạo issue (bản này không t�
 - 2026-12-20: layerplan-decisions, ghi quyết định Q-L1–Q-L11 (chủ dự án: Q-L1–Q-L4, Q-L11; PM: Q-L5–Q-L10) vào 8.2 và
   thân kế hoạch; thêm 5.1 (điều kiện bắt đầu implementation), 5.2 (giao việc), 8.4 (nợ kỹ thuật sau V1); bảng cuối tệp.
   Chỉ tài liệu.
+- 2026-12-20: b2 (nhánh `feat/wp-layer-b2`), ghi chú thực thi bên dưới.
+
+**Ghi chú thực thi b2 (quyết định PM 2026-12-20, thực thi, không đổi phạm vi).** `Primitive` là enum công khai nên biến thể
+`Primitive::Layer(LayerPrimitive)` làm lộ kiểu; kế hoạch ghi `pub(crate)` cho kiểu lớp mà không nói điểm này. Cách làm:
+`LayerPrimitive`, `LayerShape`, `CacheHint` khai báo `pub` trong module `pub(crate)` `display_list::layer` và KHÔNG xuất lại
+(tránh `private_interfaces`/E0446 khi `-D warnings`); `Primitive::Layer` gắn `#[doc(hidden)]`; mọi hàm dựng/đọc và
+`MAX_LAYER_DEPTH` là `pub(crate)`; `LayerPrimitive` không có `Default`/`From`: ngoài crate không gọi được tên kiểu và không
+dựng được lớp. Xuất lại và tài liệu công khai một đợt ở cuối b8 (3.1). Ghi cả trong `//!` của `display_list/layer.rs`.
+Nhánh `Layer` ở mã vẽ trước b4 (tối thiểu cho `match` đầy đủ, không hành vi mới): `gpu/draw.rs` `add_list` bỏ qua cả lớp,
+ghi lá damage rỗng (như chữ không có `TextSystem`; cần cho `debug_assert` phần rời của gốc ở `damage.rs`), đếm ở bộ đếm
+chỉ test `Gpu::layers_not_drawn` (b4 thay bằng bộ đếm 3.13); mô hình damage CPU `gpu/damage_tests.rs` cùng cách. `gpu/plan.rs`,
+`frame_plan` không `match` trên `Primitive`: không đổi. Đột biến X2: 6 biến thể `DepthMutation` (vế "bỏ qua `Segment` hoặc
+đặt lại ở `Viewport`" tách hai). Phần "vẽ" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ qua lớp) chờ bộ vẽ có lớp (b4, b6).
+`size_of` sau (2.3, b2; đo trên home1, x86-64 Linux, bản debug, test `primitive_size_after_layer_report`): `Primitive` 112 B;
+`RectPrimitive` 88, `TextPrimitive` 112, `ViewportPrimitive` 40, `ClipGroup` 32, `SegmentPrimitive` 24, `PathPrimitive` 56,
+`LayerPrimitive` 88 (gồm trường dự trữ `effects` 16 B). `Primitive` bằng biến thể lớn nhất (`Text`), `Layer` nhỏ hơn, nên
+(suy ra) thêm `Layer` không làm tăng cỡ; số trước của b0 chưa đo, PM xác nhận bằng cùng test trên `main` nếu cần.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
