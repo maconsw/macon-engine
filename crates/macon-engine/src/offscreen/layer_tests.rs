@@ -34,7 +34,7 @@ use crate::display_list::{
 use crate::geometry::{Point, Rect};
 use crate::gpu::damage_tests::FONT;
 use crate::gpu::layer_hooks::{self, Deny, Edges, LayerLog, Select, Shrink};
-use crate::gpu::{LayerCheck, LayerDenial, LayerRow};
+use crate::gpu::{LayerCheck, LayerDenial, LayerRow, PaintFallback};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::golden_cpu;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
@@ -149,6 +149,21 @@ impl Rig {
         scale: f32,
         clear: Color,
     ) -> (Image, FrameWork) {
+        let (result, work) = self.try_draw(list, size, scale, clear);
+        match result {
+            Ok(image) => (image, work),
+            Err(e) => panic!("khung {}: {e}", self.frame),
+        }
+    }
+
+    /// Như [`Rig::draw`] nhưng trả cả lỗi của khung (vd. `Error::Budget` khi `over_budget` tăng).
+    fn try_draw(
+        &mut self,
+        list: &DisplayList,
+        size: (f32, f32),
+        scale: f32,
+        clear: Color,
+    ) -> (Result<Image, Error>, FrameWork) {
         self.frame += 1;
         let (result, work) = self.r.render_attempt(
             self.frame,
@@ -160,16 +175,12 @@ impl Rig {
             Some(&mut self.text),
             &|| *START,
         );
-        let image = match result {
-            Ok(image) => image,
-            Err(e) => panic!("khung {}: {e}", self.frame),
-        };
         assert_eq!(
             self.r.gpu.layer_counts.overflow_after_rebuild, 0,
             "khung {}: layer_overflow_after_rebuild",
             self.frame
         );
-        (image, work)
+        (result, work)
     }
 
     /// Byte giữ ngoài pool (atlas glyph, atlas màu, staging) cộng đích offscreen và buffer đọc về cỡ `size` px: phần
@@ -1625,6 +1636,299 @@ fn fallback_b4_real_budget_denied() {
     rig.r.set_budget(ResourceBudget::default());
     let (want, _) = rig.draw(&leaves(0.5, false), size, 1.0, Color::WHITE);
     same(&image, &want, "lùi vì ngân sách thật");
+}
+
+// ---------------------------------------------------------------- hạch toán khi phát lại (3.6 (iv), (v); 3.10)
+
+/// Trần stop mới tải của khung (`MAX_FRAME_PAINT_STOPS`, `gpu/paint.rs`).
+const STOP_CAP: u64 = 65_536;
+
+/// Gradient `stops` stop từ `x0` tới `x1` dp, bảng stop MỚI (không dedupe với gradient nào khác).
+fn fresh_gradient(x0: f32, x1: f32, stops: usize) -> LinearGradient {
+    let stops = (0..stops)
+        .map(|s| {
+            let f = s as f32 / (stops - 1) as f32;
+            GradientStop::new(f, Color::rgb(1.0 - f, 0.25, f))
+        })
+        .collect();
+    LinearGradient::new(
+        Point::new(x0, 0.0),
+        Point::new(x1, 0.0),
+        stops,
+        Spread::Clamp,
+    )
+    .expect("gradient hợp lệ")
+}
+
+/// Hình 1 × 1 dp tại (44, 0) dp tô gradient, tổng đúng `total` stop (mỗi gradient 2–32 stop, bảng riêng): vẽ thẳng
+/// để đẩy số stop của khung tới sát trần.
+fn stop_filler(total: u64) -> Vec<RectPrimitive> {
+    let mut sizes = vec![32_usize; (total / 32) as usize];
+    match total % 32 {
+        0 => {}
+        1 => {
+            sizes.pop();
+            sizes.extend([31, 2]);
+        }
+        r => sizes.push(r as usize),
+    }
+    assert_eq!(sizes.iter().sum::<usize>() as u64, total, "tổng stop");
+    sizes
+        .into_iter()
+        .map(|n| {
+            solid(rect(44.0, 0.0, 45.0, 1.0), color(lr::GREEN))
+                .with_paint(fresh_gradient(44.0, 45.0, n))
+        })
+        .collect()
+}
+
+/// `filler` stop vẽ thẳng, rồi `content` trong lớp `o` (hoặc đặt thẳng khi `None`).
+fn cap_scene(filler: u64, content: &Arc<DisplayList>, opacity: Option<f32>) -> DisplayList {
+    let mut list = list_of(&stop_filler(filler));
+    match opacity {
+        Some(o) => list.push_layer(layer(content.clone(), o)),
+        None => {
+            for p in content.iter() {
+                list.push(p.clone());
+            }
+        }
+    }
+    list
+}
+
+/// Các dòng D-L có phát lại (L9 dựng lại, L8/L10 lùi sau dựng) và dòng một lần dựng tương ứng (L7, L5), với móc ép.
+const REPLAY_MODES: [(LayerRow, bool, Option<LayerCheck>); 5] = [
+    (LayerRow::L7, false, None),
+    (LayerRow::L9, true, None),
+    (LayerRow::L5, false, Some(LayerCheck::Pre)),
+    (LayerRow::L8, false, Some(LayerCheck::Final)),
+    (LayerRow::L10, true, Some(LayerCheck::Rebuilt)),
+];
+
+/// Đặt móc của một dòng trong [`REPLAY_MODES`] cho lớp có nội dung `content`: thu 8 px cạnh phải (ép dựng lại), từ
+/// chối lần kiểm `deny` (`Demand`).
+fn set_replay_hooks(content: &Arc<DisplayList>, shrink: bool, deny: Option<LayerCheck>) {
+    let select = Select::content(content);
+    layer_hooks::reset();
+    layer_hooks::set_shrink(shrink.then_some(Shrink {
+        px: 8,
+        edges: Edges::Right,
+        select,
+    }));
+    layer_hooks::set_deny(deny.map(|check| Deny {
+        check,
+        cause: LayerDenial::Demand,
+        select,
+    }));
+}
+
+/// Phát lại sát trần stop (Codex layerb4-r1 mục 1): trước lớp là `65.536 − 32` stop (vừa đúng trần với gradient 32 stop
+/// của lớp) hoặc `65.536 − 31` (vượt đúng một stop). Lần phát lại chỉ tính stop của nội dung được giữ: mỗi dòng có phát
+/// lại (L9, L8, L10) cho đúng số lần lùi `FrameStopCap` và `effects_skipped` của đường không lớp (I-L1, phần bộ đếm) và
+/// của dòng một lần dựng tương ứng (L7, L5), ảnh bằng ảnh của dòng đó từng byte. Ngay dưới trần gradient của lớp vẽ
+/// thật (0 lần lùi); vượt một stop thì lùi đúng một lần như luật của khung không lớp.
+#[test]
+fn layer_replay_stop_cap_matches_single_build() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (48.0, 32.0);
+    let mut content = DisplayList::new();
+    content.push_rect(
+        solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::RED)).with_paint(fresh_gradient(8.0, 40.0, 32)),
+    );
+    let content = Arc::new(content);
+    let stop_caps = |rig: &Rig| rig.r.gpu.paint_fallbacks(PaintFallback::FrameStopCap);
+    for (filler, capped) in [(STOP_CAP - 32, 0_u64), (STOP_CAP - 31, 1)] {
+        layer_hooks::reset();
+        let before = stop_caps(&rig);
+        let (_, direct) = rig.draw(&cap_scene(filler, &content, None), size, 1.0, Color::WHITE);
+        assert_eq!(
+            stop_caps(&rig) - before,
+            capped,
+            "{filler} stop: không lớp, FrameStopCap"
+        );
+        assert_eq!(direct.effects_skipped, capped, "{filler} stop: không lớp");
+        let mut images = Vec::new();
+        for (row, shrink, deny) in REPLAY_MODES {
+            let what = format!("{row:?}, {filler} stop trước lớp");
+            set_replay_hooks(&content, shrink, deny);
+            let before = stop_caps(&rig);
+            let (image, work) = rig.draw(
+                &cap_scene(filler, &content, Some(0.5)),
+                size,
+                1.0,
+                Color::WHITE,
+            );
+            assert_eq!(only_record(&what).row, row, "{what}");
+            assert_eq!(stop_caps(&rig) - before, capped, "{what}: FrameStopCap");
+            assert_eq!(
+                work.effects_skipped,
+                capped + u64::from(deny.is_some()),
+                "{what}: effects_skipped"
+            );
+            assert_eq!(work.primitives, direct.primitives + 1, "{what}: primitives");
+            images.push(image);
+        }
+        same(&images[1], &images[0], &format!("L9 = L7, {filler} stop"));
+        same(&images[3], &images[2], &format!("L8 = L5, {filler} stop"));
+        same(&images[4], &images[2], &format!("L10 = L5, {filler} stop"));
+    }
+}
+
+/// L6 hoàn trả stop (Codex layerb4-r1 mục 3): lớp `o = 0,5` trong `Clip` [32, 0]–[64, 32] dp chứa rect gradient 32 stop
+/// [0, 0]–[8, 8] dp (ngoài clip: dựng nhưng không mực) và chữ tại (0, 8) dp, móc dời `E_t` +40 px nên `V ≠ ∅`, mực
+/// thật rỗng ⇒ L6. Sau lớp là đúng `65.536` stop vẽ thẳng: nội dung bị bỏ không tải stop nào nên không gradient nào lùi,
+/// ảnh bằng ảnh không lớp từng byte (như cull ở giai đoạn A).
+#[test]
+fn layer_cull_after_build_refunds_stops() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 32.0);
+    let clip = rect(32.0, 0.0, 64.0, 32.0);
+    let scene = |with_layer: bool| {
+        let mut list = if with_layer {
+            let outside = solid(rect(0.0, 0.0, 8.0, 8.0), color(lr::RED))
+                .with_paint(fresh_gradient(0.0, 8.0, 32));
+            in_clip(clip, text_content((0.0, 8.0), Some(outside)), Some(0.5))
+        } else {
+            DisplayList::new()
+        };
+        for s in stop_filler(STOP_CAP) {
+            list.push_rect(s);
+        }
+        list
+    };
+    let stop_caps = |rig: &Rig| rig.r.gpu.paint_fallbacks(PaintFallback::FrameStopCap);
+    let before = stop_caps(&rig);
+    let (want, _) = rig.draw(&scene(false), size, 1.0, Color::WHITE);
+    assert_eq!(stop_caps(&rig) - before, 0, "không lớp: đúng trần");
+    layer_hooks::set_text_shift(Some((40, 0)));
+    let before = stop_caps(&rig);
+    let (image, work) = rig.draw(&scene(true), size, 1.0, Color::WHITE);
+    let record = only_record("L6");
+    assert_eq!(record.row, LayerRow::L6);
+    assert!(record.v.is_some(), "V ≠ ∅");
+    assert_eq!(stop_caps(&rig) - before, 0, "L6: FrameStopCap");
+    assert_eq!(work.effects_skipped, 0, "L6: effects_skipped");
+    same(&image, &want, "L6 hoàn trả stop");
+}
+
+/// Chẩn đoán theo nội dung CUỐI CÙNG, phần lần dựng bị bỏ (Codex layerb4-r1 mục 2): lớp `o = 0,5` chứa 4 rect, ngân sách
+/// CPU = ảnh trả về + đúng 4 quad. Lần dựng vào target lớp còn giữ chỗ quad ghép (64 B) nên bỏ rect cuối (L7 thật: lỗi
+/// `Budget`); phát lại vào cha (L8, L10) thì vừa cả 4. Phần bỏ của lần dựng bị loại không được rò vào: khung `Ok`,
+/// `rects_dropped`/`over_budget` không đổi, ảnh bằng L5 (lùi trước dựng, không dựng) từng byte.
+#[test]
+fn layer_replay_drops_of_discarded_build_not_counted() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (48.0, 32.0);
+    let content = Arc::new(list_of(&[
+        solid(rect(4.0, 4.0, 12.0, 12.0), color(lr::RED)),
+        solid(rect(16.0, 4.0, 24.0, 12.0), color(lr::GREEN)),
+        solid(rect(28.0, 4.0, 36.0, 12.0), color(lr::BLUE)),
+        solid(rect(4.0, 16.0, 12.0, 24.0), color(lr::RED)),
+    ]));
+    let mut list = DisplayList::new();
+    list.push_layer(layer(content.clone(), 0.5));
+    rig.r
+        .set_budget(ResourceBudget::new(u64::MAX, 48 * 32 * 4 + 4 * 64));
+    let diag = |rig: &Rig| {
+        let d = rig.r.resource_stats().diagnostics;
+        (d.rects_dropped, d.over_budget)
+    };
+    let mut images = Vec::new();
+    for (row, shrink, deny) in REPLAY_MODES {
+        let what = format!("{row:?}");
+        set_replay_hooks(&content, shrink, deny);
+        let before = diag(&rig);
+        let (result, _) = rig.try_draw(&list, size, 1.0, Color::WHITE);
+        assert_eq!(only_record(&what).row, row, "{what}");
+        let after = diag(&rig);
+        let dropped = (after.0 - before.0, after.1 - before.1);
+        match row {
+            // Dòng giữ nội dung đã dựng: rect cuối bị bỏ thật, khung báo lỗi ngân sách.
+            LayerRow::L7 | LayerRow::L9 => {
+                assert_eq!(dropped, (1, 1), "{what}: bỏ rect cuối");
+                assert!(
+                    matches!(result, Err(Error::Budget(_))),
+                    "{what}: {:?}",
+                    result.as_ref().err()
+                );
+            }
+            _ => {
+                assert_eq!(dropped, (0, 0), "{what}: rects_dropped, over_budget");
+                images.push(result.unwrap_or_else(|e| panic!("{what}: {e}")));
+            }
+        }
+    }
+    same(&images[1], &images[0], "L8 = L5");
+    same(&images[2], &images[0], "L10 = L5");
+}
+
+/// Chẩn đoán theo nội dung CUỐI CÙNG, phần lần phát lại (Codex layerb4-r1 mục 2): trước lớp là rect gradient 2 stop
+/// (56 B buffer paint), trần buffer paint của mỗi build 60 B; lớp `o = 0,5` chứa một path (bản ghi 32 B). Dựng vào target
+/// lớp (buffer paint riêng) thì vừa (L7 vẽ path); phát lại vào cha (L8) thì không còn 32 B ⇒ bỏ path. Bộ đếm của lần
+/// phát lại được giữ: `paths_dropped` và `effects_skipped` bằng L5, ảnh bằng L5 từng byte.
+#[test]
+fn layer_replay_keeps_its_own_drops() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (48.0, 32.0);
+    let mut b = PathBuilder::new();
+    b.move_to(Point::new(8.0, 4.0))
+        .line_to(Point::new(40.0, 4.0))
+        .line_to(Point::new(24.0, 28.0))
+        .close();
+    let mut content = DisplayList::new();
+    content.push_path(PathPrimitive::fill(
+        b.finish().expect("path hợp lệ"),
+        FillRule::NonZero,
+        color(lr::RED),
+    ));
+    let content = Arc::new(content);
+    let mut list =
+        list_of(&[solid(rect(0.0, 0.0, 4.0, 4.0), color(lr::GREEN))
+            .with_paint(fresh_gradient(0.0, 4.0, 2))]);
+    list.push_layer(layer(content.clone(), 0.5));
+    rig.r.gpu.set_paint_byte_cap(Some(60));
+    let paths_dropped = |rig: &Rig| rig.r.resource_stats().diagnostics.paths_dropped;
+    let mut images = Vec::new();
+    for (row, deny, dropped) in [
+        (LayerRow::L7, None, 0),
+        (LayerRow::L5, Some(LayerCheck::Pre), 1),
+        (LayerRow::L8, Some(LayerCheck::Final), 1),
+    ] {
+        let what = format!("{row:?}");
+        set_replay_hooks(&content, false, deny);
+        let before = paths_dropped(&rig);
+        let (image, work) = rig.draw(&list, size, 1.0, Color::WHITE);
+        assert_eq!(only_record(&what).row, row, "{what}");
+        assert_eq!(
+            paths_dropped(&rig) - before,
+            dropped,
+            "{what}: paths_dropped"
+        );
+        assert_eq!(
+            work.effects_skipped,
+            u64::from(deny.is_some()),
+            "{what}: effects_skipped"
+        );
+        images.push(image);
+    }
+    rig.r.gpu.set_paint_byte_cap(None);
+    same(&images[2], &images[1], "L8 = L5");
 }
 
 // ---------------------------------------------------------------- hạn chế b4, dùng lại target
