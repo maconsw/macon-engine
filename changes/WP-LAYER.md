@@ -291,8 +291,10 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   - (v) Kiểm ở (iii) hoặc (iv) thất bại (`B_eff`, `Demand`, `TooLarge`) ⇒ lùi (3.10): lá riêng phát lại vào cha với
     `alpha_scale` (vẫn không đếm lại); nút con giữ target của nó và ghép vào cha với hệ số kế thừa (3.10). Lớp đếm là lùi,
     không vào `layers`.
-  - (vi) Lần hai vẫn tràn: không xảy ra (lá riêng tất định, con không đổi). `debug_assert`; bản phát hành cắt theo `V'`
-    (scissor = target).
+  - (vi) Lần hai vẫn tràn: không xảy ra với cài đặt đúng (lá riêng tất định, con không đổi). Không `debug_assert` (panic
+    trong mã sản phẩm che oracle của kit, 6.5): bộ đếm `pub(crate)` `layer_overflow_after_rebuild` +1, cắt theo `V'`
+    (scissor = target), giống nhau ở debug và release. Helper test chung của mọi test lớp GPU khẳng định bộ đếm này bằng
+    0.
 - Bộ đếm `pub(crate)` `layer_rebuilds` (+1 mỗi lần (iv)); test khẳng định bằng 0 trên cảnh golden. `targets_created`,
   `passes`, `transient_peak_bytes` chỉ thấy target cuối (mỗi lớp có target đúng một target), nên mô hình CPU (6.4) vẫn
   đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
@@ -320,8 +322,13 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
     tại (0, 8) dp, mực nằm ngoài clip, cùng móc: `I = ∅` ⇒ `layers_culled == 1`, `layer_rebuilds == 0`, không target, ảnh
     bằng ảnh không lớp từng byte. Đột biến "cull theo `E` gồm ước lượng chữ" (PL-36) làm ca chính mất glyph ⇒ đỏ.
   - `layer_content_larger_than_shape` (b5): hình `RoundedRect` [12, 8]–[84, 56] dp, nội dung rect [0, 0]–[96, 64] dp, 1x.
-    Kỳ vọng `layer_rebuilds == 0`, target 72 × 48 px, `transient_peak_bytes == 72 × 48 × 4 = 13.824` B. Đột biến "bỏ `∩ S`
-    trong `I`" gây dựng lại với target 96 × 64 ⇒ đỏ.
+    Kỳ vọng `layer_rebuilds == 0`, `layer_overflow_after_rebuild == 0`, target 72 × 48 px,
+    `transient_peak_bytes == 72 × 48 × 4 = 13.824` B. Hai đột biến, kỳ vọng tách theo công thức:
+    - bỏ `∩ S` **chỉ trong `I`** (PL-24): `I` = 96 × 64 ⊄ `V` ⇒ dựng lại, nhưng `V' = (V ∪ I) ∩ S ∩ K ∩ D` vẫn 72 × 48,
+      lần hai vẫn tràn. Đỏ vì `layer_rebuilds == 1` và `layer_overflow_after_rebuild == 1`; target vẫn 72 × 48, nên test
+      **không** dựa vào cỡ target ở đột biến này;
+    - bỏ `∩ S` **ở cả `I` và `V'`** (PL-40): dựng lại với `V'` = 96 × 64, target 96 × 64,
+      `transient_peak_bytes == 24.576` B ⇒ đỏ ở `layer_rebuilds` và ở cỡ target.
 - Chi phí lượt biên: chưa đo: cần home1 (b3 đo `content_bounds` riêng, b4 đo trong khung). Layout chữ dùng cache (`layout_cache_hits`) nên
   lần dựng sau trúng cache (suy ra từ mã, chưa kiểm).
 - Phương án bác bỏ: (O1) target = `K ∩ D`: đúng nhưng tốn bộ nhớ (một danh sách cuộn trong lớp chiếm cả vùng clip); (O3)
