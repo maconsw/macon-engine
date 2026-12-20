@@ -1094,6 +1094,48 @@ class Shaders(unittest.TestCase):
             self.assertTrue(all(e["name"].startswith(("vs_", "fs_")) for e in s["entry_points"]), path)
             self.assertTrue(any(u["class"] == "production" for u in s["used_by"]), path)
 
+    def test_nested_block_comments_hide_entry_points(self):
+        # review docarch r1 (4): WGSL cho phép comment khối lồng nhau; regex `/\*.*?\*/` dừng ở `*/` đầu tiên
+        self.assertEqual(gc.wgsl_entry_points("/* outer /* inner */ @vertex fn fake() {} */ @fragment fn real() {}"),
+                         [{"stage": "fragment", "name": "real", "line": 1}])
+        text = (
+            "/* outer\n"                     # 1
+            "   /* inner\n"                  # 2
+            "   */ @vertex fn fake() {}\n"   # 3
+            "*/\n"                           # 4
+            "@fragment fn real() {}\n"       # 5
+        )
+        self.assertEqual(gc.wgsl_entry_points(text), [{"stage": "fragment", "name": "real", "line": 5}])
+
+    def test_line_and_block_comments_do_not_interact(self):
+        # `/*` trong comment dòng không mở khối; `//` trong comment khối không nuốt `*/`
+        text = "// /* không mở\n@vertex fn vs() {}\n/* // */ @fragment fn fs() {}\n"
+        self.assertEqual(gc.wgsl_entry_points(text), [
+            {"stage": "vertex", "name": "vs", "line": 2}, {"stage": "fragment", "name": "fs", "line": 3},
+        ])
+        blanked = gc._blank_wgsl_comments("a /* b\n/* c */ d */ e // f\ng")
+        self.assertEqual(blanked, "a     \n             e     \ng")
+
+    def test_unclosed_block_comment_raises_without_hanging(self):
+        with self.assertRaises(gc.ShaderError) as cm:
+            gc.wgsl_entry_points("@vertex fn vs() {}\n/* mở /* lồng */\n")
+        self.assertIn("dòng 2", str(cm.exception))
+        with self.assertRaises(gc.ShaderError):
+            gc.wgsl_entry_points("/*")
+        tree = {**SHADER_TREE, f"{SRC}/gfx/a.wgsl": SHADER_TREE[f"{SRC}/gfx/a.wgsl"] + "/* không đóng\n"}
+        with tempfile.TemporaryDirectory() as d:
+            make(d, tree)
+            with self.assertRaises(gc.ShaderError) as cm:
+                gc.build_model(Path(d))
+            self.assertIn("src/gfx/a.wgsl", str(cm.exception))
+            for extra in ((), ("--check",)):
+                with self.subTest(extra=extra):
+                    r = subprocess.run([sys.executable, str(SCRIPT), "--root", d, *extra], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("src/gfx/a.wgsl", r.stderr)
+                    self.assertIn("không đóng", r.stderr)
+            self.assertFalse((Path(d) / "docs").exists())
+
     def test_shader_schema_is_enforced(self):
         with tempfile.TemporaryDirectory() as d:
             data = gc.build_model(make(d, SHADER_TREE))

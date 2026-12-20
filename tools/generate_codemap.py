@@ -12,8 +12,9 @@ Phần viết tay duy nhất là hai bảng nhóm chức năng: `MODULE_GROUPS` 
 "Chưa xếp nhóm", test `RealTree` đỏ) và `FILE_GROUPS` (tệp của module lớn, hiện là `gpu`; tệp chưa xếp nhóm, khoá
 thừa hay khoá nêu ở hai nhóm thì bộ sinh dừng với `GroupError`, thoát 1 cả khi `--check`). Markdown có liên kết tương
 đối tới dòng mã (`[L12](../crates/macon-engine/src/x.rs#L12)`, tính từ thư mục của tệp ra) cho mục API, và mục
-"Shader (WGSL)": mỗi tệp `.wgsl`, điểm vào `@vertex`/`@fragment`/`@compute`, và mọi `include_str!` trỏ tới nó kèm
-`fn`/`const` bao quanh.
+"Shader (WGSL)": mỗi tệp `.wgsl`, điểm vào `@vertex`/`@fragment`/`@compute` (bỏ qua comment, kể cả comment khối lồng
+nhau; comment khối không đóng thì dừng với `ShaderError`, thoát 1), và mọi `include_str!` trỏ tới nó kèm `fn`/`const`
+bao quanh.
 
 Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `tools/check_boundaries.py`. Với mỗi module cấp cao:
   - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục, hoặc
@@ -245,19 +246,52 @@ def module_groups(names):
 _INCLUDE_STR = re.compile(r"\binclude_str\s*!\s*\(\s*")
 _STR_LIT = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _WGSL_ENTRY = re.compile(r"@(vertex|fragment|compute)\b[^;{]*?\bfn\s+([A-Za-z_]\w*)", re.S)
-_WGSL_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _FN_NAME = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
 _CONST_NAME = re.compile(r"(?<![\w$#])(?:const|static)\s+([A-Za-z_]\w*)\s*:")
 _IMPL_HEAD = re.compile(r"(?<![\w$#])impl\b(?:\s*<[^{]*?>)?\s+(?:[^{]*?\bfor\s+)?([A-Za-z_]\w*)")
 
 
+class ShaderError(ValueError):
+    """Tệp WGSL không quét được (comment khối `/*` không đóng)."""
+
+
 def _blank_wgsl_comments(text):
-    return _WGSL_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+    """`text` với mọi comment WGSL thay bằng khoảng trắng, giữ `\\n` (vị trí và số dòng không đổi): `//` tới hết dòng;
+    `/* */` LỒNG NHAU như đặc tả WGSL (đếm độ sâu; trong comment khối `//` không có nghĩa, trong comment dòng `/*`
+    không có nghĩa). WGSL không có chuỗi ký tự nên không cần bỏ chuỗi. Comment khối không đóng: `ShaderError` (nêu
+    dòng mở), vòng quét luôn dừng vì mỗi bước tiến ít nhất một ký tự."""
+    out, i, n = [], 0, len(text)
+    depth, opened = 0, 0
+    while i < n:
+        pair = text[i:i + 2]
+        if depth == 0 and pair == "//":
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        elif pair == "/*":
+            if depth == 0:
+                opened = i
+            depth += 1
+            out.append("  ")
+            i += 2
+        elif depth and pair == "*/":
+            depth -= 1
+            out.append("  ")
+            i += 2
+        else:
+            c = text[i]
+            out.append(c if depth == 0 or c == "\n" else " ")
+            i += 1
+    if depth:
+        line = text.count("\n", 0, opened) + 1
+        raise ShaderError(f"comment khối `/*` mở ở dòng {line} không đóng (còn {depth} tầng mở ở cuối tệp)")
+    return "".join(out)
 
 
 def wgsl_entry_points(text):
     """Điểm vào của một tệp WGSL: `[{stage, name, line}]` (hàm ngay sau `@vertex`/`@fragment`/`@compute`, bỏ qua
-    comment; dòng là dòng của `fn`)."""
+    comment, kể cả comment khối lồng nhau; dòng là dòng của `fn`). Comment khối không đóng: `ShaderError`."""
     code = _blank_wgsl_comments(text)
     out = []
     for m in _WGSL_ENTRY.finditer(code):
@@ -324,7 +358,11 @@ def shader_model(crate, crate_dir):
     for p in sorted(src.rglob("*.wgsl")):
         rel = _crate_rel(p, crate_dir)
         text = _read(p)
-        shaders[rel] = {"path": rel, "doc": wgsl_doc(text), "entry_points": wgsl_entry_points(text), "used_by": []}
+        try:
+            entry_points = wgsl_entry_points(text)
+        except ShaderError as e:
+            raise ShaderError(f"{rel}: {e}") from None
+        shaders[rel] = {"path": rel, "doc": wgsl_doc(text), "entry_points": entry_points, "used_by": []}
     for rel_src, f in sorted(crate.files.items()):
         masked = f.masked
         for m in _INCLUDE_STR.finditer(masked):
@@ -827,7 +865,8 @@ def render_json(model):
 
 def render_all(root, links=None):
     """(Markdown, JSON) sinh từ cùng một mô hình. Mô hình sai schema là lỗi của script (ValueError); bảng nhóm lệch
-    cây mã: `GroupError`. `links`: gốc của liên kết tương đối trong Markdown (mặc định cho `docs/CODEMAP.md`)."""
+    cây mã: `GroupError`; tệp WGSL có comment khối không đóng: `ShaderError`. `links`: gốc của liên kết tương đối
+    trong Markdown (mặc định cho `docs/CODEMAP.md`)."""
     model = build_model(root)
     errors = schema_errors(model)
     if errors:
@@ -939,7 +978,7 @@ def main(argv=None):
     except FileNotFoundError as e:
         print(f"Không chạy được: {e}", file=sys.stderr)
         return 2
-    except GroupError as e:
+    except (GroupError, ShaderError) as e:
         print(f"CODEMAP: {e}", file=sys.stderr)
         return 1
     targets = ((out_md, md, drift_report), (out_json, js, json_drift_report))
