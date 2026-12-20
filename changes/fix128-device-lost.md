@@ -116,3 +116,32 @@ device_lost_scenario retained_device_lost early_return --nocapture`: `test resul
 - `Msaa::Auto` không có trong test device thật.
 - Test GPU tích hợp `offscreen_*` (golden) không chạy trong gate này (`--skip offscreen_`). Golden không đổi theo
   lập luận mã (nhánh mới chỉ chạy khi device đã mất), chưa xác nhận bằng chạy.
+
+## 7. Sửa sau review Codex fix128-r1 (0 chặn, 3 nên sửa, 2 nhỏ; đều kiểm lại bằng mã trước khi sửa)
+
+1. `docs/RELEASE_NOTES.md` E4.4 (mục "Đã có" của alpha.1) mâu thuẫn với mục "Thay đổi hành vi" mới. Câu của
+   alpha.1 giữ nguyên (đúng với tag `218c7fc`), thêm "Từ sau alpha.1: `OffscreenRenderer::render` trả `Error::Device`
+   khi mất device đã được ghi nhận trước lần gọi".
+2. Hợp đồng công khai hứa hơn mã: `check_device` chỉ đọc cờ do callback mất device ĐÃ ghi. Giới hạn lại ở `///` của
+   `render`, comment ở `render_attempt`, `docs/SDK.md` (mục 5 offscreen, mục 8 Lỗi) và `docs/RELEASE_NOTES.md`: bảo
+   đảm khi mất device đã được ghi nhận (callback đã chạy) trước lần kiểm đầu lần thử; CHƯA bảo đảm khi callback chưa
+   chạy lúc kiểm hay device mất giữa lần vẽ (hai khoảng hở ở mục 6), khi đó lần `render` ấy vẫn có thể panic.
+3. Ca `GpuTimings` trên device huỷ thật (`destroyed_device_render_creates_no_gpu_timer`): `Gpu::begin_attempt` gọi
+   `FrameTimer::new` ở lần thử đầu có `GpuTimings`. Hai cách: bộ vẽ `Counters` vẽ một lần, huỷ device, RỒI bật
+   `GpuTimings`; và bộ vẽ dựng ở `GpuTimings`, huỷ trước lần vẽ đầu. Mỗi cách hai lần `render` đều `Error::Device`,
+   không panic, `Failed`. Quan sát trực tiếp: bộ đếm `cfg(test)` mới `Gpu::frame_timer_inits` đếm số lần GỌI
+   `FrameTimer::new` (cả khi adapter không có `TIMESTAMP_QUERY`, nên không phụ thuộc năng lực timestamp), phải vẫn 0;
+   thêm `frame_timer_pairs()` là `None`. Đột biến mới `DeviceCheckAfterBeginAttempt` (kiểm mất device SAU
+   `begin_attempt`) trong `device_lost_and_early_return_mutations_are_caught_on_the_gpu`, chạy trên device huỷ thật.
+4. (nhỏ) `device_error` dùng `starts_with("thiết bị GPU đã mất")` như hợp đồng ở `docs/SDK.md`.
+5. (nhỏ) Huỷ device thật gom vào `destroy_device`: kết quả `device.poll(..)` (Ok/Err nguyên văn) nằm trong thông báo
+   khi callback chưa ghi nhận mất device, thay cho `let _ =`.
+
+Lệnh thật (home1, `remote-check.sh`, lượt `eng-fix128-f1`): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib
+--locked -- destroyed_device device_lost early_return health_records --nocapture --test-threads=1`: `11 passed;
+0 failed`, không `SKIPPED`, `REMOTE_EXIT=0`. Đột biến mới bị bắt: "DeviceCheckAfterBeginAttempt: Counters, GpuTimings
+bật sau destroy: lần render 1 sau destroy: render tạo timer GPU trên device đã mất (frame_timer_inits 1)" (không
+panic); ba đột biến cũ vẫn bị bắt như mục 5.
+
+Chưa kiểm: dưới đột biến, ca "dựng ở `GpuTimings`" không chạy (kịch bản dừng ở ca đầu đã đỏ); adapter của home1 có
+`TIMESTAMP_QUERY` hay không không được ghi (bộ đếm không phụ thuộc điều này). Đường cửa sổ ở `GpuTimings` vẫn như mục 6.
