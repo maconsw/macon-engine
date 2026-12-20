@@ -565,7 +565,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   - `fallback_b4_budget_denied_matches_scaled_direct` (b4, `src/offscreen/layer_tests.rs`): lớp `o = 0,5` không hình chứa
     một lá mỗi loại **lá** của V1 (rect có viền, rect có bóng, rect gradient tuyến tính, path, một dòng chữ; viewport và
     lớp con ở b6, xem dưới). D-L L5. Ép lùi bằng móc `#[cfg(test)]` `DENY_LAYER_TARGETS` (tham số: lần kiểm bị từ chối,
-    (i), (iii) hoặc (iv)): kiểm trước (i) kết luận thiếu (`Demand`) **không** chạy thang thả, nên pool giữ nguyên. Khung
+    (i), (iii) hoặc (iv), và nguyên nhân báo, `Demand` mặc định hoặc `TooLarge` cho R-D D9): kiểm trước (i) kết luận thiếu (`Demand`) **không** chạy thang thả, nên pool giữ nguyên. Khung
     khởi động vẽ tham chiếu để pool có sẵn ô attachment của path. Tham chiếu: cùng nội dung vẽ thẳng, không lớp, alpha của
     mọi màu (nền, viền, bóng, stop, paint của path, chữ) tự nhân 0,5. Kỳ vọng ảnh bằng tham chiếu **từng byte**,
     `layer_denials` = 1 (`Demand`, ở (i)), `layers == 0`, `effects_skipped == 1`, `targets_created` bằng của khung tham
@@ -712,10 +712,10 @@ trạng thái ngoài bảng (`n > 6`, hoặc `n = 6` mà có hạn), `|seen|` t�
 
 | Bộ đếm | Ý nghĩa ở V1 |
 |---|---|
-| `layers` | lớp ghép qua target |
+| `layers` | lớp ghép qua target (D-L L7, L9) |
 | `layers_flattened` | D-L L4 |
 | `layers_culled` | D-L L1, L2, L3 (gồm C-L14), L6 |
-| lùi | không vào ba bộ đếm trên; +1 `effects_skipped` (Q-L6) |
+| lùi | D-L L5, L8, L10: không vào ba bộ đếm trên; +1 `effects_skipped` (Q-L6) |
 | `passes` | +1 mỗi lớp có target |
 | `targets_created` | +1 mỗi target lớp tạo mới (không tính ô dùng lại); doc sửa |
 | `transient_peak_bytes` | gồm target lớp và attachment của pass lớp; doc sửa |
@@ -1011,7 +1011,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 41)
+### 6.5 Kit đột biến (≥ 15; dự kiến 50)
 
 Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
 lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
@@ -1024,8 +1024,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-3 | Opacity áp từng hình thay vì nhóm (vẽ thẳng có `alpha_scale` khi cấp được target) | X5 vùng chồng |
 | PL-4 | Bỏ trừ gốc `g` ở instance rect | X5, I-L5 |
 | PL-5 | Bỏ trừ gốc ở bản ghi gradient | `layer_gradient_origin` (b4); 6.4 GPU ca gradient |
-| PL-6 | Instance trừ `g + (1, 0)` thay `g` (gốc lệch 1 pixel; target và `V` giữ nguyên). Bản trước ghi "làm tròn xuống thay ra ngoài": ở góc trên-trái làm tròn ra ngoài chính là `floor`, đột biến không đổi gì | `layer_texel_edges_exact` (mép lệch 1 px) |
-| PL-43 | Góc trên-trái của `E_p` làm tròn vào trong (`ceil`) | `layer_fractional_coords` ca (b) (`g.x` = 8.004 thay 8.003, cột 8.003 phủ 0,75 mất) |
+| PL-6 | Instance trừ `g + (1, 0)` thay `g` (gốc lệch 1 pixel; target và `V` giữ nguyên). Bản trước ghi "làm tròn xuống thay ra ngoài": ở góc trên-trái làm tròn ra ngoài chính là `floor`, đột biến không đổi gì | `layer_texel_edges_exact` (mép lệch 1 px), `layer_fractional_coords` |
 | PL-7 | Làm phẳng khi `o < 1` | X5, `layers_flattened` của X7 |
 | PL-8 | Không làm phẳng khi đủ điều kiện | I-L2 (`targets_created`) |
 | PL-9 | Cull `o == 0` bị bỏ (vẫn tạo target) | I-L3 (`targets_created`) |
@@ -1061,6 +1060,15 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-39 | `acquire` không dùng lại ô rảnh | `layer_target_reuse_frames` (khung 2) |
 | PL-40 | Bỏ `∩ S` ở cả `I` và `V'` (3.6) | `layer_content_larger_than_shape` (target 96 × 64, 24.576 B) |
 | PL-41 | `seen` của lịch = tập `deficient` trước (3.12) | `retry_schedule_oscillating_set_bounded` |
+| PL-42 | Lùi của lớp vì ngân sách không góp `drop_mark` (3.14, R-D) | `retained_layer_target_to_fallback_same_arc` (đường C chép `R` cũ) |
+| PL-43 | Góc trên-trái của `E_p` làm tròn vào trong (`ceil`) | `layer_fractional_coords` ca (b) (`g.x` = 8.004 thay 8.003, cột 8.003 phủ 0,75 mất) |
+| PL-44 | Danh tính phần tử `deficient` gồm biên `paint` (R-L, văn xuôi r2) | `retry_schedule_moving_layer_no_reset` (7 khung thay 6) |
+| PL-45 | `seen` không chặn ở `SEEN_MAX` (R-L K2) | `retry_schedule_seen_capped` (117 khung, `|seen|` = 3.751) |
+| PL-46 | K4 đặt `d = t + T_MIN` khi `d = None` (văn xuôi r2 `max(None, x) = x`) | `retry_schedule_generation_after_stop` (`n == 7`), `retry_schedule_steps_through_deadlines` (khung P1 ở 60,5 s) |
+| PL-47 | P2 bỏ khoảng `T_MIN` (R-L) | `retry_schedule_generation_after_stop` (khung thử ở 60,2 s) |
+| PL-48 | Bỏ kiểm `I = ∅` trước `I ⊆ V` (D-L L6, văn xuôi r2) | `layer_text_estimate_inside_clip_ink_outside_culled` (`targets_created == 1`) |
+| PL-49 | Làm phẳng xét sau giai đoạn mực (D-L L4, thứ tự văn xuôi r2) | `layer_text_estimate_outside_clip_flattened` (`layers == 1`) |
+| PL-50 | `V = (E_p ∪ E_t) ∩ SKD` thay hộp bao của `V_p ∪ V_t` (3.4) | `layer_bounds_union_of_clipped_parts` (3.584 B thay 256 B) |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
@@ -1164,6 +1172,11 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
 - Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: suy ra từ mã, kiểm ở b4.
+- Kênh màu của G-L3a trong miền `k ≤ 3`: chỉ có bằng chứng tìm kiếm (A.5, A.6), không có chứng minh (6.1).
+- Cách bản ghi damage xử lý khung `Err` (OOM) khi `R` bật (R-D D11, 3.14): đọc ở b8.
+- Chỉ số hậu tố làm danh tính của R-L ổn định khi cấu trúc cây không đổi (suy ra từ 3.5; lớp chỉ di chuyển không đổi chỉ
+  số).
+- `drop_mark` hiện có đủ để vô hiệu bản ghi retained ở cả hai chiều target ↔ lùi (R-D; suy ra từ `damage.rs:757-770`).
 - Oracle vi sai của chữ (6.4): **tiêu chí** pass/fail là G-L2 với tập đầu vào `T_d ± 1` mỗi kênh (3.6, 6.1, 6.4), không
   phải "target lớp bằng từng byte vùng `V` của `T_d`" (câu cũ ở đây, trái 3.6 và 6.4). **Phép đo** tách riêng, không là
   tiêu chí: b4 báo độ lệch lớn nhất và tỉ lệ pixel lệch giữa target lớp (đọc qua móc test) và vùng `V` của `T_d`. Lệch
@@ -1187,6 +1200,8 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - 2026-12-20: bản đầu (bước 0). Chưa chạy cargo; số đo ghi "chưa đo".
 - 2026-12-20: layerplan-fix1, sửa theo review Codex layerplan-r1 (12 mục, bảng cuối tệp). Chưa chạy cargo.
 - 2026-12-20: layerplan-fix2, sửa theo review Codex layerplan-r2 (12 mục, bảng cuối tệp). Chưa chạy cargo.
+- 2026-12-20: layerplan-fix3, thiết kế lại phần máy trạng thái (bảng D-L 3.4, R-L 3.12, R-D 3.14; mô hình A.6–A.8) và
+  sửa theo review Codex layerplan-r3 (bảng cuối tệp). Chưa chạy cargo.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -1982,3 +1997,4 @@ bảng kit: nay là PL-29–PL-35, PL-41; bảng 6.5 có 41 dòng, tiêu đề "
 
 **Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo; home1 chỉ chạy cổng CI). Thời điểm của lịch và ví dụ `f32` tính
 bằng Python cục bộ, không chạy trên mã Rust.
+
