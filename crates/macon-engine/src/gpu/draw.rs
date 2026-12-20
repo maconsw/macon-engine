@@ -1707,6 +1707,17 @@ impl Gpu {
                     }
                 }
                 Primitive::Path(path) => self.add_path(build, path, clip),
+                // WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 dựng lớp theo bảng D-L). Tối thiểu cho `match` đầy đủ, không có
+                // hành vi mới: bỏ qua cả lớp (không vẽ nội dung), lá damage rỗng như chữ không có `TextSystem`, và đếm
+                // ở bộ đếm chỉ test `layers_not_drawn` (b4 thay bằng bộ đếm 3.13). Ngoài crate không dựng được lớp
+                // (`display_list/layer.rs`), nên hành vi quan sát được không đổi.
+                Primitive::Layer(_) => {
+                    #[cfg(test)]
+                    {
+                        self.layers_not_drawn += 1;
+                    }
+                    self.record_leaf(build, || None);
+                }
             }
         }
     }

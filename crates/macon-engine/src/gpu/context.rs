@@ -150,6 +150,10 @@ pub(crate) struct Gpu {
     /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
     #[cfg(test)]
     pub(crate) attachment_fault: Option<usize>,
+    /// Số lớp (`Primitive::Layer`) bộ vẽ gặp và bỏ qua vì chưa vẽ được lớp (chỉ test, WP-LAYER b2; b4 thay bằng bộ
+    /// đếm 3.13). Cộng dồn qua mọi khung.
+    #[cfg(test)]
+    pub(crate) layers_not_drawn: u64,
 }
 
 impl Gpu {
@@ -237,6 +241,8 @@ impl Gpu {
             layer_flag_copies: 0,
             #[cfg(test)]
             attachment_fault: None,
+            #[cfg(test)]
+            layers_not_drawn: 0,
         })
     }
 
