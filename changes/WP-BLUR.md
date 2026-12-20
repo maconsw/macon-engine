@@ -1069,14 +1069,14 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 
 | # | PB | Đột biến | Kết quả | Test đỏ |
 |---|---|---|---|---|
-| MR-1 | PB-1 | Cắt nhân `⌈3σ'⌉` thay `⌈4σ'⌉` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_ideal_separable_matches_direct_2d`, `blur_ref_plan_bytes_fixed`, `blur_ref_reach_matches_pipeline_support` |
+| MR-1 | PB-1 | Cắt nhân `⌈3σ'⌉` thay `⌈4σ'⌉` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_ideal_separable_matches_direct_2d`, `blur_ref_plan_bytes_fixed`, `blur_ref_reach_matches_pipeline_support`, `blur_ref_target_edge_limit_falls_back` |
 | MR-2 | PB-2 | `Up`/`Merge` lấy gần nhất thay song tuyến | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_dropshadow_algorithm_meets_q4`, `blur_ref_reach_matches_pipeline_support` |
 | MR-3 | PB-3 | `Down` lấy mẫu điểm thay trung bình hộp | ĐỎ | `blur_algorithm_meets_q4` |
 | MR-4 | PB-4 | `σ'` không chia `d` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_reach_matches_pipeline_support` |
 | MR-5 | PB-5 | `Up` lệch nửa texel `u = (p − off)/d` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_reach_matches_pipeline_support` |
-| MR-6 | PB-6 | `reach = ⌈3σ_px⌉` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-6 | PB-6 | `reach = ⌈3σ_px⌉` | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_target_edge_limit_falls_back` |
 | MR-7 | PB-7 | Lề chuỗi lấy max thay tổng | ĐỎ | `blur_ref_plan_bytes_fixed` |
-| MR-8 | PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-8 | PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_target_edge_limit_falls_back` |
 | MR-9 | PB-9 | Đọc ngoài biên kẹp toạ độ thay trả 0 | ĐỎ | `blur_ref_ideal_separable_matches_direct_2d` |
 | MR-10 | PB-10 | Lưới `T` neo theo toạ độ khung | ĐỎ | `blur_ref_plan_bytes_fixed` |
 | MR-11 | PB-31 | Nguồn bóng `α(cur)` không mặt nạ, `Cm` vẫn nhân `M` | ĐỎ | `blur_ref_dropshadow_algorithm_meets_q4` |
@@ -1094,15 +1094,60 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 | MR-23 | — | Byte P-B không tính `Z` | ĐỎ | `blur_ref_plan_bytes_fixed` |
 | MR-24 | — | `T` giao `KD ⊕ ins` thay `KD ⊕ swap(ins)` | ĐỎ | `blur_ref_plan_bytes_fixed` |
 | MR-25 | — | Tầm bậc `d > 1` thiếu `−1` | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_reach_matches_pipeline_support` |
-| MR-26 | — | Lý tưởng cắt `4σ` thay `6σ` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_ideal_separable_matches_direct_2d` |
+| MR-26 | — | Lý tưởng cắt `4σ` thay `6σ` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_ideal_separable_matches_direct_2d`, `blur_ref_ideal_work_capped` |
 | MR-27 | — | `d_σ` dùng `< 8` thay `≤ 8` | ĐỎ | `blur_ref_plan_bytes_fixed` |
-| MR-28 | PB-18 | Lề `Blur` (nên `T`) theo tầm của bậc `Full` thay `reach` (`d = 8`) | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-28 | PB-18 | Lề `Blur` (nên `T`) theo tầm của bậc `Full` thay `reach` (`d = 8`) | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_target_edge_limit_falls_back` |
 | MR-29 | PB-21 | Làm tròn `offset` về pixel khi lấy mẫu bóng | ĐỎ | `blur_ref_dropshadow_algorithm_meets_q4` |
+| MR-30 | — | Lý tưởng bỏ kiểm trần công việc | ĐỎ | `blur_ref_cost_report`, `blur_ref_ideal_work_capped` |
+| MR-31 | — | `ideal_work` dùng nhân `4σ` thay `6σ` | ĐỎ | `blur_ref_ideal_work_capped` |
+| MR-32 | — | `ideal_work` tính một trục thay hai | ĐỎ | `blur_ref_ideal_work_capped` |
+| MR-33 | — | Lý tưởng bỏ kiểm miền bước | ĐỎ | `blur_ref_sigma_domain_checked_before_work` |
+| MR-34 | — | Miền σ không trần 256 (chỉ hữu hạn, không âm) | ĐỎ | `blur_ref_sigma_domain_checked_before_work` |
+| MR-35 | — | Số mẫu `2K + 1` không bão hoà | ĐỎ | `blur_ref_work_estimates_saturate` |
+| MR-36 | — | `work`: `w·h` không bão hoà | ĐỎ | `blur_ref_work_estimates_saturate` |
+| MR-37 | — | Bỏ kiểm cạnh `T` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
+| MR-38 | — | Kiểm cạnh `T` bằng `>=` thay `>` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
+| MR-39 | — | Kiểm cạnh `T` chỉ chiều rộng | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
+| MR-40 | — | Kiểm cạnh của `T/8` thay `T` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
+| MR-41 | — | Lùi do cạnh đếm `n` thay `1 + n` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
+| MR-42 | — | `max_diff` (test) bỏ kiểm cùng cỡ | ĐỎ | `blur_ref_max_diff_rejects_size_mismatch` |
+| MR-43 | — | `max_diff` (test) bỏ kiểm hữu hạn | ĐỎ | `blur_ref_max_diff_rejects_nan` |
 
 (7) **Gate** (home1, `remote-check.sh`, mã ở `e158df1`): `cargo fmt --check`, `cargo clippy --workspace --all-targets
 --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace
 --locked -- --skip offscreen_` (lib 1.234 qua, 0 hỏng, 13 bỏ qua; mọi bộ khác qua), `python3 tools/check_boundaries.py`
 (OK); 29/29 đột biến đỏ (MR-28, MR-29 chạy lượt sau trên cùng mã). Không chạy test `offscreen_` hay job `wasm`: bước không đổi mã ngoài `cfg(test)`.
+(8) **Sửa sau review r1 (`blurbl1-fix1`).** Sáu phát hiện của review đều đúng khi đối chiếu mã. Bốn lỗi mã tái hiện bằng
+test đỏ trước khi sửa (home1: test mới chạy trên mã cũ cộng khung API tối thiểu, 6 hỏng, 8 qua). Mục mới đều
+`pub(crate)` hoặc riêng trong `cfg(test)`, không thêm `pub`.
+- **Trần công việc của lý tưởng (6.2 (a)).** `ideal` trả `Result`: kiểm bước (`step_ok`, chung với `run`, không kể bậc)
+  rồi so `ideal_work` (nhân `⌈6σ⌉`, bốn kênh, hai trục, `Merge` và mặt nạ; bão hoà) với `MAX_WORK` ⇒ `TooLarge` trước
+  khi chập. Trước sửa `ideal` chạy hết cảnh vượt trần (`unwrap_err` trên `Ok`). Test `blur_ref_ideal_work_capped` (số
+  tính tay; σ 256 px trên 216 × 208 vượt trần, 208 × 208 thì không). Số đo (`blur_ref_cost_report`, home1, bản debug):
+  `Blur` 34–37 ns mỗi đơn vị, `DropShadow` 9,2 ns (đơn vị đếm dư cho bóng: chỉ kênh alpha được chập), nên trần ≈ 40 s.
+  **Hệ quả cho `bl5` (chưa quyết, nêu cho PM):** cảnh σ 128 px trên `T` 1.120 × 1.120 cần 15.439.155.200 đơn vị ở lý
+  tưởng 2D (14,4 lần trần) nên `ideal` từ chối; σ 48 px (`T` 480 × 480) cần 1.066.291.200, ngay dưới trần (ước tính
+  ~40 s bản debug, không đo). ĐO-B3 của `bl5` ở σ lớn cần đường khác (vd. tích ngoài hai trục như G-B1 cho cảnh tách được) hoặc trần riêng
+  có số đo.
+- **Miền σ và tràn số.** `run` và `ideal` nhận σ trong `[0, MAX_BLUR_SIGMA_PX]` (3.3); ngoài miền (lớn hơn 256 tới
+  `f64::MAX`, `±∞`, NaN, âm) ⇒ `InvalidInput` trước khi ước lượng. `work` và `ideal_work` bão hoà mọi phép (số mẫu
+  `2K + 1`, `w·h`, tổng). Trước sửa `work(8, 8, [(Blur σ = f64::MAX, 1)])` panic `attempt to multiply with overflow`
+  (`2 * k + 1`) và σ ngay trên 256 được `run` nhận. Test `blur_ref_sigma_domain_checked_before_work`,
+  `blur_ref_work_estimates_saturate`. Trong miền `work` không đổi giá trị (bảng (4) đo lại ra cùng số đơn vị).
+- **Giới hạn cạnh (3.4).** `plan_layer` nhận `max_dim` (`MAX_TEXTURE_DIM_2D` = 8.192, `Limits::default()`); `T` có cạnh
+  lớn hơn ⇒ `LayerFallback { effects_skipped: 1 + n }`, không gọi thang (`TooLarge` tất định). Kiểm cạnh của `T` (`C`,
+  `X`, `Z` cùng cỡ `T`), không của `T/d`. Trước sửa `T` 8.200 × 160 ra `Plan`. Test
+  `blur_ref_target_edge_limit_falls_back`: biên 8.192/8.200 ở cả hai chiều; `Blur` 64 px (`T/8` rộng 1.025 vẫn lùi); offset
+  `3e38` dp ở scale 3 kẹp `2^14` px ⇒ lùi.
+- **`max_diff` của test** khẳng định hai ảnh cùng cỡ và mọi giá trị hữu hạn trước khi tính. Trước sửa hai ca không panic
+  (khác cỡ: so phần chung; NaN: `f64::max` bỏ qua). Test `blur_ref_max_diff_rejects_size_mismatch`,
+  `blur_ref_max_diff_rejects_nan` (`should_panic` có thông điệp).
+- **Tài liệu:** quyết định của PM về G-B4 ghi ở (3) và bảng 6.1; tham chiếu số đo trần trong (1) sửa thành (4).
+- **Đột biến:** cùng kit, chạy lại cả 29 cũ trên mã mới và thêm MR-30 tới MR-43 (bảng (6)); MR-42, MR-43 sửa
+  `graphics/blur_ref/tests.rs`, các dòng khác sửa `graphics/blur_ref.rs`. 43/43 đỏ. Mỗi commit trung gian của bước sửa
+  chạy `cargo test -p macon-engine --lib graphics::blur_ref` xanh trên home1.
+- **A/B:** không đổi mã vẽ hay `gpu/` (`git diff 392e1f1 -- crates/macon-engine/src` chỉ có `graphics/blur_ref.rs` và
+  `graphics/blur_ref/tests.rs`, đều `cfg(test)`), nên không chạy lại.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
