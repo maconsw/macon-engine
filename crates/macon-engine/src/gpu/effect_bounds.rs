@@ -174,16 +174,19 @@ impl EffectStep {
                 sigma, scale,
             )))),
             Self::DropShadow { offset, sigma } => {
-                let r = f64::from(blur_plan::reach(blur_plan::sigma_px(sigma, scale)));
-                let dx = f64::from(blur_plan::offset_px(offset.x, scale));
-                let dy = f64::from(blur_plan::offset_px(offset.y, scale));
-                // `⌈x⌉⁺`; `|x| <= 2^14 + 1.035`, chính xác trong `f64` và vừa `u32`.
-                let pos = |x: f64| x.ceil().max(0.0) as u32;
+                let r = i64::from(blur_plan::reach(blur_plan::sigma_px(sigma, scale)));
+                let dx = blur_plan::offset_px(offset.x, scale);
+                let dy = blur_plan::offset_px(offset.y, scale);
+                // `⌈r + x⌉⁺` với `r` nguyên là `(r + ⌈x⌉)⁺`: lấy trần TRƯỚC, cộng trong số nguyên. Cộng trước trong số
+                // thực làm mất `x` nhỏ (`19 + 2^-50` trong `f64` là `19`, trần 19 thay vì 20). `x` là `f32` hữu hạn
+                // trong `±2^14` (`offset_px`; offset không hữu hạn đã thành 0 ở hàm dựng), nên `⌈x⌉` chính xác, đổi
+                // dấu chính xác, và tổng `<= 1.035 + 2^14` vừa `u32`.
+                let pos = |x: f32| (r + x.ceil() as i64).max(0) as u32;
                 Some(Insets {
-                    left: pos(r - dx),
-                    top: pos(r - dy),
-                    right: pos(r + dx),
-                    bottom: pos(r + dy),
+                    left: pos(-dx),
+                    top: pos(-dy),
+                    right: pos(dx),
+                    bottom: pos(dy),
                 })
             }
             Self::BoxShadowOuter { .. } => None,

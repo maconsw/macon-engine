@@ -374,10 +374,79 @@ fn effect_bounds_order_independent() {
     assert!(permutations > 2_000 * 5, "{permutations}");
 }
 
+/// Một ca của A.1 (3): bước `DropShadow` σ px `n/16` (sắc nếu `n < 4`), offset px `(mx/den, my/den)` ở `scale`
+/// (`den`, `scale` luỹ thừa 2: tham số dp chọn để các số px này chính xác). Lề so với công thức nguyên độc lập
+/// `⌈(den·r ∓ m)/den⌉⁺`, rồi với vết thật ở mọi bậc. Trả `(số tổ hợp bậc × trục, số tổ hợp chặt)`; chặt: `d = 8`, `m`
+/// nguyên, lề bằng đúng vết.
+fn check_dropshadow_cover(
+    scale: f32,
+    n: i64,
+    mx: i64,
+    my: i64,
+    den: i64,
+    what: &str,
+) -> (usize, usize) {
+    let is_sharp = n < 4;
+    let step = drop_shadow(
+        mx as f32 / den as f32 / scale,
+        my as f32 / den as f32 / scale,
+        n as f32 / 16.0 / scale,
+    );
+    let got = step.insets(scale).expect("lề nguyên");
+    // Bậc và K độc lập: sắc ⇒ (1, 0); mờ ⇒ K = ⌈4·(n/16)/d⌉ = ⌈n/(4d)⌉.
+    let levels: Vec<(i64, i64)> = if is_sharp {
+        vec![(1, 0)]
+    } else {
+        [1_i64, 2, 4, 8]
+            .into_iter()
+            .map(|d| (d, (n + 4 * d - 1) / (4 * d)))
+            .collect()
+    };
+    let r = if is_sharp {
+        0
+    } else {
+        8 * ((n + 31) / 32) + 11
+    };
+    // Lề tính độc lập (số nguyên): ⌈r ∓ m/den⌉⁺.
+    let pos = |x: i64| x.max(0) as u32;
+    let ceil_den = |x: i64| x.div_euclid(den) + i64::from(x.rem_euclid(den) != 0);
+    assert_eq!(
+        got,
+        insets(
+            pos(ceil_den(den * r - mx)),
+            pos(ceil_den(den * r - my)),
+            pos(ceil_den(den * r + mx)),
+            pos(ceil_den(den * r + my)),
+        ),
+        "{what}"
+    );
+    let (mut combos, mut tight) = (0, 0);
+    for (d, k) in levels {
+        for (m, lo, hi) in [(mx, got.left, got.right), (my, got.top, got.bottom)] {
+            let (left, right) = extents(d, k, m, den);
+            assert!(
+                left.max(0) <= i64::from(lo) && right.max(0) <= i64::from(hi),
+                "{what}: d {d} K {k} dịch {m}/{den} px: vết ({left}, {right}) vượt lề ({lo}, {hi})"
+            );
+            if d == 8
+                && m % den == 0
+                && (left.max(0), right.max(0)) == (i64::from(lo), i64::from(hi))
+            {
+                tight += 1;
+            }
+            combos += 1;
+        }
+    }
+    (combos, tight)
+}
+
 /// A.1 (3): lề `DropShadow` `(⌈r − dx⌉⁺, ⌈r − dy⌉⁺, ⌈r + dx⌉⁺, ⌈r + dy⌉⁺)` phủ vết thật của cài đặt ở MỌI bậc `d`
 /// (vết vét cạn bằng số hữu tỉ, `footprint::extents`), `dx`, `dy` hữu tỉ ngẫu nhiên (âm, dương, nguyên, lẻ `1/8`
 /// px), 25 % bóng sắc (vết: dịch song tuyến, `d = 1`, `K = 0`). Scale 1, 2, 4 với tham số chọn để σ px = `n/16`,
 /// offset px = `m/8` chính xác. Lề bằng đúng vết ở `d = 8`, `dx` nguyên ở một số ca (cận chặt, không thừa vô ích).
+/// Thêm ca ngoài lưới `m/8` (codex blurbl2 r2): offset px `m/1024` cực nhỏ (`±1`, `±2`) và sát số nguyên
+/// (`k·1024 ± 1`, k = 1, 19, 20, 27, cạnh `r` 19 và 27). Offset nhỏ hơn nữa (`2^-50`) vượt sức vét cạn của
+/// `extents` (chu kỳ `d·2^50`): test `dropshadow_insets_exact_near_integers` kiểm lề của chúng bằng số học chính xác.
 /// Ca âm (PB-8, đổi dấu): bóng sắc dịch `+10` px tràn sang phải 10 px, lề đổi dấu cho phải 0.
 #[test]
 fn dropshadow_insets_cover_footprint() {
@@ -401,58 +470,170 @@ fn dropshadow_insets_cover_footprint() {
         };
         let mx = rng.int(-320, 321);
         let my = rng.int(-320, 321);
-        let step = drop_shadow(
-            mx as f32 / 8.0 / scale,
-            my as f32 / 8.0 / scale,
-            n as f32 / 16.0 / scale,
-        );
-        let got = step.insets(scale).expect("lề nguyên");
-        // Bậc và K độc lập: sắc ⇒ (1, 0); mờ ⇒ K = ⌈4·(n/16)/d⌉ = ⌈n/(4d)⌉.
-        let levels: Vec<(i64, i64)> = if is_sharp {
-            vec![(1, 0)]
-        } else {
-            [1_i64, 2, 4, 8]
-                .into_iter()
-                .map(|d| (d, (n + 4 * d - 1) / (4 * d)))
-                .collect()
-        };
-        let r = if is_sharp {
-            0
-        } else {
-            8 * ((n + 31) / 32) + 11
-        };
-        // Lề tính độc lập (số nguyên): ⌈r ∓ m/8⌉⁺.
-        let pos = |x: i64| x.max(0) as u32;
-        let ceil8 = |x: i64| x.div_euclid(8) + i64::from(x.rem_euclid(8) != 0);
-        assert_eq!(
-            got,
-            insets(
-                pos(ceil8(8 * r - mx)),
-                pos(ceil8(8 * r - my)),
-                pos(ceil8(8 * r + mx)),
-                pos(ceil8(8 * r + my)),
-            ),
-            "seed {SEED:#x} ca {case}"
-        );
-        for (d, k) in levels {
-            for (m, lo, hi) in [(mx, got.left, got.right), (my, got.top, got.bottom)] {
-                let (left, right) = extents(d, k, m, 8);
-                assert!(
-                    left.max(0) <= i64::from(lo) && right.max(0) <= i64::from(hi),
-                    "seed {SEED:#x} ca {case}: d {d} K {k} dịch {m}/8 px: vết ({left}, {right}) vượt lề ({lo}, {hi})"
-                );
-                if d == 8
-                    && m % 8 == 0
-                    && (left.max(0), right.max(0)) == (i64::from(lo), i64::from(hi))
-                {
-                    tight += 1;
-                }
-                combos += 1;
-            }
-        }
+        let (c, t) =
+            check_dropshadow_cover(scale, n, mx, my, 8, &format!("seed {SEED:#x} ca {case}"));
+        combos += c;
+        tight += t;
     }
     assert!(combos > 15_000, "{combos}");
     assert!(tight > 0, "không ca nào chặt");
+
+    // Ngoài lưới m/8: σ px 0 (sắc), 0,25 (r 19), 3 (r 27); dx = m/1024, dy = −dx.
+    const DEN: i64 = 1024;
+    let mut extra = 0usize;
+    for scale in [1.0_f32, 2.0, 4.0] {
+        for n in [0_i64, 4, 48] {
+            for m in [
+                1,
+                2,
+                DEN - 1,
+                DEN + 1,
+                19 * DEN - 1,
+                19 * DEN + 1,
+                20 * DEN - 1,
+                27 * DEN + 1,
+            ] {
+                for m in [m, -m] {
+                    let what = format!("scale {scale} n {n} dịch {m}/{DEN}");
+                    extra += check_dropshadow_cover(scale, n, m, -m, DEN, &what).0;
+                }
+            }
+        }
+    }
+    // 3 scale × 16 offset × (sắc: 1 bậc, hai σ mờ: 4 bậc) × 2 trục.
+    assert_eq!(extra, 3 * 16 * (1 + 4 + 4) * 2);
+}
+
+/// `v` (`f32` hữu hạn) dạng `(m, e)` với `v = m · 2^e` chính xác, tách từ bit (không phép tính dấu phẩy động).
+fn dyadic(v: f32) -> (i128, i32) {
+    let bits = v.to_bits();
+    let biased = ((bits >> 23) & 0xff) as i32;
+    assert!(biased != 0xff, "{v} không hữu hạn");
+    let frac = i128::from(bits & 0x7f_ffff);
+    let (m, e) = if biased == 0 {
+        (frac, -149)
+    } else {
+        (frac | 1 << 23, biased - 150)
+    };
+    (if bits >> 31 == 1 { -m } else { m }, e)
+}
+
+/// Dạng rút gọn của `(m, e)`: `m` lẻ, hoặc `(0, 0)`.
+fn dyadic_norm((m, e): (i128, i32)) -> (i128, i32) {
+    if m == 0 {
+        (0, 0)
+    } else {
+        let tz = m.trailing_zeros() as i32;
+        (m >> tz, e + tz)
+    }
+}
+
+/// Tích chính xác (rút gọn) của hai số dạng `(m, e)`.
+fn dyadic_mul((a, ea): (i128, i32), (b, eb): (i128, i32)) -> (i128, i32) {
+    dyadic_norm((a * b, ea + eb))
+}
+
+/// `2^e` (`f32` chuẩn), dựng từ bit.
+fn pow2(e: i32) -> f32 {
+    assert!((-126..=127).contains(&e), "{e}");
+    f32::from_bits(((127 + e) as u32) << 23)
+}
+
+/// `⌈r + m · 2^e⌉` bằng số nguyên, chính xác.
+fn ceil_sum(r: i128, x: (i128, i32)) -> i128 {
+    let (m, e) = dyadic_norm(x);
+    if e >= 0 {
+        r + (m << e)
+    } else {
+        assert!(-e <= 100, "{e}");
+        let den = 1_i128 << -e;
+        let num = (r << -e) + m;
+        num.div_euclid(den) + i128::from(num.rem_euclid(den) != 0)
+    }
+}
+
+/// `reach` của σ px chính xác `s >= 0` (`<= 256`; bảng 3.3, ADR 0019 QĐ-12): 0 nếu `σ < 1/4`, ngược lại
+/// `8·⌈σ/2⌉ + 11`.
+fn reach_exact(s: (i128, i32)) -> i128 {
+    let (m, e) = dyadic_norm(s);
+    // ⌊4σ⌋ = −⌈−4σ⌉.
+    if -ceil_sum(0, (-m, e + 2)) < 1 {
+        0
+    } else {
+        8 * ceil_sum(0, (m, e - 1)) + 11
+    }
+}
+
+/// Lề `DropShadow` chính xác khi `r + dx` không biểu diễn được trong `f64` (codex blurbl2 r2): `⌈r + dx⌉` với `r`
+/// nguyên phải là `r + ⌈dx⌉`, không phải trần của tổng đã làm tròn (`19 + 2^-50` trong `f64` là `19`). Kỳ vọng tính
+/// bằng số học nhị phân chính xác trên số nguyên (`dyadic`, `ceil_sum`, `reach_exact`), không qua công thức của mã.
+/// Offset px: `±2^-50`, `±2^-30` (nhân `S` ở scale `S · 2^t` lẻ), sát số nguyên `k ± 2^-F` (`F` lớn nhất có tử
+/// `< 2^24` chia hết cho `S`: đúng `k ± 1 ulp` của `f32` ở scale luỹ thừa 2), và số nguyên; `k` quanh `r` (19, 20,
+/// 1.035) tới `16.383`; σ dp 0 (sắc), 0,5 (r 19 ở mọi scale), 16; scale 0,5, 1, 1,25, 1,5, 2, 3, 4. Mỗi ca kiểm cả
+/// bốn cạnh (`dy = −dx`). Đột biến cộng-rồi-trần (M-ceil-after-add) đỏ ở đây.
+#[test]
+fn dropshadow_insets_exact_near_integers() {
+    // Ca tay: r = reach(1 px) = 19; ⌈19 + 2^-50⌉ = 20, ⌈19 − 2^-50⌉ = 19.
+    let tiny = pow2(-50);
+    let at = |dx: f32, dy: f32, sigma: f32| drop_shadow(dx, dy, sigma).insets(1.0);
+    assert_eq!(at(tiny, -tiny, 1.0), Some(insets(19, 20, 20, 19)));
+    assert_eq!(at(-tiny, 0.0, 1.0), Some(insets(20, 19, 19, 19)));
+    // Bóng sắc (r = 0): ⌈±2^-50⌉⁺ = (0, 1).
+    assert_eq!(at(tiny, -tiny, 0.0), Some(insets(0, 1, 1, 0)));
+    // Bộ tính độc lập tự kiểm: reach của 0,2 / 0,25 / 1 / 2 / 3 / 64 px.
+    let reaches = [0.2_f32, 0.25, 1.0, 2.0, 3.0, 64.0].map(|s| reach_exact(dyadic(s)));
+    assert_eq!(reaches, [0, 19, 19, 19, 27, 267]);
+
+    let ks: [i128; 11] = [1, 2, 3, 7, 18, 19, 20, 100, 1_035, 4_096, 16_383];
+    let (mut cases, mut lossy) = (0usize, 0usize);
+    for scale in [0.5_f32, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] {
+        // scale = S · 2^t, S lẻ.
+        let (s_odd, t) = dyadic_norm(dyadic(scale));
+        // Offset px mục tiêu `P / 2^F`.
+        let mut targets: Vec<(i128, i32)> = Vec::new();
+        for f in [50, 30] {
+            targets.extend([(s_odd, f), (-s_odd, f)]);
+        }
+        for k in ks {
+            targets.push((k - k % s_odd, 0));
+            for delta in [1_i128, -1] {
+                let near = (1..=24).rev().find_map(|f| {
+                    let p = (k << f) + delta;
+                    (p < 1 << 24 && p % s_odd == 0).then_some((p, f))
+                });
+                if let Some((p, f)) = near {
+                    targets.extend([(p, f), (-p, f)]);
+                }
+            }
+        }
+        for (p, f) in targets {
+            // dp = P / 2^F / scale = (P / S) · 2^(−F − t), dựng từ số nguyên `< 2^24` và luỹ thừa 2 (chính xác).
+            let dp = (p / s_odd) as f32 * pow2(-f - t);
+            let px = dyadic_mul(dyadic(dp), dyadic(scale));
+            assert_eq!(px, dyadic_norm((p, -f)), "scale {scale} P {p} F {f}");
+            assert!(px.0.unsigned_abs() < 1 << 24, "px là f32 chính xác: {px:?}");
+            let neg = (-px.0, px.1);
+            for sigma in [0.0_f32, 0.5, 16.0] {
+                let r = reach_exact(dyadic_mul(dyadic(sigma), dyadic(scale)));
+                let side = |x| u32::try_from(ceil_sum(r, x).max(0)).expect("vừa u32");
+                let want = insets(side(neg), side(px), side(px), side(neg));
+                assert_eq!(
+                    drop_shadow(dp, -dp, sigma).insets(scale),
+                    Some(want),
+                    "scale {scale} σ {sigma} dp dx {p}/2^{f}"
+                );
+                // Ca mà `r + dx` trong `f64` không chính xác (nơi cộng-rồi-trần có thể sai).
+                let (rf, xf) = (r as f64, f64::from(dp * scale));
+                if r > 0 && (rf + xf) - rf != xf {
+                    lossy += 1;
+                }
+                cases += 1;
+            }
+        }
+    }
+    // Chỉ `±S · 2^-50` làm tròn trong `f64` (7 scale × 2 dấu × 2 σ mờ); ca sát số nguyên `f32` cộng chính xác.
+    assert!(cases > 900, "{cases}");
+    assert_eq!(lossy, 28);
 }
 
 /// Công thức quad bóng TRƯỚC bl2, chép nguyên văn từ `gpu/shadow.rs` ở `2518887` (`reach_px`, `effect_chain_bounds`):
