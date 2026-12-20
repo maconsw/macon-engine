@@ -1678,7 +1678,7 @@ Chạy trên home1 (Python 3.10.12, `python3 -I`) qua `remote-check.sh` (`pathb9
 | 5 | `4b5b9ec` | `b2e0a63` | 296 FAIL, 8 ERROR (parser cha từ chối trường `fr` mới) | 8 FAIL |
 | 5, đột biến `m5k` | `4b5b9ec` | `4b5b9ec`, bỏ đúng phép kiểm [meta.kit] | 12 FAIL: kit của log = kit của parser (7 chế độ), parser khác (2), [meta.kit] (3) | `SweepTest.test_meta` FAIL (3 vi phạm) |
 | mọi mục | `4b5b9ec` | `258b36f` | 328 FAIL, 8 ERROR | 8 FAIL |
-| cuối | `4b5b9ec` | `4b5b9ec` | 238 OK | xem cổng |
+| cuối | `4b5b9ec` | `4b5b9ec` | 238 OK | 8 OK (scale 0,3); scale 1 ở cổng |
 
 Ở mục 2, parser cha chỉ đỏ với ca sửa start vòng 0. Các ca sửa ảnh chụp sau đó và ca "khác dạng số ở mọi ảnh chụp" vẫn
 bị từ chối, vì ảnh chụp start đầu vẫn trùng.
@@ -1692,6 +1692,20 @@ bị từ chối, vì ảnh chụp start đầu vẫn trùng.
 - `--allow-kit-mismatch` không đổi mã thoát; công cụ đọc kết quả phải đọc dòng `EVIDENCE=`.
 - [snap.gap] dựa trên lịch hiện tại của `run.sh`. Đổi lịch giữa hai vòng thì phải đo lại phân bố và xét lại trần.
 - Thân chính của `run.sh` (dựng, đo) vẫn chưa chạy đầu-cuối; job này không đo.
+
+### Cổng cuối
+
+home1 (`pathb9f6-gate1`, cây `971c42a`, Python 3.10.12), `REMOTE_EXIT=0`, `GATE_ALL_OK`. Lệnh: `cargo fmt --check`,
+`clippy --all-targets -D warnings`, `cargo doc -D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace` (không
+`--skip`), `check_boundaries.py`, unittest `tools`, unittest kit (`python3 -I`), `generate_codemap.py --check`,
+`check_user_docs.py`, hai lệnh `cargo check` wasm32.
+
+- `cargo test`: 37 dòng `test result: ok`, 1590 qua, 0 hỏng, 32 bỏ qua theo `#[ignore]` có sẵn. Các dòng `panicked` là
+  đầu ra của test chờ panic. Các dòng `SKIPPED-CAPABILITY` là rò scissor 4 mẫu đã biết của llvmpipe, như fix5.
+- unittest `tools`: 282 OK. Dòng `check_user_docs: 1 vi phạm` là đầu ra của một test dùng tài liệu mẫu có lỗi.
+- unittest kit: 246 OK (238 `test_parse.py`, 8 `test_property.py`), không ca nào bị bỏ qua (trên Windows bỏ qua 8).
+  `test_property` scale 1: ABBA và path 350/350 khớp mô hình; biến đổi 1085 (ABBA) và 1219 (path), vi phạm 0; cùng
+  lượt 90 + 90 cặp, vi phạm 0; quét metadata 1147 (1081 từ chối), vi phạm 0; quét path 1811, vi phạm 0.
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
