@@ -315,12 +315,19 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
 
 ## 4. Bất biến
 
-- **I-F1 Ảnh giống từng byte.** Cùng list, scale, cỡ đích, `Msaa` (`Off`, `X4`, `Auto`): ảnh có path sau f3 và f4 bằng từng
-  byte ảnh của `main` (A/B 6.2 trên home1), ở khung không thường trú, khung nâng lên, khung thường trú và khung sau thu hồi.
-  Trên mọi adapter: byte NDC do `write_ndc` ghi bằng từng bit phần vị trí của `write_mesh` cũ (test CPU), và ảnh qua G-1/G-2.
-- **I-F2 Byte hạch toán = byte cấp phát.** Δ`instance_bytes` của khung = Σ`(8·V + 4·I + 36)` của path không thường trú +
-  `36` mỗi path thường trú + byte gradient mới. Byte của kho = Σ cỡ hai buffer mỗi mục = byte báo sổ `macon.path_gpu` = phần
-  của kho trong `gpu_bytes_held` (nếu Q-F1 duyệt).
+- **I-F1 Ảnh giống từng byte, khi cả hai cây nhận đủ tài nguyên.** Phạm vi: khung mà trên **cả hai** cây (`main` và HEAD)
+  không phép nhận chỗ nào từ chối: Δ`Diagnostics` của khung bằng 0 ở mọi trường (`over_budget`, `paths_dropped`,
+  `rects_dropped`, `glyphs_dropped`, `texts_skipped`, `viewports_skipped`, `effects_skipped`, `effects_degraded`,
+  `paths_deferred`, …; `resource/mod.rs:116-160`), và lần `render` trả `Ok` ở cả hai. Trong phạm vi đó, cùng list, scale,
+  cỡ đích, `Msaa` (`Off`, `X4`, `Auto`): ảnh có path sau f2, f3 và f4 bằng từng byte ảnh của `main` (A/B 6.2 trên home1, chạy
+  với `ResourceBudget::default()` = 1 GiB/1 GiB, `resource/mod.rs:97-101`), ở khung không thường trú, khung nâng lên, khung
+  thường trú và khung sau thu hồi (f2: trừ ca chỉ HEAD vẽ được, vốn ngoài phạm vi). A/B ghi Δ`Diagnostics` của từng khung ở
+  cả hai cây; một ca đăng ký mà khác 0 ở một cây là lỗi của A/B (dừng, báo), không bị loại âm thầm. Trên mọi adapter: byte
+  NDC do `write_ndc` ghi bằng từng bit phần vị trí của `write_mesh` (test CPU), và ảnh qua G-1/G-2. Ngoài phạm vi: I-F10.
+- **I-F2 Byte hạch toán = byte cấp phát.** Δ`instance_bytes` của khung = Σ`(8·V + 4·I + 36)` của path đứng riêng không
+  thường trú + `36` mỗi path đứng riêng thường trú + Σ`(12·V + 4·I + 32)` của path trong lượt nhiều path + byte gradient mới.
+  Byte của kho (sống + chờ trả, 3.1 mục 2) = Σ cỡ hai buffer mỗi mục = byte báo sổ `macon.path_gpu` = phần của kho trong
+  `gpu_bytes_held` (nếu Q-F1 duyệt).
 - **I-F3 (= I-P1).** List không path: ảnh, bộ đếm, pipeline, buffer, byte giữ giống hệt `main`; kho không tạo, sổ không có
   `macon.path_gpu`.
 - **I-F4 Trần kho.** Byte kho ≤ `PATH_GPU_BYTES` sau mọi thao tác; tổng GPU không vượt `ResourceBudget` lúc nào (nâng lên chỉ
@@ -332,6 +339,24 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
 - **I-F8 Headless.** Hành vi ghi ở `SDK.md` mục 5 đúng bằng hành vi test khẳng định (H-5).
 - **I-F9 Công cụ H-4 đúng.** Trên bộ ca b1, công cụ tìm lại đúng tập `KNOWN_ROUND_STROKE_MISMATCHES` và phủ thừa 4,4625 px
   của ca 394; trên lưới tổng hợp biết trước (vòng tròn đa giác dời ra 0,3 px) báo 0,3 px ± `τ_o`.
+- **I-F10 Thay đổi hành vi do ngân sách: chỉ theo hướng đã nêu.** Đây chính là nội dung Q-F4 (byte khung) và Q-F1 (byte kho)
+  của chủ dự án, cộng Q-F3 cho path chỉ vẽ được bằng quét ngang; không có thay đổi nào khác ngoài phạm vi I-F1. Cụ thể:
+  - (a) path đứng riêng tốn `8·V + 4·I + 36` (thường trú: `36`) thay `12·V + 4·I + 32`, ít hơn khi `V ≥ 1`. Ngân sách nằm
+    giữa hai mức thì HEAD vẽ path (và có thể còn chỗ cho primitive sau nó) còn `main` bỏ (`over_budget`, `paths_dropped`;
+    offscreen `Err(Budget)`). Ảnh HEAD khi đó bằng ảnh của cùng list vẽ với ngân sách đủ (cùng mã hoá, I-F1);
+  - (b) khi một primitive xen giữa hai path đứng riêng bị bỏ vì ngân sách, `main` gộp hai path thành một lượt còn HEAD giữ
+    hai lượt `LonePath` (`FrameStats::batches` lớn hơn `main`, mỗi lượt vẫn một lời gọi; ảnh như nhau vì thứ tự tam giác
+    giữ nguyên);
+  - (c) byte của kho tính vào ngân sách GPU (nếu Q-F1): mục rảnh thả trước khi bỏ primitive và trước `R`; byte **chờ trả**
+    (3.1 mục 2) không thả được trong khung, nên trên cửa sổ, trước mốc GPU xong, HEAD có thể bỏ một primitive mà `main` vẽ
+    được. Chiều ngược này bị chặn bởi byte chờ trả ≤ `PATH_GPU_BYTES` và chỉ có khi ngân sách đã sát trần; nó là một phần của
+    Q-F1 (ghi vào câu hỏi), không phải lỗi.
+  Test: `a_budget_between_the_two_costs_draws_a_lone_path` (HEAD, offscreen: ngân sách = phần giữ + `8·V + 4·I + 36` đúng
+  bằng ⇒ `Ok` và ảnh bằng ảnh ngân sách đủ; thiếu 1 B ⇒ `Err(Budget)`); A/B 6.2 nhóm "ngân sách" (cùng list, cùng ngân sách
+  giữa hai mức trên hai cây: `main` `Err(Budget)`, HEAD `Ok` và ảnh bằng ảnh ngân sách đủ của `main`);
+  `a_dropped_neighbour_keeps_lone_batches_apart` (b); `pending_store_bytes_are_not_released_within_a_frame` (c).
+- **I-F11 Lời gọi vẽ path = lượt `Path` sau gộp** (hàng "Số draw call" của WP-PATH mục 7, nghĩa giữ theo Q-F6): mỗi lượt
+  `Path` và mỗi lượt `LonePath` đúng một `draw_indexed`; khi mọi primitive được vẽ, `FrameStats::batches` bằng `main`.
 
 ## 5. Các bước (PR nhỏ, tuần tự)
 
@@ -346,7 +371,7 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 | **f0** | **Đăng ký đo, không đổi sản phẩm.** Sau khi #171 merge (C-F6). Thêm vào kit `changes/WP-PATH-perf` (hoặc kit mới `changes/WP-PATH-PERF2-perf`, PM chọn): cảnh S1 (H3 dịch +1 dp mỗi khung), khởi động ≥ 3 khung trước mọi cảnh `hit` (để kho nâng lên), khối `hit`/`miss`/`scroll` đảo thứ tự theo vòng (bài học b9 fix1), probe `tess` thêm `chart-fill-{10k,20k}-{s1,s2}` ép quét ngang qua móc test; parser đọc ngưỡng của mục 7 **nguyên văn** | test của parser (ngưỡng mục 7, ba kết luận, khoá mới) | Lượt thử kit trên home1 (số không dùng); commit đăng ký trước mọi lượt đo; `git diff` của `crates/*/src` rỗng | S |
 | **f1** | H-5: `docs/SDK.md` mục 5 (`:424-437`), rustdoc `headless::run`, `HeadlessRunner::run`, comment `headless.rs:1317` | `headless_stops_at_a_path_over_the_work_cap` (sao `{363/181}`, bị trần cặp xa từ chối ở mọi hướng quét: `run` trả `Err(Budget)` ở khung 1, `on_frame` không gọi). **Khẳng định hành vi có sẵn**, không đỏ trước: ghi rõ trong PR | `check_user_docs.py` | S |
 | **f2** | H-3: `graphics/path.rs` (`sweep_activity` theo trục, `plan`: quét ngang khi `u_dọc > U_PATH`, đếm lần hai cộng dồn), móc `#[cfg(test)]` ép hướng; `SDK.md:339`, `RELEASE_NOTES.md` "Thay đổi hành vi" | `chart_fill_is_accepted_by_a_horizontal_sweep` (10.000 đoạn: `main` `Err(Budget)`; sau: `Ok`, công = giá trị tính trong test bằng `A_x` vét cạn); `fills_within_the_cap_keep_the_vertical_mesh` (2.000 `fill_cases`, 3 ô tô của golden `path_*`, biểu đồ 1.000: lưới giống từng bit lưới ép dọc); `horizontal_activity_matches_a_brute_force_count`; `the_second_activity_count_is_charged`; `horizontal_fills_pass_the_winding_oracle` (2.000 ca ép ngang: Oracle 2 0 lệch, I-P8 nghiêm ngặt ở `offset = 0`); `a_path_over_the_cap_both_ways_is_still_a_budget_error` (tô Bézier 1.000 cubic `s1`; biểu đồ 30.000 đoạn); GPU `chart_fill_draws_and_matches_the_reference` (G-1/G-2 trên lưới quét ngang) | A/B 6.2 (ảnh path không đổi; chỉ ca mới vẽ thêm) | M |
-| **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (phân loại tĩnh "đứng riêng", `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt `LonePath` một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`BatchKind::LonePath`, không gộp), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); `SDK.md:336`, `RELEASE_NOTES.md` | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_path_classification_follows_the_list` (CPU: đứng riêng ⇔ hàng xóm trong lớp không phải path cùng clip; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, list trộn ⇒ đúng số lượt `Path` + `LonePath`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `vertex_base_is_capped_at_i32`; `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1**; `rt1_ab` 82/82 + bộ đếm (I-F3) | M |
+| **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (phân loại tĩnh "đứng riêng", `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt `LonePath` một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`BatchKind::LonePath`, không gộp), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); `SDK.md:336`, `RELEASE_NOTES.md` | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_path_classification_follows_the_list` (CPU: đứng riêng ⇔ hàng xóm trong lớp không phải path cùng clip; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, list trộn ⇒ đúng số lượt `Path` + `LonePath`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `a_budget_between_the_two_costs_draws_a_lone_path` và `a_dropped_neighbour_keeps_lone_batches_apart` (I-F10 (a), (b)); `vertex_base_is_capped_at_i32`; `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1**; `rt1_ab` 82/82 + bộ đếm (I-F3) | M |
 | **f4** | H-1 thường trú: mới `gpu/path_store.rs` (`PathGpuStore`, `ResidentKey`, nâng lên, ghim, LRU, áp lực, mất device), `gpu/draw.rs` (`place_path` tra kho, `PathDraw` trỏ buffer thường trú), phép nhận chỗ thả mục rảnh của kho (theo Q-F1), `gpu/context.rs` (đăng ký sổ lười), CODEMAP | `a_static_path_is_promoted_on_its_second_frame` (khung 1 không thường trú, khung 2 +2 buffer mỗi path nâng lên, từ khung 3: 1 buffer path mỗi lớp (bản ghi instance), Δ`instance_bytes` = 36·P); `a_scrolling_path_is_never_promoted` (I-F7); `resident_key_follows_offset_size_and_scale`; `resident_images_equal_non_resident_images` (móc tắt kho, `Off`/`X4`/`Auto`); `store_stays_within_its_cap` (trần nhỏ qua móc); `store_bytes_are_reported_and_budgeted`; `budget_admission_releases_idle_resident_meshes_first`; `pressure_low_and_hidden_release_the_store`; `device_loss_clears_the_store`; `path_free_lists_never_create_the_store`; `retained_equals_direct_with_resident_paths` (F == D) | A/B 6.2 100 %; I-F2 bằng bộ đếm | L |
 | **f5** | H-4: `graphics/stroke_deviation.rs` (`#[cfg(test)]`), tập nét UI (3.4) | `tool_finds_the_known_round_stroke_mismatches` (I-F9), `tool_measures_a_known_offset_circle`; `ui_stroke_deviation_is_recorded` (in số 180 lưới, không ngưỡng: quyết định theo D7) | Số vào mục 9; quy tắc D7 áp đúng như đăng ký | M |
 | **f6** | Kit đột biến: thêm PF-1..PF-14 (6.3) vào `changes/WP-PATH-mutations/run.py` (cách chạy như b8) | — | ≥ 12 `KILLED`, nền `PASS` | M |
@@ -432,7 +457,7 @@ hoặc báo PM; không đổi ngưỡng. "CHƯA ĐỦ DỮ LIỆU" không phải
 | D3 | Khung nâng lên | byte kho tăng `8·V + 4·I` mỗi path đứng riêng: H2 166.040, H3 426.856, H4 125.600 B; +2 `buffers_created` mỗi path nâng lên (H4: 200). H1: kho 0 mục | A.2 |
 | D4 | Cảnh S1 (cuộn 60 khung) | kho 0 mục, 0 buffer thường trú; Δ`instance_bytes` = 426.892 B mỗi khung | A.2, I-F7 |
 | D5 | Biểu đồ tô 10.000 đoạn ở `s1` (offscreen) | vẽ, `over_budget` 0; công path = **7.240.282** đơn vị (bản sao `A_x` = 9.999, phần đếm cặp 60.009) | A.1 |
-| D6 | Ảnh có path | A/B 6.2: 100 % giống từng byte (f3, f4); f2 giống trừ ca mới | 6.2 |
+| D6 | Ảnh có path | A/B 6.2, trong phạm vi I-F1: 100 % giống từng byte (f2 trừ ca chỉ HEAD vẽ được, f3, f4); nhóm "ngân sách": đúng hướng của I-F10 (a) ở mọi ca | 6.2 |
 | D7 | Nét UI (H-4, 180 lưới) | Báo phủ thừa/thiếu lớn nhất từng lưới. **Mở bước sửa** nếu có lưới > 0,25 px (Q-F9 chốt trước f5) | 3.4; A.3 dự đoán M1 ≤ 0,211 px khi `R` ≥ 1 px |
 | D8 | List không path | `rt1_ab` 82/82 + bộ đếm giống `main` | I-F3 |
 | D9 | Số draw call (hàng gốc `changes/WP-PATH.md:948`, nghĩa giữ nguyên theo Q-F6, PM quyết 2026-12-20) | = số lượt `Path` sau gộp (100 path liên tiếp cùng clip ⇒ 1): `FrameStats::batches` bằng `main` ở H1..H4, và bộ đếm lời gọi `draw_indexed` của path (chỉ test) = số lượt `Path` + `LonePath`: H1 1, H2 1, H3 1, H4 100 | I-F11 |
@@ -478,16 +503,18 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
 **Chủ dự án** (đổi hợp đồng hay con số công khai):
 
 - **Q-F1** Byte của kho lưới thường trú (H-1b) tính vào `ResourceBudget::max_gpu_bytes` và `ResourceStats::gpu_bytes_held`,
-  là byte thả được (thả trước khi bỏ primitive và trước `R`), sổ `macon.path_gpu` loại `CacheKind::Other`? **Khuyến nghị:
-  có.** Không duyệt thì dừng ở f3 (không có bộ nhớ GPU ngoài ngân sách).
+  là byte thả được (thả trước khi bỏ primitive và trước `R`), sổ `macon.path_gpu` loại `CacheKind::Other`? Hệ quả cần chấp
+  nhận cùng câu này: byte của mục đã thu hồi còn tính (chờ trả) tới khi GPU xong (như texture đã huỷ), nên sát trần, trên
+  cửa sổ, có thể bỏ một primitive mà `main` vẽ được (I-F10 (c), chặn bởi `PATH_GPU_BYTES`); khi ngân sách giảm, kho thu hồi ở
+  lần vẽ kế tiếp (I-F4). **Khuyến nghị: có.** Không duyệt thì dừng ở f3 (không có bộ nhớ GPU ngoài ngân sách).
 - **Q-F2** Hợp đồng headless khi khung có primitive bị bỏ vì ngân sách: (a) giữ, ghi tài liệu; (b) thêm cấu hình công khai để
   bỏ và đếm như cửa sổ; (c) đổi mặc định? **Khuyến nghị: (a) ở f1; (b) nếu cần; không (c).**
 - **Q-F3** Path tô hôm nay bị `Err(Budget)` chỉ vì hoạt động quét dọc (vd. vùng tô biểu đồ 10.000 điểm) được vẽ bằng quét ngang
   (đổi hành vi, không đổi API; `U_PATH` giữ nguyên)? **Khuyến nghị: có.**
 - **Q-F4** Byte khung của path đứng riêng trong lượt đổi từ `12·V + 4·I + 32` sang `8·V + 4·I + 36` (và `36` khi thường
   trú; path trong lượt nhiều path giữ `12·V + 4·I + 32`): giá trị
-  `FrameStats::instance_bytes`/`bytes_uploaded` đổi, cùng ngân sách nay vẽ được nhiều path hơn? **Khuyến nghị: có**, ghi
-  "Thay đổi hành vi".
+  `FrameStats::instance_bytes`/`bytes_uploaded` đổi, cùng ngân sách nay vẽ được nhiều path hơn (ngân sách giữa hai mức:
+  `main` `Err(Budget)`, bản mới `Ok`; I-F10 (a), (b))? **Khuyến nghị: có**, ghi "Thay đổi hành vi".
 - **Q-F5** Có cần tối ưu cuộn path lớn bằng NDC trong vertex shader (1a), chấp nhận ảnh path không còn giống từng byte `main`
   và nới `δ` của tham chiếu? **Khuyến nghị: không** (3.1).
 
