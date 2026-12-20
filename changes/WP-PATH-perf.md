@@ -1661,6 +1661,13 @@ phép chặn. Quy trình:
    kết quả lượt 1.
 2. Nếu phải dựng lại sau khi đã commit: dựng từ đúng commit công cụ của lượt kia (dòng `tools` trong `.bench/commits`
    của cây đó), vd. `git worktree add <thư mục> <SHA tools>` rồi chạy `prepare.sh` từ worktree đó.
+3. (b9 fix7, mục 1 của QC `pathb9-fix6` r2) Kết luận NGHIỆM THU chạy bằng `parse.py` của kit ĐÃ ĐO: `parse.py` trong
+   cây đo (`changes/WP-PATH-perf` của thư mục `prepare.sh` dựng), hay của worktree ở SHA `tools` của `KIT_META`
+   (`git -c core.autocrlf=false worktree add <thư mục> <tools>`; worktree mang `.gitattributes` nên kit giữ LF). Không
+   lấy kit bằng `git archive <tools>:changes/WP-PATH-perf` trên máy dev Windows: archive thư mục con không mang
+   `.gitattributes`, kit ra CRLF, băm khác ⇒ [meta.kit] oan. Parser HEAD sau một lần sửa kit từ chối log cũ bằng
+   [meta.kit]: đúng thiết kế, không phải lỗi. `--allow-kit-mismatch` chỉ đọc để đối chiếu: dòng máy đọc thành
+   `KIT-MISMATCH …` không có `=`, mã 5/6, không bao giờ là kết luận.
 
 ### Test đỏ-trước
 
@@ -1689,7 +1696,8 @@ bị từ chối, vì ảnh chụp start đầu vẫn trùng.
   được "lượt thứ hai" (`test_identity_compares_values_not_text` ghi ranh giới này).
 - `fr` chỉ được kiểm miền và so giữa hai lượt. Parser không đối chiếu nó với cây (log có thể đọc ở nơi không có cây).
   Ràng buộc chính của mã đo vẫn là `tools` và `cmp` của `run.sh`.
-- `--allow-kit-mismatch` không đổi mã thoát; công cụ đọc kết quả phải đọc dòng `EVIDENCE=`.
+- `--allow-kit-mismatch` không đổi mã thoát; công cụ đọc kết quả phải đọc dòng `EVIDENCE=`. (Đã sửa ở b9 fix7: mã 5/6,
+  dòng `KIT-MISMATCH …` không có `VERDICT=`.)
 - [snap.gap] dựa trên lịch hiện tại của `run.sh`. Đổi lịch giữa hai vòng thì phải đo lại phân bố và xét lại trần.
 - Thân chính của `run.sh` (dựng, đo) vẫn chưa chạy đầu-cuối; job này không đo.
 
@@ -1706,6 +1714,106 @@ home1 (`pathb9f6-gate1`, cây `971c42a`, Python 3.10.12), `REMOTE_EXIT=0`, `GATE
 - unittest kit: 246 OK (238 `test_parse.py`, 8 `test_property.py`), không ca nào bị bỏ qua (trên Windows bỏ qua 8).
   `test_property` scale 1: ABBA và path 350/350 khớp mô hình; biến đổi 1085 (ABBA) và 1219 (path), vi phạm 0; cùng
   lượt 90 + 90 cặp, vi phạm 0; quét metadata 1147 (1081 từ chối), vi phạm 0; quét path 1811, vi phạm 0.
+
+## b9 fix7 (2026-12-20): sửa theo QC `pathb9-fix6` r2 (không đo thêm)
+
+QC `qc-pathb9-fix6-r2`: mười mục của r1 đã sửa đúng, thêm 4 phát hiện mới. Mỗi phát hiện được kiểm trên mã thật trước khi
+sửa. Không đổi tệp `.rs`, Cargo, `deny.toml`, `.github`.
+
+| # | Kiểm trên mã | Sửa | Commit |
+|---|---|---|---|
+| 1 | ĐÚNG. Với `--allow-kit-mismatch`, `check_meta` chỉ ghi log vào danh sách, `machine_block` không đổi dòng nào, `main` giữ mã gốc. Test mới, chạy trên parser cha: hai log hợp lệ `kit=111…1` + cờ ⇒ mã 0, `VERDICT=ĐẠT` neo đầu dòng. Thông báo [meta.kit] còn gợi ý dùng cờ. | Xử lý như `--legacy-log`: mỗi dòng máy đọc thành `KIT-MISMATCH ` + dòng, mọi `=` thành `: ` (vd. `KIT-MISMATCH VERDICT: ĐẠT`). Mã 5 (mã gốc 0) hay 6 (mã gốc 1), không bao giờ 0; lỗi dữ liệu vẫn 2. [meta.kit] chỉ cách đọc bằng parser của kit đã đo, không nhắc cờ. Quy trình: bước 3 của "Quy trình hai lượt" (mục b9 fix6) và `WP-PATH.md` mục 10. | `16a0d82` |
+| 2 | ĐÚNG phần cpu. Tự ghép lại `off1` + `off2` ở 23 điểm cắt, phần sau dịch uptime (khoảng 0,01 s) và 4 cột cây một hằng: parser fix6 nhận cả 23 log. Σ tick qua chỗ ghép là 12 888 844..12 945 759, trong khi 28 CPU chỉ cho 28. SAI phần "Δtree qua khoảng ≈ 0": ở lượt `gauge` thật, sau vòng có tiến trình bận, cây tăng 16 713..33 757 tick qua khoảng. Lý do: run.sh `kill` + `wait` các tiến trình đó, nên cutime của shell nhận CPU của chúng. Luật ≈ 0 sẽ từ chối oan lượt gauge thật. | Ô mới [snap.span] (dưới). Cây có trần riêng sau vòng có tiến trình bận. | `29a54df` |
+| 3 | ĐÚNG. `snapshot_keys` dùng hai khoá nhưng không test nào ghim từng khoá. Ca ghép của `SameRunTest` bị [run.distinct] chặn trước, nên lớp thuộc tính không phủ riêng [snap.gap]. | `test_identity_compares_values_not_text` thêm hai ca, khác ở mọi ảnh chụp: chỉ uptime, và chỉ cpu (đáp án [run.distinct]). `SameRunTest` thêm log ghép đứng một mình, hai loại, mỗi loại chỉ một ô bắt được: bộ đếm liền mạch với khoảng uptime thật ⇒ [snap.gap]; uptime và cây dịch, cpu như lượt chạy sau ⇒ [snap.span]. | `521cd10`, `29a54df` |
+| 4 | ĐÚNG: uptime là khoá riêng, nên hai lượt ở hai lần khởi động máy mà trùng một giá trị uptime thì bị [run.distinct]. Cách hẹp của QC (uptime trùng chỉ tính khi cùng ảnh chụp trùng thêm ít nhất một cột cpu) vẫn chặn ca sửa một ảnh chụp, vì các ảnh chụp khác trùng cả hai trường. Nhưng nó mở một kẽ hở khác: cộng 1 vào cả 8 cột cpu ở mọi ảnh chụp, giữ nguyên uptime, là thành "lượt thứ hai". Nay ca đó bị [run.distinct] vì uptime trùng; ca "chỉ cpu khác ở mọi ảnh chụp" của `test_identity_compares_values_not_text` ghim điều này (đỏ với M2 bên dưới). | Không đổi mã. Ghi giới hạn ở "Còn lại". | tài liệu |
+
+### Ô [snap.span] (mục 2)
+
+Xét khoảng giữa hai vòng, từ ảnh chụp done vòng r − 1 tới ảnh chụp start vòng r. Ô kiểm hai điều, sau khi
+[snap.order], [snap.gap], [snap.tree], [snap.cpus] đã qua ở mọi vòng:
+
+- Σ tick tám cột `cpu` tăng k · CLK_TCK · Δuptime, sai số tuyệt đối ≤ k · CLK_TCK · 0,1 s (`SPAN_SLACK`). k là số CPU
+  của [snap.cpus]. Lý do: mỗi CPU, bận hay rảnh, cộng đúng CLK_TCK tick mỗi giây.
+- Σ 4 cột cây bench tăng ≤ 10 tick (`TREE_GAP_TICKS`), vì giữa hai vòng shell chỉ `touch`. Ngoại lệ: vòng r − 1 có q > 0
+  tiến trình bận (dòng `spinners` của gauge). Khi đó trần là q · CLK_TCK · (uptime start r − mốc sinh) + 10. Mốc sinh là
+  uptime done vòng r − 2; với vòng 0, chưa có mốc nên lấy start vòng 0 trừ 10 s. Mỗi tiến trình bận là một luồng, nên
+  dùng không quá một CPU trong suốt đời nó.
+
+Đo lại trên ảnh chụp của 9 lượt thật. Các dòng ảnh chụp được chép nguyên văn vào `changes/WP-PATH-perf/real_snaps.txt`,
+kèm SHA-256 của từng log gốc. Tệp này là dữ liệu của `RealSnapshotTest`, không thuộc `KIT_FILES`.
+
+| Lượt | Khoảng | Σ tick − 28 · 100 · Δuptime, tick | Δcây qua khoảng, tick |
+|---|---:|---|---|
+| `off1`, `off2`, `off2b`, `auto1` (ABBA) | 92 | −23..+8 | 0..2 |
+| `p1`, `p2`, `pfix1`, `pfix2` (path) | 16 | −22..+8 | 0..2 |
+| `gauge` | 5 | −27..+12 | 1 sau vòng k = 0; 16 713..33 757 sau vòng k = 1, 2 (dư so với trần: 203..405) |
+| chỗ ghép `off1` + `off2` (23 điểm cắt) | 23 | 12 888 844..12 945 759 | tuỳ cách sửa |
+
+Trần cpu 280 tick (0,1 s với k = 28) gấp 10 lần độ lệch lớn nhất đã thấy (27 tick, cỡ độ phân giải 0,01 s của uptime),
+và nhỏ hơn độ lệch ở chỗ ghép hơn 4 · 10⁴ lần. Khi Y chạy sau X, độ lệch ở chỗ ghép ít nhất bằng k · CLK_TCK · (thời gian
+thật giữa hai ảnh chụp), tức ≥ 756 s ở cặp này, thực tế ≥ một vòng (158 s). Trần cây 10 tick gấp 5 lần độ lệch lớn nhất
+của ABBA và path.
+
+`RealSnapshotTest` kiểm hai điều. Thứ nhất, cả 9 lượt qua mọi ô ảnh chụp: 113 khoảng, độ lệch lớn nhất 27 tick. Thứ hai,
+log ghép `off1` + `off2` bị từ chối ở 23/23 điểm cắt, với cả năm cách sửa phần sau:
+
+| Cách sửa phần sau | Mã từ chối |
+|---|---|
+| không sửa | [snap.order], [snap.gap] hay [snap.span] |
+| dịch uptime (khoảng 0,01 s) | [snap.order] hay [snap.span] |
+| dịch uptime và cây (kiểu ghép của QC, lọt fix6 ở 23/23) | [snap.span] |
+| dịch uptime và cpu, cây giữ nguyên | [snap.order] hay [snap.span] (cây nhảy ≥ 145 tick) |
+| dịch cpu và cây cho liền mạch với khoảng uptime thật | [snap.gap] |
+
+Đọc lại 7 log thật đầy đủ bằng CLI (`--legacy-log`, thêm `OTHERS_*=0` cho log trước fix2): `off1`, `off2`, `off2b`,
+`auto1`, `gauge`, `pfix1`, `pfix2` (`--fix1-log`) đều mã 3, không dòng `PARSE_ERROR` nào. `p1`, `p2` có schema trước fix1:
+parser fix6 cũng từ chối hai log này ở cùng dòng (`PATHM miss: thiếu trường budget_errors`), không do ảnh chụp. Ảnh chụp
+của chúng qua `RealSnapshotTest`.
+
+Bộ sinh log giả của `test_parse.py` (`snap_rounds`) và của `test_property.py` (`gen_snaps`) nay cho bộ đếm liền qua
+khoảng giữa hai vòng, như máy thật. `gen_snaps` vẫn lấy đúng các số ngẫu nhiên như trước. Mô hình của `test_property.py`
+có luật [snap.span] viết riêng.
+
+### Test đỏ-trước và đột biến
+
+Chạy trên home1 (Python 3.10.12) qua `remote-check.sh` (`pathb9f7-mut1`, `REMOTE_EXIT=0`). Cây là `521cd10`; mỗi
+dòng thay `parse.py` tại chỗ (bản của commit cha `0ea3fff`, hay một đột biến của `521cd10`), chạy `test_parse.py` và
+`test_property.py` (scale 0,3), rồi trả lại tệp gốc.
+
+| Mã của | `test_parse.py` | `test_property.py` (scale 0,3) |
+|---|---|---|
+| `521cd10` (đối chứng) | 249 OK | 8 OK |
+| `0ea3fff` (parser fix6) | 24 FAIL, 124 ERROR: kit khác mã 0 và có `VERDICT=` (8); bộ đếm không liền qua khoảng được nhận (10); cây gauge (4); lượt thật và log ghép thật (124 ERROR + 2 FAIL, parser cha không nhận đối số `spinners`) | `SameRunTest` 2 FAIL (8 + 8 vi phạm: ghép đứng một mình) |
+| M1: bỏ [snap.gap] | 29 FAIL: log ghép thật "liền mạch" (23), trần 10 s (4), log ghép giả (2) | `SameRunTest` 2 FAIL (8 + 8 vi phạm) |
+| M2: định danh chỉ khoá uptime | 2 FAIL: "chỉ cpu khác ở mọi ảnh chụp" (ABBA, path) | OK |
+| M3: định danh chỉ khoá cpu | 2 FAIL: "chỉ uptime khác ở mọi ảnh chụp" (ABBA, path) | OK |
+| M10: bỏ phần cpu của [snap.span] | 31 FAIL: biên cpu và uptime (8), log ghép thật kiểu QC (23) | `SameRunTest` 2 FAIL (8 + 8 vi phạm) |
+| M11: bỏ phần cây của [snap.span] | 8 FAIL: biên cây (2), trần gauge (4), log ghép thật dịch uptime và cpu (2) | OK |
+| M12: kit khác giữ mã gốc | 8 FAIL | (không chạy) |
+| M13: kit khác giữ dòng `KEY=` | 8 FAIL | (không chạy) |
+| M14: bỏ ngoại lệ tiến trình bận | 5 FAIL: trần gauge (3), lượt `gauge` thật bị từ chối oan (2) | OK |
+| M15: sai số cpu 1 s thay 0,1 s | 8 FAIL: biên cpu và uptime | OK |
+| M16: trần cây 100 tick thay 10 | 6 FAIL: biên cây (2), trần gauge (4) | OK |
+
+M2 và M3 không làm lớp thuộc tính đỏ: các biến đổi hai lượt của nó đổi một trường ở một hay mọi ảnh chụp của cả uptime
+lẫn cpu, nên một khoá vẫn đủ. `test_parse.py` ghim từng khoá riêng. Các đột biến của phần cây chỉ đỏ ở `test_parse.py`,
+vì bộ sinh của lớp thuộc tính không tạo tiến trình bận.
+
+### Còn lại
+
+- Log ghép vẫn lọt nếu phần sau được dịch MỘT hằng ở CẢ uptime, 8 cột cpu và 4 cột cây của MỌI ảnh chụp phần ghép. Thí
+  nghiệm trên `off1` + `off2`: lọt ở 23/23 điểm cắt. Đây là sửa có chủ đích mọi ảnh chụp của phần ghép, cùng loại với
+  giả `KIT_META`, và ô ảnh chụp không phân biệt được nó với một lượt thật. Câu ở "Còn lại" của fix6 ("sửa CẢ uptime và
+  cpu ở MỌI ảnh chụp") nói về định danh hai lượt. Với log ghép, fix6 thực ra lọt khi chỉ dịch uptime và cây (mục 2 của
+  QC); fix7 nâng mức đó lên uptime, cpu và cây.
+- [run.distinct] từ chối oan khi hai lượt chạy ở hai lần khởi động máy có cửa sổ uptime chồng nhau và tình cờ trùng một
+  giá trị uptime. QC ước ≈ 0,6 % ở ABBA và 0,1 % ở path; trong cùng một lần khởi động thì không xảy ra. Thông báo khi đó
+  ghi "cùng lượt đo", là sai. Gặp thì chạy lại một lượt. Không áp cách hẹp, lý do ở mục 4 của bảng trên.
+- [snap.span] dựa trên lịch hiện tại của run.sh và trên tiến trình bận một luồng. Đổi lịch giữa hai vòng hay đổi tiến
+  trình bận thì phải đo lại và xét lại hai trần.
+- Máy ngủ (suspend) trong khoảng giữa hai vòng làm uptime tăng mà tick không tăng ⇒ [snap.span] từ chối. Đây là phía an
+  toàn: lượt đó vốn không dùng được.
+- Thân chính của `run.sh` (dựng, đo) vẫn chưa chạy đầu-cuối; job này không đo.
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
