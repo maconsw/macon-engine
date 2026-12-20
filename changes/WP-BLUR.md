@@ -258,10 +258,19 @@ tiên (`E_p ∪ E_t` của lượt biên WP-LAYER 3.6 trước khi giao `SKD`), 
 bộ đếm (QĐ-1: phép đồng nhất không đếm). `n = |E*|`. `E* = ∅` ⇒ lớp theo D-L của WP-LAYER **nguyên văn**, kể cả
 làm phẳng (`F` của D-L định nghĩa "không hiệu ứng" là `E* = ∅`; sửa một dòng của `gpu/layer_decide.rs` ở `bl4`).
 
-**Biên (một hàm, ADR QĐ-12).** `effect_chain_bounds(base, shape, chain, scale)` chuyển từ `gpu/shadow.rs:325` sang
+**Biên (một hàm, ADR QĐ-12).** `effect_chain_bounds(base, chain, scale)` (`base: Option<PixelBox>`; phác thảo ADR có
+thêm tham số `shape`, để lại cho WP-BACKDROP, lý do ở 11.1 ghi chú 1) chuyển từ `gpu/shadow.rs:325` sang
 `gpu/effect_bounds.rs`, nhận `EffectStep { Blur, DropShadow, BoxShadowOuter, BoxShadowInner }`. Bóng của `RectPrimitive`
 giữ `⌈3σ_px⌉` (`0019:341`, bóng giải tích); `Blur`/`DropShadow` dùng `reach` ở 3.3. Lề cộng dồn bằng **tổng** (tính tuần
 tự, test so tổng). Bóng của hình đi qua hàm mới phải cho **cùng** quad như hôm nay (I-B1, test A/B `bl2`).
+
+**Tổ hợp bước được hỗ trợ** (`is_supported_chain`, codex blurbl2 r1): các bước bóng của hình (`BoxShadowOuter`,
+`BoxShadowInner`) đứng **đầu** chuỗi, mỗi loại tối đa một lần (thứ tự giữa hai loại tuỳ ý), sau đó chỉ bộ lọc (`Blur`,
+`DropShadow`) theo thứ tự bất kỳ. `BoxShadowOuter` mang hình bóng `T` **tuyệt đối** (do `plan_shadow` tính từ hình, 11.1
+ghi chú 2), không tính lại từ vùng `Rᵢ₋₁`, nên chỉ đúng khi vùng trước nó là hình; `EffectBounds::outer` là quad của bóng
+ngoài duy nhất và **không** nở theo bộ lọc đứng sau (bộ lọc nở `paint`). Chuỗi ngoài tổ hợp là lỗi lập trình:
+`debug_assert!` trong `effect_chain_bounds` (test `effect_chain_rejects_shape_step_after_filter`); bản release không kiểm.
+Test chuỗi trộn: `effect_chain_mixes_shape_shadow_and_filters` (kỳ vọng tính tay), `effect_chain_supported_combinations`.
 
 **Ký hiệu** (mở rộng 3.4 của WP-LAYER): `ins` = tổng lề của `E*`; `swap(l, t, r, b) = (r, b, l, t)` (lề "đối xứng" của
 `0019:346`); `KD = K ∩ D`.
@@ -680,8 +689,8 @@ gọi hàm nào của `gpu/`. Bốn phần:
   trong `1e-12`. Đây **không** phải Gaussian liên tục của pixel hộp (khác rõ ở σ < 1 px); Q4 đọc theo nghĩa rời rạc này
   (8.3).
 - **(b) Thuật toán:** đúng P-B ở `f64`: Down hộp, nhân `⌈4σ'⌉` chuẩn hoá (tính **lại** trong `blur_ref`, không dùng
-  `blur_plan::weights`; `bl2` có test so hai bản ≤ 1e-7), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của 3.5
-  (`M(q)` nhân vào từng texel ở bước đầu, trước trung bình, chập và nội suy; nguồn bóng là `α(src)`), đọc ngoài `T` = 0.
+  `blur_plan::kernel_weights`; `bl2` có test so hai bản ≤ 1e-7), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của
+  3.5 (`M(q)` nhân vào từng texel ở bước đầu, trước trung bình, chập và nội suy; nguồn bóng là `α(src)`), đọc ngoài `T` = 0.
 - **(c) Khoảng:** như (b) nhưng mỗi lần ghi target 8 bit sinh `[lo, hi]` theo `EPS_Q` (mở rộng `layer_ref` của `L-b1`:
   dùng chung hàm lượng tử khoảng, một định nghĩa).
 - **(d) Kế hoạch:** `T` (gốc neo, `align8_a`), `ins`, `E*`, H-B (nhu cầu hai phần, 3.6), byte theo 3.5, byte uniform
@@ -1032,7 +1041,8 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
 
 **Ghi chú thực thi bl2 (kế hoạch so với mã thật; sửa bằng văn bản, có lý do).**
 
-1. **Chữ ký.** 3.4 ghi `effect_chain_bounds(base, shape, chain, scale)` theo phác thảo ADR QĐ-12. Mã: `base:
+1. **Chữ ký.** Phác thảo ADR QĐ-12 có `effect_chain_bounds(base, shape, chain, scale)` (3.4 từng chép nguyên; đồng
+   bộ về chữ ký thật ở blurbl2-fix1). Mã: `effect_chain_bounds(base, chain, scale)`, `base:
    Option<PixelBox>` (lớp có hình mà không nội dung có `base` rỗng, ADR "Vùng vào `base`"), **không** có `shape`:
    tham số đó chỉ dùng cho `paint ∪ hình` khi có `Backdrop` (WP-BACKDROP thêm, cùng chỗ với `backdrop_read`); thêm
    bây giờ là tham số chết. Lề của chuỗi vẫn tính được khi `base` rỗng (cần cho `SKD_fx`, 3.4).
@@ -1061,6 +1071,22 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
    `d = 8` (C-B6, N-6).
 7. **N-B4 (chi phí CPU của `effect_chain_bounds`)**, hàng `bl2` của 2.3: **chưa đo** ở bl2 (không có bench trong
    PR); đo trong khung ở `bl5`.
+8. **Miền của hàm theo bậc (blurbl2-fix1, codex r1).** `kernel_radius` chia cho `d` rồi ép `u32`: `σ 1, d 0` cho
+   `u32::MAX` và `kernel_weights` cố cấp `2^32` phần tử; σ khổng lồ (vd. `f32::MAX`, `d = 1`) cũng vậy; `level_reach`
+   tràn `3d/2 − 1` ở `d = 0`. Module không dùng `Result`/`Option` mà **kẹp** đầu vào (`sigma_px`, `offset_px`), nên
+   `level_args` kẹp theo cùng phong cách: σ_px vào `[0, MAX_BLUR_SIGMA_PX]`, `d` vào `[1, MAX_DIVISOR]`, dùng ở
+   `kernel_radius`, `kernel_weights`, `level_reach`. Trong miền không đổi gì (mọi test cũ giữ nguyên kỳ vọng); ngoài miền
+   `K <= 1.024`. Test `blur_level_args_out_of_domain_are_clamped` (d = 0, d lớn, σ nhỏ nhất `f32::from_bits(1)`, `f32::MAX`,
+   `±∞`, âm, NaN; bán kính kiểm trước trọng số để đột biến đỏ ở phép so, không ở lần cấp).
+9. **Tổ hợp bước của chuỗi (blurbl2-fix1, codex r1)**: quy định ở 3.4 (bóng của hình đứng đầu, mỗi loại tối đa một lần,
+   rồi bộ lọc), kiểm bằng `debug_assert!` (phong cách bất biến nội bộ của `gpu`); test ở 3.4.
+10. **`allow(dead_code)` (blurbl2-fix1, codex r1).** `#![cfg_attr(not(test), allow(dead_code))]` cấp module của
+    `blur_plan.rs` và `effect_bounds.rs` bị bỏ; `#[cfg_attr(not(test), allow(dead_code))]` đặt riêng trên đúng các mục mà
+    rustc báo chết ngoài test, kèm chú thích bước dùng: `DIVISORS`, `MAX_SIGMA_PER_LEVEL_PX`, `base_divisor`,
+    `level_divisor` (thang H-B, bl4), `MAX_KERNEL_RADIUS`, `kernel_weights` (uniform của `fs_blur`, bl5),
+    `Insets::swapped` (`SKD_fx`, `T`, bl4), biến thể `Blur`, `DropShadow`, `BoxShadowInner` (chuỗi `E*` của lớp, bl4).
+    Nhóm "Hiệu ứng" của `tools/generate_codemap.py` sửa mô tả: biên bóng của hình đã nối vào bộ vẽ
+    (`draw.rs` `add_shadowed_rect` gọi `rect_shadow_bounds`), blur trên lớp còn thuần CPU, chờ tích hợp.
 
 **A/B (I-B1).** Bước đổi đường vẽ (quad bóng trong `add_shadowed_rect`, biên trong `content_bounds`): (1)
 `box_shadow_bounds_unchanged` (CPU, mọi job): 20.000 ca ngẫu nhiên, quad hình và quad bóng bằng **từng bit** công thức
