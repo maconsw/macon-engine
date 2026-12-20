@@ -314,6 +314,7 @@ fn case_shared_cap_keeps_pushed_command(innermost_layer: bool) -> Result<(), Str
 /// Chuỗi của ca stack: `levels` tầng lồng, đúng `MAX_LAYER_DEPTH` tầng là lớp (ở độ sâu 7, 14, …, 56: trong
 /// `MAX_SEGMENT_DEPTH` tầng ngoài cùng, còn lại sau kẹp, kể cả khi bọc thêm một tầng cho ca vượt trần lớp), mọi tầng
 /// còn lại là segment; lá chữ ở trong cùng.
+#[cfg(not(target_arch = "wasm32"))]
 fn stack_chain(levels: usize) -> Result<DisplayList, String> {
     let mut chain = text_leaf();
     for i in 1..=levels {
@@ -331,6 +332,7 @@ fn stack_chain(levels: usize) -> Result<DisplayList, String> {
 /// `MAX_SEGMENT_DEPTH`, `layer_depth() == MAX_LAYER_DEPTH`; `Clone`, `Debug`, `==`, huỷ, `has_text`, `iter_flat`.
 /// Ca vượt trần lớp, riêng: thêm lớp thứ `MAX_LAYER_DEPTH + 1` trên cùng đường, xuyên `Segment` và xuyên `Viewport`
 /// ⇒ `InvalidEffect`, list không đổi. Chạy trên luồng nào gọi nó (test dưới: luồng 1 MiB).
+#[cfg(not(target_arch = "wasm32"))]
 fn case_ten_thousand_levels() -> Result<(), String> {
     let chain = stack_chain(10_000)?;
     ensure(chain.depth() == MAX_SEGMENT_DEPTH, || {
