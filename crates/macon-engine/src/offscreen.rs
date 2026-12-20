@@ -1641,38 +1641,6 @@ mod tests {
         }
     }
 
-    /// WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 vẽ). Nhánh `Layer` tối thiểu bỏ qua cả lớp: ảnh từng byte bằng list không có
-    /// lớp, khung `Ok`, mỗi lần vẽ đếm một ở bộ đếm chỉ test `layers_not_drawn`. Ngoài crate không dựng được lớp.
-    #[test]
-    fn offscreen_layer_b2_is_skipped_and_counted() {
-        use crate::display_list::Primitive;
-        use crate::display_list::layer::LayerPrimitive;
-        let _watchdog = crate::gpu::test_watchdog();
-        let Some(mut renderer) = software_renderer() else {
-            return;
-        };
-        let size = Size::new(32.0, 16.0);
-        let mut plain = DisplayList::new();
-        plain.push_rect(small_rect(2.0, Color::rgb(0.2, 0.5, 0.9)));
-        let mut content = DisplayList::new();
-        content.push_rect(small_rect(12.0, Color::WHITE));
-        let mut layered = plain.clone();
-        layered.push(Primitive::Layer(
-            LayerPrimitive::new(content).unwrap().with_opacity(0.5),
-        ));
-        let want = renderer
-            .render(&plain, size, 1.0, Color::BLACK, None)
-            .unwrap();
-        for frame in 1..=2 {
-            let before = renderer.gpu.layers_not_drawn;
-            let image = renderer
-                .render(&layered, size, 1.0, Color::BLACK, None)
-                .unwrap();
-            assert_eq!(renderer.gpu.layers_not_drawn - before, 1, "khung {frame}");
-            assert!(image.rgba == want.rgba, "khung {frame}: lớp không được vẽ");
-        }
-    }
-
     /// Đo stack mỗi tầng lồng của bộ vẽ (lượt dựng instance `add_list` cộng phép so damage `Diff::level`; in
     /// dòng `MEASURED`, số ghi ở `changes/E-D1.md`), rồi vẽ cảnh xấu nhất trong trần trên một luồng có stack
     /// 1 MiB (cỡ luồng chính Windows): chuỗi gốc và chuỗi trong một viewport đều chạm đúng trần (độ sâu tính

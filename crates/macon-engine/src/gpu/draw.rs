@@ -39,7 +39,7 @@
 //! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
 
-use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
+use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad, union_opt};
 use crate::display_list::{ClipShape, DisplayList, PathPrimitive, Primitive, RectPrimitive};
 use crate::error::Error;
 use crate::geometry::Color;
@@ -60,8 +60,8 @@ use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
 };
 use super::paint::{
-    EncodedPaint, PaintFallback, PaintLayer, encode, encode_translated, exceeds_frame_cap,
-    paint_instance, write_words,
+    EncodedPaint, PaintFallback, PaintLayer, Place, encode_placed, encode_translated,
+    exceeds_frame_cap, paint_instance, write_words,
 };
 use super::path::{
     Drawn, FrameRoom, INDEX_BYTES, PathCache, PathRequest, RECORD_BYTES, VERTEX_BYTES, frame_bytes,
@@ -81,6 +81,12 @@ use super::target::viewport_placement;
 use super::targets::book::{
     FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
+use super::text_render::GlyphPlace;
+
+mod layer;
+pub(crate) use layer::LayerCounters;
+#[cfg(test)]
+pub(crate) use layer::{Check as LayerCheck, Denial as LayerDenial, hooks as layer_hooks};
 
 /// Số mẫu của đích `Surface` trong kế hoạch (mô tả `surface` của `sealed_plan`): swapchain và đích offscreen luôn 1
 /// mẫu; khi vẽ nhiều mẫu, chúng là đích resolve (WP-MSAA 3.3).
@@ -155,6 +161,22 @@ struct LayerBuild<'a> {
     /// suốt lúc dựng (chỉ bộ chọn, sau khi dựng, mới cấp `R`): mỗi bước kiểm chỗ như trước E-D3, không đọc
     /// `R`, không gọi phép nhận chỗ đầy đủ (`gpu/admit.rs`).
     scene_live: bool,
+    /// Gốc `g` của target trong toạ độ khung (pixel nguyên, WP-LAYER 3.6): mọi lá ghi instance với toạ độ pixel trừ
+    /// `g`, scissor dời theo `g` rồi kẹp vào target. `(0, 0)` ở lớp chính và nội dung viewport (không đổi gì).
+    origin: (i64, i64),
+    /// Hệ số `alpha_scale` của lớp lùi (3.10): nhân vào alpha của mọi lá ghi vào build này trong phạm vi nội dung
+    /// lớp lùi. Build mới luôn bắt đầu với 1 (không kế thừa của cha).
+    alpha: f32,
+    /// Có tính mực của lá (3.6) không: build của một lớp, hoặc trong lúc nội dung lớp làm phẳng hay lùi phát vào cha.
+    tracks_ink: bool,
+    /// Mực của lá đã phát khi `tracks_ink` (toạ độ khung, cắt theo clip của lá, không cắt theo target).
+    ink: Option<PixelBox>,
+    /// Đang dựng nội dung một lớp (target, làm phẳng hay lùi): b4 vẽ lớp một tầng, nên viewport và lớp gặp trong đó
+    /// bị bỏ và đếm (`LayerCounters::nested_skipped`, 3.1).
+    in_layer: bool,
+    /// Build của MỘT target lớp: clip (toạ độ khung, chỉ nằm trong đích của cha) phải kẹp vào target, kể cả khi gốc là
+    /// `(0, 0)`.
+    layer_target: bool,
 }
 
 impl<'a> LayerBuild<'a> {
@@ -185,6 +207,102 @@ impl<'a> LayerBuild<'a> {
             allow_viewports,
             records_damage,
             scene_live,
+            origin: (0, 0),
+            alpha: 1.0,
+            tracks_ink: false,
+            ink: None,
+            in_layer: false,
+            layer_target: false,
+        }
+    }
+
+    /// Scissor của một lệnh có clip `clip` (toạ độ khung) trong target của build: clip dời theo gốc rồi kẹp vào
+    /// target. Lớp chính và nội dung viewport: đúng `clip` (clip đã nằm trong đích, không đổi gì). Kẹp rỗng (lá nằm
+    /// ngoài hộp dựng): scissor rỗng, lệnh không vẽ pixel nào.
+    fn local(&self, clip: PixelRect) -> PixelRect {
+        if !self.layer_target {
+            return clip;
+        }
+        let b = clip.pixel_box();
+        let (gx, gy) = self.origin;
+        PixelRect::from_box(
+            PixelBox {
+                x0: b.x0.saturating_sub(gx),
+                y0: b.y0.saturating_sub(gy),
+                x1: b.x1.saturating_sub(gx),
+                y1: b.y1.saturating_sub(gy),
+            }
+            .intersect(PixelBox::full(self.physical).unwrap_or(PixelBox::EVERYTHING)),
+        )
+    }
+
+    /// Instance hình (16 `f32`, toạ độ khung) dời về target và nhân hệ số vào alpha của nền và viền (alpha thẳng,
+    /// `rect.wgsl` tự nhân). Gốc 0 và hệ số 1: không tính gì.
+    fn place_rect(&self, instance: &mut [f32; crate::resource::FLOATS_PER_QUAD]) {
+        if self.origin != (0, 0) {
+            instance[0] -= self.origin.0 as f32;
+            instance[1] -= self.origin.1 as f32;
+        }
+        if self.alpha != 1.0 {
+            instance[7] *= self.alpha;
+            instance[11] *= self.alpha;
+        }
+    }
+
+    /// Chỗ đặt gradient của build ([`Place`]).
+    fn paint_place(&self) -> Place {
+        Place {
+            origin: [self.origin.0 as f64, self.origin.1 as f64],
+            alpha: self.alpha,
+        }
+    }
+
+    /// Chỗ đặt glyph của build ([`GlyphPlace`]). Gốc nằm trong đích (`<= 2^13` mỗi trục, 3.6) nên vừa `i32`.
+    fn glyph_place(&self) -> GlyphPlace {
+        GlyphPlace {
+            origin: (
+                i32::try_from(self.origin.0).unwrap_or(i32::MAX),
+                i32::try_from(self.origin.1).unwrap_or(i32::MAX),
+            ),
+            alpha: self.alpha,
+        }
+    }
+
+    /// Phần đã dựng (instance và kế hoạch vẽ) cùng các nút con có target, theo thứ tự lượt ghép.
+    fn finish(self) -> (BuiltLayer, Vec<ChildLayer>) {
+        let LayerBuild {
+            rect_bytes,
+            paint_rect_bytes,
+            paint,
+            shadow_bytes,
+            glyph_bytes,
+            color_bytes,
+            blit_bytes,
+            path_vertices,
+            path_indices,
+            children,
+            plan,
+            ..
+        } = self;
+        let built = BuiltLayer {
+            rect_bytes,
+            paint_rect_bytes,
+            paint,
+            shadow_bytes,
+            glyph_bytes,
+            color_bytes,
+            blit_bytes,
+            path_vertices,
+            path_indices,
+            plan,
+        };
+        (built, children)
+    }
+
+    /// Cộng mực của một lá (đã cắt theo clip của lá) khi build đang tính mực.
+    fn note_ink(&mut self, ink: Option<PixelBox>) {
+        if self.tracks_ink {
+            self.ink = union_opt(self.ink, ink);
         }
     }
 
@@ -587,6 +705,10 @@ impl Gpu {
         // Bóng đã vẽ: lần vẽ lại của cùng lần thử (atlas glyph đầy) chỉ đếm lần vẽ sau, như `effects_skipped`.
         self.work.shadows = 0;
         self.work.effects_degraded = 0;
+        // Bộ đếm lớp của lần vẽ (WP-LAYER 3.13): lần vẽ lại chỉ đếm lần sau, như `shadows`.
+        self.layer_counts.begin_draw();
+        #[cfg(test)]
+        layer::hooks::begin_draw();
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
@@ -598,6 +720,9 @@ impl Gpu {
         let scene_live = retained && self.holds_scene();
         let (built, children) =
             self.build_layer(list, text_system, scale, physical, true, scene_live);
+        self.work.layers = self.layer_counts.layers;
+        self.work.layers_flattened = self.layer_counts.flattened;
+        self.work.layers_culled = self.layer_counts.culled;
         self.path.end_frame(scale, physical);
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
         let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
@@ -1235,33 +1360,7 @@ impl Gpu {
             scene_live,
         );
         self.add_list(&mut build, list, PixelRect::full(physical));
-        let LayerBuild {
-            rect_bytes,
-            paint_rect_bytes,
-            paint,
-            shadow_bytes,
-            glyph_bytes,
-            color_bytes,
-            blit_bytes,
-            path_vertices,
-            path_indices,
-            children,
-            plan,
-            ..
-        } = build;
-        let built = BuiltLayer {
-            rect_bytes,
-            paint_rect_bytes,
-            paint,
-            shadow_bytes,
-            glyph_bytes,
-            color_bytes,
-            blit_bytes,
-            path_vertices,
-            path_indices,
-            plan,
-        };
-        (built, children)
+        build.finish()
     }
 
     /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target`, resolve vào
@@ -1514,6 +1613,7 @@ impl Gpu {
                         self.add_shadowed_rect(build, rect, clip);
                     } else {
                         let quad = self.add_rect_shape(build, rect, clip);
+                        build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
                         self.record_leaf(build, || {
                             quad.and_then(|q| quad_box(rect_raster_quad(q), clip.pixel_box()))
                         });
@@ -1523,6 +1623,8 @@ impl Gpu {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     let here = build.used();
                     let live = build.live();
+                    let record_ink = build.records_damage || build.tracks_ink;
+                    let place = build.glyph_place();
                     if let Some(system) = build.text_system.as_deref_mut() {
                         // Mỗi glyph và atlas màu (nếu cần tạo) xin chỗ trong phiên này; `R` vắng thì phiên
                         // không đọc `R` và mỗi glyph chỉ so với chỗ tính một lần ở đây.
@@ -1550,21 +1652,28 @@ impl Gpu {
                             &mut build.glyph_bytes,
                             &mut build.color_bytes,
                             &mut admit,
-                            build.records_damage,
+                            record_ink,
+                            place,
                         );
                         self.acct.diagnostics.over_budget += queued.over_budget;
-                        build.plan.push(BatchKind::Glyph, queued.glyphs, clip);
+                        let scissor = build.local(clip);
+                        build.plan.push(BatchKind::Glyph, queued.glyphs, scissor);
                         build
                             .plan
-                            .push(BatchKind::ColorGlyph, queued.color_glyphs, clip);
-                        self.record_leaf(build, || {
-                            queued.ink.and_then(|ink| ink.intersect(clip.pixel_box()))
-                        });
+                            .push(BatchKind::ColorGlyph, queued.color_glyphs, scissor);
+                        let ink = queued.ink.and_then(|ink| ink.intersect(clip.pixel_box()));
+                        build.note_ink(ink);
+                        self.record_leaf(build, || ink);
                     } else {
                         self.record_leaf(build, || None);
                     }
                 }
                 Primitive::Viewport(viewport) => {
+                    if build.in_layer {
+                        // WP-LAYER b4 vẽ lớp một tầng: viewport trong nội dung lớp bị bỏ, đếm (3.1; b6 vẽ được).
+                        self.layer_counts.nested_skipped += 1;
+                        continue;
+                    }
                     if !build.allow_viewports {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).
@@ -1592,33 +1701,7 @@ impl Gpu {
                         gpu: new_bytes,
                         instance: blit,
                     };
-                    let here = build.used();
-                    let fits = if build.live() {
-                        let held = self.held_without_scene();
-                        let scene = super::admit::scene_bytes(&self.scene_hold());
-                        let short = |gpu: &Self, held| {
-                            gpu.acct.admission(held, scene, here, demand) != Admission::Fits
-                        };
-                        if short(self, held)
-                            && (self.release_idle_attachments() == 0
-                                || short(self, self.held_without_scene()))
-                        {
-                            // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`; attachment
-                            // rảnh trước nữa (WP-MSAA 3.5).
-                            self.release_idle_viewports();
-                        }
-                        // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
-                        self.admit(Item::Viewport, here, demand)
-                    } else {
-                        // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại), attachment rảnh
-                        // đi trước.
-                        let fits =
-                            |gpu: &Self| gpu.acct.fits(gpu.held_without_scene(), here, demand);
-                        fits(self) || (self.release_idle_attachments() > 0 && fits(self)) || {
-                            self.release_idle_viewports();
-                            fits(self)
-                        }
-                    };
+                    let fits = self.target_room(build, demand);
                     if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.acct.diagnostics.over_budget += 1;
@@ -1689,7 +1772,8 @@ impl Gpu {
                         ],
                         &mut build.blit_bytes,
                     );
-                    build.plan.push(BatchKind::Viewport, 1, clip);
+                    let scissor = build.local(clip);
+                    build.plan.push(BatchKind::Viewport, 1, scissor);
                     self.record_leaf(build, || quad_box(quad, clip.pixel_box()));
                 }
                 Primitive::Clip(group) => match group.shape() {
@@ -1719,17 +1803,38 @@ impl Gpu {
                     }
                 }
                 Primitive::Path(path) => self.add_path(build, path, clip),
-                // WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 dựng lớp theo bảng D-L). Tối thiểu cho `match` đầy đủ, không có
-                // hành vi mới: bỏ qua cả lớp (không vẽ nội dung), lá damage rỗng như chữ không có `TextSystem`, và đếm
-                // ở bộ đếm chỉ test `layers_not_drawn` (b4 thay bằng bộ đếm 3.13). Ngoài crate không dựng được lớp
-                // (`display_list/layer.rs`), nên hành vi quan sát được không đổi.
-                Primitive::Layer(_) => {
-                    #[cfg(test)]
-                    {
-                        self.layers_not_drawn += 1;
-                    }
-                    self.record_leaf(build, || None);
-                }
+                // WP-LAYER b4: lớp theo bảng D-L (`gpu/draw/layer.rs`).
+                Primitive::Layer(layer) => self.add_layer(build, layer, clip),
+            }
+        }
+    }
+
+    /// Có chỗ cho texture của một nút có target (viewport; lớp từ WP-LAYER b4) cùng instance ghép của nó (`demand`) ở
+    /// build `build` không. Thang ADR 0015 QĐ-4: attachment rảnh, rồi texture rảnh của khung trước, rồi `R` (chỉ vừa
+    /// khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture). Không cấp, không pin.
+    fn target_room(&mut self, build: &LayerBuild<'_>, demand: Demand) -> bool {
+        let here = build.used();
+        if build.live() {
+            let held = self.held_without_scene();
+            let scene = super::admit::scene_bytes(&self.scene_hold());
+            let short =
+                |gpu: &Self, held| gpu.acct.admission(held, scene, here, demand) != Admission::Fits;
+            if short(self, held)
+                && (self.release_idle_attachments() == 0 || short(self, self.held_without_scene()))
+            {
+                // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`; attachment
+                // rảnh trước nữa (WP-MSAA 3.5).
+                self.release_idle_viewports();
+            }
+            // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
+            self.admit(Item::Viewport, here, demand)
+        } else {
+            // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại), attachment rảnh
+            // đi trước.
+            let fits = |gpu: &Self| gpu.acct.fits(gpu.held_without_scene(), here, demand);
+            fits(self) || (self.release_idle_attachments() > 0 && fits(self)) || {
+                self.release_idle_viewports();
+                fits(self)
             }
         }
     }
@@ -1789,7 +1894,8 @@ impl Gpu {
         clip: PixelRect,
     ) -> Option<[f32; 4]> {
         let paint = rect.paint.as_deref();
-        if let Some(gradient) = paint.and_then(|p| encode(p, build.scale)) {
+        let place = build.paint_place();
+        if let Some(gradient) = paint.and_then(|p| encode_placed(p, build.scale, place)) {
             return self.add_gradient_rect(build, rect, &gradient, clip);
         }
         // Không có paint, hoặc `Paint::Solid(c)` gán thẳng vào trường: tô màu đặc (`c` thay `fill`).
@@ -1803,10 +1909,13 @@ impl Gpu {
             self.acct.diagnostics.over_budget += 1;
             return None;
         }
-        let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
+        let mut instance = rect_instance_filled(rect, fill, build.scale, build.physical);
+        let quad = [instance[0], instance[1], instance[2], instance[3]];
+        build.place_rect(&mut instance);
         write_floats(&instance, &mut build.rect_bytes);
-        build.plan.push(BatchKind::Rect, 1, clip);
-        Some([instance[0], instance[1], instance[2], instance[3]])
+        let scissor = build.local(clip);
+        build.plan.push(BatchKind::Rect, 1, scissor);
+        Some(quad)
     }
 
     /// Byte paint MỚI mà hình `rect` thật sự cần: phần của hình trong nhu cầu chung với bóng. 0 nếu không
@@ -1815,7 +1924,12 @@ impl Gpu {
     /// kiện mà [`Gpu::add_gradient_rect`] xét sau đó, trên cùng trạng thái vì vẽ bóng không đổi trạng thái
     /// paint). Hình lùi về `fill` chỉ cần quad.
     fn new_paint_bytes(&self, build: &LayerBuild<'_>, rect: &RectPrimitive) -> u64 {
-        let Some(paint) = rect.paint.as_deref().and_then(|p| encode(p, build.scale)) else {
+        let place = build.paint_place();
+        let Some(paint) = rect
+            .paint
+            .as_deref()
+            .and_then(|p| encode_placed(p, build.scale, place))
+        else {
             return 0;
         };
         if build.paint.find(&paint).is_some() {
@@ -1904,6 +2018,22 @@ impl Gpu {
         if let (Some((g, quad)), Some(_)) = (inner, shape) {
             self.push_shadow(build, &g, quad, clip);
         }
+        // Mực của lớp (3.6): cùng quy tắc với lượt biên (`layer_bounds::rect_bounds`) cho phần thật sự vẽ.
+        if build.tracks_ink {
+            let shape_ink = shape.and_then(|q| {
+                let q = if rect.inner_shadow.is_some() {
+                    rect_raster_quad(q)
+                } else {
+                    q
+                };
+                layer::leaf_ink(q, clip)
+            });
+            let outer_ink = bounds
+                .outer
+                .filter(|_| outer_drawn)
+                .and_then(|q| layer::leaf_ink(q, clip));
+            build.note_ink(union_opt(shape_ink, outer_ink));
+        }
         self.record_leaf(build, || {
             let clip_box = clip.pixel_box();
             match (shape, outer_drawn) {
@@ -1923,9 +2053,24 @@ impl Gpu {
         quad: [f32; 4],
         clip: PixelRect,
     ) {
-        let instance = shadow_instance(geometry, quad, build.physical);
+        let mut instance = shadow_instance(geometry, quad, build.physical);
+        // Gốc của target (3.6): trừ ở hình `S`, hình bóng/lỗ (lỗ rỗng có cạnh 0, shader xét cạnh, nên dời vô hại) và
+        // quad; hệ số lùi (3.10) nhân cả bốn kênh của màu premultiplied.
+        if build.origin != (0, 0) {
+            let (gx, gy) = (build.origin.0 as f32, build.origin.1 as f32);
+            for (x, y) in [(0, 1), (4, 5), (16, 17), (18, 19)] {
+                instance[x] -= gx;
+                instance[y] -= gy;
+            }
+        }
+        if build.alpha != 1.0 {
+            for channel in &mut instance[8..12] {
+                *channel *= build.alpha;
+            }
+        }
         write_floats(&instance, &mut build.shadow_bytes);
-        build.plan.push(BatchKind::Shadow, 1, clip);
+        let scissor = build.local(clip);
+        build.plan.push(BatchKind::Shadow, 1, scissor);
         self.work.shadows = self.work.shadows.saturating_add(1);
     }
 
@@ -1966,12 +2111,15 @@ impl Gpu {
             self.acct.diagnostics.over_budget += 1;
             return None;
         }
-        let solid = rect_instance(rect, build.scale, build.physical);
+        let mut solid = rect_instance(rect, build.scale, build.physical);
+        let quad = [solid[0], solid[1], solid[2], solid[3]];
+        build.place_rect(&mut solid);
+        let scissor = build.local(clip);
         if let Some(reason) = fallback {
             self.acct.diagnostics.effects_skipped += 1;
             self.paint.record_fallback(reason);
             write_floats(&solid, &mut build.rect_bytes);
-            build.plan.push(BatchKind::Rect, 1, clip);
+            build.plan.push(BatchKind::Rect, 1, scissor);
         } else {
             let header = match existing {
                 Some(header) => header,
@@ -1982,9 +2130,9 @@ impl Gpu {
             };
             let words = paint_instance(&solid, header, paint, rect.border.is_some());
             write_words(&words, &mut build.paint_rect_bytes);
-            build.plan.push(BatchKind::PaintRect, 1, clip);
+            build.plan.push(BatchKind::PaintRect, 1, scissor);
         }
-        Some([solid[0], solid[1], solid[2], solid[3]])
+        Some(quad)
     }
 
     /// Một path của lớp (WP-PATH 3.8, 3.12, 3.15), theo thứ tự: dịch hợp lệ và cull (`PathCache::screen`); thứ tự quyết
@@ -2005,6 +2153,7 @@ impl Gpu {
         let mut cache = std::mem::replace(&mut self.path.cache, PathCache::new());
         let quad = self.place_path(build, path, &request, &mut cache, clip);
         self.path.cache = cache;
+        build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
         self.record_leaf(build, || quad.and_then(|q| quad_box(q, clip.pixel_box())));
     }
 
@@ -2048,7 +2197,7 @@ impl Gpu {
         // 3. Gradient: dữ liệu cần thêm vào lớp, hay lý do chắc chắn lùi (không phụ thuộc ngân sách instance).
         let gradient = match path.paint.as_deref() {
             None | Some(Paint::Solid(_)) => None,
-            Some(paint) => encode_translated(paint, build.scale, path.offset),
+            Some(paint) => encode_translated(paint, build.scale, path.offset, build.paint_place()),
         };
         let existing = gradient.as_ref().and_then(|g| build.paint.find(g));
         let (new_bytes, new_stops) = match (&gradient, existing) {
@@ -2097,7 +2246,13 @@ impl Gpu {
             _ => path.color,
         };
         let [r, g, b, a] = linear_rgba(color);
-        let premultiplied = [r * a, g * a, b * a, a];
+        let mut premultiplied = [r * a, g * a, b * a, a];
+        // Hệ số lùi (3.10): nhân cả bốn kênh premultiplied. 1: không tính gì.
+        if build.alpha != 1.0 {
+            for channel in &mut premultiplied {
+                *channel *= build.alpha;
+            }
+        }
         let record = match (&gradient, fallback) {
             (Some(encoded), None) => {
                 let header = match existing {
@@ -2119,16 +2274,26 @@ impl Gpu {
             (None, _) => build.paint.push_record(premultiplied, None),
         };
         let offset = offset_pixels(path.offset, build.scale);
+        // Gốc của target (3.6): đỉnh ghi ở toạ độ target; quad trả về (damage, mực) vẫn ở toạ độ khung.
+        let placed = if build.origin == (0, 0) {
+            offset
+        } else {
+            [
+                offset[0] - build.origin.0 as f64,
+                offset[1] - build.origin.1 as f64,
+            ]
+        };
         write_mesh(
             mesh,
-            offset,
+            placed,
             build.physical,
             record,
             base as u32,
             &mut build.path_vertices,
             &mut build.path_indices,
         );
-        build.plan.push(BatchKind::Path, indices as u32, clip);
+        let scissor = build.local(clip);
+        build.plan.push(BatchKind::Path, indices as u32, scissor);
         let [x0, y0, x1, y1] = cached.bounds();
         Some([
             (f64::from(x0) + offset[0]) as f32,

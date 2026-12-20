@@ -141,6 +141,31 @@ pub(super) fn glyph_quad(
     ]
 }
 
+/// Chỗ đặt glyph trong target đang dựng (WP-LAYER 3.6, 3.10): gốc pixel nguyên `origin` của target trong toạ độ khung
+/// (target lớp; `(0, 0)` ở gốc và viewport) và hệ số `alpha` nhân vào alpha của màu glyph (lớp lùi; 1 ở nơi khác).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GlyphPlace {
+    pub(crate) origin: (i32, i32),
+    pub(crate) alpha: f32,
+}
+
+impl GlyphPlace {
+    /// Quad (toạ độ khung) dời về toạ độ target và màu (Linear, alpha thẳng) nhân hệ số. Gốc 0 và hệ số 1 không tính
+    /// gì. Gốc là số nguyên `<= 2^13` và quad glyph nguyên pixel, nên phép trừ chính xác.
+    fn apply(self, quad: [f32; 4], color: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+        let mut quad = quad;
+        let mut color = color;
+        if self.origin != (0, 0) {
+            quad[0] -= self.origin.0 as f32;
+            quad[1] -= self.origin.1 as f32;
+        }
+        if self.alpha != 1.0 {
+            color[3] *= self.alpha;
+        }
+        (quad, color)
+    }
+}
+
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
 const MAX_CACHE_ENTRIES: usize = 4096;
 
@@ -332,8 +357,9 @@ impl TextRenderer {
     /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `admit`: phép nhận chỗ của lớp
     /// (`gpu/admit.rs`) mở lúc primitive bắt đầu: mỗi glyph và atlas màu (nếu cần tạo) xin chỗ ở đó, nên
     /// `R` bị thả TRƯỚC khi tạo atlas hay bỏ glyph mà thả giúp được. Chữ dài hơn chỗ tối đa (không tính
-    /// `R`) bị cắt TRƯỚC khi dàn/cấp phát, không phải sau. `record_ink`: có tính biên glyph cho damage
-    /// không (chỉ khi bộ vẽ đang ghi damage).
+    /// `R`) bị cắt TRƯỚC khi dàn/cấp phát, không phải sau. `record_ink`: có tính biên glyph không (khi bộ vẽ đang ghi
+    /// damage, hay đang dựng nội dung một lớp, WP-LAYER 3.6). `place`: gốc và hệ số alpha của target (biên glyph vẫn
+    /// tính ở toạ độ khung, trước khi trừ gốc).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_text<S: SceneHolder>(
         &mut self,
@@ -347,6 +373,7 @@ impl TextRenderer {
         color_out: &mut Vec<u8>,
         admit: &mut Admit<'_, S>,
         record_ink: bool,
+        place: GlyphPlace,
     ) -> Queued {
         let none = Queued {
             glyphs: 0,
@@ -430,6 +457,7 @@ impl TextRenderer {
             if record_ink {
                 add_glyph_ink(&mut ink, dst);
             }
+            let (dst, color) = place.apply(dst, color);
             let quad: [f32; FLOATS_PER_QUAD] = [
                 dst[0],
                 dst[1],

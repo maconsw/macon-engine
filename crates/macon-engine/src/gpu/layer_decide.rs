@@ -14,7 +14,8 @@
 //! mục rảnh, bỏ `R`), nên người gọi chỉ kiểm khi cần: gọi `decide` với giá trị `true`, kiểm hộp của `Build { v: Some }`
 //! (giai đoạn A) hoặc của `Acquire` (B, C), và gọi lại với `false` nếu kiểm thất bại (bước khi đó là `Fallback`).
 //!
-//! b3: chưa có bộ vẽ gọi (b4 nối vào `add_list`); chỉ test dùng.
+//! Bộ vẽ gọi `decide` ở `gpu/draw/layer.rs` (b4). Các cột của bảng chỉ test đọc (số lần dựng, cỡ target, giai đoạn)
+//! không có người đọc ngoài test.
 
 #![cfg_attr(not(test), allow(dead_code))]
 

@@ -150,10 +150,9 @@ pub(crate) struct Gpu {
     /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
     #[cfg(test)]
     pub(crate) attachment_fault: Option<usize>,
-    /// Số lớp (`Primitive::Layer`) bộ vẽ gặp và bỏ qua vì chưa vẽ được lớp (chỉ test, WP-LAYER b2; b4 thay bằng bộ
-    /// đếm 3.13). Cộng dồn qua mọi khung.
-    #[cfg(test)]
-    pub(crate) layers_not_drawn: u64,
+    /// Bộ đếm lớp của lần vẽ gần nhất (WP-LAYER 3.13; đặt lại ở đầu mỗi lần vẽ, như `FrameWork::shadows`) và số lớp
+    /// lùi vì ngân sách cộng dồn (góp vào [`Gpu::drop_mark`], 3.14).
+    pub(crate) layer_counts: super::draw::LayerCounters,
 }
 
 impl Gpu {
@@ -241,8 +240,7 @@ impl Gpu {
             layer_flag_copies: 0,
             #[cfg(test)]
             attachment_fault: None,
-            #[cfg(test)]
-            layers_not_drawn: 0,
+            layer_counts: super::draw::LayerCounters::default(),
         })
     }
 
@@ -900,7 +898,8 @@ impl Gpu {
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
     /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
     /// màu lùi vì ngân sách hay vì trần stop của khung, hoặc path bị hoãn (hết công của khung) hay bị bỏ vì chỗ của lớp
-    /// (buffer paint, `max_buffer_size`) (khung coi như thiếu: damage toàn khung, `R` Cũ).
+    /// (buffer paint, `max_buffer_size`), hoặc lớp lùi vì ngân sách (WP-LAYER 3.14; lùi vì `TooLarge` không tính) (khung
+    /// coi như thiếu: damage toàn khung, `R` Cũ).
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
@@ -918,6 +917,7 @@ impl Gpu {
             .saturating_add(self.shadow.budget_fallbacks())
             .saturating_add(d.paths_deferred)
             .saturating_add(self.path.room_drops)
+            .saturating_add(self.layer_counts.budget_fallbacks)
     }
 
     /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None`: không giới hạn.

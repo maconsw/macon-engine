@@ -1,0 +1,789 @@
+//! Vẽ lớp `Primitive::Layer` MỘT TẦNG (WP-LAYER b4, `changes/WP-LAYER.md` 3.4–3.10, 3.13): lượt biên
+//! (`gpu/layer_bounds.rs`), quyết định theo bảng D-L (`gpu/layer_decide.rs`, nguồn duy nhất), dựng nội dung vào target
+//! lớp với gốc toạ độ `g`, ghép không hình (blit, tint `(1, 1, 1, o)`) lên cha, làm phẳng, cull và phương án lùi
+//! (`alpha_scale`).
+//!
+//! # Trình tự cho một lớp (3.6)
+//! Giai đoạn A (trước dựng): `decide` trả cull (L1–L3), làm phẳng (L4) hoặc dựng. Lớp cần target (`G` của D-L) có
+//! `V ≠ ∅` thì kiểm ngân sách trước (`pre_ok`, (i), không `acquire`); thiếu ⇒ lùi trước dựng (L5). Dựng nội dung vào một
+//! build mới có gốc `g` = góc trên-trái của hộp dựng `W` (`V`, hoặc `SKD` khi `V = ∅`), cỡ `W`. Giai đoạn B (sau dựng,
+//! mực `I`): cull (L6, bỏ byte), `acquire` cỡ `V` (L7) sau lần kiểm cuối (`fin_ok`, (iii)), hoặc dựng lại một lần với
+//! `W = V'` (L9/L10, (iv)); lần kiểm cuối thiếu ⇒ lùi sau dựng (L8, L10): lá phát lại vào cha.
+//!
+//! # Toạ độ (3.6, 3.7)
+//! Mọi quyết định, clip, mực và damage ở toạ độ khung; build của lớp chỉ đổi toạ độ lúc ghi instance (trừ `g`) và lúc
+//! đặt scissor (dời theo `g`, kẹp vào target). Ghép: quad = target cuối `T_L` trừ gốc của cha, uv phủ cả texture, tint
+//! `(1, 1, 1, o · a)` với `a` là hệ số của build cha, scissor = clip hiện hành của cha. Lượt ghép dùng
+//! `BatchKind::Viewport` (một lượt mỗi texture, cùng pipeline blit), nên texture ghép đi theo thứ tự nút của cây hậu tố
+//! (`gpu/plan.rs`) như viewport.
+//!
+//! # Lùi (3.10)
+//! Nội dung vẽ thẳng vào build cha với `alpha_scale` nhân thêm `o` (hệ số chỉ trong phạm vi nội dung lớp, rồi trả lại).
+//! `effects_skipped` +1 mỗi lớp lùi, không `over_budget`, offscreen vẫn `Ok`. Lùi vì ngân sách (không phải `TooLarge`)
+//! góp `drop_mark` (3.14). Lần phát lại (dựng lại, lùi sau dựng) không cộng lại bộ đếm của lá: bộ đếm chẩn đoán, chữ,
+//! `primitives`, `shadows`, lớp bị bỏ và số stop của khung về giá trị trước lần phát lại ([`CounterMark`]); riêng
+//! `layout_cache_hits` (bộ đếm của `TextSystem`) vẫn đếm lần tra bộ nhớ đệm của lần phát lại.
+//!
+//! # Hạn chế của b4 (3.1)
+//! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
+//! trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lớp có hình cần target ghép
+//! không mặt nạ (nội dung đã cắt theo hộp hình `S`); mặt nạ SDF ở b5. Phép kiểm ngân sách dùng `Item::Viewport` của
+//! phép nhận chỗ (b7 thêm `Item::Layer` và thả target lớp rảnh riêng); `B_eff` (bước 0) là vô hạn tới b10.
+
+use crate::damage::{PixelBox, union_opt};
+use crate::display_list::layer::LayerPrimitive;
+use crate::geometry::Color;
+use crate::gpu::batch::BatchKind;
+use crate::gpu::clip::PixelRect;
+use crate::gpu::context::Gpu;
+use crate::gpu::instance::write_floats;
+use crate::gpu::layer_bounds::{content_bounds, layer_shape_box, quad_pixels};
+use crate::gpu::layer_decide::{
+    ContentBounds, Ink, LayerFacts, OpacityClass, Row, Step, contains, decide,
+};
+use crate::gpu::plan::NodeKind;
+use crate::gpu::targets::book::{TargetDesc, TargetKind};
+use crate::resource::{BYTES_PER_QUAD, Demand, Diagnostics};
+
+use super::{BuiltLayer, ChildLayer, LayerBuild};
+
+/// Nền xoá của target lớp: trong suốt (3.5).
+const CLEAR: Color = Color {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 0.0,
+};
+
+/// Lần kiểm ngân sách của lớp (3.6): (i) trước dựng, (iii) target cuối `V`, (iv) target cuối `V'` sau dựng lại.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    Pre,
+    Final,
+    Rebuilt,
+}
+
+/// Nguyên nhân một lần kiểm kết luận thiếu (3.8): `B_eff` (bước 0; vô hạn tới b10), `Demand` (bước 1–5), `TooLarge`
+/// (bước T, hoặc `acquire` trả `TooLarge`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Denial {
+    // Bước 0 chỉ có từ b10 (`B_eff` vô hạn tới đó): chưa nơi nào dựng, giữ chỗ cho chỉ số của `layer_denials`.
+    #[allow(dead_code)]
+    EffectBudget,
+    Demand,
+    TooLarge,
+}
+
+/// Bộ đếm lớp của MỘT lần vẽ (WP-LAYER 3.13; đặt lại ở đầu mỗi lần vẽ, như `FrameWork::shadows`), trừ
+/// `budget_fallbacks` cộng dồn. Ba bộ đếm đầu ra `FrameStats` (`layers`, `layers_flattened`, `layers_culled`); phần còn
+/// lại `pub(crate)` cho test (Q-L5). Bất biến đếm (I-L9): `layers + flattened + culled + fallbacks` = số lớp được gặp
+/// trong phần vẽ (không gồm lớp bị bỏ vì lồng, `nested_skipped`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct LayerCounters {
+    /// Lớp ghép qua target (D-L L7, L9).
+    pub(crate) layers: u32,
+    /// Lớp làm phẳng (L4).
+    pub(crate) flattened: u32,
+    /// Lớp bị bỏ không vẽ gì (L1, L2, L3, L6).
+    pub(crate) culled: u32,
+    /// Lớp lùi (L5, L8, L10).
+    pub(crate) fallbacks: u32,
+    /// Lần dựng lại (3.6 (iv)).
+    pub(crate) rebuilds: u32,
+    /// Lần dựng lại mà mực vẫn tràn `V'` (3.6 (vi); không xảy ra với cài đặt đúng).
+    pub(crate) overflow_after_rebuild: u32,
+    /// Viewport hay lớp bị bỏ vì lồng (b4 vẽ một tầng, 3.1).
+    pub(crate) nested_skipped: u32,
+    /// Lần kiểm kết luận thiếu: chỉ số `[lần kiểm][nguyên nhân]` theo thứ tự khai báo của [`Check`] và [`Denial`].
+    pub(crate) denials: [[u32; 3]; 3],
+    /// Target lớp lấy lại từ ô rảnh của pool (không tạo mới, 3.8).
+    pub(crate) reused: u32,
+    /// Lớp lùi vì ngân sách (không gồm `TooLarge`), cộng dồn qua mọi lần vẽ: góp `Gpu::drop_mark` (3.14).
+    pub(crate) budget_fallbacks: u64,
+}
+
+impl LayerCounters {
+    /// Đầu một lần vẽ: mọi bộ đếm của lần vẽ về 0, giữ phần cộng dồn.
+    pub(crate) fn begin_draw(&mut self) {
+        *self = Self {
+            budget_fallbacks: self.budget_fallbacks,
+            ..Self::default()
+        };
+    }
+
+    /// Số lần kiểm thiếu ở lần kiểm `check` vì `cause`.
+    #[cfg(test)]
+    pub(crate) fn denied(&self, check: Check, cause: Denial) -> u32 {
+        self.denials[check as usize][cause as usize]
+    }
+}
+
+/// Mực một lá (pixel nguyên, toạ độ khung) của quad `[x, y, rộng, cao]` đã vẽ, cắt theo clip của lá: cùng quy tắc
+/// `[floor(x), ceil(x + w))` của lượt biên (`gpu/layer_bounds.rs`), để lá đã chứng minh không bao giờ vượt `E_p`.
+pub(super) fn leaf_ink(quad: [f32; 4], clip: PixelRect) -> Option<PixelBox> {
+    quad_pixels(quad).and_then(|b| b.intersect(clip.pixel_box()))
+}
+
+/// Bộ đếm trước một lần phát lại (3.6 (iv), (v)): lần phát lại ghi lại lá đã đếm ở lần dựng đầu, nên các bộ đếm này
+/// về giá trị trước nó.
+struct CounterMark {
+    diagnostics: Diagnostics,
+    text: (u64, u64, u64),
+    primitives: u64,
+    shadows: u32,
+    nested: u32,
+    frame_stops: u64,
+}
+
+/// Một lần dựng nội dung lớp: phần đã dựng và mực của nó.
+struct Content {
+    built: BuiltLayer,
+    ink: Option<PixelBox>,
+}
+
+impl Gpu {
+    /// Một lớp gặp trong `build` với clip tổ tiên `clip` (toạ độ khung), theo bảng D-L; ghi đúng MỘT lá damage với
+    /// biên kết quả `Out(L)` (3.14, I-L5): `None` khi cull, target cuối khi có target, mực đã phát khi làm phẳng hay
+    /// lùi.
+    pub(super) fn add_layer(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        clip: PixelRect,
+    ) {
+        // b4 vẽ lớp một tầng (3.1): chỉ ở lớp chính, không trong nội dung lớp hay viewport.
+        if build.in_layer || !build.allow_viewports {
+            self.layer_counts.nested_skipped += 1;
+            self.record_leaf(build, || None);
+            return;
+        }
+        let scale = build.scale;
+        let k = clip.pixel_box();
+        let opacity = OpacityClass::of(layer.opacity());
+        let shape = layer_shape_box(layer.shape(), scale);
+        // L1 không duyệt nội dung (3.14).
+        #[allow(unused_mut)]
+        let mut bounds = if opacity == OpacityClass::Zero {
+            ContentBounds::default()
+        } else {
+            content_bounds(layer.content(), scale, k, build.text_system.as_deref_mut())
+        };
+        #[cfg(test)]
+        hooks::adjust_bounds(&mut bounds, layer);
+        let mut facts = LayerFacts {
+            bounds,
+            ink: Ink::NotBuilt,
+            opacity,
+            shape,
+            clip: Some(k),
+            target: PixelBox::full(build.physical),
+            pre_ok: true,
+            fin_ok: true,
+            rebuilt: None,
+        };
+        // Clip của nội dung lớp: clip tổ tiên ∩ hộp hình (scissor khi làm phẳng hay lùi, 3.4).
+        let inner = shape.pixel_box().and_then(|s| k.intersect(s));
+        let mut log = LayerLog::new(layer, facts.geometry().v);
+        let out = match decide(&facts) {
+            Step::Cull => {
+                self.layer_counts.culled += 1;
+                let g = facts.geometry();
+                log.row = if opacity == OpacityClass::Zero {
+                    Row::L1
+                } else if g.skd.is_none() {
+                    Row::L2
+                } else {
+                    Row::L3
+                };
+                None
+            }
+            Step::Flatten => {
+                self.layer_counts.flattened += 1;
+                log.row = Row::L4;
+                self.layer_into_parent(build, layer, inner, 1.0, false)
+            }
+            Step::Build { v } => {
+                self.layer_target(build, layer, &mut facts, inner, v, clip, &mut log)
+            }
+            other => {
+                debug_assert!(false, "giai đoạn A của D-L trả {other:?}");
+                None
+            }
+        };
+        log.out = out;
+        log.finish();
+        self.record_leaf(build, || out);
+    }
+
+    /// Lớp cần target (`G` của D-L) từ bước `Build { v }` của giai đoạn A: kiểm trước, dựng, quyết giai đoạn B (và C
+    /// sau dựng lại). Trả `Out(L)`.
+    #[allow(clippy::too_many_arguments)]
+    fn layer_target(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        facts: &mut LayerFacts,
+        inner: Option<PixelBox>,
+        v: Option<PixelBox>,
+        clip: PixelRect,
+        log: &mut LayerLog,
+    ) -> Option<PixelBox> {
+        // (i) Kiểm trước khi `V ≠ ∅`: không `acquire`, không pin.
+        if let Some(v) = v
+            && let Err(cause) = self.layer_room(build, layer, v, Check::Pre)
+        {
+            facts.pre_ok = false;
+            debug_assert_eq!(decide(facts), Step::Fallback, "L5");
+            log.row = Row::L5;
+            log.denial = Some((Check::Pre, cause));
+            return self.layer_fallback(build, layer, inner, Check::Pre, cause, false);
+        }
+        let skd = facts.geometry().skd;
+        // `W = V`, hoặc `SKD` khi `V = ∅` (chỉ khi có chữ; `G` bảo đảm `SKD ≠ ∅`).
+        let Some(w) = v.or(skd) else {
+            debug_assert!(false, "lớp cần target có SKD rỗng");
+            return None;
+        };
+        let first = self.layer_content(build, layer, inner, w, false, log);
+        facts.ink = Ink::Built(first.ink);
+        match decide(facts) {
+            Step::Cull => {
+                // L6: mực thật rỗng, bỏ byte đã dựng.
+                self.layer_counts.culled += 1;
+                log.row = Row::L6;
+                None
+            }
+            Step::Acquire { rect } => {
+                log.row = Row::L7;
+                self.layer_finish(
+                    build,
+                    layer,
+                    facts,
+                    first,
+                    rect,
+                    inner,
+                    clip,
+                    Check::Final,
+                    log,
+                )
+            }
+            Step::Rebuild { v2 } => {
+                // (iv) Tràn: dựng lại MỘT lần với `W = V'`, ở chế độ phát lại.
+                self.layer_counts.rebuilds += 1;
+                drop(first);
+                let second = self.layer_content(build, layer, inner, v2, true, log);
+                let ink = second.ink.and_then(|i| skd.and_then(|s| i.intersect(s)));
+                if !contains(Some(v2), ink) {
+                    // (vi): không xảy ra với cài đặt đúng; scissor (= target) cắt phần tràn.
+                    self.layer_counts.overflow_after_rebuild += 1;
+                }
+                facts.rebuilt = Some(v2);
+                match decide(facts) {
+                    Step::Acquire { rect } => {
+                        log.row = Row::L9;
+                        self.layer_finish(
+                            build,
+                            layer,
+                            facts,
+                            second,
+                            rect,
+                            inner,
+                            clip,
+                            Check::Rebuilt,
+                            log,
+                        )
+                    }
+                    other => {
+                        debug_assert!(false, "giai đoạn C của D-L trả {other:?}");
+                        None
+                    }
+                }
+            }
+            other => {
+                debug_assert!(false, "giai đoạn B của D-L trả {other:?}");
+                None
+            }
+        }
+    }
+
+    /// Dựng nội dung lớp vào một build mới có gốc và cỡ của hộp dựng `w` (3.6). Trong lúc dựng, build cha giữ instance
+    /// đã dựng và chỗ cho instance ghép (như nhánh viewport). `replay`: lần phát lại, bộ đếm của lá không cộng lại.
+    fn layer_content(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        inner: Option<PixelBox>,
+        w: PixelBox,
+        replay: bool,
+        log: &mut LayerLog,
+    ) -> Content {
+        log.builds.push(w);
+        let size = (
+            u32::try_from(w.x1 - w.x0).unwrap_or(u32::MAX),
+            u32::try_from(w.y1 - w.y0).unwrap_or(u32::MAX),
+        );
+        let reserved = build.used() + BYTES_PER_QUAD as u64;
+        let mark = replay.then(|| self.counter_mark());
+        self.acct.pending_instance += reserved;
+        let mut content = LayerBuild::new(
+            build.text_system.as_deref_mut(),
+            build.scale,
+            size,
+            false,
+            false,
+            build.scene_live,
+        );
+        content.origin = (w.x0, w.y0);
+        content.tracks_ink = true;
+        content.in_layer = true;
+        content.layer_target = true;
+        if let Some(inner) = inner {
+            self.add_list(
+                &mut content,
+                layer.content(),
+                PixelRect::from_box(Some(inner)),
+            );
+        }
+        let ink = content.ink;
+        let (built, children) = content.finish();
+        debug_assert!(children.is_empty(), "b4: không nút con trong nội dung lớp");
+        self.acct.pending_instance -= reserved;
+        if let Some(mark) = mark {
+            self.restore_counters(mark);
+        }
+        Content { built, ink }
+    }
+
+    /// Lần kiểm cuối ((iii) cỡ `V`, (iv) cỡ `V'`) rồi `acquire` và ghép (L7, L9); thiếu ⇒ lùi sau dựng (L8, L10).
+    #[allow(clippy::too_many_arguments)]
+    fn layer_finish(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        facts: &mut LayerFacts,
+        content: Content,
+        rect: PixelBox,
+        inner: Option<PixelBox>,
+        clip: PixelRect,
+        check: Check,
+        log: &mut LayerLog,
+    ) -> Option<PixelBox> {
+        let size = (
+            u32::try_from(rect.x1 - rect.x0).unwrap_or(u32::MAX),
+            u32::try_from(rect.y1 - rect.y0).unwrap_or(u32::MAX),
+        );
+        // Byte instance của nội dung sống tới khi khung submit (3.5, như viewport); `draw_frame` trừ lại.
+        let used = content.built.used();
+        self.acct.pending_instance += used;
+        let slot = self.layer_room(build, layer, rect, check).and_then(|()| {
+            let desc = TargetDesc::viewport(size, self.targets.output());
+            let created = self.targets.created();
+            let slot = self
+                .targets
+                .acquire(
+                    &self.core.device,
+                    desc,
+                    TargetKind::Layer,
+                    &mut self.frame_pins,
+                )
+                .map_err(|_| Denial::TooLarge)?;
+            if self.targets.created() == created {
+                self.layer_counts.reused += 1;
+            }
+            Ok(slot)
+        });
+        let slot = match slot {
+            Ok(slot) => slot,
+            Err(cause) => {
+                self.acct.pending_instance -= used;
+                facts.fin_ok = false;
+                debug_assert_eq!(decide(facts), Step::Fallback, "L8/L10");
+                log.row = if check == Check::Rebuilt {
+                    Row::L10
+                } else {
+                    Row::L8
+                };
+                log.denial = Some((check, cause));
+                drop(content);
+                return self.layer_fallback(build, layer, inner, check, cause, true);
+            }
+        };
+        self.layer_counts.layers += 1;
+        build.children.push(ChildLayer {
+            built: content.built,
+            slot,
+            size,
+            clear: CLEAR,
+            kind: NodeKind::Layer,
+            children: 0,
+        });
+        // Ghép (3.7): quad = `T_L` trừ gốc của cha, uv cả texture, tint `(1, 1, 1, o · a)`.
+        let quad = [
+            (rect.x0 - build.origin.0) as f32,
+            (rect.y0 - build.origin.1) as f32,
+            size.0 as f32,
+            size.1 as f32,
+        ];
+        let tint = layer.opacity() * build.alpha;
+        write_floats(
+            &[
+                quad[0],
+                quad[1],
+                quad[2],
+                quad[3],
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                tint,
+                build.physical.0 as f32,
+                build.physical.1 as f32,
+                0.0,
+                0.0,
+            ],
+            &mut build.blit_bytes,
+        );
+        let scissor = build.local(clip);
+        build.plan.push(BatchKind::Viewport, 1, scissor);
+        build.note_ink(rect.intersect(clip.pixel_box()));
+        log.target = Some(rect);
+        log.quad = Some(quad);
+        Some(rect)
+    }
+
+    /// Phương án lùi (3.10, D-L L5, L8, L10): nội dung vẽ thẳng vào build cha với hệ số nhân thêm `o`, đếm. `replay`:
+    /// lùi sau dựng (lá phát lại).
+    fn layer_fallback(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        inner: Option<PixelBox>,
+        check: Check,
+        cause: Denial,
+        replay: bool,
+    ) -> Option<PixelBox> {
+        let out = self.layer_into_parent(build, layer, inner, layer.opacity(), replay);
+        let counts = &mut self.layer_counts;
+        counts.fallbacks += 1;
+        counts.denials[check as usize][cause as usize] += 1;
+        if cause != Denial::TooLarge {
+            counts.budget_fallbacks += 1;
+        }
+        self.acct.diagnostics.effects_skipped += 1;
+        out
+    }
+
+    /// Nội dung lớp vẽ thẳng vào `build` (làm phẳng: `factor = 1`; lùi: `factor = o`), cắt theo `inner` = `K ∩ S`, không
+    /// ghi damage từng lá; trả mực đã phát (`Out(L)` = `ink ∩ S ∩ K`, mực đã cắt theo clip của lá nằm trong `inner`).
+    fn layer_into_parent(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        inner: Option<PixelBox>,
+        factor: f32,
+        replay: bool,
+    ) -> Option<PixelBox> {
+        let inner = inner?;
+        let saved = (
+            build.records_damage,
+            build.in_layer,
+            build.alpha,
+            build.tracks_ink,
+            build.ink,
+        );
+        build.records_damage = false;
+        build.in_layer = true;
+        build.alpha *= factor;
+        build.tracks_ink = true;
+        build.ink = None;
+        let mark = replay.then(|| self.counter_mark());
+        self.add_list(build, layer.content(), PixelRect::from_box(Some(inner)));
+        if let Some(mark) = mark {
+            self.restore_counters(mark);
+        }
+        let ink = build.ink;
+        let (records_damage, in_layer, alpha, tracks_ink, outer_ink) = saved;
+        build.records_damage = records_damage;
+        build.in_layer = in_layer;
+        build.alpha = alpha;
+        build.tracks_ink = tracks_ink;
+        build.ink = if tracks_ink {
+            union_opt(outer_ink, ink)
+        } else {
+            outer_ink
+        };
+        ink
+    }
+
+    /// Hàm `kiểm(c)` của 3.8 cho target lớp cỡ `rect` ở lần kiểm `check`: bước T (`TooLarge`), bước 0 (`B_eff`, vô
+    /// hạn tới b10), rồi phép nhận chỗ của target như viewport (`Gpu::target_room`: thả attachment rảnh, ô rảnh của
+    /// pool, rồi `R`). Không `acquire`, không pin. Móc test `DENY` thay kết quả mà không chạy thang.
+    fn layer_room(
+        &mut self,
+        build: &LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        rect: PixelBox,
+        check: Check,
+    ) -> Result<(), Denial> {
+        #[cfg(test)]
+        if let Some(cause) = hooks::denied(check, layer) {
+            return Err(cause);
+        }
+        let _ = (layer, check);
+        let max = self.core.device.limits().max_texture_dimension_2d;
+        let size = (
+            u32::try_from(rect.x1 - rect.x0).unwrap_or(u32::MAX),
+            u32::try_from(rect.y1 - rect.y0).unwrap_or(u32::MAX),
+        );
+        if size.0 > max || size.1 > max {
+            return Err(Denial::TooLarge);
+        }
+        let desc = TargetDesc::viewport(size, self.targets.output());
+        let demand = Demand {
+            gpu: desc.bytes(),
+            instance: BYTES_PER_QUAD as u64,
+        };
+        if self.target_room(build, demand) {
+            Ok(())
+        } else {
+            Err(Denial::Demand)
+        }
+    }
+
+    /// Bộ đếm trước một lần phát lại.
+    fn counter_mark(&self) -> CounterMark {
+        CounterMark {
+            diagnostics: self.acct.diagnostics,
+            text: (
+                self.text.glyphs_dropped(),
+                self.text.glyphs_unsupported(),
+                self.text.texts_skipped(),
+            ),
+            primitives: self.work.primitives,
+            shadows: self.work.shadows,
+            nested: self.layer_counts.nested_skipped,
+            frame_stops: self.paint.frame_stops,
+        }
+    }
+
+    /// Trả bộ đếm về `mark` sau một lần phát lại.
+    fn restore_counters(&mut self, mark: CounterMark) {
+        self.acct.diagnostics = mark.diagnostics;
+        let (dropped, unsupported, skipped) = mark.text;
+        self.text.set_counters(dropped, unsupported, skipped);
+        self.work.primitives = mark.primitives;
+        self.work.shadows = mark.shadows;
+        self.layer_counts.nested_skipped = mark.nested;
+        self.paint.frame_stops = mark.frame_stops;
+    }
+}
+
+/// Bản ghi một lớp của lần vẽ (móc test, 3.6 "bản ghi lớp"); bản không test là kiểu rỗng.
+#[cfg(not(test))]
+struct LayerLog {
+    row: Row,
+    denial: Option<(Check, Denial)>,
+    builds: NoBuilds,
+    target: Option<PixelBox>,
+    quad: Option<[f32; 4]>,
+    out: Option<PixelBox>,
+}
+
+/// Danh sách hộp dựng rỗng của bản không test (không cấp phát).
+#[cfg(not(test))]
+struct NoBuilds;
+
+#[cfg(not(test))]
+impl NoBuilds {
+    fn push(&mut self, _: PixelBox) {}
+}
+
+#[cfg(not(test))]
+impl LayerLog {
+    fn new(_: &LayerPrimitive, _: Option<PixelBox>) -> Self {
+        Self {
+            row: Row::L1,
+            denial: None,
+            builds: NoBuilds,
+            target: None,
+            quad: None,
+            out: None,
+        }
+    }
+
+    fn finish(self) {
+        let _ = (self.row, self.denial, self.target, self.quad, self.out);
+    }
+}
+
+#[cfg(test)]
+use hooks::LayerLog;
+
+/// Móc test của lớp (WP-LAYER 3.6, 3.10, 3.12): từ chối ngân sách (`DENY_LAYER_TARGETS`), thu biên
+/// (`BOUNDS_SHRINK_PX`), dời ước lượng chữ (`TEXT_BOUNDS_SHIFT_PX`, áp trong lượt biên trước khi cắt clip) và bản ghi
+/// lớp của lần vẽ gần nhất. Móc đặt trên luồng của test, giữ tới khi đặt lại ([`hooks::reset`]).
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::cell::RefCell;
+
+    use super::{Check, Denial};
+    use crate::damage::PixelBox;
+    use crate::display_list::layer::LayerPrimitive;
+    use crate::gpu::layer_decide::{ContentBounds, Row};
+
+    /// Lớp chịu móc: mọi lớp, hoặc lớp có nội dung là `Arc` này (`Arc::as_ptr`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Select {
+        All,
+        Content(usize),
+    }
+
+    impl Select {
+        /// Lớp có nội dung `content` (con trỏ của `Arc`).
+        pub(crate) fn content(list: &std::sync::Arc<crate::display_list::DisplayList>) -> Self {
+            Self::Content(std::sync::Arc::as_ptr(list) as usize)
+        }
+
+        fn matches(self, layer: &LayerPrimitive) -> bool {
+            match self {
+                Self::All => true,
+                Self::Content(ptr) => std::sync::Arc::as_ptr(layer.content()) as usize == ptr,
+            }
+        }
+    }
+
+    /// Từ chối lần kiểm `check` với nguyên nhân `cause` (không chạy thang thả).
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct Deny {
+        pub(crate) check: Check,
+        pub(crate) cause: Denial,
+        pub(crate) select: Select,
+    }
+
+    /// Cạnh bị thu của `E_p` và `E_t`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Edges {
+        Right,
+        LeftTop,
+    }
+
+    /// Thu `E_p` và `E_t` lại `px` pixel ở `edges` (ép tràn tất định, 3.6).
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct Shrink {
+        pub(crate) px: i64,
+        pub(crate) edges: Edges,
+        pub(crate) select: Select,
+    }
+
+    /// Bản ghi một lớp của lần vẽ: dòng D-L, `V` của giai đoạn A, hộp dựng `W` từng lần, target cuối `T_L`, quad ghép
+    /// (toạ độ của cha), biên kết quả `Out(L)` và lần kiểm thiếu (nếu có).
+    #[derive(Debug, Clone, PartialEq)]
+    pub(crate) struct LayerLog {
+        pub(crate) content: usize,
+        pub(crate) row: Row,
+        pub(crate) v: Option<PixelBox>,
+        pub(crate) builds: Vec<PixelBox>,
+        pub(crate) target: Option<PixelBox>,
+        pub(crate) quad: Option<[f32; 4]>,
+        pub(crate) out: Option<PixelBox>,
+        pub(crate) denial: Option<(Check, Denial)>,
+    }
+
+    impl LayerLog {
+        pub(super) fn new(layer: &LayerPrimitive, v: Option<PixelBox>) -> Self {
+            Self {
+                content: std::sync::Arc::as_ptr(layer.content()) as usize,
+                row: Row::L1,
+                v,
+                builds: Vec::new(),
+                target: None,
+                quad: None,
+                out: None,
+                denial: None,
+            }
+        }
+
+        pub(super) fn finish(self) {
+            RECORDS.with(|r| r.borrow_mut().push(self));
+        }
+    }
+
+    thread_local! {
+        static DENY: RefCell<Option<Deny>> = const { RefCell::new(None) };
+        static SHRINK: RefCell<Option<Shrink>> = const { RefCell::new(None) };
+        static TEXT_SHIFT: RefCell<Option<(i64, i64)>> = const { RefCell::new(None) };
+        static RECORDS: RefCell<Vec<LayerLog>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Đặt (hoặc bỏ) móc từ chối cho các lần vẽ sau trên luồng này.
+    pub(crate) fn set_deny(deny: Option<Deny>) {
+        DENY.with(|d| *d.borrow_mut() = deny);
+    }
+
+    /// Đặt (hoặc bỏ) móc thu biên.
+    pub(crate) fn set_shrink(shrink: Option<Shrink>) {
+        SHRINK.with(|s| *s.borrow_mut() = shrink);
+    }
+
+    /// Đặt (hoặc bỏ) móc dời `E_t` theo `(dx, dy)` pixel.
+    pub(crate) fn set_text_shift(shift: Option<(i64, i64)>) {
+        TEXT_SHIFT.with(|s| *s.borrow_mut() = shift);
+    }
+
+    /// Bỏ mọi móc và bản ghi trên luồng này.
+    pub(crate) fn reset() {
+        set_deny(None);
+        set_shrink(None);
+        set_text_shift(None);
+        RECORDS.with(|r| r.borrow_mut().clear());
+    }
+
+    /// Bản ghi lớp của lần vẽ gần nhất trên luồng này.
+    pub(crate) fn records() -> Vec<LayerLog> {
+        RECORDS.with(|r| r.borrow().clone())
+    }
+
+    /// Đầu một lần vẽ: xoá bản ghi của lần vẽ trước.
+    pub(crate) fn begin_draw() {
+        RECORDS.with(|r| r.borrow_mut().clear());
+    }
+
+    /// Kết quả móc từ chối cho lần kiểm `check` của `layer`.
+    pub(super) fn denied(check: Check, layer: &LayerPrimitive) -> Option<Denial> {
+        DENY.with(|d| {
+            d.borrow()
+                .filter(|d| d.check == check && d.select.matches(layer))
+                .map(|d| d.cause)
+        })
+    }
+
+    /// Áp móc thu biên lên kết quả lượt biên của `layer`.
+    pub(super) fn adjust_bounds(bounds: &mut ContentBounds, layer: &LayerPrimitive) {
+        if let Some(s) = SHRINK.with(|s| *s.borrow())
+            && s.select.matches(layer)
+        {
+            let shrink = |b: Option<PixelBox>| {
+                b.and_then(|b| match s.edges {
+                    Edges::Right => PixelBox::new(b.x0, b.y0, b.x1 - s.px, b.y1),
+                    Edges::LeftTop => PixelBox::new(b.x0 + s.px, b.y0 + s.px, b.x1, b.y1),
+                })
+            };
+            bounds.proven = shrink(bounds.proven);
+            bounds.text_estimate = shrink(bounds.text_estimate);
+        }
+    }
+
+    /// Móc dời ước lượng chữ của một lá (gọi trong lượt biên, trước khi cắt clip; `gpu/layer_bounds.rs`).
+    pub(crate) fn shift_text(estimate: Option<PixelBox>) -> Option<PixelBox> {
+        match TEXT_SHIFT.with(|s| *s.borrow()) {
+            Some((dx, dy)) => {
+                estimate.and_then(|b| PixelBox::new(b.x0 + dx, b.y0 + dy, b.x1 + dx, b.y1 + dy))
+            }
+            None => estimate,
+        }
+    }
+}

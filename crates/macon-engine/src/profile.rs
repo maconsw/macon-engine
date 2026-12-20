@@ -355,6 +355,14 @@ pub struct FrameStats {
     /// giữa khung khi sổ cái đổi (áp lực, cache khác đăng ký); bình thường là `0`. Nợ được trả ngay sau đó, cuối
     /// lần thử: texture rảnh vượt hạn mức bị thả, `R` vượt hạn mức bị bỏ (khung sau vẽ thẳng). `0` ở mức `Off`.
     pub pinned_over_quota_bytes: u64,
+    /// Số lớp ghép qua target trong lần vẽ cuối của lần thử (WP-LAYER 3.13, bảng D-L dòng L7, L9). `pub(crate)` tới
+    /// đợt công khai của WP-LAYER (b8). `0` ở mức `Off`.
+    pub(crate) layers: u32,
+    /// Số lớp làm phẳng (vẽ thẳng vào cha, D-L L4) trong lần vẽ cuối của lần thử. `pub(crate)` tới b8.
+    pub(crate) layers_flattened: u32,
+    /// Số lớp bị bỏ vì không vẽ gì (`opacity == 0`, ngoài clip/đích, nội dung rỗng, mực rỗng sau dựng; D-L L1, L2, L3,
+    /// L6) trong lần vẽ cuối của lần thử. Lớp lùi không vào ba bộ đếm lớp mà cộng `effects_skipped`. `pub(crate)` tới b8.
+    pub(crate) layers_culled: u32,
 }
 
 /// Bộ đếm và thời gian phía GPU của một lần thử, do bộ vẽ (`gpu`/`offscreen`) điền.
@@ -404,6 +412,10 @@ pub(crate) struct FrameWork {
     pub(crate) transient_peak_bytes: u64,
     /// Nợ hạn mức của target bị pin, đo cuối khung trước khi trả (lớn nhất qua các lần vẽ của lần thử).
     pub(crate) pinned_over_quota_bytes: u64,
+    /// Ba bộ đếm lớp của lần vẽ cuối (WP-LAYER 3.13; ghi đè ở mỗi lần vẽ, như `shadows`).
+    pub(crate) layers: u32,
+    pub(crate) layers_flattened: u32,
+    pub(crate) layers_culled: u32,
 }
 
 impl FrameWork {
@@ -610,6 +622,9 @@ impl FrameProfiler {
             targets_created: pick(work.targets_created),
             transient_peak_bytes: pick(work.transient_peak_bytes),
             pinned_over_quota_bytes: pick(work.pinned_over_quota_bytes),
+            layers: if counted { work.layers } else { 0 },
+            layers_flattened: if counted { work.layers_flattened } else { 0 },
+            layers_culled: if counted { work.layers_culled } else { 0 },
         };
         self.last = stats;
         stats

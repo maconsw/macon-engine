@@ -44,6 +44,25 @@ impl PixelRect {
         }
     }
 
+    /// Vùng của biên `b` (WP-LAYER 3.6: scissor trong target lớp); `None` cho vùng rỗng `[0, 0) × [0, 0)`, scissor
+    /// cỡ 0 (lệnh không vẽ pixel nào).
+    pub(crate) fn from_box(b: Option<crate::damage::PixelBox>) -> Self {
+        b.map_or(
+            Self {
+                x0: 0,
+                y0: 0,
+                x1: 0,
+                y1: 0,
+            },
+            |b| Self {
+                x0: b.x0,
+                y0: b.y0,
+                x1: b.x1,
+                y1: b.y1,
+            },
+        )
+    }
+
     /// Cùng vùng dưới dạng biên damage (`damage::PixelBox`); đích cỡ 0 cho hình rỗng, giao với nó là `None`.
     pub(crate) fn pixel_box(self) -> crate::damage::PixelBox {
         crate::damage::PixelBox {

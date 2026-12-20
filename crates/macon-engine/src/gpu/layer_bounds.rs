@@ -18,9 +18,8 @@
 //! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp.
 //!
 //! Lệnh bị kẹp sâu (`too_deep`) không còn trong list nên không góp. Hộp không hữu hạn của một lá (toạ độ NaN, vô cực)
-//! là cả mặt phẳng (bảo thủ). b3: chưa có bộ vẽ gọi (b4); test `content_bounds_contains_ink` so với mực của từng lá.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! là cả mặt phẳng (bảo thủ). Bộ vẽ gọi ở `gpu/draw/layer.rs` (b4) và tính mực của lá bằng cùng quy tắc
+//! ([`quad_pixels`]); test `content_bounds_contains_ink` so với mực của từng lá.
 
 use crate::damage::{PixelBox, rect_raster_quad, union_opt};
 use crate::display_list::layer::LayerShape;
@@ -83,7 +82,8 @@ fn pixel_span(x0: f64, y0: f64, x1: f64, y1: f64) -> Option<PixelBox> {
 }
 
 /// Pixel mà quad `[x, y, rộng, cao]` (pixel) có thể phủ; không hữu hạn ⇒ cả mặt phẳng; cạnh `<= 0` ⇒ không pixel nào.
-fn quad_pixels(quad: [f32; 4]) -> Option<PixelBox> {
+/// Bộ vẽ tính mực của lá trong lớp bằng cùng hàm (3.6, `gpu/draw/layer.rs`).
+pub(crate) fn quad_pixels(quad: [f32; 4]) -> Option<PixelBox> {
     let [x, y, w, h] = quad.map(f64::from);
     if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
         return Some(PixelBox::EVERYTHING);
@@ -131,6 +131,9 @@ fn add_list(
                 if let Some(system) = text.as_deref_mut()
                     && let Some((estimate, glyphs)) = text_bounds(system, t, scale)
                 {
+                    // Móc test `TEXT_BOUNDS_SHIFT_PX` (3.6): dời ước lượng TRƯỚC khi cắt clip.
+                    #[cfg(test)]
+                    let estimate = super::draw::layer_hooks::shift_text(estimate);
                     out.merge(ContentBounds {
                         proven: None,
                         text_estimate: estimate.and_then(|b| b.intersect(clip)),
