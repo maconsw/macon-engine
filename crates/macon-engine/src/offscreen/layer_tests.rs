@@ -310,7 +310,7 @@ fn premultiplied_codes(s: u8, a: u8) -> (u8, u8) {
     }
     let mut codes = (0..=255u8).filter(|&c| straight_channel(c, a) == s);
     let first = codes.next().unwrap_or(s);
-    let last = codes.last().unwrap_or(first);
+    let last = codes.next_back().unwrap_or(first);
     (first, last)
 }
 
@@ -597,7 +597,8 @@ fn leaves(k: f32, with_path: bool) -> DisplayList {
             a(color(lr::RED)),
         ));
     }
-    list.push_text(text((60.0, 4.0), a(Color::BLACK), 14.0));
+    // y = 18 dp: ước lượng chữ (± 1 em) không chạm mép trên, nên gốc `g` khác 0 ở cả hai trục.
+    list.push_text(text((60.0, 18.0), a(Color::BLACK), 14.0));
     list
 }
 

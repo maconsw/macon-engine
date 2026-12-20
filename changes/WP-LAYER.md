@@ -1646,6 +1646,83 @@ lớn, bản release chưa đo. Mỗi `E` = 600 × 450 px, đỉnh 20 target anh
 314 dựng lại; 6.014 viewport; tối đa 11 target, đỉnh lớn nhất 222.392 B. `layer_decision_table_exhaustive`: 9.216 tổ hợp,
 2.448 hợp lệ, phân bố từng dòng như A.7, cộng 100.000 ca hình học ngẫu nhiên.
 
+- 2026-12-20: b4 (nhánh `feat/wp-layer-b4`), ghi chú thực thi bên dưới.
+
+**Ghi chú thực thi b4 (vẽ lớp một tầng; mọi mục mới `pub(crate)`, `Primitive::Layer` vẫn ẩn tới b8).**
+Mã: `gpu/draw/layer.rs` (module con của `gpu/draw.rs`, mới): `Gpu::add_layer` (lượt biên, móc test, `decide` giai đoạn
+A), `layer_target` (kiểm trước (i), dựng, giai đoạn B, dựng lại một lần (iv), giai đoạn C), `layer_content` (build mới
+gốc `g` = góc trên-trái của `W`, cỡ `W`, `pending_instance` giữ byte của cha như nhánh viewport), `layer_finish` (kiểm
+cuối (iii)/(iv), `acquire(TargetKind::Layer)`, nút `NodeKind::Layer`, instance ghép), `layer_fallback` và
+`layer_into_parent` (làm phẳng `factor = 1`, lùi `factor = o`), `layer_room` (bước T, bước 0 vô hạn, phép nhận chỗ).
+Nhánh tạm của b2 ở `add_list` thay bằng `add_layer`; `DisplayList::push_layer` (nội bộ) thêm ở `display_list/layer.rs`.
+Toạ độ (3.6): mọi quyết định, clip, mực, damage ở toạ độ khung; `LayerBuild` mang `origin`, `alpha`, `tracks_ink`,
+`ink`, `in_layer`, `layer_target`. Trừ gốc lúc ghi instance: rect và viền (`place_rect`, cả nhân alpha thẳng ở chỉ số
+7 và 11), bóng (bốn cặp toạ độ của instance, màu premultiplied nhân alpha), path (`write_mesh` nhận `offset − g`, quad trả
+về vẫn ở toạ độ khung; bản ghi màu premultiplied nhân alpha), gradient (`paint::Place`: header dời `−g/scale` dp tính
+`f64`, màu stop nhân alpha vào bản sao, khoá dedupe `PaintKey` thêm alpha), glyph (`text_render::GlyphPlace`: quad trừ
+`g`, alpha thẳng nhân hệ số; mực tính từ quad toạ độ khung trước khi dời). Scissor trong build lớp (`LayerBuild::local`)
+dời `−g` rồi kẹp vào target (`PixelRect::from_box`). `g = 0` và hệ số 1 không chạm số nào (I-L1).
+Bộ đếm (3.13): `LayerCounters` thay `layers_not_drawn` của b2 (`Gpu::layer_counts`, đặt lại đầu mỗi lần vẽ):
+`layers`, `flattened`, `culled`, `fallbacks`, `rebuilds`, `overflow_after_rebuild`, `nested_skipped`, `denials[lần
+kiểm][nguyên nhân]`, `reused`; `budget_fallbacks` cộng dồn. `FrameStats`/`FrameWork` có `layers`, `layers_flattened`,
+`layers_culled` (`pub(crate)` tới b8). Test b2 `offscreen_layer_b2_is_skipped_and_counted` bị xoá: hành vi nó khẳng định
+(lớp bị bỏ) không còn; bộ đếm thật được X7 kiểm. Móc test (`gpu::layer_hooks`): `DENY_LAYER_TARGETS` (`set_deny`: lần
+kiểm, nguyên nhân, bộ chọn theo con trỏ nội dung), `BOUNDS_SHRINK_PX` (`set_shrink`: cạnh phải hoặc trái-trên),
+`TEXT_BOUNDS_SHIFT_PX` (`set_text_shift`, áp trong lượt biên **trước** khi cắt clip: áp sau thì ca +40 px của
+`layer_text_estimate_inside_clip_ink_outside_culled` cho `V = ∅`), bản ghi lớp (`records`: dòng D-L, `V`, mọi `W`,
+`T_L`, quad, `Out(L)`, lần kiểm thiếu).
+
+Lệch kế hoạch và quyết định thực thi (có lý do):
+1. **Lớp trong nội dung viewport cũng bị bỏ và đếm** (`nested_skipped`), không chỉ viewport/lớp trong nội dung lớp:
+   build của viewport có gốc riêng và ngân sách của pass viewport; vẽ lớp ở đó là "lớp trong viewport" của b6 (3.1).
+   `layer_b4_skips_nested_content` có ca này. Lớp lồng bị bỏ ghi một lá damage rỗng (như lá không vẽ).
+2. **Lớp có hình mà cần target**: ở b4 nội dung bị cắt cứng theo hộp hình `S` (scissor `K ∩ S`), ghép blit không mặt
+   nạ; mặt nạ SDF ở b5. Lớp có hình không công khai và không test nào ngoài ca L2 dùng hình.
+3. **Phép kiểm ngân sách** (3.8) dùng `Item::Viewport` của phép nhận chỗ và thang thả của viewport (tách thành
+   `Gpu::target_room`, cùng mã với nhánh viewport cũ); `Item::Layer` và thả target lớp rảnh riêng ở b7. Bước 0 (`B_eff`)
+   vô hạn tới b10: biến thể `Denial::EffectBudget` chưa nơi nào dựng (`allow(dead_code)` có chú thích).
+4. **`budget_fallbacks` góp `Gpu::drop_mark` ngay ở b4** (cơ chế R-D 3.14: khung có lớp lùi vì ngân sách coi như có lệnh
+   bị bỏ, khung sau vẽ lại toàn bộ; lùi vì `TooLarge` thì không). Test R-D ở b8 như kế hoạch.
+5. **Phát lại** (dựng lại, lùi sau dựng) trả bộ đếm chẩn đoán, chữ, `primitives`, `shadows`, `nested_skipped` và số stop
+   của khung về trước lần phát lại; `layout_cache_hits` (bộ đếm của `TextSystem`) vẫn đếm lần tra của lần phát lại (suy
+   ra từ mã, chưa có test). Ca hiếm chưa xử lý: lần phát lại bỏ một lá mà lần đầu không bỏ thì `over_budget` của lá đó
+   mất theo phép trả bộ đếm.
+6. **Lượt ghép dùng `BatchKind::Viewport`** (cùng pipeline blit, một lượt mỗi texture, thứ tự theo cây hậu tố); tint
+   `(1, 1, 1, o · a)` với `a` là hệ số của build cha (ở b4 luôn 1 vì lớp chỉ ở lớp chính).
+7. **`layer_texel_edges_exact`** không đọc texture target lớp (không có móc đọc texture; thêm móc đó cần đường đọc về
+   riêng cho target pool). Thay bằng ảnh cuối: mọi pixel trong `V` bằng nhau từng byte và nằm trong khoảng bề rộng 0, mọi
+   pixel ngoài `V` (gồm hàng và cột ngay ngoài) là nền từng byte; bản ghi lớp cho `V`, `W` (gốc `g`) và quad. PL-6 vẫn bị
+   bắt (cột 29 trong suốt ⇒ khác pixel giữa; xem bảng đột biến).
+8. **`layer_cull_outside_clip`**: không hình thì `K` luôn nằm trong `D` (nhóm clip rỗng bị bỏ trước khi tới lớp), nên ca
+   "nội dung ngoài clip" là dòng L3; thêm ca có hình ngoài clip cho dòng L2 của D-L.
+9. **`layer_rebuild_once_on_overflow`** chạy hai ca: thu cạnh phải (`g' = g`) và thu cạnh trái-trên (`g` = (16, 12), `g'`
+   = (8, 4)): bản một tầng của ca (b) trong `layer_rebuild_keeps_child_target` (b6), để lần dựng hai ghi lại instance
+   với gốc mới có test ngay ở b4.
+10. **Test thêm** `layer_leaves_in_target_match_direct`: không test nào trong danh sách b4 so ảnh của bóng, viền hay path
+    trong target lớp (gốc khác 0); test này dùng oracle `T_d ± 1` của 6.4 cho mọi pixel của `T_L`. Nó bắt M15, M16.
+11. **A/B I-L1 chỉ so sha256 ảnh**: bước b0 chưa chạy (mục 10 không có b0), nên không có bản thăm dò ghi bộ đếm từng ca
+    (`<ca>.stats`, 6.3); vế "bộ đếm bằng nhau" của I-L1 **chưa kiểm**. PM giao b4 chỉ so ảnh.
+12. `paint::encode` thành `#[cfg(test)]` (bộ vẽ gọi `encode_placed`); `Place::IDENTITY` chỉ test; `GlyphPlace` không có
+    hằng đồng nhất (không ai dùng).
+13. Tài liệu công khai của `FrameStats::targets_created`/`transient_peak_bytes` chưa nói target lớp (đợt công khai b8).
+
+Test (`src/offscreen/layer_tests.rs`, test đơn vị của crate theo mục 0, không thêm dòng `GPU_TESTS`): golden
+`layer_opacity_golden` (X5: G-L1 ≤ 3/255 so hai PNG đã duyệt, G-L2, `layer_rebuilds == 0`), `layer_counters_exact` (X7,
+I-L9, `FrameStats` của `render`), `layer_flatten_matches_direct` (I-L2), `layer_cull_opacity_zero`,
+`layer_cull_outside_clip`, `layer_cull_empty_content` (I-L3), `layer_texel_edges_exact`, `layer_fractional_coords` (bốn
+ca, gốc 8.003 và 8.000 trên offscreen 8.192 px), `layer_gradient_origin`, `layer_text_matches_direct`,
+`layer_text_over_gradient`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`,
+`layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, ba test `layer_rebuild_*`
+một tầng, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_after_build_denied`,
+`fallback_b4_real_budget_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`,
+`layer_leaves_in_target_match_direct`. Mọi khung khẳng định `layer_overflow_after_rebuild == 0`. Ngân sách tính tay
+(dựng lại, lùi thật) = phần giữ ngoài pool + đích + buffer đọc về (như `msaa_budget_tests`) + byte target, với lề 1.024 B
+hoặc 512 B cho instance (đủ cho một rect và một quad ghép, nhỏ hơn hiệu `bytes(V') − bytes(V)` = 768 B ở ca "chỉ đủ `V`").
+
+Kết quả chạy: xem "Kết quả b4" ngay dưới (điền sau khi chạy trên home1).
+
+**Kết quả b4.** CHƯA CHẠY (chờ home1).
+
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
 ### A.1 Mô hình khoảng làm tròn của ghép lớp (6.1, C-L10)
