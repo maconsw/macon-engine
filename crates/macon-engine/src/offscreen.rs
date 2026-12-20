@@ -521,8 +521,15 @@ impl OffscreenRenderer {
     /// submit: bộ đếm trống (`FrameWork::default()`), trừ trạng thái và byte của `R`.
     fn lost_attempt(&mut self) -> FrameWork {
         let mut work = FrameWork::default();
+        // Cùng móc đột biến với đường trả sớm của `render_attempt`: đây cũng là một lần thử trả sớm.
+        #[cfg(test)]
+        let events = !crate::gpu::retained_mutated(crate::gpu::Mutation::NoEventsBeforeEarlyReturn);
+        #[cfg(not(test))]
+        let events = true;
         if self.gpu.retained.enabled() || self.gpu.holds_scene() {
-            self.gpu.scene_events();
+            if events {
+                self.gpu.scene_events();
+            }
             (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(false);
         }
         work
