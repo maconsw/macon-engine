@@ -5,7 +5,8 @@ mục 7, 8.1–8.5, mục 10: b1 fix1 "(B2)", b1 quyết định PM, b2, b3); `c
 **trên nhánh `feat/wp-path-b9`** (PR #171, chưa merge); `changes/WP-MSAA.md` 7.3 (quy tắc ABBA); `changes/WP-LAYER.md` C-L8,
 3.6 (`:338-368`, `:391`). Nhánh `docs/wp-path-perf2-plan` từ `origin/main` `2518887`.
 
-**Trạng thái: kế hoạch, chưa duyệt, chưa có mã sản phẩm.** Chưa chạy cargo nào cho kế hoạch này (máy dev không chạy cargo;
+**Trạng thái: kế hoạch, chưa duyệt, chưa có mã sản phẩm.** PM quyết Q-F6..Q-F9 ngày 2026-12-20 (8.2); Q-F1..Q-F5 là câu
+hỏi mở cho chủ dự án. Chưa chạy cargo nào cho kế hoạch này (máy dev không chạy cargo;
 không gate cargo theo đề bài). Mọi số cần GPU hay cần chạy Rust ghi "chưa đo: cần home1" và nằm ở bước f0 hoặc f7.
 
 **Số b9 là số lịch sử.** Kết luận b9 đang được đo lại. Số **thời gian** của b9 (ms, ns/đỉnh, ns/u) chỉ dùng để chọn hướng,
@@ -64,8 +65,8 @@ phiên bản `Cargo.lock`).
 | C-F3 | WP-PATH mục 7 hàng "Số draw call" | H-1b vẽ mỗi path một `draw_indexed` (bản ghi qua thuộc tính `step_mode: Instance`), nên số lời gọi vẽ = số path, dù `FrameStats::batches` (lượt sau gộp) không đổi | Q-F6 (PM): đổi nghĩa hàng đã đăng ký từ "lời gọi" thành "lượt" |
 | C-F4 | `docs/SDK.md:336` | Bố cục đỉnh mới 8 B ⇒ byte khung `8·V + 4·I + 36`; path thường trú chỉ tốn 36 B mỗi khung (bản ghi 32 B, chỉ số bản ghi 4 B) | Đổi số trong `SDK.md`, `RELEASE_NOTES.md` ("Thay đổi hành vi"); giá trị `FrameStats::instance_bytes`/`bytes_uploaded` đổi ⇒ Q-F4 |
 | C-F5 | `headless.rs:1317` ("Headless chạy như cửa sổ"), `headless.rs:1912-1924`, `gpu/frame.rs:121-136`, `docs/SDK.md:424-437` | Câu "chạy như cửa sổ" chỉ đúng với ngân sách công; với `over_budget` headless dừng (`Err(Budget)`), cửa sổ bỏ, đếm, vẫn present. `SDK.md` mục 5 không nói | H-5; Q-F2 (chủ dự án) |
-| C-F6 | PR #171 chưa merge | Kit đo (`frame_report` chế độ `path`, `changes/WP-PATH-perf/{run.sh,parse.py,probe_*.rs}`) chỉ có trên `feat/wp-path-b9` | f0 chờ #171 merge (hoặc PM cho chép kit); Q-F7 (PM) |
-| C-F7 | `changes/WP-LAYER.md:391` | WP-LAYER (kế hoạch đã duyệt) sửa đúng chỗ ghi đỉnh path (`place_path`, `write_mesh`) | Thứ tự f3/f4 so với bước WP-LAYER tương ứng: Q-F7 (PM). Khoá thường trú có trường "khung toạ độ" để WP-LAYER cắm gốc lớp vào mà không đổi thiết kế |
+| C-F6 | PR #171 chưa merge | Kit đo (`frame_report` chế độ `path`, `changes/WP-PATH-perf/{run.sh,parse.py,probe_*.rs}`) chỉ có trên `feat/wp-path-b9` | f0 bắt đầu ngay sau khi #171 merge (Q-F7, PM quyết 2026-12-20; bảng phụ thuộc ở mục 5) |
+| C-F7 | `changes/WP-LAYER.md:391` | WP-LAYER (kế hoạch đã duyệt) sửa đúng chỗ ghi đỉnh path (`place_path`, `write_mesh`) | f2..f5 chỉ bắt đầu sau khi WP-LAYER b4 merge (Q-F7, PM quyết 2026-12-20). Khoá thường trú có trường "khung toạ độ" để WP-LAYER cắm gốc lớp vào mà không đổi thiết kế |
 | C-F8 | issue #175 "ghi vào R-10" | R-10 của WP-PATH là rủi ro "path hoãn"; số 85–91 ms/47–49 ms của B3 là số lịch sử b9 | Ghi ở 2.2 làm định hướng; ngân sách mới ở mục 7 không dựa vào nó |
 
 ## 2. Đối chiếu mã thật (`origin/main` `2518887`)
@@ -326,8 +327,22 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 | **f6** | Kit đột biến: thêm PF-1..PF-14 (6.3) vào `changes/WP-PATH-mutations/run.py` (cách chạy như b8) | — | ≥ 12 `KILLED`, nền `PASS` | M |
 | **f7** | Đo theo mục 7 (hai lượt ABBA, một lượt probe), một mình trên home1; kết luận ghi mục 9 | — | Mục 7 | M |
 
-**Phương án lùi.** f1 vô hại một mình. f2 độc lập với f3/f4. f3 dừng được mà không cần f4 (đã có 0,81–0,84× byte). f4 bị
-Q-F1 chặn: không có quyết định thì dừng ở f3. f5 độc lập (chỉ test).
+**Thứ tự và phụ thuộc (Q-F7, PM quyết 2026-12-20).** WP-LAYER b4 sửa cùng vùng ghi đỉnh path (`gpu/path.rs`,
+`gpu/draw.rs`, C-F7), nên mọi bước đụng mã path chờ nó merge:
+
+| Bước | Bắt đầu khi | Lý do |
+|---|---|---|
+| f0 | #171 (kit b9) đã merge | chỉ tài liệu và kit đo; không đổi `crates/*/src` |
+| f1 | ngay (độc lập) | chỉ tài liệu và một test khẳng định hành vi có sẵn |
+| f2 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge | PM xếp f2..f5 sau WP-LAYER b4 |
+| f3 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge | cùng vùng `gpu/path.rs`/`gpu/draw.rs` với b4 |
+| f4 | f3 đã merge **và** Q-F1 có quyết định của chủ dự án | kho thường trú tính vào ngân sách |
+| f5 | f0 đã commit đăng ký (D7) **và** WP-LAYER b4 đã merge | PM xếp f2..f5 sau WP-LAYER b4 |
+| f6 | f2..f5 đã merge (f4 có thể vắng nếu Q-F1 = không; khi đó bỏ PF của kho) | kit đột biến chạy trên mã đã có |
+| f7 | f6 xong | đo cuối |
+
+**Phương án lùi.** f1 vô hại một mình. f2 độc lập với f3/f4 về mã. f3 dừng được mà không cần f4 (đã có 0,81–0,82× byte
+cho path đứng riêng). f4 bị Q-F1 chặn: không có quyết định thì dừng ở f3. f5 độc lập (chỉ test).
 
 ## 6. Kiểm chứng
 
@@ -425,10 +440,10 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
 | R-F2 | Quét ngang của lyon ít được dùng: lỗi riêng, panic | Oracle 2/4 trên 2.000 ca ép ngang (f2); chỉ dùng khi quét dọc đã vượt trần, nên path đang vẽ không đổi |
 | R-F3 | Nhiều path nhỏ: lời gọi vẽ mỗi path làm CPU/GPU chậm | T1', T5; lùi: path không thường trú liền nhau đi một lời gọi với bản ghi theo đỉnh và chỉ số đã cộng gốc như nay (pipeline thứ hai, chỉ khi T1'/T5 không đạt) |
 | R-F4 | Khung nâng lên tạo nhiều buffer một lúc (H1: 200) | báo số ở f7; PM quyết có trần số path nâng lên mỗi khung |
-| R-F5 | WP-LAYER sửa cùng chỗ ghi đỉnh | `FrameCoords.origin` để sẵn; thứ tự bước Q-F7 |
+| R-F5 | WP-LAYER sửa cùng chỗ ghi đỉnh | `FrameCoords.origin` để sẵn; f2..f5 sau WP-LAYER b4 (Q-F7, PM quyết 2026-12-20) |
 | R-F6 | Thứ tự thả trong phép nhận chỗ (kho, ô rảnh pool, `R`) đổi số `direct_no_budget_frames` hay đường `R` | thả mục rảnh của kho **trước** `R` (tạo lại kho rẻ hơn vẽ lại toàn khung); test `budget_admission_releases_idle_resident_meshes_first` kiểm `R` vẫn giữ khi kho đủ bù |
 | R-F7 | Path vừa qua ngưỡng `U_PATH` (thêm một điểm) đổi từ lưới dọc sang ngang: pixel dời nhẹ | chấp nhận, ghi `SDK.md` (cả hai lưới đều qua G-1/G-2, Oracle 2) |
-| R-F8 | Tập nét UI của H-4 không đại diện | PM duyệt tập trước f5 (Q-F9) |
+| R-F8 | Tập nét UI của H-4 không đại diện | Tập đề xuất PM đã chấp nhận (Q-F9, 2026-12-20); fixture liệt kê chính xác ở 3.4, đăng ký ở f0 |
 
 ### 8.2 Câu hỏi
 
@@ -447,15 +462,23 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
 - **Q-F5** Có cần tối ưu cuộn path lớn bằng NDC trong vertex shader (1a), chấp nhận ảnh path không còn giống từng byte `main`
   và nới `δ` của tham chiếu? **Khuyến nghị: không** (3.1).
 
-**PM:**
+**PM** (đã quyết 2026-12-20):
 
-- **Q-F6** Hàng "Số draw call" của WP-PATH mục 7 đổi nghĩa thành "số lượt `Path` sau gộp" (`FrameStats::batches`, không đổi),
-  lời gọi vẽ GPU = số path? **Khuyến nghị: có.**
-- **Q-F7** Thứ tự: f0 sau khi #171 merge (hay cho chép kit); f3/f4 trước hay sau bước WP-LAYER sửa ghi đỉnh path?
-  **Khuyến nghị:** f1, f2, f5 làm ngay (không đụng WP-LAYER); f3, f4 sau bước WP-LAYER tương ứng, để chỉ một bên đổi `place_path`
-  mỗi lúc.
-- **Q-F8** `PATH_GPU_BYTES` = 8 MiB (bằng trần cache CPU; ba cảnh `hit` cùng lúc dùng 0,69 MiB)? **Khuyến nghị: có.**
-- **Q-F9** Tập nét UI (3.4) và ngưỡng "lộ ra mắt thường" 0,25 px (D7), chốt trước f5? **Khuyến nghị: có.**
+- **Q-F6** Hàng "Số draw call" của WP-PATH mục 7 (`changes/WP-PATH.md:948`: "= số lượt `Path` sau gộp (vd. 100 path liên tiếp
+  cùng clip ⇒ 1)", đo bằng `FrameStats::batches`). Bản đầu đề xuất đổi nghĩa thành "lượt" để H-1b vẽ mỗi path một lời gọi.
+  **PM quyết 2026-12-20: KHÔNG đổi nghĩa; giữ định nghĩa gốc; nếu định nghĩa gốc không còn đo được sau thay đổi thì THÊM hàng
+  mới "số lượt sau gộp" bên cạnh và giữ hàng gốc kèm cách đo tương đương; ngân sách không nới.** Hệ quả cho thiết kế (3.1): số
+  lời gọi vẽ path phải bằng số lượt `Path` sau gộp, nên bố cục mới và kho thường trú chỉ áp cho path **đứng riêng** trong
+  lượt; lượt nhiều path mã hoá như `main`. Khi đó mỗi lượt vẫn là đúng một lời gọi, `FrameStats::batches` vẫn đo đúng hàng gốc:
+  không cần hàng mới; test `path_draw_calls_equal_merged_batches` đếm lời gọi trực tiếp làm cách đo kiểm chéo (D9).
+- **Q-F7** Thứ tự. **PM quyết 2026-12-20:** f0 (đăng ký đo và probe, chỉ tài liệu/đo) làm ngay sau khi #171 (kit b9) merge;
+  f1 (headless, tài liệu) độc lập; f2..f5 (đụng chỗ ghi đỉnh path) CHỈ SAU khi WP-LAYER b4 merge (cùng vùng
+  `gpu/path.rs`/`gpu/draw.rs`). Bảng phụ thuộc ở mục 5.
+- **Q-F8** `PATH_GPU_BYTES` = 8 MiB (bằng trần cache CPU; H2 và H3 thường trú cùng lúc dùng 0,57 MiB). **PM quyết
+  2026-12-20: chấp nhận TẠM THỜI**; chốt chính thức bằng số đo f7 (byte kho đỉnh và số lần thu hồi của mọi cảnh f7, như cách
+  chốt `α` của WP-BLUR), và còn phụ thuộc Q-F1 của chủ dự án (Q-F1 = không thì không có kho, trần không dùng).
+- **Q-F9** Tập nét UI (3.4) và ngưỡng "lộ ra mắt thường" 0,25 px (D7). **PM quyết 2026-12-20: chấp nhận làm ĐỀ XUẤT đăng ký**,
+  với điều kiện liệt kê fixture chính xác trước khi đăng ký. Bảng fixture ở 3.4; đăng ký D7 ở f0 cùng các ngưỡng khác.
 
 ### 8.3 Chưa kiểm
 
