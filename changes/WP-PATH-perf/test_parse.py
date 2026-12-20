@@ -449,9 +449,18 @@ class DistinctRunsTest(unittest.TestCase):
         copy = write(self.folder, "copy.log", run0)
         # Cùng lượt, khác nội dung: log bench tách từ đầu ra đầy đủ (thêm dòng đầu và cuối của run.sh).
         extract = write(self.folder, "full.log", ["== MODE x, nproc 28", "TREE_CHECK_OK"] + run0 + ["BENCH_RC=0"])
+        equivalent = list(run0)
+        for i, line in enumerate(equivalent):
+            if parse.SNAP_LINE.match(line) and " start," in line:
+                equivalent[i] = re.sub(r"(uptime \d+\.\d+)", r"\g<1>0", line, count=1)
+                self.assertNotEqual(equivalent[i], line)
+                break
+        else:
+            self.fail("thiếu ảnh chụp start")
+        numeric_copy = write(self.folder, "numeric.log", equivalent)
         b = write(self.folder, "b.log", run1)
         for label, pair in (("cùng tệp", [a, a]), ("bản chép", [a, copy]), ("đầu ra đầy đủ của cùng lượt", [a, extract]),
-                            ("bản chép, thứ tự ngược", [copy, a])):
+                            ("bản chép, thứ tự ngược", [copy, a]), ("cùng giá trị số", [a, numeric_copy])):
             with self.subTest(mode=mode, pair=label):
                 code, out, err = call([mode] + pair + ["--rounds", str(rounds)])
                 self.assertEqual(code, 2, out + err)
@@ -465,6 +474,18 @@ class DistinctRunsTest(unittest.TestCase):
 
     def test_path_needs_two_runs(self):
         self.check("--path-verdict", PathLog().lines(), PathLog(run=1).lines(), 5)
+
+    def test_identity_uses_parsed_snapshots(self):
+        for name, lines, parser, index in (
+            ("abba", log_lines(8), parse.parse, 3),
+            ("path", PathLog().lines(), parse.parse_path, 1),
+        ):
+            with self.subTest(mode=name):
+                path = write(self.folder, name + ".log", lines)
+                snaps = parser(path)[index]
+                start = snaps[0]["start"]
+                self.assertEqual(parse.run_identity(snaps),
+                                 (start.uptime, tuple(start.cpu), tuple(start.tree)))
 
 
 MACHINE = re.compile(r"^(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|PATH_VERDICT|PATH_VERDICT_KEY|PATH_KEY|"

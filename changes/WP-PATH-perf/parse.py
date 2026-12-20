@@ -659,18 +659,17 @@ def report(path, rounds_wanted, rows):
     return 0, summaries
 
 
-def run_identity(path):
+def run_identity(snaps):
     """Định danh lượt đo của một log: ảnh chụp `start` đầu tiên (uptime và mọi bộ đếm `cpu`, `tree`). Hai lượt thật trên
     cùng máy không có cùng ảnh chụp (uptime tăng); một log tách từ đầu ra đầy đủ có cùng định danh với đầu ra đó."""
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            m = SNAP_LINE.match(line)
-            if m and m.group(2) == "start":
-                return m.group(4), m.group(5), tuple(m.group(k) for k in range(6, 10))
-    return None
+    starts = [pair["start"] for pair in snaps.values() if "start" in pair]
+    if not starts:
+        return None
+    start = min(starts, key=lambda snap: snap.line)
+    return start.uptime, tuple(start.cpu), tuple(start.tree)
 
 
-def distinct_runs(paths):
+def distinct_runs(paths, path_mode=False, fix1=False):
     """Kết luận hai lượt cần HAI lượt đo khác nhau (b9 fix3, mục 3 của Codex pathb9-r3): từ chối hai đầu vào là cùng
     một tệp (`os.path.samefile`), có nội dung giống hệt (SHA-256) hay cùng định danh lượt (`run_identity`). Sai ⇒
     `DataError` [run.distinct]."""
@@ -678,7 +677,8 @@ def distinct_runs(paths):
     for path in paths:
         with open(path, "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
-        ident = run_identity(path)
+        snaps = parse_path(path, SCHEMA_FIX1 if fix1 else SCHEMA)[1] if path_mode else parse(path)[3]
+        ident = run_identity(snaps)
         for other, other_digest, other_ident in seen:
             if os.path.samefile(path, other):
                 why = "cùng một tệp"
@@ -1946,7 +1946,7 @@ def path_verdict_report(paths, rounds_wanted, check_order=True, fix1=False):
     if rounds_wanted != PATH_ROUNDS:
         raise DataError(f"{paths[0]}:1: kết luận hai lượt `path` cần {PATH_ROUNDS} vòng (7.1), --rounds là "
                         f"{rounds_wanted} [run.registered_rounds]")
-    distinct_runs(paths)
+    distinct_runs(paths, path_mode=True, fix1=fix1)
     loaded_runs = [load_path(p, rounds_wanted, check_order, fix1) for p in paths]
     per_run, codes = [], []
     if fix1:
