@@ -947,7 +947,7 @@ Cỡ PNG ước dưới 2 KiB mỗi ảnh (màu phẳng; chưa kiểm). Tổng p
 | Tên | Cỡ (dp) | Scale | Nội dung |
 |---|---|---|---|
 | `layer_opacity_1x`, `layer_opacity_1_5x` | 192 × 64 | 1; 1,5 | Ba ô 64 × 64: nền trắng, nền tối 0,1, trong suốt. Mỗi ô: lớp `o = 0,5` chứa rect đỏ `(220, 40, 40)` [8, 8]–[40, 48] và xanh `(30, 60, 200)` [24, 16]–[56, 56] chồng nhau (màu là mã sRGB) |
-| `layer_shape_1x`, `layer_shape_2x` | 96 × 64 | 1; 2 | Nền kẻ ô đen/trắng 8 dp; lớp hình `RoundedRect` [12, 8]–[84, 56] bán kính 12 dp, `o = 1` (nửa trái) và `0,75` (nửa phải), nội dung rect xanh lá đục phủ cả lớp |
+| `layer_shape_1x`, `layer_shape_2x` | 96 × 64 | 1; 2 | **Hai lớp**, mỗi lớp một opacity (API chỉ có một `o` cho một lớp; bản trước mô tả một lớp với hai opacity, không dựng được). Nền kẻ ô 8 dp: ô `[8i, 8j]–[8i + 8, 8j + 8]` đen `(0, 0, 0)` khi `i + j` chẵn, trắng `(255, 255, 255)` khi lẻ. Lớp trái: hình `RoundedRect` [4, 8]–[44, 56] bán kính 12 dp, `o = 1` (bán kính khác 0 nên không làm phẳng: target và mặt nạ, D-L L7), nội dung rect đục `(40, 160, 60)` [0, 0]–[48, 64]. Lớp phải: hình [52, 8]–[92, 56] bán kính 12 dp, `o = 0,75`, nội dung rect cùng màu [48, 0]–[96, 64]. Nội dung lớn hơn hình nên `V` = hộp hình, không dựng lại. Pixel trong hình, ngoài dải mặt nạ (tính, A.9, bề rộng 0): lớp trái `[40, 160, 60, 255]`; lớp phải trên ô trắng `[141, 190, 145, 255]`, trên ô đen `[34, 140, 52, 255]`. Ngoài hai hình: bằng nền. Dải mặt nạ: khoảng theo `ε_M` (G-L1) |
 | `layer_nested_1x` | 96 × 64 | 1 | Nền trắng. Ô trái [0, 0]–[48, 64]: lớp ngoài `o = 0,75` chứa rect đỏ `(220, 40, 40)` [4, 8]–[28, 40] rồi lớp con `o = 0,75` chứa rect xanh `(30, 60, 200)` [16, 24]–[44, 56]. Ô phải: cùng nội dung dời +48 dp, cả hai lớp `o = 1` (làm phẳng) để so. Pixel ô trái (tính, A.4, bề rộng 0): chỉ đỏ `[229, 141, 141, 255]`, chỉ xanh `[178, 181, 226, 255]`, xanh trên đỏ `[168, 144, 200, 255]` |
 
 Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
@@ -1024,7 +1024,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-12 | Thứ tự pass: cha trước con | `validate` K-luật, X5 (ảnh trống) |
 | PL-13 | Mặt nạ theo dấu `d` (mép cứng) | X21 (a), golden `layer_shape_*` |
 | PL-14 | Mặt nạ `clamp(d_px, 0, 1)` (dải lệch 0,5 px) | X21 (a) |
-| PL-15 | Ghép có hình không nhân `o` | golden `layer_shape_*` nửa phải |
+| PL-15 | Ghép có hình không nhân `o` | golden `layer_shape_*` lớp phải (`o = 0,75`) |
 | PL-16 | `nesting` không đếm `Layer` | X2 |
 | PL-17 | `layer_depth` đặt lại ở `Viewport` | X2 ca `Layer → Viewport → Layer` |
 | PL-18 | Lùi không nhân `alpha_scale` vào chữ | X4 hàng `Layer` (cảnh có chữ) |
@@ -1893,6 +1893,28 @@ two_elements_staggered: [500, 1500, 2500]
 new_element_after_stop: [500, 1500, 3500, 7500, 15500, 23500, 30500] d 31500
 oscillating_set_bounded: [500, 1000, 2000, 4000, 8000, 16000, 24000]
 validation ở lần thử: [(500, 'hạn'), (1500, 'hạn'), (3500, 'hạn')] ; n 3 d 7500
+```
+
+### A.9 Pixel của golden `layer_shape_*` (6.2)
+
+Nội dung đục mã nguyên ghi vào target một lần (mã nguyên nên không có tập làm tròn), ghép `o · C` lên nền ô, làm tròn một
+lần (hàm `enc`, `dec` như A.1):
+
+```python
+R=lambda x: math.floor(255*enc(x)+0.5)
+g=(40,160,60)
+for o in (1.0,0.75):
+  for name,B in (("trắng",1.0),("đen",0.0)):
+    print(o,name,[R(o*dec(c/255)+(1-o)*B) for c in g],255)
+```
+
+Kết quả:
+
+```
+1.0 trắng [40, 160, 60] 255
+1.0 đen [40, 160, 60] 255
+0.75 trắng [141, 190, 145] 255
+0.75 đen [34, 140, 52] 255
 ```
 
 ## Nhật ký sửa layerplan-fix1
