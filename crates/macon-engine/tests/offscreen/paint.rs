@@ -889,6 +889,42 @@ fn fraction_tile(image: &Image, index: u32) -> Vec<u8> {
         .collect()
 }
 
+/// Cặp bộ vẽ phần mềm `Off` và `X4` của các test #131. Vẽ qua [`common::MsaaRenderer::render`]: khung `X4` hạ xuống 1
+/// mẫu (`effects_degraded`, hay đỉnh target tạm không chứa attachment 4 mẫu) là lỗi, nên phép so `X4` với `Off` không
+/// xanh giả. Adapter không vẽ được 4 mẫu (`Error::Unsupported` khi tạo bộ vẽ `X4`): `SKIPPED-CAPABILITY`, `None`. Không
+/// có adapter: `skip_required`, `None`.
+fn software_off_and_x4() -> Option<(common::MsaaRenderer, common::MsaaRenderer)> {
+    let off = common::MsaaRenderer::new(true, Msaa::Off)?;
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_msaa(Msaa::X4);
+    let r = match OffscreenRenderer::new(config) {
+        Ok(r) => r,
+        Err(Error::Unsupported(reason)) => {
+            common::skip_capability(&format!(
+                "test={} adapter=\"{}\" không vẽ được Msaa::X4: {reason}",
+                off.test,
+                off.r.adapter_name()
+            ));
+            return None;
+        }
+        Err(Error::NoAdapter(reason)) => {
+            common::skip_required(&format!("no GPU adapter ({reason})"));
+            return None;
+        }
+        Err(e) => panic!("unexpected error: {e}"),
+    };
+    // Cùng dạng dòng với `common::renderer_with` (bước "Không được xanh giả" của CI đếm dòng này).
+    eprintln!("adapter (prefer_software=true): {}", r.adapter_name());
+    let x4 = common::MsaaRenderer {
+        test: off.test.clone(),
+        msaa: Msaa::X4,
+        prefer_software: true,
+        r,
+    };
+    Some((off, x4))
+}
+
 /// Issue #131: đường màu đặc (`rect.wgsl`) tính toạ độ so với tâm hình từ tâm pixel (`position.xy`), không từ varying
 /// nội suy giữa các đỉnh, nên độ phủ không phụ thuộc vị trí đỉnh sau rasterizer. Cảnh [`fraction_shapes`] trên nền đen
 /// đục, ở scale 1 và 2, `Msaa::Off` và `Msaa::X4`:
@@ -897,21 +933,15 @@ fn fraction_tile(image: &Image, index: u32) -> Vec<u8> {
 ///    đơn vị độ phủ đáng ≈ 3.300 mã, nên lệch toạ độ 1/512 px (snap đỉnh 1/256 của D3D, CI #130) đổi pixel mép
 ///    `2/1024` thành mã 0 hoặc ≈ 13 thay vì ≈ 6. Chỉ adapter snap đỉnh (WARP) mới lộ kiểu lệch này;
 /// 2. ba bản của mỗi dạng (dời nguyên pixel) giống nhau từng byte: không có gì phụ thuộc toạ độ tuyệt đối của đỉnh;
-/// 3. ảnh `X4` giống ảnh `Off` từng byte: fragment chạy một lần mỗi pixel tại tâm ở cả hai.
+/// 3. ảnh `X4` giống ảnh `Off` từng byte: fragment chạy một lần mỗi pixel tại tâm ở cả hai. Khung `X4` phải thật sự
+///    vẽ ở 4 mẫu ([`software_off_and_x4`]).
 ///
 /// Trên llvmpipe ba khẳng định này vẫn qua nếu `fs_main` đọc lại varying `local` (đột biến, đo 2026-12-21): ở toạ độ nhỏ
 /// varying đủ chính xác. Đột biến đó bị [`fractional_solid_rects_cover_alike_far_from_the_origin`] bắt.
 #[test]
 fn fractional_solid_rects_cover_from_the_pixel_centre() {
     let _watchdog = common::watchdog!(300);
-    let software = |msaa| {
-        common::renderer_with(
-            OffscreenConfig::new()
-                .with_prefer_software(true)
-                .with_msaa(msaa),
-        )
-    };
-    let (Some(mut off), Some(mut x4)) = (software(Msaa::Off), software(Msaa::X4)) else {
+    let Some((mut off, mut x4)) = software_off_and_x4() else {
         return;
     };
     for scale in [1.0_f32, 2.0] {
@@ -932,9 +962,7 @@ fn fractional_solid_rects_cover_from_the_pixel_centre() {
         let mut images = Vec::new();
         let mut moved = Vec::new();
         for (label, r) in [("Off", &mut off), ("X4", &mut x4)] {
-            let image = r
-                .render(&list, size, scale, Color::BLACK, None)
-                .expect("render");
+            let image = r.render(&list, size, scale, Color::BLACK, None);
             for v in 0..FRACTION_VARIANTS {
                 let first = fraction_tile(&image, v);
                 for copy in 1..FRACTION_COPIES {
@@ -985,14 +1013,7 @@ const FAR_SHIFT: u32 = 3072;
 #[test]
 fn fractional_solid_rects_cover_alike_far_from_the_origin() {
     let _watchdog = common::watchdog!(300);
-    let software = |msaa| {
-        common::renderer_with(
-            OffscreenConfig::new()
-                .with_prefer_software(true)
-                .with_msaa(msaa),
-        )
-    };
-    let (Some(mut off), Some(mut x4)) = (software(Msaa::Off), software(Msaa::X4)) else {
+    let Some((mut off, mut x4)) = software_off_and_x4() else {
         return;
     };
     let width = FAR_SHIFT + FRACTION_IMAGE.0;
@@ -1002,9 +1023,7 @@ fn fractional_solid_rects_cover_alike_far_from_the_origin() {
         let list = list_of(&shapes);
         let size = Size::new(width as f32 / scale, FRACTION_IMAGE.1 as f32 / scale);
         for (label, r) in [("Off", &mut off), ("X4", &mut x4)] {
-            let image = r
-                .render(&list, size, scale, Color::BLACK, None)
-                .expect("render");
+            let image = r.render(&list, size, scale, Color::BLACK, None);
             assert_eq!(
                 (image.width, image.height),
                 (width, FRACTION_IMAGE.1),
@@ -1108,14 +1127,7 @@ fn near_edge_shapes(scale: f32) -> Vec<RectPrimitive> {
 #[test]
 fn fractional_solid_rects_draw_the_same_at_off_and_x4() {
     let _watchdog = common::watchdog!(300);
-    let software = |msaa| {
-        common::renderer_with(
-            OffscreenConfig::new()
-                .with_prefer_software(true)
-                .with_msaa(msaa),
-        )
-    };
-    let (Some(mut off), Some(mut x4)) = (software(Msaa::Off), software(Msaa::X4)) else {
+    let Some((mut off, mut x4)) = software_off_and_x4() else {
         return;
     };
     for scale in [1.0_f32, 1.5] {
@@ -1127,12 +1139,8 @@ fn fractional_solid_rects_draw_the_same_at_off_and_x4() {
         );
         let expected = reference(&shapes, size, scale, Color::BLACK);
         let linear_segment = linear_segment_pixels(&expected);
-        let a = off
-            .render(&list, size, scale, Color::BLACK, None)
-            .expect("render Off");
-        let b = x4
-            .render(&list, size, scale, Color::BLACK, None)
-            .expect("render X4");
+        let a = off.render(&list, size, scale, Color::BLACK, None);
+        let b = x4.render(&list, size, scale, Color::BLACK, None);
         let differing = differing_pixels(&a, &b);
         eprintln!(
             "MEASURED rect131 near-edge scale={scale} linear_segment_pixels={linear_segment} \
