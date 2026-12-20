@@ -6,7 +6,8 @@ X18, 8.1 ĐO-OOM và ĐO-SIGMA, 8.2), ADR 0015 (QĐ-3, QĐ-4, QĐ-7, QĐ-10, QĐ
 găng (`:72`), quyết định 2026-12-14 (`:287-289`); `changes/WP-LAYER.md` (đã merge qua PR #173; mẫu cấu trúc, D-L 3.4,
 R-L 3.12, R-D 3.14, 6.1, 6.5, 7.3, mục 9), `changes/WP-SHADOW.md`, `changes/WP-RT1.md` (3.2 "chừa chỗ", Q-3),
 `changes/WP-MSAA.md` (7.3). Nhánh `docs/wp-blur-plan` từ `origin/main` `da2aff4`; bản blurplan-decisions merge
-`origin/main` `887d975` (WP-LAYER `L-b2`, PR #183, #185), mọi `tệp:dòng` vẫn đọc ở `da2aff4`. ADR 0019 đọc ở `origin/main`;
+`origin/main` `887d975` (WP-LAYER `L-b2`, PR #183, #185), mọi `tệp:dòng` vẫn đọc ở `da2aff4` trừ chỗ ghi "ở `887d975`"
+(`display_list/layer.rs` chỉ có từ `L-b2`). ADR 0019 đọc ở `origin/main`;
 PR #182 (ADR sửa 10, chưa merge lúc viết) chỉ đổi tiêu chí bộ nhớ lớp và oracle khoảng của X5, kế hoạch này không dựa
 vào chữ của PR đó.
 
@@ -175,7 +176,9 @@ impl LayerPrimitive {
   không có giá trị trung tính (NaN ⇒ 0 ở kênh màu đổi màu bóng một cách tuỳ tiện), và chỉ cấm giá trị không hữu hạn ở
   cửa vào mới giữ được I-B14 (`==` ổn định, damage không tính lại mỗi khung).
 - **Bất biến `==` (I-B14):** sau `with_effects`, mọi `f32` trong `effects()` hữu hạn (σ, offset kẹp; màu đã kiểm), nên
-  `l == l.clone()` với mọi lớp dựng được và hai lớp dựng từ cùng đầu vào thô bằng nhau (DM1 đứng). `−0,0` và `0,0` bằng
+  `effects()` của hai lớp dựng từ cùng tham số hiệu ứng thô bằng nhau và `l == l.clone()` với mọi lớp dựng được. Bất biến
+  chỉ nói về tham số hiệu ứng: cả lớp bằng nhau (DM1 đứng) khi thêm cùng `Arc` nội dung (hai `Arc` khác nhau thì so giá
+  trị nội dung, mà nội dung chứa NaN không bằng chính nó; ngoài phạm vi, I-B14). `−0,0` và `0,0` bằng
   nhau theo `==`, cho cùng ảnh (σ `−0,0` đi nhánh `σ_px < 0,25` như `0,0`; offset `−0,0` dịch 0; alpha `−0,0` ⇒
   đồng nhất), nên không cần chuẩn hoá dấu. `Effect` không derive `Hash`/`Eq`; khoá cache trọng số dùng bit của `σ'`
   (3.7), mà `σ' ≥ 0,25/8 > 0` hữu hạn, nên không gặp NaN hay `±0`.
@@ -496,8 +499,9 @@ bậc theo `S`).
 
 - `==` của lớp gồm `effects` đã kẹp và đã kiểm màu (C-B11, C-B22), nên DM1/DM2 tách nhau bằng phép so có sẵn. NaN
   không thể làm DM1 thành DM2 vì không `f32` nào trong `effects()` là NaN (I-B14): σ, offset NaN bị kẹp, màu NaN bị từ
-  chối ở `with_effects`. Còn NaN trong **nội dung** lớp (vd. `RectPrimitive` có màu NaN) thì như hôm nay: so nội dung
-  khác dù cùng giá trị, chỉ cùng `Arc` mới bằng (`display_list.rs:586`); WP này không đổi điều đó (I-B1).
+  chối ở `with_effects`. Điều này giả định cột "cùng `Arc`" của bảng: còn NaN trong **nội dung** lớp (vd. `RectPrimitive`
+  có màu NaN) thì như hôm nay: hai `Arc` khác nhau so nội dung khác dù cùng giá trị, chỉ cùng `Arc` mới bằng
+  (`display_list.rs:586`, `layer.rs:182` ở `887d975`); WP này không đổi điều đó (I-B1).
 - Ảnh P == F == D từng byte (X10 vế ảnh) cho mọi dòng.
 
 ### 3.11 Bộ đếm
@@ -543,7 +547,7 @@ Thời gian GPU theo nhóm (`PassGroup::Effect`) giữ nội bộ (Q-B6).
 | I-B11 | Retained: ảnh P == F == D từng byte ở mọi dòng DM-B | `bl9` |
 | I-B12 | Không compute shader, không feature, không phụ thuộc mới; `std::time::Instant` chỉ ở `src/time.rs`; không API wgpu/winit công khai | `check_boundaries.py`, review |
 | I-B13 | Ô uniform của hai pass bất kỳ trong một khung rời nhau: stride là bội của alignment và ≥ `SIZE`, ô cuối mỗi khối nằm trọn trong khối; mỗi pass đọc đúng tham số đã ghi cho nó (bố trí U-B, 3.7) | `uniform_slots_do_not_overlap`, `effect_uniform_size_matches_wgsl`, `effect_uniform_slots_multi_layer`, `effect_uniform_chunks_split_same_image` (`bl5`) |
-| I-B14 | Mọi `f32` trong `effects()` của một lớp dựng được là hữu hạn (σ, offset kẹp; màu không hữu hạn bị `with_effects` từ chối, C-B22), nên `l == l.clone()` và hai lớp dựng từ cùng đầu vào thô bằng nhau: lớp không đổi giữa hai khung không bao giờ rơi vào DM2 | `with_effects_stores_clamped`, `with_effects_rejects_non_finite_color` (`bl3`), `damage_effect_nonfinite_inputs_stable` (`bl9`) |
+| I-B14 | Mọi `f32` trong `effects()` của một lớp dựng được là hữu hạn (σ, offset kẹp; màu không hữu hạn bị `with_effects` từ chối, C-B22), nên **tham số hiệu ứng** ổn định theo `==`: `effects()` của hai lớp dựng từ cùng tham số hiệu ứng thô (kể cả NaN, `±∞`) bằng nhau, và `l == l.clone()` (bản sao chung `Arc` nội dung). Bất biến chỉ nói về `effects()`. Hình và opacity do WP-LAYER làm sạch (`display_list/layer.rs:46`, `:136` ở `887d975`). Nội dung: `==` của lớp coi hai `Arc` chung con trỏ là bằng, còn hai `Arc` khác nhau thì so giá trị (`layer.rs:182`), nên nội dung dựng riêng chứa NaN (vd. `RectPrimitive`, trường `f32` công khai, `PartialEq`) không bảo đảm bằng nhau; đó là việc của WP-LAYER/display list, ngoài phạm vi (`display_list.rs:586`). Hệ quả: lớp giữ **cùng `Arc` nội dung** giữa hai khung, dựng lại từ cùng tham số thô, không bao giờ rơi vào DM2 | `with_effects_stores_clamped`, `with_effects_rejects_non_finite_color` (`bl3`), `damage_effect_nonfinite_inputs_stable` (`bl9`) |
 
 ## 5. Các bước (PR nhỏ, tuần tự)
 
@@ -560,7 +564,7 @@ Cỡ: S ≤ 1 ngày, M 2–3 ngày, L ≥ 4 ngày (ước lượng, như WP-LAYE
 | **bl6** | GPU `DropShadow` (sắc, `d = 1`, `d > 1`), `fs_merge`, mặt nạ ở bước đầu, chuỗi tới 4 bước | G-B2 `dropshadow_gpu_in_interval_*`, `dropshadow_fractional_offset`, `blur_spills_outside_shape`, `effect_chain_order_changes_image` (X14 (c) vế ảnh), `dropshadow_color_alpha_premultiplied`, `chain_four_steps_in_interval`, `dropshadow_content_outside_shape_masked` (PB-12, PB-31; quy tắc `src` của 3.5: lớp `o = 1`, scale 1, trên nền trắng đục; hình rect bán kính 0 `S = [8, 8 + w) × [8, 24)` px, gốc neo `a = (8, 8)`; nội dung đục `A = [8, 12) × [8, 24)` trong hình và `B = [8 + w, 16 + w) × [8, 24)` ngay ngoài cạnh phải: `B` nằm trong `T` (lề và lưới làm `T ⊋ S`) nên được vẽ vào `C`; `DropShadow` đen alpha 1, offset `(1/2, 0)` px lẻ; ba ca: sắc σ 0 `w = 16`, `d = 1` σ 2 px `w = 16`, `d = 2` σ 12 px `w = 64` (khe từ `A` tới `B` là 12, 12, 60 px, lớn hơn tầm của bậc cộng 1: 1, 9, 51). Kỳ vọng: mọi pixel `x ∈ [8 + w, 16 + w)`, `y ∈ [8, 24)` **bằng nền từng byte** (`Cm = 0` vì `M = 0`; `Ã = 0` vì texel đọc được ngoài hình có `M = 0` và texel trong hình thuộc khe trong suốt), cộng G-B2 mọi pixel-kênh theo 6.2 (c). Tính tay (`Fraction`) ca sắc, cột `x = 24` (`u = 23,5`, hai texel `23`, `24` trọng số 1/2): đúng `Ã = 1/2·M(23)·a(23) + 1/2·M(24)·a(24) = 1/2·1·0 + 1/2·0·1 = 0`, pixel tuyến tính `1 − Ã = 1`, mã 255; PB-31 (không `M`): `Ã = 1/2·0 + 1/2·1 = 1/2` (và 1 ở `x ∈ [25, 32)`), tuyến tính 1/2, mã ≠ 255; PB-12 (`M` tại điểm lấy mẫu `x = 24,0` trên cạnh, bằng 1/2, nhân sau song tuyến): `Ã = 1/2 · (1/2·0 + 1/2·1) = 1/4`, tuyến tính 3/4, mã ≠ 255. Ca mờ: đúng `Ã = 0` (như trên, `A` ngoài tầm); PB-31 cho `Ã > 0` từ `B`) | bl5, `L-b5` | L |
 | **bl7** | Ngân sách và lùi: H-B trong khung, móc `DENY_EFFECT_BYTES`, bảng 3.9 | `effect_ladder_fixed_budgets` (GPU, bảng 3.6), `effect_ladder_real_budget`, `effect_target_stable_across_levels`, bốn test của 3.9, X4 hai hàng, X13 phần "ép thiếu ở σ 128 px ⇒ lùi ngay" | `L-b7` | M |
 | **bl8** | Lồng, viewport, MSAA theo pass | `nested_child_shadow_not_cut`, `effect_layer_in_viewport`, `effect_layer_with_path_msaa`, `fallback_parent_scales_effect_child` | `L-b6` | M |
-| **bl9** | Damage DM-B, rồi **công khai** (3.1) cùng `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | năm test DM-B, `damage_effect_nonfinite_inputs_stable` (I-B14: mỗi khung dựng **lại** lớp từ cùng đầu vào thô, hai khung không đổi khác: (i) `Blur` σ NaN, `DropShadow` σ `+∞`, offset (NaN, `−∞`), alpha `−0,0`, gán thẳng ⇒ `with_effects` `Ok`; (ii) 12 ca màu của `bl3`, ứng dụng đẩy `with_effects(..).unwrap_or(lớp không hiệu ứng)`; mỗi ca khung 2 có lớp góp damage ∅ (DM1), `damage_px == 0`, đi đường C), X10, X7 phần bộ đếm hiệu ứng `frame_stats_effect_scene_exact` | `L-b8` (damage lớp; lớp đã công khai) | M |
+| **bl9** | Damage DM-B, rồi **công khai** (3.1) cùng `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | năm test DM-B, `damage_effect_nonfinite_inputs_stable` (I-B14: mỗi khung dựng **lại** lớp từ cùng tham số thô (hiệu ứng, hình, opacity) và **cùng một `Arc` nội dung** giữ từ khung 1 (không dựng lại nội dung: nội dung dựng riêng chứa NaN không thuộc I-B14), nội dung chỉ số hữu hạn, hai khung không đổi khác: (i) `Blur` σ NaN, `DropShadow` σ `+∞`, offset (NaN, `−∞`), alpha `−0,0`, gán thẳng ⇒ `with_effects` `Ok`; (ii) 12 ca màu của `bl3`, ứng dụng đẩy `with_effects(..).unwrap_or(lớp không hiệu ứng)`; mỗi ca khung 2 có lớp góp damage ∅ (DM1), `damage_px == 0`, đi đường C), X10, X7 phần bộ đếm hiệu ứng `frame_stats_effect_scene_exact` | `L-b8` (damage lớp; lớp đã công khai) | M |
 | **bl10** | QĐ-15: S-B, phần tử `deficient` do hiệu ứng, khung thử chạy lại H-B; X15 (b)(c) với lớp `Blur` | `retry_effect_degraded_upgrades_on_budget`, `retry_effect_upgrades_to_fitting_level`, X15 `oom_frame_with_blur_layer`, `offscreen_oom_blur_err_budget` | `L-b9` | M |
 | **bl11** | `B_eff`: `EffectTransient` vào `U_k` và bước 0; X18 ca `Blur` (1)–(5), (7)–(9); ĐO-OOM blur; `α = 0,75` tạm thời, chốt chính thức trên số ĐO-OOM (Q-B7) | `x18_blur_*` (mỗi phần một test), `u_k_includes_effect_transient` | `L-b10` | M |
 | **bl12** | Ngẫu nhiên GPU ≥ 2.000 cảnh có oracle độc lập (6.4) | `effect_random_gpu_scenes`, `effect_random_cpu_plan_100k` | `L-b11` | M |
