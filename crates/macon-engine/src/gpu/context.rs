@@ -619,6 +619,18 @@ impl Gpu {
         retained.frame_events(lost, budget, pool);
     }
 
+    /// Device đã mất (callback `set_device_lost_callback` của wgpu đã ghi `GpuHealth`, issue #128) ⇒
+    /// `Error::Device` nêu "thiết bị GPU đã mất" kèm lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá,
+    /// không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
+    /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng, và
+    /// `create_buffer_init` panic khi map buffer hỏng.
+    pub(crate) fn check_device(&self) -> Result<(), Error> {
+        match self.textures.lost_message() {
+            None => Ok(()),
+            Some(reason) => Err(Error::Device(format!("thiết bị GPU đã mất: {reason}"))),
+        }
+    }
+
     /// Ngân sách hiện tại `(GPU, CPU)`: đổi thì phép cấp vừa lỗi (`R`, attachment) được thử lại ngay.
     pub(super) fn budget_key(&self) -> (u64, u64) {
         let budget = self.acct.budget;
