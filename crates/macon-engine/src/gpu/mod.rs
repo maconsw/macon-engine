@@ -5,8 +5,10 @@
 //!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
 //! - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
-//! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, biên `effect_chain_bounds`,
-//!   instance của `shadow.wgsl`).
+//! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).
+//! - `effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của
+//!   lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU, chưa nối
+//!   vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`.
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
@@ -38,11 +40,13 @@
 
 mod admit;
 mod batch;
+mod blur_plan;
 mod clip;
 mod context;
 #[cfg(test)]
 pub(crate) mod damage_tests;
 mod draw;
+mod effect_bounds;
 #[cfg(test)]
 mod format_tests;
 mod frame;
