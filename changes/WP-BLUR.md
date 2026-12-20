@@ -71,6 +71,7 @@ trong 2.3. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run` (n�
 | C-B18 | `graphics/effect.rs:17-26` `SIGMA_IDENTITY_PX = 0,25` "WP-BLUR có thể đổi", ADR "chốt ở WP-BLUR bằng golden" | Bước nhảy của `Blur` ở ngưỡng (tính, A.4 (1) và tính tay): nhân `K = ⌈4 × 0,25⌉ = 1`, trọng số cạnh `3,3524e-4`, đổi pixel mép tối đa 1 mã (trắng trên đen: 0 → 1; đen trên trắng: 0 → 1) | Giữ 0,25 px. `bl5` kiểm trên GPU (`blur_identity_threshold_jump`) |
 | C-B19 | WP-LAYER `L-b0`..`L-b13` chưa có mã | Mọi tên hàm, móc và test của WP-LAYER trích ở đây là **kế hoạch**; WP-LAYER đổi khi cài thì kế hoạch này phải đối chiếu lại | Rủi ro R-B1; mỗi bước `bl*` bắt đầu bằng đối chiếu tên với mã đã merge (5.1) |
 | C-B20 | `ENGINE-FX-PLAN.md:141` ước lượng 3 (2,5–5) V | Kế hoạch có 15 bước (`bl0`–`bl14`): 2 S, 10 M, 3 L (mục 5), và bám nhịp WP-LAYER | Q-B12: PM xem lại sau `bl0` |
+| C-B21 | ADR 0015 hàng "Buffer vẽ của khung" (`0015:137`: đếm bằng `Demand::instance`); ADR 0019 không nói buffer tham số của pass hiệu ứng | Mỗi pass hiệu ứng cần một ô uniform 624 B, stride 768 B ở `Limits::default()` (3.7). Bản đầu kế hoạch đặt ô cách đúng `min_uniform_buffer_offset_alignment` (256 B): ô chồng nhau (Codex blurplan r1). Số pass của khung không có trần: bỏ byte uniform khỏi ngân sách thì khung nhiều lớp nhỏ vượt ngân sách (A.7 (7)) | Bố trí U-B (3.7): stride = `roundUp(alignment, SIZE)`, khối theo `max_buffer_size` như buffer instance; byte uniform vào `kiểm` qua `Demand::instance` (3.6); test `uniform_slots_do_not_overlap` và ba test GPU ở `bl5`, `effect_ladder_counts_uniform_bytes` ở `bl4`; đột biến PB-27, PB-28 |
 
 ## 2. Hiện trạng thật của mã (`da2aff4`)
 
@@ -84,6 +85,7 @@ trong 2.3. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run` (n�
 | Pool target | `gpu/targets/book.rs:184` `TargetKind` (viewport, `R`, attachment MSAA); định dạng mọi target = định dạng đích (`gpu/targets.rs:32` `output_format`) | `TargetKind::EffectTransient` (WP-RT1 3.2 đã "chừa chỗ"); `TargetKind::Layer` của `L-b3` |
 | Timestamp | `gpu/frame_timer.rs`: `MAX_TIMED_PASSES = 16` (`:22`), `GroupTimes` nội bộ "chưa công khai tới WP-BLUR" (`:58`); `gpu/context.rs:85` `gpu_groups` | Nhóm `Effect`; quyết định công khai (Q-B6) |
 | Bộ đếm | `profile.rs`: `passes` (`:252`), `effects_skipped` (`:266`), `effects_degraded` (`:270`), `shadows` (`:274`), `targets_created` (`:346`), `transient_peak_bytes` (`:351`); `resource/mod.rs`: `effects_skipped` (`:143`), `effects_degraded` (`:149`) | `FrameStats::effect_passes`; bộ đếm lớp và `effect_budget_*` của WP-LAYER (`L-b4`, `L-b10`) |
+| Giới hạn device, buffer theo khung | Mọi device xin `wgpu::Limits::default()` (`offscreen.rs:54-72`, `gpu/surface.rs:426`; ghi ở `gpu/limits_probe.rs:5`), không có uniform buffer nào (chỉ instance và storage); buffer instance chia khối theo `max_buffer_size` (`gpu/batch.rs:96`), đếm bằng `Demand::instance` (`resource/mod.rs:279-293`, `gpu/draw.rs:1719`) | Bố trí uniform `EffectParams`, stride, khối, binding dynamic offset (3.7) |
 | Tham chiếu CPU | `graphics/shadow_ref.rs`: chập Gaussian 2D số (lưới mịn, nhân cắt `4σ`, `KERNEL_CUT_SIGMAS = 4`, `:82`), so ảnh `DEFAULT_GPU_TOLERANCE = 3` (`:105`); `graphics/golden_cpu.rs` | Tham chiếu blur trên **ảnh rời rạc** (CPU-REF-BLUR của kế hoạch FX), mô hình khoảng của chuỗi pass, mô hình kế hoạch P-B/H-B (`bl1`) |
 | Display list | `display_list.rs:15` "CHƯA hỗ trợ: … blur, độ trong suốt cho cả nhóm" | `Primitive::Layer` và mọi thứ của WP-LAYER (`L-b2`..`L-b8`) |
 
@@ -284,11 +286,15 @@ một tam giác phủ cả target đích của pass, `Load::Clear` trong suốt,
   chung giữa lớp (C-B8). `transient_peak_bytes` tính cả `EffectTransient`.
 - **`effect_passes`** = tổng cột "Số pass" của các bước đã chạy; `passes` cộng cùng số đó (pass hiệu ứng là pass).
   Pass nội dung và pass của cha không tính vào `effect_passes`.
+- **Byte uniform của lớp:** `uniform = (số pass hiệu ứng) · stride` (3.7; 768 B mỗi pass ở `Limits::default()`), là
+  buffer vẽ của khung, không phải target: không vào `bytes`, `transient_peak_bytes` hay `U_k`, nhưng vào ngân sách qua
+  `Demand::instance` (3.6). Hạ bậc có thể **tăng** byte uniform (`Blur` `d = 1` 2 pass → `d > 1` 4 pass).
 - **Ví dụ** (tính, A.2b): lớp phủ cả đích 1080p, `Blur` σ 8 px (`d = 1`, `reach` 43): `T` 2.016 × 1.176 (+14,33 % so
   đích), `C` và `X` 9.483.264 B mỗi cái, đỉnh lớp 18.966.528 B (18,09 MiB), 2 pass hiệu ứng.
 
 `PassWork` thêm `Effect(EffectPass)` (`gpu/plan.rs:56`, comment C-8 cập nhật), `EffectPass { kind: Down | H | V | Up |
-Merge, src: TargetId, src2: Option<TargetId>, uniform_slot: u32 }`. `PassGroup` thêm `Effect` (`COUNT` 3 → 4 sau
+Merge, src: TargetId, src2: Option<TargetId>, uniform_slot: u32 }` (`uniform_slot` là chỉ số ô trong khung, đánh liên
+tiếp theo thứ tự pass; khối và dynamic offset suy ra theo 3.7). `PassGroup` thêm `Effect` (`COUNT` 3 → 4 sau
 `PassGroup::Layer` của `L-b3`). `validate` K1–K13 không đổi luật; thêm ca test: hai
 pass đọc/ghi luân phiên cùng cặp target trong một lớp (ping-pong) hợp lệ; pass `Up` ghi `cur` mà không đọc nó.
 
@@ -304,18 +310,29 @@ pass đọc/ghi luân phiên cùng cặp target trong một lớp (ping-pong) h�
 
 1. `m = n` (số bước còn chạy, là tiền tố `E*[0..m]`).
 2. Với `k = 0, 1, 2, 3`: kế hoạch `P(m, k)` = mỗi bước `i < m` chạy ở bậc `min(8, d_σ(i) · 2^k)` (bóng sắc luôn sắc).
-   `kiểm(bytes(P(m, k)))` đúng ⇒ trả `P(m, k)`, `effects_degraded = Σ_i log2(d_i / d_σ(i))`, `effects_skipped = n − m`.
+   `kiểm(Demand { gpu: bytes(P(m, k)), instance: uniform(P(m, k)) })` đúng ⇒ trả `P(m, k)`,
+   `effects_degraded = Σ_i log2(d_i / d_σ(i))`, `effects_skipped = n − m`.
 3. Không `k` nào vừa: `m = 0` ⇒ lùi cả lớp (`skipped = 1 + n`). Ngược lại `m -= 1` (bỏ bước **cuối** danh sách), về 2.
 
 - `kiểm` là hàm của WP-LAYER 3.8 (B_eff, Demand + thả mục rảnh, `R`, …). Mỗi lần gọi chạy đủ thang, nên `R` bị bỏ
   **trước** khi hạ chất lượng (thứ tự ADR 0015 QĐ-4: bậc hạ ở bước 5). Lần gọi thứ hai trở đi không còn gì để thả.
+- **Byte uniform trong ngân sách** (C-B21): `uniform(P)` = số pass của `P` × stride (3.5, 3.7) vào `kiểm` qua
+  `Demand::instance` (`resource/mod.rs:279-293`; byte instance tính cả CPU lẫn GPU), như buffer instance (ADR 0015
+  `0015:137`). `B_eff`, `U_k` và `bytes` vẫn chỉ là byte target. Nếu `kiểm` của `L-b7` chỉ nhận byte target thì `bl4`
+  mở rộng nó nhận `Demand` (ghi trong đối chiếu C-B19). Không tính thì một khung nhiều lớp nhỏ vượt ngân sách: 1 GiB
+  lớp `DropShadow` sắc `T` 8 × 8 cần 1.610.612.736 B uniform, 1,5 lần ngân sách (A.7 (7)). Tổng `bytes + uniform`
+  không đơn điệu theo `k` (A.7 (8): `T` 8 × 8 `Blur` `d = 1` 2.048 B, `d = 2` 3.456 B); thang thử mọi `k` theo thứ tự,
+  không giả định đơn điệu, và A.7 (8) chạy lại so khớp hai cài đặt của A.6c với nhu cầu hai phần (20.000 ca).
 - `P(m, 0)` với mọi bước `d_σ = 8` bằng `P(m, 1..3)` (cùng byte): "lùi ngay, không bậc hạ" của X13 là hệ quả, không ca riêng.
 - Bỏ bước cuối thay vì bước tốn nhất: QĐ-8 (`0019:246`) chỉ nói "theo thứ tự ngược độ tốn" giữa **loại** (Refraction →
   Backdrop → bộ lọc nội dung), không nói trong nhóm bộ lọc nội dung. Bỏ đuôi giữ tiền tố của danh sách (ảnh là tiền tố của
   chuỗi, dễ đoán, dễ test) (Q-B13 phụ (b)).
 - **Ca cố định** (`effect_ladder_fixed_budgets`, `bl7`; tính, A.6): `T` 256 × 256, `E*` = [`Blur` 12 px (`d_σ` 2),
   `DropShadow` 4 px (`d_σ` 1)]. Byte theo bậc: `k = 0` 917.504; `k = 1` 688.128; `k = 2` 565.248; `k = 3` 532.480; chỉ
-  `Blur`: 393.216 / 294.912 / 270.336 / 270.336; không bước: 262.144.
+  `Blur`: 393.216 / 294.912 / 270.336 / 270.336; không bước: 262.144. Cột "Byte còn trống" dưới là phần target
+  (`Demand::gpu`), ép bằng móc `DENY_EFFECT_BYTES` (3.9), vốn chỉ so ngưỡng với phần đó; phần uniform đi đường thật
+  và luôn vừa trong test này: 7 pass (5.376 B) ở `k = 0`, 8 pass (6.144 B) ở `k = 1..3`, chỉ `Blur` 4 pass (3.072 B)
+  (A.7 (6)). `effect_ladder_real_budget` dùng ngân sách thật, gồm cả hai phần.
 
   | Byte còn trống | Kết cục | `effects_degraded` | `effects_skipped` |
   |---|---|---|---|
@@ -348,8 +365,41 @@ pass đọc/ghi luân phiên cùng cặp target trong một lớp (ping-pong) h�
   `cur`), `col` = màu premultiplied tuyến tính (alpha màu nhân vào), `Ã` là ảnh alpha đã mờ lấy mẫu song tuyến tại
   `(p − off − T.min + 0,5)/d − 0,5` (bóng sắc: `α(cur)` ở `d = 1`). Đây là `(o·C') over B` của `0019:134` khi không có
   `Backdrop`, với `C'` = nội dung trên bóng.
-- **Uniform:** một buffer mỗi khung, một ô mỗi pass cách `min_uniform_buffer_offset_alignment` (đọc ở `bl0`; 256 B theo
-  mặc định WebGPU), dynamic offset. Trọng số tính `f64` trên CPU, cache theo `(σ'` bit `f32`, `K)` trong khung.
+- **Uniform (bố trí U-B, nguồn duy nhất; tính, A.7):** mỗi pass một **ô** chứa trọn cấu trúc `EffectParams` (một
+  kiểu cho mọi entry, có cả trường của `Merge` từ `bl5` để `bl6` không đổi bố trí). Luật bố trí WGSL ở không gian địa
+  chỉ uniform (mảng bước bội 16, struct căn 16):
+
+  | Trường | Kiểu WGSL | Offset | Cỡ | Dùng ở |
+  |---|---|---|---|---|
+  | `weights` | `array<vec4<f32>, 33>` | 0 | 528 | `H`/`V`: `w_j` ở `weights[j / 4][j % 4]`, `0 ≤ j ≤ K ≤ 128` (129 ≤ 132 chỗ) |
+  | `color` | `vec4<f32>` | 528 | 16 | `Merge`: màu bóng premultiplied tuyến tính |
+  | `mask_rect`, `mask_radii` | `vec4<f32>` ×2 | 544, 560 | 32 | mặt nạ `M` ở bước đầu (biểu diễn hình của `L-b5`) |
+  | `origin` | `vec2<f32>` | 576 | 8 | `T.min`, pixel khung (mặt nạ) |
+  | `offset` | `vec2<f32>` | 584 | 8 | `Merge`: `off` |
+  | `dir` | `vec2<i32>` | 592 | 8 | `H`/`V`: `e` |
+  | `k`, `d`, `flags` | `u32` ×3 | 600, 604, 608 | 12 | `K`; bậc `d`; bit 0 = nhân `M` |
+
+  `SIZE = roundUp(16, 612) = 624` B. **Stride ô** `= roundUp(min_uniform_buffer_offset_alignment, SIZE)`: kích thước
+  **toàn bộ** cấu trúc làm tròn lên bội của alignment, **không** phải bằng alignment (ô cách đúng alignment thì 624 B
+  chồng 368 B lên ô sau: ghi pass sau làm hỏng trọng số chỗ 64..131 và mọi tham số của pass trước, A.7 (4)). Alignment
+  đọc từ `device.limits()` lúc chạy, không viết cứng; engine xin device với `wgpu::Limits::default()` (`offscreen.rs:54-72`,
+  `gpu/surface.rs:426`, `gpu/limits_probe.rs:5`) nên alignment hiệu lực là 256 ⇒ **stride 768 B** (alignment 32–128 ⇒
+  640 B). CPU ghi ô bằng `to_le_bytes` tại offset của bảng (như `gpu/instance.rs`, `gpu/paint.rs`; không thêm phụ thuộc),
+  phần đệm là 0.
+- **Binding:** layout `BufferBindingType::Uniform`, `has_dynamic_offset: true`, `min_binding_size = SIZE`; bind group
+  bind cửa sổ `SIZE` byte (không phải cả buffer); dynamic offset của ô `s` là `(s mod S_c) · stride` trong khối
+  `⌊s / S_c⌋`. Nhóm 0 = uniform, nhóm 1 = một hoặc hai texture (`Merge` đọc `cur` và ảnh bóng). Nhu cầu so
+  `Limits::default()` (A.7 (2)): 2 ≤ `max_bind_groups` 4; 1 ≤ `max_dynamic_uniform_buffers_per_pipeline_layout` 8;
+  2 ≤ `max_sampled_textures_per_shader_stage` 16; `SIZE` 624 ≤ `max_uniform_buffer_binding_size` 65.536.
+- **Buffer và khối:** buffer uniform là buffer vẽ của khung (ADR 0015, hàng "Buffer vẽ của khung", `0015:137`), chia
+  khối theo `max_buffer_size` như buffer instance (`gpu/batch.rs:96` `instances_per_chunk_of`): `S_c` = số ô lớn nhất có
+  `(S_c − 1) · stride + SIZE ≤ max_buffer_size`, 349.525 ô ở 256 MiB (A.7 (5)); mỗi khối một bind group, ghi một lần
+  mỗi khung trước pass hiệu ứng đầu. Số pass của khung không có trần riêng: byte uniform đi qua ngân sách (3.6, 3.8),
+  nên số khối bị chặn bởi ngân sách, không bởi giới hạn device (A.7 (7)). Móc `#[cfg(test)]`
+  `UNIFORM_SLOTS_PER_CHUNK` ép `S_c` nhỏ để test cắt khối trên GPU mà không đổi `max_buffer_size` (giới hạn đó còn chặn
+  buffer đọc về).
+- Trọng số tính `f64` trên CPU, cache theo `(σ'` bit `f32`, `K)` trong khung; cache chỉ tránh tính lại, **mỗi pass vẫn
+  có ô riêng** (`H` và `V` cùng nhân khác `dir`).
 - **Gốc toạ độ:** pass nội dung vẽ `C` với gốc `T.min` (cơ chế gốc `g` của WP-LAYER 3.6); mọi pass hiệu ứng dùng toạ độ
   texel; mặt nạ tính ở pixel khung `T.min + texel + 0,5`.
 
@@ -358,7 +408,8 @@ pass đọc/ghi luân phiên cùng cặp target trong một lớp (ping-pong) h�
 - `TargetKind::EffectTransient` (`gpu/targets/book.rs:184`; chỗ đã chừa ở WP-RT1 3.2): nhóm Khung khi dùng, pin cả khung,
   rảnh về pool sau khung như target lớp (WP-LAYER 3.8). Định dạng = định dạng đích (K7, C-B7).
 - Byte của lớp = công thức ở 3.5; `kiểm` bước 0 (`B_eff`) cộng byte target lớp **và** `EffectTransient` đã cấp trong khung.
-  `U_k` (ADR 8.2) = cùng tổng đó của khung `k` (target lớp + hiệu ứng), lấy từ bản ghi khung.
+  `U_k` (ADR 8.2) = cùng tổng đó của khung `k` (target lớp + hiệu ứng), lấy từ bản ghi khung. Byte uniform (3.7) không
+  thuộc `B_eff`/`U_k` (buffer vẽ của khung, như buffer instance) nhưng vào `kiểm` qua `Demand::instance` (3.6, C-B21).
 - Không đổi máy trạng thái `B_eff` của `L-b10`; WP này chỉ (a) cho `EffectTransient` vào `U_k` và bước 0, (b) thêm ca `Blur`
   của X18, (c) đo ĐO-OOM cho blur, (d) **chốt `α`** (Q-B7).
 - Tiêu chí bộ nhớ là đỉnh theo mô hình P-B (Q-B11, C-B4); số tính ở 7.1 N-B5.
@@ -374,8 +425,8 @@ pass đọc/ghi luân phiên cùng cặp target trong một lớp (ping-pong) h�
 
 Tham chiếu ảnh của các ca lùi là **cùng cảnh dựng lại không có bước bị bỏ**, vẽ trên GPU; so **từng byte** (lùi chỉ bỏ pass,
 không đổi phép tính của phần còn lại; I-B2). Ép bằng móc `#[cfg(test)]` `DENY_EFFECT_BYTES` (thay kết quả `kiểm` theo
-ngưỡng byte, không chạy thang thả) và bằng ngân sách thật (`effect_ladder_real_budget`, pool không còn gì để thả, như
-`fallback_b4_real_budget_denied`).
+ngưỡng byte của phần target `Demand::gpu`, không chạy thang thả) và bằng ngân sách thật (`effect_ladder_real_budget`,
+pool không còn gì để thả, như `fallback_b4_real_budget_denied`).
 
 ### 3.10 Trạng thái chất lượng S-B, QĐ-15, damage DM-B
 
@@ -408,7 +459,7 @@ bậc theo `S`).
 | `effects_skipped` | + `n − m`; lùi cả lớp `1 + n` | `profile.rs:266`, `resource/mod.rs:143` |
 | `targets_created`, `transient_peak_bytes` | gồm `EffectTransient` | `profile.rs:346`, `:351` |
 | `layer_budget_fallbacks` (`pub(crate)`, WP-LAYER) | + 1 mỗi lớp hạ/bỏ bước vì ngân sách | DM-B DM3 |
-| `effect_plan_log` (`pub(crate)`, mới, chỉ test) | `(LayerOrdinal, k, m, T, byte)` mỗi lớp | test 6.2 (d), 6.4, bộ đo |
+| `effect_plan_log` (`pub(crate)`, mới, chỉ test) | `(LayerOrdinal, k, m, T, byte, byte uniform)` mỗi lớp | test 6.2 (d), 6.4, bộ đo |
 
 Thời gian GPU theo nhóm (`PassGroup::Effect`) giữ nội bộ (Q-B6).
 
@@ -438,6 +489,7 @@ Thời gian GPU theo nhóm (`PassGroup::Effect`) giữ nội bộ (Q-B6).
 | I-B10 | Bộ đếm và byte bằng mô hình P-B/H-B chính xác | 6.2 (d), 6.4 |
 | I-B11 | Retained: ảnh P == F == D từng byte ở mọi dòng DM-B | `bl9` |
 | I-B12 | Không compute shader, không feature, không phụ thuộc mới; `std::time::Instant` chỉ ở `src/time.rs`; không API wgpu/winit công khai | `check_boundaries.py`, review |
+| I-B13 | Ô uniform của hai pass bất kỳ trong một khung rời nhau: stride là bội của alignment và ≥ `SIZE`, ô cuối mỗi khối nằm trọn trong khối; mỗi pass đọc đúng tham số đã ghi cho nó (bố trí U-B, 3.7) | `uniform_slots_do_not_overlap`, `effect_uniform_size_matches_wgsl`, `effect_uniform_slots_multi_layer`, `effect_uniform_chunks_split_same_image` (`bl5`) |
 
 ## 5. Các bước (PR nhỏ, tuần tự)
 
@@ -446,11 +498,11 @@ Cỡ: S ≤ 1 ngày, M 2–3 ngày, L ≥ 4 ngày (ước lượng, như WP-LAYE
 | Bước | Nội dung | Test (tên) | Cần | Cỡ |
 |---|---|---|---|---|
 | **bl0** | Đo và đối chiếu, không đổi hành vi: đọc `ε_q` alpha từ `L-b0`; sha256 ảnh và bộ đếm của `rt1_ab` (82 ca) và cảnh lớp của WP-LAYER làm gốc A/B; `max_texture_dimension_2d`, `min_uniform_buffer_offset_alignment` trên llvmpipe home1; `size_of` của `Primitive`, `LayerPrimitive`; baseline S-FS-thẳng (7.2); đối chiếu mọi tên WP-LAYER trích ở đây với mã đã merge, sửa kế hoạch nếu lệch (C-B19) | (chỉ đo, báo cáo trong PR tài liệu) | `L-b0`; WP-LAYER đã merge tới bước cao nhất có thể | S |
-| **bl1** | Tham chiếu và mô hình CPU `graphics/blur_ref.rs` (6.2): lý tưởng `f64`, thuật toán `f64` của P-B, khoảng 8 bit, mô hình kế hoạch (byte, H-B, `T`, bộ đếm); cổng G-B1 | `blur_ref_ideal_separable_matches_direct_2d`, `blur_algorithm_meets_q4` (G-B1, cảnh A.4), `blur_ref_interval_contains_algorithm_unquantized_when_eps_large`, `blur_ref_plan_bytes_fixed` (A.2, A.6), `blur_ref_kernel_independent_matches_plan` (chạy ở `bl2`) | `L-b1` (`layer_ref`, `EPS_Q`) | L |
+| **bl1** | Tham chiếu và mô hình CPU `graphics/blur_ref.rs` (6.2): lý tưởng `f64`, thuật toán `f64` của P-B, khoảng 8 bit, mô hình kế hoạch (byte, H-B, `T`, bộ đếm); cổng G-B1 | `blur_ref_ideal_separable_matches_direct_2d`, `blur_algorithm_meets_q4` (G-B1, cảnh A.4), `blur_ref_interval_contains_algorithm_unquantized_when_eps_large`, `blur_ref_plan_bytes_fixed` (A.2, A.6, A.7 (6)), `blur_ref_kernel_independent_matches_plan` (chạy ở `bl2`) | `L-b1` (`layer_ref`, `EPS_Q`) | L |
 | **bl2** | Hàm thuần `gpu/blur_plan.rs` (3.3: `σ_px`, `d_σ`, `K`, trọng số, `reach`, tầm theo bậc) và `gpu/effect_bounds.rs` (`effect_chain_bounds` tổng quát; bóng của hình chuyển sang, giữ `⌈3σ⌉`) | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_reach_table` (bảng 3.3), `blur_reach_covers_every_level` (bản Rust của A.1 (1)(2)), `dropshadow_insets_cover_footprint` (A.1 (3)), X14 (a) `effect_bounds_hand_cases` (gồm `(94, 90, 94, 98)`), X14 (c) `effect_bounds_order_independent`, `box_shadow_bounds_unchanged` (A/B quad bóng) | — (chỉ `gpu/shadow.rs` có sẵn) | M |
 | **bl3** | API `pub(crate)`: `Effect`, `Blur`, `DropShadow`, `EffectKind`, `check_chain`, `with_effects`, `effects()` vào chỗ dự trữ của `LayerPrimitive`; `==`, `Debug` | X1 phần `Blur`/`DropShadow` `effect_ctor_clamps`, X2 `with_effects_errors` (5 bộ lọc; bốn ca thẻ qua `check_chain`), X3 `effect_css_matches_new`, `with_effects_stores_clamped`, `with_effects_replaces_list`, `effects_kind_counts_content_filters` | `L-b2` | S |
-| **bl4** | Kế hoạch khung: `E*`, D-B (sửa `F` và `SKD_fx` trong `gpu/layer_decide.rs`), `T` và gốc neo, thang H-B thuần, `TargetKind::EffectTransient`, `PassGroup::Effect`, `PassWork::Effect`, `content_bounds` thấy lớp con nở | `effect_decision_table_exhaustive`, `effect_ladder_matches_enumeration` (A.6c), `effect_chain_identity_dropped` (Q-B8), `effect_target_formula_cases` (A.2b, A.2c, A.2d), `plan_validate_effect_ping_pong`, `content_bounds_includes_child_effect_insets` | `L-b3` | M |
-| **bl5** | GPU `Blur` không hình: `gpu/effect.wgsl` (`fs_blur`, `fs_down`, `fs_up`), uniform, ghép blit; `effect_passes` (`pub(crate)`) | G-B2 `blur_gpu_in_interval_*` (cảnh 6.1, bảy σ × ba cảnh màu), ĐO-B3 báo số, `blur_identity_threshold_jump` (C-B18), `blur_translation_invariant_integer`, `blur_clip_cut_matches_unclipped`, `blur_passes_counted` (2 hoặc 4), `blur_large_sigma_scale5_clamped` (X13 phần ảnh), `blur_d8_large_sigma` (X13 σ 128 px) | `L-b4` | L |
+| **bl4** | Kế hoạch khung: `E*`, D-B (sửa `F` và `SKD_fx` trong `gpu/layer_decide.rs`), `T` và gốc neo, thang H-B thuần, `TargetKind::EffectTransient`, `PassGroup::Effect`, `PassWork::Effect`, `content_bounds` thấy lớp con nở | `effect_decision_table_exhaustive`, `effect_ladder_matches_enumeration` (A.6c; nhu cầu hai phần A.7 (8)), `effect_ladder_counts_uniform_bytes` (A.7 (6), (8): byte uniform vào `Demand::instance`, ca `T` 8 × 8 hạ bậc tăng tổng), `effect_chain_identity_dropped` (Q-B8), `effect_target_formula_cases` (A.2b, A.2c, A.2d), `plan_validate_effect_ping_pong`, `content_bounds_includes_child_effect_insets` | `L-b3` | M |
+| **bl5** | GPU `Blur` không hình: `gpu/effect.wgsl` (`fs_blur`, `fs_down`, `fs_up`), uniform theo bố trí U-B (3.7: `EffectParams`, stride, khối, móc `UNIFORM_SLOTS_PER_CHUNK`), ghép blit; `effect_passes` (`pub(crate)`) | G-B2 `blur_gpu_in_interval_*` (cảnh 6.1, bảy σ × ba cảnh màu), ĐO-B3 báo số, `blur_identity_threshold_jump` (C-B18), `blur_translation_invariant_integer`, `blur_clip_cut_matches_unclipped`, `blur_passes_counted` (2 hoặc 4), `blur_large_sigma_scale5_clamped` (X13 phần ảnh), `blur_d8_large_sigma` (X13 σ 128 px), `uniform_slots_do_not_overlap` (CPU, A.7 (3), (4): 200 khung 1–39 pass, trọng số và tham số khác nhau, đọc lại từng ô từ buffer mô hình; alignment 32, 64, 128, 256; cả khối 3 ô), `effect_uniform_size_matches_wgsl` (GPU: pipeline với `min_binding_size = SIZE` không lỗi validation, với `SIZE − 16` có lỗi), `effect_uniform_slots_multi_layer` (GPU: một khung bốn lớp σ khác nhau, `d = 1` và `d > 1`, mỗi lớp bằng từng byte ảnh của chính lớp đó vẽ một mình), `effect_uniform_chunks_split_same_image` (GPU: `UNIFORM_SLOTS_PER_CHUNK = 3`, cùng byte với khối mặc định) | `L-b4` | L |
 | **bl6** | GPU `DropShadow` (sắc, `d = 1`, `d > 1`), `fs_merge`, mặt nạ ở bước đầu, chuỗi tới 4 bước | G-B2 `dropshadow_gpu_in_interval_*`, `dropshadow_fractional_offset`, `blur_spills_outside_shape`, `effect_chain_order_changes_image` (X14 (c) vế ảnh), `dropshadow_color_alpha_premultiplied`, `chain_four_steps_in_interval` | bl5, `L-b5` | L |
 | **bl7** | Ngân sách và lùi: H-B trong khung, móc `DENY_EFFECT_BYTES`, bảng 3.9 | `effect_ladder_fixed_budgets` (GPU, bảng 3.6), `effect_ladder_real_budget`, `effect_target_stable_across_levels`, bốn test của 3.9, X4 hai hàng, X13 phần "ép thiếu ở σ 128 px ⇒ lùi ngay" | `L-b7` | M |
 | **bl8** | Lồng, viewport, MSAA theo pass | `nested_child_shadow_not_cut`, `effect_layer_in_viewport`, `effect_layer_with_path_msaa`, `fallback_parent_scales_effect_child` | `L-b6` | M |
@@ -458,7 +510,7 @@ Cỡ: S ≤ 1 ngày, M 2–3 ngày, L ≥ 4 ngày (ước lượng, như WP-LAYE
 | **bl10** | QĐ-15: S-B, phần tử `deficient` do hiệu ứng, khung thử chạy lại H-B; X15 (b)(c) với lớp `Blur` | `retry_effect_degraded_upgrades_on_budget`, `retry_effect_upgrades_to_fitting_level`, X15 `oom_frame_with_blur_layer`, `offscreen_oom_blur_err_budget` | `L-b9` | M |
 | **bl11** | `B_eff`: `EffectTransient` vào `U_k` và bước 0; X18 ca `Blur` (1)–(5), (7)–(9); ĐO-OOM blur; chốt `α` (Q-B7) | `x18_blur_*` (mỗi phần một test), `u_k_includes_effect_transient` | `L-b10` | M |
 | **bl12** | Ngẫu nhiên GPU ≥ 2.000 cảnh có oracle độc lập (6.4) | `effect_random_gpu_scenes`, `effect_random_cpu_plan_100k` | `L-b11` | M |
-| **bl13** | Kit đột biến PB-1..PB-26 (6.5) | (kit, kết quả trong mô tả PR) | `L-b12` | M |
+| **bl13** | Kit đột biến PB-1..PB-28 (6.5) | (kit, kết quả trong mô tả PR) | `L-b12` | M |
 | **bl14** | Bộ đo hiệu năng (7.2, 7.3), số N-B trên home1, ĐO-SIGMA; báo RTX khi có (#116) | `test_parse.py`, `test_property.py` của bộ đo | `L-b13` | M |
 
 Tổng 15 bước: 2 S (`bl0`, `bl3`), 10 M, 3 L (`bl1`, `bl5`, `bl6`).
@@ -544,8 +596,9 @@ gọi hàm nào của `gpu/`. Bốn phần:
   `blur_plan::weights`; `bl2` có test so hai bản ≤ 1e-7), Up song tuyến, Merge, mặt nạ ở bước đầu, đọc ngoài `T` = 0.
 - **(c) Khoảng:** như (b) nhưng mỗi lần ghi target 8 bit sinh `[lo, hi]` theo `EPS_Q` (mở rộng `layer_ref` của `L-b1`:
   dùng chung hàm lượng tử khoảng, một định nghĩa).
-- **(d) Kế hoạch:** `T` (gốc neo, `align8_a`), `ins`, `E*`, H-B, byte theo 3.5, `effect_passes`, `effects_degraded`,
-  `effects_skipped`, `Out(L)`; viết theo thủ tục **liệt kê** (A.6 cài đặt thứ hai), không theo vòng lặp của 3.6.
+- **(d) Kế hoạch:** `T` (gốc neo, `align8_a`), `ins`, `E*`, H-B (nhu cầu hai phần, 3.6), byte theo 3.5, byte uniform
+  (số pass × stride, 3.7), `effect_passes`, `effects_degraded`, `effects_skipped`, `Out(L)`; viết theo thủ tục **liệt
+  kê** (A.6 cài đặt thứ hai), không theo vòng lặp của 3.6.
 
 Trần công việc của (a)–(c) đặt theo số đo `bl1` (2.3), như `MAX_CONVOLUTION_WORK` của `shadow_ref`.
 
@@ -565,11 +618,11 @@ sha256 ảnh và cùng bộ đếm tất định (danh sách trường của WP-
   trắng trên nền tối (A.5). Oracle: G-B2 mọi pixel-kênh; I-B3 (pixel đổi ⊆ `(V ⊕ ins) ∩ KD`); bộ đếm bằng (d); chạy đôi
   cùng byte (I-B7). Ca lỗi ghi seed và chỉ số để chạy lại.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 26)
+### 6.5 Kit đột biến (≥ 15; dự kiến 28)
 
-Kỳ vọng "bắt bởi" là **dự đoán**; chỉ PB-1..PB-5 có mô hình (A.5: ảnh `f64` của đột biến so khoảng của thuật toán đúng
-nới thêm 2 mã, tức chặt hơn G-B2, nên "phát hiện" ở A.5 vẫn đúng nếu G-B2 phải nới tới 2 mã), còn lại xác nhận ở `bl13`. Kết quả từng đột biến ghi
-trong mô tả PR `bl13`.
+Kỳ vọng "bắt bởi" là **dự đoán**; chỉ PB-1..PB-5 và PB-27 có mô hình (PB-27: A.7 (4); PB-1..PB-5: A.5: ảnh `f64` của
+đột biến so khoảng của thuật toán đúng nới thêm 2 mã, tức chặt hơn G-B2, nên "phát hiện" ở A.5 vẫn đúng nếu G-B2 phải
+nới tới 2 mã), còn lại xác nhận ở `bl13`. Kết quả từng đột biến ghi trong mô tả PR `bl13`.
 
 | # | Đột biến | Bắt bởi |
 |---|---|---|
@@ -599,6 +652,8 @@ trong mô tả PR `bl13`.
 | PB-24 | `U_k` không gồm `EffectTransient` | `u_k_includes_effect_transient`, `x18_blur_*` |
 | PB-25 | `E*` không bỏ `DropShadow` alpha 0 | `identity_effects_not_counted` (lề và `effect_passes`) |
 | PB-26 | `content_bounds` của cha không nở theo lớp con | `nested_child_shadow_not_cut`, `content_bounds_includes_child_effect_insets` |
+| PB-27 | Stride ô uniform = `min_uniform_buffer_offset_alignment` (không làm tròn `SIZE` lên) | `uniform_slots_do_not_overlap` (A.7 (4): 3.674 / 3.874 ô đọc lại sai ở một khối), `effect_uniform_slots_multi_layer` |
+| PB-28 | H-B bỏ byte uniform khỏi `kiểm` (`Demand::instance` = 0) | `effect_ladder_counts_uniform_bytes` |
 
 ### 6.6 Adapter
 
@@ -638,6 +693,8 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
   (hai target cỡ `T`, `T` lớn hơn đích 14,33 % vì lề `reach` 43 px và căn lưới); S-FS64 (`d = 8`) 15,74 MiB, gần gấp đôi
   `C` cỡ đích vì `T` lớn hơn đích 92,98 % (lề 267 px). σ 256 px: 49,72 MiB (`T` +509,57 %). Byte hiệu ứng riêng (không
   `C`): S-FS8 9,04 MiB; S-FS16 4,92; S-FS32 1,44; S-FS64 0,48 MiB (A.2b).
+- **Byte uniform** (ngoài N-B5, vì không phải target; vào ngân sách qua `Demand::instance`, 3.6; tính, A.7 (6)): S-FS4,
+  S-FS8 1.536 B; S-FS16, S-FS32, S-FS64 3.072 B; S-DS 2.304 B (768 B mỗi pass).
 - **`DropShadow` phủ cả đích** (trường hợp xấu, A.2c): σ 8 px, offset (0, 4): `T` 2.016 × 1.160, đỉnh lớp 28.062.720 B
   (26,76 MiB); σ 16 px, offset (0, 8), `d = 2`: 25.459.200 B (24,28 MiB).
 - **Chi phí đọc** (A.3, nhân chính xác): σ 1 px 18 lần đọc/px; 4 px 66; 8 px 130 (269,57 M lần đọc mỗi khung 1080p; mô
@@ -685,6 +742,8 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
 | R-B7 | σ lớn làm `T` rất lớn (1080p σ 256 px: 49,72 MiB một lớp; có thể `TooLarge` ở đích lớn) | ĐO-SIGMA, Q17 hạ `MAX_BLUR_SIGMA_PX` nếu cần; lùi có tài liệu; N-6 |
 | R-B8 | `ε_q` kênh alpha khác kênh màu ⇒ khoảng G-B2 sai | `bl0` đọc số `L-b0`, chạy lại A.4 trước `bl5` |
 | R-B9 | Ba bước L khó review | Tách theo yêu cầu reviewer; review độc lập thứ hai cho bước L (5.2) |
+| R-B10 | Giới hạn thật khác số của kế hoạch: engine đổi sang xin giới hạn của adapter (alignment nhỏ hơn ⇒ stride 640 B), adapter hay trình duyệt có alignment khác 256, hoặc `L-b5` đổi biểu diễn hình làm `SIZE` khác 624 | Stride và `S_c` tính từ `device.limits()` và hằng `SIZE` lúc chạy, không viết cứng 768; `uniform_slots_do_not_overlap` chạy alignment 32–256; `effect_uniform_size_matches_wgsl` bắt `SIZE` lệch WGSL; `bl0` in giới hạn adapter llvmpipe và CI windows; đổi `SIZE` thì chạy lại A.7 |
+| R-B11 | Khung nhiều lớp hiệu ứng nhỏ: byte uniform (768 B/pass) lớn hơn byte target (lớp `DropShadow` sắc `T` 8 × 8: 512 B), số lớp chạy được giảm 2,5 lần so tính riêng target (A.7 (7)) | Chấp nhận: đúng ngân sách là ưu tiên; tách trọng số khỏi tham số pass (ô nhỏ hơn) là nợ N-11 |
 
 ### 8.2 Câu hỏi cho PM và chủ dự án (mỗi câu một khuyến nghị)
 
@@ -710,11 +769,16 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
 - `ε_q` kênh alpha (2.3); mọi bề rộng khoảng A.4 dùng 0,4 của kênh màu.
 - Mọi số ms (N-B1–N-B4, N-B8, N-B9, ĐO-OOM): chưa có số đo nào, kể cả trên home1.
 - Chi phí thật của nhân chính xác so mô hình đọc (A.3): mô hình đếm lần đọc, không mô hình cache texture.
-- Mô hình phát hiện đột biến (A.5) chỉ chạy PB-1..PB-5 trên mô hình CPU; trên GPU, và PB-6..PB-26, là dự đoán.
+- Mô hình phát hiện đột biến chỉ chạy PB-1..PB-5 (A.5) và PB-27 (A.7 (4)) trên mô hình CPU; trên GPU, và các PB còn
+  lại (PB-6..PB-26, PB-28), là dự đoán.
 - Tên và móc WP-LAYER (`kiểm`, `DENY_LAYER_TARGETS`, `layer_budget_fallbacks`, `content_bounds`, `decide`, `EPS_Q`,
   `L-b11` hạ tầng ngẫu nhiên): là kế hoạch, chưa có mã (C-B19).
 - Giới hạn `max_texture_dimension_2d`, `min_uniform_buffer_offset_alignment` trên llvmpipe và adapter CI windows (`bl0`).
-- Uniform `array<vec4<f32>, 33>` (528 B) trong giới hạn uniform mặc định: suy ra, kiểm ở `bl5`.
+- Bố trí U-B (`SIZE` 624, offset từng trường, A.7 (1)) tính theo luật WGSL, chưa qua naga/wgpu: kiểm ở `bl5`
+  (`effect_uniform_size_matches_wgsl`). Test đó dựa vào việc wgpu từ chối pipeline khi `min_binding_size` nhỏ hơn cỡ
+  struct trong shader: suy ra, chưa kiểm trên wgpu 31.0.1.
+- Biểu diễn hình của mặt nạ (`mask_rect`, `mask_radii`) giả định theo WP-LAYER 3.7 ("SDF hộp bo góc"); `L-b5` chưa có mã.
+- `queue.write_buffer` của khối uniform lớn (tới 256 MiB một khối) chưa đo thời gian CPU; ca thật vài nghìn pass là vài MB.
 - Dịch nguyên pixel cho cùng byte trên GPU (I-B8): suy ra từ phép tính giống nhau theo toạ độ tương đối, kiểm ở `bl5`.
 - `content_bounds` nhận biên đã nở của lớp con: phụ thuộc cách `L-b3` cài lượt biên.
 - `size_of::<Primitive>()` sau khi `effects` có kiểu thật (`bl0`, `bl3`).
@@ -739,6 +803,7 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
 | N-8 Web: chạy trên trình duyệt, thứ tự kết quả đảo của X15/X18 cho lớp hiệu ứng | 3.12 | chưa có: PM tạo (hoặc ghi vào E-W1b) |
 | N-9 `MAX_TIMED_PASSES = 16` giới hạn cảnh đo nhiều lớp hiệu ứng | C-B9 | chưa có: PM tạo |
 | N-10 PR tài liệu làm rõ ADR 0019: QĐ-6 "kẹp cạnh" (Q-B9), mục 6 số bộ nhớ (Q-B11), ví dụ QĐ-12 với `reach` thật, X18 "F/4" (C-B10) | C-B4, C-B5, C-B10 | chưa có: PM tạo |
+| N-11 Ô uniform nhỏ hơn: trọng số theo `(σ', K)` ở buffer riêng, ô pass chỉ giữ tham số 96 B (stride 256 thay 768 ở alignment 256, R-B11) | R-B11, 3.7 | chưa có: PM tạo |
 
 ## 9. WP sau cần gì từ WP-BLUR
 
@@ -757,6 +822,11 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
   cục bộ; một lỗi của chính mô hình (khoảng của A.4 còn cứng nhân `3σ` trong khi thuật toán dùng `CUT`, cho số sai "lý
   tưởng ngoài khoảng tới 7 mã" ở nhân `4σ`) đã sửa trước khi lấy số; số trong tệp là số sau sửa. Mô hình bộ nhớ A.2c bản
   nháp tính `T` của `DropShadow` bằng lề `(r, r, r, r + dy)` thay công thức 3.4; đã sửa (đỉnh 26,76 MiB thay 27,13 MiB).
+- 2026-12-20 (blurplan-fix1, Codex review r1, mục chặn): ô uniform mỗi pass cách đúng `min_uniform_buffer_offset_alignment`
+  (256 B) trong khi riêng trọng số đã 528 B ⇒ ô chồng nhau. Sửa: bố trí U-B (3.7, `SIZE` 624 B, stride
+  `roundUp(alignment, SIZE)` = 768 B), khối theo `max_buffer_size`, byte uniform vào ngân sách qua `Demand::instance`
+  (3.6, C-B21), I-B13, năm test (`bl4`, `bl5`), PB-27, PB-28, R-B10, R-B11, N-11, mô hình A.7. A.1, A.2/A.3,
+  A.4 (ba lần chạy màu), A.5, A.6 chạy lại cho đầu ra trùng nguyên văn (lần chạy `CUT=3` không chạy lại).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
@@ -764,7 +834,8 @@ Python 3.10.11, numpy 2.2.6 (chỉ A.4, A.5). Mỗi script chạy trong một th
 `PYTHONIOENCODING=utf-8 python <tệp>` (biến môi trường ghi ở từng mục). Script chép nguyên văn; kết quả là đầu ra
 nguyên văn của lần chạy cuối (sau mọi sửa ghi ở mục 10). "Toạ độ khung" trong chú thích của script là toạ độ tính từ
 gốc lưới; kết quả chỉ phụ thuộc pha so với lưới nên đúng cho gốc neo `a` của 3.3. Số học bộ nhớ, tầm và thang dùng
-`fractions.Fraction`/số nguyên; A.4, A.5 dùng `f64` của numpy.
+`fractions.Fraction`/số nguyên; A.4, A.5 dùng `f64` của numpy; A.7 dùng số nguyên và `struct` (mã hoá ô
+uniform như CPU sẽ ghi).
 
 ### A.1 Tầm `reach`, lề `DropShadow` (3.3, 3.4, C-B6, C-B16)
 
@@ -1802,4 +1873,313 @@ print(f"(A.6c) hai cài đặt thang khớp trên {n} ca ngẫu nhiên (seed 202
       262144: [], degraded 0, skipped 2
       262143: lùi cả lớp, degraded 0, skipped 3
 (A.6c) hai cài đặt thang khớp trên 20000 ca ngẫu nhiên (seed 20261220)
+```
+
+### A.7 Bố trí uniform, stride, khối, byte uniform trong ngân sách (3.5, 3.6, 3.7, C-B21)
+
+Không biến môi trường. (4) là bản mô hình của `uniform_slots_do_not_overlap` (và PB-27: dòng "quy tắc cũ"); (8) chạy
+lại so khớp hai cài đặt thang của A.6c với nhu cầu target + uniform.
+
+```python
+"""A.7: bố trí uniform mỗi pass (3.7), stride ô, chia khối, byte uniform theo P-B (3.5, 3.6), số pass của một khung
+dưới ngân sách; số nguyên và struct.pack, không numpy. Số tính, không phải số đo GPU.
+
+Luật bố trí WGSL ở không gian địa chỉ uniform (WGSL, mục "Memory Layout"): f32/i32/u32 căn 4 cỡ 4; vec2 căn 8 cỡ 8;
+vec4 căn 16 cỡ 16; array<E, N> căn roundUp(16, căn E), bước phần tử roundUp(16, cỡ E) (uniform đòi bội 16);
+struct căn roundUp(16, căn lớn nhất của thành viên), cỡ = roundUp(căn struct, offset cuối + cỡ cuối).
+Giới hạn: wgpu-types 31.0.1 `Limits::defaults()` (engine xin device với `Limits::default()`, `offscreen.rs:54-72`).
+"""
+import math
+import random
+import struct
+
+def round_up(k, n):
+    return -(-n // k) * k
+
+SCALAR = {"f32": (4, 4), "u32": (4, 4), "i32": (4, 4), "vec2<f32>": (8, 8), "vec2<i32>": (8, 8),
+          "vec4<f32>": (16, 16)}
+
+def align_size(t):
+    if t.startswith("array<"):
+        inner, n = t[len("array<"):-1].rsplit(", ", 1)
+        a, s = SCALAR[inner]
+        return round_up(16, a), round_up(16, s) * int(n)
+    return SCALAR[t]
+
+FIELDS = [                       # (tên, kiểu WGSL, mã struct.pack, số phần tử)
+    ("weights", "array<vec4<f32>, 33>", "f", 132),   # w_j ở weights[j / 4][j % 4], j = 0..K
+    ("color", "vec4<f32>", "f", 4),                    # Merge: màu bóng premultiplied tuyến tính
+    ("mask_rect", "vec4<f32>", "f", 4),                # hộp hình, pixel khung (biểu diễn của L-b5)
+    ("mask_radii", "vec4<f32>", "f", 4),               # bán kính góc (biểu diễn của L-b5)
+    ("origin", "vec2<f32>", "f", 2),                   # T.min, pixel khung
+    ("offset", "vec2<f32>", "f", 2),                   # off của Merge, pixel
+    ("dir", "vec2<i32>", "i", 2),                      # e của H/V
+    ("k", "u32", "I", 1),                              # K
+    ("d", "u32", "I", 1),                              # bậc d
+    ("flags", "u32", "I", 1),                          # bit 0: nhân M (bước đầu)
+]
+
+def layout(fields):
+    off, amax, rows = 0, 0, []
+    for name, t, code, n in fields:
+        a, s = align_size(t)
+        off = round_up(a, off)
+        rows.append((name, t, code, n, off, s))
+        off += s
+        amax = max(amax, a)
+    return rows, round_up(round_up(16, amax), off)
+
+ROWS, SIZE = layout(FIELDS)
+print("(1) EffectParams (uniform), offset và cỡ theo luật WGSL:")
+for name, t, _, _, off, s in ROWS:
+    print(f"    {name:10s} {t:22s} offset {off:4d} cỡ {s:3d}")
+print(f"    SIZE = {SIZE} B; riêng trọng số {ROWS[0][5]} B = {ROWS[0][3]} chỗ f32 >= K + 1 = 129 (K <= 128)")
+assert all(off % align_size(t)[0] == 0 for _, t, _, _, off, _ in ROWS)
+
+LIM = dict(min_uniform_buffer_offset_alignment=256, max_uniform_buffer_binding_size=64 << 10,
+           max_buffer_size=256 << 20, max_bind_groups=4, max_dynamic_uniform_buffers_per_pipeline_layout=8,
+           max_uniform_buffers_per_shader_stage=12, max_sampled_textures_per_shader_stage=16,
+           max_bindings_per_bind_group=1000, max_texture_dimension_2d=8192)
+NEED = dict(max_bind_groups=2, max_dynamic_uniform_buffers_per_pipeline_layout=1,
+            max_uniform_buffers_per_shader_stage=1, max_sampled_textures_per_shader_stage=2,
+            max_bindings_per_bind_group=2, max_uniform_buffer_binding_size=SIZE)
+print("(2) nhu cầu so Limits::default() (wgpu-types 31.0.1):")
+for k, v in NEED.items():
+    assert v <= LIM[k], k
+    print(f"    {k}: cần {v}, có {LIM[k]}")
+
+print("(3) stride = roundUp(alignment, SIZE) và quy tắc cũ (stride = alignment):")
+for align in (32, 64, 128, 256):
+    stride = round_up(align, SIZE)
+    print(f"    alignment {align:3d}: stride {stride} B (dư {stride - SIZE} B/ô); quy tắc cũ chồng {SIZE - align} B"
+          f" lên ô sau")
+STRIDE = round_up(LIM["min_uniform_buffer_offset_alignment"], SIZE)
+
+def encode(p):
+    """Mã hoá một ô như CPU sẽ ghi (little-endian, offset của bảng (1)); phần đệm là 0."""
+    out = bytearray(SIZE)
+    for name, _, code, n, off, _ in ROWS:
+        vals = p[name] if n > 1 else [p[name]]
+        struct.pack_into("<" + code * n, out, off, *vals)
+    return bytes(out)
+
+def decode(b):
+    p = {}
+    for name, _, code, n, off, _ in ROWS:
+        vals = list(struct.unpack_from("<" + code * n, b, off))
+        p[name] = vals if n > 1 else vals[0]
+    return p
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+def weights(sigma, K):
+    w = [math.exp(-j * j / (2 * sigma * sigma)) for j in range(K + 1)]
+    tot = w[0] + 2 * sum(w[1:])
+    return [f32(x / tot) for x in w] + [0.0] * (132 - (K + 1))
+
+def params(rng):
+    sigma = rng.choice([0.25, 1, 4, 6, 8, 32])
+    K = math.ceil(4 * sigma)
+    return dict(weights=weights(sigma, K), color=[f32(rng.random()) for _ in range(4)],
+                mask_rect=[f32(rng.uniform(-50, 50)) for _ in range(4)], mask_radii=[f32(rng.random()) for _ in range(4)],
+                origin=[f32(8 * rng.randrange(-9, 9)) for _ in range(2)], offset=[f32(rng.uniform(-40, 40)) for _ in range(2)],
+                dir=rng.choice([[1, 0], [0, 1]]), k=K, d=rng.choice([1, 2, 4, 8]), flags=rng.randrange(2))
+
+def slots_per_chunk(max_buffer_size, stride):
+    """Như `gpu/batch.rs:96` `instances_per_chunk_of`, cộng điều kiện ô cuối nằm trọn trong khối."""
+    n = max(1, max_buffer_size // stride)
+    while (n - 1) * stride + SIZE > max_buffer_size:
+        n -= 1
+    return n
+
+def write_frame(ps, stride, per_chunk):
+    """Mô hình CPU của các buffer uniform một khung: danh sách khối byte; ô s ở khối s // per_chunk, offset động
+    (s % per_chunk) * stride; ghi theo thứ tự pass (ô sau ghi đè phần chồng của ô trước nếu stride < SIZE)."""
+    n = len(ps)
+    chunks = []
+    for c in range(-(-n // per_chunk)):
+        cnt = min(per_chunk, n - c * per_chunk)
+        chunks.append(bytearray((cnt - 1) * stride + SIZE))
+    for s, p in enumerate(ps):
+        c, off = divmod(s, per_chunk)
+        off *= stride
+        assert off % LIM["min_uniform_buffer_offset_alignment"] == 0
+        chunks[c][off:off + SIZE] = encode(p)
+    return chunks
+
+def read_back(chunks, s, stride, per_chunk):
+    c, off = divmod(s, per_chunk)
+    off *= stride
+    return decode(bytes(chunks[c][off:off + SIZE]))
+
+rng = random.Random(20261220)
+print("(4) uniform_slots_do_not_overlap (mô hình CPU): N pass tham số khác nhau, đọc lại từng ô:")
+for label, stride in (("stride mới", STRIDE), ("quy tắc cũ (stride = alignment)", 256)):
+    for per_chunk in (3, 64, 1 << 30):
+        bad = 0
+        total = 0
+        for _ in range(200):
+            ps = [params(rng) for _ in range(rng.randrange(1, 40))]
+            chunks = write_frame(ps, stride, per_chunk)
+            for s, p in enumerate(ps):
+                total += 1
+                bad += read_back(chunks, s, stride, per_chunk) != p
+        where = "một khối" if per_chunk == 1 << 30 else f"{per_chunk} ô/khối"
+        print(f"    {label:32s} {where:10s}: {bad} / {total} ô đọc lại sai")
+        if stride == STRIDE:
+            assert bad == 0
+lost = [name for name, _, _, _, off, s in ROWS if off + s > 256]
+print(f"    quy tắc cũ: ô s + 1 ghi đè byte 256..{SIZE - 1} của ô s: trọng số chỗ {256 // 4}..131 và {lost[1:]}")
+
+print("(5) chia khối theo max_buffer_size (như gpu/batch.rs:96):")
+spc = slots_per_chunk(LIM["max_buffer_size"], STRIDE)
+print(f"    stride {STRIDE}: {spc} ô/khối; offset động lớn nhất {(spc - 1) * STRIDE} + {SIZE}"
+      f" = {(spc - 1) * STRIDE + SIZE} <= {LIM['max_buffer_size']}; offset động < 2^32: {(spc - 1) * STRIDE < 2**32}")
+
+# (6) Pass và byte uniform theo P-B; ca cố định của 3.6.
+PASSES = {("blur", 1): 2, ("blur", 2): 4, ("ds", 1): 3, ("ds", 2): 4, ("ds_sharp", 1): 1}
+
+def passes_of(steps):
+    n = 0
+    for kind, d, sharp in steps:
+        if sharp:
+            n += 1
+        else:
+            n += PASSES[(kind, 1 if d == 1 else 2)]
+    return n
+
+print("(6) byte uniform = số pass x stride, ca cố định 3.6 (T 256x256, [Blur 12 px d_sigma 2, DropShadow 4 px d_sigma 1]):")
+chain = [("blur", 2, False), ("ds", 1, False)]
+for k in range(4):
+    steps = [(c[0], min(8, c[1] << k), c[2]) for c in chain]
+    print(f"    k={k}: {passes_of(steps)} pass, {passes_of(steps) * STRIDE} B")
+for k in range(4):
+    steps = [(chain[0][0], min(8, chain[0][1] << k), False)]
+    print(f"    chỉ Blur, k={k}: {passes_of(steps)} pass, {passes_of(steps) * STRIDE} B")
+print(f"    S-FS4/S-FS8: {2 * STRIDE} B; S-FS16..S-FS64: {4 * STRIDE} B; S-DS: {3 * STRIDE} B")
+
+# (7) Số pass hiệu ứng lớn nhất của một khung dưới ngân sách GPU (mặc định 1 GiB), T nhỏ nhất của mỗi loại bước.
+def bytes_of(T, steps, bpp=4):          # bảng P-B (3.5), như A.6
+    tw, th = T
+    full = tw * th * bpp
+    x = any(k == "blur" and d == 1 for k, d, sh in steps) or any(k == "ds" for k, d, sh in steps)
+    z = any(k == "ds" and d == 1 and not sh for k, d, sh in steps)
+    ds = sorted({d for k, d, sh in steps if d > 1 and not sh})
+    return full * (1 + x + z) + sum(2 * (tw // d) * (th // d) * bpp for d in ds)
+
+BUDGET = 1 << 30
+print("(7) pass hiệu ứng lớn nhất của một khung, ngân sách GPU 1 GiB (ResourceBudget::default), mỗi lớp một bước,"
+      " T nhỏ nhất:")
+for name, T, steps in (("DropShadow sắc offset 0", (8, 8), [("ds", 1, True)]),
+                       ("Blur sigma <= 2 px (reach 19)", (40, 40), [("blur", 1, False)])):
+    g = bytes_of(T, steps)
+    p = passes_of(steps)
+    n_old = BUDGET // g
+    n_new = BUDGET // (g + p * STRIDE)
+    u_old = n_old * p * STRIDE
+    u_new = n_new * p * STRIDE
+    print(f"    {name}: T {T[0]}x{T[1]}, target {g} B, {p} pass/lớp")
+    print(f"      uniform KHÔNG tính vào ngân sách: {n_old} lớp, {n_old * p} pass, uniform {u_old} B"
+          f" = {u_old / BUDGET:.2f} x ngân sách, {-(-n_old * p // spc)} khối")
+    print(f"      uniform tính (Demand::instance):  {n_new} lớp, {n_new * p} pass, uniform {u_new} B,"
+          f" target + uniform {n_new * (g + p * STRIDE)} <= {BUDGET}, {-(-n_new * p // spc)} khối")
+
+# (8) Thang H-B với nhu cầu hai phần (target + uniform) khớp liệt kê; ví dụ hạ bậc làm tăng tổng.
+def demand(T, steps):
+    return bytes_of(T, steps) + passes_of(steps) * STRIDE
+
+def ladder(T, chain, avail):
+    alive = list(range(len(chain)))
+    skipped = 0
+    while True:
+        for k in range(4):
+            steps = [(chain[i][0], 1 if chain[i][2] else min(8, chain[i][1] << k), chain[i][2]) for i in alive]
+            if demand(T, steps) <= avail:
+                return (steps, skipped)
+        if not alive:
+            return ("layer_fallback",)
+        alive.pop()
+        skipped += 1
+
+def ladder_enum(T, chain, avail):
+    n = len(chain)
+    for drop in range(n + 1):
+        for k in range(4):
+            steps = [(chain[i][0], 1 if chain[i][2] else min(8, chain[i][1] * 2 ** k), chain[i][2])
+                     for i in range(n - drop)]
+            if demand(T, steps) <= avail:
+                return (steps, drop)
+    return ("layer_fallback",)
+
+rng = random.Random(20261220)
+for _ in range(20000):
+    T = (8 * rng.randrange(1, 64), 8 * rng.randrange(1, 64))
+    chain = []
+    for _ in range(rng.randrange(1, 5)):
+        sharp = rng.random() < 0.2
+        chain.append((rng.choice(["blur", "ds"]) if not sharp else "ds", 1 if sharp else rng.choice([1, 2, 4, 8]), sharp))
+    full = demand(T, chain)
+    avail = rng.randrange(0, full + full // 2 + 1)
+    assert ladder(T, chain, avail) == ladder_enum(T, chain, avail)
+small = [("blur", 1, False)], [("blur", 2, False)]
+print("(8) thang H-B với nhu cầu target + uniform khớp liệt kê trên 20000 ca (seed 20261220); T 8x8 Blur:"
+      f" d=1 {bytes_of((8, 8), small[0])} + {passes_of(small[0]) * STRIDE} = {demand((8, 8), small[0])} B,"
+      f" d=2 {bytes_of((8, 8), small[1])} + {passes_of(small[1]) * STRIDE} = {demand((8, 8), small[1])} B"
+      " (hạ bậc tăng tổng: thang thử mọi k, không giả định đơn điệu)")
+```
+
+```text
+(1) EffectParams (uniform), offset và cỡ theo luật WGSL:
+    weights    array<vec4<f32>, 33>   offset    0 cỡ 528
+    color      vec4<f32>              offset  528 cỡ  16
+    mask_rect  vec4<f32>              offset  544 cỡ  16
+    mask_radii vec4<f32>              offset  560 cỡ  16
+    origin     vec2<f32>              offset  576 cỡ   8
+    offset     vec2<f32>              offset  584 cỡ   8
+    dir        vec2<i32>              offset  592 cỡ   8
+    k          u32                    offset  600 cỡ   4
+    d          u32                    offset  604 cỡ   4
+    flags      u32                    offset  608 cỡ   4
+    SIZE = 624 B; riêng trọng số 528 B = 132 chỗ f32 >= K + 1 = 129 (K <= 128)
+(2) nhu cầu so Limits::default() (wgpu-types 31.0.1):
+    max_bind_groups: cần 2, có 4
+    max_dynamic_uniform_buffers_per_pipeline_layout: cần 1, có 8
+    max_uniform_buffers_per_shader_stage: cần 1, có 12
+    max_sampled_textures_per_shader_stage: cần 2, có 16
+    max_bindings_per_bind_group: cần 2, có 1000
+    max_uniform_buffer_binding_size: cần 624, có 65536
+(3) stride = roundUp(alignment, SIZE) và quy tắc cũ (stride = alignment):
+    alignment  32: stride 640 B (dư 16 B/ô); quy tắc cũ chồng 592 B lên ô sau
+    alignment  64: stride 640 B (dư 16 B/ô); quy tắc cũ chồng 560 B lên ô sau
+    alignment 128: stride 640 B (dư 16 B/ô); quy tắc cũ chồng 496 B lên ô sau
+    alignment 256: stride 768 B (dư 144 B/ô); quy tắc cũ chồng 368 B lên ô sau
+(4) uniform_slots_do_not_overlap (mô hình CPU): N pass tham số khác nhau, đọc lại từng ô:
+    stride mới                       3 ô/khối  : 0 / 4088 ô đọc lại sai
+    stride mới                       64 ô/khối : 0 / 3891 ô đọc lại sai
+    stride mới                       một khối  : 0 / 3936 ô đọc lại sai
+    quy tắc cũ (stride = alignment)  3 ô/khối  : 2351 / 3634 ô đọc lại sai
+    quy tắc cũ (stride = alignment)  64 ô/khối : 3673 / 3873 ô đọc lại sai
+    quy tắc cũ (stride = alignment)  một khối  : 3674 / 3874 ô đọc lại sai
+    quy tắc cũ: ô s + 1 ghi đè byte 256..623 của ô s: trọng số chỗ 64..131 và ['color', 'mask_rect', 'mask_radii', 'origin', 'offset', 'dir', 'k', 'd', 'flags']
+(5) chia khối theo max_buffer_size (như gpu/batch.rs:96):
+    stride 768: 349525 ô/khối; offset động lớn nhất 268434432 + 624 = 268435056 <= 268435456; offset động < 2^32: True
+(6) byte uniform = số pass x stride, ca cố định 3.6 (T 256x256, [Blur 12 px d_sigma 2, DropShadow 4 px d_sigma 1]):
+    k=0: 7 pass, 5376 B
+    k=1: 8 pass, 6144 B
+    k=2: 8 pass, 6144 B
+    k=3: 8 pass, 6144 B
+    chỉ Blur, k=0: 4 pass, 3072 B
+    chỉ Blur, k=1: 4 pass, 3072 B
+    chỉ Blur, k=2: 4 pass, 3072 B
+    chỉ Blur, k=3: 4 pass, 3072 B
+    S-FS4/S-FS8: 1536 B; S-FS16..S-FS64: 3072 B; S-DS: 2304 B
+(7) pass hiệu ứng lớn nhất của một khung, ngân sách GPU 1 GiB (ResourceBudget::default), mỗi lớp một bước, T nhỏ nhất:
+    DropShadow sắc offset 0: T 8x8, target 512 B, 1 pass/lớp
+      uniform KHÔNG tính vào ngân sách: 2097152 lớp, 2097152 pass, uniform 1610612736 B = 1.50 x ngân sách, 7 khối
+      uniform tính (Demand::instance):  838860 lớp, 838860 pass, uniform 644244480 B, target + uniform 1073740800 <= 1073741824, 3 khối
+    Blur sigma <= 2 px (reach 19): T 40x40, target 12800 B, 2 pass/lớp
+      uniform KHÔNG tính vào ngân sách: 83886 lớp, 167772 pass, uniform 128848896 B = 0.12 x ngân sách, 1 khối
+      uniform tính (Demand::instance):  74898 lớp, 149796 pass, uniform 115043328 B, target + uniform 1073737728 <= 1073741824, 1 khối
+(8) thang H-B với nhu cầu target + uniform khớp liệt kê trên 20000 ca (seed 20261220); T 8x8 Blur: d=1 512 + 1536 = 2048 B, d=2 384 + 3072 = 3456 B (hạ bậc tăng tổng: thang thử mọi k, không giả định đơn điệu)
 ```
