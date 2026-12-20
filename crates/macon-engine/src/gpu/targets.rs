@@ -211,6 +211,7 @@ impl TargetPool {
                 TargetKind::Viewport => "viewport",
                 TargetKind::Scene => "scene target",
                 TargetKind::MsaaAttachment => "msaa attachment",
+                TargetKind::Layer => "layer",
             };
             let target = self.create(device, desc, serial, label);
             self.place(slot, target);

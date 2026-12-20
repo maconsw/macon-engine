@@ -179,13 +179,18 @@ pub(crate) enum TargetLifetime {
     Persistent(TargetOwner),
 }
 
-/// Loại target theo ADR 0015 QĐ-3, cho thống kê. WP sau thêm `EffectTransient`, `Layer`, ...
+/// Loại target theo ADR 0015 QĐ-3, cho thống kê. WP sau thêm `EffectTransient`, ...
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetKind {
     Viewport,
     Scene,
     /// Attachment nhiều mẫu (WP-MSAA 3.3, nhóm Khung của QĐ-3), mô tả `TargetPool::msaa_desc`.
     MsaaAttachment,
+    /// Target tạm của một lớp (WP-LAYER 3.5, nhóm Khung của QĐ-3): cùng mô tả với target viewport
+    /// (`TargetDesc::viewport`), nên ô rảnh dùng lại được giữa hai loại (sổ lọc theo mô tả, không theo loại).
+    /// Bộ vẽ chưa cấp (b4).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Layer,
 }
 
 /// Chỉ số ô; ổn định từ lúc cấp tới `end_frame` (không dồn ô giữa khung, P-8).

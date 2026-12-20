@@ -2534,7 +2534,7 @@ mod tests {
     const SCALE_CHOICES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
 
     /// Đích từ gốc tới hộp bao của lưới. Bộ sinh dời hình 2 dp + độ rộng nét nên gần như mọi lưới nằm ở toạ độ dương;
-    /// riêng mũi nối Miter (tới `miter_limit × w/2`) có thể ra ngoài phía âm: phần đó không có mẫu nên không được so.
+    /// riêng mũi nối Miter (tới `miter_limit × w` kể từ điểm nối: lyon chỉ cắt khi `|normal| > 2 × miter_limit`) có thể ra ngoài phía âm: phần đó không có mẫu nên không được so.
     fn mesh_target(mesh: &Mesh) -> Target {
         let (mut w, mut h) = (1.0_f32, 1.0_f32);
         for p in &mesh.positions {

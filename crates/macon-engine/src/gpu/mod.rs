@@ -17,6 +17,9 @@
 //!   pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp
 //!   attachment lỗi.
+//! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp
+//!   (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế
+//!   hoạch so với mô hình CPU độc lập và số đo lượt biên.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
@@ -45,6 +48,10 @@ mod format_tests;
 mod frame;
 mod frame_timer;
 mod instance;
+mod layer_bounds;
+mod layer_decide;
+#[cfg(test)]
+mod layer_plan_tests;
 #[cfg(test)]
 mod limits_probe;
 mod lock;

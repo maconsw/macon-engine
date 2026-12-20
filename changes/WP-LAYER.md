@@ -1617,6 +1617,35 @@ dày bác điều đó với đoạn `M ± ε_M` khi lớp có mặt nạ ghép 
 b0**; khi b0 có số: đặt `EPS_Q`, chạy lại thủ tục cuối 6.1. (3) Golden: năm PNG `tests/golden/cpu/layer_*.png`, tổng
 5.036 B (thư mục 89.036 B, dưới trần 102.400 B), PM đã duyệt ảnh; PNG lưu alpha thẳng (6.2), b4 so theo quy ước đó.
 
+- 2026-12-20: b3 (nhánh `feat/wp-layer-b3`), ghi chú thực thi bên dưới.
+
+**Ghi chú thực thi b3 (thực thi, không đổi phạm vi; mọi mục mới `pub(crate)`, không vẽ lớp).**
+Cây: `frame_plan` dựng dãy nút hậu tố `TreeNode` (`gpu/plan.rs`; loại `Viewport | Layer`, số con trực tiếp) và gọi
+`FramePlan::tree`; cha của mỗi nút suy từ số con bằng ngăn xếp (`tree_parents`), `encode_plan` ghép blit theo cha. Nút bị
+bỏ thì cả cây con bị bỏ (con chưa có ai đọc); dựng thất bại ở chế độ không nghiêm cắt pass và transient của cả cây con.
+Ở b3 mọi nút vẫn là viewport con của gốc nên kế hoạch không đổi; `ChildLayer` mang `kind` và `children` cho b4.
+`PassGroup::Layer` (R-6, đã kiểm mã): trần timestamp `MAX_TIMED_PASSES` = 16 tính cho cả lần thử, không theo nhóm, nên
+nhóm thứ ba không đổi số query; `gpu_passes_untimed` vẫn đếm phần vượt.
+Lượt biên (`gpu/layer_bounds.rs`, quy tắc từng lá ở `//!`): rect lấy hộp phủ `[floor(x), ceil(x + w))`, không nới vòng
+khử răng cưa, để khớp số của kế hoạch (`V` = [10, 6]–[30, 26], ô S20 600 × 450). Hệ quả cho b4: mực sau dựng (`I`) phải
+tính cùng quy tắc, nếu không mọi lớp có rect lệch lưới sẽ vượt `E_p` và dựng lại. Viewport góp hộp ghép; chữ góp hộp bố
+cục ± 1 em vào `E_t` (lề này chỉ kiểm với phông BeVietnamPro của repo). Path dùng `PathRequest::conservative_box`, tách từ
+cull. `decide` (`gpu/layer_decide.rs`): bảng `ROWS` là nguồn duy nhất; giao thức gọi lại với `pre_ok`/`fin_ok` = false ghi
+ở `//!`.
+Phát hiện khi chạy `content_bounds_contains_ink` (đã kiểm với mã lyon_tessellation 1.0.23, `stroke.rs`): lyon chỉ coi
+nối Miter là vượt giới hạn khi `|normal| > 2 × miter_limit` (`miter_limit_is_exceeded`), nên mũi Miter chưa cắt cách điểm
+nối tới `miter_limit × w`, không phải `miter_limit × w/2` như lề cull của WP-PATH (209, 1709). Ca hỏng: nối ≈ 23°, `w` = 4
+px, mũi ≈ 9,9 px > lề 1 + 2 × 4 = 9 px. Lề cull cũ có thể cull nhầm path mà chỉ mũi Miter chạm scissor (mất pixel thấy được).
+Sửa ở `conservative_box`: tầm với `w × max(miter_limit, √2/2)`; test `sharp_miter_tip_stays_inside_the_conservative_box`;
+đối chứng của `stroke_width_in_pixels_is_checked_like_tessellation_before_culling` dời scissor ra [20, 100]². Comment ở
+`graphics/path_ref.rs:2537` (trước ghi "tới `miter_limit × w/2`") đã sửa thành `miter_limit × w` kể từ điểm nối (test oracle dùng `w × miter_limit`).
+Số đo (home1, x86-64 Linux, bản **debug**, test `content_bounds_cost_report`, S20 20 lớp × 31 lá, 50 vòng sau khởi động):
+p50 của cả lượt 334,1 µs và 496,3 µs ở hai lần chạy (16,7–24,8 µs mỗi lớp, 0,54–0,80 µs mỗi lá); dao động giữa lần chạy
+lớn, bản release chưa đo. Mỗi `E` = 600 × 450 px, đỉnh 20 target anh em = 21.600.000 B, 21 pass (khớp N-4, A.2).
+`plan_tree_matches_model` (10.000 cây): 19.481 lớp, trong đó 3.816 có target, 2.013 phẳng, 12.167 cull, 1.485 fallback,
+314 dựng lại; 6.014 viewport; tối đa 11 target, đỉnh lớn nhất 222.392 B. `layer_decision_table_exhaustive`: 9.216 tổ hợp,
+2.448 hợp lệ, phân bố từng dòng như A.7, cộng 100.000 ca hình học ngẫu nhiên.
+
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
 ### A.1 Mô hình khoảng làm tròn của ghép lớp (6.1, C-L10)
