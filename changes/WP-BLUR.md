@@ -1068,7 +1068,15 @@ trước bl2 (chép nguyên văn từ `gpu/shadow.rs` ở `2518887`), cùng `pai
 home1 (gốc: commit nền `2518887` của chính PR, 5.1 (5), 6.3; cây A là `git archive 2518887`, cây B là nhánh ở
 `7e4f7f8`, cùng lượt, tuần tự, llvmpipe): `rt1_ab --ignored` ghi 82 tệp mỗi cây (81 `.rgba`, 1 `.err`), **82/82
 sha256 bằng nhau** (`diff` hai danh sách rỗng). Cảnh lớp của WP-LAYER: chưa có cảnh nào ở `2518887` (WP-LAYER mới tới
-`b3`, chưa vẽ lớp), nên không có gì để so. Vế bộ đếm: KẾT_QUẢ_BỘ_ĐẾM.
+`b3`, chưa vẽ lớp), nên không có gì để so. Vế bộ đếm: `rt1_ab` ở `2518887` chưa ghi `FrameStats` (WP-LAYER 6.3: bản
+vá `<ca>.stats` commit ở `b4`), nên lượt thứ hai (cây B ở `dbdddd0`, mã như `1ddcd72` trừ một dòng comment) áp lên
+**cả hai** cây một bản vá thăm dò không commit: hai closure ghi ảnh ghi thêm `<ca>.stats` = `{:#?}` của `FrameStats`
+của đúng khung đó, đã đặt về `None`/0 tám trường không tất định của WP-LAYER 6.3 (`frame_ns`, `encode_ns`, `upload_ns`,
+`acquire_ns`, `present_ns`, `present_interval_ns`, `gpu`, `gpu_samples_dropped`). Kết quả: 164 tệp mỗi cây (81
+`.rgba`, 1 `.err`, 82 `.stats`), **164/164 sha256 bằng nhau**. `ResourceStats::diagnostics` sau ca không ghi (sink
+không có renderer); bl2 không đổi mã đếm nào. Giới hạn: chỉ 4/82 ca có bóng (`shadows: 4`), nên phần bóng dựa chủ yếu
+vào (1) và các test GPU bóng có sẵn (`offscreen/shadow_tests.rs`, `offscreen/shadow_random_tests.rs`: so tham chiếu
+CPU có dung sai, không phải A/B từng byte; chạy trong gate trên llvmpipe, xanh).
 
 **Đột biến (home1, `.mut-bl2/run.py` ngoài repo: thay chuỗi, chạy `cargo test -p macon-engine --lib --
 gpu::blur_plan gpu::effect_bounds gpu::shadow::tests`, khôi phục).** PB của 6.5 mà bl2 chạm: PB-1, PB-6, PB-7, PB-8;
