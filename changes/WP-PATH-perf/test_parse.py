@@ -2659,6 +2659,37 @@ class RunShTest(unittest.TestCase):
         out = self.sh(conv + 'kit_meta abba Off /dev/null . 7 || echo rc=$?', env=env)
         self.assertEqual(out, "rc=1\n")
 
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_kit_with_carriage_returns_stops_before_anything(self):
+        # b9 fix6, mục 1 của QC pathb9-fix5: kit CRLF (prepare.sh fix4 trên máy dev) làm run.sh lỗi cú pháp ở dòng 46
+        # trên home1. Nay: một tệp kit có CR, hay cả kit CRLF (kể cả run.sh) ⇒ KIT_CRLF, mã 3, trước dòng `== MODE`.
+        def tree(crlf):
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            kit = os.path.join(folder.name, "changes", "WP-PATH-perf")
+            os.makedirs(kit)
+            for name in self.kit_files():
+                with open(os.path.join(HERE, name), "rb") as f:
+                    data = f.read()
+                with open(os.path.join(kit, name), "wb") as f:
+                    f.write(data.replace(b"\n", b"\r\n") if name in crlf else data)
+            return folder.name
+
+        def run(top):
+            return subprocess.run([BASH, "changes/WP-PATH-perf/run.sh"], cwd=top, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=60, env={**os.environ, "MODE": "abba"})
+
+        for label, crlf in (("parse.py", {"parse.py"}), ("cả kit", set(self.kit_files()))):
+            with self.subTest(crlf=label):
+                proc = run(tree(crlf))
+                self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+                self.assertTrue(proc.stdout.startswith("KIT_CRLF: "), proc.stdout + proc.stderr)
+                self.assertNotIn("== MODE", proc.stdout)
+        # Đối chứng: cùng cây, kit LF ⇒ qua phép kiểm (dừng sau vì cây giả không có .bench, không phải mã 3).
+        proc = run(tree(set()))
+        self.assertNotIn("KIT_CRLF", proc.stdout + proc.stderr)
+        self.assertNotEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+
     def test_kit_files_are_the_files_of_the_kit(self):
         tracked = sorted(n for n in os.listdir(HERE) if n.endswith((".py", ".sh", ".rs")))
         self.assertEqual(self.kit_files(), tracked)
@@ -2811,10 +2842,13 @@ class RunShTest(unittest.TestCase):
         # b9 fix4 (mục chặn của Codex pathb9-r4): không còn lệnh xoá nào; kit của A bị loại ngay trong archive.
         text = self.read("prepare.sh")
         self.assertEqual(re.findall(r"(?m)^\s*[^#\n]*\b(?:rm|rmdir|unlink)\b.*$", text), [])
-        self.assertIn('git archive "$a" -- . ":(exclude)$kit" | tar -x -C "$out"', text)
+        self.assertIn('archive "$a" -- . ":(exclude)$kit" | tar -x -C "$out"', text)
         self.assertNotRegex(text, r'mkdir -p "\$out"(\s|$)')
         body = text[text.index("set -euo pipefail"):]
-        self.assertLess(body.index('mkdir -- "$out"'), body.index("git archive"))
+        self.assertLess(body.index('mkdir -- "$out"'), body.index("| tar -x"))
+        # b9 fix6: mọi `git archive` qua hàm `archive` (không đổi xuống dòng theo cấu hình của máy).
+        self.assertEqual(re.findall(r"(?m)^[^#\n]*\bgit archive\b.*$", text), [])
+        self.assertEqual(len(re.findall(r"(?m)^\s*archive .*\| tar -x", text)), 5)
 
     def test_prepare_copies_the_probes_from_the_archived_tree(self):
         # Mục 8 của Codex pathb9-r1: probe phải là của `git archive $tools`, không của cây làm việc.
@@ -2934,10 +2968,10 @@ class PrepareTreeTest(unittest.TestCase):
         if os.path.islink(path) or os.path.isfile(path):
             os.remove(path)
 
-    def prepare(self, *args):
+    def prepare(self, *args, env=None):
         script = ('p() { cygpath -u "$1" 2>/dev/null || printf "%s" "$1"; }\n'
                   'bash "$(p "$PREPARE")" "$KIND" "$(p "$OUT")" "$@"\n')
-        env = {**os.environ, "PREPARE": os.path.join(HERE, "prepare.sh"), "KIND": args[0],
+        env = {**os.environ, **(env or {}), "PREPARE": os.path.join(HERE, "prepare.sh"), "KIND": args[0],
                "OUT": os.path.join(self.root, "out")}
         proc = subprocess.run([BASH, "-c", script, "prepare", *args[1:]], cwd=self.repo, capture_output=True,
                               text=True, encoding="utf-8", timeout=120, env=env)
@@ -3004,6 +3038,33 @@ class PrepareTreeTest(unittest.TestCase):
         self.assertEqual(self.read_out("crates/macon-engine/src/offscreen/perf_probe.rs"), "// frame tools\n")
         self.assertTrue(self.read_out("crates/macon-engine/src/offscreen.rs").endswith("mod perf_probe;\n"))
         self.assertEqual(self.read_out(".bench/config"), "path\n")
+
+    # Cấu hình git của máy dev Windows (QC pathb9-fix5, mục 1), đặt qua môi trường cho mọi lệnh git của prepare.sh.
+    AUTOCRLF = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true"}
+
+    def test_kit_keeps_lf_on_a_machine_that_converts_line_endings(self):
+        # b9 fix6, mục 1 của QC pathb9-fix5: `git archive "$tools:$kit"` không mang `.gitattributes` của gốc; với
+        # `core.autocrlf=true` kit ra CRLF và run.sh lỗi cú pháp trên home1. Repo tạm có `.gitattributes` như repo thật.
+        self.base_tree("tools")
+        self.put(os.path.join(self.repo, ".gitattributes"), "* text=auto eol=lf\n")
+        self.put(os.path.join(self.repo, "changes", "WP-PATH-perf", "run.sh"), "#!/usr/bin/env bash\necho a\necho b\n")
+        self.commit("tools")
+        # Phép thử có nghĩa: dưới cấu hình này, archive thư mục con của kit ra CR (đúng điều kiện của lỗi).
+        raw = subprocess.run(["git", "archive", "HEAD:changes/WP-PATH-perf", "run.sh"], cwd=self.repo, check=True,
+                             capture_output=True, timeout=60, env={**os.environ, **self.AUTOCRLF}).stdout
+        self.assertIn(b"\r", raw)
+        out = os.path.join(self.root, "out")
+        for kind, args in (("abba", ("HEAD", "HEAD")), ("auto", ("HEAD", "HEAD")), ("path", ("HEAD",))):
+            with self.subTest(kind=kind):
+                code, text = self.prepare(kind, *args, env=self.AUTOCRLF)
+                self.assertEqual(code, 0, text)
+                kit = os.path.join(out, "changes", "WP-PATH-perf")
+                names = sorted(os.listdir(kit))
+                self.assertIn("run.sh", names)
+                for name in names:
+                    with open(os.path.join(kit, name), "rb") as f:
+                        self.assertNotIn(b"\r", f.read(), f"{kind}: {name}")
+                shutil.rmtree(out)
 
     @unittest.skipIf(os.name == "nt", "symlink trong git archive cần hệ POSIX")
     def test_changes_symlink_in_a_is_refused_and_not_followed(self):

@@ -16,6 +16,10 @@
 #   vào cuối src/graphics/path.rs, src/offscreen.rs. Chỉ cây đo bị sửa; bản build không phải test không có hai module đó.
 # Công cụ đo (chỉ thư mục changes/WP-PATH-perf) lấy từ HEAD (git archive, không từ cây làm việc). `.bench/commits` ghi SHA đầy đủ, `.bench/config`
 # ghi chế độ dựng (Off, Auto, path) để run.sh in ra và kiểm.
+# Xuống dòng (b9 fix6, mục 1 của QC pathb9-fix5): `git archive <commit>:<thư mục con>` không mang `.gitattributes` của
+# gốc (`* text=auto eol=lf`), nên trên máy `core.autocrlf=true` kit ra CRLF và run.sh lỗi cú pháp trên home1. Mọi
+# `git archive` chạy qua hàm `archive` với `core.autocrlf=false`, `core.eol=lf` (không đổi LF thành CRLF); sau khi giải
+# nén, kit có byte CR (`\r`) ⇒ mã 2. run.sh cũng tự dừng (mã 3) khi kit có CR.
 # Sau đó: bash <remote-check.sh> <thư mục ra> <tên> "MODE=... bash changes/WP-PATH-perf/run.sh".
 # Thư mục ra (b9 fix3, mục 1 của Codex pathb9-r3): đường dẫn tuyệt đối dạng POSIX, khác rỗng, chưa tồn tại, thư mục cha
 # đã có; chuẩn hoá bằng `cd -P` + `pwd -P` của thư mục cha; phải nằm NGOÀI repo. Thư mục ra được tạo bằng `mkdir` KHÔNG
@@ -69,6 +73,17 @@ guard() {
 }
 # Tạo một thư mục mới (độc quyền) trong cây đo.
 newdir() { guard "$1"; mkdir -- "$1" || die "không tạo được $1 (đã có?)"; }
+# `git archive` không đổi xuống dòng theo cấu hình của máy dev (b9 fix6).
+archive() { git -c core.autocrlf=false -c core.eol=lf archive "$@"; }
+# Kit trong cây đo ($1) không có byte CR nào (b9 fix6); có ⇒ mã 2. `-U`: grep của Git Bash đọc tệp ở chế độ văn bản.
+kit_lf() {
+  local f cr=$'\r'
+  for f in "$1"/*; do
+    guard "$f"
+    [ -f "$f" ] || continue
+    ! LC_ALL=C grep -qU -e "$cr" -- "$f" || die "$f có ký tự CR (\\r): kit phải giữ LF như trong git"
+  done
+}
 a=$(git rev-parse --verify "$3^{commit}")
 tools=$(git rev-parse --verify HEAD)
 if [ "$kind" != path ]; then b=$(git rev-parse --verify "$4^{commit}"); fi
@@ -81,7 +96,8 @@ if [ "$kind" = path ]; then
   # Cây path là HEAD: mã sản phẩm phải đúng là của A.
   git diff --quiet "$a" "$tools" -- "$src" crates/macon-engine/Cargo.toml Cargo.toml Cargo.lock \
     || { echo "HEAD khác A trong $src, Cargo.toml hay Cargo.lock: cây path không đo đúng mã của A"; exit 2; }
-  git archive "$tools" | tar -x -C "$out"
+  archive "$tools" | tar -x -C "$out"
+  kit_lf "$out/$kit"
   newdir "$out/.bench"
   for f in graphics/path/perf_probe.rs offscreen/perf_probe.rs; do
     guard "$out/$src/$f"
@@ -105,17 +121,18 @@ if [ "$kind" = path ]; then
   echo path > "$out/.bench/config"
 else
   # Gốc = A trừ kit (loại ngay trong archive, không xoá sau giải nén); kit của HEAD vào thư mục riêng vừa tạo.
-  git archive "$a" -- . ":(exclude)$kit" | tar -x -C "$out"
+  archive "$a" -- . ":(exclude)$kit" | tar -x -C "$out"
   newdir "$out/.bench"
   newdir "$out/.bench/main"
   newdir "$out/.bench/a2"
-  git archive "$b" | tar -x -C "$out/.bench/main"
-  git archive "$a" | tar -x -C "$out/.bench/a2"
+  archive "$b" | tar -x -C "$out/.bench/main"
+  archive "$a" | tar -x -C "$out/.bench/a2"
   guard "$out/$kit"
   [ ! -e "$out/$kit" ] || die "$kit vẫn có trong cây A sau khi loại"
   [ -d "$out/changes" ] || newdir "$out/changes"
   newdir "$out/$kit"
-  git archive "$tools:$kit" | tar -x -C "$out/$kit"
+  archive "$tools:$kit" | tar -x -C "$out/$kit"
+  kit_lf "$out/$kit"
   if [ "$kind" = auto ]; then
     for t in "$out" "$out/.bench/a2"; do
       guard "$t/$fr"

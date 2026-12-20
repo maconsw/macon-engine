@@ -42,6 +42,15 @@
 # Phần hàm dưới không có tác dụng phụ; `RUN_SH_FUNCTIONS_ONLY=1 source run.sh` chỉ nạp hàm rồi trả về (test_parse.py
 # kiểm hành vi của chúng).
 
+# Kit giữ LF (b9 fix6, mục 1 của QC pathb9-fix5): kit CRLF (prepare.sh fix4 trên máy `core.autocrlf=true`) làm bash lỗi
+# cú pháp giữa chừng. Kiểm TRƯỚC mọi định nghĩa hàm, cả khi chỉ nạp hàm; mỗi dòng lệnh kết thúc bằng ` #` để byte CR cuối
+# dòng rơi vào chú thích, nên phép kiểm vẫn chạy khi chính run.sh là CRLF. Có CR ⇒ `KIT_CRLF`, mã 3, chưa làm gì khác.
+# Byte CR nằm trong biến (không viết trong `$(...)`) và grep chạy với `-U` (grep của Git Bash đọc tệp ở chế độ văn bản).
+kit_dir=$(dirname -- "${BASH_SOURCE[0]}") #
+kit_cr=$'\r' #
+kit_crlf=$(LC_ALL=C grep -lsU -e "$kit_cr" -- "$kit_dir"/*.py "$kit_dir"/*.sh "$kit_dir"/*.rs) #
+if [ -n "$kit_crlf" ]; then echo "KIT_CRLF: tệp kit có ký tự CR: $kit_crlf (dựng lại cây bằng prepare.sh)"; exit 3; fi #
+
 # Thứ tự sáu lần chạy của vòng $1 (lịch ABBA, như `schedule` của parse.py).
 order() {
   local i=$1 k=$(( ($1 / 2) % 3 )) seq
