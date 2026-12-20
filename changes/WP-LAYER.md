@@ -1314,6 +1314,8 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - 2026-12-20: layerplan-fix2, sửa theo review Codex layerplan-r2 (12 mục, bảng cuối tệp). Chưa chạy cargo.
 - 2026-12-20: layerplan-fix3, thiết kế lại phần máy trạng thái (bảng D-L 3.4, R-L 3.12, R-D 3.14; mô hình A.7, A.8) và
   sửa theo review Codex layerplan-r3 (bảng cuối tệp). Chưa chạy cargo.
+- 2026-12-20: layerplan-fix4, sửa theo review Codex layerplan-r4 (1 chặn, 10 "nên sửa", 2 "nhỏ"): bỏ cổng G-L3a, lý
+  tưởng thành số đo (6.1, A.10); bảng cuối tệp. Chưa chạy cargo cho thay đổi chỉ tài liệu.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -2341,3 +2343,47 @@ có 50 dòng PL-1–PL-50, tiêu đề "dự kiến 50", mọi `PL-n` trong tệ
 **Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: đề bài không yêu cầu cổng cargo cho thay đổi chỉ tài liệu). Các
 mô hình Python chạy cục bộ (A.6–A.9), không chạy trên mã Rust. Kênh màu của G-L3a, cách damage xử lý khung `Err`,
 tính ổn định của chỉ số hậu tố: 8.3.
+
+## Nhật ký sửa layerplan-fix4
+
+Nguồn: review Codex layerplan-r4 trên `48e64fa` (1 chặn, 10 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với văn bản kế hoạch,
+mã ở `adea5f5` (`gpu/draw.rs:1587-1602` thang của viewport, `gpu/context.rs:591` `admit` bỏ `R`, `gpu/plan.rs:52`
+`LayerIndex`, `runtime/scheduler.rs`, `platform/mod.rs:476-484` hạn đánh thức, ADR 0019 X4 `0019:709`) hoặc bằng mô hình
+Python (A.8 chạy lại, A.10 mới). Cả 13 mục đúng; không mục nào bị bác bỏ.
+
+**Chặn (lớp lỗi lặp ba vòng: r2 mục 10, r3 mục 1, r4).** Phản ví dụ r4 kiểm bằng `fractions.Fraction` theo A.1/A.5
+(A.10): **đúng**. Alpha `254,91` chỉ cho mã 255; RGB khoảng trước làm tròn `2261/5000 = 0,4522` ⇒ `[0, 0]`; lý tưởng
+`4037101/2500000 = 1,6148404` ⇒ 2; mô hình `float` của A.1 cho cùng kết quả. Quyết định: **thiết kế lại**, không thu hẹp
+miền. Lý tưởng `f64` không phải điều kiện đúng của một oracle lượng tử hoá: sai số của lần ghi bị ép (tới 0,1 mã) nhân
+độ dốc 12,92 của nhánh tuyến tính sRGB, nên không có miền `k ≥ 1` cho ±1 ở kênh màu (suy dẫn ở 6.1). G-L3a bị bỏ; cổng
+còn: G-L2 (GPU ∈ `[lo − 1, hi + 1]`) và G-L3 (bằng đúng trên mọi pixel golden ngoài dải mặt nạ; A.10 kiểm thêm golden
+lồng và golden hình, trước đây chỉ có golden opacity ở A.5). Lý tưởng thành số đo ĐO-L3 (b1 `ideal_deviation_report`, b11
+`|GPU − lý tưởng|`). Hai phản ví dụ thành test hồi quy b1 (`ideal_deviation_counterexample_k1`, `_k20`), khẳng định khoảng
+**không** chứa lý tưởng. Hệ quả cho ≤ 3/255 (X5): so với lý tưởng chỉ trên pixel golden; nơi khác cổng là khoảng; Q-L11
+mới cho PM. A.6 giữ làm số đo, ghi rõ kết luận "bằng chứng cho `k ≤ 3`" của fix3 là sai.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| a | Danh tính `deficient` = `LayerIndex` của target, mà L5/L8/L10 không có target | Đúng: `LayerIndex` (`gpu/plan.rs:52`) chỉ có cho pass của target | 3.12: danh tính `LayerOrdinal` = chỉ số tiền tố của mọi `Layer` trong list, bỏ qua nội dung thì cộng `layer_count` (3.3, mới), nên độc lập với quyết định vẽ; 3.5 ghi `LayerIndex` không là danh tính; test b9 `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`; móc `DENY_LAYER_TARGETS` nhận tập danh tính; b2 `layer_count_tracks_push_and_limit`; PL-51; 8.3 |
+| b | `layer_text_estimate_outside_clip_not_culled` có `V = ∅` nhưng I-L5 và oracle đòi pixel đổi trong `V` | Đúng | I-L5 dùng biên kết quả `Out(L)` = cột "Lá damage" của D-L (`V`, `V'`, `ink ∩ S ∩ K`, ∅); 6.4 (ii) đọc `Out(L)` qua móc bản ghi lớp mới (3.6) và kiểm độc lập với mô hình; oracle chữ và 8.3 dùng target cuối (`V` hoặc `V'`) |
+| c | Cỡ đích = cỡ `V` mà cho dựng khi `V = ∅` | Đúng | 3.6: hộp dựng `W` (`V`, hoặc `SKD` khi `V = ∅`, hoặc `V'`), NDC và scissor theo `W`, không cấp target; mực không cắt theo `W` (cắt thì tràn không bao giờ được thấy); PL-52 |
+| d | PL-43 dựng lại với `V'` nên ảnh có thể đúng; test không đòi `layer_rebuilds == 0` | Đúng: mực cột 8.003 ⊄ `V` ⇒ L9 | `layer_fractional_coords`: `layer_rebuilds == 0` mọi ca, ca (b) khẳng định `g.x == 8003` của `V` giai đoạn A trước ảnh; lý do bắt PL-43 sửa (đỏ ở `g.x` và `layer_rebuilds`, không ở ảnh) |
+| e | `BOUNDS_SHRINK_PX` chỉ thu cạnh phải nên `g' = g` | Đúng | Móc có tham số cạnh và tập danh tính; `layer_rebuild_keeps_child_target` thêm ca (b) thu trái/trên của cha: `g' = g − (8, 8)`, khẳng định trước ảnh, ảnh theo G-L2; PL-53 |
+| f | `pre_ok` (3.4: bước 0–1 + `TooLarge`) khác 3.8 (cả thang) | Đúng; mã viewport thật gồm bỏ `R` qua `admit` (`gpu/draw.rs:1587-1602`, `gpu/context.rs:591`) | 3.8: một hàm `kiểm(c)` (bước T, 0–4, tác dụng phụ ở cả hai lần gọi); 3.4, 3.6 (i)/(iii)/(iv) chỉ tham chiếu; `acquire` sau `fin_ok` không trả `TooLarge`; test b7 `layer_budget_fits_only_after_dropping_retained` (kiểm cấp phát và `scene_bytes() == 0`); PL-54. A.7 không đổi: `pre`/`fin` ở đó là bool trừu tượng, định nghĩa mới không đổi bảng |
+| g | 3.10 "oracle từng byte, không cần mô hình khoảng" vs G-L2 "mọi test GPU" | Đúng | 6.1: G-L2 cho test có oracle CPU; danh sách đóng các test có oracle từng byte không chạy G-L2 (vẫn chạy I-L5, bộ đếm); đầu vào mô hình khi lùi cho X4 b7 (ADR X4 đòi tham chiếu CPU) và b11; 3.10, I-L4 |
+| h | `T_d` chứa kết quả trộn của lá khác khi chữ chồng gradient/rect | Đúng: lan thêm tập từng lá thì tính hai lần | 6.4: `T_d` vẽ toàn bộ nội dung lớp; tại pixel glyph `T_d ± 1` **thay** chuỗi lá của lớp đó, tầng cha lan như thường; 6.1 nêu ngoại lệ; test b4 `layer_text_over_gradient` (PL-3 ở lõi glyph) |
+| i | A.8 `run_seq`: `continue` trước `assert`, mất device không đặt lại bộ đếm đợt | Đúng. Rà thêm: vế P2 của bất biến 5 chưa bao giờ được `assert`; chú thích E3/E4 trong mã đảo so với bảng | A.8: `check()` sau mọi sự kiện, đặt lại bộ đếm đợt ở K1 và E4, `assert` vế P2; chạy lại: 4.994.471 lần kiểm (4.225.638 khung, 249.885 E1, 469.344 E2, 49.604 E4), 0 vi phạm; số lần thử không đổi (1.247.927); 3.12 cập nhật |
+| j | Test P3 cấp khung mỗi 10 ms, không kiểm hạn đánh thức | Đúng | A.8 `drive` dùng `wake()` thật; test `retry_schedule_wake_only_after_p3` (khung chỉ ở hạn 0–23.500, rồi 60.000, 60.200, 60.500; đúng một lần thử ở 60.500) và bản headless; PL-55 (mô hình: không có khung 60.500); dòng "hạn đánh thức" thêm điều kiện `last ≠ None` như `wake()` |
+| k | D-L L9 liệt kê `layer_content_larger_than_shape` (ca chuẩn L7) | Đúng | Chuyển sang L7; L9 ghi "chỉ khi áp PL-24/PL-40" |
+| l | Nhật ký fix3 "mỗi bảng có mô hình Python (A.6–A.8)" | Đúng: A.6 là G-L3a, R-D không có mô hình | Sửa mô tả (D-L, R-L có A.7, A.8; R-D suy ra từ mã) ở nhật ký fix3 và mục 10; không thêm mô hình R-D (các dòng D8–D11 là nguyên nhân hoặc ghi chú, không phân hoạch, nên vét cạn cần viết lại bảng: ngoài phạm vi) |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 13 mục, đã sửa): (a) `layer_texel_edges_exact` được D-L L7,
+3.6, b4 và PL-6 tham chiếu nhưng không có định nghĩa: nay có cảnh, kỳ vọng (target từng byte, ảnh G-L2) và lý do bắt
+PL-6; (b) chú thích E3/E4 trong `run_seq` đảo so với bảng R-L; (c) vế P2 của bất biến 5 không được kiểm; (d) dòng "hạn
+đánh thức" thiếu `last ≠ None` so với `wake()`; (e) 3.5 không nói `LayerIndex` chỉ có cho lớp có target; (f) 6.7 (4) và
+6.4 chưa nói cách đọc ≤ 3/255 và ĐO-L3; (g) mục 10 ghi fix3 "mô hình A.6–A.8"; (h) bảng 6.5 có 55 dòng PL-1–PL-55, tiêu đề "dự kiến 55", mọi `PL-n` trong tệp ≤ 55.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: thay đổi chỉ tài liệu; home1 chỉ chạy cổng CI). Cách đưa đồng
+hồ giả vào `HeadlessRunner` (`retry_headless_wake_after_p3`), cách `R` xin lại chỗ ở khung sau khi bị bỏ
+(`layer_budget_fits_only_after_dropping_retained`), và cận trên của ĐO-L3 (không cần, vì không là cổng). Mô hình Python
+chạy cục bộ (A.8, A.10), không chạy trên mã Rust.
