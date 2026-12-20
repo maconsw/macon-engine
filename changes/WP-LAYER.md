@@ -1384,7 +1384,7 @@ Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR t
 
 ### 6.6 Adapter
 
-llvmpipe home1 (CI linux dùng lavapipe/llvmpipe), WARP (CI windows). RTX: ms và ĐO-OOM, qua `gpu-run`, nợ #116. Lỗi
+llvmpipe home1 (CI linux dùng lavapipe/llvmpipe). CI windows chạy `cargo test --workspace --locked` trong ma trận `check`; adapter thật của nó (WARP hay khác) và việc bắt buộc có GPU (`MACON_REQUIRE_GPU` chỉ đặt ở job `gpu-linux`, `.github/workflows/ci.yml`) CHƯA được xác nhận: b0 ghi adapter in ra ở log CI windows trước khi viết giả định `max_texture_dimension_2d`/`ε_q` cho Windows (Codex layerplan-r6). RTX: ms và ĐO-OOM, qua `gpu-run`, nợ #116. Lỗi
 scissor llvmpipe cũ: quy tắc của WP-MSAA 3.9.
 
 ### 6.7 Điều kiện nghiệm thu (ADR 0019 8.2 cộng kế hoạch FX)
@@ -1479,7 +1479,7 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - Blit lấy mẫu đúng một texel khi quad và uv nguyên (3.7): kiểm ở b4.
 - Resolve của attachment `*Srgb` trung bình trong tuyến tính hay trong mã sRGB (3.9): oracle b6 bao cả hai.
 - `ε_M` (sai số `f32` của mặt nạ SDF trên GPU so CPU `f32`): b5 chốt trước test GPU có hình (6.1).
-- `max_texture_dimension_2d` = 8.192 trên llvmpipe và WARP (miền `g` của 3.6, offscreen 8.192 px của `layer_fractional_coords`).
+- `max_texture_dimension_2d` = 8.192 trên llvmpipe (WARP trên CI windows: chưa xác nhận, xem 6.x/b0) (miền `g` của 3.6, offscreen 8.192 px của `layer_fractional_coords`).
 - Lề 1 em có đủ cho mực của chữ (3.6).
 - Pool có bước bảo trì riêng không (3.8 bước 4).
 - Cách dùng chung bản ghi paint giữa primitive (3.10).
