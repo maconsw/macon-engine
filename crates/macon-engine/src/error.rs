@@ -29,6 +29,7 @@ pub(crate) const WEB_UNSUPPORTED: &str = "not supported on the web yet (ADR 0018
 ///         Error::InvalidHandle(_) => "handle",
 ///         Error::InvalidPath(_) => "path",
 ///         Error::InvalidGradient(_) => "gradient",
+///         Error::InvalidEffect(_) => "effect",
 ///         Error::InvalidEvent(_) => "event",
 ///         Error::Unsupported(_) => "unsupported",
 ///     }
@@ -63,6 +64,8 @@ pub enum Error {
     InvalidPath(String),
     /// Gradient không hợp lệ (số stop, offset, màu hoặc hình học sai).
     InvalidGradient(String),
+    /// Lớp hoặc hiệu ứng không hợp lệ.
+    InvalidEffect(String),
     /// Sự kiện không được phép đưa vào kịch bản headless (sự kiện do engine sở hữu, hoặc dữ liệu
     /// vi phạm hợp đồng của sự kiện, vd. `cursor` của `ImePreedit` sai).
     InvalidEvent(String),
@@ -87,6 +90,7 @@ impl fmt::Display for Error {
             Self::InvalidHandle(d) => ("invalid handle", d),
             Self::InvalidPath(d) => ("invalid path", d),
             Self::InvalidGradient(d) => ("invalid gradient", d),
+            Self::InvalidEffect(d) => ("invalid effect", d),
             Self::InvalidEvent(d) => ("invalid event", d),
             Self::Unsupported(d) => ("not supported by the GPU adapter", d),
         };
@@ -104,5 +108,11 @@ mod tests {
     fn display_includes_kind_and_detail() {
         let e = Error::Window("boom".into());
         assert_eq!(e.to_string(), "window: boom");
+    }
+
+    #[test]
+    fn invalid_effect_display_includes_detail() {
+        let error = Error::InvalidEffect("layer depth".into());
+        assert_eq!(error.to_string(), "invalid effect: layer depth");
     }
 }
