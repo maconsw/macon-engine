@@ -72,7 +72,11 @@ flowchart TD
    - dựng instance: `build_layer` → `add_list` duyệt `Primitive`: hình và bóng, chữ (`TextRenderer::queue_text`,
      `gpu/text_render.rs`), viewport (`TargetPool::acquire` rồi dựng đệ quy một lớp con), clip, segment
      (`DamageTracker::enter`/`leave`), path (`add_path`, cache lưới ở `gpu/path.rs`). `Primitive::Layer` bị bỏ qua cả
-     khối (WP-LAYER chưa vẽ lớp, mục 6). Mỗi primitive thêm một lệnh vào `BatchPlan` (`gpu/batch.rs`) và một lá damage;
+     khối (WP-LAYER chưa vẽ lớp, mục 6). Primitive vẽ được (hình, bóng, chữ, viewport, path) thêm instance vào
+     `BatchPlan` (`gpu/batch.rs`; `BatchPlan::push` gộp vào lượt trước nếu cùng loại và cùng scissor, bỏ qua khi
+     số instance bằng 0) và ghi một lá damage. Clip và segment không tự vẽ: chúng duyệt đệ quy nội dung (`add_list`)
+     với clip giao hoặc cùng clip. Bị bỏ qua chỉ ghi lá damage rỗng: `Primitive::Layer`, viewport không đặt được hoặc
+     vượt ngân sách; viewport lồng trong viewport chỉ được đếm (`viewports_skipped`);
    - `DamageTracker::finish` cho `FrameDamage`; chỉ khi có `R`: `choose_path` (`admit`, `Retained::select`);
    - kế hoạch khung: `sealed_plan` → `frame_plan` dựng `FramePlan` (`gpu/plan.rs`: `new`, `tree`, `declare`,
      `root`), `check_plan` gọi `FramePlan::validate` (luật K1–K13); lỗi thì dựng lại một lần (`Rejected` →
@@ -80,8 +84,11 @@ flowchart TD
    - encode: `encode_plan` mở encoder (`Gpu::open_frame`), mỗi pass vẽ qua `encode_pass` (tạo buffer instance, đặt
      pipeline, vẽ từng lượt), pass chép `R` qua `TargetPool::copy_scene_to`. Mọi pass vào MỘT encoder.
 6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung, rồi
-   `TargetPool::end_frame` (nhả pin). Khi atlas glyph đầy, khung bị bỏ bằng `Gpu::discard_frame` và vẽ lại
-   (`NeedsRetry`).
+   `TargetPool::end_frame` (nhả pin). Đường cửa sổ không huỷ khung khi atlas glyph đầy: khung vẫn được submit
+   (`gpu/surface.rs`, `prepare_and_draw`) và present (`queue.present`), rồi `should_retry` (`gpu/recovery.rs`) cho
+   `NeedsRetry(AtlasReset)` một lần để `platform` xin thêm một khung; lần đầy thứ hai liên tiếp cho
+   `ResourceExhausted`. Huỷ encoder trước submit bằng `Gpu::discard_frame` rồi vẽ lại ngay chỉ có ở đường offscreen
+   (mục 3.2).
 7. **Sau khung.** `platform` đọc `FrameOutcome`, kết thúc lần thử (`end_attempt`, profiler) và phát
    `PlatformEvent::Frame` cho ứng dụng.
 
@@ -96,7 +103,9 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
   scope ngay trong hàm (không qua `with_frame_scopes`), rồi `render_locked`: kiểm ngân sách và thang giải phóng
   (`release_idle_viewports`, `admit`, `reclaim_textures`), tạo texture đích, gọi `Gpu::draw_frame` (với
   `output = Some(..)` khi khung đi qua `R`), rồi `read_back`: chép texture sang buffer, `submit_frame`, chờ map và đổi
-  premultiplied sang alpha thẳng, trả `Image`. Cuối lần thử: `end_attempt`, `finish_scene`, `TextureStore::gpu_idle`.
+  premultiplied sang alpha thẳng, trả `Image`. Atlas glyph đầy trong `render_locked`: `Gpu::discard_frame` huỷ
+  encoder trước submit rồi `draw_frame` vẽ lại ngay một lần. Cuối lần thử: `end_attempt`, `finish_scene` (khi khung
+  qua `R`), và `TextureStore::gpu_idle` CHỈ khi lần thử thành công (`result.is_ok()`, sau khi `read_back` đã chờ GPU).
 - `headless` (`headless.rs`): `run` → `drive_with_clipboard` → `Driver::run` lặp sự kiện với thời gian thật hoặc ảo
   (`Pacer`). `Driver::deliver` làm như `dispatch_event` (gọi `App::event`, `settle`), `Driver::draw_frame` tạo
   `OffscreenRenderer` lười rồi gọi `render_attempt`. `headless` không gọi `gpu` trực tiếp (mục 5).
