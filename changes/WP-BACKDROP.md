@@ -804,7 +804,8 @@ của chủ dự án vẫn mở.
 ## 9. WP sau cần gì từ WP-BACKDROP
 
 - **WP-GLASS:** `gpu/backdrop.wgsl` (thêm số hạng `noise`, `highlight` ở bước 5–6 của 3.6, cùng pass ghép, không thêm
-  pass), `BackdropParams` (còn chỗ: 160 B ≤ `SIZE`), `ℓ` dùng chung, bộ đếm, thang H-K, kit đột biến. Công khai một đợt
+  pass), `BackdropParams` (160 B; WP-GLASS thêm số hạng glass và đuôi bộ lọc có thẻ loại, 384 B ≤ `SIZE` 656, WP-GLASS
+  C.1), `ℓ` dùng chung, bộ đếm, thang H-K, kit đột biến. Công khai một đợt
   (Q-K1).
 - **WP-REFRACT:** `m_Δ` trong `gpu/backdrop_plan.rs` (một chỗ, `0019:346`), bước 2 của H-K, lấy mẫu `N` tại `p + Δ_c`
   trong `fs_backdrop` (thay bước 3), `read_P` cho phần vùng thu ngoài gốc, và đường thu mở rộng 3d khi σ 0 có khúc xạ
