@@ -235,8 +235,10 @@ fn blur_reach_covers_every_level() {
 
 /// Đối số ngoài miền của các hàm theo bậc bị kẹp (`level_args`, codex blurbl2 r1): `d = 0` từng chia cho 0
 /// (`σ 1, d 0` ⇒ `K = u32::MAX`, `kernel_weights` cố cấp `2^32` phần tử), σ khổng lồ cũng cho `K = u32::MAX`. Kỳ vọng
-/// tính tay: `d` kẹp vào `[1, 8]`, σ_px vào `[0, 256]`, `K = ⌈4σ/d⌉`, tầm `K` ở `d = 1` và `d·K + 3d/2 − 1` ở `d > 1`.
-/// Bán kính được kiểm TRƯỚC trọng số để đột biến bỏ kẹp đỏ ở phép so, không ở lần cấp `2^32` phần tử.
+/// tính tay: `d` về bậc lớn nhất của `{1, 2, 4, 8}` không vượt nó (0 ⇒ 1, `>= 8` ⇒ 8; các `d` giữa hai bậc: test
+/// `blur_level_args_round_d_down_to_a_divisor`), σ_px vào `[0, 256]`, `K = ⌈4σ/d⌉`, tầm `K` ở `d = 1` và
+/// `d·K + 3d/2 − 1` ở `d > 1`. Bán kính được kiểm TRƯỚC trọng số để đột biến bỏ kẹp đỏ ở phép so, không ở lần cấp
+/// `2^32` phần tử.
 #[test]
 fn blur_level_args_out_of_domain_are_clamped() {
     let tiny = f32::from_bits(1); // σ dương nhỏ nhất (≈ 1,4e-45)
@@ -275,4 +277,64 @@ fn blur_level_args_out_of_domain_are_clamped() {
     // σ nhỏ nhất: `K = 1` nhưng `w_1 ∝ exp(−1/(2σ²))` về 0, nhân thành đồng nhất.
     assert_eq!(kernel_weights(tiny, 1), [1.0, 0.0]);
     assert_eq!(kernel_weights(f32::NAN, 0), [1.0]);
+}
+
+/// Bậc `d` không thuộc `DIVISORS` (codex blurbl2 r2): hàm theo bậc dùng bậc LỚN NHẤT của `{1, 2, 4, 8}` không vượt
+/// `max(d, 1)` (`level_args`), không dùng thẳng `d` (bậc 3, 5, 6, 7 không có trong kế hoạch, 3.3) và không làm tròn
+/// lên bậc thô hơn. Bảng chiếu viết tay cho mọi `d` trong `0..=9` và các giá trị lớn; `K`, tầm tính độc lập bằng số
+/// nguyên ở σ px = `n/16`: `K = ⌈n / (4·bậc)⌉`, tầm `K` ở bậc 1 và `bậc·K + 3·bậc/2 − 1` ở bậc > 1.
+#[test]
+fn blur_level_args_round_d_down_to_a_divisor() {
+    let table: [(u32, u32); 16] = [
+        (0, 1),
+        (1, 1),
+        (2, 2),
+        (3, 2),
+        (4, 4),
+        (5, 4),
+        (6, 4),
+        (7, 4),
+        (8, 8),
+        (9, 8),
+        (15, 8),
+        (16, 8),
+        (17, 8),
+        (1_000, 8),
+        (u32::MAX - 1, 8),
+        (u32::MAX, 8),
+    ];
+    // σ px = n/16: 0,25; 1,4375; 24; 256.
+    for n in [4_u32, 23, 384, 4096] {
+        let sigma = n as f32 / 16.0;
+        for (d, level) in table {
+            let k = n.div_ceil(4 * level);
+            let reach = if level == 1 {
+                k
+            } else {
+                level * k + 3 * level / 2 - 1
+            };
+            assert_eq!(kernel_radius(sigma, d), k, "σ {sigma} d {d}");
+            assert_eq!(level_reach(sigma, d), reach, "σ {sigma} d {d}");
+            let w = kernel_weights(sigma, d);
+            assert_eq!(w.len(), k as usize + 1, "σ {sigma} d {d}");
+            assert_eq!(w, kernel_weights(sigma, level), "σ {sigma} d {d}");
+        }
+    }
+    // Ca tay σ 24 px: (K, tầm) ở d 3 là của bậc 2 (48, 98); dùng thẳng d 3 cho (32, 99), làm tròn lên bậc 4 cho
+    // (24, 101). d 5..=7 là của bậc 4; dùng thẳng d 5 cho (20, 106), làm tròn lên bậc 8 cho (12, 107).
+    let hand: [(u32, u32, u32); 6] = [
+        (2, 48, 98),
+        (3, 48, 98),
+        (4, 24, 101),
+        (5, 24, 101),
+        (7, 24, 101),
+        (8, 12, 107),
+    ];
+    for (d, k, reach) in hand {
+        assert_eq!(
+            (kernel_radius(24.0, d), level_reach(24.0, d)),
+            (k, reach),
+            "d {d}"
+        );
+    }
 }

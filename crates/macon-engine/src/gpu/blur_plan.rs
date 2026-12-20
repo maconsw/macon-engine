@@ -27,8 +27,6 @@ pub(crate) const MAX_BLUR_SIGMA_PX: f32 = 256.0;
 pub(crate) const KERNEL_CUT_SIGMAS: f64 = 4.0;
 
 /// Các bậc hạ mẫu cho phép, từ mịn tới thô (ADR 0019 QĐ-8).
-// Chỉ test dùng ở bl2; thang H-B của kế hoạch khung dùng từ bl4 (`changes/WP-BLUR.md` 3.6).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const DIVISORS: [u32; 4] = [1, 2, 4, 8];
 
 /// Bậc hạ mẫu thô nhất (`d = 8`); `reach` lấy tầm ở bậc này để biên không đổi khi hạ (ADR 0019 QĐ-12).
@@ -85,21 +83,24 @@ pub(crate) fn level_divisor(base: u32, k: u32) -> u32 {
     base.saturating_mul(1 << k.min(3)).min(MAX_DIVISOR)
 }
 
-/// Đối số của các hàm theo bậc (`kernel_radius`, `kernel_weights`, `level_reach`) kẹp về miền hợp lệ, như
-/// [`sigma_px`] và [`offset_px`] kẹp đầu vào của chúng: σ_px vào `[0, MAX_BLUR_SIGMA_PX]` (miền của [`sigma_px`]), `d`
-/// vào `[1, MAX_DIVISOR]` (nơi gọi lấy `d` từ [`DIVISORS`] hay [`level_divisor`]). Trong miền không đổi gì. Ngoài miền
-/// (không tới được từ nơi gọi đúng) kết quả vẫn hữu hạn và nhỏ: trước khi kẹp, `d = 0` chia cho 0 và σ khổng lồ cho
-/// `K = u32::MAX`, `kernel_weights` cố cấp `2^32` phần tử; sau khi kẹp `K <= ⌈4 × 256⌉ = 1.024`. NaN giữ NaN, cho
-/// `K = 0`.
+/// Đối số của các hàm theo bậc (`kernel_radius`, `kernel_weights`, `level_reach`) đưa về miền hợp lệ, như
+/// [`sigma_px`] và [`offset_px`] kẹp đầu vào của chúng. σ_px kẹp vào `[0, MAX_BLUR_SIGMA_PX]` (miền của [`sigma_px`]).
+/// Miền của `d` là tập rời [`DIVISORS`] `{1, 2, 4, 8}` (ADR 0019 QĐ-8, `changes/WP-BLUR.md` 3.3), không phải đoạn
+/// `[1, 8]`: `d` được thay bằng bậc **lớn nhất của [`DIVISORS`] không vượt `max(d, 1)`** (0, 1 ⇒ 1; 2, 3 ⇒ 2;
+/// 4..=7 ⇒ 4; `>= 8` ⇒ 8), tức làm tròn xuống bậc mịn hơn, không bao giờ thô hơn bậc được xin (chỉ thang H-B chủ động
+/// hạ bậc). Hai đầu trùng phép kẹp `[1, 8]` cũ; tầm ở bậc đã chiếu vẫn `<= reach(σ)` vì `reach` phủ mọi bậc của
+/// [`DIVISORS`]. Trong miền không đổi gì; nơi gọi đúng lấy `d` từ [`DIVISORS`] hay [`level_divisor`] (luôn thuộc tập).
+/// Ngoài miền (không tới được từ nơi gọi đúng) kết quả vẫn hữu hạn và nhỏ: không chiếu thì `d = 0` chia cho 0 và σ
+/// khổng lồ cho `K = u32::MAX`, `kernel_weights` cố cấp `2^32` phần tử; sau khi chiếu `K <= ⌈4 × 256⌉ = 1.024`. NaN
+/// giữ NaN, cho `K = 0`.
 fn level_args(sigma_px: f32, d: u32) -> (f32, u32) {
-    (
-        sigma_px.clamp(0.0, MAX_BLUR_SIGMA_PX),
-        d.clamp(1, MAX_DIVISOR),
-    )
+    let level = DIVISORS.into_iter().rev().find(|&v| v <= d).unwrap_or(1);
+    (sigma_px.clamp(0.0, MAX_BLUR_SIGMA_PX), level)
 }
 
 /// Bán kính nhân `K = ⌈KERNEL_CUT_SIGMAS × σ'⌉`, σ' = `sigma_px / d`, tính trong `f64` (đổi `f32` sang `f64` và chia
-/// luỹ thừa 2 là chính xác, nên `K` là trần đúng của số thực). Đối số ngoài miền bị kẹp ([`level_args`]).
+/// luỹ thừa 2 là chính xác, nên `K` là trần đúng của số thực). Đối số ngoài miền được đưa về miền
+/// ([`level_args`]).
 pub(crate) fn kernel_radius(sigma_px: f32, d: u32) -> u32 {
     let (sigma_px, d) = level_args(sigma_px, d);
     (KERNEL_CUT_SIGMAS * f64::from(sigma_px) / f64::from(d)).ceil() as u32
@@ -107,7 +108,7 @@ pub(crate) fn kernel_radius(sigma_px: f32, d: u32) -> u32 {
 
 /// Trọng số một phía `w_0..=w_K` của nhân ở bậc `d`: `w_j ∝ exp(−j² / (2σ'²))`, chuẩn hoá trong `f64` để
 /// `w_0 + 2 Σ_{j>=1} w_j = 1` (nhân đối xứng `−K..=K`), rồi đổi `f32`. `K = 0` (σ' = 0, không tới được từ bước
-/// không đồng nhất) cho `[1]`. Đối số ngoài miền bị kẹp ([`level_args`]): tối đa 1.025 phần tử.
+/// không đồng nhất) cho `[1]`. Đối số ngoài miền được đưa về miền ([`level_args`]): tối đa 1.025 phần tử.
 // Chỉ test gọi ở bl2; uniform trọng số của `fs_blur` dùng từ bl5 (3.7).
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn kernel_weights(sigma_px: f32, d: u32) -> Vec<f32> {
@@ -128,9 +129,9 @@ pub(crate) fn kernel_weights(sigma_px: f32, d: u32) -> Vec<f32> {
 }
 
 /// Tầm (pixel, một trục, đối xứng) của bước làm mờ σ `sigma_px` khi chạy ở bậc `d`: `K` ở `d = 1`,
-/// `d·K + 3d/2 − 1` ở `d > 1` (hạ hộp `d × d`, chập, phóng song tuyến; phụ lục A.1 (1)). Đối số ngoài miền bị kẹp
-/// ([`level_args`]): `d = 0` không làm tràn `3d/2 − 1`, `d` lớn không làm tràn `d·K` (tầm `<= d·⌈1.024 / d⌉ + 3d/2 − 1
-/// <= 1.042`).
+/// `d·K + 3d/2 − 1` ở `d > 1` (hạ hộp `d × d`, chập, phóng song tuyến; phụ lục A.1 (1)). Đối số ngoài miền được đưa
+/// về miền ([`level_args`]): `d = 0` không làm tràn `3d/2 − 1`, `d` lớn không làm tràn `d·K` (`d <= 8` nên tầm
+/// `<= 8·⌈1.024 / 8⌉ + 11 = 1.035`).
 pub(crate) fn level_reach(sigma_px: f32, d: u32) -> u32 {
     let (sigma_px, d) = level_args(sigma_px, d);
     let k = kernel_radius(sigma_px, d);
