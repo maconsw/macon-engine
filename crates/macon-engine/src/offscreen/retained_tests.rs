@@ -723,6 +723,24 @@ fn retained_device_lost_drops_the_target() {
     device_lost_scenario().unwrap();
 }
 
+/// Huỷ device THẬT của `on` (`device.destroy()`) rồi `poll` để wgpu gọi callback mất device (wgpu-core 31
+/// `Device::destroy` chỉ đánh dấu device không hợp lệ; callback chạy ở lần `maintain` kế, khi hàng đợi rỗng). Callback
+/// chưa ghi nhận mất device ⇒ lỗi nêu `at` kèm kết quả của `poll` (Ok/Err nguyên văn) để chẩn đoán.
+fn destroy_device(on: &OffscreenRenderer, at: &str) -> Result<(), String> {
+    let polled = {
+        let _gpu = lock_gpu();
+        on.gpu.core.device.destroy();
+        on.gpu.core.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+    };
+    check(
+        on.gpu.textures.device_lost(),
+        &format!("{at}: callback mất device của wgpu chưa chạy sau destroy (poll: {polled:?})"),
+    )
+}
+
 /// Issue #128, device hỏng THẬT ở một cấu hình (`msaa`, cờ `R` là `retained`): `device.destroy()` (như
 /// `offscreen_texture_device_loss_contract`) rồi `poll` để wgpu gọi callback mất device (wgpu-core 31
 /// `Device::destroy` chỉ đánh dấu device không hợp lệ; callback chạy ở lần `maintain` kế, khi hàng đợi rỗng). Rồi
@@ -765,18 +783,7 @@ fn destroyed_device_case(msaa: Msaa, retained: bool) -> Result<bool, String> {
         &format!("{at}: trước destroy: R phải {want:?}"),
     )?;
     let created = on.resource_stats().scene_targets_created;
-    {
-        let _gpu = lock_gpu();
-        on.gpu.core.device.destroy();
-        let _ = on.gpu.core.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        });
-    }
-    check(
-        on.gpu.textures.device_lost(),
-        &format!("{at}: callback mất device của wgpu chưa chạy sau destroy"),
-    )?;
+    destroy_device(&on, &at)?;
     for attempt in 1..=2 {
         let what = format!("{at}: lần render {attempt} sau destroy");
         let before = on.last_frame_stats().frame_attempt_id;
