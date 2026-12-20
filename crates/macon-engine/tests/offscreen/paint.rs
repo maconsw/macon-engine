@@ -6,12 +6,16 @@
 //! `rect.wgsl`, màu gradient lấy từ `LinearGradient::sample`/`RadialGradient::sample` tại tâm pixel, viền
 //! trộn với gradient ở premultiplied, rồi hợp lên nền trong Linear RGB và mã hoá sRGB 8 bit như golden CPU
 //! (`src/graphics/golden_cpu.rs`).
+//!
+//! Cùng tham chiếu đó kiểm cả đường màu đặc (`rect.wgsl`) với toạ độ phân số ở `Msaa::Off` và `Msaa::X4` (issue #131,
+//! `fractional_solid_rects_cover_from_the_pixel_centre`).
 
 use macon_engine::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::graphics::gradient::{
     GradientStop, LinearGradient, Paint, RadialGradient, Spread,
 };
+use macon_engine::graphics::msaa::Msaa;
 use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use macon_engine::profile::ProfileLevel;
 use macon_engine::{Error, ResourceBudget};
@@ -773,6 +777,206 @@ fn large_center_and_radius_match_the_cpu_reference() {
                 |_, _, _| Channels::All,
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------- màu đặc, toạ độ phân số (issue #131)
+
+/// Một phần 1024 pixel vật lý. Mép hình là bội của nó: số `f32` chính xác qua mọi phép tính của shader và tham chiếu
+/// (đổi dp ở scale 1 và 2, nửa cạnh, tâm, hiệu với tâm pixel), và không là bội của 1/256 nên đỉnh quad (mép ∓ 1 px)
+/// rơi giữa hai nút lưới snap 1/256 px của rasterizer D3D.
+const FRACTION_Q: f32 = 1.0 / 1024.0;
+/// Ô của một hình (pixel vật lý), số cột của lưới, số dạng hình và số bản của mỗi dạng.
+const FRACTION_TILE: (u32, u32) = (32, 24);
+const FRACTION_COLS: u32 = 6;
+const FRACTION_VARIANTS: u32 = 8;
+const FRACTION_COPIES: u32 = 3;
+/// Cỡ ảnh (pixel vật lý): `6 × 4` ô.
+const FRACTION_IMAGE: (u32, u32) = (
+    FRACTION_TILE.0 * FRACTION_COLS,
+    FRACTION_TILE.1 * FRACTION_VARIANTS * FRACTION_COPIES / FRACTION_COLS,
+);
+
+/// Toạ độ `whole + frac / 1024` pixel vật lý, tính theo đơn vị [`FRACTION_Q`].
+const fn q(whole: u32, frac: u32) -> u32 {
+    whole * 1024 + frac
+}
+
+/// Gốc (pixel vật lý) của ô `index` trong lưới.
+fn fraction_tile_origin(index: u32) -> (u32, u32) {
+    (
+        (index % FRACTION_COLS) * FRACTION_TILE.0,
+        (index / FRACTION_COLS) * FRACTION_TILE.1,
+    )
+}
+
+/// 8 dạng hình × 3 bản, toạ độ cho trước ở pixel vật lý rồi chia `scale` (1 hoặc 2: phép chia chính xác). Bản thứ `k`
+/// của dạng `v` nằm ở ô `v + 8k`: dời nguyên pixel, nên cùng vị trí so với lưới pixel nhưng đỉnh ở toạ độ tuyệt đối khác.
+/// Mép trái/trên `…+1022/1024` và phải/dưới `…+2/1024` đặt tâm pixel ngoài cạnh cách cạnh `0,5 − 2/1024`: độ phủ 2/1024,
+/// trong đoạn tuyến tính của sRGB trên nền đen (mã ≈ 6). Có bo góc, viền (mép trong cũng phân số), hình mảnh 2 px, bán
+/// kính bị kẹp (viên thuốc), mép lẻ (`333`, `701`, gần nửa pixel `514`, `510`).
+fn fraction_shapes(scale: f32) -> Vec<RectPrimitive> {
+    let white = Color::WHITE;
+    let cyan = Color::rgb(0.0, 0.8, 1.0);
+    let edges = [q(4, 1022), q(3, 1022), q(27, 2), q(20, 2)];
+    type Variant = ([u32; 4], f32, Option<(f32, Color)>, Color);
+    let variants: [Variant; FRACTION_VARIANTS as usize] = [
+        (edges, 0.0, None, white),
+        (edges, 5.25, None, white),
+        (edges, 0.0, Some((1.0, cyan)), white),
+        (edges, 4.5, Some((2.25, cyan)), white),
+        (
+            [q(4, 333), q(3, 701), q(26, 514), q(19, 510)],
+            3.3,
+            Some((1.5, Color::rgb(0.9, 0.1, 0.0))),
+            white,
+        ),
+        (
+            [q(8, 1022), q(4, 2), q(10, 2), q(21, 1022)],
+            0.75,
+            None,
+            white,
+        ),
+        (
+            [q(2, 1022), q(6, 2), q(29, 2), q(17, 1022)],
+            100.0,
+            Some((1.0, Color::rgb(0.3, 0.0, 0.0))),
+            Color::rgb(0.0, 0.0, 1.0),
+        ),
+        (
+            [q(5, 1), q(2, 3), q(25, 1023), q(21, 1021)],
+            7.0,
+            Some((3.0, Color::rgb(1.0, 1.0, 0.0))),
+            Color::rgb(0.0, 0.02, 0.5),
+        ),
+    ];
+    let dp = |physical: f32| physical / scale;
+    let mut shapes = Vec::new();
+    for copy in 0..FRACTION_COPIES {
+        for (v, &(edges, radius, border, fill)) in (0..).zip(&variants) {
+            let (ox, oy) = fraction_tile_origin(v + copy * FRACTION_VARIANTS);
+            let [l, t, r, b] = edges.map(|e| e as f32 * FRACTION_Q);
+            let rect = Rect::new(
+                pt(dp(ox as f32 + l), dp(oy as f32 + t)),
+                Size::new(dp(r - l), dp(b - t)),
+            );
+            let mut shape = RectPrimitive::new(rect, fill).rounded(dp(radius));
+            if let Some((width, color)) = border {
+                shape = shape.bordered(dp(width), color);
+            }
+            shapes.push(shape);
+        }
+    }
+    shapes
+}
+
+/// Byte của ô `index` (từng hàng nối nhau).
+fn fraction_tile(image: &Image, index: u32) -> Vec<u8> {
+    let (ox, oy) = fraction_tile_origin(index);
+    let row = (FRACTION_TILE.0 * 4) as usize;
+    (oy..oy + FRACTION_TILE.1)
+        .flat_map(|y| {
+            let start = ((y * image.width + ox) * 4) as usize;
+            image.rgba[start..start + row].iter().copied()
+        })
+        .collect()
+}
+
+/// Issue #131: đường màu đặc (`rect.wgsl`) tính toạ độ so với tâm hình từ tâm pixel (`position.xy`), không từ varying
+/// nội suy giữa các đỉnh, nên độ phủ không phụ thuộc vị trí đỉnh sau rasterizer. Cảnh [`fraction_shapes`] trên nền đen
+/// đục, ở scale 1 và 2, `Msaa::Off` và `Msaa::X4`:
+///
+/// 1. so với tham chiếu CPU tại tâm pixel (`reference`): ≤ 3/255, 0 pixel ngoài dung sai. Ở đoạn tuyến tính của sRGB một
+///    đơn vị độ phủ đáng ≈ 3.300 mã, nên lệch toạ độ 1/512 px (snap đỉnh 1/256 của D3D, CI #130) đổi pixel mép
+///    `2/1024` thành mã 0 hoặc ≈ 13 thay vì ≈ 6. Chỉ adapter snap đỉnh (WARP) mới lộ kiểu lệch này;
+/// 2. ba bản của mỗi dạng (dời nguyên pixel) giống nhau từng byte: không có gì phụ thuộc toạ độ tuyệt đối của đỉnh;
+/// 3. ảnh `X4` giống ảnh `Off` từng byte: fragment chạy một lần mỗi pixel tại tâm ở cả hai, còn varying được hai đường
+///    raster nội suy khác nhau (WP-MSAA mục 10: lệch cỡ `1e-4` px trên llvmpipe).
+#[test]
+fn fractional_solid_rects_cover_from_the_pixel_centre() {
+    let _watchdog = common::watchdog!(300);
+    let software = |msaa| {
+        common::renderer_with(
+            OffscreenConfig::new()
+                .with_prefer_software(true)
+                .with_msaa(msaa),
+        )
+    };
+    let (Some(mut off), Some(mut x4)) = (software(Msaa::Off), software(Msaa::X4)) else {
+        return;
+    };
+    for scale in [1.0_f32, 2.0] {
+        let shapes = fraction_shapes(scale);
+        let list = list_of(&shapes);
+        let size = Size::new(
+            FRACTION_IMAGE.0 as f32 / scale,
+            FRACTION_IMAGE.1 as f32 / scale,
+        );
+        let expected = reference(&shapes, size, scale, Color::BLACK);
+        // Pixel có kênh trong đoạn tuyến tính của sRGB (mã 1..=10): nơi lệch độ phủ nhỏ bị phóng đại.
+        let linear_segment = expected
+            .rgba
+            .chunks(4)
+            .filter(|p| p[..3].iter().any(|c| (1..=10).contains(c)))
+            .count();
+        eprintln!("MEASURED rect131 scale={scale} linear_segment_pixels={linear_segment}");
+        assert!(
+            linear_segment >= 100,
+            "scale {scale}: cảnh phải có pixel ở đoạn tuyến tính"
+        );
+        // Số đo của cả ba khẳng định được in trước khi khẳng định, để một lần đỏ cho thấy đủ cả ba.
+        let mut images = Vec::new();
+        let mut moved = Vec::new();
+        for (label, r) in [("Off", &mut off), ("X4", &mut x4)] {
+            let image = r
+                .render(&list, size, scale, Color::BLACK, None)
+                .expect("render");
+            for v in 0..FRACTION_VARIANTS {
+                let first = fraction_tile(&image, v);
+                for copy in 1..FRACTION_COPIES {
+                    if fraction_tile(&image, v + copy * FRACTION_VARIANTS) != first {
+                        moved.push(format!("{label} dạng {v} bản {copy}"));
+                    }
+                }
+            }
+            images.push((label, image));
+        }
+        let (a, b) = (&images[0].1, &images[1].1);
+        let differing: Vec<String> = a
+            .rgba
+            .chunks(4)
+            .zip(b.rgba.chunks(4))
+            .enumerate()
+            .filter(|(_, (off_pixel, x4_pixel))| off_pixel != x4_pixel)
+            .map(|(i, (off_pixel, x4_pixel))| {
+                let (x, y) = (i as u32 % a.width, i as u32 / a.width);
+                format!("({x},{y}) Off {off_pixel:?} X4 {x4_pixel:?}")
+            })
+            .collect();
+        eprintln!(
+            "MEASURED rect131 scale={scale} copies_differing={} x4_vs_off_differing={}",
+            moved.len(),
+            differing.len()
+        );
+        for (label, image) in &images {
+            compare(
+                &format!("rect131 {scale} {label}"),
+                image,
+                &expected,
+                TOLERANCE,
+                |_, _, _| Channels::All,
+            );
+        }
+        assert!(
+            moved.is_empty(),
+            "scale {scale}: bản dời nguyên pixel khác bản 0 (phụ thuộc vị trí đỉnh): {moved:?}"
+        );
+        assert!(
+            differing.is_empty(),
+            "scale {scale}: X4 khác Off ở {} pixel: {:?}",
+            differing.len(),
+            &differing[..differing.len().min(12)]
+        );
     }
 }
 
