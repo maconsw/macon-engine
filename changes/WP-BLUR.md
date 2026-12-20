@@ -1098,11 +1098,13 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 | MR-25 | — | Tầm bậc `d > 1` thiếu `−1` | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_reach_matches_pipeline_support` |
 | MR-26 | — | Lý tưởng cắt `4σ` thay `6σ` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_ideal_separable_matches_direct_2d` |
 | MR-27 | — | `d_σ` dùng `< 8` thay `≤ 8` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-28 | PB-18 | Lề `Blur` (nên `T`) theo tầm của bậc `Full` thay `reach` (`d = 8`) | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-29 | PB-21 | Làm tròn `offset` về pixel khi lấy mẫu bóng | ĐỎ | `blur_ref_dropshadow_algorithm_meets_q4` |
 
 (7) **Gate** (home1, `remote-check.sh`, mã ở `e158df1`): `cargo fmt --check`, `cargo clippy --workspace --all-targets
 --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace
 --locked -- --skip offscreen_` (lib 1.234 qua, 0 hỏng, 13 bỏ qua; mọi bộ khác qua), `python3 tools/check_boundaries.py`
-(OK); 27/27 đột biến đỏ. Không chạy test `offscreen_` hay job `wasm`: bước không đổi mã ngoài `cfg(test)`.
+(OK); 29/29 đột biến đỏ (MR-28, MR-29 chạy lượt sau trên cùng mã). Không chạy test `offscreen_` hay job `wasm`: bước không đổi mã ngoài `cfg(test)`.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
