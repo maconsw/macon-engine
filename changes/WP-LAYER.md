@@ -149,14 +149,24 @@ impl DisplayList { pub fn push_layer(&mut self, layer: LayerPrimitive); }
   công khai) (Q-L5).
 - `iter_flat` trả `Primitive::Layer` như một nút đục, không đi vào nội dung (ADR 0019 mục 7 (1), M-10).
 - Thứ tự công khai: kiểu và hàm dựng ở b2 là `pub(crate)`; mỗi mục đổi sang `pub` **cùng lúc** engine vẽ được nó **và**
-  phương án lùi của nó có test (bài học G-3 của WP-GRAD; ADR 0019 mục 9, mục 0 ở trên). Chọn hai đợt:
-  - **b4:** `MAX_LAYER_DEPTH`, `LayerPrimitive` (trừ `with_shape`/`shape`), `CacheHint`, `push_layer`, bộ đếm. Lùi của lớp
-    **không hình** cài đủ ở b4: `alpha_scale` qua **mọi** loại lá của V1 (rect, viền, bóng, gradient, path, chữ, tint
-    viewport, ghép lớp con), vì từ b4 ứng dụng chạm được lùi bằng API công khai (`ResourceBudget` nhỏ làm `Demand` thiếu).
-    Test b4: `fallback_b4_budget_denied_matches_scaled_direct` (3.10).
-  - **b5:** `LayerShape`, `with_shape`, `shape`. Lý do hoãn: b4 chưa có mặt nạ, nên mọi lớp có hình mà không làm phẳng
-    được chỉ có đường lùi (scissor hộp bao); công khai hình ở b4 là công khai thứ engine chưa vẽ được. b5 công khai cùng
-    shader mặt nạ và test lùi có hình `fallback_shape_scissors_bbox` (3.10). b4 và b5 liền nhau nên hoãn không tốn gì.
+  phương án lùi của nó có test (bài học G-3 của WP-GRAD; ADR 0019 mục 9, mục 0 ở trên). Nguyên tắc áp cho **mọi tổ hợp
+  mà ứng dụng dựng được** bằng API đó, không chỉ cho từng kiểu riêng lẻ.
+  - **Một đợt, cuối b8** (layerplan-fix2 thay hai đợt b4/b5 của fix1): `MAX_LAYER_DEPTH`, `LayerPrimitive` (gồm
+    `with_shape`/`shape`), `LayerShape`, `CacheHint`, `push_layer`, ba bộ đếm lớp của `FrameStats`; cùng `SDK.md`,
+    `RELEASE_NOTES.md`, CODEMAP. b2–b8 giữ mọi mục này `pub(crate)` (trừ `Error::InvalidEffect`, b2).
+  - **Lý do.** `LayerPrimitive::new(content)` nhận một `DisplayList` bất kỳ, nên ngay khi công khai, ứng dụng dựng được:
+    lớp trong lớp tới 8 tầng, viewport trong lớp, lớp trong viewport, path trong lớp (MSAA theo pass), lớp lùi chứa lớp con
+    có target, và lớp trong khung retained (`OffscreenConfig::with_retained_target`, công khai). Hành vi và test của các tổ
+    hợp đó có ở b6 (lồng, viewport, MSAA theo pass, `layer_rebuild_keeps_child_target`), b7 (lùi lồng,
+    `fallback_parent_half_child_target_half`) và b8 (damage của lớp; đường C "chỉ chép `R`" có thật,
+    `gpu/retained/policy.rs:510`, nên damage thiếu ⇒ ảnh cũ). Công khai ở b4 như fix1 là công khai các tổ hợp chưa xác định
+    hành vi: cùng lý do fix1 đã dùng để hoãn `LayerShape` sang b5, nay áp rộng hơn. Phương án khác (đưa vẽ lồng, viewport,
+    MSAA theo pass, lùi lồng và damage tối thiểu vào b4) làm b4 (đã L) gộp b6–b8; bác bỏ.
+  - **Giá:** `macon-ui` dùng được lớp từ b8 thay vì b4. Mã b4–b7 vẫn merge được (nhãn "chưa nghiệm thu", Q-L9), có test
+    trong crate qua API `pub(crate)`.
+  - Lùi của lớp không hình cài đủ ở b4 (`alpha_scale` qua **mọi** loại lá của V1: rect, viền, bóng, gradient, path, chữ,
+    tint viewport, ghép lớp con), test `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`
+    (3.10); lùi có hình ở b5 (`fallback_shape_scissors_bbox`); lùi lồng ở b7. Khi công khai ở b8, mọi đường lùi đã có test.
 
 ### 3.2 Phạm vi V1 và những gì KHÔNG làm
 
@@ -288,7 +298,7 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
   `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E` lại `k` px ở cạnh phải để ép tràn tất định; móc
   `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng.
-- **Test dựng lại** (b4, trừ ca có hình ở b5). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
+- **Test dựng lại** (b4, trừ ca có hình ở b5 và ca có lớp con ở b6, khi lồng vẽ được). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
   `retained_target = false`, và khẳng định trước khung đo rằng pool không có ô rảnh (3.10, `fallback_b4_real_budget_denied`):
   ngân sách tính tay chỉ có nghĩa khi thang thả không thu hồi được gì, và `targets_created` khi đó bằng số target logic
   (I-L6b). "Byte đang giữ" = `held_without_scene` (`gpu/context.rs:686`).
@@ -629,20 +639,20 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ và **công khai** API trừ hình (3.1): `push_layer`, `pub` cho kiểu của b2 trừ `LayerShape`/`with_shape`/`shape`, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, bốn test `layer_rebuild_*` (3.6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_target_reuse_frames`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
-| **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); **công khai** `LayerShape`, `with_shape`, `shape` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
-| **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
+| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_target_reuse_frames`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
+| **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
-| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
+| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
 | **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, ba test lịch của 3.12 (`retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`) | I-L10 | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/layer_random.rs`, móc nội bộ ở `src/offscreen/layer_tests.rs` | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
 | **b13** | Commit 1: quy tắc đo và bộ đo `changes/WP-LAYER-perf/` (parser có bảng khoá, ràng buộc chéo, mô hình tham chiếu ngẫu nhiên, 7.3), chế độ `layers` của `examples/frame_report.rs`, **đăng ký trước** khi đo. Commit 2+: đo trên home1, kết quả vào mục 10. ĐO-OOM và ms RTX chạy qua `gpu-run` khi chủ dự án xếp lịch | test của parser | Mục 7 | M |
 
-**Thứ tự và phương án lùi.** b0, b1 vô hại khi dừng. b2, b3 không công khai gì ngoài `Error::InvalidEffect`. b4 công khai
-API lớp không hình cùng lúc vẽ được, kèm lùi đủ cho mọi loại lá và test lùi từng byte; b5 công khai hình cùng mặt nạ và
-test lùi có hình (3.1). Nếu Q-L2 chọn WP riêng, b9 thay bằng phụ thuộc vào WP đó; b10 chờ.
+**Thứ tự và phương án lùi.** b0, b1 vô hại khi dừng. b2–b7 không công khai gì ngoài `Error::InvalidEffect`: dừng ở bất
+kỳ bước nào trong đó chỉ để lại mã `pub(crate)` có test. Cuối b8 công khai một đợt, khi mọi tổ hợp ứng dụng dựng được
+(lồng, viewport, path, hình, lùi lồng, retained) đã có hành vi và test (3.1). Nếu Q-L2 chọn WP riêng, b9 thay bằng phụ thuộc vào WP đó; b10 chờ.
 Nghiệm thu WP-LAYER cần b10 xanh **và** ĐO-OOM có số (8.2 điều kiện (1)–(3)); merge mã từ b4 trở đi là việc PM lập lịch,
 nhãn "chưa nghiệm thu" tới lúc đó.
 
