@@ -415,4 +415,9 @@ impl ShadowState {
     pub(super) fn budget_fallbacks(&self) -> u64 {
         self.budget_fallbacks
     }
+
+    /// Trả số bóng bỏ vì ngân sách về `count` trước một lần phát lại nội dung lớp (WP-LAYER 3.6).
+    pub(super) fn set_budget_fallbacks(&mut self, count: u64) {
+        self.budget_fallbacks = count;
+    }
 }

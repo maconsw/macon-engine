@@ -473,6 +473,16 @@ impl PaintState {
         self.fallbacks[reason.index()]
     }
 
+    /// Mọi bộ đếm lùi, theo [`PaintFallback::index`] (mốc trước một lần dựng nội dung lớp có thể bị bỏ, WP-LAYER 3.6).
+    pub(super) fn fallback_counts(&self) -> [u64; 3] {
+        self.fallbacks
+    }
+
+    /// Trả mọi bộ đếm lùi về `counts` (của [`Self::fallback_counts`]) trước một lần phát lại nội dung lớp.
+    pub(super) fn set_fallback_counts(&mut self, counts: [u64; 3]) {
+        self.fallbacks = counts;
+    }
+
     /// Tạo biến thể `samples` mẫu của pipeline gradient nếu chưa có (lỗi validation rơi vào error scope của khung như
     /// mọi tài nguyên).
     pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
