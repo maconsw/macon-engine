@@ -581,16 +581,22 @@ class DistinctRunsTest(unittest.TestCase):
 
     def test_identity_compares_values_not_text(self):
         # Kiểm hành vi (không chép biểu thức của mã): chỉ cột `tree` khác ở mọi ảnh chụp ⇒ vẫn cùng lượt (cùng uptime,
-        # cùng bộ đếm cpu); uptime VÀ cpu khác ở mọi ảnh chụp ⇒ hai lượt (đối chứng, mã 0).
+        # cùng bộ đếm cpu); uptime VÀ cpu khác ở mọi ảnh chụp ⇒ hai lượt (đối chứng, mã 0). b9 fix7 (mục 3 của QC
+        # pathb9-fix6 r2: đột biến chỉ giữ khoá uptime, hay chỉ giữ khoá cpu, từng XANH): chỉ uptime khác ở mọi ảnh chụp
+        # (cùng cpu) ⇒ cùng lượt; chỉ cpu khác ở mọi ảnh chụp (cùng uptime) ⇒ cùng lượt.
         for mode, a, _, one, rounds in self.modes():
             heads = [f"== round {r} {kind}" for r in range(rounds) for kind in ("start", "done")]
-            tree_only, shifted = list(a), list(a)
+            tree_only, shifted, uptime_only, cpu_only = list(a), list(a), list(a), list(a)
             for head in heads:
                 edit_snap(tree_only, head, lambda u, c, t: (u, c, [t[0] + 1] + t[1:]))
                 edit_snap(shifted, head, lambda u, c, t: (u + 0.01, [c[0] + 1] + c[1:], t))
-            with self.subTest(mode=mode, change="tree"):
-                self.valid_alone(one, tree_only, rounds)
-                self.same_run(mode, a, tree_only, rounds)
+                edit_snap(uptime_only, head, lambda u, c, t: (u + 0.01, c, t))
+                edit_snap(cpu_only, head, lambda u, c, t: (u, [c[0] + 1] + c[1:], t))
+            for change, lines in (("tree", tree_only), ("chỉ uptime", uptime_only), ("chỉ cpu", cpu_only)):
+                with self.subTest(mode=mode, change=change):
+                    self.assertTrue(all(x != y for x, y in zip(a, lines) if parse.SNAP_LINE.match(x)))
+                    self.valid_alone(one, lines, rounds)
+                    self.same_run(mode, a, lines, rounds)
             with self.subTest(mode=mode, change="uptime và cpu"):
                 code, out, err = call([mode, write(self.folder, "a.log", a), write(self.folder, "s.log", shifted),
                                        "--rounds", str(rounds)])
