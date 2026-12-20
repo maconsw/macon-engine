@@ -1164,7 +1164,10 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
 - Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: suy ra từ mã, kiểm ở b4.
-- Oracle vi sai của chữ (6.4): target lớp bằng từng byte vùng `V` của ảnh vẽ thẳng trên nền trong suốt; kiểm ở b4.
+- Oracle vi sai của chữ (6.4): **tiêu chí** pass/fail là G-L2 với tập đầu vào `T_d ± 1` mỗi kênh (3.6, 6.1, 6.4), không
+  phải "target lớp bằng từng byte vùng `V` của `T_d`" (câu cũ ở đây, trái 3.6 và 6.4). **Phép đo** tách riêng, không là
+  tiêu chí: b4 báo độ lệch lớn nhất và tỉ lệ pixel lệch giữa target lớp (đọc qua móc test) và vùng `V` của `T_d`. Lệch
+  > 1 mã ở pixel nào đó nghĩa là `± 1` chưa đủ: ghi số, xem lại tập đầu vào trước khi tiếp tục b4.
 - `damage_px` của segment bằng 0 ở ca opacity `0 → 0` nội dung đổi (3.14): suy ra từ `damage.rs:15-20`, kiểm ở b8.
 
 ## 9. WP-BLUR cần gì từ WP-LAYER; tương tác E-D3b/E-D4
