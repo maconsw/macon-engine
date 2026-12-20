@@ -565,7 +565,7 @@ Cỡ: S ≤ 1 ngày, M 2–3 ngày, L ≥ 4 ngày (ước lượng, như WP-LAYE
 | **bl11** | `B_eff`: `EffectTransient` vào `U_k` và bước 0; X18 ca `Blur` (1)–(5), (7)–(9); ĐO-OOM blur; `α = 0,75` tạm thời, chốt chính thức trên số ĐO-OOM (Q-B7) | `x18_blur_*` (mỗi phần một test), `u_k_includes_effect_transient` | `L-b10` | M |
 | **bl12** | Ngẫu nhiên GPU ≥ 2.000 cảnh có oracle độc lập (6.4) | `effect_random_gpu_scenes`, `effect_random_cpu_plan_100k` | `L-b11` | M |
 | **bl13** | Kit đột biến PB-1..PB-31 (6.5) | (kit, kết quả trong mô tả PR) | `L-b12` | M |
-| **bl14** | Bộ đo hiệu năng (7.2, 7.3), số N-B trên home1, ĐO-SIGMA; báo RTX khi có (#116) | `test_parse.py`, `test_property.py` của bộ đo | `L-b13` | M |
+| **bl14** | Bộ đo hiệu năng (7.2, 7.3), số N-B trên home1, ĐO-SIGMA; báo RTX khi có (#116) | `test_parse.py` (ràng buộc chung và theo cảnh của 7.3, mỗi ô một đột biến; `test_abba_fs_pair_accepted`, `test_abba_ds_pair_accepted`, `test_unknown_scene_rejected`), `test_property.py` của bộ đo | `L-b13` | M |
 
 Tổng 15 bước: 2 S (`bl0`, `bl3`), 10 M, 3 L (`bl1`, `bl5`, `bl6`).
 
@@ -810,11 +810,27 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
 
 - ABBA 24 vòng, `NOISE = 0,03`, `LOAD = 1,0`, cột `tải_ngoài`; ngân sách so trên trung vị các vòng sạch; "đủ phân giải"
   như WP-LAYER; ba kết luận KHÔNG ĐẠT / ĐẠT / CHƯA ĐỦ DỮ LIỆU, kết luận chung là mức xấu nhất.
-- Bộ đo có `KEYS` và `CROSS_RULES` từ đầu (bài học WP-PATH b9). Khoá thêm của WP này: `sigma_px`, `d`, `effect_passes`,
-  `effects_degraded`, `effects_skipped`, `transient_peak_bytes`, `gpu_passes_untimed`. Ràng buộc chéo (mỗi ô một đột biến
-  trong `test_parse.py`): `gpu_passes_untimed == 0` (C-B9); `effects_degraded == 0` và `effects_skipped == 0` ở mọi khung
-  đo (khung hạ/lùi đo cảnh khác); `effect_passes` bằng P-B theo `d`; `d` bằng `d_σ(sigma_px)`; `transient_peak_bytes`
-  bằng N-B5. Vi phạm ⇒ lượt đo vô hiệu.
+- Bộ đo có `KEYS` và `CROSS_RULES` từ đầu (bài học WP-PATH b9). Khoá thêm của WP này: `scene` (tên cảnh 7.2, nếu bộ đo
+  `L-b13` chưa có), `sigma_px`, `d`, `effect_passes`, `effects_degraded`, `effects_skipped`, `transient_peak_bytes`,
+  `gpu_passes_untimed`. Ràng buộc chéo **chung** cho mọi khung đo, cả cảnh hiệu ứng lẫn cảnh đối chứng của ABBA:
+  `gpu_passes_untimed == 0` (C-B9); `effects_degraded == 0` và `effects_skipped == 0` (khung hạ/lùi đo cảnh khác).
+- Ràng buộc chéo **theo cảnh** (bảng dưới; tra theo `scene`). Mọi cảnh chạy `Msaa::Off` (mặc định), không viewport,
+  không path, nên `transient_peak_bytes` chỉ gồm target lớp và `EffectTransient`; `R` không tính (`profile.rs:351`). Cảnh
+  đối chứng không có tham số hiệu ứng: `sigma_px` và `d` để trống, ràng buộc `d = d_σ(sigma_px)` chỉ áp cho cảnh hiệu ứng.
+
+  | Cảnh | Vai trong ABBA | `sigma_px`; `d` | `effect_passes` | `transient_peak_bytes` |
+  |---|---|---|---|---|
+  | S-FSσ (1080p, 1440p), ĐO-SIGMA | hiệu ứng, cặp với S-0 | σ; `d_σ(σ)` | P-B (N-B6): 2 khi `d = 1`, 4 khi `d > 1` | "đỉnh lớp" A.2b đúng σ và độ phân giải (N-B5 là tập con; ĐO-SIGMA σ 96, 192 có hàng ở A.2b) |
+  | S-0 (cùng độ phân giải) | đối chứng của S-FSσ, ĐO-SIGMA | trống; trống | 0 | một target `T_L` = đích (WP-LAYER 3.7; nội dung có nền phủ đích, không lề hiệu ứng): 8.294.400 B ở 1080p, 14.745.600 B ở 1440p |
+  | S-DS | hiệu ứng, cặp với S-DS-0 | 4 (4 dp, scale 1); 1 | 3 (N-B6) | 405.504 B (N-B5, A.2d) |
+  | S-DS-0 | đối chứng của S-DS | trống; trống | 0 | 0 (không lớp, không viewport, không attachment) |
+  | S-FS-thẳng | baseline `bl0`, không vào hiệu ABBA | trống; trống | 0 | 0 |
+
+- Test của bộ đo (`bl14`, `test_parse.py`): mỗi ràng buộc chung và mỗi ô của bảng có một đột biến làm lượt đo bị từ chối
+  (vd. khung S-0 mang `effect_passes = 2` hoặc byte của S-FS8; khung S-FS8 mang `effect_passes = 0` hoặc
+  8.294.400 B); thêm `test_abba_fs_pair_accepted` (lượt S-FS8/S-0 đúng bảng, cả hai vế, được nhận),
+  `test_abba_ds_pair_accepted` (S-DS/S-DS-0) và `test_unknown_scene_rejected` (khung có `scene` không có hàng trong bảng).
+  Vi phạm ⇒ lượt đo vô hiệu.
 - Đổi quy tắc sau khi thấy số ⇒ lượt đo vô hiệu, đăng ký lại, đo lại.
 
 ## 8. Rủi ro, câu hỏi, chưa kiểm, nợ
@@ -1175,7 +1191,7 @@ for name, (w, h) in (("1080p", (1920, 1080)), ("1440p", (2560, 1440))):
 print("(A.2b) thiết kế kế hoạch: lớp phủ cả đích, Blur sigma, T = align8(D nới reach); byte hiệu ứng (ngoài target"
       " nội dung C) và đỉnh của lớp (C + hiệu ứng):")
 for name, (w, h) in (("1080p", (1920, 1080)), ("1440p", (2560, 1440))):
-    for s in (4, 8, 16, 32, 64, 128, 256):
+    for s in (4, 8, 16, 32, 64, 96, 128, 192, 256):
         d = d_sigma(s)
         r = reach(s)
         x0, y0, x1, y1 = align8(-r, -r, w + r, h + r)
@@ -1257,14 +1273,18 @@ for s in (1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 128, 256):
    1080p sigma  16 px: d=2, reach 75, T 2080x1240 (+24.38% so D), hiệu ứng 5158400 B = 4.92 MiB, đỉnh lớp 15475200 B = 14.76 MiB
    1080p sigma  32 px: d=4, reach 139, T 2208x1368 (+45.67% so D), hiệu ứng 1510272 B = 1.44 MiB, đỉnh lớp 13592448 B = 12.96 MiB
    1080p sigma  64 px: d=8, reach 267, T 2464x1624 (+92.98% so D), hiệu ứng 500192 B = 0.48 MiB, đỉnh lớp 16506336 B = 15.74 MiB
+   1080p sigma  96 px: d=8, reach 395, T 2720x1880 (+146.60% so D), hiệu ứng 639200 B = 0.61 MiB, đỉnh lớp 21093600 B = 20.12 MiB
    1080p sigma 128 px: d=8, reach 523, T 2976x2136 (+206.56% so D), hiệu ứng 794592 B = 0.76 MiB, đỉnh lớp 26221536 B = 25.01 MiB
+   1080p sigma 192 px: d=8, reach 779, T 3488x2648 (+345.42% so D), hiệu ứng 1154528 B = 1.10 MiB, đỉnh lớp 38099424 B = 36.33 MiB
    1080p sigma 256 px: d=8, reach 1035, T 4000x3160 (+509.57% so D), hiệu ứng 1580000 B = 1.51 MiB, đỉnh lớp 52140000 B = 49.72 MiB
    1440p sigma   4 px: d=1, reach 27, T 2624x1504 (+7.06% so D), hiệu ứng 15785984 B = 15.05 MiB, đỉnh lớp 31571968 B = 30.11 MiB
    1440p sigma   8 px: d=1, reach 43, T 2656x1536 (+10.67% so D), hiệu ứng 16318464 B = 15.56 MiB, đỉnh lớp 32636928 B = 31.12 MiB
    1440p sigma  16 px: d=2, reach 75, T 2720x1600 (+18.06% so D), hiệu ứng 8704000 B = 8.30 MiB, đỉnh lớp 26112000 B = 24.90 MiB
    1440p sigma  32 px: d=4, reach 139, T 2848x1728 (+33.50% so D), hiệu ứng 2460672 B = 2.35 MiB, đỉnh lớp 22146048 B = 21.12 MiB
    1440p sigma  64 px: d=8, reach 267, T 3104x1984 (+67.06% so D), hiệu ứng 769792 B = 0.73 MiB, đỉnh lớp 25403136 B = 24.23 MiB
+   1440p sigma  96 px: d=8, reach 395, T 3360x2240 (+104.17% so D), hiệu ứng 940800 B = 0.90 MiB, đỉnh lớp 31046400 B = 29.61 MiB
    1440p sigma 128 px: d=8, reach 523, T 3616x2496 (+144.83% so D), hiệu ứng 1128192 B = 1.08 MiB, đỉnh lớp 37230336 B = 35.51 MiB
+   1440p sigma 192 px: d=8, reach 779, T 4128x3008 (+236.83% so D), hiệu ứng 1552128 B = 1.48 MiB, đỉnh lớp 51220224 B = 48.85 MiB
    1440p sigma 256 px: d=8, reach 1035, T 4640x3520 (+343.06% so D), hiệu ứng 2041600 B = 1.95 MiB, đỉnh lớp 67372800 B = 64.25 MiB
 (A.2c) DropShadow toàn đích (trường hợp xấu), sigma 8 px (d=1) offset (0, 4) và 16 px (d=2) offset (0, 8), 1080p, T theo 3.4:
    sigma 8 px d=1: ins (43, 39, 43, 47), T 2016x1160, hiệu ứng 18708480 B = 17.84 MiB, đỉnh lớp 28062720 B = 26.76 MiB
