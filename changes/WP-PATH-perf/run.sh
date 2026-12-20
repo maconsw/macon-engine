@@ -31,10 +31,11 @@
 # dòng `RUN_ELIGIBLE=0 ...`, mã 10, không gọi parser. Chạy xong và dùng được là hai điều tách rời: `BENCH_RC=0` là chạy
 # xong, `RUN_ELIGIBLE=1` là dùng được; parser cũng tự kiểm hai dòng này (`machine_check`).
 # Metadata (b9 fix5, mục chặn 2 của Codex): dòng ĐẦU TIÊN của log bench là `KIT_META meta=1 mode=.. config=.. a=..
-# b=.. tools=.. kit=.. rounds=..` (hàm `kit_meta`): MODE, cấu hình của cây (.bench/config), SHA đầy đủ của A, B (`-` ở
-# cây path) và công cụ (.bench/commits), băm kit (`KIT_FILES` của changes/WP-PATH-perf trong cây), số vòng. parser đòi
-# dòng này ở mọi chế độ, kiểm cấu hình theo kết luận và so hai lượt; log thiếu nó chỉ đọc được như lịch sử
-# (`--legacy-log`), không dùng nghiệm thu.
+# b=.. tools=.. kit=.. fr=.. rounds=..` (hàm `kit_meta`): MODE, cấu hình của cây (.bench/config), SHA đầy đủ của A, B
+# (`-` ở cây path) và công cụ (.bench/commits), băm kit (`KIT_FILES` của changes/WP-PATH-perf trong cây), SHA-256 của
+# frame_report.rs của gốc cây (b9 fix6), số vòng. parser đòi dòng này ở mọi chế độ, kiểm cấu hình theo kết luận, kiểm
+# `kit` bằng băm kit của chính nó (b9 fix6) và so hai lượt; log thiếu nó chỉ đọc được như lịch sử (`--legacy-log`), không
+# dùng nghiệm thu.
 # Mã thoát: 3 dựng lỗi, nhị phân không chứng minh được cây hay không dựng được KIT_META; 7 một lần chạy bench lỗi hay quá
 # hạn; 10 lượt không dùng được (7.1 Máy); 8 parser báo dữ liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau (1); 9 thước
 # đo không đạt (MODE=gauge); còn lại mã của lệnh lỗi qua `set -e`. 0 khi đo xong, dùng được VÀ parser trả 0 (`RUN_DONE`).
@@ -196,9 +197,10 @@ sha_of() {
 # path không có B ⇒ `b=-`), $4 thư mục kit, $5 số vòng. Băm kit = SHA-256 của các dòng `<tên> <sha256 của tệp>` theo
 # `KIT_FILES` (không phụ thuộc dạng in của sha256sum). Thiếu tệp, tệp không đọc được, băm sai miền, SHA không phải 40
 # chữ số hex thường (b = `-` đúng khi và chỉ khi MODE=path), số vòng không viết chuẩn (b9 fix6, mục 7, 8 của QC
-# pathb9-fix5: kiểm TRƯỚC khi dựng, cùng miền với parser) ⇒ trả 1, không in gì ra stdout.
+# pathb9-fix5: kiểm TRƯỚC khi dựng, cùng miền với parser) ⇒ trả 1, không in gì ra stdout. $6 (b9 fix6, mục 5): tệp
+# frame_report.rs của gốc cây; `fr=` là SHA-256 của nó (mã đo của chế độ path; parser so `fr` giữa hai lượt).
 kit_meta() {
-  local mode=$1 config=$2 commits=$3 kit=$4 rounds=$5 k v a="" b="-" tools="" f h lines="" hash
+  local mode=$1 config=$2 commits=$3 kit=$4 rounds=$5 frfile=$6 k v a="" b="-" tools="" f h lines="" hash fr
   is_count "$rounds" || { echo "kit_meta: số vòng phải là số nguyên dương viết chuẩn: $rounds" >&2; return 1; }
   while read -r k v; do
     case $k in A) a=$v ;; B) b=$v ;; tools) tools=$v ;; esac
@@ -217,7 +219,9 @@ kit_meta() {
     lines+="$f $h"$'\n'
   done
   hash=$(printf "%s" "$lines" | sha_of) || { echo "kit_meta: không băm được danh sách kit" >&2; return 1; }
-  echo "KIT_META meta=1 mode=$mode config=$config a=$a b=$b tools=$tools kit=$hash rounds=$rounds"
+  [ -f "$frfile" ] || { echo "kit_meta: thiếu $frfile" >&2; return 1; }
+  fr=$(sha_of < "$frfile") || { echo "kit_meta: không băm được $frfile" >&2; return 1; }
+  echo "KIT_META meta=1 mode=$mode config=$config a=$a b=$b tools=$tools kit=$hash fr=$fr rounds=$rounds"
 }
 
 if [ "${RUN_SH_FUNCTIONS_ONLY:-0}" = 1 ]; then
@@ -254,7 +258,9 @@ case "$MODE/$CONFIG" in
   path/path|abba/Off|abba/Auto|gauge/Off) ;;
   *) echo "MODE $MODE không dùng cây $CONFIG"; exit 2 ;;
 esac
-meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS") || { echo "KIT_META_FAILED"; exit 3; }
+fr=crates/macon-engine/examples/frame_report.rs
+meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr") \
+  || { echo "KIT_META_FAILED"; exit 3; }
 # Dòng đầu của log bench (`>`: tạo mới); mọi dòng sau nối thêm.
 echo "$meta" > "$tmp/bench.log"
 uptime
@@ -265,7 +271,6 @@ echo "${others:-(none)}"
 others_start=$(count_lines "$others")
 echo "OTHERS_START=$others_start" >> "$tmp/bench.log"
 
-fr=crates/macon-engine/examples/frame_report.rs
 declare -A BIN
 if [ "$MODE" = path ]; then
   dir=$(pwd)

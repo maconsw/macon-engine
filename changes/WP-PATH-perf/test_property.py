@@ -31,6 +31,7 @@ Ba lớp kiểm:
    độ, từng lượt. Định luật cho lớp `("meta", …)`: từ chối hay ĐÚNG kết luận gốc (metadata không vào số đo). Đọc lại
    bằng `--legacy-log` (log bỏ dòng `KIT_META`) phải cho đúng kết luận gốc, mỗi dòng máy đọc thành `LEGACY ` + dòng với
    `=` đổi thành `: ` (b9 fix6: không token `VERDICT=` nào), mã = mã gốc + 3; log có `KIT_META` kèm cờ đó bị từ chối.
+   b9 fix6: thêm khoá `fr`; `kit` phải bằng băm kit của chính parser được kiểm (`PARSER_KIT`).
 5. Định danh lượt (b9 fix6, mục 2, 3, 10 của QC pathb9-fix5): mô hình coi hai lượt là một khi chúng dùng chung BẤT KỲ
    ảnh chụp nào (cùng uptime hay cùng 8 bộ đếm cpu, so theo giá trị), và từ chối khoảng giữa hai vòng > 10 s
    ([snap.gap]); bộ sinh có một khoảng đúng 10 s ở mỗi lượt lẻ. Biến đổi hai lượt thêm: cùng lượt khác dạng số, cùng
@@ -353,11 +354,33 @@ def load_rows(loads):
 # khoá, mỗi khoá một lần; meta = 1; mode và cấu hình theo kết luận (`--verdict` abba/Off, `--verdict-one` abba/Auto,
 # `--gauge` gauge/Off, path path/path); a, tools 40 chữ số hex thường; b như vậy và khác a (abba, gauge) hay `-` (path);
 # kit 64 chữ số hex thường; rounds viết chuẩn và bằng `--rounds`; hai lượt của một kết luận: cùng mọi khoá.
+# b9 fix6 (mục 5 của QC pathb9-fix5): thêm khoá `fr` (SHA-256 của frame_report.rs, 64 chữ số hex thường), và `kit` phải
+# bằng băm kit của chính parser được kiểm (`PARSER_KIT`, mô hình tự tính từ các tệp cạnh parser theo `KIT_FILES` của
+# run.sh: SHA-256 của các dòng `<tên> <SHA-256 của tệp>`).
 
-META_KEYS = ["meta", "mode", "config", "a", "b", "tools", "kit", "rounds"]
+META_KEYS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "rounds"]
 META_OF_MODE = {"--verdict": ("abba", "Off"), "--verdict-one": ("abba", "Auto"), "--gauge": ("gauge", "Off"),
                 "--path": ("path", "path"), "--path-verdict": ("path", "path")}
 HEX = "0123456789abcdef"
+
+
+def parser_kit():
+    """Băm kit của thư mục chứa parser được kiểm; None khi thiếu tệp."""
+    import hashlib
+    folder = os.path.dirname(os.path.abspath(P.__file__))
+    try:
+        with open(os.path.join(folder, "run.sh"), encoding="utf-8") as f:
+            names = re.search(r'(?m)^KIT_FILES="([^"]*)"$', f.read()).group(1).split()
+        h = hashlib.sha256()
+        for name in names:
+            with open(os.path.join(folder, name), "rb") as f:
+                h.update(f"{name} {hashlib.sha256(f.read()).hexdigest()}\n".encode())
+        return h.hexdigest()
+    except (OSError, AttributeError):
+        return None
+
+
+PARSER_KIT = parser_kit()
 
 
 def hexs(rng, n):
@@ -367,8 +390,8 @@ def hexs(rng, n):
 def gen_meta(rng, mode, rounds):
     kind, config = META_OF_MODE[mode]
     return [["meta", "1"], ["mode", kind], ["config", config], ["a", hexs(rng, 40)],
-            ["b", "-" if kind == "path" else hexs(rng, 40)], ["tools", hexs(rng, 40)], ["kit", hexs(rng, 64)],
-            ["rounds", str(rounds)]]
+            ["b", "-" if kind == "path" else hexs(rng, 40)], ["tools", hexs(rng, 40)], ["kit", PARSER_KIT or "0" * 64],
+            ["fr", hexs(rng, 64)], ["rounds", str(rounds)]]
 
 
 def with_meta(mode, runs, rounds, rng):
@@ -397,7 +420,7 @@ def model_meta(run, mode, rounds):
     kind, config = META_OF_MODE[mode]
     hex_ok = lambda t, n: len(t) == n and all(c in HEX for c in t)  # noqa: E731
     ok = (m["meta"] == "1" and m["mode"] == kind and m["config"] == config and hex_ok(m["a"], 40)
-          and hex_ok(m["tools"], 40) and hex_ok(m["kit"], 64) and m["rounds"] == str(rounds))
+          and hex_ok(m["tools"], 40) and m["kit"] == PARSER_KIT and hex_ok(m["fr"], 64) and m["rounds"] == str(rounds))
     ok = ok and (m["b"] == "-" if kind == "path" else hex_ok(m["b"], 40) and m["b"] != m["a"])
     if not ok:
         raise Reject("meta")
@@ -1783,6 +1806,8 @@ def meta_values(rng, key, old, pairs):
     near = {"meta": ["2", "01", "0"], "mode": ["abba", "gauge", "path", "ABBA"],
             "config": ["Off", "Auto", "path", "off", "auto"],
             "kit": [hexs(rng, 64), hexs(rng, 40), old.upper(), old[:-1], old + "0"]}
+    if key == "fr":
+        near[key] = [hexs(rng, 64), hexs(rng, 40), old.upper(), old[:-1], old + "0", m.get("kit", "-")]
     if key in ("a", "b", "tools"):
         near[key] = [hexs(rng, 40), old.upper(), old[:-1], old + "0", "-"] + [m[k] for k in ("a", "b", "tools") if k in m]
     if key == "rounds" and re.fullmatch(r"[0-9]+", old):

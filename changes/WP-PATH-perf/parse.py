@@ -22,10 +22,15 @@ Dùng:
 
 Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex): run.sh ghi ở đầu log bench đúng một dòng máy đọc
 `KIT_META meta=1 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
-kit=<băm kit> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒ PARSE_ERROR, không kết luận) và kiểm: mode đúng chế độ,
-cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`; `path`: `path`), cặp SHA,
-`rounds` = `--rounds`; hai lượt của một kết luận phải cùng mọi trường (cùng cấu hình, cùng cặp SHA, cùng kit). Tiêu đề
-báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
+kit=<băm kit> fr=<SHA-256 của frame_report.rs> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒ PARSE_ERROR, không kết
+luận) và kiểm: mode đúng chế độ, cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`;
+`path`: `path`), cặp SHA, `rounds` = `--rounds`; hai lượt của một kết luận phải cùng mọi trường (cùng cấu hình, cùng cặp
+SHA, cùng kit, cùng frame_report.rs). Tiêu đề báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
+b9 fix6 (mục 5 của QC pathb9-fix5): `kit` phải bằng băm kit của CHÍNH parser này (`own_kit_hash`, các tệp cạnh
+parse.py), để kết luận do đúng parser của kit đã đo; khác ⇒ [meta.kit], trừ khi có `--allow-kit-mismatch` (cảnh báo ra
+stderr, tiêu đề ghi "KHÁC kit của parser này", cuối đầu ra có `EVIDENCE=kit-mismatch`). `fr` (b9 fix6) là SHA-256 của
+`crates/macon-engine/examples/frame_report.rs` của gốc cây đo (mã đo của chế độ `path`; ở abba là tệp của A, đã có
+`cmp` của run.sh); parser chỉ kiểm miền và so giữa hai lượt, không so với tệp nào cạnh nó (cây đo không phải repo).
 
 Dòng 7.1 "Máy" (b9 fix2): log phải có đúng một `OTHERS_START=<n>` trước ảnh chụp vòng đầu và đúng một `OTHERS_END=<n>`
 sau ảnh chụp vòng cuối, cả hai bằng 0; khác ⇒ PARSE_ERROR (lượt không dùng). run.sh từ b9 fix2 ghi hai dòng này vào log
@@ -598,24 +603,29 @@ META_RULES = {
                     "--legacy-log, kết quả không dùng nghiệm thu",
     "meta.lines": "đúng một dòng KIT_META, đứng trước mọi dòng cấu trúc (OTHERS_*, CLK_TCK, spinners, ảnh chụp, đầu lần "
                   "chạy hay phần)",
-    "meta.fields": "đúng tập trường meta, mode, config, a, b, tools, kit, rounds, mỗi trường một lần, đúng miền (meta = 1; "
-                   "SHA 40 chữ số hex thường; kit 64 chữ số hex thường; rounds nguyên dương viết chuẩn)",
+    "meta.fields": "đúng tập trường meta, mode, config, a, b, tools, kit, fr, rounds, mỗi trường một lần, đúng miền (meta "
+                   "= 1; SHA 40 chữ số hex thường; kit, fr 64 chữ số hex thường; rounds nguyên dương viết chuẩn)",
     "meta.mode": "mode của log = chế độ của parser (abba: báo cáo, --verdict, --verdict-one; gauge; path)",
     "meta.config": "cấu hình hợp với mode và với kết luận: --verdict Off, --verdict-one Auto, --gauge Off, path path",
     "meta.commits": "abba, gauge: b là SHA và a ≠ b; path: b = -",
     "meta.rounds": "rounds của metadata = --rounds",
-    "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, số vòng",
+    "meta.kit": "kit của log = kit của chính parser này (băm `KIT_FILES` cạnh parse.py, như `kit_meta` của run.sh); khác "
+                "⇒ từ chối, trừ khi có --allow-kit-mismatch (in cảnh báo, ghi EVIDENCE=kit-mismatch)",
+    "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, frame_report.rs, số vòng",
     "meta.legacy": "--legacy-log chỉ cho log KHÔNG có KIT_META",
 }
-META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "rounds"]
+META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "rounds"]
+# Tệp của kit tính vào băm kit, đúng thứ tự `KIT_FILES` của run.sh (test_parse.py so hai danh sách).
+KIT_FILES = ["parse.py", "prepare.sh", "probe_frame.rs", "probe_tess.rs", "run.sh", "test_parse.py", "test_property.py"]
 META_MODES = {"abba": ("Off", "Auto"), "gauge": ("Off",), "path": ("path",)}
 SHA_HEX = re.compile(r"[0-9a-f]{40}")
 KIT_HEX = re.compile(r"[0-9a-f]{64}")
 # Số vòng (KIT_META và `--rounds`): chữ số ASCII, không có số 0 đứng đầu (b9 fix6: `[0-9]`, không `\d` Unicode).
 ROUNDS_TEXT = re.compile(r"[1-9][0-9]*")
 LEGACY_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
-# Trạng thái của một lần gọi `main`: nhãn `--legacy-log` hay None (đặt và trả lại trong `main`).
-_RUN = {"legacy": None}
+# Trạng thái của một lần gọi `main` (đặt và trả lại trong `main`): nhãn `--legacy-log` hay None; có `--allow-kit-mismatch`
+# không; các log có kit khác kit của parser (chỉ khi được cho phép).
+_RUN = {"legacy": None, "allow_kit": False, "kit_mismatch": []}
 # Mã thoát của lượt lịch sử = mã gốc (0, 1) + 3 (b9 fix6).
 LEGACY_EXIT = 3
 
@@ -632,7 +642,7 @@ def _meta_value(name, text):
         ok = bool(SHA_HEX.fullmatch(text))
     elif name == "b":
         ok = text == "-" or bool(SHA_HEX.fullmatch(text))
-    elif name == "kit":
+    elif name in ("kit", "fr"):
         ok = bool(KIT_HEX.fullmatch(text))
     else:  # rounds
         ok = bool(ROUNDS_TEXT.fullmatch(text))
@@ -709,7 +719,38 @@ def check_meta(path, mode, configs, rounds_wanted):
                         f"[meta.commits]")
     if int(meta["rounds"]) != rounds_wanted:
         raise DataError(f"{path}:{n}: metadata ghi {meta['rounds']} vòng, --rounds là {rounds_wanted} [meta.rounds]")
+    own = own_kit_hash()
+    if meta["kit"] != own:
+        if not _RUN["allow_kit"]:
+            have = "không tính được (thiếu tệp kit cạnh parse.py)" if own is None else f"`{own}`"
+            raise DataError(f"{path}:{n}: kit của lượt đo {meta['kit']} khác kit của parser này ({have}): kết luận phải "
+                            f"do đúng parser của kit đã đo; đọc bằng kit đó, hay thêm --allow-kit-mismatch (kết quả ghi "
+                            f"rõ là kit khác) [meta.kit]")
+        if (path, meta["kit"]) not in _RUN["kit_mismatch"]:
+            _RUN["kit_mismatch"].append((path, meta["kit"]))
+            print(f"CẢNH BÁO: {path}: kit của lượt đo {meta['kit']} khác kit của parser này ({own}); cho qua vì "
+                  f"--allow-kit-mismatch", file=sys.stderr)
     return meta
+
+
+def own_kit_hash():
+    """Băm kit của CHÍNH parser này (b9 fix6, mục 5 của QC pathb9-fix5): SHA-256 của các dòng `<tên> <SHA-256 của tệp>\\n`
+    theo `KIT_FILES`, đọc từ thư mục chứa parse.py, đúng như `kit_meta` của run.sh tính cho dòng `kit=`. None khi thiếu
+    hay không đọc được một tệp. Tính một lần cho mỗi thư mục (một tiến trình đọc một kit)."""
+    folder = os.path.dirname(os.path.abspath(__file__))
+    if folder not in _KIT_CACHE:
+        lines = []
+        try:
+            for name in KIT_FILES:
+                with open(os.path.join(folder, name), "rb") as f:
+                    lines.append(f"{name} {hashlib.sha256(f.read()).hexdigest()}\n")
+            _KIT_CACHE[folder] = hashlib.sha256("".join(lines).encode()).hexdigest()
+        except OSError:
+            _KIT_CACHE[folder] = None
+    return _KIT_CACHE[folder]
+
+
+_KIT_CACHE = {}
 
 
 def same_meta(paths, metas):
@@ -731,8 +772,12 @@ def meta_text(meta):
         return (f"Metadata: KHÔNG CÓ (log lịch sử `{_RUN['legacy']}`, đọc bằng `--legacy-log`): cấu hình, cặp SHA, "
                 f"phiên bản kit không kiểm được.")
     b = "— (không có cây B)" if meta["b"] == "-" else f"`{meta['b']}`"
+    own = own_kit_hash()
+    kit = ("(= kit của parser này)" if meta["kit"] == own else
+           f"(KHÁC kit của parser này `{own}`: cho qua vì --allow-kit-mismatch, KHÔNG phải kết luận của kit đã đo)")
     return (f"Metadata (`KIT_META`): MODE `{meta['mode']}`, cấu hình `{meta['config']}`, A `{meta['a']}`, B {b}, "
-            f"công cụ `{meta['tools']}`, kit `{meta['kit']}`, {meta['rounds']} vòng.")
+            f"công cụ `{meta['tools']}`, kit `{meta['kit']}` {kit}, frame_report.rs `{meta['fr']}`, "
+            f"{meta['rounds']} vòng.")
 
 
 def config_name(meta):
@@ -2199,7 +2244,13 @@ def main(argv):
              " | parse.py --verdict-one <lượt.log> --rounds N | parse.py --gauge <gauge.log> --rounds N"
              " | parse.py --path <path.log> --rounds N | parse.py --path-verdict <p1.log> <p2.log> --rounds 5;"
              " log lịch sử không có KIT_META: thêm --legacy-log NHÃN (kết quả không dùng nghiệm thu);"
-             " --fix1-log chỉ cùng --legacy-log, với --path hay --path-verdict")
+             " --fix1-log chỉ cùng --legacy-log, với --path hay --path-verdict;"
+             " kit của log khác kit của parser: chỉ đọc được với --allow-kit-mismatch (kết quả ghi rõ)")
+    if args.count("--allow-kit-mismatch") > 1:
+        print(usage, file=sys.stderr)
+        return 2
+    allow_kit = "--allow-kit-mismatch" in args
+    args = [a for a in args if a != "--allow-kit-mismatch"]
     legacy = None
     if "--legacy-log" in args:
         i = args.index("--legacy-log")
@@ -2228,7 +2279,7 @@ def main(argv):
     if fix1 and (rest[:1] not in (["--path"], ["--path-verdict"]) or legacy is None):
         print(usage, file=sys.stderr)
         return 2
-    _RUN["legacy"] = legacy
+    _RUN.update(legacy=legacy, allow_kit=allow_kit, kit_mismatch=[])
     try:
         if legacy is not None:
             print(f"**LỊCH SỬ, KHÔNG CÓ METADATA** (`--legacy-log {legacy}`): log đo trước b9 fix5, không có dòng "
@@ -2241,9 +2292,16 @@ def main(argv):
         # (mã gốc 1); 2 (lỗi dữ liệu, sai cách dùng) giữ nguyên.
         if legacy is not None and code in (0, 1):
             code += LEGACY_EXIT
+        if _RUN["kit_mismatch"]:
+            # b9 fix6, mục 5 của QC pathb9-fix5: kết quả của một parser khác kit đã đo ghi rõ ở cuối đầu ra.
+            logs = ", ".join(f"{p} kit {k}" for p, k in _RUN["kit_mismatch"])
+            print(f"\n**KIT KHÁC** (`--allow-kit-mismatch`): parser này (kit `{own_kit_hash()}`) không phải parser của "
+                  f"kit đã đo ({logs}). Kết quả trên KHÔNG phải kết luận của kit đã đo; chỉ để đối chiếu.")
+            print("\n```text\n" + "\n".join(f"EVIDENCE=kit-mismatch parser={own_kit_hash()} log={k}"
+                                            for _, k in _RUN["kit_mismatch"]) + "\n```")
         return code
     finally:
-        _RUN["legacy"] = None
+        _RUN.update(legacy=None, allow_kit=False, kit_mismatch=[])
 
 
 def _dispatch(rest, rounds_wanted, rows, fix1, usage):
