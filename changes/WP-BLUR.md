@@ -963,6 +963,23 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
   `reach`, tầm theo bậc, lề `DropShadow`, `T`/`swap`, `d_σ`, `K`, công thức byte và số pass của P-B với A.1, A.2, A.6,
   A.7; toạ độ song tuyến của `Up`/`Merge` với A.1; lý tưởng 6σ của 6.1, 6.2 (a), A.4. Mô hình A.1–A.7 không có mặt nạ
   (vết của `DropShadow` không đổi khi nhân `M` từng điểm), không chạy lại.
+- 2026-12-21 (blurplan-decisions): ghi quyết định. Chủ dự án chốt Q-B3 (oracle CPU lý tưởng và oracle khoảng GPU độc
+  lập: Q4 áp cho thuật toán `f64` = G-B1, cổng GPU là khoảng = G-B2, lệch so lý tưởng chỉ đo = ĐO-B3), Q-B7 (`α = 0,75`
+  tạm thời, chốt chính thức sau ĐO-OOM thật), Q-B11 (mô hình bộ nhớ P-B, giữ nguyên hard budget), Q-B15 (`with_effects`
+  trả `InvalidEffect` khi màu `DropShadow` có NaN hoặc `±∞`; khác ADR 0019 QĐ-9 bảng 1, ADR sửa ở PR riêng
+  `docs/adr-blur-decisions`, sửa 11, merge sau PR #182); PM quyết các câu còn lại theo khuyến nghị. Không mở rộng sang
+  `Backdrop`/Glass, không bỏ nợ. Merge `origin/main` `887d975` (`L-b2`, PR #183, #185; không xung đột). Sửa: trạng thái
+  đầu tệp, mục 0, C-B3, C-B4, C-B19, C-B20, C-B22, 2.1 (đoạn "Từ WP-LAYER"), 3.1, 3.8, `bl11`, 5.1 (điều kiện bắt đầu
+  implementation, `bl2` làm ngay, `bl1`/`bl3` chờ PR ADR), 5.2 (giao việc: Codex `main` `bl2`, `bl3`; Phước `bl1`,
+  `bl4`–`bl14`; `bl0` PM xếp lịch), 6.1, 6.3, 6.7 (3), ĐO-OOM, 8.2 (cột "Quyết định"), 8.3, N-10, mục 9 (WP-BACKDROP).
+  Mâu thuẫn nội bộ tìm thấy khi rà và đã sửa: (a) 5.1 cho `bl2` chạy trước `bl0` (không cần WP-LAYER) nhưng 6.3 lấy gốc
+  A/B của `bl2` từ `bl0`: `bl2` lấy gốc trên commit nền của chính PR; (b) sau merge `L-b2`, trạng thái, C-B19, 2.1 và
+  8.3 còn ghi WP-LAYER "chưa có mã"; (c) N-10 còn giữ Q-B15 trong khi QĐ-9 bảng 1 nay sửa ở PR ADR riêng; (d) mục 9 ghi
+  màu `tint`/`fallback` của `BackdropFilter` "qua cùng phép kiểm" như thể đã quyết, trong khi Q-B15 chỉ quyết màu
+  `DropShadow` và ADR 4.4 ghi kẹp RGB: ghi lại là đề xuất, WP-BACKDROP quyết. Rà, không thấy mâu thuẫn: bảng 6.5 có 31
+  dòng PB-1..PB-31, tiêu đề "dự kiến 31", mọi `PB-n` ≤ 31, `bl13` "PB-1..PB-31"; 15 bước `bl0`–`bl14`, cỡ 2 S (`bl0`,
+  `bl3`), 10 M, 3 L (`bl1`, `bl5`, `bl6`) khớp tổng ở mục 5 và C-B20; Q-B1–Q-B15 đều có quyết định; mọi tham chiếu
+  "5.1 (n)" và "6.7 (3)" trỏ đúng mục. Không đổi thiết kế, số mô hình hay tên test; không chạy lại phụ lục A.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
