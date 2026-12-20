@@ -1065,15 +1065,46 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
 **A/B (I-B1).** Bước đổi đường vẽ (quad bóng trong `add_shadowed_rect`, biên trong `content_bounds`): (1)
 `box_shadow_bounds_unchanged` (CPU, mọi job): 20.000 ca ngẫu nhiên, quad hình và quad bóng bằng **từng bit** công thức
 trước bl2 (chép nguyên văn từ `gpu/shadow.rs` ở `2518887`), cùng `paint(clip)` ở ba clip. (2) `rt1_ab` hai cây trên
-home1 (gốc: commit nền `2518887` của chính PR, 5.1 (5), 6.3): KẾT_QUẢ_AB.
+home1 (gốc: commit nền `2518887` của chính PR, 5.1 (5), 6.3; cây A là `git archive 2518887`, cây B là nhánh ở
+`7e4f7f8`, cùng lượt, tuần tự, llvmpipe): `rt1_ab --ignored` ghi 82 tệp mỗi cây (81 `.rgba`, 1 `.err`), **82/82
+sha256 bằng nhau** (`diff` hai danh sách rỗng). Cảnh lớp của WP-LAYER: chưa có cảnh nào ở `2518887` (WP-LAYER mới tới
+`b3`, chưa vẽ lớp), nên không có gì để so. Vế bộ đếm: KẾT_QUẢ_BỘ_ĐẾM.
 
 **Đột biến (home1, `.mut-bl2/run.py` ngoài repo: thay chuỗi, chạy `cargo test -p macon-engine --lib --
 gpu::blur_plan gpu::effect_bounds gpu::shadow::tests`, khôi phục).** PB của 6.5 mà bl2 chạm: PB-1, PB-6, PB-7, PB-8;
-X14 (d) (chỉ bước cuối, bỏ dịch, quên spread); cộng đột biến riêng của mã bl2.
+X14 (d) (chỉ bước cuối, bỏ dịch, quên spread); cộng đột biến riêng của mã bl2. Lượt gốc (không đột biến): 27 test
+qua. Mọi đột biến ĐỎ (test fail, không phải lỗi biên dịch); cột "Bắt bởi" là danh sách test fail thật.
 
-BẢNG_ĐỘT_BIẾN
+| Đột biến | Thay đổi | Bắt bởi |
+|---|---|---|
+| PB-1 | `KERNEL_CUT_SIGMAS` 4 → 3 | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| PB-6 | `reach = ⌈3σ_px⌉` | `blur_reach_covers_every_level`, `blur_reach_table`, `box_shadow_bounds_unchanged`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| PB-7 | Lề chuỗi lấy max từng cạnh thay tổng | `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| X14 (d) chỉ bước cuối | Biên = `base` nới lề của bước cuối | `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| X14 (d) bỏ dịch | `dx = dy = 0` trong `DropShadow` | `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| X14 (d) quên spread | Bóng ngoài bỏ `spread` (`plan_shadow`) | `effect_bounds_hand_cases` và 13 test `gpu::shadow::tests` (gồm `effect_chain_bounds_by_hand`, `shadow_instance_bytes_are_exact`, `plan_matches_the_exact_oracle_in_the_domain`) |
+| M-dsigma | `d_σ`: `σ_px / d < 8` thay `<= 8` | KẾT_QUẢ_M_DSIGMA |
+| M-norm | Chuẩn hoá chia `Σ_{j>=0} w_j` (thiếu nửa đối xứng) | `blur_kernel_weights_sum_symmetric` |
+| M-sigma-d (PB-4 ở mức hàm) | Trọng số dùng σ_px thay σ' = σ_px / d | `blur_kernel_weights_sum_symmetric` |
+| M-level | Tầm bậc `d > 1`: `d·K + 3d/2` (thừa 1) | `blur_reach_covers_every_level`, `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases`, `effect_bounds_order_independent` |
+| M-identity | `reach` không về 0 dưới `SIGMA_IDENTITY_PX` | `blur_reach_table`, `dropshadow_insets_cover_footprint`, `effect_bounds_hand_cases` |
+| M-offset-clamp | `offset_px` không kẹp `±2^14` | `blur_reach_table`, `effect_bounds_hand_cases` |
+| M-sigma-cap | `sigma_px` không kẹp 256 | `blur_reach_table`, `effect_bounds_hand_cases` |
+| M-box-4sigma | Bóng của hình nới `⌈4σ⌉` thay `⌈3σ⌉` | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_bounds_by_hand` |
+| M-box-blur-reach | Bóng của hình dùng `reach` của blur | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_bounds_by_hand` |
+| M-box-no-aa | Quad bóng bỏ vòng khử răng cưa 1 px | `box_shadow_bounds_unchanged`, `effect_bounds_hand_cases`, `effect_chain_bounds_by_hand` |
+| M-swapped | `Insets::swapped` trả nguyên lề | `effect_bounds_hand_cases` |
 
-**Lệnh và kết quả (home1).** KẾT_QUẢ_GATE
+PB khác của 6.5 thuộc bước sau (shader, H-B, mặt nạ, API, khung): bl2 không có mã của chúng.
+
+**Lệnh và kết quả (home1).** Một lượt `remote-check.sh` (cây ở `7e4f7f8`): `set -o pipefail && cargo fmt --check &&
+cargo clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace
+--no-deps --locked && cargo test --workspace --locked -- --skip offscreen_ | grep … && python3
+tools/check_boundaries.py && python3 tools/generate_codemap.py --check && python3 -m unittest discover -s tools -p
+"test_*.py"`: thoát 0; test lib 1234 qua, 0 fail, 13 ignored (có sẵn); mọi binary test khác `ok`, không `FAILED`;
+ranh giới OK; CODEMAP khớp; 282 test python OK. Test GPU không lọc bởi `--skip offscreen_` chạy thật trên llvmpipe.
+Chưa chạy: job `wasm` (bl2 không thêm phụ thuộc hay API nền tảng), cargo-deny (không có trên home1).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
