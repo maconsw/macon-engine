@@ -1,8 +1,12 @@
 """Mô hình tính của kế hoạch WP-PATH-PERF2 (`changes/WP-PATH-PERF2.md`, phụ lục A). Chỉ số học, không đo giờ, không
 cargo, không đọc tệp ngoài chính nó.
 
-Chạy từ gốc repo: python changes/WP-PATH-PERF2/model.py
-Kiểm lại (in `MODEL_CHECK=OK` khi mọi khẳng định đúng): python changes/WP-PATH-PERF2/model.py --check
+Chạy từ gốc repo: python -X utf8 changes/WP-PATH-PERF2/model.py
+Kiểm lại (in `MODEL_CHECK=OK` khi mọi khẳng định đúng): python -X utf8 changes/WP-PATH-PERF2/model.py --check
+(`-X utf8`: đầu ra có chữ Việt; trên Windows, bảng mã mặc định `cp1252` làm `print` lỗi `UnicodeEncodeError`.)
+
+Kiểm (`--check`) so ĐÚNG BẰNG ở mọi số đăng ký (bộ đếm tất định của probe, công `u`, byte), không dung sai. Chỉ hai dòng
+22.000/23.000 đoạn của A.1 là ước lượng (phần đếm cặp lấy tỉ lệ), chỉ in, không kiểm bằng số.
 
 Phần:
   A.1  Hoạt động quét `A` của vùng tô biểu đồ theo hướng quét dọc (lyon mặc định) và ngang
@@ -204,17 +208,25 @@ def main():
     print("\n".join(out))
     if check:
         ok = True
-        # Bản sao của A dọc phải khớp probe trong 0,1 % (sin f32 có thể lệch 1 ulp ở vài đỉnh).
+        # Bản sao của A dọc phải khớp ĐÚNG bộ đếm tất định của probe b9 (không dung sai; nếu `sin` của Python lệch `f32::sin`
+        # ở một đỉnh thì phép kiểm này đỏ và bản sao phải sửa, không nới).
         for lines, a_y, a_ref, a_x, rest, u_y, u_x in rows:
-            ok &= abs(a_y - a_ref) <= a_ref // 1000
+            ok &= a_y == a_ref
             ok &= a_x < a_y
+        ok &= [(r[0], r[3], r[4]) for r in rows] == [(1_000, 999, 6_009), (10_000, 9_999, 60_009)]
+        ok &= [r[6] for r in rows] == [733_282, 7_240_282]
         ok &= rows[-1][6] <= U_PATH < rows[-1][5]
-        ok &= best is not None and best >= 20_000
-        ok &= rows[-1][6] == 7_240_282
+        ok &= best is not None and best >= 20_000  # ước lượng: chỉ kiểm chiều, không kiểm số
         ok &= floor > U_PATH
         ok &= all(r[3] < r[0] for r in res.values() if r[4])  # đứng riêng, thường trú: ít byte mỗi khung hơn hôm nay
         ok &= all(r[1] == r[0] for r in res.values() if not r[4])  # lượt nhiều path: đúng như hôm nay
         ok &= (held_23, held) == (592_896, 718_496)
+        ok &= {k: (r[1], r[2], r[3]) for k, r in res.items()} == {
+            "H1": (154_400, 0, 154_400),
+            "H2": (166_076, 166_040, 36),
+            "H3": (426_892, 426_856, 36),
+            "H4": (129_200, 125_600, 3_600),
+        }
         print("MODEL_CHECK=" + ("OK" if ok else "FAIL"))
         sys.exit(0 if ok else 1)
 

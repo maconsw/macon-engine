@@ -641,22 +641,32 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
-Lệnh (từ gốc repo): `PYTHONIOENCODING=utf-8 python changes/WP-PATH-PERF2/model.py --check`. Đầu ra (2026-12-20), rút gọn số
-phần A.3:
+Lệnh (từ gốc repo): `python -X utf8 changes/WP-PATH-PERF2/model.py --check` (`-X utf8` cần trên Windows: bảng mã mặc
+định làm `print` lỗi `UnicodeEncodeError`). `--check` so **đúng bằng** mọi số đăng ký (A dọc của bản sao = bộ đếm probe b9
+ở 1.000 và 10.000 đoạn, `A` ngang, phần đếm cặp, `u` ngang, byte A.2), không dung sai; chỉ dòng 15.000–25.000 đoạn của A.1
+là ước lượng, kiểm theo chiều (≤ `U_PATH` tới ít nhất 20.000 đoạn), không kiểm số. Đầu ra (2026-12-21):
 
 ```text
 ## A.1 Hoạt động quét A của vùng tô biểu đồ (dọc so ngang) và công u
 - biểu đồ 1000 đoạn: A dọc (bản sao) = 121,454, A dọc (probe b9) = 121,454; A ngang = 999; phần đếm cặp suy ra = 6,009; u dọc = 1,405,957; u ngang (một lần đếm) = 562,772; u ngang gồm lần đếm A thứ hai = 733,282; ≤ U_PATH: True
 - biểu đồ 10000 đoạn: A dọc (bản sao) = 12,458,507, A dọc (probe b9) = 12,458,507; A ngang = 9,999; phần đếm cặp suy ra = 60,009; u dọc = 92,679,328; u ngang (một lần đếm) = 5,539,772; u ngang gồm lần đếm A thứ hai = 7,240,282; ≤ U_PATH: True
+- biểu đồ 15000 đoạn, quét ngang (gồm đếm hai lần): A = 14,999, u ước = 10,855,274 (≤ U_PATH: True)
+- biểu đồ 20000 đoạn, quét ngang (gồm đếm hai lần): A = 19,999, u ước = 14,470,267 (≤ U_PATH: True)
+- biểu đồ 21000 đoạn, quét ngang (gồm đếm hai lần): A = 20,999, u ước = 15,193,265 (≤ U_PATH: True)
 - biểu đồ 22000 đoạn, quét ngang (gồm đếm hai lần): A = 21,999, u ước = 15,916,264 (≤ U_PATH: True)
 - biểu đồ 23000 đoạn, quét ngang (gồm đếm hai lần): A = 22,999, u ước = 16,639,262 (≤ U_PATH: False)
+- biểu đồ 25000 đoạn, quét ngang (gồm đếm hai lần): A = 24,999, u ước = 18,085,259 (≤ U_PATH: False)
+- cỡ biểu đồ lớn nhất trong lưới thử còn ≤ U_PATH khi quét ngang: 22000 đoạn
 - tô Bézier 1.000 cubic s1: công khi A = 0 là 20,069,270 > U_PATH = 16,000,000: True (steps = 51,053; hướng quét không cứu được ca này)
 ## A.2 Byte tải lên và buffer tạo mỗi khung trúng cache (P path, V đỉnh, I chỉ số)
-- H1: hôm nay 154,400 B/khung (+2 buffer path mỗi lớp); bố cục mới không thường trú 129,200 B/khung (0.837×, +3 buffer path mỗi lớp); thường trú: 125,600 B một lần, rồi 3,600 B/khung (0.02332×, +1 buffer path mỗi lớp)
-- H2: hôm nay 206,072 B/khung (+2 buffer path mỗi lớp); bố cục mới không thường trú 166,076 B/khung (0.806×, +3 buffer path mỗi lớp); thường trú: 166,040 B một lần, rồi 36 B/khung (0.00017×, +1 buffer path mỗi lớp)
-- H3: hôm nay 517,904 B/khung (+2 buffer path mỗi lớp); bố cục mới không thường trú 426,892 B/khung (0.824×, +3 buffer path mỗi lớp); thường trú: 426,856 B một lần, rồi 36 B/khung (0.00007×, +1 buffer path mỗi lớp)
+- H1: hôm nay 154,400 B/khung (+2 buffer path mỗi lớp); lượt nhiều path: như main, 154,400 B/khung (1.000×), không thường trú
+- H2: hôm nay 206,072 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 166,076 B/khung (0.806×, +3 buffer path mỗi lớp); thường trú: 166,040 B một lần, rồi 36 B/khung (0.00017×, +1 buffer path mỗi lớp)
+- H3: hôm nay 517,904 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 426,892 B/khung (0.824×, +3 buffer path mỗi lớp); thường trú: 426,856 B một lần, rồi 36 B/khung (0.00007×, +1 buffer path mỗi lớp)
+- H4: hôm nay 154,400 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 129,200 B/khung (0.837×, +3 buffer path mỗi lớp); thường trú: 125,600 B một lần, rồi 3,600 B/khung (0.02332×, +1 buffer path mỗi lớp)
+- H2, 600 khung tĩnh: hôm nay 123,643,200 B; thường trú 187,640 B; cuộn (offset đổi mỗi khung, không nâng lên): 99,645,600 B
 - H3, 600 khung tĩnh: hôm nay 310,742,400 B; thường trú 448,456 B; cuộn (offset đổi mỗi khung, không nâng lên): 256,135,200 B
-- byte GPU thường trú của cả ba cảnh cùng lúc: 718,496 B (0.69 MiB)
+- H4, 600 khung tĩnh: hôm nay 92,640,000 B; thường trú 2,285,600 B; cuộn (offset đổi mỗi khung, không nâng lên): 77,520,000 B
+- byte GPU thường trú, H2 và H3 cùng lúc: 592,896 B (0.57 MiB); thêm H4: 718,496 B (0.69 MiB)
 ## A.3 Phủ thừa M1 của nét Round/Round: h·τ/(R − τ) (h = nửa bề rộng px, τ = 0,05 px, R = bán kính cong px)
 - R = 0.5 px: phủ thừa lớn nhất (w ≤ 4 dp, scale ≤ 2) = 0.4444 px
 - R = 1.0 px: phủ thừa lớn nhất (w ≤ 4 dp, scale ≤ 2) = 0.2105 px
