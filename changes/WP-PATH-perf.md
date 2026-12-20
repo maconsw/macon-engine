@@ -1746,12 +1746,12 @@ kèm SHA-256 của từng log gốc. Tệp này là dữ liệu của `RealSnaps
 |---|---:|---|---|
 | `off1`, `off2`, `off2b`, `auto1` (ABBA) | 92 | −23..+8 | 0..2 |
 | `p1`, `p2`, `pfix1`, `pfix2` (path) | 16 | −22..+8 | 0..2 |
-| `gauge` | 5 | −27..+12 | 1 sau vòng k = 0; 16 713..33 757 sau vòng k = 1, 2 (dư so với trần: 203..405) |
+| `gauge` | 5 | −27..+12 | 1 sau vòng k = 0; 16 713..33 757 sau vòng k = 1, 2 (dư so với trần, đã cộng 10: 213..415; chưa cộng 10 là 203..405) |
 | chỗ ghép `off1` + `off2` (23 điểm cắt) | 23 | 12 888 844..12 945 759 | tuỳ cách sửa |
 
 Trần cpu 280 tick (0,1 s với k = 28) gấp 10 lần độ lệch lớn nhất đã thấy (27 tick, cỡ độ phân giải 0,01 s của uptime),
 và nhỏ hơn độ lệch ở chỗ ghép hơn 4 · 10⁴ lần. Khi Y chạy sau X, độ lệch ở chỗ ghép ít nhất bằng k · CLK_TCK · (thời gian
-thật giữa hai ảnh chụp), tức ≥ 756 s ở cặp này, thực tế ≥ một vòng (158 s). Trần cây 10 tick gấp 5 lần độ lệch lớn nhất
+thật giữa hai ảnh chụp), tức ≥ 756 s ở cặp này (cận lỏng), thực tế ≥ một vòng (158 s); QC r3 đo Δuptime thật ở chỗ ghép `off1` + `off2` là 4 611..4 632 s. Trần cây 10 tick gấp 5 lần độ lệch lớn nhất
 của ABBA và path.
 
 `RealSnapshotTest` kiểm hai điều. Thứ nhất, cả 9 lượt qua mọi ô ảnh chụp: 113 khoảng, độ lệch lớn nhất 27 tick. Thứ hai,
@@ -1801,11 +1801,14 @@ vì bộ sinh của lớp thuộc tính không tạo tiến trình bận.
 
 ### Còn lại
 
-- Log ghép vẫn lọt nếu phần sau được dịch MỘT hằng ở CẢ uptime, 8 cột cpu và 4 cột cây của MỌI ảnh chụp phần ghép. Thí
-  nghiệm trên `off1` + `off2`: lọt ở 23/23 điểm cắt. Đây là sửa có chủ đích mọi ảnh chụp của phần ghép, cùng loại với
-  giả `KIT_META`, và ô ảnh chụp không phân biệt được nó với một lượt thật. Câu ở "Còn lại" của fix6 ("sửa CẢ uptime và
-  cpu ở MỌI ảnh chụp") nói về định danh hai lượt. Với log ghép, fix6 thực ra lọt khi chỉ dịch uptime và cây (mục 2 của
-  QC); fix7 nâng mức đó lên uptime, cpu và cây.
+- Log ghép vẫn lọt nếu phần sau được dịch theo ĐÚNG quan hệ giữa các loại trường: uptime dịch D, tổng hằng dịch của 8 cột cpu
+  bằng k·CLK_TCK·D (sai số tới khoảng 280 tick), từng cột cpu vẫn không lùi ở chỗ ghép, và Δcây ở chỗ ghép rơi vào 0..10.
+  Cộng CÙNG MỘT hằng cho uptime, cpu và cây thì KHÔNG lọt (`[snap.order]`). Thí nghiệm của QC r3 trên `off1` + `off2`: lọt ở
+  23/23 điểm cắt, phải sửa 22..440 trường (fix6: 10..180 trường). Log ghép như vậy qua mọi ô ảnh chụp, và cặp (log ghép,
+  lượt gốc của phần sau) cũng qua [run.distinct], nên KẾT LUẬN HAI LƯỢT cũng có thể ra `VERDICT=ĐẠT`. Đây là sửa log có
+  chủ đích, cùng loại với giả `KIT_META`: kit chống nhầm, không chống giả. Câu ở "Còn lại" của fix6 ("sửa CẢ uptime và
+  cpu ở MỌI ảnh chụp") nói về định danh hai lượt; với log ghép, fix6 lọt khi chỉ dịch uptime và cây, fix7 nâng mức đó lên
+  quan hệ uptime–cpu–cây ở trên.
 - [run.distinct] từ chối oan khi hai lượt chạy ở hai lần khởi động máy có cửa sổ uptime chồng nhau và tình cờ trùng một
   giá trị uptime. QC ước ≈ 0,6 % ở ABBA và 0,1 % ở path; trong cùng một lần khởi động thì không xảy ra. Thông báo khi đó
   ghi "cùng lượt đo", là sai. Gặp thì chạy lại một lượt. Không áp cách hẹp, lý do ở mục 4 của bảng trên.
