@@ -1684,13 +1684,19 @@ Lệch kế hoạch và quyết định thực thi (có lý do):
    vô hạn tới b10: biến thể `Denial::EffectBudget` chưa nơi nào dựng (`allow(dead_code)` có chú thích).
 4. **`budget_fallbacks` góp `Gpu::drop_mark` ngay ở b4** (cơ chế R-D 3.14: khung có lớp lùi vì ngân sách coi như có lệnh
    bị bỏ, khung sau vẽ lại toàn bộ; lùi vì `TooLarge` thì không). Test R-D ở b8 như kế hoạch.
-5. **Phát lại** (dựng lại, lùi sau dựng) hạch toán theo nội dung CUỐI CÙNG (sửa ở layerb4-fix1): mốc bộ đếm lấy
-   trước lần dựng đầu; TRƯỚC mỗi lần phát lại, bộ đếm chẩn đoán, chữ, `primitives`, `shadows`, `nested_skipped`, số stop
-   của khung và các bộ đếm lùi/bỏ cộng dồn góp `drop_mark` (gradient theo lý do, bóng, path bỏ vì chỗ của lớp) về mốc đó,
-   rồi lần phát lại tự đếm phần của nó: phần của lần dựng bị bỏ không rò vào, phần của lần phát lại (kể cả lá nó bỏ hay
-   lùi) không mất. Cull sau dựng (L6) hoàn trả số stop của khung (nội dung bị bỏ không được tải, như cull ở giai đoạn A),
-   giữ chẩn đoán của lần dựng (kết quả cuối của lớp). `layout_cache_hits` (bộ đếm của `TextSystem`) vẫn đếm lần tra của
-   mọi lần dựng (suy ra từ mã, chưa có test).
+5. **Phát lại** (dựng lại, lùi sau dựng) hạch toán theo nội dung CUỐI CÙNG (layerb4-fix1; thiết kế lại ở layerb4-fix2
+   thành cơ chế chụp/khôi phục tổng quát, `gpu/context/replay.rs`): trước lần dựng đầu bộ vẽ chụp TOÀN BỘ trạng thái
+   hạch toán của khung; mỗi trường thuộc một trong ba loại, bảng phân loại ở đầu `gpu/context/replay.rs`.
+   **Khôi phục** (mặc định): TRƯỚC mỗi lần phát lại về bản chụp, rồi lần phát lại tự đếm phần của nó (chẩn đoán, chữ,
+   `primitives`, `shadows`, `nested_skipped`, số stop của khung, các bộ đếm lùi/bỏ góp `drop_mark`, bộ đếm path
+   `culled`/`deferred`/`vertices`/`indices`, dấu tập khoá path, `glyphs_missing`/`glyphs_fallback` của `TextSystem`): phần
+   của lần dựng bị bỏ không rò vào, phần của lần phát lại (kể cả lá nó bỏ hay lùi) không mất. **Không cộng** (3.6 (iv)):
+   lượt tra cache (`layout_cache_hits` của `TextSystem`, `hits`/`misses`/`screens` của path) giữ giá trị của lần dựng
+   đầu; lần phát lại tra lại cache mà không đếm. **Giữ**: trạng thái và công thật (cache path và bố cục, atlas glyph,
+   công tessellation đã tiêu, `shapes`, pin và target, sự kiện của lần thử, quyết định của chính lớp). Mỗi hàm chụp
+   destructure đầy đủ struct của nó: thêm trường mà không xếp loại là lỗi biên dịch. Cull sau dựng (L6) hoàn trả số
+   stop của khung (nội dung bị bỏ không được tải, như cull ở giai đoạn A), giữ chẩn đoán của lần dựng (kết quả cuối của
+   lớp).
 6. **Lượt ghép dùng `BatchKind::Viewport`** (cùng pipeline blit, một lượt mỗi texture, thứ tự theo cây hậu tố); tint
    `(1, 1, 1, o · a)` với `a` là hệ số của build cha (ở b4 luôn 1 vì lớp chỉ ở lớp chính).
 7. **`layer_texel_edges_exact`** không đọc texture target lớp (không có móc đọc texture; thêm móc đó cần đường đọc về
@@ -1711,7 +1717,8 @@ Lệch kế hoạch và quyết định thực thi (có lý do):
     dòng `diagnostics=` (`ResourceStats::diagnostics` sau ca) ở 58 ca của `rt1_ab_images` (24 khung của
     `rt1_ab_short_pool_quota` không có bộ vẽ trong sink nên không có dòng này). Kết quả: **82/82 `.stats` bằng nhau**
     (82 giá trị sha256 khác nhau, tức tệp mang số của từng ca); trường mới `layers*` là `pub(crate)`, không nằm trong
-    danh sách, chưa khẳng định riêng bằng 0 (vế sau của I-L1).
+    danh sách (test tích hợp không đọc được, và `main` không có chúng). Vế sau của I-L1 (bộ đếm lớp mới bằng 0 ở khung
+    không lớp) khẳng định trực tiếp từ layerb4-fix2 bằng `layer_counters_zero_without_layers` (nhật ký cuối tệp).
 12. `paint::encode` thành `#[cfg(test)]` (bộ vẽ gọi `encode_placed`); `Place::IDENTITY` chỉ test; `GlyphPlace` không có
     hằng đồng nhất (không ai dùng).
 13. Tài liệu công khai của `FrameStats::targets_created`/`transient_peak_bytes` chưa nói target lớp (đợt công khai b8).
@@ -1727,7 +1734,9 @@ một tầng, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_after
 `fallback_b4_real_budget_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`,
 `layer_leaves_in_target_match_direct`; layerb4-fix1 thêm `layer_replay_stop_cap_matches_single_build`,
 `layer_cull_after_build_refunds_stops`, `layer_replay_drops_of_discarded_build_not_counted`,
-`layer_replay_keeps_its_own_drops` (nhật ký cuối tệp). Mọi khung khẳng định `layer_overflow_after_rebuild == 0`.
+`layer_replay_keeps_its_own_drops`; layerb4-fix2 thêm `layer_replay_path_accounting_matches_direct`,
+`layer_replay_text_lookups_not_counted_again`, `layer_counters_zero_without_layers` (nhật ký cuối tệp). Mọi khung khẳng
+định `layer_overflow_after_rebuild == 0`.
 Ngân sách tính tay (dựng lại, lùi thật) = phần giữ ngoài pool + đích + buffer đọc về (như `msaa_budget_tests`) + byte
 target, với lề 1.024 B hoặc 512 B cho instance (đủ cho một rect và một quad ghép, nhỏ hơn hiệu `bytes(V') − bytes(V)`
 = 768 B ở ca "chỉ đủ `V`").
@@ -3102,3 +3111,83 @@ trên `97ce0cf`): 28 passed, 0 failed, không `SKIPPED`.
 `layout_cache_hits` qua phát lại; ca "lần phát lại bỏ lá mà lần đầu không bỏ" chỉ có ở dạng `paths_dropped` (trần buffer
 paint của build): không tìm được cảnh tự nhiên cho `over_budget` theo chiều đó ở b4 (lần phát lại không giữ chỗ quad
 ghép nên ít ràng buộc hơn lần dựng đầu); phép trả bộ đếm (ghi đè có chủ đích về mốc) phủ mọi trường như nhau.
+
+## Nhật ký sửa layerb4-fix2
+
+Nguồn: review Codex layerb4-r2 trên PR #199 (HEAD `1ccc2d2`; 0 chặn, 3 "nên sửa", 2 "nhỏ"). Mục 1 và 2 là lần thứ HAI
+cùng loại lỗi "hạch toán khi phát lại nội dung lớp" (r1: stop và chẩn đoán; r2: khoá, đỉnh, chỉ số, hoãn của path và
+đếm cache layout), nên theo quy tắc của dự án, việc khôi phục từng trường (`restore_counters`) được THAY bằng một cơ
+chế tổng quát thay vì vá thêm trường.
+
+**Cơ chế** (`gpu/context/replay.rs`; ghi chú thực thi 5). Trước lần dựng đầu của một lớp cần target, `Gpu::replay_mark`
+chụp TOÀN BỘ trạng thái hạch toán của khung; trước mỗi lần phát lại (dựng lại, lùi sau dựng) `Gpu::begin_replay` trả
+mọi trường "khôi phục" về bản chụp và nhớ giá trị "không cộng" hiện tại; sau lần phát lại `Gpu::end_replay` trả các
+trường "không cộng" về giá trị đó. Ba loại, bảng phân loại đầy đủ (từng struct, từng trường, lý do) ở đầu tệp:
+
+| Loại | Trường | Lý do |
+|---|---|---|
+| Khôi phục (mặc định) | `Diagnostics` (nguyên giá trị), `FrameWork::{primitives, shadows, …}`, `nested_skipped`, bộ đếm glyph của `TextRenderer`, `frame_stops` và lần lùi gradient, bóng bỏ vì ngân sách, `room_drops`, path `culled`/`deferred`/`vertices`/`indices`, dấu tập khoá path, `glyphs_missing`/`glyphs_fallback` | số đếm của nội dung: kết quả theo nội dung cuối |
+| Không cộng | path `hits`/`misses`/`screens`, `TextSystem::layout_cache_hits` | 3.6 (iv): lượt tra cache của lần dựng đầu đứng; lần phát lại tra lại cache mà lần dựng đầu đã nạp |
+| Giữ | cache path và bố cục, atlas glyph, đồng hồ công tessellation (`units`), quyền miễn của path trượt đầu, lịch sử hoãn, `shapes`, pin và target, `R`, sự kiện và thời gian của lần thử, quyết định của chính lớp (`rebuilds`, `fallbacks`, `denials`, …) | trạng thái hay công THẬT; trả lại công thì lần phát lại tiêu quá ngân sách khung |
+
+**Phát hiện trường mới.** Chọn destructure ĐẦY ĐỦ (pattern không `..`) trong hàm chụp hay hàm khôi phục của từng struct
+(`Gpu`, `Accounting`, `FrameWork`, `LayerCounters`, `TextRenderer`, `PaintState`, `ShadowState`, `PathState`,
+`PathCache`, `PathCounters`, `TextSystem`, `TextStats`): thêm trường mà không xếp loại là lỗi biên dịch E0027 ngay tại
+chỗ phải quyết, ở mọi cấu hình (kể cả trường `#[cfg(test)]`). Không chọn test phản chiếu đếm số trường: Rust không có
+phản chiếu, test phải giữ danh sách tên song song với struct và chỉ đỏ khi chạy test. `Diagnostics` chỉ gồm số đếm của
+nội dung nên chụp nguyên giá trị: trường thêm sau tự rơi vào loại mặc định (khôi phục). Đột biến M28, M29 thêm trường
+vào `LayerCounters` và `PathCounters` và được bắt lúc biên dịch (E0027).
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 | Phát lại cộng lại `keys`, `vertices`, `indices`, `deferred` của path; van redraw so `keys` | Đúng (`draw_screened` cộng dấu khoá và đỉnh, chỉ số; `defer` cộng `deferred`; `restore_counters` không trả; `RedrawValve::frame` mở lại chuỗi khi dấu đổi). `layer_replay_path_accounting_matches_direct` trên `1ccc2d2` + test mới, home1 llvmpipe: đỏ ở L9 khung 1, `PathCounters` `left: {hits: 1, misses: 5, deferred: 4, vertices: 6, indices: 6, screens: 6}` `right: {0, 3, 2, 3, 3, 3}` (`units` bằng nhau, 9779) | Cơ chế trên: dấu khoá và bộ đếm nội dung khôi phục, lượt tra cache không cộng. Test: ba path, công tessellation 1 đơn vị mỗi khung (hoãn 2, 1, 0), năm dòng L7, L9, L5, L8, L10 ép ở khung 1, ba khung; mỗi khung `PathCounters`, dấu tập khoá và trạng thái `RedrawValve` bằng đường không lớp |
+| 2 | Đặc tả 3.6 (iv): đếm cache layout khi phát lại không cộng lần nữa; mã vẫn đếm | Đúng (`layout_spans` → `build_layout` cộng `layout_cache_hits` mỗi lần gọi). Thấy thêm cùng loại: `glyphs_missing`/`glyphs_fallback` của `TextStats` cũng cộng lại. `layer_replay_text_lookups_not_counted_again`: đỏ ở L9 cache lạnh, `(layout_cache_hits, shapes, glyphs_missing)` `left: (2, 1, 2)` `right: (1, 1, 1)` | Theo đặc tả (không đổi đặc tả): `layout_cache_hits` "không cộng", `glyphs_*` khôi phục, `shapes` giữ (shaping thật). Chú thích đầu `gpu/draw/layer.rs` và ghi chú thực thi 5 sửa. Test: năm dòng × (cache lạnh, cache ấm), phần tăng bằng L7 |
+| 3 | `mut_b4.py` luôn trả 0 | Đúng | Mã thoát 1 khi `killed != số đột biến` (INVALID, COMPILE_ERROR, SURVIVED, TIMEOUT đều không tính là bị bắt) hay baseline đỏ; self-test `ExitCode` (bộ chạy giả trên cây tạm: mọi trạng thái, tệp trả nguyên trạng) |
+| 4 (nhỏ) | `subprocess.run` không timeout | Đúng | Mỗi lần chạy cargo (biên dịch + test) tối đa `MUT_TIMEOUT_S` giây (mặc định 1.800); quá giờ giết cả nhóm tiến trình (`start_new_session`, `killpg`); đột biến quá giờ là TIMEOUT, KHÔNG tính là bị bắt (không phân biệt được treo do đột biến hay máy bận: người chạy xem lại), baseline quá giờ là `baseline_failed`. Self-test `Timeout` (lệnh Python ngủ 60 s, giới hạn 1 s) và `Classify` |
+| 5 (nhỏ) | I-L1: bộ đếm `layers*` bằng 0 ở khung không lớp chưa kiểm | Một phần: `layer_counters_exact` đã khẳng định `FrameStats` `layers*` = 0 ở MỘT khung không lớp (một rect); ghi chú 11 nói về bản thăm dò A/B (không đọc được trường `pub(crate)`) | `layer_counters_zero_without_layers`: lá mọi loại (viền, bóng, gradient, path, chữ), trong `Clip` và trong viewport, ngay sau một khung có lớp: `FrameWork` và `FrameStats` `layers*` = 0, mọi bộ đếm lớp của lần vẽ = 0, `budget_fallbacks` không đổi; ghi chú 11 cập nhật |
+
+**Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::layer_tests`):
+lượt đỏ trên `1ccc2d2` + ba test mới: 29 passed, 2 failed (hai test của mục 1, 2 như bảng; test của mục 5 xanh: không
+phải lỗi hành vi). Lượt xanh trên `83adf29` (bản sao): 31 passed, 0 failed, không `SKIPPED`.
+
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `83adf29`, home1): baseline 31/31 xanh,
+`MUT_SUMMARY killed=29/29 survived=0 compile_error=0 invalid=0 timeout=0`, mã thoát 0. M1–M17 vẫn bị bắt. M2, M12,
+M18–M21 vá theo mã mới (cùng ý đồ: điểm vá là `refund_frame_stops`, `begin_replay`, nhóm `fallbacks` của
+`PaintState::begin_replay`); M22–M29 mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M12 | PL-25, lùi sau dựng không trả hạch toán về bản chụp (`layer_into_parent`) | `fallback_after_build_denied`, `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_path_accounting_matches_direct`, `layer_replay_stop_cap_matches_single_build`, `layer_replay_text_lookups_not_counted_again` |
+| M18 | r1-1, dựng lại không về bản chụp (`layer_content`) | `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_path_accounting_matches_direct`, `layer_replay_stop_cap_matches_single_build`, `layer_replay_text_lookups_not_counted_again` |
+| M22 | r2-1, nhóm `PathCache` không khôi phục (dấu khoá, `vertices`, `indices`, `deferred`) | `layer_replay_path_accounting_matches_direct` |
+| M23 | r2-1, lượt tra cache path của lần phát lại cộng lại (không trả `hits`/`misses`/`screens`) | `layer_replay_path_accounting_matches_direct` |
+| M24 | r2-2, `layout_cache_hits` của lần phát lại cộng lại | `layer_replay_text_lookups_not_counted_again` |
+| M25 | r2-2, nhóm `TextStats` (`glyphs_missing`, `glyphs_fallback`) không khôi phục | `layer_replay_text_lookups_not_counted_again` |
+| M26 | nhóm `Accounting` (chẩn đoán) không khôi phục | `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_stop_cap_matches_single_build` |
+| M27 | nhóm `FrameWork`: `primitives` không khôi phục | `fallback_after_build_denied`, `layer_replay_stop_cap_matches_single_build` |
+| M28 | thêm trường vào `LayerCounters` mà không xếp loại | lỗi biên dịch `E0027` (pattern does not mention field `mutant_extra`) |
+| M29 | thêm trường vào `PathCounters` mà không xếp loại (khôi phục hay không cộng) | lỗi biên dịch `E0027` |
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `cc196e8`
+(gốc của lần gộp `1ccc2d2`), B = `83adf29`, cả hai cộng cùng bản vá thăm dò không commit của fix1 (ghi chú thực thi 11).
+Hai cây `2 passed`, mỗi cây 164 tệp (81 `.rgba`, 1 `.err`, 82 `.stats`); hai bảng `sha256sum` bằng nhau từng byte
+(`cmp`): **164/164 bằng nhau**. Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906`, đúng bảng của b4; 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `83adf29`; các commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.258 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Cục bộ: `python tools/generate_codemap.py
+--check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK, `python -m unittest discover -s tools` 307 OK,
+`python -m unittest discover -s changes/WP-LAYER` 14 OK.
+
+**Chưa kiểm:** hiệu năng (như fix1); vế bộ đếm của I-L1 theo baseline b0. Nhóm khôi phục chưa có test phân biệt (đột
+biến bỏ khôi phục sẽ sống): bộ đếm glyph của `TextRenderer`, bóng bỏ vì ngân sách, `PathState::room_drops`,
+`nested_skipped` (cơ chế trả chúng như fix1 đã trả; chưa tìm cảnh tự nhiên mà lần dựng bị bỏ và lần phát lại khác nhau ở
+các bộ đếm này). `units` của path giữ qua phát lại: khi lần phát lại thử lại một path đã hoãn mà phần kiểm trước vẫn
+vừa ngân sách, công tiêu thêm được đếm (công thật) và có thể lớn hơn đường không lớp; cảnh test hoãn ngay ở lần tính
+công đầu nên không đi qua nhánh này. `shapes` giữ: chữ dài hơn `LAYOUT_CACHE_MAX_TEXT` (không vào cache) được shape lại
+ở mỗi lần phát lại và đếm (công thật), chưa có test.
