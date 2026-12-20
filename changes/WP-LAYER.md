@@ -405,7 +405,8 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
 - Bộ đếm `pub(crate)` `layer_rebuilds` (+1 mỗi lần (iv)); test khẳng định bằng 0 trên cảnh golden. `passes`,
   `transient_peak_bytes` và số target logic chỉ thấy target cuối (mỗi lớp có target đúng một target; `targets_created`
   cũng vậy khi pool rỗng, I-L6b), nên mô hình CPU (6.4) vẫn đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
-  `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E_p` và `E_t` lại `k` px ở cạnh phải để ép tràn tất định; móc
+  `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E_p` và `E_t` lại `k` px để ép tràn tất định (tham số: cạnh
+  bị thu, mặc định cạnh phải, hoặc cạnh trái và trên; tập `LayerOrdinal` bị thu, mặc định mọi lớp); móc
   `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng. Móc
   `#[cfg(test)]` **bản ghi lớp**: mỗi lớp của khung ghi danh tính (3.12), dòng D-L, `V`, target cuối (`V` hoặc `V'`) và
   hộp dựng `W` của từng lần dựng, biên kết quả `Out(L)` (I-L5); mọi test đọc `V`, `W`, `g`, target hay `R'` qua móc
@@ -424,8 +425,14 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   - `layer_rebuild_budget_fits_v_only`: ngân sách đủ `bytes(V)`, không đủ `bytes(V')`. Kỳ vọng lùi sau dựng lại:
     `layers == 0`, `effects_skipped == 1`, `targets_created == 0`, `layer_denials` = 1 (`Demand`, ở (iv)), ảnh bằng tham
     chiếu lùi, offscreen `Ok`.
-  - `layer_rebuild_keeps_child_target`: cha bị ép tràn, có một lớp con có target. Kỳ vọng `targets_created == 2` (con một
-    lần), `passes` +2, con ghép tại `V_con − g'` (ảnh trong khoảng), `primitives` bằng ca không ép (không đếm lại).
+  - `layer_rebuild_keeps_child_target`: cha `o = 0,5` (rect đục riêng) bị ép tràn, có một lớp con `o = 0,5` có target
+    (rect đục mã nguyên, nằm sát góc trên-trái của nội dung cha); móc chỉ thu cha (theo `LayerOrdinal`). Hai ca. (a) Thu
+    cạnh phải 8 px: `g' = g` (góc trên-trái không đổi). (b) Thu cạnh trái và trên 8 px: `V` của cha bắt đầu muộn hơn 8 px
+    mỗi trục, quad ghép của con (trong mực của cha) nằm ngoài `V`, nên `V'` lấy lại góc thật: `g' = g − (8, 8) ≠ g`
+    (khẳng định qua móc bản ghi lớp trước khi kiểm ảnh; review r4: ca (a) không phân biệt được lỗi dùng lại gốc cũ). Kỳ
+    vọng ở cả hai: `targets_created == 2` (con một lần), `passes` +2, `primitives` bằng ca không ép (không đếm lại), ảnh
+    trong khoảng của `layer_ref` (G-L2) với con ghép tại `V_con − g'`. Đột biến "instance ghép của con giữ gốc `g` của lần
+    dựng đầu" (PL-53) dời con 8 px mỗi trục ở ca (b) ⇒ ảnh ngoài khoảng ⇒ đỏ.
   - `layer_text_estimate_outside_clip_not_culled` (D-L L9 và L6): canvas 96 × 32 dp nền trắng, scale 1, `Clip`
     [32, 0]–[64, 32] dp chứa lớp `o = 0,5` không hình với chữ "Ag" đen cỡ 16 dp tại (40, 8) dp; móc dời `E_t` −64 px theo
     x, nên `E_t ∩ K = ∅`, `E_p = ∅`, `V = ∅`. Kỳ vọng `layers_culled == 0`, `layer_rebuilds == 1`, `layers == 1`, target
@@ -1062,7 +1069,7 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 52)
+### 6.5 Kit đột biến (≥ 15; dự kiến 53)
 
 Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
 lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
@@ -1122,6 +1129,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-50 | `V = (E_p ∪ E_t) ∩ SKD` thay hộp bao của `V_p ∪ V_t` (3.4) | `layer_bounds_union_of_clipped_parts` (3.584 B thay 256 B) |
 | PL-51 | Danh tính lớp không cộng `layer_count` khi bỏ qua nội dung (3.12) | `retry_identity_stable_across_modes` (khung 5 `{1}` thay `{2}`) |
 | PL-52 | Mực của lá cắt theo hộp dựng `W` (3.6) | `layer_rebuild_once_on_overflow` (`layer_rebuilds == 0`, mép phải mất) |
+| PL-53 | Dựng lại ghi instance ghép của lớp con với gốc `g` cũ thay `g'` (3.6 (iv)) | `layer_rebuild_keeps_child_target` ca (b) (con lệch 8 px) |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
