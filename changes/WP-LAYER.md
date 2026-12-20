@@ -1486,6 +1486,10 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
   sửa theo review Codex layerplan-r3 (bảng cuối tệp). Chưa chạy cargo.
 - 2026-12-20: layerplan-fix4, sửa theo review Codex layerplan-r4 (1 chặn, 10 "nên sửa", 2 "nhỏ"): bỏ cổng G-L3a, lý
   tưởng thành số đo (6.1, A.10); bảng cuối tệp. Chưa chạy cargo cho thay đổi chỉ tài liệu.
+- 2026-12-20: layerplan-fix5, sửa theo review Codex layerplan-r5 (12 "nên sửa", 4 "nhỏ", không chặn): `T_L` (3.7),
+  `LayerOrdinal::OVERFLOW` (3.12), G-L3 34 loại pixel (A.10 (3)), ca `k = 50` và `EPS_Q_HIST` (6.1, A.10 (1b) (1c)),
+  oracle chữ lớp lùi `T_f` (6.4), assert trong A.8, D1/D8 của R-D (3.14); bảng cuối tệp. Chưa chạy cargo cho thay đổi
+  chỉ tài liệu.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -2684,3 +2688,44 @@ PL-6; (b) chú thích E3/E4 trong `run_seq` đảo so với bảng R-L; (c) vế
 hồ giả vào `HeadlessRunner` (`retry_headless_wake_after_p3`), cách `R` xin lại chỗ ở khung sau khi bị bỏ
 (`layer_budget_fits_only_after_dropping_retained`), và cận trên của ĐO-L3 (không cần, vì không là cổng). Mô hình Python
 chạy cục bộ (A.8, A.10), không chạy trên mã Rust.
+
+## Nhật ký sửa layerplan-fix5
+
+Nguồn: review Codex layerplan-r5 trên `cc7687a` (0 chặn, 12 "nên sửa", 4 "nhỏ"; bảng của review có 12 dòng "nên sửa").
+Mỗi mục được kiểm với văn bản kế hoạch, mã ở `adea5f5` (`gpu/clip.rs:34-45` và `gpu/target.rs:6-9` làm tròn scissor,
+`gpu/admit.rs:100-260` phiên nhận chỗ, `resource/mod.rs:321-338` phán quyết, `gpu/draw.rs:597`, `:844`, `:1574-1612`,
+`gpu/retained.rs:217-235`, `gpu/retained/policy.rs:508-513`, `offscreen.rs:580-582`, `offscreen/retained_tests.rs:1183-1231`,
+`profile.rs` trường `FrameStats`, `tests/offscreen/rt1_ab.rs:48-64`, `:318`, `:497`) hoặc bằng mô hình Python (A.8,
+A.10 chạy lại; số trong tệp là đầu ra của chính khối mã đã dán). Cả 16 mục đúng; không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | 3.7 `quad = V` trừ gốc cha, mà L9 cấp target `V'` (`V = ∅` ở `layer_text_estimate_outside_clip_not_culled`) | Đúng: quad rỗng dù dựng lại thành công | 3.7: định nghĩa `T_L` (target cuối: `V` ở L7, `V'` ở L9) dùng cho quad, uv, mặt nạ, mực của cha, `Out(L)`, byte, kiểm biên; quad = `T_L` trừ gốc cha; scissor = scissor của cha, `T_L ⊆ S ∩ K ∩ D`. 3.6 móc bản ghi lớp lưu `T_L` và quad; `layer_rebuild_once_on_overflow` và `layer_text_estimate_outside_clip_not_culled` khẳng định quad = `T_L`; 3.14, 6.4, 8.3 dùng `T_L`; PL-58 (quad từ `V`) |
+| 2 | `layer_count` bão hoà còn `LayerOrdinal(u32)`: tràn không có kết quả xác định | Đúng | 3.3: bất biến "đúng hoặc bão hoà", ví dụ `Arc` dùng chung 16 nhánh × 8 tầng = 4.581.298.448 > `u32::MAX` (7 tầng 286.331.152), test b2 `layer_count_saturates_shared_arc`. 3.12: bộ đếm `saturating_add`, mọi chỉ số thật `≥ u32::MAX` nhận chung `LayerOrdinal::OVERFLOW`, lịch coi là một phần tử; test b9 `retry_identity_overflow_saturates` (`m` = 14, 15, 16 lớp `o = 0` cùng `Arc`); PL-57 (`wrapping_add`) |
+| 3 | PL-51: móc từ chối chọn B theo chính `LayerOrdinal` đang bị đột biến | Đúng | 3.12: bộ chọn lớp của móc `DENY_LAYER_TARGETS`/`BOUNDS_SHRINK_PX` = tập `LayerOrdinal` **hoặc** tập con trỏ nội dung; test danh tính chọn theo con trỏ và khẳng định trực tiếp danh tính của B = 2 mỗi khung; dự đoán PL-51 (khung 5: B mang 1, `R' == {1}`) nay đứng; 3.6, 3.10, 6.5 |
+| 4 | G-L3 khai "mọi pixel golden" mà A.10 chỉ kiểm vùng chồng (opacity) và ô trái (lồng) | Đúng | A.10 (3) viết lại: 34 loại pixel (opacity 15, lồng 5 + ô phải 4, hình 10), mỗi loại `assert lý tưởng == lo == hi`; 6.1 liệt kê; test b1 `design_scenes_interval_equals_ideal` kiểm 34 loại và duyệt toàn ảnh golden (pixel không phân loại được ⇒ đỏ); A.5 ghi nguồn G-L3 là A.10 (3) |
+| 5 | C-L10 dùng bề rộng 5 để bác ngưỡng 3 với một tham chiếu | Đúng: `[153, 158]` vẫn có tham chiếu 155/156 cách mọi đầu ≤ 3 | C-L10, 6.1 "Hệ quả", Q-L11: tách bằng chứng ±1 (bị bác) và ±3 (bị bác chỉ khi tham chiếu là lý tưởng, bằng ca `k = 50`; với điểm giữa khoảng chưa bác, chưa có cận); Q-L11 ghi là **đề xuất** đổi tiêu chí, kèm phương án thay |
+| 6 | Mô hình cho phản ví dụ `k = 50` lệch 4 | Đúng: alpha mỗi lần ghi `0,09` chỉ cho mã 0, lý tưởng `4,4167` ⇒ 4 | A.10 (1b) bằng `Fraction` và `float` (assert); test b1 `ideal_deviation_counterexample_k50`; ghi rõ "suy ra từ mô hình, chưa đo GPU" ở 6.1, C-L10, Q-L11 |
+| 7 | Test hồi quy `_k1`, `_k20` chỉ đúng khi `ε_q ≤ 0,41` mà b0 có thể tăng `ε_q` | Đúng: A.10 (1c) ở `ε_q = 0,42` cho khoảng `[0, 13]`, `[0, 20]`, `[0, 29]` | 6.1: ba test hồi quy ghim `EPS_Q_HIST = 0,4`; test riêng `interval_monotone_in_eps` cho `EPS_Q` hiệu chuẩn; thủ tục khi `EPS_Q ≠ 0,4` (chạy lại A.1, A.4, A.5, A.9, A.10 (2) (3); A.6, A.10 (1) (1b) giữ 0,4); ghi chú ở A.6 |
+| 8 | Oracle chữ `T_d ± 1` cần target của lớp; lớp lùi (L5, L8, L10) không có | Đúng | 6.4: oracle `T_f` cho chữ trong lớp lùi (`T*` = target gần nhất; `T_f` = vẽ thẳng toàn bộ nội dung `T*` với alpha của lớp lùi tự nhân; ở gốc tập `{T_f(p)}`, trong target `T_f(p) ± 1` **thay** chuỗi lá của `T*`, không tính hai lần); 6.1 nêu ngoại lệ; test b7 `fallback_text_in_target_parent` (chữ trên gradient trong cha có target, con lùi theo con trỏ); PL-18 thêm oracle này (lõi glyph lệch 8–24 mã khi quên `alpha_scale`) |
+| 9 | A.8 chỉ đếm vi phạm bất biến 4 mà dòng in ghi "(assert)" | Đúng | A.8: `assert t − last ≥ T_MIN` ở mỗi lần thử; dòng tổng kết in sau mọi `assert`; mọi ca cố định `assert` giá trị mong đợi trước khi in |
+| 10 | A.8 xoá bộ đếm đợt ở K1 trước `check()` | Đúng: khung đóng đợt được cộng rồi xoá trước khi kiểm | A.8: `end_ep` kiểm `ep_ok` (bất biến 5, 6) **trước** khi xoá ở K1 và E4 (1.069.155 lần đóng đợt); ca cố định P1 thành công ở lần thử thứ 6 (23.500: `dl 6, p2 0`) và P2 thành công ở lần thử (a) duy nhất (60.000: `p2 1, gch 1`), assert ảnh chụp bộ đợt; 3.12 cập nhật |
+| 11 | I-L8 `damage ⊇ cũ ∪ mới` không điều kiện, trái R-D D1 | Đúng | I-L8 tách (a) P == F == D, (b) lớp đổi hoặc khung bị vô hiệu (D2–D7, D8d), (c) lớp không đổi, không lùi vì ngân sách (D1, D8a–D8c): góp ∅; test D1 `unchanged_layer_arc_skips_compare` (damage rỗng, đường C, ảnh bằng khung 1, bản ghi dùng lại) |
+| 12 | D8 thiếu ngân sách, trạng thái pool, `scene_bytes()`, và có giữ được `R` không | Đúng. Thêm: `R` bị bỏ ở cả `FitsAfterShed` và `NoFit { scene_short }` (`gpu/admit.rs:225-229`), nên không có ca "lùi vì GPU mà giữ `R`" | 3.14: D8a–D8d với tiền điều kiện chung (ô trắng `layer_opacity_1x`, `b = 9.216 B`, pool một ô rảnh, `r = scene_bytes() > 0`, `u_i`/`u_iii` từ admit_log, `δ < min(b, r)`), ngưỡng `X` cụ thể, chuỗi bước nhật ký khẳng định trước ảnh; giữ `R` (D8a, D8b) và bỏ `R` (D8c, D8d) kiểm riêng; test `retained_layer_set_budget_toggle` |
+| 13 | PL-6 trừ `g + (1, 0)` dời lá sang trái mà 3.6 đoán cột trái trong suốt | Đúng | 3.6 và 6.5: cột trái của rect bị cắt, cột biên phải của target (x = 29) trong suốt |
+| 14 | `layer_fractional_coords` (a) gọi là "biên clip phân số" mà clip sau scale là số nguyên | Đúng | Đổi tên ca (a) (mép rect phân số ngay ngoài clip nguyên); thêm ca (d) clip phân số thật ở scale 1,25 (`K = [40, 11]–[80, 52]` px theo `round`/`ceil` của `PixelRect::from_clip`; hàng 51 có, hàng 52 không đổi); PL-56 (làm tròn ra ngoài `floor`/`ceil`: `K = [40, 10]–[80, 51]`, `g.y = 10` ⇒ đỏ) |
+| 15 | Công thức 6.1 thừa `/255` | Đúng | `255 × 12,92 × (1 − o · a) = 1,6148404` |
+| 16 | b0 chỉ lưu 82 sha256 mà I-L1 đòi bộ đếm bằng nhau | Đúng: `rt1_ab` chỉ ghi ảnh/lỗi, bỏ `FrameStats` | 2.3, b0 (3): lưu cả bộ đếm có sẵn từng ca qua bản thăm dò `<ca>.stats`; 6.3: danh sách trường tất định so sánh (trừ `frame_ns`, `encode_ns`, `upload_ns`, `acquire_ns`, `present_ns`, `present_interval_ns`, `gpu`, `gpu_samples_dropped`) và `Diagnostics`; b4 commit đúng bản vá thăm dò |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 16 mục, đã sửa): (a) 3.6 (`W`), 6.4 (oracle chữ) và 8.3 (phép đo
+chữ) còn ghi "`V` hoặc `V'`" thay vì `T_L`; (b) cột test của I-L8 ghi "D3–D8" sau khi D8 tách thành D8a–D8d thuộc hai vế
+khác nhau; (c) A.5 được 6.1 coi là nguồn G-L3 của golden opacity nhưng chỉ in pixel chồng (nay ghi nguồn là A.10 (3));
+(d) mục 10 và nhật ký thiếu dòng fix5; (e) bảng 6.5 nay 58 dòng PL-1–PL-58, tiêu đề "dự kiến 58", mọi `PL-n` trong tệp
+≤ 58. Số học D8 đã kiểm lại với `gpu/admit.rs`: `kiểm` mở phiên mới mỗi lần (như viewport, `gpu/draw.rs:1587-1602`),
+ô rảnh nằm trong phần giữ và chỉ được thả bởi `reclaim`, nên bốn ngưỡng `X` cho đúng bốn chuỗi bước đã khai khi
+`δ < min(b, r)`.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: thay đổi chỉ tài liệu). Oracle `T_f` và số 8–24 mã của PL-18
+(tính tay, chưa có mô hình phụ lục); `u_i`, `u_iii`, `δ` của D8 (đọc lúc chạy, không có số trước) và đường khi `R` được
+cấp lại sau D8c; thời gian dựng list `m = 16` của `retry_identity_overflow_saturates` (mã chưa có). Mô hình Python chạy
+cục bộ (A.8 khoảng 1 phút, A.10 dưới 5 giây), không chạy trên mã Rust.
