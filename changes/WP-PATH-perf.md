@@ -1542,7 +1542,9 @@ Mọi log của b9 trước fix5 (`off1`, `off2b`, `auto1`, `gauge`, `pfix1`, `p
 mọi chế độ từ chối chúng [meta.missing]. Với `--legacy-log NHÃN`, parser vẫn đọc và kiểm mọi luật khác, nhưng:
 
 - dòng đầu là `**LỊCH SỬ, KHÔNG CÓ METADATA**`, kèm khối máy đọc `EVIDENCE=legacy label=NHÃN`;
-- mọi dòng máy đọc mang tiền tố `LEGACY_` (`LEGACY_VERDICT=…`), nên không dòng nào đọc được như kết luận nghiệm thu;
+- mọi dòng máy đọc mang tiền tố `LEGACY_` (`LEGACY_VERDICT=…`). Câu "không dòng nào đọc được như kết luận nghiệm thu"
+  chỉ đúng với bộ đọc neo đầu dòng: `LEGACY_VERDICT=ĐẠT` vẫn chứa `VERDICT=`, và mã thoát là 0 (mục 4 của QC
+  pathb9-fix5). Từ fix6, dòng thành `LEGACY VERDICT: ĐẠT` (không còn `=`) và mã thoát là 3 hay 4, xem mục fix6;
 - tiêu đề ghi "cấu hình không rõ (log lịch sử)";
 - log CÓ `KIT_META` mà kèm cờ ⇒ từ chối [meta.legacy]; `--fix1-log` chỉ dùng được cùng `--legacy-log`.
 
@@ -1611,6 +1613,85 @@ lọc qua `tail` hay `grep`. Kết quả `REMOTE_EXIT=0`, in `GATE_ALL_OK`:
 - "Ranh giới kiến trúc: OK", CODEMAP khớp, `check_user_docs: OK`;
 - 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`, 15 `SKIPPED-CAPABILITY` như
   fix3. Dòng `check_user_docs: 1 vi phạm` giữa unittest `tools` là đầu ra của một test dùng tài liệu mẫu có lỗi.
+
+## b9 fix6 (2026-12-20): sửa theo QC `pathb9-fix5` (không đo thêm)
+
+QC độc lập `qc-pathb9-fix5-r1` kết luận CẦN SỬA, 10 phát hiện. Mỗi phát hiện được kiểm trên mã thật trước khi sửa; cả 10
+ĐÚNG. Không đổi tệp `.rs`, Cargo, `deny.toml`, `.github`.
+
+| # | Kiểm trên mã | Sửa | Commit |
+|---|---|---|---|
+| 1 | Máy dev có `core.autocrlf=true`: `git archive HEAD:changes/WP-PATH-perf run.sh` ra 360 byte CR; thêm `-c core.autocrlf=false` ra 0; archive cả commit ra 0. | `prepare.sh`: mọi `git archive` qua hàm `archive` (`core.autocrlf=false`, `core.eol=lf`); kit có CR ⇒ mã 2. `run.sh`: kiểm CR trước mọi định nghĩa hàm ⇒ `KIT_CRLF`, mã 3. Mỗi dòng lệnh của phép kiểm kết thúc bằng ` #`, nên nó chạy được cả khi chính `run.sh` là CRLF. | `dbb417c` |
+| 2 | `run_identity` chỉ lấy ảnh chụp start đầu. | Định danh là MỌI ảnh chụp: khoá uptime và khoá 8 bộ đếm `cpu`, theo giá trị đã đọc. Hai lượt chung bất kỳ khoá nào ⇒ [run.distinct]. `tree` không làm khoá riêng (đầu lượt có thể trùng giữa hai lượt). | `c560a9a` |
+| 3 | `check_snapshots` chỉ đòi "không lùi" giữa hai vòng. | Ô mới [snap.gap]: uptime(start vòng r + 1) − uptime(done vòng r) ≤ 10 s (mục dưới). | `c560a9a` |
+| 4 | `machine_block` chỉ thêm `LEGACY_`; `main` trả mã gốc (0). | Dòng máy đọc của log lịch sử thành `LEGACY ` + dòng, mọi `=` thành `: `. Mã 3 (mã gốc 0) hay 4 (mã gốc 1); lỗi dữ liệu vẫn 2. | `b2e0a63` |
+| 5 | `same_meta` chỉ so `kit` giữa hai lượt; `KIT_FILES` không có `frame_report.rs`. | Parser tính băm kit của chính nó (`own_kit_hash`, cùng đặc tả với `kit_meta`), `kit` khác ⇒ [meta.kit]. `--allow-kit-mismatch` cho qua: cảnh báo ra stderr, tiêu đề ghi "KHÁC kit của parser này", cuối đầu ra có `EVIDENCE=kit-mismatch`. `KIT_META` thêm `fr=` (SHA-256 của `frame_report.rs` ở gốc cây); hai lượt phải cùng `fr`. | `4b5b9ec` |
+| 6 | [meta.same] so cả `tools`. | Giữ luật, ghi quy trình (mục dưới). | tài liệu |
+| 7 | Lỗi của `sha256sum` trong `$(...)` không lan ra. | `sha_of`: lỗi đọc hay kết quả không phải 64 chữ số hex ⇒ `kit_meta` trả 1 ⇒ `KIT_META_FAILED`, mã 3. | `a6ff9eb` |
+| 8 | `run.sh` không kiểm miền trước khi dựng. | `ROUNDS` không viết chuẩn ⇒ mã 2 ngay sau khi đọc `MODE`. SHA của A, B, tools không phải 40 chữ số hex thường (b = `-` khi và chỉ khi path) ⇒ `kit_meta` trả 1, trước khi dựng. | `a6ff9eb` |
+| 9 | `\d` khớp chữ số Unicode; `int` của `--rounds` cũng vậy. | `[0-9]` ở mọi biểu thức của parser và của mô hình; `--rounds` phải khớp `[1-9][0-9]*`. | `9cbe296` |
+| 10 | Bộ sinh không tạo hai bản của cùng một lượt; một test chép lại biểu thức của mã. | `SameRunTest` (test_property): ba biến đổi hai lượt trên mọi log gốc. Test hành vi thay test chép biểu thức. | `c560a9a` |
+
+Khi viết phép kiểm CR (mục 1), test cục bộ bắt một lỗi riêng của Git Bash: `$'\r'` viết trong `$(...)` bị bỏ khi phân
+tích lại, nên bản đầu báo mọi tệp kit có CR. Grep của Git Bash còn đọc tệp ở chế độ văn bản, không thấy CR. Phép kiểm
+dùng một biến chứa CR và `grep -U`.
+
+### Trần khoảng giữa hai vòng (mục 3)
+
+Đo trên log bench thật của 9 lượt b9. Các log nằm ở thư mục làm việc của PM, không có trong repo.
+
+| Lượt | Số khoảng | start(r + 1) − done(r), s | Một vòng, s |
+|---|---:|---|---|
+| `off1`, `off2`, `off2b`, `auto1` (ABBA) | 92 | 0,00..0,01 | 158,95..173,60 |
+| `p1`, `p2`, `pfix1`, `pfix2` (path) | 16 | 0,00..0,01 | 166,38..169,77 |
+| `gauge` | 5 | 2,00..2,01 | 161,22..166,81 |
+
+`ROUND_GAP_MAX` = 10 s, gấp 5 lần khoảng lớn nhất đã thấy (gauge: dừng và khởi tiến trình bận, `sleep 2`). Xét log ghép
+từ lượt X (vòng ≤ r) và lượt Y (vòng > r) trên cùng máy, cùng lần khởi động. Nếu Y chạy sau X, khoảng ở chỗ ghép ít
+nhất bằng thời gian dựng của Y cộng r + 1 vòng của Y (> 158 s, thực tế hàng giờ) ⇒ [snap.gap]. Nếu Y chạy trước X,
+uptime lùi ⇒ [snap.order]. Đọc lại 6 log lịch sử bằng parser cuối: không log nào bị [snap.gap].
+
+### Quy trình hai lượt (mục 6)
+
+[meta.same] vẫn so `tools`. Đây là phía an toàn. Ở `path`, `tools` quyết định mã đo (`frame_report path` lấy từ HEAD).
+Ở `abba` và `gauge`, `tools` chỉ góp kit, và kit đã có `kit=`; nới luật ở đó không làm kết luận đúng hơn mà bỏ một
+phép chặn. Quy trình:
+
+1. Dựng cây của CẢ HAI lượt (hai lần `prepare.sh`, hai thư mục ra) từ cùng một HEAD, trước khi commit bất cứ gì, kể cả
+   kết quả lượt 1.
+2. Nếu phải dựng lại sau khi đã commit: dựng từ đúng commit công cụ của lượt kia (dòng `tools` trong `.bench/commits`
+   của cây đó), vd. `git worktree add <thư mục> <SHA tools>` rồi chạy `prepare.sh` từ worktree đó.
+
+### Test đỏ-trước
+
+Chạy trên home1 (Python 3.10.12, `python3 -I`) qua `remote-check.sh` (`pathb9f6-rg1`, `pathb9f6-rg2`). Mỗi thư mục là
+`git archive` của commit sửa (mọi test) với tệp mã kit của commit cha (`git show`), dựng mới ngoài repo.
+
+| Mục | Test của | Mã của | `test_parse.py` | `test_property.py` (scale 0,3) |
+|---|---|---|---|---|
+| đối chứng | `258b36f` | `258b36f` | 226 OK | — |
+| 1 | `dbb417c` | `258b36f` | 6 FAIL: LF ở cả ba chế độ của prepare.sh, `KIT_CRLF` (2 ca), chuỗi archive | — |
+| 7, 8 | `a6ff9eb` | `dbb417c` | 16 FAIL: 10 ca miền của `kit_meta`, sha256sum lỗi, `chmod 000`, 4 ca `ROUNDS` | — |
+| 9 | `9cbe296` | `a6ff9eb` | 1 FAIL: chữ số Unicode | — |
+| 2, 3, 10 | `c560a9a` | `9cbe296` | 12 FAIL: sửa start vòng 0 (2), chỉ `tree` khác (2), log ghép (4), trần 10 s (4) | `SameRunTest` 2 FAIL (4 + 4 vi phạm) |
+| 4 | `b2e0a63` | `c560a9a` | 10 FAIL: mã 3/4, không `VERDICT=` | `ModelAgreementTest` 2 FAIL (khớp 77/105, 93/105) |
+| 5 | `4b5b9ec` | `b2e0a63` | 296 FAIL, 8 ERROR (parser cha từ chối trường `fr` mới) | 8 FAIL |
+| 5, đột biến `m5k` | `4b5b9ec` | `4b5b9ec`, bỏ đúng phép kiểm [meta.kit] | 12 FAIL: kit của log = kit của parser (7 chế độ), parser khác (2), [meta.kit] (3) | `SweepTest.test_meta` FAIL (3 vi phạm) |
+| mọi mục | `4b5b9ec` | `258b36f` | 328 FAIL, 8 ERROR | 8 FAIL |
+| cuối | `4b5b9ec` | `4b5b9ec` | 238 OK | xem cổng |
+
+Ở mục 2, parser cha chỉ đỏ với ca sửa start vòng 0. Các ca sửa ảnh chụp sau đó và ca "khác dạng số ở mọi ảnh chụp" vẫn
+bị từ chối, vì ảnh chụp start đầu vẫn trùng.
+
+### Còn lại
+
+- `KIT_META` không có chữ ký: chống nhầm, không chống giả. Sửa CẢ uptime và cpu ở MỌI ảnh chụp của một log vẫn tạo
+  được "lượt thứ hai" (`test_identity_compares_values_not_text` ghi ranh giới này).
+- `fr` chỉ được kiểm miền và so giữa hai lượt. Parser không đối chiếu nó với cây (log có thể đọc ở nơi không có cây).
+  Ràng buộc chính của mã đo vẫn là `tools` và `cmp` của `run.sh`.
+- `--allow-kit-mismatch` không đổi mã thoát; công cụ đọc kết quả phải đọc dòng `EVIDENCE=`.
+- [snap.gap] dựa trên lịch hiện tại của `run.sh`. Đổi lịch giữa hai vòng thì phải đo lại phân bố và xét lại trần.
+- Thân chính của `run.sh` (dựng, đo) vẫn chưa chạy đầu-cuối; job này không đo.
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
