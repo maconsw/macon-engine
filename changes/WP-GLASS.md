@@ -243,7 +243,8 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
    cấp **C** (`:177`, `:202`), cao nhất chuỗi FX. Gộp vào WP-GLASS làm V1 (backdrop + glass) chờ vòng chỉnh của khúc xạ.
 2. **Mô hình số riêng chưa chốt:** `K_DISP` (QĐ-7, "chưa xem bằng mắt"), đường nối ở góc khi `bevel` lớn hơn bán kính
    (`0019:224`), Fresnel/đèn của `specular` chưa có hằng; ba bộ test riêng (X9, X17, X21 (b)–(d)).
-3. **Đổi hình học vùng thu:** `A` nới `⌈Δmax × scale⌉` (`0019:346`; σ 0 thêm pass `Cap` và target `X` cỡ `A`, B.2), thêm bước 2 của thang H-K, ba lần lấy mẫu khi
+3. **Đổi hình học vùng thu:** `A` nới `⌈Δmax × scale⌉` (`0019:346`; σ 0 thêm pass `Cap` và target `X` cỡ `A`, B.2),
+   thêm bước 2 của thang H-K, ba lần lấy mẫu khi
    `dispersion > 0` (chi phí chưa đặt ngân sách, ADR mục 6).
 4. **Phụ thuộc một chiều:** khúc xạ chỉ đổi chỗ lấy mẫu `N` (QĐ-7 "Ghép"), nên WP-BACKDROP/WP-GLASS không cần gì của nó; ngược
    lại nó cần cả hai. Công khai `Refraction` là một đợt riêng (chủ dự án).
