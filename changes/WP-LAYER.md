@@ -969,7 +969,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 | I-L6a | Đại lượng logic, không phụ thuộc pool: tập lớp có target và cỡ của chúng, `layers`, `passes`, `transient_peak_bytes` (từ `Lifetimes` của kế hoạch) bằng mô hình CPU của cây | 6.4 CPU (b3), 6.4 GPU (iii) |
 | I-L6b | `targets_created` (tạo mới) = Σ theo mô tả `max(0, cần(desc) − rảnh(desc))`, với `rảnh` = ô rảnh của pool đầu khung cùng mô tả **bất kể loại** (`book.rs:524-538` lọc theo `desc`, không theo `kind`: ô viewport rảnh cùng cỡ dùng được cho lớp), khi không bước thang nào thả ô giữa khung (ngân sách rộng). Pool rỗng ⇒ bằng số target logic | `layer_target_reuse_frames` (3.8), 6.4 GPU (iii) |
 | I-L7 | Tổng byte không vượt `ResourceBudget`; khung lập sau lần hạ có byte target lớp ≤ `B_k` | X18, ngẫu nhiên b10 |
-| I-L8 | Retained: P == F == D từng byte với lớp; damage ⊇ biên cũ ∪ mới | X10 vế ảnh (b8) |
+| I-L8 | Retained (3.14, R-D). (a) P == F == D từng byte với lớp, và ảnh retained = ảnh D ở mọi chuyển target ↔ lùi. (b) Lớp **đổi** (R-D D2) hoặc khung bị vô hiệu (D3–D7, D8d: toàn khung): damage ⊇ biên cũ ∪ biên mới của lớp, và ⊇ mọi pixel khác nhau giữa hai ảnh F. (c) Lớp **không đổi** và không lùi/hạ vì ngân sách ở cả hai khung (D1, kể cả D8a–D8c; ở D8c khung vẫn vẽ toàn bộ vì `R` bị bỏ, không vì lớp): lớp góp damage ∅ (không phải biên cũ ∪ mới; bản trước ghi (b) không điều kiện, trái D1, review r5) | (a) X10 vế ảnh, bảng R-D (b8); (b) `changed_layer_damages_old_and_new`, ba test `damage_layer_opacity_*`, D3–D7, D8d; (c) `unchanged_layer_arc_skips_compare`, D8a–D8c (`retained_layer_set_budget_toggle`) |
 | I-L9 | Bất biến đếm 3.13; mọi bộ đếm tất định với cùng đầu vào và đồng hồ giả (K11) | X7, 6.4 |
 | I-L10 | Không vòng OOM: lỗi tiêm kéo dài, đồng hồ giả **tiến qua từng hạn** trong 60 s mô phỏng ⇒ đúng 6 khung `QualityRetry` ở các thời điểm của lịch, không khung nào ngoài hạn, dừng sau lần 6 (thoả trần `≤ N_RETRY_MAX + 1` của X15 (b)) | `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump` (dưới), X15 (b), X18 (2) |
 
@@ -1013,16 +1013,16 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
-| **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
-| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
-| **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, `layer_count` (3.3), nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION`, `layer_count_tracks_push_and_limit` (`push`, viewport gán thẳng, `limit_content`) | Đo `size_of::<Primitive>()` sau (2.3) | M |
+| **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc **và** bộ đếm có sẵn của từng ca (6.3: bản thăm dò ghi `<ca>.stats`; bản vá thăm dò lưu nguyên văn trong mục 10 để b4 commit đúng nó). (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
+| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_counterexample_k50` (ba ca cố định `ε_q = EPS_Q_HIST = 0,4`), `interval_monotone_in_eps` (`ε_q` hiệu chuẩn), `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3: 34 loại pixel và duyệt toàn ảnh), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
+| **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, `layer_count` (3.3), nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION`, `layer_count_tracks_push_and_limit` (`push`, viewport gán thẳng, `limit_content`), `layer_count_saturates_shared_arc` (3.3) | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
 | **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
-| **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8) | I-L4 | M |
+| **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
-| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
+| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
@@ -1040,7 +1040,10 @@ nhãn "chưa nghiệm thu" tới lúc đó.
 
 Mô hình (tính, A.1): target `*Srgb` 8 bit, màu lưu `round(255 · enc(c))` với `c` tuyến tính premultiplied, alpha lưu
 `round(255 · a)`; blend premultiplied trong tuyến tính; GPU được phép làm tròn lệch một mã khi giá trị trước làm tròn nằm
-trong `ε_q` của điểm hoà (`ε_q = 0,4`, giá trị đo của kênh màu ở WP-PATH A.12; alpha chưa đo, b0).
+trong `ε_q` của điểm hoà (`ε_q = 0,4`, giá trị đo của kênh màu ở WP-PATH A.12; alpha chưa đo, b0). `layer_ref` nhận
+`ε_q` làm **tham số** (layerplan-fix5, review r5): hằng `EPS_Q_HIST = 0,4` cho các test hồi quy của mô hình lịch sử (ba
+ca `ideal_deviation_counterexample_*` dưới, chúng chỉ đúng khi `ε_q ≤ 0,41`), và `EPS_Q` hiệu chuẩn (b0; tới lúc đó
+0,4) cho mọi cổng (G-L2, G-L3) và số đo.
 
 - **Mô hình khoảng:** mỗi lần ghi trung gian (target lớp) có tập mã có thể (một hoặc hai mã); khoảng đầu ra `[lo, hi]` là
   min/max trên mọi tổ hợp, đầu ra làm tròn đúng. 20.000 ca màu, alpha, opacity, nền ngẫu nhiên (1–3 hình): bề rộng p50 1,
@@ -1058,7 +1061,8 @@ Cổng:
   - gradient: mã nội dung mỗi kênh màu ∈ `[sample − 3, sample + 3]`, `sample` từ `LinearGradient::sample` (3 là cổng lấy
     mẫu ≤ 3/255 của WP-GRAD); stop đục nên alpha đúng;
   - chữ: tại pixel glyph, trạng thái target của **cả lớp** ∈ `T_d` ± 1 mỗi kênh (`T_d` vẽ thẳng toàn bộ nội dung lớp,
-    thay chuỗi lá của lớp đó tại pixel, 6.4; ±1 vì shader không bất biến tịnh tiến chính xác, 3.6);
+    thay chuỗi lá của lớp đó tại pixel, 6.4; ±1 vì shader không bất biến tịnh tiến chính xác, 3.6); chữ trong lớp
+    **lùi**: oracle chữ khi lùi (`T_f`, 6.4), cùng nguyên tắc thay chuỗi lá;
   - mặt nạ hình: `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`; `ε_M` = sai số lớn nhất của cùng công thức SDF tính `f32` trên CPU so
     `f64`, quét dày dải mép, nhân 2 cho `sqrt`/`length` của WGSL không bắt buộc làm tròn đúng; chốt và ghi ở b5
     **trước** khi chạy test GPU có hình.
@@ -1090,7 +1094,10 @@ Cổng:
 - **Đầu vào mô hình khi lùi (X4 b7, b11).** Lá của lớp lùi vào mô hình với màu premultiplied nhân hệ số `alpha_scale`
   (tích opacity các lớp lùi trên đường, 3.10) và ghi thẳng vào bộ đệm của target gần nhất trên đường (gốc, viewport hay
   lớp có target): lớp lùi không có lần ghi trung gian riêng. Lớp con có target của lớp lùi có lần ghi trung gian như
-  thường và ghép với `o_con · a` (3.10). Tập đầu vào theo loại lá (ở trên) áp cho giá trị trước khi nhân hệ số.
+  thường và ghép với `o_con · a` (3.10). Tập đầu vào theo loại lá (ở trên) áp cho giá trị trước khi nhân hệ số. Ngoại lệ:
+  lá **chữ** của lớp lùi không có `T_d` (lớp không có target), nên dùng oracle chữ khi lùi `T_f` của 6.4 (layerplan-fix5,
+  review r5): tại pixel glyph, tập `T_f(p)` (hoặc `T_f(p) ± 1`) thay chuỗi lá của **target gần nhất** tại `p`. b11 không
+  ép lùi (ngân sách mặc định, 6.4), nên ở V1 chỉ b7 dùng nó (`fallback_text_in_target_parent`, X4).
 - **Lý tưởng `f64` là số đo, không là cổng (layerplan-fix4).** *`f64` lý tưởng* = mọi phép tính trong `f64`, **không**
   lượng tử hoá trung gian: nội dung lớp hợp trong tuyến tính premultiplied `f64`, không làm tròn 8 bit của target lớp;
   nền `B` là mã đã lưu (nền thật là target 8 bit); chỉ đầu ra làm tròn **một** lần, `floor(255 · enc(x) + 0,5)` (alpha
@@ -1101,31 +1108,53 @@ Cổng:
     bằng `fractions.Fraction` (A.10): primitive đen alpha `254,91/255`, `o = 1 − 0,035/255`, nền trắng, `ε_q = 0,4`.
     Alpha trước làm tròn `254,91`, phần lẻ cách 0,5 là `0,41 ≥ ε_q`, nên mô hình chỉ cho mã 255 và RGB của target bằng 0;
     RGB đầu ra trước làm tròn `255 × 12,92 × 0,035/255 = 0,4522` ⇒ `[lo, hi] = [0, 0]`; lý tưởng
-    `255 × 12,92 × (1 − o · a)/255 = 1,6148404` ⇒ 2; alpha 255 ở cả hai. Cơ chế (suy dẫn, không tìm kiếm): lần ghi có giá
+    `255 × 12,92 × (1 − o · a) = 1,6148404` ⇒ 2 (bản trước thừa `/255`; A.10 tính `pre_id = 255 · enc_q(1 − o · a)`,
+    review r5); alpha 255 ở cả hai. Cơ chế (suy dẫn, không tìm kiếm): lần ghi có giá
     trị ngoài vùng hoà chỉ có một mã, sai số của nó tới `0,5 − ε_q = 0,1` mã đi tiếp sang đầu ra; ở kênh màu, sai số alpha
     của target nhân với độ dốc sRGB tại đầu ra, tới 12,92 ở nhánh tuyến tính (giá trị tuyến tính ≤ 0,0031308), nên
     `0,1` mã alpha thành tới `1,292` mã màu trước làm tròn ngay ở `k = 1`, và hai phép làm tròn cho lệch 2 mã. Không có
     miền `k ≥ 1` nào mà ±1 đúng cho kênh màu; thu hẹp thêm chỉ chờ phản ví dụ kế. Lệch này là hành vi **đúng** của target
     8 bit (GPU cũng lưu mã 255), không phải lỗi của oracle.
   - **G-L3 (cổng CPU, b1, chỉ pixel golden):** mọi pixel cảnh golden ngoài dải mặt nạ có bề rộng 0 và lý tưởng = `lo =
-    hi` (bằng đúng). Đây là phép kiểm trên **đúng** các pixel đó (hữu hạn, liệt kê hết), không phải cận chung: ba nền của
-    `layer_opacity_*` (A.5), ba loại pixel của `layer_nested_1x` và bốn tổ hợp opacity × nền của `layer_shape_*` (A.10).
-    Test b1 `design_scenes_interval_equals_ideal`.
+    hi` (bằng đúng). Đây là phép kiểm trên **đúng** các pixel đó (hữu hạn), không phải cận chung. Mép mọi hình ở bội
+    2 dp nên ở 1x, 1,5x, 2x mỗi pixel ngoài dải mặt nạ thuộc đúng một **loại** (cùng chồng lá, cùng nền); bản trước chỉ
+    kiểm vùng chồng của golden opacity và ba loại của ô trái golden lồng (review r5). Danh sách đủ, 34 loại, A.10 (3):
+    `layer_opacity_*` 3 nền × {ngoài `V`, trong `V` không rect, chỉ đỏ, chỉ xanh, chồng} = 15; `layer_nested_1x` ô trái
+    {ngoài `V`, trong `V` không nội dung, chỉ đỏ, chỉ xanh, xanh trên đỏ} = 5 và ô phải (làm phẳng, `o = 1`) {nền, chỉ đỏ,
+    chỉ xanh, xanh trên đỏ} = 4; `layer_shape_*` {nền trắng, nền đen} và 2 lớp × 2 nền × `M ∈ {0, 1}` (góc hộp hình
+    ngoài hình bo có `M = 0`) = 10. Mọi loại `assert` lý tưởng = `lo = hi`. Test b1 `design_scenes_interval_equals_ideal`
+    `assert` cùng 34 loại, rồi **duyệt toàn bộ** ảnh golden CPU: mỗi pixel ngoài dải mặt nạ phải phân loại được (theo hình
+    học của cảnh) vào đúng một loại và bằng giá trị của loại đó; pixel không phân loại được ⇒ đỏ.
   - **ĐO-L3 (số đo, không cổng):** b1 `ideal_deviation_report` in khoảng cách lớn nhất từ lý tưởng tới `[lo, hi]` và phân
     bố, theo `k` và riêng kênh màu/alpha, trên bộ ca của A.1, lồng hai tầng và bộ đối nghịch của A.10; b11 in
     `|GPU − lý tưởng|` lớn nhất theo loại lá. Không ngưỡng pass/fail. Số hiện có (tính): A.5 131/20.000 ca và 58/5.000 ca
-    lồng lệch 1 mã; A.10 đối nghịch lệch màu lớn nhất 2 mã ở `k = 1` và `k = 2` (kết quả tìm kiếm, không phải cận).
-  - **Test hồi quy b1:** `ideal_deviation_counterexample_k1` (ca r4: khẳng định RGB `[lo, hi] = [0, 0]`, alpha `[255,
-    255]`, lý tưởng RGB 2, alpha 255: khoảng **không** chứa 2, và đó là hành vi đúng) và `ideal_deviation_counterexample_k20`
-    (ca r3, kênh alpha: khoảng `[0, 0]`, lý tưởng 2). Mô hình đổi làm một trong hai ca vào khoảng ⇒ test đỏ: mô hình đã
-    thôi mô tả làm tròn 8 bit của target, phải xem lại trước khi dùng cho G-L2.
+    lồng lệch 1 mã; A.10 đối nghịch lệch màu lớn nhất 2 mã ở `k = 1` và `k = 2` (kết quả tìm kiếm, không phải cận); ca
+    dựng `k = 50` lệch 4 mã ở alpha (A.10 (1b), suy dẫn chính xác bằng `Fraction`, không phải tìm kiếm).
+  - **Test hồi quy b1** (mô hình lịch sử, `ε_q = EPS_Q_HIST = 0,4` cố định trong test, không đọc `EPS_Q`):
+    `ideal_deviation_counterexample_k1` (ca r4: khẳng định RGB `[lo, hi] = [0, 0]`, alpha `[255, 255]`, lý tưởng RGB 2,
+    alpha 255: khoảng **không** chứa 2, và đó là hành vi đúng), `ideal_deviation_counterexample_k20` (ca r3, kênh alpha:
+    khoảng `[0, 0]`, lý tưởng 2) và `ideal_deviation_counterexample_k50` (review r5: 50 lá đen alpha `0,09/255`,
+    `o = 0,99`, nền trong suốt; mỗi lần ghi alpha `0,09` chỉ cho mã 0 nên alpha lưu 0, khoảng `[0, 0]`; lý tưởng
+    `255 × 0,99 × (1 − (1 − 0,09/255)^50) = 4,4167` ⇒ 4, lệch 4 > 3; A.10 (1b) **suy ra từ mô hình** bằng `Fraction`,
+    chưa phải số đo GPU). Mô hình đổi làm một trong ba ca vào khoảng ⇒ test đỏ: mô hình đã thôi mô tả làm tròn 8 bit của
+    target, phải xem lại trước khi dùng cho G-L2.
+  - **Test tham số hiệu chuẩn b1** `interval_monotone_in_eps`: với `ε₂ ≥ ε₁`, khoảng ở `ε₂` chứa khoảng ở `ε₁` (bộ ca A.1
+    và ba ca hồi quy); in khoảng và lý tưởng của ba ca ở `EPS_Q` (ĐO-L3). Ba ca hồi quy **phụ thuộc** `ε_q`: ở `ε_q = 0,42`
+    phần lẻ 0,91 và 0,09 vào vùng hoà, khoảng thành `[0, 13]` (k1, RGB), `[0, 20]` (k20, alpha), `[0, 29]` (k50, alpha) và
+    chứa lý tưởng (tính, A.10 (1c)); vì vậy chúng không chạy với `EPS_Q`.
 - **Hệ quả cho tiêu chí ≤ 3/255 (`ENGINE-FX-PLAN.md:140`, X5).** So với lý tưởng chỉ còn ở pixel mà lý tưởng bằng khoảng
   đã được kiểm: pixel golden ngoài dải mặt nạ (G-L3: tham chiếu = lý tưởng = `lo = hi`; G-L1 `|GPU − ref| ≤ 3`; G-L2 cho
   ≤ 1). Lớp làm phẳng và lùi (không lần ghi trung gian của chính lớp) dùng oracle từng byte so ảnh vẽ thẳng (I-L2, 3.10),
   không cần lý tưởng. Mọi pixel khác có ít nhất một lần ghi vào target lớp (ngẫu nhiên b11, gradient, chữ, dải mặt nạ,
   `layer_fractional_coords`, `layer_over_path_edge_four_samples`, test dựng lại, lớp con trong X4 b7): tiêu chí là
-  `GPU ∈ [lo − 1, hi + 1]` (G-L2); độ lệch so với lý tưởng chỉ báo (ĐO-L3). PM xác nhận cách đọc X5 này ở Q-L11.
-- `ε_q` alpha đo ở b0 lớn hơn 0,4 ⇒ chạy lại A.1 với số đo và ghi lại trước b4.
+  `GPU ∈ [lo − 1, hi + 1]` (G-L2); độ lệch so với lý tưởng chỉ báo (ĐO-L3). Bằng chứng tách theo ngưỡng (C-L10): so
+  với **một** tham chiếu ±1 bị bác (bề rộng ≥ 3 ở ≥ 1 % ca; lý tưởng lệch 2 mã ở `k = 1`); ±3 so với **lý tưởng** bị bác
+  bằng ca `k = 50` (lệch 4, suy ra từ mô hình, chưa đo GPU); ±3 so với điểm giữa khoảng 8 bit **không** bị bác bởi bằng
+  chứng hiện có (bề rộng lớn nhất 5 ≤ 6) và cũng chưa có cận. Vì vậy cách đọc X5 ở đây là **đề xuất** đổi tiêu chí, chờ
+  chủ dự án/PM duyệt ở Q-L11, không phải kết luận "≤ 3/255 bất khả thi".
+- **`ε_q` hiệu chuẩn (b0) khác 0,4** ⇒ trước b1: đặt `EPS_Q`, chạy lại A.1, A.4, A.5, A.9 và A.10 (2), (3) với số đo, cập
+  nhật số trong 6.1, 6.2, C-L10; G-L3 trượt ở số đo thì đổi cảnh golden (như đổi opacity của `layer_nested_1x`, 6.2) trước
+  b1. A.6 và A.10 (1), (1b) là mô hình lịch sử: giữ `EPS = 0,4`, thêm một dòng như (1c) với số đo.
 
 ### 6.2 Golden mới (PM duyệt từng ảnh; không chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt)
 
@@ -1149,7 +1178,15 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
 ### 6.3 A/B từng byte
 
 - **I-L1:** `rt1_ab --ignored` trên nhánh và trên `main` (b0 (3)): 82/82 sha256 bằng nhau, và mọi bộ đếm có sẵn bằng nhau.
-  Chạy ở b4, b7, b10 (các bước chạm đường vẽ chung).
+  Chạy ở b4, b7, b10 (các bước chạm đường vẽ chung). **Baseline bộ đếm (layerplan-fix5, review r5).** `rt1_ab` hôm nay
+  chỉ ghi ảnh hoặc lỗi (`tests/offscreen/rt1_ab.rs:48-64`); `FrameStats` đưa vào sink bị bỏ (`:318`, `:497`), nên 82
+  sha256 không đủ cho vế bộ đếm. b0 chạy trên `main` một bản thăm dò (không commit) của `rt1_ab.rs` ghi thêm
+  `<ca>.stats` cho mỗi ca: mỗi dòng `tên=giá trị` theo **danh sách tên cố định** gồm mọi trường của `FrameStats`
+  (`profile.rs`) **trừ** trường thời gian không tất định (`frame_ns`, `encode_ns`, `upload_ns`, `acquire_ns`, `present_ns`,
+  `present_interval_ns`, `gpu`, `gpu_samples_dropped`), cộng `ResourceStats::diagnostics` sau ca. Lưu 82 tệp `.stats` và
+  sha256 của chúng cùng 82 sha256 ảnh; bản vá thăm dò lưu nguyên văn trong mục 10. b4 commit đúng bản vá đó (chỉ test),
+  nên nhánh sinh cùng định dạng; trường **mới** của WP (`layers`, …) không nằm trong danh sách cố định mà được khẳng
+  định riêng bằng 0/`None`/`false` (I-L1 vế sau). Trường bị loại được liệt kê trong mô tả PR b4.
 - **I-L2:** cặp cảnh mới (lớp `o = 1` không hình; lớp có hình rect bán kính 0 trùng lưới; lớp lồng toàn làm phẳng) so với
   cùng nội dung đặt thẳng: ảnh bằng nhau từng byte, `targets_created` và `passes` bằng nhau.
 
@@ -1175,13 +1212,26 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
     mô hình khoảng như trên.
   - **Chữ:** oracle vi sai. Mỗi ca có chữ thêm một `render` **toàn bộ** nội dung của lớp (mọi lá, đúng thứ tự), đặt
     thẳng, không lớp, trên nền trong suốt, cùng scale, trong cùng clip tổ tiên: ảnh đó là `T_d`. Áp ở pixel `p` nằm trong
-    hộp glyph nới 1 px của một lá chữ của lớp **và** trong target cuối của lớp (`V` hoặc `V'`, đọc qua móc bản ghi lớp;
-    với `V = ∅` chỉ có `V'`, review r4). Tại `p`, `T_d(p) ± 1` mỗi kênh là tập của **toàn bộ trạng thái target** của lớp
+    hộp glyph nới 1 px của một lá chữ của lớp **và** trong target cuối `T_L` của lớp (3.7: `V` ở L7, `V'` ở L9; đọc qua
+    móc bản ghi lớp; với `V = ∅` chỉ có `V'`, review r4). Tại `p`, `T_d(p) ± 1` mỗi kênh là tập của **toàn bộ trạng thái target** của lớp
     (đã gồm mọi lá chồng ở `p`: rect, gradient, path, chữ): mô hình **thay** chuỗi lá của lớp đó tại `p` bằng tập này,
     không lan thêm tập của từng lá của chính lớp đó (lan thêm thì gradient hay rect dưới chữ bị tính hai lần; review r4).
     Từ tập đó mô hình đi tiếp như mọi lớp: ghép `o`, `M`, lên nền, và lên các tầng lớp cha nếu có. ±1 vì shader không bất
     biến tịnh tiến chính xác (3.6); không coi `T_d` bằng target từng byte. Pixel khác của lớp dùng tập theo loại lá như
     (i). Bộ sinh chỉ đặt chữ ở lớp **lá** (nội dung không có lớp con), để `T_d` vẽ thẳng không đi qua mã lớp.
+  - **Chữ trong lớp lùi (layerplan-fix5, review r5).** Lớp lùi `F` (D-L L5, L8, L10) không có target nên không có `T_d`;
+    lá của nó ghi thẳng vào **target gần nhất** `T*` trên đường (gốc, viewport hoặc lớp có target), nhân `a` = tích
+    opacity các lớp lùi trên đường (3.10). Tiền điều kiện (cảnh test đặt, bộ sinh nếu sau này ép lùi phải giữ): `a` là
+    lũy thừa của 2 (tự nhân alpha bằng đúng `alpha_scale`, 3.10), và nội dung của `T*` không có lớp nào có target hay
+    viewport (mọi lớp khác trong `T*` cũng lùi hoặc làm phẳng), để ảnh tham chiếu không đi qua mã lớp. `T_f` = render
+    thẳng **toàn bộ** nội dung của `T*` (mọi lá, đúng thứ tự, trước, trong và sau `F`), mỗi lớp lùi thay bằng nội dung của
+    nó với alpha của mọi màu tự nhân hệ số của nó, cùng scale và clip, trên trạng thái đầu của `T*` (trong suốt với target
+    lớp hay viewport; màu nền khung với gốc). Tại pixel `p` trong hộp glyph nới 1 px của một lá chữ của `F` và trong
+    target của `T*`: (α) `T*` là gốc ⇒ ảnh tại `p` ∈ `{T_f(p)}` (cùng toạ độ, không tịnh tiến: oracle từng byte như 3.10);
+    (β) `T*` là target lớp ⇒ trạng thái target của `T*` tại `p` ∈ `T_f(p) ± 1` mỗi kênh (tịnh tiến gốc `g`, 3.6). Tập đó
+    **thay** chuỗi lá của `T*` tại `p` (gradient, rect dưới chữ, lá sau chữ, kể cả trạng thái đầu): không lan thêm tập
+    của từng lá đó, vì `T_f` đã chứa chúng (tránh tính hai lần, như `T_d`). Từ tập đó mô hình đi tiếp: ghép `o` của `T*`,
+    `M`, lên nền và các tầng cha.
 - **Test cố định (b4)**, để PL-5 và đột biến gốc của chữ có test xác định, không phụ thuộc bộ sinh ngẫu nhiên:
   - `layer_gradient_origin`: canvas 96 × 64 dp nền trắng, scale 1 và 1,5. Lớp `o = 0,5`, không hình, chứa rect
     [32, 16]–[96, 64] dp tô gradient tuyến tính từ (32, 0) dp đen `(0, 0, 0)` tới (96, 0) dp trắng `(255, 255, 255)`. Gốc
@@ -1205,11 +1255,24 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
     (thay chuỗi lá, `T_d` đã chứa gradient dưới chữ), pixel khác theo tập gradient `sample ± 3`; G-L2. Đột biến opacity
     từng hình (PL-3) cho ở lõi glyph `0,5 · đen over (0,5 · gradient over trắng)` thay `0,5 · đen + 0,5 · trắng`, lệch
     hàng chục mã ⇒ đỏ.
+- **Test cố định cho chữ trong lớp lùi (b7, X4)** `fallback_text_in_target_parent` (layerplan-fix5, review r5): cùng
+  canvas, scale 1, `Clip` như `layer_text_over_gradient`. Lớp cha P `o = 0,5` không hình chứa rect gradient
+  [32, 0]–[96, 32] dp (như trên) rồi lớp con F `o = 0,5` không hình chứa chữ "Ag" đen tại (40, 8) dp. Móc
+  `DENY_LAYER_TARGETS` từ chối F ở (i), chọn theo con trỏ nội dung (3.12) ⇒ F lùi (L5), P có target (L7). Khẳng định
+  trước ảnh (bản ghi lớp): dòng D-L của F là L5, của P là L7, `g` của P = (32, 0) dp, `layer_rebuilds == 0`,
+  `effects_skipped == 1`, `layers == 1`. Oracle: `T_f` = nội dung của P vẽ thẳng (gradient, rồi chữ alpha tự nhân 0,5),
+  nền trong suốt, cùng `Clip`; pixel glyph của F theo (β) của 6.4 (`T_f ± 1` thay chuỗi gradient + chữ), pixel khác theo
+  tập gradient `sample ± 3`; ghép `o = 0,5` lên trắng; G-L2. PL-18 (lùi không nhân `alpha_scale` vào chữ) cho lõi glyph
+  của target P là đen đục thay `0,5 · đen over gradient`: sau ghép, `0,5 · đen + 0,5 · trắng` thay
+  `0,5 · (0,5 · đen over gradient) + 0,5 · trắng`: lõi glyph (độ phủ 1) ra `[188, 188, 188]` thay `[196–212, 189,
+  189–200]`, lệch 8–24 mã ở kênh đỏ với `t` của gradient trong [0,125; 0,5] (tính, nội suy sRGB hoặc tuyến tính đều vậy),
+  vượt xa `T_f ± 1` ⇒ đỏ. PL-26 (target con kế thừa `alpha_scale`)
+  không áp: F không có target.
 - **Mô hình `B_eff` (b10, X18 (8)):** chuỗi ngẫu nhiên OOM/sạch/validation/mất device/`set_budget`/damage/thời gian
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 55)
+### 6.5 Kit đột biến (≥ 15; dự kiến 58)
 
 Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
 lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
@@ -1222,7 +1285,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-3 | Opacity áp từng hình thay vì nhóm (vẽ thẳng có `alpha_scale` khi cấp được target) | X5 vùng chồng, `layer_text_over_gradient` (lõi glyph) |
 | PL-4 | Bỏ trừ gốc `g` ở instance rect | X5, I-L5 |
 | PL-5 | Bỏ trừ gốc ở bản ghi gradient | `layer_gradient_origin` (b4); 6.4 GPU ca gradient |
-| PL-6 | Instance trừ `g + (1, 0)` thay `g` (gốc lệch 1 pixel; target và `V` giữ nguyên). Bản trước ghi "làm tròn xuống thay ra ngoài": ở góc trên-trái làm tròn ra ngoài chính là `floor`, đột biến không đổi gì | `layer_texel_edges_exact` (mép lệch 1 px), `layer_fractional_coords` |
+| PL-6 | Instance trừ `g + (1, 0)` thay `g` (gốc lệch 1 pixel; target và `V` giữ nguyên; lá dời sang **trái** 1 px trong target). Bản trước ghi "làm tròn xuống thay ra ngoài": ở góc trên-trái làm tròn ra ngoài chính là `floor`, đột biến không đổi gì | `layer_texel_edges_exact` (cột trái của rect bị cắt, cột biên phải của target trong suốt), `layer_fractional_coords` |
 | PL-7 | Làm phẳng khi `o < 1` | X5, `layers_flattened` của X7 |
 | PL-8 | Không làm phẳng khi đủ điều kiện | I-L2 (`targets_created`) |
 | PL-9 | Cull `o == 0` bị bỏ (vẫn tạo target) | I-L3 (`targets_created`) |
@@ -1234,7 +1297,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-15 | Ghép có hình không nhân `o` | golden `layer_shape_*` lớp phải (`o = 0,75`) |
 | PL-16 | `nesting` không đếm `Layer` | X2 |
 | PL-17 | `layer_depth` đặt lại ở `Viewport` | X2 ca `Layer → Viewport → Layer` |
-| PL-18 | Lùi không nhân `alpha_scale` vào chữ | X4 hàng `Layer` (cảnh có chữ) |
+| PL-18 | Lùi không nhân `alpha_scale` vào chữ | `fallback_b4_budget_denied_matches_scaled_direct` (dòng chữ, oracle từng byte: lõi glyph đen đục thay đen alpha 0,5), `fallback_text_in_target_parent` (b7, X4, oracle chữ khi lùi 6.4: lõi glyph lệch 8–24 mã) |
 | PL-19 | Lùi không đếm `effects_skipped` | `fallback_counts_one_skip_per_layer` |
 | PL-20 | Lùi cộng `over_budget` (offscreen trả `Err`) | `fallback_offscreen_is_ok` |
 | PL-21 | `B_eff` hạ theo `B_eff` thay `min(B_eff, U_k)` | X18 (2) |
@@ -1267,11 +1330,14 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-48 | Bỏ kiểm `I = ∅` trước `I ⊆ V` (D-L L6, văn xuôi r2) | `layer_text_estimate_inside_clip_ink_outside_culled` (`targets_created == 1`) |
 | PL-49 | Làm phẳng xét sau giai đoạn mực (D-L L4, thứ tự văn xuôi r2) | `layer_text_estimate_outside_clip_flattened` (`layers == 1`) |
 | PL-50 | `V = (E_p ∪ E_t) ∩ SKD` thay hộp bao của `V_p ∪ V_t` (3.4) | `layer_bounds_union_of_clipped_parts` (3.584 B thay 256 B) |
-| PL-51 | Danh tính lớp không cộng `layer_count` khi bỏ qua nội dung (3.12) | `retry_identity_stable_across_modes` (khung 5 `{1}` thay `{2}`) |
+| PL-51 | Danh tính lớp không cộng `layer_count` khi bỏ qua nội dung (3.12) | `retry_identity_stable_across_modes` (móc chọn B theo con trỏ nội dung; khung 5 bản ghi B danh tính 1 và `R' == {1}` thay `{2}`) |
 | PL-52 | Mực của lá cắt theo hộp dựng `W` (3.6) | `layer_rebuild_once_on_overflow` (`layer_rebuilds == 0`, mép phải mất) |
 | PL-53 | Dựng lại ghi instance ghép của lớp con với gốc `g` cũ thay `g'` (3.6 (iv)) | `layer_rebuild_keeps_child_target` ca (b) (con lệch 8 px) |
 | PL-54 | `kiểm` dừng sau bước 1, không bỏ `R` (3.8; `pre_ok` của fix3) | `layer_budget_fits_only_after_dropping_retained` (`layers == 0`) |
 | PL-55 | Hạn đánh thức bỏ vế `last + T_MIN` (3.12) | `retry_schedule_wake_only_after_p3`, `retry_headless_wake_after_p3` (không khung 60.500) |
+| PL-56 | `K` của lớp làm tròn biên clip ra ngoài (`floor`/`ceil` từng cạnh) thay quy tắc scissor `PixelRect::from_clip` (3.6) | `layer_fractional_coords` ca (d) (`g.y` = 10 thay 11, hàng 51 không vẽ) |
+| PL-57 | Bộ đếm danh tính cộng `wrapping_add` thay `saturating_add` (3.12) | `retry_identity_overflow_saturates` ca (b) (`{286.331.152}` thay `{u32::MAX}`) |
+| PL-58 | Quad ghép theo `V` thay target cuối `T_L` (3.7) | `layer_text_estimate_outside_clip_not_culled` (quad rỗng, glyph mất), `layer_rebuild_once_on_overflow` (8 cột phải không ghép) |
 
 Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
 
@@ -1358,7 +1424,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 | Q-L8 | Ngân sách N-2 (+20 % CPU) chưa có cơ sở | Chốt sau b4, trước b13 |
 | Q-L9 | Merge từ b4 với nhãn "chưa nghiệm thu" trước khi có ĐO-OOM? | Có: mã có ích ngay; nghiệm thu khi đủ 6.7 |
 | Q-L10 | Ước lượng 2,5 V (C-L17) | PM xem lại sau b0 |
-| Q-L11 | X5 "khớp tham chiếu CPU ≤ 3/255": so với lý tưởng `f64` chỉ trên pixel golden bề rộng 0 (tham chiếu = lý tưởng = khoảng, G-L3); nơi khác cổng là khoảng 8 bit `[lo − 1, hi + 1]` (G-L2), độ lệch so với lý tưởng chỉ báo (ĐO-L3, 6.1) | Đồng ý: target 8 bit không cho cận chung (phản ví dụ r4: lệch 2 mã với một lần ghi, A.10) |
+| Q-L11 | **Đề xuất đổi tiêu chí** (không phải kết luận bất khả thi; review r5). X5 "khớp tham chiếu CPU ≤ 3/255": đề xuất đọc là so với lý tưởng `f64` chỉ trên pixel golden bề rộng 0 (tham chiếu = lý tưởng = khoảng, G-L3); nơi khác cổng là khoảng 8 bit `[lo − 1, hi + 1]` (G-L2), độ lệch so với lý tưởng chỉ báo (ĐO-L3, 6.1). Bằng chứng theo ngưỡng (C-L10): ±1 với một tham chiếu bị bác; ±3 với tham chiếu = lý tưởng bị bác bởi ca `k = 50` (lệch 4, suy ra từ mô hình, chưa đo GPU); ±3 với tham chiếu = điểm giữa khoảng 8 bit chưa bị bác và chưa có cận | Đồng ý đổi: G-L2 bám đúng hành vi lượng tử hoá của target 8 bit và chặt hơn ±3 ở pixel bề rộng nhỏ; nếu chủ dự án muốn giữ chữ "≤ 3/255" theo nghĩa đen thì phương án thay là tham chiếu = điểm giữa khoảng, cần thêm một cận (chưa có) |
 
 ### 8.3 Chưa kiểm
 
@@ -1384,10 +1450,20 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - `drop_mark` hiện có đủ để vô hiệu bản ghi retained ở cả hai chiều target ↔ lùi (R-D; suy ra từ `damage.rs:757-770`).
 - Oracle vi sai của chữ (6.4): **tiêu chí** pass/fail là G-L2 với tập đầu vào `T_d ± 1` mỗi kênh (3.6, 6.1, 6.4), không
   phải "target lớp bằng từng byte vùng `V` của `T_d`" (câu cũ ở đây, trái 3.6 và 6.4). **Phép đo** tách riêng, không là
-  tiêu chí: b4 báo độ lệch lớn nhất và tỉ lệ pixel lệch giữa target lớp (đọc qua móc test) và vùng target cuối (`V` hoặc
-  `V'`) của `T_d`. Lệch
+  tiêu chí: b4 báo độ lệch lớn nhất và tỉ lệ pixel lệch giữa target lớp (đọc qua móc test) và vùng target cuối `T_L`
+  (3.7) của `T_d`. Lệch
   > 1 mã ở pixel nào đó nghĩa là `± 1` chưa đủ: ghi số, xem lại tập đầu vào trước khi tiếp tục b4.
 - `damage_px` của segment bằng 0 ở ca opacity `0 → 0` nội dung đổi (3.14): suy ra từ `damage.rs:15-20`, kiểm ở b8.
+- Oracle chữ của lớp lùi `T_f` (6.4, layerplan-fix5): điều kiện "a là lũy thừa của 2" và "trong `T*` không có target
+  khác" suy ra từ A.3 và 3.10, chưa chạy; số 8–24 mã của PL-18 ở `fallback_text_in_target_parent` là tính tay theo công
+  thức ghép, chưa có mô hình trong phụ lục. Kiểm ở b7.
+- R-D D8 (3.14, layerplan-fix5): `u_i`, `u_iii` và `scene_bytes` của bốn ca D8a–D8d đọc từ admit_log lúc chạy, không có
+  số trước; đường khi `R` được cấp lại ở khung sau D8c (frame 5) và ảnh hưởng của `budget_key` lên khoá bản ghi retained
+  chưa đọc hết mã. Kiểm ở b8.
+- Bộ đếm có sẵn trong b0 (6.3): danh sách trường tất định lấy từ `profile.rs` hiện tại; trường mới thêm sau `adea5f5` phải
+  xếp loại lại trước b4.
+- `LayerOrdinal::OVERFLOW` (3.12): ca `m = 16` dựng list có hơn 4,5 tỉ lớp ảo qua `Arc` dùng chung; giả định "lớp
+  `o = 0` cộng `layer_count` mà không duyệt nội dung" (L1) suy ra từ 3.4 và 3.12, chưa có mã. Kiểm ở b9.
 
 ## 9. WP-BLUR cần gì từ WP-LAYER; tương tác E-D3b/E-D4
 
