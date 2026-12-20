@@ -337,6 +337,25 @@ Q-P1. Không bước nào quá M trừ pb3 (sẽ tách khi lập kế hoạch ri
 - Ba phần không chạm cùng hàm ngoài: `gpu/targets.rs` (A: `claim`; B: sổ bóng) và `gpu/context.rs` (B: byte; C: hạn). Merge A
   trước B ở hai tệp đó, mỗi PR rebase lên PR trước.
 
+### 5.1 Điều kiện bắt đầu từng bước
+
+| Bước | Chờ mã | Chờ quyết định (8.2) |
+|---|---|---|
+| pa0 | WP-LAYER b8 merge | ngân sách mục 7 đã commit (tệp này) |
+| pa1 | WP-LAYER b3 (`TargetKind::Layer` đã có) | — |
+| pa2a | pa1, WP-LAYER b7 | — |
+| pa2b | pa2a | Q-P12 (giá trị bộ đếm công khai giảm) |
+| pa3a, pa3b | pa2b | Q-P1, Q-P2 |
+| pb0 | — | — |
+| pb1 | pb0, #128 merge | — |
+| pb2 | pb1 | Q-P5 (không quyết thì làm nhánh "không") |
+| pb3 | pb2 | Q-P4, kế hoạch chi tiết riêng |
+| pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 |
+| pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì | — |
+| pc3 | pc2 | Q-P7 |
+
+Q-P3 không chặn bước mã nào (pa2b dùng số vật lý `pub(crate)`); Q-P9 chỉ đổi thứ tự với WP-BLUR.
+
 ## 6. Kiểm chứng
 
 ### 6.1 Mô hình tham chiếu (CPU, độc lập với mã sản phẩm)
@@ -392,6 +411,14 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 ### 6.6 Adapter
 
 Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX (#116), không nghiệm thu trên home1.
+
+### 6.7 Điều kiện đóng issue
+
+| Issue | Đòi hỏi của issue | Đóng khi |
+|---|---|---|
+| #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b (và pa3b nếu Q-P1 = có) merge; N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; pa4 xanh; PP-1..PP-8 bị bắt. Q-P1 = không thì S20 giữ 21.600.000 B: đóng chỉ khi chủ dự án chấp nhận điều đó trong câu trả lời Q-P1 |
+| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82; N-L2; PP-9..PP-12 bị bắt. pb3 theo Q-P4: giữ #179 mở hoặc issue mới (8.4) |
+| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc2 (và pc3 nếu Q-P7 = có) merge; bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi; N-R1, N-R2 qua `ManualClock`; PP-13..PP-20 bị bắt |
 
 ## 7. Ngân sách đo (ĐĂNG KÝ TRƯỚC khi đo; quy tắc đo của WP-LAYER 7.3, ABBA 24 vòng, ba kết luận)
 
