@@ -364,16 +364,28 @@ Thứ tự đúng `0019:246`: hạ độ phân giải (bước 1) trước; rồ
 cả lớp cuối cùng (bước 4). Hai cài đặt (thủ tục và liệt kê) so khớp ở `bk3` (`backdrop_ladder_matches_enumeration`,
 mô hình độc lập 6.2 (d)). `B̂` không giảm theo `k` (3.5): nếu bước 1 ở `k = 3` không vừa thì thường chỉ bước 3 vừa.
 
-**Bảng phương án lùi** (ảnh, khi nào, đếm; mọi ca khung `Ok`, offscreen `Ok`, không cộng `over_budget`, `0019:268`):
+**Bảng phương án lùi** (ảnh, khi nào, đếm). Mọi ca của bảng là lùi do **ngân sách, cỡ hay giới hạn tất định** (device còn
+sống): khung `Ok`, offscreen `Ok`, không cộng `over_budget` (`0019:268`). Mất device **không** thuộc bảng (đoạn ngay sau bảng).
 
 | # | Ca | Ảnh | Đếm | Test |
 |---|---|---|---|---|
-| F1 | Gốc cấp cao nhất không có `R` (đường D: `NoBudget`, `Resizing`, mất device; cửa sổ trước WP-SCENE) | `fs_backdrop_solid` trong hình; nội dung lớp như thường | `effects_skipped += 1` | `backdrop_root_no_r_falls_back` (ép `R` từ chối) |
+| F1 | Gốc cấp cao nhất không có `R` vì ngân sách hay cỡ (đường D `NoBudget`, `Resizing`; cửa sổ trước WP-SCENE luôn D) | `fs_backdrop_solid` trong hình; nội dung lớp như thường | `effects_skipped += 1` | `backdrop_root_no_r_falls_back` (ép `R` từ chối) |
 | F2 | Hạng `> MAX_BACKDROPS` (3.3) | như F1 | `+1`; `backdrop_rank_skipped += 1` | X7 9 backdrop: `backdrops == 8`, `effects_skipped == 1` |
 | F3 | Thang H-K bước 3 | như F1; bộ lọc nội dung theo H-B | `+1 + (n − m)`; `effects_degraded` theo bậc của `E*` | `backdrop_ladder_fixed_budgets` (3.8 ca cố định) |
 | F4 | Lùi cả lớp (H-K bước 4; WP-LAYER L5, L8, L10) | hình đặc `F` vẽ thẳng vào cha bằng `fs_backdrop_solid` với `C' = 0`, alpha `o` (`alpha_scale` của tổ tiên lùi nhân vào, WP-LAYER 3.10), **trước** nội dung lớp phát thẳng vào cha | `+1 + số hiệu ứng` | `backdrop_layer_fallback_counts` |
 | F5 | Gốc lớp `Q` của backdrop lồng bị lùi (không target) | như F1 cho backdrop lồng (không còn gốc để đọc, `0019:189`) | `+1` cho backdrop lồng (cộng phần của `Q`) | X6 ca "lớp gốc lùi" |
 | F6 | `fallback` gán thẳng alpha 0,3 / NaN | bằng ảnh alpha 1 từng byte (`max_channel_diff == Some(0)`) | như ca gốc | X4 ca gán thẳng |
+
+**Mất device không phải phương án lùi** (ADR 0019 QĐ-9 bảng 2 hàng (f), `0019:282`; ADR 0015 QĐ-5). Khi device mất, `R`
+không còn vì target pool, cache lớp và `R` thành `Dead`, không vì ngân sách; bộ chọn đi D `Disabled`
+(`profile.rs:176-180`), không phải `NoBudget`. Hợp đồng giữ nguyên như hôm nay: offscreen `Err(Error::Device)`; cửa sổ
+theo `GpuHealth` (khung có thể vẫn báo `Success` nếu callback chưa chạy, khung sau báo lỗi); web `PlatformEvent::GpuLost`;
+dựng lại từ `DisplayList` sau khi tạo device mới. WP này **không** hứa `Ok`, không hứa ảnh lùi F1, không cộng
+`effects_skipped` cho khung có device đã mất. Hiện trạng: vẽ một khung hợp lệ sau khi device bị huỷ thật còn panic trong
+wgpu (`create_buffer_init`, issue #128; test hiện có ở `changes/E-D3.md` khoá đúng hành vi đó) và job `fix128` của PM đang
+xử lý. Hệ quả cho kế hoạch: (1) không test nào của `bk*` gọi đường mất device để kiểm F1; (2) khi `fix128` đã merge, `bk11`
+thêm `offscreen_backdrop_device_lost_err` (device huỷ thật, list có lớp backdrop ⇒ `Err(Error::Device)`, `R` `Dead`, không
+ảnh); chưa merge thì `bk11` ghi nợ trong mô tả PR, không tự sửa #128.
 
 - Ảnh tham chiếu của F1–F5: CPU `backdrop_ref` (6.2) với `N := F`, và A/B trên GPU: cùng cảnh dựng lại với hình đặc `F`
   vẽ bằng `fs_backdrop_solid` qua móc `FORCE_BACKDROP_SOLID` (`#[cfg(test)]`): so **từng byte**.
@@ -439,7 +451,8 @@ mô hình độc lập 6.2 (d)). `B̂` không giảm theo `k` (3.5): nếu bư�
 
 ### 3.12 Offscreen, headless, web (ADR 0018)
 
-- Offscreen/headless: hạ/lùi ⇒ `Ok`; OOM thật ⇒ `Err(Error::Budget)` (X15 (c)); `R` theo 3.9.
+- Offscreen/headless: hạ/lùi vì ngân sách ⇒ `Ok`; OOM thật ⇒ `Err(Error::Budget)` (X15 (c)); mất device ⇒
+  `Err(Error::Device)` như hôm nay (3.8, đoạn "Mất device", #128); `R` theo 3.9.
 - **Web:** mọi bước là lệnh GPU trong cùng encoder, **không đọc về CPU**, không chờ đồng bộ (ADR 0018 QĐ-9: kết quả lỗi tới
   bất đồng bộ, X15 (d) sau E-W1b). `copy_texture_to_texture`, `textureLoad`, `COPY_SRC` trên render target đều thuộc
   WebGPU Core (chưa kiểm trên trình duyệt, ĐO-K1). Không `Instant::now`, `std::thread`, `pollster`; hạn thử lại qua
@@ -487,7 +500,7 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk8** | Gốc lớp và viewport, lồng, MSAA cắt pass (Q-K8), F5 | X6 `backdrop_root_semantics_x6` (năm ca của X6), X19 (c) `backdrop_identity_nested_keeps_pixels`, `backdrop_in_viewport`, `backdrop_nested_root_outside_content_transparent` (`read_P` trả 0 trong `G_P` ngoài `T_P`), `backdrop_split_msaa_path_behind`, `backdrop_parent_fallback_child_solid` (F5) | bk7, `L-b6`, `bl8` | M |
 | **bk9** | Thang H-K trong khung, móc `DENY_BACKDROP_BYTES`, `FORCE_BACKDROP_SOLID`, X13, X7 | `backdrop_ladder_fixed_budgets` (3.8), `backdrop_ladder_real_budget`, `backdrop_ladder_drops_backdrop_before_content`, `backdrop_capture_stable_across_levels` (I-K6), `backdrop_x13_forced_short_falls_back` (σ 128 px ép thiếu ⇒ lùi ngay), `frame_stats_nine_backdrops` (X7: 9 backdrop chạy được ⇒ `backdrops == 8`, `effects_skipped == 1`) | bk8, `bl7` | M |
 | **bk10** | Damage DM-K, X10 | năm test của DM-K (3.10), `damage_backdrop_param_change_old_and_new` (X10) | bk9, `L-b8`, `bl9` | M |
-| **bk11** | QĐ-15 và `B_eff`: phần tử `deficient`, `U_k` gồm target backdrop, X15, X18 ca backdrop | `retry_backdrop_degraded_upgrades`, `u_k_includes_backdrop_targets`, `x18_backdrop_*` (X18 (1)–(5), (7)–(9) với lớp backdrop), `oom_frame_with_backdrop` (X15 (b)), `offscreen_oom_backdrop_err_budget` (X15 (c)) | bk10, `L-b9`, `L-b10`, `bl10`, `bl11` | M |
+| **bk11** | QĐ-15 và `B_eff`: phần tử `deficient`, `U_k` gồm target backdrop, X15, X18 ca backdrop | `retry_backdrop_degraded_upgrades`, `u_k_includes_backdrop_targets`, `x18_backdrop_*` (X18 (1)–(5), (7)–(9) với lớp backdrop), `oom_frame_with_backdrop` (X15 (b)), `offscreen_oom_backdrop_err_budget` (X15 (c)), `offscreen_backdrop_device_lost_err` (chỉ khi `fix128` đã merge, 3.8) | bk10, `L-b9`, `L-b10`, `bl10`, `bl11` | M |
 | **bk12** | Ngẫu nhiên: GPU ≥ 2.000 cảnh có oracle độc lập, CPU 100.000 kế hoạch (6.4) | `backdrop_random_gpu_scenes`, `backdrop_random_cpu_plan_100k` | bk11, `L-b11`, `bl12` | M |
 | **bk13** | Kit đột biến PK-1..PK-30 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
 | **bk14** | Bộ đo (7.2, 7.3), nâng `MAX_TIMED_PASSES` lên 32 (Q-K11), số N-K trên home1; RTX khi có (#116) | `test_parse.py` (ràng buộc chung và theo cảnh, mỗi ô một đột biến; `test_abba_bd4_pair_accepted`, `test_abba_gl1_pair_accepted`, `test_unknown_scene_rejected`) | bk13, `L-b13`, `bl14` | M |
