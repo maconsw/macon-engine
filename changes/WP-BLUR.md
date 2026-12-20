@@ -61,17 +61,18 @@ trong 2.3. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run` (n�
 | C-B8 | `gpu/plan.rs` K12 (`SlotShared`, `:198-204`), `Lifetimes::span` (`:222` "Người nhận: WP-BLUR") | Dùng chung một texture giữa hai target có khoảng sống rời nhau trong một khung vi phạm K12 (mỗi ô một `TargetId`). Ping-pong **trong** một lớp không cần (một `TargetId` được ghi nhiều lần, K2–K4 cho phép) | V1: mỗi lớp có bộ target riêng, đỉnh = tổng target sống cùng lúc theo `Lifetimes` (như WP-LAYER Q-L1). Dùng chung giữa các lớp: nợ N-4 (cùng hướng #174) |
 | C-B9 | `gpu/frame_timer.rs:22` `MAX_TIMED_PASSES = 16` | Một lớp `Blur` `d > 1` thêm 4 pass; cảnh nhiều lớp mờ vượt 16 pass, phần thừa không có timestamp (`gpu_passes_untimed`) | Cảnh đo của 7.2 giữ ≤ 16 pass (đếm ở 7.2); bộ đo từ chối lần đo có `gpu_passes_untimed > 0` (khoá ràng buộc chéo của 7.3). Nâng trần: nợ N-9 |
 | C-B10 | ADR 0019 X18 (`0019:723`): "lớp hạ một bậc tốn `F/4`" | Nếu `F` chỉ là byte `EffectTransient` thì `F/4` đúng khi `d_σ > 1` (hai target cỡ `T/d`) nhưng sai khi `d_σ = 1` (`X` cỡ `T` thành hai target cỡ `T/2`: `F/2`). `U_k` của kế hoạch (3.8) gồm cả target nội dung `C`, không đổi khi hạ: A.6a chỉ `Blur` 12 px (`d_σ` 2), `T` 256 × 256: `Full` 393.216 B, hạ một bậc 294.912 B (75 %) | X18 ca `Blur` tính kỳ vọng từ mô hình P-B, không dùng `F/4` (ADR cũng ghi "không viết cứng byte") |
-| C-B11 | ADR 0019 4.4: trường công khai của `Blur`, `DropShadow`; WP-LAYER 3.14: lớp "không đổi" khi `==` | Trường gán thẳng được NaN; `NaN != NaN` làm lớp "đổi" mỗi khung (damage mãi, cache trượt) | `with_effects` lưu **bản đã kẹp** (σ NaN ⇒ 0, offset không hữu hạn ⇒ 0); `effects()` trả bản đã kẹp. Danh sách của lớp riêng tư nên không bị gán lại. Test `with_effects_stores_clamped` |
+| C-B11 | ADR 0019 4.4: trường công khai của `Blur`, `DropShadow`; WP-LAYER 3.14: lớp "không đổi" khi `==` | Trường gán thẳng được NaN; `NaN != NaN` làm lớp "đổi" mỗi khung (damage mãi, cache trượt) | `with_effects` lưu **bản đã kẹp** (σ NaN ⇒ 0, offset không hữu hạn ⇒ 0) và **từ chối** màu có kênh không hữu hạn (C-B22); `effects()` trả bản đã kẹp. Danh sách của lớp riêng tư nên không bị gán lại. Test `with_effects_stores_clamped`, `with_effects_rejects_non_finite_color` |
 | C-B12 | ADR 0019 X16 (`0019:721`, cột WP: "WP-GLASS (gộp pass), WP-LAYER"); WP-LAYER Q-L3 | WP-LAYER hoãn `Effect`; phạm vi 2026-12-20 loại Glass; `ColorMatrix`/`Noise` là FX10 của Glass | Q-B14: `ColorMatrix`, `Noise`, X16 thuộc WP-GLASS. `Effect` ở WP này có hai biến thể; thêm biến thể là cộng thêm (`#[non_exhaustive]`) |
 | C-B13 | `changes/WP-RT1.md:835-836` Q-3, `gpu/context.rs:85`, `gpu/frame_timer.rs:58` | Thời gian GPU theo nhóm pass "nội bộ tới WP-BLUR": WP này phải quyết | Q-B6: giữ nội bộ; đo chi phí blur bằng hiệu hai cảnh ABBA (7.3) |
 | C-B14 | `ENGINE-FX-PLAN.md:141`: "upsample song tuyến trong `Composite`" | Gộp phóng lại vào pass ghép chỉ được cho bước **cuối**, và pass ghép của WP-LAYER là blit trong pass của cha (không có pass `Composite`) | V1: bước `Blur` `d > 1` có pass `Up` riêng ghi về full-res (P-B). Gộp bước cuối vào ghép: nợ N-5 (đỡ một pass và một lần ghi full-res) |
 | C-B15 | ADR 0019 QĐ-3 bước 2 (`0019:125`): `M` nhân "khi `C` được đọc lần đầu (pass bộ lọc đầu tiên, hoặc pass ghép nếu không có bộ lọc)" | Khi mọi bộ lọc bị lùi (thang H-B), không pass bộ lọc nào chạy: lớp có hình phải nhân `M` ở pass ghép, không ghép blit trần | Quy tắc ở 3.5 ("Ghép") và 3.9; test `fallback_all_effects_shape_masks_in_composite`; đột biến PB-13 |
 | C-B16 | ADR 0019 QĐ-6 (`0019:196`) "dịch `offset`" | `offset` lẻ pixel (không làm tròn, QĐ-1) dịch một ảnh rời rạc: ADR không nói cách lấy mẫu | Lấy mẫu song tuyến tâm pixel tại `p − offset` (3.7 `Merge`). Lề của ADR (`⌈r ∓ dx⌉⁺`) phủ đúng vết đó ở mọi bậc (A.1 (3): 9.768 tổ hợp, 0 vi phạm) |
-| C-B17 | ADR 0019 QĐ-1, 4.2 (bỏ bóng khi alpha màu 0); QĐ-6 không nói cho `DropShadow` | `DropShadow` màu alpha 0 không đổi ảnh nhưng vẫn có lề nếu tính | Q-B8: "chuỗi hiệu dụng" bỏ `Blur` có `σ_px < SIGMA_IDENTITY_PX` (ADR có sẵn) **và** `DropShadow` alpha 0 (cùng quy tắc 1 của `BoxShadow`), cả ảnh, biên, bộ đếm; chuỗi hiệu dụng rỗng thì lớp theo D-L nguyên văn (làm phẳng được) |
+| C-B17 | ADR 0019 QĐ-1, 4.2 (bỏ bóng khi alpha màu 0); QĐ-6 không nói cho `DropShadow` | `DropShadow` màu alpha 0 không đổi ảnh nhưng vẫn có lề nếu tính | Q-B8: "chuỗi hiệu dụng" bỏ `Blur` có `σ_px < SIGMA_IDENTITY_PX` (ADR có sẵn) **và** `DropShadow` alpha `<= 0` (cùng quy tắc 1 của `BoxShadow` như mã cài: `alpha <= 0`, `gpu/shadow.rs:204`; NaN không tới được đây, C-B22), cả ảnh, biên, bộ đếm; chuỗi hiệu dụng rỗng thì lớp theo D-L nguyên văn (làm phẳng được) |
 | C-B18 | `graphics/effect.rs:17-26` `SIGMA_IDENTITY_PX = 0,25` "WP-BLUR có thể đổi", ADR "chốt ở WP-BLUR bằng golden" | Bước nhảy của `Blur` ở ngưỡng (tính, A.4 (1) và tính tay): nhân `K = ⌈4 × 0,25⌉ = 1`, trọng số cạnh `3,3524e-4`, đổi pixel mép tối đa 1 mã (trắng trên đen: 0 → 1; đen trên trắng: 0 → 1) | Giữ 0,25 px. `bl5` kiểm trên GPU (`blur_identity_threshold_jump`) |
 | C-B19 | WP-LAYER `L-b0`..`L-b13` chưa có mã | Mọi tên hàm, móc và test của WP-LAYER trích ở đây là **kế hoạch**; WP-LAYER đổi khi cài thì kế hoạch này phải đối chiếu lại | Rủi ro R-B1; mỗi bước `bl*` bắt đầu bằng đối chiếu tên với mã đã merge (5.1) |
 | C-B20 | `ENGINE-FX-PLAN.md:141` ước lượng 3 (2,5–5) V | Kế hoạch có 15 bước (`bl0`–`bl14`): 2 S, 10 M, 3 L (mục 5), và bám nhịp WP-LAYER | Q-B12: PM xem lại sau `bl0` |
 | C-B21 | ADR 0015 hàng "Buffer vẽ của khung" (`0015:137`: đếm bằng `Demand::instance`); ADR 0019 không nói buffer tham số của pass hiệu ứng | Mỗi pass hiệu ứng cần một ô uniform 624 B, stride 768 B ở `Limits::default()` (3.7). Bản đầu kế hoạch đặt ô cách đúng `min_uniform_buffer_offset_alignment` (256 B): ô chồng nhau (Codex blurplan r1). Số pass của khung không có trần: bỏ byte uniform khỏi ngân sách thì khung nhiều lớp nhỏ vượt ngân sách (A.7 (7)) | Bố trí U-B (3.7): stride = `roundUp(alignment, SIZE)`, khối theo `max_buffer_size` như buffer instance; byte uniform vào `kiểm` qua `Demand::instance` (3.6); test `uniform_slots_do_not_overlap` và ba test GPU ở `bl5`, `effect_ladder_counts_uniform_bytes` ở `bl4`; đột biến PB-27, PB-28 |
+| C-B22 | ADR 0019 QĐ-9 bảng 1 (`0019:260`: số không hữu hạn trong tham số ⇒ kẹp, không lỗi; danh sách σ, offset, spread, opacity, amount, ior, "…", không nêu màu); 4.2 (`BoxShadow` giữ màu); `Color` derive `PartialEq`, trường `f32` công khai (`geometry.rs:59-71`) | Màu không có giá trị trung tính để kẹp. `DropShadow` giữ màu NaN thì `==` của lớp sai với chính bản sao (NaN ở **bất kỳ** kênh, kể cả alpha mà bản trước coi là bước đồng nhất): lớp "đổi" mỗi khung, DM1 thành DM2 (Codex blurplan r2). `±∞` không làm hỏng `==` nhưng cho NaN trong shader (nhân premultiplied, `(1 − a)`). Tiền lệ trong mã: `StopTable::new` từ chối màu stop không hữu hạn (`graphics/gradient.rs:103`, `InvalidGradient`); WP-LAYER từ chối rect hình không hữu hạn (`InvalidEffect`, ADR `0019:266`); cả hai ở hàm dựng trả `Result` | Q-B15: `with_effects` (trả `Result`, cửa duy nhất vào danh sách riêng tư) trả `InvalidEffect` khi một `DropShadow` có kênh màu không hữu hạn; `DropShadow::new`/`css` (trả `Self`) giữ màu như `BoxShadow`. σ, offset vẫn kẹp (ADR). Kênh hữu hạn giữ nguyên bit; alpha `<= 0` (gồm `−0,0`, âm) ⇒ bước đồng nhất như `plan_shadow` (`gpu/shadow.rs:204`). Bất biến I-B14; test 3.1; đột biến PB-29, PB-30. Chữ ADR làm rõ ở PR tài liệu (N-10) |
 
 ## 2. Hiện trạng thật của mã (`da2aff4`)
 
@@ -147,13 +148,25 @@ impl LayerPrimitive {
 ```
 
 - **Kẹp (X1, cùng quy tắc `BoxShadow::effective`, `graphics/effect.rs`):** σ NaN hoặc âm ⇒ 0; σ > `MAX_EFFECT_SIGMA_DP`
-  hoặc `+∞` ⇒ 64; `offset` không hữu hạn ⇒ 0 từng thành phần; màu giữ nguyên (alpha 0 hoặc NaN ⇒ bước đồng nhất lúc
-  vẽ, C-B17). Hàm dựng kẹp; `with_effects` kẹp **lại** từng phần tử và lưu bản đã kẹp (C-B11), nên `effects()` trả giá
-  trị đã kẹp và `==` của lớp ổn định. Lúc vẽ không cần kẹp lại theo dp (danh sách riêng tư), chỉ nhân `scale` rồi kẹp
-  `MAX_BLUR_SIGMA_PX` (3.3).
+  hoặc `+∞` ⇒ 64; `offset` không hữu hạn ⇒ 0 từng thành phần; màu: hàm dựng giữ nguyên (như `BoxShadow`, vì `new`
+  trả `Self`). Hàm dựng kẹp; `with_effects` kẹp **lại** từng phần tử và lưu bản đã kẹp (C-B11), nên `effects()` trả giá
+  trị đã kẹp. Lúc vẽ không cần kẹp lại theo dp (danh sách riêng tư), chỉ nhân `scale` rồi kẹp σ vào
+  `MAX_BLUR_SIGMA_PX` (3.3) và từng thành phần `offset` vào `±2^14` px (`PARAM_CLAMP_PX` của `gpu/shadow.rs`, như
+  `plan_shadow`): `offset` hữu hạn lớn nhân `scale` có thể tràn thành `±∞` (vd. `3e38 × 3`); sau kẹp, lề lớn làm `T`
+  vượt `max_texture_dimension_2d` ⇒ `TooLarge` ⇒ lùi cả lớp (3.4), tất định.
+- **Màu không hữu hạn (C-B22, Q-B15):** `with_effects` trả `Error::InvalidEffect` nếu một `DropShadow` có kênh `r`, `g`,
+  `b` hoặc `a` là NaN hoặc `±∞` (cùng vị từ `is_finite` với `StopTable::new`, `graphics/gradient.rs:103`). Kênh hữu
+  hạn giữ nguyên bit, kể cả ngoài `[0, 1]` và `−0,0` (như `BoxShadow`, `linear_rgba` không kẹp); alpha `<= 0` ⇒ bước
+  đồng nhất (3.4). Lý do từ chối thay kẹp: màu không có giá trị trung tính (NaN ⇒ 0 ở kênh màu đổi màu bóng một cách
+  tuỳ tiện), và chỉ cấm giá trị không hữu hạn ở cửa vào mới giữ được I-B14.
+- **Bất biến `==` (I-B14):** sau `with_effects`, mọi `f32` trong `effects()` hữu hạn (σ, offset kẹp; màu đã kiểm), nên
+  `l == l.clone()` với mọi lớp dựng được và hai lớp dựng từ cùng đầu vào thô bằng nhau (DM1 đứng). `−0,0` và `0,0` bằng
+  nhau theo `==`, cho cùng ảnh (σ `−0,0` đi nhánh `σ_px < 0,25` như `0,0`; offset `−0,0` dịch 0; alpha `−0,0` ⇒
+  đồng nhất), nên không cần chuẩn hoá dấu. `Effect` không derive `Hash`/`Eq`; khoá cache trọng số dùng bit của `σ'`
+  (3.7), mà `σ' ≥ 0,25/8 > 0` hữu hạn, nên không gặp NaN hay `±0`.
 - **Lỗi (`Error::InvalidEffect`, có từ `L-b2`):** hơn `MAX_EFFECTS_PER_LAYER` phần tử ⇒ lỗi, lớp không đổi (X2 ca "5 bộ
-  lọc nội dung"). Bốn ca `Backdrop`/`Refraction` của X2 không dựng được từ API V1; chúng chạy trên hàm kiểm thẻ nội bộ
-  (Q-B1):
+  lọc nội dung"); màu `DropShadow` có kênh không hữu hạn ⇒ lỗi (gạch trên). Bốn ca `Backdrop`/`Refraction` của X2
+  không dựng được từ API V1; chúng chạy trên hàm kiểm thẻ nội bộ (Q-B1):
 
   ```rust
   // graphics/effect.rs, pub(crate)
@@ -222,10 +235,10 @@ tiên (`E_p ∪ E_t` của lượt biên WP-LAYER 3.6 trước khi giao `SKD`), 
 
 ### 3.4 Chuỗi hiệu dụng, biên, target `T`
 
-**Chuỗi hiệu dụng** `E*` (Q-B8): danh sách `effects()` bỏ `Blur` có `σ_px < 0,25` và `DropShadow` có alpha màu 0 (hoặc
-NaN). Bước bị bỏ không có ảnh, lề, pass hay bộ đếm (QĐ-1: phép đồng nhất không đếm). `n = |E*|`. `E* = ∅` ⇒ lớp theo D-L
-của WP-LAYER **nguyên văn**, kể cả làm phẳng (`F` của D-L định nghĩa "không hiệu ứng" là `E* = ∅`; sửa một dòng của
-`gpu/layer_decide.rs` ở `bl4`).
+**Chuỗi hiệu dụng** `E*` (Q-B8): danh sách `effects()` bỏ `Blur` có `σ_px < 0,25` và `DropShadow` có alpha màu `<= 0`
+(gồm `−0,0` và âm, như `plan_shadow`; NaN bị `with_effects` từ chối, C-B22). Bước bị bỏ không có ảnh, lề, pass hay
+bộ đếm (QĐ-1: phép đồng nhất không đếm). `n = |E*|`. `E* = ∅` ⇒ lớp theo D-L của WP-LAYER **nguyên văn**, kể cả
+làm phẳng (`F` của D-L định nghĩa "không hiệu ứng" là `E* = ∅`; sửa một dòng của `gpu/layer_decide.rs` ở `bl4`).
 
 **Biên (một hàm, ADR QĐ-12).** `effect_chain_bounds(base, shape, chain, scale)` chuyển từ `gpu/shadow.rs:325` sang
 `gpu/effect_bounds.rs`, nhận `EffectStep { Blur, DropShadow, BoxShadowOuter, BoxShadowInner }`. Bóng của `RectPrimitive`
@@ -446,7 +459,10 @@ bậc theo `S`).
 | DM4 | target ↔ lùi cả lớp vì ngân sách | R-D D3/D4 | `retained_effect_layer_fallback_toggle` |
 | DM5 | chỉ clip tổ tiên đổi (cuộn) | cũ ∪ mới của `T ∩ KD`; lưới không đổi (gốc neo) | `damage_effect_clip_scroll` |
 
-- `==` của lớp gồm `effects` đã kẹp (C-B11), nên DM1/DM2 tách nhau bằng phép so có sẵn. NaN không thể làm DM1 thành DM2.
+- `==` của lớp gồm `effects` đã kẹp và đã kiểm màu (C-B11, C-B22), nên DM1/DM2 tách nhau bằng phép so có sẵn. NaN
+  không thể làm DM1 thành DM2 vì không `f32` nào trong `effects()` là NaN (I-B14): σ, offset NaN bị kẹp, màu NaN bị từ
+  chối ở `with_effects`. Còn NaN trong **nội dung** lớp (vd. `RectPrimitive` có màu NaN) thì như hôm nay: so nội dung
+  khác dù cùng giá trị, chỉ cùng `Arc` mới bằng (`display_list.rs:586`); WP này không đổi điều đó (I-B1).
 - Ảnh P == F == D từng byte (X10 vế ảnh) cho mọi dòng.
 
 ### 3.11 Bộ đếm
@@ -492,6 +508,7 @@ Thời gian GPU theo nhóm (`PassGroup::Effect`) giữ nội bộ (Q-B6).
 | I-B11 | Retained: ảnh P == F == D từng byte ở mọi dòng DM-B | `bl9` |
 | I-B12 | Không compute shader, không feature, không phụ thuộc mới; `std::time::Instant` chỉ ở `src/time.rs`; không API wgpu/winit công khai | `check_boundaries.py`, review |
 | I-B13 | Ô uniform của hai pass bất kỳ trong một khung rời nhau: stride là bội của alignment và ≥ `SIZE`, ô cuối mỗi khối nằm trọn trong khối; mỗi pass đọc đúng tham số đã ghi cho nó (bố trí U-B, 3.7) | `uniform_slots_do_not_overlap`, `effect_uniform_size_matches_wgsl`, `effect_uniform_slots_multi_layer`, `effect_uniform_chunks_split_same_image` (`bl5`) |
+| I-B14 | Mọi `f32` trong `effects()` của một lớp dựng được là hữu hạn (σ, offset kẹp; màu không hữu hạn bị `with_effects` từ chối, C-B22), nên `l == l.clone()` và hai lớp dựng từ cùng đầu vào thô bằng nhau: lớp không đổi giữa hai khung không bao giờ rơi vào DM2 | `with_effects_stores_clamped`, `with_effects_rejects_non_finite_color` (`bl3`), `damage_effect_nonfinite_inputs_stable` (`bl9`) |
 
 ## 5. Các bước (PR nhỏ, tuần tự)
 
@@ -502,24 +519,24 @@ Cỡ: S ≤ 1 ngày, M 2–3 ngày, L ≥ 4 ngày (ước lượng, như WP-LAYE
 | **bl0** | Đo và đối chiếu, không đổi hành vi: đọc `ε_q` alpha từ `L-b0`; sha256 ảnh và bộ đếm của `rt1_ab` (82 ca) và cảnh lớp của WP-LAYER làm gốc A/B; in `adapter.limits()` và `device.limits()` trên llvmpipe home1 và adapter CI windows, khẳng định `device.limits()` bằng `Limits::default()` ở các trường của 3.7 (alignment 256, `max_uniform_buffer_binding_size` 65.536, `max_buffer_size` 256 MiB, `max_texture_dimension_2d` 8.192, `max_bind_groups` 4); `size_of` của `Primitive`, `LayerPrimitive`; baseline S-FS-thẳng (7.2); đối chiếu mọi tên WP-LAYER trích ở đây với mã đã merge, sửa kế hoạch nếu lệch (C-B19) | (chỉ đo, báo cáo trong PR tài liệu) | `L-b0`; WP-LAYER đã merge tới bước cao nhất có thể | S |
 | **bl1** | Tham chiếu và mô hình CPU `graphics/blur_ref.rs` (6.2): lý tưởng `f64`, thuật toán `f64` của P-B, khoảng 8 bit, mô hình kế hoạch (byte, H-B, `T`, bộ đếm); cổng G-B1 | `blur_ref_ideal_separable_matches_direct_2d`, `blur_algorithm_meets_q4` (G-B1, cảnh A.4), `blur_ref_interval_contains_algorithm_unquantized_when_eps_large`, `blur_ref_plan_bytes_fixed` (A.2, A.6, A.7 (6)), `blur_ref_kernel_independent_matches_plan` (chạy ở `bl2`) | `L-b1` (`layer_ref`, `EPS_Q`) | L |
 | **bl2** | Hàm thuần `gpu/blur_plan.rs` (3.3: `σ_px`, `d_σ`, `K`, trọng số, `reach`, tầm theo bậc) và `gpu/effect_bounds.rs` (`effect_chain_bounds` tổng quát; bóng của hình chuyển sang, giữ `⌈3σ⌉`) | `blur_kernel_cut_4_sigma`, `blur_kernel_weights_sum_symmetric`, `blur_reach_table` (bảng 3.3), `blur_reach_covers_every_level` (bản Rust của A.1 (1)(2)), `dropshadow_insets_cover_footprint` (A.1 (3)), X14 (a) `effect_bounds_hand_cases` (gồm `(94, 90, 94, 98)`), X14 (c) `effect_bounds_order_independent`, `box_shadow_bounds_unchanged` (A/B quad bóng) | — (chỉ `gpu/shadow.rs` có sẵn) | M |
-| **bl3** | API `pub(crate)`: `Effect`, `Blur`, `DropShadow`, `EffectKind`, `check_chain`, `with_effects`, `effects()` vào chỗ dự trữ của `LayerPrimitive`; `==`, `Debug` | X1 phần `Blur`/`DropShadow` `effect_ctor_clamps`, X2 `with_effects_errors` (5 bộ lọc; bốn ca thẻ qua `check_chain`), X3 `effect_css_matches_new`, `with_effects_stores_clamped`, `with_effects_replaces_list`, `effects_kind_counts_content_filters` | `L-b2` | S |
-| **bl4** | Kế hoạch khung: `E*`, D-B (sửa `F` và `SKD_fx` trong `gpu/layer_decide.rs`), `T` và gốc neo, thang H-B thuần, `TargetKind::EffectTransient`, `PassGroup::Effect`, `PassWork::Effect`, `content_bounds` thấy lớp con nở | `effect_decision_table_exhaustive`, `effect_ladder_matches_enumeration` (A.6c; nhu cầu hai phần A.7 (8)), `effect_ladder_counts_uniform_bytes` (A.7 (6), (8): byte uniform vào `Demand::instance`, ca `T` 8 × 8 hạ bậc tăng tổng), `effect_chain_identity_dropped` (Q-B8), `effect_target_formula_cases` (A.2b, A.2c, A.2d), `plan_validate_effect_ping_pong`, `content_bounds_includes_child_effect_insets` | `L-b3` | M |
+| **bl3** | API `pub(crate)`: `Effect`, `Blur`, `DropShadow`, `EffectKind`, `check_chain`, `with_effects`, `effects()` vào chỗ dự trữ của `LayerPrimitive`; `==`, `Debug` | X1 phần `Blur`/`DropShadow` `effect_ctor_clamps`, X2 `with_effects_errors` (5 bộ lọc; bốn ca thẻ qua `check_chain`), X3 `effect_css_matches_new`, `with_effects_stores_clamped`, `with_effects_rejects_non_finite_color` (C-B22: 12 ca, mỗi kênh `r`, `g`, `b`, `a` × NaN, `+∞`, `−∞` gán thẳng vào `DropShadow::color` sau `new` ⇒ `Err(InvalidEffect)`; cùng danh sách với kênh hữu hạn `−0,0`, âm, `> 1` ⇒ `Ok`, `effects()` giữ đúng bit màu; `l == l.clone()` với mọi danh sách `Ok`), `with_effects_replaces_list`, `effects_kind_counts_content_filters` | `L-b2` | S |
+| **bl4** | Kế hoạch khung: `E*`, D-B (sửa `F` và `SKD_fx` trong `gpu/layer_decide.rs`), `T` và gốc neo, thang H-B thuần, `TargetKind::EffectTransient`, `PassGroup::Effect`, `PassWork::Effect`, `content_bounds` thấy lớp con nở | `effect_decision_table_exhaustive`, `effect_ladder_matches_enumeration` (A.6c; nhu cầu hai phần A.7 (8)), `effect_ladder_counts_uniform_bytes` (A.7 (6), (8): byte uniform vào `Demand::instance`, ca `T` 8 × 8 hạ bậc tăng tổng), `effect_chain_identity_dropped` (Q-B8; alpha `0`, `−0,0`, `−0,5` đều bị bỏ, alpha `f32::MIN_POSITIVE` thì không), `effect_target_formula_cases` (A.2b, A.2c, A.2d; offset `3e38` dp ở scale 3 ⇒ `dx` kẹp `2^14` px, `TooLarge`), `plan_validate_effect_ping_pong`, `content_bounds_includes_child_effect_insets` | `L-b3` | M |
 | **bl5** | GPU `Blur` không hình: `gpu/effect.wgsl` (`fs_blur`, `fs_down`, `fs_up`), uniform theo bố trí U-B (3.7: `EffectParams`, stride, khối, móc `UNIFORM_SLOTS_PER_CHUNK`), ghép blit; `effect_passes` (`pub(crate)`) | G-B2 `blur_gpu_in_interval_*` (cảnh 6.1, bảy σ × ba cảnh màu), ĐO-B3 báo số, `blur_identity_threshold_jump` (C-B18), `blur_translation_invariant_integer`, `blur_clip_cut_matches_unclipped`, `blur_passes_counted` (2 hoặc 4), `blur_large_sigma_scale5_clamped` (X13 phần ảnh), `blur_d8_large_sigma` (X13 σ 128 px), `uniform_slots_do_not_overlap` (CPU, A.7 (3), (4): 200 khung 1–39 pass, trọng số và tham số khác nhau, đọc lại từng ô từ buffer mô hình; alignment 32, 64, 128, 256; cả khối 3 ô), `effect_uniform_size_matches_wgsl` (GPU: pipeline với `min_binding_size = SIZE` không lỗi validation, với `SIZE − 16` có lỗi), `effect_uniform_slots_multi_layer` (GPU: một khung bốn lớp σ khác nhau, `d = 1` và `d > 1`, mỗi lớp bằng từng byte ảnh của chính lớp đó vẽ một mình), `effect_uniform_chunks_split_same_image` (GPU: `UNIFORM_SLOTS_PER_CHUNK = 3`, cùng byte với khối mặc định) | `L-b4` | L |
 | **bl6** | GPU `DropShadow` (sắc, `d = 1`, `d > 1`), `fs_merge`, mặt nạ ở bước đầu, chuỗi tới 4 bước | G-B2 `dropshadow_gpu_in_interval_*`, `dropshadow_fractional_offset`, `blur_spills_outside_shape`, `effect_chain_order_changes_image` (X14 (c) vế ảnh), `dropshadow_color_alpha_premultiplied`, `chain_four_steps_in_interval` | bl5, `L-b5` | L |
 | **bl7** | Ngân sách và lùi: H-B trong khung, móc `DENY_EFFECT_BYTES`, bảng 3.9 | `effect_ladder_fixed_budgets` (GPU, bảng 3.6), `effect_ladder_real_budget`, `effect_target_stable_across_levels`, bốn test của 3.9, X4 hai hàng, X13 phần "ép thiếu ở σ 128 px ⇒ lùi ngay" | `L-b7` | M |
 | **bl8** | Lồng, viewport, MSAA theo pass | `nested_child_shadow_not_cut`, `effect_layer_in_viewport`, `effect_layer_with_path_msaa`, `fallback_parent_scales_effect_child` | `L-b6` | M |
-| **bl9** | Damage DM-B, rồi **công khai** (3.1) cùng `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | năm test DM-B, X10, X7 phần bộ đếm hiệu ứng `frame_stats_effect_scene_exact` | `L-b8` (damage lớp; lớp đã công khai) | M |
+| **bl9** | Damage DM-B, rồi **công khai** (3.1) cùng `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | năm test DM-B, `damage_effect_nonfinite_inputs_stable` (I-B14: mỗi khung dựng **lại** lớp từ cùng đầu vào thô, hai khung không đổi khác: (i) `Blur` σ NaN, `DropShadow` σ `+∞`, offset (NaN, `−∞`), alpha `−0,0`, gán thẳng ⇒ `with_effects` `Ok`; (ii) 12 ca màu của `bl3`, ứng dụng đẩy `with_effects(..).unwrap_or(lớp không hiệu ứng)`; mỗi ca khung 2 có lớp góp damage ∅ (DM1), `damage_px == 0`, đi đường C), X10, X7 phần bộ đếm hiệu ứng `frame_stats_effect_scene_exact` | `L-b8` (damage lớp; lớp đã công khai) | M |
 | **bl10** | QĐ-15: S-B, phần tử `deficient` do hiệu ứng, khung thử chạy lại H-B; X15 (b)(c) với lớp `Blur` | `retry_effect_degraded_upgrades_on_budget`, `retry_effect_upgrades_to_fitting_level`, X15 `oom_frame_with_blur_layer`, `offscreen_oom_blur_err_budget` | `L-b9` | M |
 | **bl11** | `B_eff`: `EffectTransient` vào `U_k` và bước 0; X18 ca `Blur` (1)–(5), (7)–(9); ĐO-OOM blur; chốt `α` (Q-B7) | `x18_blur_*` (mỗi phần một test), `u_k_includes_effect_transient` | `L-b10` | M |
 | **bl12** | Ngẫu nhiên GPU ≥ 2.000 cảnh có oracle độc lập (6.4) | `effect_random_gpu_scenes`, `effect_random_cpu_plan_100k` | `L-b11` | M |
-| **bl13** | Kit đột biến PB-1..PB-28 (6.5) | (kit, kết quả trong mô tả PR) | `L-b12` | M |
+| **bl13** | Kit đột biến PB-1..PB-30 (6.5) | (kit, kết quả trong mô tả PR) | `L-b12` | M |
 | **bl14** | Bộ đo hiệu năng (7.2, 7.3), số N-B trên home1, ĐO-SIGMA; báo RTX khi có (#116) | `test_parse.py`, `test_property.py` của bộ đo | `L-b13` | M |
 
 Tổng 15 bước: 2 S (`bl0`, `bl3`), 10 M, 3 L (`bl1`, `bl5`, `bl6`).
 
 ### 5.1 Điều kiện bắt đầu và phụ thuộc
 
-- **Bắt đầu `bl0`:** Q-B1–Q-B14 có trả lời; `L-b0` merged; mọi job CI (`check` ubuntu và windows, `boundaries`, `wasm`,
+- **Bắt đầu `bl0`:** Q-B1–Q-B15 có trả lời; `L-b0` merged; mọi job CI (`check` ubuntu và windows, `boundaries`, `wasm`,
   `runtime_headless`) xanh trên `main`.
 - **Mỗi bước `blN`:** cột "Cần" đã merge; bước trước của WP này đã merge (trừ `bl2`, chạy song song được với `bl1`, `bl3`
   vì không cần WP-LAYER); bước đầu tiên của PR đối chiếu tên hàm/móc/test WP-LAYER được trích với mã thật (C-B19), lệch thì
@@ -613,14 +630,14 @@ sha256 ảnh và cùng bộ đếm tất định (danh sách trường của WP-
 ### 6.4 Ngẫu nhiên có oracle độc lập
 
 - **CPU, `bl4`/`bl12`:** 100.000 ca (PRNG tự viết, seed cố định): chuỗi 1..4 bước (σ dp ∈ [0, 64], offset ∈ [−40, 40] dp
-  có phần lẻ, alpha màu gồm 0), scale ∈ {1; 1,25; 1,5; 2; 3}, hình có/không, clip tổ tiên ngẫu nhiên, ngân sách ngẫu nhiên.
+  có phần lẻ, alpha màu gồm 0, `−0,0` và âm), scale ∈ {1; 1,25; 1,5; 2; 3}, hình có/không, clip tổ tiên ngẫu nhiên, ngân sách ngẫu nhiên.
   So `gpu/blur_plan.rs` + `effect_bounds.rs` + H-B với 6.2 (d): `T`, `ins`, kế hoạch, ba bộ đếm, byte bằng nhau.
 - **GPU, `bl12`:** ≥ 2.000 cảnh trên hạ tầng của `L-b11`, `T` ≤ 256 × 256 để giữ thời gian (đo ở `bl12`; trần thời gian
   N-B8). Nội dung: rect đục và nửa trong suốt, vạch 1 px, chữ (≥ 25 % ca, oracle vi sai như WP-LAYER 6.4); ≥ 30 % ca có
   trắng trên nền tối (A.5). Oracle: G-B2 mọi pixel-kênh; I-B3 (pixel đổi ⊆ `(V ⊕ ins) ∩ KD`); bộ đếm bằng (d); chạy đôi
   cùng byte (I-B7). Ca lỗi ghi seed và chỉ số để chạy lại.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 28)
+### 6.5 Kit đột biến (≥ 15; dự kiến 30)
 
 Kỳ vọng "bắt bởi" là **dự đoán**; chỉ PB-1..PB-5 và PB-27 có mô hình (PB-27: A.7 (4); PB-1..PB-5: A.5: ảnh `f64` của
 đột biến so khoảng của thuật toán đúng nới thêm 2 mã, tức chặt hơn G-B2, nên "phát hiện" ở A.5 vẫn đúng nếu G-B2 phải
@@ -656,6 +673,8 @@ nới tới 2 mã), còn lại xác nhận ở `bl13`. Kết quả từng đột
 | PB-26 | `content_bounds` của cha không nở theo lớp con | `nested_child_shadow_not_cut`, `content_bounds_includes_child_effect_insets` |
 | PB-27 | Stride ô uniform = `min_uniform_buffer_offset_alignment` (không làm tròn `SIZE` lên) | `uniform_slots_do_not_overlap` (A.7 (4): 3.674 / 3.874 ô đọc lại sai ở một khối), `effect_uniform_slots_multi_layer` |
 | PB-28 | H-B bỏ byte uniform khỏi `kiểm` (`Demand::instance` = 0) | `effect_ladder_counts_uniform_bytes` |
+| PB-29 | `with_effects` không từ chối màu không hữu hạn (nhận NaN, `±∞`) | `with_effects_rejects_non_finite_color`; `damage_effect_nonfinite_inputs_stable` (ii): màu NaN vào lớp, khung 2 thành DM2 |
+| PB-30 | `E*` chỉ bỏ `DropShadow` alpha `== 0` (không bỏ alpha âm) | `effect_chain_identity_dropped` (ca alpha `−0,5`: lề và `effect_passes` khác 0) |
 
 ### 6.6 Adapter
 
@@ -758,13 +777,14 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
 | Q-B5 | Golden blur | Không commit PNG: ảnh thuật toán tính lúc chạy, ghim sha256 (G-B4); PNG ghi ra `target/` để PM duyệt | Không chạm trần 100 KiB của golden CPU; PM duyệt ảnh từ artifact | Commit PNG: dải chuyển màu nén kém, có thể vượt trần (2.2) |
 | Q-B6 | Thời gian GPU theo nhóm (WP-RT1 Q-3) | Giữ nội bộ; chi phí blur đo bằng hiệu cảnh | Không thêm API; đo vẫn đủ cho N-B1–N-B3 | Công khai: thêm API cần ổn định, chưa có người dùng |
 | Q-B7 | Chốt `α` của `B_eff` (ADR `0019:843`) | Giữ 0,75 trừ khi ĐO-OOM (`bl11`) cho thấy 0,75 lặp OOM sau một lần hạ trong khi 0,5 không; chủ dự án chốt trên bảng số | Hằng chốt có số đo đi kèm | Chốt không số: trái 8.2 của ADR |
-| Q-B8 | Chuỗi hiệu dụng bỏ `Blur` σ_px < 0,25 và `DropShadow` alpha 0 (C-B17) | Đồng ý | Bước vô hình không tốn target, không lề, không đếm; lớp chỉ có bước đồng nhất làm phẳng được | Lề và pass cho bước vô hình; bộ đếm khó giải thích |
+| Q-B8 | Chuỗi hiệu dụng bỏ `Blur` σ_px < 0,25 và `DropShadow` alpha `<= 0` (C-B17) | Đồng ý | Bước vô hình không tốn target, không lề, không đếm; lớp chỉ có bước đồng nhất làm phẳng được | Lề và pass cho bước vô hình; bộ đếm khó giải thích |
 | Q-B9 | Biên target: trong suốt ngoài `T` thay "kẹp cạnh" (C-B5) | Trong suốt (như CSS `filter: blur()`) | Ảnh không phụ thuộc clip tổ tiên (I-B5); PR tài liệu làm rõ QĐ-6 | Kẹp cạnh: màu mép kéo vào khi lớp bị clip cắt, ảnh đổi khi cuộn |
 | Q-B10 | Lưới hạ mẫu neo theo lớp (gốc neo `a`, bội 8) | Đồng ý | Dịch nguyên pixel ⇒ ảnh dịch đúng (I-B8); `T` lớn hơn tối đa 7 px mỗi cạnh | Neo theo khung: ảnh `d > 1` đổi theo vị trí khi cuộn từng pixel (độ lớn chưa tính, 8.3) |
 | Q-B11 | Tiêu chí bộ nhớ = đỉnh theo mô hình P-B (C-B4) | Đồng ý (như Q-L1) | S-FS8 1080p: 18,09 MiB so 15,82 MiB của ADR; ghi chênh lệch | Giữ số ADR: không đạt được với lề `reach` |
 | Q-B12 | Ước lượng 3 V (C-B20) | PM xem lại sau `bl0` | Ước lượng theo nhịp thật của WP-LAYER | — |
 | Q-B13 | Phạm vi "cache" và thứ tự bỏ bước | (a) Không giữ kết quả qua khung (WP-FXCACHE); (b) H-B bỏ bước **cuối** | (a) `effects_cached` = 0 ở V1; (b) ảnh lùi là tiền tố của chuỗi, dễ đoán | (a) Kéo WP-FXCACHE vào; (b) bỏ bước tốn nhất: ảnh lùi khó đoán, thêm luật |
 | Q-B14 | `ColorMatrix`, `Noise`, X16 (C-B12) | Thuộc WP-GLASS | WP này hai biến thể; thêm biến thể là cộng thêm (`#[non_exhaustive]`) | Mở phạm vi trái chỉ đạo 2026-12-20 |
+| Q-B15 | Màu `DropShadow` có kênh không hữu hạn (C-B22): ADR QĐ-9 bảng 1 nói "kẹp, không lỗi" cho số trong tham số nhưng không nêu màu | (a) `with_effects` trả `InvalidEffect` (như màu stop gradient, `graphics/gradient.rs:103`); hàm dựng giữ màu | I-B14 đứng: `==` của lớp phản xạ, DM1 không thành DM2; lỗi thấy ngay ở chỗ dựng; ADR làm rõ ở N-10 | (b) chuẩn hoá ở `with_effects` (NaN ⇒ 0 từng kênh, `±∞` ⇒ kẹp `[0, 1]`): không lỗi, đúng chữ bảng 1, nhưng kênh màu NaN thành 0 là một màu tuỳ tiện (màu không có giá trị trung tính), và `effects()` trả màu khác màu đã đưa; test giữ tên, kỳ vọng đổi sang "`effects()` bằng bản chuẩn hoá"; (c) giữ nguyên: lớp có màu NaN damage mỗi khung (lỗi của Codex r2) |
 
 ### 8.3 Chưa kiểm
 
@@ -772,7 +792,7 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
 - Mọi số ms (N-B1–N-B4, N-B8, N-B9, ĐO-OOM): chưa có số đo nào, kể cả trên home1.
 - Chi phí thật của nhân chính xác so mô hình đọc (A.3): mô hình đếm lần đọc, không mô hình cache texture.
 - Mô hình phát hiện đột biến chỉ chạy PB-1..PB-5 (A.5) và PB-27 (A.7 (4)) trên mô hình CPU; trên GPU, và các PB còn
-  lại (PB-6..PB-26, PB-28), là dự đoán.
+  lại (PB-6..PB-26, PB-28..PB-30), là dự đoán.
 - Tên và móc WP-LAYER (`kiểm`, `DENY_LAYER_TARGETS`, `layer_budget_fallbacks`, `content_bounds`, `decide`, `EPS_Q`,
   `L-b11` hạ tầng ngẫu nhiên): là kế hoạch, chưa có mã (C-B19).
 - Giới hạn hiệu lực bằng `Limits::default()`: suy ra từ mã (2.1), chưa in `device.limits()` trên llvmpipe home1 và adapter
@@ -789,6 +809,9 @@ bộ ⇒ `SKIPPED`, không phải qua; CI đặt `MACON_REQUIRE_GPU=1`.
   chưa hỏi chủ dự án Q4 nói nghĩa nào. Ở σ ≥ 1 px hai nghĩa gần nhau; ở σ 0,25–1 px khác rõ (chưa tính độ lớn).
 - Độ lớn thay đổi ảnh `d > 1` khi neo lưới theo khung và cuộn từng pixel (lý do của Q-B10): chưa tính.
 - A.2c, A.2d dùng `T` theo 3.4 với `KD` cho trước; cảnh thật có `KD` từ cửa sổ, cần khẳng định lại ở `bl4`.
+- Màu `DropShadow` hữu hạn ngoài `[0, 1]` (alpha `> 1`, kênh âm) giữ nguyên như `BoxShadow` (C-B22): ảnh `Merge` khi đó
+  chưa có mô hình (A.4 chỉ dùng màu trong `[0, 1]`), không có cổng G-B2; kế hoạch không chốt có kẹp lúc vẽ hay không.
+- Đọc chữ "…" của ADR QĐ-9 bảng 1 là không gồm màu (C-B22) là cách đọc của kế hoạch, chờ Q-B15.
 
 ### 8.4 Nợ kỹ thuật sau V1 (mỗi khoản một issue)
 
@@ -805,17 +828,20 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
 | N-7 Số đo nghiệm thu ĐO-OOM blur, `α` | 6.7 (3) | #114 |
 | N-8 Web: chạy trên trình duyệt, thứ tự kết quả đảo của X15/X18 cho lớp hiệu ứng | 3.12 | chưa có: PM tạo (hoặc ghi vào E-W1b) |
 | N-9 `MAX_TIMED_PASSES = 16` giới hạn cảnh đo nhiều lớp hiệu ứng | C-B9 | chưa có: PM tạo |
-| N-10 PR tài liệu làm rõ ADR 0019: QĐ-6 "kẹp cạnh" (Q-B9), mục 6 số bộ nhớ (Q-B11), ví dụ QĐ-12 với `reach` thật, X18 "F/4" (C-B10) | C-B4, C-B5, C-B10 | chưa có: PM tạo |
+| N-10 PR tài liệu làm rõ ADR 0019: QĐ-6 "kẹp cạnh" (Q-B9), mục 6 số bộ nhớ (Q-B11), ví dụ QĐ-12 với `reach` thật, X18 "F/4" (C-B10), QĐ-9 bảng 1 màu không hữu hạn ⇒ `InvalidEffect` (Q-B15) | C-B4, C-B5, C-B10, C-B22 | chưa có: PM tạo |
 | N-11 Ô uniform nhỏ hơn: trọng số theo `(σ', K)` ở buffer riêng, ô pass chỉ giữ tham số 96 B (stride 256 thay 768 ở alignment 256, R-B11) | R-B11, 3.7 | chưa có: PM tạo |
 
 ## 9. WP sau cần gì từ WP-BLUR
 
 - **WP-BACKDROP:** `check_chain` (chỉ thêm biến thể và `kind()`), `gpu/effect.wgsl` (`fs_down`, `fs_blur`, `fs_up`), bảng
   hằng 3.3 và `reach` (vùng thu `hình ⊕ reach(σ_b)`), H-B (thêm bậc hạ backdrop trước bộ lọc nội dung theo `0019:246`),
-  `EffectTransient`. Kẹp cạnh của backdrop là biến thể đọc riêng (Q-B9).
+  `EffectTransient`. Kẹp cạnh của backdrop là biến thể đọc riêng (Q-B9). Mọi `Color` của biến thể mới (`tint`,
+  `fallback` của `BackdropFilter`) qua cùng phép kiểm màu của `with_effects` (C-B22): ADR chỉ ép alpha `fallback` về 1,
+  kênh RGB NaN vẫn làm hỏng `==` của lớp.
 - **WP-GLASS:** `ColorMatrix`, `Noise` gộp vào pass ghép (pass ghép của WP này là blit; cần pipeline ghép riêng), X16.
 - **WP-REFRACT:** `effect_chain_bounds` (cộng `Δmax` trong hàm, `0019:345`).
-- **WP-FXCACHE:** `T` và lá damage độc lập bậc (I-B6), tham số đã kẹp trong `==` (khoá).
+- **WP-FXCACHE:** `T` và lá damage độc lập bậc (I-B6), tham số đã kẹp trong `==` (khoá; I-B14 bảo đảm không NaN). Khoá
+  băm (nếu cần `Hash`) phải chuẩn hoá `−0,0` về `0,0` trước khi lấy bit, vì `==` coi hai giá trị bằng nhau.
 - **E-D3b:** lớp hiệu ứng vẽ lại cả `T ∩ KD`; chạy lại P == F == D của `bl9`.
 - **E-W1b:** X15 (d), X18 (6) với lớp hiệu ứng (N-8).
 
@@ -831,6 +857,17 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
   (3.6, C-B21), I-B13, năm test (`bl4`, `bl5`), PB-27, PB-28, R-B10, R-B11, N-11, mô hình A.7. Rà cùng loại: giới hạn
   device do kế hoạch định "đọc trên llvmpipe" là `Limits::default()` theo mã (2.1, 2.3, 3.12, 8.3 sửa). A.1, A.2/A.3,
   A.4 (ba lần chạy màu), A.5, A.6 chạy lại cho đầu ra trùng nguyên văn (lần chạy `CUT=3` không chạy lại).
+- 2026-12-20 (blurplan-fix2, Codex review r2, nên sửa): 3.1 nói màu "giữ nguyên" mà 3.10 khẳng định `==` của lớp ổn
+  định và "NaN không thể làm DM1 thành DM2"; `Color` derive `PartialEq` với `f32` công khai nên màu NaN (cả alpha, mà
+  bản trước coi là bước đồng nhất) làm lớp "đổi" mỗi khung. Sửa: `with_effects` từ chối màu có kênh không hữu hạn
+  (C-B22, Q-B15, I-B14), hai test (`bl3`, `bl9`), ca thêm ở hai test `bl4`, PB-29, PB-30 (kit 30). Rà cùng loại trên
+  mọi `f32` công khai: (1) alpha âm: bản trước chỉ bỏ alpha 0, mã `BoxShadow` bỏ `alpha <= 0` (`gpu/shadow.rs:204`):
+  `E*` theo mã (3.4, C-B17, Q-B8); (2) `offset` hữu hạn lớn nhân `scale` tràn `±∞` lúc vẽ: kẹp `±2^14` px như
+  `plan_shadow` (3.1); (3) σ NaN/`±∞`/âm: đã kẹp (C-B11), không đổi; (4) `−0,0` ở σ, offset, alpha: `==` coi bằng
+  `0,0`, cùng ảnh, không cần chuẩn hoá; khoá băm tương lai phải chuẩn hoá (mục 9); (5) opacity, hình lớp: của WP-LAYER
+  (kẹp, từ chối rect không hữu hạn), không đổi; (6) NaN trong **nội dung** lớp: hành vi `==` có sẵn
+  (`display_list.rs:586`), ngoài phạm vi. Không số mô hình nào đổi (mô hình A.1–A.7 không dùng giá trị màu ngoài miền),
+  không chạy lại.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
