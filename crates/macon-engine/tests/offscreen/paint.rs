@@ -1068,6 +1068,13 @@ fn fractional_solid_rects_cover_alike_far_from_the_origin() {
 /// Pixel khác nhau của ảnh `Off` và ảnh `X4` (toạ độ và hai giá trị).
 fn differing_pixels(off: &Image, x4: &Image) -> Vec<String> {
     assert_eq!((off.width, off.height), (x4.width, x4.height), "kích thước");
+    // `zip` dừng ở buffer ngắn hơn: độ dài phải đúng `rộng × cao × 4` thì mới so được mọi pixel.
+    let bytes = off.width as usize * off.height as usize * 4;
+    assert_eq!(
+        (off.rgba.len(), x4.rgba.len()),
+        (bytes, bytes),
+        "độ dài RGBA của ảnh Off và X4"
+    );
     off.rgba
         .chunks(4)
         .zip(x4.rgba.chunks(4))
