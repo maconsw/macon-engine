@@ -80,27 +80,31 @@ Không thiếu `//!` trong các tệp được kiểm.
 
 - Hiển thị: `pub mod`
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
-- Tệp: `src/display_list.rs`
+- Tệp:
+  - `src/display_list.rs`: (gốc module, mô tả ở trên)
+  - `src/display_list/layer.rs`: Lớp (`Primitive::Layer`, WP-LAYER, ADR 0019 QĐ-3): một nhóm lệnh vẽ vào target tạm rồi ghép một lần với opacity nhóm và hình tuỳ chọn. Bước b2 (`changes/WP-LAYER.md` 3.3) chỉ có mô hình dữ liệu: độ sâu lớp (`MAX_LAYER_DEPTH`, `DisplayList::layer_depth`), số lớp (`DisplayList::layer_count`) và các nhánh `Layer` của display list. Bộ vẽ CHƯA vẽ lớp: lớp bị bỏ qua cả khối (chỉ test đếm, `Gpu::layers_not_drawn`); b4 thay bằng bộ đếm 3.13.
+  - `src/display_list/layer_tests.rs` (test-only): Test của WP-LAYER b2 (`changes/WP-LAYER.md` 3.3, hàng b2 của mục 5): mô hình dữ liệu của lớp trong display list. ADR 0019 X1 phần opacity; X2 trừ các ca lỗi của `with_effects` (hoãn sang WP-BLUR, Q-L3): độ sâu lớp xuyên `Clip`, `Segment`, `Viewport` (gồm `ViewportPrimitive::content` gán thẳng), độ sâu clip xuyên `Layer`, trần lồng chung có định danh hai đầu, ca stack 10 000 tầng trên luồng 1 MiB, ca vượt trần lớp, mô hình tham chiếu không kẹp mở rộng thêm nút lớp, và các đột biến `DEPTH_MUTATION` của X2; cộng `layer_count` (3.3). Phần "vẽ" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ) chờ bộ vẽ có lớp (b4, b6): ở b2 bộ vẽ bỏ qua cả lớp.
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` L80, `ClipGroup` L508, `DisplayList` L764, `PathPrimitive` L346, `RectPrimitive` L140, `SegmentKey` L563, `SegmentPrimitive` L617, `TextPrimitive` L418, `ViewportPrimitive` L468
-  - enum: `ClipShape` L491, `Primitive` L689
-  - const: `MAX_CLIP_DEPTH` L36, `MAX_SEGMENT_DEPTH` L75
+  - struct: `Border` L86, `ClipGroup` L514, `DisplayList` L819, `PathPrimitive` L352, `RectPrimitive` L146, `SegmentKey` L569, `SegmentPrimitive` L623, `TextPrimitive` L424, `ViewportPrimitive` L474
+  - enum: `ClipShape` L497, `Primitive` L695
+  - const: `MAX_CLIP_DEPTH` L42, `MAX_SEGMENT_DEPTH` L81
 - Phương thức (`impl Type`):
-  - `RectPrimitive` (`src/display_list.rs:165`): `new` L167, `with_paint` L205, `with_shadow` L234, `with_inner_shadow` L242, `rounded` L249, `bordered` L256, `effective_corner_radius` L267, `effective_border_width` L272
-  - `PathPrimitive` (`src/display_list.rs:361`): `fill` L363, `stroke` L368, `with_paint` L385, `with_offset` L398
-  - `TextPrimitive` (`src/display_list.rs:433`): `new` L435, `with_spans` L447
-  - `ViewportPrimitive` (`src/display_list.rs:477`): `new` L479
-  - `ClipGroup` (`src/display_list.rs:515`): `new` L520, `shape` L549, `content` L554
-  - `SegmentPrimitive` (`src/display_list.rs:625`): `new` L628, `key` L639, `content` L644
-  - `DisplayList` (`src/display_list.rs:848`): `new` L850, `push` L859, `push_rect` L873, `push_text` L878, `push_path` L883, `push_viewport` L888, `push_clip` L893, `push_segment` L898, `depth` L911, `iter` L979, `iter_flat` L1025, `len` L1057, `is_empty` L1062, `clear` L1067
+  - `RectPrimitive` (`src/display_list.rs:171`): `new` L173, `with_paint` L211, `with_shadow` L240, `with_inner_shadow` L248, `rounded` L255, `bordered` L262, `effective_corner_radius` L273, `effective_border_width` L278
+  - `PathPrimitive` (`src/display_list.rs:367`): `fill` L369, `stroke` L374, `with_paint` L391, `with_offset` L404
+  - `TextPrimitive` (`src/display_list.rs:439`): `new` L441, `with_spans` L453
+  - `ViewportPrimitive` (`src/display_list.rs:483`): `new` L485
+  - `ClipGroup` (`src/display_list.rs:521`): `new` L526, `shape` L555, `content` L560
+  - `SegmentPrimitive` (`src/display_list.rs:631`): `new` L634, `key` L645, `content` L650
+  - `DisplayList` (`src/display_list.rs:920`): `new` L922, `push` L931, `push_rect` L957, `push_text` L962, `push_path` L967, `push_viewport` L972, `push_clip` L977, `push_segment` L982, `depth` L993, `iter` L1077, `iter_flat` L1123, `len` L1155, `is_empty` L1160, `clear` L1165
 - `impl Trait for Type`:
-  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:649`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:773`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:797`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:1107`): `next`
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:655`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:834`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:859`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:1219`): `next`
+  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:182`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 25
+- Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
@@ -258,7 +262,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `BatchPlan` (`src/gpu/batch.rs:52`): `has_path` L54, `push` L58
   - `InstanceBuffers` (`src/gpu/batch.rs:126`): `create` L129, `draw` L154
   - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
-  - `Gpu` (`src/gpu/context.rs:155`): `new` L158, `with_health` L174, `create_benchmark_timer` L245, `begin_attempt` L251, `times` L272, `legacy_timer` L278, `next_timed_pass` L285, `pass_timestamps` L298, `begin_plan` L310, `advance` L320, `open_frame` L333, `hold_frame` L348, `timer_mark` L354, `encode_in_frame` L360, `submit_frame` L376, `discard_frame` L403, `note_transient_peak` L440, `collect_legacy_timer` L446, `timed` L453, `end_attempt` L468, `attach_memory` L529, `scene_pool` L551, `fit_memory` L565, `fit_path_memory` L574, `memory_over_quota` L579, `idle_deadline` L585, `admit` L591, `scene_events` L609, `budget_key` L617, `holds_scene` L624, `scene_hold` L629, `finish_scene` L642, `finish_attachments` L655, `release_idle_attachments` L664, `release_idle_viewports` L670, `gpu_bytes_held` L678, `held_without_scene` L686, `held_outside_pool` L692, `create_texture` L732, `update_texture` L742, `destroy_texture` L755, `reclaim_textures` L761, `texture_info` L766, `publish_textures` L771, `frame_timer_pairs` L777 (test-only), `has_scene_texture` L783 (test-only), `pool_held_and_quota` L790 (test-only), `pool_slots_scanned` L797 (test-only), `pool_bytes` L803 (test-only), `set_msaa` L816, `set_samples` L825 (test-only), `ensure_scene_pipelines` L830, `set_transient_attachments` L842 (test-only), `msaa_targets` L848 (test-only), `release_scene_while_pinned` L861 (test-only), `plan_retired` L878 (test-only), `damage_reused` L884 (test-only), `fill_glyph_atlas` L890 (test-only), `drop_mark` L903, `set_path_frame_budget` L918, `wants_path_frame` L923, `paint_fallbacks` L930 (test-only), `shadow_pipeline_created` L936 (test-only), `shadow_budget_fallbacks` L944 (test-only), `path_counters` L950 (test-only), `set_path_buffer_limit` L957 (test-only), `set_paint_byte_cap` L964 (test-only), `path_room_drops` L970 (test-only), `four_sample_pipelines` L977 (test-only), `layer_flags_capacity` L995 (test-only), `path_pipeline_created` L1001 (test-only), `paint_pipeline_created` L1009 (test-only), `restore_diagnostics` L1017, `stats` L1031
+  - `Gpu` (`src/gpu/context.rs:159`): `new` L162, `with_health` L178, `create_benchmark_timer` L251, `begin_attempt` L257, `times` L278, `legacy_timer` L284, `next_timed_pass` L291, `pass_timestamps` L304, `begin_plan` L316, `advance` L326, `open_frame` L339, `hold_frame` L354, `timer_mark` L360, `encode_in_frame` L366, `submit_frame` L382, `discard_frame` L409, `note_transient_peak` L446, `collect_legacy_timer` L452, `timed` L459, `end_attempt` L474, `attach_memory` L535, `scene_pool` L557, `fit_memory` L571, `fit_path_memory` L580, `memory_over_quota` L585, `idle_deadline` L591, `admit` L597, `scene_events` L615, `budget_key` L623, `holds_scene` L630, `scene_hold` L635, `finish_scene` L648, `finish_attachments` L661, `release_idle_attachments` L670, `release_idle_viewports` L676, `gpu_bytes_held` L684, `held_without_scene` L692, `held_outside_pool` L698, `create_texture` L738, `update_texture` L748, `destroy_texture` L761, `reclaim_textures` L767, `texture_info` L772, `publish_textures` L777, `frame_timer_pairs` L783 (test-only), `has_scene_texture` L789 (test-only), `pool_held_and_quota` L796 (test-only), `pool_slots_scanned` L803 (test-only), `pool_bytes` L809 (test-only), `set_msaa` L822, `set_samples` L831 (test-only), `ensure_scene_pipelines` L836, `set_transient_attachments` L848 (test-only), `msaa_targets` L854 (test-only), `release_scene_while_pinned` L867 (test-only), `plan_retired` L884 (test-only), `damage_reused` L890 (test-only), `fill_glyph_atlas` L896 (test-only), `drop_mark` L909, `set_path_frame_budget` L924, `wants_path_frame` L929, `paint_fallbacks` L936 (test-only), `shadow_pipeline_created` L942 (test-only), `shadow_budget_fallbacks` L950 (test-only), `path_counters` L956 (test-only), `set_path_buffer_limit` L963 (test-only), `set_paint_byte_cap` L970 (test-only), `path_room_drops` L976 (test-only), `four_sample_pipelines` L983 (test-only), `layer_flags_capacity` L1001 (test-only), `path_pipeline_created` L1007 (test-only), `paint_pipeline_created` L1015 (test-only), `restore_diagnostics` L1023, `stats` L1037
   - `Gpu` (`src/gpu/draw.rs:298`) (test-only): `path_room_base` L301, `probe_path_room` L311, `probe_add_path` L343
   - `Gpu` (`src/gpu/draw.rs:508`): `draw` L512, `draw_frame` L538
   - `GroupTimes` (`src/gpu/frame_timer.rs:65`): `total_ns` L67
@@ -466,7 +470,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:96`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 238
+- Test đơn vị trong module (`#[test]`): 239
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

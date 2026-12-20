@@ -32,6 +32,12 @@ use crate::graphics::gradient::Paint;
 use crate::graphics::path::{FillRule, Path, PathStyle, StrokeStyle};
 use crate::text::{Span, TextLayoutError, TextStyle};
 
+pub(crate) mod layer;
+#[cfg(test)]
+mod layer_tests;
+
+use layer::LayerPrimitive;
+
 /// Độ sâu lồng tối đa của [`ClipGroup`] (đề xuất ban đầu, chưa đo). Nhóm sâu hơn bị từ chối khi dựng.
 pub const MAX_CLIP_DEPTH: usize = 16;
 
@@ -700,21 +706,25 @@ pub enum Primitive {
     Segment(SegmentPrimitive),
     /// Path 2D tô hoặc vẽ nét.
     Path(PathPrimitive),
+    /// Lớp (WP-LAYER, chưa công khai: ngoài crate không dựng được; xem `display_list/layer.rs`).
+    #[doc(hidden)]
+    Layer(LayerPrimitive),
 }
 
 impl Primitive {
-    /// Nội dung lồng (segment, nhóm clip, viewport); `None` cho lệnh lá.
+    /// Nội dung lồng (segment, nhóm clip, viewport, lớp); `None` cho lệnh lá.
     fn nested(&self) -> Option<&DisplayList> {
         match self {
             Primitive::Segment(segment) => Some(&segment.content),
             Primitive::Clip(group) => Some(&group.content),
             Primitive::Viewport(viewport) => Some(&viewport.content),
+            Primitive::Layer(layer) => Some(&layer.content),
             Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
         }
     }
 
     /// ĐIỂM DUY NHẤT của quy tắc đếm độ sâu ([`MAX_SEGMENT_DEPTH`]): độ sâu mà lệnh này chiếm khi nằm
-    /// thẳng trong một list. Lệnh lá: 0; lệnh lồng (mọi loại): 1 cộng độ sâu nội dung.
+    /// thẳng trong một list. Lệnh lá: 0; lệnh lồng (mọi loại, kể cả lớp): 1 cộng độ sâu nội dung.
     fn nesting(&self) -> usize {
         #[cfg(test)]
         match self {
@@ -724,13 +734,46 @@ impl Primitive {
             Primitive::Clip(group) if depth_mutated(DepthMutation::ClipNotCounted) => {
                 return group.content.depth;
             }
+            Primitive::Layer(layer) if depth_mutated(DepthMutation::LayerNotCounted) => {
+                return layer.content.depth;
+            }
             _ => {}
         }
         self.nested().map_or(0, |content| 1 + content.depth)
     }
 
+    /// ĐIỂM DUY NHẤT của quy tắc đếm độ sâu lớp (`layer::MAX_LAYER_DEPTH`): số lớp lồng lớn nhất trên một đường đi từ
+    /// lệnh này. Lớp: độ sâu lưu sẵn của nó (1 cộng độ sâu lớp của nội dung); lệnh lồng khác: độ sâu lớp của nội dung
+    /// (xuyên `Clip`, `Segment` và `Viewport`: viewport không đặt lại, Q24); lệnh lá: 0.
+    fn layer_depth(&self) -> usize {
+        #[cfg(test)]
+        match self {
+            Primitive::Segment(_) if depth_mutated(DepthMutation::LayerDepthSkipsSegment) => {
+                return 0;
+            }
+            Primitive::Viewport(_) if depth_mutated(DepthMutation::LayerDepthResetsAtViewport) => {
+                return 0;
+            }
+            _ => {}
+        }
+        match self {
+            Primitive::Layer(layer) => layer.depth,
+            _ => self.nested().map_or(0, |content| content.layer_depth),
+        }
+    }
+
+    /// Số lớp trong lệnh này, kể cả chính nó, đệ quy qua mọi lệnh lồng; bão hoà ở `u32::MAX` (`saturating_add`:
+    /// đúng hoặc bão hoà, 3.3).
+    fn layer_count(&self) -> u32 {
+        match self {
+            Primitive::Layer(layer) => 1_u32.saturating_add(layer.content.layer_count),
+            _ => self.nested().map_or(0, |content| content.layer_count),
+        }
+    }
+
     /// Kẹp nội dung của lệnh lồng này về độ sâu `budget` ([`DisplayList::limit_depth`]); lệnh lá: không
-    /// làm gì. Độ sâu clip lưu sẵn (segment, nhóm clip) được tính lại vì nội dung có thể mất nhóm clip.
+    /// làm gì. Độ sâu clip lưu sẵn (segment, nhóm clip, lớp) và độ sâu lớp lưu sẵn (lớp) được tính lại vì nội dung
+    /// có thể mất nhóm clip hay lớp.
     fn limit_content(&mut self, budget: usize) {
         match self {
             Primitive::Segment(segment) => {
@@ -746,6 +789,18 @@ impl Primitive {
                 group.depth = 1 + group.content.max_clip_depth();
             }
             Primitive::Viewport(viewport) => viewport.content.limit_depth(budget),
+            Primitive::Layer(layer) => {
+                #[cfg(test)]
+                if depth_mutated(DepthMutation::LayerContentNotLimited) {
+                    return;
+                }
+                // Như segment: nội dung chia sẻ thì kẹp bản chép.
+                if layer.content.depth > budget {
+                    Arc::make_mut(&mut layer.content).limit_depth(budget);
+                    layer.clip_depth = layer.content.max_clip_depth();
+                    layer.depth = 1 + layer.content.layer_depth;
+                }
+            }
             Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => {}
         }
     }
@@ -768,11 +823,17 @@ pub struct DisplayList {
     /// Số lệnh lồng bị bỏ khỏi CHÍNH list này (không gồm list con) vì sâu hơn trần ([`Self::limit_depth`]).
     /// Không tham gia `==` (không đổi ảnh vẽ); bộ vẽ cộng vào `Diagnostics::nested_too_deep`.
     too_deep: usize,
+    /// Độ sâu lớp lớn nhất của các lệnh trong list (`Primitive::layer_depth`), luôn `<= layer::MAX_LAYER_DEPTH`.
+    /// Cập nhật trong `push` cùng chỗ với `depth`, tính lại khi kẹp. Không tham gia `==` (suy ra từ nội dung).
+    layer_depth: usize,
+    /// Số lớp trong list, đệ quy qua mọi lệnh lồng (`Primitive::layer_count`), bão hoà ở `u32::MAX`. Cập nhật cùng
+    /// chỗ với `layer_depth`. Dùng cho danh tính lớp của lịch thử lại (WP-LAYER 3.12, b9). Không tham gia `==`.
+    layer_count: u32,
 }
 
 impl Drop for DisplayList {
-    /// Huỷ bằng ngăn xếp tự quản thay vì đệ quy: nội dung lồng mà list này giữ ref cuối (segment có `Arc`
-    /// không còn ai giữ, nhóm clip, viewport) được dời lên ngăn xếp rồi huỷ từng lệnh, nên huỷ list lồng
+    /// Huỷ bằng ngăn xếp tự quản thay vì đệ quy: nội dung lồng mà list này giữ ref cuối (segment hay lớp có
+    /// `Arc` không còn ai giữ, nhóm clip, viewport) được dời lên ngăn xếp rồi huỷ từng lệnh, nên huỷ list lồng
     /// sâu bất kỳ không tràn stack. List không có nội dung lồng (thường gặp) huỷ như `Vec` thường.
     fn drop(&mut self) {
         if self.primitives.iter().all(|p| p.nested().is_none()) {
@@ -782,6 +843,7 @@ impl Drop for DisplayList {
         while let Some(primitive) = pending.pop() {
             let inner = match primitive {
                 Primitive::Segment(SegmentPrimitive { content, .. }) => Arc::into_inner(content),
+                Primitive::Layer(LayerPrimitive { content, .. }) => Arc::into_inner(content),
                 Primitive::Clip(ClipGroup { content, .. }) => Some(*content),
                 Primitive::Viewport(ViewportPrimitive { content, .. }) => Some(*content),
                 Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
@@ -796,7 +858,8 @@ impl Drop for DisplayList {
 
 impl PartialEq for DisplayList {
     /// So từng lệnh theo thứ tự, như `derive(PartialEq)` (segment: cùng khoá và cùng con trỏ `Arc` hoặc
-    /// nội dung bằng nhau; nhóm clip, viewport: so cả nội dung), nhưng đi vào nội dung lồng bằng ngăn xếp
+    /// nội dung bằng nhau; lớp: cùng tham số và cùng con trỏ `Arc` hoặc nội dung bằng nhau; nhóm clip,
+    /// viewport: so cả nội dung), nhưng đi vào nội dung lồng bằng ngăn xếp
     /// tự quản thay vì đệ quy, nên so list lồng sâu bất kỳ không tràn stack.
     fn eq(&self, other: &Self) -> bool {
         let mut pending: Vec<(&[Primitive], &[Primitive])> =
@@ -835,6 +898,15 @@ impl PartialEq for DisplayList {
                         }
                         _ => false,
                     },
+                    Primitive::Layer(a) => match b {
+                        Primitive::Layer(b) if a.same_parameters(b) => {
+                            if !Arc::ptr_eq(&a.content, &b.content) {
+                                pending.push((&a.content.primitives, &b.content.primitives));
+                            }
+                            true
+                        }
+                        _ => false,
+                    },
                 };
                 if !same {
                     return false;
@@ -863,9 +935,21 @@ impl DisplayList {
             && !(matches!(primitive, Primitive::Viewport(_))
                 && depth_mutated(DepthMutation::ViewportNotClamped));
         if clamp {
+            #[cfg(test)]
+            if depth_mutated(DepthMutation::PushDropsItself) {
+                self.too_deep = self.too_deep.saturating_add(1);
+                return;
+            }
             primitive.limit_content(MAX_SEGMENT_DEPTH - 1);
         }
+        self.add_counted(primitive);
+    }
+
+    /// Thêm `primitive` (đã kẹp) và cập nhật độ sâu, độ sâu lớp, số lớp lưu sẵn.
+    fn add_counted(&mut self, primitive: Primitive) {
         self.depth = self.depth.max(primitive.nesting());
+        self.layer_depth = self.layer_depth.max(primitive.layer_depth());
+        self.layer_count = self.layer_count.saturating_add(primitive.layer_count());
         self.primitives.push(primitive);
     }
 
@@ -898,9 +982,7 @@ impl DisplayList {
     pub fn push_segment(&mut self, segment: SegmentPrimitive) {
         #[cfg(test)]
         if depth_mutated(DepthMutation::SegmentBypassesPush) {
-            let primitive = Primitive::Segment(segment);
-            self.depth = self.depth.max(primitive.nesting());
-            self.primitives.push(primitive);
+            self.add_counted(Primitive::Segment(segment));
             return;
         }
         self.push(Primitive::Segment(segment));
@@ -917,10 +999,23 @@ impl DisplayList {
         self.too_deep
     }
 
+    /// Số lớp lồng lớn nhất trên một đường trong list, xuyên `Clip`, `Segment`, `Viewport` (0 nếu không có lớp);
+    /// luôn `<= layer::MAX_LAYER_DEPTH`. `pub(crate)` theo Q-L4 (WP-LAYER, chủ dự án 2026-12-20).
+    pub(crate) fn layer_depth(&self) -> usize {
+        self.layer_depth
+    }
+
+    /// Số lớp trong list, đệ quy qua mọi lệnh lồng; bão hoà ở `u32::MAX` (WP-LAYER 3.3).
+    // Người nhận: danh tính lớp của lịch thử lại (WP-LAYER 3.12, b9); hôm nay chỉ test đọc.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn layer_count(&self) -> u32 {
+        self.layer_count
+    }
+
     /// Kẹp: bỏ mọi lệnh lồng nằm ở độ sâu lớn hơn `budget` tính từ list này (lệnh lồng nằm thẳng trong
     /// list có độ sâu 1), cùng nội dung của chúng; mỗi lệnh bị bỏ cộng một vào `too_deep` của list trực
     /// tiếp chứa nó. Chỉ đi vào nhánh có `depth` lưu sẵn lớn hơn phần còn lại của `budget`; đệ quy tối
-    /// đa `budget + 1` tầng (`budget < MAX_SEGMENT_DEPTH`).
+    /// đa `budget + 1` tầng (`budget < MAX_SEGMENT_DEPTH`). Độ sâu lớp và số lớp lưu sẵn tính lại theo phần còn lại.
     fn limit_depth(&mut self, budget: usize) {
         if self.depth <= budget {
             return;
@@ -935,16 +1030,16 @@ impl DisplayList {
                 primitive.limit_content(budget - 1);
             }
         }
-        self.depth = self
-            .primitives
+        let kept = &self.primitives;
+        self.depth = kept.iter().map(Primitive::nesting).max().unwrap_or(0);
+        self.layer_depth = kept.iter().map(Primitive::layer_depth).max().unwrap_or(0);
+        self.layer_count = kept
             .iter()
-            .map(Primitive::nesting)
-            .max()
-            .unwrap_or(0);
+            .fold(0_u32, |sum, p| sum.saturating_add(p.layer_count()));
     }
 
-    /// Độ sâu lồng clip lớn nhất của danh sách này (0 nếu không có clip), đi xuyên segment (segment
-    /// không tạo clip nên clip bên trong nó tính như clip đặt tại chỗ). Không đi vào viewport: nội
+    /// Độ sâu lồng clip lớn nhất của danh sách này (0 nếu không có clip), đi xuyên segment và lớp (không
+    /// tạo clip stack mới nên clip bên trong tính như clip đặt tại chỗ). Không đi vào viewport: nội
     /// dung viewport có clip stack riêng.
     fn max_clip_depth(&self) -> usize {
         self.primitives
@@ -952,6 +1047,9 @@ impl DisplayList {
             .map(|p| match p {
                 Primitive::Clip(group) => group.depth,
                 Primitive::Segment(segment) => segment.clip_depth,
+                #[cfg(test)]
+                Primitive::Layer(_) if depth_mutated(DepthMutation::ClipDepthSkipsLayer) => 0,
+                Primitive::Layer(layer) => layer.clip_depth,
                 _ => 0,
             })
             .max()
@@ -959,7 +1057,7 @@ impl DisplayList {
     }
 
     /// Có chữ ở bất kỳ tầng nào, kể cả trong viewport (cả viewport lồng viewport, bộ vẽ không vẽ nhưng vẫn
-    /// đòi `TextSystem`: hợp đồng của `tests/viewport_text.rs`), nhóm clip và segment. Phần sâu hơn
+    /// đòi `TextSystem`: hợp đồng của `tests/viewport_text.rs`), nhóm clip, segment và lớp. Phần sâu hơn
     /// [`MAX_SEGMENT_DEPTH`] đã bị kẹp lúc dựng nên không còn trong list: chữ chỉ nằm ở đó không được tính.
     /// Không đệ quy.
     pub(crate) fn has_text(&self) -> bool {
@@ -1029,7 +1127,7 @@ impl DisplayList {
     }
 
     /// Bản sao chỉ gồm phần KHÔNG thuộc segment nào: bỏ mọi `Segment` (cả trong nhóm clip), giữ nguyên
-    /// thứ tự và cấu trúc clip; viewport giữ nguyên khối. Damage dùng để so phần lệnh rời của gốc list
+    /// thứ tự và cấu trúc clip; viewport (và lớp) giữ nguyên khối. Damage dùng để so phần lệnh rời của gốc list
     /// giữa hai khung mà không giữ bản sao các segment. Đệ quy qua nhóm clip, chép viewport bằng `Clone`:
     /// cả hai bị chặn bởi độ sâu của list (`<= MAX_SEGMENT_DEPTH`); bản sao không sâu hơn list gốc nên
     /// `push` không kẹp gì.
@@ -1068,6 +1166,8 @@ impl DisplayList {
         self.primitives.clear();
         self.depth = 0;
         self.too_deep = 0;
+        self.layer_depth = 0;
+        self.layer_count = 0;
     }
 }
 
@@ -1085,6 +1185,18 @@ pub(crate) enum DepthMutation {
     SegmentBypassesPush,
     /// Nhóm clip không tăng độ sâu (một tầng lồng đệ quy mà không được đếm).
     ClipNotCounted,
+    /// WP-LAYER X2 (PL-16): `Primitive::nesting` không đếm lớp.
+    LayerNotCounted,
+    /// WP-LAYER X2: `limit_content` không kẹp nội dung lớp.
+    LayerContentNotLimited,
+    /// WP-LAYER X2: độ sâu lớp bỏ qua segment (lớp trong segment không được đếm).
+    LayerDepthSkipsSegment,
+    /// WP-LAYER X2 (PL-17): độ sâu lớp đặt lại ở viewport.
+    LayerDepthResetsAtViewport,
+    /// WP-LAYER X2: `max_clip_depth` bỏ qua lớp (clip trong lớp không được đếm).
+    ClipDepthSkipsLayer,
+    /// WP-LAYER X2 (sửa 7 của ADR 0019): `push` bỏ chính lệnh vừa thêm thay vì kẹp nội dung của nó.
+    PushDropsItself,
 }
 
 #[cfg(test)]
@@ -1117,6 +1229,7 @@ impl<'a> Iterator for FlatIter<'a> {
                 Some(Primitive::Segment(segment)) => {
                     self.stack.push(segment.content.primitives.iter())
                 }
+                // Clip, viewport và lớp (`Primitive::Layer`: nút đục, ADR 0019 mục 7 (1), M-10) trả nguyên khối.
                 Some(other) => return Some(other),
             }
         }
@@ -1813,6 +1926,8 @@ pub(crate) mod deep {
         Segment,
         Clip,
         Viewport,
+        /// Lớp (WP-LAYER X2: mô hình mở rộng thêm nút lớp).
+        Layer,
     }
 
     /// Một mục của chữ ký duyệt theo thứ tự vẽ: lá, mở lệnh lồng, đóng lệnh lồng.
@@ -1843,7 +1958,8 @@ pub(crate) mod deep {
         tokens: Vec<Token>,
         /// Số nút lồng ở đúng độ sâu trần + 1 (lệnh ngoài cùng vượt trần) trong cả cây.
         pub(crate) too_deep: usize,
-        /// Như trên nhưng chỉ phần bộ vẽ duyệt (list có không quá một viewport tổ tiên).
+        /// Như trên nhưng chỉ phần bộ vẽ duyệt (list có không quá một viewport tổ tiên, và không nằm trong lớp:
+        /// bộ vẽ của WP-LAYER b2 bỏ qua cả lớp; b4/b6 đổi).
         pub(crate) drawn_too_deep: usize,
         /// Có chữ trong phần giữ lại (kể cả viewport lồng viewport, như `DisplayList::has_text`).
         pub(crate) has_text: bool,
@@ -1859,10 +1975,10 @@ pub(crate) mod deep {
                 drawn_too_deep: 0,
                 has_text: false,
             };
-            // (list, vị trí kế tiếp, độ sâu của list, số viewport tổ tiên)
-            let mut stack = vec![(self.root, 0_usize, 0_usize, 0_usize)];
+            // (list, vị trí kế tiếp, độ sâu của list, số viewport tổ tiên, có lớp tổ tiên)
+            let mut stack = vec![(self.root, 0_usize, 0_usize, 0_usize, false)];
             while let Some(top) = stack.last_mut() {
-                let (list, at, depth, viewports) = *top;
+                let (list, at, depth, viewports, in_layer) = *top;
                 let Some(&node) = r.lists[list].get(at) else {
                     stack.pop();
                     out.tokens.push(Token::Close);
@@ -1870,7 +1986,7 @@ pub(crate) mod deep {
                 };
                 top.1 += 1;
                 let (kind, content) = r.nodes[node];
-                let drawn = viewports <= 1;
+                let drawn = viewports <= 1 && !in_layer;
                 match kind {
                     Kind::Rect(_) | Kind::Text(_) => {
                         out.tokens.push(Token::Leaf(kind));
@@ -1883,7 +1999,8 @@ pub(crate) mod deep {
                     _ => {
                         out.tokens.push(Token::Open(kind));
                         let inside = viewports + usize::from(kind == Kind::Viewport);
-                        stack.push((content, 0, depth + 1, inside));
+                        let layered = in_layer || kind == Kind::Layer;
+                        stack.push((content, 0, depth + 1, inside, layered));
                     }
                 }
             }
@@ -1918,26 +2035,88 @@ pub(crate) mod deep {
             Primitive::Segment(s) => Some((Kind::Segment, &*s.content)),
             Primitive::Clip(g) => Some((Kind::Clip, &*g.content)),
             Primitive::Viewport(v) => Some((Kind::Viewport, &*v.content)),
+            Primitive::Layer(l) => Some((Kind::Layer, &*l.content)),
             Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
         }
     }
 
+    /// Độ sâu clip của một list theo giá trị lưu sẵn của các lệnh con (đọc thẳng trường, không qua
+    /// `DisplayList::max_clip_depth`): nhóm clip, segment và lớp; viewport có clip stack riêng.
+    fn stored_clip_depth(list: &DisplayList) -> usize {
+        list.primitives
+            .iter()
+            .map(|p| match p {
+                Primitive::Clip(g) => g.depth,
+                Primitive::Segment(s) => s.clip_depth,
+                Primitive::Layer(l) => l.clip_depth,
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Độ sâu lồng thật của `list` (mọi lệnh lồng tính một tầng), đo bằng duyệt không đệ quy và không
     /// đọc `depth` lưu sẵn; lỗi nếu vượt trần hoặc `depth` lưu sẵn của một list con khác quy tắc đếm.
+    /// WP-LAYER X2: cùng lượt kiểm theo quy nạp (mỗi list so với giá trị lưu sẵn của list con, đọc thẳng
+    /// trường) độ sâu lớp (lớp cộng một; xuyên clip, segment, viewport), số lớp (bão hoà), độ sâu lớp
+    /// `<= MAX_LAYER_DEPTH`, và độ sâu clip lưu sẵn của nhóm clip, segment, lớp (xuyên segment và lớp).
     pub(crate) fn measured_depth(list: &DisplayList) -> Result<usize, String> {
         let mut deepest = 0;
         let mut pending = vec![(list, 0_usize)];
         while let Some((list, depth)) = pending.pop() {
-            let mut local = 0;
-            for (_, content) in list.primitives.iter().filter_map(content_of) {
+            let (mut local, mut layers, mut count) = (0, 0, 0_u32);
+            for primitive in &list.primitives {
+                let Some((kind, content)) = content_of(primitive) else {
+                    continue;
+                };
                 deepest = deepest.max(depth + 1);
                 local = local.max(1 + content.depth);
+                let is_layer = usize::from(kind == Kind::Layer);
+                layers = layers.max(is_layer + content.layer_depth);
+                count = count
+                    .saturating_add(is_layer as u32)
+                    .saturating_add(content.layer_count);
+                let clip = stored_clip_depth(content);
+                let stored = match primitive {
+                    Primitive::Clip(g) => Some((g.depth, 1 + clip)),
+                    Primitive::Segment(s) => Some((s.clip_depth, clip)),
+                    Primitive::Layer(l) => {
+                        if l.depth != 1 + content.layer_depth {
+                            return Err(format!(
+                                "độ sâu lớp lưu sẵn của lớp {} khác 1 + {} ở độ sâu {depth}",
+                                l.depth, content.layer_depth
+                            ));
+                        }
+                        Some((l.clip_depth, clip))
+                    }
+                    _ => None,
+                };
+                if let Some((stored, want)) = stored
+                    && stored != want
+                {
+                    return Err(format!(
+                        "độ sâu clip lưu sẵn {stored} khác quy tắc đếm {want} ({kind:?}, độ sâu {depth})"
+                    ));
+                }
                 pending.push((content, depth + 1));
             }
             if local != list.depth {
                 return Err(format!(
                     "depth lưu sẵn {} khác quy tắc đếm {local} ở độ sâu {depth}",
                     list.depth
+                ));
+            }
+            if layers != list.layer_depth || layers > layer::MAX_LAYER_DEPTH {
+                return Err(format!(
+                    "layer_depth lưu sẵn {} khác quy tắc đếm {layers} (trần {}) ở độ sâu {depth}",
+                    list.layer_depth,
+                    layer::MAX_LAYER_DEPTH
+                ));
+            }
+            if count != list.layer_count {
+                return Err(format!(
+                    "layer_count lưu sẵn {} khác quy tắc đếm {count} ở độ sâu {depth}",
+                    list.layer_count
                 ));
             }
         }
@@ -1999,6 +2178,9 @@ pub(crate) mod deep {
         rng: Rng,
         reference: Reference,
         next_id: u32,
+        /// Bọc bằng lớp được không (WP-LAYER X2). `false`: không rút thêm số ngẫu nhiên nào, nên luồng số và list
+        /// của `random` giữ nguyên như trước khi có lớp.
+        layers: bool,
     }
 
     impl Gen {
@@ -2040,6 +2222,21 @@ pub(crate) mod deep {
         /// Bọc `inner` vào `outer` bằng một lệnh lồng, qua một đường dựng chọn ngẫu nhiên.
         fn wrap(&mut self, outer: &mut Pair, inner: Pair) {
             let (list, at) = inner;
+            // Lớp (chỉ khi bật), trong trần lớp để `LayerPrimitive::new` luôn `Ok`: qua `Arc` mới hoặc list.
+            if self.layers && self.rng.chance(1, 4) && list.layer_depth() < layer::MAX_LAYER_DEPTH {
+                let layer = if self.rng.chance(1, 2) {
+                    layer::LayerPrimitive::new(list)
+                } else {
+                    layer::LayerPrimitive::new(Arc::new(list))
+                };
+                let layer = layer
+                    .expect("độ sâu lớp trong giới hạn")
+                    .with_opacity(0.5)
+                    .with_cache_hint(layer::CacheHint::Retain(SegmentKey(self.rng.next_u64())));
+                outer.0.push(Primitive::Layer(layer));
+                self.record(outer, Kind::Layer, at);
+                return;
+            }
             let key = SegmentKey(self.rng.next_u64());
             let area = Rect::new(Point::new(0.0, 0.0), Size::new(16.0, 16.0));
             // Clip phủ cả đích: bộ vẽ luôn đi vào nội dung nhóm.
@@ -2122,10 +2319,21 @@ pub(crate) mod deep {
     /// List ngẫu nhiên (hạt `seed`): chuỗi `levels` tầng bọc (segment, nhóm clip, viewport trộn ngẫu
     /// nhiên), ghép thêm tối đa ba list con dùng chung (mỗi list tới 90 tầng, tự nó cũng có thể chạm trần).
     pub(crate) fn random(seed: u64, levels: usize) -> Built {
+        generate(seed, levels, false)
+    }
+
+    /// Như [`random`], cộng lớp (WP-LAYER X2): mỗi tầng bọc là lớp với xác suất 1/4 khi còn trong
+    /// `MAX_LAYER_DEPTH`. Luồng số khác `random` (cùng hạt cho list khác).
+    pub(crate) fn random_with_layers(seed: u64, levels: usize) -> Built {
+        generate(seed, levels, true)
+    }
+
+    fn generate(seed: u64, levels: usize, layers: bool) -> Built {
         let mut generator = Gen {
             rng: Rng(seed),
             reference: Reference::default(),
             next_id: 0,
+            layers,
         };
         let mut shared = Vec::new();
         for _ in 0..generator.rng.below(4) {
