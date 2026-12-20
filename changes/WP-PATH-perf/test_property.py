@@ -29,8 +29,8 @@ Ba lớp kiểm:
    của nó, hai lượt của một kết luận cùng metadata. Mô hình có luật metadata riêng (`model_meta`, `model_metas`). Đột
    biến hoá thêm biến đổi của dòng này (`meta_mutation`); `SweepTest.test_meta` quét mọi khoá × mọi giá trị ở cả năm chế
    độ, từng lượt. Định luật cho lớp `("meta", …)`: từ chối hay ĐÚNG kết luận gốc (metadata không vào số đo). Đọc lại
-   bằng `--legacy-log` (log bỏ dòng `KIT_META`) phải cho đúng kết luận gốc với mọi dòng máy đọc mang tiền tố `LEGACY_`;
-   log có `KIT_META` kèm cờ đó bị từ chối.
+   bằng `--legacy-log` (log bỏ dòng `KIT_META`) phải cho đúng kết luận gốc, mỗi dòng máy đọc thành `LEGACY ` + dòng với
+   `=` đổi thành `: ` (b9 fix6: không token `VERDICT=` nào), mã = mã gốc + 3; log có `KIT_META` kèm cờ đó bị từ chối.
 5. Định danh lượt (b9 fix6, mục 2, 3, 10 của QC pathb9-fix5): mô hình coi hai lượt là một khi chúng dùng chung BẤT KỲ
    ảnh chụp nào (cùng uptime hay cùng 8 bộ đếm cpu, so theo giá trị), và từ chối khoảng giữa hai vòng > 10 s
    ([snap.gap]); bộ sinh có một khoảng đúng 10 s ở mỗi lượt lẻ. Biến đổi hai lượt thêm: cùng lượt khác dạng số, cùng
@@ -173,6 +173,17 @@ def signature(code, out):
         else:
             machine.append((kind, rest))
     return {"code": code, "loads": loads, "rules": rules, "machine": sorted(machine), "gauge_bad": bad}
+
+
+def fenced(out):
+    """Các dòng trong khối mã ```text của đầu ra (nơi parser in dòng máy đọc)."""
+    lines, inside = [], False
+    for line in out.splitlines():
+        if line.startswith("```"):
+            inside = not inside
+        elif inside:
+            lines.append(line)
+    return lines
 
 
 def internal_error(out, err):
@@ -1910,14 +1921,22 @@ class ModelAgreementTest(unittest.TestCase):
             problems.append(f"{label}: {model_problem(case, case.runs, case.base)}")
 
     def legacy(self, case, label, problems):
-        """b9 fix5: cùng log KHÔNG có KIT_META đọc bằng `--legacy-log` cho đúng kết luận gốc, nhưng mọi dòng máy đọc mang
-        tiền tố `LEGACY_` (không dòng nào đọc được như kết luận nghiệm thu); log CÓ KIT_META kèm cờ bị từ chối."""
+        """b9 fix5, đổi ở fix6: cùng log KHÔNG có KIT_META đọc bằng `--legacy-log` cho đúng kết luận gốc (cùng bảng),
+        nhưng mỗi dòng máy đọc thành `LEGACY ` + dòng với mọi `=` thành `: ` (không token `VERDICT=` nào, kể cả với bộ đọc
+        không neo đầu dòng), mã thoát = mã gốc + 3; log CÓ KIT_META kèm cờ bị từ chối."""
         files = [[line for line, _, _ in case.render(dict(run, meta=None))] for run in case.runs]
         res = case.call(files, extra=["--legacy-log", "prop"])
-        stripped = "\n".join(l[len("LEGACY_"):] if l.startswith("LEGACY_") else l for l in res["out"].splitlines())
-        if res["sig"]["machine"] or signature(res["code"], stripped) != case.base["sig"] or \
-                "EVIDENCE=legacy label=prop" not in res["out"]:
-            problems.append(f"{label} --legacy-log: mã {res['code']}, khác kết luận gốc hay có dòng máy đọc không tiền tố")
+        # Dòng `*_DIFF` nêu tệp:dòng (log lịch sử ngắn hơn một dòng): chỉ so tên dòng.
+        diff = ("FRAME_COUNTERS_DIFF", "PATH_DETERMINISTIC_DIFF")
+        want = ["LEGACY " + (line.split(" ")[0] if line.startswith(diff) else line.replace("=", ": "))
+                for line in fenced(case.base["out"])]
+        got = [line.split(" ")[0] + " " + line.split(" ")[1] if line.startswith(tuple("LEGACY " + d for d in diff))
+               else line for line in fenced(res["out"]) if line != "EVIDENCE=legacy label=prop"]
+        sig = signature(res["code"] - 3, res["out"])
+        if res["code"] != case.base["code"] + 3 or res["sig"]["machine"] or got != want or \
+                (sig["loads"], sig["rules"]) != (case.base["sig"]["loads"], case.base["sig"]["rules"]) or \
+                "VERDICT=" in res["out"] or "EVIDENCE=legacy label=prop" not in res["out"]:
+            problems.append(f"{label} --legacy-log: mã {res['code']}, khác kết luận gốc hay có dòng máy đọc dạng `KEY=`")
         res = case.call([[line for line, _, _ in t] for t in case.texts], extra=["--legacy-log", "prop"])
         if res["code"] != 2 or "[meta.legacy]" not in res["out"]:
             problems.append(f"{label}: log có KIT_META đọc bằng --legacy-log không bị từ chối (mã {res['code']})")

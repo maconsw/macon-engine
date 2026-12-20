@@ -17,8 +17,8 @@ Dùng:
   python3 changes/WP-PATH-perf/parse.py --path-verdict <p1.log> <p2.log> --rounds 5
                                                                                  kết luận hai lượt `path` (5 vòng, 7.1)
   Thêm `--legacy-log NHÃN` vào mọi dạng trên: đọc log LỊCH SỬ (đo trước b9 fix5, không có dòng `KIT_META`); kết quả ghi
-  rõ là lịch sử, KHÔNG dùng làm bằng chứng nghiệm thu. `--fix1-log` (log `path` của kit b9 fix1) chỉ đi cùng
-  `--legacy-log`.
+  rõ là lịch sử, KHÔNG dùng làm bằng chứng nghiệm thu (mã thoát 3/4, không 0). `--fix1-log` (log `path` của kit b9
+  fix1) chỉ đi cùng `--legacy-log`.
 
 Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex): run.sh ghi ở đầu log bench đúng một dòng máy đọc
 `KIT_META meta=1 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
@@ -84,10 +84,12 @@ sai (ô E), 1 số tất định lệch giữa các vòng (ô D, hàng liên qua
 lượt, xét từ trên xuống: KHÔNG ĐẠT nếu đủ phân giải và trung vị A/B > +2 %, hoặc ≥ 8 vòng sạch (A/B và A/A') và trung vị
 A/B > +2 % và > |chênh| lớn nhất của A/A'; ĐẠT nếu đủ phân giải và trung vị A/B ≤ +2 %; còn lại CHƯA ĐỦ DỮ LIỆU.
 
-`--legacy-log NHÃN` (b9 fix5): log lịch sử không có `KIT_META` nên không kiểm được nó là cấu hình nào, của cặp SHA nào,
-kit nào. Chỉ đọc qua cờ này; log có `KIT_META` mà kèm cờ ⇒ từ chối. Đầu ra mở bằng dòng "LỊCH SỬ, KHÔNG CÓ METADATA" và
-dòng `EVIDENCE=legacy`; mọi dòng máy đọc mang tiền tố `LEGACY_` (vd. `LEGACY_VERDICT=`), nên không công cụ nào đọc
-`VERDICT=` lấy nhầm làm kết luận nghiệm thu. Kiểm số liệu như log thường.
+`--legacy-log NHÃN` (b9 fix5, đổi ở b9 fix6): log lịch sử không có `KIT_META` nên không kiểm được nó là cấu hình nào,
+của cặp SHA nào, kit nào. Chỉ đọc qua cờ này; log có `KIT_META` mà kèm cờ ⇒ từ chối. Đầu ra mở bằng dòng "LỊCH SỬ,
+KHÔNG CÓ METADATA" và dòng `EVIDENCE=legacy`. Mỗi dòng máy đọc thành `LEGACY <dòng>` với mọi `=` đổi thành `: ` (vd.
+`LEGACY VERDICT: ĐẠT`), nên đầu ra lịch sử không chứa token `VERDICT=` nào, kể cả với bộ đọc không neo đầu dòng (fix5
+dùng tiền tố `LEGACY_`, còn chứa `VERDICT=`: mục 4 của QC pathb9-fix5). Mã thoát riêng: 3 (đọc xong, mã gốc 0) hay 4
+(đọc xong, mã gốc 1), không bao giờ 0; lỗi dữ liệu vẫn là 2. Kiểm số liệu như log thường.
 """
 
 import hashlib
@@ -614,6 +616,8 @@ ROUNDS_TEXT = re.compile(r"[1-9][0-9]*")
 LEGACY_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 # Trạng thái của một lần gọi `main`: nhãn `--legacy-log` hay None (đặt và trả lại trong `main`).
 _RUN = {"legacy": None}
+# Mã thoát của lượt lịch sử = mã gốc (0, 1) + 3 (b9 fix6).
+LEGACY_EXIT = 3
 
 
 def _meta_value(name, text):
@@ -749,9 +753,16 @@ def load_and_check(path, rounds_wanted, mode="abba", configs=("Off", "Auto")):
 def machine_block(lines):
     """Dòng máy đọc (`VERDICT_KEY`, `PATH_KEY`, `GAUGE_*`, ...) trong một khối mã riêng SAU bảng Markdown (b9 fix3, mục
     10 của Codex pathb9-r3): không xen giữa các hàng của bảng. Trả danh sách dòng để in. Log lịch sử (`--legacy-log`):
-    mọi dòng mang tiền tố `LEGACY_`, để không dòng nào đọc được như kết luận nghiệm thu (b9 fix5)."""
-    prefix = "" if _RUN["legacy"] is None else "LEGACY_"
-    return ["", "```text"] + [prefix + line for line in lines] + ["```"]
+    mỗi dòng thành `legacy_line(dòng)`, để không dòng nào đọc được như kết luận nghiệm thu."""
+    if _RUN["legacy"] is not None:
+        lines = [legacy_line(line) for line in lines]
+    return ["", "```text"] + lines + ["```"]
+
+
+def legacy_line(line):
+    """Dòng máy đọc của log lịch sử (b9 fix6, mục 4 của QC pathb9-fix5): `LEGACY ` + dòng, mọi `=` thành `: `. Bản fix5
+    (`LEGACY_VERDICT=ĐẠT`) còn chứa `VERDICT=`, nên bộ đọc không neo đầu dòng (`VERDICT=(\\S+)`) lấy được `ĐẠT`."""
+    return "LEGACY " + line.replace("=", ": ")
 
 
 def fmt(value, spec="+.2f"):
@@ -2225,7 +2236,12 @@ def main(argv):
                   f"chỉ để đọc lại lịch sử, KHÔNG dùng làm bằng chứng nghiệm thu; phép đo bị ảnh hưởng phải đo lại bằng "
                   f"kit có metadata.")
             print(f"\n```text\nEVIDENCE=legacy label={legacy}\n```\n")
-        return _dispatch(rest, rounds_wanted, rows, fix1, usage)
+        code = _dispatch(rest, rounds_wanted, rows, fix1, usage)
+        # Lượt lịch sử không bao giờ trả 0 (b9 fix6, mục 4 của QC pathb9-fix5): 3 = đọc xong (mã gốc 0), 4 = đọc xong
+        # (mã gốc 1); 2 (lỗi dữ liệu, sai cách dùng) giữ nguyên.
+        if legacy is not None and code in (0, 1):
+            code += LEGACY_EXIT
+        return code
     finally:
         _RUN["legacy"] = None
 

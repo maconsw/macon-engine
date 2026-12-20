@@ -668,8 +668,26 @@ class AsciiDigitsTest(unittest.TestCase):
                 self.assertIn("dùng: parse.py", err)
 
 
-MACHINE = re.compile(r"^(LEGACY_)?(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|PATH_VERDICT|PATH_VERDICT_KEY|"
-                     r"PATH_KEY|PATH_DETERMINISTIC_\w+|GAUGE\w*|FRAME_COUNTERS_\w+|EVIDENCE)[ =]")
+MACHINE = re.compile(r"^(LEGACY_|LEGACY )?(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|PATH_VERDICT|"
+                     r"PATH_VERDICT_KEY|PATH_KEY|PATH_DETERMINISTIC_\w+|GAUGE\w*|FRAME_COUNTERS_\w+|EVIDENCE)[ =:]")
+# Tên dòng máy đọc ở BẤT KỲ chỗ nào của dòng (bộ đọc không neo đầu dòng, mục 4 của QC pathb9-fix5).
+MACHINE_ANYWHERE = re.compile(r"(VERDICT|GAUGE|PATH_KEY|PATH_DETERMINISTIC|FRAME_COUNTERS)\w*")
+
+
+def legacy_line(line):
+    """Dòng máy đọc của log lịch sử như đăng ký b9 fix6: `LEGACY ` + dòng, mọi `=` thành `: `."""
+    return "LEGACY " + line.replace("=", ": ")
+
+
+def fenced(out):
+    """Các dòng trong khối mã ```text của đầu ra."""
+    lines, inside = [], False
+    for line in out.splitlines():
+        if line.startswith("```"):
+            inside = not inside
+        elif inside:
+            lines.append(line)
+    return lines
 
 
 def layout_problems(text):
@@ -1603,7 +1621,7 @@ class PathFix2Test(PathCase):
         # Log b9 fix1 (không cap): đọc được chỉ với --fix1-log (log lịch sử: cùng --legacy-log, b9 fix5), và cận vẫn
         # phải nằm trong khoảng suy ra từ Σcap.
         code, out, err = path_call(self.folder, L(fix1=True), fix1=True)
-        self.assertEqual(code, 0, out + err)
+        self.assertEqual(code, 3, out + err)  # lượt lịch sử đọc xong (b9 fix6: 3, không 0)
         self.assertIn("--fix1-log", out)
         self.bad(L(fix1=True, meta=True), "thiếu trường cap1")
         code, out, err = path_call(self.folder, L(meta=None), fix1=True)
@@ -2431,7 +2449,7 @@ class PathVerdictTest(unittest.TestCase):
 class MetadataTest(unittest.TestCase):
     """b9 fix5, mục chặn 2 của Codex: `load_abba` chỉ phân biệt log có `spinners`, không kiểm cấu hình `Off`/`Auto`, cặp
     SHA hay phiên bản kit; `--verdict-one` luôn in tiêu đề `Auto`. Nay mọi chế độ đòi dòng `KIT_META` của run.sh; log lịch
-    sử chỉ đọc qua `--legacy-log`, kết quả mang tiền tố `LEGACY_`."""
+    sử chỉ đọc qua `--legacy-log`, dòng máy đọc thành `LEGACY <dòng>` không có `=` (b9 fix6), mã thoát 3/4."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -2470,7 +2488,7 @@ class MetadataTest(unittest.TestCase):
         code, out, err = call(args)
         self.assertEqual(code, 2, out + err)
         self.assertIn(f"[{tag}]", err)
-        self.assertNotRegex(out, r"(?m)^(LEGACY_)?(VERDICT|VERDICT_ONE|GAUGE|PATH_VERDICT|PATH_VERDICT_KEY)[ =]")
+        self.assertIsNone(MACHINE_ANYWHERE.search(out), out)
         self.assertNotIn("Traceback", err)
         return err
 
@@ -2483,7 +2501,7 @@ class MetadataTest(unittest.TestCase):
                 self.assertIn(f"A `{SHA_A}`", out)
                 self.assertIn(f"công cụ `{SHA_T}`, kit `{KIT_HASH}`", out)
                 self.assertEqual(layout_problems(out), [])
-                self.assertNotIn("LEGACY_", out)
+                self.assertNotIn("LEGACY", out)
         _, out, _ = call(self.invocations()[3][1])
         self.assertIn("# Kết luận một lượt (lượt cấu hình `Auto`,", out)
         self.assertIn("MODE `abba`, cấu hình `Auto`", out)
@@ -2597,26 +2615,46 @@ class MetadataTest(unittest.TestCase):
         for label, args, line in self.invocations(meta=None):
             with self.subTest(mode=label):
                 code, out, err = call(args + ["--legacy-log", "path-b9-old"])
-                self.assertEqual(code, 0, out + err)
+                # b9 fix6, mục 4 của QC pathb9-fix5: lượt lịch sử không bao giờ trả 0 (bản fix5: mã 0).
+                self.assertEqual(code, 3, out + err)
                 self.assertTrue(out.startswith("**LỊCH SỬ, KHÔNG CÓ METADATA** (`--legacy-log path-b9-old`)"), out[:200])
                 self.assertIn("KHÔNG dùng làm bằng chứng nghiệm thu", out)
                 self.assertIn("EVIDENCE=legacy label=path-b9-old", out)
-                self.assertIn("LEGACY_" + line, out)
-                # Không dòng máy đọc nào không có tiền tố: không công cụ nào đọc nhầm làm kết luận nghiệm thu.
-                self.assertNotRegex(out, r"(?m)^(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|GAUGE|GAUGE_K\d|"
-                                         r"PATH_VERDICT|PATH_VERDICT_KEY|PATH_KEY|FRAME_COUNTERS_SAME)[ =]")
+                self.assertIn(legacy_line(line), out)
+                # Không token máy đọc nào, kể cả với bộ đọc không neo đầu dòng (bản fix5 in `LEGACY_VERDICT=ĐẠT`, bộ
+                # đọc `VERDICT=(\S+)` lấy được `ĐẠT`): mọi dòng có tên dòng máy đọc không chứa `=`.
+                self.assertNotIn("VERDICT=", out)
+                for text in out.splitlines():
+                    if MACHINE_ANYWHERE.search(text):
+                        self.assertTrue(text.startswith("LEGACY ") and "=" not in text, text)
                 self.assertIn("cấu hình, cặp SHA, phiên bản kit không kiểm được", out)
                 self.assertEqual(layout_problems(out), [])
         _, out, _ = call(self.invocations(meta=None)[3][1] + ["--legacy-log", "auto1"])
         self.assertIn("# Kết luận một lượt (lượt cấu hình không rõ (log lịch sử),", out)
         self.assertNotIn("lượt `Auto`", out)
-        # Kết quả lịch sử = kết quả của cùng số liệu có metadata, chỉ khác tiền tố (kiểm số như log thường).
-        for (_, a, _), (_, b, _) in zip(self.invocations(meta=True), self.invocations(meta=None)):
+        # Kết quả lịch sử = kết quả của cùng số liệu có metadata, chỉ khác dạng dòng máy đọc (kiểm số như log thường);
+        # mã = mã gốc + 3. Gồm một ca mã gốc 1 (bộ đếm khung lệch ⇒ 4).
+        pairs = [(a, b) for (_, a, _), (_, b, _) in zip(self.invocations(meta=True), self.invocations(meta=None))]
+        mismatched = []
+        for meta in (True, None):
+            lines = log_lines(8, factor=pattern(1.0, 1.0), meta=meta)
+            k = next(k for k, line in enumerate(lines) if line.startswith("### FrameReport mức Counters"))
+            lines[k] = lines[k].replace("60 primitive", "61 primitive")
+            mismatched.append([self.w(lines), "--rounds", "8"])
+        pairs.append(tuple(mismatched))
+        codes = set()
+        for a, b in pairs:
             ca, oa, _ = call(a)
             cb, ob, _ = call(b + ["--legacy-log", "x"])
-            pick = lambda o, p: [l[len(p):] for l in o.splitlines() if MACHINE.match(l) and l.startswith(p)  # noqa: E731
-                                 and not l.startswith(p + "EVIDENCE")]
-            self.assertEqual((ca, pick(oa, "")), (cb, pick(ob, "LEGACY_")))
+            codes.add(ca)
+            self.assertEqual(cb, ca + 3, ob)
+            # `FRAME_COUNTERS_DIFF` nêu tệp và số dòng (log lịch sử ngắn hơn một dòng): so phần còn lại.
+            plain = lambda o: [l for l in fenced(o) if not l.startswith(("EVIDENCE=", "FRAME_COUNTERS_DIFF"))]  # noqa
+            self.assertEqual([legacy_line(line) for line in plain(oa)],
+                             [line for line in plain(ob) if not line.startswith("LEGACY FRAME_COUNTERS_DIFF")])
+            self.assertEqual(sum(l.startswith("FRAME_COUNTERS_DIFF") for l in fenced(oa)),
+                             sum(l.startswith("LEGACY FRAME_COUNTERS_DIFF") for l in fenced(ob)))
+        self.assertEqual(codes, {0, 1})
         # Log lịch sử hỏng vẫn bị từ chối như log thường.
         broken = log_lines(2, clk=False, meta=None)
         code, out, err = call([self.w(broken), "--rounds", "2", "--legacy-log", "x"])
@@ -2637,8 +2675,8 @@ class MetadataTest(unittest.TestCase):
         code, out, err = call(["--path", p, "--rounds", "5", "--fix1-log"])
         self.assertEqual(code, 2, out + err)
         code, out, err = call(["--path", p, "--rounds", "5", "--fix1-log", "--legacy-log", "pfix1"])
-        self.assertEqual(code, 0, out + err)
-        self.assertIn("LEGACY_PATH_VERDICT_KEY", out)
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("LEGACY PATH_VERDICT_KEY ", out)
         # Trạng thái lịch sử không rò sang lần gọi sau (main dùng lại trong cùng tiến trình).
         code, out, err = call([good, "--rounds", "8"])
         self.assertEqual(code, 2, out + err)
