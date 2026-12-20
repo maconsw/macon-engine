@@ -995,9 +995,17 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
     [32, 16]–[96, 64] dp tô gradient tuyến tính từ (32, 0) dp đen `(0, 0, 0)` tới (96, 0) dp trắng `(255, 255, 255)`. Gốc
     `g = (32, 16)` dp. Oracle như ca gradient ở trên. Bỏ trừ gốc ở bản ghi gradient (PL-5) dời `t` đi `32 / 64 = 0,5`, kênh
     lệch hàng chục mã ⇒ đỏ.
-  - `layer_text_matches_direct`: canvas 96 × 32 dp nền trắng, scale 1 và 1,5. Lớp `o = 0,5` [32, 0]–[96, 32] dp chứa chữ
-    "Ag" đen cỡ 16 dp tại (40, 8) dp. Oracle vi sai như ca chữ ở trên. Bỏ trừ gốc ở instance glyph (PL-28) đặt glyph lệch
-    `g.x = 32` dp trong target 64 dp ⇒ đỏ.
+  - `layer_text_matches_direct`: canvas 96 × 32 dp nền trắng, scale 1 và 1,5. `Clip` [32, 0]–[96, 32] dp (`ClipGroup`, neo
+    cạnh trái và trên của `V`) chứa lớp `o = 0,5` không hình với chữ "Ag" đen cỡ 16 dp tại (40, 8) dp. **Gốc dự kiến tính
+    độc lập** trước khi kiểm ảnh: `E_t` = hộp layout (góc trên-trái = `origin` = (40, 8) dp, `display_list.rs:419-420`)
+    nới 1 em = 16 dp, nên bắt đầu tại (24, −8) dp; `E_p = ∅`; `V = V_t = E_t ∩ K ∩ D` bắt đầu tại
+    (max(24, 32), max(−8, 0)) = (32, 0) dp, tức `g` = (32, 0) px ở 1x và (48, 0) px ở 1,5x. Cả hai thành phần của `g` do
+    clip quyết định nên không phụ thuộc số đo phông (bản trước không có `Clip`: khi đó `g.x` = 24 dp, không phải 32, và API
+    lớp không có tham số đặt biên). Cạnh phải và dưới của `V` phụ thuộc layout: test đọc, không kỳ vọng số. Test đọc `V`
+    thực tế qua móc `#[cfg(test)]` (bản ghi `V` của từng lớp trong khung), khẳng định `g` bằng giá trị dự kiến, `I ⊆ V` và
+    `layer_rebuilds == 0` **trước** khi kiểm ảnh; rồi oracle vi sai như ca chữ ở trên. Bỏ trừ gốc ở instance glyph (PL-28)
+    vẽ glyph tại x = 40 dp trong toạ độ target thay vì 8 dp, trong target rộng `V.x1 − 32` dp: glyph lệch 32 dp, phần lớn
+    bị cắt ⇒ đỏ.
 - **Mô hình `B_eff` (b10, X18 (8)):** chuỗi ngẫu nhiên OOM/sạch/validation/mất device/`set_budget`/damage/thời gian
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
