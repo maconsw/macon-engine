@@ -27,8 +27,11 @@ luận) và kiểm: mode đúng chế độ, cấu hình đúng kết luận (`-
 `path`: `path`), cặp SHA, `rounds` = `--rounds`; hai lượt của một kết luận phải cùng mọi trường (cùng cấu hình, cùng cặp
 SHA, cùng kit, cùng frame_report.rs). Tiêu đề báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
 b9 fix6 (mục 5 của QC pathb9-fix5): `kit` phải bằng băm kit của CHÍNH parser này (`own_kit_hash`, các tệp cạnh
-parse.py), để kết luận do đúng parser của kit đã đo; khác ⇒ [meta.kit], trừ khi có `--allow-kit-mismatch` (cảnh báo ra
-stderr, tiêu đề ghi "KHÁC kit của parser này", cuối đầu ra có `EVIDENCE=kit-mismatch`). `fr` (b9 fix6) là SHA-256 của
+parse.py), để kết luận do đúng parser của kit đã đo; khác ⇒ [meta.kit]: đọc bằng parse.py của cây đo hay của worktree ở
+SHA `tools`. `--allow-kit-mismatch` chỉ đọc để đối chiếu (cảnh báo ra stderr, tiêu đề ghi "KHÁC kit của parser này",
+cuối đầu ra có `EVIDENCE=kit-mismatch`); b9 fix7 (mục 1 của QC pathb9-fix6 r2): như `--legacy-log`, mỗi dòng máy đọc
+thành `KIT-MISMATCH <dòng>` với mọi `=` đổi thành `: ` (không token `VERDICT=` nào) và mã thoát 5 (mã gốc 0) hay 6 (mã
+gốc 1), không bao giờ 0; lỗi dữ liệu vẫn là 2. `fr` (b9 fix6) là SHA-256 của
 `crates/macon-engine/examples/frame_report.rs` của gốc cây đo (mã đo của chế độ `path`; ở abba là tệp của A, đã có
 `cmp` của run.sh); parser chỉ kiểm miền và so giữa hai lượt, không so với tệp nào cạnh nó (cây đo không phải repo).
 
@@ -610,7 +613,8 @@ META_RULES = {
     "meta.commits": "abba, gauge: b là SHA và a ≠ b; path: b = -",
     "meta.rounds": "rounds của metadata = --rounds",
     "meta.kit": "kit của log = kit của chính parser này (băm `KIT_FILES` cạnh parse.py, như `kit_meta` của run.sh); khác "
-                "⇒ từ chối, trừ khi có --allow-kit-mismatch (in cảnh báo, ghi EVIDENCE=kit-mismatch)",
+                "⇒ từ chối; --allow-kit-mismatch chỉ đọc để đối chiếu (cảnh báo, EVIDENCE=kit-mismatch, dòng máy đọc "
+                "`KIT-MISMATCH ` không có `=`, mã 5/6, không bao giờ 0)",
     "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, frame_report.rs, số vòng",
     "meta.legacy": "--legacy-log chỉ cho log KHÔNG có KIT_META",
 }
@@ -628,6 +632,8 @@ LEGACY_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 _RUN = {"legacy": None, "allow_kit": False, "kit_mismatch": []}
 # Mã thoát của lượt lịch sử = mã gốc (0, 1) + 3 (b9 fix6).
 LEGACY_EXIT = 3
+# Mã thoát khi kit của log khác kit của parser (`--allow-kit-mismatch`) = mã gốc (0, 1) + 5 (b9 fix7).
+KIT_MISMATCH_EXIT = 5
 
 
 def _meta_value(name, text):
@@ -724,12 +730,13 @@ def check_meta(path, mode, configs, rounds_wanted):
         if not _RUN["allow_kit"]:
             have = "không tính được (thiếu tệp kit cạnh parse.py)" if own is None else f"`{own}`"
             raise DataError(f"{path}:{n}: kit của lượt đo {meta['kit']} khác kit của parser này ({have}): kết luận phải "
-                            f"do đúng parser của kit đã đo; đọc bằng kit đó, hay thêm --allow-kit-mismatch (kết quả ghi "
-                            f"rõ là kit khác) [meta.kit]")
+                            f"do đúng parser của kit đã đo; đọc bằng parse.py của cây đo (changes/WP-PATH-perf của cây "
+                            f"prepare.sh dựng), hay của `git -c core.autocrlf=false worktree add <thư mục> "
+                            f"{meta['tools']}` (SHA `tools` của KIT_META) [meta.kit]")
         if (path, meta["kit"]) not in _RUN["kit_mismatch"]:
             _RUN["kit_mismatch"].append((path, meta["kit"]))
-            print(f"CẢNH BÁO: {path}: kit của lượt đo {meta['kit']} khác kit của parser này ({own}); cho qua vì "
-                  f"--allow-kit-mismatch", file=sys.stderr)
+            print(f"CẢNH BÁO: {path}: kit của lượt đo {meta['kit']} khác kit của parser này ({own}); chỉ đọc để đối "
+                  f"chiếu vì --allow-kit-mismatch, kết quả KHÔNG phải kết luận", file=sys.stderr)
     return meta
 
 
@@ -798,9 +805,13 @@ def load_and_check(path, rounds_wanted, mode="abba", configs=("Off", "Auto")):
 def machine_block(lines):
     """Dòng máy đọc (`VERDICT_KEY`, `PATH_KEY`, `GAUGE_*`, ...) trong một khối mã riêng SAU bảng Markdown (b9 fix3, mục
     10 của Codex pathb9-r3): không xen giữa các hàng của bảng. Trả danh sách dòng để in. Log lịch sử (`--legacy-log`):
-    mỗi dòng thành `legacy_line(dòng)`, để không dòng nào đọc được như kết luận nghiệm thu."""
+    mỗi dòng thành `legacy_line(dòng)`, để không dòng nào đọc được như kết luận nghiệm thu. Kit của log khác kit của
+    parser (`--allow-kit-mismatch`, b9 fix7): mỗi dòng thành `kit_mismatch_line(dòng)`, cùng lý do. Mọi chế độ kiểm
+    metadata của mọi log trước khi in bảng nào, nên danh sách kit khác đã đủ khi tới đây."""
     if _RUN["legacy"] is not None:
         lines = [legacy_line(line) for line in lines]
+    elif _RUN["kit_mismatch"]:
+        lines = [kit_mismatch_line(line) for line in lines]
     return ["", "```text"] + lines + ["```"]
 
 
@@ -808,6 +819,13 @@ def legacy_line(line):
     """Dòng máy đọc của log lịch sử (b9 fix6, mục 4 của QC pathb9-fix5): `LEGACY ` + dòng, mọi `=` thành `: `. Bản fix5
     (`LEGACY_VERDICT=ĐẠT`) còn chứa `VERDICT=`, nên bộ đọc không neo đầu dòng (`VERDICT=(\\S+)`) lấy được `ĐẠT`."""
     return "LEGACY " + line.replace("=", ": ")
+
+
+def kit_mismatch_line(line):
+    """Dòng máy đọc khi kit của log khác kit của parser (b9 fix7, mục 1 của QC pathb9-fix6 r2): `KIT-MISMATCH ` + dòng,
+    mọi `=` thành `: `. Bản fix6 giữ nguyên `VERDICT=ĐẠT` và mã 0, trong khi WP-PATH.md mục 10 định nghĩa ĐẠT khi và chỉ
+    khi `VERDICT=ĐẠT`: kết luận của một parser khác kit đã đo."""
+    return "KIT-MISMATCH " + line.replace("=", ": ")
 
 
 def fmt(value, spec="+.2f"):
@@ -2245,7 +2263,8 @@ def main(argv):
              " | parse.py --path <path.log> --rounds N | parse.py --path-verdict <p1.log> <p2.log> --rounds 5;"
              " log lịch sử không có KIT_META: thêm --legacy-log NHÃN (kết quả không dùng nghiệm thu);"
              " --fix1-log chỉ cùng --legacy-log, với --path hay --path-verdict;"
-             " kit của log khác kit của parser: chỉ đọc được với --allow-kit-mismatch (kết quả ghi rõ)")
+             " kit của log khác kit của parser: đọc bằng parse.py của kit đã đo; --allow-kit-mismatch chỉ đọc để"
+             " đối chiếu (mã 5/6, không có dòng KEY=)")
     if args.count("--allow-kit-mismatch") > 1:
         print(usage, file=sys.stderr)
         return 2
@@ -2293,10 +2312,15 @@ def main(argv):
         if legacy is not None and code in (0, 1):
             code += LEGACY_EXIT
         if _RUN["kit_mismatch"]:
-            # b9 fix6, mục 5 của QC pathb9-fix5: kết quả của một parser khác kit đã đo ghi rõ ở cuối đầu ra.
+            # b9 fix6, mục 5 của QC pathb9-fix5: kết quả của một parser khác kit đã đo ghi rõ ở cuối đầu ra. b9 fix7 (mục
+            # 1 của QC pathb9-fix6 r2): như lượt lịch sử, không bao giờ trả 0: 5 = đọc xong (mã gốc 0), 6 = đọc xong (mã
+            # gốc 1); 2 giữ nguyên. Dòng máy đọc đã thành `KIT-MISMATCH ...` (`machine_block`).
+            if code in (0, 1):
+                code += KIT_MISMATCH_EXIT
             logs = ", ".join(f"{p} kit {k}" for p, k in _RUN["kit_mismatch"])
             print(f"\n**KIT KHÁC** (`--allow-kit-mismatch`): parser này (kit `{own_kit_hash()}`) không phải parser của "
-                  f"kit đã đo ({logs}). Kết quả trên KHÔNG phải kết luận của kit đã đo; chỉ để đối chiếu.")
+                  f"kit đã đo ({logs}). Kết quả trên KHÔNG phải kết luận của kit đã đo; chỉ để đối chiếu. Kết luận "
+                  f"nghiệm thu: đọc lại bằng parse.py của kit đã đo.")
             print("\n```text\n" + "\n".join(f"EVIDENCE=kit-mismatch parser={own_kit_hash()} log={k}"
                                             for _, k in _RUN["kit_mismatch"]) + "\n```")
         return code

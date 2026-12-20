@@ -698,6 +698,12 @@ def legacy_line(line):
     return "LEGACY " + line.replace("=", ": ")
 
 
+def kit_mismatch_line(line):
+    """Dòng máy đọc khi kit của log khác kit của parser (`--allow-kit-mismatch`, b9 fix7): `KIT-MISMATCH ` + dòng, mọi
+    `=` thành `: `."""
+    return "KIT-MISMATCH " + line.replace("=", ": ")
+
+
 def fenced(out):
     """Các dòng trong khối mã ```text của đầu ra."""
     lines, inside = [], False
@@ -2648,14 +2654,22 @@ class MetadataTest(unittest.TestCase):
             with self.subTest(mode=label):
                 err = self.rejected(args, "meta.kit")
                 self.assertIn(f"khác kit của parser này (`{KIT_HASH}`)", err)
-                # Cờ tường minh: qua, cảnh báo ra stderr, tiêu đề và cuối đầu ra ghi rõ kit khác.
+                # b9 fix7: thông báo chỉ cách đọc bằng parser của kit đã đo, không gợi ý cờ đọc đối chiếu.
+                self.assertNotIn("--allow-kit-mismatch", err)
+                self.assertIn(f"worktree add <thư mục> {SHA_T}`", err)
+                # Cờ tường minh: đọc được để đối chiếu, cảnh báo ra stderr, tiêu đề và cuối đầu ra ghi rõ kit khác; dòng
+                # máy đọc như log lịch sử (b9 fix7: không token `KEY=`, mã riêng 5, không bao giờ 0).
                 code, out, err = call(args + ["--allow-kit-mismatch"])
-                self.assertEqual(code, 0, out + err)
-                self.assertIn(line, out)
+                self.assertEqual(code, 5, out + err)
+                self.assertIn(kit_mismatch_line(line), out)
                 self.assertIn("CẢNH BÁO", err)
                 self.assertIn(f"kit `{OTHER_KIT}` (KHÁC kit của parser này `{KIT_HASH}`", out)
                 self.assertIn("**KIT KHÁC** (`--allow-kit-mismatch`)", out)
                 self.assertIn(f"EVIDENCE=kit-mismatch parser={KIT_HASH} log={OTHER_KIT}", out)
+                self.assertNotIn("VERDICT=", out)
+                for text in out.splitlines():
+                    if MACHINE_ANYWHERE.search(text):
+                        self.assertTrue(text.startswith("KIT-MISMATCH ") and "=" not in text, text)
                 self.assertEqual(layout_problems(out), [])
         # Đúng kit: tiêu đề nói rõ khớp, không cảnh báo; cờ không đổi gì.
         for args in (self.invocations()[0][1], self.invocations()[0][1] + ["--allow-kit-mismatch"]):
@@ -2666,6 +2680,39 @@ class MetadataTest(unittest.TestCase):
             self.assertNotIn("CẢNH BÁO", err)
         code, out, err = call(self.invocations()[0][1] + ["--allow-kit-mismatch"] * 2)
         self.assertEqual(code, 2, out + err)
+
+    def test_kit_mismatch_is_never_a_verdict(self):
+        # b9 fix7, mục 1 của QC pathb9-fix6 r2: hai log hợp lệ `kit=111…1` + `--allow-kit-mismatch` ⇒ mã 0 và dòng
+        # `VERDICT=ĐẠT` neo đầu dòng, trong khi WP-PATH.md mục 10 định nghĩa "ĐẠT khi và chỉ khi `VERDICT=ĐẠT`": kết luận
+        # của một parser KHÁC kit đã đo. Nay: mã riêng khác 0 (5 = đọc xong, mã gốc 0; 6 = mã gốc 1), không `VERDICT=`.
+        other = {"kit": OTHER_KIT}
+        args = ["--verdict", self.w(self.abba(meta=other)), self.w(self.abba(run=1, meta=other)), "--rounds", "8"]
+        code, out, err = call(args + ["--allow-kit-mismatch"])
+        self.assertNotEqual(code, 0, out + err)
+        self.assertEqual(code, 5, out + err)
+        self.assertNotRegex(out, r"(?m)^VERDICT")
+        self.assertNotIn("VERDICT=", out + err)
+        self.assertIn("KIT-MISMATCH VERDICT: ĐẠT", out)
+        # Đối chứng: cùng số liệu, kit đúng ⇒ mã 0, `VERDICT=ĐẠT`; cùng dòng máy đọc sau phép đổi dạng.
+        good = ["--verdict", self.w(self.abba()), self.w(self.abba(run=1)), "--rounds", "8"]
+        code0, out0, _ = call(good)
+        self.assertEqual(code0, 0, out0)
+        self.assertRegex(out0, r"(?m)^VERDICT=ĐẠT$")
+        plain = lambda o: [l for l in fenced(o) if not l.startswith("EVIDENCE=")]  # noqa: E731
+        self.assertEqual([kit_mismatch_line(line) for line in plain(out0)], plain(out))
+        # Mã gốc 1 (bộ đếm khung lệch) ⇒ 6.
+        lines = log_lines(8, factor=pattern(1.0, 1.0), meta=other)
+        k = next(k for k, line in enumerate(lines) if line.startswith("### FrameReport mức Counters"))
+        lines[k] = lines[k].replace("60 primitive", "61 primitive")
+        code, out, err = call([self.w(lines), "--rounds", "8", "--allow-kit-mismatch"])
+        self.assertEqual(code, 6, out + err)
+        self.assertIn("KIT-MISMATCH FRAME_COUNTERS_SAME: 0", out)
+        # Lỗi dữ liệu vẫn là 2; trạng thái không rò sang lần gọi sau.
+        code, out, err = call([self.w(log_lines(2, clk=False, meta=other)), "--rounds", "2", "--allow-kit-mismatch"])
+        self.assertEqual(code, 2, out + err)
+        code, out, _ = call(good)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("KIT-MISMATCH", out)
 
     def test_a_different_parser_rejects_the_log(self):
         # Parser của một kit khác (một tệp kit đổi một byte, hay thiếu tệp) chạy như CLI thật trên log hợp lệ của kit này.
