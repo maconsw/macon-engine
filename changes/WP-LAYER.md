@@ -1719,9 +1719,50 @@ một tầng, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_after
 (dựng lại, lùi thật) = phần giữ ngoài pool + đích + buffer đọc về (như `msaa_budget_tests`) + byte target, với lề 1.024 B
 hoặc 512 B cho instance (đủ cho một rect và một quad ghép, nhỏ hơn hiệu `bytes(V') − bytes(V)` = 768 B ở ca "chỉ đủ `V`").
 
-Kết quả chạy: xem "Kết quả b4" ngay dưới (điền sau khi chạy trên home1).
+Kết quả chạy: xem "Kết quả b4" ngay dưới.
 
-**Kết quả b4.** CHƯA CHẠY (chờ home1).
+**Kết quả b4.** Nhãn: **chưa nghiệm thu** (Q-L9: chưa có số đo hiệu năng).
+
+Test (home1, llvmpipe, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::layer_tests`): 24
+passed, 0 failed, không `SKIPPED`. Golden `layer_opacity_1x`, `layer_opacity_1_5x`: không ghi lại, so hai PNG của b1 đã
+duyệt; mọi golden hiện có không đổi byte (b4 không chạm `tests/golden/`).
+
+Đột biến (17, home1, mỗi đột biến thay đúng một đoạn mã rồi chạy 24 test lớp với `MACON_REQUIRE_GPU=1`; baseline 24/24
+xanh; script tạm không commit). Kết quả **17/17 bị bắt**:
+
+| # | Đột biến (tệp: thay đổi) | Test đỏ |
+|---|---|---|
+| M1 | PL-2, alpha áp hai lần (`draw/layer.rs`: tint ghép `o · o · a`) | `layer_opacity_golden`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_leaves_in_target_match_direct`, `layer_rebuild_budget_fits_one_target`, `layer_rebuild_once_on_overflow`, `layer_texel_edges_exact`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_matches_direct`, `layer_text_over_gradient` |
+| M2 | PL-48, bỏ cull L6 (`draw/layer.rs`: `Step::Cull` sau dựng vẫn `layer_finish` cỡ `W`) | `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_text_estimate_outside_clip_not_culled` |
+| M3 | PL-6, gốc lệch 1 texel (`draw.rs`: `instance[0] -= g.x + 1`) | `layer_opacity_golden`, `layer_texel_edges_exact`, `layer_fractional_coords`, `layer_leaves_in_target_match_direct`, `layer_rebuild_budget_fits_one_target`, `layer_rebuild_once_on_overflow`, `layer_text_over_gradient` |
+| M4 | Làm phẳng bỏ clip (`draw/layer.rs`: `inner` thay bằng cả đích) | `layer_flatten_matches_direct` |
+| M5 | PL-18, lùi không nhân `alpha_scale` (`draw/layer.rs`: `factor = 1` ở `layer_fallback`) | `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_after_build_denied`, `fallback_b4_real_budget_denied`, `layer_rebuild_budget_fits_v_only` |
+| M6 | Đếm sai: lớp làm phẳng cộng vào `layers` | `layer_counters_exact`, `layer_flatten_matches_direct`, `layer_text_estimate_outside_clip_flattened` |
+| M7 | Dùng lại target theo khoá sai (`draw/layer.rs`: điều kiện `created` đảo) | `layer_target_reuse_frames` |
+| M8 | PL-28, không trừ gốc ở instance glyph (`text_render.rs`) | `layer_text_matches_direct`, `layer_text_over_gradient`, `layer_text_estimate_outside_clip_not_culled`, `layer_leaves_in_target_match_direct` |
+| M9 | PL-5, không dời header gradient theo gốc (`draw.rs`: `origin: [0, 0]`) | `layer_gradient_origin`, `layer_text_over_gradient`, `layer_leaves_in_target_match_direct` |
+| M10 | PL-58, quad ghép theo `V` thay `T_L` | `layer_rebuild_once_on_overflow`, `layer_rebuild_budget_fits_one_target` |
+| M11 | Mực của chữ không ghi (`draw.rs`: bỏ `note_ink` của chữ) | `layer_text_estimate_outside_clip_not_culled`, `layer_text_matches_direct` |
+| M12 | PL-25, lùi sau dựng không trả bộ đếm (`draw/layer.rs`: bỏ `restore_counters`) | `fallback_after_build_denied` |
+| M13 | Viewport trong lớp bị bỏ mà không đếm `nested_skipped` (`draw.rs`) | `layer_b4_skips_nested_content` |
+| M14 | PL-37, bỏ lần kiểm trước (i) | `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_counters_exact` |
+| M15 | Không trừ gốc ở instance bóng (`draw.rs`) | `layer_leaves_in_target_match_direct` |
+| M16 | Không trừ gốc ở đỉnh path (`draw.rs`: `write_mesh` nhận `offset` thay `offset − g`) | `layer_leaves_in_target_match_direct` |
+| M17 | PL-52, mực của lá cắt theo hộp dựng `W` (che tràn, không bao giờ dựng lại) | `layer_rebuild_once_on_overflow`, `layer_rebuild_budget_fits_one_target`, `layer_rebuild_budget_fits_v_only` |
+
+A/B I-L1 (home1, llvmpipe): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1` rồi `sha256sum *` trong `target/tmp/rt1-ab`, ở hai cây: A = `origin/main`
+`2518887` (worktree tạm, đã xoá; so với gốc nhánh `7337bb2` chỉ khác tài liệu ADR), B = nhánh b4. Hai lần chạy đều
+`2 passed`, mỗi cây 82 tệp (81 `.rgba`, 1 `flood_first.err` như mong đợi). **82/82 sha256 bằng nhau**; bảng 82 dòng
+(đầu ra `sha256sum *`, thứ tự tên tệp, dòng kết thúc LF) có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở cả A và B. Vế bộ đếm của I-L1 chưa kiểm (ghi chú 11).
+
+Hiệu năng (2.3, 7): **CHƯA ĐO**. Tệp `D:\maconsw\pm\home1-alone` (PM báo máy yên) chưa có khi chạy b4, nên `render` và
+`encode_ns` của S20 có lớp so S20-phẳng (`o = 1`, 3 lượt × 200 khung) và chi phí `content_bounds` trong khung chưa đo;
+PM lập lịch. Ngân sách của 7 áp nguyên khi đo.
+
+Kích thước: b4 không đổi kiểu nào của `display_list` (chỉ thêm `DisplayList::push_layer` nội bộ), nên `size_of` của b2
+(`Primitive` 112 B, `LayerPrimitive` 88 B) giữ nguyên (suy ra từ mã, không đo lại).
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
