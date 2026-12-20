@@ -990,9 +990,16 @@ fn blur_ref_plan_bytes_fixed() {
     ] {
         let d = IRect::new(0, 0, w, h);
         for &(sigma, tw, th, peak, passes) in rows {
-            let p = plan_layer(d, d, [0, 0], &[blur_dp(sigma as f32)], 1.0, stride, |_| {
-                true
-            })
+            let p = plan_layer(
+                d,
+                d,
+                [0, 0],
+                &[blur_dp(sigma as f32)],
+                1.0,
+                stride,
+                MAX_TEXTURE_DIM_2D,
+                |_| true,
+            )
             .unwrap();
             assert_eq!(
                 (p.target.width(), p.target.height()),
@@ -1030,6 +1037,7 @@ fn blur_ref_plan_bytes_fixed() {
             &[ds_dp(offset, sigma, 0.4)],
             1.0,
             stride,
+            MAX_TEXTURE_DIM_2D,
             |_| true,
         )
         .unwrap();
@@ -1047,6 +1055,7 @@ fn blur_ref_plan_bytes_fixed() {
         &[ds_dp([0.0, 2.0], 4.0, 0.4)],
         1.0,
         stride,
+        MAX_TEXTURE_DIM_2D,
         |_| true,
     )
     .unwrap();
@@ -1087,6 +1096,7 @@ fn blur_ref_plan_bytes_fixed() {
         &[blur_dp(8.0)],
         1.0,
         stride,
+        MAX_TEXTURE_DIM_2D,
         |_| true,
     )
     .unwrap();
@@ -1094,11 +1104,29 @@ fn blur_ref_plan_bytes_fixed() {
     assert_eq!(clipped.out, Some(IRect::new(100, 100, 300, 200)));
     let far = IRect::new(5000, 5000, 5100, 5100);
     assert_eq!(
-        plan_layer(far, d, [5000, 5000], &[blur_dp(8.0)], 1.0, stride, |_| true),
+        plan_layer(
+            far,
+            d,
+            [5000, 5000],
+            &[blur_dp(8.0)],
+            1.0,
+            stride,
+            MAX_TEXTURE_DIM_2D,
+            |_| true
+        ),
         None
     );
     assert_eq!(
-        plan_layer(d, d, [0, 0], &[blur_dp(0.1)], 1.0, stride, |_| true),
+        plan_layer(
+            d,
+            d,
+            [0, 0],
+            &[blur_dp(0.1)],
+            1.0,
+            stride,
+            MAX_TEXTURE_DIM_2D,
+            |_| true
+        ),
         None
     );
 
@@ -1199,4 +1227,73 @@ fn blur_ref_plan_bytes_fixed() {
         ladder(8, 8, &blur, stride, two_part(255)),
         Outcome::LayerFallback { effects_skipped: 2 }
     );
+}
+
+/// Giới hạn cạnh (3.4): `T` có cạnh lớn hơn `max_texture_dimension_2d` ⇒ `TooLarge` ⇒ lùi cả lớp (`effects_skipped =
+/// 1 + n`; tất định, không thử thang H-B); biên 8.192 / 8.200 px ở cả hai chiều. Giới hạn áp cho cạnh của `T` (target
+/// `C` đầy đủ), không cho `T/d`: bậc thô không cứu được lớp. Offset `3e38` dp ở scale 3 ⇒ `∞` ⇒ kẹp `2^14` px ⇒ lùi.
+#[test]
+fn blur_ref_target_edge_limit_falls_back() {
+    let stride = slot_stride(256);
+    let kd = IRect::new(-20_000, -20_000, 20_000, 20_000);
+    let calls = std::cell::Cell::new(0);
+    let plan = |w: i64, h: i64, fx: &[EffectDp], scale: f32| {
+        plan_layer(
+            IRect::new(0, 0, w, h),
+            kd,
+            [0, 0],
+            fx,
+            scale,
+            stride,
+            MAX_TEXTURE_DIM_2D,
+            |_| {
+                calls.set(calls.get() + 1);
+                true
+            },
+        )
+        .expect("T")
+    };
+    let fallback = Outcome::LayerFallback { effects_skipped: 2 };
+    // Blur 8 px: lề 43 ⇒ T = V nới 48 mỗi phía (V bội 8).
+    let blur = [blur_dp(8.0)];
+    for (w, h, edge_ok) in [
+        (8096, 64, true),
+        (8104, 64, false),
+        (64, 8096, true),
+        (64, 8104, false),
+    ] {
+        calls.set(0);
+        let p = plan(w, h, &blur, 1.0);
+        assert_eq!((p.target.width(), p.target.height()), (w + 96, h + 96));
+        if edge_ok {
+            assert!(
+                matches!(
+                    p.outcome,
+                    Outcome::Plan {
+                        effects_skipped: 0,
+                        ..
+                    }
+                ),
+                "{w}x{h}: {:?}",
+                p.outcome
+            );
+            assert_eq!(calls.get(), 1, "{w}x{h}");
+        } else {
+            assert_eq!(p.outcome, fallback, "{w}x{h}");
+            assert_eq!(calls.get(), 0, "{w}x{h}: TooLarge không thử thang");
+        }
+    }
+    // Cạnh T sau bậc d: Blur 64 px (d_σ 8, lề 267 ⇒ nới 272). T rộng 8.200 (T/8 rộng 1.025) vẫn lùi; 8.192 chạy ở d 8.
+    let wide = [blur_dp(64.0)];
+    let p = plan(7656, 64, &wide, 1.0);
+    assert_eq!(p.target.width(), 8200);
+    assert_eq!(p.outcome, fallback);
+    let p = plan(7648, 64, &wide, 1.0);
+    assert_eq!(p.target.width(), 8192);
+    assert!(matches!(p.outcome, Outcome::Plan { ref levels, .. } if *levels == [8]));
+    // Offset 3e38 dp ở scale 3 ⇒ ∞ ⇒ kẹp 2^14 px: T rộng 64 + 16.384 ⇒ lùi.
+    let p = plan(64, 64, &[ds_dp([3e38, 0.0], 0.0, 0.5)], 3.0);
+    assert_eq!(p.insets, [0, 0, 16_384, 0]);
+    assert_eq!(p.target.width(), 16_448);
+    assert_eq!(p.outcome, fallback);
 }

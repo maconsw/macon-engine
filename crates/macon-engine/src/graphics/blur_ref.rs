@@ -58,6 +58,9 @@ pub(crate) const GRID_PX: i64 = 8;
 pub(crate) const OFFSET_CLAMP_PX: f32 = 16_384.0;
 /// Byte mỗi texel của mọi target (định dạng đích 8 bit RGBA, C-B7).
 pub(crate) const BYTES_PER_TEXEL: u64 = 4;
+/// `max_texture_dimension_2d` hiệu lực (`Limits::default()`, 2.1, 3.10): `T` có cạnh lớn hơn ⇒ `TooLarge` ⇒ lùi cả
+/// lớp (3.4 "Giới hạn cạnh").
+pub(crate) const MAX_TEXTURE_DIM_2D: i64 = 8192;
 /// Trần công việc của một lần [`run`] hay [`ideal`] (đơn vị của [`work`], [`ideal_work`]). Số đo `bl1` trên home1
 /// (bản debug, khoảng `EPS_Q`, `blur_ref_cost_report`): 27–48 ns mỗi đơn vị, nên trần ≈ 30–50 s; cảnh `Blur` lớn nhất
 /// của `bl5` (σ 128 px, `T` 1.120 × 1.120) cần 120.422.400 đơn vị (3,3 s), dưới trần 8,9 lần.
@@ -1151,7 +1154,9 @@ pub(crate) struct LayerPlan {
 }
 
 /// Lập kế hoạch cho lớp: `V`, `KD` (pixel nguyên, theo D-L của WP-LAYER), gốc neo `anchor`, hiệu ứng đã lưu, scale,
-/// stride ô uniform, vị từ ngân sách. `None` khi `E* = ∅` (lớp theo D-L nguyên văn) hoặc `T` rỗng.
+/// stride ô uniform, cạnh target lớn nhất `max_dim` (`max_texture_dimension_2d`, [`MAX_TEXTURE_DIM_2D`]), vị từ ngân
+/// sách. `None` khi `E* = ∅` (lớp theo D-L nguyên văn) hoặc `T` rỗng.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_layer(
     v: IRect,
     kd: IRect,
@@ -1159,6 +1164,7 @@ pub(crate) fn plan_layer(
     effects: &[EffectDp],
     scale: f32,
     stride: u64,
+    max_dim: i64,
     fits: impl Fn(Demand) -> bool,
 ) -> Option<LayerPlan> {
     let chain = effective_chain(effects, scale);
@@ -1167,7 +1173,15 @@ pub(crate) fn plan_layer(
     }
     let insets = chain_insets(&chain);
     let t = target(v, kd, insets, anchor)?;
-    let outcome = ladder(t.width() as u64, t.height() as u64, &chain, stride, fits);
+    // Giới hạn cạnh (3.4): áp cho `T` (target `C` và `X`, `Z` đầy đủ), không cho `T/d`; `TooLarge` tất định nên không
+    // thử thang.
+    let outcome = if t.width() > max_dim || t.height() > max_dim {
+        Outcome::LayerFallback {
+            effects_skipped: 1 + chain.len() as u32,
+        }
+    } else {
+        ladder(t.width() as u64, t.height() as u64, &chain, stride, fits)
+    };
     Some(LayerPlan {
         out: t.intersect(&kd),
         chain,
