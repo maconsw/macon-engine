@@ -468,15 +468,47 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
 - Bản ghi khung lưu tập phần tử `deficient` của khung: lớp lùi (3.10), lớp hạ MSAA, mọi lớp của khung OOM (bảng 2 (b)).
   Danh tính: chỉ số hậu tố trong khung **và** biên `paint`. Không có `LayerId` (ADR Q18), nên phần tử chỉ được thử lại
   theo **vùng**: đến hạn ⇒ biên của chúng vào damage.
-- `next_retry_at = min` hạn của các phần tử, theo `Clock`; `n` theo lịch QĐ-15 (b). Đến hạn (a) khi `budget_generation`
-  đổi: `set_budget`, thả tài nguyên (bảo trì), `R` về/đi, đổi cỡ.
+- **Một mô hình lịch: một lịch cho cả tập `deficient`**, không một lịch mỗi phần tử (khác QĐ-15 (b), nơi
+  `next_retry_at = min` hạn của từng phần tử; bản trước của mục này ghi cả hai, mâu thuẫn). Module thuần dữ liệu mới
+  `gpu/retry.rs` (không wgpu), trạng thái `(n, d, seen)`: `n` = số lần thử theo hạn thất bại liên tiếp từ lần đặt lại
+  cuối, `d` = `next_retry_at` (`Option`), `seen` = tập danh tính đã thiếu từ lúc lịch bắt đầu. `T(k) = min(0,5 s ×
+  2^(k−1), 8 s)`. Mọi thời điểm `t` là `Clock::now()` lúc nhận kết quả khung (native: trước lần lập kế hoạch kế). Sau mỗi
+  khung có tập `deficient` mới `R'` (tập trước `R`):
+  1. `R'` rỗng ⇒ xoá lịch: `n = 0`, `d = None`, `seen = ∅` (mọi phần tử phục hồi).
+  2. `R'` có phần tử **không thuộc `seen`** (mới bắt đầu thiếu) ⇒ đặt lại: `n = 0`, `d = min(d_c, t + T(1))`,
+     `seen ∪= R'`; `d_c` = `d` cũ nếu `d > t`, ngược lại `+∞` (`d = None`, hoặc hạn vừa dùng cho chính khung thử này: không
+     dùng lại, nếu không sẽ thử lại ngay trong cùng thời điểm). Phần tử cũ không bị đẩy hạn ra xa; phần tử mới được đủ
+     `N_RETRY_MAX` lần thử.
+  3. Ngược lại, nếu khung là khung thử theo hạn (`QualityRetry`, `t ≥ d`): thất bại với phần còn lại ⇒ `n += 1`;
+     `d = t + T(n + 1)` nếu `n < N_RETRY_MAX`, `d = None` nếu `n == N_RETRY_MAX` (dừng; chỉ còn (a)). Hạn tính từ **thời
+     điểm thử thật** `t`, không từ `d` cũ (QĐ-15 (b) "cách lần trước"), nên thử trễ không sinh loạt khung đuổi kịp.
+  4. Ngược lại (khung thường, tập chỉ co lại hay không đổi): giữ `n`, `d`, `seen`. Phần tử cũ phục hồi không đổi lịch của
+     phần còn lại.
+  Đến hạn (a) khi `budget_generation` đổi (`set_budget`, thả tài nguyên do bảo trì, `R` về/đi, đổi cỡ): thử trong khung do
+  chính sự kiện đó gây ra; kết quả áp quy tắc 1 hoặc 2 như trên, ngoài ra không đổi `n`; thất bại thì
+  `d = max(d, t + T(1))` (khoảng tối thiểu 0,5 s của QĐ-15). Trần: với nội dung tĩnh, `seen` chỉ lớn lên tới số danh
+  tính phân biệt `m` của khung, mỗi lần đặt lại cần một danh tính mới, nên số khung thử theo hạn ≤ `(N_RETRY_MAX + 1) × m`;
+  với lỗi tiêm kéo dài, khung OOM đầu đưa mọi lớp vào `seen` cùng lúc (bảng 2 (b)), nên đúng `N_RETRY_MAX` (I-L10).
+- **Test lịch** (b9, CPU trên `gpu/retry.rs`, thời gian ms):
+  - `retry_schedule_two_elements_staggered`: A thiếu ở t = 0 (`d` = 500); thử ở 500 thất bại (`n` = 1, `d` = 1.500); B
+    bắt đầu thiếu ở khung thường t = 1.200 (`n` = 0, `d = min(1.500, 1.700)` = 1.500); thử ở 1.500: A phục hồi, B thất
+    bại (`n` = 1, `d` = 2.500); thử ở 2.500: B phục hồi ⇒ `d = None`. Kỳ vọng khung thử đúng ở 500; 1.500; 2.500. Đột
+    biến: không đặt lại khi có phần tử mới (PL-35) cho 500; 1.500; 3.500; đặt `d = t + T(1)` bỏ `min` cho 500; 1.700;
+    2.700; xoá lịch khi một phần tử phục hồi cho 500; 1.500 rồi B không bao giờ được thử ⇒ đỏ cả ba.
+  - `retry_schedule_new_element_after_stop`: A thiếu kéo dài từ t = 0, sáu lần thử tới 23.500, `d = None`; B bắt đầu
+    thiếu ở t = 30.000 ⇒ `d` = 30.500, đúng một khung thử ở 30.500.
+  - `retry_schedule_oscillating_set_bounded`: A thiếu ở t = 0; sau mỗi lần thử tập luân phiên `{A, B}` / `{A}`, 120 s
+    đồng hồ giả. B đặt lại lịch đúng một lần (lần đầu vào `seen`); kỳ vọng đúng 7 khung thử ở 500; 1.000; 2.000; 4.000;
+    8.000; 16.000; 24.000 (tính, mô hình Python của quy tắc 1–4), trong trần `(N_RETRY_MAX + 1) × 2`. Đột biến "`seen` = tập
+    trước `R`" (B tính là mới mỗi lần quay lại) thử mãi mỗi 0,5–1 s ⇒ đỏ.
 - Cửa sổ: renderer báo `next_retry_at` cho vòng lặp; vòng lặp hợp nó vào hạn đánh thức (`platform/mod.rs:476`), tới hạn
   sinh đúng một khung `QualityRetry`. Cửa sổ ẩn: không thử theo hạn. Headless: cùng đường của scheduler. Ranh giới:
   `runtime/` không import `gpu` (`check_boundaries.py`), nên hạn đi qua kiểu dữ liệu trung tính của kết quả khung (chi
   tiết ở b9; chưa thiết kế xong).
 - `FrameStats::effects_deficient`, `effects_retried` (ADR 0015 QĐ-15) chỉ thêm nếu chủ dự án duyệt Q-L5.
-- Đơn giản hoá so với QĐ-15: một lịch cho cả khung, không một lịch mỗi phần tử. Ghi trong mô tả PR; QĐ-15 đầy đủ thuộc WP
-  sau (WP-FXCACHE cần `quality_used` theo khoá).
+- Đơn giản hoá so với QĐ-15: một lịch cho cả tập (quy tắc 1–4 ở trên), không một lịch mỗi phần tử; đến hạn thì **mọi**
+  phần tử còn thiếu cùng được thử (biên của chúng vào damage). Ghi trong mô tả PR; QĐ-15 đầy đủ thuộc WP sau (WP-FXCACHE
+  cần `quality_used` theo khoá).
 
 ### 3.13 Bộ đếm
 
@@ -582,7 +614,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*` (3.14) | P == F == D từng byte | M |
-| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps` | I-L10 | L |
+| **b9** | QĐ-15 tối thiểu (nếu Q-L2 (a)) và điểm tiêm OOM `#[cfg(test)]`; X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, ba test lịch của 3.12 (`retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`) | I-L10 | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/layer_random.rs`, móc nội bộ ở `src/offscreen/layer_tests.rs` | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
