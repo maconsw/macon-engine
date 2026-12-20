@@ -1600,6 +1600,18 @@ Không đo lại ở fix5. PM lên kế hoạch đo lại (ABBA `Off`/`Auto` và
 Chưa kiểm ở fix5: thân chính của `run.sh` (dựng cây, đo) chưa chạy đầu-cuối với dòng `KIT_META`. Chỉ hàm `kit_meta` và
 thứ tự ghi log được test. Lượt đo đầu tiên của PM là lần chạy thật đầu tiên.
 
+### Cổng cuối (home1, không đo)
+
+`pathb9f5c-gate1` ở `e2d4920` (sau đó chỉ commit tài liệu này). Cùng chuỗi lệnh với cổng của fix3, nối bằng `&&`, không
+lọc qua `tail` hay `grep`. Kết quả `REMOTE_EXIT=0`, in `GATE_ALL_OK`:
+
+- 37 nhóm test: **1.590 qua**, 0 đỏ, **32 ignored** (như fix3; mã sản phẩm không đổi);
+- unittest `tools` 282 OK; unittest kit 232 OK (fix3: 213);
+- `test_property.py` trên home1 in đúng các số ở bảng trên, 0 vi phạm;
+- "Ranh giới kiến trúc: OK", CODEMAP khớp, `check_user_docs: OK`;
+- 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`, 15 `SKIPPED-CAPABILITY` như
+  fix3. Dòng `check_user_docs: 1 vi phạm` giữa unittest `tools` là đầu ra của một test dùng tài liệu mẫu có lỗi.
+
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
 ### Số thô (ms) từng lần chạy
