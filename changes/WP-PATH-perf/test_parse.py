@@ -510,6 +510,42 @@ class DistinctRunsTest(unittest.TestCase):
                                  (start.uptime, tuple(start.cpu), tuple(start.tree)))
 
 
+class AsciiDigitsTest(unittest.TestCase):
+    """b9 fix6, mục 9 của QC pathb9-fix5: `\\d` của Python khớp chữ số Unicode (`rounds=1٠` với `--rounds 10` từng ra mã
+    0). Parser chỉ nhận chữ số ASCII ở mọi chỗ đọc số."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def rejected(self, lines, rounds, *needles):
+        code, out, err = call([write(self.folder, "u.log", lines), "--rounds", rounds])
+        self.assertEqual(code, 2, out + err)
+        for needle in needles:
+            self.assertIn(needle, err)
+
+    def test_unicode_digits_are_not_numbers(self):
+        zero = "\u0660"  # ARABIC-INDIC DIGIT ZERO
+        self.rejected(log_lines(10, meta={"rounds": "1" + zero}), "10", "[meta.fields]")
+        lines = log_lines(2)
+        k = next(k for k, line in enumerate(lines) if line.startswith("== round 1 done"))
+        for label, new in (("cpu", re.sub(r"cpu ([0-9]+)", lambda m: "cpu " + m.group(1) + zero, lines[k])),
+                           ("uptime", re.sub(r"uptime ([0-9]+)\.", lambda m: "uptime " + m.group(1) + zero + ".",
+                                             lines[k]))):
+            with self.subTest(field=label):
+                self.assertNotEqual(new, lines[k])
+                self.rejected(lines[:k] + [new] + lines[k + 1:], "2", "vòng 1")
+        # Đối chứng và `--rounds` viết bằng chữ số Unicode: lỗi dùng (mã 2), không đọc log.
+        good = write(self.folder, "g.log", log_lines(8))
+        self.assertEqual(call([good, "--rounds", "8"])[0], 0)
+        for rounds in ("\u0668", "08", "+8", " 8", "8 "):
+            with self.subTest(rounds=rounds):
+                code, out, err = call([good, "--rounds", rounds])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("dùng: parse.py", err)
+
+
 MACHINE = re.compile(r"^(LEGACY_)?(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|PATH_VERDICT|PATH_VERDICT_KEY|"
                      r"PATH_KEY|PATH_DETERMINISTIC_\w+|GAUGE\w*|FRAME_COUNTERS_\w+|EVIDENCE)[ =]")
 

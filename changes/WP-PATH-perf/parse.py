@@ -136,7 +136,9 @@ def Q(x):
 NOISE_Q, LOAD_Q, BUDGET_Q = Q(NOISE), Q(LOAD), Q(BUDGET)
 GAUGE_BANDS_Q = {k: (None if lo is None else Q(lo), Q(hi)) for k, (lo, hi) in GAUGE_BANDS.items()}
 QUARTER, THREE_QUARTERS = Fraction(1, 4), Fraction(3, 4)
-DECIMAL_TEXT = re.compile(r"\d+(?:\.\d+)?")
+# Mọi biểu thức của parser dùng `[0-9]` (chữ số ASCII), không `\d` (b9 fix6, mục 9 của QC pathb9-fix5: `\d` của Python
+# khớp mọi chữ số Unicode, vd. `rounds=1٠` từng được nhận như 10).
+DECIMAL_TEXT = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
 def decimal_value(text):
@@ -173,15 +175,15 @@ class DataError(Exception):
 # Ảnh chụp đầu/cuối vòng: loadavg 1 phút, uptime (s), tám cột `cpu` (tick), bốn cột thời gian của cây bench (tick).
 Snap = namedtuple("Snap", "loadavg uptime cpu tree line")
 
-HEAD = re.compile(r"^=== round (\d+) run (A2|A|B) ([12]) order (\S+)")
-SNAP_LINE = re.compile(r"^== round (\d+) (start|done), loadavg (\S+)[^,]*, uptime (\S+)[^,]*, cpu ((?:\d+ ){7}\d+), "
-                       r"tree (\d+) (\d+) (\d+) (\d+)\s*$")
+HEAD = re.compile(r"^=== round ([0-9]+) run (A2|A|B) ([12]) order (\S+)")
+SNAP_LINE = re.compile(r"^== round ([0-9]+) (start|done), loadavg (\S+)[^,]*, uptime (\S+)[^,]*, cpu ((?:[0-9]+ ){7}[0-9]+), "
+                       r"tree ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)\s*$")
 # Dòng `== round <i> start|done` không khớp `SNAP_LINE` là sai dạng (vd. thiếu cột của cây bench).
-SNAP_PREFIX = re.compile(r"^== round (\d+) (start|done)\b")
-SPIN_LINE = re.compile(r"^== round (\d+) spinners (\d+)\s*$")
-CLK_LINE = re.compile(r"^CLK_TCK (\d+)\s*$")
+SNAP_PREFIX = re.compile(r"^== round ([0-9]+) (start|done)\b")
+SPIN_LINE = re.compile(r"^== round ([0-9]+) spinners ([0-9]+)\s*$")
+CLK_LINE = re.compile(r"^CLK_TCK ([0-9]+)\s*$")
 LAST = re.compile(r"^### FrameReport mức (\w+) \(khung cuối: (.*)\)")
-VP_LAST = re.compile(r"^### viewports M=(\d+) \(khung cuối: (.*)\)")
+VP_LAST = re.compile(r"^### viewports M=([0-9]+) \(khung cuối: (.*)\)")
 
 
 def parse(path):
@@ -593,6 +595,8 @@ META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "rounds"]
 META_MODES = {"abba": ("Off", "Auto"), "gauge": ("Off",), "path": ("path",)}
 SHA_HEX = re.compile(r"[0-9a-f]{40}")
 KIT_HEX = re.compile(r"[0-9a-f]{64}")
+# Số vòng (KIT_META và `--rounds`): chữ số ASCII, không có số 0 đứng đầu (b9 fix6: `[0-9]`, không `\d` Unicode).
+ROUNDS_TEXT = re.compile(r"[1-9][0-9]*")
 LEGACY_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 # Trạng thái của một lần gọi `main`: nhãn `--legacy-log` hay None (đặt và trả lại trong `main`).
 _RUN = {"legacy": None}
@@ -613,7 +617,7 @@ def _meta_value(name, text):
     elif name == "kit":
         ok = bool(KIT_HEX.fullmatch(text))
     else:  # rounds
-        ok = bool(re.fullmatch(r"[1-9]\d*", text))
+        ok = bool(ROUNDS_TEXT.fullmatch(text))
     if not ok:
         raise ValueError(f"giá trị {text!r} ngoài miền của {name}")
     return text
@@ -1056,7 +1060,7 @@ STYLES = ["fill", "miter", "round"]
 TESS_CASES = ([f"poly-{k}-{n}-s{s}" for s in (1, 2) for n in ("1k", "10k", "100k") for k in STYLES]
               + [f"bez-{k}-{n}-s{s}" for s in (1, 2) for n in ("1k", "10k") for k in STYLES])
 ACOUNT_CASES = [c for c in TESS_CASES if "-fill-" in c] + [f"ring-{n}-s1" for n in (1000, 10000, 99999)]
-PATH_HEAD = re.compile(r"^=== round (\d+) path (frame_report|probe)\s*$")
+PATH_HEAD = re.compile(r"^=== round ([0-9]+) path (frame_report|probe)\s*$")
 KV = re.compile(r"^(PATHM|PROBE) (\w+)((?: \S+=\S*)+)\s*$")
 END_LINE = re.compile(r"^(PATHM|PROBE) (done|end tess|end frame)\s*$")
 OTHERS_LINE = re.compile(r"^OTHERS_(START|END)=(.*?)\s*$")
@@ -1151,7 +1155,7 @@ def tess_scale(case):
 
 
 def _uint(text):
-    if not re.fullmatch(r"\d+", text):
+    if not re.fullmatch(r"[0-9]+", text):
         raise ValueError("cần số nguyên không âm")
     return int(text)
 
@@ -1305,7 +1309,7 @@ def machine_check(path, snaps):
         if len(rows) > 1:
             raise DataError(f"{path}:{rows[1][0]}: dòng OTHERS_{kind} lặp lại (dòng {rows[0][0]}) [run.others_lines]")
         n, text = rows[0]
-        if not re.fullmatch(r"\d+", text):
+        if not re.fullmatch(r"[0-9]+", text):
             raise DataError(f"{path}:{n}: OTHERS_{kind}={text!r} không phải số nguyên không âm [run.others_lines]")
         if kind == "START" and lines and n > first:
             raise DataError(f"{path}:{n}: OTHERS_START phải đứng trước vòng đầu (ảnh chụp dòng {first}) "
@@ -2173,11 +2177,11 @@ def main(argv):
         print(usage, file=sys.stderr)
         return 2
     i = args.index("--rounds")
-    try:
-        rounds_wanted = int(args[i + 1])
-    except (IndexError, ValueError):
+    # Chữ số ASCII, viết chuẩn (b9 fix6, mục 9 của QC pathb9-fix5: `int` của Python nhận cả chữ số Unicode).
+    if i + 1 >= len(args) or not ROUNDS_TEXT.fullmatch(args[i + 1]):
         print(usage, file=sys.stderr)
         return 2
+    rounds_wanted = int(args[i + 1])
     rest = args[:i] + args[i + 2:]
     if rounds_wanted < 1:
         print(usage, file=sys.stderr)

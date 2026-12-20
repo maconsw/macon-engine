@@ -72,7 +72,7 @@ def count(n):
 
 # --- Số học riêng của mô hình (không dùng parse.py) ------------------------------------------------------------------
 
-DEC = re.compile(r"\d+(?:\.\d+)?")
+DEC = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 
 
 class Reject(Exception):
@@ -123,9 +123,9 @@ def write(folder, name, lines, raw=None):
     return path
 
 
-LOAD_ROW = re.compile(r"^\| (\d+) \| (?:\d+ \| )?(-?[\d.]+) \| -?[\d.]+ \| -?[\d.]+ \| -?[\d.]+ \| -?[\d.]+ \| "
+LOAD_ROW = re.compile(r"^\| ([0-9]+) \| (?:[0-9]+ \| )?(-?[0-9.]+) \| -?[0-9.]+ \| -?[0-9.]+ \| -?[0-9.]+ \| -?[0-9.]+ \| "
                       r"(có|không) \|$")
-MACHINE = re.compile(r"^(VERDICT_KEY|VERDICT_ONE_KEY|VERDICT_ONE|VERDICT|FRAME_COUNTERS_SAME|GAUGE_K\d|GAUGE_BAD|GAUGE|"
+MACHINE = re.compile(r"^(VERDICT_KEY|VERDICT_ONE_KEY|VERDICT_ONE|VERDICT|FRAME_COUNTERS_SAME|GAUGE_K[0-9]|GAUGE_BAD|GAUGE|"
                      r"PATH_KEY|PATH_VERDICT_KEY|PATH_VERDICT|PATH_DETERMINISTIC_SAME|PATH_DETERMINISTIC_DIFF)\b[ =]?(.*)$")
 
 
@@ -152,7 +152,7 @@ def signature(code, out):
             loads.append((int(m.group(1)), m.group(2), m.group(3)))
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")] if line.startswith("| ") else []
-        if len(cells) == 7 and cells[-1] in ("có", "không") and re.fullmatch(r"(render:\w+|vp:render:M\d+)", cells[0]):
+        if len(cells) == 7 and cells[-1] in ("có", "không") and re.fullmatch(r"(render:\w+|vp:render:M[0-9]+)", cells[0]):
             rules.append(line)
             continue
         m = MACHINE.match(line)
@@ -162,7 +162,7 @@ def signature(code, out):
         if kind == "GAUGE_BAD":
             bad += 1
         elif kind == "PATH_KEY":
-            k = re.match(r"(\S+) (\S+)=(.+?) mẫu=(\d+)", rest)
+            k = re.match(r"(\S+) (\S+)=(.+?) mẫu=([0-9]+)", rest)
             machine.append(("PATH_KEY", k.groups()))
         elif kind == "PATH_DETERMINISTIC_DIFF":
             machine.append((kind, re.findall(r"\[([\w.]+)\]$", rest)[0]))
@@ -264,8 +264,8 @@ def snap_text(r, kind, s):
             f"cpu {' '.join(s['cpu'])}, tree {' '.join(s['tree'])}")
 
 
-SNAP = re.compile(r"^== round (\d+) (start|done), loadavg (\S+)[^,]*, uptime (\S+)[^,]*, cpu ((?:\d+ ){7}\d+), "
-                  r"tree (\d+) (\d+) (\d+) (\d+)\s*$")
+SNAP = re.compile(r"^== round ([0-9]+) (start|done), loadavg (\S+)[^,]*, uptime (\S+)[^,]*, cpu ((?:[0-9]+ ){7}[0-9]+), "
+                  r"tree ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)\s*$")
 
 
 def model_snaps(run):
@@ -273,7 +273,7 @@ def model_snaps(run):
     uptime tăng, bộ đếm không giảm trong vòng; CLK_TCK = 100; giữa hai vòng không lùi; cây ≤ busy; số CPU suy ra gần
     cùng một số nguyên ≥ 1 ở mọi vòng. Trả [(Δt, Δbusy tick, Δtree tick, Σ tick)]."""
     clk = run["clk"]
-    if not re.fullmatch(r"\d+", clk) or int(clk) != 100:
+    if not re.fullmatch(r"[0-9]+", clk) or int(clk) != 100:
         raise Reject("CLK_TCK")
     out = []
     last = None
@@ -315,7 +315,7 @@ def model_loads(run):
 
 def model_others(run):
     for tok in run["others"]:
-        if not re.fullmatch(r"\d+", tok) or int(tok) != 0:
+        if not re.fullmatch(r"[0-9]+", tok) or int(tok) != 0:
             raise Reject("OTHERS")
 
 
@@ -525,7 +525,7 @@ def model_abba_read(run, rounds, gauge):
     values, frames = {}, {}
     for i, rd in enumerate(run["rounds"]):
         if gauge:
-            if rd["spin"] is None or not re.fullmatch(r"\d+", rd["spin"]) or int(rd["spin"]) not in GAUGE:
+            if rd["spin"] is None or not re.fullmatch(r"[0-9]+", rd["spin"]) or int(rd["spin"]) not in GAUGE:
                 raise Reject("spinners")
         elif rd["spin"] is not None:
             raise Reject("spinners in ABBA")
@@ -634,7 +634,7 @@ def expect_abba(mode, runs, rounds):
 def abba_identity(run):
     """Định danh lượt của mô hình: GIÁ TRỊ đã đọc của ảnh chụp start đầu (như parser, mục chặn 1 của pathb9-fix5)."""
     s = run["snaps"][0][0]
-    as_int = lambda t: int(t) if re.fullmatch(r"\d+", t) else t  # noqa: E731
+    as_int = lambda t: int(t) if re.fullmatch(r"[0-9]+", t) else t  # noqa: E731
     return dec(s["up"]), tuple(map(as_int, s["cpu"])), tuple(map(as_int, s["tree"]))
 
 
@@ -689,7 +689,7 @@ def segments(case):
 
 
 def t_uint(t):
-    if not re.fullmatch(r"\d+", t):
+    if not re.fullmatch(r"[0-9]+", t):
         raise Reject("uint")
     return int(t)
 
@@ -1686,7 +1686,7 @@ def meta_values(rng, key, old, pairs):
             "kit": [hexs(rng, 64), hexs(rng, 40), old.upper(), old[:-1], old + "0"]}
     if key in ("a", "b", "tools"):
         near[key] = [hexs(rng, 40), old.upper(), old[:-1], old + "0", "-"] + [m[k] for k in ("a", "b", "tools") if k in m]
-    if key == "rounds" and re.fullmatch(r"\d+", old):
+    if key == "rounds" and re.fullmatch(r"[0-9]+", old):
         near[key] = [str(int(old) + 1), str(max(0, int(old) - 1)), "0" + old, "0"]
     return near.get(key, []) + TOKENS
 
@@ -1768,8 +1768,8 @@ def field_check(case, runs, cls, where, tally, group="trường"):
     tally.add(group, problem, where)
 
 
-INT_TEXT = re.compile(r"^\d+$")
-REAL_TEXT = re.compile(r"^(\d+)\.(\d+)$")
+INT_TEXT = re.compile(r"^[0-9]+$")
+REAL_TEXT = re.compile(r"^([0-9]+)\.([0-9]+)$")
 
 
 def near_values(name, old):
