@@ -311,7 +311,8 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
 - `PassGroup`: thêm `Layer` để nhóm timestamp (ADR 0015 QĐ-12) không trộn pass lớp vào `Viewport`. `COUNT` thành 3; số
   query theo nhóm có trần (`gpu_passes_untimed`) nên cần kiểm ở b3 (chưa kiểm).
 - `LayerIndex` vẫn là chỉ số trong danh sách hậu tố; comment "lớp chính hoặc một viewport" sửa thành "lớp chính, một
-  viewport hoặc một lớp".
+  viewport hoặc một lớp". Chỉ lớp có target có `LayerIndex`, nên nó **không** là danh tính của lịch thử lại (3.12 dùng
+  `LayerOrdinal`).
 - `validate` (K1–K13) không đổi luật. Thêm ca test: target lớp đọc sau lần ghi cuối, không pass nào đọc và ghi cùng
   target.
 - `Lifetimes::peak_bytes` tính cả target lớp ⇒ `transient_peak_bytes`. Mô hình CPU độc lập (6.4) tính đỉnh từ **cây**
@@ -706,7 +707,8 @@ K1–K5); sự kiện ngoài khung là E1–E4. Điều kiện trong mỗi nhóm
 | E3 | Khung không có kết quả (lỗi validation, khung bỏ trước submit) | — | áp K1–K5 với `R' = R`: khung P1 vẫn tiêu một lượt, nên lỗi lặp lại không sinh lần thử liên tục | `retry_schedule_validation_counts_as_attempt` |
 | E4 | Mất device | — | như K1 (`last` giữ) | `retry_schedule_device_lost_clears` |
 
-Hạn đánh thức báo cho vòng lặp: `min(d, last + T_MIN)`, vế sau chỉ khi `seen ≠ ∅` và `g ≠ gs`.
+Hạn đánh thức báo cho vòng lặp: `min(d, last + T_MIN)`, vế sau chỉ khi `seen ≠ ∅`, `g ≠ gs` và `last ≠ None` (đúng
+`wake()` của A.8; `last = None` thì P2 chạy ngay ở khung E1 xin, không cần hạn).
 
 **Bất biến** (A.8 kiểm sau **mọi** sự kiện: khung, E1, E2, E4):
 1. `n ≤ N_RETRY_MAX`, và `d ≠ None ⇒ n < N_RETRY_MAX`. Không còn `n = 7`: K4 không đổi `n`, `max` với `None` cho `None`,
@@ -999,9 +1001,9 @@ Cổng:
   lượng tử hoá trung gian: nội dung lớp hợp trong tuyến tính premultiplied `f64`, không làm tròn 8 bit của target lớp;
   nền `B` là mã đã lưu (nền thật là target 8 bit); chỉ đầu ra làm tròn **một** lần, `floor(255 · enc(x) + 0,5)` (alpha
   `floor(255 · a + 0,5)`). Khoảng `[lo, hi]` là oracle của GPU (G-L2); lý tưởng chỉ để báo độ lệch.
-  - **Vì sao bỏ cổng G-L3a.** Ba bản trước đặt cổng "lý tưởng ∈ `[lo − 1, hi + 1]`" rồi thu hẹp miền khi có phản ví dụ:
-    bản đầu "lý tưởng ∈ `[lo, hi]`" (A.5: 131/20.000 ca ngoài 1 mã), fix1 "mọi ca CPU" (r3: `k = 20`, A.6), fix3 "miền
-    `k ≤ 3`" dựa trên tìm kiếm ngẫu nhiên (A.6). Review r4 bác miền `k ≤ 3` bằng một ca `k = 1`, kiểm **chính xác**
+  - **Vì sao bỏ cổng G-L3a.** Ba bản trước đặt cổng so lý tưởng với khoảng rồi nới hoặc thu hẹp khi có phản ví dụ: bản
+    đầu "lý tưởng ∈ `[lo, hi]`" (A.5: 131/20.000 ca ngoài 1 mã), fix1 "lý tưởng ∈ `[lo − 1, hi + 1]` ở mọi ca CPU" (r3:
+    `k = 20`, A.6), fix3 cùng cổng trên "miền `k ≤ 3`" dựa trên tìm kiếm ngẫu nhiên (A.6). Review r4 bác miền `k ≤ 3` bằng một ca `k = 1`, kiểm **chính xác**
     bằng `fractions.Fraction` (A.10): primitive đen alpha `254,91/255`, `o = 1 − 0,035/255`, nền trắng, `ε_q = 0,4`.
     Alpha trước làm tròn `254,91`, phần lẻ cách 0,5 là `0,41 ≥ ε_q`, nên mô hình chỉ cho mã 255 và RGB của target bằng 0;
     RGB đầu ra trước làm tròn `255 × 12,92 × 0,035/255 = 0,4522` ⇒ `[lo, hi] = [0, 0]`; lý tưởng
@@ -1070,8 +1072,8 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   lớp nằm trong hợp `Out(L)` (I-L5), đọc qua móc bản ghi lớp (3.6) và kiểm độc lập với mô hình: `Out(L) ⊆ S ∩ K ∩ D`, và
   `Out(L) = V` của mô hình CPU ở lớp L7; (iii) bộ đếm bằng mô hình CPU (I-L6a; `targets_created` theo I-L6b với trạng thái pool đầu
   khung: trước mỗi ca đọc đa tập mô tả ô rảnh của pool qua `TargetPool::book` (`gpu/targets.rs:496`) làm đầu vào của mô
-  hình; ngân sách mặc định nên không thả giữa khung, khẳng định thang thả trả 0). Báo tỉ lệ pixel bề rộng > 3, riêng theo
-  loại lá. Tham chiếu tính từ list bằng mã riêng (không dùng mã vẽ của
+  hình; ngân sách mặc định nên không thả giữa khung, khẳng định thang thả trả 0). Báo tỉ lệ pixel bề rộng > 3 và
+  `|GPU − lý tưởng|` lớn nhất (ĐO-L3, không cổng), riêng theo loại lá. Tham chiếu tính từ list bằng mã riêng (không dùng mã vẽ của
   engine, chỉ dùng hàm sRGB `f64` độc lập), trừ hai loại dưới. Hai loại này chỉ đổi **tập đầu vào** của mô hình (6.1),
   cổng vẫn là G-L2:
   - **Gradient:** màu nội dung tại tâm pixel lấy từ `LinearGradient::sample` (tham chiếu CPU của WP-GRAD, dùng ở
@@ -1187,7 +1189,7 @@ scissor llvmpipe cũ: quy tắc của WP-MSAA 3.9.
 ### 6.7 Điều kiện nghiệm thu (ADR 0019 8.2 cộng kế hoạch FX)
 
 (1) cơ chế `B_eff` có trong mã, target lớp đi qua nó; (2) X18 xanh với target lớp; (3) ĐO-OOM có số (WP-BLUR chốt `α`);
-(4) X2, X5, X7, X14 (phần lớp), X15, X21 (a) xanh; (5) A/B 82/82; (6) kit ≥ 15 KILLED; (7) số RTX hoặc nhãn "ngân sách
+(4) X2, X5 (cách đọc ≤ 3/255 của 6.1, Q-L11), X7, X14 (phần lớp), X15, X21 (a) xanh; (5) A/B 82/82; (6) kit ≥ 15 KILLED; (7) số RTX hoặc nhãn "ngân sách
 chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt theo tiêu chí bộ nhớ Q-L1 đã chốt (trước b3).
 
 ## 7. Ngân sách hiệu năng
