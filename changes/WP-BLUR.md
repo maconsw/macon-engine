@@ -1201,6 +1201,15 @@ không `FAILED`, không `panicked`; ranh giới OK; CODEMAP khớp; 307 test pyt
 workspace dependency macon-engine` của manifest gốc (có sẵn, không phải lint). Chưa chạy: job `wasm`, cargo-deny (như
 trên).
 
+**Gate của blurbl2-fix2 (home1).** Cùng lệnh như trên (tên lượt `eng-blur-bl2-fix2-gate`, một lượt, không lọc kết quả),
+**cây = `35d7b99`**; commit sau đó trên nhánh chỉ đổi `changes/WP-BLUR.md`. Dòng cuối nguyên văn: `REMOTE_EXIT=0`. fmt,
+clippy `-D warnings`, rustdoc `-D warnings` qua; test lib 1240 qua, 0 fail, 13 ignored (1238 của fix1 cộng 2 test mới);
+mọi binary test khác `ok`, không `FAILED`, không `panicked`; ranh giới OK; CODEMAP khớp; 307 test python OK (cùng dòng
+`check_user_docs: 1 vi phạm` từ test của chính công cụ). A/B ảnh và bộ đếm (I-B1) **không chạy lại**: từ `3d80d3c`,
+fix2 không đổi `gpu/draw.rs`, `gpu/layer_bounds.rs`, `gpu/shadow.rs`, damage hay shader (`git diff` rỗng); hai hàm sửa
+(`EffectStep::insets` của `Blur`/`DropShadow`, `level_args`) chỉ tới từ bước `Blur`/`DropShadow`, mà ở bl2 chỉ test dựng;
+đường bóng của hình (`BoxShadowOuter`) không gọi chúng. Chưa chạy: job `wasm`, cargo-deny (như trên).
+
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
 Python 3.10.11, numpy 2.2.6 (chỉ A.4, A.5). Mỗi script chạy trong một thư mục tạm, lệnh
