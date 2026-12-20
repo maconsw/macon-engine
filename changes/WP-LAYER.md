@@ -341,6 +341,12 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   px trong miền), đủ lật một lần làm tròn 8 bit. Vì vậy: khẳng định từng byte **chỉ** cho mép nguyên pixel
   (`layer_texel_edges_exact`, golden mép bội 2 dp, lùi với cha là gốc `g = 0`); mép có phần lẻ dùng mô hình khoảng (độ
   phủ `f64`, `ε_q` của 6.1 hấp thụ lệch nhỏ) và chữ dùng `T_d` ± 1 (6.1, 6.4).
+- **Test** `layer_texel_edges_exact` (b4; bản trước chỉ nêu tên, không định nghĩa): canvas 64 × 32 dp nền trắng, scale 1,
+  lớp `o = 0,5` không hình chứa rect đục `(220, 40, 40)` [10, 6]–[30, 26] dp (mép nguyên pixel, `V` = [10, 6]–[30, 26]
+  px, `g` = (10, 6)). Kỳ vọng: target lớp (đọc qua móc) bằng **từng byte** vùng `V` của cùng rect vẽ thẳng trên nền
+  trong suốt (mép nguyên nên không có lệch tịnh tiến của 3.6); ảnh cuối theo G-L2 (bề rộng 0); hàng và cột biên trong `V`
+  đổi, hàng và cột ngay ngoài `V` không đổi (blit lấy đúng một texel, 3.7). Đột biến gốc lệch 1 pixel (PL-6) để cột
+  biên trái của target trong suốt và cắt một cột bên phải ⇒ đỏ.
 - **Test** `layer_fractional_coords` (b4): lớp `o = 0,5` không hình, oracle G-L2 và I-L5, ba ca: (a) biên clip phân số:
   scale 1,25, `Clip` [32, 8]–[64, 40] dp (= [40, 10]–[80, 50] px), rect [31,9; 12,3]–[50,1; 30,7] dp (mép trái 39,875 px,
   ngay ngoài clip, `g.x` = 40, `x ≥ g/2`); (b) gốc lớn: offscreen 8.192 × 64 px, scale 1, `Clip` [8.000, 0]–[8.192, 64]
@@ -971,7 +977,7 @@ Cổng:
   (`fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`,
   `fallback_shape_scissors_bbox`, `fallback_b6_viewport_and_child_scaled`, `layer_b4_skips_nested_content`), I-L2
   (`layer_flatten_matches_direct`, `layer_text_estimate_outside_clip_flattened`, cặp cảnh 6.3), I-L3 (ảnh bằng cảnh không
-  lớp), `layer_texel_edges_exact`, `layer_parent_four_samples_equal_one`, P == F == D và ảnh retained = ảnh D (b8, R-D).
+  lớp), `layer_parent_four_samples_equal_one`, P == F == D và ảnh retained = ảnh D (b8, R-D).
   Các test này vẫn chạy I-L5 và bộ đếm. Test khác (gồm X4 hàng `Layer` ở b7, có oracle CPU theo ADR X4) chạy G-L2.
 - **Đầu vào mô hình khi lùi (X4 b7, b11).** Lá của lớp lùi vào mô hình với màu premultiplied nhân hệ số `alpha_scale`
   (tích opacity các lớp lùi trên đường, 3.10) và ghi thẳng vào bộ đệm của target gần nhất trên đường (gốc, viewport hay
