@@ -191,4 +191,3 @@ Chưa đo. Shader đơn giản hơn (một varying `vec2` ít hơn, thêm một 
   ba shader `rect.wgsl`, `paint_rect.wgsl`, `shadow.wgsl`.
 - Ảnh có thể đổi trên adapter có nội suy kém chính xác hơn tâm pixel (D3D), ở pixel mép trong đoạn tuyến tính của sRGB;
   theo hướng gần tham chiếu CPU hơn. Golden GPU hiện có không đổi trên llvmpipe (mục 5).
-
