@@ -148,7 +148,7 @@ impl<'a> PathRequest<'a> {
         }
     }
 
-    /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới nửa độ rộng nét pixel × `max(miter_limit, √2)` và lề
+    /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới tầm với của nét ([`Self::conservative_box`]) và lề
     /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull. Đầu vào mà tessellation từ chối
     /// (`scale` không hữu hạn dương; toạ độ tràn sau scale, cùng phép kiểm [`Path::check_pixel_range`] với
     /// tessellation; kiểu nét hay độ rộng pixel mà [`stroke_pixel_width`] từ chối, cùng hàm và cùng số học `f32` với
@@ -166,9 +166,12 @@ impl<'a> PathRequest<'a> {
     }
 
     /// Hộp bao `[x0, y0, x1, y1]` (pixel, đã cộng dịch) mà mọi đỉnh của lưới nằm trong: hộp bao điểm điều khiển nhân
-    /// scale, cộng dịch pixel đã làm tròn ([`offset_pixels`]), nới nửa độ rộng nét pixel × `max(miter_limit, √2)` và lề
-    /// [`CULL_MARGIN_PX`]. Dùng cho cull và cho biên nội dung của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` khi
-    /// tessellation từ chối đầu vào (path không được vẽ; các phép kiểm ở [`Self::is_culled`]). Có thể chứa `NaN`.
+    /// scale, cộng dịch pixel đã làm tròn ([`offset_pixels`]), nới tầm với của nét và lề [`CULL_MARGIN_PX`]. Tầm với là
+    /// độ rộng nét pixel `w` × `max(miter_limit, √2 / 2)`: lyon chỉ coi nối Miter là vượt giới hạn khi `|normal| > 2 ×
+    /// miter_limit` (`miter_limit_is_exceeded`, lyon_tessellation 1.0) nên mũi Miter chưa cắt nằm cách điểm nối tới
+    /// `|normal| × w/2 = miter_limit × w`, gấp đôi `miter_limit × w/2`; đầu Square với tới `w/2 × √2`. Dùng cho cull
+    /// và cho biên nội dung của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` khi tessellation từ chối đầu vào
+    /// (path không được vẽ; các phép kiểm ở [`Self::is_culled`]). Có thể chứa `NaN`.
     pub(crate) fn conservative_box(&self) -> Option<[f64; 4]> {
         let scale = self.scale;
         if !scale.is_finite() || scale <= 0.0 {
@@ -179,8 +182,8 @@ impl<'a> PathRequest<'a> {
                 MeshStyle::Fill(_) => 0.0,
                 MeshStyle::Stroke(stroke) => {
                     let width = stroke_pixel_width(stroke, scale).ok()?;
-                    f64::from(width) / 2.0
-                        * f64::from(stroke.miter_limit).max(std::f64::consts::SQRT_2)
+                    f64::from(width)
+                        * f64::from(stroke.miter_limit).max(std::f64::consts::FRAC_1_SQRT_2)
                 }
             };
         // Toạ độ tràn là lỗi của path dù nằm ngoài clip: cùng phép kiểm với tessellation.
@@ -1405,7 +1408,7 @@ mod tests {
             frame(&mut cache, None, &[with(fill(&far), pt(-150.0, -150.0))]),
             [Kind::Mesh]
         );
-        // Đường đứng ở x = 110: tô bị cull; nét rộng 30 (nửa rộng × miter limit 4 = 60 > 10) chạm scissor nên
+        // Đường đứng ở x = 110: tô bị cull; nét rộng 30 (rộng × miter limit 4 = 120 > 10) chạm scissor nên
         // không bị cull.
         let mut b = PathBuilder::new();
         b.move_to(pt(110.0, 50.0)).line_to(pt(110.0, 60.0));
@@ -1435,6 +1438,39 @@ mod tests {
             ),
             [Kind::Culled]
         );
+    }
+
+    #[test]
+    fn sharp_miter_tip_stays_inside_the_conservative_box() {
+        // Góc nhọn ≈ 19,3° tại (100, 0): `|normal|` ≈ 5,97 < 2 × miter limit 4 nên lyon giữ mũi Miter chưa cắt, cách
+        // điểm nối ≈ 5,97 × w/2 > 4 × w/2 (tầm với cũ). Mọi đỉnh lưới phải trong hộp bảo thủ, và scissor chỉ chạm mũi
+        // không được cull path.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .line_to(pt(100.0, 0.0))
+            .line_to(pt(0.0, 35.0));
+        let path = b.finish().expect("path");
+        let style = StrokeStyle::new(2.0).expect("style");
+        let mesh = path.stroke_mesh(&style, 1.0, TOLERANCE_PX).expect("mesh");
+        let tip = mesh.positions.iter().fold(f32::MIN, |m, p| m.max(p[0]));
+        assert!(
+            f64::from(tip) > 100.0 + CULL_MARGIN_PX + 4.0,
+            "mũi Miter {tip} phải vượt tầm với cũ"
+        );
+        let request = PathRequest {
+            scissor: [tip - 0.5, -50.0, 200.0, 50.0],
+            ..PathRequest::new(&path, MeshStyle::Stroke(style), 1.0)
+        };
+        let [x0, y0, x1, y1] = request.conservative_box().expect("box");
+        for p in &mesh.positions {
+            let [x, y] = p.map(f64::from);
+            assert!(
+                x0 <= x && x <= x1 && y0 <= y && y <= y1,
+                "{p:?} ngoài {:?}",
+                [x0, y0, x1, y1]
+            );
+        }
+        assert!(!request.is_culled());
     }
 
     #[test]
@@ -1585,11 +1621,12 @@ mod tests {
 
     #[test]
     fn stroke_width_in_pixels_is_checked_like_tessellation_before_culling() {
-        // Path [0, 1]² gần gốc, scissor [10, 100]²: với kiểu hợp lệ path nằm hẳn ngoài scissor. Kiểu nét mà tessellation
-        // từ chối (`InvalidPath`) phải tới đường kiểm tra lỗi, không được `Culled`, dù từng thừa số tự nó hợp lệ.
+        // Path [0, 1]² gần gốc, scissor [20, 100]²: với kiểu hợp lệ (hộp bảo thủ tới 1 + 1 + 2 × 4 = 10) path nằm hẳn
+        // ngoài scissor. Kiểu nét mà tessellation từ chối (`InvalidPath`) phải tới đường kiểm tra lỗi, không được
+        // `Culled`, dù từng thừa số tự nó hợp lệ.
         let p = square(0.0, 0.0, 1.0);
         let outside = |style: StrokeStyle, scale: f32| PathRequest {
-            scissor: [10.0, 10.0, 100.0, 100.0],
+            scissor: [20.0, 20.0, 100.0, 100.0],
             ..PathRequest::new(&p, MeshStyle::Stroke(style), scale)
         };
         let valid = StrokeStyle::new(2.0).expect("style");
