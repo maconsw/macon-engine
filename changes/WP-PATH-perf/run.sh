@@ -30,9 +30,14 @@
 # (`OTHERS_END`, sau vòng cuối) ghi vào log bench, mỗi dòng đúng một lần; khác 0 ⇒ lượt chạy XONG nhưng KHÔNG dùng được:
 # dòng `RUN_ELIGIBLE=0 ...`, mã 10, không gọi parser. Chạy xong và dùng được là hai điều tách rời: `BENCH_RC=0` là chạy
 # xong, `RUN_ELIGIBLE=1` là dùng được; parser cũng tự kiểm hai dòng này (`machine_check`).
-# Mã thoát: 3 dựng lỗi hay nhị phân không chứng minh được cây; 7 một lần chạy bench lỗi hay quá hạn; 10 lượt không dùng
-# được (7.1 Máy); 8 parser báo dữ liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau (1); 9 thước đo không đạt
-# (MODE=gauge); còn lại mã của lệnh lỗi qua `set -e`. 0 khi đo xong, dùng được VÀ parser trả 0 (dòng `RUN_DONE`).
+# Metadata (b9 fix5, mục chặn 2 của Codex): dòng ĐẦU TIÊN của log bench là `KIT_META meta=1 mode=.. config=.. a=..
+# b=.. tools=.. kit=.. rounds=..` (hàm `kit_meta`): MODE, cấu hình của cây (.bench/config), SHA đầy đủ của A, B (`-` ở
+# cây path) và công cụ (.bench/commits), băm kit (`KIT_FILES` của changes/WP-PATH-perf trong cây), số vòng. parser đòi
+# dòng này ở mọi chế độ, kiểm cấu hình theo kết luận và so hai lượt; log thiếu nó chỉ đọc được như lịch sử
+# (`--legacy-log`), không dùng nghiệm thu.
+# Mã thoát: 3 dựng lỗi, nhị phân không chứng minh được cây hay không dựng được KIT_META; 7 một lần chạy bench lỗi hay quá
+# hạn; 10 lượt không dùng được (7.1 Máy); 8 parser báo dữ liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau (1); 9 thước
+# đo không đạt (MODE=gauge); còn lại mã của lệnh lỗi qua `set -e`. 0 khi đo xong, dùng được VÀ parser trả 0 (`RUN_DONE`).
 #
 # Phần hàm dưới không có tác dụng phụ; `RUN_SH_FUNCTIONS_ONLY=1 source run.sh` chỉ nạp hàm rồi trả về (test_parse.py
 # kiểm hành vi của chúng).
@@ -155,6 +160,26 @@ eligible() {
   return 1
 }
 
+# Tệp của kit tính vào băm kit (thứ tự cố định; test_parse.py kiểm danh sách này khớp các tệp của kit).
+KIT_FILES="parse.py prepare.sh probe_frame.rs probe_tess.rs run.sh test_parse.py test_property.py"
+
+# Dòng KIT_META (b9 fix5): $1 MODE, $2 cấu hình, $3 tệp .bench/commits (dòng `A <sha>`, `B <sha>`, `tools <sha>`; cây
+# path không có B ⇒ `b=-`), $4 thư mục kit, $5 số vòng. Băm kit = SHA-256 của các dòng `<tên> <sha256 của tệp>` theo
+# `KIT_FILES` (không phụ thuộc dạng in của sha256sum). Thiếu tệp hay thiếu SHA ⇒ trả 1, không in gì ra stdout.
+kit_meta() {
+  local mode=$1 config=$2 commits=$3 kit=$4 rounds=$5 k v a="" b="-" tools="" f hash
+  while read -r k v; do
+    case $k in A) a=$v ;; B) b=$v ;; tools) tools=$v ;; esac
+  done < "$commits" || return 1
+  [ -n "$a" ] && [ -n "$tools" ] || { echo "kit_meta: thiếu SHA của A hay tools trong $commits" >&2; return 1; }
+  for f in $KIT_FILES; do
+    [ -f "$kit/$f" ] || { echo "kit_meta: thiếu $kit/$f" >&2; return 1; }
+  done
+  hash=$(for f in $KIT_FILES; do printf "%s %s\n" "$f" "$(sha256sum < "$kit/$f" | cut -d" " -f1)"; done \
+    | sha256sum | cut -d" " -f1) || return 1
+  echo "KIT_META meta=1 mode=$mode config=$config a=$a b=$b tools=$tools kit=$hash rounds=$rounds"
+}
+
 if [ "${RUN_SH_FUNCTIONS_ONLY:-0}" = 1 ]; then
   return 0 2>/dev/null || exit 0
 fi
@@ -186,6 +211,9 @@ case "$MODE/$CONFIG" in
   path/path|abba/Off|abba/Auto|gauge/Off) ;;
   *) echo "MODE $MODE không dùng cây $CONFIG"; exit 2 ;;
 esac
+meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS") || { echo "KIT_META_FAILED"; exit 3; }
+# Dòng đầu của log bench (`>`: tạo mới); mọi dòng sau nối thêm.
+echo "$meta" > "$tmp/bench.log"
 uptime
 echo "== other cargo/rustc/bench processes at start (pid, tên, tuổi; không in dòng lệnh):"
 others=$(proc_records | others_in "$$")

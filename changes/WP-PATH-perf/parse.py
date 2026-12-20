@@ -9,13 +9,23 @@ Thêm `--verdict-one` (lượt `Auto` duy nhất) và phần `--path`, `--path-v
 probe nội bộ của kit), ở cuối tệp.
 
 Dùng:
-  python3 changes/WP-PATH-perf/parse.py <bench.log> --rounds N [--rows]          báo cáo một lượt ABBA
+  python3 changes/WP-PATH-perf/parse.py <bench.log> --rounds N [--rows]          báo cáo một lượt ABBA (`Off` hay `Auto`)
   python3 changes/WP-PATH-perf/parse.py --verdict <lượt1.log> <lượt2.log> --rounds N   kết luận 7.3 của hai lượt `Off`
   python3 changes/WP-PATH-perf/parse.py --verdict-one <lượt.log> --rounds N      kết luận một lượt (`Auto`, I-P1)
   python3 changes/WP-PATH-perf/parse.py --gauge <gauge.log> --rounds N           kiểm thước đo `tải_ngoài`
-  python3 changes/WP-PATH-perf/parse.py --path <path.log> --rounds N [--fix1-log]  báo cáo một lượt `path`
-  python3 changes/WP-PATH-perf/parse.py --path-verdict <p1.log> <p2.log> --rounds 5 [--fix1-log]
+  python3 changes/WP-PATH-perf/parse.py --path <path.log> --rounds N               báo cáo một lượt `path`
+  python3 changes/WP-PATH-perf/parse.py --path-verdict <p1.log> <p2.log> --rounds 5
                                                                                  kết luận hai lượt `path` (5 vòng, 7.1)
+  Thêm `--legacy-log NHÃN` vào mọi dạng trên: đọc log LỊCH SỬ (đo trước b9 fix5, không có dòng `KIT_META`); kết quả ghi
+  rõ là lịch sử, KHÔNG dùng làm bằng chứng nghiệm thu. `--fix1-log` (log `path` của kit b9 fix1) chỉ đi cùng
+  `--legacy-log`.
+
+Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex): run.sh ghi ở đầu log bench đúng một dòng máy đọc
+`KIT_META meta=1 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
+kit=<băm kit> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒ PARSE_ERROR, không kết luận) và kiểm: mode đúng chế độ,
+cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`; `path`: `path`), cặp SHA,
+`rounds` = `--rounds`; hai lượt của một kết luận phải cùng mọi trường (cùng cấu hình, cùng cặp SHA, cùng kit). Tiêu đề
+báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
 
 Dòng 7.1 "Máy" (b9 fix2): log phải có đúng một `OTHERS_START=<n>` trước ảnh chụp vòng đầu và đúng một `OTHERS_END=<n>`
 sau ảnh chụp vòng cuối, cả hai bằng 0; khác ⇒ PARSE_ERROR (lượt không dùng). run.sh từ b9 fix2 ghi hai dòng này vào log
@@ -73,6 +83,11 @@ sai (ô E), 1 số tất định lệch giữa các vòng (ô D, hàng liên qua
 `--verdict-one` (lượt `Auto`, chỉ một lượt nên quy tắc hai lượt không áp được; đăng ký b9): áp điều kiện của 7.3 cho một
 lượt, xét từ trên xuống: KHÔNG ĐẠT nếu đủ phân giải và trung vị A/B > +2 %, hoặc ≥ 8 vòng sạch (A/B và A/A') và trung vị
 A/B > +2 % và > |chênh| lớn nhất của A/A'; ĐẠT nếu đủ phân giải và trung vị A/B ≤ +2 %; còn lại CHƯA ĐỦ DỮ LIỆU.
+
+`--legacy-log NHÃN` (b9 fix5): log lịch sử không có `KIT_META` nên không kiểm được nó là cấu hình nào, của cặp SHA nào,
+kit nào. Chỉ đọc qua cờ này; log có `KIT_META` mà kèm cờ ⇒ từ chối. Đầu ra mở bằng dòng "LỊCH SỬ, KHÔNG CÓ METADATA" và
+dòng `EVIDENCE=legacy`; mọi dòng máy đọc mang tiền tố `LEGACY_` (vd. `LEGACY_VERDICT=`), nên không công cụ nào đọc
+`VERDICT=` lấy nhầm làm kết luận nghiệm thu. Kiểm số liệu như log thường.
 """
 
 import hashlib
@@ -555,8 +570,157 @@ def ab_differences(frames):
     return out
 
 
-def load_and_check(path, rounds_wanted):
-    """Đọc và kiểm một log; trả `(runs, frames, orders, loads, where, spinners)` với `loads[vòng] = Load`."""
+# --- Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex) ------------------------------------------------------------
+# Trước fix5, `load_abba` chỉ phân biệt log có dòng spinners: một log `Off` hợp lệ được nhận làm kết luận `Auto`
+# (`--verdict-one` luôn in tiêu đề `Auto`), và log `Off` ghép với log `Auto` (hay log của hai cặp SHA, hai kit khác nhau)
+# thành "hai lượt" của `--verdict`. run.sh nay ghi ở đầu log bench một dòng `KIT_META` (hàm `kit_meta` của run.sh); mọi
+# chế độ đòi và kiểm nó. Mã luật trong ngoặc vuông ở cuối thông báo.
+META_RULES = {
+    "meta.missing": "log có dòng KIT_META (run.sh từ b9 fix5); thiếu ⇒ không kết luận; log lịch sử chỉ đọc qua "
+                    "--legacy-log, kết quả không dùng nghiệm thu",
+    "meta.lines": "đúng một dòng KIT_META, đứng trước mọi dòng cấu trúc (OTHERS_*, CLK_TCK, spinners, ảnh chụp, đầu lần "
+                  "chạy hay phần)",
+    "meta.fields": "đúng tập trường meta, mode, config, a, b, tools, kit, rounds, mỗi trường một lần, đúng miền (meta = 1; "
+                   "SHA 40 chữ số hex thường; kit 64 chữ số hex thường; rounds nguyên dương viết chuẩn)",
+    "meta.mode": "mode của log = chế độ của parser (abba: báo cáo, --verdict, --verdict-one; gauge; path)",
+    "meta.config": "cấu hình hợp với mode và với kết luận: --verdict Off, --verdict-one Auto, --gauge Off, path path",
+    "meta.commits": "abba, gauge: b là SHA và a ≠ b; path: b = -",
+    "meta.rounds": "rounds của metadata = --rounds",
+    "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, số vòng",
+    "meta.legacy": "--legacy-log chỉ cho log KHÔNG có KIT_META",
+}
+META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "rounds"]
+META_MODES = {"abba": ("Off", "Auto"), "gauge": ("Off",), "path": ("path",)}
+SHA_HEX = re.compile(r"[0-9a-f]{40}")
+KIT_HEX = re.compile(r"[0-9a-f]{64}")
+LEGACY_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+# Trạng thái của một lần gọi `main`: nhãn `--legacy-log` hay None (đặt và trả lại trong `main`).
+_RUN = {"legacy": None}
+
+
+def _meta_value(name, text):
+    """Miền của một trường KIT_META. Sai ⇒ `ValueError`."""
+    if name == "meta":
+        ok = text == "1"
+    elif name == "mode":
+        ok = text in META_MODES
+    elif name == "config":
+        ok = text in ("Off", "Auto", "path")
+    elif name in ("a", "tools"):
+        ok = bool(SHA_HEX.fullmatch(text))
+    elif name == "b":
+        ok = text == "-" or bool(SHA_HEX.fullmatch(text))
+    elif name == "kit":
+        ok = bool(KIT_HEX.fullmatch(text))
+    else:  # rounds
+        ok = bool(re.fullmatch(r"[1-9]\d*", text))
+    if not ok:
+        raise ValueError(f"giá trị {text!r} ngoài miền của {name}")
+    return text
+
+
+def is_structural(line):
+    """Dòng cấu trúc của log bench (KIT_META phải đứng trước mọi dòng này)."""
+    return any(rx.match(line) for rx in (OTHERS_LINE, CLK_LINE, SPIN_LINE, SNAP_PREFIX, HEAD, PATH_HEAD))
+
+
+def read_meta(path):
+    """Dòng KIT_META của log: `(trường → chữ, số dòng)`, hay None khi log không có dòng nào bắt đầu bằng `KIT_META`.
+    Sai dạng, lặp, đứng sau dòng cấu trúc ⇒ `DataError` [meta.lines] / [meta.fields]."""
+    found, first = [], None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            if line.startswith("KIT_META"):
+                found.append((n, line.rstrip()))
+            elif first is None and is_structural(line):
+                first = n
+    if not found:
+        return None
+    if len(found) > 1:
+        raise DataError(f"{path}:{found[1][0]}: dòng KIT_META lặp lại (dòng {found[0][0]}) [meta.lines]")
+    n, text = found[0]
+    if first is not None and n > first:
+        raise DataError(f"{path}:{n}: dòng KIT_META phải ở đầu log, trước mọi dòng cấu trúc (dòng {first}) [meta.lines]")
+    if not text.startswith("KIT_META "):
+        raise DataError(f"{path}:{n}: dòng KIT_META sai dạng: {text!r} [meta.lines]")
+    fields = {}
+    for item in text[len("KIT_META "):].split(" "):
+        k, eq, v = item.partition("=")
+        if not eq or k not in META_FIELDS:
+            raise DataError(f"{path}:{n}: KIT_META: mục lạ hay sai dạng {item!r} [meta.fields]")
+        if k in fields:
+            raise DataError(f"{path}:{n}: KIT_META: trường {k} lặp lại [meta.fields]")
+        try:
+            fields[k] = _meta_value(k, v)
+        except ValueError as e:
+            raise DataError(f"{path}:{n}: KIT_META: {e} [meta.fields]") from None
+    missing = [k for k in META_FIELDS if k not in fields]
+    if missing:
+        raise DataError(f"{path}:{n}: KIT_META: thiếu trường {', '.join(missing)} [meta.fields]")
+    fields["line"] = n
+    return fields
+
+
+def check_meta(path, mode, configs, rounds_wanted):
+    """Metadata của một log cho chế độ `mode` của parser, cấu hình trong `configs`, `rounds_wanted` vòng. Trả dict trường
+    (thêm `line`), hay None khi đọc log lịch sử (`--legacy-log`). Sai ⇒ `DataError` (mã luật `META_RULES`)."""
+    meta = read_meta(path)
+    if _RUN["legacy"] is not None:
+        if meta is not None:
+            raise DataError(f"{path}:{meta['line']}: log có dòng KIT_META: đọc như log thường, không dùng --legacy-log "
+                            f"[meta.legacy]")
+        return None
+    if meta is None:
+        raise DataError(f"{path}:1: thiếu dòng KIT_META (metadata run.sh ghi ở đầu log bench từ b9 fix5): không kiểm được "
+                        f"cấu hình, cặp SHA, phiên bản kit ⇒ không kết luận. Log đo trước b9 fix5: đọc bằng --legacy-log "
+                        f"NHÃN, kết quả là lịch sử, không dùng nghiệm thu [meta.missing]")
+    n = meta["line"]
+    if meta["mode"] != mode:
+        raise DataError(f"{path}:{n}: log của MODE={meta['mode']}, chế độ này cần MODE={mode} [meta.mode]")
+    if meta["config"] not in META_MODES[mode] or meta["config"] not in configs:
+        raise DataError(f"{path}:{n}: cấu hình {meta['config']}, kết luận này cần {' hay '.join(configs)} [meta.config]")
+    if mode == "path":
+        if meta["b"] != "-":
+            raise DataError(f"{path}:{n}: log path không có cây B, cần b=- (có {meta['b']}) [meta.commits]")
+    elif meta["b"] == "-" or meta["b"] == meta["a"]:
+        raise DataError(f"{path}:{n}: log {mode} cần SHA của B khác SHA của A (a={meta['a']}, b={meta['b']}) "
+                        f"[meta.commits]")
+    if int(meta["rounds"]) != rounds_wanted:
+        raise DataError(f"{path}:{n}: metadata ghi {meta['rounds']} vòng, --rounds là {rounds_wanted} [meta.rounds]")
+    return meta
+
+
+def same_meta(paths, metas):
+    """Hai lượt của một kết luận: cùng mọi trường KIT_META. Sai ⇒ `DataError` [meta.same]. Log lịch sử: không kiểm được
+    (không có metadata)."""
+    if metas[0] is None:
+        return
+    for path, meta in zip(paths[1:], metas[1:]):
+        diff = [k for k in META_FIELDS if meta[k] != metas[0][k]]
+        if diff:
+            parts = ", ".join(f"{k} {metas[0][k]} ≠ {meta[k]}" for k in diff)
+            raise DataError(f"{path}:{meta['line']}: metadata khác lượt 1 ({paths[0]}): {parts}; hai lượt của một kết "
+                            f"luận phải cùng cấu hình, cùng cặp SHA, cùng kit [meta.same]")
+
+
+def meta_text(meta):
+    """Dòng tiêu đề của một lượt, lấy từ metadata."""
+    if meta is None:
+        return (f"Metadata: KHÔNG CÓ (log lịch sử `{_RUN['legacy']}`, đọc bằng `--legacy-log`): cấu hình, cặp SHA, "
+                f"phiên bản kit không kiểm được.")
+    b = "— (không có cây B)" if meta["b"] == "-" else f"`{meta['b']}`"
+    return (f"Metadata (`KIT_META`): MODE `{meta['mode']}`, cấu hình `{meta['config']}`, A `{meta['a']}`, B {b}, "
+            f"công cụ `{meta['tools']}`, kit `{meta['kit']}`, {meta['rounds']} vòng.")
+
+
+def config_name(meta):
+    return "cấu hình không rõ (log lịch sử)" if meta is None else f"cấu hình `{meta['config']}`"
+
+
+def load_and_check(path, rounds_wanted, mode="abba", configs=("Off", "Auto")):
+    """Đọc và kiểm một log (kể cả KIT_META theo `mode`, `configs`); trả `(runs, frames, orders, loads, where, spinners)`
+    với `loads[vòng] = Load`."""
+    check_meta(path, mode, configs, rounds_wanted)
     runs, frames, orders, snaps, where, clk, spinners = parse(path)
     validate(path, rounds_wanted, runs, frames, orders, snaps, where, clk)
     machine_check(path, snaps)
@@ -566,8 +730,10 @@ def load_and_check(path, rounds_wanted):
 
 def machine_block(lines):
     """Dòng máy đọc (`VERDICT_KEY`, `PATH_KEY`, `GAUGE_*`, ...) trong một khối mã riêng SAU bảng Markdown (b9 fix3, mục
-    10 của Codex pathb9-r3): không xen giữa các hàng của bảng. Trả danh sách dòng để in."""
-    return ["", "```text"] + list(lines) + ["```"]
+    10 của Codex pathb9-r3): không xen giữa các hàng của bảng. Trả danh sách dòng để in. Log lịch sử (`--legacy-log`):
+    mọi dòng mang tiền tố `LEGACY_`, để không dòng nào đọc được như kết luận nghiệm thu (b9 fix5)."""
+    prefix = "" if _RUN["legacy"] is None else "LEGACY_"
+    return ["", "```text"] + [prefix + line for line in lines] + ["```"]
 
 
 def fmt(value, spec="+.2f"):
@@ -595,9 +761,10 @@ def print_rule_table(summaries):
               f"{'có' if resolved(s) else 'không'} |")
 
 
-def load_abba(path, rounds_wanted):
-    """`load_and_check` cho log ABBA: thêm lỗi khi log có dòng spinners (log của `MODE=gauge`)."""
-    data = load_and_check(path, rounds_wanted)
+def load_abba(path, rounds_wanted, configs=("Off", "Auto")):
+    """`load_and_check` cho log ABBA (KIT_META mode `abba`, cấu hình trong `configs`): thêm lỗi khi log có dòng spinners
+    (log của `MODE=gauge`)."""
+    data = load_and_check(path, rounds_wanted, "abba", configs)
     spinners = data[5]
     if spinners:
         _, line = min(spinners.values(), key=lambda v: v[1])
@@ -605,9 +772,10 @@ def load_abba(path, rounds_wanted):
     return data
 
 
-def report(path, rounds_wanted, rows):
+def report(path, rounds_wanted, rows, configs=("Off", "Auto")):
     """Báo cáo một lượt (như RT1, đại lượng tải mới, cộng bảng 7.3). Trả `(mã, summaries)`."""
-    runs, frames, orders, loads, where, _ = load_abba(path, rounds_wanted)
+    runs, frames, orders, loads, where, _ = load_abba(path, rounds_wanted, configs)
+    print(meta_text(check_meta(path, "abba", configs, rounds_wanted)) + "\n")
     rounds = list(range(rounds_wanted))
     heavy = [r for r in rounds if loaded(loads[r])]
     print(f"{len(rounds)} vòng đủ 6 lần chạy (2 A, 2 B, 2 A2); vòng nhiễm: hai lần cùng loại chênh > "
@@ -696,17 +864,21 @@ def distinct_runs(paths, path_mode=False, fix1=False):
 def verdict_report(paths, rounds_wanted):
     """Báo cáo từng lượt rồi kết luận 7.3. Mã: lớn nhất của các lượt (2 lỗi dữ liệu, 1 bộ đếm lệch)."""
     codes, per_run = [], []
-    # Kiểm dữ liệu của mọi lượt trước khi in bảng nào (lỗi ⇒ không in bảng, như một lượt).
+    # Kiểm dữ liệu của mọi lượt trước khi in bảng nào (lỗi ⇒ không in bảng, như một lượt). Kết luận hai lượt 7.3 là
+    # của cấu hình `Off` (đăng ký b9), hai lượt cùng metadata (b9 fix5).
     distinct_runs(paths)
+    configs = ("Off",)
     for path in paths:
-        load_abba(path, rounds_wanted)
+        load_abba(path, rounds_wanted, configs)
+    metas = [check_meta(path, "abba", configs, rounds_wanted) for path in paths]
+    same_meta(paths, metas)
     for k, path in enumerate(paths, 1):
         print(f"# Lượt {k}: {path}\n")
-        code, summaries = report(path, rounds_wanted, rows=False)
+        code, summaries = report(path, rounds_wanted, rows=False, configs=configs)
         codes.append(code)
         per_run.append(summaries)
         print()
-    print("# Kết luận theo WP-MSAA 7.3 (hai lượt)\n")
+    print(f"# Kết luận theo WP-MSAA 7.3 (hai lượt, {config_name(metas[0])})\n")
     print("| số đo | lượt 1: trung vị A/B % | lượt 1 đủ phân giải | lượt 2: trung vị A/B % | lượt 2 đủ phân giải "
           "| kết luận |")
     print("|---|---:|---|---:|---|---|")
@@ -724,7 +896,8 @@ def verdict_report(paths, rounds_wanted):
 
 def gauge_report(path, rounds_wanted):
     """Kiểm thước đo: mọi vòng nằm trong dải đăng ký theo số tiến trình bận. Mã 0 đạt, 1 không đạt."""
-    runs, frames, orders, loads, where, spinners = load_and_check(path, rounds_wanted)
+    runs, frames, orders, loads, where, spinners = load_and_check(path, rounds_wanted, "gauge", ("Off",))
+    print(meta_text(check_meta(path, "gauge", ("Off",), rounds_wanted)) + "\n")
     rounds = list(range(rounds_wanted))
     for r in rounds:
         if r not in spinners:
@@ -771,10 +944,12 @@ def verdict_one(s):
 
 
 def verdict_one_report(path, rounds_wanted):
-    """Báo cáo một lượt rồi kết luận một lượt (`Auto`). Mã như `report`."""
-    load_abba(path, rounds_wanted)
-    code, summaries = report(path, rounds_wanted, rows=False)
-    print("\n# Kết luận một lượt (lượt `Auto`, I-P1 về thời gian; đăng ký b9)\n")
+    """Báo cáo một lượt rồi kết luận một lượt (cấu hình `Auto`, đăng ký b9; tiêu đề theo metadata). Mã như `report`."""
+    configs = ("Auto",)
+    load_abba(path, rounds_wanted, configs)
+    meta = check_meta(path, "abba", configs, rounds_wanted)
+    code, summaries = report(path, rounds_wanted, rows=False, configs=configs)
+    print(f"\n# Kết luận một lượt (lượt {config_name(meta)}, I-P1 về thời gian; đăng ký b9)\n")
     print("| số đo | trung vị A/B % | đủ phân giải | kết luận |")
     print("|---|---:|---|---|")
     verdicts = []
@@ -814,7 +989,7 @@ def verdict_one_report(path, rounds_wanted):
 #
 # | dòng | trường: kiểu | cùng dòng | dòng khác / qua vòng | đăng ký 7.1 |
 # |---|---|---|---|---|
-# | (lượt) | `OTHERS_START`, `OTHERS_END`: uint, mỗi dòng đúng một lần | — | START trước ảnh chụp đầu, END sau ảnh chụp cuối [run.others_lines] | cả hai = 0, không thì lượt không dùng [run.others_zero]; dòng `SKIPPED` trong một vòng là log sai [run.skipped]; `--path-verdict` chỉ với 5 vòng [run.registered_rounds]; hai đầu vào của kết luận hai lượt là hai lượt khác nhau (khác tệp, nội dung, ảnh chụp start đầu) [run.distinct] |
+# | (lượt) | `OTHERS_START`, `OTHERS_END`: uint, mỗi dòng đúng một lần | — | START trước ảnh chụp đầu, END sau ảnh chụp cuối [run.others_lines] | cả hai = 0, không thì lượt không dùng [run.others_zero]; dòng `SKIPPED` trong một vòng là log sai [run.skipped]; `--path-verdict` chỉ với 5 vòng [run.registered_rounds]; hai đầu vào của kết luận hai lượt là hai lượt khác nhau (khác tệp, nội dung, ảnh chụp start đầu) [run.distinct]; dòng `KIT_META` ở đầu log, mode `path`, config `path`, b `-`, rounds = `--rounds`, hai lượt cùng metadata (b9 fix5, `META_RULES`, chung mọi chế độ) |
 # | ảnh chụp | loadavg, uptime: real ≥ 0 / > 0; cpu 8 cột, tree 4 cột: uint; CLK_TCK = 100 [snap.clk] | Δcây ≤ Δbusy [snap.tree] | start trước done, không lồng vòng; uptime tăng, bộ đếm không giảm; không lùi giữa hai vòng [snap.order]; số CPU suy ra như nhau [snap.cpus] | `tải_ngoài` < 1,0 ⇒ vòng sạch |
 # | `hit` | scene: enum base/H1..H3; round: uint; paths: uint; verts: uint hay `-`; frames: uint > 0; encode/upload/render_p50_ns: uint hay `-`; instance_bytes, bytes_uploaded, buffers, batches, passes, dropped: uint | — | round = vòng ngoài [fr.round]; thứ tự cảnh xoay theo vòng [fr.order]; Δinstance_bytes (cảnh − base) = 12V+4I+32P của `hitv` [hit.bytes, I]; Δinstance_bytes, paths, verts, Δbuffers giống mọi vòng [hit.det, D]; mẫu chỉ khi dropped = 0 ở cảnh và base | frames = 60 [fr.frames]; paths = `HIT_PATHS` [hit.paths]; verts = `HIT_CLOSED` (`-` ở H3) [hit.verts] |
 # | `miss` | case: enum; kind: miss/hit; round, lines, segments, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped, instance_bytes: uint | budget_errors ≤ errors ≤ frames [miss.errors]; dropped ≤ frames (một path mỗi khung) [miss.dropped]; segments = lines + 1 (move_to) [miss.segments] | round, thứ tự khối đảo theo vòng [fr.round, fr.order]; phân loại "từ chối"/"sạch" giống mọi vòng [miss.det, D]; segments = `segments` của probe `poly-miter-*-s1` (suy ra từ hai bảng, kiểm ở test) | frames = 60; lines = `MISS_CASES` [miss.lines] |
@@ -1915,7 +2090,8 @@ def path_analysis(data, loads):
 
 
 def load_path(path, rounds_wanted, check_order=True, fix1=False):
-    """Đọc, kiểm (mọi ô E, kể cả 7.1 "Máy") một log `path`. Trả `(dữ liệu, tải từng vòng)`."""
+    """Đọc, kiểm (KIT_META, mọi ô E, kể cả 7.1 "Máy") một log `path`. Trả `(dữ liệu, tải từng vòng)`."""
+    check_meta(path, "path", ("path",), rounds_wanted)
     rounds, snaps, clk, eof = parse_path(path, SCHEMA_FIX1 if fix1 else SCHEMA)
     data = validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order, fix1)
     machine_check(path, snaps)
@@ -1931,6 +2107,7 @@ FIX1_NOTE = ("Đọc theo dạng log của kit b9 fix1 (`--fix1-log`): `ip9sum` 
 def path_report(path, rounds_wanted, fix1=False):
     """Báo cáo một lượt `path`. Mã 0, hay 1 khi số tất định khác nhau giữa các vòng."""
     data, loads = load_path(path, rounds_wanted, fix1=fix1)
+    print(meta_text(check_meta(path, "path", ("path",), rounds_wanted)) + "\n")
     if fix1:
         print(FIX1_NOTE + "\n")
     print_load_table(loads, list(range(rounds_wanted)))
@@ -1948,11 +2125,14 @@ def path_verdict_report(paths, rounds_wanted, check_order=True, fix1=False):
                         f"{rounds_wanted} [run.registered_rounds]")
     distinct_runs(paths, path_mode=True, fix1=fix1)
     loaded_runs = [load_path(p, rounds_wanted, check_order, fix1) for p in paths]
+    metas = [check_meta(p, "path", ("path",), rounds_wanted) for p in paths]
+    same_meta(paths, metas)
     per_run, codes = [], []
     if fix1:
         print(FIX1_NOTE + "\n")
     for k, (path, (data, loads)) in enumerate(zip(paths, loaded_runs), 1):
         print(f"# Lượt path {k}: {path}\n")
+        print(meta_text(metas[k - 1]) + "\n")
         print_load_table(loads, list(range(rounds_wanted)))
         print()
         lines, verdicts, bad = path_analysis(data, loads)
@@ -1960,7 +2140,7 @@ def path_verdict_report(paths, rounds_wanted, check_order=True, fix1=False):
         print()
         per_run.append(verdicts)
         codes.append(1 if bad else 0)
-    print("# Kết luận hai lượt `path` (đăng ký b9)\n")
+    print(f"# Kết luận hai lượt `path` (đăng ký b9, {config_name(metas[0])})\n")
     print("| hàng | lượt 1 | lượt 2 | kết luận |")
     print("|---|---|---|---|")
     final = {row: combine(per_run[0][row], per_run[1][row]) for row in PATH_ROWS}
@@ -1977,8 +2157,18 @@ def main(argv):
     args = argv[1:]
     usage = ("dùng: parse.py <bench.log> --rounds N [--rows] | parse.py --verdict <lượt1.log> <lượt2.log> --rounds N"
              " | parse.py --verdict-one <lượt.log> --rounds N | parse.py --gauge <gauge.log> --rounds N"
-             " | parse.py --path <path.log> --rounds N [--fix1-log]"
-             " | parse.py --path-verdict <p1.log> <p2.log> --rounds 5 [--fix1-log]")
+             " | parse.py --path <path.log> --rounds N | parse.py --path-verdict <p1.log> <p2.log> --rounds 5;"
+             " log lịch sử không có KIT_META: thêm --legacy-log NHÃN (kết quả không dùng nghiệm thu);"
+             " --fix1-log chỉ cùng --legacy-log, với --path hay --path-verdict")
+    legacy = None
+    if "--legacy-log" in args:
+        i = args.index("--legacy-log")
+        label = args[i + 1] if i + 1 < len(args) else ""
+        if args.count("--legacy-log") != 1 or not LEGACY_LABEL.fullmatch(label):
+            print(usage, file=sys.stderr)
+            return 2
+        legacy = label
+        args = args[:i] + args[i + 2:]
     if "--rounds" not in args:
         print(usage, file=sys.stderr)
         return 2
@@ -1995,9 +2185,24 @@ def main(argv):
     rows = "--rows" in rest
     fix1 = "--fix1-log" in rest
     rest = [a for a in rest if a not in ("--rows", "--fix1-log")]
-    if fix1 and rest[:1] not in (["--path"], ["--path-verdict"]):
+    if fix1 and (rest[:1] not in (["--path"], ["--path-verdict"]) or legacy is None):
         print(usage, file=sys.stderr)
         return 2
+    _RUN["legacy"] = legacy
+    try:
+        if legacy is not None:
+            print(f"**LỊCH SỬ, KHÔNG CÓ METADATA** (`--legacy-log {legacy}`): log đo trước b9 fix5, không có dòng "
+                  f"`KIT_META`, nên không kiểm được cấu hình (`Off`/`Auto`), cặp SHA A/B hay phiên bản kit. Kết quả dưới "
+                  f"chỉ để đọc lại lịch sử, KHÔNG dùng làm bằng chứng nghiệm thu; phép đo bị ảnh hưởng phải đo lại bằng "
+                  f"kit có metadata.")
+            print(f"\n```text\nEVIDENCE=legacy label={legacy}\n```\n")
+        return _dispatch(rest, rounds_wanted, rows, fix1, usage)
+    finally:
+        _RUN["legacy"] = None
+
+
+def _dispatch(rest, rounds_wanted, rows, fix1, usage):
+    """Gọi chế độ theo đối số (đã bỏ `--rounds`, `--rows`, `--fix1-log`, `--legacy-log`); lỗi ⇒ PARSE_ERROR, mã 2."""
     try:
         if rest[:1] == ["--verdict"]:
             if len(rest) != 1 + RUNS:

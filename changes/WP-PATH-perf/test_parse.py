@@ -8,6 +8,7 @@ Chạy từ gốc repo: python -m unittest discover -s changes/WP-PATH-perf -p "
 
 import ast
 import contextlib
+import hashlib
 import io
 import os
 import re
@@ -86,15 +87,36 @@ def snap_lines(i, external, loadavg=0.5, seconds=100.0, bench_cores=4.0, run=0):
             f"cpu {busy0 + dbusy} 0 0 {idle0 + didle} 0 0 0 0, tree 3 2 {tree0 + dtree} 0")
 
 
+# Metadata giả (b9 fix5): SHA đầy đủ của A, B, công cụ và băm kit, như `kit_meta` của run.sh ghi.
+SHA_A = "a" * 39 + "1"
+SHA_B = "b" * 39 + "2"
+SHA_T = "c" * 39 + "3"
+KIT_HASH = "d" * 63 + "4"
+
+
+def meta_line(mode="abba", config="Off", rounds=24, over=None):
+    """Dòng `KIT_META` của run.sh; `over` (dict) ghi đè trường (giá trị `None` ⇒ bỏ trường đó)."""
+    fields = {"meta": 1, "mode": mode, "config": config, "a": SHA_A, "b": "-" if mode == "path" else SHA_B,
+              "tools": SHA_T, "kit": KIT_HASH, "rounds": rounds}
+    fields.update(over or {})
+    return "KIT_META " + " ".join(f"{k}={v}" for k, v in fields.items() if v is not None)
+
+
 def log_lines(rounds=24, factor=None, external=None, loadavg=None, spinners=None, clk=True, others=(0, 0), digits=6,
-              run=0):
+              run=0, config="Off", meta=True):
     """Log giả của run.sh. `factor(vòng, nhãn, lần)` (mặc định 1), `external(vòng)` (mặc định 0,1), `loadavg(vòng)`
     (mặc định 0,5), `spinners(vòng)` (chỉ log gauge), `others` = (OTHERS_START, OTHERS_END) (b9 fix2: run.sh ghi hai dòng
-    này vào log bench; `None` ⇒ không ghi dòng đó), `run`: số thứ tự lượt (uptime khác nhau giữa các lượt)."""
+    này vào log bench; `None` ⇒ không ghi dòng đó), `run`: số thứ tự lượt (uptime khác nhau giữa các lượt). Dòng đầu
+    `KIT_META` (b9 fix5): MODE `gauge` khi có `spinners`, không thì `abba`, cấu hình `config`; `meta` = dict ghi đè
+    trường, `None` ⇒ không có dòng (log lịch sử)."""
     factor = factor or (lambda i, w, n: 1.0)
     external = external or (lambda i: 0.1)
     loadavg = loadavg or (lambda i: 0.5)
-    lines = (["== MODE giả"] + ([] if others[0] is None else [f"OTHERS_START={others[0]}"])
+    head = []
+    if meta is not None:
+        mode = "gauge" if spinners else "abba"
+        head = [meta_line(mode, config, rounds, meta if isinstance(meta, dict) else None)]
+    lines = (["== MODE giả"] + head + ([] if others[0] is None else [f"OTHERS_START={others[0]}"])
              + ([f"CLK_TCK {CLK}"] if clk else []))
     for i in range(rounds):
         seq = parse.schedule(i)
@@ -488,8 +510,8 @@ class DistinctRunsTest(unittest.TestCase):
                                  (start.uptime, tuple(start.cpu), tuple(start.tree)))
 
 
-MACHINE = re.compile(r"^(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|PATH_VERDICT|PATH_VERDICT_KEY|PATH_KEY|"
-                     r"PATH_DETERMINISTIC_\w+|GAUGE\w*|FRAME_COUNTERS_\w+)[ =]")
+MACHINE = re.compile(r"^(LEGACY_)?(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|PATH_VERDICT|PATH_VERDICT_KEY|"
+                     r"PATH_KEY|PATH_DETERMINISTIC_\w+|GAUGE\w*|FRAME_COUNTERS_\w+|EVIDENCE)[ =]")
 
 
 def layout_problems(text):
@@ -533,7 +555,8 @@ class LayoutTest(unittest.TestCase):
         b = write(self.folder, "b.log", log_lines(8, factor=pattern(1.0, 1.0), run=1))
         self.check([a, "--rounds", "8", "--rows"])
         self.check(["--verdict", a, b, "--rounds", "8"])
-        self.check(["--verdict-one", a, "--rounds", "8"])
+        auto = write(self.folder, "auto.log", log_lines(8, factor=pattern(1.0, 1.0), config="Auto"))
+        self.check(["--verdict-one", auto, "--rounds", "8"])
         g = write(self.folder, "g.log", log_lines(6, spinners=lambda i: GaugeTest.K[i],
                                                   external=lambda i: [0.05, 1.0, 2.0, 2.0, 1.0, 0.1][i]))
         self.check(["--gauge", g, "--rounds", "6"])
@@ -619,7 +642,8 @@ class GaugeTest(unittest.TestCase):
         self.assertIn("không có vòng nào với k = 1", out)
 
     def test_abba_log_must_not_carry_spinner_lines(self):
-        path = write(self.folder, "gauge.log", log_lines(6, spinners=lambda i: self.K[i]))
+        # Metadata ghi MODE abba (b9 fix5: log gauge thật bị [meta.mode] từ chối trước).
+        path = write(self.folder, "gauge.log", log_lines(6, spinners=lambda i: self.K[i], meta={"mode": "abba"}))
         code, out, err = call([path, "--rounds", "6"])
         self.assertEqual(code, 2)
         self.assertIn("log ABBA có dòng spinners", err)
@@ -709,7 +733,7 @@ class DataErrorTest(unittest.TestCase):
         code, out, err = call(["--gauge", gauge, "--rounds", "6"])
         self.assertEqual(code, 2, out + err)
         self.assertNotIn("GAUGE=", out)
-        auto = write(self.folder, "a.log", log_lines(2, others=(3, 0)))
+        auto = write(self.folder, "a.log", log_lines(2, others=(3, 0), config="Auto"))
         code, out, err = call(["--verdict-one", auto, "--rounds", "2"])
         self.assertEqual(code, 2, out + err)
         self.assertNotIn("VERDICT_ONE=", out)
@@ -844,7 +868,7 @@ class VerdictOneTest(unittest.TestCase):
         self.assertEqual(parse.verdict_one(S(0, 0, None, None, None, None)), parse.INSUFFICIENT)
 
     def one(self, run):
-        path = write(self.folder, "auto.log", log_lines(24, **run))
+        path = write(self.folder, "auto.log", log_lines(24, config="Auto", **run))
         code, out, err = call(["--verdict-one", path, "--rounds", "24"])
         self.assertEqual(code, 0, out + err)
         keys = dict(re.findall(r"^VERDICT_ONE_KEY (\S+)=(.+)$", out, re.M))
@@ -866,7 +890,7 @@ class VerdictOneTest(unittest.TestCase):
         self.assertEqual(set(keys.values()), {parse.INSUFFICIENT})
 
     def test_broken_log_is_a_data_error(self):
-        path = write(self.folder, "auto.log", log_lines(2, clk=False))
+        path = write(self.folder, "auto.log", log_lines(2, clk=False, config="Auto"))
         code, out, err = call(["--verdict-one", path, "--rounds", "2"])
         self.assertEqual(code, 2)
         self.assertNotIn("VERDICT_ONE=", out)
@@ -926,9 +950,11 @@ class PathLog:
       `ip9sum` tính từ đó, `ip9sum(kịch bản, vòng)` ghi đè; `ip9(kịch bản, khung, vòng)` ghi đè một dòng `ip9`;
     - `external(vòng)`: tải_ngoài (mặc định 0,1);
     - `others`: (OTHERS_START, OTHERS_END), `None` ⇒ không ghi dòng đó (mặc định (0, 0));
-    - `fix1`: dạng log của kit b9 fix1 (`ip9sum` không có `cap1`, `cap2`), chỉ đọc với `--fix1-log`;
+    - `fix1`: dạng log của kit b9 fix1 (`ip9sum` không có `cap1`, `cap2`), chỉ đọc với `--fix1-log --legacy-log`;
     - `legacy_order`: như log cũ của b9 (mọi dòng `round=0`, khối miss luôn trước, cảnh hit không xoay);
-    - `run`: số thứ tự lượt giả (uptime của ảnh chụp khác nhau giữa các lượt, b9 fix3).
+    - `run`: số thứ tự lượt giả (uptime của ảnh chụp khác nhau giữa các lượt, b9 fix3);
+    - `meta`: dòng `KIT_META` (b9 fix5): mặc định có (MODE `path`, cấu hình `path`), trừ log `fix1` (lịch sử); dict ghi đè
+      trường, `None` ⇒ không có dòng.
     """
 
     def __init__(self, rounds=5, **kw):
@@ -952,6 +978,7 @@ class PathLog:
         self.fix1 = kw.get("fix1", False)
         self.legacy_order = kw.get("legacy_order", False)
         self.run = kw.get("run", 0)
+        self.meta = kw.get("meta", None if self.fix1 else True)
 
     @staticmethod
     def kv(head, fields):
@@ -1060,7 +1087,10 @@ class PathLog:
 
     def lines(self):
         start_others, end_others = self.others
-        out = (["== MODE path, config path"] + ([] if start_others is None else [f"OTHERS_START={start_others}"])
+        head = []
+        if self.meta is not None:
+            head = [meta_line("path", "path", self.rounds, self.meta if isinstance(self.meta, dict) else None)]
+        out = (["== MODE path, config path"] + head + ([] if start_others is None else [f"OTHERS_START={start_others}"])
                + [f"CLK_TCK {CLK}"])
         for r in range(self.rounds):
             start, done = snap_lines(r, self.external(r), run=self.run)
@@ -1077,7 +1107,7 @@ class PathLog:
 
 def path_call(folder, lines, rounds=5, name="path.log", fix1=False):
     p = write(folder, name, lines)
-    return call(["--path", p, "--rounds", str(rounds)] + (["--fix1-log"] if fix1 else []))
+    return call(["--path", p, "--rounds", str(rounds)] + (["--fix1-log", "--legacy-log", "pfix1"] if fix1 else []))
 
 
 def path_verdicts(out):
@@ -1411,12 +1441,13 @@ class PathFix2Test(PathCase):
                            ip9sum=lambda n, r: _only(n == "B1", dict(fields, bound=bound))), "[ip9sum.caps]")
 
     def test_item1_fix1_logs_get_the_range_check(self):
-        # Log b9 fix1 (không cap): đọc được chỉ với --fix1-log, và cận vẫn phải nằm trong khoảng suy ra từ Σcap.
+        # Log b9 fix1 (không cap): đọc được chỉ với --fix1-log (log lịch sử: cùng --legacy-log, b9 fix5), và cận vẫn
+        # phải nằm trong khoảng suy ra từ Σcap.
         code, out, err = path_call(self.folder, L(fix1=True), fix1=True)
         self.assertEqual(code, 0, out + err)
         self.assertIn("--fix1-log", out)
-        self.bad(L(fix1=True), "thiếu trường cap1")
-        code, out, err = path_call(self.folder, L(), fix1=True)
+        self.bad(L(fix1=True, meta=True), "thiếu trường cap1")
+        code, out, err = path_call(self.folder, L(meta=None), fix1=True)
         self.assertEqual(code, 2, out + err)
         self.assertIn("trường lạ cap1", err)
         for bound in (999_999_999, parse.FRAME_UNITS + 799_999):
@@ -1518,7 +1549,7 @@ class PathFix2Test(PathCase):
                 "== other cargo/rustc/bench processes at end:", "(none)"]
         parse_out = ["== parse", "| vòng | tải_ngoài (lõi) |", "PATH_KEY ns_le_u poly-fill-1k-s1=ĐẠT mẫu=5",
                      "PATH_VERDICT_KEY ip9=ĐẠT", "PARSE_RC=0", "RUN_DONE status=0", "REMOTE_EXIT=0"]
-        full = head + lines[1:2] + ["== build path tree in x", "TREE_CHECK_OK", "LOAD_WAIT=ok"] + lines[k:-1] + tail \
+        full = head + lines[1:3] + ["== build path tree in x", "TREE_CHECK_OK", "LOAD_WAIT=ok"] + lines[k:-1] + tail \
             + lines[-1:] + parse_out
         v, _, _ = self.run_lines(full)
         self.assertEqual(v["ip9"], parse.PASS)
@@ -1654,12 +1685,13 @@ class PathSchemaTest(PathCase):
 
     def test_unknown_section(self):
         lines = PathLog().lines()
-        lines.insert(5, "PATHM nope a=1")
+        lines.insert(lines.index("=== round 0 path frame_report") + 2, "PATHM nope a=1")
         self.bad(lines, "phần lạ: nope")
 
     def test_round_count(self):
-        self.bad(PathLog(rounds=4).lines(), "vòng 4: thiếu dòng ảnh chụp start")
-        code, out, err = path_call(self.folder, PathLog(rounds=6).lines(), 5)
+        # Metadata ghi đúng 5 vòng (b9 fix5: không thì [meta.rounds] từ chối trước).
+        self.bad(PathLog(rounds=4, meta={"rounds": 5}).lines(), "vòng 4: thiếu dòng ảnh chụp start")
+        code, out, err = path_call(self.folder, PathLog(rounds=6, meta={"rounds": 5}).lines(), 5)
         self.assertEqual(code, 2)
         self.assertIn("vòng 5 ngoài 5 vòng", err)
 
@@ -2237,6 +2269,223 @@ class PathVerdictTest(unittest.TestCase):
             self.assertEqual(code, 2, args)
 
 
+class MetadataTest(unittest.TestCase):
+    """b9 fix5, mục chặn 2 của Codex: `load_abba` chỉ phân biệt log có `spinners`, không kiểm cấu hình `Off`/`Auto`, cặp
+    SHA hay phiên bản kit; `--verdict-one` luôn in tiêu đề `Auto`. Nay mọi chế độ đòi dòng `KIT_META` của run.sh; log lịch
+    sử chỉ đọc qua `--legacy-log`, kết quả mang tiền tố `LEGACY_`."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.n = 0
+
+    def w(self, lines):
+        self.n += 1
+        return write(self.folder, f"m{self.n}.log", lines)
+
+    # Log hợp lệ của từng chế độ (8 vòng ABBA, 6 vòng gauge, 5 vòng path), `run` khác nhau cho hai lượt.
+    def abba(self, config="Off", run=0, meta=True):
+        return log_lines(8, factor=pattern(1.0, 1.0), config=config, run=run, meta=meta)
+
+    def gauge(self, meta=True):
+        return log_lines(6, spinners=lambda i: GaugeTest.K[i], external=lambda i: [0.05, 1.0, 2.0, 2.0, 1.0, 0.1][i],
+                         meta=meta)
+
+    def invocations(self, meta=True, second=None):
+        """Mọi chế độ trên log hợp lệ: [(nhãn, đối số, dòng máy đọc của kết luận)]. `second` ghi đè metadata của lượt 2."""
+        sec = meta if second is None else second
+        return [
+            ("rows Off", [self.w(self.abba("Off", meta=meta)), "--rounds", "8", "--rows"], "FRAME_COUNTERS_SAME="),
+            ("rows Auto", [self.w(self.abba("Auto", meta=meta)), "--rounds", "8"], "FRAME_COUNTERS_SAME="),
+            ("verdict", ["--verdict", self.w(self.abba("Off", meta=meta)), self.w(self.abba("Off", 1, meta=sec)),
+                         "--rounds", "8"], "VERDICT="),
+            ("verdict-one", ["--verdict-one", self.w(self.abba("Auto", meta=meta)), "--rounds", "8"], "VERDICT_ONE="),
+            ("gauge", ["--gauge", self.w(self.gauge(meta=meta)), "--rounds", "6"], "GAUGE="),
+            ("path", ["--path", self.w(PathLog(meta=meta).lines()), "--rounds", "5"], "PATH_VERDICT_KEY"),
+            ("path-verdict", ["--path-verdict", self.w(PathLog(meta=meta).lines()),
+                              self.w(PathLog(run=1, meta=sec).lines()), "--rounds", "5"], "PATH_VERDICT "),
+        ]
+
+    def rejected(self, args, tag):
+        code, out, err = call(args)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(f"[{tag}]", err)
+        self.assertNotRegex(out, r"(?m)^(LEGACY_)?(VERDICT|VERDICT_ONE|GAUGE|PATH_VERDICT|PATH_VERDICT_KEY)[ =]")
+        self.assertNotIn("Traceback", err)
+        return err
+
+    def test_valid_logs_pass_and_titles_come_from_the_metadata(self):
+        for label, args, line in self.invocations():
+            with self.subTest(mode=label):
+                code, out, err = call(args)
+                self.assertEqual(code, 0, out + err)
+                self.assertIn(line, out)
+                self.assertIn(f"A `{SHA_A}`", out)
+                self.assertIn(f"công cụ `{SHA_T}`, kit `{KIT_HASH}`", out)
+                self.assertEqual(layout_problems(out), [])
+                self.assertNotIn("LEGACY_", out)
+        _, out, _ = call(self.invocations()[3][1])
+        self.assertIn("# Kết luận một lượt (lượt cấu hình `Auto`,", out)
+        self.assertIn("MODE `abba`, cấu hình `Auto`", out)
+        _, out, _ = call(self.invocations()[2][1])
+        self.assertIn("# Kết luận theo WP-MSAA 7.3 (hai lượt, cấu hình `Off`)", out)
+        self.assertEqual(out.count(f"B `{SHA_B}`"), 2)
+        _, out, _ = call(self.invocations()[6][1])
+        self.assertIn("cấu hình `path`, A", out)
+        self.assertIn("B — (không có cây B)", out)
+
+    def test_off_log_is_not_an_auto_verdict(self):
+        # Lỗi cũ 1: log `Off` hợp lệ cho `--verdict-one` ⇒ VERDICT_ONE dưới tiêu đề "lượt `Auto`".
+        err = self.rejected(["--verdict-one", self.w(self.abba("Off")), "--rounds", "8"], "meta.config")
+        self.assertIn("cấu hình Off, kết luận này cần Auto", err)
+        # Chiều ngược: lượt `Auto` không vào kết luận hai lượt `Off`; log gauge (Off) cũng không phải lượt Auto.
+        self.rejected(["--verdict", self.w(self.abba("Auto")), self.w(self.abba("Auto", 1)), "--rounds", "8"],
+                      "meta.config")
+        self.rejected(["--verdict-one", self.w(self.gauge()), "--rounds", "6"], "meta.mode")
+
+    def test_off_and_auto_are_not_two_runs(self):
+        # Lỗi cũ 2: log `Off` ghép với log `Auto` thành "hai lượt" của --verdict.
+        for pair in ((self.abba("Off"), self.abba("Auto", 1)), (self.abba("Auto"), self.abba("Off", 1))):
+            with self.subTest(first=pair[0][1]):
+                code, out, err = call(["--verdict", self.w(pair[0]), self.w(pair[1]), "--rounds", "8"])
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("[meta.config]", err)
+                self.assertNotIn("# Lượt 1", out)
+
+    def test_two_runs_must_share_the_metadata(self):
+        other = {"a": "e" * 40, "b": "f" * 40, "tools": "0" * 40, "kit": "1" * 64}
+        for field, value in other.items():
+            with self.subTest(field=field):
+                err = self.rejected(["--verdict", self.w(self.abba()), self.w(self.abba(run=1, meta={field: value})),
+                                     "--rounds", "8"], "meta.same")
+                self.assertIn(f"{field} ", err)
+                if field != "b":
+                    self.rejected(["--path-verdict", self.w(PathLog().lines()),
+                                   self.w(PathLog(run=1, meta={field: value}).lines()), "--rounds", "5"], "meta.same")
+        # Cùng metadata, khác lượt đo: qua (đã có ở test_valid_logs...); thứ tự hai lượt không đổi kết quả.
+        code, out, err = call(["--verdict", self.w(self.abba(run=1)), self.w(self.abba()), "--rounds", "8"])
+        self.assertEqual(code, 0, out + err)
+
+    def test_missing_metadata_is_rejected_in_every_mode(self):
+        for label, args, _ in self.invocations(meta=None):
+            with self.subTest(mode=label):
+                err = self.rejected(args, "meta.missing")
+                self.assertIn("--legacy-log", err)
+        # Chỉ lượt 2 thiếu: cũng từ chối.
+        args = ["--verdict", self.w(self.abba()), self.w(self.abba(run=1, meta=None)), "--rounds", "8"]
+        self.rejected(args, "meta.missing")
+        args = ["--path-verdict", self.w(PathLog().lines()), self.w(PathLog(run=1, meta=None).lines()), "--rounds", "5"]
+        self.rejected(args, "meta.missing")
+
+    def meta_cases(self):
+        """Mỗi luật của `parse.META_RULES`: các log một lượt (`--rows` ABBA, `--gauge` hay `--path`) phải bị từ chối."""
+        abba = self.abba()
+        k_others = abba.index("OTHERS_START=0")
+        k_snap = next(k for k, line in enumerate(abba) if line.startswith("== round 0 start"))
+        head = abba[1]
+        rows = lambda lines: [self.w(lines), "--rounds", "8"]  # noqa: E731
+        bad_values = {"meta": ["2", "", "01"], "mode": ["ABBA", "x", ""], "config": ["off", "AUTO", ""],
+                      "a": ["a" * 39, "A" * 40, "g" * 40, "-", ""], "b": ["b" * 41, "B" * 40, ""],
+                      "tools": ["c" * 39, "-"], "kit": ["d" * 40, "D" * 64, "-"], "rounds": ["08", "0", "-1", "8.0", ""]}
+        return {
+            "meta.missing": [rows(self.abba(meta=None))],
+            "meta.lines": [rows(abba[:k_others] + [head] + abba[k_others:]),
+                           rows([abba[0]] + abba[2:k_others + 1] + [head] + abba[k_others + 1:]),
+                           rows(abba[:1] + abba[2:k_snap] + [head] + abba[k_snap:]),
+                           rows(abba[:1] + abba[2:] + [head]),
+                           rows(abba[:1] + ["KIT_META"] + abba[2:]),
+                           rows(abba[:1] + ["KIT_METAX meta=1"] + abba[2:]),
+                           rows(abba[:1] + [head, head] + abba[2:])],
+            "meta.fields": ([rows(self.abba(meta={f: v})) for f, vs in bad_values.items() for v in vs]
+                            + [rows(self.abba(meta={f: None})) for f in parse.META_FIELDS]
+                            + [rows(abba[:1] + [head + " extra=1"] + abba[2:]),
+                               rows(abba[:1] + [head + " a=" + SHA_A] + abba[2:]),
+                               rows(abba[:1] + [head.replace(" kit=", "  kit=")] + abba[2:]),
+                               rows(abba[:1] + [head.replace(" kit=", " kit")] + abba[2:])]),
+            "meta.mode": [rows(self.abba(meta={"mode": "gauge"})), rows(self.abba(meta={"mode": "path"})),
+                          ["--gauge", self.w(log_lines(6, spinners=lambda i: GaugeTest.K[i], meta={"mode": "abba"})),
+                           "--rounds", "6"],
+                          ["--path", self.w(PathLog(meta={"mode": "abba", "b": SHA_B}).lines()), "--rounds", "5"]],
+            "meta.config": [rows(self.abba(meta={"config": "path"})),
+                            ["--gauge", self.w(log_lines(6, spinners=lambda i: GaugeTest.K[i], config="Auto")),
+                             "--rounds", "6"],
+                            ["--path", self.w(PathLog(meta={"config": "Off"}).lines()), "--rounds", "5"]],
+            "meta.commits": [rows(self.abba(meta={"b": "-"})), rows(self.abba(meta={"b": SHA_A})),
+                             ["--gauge", self.w(log_lines(6, spinners=lambda i: GaugeTest.K[i], meta={"b": SHA_A})),
+                              "--rounds", "6"],
+                             ["--path", self.w(PathLog(meta={"b": SHA_B}).lines()), "--rounds", "5"]],
+            "meta.rounds": [rows(self.abba(meta={"rounds": 9})), rows(self.abba(meta={"rounds": 7})),
+                            ["--path", self.w(PathLog(meta={"rounds": 4}).lines()), "--rounds", "5"]],
+            "meta.same": [["--verdict", self.w(abba), self.w(self.abba(run=1, meta={"kit": "1" * 64})), "--rounds",
+                           "8"]],
+            "meta.legacy": [[self.w(abba), "--rounds", "8", "--legacy-log", "x"],
+                            ["--path", self.w(PathLog().lines()), "--rounds", "5", "--legacy-log", "x"]],
+        }
+
+    def test_every_meta_rule(self):
+        cases = self.meta_cases()
+        self.assertEqual(set(cases), set(parse.META_RULES))
+        total = 0
+        for rule, argss in sorted(cases.items()):
+            for args in argss:
+                with self.subTest(rule=rule, args=args[-3:]):
+                    self.rejected(args, rule)
+                    total += 1
+        self.assertGreaterEqual(total, 60)
+
+    def test_legacy_log_is_read_but_never_acceptance_evidence(self):
+        for label, args, line in self.invocations(meta=None):
+            with self.subTest(mode=label):
+                code, out, err = call(args + ["--legacy-log", "path-b9-old"])
+                self.assertEqual(code, 0, out + err)
+                self.assertTrue(out.startswith("**LỊCH SỬ, KHÔNG CÓ METADATA** (`--legacy-log path-b9-old`)"), out[:200])
+                self.assertIn("KHÔNG dùng làm bằng chứng nghiệm thu", out)
+                self.assertIn("EVIDENCE=legacy label=path-b9-old", out)
+                self.assertIn("LEGACY_" + line, out)
+                # Không dòng máy đọc nào không có tiền tố: không công cụ nào đọc nhầm làm kết luận nghiệm thu.
+                self.assertNotRegex(out, r"(?m)^(VERDICT|VERDICT_KEY|VERDICT_ONE|VERDICT_ONE_KEY|GAUGE|GAUGE_K\d|"
+                                         r"PATH_VERDICT|PATH_VERDICT_KEY|PATH_KEY|FRAME_COUNTERS_SAME)[ =]")
+                self.assertIn("cấu hình, cặp SHA, phiên bản kit không kiểm được", out)
+                self.assertEqual(layout_problems(out), [])
+        _, out, _ = call(self.invocations(meta=None)[3][1] + ["--legacy-log", "auto1"])
+        self.assertIn("# Kết luận một lượt (lượt cấu hình không rõ (log lịch sử),", out)
+        self.assertNotIn("lượt `Auto`", out)
+        # Kết quả lịch sử = kết quả của cùng số liệu có metadata, chỉ khác tiền tố (kiểm số như log thường).
+        for (_, a, _), (_, b, _) in zip(self.invocations(meta=True), self.invocations(meta=None)):
+            ca, oa, _ = call(a)
+            cb, ob, _ = call(b + ["--legacy-log", "x"])
+            pick = lambda o, p: [l[len(p):] for l in o.splitlines() if MACHINE.match(l) and l.startswith(p)  # noqa: E731
+                                 and not l.startswith(p + "EVIDENCE")]
+            self.assertEqual((ca, pick(oa, "")), (cb, pick(ob, "LEGACY_")))
+        # Log lịch sử hỏng vẫn bị từ chối như log thường.
+        broken = log_lines(2, clk=False, meta=None)
+        code, out, err = call([self.w(broken), "--rounds", "2", "--legacy-log", "x"])
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("thiếu dòng CLK_TCK", err)
+
+    def test_legacy_flag_arguments(self):
+        good = self.w(self.abba(meta=None))
+        for args in ([good, "--rounds", "8", "--legacy-log"], [good, "--rounds", "8", "--legacy-log", ""],
+                     [good, "--rounds", "8", "--legacy-log", "-x"], [good, "--rounds", "8", "--legacy-log", "a b"],
+                     [good, "--rounds", "8", "--legacy-log", "a", "--legacy-log", "b"]):
+            with self.subTest(args=args[3:]):
+                code, out, err = call(args)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("--legacy-log NHÃN", err)
+        # --fix1-log chỉ cùng --legacy-log (log fix1 có trước metadata).
+        p = self.w(PathLog(fix1=True).lines())
+        code, out, err = call(["--path", p, "--rounds", "5", "--fix1-log"])
+        self.assertEqual(code, 2, out + err)
+        code, out, err = call(["--path", p, "--rounds", "5", "--fix1-log", "--legacy-log", "pfix1"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("LEGACY_PATH_VERDICT_KEY", out)
+        # Trạng thái lịch sử không rò sang lần gọi sau (main dùng lại trong cùng tiến trình).
+        code, out, err = call([good, "--rounds", "8"])
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("[meta.missing]", err)
+
+
 BASH = shutil.which("bash")
 
 
@@ -2264,10 +2513,10 @@ class RunShTest(unittest.TestCase):
 
     @unittest.skipUnless(BASH, "cần bash")
     def test_sourcing_loads_only_the_functions(self):
-        out = self.sh("echo LOADED; for f in order snap bench proc_records others_in count_lines eligible; do "
+        out = self.sh("echo LOADED; for f in order snap bench proc_records others_in count_lines eligible kit_meta; do "
                       "type $f >/dev/null && echo $f; done")
         self.assertEqual(out.split(), ["LOADED", "order", "snap", "bench", "proc_records", "others_in", "count_lines",
-                                       "eligible"])
+                                       "eligible", "kit_meta"])
         # Chạy (không nạp) với cờ: thoát 0, không làm gì (không dựng, không đo).
         proc = subprocess.run([BASH, "run.sh"], cwd=HERE, capture_output=True, text=True, encoding="utf-8", timeout=60,
                               env={**os.environ, "RUN_SH_FUNCTIONS_ONLY": "1"})
@@ -2375,6 +2624,59 @@ class RunShTest(unittest.TestCase):
             self.assertTrue(out.endswith("rc=1\n"), out)
             # Dòng này không bắt đầu bằng OTHERS_, nên không làm parser thấy dòng OTHERS_* thứ hai trong đầu ra đầy đủ.
             self.assertIsNone(parse.OTHERS_LINE.match(out.splitlines()[0]))
+
+    def kit_files(self):
+        return re.search(r'(?m)^KIT_FILES="([^"]*)"$', self.read()).group(1).split()
+
+    @unittest.skipUnless(BASH and shutil.which("sha256sum"), "cần bash và sha256sum")
+    def test_kit_meta_writes_the_line_the_parser_checks(self):
+        # b9 fix5: hàm thật của run.sh, trên chính các tệp kit này; parser đọc lại dòng và nhận nó cho đúng chế độ.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        abba = os.path.join(folder.name, "commits-abba")
+        path = os.path.join(folder.name, "commits-path")
+        with open(abba, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"A  {SHA_A}\nB  {SHA_B}\nA2 {SHA_A}\ntools {SHA_T}\n")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"A  {SHA_A}\nHEAD {SHA_T}\ntools {SHA_T}\n")
+        h = hashlib.sha256()
+        for name in self.kit_files():
+            with open(os.path.join(HERE, name), "rb") as f:
+                h.update(f"{name} {hashlib.sha256(f.read()).hexdigest()}\n".encode())
+        conv = 'c() { cygpath -u "$1" 2>/dev/null || printf "%s" "$1"; }\n'
+        env = {"ABBA": abba, "PATHC": path}
+        for mode, config, commits, b in (("abba", "Auto", "ABBA", SHA_B), ("gauge", "Off", "ABBA", SHA_B),
+                                          ("path", "path", "PATHC", "-")):
+            with self.subTest(mode=mode):
+                out = self.sh(conv + f'kit_meta {mode} {config} "$(c "${commits}")" . 7', env=env)
+                self.assertEqual(out, f"KIT_META meta=1 mode={mode} config={config} a={SHA_A} b={b} tools={SHA_T} "
+                                      f"kit={h.hexdigest()} rounds=7\n")
+                p = write(folder.name, "meta.log", [out.strip()])
+                self.assertEqual(parse.check_meta(p, mode, parse.META_MODES[mode], 7)["kit"], h.hexdigest())
+        # Thiếu tệp kit hay thiếu SHA: trả 1, không in dòng nào ra stdout.
+        out = self.sh(conv + 'kit_meta abba Off "$(c "$ABBA")" /no/such/kit 7 || echo rc=$?', env=env)
+        self.assertEqual(out, "rc=1\n")
+        out = self.sh(conv + 'kit_meta abba Off /dev/null . 7 || echo rc=$?', env=env)
+        self.assertEqual(out, "rc=1\n")
+
+    def test_kit_files_are_the_files_of_the_kit(self):
+        tracked = sorted(n for n in os.listdir(HERE) if n.endswith((".py", ".sh", ".rs")))
+        self.assertEqual(self.kit_files(), tracked)
+
+    def test_metadata_is_the_first_line_of_the_bench_log(self):
+        # b9 fix5: dòng KIT_META tạo log bench (`>`), mọi dòng khác nối thêm (`>>`) sau nó; dựng lỗi ⇒ mã 3.
+        text = self.read()
+        body = text[text.index("set -euo pipefail"):]
+        self.assertEqual(re.findall(r'[^>]> "\$tmp/bench\.log"', body), [' > "$tmp/bench.log"'])
+        meta = body.index('meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS") || '
+                          '{ echo "KIT_META_FAILED"; exit 3; }')
+        first = body.index('echo "$meta" > "$tmp/bench.log"')
+        appends = [m.start() for m in re.finditer(r'>> "\$tmp/bench\.log"', body)]
+        self.assertLess(meta, first)
+        self.assertLess(first, min(appends))
+        self.assertLess(body.index('case "$MODE/$CONFIG" in'), meta)
+        # run.sh không bao giờ đọc lượt của chính nó như log lịch sử (chỉ chú thích nhắc tới cờ).
+        self.assertEqual(re.findall(r"(?m)^[^#\n]*--legacy-log.*$", text), [])
 
     @unittest.skipUnless(os.path.exists("/proc/stat") and BASH, "cần Linux /proc và bash")
     def test_snap_function_writes_a_line_the_parser_reads(self):
