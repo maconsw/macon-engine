@@ -1,7 +1,14 @@
 """Bộ đột biến WP-LAYER b4 (mục 10 của `changes/WP-LAYER.md`), giữ trong repo để người duyệt đối chiếu mã đột biến.
 
 Mỗi đột biến: thay đúng một đoạn mã (phải xuất hiện đúng một lần), chạy test lớp b4 (`offscreen::layer_tests`) với
-`MACON_REQUIRE_GPU=1`, ghi test đỏ, trả tệp về nguyên trạng. Dòng cuối: `MUT_SUMMARY killed=<n>/<tổng>`.
+`MACON_REQUIRE_GPU=1`, ghi test đỏ, trả tệp về nguyên trạng. Đột biến có cờ `compile` (thêm trường mà không xếp loại ở
+hạch toán khi phát lại) bị bắt khi bản dựng lỗi E0027 (pattern thiếu trường). Dòng cuối:
+`MUT_SUMMARY killed=<n>/<tổng> ...`; mã thoát 0 CHỈ khi mọi đột biến được chọn đều bị bắt (đột biến INVALID,
+COMPILE_ERROR, SURVIVED hay TIMEOUT đều làm mã thoát là 1), baseline đỏ hay quá giờ cũng là 1.
+
+Giới hạn thời gian: mỗi lần chạy cargo (biên dịch + test) tối đa `MUT_TIMEOUT_S` giây (biến môi trường, mặc định 1800).
+Quá giờ: cả nhóm tiến trình (cargo, rustc, test) bị giết; đột biến tính là TIMEOUT, KHÔNG phải bị bắt (không biết treo
+do đột biến hay do máy bận: người chạy phải xem lại), baseline quá giờ là `baseline_failed`.
 
 Script GHI VÀO cây được chỉ định (rồi trả lại): chỉ chạy trên một bản sao dùng một lần (vd. bản sao của remote-check
 trên home1), không chạy trên worktree đang làm việc.
@@ -9,10 +16,13 @@ trên home1), không chạy trên worktree đang làm việc.
 Dùng: python mut_b4.py <gốc repo> [M1,M2,...]
   <gốc repo>: thư mục chứa `Cargo.toml` của workspace (bản sao); cargo chạy ở đó.
   danh sách mã (tuỳ chọn): chỉ chạy các đột biến này.
-Test cú pháp và điểm vá: `python -m unittest discover -s changes/WP-LAYER -p "test_*.py"` (từ gốc repo).
+Test cú pháp, điểm vá, mã thoát và timeout: `python -m unittest discover -s changes/WP-LAYER -p "test_*.py"` (từ gốc
+repo).
 """
+import collections
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -21,7 +31,12 @@ LAYER = SRC + "gpu/draw/layer.rs"
 DRAW = SRC + "gpu/draw.rs"
 TEXT = SRC + "gpu/text_render.rs"
 PAINT = SRC + "gpu/paint.rs"
+PATH = SRC + "gpu/path.rs"
+TEXT_SYSTEM = SRC + "text/mod.rs"
+RESOURCE = SRC + "resource/mod.rs"
+PROFILE = SRC + "profile.rs"
 
+# (mã, mô tả, tệp, đoạn cũ, đoạn mới[, "compile"]): "compile" = phải bị bắt lúc biên dịch (E0027).
 MUTATIONS = [
     ("M1", "PL-2: tint ghép o² (alpha áp hai lần)", LAYER,
      "let tint = layer.opacity() * build.alpha;",
@@ -132,15 +147,56 @@ MUTATIONS = [
 
 TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests"]
 
+# Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
+TIMEOUT_S = float(os.environ.get("MUT_TIMEOUT_S", "1800"))
 
-def run():
+Run = collections.namedtuple("Run", "code failed compile_error out timed_out")
+
+
+def run(cmd=None, timeout=None):
+    """Chạy `cmd` (mặc định `TEST`) với `MACON_REQUIRE_GPU=1`, tối đa `timeout` giây (mặc định `TIMEOUT_S`).
+
+    Quá giờ: giết cả nhóm tiến trình (POSIX: phiên riêng, `killpg`; nơi khác: tiến trình con) và trả `timed_out=True`.
+    """
+    cmd = TEST if cmd is None else cmd
+    timeout = TIMEOUT_S if timeout is None else timeout
     # Biên dịch tăng dần giữa các đột biến (remote-check đặt CARGO_INCREMENTAL=0 cho cổng).
     env = dict(os.environ, MACON_REQUIRE_GPU="1", CARGO_INCREMENTAL="1")
-    p = subprocess.run(TEST, capture_output=True, text=True, env=env)
-    out = p.stdout + p.stderr
+    posix = os.name == "posix"
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                         errors="replace", env=env, start_new_session=posix)
+    try:
+        stdout, stderr = p.communicate(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        if posix:
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            p.kill()
+        stdout, stderr = p.communicate()
+        timed_out = True
+    out = (stdout or "") + (stderr or "")
     failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
     compile_error = "error[" in out or "could not compile" in out
-    return p.returncode, failed, compile_error, out
+    return Run(p.returncode, failed, compile_error, out, timed_out)
+
+
+def classify(run_result, expect=None):
+    """Trạng thái của một đột biến từ kết quả chạy: KILLED, SURVIVED, COMPILE_ERROR hay TIMEOUT.
+
+    `expect="compile"`: chỉ KILLED khi bản dựng lỗi E0027 (pattern thiếu trường); lỗi biên dịch khác là COMPILE_ERROR.
+    """
+    if run_result.timed_out:
+        return "TIMEOUT"
+    if expect == "compile":
+        if run_result.compile_error and "E0027" in run_result.out:
+            return "KILLED"
+        return "COMPILE_ERROR" if run_result.compile_error else "SURVIVED"
+    if run_result.compile_error:
+        return "COMPILE_ERROR"
+    if run_result.code != 0 and run_result.failed:
+        return "KILLED"
+    return "SURVIVED"
 
 
 def selected(only):
@@ -154,44 +210,60 @@ def selected(only):
     return [m for m in MUTATIONS if m[0] in only]
 
 
-def main(argv):
+def main(argv, runner=None):
+    """Chạy bộ đột biến; trả mã thoát (0 chỉ khi mọi đột biến được chọn bị bắt). `runner`: thay `run` (self-test)."""
+    runner = run if runner is None else runner
     if len(argv) not in (1, 2):
         print(__doc__)
         return 2
     os.chdir(argv[0])
     mutations = selected(argv[1].split(",") if len(argv) == 2 else [])
-    code, failed, cerr, out = run()
-    print(f"BASELINE exit={code} failed={failed} compile_error={cerr}", flush=True)
-    for line in out.splitlines():
+    base = runner()
+    print(f"BASELINE exit={base.code} failed={base.failed} compile_error={base.compile_error} "
+          f"timed_out={base.timed_out}", flush=True)
+    for line in base.out.splitlines():
         if line.startswith("test result") or "SKIPPED" in line or line.startswith("MEASURED"):
             print("  " + line, flush=True)
-    if code != 0:
-        print(out[-6000:])
+    if base.code != 0 or base.timed_out:
+        print(base.out[-6000:])
         print("MUT_SUMMARY baseline_failed")
         return 1
-    killed = 0
-    for mid, desc, path, old, new in mutations:
-        text = open(path, encoding="utf-8").read()
+    counts = collections.Counter()
+    for mid, desc, path, old, new, *rest in mutations:
+        expect = rest[0] if rest else None
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
         n = text.count(old)
         if n != 1:
+            counts["INVALID"] += 1
             print(f"{mid} INVALID: đoạn mã xuất hiện {n} lần ({desc})", flush=True)
             continue
-        open(path, "w", encoding="utf-8").write(text.replace(old, new))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text.replace(old, new))
         try:
-            code, failed, cerr, out = run()
+            result = runner()
         finally:
-            open(path, "w", encoding="utf-8").write(text)
-        if cerr:
-            errs = [l for l in out.splitlines() if l.startswith("error")][:5]
-            print(f"{mid} COMPILE_ERROR ({desc}) {errs}", flush=True)
-        elif code != 0 and failed:
-            killed += 1
-            short = [f.split("::")[-1] for f in failed]
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        status = classify(result, expect)
+        counts[status] += 1
+        if status == "KILLED" and expect == "compile":
+            errs = [line for line in result.out.splitlines() if "E0027" in line][:3]
+            print(f"{mid} KILLED ({desc}) by compile {errs}", flush=True)
+        elif status == "KILLED":
+            short = [f.split("::")[-1] for f in result.failed]
             print(f"{mid} KILLED ({desc}) by {short}", flush=True)
+        elif status == "COMPILE_ERROR":
+            errs = [line for line in result.out.splitlines() if line.startswith("error")][:5]
+            print(f"{mid} COMPILE_ERROR ({desc}) {errs}", flush=True)
+        elif status == "TIMEOUT":
+            print(f"{mid} TIMEOUT ({desc}) sau {TIMEOUT_S:g} s", flush=True)
         else:
-            print(f"{mid} SURVIVED ({desc}) exit={code}", flush=True)
-    print(f"MUT_SUMMARY killed={killed}/{len(mutations)}")
-    return 0
+            print(f"{mid} SURVIVED ({desc}) exit={result.code}", flush=True)
+    killed = counts["KILLED"]
+    others = " ".join(f"{k.lower()}={counts[k]}" for k in ("SURVIVED", "COMPILE_ERROR", "INVALID", "TIMEOUT"))
+    print(f"MUT_SUMMARY killed={killed}/{len(mutations)} {others}")
+    return 0 if killed == len(mutations) else 1
 
 
 if __name__ == "__main__":

@@ -3,15 +3,24 @@
 Chạy từ gốc repo: python -m unittest discover -s changes/WP-LAYER -p "test_*.py"
 
 Nạp được script (cú pháp), mã đột biến duy nhất, và với mã THẬT của repo: mỗi đoạn cần thay xuất hiện đúng một lần và
-khác đoạn thay vào. Đổi mã mà quên bộ đột biến thì test này đỏ.
+khác đoạn thay vào. Đổi mã mà quên bộ đột biến thì test này đỏ. Mã thoát (0 chỉ khi mọi đột biến bị bắt), cách phân
+loại kết quả và giới hạn thời gian của `run` kiểm trên cây tạm với bộ chạy giả hay lệnh Python ngủ.
 """
 
 import os
+import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 import mut_b4
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def fake(code=0, failed=(), compile_error=False, out="", timed_out=False):
+    return mut_b4.Run(code, list(failed), compile_error, out, timed_out)
 
 
 class MutationTable(unittest.TestCase):
@@ -20,9 +29,10 @@ class MutationTable(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_each_patch_matches_once(self):
-        for mid, _, path, old, new in mut_b4.MUTATIONS:
+        for mid, _, path, old, new, *rest in mut_b4.MUTATIONS:
             with self.subTest(mid):
                 self.assertNotEqual(old, new)
+                self.assertIn(rest, ([], ["compile"]))
                 with open(os.path.join(ROOT, path), encoding="utf-8") as f:
                     self.assertEqual(f.read().count(old), 1, path)
 
@@ -31,6 +41,94 @@ class MutationTable(unittest.TestCase):
         self.assertEqual([m[0] for m in mut_b4.selected(["M18", "M2"])], ["M2", "M18"])
         with self.assertRaises(SystemExit):
             mut_b4.selected(["M99"])
+
+
+class ExitCode(unittest.TestCase):
+    """`main` trả 0 chỉ khi mọi đột biến được chọn bị bắt; tệp luôn được trả về nguyên trạng."""
+
+    MUTS = [
+        ("T1", "một", "a.rs", "alpha", "ALPHA"),
+        ("T2", "hai", "a.rs", "beta", "BETA"),
+        ("T3", "biên dịch", "a.rs", "gamma", "GAMMA", "compile"),
+    ]
+    KILLED = fake(101, ["x::t"])
+    E0027 = fake(101, [], True, "error[E0027]: pattern does not mention field `x`")
+
+    def setUp(self):
+        self.cwd = os.getcwd()
+        self.tmp = tempfile.TemporaryDirectory()
+        with open(os.path.join(self.tmp.name, "a.rs"), "w", encoding="utf-8", newline="") as f:
+            f.write("alpha beta gamma\n")
+        patcher = mock.patch.object(mut_b4, "MUTATIONS", self.MUTS)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.tmp.cleanup()
+
+    def main(self, results):
+        """Chạy `main` với bộ chạy giả trả lần lượt baseline xanh rồi `results`."""
+        queue = [fake()] + list(results)
+        code = mut_b4.main([self.tmp.name], runner=lambda: queue.pop(0))
+        self.assertEqual(queue, [], "mỗi đột biến chạy đúng một lần")
+        with open(os.path.join(self.tmp.name, "a.rs"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "alpha beta gamma\n", "tệp trả về nguyên trạng")
+        return code
+
+    def test_all_killed_exit_zero(self):
+        self.assertEqual(self.main([self.KILLED, self.KILLED, self.E0027]), 0)
+
+    def test_survived_exit_nonzero(self):
+        self.assertEqual(self.main([self.KILLED, fake(), self.E0027]), 1)
+
+    def test_none_killed_exit_nonzero(self):
+        self.assertEqual(self.main([fake(), fake(), fake()]), 1)
+
+    def test_compile_error_not_killed(self):
+        other = fake(101, [], True, "error[E0308]: mismatched types")
+        self.assertEqual(self.main([other, self.KILLED, self.E0027]), 1)
+
+    def test_compile_expected_but_built(self):
+        self.assertEqual(self.main([self.KILLED, self.KILLED, fake()]), 1)
+
+    def test_timeout_not_killed(self):
+        self.assertEqual(self.main([self.KILLED, fake(timed_out=True), self.E0027]), 1)
+
+    def test_invalid_not_killed(self):
+        with mock.patch.object(mut_b4, "MUTATIONS", self.MUTS + [("T4", "lạ", "a.rs", "delta", "DELTA")]):
+            self.assertEqual(self.main([self.KILLED, self.KILLED, self.E0027]), 1)
+
+    def test_baseline_failed_or_timed_out(self):
+        for base in (fake(101, ["x::t"]), fake(timed_out=True)):
+            with self.subTest(base=base):
+                self.assertEqual(mut_b4.main([self.tmp.name], runner=lambda b=base: b), 1)
+
+
+class Classify(unittest.TestCase):
+    def test_statuses(self):
+        self.assertEqual(mut_b4.classify(fake(101, ["x::t"])), "KILLED")
+        self.assertEqual(mut_b4.classify(fake(101, [])), "SURVIVED")
+        self.assertEqual(mut_b4.classify(fake()), "SURVIVED")
+        self.assertEqual(mut_b4.classify(fake(101, [], True, "error[E0308]")), "COMPILE_ERROR")
+        self.assertEqual(mut_b4.classify(fake(timed_out=True)), "TIMEOUT")
+        self.assertEqual(mut_b4.classify(fake(101, [], True, "error[E0027]"), "compile"), "KILLED")
+        self.assertEqual(mut_b4.classify(fake(101, [], True, "error[E0308]"), "compile"), "COMPILE_ERROR")
+        self.assertEqual(mut_b4.classify(fake(), "compile"), "SURVIVED")
+        self.assertEqual(mut_b4.classify(fake(timed_out=True), "compile"), "TIMEOUT")
+
+
+class Timeout(unittest.TestCase):
+    def test_run_kills_after_timeout(self):
+        start = time.monotonic()
+        result = mut_b4.run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=1)
+        self.assertTrue(result.timed_out)
+        self.assertLess(time.monotonic() - start, 30, "tiến trình bị giết, không đợi hết 60 s")
+
+    def test_run_within_timeout(self):
+        result = mut_b4.run([sys.executable, "-c", "print('test a::b ... FAILED')"], timeout=60)
+        self.assertFalse(result.timed_out)
+        self.assertEqual((result.code, result.failed), (0, ["a::b"]))
 
 
 if __name__ == "__main__":
