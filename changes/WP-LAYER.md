@@ -982,6 +982,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 
 - 2026-12-20: bản đầu (bước 0). Chưa chạy cargo; số đo ghi "chưa đo".
 - 2026-12-20: layerplan-fix1, sửa theo review Codex layerplan-r1 (12 mục, bảng cuối tệp). Chưa chạy cargo.
+- 2026-12-20: layerplan-fix2, sửa theo review Codex layerplan-r2 (12 mục, bảng cuối tệp). Chưa chạy cargo.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -1273,3 +1274,35 @@ bằng mô hình Python (A.2–A.5). Cả 12 mục đúng; không mục nào b�
 | 10 | G-L3 không định nghĩa `f64` lý tưởng, A.1 không kiểm containment | Đúng, và nặng hơn: phép kiểm (A.5) cho thấy G-L3 bản đầu **sai**: 131/20.000 ca ngẫu nhiên và 58/5.000 ca lồng có lý tưởng ngoài `[lo, hi]` đúng 1 mã | 6.1: định nghĩa (không lượng tử hoá trung gian, làm tròn một lần ở đầu ra); G-L3a lý tưởng ∈ `[lo − 1, hi + 1]`, G-L3b cảnh golden lý tưởng = `lo = hi`; test b1 đổi tên; A.5 |
 | 11 | Đoạn Rust 3.1 không biên dịch (`#[default]` thiếu derive, thân `;`) | Đúng | 3.1: ghi "phác thảo chữ ký", thêm derive (`Default`, `Copy` cho `CacheHint`; `PartialEq` của `LayerPrimitive` viết tay như `SegmentPrimitive`) |
 | 12 | 3.6 tham chiếu 3.12 cho damage | Đúng: damage ở 3.14 | Sửa thành 3.14 |
+
+## Nhật ký sửa layerplan-fix2
+
+Nguồn: review Codex layerplan-r2 trên `78df531` (0 chặn, 10 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với văn bản kế hoạch
+và mã ở `adea5f5` (`origin/main`; nhánh chỉ thêm tệp này): `gpu/draw.rs`, `gpu/context.rs`, `gpu/targets.rs`,
+`gpu/targets/book.rs`, `gpu/rect.wgsl`, `gpu/retained/policy.rs`, `graphics/golden_cpu.rs`, `offscreen.rs`, `time.rs`, ADR
+0015 QĐ-15, hoặc bằng mô hình Python (lịch thử lại, phép trừ `f32`). Cả 12 mục đúng; không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | G-L2 "mọi test GPU, không ngoại lệ" mâu thuẫn cổng gradient `[lo − 3, hi + 3]` | Đúng. Rà thêm: G-L1 ghi dải mặt nạ "bề rộng 0" nhưng sai số `f32` của SDF cũng là một ngoại lệ chưa nêu | 6.1: sai số đã biết của từng loại lá thành **tập đầu vào** của mô hình khoảng (gradient `sample ± 3`, chữ `T_d ± 1`, mặt nạ `M ± ε_M`), G-L2 là một cổng duy nhất, pixel nhiều loại lá lan mọi tập; thứ tự áp: mọi cổng áp cho pixel đều phải qua, G-L3 (CPU) chạy trước; test b1 `interval_endpoints_match_dense_sweep`; G-L1, G-L3b loại dải mặt nạ; 6.4 bỏ cổng ±3 riêng |
+| 2 | Cull sớm theo biên chữ ước lượng | Đúng: 3.4 bước 2–3 cull khi `E`/`V` rỗng, mà phần chữ của `E` chưa chứng minh; dựng lại chỉ chạy sau khi dựng | 3.4: `E = E_p ∪ E_t`; cull chỉ khi `S ∩ K ∩ D` rỗng hoặc `E_p` rỗng sau giao và không có chữ; lớp có chữ dựng thử, cull sau dựng nếu mực thật rỗng; móc `TEXT_BOUNDS_SHIFT_PX`; test `layer_text_estimate_outside_clip_not_culled` (b4); 3.13, 3.14, I-L3, R-1; PL-36 |
+| 3 | Test lùi b4 giả định ngân sách "byte đang giữ + `bytes(V)` − 1" chắc chắn thiếu | Đúng: thang viewport thả attachment, viewport rảnh và `R` trước khi kết luận (`gpu/draw.rs:1587-1612`); `held_without_scene` tính cả ô tạm rảnh (`gpu/context.rs:686`); nội dung test có viewport và path nên sau khung khởi động có ô rảnh để thả | 3.10: tách hai test: `fallback_b4_budget_denied_matches_scaled_direct` ép bằng móc `DENY_LAYER_TARGETS` (không chạy thang), `fallback_b4_real_budget_denied` với pool không ô rảnh, không `R`, nội dung không viewport/path (khẳng định trước khung); bộ đếm `pub(crate)` `layer_denials` theo nguyên nhân và lần kiểm; điều kiện đầu chung cho test ngân sách của 3.6; PL-37 |
+| 4 | Cờ path/MSAA khi lớp làm phẳng hoặc lùi | Đúng: 3.9 nói "không lan lên cha" nhưng làm phẳng/lùi phát path vào cha. Mã hôm nay đọc `has_path()` của build đã nhận instance (`gpu/draw.rs:699-705`) | 3.9: cờ theo pass thực sự nhận lệnh vẽ sau quyết định; build tạm của lớp lùi sau dựng bị bỏ cùng cờ; ba test `msaa_flag_*` (b6: làm phẳng, lùi trước/sau dựng, có target); PL-38 |
+| 5 | b6 "1 và 4 mẫu ở pass cha lệch 0" | Đúng: chỉ đúng khi nền bốn mẫu như nhau; ở mép path nền khác nhau và path tự nó đã khác giữa 1 và 4 mẫu | 3.9: `layer_parent_four_samples_equal_one` chỉ so pixel ngoài hộp bao path nới 1 px; thêm `layer_over_path_edge_four_samples` với oracle 4 mẫu từ `graphics/golden_cpu.rs:508-525`, bao cả hai cách resolve `*Srgb`; b6; 8.3 |
+| 6 | §3.12 vừa `min` hạn từng phần tử vừa "một lịch cho cả khung" | Đúng (ADR 0015 QĐ-15 (b) là theo phần tử) | 3.12: một lịch cho cả tập, trạng thái `(n, d, seen)`, bốn quy tắc chuyển khi tập đổi (rỗng, có phần tử mới, khung thử theo hạn, khung thường), hạn tính từ thời điểm thử thật, trần số khung; quan hệ với lịch `B_eff`; ba test (`two_elements_staggered`, `new_element_after_stop`, `oscillating_set_bounded`; số tính bằng mô hình Python); PL-35, PL-41 |
+| 7 | I-L10: bước 10 ms luôn gặp đúng hạn | Đúng: 500…23.500 ms đều bội của 10; đột biến `==` vẫn xanh | §4: `retry_schedule_odd_steps` (17 ms, thời điểm 510; 1.513; 3.519; 7.531; 15.538; 23.545 ms, tính) và `retry_schedule_overdue_jump` (`d_k + 1 ns`, nhảy quá hạn 5 s ⇒ đúng một khung); mọi đột biến lịch vào bảng kit: PL-29–PL-35; b9 |
+| 8 | `targets_created` của I-L6 phụ thuộc pool | Đúng: `acquire` dùng lại ô rảnh cùng `desc`, và sổ lọc theo `desc`, **không** theo `kind` (`gpu/targets/book.rs:524-538`), nên ô viewport rảnh cũng được lớp dùng lại | I-L6a (logic, theo cây) và I-L6b (`targets_created` theo ô rảnh đầu khung); 6.4 GPU nhận trạng thái pool làm đầu vào; 6.4 CPU chỉ I-L6a; test `layer_target_reuse_frames`; PL-39 |
+| 9 | b4 công khai `LayerPrimitive::new`/`push_layer` khi lồng/viewport chưa có hành vi | Đúng. Rà thêm: path trong lớp (MSAA theo pass, b6) và damage của lớp (b8) cũng chạm được; đường C "chỉ chép `R`" có thật (`gpu/retained/policy.rs:510`) và `with_retained_target` công khai, nên damage thiếu cho ảnh cũ; `layer_rebuild_keeps_child_target` (có lớp con) nằm ở b4 trước khi lồng vẽ được | Chọn hoãn: công khai toàn bộ API lớp một đợt cuối b8 (3.1, mục 5). Nhất quán với fix1: cùng nguyên tắc "không công khai thứ chưa vẽ được" đã hoãn `LayerShape`, nay áp cho mọi tổ hợp ứng dụng dựng được. Đưa lồng/viewport/MSAA/lùi lồng/damage vào b4 bị bác vì gộp b6–b8 vào một bước L. `layer_rebuild_keeps_child_target` sang b6 |
+| 10 | N-4 dùng Σ 20 target anh em trong khi tiêu chí hiện hành là chuỗi lồng sâu nhất | Đúng: S20 không lồng, tiêu chí hiện hành cho 1.080.000 B, (A) cho 21.600.000 B, gấp 20 | C-L1, 7.2, N-4 (tiêu chí có điều kiện, hai nhánh), Q-L1: chốt trước b3; 6.7 (9) |
+| 11 | PL-24 "bỏ `∩ S` trong `I`" không cho target 96 × 64 | Đúng: `V'` vẫn giao `S`. Rà thêm: lần hai vẫn tràn chạm `debug_assert` trong mã sản phẩm, panic ngoài dòng oracle nên kit không tính `KILLED` | 3.6 (vi): `debug_assert` thay bằng bộ đếm `layer_overflow_after_rebuild`, helper test khẳng định 0; PL-24 kỳ vọng `layer_rebuilds == 1` và bộ đếm tràn; PL-40 mới (bỏ ở cả hai chỗ ⇒ 96 × 64) |
+| 12 | "Phép trừ gốc nguyên trong `f32` giữ phần lẻ khi toạ độ < 2^24" quá rộng | Đúng (kiểm bằng `struct` trong Python: `0,25 − 8.388.608` và `0,1f32 − 8.191` đều không chính xác). Rà thêm: ngay cả khi trừ chính xác, `rect.wgsl:28-33` không bất biến tịnh tiến, nên "ghép với `o = 1` chỉ khác do lượng tử" cũng quá mạnh | 3.6: miền `0 ≤ g ≤ 2^13`, chính xác khi `x ≥ g/2` (chứng minh hai nhánh), sai số khi `x < g/2`; so từng byte chỉ cho mép nguyên pixel; chữ dùng `T_d ± 1`; test `layer_fractional_coords` (biên clip phân số, gốc lớn, toạ độ âm, `x < g/2`); 8.3 |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 12 mục, đã sửa): (a) G-L1 "dải mặt nạ bề rộng 0" so với sai số
+SDF `f32` (mục 1); (b) `layer_rebuild_keeps_child_target` ở b4 cần lớp lồng của b6 (mục 9); (c) `debug_assert` ở 3.6 (vi)
+che oracle của kit (mục 11); (d) 3.6 nói mô hình CPU khớp `targets_created`, trái I-L6b (sửa thành số target logic); (e)
+3.11 và 3.12 đều có `next_retry_at` mà không nói quan hệ (thêm: hai máy trạng thái riêng, vòng lặp lấy `min`, khung do hạn
+của `B_eff` chỉ là khung thử của lịch thiếu khi `t ≥ d`); (f) các đột biến lịch thử lại chỉ "ghi trong mô tả PR", ngoài
+bảng kit: nay là PL-29–PL-35, PL-41; bảng 6.5 có 41 dòng, tiêu đề "dự kiến 41", mọi `PL-n` trong tệp ≤ 41.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo; home1 chỉ chạy cổng CI). Thời điểm của lịch và ví dụ `f32` tính
+bằng Python cục bộ, không chạy trên mã Rust.
