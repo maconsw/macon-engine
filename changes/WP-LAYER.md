@@ -165,8 +165,9 @@ impl DisplayList { pub fn push_layer(&mut self, layer: LayerPrimitive); }
   - **Giá:** `macon-ui` dùng được lớp từ b8 thay vì b4. Mã b4–b7 vẫn merge được (nhãn "chưa nghiệm thu", Q-L9), có test
     trong crate qua API `pub(crate)`.
   - Lùi của lớp không hình cài đủ ở b4 (`alpha_scale` qua **mọi** loại lá của V1: rect, viền, bóng, gradient, path, chữ,
-    tint viewport, ghép lớp con), test `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`
-    (3.10); lùi có hình ở b5 (`fallback_shape_scissors_bbox`); lùi lồng ở b7. Khi công khai ở b8, mọi đường lùi đã có test.
+    tint viewport, ghép lớp con), test `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`,
+    `fallback_after_build_denied` (3.10); lùi có hình ở b5 (`fallback_shape_scissors_bbox`); lùi lồng ở b7. Khi công khai ở
+    b8, mọi đường lùi đã có test.
 
 ### 3.2 Phạm vi V1 và những gì KHÔNG làm
 
@@ -204,35 +205,88 @@ KHÔNG làm ở V1:
   `[0, min(w, h)/2]`.
 - Hook `DEPTH_MUTATION` của E-D1 thêm năm biến thể của X2 (6.5).
 
-### 3.4 Quyết định cho mỗi lớp lúc vẽ (thứ tự cố định, tất định)
+### 3.4 Quyết định cho mỗi lớp lúc vẽ: bảng D-L (nguồn duy nhất)
 
-Với lớp `L` có cha `P` (gốc, viewport hay lớp khác), clip tổ tiên `K` (pixel, đã giao), đích `D`, scale `s`:
+layerplan-fix3 thay văn xuôi của bản trước (bước 1–5 ở đây, cộng các câu lặp lại ở 3.6, 3.8, 3.10, 3.13, 3.14, I-L3)
+bằng **một** bảng. Ba vòng review (r1–r3) mỗi vòng lộ thêm một ca văn xuôi không phủ hoặc cho hai kết quả; mục khác chỉ
+tham chiếu dòng của bảng này, không nhắc lại điều kiện.
 
-1. `o` = opacity đã kẹp lại lúc vẽ. `o == 0` ⇒ `layers_culled += 1`, không duyệt nội dung, không pass.
-2. Biên nội dung `E` = lượt biên (3.6), pixel, làm tròn ra ngoài, gồm hai phần: `E_p` từ lá có biên **đã chứng minh**
-   bảo thủ (rect và bóng qua `effect_chain_bounds`, path, viewport, clip, lớp lồng không chứa chữ) và `E_t` từ lá chữ
-   (hộp layout cộng 1 em: **ước lượng**, chưa chứng minh với mọi phông, 3.6). `E = E_p ∪ E_t`. Có hình ⇒ giao cả hai với
-   `S` = hộp pixel của hình (làm tròn ra ngoài).
-3. Vùng `V = E ∩ K ∩ D`. **Cull chỉ dựa trên phần đã chứng minh** (`layers_culled += 1`, không duyệt nội dung):
-   (a) `S ∩ K ∩ D` rỗng (không pixel nào của lớp thấy được, bất kể nội dung); hoặc (b) `E_p ∩ S ∩ K ∩ D` rỗng **và** nội
-   dung không có lá chữ (đệ quy qua `Clip`, `Segment`, lớp lồng; chữ trong viewport con bị chặn bởi rect của viewport,
-   đã nằm trong `E_p`; lá chữ không glyph không tính). Gồm lớp không nội dung, có hay không có hình (C-L14). `V` rỗng mà
-   lớp có chữ: **không** cull theo ước lượng; dựng nội dung (CPU) với `V₀ = ∅` (gốc `g` = góc trên-trái của
-   `S ∩ K ∩ D`; kiểm trước (i) của 3.6 cho cỡ 0 luôn đạt), rồi theo mực thật `I` (3.6): `I = ∅` ⇒ cull **sau dựng**
-   (`layers_culled += 1`, bỏ byte instance, không target, lá damage `None`); `I ≠ ∅` ⇒ tràn, dựng lại một lần với
-   `V' = I ∩ S ∩ K ∩ D` theo 3.6 (iv).
-4. **Làm phẳng** khi và chỉ khi `o == 1`, không hiệu ứng, và (không hình, hoặc hình có bán kính đã kẹp đúng 0 và bốn cạnh
-   nhân `s` là số nguyên chính xác). Vẽ nội dung thẳng vào `P` như một `ClipGroup` (scissor = hộp hình nếu có).
-   `layers_flattened += 1`, không target.
-5. Ngược lại cần target cỡ `V`: **kiểm trước** `B_eff` (3.11) và chỗ (3.8) mà **chưa** `acquire`. Được ⇒ dựng nội dung,
-   rồi kiểm lại và `acquire` theo trình tự 3.6 (i)–(v); `layers += 1` khi `acquire` thành công. Không được ở bất kỳ lần
-   kiểm nào ⇒ phương án lùi (3.10).
+**Ký hiệu.** Lớp `L` có cha `P` (gốc, viewport hay lớp khác), clip tổ tiên `K` (pixel, đã giao), đích `D`, scale `s`.
+Mọi biên là hộp pixel, làm tròn ra ngoài, toạ độ khung.
+
+- `o`: opacity đã kẹp lại lúc vẽ, ba lớp giá trị `o == 0`, `0 < o < 1`, `o == 1`.
+- Hình: không hình; "rect lưới" (`RoundedRect` bán kính đã kẹp đúng 0, bốn cạnh nhân `s` là số nguyên chính xác); hình
+  khác. `S` = hộp pixel của hình (không hình ⇒ cả mặt phẳng). `SKD = S ∩ K ∩ D`.
+- `F` (làm phẳng được) := `o == 1`, không hiệu ứng, và (không hình hoặc rect lưới).
+- `E_p`, `E_t`, `có chữ`: kết quả của lượt biên (3.6), kiểu `ContentBounds` dưới. `V_p = E_p ∩ SKD`, `V_t = E_t ∩ SKD`.
+- `V` := hộp bao của `V_p ∪ V_t` (rỗng khi và chỉ khi cả hai rỗng). **Không** lấy `(E_p ∪ E_t) ∩ SKD` như bản trước: hộp
+  bao của hợp phủ cả khe giữa hai phần, nên có thể khác rỗng khi cả hai phần đều nằm ngoài `SKD` (mô hình A.7 tìm ra; test
+  `layer_bounds_union_of_clipped_parts`, PL-50).
+- `I`: mực thật sau dựng, giao `SKD` (3.6 "Mực có hiệu lực"). `V' = (V ∪ I) ∩ SKD`.
+- `pre_ok`: kết quả kiểm trước cho cỡ `V` (thang 3.8 bước 0–1 cộng `TooLarge`, không `acquire`). `fin_ok`: kết quả kiểm
+  cuối, ngay trước `acquire`, cho cỡ target cuối (`V` hoặc `V'`). `V = ∅` ⇒ không kiểm trước (cỡ 0 luôn vừa).
+- Ô rảnh cùng mô tả trong pool, tràn lần hai (`I₂ ⊄ V'`): chỉ đổi bộ đếm phụ, không đổi kết cục.
+
+**Kiểu dữ liệu và hàm thuần.** Module mới `gpu/layer_decide.rs` (thuần dữ liệu, không wgpu, `pub(crate)`):
+
+```rust
+pub(crate) struct ContentBounds {          // giai đoạn A, từ content_bounds (3.6), trước mọi lần dựng
+    pub(crate) proven: Option<PixelBox>,          // E_p
+    pub(crate) text_estimate: Option<PixelBox>,   // E_t
+    pub(crate) has_text: bool,                    // có lá chữ có glyph (đệ quy qua Clip, Segment, Layer; không qua Viewport)
+}
+pub(crate) enum Ink { NotBuilt, Built(Option<PixelBox>) }   // giai đoạn B/C, từ LayerBuild.ink giao SKD
+pub(crate) struct LayerFacts { bounds: ContentBounds, ink: Ink, /* o, hình, SKD, pre_ok, fin_ok, đã dựng lại */ }
+pub(crate) enum Step { Cull, Flatten, Fallback, Build { v: Option<PixelBox> }, Acquire { rect: PixelBox },
+                       Rebuild { v2: PixelBox } }
+pub(crate) fn decide(facts: &LayerFacts) -> Step;
+```
+
+Giai đoạn xác định mực (dựng nội dung, đọc `ink`) tách khỏi quyết định cấp target: `decide` gọi lần một với
+`Ink::NotBuilt` (giai đoạn A, trả `Cull`/`Flatten`/`Fallback`/`Build`), sau khi dựng gọi lại với `Ink::Built` (giai đoạn
+B, trả `Cull`/`Acquire`/`Fallback`/`Rebuild`), sau khi dựng lại gọi lần ba (giai đoạn C, trả `Acquire`/`Fallback`). Mã
+vẽ không tự quyết ngoài `decide`.
+
+**Bảng D-L.** Đặt `G` := `o > 0`, `SKD ≠ ∅`, (`V_p ≠ ∅` hoặc có chữ), không `F` (lớp cần target). Điều kiện các dòng loại
+trừ nhau từng đôi (không dựa vào thứ tự đọc).
+
+| Dòng | Giai đoạn | Điều kiện | Kết cục | Số lần dựng | Target | Bộ đếm | Lá damage (3.14) | Test |
+|---|---|---|---|---|---|---|---|---|
+| L1 | A | `o == 0` | cull | 0 | — | `layers_culled` | `None` | `layer_cull_opacity_zero` (b4) |
+| L2 | A | `o > 0`, `SKD = ∅` | cull | 0 | — | `layers_culled` | `None` | `layer_cull_outside_clip` (b4; ca có hình ở b5) |
+| L3 | A | `o > 0`, `SKD ≠ ∅`, `V_p = ∅`, không chữ | cull | 0 | — | `layers_culled` | `None` | `layer_cull_empty_content` (b4; hình không nội dung, C-L14, ở b5) |
+| L4 | A | `o > 0`, `SKD ≠ ∅`, (`V_p ≠ ∅` hoặc có chữ), `F` | làm phẳng: nội dung vẽ thẳng vào `P` như `ClipGroup` (scissor = hộp hình nếu có) | 1 (vào `P`) | — | `layers_flattened` | `ink ∩ S ∩ K` | `layer_flatten_matches_direct` (I-L2, b4), `layer_text_estimate_outside_clip_flattened` (b4) |
+| L5 | A | `G`, `V ≠ ∅`, `pre_ok` sai | lùi trước dựng (3.10) | 1 (vào `P`, `alpha_scale`) | — | `effects_skipped`; `layer_denials` (i) | `ink ∩ S ∩ K` | `fallback_b4_real_budget_denied`, `fallback_b4_budget_denied_matches_scaled_direct` |
+| L6 | B | `G`, (`V = ∅` hoặc `pre_ok`), `I = ∅` | cull sau dựng: bỏ byte instance | 1 (bỏ) | — | `layers_culled` | `None` | `layer_text_estimate_outside_clip_not_culled` (ca phụ, `V = ∅`), `layer_text_estimate_inside_clip_ink_outside_culled` (`V ≠ ∅`) |
+| L7 | B | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊆ V`, `fin_ok` | `acquire` cỡ `V` | 1 | `V` | `layers`, `passes` +1, `targets_created` +1 nếu không có ô rảnh | `V` | golden `layer_opacity_*` (X5), `layer_texel_edges_exact`, `layer_bounds_union_of_clipped_parts` |
+| L8 | B | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊆ V`, `fin_ok` sai | lùi sau dựng: lá riêng phát lại vào `P` | 1 + phát lại | — | `effects_skipped`; `layer_denials` (iii) | `ink ∩ S ∩ K` | `fallback_after_build_denied` (b4), biến thể (iii) của `msaa_flag_follows_fallback_child` (b6) |
+| L9 | C | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊄ V`, `fin_ok` (cỡ `V'`) | dựng lại một lần rồi `acquire` cỡ `V'` | 2 | `V'` | `layers`, `passes` +1, `layer_rebuilds` +1, `layer_overflow_after_rebuild` +1 nếu tràn lần hai, `targets_created` như L7 | `V'` | `layer_rebuild_once_on_overflow`, `layer_rebuild_budget_fits_one_target`, `layer_text_estimate_outside_clip_not_culled` (ca chính), `layer_content_larger_than_shape` |
+| L10 | C | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊄ V`, `fin_ok` sai | dựng lại một lần rồi lùi | 2 + phát lại | — | `effects_skipped`; `layer_rebuilds` +1; `layer_denials` (iv) | `ink ∩ S ∩ K` | `layer_rebuild_budget_fits_v_only` |
+
+Ràng buộc của đầu vào hợp lệ (dùng khi đếm tổ hợp, không dùng trong điều kiện dòng): không chữ ⇒ `E_t = ∅`; `SKD = ∅` ⇒
+`V_p = V_t = ∅`; `I = ∅` ⇒ `I ⊆ V`; `V = ∅` và `I ≠ ∅` ⇒ `I ⊄ V`; không chữ ⇒ `I ⊆ V_p` (biên đã chứng minh bảo thủ).
+Nếu ràng buộc cuối bị vi phạm (lỗi của lượt biên), bảng vẫn cho đúng một dòng (L9 hoặc L10: dựng lại).
+
+**Kiểm bảng (tính, A.7).** Mô hình Python vét cạn 12 đầu vào (3 × 3 × 2^10 = 9.216 tổ hợp thô, 2.448 hợp lệ): mọi tổ hợp,
+kể cả 6.768 tổ hợp vi phạm ràng buộc, khớp **đúng một** dòng; mọi dòng có tổ hợp. Cài đặt thứ hai, viết độc lập theo thủ
+tục của 3.6 với hình học hộp nguyên (không đi qua đầu vào bool), so trên 100.000 ca ngẫu nhiên: 0 ca lệch (kết cục, số lần
+dựng, hộp target). Cùng 100.000 ca chạy với văn xuôi r2 nguyên văn: 8.796 ca khác bảng, ba nhóm: (a) `V = ∅`, có chữ, `F`
+(văn xuôi r2 cho cull/`acquire`/lùi theo bước 3, bảng cho làm phẳng; review r3), (b) `V ≠ ∅`, `I = ∅` (văn xuôi r2
+đi tiếp tới `acquire` hoặc lùi thay vì cull; review r3), (c) cùng kết cục nhưng target hoặc kết quả ngân sách khác do `V` lấy hộp bao của
+`E_p ∪ E_t` trước khi giao (mới, fix3).
+
+**Bỏ hai mâu thuẫn r3.** Làm phẳng (L4) quyết ở giai đoạn A, trước khi biết mực: lớp `F` không có target nên không có gì
+để tràn; mực ngoài clip bị scissor của `P` cắt. Vì vậy lớp `o == 1` không hình mà ước lượng chữ nằm ngoài clip được làm
+phẳng (`layers_flattened == 1`), không dựng thử. `I = ∅` được kiểm **trước** `I ⊆ V` (L6 trước L7), nên lớp có
+`V ≠ ∅` mà mực thật rỗng cũng bị cull sau dựng.
 
 `K` của lớp con = `K` của cha ∩ hộp hình `S` của cha (nếu có) ∩ clip trong nội dung cha, toạ độ khung. `K` của con
 **không** giao `V` của cha, nên quyết định của con không phụ thuộc `V` hay gốc `g` của cha (cần cho dựng lại, 3.6).
 
-Mọi bước chỉ dùng list, scale, clip, đích, trạng thái ngân sách và (với lớp có chữ) mực thật sau layout, đều tất định;
-tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targets_created` còn phụ thuộc ô rảnh của pool đầu khung (I-L6b).
+Mọi đầu vào của D-L chỉ phụ thuộc list, scale, clip, đích, trạng thái ngân sách và mực thật sau dựng, đều tất định; tập
+lớp có target và cỡ của chúng dự đoán được (I-L6a). `targets_created` còn phụ thuộc ô rảnh của pool đầu khung (I-L6b).
+Test CPU `layer_decision_table_exhaustive` (b3, trên `gpu/layer_decide.rs`) là bản Rust của A.7: vét cạn mọi tổ hợp,
+khẳng định đúng một dòng và bằng một cài đặt thủ tục viết riêng trong test.
 
 ### 3.5 Cây target, thứ tự pass, gốc kế hoạch
 
@@ -282,38 +336,46 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   làm mép lệch 1 px ⇒ đỏ.
 - Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
   trong lớp trừ `g` rồi kẹp vào target. Bản ghi damage (nếu có) cộng lại `g` (3.14).
-- **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> Option<PixelRect>`, bảo thủ:
-  - rect: quad của hình hợp quad bóng từ `effect_chain_bounds` (`gpu/shadow.rs:325`);
-  - path: hộp bao lưới, như WP-PATH mục 9;
-  - chữ: hộp layout cộng lề 1 em (nhắm bảo thủ cho dấu và nét nghiêng; chưa kiểm đủ với mọi phông), vì vậy là phần
-    **ước lượng** `E_t`, không dùng để cull (3.4 bước 3); mọi loại khác dưới đây vào `E_p`;
-  - viewport: rect của viewport;
-  - clip: giao với scissor của clip;
-  - segment, lớp lồng: đệ quy (lớp lồng dùng chính `V` của nó).
+- **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> ContentBounds` (kiểu ở 3.4: `E_p`, `E_t`, cờ có
+  chữ; mực thật `I` không thuộc lượt này mà đến từ lần dựng, `Ink` của 3.4). Bản trước trả `Option<PixelRect>`, một biên,
+  không phân biệt được hai trường hợp cùng `None` (review r3). Bảo thủ:
+  - rect: quad của hình hợp quad bóng từ `effect_chain_bounds` (`gpu/shadow.rs:325`), vào `E_p`;
+  - path: hộp bao lưới, như WP-PATH mục 9, vào `E_p`;
+  - chữ: hộp layout (góc trên-trái = `TextPrimitive::origin`, `display_list.rs:419-420`) cộng lề 1 em (nhắm bảo thủ cho
+    dấu và nét nghiêng; chưa kiểm đủ với mọi phông), vào `E_t` (**ước lượng**, không bao giờ tự nó gây cull: D-L chỉ cull
+    theo `V_p` khi không có chữ); đặt `has_text` nếu lá có glyph;
+  - viewport: rect của viewport, vào `E_p` (chữ trong viewport bị rect của viewport chặn, không đặt `has_text`);
+  - clip: giao `E_p` và `E_t` của nội dung với scissor của clip;
+  - segment: đệ quy;
+  - lớp lồng: `o_con == 0` góp rỗng; ngược lại đệ quy, `E_p(con) ∩ S(con)` vào `E_p`, `E_t(con) ∩ S(con)` vào `E_t`,
+    `has_text` hợp (bản trước ghi "lớp lồng dùng chính `V` của nó", nhưng `V` của con chỉ có sau quyết định của con).
 - **Mực của lá trong lớp (mới).** `LayerBuild` thêm `ink: Option<PixelBox>`: hợp biên pixel (toạ độ khung, qua
-  `quad_box`, đã cắt theo clip của lá) của mọi lá lớp này tự phát, cộng quad ghép (`V`) của mỗi lớp con có target.
+  `quad_box`, đã cắt theo clip của lá) của mọi lá phát vào build này (kể cả lá của lớp con làm phẳng hoặc lùi), cộng quad
+  ghép (`V` hoặc `V'`) của mỗi lớp con có target.
   Tính **bất kể** `records_damage`: hôm nay `record_leaf` (`gpu/draw.rs:1485-1489`) chỉ gọi closure `ink` khi
   `records_damage`, mà nội dung lớp dựng với `records_damage = false` (3.14), nên không dùng lại nguyên trạng được.
 - **Mực có hiệu lực** `I = ink ∩ S ∩ K ∩ D`, `S` = hộp pixel của hình (làm tròn ra ngoài; không hình ⇒ `S` là cả mặt
   phẳng). Mực ngoài `S` bị mặt nạ (hoặc scissor khi lùi) xoá, nên không làm lớp lớn ra. **Tràn** khi `I ⊄ V`; khi đó
-  `V' = (V ∪ I) ∩ S ∩ K ∩ D`. Hai vế của hợp đều đã nằm trong `S ∩ K ∩ D` (bước 2–3 của 3.4); ghi đủ phép giao để cài
-  đặt không bỏ sót `S`.
-- **Trình tự cấp target của lớp** (khác viewport: viewport `acquire` trước khi dựng con, `gpu/draw.rs:1619`):
-  - (i) Kiểm trước (3.4 bước 5): `B_eff` và `Demand` cho cỡ `V`, gồm thang thả mục rảnh, **không** `acquire`, không pin
-    gì. Thiếu ⇒ lùi (3.10) trước khi dựng.
+  `V' = (V ∪ I) ∩ S ∩ K ∩ D`. Hai vế của hợp đều đã nằm trong `S ∩ K ∩ D` (`V` theo định nghĩa ở 3.4); ghi đủ phép giao
+  để cài đặt không bỏ sót `S`.
+- **Trình tự cấp target của lớp** (khác viewport: viewport `acquire` trước khi dựng con, `gpu/draw.rs:1619`). Chỉ áp cho
+  lớp `G` của D-L (3.4); điều kiện rẽ nhánh ở mỗi bước là dòng của D-L, không lặp lại ở đây:
+  - (i) Kiểm trước (`pre_ok`, D-L L5) khi `V ≠ ∅`: `B_eff` và `Demand` cho cỡ `V`, gồm thang thả mục rảnh, **không**
+    `acquire`, không pin gì. `V = ∅` (chỉ xảy ra khi có chữ): không kiểm; gốc `g` = góc trên-trái của `SKD`.
   - (ii) Dựng nội dung vào `LayerBuild` mới với gốc `g`. Lớp con gặp trong nội dung được quyết định và dựng **trọn** (kể cả
     dựng lại và `acquire` của chính nó) trước khi trả về. `pending_instance` giữ byte đã dựng của cha trong lúc dựng con,
-    như nhánh viewport (`gpu/draw.rs:1633-1647`).
-  - (iii) `I ⊆ V`: kiểm lại `B_eff` và `Demand` cho cỡ `V` (con đã tiêu ngân sách trong (ii)) rồi
+    như nhánh viewport (`gpu/draw.rs:1633-1647`). Rồi đọc `I` và gọi `decide` giai đoạn B: L6 (`I = ∅`, cull, bỏ byte),
+    L7/L8 (`I ⊆ V`), hoặc (iv).
+  - (iii) L7/L8: kiểm lại `B_eff` và `Demand` cho cỡ `V` (`fin_ok`; con đã tiêu ngân sách trong (ii)) rồi
     `acquire(TargetKind::Layer)`. Đây là lần pin duy nhất của lớp.
-  - (iv) Tràn: dựng lại **một lần** với `V'`, gốc `g'`. **Không có target cũ** vì (i) không `acquire` (`FramePins` không có
+  - (iv) Tràn (L9/L10): dựng lại **một lần** với `V'`, gốc `g'`. **Không có target cũ** vì (i) không `acquire` (`FramePins` không có
     thao tác bỏ pin: `gpu/targets/book.rs:221` chỉ có `insert`, nên target đã pin sẽ giữ chỗ tới hết khung). Byte instance
     của lần một bị bỏ (vector CPU, chưa upload). Nút con đã dựng **giữ nguyên**: không dựng lại, không `acquire` lại,
     không đếm lại; lần hai chỉ ghi lại instance ghép của chúng với gốc `g'`, theo thứ tự gặp. Lá riêng của lớp ghi lại ở
     chế độ **phát lại**: bộ đếm đã cộng ở lần một (`primitives`, `nested_too_deep`, `over_budget` của chữ, đếm cache
     layout) không cộng lần nữa; glyph đã vào atlas ở lần một nên không tải lại (suy ra từ mã, kiểm ở b4). Rồi kiểm `B_eff`
-    và `Demand` cho cỡ `V'` và `acquire`.
-  - (v) Kiểm ở (iii) hoặc (iv) thất bại (`B_eff`, `Demand`, `TooLarge`) ⇒ lùi (3.10): lá riêng phát lại vào cha với
+    và `Demand` cho cỡ `V'` (`fin_ok`, giai đoạn C) và `acquire`.
+  - (v) Kiểm ở (iii) hoặc (iv) thất bại (`B_eff`, `Demand`, `TooLarge`; L8, L10) ⇒ lùi (3.10): lá riêng phát lại vào cha với
     `alpha_scale` (vẫn không đếm lại); nút con giữ target của nó và ghép vào cha với hệ số kế thừa (3.10). Lớp đếm là lùi,
     không vào `layers`.
   - (vi) Lần hai vẫn tràn: không xảy ra với cài đặt đúng (lá riêng tất định, con không đổi). Không `debug_assert` (panic
@@ -323,7 +385,7 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
 - Bộ đếm `pub(crate)` `layer_rebuilds` (+1 mỗi lần (iv)); test khẳng định bằng 0 trên cảnh golden. `passes`,
   `transient_peak_bytes` và số target logic chỉ thấy target cuối (mỗi lớp có target đúng một target; `targets_created`
   cũng vậy khi pool rỗng, I-L6b), nên mô hình CPU (6.4) vẫn đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
-  `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E` lại `k` px ở cạnh phải để ép tràn tất định; móc
+  `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E_p` và `E_t` lại `k` px ở cạnh phải để ép tràn tất định; móc
   `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng.
 - **Test dựng lại** (b4, trừ ca có hình ở b5 và ca có lớp con ở b6, khi lồng vẽ được). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
   `retained_target = false`, và khẳng định trước khung đo rằng pool không có ô rảnh (3.10, `fallback_b4_real_budget_denied`):
@@ -340,12 +402,26 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
     chiếu lùi, offscreen `Ok`.
   - `layer_rebuild_keeps_child_target`: cha bị ép tràn, có một lớp con có target. Kỳ vọng `targets_created == 2` (con một
     lần), `passes` +2, con ghép tại `V_con − g'` (ảnh trong khoảng), `primitives` bằng ca không ép (không đếm lại).
-  - `layer_text_estimate_outside_clip_not_culled` (3.4 bước 3): canvas 96 × 32 dp nền trắng, scale 1, `Clip`
+  - `layer_text_estimate_outside_clip_not_culled` (D-L L9 và L6): canvas 96 × 32 dp nền trắng, scale 1, `Clip`
     [32, 0]–[64, 32] dp chứa lớp `o = 0,5` không hình với chữ "Ag" đen cỡ 16 dp tại (40, 8) dp; móc dời `E_t` −64 px theo
     x, nên `E_t ∩ K = ∅`, `E_p = ∅`, `V = ∅`. Kỳ vọng `layers_culled == 0`, `layer_rebuilds == 1`, `layers == 1`, target
-    cỡ `I ∩ K ∩ D` (mực thật trong clip), có pixel trong clip khác ảnh không lớp, ảnh theo oracle chữ (6.4). Ca phụ: chữ
-    tại (0, 8) dp, mực nằm ngoài clip, cùng móc: `I = ∅` ⇒ `layers_culled == 1`, `layer_rebuilds == 0`, không target, ảnh
-    bằng ảnh không lớp từng byte. Đột biến "cull theo `E` gồm ước lượng chữ" (PL-36) làm ca chính mất glyph ⇒ đỏ.
+    cỡ `I ∩ K ∩ D` (mực thật trong clip), có pixel trong clip khác ảnh không lớp, ảnh theo oracle chữ (6.4). Ca phụ (L6,
+    `V = ∅`): chữ tại (0, 8) dp, mực nằm ngoài clip, cùng móc: `I = ∅` ⇒ `layers_culled == 1`, `layer_rebuilds == 0`,
+    không target, ảnh bằng ảnh không lớp từng byte. Đột biến "cull theo `E` gồm ước lượng chữ" (PL-36) làm ca chính mất
+    glyph ⇒ đỏ.
+  - `layer_text_estimate_outside_clip_flattened` (L4): cùng cảnh và móc với ca chính ở trên nhưng `o = 1`. Kỳ vọng
+    `layers_flattened == 1`, `layers == 0`, `layers_culled == 0`, `layer_rebuilds == 0`, `targets_created == 0`, `passes`
+    bằng cảnh không lớp, ảnh bằng cùng chữ đặt thẳng trong cùng `Clip` từng byte. Đột biến "làm phẳng xét sau giai đoạn
+    mực" (PL-49, thứ tự của văn xuôi r2) cho `layers == 1` và một target ⇒ đỏ.
+  - `layer_text_estimate_inside_clip_ink_outside_culled` (L6, `V ≠ ∅`): `Clip` [32, 0]–[64, 32] dp, lớp `o = 0,5` với chữ
+    "Ag" tại (0, 8) dp (mực thật ngoài clip); móc dời `E_t` +40 px theo x nên `E_t ∩ K ≠ ∅`, `V ≠ ∅`. Kỳ vọng
+    `layers_culled == 1`, `layers == 0`, `layer_rebuilds == 0`, `targets_created == 0`, `passes` bằng cảnh không lớp, ảnh
+    bằng ảnh không lớp từng byte. Đột biến "bỏ kiểm `I = ∅` trước `I ⊆ V`" (PL-48, văn xuôi r2) `acquire` target cỡ `V`
+    rỗng mực ⇒ `targets_created == 1` ⇒ đỏ.
+  - `layer_bounds_union_of_clipped_parts` (L7, định nghĩa `V` của 3.4): canvas 128 × 32 dp, scale 1, `Clip`
+    [32, 0]–[64, 32] dp chứa lớp `o = 0,5` với rect đục [36, 4]–[44, 12] dp và chữ "Ag" tại (90, 8) dp (`E_t` bắt đầu
+    74 dp, ngoài clip). Kỳ vọng `V = V_p` = [36, 4]–[44, 12] px, `transient_peak_bytes == 8 × 8 × 4 = 256` B. Đột biến
+    "`V = (E_p ∪ E_t) ∩ SKD`" (PL-50) cho [36, 0]–[64, 32] px, 28 × 32 × 4 = 3.584 B ⇒ đỏ.
   - `layer_content_larger_than_shape` (b5): hình `RoundedRect` [12, 8]–[84, 56] dp, nội dung rect [0, 0]–[96, 64] dp, 1x.
     Kỳ vọng `layer_rebuilds == 0`, `layer_overflow_after_rebuild == 0`, target 72 × 48 px,
     `transient_peak_bytes == 72 × 48 × 4 = 13.824` B. Hai đột biến, kỳ vọng tách theo công thức:
@@ -379,8 +455,9 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
 - Byte của một target lớp = `w × h × bpp` của định dạng đích (`output_format`, `gpu/targets.rs:32`). Lớp mà pass nội dung
   4 mẫu thêm một attachment (`TargetKind::MsaaAttachment`, đường có sẵn).
 - Mỗi lớp cần target, lúc dựng (CPU, trước khi tạo tài nguyên GPU). Các bước dưới chạy ở **mọi** lần kiểm của 3.6: kiểm
-  trước (i, không `acquire`) và kiểm cuối ngay trước `acquire` (iii hoặc iv, cỡ `V` hoặc `V'`). Byte của bước 0 gồm target
-  lớp đã `acquire` trong khung, kể cả lớp con vừa `acquire` trong (ii):
+  trước (i, không `acquire`) và kiểm cuối ngay trước `acquire` (iii hoặc iv, cỡ `V` hoặc `V'`). Kết quả của thang là đầu
+  vào `pre_ok` (lần kiểm trước) hoặc `fin_ok` (lần kiểm cuối) của D-L (3.4); thang không tự quyết kết cục của lớp. Byte của
+  bước 0 gồm target lớp đã `acquire` trong khung, kể cả lớp con vừa `acquire` trong (ii):
   0. `B_eff` (3.11): byte target lớp đã cấp trong khung + byte lớp này > `B_k` ⇒ lùi ngay. Bước 1–4 không chạy vì `B_eff`
      (`0019:771`).
   1. `Demand { gpu: byte }` như viewport. Thiếu ⇒ thả mục rảnh: attachment, rồi viewport, rồi target lớp rảnh (thứ tự cũ
@@ -410,7 +487,7 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
   `layer_flags`, `:968`), tức của `LayerBuild` đã **nhận** instance path; giữ đúng nguồn đó:
   - lớp có target: path trong nội dung bật 4 mẫu cho pass của **lớp** ở `Auto`/`X4`; cờ không lan lên cha (WP-PATH mục 9:
     "cờ lan vào target lớp");
-  - lớp **làm phẳng** (3.4 bước 4) hoặc **lùi** (3.10): path phát vào `LayerBuild` của cha, nên cờ thuộc pass của **cha**
+  - lớp **làm phẳng** (D-L L4) hoặc **lùi** (L5, L8, L10; 3.10): path phát vào `LayerBuild` của cha, nên cờ thuộc pass của **cha**
     (cha là gốc, viewport hay lớp có target gần nhất trên đường);
   - lùi sau khi đã dựng (3.6 (v)): `LayerBuild` tạm của lớp bị bỏ cùng cờ của nó; chỉ lần phát lại vào cha đặt cờ. Không
     pass, không attachment nào được khai cho lớp không có target.
@@ -477,13 +554,13 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
     thu hồi). Bộ đếm `pub(crate)` `layer_denials` (+1 mỗi lần kiểm của 3.6 (i), (iii), (iv) kết luận thiếu, tách theo
     nguyên nhân `B_eff` / `Demand` / `TooLarge`) cho biết nhánh nào đã chạy.
   - `fallback_b4_budget_denied_matches_scaled_direct` (b4, `src/offscreen/layer_tests.rs`): lớp `o = 0,5` không hình chứa
-    một lá mỗi loại của V1 (rect có viền, rect có bóng, rect gradient tuyến tính, path, một dòng chữ, viewport). Ép lùi
-    bằng móc `#[cfg(test)]` `DENY_LAYER_TARGETS`: kiểm trước (i) kết luận thiếu (`Demand`) **không** chạy thang thả, nên
-    pool giữ nguyên. Khung khởi động vẽ tham chiếu để pool có sẵn ô viewport và attachment của cảnh. Tham chiếu: cùng nội
-    dung vẽ thẳng, không lớp, alpha của mọi màu (nền, viền, bóng, stop, paint của path, chữ) tự nhân 0,5, tint viewport 0,5
-    qua `set_test_blit_tint` (`gpu/draw.rs:101`). Kỳ vọng ảnh bằng tham chiếu **từng byte**, `layer_denials` = 1 (`Demand`),
-    `layers == 0`, `effects_skipped == 1`, `targets_created` bằng của khung tham chiếu thứ hai (0: viewport và attachment
-    dùng lại), `over_budget` không đổi, offscreen `Ok`.
+    một lá mỗi loại của V1 (rect có viền, rect có bóng, rect gradient tuyến tính, path, một dòng chữ, viewport). D-L L5. Ép lùi bằng móc `#[cfg(test)]` `DENY_LAYER_TARGETS` (tham số: lần kiểm bị từ chối,
+    (i), (iii) hoặc (iv)): kiểm trước (i) kết luận thiếu (`Demand`) **không** chạy thang thả, nên pool giữ nguyên. Khung
+    khởi động vẽ tham chiếu để pool có sẵn ô viewport và attachment của cảnh. Tham chiếu: cùng nội dung vẽ thẳng, không
+    lớp, alpha của mọi màu (nền, viền, bóng, stop, paint của path, chữ) tự nhân 0,5, tint viewport 0,5 qua
+    `set_test_blit_tint` (`gpu/draw.rs:101`). Kỳ vọng ảnh bằng tham chiếu **từng byte**, `layer_denials` = 1 (`Demand`, ở
+    (i)), `layers == 0`, `effects_skipped == 1`, `targets_created` bằng của khung tham chiếu thứ hai (0: viewport và
+    attachment dùng lại), `over_budget` không đổi, offscreen `Ok`.
   - `fallback_b4_real_budget_denied` (b4): nhánh `Demand` thật. Offscreen mới, `retained_target = false` (mặc định,
     `offscreen.rs:144`), nội dung không viewport, không path (rect có viền, rect gradient, một dòng chữ): không có ô nào
     thả được. Khung khởi động vẽ cùng nội dung không lớp (atlas có glyph, không ô pool nào được tạo). Điều kiện đầu, khẳng
@@ -492,6 +569,9 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
     trả 0 byte, ảnh bằng tham chiếu tự nhân 0,5 từng byte, `layers == 0`, `targets_created == 0`, offscreen `Ok`. Đột biến
     "kiểm trước bỏ `Demand`" (PL-37) vẫn lùi ở (iii) nhưng `layer_denials` ghi ở (iii) và có byte instance của lớp đã dựng
     ⇒ đỏ ở khẳng định "(i)".
+  - `fallback_after_build_denied` (b4, D-L L8): cùng cảnh và tham chiếu như test đầu, móc từ chối ở (iii). Kỳ vọng ảnh
+    bằng tham chiếu từng byte, `layer_denials` = 1 (`Demand`, ở (iii)), `layer_rebuilds == 0`, `layers == 0`,
+    `effects_skipped == 1`, `primitives` bằng khung không ép (lá riêng phát lại, không đếm lại), offscreen `Ok`.
   - `fallback_shape_scissors_bbox` (b5): như trên, lớp có `RoundedRect` bán kính 8 dp. Tham chiếu: nội dung tự nhân 0,5
     đặt trong `ClipGroup` bằng hộp bao của hình. Ảnh bằng từng byte.
 
@@ -567,8 +647,8 @@ tập lớp có target và cỡ của chúng dự đoán được (I-L6a). `targ
 | Bộ đếm | Ý nghĩa ở V1 |
 |---|---|
 | `layers` | lớp ghép qua target |
-| `layers_flattened` | lớp vẽ thẳng theo quy tắc 3.4 bước 4 |
-| `layers_culled` | `o == 0`, `S ∩ K ∩ D` rỗng, biên đã chứng minh rỗng sau giao và không chữ (gồm C-L14), hoặc lớp có chữ mà mực thật rỗng sau dựng (3.4 bước 3) |
+| `layers_flattened` | D-L L4 |
+| `layers_culled` | D-L L1, L2, L3 (gồm C-L14), L6 |
 | lùi | không vào ba bộ đếm trên; +1 `effects_skipped` (Q-L6) |
 | `passes` | +1 mỗi lớp có target |
 | `targets_created` | +1 mỗi target lớp tạo mới (không tính ô dùng lại); doc sửa |
@@ -585,11 +665,11 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
   chứa nó, toạ độ khung.
 - **Biên damage tách khỏi quyết định vẽ.** Biên của lá là vùng pixel lớp có thể đổi trong khung này, đọc từ **kết quả**
   của 3.4 sau khi quyết định xong; nó không phải đầu vào của quyết định, và không lượt nào duyệt nội dung chỉ để lấy biên
-  damage (3.4 bước 1 giữ nguyên: `o == 0` không duyệt nội dung):
-  - culled (`o == 0`, cull theo biên đã chứng minh, hoặc cull sau dựng vì mực thật rỗng, 3.4 bước 3): `None`, như lá
+  damage (D-L L1 giữ nguyên: `o == 0` không duyệt nội dung). Cột "Lá damage" của D-L là nguồn; tóm tắt:
+  - culled (L1, L2, L3, L6): `None`, như lá
     không phủ pixel nào hôm nay (`damage.rs:661-664`);
-  - có target: `V` (quad ghép, đã nằm trong `K ∩ D`);
-  - làm phẳng hoặc lùi: `ink ∩ S ∩ K` của 3.6 (hợp mực đã phát vào cha).
+  - có target (L7, L9): `V` hoặc `V'` (quad ghép, đã nằm trong `K ∩ D`);
+  - làm phẳng hoặc lùi (L4, L5, L8, L10): `ink ∩ S ∩ K` của 3.6 (hợp mực đã phát vào cha).
 - Lớp không đổi khi `Arc::ptr_eq(content)` (hoặc `==` sâu) và `opacity`, `shape`, `cache_hint` bằng nhau. Đổi ⇒ phần rời
   của mức khác khung trước ⇒ damage = biên cũ ∪ biên mới của phần rời (`damage.rs:15-16`). Biên cũ của lớp lấy từ bản ghi
   khung trước, biên mới theo quy tắc trên.
@@ -623,7 +703,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 |---|---|---|
 | I-L1 | Khung **không** có lớp: ảnh từng byte và mọi bộ đếm có sẵn bằng `main`; bộ đếm mới bằng 0/`None`/`false` | A/B 82/82 (6.3) |
 | I-L2 | Lớp làm phẳng: ảnh bằng cùng nội dung đặt thẳng (từng byte), `targets_created`, `passes` không đổi | A/B cảnh cặp (6.3) |
-| I-L3 | `o == 0`, biên đã chứng minh rỗng, hoặc mực thật rỗng (3.4 bước 3): ảnh bằng cảnh không có lớp, không target, `layers_culled` đúng; ước lượng chữ rỗng không bao giờ tự nó gây cull | test CPU+GPU b4, `layer_text_estimate_outside_clip_not_culled` |
+| I-L3 | Lớp rơi vào D-L L1, L2, L3 hoặc L6: ảnh bằng cảnh không có lớp, không target, `layers_culled` đúng. Ước lượng chữ không bao giờ tự nó gây cull (D-L không dùng `V_t` để cull); lớp `F` (L4) không bao giờ bị cull theo mực | `layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_inside_clip_ink_outside_culled` (b4) |
 | I-L4 | Lớp lùi: ảnh bằng tham chiếu CPU của phương án lùi, khung `Ok`, offscreen `Ok`, `effects_skipped` đúng, `over_budget` không đổi | X4 hàng `Layer` (b7) |
 | I-L5 | Không pixel nào ngoài `V` của mọi lớp và ngoài `K` đổi do lớp | oracle biên (6.4) |
 | I-L6a | Đại lượng logic, không phụ thuộc pool: tập lớp có target và cỡ của chúng, `layers`, `passes`, `transient_peak_bytes` (từ `Lifetimes` của kế hoạch) bằng mô hình CPU của cây | 6.4 CPU (b3), 6.4 GPU (iii) |
@@ -673,8 +753,8 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc. (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_within_one_code_of_interval`, `design_scenes_interval_equals_ideal`, `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION` | Đo `size_of::<Primitive>()` sau (2.3) | M |
-| **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds`, mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink` | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2, I-L3, `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
+| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua **mọi** loại lá, hệ số áp một lần, 3.10), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
@@ -854,7 +934,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-33 | `due`: `now == deadline` thay `now >= deadline` | `retry_schedule_odd_steps` (0 khung), `retry_schedule_overdue_jump` |
 | PL-34 | Hạn kế tính từ hạn cũ (đuổi kịp lịch) thay từ thời điểm thử | `retry_schedule_odd_steps` (thời điểm), `retry_schedule_overdue_jump` (khung thứ hai ngay) |
 | PL-35 | Phần tử mới không đặt lại lịch (3.12 quy tắc 2) | `retry_schedule_two_elements_staggered` (3.500 thay 2.500) |
-| PL-36 | Cull theo `E` gồm ước lượng chữ (3.4 bước 3) | `layer_text_estimate_outside_clip_not_culled` |
+| PL-36 | Cull theo `E` gồm ước lượng chữ (D-L chỉ cull theo `V_p`) | `layer_text_estimate_outside_clip_not_culled` |
 | PL-37 | Kiểm trước (3.6 (i)) bỏ `Demand` | `fallback_b4_real_budget_denied` (`layer_denials` ở (iii) thay (i)) |
 | PL-38 | Cờ path theo lớp chứa path trong list, không theo pass nhận lệnh vẽ (3.9) | `msaa_flag_follows_flattened_child`, `msaa_flag_follows_fallback_child` |
 | PL-39 | `acquire` không dùng lại ô rảnh | `layer_target_reuse_frames` (khung 2) |
@@ -924,7 +1004,7 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 
 | # | Rủi ro | Giảm |
 |---|---|---|
-| R-1 | Biên chữ bảo thủ sai với phông lạ ⇒ dựng lại nhiều, hoặc lớp bị cull oan | Không cull theo ước lượng chữ (3.4 bước 3, `layer_text_estimate_outside_clip_not_culled`); dựng lại tối đa một lần, đếm `layer_rebuilds` (3.6); 6.4 GPU có ca chữ (≥ 25 % ca, oracle vi sai) và báo `layer_rebuilds` theo ca; `layer_text_matches_direct` |
+| R-1 | Biên chữ bảo thủ sai với phông lạ ⇒ dựng lại nhiều, hoặc lớp bị cull oan | Không cull theo ước lượng chữ (D-L, `layer_text_estimate_outside_clip_not_culled`); dựng lại tối đa một lần, đếm `layer_rebuilds` (3.6); 6.4 GPU có ca chữ (≥ 25 % ca, oracle vi sai) và báo `layer_rebuilds` theo ca; `layer_text_matches_direct` |
 | R-2 | `alpha_scale` qua mọi loại lá làm đổi byte khung không lớp | Nhân với 1,0 chính xác; A/B 82/82 ở b4, b7 |
 | R-3 | QĐ-15 tối thiểu chạm `platform`/`headless`, vượt ranh giới `runtime/` | Kiểu trung tính trong kết quả khung; `check_boundaries.py` mỗi bước; Q-L2 |
 | R-4 | Không tạo được OOM thật ⇒ không nghiệm thu | PM quyết theo 8.1 ("không coi là đạt") |
@@ -1252,6 +1332,153 @@ cảnh thiết kế trắng ([189, 191, 230, 255], [189, 191, 230, 255]) lý tư
 cảnh thiết kế tối 0,1 ([67, 76, 157, 255], [67, 76, 157, 255]) lý tưởng [67, 76, 157, 255]
 cảnh thiết kế trong suốt ([19, 41, 146, 128], [19, 41, 146, 128]) lý tưởng [19, 41, 146, 128]
 lồng 2 tầng: trong 4942 / 5000; ngoài 1 mã: 58 ; ngoài 2+: 0
+```
+
+### A.7 Bảng D-L: vét cạn và so với cài đặt thủ tục (3.4)
+
+`PYTHONIOENCODING=utf-8 python decide.py`, Python 3.10, seed 20261220, chạy dưới 2 giây. Phần 1 vét cạn mọi tổ hợp của
+12 đầu vào (gồm hai đầu vào chỉ đổi bộ đếm phụ: ô rảnh, tràn lần hai) và khẳng định đúng một dòng khớp. Phần 2 sinh hình
+học ngẫu nhiên (hộp nguyên trên lưới 16 × 16: `S`, `K`, `E_p`, `E_t`, mực, ngân sách hai lần kiểm), tính đầu vào bool
+từ hình học, so dòng của bảng với một cài đặt thủ tục đi thẳng trên hình học (cùng thứ tự với 3.6), và với văn xuôi r2
+nguyên văn (`fixed=False`):
+
+```python
+import itertools, random
+# Bảng quyết định D-L (3.4). Đầu vào trừu tượng (bool) và đầu ra (kết cục, số lần dựng, target).
+O = ("0", "mid", "1")            # o == 0, 0 < o < 1, o == 1
+SH = ("none", "grid", "other")   # không hình; rect bán kính 0 trùng lưới; hình khác
+KEYS = ("o", "sh", "skd", "vp", "txt", "vt", "ie", "isub", "pre", "fin", "free", "ov2")
+def valid(c):
+    if not c["txt"] and c["vt"]: return False          # không chữ thì E_t rỗng
+    if not c["skd"] and (c["vp"] or c["vt"]): return False  # SKD rỗng thì mọi giao rỗng
+    v = c["vp"] or c["vt"]
+    if c["ie"] and not c["isub"]: return False         # I rỗng thì I ⊆ V
+    if not v and not c["ie"] and c["isub"]: return False  # V rỗng, I khác rỗng thì I ⊄ V
+    if not c["txt"] and not c["ie"] and not c["vp"]: return False  # không chữ: I ⊆ V_p (E_p bảo thủ)
+    if not c["txt"] and not c["isub"]: return False    # không chữ: I ⊆ V_p ⊆ V
+    return True
+def flat(c): return c["o"] == "1" and c["sh"] in ("none", "grid")
+def v(c): return c["vp"] or c["vt"]
+need = lambda c: c["o"] != "0" and c["skd"] and (c["vp"] or c["txt"]) and not flat(c)
+pre_pass = lambda c: (not v(c)) or c["pre"]
+# (mã dòng, điều kiện, kết cục, số lần dựng, target)
+ROWS = [
+ ("L1", lambda c: c["o"] == "0", "cull", 0, None),
+ ("L2", lambda c: c["o"] != "0" and not c["skd"], "cull", 0, None),
+ ("L3", lambda c: c["o"] != "0" and c["skd"] and not c["vp"] and not c["txt"], "cull", 0, None),
+ ("L4", lambda c: c["o"] != "0" and c["skd"] and (c["vp"] or c["txt"]) and flat(c), "flatten", 1, None),
+ ("L5", lambda c: need(c) and v(c) and not c["pre"], "fallback", 1, None),
+ ("L6", lambda c: need(c) and pre_pass(c) and c["ie"], "cull", 1, None),
+ ("L7", lambda c: need(c) and pre_pass(c) and not c["ie"] and c["isub"] and c["fin"], "acquire", 1, "V"),
+ ("L8", lambda c: need(c) and pre_pass(c) and not c["ie"] and c["isub"] and not c["fin"], "fallback", 1, None),
+ ("L9", lambda c: need(c) and pre_pass(c) and not c["ie"] and not c["isub"] and c["fin"], "acquire", 2, "V'"),
+ ("L10", lambda c: need(c) and pre_pass(c) and not c["ie"] and not c["isub"] and not c["fin"], "fallback", 2, None),
+]
+def table(c):
+    hits = [r for r in ROWS if r[1](c)]
+    assert len(hits) == 1, (c, [h[0] for h in hits])
+    return hits[0]
+# 1) Vét cạn: mọi tổ hợp hợp lệ khớp đúng một dòng; mọi dòng có tổ hợp.
+combos = []
+for vals in itertools.product(O, SH, *[(False, True)] * 10):
+    c = dict(zip(KEYS, vals))
+    if valid(c): combos.append(c)
+used = {}
+for c in combos: used[table(c)[0]] = used.get(table(c)[0], 0) + 1
+print("tổ hợp thô", 3 * 3 * 2 ** 10, "hợp lệ", len(combos), "; mỗi tổ hợp đúng 1 dòng; tổ hợp theo dòng", used)
+assert set(used) == {r[0] for r in ROWS}
+raw = [dict(zip(KEYS, vals)) for vals in itertools.product(O, SH, *[(False, True)] * 10)]
+for c in raw: table(c)                               # kể cả tổ hợp vi phạm ràng buộc: vẫn đúng một dòng
+print("tổ hợp thô cũng khớp đúng 1 dòng:", len(raw))
+# 2) Cài đặt thứ hai, thủ tục, theo hình học (hộp nguyên), viết theo văn xuôi 3.4/3.6 với hai sửa tối thiểu.
+def inter(a, b):
+    if a is None or b is None: return None
+    r = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+    return r if r[0] < r[2] and r[1] < r[3] else None
+def union(a, b):
+    if a is None: return b
+    if b is None: return a
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+def sub(a, b): return a is None or (b is not None and b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3])
+area = lambda r: 0 if r is None else (r[2] - r[0]) * (r[3] - r[1])
+def proc(L, fixed=True):
+    """Trả (kết cục, số lần dựng, target). fixed=False: văn xuôi cũ nguyên văn (bước 3 trước bước 4, không kiểm I = ∅)."""
+    if L["o"] == "0": return ("cull", 0, None)
+    SKD = inter(inter(L["S"], L["K"]), L["D"])
+    if SKD is None: return ("cull", 0, None)
+    Vp, Vt = inter(L["Ep"], SKD), inter(L["Et"], SKD)
+    if Vp is None and not L["txt"]: return ("cull", 0, None)
+    flatten = L["o"] == "1" and L["sh"] in ("none", "grid")
+    # Sửa: V = hộp bao(V_p ∪ V_t); văn xuôi r2 lấy (E_p ∪ E_t) ∩ SKD, hộp bao của hợp có thể khác rỗng ở khe giữa.
+    V = union(Vp, Vt) if fixed else inter(union(L["Ep"], L["Et"]), SKD)
+    I = inter(L["ink"], SKD)
+    if fixed and flatten: return ("flatten", 1, None)
+    if not fixed:
+        # văn xuôi r2: bước 3 (V rỗng mà có chữ: dựng, I rỗng ⇒ cull, khác ⇒ dựng lại) chạy trước bước 4.
+        if V is None:
+            if I is None: return ("cull", 1, None)
+            Vn = inter(union(V, I), SKD)
+            return ("acquire", 2, Vn) if area(Vn) <= L["cap_fin"] else ("fallback", 2, None)
+        if flatten: return ("flatten", 1, None)
+    if V is not None and area(V) > L["cap_pre"]: return ("fallback", 1, None)
+    if fixed and I is None: return ("cull", 1, None)
+    if sub(I, V):
+        return ("acquire", 1, V) if area(V) <= L["cap_fin"] else ("fallback", 1, None)
+    Vn = inter(union(V, I), SKD)
+    return ("acquire", 2, Vn) if area(Vn) <= L["cap_fin"] else ("fallback", 2, None)
+def rbox(rng, p_none=0.15):
+    if rng.random() < p_none: return None
+    x0, y0 = rng.randrange(0, 15), rng.randrange(0, 15)
+    return (x0, y0, rng.randrange(x0 + 1, 17), rng.randrange(y0 + 1, 17))
+def subbox(rng, b):
+    if b is None or rng.random() < 0.2: return None
+    x0 = rng.randrange(b[0], b[2]); y0 = rng.randrange(b[1], b[3])
+    return (x0, y0, rng.randrange(x0 + 1, b[2] + 1), rng.randrange(y0 + 1, b[3] + 1))
+def gen(rng):
+    txt = rng.random() < 0.5
+    Ep = rbox(rng, 0.25)
+    Et = rbox(rng, 0.1) if txt else None
+    ink = subbox(rng, Ep)                       # mực của lá đã chứng minh nằm trong E_p
+    if txt: ink = union(ink, rbox(rng, 0.2))    # mực chữ có thể ra ngoài ước lượng E_t
+    sh = rng.choice(SH)
+    L = dict(o=rng.choices(O, (1, 6, 3))[0], sh=sh, S=(rbox(rng, 0.1) if sh != "none" else (-99, -99, 99, 99)),
+             K=rbox(rng, 0.1), D=(0, 0, 16, 16), Ep=Ep, Et=Et, ink=ink, txt=txt)
+    if L["S"] is None: L["S"] = (3, 3, 3, 3)    # hình suy biến: hộp rỗng
+    L["S"] = L["S"] if L["S"][0] < L["S"][2] else None
+    cap = rng.choice([0, 4, 16, 64, 1000]); L["cap_pre"] = cap; L["cap_fin"] = cap - rng.choice([0, 0, 2, 8, 64])
+    return L
+def abstract(L):
+    SKD = inter(inter(L["S"], L["K"]), L["D"])
+    Vp, Vt = inter(L["Ep"], SKD), inter(L["Et"], SKD)
+    V = union(Vp, Vt); I = inter(L["ink"], SKD)
+    Vn = inter(union(V, I), SKD)
+    fin_box = V if sub(I, V) else Vn
+    return dict(o=L["o"], sh=L["sh"], skd=SKD is not None, vp=Vp is not None, txt=L["txt"], vt=Vt is not None,
+                ie=I is None, isub=sub(I, V), pre=(V is None or area(V) <= L["cap_pre"]),
+                fin=area(fin_box) <= L["cap_fin"], free=False, ov2=False), V, Vn
+rng = random.Random(20261220); N = 100000; diff_fixed = 0; diff_old = {}; rows_hit = {}
+for _ in range(N):
+    L = gen(rng)
+    c, V, Vn = abstract(L)
+    assert valid(c), c
+    code, _, out, builds, tgt = table(c)
+    rows_hit[code] = rows_hit.get(code, 0) + 1
+    exp = (out, builds, {"V": V, "V'": Vn, None: None}[tgt])
+    if proc(L) != exp: diff_fixed += 1
+    o = proc(L, fixed=False)
+    if o != exp:
+        k = (code, o[0], out); diff_old[k] = diff_old.get(k, 0) + 1
+print("ca ngẫu nhiên", N, "; lệch với cài đặt thủ tục (đã sửa):", diff_fixed, "; dòng gặp", dict(sorted(rows_hit.items())))
+print("lệch với văn xuôi r2 nguyên văn (dòng, văn xuôi cũ, bảng): số ca", dict(sorted(diff_old.items())))
+```
+
+Kết quả:
+
+```
+tổ hợp thô 9216 hợp lệ 2448 ; mỗi tổ hợp đúng 1 dòng; tổ hợp theo dòng {'L1': 816, 'L2': 288, 'L3': 96, 'L10': 80, 'L9': 80, 'L6': 192, 'L5': 352, 'L8': 64, 'L7': 64, 'L4': 416}
+tổ hợp thô cũng khớp đúng 1 dòng: 9216
+ca ngẫu nhiên 100000 ; lệch với cài đặt thủ tục (đã sửa): 0 ; dòng gặp {'L1': 10169, 'L10': 1626, 'L2': 46493, 'L3': 16620, 'L4': 7411, 'L5': 3367, 'L6': 10302, 'L7': 1404, 'L8': 318, 'L9': 2290}
+lệch với văn xuôi r2 nguyên văn (dòng, văn xuôi cũ, bảng): số ca {('L10', 'fallback', 'fallback'): 487, ('L4', 'acquire', 'flatten'): 381, ('L4', 'cull', 'flatten'): 1974, ('L4', 'fallback', 'flatten'): 345, ('L6', 'acquire', 'cull'): 3567, ('L6', 'fallback', 'cull'): 1306, ('L7', 'acquire', 'acquire'): 74, ('L7', 'fallback', 'acquire'): 11, ('L9', 'acquire', 'acquire'): 606, ('L9', 'fallback', 'acquire'): 45}
 ```
 
 ## Nhật ký sửa layerplan-fix1
