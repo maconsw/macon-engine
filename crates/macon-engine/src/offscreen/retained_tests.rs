@@ -851,6 +851,94 @@ fn destroyed_device_render_returns_device_error() {
     destroyed_device_scenario().unwrap();
 }
 
+/// Codex fix128-r1 #3: mức `GpuTimings` trên device huỷ THẬT. `Gpu::begin_attempt` tạo timer GPU (`FrameTimer::new`:
+/// query set, buffer) ở lần thử đầu có `GpuTimings`, nên kiểm mất device phải chạy TRƯỚC nó. Hai cách tới
+/// `GpuTimings` khi chưa có timer: `late` = bộ vẽ ở `Counters` vẽ một lần, device bị huỷ, RỒI mới bật `GpuTimings`;
+/// không `late` = bộ vẽ dựng ở `GpuTimings`, device bị huỷ trước lần vẽ đầu. Cả hai: hai lần `render` hợp lệ đều
+/// `Error::Device`, không panic, lần thử `Failed`, và bộ đếm `cfg(test)` `Gpu::frame_timer_inits` (số lần GỌI
+/// `FrameTimer::new`, đếm cả khi adapter không có `TIMESTAMP_QUERY`) vẫn 0, không có vòng timer
+/// (`frame_timer_pairs` là `None`). Quan sát trực tiếp lời gọi tạo timer, không phụ thuộc năng lực timestamp của
+/// adapter. `Ok(false)`: không có adapter (in `SKIPPED`).
+fn destroyed_device_timer_case(late: bool) -> Result<bool, String> {
+    let at = if late {
+        "Counters, GpuTimings bật sau destroy"
+    } else {
+        "dựng ở GpuTimings"
+    };
+    let level = if late {
+        ProfileLevel::Counters
+    } else {
+        ProfileLevel::GpuTimings
+    };
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_profile_level(level);
+    let mut on = match OffscreenRenderer::new(config) {
+        Ok(renderer) => renderer,
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED ({at}): {e}");
+            return Ok(false);
+        }
+        Err(e) => return Err(format!("{at}: tạo bộ vẽ: {e}")),
+    };
+    let size = Size::new(32.0, 16.0);
+    let list = small_list();
+    if late {
+        on.render(&list, size, 1.0, Color::BLACK, None)
+            .map_err(|e| format!("{at}: trước destroy: {e}"))?;
+    }
+    check(
+        on.gpu.frame_timer_inits == 0 && on.gpu.frame_timer_pairs().is_none(),
+        &format!(
+            "{at}: trước destroy đã có timer GPU (frame_timer_inits {})",
+            on.gpu.frame_timer_inits
+        ),
+    )?;
+    destroy_device(&on, at)?;
+    if late {
+        on.set_profile_level(ProfileLevel::GpuTimings);
+    }
+    for attempt in 1..=2 {
+        let what = format!("{at}: lần render {attempt} sau destroy");
+        let before = on.last_frame_stats().frame_attempt_id;
+        device_error(on.render(&list, size, 1.0, Color::BLACK, None), &what)?;
+        check(
+            on.gpu.frame_timer_inits == 0 && on.gpu.frame_timer_pairs().is_none(),
+            &format!(
+                "{what}: render tạo timer GPU trên device đã mất (frame_timer_inits {})",
+                on.gpu.frame_timer_inits
+            ),
+        )?;
+        let last = on.last_frame_stats();
+        check(
+            last.outcome == FrameAttemptOutcome::Failed
+                && last.frame_attempt_id == before + 1
+                && last.presented_frame_id.is_none(),
+            &format!(
+                "{what}: FrameStats {:?}, id {} (trước {before}), present {:?}",
+                last.outcome, last.frame_attempt_id, last.presented_frame_id
+            ),
+        )?;
+    }
+    Ok(true)
+}
+
+/// [`destroyed_device_timer_case`] với cả hai cách tới `GpuTimings`.
+fn destroyed_device_timer_scenario() -> Result<(), String> {
+    for late in [true, false] {
+        if !destroyed_device_timer_case(late)? {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn destroyed_device_render_creates_no_gpu_timer() {
+    let _watchdog = crate::gpu::test_watchdog();
+    destroyed_device_timer_scenario().unwrap();
+}
+
 /// Codex ed3a-r4 #2: sự kiện đầu lần thử (hạn mức tụt, mất device) được xử lý cả khi `render` trả lỗi TRƯỚC
 /// khi vẽ: thiếu `TextSystem` (`Error::Font`), kích thước sai (`Error::InvalidSize`), thiếu ngân sách CPU
 /// (`Error::Budget`, nhánh không qua thang đuổi nên không gì khác thả `R`). Mỗi lần: đúng một lần [thả texture,
@@ -940,7 +1028,9 @@ fn retained_early_return_handles_frame_events() {
 /// Đột biến trên bộ vẽ thật: bỏ xử lý sự kiện đầu lần thử trước các đường trả sớm (`NoEventsBeforeEarlyReturn`,
 /// Codex ed3a-r4) và bỏ kiểm mất device đầu lần thử (`NoDeviceCheck`, issue #128: `render` vẽ tiếp, trả `Ok` hay
 /// lỗi khác) phải làm kịch bản đỏ. `NoDeviceCheck` chỉ chạy với mất device giả lập: trên device huỷ thật, bỏ kiểm
-/// làm wgpu panic (đột biến tay, ghi ở `changes/fix128-device-lost.md`). `ReallocateAfterDeviceLost` không còn
+/// làm wgpu panic (đột biến tay, ghi ở `changes/fix128-device-lost.md`). Kiểm mất device SAU `begin_attempt`
+/// (`DeviceCheckAfterBeginAttempt`) chạy trên device huỷ thật ở `GpuTimings`: vẫn trả `Error::Device` nhưng đã gọi
+/// `FrameTimer::new`, bộ đếm `frame_timer_inits` phải bắt. `ReallocateAfterDeviceLost` không còn
 /// kiểm được qua `render`: sau mất device `render` trả lỗi trước bộ chọn; chốt "device mất" của máy trạng thái giữ
 /// test CPU (`gpu/retained/tests.rs`).
 #[test]
@@ -952,7 +1042,7 @@ fn device_lost_and_early_return_mutations_are_caught_on_the_gpu() {
     }
     type Scenario = fn() -> Result<(), String>;
     // `(đột biến, kịch bản, chuỗi lỗi phải chứa)`; chuỗi rỗng: lỗi nào cũng được.
-    let cases: [(Mutation, Scenario, &str); 3] = [
+    let cases: [(Mutation, Scenario, &str); 4] = [
         (
             Mutation::NoDeviceCheck,
             device_lost_scenario,
@@ -967,6 +1057,11 @@ fn device_lost_and_early_return_mutations_are_caught_on_the_gpu() {
             Mutation::NoEventsBeforeEarlyReturn,
             early_return_scenario,
             "",
+        ),
+        (
+            Mutation::DeviceCheckAfterBeginAttempt,
+            destroyed_device_timer_scenario,
+            "render tạo timer GPU",
         ),
     ];
     for (m, scenario, needle) in cases {

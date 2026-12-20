@@ -462,10 +462,20 @@ impl OffscreenRenderer {
         let check = !crate::gpu::retained_mutated(crate::gpu::Mutation::NoDeviceCheck);
         #[cfg(not(test))]
         let check = true;
+        #[cfg(test)]
+        let late_check =
+            crate::gpu::retained_mutated(crate::gpu::Mutation::DeviceCheckAfterBeginAttempt);
+        #[cfg(not(test))]
+        let late_check = false;
+        if late_check {
+            self.gpu.begin_attempt(attempt, level);
+        }
         if check && let Err(e) = self.gpu.check_device() {
             return (Err(e), self.lost_attempt());
         }
-        self.gpu.begin_attempt(attempt, level);
+        if !late_check {
+            self.gpu.begin_attempt(attempt, level);
+        }
         // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
         // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
         let device = self.gpu.core.device.clone();
