@@ -343,7 +343,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   độ âm và `x < g/2`: `Clip` [16, 0]–[48, 32] dp chứa lớp với rect [−10,75; 4,25]–[20,5; 30,75] dp (`g.x` = 16), và ca
   gốc lớn của (b) với rect từ `x = 0,1` dp tới 8.100 dp (`g.x` = 8.000, phép trừ làm tròn, tính bằng `struct` trong
   Python: `0,1f32 − 8.191` không biểu diễn được). Kỳ vọng mọi
-  pixel trong khoảng, pixel ngoài `V` không đổi, `layer_overflow_after_rebuild == 0`. Đột biến làm tròn góc trên-trái của
+  pixel trong khoảng, pixel ngoài `Out(L)` (ở đây `V`, L7) không đổi, `layer_overflow_after_rebuild == 0`. Đột biến làm tròn góc trên-trái của
   `E_p` vào trong (PL-43) cho `g.x` = 8.004 ở ca (b): cột 8.003 (rect phủ 0,75) không được vẽ ⇒ ngoài khoảng ⇒ đỏ. Đột
   biến gốc lệch 1 pixel (PL-6) làm mép lệch 1 px ở mọi ca ⇒ đỏ.
 - Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
@@ -398,7 +398,9 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   `transient_peak_bytes` và số target logic chỉ thấy target cuối (mỗi lớp có target đúng một target; `targets_created`
   cũng vậy khi pool rỗng, I-L6b), nên mô hình CPU (6.4) vẫn đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
   `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E_p` và `E_t` lại `k` px ở cạnh phải để ép tràn tất định; móc
-  `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng.
+  `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng. Móc
+  `#[cfg(test)]` **bản ghi lớp**: mỗi lớp của khung ghi danh tính (3.12), dòng D-L, `V`, target cuối (`V` hoặc `V'`) và
+  biên kết quả `Out(L)` (I-L5); mọi test đọc `V`, `g`, target hay `R'` qua móc này.
 - **Test dựng lại** (b4, trừ ca có hình ở b5 và ca có lớp con ở b6, khi lồng vẽ được). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
   `retained_target = false`, và khẳng định trước khung đo rằng pool không có ô rảnh (3.10, `fallback_b4_real_budget_denied`):
   ngân sách tính tay chỉ có nghĩa khi thang thả không thu hồi được gì, và `targets_created` khi đó bằng số target logic
@@ -818,7 +820,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 | I-L2 | Lớp làm phẳng: ảnh bằng cùng nội dung đặt thẳng (từng byte), `targets_created`, `passes` không đổi | A/B cảnh cặp (6.3) |
 | I-L3 | Lớp rơi vào D-L L1, L2, L3 hoặc L6: ảnh bằng cảnh không có lớp, không target, `layers_culled` đúng. Ước lượng chữ không bao giờ tự nó gây cull (D-L không dùng `V_t` để cull); lớp `F` (L4) không bao giờ bị cull theo mực | `layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_inside_clip_ink_outside_culled` (b4) |
 | I-L4 | Lớp lùi: ảnh bằng tham chiếu CPU của phương án lùi, khung `Ok`, offscreen `Ok`, `effects_skipped` đúng, `over_budget` không đổi | X4 hàng `Layer` (b7) |
-| I-L5 | Không pixel nào ngoài `V` của mọi lớp và ngoài `K` đổi do lớp | oracle biên (6.4) |
+| I-L5 | Pixel đổi do lớp `L` nằm trong **biên kết quả** `Out(L)` = cột "Lá damage" của D-L: `V` (L7), `V'` (L9), `ink ∩ S ∩ K` (L4, L5, L8, L10), ∅ (L1–L3, L6); mọi `Out(L) ⊆ K ∩ D`. Bản trước ghi "ngoài `V`": sai khi `V = ∅` mà lớp dựng lại thành target `V'` (L9, `layer_text_estimate_outside_clip_not_culled`; review r4) | oracle biên (6.4) |
 | I-L6a | Đại lượng logic, không phụ thuộc pool: tập lớp có target và cỡ của chúng, `layers`, `passes`, `transient_peak_bytes` (từ `Lifetimes` của kế hoạch) bằng mô hình CPU của cây | 6.4 CPU (b3), 6.4 GPU (iii) |
 | I-L6b | `targets_created` (tạo mới) = Σ theo mô tả `max(0, cần(desc) − rảnh(desc))`, với `rảnh` = ô rảnh của pool đầu khung cùng mô tả **bất kể loại** (`book.rs:524-538` lọc theo `desc`, không theo `kind`: ô viewport rảnh cùng cỡ dùng được cho lớp), khi không bước thang nào thả ô giữa khung (ngân sách rộng). Pool rỗng ⇒ bằng số target logic | `layer_target_reuse_frames` (3.8), 6.4 GPU (iii) |
 | I-L7 | Tổng byte không vượt `ResourceBudget`; khung lập sau lần hạ có byte target lớp ≤ `B_k` | X18, ngẫu nhiên b10 |
@@ -869,7 +871,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, `layer_count` (3.3), nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION`, `layer_count_tracks_push_and_limit` (`push`, viewport gán thẳng, `limit_content`) | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half` | I-L4 | M |
@@ -909,7 +911,8 @@ Cổng:
     `ε_q` của lần ghi);
   - gradient: mã nội dung mỗi kênh màu ∈ `[sample − 3, sample + 3]`, `sample` từ `LinearGradient::sample` (3 là cổng lấy
     mẫu ≤ 3/255 của WP-GRAD); stop đục nên alpha đúng;
-  - chữ: mã của ảnh vẽ thẳng `T_d` ± 1 mỗi kênh (6.4; ±1 vì shader không bất biến tịnh tiến chính xác, 3.6);
+  - chữ: tại pixel glyph, trạng thái target của **cả lớp** ∈ `T_d` ± 1 mỗi kênh (`T_d` vẽ thẳng toàn bộ nội dung lớp,
+    thay chuỗi lá của lớp đó tại pixel, 6.4; ±1 vì shader không bất biến tịnh tiến chính xác, 3.6);
   - mặt nạ hình: `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`; `ε_M` = sai số lớn nhất của cùng công thức SDF tính `f32` trên CPU so
     `f64`, quét dày dải mép, nhân 2 cho `sqrt`/`length` của WGSL không bắt buộc làm tròn đúng; chốt và ghi ở b5
     **trước** khi chạy test GPU có hình.
@@ -918,7 +921,8 @@ Cổng:
   min/max trên mọi tổ hợp đầu mút của các tập; b1 kiểm bằng quét dày so với lấy mút
   (`interval_endpoints_match_dense_sweep`).
   Pixel có nhiều loại lá chồng (trong một lớp hay qua nhiều tầng lớp) lan tập đầu vào của **mọi** lá phủ nó qua cùng mô
-  hình; không chọn một loại "trội".
+  hình; không chọn một loại "trội". Ngoại lệ duy nhất là pixel glyph của lớp có chữ: `T_d` đã gồm mọi lá của lớp đó, nên
+  tập `T_d ± 1` thay chuỗi lá của lớp đó (không lan thêm), còn các tầng lớp cha vẫn lan như thường.
 - **G-L1 (golden, X5):** pixel golden ngoài dải mặt nạ có bề rộng 0 ở mô hình. `|GPU − ref| ≤ 3/255` mỗi kênh (cổng của
   kế hoạch FX); kỳ vọng ≤ 1. Pixel dải mặt nạ có bề rộng do `ε_M` (không có lần ghi trung gian: nội dung đục mã nguyên,
   mặt nạ tính trong shader); b5 báo bề rộng lớn nhất ở dải; G-L1 so với khoảng đó nới 3 mã.
@@ -1001,7 +1005,8 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
 - **GPU (b11, `src/offscreen/layer_random_tests.rs`):** ≥ 2.000 ca, ảnh 96 × 64 dp, scale ∈ {1; 1,25; 1,5; 2}. Nội dung: rect đục màu mã nguyên, rect alpha
   `k/4`, path đơn giản, rect gradient tuyến tính (2–4 stop mã nguyên đục, hướng ngẫu nhiên; ≥ 25 % ca), một dòng chữ
   (≥ 25 % ca; phông test của repo). Oracle: (i) ảnh ∈ khoảng của `layer_ref.rs` (G-L2); (ii) pixel đổi so với ảnh không
-  lớp nằm trong hợp `V` (I-L5); (iii) bộ đếm bằng mô hình CPU (I-L6a; `targets_created` theo I-L6b với trạng thái pool đầu
+  lớp nằm trong hợp `Out(L)` (I-L5), đọc qua móc bản ghi lớp (3.6) và kiểm độc lập với mô hình: `Out(L) ⊆ S ∩ K ∩ D`, và
+  `Out(L) = V` của mô hình CPU ở lớp L7; (iii) bộ đếm bằng mô hình CPU (I-L6a; `targets_created` theo I-L6b với trạng thái pool đầu
   khung: trước mỗi ca đọc đa tập mô tả ô rảnh của pool qua `TargetPool::book` (`gpu/targets.rs:496`) làm đầu vào của mô
   hình; ngân sách mặc định nên không thả giữa khung, khẳng định thang thả trả 0). Báo tỉ lệ pixel bề rộng > 3, riêng theo
   loại lá. Tham chiếu tính từ list bằng mã riêng (không dùng mã vẽ của
@@ -1010,12 +1015,15 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
   - **Gradient:** màu nội dung tại tâm pixel lấy từ `LinearGradient::sample` (tham chiếu CPU của WP-GRAD, dùng ở
     `tests/offscreen/paint_random.rs`), toạ độ **khung**; tập đầu vào `[sample − 3, sample + 3]` mỗi kênh màu (6.1), rồi
     mô hình khoảng như trên.
-  - **Chữ:** oracle vi sai. Mỗi ca có chữ thêm một `render` nội dung của lớp, đặt thẳng, không lớp, trên nền trong suốt,
-    cùng scale; vùng `V` của ảnh đó là `T_d`, ước lượng nội dung target lớp (cùng định dạng, cùng thứ tự trộn). Không coi
-    `T_d` bằng target lớp từng byte: shader không bất biến tịnh tiến chính xác (3.6), nên tập đầu vào là `T_d` ± 1 mỗi
-    kênh, lan qua mô hình như mọi lá (lớp chữ nằm trong lớp khác cũng vậy). Áp ở pixel nằm trong hộp glyph nới 1 px; pixel
-    khác của lớp dùng tham chiếu CPU như (i). Bộ sinh chỉ đặt chữ ở lớp **lá** (nội dung không có lớp con), để `T_d` vẽ
-    thẳng không đi qua mã lớp.
+  - **Chữ:** oracle vi sai. Mỗi ca có chữ thêm một `render` **toàn bộ** nội dung của lớp (mọi lá, đúng thứ tự), đặt
+    thẳng, không lớp, trên nền trong suốt, cùng scale, trong cùng clip tổ tiên: ảnh đó là `T_d`. Áp ở pixel `p` nằm trong
+    hộp glyph nới 1 px của một lá chữ của lớp **và** trong target cuối của lớp (`V` hoặc `V'`, đọc qua móc bản ghi lớp;
+    với `V = ∅` chỉ có `V'`, review r4). Tại `p`, `T_d(p) ± 1` mỗi kênh là tập của **toàn bộ trạng thái target** của lớp
+    (đã gồm mọi lá chồng ở `p`: rect, gradient, path, chữ): mô hình **thay** chuỗi lá của lớp đó tại `p` bằng tập này,
+    không lan thêm tập của từng lá của chính lớp đó (lan thêm thì gradient hay rect dưới chữ bị tính hai lần; review r4).
+    Từ tập đó mô hình đi tiếp như mọi lớp: ghép `o`, `M`, lên nền, và lên các tầng lớp cha nếu có. ±1 vì shader không bất
+    biến tịnh tiến chính xác (3.6); không coi `T_d` bằng target từng byte. Pixel khác của lớp dùng tập theo loại lá như
+    (i). Bộ sinh chỉ đặt chữ ở lớp **lá** (nội dung không có lớp con), để `T_d` vẽ thẳng không đi qua mã lớp.
 - **Test cố định (b4)**, để PL-5 và đột biến gốc của chữ có test xác định, không phụ thuộc bộ sinh ngẫu nhiên:
   - `layer_gradient_origin`: canvas 96 × 64 dp nền trắng, scale 1 và 1,5. Lớp `o = 0,5`, không hình, chứa rect
     [32, 16]–[96, 64] dp tô gradient tuyến tính từ (32, 0) dp đen `(0, 0, 0)` tới (96, 0) dp trắng `(255, 255, 255)`. Gốc
@@ -1032,6 +1040,13 @@ Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
     `layer_rebuilds == 0` **trước** khi kiểm ảnh; rồi oracle vi sai như ca chữ ở trên. Bỏ trừ gốc ở instance glyph (PL-28)
     vẽ glyph tại x = 40 dp trong toạ độ target thay vì 8 dp, trong target rộng `V.x1 − 32` dp: glyph lệch 32 dp, phần lớn
     bị cắt ⇒ đỏ.
+  - `layer_text_over_gradient` (chữ chồng gradient trong cùng lớp lá, review r4): cùng canvas, scale, `Clip` và lớp như
+    test trên, nội dung là rect [32, 0]–[96, 32] dp tô gradient tuyến tính ngang từ đỏ `(220, 40, 40)` tới xanh
+    `(30, 60, 200)` (stop đục mã nguyên) rồi chữ "Ag" đen tại (40, 8) dp **trên** gradient. `V` = `K ∩ D` (do `E_p` của
+    gradient), `g` = (32, 0) dp; khẳng định `layer_rebuilds == 0` trước khi kiểm ảnh. Oracle: pixel glyph theo `T_d ± 1`
+    (thay chuỗi lá, `T_d` đã chứa gradient dưới chữ), pixel khác theo tập gradient `sample ± 3`; G-L2. Đột biến opacity
+    từng hình (PL-3) cho ở lõi glyph `0,5 · đen over (0,5 · gradient over trắng)` thay `0,5 · đen + 0,5 · trắng`, lệch
+    hàng chục mã ⇒ đỏ.
 - **Mô hình `B_eff` (b10, X18 (8)):** chuỗi ngẫu nhiên OOM/sạch/validation/mất device/`set_budget`/damage/thời gian
   (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
   trên mô hình, chưa trên cài đặt.
@@ -1046,7 +1061,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 |---|---|---|
 | PL-1 | Tint ghép `(o, o, o, 1)` (quên nhân alpha) | X5 golden `layer_opacity_*` ô trong suốt |
 | PL-2 | Ghép `o²` (nhân opacity hai lần) | X5 |
-| PL-3 | Opacity áp từng hình thay vì nhóm (vẽ thẳng có `alpha_scale` khi cấp được target) | X5 vùng chồng |
+| PL-3 | Opacity áp từng hình thay vì nhóm (vẽ thẳng có `alpha_scale` khi cấp được target) | X5 vùng chồng, `layer_text_over_gradient` (lõi glyph) |
 | PL-4 | Bỏ trừ gốc `g` ở instance rect | X5, I-L5 |
 | PL-5 | Bỏ trừ gốc ở bản ghi gradient | `layer_gradient_origin` (b4); 6.4 GPU ca gradient |
 | PL-6 | Instance trừ `g + (1, 0)` thay `g` (gốc lệch 1 pixel; target và `V` giữ nguyên). Bản trước ghi "làm tròn xuống thay ra ngoài": ở góc trên-trái làm tròn ra ngoài chính là `floor`, đột biến không đổi gì | `layer_texel_edges_exact` (mép lệch 1 px), `layer_fractional_coords` |
@@ -1207,7 +1222,8 @@ S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng n
 - `drop_mark` hiện có đủ để vô hiệu bản ghi retained ở cả hai chiều target ↔ lùi (R-D; suy ra từ `damage.rs:757-770`).
 - Oracle vi sai của chữ (6.4): **tiêu chí** pass/fail là G-L2 với tập đầu vào `T_d ± 1` mỗi kênh (3.6, 6.1, 6.4), không
   phải "target lớp bằng từng byte vùng `V` của `T_d`" (câu cũ ở đây, trái 3.6 và 6.4). **Phép đo** tách riêng, không là
-  tiêu chí: b4 báo độ lệch lớn nhất và tỉ lệ pixel lệch giữa target lớp (đọc qua móc test) và vùng `V` của `T_d`. Lệch
+  tiêu chí: b4 báo độ lệch lớn nhất và tỉ lệ pixel lệch giữa target lớp (đọc qua móc test) và vùng target cuối (`V` hoặc
+  `V'`) của `T_d`. Lệch
   > 1 mã ở pixel nào đó nghĩa là `± 1` chưa đủ: ghi số, xem lại tập đầu vào trước khi tiếp tục b4.
 - `damage_px` của segment bằng 0 ở ca opacity `0 → 0` nội dung đổi (3.14): suy ra từ `damage.rs:15-20`, kiểm ở b8.
 
