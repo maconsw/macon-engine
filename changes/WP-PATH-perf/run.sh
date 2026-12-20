@@ -172,20 +172,51 @@ eligible() {
 # Tệp của kit tính vào băm kit (thứ tự cố định; test_parse.py kiểm danh sách này khớp các tệp của kit).
 KIT_FILES="parse.py prepare.sh probe_frame.rs probe_tess.rs run.sh test_parse.py test_property.py"
 
+# $1 có đúng $2 ký tự, mọi ký tự là chữ số hex thường (liệt kê tường minh, không phụ thuộc locale).
+is_hex() {
+  [ "${#1}" = "$2" ] && [[ $1 != *[!0123456789abcdef]* ]]
+}
+
+# $1 là số nguyên dương viết chuẩn (chữ số ASCII, không có số 0 đứng đầu), cùng miền `rounds` của parse.py.
+is_count() {
+  [[ $1 == [123456789]* && $1 != *[!0123456789]* ]]
+}
+
+# SHA-256 (64 chữ số hex) của stdin; lỗi đọc hay kết quả sai miền ⇒ trả 1 (b9 fix6, mục 7 của QC pathb9-fix5: lỗi của
+# `sha256sum` trong `$(...)` từng không lan ra, tệp không đọc được thành băm của nội dung rỗng).
+sha_of() {
+  local h
+  h=$(sha256sum) || return 1
+  h=${h%% *}
+  is_hex "$h" 64 || return 1
+  printf "%s\n" "$h"
+}
+
 # Dòng KIT_META (b9 fix5): $1 MODE, $2 cấu hình, $3 tệp .bench/commits (dòng `A <sha>`, `B <sha>`, `tools <sha>`; cây
 # path không có B ⇒ `b=-`), $4 thư mục kit, $5 số vòng. Băm kit = SHA-256 của các dòng `<tên> <sha256 của tệp>` theo
-# `KIT_FILES` (không phụ thuộc dạng in của sha256sum). Thiếu tệp hay thiếu SHA ⇒ trả 1, không in gì ra stdout.
+# `KIT_FILES` (không phụ thuộc dạng in của sha256sum). Thiếu tệp, tệp không đọc được, băm sai miền, SHA không phải 40
+# chữ số hex thường (b = `-` đúng khi và chỉ khi MODE=path), số vòng không viết chuẩn (b9 fix6, mục 7, 8 của QC
+# pathb9-fix5: kiểm TRƯỚC khi dựng, cùng miền với parser) ⇒ trả 1, không in gì ra stdout.
 kit_meta() {
-  local mode=$1 config=$2 commits=$3 kit=$4 rounds=$5 k v a="" b="-" tools="" f hash
+  local mode=$1 config=$2 commits=$3 kit=$4 rounds=$5 k v a="" b="-" tools="" f h lines="" hash
+  is_count "$rounds" || { echo "kit_meta: số vòng phải là số nguyên dương viết chuẩn: $rounds" >&2; return 1; }
   while read -r k v; do
     case $k in A) a=$v ;; B) b=$v ;; tools) tools=$v ;; esac
   done < "$commits" || return 1
   [ -n "$a" ] && [ -n "$tools" ] || { echo "kit_meta: thiếu SHA của A hay tools trong $commits" >&2; return 1; }
+  is_hex "$a" 40 && is_hex "$tools" 40 \
+    || { echo "kit_meta: SHA của A hay tools không phải 40 chữ số hex thường trong $commits" >&2; return 1; }
+  if [ "$mode" = path ]; then
+    [ "$b" = - ] || { echo "kit_meta: cây path không có B, $commits có B $b" >&2; return 1; }
+  else
+    is_hex "$b" 40 || { echo "kit_meta: SHA của B không phải 40 chữ số hex thường trong $commits: $b" >&2; return 1; }
+  fi
   for f in $KIT_FILES; do
     [ -f "$kit/$f" ] || { echo "kit_meta: thiếu $kit/$f" >&2; return 1; }
+    h=$(sha_of < "$kit/$f") || { echo "kit_meta: không băm được $kit/$f" >&2; return 1; }
+    lines+="$f $h"$'\n'
   done
-  hash=$(for f in $KIT_FILES; do printf "%s %s\n" "$f" "$(sha256sum < "$kit/$f" | cut -d" " -f1)"; done \
-    | sha256sum | cut -d" " -f1) || return 1
+  hash=$(printf "%s" "$lines" | sha_of) || { echo "kit_meta: không băm được danh sách kit" >&2; return 1; }
   echo "KIT_META meta=1 mode=$mode config=$config a=$a b=$b tools=$tools kit=$hash rounds=$rounds"
 }
 
@@ -208,6 +239,9 @@ case $MODE in
   path) ROUNDS=${ROUNDS:-5} ;;
   *) echo "MODE phải là abba, gauge hoặc path: $MODE"; exit 2 ;;
 esac
+# b9 fix6, mục 8 của QC pathb9-fix5: miền của số vòng kiểm trước mọi việc (`ROUNDS=08` từng dựng xong rồi mới chết ở
+# `$((08 - 1))`); SHA của cây kiểm trong `kit_meta`, vẫn trước khi dựng.
+is_count "$ROUNDS" || { echo "ROUNDS phải là số nguyên dương viết chuẩn (không có số 0 đứng đầu): $ROUNDS"; exit 2; }
 RUN_TIMEOUT=${RUN_TIMEOUT:-900}
 top=$PWD
 N=$(nproc)

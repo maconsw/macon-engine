@@ -2659,6 +2659,83 @@ class RunShTest(unittest.TestCase):
         out = self.sh(conv + 'kit_meta abba Off /dev/null . 7 || echo rc=$?', env=env)
         self.assertEqual(out, "rc=1\n")
 
+    @unittest.skipUnless(BASH and shutil.which("sha256sum"), "cần bash và sha256sum")
+    def test_kit_meta_checks_every_value_before_the_build(self):
+        # b9 fix6, mục 7, 8 của QC pathb9-fix5: `ROUNDS=08` và SHA ngắn từng ra dòng KIT_META (K3, K4 mã 0) mà parser
+        # từ chối sau khi đã dựng hay đo. Nay kit_meta trả 1 (run.sh: KIT_META_FAILED, mã 3) trước khi dựng.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        conv = 'c() { cygpath -u "$1" 2>/dev/null || printf "%s" "$1"; }\n'
+
+        def commits(text):
+            p = os.path.join(folder.name, "commits")
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            return p
+
+        good = f"A  {SHA_A}\nB  {SHA_B}\nA2 {SHA_A}\ntools {SHA_T}\n"
+        cases = [("abba", good, "08"), ("abba", good, "0"), ("abba", good, ""), ("abba", good, "7x"),
+                 ("abba", good, "1\u0660"), ("abba", good.replace(SHA_A, "abc"), "7"),
+                 ("abba", good.replace(SHA_B, SHA_B.upper()), "7"), ("abba", good.replace(SHA_T, SHA_T + "0"), "7"),
+                 ("abba", f"A  {SHA_A}\ntools {SHA_T}\n", "7"),
+                 ("path", f"A  {SHA_A}\nB  {SHA_B}\ntools {SHA_T}\n", "7")]
+        for mode, text, rounds in cases:
+            with self.subTest(mode=mode, rounds=rounds, commits=text.splitlines()[0][:12]):
+                out = self.sh(conv + f'kit_meta {mode} Off "$(c "$CM")" . "$R" || echo rc=$?',
+                              env={"CM": commits(text), "R": rounds})
+                self.assertEqual(out, "rc=1\n")
+        # Đối chứng: cùng tệp commits hợp lệ ⇒ một dòng KIT_META.
+        out = self.sh(conv + 'kit_meta abba Off "$(c "$CM")" . 7', env={"CM": commits(good)})
+        self.assertTrue(out.startswith("KIT_META meta=1 mode=abba"), out)
+        # sha256sum lỗi (không đọc được tệp): bản cũ in `kit=` của nội dung rỗng với mã 0.
+        stub = os.path.join(folder.name, "bin")
+        os.mkdir(stub)
+        with open(os.path.join(stub, "sha256sum"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("#!/bin/sh\necho 'sha256sum: -: Input/output error' >&2\nexit 1\n")
+        os.chmod(os.path.join(stub, "sha256sum"), 0o755)
+        out = self.sh(conv + 'export PATH="$(c "$STUB"):$PATH"; kit_meta abba Off "$(c "$CM")" . 7 || echo rc=$?',
+                      env={"CM": commits(good), "STUB": stub})
+        self.assertEqual(out, "rc=1\n")
+
+    @unittest.skipUnless(BASH and shutil.which("sha256sum") and hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "cần bash, sha256sum và người dùng không phải root (quyền tệp có tác dụng)")
+    def test_kit_meta_fails_on_an_unreadable_kit_file(self):
+        # Đúng ca K2 của QC: `chmod 000 test_property.py` ⇒ bản cũ báo Permission denied mà vẫn in KIT_META, mã 0.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in self.kit_files():
+            shutil.copy(os.path.join(HERE, name), folder.name)
+        locked = os.path.join(folder.name, "test_property.py")
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o644)
+        cm = os.path.join(folder.name, "commits")
+        with open(cm, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"A  {SHA_A}\nB  {SHA_B}\ntools {SHA_T}\n")
+        out = self.sh('kit_meta abba Off "$CM" "$KIT" 7 || echo rc=$?', env={"CM": cm, "KIT": folder.name})
+        self.assertEqual(out, "rc=1\n")
+
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_rounds_are_checked_before_anything(self):
+        # Mục 8 của QC: `ROUNDS=08` ⇒ mã 2 ngay, trước dòng `== MODE` (không tạo log, không dựng).
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        kit = os.path.join(folder.name, "changes", "WP-PATH-perf")
+        os.makedirs(kit)
+        for name in self.kit_files():
+            shutil.copy(os.path.join(HERE, name), kit)
+        for rounds in ("08", "0", "x", "1\u0660", ""):
+            with self.subTest(rounds=rounds):
+                env = {**os.environ, "MODE": "path", "ROUNDS": rounds}
+                proc = subprocess.run([BASH, "changes/WP-PATH-perf/run.sh"], cwd=folder.name, capture_output=True,
+                                      text=True, encoding="utf-8", errors="replace", timeout=60, env=env)
+                if rounds == "":
+                    # Rỗng ⇒ mặc định của MODE (5 với path): qua phép kiểm, dừng sau vì cây giả không có .bench.
+                    self.assertNotIn("ROUNDS phải", proc.stdout)
+                    continue
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("ROUNDS phải là số nguyên dương viết chuẩn", proc.stdout)
+                self.assertNotIn("== MODE", proc.stdout)
+
     @unittest.skipUnless(BASH, "cần bash")
     def test_kit_with_carriage_returns_stops_before_anything(self):
         # b9 fix6, mục 1 của QC pathb9-fix5: kit CRLF (prepare.sh fix4 trên máy dev) làm run.sh lỗi cú pháp ở dòng 46
