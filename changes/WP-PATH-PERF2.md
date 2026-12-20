@@ -305,7 +305,10 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
 
 - **Không tăng `U_PATH`** (2.3: chi phí bậc hai là thật; 16 ms là ngân sách đã chốt).
 - **Thay đổi** (`graphics/path.rs`, `Path::plan` `:1164-1189`, `Prepared::sweep_activity` `:806-837`):
-  1. `sweep_activity(tolerance, axis)` nhận trục (`Y` như nay, `X` mới, cùng thuật toán trên toạ độ `x`).
+  1. Hàm mới `sweep_activity_along(tolerance, axis)` (`Y` như nay, `X` mới, cùng thuật toán trên toạ độ `x`);
+     `sweep_activity(&self, tolerance)` **giữ chữ ký** (= trục `Y`) và `work_split(style, scale, tolerance)` giữ chữ ký (trả
+     công của hướng được chọn), vì probe b9 gọi cả hai (`probe_tess.rs:169`, `:201`; `probe_frame.rs:40` trên
+     `feat/wp-path-b9`): probe biên dịch được trên cả `main` lẫn cây sau f2 (mục 5, "Probe theo cây").
   2. Tô: tính `u_dọc` như nay. Nếu `u_dọc ≤ U_PATH` ⇒ **quét dọc như nay** (lưới, công, ảnh không đổi từng byte cho mọi path
      đang vẽ được hôm nay). Nếu `u_dọc > U_PATH`: tiêu thêm `ACTIVITY_COUNT·steps` vào `u_kiểm` (đếm lần hai, cộng dồn như mọi
      phần kiểm trước, dừng ngay khi vượt), tính `u_ngang` với `A_x`; `u_ngang ≤ U_PATH` ⇒ lyon với
@@ -490,7 +493,7 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 
 | Bước | Nội dung và tệp | Test đỏ trước (hay khẳng định) | Cổng riêng | Cỡ |
 |---|---|---|---|---|
-| **f0** | **Đăng ký đo, không đổi sản phẩm.** Sau khi #171 merge (C-F6). Thêm vào kit `changes/WP-PATH-perf` (hoặc kit mới `changes/WP-PATH-PERF2-perf`, PM chọn): cảnh S1 (H3 dịch +1 dp mỗi khung), khởi động ≥ 3 khung trước mọi cảnh `hit` (để kho nâng lên), khối `hit`/`miss`/`scroll` đảo thứ tự theo vòng (bài học b9 fix1), probe `tess` thêm `chart-fill-{10k,20k}-{s1,s2}` ép quét ngang qua móc test; parser đọc ngưỡng của mục 7 **nguyên văn** | test của parser (ngưỡng mục 7, ba kết luận, khoá mới) | Lượt thử kit trên home1 (số không dùng); commit đăng ký trước mọi lượt đo; `git diff` của `crates/*/src` rỗng | S |
+| **f0** | **Đăng ký đo, không đổi sản phẩm.** Sau khi #171 merge (C-F6). Thêm vào kit `changes/WP-PATH-perf` (hoặc kit mới `changes/WP-PATH-PERF2-perf`, PM chọn): cảnh S1 (H3 dịch +1 dp mỗi khung), khởi động ≥ 3 khung trước mọi cảnh `hit` (để kho nâng lên), khối `hit`/`miss`/`scroll` đảo thứ tự theo vòng (bài học b9 fix1), probe `tess` thêm `chart-fill-{10k,20k}-{s1,s2}` (cùng `chart_fill(n, 11, FULL)` như `poly-fill-10k-*` của b9) gọi **đúng** `Path::tessellate` và `work_split` có sẵn, **không** móc ép hướng (mục 5, "Probe theo cây"); bộ điều khiển A/B `changes/WP-PATH-PERF2-ab/` (6.2: `path_ab.rs`, `ab_hooks_base.rs`, `prepare_ab.sh`); parser đọc ngưỡng của mục 7 **nguyên văn** | test của parser (ngưỡng mục 7, ba kết luận, khoá mới; khoá `chart-fill-*` có `result=err` trên cây chưa có f2 là trạng thái chờ, không phải `RUN_FAILED`) | Lượt thử kit và A/B (`main` với chính nó: 100 % giống) trên home1 (số không dùng); commit đăng ký trước mọi lượt đo; `git diff` của `crates/*/src` rỗng | S |
 | **f1** | H-5: `docs/SDK.md` mục 5 (`:424-437`), rustdoc `headless::run`, `HeadlessRunner::run`, comment `headless.rs:1317` | `headless_stops_at_a_path_over_the_work_cap` (sao `{363/181}`, bị trần cặp xa từ chối ở mọi hướng quét: `run` trả `Err(Budget)` ở khung 1, `on_frame` không gọi). **Khẳng định hành vi có sẵn**, không đỏ trước: ghi rõ trong PR | `check_user_docs.py` | S |
 | **f2** | H-3: `graphics/path.rs` (`sweep_activity` theo trục, `plan`: quét ngang khi `u_dọc > U_PATH`, đếm lần hai cộng dồn), móc `#[cfg(test)]` ép hướng; `SDK.md:339`, `RELEASE_NOTES.md` "Thay đổi hành vi" | `chart_fill_is_accepted_by_a_horizontal_sweep` (10.000 đoạn: `main` `Err(Budget)`; sau: `Ok`, công = giá trị tính trong test bằng `A_x` vét cạn); `fills_within_the_cap_keep_the_vertical_mesh` (2.000 `fill_cases`, 3 ô tô của golden `path_*`, biểu đồ 1.000: lưới giống từng bit lưới ép dọc); `horizontal_activity_matches_a_brute_force_count`; `the_second_activity_count_is_charged`; `horizontal_fills_pass_the_winding_oracle` (2.000 ca ép ngang: Oracle 2 0 lệch, I-P8 nghiêm ngặt ở `offset = 0`); `a_path_over_the_cap_both_ways_is_still_a_budget_error` (tô Bézier 1.000 cubic `s1`; biểu đồ 30.000 đoạn); GPU `chart_fill_draws_and_matches_the_reference` (G-1/G-2 trên lưới quét ngang) | A/B 6.2 (ảnh path không đổi; chỉ ca mới vẽ thêm) | M |
 | **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (phân loại tĩnh "đứng riêng", `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt `LonePath` một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`BatchKind::LonePath`, không gộp), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); `SDK.md:336`, `RELEASE_NOTES.md` | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_path_classification_follows_the_list` (CPU: đứng riêng ⇔ hàng xóm trong lớp không phải path cùng clip; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, list trộn ⇒ đúng số lượt `Path` + `LonePath`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `a_budget_between_the_two_costs_draws_a_lone_path` và `a_dropped_neighbour_keeps_lone_batches_apart` (I-F10 (a), (b)); `vertex_base_is_capped_at_i32`; `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1**; `rt1_ab` 82/82 + bộ đếm (I-F3) | M |
@@ -516,6 +519,19 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 **Phương án lùi.** f1 vô hại một mình. f2 độc lập với f3/f4 về mã. f3 dừng được mà không cần f4 (đã có 0,81–0,84× byte
 cho path đứng riêng). f4 bị Q-F1 chặn: không có quyết định thì dừng ở f3. f5 độc lập (chỉ test).
 
+**Probe theo cây (giải phụ thuộc f0 ↔ f2).** Bản đầu bắt probe của f0 "ép quét ngang qua móc test", mà móc đó chỉ có từ f2.
+Sửa: probe không cần móc nào.
+- Probe `tess`/`frame` của kit (sao từ b9, chép vào cây đo bằng `prepare.sh path`) chỉ gọi mục có sẵn ở `main`
+  (`Path::tessellate`, `work_split`, `Prepared::sweep_activity(tolerance)`, `frame_report`); f2 giữ chữ ký của chúng (3.3).
+  Vậy cùng một tệp probe biên dịch trên `main`, trên cây f0 và trên mọi cây sau f2.
+- Các ca `chart-fill-*` không ép hướng: trên cây chưa có f2 chúng bị `U_PATH` từ chối (`result=err`, trạng thái chờ đã
+  đăng ký); trên cây sau f2, `plan` tự chọn quét ngang vì `u_dọc > U_PATH` (đúng hành vi sản phẩm cần đo ở T4). Việc lưới
+  là lưới quét ngang được khẳng định ở test đơn vị của f2 (`chart_fill_is_accepted_by_a_horizontal_sweep`), không ở probe.
+- Móc `#[cfg(test)]` ép hướng chỉ dùng cho test đơn vị của f2 (Oracle 2/4 trên 2.000 ca ép ngang, so lưới ép dọc), nằm
+  trong mã của f2, không trong kit.
+- Không cần vá probe riêng theo cây (kiểu vá b0 của WP-LAYER): nếu một bước sau buộc đổi chữ ký mà probe dùng, bước đó vá
+  probe trong cùng PR và chạy lại lượt thử kit trên `main` và trên HEAD (cổng của bước đó).
+
 ## 6. Kiểm chứng
 
 ### 6.1 Oracle theo hướng
@@ -529,12 +545,44 @@ cho path đứng riêng). f4 bị Q-F1 chặn: không có quyết định thì d
 
 ### 6.2 A/B ảnh có path (`path_ab`, home1)
 
-Hai cây `git archive` (`main` SHA ghi lúc đăng ký, và HEAD), cùng một tệp test tạm (không commit) dựng và lưu ảnh của: 6 ô
-`path_*` × 4 scale × {`Off`, `X4`, `Auto`}; ô paint (#9–#11), alpha (#12), cực trị (#13); 500 ca đầu của bộ ngẫu nhiên b7 ở
-1x và 2x; mỗi cảnh qua 4 khung (không thường trú, nâng lên, thường trú, sau thu hồi qua móc). SHA-256 từng ảnh;
-**100 % giống** (f3, f4). f2: ảnh giống ở mọi cảnh trừ ca biểu đồ mới (cây `main` trả lỗi ở đó). Kèm `rt1_ab` 82/82 và bộ đếm
-(I-F3). Lệnh mẫu: `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --lib path_ab -- --ignored --nocapture
---test-threads=1 && sha256sum target/tmp/path-ab/*`.
+Hai cây `git archive` (B = `main`, SHA ghi lúc đăng ký; A = HEAD). Bản đầu dùng "cùng một tệp test tạm" với khung nâng lên,
+thường trú, thu hồi "qua móc", mà `main` không có kho lẫn móc. Sửa: bộ điều khiển là kit có commit (f0), tách phần chung
+khỏi phần riêng của cây.
+
+- **Kit** `changes/WP-PATH-PERF2-ab/` (ngoài `crates/`, như probe b9; commit ở f0, trước mọi lượt A/B):
+  - `path_ab.rs`: module `#[cfg(test)]` `offscreen::path_ab`, test `#[ignore]` `path_ab`. Chỉ dùng mục có ở **cả hai** cây:
+    `OffscreenRenderer::{new, render, last_frame_stats, set_budget, attach_memory, fit_memory}`,
+    `MemoryLedger::set_memory_pressure` (`memory/mod.rs:945`), `Diagnostics`, `ResourceBudget::default()`, `Msaa`;
+    cộng ba hàm của module `hooks` dưới đây. Ghi ảnh (PNG) và một dòng JSON mỗi (cảnh, chế độ, scale, khung):
+    Δ`Diagnostics` mọi trường, `FrameStats::batches`, `instance_bytes`, `buffers_created`, kết quả `render`, và
+    `hooks::resident_len` (`-` khi `None`).
+  - `ab_hooks_base.rs` (cây không có kho: `main`, cây f2, cây f3): `resident_len(_) -> Option<usize> { None }`;
+    `evict_resident(_) {}` (không có gì để thu hồi); `store_kind() -> &str { "none" }`.
+  - `ab_hooks_store.rs` (commit ở **f4**, cùng PR với kho): gọi móc chỉ test của `PathGpuStore` (tên do f4 đặt: số mục
+    sống, thu hồi mọi mục rảnh); `store_kind() = "store"`.
+  - `prepare_ab.sh <ra> <A> <B>`: dựng hai cây như `prepare.sh abba` của b9 (cùng quy tắc thư mục ra, `guard`, LF), chép
+    `path_ab.rs` thành `src/offscreen/path_ab.rs` và thêm `#[cfg(test)] mod path_ab;` cuối `src/offscreen.rs` ở **mỗi**
+    cây; chọn adapter theo cây một cách tất định: có `src/gpu/path_store.rs` ⇒ `ab_hooks_store.rs`, không ⇒
+    `ab_hooks_base.rs`, chép thành `src/offscreen/path_ab/hooks.rs`; ghi lựa chọn vào `.bench/config`. `path_ab.rs` giống từng
+    byte ở hai cây (kiểm bằng `cmp`).
+- **Kịch bản mỗi cảnh** (cùng một `OffscreenRenderer`, sổ `MemoryLedger` của driver gắn bằng `attach_memory` ngay sau
+  `new`, cùng list, hai cây chạy y hệt nhau):
+  - khung 1, 2, 3: `render` ba lần liên tiếp. Ở A có kho: không thường trú, nâng lên, thường trú (A khẳng định bằng
+    `resident_len`: 0, P', P' với P' = số path đứng riêng); ở B và A không kho: ba khung thường (cache CPU trúng từ khung 2);
+  - khung 4 "sau thu hồi LRU": `hooks::evict_resident`, rồi `render`. A có kho: mục rảnh bị thu hồi, khung 4 là khung
+    không thường trú (trúng cache CPU). B: thao tác tương ứng là **không làm gì** (không có kho), khung 4 là khung thường;
+  - khung 5 "sau áp lực": `set_memory_pressure(Hidden)`, `fit_memory`, `set_memory_pressure(Normal)`, rồi `render`. Cùng API
+    công khai ở hai cây: cả hai thả cache lưới CPU (và A thả kho, xoá lịch sử), khung 5 là khung trượt cache ở cả hai.
+  So ảnh A với B **cùng (cảnh, chế độ, scale, khung)**. Thao tác khác nhau giữa hai cây chỉ là `hooks::evict_resident`,
+  mà ở B là no-op, nên mọi khác biệt ảnh là của mã sản phẩm.
+- **Cảnh**: 6 ô `path_*` × 4 scale × {`Off`, `X4`, `Auto`}; ô paint (#9–#11), alpha (#12), cực trị (#13); 500 ca đầu của bộ
+  ngẫu nhiên b7 ở 1x và 2x; H1..H4; nhóm "ngân sách" của I-F10 (a) (list H2, ngân sách = phần giữ + `8·V + 4·I + 36` qua
+  `set_budget` ở cả hai cây: B `Err(Budget)`, A `Ok`, ảnh A bằng ảnh ngân sách đủ của B). SHA-256 từng ảnh.
+- **Ngưỡng**: trong phạm vi I-F1 (Δ`Diagnostics` = 0 và `Ok` ở cả hai cây, đọc từ JSON): **100 % giống** (f3, f4). f2:
+  giống ở mọi cảnh trừ ca chỉ A vẽ được. Ca đăng ký mà Δ`Diagnostics` khác 0 ở một cây: dừng, báo (I-F1). Kèm `rt1_ab`
+  82/82 và bộ đếm (I-F3). Lượt thử của f0: A = B = `main` (100 % giống, `store_kind` = `none` ở cả hai).
+- Lệnh mẫu (mỗi cây, nối tiếp, một tiến trình GPU): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --lib path_ab --
+  --ignored --nocapture --test-threads=1`, rồi `sha256sum` ảnh của hai cây và so JSON.
 
 ### 6.3 Đột biến (≥ 16/20 `KILLED`; f4 vắng: ≥ 8/10)
 
@@ -604,7 +652,7 @@ ngưỡng ở cả hai; còn lại CHƯA ĐỦ DỮ LIỆU. GPU time chỉ là t
 | T1' | Như T1, H4 (100 path nhỏ đứng riêng) và H1 (100 path nhỏ, một lượt) | H4 ≤ **1,00**; H1 ≤ **1,02** | H4: cùng số lời gọi vẽ với `main` (100, Q-F6), byte path còn 0,0233×; chỉ đòi không chậm hơn. H1: mã hoá như `main`, chỉ thêm bước phân loại O(số primitive); ngưỡng nhiễu 7.3 như T2, T6 (bản đầu đặt 1,00 khi H1 còn đổi bố cục) |
 | T2 | Δ(`encode_ns` + `upload_ns`) của S1 (cuộn) | ≤ **1,02** | A.2: byte 0,824×; đòi không chậm hơn quá ngưỡng nhiễu 7.3 |
 | T3 | Δ`encode_ns` khi trượt cache, nét 1.000 và 10.000 đoạn (ns/đoạn) | ≤ **1,02** | đường trượt không đổi trừ ghi 8 B |
-| T4 | Probe: ns/u (trung vị) của `chart-fill-{10k,20k}-{s1,s2}` quét ngang | ≤ **1,00** mỗi ca (D-4) | công là cận ns trên home1; kéo theo ≤ 16 ms vì `u ≤ U_PATH` |
+| T4 | Probe, **chỉ cây A** (không tỉ số A/B: `main` từ chối các ca này): ns/u (trung vị) của `chart-fill-{10k,20k}-{s1,s2}`, phải `result=ok` (quét ngang tự chọn vì `u_dọc > U_PATH`) | ns/u ≤ **1,00** mỗi ca (D-4); `result=err` trên A ⇒ KHÔNG ĐẠT | công là cận ns trên home1; kéo theo ≤ 16 ms vì `u ≤ U_PATH` |
 | T5 | `GpuTimings` của pass có path: H1, H2, H3, H4, S1 | ≤ **1,02** | bố cục hai buffer (đỉnh 8 B + bản ghi instance) không được làm GPU (llvmpipe) chậm hơn |
 | T6 | `render` p50, list không path (7 khoá `render:*`, `vp:render:M*`) | ≤ **1,02** | I-P1 về thời gian, như WP-PATH mục 7 |
 
