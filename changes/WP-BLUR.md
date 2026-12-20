@@ -1062,6 +1062,47 @@ vị, bị từ chối trước khi chập), còn cảnh lớn nhất của `bl5
 (5) **Lỗi tự tìm khi chạy gate, đã sửa:** ca `E*` của `blur_ref_plan_bytes_fixed` coi `Blur` 0,1 dp ở scale 5 là bước
 đồng nhất, nhưng `σ_px = 0,5 ≥ 0,25` nên mô hình giữ là đúng (ngưỡng trên `σ_px`, 3.3); test đổi sang 0,04 dp (0,2 px) và
 thêm ca 0,1 dp ở scale 1 (bỏ), 2,5 và 5 (giữ). Clippy `type_complexity` ở bộ cảnh khoảng: thêm bí danh kiểu.
+(6) **Đột biến của mã `bl1`** (home1, mỗi dòng thay đúng một đoạn của `graphics/blur_ref.rs`, chạy
+`cargo test -p macon-engine --lib graphics::blur_ref`, khôi phục tệp; kit là script ngoài repo, không commit). Cột PB
+là dòng của 6.5 mà đột biến mô phỏng trên mô hình CPU (không thay kit GPU của `bl13`); "—" là đột biến riêng của tham
+chiếu (khoảng, byte, tầm, lý tưởng). PB không có ở đây không có chỗ tương ứng trong mô hình `bl1`: PB-11, PB-13 (ghép,
+`layer.wgsl`), PB-12 (`M` tại điểm lấy mẫu chỉ có ở shader; ca tính tay ở `bl6`), PB-14, PB-23, PB-24, PB-26 (bộ đếm,
+ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã premultiplied), PB-22, PB-29 (`with_effects`).
+
+| # | PB | Đột biến | Kết quả | Test đỏ |
+|---|---|---|---|---|
+| MR-1 | PB-1 | Cắt nhân `⌈3σ'⌉` thay `⌈4σ'⌉` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_ideal_separable_matches_direct_2d`, `blur_ref_plan_bytes_fixed`, `blur_ref_reach_matches_pipeline_support` |
+| MR-2 | PB-2 | `Up`/`Merge` lấy gần nhất thay song tuyến | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_dropshadow_algorithm_meets_q4`, `blur_ref_reach_matches_pipeline_support` |
+| MR-3 | PB-3 | `Down` lấy mẫu điểm thay trung bình hộp | ĐỎ | `blur_algorithm_meets_q4` |
+| MR-4 | PB-4 | `σ'` không chia `d` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_reach_matches_pipeline_support` |
+| MR-5 | PB-5 | `Up` lệch nửa texel `u = (p − off)/d` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_reach_matches_pipeline_support` |
+| MR-6 | PB-6 | `reach = ⌈3σ_px⌉` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-7 | PB-7 | Lề chuỗi lấy max thay tổng | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-8 | PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-9 | PB-9 | Đọc ngoài biên kẹp toạ độ thay trả 0 | ĐỎ | `blur_ref_ideal_separable_matches_direct_2d` |
+| MR-10 | PB-10 | Lưới `T` neo theo toạ độ khung | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-11 | PB-31 | Nguồn bóng `α(cur)` không mặt nạ, `Cm` vẫn nhân `M` | ĐỎ | `blur_ref_dropshadow_algorithm_meets_q4` |
+| MR-12 | PB-20 | `Merge` bỏ hệ số `(1 − a_Cm)` | ĐỎ | `blur_ref_dropshadow_algorithm_meets_q4`, `blur_ref_interval_contains_algorithm_unquantized_when_eps_large` |
+| MR-13 | PB-15 | H-B bỏ bước đầu thay bước cuối | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-14 | PB-16 | H-B không đặt lại `k = 0` sau khi bỏ bước | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-15 | PB-17 | `effects_degraded` đếm `k` thay số bậc thật | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-16 | PB-27 | Stride ô = alignment | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-17 | PB-28 | H-B bỏ byte uniform (`instance` = 0) | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-18 | PB-25 | `E*` không bỏ `DropShadow` alpha 0 | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-19 | PB-30 | `E*` chỉ bỏ alpha `== 0` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-20 | — | `Merge`: cận dưới kênh màu lấy `a_Cm` dưới | ĐỎ | `blur_ref_interval_contains_algorithm_unquantized_when_eps_large` |
+| MR-21 | — | Ghép: cận dưới kênh màu lấy `a_C` dưới | ĐỎ | `blur_ref_interval_contains_algorithm_unquantized_when_eps_large` |
+| MR-22 | — | Lưu khoảng: cận trên lấy mã dưới | ĐỎ | `blur_ref_interval_contains_algorithm_unquantized_when_eps_large` |
+| MR-23 | — | Byte P-B không tính `Z` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-24 | — | `T` giao `KD ⊕ ins` thay `KD ⊕ swap(ins)` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+| MR-25 | — | Tầm bậc `d > 1` thiếu `−1` | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_reach_matches_pipeline_support` |
+| MR-26 | — | Lý tưởng cắt `4σ` thay `6σ` | ĐỎ | `blur_algorithm_meets_q4`, `blur_ref_ideal_separable_matches_direct_2d` |
+| MR-27 | — | `d_σ` dùng `< 8` thay `≤ 8` | ĐỎ | `blur_ref_plan_bytes_fixed` |
+
+(7) **Gate** (home1, `remote-check.sh`, mã ở `e158df1`): `cargo fmt --check`, `cargo clippy --workspace --all-targets
+--locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace
+--locked -- --skip offscreen_` (lib 1.234 qua, 0 hỏng, 13 bỏ qua; mọi bộ khác qua), `python3 tools/check_boundaries.py`
+(OK); 27/27 đột biến đỏ. Không chạy test `offscreen_` hay job `wasm`: bước không đổi mã ngoài `cfg(test)`.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
