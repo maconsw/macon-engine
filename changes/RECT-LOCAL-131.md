@@ -156,8 +156,13 @@ Kết quả trên nhánh (home1, llvmpipe): cả ba qua; lệch lớn nhất so 
 
 Nghĩa là trên llvmpipe varying `local` đủ chính xác ở toạ độ nhỏ (≤ 252 px), kể cả giữa đường raster 1 và 4 mẫu ở hai
 cảnh này; sai số làm tròn của nội suy chỉ đổi mã khi toạ độ tuyệt đối lớn (≈ 3.000 px, `ulp` 2,4e-4 px). Lệch kiểu D3D
-(snap đỉnh 1/256 px, tới 1/512 px) KHÔNG tái hiện được trên llvmpipe; hai test toạ độ nhỏ là phép kiểm của nó trên job
-Windows của CI (WARP). Chưa chạy trên D3D/WARP: không khẳng định gì về kết quả ở đó.
+(snap đỉnh 1/256 px, tới 1/512 px) KHÔNG tái hiện được trên llvmpipe; hai test toạ độ nhỏ nhắm vào nó trên adapter D3D
+(WARP). Chưa chạy trên D3D/WARP: không khẳng định gì về kết quả ở đó.
+
+Job `check (windows-latest)` của CI chạy `cargo test --workspace --locked` KHÔNG đặt `MACON_REQUIRE_GPU` và không
+`--nocapture`: thiếu adapter thì ba test in `SKIPPED:` rồi vẫn qua (`tests/common/mod.rs`, `skip_required`), và log của
+test qua không in gì (kể cả dòng `adapter ...` và `MEASURED rect131`). Nên job Windows xanh CHƯA chứng minh ba test đã
+chạy trên D3D/WARP. Cách chứng minh được: mục 7 (đề xuất, chờ chủ dự án).
 
 ## 5. Gate
 
@@ -185,7 +190,13 @@ Chưa đo. Shader đơn giản hơn (một varying `vec2` ít hơn, thêm một 
 ## 7. Rủi ro
 
 - D3D (WARP, Windows): sửa nhắm đúng lệch snap đỉnh 1/256 px của rasterizer D3D, như `paint_rect.wgsl` ở CI #130
-  (`changes/WP-GRAD.md` mục 14); chỉ được kiểm gián tiếp (llvmpipe, mô hình). Kết quả trên WARP chờ job Windows của CI.
+  (`changes/WP-GRAD.md` mục 14); chỉ được kiểm gián tiếp (llvmpipe, mô hình). Job Windows của CI xanh không chứng minh
+  ba test đã chạy trên WARP (mục 4). **Đề xuất, CHỜ chủ dự án duyệt** (đổi `.github/workflows/ci.yml`; nhánh này không
+  đổi tệp đó): (a) đặt `MACON_REQUIRE_GPU: "1"` cho bước `cargo test` của job Windows, để thiếu adapter là lỗi chứ không
+  `SKIPPED:` rồi qua; (b) thêm một bước chạy ba test với `--nocapture`, vd.
+  `cargo test -p macon-engine --locked --test offscreen fractional_solid_rects -- --nocapture`, để log có tên adapter
+  (dòng `adapter (prefer_software=true): ...`) và các dòng `MEASURED rect131`. (a) chỉ chứng minh có adapter; biết đó là
+  WARP và xem số đo thì cần (b). Chưa kiểm: (a) có làm đỏ test GPU khác trên Windows hay không.
 - Giả định của `fs_main` (như `fs_paint`): `position.xy` cùng hệ toạ độ với `rect` (pass không `set_viewport`, không
   offset) và là tâm pixel (không sample shading). Thêm viewport con, offset của pass hay sample shading thì phải xem lại cả
   ba shader `rect.wgsl`, `paint_rect.wgsl`, `shadow.wgsl`.
