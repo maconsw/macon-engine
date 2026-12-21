@@ -1959,7 +1959,12 @@ MODEL_CHECK=OK
   mốc GPU xong thật `≤ submitted`; không đợt nào tới mốc mà chưa trả (sau lần đọc mốc); không đợt nào gắn submit chưa có;
   không mục, đợt hay byte nào của device đã mất; cấp phát không vượt ngân sách; sổ đang gắn báo đúng byte kho, không gắn
   thì không sổ nào báo (fix6); ở lần thử không path, mỗi phép nhận chỗ trong phạm vi I-F3 (b) cho cùng quyết định với
-  chuỗi kho tắt. Mỗi lần vẽ có một trong bốn kết cục: dùng mục, nâng lên (thứ tự trần rồi ngân sách, 3.1 mục 2), vẽ không
+  chuỗi kho tắt; (fix10, review r10 mục 3) với mỗi mốc lớn hơn mốc GPU xong, byte wgpu còn giữ của buffer đã drop đúng
+  bằng đợt chờ trả của kho ở mốc đó (lần chờ GPU chỉ bỏ khoản có mốc ≤ mốc xong; khoản `submitted + 1` của lần thử chưa
+  submit, vd. mục vừa nâng rồi bị chuyển, còn giữ); cấp phát không vượt phía CPU (fix10, mục 2). Từ fix10 mọi thao tác
+  kho chạy theo bảng bước 4.1 và các bất biến "GPU giữ thật ≤ sổ", "mốc kho ≤ mốc GPU xong", "khoá ghim có mục" kiểm
+  cả sau **mỗi bước**; lần dùng mục có sẵn ghim mục rồi chạy thang (fix10, mục 1), nên số của phần ngẫu nhiên và vét
+  cạn đổi so với fix9. Mỗi lần vẽ có một trong bốn kết cục: dùng mục, nâng lên (thứ tự trần rồi ngân sách, 3.1 mục 2), vẽ không
   thường trú (phép nhận chỗ `8·V + 4·I + 36` theo thang thành công) hay bị bỏ (thất bại; không ghi lịch sử). **Oracle
   độc lập** (fix6, review r6 mục 1): bộ kiểm của mô hình nhận sự kiện thô từ bộ sinh thao tác (bắt đầu, kết cục từng lần
   vẽ suy từ byte khung và mục kho, submit, lần thử bị bỏ, xoá lịch sử), tự giữ tập khoá thực sự vẽ không thường trú ở
@@ -2004,7 +2009,12 @@ MODEL_CHECK=OK
 - A.7 có hai mô hình nhận chỗ của một lớp, viết độc lập, mỗi bên có buffer riêng: `main` (chép `place_path`,
   `add_rect_shape`, `add_gradient_rect`, `add_shadowed_rect`, `LayerRoom::admit`, `paint_cap_fallback`,
   `BatchPlan::push`) và fix3 (đứng riêng tạm `8·V + 4·I + 36`, cắt đuôi và ghi lại `12·V + 4·I + 32` khi gộp, đóng lượt
-  khi gặp primitive khác, lưới rỗng xin chỗ như `main`). Hai bên chỉ được so ở đầu ra: quyết định từng primitive (bỏ,
+  khi gặp primitive khác, lưới rỗng xin chỗ như `main`). Phép nhận chỗ chung của hai bên (`Room`, bảng 4.1 `room`)
+  chép vòng lặp của `Gpu::instance_fits` và `Admit` (fix10, review r10 mục 4; bản trước chỉ thả ô rảnh khi thả xong sẽ
+  đủ): thiếu GPU thì thả từng bậc ô rảnh rồi `R`, xét lại sau mỗi lần thả, và thả là thật **kể cả khi cuối cùng từ
+  chối**; chỉ thiếu CPU thì từ chối mà không thả gì. Quyết định của mọi phép nhận chỗ không đổi so với bản trước (byte đã
+  thả chỉ được dùng ở phép sau, mà bản trước cũng thả ở phép đó); chỉ trạng thái ô rảnh và `R` sau phép bị từ chối khác,
+  nên số "list có thả theo thang khác nhau" đổi. Hai bên chỉ được so ở đầu ra: quyết định từng primitive (bỏ,
   lùi, đủ), lượt, lời gọi path, byte. Ca cull, lưới rỗng, chữ rỗng, nhóm clip rỗng, lỗi tất định xen giữa, ca sát ngân
   sách (`gradient_then_rect`, lưới rỗng ở 32 B, gộp ở mép); hai ca của Q-F10 = A (`gradient_then_rect`,
   `shadow_then_rect`) ở bảy ngân sách quanh các biên (đủ và thiếu 1 B của việc giữ hiệu ứng ở mỗi cây và của vẽ đủ ở
