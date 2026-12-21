@@ -3382,3 +3382,55 @@ OK, `python -m unittest discover -s tools` 307 OK, `python -m unittest discover 
 **Chưa kiểm:** RAM đỉnh của lượt biên với chữ dài (bỏ có chủ đích, trên); chi phí của lớp chỉ chứa chữ không glyph
 (làm phẳng hay dựng thay cull L3) chưa đo; hiệu năng (như fix1–fix4); vế bộ đếm của I-L1 theo baseline b0; job `wasm`
 không chạy (đổi chỉ trong `gpu/`, `text/` và test); kiểm thử Windows.
+
+## Nhật ký sửa layerb4-fix6
+
+Nguồn: review Codex layerb4-r6 trên PR #199 (HEAD `d97b59a` = fix5 + gộp `origin/main` `d63d8dd`; 0 chặn, 3 "nên sửa",
+2 nhỏ). Vòng cuối trước khi merge, ưu tiên hội tụ (PM): không thêm cơ chế mới. Bản chụp hạch toán phát lại (fix2), cắt
+chữ theo ngân sách (fix3), `Nesting::draws`/`DRAW_NESTING` (fix4) và quy tắc "chuỗi không rỗng là có chữ" (fix5) không
+đổi.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (nên sửa) | Cache glyph chạm `MAX_CACHE_ENTRIES` (4.096) ở lần dựng đầu thì lần phát lại gặp cổng `slots.len() >= MAX_CACHE_ENTRIES` ở đầu `queue_text` và bỏ cả primitive chữ, kể cả chữ mà lần dựng đầu đã vẽ được; cờ `atlas_full` bị đặt | Đúng. Cổng ở mức primitive chặn cả TRA CỨU glyph đã nạp (trần lẽ ra chỉ chặn chèn mục mới, đã có ở `slot`). Test `layer_replay_glyph_cache_at_cap` (lớp `o = 0,5` chứa rect và 79 đoạn chữ, mỗi đoạn một cỡ, tối đa 52 chữ cái khác nhau: đúng 4.096 hay 4.097 khoá glyph; năm dòng của `REPLAY_MODES`). Trên `d97b59a` + test, home1 llvmpipe: đỏ `L9, 4096 glyph: glyphs_dropped, texts_skipped` `left: (0, 79)` `right: (0, 0)` (L7 qua tiền đề: cache 4.096 mục, 0 bỏ): lần phát lại bỏ cả 79 đoạn chữ | `queue_text`: cổng chỉ bỏ nguyên khối khi cache đầy VÀ đã từ chối glyph mới trong khung (`atlas_full`); cache vừa chạm trần thì vẫn dàn, glyph đã nạp tra được. `atlas_full` chuyển từ "giữ" sang "khôi phục" trong `TextMark` (bảng `gpu/context/replay.rs`): lần phát lại gặp lại đúng các glyph bị từ chối của nội dung nó nên tự đặt lại cờ; giữ cờ thì ở ca vượt trần (4.097) lần phát lại vẫn bỏ cả chữ. Đường không lớp: chỉ khác ở khung mà cache chạm trần đúng lúc không từ chối glyph nào (trước: primitive chữ kế tiếp bị bỏ nguyên khối dù glyph đã nạp; nay vẽ được); tổng glyph bỏ của `glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported` không đổi (1.904). `docs/SDK.md` mô tả lại trần cache |
+| 2 (nên sửa) | Lớp chỉ chứa viewport hay lớp con có biên rỗng (`!nesting.draws`), D-L cull L3 trước `add_list` nên `nested_skipped = 0`, trong khi 3.1 nói phần tử lồng bị bỏ và đếm | Đúng. Quyết định PM: theo I-L1. Vẽ thẳng các phần tử đó thì chúng ĐƯỢC vẽ, lớp b4 bỏ chúng, nên L3 phải đếm cùng số với khi nội dung lớp được vẽ (L4–L10 qua `add_list`); L6 (cull sau dựng) đã đếm vì có dựng. Test `layer_b4_nested_only_culled_counts_same` (A/B bộ đếm: nội dung chỉ có viewport; lớp con; cả hai trong `Clip`; hai viewport cùng `Clip` ngoài đích; viewport trong `Clip` ngoài đích, so với cùng nội dung thêm một rect, L7). Trên `d97b59a` + test: đỏ `viewport: L3, nested_skipped` `left: 0` `right: 1` | `layer_bounds::nested_skipped`: đếm lá mà `Nesting::draws` trả `false`, duyệt như `Gpu::add_list` (clip giao rỗng không duyệt, segment tại chỗ), trong clip `K ∩ S` như đường vẽ; `add_layer` cộng nó ở nhánh L3. L1 (`o = 0`) và L2 (ngoài vùng vẽ) không duyệt nội dung (vẽ thẳng cũng không thấy gì), không đếm. Sửa 3.1 cho khớp |
+| 3 (nên sửa) | Bằng chứng A/B, đột biến, gate ghi cho `ec587e7`; HEAD đã gộp shader `rect.wgsl`, `shadow.wgsl`, `paint_rect.wgsl` từ main | Đúng | Chạy lại cả ba trên HEAD mã cuối của vòng này (dưới). Cổng GPU Windows mới của CI (job `gpu`, WARP) không chạy được ở đây: CI kiểm |
+| 4 (nhỏ) | Tài liệu gọi bộ đếm `nested_in_layer_skipped`, trường thật là `nested_skipped` | Đúng (`gpu/draw/layer.rs`) | Đổi mọi chỗ trong tài liệu này sang `nested_skipped` |
+| 5 (nhỏ) | `test_mut_b4.py`: test timeout đòi cháu khởi động và ghi PID trong 5 s; máy CI quá tải làm assertion đỏ trước khi kiểm timeout | Đúng. Tái hiện cục bộ: thêm `time.sleep(8)` trước khi con tạo cháu thì bản cũ đỏ (`cháu chưa được tạo trước khi quá giờ`) | `run_tree` đồng bộ theo tín hiệu sẵn sàng: con ghi PID cháu bằng tệp tạm rồi đổi tên; lần `communicate` đầu của `run` thăm dò tệp đó (mỗi 50 ms, tối đa `READY_S` = 120 s) rồi mới bắt đầu đồng hồ `timeout`; thời gian đo tính từ lúc sẵn sàng. Bản mới với cùng độ trễ 8 s: xanh |
+
+Đột biến mới (bộ kit `changes/WP-LAYER/mut_b4.py`):
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M38 | cổng cache đầy chỉ theo số mục (như trước sửa) | `layer_replay_glyph_cache_at_cap` |
+| M39 | `atlas_full` không khôi phục khi phát lại | `layer_replay_glyph_cache_at_cap` (ca 4.097) |
+| M40 | L3 không đếm nội dung lồng | `layer_b4_nested_only_culled_counts_same` |
+
+M1–M37 bị bắt như fix5; M32, M33 nay bị bắt thêm bởi `layer_b4_nested_only_culled_counts_same`.
+
+**Test, đột biến** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, bản sao của `afa19b2`): trước khi chạy kit, `cargo test -p
+macon-engine --lib --locked -- offscreen::layer_tests gpu::layer_plan_tests --test-threads=1`: 43 passed, 0 failed
+(fix5 41, thêm 2); `cargo test -p macon-engine --locked --test budget -- glyph_cache`: 1 passed. Rồi `python3 -u
+changes/WP-LAYER/mut_b4.py .`: baseline xanh, `MUT_SUMMARY killed=38/38 survived=0 compile_error=0 invalid=0
+timeout=0`, `REMOTE_EXIT=0`.
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `f619a08`
+(khác `d63d8dd` đã gộp chỉ ở `README.md`), B = `afa19b2`, cả hai cộng bản vá thăm dò không commit của fix1. Hai cây `2
+passed`, mỗi cây 164 tệp; hai bảng bằng nhau (`cmp`): **164/164 bằng nhau**, gồm cả shader gộp từ main (`rect.wgsl`,
+`shadow.wgsl`, `paint_rect.wgsl`). Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` (như b4, fix1–fix5); 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `afa19b2`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py && echo GATE_ALL_OK`: 37 dòng `test result: ok` (crate: 1.281 passed, 13 ignored), 0
+dòng `FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `GATE_ALL_OK`, `REMOTE_EXIT=0`. Cục bộ: `cargo fmt
+--check`, `python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK, `python -m
+unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) của CI: không chạy được ở đây, CI kiểm; hiệu năng của cổng cache mới
+ở khung chạm trần (primitive chữ sau lúc chạm trần mà chưa từ chối glyph nào nay được dàn: chưa đo, chỉ xảy ra ở khung
+cache đầy); hiệu năng (như fix1–fix5); vế bộ đếm của I-L1 theo baseline b0; job `wasm` không chạy (đổi chỉ trong `gpu/`,
+test và tài liệu); kiểm thử Windows của bộ kit chỉ phần self-test Python (16 OK).
