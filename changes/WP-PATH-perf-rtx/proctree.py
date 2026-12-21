@@ -379,11 +379,15 @@ class ProcessTree:
     tạo; luồng chờ gốc thoát dùng `backend.wait_exit` (POSIX: không thu hồi). Lỗi của luồng phụ được ghi (`_fail`) và
     `communicate` ném lại (mục 1 của Codex pathb9rtx-r8): không lỗi nào thành kết quả bình thường."""
 
-    def __init__(self, argv, backend, **kw):
+    def __init__(self, argv, backend, trees=None, **kw):
         self.backend = backend
         self.proc = self.pid = self._result = self._stopped = self._tool = None
         self._unclosed = False
         self._out, self._threads, self._handed, self._errors = {}, [], set(), []
+        # Đăng ký TRƯỚC khi có tiến trình con (mục 3 của Codex pathb9rtx-r9): không có khoảng nào giữa lúc cây được tạo và
+        # lúc người gọi nhận được nó mà Ctrl+C làm mất dấu cây.
+        if trees is not None:
+            trees.append(self)
         backend.prepare()
         # Khối bảo vệ DUY NHẤT (mục 1 của Codex pathb9rtx-r7): từ `Popen`, MỌI bước (tạo tiến trình, gán vào cây, tạo
         # luồng đọc ống và luồng chờ gốc) lỗi ⇒ `_undo_all` (dừng, xác minh, đóng) rồi ném lỗi KÈM kết quả hoàn tác.
@@ -569,7 +573,9 @@ class ProcessTree:
         return list(left)
 
 
-def start(argv, backend=None, **kw):
+def start(argv, backend=None, trees=None, **kw):
     """Tạo tiến trình con `argv` (đối số của `subprocess.Popen` trong `kw`) thành một `ProcessTree` của `backend`
-    (mặc định `default_backend()`). Không tạo được cây có bảo đảm ⇒ `TreeError`, tiến trình không chạy."""
-    return ProcessTree(argv, backend if backend is not None else default_backend(), **kw)
+    (mặc định `default_backend()`). Không tạo được cây có bảo đảm ⇒ `TreeError`, tiến trình không chạy.
+    `trees`: danh sách của người gọi, cây tự ghi mình vào đó trước khi tạo tiến trình con; `stop_and_verify` gọi được ở
+    mọi trạng thái (chưa có tiến trình, đã hoàn tác)."""
+    return ProcessTree(argv, backend if backend is not None else default_backend(), trees, **kw)

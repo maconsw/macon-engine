@@ -1039,7 +1039,7 @@ def kill_marked(pid, marker):
 def family(Rm, tmp, linger, escape=False):
     """`(cây, pid cháu, marker)` của cây ba cấp tạo qua `Rm.spawn`; dọn cả cây khi ra khỏi khối."""
     marker, pidfile = new_marker(tmp)
-    tree = Rm.spawn(family_argv(marker, pidfile, linger, escape), stdin=subprocess.DEVNULL)
+    tree = Rm.spawn(family_argv(marker, pidfile, linger, escape), [], stdin=subprocess.DEVNULL)
     g = root = None
     try:
         g, root = read_pids(pidfile)
@@ -1214,6 +1214,59 @@ def check_build_timeout(Rm, tmp):
     return None
 
 
+def check_interrupt_right_after_spawn(Rm, tmp):
+    """Mục 3 của Codex pathb9rtx-r9: Ctrl+C đến NGAY SAU khi cây được tạo (`proctree.start` hay `run.spawn` vừa trả về,
+    người gọi chưa nhận được cây), ở mọi chỗ driver tạo tiến trình con (lần chạy, build, kiểm adapter, `busy` và tiến
+    trình bận của thước đo) ⇒ KeyboardInterrupt được ném tiếp, cây đã dừng (kiểm độc lập) và gốc đã được thu hồi."""
+
+    def run_site(argv):
+        with contextlib.closing(Rm.Log(os.path.join(tmp, uuid.uuid4().hex + ".log"))) as log:
+            Rm.run_child(log, Rm.FakeSampler(0.0), argv, None, 60, 0, 0, "-", "busy")
+
+    def gauge_site(argv):
+        Rm.main(["gauge", "--fake", "--fake-counters", "--seconds", "0.1", "--out", os.path.join(tmp, uuid.uuid4().hex)])
+
+    marker, _ = new_marker(tmp)
+    sleeper = [sys.executable, "-c", "import time; time.sleep(120)", marker]
+    # (chỗ tạo, lời gọi, dấu trong dòng lệnh, chọn tiến trình bị ngắt)
+    sites = [
+        ("run_child", run_site, marker, lambda argv: True),
+        ("build", Rm.build, marker, lambda argv: True),
+        ("adapter_check", lambda argv: Rm.adapter_check(argv, None, 60, Rm.no_watch), marker, lambda argv: True),
+        ("gauge busy", gauge_site, "run.py", lambda argv: "busy" in argv),
+        ("gauge spin", gauge_site, "run.py", lambda argv: argv[-1] == "spin"),
+    ]
+    for name, call, mark, chosen in sites:
+        for owner, attr in ((Rm.T, "start"), (Rm, "spawn")):
+            made, real = [], getattr(owner, attr)
+
+            def interrupted(argv, *args, **kw):
+                tree = real(argv, *args, **kw)
+                if chosen(argv):
+                    made.append(tree)
+                    raise KeyboardInterrupt
+                return tree
+
+            label = f"{name}, ngay sau {attr}"
+            error = None
+            with mock.patch.object(owner, attr, interrupted), contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    call(sleeper)
+                except BaseException as e:  # noqa: BLE001 - lỗi của driver là kết quả cần kiểm
+                    error = e
+            alive = [t.pid for t in made if pid_alive(t.pid, mark)]
+            reaped = all(t.proc.returncode is not None for t in made)
+            for tree in made:
+                tree.stop_and_verify(10.0)
+            if len(made) != 1:
+                return f"{label}: ca kiểm hỏng, ngắt {len(made)} lần ({error!r})"
+            if alive or not reaped:
+                return f"{label}: cây còn sống {alive}, gốc đã thu hồi={reaped}, sau {error!r}"
+            if not isinstance(error, KeyboardInterrupt):
+                return f"{label}: cần ném tiếp KeyboardInterrupt, có {error!r}"
+    return None
+
+
 def check_breakaway_is_refused(Rm, tmp):
     """Windows: cháu xin ra khỏi job (`CREATE_BREAKAWAY_FROM_JOB`) bị từ chối (job không có BREAKAWAY_OK), hay nếu
     tạo được thì vẫn bị dừng cùng cây. POSIX: không áp dụng (giới hạn của killpg, xem `PosixTreeTest`)."""
@@ -1231,7 +1284,8 @@ LOGIC_CHECKS = [check_job_is_ready_before_the_child_runs, check_job_survivors_ar
                 check_count_respects_deadline, check_close_is_retried]
 REAL_CHECKS = [check_group_kill_needs_an_unreaped_root, check_three_level_tree_is_reaped, check_failed_stop_is_reported,
                check_partial_stop_is_reported, check_normal_exit_reaps_leftovers, check_timed_out_run,
-               check_build_timeout, check_breakaway_is_refused, check_real_start_faults, check_real_communicate_faults]
+               check_build_timeout, check_interrupt_right_after_spawn, check_breakaway_is_refused,
+               check_real_start_faults, check_real_communicate_faults]
 TREE_CHECKS = LOGIC_CHECKS + REAL_CHECKS
 
 
@@ -1393,6 +1447,9 @@ class PosixTreeTest(unittest.TestCase):
     def test_build_timeout(self):
         self.assertIsNone(check_build_timeout(R, self.tmp.name))
 
+    def test_interrupt_right_after_spawn(self):
+        self.assertIsNone(check_interrupt_right_after_spawn(R, self.tmp.name))
+
     def test_real_start_faults(self):
         self.assertIsNone(check_real_start_faults(R, self.tmp.name))
 
@@ -1473,7 +1530,8 @@ def _handler_ok(handler):
 
 def except_handlers(src, file):
     """`[(tệp, hàm, kiểu bắt, dòng, đúng quy tắc)]` của mọi `except` trong phạm vi quy tắc: cả `proctree.py`; ở tệp khác
-    chỉ `try` có lời gọi thao tác cây tiến trình (`PROCESS_CALLS`) trong thân."""
+    chỉ `try` có lời gọi thao tác cây tiến trình (`PROCESS_CALLS`) hay `yield` (thân của `run.child_scope`)
+    trong thân."""
     found = []
 
     def visit(node, scope):
@@ -1483,7 +1541,7 @@ def except_handlers(src, file):
                 continue
             if isinstance(child, ast.Try):
                 in_scope = file == "proctree.py" or any(
-                    isinstance(n, ast.Call) and _call_name(n) in PROCESS_CALLS
+                    isinstance(n, ast.Yield) or isinstance(n, ast.Call) and _call_name(n) in PROCESS_CALLS
                     for stmt in child.body for n in ast.walk(stmt))
                 if in_scope:
                     for h in child.handlers:
@@ -1621,6 +1679,31 @@ TREE_MUTANTS = [
     ("run.py", "đường thường không dừng cây", [("        if not timed_out:\n            reap_all([tree], context)\n",
                                                 "")]),
     ("run.py", "build không hạn", [("tree.communicate(timeout=BUILD_TIMEOUT)", "tree.communicate()")]),
+    # Mục 3 của Codex pathb9rtx-r9 (tạo và dùng cây trong cùng một phạm vi vòng đời):
+    ("run.py", "run_child: spawn ngoài phạm vi quản lý",
+     [("    context = f\"vòng {r} lần {i} {mode} {kind}\"\n    with child_scope(context) as trees:\n"
+       "        tree = spawn(argv, trees, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)\n",
+       "    context = f\"vòng {r} lần {i} {mode} {kind}\"\n"
+       "    tree = spawn(argv, [], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)\n"
+       "    with child_scope(context) as trees:\n        trees.append(tree)\n")]),
+    ("run.py", "adapter_check: spawn ngoài phạm vi quản lý",
+     [("    context = \"kiểm adapter\"\n    with child_scope(context) as trees:\n"
+       "        tree = spawn(argv, trees, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)\n",
+       "    context = \"kiểm adapter\"\n"
+       "    tree = spawn(argv, [], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)\n"
+       "    with child_scope(context) as trees:\n        trees.append(tree)\n")]),
+    ("run.py", "build: spawn ngoài phạm vi quản lý",
+     [("    with child_scope(\"build\") as trees:\n        tree = spawn(cmd, trees, stdout=subprocess.PIPE, cwd=REPO)\n",
+       "    tree = spawn(cmd, [], stdout=subprocess.PIPE, cwd=REPO)\n"
+       "    with child_scope(\"build\") as trees:\n        trees.append(tree)\n")]),
+    ("run.py", "tiến trình bận chỉ được ghi sau khi spawn trả về",
+     [("                spawn([sys.executable, me, \"spin\"], spinners)\n",
+       "                spinners.append(spawn([sys.executable, me, \"spin\"], []))\n")]),
+    ("run.py", "cây chỉ được ghi sau khi start trả về",
+     [("        return T.start(argv, trees=trees, **kw)\n",
+       "        tree = T.start(argv, **kw)\n        trees.append(tree)\n        return tree\n")]),
+    ("run.py", "child_scope không thu hồi", [("        reap_all(trees, context, e)\n", "")]),
+    ("proctree.py", "cây không tự ghi mình", [("            trees.append(self)\n", "            pass\n")]),
 ]
 
 

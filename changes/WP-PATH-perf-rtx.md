@@ -295,7 +295,13 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
     (2) Nhánh Windows (Job Object qua ctypes) CHƯA chạy trên Windows thật: trên home1 chỉ logic của nó được test với
     `JobApi` giả; kịch bản mục 7 bước 6 là lần chạy đầu, chưa chạy (cần chủ dự án cho phép dùng máy dev). (3) Lệnh phụ
     ngắn (`git`, `rustc -Vv`, `cargo -V`, `nvidia-smi`, `ps`, `powercfg`, `tasklist`, qua `subprocess.run` có hạn)
-    không đi qua `ProcessTree`: quá hạn thì chỉ chính tiến trình đó bị dừng.
+    không đi qua `ProcessTree`: quá hạn thì chỉ chính tiến trình đó bị dừng. (4) Ctrl+C đến khi chính
+    `subprocess.Popen` của Python đang tạo tiến trình (hệ điều hành đã tạo, `Popen` chưa trả về): driver chưa có handle
+    của tiến trình nên không dừng được nó (Windows: nó còn treo, chưa chạy lệnh nào).
+  - **Cây được ghi trước khi có tiến trình con** (mục 3 của Codex pathb9rtx-r9). Mỗi chỗ tạo tiến trình con mở một phạm vi
+    `run.child_scope` (lần chạy, build, kiểm adapter) hay khối `try` của vòng thước đo, rồi gọi `spawn(argv, trees)` BÊN
+    TRONG: `ProcessTree` tự ghi mình vào `trees` trước khi tạo tiến trình. Ctrl+C ngay sau khi `proctree.start` hay
+    `spawn` trả về, khi người gọi chưa nhận được cây, vẫn dừng và thu hồi cây rồi mới ném tiếp.
   - **An toàn lỗi của khởi tạo và đường dọn** (mục 1-3 của Codex pathb9rtx-r7). Mọi bước từ `Popen` (tạo, gán vào cây,
     chạy tiếp, tạo từng luồng đọc ống và luồng chờ gốc) nằm trong MỘT khối bảo vệ của `ProcessTree`; lỗi ở bất kỳ bước
     nào ⇒ hoàn tác (`_undo_all`): dừng cây và gốc qua handle, thu hồi gốc, xác minh cây trống bằng cùng thước của
@@ -634,7 +640,7 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    `rtx-tree-<số>` riêng của lần kiểm trong dòng lệnh), gốc còn chạy hay đã thoát. Thêm: dừng cây giả thất bại ⇒
   #    phải báo `còn 2 tiến trình`; chỉ dừng gốc ⇒ phải báo `còn 1 tiến trình`; lần chạy thoát bình thường để lại cháu
   #    ⇒ cháu bị dừng; lần chạy và build quá hạn; cháu xin `CREATE_BREAKAWAY_FROM_JOB` bị từ chối hay vẫn bị dừng; logic
-  #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: 14 dòng `TREE_CHECK <tên> ok`, dòng
+  #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: 18 dòng `TREE_CHECK <tên> ok`, dòng
   #    `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi lệnh PowerShell không in dòng nào (không còn tiến trình nào
   #    của bước này). Một dòng `ngoại lệ TreeError ...`
   #    (gán vào job hay chạy tiếp lỗi) nghĩa là driver sẽ từ chối chạy (mã 6) trên máy này: gửi lại nguyên văn.
@@ -708,14 +714,16 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   không còn tiến trình (kiểm bằng `ps` của test); `waitid` lỗi ⇒ vẫn dừng và xác minh được. Mọi tên điểm ở cột 2 của
   bảng trạng thái phải đã được chèn lỗi. Ở phần Job Object, thế giới giả nằm DƯỚI lớp ctypes: `JobApi` thật chạy trên
   `kernel32` giả (`WorldKernel32`: hàm lỗi chỉ trả giá trị lỗi như Win32), nên bỏ kiểm giá trị trả về là đỏ (mục 1 của
-  Codex pathb9rtx-r9). 28 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
+  Codex pathb9rtx-r9). 35 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
   vẫn chạy tiếp, bỏ kiểm `ActiveProcesses`, kiểm chỉ cha, killpg thành kill(pid), bỏ `start_new_session`, chờ gốc bằng
   `wait()`, killpg khi gốc đã thu hồi, bỏ kết quả xác minh, đường thường không dừng cây, build không hạn; và của r7: bỏ
   khối bảo vệ quanh `t.start()`, hoàn tác nuốt lỗi vẫn báo đã dừng, đặt `job = None` trước khi đóng, bỏ gom lỗi dọn,
   lỗi đóng handle chỉ báo khi còn sót, không chờ được gốc bị nuốt, hoàn tác không dừng gốc qua handle; của r8: nuốt lỗi
   đọc ống, nuốt lỗi chờ gốc, `communicate` không ném lỗi luồng phụ, phép đếm hay `ps` không nhận hạn còn lại, gọi lại
-  không đóng lại handle; của r9: bỏ kiểm giá trị trả về của `CloseHandle`, đóng handle luồng hay snapshot không kiểm)
-  phải bị bắt.
+  không đóng lại handle; của r9: bỏ kiểm giá trị trả về của `CloseHandle`, đóng handle luồng hay snapshot không kiểm,
+  tạo cây ngoài phạm vi quản lý ở từng chỗ tạo (4), cây chỉ được ghi sau khi `start` trả về hay không tự ghi mình,
+  `child_scope` không thu hồi) phải bị bắt. Ctrl+C ngay sau `proctree.start` và ngay sau `run.spawn` (chèn ở cả năm chỗ
+  tạo tiến trình con, tiến trình thật) ⇒ cây đã dừng, KeyboardInterrupt được ném tiếp.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,

@@ -49,6 +49,7 @@ driver ở hai không gian và chuỗi tổ tiên; để PM kiểm tay trên Win
 """
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -245,12 +246,14 @@ def snapshot(log, sampler, r, kind, children):
                                            ("ncpu", sampler.ncpu)]))
 
 
-def spawn(argv, **kw):
+def spawn(argv, trees, **kw):
     """MỌI tiến trình con của driver được tạo ở đây, thành một cây do hệ điều hành giữ (`proctree.start`: Windows Job
     Object, POSIX nhóm tiến trình riêng; mục 1, 2 của Codex pathb9rtx-r6). Không tạo được cây có bảo đảm (vd. không gán
-    được vào Job Object) ⇒ `Stop(6)`; tiến trình con không chạy ngoài cây."""
+    được vào Job Object) ⇒ `Stop(6)`; tiến trình con không chạy ngoài cây. Cây tự ghi mình vào `trees` (danh sách của
+    `child_scope`, hay của người gọi có `except` thu hồi) TRƯỚC khi có tiến trình con: Ctrl+C ngay sau khi tạo, trước khi
+    người gọi nhận được cây, vẫn tới đường thu hồi (mục 3 của Codex pathb9rtx-r9)."""
     try:
-        return T.start(argv, **kw)
+        return T.start(argv, trees=trees, **kw)
     except T.TreeError as e:
         raise Stop(6, f"không tạo được tiến trình con trong cây có bảo đảm thu hồi: {e}: dừng lượt") from e
 
@@ -279,6 +282,22 @@ def reap_all(trees, context, error=None):
     left = stop_all(trees)
     if left:
         give_up(left, context, error)
+
+
+@contextlib.contextmanager
+def child_scope(context):
+    """Phạm vi vòng đời của các cây tiến trình con tạo bằng `spawn(argv, trees, ...)` trong khối `with ... as trees`:
+    huỷ (Ctrl+C), khoá mất hay lỗi bất kỳ ⇒ dừng và thu hồi mọi cây đã ghi (`reap_all`; không xong ⇒ `Stop(6)` nêu lỗi
+    gốc) rồi ném tiếp lỗi gốc. `Stop` đi thẳng: chỗ ném nó (`reap`, `reap_all`, `spawn`) đã thu hồi hay đã báo cây còn
+    sót. Đường thường: người gọi tự `reap_all` trước khi ra khỏi khối."""
+    trees = []
+    try:
+        yield trees
+    except Stop:
+        raise
+    except BaseException as e:
+        reap_all(trees, context, e)
+        raise
 
 
 def reap(tree, context):
@@ -321,10 +340,10 @@ def run_child(log, sampler, argv, env, timeout, r, i, mode, kind, watch=no_watch
     log.line(f"=== round {r} run {i} mode {mode} kind {kind} argv={K.enc(shlex.join(argv))}")
     token = sampler.start_child()
     t0 = time.perf_counter_ns()
-    tree = spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
     timed_out = False
     context = f"vòng {r} lần {i} {mode} {kind}"
-    try:
+    with child_scope(context) as trees:
+        tree = spawn(argv, trees, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
         try:
             out, err = wait_watched(tree, timeout, watch)
         except subprocess.TimeoutExpired:
@@ -333,11 +352,6 @@ def run_child(log, sampler, argv, env, timeout, r, i, mode, kind, watch=no_watch
         wall = time.perf_counter_ns() - t0
         if not timed_out:
             reap_all([tree], context)
-    except Stop:
-        raise
-    except BaseException as e:
-        reap_all([tree], context, e)
-        raise
     cpu = sampler.child_cpu(tree.proc, token)
     code = -1 if timed_out else tree.proc.returncode
     log.raw(out)
@@ -525,19 +539,14 @@ def build(cmd=BUILD_CMD):
     còn sót ⇒ `Stop(6)`) rồi `Stop(11)`; xong ⇒ vẫn dừng và xác minh cây; huỷ hay lỗi khi đọc ống ⇒ thu hồi cây
     (`reap_all`) rồi ném tiếp lỗi gốc. stderr của cargo đi thẳng ra màn hình."""
     say("build: " + shlex.join(cmd))
-    tree = spawn(cmd, stdout=subprocess.PIPE, cwd=REPO)
-    try:
+    with child_scope("build") as trees:
+        tree = spawn(cmd, trees, stdout=subprocess.PIPE, cwd=REPO)
         try:
             out, _ = tree.communicate(timeout=BUILD_TIMEOUT)
         except subprocess.TimeoutExpired:
             reap(tree, "build")
             raise Stop(11, f"build quá hạn ({BUILD_TIMEOUT:g} s): đã dừng và thu hồi cây tiến trình của cargo") from None
         reap_all([tree], "build")
-    except Stop:
-        raise
-    except BaseException as e:
-        reap_all([tree], "build", e)
-        raise
     exe = None
     for line in out.decode("utf-8", errors="replace").splitlines():
         try:
@@ -717,20 +726,15 @@ def adapter_check(argv, env, timeout, watch):
     """`frame_report path-gpu --adapter-only`: `(mã thoát, stdout)`. Chờ có giám sát khoá (`wait_watched`) như mọi
     tiến trình dùng GPU; quá hạn ⇒ thu hồi (`reap`) rồi `Stop(2)` (chưa mở log); xong ⇒ dừng và xác minh cây; khoá mất
     trong lúc chạy hay huỷ ⇒ dừng và thu hồi cây tiến trình (`reap_all`) rồi ném tiếp lỗi gốc."""
-    tree = spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
     context = "kiểm adapter"
-    try:
+    with child_scope(context) as trees:
+        tree = spawn(argv, trees, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
         try:
             out, _ = wait_watched(tree, timeout, watch)
         except subprocess.TimeoutExpired:
             reap(tree, context)
             raise Stop(2, f"kiểm adapter quá hạn ({timeout:g} s)") from None
         reap_all([tree], context)
-    except Stop:
-        raise
-    except BaseException as e:
-        reap_all([tree], context, e)
-        raise
     return tree.proc.returncode, out
 
 
@@ -851,7 +855,7 @@ def cmd_gauge(args):
         try:
             # Tạo từng tiến trình bận TRONG khối bảo vệ: tạo cái sau lỗi thì cái đã tạo vẫn bị dừng ở `except`.
             for _ in range(k):
-                spinners.append(spawn([sys.executable, me, "spin"]))
+                spawn([sys.executable, me, "spin"], spinners)
             sampler.set_external(k)
             time.sleep(0.5)
             log.line(f"== round {r} spinners {k}")
