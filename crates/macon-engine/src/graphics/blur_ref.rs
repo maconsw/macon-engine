@@ -963,7 +963,8 @@ pub(crate) struct CodeImage {
 
 /// Ghép ảnh của lớp lên nền `bg` (mã đã lưu) bằng blit `(1, 1, 1, o)`: `out = o·C + (1 − o·a_C)·B`, rồi ghi mã.
 /// [`Store::Exact`] làm tròn đúng một lần (`lo == hi`); [`Store::Quantize`] cho hai mã kề quanh điểm hoà. Đầu vào qua
-/// [`check`] (hai cận cùng cỡ, hữu hạn; `ε_q`, opacity trong miền) ⇒ [`RefError::InvalidInput`].
+/// [`check`] (hai cận cùng cỡ, giá trị trong miền của [`domain`], `lo ≤ hi`; bộ nhớ; `ε_q`, opacity trong miền) ⇒
+/// [`RefError::InvalidInput`].
 pub(crate) fn composite(
     bg: Code,
     layer: &Bounds,
