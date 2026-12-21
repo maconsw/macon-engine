@@ -105,7 +105,12 @@ def linear_scan(targets, fit):
 def check_assignment(targets, assign, slots, fit):
     """Oracle độc lập với linear_scan: (1) mô tả của ô hợp với target: 'exact' thì ô có ĐÚNG khoá đầy đủ của target,
     'larger' thì cùng số mẫu, rộng và cao ≥; (2) hai target cùng ô có khoảng sống rời nhau; (3) 'exact' thì số ô mỗi
-    khoá bằng độ chồng lớn nhất của khoá đó (tô màu đồ thị khoảng: tham lam theo điểm đầu là tối ưu)."""
+    khoá bằng độ chồng lớn nhất của khoá đó (tô màu đồ thị khoảng: tham lam theo điểm đầu là tối ưu). Trước hết: mỗi
+    target có đúng một ô (`len(assign) == len(targets)`) và chỉ số ô nằm trong `slots` (gán thiếu hay chỉ số ngoài phạm
+    vi không được lọt qua vòng duyệt `enumerate(assign)`)."""
+    assert len(assign) == len(targets), ("gán thiếu/thừa", len(assign), len(targets))
+    for k, s in enumerate(assign):
+        assert isinstance(s, int) and 0 <= s < len(slots), ("chỉ số ô ngoài phạm vi", k, s, len(slots))
     for k, s in enumerate(assign):
         d, o = targets[k][0], slots[s]
         if fit == 'exact':
@@ -133,18 +138,28 @@ def check_assignment(targets, assign, slots, fit):
             assert used == best, (d, used, best)
 
 
-def oracle_catches_wrong_key():
-    """Ca gán sai có chủ đích: hai target khác khoá, khoảng sống rời, cùng một ô. Bản oracle trước (chỉ khoảng sống và
-    số ô mỗi khoá) cho qua; bản này phải bắt ở cả 'exact' (khác khoá) và 'larger' (ô nhỏ hơn target)."""
-    targets = [((10, 10, 1), 0, 0), ((20, 20, 1), 1, 1)]
+def oracle_catches(targets, assign, slots):
+    """Chế độ nào của oracle bắt được phép gán sai `assign` (phải là cả hai)."""
     caught = []
     for fit in ('exact', 'larger'):
         try:
-            check_assignment(targets, [0, 0], [(10, 10, 1)], fit)
+            check_assignment(targets, assign, slots, fit)
         except AssertionError:
             caught.append(fit)
     assert caught == ['exact', 'larger'], caught
     return caught
+
+
+def oracle_negative_cases():
+    """Ca gán sai có chủ đích, mỗi ca phải bị cả 'exact' lẫn 'larger' bắt. (1) Hai target khác khoá, khoảng sống rời,
+    cùng một ô (bản oracle r1 cho qua). (2) Gán thiếu: ba target cùng khoá, khoảng sống rời, danh sách gán thiếu target
+    cuối (bản oracle r2 cho qua ở 'larger': vòng duyệt `enumerate(assign)` không thấy target thiếu). (3) Chỉ số ô ngoài
+    `slots`."""
+    wrong_key = oracle_catches([((10, 10, 1), 0, 0), ((20, 20, 1), 1, 1)], [0, 0], [(10, 10, 1)])
+    same = [((10, 10, 1), 0, 0), ((10, 10, 1), 1, 1), ((10, 10, 1), 2, 2)]
+    short = oracle_catches(same, [0, 0], [(10, 10, 1)])
+    out_of_range = oracle_catches(same, [0, 0, 1], [(10, 10, 1)])
+    return wrong_key, short, out_of_range
 
 
 def chain_peak(root):
@@ -207,7 +222,10 @@ frame2('S20 single', s20(), False)
 frame2('S20 split', s20(), True)
 frame2('S10x2 single', s10x2(), False)
 frame2('S10x2 split', s10x2(), True)
-print('oracle bắt gán sai khoá:', ', '.join(oracle_catches_wrong_key()))
+wrong_key, short, out_of_range = oracle_negative_cases()
+print('oracle bắt gán sai khoá:', ', '.join(wrong_key))
+print('oracle bắt gán thiếu:', ', '.join(short))
+print('oracle bắt chỉ số ô ngoài phạm vi:', ', '.join(out_of_range))
 
 SIZES = [(600, 450), (600, 450), (256, 256), (300, 200), (128, 64)]
 

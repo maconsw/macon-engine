@@ -704,9 +704,10 @@ Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/pool_model.py` (seed `20
 A.3). Nội dung: cây nút có target; thứ tự `single` (hôm nay) và `split` (3.2.3, không tách cha 4 mẫu); `now` = Σ ô hôm nay
 (mọi ô pin tới cuối khung, attachment một mỗi cỡ); `span` = đỉnh khoảng sống (như `Lifetimes`); `exact` = quét tuyến tính
 khoá đầy đủ; `larger` = "ô to hơn" (Q-P10, hoãn); `chain` = Σ trên đường gốc→lá nặng nhất (tiêu chí cũ của C-L1).
-`check_assignment` là oracle độc lập: ô có đúng khoá (`exact`) hoặc chứa được target (`larger`), khoảng sống rời trên mỗi
-ô, `exact` thì số ô mỗi khoá = độ chồng lớn nhất; "oracle bắt gán sai khoá" là ca gán sai có chủ đích mà oracle bản trước
-cho qua. "khung 2, pha 1": byte pool giữ ở đầu và cuối pha 1 của khung thứ hai cùng cảnh (P-C12). Mọi ca `assert
+`check_assignment` là oracle độc lập: mỗi target đúng một ô (số phần tử gán = số target, chỉ số ô trong phạm vi), ô có
+đúng khoá (`exact`) hoặc chứa được target (`larger`), khoảng sống rời trên mỗi ô, `exact` thì số ô mỗi khoá = độ chồng lớn
+nhất; ba dòng "oracle bắt …" là ca gán sai có chủ đích (sai khoá: oracle r1 cho qua; gán thiếu: oracle r2 cho qua ở
+`larger`, Codex r3; chỉ số ô ngoài phạm vi), mỗi ca phải bị cả hai chế độ bắt. "khung 2, pha 1": byte pool giữ ở đầu và cuối pha 1 của khung thứ hai cùng cảnh (P-C12). Mọi ca `assert
 span ≤ exact ≤ now`. Kết quả (nguyên văn):
 
 ```
@@ -722,6 +723,8 @@ S20 split khung 2, pha 1: một-một đầu 21600000 cuối 21600000; A1 đầu
 S10x2 single khung 2, pha 1: một-một đầu 6000000 cuối 6000000; A1 đầu 4920000 cuối 6000000
 S10x2 split khung 2, pha 1: một-một đầu 6000000 cuối 6000000; A1 đầu 600000 cuối 6000000
 oracle bắt gán sai khoá: exact, larger
+oracle bắt gán thiếu: exact, larger
+oracle bắt chỉ số ô ngoài phạm vi: exact, larger
 ca 16687
 single_exact p50 0.845 p90 1.000 max 1.000 min 0.372 mean 0.834
 single_larger p50 0.787 p90 1.000 max 1.000 min 0.336 mean 0.784

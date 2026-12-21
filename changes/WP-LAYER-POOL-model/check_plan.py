@@ -99,7 +99,7 @@ POOL_PATTERNS = [
     ('scene', r'(.+) (single|split): passes (\d+), now (\d+), span (\d+), exact (\d+), larger (\d+), chain (\d+)'),
     ('frame2', r'(.+) (single|split) khung 2, pha 1: một-một đầu (\d+) cuối (\d+); A1 đầu (\d+) cuối (\d+)'),
     ('att', r'attachment gốc 4 mẫu 1920x1080: (\d+)'),
-    ('oracle', r'oracle bắt gán sai khoá: ([\w, ]+)'),
+    ('oracle', r'oracle bắt (gán sai khoá|gán thiếu|chỉ số ô ngoài phạm vi): ([\w, ]+)'),
     ('cases', r'ca (\d+)'),
     ('dist', r'(\w+) p50 ([\d.]+) p90 ([\d.]+) max ([\d.]+) min ([\d.]+) mean ([\d.]+)'),
     ('gain', r'tỉ lệ ca giảm byte: single ([\d.]+) split ([\d.]+)'),
@@ -133,6 +133,7 @@ def parse_pool(lines):
                                                map(int, m.groups()[2:])))
     for m in got.get('frame2', []):
         v[('frame2', m.group(1), m.group(2))] = tuple(map(int, m.groups()[2:]))
+    v['oracle'] = {m.group(1): m.group(2) for m in got.get('oracle', [])}
     v['att'] = int(got['att'][0].group(1))
     v['cases'] = int(got['cases'][0].group(1))
     for m in got.get('dist', []):
@@ -465,6 +466,9 @@ def main(argv):
     s20, s20s = p[('S20', 'single')], p[('S20', 'split')]
     m4, m4s = p[('S20 gốc 4 mẫu', 'single')], p[('S20 gốc 4 mẫu', 'split')]
     s10, s10s = p[('S10x2', 'single')], p[('S10x2', 'split')]
+    want_oracle = {k: 'exact, larger' for k in ('gán sai khoá', 'gán thiếu', 'chỉ số ô ngoài phạm vi')}
+    if p['oracle'] != want_oracle:
+        pre.append('oracle pool_model: ca âm %r khác %r' % (p['oracle'], want_oracle))
     f_s10 = p[('frame2', 'S10x2', 'single')]
     f_s20s = p[('frame2', 'S20', 'split')]
     pr, se, sx, sl, ss = p['pass_ratio'], p['single_exact'], p['split_exact'], p['split_larger'], p['split_span']
