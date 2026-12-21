@@ -189,21 +189,22 @@ impl BackdropFilter {
 | **gl3** | GPU bộ lọc nội dung: `fs_color_matrix`, `fs_noise` (pass riêng), gộp cuối danh sách trong `fs_compose` (lớp không backdrop) và trong `fs_backdrop` (áp lên `C'`) | X16 (d) `color_matrix_tail_no_extra_pass`, X16 (e) đột biến trong kit, `color_matrix_gpu_in_interval`, X12 (c) `backdrop_grayscale_content_keeps_backdrop`, `backdrop_solid_fallback_keeps_content_tail` (lớp có `Backdrop`, nội dung đục một nửa hình, đuôi `ColorMatrix::grayscale(1)`; ép backdrop lùi hai cách: `FORCE_BACKDROP_SOLID` và `DENY_SCENE_R` (F1) của WP-BACKDROP 3.8: pixel nội dung trong khoảng 8 bit của tham chiếu CPU áp đuôi, kênh R = G = B, khác ảnh cùng cảnh không đuôi; pixel hình ngoài nội dung bằng `F`; `effects_skipped == 1` (chỉ `Backdrop`); X12 (c) phía lùi), X8 cho `Noise` (`noise_deterministic`, `noise_follows_layer`), `noise_hash_cpu_equals_gpu` (I-G3), `color_matrix_before_blur_separate_pass`, `compose_tail_encode_order` (CPU: `[Noise(seed = 1), ColorMatrix(brightness(0,5)), Noise(seed = 2)]` ⇒ `kinds = [2, 1, 2, 0]`, `seeds = [1, 0, 2, 0]`, `params[0].x = amount`, `params[5..10]` = ma trận, `count = 3`; byte kỳ vọng viết sẵn), `compose_mixed_tail_order_gpu` (đầu vào và kỳ vọng cố định ở A.6 "Ca cố định của đuôi trộn loại") | `gl2`, `bk7` | M |
 | **gl4** | Số hạng glass trong `fs_backdrop`: hạt `noise`, viền `highlight` | `glass_zero_terms_equal_backdrop` (I-G1), `noise_static_when_background_scrolls`, `highlight_confined_to_rim`, `highlight_symmetric_shape`, `glass_gpu_in_interval` (G-K2 mở rộng), `glass_fallback_equals_backdrop_fallback` (I-G7), N-G3/N-G4 bộ đếm | `gl3`, `bk9` | M |
 | **gl5** | Ngân sách, damage, ngẫu nhiên, đột biến cho phần mới: H-B với bước `ColorMatrix`/`Noise` pass riêng; ngẫu nhiên GPU thêm 500 cảnh glass; kit PG-1..PG-18 | `ladder_color_matrix_step_skipped`, `glass_random_gpu_scenes`, kit (kết quả trong PR) | `gl4`, `bk13` | M |
-| **gl6** | **Công khai một đợt** (Q-K1, Q-G3): `Effect::Backdrop`, `BackdropFilter` (đủ trường, `glass`), `ColorMatrix`, `Noise`, `MAX_BACKDROPS`, `FrameStats::backdrops`; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP; doctest không GPU (dựng giá trị) và ` ```no_run ` cho ví dụ vẽ | `check_user_docs.py`, doctest; X2 ca công khai | (a): `gl5`, WP-SCENE (cửa sổ có `R`), quyết định Q-G1 (dạng công thức), Q-G2, Q-G3, Q-G4 ("giữ đề xuất ADR tới M-V3"); (b): `gl7` | M |
-| **gl7** | M-V3: ví dụ `examples/glass_dashboard.rs` (cửa sổ; CI chỉ biên dịch), cảnh đo S-GL-DASH, mục MC-GLASS (C-G8), số N-G1/N-G2; chủ dự án xem (vòng chỉnh +0,5–1 ngày mỗi vòng, kế hoạch FX) | bộ đo (theo `bk14`), ảnh/video đính kèm PR | (a): `gl6`; (b): `gl5`, WP-SCENE | M |
+| **gl7** | **M-V3, cổng trước công khai** (Q-K15 của WP-BACKDROP, chủ dự án 2026-12-21: "xem ảnh tại bk8/M-V3 trước khi công khai"): demo Glass Dashboard là test `#[ignore]` mở cửa sổ **trong** crate (API còn `pub(crate)`, `examples/` là crate ngoài nên chưa dùng được; ghi rõ trong PR), cảnh đo S-GL-DASH, mục MC-GLASS (C-G8), số N-G1/N-G2; ảnh biên MSAA của ca Q-K15 (gốc 4 mẫu, WP-BACKDROP 3.4 và A.6) cùng kết quả oracle I-K17 ("resolve rồi vẽ 1 mẫu"; ngoài `Ŝ` bằng ảnh không lớp từng byte); chủ dự án xem (vòng chỉnh +0,5–1 ngày mỗi vòng, kế hoạch FX). **Đạt** = chủ dự án duyệt ảnh glass và ảnh biên MSAA; **không đạt** biên MSAA ⇒ dừng, không sang `gl6`, thử phương án (c) của Q-K15 ở việc riêng (WP-BACKDROP 3.4 (4)) | bộ đo (theo `bk14`), ảnh/video và ảnh biên MSAA đính kèm PR, oracle I-K17 | `gl5`, WP-SCENE (cửa sổ có `R`) | M |
+| **gl6** | **Công khai một đợt** (Q-K1, Q-G3), **chỉ sau khi `gl7` đạt**: `Effect::Backdrop`, `BackdropFilter` (đủ trường, `glass`), `ColorMatrix`, `Noise`, `MAX_BACKDROPS`, `FrameStats::backdrops`; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP; doctest không GPU (dựng giá trị) và ` ```no_run ` cho ví dụ vẽ; demo của `gl7` chuyển thành `examples/glass_dashboard.rs` dùng API công khai (CI chỉ biên dịch) | `check_user_docs.py`, doctest; X2 ca công khai | `gl7` đạt (chủ dự án duyệt M-V3, gồm biên MSAA của Q-K15), quyết định Q-G1 (dạng công thức), Q-G2, Q-G3, Q-G4 | M |
 
-Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương án của Q-G3; chỉ thứ tự `gl6`/`gl7` đổi.
+Thứ tự thực hiện là **`gl0` ⇒ … ⇒ `gl5` ⇒ `gl7` ⇒ `gl6`** (hàng `gl7` đứng trước `gl6` trong bảng vì vậy). Số hiệu giữ
+nguyên vì quyết định Q-K1 của chủ dự án nêu "Công khai một đợt ở gl6"; `gl7` là mốc M-V3, không công khai gì.
 
-**Đồ thị phụ thuộc theo Q-G3** (một khuyến nghị duy nhất: (a); R-G1 dùng cùng khuyến nghị):
+Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M).
 
-- **(a), khuyến nghị: công khai trước M-V3.** `gl5` + WP-SCENE ⇒ `gl6` (công khai, preset ghi "có thể đổi giữa 0.x")
-  ⇒ `gl7` (M-V3: `examples/glass_dashboard.rs` dùng API công khai) ⇒ `rf0`. Lý do: crate `0.1.0-alpha.1`,
-  `publish = false` (`Cargo.toml`), nên đổi preset hay hằng viền sau vòng duyệt không phá người dùng phát hành nào; ví dụ
-  M-V3 là ví dụ thật trong `examples/` (CI biên dịch), không phải đường nội bộ.
-- **(b): công khai sau M-V3.** `gl5` + WP-SCENE ⇒ `gl7` (M-V3: demo là test `#[ignore]` mở cửa sổ **trong** crate, vì
-  `examples/` là crate ngoài không dùng được API `pub(crate)`; ghi rõ trong PR) ⇒ `gl6` (công khai sau khi chủ dự án
-  duyệt M-V3; `examples/glass_dashboard.rs` chuyển sang `gl6`) ⇒ `rf0`. Hệ quả: WP-REFRACT (`rf0` cần `gl6`) chờ thêm
-  vòng duyệt M-V3; demo không chạy được bằng `cargo run --example` tới `gl6`.
+**Đồ thị phụ thuộc (một thứ tự duy nhất):** `gl5` + WP-SCENE ⇒ `gl7` (M-V3, cổng) ⇒ `gl6` (công khai) ⇒ `rf0`.
+
+- Lý do: Q-K15 (chủ dự án 2026-12-21) bắt buộc xem ảnh biên MSAA ở M-V3 **trước** khi công khai, và nếu viền không đạt thì
+  dừng. Bản trước khuyến nghị công khai trước M-V3 (`gl6` ⇒ `gl7`), trái điều kiện đó (vòng phụ thuộc: `gl6` cần M-V3 đạt,
+  M-V3 lại cần `gl6`); bỏ phương án đó.
+- Hệ quả: WP-REFRACT (`rf0` cần `gl6`) chờ thêm vòng duyệt M-V3; demo M-V3 không chạy bằng `cargo run --example` tới
+  `gl6` (là test `#[ignore]` trong crate). Chỉnh preset/hằng viền **sau** `gl6` vẫn không phá người dùng phát hành nào
+  (crate `0.1.0-alpha.1`, `publish = false`; preset ghi "có thể đổi giữa 0.x").
 
 ## A.6 Kiểm chứng
 
@@ -250,7 +251,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
 
 | # | Rủi ro | Giảm |
 |---|---|---|
-| R-G1 | Thẩm mỹ cần nhiều vòng (M-V3): công thức viền, preset đổi sau công khai | Preset ghi "có thể đổi giữa 0.x" (ADR R-4); tham số tường minh là hợp đồng; crate alpha, `publish = false`, nên công khai trước M-V3 (Q-G3 (a)) và chỉnh preset/hằng viền sau vòng duyệt không phá người dùng phát hành |
+| R-G1 | Thẩm mỹ cần nhiều vòng (M-V3): công thức viền, preset đổi sau công khai | Preset ghi "có thể đổi giữa 0.x" (ADR R-4); tham số tường minh là hợp đồng; crate alpha, `publish = false`, M-V3 (`gl7`) đứng **trước** công khai (`gl6`, Q-K15), nên vòng chỉnh đầu xong khi API còn `pub(crate)`; chỉnh preset/hằng viền sau `gl6` không phá người dùng phát hành (crate alpha, `publish = false`) |
 | R-G2 | Hạt 0,03 trên 8 bit: biên độ ±3,8 mã, dải màu do bão hoà 1,8 khuếch đại | ĐO-K4 của WP-BACKDROP; Q10 (`Rgba16Float`) chỉ khi có hai bằng chứng |
 | R-G3 | Hai bảng cạnh nhau cùng mẫu hạt (seed hằng) thấy lặp | M-V3 xem; Q-G2 |
 | R-G4 | `Effect` lớn hơn (80 B với `ColorMatrix`): `LayerPrimitive` và display list tốn RAM | `gl0` đo; mảng cố định `MAX_EFFECTS_PER_LAYER + 2` hay `Vec` chọn theo số (WP-BLUR 3.1) |
@@ -262,7 +263,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
 |---|---|---|---|---|---|
 | Q-G1 | Chủ dự án | Công thức viền sáng (C-G1) | (a) vô hướng, `RIM_WIDTH_DP = 1`, trắng phủ trên `N`; hằng chốt M-V3 | (b) có hướng: thêm hai hằng thẩm mỹ, test đối xứng không áp | |
 | Q-G2 | Chủ dự án | Seed và hàm băm của hạt backdrop (C-G2, C-G3) | seed hằng 0, `lowbias32`, đều `[−0,5, 0,5)` | seed theo vị trí: hạt "bơi" khi bảng di chuyển (trái Q16) | |
-| Q-G3 | Chủ dự án | Thời điểm công khai Backdrop/Glass | (a) `gl6` sau `gl5` và WP-SCENE, trước M-V3 (`gl6` ⇒ `gl7` ⇒ `rf0`); preset ghi "có thể đổi" | (b) sau M-V3 (`gl7` ⇒ `gl6` ⇒ `rf0`): API và WP-REFRACT chậm hơn một vòng duyệt, demo M-V3 là test `#[ignore]` trong crate (A.5) | |
+| Q-G3 | Chủ dự án | Thời điểm công khai Backdrop/Glass | Sau M-V3: `gl5` + WP-SCENE ⇒ `gl7` (M-V3, cổng) ⇒ `gl6` (công khai) ⇒ `rf0` (A.5); đây là thứ tự duy nhất khớp Q-K15 (xem ảnh biên MSAA ở M-V3 trước khi công khai); demo M-V3 là test `#[ignore]` trong crate; API và WP-REFRACT chậm hơn một vòng duyệt | Công khai trước M-V3 (`gl6` ⇒ `gl7`): trái Q-K15, tạo vòng phụ thuộc; chỉ mở lại nếu chủ dự án đổi Q-K15 | |
 | Q-G4 | Chủ dự án | Giá trị preset `glass` | Giữ đề xuất ADR tới M-V3, chốt ở M-V3 (MC-GLASS) | — | |
 | Q-G5 | Chủ dự án | Lùi của glass không hạt, không viền (ADR) | Giữ ADR | Thêm viền trên lùi: đổi QĐ-8, thêm đường | |
 | Q-G6 | PM | `gpu/backdrop.wgsl` đổi tên `gpu/compose.wgsl` chứa cả `fs_compose` (C-G5) | Đồng ý ở `gl3` | Hai module trùng hàm | |
