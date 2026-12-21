@@ -1919,6 +1919,12 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   bằng Strix (`body`, `refs`, `outline`); ghi chú fix10 ở 8.5 sai (số cũ của `TextureStore::reclaim` vốn đúng), đã thay.
   Ghi vào 8.2 quyết định chủ dự án 2026-12-21 (PR #193, bình luận 7916548559): ngưỡng mở WP ưu tiên primitive, duyệt hướng
   fix8 và điều kiện chặn f4, ADR 0015 (cần PR ADR riêng sửa QĐ-3 trước f4); chỉ sao chép, không thêm phạm vi.
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `68b9f82`, một lượt nối bằng `&&`; gate nhẹ vì diff chỉ chạm
+  `changes/**`): `cargo fmt --check`; `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒ `MODEL_CHECK=OK` (số
+  ghim 200/200, bảng 7.4 235/235, bảng 4.1 51/51 bị bắt; A.9 43/43 ca, 44/44, vòng đời 4/4); `python3 -m unittest
+  discover -s tools -p "test_*.py"` ⇒ 307 test OK; `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3
+  tools/check_user_docs.py` ⇒ OK; `python3 tools/check_boundaries.py` ⇒ OK ⇒ `REMOTE_EXIT=0`. Không chạy clippy,
+  `cargo doc`, `cargo test` (không có mã sản phẩm).
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
