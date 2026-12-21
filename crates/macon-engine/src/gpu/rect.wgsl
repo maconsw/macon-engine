@@ -7,9 +7,9 @@ struct Instance {
     @location(3) params: vec4<f32>,  // radius, border_width, viewport_w, viewport_h
 };
 
+// Không có varying nội suy: fragment chỉ đọc `position` (tâm pixel) và các trường `flat`, xem `fs_main`.
 struct VsOut {
     @builtin(position) position: vec4<f32>,
-    @location(0) local: vec2<f32>,        // so với tâm hình
     @location(1) @interpolate(flat) rect: vec4<f32>,
     @location(2) @interpolate(flat) fill: vec4<f32>,
     @location(3) @interpolate(flat) border: vec4<f32>,
@@ -30,7 +30,6 @@ fn vs_main(@builtin(vertex_index) index: u32, inst: Instance) -> VsOut {
     let ndc = vec2(pos.x / viewport.x * 2.0 - 1.0, 1.0 - pos.y / viewport.y * 2.0);
     var out: VsOut;
     out.position = vec4(ndc, 0.0, 1.0);
-    out.local = pos - (inst.rect.xy + inst.rect.zw * 0.5);
     out.rect = inst.rect;
     out.fill = inst.fill;
     out.border = inst.border;
@@ -48,7 +47,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let half_size = in.rect.zw * 0.5;
     let radius = in.params.x;
     let border_width = in.params.y;
-    let outer = rounded_box_distance(in.local, half_size, radius);
+    // Toạ độ so với tâm hình tính từ tâm pixel, KHÔNG nội suy từ đỉnh (như `fs_paint`, issue #131): rasterizer
+    // D3D (WARP) snap đỉnh về lưới 1/256 px nên varying lệch tới 1/512 px so với tâm pixel thật. Cùng giả định
+    // với `fs_paint`: `position.xy` cùng hệ toạ độ với `rect` (pass không `set_viewport`, `params.zw` là cỡ
+    // đích) và là tâm pixel (không sample shading; ở MSAA fragment chạy một lần mỗi pixel, tại tâm).
+    let local = in.position.xy - (in.rect.xy + half_size);
+    let outer = rounded_box_distance(local, half_size, radius);
     let outer_cover = clamp(0.5 - outer, 0.0, 1.0);
     let inner_cover = clamp(0.5 - (outer + border_width), 0.0, 1.0);
     let color = mix(in.border, in.fill, inner_cover);
