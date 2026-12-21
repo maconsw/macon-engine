@@ -1541,7 +1541,13 @@ cận, bộ nhớ), mọi mô hình và mọi phép so của test suy ra từ đ
   chạy `cargo clippy -p macon-engine --all-targets --locked -- -D warnings` và
   `cargo test -p macon-engine --lib graphics::blur_ref` trên home1 (cây `git archive`): 24 qua, 0 hỏng. Bản cuối: 26 qua,
   0 hỏng.
-- **Gate:** GATE_PLACEHOLDER
+- **Gate** (home1, `remote-check.sh` (thư mục được `touch`), mã ở `03b489f`, đầu lệnh `set -o pipefail`, **đầy đủ, không
+  `--skip`**): `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked` (37 bộ, 1.667
+  qua, 0 hỏng, 32 bỏ qua; lib 1.298 qua, 15 bỏ qua; 10 dòng `SKIPPED-CAPABILITY: msaa-scissor-leak` là lỗi rò scissor đã
+  biết của llvmpipe ở 4 mẫu, có probe chạy trong cùng lượt, không phải hỏng), `python3 tools/check_boundaries.py` (OK);
+  dòng cuối nguyên văn `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --check`, `generate_codemap.py` rồi `--check`,
+  `check_user_docs.py`, `check_boundaries.py` OK. Không chạy job `wasm` (chỉ đổi mã `cfg(test)`).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
