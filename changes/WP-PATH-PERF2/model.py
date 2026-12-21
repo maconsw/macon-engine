@@ -571,43 +571,43 @@ STEPS = {
     "promote": (
         ("cap", "f4 (3.1 mục 2, «Ghim và chỗ trong trần» (1); I-F4 (b1))",
          "byte kho + lưới > trần ⇒ thu hồi tự nguyện LRU mục rảnh trả ngay được tới khi vừa; vẫn vượt ⇒ từ chối"),
-        ("budget", "`resource/mod.rs:386-391` (`Accounting::fits`; `totals` `:397-409`); I-F4 (b2)",
+        ("budget", "`resource/mod.rs:386-389` (`Accounting::fits`; `totals` `:394-406`); I-F4 (b2)",
          "`Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối"),
         ("create", "f4 (`create_buffer_init`)",
          "tạo buffer và mục (`last_submit = submitted + 1`), byte kho += lưới, ghim, byte khung += 36; nâng lên")),
     "admit": (
-        ("fits", "`gpu/draw.rs:1741-1744`; `gpu/admit.rs:223`, `:227-228`",
+        ("fits", "`gpu/draw.rs:1736-1738`; `gpu/admit.rs:221`, `:226`",
          "vừa CPU và GPU (`headroom`; `Admission::Fits`) ⇒ nhận, byte khung += n"),
-        ("gpu_short", "`gpu/draw.rs:1745`, `:1751`; `gpu/admit.rs:137-140`, `:230`; `resource/mod.rs:380-383`",
+        ("gpu_short", "`gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`; `resource/mod.rs:379-382`",
          "phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì"),
-        ("pool", "`gpu/draw.rs:1746-1752` (`release_next_idle`, `gpu/targets.rs:387-392`); `gpu/admit.rs:142-149`",
+        ("pool", "`gpu/draw.rs:1741-1744` (`release_next_idle`, `gpu/targets.rs:384-389`); `gpu/admit.rs:139-146`",
          "thả bậc ô rảnh kế của pool; có ⇒ xét lại từ bước đầu"),
         ("store", "f4 (3.1 mục 2, «Sổ và ngân sách», thang (2))",
          "thu hồi tự nguyện mục kho rảnh trả ngay được kế (LRU, không ghim); có ⇒ xét lại từ bước đầu"),
-        ("scene", "`gpu/admit.rs:227-241` (`FitsAfterShed`, `NoFit { scene_short }` ⇒ `shed_scene`)",
+        ("scene", "`gpu/admit.rs:227-228`, `:237-242` (`FitsAfterShed`, `NoFit { scene_short }` ⇒ `shed_scene`)",
          "`R` sống ⇒ thả `R` (cả khi rồi vẫn từ chối); xét lại từ bước đầu"),
-        ("reject", "`gpu/draw.rs:1751`; `gpu/admit.rs:230`", "từ chối (`over_budget` + 1)")),
+        ("reject", "`gpu/draw.rs:1746`; `gpu/admit.rs:228`", "từ chối (`over_budget` + 1)")),
     "room": (
-        ("fits", "`gpu/draw.rs:1741-1744`; `gpu/admit.rs:223`, `:227-228`", "vừa CPU và GPU ⇒ nhận"),
-        ("gpu_short", "`gpu/draw.rs:1745`, `:1751`; `gpu/admit.rs:137-140`, `:230`",
+        ("fits", "`gpu/draw.rs:1736-1738`; `gpu/admit.rs:221`, `:226`", "vừa CPU và GPU ⇒ nhận"),
+        ("gpu_short", "`gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`",
          "chỉ thiếu CPU ⇒ từ chối, không thả gì"),
-        ("pool", "`gpu/draw.rs:1746-1752`; `gpu/admit.rs:142-149`",
+        ("pool", "`gpu/draw.rs:1741-1744`; `gpu/admit.rs:139-146`",
          "thả bậc ô rảnh kế (thả là thật cả khi cuối cùng từ chối); có ⇒ xét lại từ bước đầu"),
-        ("scene", "`gpu/admit.rs:227-241`", "`R` sống ⇒ thả `R`; xét lại từ bước đầu"),
-        ("reject", "`gpu/draw.rs:1751`; `gpu/admit.rs:230`", "từ chối")),
+        ("scene", "`gpu/admit.rs:227-228`, `:237-242`", "`R` sống ⇒ thả `R`; xét lại từ bước đầu"),
+        ("reject", "`gpu/draw.rs:1746`; `gpu/admit.rs:228`", "từ chối")),
     "release": (
         ("unlink", "f4 (3.1 mục 2, «Thu hồi là quyết định thật», «Handle ngoài bảng tra»)",
          "tách mục khỏi bảng tra và tập ghim, drop `wgpu::Buffer` (GPU chưa xong `last_submit` ⇒ wgpu còn giữ bộ nhớ)"),
         ("refund", "f4 (như byte chờ trả của texture, 3.1 mục 2)",
          "`last_submit ≤ completed` ⇒ trả byte ngay; không ⇒ vào đợt chờ trả `last_submit`")),
     "reclaim": (
-        ("pending", "`gpu/textures.rs:247-249`", "`pending_release() == 0` ⇒ `Ok(false)` ngay: không chờ, không đặt mốc"),
-        ("wait", "`gpu/textures.rs:250-251` (`check_health`, `wait_idle` `:608`)",
+        ("pending", "`gpu/textures.rs:244-246`", "`pending_release() == 0` ⇒ `Ok(false)` ngay: không chờ, không đặt mốc"),
+        ("wait", "`gpu/textures.rs:247-248` (`check_health`, `wait_idle` `:608`)",
          "chờ GPU xong mọi việc đã gửi; wgpu bỏ khoản đã drop có mốc ≤ mốc xong, giữ khoản của lần thử chưa submit"),
-        ("idle", "`gpu/textures.rs:252-253` (`gpu_idle`, `Ok(true)`); kho: f4",
+        ("idle", "`gpu/textures.rs:249-250` (`gpu_idle`, `Ok(true)`); kho: f4",
          "sổ texture trả byte chờ; kho `completed ← submitted`, trả đợt tới mốc; `Ok(true)`")),
     "read_back": (
-        ("wait", "`offscreen.rs:888-892` (`poll(wait_indefinitely)`)", "như bước `wait` của `reclaim`"),
+        ("wait", "`offscreen.rs:885-889` (`poll(wait_indefinitely)`, `:888`)", "như bước `wait` của `reclaim`"),
         ("idle", "`offscreen.rs:524` (`gpu_idle` khi `render` `Ok`); kho: f4", "như bước `idle` của `reclaim`")),
     "poll": (
         ("learn", "f4 (3.1 mục 2, «Mốc submit và mốc xong» (ii): `poll(Poll)`, đọc `AtomicU64`)",
@@ -859,7 +859,7 @@ class StoreModel:
         self.release_waves()
 
     def wait(self):
-        """`read_back` của `render` thành công (bảng `read_back`): `poll(wait_indefinitely)` (`offscreen.rs:888-892`),
+        """`read_back` của `render` thành công (bảng `read_back`): `poll(wait_indefinitely)` (`offscreen.rs:885-889`),
         rồi `gpu_idle` khi `Ok` (`offscreen.rs:522-524`)."""
         return run_steps(self, "read_back", {})
 
@@ -871,9 +871,9 @@ class StoreModel:
         return True
 
     def reclaim_textures(self):
-        """`Gpu::reclaim_textures` (`gpu/context.rs:789-791`) → `TextureStore::reclaim` (`gpu/textures.rs:239-254`, bảng
+        """`Gpu::reclaim_textures` (`gpu/context.rs:789-791`) → `TextureStore::reclaim` (`gpu/textures.rs:239-251`, bảng
         `reclaim`), gọi ở thang ngân sách của đích (`offscreen.rs:761`): không có byte texture chờ trả ⇒ `Ok(false)` NGAY,
-        không chờ GPU (`:247-249`, trước `check_health` và `wait_idle` ở `:250-251`); có ⇒ chờ rồi `Ok(true)`. Kho chỉ
+        không chờ GPU (`:244-246`, trước `check_health` và `wait_idle` ở `:247-248`); có ⇒ chờ rồi `Ok(true)`. Kho chỉ
         đặt mốc ở `Ok(true)` (sửa review r5)."""
         return run_steps(self, "reclaim", {})
 
@@ -969,13 +969,13 @@ class StoreModel:
                 or self.held() + self.pending_instance + self.frame + gpu + inst <= self.budget)
 
     def fits(self, gpu=0, inst=0):
-        """`Accounting::fits` (`resource/mod.rs:386-391`): `cpu_ok && gpu ≤ max_gpu_bytes` (fix10, review r10 mục 2:
+        """`Accounting::fits` (`resource/mod.rs:386-389`): `cpu_ok && gpu ≤ max_gpu_bytes` (fix10, review r10 mục 2:
         bản trước chỉ kiểm GPU). `gpu` = byte GPU cố định (`Demand::gpu`: lưới của mục kho mới), `inst` = byte instance
         (`Demand::instance`). Đột biến `no_cpu_limit`, `no_gpu_limit`: bỏ một phía."""
         return self.cpu_fits(inst) and self.gpu_fits(gpu, inst)
 
     def gpu_short(self, n):
-        """`Accounting::gpu_short` (`resource/mod.rs:379-384`): phía GPU (gồm `R`) thiếu chỗ cho `n` byte instance."""
+        """`Accounting::gpu_short` (`resource/mod.rs:379-382`): phía GPU (gồm `R`) thiếu chỗ cho `n` byte instance."""
         return self.held() + self.pending_instance + self.frame + n > self.budget
 
     # --- thao tác của lần thử ------------------------------------------------------------------------------------
@@ -1060,7 +1060,7 @@ class StoreModel:
 
     def admit(self, n):
         """Phép nhận chỗ thường `n` byte instance (bảng `admit`): vừa CPU và GPU ⇒ nhận; chỉ thiếu CPU ⇒ từ chối, không
-        thả gì (thả byte GPU không giúp, `gpu/draw.rs:1745`, `gpu/admit.rs:137-140`); thiếu GPU ⇒ thang: (1) bậc ô rảnh
+        thả gì (thả byte GPU không giúp, `gpu/draw.rs:1740`, `gpu/admit.rs:134-137`); thiếu GPU ⇒ thang: (1) bậc ô rảnh
         của pool, (2) mục kho rảnh trả ngay được (LRU), (3) `R`, mỗi lần thả một thứ rồi xét lại từ đầu; (4) từ chối."""
         return run_steps(self, "admit", {"n": n})
 
@@ -1986,11 +1986,11 @@ class LimitOracle:
 class Room:
     """Phép nhận chỗ của lớp trên phần giữ trừu tượng: `budget` = ngân sách GPU trừ phần giữ không thả được; `slot` =
     byte của một bậc ô rảnh của pool (thả được theo thang); `scene` = byte `R`; `cpu` = chỗ CPU của byte instance
-    (mặc định không chạm). `room` là phép kiểm chỉ đọc (`instance_room`, `gpu/draw.rs:1758-1773`: phần giữ đã trừ mọi
+    (mặc định không chạm). `room` là phép kiểm chỉ đọc (`instance_room`, `gpu/draw.rs:1758-1768`: phần giữ đã trừ mọi
     byte thả được, `R` thả được nên không tính). `used` = byte đã ghi vào buffer của lớp (`LayerBuild::used`).
 
-    `fits` (fix10, review r10 mục 4) chép VÒNG LẶP của `Gpu::instance_fits` (`gpu/draw.rs:1740-1753`, `R` vắng) và của
-    `Admit::reclaim` + `admit_with_scene` (`gpu/admit.rs:137-152`, `:223-244`, `R` sống): vừa (CPU và GPU) ⇒ nhận; chỉ
+    `fits` (fix10, review r10 mục 4) chép VÒNG LẶP của `Gpu::instance_fits` (`gpu/draw.rs:1730-1750`, vòng `:1735-1748`, `R` vắng) và của
+    `Admit::reclaim` + `admit_with_scene` (`gpu/admit.rs:132-154`, `:220-251`, `R` sống): vừa (CPU và GPU) ⇒ nhận; chỉ
     thiếu CPU ⇒ từ chối, không thả gì; thiếu GPU ⇒ thả bậc ô rảnh kế rồi xét lại; hết bậc ⇒ thả `R` (nếu có) rồi xét
     lại; hết ⇒ từ chối. Thả là THẬT kể cả khi cuối cùng từ chối (tác dụng phụ còn lại: ô rảnh và `R` đã thả). Bản trước
     chỉ thả khi thả xong sẽ đủ chỗ. `released` = số bậc ô rảnh và `R` đã thả."""
