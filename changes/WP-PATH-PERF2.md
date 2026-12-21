@@ -1749,6 +1749,11 @@ Hàng 28–30 thêm ở fix8 (review r8 mục 4, 5), đọc bằng Strix 0.2.8 (
   trước khi trả byte" (3.1 mục 2), test f4 `path_draw_handles_drop_before_store_bytes`; mô hình A.6 kiểm sau mọi thao
   tác, bảng vét cạn (C) có phép chuyển và trần ứng viên 2. (4) Nhỏ: `simulate_scene` dùng một hàm khoá cho lần vẽ và
   phép chuyển; ca hồi quy H1 cuộn (A.8).
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `331aa9f`, một lượt nối bằng `&&` với `set -o pipefail`; gate nhẹ
+  vì diff chỉ chạm `changes/**`): `cargo fmt --check`; `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒
+  `MODEL_CHECK=OK` (số ghim 200/200, bảng 7.4 235/235 bị bắt); `python3 -m unittest discover -s tools -p "test_*.py"` ⇒
+  307 test OK; `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3 tools/check_user_docs.py` ⇒ OK; `python3
+  tools/check_boundaries.py` ⇒ OK ⇒ `REMOTE_EXIT=0`. Không chạy clippy, `cargo doc`, `cargo test` (không có mã sản phẩm).
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
