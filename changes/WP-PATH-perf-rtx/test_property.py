@@ -177,7 +177,7 @@ def render(run, started, ended=None):
     meta = {"meta": 1, "kind": "measure", "run": run["label"], "rounds": 5, "modes": "Off,X4,Auto", "frames": 60,
             "seconds": "-",
             "head": "b" * 40, "tree": "a" * 40, "tree_clean": 1, "kit": K.kit_hash(), "linux_parse": P.LINUX_PARSE_SHA256,
-            "fr": "c" * 64, "fixtures": "d" * 64, "bin": "e" * 64, "fake": 0, "counters": "windows", "host": "may", "os": "Windows",
+            "workload": "c" * 64, "bin": "e" * 64, "fake": 0, "counters": "windows", "host": "may", "os": "Windows",
             "python": "3", "cpu_name": "cpu", "ncpu": NCPU, "rustc": "rustc", "cargo": "cargo", "power_plan": "x", "ac_power": 1,
             "expect_adapter": K.enc("RTX 5060"), "lock": tag, "lock_tag": tag, "target_dir": "t", "started": started}
     out = ["RTX_META " + " ".join(f"{k}={v}" for k, v in meta.items())]
@@ -233,7 +233,7 @@ def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU):
     (đã mã hoá), `ncpu` để khớp [gauge.pair] với log của test khác."""
     meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- seconds=10.0 head=" + "b" * 40
             + " tree=" + "a" * 40 + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
-            + f" fr=- fixtures=- bin=- fake=0 counters=windows host={host} os=Windows python=3 cpu_name={cpu_name} "
+            + f" workload=- bin=- fake=0 counters=windows host={host} os=Windows python=3 cpu_name={cpu_name} "
             f"ncpu={ncpu} rustc=rustc cargo=cargo power_plan=x ac_power=1 expect_adapter=x lock=- lock_tag=- target_dir=t "
             "started=2026-12-21T00:00:00Z")
     out = [meta, "OTHERS_START=0 names=-"]
@@ -333,7 +333,7 @@ class ModelTest(unittest.TestCase):
                     self.assertIn(f"RTX_VERDICT row={row} label={UNREG} p1={ma[row]} p2={mb[row]}\n", out)
                 self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(ROWS)} adapter={K.enc(CONFIG_NAME)} "
                               f"identity=renderer_name backend=unverified burst_identity=none head={'b' * 40} "
-                              f"tree={'a' * 40} bin={'e' * 64} toolchain={TOOLCHAIN}\n", out)
+                              f"tree={'a' * 40} workload={'c' * 64} bin={'e' * 64} toolchain={TOOLCHAIN}\n", out)
                 self.assertNotIn("ĐẠT", out)
 
     def test_structural_mutations_follow_the_model(self):

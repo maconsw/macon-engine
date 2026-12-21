@@ -146,7 +146,8 @@ CROSS_RULES = {
     "meta.real": ("E", "fake = 0 và counters = windows (dữ liệu giả hay bộ đếm tổng hợp chỉ đọc với --allow-fake, không "
                        "bao giờ mã 0)"),
     "meta.head": ("E", "lượt thật: head, tree là SHA 40 hex, tree_clean = 1 (cây sạch toàn bộ theo git), rustc "
-                       "(`rustc -Vv`), cargo (`cargo -V`) khác `-`; measure: fr, fixtures, bin là SHA-256"),
+                       "(`rustc -Vv`), cargo (`cargo -V`) khác `-`; measure: workload (mọi nguồn định nghĩa workload), "
+                       "bin là SHA-256"),
     "meta.registered": ("E", "measure: rounds = 5, frames = 60, modes = Off,X4,Auto, seconds = -; gauge: rounds = 6, "
                              "seconds là số"),
     "meta.power": ("E", "ac_power ≠ 0 (không chạy pin)"),
@@ -155,8 +156,8 @@ CROSS_RULES = {
     "lock.held": ("E", "lock_tag ≠ `-` ⇒ LOCK_CHECK start (sau OTHERS_START, trước vòng đầu), round<r> sau ảnh chụp done "
                        "của mỗi vòng r, end (sau OTHERS_END), đúng thứ tự, tag = lock_tag; lock_tag = `-` ⇒ không có "
                        "LOCK_CHECK"),
-    "meta.pair": ("V", "hai lượt P1, P2 cùng head, tree, kit, linux_parse, fr, fixtures, bin, host, os, cpu, ncpu, "
-                       "rustc, cargo, expect_adapter, fake"),
+    "meta.pair": ("V", "hai lượt P1, P2 cùng head, tree, kit, linux_parse, workload, bin, host, os, cpu, ncpu, rustc, "
+                       "cargo, expect_adapter, fake"),
     "run.distinct": ("V", "hai lượt khác tệp, khác nội dung, khác giờ bắt đầu, khác ảnh chụp đầu"),
     "run.overlap": ("V", "khoảng [started, ended] của P1 và P2 không chồng nhau (hai driver không chạy cùng lúc, kể cả "
                          "trong cùng một lần gpu-run.sh); giờ tới micro giây, chạm nhau (ended = started) không tính "
@@ -356,7 +357,7 @@ def schemas():
     s[("RTX_META", "")] = {"meta": en(["1"]), "kind": en(["measure", "gauge"]), "run": en(K.RUNS + ["G"]),
                            "rounds": pu, "modes": tx, "frames": tx, "seconds": _seconds, "head": _hex(HEX40, True),
                            "tree": _hex(HEX40, True), "tree_clean": en(["0", "1", "-"]), "kit": _hex(HEX64), "linux_parse": _hex(HEX64),
-                           "fr": _hex(HEX64, True), "fixtures": _hex(HEX64, True), "bin": _hex(HEX64, True),
+                           "workload": _hex(HEX64, True), "bin": _hex(HEX64, True),
                            "fake": en(["0", "1"]), "counters": en(["windows", "fake"]), "host": _enc, "os": _enc, "python": _enc, "cpu_name": _enc,
                            "ncpu": pu, "rustc": _enc, "cargo": _enc, "power_plan": _enc, "ac_power": en(["0", "1", "-"]),
                            "expect_adapter": _enc, "lock": _enc, "lock_tag": _enc, "target_dir": _enc,
@@ -557,9 +558,9 @@ def check_meta(log, kind):
                           f"dung sai)", "gauge.seconds")
     if m["fake"] == "0":
         if None in (m["head"], m["tree"]) or m["tree_clean"] != "1" or "" in (m["rustc"], m["cargo"]) or \
-                (kind == "measure" and None in (m["fr"], m["fixtures"], m["bin"])):
-            fail(path, 1, "lượt thật cần head, tree, tree_clean=1, rustc, cargo và SHA của frame_report.rs, "
-                          "path_fixtures.rs, tệp chạy", "meta.head")
+                (kind == "measure" and None in (m["workload"], m["bin"])):
+            fail(path, 1, "lượt thật cần head, tree, tree_clean=1, rustc, cargo và SHA-256 của workload, tệp chạy",
+                 "meta.head")
         if kind == "measure" and m["lock_tag"] == "":
             fail(path, 1, "lượt thật không chạy trong khoá gpu.lock của gpu-run.sh (lock_tag=-)", "meta.lock")
     if kind == "gauge" and (m["lock"], m["lock_tag"]) != ("", ""):
@@ -1143,7 +1144,7 @@ def header(run):
     m, c = run["meta"], run["adapter"]
     lines = [f"# WP-PATH b9 trên GPU thật (issue #177), lượt {m['run']}: {run['path']}",
              f"- HEAD {m['head']}, tree {m['tree'] or '-'}, cây sạch {m['tree_clean']}, kit {m['kit'][:12]}, "
-             f"frame_report.rs {(m['fr'] or '-')[:12]}, tệp chạy {m['bin'] or '-'}, bắt đầu {m['started']}",
+             f"workload {m['workload'] or '-'}, tệp chạy {m['bin'] or '-'}, bắt đầu {m['started']}",
              f"- toolchain {toolchain(m) or '-'}: {(m['rustc'] or '-')!r}, {(m['cargo'] or '-')!r}",
              f"- máy {m['host']}, {m['os']}, CPU {m['cpu_name']} ({m['ncpu']} luồng), nguồn "
              f"{'cắm điện' if m['ac_power'] == '1' else 'không rõ'}, chế độ năng lượng {m['power_plan']}",
@@ -1254,7 +1255,7 @@ def gauge_report(path):
 
 # --- Hai lượt --------------------------------------------------------------------------------------------------------
 
-PAIR_KEYS = ["head", "tree", "kit", "linux_parse", "fr", "fixtures", "bin", "host", "os", "cpu_name", "ncpu", "rustc",
+PAIR_KEYS = ["head", "tree", "kit", "linux_parse", "workload", "bin", "host", "os", "cpu_name", "ncpu", "rustc",
              "cargo", "expect_adapter", "fake"]
 
 
@@ -1299,11 +1300,12 @@ def verdict_report(paths, gauge_path):
         emit(f"RTX_VERDICT row={row} label={UNREGISTERED} p1={results[0][row]} p2={results[1][row]}")
     data_only = [row for row in ROWS if row not in CONCLUDED_ROWS]
     # Định danh GPU của cặp lượt: chỉ TÊN do bộ vẽ báo; backend không xác minh; phần burst không có định danh.
-    # Bằng chứng binary đo là của HEAD sạch (cùng ở hai lượt, [meta.pair]): HEAD, tree, SHA-256 tệp chạy, toolchain.
+    # Bằng chứng binary đo là của HEAD sạch (cùng ở hai lượt, [meta.pair]): HEAD, tree, workload, tệp chạy, toolchain.
     m = runs[0]["meta"]
     emit(f"VERDICT=CHỈ_DỮ_LIỆU concluded={','.join(CONCLUDED_ROWS) or '-'} data_only={','.join(data_only)} "
          f"adapter={K.enc(runs[0]['ident'])} identity=renderer_name backend={UNVERIFIED} burst_identity=none "
-         f"head={m['head'] or '-'} tree={m['tree'] or '-'} bin={m['bin'] or '-'} toolchain={toolchain(m) or '-'}")
+         f"head={m['head'] or '-'} tree={m['tree'] or '-'} workload={m['workload'] or '-'} bin={m['bin'] or '-'} "
+         f"toolchain={toolchain(m) or '-'}")
     return code
 
 

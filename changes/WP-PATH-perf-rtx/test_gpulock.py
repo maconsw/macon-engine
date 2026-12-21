@@ -317,8 +317,7 @@ class World:
 
 CONFIG = (b"PATHG config mode=path-gpu msaa=Off adapter=" + K.enc("NVIDIA GeForce RTX 5060").encode()
           + b" backend=unverified software_flag=0\nPATHG done\n")
-PIN = {"head": "a" * 40, "tree": "b" * 40, "dirty": (), "rustc": "rustc", "cargo": "cargo", "fr": "f" * 64,
-       "fixtures": "e" * 64}
+PIN = {"head": "a" * 40, "tree": "b" * 40, "dirty": (), "rustc": "rustc", "cargo": "cargo", "workload": "f" * 64}
 RUN_IDS = itertools.count()
 
 

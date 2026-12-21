@@ -19,10 +19,10 @@ Dùng (từ gốc worktree; xem tài liệu cho lệnh `gpu-run.sh` đầy đủ
 
 Lượt `measure`: ghim (`source_pin`, phép kiểm ở `provenance.py`: HEAD, `HEAD^{tree}`, cây sạch TOÀN BỘ theo `git
 status --untracked-files=all` trừ tệp chưa theo dõi trong `--out` và `CARGO_TARGET_DIR`, `rustc -Vv`, `cargo -V`, băm
-nguồn), build `cargo build --release --locked -p macon-engine --example frame_report` (thư mục target theo
-`CARGO_TARGET_DIR` của gpu-run.sh), băm tệp chạy, ghim lại (bẩn ⇒ mã 8; đổi trong lúc build ⇒ mã 2), kiểm lại băm tệp
-chạy trước MỖI lần chạy dùng GPU (đổi ⇒ mã 9), kiểm adapter (`frame_report path-gpu --adapter-only`: tên adapter do CHÍNH bộ vẽ báo; TỪ CHỐI adapter
-phần mềm (WARP, llvmpipe, lavapipe...), tên không chứa `--expect-adapter`, dòng config tuyên bố điều bộ vẽ không cho
+workload: mọi nguồn định nghĩa workload theo `git ls-files`), build `cargo build --release --locked -p macon-engine
+--example frame_report` (thư mục target theo `CARGO_TARGET_DIR` của gpu-run.sh), băm tệp chạy, ghim lại (bẩn ⇒ mã 8;
+đổi trong lúc build ⇒ mã 2), kiểm lại băm tệp chạy trước MỖI lần chạy dùng GPU (đổi ⇒ mã 9), kiểm adapter
+(`frame_report path-gpu --adapter-only`: tên adapter do CHÍNH bộ vẽ báo; TỪ CHỐI adapter phần mềm (WARP, llvmpipe, lavapipe...), tên không chứa `--expect-adapter`, dòng config tuyên bố điều bộ vẽ không cho
 biết, như backend), rồi `ROUNDS` = 5 vòng; vòng r chạy `kitlib.schedule(r)`: ba cấu hình MSAA xoay theo vòng, mỗi cấu
 hình `frame_report path --rounds 1 --frames 60 --first-round r --msaa M` rồi `frame_report path-gpu --rounds 1
 --first-round r --msaa M`. Ảnh chụp CPU (`== round r start|done`) bao quanh các lần chạy của vòng; `nvidia-smi` và
@@ -61,8 +61,6 @@ import provenance as P  # noqa: E402
 REPO = os.path.normpath(os.path.join(K.HERE, "..", ".."))
 FAKE_BIN = os.path.join(K.HERE, "fake_frame_report.py")
 LINUX_PARSE = os.path.join(REPO, "changes", "WP-PATH-perf", "parse.py")
-FRAME_REPORT_RS = os.path.join("crates", "macon-engine", "examples", "frame_report.rs")
-FIXTURES_RS = os.path.join("crates", "macon-engine", "examples", "frame_report", "path_fixtures.rs")
 # Đường dẫn khoá do công cụ PM đặt qua biến môi trường (không ghi đường dẫn máy cục bộ vào kho); thiếu thì lượt thật bị
 # từ chối.
 DEFAULT_LOCK = os.environ.get(G.LOCK_ENV, "")
@@ -375,10 +373,9 @@ def exempt_of(args, repo):
 
 
 def source_pin(repo, exempt):
-    """Ghim của lượt (`provenance.snapshot`: HEAD, tree, danh sách bẩn của TOÀN cây, `rustc -Vv`, `cargo -V`) cộng
-    SHA-256 của `frame_report.rs`, `path_fixtures.rs`. Lấy TRƯỚC build, sau build (trước khi đo) và cuối lượt."""
-    return {**P.snapshot(repo, exempt), "fr": sha_or_dash(os.path.join(repo, FRAME_REPORT_RS)),
-            "fixtures": sha_or_dash(os.path.join(repo, FIXTURES_RS))}
+    """Ghim của lượt (`provenance.snapshot`: HEAD, tree, danh sách bẩn của TOÀN cây, `rustc -Vv`, `cargo -V`, băm
+    workload của mọi nguồn định nghĩa workload lấy từ git). Lấy TRƯỚC build, sau build (trước khi đo) và cuối lượt."""
+    return P.snapshot(repo, exempt)
 
 
 def pin_change(pin, now):
@@ -468,8 +465,9 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None,
     ghim trước build của lượt measure (`source_pin`, toàn cây theo git); thước đo truyền ghim của lúc nó bắt đầu.
     `started`: giờ bắt đầu lượt (`utc_now` lúc bắt đầu `measure`, trước build và kiểm adapter); None ⇒ lúc này.
     Bằng chứng binary đo là của HEAD sạch: `head`, `tree` (`HEAD^{tree}`), `tree_clean` (1 = không mục bẩn nào),
-    `rustc` (`rustc -Vv`), `cargo` (`cargo -V`) và `bin` (SHA-256 của tệp chạy ngay sau build, kiểm lại trước mỗi lần
-    chạy dùng GPU)."""
+    `rustc` (`rustc -Vv`), `cargo` (`cargo -V`), `workload` (`provenance.workload`: frame_report.rs, frame_report/*,
+    tệp được nạp qua `#[path]`/`include_*!`) và `bin` (SHA-256 của tệp chạy ngay sau build, kiểm lại trước mỗi lần chạy
+    dùng GPU)."""
     head, dirty = pin["head"], pin["dirty"]
     clean = None if dirty is None else int(not dirty)
     tag = guard.tag if guard is not None else None
@@ -481,7 +479,7 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None,
         ("frames", K.FRAMES if kind == "measure" else "-"), ("seconds", "-" if seconds is None else str(seconds)),
         ("head", head or "-"), ("tree", pin["tree"] or "-"), ("tree_clean", "-" if clean is None else clean),
         ("kit", K.kit_hash()), ("linux_parse", K.file_sha256(LINUX_PARSE)),
-        ("fr", pin["fr"]), ("fixtures", pin["fixtures"]), ("bin", bin_sha),
+        ("workload", pin["workload"] or "-"), ("bin", bin_sha),
         ("fake", int(fake)), ("counters", "fake" if sampler.fake else "windows"),
         ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
         ("python", K.enc(platform.python_version())), ("cpu_name", K.enc(cpu_name())), ("ncpu", sampler.ncpu),

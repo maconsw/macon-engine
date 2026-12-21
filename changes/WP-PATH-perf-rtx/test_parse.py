@@ -119,8 +119,9 @@ def get_field(line, key):
 
 
 RUSTC, CARGO = "rustc 1.0.0 (test)\nhost: x86_64-pc-windows-msvc", "cargo 1.0.0 (test)"
-# Đuôi dòng VERDICT của lượt đã `realify`: bằng chứng binary đo là của HEAD sạch (HEAD, tree, tệp chạy, toolchain).
-PROVENANCE = (rf" head=a{{40}} tree=c{{40}} bin=[0-9a-f]{{64}} "
+# Đuôi dòng VERDICT của lượt đã `realify`: bằng chứng binary đo là của HEAD sạch (HEAD, tree, workload, tệp chạy,
+# toolchain).
+PROVENANCE = (rf" head=a{{40}} tree=c{{40}} workload=d{{64}} bin=[0-9a-f]{{64}} "
               rf"toolchain={P.PV.toolchain_sha256(RUSTC, CARGO)}")
 
 
@@ -128,7 +129,7 @@ def realify(data, **meta):
     """Metadata của một lượt thật (số đo giữ nguyên)."""
     lines = lines_of(data)
     fixed = {"fake": "0", "counters": "windows", "head": "a" * 40, "tree": "c" * 40, "tree_clean": "1",
-             "rustc": K.enc(RUSTC), "cargo": K.enc(CARGO), **meta}
+             "rustc": K.enc(RUSTC), "cargo": K.enc(CARGO), "workload": "d" * 64, **meta}
     for k, v in fixed.items():
         lines[0] = set_field(lines[0], k, v)
     return join(lines)
@@ -609,14 +610,15 @@ class ProvenanceMetaTest(Base):
     def test_real_run_needs_every_part_of_the_pin(self):
         p1 = lines_of(self.base()[0])
         for key, value in [("tree", "-"), ("tree_clean", "0"), ("tree_clean", "-"), ("rustc", "-"), ("cargo", "-"),
-                           ("head", "-"), ("bin", "-")]:
+                           ("head", "-"), ("bin", "-"), ("workload", "-")]:
             with self.subTest(key=key, value=value):
                 code, out = parse_main("--run", write(f"pv-{key}-{value}.log", join(m_meta(list(p1), **{key: value}))))
                 self.expect_error(code, out, "meta.head")
 
     def test_pair_must_share_tree_and_toolchain(self):
         p1, p2, gauge = (lines_of(x) for x in self.base())
-        for key, value in [("tree", "d" * 40), ("cargo", K.enc("cargo 2.0.0")), ("rustc", K.enc("rustc 2.0.0"))]:
+        for key, value in [("tree", "d" * 40), ("cargo", K.enc("cargo 2.0.0")), ("rustc", K.enc("rustc 2.0.0")),
+                           ("workload", "e" * 64)]:
             with self.subTest(key=key):
                 code, out = self.verdict(join(p1), join(m_meta(list(p2), **{key: value})), join(gauge), tag=f"pv-{key}")
                 self.expect_error(code, out, "meta.pair")

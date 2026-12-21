@@ -11,7 +11,11 @@ tệp viết tay: git là nguồn sự thật.
 - **Thư mục miễn trừ** phải là thư mục CẤP MỘT của repo, tên không bắt đầu bằng `.` (không thể là `.cargo`), và không
   chứa tệp đã theo dõi nào; nằm ngoài repo thì không cần miễn trừ. Sai ⇒ `Invalid` (driver: mã 2).
 - **Ghim** (`snapshot`): HEAD, `git rev-parse HEAD^{tree}`, danh sách bẩn, `rustc -Vv` và `cargo -V` chạy ở gốc repo
-  (toolchain thật theo `rust-toolchain.toml`, qua rustup).
+  (toolchain thật theo `rust-toolchain.toml`, qua rustup), băm workload (`workload`).
+- **Workload** (`workload`): mọi tệp git theo dõi khớp `examples/frame_report*` hay nằm trong `examples/frame_report*/`
+  (gồm `frame_report/path_fixtures.rs`: hình H1-H3, cảnh miss, burst), cộng mọi tệp mà các tệp `.rs` đó nạp qua
+  `#[path = "..."]` hay `include_bytes!`/`include_str!` (đệ quy; vd. `term_grid_bench/workload.rs`, phông chữ của
+  test). Băm = SHA-256 của các dòng `<đường dẫn> <SHA-256 của tệp, CRLF đổi LF>\n` theo thứ tự đường dẫn.
 - **Binary** (`binary_sha256`): SHA-256 từng byte của tệp chạy; driver băm ngay sau build và kiểm lại trước MỖI lần
   chạy dùng GPU.
 
@@ -24,8 +28,13 @@ import os
 import re
 import subprocess
 
+EXAMPLES = "crates/macon-engine/examples"
+WORKLOAD_SPECS = [f":(glob){EXAMPLES}/frame_report*", f":(glob){EXAMPLES}/frame_report*/**"]
+# `#[path = "x"]` và `include_bytes!("x")`/`include_str!("x")` trên dòng không phải comment.
+_REF = re.compile(r'#\[path\s*=\s*"([^"]+)"\]|include_(?:bytes|str)!\(\s*"([^"]+)"\s*\)')
+
 # Các khoá của một ghim (`snapshot` trả dict; driver thêm khoá riêng của nó).
-PIN_KEYS = ["head", "tree", "dirty", "rustc", "cargo"]
+PIN_KEYS = ["head", "tree", "dirty", "rustc", "cargo", "workload"]
 
 
 class Invalid(Exception):
@@ -128,6 +137,15 @@ def toolchain(repo):
     return _text(_run(["rustc", "-Vv"], repo)), _text(_run(["cargo", "-V"], repo))
 
 
+def file_sha256(path):
+    """SHA-256 của tệp nguồn, CRLF đổi LF (không phụ thuộc cách checkout); None nếu không đọc được."""
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
+    except OSError:
+        return None
+
+
 def binary_sha256(path):
     """SHA-256 từng byte của tệp chạy; None nếu không đọc được."""
     try:
@@ -137,13 +155,53 @@ def binary_sha256(path):
         return None
 
 
+def workload_files(repo):
+    """Đường dẫn (tương đối, POSIX, đã sắp) của các tệp định nghĩa workload (docstring của mô-đun); None nếu git không
+    đọc được. Tệp được nạp mà không có trên đĩa vẫn nằm trong danh sách (băm ghi `missing`)."""
+    listed = git(repo, "ls-files", "-z", "--", *WORKLOAD_SPECS)
+    if listed is None:
+        return None
+    todo = [p for p in listed.decode("utf-8", errors="surrogateescape").split("\0") if p]
+    seen = set()
+    while todo:
+        rel = todo.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        if not rel.endswith(".rs"):
+            continue
+        try:
+            with open(os.path.join(repo, rel), encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        base = os.path.dirname(rel)
+        for line in lines:
+            if line.lstrip().startswith("//"):
+                continue
+            for m in _REF.finditer(line):
+                ref = os.path.normpath(os.path.join(base, m.group(1) or m.group(2))).replace("\\", "/")
+                if not ref.startswith("../"):
+                    todo.append(ref)
+    return sorted(seen)
+
+
+def workload(repo):
+    """Băm workload (hex), hay None nếu git không đọc được hay không có tệp nào."""
+    files = workload_files(repo)
+    if not files:
+        return None
+    lines = "".join(f"{p} {file_sha256(os.path.join(repo, p)) or 'missing'}\n" for p in files)
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
 def snapshot(repo, exempt):
     """Ghim của lúc này: dict với các khoá `PIN_KEYS` (`dirty`: tuple các mục bẩn, rỗng nếu sạch, None nếu không đọc
     được)."""
     rustc, cargo = toolchain(repo)
     d = dirty(repo, exempt)
     return {"head": head(repo), "tree": tree(repo), "dirty": None if d is None else tuple(d), "rustc": rustc,
-            "cargo": cargo}
+            "cargo": cargo, "workload": workload(repo)}
 
 
 def unclean(pin):

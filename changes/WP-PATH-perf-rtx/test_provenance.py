@@ -7,6 +7,8 @@ danh sách tệp viết tay; ghim HEAD, tree, toolchain; băm binary kiểm lạ
   `target/` (bỏ qua theo `.gitignore`) và `CARGO_TARGET_DIR` (`target-gpu/`) thì được phép.
 - Cây bẩn sau build hay giữa lượt (mã 8, log `RTX_END status=failed`), HEAD/toolchain đổi giữa lượt (mã 7), tệp chạy đổi
   trước một lần chạy dùng GPU (mã 9).
+- Workload (mục 3 của Codex pathb9rtx-r4): danh sách và băm mọi nguồn định nghĩa workload lấy từ git; đổi một byte ở
+  `path_fixtures.rs` ⇒ từ chối.
 - Kịch bản NGẪU NHIÊN: tập thao tác sửa/thêm/xoá/stage/đổi tên trên repo, so `provenance.dirty` với MÔ HÌNH THAM CHIẾU
   viết độc lập (ba bản HEAD/index/cây làm việc). Seed `RTX_PROV_SEED`, số ca `RTX_PROV_SCALE` (hệ số, 1 = 120 ca).
 - ĐỘT BIẾN của `provenance.py`/`run.py` (bỏ kiểm cuối lượt, bỏ kiểm trước chạy GPU, chỉ kiểm tệp đã theo dõi, bỏ băm
@@ -47,8 +49,17 @@ FILES = {
     "rust-toolchain.toml": '[toolchain]\nchannel = "1.0.0"\n',
     "crates/macon-engine/Cargo.toml": '[package]\nname = "macon-engine"\n',
     "crates/macon-engine/src/lib.rs": "//! x\npub fn f() {}\n",
-    f"{EX}/frame_report.rs": '#[path = "frame_report/path_fixtures.rs"]\nmod path_fixtures;\nfn main() {}\n',
+    f"{EX}/frame_report.rs": ('#[path = "frame_report/path_fixtures.rs"]\nmod path_fixtures;\n'
+                              '#[path = "term_grid_bench/workload.rs"]\nmod workload;\n'
+                              'const FONT: &[u8] = include_bytes!("../tests/fonts/f.ttf");\n'
+                              '// include_bytes!("khong-co.bin") trong comment: không tính\nfn main() {}\n'),
     f"{EX}/frame_report/path_fixtures.rs": "pub const H1: usize = 100;\n",
+    f"{EX}/frame_report/scenes.txt": "H1 H2 H3\n",  # tệp trong frame_report/ không được mã nạp: vẫn là workload
+    f"{EX}/term_grid_bench/workload.rs": "pub fn pieces() {}\n",
+    f"{EX}/term_grid_bench/main.rs": "fn main() {}\n",
+    f"{EX}/text_bench.rs": 'const F: &[u8] = include_bytes!("../tests/fonts/g.ttf");\nfn main() {}\n',
+    "crates/macon-engine/tests/fonts/f.ttf": "font f\n",
+    "crates/macon-engine/tests/fonts/g.ttf": "font g\n",
     "changes/WP-PATH-perf-rtx/run.py": "# kit\n",
 }
 OUT = "rtx-out"  # thư mục đầu ra cấp một trong repo (miễn trừ)
@@ -178,9 +189,76 @@ def check_meta(Rm, tmp):
     with open(R.FAKE_BIN, "rb") as f:
         bin_sha = hashlib.sha256(f.read()).hexdigest()
     want = {"head": head, "tree": tree, "tree_clean": "1", "rustc": K.enc(TOOLCHAIN[0]), "cargo": K.enc(TOOLCHAIN[1]),
-            "bin": bin_sha}
+            "bin": bin_sha, "workload": workload_reference(repo)}
     got = {k: m.get(k) for k in want}
     return None if got == want else f"metadata {got}, cần {want}"
+
+
+# Nguồn định nghĩa workload của repo nhỏ (mục 3 của Codex pathb9rtx-r4), viết tay ĐỘC LẬP với `provenance`:
+# `frame_report.rs`, mọi tệp trong `frame_report/`, tệp được nạp qua `#[path]` và phông qua `include_bytes!`; không có
+# `text_bench.rs`, phông `g.ttf`, `term_grid_bench/main.rs`, `lib.rs`, tệp chỉ nêu trong comment.
+WORKLOAD = [f"{EX}/frame_report.rs", f"{EX}/frame_report/path_fixtures.rs", f"{EX}/frame_report/scenes.txt",
+            f"{EX}/term_grid_bench/workload.rs", "crates/macon-engine/tests/fonts/f.ttf"]
+
+
+def workload_reference(repo):
+    lines = ""
+    for rel in sorted(WORKLOAD):
+        with open(os.path.join(repo, *rel.split("/")), "rb") as f:
+            digest = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
+        lines += f"{rel} {digest}\n"
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def check_workload(Rm, tmp):
+    """Danh sách và băm workload; đổi MỘT byte ở `path_fixtures.rs` (hay tệp được nạp) đổi băm, tệp khác thì không;
+    đổi một byte ở `path_fixtures.rs` chưa commit ⇒ driver từ chối (mã 8), commit giữa lượt ⇒ mã 7 nêu `workload`."""
+    Pm = Rm.P
+    repo = make_repo(os.path.join(tmp, "w"))
+    with git_env():
+        files = Pm.workload_files(repo)
+        if files != sorted(WORKLOAD):
+            return f"workload_files {files}, cần {sorted(WORKLOAD)}"
+        base = Pm.workload(repo)
+        if base != workload_reference(repo):
+            return "băm workload khác bản tham chiếu"
+        cases = [(f"{EX}/frame_report/path_fixtures.rs", True), (f"{EX}/term_grid_bench/workload.rs", True),
+                 (f"{EX}/frame_report/scenes.txt", True),
+                 ("crates/macon-engine/tests/fonts/f.ttf", True), ("crates/macon-engine/src/lib.rs", False),
+                 (f"{EX}/text_bench.rs", False)]
+        for rel, changes_hash in cases:
+            path = os.path.join(repo, *rel.split("/"))
+            with open(path, "rb") as f:
+                old = f.read()
+            with open(path, "wb") as f:
+                f.write(old[:-2] + bytes([old[-2] ^ 1]) + old[-1:])  # đổi MỘT byte
+            now = Pm.workload(repo)
+            with open(path, "wb") as f:
+                f.write(old)
+            if (now != base) != changes_hash:
+                return f"đổi một byte ở {rel}: băm workload {'không ' if changes_hash else ''}đổi"
+    path = os.path.join(repo, *f"{EX}/frame_report/path_fixtures.rs".split("/"))
+    with open(path, "rb") as f:
+        old = f.read()
+    with open(path, "wb") as f:
+        f.write(old.replace(b"100", b"101"))
+    out = os.path.join(tmp, "w-out")
+    code, err = measure(Rm, repo, out)
+    if code != 8 or "path_fixtures.rs" not in err:
+        return f"path_fixtures.rs đổi một byte, chưa commit: mã {code} (cần 8): {err[-300:]}"
+    with open(path, "wb") as f:
+        f.write(old)
+
+    def commit(phase):
+        if phase == "round1":
+            with open(path, "wb") as f:
+                f.write(old.replace(b"100", b"102"))
+            git(repo, "commit", "-q", "-am", "fixture")
+
+    code, err = measure(Rm, repo, os.path.join(tmp, "w-out2"), hook=commit)
+    if code != 7 or "workload" not in err:
+        return f"path_fixtures.rs đổi và commit giữa lượt: mã {code} (cần 7, nêu workload): {err[-300:]}"
+    return None
 
 
 def check_dirty_after_build(Rm, tmp):
@@ -304,7 +382,7 @@ def check_exempt_rules(Rm, tmp):
 
 
 CHECKS = [check_required_dirty, check_required_clean, check_meta, check_dirty_after_build, check_dirty_mid_run,
-          check_pin_change_mid_run, check_binary_changed, check_exempt_rules]
+          check_pin_change_mid_run, check_binary_changed, check_exempt_rules, check_workload]
 
 
 @unittest.skipUnless(GIT, "cần git")
@@ -335,6 +413,9 @@ class ProvenanceDriverTest(unittest.TestCase):
 
     def test_binary_change_before_a_gpu_run_stops_the_run(self):
         self.assertIsNone(check_binary_changed(R, self.tmp))
+
+    def test_workload_covers_every_source_that_defines_it(self):
+        self.assertIsNone(check_workload(R, self.tmp))
 
     def test_exempt_folder_rules(self):
         self.assertIsNone(check_exempt_rules(R, self.tmp))
@@ -461,7 +542,8 @@ def random_mismatch(Pm, template, tmp, seed):
     got, want = Pm.dirty_paths(entries), model.dirty()
     if got != want:
         return f"seed={seed} ops={ops}: provenance {sorted(got)}, mô hình {sorted(want)}"
-    if (Pm.unclean({"head": "a", "tree": "b", "dirty": tuple(entries), "rustc": "r", "cargo": "c"}) is None) != \
+    if (Pm.unclean({"head": "a", "tree": "b", "dirty": tuple(entries), "rustc": "r", "cargo": "c", "workload": "w"})
+            is None) != \
             (not want):
         return f"seed={seed}: unclean không khớp mô hình"
     return None
@@ -514,6 +596,11 @@ MUTANTS = [
     ("provenance.py", "miễn trừ cả mục đã theo dõi trong thư mục miễn trừ",
      [('        if xy == "??" and any(', "        if any(")]),
     ("provenance.py", "nhận thư mục miễn trừ lồng nhau", [("len(parts) != 1 or ", "")]),
+    ("provenance.py", "workload bỏ thư mục frame_report*/ (lỗ hổng kiểu kit Linux)",
+     [(', f":(glob){EXAMPLES}/frame_report*/**"]', "]")]),
+    ("provenance.py", "workload bỏ tệp nạp qua #[path]/include_*!", [("                    todo.append(ref)\n", "")]),
+    ("provenance.py", "băm workload không vào ghim", [('"cargo": cargo, "workload": workload(repo)}',
+                                                         '"cargo": cargo, "workload": "0" * 64}')]),
 ]
 
 

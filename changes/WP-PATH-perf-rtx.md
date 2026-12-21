@@ -122,15 +122,22 @@ Lượt không đạt các điều kiện này thì không dùng; parser từ ch
     không cần miễn trừ. Tệp bị bỏ qua theo `.gitignore` (`/target`, `__pycache__/`...) hay `info/exclude` không hiện ở
     `git status` nên không được xét (mục 7).
   - Ghim (`RTX_META`): `head`, `tree` (`git rev-parse HEAD^{tree}`), `tree_clean`, `rustc` (`rustc -Vv`), `cargo`
-    (`cargo -V`; cả hai chạy ở gốc repo nên là toolchain thật theo `rust-toolchain.toml`), SHA-256 của
-    `frame_report.rs`, `path_fixtures.rs`, và `bin` (SHA-256 của tệp chạy ngay sau build).
+    (`cargo -V`; cả hai chạy ở gốc repo nên là toolchain thật theo `rust-toolchain.toml`), `workload` (dưới) và `bin`
+    (SHA-256 của tệp chạy ngay sau build).
+  - `workload` (mục 3 của Codex pathb9rtx-r4): SHA-256 của mọi nguồn định nghĩa workload, lấy từ git, không danh sách
+    viết tay: mọi tệp `git ls-files` khớp `crates/macon-engine/examples/frame_report*` hay nằm trong
+    `examples/frame_report*/` (hôm nay: `frame_report.rs`, `frame_report/path_fixtures.rs` với hình H1-H3, cảnh miss và
+    burst), cộng mọi tệp mà các tệp `.rs` đó nạp qua `#[path = "..."]` hay `include_bytes!`/`include_str!` (đệ quy;
+    hôm nay: `term_grid_bench/workload.rs`, `tests/fonts/BeVietnamPro-Regular.ttf`). Băm = SHA-256 của các dòng
+    `<đường dẫn> <SHA-256 của tệp, CRLF đổi LF>` theo thứ tự đường dẫn. Kiểm lại sau build và cuối lượt như mọi phần
+    ghim; một byte đổi ở `path_fixtures.rs` khi chưa commit là cây bẩn (mã 8), đã commit giữa lượt là ghim đổi (mã 7).
   - Khi nào kiểm: trước build, sau build và cuối lượt. Cây bẩn ⇒ mã 8 (cuối lượt kèm `RTX_END status=failed`); một
     phần ghim đổi trong lúc build ⇒ mã 2 (chưa ghi log), giữa lượt ⇒ mã 7; không đọc được HEAD, tree hay toolchain ⇒
     mã 2. SHA-256 của tệp chạy được kiểm lại trước MỖI lần chạy dùng GPU (kiểm adapter và 30 lần chạy); đổi ⇒ mã 9.
   - `build()` gọi `cargo build --release --locked` trực tiếp. Bằng chứng binary đo tương ứng HEAD: cây sạch toàn bộ ở
     ba lần ghim, cùng HEAD/tree/toolchain trước và sau build, tệp chạy không đổi từ sau build tới lần chạy cuối. Các
-    phần này nằm ở `RTX_META` và ở cuối dòng `VERDICT=` (`head= tree= bin= toolchain=`, `toolchain` = SHA-256 của
-    `rustc -Vv` + `cargo -V`) [meta.head], [meta.pair].
+    phần này nằm ở `RTX_META` và ở cuối dòng `VERDICT=` (`head= tree= workload= bin= toolchain=`, `toolchain` = SHA-256
+    của `rustc -Vv` + `cargo -V`) [meta.head], [meta.pair].
   - Không commit, checkout hay sửa tệp trong worktree khi lượt đang chạy. Xoá thư mục tạm chưa theo dõi (vd. `.fix*/`)
     trước khi đo.
 
@@ -266,8 +273,8 @@ Mã thoát và dòng cần đọc:
 - **0**: log hợp lệ. Đọc dòng `VERDICT=CHỈ_DỮ_LIỆU ...` (không hàng nào có kết luận, mục 1), các dòng `RTX_VERDICT`
   (tình trạng số liệu của bốn hàng ở hai lượt) và `RTX_DATA` (số). Dòng VERDICT kết thúc bằng định danh GPU của cặp
   lượt: `adapter=<tên do bộ vẽ báo> identity=renderer_name backend=unverified burst_identity=none`, rồi bằng chứng
-  binary đo là của HEAD sạch: `head=<HEAD> tree=<HEAD^{tree}> bin=<SHA-256 tệp chạy> toolchain=<SHA-256 của rustc -Vv +
-  cargo -V>` (cùng ở hai lượt, mục 3.0). Báo cáo ghi nguyên như vậy: tên adapter là tên do bộ vẽ báo, backend không xác
+  binary đo là của HEAD sạch: `head=<HEAD> tree=<HEAD^{tree}> workload=<SHA-256 workload> bin=<SHA-256 tệp chạy>
+  toolchain=<SHA-256 của rustc -Vv + cargo -V>` (cùng ở hai lượt, mục 3.0). Báo cáo ghi nguyên như vậy: tên adapter là tên do bộ vẽ báo, backend không xác
   minh, phần burst không có định danh (mục 7).
 - **1**: có ô D (số tất định lệch giữa các vòng). Khoá bị ảnh hưởng có `det=1`, hàng là `THIẾU_VÒNG`; báo kèm các dòng
   `PATH_DETERMINISTIC_DIFF`.
@@ -284,7 +291,7 @@ Một lượt `measure` có hai phần.
 **Metadata** `RTX_META`:
 
 - HEAD, tree, cây sạch (toàn bộ, mục 3.0), băm kit, băm parser Linux đã ghim;
-- SHA-256 của `frame_report.rs`, `path_fixtures.rs` và tệp chạy;
+- SHA-256 của workload (mọi nguồn định nghĩa workload, mục 3.0) và của tệp chạy;
 - host, OS, Python, tên CPU, số luồng, `rustc -Vv`, `cargo -V`;
 - chế độ năng lượng, nguồn điện, adapter mong đợi, nội dung tệp khoá (`lock`) và thẻ của lượt (`lock_tag`),
   `CARGO_TARGET_DIR`, giờ UTC bắt đầu (tới micro giây, lấy lúc bắt đầu `measure`, trước build); `counters` (`windows` hay `fake`).
@@ -332,6 +339,26 @@ Parser kiểm tính nhất quán của các số này:
 - Băm này nằm trong `RTX_META linux_parse=` của mọi log [meta.linux]. Băm của chính kit này nằm ở `kit=` [meta.kit]:
   log phải đọc bằng parser của đúng kit đã đo.
 - `test_run.py` đối chiếu lịch xoay cảnh GPU và tập ký tự mã hoá của `kitlib` với chuỗi nguồn của `frame_report.rs`.
+
+### 5.1 Phát hiện về kit Linux (#171)
+
+Mục 3 của Codex pathb9rtx-r4. Kit Linux `changes/WP-PATH-perf/` thuộc #171 và KHÔNG được sửa ở PR này; phần dưới ghi
+lại để PM áp dụng ở #171.
+
+- **Lỗ hổng.** `kit_meta` của `changes/WP-PATH-perf/run.sh` ghi `fr=` = SHA-256 của `frame_report.rs` của gốc cây đo,
+  và `kit=` = băm `KIT_FILES` (`parse.py prepare.sh probe_frame.rs probe_tess.rs run.sh test_parse.py
+  test_property.py`). Không phần nào băm `crates/macon-engine/examples/frame_report/path_fixtures.rs`, tệp chứa trực
+  tiếp hình H1-H3, các cảnh miss và burst của chế độ `path`. Fixture đổi sau khi dựng cây đo thì `KIT_META` có thể không
+  đổi.
+- **Hệ quả.** Các số liệu Linux đã đo không phụ thuộc lỗ hổng này: cây đo là `git archive` cố định theo commit
+  (`a=` của `KIT_META`, từ `.bench/commits`), nên fixtures của lượt đo là fixtures của commit đó. Nhưng `KIT_META` tự nó
+  không chứng minh được fixtures: hai cây cùng `a=`, `kit=`, `fr=` mà khác `path_fixtures.rs` (cây bị sửa tay sau khi
+  dựng) cho cùng một dòng `KIT_META`.
+- **Đề xuất sửa** (PM áp dụng khi đo lại hai dòng CPU của #171): `kit_meta` băm cả thư mục fixtures, ví dụ thêm một
+  trường `fixtures=` = SHA-256 của các dòng `<tên> <sha256>` của mọi tệp `git ls-files` trong
+  `crates/macon-engine/examples/frame_report/` (hay thêm thư mục đó vào `KIT_FILES`, như kit RTX băm toàn bộ nguồn
+  workload ở mục 3.0), parser Linux đòi trường mới và so nó giữa hai lượt, test đổi một byte ở `path_fixtures.rs` ⇒
+  `KIT_META` đổi. Sửa `parse.py` của kit Linux thì `LINUX_PARSE_SHA256` của kit RTX phải ghim lại (mục 5).
 
 ## 6. Thay đổi ở `frame_report` (chỉ thêm)
 
@@ -466,11 +493,16 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,
   chưa ghi log; tệp trong `--out`, `target/`, `target-gpu/`, `__pycache__/` ⇒ qua. Bẩn sau build (mã 8), giữa lượt (mã
   8, `failed`; tệp được stage vào thư mục đầu ra cũng là bẩn), commit hay toolchain đổi giữa lượt (mã 7), tệp chạy đổi
-  giữa lượt hay trước kiểm adapter (mã 9), luật thư mục miễn trừ (mã 2), metadata ghi đúng HEAD/tree/toolchain/`bin`.
+  giữa lượt hay trước kiểm adapter (mã 9), luật thư mục miễn trừ (mã 2), metadata ghi đúng
+  HEAD/tree/toolchain/workload/`bin`.
+  Workload: danh sách đúng (tệp `frame_report*`, mọi tệp trong `frame_report/`, tệp nạp qua `#[path]`/`include_bytes!`,
+  không tệp khác hay tệp chỉ nêu trong comment); đổi một byte ở `path_fixtures.rs`, tệp được nạp hay phông ⇒ băm đổi,
+  ở tệp khác ⇒ không; `path_fixtures.rs` đổi một byte chưa commit ⇒ mã 8, commit giữa lượt ⇒ mã 7.
   120 kịch bản ngẫu nhiên (`RTX_PROV_SEED`, `RTX_PROV_SCALE`): sửa/thêm/xoá/stage/đổi tên, so `provenance.dirty` với
-  mô hình tham chiếu ba bản HEAD/index/cây làm việc. 8 đột biến phải bị bắt: bỏ kiểm cuối lượt, bỏ kiểm trước chạy GPU,
-  chỉ kiểm tệp đã theo dõi, bỏ băm binary, bỏ kiểm trước build, bỏ kiểm sau build, miễn trừ cả mục đã theo dõi trong
-  thư mục miễn trừ, nhận thư mục miễn trừ lồng nhau.
+  mô hình tham chiếu ba bản HEAD/index/cây làm việc. 11 đột biến phải bị bắt: bỏ kiểm cuối lượt, bỏ kiểm trước chạy
+  GPU, chỉ kiểm tệp đã theo dõi, bỏ băm binary, bỏ kiểm trước build, bỏ kiểm sau build, miễn trừ cả mục đã theo dõi
+  trong thư mục miễn trừ, nhận thư mục miễn trừ lồng nhau, workload bỏ thư mục `frame_report*/`, workload bỏ tệp nạp
+  qua `#[path]`/`include_*!`, băm workload không vào ghim.
 - `test_gpulock.py`: đọc `ps` (POSIX, MSYS `-f`/`-l`) và đổi pid Windows → MSYS; dòng lệnh của gpu-run.sh. BẢNG TRẠNG
   THÁI: lượt đúng + 7 trạng thái sai (`lose`, `steal`, `kill_owner`, `foreign_owner`, `wrong_cmd`, `ps_fails`,
   `driver_gone`) × 8 loại điểm kiểm (đầu lượt, trước/trong kiểm adapter, trước vòng đầu, trước/trong một lần chạy, giữa

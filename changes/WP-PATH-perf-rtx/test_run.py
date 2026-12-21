@@ -480,8 +480,8 @@ class SourcePinTest(unittest.TestCase):
             return R.main(argv)
 
     def pin(self, head):
-        return {"head": head, "tree": "d" * 40, "dirty": (), "rustc": "rustc x", "cargo": "cargo x", "fr": "f" * 64,
-                "fixtures": "e" * 64}
+        return {"head": head, "tree": "d" * 40, "dirty": (), "rustc": "rustc x", "cargo": "cargo x",
+                "workload": "f" * 64}
 
     def test_unchanged_pin_records_the_pinned_head(self):
         a = "a" * 40
@@ -501,7 +501,7 @@ class SourcePinTest(unittest.TestCase):
             self.assertRegex(f.read(), r"\nRTX_END status=failed ended=\S+\n\Z")
 
     def test_source_hash_change_is_caught(self):
-        changed = dict(self.pin("a" * 40), fr="0" * 64)
+        changed = dict(self.pin("a" * 40), workload="0" * 64)
         self.assertEqual(self.run_with_pins([self.pin("a" * 40)] * 2 + [changed]), 7)
 
 
