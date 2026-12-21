@@ -17,7 +17,7 @@
 //! | `Accounting` (`resource/mod.rs`) | `diagnostics` (cả trường thêm sau của `Diagnostics`) | — | cấu hình, byte giữ ngoài phần dựng, `pending_instance` (chỗ giữ thật, cân bằng quanh mỗi lần dựng), `buffers_created` |
 //! | `FrameWork` (`profile.rs`) | `primitives`, `shadows`, bộ đếm và damage đặt sau phần dựng, `layers*` | — | `submits`, byte tải, buffer và target tạo, đỉnh target, thời gian, mẫu GPU |
 //! | `LayerCounters` (`gpu/draw/layer.rs`) | `nested_skipped` | — | quyết định của chính lớp (`rebuilds` cộng trước lần dựng lại), lớp con đã dựng (3.6 (iv), b6), `budget_fallbacks` |
-//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget`, `atlas_full` (cờ glyph mới bị từ chối) | — | atlas, cache glyph (không tải lại; trong lần phát lại cổng cache đầy đếm số mục của lần dựng đầu, `replay_entries`), `uploaded_bytes`, pipeline |
+//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget`, `atlas_full` (cờ glyph mới bị từ chối); cache glyph (mục chèn sau lúc chụp ra khỏi cache, sang `stale`) và bộ xếp của hai atlas: mọi quyết định vẽ hay bỏ của lần phát lại là của đường `main` từ trạng thái lúc chụp | — | texture atlas và texel đã ghi (glyph cấp lại đúng chỗ cũ không tải lại), atlas màu đã tạo, `uploaded_bytes`, khoá glyph màu chưa hỗ trợ, pipeline |
 //! | `PaintState` (`gpu/paint.rs`) | `frame_stops`, `fallbacks` | — | hỗ trợ của device, giới hạn, pipeline |
 //! | `ShadowState` (`gpu/shadow.rs`) | `budget_fallbacks` | — | định dạng, pipeline |
 //! | `PathState` (`gpu/path.rs`) | `room_drops` | — | cấu hình, van và khung chờ submit (đổi sau phần dựng), sổ bộ nhớ |
@@ -43,7 +43,7 @@ use super::Gpu;
 
 /// Bản chụp trạng thái hạch toán của khung trước lần dựng đầu của một lớp cần target (mọi trường "khôi phục" và
 /// "không cộng" của bảng).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(in crate::gpu) struct ReplayMark {
     acct: AccountingMark,
     work: FrameWork,

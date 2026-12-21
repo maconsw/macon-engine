@@ -2253,6 +2253,7 @@ fn cache_run(
     set_replay_hooks(content, shrink, deny);
     layer_hooks::set_squeeze(squeeze);
     let (result, _) = rig.try_draw(list, (48.0, 32.0), 1.0, Color::WHITE);
+    assert_eq!(rig.r.gpu.stale_glyphs(), 0, "{what}: glyph cũ sau khung");
     let stats = rig.r.resource_stats();
     let d = stats.diagnostics;
     Some(CacheRun {
@@ -2270,7 +2271,8 @@ fn cache_run(
 /// [`Squeeze`] bớt thêm theo lượt. Mỗi dòng phát lại có hai ca: lần dựng đầu còn 1 quad cho đoạn cuối ("e") và lần
 /// giữ còn 2 ("é"; ngân sách lúc phát lại LỚN hơn), hoặc ngược lại (NHỎ hơn). Oracle độc lập: dòng một lần dựng (L7 cho
 /// L9, L5 cho L8 và L10) trên bộ vẽ mới với đúng chỗ của lần giữ. Ảnh hoặc lỗi, `glyphs_dropped`, `texts_skipped`,
-/// `over_budget` và số mục cache phải bằng nhau. Tiền đề: font thử ghép "e" + U+0301 thành "é".
+/// `over_budget` và số mục cache phải bằng nhau; sau khung không còn glyph cũ nào chờ dùng lại (`stale` chỉ sống trong
+/// lần phát lại). Tiền đề: font thử ghép "e" + U+0301 thành "é".
 #[test]
 fn layer_replay_glyph_cache_budget_differs() {
     let _watchdog = crate::gpu::test_watchdog();

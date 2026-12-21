@@ -1008,6 +1008,12 @@ impl Gpu {
         self.paint.set_byte_cap(cap);
     }
 
+    /// Số glyph của lần phát bị bỏ còn chờ lần phát lại dùng lại (chỉ test): 0 ngoài lần phát lại nội dung lớp.
+    #[cfg(test)]
+    pub(crate) fn stale_glyphs(&self) -> usize {
+        self.text.stale_glyphs()
+    }
+
     /// Số path đã bỏ vì chỗ của lớp, cộng dồn (chỉ test).
     #[cfg(test)]
     pub(crate) fn path_room_drops(&self) -> u64 {

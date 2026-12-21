@@ -29,7 +29,7 @@ use font::{LoadedFont, NEXT_OWNER, WINDOWS_DEFAULT_GENERICS, system_font_bytes};
 pub(crate) use layout::take_longest_shaped;
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
-pub(crate) use raster::{PlacedGlyph, Raster};
+pub(crate) use raster::{GlyphBitmap, PlacedGlyph, Raster};
 pub use report::{GlyphReport, TextStats};
 pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextStyle};
 
