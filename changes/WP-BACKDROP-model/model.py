@@ -584,6 +584,127 @@ def check_api_rules():
         prev = pub
     if api_rows()[-1][2]:
         fails.append(f"còn biến thể nội bộ sau bước cuối: {api_rows()[-1][2]}")
+    g = step_graph()
+    for i, a in enumerate(order):  # thứ tự của bảng phải là một thứ tự merge được phép (review Codex r7)
+        for b in order[i + 1:]:
+            if b in ancestors(a, g):
+                fails.append(f"thứ tự bước của bảng api: {b} đứng sau {a} nhưng là tổ tiên của {a}")
+    return fails
+
+
+# ---------------------------------------------------------------------------------------------
+# Giao và dùng (review Codex r7; lớp lỗi lặp của r6, r7: một test, móc hay API dùng ở bước sớm hơn bước giao nó). Nguồn
+# duy nhất của "mục nào giao ở bước nào, bước nào dùng": bảng sinh `table:flow` (WP-BACKDROP 5.1), luật
+# `check_flow_rules` (bước giao là tổ tiên, hoặc chính nó, của mọi bước dùng trong đồ thị phụ thuộc) và
+# `check_flow_text` (cột "Cần" và hàng bước của kế hoạch khớp dữ liệu này, hai chiều).
+
+# Chuỗi tuần tự của mỗi WP (WP-BACKDROP 5 "tuần tự", 5.1; WP-GLASS A.5 "`gl0` ⇒ … ⇒ `gl5` ⇒ `gl7` ⇒ `gl6`"; B.3). Bước
+# đo (`bk0`, `gl0`, `rf0`) không giao mục nào và không nằm trong chuỗi: cạnh tới chúng chỉ qua cột "Cần". WP-BLUR không có
+# chuỗi ở đây (cột "Cần" của nó chỉ ghi WP-LAYER, và `bl2` làm được trước `bl1`, WP-BLUR 5.1 (5)): bước `bl*` chỉ là tổ
+# tiên qua cạnh "Cần" ghi rõ, nên luật không bao giờ coi một bước `bl*` là đã merge khi kế hoạch không buộc.
+STEP_CHAINS = (tuple(f"bk{i}" for i in range(1, 15)), ("gl1", "gl2", "gl3", "gl4", "gl5", "gl7", "gl6"),
+               tuple(f"rf{i}" for i in range(1, 7)))
+# Cột "Cần" của các bảng bước (WP-BACKDROP 5, WP-GLASS A.5, B.3): mọi tên bước nêu trong ô, so với văn bản.
+STEP_NEEDS = {
+    "bk0": ("L-b4", "bl5", "L-b0"), "bk1": ("L-b1", "bl1"), "bk2": ("bl3",), "bk3": ("bl4", "L-b3"),
+    "bk4": ("bk3", "L-b4"), "bk5": ("bk4", "L-b5", "L-b7"), "bk6": ("bk5", "bl5"), "bk7": ("bk6", "bl6"),
+    "bk8": ("bk7", "L-b6", "bl8"), "bk9": ("bk8", "bl7"), "bk10": ("bk9", "L-b8", "bl9"),
+    "bk11": ("bk10", "L-b9", "L-b10", "bl10", "bl11"), "bk12": ("bk11", "L-b11", "bl12"),
+    "bk13": ("bk12", "L-b12", "bl13"), "bk14": ("bk13", "L-b13", "bl14"),
+    "gl0": ("bk6",), "gl1": ("bk1",), "gl2": ("bk2",), "gl3": ("gl2", "bk7"), "gl4": ("gl3", "bk9"),
+    "gl5": ("gl4", "bk13"), "gl7": ("gl5",), "gl6": ("gl7",),
+    "rf0": ("gl6",), "rf1": ("rf0",), "rf2": ("rf1",), "rf3": ("rf2",), "rf4": ("rf3",), "rf5": ("rf4",), "rf6": ("rf5",),
+}
+STEP_TOKEN_RE = re.compile(r"\b(?:bk|bl|gl|rf)\d+\b|\bL-b\d+\b")
+STEP_ROW_RE = re.compile(r"^\| \*\*((?:bk|gl|rf)\d+)\*\* \|.*$", re.M)
+
+DOCTEST_VIS = "effect_variants_not_public_before_gl6"
+# (mục, loại, chuỗi nhận diện trong hàng bước hoặc None, bước giao, {bước dùng: bằng chứng trong hàng, None = chuỗi nhận
+# diện}, {bước thăm dò bản tạm (không commit, không tính luật): lý do}). Bước `bl*` không quét (WP-BLUR.md ngoài mô hình).
+FLOW_ITEMS = (
+    ("`Effect` công khai (`Effect::Blur`, `with_effects` gọi từ crate ngoài)", "API công khai", None, "bl9",
+     {"bk10": DOCTEST_VIS, "gl5": DOCTEST_VIS, "gl6": DOCTEST_VIS, "rf2": DOCTEST_VIS}, {}),
+    (f"doctest `{DOCTEST_VIS}` (cặp `compile_fail`/đối chứng, 3.1)", "test", DOCTEST_VIS, "bk10",
+     {"gl5": None, "gl6": None, "rf2": None}, {}),
+    ("`FORCE_BACKDROP_SOLID`", "móc kiểm thử", "FORCE_BACKDROP_SOLID", "bk7", {"bk8": None, "bk9": None, "gl3": None}, {}),
+    ("`DENY_BACKDROP_BYTES`", "móc kiểm thử", "DENY_BACKDROP_BYTES", "bk9", {"bk10": "DM-K"}, {}),
+    ("`DENY_SCENE_R`", "móc kiểm thử", "DENY_SCENE_R", "bk5", {"bk10": "DM-K", "gl3": None}, {}),
+    ("`MAX_BACKDROPS`", "hằng", "MAX_BACKDROPS", "bk2",
+     {"bk5": "backdrop_rank_ninth_falls_back", "bk9": "frame_stats_nine_backdrops", "gl6": None}, {}),
+    ("`EffectEntry`", "API nội bộ", "EffectEntry", "bk2", {"gl2": None, "gl6": None, "rf2": None, "rf6": None},
+     {"bk0": "D-2, bản tạm"}),
+    ("`BackdropFilter`", "API nội bộ (`gl6` công khai)", "BackdropFilter", "bk2", {"gl6": None}, {}),
+    ("`FrameStats::backdrops`", "bộ đếm", "FrameStats::backdrops", "bk2", {"gl6": None}, {}),
+    ("`DisplayList::backdrop_count`", "API nội bộ", "backdrop_count", "bk2", {"bk5": "scene_reads"}, {}),
+    ("`COPY_SRC` của `TargetDesc::viewport`", "cờ target", "COPY_SRC", "bk4", {}, {"bk0": "D-4, bản vá tạm"}),
+    ("`graphics/backdrop_ref.rs`", "tệp thử", "backdrop_ref", "bk1",
+     {"bk3": "backdrop_plan_matches_model", "bk6": "backdrop_gpu_in_interval_", "gl1": None, "rf3": None}, {}),
+    ("`gpu/backdrop_plan.rs`", "tệp", "gpu/backdrop_plan.rs", "bk3", {"rf3": None}, {}),
+    ("`gpu/backdrop.wgsl`", "tệp", "gpu/backdrop.wgsl", "bk5", {"bk7": "fs_backdrop_solid"}, {}),
+)
+
+
+def step_graph():
+    """Cạnh "cần": cột "Cần" (`STEP_NEEDS`) cộng chuỗi tuần tự (`STEP_CHAINS`)."""
+    g = {s: set(v) for s, v in STEP_NEEDS.items()}
+    for chain in STEP_CHAINS:
+        for a, b in zip(chain, chain[1:]):
+            g.setdefault(b, set()).add(a)
+    return g
+
+
+def ancestors(step, g):
+    """Tổ tiên của `step` (gồm chính nó): mọi bước phải merge trước nó ở mọi thứ tự merge được phép."""
+    seen, todo = {step}, [step]
+    while todo:
+        for p in g.get(todo.pop(), ()):
+            if p not in seen:
+                seen.add(p)
+                todo.append(p)
+    return seen
+
+
+def check_flow_rules():
+    """Luật giao/dùng (review Codex r7). Rỗng = đạt."""
+    fails, g = [], step_graph()
+    for s in g:
+        if any(s in ancestors(p, g) for p in g[s]):
+            fails.append(f"đồ thị phụ thuộc có vòng qua {s}")
+    for name, _kind, _tok, dlv, uses, probes in FLOW_ITEMS:
+        for u in uses:
+            if dlv not in ancestors(u, g):
+                fails.append(f"{name}: dùng ở {u} nhưng giao ở {dlv}, không phải tổ tiên của {u} (thứ tự merge được phép "
+                             f"cho {u} merge trước {dlv})")
+        if dlv in uses or dlv in probes or set(uses) & set(probes):
+            fails.append(f"{name}: bước giao/dùng/thăm dò trùng")
+    return fails
+
+
+def check_flow_text(texts):
+    """Cột "Cần" khớp `STEP_NEEDS`; hàng bước giao và dùng chứa chuỗi nhận diện hay bằng chứng; mọi hàng bước chứa
+    chuỗi nhận diện là bước giao, dùng hoặc thăm dò của mục (hai chiều)."""
+    fails, rows = [], {}
+    for path in (BACKDROP_MD, GLASS_MD):
+        for mt in STEP_ROW_RE.finditer(texts[path]):
+            rows[mt.group(1)] = (os.path.basename(path), mt.group(0))
+    if set(rows) != set(STEP_NEEDS):
+        fails.append(f"hàng bước của kế hoạch {sorted(rows)} != STEP_NEEDS {sorted(STEP_NEEDS)}")
+    for s, (base, line) in rows.items():
+        need = set(STEP_TOKEN_RE.findall(_cells(line)[-2]))
+        if need != set(STEP_NEEDS.get(s, ())):
+            fails.append(f"{base}: cột Cần của {s} {sorted(need)} != mô hình {sorted(STEP_NEEDS.get(s, ()))}")
+    for name, _kind, tok, dlv, uses, probes in FLOW_ITEMS:
+        if tok is not None and dlv in rows and tok not in rows[dlv][1]:
+            fails.append(f"{name}: hàng {dlv} (bước giao) không nêu {tok!r}")
+        for u, ev in uses.items():
+            ev = ev or tok
+            if u in rows and ev not in rows[u][1]:
+                fails.append(f"{name}: hàng {u} (bước dùng) không nêu {ev!r}")
+        if tok is not None:
+            extra = sorted(s for s, (_b, line) in rows.items() if tok in line and s != dlv and s not in uses
+                           and s not in probes)
+            if extra:
+                fails.append(f"{name}: hàng {extra} nêu {tok!r} mà không là bước giao/dùng/thăm dò của mô hình")
     return fails
 
 
@@ -1323,10 +1444,20 @@ def api_table(r):
     `EffectEntry` nội bộ, mục công khai mới, nguồn quyết định."""
     def names(vs):
         return ", ".join(f"`{v}`" for v in vs) if vs else "—"
-    return md_table(["Bước (thứ tự thực hiện)", "biến thể của `Effect` (công khai)", "biến thể riêng của `EffectEntry` "
+    return md_table(["Bước (một thứ tự merge được phép)", "biến thể của `Effect` (công khai khi `Effect` công khai, từ `bl9`)",
+                     "biến thể riêng của `EffectEntry` "
                      "(`pub(crate)`)", "mục công khai mới", "công khai theo"],
                     [[f"`{s}`", names(pub), names(internal), "; ".join(new) if new else "— (không mục công khai mới)",
                       src] for s, pub, internal, new, src in r["api_milestones"]])
+
+
+def flow_table(_r):
+    """Giao và dùng (WP-BACKDROP 5.1): sinh từ `FLOW_ITEMS`; bằng chứng ghi khi khác chuỗi nhận diện của mục."""
+    def uses(u):
+        return ", ".join(f"`{s}`" + (f" (`{ev}`)" if ev else "") for s, ev in u.items()) or "—"
+    return md_table(["Mục", "loại", "bước giao", "bước dùng (bằng chứng trong hàng bước)", "thăm dò bản tạm (ngoài luật)"],
+                    [[name, kind, f"`{dlv}`", uses(u), ", ".join(f"`{s}` ({why})" for s, why in pr.items()) or "—"]
+                     for name, kind, _tok, dlv, u, pr in FLOW_ITEMS])
 
 
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
@@ -1338,6 +1469,7 @@ GENERATED[("table", "cm_then")] = ("WP-GLASS.md", lambda r: cm_then_table(r))
 GENERATED[("table", "hk_bytes")] = ("WP-BACKDROP.md", hk_bytes_table)
 GENERATED[("table", "hk_ladder")] = ("WP-BACKDROP.md", hk_ladder_table)
 GENERATED[("table", "api")] = ("WP-BACKDROP.md", api_table)
+GENERATED[("table", "flow")] = ("WP-BACKDROP.md", flow_table)
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
 
@@ -1848,6 +1980,14 @@ def out(s=""):
 _ORIG = {"panel": panel, "sum_key": sum_key}
 
 
+def _flow_with(i, **kw):
+    """`FLOW_ITEMS` với mục `i` đổi `dlv` (bước giao) và/hoặc `uses` (bước dùng)."""
+    name, kind, tok, dlv, uses, probes = FLOW_ITEMS[i]
+    items = list(FLOW_ITEMS)
+    items[i] = (name, kind, tok, kw.get("dlv", dlv), kw.get("uses", uses), probes)
+    return tuple(items)
+
+
 def _clip_to_no_empty(box, dst):
     """Bản cũ (trước review r4): không xử lý giao rỗng, trả hộp đảo biên."""
     return (max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1]))
@@ -1945,6 +2085,21 @@ MODEL_MUTANTS = [
     ("thang", "bỏ khúc xạ/backdrop trước khi hạ bậc E* (bước 1 chỉ k = 0 với mọi σ_b)",
      {"_step1_levels": lambda s, m: [0]}),
     ("thang", "backdrop σ_b > 0 không hạ theo k", {"backdrop_level": lambda s, k: 0}),
+    ("luồng", "hồi quy r7: doctest đối chứng ở bk2 (Effect công khai giao ở bl9)",
+     {"FLOW_ITEMS": _flow_with(0, uses={"bk2": DOCTEST_VIS, "gl2": DOCTEST_VIS, "gl6": DOCTEST_VIS, "rf2": DOCTEST_VIS})}),
+    ("luồng", "hồi quy r7: FORCE_BACKDROP_SOLID giao ở bk9, dùng ở bk7, bk8",
+     {"FLOW_ITEMS": _flow_with(2, dlv="bk9", uses={"bk7": None, "bk8": None, "gl3": None})}),
+    ("luồng", "doctest mở rộng ở gl2 (gl2 merge được trước bl9)",
+     {"FLOW_ITEMS": _flow_with(0, uses={"bk10": DOCTEST_VIS, "gl2": DOCTEST_VIS, "gl6": DOCTEST_VIS, "rf2": DOCTEST_VIS})}),
+    ("luồng", "đổi bước giao: MAX_BACKDROPS giao ở bk5", {"FLOW_ITEMS": _flow_with(5, dlv="bk5", uses={
+        "bk2": None, "bk9": "frame_stats_nine_backdrops", "gl6": None})}),
+    ("luồng", "đổi bước dùng: DENY_SCENE_R dùng ở bk4 (trước bước giao bk5)",
+     {"FLOW_ITEMS": _flow_with(4, uses={"bk4": "DENY_SCENE_R", "bk10": "DM-K", "gl3": None})}),
+    ("luồng", "bỏ chuỗi tuần tự của WP-BACKDROP (chỉ cột Cần)", {"STEP_CHAINS": STEP_CHAINS[1:]}),
+    ("luồng", "cột Cần của bk2 thêm bl9 trong mô hình (lệch văn bản)",
+     {"STEP_NEEDS": dict(STEP_NEEDS, bk2=("bl3", "bl9"))}),
+    ("luồng", "bảng api xếp bk3 trước bk2", {"API_STEP_ORDER": ("bl9", "bk3", "bk2", "gl2", "gl5", "gl7", "gl6", "rf2",
+                                                               "rf6")}),
     ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
      {"panel": lambda box, dst, sig, k=0, m=0, content=None: _ORIG["panel"](box, dst, sig, k, m)}),
     ("cull", "Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop)",
@@ -1956,6 +2111,9 @@ NAMED_MUTANTS = [
     (BACKDROP_MD, "| N-K2 |", "10.094.080 B (9,63 MiB)", "1 B (0 MiB)", "r3: N-K2 sửa thành 1 B (0 MiB)"),
     (GLASS_MD, "| `tail.params` | 208 |", "| 208 |", "| 209 |", "r4: BackdropParamsGlass tail.params 208 ⇒ 209"),
     (GLASS_MD, "`reach(σ_b) + 25`", "`reach(σ_b) + 25`", "`reach(σ_b) + 24`", "r5: X17 (2) backdrop_read +25 ⇒ +24"),
+    (BACKDROP_MD, "| **bk2** |", "| `effect_entry_projection`,", "| `effect_variants_not_public_before_gl6`, "
+     "`effect_entry_projection`,", "r7: doctest visibility trả về hàng bk2"),
+    (BACKDROP_MD, "| **bk2** |", "| `bl3` | S |", "| `bl3`, `bl9` | S |", "r7: cột Cần của bk2 thêm bl9 (lệch mô hình)"),
 ]
 
 
@@ -1971,13 +2129,14 @@ def _run_patched(patches, fn):
 
 def doc_fails(texts, r, items):
     """Mọi kiểm của văn bản: bảng sinh, quét bảng viết tay, số gắn neo, khoảng trắng."""
-    return check_tables(texts, r) + check_hand_tables(texts) + check_docs(texts, items) + check_whitespace(texts)
+    return (check_tables(texts, r) + check_hand_tables(texts) + check_docs(texts, items) + check_whitespace(texts)
+            + check_flow_text(texts))
 
 
 def _model_fails(texts):
     r = compute()
-    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_param_names(texts)
-             + check_tables(texts, r))
+    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules()
+             + check_param_names(texts) + check_flow_text(texts) + check_tables(texts, r))
     if not fails:
         fails = check_docs(texts, doc_spec(r))
     return fails
@@ -2024,8 +2183,8 @@ def main(argv):
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
         own = f.read()
     items = doc_spec(r)
-    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_param_names(texts)
-             + doc_fails(texts, r, items)
+    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules()
+             + check_param_names(texts) + doc_fails(texts, r, items)
              + check_whitespace({__file__: own}))
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
@@ -2063,7 +2222,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "phủ ghim", "quét")}
+                                "luồng", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
