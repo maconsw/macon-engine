@@ -163,6 +163,8 @@ def main():
     assert a_times == one, (a_times, one)
 
     checks = [
+        ('- Q-L1 (chủ dự án', ['(%s B so %s B)' % (vn_int(s20['exact']), vn_int(s20s['exact']))]),
+        ('Theo lớp mô tả, quét tuyến tính', ['%s cây × 2 thứ tự' % vn_int(p['cases'])]),
         ('| S20 (20 lớp anh em', [vn_int(s20['now']), vn_int(s20['exact']), vn_int(s20s['exact']),
                                   '%d / %d' % (s20['passes'], s20s['passes'])]),
         ('| S20, gốc 4 mẫu', [vn_int(m4['now']), vn_int(m4['exact']), vn_int(m4s['exact']),
