@@ -40,7 +40,7 @@
 //!   bị trần chặn, B4), `burst` (headless đồng hồ ảo, công tessellation mỗi khung như cửa sổ: B1..B3, nhiều path
 //!   mới cùng lúc; mỗi khung `frame_ns`, `encode_ns`, `upload_ns`, số path hoãn, số khung tới khi hết hàng). Chỉ
 //!   dùng API công khai: `tessellate_ns`, `tessellate_units` không có trong API nên phần nội bộ đo bằng kit. Không
-//!   có trên `main` trước WP-PATH b3. `--first-round N` (chỉ chế độ này, mặc định 0): số của vòng đầu, để kit chạy
+//!   có trên `main` trước WP-PATH b3. `--first-round N` (chỉ `path` và `path-gpu`, mặc định 0): số của vòng đầu, để kit chạy
 //!   mỗi vòng ngoài một tiến trình (`--rounds 1`) mà thứ tự cảnh của `hit` và thứ tự khối `miss`/`hit` vẫn đổi theo
 //!   vòng ngoài; dòng `PATHM` ghi `round` là số vòng này. `--msaa off|x4|auto` (chỉ `path` và `path-gpu`; mặc định
 //!   `off`, như khi không có cờ): số mẫu của bộ vẽ offscreen và của headless; có cờ thì in thêm một dòng
@@ -111,7 +111,7 @@ struct Args {
     cols: usize,
     frames: usize,
     rounds: usize,
-    /// Số của vòng đầu (chỉ chế độ `path`; `None` = 0).
+    /// Số của vòng đầu (chỉ chế độ `path`, `path-gpu`; `None` = 0).
     first_round: Option<usize>,
     /// Số mẫu và tên in ra (chỉ chế độ `path`, `path-gpu`; `None` = không có cờ, tức `Off`).
     msaa: Option<(Msaa, &'static str)>,
@@ -194,7 +194,7 @@ fn parse_args() -> Result<Args, String> {
         ));
     }
     if args.first_round.is_some() && args.command != "path" && args.command != "path-gpu" {
-        return Err("--first-round chỉ dùng cho chế độ path".into());
+        return Err("--first-round chỉ dùng cho chế độ path và path-gpu".into());
     }
     if args.msaa.is_some() && args.command != "path" && args.command != "path-gpu" {
         return Err("--msaa chỉ dùng cho chế độ path và path-gpu".into());
@@ -1255,6 +1255,10 @@ const PATH_TARGET: Size = Size::new(path_fixtures::TARGET_W, path_fixtures::TARG
 const BURST_SETTLE: Duration = Duration::from_secs(1);
 /// Số khung do app tự xin tối đa trong một đợt (chỉ khi van redraw dừng mà path vẫn hoãn); vượt là lỗi.
 const BURST_MAX_APP_FRAMES: usize = 1_000;
+/// Số khung tối đa của một đợt, MỌI khung (do van redraw của bộ vẽ hay do app xin); vượt là lỗi. Nhánh
+/// `RedrawRequested` đặt lại hẹn giờ ở mỗi khung, nên một chuỗi redraw không dừng không bao giờ tới nhánh `Timer` (nơi
+/// đếm `BURST_MAX_APP_FRAMES`): cận này được kiểm ở cả hai nhánh (`BurstApp::count_frame`, `BurstApp::frames_left`).
+const BURST_MAX_FRAMES: usize = 1_000;
 
 /// In một dòng `PATHM <phần> k=v ...` (máy đọc: `changes/WP-PATH-perf/parse.py`). Giá trị không chứa khoảng trắng.
 fn pathm(section: &str, fields: &[(&str, String)]) {
@@ -1453,6 +1457,51 @@ fn locked<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
 }
 
 impl BurstApp {
+    /// App của một kịch bản: `bursts` đợt (đợt 0 khởi động), kết quả ghi vào các kênh dùng chung với người gọi.
+    fn new(
+        name: &'static str,
+        bursts: usize,
+        app_requested: Arc<Mutex<Vec<usize>>>,
+        frames: Arc<Mutex<Vec<BurstFrame>>>,
+        summary: Arc<Mutex<Vec<usize>>>,
+        error: Arc<Mutex<Option<String>>>,
+    ) -> Self {
+        BurstApp {
+            name,
+            bursts,
+            burst: 0,
+            frame_in_burst: 0,
+            list: DisplayList::new(),
+            started: false,
+            last_attempt: 0,
+            deferred: 0,
+            dropped: 0,
+            last_delta: None,
+            timer: None,
+            app_requested,
+            frames,
+            summary,
+            error,
+        }
+    }
+
+    /// Lỗi nếu đợt đã có `frames` khung mà vẫn vượt `BURST_MAX_FRAMES`.
+    fn frames_left(&self, frames: usize) -> Result<(), String> {
+        if frames > BURST_MAX_FRAMES {
+            return Err(format!(
+                "{}: đợt {} quá {BURST_MAX_FRAMES} khung (chuỗi redraw không dừng)",
+                self.name, self.burst
+            ));
+        }
+        Ok(())
+    }
+
+    /// Đếm một khung của đợt (nhánh `RedrawRequested`, mọi khung); vượt `BURST_MAX_FRAMES` là lỗi.
+    fn count_frame(&mut self) -> Result<(), String> {
+        self.frame_in_burst += 1;
+        self.frames_left(self.frame_in_burst)
+    }
+
     /// Ghi lỗi rồi dừng vòng lặp. Khoá lỗi bị đầu độc vẫn được ghi (lấy dữ liệu bên trong): lỗi không được mất.
     fn fail(&mut self, ctx: &mut Context, message: String) {
         *self.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
@@ -1517,7 +1566,7 @@ impl BurstApp {
             }
             PlatformEvent::RedrawRequested => {
                 self.observe(ctx)?;
-                self.frame_in_burst += 1;
+                self.count_frame()?;
                 ctx.draw(self.list.clone());
                 self.arm(ctx)?;
             }
@@ -1539,6 +1588,8 @@ impl BurstApp {
                     if *asked > BURST_MAX_APP_FRAMES {
                         return Err(format!("{}: đợt {} không hết hàng", self.name, self.burst));
                     }
+                    drop(all);
+                    self.frames_left(self.frame_in_burst + 1)?;
                     ctx.request_redraw();
                 }
             }
@@ -1625,23 +1676,14 @@ fn path_bursts(args: &Args) -> Result<(), String> {
         let summary = Arc::new(Mutex::new(Vec::new()));
         let error = Arc::new(Mutex::new(None));
         let app_requested = Arc::new(Mutex::new(Vec::new()));
-        let app = BurstApp {
+        let app = BurstApp::new(
             name,
-            bursts: args.rounds + 1,
-            burst: 0,
-            frame_in_burst: 0,
-            list: DisplayList::new(),
-            started: false,
-            last_attempt: 0,
-            deferred: 0,
-            dropped: 0,
-            last_delta: None,
-            timer: None,
-            app_requested: app_requested.clone(),
-            frames: frames.clone(),
-            summary: summary.clone(),
-            error: error.clone(),
-        };
+            args.rounds + 1,
+            app_requested.clone(),
+            frames.clone(),
+            summary.clone(),
+            error.clone(),
+        );
         let config = HeadlessConfig::new(PATH_TARGET)
             .with_scale_factor(scale)
             .with_time(TimeMode::Virtual)
@@ -2137,5 +2179,44 @@ fn main() -> ExitCode {
             eprintln!("lỗi: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Test của phần thuần của `frame_report` (không GPU, không cửa sổ). CI không chạy test của ví dụ; chạy bằng
+    //! `cargo test -p macon-engine --example frame_report`.
+    use super::*;
+
+    fn app() -> BurstApp {
+        BurstApp::new(
+            "B1",
+            2,
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        )
+    }
+
+    /// Mục 7 của Codex pathb9rtx-r3: chuỗi `RedrawRequested` tự tiếp tục (nhánh `Timer` không bao giờ tới) bị chặn ở
+    /// đúng `BURST_MAX_FRAMES` khung của đợt.
+    #[test]
+    fn redraw_chain_is_bounded() {
+        let mut a = app();
+        for _ in 0..BURST_MAX_FRAMES {
+            a.count_frame().expect("trong cận");
+        }
+        let e = a.count_frame().expect_err("vượt cận");
+        assert!(e.contains("quá 1000 khung"), "{e}");
+        assert_eq!(a.frame_in_burst, BURST_MAX_FRAMES + 1);
+    }
+
+    /// Nhánh `Timer` không xin thêm khung khi khung kế tiếp vượt cận.
+    #[test]
+    fn app_requested_frame_respects_the_bound() {
+        let a = app();
+        assert!(a.frames_left(BURST_MAX_FRAMES).is_ok());
+        assert!(a.frames_left(BURST_MAX_FRAMES + 1).is_err());
     }
 }
