@@ -1,6 +1,6 @@
 //! Công cụ profiler khung (ADR 0017 R0-PROFILE): in bảng p50/p95/p99 từ chuỗi `FrameStats` và đo chi phí.
 //!
-//! Bảy chế độ (đối số đầu):
+//! Tám chế độ (đối số đầu):
 //!
 //! - `overhead` (mặc định): lưới terminal R×C (mặc định 60×200 = 12.000 ô, tải của `term_grid_bench`) vẽ
 //!   bằng MỘT `OffscreenRenderer`, đổi mức đo `Off`/`Counters`/`Timings`/`GpuTimings` xen kẽ theo khối để
@@ -42,10 +42,21 @@
 //!   dùng API công khai: `tessellate_ns`, `tessellate_units` không có trong API nên phần nội bộ đo bằng kit. Không
 //!   có trên `main` trước WP-PATH b3. `--first-round N` (chỉ chế độ này, mặc định 0): số của vòng đầu, để kit chạy
 //!   mỗi vòng ngoài một tiến trình (`--rounds 1`) mà thứ tự cảnh của `hit` và thứ tự khối `miss`/`hit` vẫn đổi theo
-//!   vòng ngoài; dòng `PATHM` ghi `round` là số vòng này.
+//!   vòng ngoài; dòng `PATHM` ghi `round` là số vòng này. `--msaa off|x4|auto` (chỉ `path` và `path-gpu`; mặc định
+//!   `off`, như khi không có cờ): số mẫu của bộ vẽ offscreen và của headless; có cờ thì in thêm một dòng
+//!   `PATHG config ...` (adapter, backend, loại thiết bị, driver) sau dòng tiêu đề. Không có cờ thì đầu ra giữ nguyên
+//!   từng dòng như trước khi có cờ (kit Linux `changes/WP-PATH-perf` không truyền cờ này).
+//! - `path-gpu` (WP-PATH b9, đường đo GPU thật `changes/WP-PATH-perf-rtx`, issue #177): mức `GpuTimings`, cảnh của
+//!   chế độ `path` vẽ KHÔNG có nền UI, đích 1280 × 720 dp ở scale 1,5 (1920 × 1080 px, "1080p" của ngân sách GPU
+//!   mục 7 của `changes/WP-PATH.md`). Bốn cảnh: `blank` (một hình 1 × 1 dp, để khung chắc có một pass được đo) và
+//!   `H1`, `H2`, `H3` của `frame_report/path_fixtures.rs` (`H3` là nét biểu đồ 10.000 đoạn). Mỗi vòng mỗi cảnh 5 khung
+//!   khởi động rồi 200 khung đo, mẫu GPU ghép theo `GpuSample::attempt_id` như chế độ `gradient`; thứ tự cảnh xoay
+//!   theo số vòng (tính từ `--first-round`). In dòng `PATHG config ...` rồi mỗi (vòng, cảnh) một dòng `PATHG gpu ...`
+//!   có đủ 200 mẫu (`gpu_ns`), cuối là `PATHG done`. `--adapter-only`: chỉ in dòng `config` rồi `PATHG done`.
 //!
-//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports|path] [--rows 60] [--cols 200]
-//! [--frames 60] [--rounds 8] [--first-round 0] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
+//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports|path|path-gpu] [--rows 60]
+//! [--cols 200] [--frames 60] [--rounds 8] [--first-round 0] [--msaa off|x4|auto] [--adapter-only] [--software]
+//! [--seconds 10] [--level off|counters|timings|gpu]`
 //!
 //! Số đo là của máy chạy, bị nhiễu bởi tải nền; chạy lại vài lần. Không dùng thời gian làm cổng CI.
 
@@ -70,6 +81,7 @@ use macon_engine::graphics::effect::BoxShadow;
 use macon_engine::graphics::gradient::{
     GradientStop, LinearGradient, Paint, RadialGradient, Spread,
 };
+use macon_engine::graphics::msaa::Msaa;
 use macon_engine::graphics::path::{FillRule, LineCap, LineJoin, Path, PathBuilder, StrokeStyle};
 use macon_engine::headless::{self, HeadlessConfig, TimeMode};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
@@ -96,9 +108,22 @@ struct Args {
     rounds: usize,
     /// Số của vòng đầu (chỉ chế độ `path`; `None` = 0).
     first_round: Option<usize>,
+    /// Số mẫu và tên in ra (chỉ chế độ `path`, `path-gpu`; `None` = không có cờ, tức `Off`).
+    msaa: Option<(Msaa, &'static str)>,
+    /// Chỉ in dòng `PATHG config` (chỉ chế độ `path-gpu`).
+    adapter_only: bool,
     software: bool,
     seconds: u64,
     level: ProfileLevel,
+}
+
+fn parse_msaa(name: &str) -> Result<(Msaa, &'static str), String> {
+    match name {
+        "off" => Ok((Msaa::Off, "Off")),
+        "x4" => Ok((Msaa::X4, "X4")),
+        "auto" => Ok((Msaa::Auto, "Auto")),
+        other => Err(format!("--msaa lạ: {other} (off|x4|auto)")),
+    }
 }
 
 fn parse_level(name: &str) -> Result<ProfileLevel, String> {
@@ -119,6 +144,8 @@ fn parse_args() -> Result<Args, String> {
         frames: 60,
         rounds: 8,
         first_round: None,
+        msaa: None,
+        adapter_only: false,
         software: false,
         seconds: 10,
         level: ProfileLevel::GpuTimings,
@@ -142,6 +169,8 @@ fn parse_args() -> Result<Args, String> {
             }
             "--seconds" => args.seconds = number(value("--seconds")?, "--seconds")? as u64,
             "--level" => args.level = parse_level(&value("--level")?)?,
+            "--msaa" => args.msaa = Some(parse_msaa(&value("--msaa")?)?),
+            "--adapter-only" => args.adapter_only = true,
             "--software" => args.software = true,
             other => return Err(format!("đối số lạ: {other}")),
         }
@@ -149,8 +178,14 @@ fn parse_args() -> Result<Args, String> {
     if args.rows == 0 || args.cols == 0 || args.frames == 0 || args.rounds == 0 {
         return Err("rows, cols, frames, rounds phải > 0".into());
     }
-    if args.first_round.is_some() && args.command != "path" {
+    if args.first_round.is_some() && args.command != "path" && args.command != "path-gpu" {
         return Err("--first-round chỉ dùng cho chế độ path".into());
+    }
+    if args.msaa.is_some() && args.command != "path" && args.command != "path-gpu" {
+        return Err("--msaa chỉ dùng cho chế độ path và path-gpu".into());
+    }
+    if args.adapter_only && args.command != "path-gpu" {
+        return Err("--adapter-only chỉ dùng cho chế độ path-gpu".into());
     }
     Ok(args)
 }
@@ -1584,7 +1619,8 @@ fn path_bursts(args: &Args) -> Result<(), String> {
         let config = HeadlessConfig::new(PATH_TARGET)
             .with_scale_factor(scale)
             .with_time(TimeMode::Virtual)
-            .with_prefer_software(args.software);
+            .with_prefer_software(args.software)
+            .with_msaa(args.msaa.map_or(Msaa::Off, |(m, _)| m));
         let result = headless::run(config, app, |_| {});
         match result {
             Ok(()) => {}
@@ -1652,7 +1688,8 @@ fn path_bursts(args: &Args) -> Result<(), String> {
 
 /// Chế độ `path` (WP-PATH b9): bốn phần `hit`, `miss`, `reject` (offscreen) và `burst` (headless), xem các hàm trên.
 fn run_path(args: &Args) -> Result<(), String> {
-    let Some(mut r) = renderer(args.software, ProfileLevel::Timings)? else {
+    let msaa = args.msaa.map_or(Msaa::Off, |(m, _)| m);
+    let Some(mut r) = renderer_msaa(args.software, ProfileLevel::Timings, msaa)? else {
         return Ok(());
     };
     println!(
@@ -1663,12 +1700,274 @@ fn run_path(args: &Args) -> Result<(), String> {
         PATH_TARGET.height,
         r.adapter_name()
     );
+    if let Some((_, name)) = args.msaa {
+        adapter_config("path", name, r.adapter_name(), args.software)?;
+    }
     path_hit(&mut r, args)?;
     path_miss(&mut r, args)?;
     path_reject(&mut r, args)?;
     drop(r);
     path_bursts(args)?;
     println!("PATHM done");
+    Ok(())
+}
+
+// --- path-gpu: WP-PATH b9 trên GPU thật (`changes/WP-PATH-perf-rtx`, issue #177) --------------------------------------
+
+/// Scale của chế độ `path-gpu`: đích 1280 × 720 dp ⇒ 1920 × 1080 px ("1080p" của ngân sách GPU, mục 7 của
+/// `changes/WP-PATH.md`).
+const PATH_GPU_SCALE: f32 = 1.5;
+
+/// Như `renderer`, thêm số mẫu `msaa` (chế độ `path`, `path-gpu`); `Msaa::Off` cho đúng cấu hình của `renderer`.
+fn renderer_msaa(
+    software: bool,
+    level: ProfileLevel,
+    msaa: Msaa,
+) -> Result<Option<OffscreenRenderer>, String> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(software)
+        .with_profile_level(level)
+        .with_msaa(msaa);
+    match OffscreenRenderer::new(config) {
+        Ok(r) => Ok(Some(r)),
+        Err(e @ Error::NoAdapter(_)) => {
+            println!("SKIPPED: {e}");
+            Ok(None)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Giá trị chữ tự do của dòng `PATHG` (không khoảng trắng, không `=`): byte ngoài `[A-Za-z0-9._()+:/]` viết `%XX`
+/// (byte UTF-8, hex hoa); chuỗi rỗng viết `-`. Kit đọc lại bằng phép ngược (`changes/WP-PATH-perf-rtx/parse.py`).
+fn kv_text(s: &str) -> String {
+    if s.is_empty() {
+        return "-".into();
+    }
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"._()+:/".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// In một dòng `PATHG <phần> k=v ...` (máy đọc: `changes/WP-PATH-perf-rtx/parse.py`). Giá trị không chứa khoảng trắng.
+fn pathg(section: &str, fields: &[(&str, String)]) {
+    let rest: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    println!("PATHG {section} {}", rest.join(" "));
+}
+
+/// Dòng `PATHG config ...`: adapter mà wgpu chọn với đúng tuỳ chọn của bộ vẽ offscreen (`Instance` không display
+/// handle, `force_fallback_adapter` = `software`, còn lại mặc định), kèm tên adapter của chính bộ vẽ (`adapter`) để
+/// kit so hai tên. Kit từ chối adapter phần mềm (WARP, llvmpipe, lavapipe) và loại thiết bị khác `DiscreteGpu`.
+fn adapter_config(mode: &str, msaa: &str, engine: &str, software: bool) -> Result<(), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: software,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("không lấy được thông tin adapter: {e}"))?;
+    let info = adapter.get_info();
+    let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+    pathg(
+        "config",
+        &[
+            ("mode", mode.to_string()),
+            ("msaa", msaa.to_string()),
+            ("adapter", kv_text(engine)),
+            ("info_name", kv_text(&info.name)),
+            ("backend", kv_text(&format!("{:?}", info.backend))),
+            ("device_type", kv_text(&format!("{:?}", info.device_type))),
+            ("vendor", info.vendor.to_string()),
+            ("device", info.device.to_string()),
+            ("driver", kv_text(&info.driver)),
+            ("driver_info", kv_text(&info.driver_info)),
+            ("timestamps", u8::from(timestamps).to_string()),
+            ("software_flag", u8::from(software).to_string()),
+        ],
+    );
+    Ok(())
+}
+
+/// Số đo GPU của một cảnh (chế độ `path-gpu`).
+struct PathGpuMeasure {
+    /// Thời gian GPU (ns) của các khung đo, ghép theo `GpuSample::attempt_id`, theo thứ tự id.
+    gpu: Vec<u64>,
+    /// `encode_ns + upload_ns` của các khung đo.
+    cpu: Vec<u64>,
+    /// `FrameStats` của khung đo cuối.
+    last: FrameStats,
+    /// Cỡ ảnh (pixel) của khung đo cuối.
+    size: (u32, u32),
+    /// Số mẫu GPU của khung khởi động (bị loại).
+    warmup_excluded: usize,
+    /// Số khung không đo vẽ thêm để thu mẫu trễ.
+    drained: usize,
+    /// Số khung đo có `effects_skipped > 0`.
+    skipped_frames: usize,
+    /// Số khung đo có `effects_degraded > 0` (MSAA phải vẽ 1 mẫu).
+    degraded_frames: usize,
+    /// Tổng `gpu_samples_dropped` của các khung đo.
+    samples_dropped: u64,
+    /// Tổng `gpu_passes_untimed` của các khung đo.
+    untimed_passes: u64,
+    /// Số path bị bỏ trong các khung đo (`Diagnostics::paths_dropped`).
+    paths_dropped: u64,
+}
+
+/// `GRADIENT_WARMUP` khung khởi động rồi `GRADIENT_FRAMES` khung đo của `list` ở `PATH_TARGET`, scale
+/// `PATH_GPU_SCALE`, như `measure_scene` (mẫu trễ thu thêm tối đa `GRADIENT_DRAIN` khung không đo).
+fn measure_path_gpu(
+    r: &mut OffscreenRenderer,
+    list: &DisplayList,
+    clear: Color,
+) -> Result<PathGpuMeasure, String> {
+    let mut samples: Vec<GpuSample> = Vec::new();
+    for _ in 0..GRADIENT_WARMUP {
+        r.render(list, PATH_TARGET, PATH_GPU_SCALE, clear, None)
+            .map_err(|e| e.to_string())?;
+        samples.extend(r.last_frame_stats().gpu);
+    }
+    let dropped_before = r.resource_stats().diagnostics.paths_dropped;
+    let mut cpu = Vec::new();
+    let mut first = None;
+    let mut last = FrameStats::default();
+    let mut size = (0, 0);
+    let (mut skipped_frames, mut degraded_frames) = (0usize, 0usize);
+    let (mut samples_dropped, mut untimed_passes) = (0u64, 0u64);
+    for _ in 0..GRADIENT_FRAMES {
+        let image = r
+            .render(list, PATH_TARGET, PATH_GPU_SCALE, clear, None)
+            .map_err(|e| e.to_string())?;
+        size = (image.width, image.height);
+        last = r.last_frame_stats();
+        first.get_or_insert(last.frame_attempt_id);
+        skipped_frames += usize::from(last.effects_skipped > 0);
+        degraded_frames += usize::from(last.effects_degraded > 0);
+        samples_dropped += u64::from(last.gpu_samples_dropped);
+        untimed_passes += u64::from(last.gpu_passes_untimed);
+        samples.extend(last.gpu);
+        cpu.extend(last.encode_ns.zip(last.upload_ns).map(|(e, u)| e + u));
+    }
+    let paths_dropped = r.resource_stats().diagnostics.paths_dropped - dropped_before;
+    let window = first.unwrap_or(0)..=last.frame_attempt_id;
+    let mut drained = 0;
+    while drained < GRADIENT_DRAIN && !samples.iter().any(|s| s.attempt_id >= *window.end()) {
+        r.render(list, PATH_TARGET, PATH_GPU_SCALE, clear, None)
+            .map_err(|e| e.to_string())?;
+        samples.extend(r.last_frame_stats().gpu);
+        drained += 1;
+    }
+    let warmup_excluded = samples
+        .iter()
+        .filter(|s| s.attempt_id < *window.start())
+        .count();
+    let mut measured: Vec<GpuSample> = samples
+        .into_iter()
+        .filter(|s| window.contains(&s.attempt_id))
+        .collect();
+    measured.sort_by_key(|s| s.attempt_id);
+    measured.dedup_by_key(|s| s.attempt_id);
+    Ok(PathGpuMeasure {
+        gpu: measured.iter().map(|s| s.ns).collect(),
+        cpu,
+        last,
+        size,
+        warmup_excluded,
+        drained,
+        skipped_frames,
+        degraded_frames,
+        samples_dropped,
+        untimed_passes,
+        paths_dropped,
+    })
+}
+
+/// Chế độ `path-gpu` (xem đầu tệp): cảnh `blank`, `H1`, `H2`, `H3`, mức `GpuTimings`, 1920 × 1080 px.
+fn run_path_gpu(args: &Args) -> Result<(), String> {
+    let (msaa, msaa_name) = args.msaa.unwrap_or((Msaa::Off, "Off"));
+    let Some(mut r) = renderer_msaa(args.software, ProfileLevel::GpuTimings, msaa)? else {
+        return Ok(());
+    };
+    adapter_config("path-gpu", msaa_name, r.adapter_name(), args.software)?;
+    if args.adapter_only {
+        println!("PATHG done");
+        return Ok(());
+    }
+    println!(
+        "## path-gpu (WP-PATH b9, GPU thật): {GRADIENT_FRAMES} khung đo sau {GRADIENT_WARMUP} khung khởi động mỗi \
+         cảnh, {} vòng, mức GpuTimings, Msaa {msaa_name}, đích {}x{} dp ở scale {PATH_GPU_SCALE}, adapter {}\n",
+        args.rounds,
+        PATH_TARGET.width,
+        PATH_TARGET.height,
+        r.adapter_name()
+    );
+    let clear = Color::rgb(0.95, 0.95, 0.95);
+    let mut blank = DisplayList::new();
+    blank.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)),
+        Color::rgb(0.2, 0.25, 0.3),
+    ));
+    let mut scenes: Vec<(&str, DisplayList, usize)> = vec![("blank", blank, 0)];
+    for (name, list, paths, _) in path_fixtures::hit_scenes()? {
+        scenes.push((name, list, paths));
+    }
+    let n = scenes.len();
+    for local in 0..args.rounds {
+        let round = local + args.first_round.unwrap_or(0);
+        for k in 0..n {
+            let (name, list, paths) = &scenes[(k + round) % n];
+            let m = measure_path_gpu(&mut r, list, clear)?;
+            let p = Percentiles::of(m.gpu.clone());
+            let gpu_ns: Vec<String> = m.gpu.iter().map(u64::to_string).collect();
+            pathg(
+                "gpu",
+                &[
+                    ("scene", (*name).to_string()),
+                    ("msaa", msaa_name.to_string()),
+                    ("round", round.to_string()),
+                    ("width", m.size.0.to_string()),
+                    ("height", m.size.1.to_string()),
+                    ("scale", PATH_GPU_SCALE.to_string()),
+                    ("warmup", GRADIENT_WARMUP.to_string()),
+                    ("frames", GRADIENT_FRAMES.to_string()),
+                    ("samples", m.gpu.len().to_string()),
+                    ("warmup_excluded", m.warmup_excluded.to_string()),
+                    ("drained", m.drained.to_string()),
+                    ("gpu_p50_ns", p.map_or("-".into(), |p| p.p50.to_string())),
+                    (
+                        "gpu_min_ns",
+                        m.gpu.iter().min().map_or("-".into(), u64::to_string),
+                    ),
+                    ("gpu_max_ns", p.map_or("-".into(), |p| p.max.to_string())),
+                    (
+                        "gpu_ns",
+                        if gpu_ns.is_empty() {
+                            "-".into()
+                        } else {
+                            gpu_ns.join(",")
+                        },
+                    ),
+                    ("cpu_p50_ns", p50_text(&m.cpu)),
+                    ("paths", paths.to_string()),
+                    ("primitives", m.last.primitives.to_string()),
+                    ("batches", m.last.batches.to_string()),
+                    ("passes", m.last.passes.to_string()),
+                    ("instance_bytes", m.last.instance_bytes.to_string()),
+                    ("skipped_frames", m.skipped_frames.to_string()),
+                    ("degraded_frames", m.degraded_frames.to_string()),
+                    ("samples_dropped", m.samples_dropped.to_string()),
+                    ("untimed_passes", m.untimed_passes.to_string()),
+                    ("paths_dropped", m.paths_dropped.to_string()),
+                ],
+            );
+        }
+    }
+    println!("PATHG done");
     Ok(())
 }
 
@@ -1787,8 +2086,9 @@ fn main() -> ExitCode {
         "shadow" => run_shadow(&args),
         "viewports" => run_viewports(&args),
         "path" => run_path(&args),
+        "path-gpu" => run_path_gpu(&args),
         other => Err(format!(
-            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow|viewports|path)"
+            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow|viewports|path|path-gpu)"
         )),
     };
     match result {
