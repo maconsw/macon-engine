@@ -2408,6 +2408,91 @@ fn layer_text_cut_glyphless_prefix_not_culled() {
     }
 }
 
+/// Chuỗi không glyph vừa hạn ngân sách nhưng vượt chỗ còn lại lúc vẽ (Codex layerb4-r5 mục 1): lá chữ "WWWW" TRƯỚC lớp
+/// tiêu thụ chỗ, rồi lớp chỉ chứa 6 ký tự xuống dòng (không glyph), cỡ 8 dp, đích 16 × 16 dp, ngân sách CPU = ảnh trả
+/// về + 8 quad. Lượt biên không cắt chuỗi (hạn `(1.024 + 512) / 64` = 24 ký tự); đường vẽ cắt theo chỗ còn lại sau
+/// "WWWW". Vẽ thẳng (cùng list, chuỗi ngoài lớp) ghi `over_budget` và trả `Error::Budget`; "WWWW" hay chuỗi đó một mình
+/// thì không (phần thiếu do lá trước tiêu thụ). Văn bản không rỗng là chữ cho cull L3 (quyết định PM, fix5): lớp `o = 1`
+/// làm phẳng (L4) với cùng kết quả và cùng `over_budget` như vẽ thẳng; lớp `o = 0,5` dựng (mực rỗng, L6), cũng
+/// `Error::Budget`.
+#[test]
+fn layer_glyphless_text_past_room_matches_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (16.0, 16.0);
+    let lead = || {
+        TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            "WWWW",
+            Color::BLACK,
+            TextStyle::new(8.0),
+        )
+    };
+    let blank = || {
+        TextPrimitive::new(
+            Point::new(0.0, 8.0),
+            "\n".repeat(6),
+            Color::BLACK,
+            TextStyle::new(8.0),
+        )
+    };
+    // Khởi động: nạp font/pipeline trước khi đặt ngân sách nhỏ.
+    rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
+    rig.r
+        .set_budget(ResourceBudget::new(u64::MAX, 16 * 16 * 4 + 8 * 64));
+    // (khung báo `Error::Budget`, `over_budget` tăng thêm)
+    let frame = |rig: &mut Rig, list: &DisplayList| {
+        let before = rig.r.resource_stats().diagnostics.over_budget;
+        let (result, _) = rig.try_draw(list, size, 1.0, Color::WHITE);
+        let budget = match result {
+            Ok(_) => false,
+            Err(Error::Budget(_)) => true,
+            Err(e) => panic!("khung {}: {e}", rig.frame),
+        };
+        (
+            budget,
+            rig.r.resource_stats().diagnostics.over_budget - before,
+        )
+    };
+    let mut alone = DisplayList::new();
+    alone.push_text(lead());
+    assert_eq!(frame(&mut rig, &alone), (false, 0), "\"WWWW\" một mình");
+    let mut alone = DisplayList::new();
+    alone.push_text(blank());
+    assert_eq!(frame(&mut rig, &alone), (false, 0), "dòng trống một mình");
+    let mut direct = DisplayList::new();
+    direct.push_text(lead());
+    direct.push_text(blank());
+    let direct = frame(&mut rig, &direct);
+    assert!(direct.0 && direct.1 > 0, "vẽ thẳng: {direct:?}");
+    for (o, row) in [(1.0f32, LayerRow::L4), (0.5, LayerRow::L6)] {
+        let what = format!("lớp o = {o}");
+        let mut content = DisplayList::new();
+        content.push_text(blank());
+        let mut list = DisplayList::new();
+        list.push_text(lead());
+        list.push_layer(layer(content, o));
+        let got = frame(&mut rig, &list);
+        println!(
+            "MEASURED layer glyphless text past room {what}: rows={:?} (Error::Budget, over_budget+=) = {got:?} (vẽ \
+             thẳng {direct:?})",
+            layer_hooks::records()
+                .iter()
+                .map(|r| r.row)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(only_record(&what).row, row, "{what}: không cull ở L3");
+        if row == LayerRow::L4 {
+            assert_eq!(got, direct, "{what}: kết quả như vẽ thẳng");
+        } else {
+            assert!(got.0 && got.1 >= direct.1, "{what}: {got:?}");
+        }
+    }
+}
+
 // ------------------------------------------------------- chữ dài trong lớp dưới ngân sách nhỏ (Codex r3, mục chặn)
 
 /// RAM đỉnh (`VmHWM` của `/proc/self/status`) của tiến trình, MiB; `None` ngoài Linux.
