@@ -286,6 +286,8 @@ Vá ngoài repo thì mã đo không qua CI (fmt, clippy, build), và PM phải d
   5 + 200 + ≤ 8 khung mỗi cảnh. In `PATHG config`, một dòng `PATHG gpu` mỗi cảnh mỗi vòng (đủ danh sách mẫu GPU), rồi
   `PATHG done`. `--adapter-only` chỉ in `PATHG config` và `PATHG done`; driver dùng nó để kiểm adapter trước khi đo.
 - **`--first-round`** nay nhận cả `path-gpu`. Thông báo lỗi cũ giữ nguyên.
+- **Cận số vòng** (mọi chế độ): `--first-round` + `--rounds` phải ≤ 1 000 000, không thì lỗi đối số (mã 2). Nhờ cận,
+  các phép cộng số vòng (`first_round + local`, `(k + round) % n`, `rounds + 1`) không thể tràn.
 
 Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_report.rs` giữ nguyên số lần xuất hiện. Không thêm
 `pub`; không đổi Cargo, CI, golden.
@@ -337,5 +339,6 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   biến cấu trúc thì mô hình tính lại; đột biến văn bản trên dòng cấu trúc thì phải bị từ chối. Seed: `RTX_PROP_SEED`;
   số ca: `RTX_PROP_SCALE`.
 - `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tích hợp/`same_name` ≠ 1 (exit 3, tên adapter trong log), đoạn
-  chọn adapter của `frame_report` trùng `OffscreenRenderer::new`, luật nguồn (không
+  chọn adapter của `frame_report` trùng `OffscreenRenderer::new`, cận số vòng (chạy `frame_report` thật ở
+  `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn (không
   `taskset`, `/proc/`, không ghi/xoá khoá, không ghi đè log), chạy trọn `--fake`.

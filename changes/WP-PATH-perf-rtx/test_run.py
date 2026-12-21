@@ -416,5 +416,64 @@ class DriverTest(unittest.TestCase):
         self.assertIn("--seconds chỉ đổi được ở --fake", out)
 
 
+BOUND = "--first-round + --rounds phải ≤ 1000000"
+
+
+class RoundRangeTest(unittest.TestCase):
+    """Số vòng cực đại của `frame_report` bị từ chối khi đọc đối số (mã 2), trước mọi phép cộng số vòng.
+
+    Chạy tệp `frame_report` thật ở `RTX_FRAME_REPORT` (build release); không đặt biến thì bỏ qua. Mọi ca dừng ở
+    `parse_args`, không chạm GPU."""
+
+    def setUp(self):
+        self.exe = os.environ.get("RTX_FRAME_REPORT")
+        if not self.exe:
+            self.skipTest("RTX_FRAME_REPORT chưa đặt")
+
+    def run_fr(self, *args):
+        p = subprocess.run([self.exe, *args], capture_output=True, text=True, encoding="utf-8", timeout=120)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_maximal_rounds_are_refused(self):
+        big = str(2**64 - 1)
+        cases = [
+            ("path", "--first-round", big, "--rounds", "1"),
+            ("path-gpu", "--first-round", big, "--adapter-only"),
+            ("path-gpu", "--first-round", big, "--rounds", big),
+            ("path", "--rounds", big),
+            ("path", "--first-round", "999999", "--rounds", "2"),
+            ("path-gpu", "--first-round", "1000000", "--rounds", "1"),
+            ("overhead", "--rounds", "1000001"),
+        ]
+        for argv in cases:
+            with self.subTest(argv):
+                code, out = self.run_fr(*argv)
+                self.assertEqual(code, 2, out)
+                self.assertIn(BOUND, out)
+                self.assertNotIn("panicked", out)
+
+    def test_bound_itself_is_accepted(self):
+        # first_round + rounds = 1000000 qua phép kiểm cận; `overhead` rồi dừng ở luật `--first-round` (không chạm GPU).
+        code, out = self.run_fr("overhead", "--first-round", "999999", "--rounds", "1")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn(BOUND, out)
+        self.assertIn("--first-round chỉ dùng cho chế độ path", out)
+
+    def test_number_beyond_usize_is_a_parse_error(self):
+        code, out = self.run_fr("path", "--first-round", str(2**64))
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("panicked", out)
+
+
+class RoundRangeSourceTest(unittest.TestCase):
+    def test_round_sums_are_bounded_before_use(self):
+        with open(os.path.join(R.REPO, "crates", "macon-engine", "examples", "frame_report.rs"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("const MAX_ROUND_END: usize = 1_000_000;", src)
+        check = src.index(".checked_add(args.rounds)")
+        self.assertLess(check, src.index("    Ok(args)\n}"))
+        self.assertIn(".is_none_or(|end| end > MAX_ROUND_END)", src)
+
+
 if __name__ == "__main__":
     unittest.main()
