@@ -8,15 +8,16 @@ QĐ-7, QĐ-14, QĐ-15), ADR 0019 (mục 6, 8.2), ADR 0017 QĐ-8; issue #128 (nh�
 `2518887`, đã gộp `origin/main` `1f99b1f` (gồm #196 và WP-BLUR `bl2`).
 
 **Trạng thái: kế hoạch, chưa có mã sản phẩm.** Chủ dự án đã quyết Q-P1..Q-P9 và Q-P12 (2026-12-21, áp cho head
-`b18958f`; nguyên văn và nơi áp ở 8.2) và Q-P13 = (a), Q-P14 = duyệt (2026-12-21, head `b662e3f`, kèm yêu cầu QC nhiều
-khung 6.8); Q-P10, Q-P11 **hoãn** (issue riêng). PR ADR của Q-P3 và Q-P15 (mới, 3.3.4) **chờ** (8.2). Ba phần A (#174), B (#179), C (#178) độc lập về mã, chung một tệp kế
+`b18958f`; nguyên văn và nơi áp ở 8.2), Q-P13 = (a), Q-P14 = duyệt (2026-12-21, head `b662e3f`, kèm yêu cầu QC nhiều
+khung 6.8), Q-P15 = (a) và xác nhận Q-P6-PM (2026-12-21, #195; gỡ chặn pb2 và pc0); Q-P10, Q-P11 **hoãn** (issue
+riêng). PR ADR của Q-P3 **chờ** (8.2). Ba phần A (#174), B (#179), C (#178) độc lập về mã, chung một tệp kế
 hoạch vì cùng chạm pool, sổ và bản ghi khung. Kế hoạch không đổi mã Rust: chưa có lượt cargo nào **đo** nội dung kế
 hoạch (mọi số cần GPU ghi "chưa đo: cần home1"); cổng CI của repo (fmt, clippy, doc, test, `check_boundaries.py`,
 `generate_codemap.py --check`) chạy trên home1 ở mỗi lượt sửa chỉ để xác nhận repo vẫn xanh (kết quả nguyên văn ở A.3).
 Điểm nào đổi hành vi nhìn thấy được hay API công khai mà chủ dự án chưa quyết thì kế hoạch **không** tự quyết. Hai
 **quyết định của PM** (không phải chủ dự án) được ghi riêng (8.2): Q-P8-PM (điều kiện (a) của nhóm `OVERFLOW` theo thành
-viên) áp đúng chữ ADR 0015, không chờ; Q-P6-PM (chuyển nhóm `OVERFLOW`, 3.4.1) đổi số lần thử thấy được nên **chờ chủ dự
-án xác nhận** và chặn pc0 (5.1).
+viên) áp đúng chữ ADR 0015, không chờ; Q-P6-PM (chuyển nhóm `OVERFLOW`, 3.4.1) đổi số lần thử thấy được nên đã chờ chủ dự
+án, và chủ dự án đã xác nhận (2026-12-21).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
@@ -369,14 +370,44 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   và bộ đếm không đổi. Danh sách quyết định đổi ở ngân sách sát lập bằng mô hình sổ (6.1 B) trước khi đo. Nếu phân bố đo
   ở pb1 (N-L3) cho thấy tác động lớn khi sát ngân sách: báo chủ dự án và điều chỉnh thu hồi (bảo trì sớm hơn), **không**
   bỏ phần tính (Q-P5).
-- **Thả `R` khi GPU chưa xong (Q-P15, chờ chủ dự án).** B2-9 làm lộ một hệ quả của Q-P5 mà chủ dự án chưa xét: thả `R`
-  (hay ô rảnh) khi GPU chưa xong submit cuối của nó không giảm phần tính vào trần cứng trong khung đó. Hôm nay phép nhận
-  chỗ thả `R` khi bước "chỉ vừa sau khi thả `R`" (`FitsAfterShed`). Quy tắc tối thiểu của kế hoạch: dự đoán dùng
-  `release_gain(R)`, nên `R` chỉ bị thả để nhận chỗ khi thả thật sự tạo chỗ ngay; không thì bước bị từ chối và `R` được
-  giữ (khác `main`, nơi `R` bị thả và bước được nhận). Lựa chọn khác: thả `R` như `main` dù không có chỗ ngay (mất `R`,
-  bước vẫn bị từ chối trong khung đó, byte về ở khung sau). Đường offscreen chờ đọc lại mỗi khung nên thường đã xong
-  submit trước (suy ra từ mã, chưa kiểm); đường cửa sổ không chờ GPU (Q-P5) nên hay gặp. Đổi hành vi thấy được (`R`
-  sống/đi, `scene_target_bytes`, đường vẽ) ⇒ câu hỏi Q-P15 (8.2); pb2 chờ.
+- **Thả `R` khi GPU chưa xong (Q-P15 = (a), chủ dự án 2026-12-21).** B2-9 làm lộ một hệ quả của Q-P5: thả `R` (hay ô
+  rảnh) khi GPU chưa xong submit cuối của nó không giảm phần tính vào trần cứng trong khung đó. Hôm nay phép nhận chỗ thả
+  `R` khi bước "chỉ vừa sau khi thả `R`" (`FitsAfterShed`, sự kiện `SceneEvent::HardBudget`, `gpu/retained.rs:279`,
+  `:388`). Chủ dự án chọn (a): "chỉ thả `R` nếu việc giải phóng tạo đủ chỗ NGAY; không thả vô ích, không chờ GPU". Luật
+  của pb2: phép nhận chỗ dự đoán bằng `release_gain(R)` (B2-9: byte `R` khi GPU đã xong submit cuối của `R` hoặc device
+  của `R` đã mất, 0 khi chưa), **không** trừ sớm `pending_release`, **không** chờ GPU trên đường cửa sổ; `R` chỉ bị thả
+  khi bước vừa **ngay** sau khi thả, không thì bước bị từ chối và `R` được giữ (khác `main`, nơi `R` bị thả và bước được
+  nhận). Phương án (b) (thả `R` như `main` dù không có chỗ ngay: mất `R`, bước vẫn bị từ chối trong khung đó) **đã loại
+  theo quyết định**; mô hình A.4 giữ nó làm một đột biến phải đỏ (A.3). Bảng sau sinh từ A.4: trạng thái có `R` sống,
+  không pin, không ô nào khác; ngân sách **đúng bằng** phần cần khi `R` đã trả (phần ngoài pool + một target lớp) hoặc
+  **thiếu 1 B**; mỗi ca kiểm B2-9 và I-L6 trước quyết định và sau khi thả thật. Ca thứ năm của A.4: `R` bỏ vì hạn mức
+  (dưới đây), GPU chưa xong ⇒ lớp bị từ chối; GPU xong, bảo trì trả byte `R` (> 0, tức E1 của 3.4.2) ⇒ lớp được nhận.
+
+<!-- model:table q_p15 -->
+| GPU xong submit cuối của `R` | Ngân sách (B) | Thả `R` | Lớp |
+|---|---|---|---|
+| chưa | 2.080.000 (đúng bằng) | không | fallback |
+| chưa | 2.079.999 (thiếu 1 B) | không | fallback |
+| có | 2.080.000 (đúng bằng) | có | Full |
+| có | 2.079.999 (thiếu 1 B) | không | fallback |
+<!-- /model:table -->
+
+  Q-P15 chỉ áp cho đường **nhận chỗ** (`HardBudget`). Các đường khác bỏ `R` vì `R` hết dùng được hay theo luật riêng,
+  không dự đoán chỗ, nên giữ điều kiện của chúng (`gpu/retained/policy.rs`); byte `R` đi qua cùng `begin_release` của sổ
+  pool (Q-P5: tính tới khi GPU xong) trừ mất device:
+
+  | Đường bỏ `R` | Điều kiện (mã hôm nay) | Byte `R` từ pb2 |
+  |---|---|---|
+  | Đổi cỡ, tắt cờ, không còn pass đọc cảnh | `SceneMachine::begin_frame` (`policy.rs:414`), `drop_unwanted` (`:355`): bỏ vô điều kiện (texture cỡ cũ vô dụng) | sang `pending_release`, về khi GPU xong |
+  | Mất device | `SceneEvent::DeviceLost` (`policy.rs:399-403`): bỏ, chốt không cấp lại | thế hệ device đổi ⇒ rời sổ ở lần bảo trì kế tiếp (`GpuProgress::done`, `resource/ledger.rs:505`) |
+  | Bảo trì, đổi hạn mức | `SceneEvent::QuotaBelow` (`gpu/retained.rs:202`, qua `fit_memory`): bỏ khi hạn mức tầng 3 tụt dưới `bytes(R)` | tầng 3 trả ngay (`enter_releasing`, `resource/ledger.rs:741-746`); trần cứng tới khi GPU xong |
+  | Đổi định dạng, đổi sổ | `FormatChanged`, `LedgerChanged` (`policy.rs:404-407`): bỏ vô điều kiện | sang `pending_release` (sổ của `R`) |
+  | Bề mặt mất (không đổi cỡ) | `SurfaceLost`: giữ `R` | — |
+
+  Đường offscreen chờ đọc lại mỗi khung nên thường đã xong submit trước (suy ra từ mã, chưa kiểm); đường cửa sổ không
+  chờ GPU (Q-P5) nên hay gặp ca "GPU chưa xong": `R` được giữ, lớp vào fallback, và lần thử lại sau khi bảo trì trả byte
+  (E1) hay theo hạn lấy lại chỗ. Test pb2: `shed_scene_only_when_room_now` (bốn ca của bảng, B2-9/I-L6 trước và sau khi
+  GPU xong), `scene_drop_paths_keep_own_conditions` (bảng đường bỏ `R`), `admit_after_maintenance_returns_bytes` (ca thứ năm).
 - **B3: ngoài WP này (Q-P4).** Hướng một sổ chung là có, nhưng B3 là WP riêng sau pb2 (PM ghi issue B3); #179 hoàn tất
   bằng phạm vi sổ pool + I-L1..I-L5, không làm mất tính hạch toán chung (pool vẫn nằm trong `gpu_bytes_held` và
   `texture_budget` như hôm nay).
@@ -405,16 +436,19 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   nhóm chung `OVERFLOW` (một lịch), như `seen` của R-L. Đây là giới hạn bộ nhớ có từ R-L và có trong kế hoạch lúc chủ dự
   án quyết Q-P6 ("lịch từng phần tử, không gom danh tính"): mọi phần tử trong `SEEN_MAX` có lịch riêng; chỉ phần vượt
   `SEEN_MAX` dùng chung một khoá. Nhóm `OVERFLOW` chịu đúng mọi dòng R-E như một phần tử (K0, A.2 ca 65 và 80 phần tử).
-- **Chuyển nhóm `OVERFLOW` → khoá riêng (Q-P6-PM: đề xuất của PM 2026-12-21, chờ chủ dự án xác nhận vì đổi hành vi thấy
-  được; chặn pc0, 5.1, 8.2).** Q-P6 đòi "giới hạn mỗi phần tử". Bản trước cho khoá riêng mới `n = 0` khi một phần tử rời
+- **Chuyển nhóm `OVERFLOW` → khoá riêng (Q-P6-PM: đề xuất của PM 2026-12-21, chủ dự án xác nhận cùng ngày; gỡ chặn
+  pc0, 5.1, 8.2).** Q-P6 đòi "giới hạn mỗi phần tử". Bản trước cho khoá riêng mới `n = 0` khi một phần tử rời
   nhóm `OVERFLOW` (một khoá riêng vừa trống): ca 65 phần tử thiếu liên tục, sau 6 lần thử phần tử 0 hết thiếu, phần tử
   64 nhận lại đủ 6 lượt (Codex r2). Cách diễn giải PM chọn: phần tử thuộc nhóm `OVERFLOW` ở kết quả khung trước mà khung
   này lấy khoá riêng **kế thừa** trạng thái của nhóm (`n`, `d`, `TooLarge`; lấy `n` lớn hơn nếu khoá riêng đã có), không
   bao giờ đặt lại, và đi qua K3–K6 với tập thử của nhóm (lần thử của nhóm trong chính khung chuyển cũng tính). Nhóm
   `OVERFLOW` là phạm vi theo dõi gộp, nhưng số lần thử theo hạn có một phần tử trong damage, trong một đợt của **phần
   tử**, luôn ≤ `N_RETRY_MAX` (I-R3). Chặt hơn Q-P6, không nới: phần tử vào nhóm muộn có thể nhận ít hơn 6 lượt (nhóm đã
-  tiêu). Thành viên nhóm = các phần tử của kết quả khung trước được xếp vào khoá `OVERFLOW` (tối đa số phần tử trong
-  list của khung, dựng lại ở mỗi K0; không lưu lịch sử). Biên của khoá `OVERFLOW` (damage của lần thử theo hạn, I-R7) =
+  tiêu). Chủ dự án xác nhận đúng cách này: khoá riêng **kế thừa** `n`, `d`, `TooLarge` của nhóm, lần thử của nhóm trong
+  khung chuyển được đếm cho phần tử **đúng một lần** (qua khoá mới, không qua cả nhóm lẫn khoá), không đặt lại; giữ
+  `N_RETRY_MAX` và `T_MIN`; người vào `OVERFLOW` muộn có thể có ít hơn `N_RETRY_MAX` lượt. Thành viên nhóm = các phần
+  tử của kết quả khung trước được xếp vào khoá `OVERFLOW` (tối đa số phần tử trong list của khung, dựng lại ở mỗi K0;
+  không lưu lịch sử). Biên của khoá `OVERFLOW` (damage của lần thử theo hạn, I-R7) =
   hợp biên các thành viên; lần thử (a) chỉ gồm biên thành viên vừa `headroom` (dưới đây).
 - **Điều kiện (a) của nhóm `OVERFLOW` xét theo từng thành viên (Q-P8-PM, 8.2; Codex r3).** ADR 0015 QĐ-15 (`0015:446`)
   đặt điều kiện (a) cho **phần tử**: "ước tính chi phí chất lượng `Full` của phần tử vừa `headroom`". Bản trước cho khoá
@@ -535,9 +569,9 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
 | **pb0** | `ResourceLedger::{retain, unretain}`, L2c mở rộng; `ownership_model.rs` thêm hai thao tác | `retain_charges_soft_quota_once`, `retain_refused_changes_nothing`, `retain_does_not_evict` (tầng 3 thiếu ⇒ `false`, không mục nào bị đuổi), `unretain_returns_tier3`, bộ ngẫu nhiên của mô hình độc lập chạy thêm hai thao tác | — | M |
 | **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
-| **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `texture_budget_saturates_at_zero`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `pool_accounting_single_reader` (I-L6), `pool_pending_multi_frame_near_budget` (QC 6.8), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1; Q-P15 | M |
+| **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `texture_budget_saturates_at_zero`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `shed_scene_only_when_room_now`, `scene_drop_paths_keep_own_conditions`, `admit_after_maintenance_returns_bytes` (Q-P15 = (a)), `pool_accounting_single_reader` (I-L6), `pool_pending_multi_frame_near_budget` (QC 6.8), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | M |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
-| **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9; Q-P6-PM (xác nhận) | M |
+| **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
 | **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, `retry_maintenance_requests_one_frame`, `retry_beff_change_not_generation` | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool) | M |
 | **pc2** | Hạn đánh thức theo phần tử, cửa sổ ẩn, headless đồng hồ ảo | `retry_headless_frames_only_at_wake` (`ManualClock`, đếm submit 120 s), `retry_hidden_window_no_timed_wake`, `retry_window_wake_merges_app_deadline` | pc1 | M |
 | **pc3** | (Q-P7) `RETRY_AFTER_FRAMES` của `R` và `AttachmentRetry` thành phần tử QĐ-15 | test có sẵn của `R`/MSAA đổi từ "8 khung" sang hạn đồng hồ ảo (`ManualClock`, mỗi test một dòng R-E) | pc2, E-D4 chốt `R` | M |
@@ -567,8 +601,8 @@ sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào q
 | pa3a, pa3b | pa2b | Q-P1, Q-P2 đã duyệt |
 | pb0 | — | — |
 | pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm) |
-| pb2 | pb1 | Q-P5 đã duyệt (tính `pending_release` vào trần cứng); **chờ** Q-P15 (thả `R` khi GPU chưa xong) |
-| pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 đã duyệt; Q-P8-PM áp chữ ADR (không chờ); **chờ** chủ dự án xác nhận Q-P6-PM (K0M nằm trong pc0) |
+| pb2 | pb1 | Q-P5 đã duyệt (tính `pending_release` vào trần cứng); Q-P15 = (a) (thả `R` chỉ khi tạo đủ chỗ ngay) |
+| pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 đã duyệt; Q-P8-PM áp chữ ADR (không chờ); Q-P6-PM chủ dự án đã xác nhận (K0M nằm trong pc0) |
 | pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì | — |
 | pc3 | pc2; E-D4 chốt `R` | Q-P7 đã duyệt |
 
@@ -650,6 +684,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-40 | `texture_budget` trừ thường thay `saturating_sub` (B2-3; Codex r4: số âm ở ngân sách thấp hơn phần giữ) | `texture_budget_saturates_at_zero`; A.4 `[B2 texture_budget]` |
 | PP-41 | Phép nhận chỗ của lớp bỏ vế `R` ở đường retained (ngưỡng thiếu byte `R`; QC 6.8, Codex r4) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget`; A.4 `[QC trần cứng]` |
 | PP-42 | Xác định phần tử đến hạn sai: khoá `OVERFLOW` đến hạn không đưa thành viên vào damage, hoặc đến hạn khi `t > d` thay `d ≤ t` (Codex r4) | `retry_damage_only_due_elements`, ngẫu nhiên pc0 (cài đặt thứ hai, I-R7) |
+| PP-43 | Thả `R` khi thả không tạo đủ chỗ ngay (phương án (b) của Q-P15, đã loại theo quyết định: thả như `main`) | `shed_scene_only_when_room_now`; A.4 `[Q-P15 (a)]` |
 
 ### 6.6 Adapter
 
@@ -660,7 +695,7 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 | Issue | Đòi hỏi của issue | Đóng khi |
 |---|---|---|
 | #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39, PP-41 bị bắt; QC 6.8 xanh |
-| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
+| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
 | #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
@@ -680,36 +715,35 @@ nguyên `R`).
 `R` ngoài sổ, ngưỡng thiếu byte `R`). Ngân sách **đúng ngưỡng của đường retained**: lớp chỉ vừa khi pool không giữ gì
 khác ngoài `R` (phần ngoài pool + `R` + một target lớp = ngân sách 10.374.400 B), N ≥ 6 khung liên tiếp; thu hồi ô rảnh
 và tiến độ GPU theo dãy cố định để `pending_release` (Q-P5) đẩy lớp vào fallback rồi ra lại; damage của ứng dụng có ở vài
-khung, không có ở các khung mà fallback đổi. Khi lớp chỉ vừa nếu thả `R` (`FitsAfterShed`), việc thả `R` thuộc Q-P15
-(**chưa quyết**), nên mô hình chạy kịch bản dưới **cả hai** phương án, không chọn: (a) thả `R` chỉ khi thả tạo chỗ ngay
-(`release_gain(R)`, B2-9), không thì từ chối lớp và giữ `R` (đường P); (b) thả `R` như `main` rồi xét lại bằng sổ (byte
-`R` chờ GPU vẫn tính), mất `R` (đường D, rồi F khi `hard_fits` cho tạo lại). Sau **mỗi** khung kiểm: (1) damage chứa mọi
-vùng có ảnh đổi so với khung trước, kể cả vùng chỉ đổi vì fallback vào/ra; (2) `R` sau khung (nếu còn) bằng ảnh dựng đầy
-đủ của khung (oracle); (3) sau mỗi lần cấp (lớp, `R`), byte tính lại từ mảng ô (gồm `pending_release`) không vượt ngân
-sách. Kết quả A.4 (từng khung: bảng sinh ngay dưới): (a): dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; (b):
-dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; ba phép kiểm đúng ở mọi khung của cả hai. Ba đột biến
-đỏ đúng phép kiểm (A.3): "damage không mở rộng khi fallback đổi" (PP-38, nhãn `[QC damage]`), "retained target không đổi
-khi fallback đổi" (PP-39, nhãn `[QC retained]`) và "phép nhận chỗ của lớp bỏ vế `R`" (PP-41, nhãn `[QC trần cứng]`).
+khung, không có ở các khung mà fallback đổi. Khi lớp chỉ vừa nếu thả `R` (`FitsAfterShed`), luật thả `R` là Q-P15 = (a)
+(chủ dự án 2026-12-21, 3.3.4): thả `R` chỉ khi thả tạo chỗ ngay (`release_gain(R)`, B2-9), không thì từ chối lớp và giữ
+`R` (đường P). Phương án (b) (thả `R` như `main` rồi xét lại bằng sổ, mất `R`) **đã loại theo quyết định**: mô hình không
+chạy nó nữa, chỉ giữ nó làm đột biến phải đỏ (A.3). Sau **mỗi** khung kiểm: (1) damage chứa mọi vùng có ảnh đổi so với
+khung trước, kể cả vùng chỉ đổi vì fallback vào/ra; (2) `R` sau khung (nếu còn) bằng ảnh dựng đầy đủ của khung (oracle);
+(3) sau mỗi lần cấp (lớp, `R`), byte tính lại từ mảng ô (gồm `pending_release`) không vượt ngân sách. Kết quả A.4 (từng
+khung: bảng sinh ngay dưới): dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; ba phép kiểm đúng ở mọi
+khung. Ba đột biến đỏ đúng phép kiểm (A.3): "damage không mở rộng khi fallback đổi" (PP-38, nhãn `[QC damage]`), "retained
+target không đổi khi fallback đổi" (PP-39, nhãn `[QC retained]`) và "phép nhận chỗ của lớp bỏ vế `R`" (PP-41, nhãn `[QC
+trần cứng]`).
 
 <!-- model:table qc -->
-| Khung | Thu hồi ô rảnh cuối khung | GPU xong cuối khung | Damage ứng dụng | (a) lớp | (a) `R` | (a) đường | (a) damage | (b) lớp | (b) `R` | (b) đường | (b) damage | Byte tính trước submit |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0 | có | không | 0–7 | Full | tạo | F | 0–7 | Full | tạo | F | 0–7 | 10.374.400 |
-| 1 | không | có | ∅ | fallback | có | P | 2–4 | fallback | thả | D | 0–7 | 10.374.400 |
-| 2 | không | có | ∅ | Full | có | P | 2–4 | Full | tạo | F | 0–7 | 10.374.400 |
-| 3 | có | không | 0 | Full | có | P | 0 | Full | có | P | 0 | 10.374.400 |
-| 4 | không | không | ∅ | fallback | có | P | 2–4 | fallback | thả | D | 0–7 | 10.374.400 |
-| 5 | không | có | 6 | fallback | có | P | 6 | fallback | không | D | 0–7 | 10.374.400 |
-| 6 | có | có | ∅ | Full | có | P | 2–4 | Full | tạo | F | 0–7 | 10.374.400 |
-| 7 | không | có | ∅ | Full | có | C | ∅ | Full | có | C | ∅ | 10.374.400 |
+| Khung | Thu hồi ô rảnh cuối khung | GPU xong cuối khung | Damage ứng dụng | Lớp | `R` | Đường | Damage | Byte tính trước submit |
+|---|---|---|---|---|---|---|---|---|
+| 0 | có | không | 0–7 | Full | tạo | F | 0–7 | 10.374.400 |
+| 1 | không | có | ∅ | fallback | có | P | 2–4 | 10.374.400 |
+| 2 | không | có | ∅ | Full | có | P | 2–4 | 10.374.400 |
+| 3 | có | không | 0 | Full | có | P | 0 | 10.374.400 |
+| 4 | không | không | ∅ | fallback | có | P | 2–4 | 10.374.400 |
+| 5 | không | có | 6 | fallback | có | P | 6 | 10.374.400 |
+| 6 | có | có | ∅ | Full | có | P | 2–4 | 10.374.400 |
+| 7 | không | có | ∅ | Full | có | C | ∅ | 10.374.400 |
 <!-- /model:table -->
 
 Test Rust (GPU, offscreen có `R` qua `OffscreenConfig::with_retained_target`, so ảnh đọc lại sau mỗi khung với ảnh của bộ
 vẽ thứ hai không `R` dựng đầy đủ cùng khung, và damage của bản ghi khung với vùng ảnh đổi): pa2b
 `alias_multi_frame_near_budget` (A1 bật, Q-P13 (a); fallback vào/ra do ô `Idle` ít hơn sau A1 và `set_budget` quanh
 ngưỡng); pb2 `pool_pending_multi_frame_near_budget` (fallback vào/ra do `pending_release`, đúng dãy và ngân sách của A.4, `R`
-thật trong sổ; luật thả `R` theo phương án Q-P15 mà chủ dự án chọn, pb2 chờ Q-P15). Mỗi test
-N ≥ 6 khung, ít nhất hai lần vào và hai lần ra fallback (test tự `assert` điều này, không thì kịch bản không kiểm gì).
+thật trong sổ; luật thả `R` của Q-P15 = (a)). Mỗi test N ≥ 6 khung, ít nhất hai lần vào và hai lần ra fallback (test tự `assert` điều này, không thì kịch bản không kiểm gì).
 
 ## 7. Ngân sách đo (ĐĂNG KÝ TRƯỚC khi đo; quy tắc đo của WP-LAYER 7.3, ABBA 24 vòng, ba kết luận)
 
@@ -746,8 +780,8 @@ N ≥ 6 khung, ít nhất hai lần vào và hai lần ra fallback (test tự `a
 
 ### 8.2 Quyết định của chủ dự án và điểm còn chờ
 
-Quyết định review của chủ dự án (2026-12-21, áp cho head `b18958f`; Q-P13, Q-P14 cho head `b662e3f`, bình luận trên
-#195; PM đã xác minh trên GitHub). Cột "Quyết định" chép nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết định.
+Quyết định review của chủ dự án (2026-12-21, áp cho head `b18958f`; Q-P13, Q-P14 cho head `b662e3f`; Q-P15 và xác nhận
+Q-P6-PM sau đó; bình luận trên #195, PM đã xác minh trên GitHub). Cột "Quyết định" chép nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết định.
 Câu hỏi gốc (bản trước) tóm ở cột 2.
 
 | # | Câu hỏi (tóm) | Quyết định (nguyên văn) | Áp ở |
@@ -766,13 +800,16 @@ Câu hỏi gốc (bản trước) tóm ở cột 2.
 | Q-P12 | Giá trị `targets_created`, `viewport_textures` nhỏ hơn ở A1 | "chấp nhận thay số targets_created/viewport_textures theo mô hình; không đổi nghĩa; công bố số trước/sau." | 3.2.2 (bộ đếm), I-P3, 5 (pa2b) |
 | Q-P13 | Hệ quả xuyên khung của A1 (P-C12): (a) chấp nhận, hạch toán vật lý; hay (b) giữ quyết định y `main` xuyên khung | "Q-P13 chọn (a): hạch toán bộ nhớ vật lý thực tế, chấp nhận thay đổi quyết định cấp phát giữa các khung. Yêu cầu QC bổ sung: kiểm nhiều khung liên tiếp sát ngưỡng ngân sách, bảo đảm damage và retained target cập nhật đúng khi trạng thái fallback đổi." (head `b662e3f`) | P-C12, 3.1, 3.2.2 (xuyên khung), I-P1, 5 (pa2b, thứ tự), 5.1, 6.8, RP-8, A.4 |
 | Q-P14 | `ResourceStats::viewport_textures_created` giảm ở A1 | "duyệt: `viewport_textures_created` tăng ít hơn sau tối ưu được chấp nhận; giữ nguyên ý nghĩa bộ đếm." (head `b662e3f`) | 3.2.2 (bộ đếm), I-P3, 5.1 |
+| Q-P15 | Thả `R` (hay ô rảnh) khi GPU chưa xong submit cuối của nó không tạo chỗ trong khung đó (hệ quả của Q-P5): (a) chỉ thả khi thả tạo chỗ ngay, hay (b) thả như `main` | "Q-P15 chọn (a): chỉ thả `R` nếu việc giải phóng tạo đủ chỗ NGAY; không thả vô ích, không chờ GPU." (#195) | 3.3.4 (luật, bảng `q_p15`, đường bỏ `R` khác), B2-9, 5 (pb2), 5.1, 6.8 (QC chạy (a), (b) đã loại), PP-43, A.4 |
+| Q-P6-PM (xác nhận) | Phần tử rời `OVERFLOW` sang khoá riêng: kế thừa lượt đã tiêu hay đặt lại | "Q-P6-PM xác nhận: phần tử chuyển từ `OVERFLOW` sang khoá riêng PHẢI kế thừa số lần thử đã tiêu, không reset. Giữ tối đa 6 lần thử mỗi đợt và khoảng cách tối thiểu 500 ms giữa các khung retry; thành viên vào `OVERFLOW` muộn được phép có ít hơn 6 lượt. Gỡ chặn pb2 và pc0 (CI, phụ thuộc, review ADR vẫn giữ)." (#195) | 3.4.1, 3.4.2 (K0M), I-R3, 5 (pc0), 5.1, A.2 |
 | Chung | — | "Cho phép merge kế hoạch khi ghi quyết định và CI xanh, không tự mở rộng Layer V1; chưa nghiệm thu khi thiếu đo thực, wasm callback, A/B và ngân sách." | 0, 3.1, 6.7 (nghiệm thu) |
 
 **Quyết định của PM (không phải chủ dự án; chủ dự án xem và có thể đổi khi review).** Thẩm quyền: PM chỉ tự áp điều
 đúng chữ ADR đã duyệt hay quyết định đã có của chủ dự án mà không thêm hành vi thấy được nào ngoài đó (Q-P8-PM: ADR 0015
 `0015:446` nói "chi phí … của phần tử"). Điều đổi hành vi thấy được thì PM chỉ đề xuất, chủ dự án xác nhận trước khi mã
 chạy: Q-P6-PM đổi số lần thử theo hạn và thời điểm phục hồi của phần tử rời nhóm `OVERFLOW` (thấy qua khung
-`QualityRetry`, `effects_retried`), và K0M nằm trong pc0, nên pc0 chờ (5.1, bảng "Điểm còn chờ").
+`QualityRetry`, `effects_retried`), và K0M nằm trong pc0, nên pc0 đã chờ; chủ dự án đã xác nhận (2026-12-21, bảng trên),
+pc0 không còn chờ (5.1).
 
 | # | Điểm | Quyết định PM (2026-12-21) | Áp ở |
 |---|---|---|---|
@@ -783,8 +820,6 @@ chạy: Q-P6-PM đổi số lần thử theo hạn và thời điểm phục h�
 
 | # | Điểm | Vì sao chưa có câu trả lời | Chặn | Khuyến nghị |
 |---|---|---|---|---|
-| Q-P6-PM (xác nhận) | Phần tử rời nhóm `OVERFLOW` sang khoá riêng: (a) kế thừa lượt đã tiêu của nhóm (đề xuất PM, K0M; phần tử vào nhóm muộn có thể nhận ít hơn 6 lượt) hay (b) khoá mới `n = 0` (bản trước; phần tử có thể nhận tới 2 × 6 lượt, trái "giới hạn mỗi phần tử" của Q-P6) | Q-P6 không nói tới nhóm `OVERFLOW` (giới hạn 64 có từ R-L); Codex r2 tìm ra ca, PM đề xuất; Codex r3 nêu thẩm quyền | pc0 | (a): đúng "giới hạn mỗi phần tử", chặt hơn Q-P6 |
-| Q-P15 (mới) | Thả `R` (hay ô rảnh) khi GPU chưa xong submit cuối của nó không tạo chỗ trong khung đó (hệ quả của Q-P5, 3.3.4). (a) Phép nhận chỗ dự đoán bằng `release_gain`: `R` chỉ bị thả khi thả thật sự tạo chỗ ngay, không thì bước bị từ chối và `R` được giữ; (b) thả `R` như `main` dù không có chỗ ngay (mất `R`, bước vẫn bị từ chối trong khung đó) | Lộ ra khi lập bảng B2 (Codex r3 đòi phủ mọi nơi đọc); Q-P5 chưa nói tới thả `R` | pb2 | (a): không mất `R` vô ích, mọi phép dự đoán khớp sổ (I-L6); (b) mất `R` mà không được gì trong khung đó |
 | Q-P10, Q-P11 | — | Hoãn (chủ dự án) | không bước nào | PM tạo issue riêng |
 | ADR (Q-P3) | Sửa ADR 0019 mục 6 theo tiêu chí byte vật lý | PR ADR riêng, PM giao | tiêu chí nghiệm thu theo byte vật lý (5.1) | — |
 
@@ -801,7 +836,7 @@ chạy: Q-P6-PM đổi số lần thử theo hạn và thời điểm phục h�
   của nhóm (K0M, Q-P6-PM); phần tử hết thiếu rồi thiếu lại bắt đầu đợt mới (như phần tử có khoá riêng, K1 rồi K2). Phần
   tử vào nhóm muộn có thể nhận ít hơn 6 lượt: chặt hơn Q-P6, chưa đo tác động trên giao diện thật.
 - Hệ quả xuyên khung (P-C12) chỉ tính cho cảnh cố định, ngân sách vô hạn, không thu hồi (A.1 khung 2); ở ngân sách sát
-  (Q-P13 = (a)) chỉ có một dãy 8 khung của QC (A.4, 6.8; hai phương án Q-P15), chưa phải mọi cảnh; bản Rust ở pa2b/pb2.
+  (Q-P13 = (a)) chỉ có một dãy 8 khung của QC (A.4, 6.8; luật thả `R` của Q-P15 = (a)), chưa phải mọi cảnh; bản Rust ở pa2b/pb2.
 - Số đoạn tối đa một cha (giới hạn timestamp, P-C4) và chi phí CPU lập hai kế hoạch (N-P5).
 - Cách `claim` tương tác với dựng lại lớp (WP-LAYER 3.6 (iv), `layer_rebuild_keeps_child_target`): suy ra là không đổi gì
   (dựng lại không giữ chỗ lại cho con), kiểm ở pa2a.
@@ -1010,7 +1045,7 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    (dấu chấm nghìn, dấu phẩy thập phân), nên `6` trong `60`, `16`, `6.5` hay `6,5` đều đỏ.
 5. **Hằng số và phủ.** `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và `RETRY_AFTER_FRAMES` (`gpu/retained/policy.rs`) khớp
    số kế hoạch dẫn, cảnh đo S8 tách ≤ `MAX_TIMED_PASSES`; ba ca âm của oracle `pool_model.py` đều bị cả hai chế độ bắt;
-   ca Codex r3 của A.4, phủ trạng thái của sổ và kịch bản QC (mỗi phương án Q-P15: N ≥ 6, vào ≥ 2, ra ≥ 2) đúng; tập dòng
+   ca Codex r3 của A.4, bốn ca Q-P15 = (a) và ca bảo trì, phủ trạng thái của sổ và kịch bản QC (N ≥ 6, vào ≥ 2, ra ≥ 2) đúng; tập dòng
    bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0.
 6. **Đột biến tự động** trên bản sao tài liệu trong bộ nhớ: với **mỗi** số ghim, **mỗi** ô có chữ số của bảng sinh và
    số cuối **mỗi** dòng của khối nguyên văn, ba loại: nối thêm một chữ số (`6` → `60`), đổi một chữ số, bỏ một chữ số;
@@ -1060,7 +1095,9 @@ bằng nhau trước và sau `commit`. Bộ ngẫu nhiên 3.000 chuỗi × 60 th
 `commit`, thả `R`, kết thúc lần thử, lần thử bị bỏ trước kết quả scope, GPU xong tới một submit, mất device, bảo trì): sau
 **mỗi** thao tác `assert` I-L6 và mọi nơi đọc, phép dự đoán so với thả thật trên bản sao, `texture_budget`/`hard_fits` ở
 chín mức ngân sách; cuối cùng `assert` mỗi loại trạng thái được phủ (> 0), gồm lần kiểm ở ngân sách không vượt phần
-cố định + pool. QC nhiều khung: 6.8 (`R` thật trong sổ, chạy dưới cả hai phương án Q-P15, một dòng mỗi khung). Mỗi `assert` mang nhãn (`[B2 …]`, `[QC …]`) để bộ đột biến kiểm đúng phép
+cố định + pool. Q-P15 = (a) (3.3.4): bốn ca GPU chưa xong/đã xong × ngân sách đúng bằng/thiếu 1 B, kỳ vọng viết tay
+(`Q_P15_CASES`), B2-9 và I-L6 trước và sau quyết định, và ca `R` bỏ vì hạn mức rồi bảo trì trả byte. QC nhiều khung: 6.8
+(`R` thật trong sổ, luật thả `R` của Q-P15 = (a), một dòng mỗi khung; phương án (b) đã loại, chỉ còn là đột biến). Mỗi `assert` mang nhãn (`[B2 …]`, `[QC …]`) để bộ đột biến kiểm đúng phép
 kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
@@ -1072,23 +1109,19 @@ texture_budget: ngân sách 600000, cố định + pool 9974400 (thấp hơn) �
 texture_budget: ngân sách 0, cố định + pool 9974400 (thấp hơn) ⇒ 0
 cấp R sau đuổi ô rảnh, GPU chưa xong: hard_fits False (công thức hôm nay True); sau complete_up_to: True
 R Pending(HeldGrant): total 9374400 scene 8294400 trước commit, total 9374400 scene 8294400 sau commit; held_without_scene 2080000 cả hai
+Q-P15 (a) thả R: GPU xong False, ngân sách 2080000 (đúng bằng) ⇒ thả R False, lớp f
+Q-P15 (a) thả R: GPU xong False, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
+Q-P15 (a) thả R: GPU xong True, ngân sách 2080000 (đúng bằng) ⇒ thả R True, lớp F
+Q-P15 (a) thả R: GPU xong True, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
+Q-P15 (a) R bỏ vì hạn mức (QuotaBelow), GPU chưa xong: lớp f; bảo trì trả 8294400 ⇒ lớp F
 sổ ngẫu nhiên: trạng thái 180000, có Pending(HeldGrant) 71530, R Pending 22676, có pending_release 60756, có ô rảnh 80544 (GPU chưa xong 63245), evict_idle trước commit 1309, lần kiểm ở ngân sách không vượt phần cố định + pool 736286
-QC (a) khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
-QC (a) khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
-QC (a) khung 2: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
-QC (a) khung 3: thu hồi 1, GPU xong 0, damage ứng dụng 0; lớp F, R có, đường P, damage 0; byte tính 10374400
-QC (a) khung 4: thu hồi 0, GPU xong 0, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
-QC (a) khung 5: thu hồi 0, GPU xong 1, damage ứng dụng 6; lớp f, R có, đường P, damage 6; byte tính 10374400
-QC (a) khung 6: thu hồi 1, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
-QC (a) khung 7: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường C, damage ∅; byte tính 10374400
-QC nhiều khung sát ngưỡng, Q-P15 (a): 8 khung, ngân sách 10374400 (ngoài pool + R + lớp), chất lượng FfFFffFF, fallback vào 2 ra 2; damage, R và trần khớp ở mọi khung
-QC (b) khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
-QC (b) khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R thả, đường D, damage 0–7; byte tính 10374400
-QC (b) khung 2: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
-QC (b) khung 3: thu hồi 1, GPU xong 0, damage ứng dụng 0; lớp F, R có, đường P, damage 0; byte tính 10374400
-QC (b) khung 4: thu hồi 0, GPU xong 0, damage ứng dụng ∅; lớp f, R thả, đường D, damage 0–7; byte tính 10374400
-QC (b) khung 5: thu hồi 0, GPU xong 1, damage ứng dụng 6; lớp f, R không, đường D, damage 0–7; byte tính 10374400
-QC (b) khung 6: thu hồi 1, GPU xong 1, damage ứng dụng ∅; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
-QC (b) khung 7: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường C, damage ∅; byte tính 10374400
-QC nhiều khung sát ngưỡng, Q-P15 (b): 8 khung, ngân sách 10374400 (ngoài pool + R + lớp), chất lượng FfFFffFF, fallback vào 2 ra 2; damage, R và trần khớp ở mọi khung
+QC khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
+QC khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
+QC khung 2: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
+QC khung 3: thu hồi 1, GPU xong 0, damage ứng dụng 0; lớp F, R có, đường P, damage 0; byte tính 10374400
+QC khung 4: thu hồi 0, GPU xong 0, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
+QC khung 5: thu hồi 0, GPU xong 1, damage ứng dụng 6; lớp f, R có, đường P, damage 6; byte tính 10374400
+QC khung 6: thu hồi 1, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
+QC khung 7: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường C, damage ∅; byte tính 10374400
+QC nhiều khung sát ngưỡng (Q-P15 = (a)): 8 khung, ngân sách 10374400 (ngoài pool + R + lớp), chất lượng FfFFffFF, fallback vào 2 ra 2; damage, R và trần khớp ở mọi khung
 ```
