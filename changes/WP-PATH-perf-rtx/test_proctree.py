@@ -206,8 +206,8 @@ class RecordingGroupApi:
         self.killed.append(pgid)
         self.inner.kill(pgid)
 
-    def members(self, pgid):
-        return self.inner.members(pgid)
+    def group_size(self, pgid):
+        return self.inner.group_size(pgid)
 
 
 def check_group_kill_needs_an_unreaped_root(Rm, tmp):

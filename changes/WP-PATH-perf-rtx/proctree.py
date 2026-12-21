@@ -206,7 +206,7 @@ class GroupApi:
     def kill(self, pgid):
         os.killpg(pgid, signal.SIGKILL)
 
-    def members(self, pgid):
+    def group_size(self, pgid):
         """Số tiến trình còn sống (không zombie) của nhóm `pgid`; None nếu không đọc được."""
         try:
             os.killpg(pgid, 0)
@@ -319,7 +319,7 @@ class GroupBackend:
         self.api.kill(self.pgid)
 
     def count(self):
-        return self.api.members(self.pgid)
+        return self.api.group_size(self.pgid)
 
     def close(self):
         pass
