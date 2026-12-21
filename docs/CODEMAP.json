@@ -1754,14 +1754,6 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 103,
-          "name": "run_test_child",
-          "path": "src/gpu/mod.rs",
-          "vis": "pub(crate)"
-        },
-        {
-          "class": "test-only",
-          "kind": "use",
           "line": 120,
           "name": "scene_drop_log",
           "path": "src/gpu/mod.rs",
@@ -3337,11 +3329,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 60,
+          "line": 59,
           "methods": [
             {
               "class": "production",
-              "line": 64,
+              "line": 63,
               "name": "draws",
               "vis": "pub(crate)"
             }
@@ -5549,22 +5541,6 @@
           "type": "Watchdog"
         },
         {
-          "class": "test-only",
-          "impl": "trait",
-          "line": 399,
-          "methods": [
-            {
-              "class": "test-only",
-              "line": 400,
-              "name": "drop",
-              "vis": ""
-            }
-          ],
-          "path": "src/gpu/lock.rs",
-          "trait": "Drop",
-          "type": "ChildGuard"
-        },
-        {
           "class": "production",
           "impl": "trait",
           "line": 25,
@@ -5766,7 +5742,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 373
+        "unit": 370
       },
       "used_by": [
         "offscreen",
@@ -7695,7 +7671,7 @@
             "tests": 4
           }
         ],
-        "unit": 273
+        "unit": 274
       },
       "used_by": [
         "headless"
@@ -10622,17 +10598,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 277,
+          "line": 275,
           "methods": [
             {
               "class": "production",
-              "line": 284,
+              "line": 282,
               "name": "measure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 428,
+              "line": 427,
               "name": "layout_text",
               "vis": "pub"
             }
@@ -11668,7 +11644,7 @@
       ]
     }
   ],
-  "src_tests": 1325,
+  "src_tests": 1323,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
