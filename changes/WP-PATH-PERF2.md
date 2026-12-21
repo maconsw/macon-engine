@@ -1549,6 +1549,17 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   khác. Lưu ý cho PM: quyết định ghi "180 lưới" theo bản đầu, vốn đếm sai; tập hình đã đề xuất cho **220** lưới
   `Round/Round` (11 cấu hình × 5 bề rộng × 4 scale; A.4). Kế hoạch giữ nguyên tập hình và sửa số; nếu PM muốn đúng 180 thì
   bỏ hai cấu hình (đề xuất `UI-C16`, `UI-R8`: bán kính lớn nhất, A.3 dự đoán phủ thừa nhỏ nhất) trước khi đăng ký ở f0.
+- **Q-F11** (mở ở fix10, review r10 mục 4; **chưa quyết, chờ chủ dự án**; không chặn f0–f3). Mã hiện có thả tài nguyên ở
+  phép nhận chỗ **bị từ chối**: thiếu GPU thì `Gpu::instance_fits` thả từng bậc ô rảnh của pool (`gpu/draw.rs:1740-1753`)
+  và `Admit` thả `R` khi `R` góp vào phần thiếu (`gpu/admit.rs:227-241`, E-D3 "thả `R` trước khi tạo hay bỏ"), rồi mới
+  từ chối. Ở khác biệt nhận chỗ của I-F10 (a) và (d), một cây từ chối (và thả) ở primitive mà cây kia nhận không thả,
+  nên trạng thái sau khung khác: ô rảnh, `R` (khung sau dựng lại `R`: `scene_targets_created`, `scene_seeds`,
+  `scene_copies`, `viewport_textures_created` của `ResourceStats`). Ví dụ (d): HEAD giữ gradient rồi bỏ hình sau, phép
+  bỏ đó thả `R`, `main` lùi gradient, vẽ đủ, giữ `R`. Q-F10 = A và I-F10 chỉ nêu quyết định vẽ, ảnh, `Diagnostics` và
+  `render` `Err(Budget)`; I-F10 (c) nêu "thả `R`" cho byte kho, không cho (a), (d). Câu hỏi: hệ quả trên bộ đếm tài
+  nguyên của khung sau (thả ô rảnh, `R` ở phép bị từ chối) có thuộc phạm vi đã chấp nhận của Q-F10 = A không, hay cần
+  ghi thêm vào I-F10 và `RELEASE_NOTES.md` ở f3? Kế hoạch không đổi hành vi và không tự quyết; mô hình A.7 (bảng 4.1
+  `room`) nay tái hiện đúng tác dụng phụ này.
 
 ### 8.3 Chưa kiểm
 
