@@ -818,7 +818,7 @@ pa4 (GPU ≥ 2.000 cảnh: lớp lồng ≤ 4 tầng, viewport, path; byte vật
 pb1 (CPU ≥ 100.000 thao tác), pc0 (CPU 100.000 chuỗi), pc2 (headless: vòng lặp mô phỏng chỉ sinh khung ở hạn đánh thức hoặc
 khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 49)
+### 6.5 Kit đột biến (≥ 15; 72 dòng PP)
 
 | # | Đột biến | Test bắt |
 |---|---|---|
@@ -1411,6 +1411,9 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    `ledger_model.py` còn đặt `sys.dont_write_bytecode` trước khi nhập `retry_model`. `check_plan.py` chụp danh sách tệp
    trong `__pycache__` của thư mục mô hình lúc bắt đầu và so lại sau khi mọi mô hình và đột biến chạy xong: tệp mới hay
    tệp đổi là đỏ; lệnh Python trong kế hoạch hay trong tệp mô hình thiếu `-B` cũng đỏ.
+10. **Số dòng của kit đột biến** (Codex r8). Số ở tiêu đề 6.5 là số ghim, bằng số dòng PP đếm trực tiếp trong bảng; nhãn PP
+    phải liên tục từ đầu, không trùng, không thiếu; mọi nhãn PP mà đột biến mô hình nêu phải có dòng trong bảng. Ca hồi
+    quy: thêm một dòng PP mà không sửa tiêu đề ⇒ đỏ.
 
 Lệch, đột biến sống hay ca hồi quy xanh ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch: bảng số ⇒ bảng sinh mới (hàm
 `gen_*` + khối có dấu); số trong văn xuôi ⇒ dòng mới trong `pins`.

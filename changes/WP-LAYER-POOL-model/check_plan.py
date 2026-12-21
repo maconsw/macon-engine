@@ -675,7 +675,6 @@ NUM_EXEMPT = [
     ('ca 2 của 3.2.1', 1, 'số ca của bảng 3.2.1'),
     ('**Tổng: 16 bước** (pa0–pa4: 7; pb0, pb1, pb2, pb4: 4; pc0–pc4: 5)', 1, 'đếm hàng của bảng các bước (mục 5)'),
     ('WP-BLUR (5, thứ tự', 1, 'số mục (mục 5)'),
-    ('(≥ 15; dự kiến 49)', 1, 'cỡ kit đột biến đăng ký trước (6.5), không phải số tính'),
     ('ABBA 24 vòng', 1, 'quy tắc đo của WP-LAYER 7.3 (đăng ký trước)'),
     ('Q-P10/11', 1, 'tên hai câu hỏi Q-P10, Q-P11'),
     (', 5 (', 9, 'số mục 5 (các bước) trong cột "Áp dụng ở" của bảng quyết định'),
@@ -934,6 +933,26 @@ def classify_tokens(doc, blocks, pin_regions, exempt=None):
     return problems, group, counts
 
 
+PP_ROW_RE = re.compile(r'^\| PP-(\d+) \|', re.M)
+PP_TITLE_RE = re.compile(r'^### 6\.5 Kit đột biến \(≥ 15; (\d+) dòng PP\)$', re.M)
+
+
+def check_pp(text):
+    """Kit đột biến 6.5 (Codex r8): số ở tiêu đề = số dòng PP đếm trong bảng; nhãn là đúng 1..N; mọi nhãn PP của đột biến
+    mô hình có dòng trong bảng."""
+    ids = [int(x) for x in PP_ROW_RE.findall(text)]
+    title = [int(x) for x in PP_TITLE_RE.findall(text)]
+    problems = []
+    if title != [len(ids)]:
+        problems.append('kit đột biến 6.5: tiêu đề ghi %r dòng PP, bảng có %d' % (title, len(ids)))
+    if sorted(ids) != list(range(1, len(ids) + 1)):
+        problems.append('kit đột biến 6.5: nhãn PP trùng hoặc thiếu')
+    named = {int(x) for m in RETRY_MUTANTS + LEDGER_MUTANTS for x in re.findall(r'PP-(\d+)', m[0])}
+    if not named <= set(ids):
+        problems.append('kit đột biến 6.5: đột biến mô hình nêu PP không có dòng %r' % sorted(named - set(ids)))
+    return problems
+
+
 def evaluate(doc, pins, blocks, rows_model, gen, token=True, scan=True):
     """Trả (số phép kiểm, [vấn đề], [vị trí số ghim]); ghi thêm `doc.pin_regions` (chỗ khớp của mẫu ghim) và
     `doc.groups` (nhóm của mỗi token). `token=False` chỉ để chứng minh ca hồi quy r4 (so chuỗi con); `scan=False` chỉ để
@@ -993,6 +1012,8 @@ def evaluate(doc, pins, blocks, rows_model, gen, token=True, scan=True):
     n += 2
     problems += check_generated(doc.text, gen)
     problems += check_hand_tables(doc.text)
+    n += 1
+    problems += check_pp(doc.text)
     doc.pin_regions, doc.groups = regions, {}
     if scan:
         n += 1
@@ -1790,6 +1811,7 @@ def main(argv):
               ('### A.2 `retry_model.py`: lịch theo phần tử (#178)', retry),
               ('### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)', ledger))
     text = open(PLAN, encoding='utf-8').read()
+    pins.append(para('### 6.5 Kit đột biến', '(≥ 15; {} dòng PP)', str(len(PP_ROW_RE.findall(text)))))
     gen = {name: fn(p, r, lg) for name, fn in GENERATED.items()}
     for name in ('WP-LAYER-POOL.md', 'pool_model.py', 'retry_model.py', 'ledger_model.py', 'check_plan.py'):
         src = text if name.endswith('.md') else open(os.path.join(HERE, name), encoding='utf-8').read()
@@ -1799,8 +1821,8 @@ def main(argv):
     n, problems, spans = evaluate(doc0, pins, blocks, rows, gen)
     base = set(problems)
     problems = pre + problems
-    n += 11  # `-B` trong mọi lệnh, không bytecode mới (Codex r8), phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC, E1 (sổ, retry),
-    #         hẹn bảo trì (Q-P16)
+    n += 11  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC, E1 (sổ, retry),
+    #          hẹn bảo trì (Q-P16), `-B` trong mọi lệnh, không bytecode mới (Codex r8)
     for msg in problems:
         print('LỆCH:', msg)
     print('bảng sinh: %d (%s), %d dòng thân; bảng viết tay có chữ số: %d, đều miễn có lý do'
@@ -1878,6 +1900,12 @@ def main(argv):
     checks.append(('ca số mới không giải trình', red(text + '\nKhoảng cách mới 750 ms.\n', unexplained)))
     checks.append(('ca miễn số không còn khớp', red(text.replace('`REMOTE_EXIT=0`', '`REMOTE_EXIT`', 1),
                                                     'miễn số không còn khớp')))
+    # Kit đột biến (Codex r8): thêm một dòng PP, hoặc trùng nhãn, mà không cập nhật số ở tiêu đề 6.5 ⇒ đỏ.
+    last = [ln for ln in text.split('\n') if PP_ROW_RE.match(ln)][-1]
+    more = '| PP-%d | dòng thử | test thử |' % (len(PP_ROW_RE.findall(text)) + 1)
+    checks.append(('ca thêm một dòng PP không cập nhật tiêu đề 6.5', red(text.replace(last, last + '\n' + more, 1),
+                                                                        'tiêu đề ghi')))
+    checks.append(('ca dòng PP trùng nhãn', red(text.replace(last, last + '\n' + last, 1), 'nhãn PP trùng')))
     # Không ghi tệp (Codex r8): phép so hai lần chụp phải thấy tệp mới và tệp đổi, không báo tệp cũ nguyên vẹn.
     checks.append(('ca `__pycache__` mới hoặc đổi', new_bytecode({'a': (1, 1), 'b': (1, 1)}, {'a': (1, 1), 'b': (2, 1),
                                                                                      'c': (1, 1)}) == ['b', 'c']))
