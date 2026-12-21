@@ -2461,6 +2461,246 @@ fn layer_replay_glyph_cache_budget_differs() {
     }
 }
 
+/// Font emoji CBDT của test glyph màu (`tests/fonts/MaconTestEmoji.ttf`, nạp như `tests/text_color.rs`): glyph màu đi
+/// vào atlas RGBA riêng, tạo lười ở glyph màu đầu tiên.
+const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
+
+/// Byte của atlas màu (`gpu/text_render.rs`: cạnh 1.024 px, RGBA8).
+const COLOR_ATLAS: u64 = 1024 * 1024 * 4;
+
+/// Cỡ khung (dp, scale 1) của test glyph màu.
+const COLOR_SIZE: (f32, f32) = (48.0, 32.0);
+
+/// Rect xanh (8, 4)–(40, 28) dp: mép phải cho móc thu 8 px ép dựng lại (như [`layer_replay_uploads_no_glyphs`]).
+fn color_rect() -> DisplayList {
+    list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::GREEN))])
+}
+
+/// Chữ `s` đen cỡ 16 dp tại (10, 6) dp (emoji giữ màu của nó).
+fn emoji(s: &str) -> TextPrimitive {
+    TextPrimitive::new(Point::new(10.0, 6.0), s, Color::BLACK, TextStyle::new(16.0))
+}
+
+/// Pixel vàng của emoji (đỏ và lục cao hơn lam rõ rệt); nền trắng và rect xanh, kể cả nhân `o = 0,5`, không đạt.
+fn yellowish(p: [u8; 4]) -> bool {
+    p[0] > p[2].saturating_add(60) && p[1] > p[2].saturating_add(30)
+}
+
+/// Một khung của [`color_run`]: dòng D-L, ảnh hoặc lỗi, chẩn đoán (cộng dồn từ đầu bộ vẽ), số mục cache glyph, byte
+/// glyph tải ở từng lần phát nội dung (`LayerLog::uploads`) và `V` của lớp.
+struct ColorFrame {
+    row: LayerRow,
+    result: Result<Image, String>,
+    diagnostics: crate::resource::Diagnostics,
+    entries: usize,
+    uploads: Vec<u64>,
+    v: Option<PixelBox>,
+}
+
+/// Các khung của một ca glyph màu trên bộ vẽ MỚI với font emoji: khung khởi động `warm` vẽ thẳng (không lớp) nếu có;
+/// rồi ngân sách GPU = [`Rig::base_bytes`] + `extra` byte nếu có (CPU vô hạn); rồi `frames` khung `list` (lớp có nội
+/// dung `content`) với móc của dòng (`shrink`, `deny`). `None` khi không có adapter.
+fn color_run(
+    warm: Option<&DisplayList>,
+    (list, content): (&DisplayList, &Arc<DisplayList>),
+    extra: Option<u64>,
+    (shrink, deny): (bool, Option<LayerCheck>),
+    frames: usize,
+    what: &str,
+) -> Option<Vec<ColorFrame>> {
+    let mut rig = Rig::new()?;
+    rig.text = TextSystem::with_font_data(EMOJI.to_vec()).expect("font emoji");
+    layer_hooks::reset();
+    if let Some(warm) = warm {
+        rig.draw(warm, COLOR_SIZE, 1.0, Color::WHITE);
+    }
+    if let Some(extra) = extra {
+        let budget = rig.base_bytes((48, 32)) + extra;
+        rig.r.set_budget(ResourceBudget::new(budget, u64::MAX));
+    }
+    set_replay_hooks(content, shrink, deny);
+    let mut out = Vec::new();
+    for _ in 0..frames {
+        let (result, _) = rig.try_draw(list, COLOR_SIZE, 1.0, Color::WHITE);
+        assert_eq!(rig.r.gpu.stale_glyphs(), 0, "{what}: glyph cũ sau khung");
+        let record = only_record(what);
+        let stats = rig.r.resource_stats();
+        out.push(ColorFrame {
+            row: record.row,
+            result: result.map_err(|e| e.to_string()),
+            diagnostics: stats.diagnostics,
+            entries: stats.glyph_cache_entries,
+            uploads: record.uploads,
+            v: record.v,
+        });
+    }
+    Some(out)
+}
+
+/// So một khung của dòng có phát lại (`got`, dòng `row`) với khung tương ứng của oracle một lần dựng (`want`, dòng
+/// `oracle_row`): ảnh hoặc lỗi từng byte, mọi `Diagnostics`, số mục cache glyph, byte tải ở lần phát đầu; mọi lần phát
+/// lại tải 0 byte. Tiền đề của oracle: `drawn` = emoji vẽ được (pixel vàng, 0 glyph bỏ) hay bị bỏ (glyph bỏ và
+/// `over_budget` khác 0).
+fn check_color_frame(
+    got: &ColorFrame,
+    want: &ColorFrame,
+    (row, oracle_row): (LayerRow, LayerRow),
+    drawn: bool,
+    what: &str,
+) {
+    assert_eq!(want.row, oracle_row, "{what}: dòng của oracle");
+    assert_eq!(got.row, row, "{what}: dòng");
+    let d = want.diagnostics;
+    if drawn {
+        let image = want
+            .result
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{what}: oracle {e}"));
+        let yellow = (0..image.height)
+            .flat_map(|y| (0..image.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| yellowish(image.pixel(x, y)))
+            .count();
+        assert!(
+            yellow > 20,
+            "{what}: tiền đề, emoji vẽ ({yellow} pixel vàng)"
+        );
+        assert_eq!(
+            (d.glyphs_dropped, d.over_budget, d.glyphs_unsupported),
+            (0, 0, 0),
+            "{what}: tiền đề, oracle không bỏ glyph"
+        );
+    } else {
+        assert!(
+            d.glyphs_dropped > 0 && d.over_budget > 0,
+            "{what}: tiền đề, oracle bỏ emoji vì atlas màu: {d:?}"
+        );
+    }
+    assert_eq!(
+        want.uploads.len(),
+        1,
+        "{what}: oracle phát nội dung một lần"
+    );
+    let passes = match row {
+        LayerRow::L9 | LayerRow::L8 => 2,
+        _ => 3,
+    };
+    assert_eq!(got.uploads.len(), passes, "{what}: số lần phát nội dung");
+    assert_eq!(
+        got.uploads[0], want.uploads[0],
+        "{what}: byte tải ở lần phát đầu"
+    );
+    assert_eq!(
+        got.uploads[1..].to_vec(),
+        vec![0; passes - 1],
+        "{what}: byte glyph tải ở lần phát lại"
+    );
+    assert_eq!(got.diagnostics, want.diagnostics, "{what}: Diagnostics");
+    assert_eq!(got.entries, want.entries, "{what}: số mục cache glyph");
+    match (&got.result, &want.result) {
+        (Ok(image), Ok(oracle)) => same(image, oracle, what),
+        (got, want) => assert_eq!(
+            got.as_ref().err(),
+            want.as_ref().err(),
+            "{what}: kết quả khung"
+        ),
+    }
+}
+
+/// Phát lại glyph MÀU (Codex layerb4-r9 mục 3): phát lại lùi bộ xếp của CẢ hai atlas (`TextRenderer::begin_replay`),
+/// các test trước chỉ có glyph đơn sắc. Font emoji CBDT, lớp `o = 0,5` chứa [`color_rect`] và 😀 ([`emoji`]). Mỗi dòng
+/// phát lại (L9, L8, L10) so với oracle độc lập là dòng một lần dựng (L7 cho L9, L5 cho L8 và L10) trên bộ vẽ mới cùng
+/// lịch sử (như [`layer_replay_glyph_cache_budget_differs`]), theo [`check_color_frame`]. Ca:
+/// - atlas màu do chính lần dựng bị bỏ tạo (không có lúc chụp: bộ xếp màu của lần phát lại về rỗng), hai khung (khung
+///   sau cache ấm: mọi lần phát 0 byte);
+/// - atlas màu có sẵn lúc chụp (khung khởi động vẽ thẳng 👍; 😀 mới: bộ xếp màu về bản chụp), hai khung;
+/// - atlas màu không vừa ngân sách GPU ở mọi lần phát (phần giữ + 1 MiB, khung khởi động chỉ có rect): emoji bị bỏ,
+///   chẩn đoán như dòng một lần dựng (phần của lần dựng bị bỏ không cộng), không byte nào tải;
+/// - L8 thật, dòng không móc: ngân sách GPU = phần giữ + atlas màu + `bytes(V)` − 1. Lần dựng đầu xin chỗ và tạo atlas
+///   màu (vừa: target lớp chưa giữ khi dựng nội dung), rồi lần kiểm sau dựng thiếu chỗ cho target (atlas đã giữ), lớp
+///   lùi và phát lại vào cha với atlas có sẵn. Oracle: L5 (móc từ chối lần kiểm trước) từ cùng trạng thái lúc chụp
+///   (chưa có atlas màu: xin chỗ khi vẽ vào cha, vừa).
+///
+/// Ca "atlas màu vừa ở lần dựng đầu mà không vừa ở lần phát lại" không dựng được trong một khung (suy ra từ mã): target
+/// lớp chưa giữ khi dựng nội dung (`Gpu::layer_content` chỉ cộng `pending_instance`), nên phần GPU của phép xin chỗ
+/// atlas màu thấy cùng phần giữ ở mọi lần phát; phần instance là nhu cầu của chính glyph, đã được nhận ngay trước đó
+/// (`TextRenderer::queue_text`).
+#[test]
+fn layer_replay_color_glyphs_match_single_build() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let mut content = color_rect();
+    content.push_text(emoji("😀"));
+    let content = Arc::new(content);
+    let mut list = DisplayList::new();
+    list.push_layer(layer(content.clone(), 0.5));
+    let scene = (&list, &content);
+    let mut thumbs = DisplayList::new();
+    thumbs.push_text(emoji("👍"));
+    let rect_only = color_rect();
+    let pre = (false, Some(LayerCheck::Pre));
+    // (dòng, móc của dòng, oracle, móc của oracle)
+    let rows = [
+        (LayerRow::L9, (true, None), LayerRow::L7, (false, None)),
+        (
+            LayerRow::L8,
+            (false, Some(LayerCheck::Final)),
+            LayerRow::L5,
+            pre,
+        ),
+        (
+            LayerRow::L10,
+            (true, Some(LayerCheck::Rebuilt)),
+            LayerRow::L5,
+            pre,
+        ),
+    ];
+    // (ca, khung khởi động, ngân sách GPU ngoài phần giữ, emoji vẽ được)
+    let cases: [(&str, Option<&DisplayList>, Option<u64>, bool); 3] = [
+        ("atlas màu tạo ở lần dựng bị bỏ", None, None, true),
+        ("atlas màu có trước lúc chụp", Some(&thumbs), None, true),
+        (
+            "atlas màu không vừa ngân sách",
+            Some(&rect_only),
+            Some(1 << 20),
+            false,
+        ),
+    ];
+    for (name, warm, extra, drawn) in cases {
+        for (row, hooks, oracle_row, oracle_hooks) in rows {
+            let what = format!("{row:?}, {name}");
+            let Some(want) = color_run(warm, scene, extra, oracle_hooks, 2, &what) else {
+                return;
+            };
+            let Some(got) = color_run(warm, scene, extra, hooks, 2, &what) else {
+                return;
+            };
+            if drawn {
+                assert!(want[0].uploads[0] > 0, "{what}: tiền đề, 😀 mới được tải");
+            }
+            for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                let what = format!("{what}, khung {i}");
+                check_color_frame(got, want, (row, oracle_row), drawn, &what);
+                if i == 1 || !drawn {
+                    assert_eq!(got.uploads[0], 0, "{what}: không glyph mới để tải");
+                }
+            }
+        }
+    }
+    let what = "L8 thật, atlas màu do lần dựng đầu tạo";
+    let Some(probe) = color_run(Some(&rect_only), scene, None, pre, 1, what) else {
+        return;
+    };
+    let v = probe[0].v.expect("V của lớp");
+    let extra = Some(COLOR_ATLAS + bytes(v) - 1);
+    let Some(want) = color_run(Some(&rect_only), scene, extra, pre, 1, what) else {
+        return;
+    };
+    let Some(got) = color_run(Some(&rect_only), scene, extra, (false, None), 1, what) else {
+        return;
+    };
+    check_color_frame(&got[0], &want[0], (LayerRow::L8, LayerRow::L5), true, what);
+}
+
 /// Bộ sinh xorshift64 cho mô hình ngẫu nhiên (hạt giống cố định: chạy lại cho đúng dãy ca).
 struct XorShift(u64);
 
