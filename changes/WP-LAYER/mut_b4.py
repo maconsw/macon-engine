@@ -211,6 +211,16 @@ MUTATIONS = [
      "    let _ = has_text;\n    let glyphs = !system.layout_spans(source, &text.style, "
      "&crate::text::spans_for_draw(source, &text.spans), scale).is_empty();\n"
      "    Some((estimate, glyphs || source.len() < text.text.len()))"),
+    # Codex layerb4-r6 (fix6): cache glyph chạm trần khi phát lại; L3 đếm nội dung lồng.
+    ("M38", "r6-1: cổng cache đầy chặn cả tra cứu glyph đã nạp (chỉ theo số mục)", TEXT,
+     "        if self.atlas_full && self.slots.len() >= MAX_CACHE_ENTRIES {",
+     "        if self.slots.len() >= MAX_CACHE_ENTRIES {"),
+    ("M39", "r6-1: cờ glyph mới bị từ chối không khôi phục khi phát lại", TEXT,
+     "        self.atlas_full = atlas_full;",
+     "        let _ = atlas_full;"),
+    ("M40", "r6-2: lớp cull ở L3 không đếm nội dung lồng", LAYER,
+     "self.layer_counts.nested_skipped += nested_skipped(",
+     "let _ = nested_skipped("),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại).
