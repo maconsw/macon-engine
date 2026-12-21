@@ -1028,21 +1028,23 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
 Lệch, đột biến sống hay ca hồi quy xanh ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch: bảng số ⇒ bảng sinh mới (hàm
 `gen_*` + khối có dấu); số trong văn xuôi ⇒ dòng mới trong `pins`.
 
-Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt r3 kết thúc 2026-12-21 08:11 UTC, một lượt gate tuần tự
+Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt r4 kết thúc 2026-12-21 10:38 UTC, một lượt gate tuần tự
 (`set -o pipefail`): cổng của repo (không đổi mã Rust) `cargo fmt --check`, `cargo clippy --workspace --all-targets
 --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked` với `RUSTDOCFLAGS="-D warnings"`, `cargo test
 --workspace --locked -- --skip offscreen_` (37 dòng `test result: ok`, không dòng `FAILED`/`panicked`/`error`),
 `check_boundaries.py` ("Ranh giới kiến trúc: OK"), `unittest` của `tools/` (307 test, OK), `generate_codemap.py --check`
-(khớp); rồi `check_plan.py` chạy đủ (không `--saved`) trên ảnh `changes/` của **từng** commit trong mười commit của lượt
-r3 (`git archive`), cả mười mã thoát 0 (`check_plan: 63 … 76 phép kiểm, 94 … 110 số ghim, 0 lệch`). Ở commit cuối có mô
-hình (trước đoạn này; đoạn này không chứa số ghim): `pool_model.py` mã thoát 0 (17 s), `retry_model.py` mã thoát 0 (90
-s, 8 tiến trình), `ledger_model.py` mã thoát 0 (18 s); dòng nguyên văn `ca âm tính S20 "Hôm nay" = 999: đỏ`, `ca xoá
-tiêu đề A.1: đỏ có kiểm soát`, `đột biến số ghim: 110/110 bị bắt`, `đột biến khối nguyên văn: 39/39 bị bắt`, `đột biến
-mô hình retry (--fixed-only): 7/7 bị bắt đúng phép kiểm`, `đột biến không hợp lệ phân loại đúng: 2/2`, `đột biến mô hình
-sổ (mỗi nơi đọc B2 + QC): 13/13 bị bắt đúng phép kiểm`, `đột biến không hợp lệ (mô hình sổ) phân loại đúng: 2/2`,
-`check_plan: 76 phép kiểm, 110 số ghim, 0 lệch`, `ALL_SNAPSHOTS_OK`, `REMOTE_EXIT=0`. Sau khi viết đoạn này (và thêm
-`pool_pending_multi_frame_near_budget` vào hàng pb2), `check_plan.py --saved` cục bộ trên đầu ra home1 đã lưu và tệp
-cuối: 0 lệch (phần đối chiếu văn bản và đột biến; mô hình không chạy lại).
+(khớp); rồi `check_plan.py` chạy đủ (không `--saved`) trên ảnh `changes/` của **từng** commit trong năm commit của lượt
+r4 (`git archive`), cả năm mã thoát 0 (`check_plan: 63 … 78 phép kiểm, 88 … 115 số ghim, 0 lệch`; số giảm ở commit
+sinh bảng vì số của bảng cảnh chuyển từ số ghim sang bảng sinh). Ở commit cuối có mô hình (trước đoạn này; đoạn này
+không chứa số ghim): `pool_model.py` mã thoát 0 (18 s), `retry_model.py` mã thoát 0 (102 s), `ledger_model.py` mã thoát 0
+(26 s); dòng nguyên văn `đột biến mô hình retry (--fixed-only): 9/9 bị bắt đúng phép kiểm`, `đột biến không hợp lệ phân
+loại đúng: 2/2`, `đột biến mô hình sổ (mỗi nơi đọc B2 + QC): 15/15 bị bắt đúng phép kiểm` (gồm `texture_budget bỏ bão
+hoà` đỏ ở `[B2 texture_budget]` và `phép nhận chỗ của lớp bỏ vế R` đỏ ở `[QC trần cứng]`), `đột biến không hợp lệ (mô
+hình sổ) phân loại đúng: 2/2`, `check_plan: 63 phép kiểm, 88 số ghim, 0 lệch`, `ALL_SNAPSHOTS_OK`, `REMOTE_EXIT=0`.
+Dòng đột biến theo loại (số ghim, ô bảng sinh, khối nguyên văn: nối/đổi/bỏ đều bị bắt hết) và năm ca hồi quy (gồm r4
+`N_RETRY_MAX = 60`) đều đỏ nằm trước 20 dòng cuối nên gate không in; chúng được xác nhận bằng `check_plan.py --saved` cục
+bộ trên cùng mã. Sau khi viết đoạn này, `check_plan.py --saved` cục bộ trên đầu ra đã lưu và tệp cuối: 0 lệch (phần đối
+chiếu văn bản và đột biến; mô hình không chạy lại).
 
 ### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)
 
