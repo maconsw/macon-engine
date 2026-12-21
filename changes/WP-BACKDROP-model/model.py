@@ -709,6 +709,115 @@ def check_flow_text(texts):
     return fails
 
 
+# Tham chiếu chéo TỰ TRÍCH từ văn bản (review Codex r8; lớp lỗi lặp r6, r7, r8: kiểm giao/dùng chỉ phủ mục viết tay
+# trong `FLOW_ITEMS`, nên `gl7` dùng bộ đo của `bk14` mà không ai thấy). Quét MỌI ô của MỌI hàng bước (nội dung/phạm vi,
+# test, tiêu chí, ngân sách nêu trong hàng, "Cần", cỡ) lấy mọi tên bước (`STEP_TOKEN_RE`) và tên mốc (`STEP_ALIASES`);
+# mỗi tên phải là tổ tiên (hoặc chính bước) trong `step_graph`, hoặc nằm trong `STEP_REF_EXEMPT`. Miễn khoá theo
+# (bước, tên nêu, đoạn trích chứa chỗ nêu) nên một tham chiếu MỚI tới cùng bước ở chỗ khác của hàng vẫn đỏ; miễn
+# không lý do, miễn không còn khớp chỗ nêu nào, hay miễn cho tổ tiên đều là lỗi.
+STEP_ALIASES = {"M-V3": "gl7", "M-V4": "rf6"}  # mốc của chủ dự án gắn với một bước (WP-GLASS A.5, B.3)
+STEP_REF_RE = re.compile(STEP_TOKEN_RE.pattern + "|" + "|".join(rf"\b{re.escape(a)}\b" for a in STEP_ALIASES))
+STEP_REF_EXEMPT = {  # (bước, bước nêu, đoạn trích chứa chỗ nêu): lý do (mọi chỗ là chuyển việc, phủ định hay bước sau)
+    ("bk2", "bk10", "doctest kiểm visibility ở `bk10`"): "chỉ chỗ việc ở bước sau (`bk10` giao doctest), `bk2` không dùng",
+    ("bk2", "bl9", "cần API công khai của `bl9`"): "nói vì sao doctest không ở `bk2`; `bk2` không cần `bl9` (5.1 (3))",
+    ("bk5", "bk6", "trước `bk6` chưa có đường chạy"): "nói trạng thái trước bước sau; test của `bk5` không cần mã `bk6`",
+    ("bk7", "bk8", "test của bước này và `bk8` dùng nó"): "bước sau dùng móc mà `bk7` giao (lý do chọn bước giao)",
+    ("bk8", "gl7", "xem lại ở M-V3, WP-GLASS `gl7`"): "ảnh của `bk8` được xem lại ở mốc sau; `bk8` không chờ `gl7`",
+    ("bk8", "gl6", "trước công khai `gl6`"): "nêu thứ tự của mốc sau, `bk8` không dùng gì của `gl6`",
+    ("gl0", "gl2", "so cận trên hàng `gl2` của bảng `table:effect_ram`"):
+        "chỉ hàng của bảng sinh (số mô hình); `gl0` đo bằng bản tạm, không dùng mã của `gl2`",
+    ("gl2", "gl5", "ca visibility của `ColorMatrix`, `Noise` ở `gl5`"): "chỉ chỗ việc dời sang bước sau (review Codex r7)",
+    ("gl2", "bl9", "cần API công khai của `bl9`, mà `gl2` không cần"): "phủ định: `gl2` không cần `bl9`",
+    ("gl7", "gl6", "không sang `gl6`"): "cổng chặn bước sau, không dùng gì của `gl6`",
+    ("gl6", "rf6", "giữ `compile_fail` tới `rf6`"): "ca của bước sau giữ nguyên tới `rf6`, `gl6` không dùng gì của `rf6`",
+}
+
+
+def step_rows(texts):
+    """Hàng bước của hai kế hoạch: {bước: (tệp, dòng)}."""
+    rows = {}
+    for path in (BACKDROP_MD, GLASS_MD):
+        for mt in STEP_ROW_RE.finditer(texts[path]):
+            rows[mt.group(1)] = (os.path.basename(path), mt.group(0))
+    return rows
+
+
+def row_step_refs(step, line):
+    """Mọi tham chiếu tới bước trong hàng (bỏ nhãn của chính hàng ở ô đầu): [(tên bước, đầu, cuối, chuỗi nêu)]."""
+    head = f"| **{step}** |"
+    body_at = len(head) if line.startswith(head) else 0
+    return [(STEP_ALIASES.get(mt.group(0), mt.group(0)), mt.start(), mt.end(), mt.group(0))
+            for mt in STEP_REF_RE.finditer(line, body_at)]
+
+
+def row_ref_fails(step, base, line, g, exempt, used=None):
+    """Lỗi của một hàng bước theo luật tham chiếu; `used` gom các miễn đã khớp."""
+    fails, anc = [], ancestors(step, g)
+    for ref, a, z, said in row_step_refs(step, line):
+        if ref in anc:
+            continue
+        cov = [k for k in exempt if k[0] == step and k[1] == ref and any(
+            i <= a and z <= i + len(k[2]) for i in (mt.start() for mt in re.finditer(re.escape(k[2]), line)))]
+        if cov:
+            if used is not None:
+                used.update(cov)
+            continue
+        fails.append(f"{base}: hàng {step} nêu {said!r} (…{line[max(0, a - 50):z + 30]}…) mà {ref} không là tổ tiên của "
+                     f"{step} trong đồ thị phụ thuộc và không có miễn")
+    return fails
+
+
+def check_step_refs(texts, exempt=None, g=None):
+    """Luật tham chiếu tự trích (review Codex r8). Rỗng = đạt."""
+    exempt = STEP_REF_EXEMPT if exempt is None else exempt
+    g = step_graph() if g is None else g
+    fails, used = [], set()
+    for s, (base, line) in step_rows(texts).items():
+        fails += row_ref_fails(s, base, line, g, exempt, used)
+    for k, why in exempt.items():
+        if not why.strip():
+            fails.append(f"miễn tham chiếu {k} không lý do")
+        if k[1] in ancestors(k[0], g):
+            fails.append(f"miễn tham chiếu {k} thừa: {k[1]} là tổ tiên của {k[0]}")
+        elif k not in used:
+            fails.append(f"miễn tham chiếu {k} không khớp chỗ nêu nào (cũ)")
+    return fails
+
+
+def step_ref_mutants(texts):
+    """Đột biến tự động của luật tham chiếu: với MỖI hàng bước và MỖI bước không phải tổ tiên của nó (mọi nút của đồ thị
+    và mọi hàng), chèn "dùng bộ đo của `X`" vào ô nội dung. Trả (số đột biến, danh sách sống). Mỗi hàng còn một đột
+    biến chạy qua toàn văn (`check_step_refs` trên văn bản sửa), các cặp còn lại chạy qua `row_ref_fails` của hàng."""
+    g, rows = step_graph(), step_rows(texts)
+    nodes = sorted(set(g) | {p for v in g.values() for p in v} | set(rows))
+    total, survived = 0, []
+    for s, (base, line) in sorted(rows.items()):
+        head = f"| **{s}** | "
+        others = [t for t in nodes if t not in ancestors(s, g)]
+        for i, t in enumerate(others):
+            bad = line.replace(head, head + f"dùng bộ đo của `{t}`; ", 1)
+            total += 1
+            if i == 0:
+                path = BACKDROP_MD if base == os.path.basename(BACKDROP_MD) else GLASS_MD
+                caught = check_step_refs(dict(texts, **{path: texts[path].replace(line, bad, 1)}), g=g)
+            else:
+                caught = row_ref_fails(s, base, bad, g, STEP_REF_EXEMPT)
+            if not any(f"mà {t} không là tổ tiên của {s} trong" in f for f in caught):
+                survived.append(f"tham chiếu {s} → {t}")
+    return total, survived
+
+
+def step_ref_regressions(texts):
+    """Ca hồi quy: (tên, văn bản, vá mô hình, (bước, tên nêu phải bị bắt), kiểm giao/dùng cũ phải XANH). Ca r8 là văn bản và mô hình của bản fix7
+    (`gl7` cần `gl5`, WP-SCENE; không mục bộ đo): kiểm cũ không thấy, kiểm tự trích phải đỏ."""
+    g = texts[GLASS_MD]
+    new, old = "| `gl5`, `bk14`, WP-SCENE (cửa sổ có `R`) | M |", "| `gl5`, WP-SCENE (cửa sổ có `R`) | M |"
+    assert g.count(new) == 1, "hàng gl7 đổi: sửa ca hồi quy r8"
+    yield ("hồi quy r8: gl7 dùng bộ đo của bk14, cột Cần không có bk14", dict(texts, **{GLASS_MD: g.replace(new, old)}),
+           {"STEP_NEEDS": dict(STEP_NEEDS, gl7=("gl5",)),
+            "FLOW_ITEMS": tuple(x for x in FLOW_ITEMS if x[3] != "bk14")}, ("gl7", "bk14"), True)
+
+
 # ---------------------------------------------------------------------------------------------
 # Lề khúc xạ pixel có kiểm giới hạn (WP-GLASS B.2; review Codex r7). `checked_target_size` (`gpu/target.rs:13`) chỉ đòi
 # `scale` hữu hạn, dương và đích hợp lệ, nên `Δmax × scale` không bị chặn (scale `1e8`, `Δmax` 64 ⇒ 6,4 tỷ px). Tính
@@ -2282,13 +2391,13 @@ def _run_patched(patches, fn):
 def doc_fails(texts, r, items):
     """Mọi kiểm của văn bản: bảng sinh, quét bảng viết tay, số gắn neo, khoảng trắng."""
     return (check_tables(texts, r) + check_hand_tables(texts) + check_docs(texts, items) + check_whitespace(texts)
-            + check_flow_text(texts))
+            + check_flow_text(texts) + check_step_refs(texts))
 
 
 def _model_fails(texts):
     r = compute()
     fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
-             + check_param_names(texts) + check_flow_text(texts) + check_tables(texts, r))
+             + check_param_names(texts) + check_flow_text(texts) + check_step_refs(texts) + check_tables(texts, r))
     if not fails:
         fails = check_docs(texts, doc_spec(r))
     return fails
@@ -2338,6 +2447,9 @@ def main(argv):
     fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
              + check_param_names(texts) + doc_fails(texts, r, items)
              + check_whitespace({__file__: own}))
+    n_refs = sum(len(row_step_refs(s, line)) for s, (_b, line) in step_rows(texts).items())
+    out(f"THAM CHIẾU bước tự trích: {n_refs} chỗ nêu trong {len(step_rows(texts))} hàng bước, "
+        f"{len(STEP_REF_EXEMPT)} miễn có lý do")
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
     for name, mutated in doc_mutants(texts, items):
@@ -2374,7 +2486,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "lề", "RAM", "phủ ghim", "quét")}
+                                "luồng", "tham chiếu", "lề", "RAM", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
@@ -2405,6 +2517,21 @@ def main(argv):
         caught = check_hand_tables(mutated, exempt) + check_whitespace(mutated)
         tally("quét", name, caught)
         out(f"ĐỘT BIẾN quét: {name}: " + (f"bị bắt: {caught[0][:80]}" if caught else "SỐNG"))
+    # Tham chiếu tự trích (review Codex r8): đột biến tự động mọi (hàng, bước không tổ tiên) và hồi quy r8.
+    n_ref_mut, ref_survived = step_ref_mutants(texts)
+    cats["tham chiếu"][1] += n_ref_mut
+    cats["tham chiếu"][0] += n_ref_mut - len(ref_survived)
+    survived += ref_survived
+    for name, mutated, patches, (step, must), must_old_green in step_ref_regressions(texts):
+        caught = _run_patched(patches, lambda: check_step_refs(mutated))
+        old = _run_patched(patches, lambda: check_flow_rules() + check_flow_text(mutated))
+        hit = [f for f in caught if f"mà {must} không là tổ tiên của {step} trong" in f]
+        tally("tham chiếu", name, hit and not (must_old_green and old))
+        out(f"ĐỘT BIẾN tham chiếu: {name}: " + (f"bị bắt: {hit[0][:90]}" if hit else "SỐNG")
+            + (f"; kiểm giao/dùng cũ: {'đỏ' if old else 'xanh (không thấy)'}"))
+    for name, exempt in (("miễn không lý do", {k: "" for k in STEP_REF_EXEMPT}),
+                         ("miễn thừa cho tổ tiên", {**STEP_REF_EXEMPT, ("gl7", "gl5", "`gl5`"): "thử"})):
+        tally("tham chiếu", name, check_step_refs(texts, exempt))
     cat_total = sum(t for _c, t in cats.values())
     cell_total = sum(t for _k, t in per_table.values())
     out(f"ĐỘT BIẾN: văn bản {doc_killed}/{doc_total} bị bắt; có tên {named_killed}/{len(NAMED_MUTANTS)}; "

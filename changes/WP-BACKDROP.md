@@ -810,6 +810,14 @@ Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bướ
    hàng bước nào nêu mục mà không phải bước giao, dùng hay thăm dò là lỗi). Đột biến loại *luồng*, gồm hai ca hồi quy
    của r7 (doctest đối chứng ở `bk2`; `FORCE_BACKDROP_SOLID` giao ở `bk9` mà `bk7`, `bk8` dùng), đều đỏ; trên văn bản
    trước bản sửa, kiểm này còn bắt `gl2` (doctest), `gl3` (`FORCE_BACKDROP_SOLID`) và `DENY_SCENE_R` không có bước giao.
+   **Tham chiếu tự trích** (review Codex r8; lớp lỗi lặp: kiểm trên chỉ phủ mục có trong `FLOW_ITEMS` viết tay, nên `gl7`
+   dùng bộ đo của `bk14` mà `bk14` không là tổ tiên của `gl7`): mô hình quét **mọi ô** của **mọi hàng bước** (nội dung,
+   test, tiêu chí và ngân sách nêu trong hàng, "Cần") lấy mọi tên bước (`bk*`, `bl*`, `gl*`, `rf*`, `L-b*`) và tên mốc
+   gắn bước (M-V3 = `gl7`, M-V4 = `rf6`); mỗi chỗ nêu phải là tổ tiên trong đồ thị, hoặc có miễn có lý do khoá theo đoạn
+   trích (`STEP_REF_EXEMPT`: chuyển việc sang bước sau, phủ định, cổng chặn bước sau), nên chỗ nêu mới ở chỗ khác của hàng
+   vẫn đỏ (`check_step_refs`). Đột biến tự động: chèn "dùng bộ đo của `X`" vào hàng của mỗi bước với mỗi `X` không phải tổ
+   tiên, đều đỏ; ca hồi quy r8 (văn bản và mô hình của bản fix7) đỏ ở kiểm này trong khi kiểm giao/dùng cũ xanh. Sửa:
+   `gl7` cần `bk14` (WP-GLASS A.5).
 
 <!-- model:table flow -->
 | Mục | loại | bước giao | bước dùng (bằng chứng trong hàng bước) | thăm dò bản tạm (ngoài luật) |
