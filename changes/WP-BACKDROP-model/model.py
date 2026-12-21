@@ -427,6 +427,33 @@ CULL_CASES = (
 )
 CULL_KEYS = ("path", "total", "passes", "reads", "segments", "backdrops", "strip")
 
+MAX_BEVEL_DP = 1024.0  # `MAX_REFRACTION_BEVEL_DP` của WP-GLASS B.2 (review Codex r5)
+
+
+def clamp_bevel(b):
+    """Kẹp `bevel` NGAY KHI DỰNG (WP-GLASS B.2, review Codex r5): NaN/âm ⇒ 0; mọi giá trị khác (gồm +∞) kẹp vào
+    [0, MAX_BEVEL_DP], cùng quy tắc `thickness`. Lúc vẽ kẹp tiếp vào [0, min(w, h)/2] (không thuộc mô hình)."""
+    if b != b or b < 0:
+        return 0.0
+    return min(b, MAX_BEVEL_DP)
+
+
+def normalize_refraction_field(name, v):
+    """Hàm chuẩn hoá một trường `f32` của `Refraction` (hàm dựng và `with_effects` gọi chung, WP-GLASS B.2)."""
+    if name == "thickness":
+        return clamp_thickness(v)
+    if name == "bevel":
+        return clamp_bevel(v)
+    if name == "ior":
+        return 1.0 if v != v else min(3.0, max(1.0, v))
+    return 0.0 if v != v else min(1.0, max(0.0, v))  # dispersion, specular
+
+
+REFRACTION_FIELDS = ("thickness", "ior", "bevel", "dispersion", "specular")
+# Đầu vào của bảng chuẩn hoá (nhãn trong kế hoạch, giá trị `f32`).
+REFRACTION_INPUTS = (("NaN", math.nan), ("`−∞`", -math.inf), ("−1", -1.0), ("0,5", 0.5), ("18", 18.0),
+                     ("1.025", 1025.0), ("`1e6`", 1e6), ("`f32::MAX`", None), ("`+∞`", math.inf))
+
 X17 = [  # (ca, thickness, ior, bevel, dispersion, scale, σ_b = 0?)
     ("1", 12, 1.5, 18, 0, 2, False), ("2", 12, 1.5, 18, 1, 2, False), ("3", 12, 1.5, 18, 0.5, 2, False),
     ("4", 60, 2, 18, 1, 1, False), ("5", 100, 3, 18, 0, 1, False), ("6", 12, 1.5, 0, 1, 2, False),
@@ -649,6 +676,12 @@ def compute():
     put("thickness_new_monotone", mono)
     put("thickness_new_inf_ior11", round(dmax64(clamp_thickness(math.inf), 1.1, 18, 0), 2))
     put("thickness_new_x17_5", dmax64(clamp_thickness(100), 3, 18, 0))
+    # Chuẩn hoá `Refraction` (B.2, review Codex r5): giá trị lưu trong `effects()` của mỗi trường với mỗi đầu vào; kỳ
+    # vọng độc lập của `refraction_ctor_clamps`, `refraction_with_effects_renormalizes`.
+    vals = tuple(tuple(normalize_refraction_field(f, F32_MAX if v is None else v) for _l, v in REFRACTION_INPUTS)
+                 for f in REFRACTION_FIELDS)
+    put("refraction_normalize", tuple((f,) + row for f, row in zip(REFRACTION_FIELDS, vals)))
+    put("refraction_normalized_finite", all(math.isfinite(v) for row in vals for v in row))
     return out
 
 
@@ -711,6 +744,12 @@ PINNED = {
     "r25_sigma0_refr_d0": (9, (992, 568), 4327424, 3155456),
     "thickness_jump_old": (18.18, 11.64), "thickness_new_monotone": True, "thickness_new_inf_ior11": 64.0,
     "thickness_new_x17_5": 64.0,
+    "refraction_normalize": (("thickness", 0.0, 0.0, 0.0, 0.5, 18.0, 1024.0, 1024.0, 1024.0, 1024.0),
+                             ("ior", 1.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0, 3.0),
+                             ("bevel", 0.0, 0.0, 0.0, 0.5, 18.0, 1024.0, 1024.0, 1024.0, 1024.0),
+                             ("dispersion", 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0),
+                             ("specular", 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0)),
+    "refraction_normalized_finite": True,
     "tail_hashes": ((8, 8, 2351804864, 1419336289), (9, 8, 4197016453, 3030610178), (10, 8, 400712650, 2937866286),
                     (11, 8, 371428690, 3572801512)),
     "tail_codes": (("T1 [Noise(1), CM, Noise(2)]", (155, 204, 168, 181)),
@@ -898,10 +937,26 @@ def cull_table(r):
                      "`backdrops`", "px dải tràn"], rows)
 
 
+def _vnum(x):
+    """Số của bảng chuẩn hoá: nguyên ⇒ kiểu Việt có dấu chấm nghìn; không nguyên ⇒ dấu phẩy thập phân; ±∞, NaN viết chữ."""
+    if x != x:
+        return "NaN"
+    if math.isinf(x):
+        return "`+∞`" if x > 0 else "`−∞`"
+    return vi_int(int(x)) if x == int(x) else vi_g(x)
+
+
+def refraction_normalize_table(r):
+    """Bảng chuẩn hoá `Refraction` của WP-GLASS B.2: giá trị lưu (hàm dựng = `with_effects`) theo trường và đầu vào."""
+    rows = [[f"`{row[0]}`"] + [_vnum(v) for v in row[1:]] for row in r["refraction_normalize"]]
+    return md_table(["trường / đầu vào"] + [lbl for lbl, _v in REFRACTION_INPUTS], rows)
+
+
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
 GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
 GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
 GENERATED[("table", "cull")] = ("WP-BACKDROP.md", cull_table)
+GENERATED[("table", "refraction_normalize")] = ("WP-GLASS.md", lambda r: refraction_normalize_table(r))
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
 
@@ -1203,9 +1258,10 @@ def doc_spec(r):
             f"đục ⇒ mã sRGB {r['noise_003_case_9_8']}"],
         (g, "| C-R1 |"): [vi_repr(r["x17"][1][1]), vi_repr(r["x17"][1][2]), vi_repr(r["x17"][2][1])],
         (g, "| C-R2 |"): [i(r["r25_refr_d0"][1])],
-        (g, "- **API** (ADR 4.4): `Refraction {"): [
-            vi_float(r["thickness_jump_old"][0], 2), vi_float(r["thickness_jump_old"][1], 2),
-            f"`MAX_REFRACTION_THICKNESS_DP = {int(MAX_THICKNESS_DP)}`"],
+        (g, "- **API** (ADR 4.4): `Refraction {"): [f"`MAX_REFRACTION_THICKNESS_DP = {int(MAX_THICKNESS_DP)}`",
+                                                   f"`MAX_REFRACTION_BEVEL_DP = {int(MAX_BEVEL_DP)}`"],
+        (g, "**Vì sao một trần cho mọi `thickness`**"): [vi_float(r["thickness_jump_old"][0], 2),
+                                                        vi_float(r["thickness_jump_old"][1], 2)],
         (g, "- **Ngân sách:** RF-1"): [
             i(r["sgl1_s2_refr_d0"][2]), i(r["sgl1_s2_total"]), i(r["sgl1_s2_refr_d1"][2]),
             i(r["sgl1_s2_sigma0_refr_d0"][4]), i(r["sgl1_s2_sigma0_refr_d1"][4]), i(r["sgl1_s2_sigma0_norefr"])],
@@ -1239,7 +1295,8 @@ MUST_NOT_CONTAIN = [
     (GLASS_MD, "phần còn lại 0), `count: u32`"), (GLASS_MD, "`out = o · M? · filters(C)`"),
     (BACKDROP_MD, "blit src-over `(1, 1, 1, o)` có sẵn"), (BACKDROP_MD, "`mask_radii` (32)"),
     (GLASS_MD, "vì `1,5 × 8` trong `f64` là"), (BACKDROP_MD, "vì `1,5 × 8` trong `f64` là"),
-    # Review Codex r5: K-4 cull cả lớp khi `Ŝ = ∅` (bỏ bóng nhìn thấy).
+    # Review Codex r5: K-4 cull cả lớp khi `Ŝ = ∅` (bỏ bóng nhìn thấy); `bevel` chỉ chuẩn hoá NaN/âm.
+    (GLASS_MD, "`bevel` NaN/âm ⇒ 0 (kẹp lúc vẽ vào"),
     (BACKDROP_MD, "L2 (`Ŝ = ∅`, tức `SKD = ∅`) giữ nguyên: cull"),
 ]
 
@@ -1447,6 +1504,8 @@ MODEL_MUTANTS = [
     ("diện tích", "align8 làm tròn vào trong", {"align8": _align8_inward}),
     ("diện tích", "A không cộng lề khúc xạ m_Δ", {"panel": _panel_no_refr_margin}),
     ("bảng", "X17: lề cột backdrop_read lệch 1 (hàm sinh bảng)", {"_x17_read_margin": lambda m: m - 1 if m else m}),
+    ("chuẩn hoá", "bỏ chuẩn hoá bevel +∞ khi dựng (chỉ NaN/âm, trần lúc vẽ; review Codex r5)",
+     {"clamp_bevel": lambda b: 0.0 if b != b or b < 0 else b}),
     ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
      {"panel": lambda box, dst, sig, k=0, m=0, content=None: _ORIG["panel"](box, dst, sig, k, m)}),
     ("cull", "Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop)",
@@ -1561,7 +1620,7 @@ def main(argv):
     if set(per_table) != {f"{k}:{n}" for k, n in GENERATED}:
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
-    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "phủ ghim", "quét")}
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
