@@ -1150,7 +1150,13 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   (3) A.7 viết lại thành hai mô hình độc lập (`main` và fix3, buffer riêng, so ở đầu ra). (4) `--check` kiểm số ghim theo
   hàng (`PINS`, 58 hàng, 139 trường) và tự kiểm bằng đột biến (139/139 bị bắt). (5) JSON A/B thêm số lượt Path và lời gọi
   path. (6) `fit_memory` thả kho trong khoá GPU (`store_wants_fit`, test hai luồng, PF-24). (7) Mô hình chỉ `use` mục đã
-  có; số A.6 tính lại.
+  có; số A.6 tính lại. Kết quả chạy trên home1 (`remote-check.sh`, cây ở `03a714c`, một lượt nối bằng `&&` với `set -o
+  pipefail`, đầu ra `cargo test` ghi vào tệp rồi mới lọc): `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒
+  `MODEL_CHECK=OK` (số ghim 139/139 bị bắt); `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest
+  discover -s tools` ⇒ 307 test OK; `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D
+  warnings`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo test --workspace --locked --
+  --skip offscreen_` (37 dòng `test result: ok`, 1.610 passed, 0 failed); `python3 tools/check_boundaries.py` (OK) ⇒
+  `REMOTE_EXIT=0`. Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
