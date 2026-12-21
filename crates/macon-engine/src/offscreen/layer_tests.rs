@@ -2221,6 +2221,41 @@ fn layer_replay_uploads_no_glyphs() {
     }
 }
 
+/// Chữ lặp khi phát lại không tải lại (layerb4-fix8, M43): lớp `o = 0,5` chứa rect và "AAg" cỡ 8 dp trở xuống (mỗi dòng
+/// của [`REPLAY_MODES`] một cỡ). Lần phát lại gặp "A" lần hai khi glyph "g" của lần dựng bị bỏ còn chờ dùng lại
+/// (`stale` khác rỗng): tra cache phải trúng như đường của `main`, nên mọi lần phát lại tải 0 byte, lần đầu khác 0.
+#[test]
+fn layer_replay_repeated_glyph_not_uploaded_again() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    for (i, (row, shrink, deny)) in REPLAY_MODES.into_iter().enumerate() {
+        let what = format!("{row:?}");
+        let mut content = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::GREEN))]);
+        content.push_text(TextPrimitive::new(
+            Point::new(10.0, 8.0),
+            "AAg",
+            color(lr::RED),
+            TextStyle::new(8.0 - 0.25 * i as f32),
+        ));
+        let content = Arc::new(content);
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content.clone(), 0.5));
+        set_replay_hooks(&content, shrink, deny);
+        rig.draw(&list, (48.0, 32.0), 1.0, Color::WHITE);
+        let record = only_record(&what);
+        assert_eq!(record.row, row, "{what}");
+        assert!(record.uploads[0] > 0, "{what}: lần đầu nạp glyph");
+        assert_eq!(
+            record.uploads[1..].to_vec(),
+            vec![0; record.uploads.len() - 1],
+            "{what}: byte glyph tải ở lần phát lại"
+        );
+    }
+}
+
 /// Nội dung của [`glyph_cache_content`] (`letters` khoá chữ cái, không đoạn "AB") rồi đoạn cuối "e" + U+0301 cỡ 5 dp tại
 /// (8, 6) dp. Font thử ghép hai ký tự thành MỘT glyph "é"; chỗ chỉ đủ một ký tự thì chuỗi bị cắt sau "e" và glyph là "e".
 /// Hai lần phát với chỗ khác nhau một quad ở đoạn cuối gặp hai khoá KHÁC nhau: dãy khoá của lần này không phải phần đầu
