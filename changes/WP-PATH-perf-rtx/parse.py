@@ -317,11 +317,15 @@ def read_lines(path):
     return data, lines
 
 
-def text_of(path, n, raw):
+def text_of(path, n, raw, crlf=False):
+    """Chữ của một dòng (byte đã tách ở `\\n`). `crlf`: dòng thuộc stdout của một tiến trình con (`frame_report`, `busy`),
+    nơi kết thúc dòng có thể là CRLF (stdout văn bản trên Windows): bỏ MỘT `\\r` cuối khi PHÂN TÍCH nội dung; byte gốc
+    (gồm `\\r`) vẫn là thứ được băm ở [run.hash]. Dòng của chính driver luôn LF (`Log` ghi nhị phân), không bỏ gì."""
     try:
-        return raw.decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
         fail(path, n, "dòng không phải UTF-8", "log.stray")
+    return text[:-1] if crlf and text.endswith("\r") else text
 
 
 def read_log(path):
@@ -360,7 +364,7 @@ def read_log(path):
             if hashlib.sha256(raw).hexdigest() != end["stdout_sha256"]:
                 fail(path, j + 1, "stdout của ADAPTER_CHECK khác stdout_sha256", "run.adapter_check")
             log["adapter"] = {"line": n, "argv": begin["argv"], "exit": end["exit"],
-                              "lines": [(i + 2 + k, text_of(path, i + 2 + k, x)) for k, x in enumerate(body)]}
+                              "lines": [(i + 2 + k, text_of(path, i + 2 + k, x, True)) for k, x in enumerate(body)]}
             i = j + 1
             continue
         m = HEAD.match(text)
@@ -388,7 +392,7 @@ def read_log(path):
                 fail(path, n, "argv sai mã hoá", "log.schema")
             log["runs"].append({"line": n, "round": head[0], "run": head[1], "mode": head[2], "kind": head[3],
                                 "argv": argv, "end": end, "end_line": j + 1, "stderr": [],
-                                "lines": [(i + 2 + k, text_of(path, i + 2 + k, x)) for k, x in enumerate(body)],
+                                "lines": [(i + 2 + k, text_of(path, i + 2 + k, x, True)) for k, x in enumerate(body)],
                                 "snap_index": len(log["snaps"])})
             i = j + 1
             continue
@@ -1132,7 +1136,7 @@ def verdict_report(paths, gauge_path):
 def lint_report(path, kind, mode, r):
     _, lines = read_lines(path)
     run = {"line": 1, "kind": kind, "mode": mode, "round": r,
-           "lines": [(i + 1, text_of(path, i + 1, x)) for i, x in enumerate(lines)]}
+           "lines": [(i + 1, text_of(path, i + 1, x, True)) for i, x in enumerate(lines)]}
     config, title, pathm, gpu, _ = parse_stdout(path, run)
     check_config(path, run, config, title)
     if kind == "path":

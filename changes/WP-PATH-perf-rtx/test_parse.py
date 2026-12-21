@@ -35,20 +35,20 @@ TMP = None
 LOGS = {}
 
 
-def run_driver(*args):
+def run_driver(*args, env=None):
     p = subprocess.run([sys.executable, os.path.join(HERE, "run.py"), *args], capture_output=True, text=True,
-                       encoding="utf-8", timeout=600)
+                       encoding="utf-8", timeout=600, env=None if env is None else {**os.environ, **env})
     return p.returncode, p.stdout + p.stderr
 
 
-def fake_log(name, cmd, *extra):
+def fake_log(name, cmd, *extra, env=None):
     """Log của `run.py <cmd> --fake ...`, sinh một lần cho mỗi tên."""
     if name not in LOGS:
         out = os.path.join(TMP, name)
         args = [cmd, "--fake", "--out", out, *extra]
         if cmd == "gauge":
             args += ["--seconds", "0.2"]
-        code, text = run_driver(*args)
+        code, text = run_driver(*args, env=env)
         files = os.listdir(out) if os.path.isdir(out) else []
         assert len(files) == 1, (code, text)
         with open(os.path.join(out, files[0]), "rb") as f:
@@ -503,6 +503,72 @@ class SpecialRuleTest(Base):
             self.expect_error(code, out, "kit.linux")
         finally:
             P.LINUX_ERROR = old_err
+
+
+def to_crlf(lines, every=1):
+    """Kết thúc dòng CRLF cho dòng thứ `every` (1: mọi dòng; 2: xen kẽ LF/CRLF) của mọi khối stdout (giữa đầu phần
+    `=== round`/`ADAPTER_CHECK begin` và `RUN_END`/`ADAPTER_CHECK end`). Chưa niêm lại: byte của khối đổi."""
+    out, inside, k = [], False, 0
+    for x in lines:
+        if x.startswith("RUN_END ") or x.startswith("ADAPTER_CHECK end "):
+            inside = False
+        elif inside:
+            k += 1
+            if k % every == 0:
+                x += "\r"
+        out.append(x)
+        if x.startswith("=== round ") or x.startswith("ADAPTER_CHECK begin "):
+            inside, k = True, 0
+    return out
+
+
+def machine_lines(out):
+    """Dòng máy đọc của một báo cáo (bỏ tên tệp: hai log khác tên nhưng cùng số)."""
+    return [x for x in out.splitlines() if re.match(r"(RTX_|VERDICT=|GAUGE=|PATH_DETERMINISTIC_DIFF)", x)]
+
+
+class CrlfTest(Base):
+    """Mục 1 của Codex pathb9rtx-r1: stdout của tiến trình con có thể kết thúc dòng bằng CRLF (Windows). Parser băm
+    NGUYÊN byte (gồm `\\r`) nhưng phân tích nội dung sau khi bỏ `\\r` cuối dòng: cùng số, cùng kết luận như LF."""
+
+    def test_crlf_and_mixed_stdout_give_the_same_report(self):
+        p1, p2, gauge = (lines_of(x) for x in self.base())
+        _, want = self.verdict(join(p1), join(p2), join(gauge), tag="lf")
+        for label, every in (("crlf", 1), ("mixed", 2)):
+            with self.subTest(label):
+                a, b, g = (reseal(to_crlf(x, every)) for x in (p1, p2, gauge))
+                self.assertIn("\r", "".join(a))
+                code, out = self.verdict(join(a), join(b), join(g), tag=label)
+                self.assertEqual(code, 0, out[-600:])
+                self.assertEqual(machine_lines(out), machine_lines(want))
+
+    def test_crlf_gauge_busy_line(self):
+        gauge = lines_of(self.base()[2])
+        code, out = parse_main("--gauge", write("crlf-g.log", join(reseal(to_crlf(gauge)))))
+        self.assertEqual(code, 0, out)
+        self.assertIn("GAUGE=PASS", out)
+
+    def test_crlf_bytes_are_still_hashed(self):
+        # Đổi LF ⇒ CRLF mà không niêm lại: byte của stdout khác stdout_sha256 ⇒ [run.hash] (băm trên byte gốc).
+        p1 = lines_of(self.base()[0])
+        code, out = parse_main("--run", write("crlf-raw.log", join(to_crlf(p1))))
+        self.expect_error(code, out, "run.hash")
+
+    def test_driver_with_a_crlf_child(self):
+        # Trọn quy trình: `frame_report` giả in CRLF (`RTX_FAKE_CRLF=1`), driver chép nguyên byte, parser chấp nhận.
+        data = fake_log("crlf-P1", "measure", "--run", "P1", env={"RTX_FAKE_CRLF": "1"})[1]
+        self.assertIn(b"PATHG done\r\n", data)
+        code, out = parse_main("--run", write("crlf-e2e.log", realify(data)))
+        self.assertEqual(code, 0, out[-600:])
+        self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k ", out)
+
+    def test_crlf_lint(self):
+        p1 = lines_of(self.base()[0])
+        i, j = block(p1, 0, "Off", "path-gpu")
+        path = write("crlf-lint.txt", ("".join(x + "\r\n" for x in p1[i + 1:j])).encode("utf-8"))
+        code, out = parse_main("--lint", path, "--kind", "path-gpu", "--msaa", "Off", "--round", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("LINT_OK kind=path-gpu", out)
 
 
 class VerdictTest(Base):

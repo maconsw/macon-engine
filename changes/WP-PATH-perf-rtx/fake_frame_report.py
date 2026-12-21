@@ -149,7 +149,8 @@ def run_path_gpu(a, rng):
 
 def main(argv):
     # Như `println!` của Rust: UTF-8 và LF cả trên Windows (stdout văn bản của Python mặc định đổi `\n` thành CRLF).
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    # `RTX_FAKE_CRLF=1` (chỉ test): kết thúc dòng CRLF, để thử parser với stdout CRLF của một tiến trình con.
+    sys.stdout.reconfigure(encoding="utf-8", newline="\r\n" if os.environ.get("RTX_FAKE_CRLF") == "1" else "\n")
     a = args_of(argv)
     seed = int(os.environ.get("RTX_FAKE_SEED", "1"))
     rng = random.Random(f"{seed}/{a['command']}/{a['msaa']}/{a['first']}")
