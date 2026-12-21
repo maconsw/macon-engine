@@ -87,8 +87,17 @@ def model_const(name):
     return int(re.search(r'^%s = (\d+)' % name, model_source(), re.M).group(1))
 
 
+def model_re_table(src=None):
+    """Hằng `RE_TABLE` của retry_model.py (bảng R-E, nguồn của bảng sinh `re`), đọc bằng `ast`, không chạy mô hình."""
+    tree = ast.parse(model_source() if src is None else src)
+    node = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == 'RE_TABLE' for t in n.targets))
+    return ast.literal_eval(node)
+
+
 def model_rows():
-    return ast.literal_eval(re.search(r'^ROWS = (\(.*\))$', model_source(), re.M).group(1))
+    """`ROWS` của mô hình = cột nhãn của `RE_TABLE` (danh sách theo thứ tự)."""
+    return [row[0] for row in model_re_table()]
 
 
 def parse(lines, patterns):
@@ -397,7 +406,13 @@ def gen_q_p15(p, r, lg):
     return md_table(['GPU xong submit cuối của `R`', 'Ngân sách (B)', 'Thả `R`', 'Lớp'], rows)
 
 
-GENERATED = {'scenes': gen_scenes, 'texture_budget': gen_texture_budget, 'q_p15': gen_q_p15, 'qc': gen_qc}
+def gen_re(p, r, lg):
+    """Bảng R-E của 3.4.2 (Codex r6): toàn bộ nội dung từ `RE_TABLE` của retry_model.py (nhãn duy nhất, mỗi dòng một
+    nhánh có nhãn của máy `RE`)."""
+    return md_table(['Dòng', 'Sự kiện', 'Điều kiện', 'Chuyển'], [list(row) for row in model_re_table()])
+
+
+GENERATED = {'scenes': gen_scenes, 'texture_budget': gen_texture_budget, 'q_p15': gen_q_p15, 'qc': gen_qc, 're': gen_re}
 
 
 def render(name, lines, indent=''):
@@ -447,7 +462,6 @@ TABLE_EXEMPT = {
     '`Viewport`': 'ánh xạ loại, văn xuôi; số là tệp:dòng ADR',
     'B2-1': 'nơi đọc, công thức, tệp:dòng đối chiếu Strix, văn xuôi; ca số ở bảng sinh `texture_budget`',
     '`Ok`': 'máy trạng thái, văn xuôi (`n = 0`, tên dòng R-E)',
-    'P1': 'bảng R-E, văn xuôi; tập dòng = `ROWS` của mô hình (kiểm riêng)',
     '**pa0**': 'bước và test, văn xuôi; số tính có neo (pa2b, pa3b)',
     'pa0': 'điều kiện bắt đầu: tên bước và quyết định',
     'PP-1': 'kit đột biến, văn xuôi (tên đột biến, tên test)',
@@ -663,26 +677,31 @@ def evaluate(doc, pins, blocks, rows_model, gen, token=True, scan=True):
     if scan:
         n += 1
         problems += check_units(doc, spans, blocks)
-    # Bảng R-E: tập dòng = tập nhãn mô hình đếm.
+    # Bảng R-E: nhãn duy nhất (Codex r6: bản r5 đưa nhãn vào tập nên hai dòng P1 vẫn qua), rồi danh sách nhãn = `ROWS`.
     n += 1
     rows_plan = re_rows(doc)
     if rows_plan is None:
         problems.append('thiếu bảng R-E (dòng tiêu đề không thấy)')
-    elif rows_plan != set(rows_model):
-        problems.append('bảng R-E %s khác nhãn mô hình %s' % (sorted(rows_plan), sorted(rows_model)))
+    else:
+        dup = sorted({x for x in rows_plan if rows_plan.count(x) > 1})
+        if dup:
+            problems.append('bảng R-E: nhãn trùng %s' % ', '.join('%s ×%d' % (x, rows_plan.count(x)) for x in dup))
+        if rows_plan != list(rows_model):
+            problems.append('bảng R-E %s khác nhãn mô hình %s' % (rows_plan, list(rows_model)))
     return n, problems, sorted(set(spans))
 
 
 def re_rows(doc):
+    """Nhãn các dòng thân của bảng R-E theo thứ tự (DANH SÁCH, không tập: nhãn trùng phải thấy được)."""
     head = '| Dòng | Sự kiện | Điều kiện | Chuyển |'
     if head not in doc.lines:
         return None
     i = doc.lines.index(head)
-    out = set()
+    out = []
     for ln in doc.lines[i + 2:]:
         if not ln.startswith('|'):
             break
-        out.add(ln.split('|')[1].strip())
+        out.append(ln.split('|')[1].strip())
     return out
 
 
@@ -960,11 +979,30 @@ def mutate_model(name_file, mutants, invalid, args):
 
 def main(argv):
     print('python', sys.version.split()[0])
-    if argv[:1] == ['--saved']:
-        print('(đầu ra đã lưu ở %s; không chạy mô hình, không phải lượt kiểm hợp lệ)' % argv[1])
-        pool = open(os.path.join(argv[1], 'pool.txt'), encoding='utf-8').read().splitlines()
-        retry = open(os.path.join(argv[1], 'retry.txt'), encoding='utf-8').read().splitlines()
-        ledger = open(os.path.join(argv[1], 'ledger.txt'), encoding='utf-8').read().splitlines()
+    # Cờ phụ (không phải lượt kiểm hợp lệ): `--print-table TÊN` in khối bảng sinh để chép vào kế hoạch; `--scan-report`
+    # in mọi token số theo nhóm; `--quick` bỏ đột biến, fuzz và đột biến mô hình.
+    opts = {'saved': None, 'print': None, 'report': False, 'quick': False}
+    i = 0
+    while i < len(argv):
+        if argv[i] in ('--saved', '--print-table'):
+            opts['saved' if argv[i] == '--saved' else 'print'] = argv[i + 1]
+            i += 2
+            continue
+        if argv[i] not in ('--scan-report', '--quick'):
+            sys.exit('đối số lạ: %r' % argv[i])
+        opts['report' if argv[i] == '--scan-report' else 'quick'] = True
+        i += 1
+    if opts['print']:
+        gen_print = {name: fn for name, fn in GENERATED.items()}
+        if opts['print'] != 're':
+            sys.exit('--print-table chỉ in được bảng không cần đầu ra mô hình: re')
+        print(render('re', gen_print['re'](None, None, None)))
+        return
+    if opts['saved']:
+        print('(đầu ra đã lưu ở %s; không chạy mô hình, không phải lượt kiểm hợp lệ)' % opts['saved'])
+        pool = open(os.path.join(opts['saved'], 'pool.txt'), encoding='utf-8').read().splitlines()
+        retry = open(os.path.join(opts['saved'], 'retry.txt'), encoding='utf-8').read().splitlines()
+        ledger = open(os.path.join(opts['saved'], 'ledger.txt'), encoding='utf-8').read().splitlines()
     else:
         pool = run_model('pool_model.py')
         retry = run_model('retry_model.py')

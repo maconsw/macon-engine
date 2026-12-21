@@ -537,6 +537,7 @@ E3 giữ `last`; mọi vế `last + T_MIN` chỉ tính khi `last ≠ None`, `las
 xét), `xin` (E1 đã xin một khung chưa lập); mỗi phần tử `(n, d, cost_full, biên)`.
 `T(k) = min(0,5 s × 2^(k−1), 8 s)`, `T_MIN = 0,5 s`, `N_RETRY_MAX = 6`. `t` = `Clock::now()` đọc **một lần** lúc lập kế hoạch.
 
+<!-- model:table re -->
 | Dòng | Sự kiện | Điều kiện | Chuyển |
 |---|---|---|---|
 | P1 | Lập khung tại `t`, thế hệ `g`, `headroom` | (`H ≠ ∅` hoặc `A ≠ ∅`) và (`last = None` hoặc `t ≥ last + T_MIN`); với `H = {e : d_e ≠ None, d_e ≤ t}` khi cửa sổ hiện, `H = ∅` khi ẩn (E4); `A = {e : cost_e ≤ headroom}` khi `g ≠ gs`, `A = ∅` khi `g = gs`; `A` xét **từng phần tử**, kể cả thành viên nhóm `OVERFLOW` (Q-P8-PM) | khung `QualityRetry`: damage ∪= biên của `H ∪ A` (chỉ phần tử đến hạn, QĐ-15); `last = t`, `gs = g` |
@@ -555,6 +556,7 @@ xét), `xin` (E1 đã xin một khung chưa lập); mỗi phần tử `(n, d, co
 | E2 | Khung không kết quả (validation, bỏ trước submit) | — | như K với tập của khung trước (R-L E3) |
 | E3 | Mất device | — | xoá mọi phần tử (và thành viên `OVERFLOW`), `last` giữ |
 | E4 | Cửa sổ ẩn/thu nhỏ | — | không thử theo hạn (QĐ-15); `H` không vào hạn đánh thức |
+<!-- /model:table -->
 
 **Hạn đánh thức** báo cho vòng lặp (cửa sổ hiện): `min` của `max(d_e, last + T_MIN)` qua mọi phần tử có hạn, và
 `last + T_MIN` khi P2 đang chờ. Cửa sổ ẩn: chỉ vế P2. **Kẹp `max(·, last + T_MIN)` là bắt buộc:** phần tử có `d_e` cũ hơn
@@ -576,11 +578,14 @@ trường hợp nào bằng 0) và một ca tất định viết thẳng từ d�
 thế hệ tăng, máy retry quyết định số khung (cửa sổ đứng yên; hai lượt rút liên tiếp ở hai ngân sách: ngay rồi trùng,
 không rồi ngay).
 
-**Mỗi dòng của bảng là một nhánh có nhãn trong `retry_model.py`;** mô hình đếm số lần mỗi dòng chạy trên bộ ngẫu nhiên và
-`assert` mọi dòng (P1–P3, K0, K0M, K1–K6, K2T, E1–E4; K0 đếm mỗi lần chuẩn hoá khoá, K0M mỗi khoá chuyển nhóm) chạy ít
-nhất một lần (dòng "phủ dòng R-E" ở A.2). `check_plan.py` kiểm tập dòng của bảng này **bằng** tập nhãn `ROWS` của mô hình
-và bằng tập nhãn của dòng "phủ dòng R-E", mỗi dòng > 0: thêm/bỏ một dòng ở một phía mà không sửa phía kia ⇒ đỏ. Sửa bảng
-thì sửa nhánh tương ứng và chạy lại `check_plan.py`.
+**Bảng R-E là bảng sinh** (Codex r6): nội dung lấy từ hằng `RE_TABLE` của `retry_model.py`, mỗi dòng là một nhánh có
+nhãn trong máy `RE`; `ROWS` là cột nhãn của `RE_TABLE` và mô hình `assert` nhãn duy nhất lúc nạp. Mô hình đếm số lần mỗi
+dòng chạy trên bộ ngẫu nhiên và `assert` mọi dòng (P1–P3, K0, K0M, K1–K6, K2T, E1–E4; K0 đếm mỗi lần chuẩn hoá khoá, K0M
+mỗi khoá chuyển nhóm) chạy ít nhất một lần (dòng "phủ dòng R-E" ở A.2). `check_plan.py` so **toàn văn** khối với bảng
+sinh (mọi ô của mọi dòng), và trước đó đọc nhãn của bảng trong kế hoạch thành **danh sách**: nhãn trùng (hai dòng P1 khác
+nội dung) là lỗi riêng, rồi danh sách nhãn phải bằng `ROWS` theo thứ tự và bằng tập nhãn của dòng "phủ dòng R-E", mỗi
+dòng > 0 (bản r5 đưa nhãn vào tập nên hai dòng P1 vẫn qua). Sửa bảng thì sửa `RE_TABLE` và nhánh tương ứng, rồi chép
+lại khối (`check_plan.py --print-table re`).
 
 #### 3.4.3 Bất biến của C (mô hình A.2: 100.000 chuỗi, 0 vi phạm)
 
@@ -1136,7 +1141,9 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    rào mã bị xoá) là một lệch có báo lỗi, không ném ngoại lệ.
 2. **Bảng sinh.** Bảng mà mọi ô số là số tính được do hàm `gen_*` của `check_plan.py` sinh từ đầu ra mô hình, đặt giữa
    `<!-- model:table TÊN -->` … `<!-- /model:table -->`; phép kiểm so **toàn bộ** văn bản khối (đầu bảng, mọi hàng, mọi
-   cột), không ghim từng ô. Bốn bảng: `scenes` (mục 2, A.1), `texture_budget` và `q_p15` (3.3.4, A.4), `qc` (6.8, A.4).
+   cột), không ghim từng ô. Năm bảng: `scenes` (mục 2, A.1), `texture_budget` và `q_p15` (3.3.4, A.4), `qc` (6.8, A.4),
+   `re` (bảng R-E của 3.4.2, sinh từ `RE_TABLE` của `retry_model.py`; Codex r6: nhãn phải duy nhất, kiểm trước khi so
+   danh sách nhãn với `ROWS`, vì so tập nhãn của r5 để hai dòng P1 lọt qua).
    Khối lạ,
    thiếu, trùng, dấu mở/đóng lệch cặp đều đỏ. Sửa bảng sinh: sửa hàm `gen_*` hoặc mô hình, rồi chép lại khối, không sửa
    tay.
