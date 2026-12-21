@@ -709,6 +709,70 @@ def check_flow_text(texts):
 
 
 # ---------------------------------------------------------------------------------------------
+# Lề khúc xạ pixel có kiểm giới hạn (WP-GLASS B.2; review Codex r7). `checked_target_size` (`gpu/target.rs:13`) chỉ đòi
+# `scale` hữu hạn, dương và đích hợp lệ, nên `Δmax × scale` không bị chặn (scale `1e8`, `Δmax` 64 ⇒ 6,4 tỷ px). Tính
+# trong `f64`, kẹp vào `PARAM_CLAMP_PX` TRƯỚC khi đổi kiểu và trước khi cộng vào hộp, cùng nguyên tắc `offset` của WP-BLUR
+# 3.1 (`gpu/shadow.rs`). Lề kẹp làm `A` vượt giới hạn texture ⇒ thang H-K bỏ bậc, rồi bước 2 bỏ khúc xạ (3.8).
+PARAM_CLAMP_PX = 2 ** 14
+I32_MIN, I32_MAX = -2 ** 31, 2 ** 31 - 1
+MAX_TEXTURE_DIM = 8192  # `max_texture_dimension_2d` của `Limits::default()` (WP-BLUR 3.7)
+MARGIN_SHAT_X = (8192 - 256, 8192)  # trục x của `Ŝ`: 256 px sát mép phải đích 8.192 (toạ độ lớn nhất có thể), σ 0
+F32_MAX = 3.4028234663852886e38
+
+
+def _margin_clamp(m):
+    """Kẹp lề nguyên (đã `⌈⌉` trong `f64`) vào `PARAM_CLAMP_PX`, trước khi đổi sang `i32`."""
+    return min(m, PARAM_CLAMP_PX)
+
+
+def refraction_margin_px(dmax, scale):
+    """`m_c` (px) = `min(⌈Δmax × scale⌉, PARAM_CLAMP_PX)`, tích và `⌈⌉` trong `f64`. `scale` là `f32` hữu hạn dương và
+    `Δmax ≤ MAX_OFFSET_DP`, nên tích hữu hạn trong `f64` (≤ 64 × `f32::MAX`; trong `f32` thì tràn `+∞`)."""
+    c = dmax * scale
+    return _margin_clamp(math.ceil(c)) if c > 0 else 0
+
+
+def margin_case(dmax, scale):
+    """Một ca của bảng `table:refraction_margin`: (`c`, `m_c`, `A` trục x, rộng `A`, đường; `m_c` nếu không kiểm (đổi
+    `as i32` bão hoà), `Ŝ.max + m_Δ` không kiểm hoặc None khi tràn `i32`)."""
+    c = dmax * scale
+    mc = refraction_margin_px(dmax, scale)
+    md = m_delta(0, mc)
+    a0, a1 = math.floor((MARGIN_SHAT_X[0] - md) / 8) * 8, math.ceil((MARGIN_SHAT_X[1] + md) / 8) * 8
+    path = "3d" if a1 - a0 <= MAX_TEXTURE_DIM else "bước 2"
+    naive = min(math.ceil(c), I32_MAX) if c > 0 else 0
+    s = MARGIN_SHAT_X[1] + m_delta(0, naive)
+    return c, mc, (a0, a1), a1 - a0, path, naive, (s if s <= I32_MAX else None)
+
+
+MARGIN_CASES = (  # (ca, Δmax dp, scale)
+    ("X17 (1)", 8.0, 2.0), ("trần − 1", 16383 / 256, 256.0), ("đúng trần", 64.0, 256.0),
+    ("trần + 0,5", 64.0, 256.0078125),
+    # Biên của phép cộng không kiểm: `Ŝ.max + m_Δ` đúng `i32::MAX` (σ 0: `m_Δ = m_c + 1`), rồi thêm 1 thì tràn.
+    ("`Ŝ.max + m_Δ` = `i32::MAX`", (I32_MAX - 8192 - 1) / 2 ** 25, 2.0 ** 25),
+    ("`Ŝ.max + m_Δ` = `i32::MAX` + 1", (I32_MAX - 8192) / 2 ** 25, 2.0 ** 25),
+    ("`c` = `i32::MAX`", I32_MAX / 2 ** 25, 2.0 ** 25), ("`c` = `i32::MAX` + 1", 64.0, 2.0 ** 25),
+    ("scale `1e8`", 64.0, 1e8), ("scale `f32::MAX`", 64.0, F32_MAX),
+)
+
+
+def check_margin_rules():
+    """Mọi toạ độ của `A` (và rộng) biểu diễn được bằng `i32` của hộp shader (`vec4<i32>`), `m_c ≤ PARAM_CLAMP_PX`,
+    `m_c` không giảm theo `c`. Rỗng = đạt."""
+    fails, prev = [], None
+    for name, dmax, scale in sorted(MARGIN_CASES, key=lambda x: x[1] * x[2]):
+        c, mc, (a0, a1), w, _p, _n, _s = margin_case(dmax, scale)
+        if not all(I32_MIN <= v <= I32_MAX for v in (mc, m_delta(0, mc), a0, a1, w)):
+            fails.append(f"lề khúc xạ ca {name}: m_c {mc}, A [{a0}, {a1}) không biểu diễn được bằng i32")
+        if mc > PARAM_CLAMP_PX:
+            fails.append(f"lề khúc xạ ca {name}: m_c {mc} > PARAM_CLAMP_PX")
+        if prev is not None and mc < prev:
+            fails.append(f"lề khúc xạ ca {name}: m_c giảm khi c tăng")
+        prev = mc
+    return fails
+
+
+# ---------------------------------------------------------------------------------------------
 # Thang H-K (WP-BACKDROP 3.8; review Codex r6): bậc của backdrop và bậc của `E*` theo bước.
 
 
@@ -1068,6 +1132,7 @@ def compute():
         cases.append((sb, mc, budget) + new + (fix5[:2],))
     put("hk_cases", tuple(cases))
     put("api_milestones", api_rows())
+    put("refraction_margin_cases", tuple((name,) + margin_case(d, s) for name, d, s in MARGIN_CASES))
     return out
 
 
@@ -1198,6 +1263,17 @@ PINNED = {
         ("rf2", ("Blur", "DropShadow", "Backdrop", "ColorMatrix", "Noise"), ("Refraction",), (), "—"),
         ("rf6", ("Blur", "DropShadow", "Backdrop", "ColorMatrix", "Noise", "Refraction"), (),
          ("`Effect::Refraction`", "kiểu `Refraction`"), "WP-REFRACT `rf6`")),
+    "refraction_margin_cases": (
+        ("X17 (1)", 16.0, 16, (7912, 8216), 304, "3d", 16, 8209),
+        ("trần − 1", 16383.0, 16383, (-8448, 24576), 33024, "bước 2", 16383, 24576),
+        ("đúng trần", 16384.0, 16384, (-8456, 24584), 33040, "bước 2", 16384, 24577),
+        ("trần + 0,5", 16384.5, 16384, (-8456, 24584), 33040, "bước 2", 16385, 24578),
+        ("`Ŝ.max + m_Δ` = `i32::MAX`", 2147475454.0, 16384, (-8456, 24584), 33040, "bước 2", 2147475454, 2147483647),
+        ("`Ŝ.max + m_Δ` = `i32::MAX` + 1", 2147475455.0, 16384, (-8456, 24584), 33040, "bước 2", 2147475455, None),
+        ("`c` = `i32::MAX`", 2147483647.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
+        ("`c` = `i32::MAX` + 1", 2147483648.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
+        ("scale `1e8`", 6400000000.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
+        ("scale `f32::MAX`", 2.1778070184865847e+40, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None)),
 }
 
 # Kết quả tính được KHÔNG ghim, mỗi khoá một lý do (chuỗi khác rỗng). `check_pin_coverage` đỏ nếu một khoá của
@@ -1460,6 +1536,31 @@ def flow_table(_r):
                      for name, kind, _tok, dlv, u, pr in FLOW_ITEMS])
 
 
+def _vbig(x):
+    """Số của bảng lề, đúng giá trị `f64`: nguyên ⇒ `vi_int`; ngoài `2^53` ⇒ dạng mũ `a,bcd·10^n` (làm tròn, chỉ để
+    đọc); còn lại phần nguyên nhóm nghìn và mọi chữ số thập phân của `repr`."""
+    if x >= 2 ** 53:
+        m, e = f"{x:.3e}".split("e")
+        return f"{m.replace('.', ',')}·10^{int(e)}"
+    if x == int(x):
+        return vi_int(int(x))
+    i, f = repr(x).split(".")
+    return f"{vi_int(int(i))},{f}"
+
+
+def refraction_margin_table(r):
+    """Lề khúc xạ có kiểm giới hạn (WP-GLASS B.2, khoá `refraction_margin_cases`)."""
+    rows = []
+    for (name, c, mc, (a0, a1), w, path, naive, s), (_n, dmax, scale) in zip(r["refraction_margin_cases"], MARGIN_CASES):
+        rows.append([name, _vbig(dmax), _vbig(scale), _vbig(c),
+                     vi_int(mc), f"[{vi_int(a0)}, {vi_int(a1)})", vi_int(w),
+                     "3d" if path == "3d" else "bước 2 (bỏ khúc xạ)", vi_int(naive),
+                     vi_int(s) if s is not None else "tràn `i32`"])
+    return md_table(["Ca", "`Δmax` dp", "scale", "`c = Δmax × scale` (`f64`)", "`m_c` (kẹp trước khi đổi kiểu)",
+                     "`A` trục x", "rộng `A`", "đường (giới hạn 8.192)", "không kiểm: `m_c` (`as i32` bão hoà)",
+                     "không kiểm: `Ŝ.max + m_Δ`"], rows)
+
+
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
 GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
 GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
@@ -1470,6 +1571,7 @@ GENERATED[("table", "hk_bytes")] = ("WP-BACKDROP.md", hk_bytes_table)
 GENERATED[("table", "hk_ladder")] = ("WP-BACKDROP.md", hk_ladder_table)
 GENERATED[("table", "api")] = ("WP-BACKDROP.md", api_table)
 GENERATED[("table", "flow")] = ("WP-BACKDROP.md", flow_table)
+GENERATED[("table", "refraction_margin")] = ("WP-GLASS.md", refraction_margin_table)
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
 
@@ -2100,6 +2202,8 @@ MODEL_MUTANTS = [
      {"STEP_NEEDS": dict(STEP_NEEDS, bk2=("bl3", "bl9"))}),
     ("luồng", "bảng api xếp bk3 trước bk2", {"API_STEP_ORDER": ("bl9", "bk3", "bk2", "gl2", "gl5", "gl7", "gl6", "rf2",
                                                                "rf6")}),
+    ("lề", "bỏ kiểm: m_c chỉ đổi `as i32` bão hoà (bản trước review Codex r7)", {"_margin_clamp": lambda m: min(m, I32_MAX)}),
+    ("lề", "kẹp lề vào `i32::MAX` thay `PARAM_CLAMP_PX`", {"PARAM_CLAMP_PX": I32_MAX}),
     ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
      {"panel": lambda box, dst, sig, k=0, m=0, content=None: _ORIG["panel"](box, dst, sig, k, m)}),
     ("cull", "Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop)",
@@ -2135,7 +2239,7 @@ def doc_fails(texts, r, items):
 
 def _model_fails(texts):
     r = compute()
-    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules()
+    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
              + check_param_names(texts) + check_flow_text(texts) + check_tables(texts, r))
     if not fails:
         fails = check_docs(texts, doc_spec(r))
@@ -2183,7 +2287,7 @@ def main(argv):
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
         own = f.read()
     items = doc_spec(r)
-    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules()
+    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
              + check_param_names(texts) + doc_fails(texts, r, items)
              + check_whitespace({__file__: own}))
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
@@ -2222,7 +2326,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "phủ ghim", "quét")}
+                                "luồng", "lề", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1

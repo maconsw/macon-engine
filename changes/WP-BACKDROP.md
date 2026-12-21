@@ -297,7 +297,7 @@ MAX_BLUR_SIGMA_PX)`, `d_σ`, `K = ⌈4σ'⌉`, trọng số, `reach(σ_px) = 8·
 | `G_P` | **vùng có thể có nội dung** của gốc: `R` ⇒ `D`; lớp ⇒ `box(S_P) ∩ K_P ∩ D` (không hình: `K_P ∩ D`); viewport ⇒ hộp clip viewport `∩ K ∩ D` | `T_P ⊆ G_P` (WP-LAYER `V' ⊆ S ∩ K ∩ D`) |
 | `Ŝ` | **hộp ghép**: `box(S) ∩ K ∩ D` của lớp `L` (`box` = hộp pixel làm tròn ra ngoài, như WP-LAYER) | vùng pass ghép tắt blend ghi; cỡ `B̂` |
 | `r` | `[σ_px ≥ SIGMA_IDENTITY_PX] · reach(σ_px) + m_Δ`; `m_Δ = 0` khi không có `Refraction` hoặc `Δmax = 0` | WP-REFRACT đặt `m_Δ` (hai hàng dưới) **trong** hàm này (`0019:346`) |
-| `m_c` | `⌈Δmax × scale⌉` (px): lề khúc xạ **chưa** gồm vết song tuyến; `0` khi không có `Refraction` hoặc `Δmax = 0` | tham số `m_c` của hàm `panel` của mô hình và cột `m_c` của bảng `table:cull` (3.7) mang đúng đại lượng này (review Codex r6: bản trước ghi cột `m_Δ` mà truyền `m_c`) |
+| `m_c` | `min(⌈Δmax × scale⌉, PARAM_CLAMP_PX)` (px; tích trong `f64`, kẹp `2^14` **trước** khi đổi kiểu, WP-GLASS B.2, review Codex r7): lề khúc xạ **chưa** gồm vết song tuyến; `0` khi không có `Refraction` hoặc `Δmax = 0` | tham số `m_c` của hàm `panel` của mô hình và cột `m_c` của bảng `table:cull` (3.7) mang đúng đại lượng này (review Codex r6: bản trước ghi cột `m_Δ` mà truyền `m_c`) |
 | `m_Δ` | lề khúc xạ (px): `m_c + [σ_px < 0,25]` khi `m_c > 0`, ngược lại `0`; `0` ở WP này | `+1` khi σ 0 là vết lọc song tuyến của `N_Δ` trên `X` (WP-GLASS B.2); hàm `m_delta` của mô hình, cột `m_Δ` của `table:cull`; `m_Δ > 0` và `σ_px < 0,25` ⇒ đường thu mở rộng 3d (3.4) |
 | `A` | **vùng thu**: `align8((Ŝ ⊕ r))`, `align8` nới ra lưới `8ℤ²` của **toạ độ khung** (Q-K6) | không kẹp vào `G_P` (hàm đọc kẹp, dưới) |
 | `d(k)` | `min(8, d_σ · 2^k)`, `k = 0..3` | như WP-BLUR |
@@ -449,7 +449,8 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
 
 - **`Down`/`H` đọc gốc.** Dùng `fs_down`/`fs_blur` của WP-BLUR (`gpu/effect.wgsl`), thêm cờ `flags` bit 1 "đọc gốc":
   texel nguồn `q` đọc qua `read_P` (3.3) thay vì "ngoài biên ⇒ 0". `EffectParams` thêm hai trường `read_box: vec4<i32>`
-  (`T_P`) và `clamp_box: vec4<i32>` (`G_P`), nối sau bảng U-B của WP-BLUR 3.7 (raw 612, `SIZE` 624): hai trường căn 16
+  (`T_P`) và `clamp_box: vec4<i32>` (`G_P`; mọi hộp và gốc `vec2<i32>` của 3.6 nằm trong `D` nới `r`, và `r` bị chặn vì
+  `σ_px ≤ MAX_BLUR_SIGMA_PX`, `m_c ≤ PARAM_CLAMP_PX` (3.3), nên vừa `i32`), nối sau bảng U-B của WP-BLUR 3.7 (raw 612, `SIZE` 624): hai trường căn 16
   nằm ở offset 624 và 640 ⇒ raw 656, `SIZE` 656; stride ở alignment 256 vẫn `roundUp(256, 656) = 768` B (mô hình,
   khoá `effect_params_backdrop`, A.2). Đổi `SIZE` thì chạy lại `uniform_slots_do_not_overlap` và
   `effect_uniform_size_matches_wgsl` của WP-BLUR (R-B10). Không mặt nạ ở chuỗi backdrop (cờ bit 0 tắt).
@@ -1141,7 +1142,8 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    không vừa công khai vừa nội bộ, hết biến thể nội bộ sau bước cuối); `check_param_names` (cột đầu vào của bảng
    `table:cull` mang đúng tên tham số của `panel`, và tên có dấu `` ` `` là ký hiệu của bảng 3.3); glassplan-fix7 (review
    Codex r7): thứ tự hàng của bảng `table:api` là một thứ tự merge được phép; `check_flow_rules` và `check_flow_text`
-   (giao/dùng, đồ thị phụ thuộc, 5.1).
+   (giao/dùng, đồ thị phụ thuộc, 5.1); `check_margin_rules` (lề khúc xạ kẹp trước khi đổi kiểu, toạ độ `A` vừa `i32`,
+   WP-GLASS B.2).
 8. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
    không dấu cách trước tab, không dòng trống cuối tệp (như `git diff --check`). Mô hình in qua `out` bỏ khoảng trắng
    cuối dòng, nên đầu ra chép nguyên văn ở A.0 sạch (review Codex r5: bốn dòng thừa khoảng trắng). Quy trình vẫn chạy
@@ -1162,7 +1164,7 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    ở `gl2`; `Refraction` công khai ở `gl6`; `FrameStats::backdrops` công khai ở `bk2`; `gl6` trước `gl7`), *luồng* (hai
    ca hồi quy r7: doctest đối chứng ở `bk2`, `FORCE_BACKDROP_SOLID` giao ở `bk9`; doctest mở rộng ở `gl2`; đổi bước giao
    `MAX_BACKDROPS`; đổi bước dùng `DENY_SCENE_R`; bỏ chuỗi tuần tự của WP-BACKDROP; cột "Cần" của `bk2` lệch văn bản;
-   bảng api xếp `bk3` trước `bk2`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
+   bảng api xếp `bk3` trước `bk2`), *lề* (bỏ kiểm: chỉ `as i32` bão hoà; kẹp vào `i32::MAX`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
    không lý do), *quét* (bảng số mới viết tay, bỏ một mục miễn, miễn không lý do, ô thuần số trong bảng miễn, khoảng
    trắng cuối dòng). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.
 
