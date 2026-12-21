@@ -11,13 +11,14 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 |---|---|
 | `run.py` | driver: một lượt đo (`measure`) hay thước đo tải nền (`gauge`), ghi log THÔ |
 | `gpulock.py` | NƠI DUY NHẤT kiểm khoá GPU: bảng điều kiện, `Guard.with_gpu_lock` quanh mọi tiến trình dùng GPU (mục 3.3) |
+| `proctree.py` | cây tiến trình con: liệt kê pid của cả cây TRƯỚC khi dừng, dừng (`taskkill /T /F`, `killpg`), xác minh TỪNG pid đã biến mất (mục 3.3) |
 | `provenance.py` | NƠI DUY NHẤT kiểm cây sạch và ghim đầu vào build theo git: HEAD, tree, toolchain, băm tệp chạy (mục 3.0) |
 | `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
 | `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng, định danh adapter |
 | `test_property.py` | mô hình tham chiếu ngẫu nhiên viết độc lập, đột biến cấu trúc và văn bản |
-| `test_run.py` | lịch, mã hoá, từ chối adapter, khoá (tệp, thẻ), thu hồi tiến trình, ghim HEAD, chạy trọn `--fake` |
+| `test_run.py` | lịch, mã hoá, từ chối adapter, khoá (tệp, thẻ), thu hồi cả cây tiến trình (cháu, cháu mồ côi, đột biến), hạn build, cờ thời gian, ghim HEAD, chạy trọn `--fake` |
 | `test_gpulock.py` | bảng trạng thái khoá × điểm kiểm, mô hình tham chiếu ngẫu nhiên, đột biến, gpu-run.sh giả với `ps` thật |
 | `test_provenance.py` | repo git nhỏ: ca cây bẩn bắt buộc, mô hình tham chiếu ngẫu nhiên của `git status`, đột biến |
 
@@ -121,6 +122,9 @@ Lượt không đạt các điều kiện này thì không dùng; parser từ ch
     cấp một, tên không bắt đầu bằng `.`, không chứa tệp đã theo dõi; sai ⇒ mã 2. Nằm ngoài repo (như `<results>`) thì
     không cần miễn trừ. Tệp bị bỏ qua theo `.gitignore` (`/target`, `__pycache__/`...) hay `info/exclude` không hiện ở
     `git status` nên không được xét (mục 7).
+  - Cờ che thay đổi (mục 3 của Codex pathb9rtx-r5): tệp đã theo dõi có cờ `assume-unchanged` hay `skip-worktree` (kể
+    cả do sparse checkout) bị `git status` bỏ qua dù đã sửa. `git ls-files -v` (chữ thẻ thường, hay `S`/`s`) liệt kê
+    chúng; mỗi tệp như vậy là mục bẩn (`AU`/`SW`), kể cả khi chưa sửa ⇒ mã 8. Bỏ cờ trước khi đo.
   - Ghim (`RTX_META`): `head`, `tree` (`git rev-parse HEAD^{tree}`), `tree_clean`, `rustc` (`rustc -Vv`), `cargo`
     (`cargo -V`; cả hai chạy ở gốc repo nên là toolchain thật theo `rust-toolchain.toml`), `workload` (dưới) và `bin`
     (SHA-256 của tệp chạy ngay sau build).
@@ -129,12 +133,17 @@ Lượt không đạt các điều kiện này thì không dùng; parser từ ch
     `examples/frame_report*/` (hôm nay: `frame_report.rs`, `frame_report/path_fixtures.rs` với hình H1-H3, cảnh miss và
     burst), cộng mọi tệp mà các tệp `.rs` đó nạp qua `#[path = "..."]` hay `include_bytes!`/`include_str!` (đệ quy;
     hôm nay: `term_grid_bench/workload.rs`, `tests/fonts/BeVietnamPro-Regular.ttf`). Băm = SHA-256 của các dòng
-    `<đường dẫn> <SHA-256 của tệp, CRLF đổi LF>` theo thứ tự đường dẫn. Kiểm lại sau build và cuối lượt như mọi phần
+    `<đường dẫn> <SHA-256 của tệp>` theo thứ tự đường dẫn; tệp nguồn văn bản (`.rs`, `.wgsl`, `.toml`...,
+    `provenance.TEXT_SUFFIXES`) băm sau khi đổi CRLF thành LF, tài nguyên nhị phân (phông, ảnh) băm nguyên byte (mục 4
+    của Codex pathb9rtx-r5). Kiểm lại sau build và cuối lượt như mọi phần
     ghim; một byte đổi ở `path_fixtures.rs` khi chưa commit là cây bẩn (mã 8), đã commit giữa lượt là ghim đổi (mã 7).
-  - Khi nào kiểm: trước build, sau build và cuối lượt. Cây bẩn ⇒ mã 8 (cuối lượt kèm `RTX_END status=failed`); một
+  - Khi nào kiểm: trước build, sau build và cuối lượt; thước đo (`gauge`, mục 3.2) kiểm một lần TRƯỚC khi đo (mục 5
+    của Codex pathb9rtx-r5: parser đòi `tree_clean=1` ở mọi lượt thật). Cây bẩn ⇒ mã 8 (cuối lượt kèm `RTX_END status=failed`); một
     phần ghim đổi trong lúc build ⇒ mã 2 (chưa ghi log), giữa lượt ⇒ mã 7; không đọc được HEAD, tree hay toolchain ⇒
     mã 2. SHA-256 của tệp chạy được kiểm lại trước MỖI lần chạy dùng GPU (kiểm adapter và 30 lần chạy); đổi ⇒ mã 9.
-  - `build()` gọi `cargo build --release --locked` trực tiếp. Bằng chứng binary đo tương ứng HEAD: cây sạch toàn bộ ở
+  - `build()` gọi `cargo build --release --locked` trực tiếp, với hạn riêng `BUILD_TIMEOUT` = 3600 s trong driver
+    (mục 2 của Codex pathb9rtx-r5): quá hạn ⇒ dừng và xác minh cả cây tiến trình của cargo (như mọi tiến trình con,
+    mục 3.3), mã 11. Bằng chứng binary đo tương ứng HEAD: cây sạch toàn bộ ở
     ba lần ghim, cùng HEAD/tree/toolchain trước và sau build, tệp chạy không đổi từ sau build tới lần chạy cuối. Các
     phần này nằm ở `RTX_META` và ở cuối dòng `VERDICT=` (`head= tree= workload= bin= toolchain=`, `toolchain` = SHA-256
     của `rustc -Vv` + `cargo -V`) [meta.head], [meta.pair].
@@ -231,7 +240,7 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
 - **Giám sát trong lúc chạy** (mục 2 của Codex pathb9rtx-r4). Kiểm trước và sau một mình để lọt trường hợp khoá mất
   khi tiến trình GPU đang chạy: nó chạy tiếp tới khi thoát, trong khi một gpu-run.sh khác có thể đã lấy khoá. Nay driver
   chờ mỗi tiến trình dùng GPU theo từng lát ≤ 1 s (`gpulock.WATCH_PERIOD`) và giữa các lát đọc lại tệp khoá
-  (`Guard.watch`, điểm kiểm `during_<lần chạy>`): tệp mất hay ghi thẻ khác ⇒ dừng cả cây tiến trình (`taskkill /T /F`),
+  (`Guard.watch`, điểm kiểm `during_<lần chạy>`): tệp mất hay ghi thẻ khác ⇒ dừng cả cây tiến trình (`proctree`, dưới),
   thu hồi nó, ghi `LOCK_CHECK phase=during_...` và `RTX_END status=failed` (nếu log đã mở), mã 10. Giám sát chỉ đọc tệp
   khoá, không gọi `ps`: một gpu-run.sh khác chỉ chạy lệnh của nó sau khi TẠO tệp khoá nguyên tử, việc chỉ làm được khi
   tệp đã mất, nên mọi lượt khác cùng dùng GPU đều làm tệp mất hay đổi trước và bị thấy trong ≤ 1 s. Chủ khoá chết mà
@@ -250,6 +259,17 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
   của `ps -e -f`, `ps -e -l` (MSYS) là pid MSYS; `os.getpid()` của Python là pid Windows (cột WINPID của `ps -e -l`).
   Driver đổi pid Windows của nó sang pid MSYS (`gpulock.msys_pid`), rồi đi chuỗi PPID và đọc dòng lệnh ở `ps -e -f`.
   Trên POSIX chỉ có một không gian (`ps -A -ww -o pid=,ppid=,args=`).
+- **Thu hồi cả cây tiến trình** (mục 1 của Codex pathb9rtx-r5; `proctree.py`). Mọi đường dừng một tiến trình con (quá
+  hạn, khoá mất, Ctrl+C, lỗi, build quá hạn, tiến trình bận của thước đo) đi qua `run.kill_tree`: liệt kê pid của gốc
+  và MỌI hậu duệ TRƯỚC khi dừng (Windows: `CreateToolhelp32Snapshot` qua ctypes, bao đóng theo pid cha; Windows không
+  đổi cha của tiến trình mồ côi nên cháu mồ côi vẫn thấy được. POSIX: `ps -A -o pid=,ppid=,pgid=,stat=`, cộng mọi tiến
+  trình cùng nhóm với gốc, vì mỗi tiến trình con được tạo trong nhóm riêng), rồi dừng (Windows `taskkill /T /F` với
+  `/PID` của gốc và mọi pid đã liệt kê; POSIX `killpg` + `SIGKILL`; cộng `proc.kill()`), rồi thăm dò TỪNG pid đã liệt
+  kê tới khi biến mất, tối đa `REAP_TIMEOUT` = 30 s (Windows: `OpenProcess` + `GetExitCodeProcess`). Mã thoát của
+  công cụ dừng không được tin: `taskkill` lỗi mà mọi pid đã biến mất ⇒ xong; `taskkill` báo xong mà còn pid sống ⇒
+  mã 6, thông báo nêu pid còn sót và lỗi của công cụ. Không đọc được bảng tiến trình ⇒ không xác minh được ⇒ mã 6.
+  Giới hạn: pid của một tiến trình cha đã chết bị tiến trình lạ dùng lại thì tiến trình lạ có thể bị tính vào cây
+  (bị dừng bởi `taskkill /T` của chính Windows như trước, và bị báo sót nếu không dừng được): lệch về phía báo sót.
 - `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.
 - Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.
 - Thời gian dự kiến cho mỗi lượt (ước lượng, chưa đo trên máy này):
@@ -268,11 +288,15 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | 3 | adapter bị TỪ CHỐI: tên do bộ vẽ báo là adapter phần mềm (WARP/llvmpipe/lavapipe) hay không chứa `RTX 5060`, chạy với `--software`, hay dòng config tuyên bố điều bộ vẽ không cho biết (backend khác `unverified`, trường của một lần chọn adapter riêng). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
 | 5 | một lần kiểm khoá sau khi mở log thất bại (mục 3.3: khoá mất, đổi, chủ khoá chết hay không còn là gpu-run.sh tổ tiên...; `LOCK_CHECK` của lần kiểm đó, thông báo có `[lock:<mã>]`) |
-| 6 | không thu hồi được một tiến trình con sau khi dừng nó, trên MỌI đường thoát (quá hạn, Ctrl+C, lỗi tạo tiến trình bận): driver dừng cây tiến trình rồi chờ tối đa 30 s (`REAP_TIMEOUT`); hết hạn thì dừng lượt, thông báo nêu pid, lỗi của `taskkill`/`kill` và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
+| 6 | không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát (quá hạn, khoá mất, Ctrl+C, lỗi tạo tiến trình bận, build quá hạn): driver liệt kê pid của cả cây trước khi dừng, rồi kiểm từng pid tối đa 30 s (`REAP_TIMEOUT`, mục 3.3); còn pid sống (hay không đọc được bảng tiến trình) thì dừng lượt, thông báo nêu pid còn sót, lỗi của `taskkill`/`kill` và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
 | 7 | HEAD, tree, toolchain hay SHA-256 nguồn đổi giữa lượt (mục 3.0) |
-| 8 | cây làm việc không sạch (mục 3.0) trước build, sau build hay cuối lượt; thông báo nêu ≤ 20 mục bẩn đầu (`XY đường dẫn` của `git status`) |
+| 8 | cây làm việc không sạch (mục 3.0) trước build, sau build, cuối lượt hay trước thước đo; thông báo nêu ≤ 20 mục bẩn đầu (`XY đường dẫn` của `git status`) |
 | 9 | SHA-256 của tệp chạy đo đổi trước một lần chạy dùng GPU (mục 3.0) |
 | 10 | khoá mất hay đổi chủ TRONG lúc một tiến trình dùng GPU đang chạy (mục 3.3, giám sát): driver đã dừng và thu hồi cây tiến trình đó; `LOCK_CHECK phase=during_<lần chạy>` nếu log đã mở, thông báo có `[lock:absent]` hay `[lock:other]` |
+| 11 | build quá `BUILD_TIMEOUT` = 3600 s (mục 3.0): cây tiến trình của cargo đã được dừng và xác minh (không được ⇒ mã 6); chưa ghi log |
+
+Cờ thời gian (`--child-timeout`, `--seconds`, `--fake-sleep`) phải là số hữu hạn, > 0 (`--fake-sleep` ≥ 0); `nan`,
+`inf`, `0`, số âm ⇒ argparse từ chối, mã 2 (mục 6 của Codex pathb9rtx-r5: `nan` làm phép so hạn chờ luôn sai).
 
 ### 3.4 Kết luận
 
@@ -450,12 +474,15 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   (MSYS in dòng lệnh đầy đủ, không dấu nháy; thử trên máy dev 2026-12-21: `bash /.../watch.sh 300` hiện đủ đối số).
   Chạy driver từ PowerShell hay cmd (không qua bash của MSYS) thì không có dòng đó và lượt thật bị từ chối (mã 2,
   `no_driver`). Worktree có khoảng trắng làm lệch đối số của dòng lệnh ⇒ `not_gpu_run` (từ chối).
-- **CHƯA KIỂM TRÊN WINDOWS VỚI gpu-run.sh THẬT. KIT CHƯA ĐƯỢC DÙNG ĐỂ THU SỐ LIỆU CHÍNH THỨC cho tới khi kịch bản
-  dưới qua đủ 6 bước** (mục 4 của Codex pathb9rtx-r4). Test tự động của phần khoá chạy trên home1 (POSIX, gpu-run.sh
+- **KỊCH BẢN DƯỚI CHƯA CHẠY. PM chạy nó (cần chủ dự án cho phép dùng máy dev) TRƯỚC khi thu số liệu chính thức, và lưu
+  toàn bộ đầu ra ở `<results>/pathb9-rtx-manual/` (bản chép đầu ra của từng bước, `<gpu-logs>/gpu-pathb9-rtx-*.log`,
+  `<results>/pathb9-rtx-*/rtx-*.log`). KIT CHƯA ĐƯỢC DÙNG ĐỂ THU SỐ LIỆU CHÍNH THỨC cho tới khi kịch bản qua đủ 7
+  bước (0-6)** (mục 4 của Codex pathb9rtx-r4, mục 2 của r5). Test tự động của phần khoá chạy trên home1 (POSIX, gpu-run.sh
   GIẢ; `StubIntegrationTest` bỏ qua trên Windows). Trên máy dev (Git Bash, Python 3.10, 2026-12-21) mới chỉ kiểm tay
   `lock-status` dưới gpu-run.sh GIẢ (`ps_pid` đổi đúng pid Windows ⇒ pid MSYS, chuỗi tổ tiên tới gpu-run.sh, khoá ghi
   tay ⇒ `not_gpu_run`), với `gpulock.py` TRƯỚC khi có giám sát (mục 3.3) và `provenance.py` (mục 3.0). Chưa chạy dưới
-  gpu-run.sh thật, chưa chạy `measure`.
+  gpu-run.sh thật, chưa chạy `measure`; `proctree.py` (thu hồi cả cây, Toolhelp32/`taskkill`/`OpenProcess`) chưa chạy
+  trên Windows lần nào (test trên home1 chạy nhánh POSIX).
 
   Kịch bản cho PM (bước PM, cần chủ dự án cho phép dùng máy dev; không cần GPU: mọi bước dùng `--fake`). Chạy trong Git
   Bash, từ `<worktree>` ở đúng commit sẽ đo, tuần tự. Chỗ giữ chỗ như mục 3, thêm: `<pm>` là thư mục chứa `gpu.lock`
@@ -489,12 +516,18 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   git rev-parse HEAD HEAD^{tree}
   python changes/WP-PATH-perf-rtx/parse.py --allow-fake --run <results>/pathb9-rtx-lockfake/rtx-P1.log; echo "mã=$?"
 
-  # 4. Cây bẩn bị từ chối (không khoá, không GPU). Đúng: `mã=8`, thông báo có `?? crates/macon-engine/src/zz_rtx_probe.rs`,
-  #    và thư mục <results>/pathb9-rtx-dirty không có tệp nào. Bước cuối xoá tệp thử; `git status` phải sạch lại.
+  # 4. Cây bẩn bị từ chối (không khoá, không GPU). Đúng: hai lần `mã=8`, mỗi thông báo có
+  #    `?? crates/macon-engine/src/zz_rtx_probe.rs`, hai thư mục <results>/pathb9-rtx-dirty* không có tệp nào (thước đo
+  #    thật kiểm cây TRƯỚC khi đo). Rồi cờ che thay đổi: `mã=8` và thông báo có `SW Cargo.lock`. Bước cuối bỏ cờ, xoá tệp
+  #    thử; `git status` phải sạch lại.
   touch crates/macon-engine/src/zz_rtx_probe.rs
   python changes/WP-PATH-perf-rtx/run.py measure --fake --repo . --run P1 --out <results>/pathb9-rtx-dirty; echo "mã=$?"
-  ls -A <results>/pathb9-rtx-dirty
-  rm crates/macon-engine/src/zz_rtx_probe.rs; git status --porcelain --untracked-files=all
+  python changes/WP-PATH-perf-rtx/run.py gauge --out <results>/pathb9-rtx-dirty-gauge; echo "mã=$?"
+  ls -A <results>/pathb9-rtx-dirty <results>/pathb9-rtx-dirty-gauge
+  rm crates/macon-engine/src/zz_rtx_probe.rs
+  git update-index --skip-worktree Cargo.lock
+  python changes/WP-PATH-perf-rtx/run.py measure --fake --repo . --run P1 --out <results>/pathb9-rtx-flag; echo "mã=$?"
+  git update-index --no-skip-worktree Cargo.lock; git ls-files -v Cargo.lock; git status --porcelain --untracked-files=all
 
   # 5. Giám sát khoá trên Windows (mục 3.3): xoá khoá khi một tiến trình giả đang chạy. Cửa sổ Git Bash A chạy lượt giả
   #    có mỗi lần chạy ngủ 30 s:
@@ -509,15 +542,24 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    không in dòng nào (mẫu tách đôi để lệnh không tự khớp chính nó).
   cat <gpu-logs>/gpu-pathb9-rtx-watch.log
   powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*fake_frame' + '_report.py*') } | Select-Object ProcessId,CommandLine"
+
+  # 6. Thu hồi cả cây trên Windows (mục 3.3, `proctree.py`; không khoá, không GPU, ~1 phút): các kiểm `TREE_CHECKS` của
+  #    `test_run.py` với tiến trình thật (cháu, cháu mồ côi, `taskkill` giả thất bại ⇒ phải báo sót, `taskkill` thật ⇒
+  #    không sót, lần chạy quá hạn, build quá hạn). Đúng: 6 dòng `TREE_CHECK <tên> ok`, dòng
+  #    `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi lệnh PowerShell không in dòng nào (không còn tiến trình
+  #    `time.sleep(120)` nào của bước này).
+  python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_run as t; sys.exit(t.manual_tree_check())"; echo "mã=$?"
+  powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*time.sleep' + '(120)*') } | Select-Object ProcessId,CommandLine"
   ```
 
   Cách đọc: bước 0, 1 chỉ đọc. Bước 2 là đường khoá thật (đổi pid Windows ⇒ MSYS, chuỗi tổ tiên tới gpu-run.sh thật).
   Bước 3 là trọn lượt `measure` trong khoá thật, với kiểm cây sạch, ghim HEAD/tree/toolchain/workload trên Windows
   (`git`, `rustc -Vv`, `cargo -V` chạy từ Python). Bước 4 là từ chối cây bẩn (mã 8). Bước 5 là giám sát: trên Windows
-  driver dừng tiến trình bằng `taskkill /T /F`. Xoá khoá ở bước 5 an toàn cho lượt khác: lượt giả không dùng GPU, một
+  driver dừng tiến trình bằng `taskkill /T /F`. Bước 6 là thu hồi cả cây với Toolhelp32/`taskkill`/`OpenProcess` thật
+  (lần đầu `proctree.py` chạy trên Windows). Xoá khoá ở bước 5 an toàn cho lượt khác: lượt giả không dùng GPU, một
   gpu-run.sh đang chờ có thể lấy khoá ngay (driver khi đó thấy `other` và dừng), và gpu-run.sh của bước 5 không xoá khoá
   của lượt khác. Bất kỳ bước nào sai thì KHÔNG chạy mục 3.3: gửi lại toàn bộ đầu ra của kịch bản và các tệp
-  `<gpu-logs>/gpu-pathb9-rtx-*.log`, `<results>/pathb9-rtx-*/rtx-P1.log`. Chỉ khi cả 6 bước (0-5) đúng thì PM mới dùng
+  `<gpu-logs>/gpu-pathb9-rtx-*.log`, `<results>/pathb9-rtx-*/rtx-P1.log`. Chỉ khi cả 7 bước (0-6) đúng thì PM mới dùng
   kit để thu số liệu chính thức (mục 3.2-3.4).
 - **Cây sạch theo git: điều không kiểm.** `git status` không liệt kê tệp bị bỏ qua (`.gitignore` của repo: `/target`,
   `*.bak*`, `__pycache__/`, `*.pyc`; `info/exclude` của máy, vd. `.strix/`). Một tệp như vậy chỉ vào được build nếu mã
@@ -525,10 +567,11 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   `.cargo/` vào `info/exclude`). Trường hợp đầu do HEAD quyết định; trường hợp sau là lách có chủ đích, không phát hiện
   được. Tệp chưa theo dõi trong thư mục miễn trừ (`--out`, `target-gpu`) chỉ vào build qua mã đã commit trỏ tới nó.
 - **Huỷ hay lỗi giữa lượt** (Ctrl+C, lỗi đọc ống, lỗi tạo tiến trình bận của thước đo): driver dừng và thu hồi mọi
-  tiến trình con đã tạo (Windows: `taskkill /T /F` theo cây PID) rồi mới thoát. Log khi đó thiếu `RUN_END` hay
-  `RTX_END`, nên parser từ chối nó. Mọi lần chờ thu hồi có hạn (`REAP_TIMEOUT` = 30 s); không thu hồi được ⇒ mã 6,
-  thông báo nêu lỗi của `taskkill`/`kill` (không nuốt lỗi).
-- **Chưa kiểm trên Windows thật**: nhánh ctypes, `tasklist`, `powercfg`, `nvidia-smi`, `GetSystemPowerStatus` chỉ được
+  tiến trình con đã tạo cùng mọi hậu duệ (mục 3.3: liệt kê pid trước, kiểm từng pid sau) rồi mới thoát. Log khi đó
+  thiếu `RUN_END` hay `RTX_END`, nên parser từ chối nó. Mọi lần chờ thu hồi có hạn (`REAP_TIMEOUT` = 30 s); còn pid sống
+  ⇒ mã 6, thông báo nêu pid còn sót và lỗi của `taskkill`/`kill` (không nuốt lỗi).
+- **Chưa kiểm trên Windows thật**: nhánh ctypes (gồm Toolhelp32/`OpenProcess` của `proctree.py`), `taskkill`,
+  `tasklist`, `powercfg`, `nvidia-smi`, `GetSystemPowerStatus` chỉ được
   viết theo tài liệu API. Test trên home1 (Linux) chạy nhánh giả. Bước 3.1 là lần đầu các nhánh này chạy.
 
 ## 8. Kiểm của bộ công cụ (home1, không GPU)
@@ -550,7 +593,13 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   [adapter.backend]; hai adapter cùng tên khác backend: không phân biệt được, báo cáo ghi `backend=unverified`.
 - `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tên khác/backend được tuyên bố (exit 3, tên adapter trong log),
   khoá (tệp, nội dung, biến ⇒ mã 2; khoá đổi giữa lượt ⇒ mã 5), tiến trình con không thu hồi được ⇒ mã 6 trong thời
-  gian có hạn, cả trên đường thoát vì lỗi (Ctrl+C, lỗi tạo tiến trình bận), HEAD/nguồn đổi trong lúc build (mã 2) hay
+  gian có hạn, cả trên đường thoát vì lỗi (Ctrl+C, lỗi tạo tiến trình bận). Cây tiến trình THẬT (POSIX, mục 1 của
+  Codex pathb9rtx-r5): công cụ dừng giả thất bại (đứng thay `taskkill` lỗi), cha vẫn dừng được, cháu còn sống ⇒ phải
+  báo sót pid cháu; cháu ra nhóm riêng (chỉ danh sách thu trước khi dừng thấy nó); cháu mồ côi (cha thoát trước khi
+  liệt kê); công cụ dừng thật ⇒ không sót; lần chạy quá hạn với cháu sống ⇒ mã 6; build quá hạn ⇒ mã 11 (cây đã dừng)
+  hay mã 6 (cháu sót). 7 đột biến (`TREE_MUTANTS`: chỉ kiểm cha, liệt kê sau khi dừng, tin mã thoát của công cụ, build
+  không hạn, tiến trình con không ở nhóm riêng, bỏ thành viên cùng nhóm, bỏ hậu duệ theo pid cha) phải bị bắt. Cờ thời
+  gian: `nan`, `inf`, `0`, số âm ⇒ mã 2. HEAD/nguồn đổi trong lúc build (mã 2) hay
   giữa lượt (mã 7), cận số vòng (chạy `frame_report` thật ở `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn
   (không `taskset`, `/proc/`, không ghi/xoá khoá, run.py không tự đọc khoá hay bảng tiến trình, không ghi đè log), chạy
   trọn `--fake`, `--fake-sleep` tới được `fake_frame_report.py` (kịch bản kiểm tay mục 7, bước 5).
@@ -563,12 +612,15 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   HEAD/tree/toolchain/workload/`bin`.
   Workload: danh sách đúng (tệp `frame_report*`, mọi tệp trong `frame_report/`, tệp nạp qua `#[path]`/`include_bytes!`,
   không tệp khác hay tệp chỉ nêu trong comment); đổi một byte ở `path_fixtures.rs`, tệp được nạp hay phông ⇒ băm đổi,
-  ở tệp khác ⇒ không; `path_fixtures.rs` đổi một byte chưa commit ⇒ mã 8, commit giữa lượt ⇒ mã 7.
+  ở tệp khác ⇒ không; `path_fixtures.rs` đổi một byte chưa commit ⇒ mã 8, commit giữa lượt ⇒ mã 7. Tài nguyên nhị
+  phân chỉ khác CRLF/LF ⇒ băm khác, nguồn văn bản CRLF/LF ⇒ băm giống. Cờ `assume-unchanged`/`skip-worktree` (đã sửa
+  mà `git status` rỗng, hay chưa sửa) ⇒ mã 8. Thước đo thật với cây bẩn ⇒ mã 8 trước khi đo.
   120 kịch bản ngẫu nhiên (`RTX_PROV_SEED`, `RTX_PROV_SCALE`): sửa/thêm/xoá/stage/đổi tên, so `provenance.dirty` với
-  mô hình tham chiếu ba bản HEAD/index/cây làm việc. 11 đột biến phải bị bắt: bỏ kiểm cuối lượt, bỏ kiểm trước chạy
+  mô hình tham chiếu ba bản HEAD/index/cây làm việc. 15 đột biến phải bị bắt: bỏ kiểm cuối lượt, bỏ kiểm trước chạy
   GPU, chỉ kiểm tệp đã theo dõi, bỏ băm binary, bỏ kiểm trước build, bỏ kiểm sau build, miễn trừ cả mục đã theo dõi
   trong thư mục miễn trừ, nhận thư mục miễn trừ lồng nhau, workload bỏ thư mục `frame_report*/`, workload bỏ tệp nạp
-  qua `#[path]`/`include_*!`, băm workload không vào ghim.
+  qua `#[path]`/`include_*!`, băm workload không vào ghim, bỏ kiểm cờ `assume-unchanged`/`skip-worktree`, đổi CRLF cả
+  tài nguyên nhị phân, không đổi CRLF tệp văn bản, bỏ kiểm sạch ở thước đo.
 - `test_gpulock.py`: đọc `ps` (POSIX, MSYS `-f`/`-l`) và đổi pid Windows → MSYS; dòng lệnh của gpu-run.sh. BẢNG TRẠNG
   THÁI: lượt đúng + 7 trạng thái sai (`lose`, `steal`, `kill_owner`, `foreign_owner`, `wrong_cmd`, `ps_fails`,
   `driver_gone`) × 10 loại điểm kiểm (đầu lượt, trước/TRONG (giám sát)/sau kiểm adapter, trước vòng đầu,
