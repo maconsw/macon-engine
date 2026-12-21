@@ -111,11 +111,17 @@ Lượt không đạt các điều kiện này thì không dùng; parser từ ch
 - **Cây sạch**: lượt thật chỉ chạy khi `git status` sạch ở `Cargo.toml`, `Cargo.lock`, `crates/`,
   `changes/WP-PATH-perf-rtx/`, `changes/WP-PATH-perf/` [meta.head]. Binary đo phải đúng là của HEAD.
 
+Các lệnh dưới dùng chỗ giữ chỗ, thay bằng đường dẫn của máy đo (dạng MSYS, vd. `/x/...`):
+
+- `<worktree>`: worktree của nhánh cần đo (HEAD sạch, mục 3.0);
+- `<results>`: thư mục kết quả NGOÀI repo (mỗi lượt một thư mục con, driver không ghi đè);
+- `<pm-tools>`: thư mục chứa `gpu-run.sh`.
+
 ### 3.1 Thử trọn quy trình bằng dữ liệu giả (không GPU, không khoá, ~2 phút)
 
 ```sh
-cd /d/maconsw/wt/eng-path-rtx
-D=/d/maconsw/pm/macon-engine/results/pathb9-rtx-fake
+cd <worktree>
+D=<results>/pathb9-rtx-fake
 python changes/WP-PATH-perf-rtx/run.py gauge --fake --out $D
 python changes/WP-PATH-perf-rtx/run.py measure --fake --run P1 --out $D
 python changes/WP-PATH-perf-rtx/run.py measure --fake --run P2 --out $D
@@ -139,9 +145,9 @@ Thước đo kiểm cách đo `tải_ngoài` mới trên chính máy này: 6 vò
 của WP-MSAA 7.3. Nó không cần khoá GPU, nhưng cần máy yên như mục 3.0.
 
 ```sh
-cd /d/maconsw/wt/eng-path-rtx
-python changes/WP-PATH-perf-rtx/run.py gauge --out /d/maconsw/pm/macon-engine/results/pathb9-rtx
-python changes/WP-PATH-perf-rtx/parse.py --gauge /d/maconsw/pm/macon-engine/results/pathb9-rtx/rtx-gauge.log
+cd <worktree>
+python changes/WP-PATH-perf-rtx/run.py gauge --out <results>/pathb9-rtx
+python changes/WP-PATH-perf-rtx/parse.py --gauge <results>/pathb9-rtx/rtx-gauge.log
 ```
 
 Cần `GAUGE=PASS`. `FAIL` thì đóng thêm ứng dụng rồi chạy lại vào thư mục mới. Nếu vẫn `FAIL`, dừng: cách đo tải chưa
@@ -157,12 +163,12 @@ Ngoài dải tải, parser kiểm thời lượng của từng lần chạy busy
 ### 3.3 Hai lượt đo (GPU thật, mỗi lượt một lần `gpu-run.sh`)
 
 ```sh
-bash /d/maconsw/pm/tools/gpu-run.sh /d/maconsw/wt/eng-path-rtx pathb9-rtx-p1 "python changes/WP-PATH-perf-rtx/run.py measure --run P1 --out /d/maconsw/pm/macon-engine/results/pathb9-rtx" 5400
-bash /d/maconsw/pm/tools/gpu-run.sh /d/maconsw/wt/eng-path-rtx pathb9-rtx-p2 "python changes/WP-PATH-perf-rtx/run.py measure --run P2 --out /d/maconsw/pm/macon-engine/results/pathb9-rtx" 5400
+bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p1 "python changes/WP-PATH-perf-rtx/run.py measure --run P1 --out <results>/pathb9-rtx" 5400
+bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf-rtx/run.py measure --run P2 --out <results>/pathb9-rtx" 5400
 ```
 
 - Chạy P2 sau khi P1 xong, không cùng lúc. Nên nghỉ 5–10 phút giữa hai lượt để GPU nguội.
-- `gpu-run.sh` lấy `gpu.lock`, đặt `CARGO_TARGET_DIR=<wt>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
+- `gpu-run.sh` lấy `gpu.lock`, đặt `CARGO_TARGET_DIR=<worktree>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
   `results/gpu-<tên>.log`, xoá khoá và `target-gpu` khi xong. Nó xuất hai biến cho driver: `MACON_GPU_LOCK` (đường dẫn
   khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`), và ghi đúng thẻ đó làm nội dung tệp khoá.
 - Driver chỉ ĐỌC tệp khoá, không tạo, sửa hay xoá nó. Lượt thật chạy khi tệp khoá có VÀ nội dung (bỏ khoảng trắng cuối)
@@ -194,8 +200,8 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 ### 3.4 Kết luận
 
 ```sh
-cd /d/maconsw/wt/eng-path-rtx
-R=/d/maconsw/pm/macon-engine/results/pathb9-rtx
+cd <worktree>
+R=<results>/pathb9-rtx
 python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P1.log
 python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P2.log
 python changes/WP-PATH-perf-rtx/parse.py --verdict $R/rtx-P1.log $R/rtx-P2.log --gauge $R/rtx-gauge.log

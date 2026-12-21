@@ -171,6 +171,14 @@ class SourceRulesTest(unittest.TestCase):
         with open(os.path.join(HERE, name), encoding="utf-8") as f:
             return f.read()
 
+    def test_no_dev_machine_paths(self):
+        # Kit và tài liệu dùng chỗ giữ chỗ (`<worktree>`, `<results>`, `<pm-tools>`), không đường dẫn của máy dev.
+        dev = re.compile("(?i)(/d/" + "maconsw|[a-z]:[\\\\/]+" + "maconsw)")
+        files = [os.path.join(HERE, n) for n in K.KIT_FILES] + [os.path.join(HERE, os.pardir, "WP-PATH-perf-rtx.md")]
+        for path in files:
+            with self.subTest(os.path.basename(path)), open(path, encoding="utf-8") as f:
+                self.assertNotRegex(f.read(), dev)
+
     def test_driver_never_takes_or_removes_the_lock(self):
         src = self.read("run.py")
         self.assertNotRegex(src, r"os\.(remove|unlink|rename|replace)\(")
