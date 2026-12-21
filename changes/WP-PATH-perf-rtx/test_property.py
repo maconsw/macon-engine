@@ -158,19 +158,22 @@ def gpu_stdout(run, r, mode):
     return out
 
 
-def render(run, started):
-    """Văn bản log của một lượt (dạng driver), ảnh chụp tính ngược từ tải đã chọn."""
+def render(run, started, ended=None):
+    """Văn bản log của một lượt (dạng driver), ảnh chụp tính ngược từ tải đã chọn; chạy trong khoá đúng thẻ."""
+    ended = ended or started.replace(":00:00Z", ":30:00Z")  # nửa giờ sau: P1 01:00–01:30, P2 02:00–02:30
+    tag = K.enc(f"gpu-prop-{run['label']} 10:00:00 pid=1")
     meta = {"meta": 1, "kind": "measure", "run": run["label"], "rounds": 5, "modes": "Off,X4,Auto", "frames": 60,
             "head": "b" * 40, "tree_clean": 1, "kit": K.kit_hash(), "linux_parse": P.LINUX_PARSE_SHA256,
             "fr": "c" * 64, "fixtures": "d" * 64, "bin": "e" * 64, "fake": 0, "counters": "windows", "host": "may", "os": "Windows",
             "python": "3", "cpu_name": "cpu", "ncpu": NCPU, "rustc": "rustc", "power_plan": "x", "ac_power": 1,
-            "expect_adapter": K.enc("RTX 5060"), "lock": "gpu", "target_dir": "t", "started": started}
+            "expect_adapter": K.enc("RTX 5060"), "lock": tag, "lock_tag": tag, "target_dir": "t", "started": started}
     out = ["RTX_META " + " ".join(f"{k}={v}" for k, v in meta.items())]
     check = [config("path-gpu", "Off"), "PATHG done"]
     out.append(f"ADAPTER_CHECK begin argv={K.enc('fr path-gpu --adapter-only --msaa off')}")
     out += check
     out.append(f"ADAPTER_CHECK end exit=0 stdout_sha256={sha(check)}")
     out.append("OTHERS_START=0 names=-")
+    out.append(f"LOCK_CHECK phase=start tag={tag}")
     wall, idle, kernel, user, self_, children = 10**12 + int(run["seed"] * 10**9), 10**9, 2 * 10**9, 10**9, 10**6, 0
     for r in range(K.ROUNDS):
         out.append(snap(r, "start", wall, idle, kernel, user, self_, children))
@@ -197,8 +200,9 @@ def render(run, started):
         user += dbusy - dbusy // 2
         out.append(snap(r, "done", wall, idle, kernel, user, self_, children))
         out.append(f"NVSMI phase=round{r} ok=0 text=-")
+        out.append(f"LOCK_CHECK phase=round{r} tag={tag}")
         wall += 10**9
-    out += ["OTHERS_END=0 names=-", "RTX_END status=ok"]
+    out += ["OTHERS_END=0 names=-", f"LOCK_CHECK phase=end tag={tag}", f"RTX_END status=ok ended={ended}"]
     return ("\n".join(out) + "\n").encode("utf-8")
 
 
@@ -215,7 +219,7 @@ def gauge_text():
     meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- head=" + "b" * 40 + " tree_clean=1 kit="
             + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256 + " fr=- fixtures=- bin=- fake=0 counters=windows host=may "
             "os=Windows python=3 cpu_name=cpu ncpu=8 rustc=rustc power_plan=x ac_power=1 expect_adapter=x lock=- "
-            "target_dir=t started=2026-12-21T00:00:00Z")
+            "lock_tag=- target_dir=t started=2026-12-21T00:00:00Z")
     out = [meta, "OTHERS_START=0 names=-"]
     wall, idle, kernel, user, children = 10**12, 10**9, 2 * 10**9, 10**9, 0
     for r, k in enumerate(K.GAUGE_SPINNERS):
@@ -236,7 +240,7 @@ def gauge_text():
         user += dbusy - dbusy // 2
         out.append(snap(r, "done", wall, idle, kernel, user, 0, children))
         wall += 10**9
-    out += ["OTHERS_END=0 names=-", "RTX_END status=ok"]
+    out += ["OTHERS_END=0 names=-", "RTX_END status=ok ended=2026-12-21T00:05:00Z"]
     return ("\n".join(out) + "\n").encode("utf-8")
 
 

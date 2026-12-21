@@ -133,9 +133,17 @@ bash /d/maconsw/pm/tools/gpu-run.sh /d/maconsw/wt/eng-path-rtx pathb9-rtx-p2 "py
 ```
 
 - Chạy P2 sau khi P1 xong, không cùng lúc. Nên nghỉ 5–10 phút giữa hai lượt để GPU nguội.
-- `gpu-run.sh` lấy `gpu.lock`, đặt biến `MACON_GPU_LOCK` (đường dẫn khoá; driver đọc biến này, thiếu thì từ chối), đặt `CARGO_TARGET_DIR=<wt>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
-  `results/gpu-<tên>.log`, xoá khoá và `target-gpu` khi xong. Driver chỉ đọc tệp khoá (thiếu ⇒ từ chối, mã 2), không
-  tạo hay xoá nó.
+- `gpu-run.sh` lấy `gpu.lock`, đặt `CARGO_TARGET_DIR=<wt>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
+  `results/gpu-<tên>.log`, xoá khoá và `target-gpu` khi xong. Nó xuất hai biến cho driver: `MACON_GPU_LOCK` (đường dẫn
+  khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`), và ghi đúng thẻ đó làm nội dung tệp khoá.
+- Driver chỉ ĐỌC tệp khoá, không tạo, sửa hay xoá nó. Lượt thật chạy khi tệp khoá có VÀ nội dung (bỏ khoảng trắng cuối)
+  bằng thẻ. Thiếu một trong hai biến, thẻ sai dạng, không có tệp, khoá cũ (thẻ của lần gpu-run.sh trước), khoá của tiến
+  trình khác hay tệp tuỳ ý ⇒ từ chối, mã 2, chưa ghi log.
+- Driver đọc lại khoá trước vòng đầu, sau mỗi vòng và cuối lượt (dòng `LOCK_CHECK`). Khoá đổi hay mất giữa lượt ⇒ dừng,
+  mã 5, `RTX_END status=failed`. Parser kiểm lại các dòng này [lock.held] và, ở `--verdict`, khoảng
+  `[started, ended]` của P1 và P2 không chồng nhau [run.overlap]: hai driver chạy cùng lúc trong CÙNG một khoá (cùng
+  thẻ) bị bắt ở đây, vì khoá của chúng còn nguyên.
+- `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.
 - Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.
 - Thời gian dự kiến cho mỗi lượt (ước lượng, chưa đo trên máy này):
   - build release `frame_report` với 2 job: ~5–15 phút;
@@ -149,9 +157,10 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | mã | nghĩa |
 |---|---|
 | 0 | xong |
-| 2 | điều kiện chạy sai: không Windows, thiếu khoá, cây bẩn, build lỗi, log đã có |
+| 2 | điều kiện chạy sai: không Windows, khoá sai (mục 3.3), cây bẩn, build lỗi, log đã có |
 | 3 | adapter bị TỪ CHỐI: phần mềm/WARP/llvmpipe, không phải `DiscreteGpu`, tên không chứa `RTX 5060`, hay không có timestamp. Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
+| 5 | khoá GPU đổi hay mất giữa lượt (`LOCK_CHECK` ghi nội dung khác thẻ) |
 
 ### 3.4 Kết luận
 
@@ -181,12 +190,13 @@ Một lượt `measure` có hai phần.
 - HEAD, cây sạch, băm kit, băm parser Linux đã ghim;
 - SHA-256 của `frame_report.rs`, `path_fixtures.rs` và tệp chạy;
 - host, OS, Python, tên CPU, số luồng, `rustc -V`;
-- chế độ năng lượng, nguồn điện, adapter mong đợi, nội dung tệp khoá, `CARGO_TARGET_DIR`, giờ UTC bắt đầu.
+- chế độ năng lượng, nguồn điện, adapter mong đợi, nội dung tệp khoá (`lock`) và thẻ của lượt (`lock_tag`),
+  `CARGO_TARGET_DIR`, giờ UTC bắt đầu; `counters` (`windows` hay `fake`).
 
 **Các khối theo thứ tự**:
 
 1. Khối `ADAPTER_CHECK`: stdout nguyên văn của `frame_report path-gpu --adapter-only --msaa off`.
-2. `OTHERS_START`.
+2. `OTHERS_START`, rồi `LOCK_CHECK phase=start`.
 3. Với mỗi vòng r:
    - `== round r start` (ảnh chụp CPU);
    - lần lượt 6 lần chạy theo `kitlib.schedule(r)`: cấu hình MSAA thứ k của vòng r là `[Off, X4, Auto][(k + r) mod 3]`,
@@ -194,8 +204,11 @@ Một lượt `measure` có hai phần.
      --msaa M`. Mỗi lần chạy có đầu phần `=== round r run i ...`, stdout nguyên byte, rồi `RUN_END` (mã thoát, CPU của
      tiến trình con, số dòng, SHA-256 của stdout); stderr nằm sau, ở các dòng `STDERR` đã mã hoá;
    - `== round r done`;
-   - `NVSMI`: nhiệt độ, xung, công suất, đọc NGOÀI ảnh chụp.
-4. `OTHERS_END`, rồi `RTX_END status=ok`.
+   - `NVSMI`: nhiệt độ, xung, công suất, đọc NGOÀI ảnh chụp;
+   - `LOCK_CHECK phase=round<r>`: nội dung tệp khoá lúc này.
+4. `OTHERS_END`, `LOCK_CHECK phase=end`, rồi `RTX_END status=ok ended=<giờ UTC>`.
+
+Lượt `--fake` ngoài khoá (`lock_tag=-`) không có dòng `LOCK_CHECK`.
 
 **Thứ tự xoay vòng.** Thứ tự cảnh `hit` của `path` và thứ tự khối `miss`/`hit` xoay theo `--first-round` như kit Linux
 đã đăng ký (7.1). Thứ tự bốn cảnh `blank`, `H1`, `H2`, `H3` của `path-gpu` xoay theo vòng (`kitlib.gpu_scene_order`).

@@ -125,10 +125,16 @@ CROSS_RULES = {
     "meta.head": ("E", "lượt thật: head là SHA 40 hex, tree_clean = 1, fr, fixtures, bin là SHA-256"),
     "meta.registered": ("E", "measure: rounds = 5, frames = 60, modes = Off,X4,Auto; gauge: rounds = 6"),
     "meta.power": ("E", "ac_power ≠ 0 (không chạy pin)"),
-    "meta.lock": ("E", "lượt measure thật: lock ≠ `-` (chạy trong khoá gpu.lock của gpu-run.sh)"),
+    "meta.lock": ("E", "measure: lock_tag ≠ `-` ⇒ lock_tag đúng dạng `gpu-<tên> HH:MM:SS pid=<pid>` của gpu-run.sh và "
+                       "lock (nội dung tệp khoá) = lock_tag; lượt thật cần lock_tag ≠ `-`; gauge: lock = lock_tag = `-`"),
+    "lock.held": ("E", "lock_tag ≠ `-` ⇒ LOCK_CHECK start (sau OTHERS_START, trước vòng đầu), round<r> sau ảnh chụp done "
+                       "của mỗi vòng r, end (sau OTHERS_END), đúng thứ tự, tag = lock_tag; lock_tag = `-` ⇒ không có "
+                       "LOCK_CHECK"),
     "meta.pair": ("V", "hai lượt P1, P2 cùng head, kit, linux_parse, fr, fixtures, bin, host, os, cpu, ncpu, rustc, "
                        "expect_adapter, fake"),
     "run.distinct": ("V", "hai lượt khác tệp, khác nội dung, khác giờ bắt đầu, khác ảnh chụp đầu"),
+    "run.overlap": ("V", "khoảng [started, ended] của P1 và P2 không chồng nhau (hai driver không chạy cùng lúc, kể cả "
+                         "trong cùng một lần gpu-run.sh)"),
     "adapter.pair": ("V", "hai lượt cùng adapter, backend, driver, driver_info"),
     "gauge.pair": ("V", "log thước đo cùng host, cpu, ncpu, kit với hai lượt"),
     "gauge.pass": ("V", "thước đo ĐẠT (mọi vòng trong dải) mới kết luận"),
@@ -145,7 +151,8 @@ CROSS_RULES = {
     "run.done": ("E", "path: một PATHG config, dòng PATHM chỉ trước `PATHM done`, kết thúc bằng nó; path-gpu: một "
                       "PATHG config đầu, kết thúc bằng `PATHG done`, không PATHM"),
     "run.others": ("E", "đúng một OTHERS_START trước vòng đầu, một OTHERS_END sau vòng cuối, cả hai = 0"),
-    "run.end": ("E", "dòng cuối là `RTX_END status=ok` (refused/failed: lượt không dùng)"),
+    "run.end": ("E", "dòng cuối là `RTX_END status=ok ended=<giờ UTC>` (refused/failed: lượt không dùng); ended ≥ "
+                     "started"),
     "run.adapter_check": ("E", "measure: khối ADAPTER_CHECK đầu log, exit = 0, có PATHG config rồi `PATHG done`, khớp "
                                "stdout_sha256"),
     # Adapter (yêu cầu 2 của issue #177: không đo bằng adapter phần mềm).
@@ -215,6 +222,8 @@ HEAD = re.compile(r"^=== round ([0-9]+) run ([0-9]+) mode (\S+) kind (\S+) argv=
 PATH_TITLE = re.compile(r"^## path \(WP-PATH b9\): .*, adapter (.*)$")
 BUSY = re.compile(r"^BUSY seconds=([0-9]+(?:\.[0-9]+)?) loops=([0-9]+)$")
 OTHERS_LINE = re.compile(r"^OTHERS_(START|END)=([0-9]+) names=(\S+)$")
+# Thẻ khoá của `pm/tools/gpu-run.sh` (`MACON_GPU_LOCK_TAG`), cùng dạng với `run.LOCK_TAG`.
+LOCK_TAG = re.compile(r"gpu-\S+ [0-9]{2}:[0-9]{2}:[0-9]{2} pid=[0-9]+")
 SNAP_FIELDS = ["wall_ns", "idle", "kernel", "user", "self", "children", "ncpu"]
 
 _RUN = {"fake": False}
@@ -281,7 +290,8 @@ def schemas():
                            "fr": _hex(HEX64, True), "fixtures": _hex(HEX64, True), "bin": _hex(HEX64, True),
                            "fake": en(["0", "1"]), "counters": en(["windows", "fake"]), "host": _enc, "os": _enc, "python": _enc, "cpu_name": _enc,
                            "ncpu": pu, "rustc": _enc, "power_plan": _enc, "ac_power": en(["0", "1", "-"]),
-                           "expect_adapter": _enc, "lock": _enc, "target_dir": _enc, "started": _iso}
+                           "expect_adapter": _enc, "lock": _enc, "lock_tag": _enc, "target_dir": _enc,
+                           "started": _iso}
     s[("SNAP", "")] = {k: (pu if k == "ncpu" else u) for k in SNAP_FIELDS}
     s[("RUN_END", "")] = {"round": u, "run": u, "mode": en(K.MODES + ["-"]), "kind": en(K.KINDS + ["busy"]),
                           "exit": _int, "timeout": en(["0", "1"]), "cpu": u, "wall_ns": pu, "stdout_lines": u,
@@ -291,7 +301,8 @@ def schemas():
     s[("ADAPTER_CHECK", "begin")] = {"argv": _enc}
     s[("ADAPTER_CHECK", "end")] = {"exit": _int, "stdout_sha256": _hex(HEX64)}
     s[("REFUSED", "")] = {"reason": _enc}
-    s[("RTX_END", "")] = {"status": en(["ok", "refused", "failed"])}
+    s[("RTX_END", "")] = {"status": en(["ok", "refused", "failed"]), "ended": _iso}
+    s[("LOCK_CHECK", "")] = {"phase": tx, "tag": _enc}
     return s
 
 
@@ -334,7 +345,7 @@ def read_log(path):
     phụ. Chỉ kiểm dạng từng dòng và ô cấu trúc [log.stray], [run.hash], [meta.line]."""
     data, lines = read_lines(path)
     log = {"path": path, "data": data, "meta": None, "adapter": None, "runs": [], "snaps": [], "spin": {},
-           "others": {}, "nvsmi": [], "end": None, "refused": None, "eof": len(lines)}
+           "others": {}, "nvsmi": [], "locks": [], "end": None, "refused": None, "eof": len(lines)}
     i = 0
     if not lines:
         fail(path, 1, "log rỗng", "meta.line")
@@ -419,7 +430,7 @@ def read_log(path):
             log["others"].setdefault(m.group(1), []).append((n, int(m.group(2)), m.group(3), len(log["snaps"])))
             i += 1
             continue
-        for source in ("STDERR", "NVSMI", "REFUSED", "RTX_END"):
+        for source in ("STDERR", "NVSMI", "LOCK_CHECK", "REFUSED", "RTX_END"):
             if text.startswith(source + " "):
                 f = fields(path, n, source, "", text[len(source):])
                 if source == "STDERR":
@@ -428,10 +439,12 @@ def read_log(path):
                     log["runs"][-1]["stderr"].append(f["text"])
                 elif source == "NVSMI":
                     log["nvsmi"].append((n, f))
+                elif source == "LOCK_CHECK":
+                    log["locks"].append({"line": n, "phase": f["phase"], "tag": f["tag"], "snaps": len(log["snaps"])})
                 elif source == "REFUSED":
                     log["refused"] = (n, f["reason"])
                 else:
-                    log["end"] = (n, f["status"])
+                    log["end"] = (n, f["status"], f["ended"])
                 break
         else:
             fail(path, n, f"dòng lạ ngoài khối stdout: {text[:80]!r}", "log.stray")
@@ -473,8 +486,16 @@ def check_meta(log, kind):
                                                                                          m["bin"])):
             fail(path, 1, "lượt thật cần head, tree_clean=1 và SHA của frame_report.rs, path_fixtures.rs, tệp chạy",
                  "meta.head")
-        if kind == "measure" and m["lock"] == "":
-            fail(path, 1, "lượt thật không chạy trong khoá gpu.lock (lock=-)", "meta.lock")
+        if kind == "measure" and m["lock_tag"] == "":
+            fail(path, 1, "lượt thật không chạy trong khoá gpu.lock của gpu-run.sh (lock_tag=-)", "meta.lock")
+    if kind == "gauge" and (m["lock"], m["lock_tag"]) != ("", ""):
+        fail(path, 1, "thước đo không giữ khoá GPU: cần lock=- lock_tag=-", "meta.lock")
+    if m["lock_tag"] != "":
+        if not LOCK_TAG.fullmatch(m["lock_tag"]):
+            fail(path, 1, f"lock_tag={m['lock_tag']!r} không có dạng `gpu-<tên> HH:MM:SS pid=<pid>` của gpu-run.sh",
+                 "meta.lock")
+        if m["lock"] != m["lock_tag"]:
+            fail(path, 1, f"tệp khoá ghi {m['lock']!r}, khác thẻ của lượt {m['lock_tag']!r}", "meta.lock")
     if m["ac_power"] == "0":
         fail(path, 1, "máy chạy pin (ac_power=0): lượt không dùng", "meta.power")
 
@@ -487,6 +508,8 @@ def check_frame(log, want):
     if log["end"][1] != "ok":
         reason = f", lý do: {log['refused'][1]}" if log["refused"] else ""
         fail(path, log["end"][0], f"RTX_END status={log['end'][1]}{reason}: lượt không dùng", "run.end")
+    if log["end"][2] < log["meta"]["started"]:
+        fail(path, log["end"][0], f"ended={log['end'][2]} trước started={log['meta']['started']}", "run.end")
     first = log["snaps"][0]["line"] if log["snaps"] else log["eof"]
     last = log["snaps"][-1]["line"] if log["snaps"] else 0
     for kind in ("START", "END"):
@@ -501,6 +524,30 @@ def check_frame(log, want):
                           f"Máy)", "run.others")
     if len(log["snaps"]) != 2 * want:
         fail(path, log["eof"], f"{len(log['snaps'])} dòng ảnh chụp, cần {2 * want}", "snap.order")
+
+
+def check_lock_checks(log, rounds):
+    """[lock.held]: driver đọc lại tệp khoá trước vòng đầu, sau mỗi vòng và cuối lượt; mọi lần phải còn đúng thẻ của
+    lượt (khoá không bị xoá hay ghi đè bởi một gpu-run.sh/driver khác giữa lượt)."""
+    path, tag, checks = log["path"], log["meta"]["lock_tag"], log["locks"]
+    if tag == "":
+        if checks:
+            fail(path, checks[0]["line"], "LOCK_CHECK trong lượt không giữ khoá (lock_tag=-)", "lock.held")
+        return
+    want = [("start", 0)] + [(f"round{r}", 2 * r + 2) for r in range(rounds)] + [("end", 2 * rounds)]
+    got = [(c["phase"], c["snaps"]) for c in checks]
+    if got != want:
+        fail(path, checks[0]["line"] if checks else log["eof"], f"LOCK_CHECK (pha, số ảnh chụp trước đó) {got}, cần "
+                                                                 f"{want}", "lock.held")
+    start_line, end_line = log["others"]["START"][0][0], log["others"]["END"][0][0]
+    if checks[0]["line"] < start_line or any(c["line"] > end_line for c in checks[:-1]) or \
+            checks[-1]["line"] < end_line:
+        fail(path, checks[0]["line"], "LOCK_CHECK start phải sau OTHERS_START, round<r> trước OTHERS_END, end sau "
+                                      "OTHERS_END", "lock.held")
+    for c in checks:
+        if c["tag"] != tag:
+            fail(path, c["line"], f"LOCK_CHECK {c['phase']}: tệp khoá ghi {c['tag']!r}, khác lock_tag {tag!r} (khoá "
+                                  f"đổi hay mất giữa lượt)", "lock.held")
 
 
 def check_snaps(log, want, meta_ncpu):
@@ -795,6 +842,7 @@ def load_measure(path):
     check_adapter_identity(path, n0, c0, m["expect_adapter"])
     ident = identity(c0)
     check_frame(log, K.ROUNDS)
+    check_lock_checks(log, K.ROUNDS)
     loads = check_snaps(log, K.ROUNDS, m["ncpu"])
     by_round = run_lines_by_round(log, K.ROUNDS)
     data = {}
@@ -1000,7 +1048,8 @@ def header(run):
              f"{(m['bin'] or '-')[:12]}, bắt đầu {m['started']}",
              f"- máy {m['host']}, {m['os']}, CPU {m['cpu_name']} ({m['ncpu']} luồng), rustc {m['rustc']}, nguồn "
              f"{'cắm điện' if m['ac_power'] == '1' else 'không rõ'}, chế độ năng lượng {m['power_plan']}",
-             f"- adapter {c['adapter']} ({c['device_type']}, {c['backend']}), driver {c['driver']} {c['driver_info']}"]
+             f"- adapter {c['adapter']} ({c['device_type']}, {c['backend']}), driver {c['driver']} {c['driver_info']}",
+             f"- khoá GPU: thẻ {m['lock_tag'] or '-'}, kết thúc {run['log']['end'][2]}"]
     if m["fake"] == "1":
         lines.insert(0, "DỮ LIỆU GIẢ (fake=1), KHÔNG PHẢI SỐ ĐO")
     lines.append("")
@@ -1047,6 +1096,7 @@ def load_gauge(path):
     check_meta(log, "gauge")
     want = len(K.GAUGE_SPINNERS)
     check_frame(log, want)
+    check_lock_checks(log, want)
     loads = check_snaps(log, want, log["meta"]["ncpu"])
     by_round = run_lines_by_round(log, want)
     for r, k in enumerate(K.GAUGE_SPINNERS):
@@ -1111,6 +1161,10 @@ def verdict_report(paths, gauge_path):
     if (runs[0]["log"]["data"] == runs[1]["log"]["data"] or runs[0]["meta"]["started"] == runs[1]["meta"]["started"]
             or tuple(s0[k] for k in SNAP_FIELDS[:4]) == tuple(s1[k] for k in SNAP_FIELDS[:4])):
         fail(b, 1, "hai lượt là một (cùng nội dung, giờ bắt đầu hay ảnh chụp đầu)", "run.distinct")
+    (sa, ea), (sb, eb) = ((r["meta"]["started"], r["log"]["end"][2]) for r in runs)
+    if sa < eb and sb < ea:
+        fail(b, 1, f"hai lượt chạy chồng thời gian ([{sa}, {ea}] và [{sb}, {eb}]): hai driver chạy cùng lúc",
+             "run.overlap")
     glog, gverdicts = load_gauge(gauge_path)
     for k in ("host", "cpu_name", "ncpu", "kit"):
         if glog["meta"][k] != runs[0]["meta"][k]:

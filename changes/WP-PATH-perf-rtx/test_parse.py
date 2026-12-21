@@ -36,14 +36,28 @@ LOGS = {}
 
 
 def run_driver(*args, env=None):
+    # Biến khoá của môi trường chạy test không lọt vào driver: chỉ `env` của test đặt khoá.
+    full = {**os.environ, "MACON_GPU_LOCK": "", "MACON_GPU_LOCK_TAG": "", **(env or {})}
     p = subprocess.run([sys.executable, os.path.join(HERE, "run.py"), *args], capture_output=True, text=True,
-                       encoding="utf-8", timeout=600, env=None if env is None else {**os.environ, **env})
+                       encoding="utf-8", timeout=600, env=full)
     return p.returncode, p.stdout + p.stderr
 
 
-def fake_log(name, cmd, *extra, env=None):
-    """Log của `run.py <cmd> --fake ...`, sinh một lần cho mỗi tên."""
+def lock_env(name):
+    """Khoá như gpu-run.sh: tệp khoá chứa đúng thẻ, hai biến môi trường (mỗi tên một lần gpu-run.sh, một thẻ)."""
+    tag = f"gpu-{name} 10:{len(name) % 60:02d}:00 pid={1000 + len(LOGS)}"
+    path = os.path.join(TMP, f"{name}.lock")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(tag + "\n")
+    return {"MACON_GPU_LOCK": path, "MACON_GPU_LOCK_TAG": tag}
+
+
+def fake_log(name, cmd, *extra, env=None, lock=True):
+    """Log của `run.py <cmd> --fake ...`, sinh một lần cho mỗi tên. `measure` mặc định chạy trong khoá đúng thẻ (lượt
+    giả đi qua đúng đường khoá của lượt thật: `RTX_META lock_tag=`, dòng `LOCK_CHECK`)."""
     if name not in LOGS:
+        if cmd == "measure" and lock:
+            env = {**lock_env(name), **(env or {})}
         out = os.path.join(TMP, name)
         # `--fake-counters`: bộ đếm tổng hợp tất định, tải nền thật của máy chạy test không vào số (mục 6 của Codex
         # pathb9rtx-r1: trên Windows driver từng luôn dùng bộ đếm thật).
@@ -111,8 +125,7 @@ def get_field(line, key):
 def realify(data, **meta):
     """Metadata của một lượt thật (số đo giữ nguyên)."""
     lines = lines_of(data)
-    fixed = {"fake": "0", "counters": "windows", "head": "a" * 40, "tree_clean": "1", "lock": K.enc("gpu-test 10:00"),
-             **meta}
+    fixed = {"fake": "0", "counters": "windows", "head": "a" * 40, "tree_clean": "1", **meta}
     for k, v in fixed.items():
         lines[0] = set_field(lines[0], k, v)
     return join(lines)
@@ -292,6 +305,19 @@ def m_pair_same_started(p1, p2, g):
     return p1, lines, g
 
 
+def m_lock_changed(lines):
+    i = find(lines, lambda x: x.startswith("LOCK_CHECK phase=round2 "))
+    lines[i] = set_field(lines[i], "tag", K.enc("gpu-other 11:11:11 pid=4242"))
+    return lines
+
+
+def m_pair_overlap(p1, p2, g):
+    # P1 kết thúc sau khi P2 bắt đầu: hai driver chạy cùng lúc.
+    a = list(p1)
+    a[-1] = set_field(a[-1], "ended", "2099-01-01T00:00:00Z")
+    return a, p2, g
+
+
 def m_pair_adapter(p1, p2, g):
     return p1, m_configs(list(p2), driver_info="999"), g
 
@@ -321,9 +347,11 @@ MUTATIONS = {
     "meta.head": ("P1", lambda x: m_meta(x, tree_clean="0")),
     "meta.registered": ("P1", lambda x: m_meta(x, rounds="4")),
     "meta.power": ("P1", lambda x: m_meta(x, ac_power="0")),
-    "meta.lock": ("P1", lambda x: m_meta(x, lock="-")),
+    "meta.lock": ("P1", lambda x: m_meta(x, lock=K.enc("gpu-other 09:00:00 pid=9"))),
+    "lock.held": ("P1", m_lock_changed),
     "meta.pair": ("pair", lambda a, b, g: (a, m_meta(list(b), rustc="rustc%201.0"), g)),
     "run.distinct": ("pair", m_pair_same_started),
+    "run.overlap": ("pair", m_pair_overlap),
     "adapter.pair": ("pair", m_pair_adapter),
     "gauge.pair": ("pair", lambda a, b, g: (a, b, m_meta(list(g), host="khac"))),
     "gauge.pass": ("pair", m_pair_gauge_failed),
@@ -508,6 +536,57 @@ class SpecialRuleTest(Base):
             P.LINUX_ERROR = old_err
 
 
+class LockMetaTest(Base):
+    """Mục 2 của Codex pathb9rtx-r1, phía parser: lượt thật phải mang thẻ khoá của gpu-run.sh, tệp khoá ghi đúng thẻ ở
+    đầu lượt và ở mọi `LOCK_CHECK`; hai driver chạy cùng lúc bị bắt bằng khoảng thời gian."""
+
+    def test_fake_run_in_the_right_lock_is_accepted(self):
+        p1 = lines_of(self.base()[0])
+        tag = K.dec(get_field(p1[0], "lock_tag"))
+        self.assertRegex(tag, r"^gpu-base-P1 [0-9]{2}:[0-9]{2}:[0-9]{2} pid=[0-9]+$")
+        self.assertEqual(K.dec(get_field(p1[0], "lock")), tag)
+        checks = [x for x in p1 if x.startswith("LOCK_CHECK ")]
+        self.assertEqual([get_field(x, "phase") for x in checks], ["start"] + [f"round{r}" for r in range(5)] + ["end"])
+        self.assertTrue(all(K.dec(get_field(x, "tag")) == tag for x in checks))
+
+    def test_lock_rejections(self):
+        p1 = lines_of(self.base()[0])
+        other = K.enc("gpu-other 09:00:00 pid=9")
+        cases = {
+            "no tag": lambda x: m_meta(x, lock_tag="-"),
+            "malformed tag": lambda x: m_meta(x, lock_tag=K.enc("gpu-test 10:00"), lock=K.enc("gpu-test 10:00")),
+            "arbitrary lock file": lambda x: m_meta(x, lock=K.enc("không phải khoá")),
+            "stale lock": lambda x: m_meta(x, lock=other),
+        }
+        for label, fn in cases.items():
+            with self.subTest(label):
+                code, out = parse_main("--run", write(f"lock-{len(label)}.log", join(fn(list(p1)))))
+                self.expect_error(code, out, "meta.lock")
+        for label, fn in {"deleted": lambda x: [y for y in x if not y.startswith("LOCK_CHECK phase=end ")],
+                          "lost": lambda x: [set_field(y, "tag", "-") if y.startswith("LOCK_CHECK phase=start ")
+                                             else y for y in x],
+                          "without tag": lambda x: m_meta(m_meta(x, lock="-", lock_tag="-"), fake="1")}.items():
+            with self.subTest(label):
+                code, out = parse_main("--run", write(f"held-{len(label)}.log", join(fn(list(p1)))), "--allow-fake")
+                self.assertEqual(code, 2, out)
+                self.assertIn("[lock.held]", out)
+
+    def test_two_drivers_at_once_are_caught(self):
+        # Hai driver trong CÙNG một khoá (cùng thẻ: một lần gpu-run.sh chạy hai lượt song song): khoá còn nguyên, nhưng
+        # khoảng thời gian chồng nhau ⇒ [run.overlap].
+        env = lock_env("both")
+        outs = [os.path.join(TMP, f"both-{r}") for r in K.RUNS]
+        full = {**os.environ, **env}
+        procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "run.py"), "measure", "--fake",
+                                   "--fake-counters", "--run", r, "--out", o], env=full, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL) for r, o in zip(K.RUNS, outs)]
+        self.assertEqual([p.wait(timeout=600) for p in procs], [0, 0])
+        logs = [os.path.join(o, f"rtx-{r}.log") for r, o in zip(K.RUNS, outs)]
+        code, out = parse_main("--verdict", *logs, "--gauge", logs[0], "--allow-fake")
+        self.assertEqual(code, 2, out)
+        self.assertIn("[run.overlap]", out)
+
+
 def to_crlf(lines, every=1):
     """Kết thúc dòng CRLF cho dòng thứ `every` (1: mọi dòng; 2: xen kẽ LF/CRLF) của mọi khối stdout (giữa đầu phần
     `=== round`/`ADAPTER_CHECK begin` và `RUN_END`/`ADAPTER_CHECK end`). Chưa niêm lại: byte của khối đổi."""
@@ -607,7 +686,8 @@ class FieldSweepTest(Base):
     SCHEMA_OF = {"meta": ("RTX_META", ""), "snap": ("SNAP", ""), "run_end": ("RUN_END", ""),
                  "config": ("PATHG", "config"), "gpu": ("PATHG", "gpu"), "hit": ("PATHM", "hit"),
                  "miss": ("PATHM", "miss"), "reject": ("PATHM", "reject"), "bframe": ("PATHM", "bframe"),
-                 "bsum": ("PATHM", "bsum"), "nvsmi": ("NVSMI", ""), "end": ("RTX_END", "")}
+                 "bsum": ("PATHM", "bsum"), "nvsmi": ("NVSMI", ""), "end": ("RTX_END", ""),
+                 "lock": ("LOCK_CHECK", "")}
 
     def kinds(self, lines):
         """Chỉ số dòng đại diện cho mỗi loại dòng máy đọc."""
@@ -623,6 +703,7 @@ class FieldSweepTest(Base):
                               ("bframe", lambda y: y.startswith("PATHM bframe scenario=B3 ")),
                               ("bsum", lambda y: y.startswith("PATHM bsum scenario=B1 burst=1 ")),
                               ("nvsmi", lambda y: y.startswith("NVSMI ")),
+                              ("lock", lambda y: y.startswith("LOCK_CHECK phase=round1 ")),
                               ("end", lambda y: y.startswith("RTX_END "))):
                 if key not in picks and pred(x):
                     picks[key] = i
@@ -634,7 +715,7 @@ class FieldSweepTest(Base):
         self.assertEqual(sorted(picks), sorted(self.SCHEMA_OF))
         for kind, i in picks.items():
             items = lines[i].split(" ")
-            start = {"meta": 1, "snap": 4, "run_end": 1, "nvsmi": 1, "end": 1}.get(kind, 2)
+            start = {"meta": 1, "snap": 4, "run_end": 1, "nvsmi": 1, "end": 1, "lock": 1}.get(kind, 2)
             for pos in range(start, len(items)):
                 key = items[pos].split("=", 1)[0]
                 variants = [("xoá", items[:pos] + items[pos + 1:]), ("nhân đôi", items[:pos + 1] + items[pos:])]
@@ -645,7 +726,8 @@ class FieldSweepTest(Base):
                     with self.subTest(kind=kind, key=key, change=label):
                         mutated = list(lines)
                         mutated[i] = " ".join(new)
-                        mutated = mutated if kind in ("meta", "snap", "run_end", "nvsmi", "end") else reseal(mutated)
+                        unsealed = ("meta", "snap", "run_end", "nvsmi", "end", "lock")
+                        mutated = mutated if kind in unsealed else reseal(mutated)
                         code, out = parse_main("--run", write("sweep.log", join(mutated)))
                         self.assertEqual(code, 2, out[-400:])
                         self.assertTrue(out.startswith("PARSE_ERROR"), out[-400:])

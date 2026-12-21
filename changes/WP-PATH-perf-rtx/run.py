@@ -1,7 +1,11 @@
 """Driver đo GPU thật của WP-PATH b9 trên Windows (issue #177; tài liệu `changes/WP-PATH-perf-rtx.md`).
 
-Chạy MỘT lượt đo trong khoá `gpu.lock` mà PM đã giữ bằng `pm/tools/gpu-run.sh`; driver KHÔNG lấy, tạo hay xoá khoá nào
-(chỉ đọc nội dung tệp khoá, ghi vào metadata, và từ chối chạy thật khi tệp khoá không có). Ghi dữ liệu THÔ: đầu ra stdout
+Chạy MỘT lượt đo trong khoá `gpu.lock` mà PM đã giữ bằng `pm/tools/gpu-run.sh`; driver KHÔNG lấy, tạo hay xoá khoá nào.
+gpu-run.sh xuất `MACON_GPU_LOCK` (đường dẫn khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`), và ghi
+đúng thẻ đó làm nội dung tệp khoá. Lượt thật chỉ chạy khi tệp khoá có VÀ nội dung (bỏ khoảng trắng cuối) = thẻ: khoá cũ
+(thẻ của lượt trước), khoá của tiến trình khác, thiếu biến hay tệp tuỳ ý đều bị từ chối (mã 2). Driver đọc lại khoá
+trước vòng đầu, sau mỗi vòng và cuối lượt (dòng `LOCK_CHECK`); khoá đổi hay mất giữa lượt (driver khác chạy cùng lúc,
+khoá bị xoá) ⇒ dừng, mã 5. Thẻ ghi ở `RTX_META lock_tag=` để parser kiểm. Ghi dữ liệu THÔ: đầu ra stdout
 nguyên văn của mỗi lần chạy `frame_report` (từng byte, kèm SHA-256 để parser kiểm), metadata của máy và tải nền.
 Không dùng `taskset`, `/proc`, `LP_NUM_THREADS`: tải nền đo bằng `GetSystemTimes`/`GetProcessTimes` của Windows.
 
@@ -19,8 +23,9 @@ timestamp), rồi `ROUNDS` = 5 vòng; vòng r chạy `kitlib.schedule(r)`: ba c�
 --first-round r --msaa M`. Ảnh chụp CPU (`== round r start|done`) bao quanh các lần chạy của vòng; `nvidia-smi` và
 danh sách tiến trình đọc NGOÀI ảnh chụp.
 
-Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu); 3 adapter bị từ chối (log có
-`REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END status=failed`).
+Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu), gồm khoá sai; 3 adapter bị từ chối
+(log có `REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END status=failed`); 5 khoá đổi hay mất giữa lượt (log có
+`LOCK_CHECK` ghi nội dung khác thẻ và `RTX_END status=failed`).
 """
 
 import argparse
@@ -29,6 +34,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -42,8 +48,12 @@ FAKE_BIN = os.path.join(K.HERE, "fake_frame_report.py")
 LINUX_PARSE = os.path.join(REPO, "changes", "WP-PATH-perf", "parse.py")
 FRAME_REPORT_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report.rs")
 FIXTURES_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report", "path_fixtures.rs")
-# Đường dẫn khoá do công cụ PM đặt qua biến môi trường (không ghi đường dẫn máy cục bộ vào kho); thiếu thì driver từ chối.
+# Đường dẫn khoá và thẻ của lượt do công cụ PM đặt qua biến môi trường (không ghi đường dẫn máy cục bộ vào kho); thiếu thì
+# lượt thật bị từ chối.
 DEFAULT_LOCK = os.environ.get("MACON_GPU_LOCK", "")
+LOCK_TAG_ENV = "MACON_GPU_LOCK_TAG"
+# Dạng thẻ của `gpu-run.sh`: `export MACON_GPU_LOCK_TAG="gpu-$name $(date +%H:%M:%S) pid=$$"`.
+LOCK_TAG = re.compile(r"gpu-\S+ [0-9]{2}:[0-9]{2}:[0-9]{2} pid=[0-9]+")
 # Tiến trình build/bench mà 7.1 "Máy" không cho chạy song song (tên ảnh của Windows, so không phân biệt hoa thường).
 OTHERS = ["cargo.exe", "rustc.exe", "clippy-driver.exe", "rustdoc.exe", "frame_report.exe", "link.exe",
           "lld-link.exe", "rust-lld.exe"]
@@ -329,13 +339,12 @@ def nvsmi(log, phase):
         log.line(f"NVSMI phase={phase} ok=1 text={K.enc(out)}")
 
 
-def meta_line(kind, run, args, sampler, bin_sha, fake):
+def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None):
+    """Dòng `RTX_META`. `tag`: thẻ khoá của lượt (đã kiểm ở `check_lock`) hay None (thước đo, `--fake` ngoài khoá):
+    `lock` = nội dung tệp khoá đọc lúc này, `lock_tag` = thẻ; None ⇒ cả hai `-`."""
     head = git_head()
     clean = tree_clean()
-    lock = "-"
-    if args.lock_file and os.path.exists(args.lock_file):
-        with open(args.lock_file, encoding="utf-8", errors="replace") as f:
-            lock = f.read().strip()
+    lock = (read_lock(args.lock_file) or "") if tag else ""
     fields = [
         ("meta", 1), ("kind", kind), ("run", run),
         ("rounds", K.ROUNDS if kind == "measure" else len(K.GAUGE_SPINNERS)),
@@ -344,11 +353,13 @@ def meta_line(kind, run, args, sampler, bin_sha, fake):
         ("head", head or "-"), ("tree_clean", "-" if clean is None else clean),
         ("kit", K.kit_hash()), ("linux_parse", K.file_sha256(LINUX_PARSE)),
         ("fr", sha_or_dash(FRAME_REPORT_RS)), ("fixtures", sha_or_dash(FIXTURES_RS)), ("bin", bin_sha),
-        ("fake", int(fake)), ("counters", "fake" if sampler.fake else "windows"), ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
+        ("fake", int(fake)), ("counters", "fake" if sampler.fake else "windows"),
+        ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
         ("python", K.enc(platform.python_version())), ("cpu_name", K.enc(cpu_name())), ("ncpu", sampler.ncpu),
         ("rustc", K.enc(capture(["rustc", "-V"]) or "-")), ("power_plan", K.enc(power_plan())),
         ("ac_power", ac_power()), ("expect_adapter", K.enc(args.expect_adapter)),
-        ("lock", K.enc(lock)), ("target_dir", K.enc(os.environ.get("CARGO_TARGET_DIR", "-"))),
+        ("lock", K.enc(lock)), ("lock_tag", K.enc(tag or "")),
+        ("target_dir", K.enc(os.environ.get("CARGO_TARGET_DIR", "-"))),
         ("started", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
     ]
     return "RTX_META " + kv(fields)
@@ -438,16 +449,57 @@ def open_log(args, name):
     return path
 
 
+def read_lock(path):
+    """Nội dung tệp khoá, bỏ khoảng trắng cuối (`echo` của gpu-run.sh thêm LF); None nếu không có tệp hay không đọc
+    được. CHỈ đọc: driver không tạo, ghi hay xoá khoá."""
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().rstrip()
+    except OSError:
+        return None
+
+
 def check_lock(args):
-    if args.fake:
+    """Khoá GPU của lượt (mục 2 của Codex pathb9rtx-r1). Trả thẻ (chuỗi), hay None khi `--fake` chạy ngoài khoá (không có
+    `MACON_GPU_LOCK_TAG`). Lượt thật: thiếu `MACON_GPU_LOCK` hay `MACON_GPU_LOCK_TAG`, thẻ sai dạng, không có tệp khoá,
+    hay nội dung tệp khoá khác thẻ (khoá cũ, khoá của tiến trình khác, tệp tuỳ ý) ⇒ `Stop(2)`. `--fake` có thẻ thì kiểm
+    y như lượt thật (để thử đường khoá trong gpu-run.sh mà không cần GPU)."""
+    tag = os.environ.get(LOCK_TAG_ENV, "")
+    if args.fake and not tag:
+        return None
+    hint = "chạy qua pm/tools/gpu-run.sh (PM giữ khoá; driver không tự lấy khoá)"
+    if not args.lock_file:
+        raise Stop(2, f"thiếu MACON_GPU_LOCK (đường dẫn khoá): {hint}")
+    if not tag:
+        raise Stop(2, f"thiếu {LOCK_TAG_ENV} (thẻ của lượt giữ khoá): {hint}")
+    if not LOCK_TAG.fullmatch(tag):
+        raise Stop(2, f"{LOCK_TAG_ENV}={tag!r} sai dạng `gpu-<tên> HH:MM:SS pid=<pid>`: {hint}")
+    content = read_lock(args.lock_file)
+    if content is None:
+        raise Stop(2, f"không thấy khoá {args.lock_file!r}: {hint}")
+    if content != tag:
+        raise Stop(2, f"khoá {args.lock_file!r} ghi {content!r}, khác thẻ của lượt này {tag!r} (khoá cũ, khoá của tiến "
+                      f"trình khác hay tệp không phải khoá): {hint}")
+    return tag
+
+
+def recheck_lock(log, path, args, tag, phase):
+    """Dòng `LOCK_CHECK phase=<phase> tag=<nội dung tệp khoá lúc này>`; nội dung khác thẻ (khoá bị xoá, bị ghi đè bởi
+    một gpu-run.sh khác, hay hai driver cùng chạy) ⇒ kết thúc lượt `failed`, `Stop(5)`. Không có thẻ ⇒ không làm gì."""
+    if tag is None:
         return
-    if not args.lock_file or not os.path.exists(args.lock_file):
-        raise Stop(2, f"không thấy khoá {args.lock_file!r}: chạy qua pm/tools/gpu-run.sh (PM giữ khoá; driver không "
-                      "tự lấy khoá)")
+    content = read_lock(args.lock_file)
+    log.line(f"LOCK_CHECK phase={phase} tag={K.enc(content or '')}")
+    if content != tag:
+        finish(log, path, "failed")
+        raise Stop(5, f"khoá đổi hay mất giữa lượt ({phase}): tệp ghi {content!r}, thẻ của lượt {tag!r}")
 
 
 def finish(log, path, status):
-    log.line(f"RTX_END status={status}")
+    ended = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    log.line(f"RTX_END status={status} ended={ended}")
     log.close()
     say(f"RTX_LOG path={path} sha256={sha_or_dash(path)} status={status}")
 
@@ -461,7 +513,7 @@ def child_argv(exe, kind, r, mode):
 def cmd_measure(args):
     if args.run not in K.RUNS:
         raise Stop(2, f"--run phải là một trong {K.RUNS}")
-    check_lock(args)
+    tag = check_lock(args)
     sampler = make_sampler(args)
     path = open_log(args, f"rtx-{args.run}.log")
     env = child_env(args)
@@ -480,7 +532,7 @@ def cmd_measure(args):
         raise Stop(2, f"kiểm adapter quá hạn: {e}") from e
     refusal = adapter_refusal(p.stdout, args.expect_adapter) if p.returncode == 0 else f"mã thoát {p.returncode}"
     log = Log(path)
-    log.line(meta_line("measure", args.run, args, sampler, bin_sha, args.fake))
+    log.line(meta_line("measure", args.run, args, sampler, bin_sha, args.fake, tag))
     log.line(f"ADAPTER_CHECK begin argv={K.enc(shlex.join(check))}")
     log.raw(p.stdout)
     log.line(f"ADAPTER_CHECK end exit={p.returncode} stdout_sha256={hashlib.sha256(p.stdout).hexdigest()}")
@@ -493,6 +545,7 @@ def cmd_measure(args):
     log.line(f"OTHERS_START={n} names={names}")
     if n:
         say(f"CẢNH BÁO: có tiến trình build/bench khác ({names}); lượt này sẽ bị parser loại (7.1 Máy)")
+    recheck_lock(log, path, args, tag, "start")
     children = 0
     for r in range(K.ROUNDS):
         snapshot(log, sampler, r, "start", children)
@@ -506,8 +559,10 @@ def cmd_measure(args):
                 raise Stop(4, f"vòng {r} lần {i} ({mode} {kind}) lỗi, mã {code}")
         snapshot(log, sampler, r, "done", children)
         nvsmi(log, f"round{r}")
+        recheck_lock(log, path, args, tag, f"round{r}")
     n, names = others(args.fake)
     log.line(f"OTHERS_END={n} names={names}")
+    recheck_lock(log, path, args, tag, "end")
     finish(log, path, "ok")
     return 0
 

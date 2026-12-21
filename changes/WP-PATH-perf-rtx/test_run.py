@@ -5,12 +5,15 @@ Chạy từ gốc repo: python3 -m unittest discover -s changes/WP-PATH-perf-rtx
 """
 
 import ast
+import contextlib
+import io
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -44,8 +47,10 @@ def driver(*args, cwd=None, env=None):
     không phụ thuộc tải nền thật, kể cả trên Windows)."""
     if "--fake" in args and "--fake-counters" not in args:
         args = (*args, "--fake-counters")
+    # Biến khoá của môi trường chạy test không lọt vào driver: chỉ `env` của test đặt khoá.
+    full = {**os.environ, "MACON_GPU_LOCK": "", "MACON_GPU_LOCK_TAG": "", **(env or {})}
     p = subprocess.run([sys.executable, os.path.join(HERE, "run.py"), *args], capture_output=True, text=True,
-                       encoding="utf-8", timeout=600, cwd=cwd, env=None if env is None else {**os.environ, **env})
+                       encoding="utf-8", timeout=600, cwd=cwd, env=full)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -137,9 +142,11 @@ class SourceRulesTest(unittest.TestCase):
     def test_driver_never_takes_or_removes_the_lock(self):
         src = self.read("run.py")
         self.assertNotRegex(src, r"os\.(remove|unlink|rename|replace)\(")
-        self.assertNotRegex(src, r"open\(args\.lock_file, *[\"'][wax]")
+        self.assertNotRegex(src, r"open\([^)]*lock[^)]*, *[\"'][wax]")
         self.assertNotIn("shutil", src)
-        self.assertIn('open(args.lock_file, encoding="utf-8", errors="replace")', src)
+        # Tệp khoá chỉ được mở ở `read_lock`, chế độ đọc (mặc định).
+        self.assertEqual(len(re.findall(r"\bopen\(", src)), 3, "open: read_lock, Log (xb), sha_or_dash (rb)")
+        self.assertIn('with open(path, encoding="utf-8", errors="replace") as f:', src)
 
     def test_no_linux_only_tools(self):
         # Chỉ xét mã (tên, thuộc tính, chuỗi không phải docstring); docstring và comment được nhắc tới các công cụ này
@@ -152,6 +159,96 @@ class SourceRulesTest(unittest.TestCase):
 
     def test_log_is_opened_exclusive(self):
         self.assertIn('open(path, "xb")', self.read("run.py"))
+
+
+TAG = "gpu-pathb9-rtx-p1 12:34:56 pid=4321"
+
+
+class LockTest(unittest.TestCase):
+    """Mục 2 của Codex pathb9rtx-r1, phía driver: lượt thật chỉ chạy khi tệp khoá có VÀ ghi đúng thẻ
+    `MACON_GPU_LOCK_TAG` của gpu-run.sh; driver không tạo, sửa hay xoá khoá; khoá đổi giữa lượt ⇒ dừng."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, "out")
+
+    def lockfile(self, content):
+        path = os.path.join(self.tmp.name, "gpu.lock")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return path
+
+    def real(self, lock_file, tag, *extra):
+        env = {} if tag is None else {"MACON_GPU_LOCK_TAG": tag}
+        return driver("measure", *extra, "--run", "P1", "--out", self.out, "--lock-file", lock_file, env=env)
+
+    def refused(self, code, out, words):
+        self.assertEqual(code, 2, out)
+        self.assertIn(words, out)
+        self.assertIn("gpu-run.sh", out)
+        self.assertFalse(os.path.exists(self.out) and os.listdir(self.out), "không ghi log khi khoá sai")
+
+    def test_stale_lock_is_refused(self):
+        # Khoá cũ: tệp còn thẻ của một lần gpu-run.sh trước (bị bỏ lại), biến là thẻ của lần này.
+        self.refused(*self.real(self.lockfile("gpu-pathb9-rtx-p0 09:00:00 pid=1\n"), TAG), "khác thẻ")
+
+    def test_lock_of_another_process_is_refused(self):
+        self.refused(*self.real(self.lockfile("gpu-other-agent 12:34:50 pid=999\n"), TAG), "khác thẻ")
+
+    def test_missing_tag_variable_is_refused(self):
+        self.refused(*self.real(self.lockfile(TAG + "\n"), None), "thiếu MACON_GPU_LOCK_TAG")
+
+    def test_missing_lock_variable_is_refused(self):
+        self.refused(*self.real("", TAG), "thiếu MACON_GPU_LOCK")
+
+    def test_arbitrary_file_is_refused(self):
+        self.refused(*self.real(__file__, TAG), "khác thẻ")
+
+    def test_missing_file_is_refused(self):
+        self.refused(*self.real(os.path.join(self.tmp.name, "no.lock"), TAG), "không thấy khoá")
+
+    def test_malformed_tag_is_refused(self):
+        self.refused(*self.real(self.lockfile("gpu-x\n"), "gpu-x"), "sai dạng")
+
+    def test_fake_run_with_a_wrong_tag_is_refused(self):
+        self.refused(*self.real(self.lockfile("gpu-other 01:02:03 pid=7\n"), TAG, "--fake"), "khác thẻ")
+
+    def test_fake_run_with_the_right_tag(self):
+        path = self.lockfile(TAG + "\n")
+        code, out = self.real(path, TAG, "--fake")
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.out, "rtx-P1.log"), encoding="utf-8") as f:
+            text = f.read()
+        meta = text.split("\n", 1)[0]
+        self.assertIn(f" lock={K.enc(TAG)} lock_tag={K.enc(TAG)} ", meta)
+        phases = re.findall(r"(?m)^LOCK_CHECK phase=(\S+) tag=(\S+)$", text)
+        self.assertEqual(phases, [(p, K.enc(TAG)) for p in ["start", *(f"round{r}" for r in range(5)), "end"]])
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), TAG + "\n", "driver không sửa khoá")
+
+    def test_lock_changed_mid_run_stops_the_run(self):
+        # Một gpu-run.sh/driver khác ghi đè khoá giữa lượt (sau vòng 1): driver dừng ở LOCK_CHECK round1, mã 5.
+        path = self.lockfile(TAG + "\n")
+        other = "gpu-intruder 12:40:00 pid=77"
+        nvsmi = R.nvsmi
+
+        def steal(log, phase):
+            nvsmi(log, phase)
+            if phase == "round1":
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(other + "\n")
+
+        argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", self.out, "--lock-file", path]
+        with mock.patch.dict(os.environ, {"MACON_GPU_LOCK_TAG": TAG}), mock.patch.object(R, "nvsmi", steal), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = R.main(argv)
+        self.assertEqual(code, 5)
+        with open(os.path.join(self.out, "rtx-P1.log"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(f"LOCK_CHECK phase=round1 tag={K.enc(other)}\n", text)
+        self.assertRegex(text, r"RTX_END status=failed ended=\S+\n$")
+        self.assertNotIn("== round 2 start", text)
 
 
 class DriverTest(unittest.TestCase):
