@@ -2087,8 +2087,8 @@ const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /// Nội dung lớp có đúng `glyphs` khoá cache glyph khác nhau: rect đỏ [8, 4]–[40, 28] dp (chạm mép phải của biên, nên
 /// móc thu cạnh phải ép dựng lại) rồi các đoạn chữ đen tại (8, 6) dp, mỗi đoạn một cỡ riêng và tối đa 52 chữ cái khác
-/// nhau (một khoá mỗi chữ).
-fn glyph_cache_content(glyphs: usize) -> Arc<DisplayList> {
+/// nhau (một khoá mỗi chữ). `tail`: thêm sau cùng đoạn "AB" cỡ 6 dp tại (8, 6) dp (hai glyph đã nạp ở đoạn đầu).
+fn glyph_cache_content(glyphs: usize, tail: bool) -> Arc<DisplayList> {
     let mut list = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::RED))]);
     let mut left = glyphs;
     let mut size = 6.0;
@@ -2103,14 +2103,23 @@ fn glyph_cache_content(glyphs: usize) -> Arc<DisplayList> {
         left -= n;
         size += 0.0625;
     }
+    if tail {
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 6.0),
+            "AB",
+            Color::BLACK,
+            TextStyle::new(6.0),
+        ));
+    }
     Arc::new(list)
 }
 
-/// Cache glyph chạm trần khi phát lại (Codex layerb4-r6 mục 1): lớp `o = 0,5` chứa rect và chữ có đúng 4.096 khoá glyph
-/// khác nhau (vừa đúng trần cache, không glyph nào bị bỏ) hoặc 4.097 (vượt đúng một). Lần dựng đầu đưa cache tới trần;
-/// lần phát lại (L9, L8, L10) tra lại glyph đã nạp mà không bị trần chèn mục MỚI chặn: số glyph bỏ, số primitive chữ bỏ
-/// và số mục cache bằng của dòng một lần dựng tương ứng (L7, L5). Ở đúng trần khung `Ok` và ảnh bằng ảnh của dòng đó
-/// từng byte.
+/// Cache glyph chạm trần khi phát lại (Codex layerb4-r6 mục 1, r7 mục 1): lớp `o = 0,5` chứa rect và chữ có đúng 4.096
+/// khoá glyph khác nhau (vừa đúng trần cache, không glyph nào bị bỏ), 4.097 (vượt đúng một), hoặc 4.096 rồi đoạn "AB"
+/// đã nạp. Lần dựng đầu đi đường của `main`: cache tới trần, và đoạn chữ bắt đầu khi cache đã đủ 4.096 mục bị bỏ nguyên
+/// khối dù glyph đã nạp. Lần phát lại (L9, L8, L10) tra lại glyph đã nạp mà không bị số mục thật chặn, và bỏ đúng các
+/// đoạn lần dựng đầu đã bỏ: số glyph bỏ, số primitive chữ bỏ và số mục cache bằng của dòng một lần dựng tương ứng (L7,
+/// L5). Ở đúng trần, không đoạn sau, khung `Ok` và ảnh bằng ảnh của dòng đó từng byte.
 #[test]
 fn layer_replay_glyph_cache_at_cap() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -2119,13 +2128,19 @@ fn layer_replay_glyph_cache_at_cap() {
         return;
     };
     let size = (48.0, 32.0);
-    for (glyphs, dropped) in [(4_096, 0_u64), (4_097, 1)] {
-        let content = glyph_cache_content(glyphs);
+    // (khoá, đoạn "AB" sau cùng, glyphs_dropped, texts_skipped)
+    for (glyphs, tail, dropped, skipped) in [
+        (4_096, false, 0_u64, 0_u64),
+        (4_097, false, 1, 0),
+        (4_096, true, 0, 1),
+    ] {
+        let content = glyph_cache_content(glyphs, tail);
         let mut list = DisplayList::new();
         list.push_layer(layer(content.clone(), 0.5));
         let mut images = Vec::new();
+        let exact = dropped == 0 && skipped == 0;
         for (row, shrink, deny) in REPLAY_MODES {
-            let what = format!("{row:?}, {glyphs} glyph");
+            let what = format!("{row:?}, {glyphs} glyph, đoạn sau: {tail}");
             set_replay_hooks(&content, shrink, deny);
             let before = rig.r.resource_stats().diagnostics;
             let (result, _) = rig.try_draw(&list, size, 1.0, Color::WHITE);
@@ -2137,15 +2152,15 @@ fn layer_replay_glyph_cache_at_cap() {
                     d.glyphs_dropped - before.glyphs_dropped,
                     d.texts_skipped - before.texts_skipped
                 ),
-                (dropped, 0),
+                (dropped, skipped),
                 "{what}: glyphs_dropped, texts_skipped"
             );
             assert_eq!(stats.glyph_cache_entries, 4_096, "{what}: số mục cache");
-            if dropped == 0 {
+            if exact {
                 images.push(result.unwrap_or_else(|e| panic!("{what}: {e}")));
             }
         }
-        if dropped == 0 {
+        if exact {
             same(&images[1], &images[0], "L9 = L7 ở đúng trần cache");
             same(&images[3], &images[2], "L8 = L5 ở đúng trần cache");
             same(&images[4], &images[2], "L10 = L5 ở đúng trần cache");
