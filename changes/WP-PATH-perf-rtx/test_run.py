@@ -363,7 +363,12 @@ class DriverTest(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "win32", "ngoài Windows: đo thật phải bị từ chối")
     def test_real_run_needs_windows(self):
-        code, out = driver("measure", "--run", "P1", "--out", self.out, "--lock-file", __file__)
+        # Khoá đúng thẻ (kiểm trước) để tới phép kiểm hệ điều hành.
+        lock = os.path.join(self.tmp.name, "gpu.lock")
+        with open(lock, "w", encoding="utf-8") as f:
+            f.write(TAG + "\n")
+        code, out = driver("measure", "--run", "P1", "--out", self.out, "--lock-file", lock,
+                           env={"MACON_GPU_LOCK_TAG": TAG})
         self.assertEqual(code, 2, out)
         self.assertIn("chỉ chạy trên Windows", out)
         self.assertFalse(os.path.exists(self.out) and os.listdir(self.out))
@@ -397,7 +402,7 @@ class DriverTest(unittest.TestCase):
         self.assertIn(" fake=1 ", text.split("\n", 1)[0])
         self.assertEqual(len(re.findall(r"(?m)^=== round [0-9] run ", text)), 30)
         self.assertEqual(text.count("PATHG done"), 1 + 15)
-        self.assertTrue(text.endswith("RTX_END status=ok\n"))
+        self.assertRegex(text, r"\nRTX_END status=ok ended=[0-9T:-]+Z\n\Z")
         code, out = driver("measure", "--fake", "--run", "P1", "--out", self.out)
         self.assertEqual(code, 2, out)
         self.assertIn("không ghi đè", out)
@@ -411,7 +416,7 @@ class DriverTest(unittest.TestCase):
         self.assertIn("llvmpipe", K.dec(re.search(r"REFUSED reason=(\S+)", text).group(1)))
         self.assertIn(K.enc("llvmpipe (LLVM 15.0.7, 256 bits)"), text, "tên adapter nằm trong dữ liệu thô")
         self.assertNotIn("=== round", text)
-        self.assertTrue(text.endswith("RTX_END status=refused\n"))
+        self.assertRegex(text, r"\nRTX_END status=refused ended=[0-9T:-]+Z\n\Z")
 
     def test_integrated_gpu_is_refused(self):
         code, out = driver("measure", "--fake", "--run", "P1", "--out", self.out, "--fake-device-type",

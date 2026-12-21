@@ -729,7 +729,7 @@ def check_adapter_identity(path, n, c, expect):
         fail(path, n, f"adapter {c['adapter']!r} không chứa {expect!r}", "adapter.expect")
     if c["timestamps"] != "1":
         fail(path, n, "adapter không có TIMESTAMP_QUERY", "adapter.timestamps")
-    if c["same_name"] != "1":
+    if c["same_name"] != 1:
         fail(path, n, f"same_name={c['same_name']}: không chắc định danh adapter thuộc đúng adapter của bộ vẽ",
              "adapter.unique")
 

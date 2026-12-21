@@ -549,6 +549,8 @@ def child_argv(exe, kind, r, mode):
 def cmd_measure(args):
     if args.run not in K.RUNS:
         raise Stop(2, f"--run phải là một trong {K.RUNS}")
+    if args.fake_counters and not args.fake:
+        raise Stop(2, "--fake-counters chỉ dùng với --fake (lượt thật cần bộ đếm Windows)")
     tag = check_lock(args)
     sampler = make_sampler(args)
     path = open_log(args, f"rtx-{args.run}.log")

@@ -391,7 +391,7 @@ MUTATIONS = {
                                              "SKIPPED: không có adapter")),
     "run.done": ("P1", lambda x: m_delete(x, in_block(x, 2, "Auto", "path", lambda y: y == "PATHM done"))),
     "run.others": ("P1", lambda x: [re.sub(r"^OTHERS_START=0", "OTHERS_START=1", y) for y in x]),
-    "run.end": ("P1", lambda x: x[:-1] + ["RTX_END status=failed"]),
+    "run.end": ("P1", lambda x: x[:-1] + [x[-1].replace("RTX_END status=ok ", "RTX_END status=failed ")]),
     "run.adapter_check": ("P1", lambda x: [set_field(y, "exit", "1") if y.startswith("ADAPTER_CHECK end ") else y
                                            for y in x]),
     "adapter.software": ("P1", lambda x: m_configs(x, adapter=K.enc("llvmpipe (LLVM 15.0.7, 256 bits)"),
@@ -604,7 +604,8 @@ class LockMetaTest(Base):
 
     def test_two_drivers_at_once_are_caught(self):
         # Hai driver trong CÙNG một khoá (cùng thẻ: một lần gpu-run.sh chạy hai lượt song song): khoá còn nguyên, nhưng
-        # khoảng thời gian chồng nhau ⇒ [run.overlap].
+        # khoảng thời gian chồng nhau ⇒ [run.overlap]. Hai driver khởi động cùng giây thì [run.distinct] (cùng giờ bắt
+        # đầu) bắt trước; cả hai luật đều từ chối cặp. Ca tất định của [run.overlap] là đột biến `run.overlap`.
         env = lock_env("both")
         outs = [os.path.join(TMP, f"both-{r}") for r in K.RUNS]
         full = {**os.environ, **env}
@@ -615,7 +616,15 @@ class LockMetaTest(Base):
         logs = [os.path.join(o, f"rtx-{r}.log") for r, o in zip(K.RUNS, outs)]
         code, out = parse_main("--verdict", *logs, "--gauge", logs[0], "--allow-fake")
         self.assertEqual(code, 2, out)
-        self.assertIn("[run.overlap]", out)
+        self.assertRegex(out, r"\[run\.(overlap|distinct)\]")
+        spans = []
+        for path in logs:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            spans.append((re.search(r" started=(\S+)", text).group(1),
+                          re.search(r"RTX_END status=ok ended=(\S+)", text).group(1)))
+        (s1, e1), (s2, e2) = spans
+        self.assertTrue(s1 <= e2 and s2 <= e1, spans)
 
 
 class GaugeDurationTest(Base):
@@ -717,8 +726,16 @@ class CrlfTest(Base):
 
     def test_crlf_bytes_are_still_hashed(self):
         # Đổi LF ⇒ CRLF mà không niêm lại: byte của stdout khác stdout_sha256 ⇒ [run.hash] (băm trên byte gốc).
+        # Khối ADAPTER_CHECK đứng trước nên bị bắt trước; giữ nó LF thì khối của lần chạy bị bắt [run.hash].
         p1 = lines_of(self.base()[0])
         code, out = parse_main("--run", write("crlf-raw.log", join(to_crlf(p1))))
+        self.expect_error(code, out, "run.adapter_check")
+        self.assertIn("khác stdout_sha256", out)
+        crlf, inside = [], False
+        for x in to_crlf(p1):
+            inside = (inside or x.startswith("ADAPTER_CHECK begin ")) and not x.startswith("ADAPTER_CHECK end ")
+            crlf.append(x.rstrip("\r") if inside else x)
+        code, out = parse_main("--run", write("crlf-raw-run.log", join(crlf)))
         self.expect_error(code, out, "run.hash")
 
     def test_driver_with_a_crlf_child(self):
