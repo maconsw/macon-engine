@@ -1553,7 +1553,8 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
       theo byte thực của bố cục mới (đỉnh 8 B của path đứng riêng ở buffer riêng, bản ghi 4 B mỗi path đứng riêng), nên
       một path trước đây bị bỏ vì giới hạn này nay có thể được vẽ, và (sau đó) một path khác có thể bị bỏ; vẫn không
       `over_budget`, `render` vẫn `Ok`. `docs/RELEASE_NOTES.md`, cùng mục "Thay đổi hành vi": một câu cùng ý.
-  - **Điều kiện mở WP riêng (QC 3; ngưỡng "đáng kể" là đề xuất, chờ chủ dự án duyệt)**. Quét S-Q10 ở f7 (đăng ký ở
+  - **Điều kiện mở WP riêng (QC 3; ngưỡng đã chốt: quyết định chủ dự án 2026-12-21 ngay dưới, thay đề xuất của
+    đoạn này ở chỗ hai bên khác nhau)**. Quét S-Q10 ở f7 (đăng ký ở
     f0, một lượt, cả hai cây, offscreen): cảnh có hiệu ứng (ô paint #9–#11, hai ca "sát ngân sách" của 6.2, 50 ca đầu
     của bộ ngẫu nhiên b7 có gradient hay bóng), mỗi cảnh 128 mức ngân sách đều từ phần giữ tới nhu cầu đủ của `main`;
     một mức là **hồi quy** khi `main` `Ok` mà HEAD `Err(Budget)`, là **lợi ích** khi ngược lại. Đề xuất mở WP "ưu tiên
@@ -1561,6 +1562,21 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
     (ii) tổng mức hồi quy > 10 % tổng mức lợi ích; (iii) có báo cáo từ ứng dụng thật (`macon-ui` hay người dùng) về
     primitive bị bỏ do hệ quả này. Cơ sở: A.7 có 2 hồi quy trên 3.000 list ngẫu nhiên (175 lợi ích). Kết quả quét ghi
     mục 9; chạm ngưỡng ⇒ PM báo chủ dự án, không tự sửa trong WP này.
+  - **Quyết định chủ dự án 2026-12-21** (PR #193, bình luận 7916548559; ghi ở fix11 theo bản PM chuyển, chỉ sao chép,
+    không thêm phạm vi). Mở WP "ưu tiên primitive" nếu một trong ba: (1) số mức ngân sách có primitive bị bỏ thêm (kể
+    cả `main` `Ok` → HEAD `Err(Budget)`) > 1 % số mức đã đăng ký của **bất kỳ** cảnh; (2) tổng số mức hồi quy > 10 %
+    tổng số mức lợi ích (lợi ích = 0 mà có hồi quy thì mở WP); (3) ứng dụng thật có hồi quy tái hiện được. Ghim
+    **trước f0** tập cảnh và khoảng/mức ngân sách; cặp (cảnh, mức) duy nhất; báo tử/mẫu tuyệt đối R/B/N; không trộn
+    lợi ích hiệu ứng với giữ primitive; không đổi thước sau khi đo. Đây chỉ là ngưỡng mở WP, không miễn correctness,
+    hard cap hay golden.
+- **Duyệt hướng fix8 và điều kiện chặn của f4** (chủ dự án 2026-12-21, cùng bình luận 7916548559; ghi ở fix11, chỉ sao
+  chép). Duyệt hướng fix8: lượt `Path` logic thực sự vẽ (không dùng độ dài buffer chung); pipeline/binding theo
+  `PathDraw`; byte vật lý theo buffer. f4 **CHẶN** nếu thiếu: hai test f4 đã ghi; kiểm `Off`/`X4`/`Auto` ở khung trước
+  và sau promotion; resident + streamed; cull/rỗng/bị từ chối; layer/viewport lồng; ảnh byte-exact khi cùng quyết định.
+- **ADR 0015** (chủ dự án 2026-12-21, cùng bình luận; ghi ở fix11, chỉ sao chép): duyệt nguyên tắc: hàng GPU resident
+  mesh riêng; trần nội bộ 8 MiB; `CacheKind::Other` chỉ để báo; hard cap tính held + reserved + pending_release đúng
+  một lần; thả mục rảnh trước `R`/primitive, không đủ thì streamed; không đợi GPU trên đường cửa sổ. **Cần PR ADR
+  riêng** sửa QĐ-3; chủ dự án review diff trước merge; f4 chưa triển khai trước ADR (khớp "chờ ADR" của Q-F1).
 
 **PM** (đã quyết 2026-12-20; chủ dự án 2026-12-21: "Giữ quyết định PM Q-F6..9"):
 
