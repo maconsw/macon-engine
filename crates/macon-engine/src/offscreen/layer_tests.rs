@@ -2172,7 +2172,8 @@ fn layer_replay_glyph_cache_at_cap() {
 /// của [`REPLAY_MODES`] một cỡ chữ riêng từ 12 dp trở xuống (glyph chưa nạp; chữ to hơn làm ước lượng chữ sau khi thu
 /// 8 px vẫn phủ mép phải của rect, nên không dựng lại). Byte glyph tải lên atlas ở từng lần nội dung được phát
 /// (`LayerLog::uploads`): lần đầu (dựng, hay lùi trước dựng ở L5) khác 0; dựng lại (L9, L10) và lùi sau dựng (L8, L10)
-/// bằng 0: atlas và cache glyph giữ qua phát lại.
+/// bằng 0: atlas và cache glyph giữ qua phát lại. Khung thứ hai cùng móc (cache ấm: mọi glyph đã có trước lúc chụp):
+/// mọi lần phát đều 0 byte (lần phát lại giữ nguyên mục có trước lúc chụp).
 #[test]
 fn layer_replay_uploads_no_glyphs() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -2208,6 +2209,14 @@ fn layer_replay_uploads_no_glyphs() {
             record.uploads[1..].to_vec(),
             vec![0; passes - 1],
             "{what}: byte glyph tải ở lần phát lại"
+        );
+        rig.draw(&list, size, 1.0, Color::WHITE);
+        let record = only_record(&what);
+        assert_eq!(record.row, row, "{what}, cache ấm");
+        assert_eq!(
+            record.uploads,
+            vec![0; passes],
+            "{what}, cache ấm: byte glyph tải"
         );
     }
 }
@@ -2266,7 +2275,7 @@ fn cache_run(
 
 /// Phát lại với ngân sách KHÁC lần dựng đầu ở trần cache glyph (Codex layerb4-r8 mục 1): nội dung
 /// [`combining_tail_content`] với 4.094, 4.095, 4.096 chữ cái (đường dựng một lần cần 4.095, 4.096, 4.097 mục: chữ cái
-/// cộng glyph của đoạn cuối). Ngân sách CPU = ảnh đọc về + `2 + chữ cái + c` quad, nên lần phát vào target lớp (dựng đầu,
+/// cộng glyph của đoạn cuối), và 0 chữ cái (glyph đầu tiên lần dựng đầu chèn là glyph mà lần phát lại không gặp). Ngân sách CPU = ảnh đọc về + `2 + chữ cái + c` quad, nên lần phát vào target lớp (dựng đầu,
 /// dựng lại; giữ một quad cho quad ghép) còn `c` quad cho đoạn cuối, lần phát vào cha (lùi) còn `c + 1`; móc
 /// [`Squeeze`] bớt thêm theo lượt. Mỗi dòng phát lại có hai ca: lần dựng đầu còn 1 quad cho đoạn cuối ("e") và lần
 /// giữ còn 2 ("é"; ngân sách lúc phát lại LỚN hơn), hoặc ngược lại (NHỎ hơn). Oracle độc lập: dòng một lần dựng (L7 cho
@@ -2367,7 +2376,7 @@ fn layer_replay_glyph_cache_budget_differs() {
             1,
         ),
     ];
-    for letters in [4_094_usize, 4_095, 4_096] {
+    for letters in [0_usize, 4_094, 4_095, 4_096] {
         let content = combining_tail_content(letters);
         let mut list = DisplayList::new();
         list.push_layer(layer(content.clone(), 0.5));
