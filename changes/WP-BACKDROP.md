@@ -605,7 +605,8 @@ vượt ⇒ thẳng bước 2. Kiểm cạnh dưới không thay được điề
 hơn dịch chuyển của shader vẫn qua (bảng `table:refraction_margin`, ca r8). Vét cạn với hằng nhỏ (`check_refraction_reads`
 của mô hình, test `refraction_capture_domain_exhaustive` ở WP-REFRACT `rf3`) kiểm sau mỗi quyết định: quyết định là
 (bước, bậc) hợp lệ đầu tiên của thang theo thứ tự ưu tiên, với trạng thái hợp lệ của mọi bước tính độc lập cho mọi đầu
-vào kể cả dịch 0 (review Codex r9: oracle fix8 thoát sớm); target của panel đã chọn vừa giới hạn; mọi texel đọc trong
+vào kể cả dịch 0 (review Codex r9: oracle fix8 thoát sớm); `d`, đường và hai cạnh target của panel đã chọn bằng giá trị tính
+độc lập (review Codex r10) và vừa giới hạn; mọi texel đọc trong
 `A` khi khúc xạ chạy (WP-GLASS B.2).
 
 **Giới hạn cạnh texture theo bậc (review r2b).** Mỗi bậc của bước 1 (và bước 2) kiểm cạnh của **target thật ở bậc đó**,
@@ -869,15 +870,19 @@ Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bướ
 accessor không trả loại phần tử test kiểm). Bản glassplan-fix8 đòi `effects()` của `gl2` chứa `ColorMatrix::IDENTITY`
 và `effects()` của `rf2` chứa `Refraction`, mà ở hai mốc đó hai biến thể chỉ có trong `EffectEntry` (3.1); kiểm trên chỉ
 xét tên bước nên không thấy. Mô hình **tự trích** cột test của mọi hàng bước (`check_test_api`): tách ô thành đặc tả
-từng test (dấu phẩy ở mức ngoặc 0), lấy mọi tên dạng `ident()` hay `Type::ident` trong khoảng mã cùng tên hàm dựng
-danh sách (`with_effects`, `with_effect_entries`). (1) Mỗi tên phải có trong bảng dưới, với bước giao là tổ tiên (hoặc
+từng test (dấu phẩy ở mức ngoặc 0), lấy trong khoảng mã mọi đường dẫn `a::b`, mọi lời gọi `ident()` và `ident(..)` (có
+đối số, kể cả lồng trong đối số khác, macro, `::<T>`) cùng tên hàm dựng
+danh sách (`with_effects`, `with_effect_entries`). (1) Mỗi tên phải có trong bảng dưới (tên lạ là lỗi, không bỏ qua; review
+Codex r10: bản fix9 chỉ thấy lời gọi không đối số, nên `nonexistent_api(42)` lọt), với bước giao là tổ tiên (hoặc
 chính bước) trong đồ thị; tên loại `compile_fail` ngược lại: chỉ trong đặc tả có `compile_fail` và CHƯA giao. (2) Loại
 phần tử: đặc tả dùng accessor hay hàm dựng loại `Effect` (kể cả trong tên test, vd. tên bắt đầu `with_effects_`) mà nêu
 biến thể chưa vào `Effect` ở bước đó (bảng `table:api`, theo đồ thị) là lỗi; test nội bộ trước bước công khai dựng bằng
 `with_effect_entries` và đọc bằng `effect_entries()`. Đột biến loại *tên API*: mỗi chỗ nêu tên API đổi thành mỗi tên
 giao muộn hơn; mỗi đặc tả kiểm biến thể nội bộ đổi `effect_entries()` ⇒ `effects()`, `with_effect_entries` ⇒
 `with_effects`; hai ca hồi quy r9 (đặc tả `gl2`, `rf2` của bản fix8) đỏ ở kiểm này trong khi kiểm giao/dùng và tham
-chiếu của fix8 xanh. Dòng `API TRONG TEST` của A.0 báo số đặc tả và số tên đã quét. Cùng cách tách đặc tả,
+chiếu của fix8 xanh; bảy dạng tên lạ chèn vào cột test của mỗi hàng, và bỏ từng đăng ký đang dùng, đều đỏ (r10). Giới hạn:
+tên trần không ngoặc, không `::` (trường, biến, tên kiểu, vd. `kinds`, `Refraction`) không tự trích. Dòng `API TRONG TEST`
+của A.0 báo số đặc tả, số tên đã quét và số tên lạ (phải bằng 0). Cùng cách tách đặc tả,
 `check_test_names` đòi mỗi tên test (khoảng mã đầu của đặc tả) đúng một đặc tả trên mọi hàng bước, trừ doctest
 `effect_variants_not_public_before_gl6` mở rộng theo mốc (miễn có lý do, vẫn một lần mỗi hàng); bản fix8 nêu
 `refraction_ctor_clamps` hai lần ở `rf2` (review Codex r9, nhỏ; dòng `TÊN TEST` của A.0).
@@ -900,6 +905,15 @@ chiếu của fix8 xanh. Dòng `API TRONG TEST` của A.0 báo số đặc tả 
 | `Effect::ColorMatrix` | chỉ trong ca `compile_fail`, trước bước giao | `gl6` | ca `compile_fail` (3.1) trước `gl6` |
 | `Effect::Noise` | chỉ trong ca `compile_fail`, trước bước giao | `gl6` | ca `compile_fail` (3.1) trước `gl6` |
 | `Effect::Refraction` | chỉ trong ca `compile_fail`, trước bước giao | `rf6` | ca `compile_fail` (3.1) trước `rf6` |
+| `Blur(..)` | mục nội bộ | `bl3` | WP-BLUR `bl3`; cách viết phần tử trong danh sách của `gl3` |
+| `DropShadow(..)` | mục nội bộ | `bl3` | WP-BLUR `bl3`; cách viết phần tử trong danh sách của `gl3` |
+| `ColorMatrix(..)` | mục nội bộ | `gl2` | WP-GLASS A.3.4; cách viết phần tử trong danh sách của `gl3` |
+| `Noise(..)` | mục nội bộ | `gl2` | WP-GLASS A.3.4; cách viết phần tử trong danh sách của `gl3` |
+| `brightness(..)` | mục nội bộ | `gl2` | `ColorMatrix::brightness` viết tắt, WP-GLASS A.3.4 |
+| `then(..)` | mục nội bộ | `gl2` | `ColorMatrix::then`, WP-GLASS A.3.4 |
+| `tail(..)` | ký hiệu công thức, không phải API | — | đuôi bộ lọc trong công thức ghép, WP-GLASS A.3.3 |
+| `filters(..)` | ký hiệu công thức, không phải API | — | chuỗi bộ lọc trong công thức ghép, WP-GLASS A.3.3 |
+| `f32::MAX` | có sẵn | — (`main`, thư viện chuẩn) | `f32` |
 | `Msaa::X4` | có sẵn | — (`main`, thư viện chuẩn) | `Msaa` trên `main` |
 | `clone()` | có sẵn | — (`main`, thư viện chuẩn) | `Clone` |
 | `is_finite()` | có sẵn | — (`main`, thư viện chuẩn) | `f32` |
@@ -1249,7 +1263,9 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    `check_refraction_reads` (vét cạn hằng nhỏ, oracle độc lập sau mỗi quyết định, WP-GLASS B.2); glassplan-fix9 (review
    Codex r9): `check_test_api` (tên API trong cột test của mọi hàng bước tự trích, bước giao và loại phần tử, 5.1),
    `check_test_names` (tên test duy nhất trên mọi hàng bước, 5.1), oracle khúc xạ theo thang không thoát sớm và luật
-   nguồn `oracle_source_fails` (WP-GLASS B.2).
+   nguồn `oracle_source_fails` (WP-GLASS B.2); glassplan-fix10 (review Codex r10): oracle so từng trường của panel đã chọn và
+   chạy cả ở ca lề vượt miền, `check_test_api` báo tên lạ kể cả lời gọi có đối số, `duplicate_name_fails` (AST: mỗi tên cấp
+   mô-đun của `model.py` gán một lần), số đếm của bộ kiểm ghim ở `COUNT_PINNED` kèm lý do.
 8. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
    không dấu cách trước tab, không dòng trống cuối tệp (như `git diff --check`). Mô hình in qua `out` bỏ khoảng trắng
    cuối dòng, nên đầu ra chép nguyên văn ở A.0 sạch (review Codex r5: bốn dòng thừa khoảng trắng). Quy trình vẫn chạy
@@ -1275,12 +1291,16 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    phải tổ tiên; ca hồi quy r8 đỏ ở kiểm này khi kiểm giao/dùng cũ xanh; miễn không lý do; miễn thừa cho tổ tiên), *tên
    API* (mỗi chỗ nêu tên API trong cột test đổi thành mỗi tên giao muộn hơn; `effect_entries()` ⇒ `effects()` và
    `with_effect_entries` ⇒ `with_effects` ở mỗi đặc tả kiểm biến thể nội bộ; hai ca hồi quy r9 đỏ khi kiểm giao/dùng và
-   tham chiếu của fix8 xanh), *tên test* (mỗi tên test chép thêm vào chính hàng và vào hàng kế tiếp; hồi quy r9 hàng
+   tham chiếu của fix8 xanh; r10: tên lạ ở mỗi hàng, bỏ từng đăng ký, `nonexistent_api(42)` lọt qua biểu thức của fix9),
+   *tên test* (mỗi tên test chép thêm vào chính hàng và vào hàng kế tiếp; hồi quy r9 hàng
    `rf2` của fix8; miễn không lý do), *lề*
-   (bỏ kiểm: chỉ `as i32` bão hoà; bỏ lùi: kẹp ở `2^14` rồi chạy; kẹp vào `i32::MAX`), *khúc xạ* (trên vét cạn: bỏ lùi,
+   (bỏ kiểm: chỉ `as i32` bão hoà; bỏ lùi: kẹp ở `2^14` rồi chạy; kẹp vào `i32::MAX`; r10: ngoài miền ⇒ bước 3 thay bước 2,
+   ở một ca và ở mọi ca), *khúc xạ* (trên vét cạn: bỏ lùi,
    đỏ riêng ở ca r8; bỏ kẹp lề; shader bỏ kẹp `Δ_c`; bỏ kiểm cạnh ở đường 3b; bỏ `+1` song tuyến; luôn lùi; r9: bỏ kiểm
    cạnh ở bước 2, bỏ backdrop quá sớm, dịch 0 ⇒ bước 1 không kiểm cạnh, hai đột biến bỏ kiểm cạnh xanh với oracle fix8;
-   ba phản ví dụ r9 là ca hồi quy; đột biến nguồn: oracle thoát sớm khi dịch 0, `ladder_valid` trả sớm, oracle không đánh giá thang), *RAM* (bỏ bản sao
+   ba phản ví dụ r9 là ca hồi quy; đột biến nguồn: oracle thoát sớm khi dịch 0, `ladder_valid` trả sớm, oracle không đánh giá thang;
+   r10: từng trường của panel ở mỗi đường, oracle bỏ so trường), *nguồn* (r10: hằng, hằng trong bộ gán, hàm cấp mô-đun gán
+   hai lần), *RAM* (bỏ bản sao
    `public`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
    không lý do), *quét* (bảng số mới viết tay, bỏ một mục miễn, miễn không lý do, ô thuần số trong bảng miễn, khoảng
    trắng cuối dòng). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.

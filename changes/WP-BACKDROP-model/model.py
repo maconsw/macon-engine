@@ -852,7 +852,7 @@ def step_ref_regressions(texts):
 # không trả loại phần tử test kiểm"). Bản fix8 đòi `effects()` của `gl2` chứa `ColorMatrix::IDENTITY` và `effects()` của
 # `rf2` chứa `Refraction`, mà tới `gl6`/`rf6` hai biến thể đó chỉ có trong `EffectEntry`; kiểm giao/dùng và tham chiếu
 # không thấy vì chỉ xét tên bước. Luật TỰ TRÍCH từ cột test của MỌI hàng bước (`check_test_api`): (1) mọi tên dạng
-# `ident()` hay `Type::ident` trong khoảng mã, cùng tên hàm dựng danh sách (`TEST_API_BARE`), phải có trong `TEST_API`
+# `ident()`, `ident(..)` hay `a::b` trong khoảng mã, cùng tên hàm dựng danh sách (`TEST_API_BARE`), phải có trong `TEST_API`
 # với bước giao là tổ tiên hoặc chính bước (bảng sinh `table:test_api`, WP-BACKDROP 5.1); tên của ca `compile_fail` thì
 # ngược lại: phải nằm trong đặc tả có `compile_fail` và CHƯA giao; (2) loại phần tử: đặc tả của một test (đoạn tách bởi
 # dấu phẩy ở mức ngoặc 0) dùng accessor hay hàm dựng loại `Effect` (kể cả trong tên test, vd. `with_effects_x`) mà nêu
@@ -874,13 +874,26 @@ TEST_API = {  # tên: (bước giao, None = có sẵn trên `main` hay thư vi�
     "Effect::ColorMatrix": ("gl6", "compile_fail", "ca `compile_fail` (3.1) trước `gl6`"),
     "Effect::Noise": ("gl6", "compile_fail", "ca `compile_fail` (3.1) trước `gl6`"),
     "Effect::Refraction": ("rf6", "compile_fail", "ca `compile_fail` (3.1) trước `rf6`"),
+    # Tên gọi có đối số, ghi `tên(..)` (review Codex r10: bản fix9 chỉ thấy `ident()`, nên bỏ qua im lặng các tên này).
+    "Blur(..)": ("bl3", "mục", "WP-BLUR `bl3`; cách viết phần tử trong danh sách của `gl3`"),
+    "DropShadow(..)": ("bl3", "mục", "WP-BLUR `bl3`; cách viết phần tử trong danh sách của `gl3`"),
+    "ColorMatrix(..)": ("gl2", "mục", "WP-GLASS A.3.4; cách viết phần tử trong danh sách của `gl3`"),
+    "Noise(..)": ("gl2", "mục", "WP-GLASS A.3.4; cách viết phần tử trong danh sách của `gl3`"),
+    "brightness(..)": ("gl2", "mục", "`ColorMatrix::brightness` viết tắt, WP-GLASS A.3.4"),
+    "then(..)": ("gl2", "mục", "`ColorMatrix::then`, WP-GLASS A.3.4"),
+    "tail(..)": (None, "ký hiệu", "đuôi bộ lọc trong công thức ghép, WP-GLASS A.3.3"),
+    "filters(..)": (None, "ký hiệu", "chuỗi bộ lọc trong công thức ghép, WP-GLASS A.3.3"),
+    "f32::MAX": (None, "có sẵn", "`f32`"),
     "Msaa::X4": (None, "có sẵn", "`Msaa` trên `main`"),
     "clone()": (None, "có sẵn", "`Clone`"),
     "is_finite()": (None, "có sẵn", "`f32`"),
     "to_bits()": (None, "có sẵn", "`f32`"),
 }
 TEST_API_BARE = ("with_effects", "with_effect_entries")
-TEST_API_RE = re.compile(r"\b[A-Z]\w*::[A-Za-z_]\w*|\b[A-Za-z_]\w*\(\)")
+# Nhóm 1: đường dẫn `a::b` (mọi độ dài, cả kiểu chữ thường như `f32::MAX`). Nhóm 2: tên đứng trước dấu mở ngoặc (hàm, phương
+# thức, macro `x!(`, có hay không `::<T>`); nhóm 3 là `)` khi gọi không đối số. Tên trần không ngoặc, không `::` (trường,
+# biến, tên kiểu, vd. `kinds`, `Refraction`) KHÔNG tự trích, trừ `TEST_API_BARE`: giới hạn ghi ở WP-BACKDROP 5.1.
+TEST_API_RE = re.compile(r"\b([A-Za-z_]\w*(?:::[A-Za-z_]\w*)+)|\b([A-Za-z_]\w*!?)(?:::<[^>]*>)?\((\)?)")
 # Chữ nhận biến thể trong đặc tả (cả trong tên test, nối bằng `_`).
 VARIANT_WORDS = {"Backdrop": ("Backdrop", "BackdropFilter", "backdrop"),
                  "ColorMatrix": ("ColorMatrix", "color_matrix", "IDENTITY"), "Noise": ("Noise", "noise"),
@@ -911,13 +924,27 @@ def test_specs(cell):
     return [s for s in specs + [cur.strip()] if s]
 
 
+def spec_api_tokens(spec):
+    """Tên API của một đặc tả, chỉ trong khoảng mã, kèm chỗ nêu: [(tên, đầu, cuối)]. Tên: đường dẫn `a::b`, `ident()`,
+    `ident(..)` (gọi có đối số, gồm lời gọi lồng trong đối số) và tên hàm dựng của `TEST_API_BARE` (một tên, có ngoặc hay
+    không). Chỗ nêu là phần thay được bằng tên khác: cả `ident()`, nhưng chỉ `ident` khi có đối số."""
+    toks = []
+    for sp in re.finditer(r"`([^`]*)`", spec):
+        at, span = sp.start(1), sp.group(1)
+        for mt in TEST_API_RE.finditer(span):
+            path, call, empty = mt.groups()
+            if path is not None:
+                toks.append((path, at + mt.start(), at + mt.end()))
+            elif call not in TEST_API_BARE:
+                toks.append((call + ("()" if empty else "(..)"), at + mt.start(), at + mt.end() if empty else at + mt.end(2)))
+        toks += [(b, at + mt.start(), at + mt.end()) for b in TEST_API_BARE
+                 for mt in re.finditer(rf"(?<!\w){b}(?!\w)", span)]
+    return toks
+
+
 def spec_api_names(spec):
-    """Tên API của một đặc tả: `Type::ident`, `ident()` và tên hàm dựng của `TEST_API_BARE`, chỉ trong khoảng mã."""
-    names = []
-    for span in re.findall(r"`([^`]*)`", spec):
-        names += TEST_API_RE.findall(span)
-        names += [b for b in TEST_API_BARE if re.search(rf"(?<!\w){b}(?!\w)", span)]
-    return names
+    """Tên API của một đặc tả (`spec_api_tokens`, không chỗ nêu)."""
+    return [nm for nm, _a, _z in spec_api_tokens(spec)]
 
 
 def test_api_scan(texts, g=None, registry=None):
@@ -971,10 +998,13 @@ def test_api_mutants(texts):
         cell = _row_cells(line)[2]
         later = [x for x, (d, kind, _src) in TEST_API.items() if d is not None and d not in anc and kind != "compile_fail"]
         for spec in test_specs(cell):
-            for nm in sorted(set(spec_api_names(spec))):
+            first = {}
+            for nm, a, z in spec_api_tokens(spec):
+                first.setdefault(nm, (a, z))
+            for nm, (a, z) in sorted(first.items()):
                 for x in later:
                     total += 1
-                    mut = re.sub(rf"(?<!\w){re.escape(nm)}(?!\w)", lambda _m, x=x: x, spec, count=1)
+                    mut = spec[:a] + x + spec[z:]
                     bad = line.replace(cell, cell.replace(spec, mut, 1), 1)
                     if not any(f"dùng {x} giao ở" in f for f in row_test_api_fails(s, base, bad, g)):
                         survived.append(f"tên API {s}: {nm} ⇒ {x}")
@@ -986,6 +1016,35 @@ def test_api_mutants(texts):
                         bad = line.replace(cell, cell.replace(spec, spec.replace(a, b), 1), 1)
                         if not any("chỉ phần tử `Effect`" in f for f in row_test_api_fails(s, base, bad, g)):
                             survived.append(f"loại phần tử {s}: {a} ⇒ {b}")
+    return total, survived
+
+
+# Tên lạ chèn vào cột test: (khoảng mã, tên phải bị báo). Dạng đầu là phản ví dụ của review Codex r10.
+UNKNOWN_API_FORMS = (("nonexistent_api(42)", "nonexistent_api(..)"), ("nonexistent_api()", "nonexistent_api()"),
+                     ("layer.nonexistent_api(a, b)", "nonexistent_api(..)"),
+                     ("is_finite(nonexistent_api(42))", "nonexistent_api(..)"),
+                     ("nonexistent::api(42)", "nonexistent::api"), ("nonexistent_api::<f32>(42)", "nonexistent_api(..)"),
+                     ("nonexistent_api!(42)", "nonexistent_api!(..)"))
+# Biểu thức của bản fix9, giữ để chứng minh phản ví dụ r10 lọt qua nó (thêm nhóm cho cùng dạng kết quả với `TEST_API_RE`).
+TEST_API_RE_FIX9 = re.compile(r"\b([A-Z]\w*::[A-Za-z_]\w*)|\b([A-Za-z_]\w*)\((\))")
+
+
+def unknown_api_mutants(texts):
+    """Đột biến (review Codex r10): (a) mỗi dạng của `UNKNOWN_API_FORMS` thêm vào cuối ô test của MỖI hàng bước; (b) bỏ
+    đăng ký từng tên đang nêu. Mỗi cái phải bị báo tên lạ. Trả (số đột biến, danh sách sống)."""
+    g, total, survived = step_graph(), 0, []
+    for s, (base, line) in sorted(step_rows(texts).items()):
+        cell = _row_cells(line)[2]
+        for form, name in UNKNOWN_API_FORMS:
+            total += 1
+            bad = line.replace(f"| {cell} |", f"| {cell}, `{form}` |", 1)
+            if not any(f"tên {name} không có trong TEST_API" in f for f in row_test_api_fails(s, base, bad, g)):
+                survived.append(f"tên lạ {s}: {form}")
+    for nm in sorted(test_api_scan(texts)[3]):
+        total += 1
+        reg = {k: v for k, v in TEST_API.items() if k != nm}
+        if not any(f"tên {nm} không có trong TEST_API" in f for f in check_test_api(texts, registry=reg)):
+            survived.append(f"bỏ đăng ký {nm}")
     return total, survived
 
 
@@ -2407,9 +2466,10 @@ def flow_table(_r):
 def test_api_table(_r):
     """Tên API được phép trong đặc tả test (WP-BACKDROP 5.1, review Codex r9): sinh từ `TEST_API`."""
     kinds = {"Effect": "chỉ phần tử `Effect`", "EffectEntry": "mọi phần tử (`EffectEntry`)", "mục": "mục nội bộ",
-             "compile_fail": "chỉ trong ca `compile_fail`, trước bước giao", "có sẵn": "có sẵn"}
+             "compile_fail": "chỉ trong ca `compile_fail`, trước bước giao", "có sẵn": "có sẵn",
+             "ký hiệu": "ký hiệu công thức, không phải API"}
     return md_table(["Tên trong đặc tả test", "loại", "bước giao", "nguồn"],
-                    [[f"`{n}`", kinds[k], f"`{d}`" if d else "— (`main`, thư viện chuẩn)", src]
+                    [[f"`{n}`", kinds[k], f"`{d}`" if d else "—" if k == "ký hiệu" else "— (`main`, thư viện chuẩn)", src]
                      for n, (d, k, src) in TEST_API.items()])
 
 
@@ -3174,6 +3234,20 @@ def scan_mutants(texts):
     yield "khoảng trắng cuối dòng", dict(texts, **{BACKDROP_MD: b[:i] + " " + b[i:]}), None
 
 
+# Số đếm của bộ kiểm (không phải số của kế hoạch), ghim để không đổi im lặng (glassplan-fix10). Đổi số nào thì ghi lý do ở
+# đây và ở A.0. Lý do của các số fix10 (review Codex r10):
+# - tên API: bộ trích thấy cả `ident(..)` và `a::b` chữ thường, nên thêm chín tên đăng ký (19 ⇒ 28); số tên lạ phải bằng 0.
+# - "đột biến tên API" 32 ⇒ 284: 210 (bảy dạng tên lạ × 30 hàng bước) + 22 (bỏ từng đăng ký đang dùng) + 1 (hồi quy r10) + 19
+#   (chỗ nêu mới đổi thành tên giao muộn hơn). "ca lề ngoài miền" 9: số ca của `MARGIN_CASES` mà oracle fix9 không chạy.
+# - "đột biến khúc xạ" 15 ⇒ 32: mười sáu đột biến trường (3b bảy, 3a năm, 3d bốn), một đột biến nguồn (oracle bỏ so trường).
+# - "đột biến lề" 3 ⇒ 5: ngoài miền ⇒ bước 3 (một ca, mọi ca). "đột biến nguồn" 0 ⇒ 3: tên cấp mô-đun gán hai lần.
+COUNT_PINNED = {
+    "chỗ nêu tên API": 42, "tên API khác nhau": 22, "tên API đăng ký": 28, "tên API lạ": 0,
+    "đột biến tên API": 284, "đột biến lề": 5, "đột biến khúc xạ": 32, "đột biến nguồn": 3,
+    "ca lề ngoài miền": 9,
+}
+
+
 def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -3210,7 +3284,8 @@ def main(argv):
         f"{len(STEP_REF_EXEMPT)} miễn có lý do")
     _f, n_specs, n_api, api_seen, n_eff, n_entry = test_api_scan(texts)
     out(f"API TRONG TEST tự trích: {n_specs} đặc tả test trong cột test của {len(step_rows(texts))} hàng bước, "
-        f"{n_api} chỗ nêu tên API ({len(api_seen)} tên khác nhau, {len(TEST_API)} tên đăng ký); {n_eff} đặc tả dùng "
+        f"{n_api} chỗ nêu tên API ({len(api_seen)} tên khác nhau, {len(TEST_API)} tên đăng ký, "
+        f"{len(api_seen - set(TEST_API))} tên lạ); {n_eff} đặc tả dùng "
         f"accessor loại `Effect`, {n_entry} loại `EffectEntry`")
     heads = test_heads(texts)
     out(f"TÊN TEST: {len(heads)} đặc tả có tên trong cột test của {len(step_rows(texts))} hàng bước, "
@@ -3314,6 +3389,16 @@ def main(argv):
         tally("tên API", name, hit and not old)
         out(f"ĐỘT BIẾN tên API: {name}: " + (f"bị bắt: {hit[0][:110]}" if hit else "SỐNG")
             + f"; kiểm giao/dùng và tham chiếu của fix8: {'đỏ' if old else 'xanh (không thấy)'}")
+    # Tên lạ (review Codex r10): mọi dạng ở mọi hàng, bỏ từng đăng ký; phản ví dụ r10 phải lọt qua biểu thức của fix9.
+    n_unk_mut, unk_survived = unknown_api_mutants(texts)
+    cats["tên API"][1] += n_unk_mut
+    cats["tên API"][0] += n_unk_mut - len(unk_survived)
+    survived += unk_survived
+    r10_form = f"`{UNKNOWN_API_FORMS[0][0]}`"
+    new10, old10 = spec_api_names(r10_form), _run_patched({"TEST_API_RE": TEST_API_RE_FIX9}, lambda: spec_api_names(r10_form))
+    tally("tên API", f"hồi quy r10: {r10_form}", new10 == [UNKNOWN_API_FORMS[0][1]] and not old10)
+    out(f"ĐỘT BIẾN tên API: hồi quy r10: {r10_form}: trích {new10}, biểu thức fix9 trích {old10}; tên lạ: "
+        f"{n_unk_mut - len(unk_survived)}/{n_unk_mut} bị bắt ({len(UNKNOWN_API_FORMS)} dạng ở mỗi hàng, bỏ từng đăng ký)")
     # Tên test duy nhất (review Codex r9, nhỏ): đột biến tự động, hồi quy r9 (hàng `rf2` của fix8), miễn không lý do.
     n_name_mut, name_survived = test_name_mutants(texts)
     cats["tên test"][1] += n_name_mut
@@ -3385,6 +3470,12 @@ def main(argv):
     for name, exempt in (("miễn không lý do", {k: "" for k in STEP_REF_EXEMPT}),
                          ("miễn thừa cho tổ tiên", {**STEP_REF_EXEMPT, ("gl7", "gl5", "`gl5`"): "thử"})):
         tally("tham chiếu", name, check_step_refs(texts, exempt))
+    counts = {"chỗ nêu tên API": n_api, "tên API khác nhau": len(api_seen), "tên API đăng ký": len(TEST_API),
+              "tên API lạ": len(api_seen - set(TEST_API)), "ca lề ngoài miền": n_out,
+              **{f"đột biến {c}": cats[c][1] for c in ("tên API", "lề", "khúc xạ", "nguồn")}}
+    out("SỐ ĐẾM bộ kiểm (ghim ở `COUNT_PINNED`): " + "; ".join(f"{k} {v}" for k, v in counts.items()))
+    fails += [f"số đếm bộ kiểm {k}: chạy {counts.get(k)} != ghim {COUNT_PINNED.get(k)}"
+              for k in sorted(set(counts) | set(COUNT_PINNED)) if counts.get(k) != COUNT_PINNED.get(k)]
     cat_total = sum(t for _c, t in cats.values())
     cell_total = sum(t for _k, t in per_table.values())
     out(f"ĐỘT BIẾN: văn bản {doc_killed}/{doc_total} bị bắt; có tên {named_killed}/{len(NAMED_MUTANTS)}; "

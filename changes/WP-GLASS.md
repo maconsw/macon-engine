@@ -154,7 +154,9 @@ gọi đúng tên nội bộ: dựng bằng `with_effect_entries` (cửa duy nh�
 `ColorMatrix`, `Noise` (tới `gl6`), `Refraction` (tới `rf6`). Bản glassplan-fix8 dùng quy ước "`effects()` nói về kiểu
 chưa công khai nghĩa là `effect_entries()`" và đặc tả test của `gl2`, `rf2` đòi `effects()` chứa phần tử mà `effects()`
 không thể trả (review Codex r9, CHẶN); quy ước đó bỏ. Luật `check_test_api` của mô hình (WP-BACKDROP 5.1, bảng sinh
-`table:test_api`) tự trích mọi tên API trong cột test của mọi hàng bước và kiểm bước giao cùng loại phần tử.
+`table:test_api`) tự trích tên API trong cột test của mọi hàng bước (đường dẫn `a::b`, lời gọi `ident()` và
+`ident(..)` có đối số, hai hàm dựng danh sách) và kiểm bước giao cùng loại phần tử; tên chưa đăng ký là lỗi (review Codex
+r10: bản fix9 không thấy lời gọi có đối số). Tên trần không ngoặc (trường, biến, tên kiểu) không tự trích.
 
 ```rust
 // graphics/effect.rs (phác thảo, chỉ mục ADR 4.4). gl2..gl7:
@@ -456,7 +458,8 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
   ưu tiên bước 1 `k` 0..3 ⇒ bước 2 `k` 0..3 ⇒ bước 3 (bước 1: `⌈c⌉ ≤` miền, `A` trong `i32`, cạnh target ≤ giới hạn;
   bước 2: lề 0, cùng giới hạn; bước 3 luôn hợp lệ), tính cho mọi đầu vào kể cả dịch 0 và `Ŝ` rỗng; quyết định của mô
   hình phải là phần tử hợp lệ đầu tiên (bước và `k`), nên không lùi thừa, không nhận bước 2 có target vượt giới hạn, không
-  bỏ backdrop khi bước 2 hợp lệ; (2) `m_c = ⌈c⌉` trong miền, ngược lại lùi; (3) panel đã chọn: `A` bằng `A` tính lại,
+  bỏ backdrop khi bước 2 hợp lệ; (2) `m_c = ⌈c⌉` trong miền, ngược lại lùi; (3) panel đã chọn: `d`, đường, cạnh x và cạnh y
+  của target thật, cỡ và hộp `A` bằng giá trị tính lại (so từng trường),
   toạ độ trong `i32`, target vừa giới hạn (cả bước 2, cả dịch 0); (4) khúc xạ chạy có dịch: mọi texel shader có thể đọc
   (σ 0: song tuyến `⌊u⌋`, `⌊u⌋ + 1` của `p + Δ`; σ > 0: điểm mẫu nới `reach`) nằm trong `A`. **Review Codex r9:** oracle
   của bản fix8 trả rỗng ngay khi quyết định không phải bước 1 (chỉ hỏi "bước 1 có khả thi không") và khi dịch 0, nên nhận
@@ -469,6 +472,11 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
   đánh giá thang) đều đỏ; "bỏ lùi" đỏ riêng ở ca r8 của bảng; ba phản ví dụ của r9 là ca hồi quy (oracle đỏ, oracle fix8
   xanh, quyết định thật của mô hình qua). Lưới không đổi (mọi lớp quyết định của thang, gồm bước 2 vì cạnh, bước 3 khi
   dịch 0 và bước 3 sau lùi vì miền, đã xảy ra trên lưới cũ; mô hình đòi mỗi lớp có mặt).
+  **Review Codex r10:** oracle của bản fix9 tính `d` và cạnh target rồi bỏ qua, nên nhận target `(49, 49)` thay `(26, 26)`
+  với giới hạn 48; nay so từng trường, và mỗi trường có đột biến riêng ở mỗi đường có target (3a, 3b, 3d), oracle bỏ phép so
+  trường bỏ lọt mọi đột biến đó. `check_margin_rules` gọi oracle ở **mọi** ca của bảng dưới, kể cả ca lề vượt miền, và cột
+  "đường" lấy từ bước mà mô hình chọn thật (bản fix9 gán cứng "bước 2" khi vượt miền): đột biến trả bước 3 ở ca σ 256,
+  scale 512 đỏ ở cả oracle lẫn phép so đường.
 
   <!-- model:table refraction_margin -->
   | Ca | σ px | `Δmax` dp | scale | `c = Δmax × scale` (`f64`) | `m_c` (kiểm miền trước khi đổi kiểu) | `A` trục x (bước 1) | rộng `A` | cạnh target bước 1 (`A` hoặc `A/d`) | đường (giới hạn 8.192) | không kiểm: `m_c` (`as i32` bão hoà) | không kiểm: `Ŝ.max + m_Δ` |
