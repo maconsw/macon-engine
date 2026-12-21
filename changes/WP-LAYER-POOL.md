@@ -336,10 +336,12 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   Sổ: `ResourceLedger::note_completed` (`resource/ledger.rs:1146`), `complete_up_to` (`:1151`), `maintain` (`:1158`),
   `device_lost` (`:1198`), `pending_release` (`:1230`). Tiền lệ `poll` không chặn trên đường cửa sổ:
   `FrameTimer::harvest` (`gpu/frame_timer.rs:308`, `device.poll(wgpu::PollType::Poll)` ở `:312`).
-  - **Native.** (i) Bộ vẽ cửa sổ có hai hàm `pub(crate)`: `maintenance_deadline()` = `Some(mốc)` khi sổ pool còn
-    `pending_release` khác không và device còn (`GpuHealth`), `None` khác; mốc đặt **một lần** = lúc đặt + `T_MIN` (lúc
+  - **Native.** (i) Bộ vẽ cửa sổ có hai hàm `pub(crate)`: `maintenance_deadline()` (`&mut self`: ghi nhận mất device
+    trước, gạch "Mất device trên đường hẹn bảo trì") = `Some(mốc)` khi sổ pool còn `pending_release` khác không và device
+    còn (chưa ghi nhận mất device), `None` khác; mốc đặt **một lần** = lúc đặt + `T_MIN` (lúc
     đặt là `about_to_wait` đầu tiên thấy byte chờ, hoặc lần bảo trì do hẹn vừa xong), đã đặt thì giữ, không dời; và
-    `maintain_idle(now)` = `poll(PollType::Poll)` không chặn (như `FrameTimer::harvest`), rút ô tiến độ (`note_completed`
+    `maintain_idle(now)` = ghi nhận mất device (mất thì dừng, không `poll`), `poll(PollType::Poll)` không chặn (như
+    `FrameTimer::harvest`), ghi nhận mất device lần nữa (mất thì dừng), rút ô tiến độ (`note_completed`
     từng báo, **một** `maintain`, gạch trên), byte trả khác không ⇒ E1 qua máy retry (`RetryBook` của pc0, nối ở pc1),
     rồi trả việc của vòng lặp: `ngay` ⇒ đúng một `window.request_redraw()`; `hẹn` ⇒ hạn `last + T_MIN` vào hạn đánh thức
     (pc2); `trùng`, `không` ⇒ không gì. (ii) `about_to_wait` (`:471`) thêm vế `maintenance_deadline()` vào `min` cùng hẹn
@@ -347,10 +349,11 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
     `PollType::Wait` (không busy-loop, không chặn). (iii) `new_events` (`:465`) gọi `maintain_idle` khi tới mốc, trước
     `update_pressure`; lần thức vì hẹn **không** phát sự kiện nào cho ứng dụng (không `Woken`) và không tự dựng khung
     (không `RedrawRequested` tự thân). Thu nhỏ hay ẩn không đổi hẹn: byte vẫn về; khung E1 xin chỉ vẽ khi hệ điều hành
-    giao `RedrawRequested`. (iv) Huỷ: hết `pending_release` ⇒ `None` ở `about_to_wait` kế tiếp; mất device ⇒ `None`
-    (`device_lost` đã trả mọi khoản chờ của device cũ, nên đây cũng là "hết byte chờ"; vẫn kiểm `GpuHealth` để không
-    `poll` device đã mất); đóng cửa sổ ⇒ `CloseRequested`/`exit`, `state` bỏ bộ vẽ cùng sổ, không còn hẹn. (v) Byte chỉ
-    rời sổ ở `maintain` sau báo của GPU (không trừ sớm, Q-P5). Số lần bảo trì do hẹn trong khoảng `D` ≤ `D / T_MIN`.
+    giao `RedrawRequested`. (iv) Huỷ: hết `pending_release` ⇒ `None` ở `about_to_wait` kế tiếp; mất device ⇒ mốc ghi
+    nhận gọi `device_lost` một lần (mọi khoản chờ của device cũ rời sổ, nên đây cũng là "hết byte chờ") rồi `None`; chốt
+    "đã ghi nhận" vẫn là điều kiện riêng để không `poll` device đã mất; đóng cửa sổ ⇒ `CloseRequested`/`exit`, `state`
+    bỏ bộ vẽ cùng sổ, không còn hẹn. (v) Byte chỉ rời sổ ở `maintain` sau báo của GPU (không trừ sớm, Q-P5). Số lần
+    bảo trì do hẹn trong khoảng `D` ≤ `D / T_MIN`.
   - **Wasm.** Hôm nay `run` và `Renderer::new` trả lỗi trên `wasm32` (vòng lặp web chưa có, ADR 0018 E-W1), nên chưa có
     vòng lặp nào để gắn (Q-P17). Thiết kế khi có: không hẹn, không giả định phải `poll`; callback `on_submitted_work_done`
     (trình duyệt chạy) ghi ô tiến độ như native rồi đặt một bit **nội bộ** mới của `Proxy` (qua hàm `pub(crate)`, không
@@ -360,12 +363,53 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   - **Báo lặp, muộn, khác thế hệ.** Báo mang thế hệ của submit (gạch "Mất device" dưới); `note_completed` bỏ báo khác
     thế hệ; byte trả là kết quả của `maintain` (mỗi ô rời sổ một lần), nên báo hay tín hiệu lặp trả 0 byte và **không**
     là E1; giới hạn retry đã duyệt (I-R2, I-R3, `N_RETRY_MAX`) giữ nguyên vì E1 không đổi `n`.
+  - **Hẹn bảo trì cạnh lịch retry đang chạy (Codex r7).** Lần bảo trì không phải lần thử: không đổi `n`, không đổi hạn
+    `d` của phần tử, không đổi `last` của máy retry (E1 chỉ đổi thế hệ ngân sách); `n` chỉ tăng ở lần thử theo hạn của
+    khung (K3), nên số lượt đã tiêu ≤ `N_RETRY_MAX` dù bảo trì chạy bao nhiêu lần. Hạn retry và hẹn bảo trì là hai hạn
+    độc lập trong `min` của `about_to_wait` (hạn retry thuộc pc2). Hai hạn trùng nhau: lần bảo trì chạy trước khung, E1
+    `ngay` và hạn retry gộp vào **một** khung (lần thử theo hạn có cả phần tử vừa `headroom`, I-R7). Xen kẽ: bảo trì trả
+    byte trong khoảng `T_MIN` sau một lần thử theo hạn ⇒ E1 `hẹn` tới `last + T_MIN`, nên hai lần thử bất kỳ (gồm lần thử
+    trước khi cửa sổ đứng yên) cách nhau ≥ `T_MIN` (I-R2).
+  - **Mất device trên đường hẹn bảo trì (Codex r7).** Mã thật (đọc bằng Strix ở `fd25f24`): callback mất device đăng ký
+    ở `attach_health` (`gpu/surface.rs:546-550`) chỉ gọi `GpuHealth::record_lost` (`resource/mod.rs:233`: ghi lý do, lần
+    đầu thắng, rồi bật cờ `is_lost` với `Release`); callback không chạm sổ nào, không gọi `ResourceLedger::device_lost`
+    (`resource/ledger.rs:1198`) và không đánh thức vòng lặp. Hôm nay cờ chỉ được đọc trên luồng của bộ vẽ: `render`
+    (`gpu/surface.rs:188`, `lost_message` trước khi chạm pool) và kho texture, nơi `TextureStore::note_lost`
+    (`gpu/textures.rs:157`, chốt `lost_noted`) gọi `device_lost` của sổ texture đúng một lần, từ `check_health` (`:151`),
+    `destroy` (`:361`) và `publish` (`:380`). Cửa sổ đứng yên (kể cả thu nhỏ, bị che) không có lần thử nào, nên nếu chỉ
+    lần thử gọi `device_lost` thì `pending_release` của sổ pool không về, còn hẹn thì bị huỷ vì `GpuHealth`: byte kẹt.
+    Quy định (pb1, cùng mẫu với kho texture, không mục `pub` mới):
+    (i) **Ghi nhận.** Bộ vẽ cửa sổ có hàm riêng `note_device_lost` với chốt `lost_noted` cho sổ pool: đọc
+    `GpuHealth::is_lost` (`resource/mod.rs:245`, một lần đọc `Acquire`) trên luồng giữ sổ; lần đầu thấy cờ thì đặt chốt,
+    gọi `ResourceLedger::device_lost()` của sổ pool **đúng một lần** (mọi khoản chờ của device cũ rời sổ,
+    `pending_release` về không; ô sống và ô rảnh ở lại sổ tới khi bộ vẽ bị bỏ, khớp #128), rồi báo E3 cho máy retry
+    (pc1); byte do `device_lost` trả **không** là E1. Không giả định callback chạy lúc nào (ngay khi mất, ở luồng khác,
+    hay trong `poll` kế tiếp của chủ sổ): mọi mốc của chủ sổ gọi `note_device_lost` trước việc khác.
+    (ii) **Mốc và thứ tự.** `maintain_idle`: ghi nhận (mất thì dừng, không `poll` device đã mất) ⇒ `poll` ⇒ ghi nhận lần
+    nữa (callback có thể vừa chạy trong `poll`; mất thì dừng) ⇒ chỉ khi device còn mới rút ô tiến độ, `maintain`, E1.
+    `maintenance_deadline` (từ `about_to_wait`) ghi nhận **trước** khi quyết hẹn, nên lần `about_to_wait` thấy cờ trả
+    `None`. Đầu lần thử (`render`, trước khi chạm pool, như `lost_message` hôm nay) và `fit_memory` cũng ghi nhận trước.
+    Ở mọi mốc: phát hiện ⇒ `device_lost` một lần ⇒ E3 ⇒ huỷ hẹn ⇒ không xin khung.
+    (iii) **Callback lặp, muộn.** `record_lost` lặp chỉ giữ cờ (lần đầu thắng); chốt làm mọi mốc sau không gọi
+    `device_lost` nữa; báo `on_submitted_work_done` muộn của device cũ bị `note_completed` bỏ (thế hệ khác, gạch "Mất
+    device" dưới).
+    (iv) **Không có khung tiếp theo.** Còn `pending_release` thì còn hẹn, nên lần bảo trì do hẹn kế tiếp (trong `T_MIN`,
+    cả khi thu nhỏ hay bị che) ghi nhận (cờ đã bật: trước `poll`; callback chạy trong `poll`: sau `poll`); vòng lặp thức
+    vì việc khác trước đó thì `about_to_wait` ghi nhận. Mất device đúng lúc tới hẹn: ghi nhận trước `poll`. Hết byte chờ
+    thì không hẹn và không có gì để trả: ghi nhận ở mốc kế tiếp của chủ sổ (lần thử, `fit_memory`), không thêm đánh thức.
+    (v) **Wasm (Q-P17).** Callback `GPUDevice.lost` (promise của trình duyệt) gọi `record_lost` rồi đặt bit nội bộ của
+    `Proxy` như callback GPU xong (gộp), để `drain_proxy` chạy `maintain_idle` (mốc ghi nhận).
   - **Mô hình** (A.4): tác nhân thứ tư `Maint` cạnh sổ, GPU và máy retry thật, trong một vòng lặp mô phỏng đồng hồ ảo;
-    bộ kiểm độc lập `check_mt` (nhật ký, mảng ô, "sự thật GPU" `Pool.truth`, không gọi hàm của `Maint`); tám ca viết tay
-    và bộ ngẫu nhiên; mỗi điều kiện của quyết định một đột biến đỏ đúng nhãn (PP-55..PP-63). Test: mục 5 (pb1, pc1);
-    bất biến: I-L7; việc còn để bước mã quyết: 8.5.
-- **Mất device.** Dùng `GpuHealth` của #128: lần thử thấy mất device gọi `ledger.device_lost()` một lần (khoản chờ GPU trả
-  hết); ô sống vẫn sống tới khi bộ vẽ bị bỏ (khớp #128: `render` trả `Error::Device` trước khi chạm pool). **Thế hệ
+    callback mất device chỉ đặt cờ của `Health` (ngay, hoặc trong `poll` kế tiếp), mốc của chủ sổ ghi nhận
+    (`Maint.note_lost`); bộ kiểm độc lập `check_mt` (nhật ký, mảng ô, "sự thật GPU" `Pool.truth`, cờ `Health`, nhật ký
+    lần thử của vòng lặp; không gọi hàm của `Maint`), gồm I-L7 hai chiều sau mỗi `about_to_wait`; mười lăm ca viết tay
+    (gồm mất device khi đứng yên, khi thu nhỏ, đúng lúc tới hẹn và hạn retry, callback muộn/lặp; lịch retry còn lượt với
+    hạn trùng và xen kẽ) và bộ ngẫu nhiên; mỗi điều kiện của quyết định một đột biến đỏ đúng nhãn (PP-55..PP-70). Test:
+    mục 5 (pb1, pc1); bất biến: I-L7; việc còn để bước mã quyết: 8.5.
+- **Mất device.** Dùng `GpuHealth` của #128. Callback mất device chỉ đặt cờ; mốc đầu tiên của chủ sổ thấy cờ (lần thử,
+  lần bảo trì do hẹn hay tín hiệu, `about_to_wait`, `fit_memory`; gạch "Mất device trên đường hẹn bảo trì" ở trên) gọi
+  `ledger.device_lost()` đúng một lần (khoản chờ GPU trả hết); ô sống vẫn sống tới khi bộ vẽ bị bỏ (khớp #128: `render`
+  trả `Error::Device` trước khi chạm pool). **Thế hệ
   device** (Codex r5, đọc bằng Strix): mỗi mục sổ mang thế hệ lúc cấp chỗ (`State::reserve` trả `Parts.epoch`,
   `resource/ledger.rs:820`, `settle` chép vào `LiveEntry.epoch`, `:900`); tiến độ là `GpuProgress { epoch, completed }`
   (`:497`); khoản chờ xong khi `GpuProgress::done(epoch, last_submit)` = `epoch ≠ progress.epoch || last_submit ≤
@@ -529,12 +573,17 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   đang `Pending(HeldGrant)`); mỗi nơi đọc B2-1..B2-9 bằng công thức của bảng B2 trên cùng `accounted()`; mỗi phép dự đoán
   "thả thì có chỗ" bằng đúng byte rời sổ khi thả thật (`release_gain`). Mô hình A.4, test `pool_accounting_single_reader`.
 - **I-L7** (hẹn bảo trì nội bộ, Q-P16 = (a), 3.3.3) Native: sau `about_to_wait`, có hẹn ⇔ sổ pool còn `pending_release`,
-  cửa sổ mở và device còn; hai lần bảo trì do hẹn cách nhau ≥ `T_MIN`, số lần trong khoảng `D` ≤ `D / T_MIN`; vòng lặp
+  cửa sổ mở và device còn (kiểm **cả hai chiều**: còn byte chờ, cửa sổ mở, device còn mà không hẹn là vi phạm, cũng như
+  hẹn khi hết byte chờ); hai lần bảo trì do hẹn cách nhau ≥ `T_MIN`, số lần trong khoảng `D` ≤ `D / T_MIN`; vòng lặp
   không bao giờ `ControlFlow::Poll` hay `PollType::Wait`. Wasm: không hẹn, tín hiệu proxy chờ nhiều nhất một (gộp). Cả
   hai: mỗi E1 do bảo trì có byte trả khác không (báo lặp hay muộn khác thế hệ trả không byte, không E1); số khung bảo trì
   xin = số E1 `ngay` của máy retry (không tự render); không ô nào rời sổ trước khi GPU thật xong submit cuối của nó (hoặc
-  device của nó đã mất); GPU xong lúc `tg`, cửa sổ mở và device còn tới `tg + T_MIN` ⇒ byte về ở một lần bảo trì trong
-  `[tg, tg + T_MIN]` (wasm: đúng `tg`). Mô hình A.4 (`check_mt`), test pb1/pc1 (mục 5).
+  device của nó đã mất); GPU xong lúc `tg`, cửa sổ mở và device còn tới `tg + T_MIN` ⇒ byte về ở một lần bảo trì hay một
+  mốc đầu lần thử trong `[tg, tg + T_MIN]` (wasm: đúng `tg`). Mất device (Codex r7): mốc đầu tiên của chủ sổ sau khi cờ
+  bật (lần bảo trì, `about_to_wait`, lần thử) gọi `device_lost` đúng một lần cho mỗi lần mất, không khoản chờ nào của
+  device cũ còn lại sau mốc đó, không lần xin khung nào sau khi cờ bật. Lịch retry: bảo trì không đổi số lượt đã tiêu
+  (`n` chỉ tăng ở lần thử theo hạn của khung, tổng ≤ `N_RETRY_MAX`), hai lần thử bất kỳ (gồm lần thử trước khi cửa sổ
+  đứng yên) cách nhau ≥ `T_MIN`. Mô hình A.4 (`check_mt`), test pb1/pc1 (mục 5).
 
 ### 3.4 Phần C (#178): QĐ-15 đầy đủ, lịch theo phần tử (bảng R-E)
 
@@ -696,11 +745,11 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa3b** | Encode theo đoạn (`encode_pass` tách tải/encode), SP trong bộ vẽ | `split_s20_one_target` (1.080.000 B, 40 pass), `split_images_equal_unsplit` (A/B từng byte mọi golden lớp + 82 ca, tách bật/tắt), `split_root_partial_keeps_outside_damage` (đoạn 1 kế thừa `Load` của P), `split_root_direct_and_full`, `split_post_multiplied_surface` | pa3a | M |
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
 | **pb0** | `ResourceLedger::{retain, unretain}`, L2c mở rộng; `ownership_model.rs` thêm hai thao tác | `retain_charges_soft_quota_once`, `retain_refused_changes_nothing`, `retain_does_not_evict` (tầng 3 thiếu ⇒ `false`, không mục nào bị đuổi), `unretain_returns_tier3`, bộ ngẫu nhiên của mô hình độc lập chạy thêm hai thao tác | — | M |
-| **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; hẹn bảo trì nội bộ của vòng lặp cửa sổ (Q-P16 = (a), 3.3.3, I-L7; native, đường wasm chỉ biên dịch tới Q-P17); đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_release_live_after_device_lost`, `pool_ledger_late_callback_old_device` (thế hệ device, B2-18), `pool_ledger_abandon_unpins_before_release` (I-L4 sau từng thao tác), `pool_drain_reports_bytes_of_every_report` (B2-19: nhiều báo trong một lượt rút, byte về ở báo giữa), `pool_ledger_oom_attempt` (cờ lỗi tiêm); hẹn bảo trì nội bộ (Q-P16 = (a)) qua harness có `poll` thật trên device offscreen, `Proxy` thật với `Waker` đếm và đồng hồ ảo (8.5 mục 3), không chỉ mô hình: `window_idle_gpu_done_returns_bytes` (GPU xong khi đứng yên, không khung nào: byte về ở lần bảo trì đầu sau khi GPU xong, không khung vẽ), `window_idle_minimized_returns_bytes` (thu nhỏ, bị che: hẹn vẫn chạy, byte về), `window_idle_gpu_late_several_deadlines` (báo tới muộn qua vài hẹn: mỗi hẹn `poll` thật, không byte, hẹn lại cách `T_MIN`; báo về thì byte về ở hẹn kế), `window_maint_no_busy_loop` (số lần bảo trì do hẹn ≤ `D / T_MIN`, `control_flow` không `Poll`, không `PollType::Wait`), `window_maint_late_or_duplicate_report_no_double_bytes` (báo lặp cùng thế hệ, báo muộn của device cũ: không byte, không E1), `window_maint_cancelled_when_no_pending`, `window_maint_cancelled_on_close`, `window_maint_cancelled_on_device_lost` (teardown, I-L7), `proxy_maint_bit_coalesced` (bit nội bộ của `Proxy` thật gộp, `Proxy::close` bỏ tín hiệu sau đó), `wasm_maint_signal_coalesced` (wasm thực, chờ vòng lặp web: Q-P17) | pb0 (#128 đã merge) | M |
+| **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; hẹn bảo trì nội bộ của vòng lặp cửa sổ (Q-P16 = (a), 3.3.3, I-L7; native; đường wasm: Q-P17 **chưa quyết**, tới khi quyết merge pb1 giữ test wasm thực của Q-P16, 5.1), ghi nhận mất device ở mọi mốc của chủ sổ (`note_device_lost`, 3.3.3); đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_release_live_after_device_lost`, `pool_ledger_late_callback_old_device` (thế hệ device, B2-18), `pool_ledger_abandon_unpins_before_release` (I-L4 sau từng thao tác), `pool_drain_reports_bytes_of_every_report` (B2-19: nhiều báo trong một lượt rút, byte về ở báo giữa), `pool_ledger_oom_attempt` (cờ lỗi tiêm); hẹn bảo trì nội bộ (Q-P16 = (a)) qua harness có `poll` thật trên device offscreen, `Proxy` thật với `Waker` đếm và đồng hồ ảo (8.5 mục 3), không chỉ mô hình: `window_idle_gpu_done_returns_bytes` (GPU xong khi đứng yên, không khung nào: byte về ở lần bảo trì đầu sau khi GPU xong, không khung vẽ), `window_idle_minimized_returns_bytes` (thu nhỏ, bị che: hẹn vẫn chạy, byte về), `window_idle_gpu_late_several_deadlines` (báo tới muộn qua vài hẹn: mỗi hẹn `poll` thật, không byte, hẹn lại cách `T_MIN`; báo về thì byte về ở hẹn kế), `window_maint_no_busy_loop` (số lần bảo trì do hẹn ≤ `D / T_MIN`, `control_flow` không `Poll`, không `PollType::Wait`), `window_maint_late_or_duplicate_report_no_double_bytes` (báo lặp cùng thế hệ, báo muộn của device cũ: không byte, không E1), `window_maint_cancelled_when_no_pending`, `window_maint_cancelled_on_close`, `window_maint_cancelled_on_device_lost` (teardown, I-L7), `window_maint_deadline_set_when_pending` (I-L7 chiều ngược: cửa sổ mở, device còn, `pending_release` > 0 ⇒ sau mỗi `about_to_wait` có hẹn), `window_maint_device_lost_while_idle` (Codex r7: mất device khi đứng yên, kể cả thu nhỏ, không khung nào; callback chỉ đặt cờ, chạy ngay hoặc trong `poll` kế tiếp; lần bảo trì do hẹn kế tiếp gọi `device_lost` của sổ pool đúng một lần, `pending_release` về không, hẹn huỷ, không `request_redraw`), `window_maint_device_lost_at_deadline` (mất device đúng lúc tới hẹn: ghi nhận trước `poll`, không `poll` device đã mất), `window_maint_device_lost_callback_repeated` (callback mất device lặp/muộn và báo muộn của device cũ: `device_lost` một lần, không byte lần hai), `window_maint_device_lost_seen_by_about_to_wait` (vòng lặp thức vì sự kiện khác: `maintenance_deadline` ghi nhận trước khi quyết hẹn, trả `None`), `proxy_maint_bit_coalesced` (bit nội bộ của `Proxy` thật gộp, `Proxy::close` bỏ tín hiệu sau đó), `wasm_maint_signal_coalesced` (wasm thực, chờ vòng lặp web: Q-P17) | pb0 (#128 đã merge) | M |
 | **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `texture_budget_saturates_at_zero`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `shed_scene_only_when_room_now`, `scene_drop_paths_keep_own_conditions`, `admit_after_maintenance_returns_bytes` (Q-P15 = (a)), `pool_accounting_single_reader` (I-L6), `pool_pending_multi_frame_near_budget` (QC 6.8), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | M |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
 | **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), `retry_headroom_boundary` và `retry_headroom_changes_while_pending` (I-R7, Codex r5: `headroom` tăng tới đúng `cost_full`, giảm dưới, đổi khi P2 đang chờ, thành viên `OVERFLOW` đúng biên; = ca `headroom` của A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
-| **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì (gồm bảo trì của hẹn nội bộ, Q-P16 = (a): chỉ E1 `ngay` xin khung, giữ giới hạn retry đã duyệt) | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, bốn ca E1 của 3.4.2 qua máy retry thật (= ca E1 tất định của A.2): `retry_maintenance_requests_one_frame` (đủ chỗ, `last = None` hoặc đủ `T_MIN`), `retry_maintenance_no_duplicate_frame` (thông báo bảo trì thứ hai trước khi khung được lập), `retry_maintenance_waits_t_min` (chưa đủ `T_MIN`: hẹn `last + T_MIN`, không khung ngay), `retry_maintenance_no_room_no_frame` (không phần tử nào vừa `headroom`), `retry_beff_change_not_generation`; E1 của hẹn bảo trì nội bộ (Q-P16 = (a)) trên đường vòng lặp (harness của pb1, không chỉ mô hình): `window_maint_no_redraw_without_deficient` (byte về, không phần tử thiếu ⇒ không `request_redraw`), `window_maint_retry_when_headroom` (đủ `headroom` ⇒ đúng một `request_redraw`, khung `QualityRetry` thử (a), lớp được nhận; thiếu ⇒ không khung; chưa đủ `T_MIN` ⇒ hẹn), `window_maint_keeps_retry_limits` (E1 không đổi `n`; I-R2, I-R3 giữ) | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool, hẹn bảo trì nội bộ) | M |
+| **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì (gồm bảo trì của hẹn nội bộ, Q-P16 = (a): chỉ E1 `ngay` xin khung, giữ giới hạn retry đã duyệt) | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, bốn ca E1 của 3.4.2 qua máy retry thật (= ca E1 tất định của A.2): `retry_maintenance_requests_one_frame` (đủ chỗ, `last = None` hoặc đủ `T_MIN`), `retry_maintenance_no_duplicate_frame` (thông báo bảo trì thứ hai trước khi khung được lập), `retry_maintenance_waits_t_min` (chưa đủ `T_MIN`: hẹn `last + T_MIN`, không khung ngay), `retry_maintenance_no_room_no_frame` (không phần tử nào vừa `headroom`), `retry_beff_change_not_generation`; E1 của hẹn bảo trì nội bộ (Q-P16 = (a)) trên đường vòng lặp (harness của pb1, không chỉ mô hình): `window_maint_no_redraw_without_deficient` (byte về, không phần tử thiếu ⇒ không `request_redraw`), `window_maint_retry_when_headroom` (đủ `headroom` ⇒ đúng một `request_redraw`, khung `QualityRetry` thử (a), lớp được nhận; thiếu ⇒ không khung; chưa đủ `T_MIN` ⇒ hẹn), `window_maint_keeps_retry_limits` (E1 không đổi `n`; I-R2, I-R3 giữ), `window_maint_retry_schedule_interleaved` (Codex r7: phần tử còn lượt, hạn retry trùng hẹn bảo trì ⇒ một khung; xen kẽ ⇒ E1 hẹn tới `last + T_MIN`; lượt đã tiêu chỉ tăng ở lần thử theo hạn, hai lần thử cách nhau ≥ `T_MIN`, bảo trì không tiêu lượt) | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool, hẹn bảo trì nội bộ) | M |
 | **pc2** | Hạn đánh thức theo phần tử, cửa sổ ẩn, headless đồng hồ ảo | `retry_headless_frames_only_at_wake` (`ManualClock`, đếm submit 120 s), `retry_hidden_window_no_timed_wake`, `retry_window_wake_merges_app_deadline` | pc1 | M |
 | **pc3** | (Q-P7) `RETRY_AFTER_FRAMES` của `R` và `AttachmentRetry` thành phần tử QĐ-15 | test có sẵn của `R`/MSAA đổi từ "8 khung" sang hạn đồng hồ ảo (`ManualClock`, mỗi test một dòng R-E) | pc2, E-D4 chốt `R` | M |
 | **pc4** | Kit đột biến phần C (PP-13..PP-21, PP-24, PP-27), số đo 7 | — | pc2 (không chờ pc3) | S |
@@ -834,6 +883,13 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-61 | Hẹn khi sổ không còn `pending_release` (Q-P16) | `window_maint_cancelled_when_no_pending`; A.4 `[MT không pending]` |
 | PP-62 | Wasm không gộp tín hiệu proxy: mỗi callback một tín hiệu (Q-P16) | `proxy_maint_bit_coalesced`, `wasm_maint_signal_coalesced`; A.4 `[MT gộp]` |
 | PP-63 | Wasm hẹn `poll` như native thay tín hiệu của callback (Q-P16: không giả định phải `poll`) | `wasm_maint_signal_coalesced`; A.4 `[MT wasm]` |
+| PP-64 | Lần bảo trì không đọc cờ mất device sau `poll` (callback chạy trong `poll` mà chủ sổ không biết; Codex r7) | `window_maint_device_lost_while_idle`; A.4 `[MT mất phát hiện]` |
+| PP-65 | Không chốt `lost_noted`: callback lặp hay mỗi mốc ghi nhận gọi `device_lost` lần nữa (Codex r7) | `window_maint_device_lost_callback_repeated`; A.4 `[MT mất một lần]` |
+| PP-66 | `maintenance_deadline` quyết hẹn trước khi ghi nhận mất device: còn hẹn sau mất (Codex r7) | `window_maint_device_lost_seen_by_about_to_wait`; A.4 `[MT huỷ hẹn]` |
+| PP-67 | Sau khi ghi nhận mất device vẫn xin khung (E1 của byte vừa trả; Codex r7) | `window_maint_device_lost_while_idle`; A.4 `[MT sau mất]` |
+| PP-68 | Bỏ đặt hẹn khi còn `pending_release` (I-L7 chiều "phải có hẹn"; Codex r7) | `window_maint_deadline_set_when_pending`; A.4 `[MT thiếu hẹn]` |
+| PP-69 | Bảo trì tiêu một lượt retry của phần tử còn lượt (Codex r7) | `window_maint_retry_schedule_interleaved`; A.4 `[MT retry lượt]` |
+| PP-70 | Lần thử retry bỏ qua `T_MIN` sau lần thử trước (Codex r7) | `window_maint_retry_schedule_interleaved`; A.4 `[MT retry nhịp]` |
 
 ### 6.6 Adapter
 
@@ -844,8 +900,8 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 | Issue | Đòi hỏi của issue | Đóng khi |
 |---|---|---|
 | #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39, PP-41 bị bắt; QC 6.8 xanh |
-| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43..PP-47, PP-50, PP-54, PP-55..PP-63 bị bắt; test hẹn bảo trì của pb1 xanh (phần wasm thực: Q-P17). Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
-| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42, PP-48, PP-49, PP-51..PP-53 bị bắt |
+| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43..PP-47, PP-50, PP-54, PP-55..PP-68 bị bắt; test hẹn bảo trì của pb1 xanh (phần wasm thực: Q-P17 chưa quyết, nhánh B hiện hành giữ test wasm thực). Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
+| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42, PP-48, PP-49, PP-51..PP-53, PP-69, PP-70 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
 phải là nghiệm thu: chưa nghiệm thu WP khi còn thiếu **đo thực** (N-P4..N-P6, N-L2, N-L3 trên home1/RTX), **wasm
@@ -922,7 +978,7 @@ thật trong sổ; luật thả `R` của Q-P15 = (a)). Mỗi test N ≥ 6 khung
 | RP-1 | Tách pass làm chậm GPU tile (mỗi đoạn `Load`/`Store` cả vùng của cha) | SP chỉ tách khi giảm byte; N-P6 đo RTX; có thể giới hạn số đoạn (tham số, mặc định không giới hạn) |
 | RP-2 | `Store`/`Load` giữa đoạn khác byte so một pass trên một backend nào đó | A/B từng byte là cổng (llvmpipe); RTX chỉ đo được qua `gpu-run`; nếu lệch: tắt tách trên backend đó (câu hỏi lúc đó) |
 | RP-3 | Tái cấu trúc `claim` đổi quyết định ngân sách ngầm | pa2a tách riêng, bản ghi `admit_log` từng mục và A/B mọi bộ đếm |
-| RP-4 | `on_submitted_work_done` không gọi nếu không `poll`/`submit` (cửa sổ đứng yên; wgpu-core `queue.rs:1890`) ⇒ `pending_release` treo, từ pb2 (Q-P5) nó chiếm chỗ trong trần cứng, và E1 "bảo trì trả byte" không tới | Đường callback → sổ chốt ở 3.3.3 (ô tiến độ, chủ sổ rút ở mốc bảo trì); mã hôm nay không có cơ chế đánh thức ⇒ Q-P16 = (a) (8.2): hẹn bảo trì nội bộ ở `about_to_wait` khi còn `pending_release` (native, tối đa một lần mỗi `T_MIN`, `poll` không chặn), callback + proxy nội bộ gộp tín hiệu (wasm), huỷ khi hết byte chờ/mất device/đóng cửa sổ (3.3.3, I-L7, PP-55..PP-63); wasm thực chờ vòng lặp web (Q-P17); pb1 đo phân bố (N-L3) trước pb2; tác động lớn ⇒ báo chủ dự án và điều chỉnh thu hồi, không bỏ phần tính (Q-P5) |
+| RP-4 | `on_submitted_work_done` không gọi nếu không `poll`/`submit` (cửa sổ đứng yên; wgpu-core `queue.rs:1890`) ⇒ `pending_release` treo, từ pb2 (Q-P5) nó chiếm chỗ trong trần cứng, và E1 "bảo trì trả byte" không tới | Đường callback → sổ chốt ở 3.3.3 (ô tiến độ, chủ sổ rút ở mốc bảo trì); mã hôm nay không có cơ chế đánh thức ⇒ Q-P16 = (a) (8.2): hẹn bảo trì nội bộ ở `about_to_wait` khi còn `pending_release` (native, tối đa một lần mỗi `T_MIN`, `poll` không chặn), callback + proxy nội bộ gộp tín hiệu (wasm), huỷ khi hết byte chờ/mất device/đóng cửa sổ, mất device do chủ sổ ghi nhận ở mọi mốc vì callback chỉ đặt cờ (3.3.3, I-L7, PP-55..PP-70); wasm thực chờ vòng lặp web (Q-P17 chưa quyết); pb1 đo phân bố (N-L3) trước pb2; tác động lớn ⇒ báo chủ dự án và điều chỉnh thu hồi, không bỏ phần tính (Q-P5) |
 | RP-5 | Lịch theo phần tử sinh nhiều khung thử hơn R-L | I-R2 chặn ≤ 2 khung/giây; Q-P6 |
 | RP-6 | Ba phần chạm `gpu/targets.rs`, `gpu/context.rs` cùng WP-BLUR `bl4`–`bl11` | Thứ tự merge mục 5; mỗi PR một ý; Q-P9 |
 | RP-7 | Dùng chung ô làm mất ô dự phòng của khung sau (ít ô `Idle` hơn ⇒ khung sau tạo lại) | Cùng cảnh: khung sau cùng kế hoạch nên cùng số ô; đo `targets_created` khung 2 (bằng 0) trong `alias_cousins_share_slot` |
@@ -952,7 +1008,7 @@ Câu hỏi gốc (bản trước) tóm ở cột 2.
 | Q-P14 | `ResourceStats::viewport_textures_created` giảm ở A1 | "duyệt: `viewport_textures_created` tăng ít hơn sau tối ưu được chấp nhận; giữ nguyên ý nghĩa bộ đếm." (head `b662e3f`) | 3.2.2 (bộ đếm), I-P3, 5.1 |
 | Q-P15 | Thả `R` (hay ô rảnh) khi GPU chưa xong submit cuối của nó không tạo chỗ trong khung đó (hệ quả của Q-P5): (a) chỉ thả khi thả tạo chỗ ngay, hay (b) thả như `main` | "Q-P15 chọn (a): chỉ thả `R` nếu việc giải phóng tạo đủ chỗ NGAY; không thả vô ích, không chờ GPU." (#195) | 3.3.4 (luật, bảng `q_p15`, đường bỏ `R` khác), B2-9, 5 (pb2), 5.1, 6.8 (QC chạy (a), (b) đã loại), PP-43, A.4 |
 | Q-P6-PM (xác nhận) | Phần tử rời `OVERFLOW` sang khoá riêng: kế thừa lượt đã tiêu hay đặt lại | "Q-P6-PM xác nhận: phần tử chuyển từ `OVERFLOW` sang khoá riêng PHẢI kế thừa số lần thử đã tiêu, không reset. Giữ tối đa 6 lần thử mỗi đợt và khoảng cách tối thiểu 500 ms giữa các khung retry; thành viên vào `OVERFLOW` muộn được phép có ít hơn 6 lượt. Gỡ chặn pb2 và pc0 (CI, phụ thuộc, review ADR vẫn giữ)." (#195) | 3.4.1, 3.4.2 (K0M), I-R3, 5 (pc0), 5.1, A.2 |
-| Q-P16 | Cửa sổ đứng yên khi GPU xong (3.3.3, RP-4): mã hôm nay không `poll` device và không đánh thức vòng lặp, `pending_release` của pool kẹt, E1 "bảo trì trả byte" không tới. (a) hẹn bảo trì nội bộ; (b) không đánh thức | "Hẹn bảo trì nội bộ ở `about_to_wait` khi còn `pending_release`: native `PollType::Poll` không chặn, tối đa MỘT lần mỗi T_MIN (500 ms), rút ô tiến độ trên luồng chủ sổ; wasm dùng callback + proxy nội bộ, gộp tín hiệu, không giả định phải poll. Bảo trì KHÔNG tự render: chỉ xin khung khi thật sự trả byte và điều kiện E1/headroom/retry hiện tại thoả; giữ giới hạn retry đã duyệt. Huỷ hẹn khi hết byte chờ / mất device / đóng cửa sổ; tín hiệu muộn hoặc lặp khác epoch không trả byte lần hai. Test pb1/pc1 chạy đường event-loop thật hoặc harness có poll/proxy thực (không chỉ mô hình): GPU xong khi đứng yên (kể cả minimize/hidden), chưa xong qua vài hẹn, không có khung mới vẫn trả byte, 0 redraw nếu không deficient, đúng retry nếu đủ headroom, callback trùng/muộn, teardown, wasm thực. Không busy-loop, không Wait, không trừ pending sớm. Q-P16 gỡ chặn SAU khi cập nhật kế hoạch; giữ gate Q-P3, pb1 và CI." (#195, bình luận `7916550230`, review head `8e3147d`; chép từ bản ghi quyết định của PM) | 0, 3.3.3 (hẹn bảo trì nội bộ), 3.3.5 (I-L7), 5 (pb1, pc1), 5.1, 6.5 (PP-55..PP-63), 6.7, RP-4, 8.3, 8.5, A.4 |
+| Q-P16 | Cửa sổ đứng yên khi GPU xong (3.3.3, RP-4): mã hôm nay không `poll` device và không đánh thức vòng lặp, `pending_release` của pool kẹt, E1 "bảo trì trả byte" không tới. (a) hẹn bảo trì nội bộ; (b) không đánh thức | "Hẹn bảo trì nội bộ ở `about_to_wait` khi còn `pending_release`: native `PollType::Poll` không chặn, tối đa MỘT lần mỗi T_MIN (500 ms), rút ô tiến độ trên luồng chủ sổ; wasm dùng callback + proxy nội bộ, gộp tín hiệu, không giả định phải poll. Bảo trì KHÔNG tự render: chỉ xin khung khi thật sự trả byte và điều kiện E1/headroom/retry hiện tại thoả; giữ giới hạn retry đã duyệt. Huỷ hẹn khi hết byte chờ / mất device / đóng cửa sổ; tín hiệu muộn hoặc lặp khác epoch không trả byte lần hai. Test pb1/pc1 chạy đường event-loop thật hoặc harness có poll/proxy thực (không chỉ mô hình): GPU xong khi đứng yên (kể cả minimize/hidden), chưa xong qua vài hẹn, không có khung mới vẫn trả byte, 0 redraw nếu không deficient, đúng retry nếu đủ headroom, callback trùng/muộn, teardown, wasm thực. Không busy-loop, không Wait, không trừ pending sớm. Q-P16 gỡ chặn SAU khi cập nhật kế hoạch; giữ gate Q-P3, pb1 và CI." (#195, bình luận `7916550230`, review head `8e3147d`; chép từ bản ghi quyết định của PM) | 0, 3.3.3 (hẹn bảo trì nội bộ), 3.3.5 (I-L7), 5 (pb1, pc1), 5.1, 6.5 (PP-55..PP-70), 6.7, RP-4, 8.3, 8.5, A.4 |
 | Chung | — | "Cho phép merge kế hoạch khi ghi quyết định và CI xanh, không tự mở rộng Layer V1; chưa nghiệm thu khi thiếu đo thực, wasm callback, A/B và ngân sách." | 0, 3.1, 6.7 (nghiệm thu) |
 
 **Quyết định của PM (không phải chủ dự án; chủ dự án xem và có thể đổi khi review).** Thẩm quyền: PM chỉ tự áp điều
@@ -982,7 +1038,11 @@ pc0 không còn chờ (5.1).
   với nhiều pass mỗi khung trên mọi backend; bề mặt `PostMultiplied` có pass chia alpha cuối (không đổi).
 - `on_submitted_work_done` trên `wasm32` và khi cửa sổ đứng yên (RP-4): đường callback → sổ chỉ đọc mã và mô hình A.4,
   chưa chạy; cơ chế đánh thức là Q-P16 = (a) (hẹn bảo trì nội bộ, 3.3.3): chỉ thiết kế và mô hình A.4, chưa có mã;
-  wasm thực chờ vòng lặp web (Q-P17); phân bố `pending_release` (N-L3) chưa đo.
+  wasm thực chờ vòng lặp web (Q-P17, chưa quyết); phân bố `pending_release` (N-L3) chưa đo.
+- Callback mất device native (`set_device_lost_callback`, `gpu/surface.rs:546-550` ở `fd25f24`) chạy lúc nào: wgpu gọi
+  nó ngay khi `destroy` hay trong một `poll`/`submit` sau đó tuỳ backend, chưa kiểm. Thiết kế 3.3.3 không phụ thuộc
+  điều này (chủ sổ đọc cờ trước và sau `poll`), mô hình A.4 phủ cả hai cách (`ngay` và `poll`); pb1 ghi cách thấy trên
+  llvmpipe vào PR.
 - Mô hình A.1 dùng phân bố cây tự đặt; số trung bình không đại diện giao diện thật. Chỉ S20, S20 gốc 4 mẫu, S10x2 là số
   chắc (tính từ định nghĩa).
 - Mô hình A.2 không mô hình hoá `headroom` thật hay bậc `Reduced`: `cost` 50/150 so `headroom` lấy từ tập quanh hai biên
@@ -1035,8 +1095,10 @@ trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước m�
    byte về và E1 xin khung, không khẳng định khung được vẽ khi thu nhỏ.
 6. **Hằng `T_MIN`.** Dùng chung hằng của `gpu/retry.rs` (WP-LAYER b9) hay hằng riêng cùng giá trị: pb1 có thể merge trước pc0,
    nên hằng phải ở chỗ pb1 dùng được; giá trị không đổi.
-7. **Mất device trên đường cửa sổ.** Sau `Error::Device` bộ vẽ có được dựng lại không (#128); nếu có, sổ mới và hẹn mới.
-   `GpuHealth` đủ cho điều kiện "device còn"; xác nhận ở pb1.
+7. **Mất device trên đường cửa sổ.** Thứ tự đã chốt ở 3.3.3 (Codex r7): callback chỉ đặt cờ, chủ sổ ghi nhận ở mọi mốc
+   (`note_device_lost`, chốt `lost_noted` như `TextureStore::note_lost`), giải phóng byte một lần, huỷ hẹn, không xin
+   khung. Còn chuyển sang pb1: sau `Error::Device` bộ vẽ có được dựng lại không (#128); nếu có, sổ mới, chốt mới và hẹn
+   mới. Tên hàm riêng (`note_device_lost`) chốt ở pb1; không thêm mục `pub`.
 8. **Đóng cửa sổ.** Byte chờ bị bỏ cùng sổ khi bộ vẽ bị bỏ (không trả); xác nhận không `debug_assert` nào đòi sổ rỗng khi
    bỏ, và `about_to_wait` sau `exit` (`event_loop.exiting()`) không đặt hẹn.
 9. **Wasm.** Q-P17 (vòng lặp web chưa có; chưa quyết, nhánh B hiện hành giữ test wasm thực làm điều kiện merge); khi
