@@ -1868,16 +1868,23 @@ struct PathGpuMeasure {
 
 /// `GRADIENT_WARMUP` khung khởi động rồi `GRADIENT_FRAMES` khung đo của `list` ở `PATH_TARGET`, scale
 /// `PATH_GPU_SCALE`, như `measure_scene` (mẫu trễ thu thêm tối đa `GRADIENT_DRAIN` khung không đo).
+///
+/// Bộ vẽ được dùng lại qua các cảnh, nên mẫu trễ của cảnh TRƯỚC (khung đo, khung thu thêm) có thể về trong khung khởi
+/// động của cảnh này. `warmup_excluded` chỉ đếm mẫu có `attempt_id` trong khoảng lần thử của chính các khung khởi động
+/// (mỗi lần thử một lần), nên luôn ≤ `GRADIENT_WARMUP`; mẫu của cảnh trước nằm ngoài cả khoảng đó lẫn cửa sổ đo, bị bỏ.
 fn measure_path_gpu(
     r: &mut OffscreenRenderer,
     list: &DisplayList,
     clear: Color,
 ) -> Result<PathGpuMeasure, String> {
     let mut samples: Vec<GpuSample> = Vec::new();
+    let mut warmup_first = None;
     for _ in 0..GRADIENT_WARMUP {
         r.render(list, PATH_TARGET, PATH_GPU_SCALE, clear, None)
             .map_err(|e| e.to_string())?;
-        samples.extend(r.last_frame_stats().gpu);
+        let stats = r.last_frame_stats();
+        warmup_first.get_or_insert(stats.frame_attempt_id);
+        samples.extend(stats.gpu);
     }
     let dropped_before = r.resource_stats().diagnostics.paths_dropped;
     let mut cpu = Vec::new();
@@ -1909,10 +1916,15 @@ fn measure_path_gpu(
         samples.extend(r.last_frame_stats().gpu);
         drained += 1;
     }
-    let warmup_excluded = samples
+    let warmup = warmup_first.unwrap_or(*window.start())..*window.start();
+    let mut warmed: Vec<u64> = samples
         .iter()
-        .filter(|s| s.attempt_id < *window.start())
-        .count();
+        .map(|s| s.attempt_id)
+        .filter(|id| warmup.contains(id))
+        .collect();
+    warmed.sort_unstable();
+    warmed.dedup();
+    let warmup_excluded = warmed.len();
     let mut measured: Vec<GpuSample> = samples
         .into_iter()
         .filter(|s| window.contains(&s.attempt_id))
