@@ -464,8 +464,8 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
   nguồn của mô hình (AST, `oracle_source_fails`): mỗi hàm oracle (`ladder_target`, `ladder_valid`,
   `refraction_read_oracle`) có đúng một `return`, là câu cuối thân hàm; oracle gọi `ladder_valid` trên thứ tự của thang.
   Đột biến loại *khúc xạ* (bỏ lùi, bỏ kẹp lề, bỏ kẹp dịch chuyển trong shader, bỏ kiểm giới hạn ở đường 3b, bỏ `+1`
-  song tuyến, luôn lùi; r9: bỏ kiểm cạnh ở bước 2, bỏ backdrop quá sớm, dịch 0 ⇒ bước 1 không kiểm cạnh, ba đột biến này
-  xanh với oracle fix8; ba đột biến nguồn: oracle thoát sớm khi dịch 0, `ladder_valid` trả sớm cho bước 2, oracle không
+  song tuyến, luôn lùi; r9: bỏ kiểm cạnh ở bước 2, bỏ backdrop quá sớm, dịch 0 ⇒ bước 1 không kiểm cạnh; hai
+  đột biến bỏ kiểm cạnh xanh với oracle fix8, "bỏ backdrop quá sớm" oracle fix8 đã đỏ; ba đột biến nguồn: oracle thoát sớm khi dịch 0, `ladder_valid` trả sớm cho bước 2, oracle không
   đánh giá thang) đều đỏ; "bỏ lùi" đỏ riêng ở ca r8 của bảng; ba phản ví dụ của r9 là ca hồi quy (oracle đỏ, oracle fix8
   xanh, quyết định thật của mô hình qua). Lưới không đổi (mọi lớp quyết định của thang, gồm bước 2 vì cạnh, bước 3 khi
   dịch 0 và bước 3 sau lùi vì miền, đã xảy ra trên lưới cũ; mô hình đòi mỗi lớp có mặt).

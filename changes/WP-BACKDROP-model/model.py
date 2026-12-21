@@ -1489,14 +1489,16 @@ def _dec_zero_disp_no_edge(box, dst, sigma_px, dmax, scale, lim=None, clamp=None
             (hit[0][0], hit[0][1], mc, hit[0][2]) if hit else ("3", None, mc, None))
 
 
-# Đột biến của phần khúc xạ: (tên, vá, ca của `MARGIN_CASES` phải đỏ riêng hoặc None). Ba đột biến r9 cuối cũng chạy
-# với oracle của bản fix8 (`_refraction_read_oracle_fix8`) để ghi rằng oracle cũ không thấy chúng.
+# Đột biến của phần khúc xạ: (tên, vá, ca của `MARGIN_CASES` phải đỏ riêng hoặc None). Ba đột biến r9 đầu cũng chạy
+# với oracle của bản fix8 (`_refraction_read_oracle_fix8`); `R9_FIX8_SEES` ghi oracle cũ có thấy từng đột biến không
+# (đo trên home1: hai đột biến bỏ kiểm cạnh oracle cũ không thấy; "bỏ backdrop quá sớm" oracle cũ đã thấy).
 REFRACT_R9_MUTANTS = (
     ("bỏ kiểm cạnh ở bước 2 (review Codex r9)", {"refraction_decision": _dec_step2_no_edge}, None),
     ("bỏ backdrop quá sớm: bước 1 không vừa ⇒ bước 3, không thử bước 2 (review Codex r9)",
      {"refraction_decision": _dec_skip_step2}, None),
     ("dịch 0 ⇒ bước 1 không kiểm cạnh (review Codex r9)", {"refraction_decision": _dec_zero_disp_no_edge}, None),
 )
+R9_FIX8_SEES = {name: name.startswith("bỏ backdrop quá sớm") for name, _, _ in REFRACT_R9_MUTANTS}
 REFRACT_MUTANTS = REFRACT_R9_MUTANTS + (
     ("bỏ lùi: kẹp m_c ở PARAM_CLAMP_PX rồi vẫn chạy (bản fix7; review Codex r8)",
      {"_margin_domain": lambda m, cl: min(m, cl)}, "σ 256, scale 512 (r8)"),
@@ -3253,9 +3255,10 @@ def main(argv):
         caught = refract_mutant_fails(patches, case)
         old = (refract_mutant_fails(dict(patches, refraction_read_oracle=_refraction_read_oracle_fix8), case)
                if name in r9_names else [])
-        tally("khúc xạ", name, caught and not old)
+        tally("khúc xạ", name, caught and (name not in r9_names or bool(old) == R9_FIX8_SEES[name]))
         out(f"ĐỘT BIẾN khúc xạ: {name}: " + (f"bị bắt: {caught[0][:110]}" if caught else "SỐNG")
-            + (f"; oracle fix8: {'đỏ' if old else 'xanh (không thấy)'}" if name in r9_names else ""))
+            + (f"; oracle fix8: {'đỏ' if old else 'xanh (không thấy)'}" if name in r9_names else "")
+            + ("" if name not in r9_names or bool(old) == R9_FIX8_SEES[name] else " (khác R9_FIX8_SEES)"))
     # Oracle khúc xạ (review Codex r9): ca hồi quy (phản ví dụ của r9) và đột biến nguồn (luật không `return` sớm).
     for name, box, dst, sig, raw, sc, lim, clamp, bad, want in oracle_regressions():
         caught = refraction_read_oracle(box, dst, sig, raw, sc, bad, lim, clamp)

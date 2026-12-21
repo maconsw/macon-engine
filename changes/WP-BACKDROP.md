@@ -1279,8 +1279,8 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    `rf2` của fix8; miễn không lý do), *lề*
    (bỏ kiểm: chỉ `as i32` bão hoà; bỏ lùi: kẹp ở `2^14` rồi chạy; kẹp vào `i32::MAX`), *khúc xạ* (trên vét cạn: bỏ lùi,
    đỏ riêng ở ca r8; bỏ kẹp lề; shader bỏ kẹp `Δ_c`; bỏ kiểm cạnh ở đường 3b; bỏ `+1` song tuyến; luôn lùi; r9: bỏ kiểm
-   cạnh ở bước 2, bỏ backdrop quá sớm, dịch 0 ⇒ bước 1 không kiểm cạnh, cả ba xanh với oracle fix8; ba phản ví dụ r9 là
-   ca hồi quy; đột biến nguồn: oracle thoát sớm khi dịch 0, `ladder_valid` trả sớm, oracle không đánh giá thang), *RAM* (bỏ bản sao
+   cạnh ở bước 2, bỏ backdrop quá sớm, dịch 0 ⇒ bước 1 không kiểm cạnh, hai đột biến bỏ kiểm cạnh xanh với oracle fix8;
+   ba phản ví dụ r9 là ca hồi quy; đột biến nguồn: oracle thoát sớm khi dịch 0, `ladder_valid` trả sớm, oracle không đánh giá thang), *RAM* (bỏ bản sao
    `public`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
    không lý do), *quét* (bảng số mới viết tay, bỏ một mục miễn, miễn không lý do, ô thuần số trong bảng miễn, khoảng
    trắng cuối dòng). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.
