@@ -1218,13 +1218,15 @@ văn bản trong **cùng** commit, chạy lại `--check`. Văn bản dẫn số
 
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 
-Lệnh: `bash remote-check.sh <worktree> glassfix7-model2 "set -o pipefail && python3 --version && python3
-changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `0faa80f` (glassplan-fix7, trước
-khi chép khối này; lượt `glassfix7-model` trước đó không chạy vì thư mục làm việc trên home1 bị xoá khi chờ khoá,
-`REMOTE_EXIT=2`). Dòng đầu do `python3 --version` in; dòng cuối do `remote-check.sh` in. Các dòng `ĐỘT BIẾN …` trước
-`MODEL OK` là đột biến (phụ lục A, việc 9): năm đột biến văn bản có tên (r3, r4, r5 và hai của r7), bốn mươi lăm đột
-biến mô hình theo loại, đột biến PG-22 ở ca `2^64 × 2^64`, năm đột biến quét, rồi ba dòng tổng (dòng `theo ô bảng
-sinh`: số bị bắt / số ô có chữ số của mỗi bảng sinh).
+Lệnh: `bash remote-check.sh <worktree> glassfix8-model2 "set -o pipefail && python3 --version && python3
+changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-22, cây làm việc ở `b51ccd0` (glassplan-fix8, trước
+khi chép khối này; lượt `glassfix8-model` trước đó bị dừng phía máy dev khi còn chờ khoá gate, không có đầu ra). Dòng
+đầu do `python3 --version` in; dòng cuối do `remote-check.sh` in. Hai dòng `KHÚC XẠ vét cạn` và `THAM CHIẾU bước tự
+trích` báo số trạng thái của vét cạn khúc xạ và số chỗ nêu bước được quét (glassplan-fix8). Các dòng `ĐỘT BIẾN …`
+trước `MODEL OK` là đột biến (phụ lục A, việc 9): năm đột biến văn bản có tên (r3, r4, r5 và hai của r7), bốn mươi sáu
+đột biến mô hình theo loại, đột biến PG-22 ở ca `2^64 × 2^64`, năm đột biến quét, ca hồi quy r8 của loại *tham chiếu*,
+sáu đột biến loại *khúc xạ*, rồi ba dòng tổng (dòng `theo ô bảng sinh`: số bị bắt / số ô có chữ số của mỗi bảng sinh;
+loại *tham chiếu* gồm 845 đột biến tự động, ca hồi quy và hai đột biến miễn).
 
 ```
 Python 3.10.12
@@ -1361,16 +1363,18 @@ refraction_normalized_finite = True
 hk_bytes = (('1 (3d)', 1156096, 1025024, 926720, 902144), ('2 (3c)', 786432, 655360, 557056, 532480), ('1 (σ_b 24 px)', 901632, 684160, 585856, 561280), ('3 (lùi đặc)', 524288, 393216, 294912, 270336))
 hk_cases = ((0, 16, 1200000, '1', 0, 1156096, 0, 0, ('1', 0)), (0, 16, 1100000, '1', 1, 1025024, 1, 0, ('2', 0)), (0, 16, 910000, '1', 3, 902144, 3, 0, ('2', 0)), (0, 16, 800000, '2', 0, 786432, 0, 1, ('2', 0)), (0, 16, 540000, '2', 3, 532480, 3, 1, ('2', 3)), (0, 16, 300000, '3', 2, 294912, 2, 2, ('3', 2)), (0, 16, 200000, '4', '—', 0, 0, 4, ('4', '—')), (24, 0, 700000, '1', 1, 684160, 2, 0, ('1', 1)))
 api_milestones = (('bl9', ('Blur', 'DropShadow'), (), ('`Effect`, `Blur`, `DropShadow`, `with_effects`, `effects()`, `MAX_EFFECTS_PER_LAYER`, `FrameStats::effect_passes`',), 'WP-BLUR 3.1'), ('bk2', ('Blur', 'DropShadow'), ('Backdrop',), (), '—'), ('gl2', ('Blur', 'DropShadow'), ('Backdrop', 'ColorMatrix', 'Noise'), (), '—'), ('gl5', ('Blur', 'DropShadow'), ('Backdrop', 'ColorMatrix', 'Noise'), (), '—'), ('gl7', ('Blur', 'DropShadow'), ('Backdrop', 'ColorMatrix', 'Noise'), (), '—'), ('gl6', ('Blur', 'DropShadow', 'Backdrop', 'ColorMatrix', 'Noise'), (), ('`Effect::Backdrop`', '`Effect::ColorMatrix`', '`Effect::Noise`', '`BackdropFilter` (gồm `glass`, `with_noise`, `with_highlight`), `MAX_BACKDROPS`, `FrameStats::backdrops`', 'kiểu `ColorMatrix`, `Noise`'), 'Q-K1, Q-G3'), ('rf2', ('Blur', 'DropShadow', 'Backdrop', 'ColorMatrix', 'Noise'), ('Refraction',), (), '—'), ('rf6', ('Blur', 'DropShadow', 'Backdrop', 'ColorMatrix', 'Noise', 'Refraction'), (), ('`Effect::Refraction`', 'kiểu `Refraction`'), 'WP-REFRACT `rf6`'))
-refraction_margin_cases = (('X17 (1)', 16.0, 16, (7912, 8216), 304, '3d', 16, 8209), ('trần − 1', 16383.0, 16383, (-8448, 24576), 33024, 'bước 2', 16383, 24576), ('đúng trần', 16384.0, 16384, (-8456, 24584), 33040, 'bước 2', 16384, 24577), ('trần + 0,5', 16384.5, 16384, (-8456, 24584), 33040, 'bước 2', 16385, 24578), ('`Ŝ.max + m_Δ` = `i32::MAX`', 2147475454.0, 16384, (-8456, 24584), 33040, 'bước 2', 2147475454, 2147483647), ('`Ŝ.max + m_Δ` = `i32::MAX` + 1', 2147475455.0, 16384, (-8456, 24584), 33040, 'bước 2', 2147475455, None), ('`c` = `i32::MAX`', 2147483647.0, 16384, (-8456, 24584), 33040, 'bước 2', 2147483647, None), ('`c` = `i32::MAX` + 1', 2147483648.0, 16384, (-8456, 24584), 33040, 'bước 2', 2147483647, None), ('scale `1e8`', 6400000000.0, 16384, (-8456, 24584), 33040, 'bước 2', 2147483647, None), ('scale `f32::MAX`', 2.1778070184865847e+40, 16384, (-8456, 24584), 33040, 'bước 2', 2147483647, None))
+refraction_margin_cases = (('X17 (1)', 16.0, 16, (7912, 8216), 304, 304, '3d, k 0', 16, 8209), ('trần − 1', 16383.0, 16383, (-8448, 24576), 33024, 33024, 'bước 2 (cạnh)', 16383, 24576), ('đúng trần', 16384.0, 16384, (-8456, 24584), 33040, 33040, 'bước 2 (cạnh)', 16384, 24577), ('trần + 0,5', 16384.5, None, None, None, None, 'bước 2 (miền)', 16385, 24578), ('`Ŝ.max + m_Δ` = `i32::MAX`', 2147475454.0, None, None, None, None, 'bước 2 (miền)', 2147475454, 2147483647), ('`Ŝ.max + m_Δ` = `i32::MAX` + 1', 2147475455.0, None, None, None, None, 'bước 2 (miền)', 2147475455, None), ('`c` = `i32::MAX`', 2147483647.0, None, None, None, None, 'bước 2 (miền)', 2147483647, None), ('`c` = `i32::MAX` + 1', 2147483648.0, None, None, None, None, 'bước 2 (miền)', 2147483647, None), ('scale `1e8`', 6400000000.0, None, None, None, None, 'bước 2 (miền)', 2147483647, None), ('scale `f32::MAX`', 2.1778070184865847e+40, None, None, None, None, 'bước 2 (miền)', 2147483647, None), ('σ 256, đúng trần', 16384.0, 16384, (-9488, 25616), 35104, 4388, '3b, k 0', 16384, 24576), ('σ 256, trần + 0,5', 16384.5, None, None, None, None, 'bước 2 (miền)', 16385, 24577), ('σ 256, scale 512 (r8)', 32768.0, None, None, None, None, 'bước 2 (miền)', 32768, 40960), ('σ 8, đúng trần', 16384.0, 16384, (-8496, 24624), 33120, 4140, '3b, k 3', 16384, 24576))
 effect_ram_rows = (('bk2', 32, 60, (5, 4), 492, 128), ('gl2', 32, 84, (5, 4), 612, 128), ('gl6', 84, 88, (5, 5), 924, 420), ('rf2', 84, 88, (6, 5), 1012, 420), ('rf6', 84, None, (6, 0), 544, 0))
-ĐỘT BIẾN có tên (r3: N-K2 sửa thành 1 B (0 MiB)): bị bắt, 3 lỗi, đầu: WP-BACKDROP.md:978 (neo '| N-K2 |'): '10.094.080' xuất hiện 0 lần, cần 1
-ĐỘT BIẾN có tên (r4: BackdropParamsGlass tail.params 208 ⇒ 209): bị bắt, 1 lỗi, đầu: WP-GLASS.md:616: bảng sinh layout:BackdropParamsGlass hàng '`tail.params`' cột 'offset': văn bản '20
-ĐỘT BIẾN có tên (r5: X17 (2) backdrop_read +25 ⇒ +24): bị bắt, 1 lỗi, đầu: WP-GLASS.md:472: bảng sinh table:x17 hàng '(2)' cột 'lề của `backdrop_read`': văn bản '`reach(σ_b) +
+KHÚC XẠ vét cạn: 68526 trạng thái (hằng nhỏ: clamp (24, 40), giới hạn (48, 96, 160)), 25724 khúc xạ chạy có dịch chuyển, đường gặp: 1:3a, 1:3b, 1:3c, 1:3d, 1:cull, 2:3a:miền, 2:3b, 2:3b:miền, 2:3c, 2:3c:miền, 2:cull:miền, 3:—, 3:—:miền
+THAM CHIẾU bước tự trích: 90 chỗ nêu trong 30 hàng bước, 11 miễn có lý do
+ĐỘT BIẾN có tên (r3: N-K2 sửa thành 1 B (0 MiB)): bị bắt, 3 lỗi, đầu: WP-BACKDROP.md:993 (neo '| N-K2 |'): '10.094.080' xuất hiện 0 lần, cần 1
+ĐỘT BIẾN có tên (r4: BackdropParamsGlass tail.params 208 ⇒ 209): bị bắt, 1 lỗi, đầu: WP-GLASS.md:642: bảng sinh layout:BackdropParamsGlass hàng '`tail.params`' cột 'offset': văn bản '20
+ĐỘT BIẾN có tên (r5: X17 (2) backdrop_read +25 ⇒ +24): bị bắt, 1 lỗi, đầu: WP-GLASS.md:489: bảng sinh table:x17 hàng '(2)' cột 'lề của `backdrop_read`': văn bản '`reach(σ_b) +
 ĐỘT BIẾN có tên (r7: doctest visibility trả về hàng bk2): bị bắt, 1 lỗi, đầu: doctest `effect_variants_not_public_before_gl6` (cặp `compile_fail`/đối chứng, 3.1): hàng ['bk2'] nê
-ĐỘT BIẾN có tên (r7: cột Cần của bk2 thêm bl9 (lệch mô hình)): bị bắt, 1 lỗi, đầu: WP-BACKDROP.md: cột Cần của bk2 ['bl3', 'bl9'] != mô hình ['bl3']
+ĐỘT BIẾN có tên (r7: cột Cần của bk2 thêm bl9 (lệch mô hình)): bị bắt, 2 lỗi, đầu: WP-BACKDROP.md: cột Cần của bk2 ['bl3', 'bl9'] != mô hình ['bl3']
 ĐỘT BIẾN mô hình [offset] trường không căn theo align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params_backdrop: mô hình (644, 656, 768) !=
 ĐỘT BIẾN mô hình [offset] BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ): bị bắt, 8 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (544, 544, 768) !=
-ĐỘT BIẾN mô hình [offset] ComposeParams: đổi chỗ mask_rect/mask_radii (cỡ không đổi): bị bắt, 2 lỗi, đầu: WP-GLASS.md:629: bảng sinh layout:ComposeParams hàng '`mask_
+ĐỘT BIẾN mô hình [offset] ComposeParams: đổi chỗ mask_rect/mask_radii (cỡ không đổi): bị bắt, 2 lỗi, đầu: WP-GLASS.md:655: bảng sinh layout:ComposeParams hàng '`mask_
 ĐỘT BIẾN mô hình [cỡ] cỡ struct không làm tròn lên align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params: mô hình (612, 612, 768) != ghim (61
 ĐỘT BIẾN mô hình [cỡ] FilterTail.params 21 ô (336 B): bị bắt, 20 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (556, 560, 768) !=
 ĐỘT BIẾN mô hình [cỡ] BackdropParams.w_rows 4 hàng (64 B): bị bắt, 13 lỗi, đầu: lệch ghim backdrop_params: mô hình (164, 176, 256) != ghim (
@@ -1380,9 +1384,9 @@ effect_ram_rows = (('bk2', 32, 60, (5, 4), 492, 128), ('gl2', 32, 84, (5, 4), 61
 ĐỘT BIẾN mô hình [tổng] cộng các ô bỏ ô cuối: bị bắt, 32 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 7570560 != ghim 100940
 ĐỘT BIẾN mô hình [diện tích] giao rỗng không xử lý (clip_to cũ): bị bắt, 57 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', '3c', 324
 ĐỘT BIẾN mô hình [diện tích] Ŝ không cắt theo đích: bị bắt, 58 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', '3c', 160
-ĐỘT BIẾN mô hình [diện tích] align8 làm tròn vào trong: bị bắt, 71 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 10032384 != ghim 10094
-ĐỘT BIẾN mô hình [diện tích] A không cộng lề khúc xạ m_Δ: bị bắt, 4 lỗi, đầu: lệch ghim sgl1_s2_refr_d0: mô hình (16, (1152, 952), 2057088
-ĐỘT BIẾN mô hình [bảng] X17: lề cột backdrop_read lệch 1 (hàm sinh bảng): bị bắt, 7 lỗi, đầu: WP-GLASS.md:471: bảng sinh table:x17 hàng '(1)' cột 'lề của
+ĐỘT BIẾN mô hình [diện tích] align8 làm tròn vào trong: bị bắt, 90 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 10032384 != ghim 10094
+ĐỘT BIẾN mô hình [diện tích] A không cộng lề khúc xạ m_Δ: bị bắt, 16 lỗi, đầu: lệch ghim sgl1_s2_refr_d0: mô hình (16, (1152, 952), 2057088
+ĐỘT BIẾN mô hình [bảng] X17: lề cột backdrop_read lệch 1 (hàm sinh bảng): bị bắt, 7 lỗi, đầu: WP-GLASS.md:488: bảng sinh table:x17 hàng '(1)' cột 'lề của
 ĐỘT BIẾN mô hình [then] then tính trung gian bằng f32 (PG-22; QC của chủ dự án): bị bắt, 15 lỗi, đầu: lệch ghim cm_then_cases: mô hình (('inf', '1.0', 'inf', '1.0
 ĐỘT BIẾN mô hình [then] then không kẹp kết quả (chỉ ép f32): bị bắt, 10 lỗi, đầu: lệch ghim cm_then_cases: mô hình (('3.402823669209385e+38',
 ĐỘT BIẾN mô hình [then] chuẩn hoá dấu số 0 trước khi ép f32 (bản fix5; review Codex r6): bị bắt, 2 lỗi, đầu: lệch ghim cm_then_cases: mô hình (('3.402823669209385e+38',
@@ -1390,7 +1394,7 @@ effect_ram_rows = (('bk2', 32, 60, (5, 4), 492, 128), ('gl2', 32, 84, (5, 4), 61
 ĐỘT BIẾN mô hình [chuẩn hoá] bỏ chuẩn hoá bevel +∞ khi dựng (chỉ NaN/âm, trần lúc vẽ; review Codex r5): bị bắt, 6 lỗi, đầu: lệch ghim refraction_normalize: mô hình (('thickness', 0.0,
 ĐỘT BIẾN mô hình [tên] cột cull ghi `m_Δ` cho tham số m_c (bản fix5; review Codex r6): bị bắt, 2 lỗi, đầu: cột '`m_Δ`' của bảng cull mang tên khác tham số 'm_c' ('`m_c
 ĐỘT BIẾN mô hình [tên] tham số của panel mang tên cũ m_refr: bị bắt, 1 lỗi, đầu: cột '`m_c`' của bảng cull: 'm_c' không là tham số của panel(
-ĐỘT BIẾN mô hình [tên] m_Δ không cộng +1 ở σ 0 (dùng m_c làm m_Δ): bị bắt, 43 lỗi, đầu: lệch ghim x17: mô hình (('1', '8.0', '16.0', 16, 16, 16, 16,
+ĐỘT BIẾN mô hình [tên] m_Δ không cộng +1 ở σ 0 (dùng m_c làm m_Δ): bị bắt, 33 lỗi, đầu: lệch ghim x17: mô hình (('1', '8.0', '16.0', 16, 16, 16, 16,
 ĐỘT BIẾN mô hình [API] Effect::Backdrop công khai sớm ở bk2 (review Codex r6): bị bắt, 24 lỗi, đầu: lệch ghim api_milestones: mô hình (('bl9', ('Blur', 'DropSha
 ĐỘT BIẾN mô hình [API] Effect::Backdrop thêm vào Effect ở bk2, công khai coi như gl6 (không bước nội bộ): bị bắt, 22 lỗi, đầu: lệch ghim api_milestones: mô hình (('bl9', ('Blur', 'DropSha
 ĐỘT BIẾN mô hình [API] ColorMatrix, Noise công khai ở gl2: bị bắt, 19 lỗi, đầu: lệch ghim api_milestones: mô hình (('bl9', ('Blur', 'DropSha
@@ -1399,30 +1403,38 @@ effect_ram_rows = (('bk2', 32, 60, (5, 4), 492, 128), ('gl2', 32, 84, (5, 4), 61
 ĐỘT BIẾN mô hình [API] gl6 trước gl7 (công khai trước M-V3): bị bắt, 11 lỗi, đầu: lệch ghim api_milestones: mô hình (('bl9', ('Blur', 'DropSha
 ĐỘT BIẾN mô hình [thang] bước 1 chỉ k = 0 khi σ_b = 0 có khúc xạ (bản fix5; review Codex r6): bị bắt, 11 lỗi, đầu: lệch ghim hk_cases: mô hình ((0, 16, 1200000, '1', 0, 115609
 ĐỘT BIẾN mô hình [thang] bỏ khúc xạ/backdrop trước khi hạ bậc E* (bước 1 chỉ k = 0 với mọi σ_b): bị bắt, 21 lỗi, đầu: lệch ghim hk_cases: mô hình ((0, 16, 1200000, '1', 0, 115609
-ĐỘT BIẾN mô hình [thang] backdrop σ_b > 0 không hạ theo k: bị bắt, 8 lỗi, đầu: lệch ghim hk_bytes: mô hình (('1 (3d)', 1156096, 1025024, 92
+ĐỘT BIẾN mô hình [thang] backdrop σ_b > 0 không hạ theo k: bị bắt, 11 lỗi, đầu: lệch ghim hk_bytes: mô hình (('1 (3d)', 1156096, 1025024, 92
 ĐỘT BIẾN mô hình [luồng] hồi quy r7: doctest đối chứng ở bk2 (Effect công khai giao ở bl9): bị bắt, 5 lỗi, đầu: `Effect` công khai (`Effect::Blur`, `with_effects` gọi từ cr
 ĐỘT BIẾN mô hình [luồng] hồi quy r7: FORCE_BACKDROP_SOLID giao ở bk9, dùng ở bk7, bk8: bị bắt, 5 lỗi, đầu: `FORCE_BACKDROP_SOLID`: dùng ở bk7 nhưng giao ở bk9, không p
 ĐỘT BIẾN mô hình [luồng] doctest mở rộng ở gl2 (gl2 merge được trước bl9): bị bắt, 3 lỗi, đầu: `Effect` công khai (`Effect::Blur`, `with_effects` gọi từ cr
 ĐỘT BIẾN mô hình [luồng] đổi bước giao: MAX_BACKDROPS giao ở bk5: bị bắt, 4 lỗi, đầu: `MAX_BACKDROPS`: dùng ở bk2 nhưng giao ở bk5, không phải tổ
 ĐỘT BIẾN mô hình [luồng] đổi bước dùng: DENY_SCENE_R dùng ở bk4 (trước bước giao bk5): bị bắt, 3 lỗi, đầu: `DENY_SCENE_R`: dùng ở bk4 nhưng giao ở bk5, không phải tổ t
 ĐỘT BIẾN mô hình [luồng] bỏ chuỗi tuần tự của WP-BACKDROP (chỉ cột Cần): bị bắt, 5 lỗi, đầu: `MAX_BACKDROPS`: dùng ở bk5 nhưng giao ở bk2, không phải tổ
-ĐỘT BIẾN mô hình [luồng] cột Cần của bk2 thêm bl9 trong mô hình (lệch văn bản): bị bắt, 1 lỗi, đầu: WP-BACKDROP.md: cột Cần của bk2 ['bl3'] != mô hình ['bl3', '
+ĐỘT BIẾN mô hình [luồng] cột Cần của bk2 thêm bl9 trong mô hình (lệch văn bản): bị bắt, 3 lỗi, đầu: WP-BACKDROP.md: cột Cần của bk2 ['bl3'] != mô hình ['bl3', '
 ĐỘT BIẾN mô hình [luồng] bảng api xếp bk3 trước bk2: bị bắt, 59 lỗi, đầu: lệch ghim api_milestones: mô hình (('bl9', ('Blur', 'DropSha
-ĐỘT BIẾN mô hình [lề] bỏ kiểm: m_c chỉ đổi `as i32` bão hoà (bản trước review Codex r7): bị bắt, 33 lỗi, đầu: lệch ghim refraction_margin_cases: mô hình (('X17 (1)', 16.0
-ĐỘT BIẾN mô hình [lề] kẹp lề vào `i32::MAX` thay `PARAM_CLAMP_PX`: bị bắt, 26 lỗi, đầu: lệch ghim refraction_margin_cases: mô hình (('X17 (1)', 16.0
+ĐỘT BIẾN mô hình [lề] bỏ kiểm: m_c chỉ đổi `as i32` bão hoà (bản trước review Codex r7): bị bắt, 62 lỗi, đầu: lệch ghim refraction_margin_cases: mô hình (('X17 (1)', 16.0
+ĐỘT BIẾN mô hình [lề] bỏ lùi: kẹp m_c ở PARAM_CLAMP_PX rồi vẫn chạy (bản fix7; review Codex r8): bị bắt, 57 lỗi, đầu: lệch ghim refraction_margin_cases: mô hình (('X17 (1)', 16.0
+ĐỘT BIẾN mô hình [lề] kẹp lề vào `i32::MAX` thay `PARAM_CLAMP_PX`: bị bắt, 34 lỗi, đầu: lệch ghim refraction_margin_cases: mô hình (('X17 (1)', 16.0
 ĐỘT BIẾN mô hình [RAM] bỏ bản sao `public` khỏi byte cấp phát: bị bắt, 9 lỗi, đầu: lệch ghim effect_ram_rows: mô hình (('bk2', 32, 60, (5, 4),
 ĐỘT BIẾN mô hình [cull] K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5): bị bắt, 5 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', 'cull', 0
 ĐỘT BIẾN mô hình [cull] Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop): bị bắt, 5 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', 'cull', 0
 ĐỘT BIẾN PG-22 (then bằng f32) ở ca 2^64 × 2^64: đỏ, r[0][0] = 1.0 thay 1.8446744073709552e+19 (trung gian f32 inf)
-ĐỘT BIẾN quét: bảng số mới viết tay (chưa sinh, chưa miễn): bị bắt: WP-BACKDROP.md:1487: bảng có số viết tay, không sinh từ mô hình, không miễn (ô đ
+ĐỘT BIẾN quét: bảng số mới viết tay (chưa sinh, chưa miễn): bị bắt: WP-BACKDROP.md:1524: bảng có số viết tay, không sinh từ mô hình, không miễn (ô đ
 ĐỘT BIẾN quét: bỏ một mục miễn bảng: bị bắt: WP-BACKDROP.md:67: bảng có số viết tay, không sinh từ mô hình, không miễn (ô đầu
 ĐỘT BIẾN quét: miễn bảng không lý do: bị bắt: WP-BACKDROP.md:67: bảng miễn thiếu lý do (ô đầu 'C-K1')
 ĐỘT BIẾN quét: ô thuần số trong bảng miễn (D-K): bị bắt: WP-BACKDROP.md:523: ô số '12.345' trong bảng viết tay (ô đầu 'K-1')
 ĐỘT BIẾN quét: khoảng trắng cuối dòng: bị bắt: WP-BACKDROP.md:523: khoảng trắng cuối dòng
+ĐỘT BIẾN tham chiếu: hồi quy r8: gl7 dùng bộ đo của bk14, cột Cần không có bk14: bị bắt: WP-GLASS.md: hàng gl7 nêu 'bk14' (…5 ở việc riêng (WP-BACKDROP 3.4 (4)) | bộ đo của `bk14`; kiểm giao/dùng cũ: xanh (không thấy)
+ĐỘT BIẾN khúc xạ: bỏ lùi: kẹp m_c ở PARAM_CLAMP_PX rồi vẫn chạy (bản fix7; review Codex r8): bị bắt: khúc xạ: trục x đọc [-210.66666666666669, 217.66666666666669] ngoài A [-48, 55] (dịch 191.66666666666669 px, m
+ĐỘT BIẾN khúc xạ: bỏ kẹp lề: m_c = ⌈c⌉ không kiểm miền: bị bắt: khúc xạ: m_c 25 ngoài miền clamp hoặc A (-48, -48, 56, 56) ngoài i32 (Ŝ (0, 0, 8, 8), đích (48, 24), σ 0.25, Δ
+ĐỘT BIẾN khúc xạ: bỏ kẹp dịch chuyển: shader không kẹp Δ_c vào trần MAX_OFFSET_DP: bị bắt: khúc xạ: trục x đọc [-269.0, 276.0] ngoài A [-40, 47] (dịch 250.0 px, m_c 16, đường 3b, k 1) (Ŝ (0, 0, 8, 8),
+ĐỘT BIẾN khúc xạ: bỏ kiểm giới hạn texture ở đường 3b: bị bắt: khúc xạ: target 104 × 104 / d 2 vượt giới hạn 48 (Ŝ (0, 0, 8, 8), đích (48, 24), σ 0.25, Δ thô 0.3, scale 76.6
+ĐỘT BIẾN khúc xạ: bỏ +1 song tuyến ở σ 0 (m_Δ = m_c): bị bắt: khúc xạ: trục x đọc [-8, 16] ngoài A [-8, 15] (dịch 8 px, m_c 8, đường 3d, k 0) (Ŝ (0, 0, 8, 8), đích (48, 24)
+ĐỘT BIẾN khúc xạ: luôn lùi khúc xạ: bị bắt: khúc xạ lùi thừa ở bước 2: ⌈c⌉ 0 trong miền và có bậc vừa (Ŝ (0, 0, 8, 8), đích (48, 24), σ 0, Δ thô 0, scale
 ĐỘT BIẾN: văn bản 456/456 bị bắt; có tên 5/5; ghim 135/135
-ĐỘT BIẾN theo ô bảng sinh: layout:BackdropParams 35/35; layout:BackdropParamsGlass 56/56; layout:ComposeParams 35/35; layout:EffectParamsBackdrop 38/38; layout:FilterTail 11/11; layout:SingleFilterParams 26/26; table:api 12/12; table:cm_then 47/47; table:cull 86/86; table:effect_ram 29/29; table:flow 31/31; table:hk_bytes 24/24; table:hk_ladder 72/72; table:refraction_margin 102/102; table:refraction_normalize 51/51; table:x17 54/54
-ĐỘT BIẾN theo loại: offset 3/3; cỡ 3/3; tổng 4/4; diện tích 4/4; bảng 1/1; cull 2/2; chuẩn hoá 1/1; then 4/4; tên 3/3; thang 3/3; API 6/6; luồng 8/8; lề 2/2; RAM 1/1; phủ ghim 137/137; quét 5/5
-MODEL OK: 135 kết quả (135 ghim, 0 miễn), 16 bảng sinh (709 ô số), 33 bảng viết tay có số đều miễn có lý do, 173 mục số gắn neo (53 neo), 34 chuỗi sai cũ vắng, 1492 đột biến đều bị bắt
+ĐỘT BIẾN theo ô bảng sinh: layout:BackdropParams 35/35; layout:BackdropParamsGlass 56/56; layout:ComposeParams 35/35; layout:EffectParamsBackdrop 38/38; layout:FilterTail 11/11; layout:SingleFilterParams 26/26; table:api 12/12; table:cm_then 47/47; table:cull 86/86; table:effect_ram 29/29; table:flow 34/34; table:hk_bytes 24/24; table:hk_ladder 72/72; table:refraction_margin 136/136; table:refraction_normalize 51/51; table:x17 54/54
+ĐỘT BIẾN theo loại: offset 3/3; cỡ 3/3; tổng 4/4; diện tích 4/4; bảng 1/1; cull 2/2; chuẩn hoá 1/1; then 4/4; tên 3/3; thang 3/3; API 6/6; luồng 8/8; tham chiếu 848/848; lề 3/3; khúc xạ 6/6; RAM 1/1; phủ ghim 137/137; quét 5/5
+MODEL OK: 135 kết quả (135 ghim, 0 miễn), 16 bảng sinh (746 ô số), 33 bảng viết tay có số đều miễn có lý do, 173 mục số gắn neo (53 neo), 34 chuỗi sai cũ vắng, 2384 đột biến đều bị bắt
 REMOTE_EXIT=0
 ```
 
