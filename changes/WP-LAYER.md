@@ -3191,3 +3191,61 @@ các bộ đếm này). `units` của path giữ qua phát lại: khi lần phá
 vừa ngân sách, công tiêu thêm được đếm (công thật) và có thể lớn hơn đường không lớp; cảnh test hoãn ngay ở lần tính
 công đầu nên không đi qua nhánh này. `shapes` giữ: chữ dài hơn `LAYOUT_CACHE_MAX_TEXT` (không vào cache) được shape lại
 ở mỗi lần phát lại và đếm (công thật), chưa có test.
+
+## Nhật ký sửa layerb4-fix3
+
+Nguồn: review Codex layerb4-r3 trên PR #199 (HEAD `80d0581`; 1 chặn, 3 "nên sửa", 1 "nhỏ"). Cơ chế bản chụp hạch toán
+phát lại của fix2 không bị phản đối và không đổi.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | Lượt tính biên của lớp dàn TOÀN BỘ chuỗi chữ (`text_bounds` → `layout_extent` → `build_layout`/`shape_layout`) trước khi kiểm ngân sách, trong khi đường vẽ (`TextRenderer::queue_text`) cắt chuỗi theo chỗ trước khi dàn | Đúng. Trong lượt biên, `text_bounds` là chỗ DUY NHẤT gọi dàn chữ (rect, path, viewport không dàn chữ). `layer_long_text_small_budget_cut_before_layout` trên `dad38d1` (test trước sửa), home1 llvmpipe: đỏ ở lớp `o = 1`, `longest_shaped=1000000` (cap 131072, vẽ thẳng 130816), RAM đỉnh 132 → 365 MiB (+233 MiB, ngân sách CPU 8 MiB), `TEST_EXIT=101` | Hàm cắt chung `text_render::budget_cut(text, (gpu, cpu))` (số ký tự vừa chỗ và byte cắt), dùng cho cả `queue_text` (chỗ của phiên nhận chỗ, hành vi không đổi) và `layer_bounds::text_bounds` (chỗ tối đa = hạn ngân sách `(max_gpu_bytes, max_cpu_bytes)`, do `Gpu::add_layer` truyền qua `content_bounds`). Chỗ của mọi phiên nhận chỗ không vượt hạn này (`Accounting::headroom_split`), nên đường vẽ chỉ dàn một phần đầu của phần lượt biên đã dàn: biên vẫn là cận trên của mực (như trước, biên của chuỗi dài hơn chứa mực của phần đầu ngắn hơn, nới 1 em) |
+| 2 | Thiếu ca hồi quy chữ dài trong lớp dưới ngân sách nhỏ | Đúng | `layer_long_text_small_budget_cut_before_layout` (1.000.000 "W" cỡ 8 dp, GPU 16 MiB / CPU 8 MiB, vẽ thẳng rồi lớp `o = 1` và `o = 0,5`): (i) chuỗi dài nhất được dàn (móc test `text::take_longest_shaped`) ≤ cap; (ii) `Error::Budget`; (iii) A/B với vẽ thẳng; (iv) RAM đỉnh tăng < 64 MiB, đo trong tiến trình con riêng (dưới). `content_bounds_cut_text_to_room` (CPU): biên của 100 "W" với chỗ đủ 5 instance (CPU hay GPU) bằng biên của 5 "W", hẹp hơn biên cả chuỗi |
+| 3 | `mut_b4.py`: Windows chỉ `p.kill()` rồi `communicate()` không hạn | Đúng. Self-test mới chạy với `mut_b4.py` của `80d0581` trên Windows: `run` chờ 90,1 s (tới khi tiến trình cháu tự thoát) | `kill_tree`: POSIX `killpg` (phiên riêng, như cũ), Windows `taskkill /T /F /PID` rồi `p.kill()`; sau khi giết `communicate(timeout=DRAIN_S)` (30 s), pipe còn bị giữ thì bỏ phần còn lại, vẫn TIMEOUT. Self-test `test_run_kills_tree_holding_pipe` (con tạo cháu ngủ giữ pipe; trả trong `timeout + DRAIN_S/2`), `test_run_bounded_when_pipe_stays_held` (giết riêng con, `DRAIN_S` = 2: trả TIMEOUT, không treo) |
+| 4 | `note_ink(quad.and_then(leaf_ink))` tính biên cả khi `tracks_ink == false` (rect, path) | Đúng (cờ chỉ kiểm trong `note_ink`) | Kiểm `build.tracks_ink` trước khi tính, như nhánh bóng. Không đổi hành vi: A/B dưới |
+| 5 (nhỏ) | `layout_extent` còn `cfg_attr(not(test), allow(dead_code))` và chú thích b3 | Đúng | Bỏ cả hai; tài liệu nói người gọi cắt chuỗi trước. Clippy `-D warnings` xanh (gate) |
+
+**Lệch so với yêu cầu ở mục 1, 2.** (a) So sánh ẢNH lớp có chữ bị cắt với đường không lớp không làm được: khung cắt chữ
+luôn trả `Error::Budget` không kèm ảnh (`offscreen_result` khi `over_budget` tăng). Thay bằng A/B bộ đếm: lớp `o = 1`
+bỏ đúng số ký tự/glyph như vẽ thẳng (`over_budget` +869.184 cả hai, tức vẽ cùng phần đầu); lớp `o = 0,5` (L7) +869.185,
+nhiều hơn 1 vì quad ghép của lớp không còn chỗ (chỉ in, không khẳng định); và `content_bounds_cut_text_to_room` cho biên
+theo phần đầu. (b) Phép RAM đỉnh đo trong tiến trình con: lần đầu đo trong tiến trình test (đặt lại đỉnh qua
+`/proc/self/clear_refs`), gate song song đỏ giả (+108 MiB với chuỗi đã cắt đúng 131.072, do test khác cùng tiến trình).
+Nay tiến trình cha chạy (i)–(iii), rồi trên Linux chạy chính binary test (`--exact`, biến `MACON_LAYER_LONG_TEXT_PEAK`)
+và giữ khoá GPU (`lock_gpu`) suốt lúc con chạy, nên không có hai tiến trình vẽ GPU cùng lúc. Ngoài Linux chỉ (i)–(iii).
+
+**Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`): đỏ trước sửa như bảng. Trên `6a61685` (bản sao):
+`cargo test -p macon-engine --lib --locked -- offscreen::layer_tests gpu::layer_plan_tests::content_bounds_cut_text_to_room
+--nocapture` (song song): 33 passed, 0 failed; tiến trình con: lớp `o = 1` (L4) `longest_shaped=131072` (cap 131072,
+vẽ thẳng 130816), RAM đỉnh 129,7 → 179,7 MiB (+50); lớp `o = 0,5` (L7) 131072, 167,3 → 195,3 MiB (+28).
+
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `6a61685`, home1): baseline 32/32 xanh,
+`MUT_SUMMARY killed=31/31 survived=0 compile_error=0 invalid=0 timeout=0`, mã thoát 0. M1–M29 vẫn bị bắt (điểm vá
+khớp mã mới, self-test `test_each_patch_matches_once`); mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M30 | lượt biên dàn cả chuỗi chữ (`layer_bounds::text_bounds` bỏ cắt) | `layer_long_text_small_budget_cut_before_layout` |
+| M31 | bộ vẽ lớp truyền chỗ không giới hạn cho lượt biên (`Gpu::add_layer`) | `layer_long_text_small_budget_cut_before_layout` |
+
+Lượt đột biến đầu trên `617c9d2` dừng ở baseline (phép RAM trong cùng tiến trình đỏ giả như trên), không tính.
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `cc196e8`,
+B = `617c9d2` (gồm mục 1 và 4; sau đó chỉ tệp test `#[cfg(test)]` đổi), cả hai cộng bản vá thăm dò không commit của
+fix1. Hai cây `2 passed`, mỗi cây 164 tệp; hai bảng `sha256sum` bằng nhau (`cmp`): **164/164 bằng nhau**. Bảng 82 dòng
+ảnh/lỗi có sha256 `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906`, đúng bảng của b4; 82 `.stats`
+có 82 sha256 khác nhau.
+
+**Gate** (home1, trên `6a61685`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.260 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Lượt gate đầu trên `617c9d2` đỏ (phép RAM
+trong cùng tiến trình, như trên). Cục bộ: `cargo fmt --check`, `python tools/generate_codemap.py --check` khớp,
+`check_boundaries.py` OK, `check_user_docs.py` OK, `python -m unittest discover -s tools` 307 OK,
+`python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** chi phí CPU của lượt biên với chữ dài khi ngân sách mặc định (không giới hạn: không cắt, như đường vẽ);
+phép RAM trên Windows (chỉ Linux); biên độ của phép RAM (+50 MiB so với ngưỡng 64 MiB, cùng ngưỡng với
+`tests/budget_peak.rs`) chưa đo nhiều lần; job `wasm` không chạy (đổi chỉ nằm trong `gpu/`, `text/` và test).
