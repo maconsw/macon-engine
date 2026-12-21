@@ -331,8 +331,9 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
 
 - **`Down`/`H` đọc gốc.** Dùng `fs_down`/`fs_blur` của WP-BLUR (`gpu/effect.wgsl`), thêm cờ `flags` bit 1 "đọc gốc":
   texel nguồn `q` đọc qua `read_P` (3.3) thay vì "ngoài biên ⇒ 0". `EffectParams` thêm hai trường `read_box: vec4<i32>`
-  (`T_P`) và `clamp_box: vec4<i32>` (`G_P`): `SIZE` 612 + 32 = 644 ⇒ `roundUp(16, 644) = 656` B; stride ở alignment
-  256 vẫn `roundUp(256, 656) = 768` B (tính, A.2). Đổi `SIZE` thì chạy lại `uniform_slots_do_not_overlap` và
+  (`T_P`) và `clamp_box: vec4<i32>` (`G_P`), nối sau bảng U-B của WP-BLUR 3.7 (raw 612, `SIZE` 624): hai trường căn 16
+  nằm ở offset 624 và 640 ⇒ raw 656, `SIZE` 656; stride ở alignment 256 vẫn `roundUp(256, 656) = 768` B (mô hình,
+  khoá `effect_params_backdrop`, A.2). Đổi `SIZE` thì chạy lại `uniform_slots_do_not_overlap` và
   `effect_uniform_size_matches_wgsl` của WP-BLUR (R-B10). Không mặt nạ ở chuỗi backdrop (cờ bit 0 tắt).
 - **`gpu/backdrop.wgsl`** (mới, `bk5` biến thể lùi, `bk6` biến thể chạy): entry `fs_backdrop` và `fs_backdrop_solid`,
   pipeline theo (entry, định dạng, số mẫu). Mỗi fragment tại tâm pixel `p` (toạ độ khung):
@@ -353,8 +354,11 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
 - **Uniform của lệnh ghép:** struct WGSL riêng `BackdropParams` đặt trong **cùng** bố trí ô U-B của WP-BLUR (cửa sổ `SIZE`
   byte, cùng stride, cùng khối): `w_rows: array<vec4<f32>, 3>` (48), `tint` (16), `fallback` (16), `mask_rect`,
   `mask_radii` (32), `bhat_origin`, `n_origin`, `c_origin` (`vec2<i32>` × 3, 24), `opacity: f32`, `d: u32`, `flags: u32`
-  (12) ⇒ 148 ⇒ `roundUp(16) = 160` B ≤ `SIZE` (tính, A.2). `min_binding_size` của layout ghép = 160; test
-  `backdrop_uniform_size_matches_wgsl` (cùng cách WP-BLUR). Nhóm 0 uniform, nhóm 1 ba texture (`B̂`, `N`, `C`; thiếu thì
+  (12) ⇒ raw 148 ⇒ `roundUp(16) = 160` B ≤ `SIZE` (mô hình, khoá `backdrop_params`, A.2). `min_binding_size` của
+  layout ghép = 160 ở WP này; WP-GLASS `gl3` nối số hạng glass và đuôi bộ lọc vào cùng struct, raw 540 ⇒ **544 B** (WP-GLASS
+  A.3.3, khoá `backdrop_params_glass`), vẫn ≤ `SIZE` 656 nên stride ô không đổi. Test
+  `backdrop_uniform_size_matches_wgsl` (cùng cách WP-BLUR: `min_binding_size` đúng cỡ không lỗi, cỡ − 16 có lỗi) chạy
+  lại khi cỡ đổi. Nhóm 0 uniform, nhóm 1 ba texture (`B̂`, `N`, `C`; thiếu thì
   bind texture 1 × 1 trong suốt dùng chung): 3 ≤ `max_sampled_textures_per_shader_stage` 16.
 - Đọc mọi texture bằng `textureLoad` có kiểm biên tường minh (WP-BLUR R-B5), không sampler.
 
@@ -588,8 +592,9 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
 | **G-K4** | Ảnh thuật toán `f64` lượng tử của mỗi cảnh golden | sha256 ghim; đổi ⇒ PM duyệt ảnh ghi ra `target/` (không commit PNG, Q-B5) | `bk1` |
 | **ĐO-K3** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã) mỗi cảnh; không cổng | `bk6`–`bk8`, PR |
 
-- **Vì sao G-K1 đặt ở `N_blur`, không ở ảnh cuối.** Ma trận bão hoà `s = 1,8` có hàng `(1,63, −0,57, −0,06)` (tính từ
-  `ℓ`): sai số tuyến tính của `N_blur` khuếch đại tới tổng trị tuyệt đối hệ số (≈ 2,26 lần) trước khi kẹp. Q4 là tiêu chí
+- **Vì sao G-K1 đặt ở `N_blur`, không ở ảnh cuối.** Ma trận bão hoà `s = 1,8` có hàng R `(1,63, −0,57, −0,06)` (mô
+  hình, khoá `sat18_rows`): sai số tuyến tính của `N_blur` khuếch đại tới tổng trị tuyệt đối hệ số của hàng trước khi
+  kẹp, lớn nhất ở hàng B: 2,48 lần (hàng R 2,26, hàng G 1,46; khoá `sat18_row_abs_sums`). Q4 là tiêu chí
   của **blur**; phần lọc màu là phép tính chính xác (G-K3), không có sai số thuật toán.
 - **Cảnh của cổng** (mỗi cảnh chạy σ ∈ {4, 12, 24, 48, 128} px, `s` ∈ {1; 1,8}, `b` ∈ {1; 0,6}, `tint` trong suốt và trắng
   alpha 0,12): (a) nền bàn cờ đen/trắng ô 16 px dưới bảng; (b) nền gradient tối (khả năng dải màu, bằng chứng (1) của Q10);
@@ -806,8 +811,8 @@ của chủ dự án vẫn mở.
 ## 9. WP sau cần gì từ WP-BACKDROP
 
 - **WP-GLASS:** `gpu/backdrop.wgsl` (thêm số hạng `noise`, `highlight` ở bước 5–6 của 3.6, cùng pass ghép, không thêm
-  pass), `BackdropParams` (160 B; WP-GLASS thêm số hạng glass và đuôi bộ lọc có thẻ loại, 384 B ≤ `SIZE` 656, WP-GLASS
-  C.1), `ℓ` dùng chung, bộ đếm, thang H-K, kit đột biến. Công khai một đợt
+  pass), `BackdropParams` (160 B; WP-GLASS thêm số hạng glass và đuôi bộ lọc có thẻ loại, raw 540, **544 B** ≤ `SIZE`
+  656, WP-GLASS A.3.3), `ℓ` dùng chung, bộ đếm, thang H-K, kit đột biến. Công khai một đợt
   (Q-K1).
 - **WP-REFRACT:** `m_Δ` trong `gpu/backdrop_plan.rs` (một chỗ, `0019:346`), bước 2 của H-K, lấy mẫu `N` tại `p + Δ_c`
   trong `fs_backdrop` (thay bước 3), `read_P` cho phần vùng thu ngoài gốc, và đường thu mở rộng 3d khi σ 0 có khúc xạ

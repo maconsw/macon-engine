@@ -104,12 +104,18 @@ cần home1/RTX". Không số nào ở đây là số đo GPU; không chạy car
   `params[5i].x = amount`, phần còn lại 0), `count: u32`; gốc neo hạt `anchor: vec2<i32>` một lần cho cả lớp (mọi `Noise`
   của một lớp có cùng gốc neo theo QĐ-6). Shader lặp `i = 0 .. count` và rẽ theo `kinds[i]`: áp đúng một phép mỗi ô,
   không gộp, không sắp lại. Seed để ở `vec4<u32>` riêng, không `bitcast` vào `f32` (tránh mẫu bit NaN qua bộ nhớ uniform).
-  Cỡ (tính, C.1, luật bố trí WGSL): `ComposeParams` (lớp không backdrop) = `FilterTail` + mặt nạ 32 B + `anchor`,
-  `c_origin` 16 B + `opacity`, `flags`, `count` 12 B ⇒ 412 ⇒ **416 B** ≤ `SIZE` 656; `BackdropParams` của WP-BACKDROP
-  (160 B) + số hạng glass `vec4` (`noise`, `highlight`, `W`, 0) + `FilterTail` + `anchor`, `count` ⇒ 380 ⇒ **384 B** ≤ 656;
-  ô của pass riêng (`fs_color_matrix`/`fs_noise`, một ô có thẻ) 164 ⇒ **176 B**. Cả ba nằm trong ô U-B có sẵn: stride vẫn
-  `roundUp(256, 656) = 768` B (alignment 256 của `Limits::default()`), nên mô hình byte uniform của WP-BACKDROP 3.5
-  (`(số pass hiệu ứng + 1) × 768`) **không đổi**; nếu đứng riêng, 416 và 384 B đều có stride 512 B.
+  Cỡ (mô hình `changes/WP-BACKDROP-model/model.py`, khoá `compose_params`, `backdrop_params_glass`,
+  `single_filter_params`; luật bố trí WGSL, offset từng trường do hàm `layout` sinh, C.1): `ComposeParams` (lớp không
+  backdrop) = `FilterTail` (offset 0, 352 B) + `mask_rect`, `mask_radii` (352, 368) + `anchor`, `c_origin` (384, 392) +
+  `opacity`, `flags`, `count` (400, 404, 408) ⇒ raw 412 ⇒ **416 B** ≤ `SIZE` 656; `BackdropParams` của WP-BACKDROP
+  (raw 148, offset cuối `flags` 144) + số hạng glass `glass: vec4<f32>` (`noise`, `highlight`, `W`, 0; offset 160) +
+  `FilterTail` (`kinds` 176, `seeds` 192, `params` 208..528) + `anchor` (528), `count` (536) ⇒ raw 540 ⇒ **544 B** ≤ 656;
+  ô của pass riêng (`fs_color_matrix`/`fs_noise`, một ô có thẻ) raw 164 ⇒ **176 B**. Cả ba nằm trong ô U-B có sẵn: stride
+  vẫn `roundUp(256, 656) = 768` B (alignment 256 của `Limits::default()`), nên mô hình byte uniform của WP-BACKDROP 3.5
+  (`(số pass hiệu ứng + 1) × 768`) **không đổi**; nếu đứng riêng, stride là 512 B cho 416 B và 768 B cho 544 B.
+  `min_binding_size` của layout ghép backdrop (cả `fs_backdrop` lẫn `fs_backdrop_solid`, A.3.3 dưới) là 544 từ `gl3`;
+  test `backdrop_uniform_size_matches_wgsl` của WP-BACKDROP (`bk6`) chạy lại với 544 và 544 − 16 (như
+  `effect_uniform_size_matches_wgsl` của WP-BLUR), `compose_uniform_size_matches_wgsl` mới cho 416.
 - **Mã hoá trên CPU** (`gpu/compose.rs`, `pub(crate)`, thuần): `encode_tail(&[Effect]) -> FilterTail` nhận đuôi đã tách
   (WP-BLUR `check_chain` đã bảo đảm ≤ 4 phần tử), ghi ô theo chỉ số danh sách; test đặt giá trị trên bytes (C.1).
 - **Biên (QĐ-12):** lề 0 (pixel alpha 0 giữ trong suốt), `effect_chain_bounds` thêm hai bước lề 0.
