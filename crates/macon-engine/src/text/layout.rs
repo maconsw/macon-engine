@@ -288,10 +288,8 @@ impl TextSystem {
 
     /// Hộp bố cục (dp), cỡ em lớn nhất (dp) và có glyph không của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
     /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau trúng bộ nhớ đệm. Dùng cho
-    /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ
-    /// không được vẽ).
-    // Người nhận: bộ vẽ lớp (WP-LAYER b4); b3 chỉ test gọi.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`; người gọi cắt chuỗi dài theo ngân sách trước,
+    /// như đường vẽ). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ không được vẽ).
     pub(crate) fn layout_extent(
         &mut self,
         text: &str,
