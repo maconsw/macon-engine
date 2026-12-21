@@ -807,6 +807,18 @@ chạy: Q-P6-PM đổi số lần thử theo hạn và thời điểm phục h�
   (5) bộ phân tích bỏ sự kiện nhiều phần tử ⇒ `ast.literal_eval` cả danh sách, đếm sự kiện, mọi dòng đầu ra phải được
   nhận; (6) không timeout, `while True` ⇒ timeout tiến trình con, `MAX_STEPS`, assert thời gian tiến; (7) trạng thái
   cargo ở đầu tệp đồng bộ với A.3; (8) K0 thành dòng có nhãn, tập dòng R-E = `ROWS` do `check_plan.py` kiểm.
+- 2026-12-21 (lượt sửa sau review Codex r3 và quyết định Q-P13/Q-P14 của chủ dự án): (1) `SceneRoom::hard_fits` bỏ sót ⇒
+  gốc của lớp lỗi "hạch toán bỏ sót một đường": bảng B2 lập bằng Strix cho **mọi** nơi đọc byte pool/ngân sách (17 nơi,
+  cộng một nơi ngoài phạm vi), hai hàm đọc `accounted()`/`release_gain`, I-L6, mô hình `ledger_model.py` (A.4) kiểm đẳng
+  thức và mọi nơi đọc ở mọi trạng thái, mỗi nơi đọc một đột biến; ngoài hai nơi Codex nêu, lập bảng tìm thêm bốn nơi coi
+  byte ô vừa thả là trả ngay (B2-6..B2-9) ⇒ Q-P15; (2) `scene` bỏ `R` đang `Pending(HeldGrant)` ⇒ `scene` gồm phần dành
+  trước của `R` sống, kiểm trước và sau `commit`; (3) nhóm `OVERFLOW` lấy chi phí lớn nhất ⇒ (a) theo thành viên
+  (Q-P8-PM, ADR 0015 `0015:446`), ca 64/65, I-R7 có oracle độc lập; (4) thẩm quyền Q-P6-PM ⇒ chờ chủ dự án xác nhận, pc0
+  chờ; (5) N-P6 và `MAX_TIMED_PASSES` ⇒ số đo GPU theo pass trên S8 (≤ 16 pass), S20 chỉ đo CPU và thời gian `render`,
+  phần còn lại là mô hình; (6) ca hai phần tử ⇒ `assert` trực tiếp 12 sự kiện, đột biến "lịch sai"; (7) oracle gán thiếu
+  ⇒ kiểm số phần tử gán và chỉ số ô, hai ca âm mới; (8) đột biến "bị bắt" khi mọi mã thoát ≠ 0 ⇒ phân loại theo nhãn
+  `assert`, đột biến không hợp lệ làm đỏ; (9) `code_block` trả `None` ⇒ báo thiếu khối có kiểm soát, ca xoá tiêu đề. Ghi
+  Q-P13 = (a), Q-P14 = duyệt (8.2) và yêu cầu QC nhiều khung của chủ dự án (6.8, A.4).
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
@@ -892,25 +904,35 @@ hai phần tử: 12 sự kiện [(500, [0]), (1500, [0]), (2000, [1]), (3000, [1
 ```
 
 Ca một phần tử là `assert` (khớp I-L10 của WP-LAYER). Kẹp hạn theo `last + T_MIN` (3.4.2) có từ lần chạy đầu (suy ra
-khi viết bảng, không phải mô hình tìm ra). Năm đột biến của mô hình (gồm "K0M tắt", hành vi bản trước mà Codex r2 tìm ra,
-và "nhóm `OVERFLOW` bỏ qua K3", lỗi Codex r1b) chạy trong `check_plan.py` ở chế độ `--fixed-only`, mỗi đột biến phải đỏ
-(A.3).
+khi viết bảng, không phải mô hình tìm ra). Bảy đột biến của mô hình (gồm "K0M tắt", hành vi bản trước mà Codex r2 tìm
+ra, "nhóm `OVERFLOW` bỏ qua K3", lỗi Codex r1b, và hai đột biến của Codex r3: "nhóm `OVERFLOW` xét `headroom` bằng chi
+phí lớn nhất", "lịch sai" của ca hai phần tử) chạy trong `check_plan.py` ở chế độ `--fixed-only`, mỗi đột biến phải bị
+đúng phép kiểm bắt (A.3).
 
 ### A.3 `check_plan.py`: đối chiếu số của kế hoạch
 
-Lệnh (từ gốc repo): `python3 -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py`. Chạy lại hai mô hình (timeout tiến
-trình con: 900 s và 1.800 s; quá ⇒ mã thoát 1), in đầu ra, rồi kiểm: (1) khối A.1 và A.2 trùng từng dòng đầu ra, và mọi
-dòng đầu ra khớp đúng một mẫu của bộ phân tích (không bỏ sót dòng; danh sách sự kiện "hai phần tử" đọc bằng
-`ast.literal_eval` với mọi id, số sự kiện phân tích = số mô hình in); (2) mỗi số ghim trong bảng `pins` nằm **đúng chỗ**:
-ô bảng neo bằng nhãn hàng và tiêu đề cột (bảng mục 2, P-C1, P-C3, P-C4, P-C9, P-C12, pa2b, pa3b, N-P1, N-P2, N-R1, Q-P1,
-Q-P10) hoặc đoạn neo bằng tiền tố (Q-L1, 3.2.2, 3.2.4, "Đọc" của A.1, I-R3, I-R5, giá của lịch, 3.4.3, hằng số
-`T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`), trong một mẫu câu chứa số, mẫu xuất hiện **đúng một lần** trong ô/đoạn (số đúng ở cột
-khác không cứu được số sai); (3) `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và `RETRY_AFTER_FRAMES`
-(`gpu/retained/policy.rs`) khớp số kế hoạch dẫn; tập dòng bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E",
-mỗi dòng > 0; (4) đột biến chủ ý: ca âm tính của Codex r2 (cột "Hôm nay" của S20 thành 999), đổi **từng** số ghim (kể cả
-số trong nhãn hàng) và một số mỗi dòng của khối nguyên văn trong bản sao tài liệu trong bộ nhớ, mỗi đột biến phải đỏ;
-năm đột biến của `retry_model.py` (sửa mã trong bộ nhớ, chạy `--fixed-only` qua stdin, timeout 120 s; treo tính là sống)
-phải đỏ. Lệch hoặc đột biến sống ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch thì thêm dòng vào `pins`.
+Lệnh (từ gốc repo): `python3 -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py`. Chạy lại ba mô hình (timeout tiến
+trình con: 900 s, 1.800 s, 600 s; quá ⇒ mã thoát 1), in đầu ra, rồi kiểm: (1) khối A.1, A.2 và A.4 trùng từng dòng đầu
+ra, và mọi dòng đầu ra khớp đúng một mẫu của bộ phân tích (không bỏ sót dòng; danh sách sự kiện "hai phần tử" đọc bằng
+`ast.literal_eval` với mọi id, số sự kiện phân tích = số mô hình in); khối thiếu (tiêu đề hay rào mã bị xoá) là một lệch
+có báo lỗi, không ném ngoại lệ; (2) mỗi số ghim trong bảng `pins` nằm **đúng chỗ**: ô bảng neo bằng nhãn hàng và tiêu đề
+cột (bảng mục 2, P-C1, P-C3, P-C4, P-C9, P-C12, pa2b, pa3b, N-P1, N-P2, N-P6, N-R1, Q-P1, Q-P10) hoặc đoạn neo bằng tiền
+tố (Q-L1, 3.2.2, 3.2.4, "Kiểm của B2", điều kiện (a) của nhóm `OVERFLOW`, "Đọc" của A.1, I-R3, I-R5, giá của lịch,
+3.4.3, kịch bản QC 6.8, hằng số `T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`), trong một mẫu câu chứa số, mẫu xuất hiện **đúng một
+lần** trong ô/đoạn (số đúng ở cột khác không cứu được số sai); (3) `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và
+`RETRY_AFTER_FRAMES` (`gpu/retained/policy.rs`) khớp số kế hoạch dẫn, cảnh đo S8 tách ≤ `MAX_TIMED_PASSES`; ba ca âm của
+oracle `pool_model.py` đều bị cả hai chế độ bắt; ca Codex r3 của A.4, phủ trạng thái của sổ và kịch bản QC (N ≥ 6, vào ≥
+2, ra ≥ 2) đúng; tập dòng bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0; (4) đột biến chủ
+ý: ca âm tính của Codex r2 (cột "Hôm nay" của S20 thành 999), ca xoá tiêu đề A.1, đổi **từng** số ghim (kể cả số trong
+nhãn hàng; giá trị không có chữ số thì đổi hoa/thường) và một số mỗi dòng của khối nguyên văn trong bản sao tài liệu
+trong bộ nhớ, mỗi đột biến phải đỏ; bảy đột biến của `retry_model.py` (chạy `--fixed-only`) và mười ba của
+`ledger_model.py` (mỗi nơi đọc B2 và hai đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s. Một đột biến
+mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của bất biến mà đột
+biến nhắm tới (vd. `[I-R6 hai phần tử]`, `[B2 hard_fits]`); lỗi khác (`SyntaxError`, `NameError`, lỗi khởi động) là
+"không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex r3). Tự kiểm bộ
+phân loại: mỗi mô hình có hai đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ", và đầu ra của đột biến đầu
+với nhãn sai phải là "bắt sai phép kiểm". Lệch hoặc đột biến sống ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch thì thêm
+dòng vào `pins`.
 
 Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt cuối kết thúc 2026-12-21 06:58:05 UTC trên kế hoạch và
 script của lượt sửa sau Codex r2 (trước khi viết đoạn này; đoạn này không chứa số ghim): `pool_model.py` mã thoát 0
