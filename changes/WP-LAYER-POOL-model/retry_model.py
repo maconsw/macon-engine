@@ -1,14 +1,25 @@
 # Mô hình lịch thử lại QĐ-15 đầy đủ theo TỪNG phần tử (bảng R-E của WP-LAYER-POOL 3.4.2, #178). Cục bộ, không ghi tệp.
-# Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/retry_model.py (kết quả in ra phải trùng từng dòng khối A.2 của
-# WP-LAYER-POOL.md; check_plan.py kiểm điều đó). Thời gian ms nguyên, đồng hồ ảo.
+# Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/retry_model.py [--fixed-only] [--chains N] [--jobs J]
+# (kết quả in ra phải trùng từng dòng khối A.2 của WP-LAYER-POOL.md; check_plan.py kiểm điều đó). Thời gian ms nguyên,
+# đồng hồ ảo. `--jobs` chỉ chia bộ ngẫu nhiên theo seed cho nhiều tiến trình; tổng (Counter cộng) không phụ thuộc số tiến
+# trình. `--fixed-only` bỏ bộ ngẫu nhiên, chỉ chạy ca tất định (bộ đột biến của check_plan.py dùng chế độ này).
 #
-# Mỗi dòng của bảng R-E là MỘT nhánh mã có nhãn (P1..P3, K1..K6, E1..E4); `hit` đếm số lần mỗi dòng chạy và bộ ngẫu nhiên
-# `assert` mọi dòng đều chạy ít nhất một lần, để bảng và mô hình không lệch nhau mà không ai thấy.
+# Mỗi dòng của bảng R-E là MỘT nhánh mã có nhãn (P1..P3, K0, K0M, K1..K6, K2T, E1..E4); `hit` đếm số lần mỗi dòng chạy và
+# bộ ngẫu nhiên `assert` mọi dòng đều chạy ít nhất một lần; check_plan.py còn kiểm tập nhãn ở đây trùng tập dòng của bảng
+# R-E trong kế hoạch, để bảng và mô hình không lệch nhau mà không ai thấy.
 #
-# Khoá phần tử: phần tử đang theo dõi giữ khoá của nó; phần tử mới lấy khoá riêng khi còn chỗ (< SEEN_MAX khoá riêng),
-# không thì khoá chung OVERFLOW. Khoá được CHUẨN HOÁ cho cả khung TRƯỚC khi chuyển trạng thái (`keys_of`), rồi mỗi khoá
-# chuyển đúng một lần: nhóm OVERFLOW đi qua K3 như mọi phần tử (lỗi của bản trước: nhóm OVERFLOW bỏ qua `n += 1`).
+# Khoá phần tử (K0): phần tử đang theo dõi giữ khoá của nó; phần tử mới lấy khoá riêng khi còn chỗ (< SEEN_MAX khoá
+# riêng), không thì khoá chung OVERFLOW. Khoá được CHUẨN HOÁ cho cả khung TRƯỚC khi chuyển trạng thái (`keys_of`), rồi
+# mỗi khoá chuyển đúng một lần: nhóm OVERFLOW đi qua K3 như mọi phần tử.
+#
+# Chuyển nhóm (K0M, quyết định PM 2026-12-21 theo review Codex r2): phần tử thuộc nhóm OVERFLOW ở kết quả khung trước mà
+# khung này lấy khoá riêng KẾ THỪA trạng thái của nhóm (n, d, TooLarge; lấy max n với khoá riêng nếu đã có) và đi qua
+# K3–K6 với tập thử của nhóm. Vì vậy số lần thử theo hạn có phần tử trong damage, trong một đợt của PHẦN TỬ, không bao
+# giờ vượt N_MAX (I-R3), kể cả khi phần tử đổi khoá. Bản trước cho khoá riêng mới n = 0 (lỗi Codex r2: phần tử 64 nhận lại
+# toàn bộ lượt sau khi đã tiêu hết lượt trong nhóm).
+import ast
 import random
+import sys
 from collections import Counter
 
 T_MIN = 500
@@ -16,7 +27,9 @@ N_MAX = 6
 SEEN_MAX = 64
 HEADROOM = 100
 OVERFLOW = 1 << 32  # khoá chung cho phần tử vượt SEEN_MAX
-ROWS = ('P1', 'P2', 'P3', 'K1', 'K2', 'K2T', 'K3', 'K4', 'K5', 'K6', 'E1', 'E2', 'E3', 'E4')
+ROWS = ('P1', 'P2', 'P3', 'K0', 'K0M', 'K1', 'K2', 'K2T', 'K3', 'K4', 'K5', 'K6', 'E1', 'E2', 'E3', 'E4')
+INHERIT = True  # K0M; bộ đột biến của check_plan.py đặt False (hành vi bản trước) và đòi ca tất định đỏ.
+MAX_STEPS = 10000  # trần số khung của một ca tĩnh: hồi quy lặp hạn đánh thức phải đỏ, không treo công cụ QC.
 
 
 def T(k):
@@ -24,10 +37,11 @@ def T(k):
 
 
 class RE:
-    """Trạng thái: el[khoá] = [n, d, cost, too_large]; last (lần thử gần nhất); gs (thế hệ ngân sách đã xét)."""
+    """Trạng thái: el[khoá] = [n, d, cost, too_large]; members = phần tử thuộc nhóm OVERFLOW ở kết quả khung trước;
+    prev = tập thiếu của kết quả khung trước (E2); last (lần thử gần nhất); gs (thế hệ ngân sách đã xét)."""
 
     def __init__(self):
-        self.el, self.last, self.gs = {}, None, 0
+        self.el, self.members, self.prev, self.last, self.gs = {}, set(), {}, None, 0
         self.hit = Counter()
 
     def floor(self):
@@ -66,37 +80,69 @@ class RE:
             self.gs = g
         return None, set(), set()
 
+    def attempted(self, due):
+        """Phần tử có trong damage của một lần thử theo hạn với tập khoá `due`: khoá riêng đến hạn, cộng mọi thành viên
+        nhóm OVERFLOW (biên của khoá OVERFLOW = hợp biên thành viên) nếu khoá đó đến hạn."""
+        out = {k for k in due if k != OVERFLOW}
+        if OVERFLOW in due:
+            out |= self.members
+        return out
+
     def keys_of(self, deficient):
-        """Chuẩn hoá: {phần tử: (cost, too_large)} → {khoá: (cost, too_large)}. Khoá OVERFLOW gộp nhiều phần tử: cost =
-        lớn nhất, too_large chỉ khi MỌI phần tử của nhóm là TooLarge (một phần tử thiếu vì ngân sách đủ để thử theo hạn)."""
+        """K0, chuẩn hoá: {phần tử: (cost, too_large)} → ({khoá: (cost, too_large)}, thành viên OVERFLOW, khoá chuyển
+        nhóm). Khoá OVERFLOW gộp nhiều phần tử: cost = lớn nhất, too_large chỉ khi MỌI phần tử của nhóm là TooLarge (một
+        phần tử thiếu vì ngân sách đủ để thử theo hạn). Khoá chuyển nhóm: phần tử thuộc `members` lấy khoá riêng."""
+        self.hit['K0'] += 1
         own = sum(1 for e in deficient if e in self.el and e != OVERFLOW)
-        out = {}
+        out, members, moved = {}, set(), set()
         for e, (cost, tl) in sorted(deficient.items()):
-            if e in self.el or e == OVERFLOW:
+            if e in self.el:
                 k = e
             elif own < SEEN_MAX:
                 k = e
                 own += 1
+                if e in self.members:
+                    moved.add(e)
             else:
                 k = OVERFLOW
+                members.add(e)
             if k in out:
                 c0, tl0 = out[k]
                 out[k] = (max(c0, cost), tl0 and tl)
             else:
                 out[k] = (cost, tl)
-        return out
+        return out, members, moved
 
     def result(self, t, tried, due, deficient, g):
-        """Pha K (K1..K6). deficient = {phần tử: (cost, too_large)} của khung; None: khung không kết quả (E2) ⇒ tập cũ."""
+        """Pha K (K0..K6). deficient = {phần tử: (cost, too_large)} của khung; None: khung không kết quả (E2) ⇒ tập của
+        kết quả khung trước."""
         if deficient is None:
             self.hit['E2'] += 1
-            deficient = {e: (c, tl) for e, (n, d, c, tl) in self.el.items()}
-        groups = self.keys_of(deficient)
+            deficient = dict(self.prev)
+        groups, members, moved = self.keys_of(deficient)
         f = self.floor()
         self.hit['K1'] += sum(1 for e in self.el if e not in groups)
         keep = {}
         for k, (cost, tl) in groups.items():
-            if k not in self.el:
+            in_due, in_tried = k in due, k in tried
+            if k in moved:
+                assert OVERFLOW in self.el, 'thành viên OVERFLOW mà nhóm không còn'
+                if INHERIT:
+                    self.hit['K0M'] += 1
+                    gn, gd, _, gtl = self.el[OVERFLOW]  # trạng thái nhóm TRƯỚC khung này
+                    if k in self.el:  # khoá riêng đã có (không xảy ra với luật K0 hiện tại; giữ cho đúng chữ PM)
+                        on, od, _, otl = self.el[k]
+                        gn, gd, gtl = max(gn, on), (gd if gn >= on else od), (gtl if gn >= on else otl)
+                    state = (gn, gd, gtl)
+                    in_due, in_tried = OVERFLOW in due, OVERFLOW in tried
+                else:
+                    state = None  # hành vi bản trước: khoá mới, n = 0
+            elif k in self.el:
+                n, d, _, was_tl = self.el[k]
+                state = (n, d, was_tl)
+            else:
+                state = None
+            if state is None:
                 if tl:
                     self.hit['K2T'] += 1
                     keep[k] = [0, None, cost, True]
@@ -104,12 +150,12 @@ class RE:
                     self.hit['K2'] += 1
                     keep[k] = [0, t + T(1) if f is None else max(t + T(1), f), cost, False]
                 continue
-            n, d, _, was_tl = self.el[k]
-            if k in due:
+            n, d, was_tl = state
+            if in_due:
                 self.hit['K3'] += 1
                 n += 1
                 d = t + T(n + 1) if n < N_MAX else None
-            elif k in tried and d is not None:
+            elif in_tried and d is not None:
                 self.hit['K4'] += 1
                 d = max(d, t + T_MIN)
             else:
@@ -123,18 +169,40 @@ class RE:
                 self.hit['K6'] += 1
                 d = t + T(n + 1) if f is None else max(t + T(n + 1), f)
             keep[k] = [n, d, cost, tl]
-        self.el = keep
+        self.el, self.members, self.prev = keep, members, deficient
         if not self.el:
             self.gs = g
 
     def device_lost(self):
         self.hit['E3'] += 1
-        self.el = {}
+        self.el, self.members, self.prev = {}, set(), {}
+
+
+class PerElement:
+    """Số lần thử theo hạn có phần tử trong damage, trong đợt hiện tại của PHẦN TỬ (từ lúc thiếu tới khi không còn
+    thiếu ở một kết quả khung, hoặc E3). I-R3 theo phần tử: luôn ≤ N_MAX."""
+
+    def __init__(self):
+        self.cur, self.max = Counter(), Counter()
+
+    def attempt(self, elems):
+        for e in elems:
+            self.cur[e] += 1
+            self.max[e] = max(self.max[e], self.cur[e])
+            assert self.cur[e] <= N_MAX, ('phần tử quá N_MAX lần thử theo hạn trong một đợt', e, self.cur[e])
+
+    def after_result(self, deficient):
+        for e in [e for e in self.cur if e not in deficient]:
+            del self.cur[e]
+
+    def clear(self):
+        self.cur.clear()
 
 
 def check(m, t, g, frame):
     """frame: None (sự kiện không phải khung: E1, E3), 'visible' hoặc 'hidden'."""
     assert len(m.el) <= SEEN_MAX + 1
+    assert not m.members or OVERFLOW in m.el
     for e, (n, d, c, tl) in m.el.items():
         assert 0 <= n <= N_MAX
         # I-R1: d = None đúng khi hết lượt hoặc TooLarge (I-R8).
@@ -151,6 +219,7 @@ def run(seed, hit, events=60):
     t, g = 0, 0
     attempts = []
     per = {}
+    pe = PerElement()
     frame = None
     ids, p = rng.choice([(4, 0.3), (8, 0.3), (80, 0.3), (80, 0.9)])
     too_large = {e for e in range(ids) if rng.random() < 0.1}
@@ -164,6 +233,7 @@ def run(seed, hit, events=60):
         elif r < 0.1:
             m.device_lost()
             per.clear()
+            pe.clear()
         else:
             step = rng.choice([16, 17, 33, 1, 7, 30000])
             w = m.wake(g)
@@ -181,12 +251,14 @@ def run(seed, hit, events=60):
                 for e in due:
                     assert not m.el[e][3], 'TooLarge thử theo hạn'
                     per[e] = per.get(e, 0) + 1
-                    assert per[e] <= N_MAX, 'quá N_MAX lần thử theo hạn trong một đợt'
+                    assert per[e] <= N_MAX, 'quá N_MAX lần thử theo hạn trong một đợt của khoá'
+                pe.attempt(m.attempted(due))
             if rng.random() < 0.05:
                 defi = None
             else:
                 defi = {e: (rng.choice([50, 150]), e in too_large) for e in range(ids) if rng.random() < p}
             m.result(t, tried, due, defi, g)
+            pe.after_result(m.prev)
             for e in [e for e in per if e not in m.el]:
                 del per[e]
         check(m, t, g, frame)
@@ -194,69 +266,153 @@ def run(seed, hit, events=60):
     return len(attempts)
 
 
-def static(deficient_at, until=120000, gen_at=None):
-    """Nội dung tĩnh, khung chỉ ở hạn đánh thức (và ở gen_at nếu có, thế hệ tăng). deficient_at(t) trả tập thiếu.
-    Trả [(t, số khoá thử theo hạn)] và số lần thử theo hạn mỗi khoá."""
+def run_range(bounds):
+    lo, hi = bounds
+    hit = Counter()
+    total = sum(run(s, hit) for s in range(lo, hi))
+    return total, hit
+
+
+def static(deficient_at, until=120000, gen_at=None, frames_at=()):
+    """Nội dung tĩnh: khung chỉ ở hạn đánh thức, ở gen_at (thế hệ tăng) và ở frames_at (nội dung đổi, vd. một phần tử
+    hết thiếu). deficient_at(t) trả tập thiếu. Trả [(t, số khoá thử theo hạn)], số lần thử theo hạn mỗi khoá, máy, và
+    số lần thử theo hạn lớn nhất mỗi phần tử trong một đợt. Tối đa MAX_STEPS khung; t phải tăng hẳn mỗi khung (hồi quy
+    lặp hạn đánh thức ⇒ assert, không treo)."""
     m = RE()
     m.result(0, set(), set(), deficient_at(0), 0)
-    log, per = [], Counter()
+    log, per, pe = [], Counter(), PerElement()
+    pe.after_result(m.prev)
     t, g = 0, 0
-    while True:
+    pending = sorted(frames_at)
+    for _ in range(MAX_STEPS):
         w = m.wake(g)
-        if gen_at is not None and g == 0 and (w is None or w > gen_at):
-            t, g = gen_at, 1
+        nxt = pending[0] if pending else None
+        if gen_at is not None and g == 0 and (w is None or w > gen_at) and (nxt is None or nxt >= gen_at):
+            t1, g = gen_at, 1
+        elif nxt is not None and (w is None or nxt <= w) and nxt <= until:
+            t1 = nxt
         elif w is None or w > until:
             break
         else:
-            t = w
+            t1 = w
+        while pending and pending[0] <= t1:
+            pending.pop(0)
+        assert t1 > t or (t1 == 0 and t == 0 and not log), ('hạn đánh thức không tiến', t, t1)
+        t = t1
         kind, tried, due = m.plan(t, g)
         if kind:
             log.append((t, len(due)))
             per.update(due)
+            pe.attempt(m.attempted(due))
         m.result(t, tried, due, deficient_at(t), g)
-    return log, per, m
+        pe.after_result(m.prev)
+        check(m, t, g, 'visible')
+    else:
+        raise AssertionError('ca tĩnh vượt MAX_STEPS khung: hạn đánh thức lặp?')
+    return log, per, m, pe.max
 
 
-hit = Counter()
-total = sum(run(s, hit) for s in range(100000))
-missing = [r for r in ROWS if hit[r] == 0]
-assert not missing, ('dòng R-E không chạy', missing)
-print('chuỗi 100000, lần thử', total)
-print('phủ dòng R-E', ' '.join('%s %d' % (r, hit[r]) for r in ROWS))
+def fixed():
+    # Ca tĩnh, lỗi kéo dài, một phần tử: đúng N_MAX lần thử ở 500; 1.500; 3.500; 7.500; 15.500; 23.500 (khớp I-L10 của
+    # R-L), rồi không khung nào tới 120 s.
+    one = [t for t, _ in static(lambda t: {0: (50, False)})[0]]
+    print('một phần tử', one)
+    assert one == [500, 1500, 3500, 7500, 15500, 23500]
 
-# Ca tĩnh, lỗi kéo dài, một phần tử: đúng N_MAX lần thử ở 500; 1.500; 3.500; 7.500; 15.500; 23.500 (khớp I-L10 của
-# R-L), rồi không khung nào tới 120 s.
-one = [t for t, _ in static(lambda t: {0: (50, False)})[0]]
-print('một phần tử', one)
-assert one == [500, 1500, 3500, 7500, 15500, 23500]
+    # Nhóm OVERFLOW: 65 và 80 phần tử thiếu liên tục từ 0. 64 khoá riêng + OVERFLOW; mỗi khoá và mỗi phần tử đúng N_MAX
+    # lần thử theo hạn, cùng lịch một phần tử.
+    for count in (65, 80):
+        log, per, m, pe = static(lambda t, c=count: {e: (50, False) for e in range(c)})
+        times = [t for t, _ in log]
+        assert times == one, (count, times)
+        assert len(per) == SEEN_MAX + 1 and set(per.values()) == {N_MAX}, (count, per)
+        assert set(pe) == set(range(count)) and set(pe.values()) == {N_MAX}, (count, pe)
+        assert OVERFLOW in m.el and m.el[OVERFLOW][0] == N_MAX and m.el[OVERFLOW][1] is None
+        print('%d phần tử: khoá %d, lần thử %s, mỗi khoá %d lần thử theo hạn' % (count, len(per), times, N_MAX))
 
-# Nhóm OVERFLOW: 65 và 80 phần tử thiếu liên tục từ 0. 64 khoá riêng + OVERFLOW; mỗi khoá đúng N_MAX lần thử theo hạn,
-# cùng lịch một phần tử.
-for count in (65, 80):
-    log, per, m = static(lambda t, c=count: {e: (50, False) for e in range(c)})
-    times = [t for t, _ in log]
-    assert times == one, (count, times)
-    assert len(per) == SEEN_MAX + 1 and set(per.values()) == {N_MAX}, (count, per)
-    assert OVERFLOW in m.el and m.el[OVERFLOW][0] == N_MAX and m.el[OVERFLOW][1] is None
-    print('%d phần tử: khoá %d, lần thử %s, mỗi khoá %d lần thử theo hạn' % (count, len(per), times, N_MAX))
+    # Chuyển nhóm (K0M, I-R3 theo phần tử). Ca (a) 65 phần tử: phần tử 0 hết thiếu ở 24.000 (SAU khi mọi khoá hết lượt);
+    # phần tử 64 rời OVERFLOW sang khoá riêng mà không nhận thêm lượt nào. Ca (b) 80 phần tử, 0..7 hết thiếu ở 24.000:
+    # 64..71 chuyển, 72..79 ở lại OVERFLOW. Ca (c) 80 phần tử, 0..15 hết thiếu ở 3.500 (khung thử thứ 3, giữa đợt): 64..79
+    # chuyển trong chính khung thử đó (lần thử của nhóm tính cho khoá mới), nhóm OVERFLOW biến mất, khoá mới tiếp lịch của
+    # nhóm. Hành vi bản trước (khoá mới n = 0) làm cả ba ca đỏ.
+    for count, gone, at in ((65, 1, 24000), (80, 8, 24000), (80, 16, 3500)):
+        def defi(t, c=count, k=gone, a=at):
+            return {e: (50, False) for e in range(k if t >= a else 0, c)}
+        log, per, m, pe = static(defi, frames_at=[at])
+        times = [t for t, _ in log]
+        moved = m.hit['K0M']
+        assert times == one, (count, gone, at, times)
+        assert moved == count - SEEN_MAX if count - gone <= SEEN_MAX else moved == gone, (count, gone, moved)
+        assert max(pe.values()) == N_MAX and all(pe[e] == N_MAX for e in range(gone, count)), (count, gone, pe)
+        assert all(m.el[e][0] == N_MAX and m.el[e][1] is None for e in range(SEEN_MAX, SEEN_MAX + moved))
+        print('%d phần tử, %d hết thiếu ở %d ms: chuyển nhóm %d, lần thử %s, mỗi phần tử tối đa %d lần thử theo hạn'
+              % (count, gone, at, moved, times, max(pe.values())))
 
-# TooLarge: không thử theo hạn; thế hệ tăng ở 10.000 (cost vừa headroom) ⇒ một lần thử (a); kết quả không còn TooLarge
-# (thiếu vì ngân sách) ⇒ K6 đưa phần tử vào lại lịch theo hạn.
-log, per, m = static(lambda t: {0: (50, t < 10000)}, gen_at=10000)
-print('TooLarge', [t for t, _ in log], 'theo hạn', dict(per))
-assert [t for t, _ in log] == [10000, 10500, 11500, 13500, 17500, 25500, 33500] and per[0] == N_MAX
-log, per, m = static(lambda t: {0: (50, True)})
-assert log == [] and m.el[0][1] is None
+    # TooLarge: không thử theo hạn; thế hệ tăng ở 10.000 (cost vừa headroom) ⇒ một lần thử (a); kết quả không còn
+    # TooLarge (thiếu vì ngân sách) ⇒ K6 đưa phần tử vào lại lịch theo hạn.
+    log, per, m, pe = static(lambda t: {0: (50, t < 10000)}, gen_at=10000)
+    print('TooLarge', [t for t, _ in log], 'theo hạn', dict(per))
+    assert [t for t, _ in log] == [10000, 10500, 11500, 13500, 17500, 25500, 33500] and per[0] == N_MAX
+    log, per, m, pe = static(lambda t: {0: (50, True)})
+    assert log == [] and m.el[0][1] is None
 
-# Hai phần tử lệch pha: A thiếu từ 0, B từ 1.200. Lịch riêng: B không đặt lại n của A (I-R6).
-m = RE()
-log = []
-for t in range(0, 30001, 100):
-    kind, tried, due = m.plan(t, 0)
-    if kind:
-        log.append((t, sorted(due)))
-    defi = {0: (50, False)}
-    if t >= 1200:
-        defi[1] = (50, False)
-    m.result(t, tried, due, defi, 0)
-print('hai phần tử', log)
+    # Kẹp hạn đánh thức (I-R4, PP-13): A (cost 50) và B (cost 150, không vừa headroom) thiếu từ 0; thế hệ tăng ở 1.200
+    # ⇒ lần thử (a) chỉ gồm A; hạn của B (1.500) nằm trước last + T_MIN (1.700), nên hạn đánh thức phải là 1.700. Bỏ kẹp
+    # ⇒ đánh thức ở 1.500, P1 sai, hạn không đổi: đánh thức lặp (assert I-R4 / "hạn đánh thức không tiến").
+    log, per, m, pe = static(lambda t: {0: (50, False), 1: (150, False)}, gen_at=1200)
+    print('kẹp hạn đánh thức', [t for t, _ in log])
+    assert [t for t, _ in log][:3] == [500, 1200, 1700] and set(per.values()) == {N_MAX}
+
+    # Hai phần tử lệch pha: A thiếu từ 0, B từ 1.200. Lịch riêng: B không đặt lại n của A (I-R6).
+    m = RE()
+    log = []
+    for t in range(0, 30001, 100):
+        kind, tried, due = m.plan(t, 0)
+        if kind:
+            log.append((t, sorted(due)))
+        defi = {0: (50, False)}
+        if t >= 1200:
+            defi[1] = (50, False)
+        m.result(t, tried, due, defi, 0)
+    assert ast.literal_eval(repr(log)) == log
+    print('hai phần tử: %d sự kiện %s' % (len(log), log))
+
+
+def main(argv):
+    chains, jobs, fixed_only = 100000, 8, False
+    i = 0
+    while i < len(argv):
+        if argv[i] == '--fixed-only':
+            fixed_only = True
+        elif argv[i] == '--chains':
+            i += 1
+            chains = int(argv[i])
+        elif argv[i] == '--jobs':
+            i += 1
+            jobs = int(argv[i])
+        else:
+            sys.exit('đối số lạ: %r' % argv[i])
+        i += 1
+    if not fixed_only:
+        step = 1000
+        parts = [(lo, min(lo + step, chains)) for lo in range(0, chains, step)]
+        if jobs > 1:
+            import multiprocessing
+            with multiprocessing.Pool(jobs) as pool:
+                res = pool.map(run_range, parts)
+        else:
+            res = [run_range(b) for b in parts]
+        total = sum(r[0] for r in res)
+        hit = Counter()
+        for r in res:
+            hit.update(r[1])
+        missing = [r for r in ROWS if hit[r] == 0]
+        assert not missing, ('dòng R-E không chạy', missing)
+        assert set(hit) <= set(ROWS), ('nhãn ngoài ROWS', set(hit) - set(ROWS))
+        print('chuỗi %d, lần thử %d' % (chains, total))
+        print('phủ dòng R-E', ' '.join('%s %d' % (r, hit[r]) for r in ROWS))
+    fixed()
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
