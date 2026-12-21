@@ -1146,10 +1146,12 @@ def fuzz_variants(v, after):
            ('dấu cộng', False, '+' + v, 0), ('dấu cộng, đổi giá trị', True, '+' + big, 0),
            ('chữ số toàn chiều rộng', False, v.translate(FULLWIDTH), 0)]
     if after.startswith(' '):
-        out += [('hai dấu cách', False, v + ' ', 0), ('hai dấu cách, đổi giá trị', True, big + ' ', 0),
-                ('NBSP', False, v + '\u00a0', 1), ('NBSP, đổi giá trị', True, big + '\u00a0', 1)]
+        out += [('hai dấu cách, đổi giá trị', True, big + ' ', 0), ('NBSP, đổi giá trị', True, big + '\u00a0', 1)]
         if after[1:2].isalpha():
-            out += [('dính đơn vị', False, v, 1), ('dính đơn vị, đổi giá trị', True, big, 1)]
+            # Khoảng trắng GIỮ giá trị chỉ là biến thể khi chữ (đơn vị) theo sau: trước `|` cuối ô, `(`, dấu câu thì
+            # Markdown hiện như cũ và không số nào đổi (gate fix6: `thay 21 |`, `đúng 12 (A.2)` từng là "sống").
+            out += [('hai dấu cách', False, v + ' ', 0), ('NBSP', False, v + '\u00a0', 1),
+                    ('dính đơn vị', False, v, 1), ('dính đơn vị, đổi giá trị', True, big, 1)]
     if x is not None and x == int(x) and x > 0:
         out += [('khoa học', False, _sci(x), 0), ('khoa học, đổi giá trị', True, _sci(x, 1), 0)]
         if x >= 1000:
@@ -1162,7 +1164,8 @@ def fuzz_variants(v, after):
             out.append(('s → ms', False, vn_int(x * 1000) + ' ms', 2))
     if ',' in v:
         out.append(('thập phân dấu chấm (kiểu Anh)', False, v.replace(',', '.'), 0))
-    return out
+    # Biến thể không đổi văn bản (chữ số toàn chiều rộng của giá trị không có chữ số, như dãy chất lượng QC) bị bỏ.
+    return [o for o in out if not (o[2] == v and o[3] == 0)]
 
 
 def fuzz_in_place(text, spans):

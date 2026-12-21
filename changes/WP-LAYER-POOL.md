@@ -1213,7 +1213,9 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    một token ngữ cảnh mà không sửa khai báo ⇒ đỏ. `--scan-report` in từng token theo nhóm để xem lại trước khi chép số
    và dấu mới. **Fuzz định dạng**: ở mọi số ghim, mọi biến thể in ấn (hai dấu cách, NBSP, dính đơn vị, dấu âm, dấu trừ
    Unicode, dấu cộng, chữ số toàn chiều rộng, khoa học, nghìn bằng khoảng trắng hẹp/dấu phẩy, đổi `ms`↔`s`, thập phân
-   dấu chấm) phải đỏ, cả biến thể đổi giá trị lẫn giữ giá trị (mẫu ghim so nguyên văn); và câu mới chứa số (năm giá trị,
+   dấu chấm) phải đỏ, cả biến thể đổi giá trị lẫn giữ giá trị (mẫu ghim so nguyên văn; khoảng trắng giữ giá trị chỉ
+   xét khi chữ, tức đơn vị, theo sau: trước `|` cuối ô hay dấu ngoặc thì Markdown hiện như cũ; biến thể không đổi văn bản
+   bị bỏ); và câu mới chứa số (năm giá trị,
    mọi biến thể, hai mẫu câu) chèn ở bốn loại chỗ (văn xuôi, ô bảng viết tay, tiêu đề, gạch đầu dòng) phải đỏ.
 
 Lệch, đột biến sống hay ca hồi quy xanh ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch: bảng số ⇒ bảng sinh mới (hàm
