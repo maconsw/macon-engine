@@ -198,9 +198,11 @@ MUTATIONS = [
             continue;
         }""",
      """        let _ = nesting;"""),
-    ("M33", "r4-1: hằng quy tắc lồng của bộ vẽ đổi sang đầy đủ (b4 vẽ lồng)", BOUNDS,
-     "pub(crate) const DRAW_NESTING: Nesting = Nesting::OneLevel;",
-     "pub(crate) const DRAW_NESTING: Nesting = Nesting::Full;"),
+    # fix7: `Nesting::Full` chỉ có ở `cfg(test)`, mà lệnh test nay dựng cả lib không test (phụ thuộc của
+    # `--test budget`), nên M33 vá quy tắc một tầng thành "vẽ lồng" (cùng nghĩa với `DRAW_NESTING = Full`).
+    ("M33", "r4-1: quy tắc lồng của bộ vẽ thành đầy đủ (b4 vẽ lồng)", BOUNDS,
+     "                Self::OneLevel => false,",
+     "                Self::OneLevel => true,"),
     ("M34", "r4-3: cờ chữ chỉ theo glyph của phần đầu được dàn (chuỗi bị cắt, phần đầu không glyph)", BOUNDS,
      "    Some((estimate, has_text))",
      "    let _ = has_text;\n    let glyphs = !system.layout_spans(source, &text.style, "
@@ -239,7 +241,8 @@ MUTATIONS = [
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
 # `glyph_cache_cap_without_layers_matches_main` (I-L1 ở trần cache glyph, fix7; tên lọc không khớp test nào của `--lib`).
-TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--test", "budget", "--locked", "--",
+# `--no-fail-fast`: binary lib đỏ không chặn binary `budget` (mọi test đỏ đều được ghi).
+TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--test", "budget", "--locked", "--no-fail-fast", "--",
         "offscreen::layer_tests", "glyph_cache_cap_without_layers"]
 
 # Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
