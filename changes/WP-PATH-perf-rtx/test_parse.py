@@ -118,10 +118,17 @@ def get_field(line, key):
     return re.search(rf"(?:^| ){re.escape(key)}=(\S*)", line).group(1)
 
 
+RUSTC, CARGO = "rustc 1.0.0 (test)\nhost: x86_64-pc-windows-msvc", "cargo 1.0.0 (test)"
+# Đuôi dòng VERDICT của lượt đã `realify`: bằng chứng binary đo là của HEAD sạch (HEAD, tree, tệp chạy, toolchain).
+PROVENANCE = (rf" head=a{{40}} tree=c{{40}} bin=[0-9a-f]{{64}} "
+              rf"toolchain={P.PV.toolchain_sha256(RUSTC, CARGO)}")
+
+
 def realify(data, **meta):
     """Metadata của một lượt thật (số đo giữ nguyên)."""
     lines = lines_of(data)
-    fixed = {"fake": "0", "counters": "windows", "head": "a" * 40, "tree_clean": "1", **meta}
+    fixed = {"fake": "0", "counters": "windows", "head": "a" * 40, "tree": "c" * 40, "tree_clean": "1",
+             "rustc": K.enc(RUSTC), "cargo": K.enc(CARGO), **meta}
     for k, v in fixed.items():
         lines[0] = set_field(lines[0], k, v)
     return join(lines)
@@ -504,9 +511,10 @@ class LockTableTest(Base):
         p1, p2, gauge = self.base()
         code, out = self.verdict(p1, p2, gauge)
         self.assertEqual(code, 0, out)
-        self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(P.ROWS)} "
-                      f"adapter={K.enc('FAKE NVIDIA GeForce RTX 5060 (du lieu gia)')} identity=renderer_name "
-                      f"backend=unverified burst_identity=none\n", out)
+        self.assertRegex(out, "(?m)^" + re.escape(
+            f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(P.ROWS)} "
+            f"adapter={K.enc('FAKE NVIDIA GeForce RTX 5060 (du lieu gia)')} identity=renderer_name "
+            f"backend=unverified burst_identity=none") + PROVENANCE + "$")
         for row in P.ROWS:
             self.assertIn(f"RTX_VERDICT row={row} label=CHƯA_ĐĂNG_KÝ p1=ĐỦ_3_VÒNG p2=ĐỦ_3_VÒNG\n", out)
         self.assertNotIn("ĐẠT", out)
@@ -592,6 +600,32 @@ class SpecialRuleTest(Base):
             self.expect_error(code, out, "kit.linux")
         finally:
             P.LINUX_ERROR = old_err
+
+
+class ProvenanceMetaTest(Base):
+    """Mục 1 của Codex pathb9rtx-r4, phía parser: lượt thật mang bằng chứng binary đo là của HEAD sạch (head, tree,
+    tree_clean, rustc -Vv, cargo -V, bin) [meta.head]; hai lượt cùng các phần đó [meta.pair]; dòng VERDICT ghi chúng."""
+
+    def test_real_run_needs_every_part_of_the_pin(self):
+        p1 = lines_of(self.base()[0])
+        for key, value in [("tree", "-"), ("tree_clean", "0"), ("tree_clean", "-"), ("rustc", "-"), ("cargo", "-"),
+                           ("head", "-"), ("bin", "-")]:
+            with self.subTest(key=key, value=value):
+                code, out = parse_main("--run", write(f"pv-{key}-{value}.log", join(m_meta(list(p1), **{key: value}))))
+                self.expect_error(code, out, "meta.head")
+
+    def test_pair_must_share_tree_and_toolchain(self):
+        p1, p2, gauge = (lines_of(x) for x in self.base())
+        for key, value in [("tree", "d" * 40), ("cargo", K.enc("cargo 2.0.0")), ("rustc", K.enc("rustc 2.0.0"))]:
+            with self.subTest(key=key):
+                code, out = self.verdict(join(p1), join(m_meta(list(p2), **{key: value})), join(gauge), tag=f"pv-{key}")
+                self.expect_error(code, out, "meta.pair")
+
+    def test_report_header_shows_the_pin(self):
+        code, out = parse_main("--run", write("pv-head.log", self.base()[0]))
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"tree {'c' * 40}, cây sạch 1", out)
+        self.assertIn(f"toolchain {P.PV.toolchain_sha256(RUSTC, CARGO)}", out)
 
 
 class LockMetaTest(Base):
@@ -764,7 +798,7 @@ class IdentityTest(Base):
         code, out = self.verdict(p1, p2, gauge, tag="same-name")
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"(?m)^VERDICT=CHỈ_DỮ_LIỆU .* identity=renderer_name backend=unverified "
-                              r"burst_identity=none$")
+                              r"burst_identity=none" + PROVENANCE + "$")
         self.assertIn("backend không xác minh", out)
         self.assertIn("phần burst không có bằng chứng định danh", out)
         self.assertNotRegex(out, r"(?i)\b(vulkan|dx12|metal)\b")

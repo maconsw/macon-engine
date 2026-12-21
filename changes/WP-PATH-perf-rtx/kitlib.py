@@ -13,8 +13,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Tệp của kit tính vào băm kit (dòng `kit=` của `RTX_META`), theo thứ tự này. Băm = SHA-256 của các dòng
 # `<tên> <SHA-256 của tệp>\n`; tệp đọc theo byte, CRLF đổi thành LF trước khi băm để băm không phụ thuộc cách checkout.
-KIT_FILES = ["fake_frame_report.py", "gpulock.py", "kitlib.py", "parse.py", "run.py", "test_gpulock.py",
-             "test_parse.py", "test_property.py", "test_run.py"]
+KIT_FILES = ["fake_frame_report.py", "gpulock.py", "kitlib.py", "parse.py", "provenance.py", "run.py",
+             "test_gpulock.py", "test_parse.py", "test_property.py", "test_provenance.py", "test_run.py"]
 
 # Đăng ký b9 (`changes/WP-PATH.md` mục 7.1, chế độ `path`): 5 vòng mỗi lượt, 60 khung mỗi cảnh, hai lượt P1, P2.
 ROUNDS = 5

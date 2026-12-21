@@ -17,14 +17,16 @@ Dùng (từ gốc worktree; xem tài liệu cho lệnh `gpu-run.sh` đầy đủ
   Thêm `--fake` vào hai lệnh trên: dữ liệu giả (`fake_frame_report.py` thay `frame_report`, không build, không GPU),
   để thử trọn quy trình; log ghi `fake=1` và parser không kết luận trên nó trừ khi có `--allow-fake` (mã thoát ≠ 0).
 
-Lượt `measure`: ghim HEAD, cây sạch và băm nguồn (`source_pin`), build `cargo build --release --locked -p macon-engine
---example frame_report` (thư mục target theo `CARGO_TARGET_DIR` của gpu-run.sh), kiểm lại phần ghim (đổi trong lúc
-build ⇒ mã 2), kiểm adapter (`frame_report path-gpu --adapter-only`: tên adapter do CHÍNH bộ vẽ báo; TỪ CHỐI adapter
+Lượt `measure`: ghim (`source_pin`, phép kiểm ở `provenance.py`: HEAD, `HEAD^{tree}`, cây sạch TOÀN BỘ theo `git
+status --untracked-files=all` trừ tệp chưa theo dõi trong `--out` và `CARGO_TARGET_DIR`, `rustc -Vv`, `cargo -V`, băm
+nguồn), build `cargo build --release --locked -p macon-engine --example frame_report` (thư mục target theo
+`CARGO_TARGET_DIR` của gpu-run.sh), băm tệp chạy, ghim lại (bẩn ⇒ mã 8; đổi trong lúc build ⇒ mã 2), kiểm lại băm tệp
+chạy trước MỖI lần chạy dùng GPU (đổi ⇒ mã 9), kiểm adapter (`frame_report path-gpu --adapter-only`: tên adapter do CHÍNH bộ vẽ báo; TỪ CHỐI adapter
 phần mềm (WARP, llvmpipe, lavapipe...), tên không chứa `--expect-adapter`, dòng config tuyên bố điều bộ vẽ không cho
 biết, như backend), rồi `ROUNDS` = 5 vòng; vòng r chạy `kitlib.schedule(r)`: ba cấu hình MSAA xoay theo vòng, mỗi cấu
 hình `frame_report path --rounds 1 --frames 60 --first-round r --msaa M` rồi `frame_report path-gpu --rounds 1
 --first-round r --msaa M`. Ảnh chụp CPU (`== round r start|done`) bao quanh các lần chạy của vòng; `nvidia-smi` và
-danh sách tiến trình đọc NGOÀI ảnh chụp. Cuối lượt kiểm lại phần ghim lần nữa.
+danh sách tiến trình đọc NGOÀI ảnh chụp. Cuối lượt ghim lại lần nữa (bẩn ⇒ mã 8; đổi ⇒ mã 7).
 
 Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu), gồm khoá sai trước khi mở log
 (kể cả trong lúc build hay lúc kiểm adapter) và HEAD/nguồn đổi trong lúc build; 3 adapter bị từ chối (log có
@@ -32,7 +34,9 @@ Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay l
 bại (log có `LOCK_CHECK` của lần kiểm đó và `RTX_END status=failed`; thông báo có `[lock:<mã>]` của `gpulock`); 6
 không thu hồi được một tiến trình con sau khi dừng nó, trên MỌI đường thoát (`give_up`: thông báo nêu pid, lỗi của
 kill và lỗi gốc nếu đang thoát vì lỗi; log có `RTX_END status=failed` nếu đã mở); 7 HEAD hay băm nguồn đổi giữa lượt
-(log có `RTX_END status=failed`).
+(log có `RTX_END status=failed`); 8 cây làm việc không sạch trước build, sau build hay cuối lượt (cuối lượt: log có
+`RTX_END status=failed`); 9 tệp chạy đo đổi SHA-256 trước một lần chạy dùng GPU (log có `RTX_END status=failed` nếu đã
+mở).
 
 `python run.py lock-status` (chạy qua gpu-run.sh): in kết quả một lần kiểm khoá (`LOCK_STATUS code=ok|<mã>`), pid của
 driver ở hai không gian và chuỗi tổ tiên; để PM kiểm tay trên Windows (tài liệu mục 7).
@@ -52,12 +56,13 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpulock as G  # noqa: E402
 import kitlib as K  # noqa: E402
+import provenance as P  # noqa: E402
 
 REPO = os.path.normpath(os.path.join(K.HERE, "..", ".."))
 FAKE_BIN = os.path.join(K.HERE, "fake_frame_report.py")
 LINUX_PARSE = os.path.join(REPO, "changes", "WP-PATH-perf", "parse.py")
-FRAME_REPORT_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report.rs")
-FIXTURES_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report", "path_fixtures.rs")
+FRAME_REPORT_RS = os.path.join("crates", "macon-engine", "examples", "frame_report.rs")
+FIXTURES_RS = os.path.join("crates", "macon-engine", "examples", "frame_report", "path_fixtures.rs")
 # Đường dẫn khoá do công cụ PM đặt qua biến môi trường (không ghi đường dẫn máy cục bộ vào kho); thiếu thì lượt thật bị
 # từ chối.
 DEFAULT_LOCK = os.environ.get(G.LOCK_ENV, "")
@@ -66,8 +71,6 @@ HINT = "chạy qua pm/tools/gpu-run.sh (PM giữ khoá; driver không tự lấy
 OTHERS = ["cargo.exe", "rustc.exe", "clippy-driver.exe", "rustdoc.exe", "frame_report.exe", "link.exe",
           "lld-link.exe", "rust-lld.exe"]
 NVSMI_QUERY = "name,driver_version,pstate,temperature.gpu,clocks.sm,clocks.mem,power.draw,utilization.gpu,fan.speed"
-# Các đường dẫn mà cây phải sạch so với HEAD (binary phải đúng là của HEAD).
-CLEAN_PATHS = ["Cargo.toml", "Cargo.lock", "crates", "changes/WP-PATH-perf-rtx", "changes/WP-PATH-perf"]
 # Giây chờ thu hồi một tiến trình con sau khi đã dừng nó (kill, `taskkill /T /F`); quá ⇒ mã 6, không chờ vô hạn.
 REAP_TIMEOUT = 30.0
 # Giá trị duy nhất của trường `backend` mà `frame_report` in: bộ vẽ không cho backend qua API công khai.
@@ -349,19 +352,6 @@ def capture(argv, timeout=60):
     return p.stdout.decode("utf-8", errors="replace").strip()
 
 
-def git_head():
-    head = capture(["git", "rev-parse", "HEAD"])
-    return head if head and len(head) == 40 else None
-
-
-def tree_clean():
-    """`1` nếu `git status --porcelain` rỗng trên `CLEAN_PATHS`, `0` nếu có thay đổi, None nếu không đọc được."""
-    out = capture(["git", "status", "--porcelain", "--untracked-files=all", "--", *CLEAN_PATHS])
-    if out is None:
-        return None
-    return 1 if out == "" else 0
-
-
 def sha_or_dash(path):
     try:
         with open(path, "rb") as f:
@@ -370,18 +360,42 @@ def sha_or_dash(path):
         return "-"
 
 
-def source_pin():
-    """Phần ghim của lượt `measure`: HEAD, cây sạch trên `CLEAN_PATHS` và SHA-256 của `frame_report.rs`,
-    `path_fixtures.rs`. Ghim TRƯỚC build; `pin_change` so lại sau build (trước khi đo) và cuối lượt."""
-    return {"head": git_head(), "tree_clean": tree_clean(), "fr": sha_or_dash(FRAME_REPORT_RS),
-            "fixtures": sha_or_dash(FIXTURES_RS)}
+def repo_of(args):
+    """Gốc repo của lượt: `--repo` (chỉ với `--fake`, cho test) hay repo chứa kit."""
+    return os.path.abspath(args.repo) if getattr(args, "repo", None) else REPO
 
 
-def pin_change(pin):
-    """Chữ mô tả phần đã đổi so với `pin` (`khoá: cũ → mới`), hay None nếu không đổi."""
-    now = source_pin()
-    diff = [f"{k}: {pin[k]} → {now.get(k)}" for k in pin if now.get(k) != pin[k]]
-    return ", ".join(diff) or None
+def exempt_of(args, repo):
+    """Thư mục miễn trừ của phép kiểm cây sạch (`provenance.exempt_dirs`): `--out` và `CARGO_TARGET_DIR` (gpu-run.sh
+    đặt `<worktree>/target-gpu`). Không hợp lệ ⇒ `Stop(2)`."""
+    try:
+        return P.exempt_dirs(repo, [args.out, os.environ.get("CARGO_TARGET_DIR", "")])
+    except P.Invalid as e:
+        raise Stop(2, str(e)) from None
+
+
+def source_pin(repo, exempt):
+    """Ghim của lượt (`provenance.snapshot`: HEAD, tree, danh sách bẩn của TOÀN cây, `rustc -Vv`, `cargo -V`) cộng
+    SHA-256 của `frame_report.rs`, `path_fixtures.rs`. Lấy TRƯỚC build, sau build (trước khi đo) và cuối lượt."""
+    return {**P.snapshot(repo, exempt), "fr": sha_or_dash(os.path.join(repo, FRAME_REPORT_RS)),
+            "fixtures": sha_or_dash(os.path.join(repo, FIXTURES_RS))}
+
+
+def pin_change(pin, now):
+    """Chữ mô tả phần của `now` đã đổi so với `pin` (`khoá: cũ → mới`), hay None nếu không đổi."""
+    return P.changes(pin, now)
+
+
+def require_clean(pin, strict, when, log=None, path=None):
+    """Lượt thật (và `--fake --repo`): cây phải sạch TOÀN BỘ và mọi phần ghim đọc được (`provenance.unclean`). Bẩn ⇒
+    `Stop(8)`; không đọc được (HEAD, tree, toolchain, git) ⇒ `Stop(2)`; log đã mở ⇒ `RTX_END status=failed` trước."""
+    reason = P.unclean(pin) if strict else None
+    if reason is None:
+        return
+    if log is not None:
+        finish(log, path, "failed")
+    code = 8 if pin["dirty"] else 2
+    raise Stop(code, f"{when}: {reason}: commit hay bỏ mọi thay đổi (kể cả tệp chưa theo dõi) trước khi đo")
 
 
 def cpu_name():
@@ -451,10 +465,13 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None,
     """Dòng `RTX_META`. `guard`: khoá của lượt (`gpulock.Guard`) hay None (thước đo): lượt giữ khoá ghi `lock` = nội
     dung tệp khoá ở lần kiểm khoá gần nhất, `lock_tag` = thẻ; ngoài khoá ⇒ cả hai `-`. `seconds`: thời lượng mỗi lần
     chạy busy của thước đo (cùng chữ với `--seconds` mà lần chạy busy nhận và in lại), `-` ở lượt measure. `pin`: phần
-    ghim trước build của lượt measure (`source_pin`); None ⇒ đọc lúc này (thước đo). `started`: giờ bắt đầu lượt
-    (`utc_now` lúc bắt đầu `measure`, trước build và kiểm adapter); None ⇒ lúc này."""
-    pin = pin or source_pin()
-    head, clean = pin["head"], pin["tree_clean"]
+    ghim trước build của lượt measure (`source_pin`, toàn cây theo git); thước đo truyền ghim của lúc nó bắt đầu.
+    `started`: giờ bắt đầu lượt (`utc_now` lúc bắt đầu `measure`, trước build và kiểm adapter); None ⇒ lúc này.
+    Bằng chứng binary đo là của HEAD sạch: `head`, `tree` (`HEAD^{tree}`), `tree_clean` (1 = không mục bẩn nào),
+    `rustc` (`rustc -Vv`), `cargo` (`cargo -V`) và `bin` (SHA-256 của tệp chạy ngay sau build, kiểm lại trước mỗi lần
+    chạy dùng GPU)."""
+    head, dirty = pin["head"], pin["dirty"]
+    clean = None if dirty is None else int(not dirty)
     tag = guard.tag if guard is not None else None
     lock = (guard.content or "") if tag else ""
     fields = [
@@ -462,13 +479,14 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None,
         ("rounds", K.ROUNDS if kind == "measure" else len(K.GAUGE_SPINNERS)),
         ("modes", ",".join(K.MODES) if kind == "measure" else "-"),
         ("frames", K.FRAMES if kind == "measure" else "-"), ("seconds", "-" if seconds is None else str(seconds)),
-        ("head", head or "-"), ("tree_clean", "-" if clean is None else clean),
+        ("head", head or "-"), ("tree", pin["tree"] or "-"), ("tree_clean", "-" if clean is None else clean),
         ("kit", K.kit_hash()), ("linux_parse", K.file_sha256(LINUX_PARSE)),
         ("fr", pin["fr"]), ("fixtures", pin["fixtures"]), ("bin", bin_sha),
         ("fake", int(fake)), ("counters", "fake" if sampler.fake else "windows"),
         ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
         ("python", K.enc(platform.python_version())), ("cpu_name", K.enc(cpu_name())), ("ncpu", sampler.ncpu),
-        ("rustc", K.enc(capture(["rustc", "-V"]) or "-")), ("power_plan", K.enc(power_plan())),
+        ("rustc", K.enc(pin["rustc"] or "")), ("cargo", K.enc(pin["cargo"] or "")),
+        ("power_plan", K.enc(power_plan())),
         ("ac_power", ac_power()), ("expect_adapter", K.enc(args.expect_adapter)),
         ("lock", K.enc(lock)), ("lock_tag", K.enc(tag or "")),
         ("target_dir", K.enc(os.environ.get("CARGO_TARGET_DIR", "-"))),
@@ -497,6 +515,14 @@ def build():
     if p.returncode != 0 or not exe:
         raise Stop(2, f"build lỗi (mã {p.returncode}) hay không thấy tệp chạy frame_report")
     return exe
+
+
+def prepare(args):
+    """Dòng lệnh của tệp chạy đo: `--fake` ⇒ `fake_frame_report.py` (không build); lượt thật ⇒ `build()`. Tệp chạy
+    là phần tử cuối (driver băm nó)."""
+    if args.fake:
+        return [sys.executable, FAKE_BIN]
+    return [build()]
 
 
 # Trường của dòng `PATHG config` (đúng tập này, không thừa): định danh là TÊN adapter do chính bộ vẽ báo.
@@ -570,10 +596,11 @@ def open_log(args, name):
 
 class Lot:
     """Một lượt `measure`: khoá (`gpulock.Guard`), đường dẫn log và log (None tới khi mở: kiểm khoá sai trước đó ⇒ mã
-    2, sau ⇒ mã 5)."""
+    2, sau ⇒ mã 5), tệp chạy đo và SHA-256 của nó lúc build xong (`exe`, `bin_sha`)."""
 
     def __init__(self, guard):
         self.guard, self.path, self.log = guard, None, None
+        self.exe, self.bin_sha = None, None
 
 
 def open_guard(args):
@@ -614,9 +641,23 @@ def checkpoint(lot, phase):
         lot.log.line(f"LOCK_CHECK phase={phase} tag={K.enc(content or '')}")
 
 
+def check_binary(lot, label):
+    """Tệp chạy đo phải còn đúng SHA-256 lúc build xong (`lot.bin_sha`); đổi ⇒ `RTX_END status=failed` (nếu log đã mở)
+    và `Stop(9)`."""
+    now = P.binary_sha256(lot.exe)
+    if now == lot.bin_sha:
+        return
+    if lot.log is not None:
+        finish(lot.log, lot.path, "failed")
+    raise Stop(9, f"tệp chạy {lot.exe!r} đổi trước lần chạy {label}: SHA-256 {lot.bin_sha} → {now}: số đo không "
+                  f"gắn được với binary đã build")
+
+
 def gpu_process(lot, label, spawn):
-    """MỌI tiến trình dùng GPU của lượt đi qua đây (`Guard.with_gpu_lock`): kiểm khoá ngay trước khi tạo tiến trình
-    (`pre_<label>`) và ngay sau khi nó thoát (`post_<label>`); sai ⇒ `lock_lost`."""
+    """MỌI tiến trình dùng GPU của lượt đi qua đây: kiểm SHA-256 của tệp chạy (`check_binary`), rồi
+    `Guard.with_gpu_lock`: kiểm khoá ngay trước khi tạo tiến trình (`pre_<label>`) và ngay sau khi nó thoát
+    (`post_<label>`); sai ⇒ `lock_lost`."""
+    check_binary(lot, label)
     try:
         return lot.guard.with_gpu_lock(label, spawn)
     except G.LockLost as e:
@@ -657,25 +698,31 @@ def cmd_measure(args):
         raise Stop(2, f"--run phải là một trong {K.RUNS}")
     if args.fake_counters and not args.fake:
         raise Stop(2, "--fake-counters chỉ dùng với --fake (lượt thật cần bộ đếm Windows)")
+    if args.repo and not args.fake:
+        raise Stop(2, "--repo chỉ dùng với --fake (lượt thật build và kiểm đúng repo chứa kit)")
+    repo = repo_of(args)
+    # Lượt thật, và `--fake --repo` (test): cây phải sạch toàn bộ ở mọi lần ghim; `--fake` khác chỉ ghi phần ghim.
+    strict = not args.fake or bool(args.repo)
     lot = Lot(open_guard(args))
     checkpoint(lot, "begin")
     sampler = make_sampler(args)
     lot.path = open_log(args, f"rtx-{args.run}.log")
     env = child_env(args)
-    # Mục 5 của Codex pathb9rtx-r2: ghim HEAD và băm nguồn TRƯỚC build; metadata ghi đúng phần đã ghim.
-    pin = source_pin()
-    if args.fake:
-        exe = [sys.executable, FAKE_BIN]
-        bin_sha = sha_or_dash(FAKE_BIN)
-    else:
-        if pin["tree_clean"] != 1 or pin["head"] is None:
-            raise Stop(2, f"cây có thay đổi so với HEAD ở {CLEAN_PATHS} (hay không đọc được HEAD): commit hay bỏ trước "
-                          f"khi đo")
-        exe = [build()]
-        bin_sha = sha_or_dash(exe[0])
-    changed = pin_change(pin)
+    exempt = exempt_of(args, repo)
+    # Mục 1 của Codex pathb9rtx-r4 (và mục 5 của r2): ghim TRƯỚC build, cây sạch toàn bộ theo git; metadata ghi đúng
+    # phần đã ghim.
+    pin = source_pin(repo, exempt)
+    require_clean(pin, strict, "trước build")
+    exe = prepare(args)
+    lot.exe, lot.bin_sha = exe[-1], P.binary_sha256(exe[-1])
+    if lot.bin_sha is None:
+        raise Stop(2, f"không đọc được tệp chạy {lot.exe!r}")
+    now = source_pin(repo, exempt)
+    require_clean(now, strict, "sau build")
+    changed = pin_change(pin, now)
     if changed:
         raise Stop(2, f"HEAD hay nguồn đổi trong lúc build ({changed}): tệp chạy không chắc là của HEAD đã ghim")
+    bin_sha = lot.bin_sha
     check = [*exe, "path-gpu", "--adapter-only", "--msaa", "off"]
     code, stdout = gpu_process(lot, "adapter", lambda: adapter_check(check, env, args.child_timeout))
     refusal = adapter_refusal(stdout, args.expect_adapter) if code == 0 else f"mã thoát {code}"
@@ -719,7 +766,9 @@ def cmd_measure(args):
     n, names = others(args.fake)
     log.line(f"OTHERS_END={n} names={names}")
     checkpoint(lot, "end")
-    changed = pin_change(pin)
+    now = source_pin(repo, exempt)
+    require_clean(now, strict, "cuối lượt", log, lot.path)
+    changed = pin_change(pin, now)
     if changed:
         finish(log, lot.path, "failed")
         raise Stop(7, f"HEAD hay nguồn đổi giữa lượt ({changed}): số đo không gắn được với HEAD đã ghim")
@@ -736,7 +785,8 @@ def cmd_gauge(args):
     sampler = make_sampler(args)
     path = open_log(args, "rtx-gauge.log")
     log = Log(path)
-    log.line(meta_line("gauge", "G", args, sampler, "-", args.fake, seconds=seconds))
+    log.line(meta_line("gauge", "G", args, sampler, "-", args.fake, seconds=seconds,
+                       pin=source_pin(REPO, exempt_of(args, REPO))))
     n, names = others(args.fake)
     log.line(f"OTHERS_START={n} names={names}")
     children = 0
@@ -837,6 +887,8 @@ def parser():
         p.add_argument("--fake-counters", action="store_true")
         if name == "measure":
             p.add_argument("--run", required=True)
+            # Chỉ với --fake (test): gốc repo khác repo của kit; bật kiểm cây sạch như lượt thật.
+            p.add_argument("--repo", default=None)
         else:
             p.add_argument("--seconds", type=float, default=float(K.GAUGE_SECONDS))
     p = sub.add_parser("busy")

@@ -317,7 +317,8 @@ class World:
 
 CONFIG = (b"PATHG config mode=path-gpu msaa=Off adapter=" + K.enc("NVIDIA GeForce RTX 5060").encode()
           + b" backend=unverified software_flag=0\nPATHG done\n")
-PIN = {"head": "a" * 40, "tree_clean": 1, "fr": "f" * 64, "fixtures": "e" * 64}
+PIN = {"head": "a" * 40, "tree": "b" * 40, "dirty": (), "rustc": "rustc", "cargo": "cargo", "fr": "f" * 64,
+       "fixtures": "e" * 64}
 RUN_IDS = itertools.count()
 
 
@@ -350,7 +351,7 @@ def run_real(Rm, world, events, out):
     argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", out, "--lock-file", "w.lock"]
     with mock.patch.object(Gm.Guard, "check", check), mock.patch.object(Rm, "adapter_check", adapter), \
             mock.patch.object(Rm, "run_child", child), mock.patch.object(Rm, "nvsmi", lambda log, phase: None), \
-            mock.patch.object(Rm, "others", lambda fake: (0, "-")), mock.patch.object(Rm, "source_pin", lambda: PIN), \
+            mock.patch.object(Rm, "others", lambda fake: (0, "-")), mock.patch.object(Rm, "source_pin", lambda repo, exempt: PIN), \
             mock.patch.object(Rm, "capture", lambda *a, **k: None), \
             mock.patch.object(Gm, "read_lock", lambda path: world.content()), \
             mock.patch.object(Gm, "process_table", world.table), \

@@ -121,6 +121,8 @@ def gpu_line(run, r, mode, s):
 
 
 CONFIG_NAME = "NVIDIA GeForce RTX 5060"
+# SHA-256 của `rustc -Vv` + `cargo -V` mà dòng VERDICT ghi (`rustc`, `cargo` của `render`), tính độc lập với parser.
+TOOLCHAIN = hashlib.sha256(b"rustc\ncargo\n").hexdigest()
 
 
 def config(kind, mode):
@@ -174,9 +176,9 @@ def render(run, started, ended=None):
     tag = K.enc(f"gpu-prop-{run['label']} 10:00:00 pid=1")
     meta = {"meta": 1, "kind": "measure", "run": run["label"], "rounds": 5, "modes": "Off,X4,Auto", "frames": 60,
             "seconds": "-",
-            "head": "b" * 40, "tree_clean": 1, "kit": K.kit_hash(), "linux_parse": P.LINUX_PARSE_SHA256,
+            "head": "b" * 40, "tree": "a" * 40, "tree_clean": 1, "kit": K.kit_hash(), "linux_parse": P.LINUX_PARSE_SHA256,
             "fr": "c" * 64, "fixtures": "d" * 64, "bin": "e" * 64, "fake": 0, "counters": "windows", "host": "may", "os": "Windows",
-            "python": "3", "cpu_name": "cpu", "ncpu": NCPU, "rustc": "rustc", "power_plan": "x", "ac_power": 1,
+            "python": "3", "cpu_name": "cpu", "ncpu": NCPU, "rustc": "rustc", "cargo": "cargo", "power_plan": "x", "ac_power": 1,
             "expect_adapter": K.enc("RTX 5060"), "lock": tag, "lock_tag": tag, "target_dir": "t", "started": started}
     out = ["RTX_META " + " ".join(f"{k}={v}" for k, v in meta.items())]
     check = [config("path-gpu", "Off"), "PATHG done"]
@@ -230,9 +232,9 @@ def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU):
     """Log thước đo THẬT hợp lệ (fake=0, 10 s mỗi lần chạy busy như đăng ký), mọi vòng trong dải; `host`, `cpu_name`
     (đã mã hoá), `ncpu` để khớp [gauge.pair] với log của test khác."""
     meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- seconds=10.0 head=" + "b" * 40
-            + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
+            + " tree=" + "a" * 40 + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
             + f" fr=- fixtures=- bin=- fake=0 counters=windows host={host} os=Windows python=3 cpu_name={cpu_name} "
-            f"ncpu={ncpu} rustc=rustc power_plan=x ac_power=1 expect_adapter=x lock=- lock_tag=- target_dir=t "
+            f"ncpu={ncpu} rustc=rustc cargo=cargo power_plan=x ac_power=1 expect_adapter=x lock=- lock_tag=- target_dir=t "
             "started=2026-12-21T00:00:00Z")
     out = [meta, "OTHERS_START=0 names=-"]
     wall, idle, kernel, user, children = 10**12, 10**9, 2 * 10**9, 10**9, 0
@@ -330,7 +332,8 @@ class ModelTest(unittest.TestCase):
                     self.assertIn(f"RTX_ROW run=P2 row={row} label={UNREG} data={mb[row]}\n", out, row)
                     self.assertIn(f"RTX_VERDICT row={row} label={UNREG} p1={ma[row]} p2={mb[row]}\n", out)
                 self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(ROWS)} adapter={K.enc(CONFIG_NAME)} "
-                              f"identity=renderer_name backend=unverified burst_identity=none\n", out)
+                              f"identity=renderer_name backend=unverified burst_identity=none head={'b' * 40} "
+                              f"tree={'a' * 40} bin={'e' * 64} toolchain={TOOLCHAIN}\n", out)
                 self.assertNotIn("ĐẠT", out)
 
     def test_structural_mutations_follow_the_model(self):

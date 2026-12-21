@@ -475,18 +475,19 @@ class SourcePinTest(unittest.TestCase):
     def run_with_pins(self, pins):
         seq = iter(pins)
         argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", self.out]
-        with mock.patch.object(R, "source_pin", lambda: dict(next(seq))), \
+        with mock.patch.object(R, "source_pin", lambda repo, exempt: dict(next(seq))), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return R.main(argv)
 
     def pin(self, head):
-        return {"head": head, "tree_clean": 1, "fr": "f" * 64, "fixtures": "e" * 64}
+        return {"head": head, "tree": "d" * 40, "dirty": (), "rustc": "rustc x", "cargo": "cargo x", "fr": "f" * 64,
+                "fixtures": "e" * 64}
 
     def test_unchanged_pin_records_the_pinned_head(self):
         a = "a" * 40
         self.assertEqual(self.run_with_pins([self.pin(a)] * 3), 0)
         with open(os.path.join(self.out, "rtx-P1.log"), encoding="utf-8") as f:
-            self.assertIn(f" head={a} tree_clean=1 ", f.readline())
+            self.assertIn(f" head={a} tree={'d' * 40} tree_clean=1 ", f.readline())
 
     def test_change_during_build_is_refused_before_measuring(self):
         code = self.run_with_pins([self.pin("a" * 40), self.pin("b" * 40)])
