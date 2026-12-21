@@ -601,11 +601,13 @@ fn random_shape(rng: &mut Rng, x: f32, y: f32) -> RectPrimitive {
 /// Mục 2.4, lệch của ảnh 4 mẫu so với `Off` khi không có clip: 2.000 ô ngẫu nhiên (1..3 hình chồng nhau: màu đặc, gradient,
 /// bóng, bo góc, viền, alpha) ở 4 scale, nền đục và nền trong suốt. Mỗi pixel lệch tối đa MỘT mã ở texel của đích.
 ///
-/// Nguyên nhân đo được trên llvmpipe (mục 10, b3). `rect.wgsl` lấy độ phủ từ varying nội suy `local`; hai đường raster 1 và
-/// 4 mẫu nội suy nó theo hai cách làm tròn, lệch nhau tới cỡ `1e-4` px. Pixel mà giá trị sau khi trộn nằm sát ranh làm tròn
-/// 8 bit thì rơi sang mã bên cạnh: một mã. Nền đục: texel là pixel của ảnh, lệch 1/255. Nền trong suốt: `read_back` chia
-/// alpha, một mã của texel thành 2/255 trở lên khi alpha nhỏ; đó là 8 pixel lệch 2/255 của 2.4. Gradient và bóng chỉ đọc
-/// `position.xy` và trường `flat` (giống nhau từng bit ở hai số mẫu) nên cảnh không có hình màu đặc không lệch.
+/// Nguyên nhân đo được trên llvmpipe (mục 10, b3), TRƯỚC issue #131: `rect.wgsl` khi đó lấy độ phủ từ varying nội suy
+/// `local`; hai đường raster 1 và 4 mẫu nội suy nó theo hai cách làm tròn, lệch nhau tới cỡ `1e-4` px. Pixel mà giá trị sau
+/// khi trộn nằm sát ranh làm tròn 8 bit thì rơi sang mã bên cạnh: một mã. Nền đục: texel là pixel của ảnh, lệch 1/255. Nền
+/// trong suốt: `read_back` chia alpha, một mã của texel thành 2/255 trở lên khi alpha nhỏ; đó là 8 pixel lệch 2/255 của 2.4.
+/// Gradient và bóng chỉ đọc `position.xy` và trường `flat` (giống nhau từng bit ở hai số mẫu) nên cảnh không có hình màu
+/// đặc không lệch. Từ #131 `rect.wgsl` cũng chỉ đọc `position.xy` và trường `flat` (`changes/RECT-LOCAL-131.md`); trần một
+/// mã vẫn giữ.
 #[test]
 fn x4_random_layers_match_off_within_one_texel_code() {
     let _watchdog = crate::gpu::test_watchdog();

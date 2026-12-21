@@ -64,10 +64,27 @@ jobs:
       - name: CODEMAP khớp mã
         run: python tools/generate_codemap.py --check
 
-  gpu-linux:
-    name: gpu offscreen tests (ubuntu, lavapipe)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  # Cổng GPU thật trên cả hai hệ điều hành (chủ dự án duyệt 2026-12-21, #197): cùng danh sách test, cùng MACON_REQUIRE_GPU=1,
+  # cùng kiểm "không xanh giả". Linux chạy trên lavapipe (Vulkan phần mềm); Windows chạy trên WARP (D3D12 phần mềm,
+  # "Microsoft Basic Render Driver"). Tên job Linux giữ nguyên để không đổi tên kiểm tra bắt buộc.
+  gpu:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: gpu offscreen tests (ubuntu, lavapipe)
+            label: lavapipe
+            sw_adapter: llvmpipe
+            timeout: 25
+          - os: windows-latest
+            name: gpu offscreen tests (windows, WARP)
+            label: WARP (D3D12)
+            sw_adapter: Microsoft Basic Render Driver
+            timeout: 45
     env:
       # Test GPU bỏ qua -> FAIL thay vì xanh giả (xem tests/offscreen.rs).
       MACON_REQUIRE_GPU: "1"
@@ -98,6 +115,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       - name: Cài lavapipe (Vulkan phần mềm) và font
+        if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
           # Chỉ thử lại việc cài (lỗi hạ tầng đã gặp: `apt-get update` không lấy được kho Ubuntu nên
@@ -111,8 +129,8 @@ jobs:
           done
           echo "::error::không cài được lavapipe/font sau 3 lần"
           exit 1
-      - name: Test GPU tích hợp (lavapipe)
-        timeout-minutes: 15
+      - name: Test GPU tích hợp (${{ matrix.label }})
+        timeout-minutes: 30
         shell: bash
         run: |
           # Luồng mặc định (song song). Trước khi OffscreenRenderer có khoá toàn cục, chạy song song trên lavapipe bị SIGSEGV
@@ -123,34 +141,37 @@ jobs:
           for t in $GPU_TESTS; do args="$args --test $t"; done
           cargo test -p macon-engine --locked --no-fail-fast $args -- --nocapture 2>&1 | tee gpu-test.log
       - name: Ví dụ runtime_headless (thời gian ảo, so với ảnh dựng trực tiếp)
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: bash
         run: |
-          # E3.3: chạy thật trên lavapipe với MACON_REQUIRE_GPU=1 (thiếu adapter thì lỗi, không SKIPPED). Hai ví dụ cửa sổ
+          # E3.3: chạy thật trên adapter phần mềm (lavapipe / WARP) với MACON_REQUIRE_GPU=1 (thiếu adapter thì lỗi, không SKIPPED). Hai ví dụ cửa sổ
           # (runtime_window, runtime_animation) chỉ được biên dịch ở job check (`--all-targets`); chạy tay là BLOCKED.
           cargo run -p macon-engine --locked --example runtime_headless -- --software --check --out target/runtime_headless 2>&1 | tee example-headless.log
           grep -q 'CHECK OK: 62 khung' example-headless.log || { echo "::error::runtime_headless không báo CHECK OK"; exit 1; }
           if grep -q 'SKIPPED' example-headless.log; then echo "::error::runtime_headless bị SKIPPED"; exit 1; fi
       - name: Test đơn vị cần font (không được bỏ qua)
-        timeout-minutes: 10
+        timeout-minutes: 20
         shell: bash
         run: cargo test -p macon-engine --lib --locked -- --nocapture 2>&1 | tee lib-test.log
       - name: Không được xanh giả
         if: always()
         shell: bash
+        env:
+          SW_ADAPTER: ${{ matrix.sw_adapter }}
+          GPU_LABEL: ${{ matrix.label }}
         run: |
           passed=$(grep -Eo '^test result: ok\. [0-9]+ passed' gpu-test.log | grep -Eo '[0-9]+' | awk '{ s += $1 } END { print s + 0 }')
           passed=${passed:-0}
           skipped=$(cat gpu-test.log lib-test.log 2>/dev/null | grep -c 'SKIPPED:' || true)
           cap=$(grep -c 'SKIPPED-CAPABILITY:' gpu-test.log || true)
           hang=$(grep -c '^HANG:' gpu-test.log || true)
-          sw=$(grep -c 'adapter (prefer_software=true): llvmpipe' gpu-test.log || true)
+          sw=$(grep -c "adapter (prefer_software=true): $SW_ADAPTER" gpu-test.log || true)
           expected=$(echo $GPU_TESTS | wc -w)
           bins=$(grep -c '^test result: ok' gpu-test.log || true)
           {
-            echo "### GPU tích hợp trên lavapipe"
+            echo "### GPU tích hợp trên $GPU_LABEL"
             echo "- test qua: $passed (gồm $cap bỏ qua CÓ CHỦ ĐÍCH do thiếu khả năng adapter) => test bắt buộc đã chạy thật: $((passed - cap))"
-            echo "- SKIPPED (thiếu adapter/font, không hợp lệ): $skipped; HANG: $hang; lần chọn llvmpipe (phần mềm): $sw"
+            echo "- SKIPPED (thiếu adapter/font, không hợp lệ): $skipped; HANG: $hang; lần chọn adapter phần mềm ($SW_ADAPTER): $sw"
             echo "- binary test GPU: $bins/$expected đã chạy xong ($(echo $GPU_TESTS | tr '\n' ' '))"
             echo '```'
             { grep -E 'SKIPPED-CAPABILITY:' gpu-test.log || true; } | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
@@ -161,5 +182,5 @@ jobs:
           [ "$((passed - cap))" -gt 0 ] || { echo "::error::mọi test GPU đều bị bỏ qua vì thiếu khả năng adapter"; exit 1; }
           [ "$skipped" -eq 0 ] || { echo "::error::có test bị SKIPPED (thiếu adapter hoặc font)"; exit 1; }
           [ "$hang" -eq 0 ] || { echo "::error::có test treo (HANG)"; exit 1; }
-          [ "$sw" -gt 0 ] || { echo "::error::không chọn được adapter phần mềm llvmpipe"; exit 1; }
+          [ "$sw" -gt 0 ] || { echo "::error::không chọn được adapter phần mềm $SW_ADAPTER"; exit 1; }
           [ "$bins" -eq "$expected" ] || { echo "::error::chỉ $bins/$expected binary test GPU chạy xong"; exit 1; }
