@@ -377,6 +377,8 @@ impl Gpu {
             u32::try_from(w.y1 - w.y0).unwrap_or(u32::MAX),
         );
         let reserved = build.used() + BYTES_PER_QUAD as u64;
+        #[cfg(test)]
+        let uploaded = self.text.uploaded_bytes();
         let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
         self.acct.pending_instance += reserved;
         let mut content = LayerBuild::new(
@@ -405,6 +407,8 @@ impl Gpu {
         if let Some(before) = before {
             self.end_replay(before, build.text_system.as_deref_mut());
         }
+        #[cfg(test)]
+        hooks::note_uploads(self.text.uploaded_bytes() - uploaded);
         Content { built, ink }
     }
 
@@ -544,11 +548,15 @@ impl Gpu {
         factor: f32,
         replay: Option<&ReplayMark>,
     ) -> Option<PixelBox> {
+        #[cfg(test)]
+        let uploaded = self.text.uploaded_bytes();
         let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
         let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
         if let Some(before) = before {
             self.end_replay(before, build.text_system.as_deref_mut());
         }
+        #[cfg(test)]
+        hooks::note_uploads(self.text.uploaded_bytes() - uploaded);
         ink
     }
 
@@ -721,7 +729,8 @@ pub(crate) mod hooks {
     }
 
     /// Bản ghi một lớp của lần vẽ: dòng D-L, `V` của giai đoạn A, hộp dựng `W` từng lần, target cuối `T_L`, quad ghép
-    /// (toạ độ của cha), biên kết quả `Out(L)` và lần kiểm thiếu (nếu có).
+    /// (toạ độ của cha), biên kết quả `Out(L)`, lần kiểm thiếu (nếu có) và byte glyph tải lên atlas ở từng lần nội dung
+    /// được phát (dựng, dựng lại, làm phẳng, lùi; theo thứ tự).
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) struct LayerLog {
         pub(crate) content: usize,
@@ -732,10 +741,12 @@ pub(crate) mod hooks {
         pub(crate) quad: Option<[f32; 4]>,
         pub(crate) out: Option<PixelBox>,
         pub(crate) denial: Option<(Check, Denial)>,
+        pub(crate) uploads: Vec<u64>,
     }
 
     impl LayerLog {
         pub(super) fn new(layer: &LayerPrimitive, v: Option<PixelBox>) -> Self {
+            UPLOADS.with(|u| u.borrow_mut().clear());
             Self {
                 content: std::sync::Arc::as_ptr(layer.content()) as usize,
                 row: Row::L1,
@@ -745,10 +756,12 @@ pub(crate) mod hooks {
                 quad: None,
                 out: None,
                 denial: None,
+                uploads: Vec::new(),
             }
         }
 
-        pub(super) fn finish(self) {
+        pub(super) fn finish(mut self) {
+            self.uploads = UPLOADS.with(|u| u.take());
             RECORDS.with(|r| r.borrow_mut().push(self));
         }
     }
@@ -758,6 +771,12 @@ pub(crate) mod hooks {
         static SHRINK: RefCell<Option<Shrink>> = const { RefCell::new(None) };
         static TEXT_SHIFT: RefCell<Option<(i64, i64)>> = const { RefCell::new(None) };
         static RECORDS: RefCell<Vec<LayerLog>> = const { RefCell::new(Vec::new()) };
+        static UPLOADS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Byte glyph tải lên atlas trong một lần phát nội dung của lớp đang xử lý (vào bản ghi của nó ở `finish`).
+    pub(super) fn note_uploads(bytes: u64) {
+        UPLOADS.with(|u| u.borrow_mut().push(bytes));
     }
 
     /// Đặt (hoặc bỏ) móc từ chối cho các lần vẽ sau trên luồng này.

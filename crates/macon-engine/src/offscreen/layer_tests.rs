@@ -2153,6 +2153,94 @@ fn layer_replay_glyph_cache_at_cap() {
     }
 }
 
+/// Lần phát lại không tải lại glyph (3.6 (iv); Codex layerb4-r7 mục 5): lớp `o = 0,5` chứa rect và chữ "Ag", mỗi dòng
+/// của [`REPLAY_MODES`] một cỡ chữ riêng (glyph chưa nạp). Byte glyph tải lên atlas ở từng lần nội dung được phát
+/// (`LayerLog::uploads`): lần đầu (dựng, hay lùi trước dựng ở L5) khác 0; dựng lại (L9, L10) và lùi sau dựng (L8, L10)
+/// bằng 0: atlas và cache glyph giữ qua phát lại.
+#[test]
+fn layer_replay_uploads_no_glyphs() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (48.0, 32.0);
+    for (i, (row, shrink, deny)) in REPLAY_MODES.into_iter().enumerate() {
+        let what = format!("{row:?}");
+        let mut content = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::GREEN))]);
+        content.push_text(TextPrimitive::new(
+            Point::new(10.0, 8.0),
+            "Ag",
+            color(lr::RED),
+            TextStyle::new(12.0 + i as f32),
+        ));
+        let content = Arc::new(content);
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content.clone(), 0.5));
+        set_replay_hooks(&content, shrink, deny);
+        rig.draw(&list, size, 1.0, Color::WHITE);
+        let record = only_record(&what);
+        assert_eq!(record.row, row, "{what}");
+        let passes = match row {
+            LayerRow::L7 | LayerRow::L5 => 1,
+            LayerRow::L9 | LayerRow::L8 => 2,
+            _ => 3,
+        };
+        assert_eq!(record.uploads.len(), passes, "{what}: số lần phát nội dung");
+        assert!(record.uploads[0] > 0, "{what}: lần đầu nạp glyph");
+        assert_eq!(
+            record.uploads[1..].to_vec(),
+            vec![0; passes - 1],
+            "{what}: byte glyph tải ở lần phát lại"
+        );
+    }
+}
+
+/// L2 không duyệt nội dung (3.14; Codex layerb4-r7 mục 2): lớp `o = 0,5` có hình nằm ngoài clip tổ tiên (`S ∩ K = ∅`)
+/// chứa chữ: lượt biên không dàn chữ của nó (`TextStats::shapes` và `layout_cache_hits` của khung không đổi với
+/// `TextSystem` mới), ảnh bằng ảnh không có lớp. Cùng lớp không hình, trong vùng vẽ (L7), dàn chữ (tiền đề).
+#[test]
+fn layer_outside_draw_area_does_not_shape_text() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (64.0, 32.0);
+    let mut content = list_of(&[solid(rect(40.0, 4.0, 60.0, 28.0), color(lr::GREEN))]);
+    content.push_text(TextPrimitive::new(
+        Point::new(42.0, 8.0),
+        "Ag",
+        color(lr::RED),
+        TextStyle::new(12.0),
+    ));
+    let content = Arc::new(content);
+    let base = || list_of(&[solid(rect(2.0, 2.0, 12.0, 12.0), color(lr::BLUE))]);
+    let shape = LayerShape::rounded_rect(rect(40.0, 4.0, 60.0, 28.0), 4.0).expect("hình");
+    let mut outside = base();
+    outside.push_clip(clipped(rect(0.0, 0.0, 32.0, 32.0), {
+        let mut l = DisplayList::new();
+        l.push_layer(layer(content.clone(), 0.5).with_shape(shape));
+        l
+    }));
+    let mut inside = base();
+    inside.push_layer(layer(content.clone(), 0.5));
+    let (want, _) = rig.draw(&base(), size, 1.0, Color::WHITE);
+    let mut shaped = Vec::new();
+    for (row, list) in [(LayerRow::L2, &outside), (LayerRow::L7, &inside)] {
+        rig.text = TextSystem::with_font_data(FONT.to_vec()).expect("font thử");
+        let (image, _) = rig.draw(list, size, 1.0, Color::WHITE);
+        assert_eq!(only_record(&format!("{row:?}")).row, row);
+        let stats = rig.text.stats();
+        shaped.push((stats.shapes, rig.text.layout_cache_hits()));
+        if row == LayerRow::L2 {
+            same(&image, &want, "L2: ảnh như không có lớp");
+        }
+    }
+    assert_eq!(shaped[0], (0, 0), "L2: (shapes, layout_cache_hits)");
+    assert!(shaped[1].0 > 0, "tiền đề: lớp trong vùng vẽ dàn chữ");
+}
+
 /// I-L1 vế bộ đếm lớp (Codex layerb4-r2 mục 5): khung KHÔNG có lớp (mọi loại lá: rect viền, bóng, gradient, path, chữ;
 /// cả trong `Clip` và viewport) có `layers`, `layers_flattened`, `layers_culled` bằng 0 ở `FrameStats` của `render` và
 /// ở `FrameWork`, mọi bộ đếm lớp của lần vẽ bằng 0 và `budget_fallbacks` không đổi, kể cả ngay sau một khung có lớp.
