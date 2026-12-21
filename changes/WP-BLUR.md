@@ -1249,6 +1249,12 @@ mà làm hai thay đổi tổng quát rồi sửa bốn mục bằng chúng. Kh�
   (home1, ba lượt MR-1–22, MR-23–43, MR-44–64, mã ở `56860e5`).
 - **Commit trung gian:** `96d68e3` (B, trên mã sản phẩm cũ) chạy `cargo clippy ... -D warnings` và `cargo test -p
   macon-engine --lib graphics::blur_ref` trên home1: 18 qua, 0 hỏng; `56860e5` (A): 23 qua, 0 hỏng.
+- **Gate** (home1, `remote-check.sh`, mã ở `56860e5`, đầu lệnh `set -o pipefail`): `cargo fmt --check`, `cargo clippy
+  --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+  --locked`, `cargo test --workspace --locked -- --skip offscreen_` (lib 1.250 qua, 0 hỏng, 13 bỏ qua; mọi bộ khác qua),
+  `python3 tools/check_boundaries.py` (OK); `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --check`, `generate_codemap.py --check`,
+  `check_user_docs.py`, `check_boundaries.py`, `python -m unittest discover -s tools` OK. Không chạy test `offscreen_`
+  hay job `wasm` (chỉ đổi mã `cfg(test)`).
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
