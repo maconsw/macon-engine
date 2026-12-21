@@ -130,6 +130,8 @@ RETRY_PATTERNS = [
      + r'; P2 chờ, headroom giảm ⇒ lần thử ' + LIST + r'; P2 chờ, headroom tăng tới biên ⇒ thử \(a\) (\[.*?\]); thành viên '
      r'OVERFLOW đúng biên ⇒ thử \(a\) (\[.*\])'),
     ('two', r'hai phần tử: (\d+) sự kiện (\[.*\])'),
+    ('e1_suite', r'E1 \(bộ ngẫu nhiên\): ngay (\d+), trùng (\d+), hẹn (\d+), không (\d+)'),
+    ('e1_fixed', r'E1 \(ca tất định\): (\[.*\])'),
 ]
 
 
@@ -141,9 +143,13 @@ LEDGER_PATTERNS = [
      r'held_without_scene (\d+) cả hai'),
     ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
      r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+), lần kiểm ở ngân sách không vượt '
-     r'phần cố định \+ pool (\d+), thả ô của device cũ (\d+), callback muộn (\d+), lần thử bị bỏ (\d+)'),
+     r'phần cố định \+ pool (\d+), thả ô của device cũ (\d+), callback muộn (\d+), lần thử bị bỏ (\d+), lượt rút nhiều '
+     r'báo có byte (\d+)'),
     ('idle_window', r'cửa sổ đứng yên, GPU xong khi không có khung: không đánh thức ⇒ pending_release (\d+), khung xin '
      r'(\d+); hẹn bảo trì nội bộ \(Q-P16 \(a\)\) ⇒ bảo trì trả (\d+), khung xin (\d+), lớp ([Ff])'),
+    ('drain_e1', r'rút ô tiến độ \(lượt một: báo submit 1, 2, 3, byte về ở báo 2; lượt hai: báo 4\), ngân sách ngoài pool '
+     r'\+ (\d) lớp, mốc bảo trì sau lần thử cuối (\d+) và (\d+) ms: byte trả \[(\d+), (\d+)\], E1 (\w+), (\w+), khung xin '
+     r'(\d+), khung ở hạn (\d+), lớp ([Ff-])'),
     ('abandon', r'lần thử bị bỏ trước kết quả scope: nhả pin trước, thả (\d+) ô Pending; ô bị pin còn lại (\d+)'),
     ('epoch_live', r'thả ô sống của device cũ sau mất device: pending_release (\d+)'),
     ('epoch_late', r'callback muộn của device cũ \(submit (\d+)\) sau mất device: ô của device mới vẫn chờ GPU, '
@@ -156,7 +162,7 @@ LEDGER_PATTERNS = [
     ('qc', r'QC nhiều khung sát ngưỡng \(Q-P15 = \(a\)\): (\d+) khung, ngân sách (\d+) \(ngoài pool \+ R \+ lớp\), chất '
      r'lượng ([Ff]+), fallback vào (\d+) ra (\d+); damage, R và trần khớp ở mọi khung'),
 ]
-LEDGER_COUNT = {'texture_budget': 6, 'q_p15': 4, 'qc_frame': 8}
+LEDGER_COUNT = {'texture_budget': 6, 'q_p15': 4, 'qc_frame': 8, 'drain_e1': 4}
 
 
 def parse_ledger(lines):
@@ -175,6 +181,9 @@ def parse_ledger(lines):
     v['abandon'] = tuple(int(x) for x in got['abandon'][0].groups())
     m = got['idle_window'][0]
     v['idle_window'] = tuple(int(x) for x in m.groups()[:4]) + (m.group(5),)
+    # (lớp, mốc 1, mốc 2, byte lượt 1, byte lượt 2, (việc E1 lượt 1, lượt 2), khung xin, khung ở hạn, lớp)
+    v['drain_e1'] = [tuple(int(x) for x in m.groups()[:5]) + ((m.group(6), m.group(7)), int(m.group(8)), int(m.group(9)),
+                                                            m.group(10)) for m in got['drain_e1']]
     v['epoch'] = (int(got['epoch_live'][0].group(1)),) + tuple(int(x) for x in got['epoch_late'][0].groups())
     m = got['qc'][0]
     v['qc'] = (int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), int(m.group(5)))
@@ -243,6 +252,8 @@ def parse_retry(lines):
     if len(two) != int(m.group(1)):
         v['problems'].append('hai phần tử: mô hình in %s sự kiện, phân tích được %d' % (m.group(1), len(two)))
     v['two'] = two
+    v['e1_suite'] = tuple(int(x) for x in got['e1_suite'][0].groups())
+    v['e1_fixed'] = ast.literal_eval(got['e1_fixed'][0].group(1))
     return v
 
 
@@ -792,6 +803,15 @@ RETRY_MUTANTS = [
     ('biên cost_full: thành viên OVERFLOW vừa headroom khi cost < headroom thay ≤ (Codex r5, PP-48)',
      'return {e for e in self.members if self.mcost[e] <= headroom}',
      'return {e for e in self.members if self.mcost[e] < headroom}', '[I-R7 damage]'),
+    # E1 (Codex r6): ba trường hợp và chống xin trùng; oracle độc lập `oracle_e1` và ca tất định viết từ bảng R-E.
+    ('E1 bỏ khoảng T_MIN: xin khung ngay cả khi t < last + T_MIN (PP-19, PP-51)',
+     '        if self.last is None or t >= self.last + T_MIN:\n            if self.requested:',
+     '        if True:\n            if self.requested:', '[E1 quyết định]'),
+    ('E1 xin khung khi không phần tử nào vừa headroom (ADR 0015 QĐ-15, PP-52)',
+     "        if not self.gen_ready(g, headroom):\n            return 'không'",
+     "        if not self.el:\n            return 'không'", '[E1 quyết định]'),
+    ('E1 xin trùng: nhiều thông báo bảo trì liên tiếp, mỗi thông báo một khung (PP-53)',
+     '            if self.requested:\n', '            if False:\n', '[E1 quyết định]'),
 ]
 
 # Đột biến của mô hình sổ (A.4): mỗi nơi đọc của bảng B2 trở về công thức hôm nay (hoặc bản kế hoạch trước), mỗi đột
@@ -844,6 +864,13 @@ LEDGER_MUTANTS = [
     ('bảo trì không rút ô tiến độ do callback ghi (cửa sổ đứng yên, Codex r5, PP-47)',
      '        for epoch, k in self.mailbox:\n            self.note_completed(epoch, k)\n',
      '        for epoch, k in []:\n            self.note_completed(epoch, k)\n', '[I-L3 cửa sổ đứng yên]'),
+    ('lượt rút giữ kết quả complete_up_to của báo cuối (byte về ở báo giữa bị mất, E1 không tới; Codex r6, PP-50)',
+     '        for epoch, k in self.mailbox:\n            self.note_completed(epoch, k)\n        self.mailbox = []\n'
+     '        return self.maintain()\n',
+     '        freed = 0\n        for epoch, k in self.mailbox:\n            freed = self.complete_up_to_at(epoch, k)\n'
+     '        self.mailbox = []\n        return freed\n', '[E1 byte trả]'),
+    ('E1 do ca kiểm tự đếm: byte trả > 0 luôn tính một khung, bỏ quyết định của máy retry (Codex r6 (3), PP-54)',
+     "    frames = acts.count('ngay')\n", '    frames = min(1, len(acts))\n', '[E1 khung xin]'),
     ('thế hệ device: GpuProgress::done bỏ epoch, ô sống thả sau mất device vẫn chờ GPU (Codex r5, PP-44)',
      'return epoch != self.epoch or at <= self.completed', 'return at <= self.completed', '[I-L3]'),
     ('thế hệ device: note_completed bỏ epoch, callback muộn của device cũ trả byte của device mới (Codex r5, PP-45)',
@@ -881,12 +908,14 @@ def pairs_of(old, new):
 
 
 def run_mutant(src, old, new, args):
-    """Chạy mã mô hình đã sửa qua stdin; trả (mã thoát, stderr) hoặc None khi treo."""
+    """Chạy mã mô hình đã sửa qua stdin (thư mục làm việc = thư mục mô hình, để `ledger_model` nhập `retry_model`);
+    trả (mã thoát, stderr) hoặc None khi treo."""
     for o, n in pairs_of(old, new):
         src = src.replace(o, n)
     try:
         out = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-', *args], input=src,
-                             capture_output=True, text=True, encoding='utf-8', timeout=MUTANT_TIMEOUT)
+                             capture_output=True, text=True, encoding='utf-8', timeout=MUTANT_TIMEOUT,
+                             cwd=HERE)
     except subprocess.TimeoutExpired:
         return None
     return out.returncode, out.stderr
@@ -961,6 +990,18 @@ def main(argv):
     tb = p_t_bytes()
     if lg['idle_window'] != (tb, 0, tb, 1, 'F'):
         pre.append('cửa sổ đứng yên: %r khác (%d, 0, %d, 1, F)' % (lg['idle_window'], tb, tb))
+    # Codex r6 (1)–(4): byte trả của lượt rút nhiều báo (byte ở báo giữa) kích hoạt E1 qua máy retry thật; kỳ vọng viết
+    # tay từ dòng E1 của bảng R-E (độc lập với kỳ vọng trong ledger_model.py).
+    want_drain = [(2, 1000, 1100, tb, tb, ('ngay', 'trùng'), 1, 0, 'F'), (1, 1000, 1100, tb, tb, ('không', 'ngay'), 1, 0, 'F'),
+                  (0, 1000, 1100, tb, tb, ('không', 'không'), 0, 0, '-'), (2, 100, 200, tb, tb, ('hẹn', 'hẹn'), 0, 1, 'F')]
+    if lg['drain_e1'] != want_drain:
+        pre.append('rút ô tiến độ nhiều báo / E1: %r khác %r' % (lg['drain_e1'], want_drain))
+    want_e1 = [('ngay', 100), ('trùng', 110), ('khung', 110, [0]), ('hẹn', 300, 610), ('không', 400, 610),
+               ('khung', 610, [0]), ('ngay', 1200), ('khung', 1200, [0])]
+    if r['e1_fixed'] != want_e1:
+        pre.append('E1 ca tất định %r khác %r' % (r['e1_fixed'], want_e1))
+    if min(r['e1_suite']) == 0:
+        pre.append('E1 bộ ngẫu nhiên: có trường hợp không chạy %r' % (r['e1_suite'],))
     if min(lg['suite']) == 0:
         pre.append('sổ ngẫu nhiên: có trạng thái không được phủ %r' % (lg['suite'],))
     qn, qmax, qs, qin, qout = lg['qc']
