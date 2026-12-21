@@ -237,7 +237,8 @@ pub(super) fn encode_placed(paint: &Paint, scale: f32, place: Place) -> Option<E
 /// Như `encode` cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.1, 3.8):
 /// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
 /// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như `encode`. Phần dịch nằm trong header, và khoá dedupe là
-/// (bảng stop, cờ, header đã mã hoá): hai path cùng gradient khác `offset` chỉ tải hai lần khi header khác. Header của
+/// [`PaintKey`] (bảng stop, cờ, header đã mã hoá, hệ số alpha của `place`): hai path cùng gradient, cùng `place` mà khác
+/// `offset` chỉ tải hai lần khi header khác. Header của
 /// gradient tuyến tính chỉ phụ thuộc điểm đầu qua `t0 = −(sx·dx + sy·dy) / |d|²`, nên gradient ngang (`dy = 0`) cho cùng
 /// header với hai `offset` chỉ khác nhau theo trục Y và dùng chung dữ liệu (gradient dọc: theo trục X).
 ///
