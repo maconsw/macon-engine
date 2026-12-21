@@ -29,12 +29,13 @@ Phần:
   A.4  Tập nét UI của H-4: số cấu hình, số lưới, bán kính cong nhỏ nhất của `UI-S`.
   A.5  Số của thiết kế kho (3.1 mục 2): cỡ `ResidentKey`, trần byte lịch sử, số của test trần ứng viên.
   A.6  Mô hình tham chiếu của kho và sổ. Hai cách SINH tổ hợp thao tác: (i) ngẫu nhiên (hạt giống cố định, SplitMix64
-       tự viết; nâng lên/dùng, thu hồi, nhận chỗ, submit, GPU tiến, lần thử bị bỏ, lỗi scope, áp lực, đổi cỡ, ngân
-       sách, mất device trong và ngoài lần thử); (ii) vét cạn mọi chuỗi ≤ `STORE_ENUM_DEPTH` thao tác từ kho rỗng (nên
-       có mọi thứ tự của nâng lên, lần thử bị bỏ, mất device). SAU MỖI thao tác kiểm: sổ = byte buffer kho đang giữ +
-       byte chờ trả, GPU giữ thật ≤ sổ ≤ trần kho, không mục hay đợt chờ trả nào của device đã mất, cấp phát không vượt
-       ngân sách. Hai đột biến có chủ đích (thu hồi trả byte mà không drop buffer, cơ chế r3; mất device bỏ sót mục
-       chưa submit, bản fix3) mà `--check` đòi bắt ở mọi hạt giống và bằng phép vét cạn; ví dụ của review r3 và r4.
+       tự viết; nâng lên/dùng, thu hồi, nhận chỗ, submit, đọc ngược, `reclaim_textures`, GPU tiến, lần thử bị bỏ, lỗi
+       scope, áp lực, huỷ texture, đổi cỡ, ngân sách, mất device trong và ngoài lần thử); (ii) vét cạn mọi chuỗi ≤
+       `STORE_ENUM_DEPTH` (lịch sử trừu tượng hoá) hay ≤ `HISTORY_ENUM_DEPTH` (lịch sử `prev`/`cur`) thao tác từ kho
+       rỗng. SAU MỖI thao tác kiểm: sổ = byte buffer kho đang giữ + byte chờ trả, GPU giữ thật ≤ sổ ≤ trần kho, mốc kho
+       ≤ mốc GPU xong thật, không mục hay đợt chờ trả nào của device đã mất, cấp phát không vượt ngân sách, nâng lên
+       đúng luật hai khung liên tiếp (oracle I-F12 (a)), list không path trong phạm vi I-F3 (b) như chuỗi kho tắt. Bảy
+       đột biến có chủ đích mà `--check` đòi bắt ở mọi hạt giống và bằng phép vét cạn; ví dụ của review r3, r4, r5.
   A.7  Hai mô hình nhận chỗ ĐỘC LẬP của một lớp (sửa review r4): `main` (chép `place_path`, `add_rect_shape`,
        `add_gradient_rect`, `add_shadowed_rect`, `LayerRoom::admit`, `BatchPlan::push`: gradient, đường lùi gradient
        về màu đặc, bóng, trần buffer paint, byte thả được theo thang) và fix3 (đứng riêng tạm, cắt đuôi và ghi lại khi
@@ -302,9 +303,27 @@ def part_a4(out, reg):
     reg["a4.s_min"] = min(radii)
     reg["a4.s_half"] = tuple(at_half)
     out.append(f"- UI-S: bán kính cong nhỏ nhất (quét) = {min(radii):.6f} dp; tại t = 0,5: {at_half} dp")
+    # Cơ sở của ngưỡng 0,25 px (sửa review r5 mục 4): khe lớn nhất giữa hình chiếu các mẫu X4 (lặp theo pixel) lên pháp
+    # tuyến của một cạnh thẳng có pháp tuyến hữu tỉ (a, b) nguyên tố cùng nhau. Dời cạnh song song hơn khe này thì chắc
+    # chắn đổi độ phủ ít nhất một mẫu ở mọi pha; dời ít hơn thì có pha không đổi mẫu nào (chỉ cạnh thẳng, một cạnh). |(a, b)| > 2√2 cho khe
+    # ≤ 1/|(a, b)| < √2/4, nên quét |a|, |b| ≤ 8 là đủ cho cực đại.
+    gaps = {}
+    for a in range(0, 9):
+        for b in range(-8, 9):
+            if (a, b) == (0, 0) or math.gcd(a, b) != 1 or (a == 0 and b < 0):
+                continue
+            vals = sorted({(a * x + b * y) % 16 for x, y in X4_POSITIONS})
+            gap = max((vals[(k + 1) % len(vals)] - vals[k]) % 16 or 16 for k in range(len(vals)))
+            gaps[(a, b)] = gap / (16 * math.hypot(a, b))
+    worst = max(gaps, key=lambda d: (gaps[d], d[1]))
+    reg["a4.x4_gap_axis"] = (round(gaps[(1, 0)], 4), round(gaps[(0, 1)], 4))
+    reg["a4.x4_gap_max"] = (worst, round(gaps[worst], 4))
+    out.append(f"- khe lớn nhất giữa hình chiếu mẫu X4 lên pháp tuyến cạnh thẳng: cạnh dọc/ngang {gaps[(1, 0)]:.4f} / "
+               f"{gaps[(0, 1)]:.4f} px; lớn nhất ở pháp tuyến {worst}: {gaps[worst]:.4f} px")
 
 
 # --- số của thiết kế kho (3.1 mục 2) ---------------------------------------------------------------------------------
+X4_POSITIONS = ((6, 2), (14, 6), (2, 10), (10, 14))  # `STANDARD_POSITIONS`, `graphics/golden_cpu.rs:518` (1/16 px)
 PATH_KEY_BYTES = 40  # `PathKey`, `gpu/path.rs:79-84` (ước với đệm; kiểm bằng `size_of` ở f4)
 OFFSET_BITS_BYTES = 2 * 8  # `[u64; 2]`
 FRAME_COORDS_BYTES = 2 * 4 + 2 * 4  # `size: (u32, u32)`, `origin: (i32, i32)`
@@ -375,20 +394,45 @@ class StoreModel:
     mất device của bản fix3 (review r4 bác): chỉ đặt `completed ← submitted` rồi thả bắt buộc, nên mục tạo ở lần thử
     chưa submit (`last_submit = submitted + 1`) vào đợt chờ trả của device đã mất và giữ byte trong sổ mãi.
 
+    `mutation = "mark_on_ok_false"` (review r5 mục 1): kho đặt `completed ← submitted` sau MỌI lời gọi
+    `reclaim_textures`, kể cả khi nó trả `Ok(false)` ngay vì không có byte texture chờ trả (`gpu/textures.rs:244-245`,
+    trước `wait_idle` ở `:248`), tức là không có lần chờ GPU nào.
+
+    Lịch sử nâng lên (sửa review r5 mục 3; `history=True`, mặc định): hai thế hệ `prev`, `cur` như 3.1 mục 2. Path đứng
+    riêng chưa có mục: có trong `prev` thì thử nâng lên; không thì vẽ không thường trú và ghi khoá vào `cur`. Submit:
+    `prev ← cur`, `cur` rỗng; lần thử bị bỏ: `cur` của lần thử bỏ, `prev` giữ; áp lực, mất device: xoá cả hai. Oracle độc
+    lập của I-F12 (a): `seen` = khoá → chỉ số submit gần nhất của khung đã submit có vẽ khoá đó không thường trú; nâng lên
+    chỉ hợp lệ khi `seen[khoá]` = `submitted` (khung đã submit ngay trước). Ba đột biến của lịch sử:
+    `promote_first_frame` (nâng ngay khung đầu), `cur_not_cleared` (submit không xoá `cur`: bỏ qua một khung vẫn nâng),
+    `discard_swaps_history` (lần thử bị bỏ vẫn đổi thế hệ). `history=False`: mọi lần vẽ path chưa có mục đều thử nâng
+    lên; đó là trừu tượng hoá lịch sử thành "nâng được bất cứ lúc nào", bao mọi chuỗi mà lịch sử cho phép (vẽ không
+    thường trú không đổi kho và sổ, nên tương đương bỏ lần vẽ đó), dùng cho phép vét cạn của sổ.
+
+    I-F3 (b) giao I-F10 (c) (review r5 mục 2): ở lần thử chưa vẽ path nào (list không path), mỗi phép nhận chỗ so với
+    chuỗi kho tắt (cùng `other`, không có byte kho). Phạm vi của I-F3 (b): (b-i) ngân sách đủ chứa kho (nhu cầu của khung
+    + byte kho, sống và chờ trả, ≤ ngân sách) hoặc (b-ii) mọi byte kho trả ngay được (không đợt chờ trả, mọi mục
+    `last_submit ≤ completed`). Trong phạm vi: quyết định phải bằng chuỗi kho tắt; ngoài phạm vi: khác biệt được đếm
+    (I-F10 (c)). `mutation = "ladder_skips_store"`: thang ngân sách không thả mục của kho (bước (2) vắng).
+
     Mỗi mục và mỗi đợt chờ trả mang `epoch` (thế hệ device; mất device tăng 1): tài nguyên của device đã mất không còn
     tồn tại, nên bất biến "không mục, không đợt nào của thế hệ cũ" được kiểm sau mỗi thao tác."""
 
-    def __init__(self, cap, budget, mutation=None):
-        self.cap, self.budget, self.other, self.mutation = cap, budget, 0, mutation
+    def __init__(self, cap, budget, mutation=None, history=True):
+        self.cap, self.budget, self.other, self.mutation, self.history = cap, budget, 0, mutation, history
         self.entries = {}  # khoá → [byte, last_submit, last_used, buffer id, tạo ở lần thử số, epoch]
         self.buffers, self.next_buffer, self.deferred, self.kept = {}, 0, [], []
         self.waves, self.ledger = {}, 0  # (epoch, mốc submit) → byte chờ trả
         self.submitted = self.completed = self.gpu_done = 0
         self.frame, self.in_attempt, self.pinned, self.window = 0, False, set(), False
         self.evicted_in_attempt, self.epoch = 0, 0
+        self.prev, self.cur = set(), set()  # lịch sử nâng lên (3.1 mục 2)
+        self.seen, self.drawn = {}, set()  # oracle của I-F12 (a): khoá → submit; khoá vẽ không thường trú ở lần thử này
+        self.tex_pending = False  # sổ texture còn byte của texture đã huỷ chờ GPU (`pending_release() > 0`)
+        self.path_free, self.pf_diverged, self.bad = False, False, None
         self.stats = {k: 0 for k in ("promoted", "voluntary", "forced", "pending", "waves_released", "submits",
                                      "discards", "lost_to_discard", "refused", "evict_then_promote", "device_losses",
-                                     "lost_attempts", "lost_unsubmitted")}
+                                     "lost_attempts", "lost_unsubmitted", "reclaim_ok_false", "reclaim_waited",
+                                     "path_free_differs", "path_free_in_scope")}
 
     def clone(self):
         """Bản sao độc lập (cho phép duyệt vét cạn); thống kê dùng chung không cần."""
@@ -398,15 +442,19 @@ class StoreModel:
         c.buffers, c.deferred, c.waves = dict(self.buffers), list(self.deferred), dict(self.waves)
         c.kept = [(k, list(e)) for k, e in self.kept]
         c.pinned = set(self.pinned)
+        c.prev, c.cur, c.seen, c.drawn = set(self.prev), set(self.cur), dict(self.seen), set(self.drawn)
         return c
 
     def signature(self):
-        """Trạng thái quyết định mọi thao tác sau (không gồm id buffer và thống kê)."""
+        """Trạng thái quyết định mọi thao tác sau (không gồm id buffer và thống kê). Của oracle chỉ giữ khoá có
+        `seen` = `submitted`: `submitted` chỉ tăng, nên khoá khác không bao giờ hợp lệ lại."""
+        fresh = tuple(sorted(k for k, s in self.seen.items() if s == self.submitted))
         return (tuple(sorted((k, tuple(e[:3]), e[4], e[5]) for k, e in self.entries.items())),
                 tuple(sorted(self.buffers.values())), tuple(sorted(self.deferred)), tuple(sorted(self.waves.items())),
                 tuple(sorted((k, tuple(e[:3])) for k, e in self.kept)), self.ledger, self.submitted, self.completed,
                 self.gpu_done, self.frame, self.in_attempt, tuple(sorted(self.pinned)), self.window, self.epoch,
-                self.budget, self.other)
+                self.budget, self.other, tuple(sorted(self.prev)), tuple(sorted(self.cur)), fresh,
+                tuple(sorted(self.drawn)), self.tex_pending, self.path_free, self.pf_diverged, self.bad)
 
     # --- sổ và tài nguyên -----------------------------------------------------------------------------------------
     def live_bytes(self):
@@ -437,6 +485,8 @@ class StoreModel:
             raise Violation(f"thao tác {step} ({op}): sổ còn {stale:,} B của device đã mất")
         if allocated and self.other + self.ledger + self.frame > self.budget:
             raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách")
+        if self.bad:
+            raise Violation(f"thao tác {step} ({op}): {self.bad}")
 
     def release_waves(self):
         for key in sorted(k for k in self.waves if k[0] == self.epoch and k[1] <= self.completed):
@@ -453,10 +503,31 @@ class StoreModel:
         self.deferred = [(s, b) for s, b in self.deferred if s > self.gpu_done]
 
     def wait(self):
-        """Lần chờ có sẵn của offscreen (`read_back`, `reclaim_textures`): `completed ← submitted`."""
+        """Một lần chờ GPU ĐÃ XẢY RA và thành công: `read_back` của `render` thành công (`offscreen.rs:885-889`, rồi
+        `gpu_idle` ở `:522-524`) hay `reclaim_textures` trả `Ok(true)` (`wait_idle` trả `Ok`, `gpu/textures.rs:247-250`).
+        GPU xong mọi việc đã gửi (`gpu_done ← submitted`), byte texture đã huỷ về sổ texture, kho đặt `completed`."""
         self.gpu_done = self.submitted
         self.deferred = []
+        self.tex_pending = False
         self.learn()
+
+    def reclaim_textures(self):
+        """`Gpu::reclaim_textures` (`gpu/context.rs:789-791`) → `TextureStore::reclaim` (`gpu/textures.rs:239-251`), gọi
+        ở thang ngân sách của đích (`offscreen.rs:761`): không có byte texture chờ trả ⇒ `Ok(false)` NGAY, không chờ GPU
+        (`:244-245`, trước `wait_idle` ở `:248`); có ⇒ chờ rồi `Ok(true)`. Kho chỉ đặt mốc ở `Ok(true)` (sửa review r5)."""
+        if not self.tex_pending:
+            self.stats["reclaim_ok_false"] += 1
+            if self.mutation == "mark_on_ok_false":
+                self.completed = self.submitted  # đột biến: suy mốc từ một lời gọi không chờ GPU
+                self.release_waves()
+            return False
+        self.stats["reclaim_waited"] += 1
+        self.wait()
+        return True
+
+    def clear_history(self):
+        """Áp lực `Low`/`Hidden`, mất device, `attach_memory`: xoá cả hai thế hệ (và oracle)."""
+        self.prev, self.cur, self.seen, self.drawn = set(), set(), {}, set()
 
     # --- thu hồi -------------------------------------------------------------------------------------------------
     def idle_releasable(self):
@@ -499,6 +570,7 @@ class StoreModel:
     def begin(self, window):
         self.in_attempt, self.frame, self.pinned, self.window = True, 0, set(), window
         self.evicted_in_attempt = 0
+        self.path_free, self.pf_diverged = True, False
         if window and (self.entries or self.waves):
             self.learn()  # `poll(Poll)` mỗi lần vẽ khi kho có mục (sống hay chờ trả), độc lập GPU timing
         if self.other + self.ledger > self.budget:  # ngân sách vừa giảm (I-F4 (c)): chỉ mục trả ngay được
@@ -541,23 +613,47 @@ class StoreModel:
         return True
 
     def draw(self, key, size):
-        """Path đứng riêng có khoá `key` được vẽ: mục đã có thì dùng, chưa có thì nâng lên (review r4 mục 7: không cộng
-        36 B hai lần cho cùng một lần dùng). Trả `True` nếu có cấp phát (khung hay buffer kho)."""
+        """Path đứng riêng có khoá `key` được vẽ: mục đã có thì dùng (review r4 mục 7: không cộng 36 B hai lần cho cùng
+        một lần dùng); chưa có thì nâng lên khi khoá có trong `prev` (I-F12 (a); `history=False`: luôn thử), không thì
+        vẽ không thường trú và ghi khoá vào `cur`. Byte khung của path không thường trú không mô hình ở đây (A.7). Trả
+        `True` nếu có cấp phát (khung hay buffer kho)."""
+        self.path_free = False
         if key in self.entries:
             return self.use(key)
-        return self.promote(key, size)
+        candidate = not self.history or key in self.prev or self.mutation == "promote_first_frame"
+        if candidate and self.promote(key, size):
+            if self.history and self.seen.get(key) != self.submitted:
+                self.bad = (f"I-F12 (a): nâng {key} ở lần thử của submit {self.submitted + 1} mà khung đã submit "
+                            f"{self.submitted} không vẽ nó (không thường trú)")
+            return True
+        self.cur.add(key)
+        self.drawn.add(key)
+        return False
 
     def reserve(self, n):
-        """Phép nhận chỗ của primitive: thiếu chỗ thì thang (2): thả mục rảnh trả ngay được của kho, LRU."""
-        if not self.fits(n):
+        """Phép nhận chỗ của primitive: thiếu chỗ thì thang (2): thả mục rảnh trả ngay được của kho, LRU. Ở lần thử chưa
+        vẽ path nào (list không path) so với chuỗi kho tắt (I-F3 (b) và I-F10 (c), review r5 mục 2)."""
+        store_off = self.other + self.frame + n <= self.budget
+        in_scope = (self.other + self.ledger + self.frame + n <= self.budget
+                    or (not self.waves and all(e[1] <= self.completed for e in self.entries.values())))
+        if not self.fits(n) and self.mutation != "ladder_skips_store":
             for key in self.idle_releasable():
                 if self.fits(n):
                     break
                 self.evict(key)
-        if not self.fits(n):
-            return False
-        self.frame += n
-        return True
+        ok = self.fits(n)
+        if ok:
+            self.frame += n
+        if self.path_free and not self.pf_diverged and ok != store_off:
+            self.pf_diverged = True  # hai chuỗi tách nhau; các phép nhận chỗ sau không còn so được
+            if in_scope:
+                self.bad = (f"I-F3 (b): list không path, ngân sách trong phạm vi mà kho {'nhận' if ok else 'bỏ'} "
+                            f"còn chuỗi kho tắt {'nhận' if store_off else 'bỏ'}")
+            else:
+                self.stats["path_free_differs"] += 1  # I-F10 (c): byte kho GPU chưa xong, ngân sách sát
+        elif self.path_free and in_scope:
+            self.stats["path_free_in_scope"] += 1
+        return ok
 
     def submit(self):
         self.submitted += 1
@@ -567,18 +663,30 @@ class StoreModel:
             self.entries[key][2] = s
         if self.mutation == "refund_without_drop":
             self.kept = []  # commit của r3: drop buffer giữ trong `evicted_in_attempt` (GPU đã xong)
+        for key in self.drawn:
+            self.seen[key] = s
+        if self.mutation == "cur_not_cleared":
+            self.prev = set(self.cur)  # đột biến: `cur` không xoá, khoá của khung cũ còn là ứng viên
+        else:
+            self.prev, self.cur = self.cur, set()
+        self.drawn = set()
         self.in_attempt, self.pinned, self.frame = False, set(), 0
         self.stats["submits"] += 1
 
     def discard(self):
         """Lần thử bị bỏ trước submit: không hoàn tác thu hồi (mục mất là chi phí hiệu năng); mục tạo trong lần thử ở
-        lại như mục thường (lệnh tải lên đi cùng submit kế)."""
+        lại như mục thường (lệnh tải lên đi cùng submit kế); `cur` của lần thử bỏ, thế hệ lịch sử giữ."""
         if self.mutation == "refund_without_drop":
             for key, entry in self.kept:  # rollback của r3
                 self.entries[key] = entry
                 self.buffers[entry[3]] = entry[0]
                 self.ledger += entry[0]
             self.kept = []
+        if self.mutation == "discard_swaps_history":
+            self.prev, self.cur = self.cur, set()  # đột biến: lần thử bị bỏ vẫn đổi thế hệ
+        else:
+            self.cur = set()
+        self.drawn = set()
         self.stats["lost_to_discard"] += self.evicted_in_attempt
         self.in_attempt, self.pinned, self.frame = False, set(), 0
         self.stats["discards"] += 1
@@ -591,6 +699,7 @@ class StoreModel:
     def pressure(self):
         for key in list(self.entries):
             self.drop_forced(key)
+        self.clear_history()
 
     def device_loss(self):
         """Mất device (sửa review r4): device huỷ mọi tài nguyên, không lệnh nào còn bay. Thả MỌI mục sống, kể cả mục
@@ -612,6 +721,7 @@ class StoreModel:
             self.entries, self.deferred = {}, []
             self.gpu_done = self.completed = self.submitted
         self.epoch += 1
+        self.clear_history()
         self.stats["device_losses"] += 1
         if self.in_attempt:
             self.in_attempt, self.pinned, self.frame = False, set(), 0
@@ -623,16 +733,19 @@ def store_size(key):
     return (1 + (3 * k + gen) % 4) * MIB
 
 
-def run_store(seed, mutation=None, ops=STORE_OPS):
-    """Một chuỗi thao tác ngẫu nhiên; kiểm mọi bất biến SAU MỖI thao tác. Trả (thống kê, lỗi đầu tiên hay None)."""
+def run_store(seed, mutation=None, ops=STORE_OPS, history=False):
+    """Một chuỗi thao tác ngẫu nhiên; kiểm mọi bất biến SAU MỖI thao tác. `history=False`: lịch sử trừu tượng hoá (vẽ =
+    thử nâng lên; 8 khoá mỗi thế hệ cỡ đích); `True`: lịch sử `prev`/`cur` và oracle I-F12 (a), 3 khoá mỗi thế hệ (nâng
+    lên cần cùng khoá ở hai khung đã submit liên tiếp). Trả (thống kê, lỗi đầu tiên hay None)."""
     rng = SplitMix(seed)
-    store = StoreModel(8 * MIB, 14 * MIB, mutation)
+    store = StoreModel(8 * MIB, 14 * MIB, mutation, history)
+    keys = 3 if history else 8
     gen = 0
     try:
         for step in range(ops):
             if store.in_attempt:
                 pick = rng.below(100)
-                key = (gen, rng.below(8))
+                key = (gen, rng.below(keys))
                 if pick < 30:
                     op = "vẽ path đứng riêng (dùng hay nâng lên)"
                     allocated = store.draw(key, store_size(key))
@@ -655,6 +768,9 @@ def run_store(seed, mutation=None, ops=STORE_OPS):
                 elif pick < 90:
                     op, allocated = "lần thử bị bỏ", False
                     store.discard()
+                elif pick < 95 and not store.window:
+                    op, allocated = "reclaim_textures (thang ngân sách của đích)", False
+                    store.reclaim_textures()
                 else:
                     op, allocated = "GPU tiến", False
                     store.gpu_progress(rng)
@@ -680,8 +796,8 @@ def run_store(seed, mutation=None, ops=STORE_OPS):
                     op = "áp lực"
                     store.pressure()
                 elif pick < 98:
-                    op = "chờ GPU"
-                    store.wait()
+                    op = "huỷ texture của ứng dụng"
+                    store.tex_pending = True
                 else:
                     op = "mất device"
                     store.device_loss()
@@ -698,20 +814,23 @@ ENUM_SIZES = {"A": 4 * MIB, "B": 4 * MIB, "C": 2 * MIB}
 
 
 def enum_ops(store):
-    """Thao tác hợp lệ ở trạng thái `store`: (tên, hàm nhận bản sao, có cấp phát không)."""
+    """Thao tác hợp lệ ở trạng thái `store`: (tên, hàm nhận bản sao, có cấp phát không). Đọc ngược và `reclaim_textures`
+    chỉ có ở lần thử offscreen (`read_back`, thang ngân sách của đích `offscreen.rs:761`); cửa sổ không chờ GPU."""
     if store.in_attempt:
         ops = [(f"vẽ {k}", (lambda s, k=k: s.draw(k, ENUM_SIZES[k])), True) for k in ENUM_SIZES]
         ops += [("nhận chỗ 2 MiB", lambda s: s.reserve(2 * MIB), True),
                 ("submit", lambda s: s.submit(), False),
-                ("submit + đọc ngược", lambda s: (s.submit(), s.wait()), False),
                 ("submit + lỗi scope", lambda s: (s.submit(), s.scope_error()), False),
                 ("lần thử bị bỏ", lambda s: s.discard(), False),
                 ("mất device", lambda s: s.device_loss(), False)]
+        if not store.window:  # cửa sổ không bao giờ chờ GPU (Q-F1)
+            ops += [("submit + đọc ngược", lambda s: (s.submit(), s.wait()), False),
+                    ("reclaim_textures", lambda s: s.reclaim_textures(), False)]
     else:
         ops = [("bắt đầu (cửa sổ)", lambda s: s.begin(True), False),
                ("bắt đầu (offscreen)", lambda s: s.begin(False), False),
                ("áp lực", lambda s: s.pressure(), False),
-               ("chờ GPU", lambda s: s.wait(), False),
+               ("huỷ texture", lambda s: setattr(s, "tex_pending", True), False),
                ("ngân sách 6 MiB", lambda s: setattr(s, "budget", 6 * MIB), False),
                ("mất device", lambda s: s.device_loss(), False)]
     ops.append(("GPU tiến 1", lambda s: setattr(s, "gpu_done", min(s.submitted, s.gpu_done + 1))
@@ -719,11 +838,13 @@ def enum_ops(store):
     return ops
 
 
-def enumerate_store(mutation=None, depth=STORE_ENUM_DEPTH):
+def enumerate_store(mutation=None, depth=STORE_ENUM_DEPTH, history=False):
     """Duyệt theo chiều rộng MỌI chuỗi thao tác của `enum_ops` dài ≤ `depth` từ kho rỗng; trạng thái trùng ở cùng độ sâu
     gộp lại (bất biến chỉ phụ thuộc trạng thái) nhưng vẫn đếm số chuỗi. Kiểm mọi bất biến sau mỗi thao tác.
+    `history=False`: lịch sử trừu tượng hoá (vẽ = thử nâng lên); `True`: lịch sử `prev`/`cur` và oracle I-F12 (a).
     Trả (số chuỗi, số trạng thái khác nhau đã mở, số bước chuyển đã kiểm, chuỗi phản ví dụ ngắn nhất hay None)."""
-    layer = {StoreModel(8 * MIB, 14 * MIB, mutation).signature(): (StoreModel(8 * MIB, 14 * MIB, mutation), 1, ())}
+    root = StoreModel(8 * MIB, 14 * MIB, mutation, history)
+    layer = {root.signature(): (root, 1, ())}
     sequences, seen, steps = 0, set(), 0
     for _ in range(depth):
         nxt = {}
@@ -770,13 +891,16 @@ def ordering_scenarios():
     return out
 
 
+ORDERING_PREFIX = ("bắt đầu", "vẽ A không thường trú", "submit")  # A vào `prev`: "nâng lên" kế tiếp hợp lệ (I-F12 (a))
+
+
 def run_ordering(seq, mutation=None):
-    """Chạy một chuỗi của `ordering_scenarios`; trả lỗi bất biến đầu tiên hay None, và sổ cuối."""
+    """Chạy `ORDERING_PREFIX` rồi một chuỗi của `ordering_scenarios`; trả lỗi bất biến đầu tiên hay None, và sổ cuối."""
     s = StoreModel(8 * MIB, 14 * MIB, mutation)
     acts = {"bắt đầu": lambda: s.begin(False), "nâng lên": lambda: s.draw("A", 4 * MIB), "bỏ": s.discard,
-            "submit": s.submit, "mất device": s.device_loss}
+            "submit": s.submit, "mất device": s.device_loss, "vẽ A không thường trú": lambda: s.draw("A", 4 * MIB)}
     try:
-        for n, op in enumerate(seq):
+        for n, op in enumerate(ORDERING_PREFIX + seq):
             acts[op]()
             s.check(n, op)
     except Violation as v:
@@ -786,7 +910,8 @@ def run_ordering(seq, mutation=None):
 
 def codex_r3_scenario(mutation):
     """Ví dụ của review r3: kho đầy 8 MiB (hai mục 4 MiB, GPU đã xong), lần thử mới nâng một mục 4 MiB (phải thu hồi một
-    mục). Trả (byte buffer GPU đang sống, sổ) ngay sau khi nâng lên, trước submit."""
+    mục). Trả (byte buffer GPU đang sống, sổ) ngay sau khi nâng lên, trước submit. Ví dụ DỰNG trạng thái bằng `promote`
+    trực tiếp (bỏ qua lịch sử): nó chỉ về thu hồi trong lần thử, không về luật nâng lên."""
     store = StoreModel(8 * MIB, 64 * MIB, mutation)
     store.begin(window=False)
     store.promote((0, 0), 4 * MIB)
@@ -798,53 +923,93 @@ def codex_r3_scenario(mutation):
     return store.live_bytes(), store.ledger
 
 
-def part_a6(out, reg):
-    out.append("## A.6 Mô hình tham chiếu ngẫu nhiên của kho và sổ (3.1 mục 2; bất biến kiểm sau MỖI thao tác)")
-    totals = {}
+def path_free_scenario(window, budget, mutation=None):
+    """I-F3 (b) giao I-F10 (c) (review r5 mục 2): kho có một mục 4 MiB (nâng ở khung trước), rồi một list không path xin
+    2 MiB. Cửa sổ: lần chờ duy nhất là `poll`, GPU chưa xong ⇒ mục còn bay; offscreen: `read_back` đã chờ. Trả (kho nhận,
+    chuỗi kho tắt nhận, sổ kho sau)."""
+    store = StoreModel(8 * MIB, 64 * MIB, mutation, history=False)
+    store.begin(window)
+    store.draw("A", 4 * MIB)
+    store.submit()
+    if not window:
+        store.wait()
+    store.budget = budget
+    store.begin(window)
+    ok = store.reserve(2 * MIB)
+    store.check(0, "list không path")
+    return ok, 2 * MIB <= budget, store.ledger
+
+
+LEDGER_MUTATIONS = ("refund_without_drop", "device_loss_keeps_unsubmitted", "mark_on_ok_false", "ladder_skips_store")
+HISTORY_MUTATIONS = ("promote_first_frame", "cur_not_cleared", "discard_swaps_history")
+HISTORY_ENUM_DEPTH = 11
+
+
+def random_runs(mutation=None, history=False):
+    """Mọi hạt giống; trả (tổng thống kê, số hạt giống có vi phạm, vi phạm đầu tiên)."""
+    totals, detected, first = {}, 0, None
     for seed in STORE_SEEDS:
-        stats, err = run_store(seed)
+        stats, err = run_store(seed, mutation, history=history)
         if err:
-            raise SystemExit(f"LỖI mô hình kho, hạt giống {seed}: {err}")
+            detected += 1
+            first = first or (seed, err)
         for k, v in stats.items():
             totals[k] = totals.get(k, 0) + v
+    return totals, detected, first
+
+
+def part_a6(out, reg):
+    out.append("## A.6 Mô hình tham chiếu ngẫu nhiên của kho và sổ (3.1 mục 2; bất biến kiểm sau MỖI thao tác)")
     seeds = f"{STORE_SEEDS[0]}..{STORE_SEEDS[-1]}"
     reg["a6.seeds"] = len(STORE_SEEDS)
     reg["a6.ops"] = len(STORE_SEEDS) * STORE_OPS
-    for k, v in totals.items():
-        reg[f"a6.{k}"] = v
-    out.append(f"- hạt giống SplitMix64 {seeds} ({len(STORE_SEEDS)} chuỗi × {STORE_OPS:,} thao tác = "
-               f"{len(STORE_SEEDS) * STORE_OPS:,}); trần kho 8 MiB; vi phạm: 0")
-    out.append(f"- đã chạy: nâng lên {totals['promoted']:,} (có thu hồi để lấy chỗ: {totals['evict_then_promote']:,}), "
-               f"thu hồi tự nguyện {totals['voluntary']:,}, thả bắt buộc {totals['forced']:,} (vào chờ trả: "
-               f"{totals['pending']:,}), đợt chờ trả đã trả {totals['waves_released']:,}, submit {totals['submits']:,}, "
-               f"lần thử bị bỏ {totals['discards']:,} (mục mất vì thu hồi trong lần thử bị bỏ: "
-               f"{totals['lost_to_discard']:,}), không nâng được {totals['refused']:,}, mất device "
-               f"{totals['device_losses']:,} (giữa lần thử: {totals['lost_attempts']:,}; mục chưa submit bị thả: "
-               f"{totals['lost_unsubmitted']:,})")
-    for mutation, label in (("refund_without_drop", "thu hồi trả byte mà không drop buffer (cơ chế evicted_in_attempt "
-                                                    "của r3)"),
-                            ("device_loss_keeps_unsubmitted", "mất device bỏ sót mục chưa submit (bản fix3, review r4)")):
-        detected, first = 0, None
-        for seed in STORE_SEEDS:
-            _, err = run_store(seed, mutation)
-            if err:
-                detected += 1
-                first = first or (seed, err)
+    for history, tag in ((False, ""), (True, "h.")):
+        totals, detected, first = random_runs(history=history)
+        if detected:
+            raise SystemExit(f"LỖI mô hình kho (lịch sử: {history}), hạt giống {first[0]}: {first[1]}")
+        for k, v in totals.items():
+            reg[f"a6.{tag}{k}"] = v
+        label = ("lịch sử prev/cur, 3 khoá mỗi thế hệ" if history
+                 else "lịch sử trừu tượng hoá: vẽ = thử nâng lên, 8 khoá mỗi thế hệ")
+        out.append(f"- ngẫu nhiên ({label}): hạt giống SplitMix64 {seeds} ({len(STORE_SEEDS)} chuỗi × {STORE_OPS:,} thao "
+                   f"tác = {len(STORE_SEEDS) * STORE_OPS:,}); trần kho 8 MiB; vi phạm: 0")
+        out.append(f"  đã chạy: nâng lên {totals['promoted']:,} (có thu hồi để lấy chỗ: {totals['evict_then_promote']:,}), "
+                   f"thu hồi tự nguyện {totals['voluntary']:,}, thả bắt buộc {totals['forced']:,} (vào chờ trả: "
+                   f"{totals['pending']:,}), đợt chờ trả đã trả {totals['waves_released']:,}, submit {totals['submits']:,}, "
+                   f"lần thử bị bỏ {totals['discards']:,} (mục mất vì thu hồi trong lần thử bị bỏ: "
+                   f"{totals['lost_to_discard']:,}), không nâng được {totals['refused']:,}, mất device "
+                   f"{totals['device_losses']:,} (giữa lần thử: {totals['lost_attempts']:,}; mục chưa submit bị thả: "
+                   f"{totals['lost_unsubmitted']:,}), reclaim_textures Ok(false) không chờ {totals['reclaim_ok_false']:,} "
+                   f"/ có chờ {totals['reclaim_waited']:,}, list không path: nhận chỗ trong phạm vi I-F3 (b) "
+                   f"{totals['path_free_in_scope']:,}, khác chuỗi kho tắt ngoài phạm vi (I-F10 (c)) "
+                   f"{totals['path_free_differs']:,}")
+    labels = {"refund_without_drop": "thu hồi trả byte mà không drop buffer (cơ chế evicted_in_attempt của r3)",
+              "device_loss_keeps_unsubmitted": "mất device bỏ sót mục chưa submit (bản fix3, review r4)",
+              "mark_on_ok_false": "đặt mốc completed khi reclaim_textures trả Ok(false) không chờ GPU (review r5)",
+              "ladder_skips_store": "thang ngân sách không thả mục kho (I-F3 (b), review r5)",
+              "promote_first_frame": "nâng lên ngay khung đầu (review r5)",
+              "cur_not_cleared": "submit không xoá cur: bỏ qua một khung vẫn nâng (PF-18)",
+              "discard_swaps_history": "lần thử bị bỏ vẫn đổi thế hệ lịch sử (PF-20)"}
+    for mutation in LEDGER_MUTATIONS + HISTORY_MUTATIONS:
+        _, detected, first = random_runs(mutation, history=mutation in HISTORY_MUTATIONS)
         reg[f"a6.mut.{mutation}"] = detected
-        out.append(f"- đột biến '{label}': bắt ở {detected}/{len(STORE_SEEDS)} hạt giống; đầu tiên: hạt giống "
+        out.append(f"- đột biến '{labels[mutation]}': bắt ở {detected}/{len(STORE_SEEDS)} hạt giống; đầu tiên: hạt giống "
                    f"{first[0]}, {first[1]}")
-    # Duyệt vét cạn mọi chuỗi thao tác (mọi thứ tự, gồm nâng lên → lần thử bị bỏ → mất device).
-    seqs, states, steps, bad = enumerate_store()
-    reg.update({"a6.enum.depth": STORE_ENUM_DEPTH, "a6.enum.sequences": seqs, "a6.enum.states": states,
-                "a6.enum.steps": steps, "a6.enum.violation": bad})
-    out.append(f"- duyệt vét cạn mọi chuỗi ≤ {STORE_ENUM_DEPTH} thao tác từ kho rỗng (bảng chữ: vẽ A/B/C 4/4/2 MiB, "
-               f"nhận chỗ, submit, submit + đọc ngược, submit + lỗi scope, lần thử bị bỏ, mất device trong và ngoài lần "
-               f"thử, bắt đầu cửa sổ/offscreen, áp lực, chờ GPU, giảm ngân sách, GPU tiến): {seqs:,} chuỗi, {states:,} "
-               f"trạng thái khác nhau, {steps:,} bước chuyển kiểm; vi phạm: {bad}")
-    for mutation in ("device_loss_keeps_unsubmitted", "refund_without_drop"):
-        m_seqs, _, _, m_bad = enumerate_store(mutation)
-        reg[f"a6.enum.mut.{mutation}"] = m_bad
-        out.append(f"- duyệt vét cạn với đột biến '{mutation}': phản ví dụ ngắn nhất {' → '.join(m_bad)}")
+    # Duyệt vét cạn mọi chuỗi thao tác (mọi thứ tự, gồm nâng lên → lần thử bị bỏ → mất device), hai bảng chữ trạng thái.
+    alphabet = ("vẽ A/B/C 4/4/2 MiB, nhận chỗ, submit, submit + lỗi scope, lần thử bị bỏ, submit + đọc ngược và "
+                "reclaim_textures (chỉ lần thử offscreen), mất device trong và ngoài lần thử, bắt đầu cửa sổ/offscreen, áp "
+                "lực, huỷ texture, giảm ngân sách, GPU tiến")
+    for history, depth, tag, label in ((False, STORE_ENUM_DEPTH, "", "lịch sử trừu tượng hoá"),
+                                       (True, HISTORY_ENUM_DEPTH, "h.", "lịch sử prev/cur")):
+        seqs, states, steps, bad = enumerate_store(depth=depth, history=history)
+        reg.update({f"a6.enum.{tag}depth": depth, f"a6.enum.{tag}sequences": seqs, f"a6.enum.{tag}states": states,
+                    f"a6.enum.{tag}steps": steps, f"a6.enum.{tag}violation": bad})
+        out.append(f"- duyệt vét cạn ({label}) mọi chuỗi ≤ {depth} thao tác từ kho rỗng (bảng chữ: {alphabet}): "
+                   f"{seqs:,} chuỗi, {states:,} trạng thái khác nhau, {steps:,} bước chuyển kiểm; vi phạm: {bad}")
+        for mutation in HISTORY_MUTATIONS if history else LEDGER_MUTATIONS:
+            m_bad = enumerate_store(mutation, depth, history)[3]
+            reg[f"a6.enum.mut.{mutation}"] = m_bad
+            out.append(f"  đột biến '{mutation}': phản ví dụ ngắn nhất {' → '.join(m_bad) if m_bad else None}")
     caught, total, codex = 0, 0, None
     for order, inside, seq in ordering_scenarios():
         err, ledger = run_ordering(seq)
@@ -856,10 +1021,11 @@ def part_a6(out, reg):
         if seq == ("bắt đầu", "nâng lên", "bỏ", "mất device"):
             codex = (ledger, m_ledger, m_err is not None)
     reg.update({"a6.order.total": total, "a6.order.mut_caught": caught, "a6.order.codex": codex})
-    out.append(f"- mọi thứ tự của nâng lên, lần thử bị bỏ, mất device (mất device trong hay ngoài lần thử): {total} "
-               f"chuỗi, thiết kế: 0 vi phạm; đột biến 'mất device bỏ sót mục chưa submit' bị bắt ở {caught}/{total} "
-               f"(các chuỗi còn mục chưa submit lúc mất device); ví dụ review r4 (bắt đầu → nâng lên 4 MiB → bỏ → mất "
-               f"device): thiết kế sổ {codex[0]:,} B, đột biến sổ {codex[1]:,} B, bắt: {codex[2]}")
+    out.append(f"- mọi thứ tự của nâng lên, lần thử bị bỏ, mất device (mất device trong hay ngoài lần thử; mở đầu "
+               f"{' → '.join(ORDERING_PREFIX)} để A có trong prev): {total} chuỗi, thiết kế: 0 vi phạm; đột biến 'mất "
+               f"device bỏ sót mục chưa submit' bị bắt ở {caught}/{total} (các chuỗi còn mục chưa submit lúc mất device); "
+               f"ví dụ review r4 (bắt đầu → nâng lên 4 MiB → bỏ → mất device): thiết kế sổ {codex[0]:,} B, đột biến sổ "
+               f"{codex[1]:,} B, bắt: {codex[2]}")
     live_mut, ledger_mut = codex_r3_scenario("refund_without_drop")
     live_ok, ledger_ok = codex_r3_scenario(None)
     reg.update({"a6.r3.live_mut": live_mut, "a6.r3.ledger_mut": ledger_mut, "a6.r3.live_ok": live_ok,
@@ -867,6 +1033,14 @@ def part_a6(out, reg):
     out.append(f"- ví dụ review r3 (kho 8 MiB, thu hồi một mục 4 MiB rồi nâng một mục 4 MiB trong cùng lần thử): "
                f"đột biến giữ {live_mut:,} B buffer, sổ {ledger_mut:,} B; thiết kế fix3 giữ {live_ok:,} B, sổ "
                f"{ledger_ok:,} B")
+    cases = (("cửa sổ, mục còn bay, ngân sách 6 MiB (đủ chứa kho, b-i)", True, 6 * MIB),
+             ("cửa sổ, mục còn bay, ngân sách 6 MiB − 1 B (ngoài phạm vi, I-F10 (c))", True, 6 * MIB - 1),
+             ("offscreen sau read_back, ngân sách 6 MiB − 1 B (mục trả ngay được, b-ii)", False, 6 * MIB - 1))
+    pf = tuple(path_free_scenario(window, budget) for _, window, budget in cases)
+    reg["a6.path_free"] = pf
+    out.append("- list không path xin 2 MiB sau khi kho có một mục 4 MiB (I-F3 (b) giao I-F10 (c)): "
+               + "; ".join(f"{label}: kho {'nhận' if ok else 'bỏ'}, chuỗi kho tắt {'nhận' if off else 'bỏ'}, sổ kho "
+                           f"{ledger:,} B" for (label, _, _), (ok, off, ledger) in zip(cases, pf)))
 
 
 # --- A.7 phân loại path đứng riêng theo lượt thực tế và phép nhận chỗ (3.1 mục 0, I-F10, I-F11) --------------------
@@ -1478,18 +1652,38 @@ EXPECTED = {
     "a5.key": 72, "a5.history": 589_824, "a5.tri_mesh": 36, "a5.tri_total": 180_000, "a5.tri_first": 4_096,
     "a5.tri_rest": 904,
     "a4.fixtures": 11, "a4.round": 220, "a4.total": 440, "a4.s_min": 0.5, "a4.s_half": (0.5, 0.5),
-    "a6.seeds": 32, "a6.ops": 64_000, "a6.promoted": 5_426, "a6.voluntary": 1_644, "a6.forced": 1_728,
-    "a6.pending": 797, "a6.waves_released": 446, "a6.submits": 10_648, "a6.discards": 5_346, "a6.lost_to_discard": 508,
-    "a6.refused": 3_785, "a6.evict_then_promote": 691, "a6.device_losses": 1_689, "a6.lost_attempts": 1_084,
-    "a6.lost_unsubmitted": 558, "a6.mut.refund_without_drop": 32, "a6.mut.device_loss_keeps_unsubmitted": 32,
-    "a6.enum.depth": 10, "a6.enum.sequences": 1_220_914_582, "a6.enum.states": 32_044, "a6.enum.steps": 512_231,
+    "a4.x4_gap_axis": (0.25, 0.25), "a4.x4_gap_max": ((1, 1), 0.3536),
+    "a6.seeds": 32, "a6.ops": 64_000, "a6.promoted": 5_331, "a6.voluntary": 1_635, "a6.forced": 1_721,
+    "a6.pending": 817, "a6.waves_released": 442, "a6.submits": 10_666, "a6.discards": 5_354, "a6.lost_to_discard": 484,
+    "a6.refused": 3_901, "a6.evict_then_promote": 699, "a6.device_losses": 1_678, "a6.lost_attempts": 1_074,
+    "a6.lost_unsubmitted": 559, "a6.reclaim_ok_false": 756, "a6.reclaim_waited": 119, "a6.path_free_differs": 122,
+    "a6.path_free_in_scope": 2_409,
+    "a6.h.promoted": 691, "a6.h.voluntary": 73, "a6.h.forced": 278, "a6.h.pending": 102, "a6.h.waves_released": 71,
+    "a6.h.submits": 10_666, "a6.h.discards": 5_354, "a6.h.lost_to_discard": 26, "a6.h.refused": 234,
+    "a6.h.evict_then_promote": 5, "a6.h.device_losses": 1_678, "a6.h.lost_attempts": 1_074, "a6.h.lost_unsubmitted": 73,
+    "a6.h.reclaim_ok_false": 756, "a6.h.reclaim_waited": 119, "a6.h.path_free_differs": 14,
+    "a6.h.path_free_in_scope": 2_582,
+    "a6.mut.refund_without_drop": 32, "a6.mut.device_loss_keeps_unsubmitted": 32, "a6.mut.mark_on_ok_false": 32,
+    "a6.mut.ladder_skips_store": 32, "a6.mut.promote_first_frame": 32, "a6.mut.cur_not_cleared": 32,
+    "a6.mut.discard_swaps_history": 32,
+    "a6.enum.depth": 10, "a6.enum.sequences": 1_402_096_756, "a6.enum.states": 76_775, "a6.enum.steps": 1_140_898,
     "a6.enum.violation": None,
+    "a6.enum.h.depth": 11, "a6.enum.h.sequences": 11_686_741_515, "a6.enum.h.states": 54_703,
+    "a6.enum.h.steps": 944_954, "a6.enum.h.violation": None,
     "a6.enum.mut.device_loss_keeps_unsubmitted": ("bắt đầu (cửa sổ)", "vẽ A", "mất device"),
-    "a6.enum.mut.refund_without_drop": ("bắt đầu (cửa sổ)", "vẽ A", "vẽ B", "submit + đọc ngược", "bắt đầu (cửa sổ)",
-                                         "vẽ C"),
+    "a6.enum.mut.refund_without_drop": ("bắt đầu (offscreen)", "vẽ A", "vẽ B", "submit + đọc ngược",
+                                         "bắt đầu (cửa sổ)", "vẽ C"),
+    "a6.enum.mut.mark_on_ok_false": ("bắt đầu (cửa sổ)", "submit", "bắt đầu (offscreen)", "reclaim_textures"),
+    "a6.enum.mut.ladder_skips_store": ("bắt đầu (offscreen)", "vẽ A", "vẽ C", "submit + đọc ngược", "ngân sách 6 MiB",
+                                        "bắt đầu (cửa sổ)", "nhận chỗ 2 MiB"),
+    "a6.enum.mut.promote_first_frame": ("bắt đầu (cửa sổ)", "vẽ A"),
+    "a6.enum.mut.cur_not_cleared": ("bắt đầu (cửa sổ)", "vẽ A", "submit", "bắt đầu (cửa sổ)", "submit",
+                                     "bắt đầu (cửa sổ)", "vẽ A"),
+    "a6.enum.mut.discard_swaps_history": ("bắt đầu (cửa sổ)", "vẽ A", "lần thử bị bỏ", "bắt đầu (cửa sổ)", "vẽ A"),
     "a6.order.total": 12, "a6.order.mut_caught": 4, "a6.order.codex": (0, 4_194_304, True),
     "a6.r3.live_mut": 12_582_912, "a6.r3.ledger_mut": 8_388_608, "a6.r3.live_ok": 8_388_608,
     "a6.r3.ledger_ok": 8_388_608,
+    "a6.path_free": ((True, True, 4_194_304), (False, True, 4_194_304), (True, True, 0)),
     "a7.case.cull": (1, (1, 0, 1), (1, 0, 1)), "a7.case.cull_other_clip": (1, (1, 0, 1), (2, 2, 2)),
     "a7.case.empty_text": (1, (1, 0, 1), (2, 2, 2)), "a7.case.empty_mesh": (1, (1, 0, 1), (1, 0, 1)),
     "a7.case.empty_group": (1, (1, 0, 1), (2, 2, 2)), "a7.case.invalid": (1, (1, 0, 1), (1, 0, 1)),
@@ -1599,15 +1793,20 @@ PINS = (
      {"n": ("a5.tri_first", I), "k": ("a5.key", I), "h": ("a5.history", I), "mib": ("a5.history", MIBF)}),
     ("B chờ trả khi kho đã rỗng)", "{x} B chờ trả khi kho đã rỗng)", {"x": ("a6.order.codex", lambda c: vi_int(c[1]))}),
     ("mỗi thao tác: (i) ngẫu nhiên,", "(i) ngẫu nhiên, {ops} thao tác", {"ops": ("a6.ops", I)}),
-    ("mọi chuỗi dài ≤", "mọi chuỗi dài ≤ {d} thao tác", {"d": ("a6.enum.depth", I)}),
-    ("chờ GPU, giảm ngân sách, GPU tiến:", "GPU tiến: {s} chuỗi", {"s": ("a6.enum.sequences", I)}),
+    ("mọi chuỗi dài ≤", "mọi chuỗi dài ≤ {d} thao tác: {s} chuỗi",
+     {"d": ("a6.enum.depth", I), "s": ("a6.enum.sequences", I)}),
+    ("nâng lên hợp lệ chỉ khi chỉ số đó", "chuỗi dài ≤ {d} thao tác: {s}",
+     {"d": ("a6.enum.h.depth", I), "s": ("a6.enum.h.sequences", I)}),
     ("ví dụ review r3 cho", "ví dụ review r3 cho {x} B buffer", {"x": ("a6.r3.live_mut", I)}),
     ("khi sổ báo", "khi sổ báo {x} B ở đột biến", {"x": ("a6.r3.ledger_mut", I)}),
     ("- **Không giải quyết** (ghi tài liệu, không làm)", "biểu đồ > khoảng {best} đoạn", {"best": ("a1.est.best", I)}),
     ("11 cấu hình × bề rộng", "= **{r} lưới `Round/Round`**, cộng {r2} lưới",
      {"r": ("a4.round", I), "r2": ("a4.round", I)}),
     ("`Miter/Butt` đối chứng (cùng hình; không tính vào quy tắc D7)", "tổng {t} (tính, A.4)", {"t": ("a4.total", I)}),
-    ("mô hình M1 (A.3) dự đoán ≤", "dự đoán ≤ {r} px khi", {"r": ("a3.R1.0", D(4))}),
+    ("Mô hình M1 (A.3) dự đoán ≤", "dự đoán ≤ {r} px khi", {"r": ("a3.R1.0", D(4))}),
+    ("hình chiếu tới", "khe giữa hình chiếu tới {g} px (pháp tuyến (1, 1), A.4)",
+     {"g": ("a4.x4_gap_max", lambda x: vi_dec(x[1], 4))}),
+    ("nên ở đó lệch tới", "nên ở đó lệch tới {g}", {"g": ("a4.x4_gap_max", lambda x: vi_dec(x[1], 4))}),
     ("mô hình A.6 kiểm cùng bất biến trên", "bất biến trên {ops}", {"ops": ("a6.ops", I)}),
     ("(offscreen: H2 ba khung ⇒ kho một mục", "kho một mục {x} B", {"x": ("a2.H2.once", I)}),
     ("Test: `shrinking_the_budget_evicts_the_store_on_the_next_frame` (offscreen", "H2 + H3 thường trú, {x} B",
@@ -1764,26 +1963,39 @@ def main():
         errs.append("bán kính cong nhỏ nhất của UI-S khác 0,5 dp")
     if reg["a1.bez1k.floor"] != BASE + SEGMENT_FILL * reg["a1.bez1k.segments"] + reg["a1.bez1k.steps_only"]:
         errs.append("Bézier 1.000 cubic: công khi A = 0 khác BASE + 150·segments + 390·steps")
-    # A.6: mô hình bắt đột biến ở MỌI hạt giống (phép thử của chính mô hình), và ví dụ r3 tái hiện đúng.
-    for mutation in ("refund_without_drop", "device_loss_keeps_unsubmitted"):
+    # A.6: mô hình bắt đột biến ở MỌI hạt giống (phép thử của chính mô hình) và bằng phép vét cạn của bảng chữ tương ứng
+    # (sổ: lịch sử trừu tượng hoá; lịch sử: prev/cur), và ví dụ r3 tái hiện đúng.
+    for mutation in LEDGER_MUTATIONS + HISTORY_MUTATIONS:
         if reg[f"a6.mut.{mutation}"] != reg["a6.seeds"]:
             errs.append(f"mô hình kho không bắt đột biến {mutation} ở mọi hạt giống")
         if reg[f"a6.enum.mut.{mutation}"] is None:
             errs.append(f"duyệt vét cạn không bắt đột biến {mutation}")
-    if reg["a6.enum.violation"] is not None:
+    if reg["a6.enum.violation"] is not None or reg["a6.enum.h.violation"] is not None:
         errs.append("duyệt vét cạn tìm thấy vi phạm ở thiết kế")
     if reg["a6.enum.mut.device_loss_keeps_unsubmitted"][-1] != "mất device":
         errs.append("phản ví dụ ngắn nhất của đột biến mất device phải kết thúc ở thao tác mất device")
+    if reg["a6.enum.mut.mark_on_ok_false"][-1] != "reclaim_textures":
+        errs.append("phản ví dụ ngắn nhất của đột biến mark_on_ok_false phải kết thúc ở reclaim_textures")
+    if reg["a6.enum.mut.promote_first_frame"] != ("bắt đầu (cửa sổ)", "vẽ A"):
+        errs.append("đột biến promote_first_frame phải bị bắt ngay ở lần vẽ đầu")
+    if reg["a6.path_free"] != ((True, True, 4 * MIB), (False, True, 4 * MIB), (True, True, 0)):
+        errs.append("ca list không path: trong phạm vi phải như kho tắt, ngoài phạm vi (cửa sổ, ngân sách sát) phải khác")
     if not (reg["a6.order.total"] == 12 and 0 < reg["a6.order.mut_caught"] and reg["a6.order.codex"][0] == 0
             and reg["a6.order.codex"][1] > 0 and reg["a6.order.codex"][2]):
         errs.append("thứ tự nâng lên/bỏ/mất device: phải đủ 12 chuỗi, ví dụ r4 sổ 0 ở thiết kế, bị bắt ở đột biến")
     if not (reg["a6.r3.live_mut"] > reg["a6.r3.ledger_mut"] and reg["a6.r3.live_ok"] == reg["a6.r3.ledger_ok"]
             <= PATH_GPU_BYTES):
         errs.append("ví dụ r3: đột biến phải giữ nhiều byte hơn sổ, thiết kế fix3 phải khớp sổ và ≤ trần")
-    for k in ("voluntary", "forced", "pending", "waves_released", "lost_to_discard", "evict_then_promote",
-              "device_losses", "lost_attempts", "lost_unsubmitted"):
-        if not reg[f"a6.{k}"] > 0:
-            errs.append(f"mô hình kho không chạy tới nhánh {k}")
+    for tag in ("", "h."):
+        for k in ("promoted", "voluntary", "forced", "pending", "waves_released", "lost_to_discard",
+                  "device_losses", "lost_attempts", "lost_unsubmitted", "reclaim_ok_false", "reclaim_waited",
+                  "path_free_differs", "path_free_in_scope"):
+            if not reg[f"a6.{tag}{k}"] > 0:
+                errs.append(f"mô hình kho ({tag or 'sổ'}) không chạy tới nhánh {k}")
+    if not reg["a6.evict_then_promote"] > 0:
+        errs.append("mô hình kho không chạy tới nhánh evict_then_promote")
+    if not (reg["a4.x4_gap_axis"] == (0.25, 0.25) and reg["a4.x4_gap_max"][1] > 0.25):
+        errs.append("khe mẫu X4: cạnh dọc/ngang phải đúng 0,25 px, và có hướng khe lớn hơn 0,25 px")
     # A.7: hai mô hình độc lập. Ngân sách đủ: cùng quyết định, cùng lượt; r3 lệch ít nhất một list; khác biệt đầu tiên
     # luôn là HEAD rộng hơn; có list HEAD khắt khe hơn sau đó (kể cả main `Ok`, HEAD `Err`) và chỉ qua hiệu ứng lùi.
     for name in BATCH_CASES:

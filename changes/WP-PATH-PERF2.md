@@ -326,8 +326,19 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
    - **Mốc submit và mốc xong.** Kho đếm `submitted: u64` (tăng 1 mỗi lần bộ vẽ submit một khung) và `completed: u64` (chỉ
      số submit lớn nhất kho đã biết GPU xong). Mỗi mục có `last_submit` = chỉ số submit gần nhất có lệnh tham chiếu nó (mục
      mới: `submitted + 1`, ở trên). `completed` tiến ở:
-     (i) offscreen: `read_back` thành công và `reclaim_textures` (cả hai đã chờ GPU; `offscreen.rs:495-497` và thang ngân
-     sách của đích trong `render_locked`) ⇒ `completed ← submitted`;
+     (i) offscreen: chỉ ở lần chờ GPU **đã xảy ra và thành công** ⇒ `completed ← submitted` (sửa review r5: bản trước
+     coi mọi lời gọi `reclaim_textures` là đã chờ). Hai chỗ: (i-a) `render` trả `Ok`: `read_back` đã
+     `poll(wait_indefinitely)` thành công (`offscreen.rs:885-889`; lỗi poll ⇒ `Err`, `:889`), và kho đặt mốc cùng chỗ
+     `textures.gpu_idle()` (`offscreen.rs:522-524`, chỉ khi `result.is_ok()`); (i-b) `reclaim_textures` trả `Ok(true)`
+     ở thang ngân sách của đích (`offscreen.rs:761`). Hành vi hiện có của `Gpu::reclaim_textures` (`gpu/context.rs:789-791`)
+     → `TextureStore::reclaim` (`gpu/textures.rs:239-251`): `pending_release() == 0` ⇒ trả `Ok(false)` **ngay**
+     (`:244-245`), **trước** `check_health` (`:247`) và `wait_idle` (`:248`), tức không chờ GPU; có byte chờ trả ⇒
+     `wait_idle` (`queue.submit([])` rồi `poll(Wait)` có hạn, `:608-620`) thành công ⇒ `gpu_idle` (`:249`) ⇒ `Ok(true)`;
+     mất device hay hết hạn ⇒ `Err`, không đổi gì. Vậy `Ok(true)` ⇔ `wait_idle` đã trả `Ok`; kho chỉ đặt mốc ở `Ok(true)`,
+     không đặt ở `Ok(false)` hay `Err` (đột biến PF-26 = mô hình A.6 `mark_on_ok_false`; test
+     `reclaim_without_pending_textures_keeps_completion`, I-F12 (b)). Các lần chờ khác của kho texture
+     (`make_room_for_upload`, `gpu/textures.rs:587-599`, gọi trong `create`/`update`; `reclaim` bên trong `create`,
+     `:204-206`, bỏ giá trị trả về) không tới được `Gpu` và **không** là mốc của kho (bảo thủ: byte chỉ tính lâu hơn);
      (ii) cửa sổ (không có lần chờ nào; Q-F1 cấm đợi GPU trên đường cửa sổ). Sửa review r3: mốc phải tiến **độc lập** với GPU
      timing và với byte chờ trả. Quy tắc: từ khi kho được tạo (lười), sau **mọi** submit `s` của bộ vẽ cửa sổ, đăng ký
      `Queue::on_submitted_work_done` với `s` (callback chỉ làm `AtomicU64::fetch_max(s)`, đúng cả khi callback tới không theo
@@ -344,7 +355,8 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      `submitted_work_done_advances_completion`: submit, đăng ký callback, rồi chỉ `poll(Poll)` lặp có giới hạn (không `Wait`)
      ⇒ `completed` = chỉ số submit; in tên adapter; chạy trên home1 (llvmpipe), CI lavapipe và WARP. Test của đường cửa sổ ở
      f4: `completion_advances_without_gpu_timing_or_pending_bytes` (I-F12 (e)). Lùi nếu không dùng được: ở cửa sổ
-     `completed` chỉ tiến ở (iii) hay lần chờ có sẵn (`TextureStore::reclaim`), kho ngừng nâng khi byte kho chạm
+     `completed` chỉ tiến ở (iii) (cửa sổ không gọi `reclaim_textures`: nơi gọi duy nhất là `offscreen.rs:761`; sửa ở
+     fix5, bản trước ghi "hay lần chờ có sẵn (`TextureStore::reclaim`)"), kho ngừng nâng khi byte kho chạm
      `PATH_GPU_BYTES` (an toàn, mất lợi ích) và báo PM.
    - **Thu hồi là quyết định thật** (sửa review r3, quyết định PM: bỏ cơ chế "thu hồi tạm + hoàn tác" của bản r3, vốn trả
      byte mà vẫn giữ `wgpu::Buffer` tới commit, nên kho đầy 8 MiB thu hồi tạm 4 MiB rồi nâng thêm 4 MiB thì GPU giữ 12 MiB khi
@@ -389,14 +401,25 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
        bắt buộc (`last_submit = s`, nên vào chờ trả tới mốc), như attachment nhiều mẫu (`finish_attachments`,
        `gpu/context.rs:651-662`); nâng lại theo luật thường;
      - cửa sổ không vẽ được khung (surface `Lost`/`Outdated`/`Timeout`): không có lần vẽ, kho và lịch sử không đổi.
-     Bất biến I-F12 (b)–(e). Mô hình tham chiếu A.6 **sinh** các tổ hợp thao tác theo hai cách và kiểm mọi bất biến sau
-     mỗi thao tác: (i) ngẫu nhiên, 64.000 thao tác (hạt giống cố định), gồm mất device trong và ngoài lần thử; (ii) **vét
-     cạn** mọi chuỗi dài ≤ 10 thao tác từ kho rỗng trên một bảng chữ gồm nâng lên/dùng ba khoá, nhận chỗ, các kiểu submit,
-     lần thử bị bỏ, mất device trong và ngoài lần thử, áp lực, chờ GPU, giảm ngân sách, GPU tiến: 1.220.914.582 chuỗi, nên
-     **mọi thứ tự** của nâng lên, lần thử bị bỏ, mất device đều có. Bất biến thêm ở fix4: không mục, không đợt chờ trả nào
-     của device đã mất (thế hệ device), và không đợt nào gắn mốc lớn hơn `submitted + 1`. Đột biến "thu hồi trả byte mà
-     không drop" (cơ chế r3) và "mất device bỏ sót mục chưa submit" (bản fix3) đều bị bắt ở mọi hạt giống và bởi phép vét
-     cạn (phản ví dụ ngắn nhất của đột biến sau: bắt đầu → nâng lên → mất device); ví dụ review r3 cho 12.582.912 B buffer
+     Bất biến I-F12 (a)–(e). Mô hình tham chiếu A.6 **sinh** các tổ hợp thao tác theo hai cách và kiểm mọi bất biến sau
+     mỗi thao tác: (i) ngẫu nhiên, 64.000 thao tác (hạt giống cố định) cho mỗi bảng trạng thái dưới, gồm mất device trong
+     và ngoài lần thử; (ii) **vét cạn** từ kho rỗng trên một bảng chữ gồm vẽ ba khoá, nhận chỗ, các kiểu submit, lần thử
+     bị bỏ, `reclaim_textures` và đọc ngược (chỉ lần thử offscreen), huỷ texture, mất device trong và ngoài lần thử, áp
+     lực, giảm ngân sách, GPU tiến. Hai bảng trạng thái (sửa review r5 mục 3: bản trước gọi `promote` ngay khi chưa có
+     mục, nên không kiểm được luật hai khung liên tiếp): (S) lịch sử trừu tượng hoá, vẽ = thử nâng lên, bao mọi chuỗi mà
+     luật lịch sử cho phép (vẽ không thường trú không đổi kho và sổ), mọi chuỗi dài ≤ 10 thao tác: 1.402.096.756 chuỗi;
+     (H) lịch sử `prev`/`cur` đúng quy tắc trên, với oracle độc lập của I-F12 (a) (khoá → chỉ số submit gần nhất có
+     vẽ nó không thường trú; nâng lên hợp lệ chỉ khi chỉ số đó = `submitted`), chuỗi dài ≤ 11 thao tác: 11.686.741.515
+     chuỗi. **Giới hạn phạm vi của (H)**: lần nâng lên đầu cần ít nhất 5 thao tác (bắt đầu, vẽ, submit, bắt đầu, vẽ),
+     nên sau nó chỉ còn ≤ 6 thao tác; tổ hợp dài hơn của lịch sử với thu hồi và mất device chỉ có ở phần ngẫu nhiên và ở
+     (S). Vậy **mọi thứ tự** của nâng lên, lần thử bị bỏ, mất device có ở (S), và luật hai khung liên tiếp có ở (H).
+     Bất biến thêm ở fix4: không mục, không đợt chờ trả nào của device đã mất (thế hệ device), và không đợt nào gắn mốc
+     lớn hơn `submitted + 1`; ở fix5: `completed ≤` mốc GPU xong thật, và list không path đúng I-F3 (b) trong phạm vi
+     của nó. Đột biến: "thu hồi trả byte mà không drop" (cơ chế r3), "mất device bỏ sót mục chưa submit" (bản fix3),
+     "đặt mốc khi `reclaim_textures` trả `Ok(false)`" (review r5; phản ví dụ ngắn nhất: bắt đầu cửa sổ → submit → bắt
+     đầu offscreen → `reclaim_textures`), "thang không thả mục kho" (PF-13) bị bắt ở mọi hạt giống và bởi phép vét cạn
+     (S); "nâng lên ngay khung đầu" (PF-3; phản ví dụ: bắt đầu → vẽ A), "submit không xoá `cur`" (PF-18), "lần thử bị bỏ
+     vẫn đổi thế hệ" (PF-20) bị bắt ở mọi hạt giống và bởi phép vét cạn (H); ví dụ review r3 cho 12.582.912 B buffer
      khi sổ báo 8.388.608 B ở đột biến, và khớp sổ ở thiết kế này.
    - **Áp lực bộ nhớ**: `Low` ⇒ thả mọi mục ngoài tập ghim; `Hidden` ⇒ thả hết (cả hai là thả bắt buộc); mất device ⇒ thả
      hết và xoá mọi đợt chờ trả (mục "Mất device" trên). Đổi cỡ đích hay scale ⇒ khoá đổi, mục cũ hết dùng và rời kho khi
@@ -540,9 +563,15 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   `Miter/Butt` đối chứng (cùng hình; không tính vào quy tắc D7), tổng 440 (tính, A.4). Bản đầu ghi "9 hình × 5 × 4 = 180":
   đếm sai (họ hình thay vì cấu hình); tập hình không đổi, số được sửa.
 - **Quy tắc "lộ ra mắt thường"** (đề xuất, PM chốt trước khi đo: Q-F9): mở bước sửa khi trên tập UI có lưới nào phủ thừa
-  hoặc phủ thiếu **> 0,25 px**. Lý do: 0,25 px là 5 lần tolerance 0,05 px, cỡ khoảng cách giữa các mẫu X4 chuẩn theo một trục
-  (1/4–1/2 px), nên lệch lớn hơn đổi được độ phủ một mẫu ở pixel mép trong mọi pha; mô hình M1 (A.3) dự đoán ≤ 0,2105 px khi
-  `R` ≥ 1 px nên ngưỡng tách được "đường cong bình thường" khỏi "điểm gãy". Không đạt chỉ dẫn tới **đề xuất** bước sửa (tự làm
+  hoặc phủ thiếu **> 0,25 px**. Ngưỡng giữ như đã đăng ký; cơ sở chỉ ở mức đã chứng minh (sửa review r5 mục 4: bản trước
+  ghi "lệch lớn hơn đổi độ phủ một mẫu ở pixel mép trong mọi pha", chưa chứng minh và sai cho cạnh chéo): 0,25 px là 5 lần
+  tolerance 0,05 px; với **một cạnh thẳng dọc hay ngang**, hình chiếu các mẫu X4 chuẩn (`graphics/golden_cpu.rs:518`:
+  2, 6, 10, 14 phần 16 theo mỗi trục) cách nhau đúng 0,25 px, nên dời cạnh song song hơn 0,25 px chắc chắn đổi ít nhất
+  một mẫu ở mọi pha; với cạnh chéo, khe giữa hình chiếu tới 0,3536 px (pháp tuyến (1, 1), A.4), nên ở đó lệch tới 0,3536
+  px có pha không đổi mẫu nào. Với cạnh cong, nhiều cạnh hay số đo trên mẫu 1/16 px (sai số (i) của mục trên) không có
+  chứng minh: ngưỡng là quy ước đăng ký (Q-F9), không phải ngưỡng nhìn thấy đã chứng minh.
+  Mô hình M1 (A.3) dự đoán ≤ 0,2105 px khi `R` ≥ 1 px nên ngưỡng tách được "đường cong bình thường" khỏi "điểm gãy"
+  theo mô hình đó. Không đạt chỉ dẫn tới **đề xuất** bước sửa (tự làm
   phẳng đường cong trước khi đưa lyon, nối tròn giữa các bước, xử lý nối phía trong), viết ở kế hoạch riêng, không trong WP này.
 
 ### 3.5 H-5 Hợp đồng `Err(Budget)` của headless: ghi tài liệu, CHỌN; không đổi hành vi (Q-F2 = (a))
@@ -582,13 +611,26 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
 - **I-F3 (= I-P1), hai phạm vi** (sửa review r2b: kho có thể còn mục sau khi list có path dừng):
   - (a) bộ vẽ **chưa từng nâng path nào** lên kho (gồm mọi bộ vẽ chỉ vẽ list không path): ảnh, bộ đếm, pipeline, buffer,
     byte giữ giống hệt `main`; kho không tạo, sổ không có `macon.path_gpu`;
-  - (b) list không path vẽ **sau** list có path thường trú trên cùng bộ vẽ: ảnh và bộ đếm của khung (`instance_bytes`,
-    `buffers_created`, `batches`, Δ`Diagnostics`) giống hệt cùng chuỗi khi kho tắt (móc của
-    `resident_images_equal_non_resident_images`); `gpu_bytes_held` = của chuỗi kho tắt + byte kho (sống + chờ trả), đúng
-    bằng byte sổ `macon.path_gpu`; kho không tạo mục mới; mục cũ chỉ rời kho theo luật đã nêu (LRU theo trần, áp lực, ngân
-    sách, mất device), không tự xoá vì có khung không path. Test `a_path_free_list_after_resident_paths_keeps_only_store_bytes`
-    (offscreen: H2 ba khung ⇒ kho một mục 166.040 B; rồi một list không path hai khung; rồi `set_memory_pressure(Low)` ⇒
-    kho 0 mục, `gpu_bytes_held` bằng chuỗi kho tắt).
+  - (b) list không path vẽ **sau** list có path thường trú trên cùng bộ vẽ. Luôn đúng: kho không tạo mục mới; mục cũ chỉ
+    rời kho theo luật đã nêu (LRU theo trần, áp lực, ngân sách, mất device), không tự xoá vì có khung không path; phần của
+    kho trong `gpu_bytes_held` = byte kho (sống + chờ trả) = byte sổ `macon.path_gpu`. **Phạm vi ngân sách** (sửa review r5
+    mục 2: bản trước không nêu, nên giao với I-F10 (c)): ảnh và bộ đếm của khung (`instance_bytes`, `buffers_created`,
+    `batches`, Δ`Diagnostics`) giống hệt cùng chuỗi khi kho tắt (móc của `resident_images_equal_non_resident_images`) khi,
+    ở mỗi phép nhận chỗ của khung, một trong hai điều sau đúng: (b-i) **ngân sách đủ chứa kho**: phần giữ ngoài kho + byte
+    khung đã nhận + yêu cầu + byte kho (sống và chờ trả) ≤ `max_gpu_bytes`, tức chuỗi kho tắt chạy với ngân sách
+    `max_gpu_bytes − byte kho` cũng nhận; hay (b-ii) **mọi byte kho trả ngay được**: không đợt chờ trả, mọi mục
+    `last_submit ≤ completed` (offscreen sau một `render` thành công: luôn đúng, vì `read_back` đã chờ GPU), nên bước (2)
+    của thang thả đủ chỗ mà chuỗi kho tắt vốn có. Ngoài phạm vi đó (cửa sổ, mục còn bay hay byte chờ trả, ngân sách sát
+    trần) là I-F10 (c): list không path có thể bỏ primitive (hay thả `R`) mà chuỗi kho tắt nhận; ảnh và Δ`Diagnostics` khi
+    đó khác chuỗi kho tắt, còn phần byte vẫn đúng như trên. Test `a_path_free_list_after_resident_paths_keeps_only_store_bytes`
+    (offscreen: H2 ba khung ⇒ kho một mục 166.040 B; rồi một list không path hai khung với ngân sách mặc định (b-i) và
+    với ngân sách thiếu đúng 1 B so với chuỗi kho tắt cộng byte kho (b-ii: mục được thả ở bước (2), khung như kho tắt);
+    rồi `set_memory_pressure(Low)` ⇒ kho 0 mục, `gpu_bytes_held` bằng chuỗi kho tắt) và
+    `a_path_free_list_with_in_flight_store_bytes_is_i_f10_c` (ca cửa sổ, giả lập bằng móc đặt `completed` < `last_submit`
+    như `budget_admission_releases_idle_resident_meshes_first`: list không path xin một hình chữ nhật; ngân sách = chuỗi
+    kho tắt + byte kho ⇒ nhận như kho tắt (b-i); thiếu 1 B ⇒ bỏ, `over_budget` +1, chuỗi kho tắt nhận; byte kho không
+    đổi). Mô hình A.6 kiểm cùng mệnh đề sau mọi phép nhận chỗ của lần thử không path (vét cạn và ngẫu nhiên; đột biến
+    "thang không thả mục kho" bị bắt) và in ba ca của đoạn này (dòng cuối A.6).
 - **I-F4 Trần kho và ngân sách.** Bản đầu ghi "tổng GPU không vượt `ResourceBudget` lúc nào"; câu đó sai khi ngân sách giảm
   lúc chạy: `OffscreenRenderer::set_budget` (`offscreen.rs:578-582`) và `set_budget` của cửa sổ (`gpu/surface.rs:151-153`)
   chỉ gán `acct.budget`, và hợp đồng công khai cho giữ texture đã tạo ("Texture đã tạo không bị thu hồi khi ngân sách
@@ -658,7 +700,8 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   - (c) byte của kho tính vào ngân sách GPU (Q-F1): mục rảnh trả ngay được thả trước `R` và trước khi bỏ primitive; byte
     **chờ trả** và mục rảnh mà GPU chưa xong (3.1 mục 2) không cho chỗ trong khung, nên trên cửa sổ, trước mốc GPU xong,
     HEAD có thể thả `R` hay bỏ một primitive mà `main` giữ hay vẽ được. Chiều ngược này bị chặn bởi byte kho ≤
-    `PATH_GPU_BYTES` và chỉ có khi ngân sách đã sát trần; chủ dự án chấp nhận nó (Q-F1, 2026-12-21), không phải lỗi;
+    `PATH_GPU_BYTES` và chỉ có khi ngân sách đã sát trần; chủ dự án chấp nhận nó (Q-F1, 2026-12-21), không phải lỗi. Với
+    list không path, I-F3 (b) nêu phạm vi ngân sách (b-i)/(b-ii) mà ở đó (c) không xảy ra (sửa review r5 mục 2);
   - (d) (thêm ở fix4, review r4) hiệu ứng lùi: `main` lùi gradient về màu đặc (`PaintFallback::Budget`,
     `gpu/draw.rs:265-284`, `:2080-2082`, `:1946-1952`) hay bỏ bóng (`:1876-1886`) khi thiếu chỗ cho byte gradient hay bóng;
     HEAD còn nhiều chỗ hơn (a) có thể giữ hiệu ứng đó, tiêu thêm byte gradient hay bóng, nên một primitive **sau** có thể
@@ -695,7 +738,10 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   - (b) thu hồi tự nguyện chỉ chạm mục rảnh có `last_submit ≤ completed`, drop buffer và trả byte ngay; thả bắt buộc (áp
     lực, lỗi scope) drop buffer ngay, byte của mục còn bay vào đợt chờ trả `last_submit`, vẫn tính vào kho, sổ
     và `gpu_bytes_held` (Q-F1) tới khi `completed ≥ last_submit`, rồi về 0; các đợt độc lập, đợt `s` không trả trước mốc
-    `s` và không chờ đợt khác; mục mới có `last_submit = submitted + 1`; mất device thả **mọi** mục (kể cả mục chưa
+    `s` và không chờ đợt khác; `completed` không bao giờ vượt mốc GPU xong thật: offscreen chỉ tiến ở lần chờ đã thành
+    công (`read_back` của `render` `Ok`; `reclaim_textures` trả `Ok(true)`), không ở `Ok(false)` (không chờ,
+    `gpu/textures.rs:244-245`) hay `Err` (sửa review r5 mục 1); mục mới có `last_submit = submitted + 1`; mất device thả
+    **mọi** mục (kể cả mục chưa
     submit) và **mọi** đợt chờ trả ngay, sổ về 0 (sửa review r4); không mục, không đợt nào của device đã mất còn trong sổ;
   - (c) (viết lại ở fix3) **sổ luôn khớp tài nguyên**: không thao tác nào hoàn tác, nên ở mọi thời điểm, kể cả giữa lần
     thử và sau lần vẽ bị bỏ, bất biến sổ của I-F2 đúng. Lần vẽ bị bỏ trước submit để lại thu hồi đã làm (mục mất: chi phí
@@ -724,7 +770,12 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   `set_memory_pressure(Hidden)` (thả bắt buộc) ⇒ buffer bị drop, byte chờ trả = cỡ mục, `gpu_bytes_held` không giảm;
   `render` thành công kế ⇒ sau `read_back` byte chờ trả 0; đối chứng: thu hồi qua móc sau một `render` thành công ⇒ drop
   và trả ngay);
-  `pending_waves_release_by_submit_index` (CPU, móc đặt `completed`: ba đợt chờ ở submit 3, 5, 7; `completed` = 5 ⇒ trả
+  `reclaim_without_pending_textures_keeps_completion` (sửa review r5 mục 1; offscreen: H2 thường trú, một `render` trả
+  `Err(Budget)` vẫn submit mà không `read_back` (như ca dưới), nên mục còn bay; rồi `render` với ngân sách làm đích phải
+  qua thang (`offscreen.rs:750-763`) khi **không** có texture đã huỷ nào chờ (`reclaim_textures` trả `Ok(false)`, không
+  chờ GPU, đếm bằng `TextureStore::idle_count` không đổi) ⇒ `completed` không đổi, mục vẫn không thu hồi tự nguyện được,
+  byte chờ trả không giảm; ca đối chứng: huỷ một texture trước đó ⇒ `Ok(true)`, `idle_count` +1, `completed` =
+  `submitted`, mục thu hồi được); `pending_waves_release_by_submit_index` (CPU, móc đặt `completed`: ba đợt chờ ở submit 3, 5, 7; `completed` = 5 ⇒ trả
   đúng hai đợt đầu, đợt 7 còn; callback tới theo thứ tự 7 rồi 3 ⇒ `completed` = 7 nhờ `fetch_max`, trả hết; không đợt nào
   trả trước mốc của nó); `submitted_work_done_advances_completion` (GPU thật, native: chuyển sang **f3**, cổng riêng; 3.1 mục 2, 8.3);
   `a_discarded_attempt_keeps_the_history` (atlas glyph đầy ở lần vẽ đầu, ép bằng móc có sẵn `fill_atlas`,
@@ -758,9 +809,9 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 | **f1** | H-5: `docs/SDK.md` mục 5 (`:424-437`), rustdoc `headless::run`, `HeadlessRunner::run`, comment `headless.rs:1317` | `headless_stops_at_a_path_over_the_work_cap` (sao `{363/181}`, bị trần cặp xa từ chối ở mọi hướng quét: `run` trả `Err(Budget)` ở khung 1, `on_frame` không gọi). **Khẳng định hành vi có sẵn**, không đỏ trước: ghi rõ trong PR. Q-F2 = (a): không thêm cấu hình, không đổi mặc định | `check_user_docs.py` | S |
 | **f2** | H-3: `graphics/path.rs` (`sweep_activity` theo trục, `plan`: quét ngang khi `u_dọc > U_PATH`, đếm lần hai cộng dồn), móc `#[cfg(test)]` ép hướng; `SDK.md:339`, `RELEASE_NOTES.md` "Thay đổi hành vi" (ghi cả: không bảo đảm mọi path lớn đều vẽ được, Q-F3) | `chart_fill_is_accepted_by_a_horizontal_sweep` (10.000 đoạn: `main` `Err(Budget)`; sau: `Ok`, công = giá trị tính trong test bằng `A_x` vét cạn); `fills_within_the_cap_keep_the_vertical_mesh` (2.000 `fill_cases`, 3 ô tô của golden `path_*`, biểu đồ 1.000: lưới giống từng bit lưới ép dọc); `horizontal_activity_matches_a_brute_force_count`; `the_second_activity_count_is_charged`; `horizontal_fills_pass_the_winding_oracle` (2.000 ca ép ngang: Oracle 2 0 lệch, I-P8 nghiêm ngặt ở `offset = 0`); `a_path_over_the_cap_both_ways_is_still_a_budget_error` (tô Bézier 1.000 cubic `s1`; biểu đồ 30.000 đoạn); `the_sweep_choice_follows_the_cap_boundaries` (Q-F3 "kiểm các biên quyết định": trần truyền vào hàm nội bộ `#[cfg(test)]` của `plan`, `U_PATH` sản phẩm giữ nguyên; với một path cố định: trần = `u_dọc` ⇒ quét dọc, lưới bằng `main`; trần = `u_dọc − 1` ⇒ thử quét ngang; trần = `u_ngang` gồm lần đếm thứ hai ⇒ `Ok` ngang; trần = `u_ngang − 1` ⇒ `Err(Budget)`); GPU `chart_fill_draws_and_matches_the_reference` (G-1/G-2 trên lưới quét ngang) | A/B 6.2 (ảnh path không đổi; chỉ ca mới vẽ thêm) | M |
 | **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (đứng riêng theo lượt thực tế: path mở lượt là đứng riêng tạm, chuyển sang mã hoá nhiều path khi path thứ hai gộp vào, phép nhận chỗ gồm phần chuyển; `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt đứng riêng một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`Batch::paths`; quy tắc gộp không đổi), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); lưới rỗng xin chỗ như `main` (3.1 mục 0); `changes/WP-PATH-PERF2-ab/ab_hooks_lone.rs` (adapter A/B của cây có bộ đếm lời gọi path, 6.2); `SDK.md:336`, `RELEASE_NOTES.md` (gồm hệ quả I-F10 (d) nếu Q-F10 = chấp nhận) | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_paths_follow_the_batch_plan` (CPU, I-F11: đứng riêng ⇔ lượt `Path` thực tế có một path khi đóng; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp, và xen giữa hai path cùng clip: path ngoài scissor, path lưới rỗng, chữ không glyph, nhóm clip giao rỗng, nhóm clip mà mọi con bị cull ⇒ một lượt như `main`, như A.7); `a_merging_path_converts_the_lone_one` (path thứ hai gộp vào: phần đuôi đứng riêng của path trước bị cắt, cả hai ghi bằng `write_mesh`, byte khung = `12·V + 4·I + 32` mỗi path; biên ngân sách đúng bằng phần của path mới cộng phần chuyển ⇒ gộp, thiếu 1 B ⇒ path mới bị bỏ và path trước vẫn đứng riêng); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, H5 ⇒ 1 mỗi biến thể, list trộn ⇒ đúng số lượt `Path`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `a_budget_between_the_two_costs_draws_a_lone_path` và `a_dropped_neighbour_merges_like_main` (I-F10 (a), I-F11); `empty_meshes_are_admitted_like_main` (3.1 mục 0); `a_kept_gradient_can_drop_a_later_primitive` (I-F10 (d)); `vertex_base_is_capped_at_i32`; `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR); `first_instance_reads_the_record_on_this_adapter` (GPU: ba path đứng riêng, `first_instance` 0, 1, 2, ba màu khác nhau, so từng pixel tâm; in tên adapter); `submitted_work_done_advances_completion` (GPU thật, 3.1 mục 2: submit, đăng ký `on_submitted_work_done`, chỉ `poll(Poll)` lặp có giới hạn ⇒ callback tới, mốc = chỉ số submit; in tên adapter; kiểm hành vi wgpu 31.0.1 trước khi f4 dựa vào nó) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1, `batches` bằng `main` ở mọi khung trong phạm vi đó (gồm H5)**; **`submitted_work_done_advances_completion` `ok` trên home1 (llvmpipe) và CI (lavapipe, WARP)**, không `SKIPPED`; thiếu ⇒ f4 dùng đường lùi của 3.1 mục 2 và báo PM; `rt1_ab` 82/82 + bộ đếm (I-F3); **`first_instance` chạy thật trên WARP** (chủ dự án 2026-12-21): log job `check (windows-latest)` của PR có tên adapter WARP và `first_instance_reads_the_record_on_this_adapter` cùng `lone_paths_keep_their_records` là `ok`, không `SKIPPED`; job đó không đặt `MACON_REQUIRE_GPU` và WP này không đổi `.github`, nên PR dẫn nguyên văn dòng log; thiếu ⇒ f3 không merge, báo PM | M |
-| **f4** | H-1 thường trú: mới `gpu/path_store.rs` (`PathGpuStore`, `ResidentKey`, nâng lên, ghim, LRU, áp lực, mất device), `gpu/draw.rs` (`place_path` tra kho, `PathDraw` trỏ buffer thường trú), phép nhận chỗ thả mục rảnh của kho (theo Q-F1), `gpu/context.rs` (đăng ký sổ lười; `store_wants_fit`, `fit_store_memory` trong khoá GPU), `offscreen.rs` (`fit_memory` lấy khoá khi kho cần thả; `lost_attempt` thả kho), CODEMAP; `changes/WP-PATH-PERF2-ab/ab_hooks_store.rs` (adapter A/B của cây có kho, 6.2); thêm `path_store.rs` vào danh sách của `window_path_sources_never_wait_for_the_gpu` | `a_static_path_is_promoted_on_its_second_frame` (khung 1 không thường trú, khung 2 +2 buffer mỗi path nâng lên, từ khung 3: 1 buffer path mỗi lớp (bản ghi instance), Δ`instance_bytes` = 36·P); `a_scrolling_path_is_never_promoted` (I-F7); `resident_key_follows_offset_size_and_scale`; `resident_images_equal_non_resident_images` (móc tắt kho, `Off`/`X4`/`Auto`); `store_stays_within_its_cap` (trần nhỏ qua móc); `store_bytes_are_reported_and_budgeted`; `shrinking_the_budget_evicts_the_store_on_the_next_frame` (I-F4 (c)); `budget_admission_releases_idle_resident_meshes_first`; `pressure_low_and_hidden_release_the_store`; `device_loss_clears_the_store` (gồm nâng lên → lần thử bị bỏ → mất device); `fit_memory_releases_the_store_under_the_gpu_lock` (hai luồng, khoá GPU); `path_free_lists_never_create_the_store`; `retained_equals_direct_with_resident_paths` (F == D); `a_path_free_list_after_resident_paths_keeps_only_store_bytes` (I-F3 (b)); `store_ledger_matches_live_buffers_after_every_operation` (I-F2); các test I-F12 (lịch sử, trần ứng viên, byte chờ trả, đợt chờ theo mốc submit, lần vẽ bị bỏ, lần vẽ bị bỏ có thu hồi, mốc tiến không cần GPU timing hay byte chờ trả, lỗi scope; mục 4) | A/B 6.2 100 %; I-F2 bằng bộ đếm | L |
+| **f4** | H-1 thường trú: mới `gpu/path_store.rs` (`PathGpuStore`, `ResidentKey`, nâng lên, ghim, LRU, áp lực, mất device), `gpu/draw.rs` (`place_path` tra kho, `PathDraw` trỏ buffer thường trú), phép nhận chỗ thả mục rảnh của kho (theo Q-F1), `gpu/context.rs` (đăng ký sổ lười; `store_wants_fit`, `fit_store_memory` trong khoá GPU), `offscreen.rs` (`fit_memory` lấy khoá khi kho cần thả; `lost_attempt` thả kho), CODEMAP; `changes/WP-PATH-PERF2-ab/ab_hooks_store.rs` (adapter A/B của cây có kho, 6.2); thêm `path_store.rs` vào danh sách của `window_path_sources_never_wait_for_the_gpu` | `a_static_path_is_promoted_on_its_second_frame` (khung 1 không thường trú, khung 2 +2 buffer mỗi path nâng lên, từ khung 3: 1 buffer path mỗi lớp (bản ghi instance), Δ`instance_bytes` = 36·P); `a_scrolling_path_is_never_promoted` (I-F7); `resident_key_follows_offset_size_and_scale`; `resident_images_equal_non_resident_images` (móc tắt kho, `Off`/`X4`/`Auto`); `store_stays_within_its_cap` (trần nhỏ qua móc); `store_bytes_are_reported_and_budgeted`; `shrinking_the_budget_evicts_the_store_on_the_next_frame` (I-F4 (c)); `budget_admission_releases_idle_resident_meshes_first`; `pressure_low_and_hidden_release_the_store`; `device_loss_clears_the_store` (gồm nâng lên → lần thử bị bỏ → mất device); `fit_memory_releases_the_store_under_the_gpu_lock` (hai luồng, khoá GPU); `path_free_lists_never_create_the_store`; `retained_equals_direct_with_resident_paths` (F == D); `a_path_free_list_after_resident_paths_keeps_only_store_bytes` và `a_path_free_list_with_in_flight_store_bytes_is_i_f10_c` (I-F3 (b), phạm vi ngân sách); `reclaim_without_pending_textures_keeps_completion` (I-F12 (b), PF-26); `store_ledger_matches_live_buffers_after_every_operation` (I-F2); các test I-F12 (lịch sử, trần ứng viên, byte chờ trả, đợt chờ theo mốc submit, lần vẽ bị bỏ, lần vẽ bị bỏ có thu hồi, mốc tiến không cần GPU timing hay byte chờ trả, lỗi scope; mục 4) | A/B 6.2 100 %; I-F2 bằng bộ đếm | L |
 | **f5** | H-4: `graphics/stroke_deviation.rs` (`#[cfg(test)]`), tập nét UI (3.4) | `tool_reproduces_the_recorded_mismatch_sets` (I-F9 (a): R1, R2; cổng cứng), `tool_reproduces_the_b1_fix1_sweep` (R3; lệch ⇒ dừng, báo PM), `tool_reports_an_exact_offset_rectangle` (I-F9 (b1)), `tool_bounds_an_offset_circle` (I-F9 (b2)), `tool_measures_coverage_outside_any_band` (I-F9 (b3)); `ui_stroke_fixtures_are_the_registered_ones` (11 mã của 3.4, 220 + 220 lưới, bán kính nhỏ nhất của `UI-S` = 0,5 dp); `ui_stroke_deviation_is_recorded` (in số 220 lưới `Round/Round` và 220 đối chứng, không ngưỡng: quyết định theo D7) | Số vào mục 9; quy tắc D7 áp đúng như đăng ký | M |
-| **f6** | Kit đột biến: thêm PF-1..PF-25 (6.3) vào `changes/WP-PATH-mutations/run.py` (cách chạy như b8) | — | ≥ 20/25 `KILLED` (f4 vắng: ≥ 9/11, bỏ 14 PF của kho), nền `PASS` | M |
+| **f6** | Kit đột biến: thêm PF-1..PF-26 (6.3) vào `changes/WP-PATH-mutations/run.py` (cách chạy như b8) | — | ≥ 21/26 `KILLED` (f4 vắng: ≥ 9/11, bỏ 15 PF của kho), nền `PASS` | M |
 | **f7** | Đo theo mục 7 (hai lượt ABBA, một lượt probe), một mình trên home1; kết luận ghi mục 9 | — | Mục 7 | M |
 
 **Thứ tự và phụ thuộc (Q-F7, PM quyết 2026-12-20; chủ dự án 2026-12-21: f0 sau #171 và khi home1 yên, f2..f5 sau WP-LAYER
@@ -887,16 +938,16 @@ khỏi phần riêng của cây.
 - Lệnh mẫu (mỗi cây, nối tiếp, một tiến trình GPU): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --lib path_ab --
   --ignored --nocapture --test-threads=1`, rồi `sha256sum` ảnh của hai cây và so JSON.
 
-### 6.3 Đột biến (≥ 20/25 `KILLED`; f4 vắng: ≥ 9/11)
+### 6.3 Đột biến (≥ 21/26 `KILLED`; f4 vắng: ≥ 9/11)
 
-PF của kho (chỉ khi có f4): PF-1..PF-4, PF-12, PF-13, PF-17..PF-24 (14 PF); còn lại 11 PF. PF-23..PF-25 thêm ở fix4
-(review r4); ngưỡng giữ cùng tỉ lệ khoảng 80 % như bản 22 PF (18/22, 8/10).
+PF của kho (chỉ khi có f4): PF-1..PF-4, PF-12, PF-13, PF-17..PF-24, PF-26 (15 PF); còn lại 11 PF. PF-23..PF-25 thêm ở fix4
+(review r4), PF-26 ở fix5 (review r5); ngưỡng giữ cùng tỉ lệ khoảng 80 % như bản 22 PF (18/22, 8/10).
 
 | # | Đột biến | Test phải đỏ |
 |---|---|---|
 | PF-1 | Khoá thường trú bỏ `offset_bits` | `resident_key_follows_offset_size_and_scale` |
 | PF-2 | Khoá thường trú bỏ cỡ đích | như trên (đổi cỡ) |
-| PF-3 | Nâng lên ở lần dùng đầu | `a_static_path_is_promoted_on_its_second_frame`, `a_scrolling_path_is_never_promoted` |
+| PF-3 | Nâng lên ở lần dùng đầu | `a_static_path_is_promoted_on_its_second_frame`, `a_scrolling_path_is_never_promoted`; mô hình A.6 (H) bắt cùng đột biến (`promote_first_frame`) |
 | PF-4 | Byte kho không vào `gpu_bytes_held`/sổ | `store_bytes_are_reported_and_budgeted` |
 | PF-5 | `first_instance` = `k + 1` (bản ghi của path đứng riêng kế) | `lone_paths_keep_their_records`, G-2 |
 | PF-6 | `base_vertex` = 0 cho path đứng riêng thứ hai của lớp | `lone_paths_keep_their_records` |
@@ -906,19 +957,20 @@ PF của kho (chỉ khi có f4): PF-1..PF-4, PF-12, PF-13, PF-17..PF-24 (14 PF);
 | PF-10 | Không tính công lần đếm `A` thứ hai | `the_second_activity_count_is_charged` |
 | PF-11 | Quét ngang dù `u_ngang > U_PATH` | `a_path_over_the_cap_both_ways_is_still_a_budget_error` |
 | PF-12 | `Hidden` không thả kho | `pressure_low_and_hidden_release_the_store` |
-| PF-13 | Phép nhận chỗ bỏ primitive trước khi thả mục rảnh của kho | `budget_admission_releases_idle_resident_meshes_first` |
+| PF-13 | Phép nhận chỗ bỏ primitive trước khi thả mục rảnh của kho | `budget_admission_releases_idle_resident_meshes_first`, `a_path_free_list_after_resident_paths_keeps_only_store_bytes` (ca (b-ii)); mô hình A.6 (S) bắt cùng đột biến (`ladder_skips_store`) |
 | PF-14 | Công cụ H-4 dùng khoảng an toàn gấp đôi | `tool_reproduces_the_recorded_mismatch_sets` |
 | PF-15 | Bỏ điều kiện đứng riêng: mọi path đi bố cục mới, mỗi path một lời gọi | `path_draw_calls_equal_merged_batches` |
 | PF-16 | Đứng riêng theo hàng xóm trong list (quét trước, quy tắc r3) thay vì theo lượt thực tế của `BatchPlan` | `lone_paths_follow_the_batch_plan` (ca chữ không glyph, nhóm clip rỗng xen giữa), `path_draw_calls_equal_merged_batches` (H5) |
 | PF-17 | Đầu khung không thu hồi kho khi `gpu_bytes_held > max_gpu_bytes` (ngân sách vừa giảm) | `shrinking_the_budget_evicts_the_store_on_the_next_frame` |
-| PF-18 | Lịch sử không đổi thế hệ (giữ mọi khoá đã thấy): bỏ qua một khung vẫn nâng | `history_promotes_only_on_consecutive_submitted_frames`, `fresh_paths_every_frame_keep_the_history_bounded` |
+| PF-18 | Lịch sử không đổi thế hệ (giữ mọi khoá đã thấy): bỏ qua một khung vẫn nâng | `history_promotes_only_on_consecutive_submitted_frames`, `fresh_paths_every_frame_keep_the_history_bounded`; mô hình A.6 (H) bắt cùng đột biến (`cur_not_cleared`) |
 | PF-19 | Thả bắt buộc trả byte ngay cả khi `last_submit > completed` (không chờ mốc GPU), hay thu hồi tự nguyện chạm mục còn bay | `evicted_bytes_stay_counted_until_the_gpu_is_done` |
-| PF-20 | Lần vẽ bị bỏ (atlas đầy) vẫn đổi thế hệ lịch sử | `a_discarded_attempt_keeps_the_history` |
+| PF-20 | Lần vẽ bị bỏ (atlas đầy) vẫn đổi thế hệ lịch sử | `a_discarded_attempt_keeps_the_history`; mô hình A.6 (H) bắt cùng đột biến (`discard_swaps_history`) |
 | PF-21 | Thu hồi trả byte mà không drop buffer (giữ tới submit, khôi phục khi lần thử bị bỏ: cơ chế r3) | `store_ledger_matches_live_buffers_after_every_operation`, `a_discarded_attempt_keeps_evictions_final` (mô hình A.6 bắt cùng đột biến) |
 | PF-22 | Mọi đợt chờ trả về cùng lúc khi `completed` tiến bất kỳ (bỏ so chỉ số đợt) | `pending_waves_release_by_submit_index` |
 | PF-23 | Mất device chỉ đặt `completed ← submitted` rồi thả bắt buộc (mục chưa submit vào đợt chờ trả của device đã mất; cơ chế bản fix3) | `device_loss_clears_the_store` (ca (2)); mô hình A.6 bắt cùng đột biến |
 | PF-24 | `fit_memory` thả buffer kho trước khi lấy khoá GPU (trong `fit_path_memory`) | `fit_memory_releases_the_store_under_the_gpu_lock` |
 | PF-25 | Lưới rỗng xin chỗ đứng riêng `8·V + 4·I + 36` | `empty_meshes_are_admitted_like_main`; mô hình A.7 bắt cùng đột biến (`lone_empty`) |
+| PF-26 | Kho đặt `completed ← submitted` sau mọi lời gọi `reclaim_textures`, kể cả `Ok(false)` (không chờ GPU, `gpu/textures.rs:244-245`) | `reclaim_without_pending_textures_keeps_completion`; mô hình A.6 bắt cùng đột biến (`mark_on_ok_false`) |
 
 Đột biến chỉ wgpu validation bắt là `INFRA_ERROR`, không tính (quy tắc kit b8).
 
@@ -986,7 +1038,7 @@ f7 dùng bộ dưới đây, đăng ký ở f0 cùng các ngưỡng khác. Kết
 | D5–D9 | — | như 7.1; D6 dùng hàng "cây f3" của bảng kỳ vọng 6.2 |
 | T1-f3 | T1 | Δ`encode_ns` và Δ`upload_ns` của khung trúng cache, H2 và H3, ≤ **1,00** (byte 0,806× / 0,824×, A.2; chỉ đòi không chậm hơn, như T1' H4) |
 | T1', T2..T6 | — | như 7.2 |
-| f6 | ≥ 20/25 | ≥ 9/11 (bỏ 14 PF của kho, 6.3) |
+| f6 | ≥ 21/26 | ≥ 9/11 (bỏ 15 PF của kho, 6.3) |
 
 ## 8. Rủi ro, câu hỏi, chưa kiểm
 
@@ -1203,19 +1255,34 @@ kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 ## A.4 Tập nét UI của H-4 (3.4, D7)
 - 11 cấu hình × 5 bề rộng × 4 scale = 220 lưới Round/Round; cộng 220 lưới Miter/Butt đối chứng: 440
 - UI-S: bán kính cong nhỏ nhất (quét) = 0.500000 dp; tại t = 0,5: [0.5, 0.5] dp
+- khe lớn nhất giữa hình chiếu mẫu X4 lên pháp tuyến cạnh thẳng: cạnh dọc/ngang 0.2500 / 0.2500 px; lớn nhất ở pháp tuyến (1, 1): 0.3536 px
 ## A.5 Số của thiết kế kho (3.1 mục 2)
 - ResidentKey: 40 + 16 + 16 = 72 B; lịch sử hai thế hệ ≤ 2 × 4,096 × 72 = 589,824 B (0.56 MiB), chưa gồm bảng băm
 - trần ứng viên: 5,000 tam giác, lưới 36 B mỗi tam giác, tổng 180,000 B < trần 8,388,608 B: True; khung 2 nâng 4,096, khung 3 nâng 904
 ## A.6 Mô hình tham chiếu ngẫu nhiên của kho và sổ (3.1 mục 2; bất biến kiểm sau MỖI thao tác)
-- hạt giống SplitMix64 1..32 (32 chuỗi × 2,000 thao tác = 64,000); trần kho 8 MiB; vi phạm: 0
-- đã chạy: nâng lên 5,426 (có thu hồi để lấy chỗ: 691), thu hồi tự nguyện 1,644, thả bắt buộc 1,728 (vào chờ trả: 797), đợt chờ trả đã trả 446, submit 10,648, lần thử bị bỏ 5,346 (mục mất vì thu hồi trong lần thử bị bỏ: 508), không nâng được 3,785, mất device 1,689 (giữa lần thử: 1,084; mục chưa submit bị thả: 558)
+- ngẫu nhiên (lịch sử trừu tượng hoá: vẽ = thử nâng lên, 8 khoá mỗi thế hệ): hạt giống SplitMix64 1..32 (32 chuỗi × 2,000 thao tác = 64,000); trần kho 8 MiB; vi phạm: 0
+  đã chạy: nâng lên 5,331 (có thu hồi để lấy chỗ: 699), thu hồi tự nguyện 1,635, thả bắt buộc 1,721 (vào chờ trả: 817), đợt chờ trả đã trả 442, submit 10,666, lần thử bị bỏ 5,354 (mục mất vì thu hồi trong lần thử bị bỏ: 484), không nâng được 3,901, mất device 1,678 (giữa lần thử: 1,074; mục chưa submit bị thả: 559), reclaim_textures Ok(false) không chờ 756 / có chờ 119, list không path: nhận chỗ trong phạm vi I-F3 (b) 2,409, khác chuỗi kho tắt ngoài phạm vi (I-F10 (c)) 122
+- ngẫu nhiên (lịch sử prev/cur, 3 khoá mỗi thế hệ): hạt giống SplitMix64 1..32 (32 chuỗi × 2,000 thao tác = 64,000); trần kho 8 MiB; vi phạm: 0
+  đã chạy: nâng lên 691 (có thu hồi để lấy chỗ: 5), thu hồi tự nguyện 73, thả bắt buộc 278 (vào chờ trả: 102), đợt chờ trả đã trả 71, submit 10,666, lần thử bị bỏ 5,354 (mục mất vì thu hồi trong lần thử bị bỏ: 26), không nâng được 234, mất device 1,678 (giữa lần thử: 1,074; mục chưa submit bị thả: 73), reclaim_textures Ok(false) không chờ 756 / có chờ 119, list không path: nhận chỗ trong phạm vi I-F3 (b) 2,582, khác chuỗi kho tắt ngoài phạm vi (I-F10 (c)) 14
 - đột biến 'thu hồi trả byte mà không drop buffer (cơ chế evicted_in_attempt của r3)': bắt ở 32/32 hạt giống; đầu tiên: hạt giống 1, thao tác 36 (nhận chỗ): sổ 6,291,456 ≠ byte buffer sống 8,388,608 + chờ trả 0
 - đột biến 'mất device bỏ sót mục chưa submit (bản fix3, review r4)': bắt ở 32/32 hạt giống; đầu tiên: hạt giống 1, thao tác 11 (mất device giữa lần thử): sổ còn 2,097,152 B của device đã mất
-- duyệt vét cạn mọi chuỗi ≤ 10 thao tác từ kho rỗng (bảng chữ: vẽ A/B/C 4/4/2 MiB, nhận chỗ, submit, submit + đọc ngược, submit + lỗi scope, lần thử bị bỏ, mất device trong và ngoài lần thử, bắt đầu cửa sổ/offscreen, áp lực, chờ GPU, giảm ngân sách, GPU tiến): 1,220,914,582 chuỗi, 32,044 trạng thái khác nhau, 512,231 bước chuyển kiểm; vi phạm: None
-- duyệt vét cạn với đột biến 'device_loss_keeps_unsubmitted': phản ví dụ ngắn nhất bắt đầu (cửa sổ) → vẽ A → mất device
-- duyệt vét cạn với đột biến 'refund_without_drop': phản ví dụ ngắn nhất bắt đầu (cửa sổ) → vẽ A → vẽ B → submit + đọc ngược → bắt đầu (cửa sổ) → vẽ C
-- mọi thứ tự của nâng lên, lần thử bị bỏ, mất device (mất device trong hay ngoài lần thử): 12 chuỗi, thiết kế: 0 vi phạm; đột biến 'mất device bỏ sót mục chưa submit' bị bắt ở 4/12 (các chuỗi còn mục chưa submit lúc mất device); ví dụ review r4 (bắt đầu → nâng lên 4 MiB → bỏ → mất device): thiết kế sổ 0 B, đột biến sổ 4,194,304 B, bắt: True
+- đột biến 'đặt mốc completed khi reclaim_textures trả Ok(false) không chờ GPU (review r5)': bắt ở 32/32 hạt giống; đầu tiên: hạt giống 1, thao tác 146 (reclaim_textures (thang ngân sách của đích)): mốc sai thứ tự
+- đột biến 'thang ngân sách không thả mục kho (I-F3 (b), review r5)': bắt ở 32/32 hạt giống; đầu tiên: hạt giống 1, thao tác 36 (nhận chỗ): I-F3 (b): list không path, ngân sách trong phạm vi mà kho bỏ còn chuỗi kho tắt nhận
+- đột biến 'nâng lên ngay khung đầu (review r5)': bắt ở 32/32 hạt giống; đầu tiên: hạt giống 1, thao tác 10 (vẽ path đứng riêng (dùng hay nâng lên)): I-F12 (a): nâng (0, 2) ở lần thử của submit 4 mà khung đã submit 3 không vẽ nó (không thường trú)
+- đột biến 'submit không xoá cur: bỏ qua một khung vẫn nâng (PF-18)': bắt ở 32/32 hạt giống; đầu tiên: hạt giống 1, thao tác 41 (vẽ path đứng riêng (dùng hay nâng lên)): I-F12 (a): nâng (0, 2) ở lần thử của submit 9 mà khung đã submit 8 không vẽ nó (không thường trú)
+- đột biến 'lần thử bị bỏ vẫn đổi thế hệ lịch sử (PF-20)': bắt ở 32/32 hạt giống; đầu tiên: hạt giống 1, thao tác 117 (vẽ path đứng riêng (dùng hay nâng lên)): I-F12 (a): nâng (1, 0) ở lần thử của submit 20 mà khung đã submit 19 không vẽ nó (không thường trú)
+- duyệt vét cạn (lịch sử trừu tượng hoá) mọi chuỗi ≤ 10 thao tác từ kho rỗng (bảng chữ: vẽ A/B/C 4/4/2 MiB, nhận chỗ, submit, submit + lỗi scope, lần thử bị bỏ, submit + đọc ngược và reclaim_textures (chỉ lần thử offscreen), mất device trong và ngoài lần thử, bắt đầu cửa sổ/offscreen, áp lực, huỷ texture, giảm ngân sách, GPU tiến): 1,402,096,756 chuỗi, 76,775 trạng thái khác nhau, 1,140,898 bước chuyển kiểm; vi phạm: None
+  đột biến 'refund_without_drop': phản ví dụ ngắn nhất bắt đầu (offscreen) → vẽ A → vẽ B → submit + đọc ngược → bắt đầu (cửa sổ) → vẽ C
+  đột biến 'device_loss_keeps_unsubmitted': phản ví dụ ngắn nhất bắt đầu (cửa sổ) → vẽ A → mất device
+  đột biến 'mark_on_ok_false': phản ví dụ ngắn nhất bắt đầu (cửa sổ) → submit → bắt đầu (offscreen) → reclaim_textures
+  đột biến 'ladder_skips_store': phản ví dụ ngắn nhất bắt đầu (offscreen) → vẽ A → vẽ C → submit + đọc ngược → ngân sách 6 MiB → bắt đầu (cửa sổ) → nhận chỗ 2 MiB
+- duyệt vét cạn (lịch sử prev/cur) mọi chuỗi ≤ 11 thao tác từ kho rỗng (bảng chữ: vẽ A/B/C 4/4/2 MiB, nhận chỗ, submit, submit + lỗi scope, lần thử bị bỏ, submit + đọc ngược và reclaim_textures (chỉ lần thử offscreen), mất device trong và ngoài lần thử, bắt đầu cửa sổ/offscreen, áp lực, huỷ texture, giảm ngân sách, GPU tiến): 11,686,741,515 chuỗi, 54,703 trạng thái khác nhau, 944,954 bước chuyển kiểm; vi phạm: None
+  đột biến 'promote_first_frame': phản ví dụ ngắn nhất bắt đầu (cửa sổ) → vẽ A
+  đột biến 'cur_not_cleared': phản ví dụ ngắn nhất bắt đầu (cửa sổ) → vẽ A → submit → bắt đầu (cửa sổ) → submit → bắt đầu (cửa sổ) → vẽ A
+  đột biến 'discard_swaps_history': phản ví dụ ngắn nhất bắt đầu (cửa sổ) → vẽ A → lần thử bị bỏ → bắt đầu (cửa sổ) → vẽ A
+- mọi thứ tự của nâng lên, lần thử bị bỏ, mất device (mất device trong hay ngoài lần thử; mở đầu bắt đầu → vẽ A không thường trú → submit để A có trong prev): 12 chuỗi, thiết kế: 0 vi phạm; đột biến 'mất device bỏ sót mục chưa submit' bị bắt ở 4/12 (các chuỗi còn mục chưa submit lúc mất device); ví dụ review r4 (bắt đầu → nâng lên 4 MiB → bỏ → mất device): thiết kế sổ 0 B, đột biến sổ 4,194,304 B, bắt: True
 - ví dụ review r3 (kho 8 MiB, thu hồi một mục 4 MiB rồi nâng một mục 4 MiB trong cùng lần thử): đột biến giữ 12,582,912 B buffer, sổ 8,388,608 B; thiết kế fix3 giữ 8,388,608 B, sổ 8,388,608 B
+- list không path xin 2 MiB sau khi kho có một mục 4 MiB (I-F3 (b) giao I-F10 (c)): cửa sổ, mục còn bay, ngân sách 6 MiB (đủ chứa kho, b-i): kho nhận, chuỗi kho tắt nhận, sổ kho 4,194,304 B; cửa sổ, mục còn bay, ngân sách 6 MiB − 1 B (ngoài phạm vi, I-F10 (c)): kho bỏ, chuỗi kho tắt nhận, sổ kho 4,194,304 B; offscreen sau read_back, ngân sách 6 MiB − 1 B (mục trả ngay được, b-ii): kho nhận, chuỗi kho tắt nhận, sổ kho 0 B
 ## A.7 Path đứng riêng theo lượt thực tế và phép nhận chỗ (3.1 mục 0, I-F10, I-F11): main, fix3, r3 (bị bác)
 - cull: lượt main 1; fix3 (lượt, đứng riêng, lời gọi path) = (1, 0, 1); r3 = (1, 0, 1)
 - cull_other_clip: lượt main 1; fix3 (lượt, đứng riêng, lời gọi path) = (1, 0, 1); r3 = (2, 2, 2)
@@ -1234,7 +1301,7 @@ kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 - cùng list, ngân sách ngẫu nhiên (cộng byte thả được theo thang 0/256/1.024 B): 769 list có quyết định khác nhau; khác biệt đầu tiên mà HEAD khắt khe hơn main: 0; theo loại của khác biệt đầu tiên: {'bóng 0→2': 74, 'glyph 0→2': 25, 'hình 0→2': 18, 'hình gradient 0→1': 9, 'hình gradient 0→2': 16, 'hình gradient 1→2': 19, 'path 0→1': 74, 'path 0→2': 475, 'path 1→2': 59}; sau khác biệt đầu tiên có primitive HEAD khắt khe hơn main: 227 list; main không bỏ gì mà HEAD bỏ (offscreen: main `Ok`, HEAD `Err(Budget)`): 2 list, trong đó khác biệt đầu tiên không phải hiệu ứng lùi: 0
 - list không khác quyết định: lệch lượt, lời gọi path, byte theo phân loại cuối, byte HEAD > main, hay byte xin ≠ byte ghi, hay vượt ngân sách: 0; nhánh đã chạy: lượt nhiều path 479, hiệu ứng lùi ở main 698, bỏ bóng 874, path bỏ vì trần paint 188, list có thả theo thang khác nhau 129, lưới rỗng được nhận 1,603
 - đột biến của mô hình fix3 (số list bắt được trên 3,000): no_conversion 827; lone_empty 5; lone_never_merges 825
-- số ghim theo hàng: 58 hàng, 139 trường; đột biến chủ ý (đổi chữ số cuối của từng số trong đúng hàng của nó, bản sao trong bộ nhớ): bắt 139/139; ví dụ review r4 (H2 của D2 thành 999.999): bắt: True
+- số ghim theo hàng: 60 hàng, 143 trường; đột biến chủ ý (đổi chữ số cuối của từng số trong đúng hàng của nó, bản sao trong bộ nhớ): bắt 143/143; ví dụ review r4 (H2 của D2 thành 999.999): bắt: True
 MODEL_CHECK=OK
 ```
 
@@ -1249,18 +1316,31 @@ MODEL_CHECK=OK
 - A.5 tính số của thiết kế kho dùng ở 3.1 mục 2 và test `the_candidate_cap_defers_the_rest` (cỡ khoá là ước, f4 kiểm).
 - A.4 đếm tập nét UI của 3.4 (11 mã) và kiểm bán kính cong nhỏ nhất của `UI-S` = 0,5 dp đúng bằng (tại `t` = 0,5 mỗi
   cubic: `3·g²/(8·h)`, `g` = 4, `h` = 12).
-- A.6 là mô hình tham chiếu của kho và sổ theo 3.1 mục 2 (fix4), không phải mã Rust: tài nguyên thật (buffer kho giữ,
+- A.4 cũng tính khe lớn nhất giữa hình chiếu các mẫu X4 chuẩn (`graphics/golden_cpu.rs:518`) lên pháp tuyến một cạnh
+  thẳng, theo mọi pháp tuyến nguyên `(a, b)`, `|a|, |b| ≤ 8` (đủ: `|(a, b)| > 2√2` cho khe `≤ 1/|(a, b)|`): cơ sở của
+  ngưỡng 0,25 px ở 3.4 (đúng cho cạnh dọc/ngang, không cho cạnh chéo).
+- A.6 là mô hình tham chiếu của kho và sổ theo 3.1 mục 2 (fix5), không phải mã Rust: tài nguyên thật (buffer kho giữ,
   buffer đã drop mà wgpu còn giữ tới khi GPU xong) mô hình riêng với sổ (byte sổ, đợt chờ trả), mốc GPU xong thật
   (`gpu_done`) riêng với mốc kho đã biết (`completed`); mỗi mục và đợt chờ trả mang thế hệ device. Bất biến kiểm sau
-  **mỗi** thao tác: sổ = byte buffer kho giữ + chờ trả = byte mục + chờ trả; GPU giữ thật ≤ sổ ≤ trần kho; mốc đúng thứ
-  tự; không đợt nào tới mốc mà chưa trả (sau lần đọc mốc); không đợt nào gắn submit chưa có; không mục, đợt hay byte nào
-  của device đã mất; cấp phát không vượt ngân sách. Tổ hợp thao tác sinh theo hai cách: ngẫu nhiên (64.000 thao tác,
-  32 hạt giống; vẽ = dùng mục đã có hoặc nâng lên, mỗi mục chỉ tính 36 B thường trú một lần) và vét cạn mọi chuỗi ≤ 10
-  thao tác từ kho rỗng (gồm mọi thứ tự của nâng lên, lần thử bị bỏ và mất device, trong hay ngoài lần thử; trạng thái
-  trùng được gộp nhưng số chuỗi vẫn đếm đủ), cộng 12 thứ tự viết tay của nâng lên, bỏ, mất device. Hai đột biến:
-  `refund_without_drop` (cơ chế r3) và `device_loss_keeps_unsubmitted` (bản fix3: mất device chỉ thả mục đã submit);
-  `--check` đòi cả hai bị bắt ở mọi hạt giống và bằng phép vét cạn, phản ví dụ ngắn nhất kết thúc bằng mất device, và
-  mọi nhánh đều đã chạy. Bộ sinh SplitMix64 tự viết nên số không phụ thuộc phiên bản Python.
+  **mỗi** thao tác: sổ = byte buffer kho giữ + chờ trả = byte mục + chờ trả; GPU giữ thật ≤ sổ ≤ trần kho; `completed ≤`
+  mốc GPU xong thật `≤ submitted`; không đợt nào tới mốc mà chưa trả (sau lần đọc mốc); không đợt nào gắn submit chưa có;
+  không mục, đợt hay byte nào của device đã mất; cấp phát không vượt ngân sách; ở bảng (H), mỗi lần nâng lên hợp lệ theo
+  oracle I-F12 (a); ở lần thử không path, mỗi phép nhận chỗ trong phạm vi I-F3 (b) cho cùng quyết định với chuỗi kho tắt.
+  `reclaim_textures` mô hình theo mã (`gpu/textures.rs:239-251`): không có texture đã huỷ chờ ⇒ `Ok(false)` không chờ;
+  có ⇒ chờ rồi `Ok(true)`; chỉ lần chờ thật đặt mốc. Đọc ngược và `reclaim_textures` chỉ có ở lần thử offscreen; mô hình
+  vẫn cho lần thử cửa sổ bị bỏ (mã không có: cửa sổ luôn submit): bao hơn mã, không làm yếu phép kiểm. Hai bảng trạng thái: (S)
+  lịch sử trừu tượng hoá (vẽ = thử nâng lên), bao mọi chuỗi mà luật lịch sử cho phép; (H) lịch sử `prev`/`cur` đúng 3.1
+  mục 2. Tổ hợp thao tác sinh theo hai cách: ngẫu nhiên (64.000 thao tác mỗi bảng, 32 hạt giống; (S) 8 khoá, (H) 3 khoá
+  mỗi thế hệ cỡ đích để có khoá lặp lại ở khung liên tiếp) và vét cạn từ kho rỗng ((S) mọi chuỗi ≤ 10 thao tác, (H) ≤ 11;
+  trạng thái trùng được gộp nhưng số chuỗi vẫn đếm đủ), cộng 12 thứ tự viết tay của nâng lên, bỏ, mất device (mở đầu
+  bằng một khung vẽ A không thường trú để lần vẽ A kế được nâng). Giới hạn của (H): lần nâng lên đầu cần ≥ 5 thao tác,
+  nên sau nó còn ≤ 6. Bảy đột biến: của sổ (bắt ở mọi hạt giống của (S) và bởi vét cạn (S)): `refund_without_drop` (cơ
+  chế r3), `device_loss_keeps_unsubmitted` (bản fix3), `mark_on_ok_false` (review r5 mục 1, PF-26), `ladder_skips_store`
+  (PF-13, I-F3 (b)); của lịch sử (bắt ở mọi hạt giống của (H) và bởi vét cạn (H)): `promote_first_frame` (review r5 mục
+  3, PF-3), `cur_not_cleared` (PF-18), `discard_swaps_history` (PF-20). `--check` đòi mọi đột biến bị bắt như vậy, phản
+  ví dụ ngắn nhất của mất device kết thúc bằng mất device, của `mark_on_ok_false` kết thúc bằng `reclaim_textures`, của
+  `promote_first_frame` là bắt đầu → vẽ A, ba ca list không path đúng như I-F3 (b), và mọi nhánh đều đã chạy ở cả hai
+  bảng. Bộ sinh SplitMix64 tự viết nên số không phụ thuộc phiên bản Python.
 - A.7 có hai mô hình nhận chỗ của một lớp, viết độc lập, mỗi bên có buffer riêng: `main` (chép `place_path`,
   `add_rect_shape`, `add_gradient_rect`, `add_shadowed_rect`, `LayerRoom::admit`, `paint_cap_fallback`,
   `BatchPlan::push`) và fix3 (đứng riêng tạm `8·V + 4·I + 36`, cắt đuôi và ghi lại `12·V + 4·I + 32` khi gộp, đóng lượt
