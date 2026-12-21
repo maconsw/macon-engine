@@ -44,8 +44,10 @@
 //!   mỗi vòng ngoài một tiến trình (`--rounds 1`) mà thứ tự cảnh của `hit` và thứ tự khối `miss`/`hit` vẫn đổi theo
 //!   vòng ngoài; dòng `PATHM` ghi `round` là số vòng này. `--msaa off|x4|auto` (chỉ `path` và `path-gpu`; mặc định
 //!   `off`, như khi không có cờ): số mẫu của bộ vẽ offscreen và của headless; có cờ thì in thêm một dòng
-//!   `PATHG config ...` (adapter, backend, loại thiết bị, driver) sau dòng tiêu đề. Không có cờ thì đầu ra giữ nguyên
-//!   từng dòng như trước khi có cờ (kit Linux `changes/WP-PATH-perf` không truyền cờ này).
+//!   `PATHG config ...` (tên adapter do bộ vẽ offscreen báo, `backend=unverified`, cờ `--software`) sau dòng tiêu đề,
+//!   và trước phần burst của mỗi kịch bản một dòng `PATHG burst ... adapter=unverified backend=unverified` (bộ vẽ
+//!   riêng của `headless::run` không cho tên adapter qua API công khai). Không có cờ thì đầu ra giữ nguyên từng dòng
+//!   như trước khi có cờ (kit Linux `changes/WP-PATH-perf` không truyền cờ này).
 //! - `path-gpu` (WP-PATH b9, đường đo GPU thật `changes/WP-PATH-perf-rtx`, issue #177): mức `GpuTimings`, cảnh của
 //!   chế độ `path` vẽ KHÔNG có nền UI, đích 1280 × 720 dp ở scale 1,5 (1920 × 1080 px, "1080p" của ngân sách GPU
 //!   mục 7 của `changes/WP-PATH.md`). Bốn cảnh: `blank` (một hình 1 × 1 dp, để khung chắc có một pass được đo) và
@@ -1613,6 +1615,10 @@ fn path_reject(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
 /// Phần `burst`: headless (đồng hồ ảo, công tessellation mỗi khung như cửa sổ), mức `Timings`, kịch bản B1..B3 của
 /// `path_fixtures::BURSTS` (B4 ở phần `reject`), 1 đợt khởi động + `rounds` đợt đo. In mỗi khung một dòng `bframe` và
 /// mỗi đợt một dòng `bsum` (số khung, số khung app tự xin).
+///
+/// Có `--msaa` thì trước dòng của mỗi kịch bản in `PATHG burst scenario=.. adapter=unverified backend=unverified`:
+/// `headless::run` tạo bộ vẽ riêng bên trong nó, và cả `Context`, `Image` lẫn `FrameStats` đều không mang tên adapter,
+/// nên phần burst không có bằng chứng định danh (ví dụ không thêm API công khai để lấy nó).
 fn path_bursts(args: &Args) -> Result<(), String> {
     for (name, scale, paths) in path_fixtures::BURSTS.into_iter().take(3) {
         let frames = Arc::new(Mutex::new(Vec::new()));
@@ -1661,6 +1667,16 @@ fn path_bursts(args: &Args) -> Result<(), String> {
                 summary.len(),
                 args.rounds + 1
             ));
+        }
+        if args.msaa.is_some() {
+            pathg(
+                "burst",
+                &[
+                    ("scenario", name.to_string()),
+                    ("adapter", UNVERIFIED.to_string()),
+                    ("backend", UNVERIFIED.to_string()),
+                ],
+            );
         }
         for f in locked(&frames)?.iter() {
             let s = &f.stats;
@@ -1721,7 +1737,7 @@ fn run_path(args: &Args) -> Result<(), String> {
         r.adapter_name()
     );
     if let Some((_, name)) = args.msaa {
-        adapter_config("path", name, r.adapter_name(), args.software)?;
+        adapter_config("path", name, r.adapter_name(), args.software);
     }
     path_hit(&mut r, args)?;
     path_miss(&mut r, args)?;
@@ -1781,63 +1797,28 @@ fn pathg(section: &str, fields: &[(&str, String)]) {
     println!("PATHG {section} {}", rest.join(" "));
 }
 
-/// Chọn adapter với ĐÚNG tuỳ chọn của `OffscreenRenderer::new` (`Instance` không display handle,
-/// `force_fallback_adapter` = `software`, còn lại mặc định). Kit giữ hai đoạn nguồn này trùng nhau bằng test
-/// (`test_adapter_request_matches_the_renderer` của `changes/WP-PATH-perf-rtx/test_run.py`).
-fn request_adapter_like_offscreen(software: bool) -> Result<wgpu::Adapter, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        force_fallback_adapter: software,
-        ..Default::default()
-    }))
-    .map_err(|e| format!("không lấy được thông tin adapter: {e}"))
-}
+/// Giá trị của một trường định danh mà ví dụ không lấy được từ bộ vẽ đang đo (backend; tên adapter của bộ vẽ headless).
+const UNVERIFIED: &str = "unverified";
 
-/// Dòng `PATHG config ...`: định danh adapter của bộ vẽ offscreen, kèm tên adapter của chính bộ vẽ (`adapter`). Kit từ
-/// chối adapter phần mềm (WARP, llvmpipe, lavapipe), loại thiết bị khác `DiscreteGpu`, và định danh không chắc chắn.
+/// Dòng `PATHG config ...`: tên adapter do CHÍNH bộ vẽ đang đo báo (`engine` = `OffscreenRenderer::adapter_name`),
+/// cấu hình và cờ `--software`. Kit từ chối adapter phần mềm (WARP, llvmpipe, lavapipe) và tên không chứa chuỗi kỳ
+/// vọng, và đòi mọi bộ vẽ của lượt báo cùng một tên.
 ///
-/// Giới hạn: API công khai của `OffscreenRenderer` chỉ cho TÊN adapter (`adapter_name`); ví dụ không thêm API công
-/// khai. Backend, loại thiết bị, vendor, device, driver và timestamp vì thế lấy từ một lần chọn adapter riêng với đúng
-/// tuỳ chọn của bộ vẽ (`request_adapter_like_offscreen`), và chỉ được tin khi: (1) hai lần chọn độc lập cho cùng
-/// `AdapterInfo` (wgpu chọn ổn định; khác ⇒ lỗi); (2) tên trùng tên của bộ vẽ (kit so `adapter` với `info_name`);
-/// (3) trong mọi adapter mà `Instance` liệt kê, đúng một adapter có tên đó ở backend đó (`same_name` = 1, kit đòi 1). Hai
-/// GPU cùng tên cùng backend (vd. hai card giống nhau) cho `same_name` = 2 và lượt bị từ chối thay vì ghi định danh có
-/// thể sai.
-fn adapter_config(mode: &str, msaa: &str, engine: &str, software: bool) -> Result<(), String> {
-    let adapter = request_adapter_like_offscreen(software)?;
-    let info = adapter.get_info();
-    let again = request_adapter_like_offscreen(software)?.get_info();
-    if again != info {
-        return Err(format!(
-            "wgpu chọn hai adapter khác nhau với cùng tuỳ chọn: {info:?} và {again:?}"
-        ));
-    }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let same_name = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
-        .iter()
-        .map(wgpu::Adapter::get_info)
-        .filter(|i| i.name == engine && i.backend == info.backend)
-        .count();
-    let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+/// Giới hạn: API công khai của bộ vẽ chỉ cho TÊN adapter, và ví dụ không thêm API công khai. Backend vì thế ghi
+/// `unverified`; loại thiết bị, driver và timestamp không ghi. Ví dụ KHÔNG chọn adapter lần thứ hai để suy ra chúng: một
+/// lần chọn riêng không chứng minh được bộ vẽ đang đo dùng đúng adapter đó (mục 1 của Codex pathb9rtx-r2). Hai adapter
+/// cùng tên (khác backend, hay hai card giống nhau) vì thế không phân biệt được.
+fn adapter_config(mode: &str, msaa: &str, engine: &str, software: bool) {
     pathg(
         "config",
         &[
             ("mode", mode.to_string()),
             ("msaa", msaa.to_string()),
             ("adapter", kv_text(engine)),
-            ("info_name", kv_text(&info.name)),
-            ("backend", kv_text(&format!("{:?}", info.backend))),
-            ("device_type", kv_text(&format!("{:?}", info.device_type))),
-            ("vendor", info.vendor.to_string()),
-            ("device", info.device.to_string()),
-            ("driver", kv_text(&info.driver)),
-            ("driver_info", kv_text(&info.driver_info)),
-            ("timestamps", u8::from(timestamps).to_string()),
+            ("backend", UNVERIFIED.to_string()),
             ("software_flag", u8::from(software).to_string()),
-            ("same_name", same_name.to_string()),
         ],
     );
-    Ok(())
 }
 
 /// Số đo GPU của một cảnh (chế độ `path-gpu`).
@@ -1952,7 +1933,7 @@ fn run_path_gpu(args: &Args) -> Result<(), String> {
     let Some(mut r) = renderer_msaa(args.software, ProfileLevel::GpuTimings, msaa)? else {
         return Ok(());
     };
-    adapter_config("path-gpu", msaa_name, r.adapter_name(), args.software)?;
+    adapter_config("path-gpu", msaa_name, r.adapter_name(), args.software);
     if args.adapter_only {
         println!("PATHG done");
         return Ok(());

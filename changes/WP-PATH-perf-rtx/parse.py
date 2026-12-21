@@ -31,6 +31,17 @@ Băm này cũng nằm ở `RTX_META linux_parse=` của mọi log và phải kh�
 `PATHG`, ảnh chụp CPU của Windows, metadata, lịch ba cấu hình MSAA) viết ở đây, mã ô của phần `PATHM` giữ đúng tên ô
 của kit Linux để đối chiếu.
 
+ĐỊNH DANH GPU (thiết kế của PM sau mục 1, 2 của Codex pathb9rtx-r2; nguyên tắc: không tuyên bố điều không kiểm được).
+Định danh của lượt = TÊN adapter do CHÍNH các bộ vẽ đang đo báo (`OffscreenRenderer::adapter_name`, API công khai duy
+nhất của bộ vẽ về adapter), ở MỌI bộ vẽ có tên: bộ vẽ của ADAPTER_CHECK, của mỗi lần chạy `path` (phần hit/miss/reject)
+và của mỗi lần chạy `path-gpu`. Kiểm: tên chứa `expect_adapter` [adapter.expect], không phải adapter phần mềm
+[adapter.software], mọi bộ vẽ báo CÙNG một tên [adapter.stable], hai lượt cùng tên [adapter.pair]. Backend KHÔNG xác minh:
+mọi dòng ghi `backend=unverified` [adapter.backend]; dòng VERDICT ghi `backend=unverified`. Phần burst tạo bộ vẽ riêng
+trong `headless::run`, không có đường lấy tên qua API công khai: mỗi kịch bản một dòng `PATHG burst ...
+adapter=unverified` [adapter.burst]; phần đó KHÔNG phải bằng chứng định danh và không dùng cho kết luận về GPU
+(`burst_identity=none`). Hai adapter cùng tên (khác backend, hay hai card giống nhau) không phân biệt được: giới hạn đã
+nêu ở `changes/WP-PATH-perf-rtx.md` mục 7, không giả vờ kiểm.
+
 THƯỚC ĐO TẢI NỀN. 7.1: vòng sạch khi `tải_ngoài < 1,0` (lõi). Cùng công thức, nguồn số Windows (`run.py`):
 tải_ngoài = (Δbusy − Δcây) · 100 / Δwall_ns, busy = kernel + user − idle của `GetSystemTimes` (100 ns), cây = CPU của
 driver + CPU của các lần chạy đã xong trong vòng. Nguồn số mới nên phải qua thước đo (`--gauge`, k = 0 1 2 2 1 0 tiến
@@ -143,7 +154,7 @@ CROSS_RULES = {
     "run.distinct": ("V", "hai lượt khác tệp, khác nội dung, khác giờ bắt đầu, khác ảnh chụp đầu"),
     "run.overlap": ("V", "khoảng [started, ended] của P1 và P2 không chồng nhau (hai driver không chạy cùng lúc, kể cả "
                          "trong cùng một lần gpu-run.sh)"),
-    "adapter.pair": ("V", "hai lượt cùng adapter, backend, driver, driver_info"),
+    "adapter.pair": ("V", "hai lượt cùng tên adapter (tên do bộ vẽ báo; backend và driver không xác minh)"),
     "gauge.pair": ("V", "log thước đo cùng host, cpu, ncpu, kit với hai lượt"),
     "gauge.pass": ("V", "thước đo GAUGE=PASS (mọi vòng trong dải) mới báo số liệu hai lượt"),
     # Cấu trúc log của driver.
@@ -164,16 +175,16 @@ CROSS_RULES = {
     "run.adapter_check": ("E", "measure: khối ADAPTER_CHECK đầu log, exit = 0, có PATHG config rồi `PATHG done`, khớp "
                                "stdout_sha256"),
     # Adapter (yêu cầu 2 của issue #177: không đo bằng adapter phần mềm).
-    "adapter.software": ("E", "adapter, info_name không phải adapter phần mềm (WARP, llvmpipe, lavapipe...); "
+    # Định danh = TÊN adapter do chính bộ vẽ báo (xem đầu tệp); không có truy vấn adapter độc lập.
+    "adapter.software": ("E", "tên adapter do bộ vẽ báo không phải adapter phần mềm (WARP, llvmpipe, lavapipe...); "
                               "software_flag = 0"),
-    "adapter.device": ("E", "device_type = DiscreteGpu"),
-    "adapter.same": ("E", "adapter (tên của bộ vẽ) = info_name (adapter wgpu chọn)"),
-    "adapter.expect": ("E", "tên adapter chứa expect_adapter (không phân biệt hoa thường)"),
-    "adapter.timestamps": ("E", "timestamps = 1"),
-    "adapter.unique": ("E", "same_name = 1: đúng một adapter có tên đó ở backend đó (định danh lấy từ một lần chọn "
-                            "adapter riêng mới tin được)"),
-    "adapter.stable": ("E", "mọi dòng PATHG config của lượt cùng adapter, info_name, backend, device_type, vendor, "
-                            "device, driver, driver_info, same_name"),
+    "adapter.expect": ("E", "tên adapter do bộ vẽ báo chứa expect_adapter (không phân biệt hoa thường)"),
+    "adapter.backend": ("E", "backend = unverified ở mọi dòng PATHG config và PATHG burst: bộ vẽ không cho backend qua "
+                             "API công khai, giá trị khác là tuyên bố không kiểm được"),
+    "adapter.stable": ("E", "mọi bộ vẽ có tên (ADAPTER_CHECK, mỗi lần chạy path và path-gpu) báo cùng một tên adapter"),
+    "adapter.burst": ("E", "lần chạy path: đúng một dòng PATHG burst cho mỗi kịch bản B1..B3, theo thứ tự, adapter = "
+                           "unverified (bộ vẽ của headless::run không có tên qua API công khai: phần burst không có bằng "
+                           "chứng định danh); path-gpu: không có dòng PATHG burst"),
     "adapter.header": ("E", "dòng `## path ...` của lần chạy path ghi đúng tên adapter của PATHG config"),
     "config.mode": ("E", "PATHG config: mode = kind của lần chạy, msaa = cấu hình của lần chạy"),
     # PATHM (mã ô như kit Linux).
@@ -246,6 +257,8 @@ OTHERS_LINE = re.compile(r"^OTHERS_(START|END)=([0-9]+) names=(\S+)$")
 # Thẻ khoá của `pm/tools/gpu-run.sh` (`MACON_GPU_LOCK_TAG`), cùng dạng với `run.LOCK_TAG`.
 LOCK_TAG = re.compile(r"gpu-\S+ [0-9]{2}:[0-9]{2}:[0-9]{2} pid=[0-9]+")
 SNAP_FIELDS = ["wall_ns", "idle", "kernel", "user", "self", "children", "ncpu"]
+# Giá trị của trường định danh mà frame_report không lấy được từ bộ vẽ (backend; tên adapter của phần burst).
+UNVERIFIED = "unverified"
 
 _RUN = {"fake": False}
 
@@ -305,10 +318,9 @@ def schemas():
     """Bảng trường của mọi dòng máy đọc: `SCHEMA` của kit Linux cho `PATHM`, phần riêng cho dòng của Windows."""
     u, pu, ud, pr, en, tx = L._uint, L._pint, L._uint_or_dash, L._preal, L._enum, L._text
     s = {k: v for k, v in L.SCHEMA.items() if k[0] == "PATHM"}
-    s[("PATHG", "config")] = {"mode": en(K.KINDS), "msaa": en(K.MODES), "adapter": _enc, "info_name": _enc,
-                              "backend": _enc, "device_type": _enc, "vendor": u, "device": u, "driver": _enc,
-                              "driver_info": _enc, "timestamps": en(["0", "1"]), "software_flag": en(["0", "1"]),
-                              "same_name": u}
+    s[("PATHG", "config")] = {"mode": en(K.KINDS), "msaa": en(K.MODES), "adapter": _enc, "backend": _enc,
+                              "software_flag": en(["0", "1"])}
+    s[("PATHG", "burst")] = {"scenario": en(L.HEADLESS_BURSTS), "adapter": _enc, "backend": _enc}
     s[("PATHG", "gpu")] = {"scene": en(K.GPU_SCENES), "msaa": en(K.MODES), "round": u, "width": pu, "height": pu,
                            "scale": pr, "warmup": pu, "frames": pu, "samples": u, "warmup_excluded": u, "drained": u,
                            "gpu_p50_ns": ud, "gpu_min_ns": ud, "gpu_max_ns": ud, "gpu_ns": _ns_list,
@@ -643,9 +655,10 @@ def run_lines_by_round(log, want):
 
 
 def parse_stdout(path, run):
-    """Dòng máy đọc của stdout một lần chạy: `(config, title, pathm, pathg_gpu, busy)`; [run.skipped], [run.done]."""
+    """Dòng máy đọc của stdout một lần chạy: `(config, title, pathm, pathg_gpu, busy, pathg_burst)`; [run.skipped],
+    [run.done]."""
     kind = run["kind"]
-    config, title, pathm, gpu, busy, done = None, None, [], [], [], None
+    config, title, pathm, gpu, busy, bursts, done = None, None, [], [], [], [], None
     for n, text in run["lines"]:
         if text.startswith("SKIPPED"):
             fail(path, n, f"{text.strip()} (không adapter: không phải số đo)", "run.skipped")
@@ -677,9 +690,11 @@ def parse_stdout(path, run):
             if (source, section) == ("PATHG", "config"):
                 if config is not None:
                     fail(path, n, "PATHG config lặp lại", "run.done")
-                if pathm or gpu:
+                if pathm or gpu or bursts:
                     fail(path, n, "PATHG config phải đứng trước mọi dòng số liệu", "run.done")
                 config = (n, f)
+            elif (source, section) == ("PATHG", "burst"):
+                bursts.append((n, f))
             elif source == "PATHG":
                 gpu.append((n, f))
             else:
@@ -687,18 +702,18 @@ def parse_stdout(path, run):
     if kind == "busy":
         if len(busy) != 1 or len(run["lines"]) != 1:
             fail(path, run["line"], "lần chạy busy cần đúng một dòng BUSY", "gauge.busy")
-        return None, None, [], [], busy
+        return None, None, [], [], busy, []
     if config is None:
         fail(path, run["line"], f"lần chạy {kind} không có dòng PATHG config", "run.done")
     if done is None:
         fail(path, run["line"], f"lần chạy {kind} không kết thúc bằng dòng done", "run.done")
     if kind == "path" and gpu:
         fail(path, gpu[0][0], "dòng PATHG gpu trong lần chạy path", "run.done")
-    return config, title, pathm, gpu, busy
+    return config, title, pathm, gpu, busy, bursts
 
 
-def check_config(path, run, config, title):
-    """[config.mode], [adapter.*] của một lần chạy; trả bộ định danh adapter."""
+def check_config(path, run, config, title, bursts):
+    """[config.mode], [adapter.header], [adapter.burst] của một lần chạy; trả tên adapter do bộ vẽ của lần chạy báo."""
     n, c = config
     if c["mode"] != run["kind"] or c["msaa"] != run["mode"]:
         fail(path, n, f"PATHG config mode={c['mode']} msaa={c['msaa']} khác lần chạy {run['kind']} {run['mode']}",
@@ -707,31 +722,41 @@ def check_config(path, run, config, title):
         if title is None or title[1] != c["adapter"]:
             fail(path, title[0] if title else n, "dòng `## path ...` thiếu hay ghi adapter khác PATHG config",
                  "adapter.header")
-    return identity(c)
+    check_bursts(path, run, config, bursts)
+    return c["adapter"]
 
 
-def identity(c):
-    return tuple(c[k] for k in ("adapter", "info_name", "backend", "device_type", "vendor", "device", "driver",
-                                "driver_info", "same_name"))
+def check_bursts(path, run, config, bursts):
+    """[adapter.burst], [adapter.backend] của phần burst: bộ vẽ riêng của `headless::run`, không có tên qua API công
+    khai. Dòng của nó chỉ được ghi `unverified`; một tên hay backend ở đó là tuyên bố không có bằng chứng."""
+    if run["kind"] != "path":
+        if bursts:
+            fail(path, bursts[0][0], "dòng PATHG burst trong lần chạy path-gpu (không có phần burst)", "adapter.burst")
+        return
+    got = [f["scenario"] for _, f in bursts]
+    if got != list(L.HEADLESS_BURSTS):
+        fail(path, bursts[0][0] if bursts else config[0], f"PATHG burst của các kịch bản {got}, cần đúng "
+                                                          f"{L.HEADLESS_BURSTS}", "adapter.burst")
+    for n, f in bursts:
+        if f["backend"] != UNVERIFIED:
+            fail(path, n, f"PATHG burst {f['scenario']} ghi backend={f['backend']!r}, cần {UNVERIFIED}",
+                 "adapter.backend")
+        if f["adapter"] != UNVERIFIED:
+            fail(path, n, f"PATHG burst {f['scenario']} ghi adapter={f['adapter']!r}: bộ vẽ của headless::run không "
+                          f"cho tên adapter, phần burst không có bằng chứng định danh (cần {UNVERIFIED})",
+                 "adapter.burst")
 
 
 def check_adapter_identity(path, n, c, expect):
-    """[adapter.software], [adapter.device], [adapter.same], [adapter.expect], [adapter.timestamps],
-    [adapter.unique]."""
-    if K.software_name(c["adapter"]) or K.software_name(c["info_name"]) or c["software_flag"] != "0":
+    """[adapter.software], [adapter.backend], [adapter.expect] của một dòng `PATHG config` (tên do bộ vẽ báo)."""
+    if K.software_name(c["adapter"]) or c["software_flag"] != "0":
         fail(path, n, f"adapter phần mềm {c['adapter']!r} (software_flag={c['software_flag']}): không đo trên adapter "
                       f"phần mềm", "adapter.software")
-    if c["device_type"] != "DiscreteGpu":
-        fail(path, n, f"device_type={c['device_type']!r}, cần DiscreteGpu", "adapter.device")
-    if c["adapter"] != c["info_name"]:
-        fail(path, n, f"adapter của bộ vẽ {c['adapter']!r} khác adapter wgpu chọn {c['info_name']!r}", "adapter.same")
+    if c["backend"] != UNVERIFIED:
+        fail(path, n, f"backend={c['backend']!r}: bộ vẽ không cho backend qua API công khai, cần {UNVERIFIED} (tuyên "
+                      f"bố không kiểm được)", "adapter.backend")
     if expect.lower() not in c["adapter"].lower():
-        fail(path, n, f"adapter {c['adapter']!r} không chứa {expect!r}", "adapter.expect")
-    if c["timestamps"] != "1":
-        fail(path, n, "adapter không có TIMESTAMP_QUERY", "adapter.timestamps")
-    if c["same_name"] != 1:
-        fail(path, n, f"same_name={c['same_name']}: không chắc định danh adapter thuộc đúng adapter của bộ vẽ",
-             "adapter.unique")
+        fail(path, n, f"tên adapter {c['adapter']!r} do bộ vẽ báo không chứa {expect!r}", "adapter.expect")
 
 
 def nearest_rank(values, p):
@@ -880,7 +905,7 @@ def load_measure(path):
     if c0["mode"] != "path-gpu" or c0["msaa"] != "Off":
         fail(path, n0, "ADAPTER_CHECK phải là path-gpu --msaa off", "run.adapter_check")
     check_adapter_identity(path, n0, c0, m["expect_adapter"])
-    ident = identity(c0)
+    ident = c0["adapter"]
     check_frame(log, K.ROUNDS)
     check_lock_checks(log, K.ROUNDS)
     loads = check_snaps(log, K.ROUNDS, m["ncpu"])
@@ -900,9 +925,11 @@ def load_measure(path):
                 fail(path, x["line"], f"argv {x['argv']!r} không kết thúc bằng {' '.join(want_argv)!r}", "run.order")
             if x["end"]["exit"] != 0 or x["end"]["timeout"] != "0":
                 fail(path, x["end_line"], f"exit={x['end']['exit']} timeout={x['end']['timeout']}", "run.exit")
-            config, title, pathm, gpu, _ = parse_stdout(path, x)
-            if check_config(path, x, config, title) != ident:
-                fail(path, config[0], "adapter khác khối ADAPTER_CHECK", "adapter.stable")
+            config, title, pathm, gpu, _, bursts = parse_stdout(path, x)
+            name = check_config(path, x, config, title, bursts)
+            if name != ident:
+                fail(path, config[0], f"bộ vẽ của lần chạy này báo adapter {name!r}, bộ vẽ của ADAPTER_CHECK báo "
+                                      f"{ident!r}", "adapter.stable")
             check_adapter_identity(path, config[0], config[1], m["expect_adapter"])
             cell = data.setdefault((r, x["mode"]), {})
             if x["kind"] == "path":
@@ -1088,7 +1115,9 @@ def header(run):
              f"{(m['bin'] or '-')[:12]}, bắt đầu {m['started']}",
              f"- máy {m['host']}, {m['os']}, CPU {m['cpu_name']} ({m['ncpu']} luồng), rustc {m['rustc']}, nguồn "
              f"{'cắm điện' if m['ac_power'] == '1' else 'không rõ'}, chế độ năng lượng {m['power_plan']}",
-             f"- adapter {c['adapter']} ({c['device_type']}, {c['backend']}), driver {c['driver']} {c['driver_info']}",
+             f"- adapter {c['adapter']}: tên do chính các bộ vẽ đang đo báo (`adapter_name`), cùng một tên ở mọi bộ vẽ "
+             f"có tên; backend không xác minh (`backend={UNVERIFIED}`), driver không ghi; phần burst không có bằng "
+             f"chứng định danh (bộ vẽ của headless::run), không dùng cho kết luận về GPU",
              f"- khoá GPU: thẻ {m['lock_tag'] or '-'}, kết thúc {run['log']['end'][2]}"]
     if m["fake"] == "1":
         lines.insert(0, "DỮ LIỆU GIẢ (fake=1), KHÔNG PHẢI SỐ ĐO")
@@ -1209,7 +1238,7 @@ def verdict_report(paths, gauge_path):
         if runs[0]["meta"][k] != runs[1]["meta"][k]:
             fail(b, 1, f"{k} khác giữa hai lượt", "meta.pair")
     if runs[0]["ident"] != runs[1]["ident"]:
-        fail(b, 1, "adapter/driver khác giữa hai lượt", "adapter.pair")
+        fail(b, 1, f"tên adapter khác giữa hai lượt: {runs[0]['ident']!r} và {runs[1]['ident']!r}", "adapter.pair")
     s0, s1 = runs[0]["log"]["snaps"][0], runs[1]["log"]["snaps"][0]
     if (runs[0]["log"]["data"] == runs[1]["log"]["data"] or runs[0]["meta"]["started"] == runs[1]["meta"]["started"]
             or tuple(s0[k] for k in SNAP_FIELDS[:4]) == tuple(s1[k] for k in SNAP_FIELDS[:4])):
@@ -1237,7 +1266,9 @@ def verdict_report(paths, gauge_path):
     for row in ROWS:
         emit(f"RTX_VERDICT row={row} label={UNREGISTERED} p1={results[0][row]} p2={results[1][row]}")
     data_only = [row for row in ROWS if row not in CONCLUDED_ROWS]
-    emit(f"VERDICT=CHỈ_DỮ_LIỆU concluded={','.join(CONCLUDED_ROWS) or '-'} data_only={','.join(data_only)}")
+    # Định danh GPU của cặp lượt: chỉ TÊN do bộ vẽ báo; backend không xác minh; phần burst không có định danh.
+    emit(f"VERDICT=CHỈ_DỮ_LIỆU concluded={','.join(CONCLUDED_ROWS) or '-'} data_only={','.join(data_only)} "
+         f"adapter={K.enc(runs[0]['ident'])} identity=renderer_name backend={UNVERIFIED} burst_identity=none")
     return code
 
 
@@ -1248,8 +1279,8 @@ def lint_report(path, kind, mode, r):
     _, lines = read_lines(path)
     run = {"line": 1, "kind": kind, "mode": mode, "round": r,
            "lines": [(i + 1, text_of(path, i + 1, x, True)) for i, x in enumerate(lines)]}
-    config, title, pathm, gpu, _ = parse_stdout(path, run)
-    check_config(path, run, config, title)
+    config, title, pathm, gpu, _, bursts = parse_stdout(path, run)
+    check_config(path, run, config, title, bursts)
     if kind == "path":
         check_pathm(path, r, pathm)
     else:
@@ -1257,7 +1288,7 @@ def lint_report(path, kind, mode, r):
     c = config[1]
     software = int(K.software_name(c["adapter"]) or c["software_flag"] == "1")
     print(f"LINT_OK kind={kind} msaa={mode} round={r} adapter={K.enc(c['adapter'])} software={software} "
-          f"device_type={K.enc(c['device_type'])} pathm={len(pathm)} gpu={len(gpu)}")
+          f"backend={K.enc(c['backend'])} pathm={len(pathm)} gpu={len(gpu)}")
     return 0
 
 

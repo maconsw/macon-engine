@@ -342,8 +342,41 @@ def m_pair_overlap(p1, p2, g):
     return a, p2, g
 
 
+def m_rename(lines, name, adapter_check=True):
+    """Mọi bộ vẽ có tên báo `name`: trường `adapter` của mọi dòng `PATHG config` (kể cả khối ADAPTER_CHECK nếu
+    `adapter_check`) và tên trong tiêu đề `## path ...`; niêm lại."""
+    inside = False
+    for i, x in enumerate(lines):
+        inside = (inside or x.startswith("ADAPTER_CHECK begin ")) and not x.startswith("ADAPTER_CHECK end ")
+        if x.startswith("PATHG config ") and (adapter_check or not inside):
+            lines[i] = set_field(x, "adapter", K.enc(name))
+        elif x.startswith("## path (WP-PATH b9): "):
+            lines[i] = x.rsplit(", adapter ", 1)[0] + ", adapter " + name
+    return reseal(lines)
+
+
+def m_bursts(lines, **kv):
+    for i, x in enumerate(lines):
+        if x.startswith("PATHG burst "):
+            for k, v in kv.items():
+                lines[i] = set_field(lines[i], k, v)
+    return reseal(lines)
+
+
+def m_gpu_config(lines, r, mode, **kv):
+    """Đổi dòng `PATHG config` của lần chạy path-gpu (vòng r, cấu hình): bộ vẽ đó, và chỉ nó."""
+    i = in_block(lines, r, mode, "path-gpu", lambda x: x.startswith("PATHG config "))
+    for k, v in kv.items():
+        lines[i] = set_field(lines[i], k, v)
+    return reseal(lines)
+
+
+RENAMED = "FAKE NVIDIA GeForce RTX 5060 Ti (du lieu gia)"
+
+
 def m_pair_adapter(p1, p2, g):
-    return p1, m_configs(list(p2), driver_info="999"), g
+    # P2 nhất quán trong lượt (mọi bộ vẽ cùng một tên, vẫn chứa "RTX 5060") nhưng khác tên của P1.
+    return p1, m_rename(list(p2), RENAMED), g
 
 
 def m_pair_gauge_failed(p1, p2, g):
@@ -394,14 +427,11 @@ MUTATIONS = {
     "run.end": ("P1", lambda x: x[:-1] + [x[-1].replace("RTX_END status=ok ", "RTX_END status=failed ")]),
     "run.adapter_check": ("P1", lambda x: [set_field(y, "exit", "1") if y.startswith("ADAPTER_CHECK end ") else y
                                            for y in x]),
-    "adapter.software": ("P1", lambda x: m_configs(x, adapter=K.enc("llvmpipe (LLVM 15.0.7, 256 bits)"),
-                                                   info_name=K.enc("llvmpipe (LLVM 15.0.7, 256 bits)"))),
-    "adapter.device": ("P1", lambda x: m_configs(x, device_type="IntegratedGpu")),
-    "adapter.same": ("P1", lambda x: m_configs(x, info_name=K.enc("NVIDIA GeForce RTX 5060 khác"))),
+    "adapter.software": ("P1", lambda x: m_rename(x, "llvmpipe (LLVM 15.0.7, 256 bits)")),
     "adapter.expect": ("P1", lambda x: m_meta(x, expect_adapter=K.enc("RTX 4090"))),
-    "adapter.timestamps": ("P1", lambda x: m_configs(x, timestamps="0")),
-    "adapter.unique": ("P1", lambda x: m_configs(x, same_name="2")),
-    "adapter.stable": ("P1", lambda x: m_pathm(x, 4, "X4", "PATHG config ", driver_info="999")),
+    "adapter.backend": ("P1", lambda x: m_configs(x, backend="Vulkan")),
+    "adapter.stable": ("P1", lambda x: m_gpu_config(x, 4, "X4", adapter=K.enc(RENAMED))),
+    "adapter.burst": ("P1", lambda x: m_bursts(x, adapter=K.enc("FAKE NVIDIA GeForce RTX 5060 (du lieu gia)"))),
     "adapter.header": ("P1", m_title),
     "config.mode": ("P1", lambda x: m_pathm(x, 3, "Off", "PATHG config ", msaa="X4")),
     "fr.round": ("P1", lambda x: m_pathm(x, 1, "Off", "PATHM reject ", round="7")),
@@ -479,7 +509,9 @@ class LockTableTest(Base):
         p1, p2, gauge = self.base()
         code, out = self.verdict(p1, p2, gauge)
         self.assertEqual(code, 0, out)
-        self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(P.ROWS)}\n", out)
+        self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(P.ROWS)} "
+                      f"adapter={K.enc('FAKE NVIDIA GeForce RTX 5060 (du lieu gia)')} identity=renderer_name "
+                      f"backend=unverified burst_identity=none\n", out)
         for row in P.ROWS:
             self.assertIn(f"RTX_VERDICT row={row} label=CHƯA_ĐĂNG_KÝ p1=ĐỦ_3_VÒNG p2=ĐỦ_3_VÒNG\n", out)
         self.assertNotIn("ĐẠT", out)
@@ -625,6 +657,67 @@ class LockMetaTest(Base):
                           re.search(r"RTX_END status=ok ended=(\S+)", text).group(1)))
         (s1, e1), (s2, e2) = spans
         self.assertTrue(s1 <= e2 and s2 <= e1, spans)
+
+
+class IdentityTest(Base):
+    """Mục 1, 2, 7 của Codex pathb9rtx-r2 (thiết kế của PM): định danh GPU của lượt = TÊN adapter do chính các bộ vẽ
+    đang đo báo (`adapter_name`), không có truy vấn adapter độc lập. Backend không xác minh (`unverified`). Phần burst
+    tạo bộ vẽ riêng trong `headless::run`, không có đường lấy tên qua API công khai: `adapter=unverified`, không phải
+    bằng chứng định danh. Test hành vi trên log, không so chuỗi mã nguồn."""
+
+    def check(self, lines, rule, label):
+        code, out = parse_main("--run", write(f"id-{label}.log", join(lines)))
+        self.expect_error(code, out, rule)
+
+    def p1(self):
+        return lines_of(self.base()[0])
+
+    def test_two_renderers_reporting_different_names_are_refused(self):
+        p1 = self.p1()
+        # Bộ vẽ của một lần chạy path-gpu báo tên khác các bộ vẽ còn lại (cả hai tên đều chứa "RTX 5060").
+        self.check(m_gpu_config(list(p1), 2, "Auto", adapter=K.enc(RENAMED)), "adapter.stable", "one-gpu-run")
+        # Bộ vẽ của một lần chạy path (tiêu đề khớp dòng config của nó) khác bộ vẽ của ADAPTER_CHECK.
+        i, j = block(p1, 1, "Off", "path")
+        lines = list(p1)
+        lines[i + 1:j] = m_rename(lines[i + 1:j], RENAMED)
+        self.check(reseal(lines), "adapter.stable", "one-path-run")
+        # Mọi lần chạy cùng một tên, chỉ bộ vẽ của ADAPTER_CHECK khác.
+        self.check(m_rename(list(p1), RENAMED, adapter_check=False), "adapter.stable", "adapter-check")
+
+    def test_name_without_the_expected_text_is_refused(self):
+        # Mọi bộ vẽ nhất quán với nhau nhưng tên không chứa chuỗi cấu hình kỳ vọng (`expect_adapter` = "RTX 5060").
+        self.check(m_rename(self.p1(), "NVIDIA GeForce RTX 4090"), "adapter.expect", "4090")
+        self.check(m_rename(self.p1(), "Intel(R) UHD Graphics 770"), "adapter.expect", "igpu")
+
+    def test_burst_without_evidence_cannot_claim_an_identity(self):
+        p1 = self.p1()
+        name = K.enc("FAKE NVIDIA GeForce RTX 5060 (du lieu gia)")
+        self.check(m_bursts(list(p1), adapter=name), "adapter.burst", "burst-name")
+        self.check(m_bursts(list(p1), backend="Vulkan"), "adapter.backend", "burst-backend")
+        i = in_block(p1, 3, "X4", "path", lambda x: x.startswith("PATHG burst scenario=B2 "))
+        self.check(m_delete(list(p1), i), "adapter.burst", "burst-missing")
+        i = in_block(p1, 0, "Off", "path-gpu", lambda x: x.startswith("PATHG gpu "))
+        self.check(m_insert(list(p1), i, "PATHG burst scenario=B1 adapter=unverified backend=unverified"),
+                   "adapter.burst", "burst-in-path-gpu")
+
+    def test_a_claimed_backend_is_refused(self):
+        for label, lines in (("all", m_configs(self.p1(), backend="Dx12")),
+                             ("one", m_gpu_config(self.p1(), 1, "Off", backend="Vulkan"))):
+            with self.subTest(label):
+                self.check(lines, "adapter.backend", f"backend-{label}")
+
+    def test_same_name_on_two_backends_is_not_distinguishable(self):
+        # GIỚI HẠN đã nêu (tài liệu mục 7): hai adapter cùng tên khác backend (vd. Vulkan và DX12 của cùng một card, hay
+        # hai card giống nhau) cho log GIỐNG HỆT nhau, vì bộ vẽ chỉ báo tên. Parser không giả vờ phân biệt: nó nhận cặp
+        # lượt và GHI RÕ trong báo cáo và dòng VERDICT rằng backend không xác minh và phần burst không có định danh.
+        p1, p2, gauge = self.base()
+        code, out = self.verdict(p1, p2, gauge, tag="same-name")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^VERDICT=CHỈ_DỮ_LIỆU .* identity=renderer_name backend=unverified "
+                              r"burst_identity=none$")
+        self.assertIn("backend không xác minh", out)
+        self.assertIn("phần burst không có bằng chứng định danh", out)
+        self.assertNotRegex(out, r"(?i)\b(vulkan|dx12|metal)\b")
 
 
 class GaugeDurationTest(Base):
@@ -820,7 +913,8 @@ class FieldSweepTest(Base):
     BAD = ["", "x", "-1", "１"]
 
     SCHEMA_OF = {"meta": ("RTX_META", ""), "snap": ("SNAP", ""), "run_end": ("RUN_END", ""),
-                 "config": ("PATHG", "config"), "gpu": ("PATHG", "gpu"), "hit": ("PATHM", "hit"),
+                 "config": ("PATHG", "config"), "burst": ("PATHG", "burst"), "gpu": ("PATHG", "gpu"),
+                 "hit": ("PATHM", "hit"),
                  "miss": ("PATHM", "miss"), "reject": ("PATHM", "reject"), "bframe": ("PATHM", "bframe"),
                  "bsum": ("PATHM", "bsum"), "nvsmi": ("NVSMI", ""), "end": ("RTX_END", ""),
                  "lock": ("LOCK_CHECK", "")}
@@ -832,6 +926,7 @@ class FieldSweepTest(Base):
             for key, pred in (("snap", lambda y: y.startswith("== round 1 start ")),
                               ("run_end", lambda y: y.startswith("RUN_END round=1 run=1 ")),
                               ("config", lambda y: y.startswith("PATHG config mode=path ")),
+                              ("burst", lambda y: y.startswith("PATHG burst scenario=B2 ")),
                               ("gpu", lambda y: y.startswith("PATHG gpu scene=H3 ")),
                               ("hit", lambda y: y.startswith("PATHM hit scene=H1 ")),
                               ("miss", lambda y: y.startswith("PATHM miss case=stroke10k ")),

@@ -55,11 +55,10 @@ def driver(*args, cwd=None, env=None):
 
 
 def config_line(**over):
+    """Dòng `PATHG config` của `frame_report path-gpu --adapter-only`: tên adapter do CHÍNH bộ vẽ báo, backend
+    `unverified` (bộ vẽ không cho backend qua API công khai)."""
     name = over.pop("name", "NVIDIA GeForce RTX 5060")
-    f = {"mode": "path-gpu", "msaa": "Off", "adapter": K.enc(name), "info_name": K.enc(over.pop("info", name)),
-         "backend": "Vulkan", "device_type": "DiscreteGpu", "vendor": "4318", "device": "1", "driver": "NVIDIA",
-         "driver_info": "1", "timestamps": "1", "software_flag": "0",
-         "same_name": "1"}
+    f = {"mode": "path-gpu", "msaa": "Off", "adapter": K.enc(name), "backend": "unverified", "software_flag": "0"}
     f.update(over)
     return ("PATHG config " + " ".join(f"{k}={v}" for k, v in f.items()) + "\nPATHG done\n").encode()
 
@@ -119,51 +118,30 @@ class AdapterRefusalTest(unittest.TestCase):
 
     def test_refusals(self):
         cases = {
-            "llvmpipe": config_line(name="llvmpipe (LLVM 15.0.7, 256 bits)"),
-            "warp": config_line(name="Microsoft Basic Render Driver"),
-            "lavapipe": config_line(name="lavapipe"),
-            "software_flag": config_line(software_flag="1"),
-            "cpu": config_line(device_type="Cpu"),
-            "integrated": config_line(device_type="IntegratedGpu"),
-            "mismatch": config_line(info="NVIDIA GeForce RTX 4090"),
-            "expect": config_line(name="NVIDIA GeForce RTX 4090"),
-            "timestamps": config_line(timestamps="0"),
-            "same_name": config_line(same_name="2"),
-            "same_name_zero": config_line(same_name="0"),
-            "missing": b"PATHG done\n",
+            "llvmpipe": (config_line(name="llvmpipe (LLVM 15.0.7, 256 bits)"), "phần mềm"),
+            "warp": (config_line(name="Microsoft Basic Render Driver"), "phần mềm"),
+            "lavapipe": (config_line(name="lavapipe"), "phần mềm"),
+            "software_flag": (config_line(software_flag="1"), "--software"),
+            "expect": (config_line(name="NVIDIA GeForce RTX 4090"), "không chứa"),
+            "missing": (b"PATHG done\n", "không có dòng PATHG config"),
         }
-        for label, out in cases.items():
+        for label, (out, words) in cases.items():
             with self.subTest(label):
-                self.assertIsNotNone(R.adapter_refusal(out, "RTX 5060"))
+                self.assertIn(words, R.adapter_refusal(out, "RTX 5060") or "")
 
-    def test_adapter_request_matches_the_renderer(self):
-        # Định danh của PATHG config lấy từ một lần chọn adapter riêng (API công khai chỉ cho tên): đoạn chọn adapter
-        # của frame_report phải trùng đoạn của `OffscreenRenderer::new`, chỉ khác tên biến cờ phần mềm.
-        def read(*parts):
-            with open(os.path.join(R.REPO, "crates", "macon-engine", *parts), encoding="utf-8") as f:
-                return f.read()
+    def test_a_claimed_backend_is_refused(self):
+        # Mục 1 của Codex pathb9rtx-r2: bộ vẽ chỉ cho TÊN adapter; một dòng ghi backend cụ thể là tuyên bố không ai
+        # kiểm được (đã từng lấy từ một lần chọn adapter riêng, không phải của bộ vẽ đang đo) ⇒ từ chối.
+        for backend in ("Vulkan", "Dx12", "-"):
+            with self.subTest(backend):
+                self.assertIn("backend", R.adapter_refusal(config_line(backend=backend), "RTX 5060") or "")
 
-        block = re.compile(r"let instance = wgpu::Instance::new\(.*?\.\.Default::default\(\)\s*\}\)\)", re.S)
-
-        def norm(text):
-            return re.sub(r"\s+", " ", text).replace("let adapter = ", "")
-
-        renderer = block.findall(read("src", "offscreen.rs"))
-        self.assertEqual(len(renderer), 1)
-        fr = read("examples", "frame_report.rs")
-        helper = fr[fr.index("fn request_adapter_like_offscreen(software: bool)"):]
-        helper = helper[:helper.index("\n}\n")]
-        mine = block.findall(helper)
-        self.assertEqual(len(mine), 1)
-        self.assertEqual(norm(mine[0]), norm(renderer[0]).replace("config.prefer_software", "software"))
-        self.assertIn("force_fallback_adapter: software,", mine[0])
-        # Hai lần chọn độc lập phải cho cùng AdapterInfo; same_name đếm adapter cùng tên, cùng backend.
-        config = fr[fr.index("fn adapter_config("):]
-        config = config[:config.index("\n}\n")]
-        self.assertEqual(config.count("request_adapter_like_offscreen(software)?"), 2)
-        self.assertIn("if again != info {", config)
-        self.assertIn(".filter(|i| i.name == engine && i.backend == info.backend)", config)
-        self.assertIn('("same_name", same_name.to_string()),', config)
+    def test_fields_of_an_independent_adapter_query_are_refused(self):
+        # Trường chỉ có được từ một lần chọn adapter khác bộ vẽ (loại thiết bị, tên wgpu chọn, same_name...) không còn
+        # thuộc dòng config: có ⇒ từ chối (đầu ra không phải của frame_report này).
+        for extra in ({"device_type": "DiscreteGpu"}, {"info_name": "x"}, {"same_name": "1"}):
+            with self.subTest(extra):
+                self.assertIsNotNone(R.adapter_refusal(config_line(**extra), "RTX 5060"))
 
 
 class SourceRulesTest(unittest.TestCase):
@@ -418,10 +396,13 @@ class DriverTest(unittest.TestCase):
         self.assertNotIn("=== round", text)
         self.assertRegex(text, r"\nRTX_END status=refused ended=[0-9T:-]+Z\n\Z")
 
-    def test_integrated_gpu_is_refused(self):
-        code, out = driver("measure", "--fake", "--run", "P1", "--out", self.out, "--fake-device-type",
-                           "IntegratedGpu")
+    def test_adapter_name_without_the_expected_text_is_refused(self):
+        # Không còn `device_type` (chỉ có từ một lần chọn adapter khác bộ vẽ): GPU tích hợp hay GPU khác bị từ chối vì
+        # tên do bộ vẽ báo không chứa `--expect-adapter`.
+        code, out = driver("measure", "--fake", "--run", "P1", "--out", self.out, "--fake-adapter",
+                           "Intel(R) UHD Graphics 770")
         self.assertEqual(code, 3, out)
+        self.assertIn("REFUSED reason=", self.log("rtx-P1.log"))
 
     def test_gauge_seconds_are_registered(self):
         code, out = driver("gauge", "--out", self.out, "--seconds", "1")

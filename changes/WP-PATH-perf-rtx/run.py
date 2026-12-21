@@ -60,6 +60,10 @@ OTHERS = ["cargo.exe", "rustc.exe", "clippy-driver.exe", "rustdoc.exe", "frame_r
 NVSMI_QUERY = "name,driver_version,pstate,temperature.gpu,clocks.sm,clocks.mem,power.draw,utilization.gpu,fan.speed"
 # Các đường dẫn mà cây phải sạch so với HEAD (binary phải đúng là của HEAD).
 CLEAN_PATHS = ["Cargo.toml", "Cargo.lock", "crates", "changes/WP-PATH-perf-rtx", "changes/WP-PATH-perf"]
+# Giây chờ thu hồi một tiến trình con sau khi đã dừng nó (kill, `taskkill /T /F`); quá ⇒ mã 6, không chờ vô hạn.
+REAP_TIMEOUT = 30.0
+# Giá trị duy nhất của trường `backend` mà `frame_report` in: bộ vẽ không cho backend qua API công khai.
+UNVERIFIED = "unverified"
 
 
 class Stop(Exception):
@@ -421,33 +425,38 @@ def build():
     return exe
 
 
+# Trường của dòng `PATHG config` (đúng tập này, không thừa): định danh là TÊN adapter do chính bộ vẽ báo.
+CONFIG_FIELDS = ["mode", "msaa", "adapter", "backend", "software_flag"]
+
+
 def adapter_refusal(stdout, expect):
-    """Lý do từ chối (chữ) từ đầu ra `path-gpu --adapter-only`, hay None nếu adapter dùng được."""
+    """Lý do từ chối (chữ) từ đầu ra `path-gpu --adapter-only`, hay None nếu adapter dùng được.
+
+    Định danh của lượt là tên adapter do CHÍNH bộ vẽ báo (`OffscreenRenderer::adapter_name`, API công khai duy nhất
+    của bộ vẽ về adapter). Không có truy vấn adapter độc lập: dòng config có trường của một truy vấn như vậy (loại thiết
+    bị, `same_name`...) hay ghi backend khác `unverified` là tuyên bố không kiểm được ⇒ từ chối. Loại thiết bị và
+    timestamp vì thế không kiểm ở đây: GPU tích hợp hay GPU khác bị từ chối vì tên không chứa `expect`; adapter không có
+    timestamp cho `samples=0`, vòng không dùng được [gpu.valid]."""
     config = None
     for line in stdout.decode("utf-8", errors="replace").splitlines():
         if line.startswith("PATHG config "):
             config = dict(item.partition("=")[::2] for item in line.split()[2:])
     if config is None:
         return "không có dòng PATHG config"
+    if sorted(config) != sorted(CONFIG_FIELDS):
+        return f"dòng PATHG config có trường {sorted(config)}, cần đúng {CONFIG_FIELDS} (không truy vấn adapter riêng)"
     try:
-        name, info = K.dec(config.get("adapter", "")), K.dec(config.get("info_name", ""))
-        device = K.dec(config.get("device_type", ""))
+        name = K.dec(config["adapter"])
     except ValueError:
         return "dòng PATHG config sai mã hoá"
-    if K.software_name(name) or K.software_name(info):
+    if K.software_name(name):
         return f"adapter phần mềm: {name!r}"
-    if config.get("software_flag") != "0":
+    if config["software_flag"] != "0":
         return "frame_report chạy với --software"
-    if device != "DiscreteGpu":
-        return f"loại thiết bị {device!r}, cần DiscreteGpu"
-    if name != info:
-        return f"tên adapter của bộ vẽ {name!r} khác adapter wgpu chọn {info!r}"
+    if config["backend"] != UNVERIFIED:
+        return f"backend={config['backend']!r}: bộ vẽ không cho backend, cần `{UNVERIFIED}`"
     if expect.lower() not in name.lower():
-        return f"tên adapter {name!r} không chứa {expect!r}"
-    if config.get("timestamps") != "1":
-        return "adapter không có TIMESTAMP_QUERY"
-    if config.get("same_name") != "1":
-        return f"same_name={config.get('same_name')!r}: cần đúng một adapter có tên đó ở backend đó"
+        return f"tên adapter {name!r} do bộ vẽ báo không chứa {expect!r}"
     return None
 
 
@@ -472,8 +481,8 @@ def make_sampler(args):
 def child_env(args):
     env = dict(os.environ)
     if args.fake:
-        env.update({"RTX_FAKE_ADAPTER": args.fake_adapter, "RTX_FAKE_DEVICE_TYPE": args.fake_device_type,
-                    "RTX_FAKE_GPU_NS": str(args.fake_gpu_ns), "RTX_FAKE_SEED": str(args.fake_seed)})
+        env.update({"RTX_FAKE_ADAPTER": args.fake_adapter, "RTX_FAKE_GPU_NS": str(args.fake_gpu_ns),
+                    "RTX_FAKE_SEED": str(args.fake_seed)})
     return env
 
 
@@ -675,7 +684,6 @@ def parser():
         p.add_argument("--lock-file", default=DEFAULT_LOCK)
         p.add_argument("--child-timeout", type=float, default=1800.0)
         p.add_argument("--fake-adapter", default="FAKE NVIDIA GeForce RTX 5060 (du lieu gia)")
-        p.add_argument("--fake-device-type", default="DiscreteGpu")
         p.add_argument("--fake-gpu-ns", type=int, default=120_000)
         p.add_argument("--fake-seed", type=int, default=1)
         p.add_argument("--fake-load", type=float, default=0.05)

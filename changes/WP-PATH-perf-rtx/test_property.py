@@ -124,9 +124,8 @@ CONFIG_NAME = "NVIDIA GeForce RTX 5060"
 
 
 def config(kind, mode):
-    return (f"PATHG config mode={kind} msaa={mode} adapter={K.enc(CONFIG_NAME)} info_name={K.enc(CONFIG_NAME)} "
-            f"backend=Vulkan device_type=DiscreteGpu vendor=4318 device=1 driver=NVIDIA driver_info=1 timestamps=1 "
-            f"software_flag=0 same_name=1")
+    """Dòng `PATHG config` của `frame_report`: tên adapter do bộ vẽ báo, backend không xác minh."""
+    return f"PATHG config mode={kind} msaa={mode} adapter={K.enc(CONFIG_NAME)} backend=unverified software_flag=0"
 
 
 def path_stdout(run, r, mode):
@@ -148,6 +147,8 @@ def path_stdout(run, r, mode):
     out.append(f"PATHM reject scenario=B4 round={r} paths=10 frames=60 encode_p50_ns=1 render_p50_ns=1 errors=60 "
                f"budget_errors=60 dropped=600")
     for s, (paths, scale, frames) in BURSTS.items():
+        # Bộ vẽ của `headless::run`: không có tên qua API công khai ⇒ không có bằng chứng định danh.
+        out.append(f"PATHG burst scenario={s} adapter=unverified backend=unverified")
         for b in (0, 1):
             for f in range(1, frames + 1):
                 out.append(f"PATHM bframe scenario={s} scale={scale} burst={b} frame={f} frame_ns=1 encode_ns=1 "

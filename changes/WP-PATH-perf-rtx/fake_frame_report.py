@@ -3,8 +3,11 @@
 GPU. Chỉ để thử trọn quy trình driver → log thô → parser trên máy không có GPU (vd. home1) hay trước khi giữ khoá GPU.
 Mọi log có số từ tệp này mang `fake=1` ở `RTX_META`; parser không kết luận trên chúng trừ khi có `--allow-fake`.
 
-Biến môi trường (driver đặt từ các cờ `--fake-*`): `RTX_FAKE_ADAPTER` (tên adapter), `RTX_FAKE_DEVICE_TYPE`,
+Biến môi trường (driver đặt từ các cờ `--fake-*`): `RTX_FAKE_ADAPTER` (tên adapter mà các bộ vẽ giả báo),
 `RTX_FAKE_GPU_NS` (p50 GPU của cảnh `H3` ở `Off`, ns), `RTX_FAKE_SEED`.
+
+Định danh như `frame_report`: dòng `PATHG config` ghi tên adapter do bộ vẽ báo và `backend=unverified`; phần burst
+(bộ vẽ riêng của `headless::run`) ghi mỗi kịch bản một dòng `PATHG burst ... adapter=unverified backend=unverified`.
 """
 
 import os
@@ -50,12 +53,8 @@ def line(prefix, section, fields):
 
 def config(mode, msaa, software):
     name = os.environ.get("RTX_FAKE_ADAPTER", "FAKE NVIDIA GeForce RTX 5060 (du lieu gia)")
-    line("PATHG", "config", [("mode", mode), ("msaa", msaa), ("adapter", K.enc(name)), ("info_name", K.enc(name)),
-                             ("backend", "Vulkan"),
-                             ("device_type", K.enc(os.environ.get("RTX_FAKE_DEVICE_TYPE", "DiscreteGpu"))),
-                             ("vendor", 4318), ("device", 11525), ("driver", K.enc("NVIDIA")),
-                             ("driver_info", K.enc("0.0 fake")), ("timestamps", 1), ("software_flag", int(software)),
-                             ("same_name", 1)])
+    line("PATHG", "config", [("mode", mode), ("msaa", msaa), ("adapter", K.enc(name)), ("backend", "unverified"),
+                             ("software_flag", int(software))])
     return name
 
 
@@ -101,6 +100,8 @@ def run_path(a, rng):
                                  ("errors", a["frames"]), ("budget_errors", a["frames"]),
                                  ("dropped", 10 * a["frames"])])
     for name_, scale, paths, frames in BURSTS:
+        if a["msaa"]:
+            line("PATHG", "burst", [("scenario", name_), ("adapter", "unverified"), ("backend", "unverified")])
         for burst in range(a["rounds"] + 1):
             left = paths
             for f in range(1, frames + 1):
