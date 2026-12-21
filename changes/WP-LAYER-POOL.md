@@ -16,10 +16,10 @@ quyết.
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
-ra mô hình, không chép tay. "đọc mã wgpu" = mã nguồn `wgpu-31.0.1` trong `~/.cargo/registry`. "chưa đo: cần home1" =
-bước đo ghi ở 7. Mọi `tệp:dòng` dưới `crates/macon-engine/src/` đọc ở `2518887` trừ chỗ ghi `1f99b1f`; giữa hai mốc,
-`main` đổi `gpu/context.rs`, `gpu/draw.rs`, `gpu/retained/policy.rs`, `resource/mod.rs` (dòng dẫn trong các tệp đó có
-thể lệch vài dòng ở `1f99b1f`, chưa dò lại từng chỗ).
+ra mô hình theo đúng ô bảng/đoạn, không chép tay. "đọc mã wgpu" = mã nguồn `wgpu-31.0.1` trong `~/.cargo/registry`.
+"chưa đo: cần home1" = bước đo ghi ở 7. Mọi `tệp:dòng` dưới `crates/macon-engine/src/` đọc ở `2518887` trừ chỗ ghi
+`1f99b1f` hoặc `b662e3f`; giữa hai mốc đầu, `main` đổi `gpu/context.rs`, `gpu/draw.rs`, `gpu/retained/policy.rs`,
+`resource/mod.rs` (dòng dẫn trong các tệp đó có thể lệch vài dòng ở `1f99b1f`, chưa dò lại từng chỗ).
 
 ## 0. Quyết định đã có, không đổi trong WP này
 
@@ -764,12 +764,19 @@ và "nhóm `OVERFLOW` bỏ qua K3", lỗi Codex r1b) chạy trong `check_plan.py
 
 ### A.3 `check_plan.py`: đối chiếu số của kế hoạch
 
-Lệnh (từ gốc repo): `python3 -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py`. Chạy lại hai mô hình, in đầu ra, rồi
-kiểm: (1) khối A.1 và A.2 trùng từng dòng đầu ra; (2) mỗi đoạn kế hoạch trong bảng `CHECKS` (bảng mục 2, P-C1, P-C3, P-C4,
-P-C9, P-C12, 3.2.4, pa2b, pa3b, N-P1, N-P2, N-R1, Q-P1, Q-P10, I-R5, 3.4.3, hằng số `T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`, đoạn
-"Đọc" của A.1) chứa đúng số định dạng tiếng Việt sinh từ đầu ra; (3) `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và
-`RETRY_AFTER_FRAMES` (`gpu/retained/policy.rs`) khớp số kế hoạch dẫn. Lệch ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch thì
-thêm dòng vào `CHECKS`.
+Lệnh (từ gốc repo): `python3 -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py`. Chạy lại hai mô hình (timeout tiến
+trình con: 900 s và 1.800 s; quá ⇒ mã thoát 1), in đầu ra, rồi kiểm: (1) khối A.1 và A.2 trùng từng dòng đầu ra, và mọi
+dòng đầu ra khớp đúng một mẫu của bộ phân tích (không bỏ sót dòng; danh sách sự kiện "hai phần tử" đọc bằng
+`ast.literal_eval` với mọi id, số sự kiện phân tích = số mô hình in); (2) mỗi số ghim trong bảng `pins` nằm **đúng chỗ**:
+ô bảng neo bằng nhãn hàng và tiêu đề cột (bảng mục 2, P-C1, P-C3, P-C4, P-C9, P-C12, pa2b, pa3b, N-P1, N-P2, N-R1, Q-P1,
+Q-P10) hoặc đoạn neo bằng tiền tố (Q-L1, 3.2.2, 3.2.4, "Đọc" của A.1, I-R3, I-R5, giá của lịch, 3.4.3, hằng số
+`T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`), trong một mẫu câu chứa số, mẫu xuất hiện **đúng một lần** trong ô/đoạn (số đúng ở cột
+khác không cứu được số sai); (3) `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và `RETRY_AFTER_FRAMES`
+(`gpu/retained/policy.rs`) khớp số kế hoạch dẫn; tập dòng bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E",
+mỗi dòng > 0; (4) đột biến chủ ý: ca âm tính của Codex r2 (cột "Hôm nay" của S20 thành 999), đổi **từng** số ghim (kể cả
+số trong nhãn hàng) và một số mỗi dòng của khối nguyên văn trong bản sao tài liệu trong bộ nhớ, mỗi đột biến phải đỏ;
+năm đột biến của `retry_model.py` (sửa mã trong bộ nhớ, chạy `--fixed-only` qua stdin, timeout 120 s; treo tính là sống)
+phải đỏ. Lệch hoặc đột biến sống ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch thì thêm dòng vào `pins`.
 
 Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt cuối 2026-12-21 03:57:55–04:05:31 UTC trên kế hoạch và
 script của commit này: `pool_model.py` mã thoát 0 (17 s), `retry_model.py` mã thoát 0 (439 s), dòng cuối nguyên văn
