@@ -502,8 +502,12 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   GIẢ; `StubIntegrationTest` bỏ qua trên Windows). Trên máy dev (Git Bash, Python 3.10, 2026-12-21) mới chỉ kiểm tay
   `lock-status` dưới gpu-run.sh GIẢ (`ps_pid` đổi đúng pid Windows ⇒ pid MSYS, chuỗi tổ tiên tới gpu-run.sh, khoá ghi
   tay ⇒ `not_gpu_run`), với `gpulock.py` TRƯỚC khi có giám sát (mục 3.3) và `provenance.py` (mục 3.0). Chưa chạy dưới
-  gpu-run.sh thật, chưa chạy `measure`; `proctree.py` (thu hồi cả cây, Toolhelp32/`taskkill`/`OpenProcess`) chưa chạy
-  trên Windows lần nào (test trên home1 chạy nhánh POSIX).
+  gpu-run.sh thật, chưa chạy `measure`. Nhánh Windows của `proctree.py` (thu hồi cả cây bằng Job Object:
+  `CreateJobObjectW` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `CREATE_SUSPENDED` + `AssignProcessToJobObject` +
+  `ResumeThread`, `TerminateJobObject`, `ActiveProcesses`) CHƯA chạy trên Windows lần nào: KHÔNG được coi là đã kiểm.
+  Test trên home1 chạy nhánh POSIX với tiến trình thật và logic Windows với `JobApi` giả (ranh giới mock hạn chế: lời
+  gọi ctypes thật, bố cục struct ngoài phép đo kích thước x64, và việc Windows có thật sự dồn cháu vào job hay không
+  đều chưa được kiểm); bước 6 dưới là lần chạy đầu.
 
   Kịch bản cho PM (bước PM, cần chủ dự án cho phép dùng máy dev; không cần GPU: mọi bước dùng `--fake`). Chạy trong Git
   Bash, từ `<worktree>` ở đúng commit sẽ đo, tuần tự. Chỗ giữ chỗ như mục 3, thêm: `<pm>` là thư mục chứa `gpu.lock`
@@ -564,20 +568,24 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   cat <gpu-logs>/gpu-pathb9-rtx-watch.log
   powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*fake_frame' + '_report.py*') } | Select-Object ProcessId,CommandLine"
 
-  # 6. Thu hồi cả cây trên Windows (mục 3.3, `proctree.py`; không khoá, không GPU, ~1 phút): các kiểm `TREE_CHECKS` của
-  #    `test_run.py` với tiến trình thật (cháu, cháu mồ côi, `taskkill` giả thất bại ⇒ phải báo sót, `taskkill` thật ⇒
-  #    không sót, lần chạy quá hạn, build quá hạn). Đúng: 6 dòng `TREE_CHECK <tên> ok`, dòng
-  #    `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi lệnh PowerShell không in dòng nào (không còn tiến trình
-  #    `time.sleep(120)` nào của bước này).
-  python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_run as t; sys.exit(t.manual_tree_check())"; echo "mã=$?"
-  powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*time.sleep' + '(120)*') } | Select-Object ProcessId,CommandLine"
+  # 6. Thu hồi cả cây bằng Job Object THẬT (mục 3.3, `proctree.py`; không khoá, không GPU, ~1-2 phút): mọi kiểm
+  #    `TREE_CHECKS` của `test_proctree.py` với tiến trình thật. Cây ba cấp: gốc → trung gian ĐÃ THOÁT → cháu ngủ
+  #    120 s; sau `stop_and_verify` cháu PHẢI chết (kiểm độc lập bằng `Get-CimInstance`, theo pid do cháu ghi và dấu
+  #    `rtx-tree-<số>` riêng của lần kiểm trong dòng lệnh), gốc còn chạy hay đã thoát. Thêm: dừng cây giả thất bại ⇒
+  #    phải báo `còn 2 tiến trình`; chỉ dừng gốc ⇒ phải báo `còn 1 tiến trình`; lần chạy thoát bình thường để lại cháu
+  #    ⇒ cháu bị dừng; lần chạy và build quá hạn; cháu xin `CREATE_BREAKAWAY_FROM_JOB` bị từ chối hay vẫn bị dừng; logic
+  #    với `JobApi` giả. Đúng: 11 dòng `TREE_CHECK <tên> ok`, dòng `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi
+  #    lệnh PowerShell không in dòng nào (không còn tiến trình nào của bước này). Một dòng `ngoại lệ TreeError ...`
+  #    (gán vào job hay chạy tiếp lỗi) nghĩa là driver sẽ từ chối chạy (mã 6) trên máy này: gửi lại nguyên văn.
+  python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_proctree as t; sys.exit(t.manual_tree_check())"; echo "mã=$?"
+  powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*rtx-tree' + '-*') } | Select-Object ProcessId,CommandLine"
   ```
 
   Cách đọc: bước 0, 1 chỉ đọc. Bước 2 là đường khoá thật (đổi pid Windows ⇒ MSYS, chuỗi tổ tiên tới gpu-run.sh thật).
   Bước 3 là trọn lượt `measure` trong khoá thật, với kiểm cây sạch, ghim HEAD/tree/toolchain/workload trên Windows
   (`git`, `rustc -Vv`, `cargo -V` chạy từ Python). Bước 4 là từ chối cây bẩn (mã 8). Bước 5 là giám sát: trên Windows
-  driver dừng tiến trình bằng `taskkill /T /F`. Bước 6 là thu hồi cả cây với Toolhelp32/`taskkill`/`OpenProcess` thật
-  (lần đầu `proctree.py` chạy trên Windows). Xoá khoá ở bước 5 an toàn cho lượt khác: lượt giả không dùng GPU, một
+  driver dừng cả cây bằng Job Object (`TerminateJobObject`). Bước 6 là thu hồi cả cây với Job Object thật (lần đầu
+  nhánh Windows của `proctree.py` chạy; trước đó nó KHÔNG được coi là đã kiểm). Xoá khoá ở bước 5 an toàn cho lượt khác: lượt giả không dùng GPU, một
   gpu-run.sh đang chờ có thể lấy khoá ngay (driver khi đó thấy `other` và dừng), và gpu-run.sh của bước 5 không xoá khoá
   của lượt khác. Bất kỳ bước nào sai thì KHÔNG chạy mục 3.3: gửi lại toàn bộ đầu ra của kịch bản và các tệp
   `<gpu-logs>/gpu-pathb9-rtx-*.log`, `<results>/pathb9-rtx-*/rtx-P1.log`. Chỉ khi cả 7 bước (0-6) đúng thì PM mới dùng
