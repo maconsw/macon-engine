@@ -1722,6 +1722,21 @@ Lệch kế hoạch và quyết định thực thi (có lý do):
 12. `paint::encode` thành `#[cfg(test)]` (bộ vẽ gọi `encode_placed`); `Place::IDENTITY` chỉ test; `GlyphPlace` không có
     hằng đồng nhất (không ai dùng).
 13. Tài liệu công khai của `FrameStats::targets_created`/`transient_peak_bytes` chưa nói target lớp (đợt công khai b8).
+14. **Nội dung nào được tính vào biên của lớp ở b4** (layerb4-fix4, Codex layerb4-r4). Biên (`E_p`, `E_t`, cờ chữ) là
+    cận trên của mực mà ĐƯỜNG VẼ phát ở cấp lớp này, nên chỉ lá mà đường vẽ vẽ mới góp. Lá nào được vẽ trong nội dung
+    một lớp do MỘT định nghĩa quyết: `layer_bounds::Nesting::draws` với hằng `DRAW_NESTING` (b4–b5: `OneLevel`). Đường
+    vẽ (`Gpu::add_list`, nội dung lớp có target, làm phẳng hay lùi: `in_layer`) bỏ và đếm `nested_skipped` đúng những lá
+    mà `draws` trả `false`; lượt biên (`content_bounds(.., DRAW_NESTING)`) bỏ qua đúng những lá đó. Ở b4: viewport và
+    lớp lồng trong nội dung lớp (kể cả trong clip hay segment của nội dung) không được vẽ nên không góp biên; quy tắc
+    "viewport" và "lớp lồng" của lượt biên ở 3.6 chỉ áp khi chúng được vẽ (b6 đổi `DRAW_NESTING`, một chỗ cho cả hai).
+    Căn cứ: 3.1 "b4–b5 chưa vẽ `Viewport` hay `Layer` trong nội dung lớp (b4 vẽ một tầng)" và 3.6 "lượt biên **bảo
+    thủ**" (cận trên của mực): lá không vẽ không có mực, nên bỏ nó khỏi biên vẫn bảo thủ, còn cộng nó làm `V` phình,
+    lần kiểm trước dựng (i) thiếu và lớp lùi (L5) dù target của phần được vẽ vừa ngân sách; với lá chồng nhau, lùi đổi
+    màu (mỗi lá nhân `o` riêng). Kế hoạch không buộc biên của b4 tính nội dung không vẽ. Cây kế hoạch của b3 (test
+    `plan_tree_matches_model`, mô hình V1) gọi `content_bounds(.., Nesting::Full)` (biến thể chỉ có trong test).
+    Lớp trong nội dung VIEWPORT (không phải lớp trong lớp) vẫn bị bỏ ở `Gpu::add_layer` (ghi chú 1): không liên quan
+    biên của lớp nào. Cờ chữ: lá chữ đặt cờ khi phần đầu được dàn có glyph HOẶC chuỗi bị cắt theo hạn ngân sách
+    (`text_bounds`; nhật ký fix4 mục 3).
 
 Test (`src/offscreen/layer_tests.rs`, test đơn vị của crate theo mục 0, không thêm dòng `GPU_TESTS`): golden
 `layer_opacity_golden` (X5: G-L1 ≤ 3/255 so hai PNG đã duyệt, G-L2, `layer_rebuilds == 0`), `layer_counters_exact` (X7,
@@ -3249,3 +3264,70 @@ trong cùng tiến trình, như trên). Cục bộ: `cargo fmt --check`, `python
 **Chưa kiểm:** chi phí CPU của lượt biên với chữ dài khi ngân sách mặc định (không giới hạn: không cắt, như đường vẽ);
 phép RAM trên Windows (chỉ Linux); biên độ của phép RAM (+50 MiB so với ngưỡng 64 MiB, cùng ngưỡng với
 `tests/budget_peak.rs`) chưa đo nhiều lần; job `wasm` không chạy (đổi chỉ nằm trong `gpu/`, `text/` và test).
+
+## Nhật ký sửa layerb4-fix4
+
+Nguồn: review Codex layerb4-r4 trên PR #199 (HEAD `19c65c9`; 0 chặn, 3 "nên sửa", 2 "nhỏ"). Cơ chế bản chụp hạch toán
+phát lại (fix2) và cắt chữ theo ngân sách (fix3) không bị phản đối và không đổi. Loại lỗi của vòng này: hai nơi tính
+cùng một thứ mà lệch nhau (lượt biên và đường vẽ). Gốc chung xử lý một lần: quy tắc "nội dung nào được tính vào biên
+của lớp ở b4" viết ở ghi chú thực thi 14 (trên) và ở đầu `gpu/layer_bounds.rs`, với MỘT định nghĩa dùng chung:
+`layer_bounds::Nesting::draws` + hằng `DRAW_NESTING` (b4: `OneLevel`) quyết lá nào trong nội dung lớp được vẽ ở cấp
+lớp đó; `Gpu::add_list` (nội dung lớp) bỏ và đếm `nested_skipped` đúng những lá đó, `content_bounds(.., DRAW_NESTING)`
+bỏ qua đúng những lá đó. Hai bản quy tắc độc lập trước đây (nhánh `Viewport` của `add_list` và đầu `add_layer` kiểm
+`in_layer`; lượt biên thì luôn cộng) bị thay bằng một kiểm ở đầu vòng của `add_list`.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 | Lượt biên cộng biên viewport (`proven(out, b)`) và duyệt nội dung lớp con trong nội dung lớp, đường vẽ b4 bỏ chúng (`nested_skipped`): `V` phình, kiểm trước dựng thiếu, lùi | Đúng (mã: `layer_bounds.rs` nhánh `Viewport`/`Layer`; `draw.rs` nhánh `Viewport` khi `in_layer`; `add_layer` khi `in_layer`). Chọn theo kế hoạch: 3.1 nói b4–b5 không vẽ viewport/lớp trong nội dung lớp; 3.6 chỉ đòi lượt biên **bảo thủ** (cận trên của mực), nên biên chỉ cần phần được vẽ (căn cứ chi tiết ở ghi chú 14). Tái hiện bằng test mục 2 trên `13c250e` (test trước sửa), home1 llvmpipe: ca viewport đỏ, `(layers, fallbacks, nested_skipped) = (0, 1, 1)` thay `(1, 0, 1)` (lớp lùi L5) | `Nesting`/`DRAW_NESTING` dùng chung (trên). `content_bounds` nhận thêm `nesting`; bộ vẽ truyền `DRAW_NESTING`; cây kế hoạch của b3 (test, mô hình V1) truyền `Nesting::Full` (chỉ có trong test). `add_layer` còn bỏ lớp trong nội dung VIEWPORT (`!allow_viewports`, ghi chú 1), `debug_assert!(!in_layer)` |
+| 2 | `layer_b4_skips_nested_content` chưa kiểm ca nội dung bị bỏ làm target lớn ra và lớp lùi vì thiếu ngân sách | Đúng | `layer_b4_nested_content_not_in_bounds` (đỏ trước sửa như mục 1): lớp `o = 0,5` chứa hai rect chồng nhau và viewport (ca 1) hoặc lớp con (ca 2) phủ cả đích 96 × 64; ngân sách GPU = phần giữ + `bytes(V)` của hai rect + 1.024. Kỳ vọng: L7, `V` = target = hộp bao hai rect [8, 8]–[56, 40], `targets_created == 1`, `transient_peak_bytes == bytes(V)`, không lùi, `nested_skipped == 1`, ảnh bằng lớp chỉ chứa hai rect (ngân sách mặc định) từng byte và KHÁC ảnh lùi (hai rect nhân 0,5 riêng). `content_bounds_contains_ink` chạy mỗi ca với cả `Nesting::Full` và `DRAW_NESTING` (oracle một tầng viết riêng, không gọi `Nesting`): biên chặt ở 975 ca một tầng, 1.126/3.000 ca có biên khác giữa hai quy tắc |
+| 3 | Chuỗi bị cắt mà phần đầu được giữ không sinh glyph: `has_text = false`, lớp chỉ chứa chữ bị cull L3 trước khi đường vẽ ghi `over_budget` phần bị cắt | Đúng, tái hiện được với dòng trống (`\n` không sinh glyph trong cosmic-text; khoảng trắng CÓ glyph nên không tái hiện). Trên `13c250e`: `content_bounds_cut_glyphless_prefix_has_text` (CPU: 6 `\n` + "WWW", chỗ 5 instance) đỏ; `layer_text_cut_glyphless_prefix_not_culled` (64 `\n` + 16 "W", đích 16 × 16, ngân sách CPU = ảnh + 4 quad) đỏ: lớp `o = 1` đi L3, `over_budget` +0 (vẽ thẳng +76), khung `Ok` thay `Error::Budget` | Cờ chữ = glyph trong phần đầu được dàn HOẶC chuỗi bị cắt theo `room` (`text_bounds`; cùng `budget_cut` với đường vẽ, chỗ của đường vẽ không vượt `room` nên đường vẽ chắc chắn cắt và ghi). Sau sửa: `o = 1` L4, +76 (= vẽ thẳng); `o = 0,5` L6 (dựng, mực rỗng, chẩn đoán của lần dựng giữ), +77 (thêm 1 vì quad ghép giữ chỗ), cả hai `Error::Budget` |
+| 4 (nhỏ) | Test RAM gọi tiến trình con bằng `.output()` không hạn; watchdog `abort()` không thu hồi tiến trình con | Đúng. Không tái hiện bằng test đỏ (cần tiến trình con treo thật); thay bằng test bảo vệ và đột biến M35, M36 | `gpu::run_test_child` (`gpu/lock.rs`, chỉ test): stdout/stderr đọc trên luồng riêng, chờ có hạn (`try_wait` mỗi 20 ms), quá hạn thì kill + wait và trả `Err`; tiến trình con nằm trong danh sách `TEST_CHILDREN` suốt lúc chạy, huỷ `ChildGuard` (cả khi test panic) thì kill + wait; watchdog (`test_gpu`, `test_watchdog`) gọi `abort_reaping_children` (kill + wait mọi tiến trình con trong danh sách) trước `abort()`. Test RAM dùng hạn 200 s (dưới hạn chạy 300 s của watchdog). Test: `test_child_killed_after_deadline` (con thoát trong hạn: đầu ra như `output`; con ngủ 60 s, hạn 1 s: `Err` sau < 30 s), `test_child_reaped_when_test_panics` (panic khi giữ `ChildGuard`: pipe đóng < 30 s, gỡ khỏi danh sách) |
+| 5 (nhỏ) | Tài liệu `encode_translated` mô tả khoá dedupe thiếu `alpha` của `PaintKey` | Đúng | Sửa mô tả: khoá là `PaintKey` (bảng stop, cờ, header, hệ số alpha của `place`) |
+
+**Hành vi đổi ở cảnh có lớp lồng.** Chỉ `V` (và target) của lớp có nội dung lồng nhỏ lại về phần được vẽ; ảnh không đổi
+vì phần bị bỏ không có mực. `layer_b4_skips_nested_content`: `V` từ [8, 4]–[64, 20] (hợp rect, viewport và lớp con, 56 ×
+16) còn [8, 4]–[24, 20] (rect, 16 × 16; tính từ toạ độ của cảnh ở scale 1, không đo), `nested_skipped == 2`, `layers ==
+1` và ảnh bằng cảnh chỉ có rect như trước. Lớp có nội dung lồng mà trước đây lùi vì `V` phình nay có target (mục 2).
+Cảnh không có lớp lồng: không đổi (A/B dưới). Chưa có cảnh nào của bộ A/B chứa lớp (lớp là `pub(crate)`).
+
+**Còn lại của mục 3 (chưa xử lý, ghi ở `text_bounds`):** chuỗi vừa hạn ngân sách (lượt biên không cắt) và không có
+glyph nào, mà lúc vẽ chỗ còn lại nhỏ hơn hạn nên đường vẽ vẫn cắt: lớp chỉ chứa chuỗi đó vẫn bị cull L3 trong khi vẽ
+thẳng ghi `over_budget`. Phần bị bỏ khi đó không có glyph (không mất mực). Đóng hẳn cần coi mọi chuỗi khác rỗng là chữ
+(chặn L3 cho chữ chỉ có dòng trống, đổi sang dựng rồi L6, hoặc lùi khi ngân sách chật): chưa làm vì đổi quy tắc cờ chữ
+của 3.6 ("đặt `has_text` nếu lá có glyph") rộng hơn phát hiện; chờ PM quyết.
+
+**Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, bản sao của `e89ec04`): `cargo test -p macon-engine --lib --locked --
+offscreen::layer_tests gpu::layer_plan_tests gpu::lock::tests --nocapture --test-threads=1`: 52 passed, 0 failed.
+Tiến trình con của test RAM: lớp `o = 1` (L4) RAM đỉnh 130,1 → 179,9 MiB, lớp `o = 0,5` (L7) 167,5 → 195,5 MiB.
+
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `e89ec04`, home1; bộ test của kit thêm
+`gpu::lock::tests::test_child`): baseline 37/37 xanh, `MUT_SUMMARY killed=36/36 survived=0 compile_error=0 invalid=0
+timeout=0`, mã thoát 0. M1–M31 vẫn bị bắt (M13 đổi điểm vá sang kiểm ở đầu vòng của `add_list`); mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M32 | lượt biên cộng lại biên của nội dung lồng mà đường vẽ bỏ (`layer_bounds.rs`: bỏ kiểm `nesting.draws`) | `layer_b4_nested_content_not_in_bounds` |
+| M33 | hằng `DRAW_NESTING` đổi sang `Full` (b4 vẽ lồng) | `layer_b4_nested_content_not_in_bounds`, `layer_b4_skips_nested_content` |
+| M34 | chuỗi bị cắt mà phần đầu không glyph không đặt cờ chữ (`text_bounds`) | `layer_text_cut_glyphless_prefix_not_culled` |
+| M35 | chờ tiến trình con không hạn (`run_test_child`) | `test_child_killed_after_deadline` |
+| M36 | thu hồi tiến trình con chỉ wait, không kill (`reap`) | `test_child_killed_after_deadline`, `test_child_reaped_when_test_panics` |
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `1f99b1f`,
+B = `e89ec04`, cả hai cộng bản vá thăm dò không commit của fix1. Hai cây `2 passed`, mỗi cây 164 tệp; hai bảng bằng
+nhau (`cmp`): **164/164 bằng nhau**. Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` (như b4, fix1–fix3); 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `e89ec04`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.280 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --check`,
+`python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK,
+`python -m unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** phần còn lại của mục 3 (trên, chờ PM quyết); đường `abort_reaping_children` của watchdog không có test
+(cần tiến trình test bị abort thật; nó gọi cùng hàm `reap` mà `test_child_reaped_when_test_panics` kiểm); test tiến
+trình con chỉ chạy trên Linux (home1), chưa chạy trên Windows; hiệu năng (như fix1–fix3); vế bộ đếm của I-L1 theo
+baseline b0; job `wasm` không chạy (đổi chỉ trong `gpu/` và test).
