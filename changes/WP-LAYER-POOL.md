@@ -677,7 +677,7 @@ pa4 (GPU ≥ 2.000 cảnh: lớp lồng ≤ 4 tầng, viewport, path; byte vật
 pb1 (CPU ≥ 100.000 thao tác), pc0 (CPU 100.000 chuỗi), pc2 (headless: vòng lặp mô phỏng chỉ sinh khung ở hạn đánh thức hoặc
 khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 42)
+### 6.5 Kit đột biến (≥ 15; dự kiến 49)
 
 | # | Đột biến | Test bắt |
 |---|---|---|
@@ -723,13 +723,13 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-40 | `texture_budget` trừ thường thay `saturating_sub` (B2-3; Codex r4: số âm ở ngân sách thấp hơn phần giữ) | `texture_budget_saturates_at_zero`; A.4 `[B2 texture_budget]` |
 | PP-41 | Phép nhận chỗ của lớp bỏ vế `R` ở đường retained (ngưỡng thiếu byte `R`; QC 6.8, Codex r4) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget`; A.4 `[QC trần cứng]` |
 | PP-42 | Xác định phần tử đến hạn sai: khoá `OVERFLOW` đến hạn không đưa thành viên vào damage, hoặc đến hạn khi `t > d` thay `d ≤ t` (Codex r4) | `retry_damage_only_due_elements`, ngẫu nhiên pc0 (cài đặt thứ hai, I-R7) |
-| PP-48 | Điều kiện (a) so `cost < headroom` thay `cost ≤ headroom` (lệch đúng biên `cost_full`), ở khoá riêng hoặc thành viên `OVERFLOW` (Codex r5) | `retry_headroom_boundary`; A.2 `[I-R7 damage]` |
-| PP-49 | Lập khung bỏ `headroom` hiện tại, dùng hằng hoặc `headroom` của lúc thế hệ đổi (Codex r5) | `retry_headroom_changes_while_pending`; A.2 `[I-R7 damage]` |
+| PP-43 | Thả `R` khi thả không tạo đủ chỗ ngay (phương án (b) của Q-P15, đã loại theo quyết định: thả như `main`) | `shed_scene_only_when_room_now`; A.4 `[Q-P15 (a)]` |
 | PP-44 | Bảo trì sổ pool bỏ thế hệ device của ô: ô sống thả sau mất device vẫn chờ GPU (Codex r5) | `pool_ledger_release_live_after_device_lost`; A.4 `[I-L3]` |
 | PP-45 | Báo hoàn tất bỏ thế hệ device: callback muộn của device cũ trả byte ô của device mới (Codex r5) | `pool_ledger_late_callback_old_device`; A.4 `[I-L3]` |
 | PP-46 | Lần thử bị bỏ thả grant khi ô còn pin (Codex r5); hai bản: sổ tự kiểm, và sổ không tự kiểm (oracle sau từng thao tác phải bắt) | `pool_ledger_abandon_unpins_before_release`; A.4 `[I-L4]` |
 | PP-47 | Mốc bảo trì không rút ô tiến độ do callback ghi (cửa sổ đứng yên: byte không về dù đã `poll`) (Codex r5) | `pool_progress_cell_drained_on_owner_thread`, `window_idle_gpu_done_returns_bytes`; A.4 `[I-L3 cửa sổ đứng yên]` |
-| PP-43 | Thả `R` khi thả không tạo đủ chỗ ngay (phương án (b) của Q-P15, đã loại theo quyết định: thả như `main`) | `shed_scene_only_when_room_now`; A.4 `[Q-P15 (a)]` |
+| PP-48 | Điều kiện (a) so `cost < headroom` thay `cost ≤ headroom` (lệch đúng biên `cost_full`), ở khoá riêng hoặc thành viên `OVERFLOW` (Codex r5) | `retry_headroom_boundary`; A.2 `[I-R7 damage]` |
+| PP-49 | Lập khung bỏ `headroom` hiện tại, dùng hằng hoặc `headroom` của lúc thế hệ đổi (Codex r5) | `retry_headroom_changes_while_pending`; A.2 `[I-R7 damage]` |
 
 ### 6.6 Adapter
 
@@ -741,7 +741,7 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 |---|---|---|
 | #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39, PP-41 bị bắt; QC 6.8 xanh |
 | #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43..PP-47 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
-| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42 bị bắt |
+| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42, PP-48, PP-49 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
 phải là nghiệm thu: chưa nghiệm thu WP khi còn thiếu **đo thực** (N-P4..N-P6, N-L2, N-L3 trên home1/RTX), **wasm
@@ -975,6 +975,20 @@ pc0 không còn chờ (5.1).
   dự án vẫn đỏ; (4) oracle I-R7 gọi `m.attempted(due)` như mô hình ⇒ `oracle_p1` tính từ trạng thái trước khung theo
   bảng R-E (từng khoá `d ≤ t`, thành viên `OVERFLOW` từ tập thiếu thô), chạy ở mọi khung kể cả ca tất định, hai đột biến
   "thành viên đến hạn sai" (PP-42); (5) hướng dẫn `--saved` nêu đủ ba tệp. Q-P6-PM và Q-P15 vẫn chờ chủ dự án.
+- 2026-12-21 (lượt sửa sau quyết định Q-P15 = (a), Q-P6-PM xác nhận và review Codex r5): bước 0 ghi quyết định của chủ
+  dự án (8.2 nguyên văn; Q-P13 = (a), Q-P14 đã duyệt nhắc lại): thả `R` chỉ khi thả tạo đủ chỗ ngay (`release_gain` theo
+  mốc GPU xong, không trừ trước `pending_release`, không chờ GPU), bảng sinh `q_p15` (GPU xong/chưa × đúng bằng/thiếu
+  1 byte), các đường bỏ `R` khác giữ điều kiện riêng, bảo trì trả byte cho phép nhận chỗ; phương án (b) bỏ khỏi lượt chạy
+  chính, chỉ còn là đột biến "đã loại theo quyết định" (PP-43); QC 6.8 chạy (a). Codex r5: (1) mô hình sổ bỏ thế hệ
+  device ⇒ ô, tiến độ GPU và callback mang `epoch` như `GpuProgress::done` (`resource/ledger.rs:505`), B2-18, ca thả ô
+  sống sau mất device và callback muộn của device cũ (PP-44, PP-45); (2) `abandon` thả grant khi ô còn pin ⇒ nhả pin
+  trước như `PoolBook::end_frame` (`drop(pins)` trước retire), I-L4 kiểm sau từng thao tác ở mô hình, oracle và bộ ngẫu
+  nhiên (PP-46, hai bản); (3) N-R2 không ghim ⇒ ghim vào `T_MIN`, quét mọi số có đơn vị (A.3 mục 8, miễn có số chỗ và lý
+  do), đột biến mọi số đó, ca hồi quy đổi giá trị N-R2 (A.3 mục 6); (4) đường callback → sổ khi cửa sổ đứng yên: wgpu-core 31 chỉ
+  gọi callback trong `submit`/`poll` của luồng gọi, vòng lặp cửa sổ không có cơ chế đánh thức khi GPU xong ⇒ ô tiến độ
+  rút ở luồng giữ sổ, mô hình "GPU xong khi không có khung", câu hỏi mới Q-P16 (PP-47); (5) `headroom` cố định ⇒ đổi
+  theo khung trong A.2 (tăng, giảm, đúng biên `cost_full`, P2 đang chờ; PP-48, PP-49). Ghi chú quy trình (mục nhỏ 6):
+  commit `ab2676f` (đã đẩy) gộp nhiều ý; không viết lại lịch sử đã đẩy, từ lượt này mỗi mục một commit.
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
@@ -1111,8 +1125,9 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    tiêu đề A.1, thêm một bảng số viết tay không miễn, xoá dấu đóng của một bảng sinh, Codex r5 (N-R2 `≥ 500 ms` →
    `5000 ms`; in kèm kết quả của bộ kiểm r4, không quét và không ghim N-R2, phải "xanh"), thêm một số có đơn vị không
    ghim không miễn, một chuỗi miễn không còn khớp: mỗi ca phải đỏ đúng loại lỗi.
-7. **Đột biến mô hình.** Mười hai đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của `ledger_model.py` (mỗi
-   nơi đọc B2, "bỏ bão hoà" của `texture_budget` và ba đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
+7. **Đột biến mô hình.** Mười hai đột biến của `retry_model.py` (chạy `--fixed-only`) và hai mươi mốt của `ledger_model.py`
+   (mỗi nơi đọc B2, "bỏ bão hoà" của `texture_budget`, ba đột biến QC, Q-P15 (b) đã loại, hai đột biến thế hệ device, hai
+   đột biến pin của lần thử bị bỏ, một đột biến cửa sổ đứng yên), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
    Một đột biến mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của
    bất biến mà đột biến nhắm tới (vd. `[I-R7 damage]`, `[B2 texture_budget]`); lỗi khác (`SyntaxError`, `NameError`, lỗi
    khởi động) là "không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex
@@ -1146,6 +1161,10 @@ Dòng đột biến theo loại (số ghim, ô bảng sinh, khối nguyên văn:
 `N_RETRY_MAX = 60`) đều đỏ nằm trước 20 dòng cuối nên gate không in; chúng được xác nhận bằng `check_plan.py --saved` cục
 bộ trên cùng mã. Sau khi viết đoạn này, `check_plan.py --saved` cục bộ trên đầu ra đã lưu và tệp cuối: 0 lệch (phần đối
 chiếu văn bản và đột biến; mô hình không chạy lại).
+
+Lượt r5: cổng chạy một lần trên commit cuối của lượt (chính commit chứa đoạn này), cùng lệnh như trên cộng
+`check_plan.py` chạy đủ ba mô hình; kết quả nguyên văn (gồm dòng `REMOTE_EXIT=`) ở báo cáo của lượt, không chép vào tệp
+này để không phải thêm commit sau cổng.
 
 ### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)
 
