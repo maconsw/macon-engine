@@ -393,7 +393,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
 - **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> ContentBounds` (kiểu ở 3.4: `E_p`, `E_t`, cờ có
   chữ; mực thật `I` không thuộc lượt này mà đến từ lần dựng, `Ink` của 3.4). Bản trước trả `Option<PixelRect>`, một biên,
   không phân biệt được hai trường hợp cùng `None` (review r3). Bảo thủ:
-  - rect: quad của hình hợp quad bóng từ `effect_chain_bounds` (`gpu/shadow.rs:325`), vào `E_p`;
+  - rect: quad của hình hợp quad bóng từ `rect_shadow_bounds` (`gpu/effect_bounds.rs`, WP-BLUR bl2 chuyển từ `effect_chain_bounds` của `gpu/shadow.rs:325`), vào `E_p`; caller là `gpu/layer_bounds.rs`;
   - path: hộp bao lưới, như WP-PATH mục 9, vào `E_p`;
   - chữ: hộp layout (góc trên-trái = `TextPrimitive::origin`, `display_list.rs:419-420`) cộng lề 1 em (nhắm bảo thủ cho
     dấu và nét nghiêng; chưa kiểm đủ với mọi phông), vào `E_t` (**ước lượng**, không bao giờ tự nó gây cull: D-L chỉ cull

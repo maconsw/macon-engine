@@ -1,5 +1,6 @@
-//! Bóng giải tích của hình chữ nhật (WP-SHADOW; ADR 0019 QĐ-2, QĐ-12, mục 4.2): quy bóng về pixel vật lý
-//! của lớp, điều kiện bỏ, biên (`effect_chain_bounds`) và mã hoá instance cho `shadow.wgsl`.
+//! Bóng giải tích của hình chữ nhật (WP-SHADOW; ADR 0019 QĐ-2, mục 4.2): quy bóng về pixel vật lý của lớp, điều
+//! kiện bỏ và mã hoá instance cho `shadow.wgsl`. Biên (quad bóng `⌈3σ⌉ + 1` px, culling, damage) tính ở hàm chung
+//! `effect_chain_bounds` của `gpu/effect_bounds.rs` (ADR 0019 QĐ-12; chuyển sang ở WP-BLUR bl2).
 //!
 //! # Ngữ nghĩa (pixel vật lý)
 //! Hình `S` = `rect × scale`, bán kính `r` = bán kính đã kẹp × scale. Bóng đã kẹp (`BoxShadow::effective`):
@@ -34,7 +35,6 @@
 //! tham chiếu CPU (`graphics::shadow_ref`) dưới 4/255 trên lưới `ρ/σ ∈ [0, 512]`, `σ ∈ [0,25; 256]` px
 //! quanh góc; golden GPU trong `offscreen/shadow_tests.rs`.
 
-use crate::damage::{PixelBox, RECT_AA_PX, union_opt};
 use crate::display_list::RectPrimitive;
 use crate::graphics::effect::{BoxShadow, SIGMA_IDENTITY_PX};
 
@@ -57,8 +57,6 @@ pub(super) const WINDOW_SIGMAS: f32 = 4.0;
 pub(super) const SHADOW_FLOATS: usize = 24;
 /// Byte của một instance bóng.
 pub(super) const BYTES_PER_SHADOW: usize = SHADOW_FLOATS * 4;
-/// Tầm của bóng ngoài quanh hình bóng: `⌈3σ⌉` (ADR 0019 QĐ-12; `Φ(−3)` ≈ 0,34/255).
-const REACH_SIGMAS: f32 = 3.0;
 /// Cận miền của hình (px), `2^15`: `|x|, |y|, |x + w|, |y + h| <= 2^15` và `w, h <= 2^15`. Hình ngoài miền ⇒ bóng
 /// bị bỏ ([`Skip::OutOfDomain`]). Chọn theo ngân sách sai số của mã hoá `f32` (chứng minh ở [`plan_shadow`]): cùng
 /// [`PARAM_CLAMP_PX`], mọi số hình học của instance bóng có độ lớn `<= 2^16` px.
@@ -286,54 +284,6 @@ fn units(v: f64) -> i64 {
 /// `f32` gần nhất của `u · 2^-32` px.
 fn px(u: i64) -> f32 {
     u as f32 / UNITS_PER_PX as f32
-}
-
-/// Tầm (px) của Gaussian quanh hình bóng: 0 cho bóng sắc, `⌈3σ⌉` cho bóng mờ.
-pub(super) fn reach_px(sigma: f32) -> f32 {
-    if sigma == 0.0 {
-        0.0
-    } else {
-        (REACH_SIGMAS * sigma).ceil()
-    }
-}
-
-/// Biên của một hình cùng chuỗi hiệu ứng của nó (ADR 0019 QĐ-12, phần bóng): nguồn DUY NHẤT của quad bóng,
-/// culling và biên damage. Quad `[x, y, rộng, cao]` pixel vật lý, chưa cắt clip.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct EffectBounds {
-    /// Quad mà GPU rasterize cho hình (nới `RECT_AA_PX`, như `damage::rect_raster_quad`); cũng là quad của
-    /// bóng trong (bóng trong có lề 0).
-    pub(super) shape: [f32; 4],
-    /// Quad của bóng ngoài: hình bóng nới `reach(σ) + RECT_AA_PX` mỗi phía.
-    pub(super) outer: Option<[f32; 4]>,
-}
-
-impl EffectBounds {
-    /// Biên damage của lệnh: hợp quad hình và quad bóng ngoài, mỗi quad làm tròn ra pixel và cắt `clip`
-    /// (cùng phép `damage::quad_box` của hình không bóng).
-    pub(super) fn paint(&self, clip: PixelBox) -> Option<PixelBox> {
-        let shape = crate::damage::quad_box(self.shape, clip);
-        union_opt(
-            shape,
-            self.outer.and_then(|q| crate::damage::quad_box(q, clip)),
-        )
-    }
-}
-
-/// Biên của `rect` (pixel vật lý ở `scale`) với bóng ngoài `outer` (đã quy bằng [`plan_shadow`]; `None` nếu
-/// không có hoặc bị bỏ).
-pub(super) fn effect_chain_bounds(
-    rect: &RectPrimitive,
-    scale: f32,
-    outer: Option<&ShadowGeometry>,
-) -> EffectBounds {
-    let shape = crate::damage::rect_raster_quad(shape_px(rect, scale));
-    let outer = outer.map(|g| {
-        let pad = reach_px(g.sigma) + RECT_AA_PX;
-        let [x, y, w, h] = g.target;
-        [x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad]
-    });
-    EffectBounds { shape, outer }
 }
 
 /// Quad `[x, y, rộng, cao]` cắt theo `clip` (đã nằm trong đích), dạng `[x0, y0, x1, y1]` cho instance;
