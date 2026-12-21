@@ -127,6 +127,9 @@ DATA_OK, DATA_SHORT = "ĐỦ_3_VÒNG", "THIẾU_VÒNG"
 # Hàng có tiêu chí ĐÃ ĐĂNG KÝ áp dụng được cho log của kit này: chưa có. Thêm hàng vào đây cần PM đăng ký tiêu chí ở
 # `changes/WP-PATH.md` TRƯỚC lượt đo (đề xuất ở `changes/WP-PATH-perf-rtx.md` mục 1.1), không đặt trong parser.
 CONCLUDED_ROWS = []
+# Phạm vi của `tree_clean` in kèm ở báo cáo (mục 4 của Codex pathb9rtx-r8; tài liệu mục 7): cam kết được thu hẹp.
+TREE_CLEAN_SCOPE = ("chỉ nguồn git theo dõi khớp HEAD; không gồm cấu hình Cargo bị Git bỏ qua hay ngoài cây, "
+                    "biến môi trường CARGO_*/RUSTFLAGS")
 TREE_SLACK = 1_000_000  # 0,1 s CPU (100 ns): sai số làm tròn theo tick giữa bộ đếm hệ thống và bộ đếm tiến trình
 ROUND_GAP_NS = 120 * 10**9
 FAKE_EXIT = 7
@@ -1143,7 +1146,8 @@ def toolchain(m):
 def header(run):
     m, c = run["meta"], run["adapter"]
     lines = [f"# WP-PATH b9 trên GPU thật (issue #177), lượt {m['run']}: {run['path']}",
-             f"- HEAD {m['head']}, tree {m['tree'] or '-'}, cây sạch {m['tree_clean']}, kit {m['kit'][:12]}, "
+             f"- HEAD {m['head']}, tree {m['tree'] or '-'}, cây sạch {m['tree_clean']} ({TREE_CLEAN_SCOPE}), "
+             f"kit {m['kit'][:12]}, "
              f"workload {m['workload'] or '-'}, tệp chạy {m['bin'] or '-'}, bắt đầu {m['started']}",
              f"- toolchain {toolchain(m) or '-'}: {(m['rustc'] or '-')!r}, {(m['cargo'] or '-')!r}",
              f"- máy {m['host']}, {m['os']}, CPU {m['cpu_name']} ({m['ncpu']} luồng), nguồn "

@@ -147,7 +147,8 @@ Lượt không đạt các điều kiện này thì không dùng; parser từ ch
     mục 3.3), mã 11. Bằng chứng binary đo tương ứng HEAD: cây sạch toàn bộ ở
     ba lần ghim, cùng HEAD/tree/toolchain trước và sau build, tệp chạy không đổi từ sau build tới lần chạy cuối. Các
     phần này nằm ở `RTX_META` và ở cuối dòng `VERDICT=` (`head= tree= workload= bin= toolchain=`, `toolchain` = SHA-256
-    của `rustc -Vv` + `cargo -V`) [meta.head], [meta.pair].
+    của `rustc -Vv` + `cargo -V`) [meta.head], [meta.pair]. Phạm vi: chỉ nguồn git theo dõi; cấu hình Cargo bị Git bỏ
+    qua hay ngoài cây và biến môi trường của Cargo KHÔNG nằm trong bằng chứng (mục 7).
   - Không commit, checkout hay sửa tệp trong worktree khi lượt đang chạy. Xoá thư mục tạm chưa theo dõi (vd. `.fix*/`)
     trước khi đo.
 
@@ -391,7 +392,8 @@ Một lượt `measure` có hai phần.
 
 **Metadata** `RTX_META`:
 
-- HEAD, tree, cây sạch (toàn bộ, mục 3.0), băm kit, băm parser Linux đã ghim;
+- HEAD, tree, cây sạch (toàn bộ nguồn git theo dõi, mục 3.0; không gồm cấu hình Cargo ngoài cây hay môi trường, mục
+  7), băm kit, băm parser Linux đã ghim;
 - SHA-256 của workload (mọi nguồn định nghĩa workload, mục 3.0) và của tệp chạy;
 - host, OS, Python, tên CPU, số luồng, `rustc -Vv`, `cargo -V`;
 - chế độ năng lượng, nguồn điện, adapter mong đợi, nội dung tệp khoá (`lock`) và thẻ của lượt (`lock_tag`),
@@ -533,6 +535,14 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   có hai log gpu-run chồng thời gian. Khoá mất rồi trở lại đúng thẻ GIỮA hai lần kiểm thì không thấy được (không lần
   kiểm nào rơi vào khoảng đó; `test_gpulock` có ca này và mô hình ghi nó là "đúng"). Nhờ giám sát (mục 3.3), khoảng đó
   khi một tiến trình dùng GPU đang chạy chỉ còn ≤ 1 s, cộng lúc tạo tiến trình.
+- **Phạm vi của bằng chứng nguồn gốc binary: giới hạn đã biết** (mục 4 của Codex pathb9rtx-r8; cam kết được THU HẸP,
+  cơ chế không mở rộng). `tree_clean=1` cùng `head`, `tree`, `workload` và băm tệp chạy chỉ chứng minh: nguồn mà git
+  THEO DÕI khớp HEAD, không có tệp chưa theo dõi nào ngoài thư mục miễn trừ, và tệp chạy đo là tệp build ra trong
+  lượt. Chúng KHÔNG chứng minh các đầu vào build ngoài phạm vi đó: tệp bị Git bỏ qua (`.gitignore`, `info/exclude`;
+  vd. một `.cargo/config.toml` bị ignore trong repo), `.cargo/config*` ở thư mục cha hay ở `CARGO_HOME`, và biến môi
+  trường mà lệnh Cargo của driver thừa hưởng (`CARGO_*`, `RUSTFLAGS`, `RUSTC_WRAPPER`...; driver chỉ ghi
+  `CARGO_TARGET_DIR` vào `target_dir`). Những thứ đó vẫn có thể đổi binary mà `tree_clean` vẫn là 1. Việc của WP triển
+  khai (chưa làm ở đây): ghi chúng vào metadata (vd. `env_pins=`) như thông tin cho parser, không tính vào "sạch".
 - **Kiểm chủ khoá cần `ps` của MSYS**: driver tìm chính nó trong `ps -e -l` theo WINPID và đọc dòng lệnh ở `ps -e -f`
   (MSYS in dòng lệnh đầy đủ, không dấu nháy; thử trên máy dev 2026-12-21: `bash /.../watch.sh 300` hiện đủ đối số).
   Chạy driver từ PowerShell hay cmd (không qua bash của MSYS) thì không có dòng đó và lượt thật bị từ chối (mã 2,

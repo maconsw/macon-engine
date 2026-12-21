@@ -627,6 +627,10 @@ class ProvenanceMetaTest(Base):
         code, out = parse_main("--run", write("pv-head.log", self.base()[0]))
         self.assertEqual(code, 0, out)
         self.assertIn(f"tree {'c' * 40}, cây sạch 1", out)
+        # Mục 4 của Codex pathb9rtx-r8: báo cáo nêu phạm vi của `tree_clean` (không gồm cấu hình Cargo ngoài cây,
+        # biến môi trường).
+        self.assertIn("cây sạch 1 (chỉ nguồn git theo dõi khớp HEAD; không gồm cấu hình Cargo bị Git bỏ qua hay ngoài "
+                      "cây, biến môi trường CARGO_*/RUSTFLAGS)", out)
         self.assertIn(f"toolchain {P.PV.toolchain_sha256(RUSTC, CARGO)}", out)
 
 

@@ -116,7 +116,9 @@ def exempt_dirs(repo, dirs):
 def dirty(repo, exempt):
     """Danh sách (đã sắp) `XY đường dẫn` của mọi mục làm cây bẩn, rỗng nếu sạch; None nếu không đọc được. `exempt`:
     tiền tố từ `exempt_dirs`; chỉ tệp CHƯA theo dõi (`??`) trong đó được miễn. Tệp có cờ `assume-unchanged` (`AU`) hay
-    `skip-worktree` (`SW`) là mục bẩn (`flagged`)."""
+    `skip-worktree` (`SW`) là mục bẩn (`flagged`). Phạm vi (mục 4 của Codex pathb9rtx-r8): tệp bị Git bỏ qua không
+    hiện ở `git status` nên không được xét; cấu hình Cargo bị bỏ qua hay ngoài cây và môi trường của Cargo nằm NGOÀI
+    phép kiểm này (tài liệu mục 7)."""
     out = git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")
     hidden = flagged(repo)
     if out is None or hidden is None:
