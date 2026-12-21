@@ -31,22 +31,70 @@ fn random_rgba(rng: &mut Rng, w: usize, h: usize) -> Rgba {
     [0, 1, 2, 3].map(|c| Plane::new(w, h, px.iter().map(|p| p[c]).collect()))
 }
 
-/// Sai khác lớn nhất từng texel. Hai ảnh phải cùng cỡ và mọi giá trị hữu hạn, không thì panic: `zip` bỏ phần dư và
-/// `f64::max` bỏ qua NaN, nên thiếu hai khẳng định này phép so có thể xanh giả.
-fn max_diff(a: &Plane, b: &Plane) -> f64 {
-    assert_eq!(
-        (a.w, a.h, a.v.len()),
-        (b.w, b.h, b.v.len()),
-        "max_diff: hai ảnh khác cỡ"
-    );
+// Họ hàm so sánh dùng chung (review r2). Mọi phép so của tệp này đi qua chúng: hình dạng (cỡ, độ dài từng dãy) và tính
+// hữu hạn được khẳng định trước khi duyệt, vì `Iterator::zip` bỏ phần dư của dãy dài hơn và `f64::max` bỏ qua NaN
+// (phép so xanh giả). [`pairs`] là chỗ duy nhất gọi `Iterator::zip` (test `blur_ref_tests_zip_only_in_pairs` quét mã).
+
+/// Hai dãy cùng độ dài và khác rỗng, không thì panic với `what`.
+fn assert_same_len(what: &str, a: usize, b: usize) {
+    assert!(a == b && a > 0, "{what} khác độ dài hoặc rỗng ({a} và {b})");
+}
+
+/// Mọi giá trị hữu hạn, không thì panic với `what`.
+fn assert_all_finite<'a>(what: &str, values: impl IntoIterator<Item = &'a f64>) {
     assert!(
-        a.v.iter().chain(&b.v).all(|x| x.is_finite()),
-        "max_diff: giá trị không hữu hạn"
+        values.into_iter().all(|x| x.is_finite()),
+        "{what}: giá trị không hữu hạn"
     );
-    a.v.iter()
-        .zip(&b.v)
+}
+
+/// Hai ảnh cùng cỡ và đúng hình (`v.len() = w·h`), không thì panic với `what`.
+fn assert_same_shape(what: &str, a: &Plane, b: &Plane) {
+    assert!(
+        (a.w, a.h, a.v.len()) == (b.w, b.h, b.v.len()) && a.v.len() == a.w * a.h,
+        "{what}: hai ảnh khác cỡ ({}×{} [{}], {}×{} [{}])",
+        a.w,
+        a.h,
+        a.v.len(),
+        b.w,
+        b.h,
+        b.v.len()
+    );
+}
+
+/// Ảnh mã cỡ `w × h`: chiều rộng và độ dài của cả hai cận, không thì panic với `what`.
+fn assert_code_shape(what: &str, c: &CodeImage, w: usize, h: usize) {
+    assert!(
+        c.w == w && c.lo.len() == w * h && c.hi.len() == w * h,
+        "{what}: ảnh mã sai cỡ (w {}, lo {}, hi {}; muốn {w}×{h})",
+        c.w,
+        c.lo.len(),
+        c.hi.len()
+    );
+}
+
+/// Cặp phần tử của hai dãy cùng độ dài (khác thì panic): thay `Iterator::zip` trần.
+fn pairs<'a, A, B>(a: &'a [A], b: &'a [B]) -> impl Iterator<Item = (&'a A, &'a B)> {
+    assert_same_len("pairs: hai dãy", a.len(), b.len());
+    a.iter().zip(b)
+}
+
+/// Sai khác lớn nhất từng texel; hai ảnh cùng cỡ, mọi giá trị hữu hạn.
+fn max_diff(a: &Plane, b: &Plane) -> f64 {
+    assert_same_shape("max_diff", a, b);
+    assert_all_finite("max_diff", a.v.iter().chain(&b.v));
+    pairs(&a.v, &b.v)
         .map(|(x, y)| (x - y).abs())
         .fold(0.0, f64::max)
+}
+
+/// Sai khác mã từng pixel-kênh màu (cận dưới) của hai ảnh mã cùng cỡ `w × h`.
+fn code_diffs(a: &CodeImage, b: &CodeImage, w: usize, h: usize) -> Vec<u8> {
+    assert_code_shape("code_diffs", a, w, h);
+    assert_code_shape("code_diffs", b, w, h);
+    pairs(&a.lo, &b.lo)
+        .flat_map(|(x, y)| (0..3).map(move |c| x[c].abs_diff(y[c])))
+        .collect()
 }
 
 /// [`max_diff`] từ chối hai ảnh khác cỡ: `zip` bỏ phần dư, nên không kiểm thì phép so chỉ xét phần chung (xanh giả).
@@ -123,10 +171,7 @@ fn blur_ref_ideal_separable_matches_direct_2d() {
         let w = kernel(sigma, IDEAL_CUT_SIGMAS);
         assert_eq!(w.len(), 2 * (6.0 * sigma).ceil() as usize + 1, "σ {sigma}");
         assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-15, "σ {sigma}");
-        assert!(
-            w.iter().zip(w.iter().rev()).all(|(a, b)| a == b),
-            "σ {sigma}"
-        );
+        assert!(w.iter().eq(w.iter().rev()), "σ {sigma}");
     }
     assert_eq!(kernel(2.5, CUT_SIGMAS).len(), 21, "⌈4 · 2,5⌉ = 10");
 
@@ -166,7 +211,7 @@ fn blur_ref_ideal_separable_matches_direct_2d() {
         color,
     };
     let sep = ideal(&img, Some(&mask), &[step]).expect("lý tưởng");
-    let src: Rgba = img.clone().map(|p| p.zip(&mask, |a, m| m * a));
+    let src: Rgba = img.clone().map(|p| Plane::zip(&p, &mask, |a, m| m * a));
     let shadow = direct_shift(&src[3], 1.5, off);
     for c in 0..4 {
         let want = Plane::new(
@@ -189,9 +234,11 @@ fn blur_ref_ideal_separable_matches_direct_2d() {
     let w = kernel(1.25, IDEAL_CUT_SIGMAS);
     let k = (w.len() / 2) as i64;
     for (p, got) in shifted.iter().enumerate() {
-        let want: f64 = (-k..=k)
-            .zip(&w)
-            .map(|(j, wj)| {
+        let want: f64 = w
+            .iter()
+            .enumerate()
+            .map(|(i, wj)| {
+                let j = i as i64 - k;
                 wj * usize::try_from(p as i64 - 3 + j)
                     .ok()
                     .and_then(|q| line.get(q))
@@ -230,8 +277,15 @@ fn scene_axes(sigma: f64, rw: usize, rh: usize, phase: usize) -> (Vec<f64>, Vec<
 }
 
 /// Max và trung bình (mã, ba kênh, mọi pixel) của `|mã(a_alg) − mã(a_ide)|` với ảnh `a = ax ⊗ ay`, ghép rect màu
-/// `rgb` đục lên nền tuyến tính `bg`: `lin_c·a + (1 − a)·bg`, làm tròn một lần.
+/// `rgb` đục lên nền tuyến tính `bg`: `lin_c·a + (1 − a)·bg`, làm tròn một lần. Mỗi trục của thuật toán và lý tưởng
+/// cùng độ dài, khác rỗng, mọi giá trị hữu hạn (G-B1 dùng trực tiếp hàm này: trục cụt hay NaN không được cho số).
 fn q4_stats(rgb: [u8; 3], bg: f64, alg: (&[f64], &[f64]), ide: (&[f64], &[f64])) -> (u8, f64) {
+    assert_same_len("q4_stats: hai trục", alg.0.len(), ide.0.len());
+    assert_same_len("q4_stats: hai trục", alg.1.len(), ide.1.len());
+    assert_all_finite(
+        "q4_stats",
+        [alg.0, alg.1, ide.0, ide.1].into_iter().flatten(),
+    );
     let lin = opaque(rgb);
     let mut channels: Vec<(f64, u32)> = Vec::new();
     for &c in &lin[..3] {
@@ -244,8 +298,8 @@ fn q4_stats(rgb: [u8; 3], bg: f64, alg: (&[f64], &[f64]), ide: (&[f64], &[f64]))
         |c: f64, a: f64| layer_ref::round_exact(255.0 * layer_ref::encode(c * a + (1.0 - a) * bg));
     let symmetric = alg.0 == alg.1 && ide.0 == ide.1;
     let (mut max, mut sum) = (0u8, 0.0f64);
-    for (j, (&ay, &iy)) in alg.1.iter().zip(ide.1).enumerate() {
-        for (i, (&ax, &ix)) in alg.0.iter().zip(ide.0).enumerate() {
+    for (j, (&ay, &iy)) in pairs(alg.1, ide.1).enumerate() {
+        for (i, (&ax, &ix)) in pairs(alg.0, ide.0).enumerate() {
             if symmetric && i > j {
                 break;
             }
@@ -299,6 +353,7 @@ fn blur_algorithm_meets_q4() {
             assert!(diff <= 1e-12, "σ {sigma} d {d} kênh {c}: {diff:e}");
         }
         let codes = composite(WHITE, &out.image, 1.0, Store::Exact);
+        assert_code_shape("mã ghép", &codes, w, h);
         assert_eq!(codes.lo, codes.hi);
         let mismatched = (0..w * h)
             .filter(|&i| {
@@ -374,7 +429,7 @@ fn code_content(w: usize, h: usize) -> Rgba {
     let mut img = rect_image(w, h, [16, 16, 40, 44], solid);
     let other = rect_image(w, h, [30, 8, 52, 24], half);
     for (c, plane) in img.iter_mut().enumerate() {
-        *plane = plane.zip(&other[c], |a, b| if b > 0.0 { b } else { a });
+        *plane = Plane::zip(plane, &other[c], |a, b| if b > 0.0 { b } else { a });
     }
     img
 }
@@ -436,11 +491,13 @@ fn interval_scenes() -> Vec<IntervalScene> {
     ]
 }
 
-/// Đếm pixel-kênh mà `inner` nằm ngoài `[outer.lo, outer.hi]`.
-fn outside(outer: &CodeImage, inner: &CodeImage) -> usize {
-    assert_eq!(outer.w, inner.w);
+/// Đếm pixel-kênh mà `inner` nằm ngoài `[outer.lo, outer.hi]`; cả bốn vector mã phải đúng cỡ `w × h` (khoảng mất một
+/// hàng mà giữ chiều rộng thì panic, không đếm thiếu).
+fn outside(outer: &CodeImage, inner: &CodeImage, w: usize, h: usize) -> usize {
+    assert_code_shape("outside: khoảng", outer, w, h);
+    assert_code_shape("outside: ảnh", inner, w, h);
     let mut n = 0;
-    for i in 0..outer.lo.len() {
+    for i in 0..w * h {
         for c in 0..4 {
             let (lo, hi) = (outer.lo[i][c], outer.hi[i][c]);
             assert!(lo <= hi);
@@ -470,39 +527,34 @@ fn blur_ref_interval_contains_algorithm_unquantized_when_eps_large() {
     for (name, steps, with_mask, bg) in interval_scenes() {
         let m = with_mask.then_some(&mask);
         let runs = |store| run(&content, m, &steps, store).expect(name);
-        let alg = composite(bg, &runs(Store::Exact).image, 1.0, Store::Exact);
-        let wide = composite(
-            bg,
-            &runs(Store::Quantize { eps: 0.5 }).image,
-            1.0,
-            Store::Quantize { eps: 0.5 },
-        );
+        let codes = |store| composite(bg, &runs(store).image, 1.0, store);
+        let alg = codes(Store::Exact);
+        let wide = codes(Store::Quantize { eps: 0.5 });
         assert_eq!(
-            outside(&wide, &alg),
+            outside(&wide, &alg, w, h),
             0,
             "{name}: khoảng ε 0,5 không chứa thuật toán f64"
         );
         let q0 = Store::Quantize { eps: 0.0 };
-        let nominal = composite(bg, &runs(q0).image, 1.0, q0);
+        let nominal = codes(q0);
         assert_eq!(nominal.lo, nominal.hi, "{name}: ε 0 là một đường");
-        nominal_misses += outside(&nominal, &alg);
+        nominal_misses += outside(&nominal, &alg, w, h);
         let gate = Store::Quantize {
             eps: layer_ref::EPS_Q,
         };
-        let gate = composite(bg, &runs(gate).image, 1.0, gate);
+        let gate = codes(gate);
         assert_eq!(
-            outside(&gate, &nominal),
+            outside(&gate, &nominal, w, h),
             0,
             "{name}: khoảng EPS_Q không chứa đường ε 0"
         );
         assert_eq!(
-            outside(&wide, &gate),
+            outside(&wide, &gate, w, h),
             0,
             "{name}: khoảng ε 0,5 không chứa khoảng EPS_Q"
         );
         let width = |c: &CodeImage| {
-            c.lo.iter()
-                .zip(&c.hi)
+            pairs(&c.lo, &c.hi)
                 .map(|(l, h)| (0..4).map(|k| h[k] - l[k]).max().unwrap())
                 .max()
                 .unwrap()
@@ -538,7 +590,7 @@ fn blur_ref_dropshadow_algorithm_meets_q4() {
     let content = rect_image(w, h, [24, 24, 68, 66], opaque(RED));
     let black = [0.0, 0.0, 0.0, 1.0];
     let stats = |chain: &[StepPx], levels: &[u32]| {
-        let steps: Vec<(StepPx, u32)> = chain.iter().copied().zip(levels.iter().copied()).collect();
+        let steps: Vec<(StepPx, u32)> = pairs(chain, levels).map(|(&s, &d)| (s, d)).collect();
         let alg = run(
             &Bounds::exact(content.clone()),
             Some(&mask),
@@ -553,12 +605,7 @@ fn blur_ref_dropshadow_algorithm_meets_q4() {
             1.0,
             Store::Exact,
         );
-        let diffs: Vec<u8> = alg
-            .lo
-            .iter()
-            .zip(&ide.lo)
-            .flat_map(|(a, b)| (0..3).map(move |c| a[c].abs_diff(b[c])))
-            .collect();
+        let diffs = code_diffs(&alg, &ide, w, h);
         let max = *diffs.iter().max().unwrap();
         let mean = diffs.iter().map(|&d| f64::from(d)).sum::<f64>() / diffs.len() as f64;
         (max, mean)
@@ -1296,4 +1343,64 @@ fn blur_ref_target_edge_limit_falls_back() {
     assert_eq!(p.insets, [0, 0, 16_384, 0]);
     assert_eq!(p.target.width(), 16_448);
     assert_eq!(p.outcome, fallback);
+}
+
+// ---------------------------------------------------------------- phép so có kiểm (review r2)
+
+/// G-B1 dùng [`q4_stats`] trực tiếp: một trục của thuật toán cụt một phần tử ⇒ panic, không cho số (review r2 (3)).
+#[test]
+#[should_panic(expected = "q4_stats: hai trục khác độ dài")]
+fn blur_ref_q4_stats_rejects_truncated_axis() {
+    let (ax, ay) = scene_axes(4.0, 64, 64, 0);
+    let ide = (ideal_line(&ax, 4.0), ideal_line(&ay, 4.0));
+    let mut alg = (blur_line(&ax, 4.0, 1), blur_line(&ay, 4.0, 1));
+    alg.0.pop();
+    let _ = q4_stats([0, 0, 0], 1.0, (&alg.0, &alg.1), (&ide.0, &ide.1));
+}
+
+/// [`q4_stats`] từ chối giá trị không hữu hạn (NaN qua làm tròn mã có thể thành một mã hợp lệ và che lỗi).
+#[test]
+#[should_panic(expected = "q4_stats: giá trị không hữu hạn")]
+fn blur_ref_q4_stats_rejects_nan() {
+    let (ax, ay) = scene_axes(4.0, 64, 64, 0);
+    let ide = (ideal_line(&ax, 4.0), ideal_line(&ay, 4.0));
+    let mut alg = (blur_line(&ax, 4.0, 1), blur_line(&ay, 4.0, 1));
+    let mid = alg.1.len() / 2;
+    alg.1[mid] = f64::NAN;
+    let _ = q4_stats([0, 0, 0], 1.0, (&alg.0, &alg.1), (&ide.0, &ide.1));
+}
+
+/// [`outside`] khẳng định độ dài của bốn vector mã trước khi đếm: khoảng mất hàng cuối (giữ chiều rộng) ⇒ panic, không
+/// đếm thiếu (review r2 (4)).
+#[test]
+#[should_panic(expected = "outside: ")]
+fn blur_ref_outside_rejects_missing_row() {
+    let inner = CodeImage {
+        w: 8,
+        lo: vec![[128; 4]; 64],
+        hi: vec![[128; 4]; 64],
+    };
+    let mut outer = CodeImage {
+        w: 8,
+        lo: vec![[0; 4]; 64],
+        hi: vec![[255; 4]; 64],
+    };
+    outer.lo.truncate(56);
+    outer.hi.truncate(56);
+    let _ = outside(&outer, &inner, 8, 8);
+}
+
+/// `Iterator::zip` bỏ phần dư của dãy dài hơn, nên trong tệp test này chỉ [`pairs`] gọi nó (sau khi khẳng định cùng độ
+/// dài); quét mã của chính tệp. `Plane::zip` (gọi dạng đường dẫn đầy đủ) kiểm cỡ nên được dùng.
+#[test]
+fn blur_ref_tests_zip_only_in_pairs() {
+    let needle = [".", "zip("].concat();
+    let hits: Vec<(usize, &str)> = include_str!("tests.rs")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(needle.as_str()))
+        .map(|(i, l)| (i + 1, l.trim()))
+        .collect();
+    assert_eq!(hits.len(), 1, "zip trần ngoài pairs: {hits:?}");
+    assert_eq!(hits[0].1, ["a.iter()", &needle, "b)"].concat(), "{hits:?}");
 }
