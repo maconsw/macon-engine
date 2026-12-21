@@ -466,9 +466,12 @@ def main(argv):
     s20, s20s = p[('S20', 'single')], p[('S20', 'split')]
     m4, m4s = p[('S20 gốc 4 mẫu', 'single')], p[('S20 gốc 4 mẫu', 'split')]
     s10, s10s = p[('S10x2', 'single')], p[('S10x2', 'split')]
+    s8, s8s = p[('S8', 'single')], p[('S8', 'split')]
     want_oracle = {k: 'exact, larger' for k in ('gán sai khoá', 'gán thiếu', 'chỉ số ô ngoài phạm vi')}
     if p['oracle'] != want_oracle:
         pre.append('oracle pool_model: ca âm %r khác %r' % (p['oracle'], want_oracle))
+    if s8s['passes'] > timed:
+        pre.append('cảnh đo GPU S8 tách có %d pass > MAX_TIMED_PASSES %d' % (s8s['passes'], timed))
     f_s10 = p[('frame2', 'S10x2', 'single')]
     f_s20s = p[('frame2', 'S20', 'split')]
     pr, se, sx, sl, ss = p['pass_ratio'], p['single_exact'], p['split_exact'], p['split_larger'], p['split_span']
@@ -533,6 +536,13 @@ def main(argv):
         cell('| N-P1 |', 'Ngân sách', 'sau pa3b (SP): {} / {} / {} B', vn_int(s20s['exact']), vn_int(m4s['exact']),
              vn_int(s10s['exact'])),
         cell('| N-P2 |', 'Ngân sách', '{} / {} (bằng A.1)', str(s20s['passes']), str(s10s['passes'])),
+        cell('| N-P6 |', 'Ngân sách', 'S8 (8 lớp anh em 600 × 450 px; không tách {} pass, tách {} pass', str(s8['passes']),
+             str(s8s['passes'])),
+        cell('| N-P6 |', 'Ngân sách', '{} B so {} B', vn_int(s8['exact']), vn_int(s8s['exact'])),
+        cell('| N-P6 |', 'Ngân sách', '≤ `MAX_TIMED_PASSES` = {}', str(timed)),
+        cell('| N-P6 |', 'Ngân sách', 'S20 ({} / {} pass)', str(s20['passes']), str(s20s['passes'])),
+        cell('| N-P6 |', 'Ngân sách', '{} pass của S20 tách không có timestamp', str(s20s['passes'] - timed)),
+        cell('| P-C4 |', 'Cách xử lý', 'S8: {} pass khi tách', str(s8s['passes'])),
         cell('| N-R1 |', 'Ngân sách', '1 phần tử: đúng {} ({} … {} ms)', str(len(one)), vn_int(one[0]),
              vn_int(one[-1])),
         cell('| N-R1 |', 'Ngân sách', '2 phần tử lệch pha: đúng {}', str(len(two))),

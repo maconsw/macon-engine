@@ -173,6 +173,11 @@ def s20(msaa_root=False):
     return Node(1920, 1080, msaa_root, [Node(600, 450) for _ in range(20)])
 
 
+def s8():
+    """Cảnh đo GPU của N-P6: như S20 nhưng 8 lớp, để cả kế hoạch tách (16 pass) nằm trong trần timestamp."""
+    return Node(1920, 1080, False, [Node(600, 450) for _ in range(8)])
+
+
 def report(name, root):
     """Một dòng mỗi thứ tự. now = Σ ô hôm nay (mọi ô pin tới end_frame) = byte ô Idle đầu khung 2 của main; exact = byte
     vật lý A1 (khoá đầy đủ) = byte ô Idle đầu khung 2 sau A1 (mọi ô về Idle ở end_frame, chưa thu hồi)."""
@@ -217,6 +222,7 @@ def s10x2():
 report('S20', s20())
 report('S20 gốc 4 mẫu', s20(True))
 report('S10x2', s10x2())
+report('S8', s8())
 print('attachment gốc 4 mẫu 1920x1080: %d' % bytes_of((1920, 1080, SAMPLES)))
 frame2('S20 single', s20(), False)
 frame2('S20 split', s20(), True)
