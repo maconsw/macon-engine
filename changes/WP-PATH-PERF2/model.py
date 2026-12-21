@@ -1781,26 +1781,41 @@ class LimitOracle:
 
 
 class Room:
-    """Phép nhận chỗ của lớp trên phần giữ trừu tượng: `budget` = ngân sách trừ phần giữ không thả được; `slot` = byte
-    thả được theo thang (ô rảnh của pool, `R`), thả một lần khi thiếu (`instance_fits`); `room` là phép kiểm chỉ đọc
-    (`instance_room`: phần giữ đã trừ byte thả được). `used` = byte đã ghi vào buffer của lớp (`LayerBuild::used`)."""
+    """Phép nhận chỗ của lớp trên phần giữ trừu tượng: `budget` = ngân sách GPU trừ phần giữ không thả được; `slot` =
+    byte của một bậc ô rảnh của pool (thả được theo thang); `scene` = byte `R`; `cpu` = chỗ CPU của byte instance
+    (mặc định không chạm). `room` là phép kiểm chỉ đọc (`instance_room`, `gpu/draw.rs:1758-1773`: phần giữ đã trừ mọi
+    byte thả được, `R` thả được nên không tính). `used` = byte đã ghi vào buffer của lớp (`LayerBuild::used`).
 
-    def __init__(self, budget, slot):
-        self.budget, self.slot, self.released, self.used = budget, slot, False, 0
+    `fits` (fix10, review r10 mục 4) chép VÒNG LẶP của `Gpu::instance_fits` (`gpu/draw.rs:1740-1753`, `R` vắng) và của
+    `Admit::reclaim` + `admit_with_scene` (`gpu/admit.rs:137-152`, `:223-244`, `R` sống): vừa (CPU và GPU) ⇒ nhận; chỉ
+    thiếu CPU ⇒ từ chối, không thả gì; thiếu GPU ⇒ thả bậc ô rảnh kế rồi xét lại; hết bậc ⇒ thả `R` (nếu có) rồi xét
+    lại; hết ⇒ từ chối. Thả là THẬT kể cả khi cuối cùng từ chối (tác dụng phụ còn lại: ô rảnh và `R` đã thả). Bản trước
+    chỉ thả khi thả xong sẽ đủ chỗ. `released` = số bậc ô rảnh và `R` đã thả."""
+
+    def __init__(self, budget, slot, cpu=None, scene=0):
+        self.budget, self.used, self.scene, self.released = budget, 0, scene, 0
+        self.cpu = HUGE if cpu is None else cpu
+        self.pool = [slot] if slot else []
 
     def free(self):
-        return self.budget - self.used - (0 if self.released else self.slot)
+        return self.budget - self.used - sum(self.pool) - self.scene
 
     def room(self, n):
-        return self.free() + (0 if self.released else self.slot) >= n
+        return self.used + n <= self.cpu and self.budget - self.used >= n
 
     def fits(self, n):
-        if self.free() >= n:
-            return True
-        if not self.released and self.free() + self.slot >= n:
-            self.released = True
-            return True
-        return False
+        while True:
+            if self.used + n <= self.cpu and self.free() >= n:
+                return True
+            if self.free() >= n:
+                return False  # chỉ thiếu CPU: thả byte GPU không giúp, không thả gì
+            if self.pool:
+                self.pool.pop(0)
+            elif self.scene:
+                self.scene = 0
+            else:
+                return False
+            self.released += 1
 
 
 class Layer:
