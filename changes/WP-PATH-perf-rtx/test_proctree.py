@@ -443,15 +443,16 @@ def async_text(name):
 
 def lifecycle(Tm, kind, fail=(), async_fail=(), comm=False):
     """Một vòng đời trên thế giới giả (`kind`: "job" hay "group"): `start` (ống ra là PIPE), [`comm`: gốc tự thoát rồi
-    `communicate`], `stop_and_verify`, với các điểm `fail` và tên nền `async_fail` lỗi. Trả trạng thái để kiểm bất biến
-    (`fault_problems`)."""
+    `communicate`], `stop_and_verify` rồi gọi lại `stop_and_verify` (đóng lại handle nếu lần đầu đóng lỗi), với các
+    điểm `fail` và tên nền `async_fail` lỗi. Trả trạng thái để kiểm bất biến (`fault_problems`)."""
     world, faults = World(), Faults(fail, async_fail)
     if kind == "job":
         backend = Tm.JobBackend(WorldJobApi(world, faults))
     else:
         backend = Tm.GroupBackend(WorldGroupApi(world, faults))
     out = types.SimpleNamespace(kind=kind, world=world, faults=faults, backend=backend, error=None, left=None,
-                                start_fired=None, start_len=None, comm=comm, comm_out=None, comm_error=None)
+                                start_fired=None, start_len=None, comm=comm, comm_out=None, comm_error=None,
+                                left2=None, kept_after_first=False, second_calls=0)
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(Tm.subprocess, "Popen", world_popen(world, faults, kind == "job")))
         stack.enter_context(mock.patch.object(Tm, "threading", thread_proxy(faults)))
@@ -473,6 +474,10 @@ def lifecycle(Tm, kind, fail=(), async_fail=(), comm=False):
                 except BaseException as e:  # noqa: BLE001 - lỗi của communicate là kết quả cần kiểm
                     out.comm_error = e
             out.left = tree.stop_and_verify(3.0)
+            out.kept_after_first = getattr(backend, "job", None) is not None
+            calls = len(faults.trace)
+            out.left2 = tree.stop_and_verify(3.0)
+            out.second_calls = len(faults.trace) - calls
     out.alive = world.alive()
     out.violations = list(world.violations)
     world.release()
@@ -508,7 +513,8 @@ def fault_problems(out):
     trong thông báo (không nuốt); (5) handle job mở = đóng, hoặc lỗi đóng đã được báo VÀ handle vẫn được giữ; (6) mọi
     ống đã đóng; (7) KHÔNG NUỐT LỖI của luồng phụ (mục 1 của Codex pathb9rtx-r8): lỗi đọc ống hay chờ gốc đã chèn ⇒
     `communicate` ném `TreeError` nêu MỌI lỗi đó (`errors` đủ), không trả kết quả như bình thường; không lỗi ⇒ trả đúng
-    dữ liệu của ống."""
+    dữ liệu của ống; (8) gọi lại `stop_and_verify` (mục 3 của Codex pathb9rtx-r8): handle đã đóng ⇒ đúng kết quả cũ,
+    không lời gọi nào; handle còn giữ ⇒ thử đóng lại, đóng được thì kết quả không còn lỗi đóng."""
     problems = list(out.violations)
     fired = out.faults.main_fired()
     if out.error is not None:
@@ -520,9 +526,17 @@ def fault_problems(out):
         if lost:
             problems.append(f"start lỗi, thông báo nuốt lỗi {lost}: {reported}")
     else:
-        reported = " ".join(out.left)
+        reported = " ".join(out.left + out.left2)
         if out.comm:
             problems += comm_problems(out)
+        if not out.kept_after_first and (out.left2 != out.left or out.second_calls):
+            problems.append(f"gọi lại stop_and_verify khi handle đã đóng phải trả đúng kết quả cũ, không gọi gì: "
+                            f"{out.left} → {out.left2}, {out.second_calls} lời gọi")
+        if out.kept_after_first and not out.second_calls:
+            problems.append(f"handle còn giữ mà lần gọi lại stop_and_verify không thử đóng lại: {out.left2}")
+        if out.kept_after_first and out.world.opened == out.world.closed and \
+                any("đóng handle" in item for item in out.left2):
+            problems.append(f"đóng lại handle đã xong mà kết quả vẫn báo lỗi đóng: {out.left2}")
         if out.start_fired:
             problems.append(f"start nuốt lỗi {fired[:out.start_fired]}")
         if out.alive and not out.left:
@@ -801,6 +815,29 @@ def check_count_respects_deadline(Rm, tmp):
     if seen != [0.5, 30]:
         return f"ps của GroupApi.group_size nhận hạn {seen}, cần [0.5, 30] (min(còn lại, 30))"
     return None
+
+
+def check_close_is_retried(Rm, tmp):
+    """Mục 3 của Codex pathb9rtx-r8, qua giao diện `ProcessTree`: CloseHandle lỗi ⇒ lỗi được báo, handle giữ; gọi lại
+    `stop_and_verify` ⇒ THỬ ĐÓNG LẠI (không dừng lại cây); lại lỗi ⇒ báo lỗi mới, handle vẫn giữ; thành công ⇒ kết quả
+    cập nhật (cây đã trống: rỗng), mở = đóng; gọi tiếp ⇒ kết quả cũ, không lời gọi nào."""
+    api = FakeJobApi(fail=("close",))
+    tree = job_start(Rm.T, api)
+    results = [tree.stop_and_verify(0.2), tree.stop_and_verify(0.2)]
+    api.fail.clear()
+    results += [tree.stop_and_verify(0.2), tree.stop_and_verify(0.2)]
+    names = api.names()
+    if any("giả lập: close lỗi" not in " ".join(r) for r in results[:2]):
+        return f"đóng handle lỗi mà không báo ở mỗi lần: {results[:2]}"
+    if results[2:] != [[], []]:
+        return f"đóng lại handle đã xong (cây trống) mà kết quả không cập nhật: {results[2:]}"
+    if tree.backend.job is not None or names.count("close") != 3 or names.count("create") != 1:
+        return f"đóng lại: handle {tree.backend.job}, lời gọi {names} (cần 1 create, 3 close: lỗi, lỗi, xong)"
+    if names.count("terminate") != 1:
+        return f"gọi lại chỉ được đóng handle, không dừng lại cây: {names}"
+    return None
+
+
 STATE_TABLE = "Bảng trạng thái của vòng đời cây"
 
 
@@ -1121,7 +1158,7 @@ def check_breakaway_is_refused(Rm, tmp):
 
 LOGIC_CHECKS = [check_job_is_ready_before_the_child_runs, check_job_survivors_are_reported,
                 check_job_failures_refuse_to_run, check_fault_injection_job, check_fault_injection_group,
-                check_count_respects_deadline]
+                check_count_respects_deadline, check_close_is_retried]
 REAL_CHECKS = [check_group_kill_needs_an_unreaped_root, check_three_level_tree_is_reaped, check_failed_stop_is_reported,
                check_partial_stop_is_reported, check_normal_exit_reaps_leftovers, check_timed_out_run,
                check_build_timeout, check_breakaway_is_refused, check_real_start_faults, check_real_communicate_faults]
@@ -1190,6 +1227,9 @@ class JobLogicTest(unittest.TestCase):
 
     def test_count_respects_deadline(self):
         self.assertIsNone(check_count_respects_deadline(R, None))
+
+    def test_close_is_retried(self):
+        self.assertIsNone(check_close_is_retried(R, None))
 
     def test_close_failure_keeps_the_job_handle(self):
         # Mục 3 của Codex pathb9rtx-r7: CloseHandle lỗi ⇒ handle vẫn được giữ (đóng lại được), lỗi luôn được báo dù cây
@@ -1466,6 +1506,9 @@ TREE_MUTANTS = [
     ("proctree.py", "phép đếm không nhận thời gian còn lại",
      [("n = self.backend.count(max(0.0, deadline - time.monotonic()))", "n = self.backend.count(PS_TIMEOUT)")]),
     ("proctree.py", "ps không nhận hạn còn lại", [("timeout=min(timeout, PS_TIMEOUT))", "timeout=PS_TIMEOUT)")]),
+    # Mục 3 của Codex pathb9rtx-r8 (gọi lại khi handle còn giữ phải đóng lại):
+    ("proctree.py", "gọi lại trả kết quả cũ, không đóng lại handle",
+     [("        elif not self._unclosed:\n", "        else:\n")]),
     ("proctree.py", "đổi killpg thành kill(pid)",
      [("        os.killpg(pgid, signal.SIGKILL)\n", "        os.kill(pgid, signal.SIGKILL)\n")]),
     ("proctree.py", "bỏ start_new_session",

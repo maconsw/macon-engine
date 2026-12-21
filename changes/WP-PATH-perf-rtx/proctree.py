@@ -42,7 +42,8 @@ mục còn sót) và mọi lỗi dọn. Không đường dọn nào nuốt lỗi
 Không nuốt lỗi của luồng phụ (mục 1 của Codex pathb9rtx-r8): lỗi đọc ống hay chờ gốc được ghi (`ProcessTree._fail`),
 không thay bằng đầu ra giả; `communicate` ném `TreeError` gom MỌI lỗi đó (`errors`). Quy tắc nguồn tự động
 (`test_proctree.SwallowRuleTest`, AST): mọi khối `except` của mô-đun này phải ném hoặc ghi lỗi vào nơi được tổng hợp.
-Một hạn (mục 2): `stop_and_verify(t)` tính hạn trước khi dừng; phép đếm nhận thời gian còn lại.
+Một hạn (mục 2): `stop_and_verify(t)` tính hạn trước khi dừng; phép đếm nhận thời gian còn lại. Đóng lại handle (mục 3):
+đóng lỗi thì lần gọi sau của `stop_and_verify` thử đóng lại.
 """
 
 import ctypes
@@ -360,7 +361,8 @@ class ProcessTree:
 
     def __init__(self, argv, backend, **kw):
         self.backend = backend
-        self.proc = self.pid = self._result = None
+        self.proc = self.pid = self._result = self._stopped = self._tool = None
+        self._unclosed = False
         self._out, self._threads, self._handed, self._errors = {}, [], set(), []
         backend.prepare()
         # Khối bảo vệ DUY NHẤT (mục 1 của Codex pathb9rtx-r7): từ `Popen`, MỌI bước (tạo tiến trình, gán vào cây, tạo
@@ -392,6 +394,8 @@ class ProcessTree:
         chỉ khi ĐÃ XÁC MINH; còn lại "hoàn tác KHÔNG xong" kèm từng mục) và MỌI lỗi dọn. Chỉ trả nguyên lỗi gốc khi hoàn
         tác xong không lỗi dọn nào VÀ chưa có tiến trình (`Popen` lỗi) hay lỗi gốc không phải `Exception` (Ctrl+C)."""
         left, tool = self._halt(ABORT_TIMEOUT, undo=True)
+        self._stopped, self._tool = list(left), tool
+        self._close(left)
         self._result = left
         if not left and not tool and (self.proc is None or not isinstance(error, Exception)):
             return error
@@ -485,9 +489,9 @@ class ProcessTree:
         """Dừng cây (`backend.kill`; hoàn tác: thêm dừng gốc qua handle), xác minh cây TRỐNG theo cơ chế của hệ điều
         hành (`backend.count`), rồi thu hồi gốc, cùng MỘT hạn `timeout` giây tính từ trước khi dừng (mục 2 của Codex
         pathb9rtx-r8: phép đếm nhận thời gian còn lại; đếm trước nên chờ gốc không ăn hết hạn của phép đếm; cây trống thì
-        gốc đã thoát, chờ trả ngay); hoàn tác: đóng ống chưa giao cho luồng đọc; đóng handle sau cùng. Không nuốt lỗi:
-        lỗi của từng bước dừng, đếm, đóng ống vào `tool`; mỗi điều CHƯA XÁC MINH được (gốc chưa thoát hay không chờ được,
-        cây còn hay không đếm được, handle không đóng được) là một mục của `left`. Trả `(left, tool)`."""
+        gốc đã thoát, chờ trả ngay); hoàn tác: đóng ống chưa giao cho luồng đọc. Handle được đóng sau đó (`_close`).
+        Không nuốt lỗi: lỗi của từng bước dừng, đếm, đóng ống vào `tool`; mỗi điều CHƯA XÁC MINH được (gốc chưa thoát hay
+        không chờ được, cây còn hay không đếm được) là một mục của `left`. Trả `(left, tool)`."""
         left, tool = [], []
         if self.proc is not None:
             deadline = time.monotonic() + timeout
@@ -512,22 +516,35 @@ class ProcessTree:
                     stream = getattr(self.proc, name, None)
                     if stream is not None and name not in self._handed:
                         attempt(tool, f"đóng {name}", stream.close)
+        return left, tool
+
+    def _close(self, left):
+        """Đóng handle (`backend.close`). Lỗi ⇒ một mục của `left` (LUÔN báo, kể cả khi cây đã trống: mục 3 của Codex
+        pathb9rtx-r7), handle vẫn được giữ và `_unclosed` để lần gọi sau của `stop_and_verify` đóng lại (mục 3 của Codex
+        pathb9rtx-r8)."""
         try:
             self.backend.close()
-        except Exception as e:  # noqa: BLE001 - handle không đóng được LUÔN được báo (mục 3 của Codex pathb9rtx-r7)
+        except Exception as e:  # noqa: BLE001 - như trên
+            self._unclosed = True
             left.append(f"đóng handle ({self.backend.what()}) lỗi ({type(e).__name__}: {e}): handle vẫn được giữ")
-        return left, tool
+        else:
+            self._unclosed = False
 
     def stop_and_verify(self, timeout):
         """Dừng cả cây (`backend.kill`), xác minh cây TRỐNG theo cơ chế của hệ điều hành (`backend.count`), rồi thu hồi
-        gốc, cùng một hạn `timeout` giây; đóng job sau cùng (`_halt`). Trả danh sách mục còn sót (rỗng = đã dừng, đã xác
-        minh VÀ đã đóng handle); lỗi của công cụ dừng/đếm chỉ kèm theo khi còn sót (cây trống đã xác minh thì không tin
-        mã của công cụ), lỗi đóng handle luôn là một mục. Gọi lại trả đúng kết quả lần đầu."""
-        if self._result is not None:
+        gốc, cùng một hạn `timeout` giây (`_halt`); đóng handle sau cùng (`_close`). Trả danh sách mục còn
+        sót (rỗng = đã dừng, đã xác minh VÀ đã đóng handle); lỗi của công cụ dừng/đếm chỉ kèm theo khi còn sót (cây trống
+        đã xác minh thì không tin mã của công cụ), lỗi đóng handle luôn là một mục. Gọi lại: handle đã đóng ⇒ đúng kết
+        quả lần trước, không làm gì; handle còn giữ vì đóng lỗi ⇒ CHỈ thử đóng lại (không dừng lại cây) và trả kết quả
+        cập nhật (mục 3 của Codex pathb9rtx-r8)."""
+        if self._result is None:
+            self._stopped, self._tool = self._halt(timeout, undo=False)
+        elif not self._unclosed:
             return list(self._result)
-        left, tool = self._halt(timeout, undo=False)
-        if left and tool:
-            left = [f"{item} (công cụ dừng: {'; '.join(tool)})" for item in left]
+        left = list(self._stopped)
+        self._close(left)
+        if left and self._tool:
+            left = [f"{item} (công cụ dừng: {'; '.join(self._tool)})" for item in left]
         self._result = left
         return list(left)
 
