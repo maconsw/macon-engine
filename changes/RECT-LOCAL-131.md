@@ -216,3 +216,23 @@ Chưa đo. Shader đơn giản hơn (một varying `vec2` ít hơn, thêm một 
   ba shader `rect.wgsl`, `paint_rect.wgsl`, `shadow.wgsl`.
 - Ảnh có thể đổi trên adapter có nội suy kém chính xác hơn tâm pixel (D3D), ở pixel mép trong đoạn tuyến tính của sRGB;
   theo hướng gần tham chiếu CPU hơn. Golden GPU hiện có không đổi trên llvmpipe (mục 5).
+
+## 8. Cổng GPU Windows (chủ dự án duyệt 2026-12-21, bình luận trên #197)
+
+Quyết định: được đổi `.github/workflows/ci.yml` để Windows có cổng GPU thật tương đương Linux, không bỏ test/golden, không
+đổi dung sai, không ép backend Linux. Đề xuất (a)+(b) của mục 7 được thay bằng cổng đầy đủ hơn:
+
+- Job `gpu-linux` thành job `gpu` có ma trận hai chân; tên hiển thị của chân Linux GIỮ NGUYÊN
+  (`gpu offscreen tests (ubuntu, lavapipe)`), chân mới là `gpu offscreen tests (windows, WARP)`. Danh sách `GPU_TESTS` vẫn
+  một nguồn duy nhất cho cả hai. Mọi chỗ khác (tài liệu cũ, chú thích) nói `gpu-linux` nghĩa là chân Linux của job `gpu`.
+- Cả hai chân: `MACON_REQUIRE_GPU=1`, `--nocapture`, bước ví dụ `runtime_headless`, bước `cargo test --lib`, và bước "Không được
+  xanh giả" (cấm `SKIPPED:` và `HANG:`, đếm `SKIPPED-CAPABILITY:`, đòi đủ binary, đòi có dòng
+  `adapter (prefer_software=true): <adapter phần mềm>`: `llvmpipe` ở Linux, `Microsoft Basic Render Driver` ở Windows), và
+  tóm tắt có danh sách dòng `adapter`/`MEASURED`/`SKIPPED-CAPABILITY` trong step summary.
+- Chân Windows chỉ khác Linux ở: không cài lavapipe/font (runner Windows có sẵn adapter WARP và font hệ thống); hạn thời gian dài
+  hơn (45 phút, biên dịch trên Windows chậm hơn).
+- Job `check` (ma trận ubuntu/windows) giữ nguyên.
+- README dòng CI sửa một câu cho đúng tên job mới (README vẫn chờ chủ dự án duyệt nội dung).
+- Chưa biết trước: chân Windows có làm đỏ test GPU nào chưa từng chạy với `MACON_REQUIRE_GPU=1` trên WARP hay không; nếu
+  đỏ, đó là phát hiện thật, báo cáo, không nới cổng.
+
