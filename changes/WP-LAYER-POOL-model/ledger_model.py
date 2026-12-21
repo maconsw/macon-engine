@@ -1,0 +1,352 @@
+# Mô hình sổ của pool ở pb2 (WP-LAYER-POOL 3.3.4, #179): MỌI nơi đọc byte pool / ngân sách (bảng B2) đọc qua một hàm
+# `accounted()`; byte ô đã thả nằm ở `pending_release` tới khi GPU xong submit cuối của ô (Q-P5). Cục bộ, không ghi tệp,
+# seed cố định. Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py (kết quả in ra phải trùng từng dòng
+# khối A.4 của WP-LAYER-POOL.md; check_plan.py kiểm điều đó và chạy các đột biến ở cuối tệp này).
+#
+# Hai phía độc lập:
+#  - "cài đặt": `Pool` giữ bộ đếm sổ CỘNG DỒN theo thao tác (held, reserved, pending, phần `R`), như `ResourceLedger`;
+#    mỗi nơi đọc của bảng B2 là một hàm `r_*` viết theo công thức MỚI của kế hoạch (đột biến: công thức cũ).
+#  - "oracle": tính lại từ mảng ô (`Slot`) sau MỌI thao tác, không qua bộ đếm: tổng, phần `R` sống (gồm `R` đang
+#    `Pending(HeldGrant)`), phần còn lại, và byte thực sự rời sổ khi thả (thả thử trên bản sao rồi đọc lại).
+# Đẳng thức `total == scene + others` và mọi nơi đọc được kiểm ở mọi trạng thái của bộ ngẫu nhiên, kể cả giữa các lần
+# kiểm của một lần thử, giữa evict_idle và commit, khi có ô Pending(HeldGrant) và khi `R` vừa tạo chưa commit.
+#
+# Mỗi `assert` mang nhãn của nơi đọc (vd. `[B2 hard_fits]`); check_plan.py đòi mỗi đột biến bị đúng nhãn đó bắt.
+import copy
+import random
+import sys
+
+R_BYTES = 1920 * 1080 * 4  # `R` 1920 × 1080, 4 byte/px
+T_BYTES = 600 * 450 * 4  # target lớp 600 × 450
+OUTSIDE = 1_000_000  # phần giữ ngoài pool (cố định + texture ứng dụng), không đổi trong mô hình
+FIXED = 600_000  # phần cố định (trong OUTSIDE)
+MAX = 40_000_000
+
+
+class Slot:
+    def __init__(self, sid, size, owner):
+        self.sid, self.size, self.owner = sid, size, owner  # owner: 'scene' (R) hoặc 'transient'
+        self.state = 'grant'  # 'grant' = Pending(HeldGrant) (byte ở reserved), 'live' = Committed, 'releasing'
+        self.use = 'inuse'  # 'inuse' | 'idle' (chỉ ô tạm)
+        self.pinned = True
+        self.last_submit = None  # submit lớn nhất đã dùng ô; None: chưa submit lần nào
+        self.release_at = None  # submit mà GPU phải xong để byte rời sổ
+
+
+class Pool:
+    """Pool + sổ của pool (pb2). Bộ đếm sổ cộng dồn; mọi nơi đọc đi qua `accounted()`."""
+
+    def __init__(self):
+        self.slots, self.next_id = {}, 0
+        self.held = self.reserved = self.pending = 0
+        self.scene_reserved = self.scene_held = 0  # phần của mục `SceneTarget` còn sống
+        self.scene_id = None
+        self.submits = self.completed = 0
+
+    # ---- thao tác của pool (mỗi thao tác sổ ở đúng một chỗ, 3.3.3) ----
+    def create(self, size, owner):
+        s = Slot(self.next_id, size, owner)
+        self.next_id += 1
+        self.slots[s.sid] = s
+        self.reserved += size  # try_reserve ⇒ Pending(HeldGrant)
+        if owner == 'scene':
+            self.scene_reserved += size
+            self.scene_id = s.sid
+        return s.sid
+
+    def acquire(self, size):
+        for s in self.slots.values():
+            if s.owner == 'transient' and s.use == 'idle' and s.state != 'releasing' and s.size == size:
+                s.use, s.pinned = 'inuse', True
+                return s.sid
+        return self.create(size, 'transient')
+
+    def ensure_scene(self):
+        if self.scene_id is None:
+            return self.create(R_BYTES, 'scene')
+        self.slots[self.scene_id].pinned = True
+        return self.scene_id
+
+    def submit(self):
+        self.submits += 1
+        for s in self.slots.values():
+            if s.pinned and s.state != 'releasing':
+                s.last_submit = self.submits
+
+    def commit_all(self):
+        for s in self.slots.values():
+            if s.state == 'grant':
+                s.state = 'live'
+                self.reserved -= s.size
+                self.held += s.size
+                if s.owner == 'scene':
+                    self.scene_reserved -= s.size
+                    self.scene_held += s.size
+
+    def end_frame(self):
+        for s in self.slots.values():
+            if s.owner == 'transient' and s.state != 'releasing':
+                s.use = 'idle'
+            s.pinned = False
+
+    def release(self, sid):
+        """begin_release(last_submit) + confirm_released + maintain không chặn (3.3.3, 3.3.4)."""
+        s = self.slots[sid]
+        if s.state == 'grant':
+            self.reserved -= s.size
+            if s.owner == 'scene':
+                self.scene_reserved -= s.size
+        else:
+            self.held -= s.size
+            if s.owner == 'scene':
+                self.scene_held -= s.size
+        if s.owner == 'scene':
+            self.scene_id = None
+        self.pending += s.size
+        s.state = 'releasing'
+        s.release_at = self.submits if s.last_submit is None else s.last_submit
+        self.maintain()
+
+    def maintain(self):
+        for sid in [sid for sid, s in self.slots.items() if s.state == 'releasing' and s.release_at <= self.completed]:
+            self.pending -= self.slots[sid].size
+            del self.slots[sid]
+
+    def complete_up_to(self, k):
+        self.completed = max(self.completed, min(k, self.submits))
+        self.maintain()
+
+    def device_lost(self):
+        for sid in [sid for sid, s in self.slots.items() if s.state == 'releasing']:
+            self.pending -= self.slots[sid].size
+            del self.slots[sid]
+
+    def idle_unpinned(self):
+        return [s.sid for s in self.slots.values()
+                if s.owner == 'transient' and s.use == 'idle' and not s.pinned and s.state != 'releasing']
+
+    def evict_idle(self):
+        """`release_idle` (thang thả ô rảnh, `SceneRoom::evict_idle`)."""
+        for sid in self.idle_unpinned():
+            self.release(sid)
+
+    def shed_scene(self):
+        if self.scene_id is not None and not self.slots[self.scene_id].pinned:
+            self.release(self.scene_id)
+
+    def abandon(self):
+        """Lần thử bị bỏ trước khi có kết quả scope: thả mọi ô Pending (`held.begin_release(last_submit)`)."""
+        for sid in [sid for sid, s in self.slots.items() if s.state == 'grant']:
+            self.release(sid)
+
+    # ---- hàm đọc duy nhất (B2) ----
+    def accounted(self):
+        """PoolBytes { total, scene }: total = held + reserved + pending_release của sổ pool; scene = phần dành trước
+        hoặc đã commit của mục `SceneTarget` CÒN SỐNG (gồm `R` đang Pending(HeldGrant), Codex r3)."""
+        return self.held + self.reserved + self.pending, self.scene_held + self.scene_reserved
+
+    def release_gain(self, sids):
+        """Byte rời sổ NGAY khi thả các ô `sids`: chỉ ô mà GPU đã xong submit cuối (hoặc chưa submit lần nào và mọi submit
+        đã xong); phần còn lại sang pending_release và vẫn được tính (Q-P5)."""
+        gain = 0
+        for sid in sids:
+            s = self.slots[sid]
+            at = self.submits if s.last_submit is None else s.last_submit
+            if at <= self.completed:
+                gain += s.size
+        return gain
+
+    def bytes_live(self):
+        """`targets.bytes()` hôm nay (Σ ô sống của sổ pool), chỉ còn cho phép đối chiếu I-L1."""
+        return sum(s.size for s in self.slots.values() if s.state != 'releasing')
+
+    def bytes_transient(self):
+        """`targets.bytes_transient()` hôm nay (ô tạm sống), chỉ còn cho phép đối chiếu I-L1."""
+        return sum(s.size for s in self.slots.values() if s.state != 'releasing' and s.owner == 'transient')
+
+
+# ---- các nơi đọc của bảng B2 (công thức mới; đột biến thay bằng công thức cũ) ----
+def r_gpu_bytes_held(p):
+    total, scene = p.accounted()
+    return FIXED + total + (OUTSIDE - FIXED)
+
+
+def r_held_without_scene(p):
+    total, scene = p.accounted()
+    return OUTSIDE + (total - scene)
+
+
+def r_texture_budget(p):
+    total, scene = p.accounted()
+    return MAX - (FIXED + total)
+
+
+def r_rest(p):
+    """`rest` của `choose_path`: phần giữ ngoài pool (`held_outside_pool`)."""
+    return OUTSIDE
+
+
+def r_hard_fits(p, rest, size):
+    """`SceneRoom::hard_fits`: đọc lại `accounted()` ở MỖI lần gọi (sau mỗi evict_idle / drop_texture)."""
+    total, scene = p.accounted()
+    return rest + (total - scene) + size <= MAX
+
+
+def r_branch_held_after_idle(p):
+    """`samples::branch`: phần giữ (không `R`) sau khi thả ô rảnh (nhánh ReleaseIdle)."""
+    return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())
+
+
+def r_instance_room_held(p):
+    """`Gpu::instance_room`: phần giữ đã trừ phần mà thang thả ô rảnh sẽ trả NGAY."""
+    return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())
+
+
+def r_admit_reclaim(p):
+    """`Admit::reclaim`: thả ô rảnh từng bậc; phần giữ của phiên trừ byte rời sổ thật (release_gain), không trừ cỡ ô."""
+    held = r_held_without_scene(p)
+    for sid in p.idle_unpinned():
+        gain = p.release_gain([sid])
+        p.release(sid)
+        held -= gain
+    return held
+
+
+def r_scene_gain(p):
+    """Phần `R` mà thả `R` trả NGAY (vế `scene` của `Accounting::admission`, FitsAfterShed; Q-P15)."""
+    if p.scene_id is None or p.slots[p.scene_id].pinned:
+        return 0
+    return p.release_gain([p.scene_id])
+
+
+# ---- oracle (từ mảng ô, không qua bộ đếm) ----
+def oracle(p):
+    total = sum(s.size for s in p.slots.values())
+    scene = sum(s.size for s in p.slots.values() if s.owner == 'scene' and s.state in ('grant', 'live'))
+    others = sum(s.size for s in p.slots.values() if not (s.owner == 'scene' and s.state in ('grant', 'live')))
+    return total, scene, others
+
+
+def check_all(p, stats):
+    total, scene, others = oracle(p)
+    acc = p.accounted()
+    assert acc == (total, scene) and acc[0] == acc[1] + others, ('[B2 đẳng thức]', acc, total, scene, others)
+    assert r_gpu_bytes_held(p) == OUTSIDE + total, ('[B2 gpu_bytes_held]', r_gpu_bytes_held(p), OUTSIDE + total)
+    assert r_held_without_scene(p) == OUTSIDE + others, ('[B2 held_without_scene]',)
+    assert r_texture_budget(p) == MAX - FIXED - total, ('[B2 texture_budget]',)
+    for size in (T_BYTES, R_BYTES):
+        want = OUTSIDE + others + size <= MAX
+        assert r_hard_fits(p, r_rest(p), size) == want, ('[B2 hard_fits]', size, want)
+    idle = p.idle_unpinned()
+    if idle:
+        q = copy.deepcopy(p)
+        q.evict_idle()
+        after = OUTSIDE + oracle(q)[2]
+        assert r_branch_held_after_idle(p) == after, ('[B2 samples::branch]', r_branch_held_after_idle(p), after)
+        assert r_instance_room_held(p) == after, ('[B2 instance_room]', r_instance_room_held(p), after)
+        q = copy.deepcopy(p)
+        assert r_admit_reclaim(q) == OUTSIDE + oracle(q)[2], ('[B2 Admit::reclaim]',)
+        stats['idle'] += 1
+        if p.release_gain(idle) < sum(p.slots[s].size for s in idle):
+            stats['idle_gpu_busy'] += 1
+    if p.scene_id is not None and not p.slots[p.scene_id].pinned:
+        q = copy.deepcopy(p)
+        before = oracle(q)[0]
+        q.shed_scene()
+        assert r_scene_gain(p) == before - oracle(q)[0], ('[B2 shed R]', r_scene_gain(p), before - oracle(q)[0])
+    stats['states'] += 1
+    if any(s.state == 'grant' for s in p.slots.values()):
+        stats['grant'] += 1
+    if p.scene_id is not None and p.slots[p.scene_id].state == 'grant':
+        stats['scene_grant'] += 1
+    if p.pending > 0:
+        stats['pending'] += 1
+
+
+def random_suite(sequences=3000, ops=60, seed=20261221):
+    stats = {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy', 'evict_before_commit')}
+    rng = random.Random(seed)
+    for _ in range(sequences):
+        p = Pool()
+        for _ in range(ops):
+            r = rng.random()
+            if r < 0.25:
+                p.acquire(rng.choice([T_BYTES, T_BYTES, 256 * 256 * 4]))
+            elif r < 0.32:
+                p.ensure_scene()
+            elif r < 0.42:
+                if any(s.state == 'grant' for s in p.slots.values()) and p.idle_unpinned():
+                    stats['evict_before_commit'] += 1
+                p.evict_idle()  # giữa các lần kiểm, có thể trước commit
+            elif r < 0.47:
+                p.shed_scene()
+            elif r < 0.67:  # kết thúc lần thử: submit, commit, end_frame
+                p.submit()
+                p.commit_all()
+                p.end_frame()
+            elif r < 0.72:  # lần thử bị bỏ trước kết quả scope
+                p.abandon()
+                p.end_frame()
+            elif r < 0.92:
+                p.complete_up_to(p.completed + rng.choice([0, 1, 2]))
+            elif r < 0.94:
+                p.device_lost()
+            else:
+                p.maintain()
+            check_all(p, stats)
+    for k, v in stats.items():
+        assert v > 0, ('[B2 phủ trạng thái]', k)
+    return stats
+
+
+def fixed_cases():
+    # Codex r3 (1): cấp `R` sau khi đuổi ô rảnh mà GPU chưa xong submit cuối của ô. Ngân sách vừa đúng phần ngoài pool
+    # + `R`; ô tạm 1.080.000 B rảnh từ khung trước (submit 1, GPU chưa xong).
+    global MAX
+    st = {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy')}
+    saved, MAX = MAX, OUTSIDE + R_BYTES
+    try:
+        p = Pool()
+        p.acquire(T_BYTES)
+        p.submit()
+        p.commit_all()
+        p.end_frame()
+        check_all(p, st)
+        p.evict_idle()  # SceneRoom::evict_idle: ô sang pending_release
+        check_all(p, st)  # đẳng thức và mọi nơi đọc, giữa evict_idle và lần kiểm kế tiếp
+        busy = r_hard_fits(p, r_rest(p), R_BYTES)
+        old = r_rest(p) + p.bytes_transient() + R_BYTES <= MAX  # công thức hôm nay: rest + bytes_transient
+        p.complete_up_to(1)
+        done = r_hard_fits(p, r_rest(p), R_BYTES)
+        assert (busy, old, done) == (False, True, True), ('[B2 hard_fits] ca Codex r3', busy, old, done)
+        print('cấp R sau đuổi ô rảnh, GPU chưa xong: hard_fits %s (công thức hôm nay %s); sau complete_up_to: %s'
+              % (busy, old, done))
+    finally:
+        MAX = saved
+    # Codex r3 (2): `R` vừa tạo (Pending(HeldGrant), chỉ commit cuối lần thử): `scene` gồm phần dành trước của `R`, nên
+    # phần giữ không `R` không đổi trước và sau commit.
+    p = Pool()
+    p.acquire(T_BYTES)
+    p.ensure_scene()
+    check_all(p, st)
+    before = (p.accounted(), r_held_without_scene(p))
+    p.submit()
+    p.commit_all()
+    after = (p.accounted(), r_held_without_scene(p))
+    check_all(p, st)
+    assert before == after and before[0][1] == R_BYTES, ('[B2 đẳng thức] R Pending', before, after)
+    print('R Pending(HeldGrant): total %d scene %d trước commit, total %d scene %d sau commit; held_without_scene %d cả hai'
+          % (before[0][0], before[0][1], after[0][0], after[0][1], before[1]))
+
+
+def main():
+    fixed_cases()
+    st = random_suite()
+    print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '
+          '(GPU chưa xong %d), evict_idle trước commit %d' % (st['states'], st['grant'], st['scene_grant'], st['pending'],
+                                                         st['idle'], st['idle_gpu_busy'], st['evict_before_commit']))
+
+
+if __name__ == '__main__':
+    main()
+    sys.exit(0)

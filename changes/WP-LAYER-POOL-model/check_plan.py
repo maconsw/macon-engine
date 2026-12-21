@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 PLAN = os.path.join(ROOT, 'changes', 'WP-LAYER-POOL.md')
 SRC = os.path.join(ROOT, 'crates', 'macon-engine', 'src')
-TIMEOUT = {'pool_model.py': 900, 'retry_model.py': 1800}
+TIMEOUT = {'pool_model.py': 900, 'retry_model.py': 1800, 'ledger_model.py': 600}
 MUTANT_TIMEOUT = 120
 
 
@@ -120,6 +120,30 @@ RETRY_PATTERNS = [
     ('overflow_fit', r'OVERFLOW theo thành viên: thử \(a\) (\[.*\])'),
     ('two', r'hai phần tử: (\d+) sự kiện (\[.*\])'),
 ]
+
+
+LEDGER_PATTERNS = [
+    ('r_after_evict', r'cấp R sau đuổi ô rảnh, GPU chưa xong: hard_fits (False|True) \(công thức hôm nay (False|True)\); '
+     r'sau complete_up_to: (False|True)'),
+    ('r_pending', r'R Pending\(HeldGrant\): total (\d+) scene (\d+) trước commit, total (\d+) scene (\d+) sau commit; '
+     r'held_without_scene (\d+) cả hai'),
+    ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
+     r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+)'),
+]
+
+
+def parse_ledger(lines):
+    got, unknown = parse(lines, LEDGER_PATTERNS)
+    v = {'unknown': unknown, 'problems': []}
+    for name, _ in LEDGER_PATTERNS:
+        if len(got.get(name, [])) != 1:
+            v['problems'].append('ledger_model: dòng %r xuất hiện %d lần (phải 1)' % (name, len(got.get(name, []))))
+    if v['problems']:
+        return v
+    v['r_after_evict'] = got['r_after_evict'][0].groups()
+    v['r_pending'] = tuple(int(x) for x in got['r_pending'][0].groups())
+    v['suite'] = tuple(int(x) for x in got['suite'][0].groups())
+    return v
 
 
 def ints(s):
@@ -389,6 +413,43 @@ RETRY_MUTANTS = [
      '[I-R6 hai phần tử]'),
 ]
 
+# Đột biến của mô hình sổ (A.4): mỗi nơi đọc của bảng B2 trở về công thức hôm nay (hoặc bản kế hoạch trước), mỗi đột
+# biến phải bị đúng nhãn của nơi đọc đó bắt.
+LEDGER_MUTANTS = [
+    ('gpu_bytes_held đọc targets.bytes() (bỏ pending_release, PP-35)', 'return FIXED + total + (OUTSIDE - FIXED)',
+     'return FIXED + p.bytes_live() + (OUTSIDE - FIXED)', '[B2 gpu_bytes_held]'),
+    ('held_without_scene đọc bytes_transient() (PP-36)', 'return OUTSIDE + (total - scene)\n',
+     'return OUTSIDE + p.bytes_transient()\n', '[B2 held_without_scene]'),
+    ('texture_budget đọc targets.bytes() (PP-25)', 'return MAX - (FIXED + total)', 'return MAX - (FIXED + p.bytes_live())',
+     '[B2 texture_budget]'),
+    ('SceneRoom::hard_fits đọc rest + bytes_transient() (Codex r3, PP-28)', 'return rest + (total - scene) + size <= MAX',
+     'return rest + p.bytes_transient() + size <= MAX', '[B2 hard_fits]'),
+    ('rest của choose_path = held_without_scene − bytes_transient (tính pending hai lần, PP-29)', '    return OUTSIDE\n',
+     '    return r_held_without_scene(p) - p.bytes_transient()\n', '[B2 hard_fits]'),
+    ('scene = held(SceneTarget), bỏ R Pending(HeldGrant) (Codex r3, PP-30)',
+     'return self.held + self.reserved + self.pending, self.scene_held + self.scene_reserved',
+     'return self.held + self.reserved + self.pending, self.scene_held', '[B2 đẳng thức]'),
+    ('total bỏ pending_release của sổ pool (PP-37)',
+     'return self.held + self.reserved + self.pending, self.scene_held + self.scene_reserved',
+     'return self.held + self.reserved, self.scene_held + self.scene_reserved', '[B2 đẳng thức]'),
+    ('samples::branch trừ mọi byte ô rảnh như đã thả (PP-31)',
+     'return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())\n\n\ndef r_instance_room_held',
+     'return r_held_without_scene(p) - sum(p.slots[s].size for s in p.idle_unpinned())\n\n\ndef r_instance_room_held',
+     '[B2 samples::branch]'),
+    ('instance_room trừ idle_reclaimable (PP-32)',
+     'return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())\n\n\ndef r_admit_reclaim',
+     'return r_held_without_scene(p) - sum(p.slots[s].size for s in p.idle_unpinned())\n\n\ndef r_admit_reclaim',
+     '[B2 instance_room]'),
+    ('Admit::reclaim trừ cỡ ô đã thả (PP-33)', 'gain = p.release_gain([sid])', 'gain = p.slots[sid].size',
+     '[B2 Admit::reclaim]'),
+    ('thả R tính là trả ngay toàn bộ byte R (PP-34)', 'return p.release_gain([p.scene_id])',
+     'return p.slots[p.scene_id].size', '[B2 shed R]'),
+]
+LEDGER_INVALID = [
+    ('hỏng cú pháp', 'R_BYTES = 1920', 'R_BYTES = = 1920'),
+    ('tên không tồn tại', 'T_BYTES = 600', 'T_BYTES = T_BYTES_ + 600'),
+]
+
 # Tự kiểm bộ phân loại: đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ" (không phải "bị bắt").
 INVALID_MUTANTS = [
     ('hỏng cú pháp', 'INHERIT = True', 'INHERIT = = True'),
@@ -458,12 +519,24 @@ def main(argv):
         print('(đầu ra đã lưu ở %s; không chạy mô hình, không phải lượt kiểm hợp lệ)' % argv[1])
         pool = open(os.path.join(argv[1], 'pool.txt'), encoding='utf-8').read().splitlines()
         retry = open(os.path.join(argv[1], 'retry.txt'), encoding='utf-8').read().splitlines()
+        ledger = open(os.path.join(argv[1], 'ledger.txt'), encoding='utf-8').read().splitlines()
     else:
         pool = run_model('pool_model.py')
         retry = run_model('retry_model.py')
-    p, r = parse_pool(pool), parse_retry(retry)
-    pre = ['đầu ra mô hình có dòng không bộ phân tích nào nhận: %r' % ln for ln in p['unknown'] + r['unknown']]
-    pre += r['problems']
+        ledger = run_model('ledger_model.py')
+    p, r, lg = parse_pool(pool), parse_retry(retry), parse_ledger(ledger)
+    pre = ['đầu ra mô hình có dòng không bộ phân tích nào nhận: %r' % ln
+           for ln in p['unknown'] + r['unknown'] + lg['unknown']]
+    pre += r['problems'] + lg['problems']
+    if lg['problems']:
+        for msg in pre:
+            print('LỆCH:', msg)
+        sys.exit('ledger_model: đầu ra thiếu dòng')
+    if lg['r_after_evict'] != ('False', 'True', 'True'):
+        pre.append('ca Codex r3 (cấp R sau đuổi ô rảnh) %r khác (False, True, True)' % (lg['r_after_evict'],))
+    if min(lg['suite']) == 0:
+        pre.append('sổ ngẫu nhiên: có trạng thái không được phủ %r' % (lg['suite'],))
+
     rows = model_rows()
     if set(r['cover']) != set(rows) or min(r['cover'].values()) == 0:
         pre.append('phủ dòng R-E %r khác ROWS %r hoặc có dòng 0' % (r['cover'], rows))
@@ -574,16 +647,18 @@ def main(argv):
         para('`T(k) = min(', 'N_RETRY_MAX = {}', str(model_const('N_MAX'))),
         para('- **Phần tử** =', 'SEEN_MAX = {}', str(seen)),
         para('- **Phần tử** =', 'phần tử thứ {} trở đi', str(seen + 1)),
+        para('**Kiểm của B2.**', '(A.4: {} trạng thái, 0 vi phạm', vn_int(lg['suite'][0])),
     ]
     # Ca chuyển nhóm in ra phải là đúng ba ca kế hoạch nêu (65/1/24.000, 80/8/24.000, 80/16/3.500).
     if sorted(mv) != [(65, 1, 24000), (80, 8, 24000), (80, 16, 3500)]:
         pre.append('ca chuyển nhóm %r khác ba ca của kế hoạch' % sorted(mv))
     blocks = (('### A.1 `pool_model.py`: đỉnh bộ nhớ theo thuật toán (#174)', pool),
-              ('### A.2 `retry_model.py`: lịch theo phần tử (#178)', retry))
+              ('### A.2 `retry_model.py`: lịch theo phần tử (#178)', retry),
+              ('### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte (#179)', ledger))
     text = open(PLAN, encoding='utf-8').read()
     n, problems, spans = evaluate(Doc(text), pins, blocks, rows)
     problems = pre + problems
-    n += 3  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm
+    n += 5  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ
     for msg in problems:
         print('LỆCH:', msg)
     # Ca âm tính của Codex r2: cột "Hôm nay" của S20 thành 999 (số đúng vẫn còn ở cột A1) ⇒ phải đỏ.
@@ -603,6 +678,10 @@ def main(argv):
     (c3, t3), (i3, j3), alive3 = mutate_model('retry_model.py', RETRY_MUTANTS, INVALID_MUTANTS, ['--fixed-only'])
     print('đột biến mô hình retry (--fixed-only): %d/%d bị bắt đúng phép kiểm' % (c3, t3))
     print('đột biến không hợp lệ phân loại đúng: %d/%d' % (i3, j3))
+    (c4, t4), (i4, j4), alive4 = mutate_model('ledger_model.py', LEDGER_MUTANTS, LEDGER_INVALID, [])
+    print('đột biến mô hình sổ (mỗi nơi đọc B2): %d/%d bị bắt đúng phép kiểm' % (c4, t4))
+    print('đột biến không hợp lệ (mô hình sổ) phân loại đúng: %d/%d' % (i4, j4))
+    alive3 = alive3 + alive4
     for a in alive + alive3:
         print('ĐỘT BIẾN SỐNG:', a)
     bad = len(problems) + len(alive) + len(alive3) + (0 if neg_red else 1) + (0 if gone_red else 1)
