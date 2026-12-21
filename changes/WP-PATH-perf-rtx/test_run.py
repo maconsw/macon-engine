@@ -446,6 +446,48 @@ class ReapTest(unittest.TestCase):
         self.assertRegex(text, r"\nRTX_END status=failed ended=\S+\n\Z")
 
 
+class SourcePinTest(unittest.TestCase):
+    """Mục 5 của Codex pathb9rtx-r2: HEAD và băm nguồn ghim TRƯỚC build, kiểm lại sau build (trước khi đo) và cuối
+    lượt; đổi ⇒ từ chối (trước đo: mã 2, chưa ghi log; cuối lượt: mã 7, `RTX_END status=failed`). Metadata ghi HEAD đã
+    ghim."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, "out")
+
+    def run_with_pins(self, pins):
+        seq = iter(pins)
+        argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", self.out]
+        with mock.patch.object(R, "source_pin", lambda: dict(next(seq))), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return R.main(argv)
+
+    def pin(self, head):
+        return {"head": head, "tree_clean": 1, "fr": "f" * 64, "fixtures": "e" * 64}
+
+    def test_unchanged_pin_records_the_pinned_head(self):
+        a = "a" * 40
+        self.assertEqual(self.run_with_pins([self.pin(a)] * 3), 0)
+        with open(os.path.join(self.out, "rtx-P1.log"), encoding="utf-8") as f:
+            self.assertIn(f" head={a} tree_clean=1 ", f.readline())
+
+    def test_change_during_build_is_refused_before_measuring(self):
+        code = self.run_with_pins([self.pin("a" * 40), self.pin("b" * 40)])
+        self.assertEqual(code, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "rtx-P1.log")), "chưa ghi log")
+
+    def test_change_during_measuring_fails_the_run(self):
+        code = self.run_with_pins([self.pin("a" * 40)] * 2 + [self.pin("c" * 40)])
+        self.assertEqual(code, 7)
+        with open(os.path.join(self.out, "rtx-P1.log"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"\nRTX_END status=failed ended=\S+\n\Z")
+
+    def test_source_hash_change_is_caught(self):
+        changed = dict(self.pin("a" * 40), fr="0" * 64)
+        self.assertEqual(self.run_with_pins([self.pin("a" * 40)] * 2 + [changed]), 7)
+
+
 class DriverTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

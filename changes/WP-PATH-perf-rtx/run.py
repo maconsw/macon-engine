@@ -17,17 +17,21 @@ Dùng (từ gốc worktree; xem tài liệu cho lệnh `gpu-run.sh` đầy đủ
   Thêm `--fake` vào hai lệnh trên: dữ liệu giả (`fake_frame_report.py` thay `frame_report`, không build, không GPU),
   để thử trọn quy trình; log ghi `fake=1` và parser không kết luận trên nó trừ khi có `--allow-fake` (mã thoát ≠ 0).
 
-Lượt `measure`: build `cargo build --release --locked -p macon-engine --example frame_report` (thư mục target theo
-`CARGO_TARGET_DIR` của gpu-run.sh), kiểm adapter (`frame_report path-gpu --adapter-only`: TỪ CHỐI adapter phần mềm
-(WARP, llvmpipe, lavapipe...), loại thiết bị khác `DiscreteGpu`, tên không chứa `--expect-adapter`, adapter không có
-timestamp), rồi `ROUNDS` = 5 vòng; vòng r chạy `kitlib.schedule(r)`: ba cấu hình MSAA xoay theo vòng, mỗi cấu hình
-`frame_report path --rounds 1 --frames 60 --first-round r --msaa M` rồi `frame_report path-gpu --rounds 1
+Lượt `measure`: ghim HEAD, cây sạch và băm nguồn (`source_pin`), build `cargo build --release --locked -p macon-engine
+--example frame_report` (thư mục target theo `CARGO_TARGET_DIR` của gpu-run.sh), kiểm lại phần ghim (đổi trong lúc
+build ⇒ mã 2), kiểm adapter (`frame_report path-gpu --adapter-only`: tên adapter do CHÍNH bộ vẽ báo; TỪ CHỐI adapter
+phần mềm (WARP, llvmpipe, lavapipe...), tên không chứa `--expect-adapter`, dòng config tuyên bố điều bộ vẽ không cho
+biết, như backend), rồi `ROUNDS` = 5 vòng; vòng r chạy `kitlib.schedule(r)`: ba cấu hình MSAA xoay theo vòng, mỗi cấu
+hình `frame_report path --rounds 1 --frames 60 --first-round r --msaa M` rồi `frame_report path-gpu --rounds 1
 --first-round r --msaa M`. Ảnh chụp CPU (`== round r start|done`) bao quanh các lần chạy của vòng; `nvidia-smi` và
-danh sách tiến trình đọc NGOÀI ảnh chụp.
+danh sách tiến trình đọc NGOÀI ảnh chụp. Cuối lượt kiểm lại phần ghim lần nữa.
 
-Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu), gồm khoá sai; 3 adapter bị từ chối
-(log có `REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END status=failed`); 5 khoá đổi hay mất giữa lượt (log có
-`LOCK_CHECK` ghi nội dung khác thẻ và `RTX_END status=failed`).
+Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu), gồm khoá sai và HEAD/nguồn đổi
+trong lúc build; 3 adapter bị từ chối (log có `REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END
+status=failed`); 5 khoá đổi hay mất giữa lượt (log có `LOCK_CHECK` ghi nội dung khác thẻ và `RTX_END status=failed`);
+6 không thu hồi được một tiến trình con sau khi dừng nó (quá hạn chờ `REAP_TIMEOUT` sau kill; lỗi của kill nằm trong
+thông báo; log có `RTX_END status=failed` nếu đã mở); 7 HEAD hay băm nguồn đổi giữa lượt (log có `RTX_END
+status=failed`).
 """
 
 import argparse
@@ -343,6 +347,20 @@ def sha_or_dash(path):
         return "-"
 
 
+def source_pin():
+    """Phần ghim của lượt `measure`: HEAD, cây sạch trên `CLEAN_PATHS` và SHA-256 của `frame_report.rs`,
+    `path_fixtures.rs`. Ghim TRƯỚC build; `pin_change` so lại sau build (trước khi đo) và cuối lượt."""
+    return {"head": git_head(), "tree_clean": tree_clean(), "fr": sha_or_dash(FRAME_REPORT_RS),
+            "fixtures": sha_or_dash(FIXTURES_RS)}
+
+
+def pin_change(pin):
+    """Chữ mô tả phần đã đổi so với `pin` (`khoá: cũ → mới`), hay None nếu không đổi."""
+    now = source_pin()
+    diff = [f"{k}: {pin[k]} → {now.get(k)}" for k in pin if now.get(k) != pin[k]]
+    return ", ".join(diff) or None
+
+
 def cpu_name():
     if sys.platform == "win32":
         try:
@@ -400,12 +418,13 @@ def nvsmi(log, phase):
         log.line(f"NVSMI phase={phase} ok=1 text={K.enc(out)}")
 
 
-def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None, seconds=None):
+def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None, seconds=None, pin=None):
     """Dòng `RTX_META`. `tag`: thẻ khoá của lượt (đã kiểm ở `check_lock`) hay None (thước đo, `--fake` ngoài khoá):
     `lock` = nội dung tệp khoá đọc lúc này, `lock_tag` = thẻ; None ⇒ cả hai `-`. `seconds`: thời lượng mỗi lần chạy
-    busy của thước đo (cùng chữ với `--seconds` mà lần chạy busy nhận và in lại), `-` ở lượt measure."""
-    head = git_head()
-    clean = tree_clean()
+    busy của thước đo (cùng chữ với `--seconds` mà lần chạy busy nhận và in lại), `-` ở lượt measure. `pin`: phần ghim
+    trước build của lượt measure (`source_pin`); None ⇒ đọc lúc này (thước đo)."""
+    pin = pin or source_pin()
+    head, clean = pin["head"], pin["tree_clean"]
     lock = (read_lock(args.lock_file) or "") if tag else ""
     fields = [
         ("meta", 1), ("kind", kind), ("run", run),
@@ -414,7 +433,7 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None, seconds=None):
         ("frames", K.FRAMES if kind == "measure" else "-"), ("seconds", "-" if seconds is None else str(seconds)),
         ("head", head or "-"), ("tree_clean", "-" if clean is None else clean),
         ("kit", K.kit_hash()), ("linux_parse", K.file_sha256(LINUX_PARSE)),
-        ("fr", sha_or_dash(FRAME_REPORT_RS)), ("fixtures", sha_or_dash(FIXTURES_RS)), ("bin", bin_sha),
+        ("fr", pin["fr"]), ("fixtures", pin["fixtures"]), ("bin", bin_sha),
         ("fake", int(fake)), ("counters", "fake" if sampler.fake else "windows"),
         ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
         ("python", K.enc(platform.python_version())), ("cpu_name", K.enc(cpu_name())), ("ncpu", sampler.ncpu),
@@ -640,14 +659,20 @@ def cmd_measure(args):
     sampler = make_sampler(args)
     path = open_log(args, f"rtx-{args.run}.log")
     env = child_env(args)
+    # Mục 5 của Codex pathb9rtx-r2: ghim HEAD và băm nguồn TRƯỚC build; metadata ghi đúng phần đã ghim.
+    pin = source_pin()
     if args.fake:
         exe = [sys.executable, FAKE_BIN]
         bin_sha = sha_or_dash(FAKE_BIN)
     else:
-        if tree_clean() != 1:
-            raise Stop(2, f"cây có thay đổi so với HEAD ở {CLEAN_PATHS}: commit hay bỏ trước khi đo")
+        if pin["tree_clean"] != 1 or pin["head"] is None:
+            raise Stop(2, f"cây có thay đổi so với HEAD ở {CLEAN_PATHS} (hay không đọc được HEAD): commit hay bỏ trước "
+                          f"khi đo")
         exe = [build()]
         bin_sha = sha_or_dash(exe[0])
+    changed = pin_change(pin)
+    if changed:
+        raise Stop(2, f"HEAD hay nguồn đổi trong lúc build ({changed}): tệp chạy không chắc là của HEAD đã ghim")
     check = [*exe, "path-gpu", "--adapter-only", "--msaa", "off"]
     try:
         p = subprocess.run(check, capture_output=True, env=env, cwd=REPO, timeout=args.child_timeout)
@@ -655,7 +680,7 @@ def cmd_measure(args):
         raise Stop(2, f"kiểm adapter quá hạn: {e}") from e
     refusal = adapter_refusal(p.stdout, args.expect_adapter) if p.returncode == 0 else f"mã thoát {p.returncode}"
     log = Log(path)
-    log.line(meta_line("measure", args.run, args, sampler, bin_sha, args.fake, tag))
+    log.line(meta_line("measure", args.run, args, sampler, bin_sha, args.fake, tag, pin=pin))
     log.line(f"ADAPTER_CHECK begin argv={K.enc(shlex.join(check))}")
     log.raw(p.stdout)
     log.line(f"ADAPTER_CHECK end exit={p.returncode} stdout_sha256={hashlib.sha256(p.stdout).hexdigest()}")
@@ -690,6 +715,10 @@ def cmd_measure(args):
     n, names = others(args.fake)
     log.line(f"OTHERS_END={n} names={names}")
     recheck_lock(log, path, args, tag, "end")
+    changed = pin_change(pin)
+    if changed:
+        finish(log, path, "failed")
+        raise Stop(7, f"HEAD hay nguồn đổi giữa lượt ({changed}): số đo không gắn được với HEAD đã ghim")
     finish(log, path, "ok")
     return 0
 
