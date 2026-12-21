@@ -1150,7 +1150,7 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
 3. **Quét bảng viết tay.** Mọi bảng markdown khác (ngoài khối mã, ngoài bảng sinh) có chữ số phải nằm trong
    `TABLE_EXEMPT` kèm lý do (bảng văn xuôi: số là tên mục, tệp:dòng, tên bước, câu nguyên văn); không thì đỏ. Ô thuần số
    trong bảng miễn là đỏ (trừ mẫu được phép của bảng, `TABLE_ALLOW`: số mục), miễn không còn khớp bảng nào là đỏ. Miễn
-   bảng **không** che số có đơn vị trong ô (mục 8; Codex r5: N-R2 `≥ 500 ms` từng lọt qua nhờ miễn cả bảng 7).
+   bảng **không** che token số trong ô (mục 8; Codex r5: N-R2 `≥ 500 ms` từng lọt qua nhờ miễn cả bảng 7).
 4. **Số ghim trong văn xuôi** (đoạn, hoặc ô của bảng miễn): neo bằng tiền tố đoạn hoặc nhãn hàng + tiêu đề cột (P-C1,
    P-C3, P-C4, P-C9, P-C12, pa2b, pa3b, N-P1, N-P2, N-P6, N-R1, Q-P1, Q-P10; Q-L1, 3.2.2, 3.2.4, "Kiểm của B2", điều kiện
    (a) của nhóm `OVERFLOW`, "Đọc" của A.1, I-R3, I-R5, giá của lịch, 3.4.3, kịch bản QC 6.8, hằng số
@@ -1162,29 +1162,45 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
 5. **Hằng số và phủ.** `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và `RETRY_AFTER_FRAMES` (`gpu/retained/policy.rs`) khớp
    số kế hoạch dẫn, cảnh đo S8 tách ≤ `MAX_TIMED_PASSES`; ba ca âm của oracle `pool_model.py` đều bị cả hai chế độ bắt;
    ca Codex r3 của A.4, bốn ca Q-P15 = (a) và ca bảo trì, phủ trạng thái của sổ và kịch bản QC (N ≥ 6, vào ≥ 2, ra ≥ 2) đúng; tập dòng
-   bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0.
-6. **Đột biến tự động** trên bản sao tài liệu trong bộ nhớ: với **mỗi** số ghim, **mỗi** ô có chữ số của bảng sinh và
-   số cuối **mỗi** dòng của khối nguyên văn và **mỗi** số của mục 8 (ghim hay miễn), ba loại: nối thêm một chữ số (`6` → `60`), đổi một chữ số, bỏ một chữ số;
-   mỗi đột biến phải đỏ, báo số bị bắt theo nhóm và loại. Ca hồi quy: Codex r4 (`N_RETRY_MAX = 6` → `60`; in kèm kết quả
+   bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0. E1 (Codex r6): bốn ca rút nhiều báo của
+   A.4 cho đúng byte trả, đúng quyết định của máy retry và đúng số khung; ca E1 tất định của A.2 đúng; bộ ngẫu nhiên A.2
+   phủ cả bốn quyết định E1 (ngay, trùng, hẹn, không).
+6. **Đột biến tự động** trên bản sao tài liệu trong bộ nhớ, ba loại: nối thêm một chữ số (`6` → `60`), đổi một chữ số,
+   bỏ một chữ số, ở **mọi** vị trí của sáu nhóm: số ghim, số viết sẵn trong mẫu ghim, ô có chữ số của bảng sinh, số cuối
+   mỗi dòng của khối nguyên văn, token của cụm miễn, token thuộc ngữ cảnh (mục 8; bắt nhờ dấu băm). Mỗi đột biến phải
+   đỏ, báo số bị bắt theo nhóm và loại. Ca hồi quy: Codex r4 (`N_RETRY_MAX = 6` → `60`; in kèm kết quả
    của phép so chuỗi con cũ, phải "xanh" để chứng tỏ ca tái hiện đúng lỗi), Codex r2 (ô "Hôm nay" của S20 thành 999), xoá
    tiêu đề A.1, thêm một bảng số viết tay không miễn, xoá dấu đóng của một bảng sinh, Codex r5 (N-R2 `≥ 500 ms` →
-   `5000 ms`; in kèm kết quả của bộ kiểm r4, không quét và không ghim N-R2, phải "xanh"), thêm một số có đơn vị không
-   ghim không miễn, một chuỗi miễn không còn khớp: mỗi ca phải đỏ đúng loại lỗi.
-7. **Đột biến mô hình.** Mười hai đột biến của `retry_model.py` (chạy `--fixed-only`) và hai mươi mốt của `ledger_model.py`
+   `5000 ms`; in kèm kết quả của bộ kiểm r4, không quét và không ghim N-R2, phải "xanh"), Codex r6 (chèn câu có số dạng
+   hai dấu cách trước đơn vị, giá trị đúng và giá trị sai, và câu có hằng âm; in kèm "bộ quét r5: không thấy" để chứng
+   tỏ ca tái hiện đúng lỗ; hằng âm thay đúng chỗ ghim; hai dòng P1 trong bảng R-E, in kèm kết quả của phép so tập nhãn
+   cũ, phải "xanh"), một số mục mới không khai báo, một số mới không giải trình, một chuỗi miễn không còn khớp: mỗi ca
+   phải đỏ đúng loại lỗi.
+7. **Đột biến mô hình.** Mười lăm đột biến của `retry_model.py` (chạy `--fixed-only`; gồm ba đột biến E1: bỏ `T_MIN`, xin
+   khung khi không đủ chỗ, xin trùng) và hai mươi ba của `ledger_model.py`
    (mỗi nơi đọc B2, "bỏ bão hoà" của `texture_budget`, ba đột biến QC, Q-P15 (b) đã loại, hai đột biến thế hệ device, hai
-   đột biến pin của lần thử bị bỏ, một đột biến cửa sổ đứng yên), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
+   đột biến pin của lần thử bị bỏ, một đột biến cửa sổ đứng yên, lượt rút giữ kết quả bảo trì của báo cuối, ca kiểm tự
+   quyết khung E1), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
    Một đột biến mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của
    bất biến mà đột biến nhắm tới (vd. `[I-R7 damage]`, `[B2 texture_budget]`); lỗi khác (`SyntaxError`, `NameError`, lỗi
    khởi động) là "không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex
    r3). Tự kiểm bộ phân loại: mỗi mô hình có hai đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ", và đầu ra
    của đột biến đầu với nhãn sai phải là "bắt sai phép kiểm".
-8. **Quét số có đơn vị** (Codex r5). Mọi số đi với đơn vị (`ms`, `s`, `B`, `KiB`, `MiB`, `GiB`, `lần`, `lượt`, `khung`,
-   `%`, `pass`, `px`, `chuỗi`) hoặc đứng sau tên hằng dạng `N_…`/`T_…`/`…_MAX` với `=`, `≤`, `≥`, `<`, `>`, ở văn xuôi,
-   bảng viết tay (kể cả bảng miễn) và khối mã khác A.1/A.2/A.4, phải: (i) là giá trị của một số ghim (mục 4), (ii) nằm
-   trong bảng sinh hay khối nguyên văn, hoặc (iii) nằm trong chuỗi của `NUM_EXEMPT` (chuỗi, số chỗ, lý do: trích nguyên
-   văn, số mục, định nghĩa ca, tham số bộ ngẫu nhiên, ngân sách đăng ký trước, bản ghi thời gian chạy). Số không thuộc
-   nhóm nào ⇒ đỏ; chuỗi miễn không còn che số nào, hay che số ở số chỗ khác số ghi kèm ⇒ đỏ (sửa một trong hai chỗ giống
-   nhau không lọt qua nhờ chỗ kia).
+8. **Quét đảo ngược mọi token số** (Codex r6; thay bộ quét "số + đơn vị" của r5, vốn bỏ sót số viết với hai dấu cách
+   trước đơn vị hay hằng có dấu âm). Token hoá **toàn** văn bản kế hoạch trừ bảng sinh và ba khối nguyên văn (đã so toàn
+   văn): mọi dãy chữ số (chữ số Unicode, chữ số mũ/chỉ số), kèm dấu `+`/`-`/`−` đứng trước, dấu nghìn/thập phân `.`, `,`,
+   NBSP, khoảng trắng hẹp giữa hai chữ số, phần mũ khoa học và luỹ thừa; số La Mã không tính. **Không
+   có danh sách đơn vị**: mỗi token phải được giải trình bằng một trong ba cách, nếu không ⇒ đỏ: (i) nằm trong chỗ khớp
+   của một số ghim (mục 4); (ii) nằm trong cụm của `NUM_EXEMPT` (cụm, số chỗ, lý do: trích nguyên văn, định nghĩa ca,
+   tham số bộ ngẫu nhiên, ngân sách đăng ký trước, bản ghi lượt chạy); cụm không còn che số nào hay che ở số chỗ khác số
+   ghi kèm ⇒ đỏ; (iii) thuộc một **ngữ cảnh** khai báo ở `CONTEXTS` với bộ nhận dạng rõ (ngày giờ, mã commit, tệp:dòng,
+   số tài liệu, định danh có chữ số như `PP-40`/`B2-9`/`I-L6`/`S20`, số mục/phiên bản/tiêu đề, số thứ tự liệt kê). Mỗi
+   ngữ cảnh khai báo trong `CONTEXT_COUNT` **số token và dấu băm** của dãy token theo thứ tự: thêm, bớt hay đổi giá trị
+   một token ngữ cảnh mà không sửa khai báo ⇒ đỏ. `--scan-report` in từng token theo nhóm để xem lại trước khi chép số
+   và dấu mới. **Fuzz định dạng**: ở mọi số ghim, mọi biến thể in ấn (hai dấu cách, NBSP, dính đơn vị, dấu âm, dấu trừ
+   Unicode, dấu cộng, chữ số toàn chiều rộng, khoa học, nghìn bằng khoảng trắng hẹp/dấu phẩy, đổi `ms`↔`s`, thập phân
+   dấu chấm) phải đỏ, cả biến thể đổi giá trị lẫn giữ giá trị (mẫu ghim so nguyên văn); và câu mới chứa số (năm giá trị,
+   mọi biến thể, hai mẫu câu) chèn ở bốn loại chỗ (văn xuôi, ô bảng viết tay, tiêu đề, gạch đầu dòng) phải đỏ.
 
 Lệch, đột biến sống hay ca hồi quy xanh ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch: bảng số ⇒ bảng sinh mới (hàm
 `gen_*` + khối có dấu); số trong văn xuôi ⇒ dòng mới trong `pins`.
