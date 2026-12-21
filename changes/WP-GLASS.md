@@ -13,7 +13,8 @@ của tệp này, WP-GLASS). **Liquid Glass** (`Refraction`) là **phần B, WP 
 **Trạng thái: kế hoạch, chưa có mã, chưa duyệt.** Câu hỏi Q-G1..Q-G11 (A.8, B.4) chờ chủ dự án/PM. Bước: `gl0`..`gl7`
 (phần A), `rf0`..`rf6` (phần B); bước của WP-BACKDROP `bk0`..`bk14`, WP-BLUR `bl*`, WP-LAYER `L-b*`.
 
-**Nhãn nguồn** như `changes/WP-BACKDROP.md`: "suy ra từ mã" (đọc, chưa chạy), "tính" (Python cục bộ, phụ lục C), "chưa đo:
+**Nhãn nguồn** như `changes/WP-BACKDROP.md`: "suy ra từ mã" (đọc, chưa chạy), "tính" (số do script
+`changes/WP-BACKDROP-model/model.py` sinh, chạy trên home1, khoá ở phụ lục C, kết quả ở WP-BACKDROP A.0), "chưa đo:
 cần home1/RTX". Không số nào ở đây là số đo GPU; không chạy cargo nào cho kế hoạch này.
 
 ---
@@ -285,7 +286,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
 
 | # | Nguồn | Vấn đề | Xử lý |
 |---|---|---|---|
-| C-R1 | ADR QĐ-7: `Δmax` là supremum "chính xác"; X17 (a) ca (2) lề `⌈12 × 2⌉ = 24` px, ca (3) 20 px; X17 (a) là "ca số tính tay", "test viết kỳ vọng theo hằng thật" (`0019:725`) | `f64` theo thứ tự công thức ADR: ca (2) `12,000000000000002` dp ⇒ `⌈24,000000000000004⌉ = 25`; ca (3) `10,000000000000002` ⇒ 21; `f32` cho 24 và 20 (tính, C.4). Bản đầu khuyến nghị kỳ vọng X17 (a) tính bằng **cùng hàm** đang kiểm: hàm sai thì kỳ vọng sai theo, test không bắt được (review r1) | Q-G8: quy tắc `m = ⌈c⌉`, `c = Δmax × scale` tính `f64` đúng thứ tự công thức ADR, không dung sai. `c` lệch giá trị thật vài ulp: dư 1 px khi giá trị thật nguyên (ca (2), (3)); thiếu chỉ khi giá trị thật vượt một số nguyên dưới vài ulp (< 1e-13 px), phần đó nằm trong lề vết lọc mà X17 (b) kiểm. Kỳ vọng X17 (a) là **bảng số viết sẵn** (B.2) cho `K_DISP = 0,5`, không gọi hàm nào của `gpu/`; đổi `K_DISP` ⇒ PR đó tính lại bảng ngoài repo và sửa kế hoạch. Quy tắc làm tròn kiểm riêng (`refraction_margin_rounding_rule`, B.3) |
+| C-R1 | ADR QĐ-7: `Δmax` là supremum "chính xác"; X17 (a) ca (2) lề `⌈12 × 2⌉ = 24` px, ca (3) 20 px; X17 (a) là "ca số tính tay", "test viết kỳ vọng theo hằng thật" (`0019:725`) | `f64` theo thứ tự công thức ADR: ca (2) `12,000000000000002` dp ⇒ `⌈24,000000000000004⌉ = 25`; ca (3) `10,000000000000002` ⇒ 21; `f32` cho 24 và 20 (tính, C.4). Bản đầu khuyến nghị kỳ vọng X17 (a) tính bằng **cùng hàm** đang kiểm: hàm sai thì kỳ vọng sai theo, test không bắt được (review r1) | Q-G8: quy tắc `m = ⌈c⌉`, `c = Δmax × scale` tính `f64` đúng thứ tự công thức ADR, không dung sai. `c` lệch giá trị thật vài ulp: dư 1 px khi giá trị thật nguyên (ca (2), (3)); thiếu chỉ khi giá trị thật vượt một số nguyên dưới vài ulp (< 1e-13 px), phần đó nằm trong lề vết lọc mà X17 (b) kiểm. Kỳ vọng X17 (a) là **bảng số viết sẵn** (B.2) cho `K_DISP = 0,5`, không gọi hàm nào của `gpu/`; đổi `K_DISP` ⇒ PR đó đổi `K_DISP` trong mô hình `changes/WP-BACKDROP-model/model.py`, tính lại bảng (khoá `x17`) và sửa kế hoạch. Quy tắc làm tròn kiểm riêng (`refraction_margin_rounding_rule`, B.3) |
 | C-R2 | `ENGINE-FX-PLAN.md:164`: lấy mẫu "backdrop đã blur nhẹ (σ nhỏ)"; ADR không đặt σ cho `Refraction` | σ nhỏ (≤ 8 px) ⇒ `d = 1` ⇒ hai target cỡ `A` (WP-BACKDROP R-K2): phần tử 25 % màn hình 1080p σ 8 px: 7.630.848 B (tính, C.3) | Ngân sách RF-2 đăng ký theo mô hình; M-V4 dùng σ do chủ dự án chọn |
 | C-R3 | ADR 4.4 `specular`: "Fresnel Schlick + đèn hướng cố định", không hằng | Cần `F0`, hướng đèn, mũ | Q-G9: đề xuất `F0 = ((ior − 1)/(ior + 1))²`, đèn hướng `normalize(−1, −1, 1)`, Blinn-Phong mũ 32; chốt ở M-V4 |
 | C-R4 | ADR `K_DISP` (0,5 trong ví dụ) | Chốt ở WP-REFRACT bằng mắt | Q-G10; `rf0` dựng ảnh mẫu 0,25/0,5/1 cho chủ dự án |
@@ -317,7 +318,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
   ở `d = 1`) phủ vết này, X17 (b) kiểm. Bộ đếm: `effect_passes += 1`, `passes += 2` (đoạn mới + `Cap`), byte
   `4·|Ŝ| + 4·|A|` (WP-BACKDROP 3.5), chỉ `k = 0` (không mờ thì không hạ mẫu). Thang: bước 1 chỉ `k = 0`; bước 2 bỏ `X`,
   `m_Δ = 0`, `N` từ `B̂` (đường 3c, `Δ = 0`). X21 (c) (σ 0) chạy đúng đường này.
-- **Bảng kỳ vọng X17 (a) viết sẵn** (`K_DISP = 0,5`; tính ngoài repo, C.4; cột "ADR" là số minh hoạ của `0019:725`):
+- **Bảng kỳ vọng X17 (a) viết sẵn** (`K_DISP = 0,5`; mô hình, khoá `x17`, C.4; cột "ADR" là số minh hoạ của `0019:725`):
 
   | Ca | Tham số (`thickness` dp, `ior`, `bevel` dp, `dispersion`, scale, σ_b) | `Δmax` dp (`f64`) | `c = Δmax × scale` | lề `m` kỳ vọng (px) | ADR | lề của `backdrop_read` |
   |---|---|---|---|---|---|---|
@@ -408,102 +409,45 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 |---|---|---|
 | 2026-12-20 | glassplan | Bản đầu, cùng nhánh với `changes/WP-BACKDROP.md`. Chưa chạy cargo |
 | 2026-12-21 | glassplan-fix1 | Sửa theo review Codex r1: đuôi bộ lọc có thẻ loại và thứ tự (A.3.3, C.1); đường thu mở rộng σ 0 có khúc xạ (B.2); kỳ vọng X17 (a) viết sẵn và test làm tròn riêng (C-R1, B.2, C.4); kit PR-1..PR-8; một khuyến nghị Q-G3 với đồ thị cho hai phương án (A.5); bỏ đường dẫn tuyệt đối. Chưa chạy cargo |
+| 2026-12-21 | glassplan-fix2 | Sửa theo review Codex r2b: `BackdropParams` raw 540, 544 B, stride riêng 768 (A.3.3, C.1); đuôi bộ lọc áp ở cả `fs_backdrop_solid` qua `content_term` (A.3.3, A.3.5, test `backdrop_solid_fallback_keeps_content_tail`, PG-16); `with_effects` chuẩn hoá lại trường gán thẳng (A.3.4, PG-17, PG-18); một trần `MAX_REFRACTION_THICKNESS_DP` cho mọi `thickness` (B.2, PR-9, PR-10); đầu vào và mã kỳ vọng cố định của `compose_mixed_tail_order_gpu` (A.6); `with_noise`/`with_highlight` có `pub` như ADR. Số do mô hình `changes/WP-BACKDROP-model/model.py` sinh (phụ lục C). Q-G chưa đổi (tập quyết định riêng). Chưa chạy cargo để sinh số |
 
-## Phụ lục C. Tính toán (Python cục bộ, ngoài repo)
+## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
-### C.1 Cỡ `ComposeParams`, `BackdropParams`, ô pass riêng (A.3.3) — glassplan-fix1, 2026-12-21
+Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, ba việc của `--check`, kết quả
+chạy trên home1 nguyên văn ở A.0). Bản trước chép đoạn Python và kết quả bằng tay; C.1 chép kết quả sai (380/384 B, review
+r2b) và C.3 đọc mã từ một tệp tạm ngoài repo nên không tái tạo được. Mục dưới chỉ nêu khoá.
 
-Bản đầu (`320 + 16 + 32 + 8 + 12 = 388 ⇒ 400` B) chỉ có một ô hạt, không có thẻ loại hay thứ tự: sai (review r1, CHẶN 2).
-Bản sửa, luật bố trí WGSL (offset căn theo `align`, cỡ struct làm tròn lên `align` lớn nhất):
+### C.1 Cỡ `ComposeParams`, `BackdropParams`, ô pass riêng (A.3.3)
 
-```python
-def ru(a, x): return (x + a - 1)//a*a
-def layout(fields):
-    off = 0; maxal = 1; out = []
-    for n, s, a in fields:
-        off = ru(a, off); out.append((n, off)); off += s; maxal = max(maxal, a)
-    return off, ru(maxal, off), out
-V4=(16,16); V2=(8,8); S=(4,4)
-tail = [('kinds',*V4),('seeds',*V4),('params',320,16)]
-compose = tail + [('mask_rect',*V4),('mask_radii',*V4),('anchor',*V2),('c_origin',*V2),('opacity',*S),('flags',*S),('count',*S)]
-raw, size, _ = layout(compose); print('ComposeParams raw', raw, 'size', size, 'stride', ru(256, size), 'U-B stride', ru(256, 656))
-bp_old = [('w_rows',48,16),('tint',*V4),('fallback',*V4),('mask_rect',*V4),('mask_radii',*V4),('bhat_origin',*V2),('n_origin',*V2),('c_origin',*V2),('opacity',*S),('d',*S),('flags',*S)]
-raw, size, _ = layout(bp_old); print('BackdropParams old raw', raw, 'size', size)
-bp_new = bp_old + [('glass',*V4)] + tail + [('anchor',*V2),('count',*S)]
-raw, size, lay = layout(bp_new); print('BackdropParams new raw', raw, 'size', size, 'stride', ru(256,size))
-one = [('kinds',*V4),('seeds',*V4),('params',80,16),('anchor',*V2),('src_origin',*V2),('mask_rect',*V4),('mask_radii',*V4),('flags',*S)]
-raw, size, _ = layout(one); print('single-filter pass params raw', raw, 'size', size)
-```
-
-```
-ComposeParams raw 412 size 416 stride 512 U-B stride 768
-BackdropParams old raw 148 size 160
-BackdropParams new raw 380 size 384 stride 512
-single-filter pass params raw 164 size 176
-```
-
-Cả ba ≤ `SIZE` 656 của ô U-B (WP-BACKDROP A.2), nên stride ô vẫn 768 B và byte uniform của P-K không đổi.
+Khoá `compose_params` (412, 416, 512), `backdrop_params` (148, 160, 256), `backdrop_params_glass` (540, 544, 768),
+`single_filter_params` (164, 176, 256), `ub_slot_stride` 768; bộ ba là (raw, cỡ, stride nếu đứng riêng). Cả ba cỡ
+≤ `SIZE` 656 của ô U-B (khoá `effect_params_backdrop`), nên stride ô vẫn 768 B và byte uniform của P-K không đổi.
 
 ### C.2 `ColorMatrix`
 
-`[f32; 20]` = 80 B; `Effect` là enum nên cỡ ≥ 80 B + thẻ (chưa đo, `gl0`).
+Khoá `color_matrix_bytes`: `[f32; 20]` = 80 B; `Effect` là enum nên cỡ ≥ 80 B + thẻ (chưa đo, `gl0`).
 
-### C.3 Vùng thu khi có khúc xạ (dùng hàm `model` của WP-BACKDROP A.1)
+### C.3 Vùng thu khi có khúc xạ (B.2, C-R2)
 
-```python
-import math
-exec(open('m.py').read().split('# S-BD4')[0])   # hàm model() của WP-BACKDROP A.1
-def dmax(th, ior, bevel, disp, KD=0.5, cap=64):
-    if bevel <= 0: return 0
-    return min(cap, (1+KD*disp)*2*th*(1-1/ior))
-for disp in (0,1):
-    dm = dmax(12,1.5,18,disp); px = math.ceil(dm*2)
-    m0 = model((200,200,1000,800),(2560,1440),40)
-    m1 = model((200,200,1000,800),(2560,1440),40,0,px)
-    print('S-GL1 scale2 refraction disp',disp,'dmax dp',dm,'px',px,'bytes',m1['total'],'vs no refr',m0['total'],'A',m1['A'],m0['A'])
-for disp in (0,1):
-    dm=dmax(12,1.5,18,disp); px=math.ceil(dm*1)
-    m=model((480,270,1440,810),(1920,1080),8,0,px); m0=model((480,270,1440,810),(1920,1080),8)
-    print('R25 1080p disp',disp,'px',px,'bytes',m['total'],'vs',m0['total'],'reads',m['reads'], m0['reads'])
-```
+Khoá `sgl1_s2_refr_d0`, `sgl1_s2_refr_d1` (lề px, `A`, byte; S-GL1 scale 2, σ 40 px), so `sgl1_s2_total` không khúc xạ;
+`r25_refr_d0`, `r25_refr_d1`, `r25_norefr` (phần tử 960 × 540 giữa màn hình 1080p, σ 8 px, `d = 1`; byte, reads);
+`sgl1_s2_sigma0_*` (đường σ 0, WP-BACKDROP A.5). `dispersion` 1 cho lề 25 px thay 24 vì `1,5 × 8` trong `f64` là
+`12,000000000000002` (C-R1).
 
-```
-S-GL1 scale2 refraction disp 0 dmax dp 8.0 px 16 bytes 2065632 vs no refr 2057088 A (1184, 984) (1152, 952)
-S-GL1 scale2 refraction disp 1 dmax dp 12.000000000000002 px 25 bytes 2070000 vs no refr 2057088 A (1200, 1000) (1152, 952)
-R25 1080p disp 0 px 8 bytes 7630848 vs 7412736 reads 91342080 87797760
-R25 1080p disp 1 px 13 bytes 7768064 vs 7412736 reads 93571840 87797760
-```
+### C.4 Bảng X17 (a) và các biến thể làm tròn (B.2, C-R1, PR-1..PR-4)
 
-Đọc: dòng 2 cho lề 25 px thay 24 vì `1,5 × 8` trong `f64` là `12,000000000000002` (C-R1). R25: phần tử 960 × 540 giữa
-màn hình 1080p, σ 8 px (`d = 1`).
+Khoá `x17`: mỗi dòng `(ca, Δmax f64, c = Δmax × scale, m kỳ vọng, ⌊c⌋, làm tròn gần nhất, ⌈c − 1e-6⌉, ⌈c f32⌉)`; ca (8) là
+ca (1) với σ_b = 0 (`m_Δ = 16 + 1 = 17`). Cột `f32` cho thấy PR-4 bị ca (2), (3) bắt (24, 20 thay 25, 21). Khoá
+`rounding_rule_inputs`: đầu vào và kỳ vọng của `refraction_margin_rounding_rule`.
 
-### C.4 Bảng X17 (a) và các biến thể làm tròn (B.2, C-R1, PR-1..PR-4) — glassplan-fix1, 2026-12-21
+### C.5 Kẹp `thickness` (B.2, review r2b)
 
-```python
-import math, struct
-def f32(x): return struct.unpack('f', struct.pack('f', x))[0]
-K=0.5
-def dmax64(th, ior, bevel, disp, cap=64.0):
-    if bevel <= 0: return 0.0
-    return min(cap, (1+K*disp)*2*th*(1-1/ior))
-def dmax32(th, ior, bevel, disp, cap=64.0):
-    if bevel <= 0: return 0.0
-    t = f32(f32(1)+f32(K*disp)); t = f32(t*2); t = f32(t*th); inv=f32(1/f32(ior)); u=f32(1-inv)
-    return min(cap, f32(t*u))
-cases = [('1',12,1.5,18,0,2),('2',12,1.5,18,1,2),('3',12,1.5,18,0.5,2),('4',60,2,18,1,1),('5',100,3,18,0,1),('6',12,1.5,0,1,2),('7',10,1.33,18,0,1.5)]
-for n,th,ior,bv,disp,sc in cases:
-    d=dmax64(th,ior,bv,disp); c=d*sc
-    print('X17', n, 'dmax', repr(d), 'c', repr(c), 'ceil', math.ceil(c), 'floor', math.floor(c), 'round', round(c), 'ceil-1e-6', math.ceil(c-1e-6), 'f32', repr(f32(dmax32(th,ior,bv,disp)*sc)), math.ceil(f32(dmax32(th,ior,bv,disp)*sc)))
-```
+Khoá `thickness_jump_old` (`Δmax` dp ở `thickness` 100 và ở 64, `ior` 1,1, `dispersion` 0: bước nhảy của quy tắc cũ
+`+∞ ⇒ 64`), `thickness_new_monotone` (quy tắc mới không giảm, hữu hạn, `+∞` = `f32::MAX` = `1e6` trên lưới của B.2),
+`thickness_new_inf_ior11`, `thickness_new_x17_5`.
 
-```
-X17 1 dmax 8.0 c 16.0 ceil 16 floor 16 round 16 ceil-1e-6 16 f32 15.999999046325684 16
-X17 2 dmax 12.000000000000002 c 24.000000000000004 ceil 25 floor 24 round 24 ceil-1e-6 24 f32 23.999998092651367 24
-X17 3 dmax 10.000000000000002 c 20.000000000000004 ceil 21 floor 20 round 20 ceil-1e-6 20 f32 19.999998092651367 20
-X17 4 dmax 64.0 c 64.0 ceil 64 floor 64 round 64 ceil-1e-6 64 f32 64.0 64
-X17 5 dmax 64.0 c 64.0 ceil 64 floor 64 round 64 ceil-1e-6 64 f32 64.0 64
-X17 6 dmax 0.0 c 0.0 ceil 0 floor 0 round 0 ceil-1e-6 0 f32 0.0 0
-X17 7 dmax 4.962406015037595 c 7.443609022556393 ceil 8 floor 7 round 7 ceil-1e-6 8 f32 7.443609237670898 8
-```
+### C.6 Ca cố định của đuôi trộn loại (A.6)
 
-Ca (8) là ca (1) với σ_b = 0: `m_Δ = 16 + 1 = 17` (B.2). Cột `f32` cho thấy PR-4 bị ca (2), (3) bắt (24, 20 thay 25, 21).
+Khoá `tail_hashes` (`(x, y, h(x, y, 1), h(x, y, 2))`), `tail_codes` (mã sRGB của T1, T2, T3 ở bốn pixel),
+`tail_min_pair_gap_codes` (khoảng cách nhỏ nhất, theo cặp đuôi, của chênh lớn nhất trên bốn pixel). Khoá `noise_mean`,
+`noise_mean_below_bound` (A.3.1), `noise_003_code_amplitude` (R-G2).

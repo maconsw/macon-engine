@@ -388,6 +388,8 @@ def compute():
     put("ub_slot_stride", ru(ALIGN, layout(EFFECT_PARAMS_BACKDROP)[1]))
     # BackdropFilter: 5 f32 + tint (4 f32) + Option<Color> (thẻ 4 + 4 f32), căn 4.
     put("backdrop_filter_bytes", 5 * 4 + 16 + (4 + 16))
+    # ColorMatrix của WP-GLASS: [f32; 20].
+    put("color_matrix_bytes", 20 * 4)
     # Lọc màu: ca tay A.4 và hệ số khuếch đại của ma trận bão hoà 1,8.
     t = (0.12, 0.12, 0.12, 0.12)
     zero = (0.0, 0.0, 0.0, 0.0)
@@ -495,7 +497,7 @@ PINNED = {
     "effect_params": (612, 624, 768), "effect_params_backdrop": (656, 656, 768),
     "backdrop_params": (148, 160, 256), "backdrop_params_glass": (540, 544, 768),
     "compose_params": (412, 416, 512), "single_filter_params": (164, 176, 256), "ub_slot_stride": 768,
-    "backdrop_filter_bytes": 56,
+    "backdrop_filter_bytes": 56, "color_matrix_bytes": 80,
     "filter_case1": (0.704936, 0.308936, 0.12, 1.0), "filter_case2": (0.13294, 0.04294, 0.0, 0.2),
     "filter_case3": (0.5, 0.5, 0.5, 0.5), "filter_case1_blue_before_clamp": -0.0103,
     "compose_case4": (0.363117, 0.163617, 0.14, 0.625), "compose_case4_old": (0.363117, 0.163617, 0.14, 0.625),
@@ -580,6 +582,8 @@ def must_contain(r):
         (g, vi_float(r["thickness_jump_old"][0], 2)), (g, vi_float(r["thickness_jump_old"][1], 2)),
         (g, "±" + vi_float(r["noise_003_code_amplitude"], 1) + " mã"),
         (g, "changes/WP-BACKDROP-model/model.py"),
+        (g, f"`MAX_REFRACTION_THICKNESS_DP = {int(MAX_THICKNESS_DP)}`"),
+        (g, f"ít nhất {r['tail_min_pair_gap_codes']} mã"),
     ]
     for case in r["x17"]:
         for v in (case[1], case[2]):
