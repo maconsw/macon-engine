@@ -13,8 +13,13 @@ này là **Backdrop**: chụp và làm mờ nền phía sau lớp có hình, gh�
 `R` cho backdrop ở gốc cấp cao nhất, phương án lùi, ngân sách, damage. Glass (`noise`, `highlight`, preset `glass`,
 `ColorMatrix`, `Noise`) và Liquid Glass (`Refraction`) ở `changes/WP-GLASS.md`, xây trên tệp này.
 
-**Trạng thái: kế hoạch, chưa có mã, chưa duyệt.** Các câu hỏi Q-K1..Q-K15 (8.2): Q-K7, Q-K8, Q-K9, Q-K11, Q-K12 PM đã quyết
-2026-12-20; phần còn lại chờ chủ dự án. Bước của kế hoạch này
+**Trạng thái: kế hoạch, chưa có mã; mọi câu hỏi Q-K1..Q-K15 (8.2) đã có quyết định.** Q-K7, Q-K8, Q-K9, Q-K11, Q-K12 PM
+quyết 2026-12-20; Q-K1..Q-K6, Q-K10, Q-K13, Q-K14, Q-K15 chủ dự án quyết 2026-12-21 (review đầu `aba01adb`), ghi nguyên
+văn ở cột "Quyết định" của 8.2. Chủ dự án cho phép merge kế hoạch sau khi ghi quyết định và CI xanh. Thay đổi hợp đồng của
+Q-K2, Q-K3, Q-K4, Q-K5, Q-K7, Q-K10, Q-K14, Q-K15 cần PR ADR riêng (PM giao, không làm trong PR kế hoạch); **bước nào
+triển khai hợp đồng mới thì chưa triển khai trước khi ADR tương ứng merge** (5.1 (1)). Nhánh đã gộp `origin/main`
+`1f99b1f` (WP-BLUR có mã `bl2`: `gpu/blur_plan.rs`, `gpu/effect_bounds.rs`, PR #198; `render` trả `Error::Device` sau
+mất device, PR #196); `tệp:dòng` của kế hoạch vẫn đọc ở `2518887`, đối chiếu lại ở `bk0` D-6 (R-K1). Bước của kế hoạch này
 ghi `bk0`..`bk14`; bước của WP-LAYER ghi `L-b0`..`L-b13`, của WP-BLUR ghi `bl0`..`bl14`. Trên `main` `2518887` WP-LAYER
 mới có mã tới `L-b3` (PR #183, #185, #186, #187: `display_list/layer.rs`, `gpu/layer_decide.rs`, lượt biên, cây hậu
 tố); WP-BLUR **chưa** có mã (PR #184 chỉ là kế hoạch). Mọi tên hàm, móc, test của hai WP đó trích ở đây (trừ phần đã
@@ -430,11 +435,11 @@ không còn vì target pool, cache lớp và `R` thành `Dead`, không vì ngân
 (`profile.rs:176-180`), không phải `NoBudget`. Hợp đồng giữ nguyên như hôm nay: offscreen `Err(Error::Device)`; cửa sổ
 theo `GpuHealth` (khung có thể vẫn báo `Success` nếu callback chưa chạy, khung sau báo lỗi); web `PlatformEvent::GpuLost`;
 dựng lại từ `DisplayList` sau khi tạo device mới. WP này **không** hứa `Ok`, không hứa ảnh lùi F1, không cộng
-`effects_skipped` cho khung có device đã mất. Hiện trạng: vẽ một khung hợp lệ sau khi device bị huỷ thật còn panic trong
-wgpu (`create_buffer_init`, issue #128; test hiện có ở `changes/E-D3.md` khoá đúng hành vi đó) và job `fix128` của PM đang
-xử lý. Hệ quả cho kế hoạch: (1) không test nào của `bk*` gọi đường mất device để kiểm F1; (2) khi `fix128` đã merge, `bk11`
-thêm `offscreen_backdrop_device_lost_err` (device huỷ thật, list có lớp backdrop ⇒ `Err(Error::Device)`, `R` `Dead`, không
-ảnh); chưa merge thì `bk11` ghi nợ trong mô tả PR, không tự sửa #128.
+`effects_skipped` cho khung có device đã mất. Hiện trạng: ở `2518887` vẽ một khung hợp lệ sau khi device bị huỷ thật còn
+panic trong wgpu (`create_buffer_init`, issue #128); `fix128` đã merge vào `main` (PR #196, `1f99b1f`: `render_attempt`
+kiểm mất device đầu lần thử và trả `Error::Device`; suy ra từ diff, chưa chạy cho kế hoạch này). Hệ quả cho kế hoạch: (1)
+không test nào của `bk*` gọi đường mất device để kiểm F1; (2) `bk11` thêm `offscreen_backdrop_device_lost_err` (device
+huỷ thật, list có lớp backdrop ⇒ `Err(Error::Device)`, `R` `Dead`, không ảnh), dựa trên mã của PR #196.
 
 - Ảnh tham chiếu của F1–F5: CPU `backdrop_ref` (6.2) với `N := F`, và A/B trên GPU: cùng cảnh dựng lại với hình đặc `F`
   vẽ bằng `fs_backdrop_solid` qua móc `FORCE_BACKDROP_SOLID` (`#[cfg(test)]`): so **từng byte**.
@@ -561,7 +566,7 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk8** | Gốc lớp và viewport, lồng, MSAA cắt pass (Q-K8) và hợp đồng MSAA của pass ghép (Q-K15, I-K17), F5 | X6 `backdrop_root_semantics_x6` (năm ca của X6), X19 (c) `backdrop_identity_nested_keeps_pixels`, `backdrop_in_viewport`, `backdrop_nested_root_outside_content_transparent` (`read_P` trả 0 trong `G_P` ngoài `T_P`), `backdrop_split_msaa_path_behind`, `backdrop_msaa_identity_between_aa_edges` (I-K17: gốc `Msaa::X4`, path biên lệch nửa pixel vẽ trước, lớp backdrop đồng nhất phủ, path biên bù vẽ sau; kỳ vọng pixel biên theo hợp đồng tính từ tham chiếu CPU "resolve rồi vẽ 1 mẫu", ngoài `Ŝ` bằng ảnh không lớp từng byte), `backdrop_parent_fallback_child_solid` (F5) | bk7, `L-b6`, `bl8` | M |
 | **bk9** | Thang H-K trong khung, móc `DENY_BACKDROP_BYTES`, `FORCE_BACKDROP_SOLID`, X13, X7 | `backdrop_ladder_fixed_budgets` (3.8), `backdrop_ladder_real_budget`, `backdrop_ladder_drops_backdrop_before_content`, `backdrop_capture_stable_across_levels` (I-K6), `backdrop_x13_forced_short_falls_back` (σ 128 px ép thiếu ⇒ lùi ngay), `frame_stats_nine_backdrops` (X7: 9 backdrop chạy được ⇒ `backdrops == 8`, `effects_skipped == 1`) | bk8, `bl7` | M |
 | **bk10** | Damage DM-K, X10 | năm test của DM-K (3.10), `damage_backdrop_param_change_old_and_new` (X10) | bk9, `L-b8`, `bl9` | M |
-| **bk11** | QĐ-15 và `B_eff`: phần tử `deficient`, `U_k` gồm target backdrop, X15, X18 ca backdrop | `retry_backdrop_degraded_upgrades`, `u_k_includes_backdrop_targets`, `x18_backdrop_*` (X18 (1)–(5), (7)–(9) với lớp backdrop), `oom_frame_with_backdrop` (X15 (b)), `offscreen_oom_backdrop_err_budget` (X15 (c)), `offscreen_backdrop_device_lost_err` (chỉ khi `fix128` đã merge, 3.8) | bk10, `L-b9`, `L-b10`, `bl10`, `bl11` | M |
+| **bk11** | QĐ-15 và `B_eff`: phần tử `deficient`, `U_k` gồm target backdrop, X15, X18 ca backdrop | `retry_backdrop_degraded_upgrades`, `u_k_includes_backdrop_targets`, `x18_backdrop_*` (X18 (1)–(5), (7)–(9) với lớp backdrop), `oom_frame_with_backdrop` (X15 (b)), `offscreen_oom_backdrop_err_budget` (X15 (c)), `offscreen_backdrop_device_lost_err` (3.8; `fix128` đã merge, PR #196) | bk10, `L-b9`, `L-b10`, `bl10`, `bl11` | M |
 | **bk12** | Ngẫu nhiên: GPU ≥ 2.000 cảnh có oracle độc lập, CPU 100.000 kế hoạch (6.4) | `backdrop_random_gpu_scenes`, `backdrop_random_cpu_plan_100k` | bk11, `L-b11`, `bl12` | M |
 | **bk13** | Kit đột biến PK-1..PK-32 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
 | **bk14** | Bộ đo (7.2, 7.3), nâng `MAX_TIMED_PASSES` lên 32 (Q-K11), số N-K trên home1; RTX khi có (#116) | `test_parse.py` (ràng buộc chung và theo cảnh, mỗi ô một đột biến; `test_abba_bd4_pair_accepted`, `test_abba_gl1_pair_accepted`, `test_unknown_scene_rejected`) | bk13, `L-b13`, `bl14` | M |
