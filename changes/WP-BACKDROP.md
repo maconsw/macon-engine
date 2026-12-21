@@ -914,8 +914,9 @@ nên sửa sai một bản sao (vd. hàng N-K2) vẫn qua khi số còn ở ch�
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 
 Lệnh: `bash remote-check.sh <worktree> planfix-glass-model "python3 --version && python3
-changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `0d0ee3b` cộng một câu của 3.9 (Q-K13, không có số). Dòng đầu do
-`python3 --version` in; dòng cuối do `remote-check.sh` in.
+changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `3c10da8` (glassplan-fix3, trước
+khi chép khối này). Dòng đầu do `python3 --version` in; dòng cuối do `remote-check.sh` in. Hai dòng trước `MODEL OK` là
+đột biến (phụ lục A, việc (4)).
 
 ```
 Python 3.10.12
@@ -1007,10 +1008,23 @@ sat18_rows = ((1.62992, -0.57216, -0.05776), (-0.17008, 1.22784, -0.05776), (-0.
 sat18_row_abs_sums = (2.26, 1.46, 2.48)
 noise_mean = -2.9802322387695312e-08
 noise_mean_below_bound = True
-noise_003_code_amplitude = 3.8
+noise_003_linear = 0.015
+noise_003_linear_code_amplitude = 3.8
+noise_003_srgb_steps = ((0, 33, 0), (32, 16, 32), (64, 9, 10), (128, 4, 4), (192, 2, 2), (255, 0, 2))
+noise_003_srgb_max = (33, 0)
+noise_003_srgb_min = (2, 190)
+noise_003_case_9_8 = 32
 tail_hashes = ((8, 8, 2351804864, 1419336289), (9, 8, 4197016453, 3030610178), (10, 8, 400712650, 2937866286), (11, 8, 371428690, 3572801512))
 tail_codes = (('T1 [Noise(1), CM, Noise(2)]', (155, 204, 168, 181)), ('T2 [CM, Noise(1), Noise(2)]', (157, 223, 146, 161)), ('T3 [Noise(1), CM, Noise(1)]', (176, 223, 87, 84)))
 tail_min_pair_gap_codes = 22
+cm_overflow_exact = 0
+cm_overflow_raw = ('inf', 'nan')
+cm_overflow_normalized_row = ('1.8446744073709552e+19', '1.8446744073709552e+19', '-1.8446744073709552e+19', '-1.8446744073709552e+19', '0.0')
+cm_overflow_normalized = ('0.0', '0.0')
+cm_coeff_max_is_f32 = True
+cm_bound_worst_log2 = 74.0
+f32_max_log2 = 128.0
+cm_safe_c_log2 = 61
 x17 = (('1', '8.0', '16.0', 16, 16, 16, 16, 16), ('2', '12.000000000000002', '24.000000000000004', 25, 24, 24, 24, 24), ('3', '10.000000000000002', '20.000000000000004', 21, 20, 20, 20, 20), ('4', '64.0', '64.0', 64, 64, 64, 64, 64), ('5', '64.0', '64.0', 64, 64, 64, 64, 64), ('6', '0.0', '0.0', 0, 0, 0, 0, 0), ('7', '4.962406015037595', '7.443609022556393', 8, 7, 7, 8, 8), ('8', '8.0', '16.0', 17, 16, 16, 16, 16))
 rounding_rule_inputs = ((16.0, 16), (24.000000000000004, 25), (20.000000000000004, 21), (7.443609022556393, 8), (0.0, 0), (23.999999999999996, 24))
 sgl1_s2_refr_d0 = (16, (1184, 984), 2065632)
@@ -1026,7 +1040,9 @@ thickness_jump_old = (18.18, 11.64)
 thickness_new_monotone = True
 thickness_new_inf_ior11 = 64.0
 thickness_new_x17_5 = 64.0
-MODEL OK: 89 số ghim, 92 chuỗi có trong kế hoạch, 12 chuỗi sai cũ vắng
+ĐỘT BIẾN có tên (hàng N-K2, giá trị thay bằng '1 B (0 MiB)'): bị bắt, 3 lỗi, lỗi đầu ở WP-BACKDROP.md:751
+ĐỘT BIẾN: văn bản 410/410 bị bắt; có tên 1/1; ghim 102/102
+MODEL OK: 102 số ghim, 159 mục số gắn neo (54 neo), 13 chuỗi sai cũ vắng, 513 đột biến đều bị bắt
 REMOTE_EXIT=0
 ```
 
