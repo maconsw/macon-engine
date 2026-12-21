@@ -277,7 +277,7 @@ pub(crate) fn test_gpu() -> TestGpu {
                     eprintln!("HANG: test GPU `{name}` quá {TEST_DEADLINE_SECS} s, abort")
                 }
             }
-            std::process::abort();
+            abort_reaping_children();
         },
     )
 }
@@ -320,6 +320,7 @@ fn watched(
 /// lỗi rõ thay vì chờ timeout của job. Thời gian `lock_gpu` của chính luồng test chờ khoá (xếp hàng sau
 /// test GPU khác) không tính vào hạn chạy; việc chờ khoá ở luồng khác thì vẫn tính, nên test vẽ trên một
 /// luồng con phải tạo watchdog TRONG luồng con đó (và không giữ watchdog ở luồng cha trong lúc chờ nó).
+/// Trước khi `abort()` thu hồi mọi tiến trình con của test ([`run_test_child`]).
 /// Không đổi hành vi sản phẩm. Giữ giá trị trả về tới cuối test.
 #[cfg(test)]
 pub(crate) fn test_watchdog() -> Watchdog {
@@ -336,9 +337,169 @@ pub(crate) fn test_watchdog() -> Watchdog {
                     "HANG: test GPU `{name}` chạy quá {RENDER_DEADLINE_SECS} s, không tính lúc chờ khoá (render hoặc đọc ảnh treo), abort"
                 ),
             }
-            std::process::abort();
+            abort_reaping_children();
         },
     )
+}
+
+/// Tiến trình con đang chạy của các test trong tiến trình này ([`run_test_child`]), kèm số nhận diện. Watchdog thu hồi
+/// mọi tiến trình ở đây trước khi `abort()` ([`abort_reaping_children`]), nên tiến trình cha bị abort không để lại tiến
+/// trình mồ côi.
+#[cfg(test)]
+static TEST_CHILDREN: std::sync::Mutex<Vec<(u64, std::process::Child)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Số nhận diện kế tiếp của [`TEST_CHILDREN`].
+#[cfg(test)]
+static NEXT_TEST_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Danh sách [`TEST_CHILDREN`]; khoá bị đầu độc (test panic lúc giữ khoá) vẫn dùng được.
+#[cfg(test)]
+fn test_children() -> std::sync::MutexGuard<'static, Vec<(u64, std::process::Child)>> {
+    TEST_CHILDREN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Kill rồi wait mọi tiến trình con đang chạy của test (gỡ khỏi danh sách); trả trạng thái thoát của từng tiến trình.
+#[cfg(test)]
+fn reap_test_children() -> Vec<std::process::ExitStatus> {
+    let children = std::mem::take(&mut *test_children());
+    children
+        .into_iter()
+        .filter_map(|(_, child)| reap(child))
+        .collect()
+}
+
+/// Kill rồi wait một tiến trình con (kill lỗi khi nó đã thoát: bỏ qua, wait vẫn thu hồi).
+#[cfg(test)]
+fn reap(mut child: std::process::Child) -> Option<std::process::ExitStatus> {
+    let _ = child.kill();
+    child.wait().ok()
+}
+
+/// Thu hồi tiến trình con của test rồi `abort()`: đường thoát của mọi watchdog test.
+#[cfg(test)]
+fn abort_reaping_children() -> ! {
+    let reaped = reap_test_children();
+    if !reaped.is_empty() {
+        eprintln!(
+            "HANG: thu hồi {} tiến trình con của test trước khi abort",
+            reaped.len()
+        );
+    }
+    std::process::abort();
+}
+
+/// Tiến trình con trong [`TEST_CHILDREN`]: huỷ (kể cả khi test panic) thì kill + wait nếu nó còn trong danh sách.
+#[cfg(test)]
+struct ChildGuard(u64);
+
+#[cfg(test)]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let child = {
+            let mut children = test_children();
+            let at = children.iter().position(|(id, _)| *id == self.0);
+            at.map(|at| children.swap_remove(at).1)
+        };
+        if let Some(child) = child {
+            reap(child);
+        }
+    }
+}
+
+/// Chạy `command` như `Command::output` nhưng có hạn `limit` (Codex layerb4-r4 mục 4): quá hạn thì kill + wait và trả
+/// `Err` (kèm đầu ra đã đọc được). Tiến trình con nằm trong [`TEST_CHILDREN`] suốt lúc chạy, nên được thu hồi cả khi
+/// test panic (huỷ [`ChildGuard`]) và khi watchdog của tiến trình này abort ([`abort_reaping_children`]). stdout và
+/// stderr đọc trên luồng riêng (pipe đầy không chặn tiến trình con); stdin rỗng.
+#[cfg(test)]
+pub(crate) fn run_test_child(
+    command: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    let (id, guard, readers) = spawn_test_child(command)?;
+    let start = std::time::Instant::now();
+    let status = loop {
+        let exited = {
+            let mut children = test_children();
+            match children.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, child)) => child.try_wait().map_err(|e| format!("try_wait: {e}"))?,
+                None => return Err("tiến trình con đã bị thu hồi từ nơi khác".to_owned()),
+            }
+        };
+        if let Some(status) = exited {
+            break Some(status);
+        }
+        if start.elapsed() >= limit {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    // Gỡ khỏi danh sách; quá hạn thì kill + wait ở đây.
+    drop(guard);
+    let (stdout, stderr) = readers.join();
+    match status {
+        Some(status) => Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        }),
+        None => Err(format!(
+            "tiến trình con quá hạn {limit:?}: đã kill + wait\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        )),
+    }
+}
+
+/// Luồng đọc stdout và stderr của một tiến trình con.
+#[cfg(test)]
+struct Readers {
+    stdout: std::thread::JoinHandle<Vec<u8>>,
+    stderr: std::thread::JoinHandle<Vec<u8>>,
+}
+
+#[cfg(test)]
+impl Readers {
+    /// Đầu ra đã đọc (tới khi pipe đóng: tiến trình con đã thoát hay bị kill).
+    fn join(self) -> (Vec<u8>, Vec<u8>) {
+        (
+            self.stdout.join().unwrap_or_default(),
+            self.stderr.join().unwrap_or_default(),
+        )
+    }
+}
+
+/// Khởi động `command` (stdin rỗng, stdout/stderr qua pipe đọc trên luồng riêng) và đưa vào [`TEST_CHILDREN`].
+#[cfg(test)]
+fn spawn_test_child(
+    command: &mut std::process::Command,
+) -> Result<(u64, ChildGuard, Readers), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("chạy tiến trình con: {e}"))?;
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut out);
+            }
+            out
+        })
+    }
+    let readers = Readers {
+        stdout: drain(child.stdout.take()),
+        stderr: drain(child.stderr.take()),
+    };
+    let id = NEXT_TEST_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    test_children().push((id, child));
+    Ok((id, ChildGuard(id), readers))
 }
 
 #[cfg(test)]
@@ -559,6 +720,83 @@ mod tests {
         assert_eq!(
             seen.recv_timeout(GIVE_UP),
             Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    /// Biến môi trường làm [`test_child_sleeper`] ngủ (chỉ trong tiến trình con của các test `test_child_*`).
+    const SLEEP_ENV: &str = "MACON_TEST_CHILD_SLEEP";
+
+    /// Tiến trình con ngủ của các test `test_child_*` (chính binary test này, chọn bằng [`SLEEP_ENV`]): ngủ 60 s, dài
+    /// hơn nhiều lần mọi hạn của các test đó. Ngoài tiến trình con thì không làm gì.
+    #[test]
+    fn test_child_sleeper() {
+        if std::env::var_os(SLEEP_ENV).is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    /// Lệnh chạy [`test_child_sleeper`] trong tiến trình con; `sleep`: đặt [`SLEEP_ENV`].
+    fn sleeper(sleep: bool) -> std::process::Command {
+        let mut command = std::process::Command::new(std::env::current_exe().expect("current_exe"));
+        command.args([
+            "gpu::lock::tests::test_child_sleeper",
+            "--exact",
+            "--test-threads=1",
+        ]);
+        if sleep {
+            command.env(SLEEP_ENV, "1");
+        } else {
+            command.env_remove(SLEEP_ENV);
+        }
+        command
+    }
+
+    /// `run_test_child` (Codex layerb4-r4 mục 4): tiến trình con thoát trong hạn thì trả đầu ra như `Command::output`;
+    /// quá hạn thì kill + wait và trả `Err` ngay sau hạn (không chờ tiến trình con ngủ xong 60 s).
+    #[test]
+    fn test_child_killed_after_deadline() {
+        let out = run_test_child(&mut sleeper(false), QUEUE_LIMIT).expect("con thoát trong hạn");
+        assert!(out.status.success(), "{:?}", out.status);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("test_child_sleeper"),
+            "đọc được stdout"
+        );
+        let start = Instant::now();
+        let err = run_test_child(&mut sleeper(true), Duration::from_secs(1)).expect_err("quá hạn");
+        let took = start.elapsed();
+        assert!(err.contains("quá hạn"), "{err}");
+        // Pipe đóng (luồng đọc trả về) chỉ khi tiến trình con đã thoát: không kill thì chờ đủ 60 s.
+        assert!(
+            took < GIVE_UP * 3,
+            "trả sau {took:?}: tiến trình con không bị kill"
+        );
+    }
+
+    /// Test panic trong lúc tiến trình con chạy (huỷ `ChildGuard` khi unwind): tiến trình con bị kill + wait (pipe đóng
+    /// ngay, không chờ 60 s) và gỡ khỏi danh sách. Cùng hàm `reap` mà watchdog gọi cho mọi tiến trình con trước `abort()`.
+    #[test]
+    fn test_child_reaped_when_test_panics() {
+        let (id, guard, readers) =
+            spawn_test_child(&mut sleeper(true)).expect("chạy tiến trình con");
+        assert!(
+            test_children().iter().any(|(i, _)| *i == id),
+            "trong danh sách"
+        );
+        let start = Instant::now();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = guard;
+            panic!("test đỏ giữa chừng");
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            !test_children().iter().any(|(i, _)| *i == id),
+            "gỡ khỏi danh sách"
+        );
+        let _ = readers.join();
+        let took = start.elapsed();
+        assert!(
+            took < GIVE_UP * 3,
+            "pipe đóng sau {took:?}: tiến trình con không bị kill"
         );
     }
 }

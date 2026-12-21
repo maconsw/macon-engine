@@ -2443,7 +2443,9 @@ fn reset_peak_ram_mib() -> Option<f64> {
 /// - (iv) RAM đỉnh (Linux, đỉnh đặt lại ngay trước khung) tăng dưới 64 MiB, đo trong MỘT TIẾN TRÌNH CON riêng (chính
 ///   binary test này, chỉ chạy test này, chọn bằng [`LONG_TEXT_PEAK_ENV`]): test chạy song song trong cùng tiến trình
 ///   làm đỉnh RAM đỏ giả (gate đầu tiên của layerb4-fix3). Tiến trình cha giữ khoá GPU (`lock_gpu`) suốt lúc con chạy,
-///   nên không có hai tiến trình vẽ GPU cùng lúc (CLAUDE.md mục 4). Ngoài Linux chỉ kiểm (i)–(iii).
+///   nên không có hai tiến trình vẽ GPU cùng lúc (CLAUDE.md mục 4). Chờ tiến trình con có hạn
+///   ([`LONG_TEXT_CHILD_LIMIT`]); quá hạn, test panic hay watchdog abort đều kill + wait nó (`gpu::run_test_child`).
+///   Ngoài Linux chỉ kiểm (i)–(iii).
 #[test]
 fn layer_long_text_small_budget_cut_before_layout() {
     let child = std::env::var_os(LONG_TEXT_PEAK_ENV).is_some();
@@ -2464,16 +2466,19 @@ fn layer_long_text_small_budget_cut_before_layout() {
         return;
     }
     let _gpu = crate::gpu::lock_gpu();
-    let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
-        .args([
-            "offscreen::layer_tests::layer_long_text_small_budget_cut_before_layout",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(LONG_TEXT_PEAK_ENV, "1")
-        .output()
-        .expect("chạy tiến trình con");
+    // Chờ có hạn, quá hạn thì kill + wait; watchdog abort cũng thu hồi tiến trình con (`gpu::run_test_child`).
+    let out = crate::gpu::run_test_child(
+        std::process::Command::new(std::env::current_exe().expect("current_exe"))
+            .args([
+                "offscreen::layer_tests::layer_long_text_small_budget_cut_before_layout",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(LONG_TEXT_PEAK_ENV, "1"),
+        LONG_TEXT_CHILD_LIMIT,
+    )
+    .unwrap_or_else(|e| panic!("tiến trình con đo RAM đỉnh: {e}"));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let measured: Vec<&str> = stdout
         .lines()
@@ -2492,6 +2497,10 @@ fn layer_long_text_small_budget_cut_before_layout() {
 
 /// Biến môi trường chọn tiến trình con đo RAM đỉnh của `layer_long_text_small_budget_cut_before_layout`.
 const LONG_TEXT_PEAK_ENV: &str = "MACON_LAYER_LONG_TEXT_PEAK";
+
+/// Hạn chờ tiến trình con đo RAM đỉnh: dưới hạn chạy 300 s của watchdog test (gồm cả các khung của tiến trình cha
+/// trước đó), nên tiến trình con treo bị kill + wait và test đỏ rõ ràng trước khi watchdog abort.
+const LONG_TEXT_CHILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(200);
 
 /// Các khung của test trên trên `rig`: (i)–(iii); `assert_ram` (tiến trình con): cả (iv).
 fn long_text_frames(mut rig: Rig, assert_ram: bool) {
