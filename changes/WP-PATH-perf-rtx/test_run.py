@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -327,6 +328,81 @@ class CleanupTest(unittest.TestCase):
                 R.run_child(log, R.FakeSampler(0.0), argv, None, 60, 0, 0, "-", "busy")
         self.assertEqual(len(self.created), 1)
         self.assertIsNotNone(self.created[0].poll(), "tiến trình con phải bị dừng và thu hồi")
+
+
+NEVER_DIES = "rtx-test-never-dies"
+
+
+def never_dies_class(created, target):
+    """`Popen` mà lần chạy có `target(args)` đúng không thu hồi được: mọi `communicate` có hạn giờ đều quá hạn (ống còn
+    bị giữ, như một tiến trình cháu không chết), `kill` lỗi `OSError`, và `communicate` KHÔNG hạn giờ là lỗi của test
+    (driver sẽ treo ở đó). Tiến trình thật bên dưới được test dừng ở `addCleanup`."""
+    real = subprocess.Popen
+
+    class NeverDies(real):
+        def __init__(self, args, *a, **kw):
+            super().__init__(args, *a, **kw)
+            self.stuck = target(list(args))
+            created.append(self)
+
+        def communicate(self, input=None, timeout=None):
+            if not self.stuck:
+                return super().communicate(input, timeout)
+            if timeout is None:
+                raise AssertionError("communicate() không hạn giờ sau kill: driver treo ở đây")
+            raise subprocess.TimeoutExpired(self.args, timeout)
+
+        def kill(self):
+            if self.stuck:
+                raise OSError("giả lập: kill lỗi")
+            super().kill()
+
+    return NeverDies
+
+
+class ReapTest(unittest.TestCase):
+    """Mục 3 của Codex pathb9rtx-r2: sau quá hạn, chờ thu hồi tiến trình con có giới hạn; không thu hồi được ⇒ dừng với
+    mã riêng (6), báo lỗi kill, log kết thúc `failed`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.created = []
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        for p in self.created:
+            p.stuck = False
+            if p.poll() is None:
+                p.kill()
+            p.wait(timeout=60)
+
+    def test_child_that_cannot_be_reaped_stops_with_its_own_code(self):
+        log = R.Log(os.path.join(self.tmp.name, "x.log"))
+        self.addCleanup(log.close)
+        argv = [sys.executable, "-c", "import time; time.sleep(120)", NEVER_DIES]
+        cls = never_dies_class(self.created, lambda a: a[-1] == NEVER_DIES)
+        t0 = time.monotonic()
+        with mock.patch.object(R.subprocess, "Popen", cls), mock.patch.object(R, "REAP_TIMEOUT", 0.2), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(R.Stop) as e:
+                R.run_child(log, R.FakeSampler(0.0), argv, None, 0.1, 0, 0, "-", "busy")
+        self.assertLess(time.monotonic() - t0, 90, "chờ sau kill phải có giới hạn")
+        self.assertEqual(e.exception.code, 6)
+        self.assertIn("không thu hồi được", str(e.exception))
+        self.assertIn("giả lập: kill lỗi", str(e.exception), "lỗi của kill không bị nuốt")
+
+    def test_measure_with_an_unreapable_child_ends_failed_with_code_6(self):
+        out = os.path.join(self.tmp.name, "out")
+        cls = never_dies_class(self.created, lambda a: "path-gpu" in a and "--first-round" in a)
+        argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", out, "--child-timeout", "30"]
+        with mock.patch.object(R.subprocess, "Popen", cls), mock.patch.object(R, "REAP_TIMEOUT", 0.2), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = R.main(argv)
+        self.assertEqual(code, 6)
+        with open(os.path.join(out, "rtx-P1.log"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertRegex(text, r"\nRTX_END status=failed ended=\S+\n\Z")
 
 
 class DriverTest(unittest.TestCase):

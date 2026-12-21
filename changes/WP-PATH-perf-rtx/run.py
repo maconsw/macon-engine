@@ -222,35 +222,56 @@ def snapshot(log, sampler, r, kind, children):
 
 def kill_tree(proc):
     """Dừng tiến trình con `proc` và mọi tiến trình cháu của nó (Windows: `taskkill /T /F` theo cây PID; nơi khác:
-    `kill`, đủ cho `frame_report`, `busy`, `spin` vốn không sinh tiến trình). Đã thoát ⇒ không làm gì. Không ném lỗi."""
+    `kill`, đủ cho `frame_report`, `busy`, `spin` vốn không sinh tiến trình). Đã thoát ⇒ không làm gì. Không ném lỗi
+    nhưng KHÔNG nuốt nó: trả danh sách lỗi (chữ) của `taskkill` và `kill`, rỗng nếu không có, để người gọi báo khi tiến
+    trình không thu hồi được."""
+    problems = []
     if proc.poll() is not None:
-        return
+        return problems
     if sys.platform == "win32":
         try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
-        except (OSError, subprocess.SubprocessError):
-            pass
+            p = subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+            if p.returncode != 0:
+                problems.append(f"taskkill mã {p.returncode}: "
+                                f"{p.stderr.decode('utf-8', errors='replace').strip() or '-'}")
+        except (OSError, subprocess.SubprocessError) as e:
+            problems.append(f"taskkill: {e}")
     try:
         proc.kill()
-    except OSError:
-        pass
+    except OSError as e:
+        problems.append(f"kill: {e}")
+    return problems
 
 
 def stop_all(procs):
-    """`kill_tree` rồi `wait` mọi tiến trình đã tạo; lỗi ở một tiến trình không bỏ qua các tiến trình còn lại."""
-    for p in procs:
-        kill_tree(p)
+    """`kill_tree` rồi `wait` (tối đa `REAP_TIMEOUT` mỗi tiến trình) mọi tiến trình đã tạo; lỗi ở một tiến trình không
+    bỏ qua các tiến trình còn lại. Trả danh sách `pid: lỗi` của các tiến trình CHƯA thu hồi được (rỗng nếu đủ)."""
+    problems = {p.pid: kill_tree(p) for p in procs}
+    left = []
     for p in procs:
         try:
-            p.wait(timeout=30)
+            p.wait(timeout=REAP_TIMEOUT)
         except subprocess.TimeoutExpired:
-            pass
+            left.append(f"pid {p.pid}: " + ("; ".join(problems[p.pid]) or "không thoát sau kill"))
+    return left
+
+
+def reap(proc):
+    """Thu hồi `proc` đã quá hạn: `kill_tree` rồi chờ tối đa `REAP_TIMEOUT` để đọc nốt ống (một tiến trình cháu còn
+    giữ ống cũng làm `communicate` chờ). Trả `(out, err)`; không xong ⇒ `Stop(6)` kèm lỗi của kill."""
+    problems = kill_tree(proc)
+    try:
+        return proc.communicate(timeout=REAP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise Stop(6, f"không thu hồi được tiến trình con pid {proc.pid} trong {REAP_TIMEOUT:g} s sau khi dừng nó ("
+                      + ("; ".join(problems) or "kill không báo lỗi") + "): dừng lượt, kiểm tiến trình còn sót bằng tay"
+                   ) from None
 
 
 def run_child(log, sampler, argv, env, timeout, r, i, mode, kind):
-    """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1.
-    Huỷ (Ctrl+C) hay lỗi khi đọc ống ⇒ dừng và thu hồi cây tiến trình con rồi ném tiếp (log không có `RUN_END`, parser
-    từ chối)."""
+    """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1
+    (thu hồi ở `reap`: không xong ⇒ `Stop(6)`, không chờ vô hạn). Huỷ (Ctrl+C) hay lỗi khi đọc ống ⇒ dừng và thu hồi
+    cây tiến trình con rồi ném tiếp (log không có `RUN_END`, parser từ chối)."""
     log.line(f"=== round {r} run {i} mode {mode} kind {kind} argv={K.enc(shlex.join(argv))}")
     token = sampler.start_child()
     t0 = time.perf_counter_ns()
@@ -260,9 +281,10 @@ def run_child(log, sampler, argv, env, timeout, r, i, mode, kind):
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            kill_tree(proc)
-            out, err = proc.communicate()
             timed_out = True
+            out, err = reap(proc)
+    except Stop:
+        raise
     except BaseException:
         stop_all([proc])
         raise
@@ -597,8 +619,12 @@ def cmd_measure(args):
     for r in range(K.ROUNDS):
         snapshot(log, sampler, r, "start", children)
         for i, (mode, kind) in enumerate(K.schedule(r)):
-            code, cpu = run_child(log, sampler, child_argv(exe, kind, r, mode), env, args.child_timeout, r, i, mode,
-                                  kind)
+            try:
+                code, cpu = run_child(log, sampler, child_argv(exe, kind, r, mode), env, args.child_timeout, r, i,
+                                      mode, kind)
+            except Stop:
+                finish(log, path, "failed")
+                raise
             children += cpu
             sampler.children = children
             if code != 0:
@@ -629,7 +655,7 @@ def cmd_gauge(args):
     for r, k in enumerate(K.GAUGE_SPINNERS):
         spinners = []
         try:
-            # Tạo từng tiến trình bận TRONG khối bảo vệ: tạo cái sau lỗi thì cái đã tạo vẫn bị dừng ở `finally`.
+            # Tạo từng tiến trình bận TRONG khối bảo vệ: tạo cái sau lỗi thì cái đã tạo vẫn bị dừng ở `except`.
             for _ in range(k):
                 spinners.append(subprocess.Popen([sys.executable, me, "spin"]))
             sampler.set_external(k)
@@ -641,9 +667,18 @@ def cmd_gauge(args):
             children += cpu
             sampler.children = children
             snapshot(log, sampler, r, "done", children)
-        finally:
+        except BaseException as e:
             stop_all(spinners)
             sampler.set_external(0)
+            if isinstance(e, Stop):
+                finish(log, path, "failed")
+            raise
+        # Tiến trình bận còn sót sẽ thành tải ngoài của vòng sau: không thu hồi được ⇒ dừng (mã 6), không đo tiếp.
+        left = stop_all(spinners)
+        sampler.set_external(0)
+        if left:
+            finish(log, path, "failed")
+            raise Stop(6, f"không thu hồi được tiến trình bận của vòng {r} thước đo: {'; '.join(left)}")
         if code != 0:
             finish(log, path, "failed")
             raise Stop(4, f"vòng {r} của thước đo lỗi, mã {code}")
