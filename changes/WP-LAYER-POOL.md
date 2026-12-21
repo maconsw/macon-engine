@@ -277,9 +277,24 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
 
 #### 3.3.4 Đọc byte từ sổ (B2) và một sổ chung (B3)
 
-- **B2.** `held_without_scene` và `gpu_bytes_held` đọc byte pool từ sổ (`held + reserved` theo loại pool) thay vì
-  `targets.bytes()`; bằng nhau theo I-L1. Q-P5 = có về nguyên tắc: cộng thêm `pending_release` của sổ pool vào trần cứng
-  tới khi GPU xác nhận xong; **không** trừ byte sớm. Hệ quả: ở ngân sách sát, lớp/viewport có thể bị từ chối nhiều hơn
+- **B2: một công thức, một hàm đọc, ba đường hạch toán (Codex r2).** Hôm nay ba đường đọc byte pool riêng:
+  `gpu_bytes_held` (cộng `targets.bytes()`, `gpu/context.rs:706-710` ở `b662e3f`), `held_without_scene` (cộng
+  `targets.bytes_transient()`, `:714-717`) và `texture_budget` (trừ `targets.bytes()`, `:734-742`). Sửa hai đường mà
+  quên `texture_budget` thì kho texture của ứng dụng được cấp cả phần pool còn chờ GPU. pb2 thêm **một** hàm đọc duy nhất
+  `TargetPool::accounted() -> PoolBytes { total, scene }` từ sổ pool: `total` = Σ (`held` + `reserved`) mọi loại pool +
+  `pending_release` của sổ pool; `scene` = `held` của mục `SceneTarget` còn sống (`R`, phần thả được). Ba đường là ba
+  biểu thức của cùng giá trị đó, không đường nào tự cộng/trừ byte pool khác:
+  `gpu_bytes_held` = `fixed_bytes()` + `total` + `textures.bytes()`;
+  `held_without_scene` = `held_outside_pool()` + (`total` − `scene`);
+  `texture_budget` = `max_gpu_bytes` − (`fixed_bytes()` + `total`).
+  Sau pb2, `targets.bytes()`/`bytes_transient()` chỉ còn dùng ở phép đối chiếu I-L1 (bản debug, test). Bằng nhau với hôm
+  nay khi `pending_release` của pool bằng 0 (I-L1). Q-P5 = có về nguyên tắc: `pending_release` của sổ pool nằm trong
+  `total`, tức trong trần cứng **và** ngân sách kho texture, tới khi GPU xác nhận xong; **không** trừ byte sớm. Test
+  `texture_budget_counts_pool_pending` (pb2): thả một ô pool (`pending_release = P > 0`, GPU chưa báo xong), rồi
+  `create_texture` cỡ `S` với `ngân sách − cố định − pool sống < S + P` nhưng `≥ S` ⇒ bị từ chối; sau `complete_up_to`
+  của submit đó cùng lời gọi thành công. Test `pool_accounting_single_reader`: sau mỗi thao tác của bộ ngẫu nhiên pb1,
+  ba đường bằng ba biểu thức trên của cùng `accounted()`. Đột biến PP-25 (`texture_budget` đọc lại `targets.bytes()`)
+  làm test đầu đỏ. Hệ quả: ở ngân sách sát, lớp/viewport có thể bị từ chối nhiều hơn
   `main`; ở ngân sách không sát (`pending_release` + phần đang giữ còn dưới trần) A/B 82/82 và bộ đếm không đổi. Danh sách
   quyết định đổi ở ngân sách sát lập bằng mô hình sổ (6.1 B) trước khi đo. Nếu phân bố đo ở pb1 (N-L3) cho thấy tác động
   lớn khi sát ngân sách: báo chủ dự án và điều chỉnh thu hồi (bảo trì sớm hơn), **không** bỏ phần tính (Q-P5).
@@ -401,7 +416,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
 | **pb0** | `ResourceLedger::{retain, unretain}`, L2c mở rộng; `ownership_model.rs` thêm hai thao tác | `retain_charges_soft_quota_once`, `retain_refused_changes_nothing`, `retain_does_not_evict` (tầng 3 thiếu ⇒ `false`, không mục nào bị đuổi), `unretain_returns_tier3`, bộ ngẫu nhiên của mô hình độc lập chạy thêm hai thao tác | — | M |
 | **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
-| **pb2** | Byte pool đọc từ sổ, `pending_release` của pool tính vào trần cứng (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | S |
+| **pb2** | Byte pool đọc từ sổ qua **một** hàm `TargetPool::accounted()` cho cả ba đường `gpu_bytes_held`, `held_without_scene`, `texture_budget`; `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `pool_accounting_single_reader`, danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | S |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
 | **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
 | **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, `retry_maintenance_requests_one_frame`, `retry_beff_change_not_generation` | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool) | M |
@@ -497,6 +512,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-21 | Nhóm `OVERFLOW` bỏ qua K3 (không tăng `n`; lỗi của mô hình bản trước) | `retry_overflow_group_counts_attempts` |
 | PP-22 | Đoạn 1 của pass P dùng `Clear` thay `Load` kế thừa | `split_root_partial_keeps_outside_damage` |
 | PP-23 | Thả ô `Pending` không mang `last_submit` của ô (dùng 0) | `pool_ledger_release_before_commit` |
+| PP-25 | `texture_budget` đọc lại `targets.bytes()` thay `accounted()` (bỏ `pending_release` của pool) | `texture_budget_counts_pool_pending`, `pool_accounting_single_reader` |
 | PP-26 | `retire_where` vẫn gọi `memory.try_reserve` cạnh `ledger.retain` (tầng 3 tính hai lần) | `pool_soft_quota_single_owner` (I-L2) |
 
 ### 6.6 Adapter
@@ -508,7 +524,7 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 | Issue | Đòi hỏi của issue | Đóng khi |
 |---|---|---|
 | #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22 bị bắt |
-| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
+| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
 | #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
