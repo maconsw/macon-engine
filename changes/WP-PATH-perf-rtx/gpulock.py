@@ -9,7 +9,7 @@ GIÁM SÁT (mục 2 của Codex pathb9rtx-r4). Kiểm trước và sau một mì
 chạy: tiến trình GPU chạy tiếp tới khi thoát, và một gpu-run.sh khác có thể đã lấy khoá và chạy cùng lúc. Vì vậy
 `with_gpu_lock` đưa cho `spawn` một hàm `watch`; người chờ tiến trình (`run.wait_watched`) gọi nó giữa các lát chờ
 ≤ `WATCH_PERIOD` (1 s); khoá mất hay đổi chủ ⇒ `LockLost` ở điểm kiểm `during_<label>`, người gọi dừng cả cây tiến
-trình (`run.kill_tree`) rồi thoát với mã riêng (10). `watch` chỉ đọc tệp khoá (`absent`/`other`), không đọc bảng tiến
+trình (`run.reap_all`) rồi thoát với mã riêng (10). `watch` chỉ đọc tệp khoá (`absent`/`other`), không đọc bảng tiến
 trình: một gpu-run.sh khác chỉ chạy lệnh của nó SAU khi tạo tệp khoá nguyên tử (noclobber), việc chỉ làm được khi tệp
 đã mất, nên mọi lượt khác cùng dùng GPU đều làm tệp khoá mất hay đổi nội dung trước, và `watch` thấy trong ≤ 1 s.
 Chủ khoá chết mà tệp còn nguyên thì không ai lấy được khoá (không chạy song song được); lần kiểm đủ ngay sau khi tiến

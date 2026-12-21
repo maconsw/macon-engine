@@ -33,10 +33,10 @@ Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay l
 (kể cả trong lúc build hay lúc kiểm adapter) và HEAD/nguồn đổi trong lúc build; 3 adapter bị từ chối (log có
 `REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END status=failed`); 5 một lần kiểm khoá sau khi mở log thất
 bại (log có `LOCK_CHECK` của lần kiểm đó và `RTX_END status=failed`; thông báo có `[lock:<mã>]` của `gpulock`); 6
-không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát (`proctree`: liệt
-kê pid của cả cây TRƯỚC khi dừng, sau khi dừng kiểm TỪNG pid đã biến mất, không tin mã thoát của `taskkill`/`kill`;
-`give_up`: thông báo nêu pid còn sót, lỗi của công cụ dừng và lỗi gốc nếu đang thoát vì lỗi; log có `RTX_END
-status=failed` nếu đã mở); 7 HEAD hay băm nguồn đổi giữa lượt (log có `RTX_END status=failed`); 8 cây làm việc không
+không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát, hay không tạo được
+tiến trình con trong cây có bảo đảm (`proctree`: Windows Job Object, xác minh `ActiveProcesses` = 0; POSIX nhóm tiến
+trình riêng, xác minh nhóm trống; không tin mã thoát của công cụ dừng; `give_up`: thông báo nêu cây còn sót, lỗi của
+công cụ dừng và lỗi gốc nếu đang thoát vì lỗi; log có `RTX_END status=failed` nếu đã mở); 7 HEAD hay băm nguồn đổi giữa lượt (log có `RTX_END status=failed`); 8 cây làm việc không
 sạch trước build, sau build hay cuối lượt, hay trước thước đo (cuối lượt: log có `RTX_END status=failed`); 9 tệp chạy
 đo đổi SHA-256 trước một lần chạy dùng GPU (log có `RTX_END status=failed` nếu đã mở); 10 khoá mất hay đổi chủ TRONG
 lúc một tiến trình dùng GPU đang chạy (giám sát mỗi ≤ 1 s): driver dừng cây tiến trình đó (log có `LOCK_CHECK
@@ -77,11 +77,11 @@ HINT = "chạy qua pm/tools/gpu-run.sh (PM giữ khoá; driver không tự lấy
 OTHERS = ["cargo.exe", "rustc.exe", "clippy-driver.exe", "rustdoc.exe", "frame_report.exe", "link.exe",
           "lld-link.exe", "rust-lld.exe"]
 NVSMI_QUERY = "name,driver_version,pstate,temperature.gpu,clocks.sm,clocks.mem,power.draw,utilization.gpu,fan.speed"
-# Giây chờ thu hồi một tiến trình con sau khi đã dừng nó (kill, `taskkill /T /F`), và chờ MỖI hậu duệ đã liệt kê của
-# nó biến mất (`proctree.survivors`); quá ⇒ mã 6, không chờ vô hạn.
+# Giây chờ, sau khi dừng cây của một tiến trình con (Windows `TerminateJobObject`, POSIX `killpg`), tới khi gốc thoát
+# và cây trống (`ProcessTree.stop_and_verify`); quá ⇒ mã 6, không chờ vô hạn.
 REAP_TIMEOUT = 30.0
 # Giây tối đa của build release `frame_report` (mục 2 của Codex pathb9rtx-r5: hạn nằm TRONG driver, không phụ thuộc
-# script bao ngoài); quá ⇒ thu hồi cây tiến trình của cargo (`reap`), mã 11.
+# script bao ngoài); quá ⇒ dừng và xác minh cây tiến trình của cargo (`reap`), mã 11.
 BUILD_TIMEOUT = 3600.0
 # Giá trị duy nhất của trường `backend` mà `frame_report` in: bộ vẽ không cho backend qua API công khai.
 UNVERIFIED = "unverified"
@@ -246,92 +246,53 @@ def snapshot(log, sampler, r, kind, children):
 
 
 def spawn(argv, **kw):
-    """`subprocess.Popen` của MỌI tiến trình con của driver, kèm `proctree.spawn_options` (POSIX: nhóm tiến trình
-    riêng, để cháu mồ côi vẫn thuộc cây khi thu hồi)."""
-    return subprocess.Popen(argv, **kw, **T.spawn_options())
+    """MỌI tiến trình con của driver được tạo ở đây, thành một cây do hệ điều hành giữ (`proctree.start`: Windows Job
+    Object, POSIX nhóm tiến trình riêng; mục 1, 2 của Codex pathb9rtx-r6). Không tạo được cây có bảo đảm (vd. không gán
+    được vào Job Object) ⇒ `Stop(6)`; tiến trình con không chạy ngoài cây."""
+    try:
+        return T.start(argv, **kw)
+    except T.TreeError as e:
+        raise Stop(6, f"không tạo được tiến trình con trong cây có bảo đảm thu hồi: {e}: dừng lượt") from e
 
 
-def kill_tree(proc):
-    """Dừng tiến trình con `proc` và MỌI hậu duệ của nó (mục 1 của Codex pathb9rtx-r5). Liệt kê cây TRƯỚC khi dừng
-    (`proctree.tree`: gốc + hậu duệ, kể cả cháu mồ côi khi gốc đã thoát), rồi `proctree.stop` (Windows `taskkill /T
-    /F`, POSIX `killpg` + `SIGKILL`) và `proc.kill()` nếu gốc còn chạy. Không ném lỗi nhưng KHÔNG nuốt nó. Trả `(pids,
-    lỗi)`: `pids` = tập pid đã liệt kê (None nếu không đọc được bảng tiến trình), `lỗi` = danh sách chữ lỗi của công cụ
-    dừng và `kill`, chỉ để báo khi còn sót: kết luận dừng xong hay chưa thuộc về `tree_left` (danh sách pid thật), không
-    thuộc mã thoát của công cụ."""
-    running = proc.poll() is None
-    pids = T.tree(proc.pid)
-    problems = T.stop(proc.pid, pids if pids is not None else {proc.pid})
-    if running:
-        try:
-            proc.kill()
-        except OSError as e:
-            problems.append(f"kill: {e}")
-    return pids, problems
-
-
-def tree_left(root, pids, problems):
-    """Mục `pid N: ...` của các hậu duệ đã liệt kê (`pids` trừ gốc `root`) còn sống sau khi dừng cây, thăm dò tới
-    `REAP_TIMEOUT` (`proctree.survivors`); không liệt kê hay không đọc được bảng tiến trình ⇒ một mục báo không xác minh
-    được. Rỗng nếu mọi hậu duệ đã biến mất. Gốc được xác minh riêng (`wait`/`communicate` của người gọi)."""
-    tool = f" (công cụ dừng: {'; '.join(problems)})" if problems else ""
-    if pids is None:
-        return [f"cây của pid {root}: không đọc được bảng tiến trình trước khi dừng, không xác minh được hậu duệ{tool}"]
-    alive = T.survivors(set(pids) - {root}, REAP_TIMEOUT)
-    if alive is None:
-        return [f"cây của pid {root}: không đọc được bảng tiến trình, không xác minh được hậu duệ đã dừng{tool}"]
-    return [f"pid {pid} (cây của pid {root}): còn sống sau khi dừng cây{tool}" for pid in alive]
-
-
-def stop_all(procs):
-    """`kill_tree` rồi `wait` (tối đa `REAP_TIMEOUT` mỗi tiến trình) mọi tiến trình đã tạo, rồi xác minh từng hậu duệ
-    đã liệt kê biến mất (`tree_left`); lỗi ở một tiến trình không bỏ qua các tiến trình còn lại. Trả danh sách `pid N:
-    lỗi` của các tiến trình CHƯA thu hồi được, gốc hay hậu duệ (rỗng nếu đủ)."""
-    killed = {p.pid: kill_tree(p) for p in procs}
+def stop_all(trees):
+    """Dừng và xác minh từng cây (`ProcessTree.stop_and_verify`, tối đa `REAP_TIMEOUT` mỗi cây): lỗi ở một cây không bỏ
+    qua các cây còn lại. Trả danh sách mục chưa thu hồi được, gốc hay phần còn lại của cây (rỗng nếu đủ)."""
     left = []
-    for p in procs:
-        pids, problems = killed[p.pid]
-        try:
-            p.wait(timeout=REAP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            left.append(f"pid {p.pid}: " + ("; ".join(problems) or "không thoát sau kill"))
-        left += tree_left(p.pid, pids, problems)
+    for tree in trees:
+        left += tree.stop_and_verify(REAP_TIMEOUT)
     return left
 
 
 def give_up(left, context, error=None):
     """Đường thoát DUY NHẤT khi còn tiến trình con chưa thu hồi được (mục 4 của Codex pathb9rtx-r3): `Stop(6)` nêu
-    `context`, từng `pid N: lỗi kill` của `left` và lỗi gốc `error` nếu đang thoát vì lỗi (lỗi gốc thành `__cause__`,
-    không bị nuốt)."""
+    `context`, từng mục của `left` (kèm lỗi của công cụ dừng) và lỗi gốc `error` nếu đang thoát vì lỗi (lỗi gốc thành
+    `__cause__`, không bị nuốt)."""
     cause = f"; đang thoát vì lỗi {type(error).__name__}: {error}" if error is not None else ""
     raise Stop(6, f"không thu hồi được tiến trình con ({context}) trong {REAP_TIMEOUT:g} s sau khi dừng nó: "
                   f"{'; '.join(left)}{cause}: dừng lượt, kiểm tiến trình còn sót bằng tay") from error
 
 
-def reap_all(procs, context, error=None):
-    """Dừng và thu hồi `procs` (`stop_all`) trên mọi đường thoát, thường hay vì lỗi `error`. Còn sót ⇒ `give_up`
-    (`Stop(6)`); đủ ⇒ trả về, người gọi đi tiếp hay ném tiếp lỗi gốc."""
-    left = stop_all(procs)
+def reap_all(trees, context, error=None):
+    """Dừng và thu hồi `trees` (`stop_all`) trên mọi đường thoát: thường, quá hạn hay vì lỗi `error`. Còn sót ⇒
+    `give_up` (`Stop(6)`); đủ ⇒ trả về, người gọi đi tiếp hay ném tiếp lỗi gốc."""
+    left = stop_all(trees)
     if left:
         give_up(left, context, error)
 
 
-def reap(proc, context):
-    """Thu hồi `proc` đã quá hạn: `kill_tree` rồi chờ tối đa `REAP_TIMEOUT` để đọc nốt ống (một tiến trình cháu còn
-    giữ ống cũng làm `communicate` chờ), rồi xác minh từng hậu duệ đã liệt kê biến mất (`tree_left`). Trả `(out,
-    err)`; không xong ⇒ `give_up` kèm lỗi của kill."""
-    pids, problems = kill_tree(proc)
+def reap(tree, context):
+    """Thu hồi cây đã quá hạn: `stop_and_verify`, rồi đọc nốt ống (tối đa `REAP_TIMEOUT`). Trả `(out, err)`; không xong
+    ⇒ `give_up`."""
+    reap_all([tree], context)
     try:
-        out = proc.communicate(timeout=REAP_TIMEOUT)
+        return tree.communicate(timeout=REAP_TIMEOUT)
     except subprocess.TimeoutExpired:
-        give_up([f"pid {proc.pid}: " + ("; ".join(problems) or "kill không báo lỗi")], context)
-    left = tree_left(proc.pid, pids, problems)
-    if left:
-        give_up(left, context)
-    return out
+        give_up([f"pid {tree.pid}: ống ra vẫn mở sau khi cả cây đã dừng (một tiến trình ngoài cây giữ nó)"], context)
 
 
-def wait_watched(proc, timeout, watch):
-    """Chờ `proc` thoát và đọc hết ống (`communicate`) theo từng lát ≤ `gpulock.WATCH_PERIOD` giây; trước mỗi lát gọi
+def wait_watched(tree, timeout, watch):
+    """Chờ gốc của `tree` thoát và đọc hết ống (`ProcessTree.communicate`) theo từng lát ≤ `gpulock.WATCH_PERIOD` giây; trước mỗi lát gọi
     `watch()` (lần giám sát khoá của `Guard.with_gpu_lock`: khoá mất ⇒ `LockLost`, người gọi dừng cây tiến trình).
     `communicate` bị quá hạn rồi gọi lại không mất đầu ra. Quá `timeout` giây ⇒ `TimeoutExpired`."""
     deadline = time.monotonic() + timeout
@@ -339,9 +300,9 @@ def wait_watched(proc, timeout, watch):
         watch()
         left = deadline - time.monotonic()
         if left <= 0:
-            raise subprocess.TimeoutExpired(proc.args, timeout)
+            raise subprocess.TimeoutExpired(tree.proc.args, timeout)
         try:
-            return proc.communicate(timeout=min(G.WATCH_PERIOD, left))
+            return tree.communicate(timeout=min(G.WATCH_PERIOD, left))
         except subprocess.TimeoutExpired:
             continue
 
@@ -353,29 +314,32 @@ def no_watch():
 def run_child(log, sampler, argv, env, timeout, r, i, mode, kind, watch=no_watch):
     """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1
     (thu hồi ở `reap`: không xong ⇒ `Stop(6)`, không chờ vô hạn). Trong lúc chờ gọi `watch()` mỗi ≤ 1 s
-    (`wait_watched`). Huỷ (Ctrl+C), lỗi khi đọc ống hay khoá mất trong lúc chạy (`LockLost` từ `watch`) ⇒ dừng và thu
-    hồi cây tiến trình con (`reap_all`: không thu hồi được ⇒ `Stop(6)` nêu pid và lỗi gốc) rồi ném tiếp lỗi gốc (log
-    không có `RUN_END`, parser từ chối)."""
+    (`wait_watched`). Thoát bình thường ⇒ vẫn dừng và xác minh cả cây (`reap_all`): hậu duệ còn sót bị dừng, không
+    thành tải ngoài của lần sau. Huỷ (Ctrl+C), lỗi khi đọc ống hay khoá mất trong lúc chạy (`LockLost` từ `watch`) ⇒
+    dừng và thu hồi cây tiến trình con (`reap_all`: không thu hồi được ⇒ `Stop(6)` nêu cây và lỗi gốc) rồi ném tiếp lỗi
+    gốc (log không có `RUN_END`, parser từ chối)."""
     log.line(f"=== round {r} run {i} mode {mode} kind {kind} argv={K.enc(shlex.join(argv))}")
     token = sampler.start_child()
     t0 = time.perf_counter_ns()
-    proc = spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
+    tree = spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
     timed_out = False
     context = f"vòng {r} lần {i} {mode} {kind}"
     try:
         try:
-            out, err = wait_watched(proc, timeout, watch)
+            out, err = wait_watched(tree, timeout, watch)
         except subprocess.TimeoutExpired:
             timed_out = True
-            out, err = reap(proc, context)
+            out, err = reap(tree, context)
+        wall = time.perf_counter_ns() - t0
+        if not timed_out:
+            reap_all([tree], context)
     except Stop:
         raise
     except BaseException as e:
-        reap_all([proc], context, e)
+        reap_all([tree], context, e)
         raise
-    wall = time.perf_counter_ns() - t0
-    cpu = sampler.child_cpu(proc, token)
-    code = -1 if timed_out else proc.returncode
+    cpu = sampler.child_cpu(tree.proc, token)
+    code = -1 if timed_out else tree.proc.returncode
     log.raw(out)
     lines = out.split(b"\n")
     if lines and lines[-1] == b"":
@@ -557,21 +521,22 @@ BUILD_CMD = ["cargo", "build", "--release", "--locked", "-p", "macon-engine", "-
 
 def build(cmd=BUILD_CMD):
     """Build release `frame_report`; trả đường dẫn tệp chạy (từ thông điệp JSON của cargo). Hạn `BUILD_TIMEOUT` giây
-    nằm trong driver (mục 2 của Codex pathb9rtx-r5): quá hạn ⇒ thu hồi cây tiến trình của cargo (`reap`: liệt kê trước,
-    xác minh từng pid; còn sót ⇒ `Stop(6)`) rồi `Stop(11)`; huỷ hay lỗi khi đọc ống ⇒ thu hồi cây (`reap_all`) rồi ném
-    tiếp lỗi gốc. stderr của cargo đi thẳng ra màn hình."""
+    nằm trong driver (mục 2 của Codex pathb9rtx-r5): quá hạn ⇒ dừng và xác minh cả cây tiến trình của cargo (`reap`;
+    còn sót ⇒ `Stop(6)`) rồi `Stop(11)`; xong ⇒ vẫn dừng và xác minh cây; huỷ hay lỗi khi đọc ống ⇒ thu hồi cây
+    (`reap_all`) rồi ném tiếp lỗi gốc. stderr của cargo đi thẳng ra màn hình."""
     say("build: " + shlex.join(cmd))
-    proc = spawn(cmd, stdout=subprocess.PIPE, cwd=REPO)
+    tree = spawn(cmd, stdout=subprocess.PIPE, cwd=REPO)
     try:
         try:
-            out, _ = proc.communicate(timeout=BUILD_TIMEOUT)
+            out, _ = tree.communicate(timeout=BUILD_TIMEOUT)
         except subprocess.TimeoutExpired:
-            reap(proc, "build")
+            reap(tree, "build")
             raise Stop(11, f"build quá hạn ({BUILD_TIMEOUT:g} s): đã dừng và thu hồi cây tiến trình của cargo") from None
+        reap_all([tree], "build")
     except Stop:
         raise
     except BaseException as e:
-        reap_all([proc], "build", e)
+        reap_all([tree], "build", e)
         raise
     exe = None
     for line in out.decode("utf-8", errors="replace").splitlines():
@@ -581,8 +546,8 @@ def build(cmd=BUILD_CMD):
             continue
         if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "frame_report":
             exe = msg.get("executable") or exe
-    if proc.returncode != 0 or not exe:
-        raise Stop(2, f"build lỗi (mã {proc.returncode}) hay không thấy tệp chạy frame_report")
+    if tree.proc.returncode != 0 or not exe:
+        raise Stop(2, f"build lỗi (mã {tree.proc.returncode}) hay không thấy tệp chạy frame_report")
     return exe
 
 
@@ -750,22 +715,23 @@ def finish(log, path, status):
 
 def adapter_check(argv, env, timeout, watch):
     """`frame_report path-gpu --adapter-only`: `(mã thoát, stdout)`. Chờ có giám sát khoá (`wait_watched`) như mọi
-    tiến trình dùng GPU; quá hạn ⇒ thu hồi (`reap`) rồi `Stop(2)` (chưa mở log); khoá mất trong lúc chạy hay huỷ ⇒
-    dừng và thu hồi cây tiến trình (`reap_all`) rồi ném tiếp lỗi gốc."""
-    proc = spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
+    tiến trình dùng GPU; quá hạn ⇒ thu hồi (`reap`) rồi `Stop(2)` (chưa mở log); xong ⇒ dừng và xác minh cây; khoá mất
+    trong lúc chạy hay huỷ ⇒ dừng và thu hồi cây tiến trình (`reap_all`) rồi ném tiếp lỗi gốc."""
+    tree = spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
     context = "kiểm adapter"
     try:
         try:
-            out, _ = wait_watched(proc, timeout, watch)
+            out, _ = wait_watched(tree, timeout, watch)
         except subprocess.TimeoutExpired:
-            reap(proc, context)
+            reap(tree, context)
             raise Stop(2, f"kiểm adapter quá hạn ({timeout:g} s)") from None
+        reap_all([tree], context)
     except Stop:
         raise
     except BaseException as e:
-        reap_all([proc], context, e)
+        reap_all([tree], context, e)
         raise
-    return proc.returncode, out
+    return tree.proc.returncode, out
 
 
 def child_argv(exe, kind, r, mode):

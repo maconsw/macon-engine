@@ -665,8 +665,8 @@ WATCH_MUTANTS = [
     ("gpulock.py", "không giám sát khoá trong lúc tiến trình chạy (lỗi r4 mục 2)",
      'spawn(lambda: self.watch(f"during_{label}"))', "spawn(lambda: None)"),
     ("run.py", "chờ tiến trình không gọi watch", "        watch()\n        left = deadline", "        left = deadline"),
-    ("run.py", "chờ cả hạn một lần, không chia lát", "proc.communicate(timeout=min(G.WATCH_PERIOD, left))",
-     "proc.communicate(timeout=left)"),
+    ("run.py", "chờ cả hạn một lần, không chia lát", "tree.communicate(timeout=min(G.WATCH_PERIOD, left))",
+     "tree.communicate(timeout=left)"),
 ]
 
 
