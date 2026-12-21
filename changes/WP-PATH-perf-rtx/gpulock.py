@@ -3,7 +3,18 @@
 Đây là NƠI DUY NHẤT của kit kiểm khoá (mục 1-3 của Codex pathb9rtx-r3). `run.py` không đọc tệp khoá hay bảng tiến
 trình ở chỗ nào khác: nó tạo một `Guard` đầu lượt, gọi `Guard.check` ở các điểm kiểm (đầu lượt, trước vòng đầu, sau
 mỗi vòng, cuối lượt), và chạy MỌI tiến trình dùng GPU qua `Guard.with_gpu_lock`: kiểm khoá NGAY TRƯỚC khi tạo tiến
-trình và NGAY SAU khi nó thoát.
+trình, GIÁM SÁT khoá trong lúc nó chạy (`Guard.watch`, mỗi ≤ `WATCH_PERIOD` giây) và kiểm lại NGAY SAU khi nó thoát.
+
+GIÁM SÁT (mục 2 của Codex pathb9rtx-r4). Kiểm trước và sau một mình để lọt trường hợp khoá mất khi tiến trình đang
+chạy: tiến trình GPU chạy tiếp tới khi thoát, và một gpu-run.sh khác có thể đã lấy khoá và chạy cùng lúc. Vì vậy
+`with_gpu_lock` đưa cho `spawn` một hàm `watch`; người chờ tiến trình (`run.wait_watched`) gọi nó giữa các lát chờ
+≤ `WATCH_PERIOD` (1 s); khoá mất hay đổi chủ ⇒ `LockLost` ở điểm kiểm `during_<label>`, người gọi dừng cả cây tiến
+trình (`run.kill_tree`) rồi thoát với mã riêng (10). `watch` chỉ đọc tệp khoá (`absent`/`other`), không đọc bảng tiến
+trình: một gpu-run.sh khác chỉ chạy lệnh của nó SAU khi tạo tệp khoá nguyên tử (noclobber), việc chỉ làm được khi tệp
+đã mất, nên mọi lượt khác cùng dùng GPU đều làm tệp khoá mất hay đổi nội dung trước, và `watch` thấy trong ≤ 1 s.
+Chủ khoá chết mà tệp còn nguyên thì không ai lấy được khoá (không chạy song song được); lần kiểm đủ ngay sau khi tiến
+trình thoát (`post_<label>`) bắt nó (`dead`). Đọc bảng tiến trình mỗi giây (hai lần `ps` trên Windows) thì thêm tải
+CPU vào chính vòng đo, nên không làm.
 
 `pm/tools/gpu-run.sh` lấy khoá NGUYÊN TỬ (noclobber: tạo tệp độc quyền), ghi thẻ `gpu-<tên> HH:MM:SS pid=<pid>` (`pid`
 là `$$` của chính gpu-run.sh) lúc lấy khoá, xuất `MACON_GPU_LOCK` (đường dẫn) và `MACON_GPU_LOCK_TAG` (thẻ), và chỉ xoá
@@ -22,6 +33,7 @@ Mỗi lần kiểm (`verify`) xác minh ĐỦ các điều sau, theo thứ tự 
 | `not_gpu_run` | dòng lệnh của nó không phải `[bash|sh] .../gpu-run.sh <worktree> <tên>` với `<tên>` của thẻ |
 
 Sau khi đọc bảng, tệp khoá được đọc LẠI và phải vẫn đúng thẻ (`absent`/`other`): khoá đổi trong lúc đọc bảng không lọt.
+Lần giám sát (`watch`) chỉ xét hai điều đầu (`absent`, `other`).
 
 Không gian pid (mục 5 của Codex pathb9rtx-r3):
 - POSIX (home1): một không gian. `$$`, `os.getpid()`, `Popen.pid` và cột của `ps -A -ww -o pid=,ppid=,args=` là
@@ -36,7 +48,10 @@ khi thẻ khớp biến môi trường, tiến trình `pid=` còn sống, là t�
 tên lượt. Ai đó tự ghi một thẻ khớp biến môi trường và chạy driver dưới một script tên `gpu-run.sh` (hay dưới chính
 gpu-run.sh với một tệp khoá do tay ghi) thì driver vẫn tin. Cách phát hiện lách: `results/gpu-<tên>.log` của gpu-run.sh
 thật phải có cho đúng tên và giờ trong thẻ (`RTX_META lock_tag=`), và tệp khoá chỉ do gpu-run.sh tạo nguyên tử. Khoá
-mất rồi trở lại đúng thẻ GIỮA hai lần kiểm thì không thấy được (không có lần kiểm nào rơi vào khoảng đó).
+mất rồi trở lại đúng thẻ GIỮA hai lần kiểm thì không thấy được (không có lần kiểm nào rơi vào khoảng đó): khi một tiến
+trình dùng GPU đang chạy, khoảng đó là ≤ `WATCH_PERIOD`, cộng thời gian tạo tiến trình (giữa `pre_<label>` và lần giám
+sát đầu). Khi khoá mất thật, hai lượt có thể cùng dùng GPU trong tối đa `WATCH_PERIOD` cộng thời gian dừng cây tiến
+trình.
 """
 
 import collections
@@ -56,6 +71,8 @@ ABSENT, OTHER, NO_TABLE, DEAD, NO_DRIVER, NOT_ANCESTOR, NOT_GPU_RUN = (
 ORDER = [ABSENT, OTHER, NO_TABLE, DEAD, NO_DRIVER, NOT_ANCESTOR, NOT_GPU_RUN]
 SHELLS = {"bash", "sh", "bash.exe", "sh.exe"}
 WINDOWS = sys.platform == "win32"
+# Giây giữa hai lần giám sát khoá khi một tiến trình dùng GPU đang chạy (`Guard.watch`; yêu cầu ≤ 2 s).
+WATCH_PERIOD = 1.0
 
 # `procs`: {pid: (pid cha, dòng lệnh)} trong không gian pid của thẻ; `me`: pid của driver trong không gian đó (None nếu
 # không thấy).
@@ -259,11 +276,25 @@ class Guard:
             raise LockLost(phase, verdict)
         return verdict.content
 
+    def watch(self, phase):
+        """Lần giám sát trong lúc một tiến trình dùng GPU chạy (docstring của mô-đun): tệp khoá còn và đúng thẻ; sai ⇒
+        `LockLost` (`absent`/`other`). Chỉ đọc tệp khoá. Trả nội dung (None nếu ngoài khoá)."""
+        if self.tag is None:
+            return None
+        content = read_lock(self.path)
+        self.content = content
+        bad = _content_problem(self.path, self.tag, content)
+        if bad:
+            raise LockLost(phase, bad)
+        return content
+
     def with_gpu_lock(self, label, spawn):
-        """Đường DUY NHẤT để chạy một tiến trình dùng GPU: kiểm khoá (`pre_<label>`), gọi `spawn()` (tạo tiến trình,
-        chờ nó thoát, trả kết quả), kiểm lại (`post_<label>`) rồi mới trả kết quả. Khoá sai trước ⇒ không tạo tiến
-        trình; khoá mất trong lúc chạy ⇒ `LockLost` ở lần kiểm sau, kết quả không được dùng."""
+        """Đường DUY NHẤT để chạy một tiến trình dùng GPU: kiểm khoá (`pre_<label>`), gọi `spawn(watch)` (tạo tiến
+        trình, chờ nó thoát và gọi `watch()` mỗi ≤ `WATCH_PERIOD` giây trong lúc chờ, trả kết quả), kiểm lại
+        (`post_<label>`) rồi mới trả kết quả. Khoá sai trước ⇒ không tạo tiến trình; khoá mất hay đổi chủ trong lúc
+        chạy ⇒ `LockLost` ở `during_<label>` từ `watch` (người chờ dừng cây tiến trình); sai lúc tiến trình đã thoát ⇒
+        `LockLost` ở `post_<label>`, kết quả không được dùng."""
         self.check(f"pre_{label}")
-        result = spawn()
+        result = spawn(lambda: self.watch(f"during_{label}"))
         self.check(f"post_{label}")
         return result

@@ -222,7 +222,17 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
   tức sau build: khoá mất trong lúc build bị bắt TRƯỚC khi tạo tiến trình dùng GPU), `start` (trước vòng đầu), với mỗi
   lần chạy i của vòng r `pre_r<r>_<i>`/`post_r<r>_<i>` (ngay trước khi tạo tiến trình, ngay sau khi nó thoát),
   `round<r>` (sau vòng r) và `end`. Mọi tiến trình dùng GPU (kiểm adapter, 30 lần chạy `frame_report`) đi qua MỘT hàm,
-  `Guard.with_gpu_lock`. Thước đo (`gauge`) không chạy tiến trình nào dùng GPU và chạy ngoài khoá; `nvidia-smi` chỉ đọc
+  `Guard.with_gpu_lock`.
+- **Giám sát trong lúc chạy** (mục 2 của Codex pathb9rtx-r4). Kiểm trước và sau một mình để lọt trường hợp khoá mất
+  khi tiến trình GPU đang chạy: nó chạy tiếp tới khi thoát, trong khi một gpu-run.sh khác có thể đã lấy khoá. Nay driver
+  chờ mỗi tiến trình dùng GPU theo từng lát ≤ 1 s (`gpulock.WATCH_PERIOD`) và giữa các lát đọc lại tệp khoá
+  (`Guard.watch`, điểm kiểm `during_<lần chạy>`): tệp mất hay ghi thẻ khác ⇒ dừng cả cây tiến trình (`taskkill /T /F`),
+  thu hồi nó, ghi `LOCK_CHECK phase=during_...` và `RTX_END status=failed` (nếu log đã mở), mã 10. Giám sát chỉ đọc tệp
+  khoá, không gọi `ps`: một gpu-run.sh khác chỉ chạy lệnh của nó sau khi TẠO tệp khoá nguyên tử, việc chỉ làm được khi
+  tệp đã mất, nên mọi lượt khác cùng dùng GPU đều làm tệp mất hay đổi trước và bị thấy trong ≤ 1 s. Chủ khoá chết mà
+  tệp còn (trap EXIT không chạy) thì không ai lấy được khoá; lần kiểm đủ ngay sau khi tiến trình thoát bắt nó (`dead`).
+  Đọc `ps` mỗi giây sẽ thêm tải CPU vào chính vòng đo. Khi khoá mất thật, hai lượt có thể cùng dùng GPU tối đa ~1 s
+  cộng thời gian dừng cây tiến trình. Thước đo (`gauge`) không chạy tiến trình nào dùng GPU và chạy ngoài khoá; `nvidia-smi` chỉ đọc
   bộ đếm của driver GPU, không vẽ, và chạy giữa hai điểm kiểm.
 - Kiểm sai trước khi mở log (`begin`, `pre_adapter`, `post_adapter`) ⇒ mã 2, chưa ghi log. Sau đó ⇒ dòng
   `LOCK_CHECK phase=<điểm kiểm> tag=<nội dung tệp khoá>`, `RTX_END status=failed`, mã 5; thông báo có
@@ -257,6 +267,7 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | 7 | HEAD, tree, toolchain hay SHA-256 nguồn đổi giữa lượt (mục 3.0) |
 | 8 | cây làm việc không sạch (mục 3.0) trước build, sau build hay cuối lượt; thông báo nêu ≤ 20 mục bẩn đầu (`XY đường dẫn` của `git status`) |
 | 9 | SHA-256 của tệp chạy đo đổi trước một lần chạy dùng GPU (mục 3.0) |
+| 10 | khoá mất hay đổi chủ TRONG lúc một tiến trình dùng GPU đang chạy (mục 3.3, giám sát): driver đã dừng và thu hồi cây tiến trình đó; `LOCK_CHECK phase=during_<lần chạy>` nếu log đã mở, thông báo có `[lock:absent]` hay `[lock:other]` |
 
 ### 3.4 Kết luận
 
@@ -428,7 +439,8 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   tệp khoá ghi tay) thì driver VẪN tin. Cách phát hiện lách: `results/gpu-<tên>.log` của gpu-run.sh thật phải có cho
   đúng tên lượt và giờ trong `RTX_META lock_tag=`, dòng `== gpu-run <tên>` ở đầu log đó trùng HEAD của lượt, và không
   có hai log gpu-run chồng thời gian. Khoá mất rồi trở lại đúng thẻ GIỮA hai lần kiểm thì không thấy được (không lần
-  kiểm nào rơi vào khoảng đó; `test_gpulock` có ca này và mô hình ghi nó là "đúng").
+  kiểm nào rơi vào khoảng đó; `test_gpulock` có ca này và mô hình ghi nó là "đúng"). Nhờ giám sát (mục 3.3), khoảng đó
+  khi một tiến trình dùng GPU đang chạy chỉ còn ≤ 1 s, cộng lúc tạo tiến trình.
 - **Kiểm chủ khoá cần `ps` của MSYS**: driver tìm chính nó trong `ps -e -l` theo WINPID và đọc dòng lệnh ở `ps -e -f`
   (MSYS in dòng lệnh đầy đủ, không dấu nháy; thử trên máy dev 2026-12-21: `bash /.../watch.sh 300` hiện đủ đối số).
   Chạy driver từ PowerShell hay cmd (không qua bash của MSYS) thì không có dòng đó và lượt thật bị từ chối (mã 2,
@@ -505,13 +517,18 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   qua `#[path]`/`include_*!`, băm workload không vào ghim.
 - `test_gpulock.py`: đọc `ps` (POSIX, MSYS `-f`/`-l`) và đổi pid Windows → MSYS; dòng lệnh của gpu-run.sh. BẢNG TRẠNG
   THÁI: lượt đúng + 7 trạng thái sai (`lose`, `steal`, `kill_owner`, `foreign_owner`, `wrong_cmd`, `ps_fails`,
-  `driver_gone`) × 8 loại điểm kiểm (đầu lượt, trước/trong kiểm adapter, trước vòng đầu, trước/trong một lần chạy, giữa
-  lượt, cuối lượt) + một ca khoá mất rồi trở lại giữa hai lần kiểm: `run.main` thật (trong tiến trình, `--fake`) trên
-  tệp khoá và bảng tiến trình giả, so với mô hình tham chiếu viết độc lập (chuỗi kiểm/tạo tiến trình, mã thoát, mã lý
-  do, điểm kiểm dừng, dòng `LOCK_CHECK`/`RTX_END`). 150 kịch bản ngẫu nhiên (`RTX_LOCK_SEED`, `RTX_LOCK_SCALE`). 13 đột
-  biến của `gpulock.py`/`run.py` (bỏ kiểm trước/sau tạo tiến trình, đổi thứ tự, bỏ kiểm chủ sống, chỉ kiểm chủ ở lần
-  đầu, bỏ kiểm tổ tiên, dòng lệnh, nội dung, kiểm adapter hay lần chạy không qua `with_gpu_lock`, bỏ điểm kiểm giữa
-  lượt hay đầu lượt, mã 2 sau khi mở log) phải bị bắt. Tích hợp (POSIX, có bash): gpu-run.sh giả (lấy/trả khoá như bản
+  `driver_gone`) × 10 loại điểm kiểm (đầu lượt, trước/TRONG (giám sát)/sau kiểm adapter, trước vòng đầu,
+  trước/TRONG (giám sát)/sau một lần chạy, giữa lượt, cuối lượt) + hai ca khoá mất rồi trở lại: giữa kiểm trước và lần
+  giám sát đầu (không thấy được, giới hạn đã nêu) và trong lúc chạy (giám sát bắt, mã 10): `run.main` thật (trong tiến
+  trình, `--fake`) trên tệp khoá và bảng tiến trình giả, so với mô hình tham chiếu viết độc lập (chuỗi kiểm/tạo tiến
+  trình/giám sát, mã thoát 2/5/10, mã lý do, điểm kiểm dừng, dòng `LOCK_CHECK`/`RTX_END`). 150 kịch bản ngẫu nhiên
+  (`RTX_LOCK_SEED`, `RTX_LOCK_SCALE`). 16 đột biến của `gpulock.py`/`run.py` (bỏ kiểm trước/sau tạo tiến trình, đổi thứ
+  tự, không giám sát, giám sát không so nội dung, khoá mất trong lúc chạy trả mã 5, bỏ kiểm chủ sống, chỉ kiểm chủ ở
+  lần đầu, bỏ kiểm tổ tiên, dòng lệnh, nội dung, kiểm adapter hay lần chạy không qua `with_gpu_lock`, bỏ điểm kiểm
+  giữa lượt hay đầu lượt, mã 2 sau khi mở log) phải bị bắt. Giám sát với tiến trình THẬT (`WatchTest`): tiến trình giả
+  của vòng 1 lần 2 xoá tệp khoá hay ghi thẻ khác rồi ngủ 120 s ⇒ driver dừng và thu hồi nó trong ≤ 3 s, mã 10,
+  `LOCK_CHECK phase=during_r1_2`, không `RUN_END` của lần đó; 3 đột biến chỉ thấy với tiến trình thật (không giám sát,
+  chờ không gọi `watch`, chờ cả hạn một lần không chia lát) phải đỏ. Tích hợp (POSIX, có bash): gpu-run.sh giả (lấy/trả khoá như bản
   thật) với `ps` thật: lượt giả qua, `lock-status`, gpu-run.sh khác còn sống không phải tổ tiên, tổ tiên không phải
   gpu-run.sh, chủ khoá đã chết, lượt thứ hai không lấy được khoá. Đột biến không bắt được: bỏ lần đọc lại tệp khoá
   sau khi đọc bảng (thế giới giả không đổi khoá GIỮA hai lần đọc của một lần kiểm). Trên Windows chưa chạy (mục 7).

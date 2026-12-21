@@ -2,10 +2,12 @@
 
 - Đọc `ps` (POSIX, MSYS `-f`/`-l`), đổi pid Windows → pid MSYS (không gian pid ghi ở docstring của `gpulock`).
 - `is_gpu_run`: dòng lệnh của gpu-run.sh với đúng tên lượt.
-- BẢNG TRẠNG THÁI: mỗi trạng thái khoá sai × mỗi loại điểm kiểm (đầu lượt, trước/sau kiểm adapter, trước vòng đầu,
-  trước/sau một lần chạy, giữa lượt, cuối lượt) chạy `run.main` thật (trong tiến trình, `--fake`) trên một "thế giới"
-  giả (tệp khoá và bảng tiến trình) và so với MÔ HÌNH THAM CHIẾU viết độc lập: chuỗi thao tác (kiểm, tạo tiến trình dùng
-  GPU), mã thoát, mã lý do, điểm kiểm dừng, dòng `LOCK_CHECK` và `RTX_END` của log.
+- BẢNG TRẠNG THÁI: mỗi trạng thái khoá sai × mỗi loại điểm kiểm (đầu lượt, trước/trong/sau kiểm adapter, trước vòng
+  đầu, trước/trong/sau một lần chạy, giữa lượt, cuối lượt) chạy `run.main` thật (trong tiến trình, `--fake`) trên một
+  "thế giới" giả (tệp khoá và bảng tiến trình) và so với MÔ HÌNH THAM CHIẾU viết độc lập: chuỗi thao tác (kiểm, tạo tiến
+  trình dùng GPU, giám sát trong lúc nó chạy), mã thoát, mã lý do, điểm kiểm dừng, dòng `LOCK_CHECK` và `RTX_END`.
+- GIÁM SÁT với tiến trình THẬT (mục 2 của Codex pathb9rtx-r4): khoá bị xoá hay đổi chủ khi một tiến trình dùng GPU giả
+  đang chạy ⇒ driver dừng nó trong ≤ 3 s, mã 10; đột biến "không giám sát" phải đỏ.
 - Kịch bản NGẪU NHIÊN: khoá đổi/mất/trở lại, chủ khoá chết/đổi ở điểm bất kỳ. Seed `RTX_LOCK_SEED`, số ca
   `RTX_LOCK_SCALE` (hệ số, mặc định 1 = 150 ca).
 - ĐỘT BIẾN của `gpulock.py` và `run.py` (bỏ kiểm trước tạo tiến trình, bỏ kiểm chủ sống, đổi thứ tự...): mỗi đột biến
@@ -213,6 +215,11 @@ BAD_EVENTS = ["lose", "steal", "kill_owner", "foreign_owner", "wrong_cmd", "ps_f
 GOOD_STATE = {"lock": "ok", "owner": "ok", "table": "ok", "driver": "ok"}
 
 
+def reference_watch(st):
+    """MÔ HÌNH THAM CHIẾU của lần giám sát trong lúc một tiến trình dùng GPU chạy: chỉ tệp khoá (có, đúng thẻ)."""
+    return {"ok": None, "absent": "absent", "other": "other"}[st["lock"]]
+
+
 def reference_code(st):
     """MÔ HÌNH THAM CHIẾU (đặc tả ở docstring của `gpulock`, viết lại độc lập trên trạng thái trừu tượng): mã lý do của
     điều đầu tiên sai, hay None nếu khoá đúng."""
@@ -231,17 +238,18 @@ def reference_code(st):
 
 def spec_ops():
     """Chuỗi thao tác của một lượt đủ (tài liệu mục 3.3): điểm kiểm và tiến trình dùng GPU, theo thứ tự."""
-    ops = [("check", "begin"), ("check", "pre_adapter"), ("spawn", "adapter"), ("check", "post_adapter"),
-           ("check", "start")]
+    ops = [("check", "begin"), ("check", "pre_adapter"), ("spawn", "adapter"), ("watch", "during_adapter"),
+           ("check", "post_adapter"), ("check", "start")]
     for r in range(K.ROUNDS):
         for i in range(len(K.schedule(r))):
-            ops += [("check", f"pre_r{r}_{i}"), ("spawn", f"r{r}_{i}"), ("check", f"post_r{r}_{i}")]
+            ops += [("check", f"pre_r{r}_{i}"), ("spawn", f"r{r}_{i}"), ("watch", f"during_r{r}_{i}"),
+                    ("check", f"post_r{r}_{i}")]
         ops.append(("check", f"round{r}"))
     return ops + [("check", "end")]
 
 
 OPS = spec_ops()
-PRE_LOG = {"begin", "pre_adapter", "post_adapter"}
+PRE_LOG = {"begin", "pre_adapter", "during_adapter", "post_adapter"}
 RECORDED = re.compile(r"start|round[0-9]+|end")
 
 
@@ -257,6 +265,10 @@ def model(start, events):
             code = reference_code(st)
             if code:
                 return done, 2 if op[1] in PRE_LOG else 5, code, op[1], st["lock"]
+        if op[0] == "watch":
+            code = reference_watch(st)
+            if code:
+                return done, 10, code, op[1], st["lock"]
     return done, 0, None, None, None
 
 
@@ -332,23 +344,31 @@ def run_real(Rm, world, events, out):
             world.apply(ev)
         done.append(op)
 
-    real_check = Gm.Guard.check
+    real_check, real_watch = Gm.Guard.check, Gm.Guard.watch
 
     def check(self, phase):
         before(("check", phase))
         return real_check(self, phase)
 
-    def adapter(argv, env, timeout):
+    def watch(self, phase):
+        before(("watch", phase))
+        return real_watch(self, phase)
+
+    # Tiến trình giả: một lần giám sát trong lúc "chạy" (tiến trình thật: mỗi ≤ WATCH_PERIOD, `WatchTest`).
+    def adapter(argv, env, timeout, watch):
         before(("spawn", "adapter"))
+        watch()
         return 0, CONFIG
 
-    def child(log, sampler, argv, env, timeout, r, i, mode, kind):
+    def child(log, sampler, argv, env, timeout, r, i, mode, kind, watch):
         before(("spawn", f"r{r}_{i}"))
+        watch()
         return 0, 0
 
     err = io.StringIO()
     argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", out, "--lock-file", "w.lock"]
-    with mock.patch.object(Gm.Guard, "check", check), mock.patch.object(Rm, "adapter_check", adapter), \
+    with mock.patch.object(Gm.Guard, "check", check), mock.patch.object(Gm.Guard, "watch", watch), \
+            mock.patch.object(Rm, "adapter_check", adapter), \
             mock.patch.object(Rm, "run_child", child), mock.patch.object(Rm, "nvsmi", lambda log, phase: None), \
             mock.patch.object(Rm, "others", lambda fake: (0, "-")), mock.patch.object(Rm, "source_pin", lambda repo, exempt: PIN), \
             mock.patch.object(Rm, "capture", lambda *a, **k: None), \
@@ -373,12 +393,12 @@ def mismatch(Rm, seed, start, events, tmp):
     if code != want_code:
         return f"{where}: mã thoát {code}, cần {want_code} ({err.strip()[:300]})"
     log = os.path.join(out, "rtx-P1.log")
-    if want_code == 2:
+    if want_phase in PRE_LOG:
         m = re.search(r"điểm kiểm (\S+) \[lock:(\w+)\]", err)
         if not m or (m.group(1), m.group(2)) != (want_phase, want_reason):
             return f"{where}: lý do {m and m.groups()}, cần {(want_phase, want_reason)} ({err.strip()[:300]})"
         if os.path.exists(log):
-            return f"{where}: mã 2 nhưng đã ghi log"
+            return f"{where}: mã {want_code} trước khi mở log nhưng đã ghi log"
         return None
     with open(log, encoding="utf-8") as f:
         text = f.read()
@@ -402,16 +422,22 @@ def mismatch(Rm, seed, start, events, tmp):
 def table_cases():
     """BẢNG TRẠNG THÁI: lượt đúng, rồi mỗi trạng thái sai × mỗi loại điểm kiểm (sự kiện ngay trước điểm kiểm đó)."""
     points = {"đầu lượt": "begin", "trước kiểm adapter (khoá mất lúc build)": "pre_adapter",
-              "trong lúc kiểm adapter": "post_adapter", "trước vòng đầu": "start", "trước một lần chạy": "pre_r2_3",
-              "trong một lần chạy": "post_r2_3", "giữa lượt (sau vòng)": "round2", "cuối lượt": "end"}
-    index = {op[1]: k for k, op in enumerate(OPS) if op[0] == "check"}
+              "trong lúc kiểm adapter (giám sát)": "during_adapter", "khi kiểm adapter vừa thoát": "post_adapter",
+              "trước vòng đầu": "start", "trước một lần chạy": "pre_r2_3",
+              "trong một lần chạy (giám sát)": "during_r2_3", "khi một lần chạy vừa thoát": "post_r2_3",
+              "giữa lượt (sau vòng)": "round2", "cuối lượt": "end"}
+    index = {op[1]: k for k, op in enumerate(OPS) if op[0] in ("check", "watch")}
     cases = [("đúng", "-", {})]
     for ev in BAD_EVENTS:
         for label, phase in points.items():
             cases.append((ev, label, {index[phase]: [ev]}))
-    # Khoá mất rồi trở lại GIỮA hai lần kiểm: không lần kiểm nào thấy (giới hạn đã ghi trong docstring của gpulock).
-    k = index["post_r1_1"]
-    cases.append(("lose+restore_lock", "giữa trước và sau một lần chạy", {k - 1: ["lose"], k: ["restore_lock"]}))
+    # Khoá mất rồi trở lại GIỮA hai lần kiểm: không lần kiểm nào thấy (giới hạn đã ghi trong docstring của gpulock):
+    # nay khoảng đó chỉ còn là lúc tạo tiến trình (giữa `pre_` và lần giám sát đầu).
+    k = index["during_r1_1"]
+    cases.append(("lose+restore_lock", "giữa kiểm trước và lần giám sát đầu", {k - 1: ["lose"], k: ["restore_lock"]}))
+    # Khoá mất trong lúc chạy rồi trở lại trước khi tiến trình thoát: trước đây lọt (chỉ kiểm trước/sau), nay giám sát
+    # bắt (mã 10).
+    cases.append(("lose+restore_lock", "trong lúc chạy, trở lại trước khi thoát", {k: ["lose"], k + 1: ["restore_lock"]}))
     return cases
 
 
@@ -449,7 +475,7 @@ class LockModelTest(unittest.TestCase):
 
     def test_state_table(self):
         cases = table_cases()
-        self.assertEqual(len(cases), 1 + 7 * 8 + 1)
+        self.assertEqual(len(cases), 1 + 7 * 10 + 2)
         for i, (ev, label, events) in enumerate(cases):
             with self.subTest(event=ev, point=label):
                 self.assertIsNone(mismatch(R, SEED + i, dict(GOOD_STATE), events, self.tmp))
@@ -465,7 +491,7 @@ class LockModelTest(unittest.TestCase):
         # Kịch bản ngẫu nhiên phải phủ: lượt đúng, mọi mã lý do, cả hai mã thoát của khoá sai.
         self.assertIn((0, None), codes)
         self.assertEqual({r for _, r in codes if r}, set(G.ORDER))
-        self.assertTrue({2, 5} <= {c for c, _ in codes})
+        self.assertTrue({2, 5, 10} <= {c for c, _ in codes})
         print(f"\nLOCK_MODEL table={len(table_cases())} random={len(all_cases)} seed={SEED} "
               f"outcomes={sorted(codes.items(), key=str)}", file=sys.stderr)
 
@@ -485,10 +511,16 @@ class LockModelTest(unittest.TestCase):
 
 MUTANTS = [
     ("gpulock.py", "bỏ kiểm trước khi tạo tiến trình",
-     '        self.check(f"pre_{label}")\n        result = spawn()\n', "        result = spawn()\n"),
+     '        self.check(f"pre_{label}")\n        result = spawn(', "        result = spawn("),
     ("gpulock.py", "đổi thứ tự: tạo tiến trình rồi mới kiểm",
-     '        self.check(f"pre_{label}")\n        result = spawn()\n',
-     '        result = spawn()\n        self.check(f"pre_{label}")\n'),
+     '        self.check(f"pre_{label}")\n        result = spawn(lambda: self.watch(f"during_{label}"))\n',
+     '        result = spawn(lambda: self.watch(f"during_{label}"))\n        self.check(f"pre_{label}")\n'),
+    ("gpulock.py", "không giám sát khoá trong lúc tiến trình chạy (lỗi r4 mục 2)",
+     'spawn(lambda: self.watch(f"during_{label}"))', "spawn(lambda: None)"),
+    ("gpulock.py", "giám sát không so nội dung tệp khoá", "        bad = _content_problem(self.path, self.tag, content)\n"
+     "        if bad:\n", "        bad = None\n        if bad:\n"),
+    ("run.py", "khoá mất trong lúc chạy trả mã 5 như lần kiểm khác", "    during = e.phase.startswith(\"during_\")\n",
+     "    during = False\n"),
     ("gpulock.py", "bỏ kiểm sau khi tiến trình thoát", '        self.check(f"post_{label}")\n', ""),
     ("gpulock.py", "bỏ kiểm chủ khoá còn sống", "    if pid not in procs:\n", "    if False:\n"),
     ("gpulock.py", "chỉ kiểm chủ khoá ở lần đầu (giữa lượt chỉ so nội dung, lỗi r3 mục 3)",
@@ -551,6 +583,120 @@ class LockMutationTest(unittest.TestCase):
                 summary.append(f"{label}: kịch bản #{killed[0]}")
         print("\nLOCK_MUTANTS " + str(len(summary)) + "/" + str(len(MUTANTS)) + " bị bắt: " + " | ".join(summary),
               file=sys.stderr)
+
+
+# --- Giám sát với tiến trình thật ----------------------------------------------------------------------------------
+
+# Tiến trình "dùng GPU" giả của lần chạy vòng 1, lần 2: đổi tệp khoá (xoá hay ghi thẻ khác), ghi giờ lúc đó, rồi ngủ
+# 120 s. Driver phải thấy khoá mất ở lần giám sát kế (≤ WATCH_PERIOD) và dừng nó.
+SLEEPER = """import os, sys, time
+lock, action, stamp = sys.argv[1:4]
+if action == "remove":
+    os.remove(lock)
+else:
+    with open(lock, "w", encoding="utf-8") as f:
+        f.write("gpu-intruder 12:40:00 pid=77\\n")
+with open(stamp, "w", encoding="utf-8") as f:
+    f.write(repr(time.time()))
+time.sleep(120)
+"""
+WATCH_TARGET = (1, 2)  # (vòng, lần chạy) của tiến trình giả
+WATCH_BUDGET = 3.0  # giây từ lúc khoá đổi tới khi driver đã dừng tiến trình và thoát
+
+
+def watch_problem(Rm, Gm, tmp, action, child_timeout=60):
+    """`Rm.main measure --fake` với khoá đúng (bảng tiến trình giả), lần chạy `WATCH_TARGET` là `SLEEPER`. Trả mô tả
+    chỗ sai hay None: cần mã 10, dừng trong `WATCH_BUDGET`, tiến trình giả đã chết, log có `LOCK_CHECK` của
+    `during_r1_2` và `RTX_END status=failed`, không có `RUN_END` của lần chạy đó."""
+    tag = "gpu-pathb9-rtx-p1 12:34:56 pid=4000"
+    table = G.Table({4000: (1, "bash /pm/gpu-run.sh /wt pathb9-rtx-p1 python run.py"), 4001: (4000, "python")}, 4001)
+    lock = os.path.join(tmp, f"{action}.lock")
+    with open(lock, "w", encoding="utf-8") as f:
+        f.write(tag + "\n")
+    stamp, out = os.path.join(tmp, f"{action}.stamp"), os.path.join(tmp, f"{action}-out")
+    real_argv, real_popen, created = Rm.child_argv, subprocess.Popen, []
+
+    def child_argv(exe, kind, r, mode):
+        if (r, Rm.K.schedule(r).index((mode, kind))) == WATCH_TARGET:
+            return [sys.executable, "-c", SLEEPER, lock, action, stamp]
+        return real_argv(exe, kind, r, mode)
+
+    class Recording(real_popen):
+        def __init__(self, args, *a, **kw):
+            super().__init__(args, *a, **kw)
+            created.append(self)
+
+    argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", out, "--lock-file", lock,
+            "--child-timeout", str(child_timeout)]
+    err = io.StringIO()
+    try:
+        with mock.patch.dict(os.environ, {G.TAG_ENV: tag}), mock.patch.object(Rm, "child_argv", child_argv), \
+                mock.patch.object(Rm.subprocess, "Popen", Recording), \
+                mock.patch.object(Gm, "process_table", lambda: table), \
+                mock.patch.object(Rm, "nvsmi", lambda log, phase: None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = Rm.main(argv)
+        done = time.time()
+    finally:
+        for p in created:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=60)
+    sleepers = [p for p in created if SLEEPER in p.args]
+    if code != 10:
+        return f"{action}: mã {code}, cần 10 ({err.getvalue().strip()[-300:]})"
+    with open(stamp, encoding="utf-8") as f:
+        elapsed = done - float(f.read())
+    if elapsed > WATCH_BUDGET:
+        return f"{action}: dừng sau {elapsed:.2f} s, cần ≤ {WATCH_BUDGET} s"
+    if len(sleepers) != 1 or sleepers[0].returncode is None:
+        return f"{action}: tiến trình giả chưa bị dừng và thu hồi"
+    with open(os.path.join(out, "rtx-P1.log"), encoding="utf-8") as f:
+        text = f.read()
+    r, i = WATCH_TARGET
+    if f"\nLOCK_CHECK phase=during_r{r}_{i} tag=" not in text or f"RUN_END round={r} run={i} " in text or \
+            not re.search(r"\nRTX_END status=failed ended=\S+\n\Z", text) or "[lock:" not in err.getvalue():
+        return f"{action}: log hay thông báo của lượt dừng sai"
+    return None
+
+
+# Đột biến chỉ thấy được với tiến trình thật (tiến trình giả của mô hình tự gọi `watch` một lần).
+WATCH_MUTANTS = [
+    ("gpulock.py", "không giám sát khoá trong lúc tiến trình chạy (lỗi r4 mục 2)",
+     'spawn(lambda: self.watch(f"during_{label}"))', "spawn(lambda: None)"),
+    ("run.py", "chờ tiến trình không gọi watch", "        watch()\n        left = deadline", "        left = deadline"),
+    ("run.py", "chờ cả hạn một lần, không chia lát", "proc.communicate(timeout=min(G.WATCH_PERIOD, left))",
+     "proc.communicate(timeout=left)"),
+]
+
+
+class WatchTest(unittest.TestCase):
+    """Mục 2 của Codex pathb9rtx-r4: khoá bị xoá hay đổi chủ khi một tiến trình dùng GPU (giả) đang chạy ⇒ driver dừng
+    cây tiến trình trong ≤ 3 s, mã 10."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rtx-watch-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_watch_period_is_at_most_two_seconds(self):
+        self.assertLessEqual(G.WATCH_PERIOD, 2.0)
+
+    def test_lock_lost_while_a_gpu_process_runs_stops_it(self):
+        for action in ("remove", "steal"):
+            with self.subTest(action):
+                self.assertIsNone(watch_problem(R, G, self.tmp, action))
+
+    def test_mutants_without_monitoring_are_red(self):
+        for file, label, old, new in WATCH_MUTANTS:
+            with self.subTest(label):
+                mod = load_mutant(file, old, new)
+                tmp = tempfile.mkdtemp(dir=self.tmp)
+                with mock.patch.object(R, "G", mod) if file == "gpulock.py" else contextlib.nullcontext():
+                    Rm, Gm = (R, mod) if file == "gpulock.py" else (mod, G)
+                    # Hạn ngắn: đột biến chỉ dừng tiến trình giả khi hết hạn (mã 4).
+                    problem = watch_problem(Rm, Gm, tmp, "steal", child_timeout=6)
+                self.assertIsNotNone(problem, f"đột biến sống: {label}")
+                print(f"\nWATCH_MUTANT {label}: {problem}", file=sys.stderr)
 
 
 # --- Tích hợp: gpu-run.sh giả, `ps` thật ----------------------------------------------------------------------------

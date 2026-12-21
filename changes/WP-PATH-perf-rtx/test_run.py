@@ -452,7 +452,8 @@ class ReapTest(unittest.TestCase):
     def test_measure_with_an_unreapable_child_ends_failed_with_code_6(self):
         out = os.path.join(self.tmp.name, "out")
         cls = never_dies_class(self.created, lambda a: "path-gpu" in a and "--first-round" in a)
-        argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", out, "--child-timeout", "30"]
+        # Hạn ngắn: lần chạy không thu hồi được quay vòng chờ (giám sát khoá mỗi lát) tới hết hạn rồi mới thu hồi.
+        argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", out, "--child-timeout", "5"]
         with mock.patch.object(R.subprocess, "Popen", cls), mock.patch.object(R, "REAP_TIMEOUT", 0.2), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = R.main(argv)
