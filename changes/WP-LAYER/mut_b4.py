@@ -202,9 +202,16 @@ MUTATIONS = [
     ("M33", "r4-1: hằng quy tắc lồng của bộ vẽ đổi sang đầy đủ (b4 vẽ lồng)", BOUNDS,
      "pub(crate) const DRAW_NESTING: Nesting = Nesting::OneLevel;",
      "pub(crate) const DRAW_NESTING: Nesting = Nesting::Full;"),
-    ("M34", "r4-3: chuỗi bị cắt mà phần đầu không glyph không đặt cờ chữ", BOUNDS,
-     "Some((estimate, extent.glyphs || cut))",
-     "Some((estimate, extent.glyphs && !cut || extent.glyphs))"),
+    ("M34", "r4-3: cờ chữ chỉ theo glyph của phần đầu được dàn (chuỗi bị cắt, phần đầu không glyph)", BOUNDS,
+     "    Some((estimate, has_text))",
+     "    let _ = has_text;\n    let glyphs = !system.layout_spans(source, &text.style, "
+     "&crate::text::spans_for_draw(source, &text.spans), scale).is_empty();\n    Some((estimate, glyphs))"),
+    # Codex layerb4-r5 (fix5): chuỗi không rỗng là chữ cho cull L3.
+    ("M37", "r5-1: cờ chữ theo glyph hoặc cắt (như fix4): chuỗi không glyph vừa hạn, vượt chỗ còn lại", BOUNDS,
+     "    Some((estimate, has_text))",
+     "    let _ = has_text;\n    let glyphs = !system.layout_spans(source, &text.style, "
+     "&crate::text::spans_for_draw(source, &text.spans), scale).is_empty();\n"
+     "    Some((estimate, glyphs || source.len() < text.text.len()))"),
     ("M35", "r4-4: chờ tiến trình con không hạn", LOCK,
      "        if start.elapsed() >= limit {",
      "        if limit.is_zero() && start.elapsed() >= limit {"),
