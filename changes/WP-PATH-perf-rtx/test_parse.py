@@ -1,0 +1,596 @@
+"""Test của parse.py (đường đo GPU thật WP-PATH b9, issue #177): bảng khoá và ràng buộc chéo.
+
+Log gốc là log THẬT của `run.py measure --fake` (driver chạy `fake_frame_report.py`, không GPU), sinh một lần cho mỗi
+kịch bản. `realify` đổi metadata thành của một lượt thật (fake=0, head, tree_clean=1, lock) để parser kết luận như với
+số đo. Đột biến đụng stdout của một lần chạy thì "niêm lại" (`reseal`: tính lại stdout_lines, stdout_sha256 của RUN_END
+và của ADAPTER_CHECK) như một kẻ sửa log cẩn thận, để chứng minh ô ràng buộc bắt được nó chứ không chỉ băm; riêng ô
+[run.hash] đột biến KHÔNG niêm lại.
+
+`MUTATIONS`: mỗi ô của `parse.CROSS_RULES` có ít nhất một đột biến, và `test_every_rule_has_a_mutation` khoá điều đó;
+mỗi đột biến phải cho đúng kết quả của loại ô (E: PARSE_ERROR mã 2 mang đúng mã ô; D: mã 1 và dòng
+PATH_DETERMINISTIC_DIFF mang mã ô; I: khoá mất mẫu, hàng CHƯA ĐỦ; V: PARSE_ERROR của `--verdict`).
+`FieldSweepTest`: mọi trường của mọi loại dòng máy đọc (meta, ảnh chụp, RUN_END, PATHG, PATHM) bị xoá, nhân đôi hay
+đổi thành giá trị sai kiểu ⇒ mã 2.
+
+Chạy từ gốc repo (home1: `python3`): python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
+"""
+
+import contextlib
+import hashlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import kitlib as K  # noqa: E402
+import parse as P  # noqa: E402
+
+TMP = None
+LOGS = {}
+
+
+def run_driver(*args):
+    p = subprocess.run([sys.executable, os.path.join(HERE, "run.py"), *args], capture_output=True, text=True,
+                       encoding="utf-8", timeout=600)
+    return p.returncode, p.stdout + p.stderr
+
+
+def fake_log(name, cmd, *extra):
+    """Log của `run.py <cmd> --fake ...`, sinh một lần cho mỗi tên."""
+    if name not in LOGS:
+        out = os.path.join(TMP, name)
+        args = [cmd, "--fake", "--out", out, *extra]
+        if cmd == "gauge":
+            args += ["--seconds", "0.2"]
+        code, text = run_driver(*args)
+        files = os.listdir(out) if os.path.isdir(out) else []
+        assert len(files) == 1, (code, text)
+        with open(os.path.join(out, files[0]), "rb") as f:
+            LOGS[name] = (code, f.read(), text)
+    return LOGS[name]
+
+
+def setUpModule():
+    global TMP
+    TMP = tempfile.mkdtemp(prefix="rtx-kit-")
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+def lines_of(data):
+    out = data.decode("utf-8").split("\n")
+    if out and out[-1] == "":
+        out.pop()
+    return out
+
+
+def join(lines):
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def reseal(lines):
+    """Tính lại stdout_lines, final_newline, stdout_sha256 của mọi RUN_END và stdout_sha256 của ADAPTER_CHECK end."""
+    out = list(lines)
+    i = 0
+    while i < len(out):
+        if out[i].startswith("=== round ") or out[i].startswith("ADAPTER_CHECK begin"):
+            end_prefix = "RUN_END " if out[i].startswith("===") else "ADAPTER_CHECK end "
+            j = i + 1
+            while not out[j].startswith(end_prefix):
+                j += 1
+            body = out[i + 1:j]
+            digest = hashlib.sha256("".join(x + "\n" for x in body).encode("utf-8")).hexdigest()
+            line = re.sub(r"stdout_sha256=[0-9a-f]+", f"stdout_sha256={digest}", out[j])
+            line = re.sub(r"stdout_lines=[0-9]+", f"stdout_lines={len(body)}", line)
+            out[j] = re.sub(r"final_newline=[01]", "final_newline=1", line)
+            i = j
+        i += 1
+    return out
+
+
+def set_field(line, key, value):
+    new, count = re.subn(rf"(^| ){re.escape(key)}=\S*", lambda m: f"{m.group(1)}{key}={value}", line, count=1)
+    assert count == 1, (key, line)
+    return new
+
+
+def get_field(line, key):
+    return re.search(rf"(?:^| ){re.escape(key)}=(\S*)", line).group(1)
+
+
+def realify(data, **meta):
+    """Metadata của một lượt thật (số đo giữ nguyên)."""
+    lines = lines_of(data)
+    fixed = {"fake": "0", "head": "a" * 40, "tree_clean": "1", "lock": K.enc("gpu-test 10:00"), **meta}
+    for k, v in fixed.items():
+        lines[0] = set_field(lines[0], k, v)
+    return join(lines)
+
+
+def find(lines, pred, nth=0):
+    hits = [i for i, x in enumerate(lines) if pred(x)]
+    return hits[nth]
+
+
+def block(lines, r, mode, kind):
+    """(đầu, RUN_END) của lần chạy (vòng r, cấu hình, loại)."""
+    i = find(lines, lambda x: x.startswith(f"=== round {r} run ") and f" mode {mode} kind {kind} " in x)
+    j = i + 1
+    while not lines[j].startswith("RUN_END "):
+        j += 1
+    return i, j
+
+
+def in_block(lines, r, mode, kind, pred, nth=0):
+    i, j = block(lines, r, mode, kind)
+    return i + 1 + find(lines[i + 1:j], pred, nth)
+
+
+def parse_main(*args):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        code = P.main(["parse.py", *args])
+    return code, buf.getvalue()
+
+
+def write(name, data):
+    path = os.path.join(TMP, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+class Base(unittest.TestCase):
+    def base(self, name="base", gpu_ns=None):
+        extra = [] if gpu_ns is None else ["--fake-gpu-ns", str(gpu_ns)]
+        p1 = realify(fake_log(f"{name}-P1", "measure", "--run", "P1", *extra)[1])
+        p2 = realify(fake_log(f"{name}-P2", "measure", "--run", "P2", "--fake-seed", "2", *extra)[1])
+        gauge = realify(fake_log("gauge", "gauge")[1])
+        return p1, p2, gauge
+
+    def verdict(self, p1, p2, gauge, tag="v"):
+        return parse_main("--verdict", write(f"{tag}-p1.log", p1), write(f"{tag}-p2.log", p2), "--gauge",
+                          write(f"{tag}-g.log", gauge))
+
+    def expect_error(self, code, out, rule):
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"[{rule}]", out)
+        self.assertNotIn("VERDICT=", out)
+
+
+# --- Đột biến của từng ô --------------------------------------------------------------------------------------------
+#
+# Mỗi mục: mã ô → (đối tượng, hàm). Đối tượng "P1": hàm nhận list dòng của P1 (thật hoá) và trả list mới, kiểm bằng
+# `--run`; "pair": hàm nhận (p1, p2, gauge) dạng list và trả bộ ba mới, kiểm bằng `--verdict`; "gauge": list dòng của log
+# thước đo, kiểm bằng `--gauge`; "special": test riêng.
+
+
+def m_gpu(lines, r, mode, scene, **kv):
+    i = in_block(lines, r, mode, "path-gpu", lambda x: x.startswith(f"PATHG gpu scene={scene} "))
+    for k, v in kv.items():
+        lines[i] = set_field(lines[i], k, v)
+    return reseal(lines)
+
+
+def m_pathm(xs, r, mode, prefix, nth=0, **kv):
+    # Tham số đầu không tên `lines`: `lines` là một trường của dòng `PATHM miss` (đổi qua **kv).
+    i = in_block(xs, r, mode, "path", lambda x: x.startswith(prefix), nth)
+    for k, v in kv.items():
+        xs[i] = set_field(xs[i], k, v)
+    return reseal(xs)
+
+
+def m_configs(lines, **kv):
+    for i, x in enumerate(lines):
+        if x.startswith("PATHG config "):
+            for k, v in kv.items():
+                lines[i] = set_field(lines[i], k, v)
+    return reseal(lines)
+
+
+def m_meta(lines, **kv):
+    for k, v in kv.items():
+        lines[0] = set_field(lines[0], k, v)
+    return lines
+
+
+def m_snap(lines, idx, key, delta, onward=False):
+    snaps = [i for i, x in enumerate(lines) if x.startswith("== round ") and (" start " in x or " done " in x)]
+    for i in (snaps[idx:] if onward else [snaps[idx]]):
+        lines[i] = set_field(lines[i], key, int(get_field(lines[i], key)) + delta)
+    return lines
+
+
+def snap_indices(lines):
+    return [i for i, x in enumerate(lines) if x.startswith("== round ") and (" start " in x or " done " in x)]
+
+
+def m_snap_kernel_below_idle(lines):
+    i = snap_indices(lines)[1]
+    lines[i] = set_field(lines[i], "kernel", int(get_field(lines[i], "idle")) - 1)
+    return lines
+
+
+def m_snap_wall_back(lines):
+    s = snap_indices(lines)
+    lines[s[2]] = set_field(lines[s[2]], "wall_ns", get_field(lines[s[1]], "wall_ns"))
+    return lines
+
+
+def m_swap(lines, a, b):
+    lines[a], lines[b] = lines[b], lines[a]
+    return reseal(lines)
+
+
+def m_delete(lines, i):
+    del lines[i]
+    return reseal(lines)
+
+
+def m_insert(lines, i, text):
+    lines.insert(i, text)
+    return reseal(lines)
+
+
+def m_stdout_text(lines):
+    i = in_block(lines, 0, "Off", "path", lambda x: x.startswith("PATHM hit "))
+    lines[i] = lines[i].replace("encode_p50_ns=", "encode_p50_ns=1")
+    return lines
+
+
+def m_title(lines):
+    i = in_block(lines, 1, "X4", "path", lambda x: x.startswith("## path "))
+    lines[i] = lines[i].rsplit(", adapter ", 1)[0] + ", adapter khác"
+    return reseal(lines)
+
+
+def m_argv(lines):
+    i = find(lines, lambda x: x.startswith("=== round 2 run "))
+    argv = K.dec(get_field(lines[i], "argv")).replace("--first-round 2", "--first-round 3")
+    lines[i] = set_field(lines[i], "argv", K.enc(argv))
+    return lines
+
+
+def m_bframe_delete(lines):
+    return m_delete(lines, in_block(lines, 0, "Off", "path", lambda x: x.startswith("PATHM bframe scenario=B2 ") and
+                                    " burst=1 frame=2 " in x))
+
+
+def m_bframe_det(lines):
+    i = in_block(lines, 3, "Auto", "path", lambda x: x.startswith("PATHM bframe scenario=B1 ") and
+                 " burst=1 frame=2 " in x)
+    lines[i] = set_field(lines[i], "deferred", int(get_field(lines[i], "deferred")) + 1)
+    return reseal(lines)
+
+
+def m_untimed(lines):
+    for r in (0, 1, 2):
+        lines = m_gpu(lines, r, "Off", "H3", untimed_passes=1)
+    return lines
+
+
+def m_gauge_busy(lines):
+    i = find(lines, lambda x: x.startswith("BUSY "))
+    lines[i] = "BUSY x"
+    return reseal(lines)
+
+
+def m_pair_same_started(p1, p2, g):
+    lines = list(p1)
+    lines[0] = set_field(lines[0], "run", "P2")
+    return p1, lines, g
+
+
+def m_pair_adapter(p1, p2, g):
+    return p1, m_configs(list(p2), driver_info="999"), g
+
+
+def m_pair_gauge_failed(p1, p2, g):
+    lines = list(g)
+    # Vòng 0 (k = 0): thêm 0,5 lõi tải ngoài (busy, tức user, tăng; idle giảm cùng lượng; tổng không đổi).
+    snaps = [i for i, x in enumerate(lines) if x.startswith("== round 0 ")]
+    start, done = snaps[1], snaps[2]
+    dwall = int(get_field(lines[done], "wall_ns")) - int(get_field(lines[start], "wall_ns"))
+    extra = dwall // 200
+    after = [i for i, x in enumerate(lines) if x.startswith("== round ") and (" start " in x or " done " in x)]
+    for i in after[after.index(done):]:
+        lines[i] = set_field(lines[i], "user", int(get_field(lines[i], "user")) + extra)
+        lines[i] = set_field(lines[i], "idle", int(get_field(lines[i], "idle")) - extra)
+        lines[i] = set_field(lines[i], "kernel", int(get_field(lines[i], "kernel")) - extra)
+    return p1, p2, lines
+
+
+MUTATIONS = {
+    "kit.linux": ("special", None),
+    "meta.line": ("P1", lambda x: x[1:]),
+    "meta.kind": ("P1", lambda x: m_meta(x, kind="gauge")),
+    "meta.kit": ("P1", lambda x: m_meta(x, kit="0" * 64)),
+    "meta.linux": ("P1", lambda x: m_meta(x, linux_parse="0" * 64)),
+    "meta.real": ("special", None),
+    "meta.head": ("P1", lambda x: m_meta(x, tree_clean="0")),
+    "meta.registered": ("P1", lambda x: m_meta(x, rounds="4")),
+    "meta.power": ("P1", lambda x: m_meta(x, ac_power="0")),
+    "meta.lock": ("P1", lambda x: m_meta(x, lock="-")),
+    "meta.pair": ("pair", lambda a, b, g: (a, m_meta(list(b), rustc="rustc%201.0"), g)),
+    "run.distinct": ("pair", m_pair_same_started),
+    "adapter.pair": ("pair", m_pair_adapter),
+    "gauge.pair": ("pair", lambda a, b, g: (a, b, m_meta(list(g), host="khac"))),
+    "gauge.pass": ("pair", m_pair_gauge_failed),
+    # Chèn NGOÀI mọi khối stdout (ngay trước OTHERS_START): trong khối, dòng chữ tự do là đầu ra hợp lệ.
+    "log.stray": ("P1", lambda x: m_insert(x, find(x, lambda y: y.startswith("OTHERS_START=")), "dòng lạ")),
+    "log.schema": ("P1", lambda x: m_gpu(x, 0, "Off", "H1", paths="1 x=1")),
+    "log.missing": ("P1", lambda x: m_delete(x, in_block(x, 1, "Off", "path", lambda y: y.startswith("PATHM reject ")))),
+    "run.order": ("P1", m_argv),
+    "run.exit": ("P1", lambda x: [set_field(y, "exit", "1") if y.startswith("RUN_END round=1 run=2 ") else y
+                                  for y in x]),
+    "run.hash": ("P1", m_stdout_text),
+    "run.skipped": ("P1", lambda x: m_insert(x, in_block(x, 0, "X4", "path-gpu", lambda y: y.startswith("PATHG gpu ")),
+                                             "SKIPPED: không có adapter")),
+    "run.done": ("P1", lambda x: m_delete(x, in_block(x, 2, "Auto", "path", lambda y: y == "PATHM done"))),
+    "run.others": ("P1", lambda x: [re.sub(r"^OTHERS_START=0", "OTHERS_START=1", y) for y in x]),
+    "run.end": ("P1", lambda x: x[:-1] + ["RTX_END status=failed"]),
+    "run.adapter_check": ("P1", lambda x: [set_field(y, "exit", "1") if y.startswith("ADAPTER_CHECK end ") else y
+                                           for y in x]),
+    "adapter.software": ("P1", lambda x: m_configs(x, adapter=K.enc("llvmpipe (LLVM 15.0.7, 256 bits)"),
+                                                   info_name=K.enc("llvmpipe (LLVM 15.0.7, 256 bits)"))),
+    "adapter.device": ("P1", lambda x: m_configs(x, device_type="IntegratedGpu")),
+    "adapter.same": ("P1", lambda x: m_configs(x, info_name=K.enc("NVIDIA GeForce RTX 5060 khác"))),
+    "adapter.expect": ("P1", lambda x: m_meta(x, expect_adapter=K.enc("RTX 4090"))),
+    "adapter.timestamps": ("P1", lambda x: m_configs(x, timestamps="0")),
+    "adapter.stable": ("P1", lambda x: m_pathm(x, 4, "X4", "PATHG config ", driver_info="999")),
+    "adapter.header": ("P1", m_title),
+    "config.mode": ("P1", lambda x: m_pathm(x, 3, "Off", "PATHG config ", msaa="X4")),
+    "fr.round": ("P1", lambda x: m_pathm(x, 1, "Off", "PATHM reject ", round="7")),
+    "fr.order": ("P1", lambda x: m_swap(x, in_block(x, 0, "X4", "path", lambda y: y.startswith("PATHM hit ")),
+                                        in_block(x, 0, "X4", "path", lambda y: y.startswith("PATHM hit "), 1))),
+    "fr.frames": ("P1", lambda x: m_pathm(x, 2, "X4", "PATHM miss case=stroke1k ", frames="59")),
+    "hit.paths": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM hit scene=H2 ", paths="3")),
+    "hit.verts": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM hit scene=H1 ", verts="6401")),
+    "miss.lines": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM miss case=stroke1k ", lines="1001", segments="1002")),
+    "miss.segments": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM miss case=stroke10k ", segments="10000")),
+    "miss.errors": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM miss case=stroke100k ", budget_errors="61")),
+    "miss.dropped": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM miss case=stroke1k ", dropped="61")),
+    "reject.paths": ("P1", lambda x: m_pathm(x, 0, "Auto", "PATHM reject ", paths="9")),
+    "reject.errors": ("P1", lambda x: m_pathm(x, 0, "Auto", "PATHM reject ", errors="61")),
+    "reject.dropped": ("P1", lambda x: m_pathm(x, 0, "Auto", "PATHM reject ", dropped="601")),
+    "bframe.scale": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM bframe scenario=B3 ", scale="1")),
+    "bframe.burst": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM bframe scenario=B2 ", burst="2")),
+    "bframe.frames": ("P1", m_bframe_delete),
+    "bframe.counts": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM bframe scenario=B1 ", deferred="101")),
+    "bsum.paths": ("P1", lambda x: m_pathm(x, 0, "Off", "PATHM bsum scenario=B2 ", paths="99")),
+    "hit.det": ("P1", lambda x: m_pathm(x, 2, "Off", "PATHM hit scene=H1 ", instance_bytes="1")),
+    "miss.det": ("P1", lambda x: m_pathm(x, 1, "X4", "PATHM miss case=stroke1k kind=miss ", errors="1")),
+    "reject.det": ("P1", lambda x: m_pathm(x, 4, "Auto", "PATHM reject ", dropped="599")),
+    "bframe.det": ("P1", m_bframe_det),
+    "bsum.det": ("P1", lambda x: m_pathm(x, 3, "Off", "PATHM bsum scenario=B3 burst=1 ", app_requested="1")),
+    "gpu.round": ("P1", lambda x: m_gpu(x, 0, "Off", "H2", round="9")),
+    "gpu.order": ("P1", lambda x: m_swap(x, in_block(x, 1, "X4", "path-gpu", lambda y: y.startswith("PATHG gpu ")),
+                                         in_block(x, 1, "X4", "path-gpu", lambda y: y.startswith("PATHG gpu "), 1))),
+    "gpu.size": ("P1", lambda x: m_gpu(x, 0, "Off", "H3", width="1280")),
+    "gpu.frames": ("P1", lambda x: m_gpu(x, 0, "Off", "H3", drained="9")),
+    "gpu.list": ("P1", lambda x: m_gpu(x, 0, "Off", "H3", samples="199")),
+    "gpu.stats": ("P1", lambda x: m_gpu(x, 0, "Off", "blank", gpu_min_ns="0")),
+    "gpu.paths": ("P1", lambda x: m_gpu(x, 0, "Off", "H2", paths="2")),
+    "gpu.passes": ("P1", lambda x: m_gpu(x, 0, "Off", "H1", passes="0")),
+    "gpu.counts": ("P1", lambda x: m_gpu(x, 0, "Off", "H1", skipped_frames="201")),
+    "gpu.valid": ("P1", m_untimed),
+    "gpu.det": ("P1", lambda x: m_gpu(x, 4, "X4", "H3", instance_bytes="7")),
+    "snap.line": ("P1", m_snap_kernel_below_idle),
+    "snap.order": ("P1", m_snap_wall_back),
+    "snap.ncpu": ("P1", lambda x: m_snap(x, 0, "ncpu", 1)),
+    "snap.cpus": ("P1", lambda x: m_snap(x, 1, "user", 10**12, onward=True)),
+    "snap.tree": ("P1", lambda x: m_snap(x, 1, "self", 10**10, onward=True)),
+    "snap.children": ("P1", lambda x: m_snap(x, 1, "children", 1, onward=True)),
+    "snap.gap": ("P1", lambda x: m_snap(x, 2, "wall_ns", 200 * 10**9, onward=True)),
+    "gauge.k": ("gauge", lambda x: [re.sub(r"^== round 1 spinners 1$", "== round 1 spinners 2", y) for y in x]),
+    "gauge.busy": ("gauge", m_gauge_busy),
+}
+
+
+class LockTableTest(Base):
+    def test_every_rule_has_a_mutation(self):
+        self.assertEqual(sorted(MUTATIONS), sorted(P.CROSS_RULES))
+        for code, (kind, text) in P.CROSS_RULES.items():
+            self.assertIn(kind, "EDIV", code)
+            self.assertTrue(text, code)
+
+    def test_every_rule_code_is_used_in_the_parser(self):
+        # Mã ô phải xuất hiện trong mã kiểm (ngoài bảng): dạng "mã", 'mã' hay [mã]; hai ô `.errors` dựng bằng
+        # f"{kind}.errors" như kit Linux. Ô V dùng ở `verdict_report`, ô I/D ở `analyse`/`det_diffs`; [kit.linux] ở
+        # `load_linux`, trước bảng.
+        with open(os.path.join(HERE, "parse.py"), encoding="utf-8") as f:
+            src = f.read()
+        before, rest = src.split("CROSS_RULES = {", 1)
+        body = before + rest.split("\n}\n", 1)[1]
+        dynamic = {"miss.errors", "reject.errors"}
+        self.assertIn('f"{kind}.errors"', body)
+        for code in sorted(set(P.CROSS_RULES) - dynamic - {"gpu.valid"}):
+            self.assertTrue(re.search(rf"[\"'\[]{re.escape(code)}[\"'\]]", body), code)
+        self.assertIn("def gpu_valid(", body)
+
+    def test_base_logs_are_accepted(self):
+        p1, p2, gauge = self.base()
+        code, out = self.verdict(p1, p2, gauge)
+        self.assertEqual(code, 0, out)
+        self.assertIn("VERDICT=ĐẠT", out)
+        self.assertIn("RTX_VERDICT row=gpu_path_modes p1=BÁO SỐ p2=BÁO SỐ verdict=BÁO SỐ", out)
+        self.assertIn("RTX_VERDICT row=cpu_path_modes p1=BÁO SỐ p2=BÁO SỐ verdict=BÁO SỐ", out)
+
+    def test_mutations(self):
+        p1, p2, gauge = (lines_of(x) for x in self.base())
+        for code, (target, fn) in MUTATIONS.items():
+            kind = P.CROSS_RULES[code][0]
+            with self.subTest(code=code):
+                if target == "special":
+                    continue
+                if target == "P1":
+                    out_code, out = parse_main("--run", write(f"m-{code}.log", join(fn(list(p1)))))
+                elif target == "gauge":
+                    out_code, out = parse_main("--gauge", write(f"m-{code}.log", join(fn(list(gauge)))))
+                else:
+                    a, b, g = fn(list(p1), list(p2), list(gauge))
+                    out_code, out = self.verdict(join(a), join(b), join(g), tag=f"m-{code}")
+                if kind in "EV":
+                    self.expect_error(out_code, out, code)
+                elif kind == "D":
+                    self.assertEqual(out_code, 1, out)
+                    self.assertRegex(out, rf"PATH_DETERMINISTIC_DIFF .*\[{re.escape(code)}\]")
+                else:
+                    self.assertEqual(out_code, 0, out)
+                    self.assertIn("RTX_KEY run=P1 row=gpu_chart_10k key=Off:tổng n=2 ", out)
+                    self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k verdict=CHƯA ĐỦ DỮ LIỆU", out)
+
+    def test_same_file_twice_is_not_two_runs(self):
+        p1, _, gauge = self.base()
+        path = write("same.log", p1)
+        code, out = parse_main("--verdict", path, path, "--gauge", write("same-g.log", gauge))
+        self.expect_error(code, out, "run.distinct")
+
+    def test_det_diff_makes_the_registered_row_insufficient(self):
+        p1, p2, gauge = (lines_of(x) for x in self.base())
+        a = m_gpu(list(p1), 2, "Off", "H3", instance_bytes="7")
+        code, out = self.verdict(join(a), join(p2), join(gauge), tag="det")
+        self.assertEqual(code, 1, out)
+        self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k verdict=CHƯA ĐỦ DỮ LIỆU", out)
+        self.assertIn("VERDICT=CHƯA ĐỦ DỮ LIỆU", out)
+
+
+class SpecialRuleTest(Base):
+    def test_fake_logs_need_the_flag_and_never_exit_zero(self):
+        _, data, _ = fake_log("base-P1", "measure", "--run", "P1")
+        path = write("fake.log", data)
+        code, out = parse_main("--run", path)
+        self.expect_error(code, out, "meta.real")
+        code, out = parse_main("--run", path, "--allow-fake")
+        self.assertEqual(code, 7, out)
+        self.assertNotIn("VERDICT=", out)
+        self.assertNotRegex(out, r"(?m)^RTX_")
+        self.assertIn("FAKE RTX_ROW run: P1 row: gpu_chart_10k verdict: ĐẠT", out)
+        self.assertIn("EVIDENCE: fake", out)
+
+    def test_fake_two_run_verdict(self):
+        p1 = fake_log("base-P1", "measure", "--run", "P1")[1]
+        p2 = fake_log("base-P2", "measure", "--run", "P2", "--fake-seed", "2")[1]
+        g = fake_log("gauge", "gauge")[1]
+        code, out = parse_main("--verdict", write("f1.log", p1), write("f2.log", p2), "--gauge", write("fg.log", g),
+                               "--allow-fake")
+        self.assertEqual(code, 7, out)
+        self.assertIn("FAKE VERDICT: ĐẠT", out)
+        self.assertNotIn("VERDICT=", out)
+
+    def test_linux_parser_pin(self):
+        self.assertEqual(K.file_sha256(P.LINUX_PARSE_PATH), P.LINUX_PARSE_SHA256)
+        old = P.LINUX_PARSE_SHA256
+        try:
+            P.LINUX_PARSE_SHA256 = "0" * 64
+            with self.assertRaises(P.KitError) as e:
+                P.load_linux()
+            self.assertIn("[kit.linux]", str(e.exception))
+        finally:
+            P.LINUX_PARSE_SHA256 = old
+        old_err = P.LINUX_ERROR
+        try:
+            P.LINUX_ERROR = "giả lập [kit.linux]"
+            code, out = parse_main("--run", "x.log")
+            self.expect_error(code, out, "kit.linux")
+        finally:
+            P.LINUX_ERROR = old_err
+
+
+class VerdictTest(Base):
+    """Kết luận của hàng đăng ký trên dữ liệu giả có đáp án: tổng ≤ 0,5 ms ⇒ ĐẠT; Δ > 0,5 ms ⇒ KHÔNG ĐẠT; tổng > 0,5 ms
+    mà Δ ≤ 0,5 ms ⇒ CHƯA ĐỦ (không kết luận ngoài quy tắc)."""
+
+    def test_fail(self):
+        code, out = self.verdict(*self.base("slow", 900_000), tag="slow")
+        self.assertEqual(code, 0, out)
+        self.assertIn("VERDICT=KHÔNG ĐẠT", out)
+
+    def test_total_over_but_delta_under_is_insufficient(self):
+        code, out = self.verdict(*self.base("edge", 515_000), tag="edge")
+        self.assertEqual(code, 0, out)
+        self.assertIn("RTX_KEY run=P1 row=gpu_chart_10k key=Off:tổng n=5", out)
+        self.assertIn("status=KHÔNG ĐẠT", out)
+        self.assertIn("VERDICT=CHƯA ĐỦ DỮ LIỆU", out)
+
+    def test_loaded_rounds_are_not_samples(self):
+        data = realify(fake_log("loaded-P1", "measure", "--run", "P1", "--fake-load", "1.5")[1])
+        code, out = parse_main("--run", write("loaded.log", data))
+        self.assertEqual(code, 0, out)
+        self.assertIn("RTX_KEY run=P1 row=gpu_chart_10k key=Off:tổng n=0 ", out)
+        self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k verdict=CHƯA ĐỦ DỮ LIỆU", out)
+        self.assertIn("RTX_ROW run=P1 row=cpu_path_modes verdict=CHƯA ĐỦ DỮ LIỆU", out)
+
+
+class FieldSweepTest(Base):
+    """Mọi trường của mọi loại dòng máy đọc: xoá, nhân đôi, giá trị sai kiểu ⇒ mã 2."""
+
+    BAD = ["", "x", "-1", "１"]
+
+    SCHEMA_OF = {"meta": ("RTX_META", ""), "snap": ("SNAP", ""), "run_end": ("RUN_END", ""),
+                 "config": ("PATHG", "config"), "gpu": ("PATHG", "gpu"), "hit": ("PATHM", "hit"),
+                 "miss": ("PATHM", "miss"), "reject": ("PATHM", "reject"), "bframe": ("PATHM", "bframe"),
+                 "bsum": ("PATHM", "bsum"), "nvsmi": ("NVSMI", ""), "end": ("RTX_END", "")}
+
+    def kinds(self, lines):
+        """Chỉ số dòng đại diện cho mỗi loại dòng máy đọc."""
+        picks = {"meta": 0}
+        for i, x in enumerate(lines):
+            for key, pred in (("snap", lambda y: y.startswith("== round 1 start ")),
+                              ("run_end", lambda y: y.startswith("RUN_END round=1 run=1 ")),
+                              ("config", lambda y: y.startswith("PATHG config mode=path ")),
+                              ("gpu", lambda y: y.startswith("PATHG gpu scene=H3 ")),
+                              ("hit", lambda y: y.startswith("PATHM hit scene=H1 ")),
+                              ("miss", lambda y: y.startswith("PATHM miss case=stroke10k ")),
+                              ("reject", lambda y: y.startswith("PATHM reject ")),
+                              ("bframe", lambda y: y.startswith("PATHM bframe scenario=B3 ")),
+                              ("bsum", lambda y: y.startswith("PATHM bsum scenario=B1 burst=1 ")),
+                              ("nvsmi", lambda y: y.startswith("NVSMI ")),
+                              ("end", lambda y: y.startswith("RTX_END "))):
+                if key not in picks and pred(x):
+                    picks[key] = i
+        return picks
+
+    def test_sweep(self):
+        lines = lines_of(self.base()[0])
+        picks = self.kinds(lines)
+        self.assertEqual(sorted(picks), sorted(self.SCHEMA_OF))
+        for kind, i in picks.items():
+            items = lines[i].split(" ")
+            start = {"meta": 1, "snap": 4, "run_end": 1, "nvsmi": 1, "end": 1}.get(kind, 2)
+            for pos in range(start, len(items)):
+                key = items[pos].split("=", 1)[0]
+                variants = [("xoá", items[:pos] + items[pos + 1:]), ("nhân đôi", items[:pos + 1] + items[pos:])]
+                check = P.SCHEMAS[self.SCHEMA_OF[kind]][key]
+                variants += [(f"{bad!r}", items[:pos] + [f"{key}={bad}"] + items[pos + 1:]) for bad in self.BAD
+                             if self.invalid(check, bad)]
+                for label, new in variants:
+                    with self.subTest(kind=kind, key=key, change=label):
+                        mutated = list(lines)
+                        mutated[i] = " ".join(new)
+                        mutated = mutated if kind in ("meta", "snap", "run_end", "nvsmi", "end") else reseal(mutated)
+                        code, out = parse_main("--run", write("sweep.log", join(mutated)))
+                        self.assertEqual(code, 2, out[-400:])
+                        self.assertTrue(out.startswith("PARSE_ERROR"), out[-400:])
+
+    @staticmethod
+    def invalid(check, bad):
+        """`bad` sai kiểu theo chính hàm kiểu của trường (vd. `-1` hợp lệ cho `exit`, `x` hợp lệ cho chữ tự do: những
+        giá trị đó không thuộc phép quét kiểu; quan hệ ngữ nghĩa của chúng khoá ở `MUTATIONS`)."""
+        try:
+            check(bad)
+        except ValueError:
+            return True
+        return False
+
+
+if __name__ == "__main__":
+    unittest.main()
