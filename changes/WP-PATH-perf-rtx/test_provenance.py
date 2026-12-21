@@ -11,8 +11,10 @@ danh sách tệp viết tay; ghim HEAD, tree, toolchain; băm binary kiểm lạ
   `path_fixtures.rs` ⇒ từ chối.
 - Kịch bản NGẪU NHIÊN: tập thao tác sửa/thêm/xoá/stage/đổi tên trên repo, so `provenance.dirty` với MÔ HÌNH THAM CHIẾU
   viết độc lập (ba bản HEAD/index/cây làm việc). Seed `RTX_PROV_SEED`, số ca `RTX_PROV_SCALE` (hệ số, 1 = 120 ca).
+- Cờ `assume-unchanged`/`skip-worktree` che thay đổi khỏi `git status` (mục 3 của Codex pathb9rtx-r5): tệp có cờ ⇒
+  từ chối (mã 8), kể cả khi đã sửa mà `git status` rỗng.
 - ĐỘT BIẾN của `provenance.py`/`run.py` (bỏ kiểm cuối lượt, bỏ kiểm trước chạy GPU, chỉ kiểm tệp đã theo dõi, bỏ băm
-  binary...): mỗi cái phải bị bắt.
+  binary, bỏ kiểm cờ...): mỗi cái phải bị bắt.
 
 Chạy từ gốc repo: python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
 """
@@ -378,6 +380,26 @@ def check_binary_changed(Rm, tmp):
     return None
 
 
+def check_hidden_flags(Rm, tmp):
+    """Mục 3 của Codex pathb9rtx-r5: tệp đã theo dõi có cờ `assume-unchanged`/`skip-worktree` bị `git status` bỏ qua.
+    Đặt cờ rồi sửa tệp (`git status` rỗng, kiểm ở đây) ⇒ driver vẫn từ chối (mã 8, nêu tệp, chưa ghi log); cờ đặt mà
+    tệp chưa sửa cũng bị từ chối (không chứng minh được nội dung khớp HEAD)."""
+    for i, (flag, edit) in enumerate([("--assume-unchanged", True), ("--skip-worktree", True),
+                                      ("--assume-unchanged", False), ("--skip-worktree", False)]):
+        repo = make_repo(os.path.join(tmp, f"f{i}"))
+        with git_env():
+            git(repo, "update-index", flag, "Cargo.lock")
+            if edit:
+                write(repo, "Cargo.lock", "version = 4\n# sửa sau khi đặt cờ\n")
+            if git(repo, "status", "--porcelain=v1", "--untracked-files=all"):
+                return f"{flag}: git status không rỗng, ca kiểm không còn ý nghĩa"
+        out = os.path.join(tmp, f"f{i}-out")
+        code, err = measure(Rm, repo, out)
+        if code != 8 or "Cargo.lock" not in err or read_log(out) is not None:
+            return f"cờ {flag}, sửa={edit}: mã {code} (cần 8, nêu Cargo.lock, chưa ghi log): {err[-300:]}"
+    return None
+
+
 def check_exempt_rules(Rm, tmp):
     repo = make_repo(os.path.join(tmp, "e"))
     bad = {"gốc repo": repo, "thư mục lồng": os.path.join(repo, "crates", "new-out"),
@@ -394,7 +416,7 @@ def check_exempt_rules(Rm, tmp):
 
 
 CHECKS = [check_required_dirty, check_required_clean, check_meta, check_dirty_after_build, check_dirty_mid_run,
-          check_pin_change_mid_run, check_binary_changed, check_exempt_rules, check_workload]
+          check_pin_change_mid_run, check_binary_changed, check_exempt_rules, check_workload, check_hidden_flags]
 
 
 @unittest.skipUnless(GIT, "cần git")
@@ -431,6 +453,9 @@ class ProvenanceDriverTest(unittest.TestCase):
 
     def test_exempt_folder_rules(self):
         self.assertIsNone(check_exempt_rules(R, self.tmp))
+
+    def test_assume_unchanged_and_skip_worktree_are_refused(self):
+        self.assertIsNone(check_hidden_flags(R, self.tmp))
 
     def test_repo_option_needs_fake(self):
         code, err = measure(R, self.tmp, os.path.join(self.tmp, "o"), extra=())
@@ -615,6 +640,8 @@ MUTANTS = [
      [("                    todo.append(ref)\n", "                    pass\n")]),
     ("provenance.py", "băm workload không vào ghim", [('"cargo": cargo, "workload": workload(repo)}',
                                                          '"cargo": cargo, "workload": "0" * 64}')]),
+    ("provenance.py", "bỏ kiểm cờ assume-unchanged/skip-worktree", [("    return sorted(entries + hidden)\n",
+                                                                       "    return sorted(entries)\n")]),
 ]
 
 

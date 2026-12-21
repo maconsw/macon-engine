@@ -8,6 +8,10 @@ tệp viết tay: git là nguồn sự thật.
   làm cây bẩn. Miễn trừ duy nhất: tệp CHƯA theo dõi nằm trong một thư mục miễn trừ (`exempt_dirs`: thư mục đầu ra của
   kit và `CARGO_TARGET_DIR` mà gpu-run.sh đặt là `<worktree>/target-gpu`). Tệp bị bỏ qua theo `.gitignore` (`/target`,
   `__pycache__/`...) hay `info/exclude` không hiện ở `git status` nên không được xét (giới hạn ghi ở tài liệu mục 7).
+- **Cờ che thay đổi** (mục 3 của Codex pathb9rtx-r5): tệp đã theo dõi có cờ `assume-unchanged` hay `skip-worktree`
+  (`git ls-files -v`: chữ thường, hay `S`/`s`) bị `git status` bỏ qua dù nội dung đã đổi, nên `git status` rỗng không
+  chứng minh được tệp khớp HEAD. Mọi tệp có một trong hai cờ là mục bẩn (`AU`/`SW`), kể cả khi nội dung chưa đổi:
+  bỏ cờ (`git update-index --no-assume-unchanged`/`--no-skip-worktree`, hay tắt sparse checkout) trước khi đo.
 - **Thư mục miễn trừ** phải là thư mục CẤP MỘT của repo, tên không bắt đầu bằng `.` (không thể là `.cargo`), và không
   chứa tệp đã theo dõi nào; nằm ngoài repo thì không cần miễn trừ. Sai ⇒ `Invalid` (driver: mã 2).
 - **Ghim** (`snapshot`): HEAD, `git rev-parse HEAD^{tree}`, danh sách bẩn, `rustc -Vv` và `cargo -V` chạy ở gốc repo
@@ -104,9 +108,11 @@ def exempt_dirs(repo, dirs):
 
 def dirty(repo, exempt):
     """Danh sách (đã sắp) `XY đường dẫn` của mọi mục làm cây bẩn, rỗng nếu sạch; None nếu không đọc được. `exempt`:
-    tiền tố từ `exempt_dirs`; chỉ tệp CHƯA theo dõi (`??`) trong đó được miễn."""
+    tiền tố từ `exempt_dirs`; chỉ tệp CHƯA theo dõi (`??`) trong đó được miễn. Tệp có cờ `assume-unchanged` (`AU`) hay
+    `skip-worktree` (`SW`) là mục bẩn (`flagged`)."""
     out = git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-    if out is None:
+    hidden = flagged(repo)
+    if out is None or hidden is None:
         return None
     items = out.decode("utf-8", errors="surrogateescape").split("\0")
     entries, i = [], 0
@@ -123,7 +129,26 @@ def dirty(repo, exempt):
         if xy == "??" and any(path.startswith(p) for p in exempt):
             continue
         entries.append(f"{xy} {' <- '.join(paths)}")
-    return sorted(entries)
+    return sorted(entries + hidden)
+
+
+def flagged(repo):
+    """Mục `AU đường dẫn` (cờ `assume-unchanged`) và `SW đường dẫn` (cờ `skip-worktree`, có hay không kèm
+    `assume-unchanged`) của mọi tệp đã theo dõi có cờ che thay đổi khỏi `git status`; None nếu không đọc được. Theo
+    `git ls-files -v`: chữ thẻ thường = `assume-unchanged`, `S`/`s` = `skip-worktree`."""
+    out = git(repo, "ls-files", "-v", "-z")
+    if out is None:
+        return None
+    entries = []
+    for item in out.decode("utf-8", errors="surrogateescape").split("\0"):
+        if not item:
+            continue
+        tag, path = item[:1], item[2:]
+        if tag in ("S", "s"):
+            entries.append(f"SW {path}")
+        elif tag != tag.upper():
+            entries.append(f"AU {path}")
+    return entries
 
 
 def dirty_paths(entries):
