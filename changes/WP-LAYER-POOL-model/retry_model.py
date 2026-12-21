@@ -222,6 +222,37 @@ class PerElement:
         self.cur.clear()
 
 
+def snapshot(m):
+    """Trạng thái TRƯỚC khung, sao chép thô các trường (không gọi phương thức nào của mô hình): khoá ⇒ (n, d, cost,
+    TooLarge), tập thiếu thô của kết quả khung trước, thế hệ đã xét, lần thử gần nhất."""
+    return {k: tuple(v) for k, v in m.el.items()}, dict(m.prev), m.gs, m.last
+
+
+def oracle_p1(pre, t, g, visible):
+    """Oracle ĐỘC LẬP của P1 và I-R7 (Codex r4: bản trước gọi `m.attempted(due)` y như mô hình), viết thẳng từ bảng R-E
+    trên trạng thái trước khung `pre`: H = khoá có `d ≠ None`, `d ≤ t` (cửa sổ hiện); thành viên `OVERFLOW` = phần tử
+    của tập thiếu thô khung trước không có khoá riêng; A = phần tử của tập thiếu thô có `cost ≤ headroom` khi `g ≠ gs`;
+    có lần thử khi (H ∪ A ≠ ∅) và (`last = None` hoặc `t ≥ last + T_MIN`); damage = phần tử của H (khoá `OVERFLOW` ⇒
+    mọi thành viên) ∪ A. Trả (có thử, khoá của H, phần tử trong damage, phần tử thử theo hạn)."""
+    el, prev, gs, last = pre
+    due_keys = {k for k, (n, d, c, tl) in el.items() if visible and d is not None and d <= t}
+    own = {k for k in el if k != OVERFLOW}
+    members = {e for e in prev if e not in own}
+    due_elems = {k for k in due_keys if k != OVERFLOW} | (members if OVERFLOW in due_keys else set())
+    fit = {e for e, (c, tl) in prev.items() if c <= HEADROOM} if g != gs else set()
+    attempt = bool(due_keys or fit) and (last is None or t >= last + T_MIN)
+    return attempt, due_keys, (due_elems | fit) if attempt else set(), due_elems if attempt else set()
+
+
+def check_r7(m, pre, t, g, visible, kind):
+    """I-R7: khung có thử đúng khi oracle nói có, và damage của lần thử = oracle. Trả (khoá H, phần tử thử theo hạn)
+    của ORACLE (I-R3 đếm trên tập này, không trên tập của mô hình)."""
+    attempt, due_keys, want, due_elems = oracle_p1(pre, t, g, visible)
+    assert (kind is not None) == attempt and m.damage == want, (
+        '[I-R7 damage]', t, kind, attempt, sorted(m.damage), sorted(want))
+    return (due_keys if attempt else set()), due_elems
+
+
 def check(m, t, g, frame):
     """frame: None (sự kiện không phải khung: E1, E3), 'visible' hoặc 'hidden'."""
     assert len(m.el) <= SEEN_MAX + 1, ('[I-R1 số khoá]', len(m.el))
@@ -266,22 +297,19 @@ def run(seed, hit, events=60):
                 t += step
             visible = rng.random() < 0.95
             frame = 'visible' if visible else 'hidden'
-            # Oracle độc lập của I-R7 (tính từ tập thiếu thô của kết quả trước, không qua khoá/fit_members): phần tử
-            # vừa headroom khi thế hệ đổi, cộng phần tử đến hạn.
-            spaced = m.last is None or t >= m.last + T_MIN
-            fit_raw = {e for e, (c, tl) in m.prev.items() if c <= HEADROOM} if g != m.gs else set()
+            # Oracle độc lập của P1/I-R7 (`oracle_p1`, trạng thái trước khung, không gọi hàm của mô hình).
+            pre = snapshot(m)
             kind, tried, due = m.plan(t, g, visible=visible)
+            due_keys, due_elems = check_r7(m, pre, t, g, visible, kind)
             if kind:
-                want = m.attempted(due) | (fit_raw if spaced else set())
-                assert m.damage == want, ('[I-R7 damage]', t, sorted(m.damage), sorted(want))
                 if attempts:
                     assert t - attempts[-1] >= T_MIN, ('[I-R2 livelock]', t, attempts[-1])
                 attempts.append(t)
-                for e in due:
-                    assert not m.el[e][3], ('[I-R8 TooLarge thử theo hạn]', e)
+                for e in due_keys:
+                    assert not pre[0][e][3], ('[I-R8 TooLarge thử theo hạn]', e)
                     per[e] = per.get(e, 0) + 1
                     assert per[e] <= N_MAX, ('[I-R3 khoá] quá N_MAX lần thử theo hạn trong một đợt', e)
-                pe.attempt(m.attempted(due))
+                pe.attempt(due_elems)
             if rng.random() < 0.05:
                 defi = None
             else:
@@ -328,12 +356,14 @@ def static(deficient_at, until=120000, gen_at=None, frames_at=()):
             pending.pop(0)
         assert t1 > t or (t1 == 0 and t == 0 and not log), ('[I-R4 hạn không tiến]', t, t1)
         t = t1
+        pre = snapshot(m)
         kind, tried, due = m.plan(t, g)
+        due_keys, due_elems = check_r7(m, pre, t, g, True, kind)
         if kind:
-            log.append((t, len(due)))
+            log.append((t, len(due_keys)))
             m.damage_log.append((t, sorted(m.damage)))
-            per.update(due)
-            pe.attempt(m.attempted(due))
+            per.update(due_keys)
+            pe.attempt(due_elems)
         m.result(t, tried, due, deficient_at(t), g)
         pe.after_result(m.prev)
         check(m, t, g, 'visible')
@@ -416,9 +446,11 @@ def fixed():
     m = RE()
     log = []
     for t in range(0, 30001, 100):
+        pre = snapshot(m)
         kind, tried, due = m.plan(t, 0)
+        check_r7(m, pre, t, 0, True, kind)
         if kind:
-            log.append((t, sorted(m.attempted(due))))
+            log.append((t, sorted(m.damage)))
         defi = {0: (50, False)}
         if t >= 1200:
             defi[1] = (50, False)

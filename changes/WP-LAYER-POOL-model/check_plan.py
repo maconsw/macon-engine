@@ -425,13 +425,17 @@ RETRY_MUTANTS = [
      "            if in_due and k != OVERFLOW:\n                self.hit['K3'] += 1", '[I-R3 phần tử]'),
     ('hạn đánh thức không kẹp last + T_MIN (PP-13)', 'ds = [d if f is None else max(d, f) for', 'ds = [d for',
      '[I-R4 đánh thức lặp]'),
-    ('P1 đòi t > last + T_MIN (đánh thức lặp)', 'spaced = self.last is None or t >= self.last + T_MIN',
-     'spaced = self.last is None or t > self.last + T_MIN', '[I-R4 đánh thức lặp]'),
-    ('nhóm OVERFLOW xét headroom bằng chi phí lớn nhất của nhóm (Codex r3)', 'FIT_PER_MEMBER = True',
-     'FIT_PER_MEMBER = False', '[I-R7 OVERFLOW theo thành viên]'),
+    ('P1 đòi t > last + T_MIN (oracle P1 độc lập bắt ở khung không thử; trước oracle độc lập: đánh thức lặp I-R4)',
+     'spaced = self.last is None or t >= self.last + T_MIN',
+     'spaced = self.last is None or t > self.last + T_MIN', '[I-R7 damage]'),
+    ('nhóm OVERFLOW xét headroom bằng chi phí lớn nhất của nhóm (Codex r3; oracle P1 độc lập bắt trước ca 64/65)',
+     'FIT_PER_MEMBER = True', 'FIT_PER_MEMBER = False', '[I-R7 damage]'),
     ('lịch sai: phần tử mới đặt lại n của phần tử khác (PP-15, Codex r3)', "                    self.hit['K2'] += 1\n",
      "                    self.hit['K2'] += 1\n                    for v in keep.values():\n                        v[0] = 0\n",
      '[I-R6 hai phần tử]'),
+    ('thành viên đến hạn sai: khoá OVERFLOW đến hạn không đưa thành viên vào damage (Codex r4, PP-42; trước đây oracle gọi '
+     'cùng hàm nên sống)', '            out |= self.members\n', '            out |= set()\n', '[I-R7 damage]'),
+    ('đến hạn sai: phần tử đến hạn khi t > d thay d ≤ t (Codex r4, PP-42)', 'and t >= d}', 'and t > d}', '[I-R7 damage]'),
 ]
 
 # Đột biến của mô hình sổ (A.4): mỗi nơi đọc của bảng B2 trở về công thức hôm nay (hoặc bản kế hoạch trước), mỗi đột

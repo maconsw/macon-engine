@@ -409,7 +409,8 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   `t' ≥ last + T_MIN = t + T_MIN` nên không lần thử nào trước `t + T_MIN` bị mất, và hạn đánh thức (kẹp `last + T_MIN`)
   không đổi: thành viên không được thử không bị ảnh hưởng thấy được. Không cần câu hỏi mới cho chủ dự án (đúng chữ ADR).
   Ca tất định (A.2: thử (a) ở 1.200 ms, damage chỉ gồm phần tử 64) đỏ khi xét chi phí lớn nhất của nhóm (đột biến, A.3);
-  bộ ngẫu nhiên `assert` I-R7 bằng oracle độc lập tính từ tập thiếu thô sau mọi lần thử.
+  I-R7 được `assert` sau **mọi** khung (bộ ngẫu nhiên và mọi ca tất định) bằng oracle độc lập (A.2: `oracle_p1`, tính
+  từ trạng thái trước khung, không gọi hàm của mô hình).
 - **Chất lượng ghi trong bản ghi khung** (`quality_used`, QĐ-15): `Full` | `Reduced(k)` (WP-BLUR) | `Fallback(nguyên nhân)`
   | `Skipped`; nguyên nhân ∈ {`Demand`, `B_eff`, `TooLarge`, `Oom`}. Bản ghi giữ thêm `cost_full` (byte target ở `Full`, từ
   lượt biên: `V`, attachment, `EffectTransient` theo mô hình byte của WP-BLUR) và biên damage của phần tử.
@@ -479,7 +480,12 @@ thì sửa nhánh tương ứng và chạy lại `check_plan.py`.
 - **I-R6** Phần tử mới không đặt lại `n` của phần tử khác (khác R-L; A.2 ca hai phần tử lệch pha: `assert` trực tiếp 12
   sự kiện kỳ vọng, thời điểm và phần tử được thử, viết thẳng từ bảng R-E; đột biến "lịch sai" đỏ ở `--fixed-only`, A.3).
 - **I-R7** Damage của khung thử chỉ gồm biên của phần tử trong `H ∪ A` (nhóm `OVERFLOW`: mọi thành viên khi nhóm đến hạn,
-  chỉ thành viên vừa `headroom` khi thử (a)); A.2 `assert` bằng oracle độc lập sau mọi lần thử của bộ ngẫu nhiên.
+  chỉ thành viên vừa `headroom` khi thử (a)). A.2 `assert` sau mọi khung (bộ ngẫu nhiên và ca tất định) bằng oracle
+  **độc lập** viết thẳng từ bảng R-E trên trạng thái trước khung: `H` = khoá có `d ≠ None`, `d ≤ t` (từng khoá), thành
+  viên `OVERFLOW` = phần tử của tập thiếu thô khung trước không có khoá riêng, `A` từ chi phí thô; khung có thử đúng khi
+  oracle nói có, damage bằng oracle. Codex r4: bản trước tính phần theo hạn bằng `m.attempted(due)`, đúng hàm mô hình
+  dùng, nên một lỗi xác định thành viên đến hạn đổi cả hai phía mà không đỏ; hai đột biến "thành viên đến hạn sai"
+  (PP-42) nay đỏ (A.3). I-R3 theo phần tử đếm trên tập của oracle.
 - **I-R8** Khoá đang `TooLarge` không bao giờ thuộc `H` (không thử theo hạn); nó chỉ rời `TooLarge` khi kết quả một khung
   không còn nguyên nhân `TooLarge` (K6; thường sau một lần thử (a) khi thế hệ đổi; A.2 ca `TooLarge`).
 
@@ -580,7 +586,7 @@ pa4 (GPU ≥ 2.000 cảnh: lớp lồng ≤ 4 tầng, viewport, path; byte vật
 pb1 (CPU ≥ 100.000 thao tác), pc0 (CPU 100.000 chuỗi), pc2 (headless: vòng lặp mô phỏng chỉ sinh khung ở hạn đánh thức hoặc
 khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 41)
+### 6.5 Kit đột biến (≥ 15; dự kiến 42)
 
 | # | Đột biến | Test bắt |
 |---|---|---|
@@ -625,6 +631,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-39 | `R` không được ghi khi khung chỉ đổi fallback (đi đường C; QC 6.8) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget` |
 | PP-40 | `texture_budget` trừ thường thay `saturating_sub` (B2-3; Codex r4: số âm ở ngân sách thấp hơn phần giữ) | `texture_budget_saturates_at_zero`; A.4 `[B2 texture_budget]` |
 | PP-41 | Phép nhận chỗ của lớp bỏ vế `R` ở đường retained (ngưỡng thiếu byte `R`; QC 6.8, Codex r4) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget`; A.4 `[QC trần cứng]` |
+| PP-42 | Xác định phần tử đến hạn sai: khoá `OVERFLOW` đến hạn không đưa thành viên vào damage, hoặc đến hạn khi `t > d` thay `d ≤ t` (Codex r4) | `retry_damage_only_due_elements`, ngẫu nhiên pc0 (cài đặt thứ hai, I-R7) |
 
 ### 6.6 Adapter
 
@@ -636,7 +643,7 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 |---|---|---|
 | #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39, PP-41 bị bắt; QC 6.8 xanh |
 | #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
-| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27 bị bắt |
+| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
 phải là nghiệm thu: chưa nghiệm thu WP khi còn thiếu **đo thực** (N-P4..N-P6, N-L2, N-L3 trên home1/RTX), **wasm
@@ -905,8 +912,9 @@ lặp hạn đánh thức là `assert`, không treo): một phần tử (I-R5), 
 ca chuyển nhóm (K0M; "N phần tử, k hết thiếu ở t ms": phần tử 0..k−1 hết thiếu ở t), `TooLarge` rồi thế hệ tăng ở
 10.000 ms và kết quả đổi sang thiếu vì ngân sách (K6), kẹp hạn đánh thức (I-R4), (a) theo thành viên nhóm `OVERFLOW`
 (I-R7, Q-P8-PM: 66 phần tử, 64 chi phí 50, còn lại 150, thế hệ tăng ở 1.200 ms), hai phần tử lệch pha (I-R6: `assert`
-trực tiếp 12 sự kiện kỳ vọng viết từ bảng R-E, in số sự kiện và mọi id của mỗi sự kiện). Bộ ngẫu nhiên thêm `assert` I-R7
-(damage của mỗi lần thử = oracle độc lập tính từ tập thiếu thô). Mỗi `assert` mang nhãn bất biến (vd. `[I-R3 phần tử]`)
+trực tiếp 12 sự kiện kỳ vọng viết từ bảng R-E, in số sự kiện và mọi id của mỗi sự kiện). Mọi khung (bộ ngẫu nhiên và ca tất định) `assert`
+I-R7 bằng `oracle_p1`: có thử hay không và damage tính độc lập từ trạng thái trước khung (`snapshot`, không gọi hàm của
+mô hình); I-R3 theo khoá và theo phần tử đếm trên tập của oracle. Mỗi `assert` mang nhãn bất biến (vd. `[I-R3 phần tử]`)
 để bộ đột biến kiểm đúng phép kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
@@ -925,9 +933,9 @@ hai phần tử: 12 sự kiện [(500, [0]), (1500, [0]), (2000, [1]), (3000, [1
 ```
 
 Ca một phần tử là `assert` (khớp I-L10 của WP-LAYER). Kẹp hạn theo `last + T_MIN` (3.4.2) có từ lần chạy đầu (suy ra
-khi viết bảng, không phải mô hình tìm ra). Bảy đột biến của mô hình (gồm "K0M tắt", hành vi bản trước mà Codex r2 tìm
-ra, "nhóm `OVERFLOW` bỏ qua K3", lỗi Codex r1b, và hai đột biến của Codex r3: "nhóm `OVERFLOW` xét `headroom` bằng chi
-phí lớn nhất", "lịch sai" của ca hai phần tử) chạy trong `check_plan.py` ở chế độ `--fixed-only`, mỗi đột biến phải bị
+khi viết bảng, không phải mô hình tìm ra). Chín đột biến của mô hình (gồm "K0M tắt", hành vi bản trước mà Codex r2 tìm
+ra, "nhóm `OVERFLOW` bỏ qua K3", lỗi Codex r1b, hai đột biến của Codex r3: "nhóm `OVERFLOW` xét `headroom` bằng chi
+phí lớn nhất", "lịch sai" của ca hai phần tử, và hai đột biến "thành viên đến hạn sai" của Codex r4) chạy trong `check_plan.py` ở chế độ `--fixed-only`, mỗi đột biến phải bị
 đúng phép kiểm bắt (A.3).
 
 ### A.3 `check_plan.py`: đối chiếu số của kế hoạch
@@ -946,7 +954,7 @@ oracle `pool_model.py` đều bị cả hai chế độ bắt; ca Codex r3 của
 2, ra ≥ 2) đúng; tập dòng bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0; (4) đột biến chủ
 ý: ca âm tính của Codex r2 (cột "Hôm nay" của S20 thành 999), ca xoá tiêu đề A.1, đổi **từng** số ghim (kể cả số trong
 nhãn hàng; giá trị không có chữ số thì đổi hoa/thường) và một số mỗi dòng của khối nguyên văn trong bản sao tài liệu
-trong bộ nhớ, mỗi đột biến phải đỏ; bảy đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của
+trong bộ nhớ, mỗi đột biến phải đỏ; chín đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của
 `ledger_model.py` (mỗi nơi đọc B2, "bỏ bão hoà" của `texture_budget` và ba đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s. Một đột biến
 mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của bất biến mà đột
 biến nhắm tới (vd. `[I-R6 hai phần tử]`, `[B2 hard_fits]`); lỗi khác (`SyntaxError`, `NameError`, lỗi khởi động) là
