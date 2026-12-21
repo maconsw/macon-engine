@@ -6,11 +6,16 @@
 //!
 //! # Ba loại trường
 //! - **Khôi phục** (mặc định): số đếm của nội dung đã dựng. Về mốc trước lần dựng đầu, lần phát lại tự đếm: kết quả
-//!   theo nội dung CUỐI CÙNG, không trùng (phần của lần dựng bị bỏ), không mất (phần của lần phát lại).
+//!   theo nội dung CUỐI CÙNG, không trùng (phần của lần dựng bị bỏ), không mất (phần của lần phát lại). Cùng loại này
+//!   (layerb4-fix8): trạng thái mà quyết định vẽ hay bỏ glyph của lần phát lại đọc, tức tập mục của cache glyph (mục
+//!   chèn sau lúc chụp ra khỏi cache) và bộ xếp của hai atlas glyph, lùi về bản chụp (`TextRenderer::begin_replay`,
+//!   `gpu/text_render.rs`), nên lần phát lại quyết định như đường `main` từ trạng thái lúc chụp.
 //! - **Không cộng** (3.6 (iv): "bộ đếm đã cộng ở lần một (… đếm cache layout) không cộng lần nữa"): lượt tra cache. Lần
 //!   dựng đầu tra như đường không lớp; lần phát lại tra lại cache đã có kết quả của lần dựng đầu mà không đếm.
 //! - **Giữ** (cộng dồn qua phát lại): trạng thái hay công THẬT, không phải số đếm của nội dung: tài nguyên và cache đã
 //!   nạp (lần phát lại dùng lại), công tessellation và shaping đã tiêu, sự kiện của lần thử, quyết định của chính lớp.
+//!   Riêng cache glyph chỉ GIỮ texture atlas, texel đã ghi và atlas màu đã tạo (glyph mà lần dựng bị bỏ đã nạp, được
+//!   cấp lại đúng chỗ cũ, không tải lại); tập mục và bộ xếp của nó thuộc loại khôi phục ở trên.
 //!
 //! | Struct (tệp) | Khôi phục | Không cộng | Giữ (lý do) |
 //! |---|---|---|---|

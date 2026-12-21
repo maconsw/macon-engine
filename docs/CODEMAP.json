@@ -3037,29 +3037,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 66,
+          "line": 71,
           "methods": [
             {
               "class": "production",
-              "line": 69,
+              "line": 74,
               "name": "replay_mark",
               "vis": "pub(in crate::gpu)"
             },
             {
               "class": "production",
-              "line": 145,
+              "line": 150,
               "name": "begin_replay",
               "vis": "pub(in crate::gpu)"
             },
             {
               "class": "production",
-              "line": 175,
+              "line": 180,
               "name": "end_replay",
               "vis": "pub(in crate::gpu)"
             },
             {
               "class": "production",
-              "line": 193,
+              "line": 198,
               "name": "refund_frame_stops",
               "vis": "pub(in crate::gpu)"
             }
