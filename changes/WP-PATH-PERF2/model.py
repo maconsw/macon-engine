@@ -694,6 +694,14 @@ class StoreModel:
             raise Violation(f"thao tác {step} ({op}): sổ đang gắn báo {self.reported:,} B ≠ byte kho {self.ledger:,}")
         if not self.linked and (self.registered or self.reported):
             raise Violation(f"thao tác {step} ({op}): kho không gắn sổ nào mà vẫn báo {self.reported:,} B")
+        # Fix10 (review r10 mục 3): byte GPU còn giữ thật theo mốc: với mỗi mốc `s > gpu_done`, khoản wgpu còn giữ
+        # (`deferred`) đúng bằng đợt chờ trả của kho (thả bắt buộc thêm cả hai cùng lúc; GPU xong `s` mới bỏ cả hai).
+        for mark in {s for s, _ in self.deferred} | {s for (e, s) in self.waves if e == self.epoch}:
+            if mark > self.gpu_done:
+                held = sum(b for s, b in self.deferred if s == mark)
+                if held != self.waves.get((self.epoch, mark), 0):
+                    raise Violation(f"thao tác {step} ({op}): mốc {mark}: GPU còn giữ {held:,} B ≠ đợt chờ trả "
+                                    f"{self.waves.get((self.epoch, mark), 0):,} B")
         if allocated and self.other + self.ledger + self.frame > self.budget:
             raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách")
         if self.oracle.bad:
@@ -729,9 +737,15 @@ class StoreModel:
     def wait(self):
         """Một lần chờ GPU ĐÃ XẢY RA và thành công: `read_back` của `render` thành công (`offscreen.rs:885-889`, rồi
         `gpu_idle` ở `:522-524`) hay `reclaim_textures` trả `Ok(true)` (`wait_idle` trả `Ok`, `gpu/textures.rs:247-250`).
-        GPU xong mọi việc đã gửi (`gpu_done ← submitted`), byte texture đã huỷ về sổ texture, kho đặt `completed`."""
+        GPU xong mọi việc đã gửi (`gpu_done ← submitted`), byte texture đã huỷ về sổ texture, kho đặt `completed`.
+        Fix10 (review r10 mục 3): wgpu chỉ giải phóng buffer đã drop mà submit mang nó đã xong (`s ≤ gpu_done`); khoản
+        của lần thử chưa submit (`s = submitted + 1`, vd. mục vừa nâng rồi bị chuyển) còn giữ. Đột biến
+        `wait_clears_deferred`: xoá hết (bản trước)."""
         self.gpu_done = self.submitted
-        self.deferred = []
+        if "wait_clears_deferred" in self.mutations:
+            self.deferred = []
+        else:
+            self.deferred = [(s, b) for s, b in self.deferred if s > self.gpu_done]
         self.tex_pending = False
         self.learn()
 
