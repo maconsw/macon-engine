@@ -131,10 +131,12 @@ class WinSampler:
 
 
 class FakeSampler:
-    """Bộ đếm TỔNG HỢP cho `--fake` ngoài Windows (vd. test trên home1): cùng dạng số với `WinSampler`, nhất quán
-    theo cấu tạo (Σ thời gian = ncpu · Δt, busy = cây + tải ngoài giả). CPU của driver và của tiến trình con là số
-    thật (`time.process_time_ns`, `resource.getrusage`); tải ngoài là số đặt (`--fake-load`, cộng số tiến trình bận
-    của thước đo)."""
+    """Bộ đếm TỔNG HỢP (`--fake-counters`, và mọi `--fake` ngoài Windows): cùng dạng số với `WinSampler`, nhất quán
+    theo cấu tạo (Σ thời gian = ncpu · Δt, busy = cây + tải ngoài giả), KHÔNG đọc bộ đếm hệ thống nên tải nền thật của
+    máy không vào số: tải ngoài của vòng = đúng số đặt (`--fake-load`, cộng số tiến trình bận của thước đo), chỉ lệch
+    phần làm tròn tick. CPU của driver là `time.process_time_ns`; CPU của tiến trình con là số tổng hợp = thời gian
+    tường của nó (một lõi bận), chạy được trên mọi hệ điều hành. Log ghi `counters=fake`; parser từ chối nó ở lượt
+    thật [meta.real]."""
 
     fake = True
     ncpu = 64
@@ -160,15 +162,10 @@ class FakeSampler:
         return time.process_time_ns() // 100
 
     def start_child(self):
-        import resource
-        r = resource.getrusage(resource.RUSAGE_CHILDREN)
-        return r.ru_utime + r.ru_stime
+        return time.perf_counter_ns()
 
     def child_cpu(self, proc, token):
-        import resource
-        r = resource.getrusage(resource.RUSAGE_CHILDREN)
-        cpu = int(round((r.ru_utime + r.ru_stime - token) * 1e7))
-        return max(cpu, 0)
+        return max(time.perf_counter_ns() - token, 0) // 100
 
     def set_external(self, cores):
         self.system()
@@ -347,7 +344,7 @@ def meta_line(kind, run, args, sampler, bin_sha, fake):
         ("head", head or "-"), ("tree_clean", "-" if clean is None else clean),
         ("kit", K.kit_hash()), ("linux_parse", K.file_sha256(LINUX_PARSE)),
         ("fr", sha_or_dash(FRAME_REPORT_RS)), ("fixtures", sha_or_dash(FIXTURES_RS)), ("bin", bin_sha),
-        ("fake", int(fake)), ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
+        ("fake", int(fake)), ("counters", "fake" if sampler.fake else "windows"), ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
         ("python", K.enc(platform.python_version())), ("cpu_name", K.enc(cpu_name())), ("ncpu", sampler.ncpu),
         ("rustc", K.enc(capture(["rustc", "-V"]) or "-")), ("power_plan", K.enc(power_plan())),
         ("ac_power", ac_power()), ("expect_adapter", K.enc(args.expect_adapter)),
@@ -411,6 +408,13 @@ def adapter_refusal(stdout, expect):
 
 
 def make_sampler(args):
+    """Bộ đếm của lượt: `--fake-counters` (chỉ với `--fake`) ⇒ tổng hợp tất định trên mọi hệ điều hành (unit test);
+    Windows ⇒ bộ đếm thật (kể cả `--fake` không có `--fake-counters`: bước 3.1 của tài liệu kiểm ctypes); ngoài
+    Windows chỉ có `--fake` (tổng hợp)."""
+    if args.fake_counters:
+        if not args.fake:
+            raise Stop(2, "--fake-counters chỉ dùng với --fake (lượt thật cần bộ đếm Windows)")
+        return FakeSampler(args.fake_load)
     if sys.platform == "win32":
         return WinSampler()
     if not args.fake:
@@ -577,6 +581,7 @@ def parser():
         p.add_argument("--fake-gpu-ns", type=int, default=120_000)
         p.add_argument("--fake-seed", type=int, default=1)
         p.add_argument("--fake-load", type=float, default=0.05)
+        p.add_argument("--fake-counters", action="store_true")
         if name == "measure":
             p.add_argument("--run", required=True)
         else:

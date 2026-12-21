@@ -45,7 +45,9 @@ def fake_log(name, cmd, *extra, env=None):
     """Log của `run.py <cmd> --fake ...`, sinh một lần cho mỗi tên."""
     if name not in LOGS:
         out = os.path.join(TMP, name)
-        args = [cmd, "--fake", "--out", out, *extra]
+        # `--fake-counters`: bộ đếm tổng hợp tất định, tải nền thật của máy chạy test không vào số (mục 6 của Codex
+        # pathb9rtx-r1: trên Windows driver từng luôn dùng bộ đếm thật).
+        args = [cmd, "--fake", "--fake-counters", "--out", out, *extra]
         if cmd == "gauge":
             args += ["--seconds", "0.2"]
         code, text = run_driver(*args, env=env)
@@ -109,7 +111,8 @@ def get_field(line, key):
 def realify(data, **meta):
     """Metadata của một lượt thật (số đo giữ nguyên)."""
     lines = lines_of(data)
-    fixed = {"fake": "0", "head": "a" * 40, "tree_clean": "1", "lock": K.enc("gpu-test 10:00"), **meta}
+    fixed = {"fake": "0", "counters": "windows", "head": "a" * 40, "tree_clean": "1", "lock": K.enc("gpu-test 10:00"),
+             **meta}
     for k, v in fixed.items():
         lines[0] = set_field(lines[0], k, v)
     return join(lines)
@@ -314,7 +317,7 @@ MUTATIONS = {
     "meta.kind": ("P1", lambda x: m_meta(x, kind="gauge")),
     "meta.kit": ("P1", lambda x: m_meta(x, kit="0" * 64)),
     "meta.linux": ("P1", lambda x: m_meta(x, linux_parse="0" * 64)),
-    "meta.real": ("special", None),
+    "meta.real": ("P1", lambda x: m_meta(x, counters="fake")),
     "meta.head": ("P1", lambda x: m_meta(x, tree_clean="0")),
     "meta.registered": ("P1", lambda x: m_meta(x, rounds="4")),
     "meta.power": ("P1", lambda x: m_meta(x, ac_power="0")),

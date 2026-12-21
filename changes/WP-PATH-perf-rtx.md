@@ -104,6 +104,9 @@ python changes/WP-PATH-perf-rtx/parse.py --allow-fake --verdict $D/rtx-P1.log $D
 - Đúng là mọi dòng máy đọc in dạng `FAKE ...` và mã thoát là 7 (hay 8). Không có dòng `VERDICT=`.
 - Trên Windows, thước đo `--fake` dùng bộ đếm THẬT (chỉ `frame_report` là giả). Nếu máy chưa yên, parser có thể dừng ở
   `PARSE_ERROR ... [gauge.pass]` (mã 2). Bước thử vẫn đã chạy qua mọi nhánh; chạy lại khi máy yên để thấy mã 7.
+- Thêm `--fake-counters` (chỉ đi với `--fake`) thì bộ đếm cũng là số tổng hợp tất định: tải ngoài của vòng đúng bằng
+  `--fake-load`, không phụ thuộc tải nền thật. Unit test của bộ công cụ luôn dùng nó. Log ghi `counters=fake`; lượt thật
+  phải có `counters=windows` [meta.real]. Bước thử ở đây KHÔNG thêm cờ này, vì mục đích là chạy bộ đếm thật.
 - Thư mục `--out` phải chưa có log cùng tên: driver không ghi đè. Muốn chạy lại thì xoá thư mục giả.
 - `measure --fake` dùng `fake_frame_report.py`, không build. Bước này kiểm Python, ctypes của Windows (`GetSystemTimes`,
   `GetProcessTimes`), `tasklist`, `powercfg`, `nvidia-smi` và quyền ghi thư mục, trước khi giữ khoá GPU.

@@ -120,7 +120,8 @@ CROSS_RULES = {
     "meta.kind": ("E", "kind = measure (--run/--verdict) hay gauge (--gauge); run = P1/P2 hay G"),
     "meta.kit": ("E", "kit = băm kit của chính parser này (các tệp KIT_FILES cạnh parse.py)"),
     "meta.linux": ("E", "linux_parse = LINUX_PARSE_SHA256"),
-    "meta.real": ("E", "fake = 0 (dữ liệu giả chỉ đọc với --allow-fake, không bao giờ mã 0)"),
+    "meta.real": ("E", "fake = 0 và counters = windows (dữ liệu giả hay bộ đếm tổng hợp chỉ đọc với --allow-fake, không "
+                       "bao giờ mã 0)"),
     "meta.head": ("E", "lượt thật: head là SHA 40 hex, tree_clean = 1, fr, fixtures, bin là SHA-256"),
     "meta.registered": ("E", "measure: rounds = 5, frames = 60, modes = Off,X4,Auto; gauge: rounds = 6"),
     "meta.power": ("E", "ac_power ≠ 0 (không chạy pin)"),
@@ -278,7 +279,7 @@ def schemas():
                            "rounds": pu, "modes": tx, "frames": tx, "head": _hex(HEX40, True),
                            "tree_clean": en(["0", "1", "-"]), "kit": _hex(HEX64), "linux_parse": _hex(HEX64),
                            "fr": _hex(HEX64, True), "fixtures": _hex(HEX64, True), "bin": _hex(HEX64, True),
-                           "fake": en(["0", "1"]), "host": _enc, "os": _enc, "python": _enc, "cpu_name": _enc,
+                           "fake": en(["0", "1"]), "counters": en(["windows", "fake"]), "host": _enc, "os": _enc, "python": _enc, "cpu_name": _enc,
                            "ncpu": pu, "rustc": _enc, "power_plan": _enc, "ac_power": en(["0", "1", "-"]),
                            "expect_adapter": _enc, "lock": _enc, "target_dir": _enc, "started": _iso}
     s[("SNAP", "")] = {k: (pu if k == "ncpu" else u) for k in SNAP_FIELDS}
@@ -454,6 +455,9 @@ def check_meta(log, kind):
                       f"đo", "meta.kit")
     if m["linux_parse"] != LINUX_PARSE_SHA256:
         fail(path, 1, f"linux_parse={m['linux_parse']} khác bản ghim {LINUX_PARSE_SHA256}", "meta.linux")
+    if m["fake"] == "0" and m["counters"] != "windows":
+        fail(path, 1, f"lượt thật với counters={m['counters']} (bộ đếm tổng hợp của --fake-counters): không phải số đo",
+             "meta.real")
     if m["fake"] == "1" and not _RUN["allow_fake"]:
         fail(path, 1, "log dữ liệu giả (fake=1): chỉ đọc với --allow-fake, không phải số đo", "meta.real")
     if m["fake"] == "1":

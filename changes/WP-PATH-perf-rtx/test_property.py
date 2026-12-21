@@ -162,7 +162,7 @@ def render(run, started):
     """Văn bản log của một lượt (dạng driver), ảnh chụp tính ngược từ tải đã chọn."""
     meta = {"meta": 1, "kind": "measure", "run": run["label"], "rounds": 5, "modes": "Off,X4,Auto", "frames": 60,
             "head": "b" * 40, "tree_clean": 1, "kit": K.kit_hash(), "linux_parse": P.LINUX_PARSE_SHA256,
-            "fr": "c" * 64, "fixtures": "d" * 64, "bin": "e" * 64, "fake": 0, "host": "may", "os": "Windows",
+            "fr": "c" * 64, "fixtures": "d" * 64, "bin": "e" * 64, "fake": 0, "counters": "windows", "host": "may", "os": "Windows",
             "python": "3", "cpu_name": "cpu", "ncpu": NCPU, "rustc": "rustc", "power_plan": "x", "ac_power": 1,
             "expect_adapter": K.enc("RTX 5060"), "lock": "gpu", "target_dir": "t", "started": started}
     out = ["RTX_META " + " ".join(f"{k}={v}" for k, v in meta.items())]
@@ -213,7 +213,7 @@ def sha(lines):
 
 def gauge_text():
     meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- head=" + "b" * 40 + " tree_clean=1 kit="
-            + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256 + " fr=- fixtures=- bin=- fake=0 host=may "
+            + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256 + " fr=- fixtures=- bin=- fake=0 counters=windows host=may "
             "os=Windows python=3 cpu_name=cpu ncpu=8 rustc=rustc power_plan=x ac_power=1 expect_adapter=x lock=- "
             "target_dir=t started=2026-12-21T00:00:00Z")
     out = [meta, "OTHERS_START=0 names=-"]

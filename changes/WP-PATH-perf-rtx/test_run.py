@@ -39,9 +39,13 @@ def code_words(src):
     return "\n".join(parts)
 
 
-def driver(*args, cwd=None):
+def driver(*args, cwd=None, env=None):
+    """`run.py` trong tiến trình con; `--fake` luôn kèm `--fake-counters` (bộ đếm tổng hợp tất định: kết quả của test
+    không phụ thuộc tải nền thật, kể cả trên Windows)."""
+    if "--fake" in args and "--fake-counters" not in args:
+        args = (*args, "--fake-counters")
     p = subprocess.run([sys.executable, os.path.join(HERE, "run.py"), *args], capture_output=True, text=True,
-                       encoding="utf-8", timeout=600, cwd=cwd)
+                       encoding="utf-8", timeout=600, cwd=cwd, env=None if env is None else {**os.environ, **env})
     return p.returncode, p.stdout + p.stderr
 
 
@@ -172,6 +176,16 @@ class DriverTest(unittest.TestCase):
                            os.path.join(self.tmp.name, "no.lock"))
         self.assertEqual(code, 2, out)
         self.assertIn("gpu-run.sh", out)
+
+    def test_fake_counters_need_fake(self):
+        code, out = driver("measure", "--fake-counters", "--run", "P1", "--out", self.out)
+        self.assertEqual(code, 2, out)
+        self.assertIn("--fake-counters chỉ dùng với --fake", out)
+
+    def test_fake_counters_are_marked_in_the_log(self):
+        code, out = driver("measure", "--fake", "--fake-counters", "--run", "P1", "--out", self.out)
+        self.assertEqual(code, 0, out)
+        self.assertIn(" counters=fake ", self.log("rtx-P1.log").split("\n", 1)[0])
 
     def test_bad_run_label(self):
         code, out = driver("measure", "--fake", "--run", "P3", "--out", self.out)
