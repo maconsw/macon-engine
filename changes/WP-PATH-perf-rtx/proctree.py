@@ -248,14 +248,19 @@ class JobBackend:
         """Tạo job có KILL_ON_JOB_CLOSE, TRƯỚC khi tạo tiến trình con."""
         try:
             job = self.api.create()
-        except OSError as e:
+        except Exception as e:
             raise TreeError(f"không tạo được Job Object: {e}") from e
+        self.job = job
         try:
             self.api.set_limit_flags(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
-        except OSError as e:
-            self.api.close(job)
-            raise TreeError(f"không đặt được JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: {e}; không tạo tiến trình con") from e
-        self.job = job
+        except Exception as e:
+            closed = "handle job đã đóng"
+            try:
+                self.close()
+            except Exception as c:  # noqa: BLE001 - báo kèm, handle vẫn được giữ
+                closed = f"đóng handle job cũng lỗi ({type(c).__name__}: {c}): handle vẫn được giữ"
+            raise TreeError(f"không đặt được JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: {e}; {closed}; không tạo tiến trình "
+                            "con") from e
 
     def popen_kw(self, kw):
         return {**kw, "creationflags": kw.get("creationflags", 0) | CREATE_SUSPENDED}
@@ -276,9 +281,11 @@ class JobBackend:
         return self.api.active_processes(self.job)
 
     def close(self):
+        """Đóng handle job. Handle chỉ được bỏ (`job = None`) SAU khi `CloseHandle` thành công; lỗi ⇒ ném ra, handle vẫn
+        được giữ để đóng lại (mục 3 của Codex pathb9rtx-r7)."""
         if self.job is not None:
-            job, self.job = self.job, None
-            self.api.close(job)
+            self.api.close(self.job)
+            self.job = None
 
     def what(self):
         return "Job Object, ActiveProcesses"
@@ -465,8 +472,8 @@ class ProcessTree:
                         self._attempt(tool, f"đóng {name}", stream.close)
         try:
             self.backend.close()
-        except Exception as e:  # noqa: BLE001 - gom lại
-            tool.append(f"đóng handle ({self.backend.what()}) lỗi ({type(e).__name__}: {e})")
+        except Exception as e:  # noqa: BLE001 - handle không đóng được LUÔN được báo (mục 3 của Codex pathb9rtx-r7)
+            left.append(f"đóng handle ({self.backend.what()}) lỗi ({type(e).__name__}: {e}): handle vẫn được giữ")
         return left, tool
 
     def stop_and_verify(self, timeout):
