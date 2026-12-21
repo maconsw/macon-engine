@@ -822,7 +822,6 @@ def main():
     abandon_case(stats0())
     epoch_cases(stats0())
     idle_window_case(stats0())
-    q_p15_cases(stats0())
     st = random_suite()
     print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '
           '(GPU chưa xong %d), evict_idle trước commit %d, lần kiểm ở ngân sách không vượt phần cố định + pool %d, '
@@ -837,6 +836,7 @@ def main():
     print('QC nhiều khung sát ngưỡng (Q-P15 = (a)): %d khung, ngân sách %d (ngoài pool + R + lớp), chất lượng %s, '
           'fallback vào %d ra %d; damage, R và trần khớp ở mọi khung'
           % (len(qs), OUTSIDE + R_BYTES + T_BYTES, qs, into, out))
+    q_p15_cases(stats0())  # sau QC: đột biến "bỏ vế R" (PP-41) phải đỏ ở QC trước, không ở ca Q-P15
 
 
 if __name__ == '__main__':

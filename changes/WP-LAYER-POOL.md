@@ -1187,11 +1187,6 @@ lần thử bị bỏ trước kết quả scope: nhả pin trước, thả 2 ô
 thả ô sống của device cũ sau mất device: pending_release 0
 callback muộn của device cũ (submit 5) sau mất device: ô của device mới vẫn chờ GPU, pending_release 1080000; sau báo của device mới: 0
 cửa sổ đứng yên, GPU xong khi không có khung: không đánh thức ⇒ pending_release 1080000, khung xin 0; hẹn bảo trì nội bộ (Q-P16 (a)) ⇒ bảo trì trả 1080000, khung xin 1, lớp F
-Q-P15 (a) thả R: GPU xong False, ngân sách 2080000 (đúng bằng) ⇒ thả R False, lớp f
-Q-P15 (a) thả R: GPU xong False, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
-Q-P15 (a) thả R: GPU xong True, ngân sách 2080000 (đúng bằng) ⇒ thả R True, lớp F
-Q-P15 (a) thả R: GPU xong True, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
-Q-P15 (a) R bỏ vì hạn mức (QuotaBelow), GPU chưa xong: lớp f; bảo trì trả 8294400 ⇒ lớp F
 sổ ngẫu nhiên: trạng thái 260838, có Pending(HeldGrant) 89549, R Pending 27243, có pending_release 94615, có ô rảnh 117827 (GPU chưa xong 86828), evict_idle trước commit 1688, lần kiểm ở ngân sách không vượt phần cố định + pool 1060769, thả ô của device cũ 2960, callback muộn 1443, lần thử bị bỏ 9114
 QC khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
 QC khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
@@ -1202,4 +1197,9 @@ QC khung 5: thu hồi 0, GPU xong 1, damage ứng dụng 6; lớp f, R có, đư
 QC khung 6: thu hồi 1, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
 QC khung 7: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường C, damage ∅; byte tính 10374400
 QC nhiều khung sát ngưỡng (Q-P15 = (a)): 8 khung, ngân sách 10374400 (ngoài pool + R + lớp), chất lượng FfFFffFF, fallback vào 2 ra 2; damage, R và trần khớp ở mọi khung
+Q-P15 (a) thả R: GPU xong False, ngân sách 2080000 (đúng bằng) ⇒ thả R False, lớp f
+Q-P15 (a) thả R: GPU xong False, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
+Q-P15 (a) thả R: GPU xong True, ngân sách 2080000 (đúng bằng) ⇒ thả R True, lớp F
+Q-P15 (a) thả R: GPU xong True, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
+Q-P15 (a) R bỏ vì hạn mức (QuotaBelow), GPU chưa xong: lớp f; bảo trì trả 8294400 ⇒ lớp F
 ```
