@@ -606,15 +606,23 @@ class StoreModel:
     đầu ở khung 2, trái D3): phép chuyển xoá khoá khỏi `cur` nếu chính lần nhận chỗ đứng riêng tạm của path đã ghi nó,
     và thả mục kho mà path dùng hay vừa nâng (luật thả bắt buộc: byte trả ngay hay vào đợt chờ trả `last_submit`) khi
     không còn lần vẽ đứng riêng nào khác của lần thử dùng mục đó (`uses`). Hai đột biến: `convert_keeps_history` (giữ
-    khoá trong `cur`), `convert_keeps_entry` (giữ mục); cả hai cùng lúc là luật fix7."""
+    khoá trong `cur`), `convert_keeps_entry` (giữ mục); cả hai cùng lúc là luật fix7.
 
-    def __init__(self, cap, budget, mutation=None, history=True, cand_cap=MAX_PROMOTION_CANDIDATES):
+    Fix9 (review r9 mục 3): `uses[key]` cũng là số handle `wgpu::Buffer` của mục mà các `PathDraw` của lần thử đang dựng
+    giữ (ngoài bảng tra; từ `place_path` tới hết `encode_pass`, nên về 0 ở submit và lần thử bị bỏ). Quy tắc: mọi handle
+    ngoài bảng tra được drop TRƯỚC khi kho trả byte của mục (trả ngay hay vào đợt chờ trả): thả mục khi `uses[key] > 0`
+    là vi phạm (`lend_check`). Phép chuyển cắt `PathDraw` của path trước (giảm `uses`) rồi mới thả; mất device giữa lần
+    thử bỏ lần thử (drop mọi `PathDraw`) trước khi thả kho. Đột biến: `release_before_cut` (phép chuyển thả mục trước khi
+    cắt `PathDraw`), `loss_releases_before_abandon` (mất device thả kho trước khi bỏ lần thử). `converts=True`: bảng chữ
+    vét cạn có phép chuyển (`uses`, `tentative` vào `signature`)."""
+
+    def __init__(self, cap, budget, mutation=None, history=True, cand_cap=MAX_PROMOTION_CANDIDATES, converts=False):
         self.cap, self.budget, self.other, self.mutation, self.history = cap, budget, 0, mutation, history
         self.cand_cap, self.cap_skipped = cand_cap, 0
         # Lần dùng mục kho của các lần vẽ đứng riêng tạm trong lần thử (khoá → số), lần vẽ đứng riêng tạm gần nhất
         # (khoá, kết cục, đã ghi `cur`), số mục thả vì chuyển. Chỉ phép chuyển đọc chúng; bảng chữ vét cạn không có phép
         # chuyển nên chúng không vào `signature`.
-        self.uses, self.tentative, self.convert_released = {}, None, 0
+        self.uses, self.tentative, self.convert_released, self.converts = {}, None, 0, converts
         self.mutations = set(mutation) if isinstance(mutation, tuple) else {mutation}
         self.entries = {}  # khoá → [byte, last_submit, last_used, buffer id, tạo ở lần thử số, epoch]
         self.buffers, self.next_buffer, self.deferred, self.kept = {}, 0, [], []
@@ -653,7 +661,7 @@ class StoreModel:
                 self.gpu_done, self.frame, self.in_attempt, tuple(sorted(self.pinned)), self.window, self.epoch,
                 self.budget, self.other, tuple(sorted(self.prev)), tuple(sorted(self.cur)), self.oracle.sig(),
                 self.linked, self.registered, self.reported, self.tex_pending, self.path_free, self.pf_diverged,
-                self.bad)
+                self.bad) + ((tuple(sorted(self.uses.items())), self.tentative) if self.converts else ())
 
     # --- sổ và tài nguyên -----------------------------------------------------------------------------------------
     def live_bytes(self):
@@ -753,6 +761,7 @@ class StoreModel:
 
     def evict(self, key):
         """Thu hồi tự nguyện: chỉ mục rảnh trả ngay được; drop buffer và trả byte NGAY (quyết định thật)."""
+        self.lend_check(key)
         entry = self.entries.pop(key)
         assert key not in self.pinned and entry[1] <= self.completed
         self.ledger -= entry[0]
@@ -766,6 +775,7 @@ class StoreModel:
     def drop_forced(self, key):
         """Thả bắt buộc (áp lực, lỗi scope, đổi sổ): drop buffer NGAY; byte trả ngay nếu GPU đã xong, không thì vào đợt
         chờ trả `last_submit` (wgpu còn giữ bộ nhớ tới khi GPU xong)."""
+        self.lend_check(key)
         entry = self.entries.pop(key)
         self.pinned.discard(key)
         del self.buffers[entry[3]]
@@ -778,6 +788,11 @@ class StoreModel:
             if entry[1] > self.gpu_done:
                 self.deferred.append((entry[1], entry[0]))
         self.stats["forced"] += 1
+
+    def lend_check(self, key):
+        """Fix9 (review r9 mục 3): kho trả byte của mục `key` chỉ khi không `PathDraw` nào còn giữ handle của nó."""
+        if self.uses.get(key, 0) and self.bad is None:
+            self.bad = f"thả mục {key} (trả byte) khi {self.uses[key]} PathDraw còn giữ handle buffer"
 
     def fits(self, n):
         return self.other + self.ledger + self.frame + n <= self.budget
@@ -892,9 +907,13 @@ class StoreModel:
         if inserted and "convert_keeps_history" not in self.mutations:
             self.cur.discard(key)
         if outcome in ("resident", "promoted") and "convert_keeps_entry" not in self.mutations:
-            self.uses[key] -= 1
+            early = "release_before_cut" in self.mutations and self.uses[key] == 1
+            if early:
+                self.drop_forced(key)  # đột biến: thả mục khi `PathDraw` của path trước còn giữ handle
+            self.uses[key] -= 1  # cắt `PathDraw` của path trước: drop handle của mục (fix9)
             if self.uses[key] == 0:
-                self.drop_forced(key)  # rời bảng, drop buffer; byte trả ngay hay vào đợt `last_submit` (3.1 mục 2)
+                if not early:
+                    self.drop_forced(key)  # rời bảng, drop buffer; byte trả ngay hay vào đợt `last_submit` (mục 2)
                 self.stats["forced"] -= 1  # không phải thả bắt buộc của áp lực / lỗi scope: đếm riêng
                 self.convert_released += 1
         return ok
@@ -991,6 +1010,9 @@ class StoreModel:
         """Mất device (sửa review r4): device huỷ mọi tài nguyên, không lệnh nào còn bay. Thả MỌI mục sống, kể cả mục
         tạo ở lần thử chưa submit (`last_submit = submitted + 1`), và xoá MỌI đợt chờ trả; sổ về 0 ngay. Lần thử đang
         dở (nếu có) bị bỏ, không submit (`lost_attempt`)."""
+        abandon = self.in_attempt and self.mutation != "loss_releases_before_abandon"
+        if abandon:  # bỏ lần thử đang dở TRƯỚC: drop mọi `PathDraw` (handle ngoài bảng tra) rồi mới thả kho (fix9)
+            self.in_attempt, self.pinned, self.frame, self.uses, self.tentative = False, set(), 0, {}, None
         if self.mutation == "device_loss_keeps_unsubmitted":
             self.gpu_done = self.completed = self.submitted
             self.deferred = []
@@ -999,6 +1021,7 @@ class StoreModel:
                 self.drop_forced(key)
         else:
             for key, entry in list(self.entries.items()):
+                self.lend_check(key)
                 self.stats["lost_unsubmitted"] += entry[1] > self.submitted
                 del self.buffers[entry[3]]
                 self.ledger -= entry[0]
@@ -1009,7 +1032,7 @@ class StoreModel:
         self.epoch += 1
         self.clear_history()
         self.stats["device_losses"] += 1
-        if self.in_attempt:
+        if abandon or self.in_attempt:
             self.in_attempt, self.pinned, self.frame, self.uses, self.tentative = False, set(), 0, {}, None
             self.stats["lost_attempts"] += 1
 
@@ -1183,6 +1206,8 @@ def enum_ops(store):
                 ("submit", act_submit, False),
                 ("submit + lỗi scope", lambda s: (act_submit(s), s.scope_error()), False),
                 ("mất device", act_device_loss, False)]
+        if store.converts and store.tentative is not None:  # (C): path gộp vào chuyển path đứng riêng tạm vừa vẽ
+            ops.append(("chuyển", lambda s: act_convert(s, s.tentative[0], 2 * MIB), True))
         if not store.window:  # cửa sổ không bao giờ chờ GPU (Q-F1) và không bỏ lần thử (8.4 hàng 3)
             ops += [("lần thử bị bỏ", act_discard, False),
                     ("submit + đọc ngược", lambda s: (act_submit(s), s.wait()), False),
@@ -1201,12 +1226,14 @@ def enum_ops(store):
     return ops
 
 
-def enumerate_store(mutation=None, depth=STORE_ENUM_DEPTH, history=False):
+def enumerate_store(mutation=None, depth=STORE_ENUM_DEPTH, history=False, cand_cap=MAX_PROMOTION_CANDIDATES,
+                    converts=False):
     """Duyệt theo chiều rộng MỌI chuỗi thao tác của `enum_ops` dài ≤ `depth` từ kho rỗng; trạng thái trùng ở cùng độ sâu
     gộp lại (bất biến chỉ phụ thuộc trạng thái) nhưng vẫn đếm số chuỗi. Kiểm mọi bất biến sau mỗi thao tác.
     `history=False`: lịch sử trừu tượng hoá (vẽ = thử nâng lên trước); `True`: lịch sử `prev`/`cur` và oracle I-F12 (a).
+    `converts=True` (fix9, bảng (C)): thêm phép chuyển sau mỗi lần vẽ đứng riêng tạm; `cand_cap`: trần ứng viên.
     Trả (số chuỗi, số trạng thái khác nhau đã mở, số bước chuyển đã kiểm, chuỗi phản ví dụ ngắn nhất hay None)."""
-    root = StoreModel(8 * MIB, 14 * MIB, mutation, history)
+    root = StoreModel(8 * MIB, 14 * MIB, mutation, history, cand_cap, converts)
     layer = {root.signature(): (root, 1, ())}
     sequences, seen, steps = 0, set(), 0
     for _ in range(depth):
@@ -1384,6 +1411,11 @@ CONVERT_CASES = {
 # nâng A, B, vẽ C không thường trú.
 CAP_CASE = [[("vẽ", "A", 1), ("vẽ", "B", 1), ("vẽ", "C", 1)], [("vẽ", "A", 1), ("vẽ", "B", 1), ("vẽ", "C", 1)]]
 CAP_SMALL = 2
+# Fix9 (review r9 mục 3 và lớp lỗi "giới hạn chỉ kiểm ở đường đã nghĩ tới"): bảng (C) = lịch sử prev/cur như (H) cộng
+# phép chuyển sau mỗi lần vẽ đứng riêng tạm và trần ứng viên nhỏ `CAP_SMALL`, vét cạn ≤ `CONVERT_ENUM_DEPTH` thao tác.
+CONVERT_ENUM_DEPTH = 9
+C_MUTATIONS = ("release_before_cut", "loss_releases_before_abandon", "convert_keeps_history", "convert_keeps_entry",
+               "no_candidate_cap")
 
 
 LEDGER_MUTATIONS = ("refund_without_drop", "device_loss_keeps_unsubmitted", "mark_on_ok_false", "ladder_skips_store",
@@ -1536,6 +1568,21 @@ def part_a6(out, reg):
                    f"{' / '.join(str(list(k)) for k, _ in a)} (sổ sau khung 3 {a[2][1]:,} B); đột biến "
                    + ", ".join(f"{mu} bắt ở {r}" for mu, r in zip(CONVERT_MUTATIONS, m))
                    for name, (o, a, m) in conv.items()))
+    reg["a6.convert.handle"] = tuple(frames_scenario(frames, "release_before_cut")[2] for frames in CONVERT_CASES.values())
+    seqs, states, steps, bad = enumerate_store(depth=CONVERT_ENUM_DEPTH, history=True, cand_cap=CAP_SMALL, converts=True)
+    reg.update({"a6.enum.c.sequences": seqs, "a6.enum.c.states": states, "a6.enum.c.steps": steps,
+                "a6.enum.c.violation": bad})
+    for mu in C_MUTATIONS:
+        reg[f"a6.enum.c.mut.{mu}"] = enumerate_store(mu, CONVERT_ENUM_DEPTH, True, CAP_SMALL, True)[3]
+    _, loss_caught, _ = random_runs("loss_releases_before_abandon")
+    reg["a6.mut.loss_releases_before_abandon"] = loss_caught
+    out.append(f"- handle của PathDraw (fix9, review r9 mục 3: mọi handle ngoài bảng tra drop TRƯỚC khi trả byte): đột "
+               f"biến release_before_cut ở ba ca chuyển: bắt ở " + ", ".join(str(x) for x in reg["a6.convert.handle"])
+               + f"; loss_releases_before_abandon bắt ở {loss_caught}/{len(STORE_SEEDS)} hạt giống (lịch sử trừu tượng)")
+    out.append(f"- bảng (C) (fix9): lịch sử prev/cur, phép chuyển sau mỗi lần vẽ đứng riêng tạm, trần ứng viên {CAP_SMALL}, "
+               f"vét cạn ≤ {CONVERT_ENUM_DEPTH} thao tác: {seqs:,} chuỗi, {states:,} trạng thái, {steps:,} bước, vi phạm "
+               f"{bad}; đột biến (phản ví dụ ngắn nhất): "
+               + "; ".join(f"{mu}: {' → '.join(reg[f'a6.enum.c.mut.{mu}'] or ('KHÔNG bắt',))}" for mu in C_MUTATIONS))
     # Review r7 mục 4: trần ứng viên tham số hoá (2) trong mô hình lịch sử và oracle; ca nhỏ, rồi phần ngẫu nhiên.
     cap_out, cap_after, cap_err = frames_scenario(CAP_CASE, cand_cap=CAP_SMALL)
     cap_mut = frames_scenario(CAP_CASE, "no_candidate_cap", CAP_SMALL)[2]
@@ -2693,6 +2740,15 @@ EXPECTED = {
     "a6.convert.mut": (("thao tác 1 (khung 1, chuyển A)", None), (None, "thao tác 3 (khung 2, chuyển A)"),
                        ("thao tác 1 (khung 1, chuyển A)", None)),
     "a6.cap.case": (("drawn", "drawn", "drawn"), ("promoted", "promoted", "drawn")),
+    "a6.convert.handle": (None, "thao tác 3 (khung 2, chuyển A)", None),
+    "a6.enum.c.sequences": 576_273_081, "a6.enum.c.states": 28_173, "a6.enum.c.steps": 470_213, "a6.enum.c.violation": None,
+    "a6.enum.c.mut.release_before_cut": ("bắt đầu (cửa sổ)", "vẽ A", "submit", "bắt đầu (cửa sổ)", "vẽ A", "chuyển"),
+    "a6.enum.c.mut.loss_releases_before_abandon": ("bắt đầu (cửa sổ)", "vẽ A", "submit", "bắt đầu (cửa sổ)", "vẽ A",
+                                                   "mất device"),
+    "a6.enum.c.mut.convert_keeps_history": ("bắt đầu (cửa sổ)", "vẽ A", "chuyển"),
+    "a6.enum.c.mut.convert_keeps_entry": ("bắt đầu (cửa sổ)", "vẽ A", "submit", "bắt đầu (cửa sổ)", "vẽ A", "chuyển"),
+    "a6.enum.c.mut.no_candidate_cap": ("bắt đầu (cửa sổ)", "vẽ A", "vẽ B", "vẽ C"),
+    "a6.mut.loss_releases_before_abandon": 32,
     "a6.cap.case_mut": "thao tác 2 (khung 1, vẽ C)", "a6.cap.mut": 32, "a6.cap.promoted": 730, "a6.cap.skipped": 161,
     "a6.r3.ledger_mut": 8_388_608,
     "a6.r3.ledger_ok": 8_388_608, "a6.r3.live_mut": 12_582_912, "a6.r3.live_ok": 8_388_608,
@@ -3246,6 +3302,13 @@ def main():
             and reg["a7.small.r9_edge"] == (2, 0, 15, 0, None, 0)):
         errs.append("A.7 cận nhỏ: thiết kế vượt giới hạn, có đường không chạm biên, có đột biến không bị bắt, hay ca "
                     "review r9 thu nhỏ khác kỳ vọng")
+    # Fix9 (review r9 mục 3): handle của PathDraw drop trước khi trả byte; bảng (C) có phép chuyển và trần ứng viên 2.
+    if not (reg["a6.enum.c.violation"] is None and all(reg[f"a6.enum.c.mut.{mu}"] for mu in C_MUTATIONS)
+            and reg["a6.enum.c.mut.release_before_cut"][-1] == "chuyển"
+            and reg["a6.enum.c.mut.loss_releases_before_abandon"][-1] == "mất device"
+            and reg["a6.convert.handle"][1] is not None and reg["a6.mut.loss_releases_before_abandon"] == reg["a6.seeds"]):
+        errs.append("bảng (C) / handle PathDraw: thiết kế phải không vi phạm; mỗi đột biến phải bị bắt ở đúng thao tác "
+                    "(chuyển, mất device) và ở mọi hạt giống")
     # Review r7 mục 4: trần ứng viên tham số hoá.
     if not (reg["a6.cap.case"] == (("drawn",) * 3, ("promoted", "promoted", "drawn"))
             and reg["a6.cap.case_mut"] == "thao tác 2 (khung 1, vẽ C)" and reg["a6.cap.skipped"] > 0
