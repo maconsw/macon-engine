@@ -13,6 +13,7 @@
 Chạy từ gốc repo: python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
 """
 
+import ast
 import contextlib
 import ctypes
 import io
@@ -268,7 +269,17 @@ class World:
 
 
 class WorldStream(io.BytesIO):
-    pass
+    """Ống của thế giới giả: có dữ liệu riêng (`DATA`); mỗi lần đọc là điểm lỗi `read_<tên>` (luồng đọc ống, nền)."""
+
+    DATA = {"stdin": b"", "stdout": b"out", "stderr": b"err"}
+
+    def __init__(self, faults, name):
+        super().__init__(self.DATA[name])
+        self.faults, self.name = faults, name
+
+    def read(self, *args):
+        self.faults.hit(f"read_{self.name}")
+        return super().read(*args)
 
 
 def world_popen(world, faults, job_mode):
@@ -281,7 +292,7 @@ def world_popen(world, faults, job_mode):
             for name in ("stdin", "stdout", "stderr"):
                 stream = None
                 if kw.get(name) == subprocess.PIPE:
-                    stream = WorldStream()
+                    stream = WorldStream(faults, name)
                     world.streams.append(stream)
                 setattr(self, name, stream)
             if not kw.get("creationflags", 0) & CREATE_SUSPENDED:
@@ -426,16 +437,21 @@ def thread_proxy(faults, before_fail=None):
     return types.SimpleNamespace(Thread=FaultThread)
 
 
-def lifecycle(Tm, kind, fail=(), async_fail=()):
-    """Một vòng đời trên thế giới giả (`kind`: "job" hay "group"): `start` (ống ra là PIPE) rồi `stop_and_verify`, với
-    các điểm `fail` và tên nền `async_fail` lỗi. Trả trạng thái để kiểm bất biến (`fault_problems`)."""
+def async_text(name):
+    return f"giả lập: {name} (nền) lỗi"
+
+
+def lifecycle(Tm, kind, fail=(), async_fail=(), comm=False):
+    """Một vòng đời trên thế giới giả (`kind`: "job" hay "group"): `start` (ống ra là PIPE), [`comm`: gốc tự thoát rồi
+    `communicate`], `stop_and_verify`, với các điểm `fail` và tên nền `async_fail` lỗi. Trả trạng thái để kiểm bất biến
+    (`fault_problems`)."""
     world, faults = World(), Faults(fail, async_fail)
     if kind == "job":
         backend = Tm.JobBackend(WorldJobApi(world, faults))
     else:
         backend = Tm.GroupBackend(WorldGroupApi(world, faults))
     out = types.SimpleNamespace(kind=kind, world=world, faults=faults, backend=backend, error=None, left=None,
-                                start_fired=None)
+                                start_fired=None, start_len=None, comm=comm, comm_out=None, comm_error=None)
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(Tm.subprocess, "Popen", world_popen(world, faults, kind == "job")))
         stack.enter_context(mock.patch.object(Tm, "threading", thread_proxy(faults)))
@@ -449,6 +465,13 @@ def lifecycle(Tm, kind, fail=(), async_fail=()):
             out.error = e
         else:
             out.start_fired = len(faults.main_fired())
+            out.start_len = len(faults.trace)
+            if comm:
+                world.root.die()
+                try:
+                    out.comm_out = tree.communicate(5.0)
+                except BaseException as e:  # noqa: BLE001 - lỗi của communicate là kết quả cần kiểm
+                    out.comm_error = e
             out.left = tree.stop_and_verify(3.0)
     out.alive = world.alive()
     out.violations = list(world.violations)
@@ -459,12 +482,33 @@ def lifecycle(Tm, kind, fail=(), async_fail=()):
     return out
 
 
+def comm_problems(out):
+    """Bất biến (7) của `fault_problems`: lỗi của luồng phụ (đọc ống, chờ gốc) đến được người gọi `communicate`."""
+    fired = sorted(name for name, k in out.faults.fired if not k)
+    err = out.comm_error
+    if not fired:
+        if err is not None or out.comm_out != (WorldStream.DATA["stdout"], WorldStream.DATA["stderr"]):
+            return [f"communicate không lỗi phải trả đúng dữ liệu của ống: {out.comm_out!r}, lỗi {err!r}"]
+        return []
+    if type(err).__name__ != "TreeError":
+        return [f"communicate nuốt lỗi luồng phụ {fired}: trả {out.comm_out!r}, lỗi {type(err).__name__}: {err}"]
+    problems = []
+    lost = [async_text(name) for name in fired if async_text(name) not in str(err)]
+    if lost:
+        problems.append(f"communicate nuốt lỗi {lost}: {err}")
+    if len(getattr(err, "errors", ())) != len(fired):
+        problems.append(f"TreeError.errors có {len(getattr(err, 'errors', ()))} lỗi, đã chèn {len(fired)}: {err}")
+    return problems
+
+
 def fault_problems(out):
     """Bất biến sau một vòng đời có lỗi, kiểm trên thế giới giả: (1) không vi phạm (chạy ngoài job, killpg sau thu
     hồi); (2) `start` lỗi ⇒ còn tiến trình sống thì PHẢI là `TreeError` "hoàn tác KHÔNG xong" (không tuyên bố đã dừng);
     (3) `start` không nuốt lỗi; `stop_and_verify` còn tiến trình sống thì PHẢI báo; (4) đã báo thì MỌI lỗi đã chèn có
     trong thông báo (không nuốt); (5) handle job mở = đóng, hoặc lỗi đóng đã được báo VÀ handle vẫn được giữ; (6) mọi
-    ống đã đóng."""
+    ống đã đóng; (7) KHÔNG NUỐT LỖI của luồng phụ (mục 1 của Codex pathb9rtx-r8): lỗi đọc ống hay chờ gốc đã chèn ⇒
+    `communicate` ném `TreeError` nêu MỌI lỗi đó (`errors` đủ), không trả kết quả như bình thường; không lỗi ⇒ trả đúng
+    dữ liệu của ống."""
     problems = list(out.violations)
     fired = out.faults.main_fired()
     if out.error is not None:
@@ -477,6 +521,8 @@ def fault_problems(out):
             problems.append(f"start lỗi, thông báo nuốt lỗi {lost}: {reported}")
     else:
         reported = " ".join(out.left)
+        if out.comm:
+            problems += comm_problems(out)
         if out.start_fired:
             problems.append(f"start nuốt lỗi {fired[:out.start_fired]}")
         if out.alive and not out.left:
@@ -500,17 +546,19 @@ EXPLORED = {}
 
 def explore(Tm, kind):
     """Vét cạn trên thế giới giả: lần chạy không lỗi, mỗi điểm của vết, mỗi cặp (p, q) với q là điểm SAU p trong vết
-    của lần chạy chỉ lỗi p, và mỗi tên ở luồng nền. Trả `(chỗ sai, số liệu, tên mọi điểm đã gặp)`; nhớ theo mô-đun."""
+    của lần chạy chỉ lỗi p, và mỗi tên ở luồng nền. Rồi vòng đời có `communicate` (mục 1 của Codex pathb9rtx-r8): lần
+    không lỗi, mỗi điểm nền (đọc ống stdout, stderr, chờ gốc), mỗi cặp điểm nền, mỗi điểm nền kèm mỗi điểm của phần
+    dừng. Trả `(chỗ sai, số liệu, tên mọi điểm đã gặp)`; nhớ theo mô-đun."""
     key = (Tm, kind)
     if key in EXPLORED:
         return EXPLORED[key]
     problems, names = [], set()
 
-    def run(fail=(), async_fail=()):
-        out = lifecycle(Tm, kind, fail, async_fail)
+    def run(fail=(), async_fail=(), comm=False):
+        out = lifecycle(Tm, kind, fail, async_fail, comm)
         names.update(k[0] for k in out.faults.trace)
         names.update(out.faults.async_seen)
-        label = f"{kind} lỗi {sorted(fail)}{sorted(async_fail)}"
+        label = f"{kind}{' communicate' if comm else ''} lỗi {sorted(fail)}{sorted(async_fail)}"
         problems.extend(f"{label}: {p}" for p in fault_problems(out))
         missing = [k for k in fail if k not in out.faults.fired] + [n for n in async_fail if (n, 0) not in out.faults.fired]
         if missing:
@@ -530,7 +578,22 @@ def explore(Tm, kind):
     background = sorted(base.faults.async_seen)
     for name in background:
         run(async_fail={name})
-    stats = {"points": len(points), "pairs": pairs, "background": background}
+    comm = run(comm=True)
+    if comm.error is not None or comm.left or comm.alive or comm.comm_error is not None:
+        problems.append(f"{kind} communicate không lỗi: start/communicate/stop báo {comm.error!r} {comm.comm_error!r} "
+                        f"{comm.left}, còn {comm.alive} tiến trình")
+    comm_background = sorted(comm.faults.async_seen)
+    stop_points = comm.faults.trace[comm.start_len:]
+    comm_runs = 1
+    for i, name in enumerate(comm_background):
+        for other in [None, *comm_background[i + 1:]]:
+            run(async_fail={name} if other is None else {name, other}, comm=True)
+            comm_runs += 1
+        for p in stop_points:
+            run({p}, {name}, comm=True)
+            comm_runs += 1
+    stats = {"points": len(points), "pairs": pairs, "background": background, "comm_background": comm_background,
+             "comm_runs": comm_runs}
     EXPLORED[key] = (problems, stats, names)
     return EXPLORED[key]
 
@@ -615,6 +678,77 @@ def check_real_start_faults(Rm, tmp):
     out = real_lifecycle(Tm, tmp, async_fail={"waitid"})
     if out.error is not None or out.left or out.alive or ("waitid", 0) not in out.faults.fired:
         return f"waitid lỗi: start/stop báo {out.error!r} {out.left}, còn sống {out.alive}, {out.faults.fired}"
+    return None
+
+
+class ReadProxy:
+    """Ống thật của tiến trình con với điểm lỗi `read_<tên>` trước lần đọc (luồng đọc ống của `proctree`)."""
+
+    def __init__(self, faults, name, inner):
+        self.faults, self.name, self.inner = faults, name, inner
+
+    def read(self, *args):
+        self.faults.hit(f"read_{self.name}")
+        return self.inner.read(*args)
+
+    def close(self):
+        self.inner.close()
+
+
+def fault_popen(faults):
+    """`Popen` thật; tiến trình của cây (`start_new_session`, không phải `ps` của phép đếm) có ống ra bọc `ReadProxy`."""
+    real = subprocess.Popen
+
+    class FaultPopen(real):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            if kw.get("start_new_session"):
+                for name in ("stdout", "stderr"):
+                    if getattr(self, name) is not None:
+                        setattr(self, name, ReadProxy(faults, name, getattr(self, name)))
+
+    return FaultPopen
+
+
+def check_real_communicate_faults(Rm, tmp):
+    """POSIX, tiến trình thật (mục 1 của Codex pathb9rtx-r8): lỗi đọc ống stdout, stderr, cả hai, hay lỗi chờ gốc
+    (`waitid`) ⇒ `communicate` ném `TreeError` nêu từng lỗi (`errors` đủ), không trả đầu ra giả; không lỗi ⇒ trả đúng
+    đầu ra. Mọi trường hợp: dừng và xác minh xong, không còn tiến trình của lần kiểm (`ps` của test)."""
+    if not POSIX:
+        return None
+    Tm = Rm.T
+    cases = [(), ("read_stdout",), ("read_stderr",), ("read_stderr", "read_stdout"), ("waitid",),
+             ("read_stdout", "waitid")]
+    for names in cases:
+        faults = Faults((), set(names))
+        marker, _ = new_marker(tmp)
+        code = "import sys; sys.stdout.write('o'); sys.stderr.write('e')"
+        result = error = None
+        with mock.patch.object(Tm.subprocess, "Popen", fault_popen(faults)), mock.patch.object(Tm, "os", RealOs(faults)):
+            tree = Tm.start([sys.executable, "-c", code, marker], backend=Tm.GroupBackend(), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                result = tree.communicate(timeout=60)
+            except BaseException as e:  # noqa: BLE001 - lỗi của communicate là kết quả cần kiểm
+                error = e
+            left = tree.stop_and_verify(10.0)
+        alive = marked_pids(marker)
+        for pid in alive:
+            kill_marked(pid, marker)
+        fired = sorted(name for name, k in faults.fired if not k)
+        if fired != sorted(names):
+            return f"{names}: điểm bắn {fired}"
+        if left or alive:
+            return f"{names}: dừng báo {left}, còn sống {alive}"
+        if not names:
+            if error is not None or result != (b"o", b"e"):
+                return f"không lỗi: communicate trả {result!r}, lỗi {error!r}"
+            continue
+        text = str(error)
+        if type(error).__name__ != "TreeError" or any(async_text(name) not in text for name in names):
+            return f"{names}: communicate nuốt lỗi luồng phụ: trả {result!r}, lỗi {type(error).__name__}: {text}"
+        if len(getattr(error, "errors", ())) != len(names):
+            return f"{names}: TreeError.errors có {len(getattr(error, 'errors', ()))} lỗi: {text}"
     return None
 
 
@@ -940,7 +1074,7 @@ LOGIC_CHECKS = [check_job_is_ready_before_the_child_runs, check_job_survivors_ar
                 check_job_failures_refuse_to_run, check_fault_injection_job, check_fault_injection_group]
 REAL_CHECKS = [check_group_kill_needs_an_unreaped_root, check_three_level_tree_is_reaped, check_failed_stop_is_reported,
                check_partial_stop_is_reported, check_normal_exit_reaps_leftovers, check_timed_out_run,
-               check_build_timeout, check_breakaway_is_refused, check_real_start_faults]
+               check_build_timeout, check_breakaway_is_refused, check_real_start_faults, check_real_communicate_faults]
 TREE_CHECKS = LOGIC_CHECKS + REAL_CHECKS
 
 
@@ -1000,7 +1134,8 @@ class JobLogicTest(unittest.TestCase):
         self.assertEqual(sorted(set(declared) - found), [], "điểm khai báo mà bản giả không gặp")
         self.assertGreaterEqual(len(found), len(declared))
         print(f"\nFAULT_POINTS khai báo={len(declared)} tự sinh={len(found)} ({' '.join(sorted(found))}); " + "; ".join(
-            f"{kind}: điểm={s['points']} đơn={s['points']} cặp={s['pairs']} nền={','.join(s['background'])}"
+            f"{kind}: điểm={s['points']} đơn={s['points']} cặp={s['pairs']} nền={','.join(s['background'])} "
+            f"communicate: nền={','.join(s['comm_background'])} lượt={s['comm_runs']}"
             for kind, s in stats.items()), file=sys.stderr)
 
     def test_close_failure_keeps_the_job_handle(self):
@@ -1078,6 +1213,9 @@ class PosixTreeTest(unittest.TestCase):
     def test_real_start_faults(self):
         self.assertIsNone(check_real_start_faults(R, self.tmp.name))
 
+    def test_real_communicate_faults(self):
+        self.assertIsNone(check_real_communicate_faults(R, self.tmp.name))
+
     def test_communicate_keeps_the_root_unreaped(self):
         # Bất biến của killpg: đọc hết ống và chờ gốc thoát KHÔNG thu hồi gốc (waitid WNOWAIT), nên pgid còn bị giữ tới
         # khi `stop_and_verify` đã dừng nhóm.
@@ -1104,6 +1242,135 @@ class PosixTreeTest(unittest.TestCase):
         self.assertIsNone(T.count_group("x y\n", 10))
 
 
+# --- Không nuốt lỗi: quy tắc nguồn (mục 1 của Codex pathb9rtx-r8) ----------------------------------------------------
+#
+# Lớp lỗi "nuốt lỗi rồi biến thành kết quả bình thường" (r7: `_refuse`; r8: `_drain`, `_wait_exit`) được chặn THEO CẤU
+# TRÚC, không theo từng hàm: MỌI khối `except` của `proctree.py`, và của mọi `try` trong `run.py` có thao tác cây tiến
+# trình, phải (a) ném (có `raise`, hay gọi hàm luôn ném của `RAISERS`), hoặc (b) ghi lỗi vào một nơi được tổng hợp và
+# đưa về người gọi (`RECORDERS`: danh sách lỗi `tool`/`left`/`cleanup`, `self._fail` của luồng phụ), và khi bắt tên
+# (`as e`) thì phải dùng tên đó. `pass`, `continue` hay gán giá trị mặc định (`self._out[name] = b""`) mà không ghi lỗi
+# là vi phạm. Ngoại lệ chỉ ở `SWALLOW_ALLOWED` (nhỏ, mỗi mục một lý do; test đếm). Phân tích tĩnh: nhánh ném có điều kiện
+# cũng được tính là ném.
+
+RECORDER_LISTS = {"tool", "left", "cleanup"}
+RECORDER_CALLS = {"_fail"}
+RAISERS = {"give_up", "lock_lost"}
+PROCESS_CALLS = {"spawn", "start", "communicate", "stop_and_verify", "reap", "reap_all", "stop_all", "wait_watched",
+                 "run_child", "adapter_check", "gpu_process"}
+SWALLOW_ALLOWED = {
+    ("proctree.py", "GroupApi.group_size", "ProcessLookupError"):
+        "ESRCH của killpg(pgid, 0) là câu trả lời 'nhóm không còn tiến trình nào' (0), không phải lỗi",
+    ("proctree.py", "GroupApi.group_size", "PermissionError"):
+        "EPERM của killpg(pgid, 0) nghĩa là nhóm CÒN thành viên (khác quyền): đếm tiếp bằng ps",
+    ("run.py", "wait_watched", "subprocess.TimeoutExpired"):
+        "hết một lát chờ là điều khiển luồng (lát sau giám sát khoá rồi chờ tiếp); hạn tổng ném TimeoutExpired",
+    ("run.py", "run_child", "subprocess.TimeoutExpired"):
+        "quá hạn được ghi vào kết quả (exit=-1, timeout=1) và cây được thu hồi qua `reap` (không xong ⇒ Stop(6))",
+}
+
+
+def _call_name(node):
+    func = node.func
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _handler_ok(handler):
+    body = [n for stmt in handler.body for n in ast.walk(stmt)]
+    if any(isinstance(n, ast.Raise) for n in body):
+        return True
+    calls = [n for n in body if isinstance(n, ast.Call)]
+    if any(_call_name(c) in RAISERS for c in calls):
+        return True
+    recorded = any(
+        (isinstance(c.func, ast.Attribute) and c.func.attr == "append" and isinstance(c.func.value, ast.Name)
+         and c.func.value.id in RECORDER_LISTS) or _call_name(c) in RECORDER_CALLS for c in calls)
+    used = handler.name is None or any(isinstance(n, ast.Name) and n.id == handler.name for n in body)
+    return recorded and used
+
+
+def except_handlers(src, file):
+    """`[(tệp, hàm, kiểu bắt, dòng, đúng quy tắc)]` của mọi `except` trong phạm vi quy tắc: cả `proctree.py`; ở tệp khác
+    chỉ `try` có lời gọi thao tác cây tiến trình (`PROCESS_CALLS`) trong thân."""
+    found = []
+
+    def visit(node, scope):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                visit(child, [*scope, child.name])
+                continue
+            if isinstance(child, ast.Try):
+                in_scope = file == "proctree.py" or any(
+                    isinstance(n, ast.Call) and _call_name(n) in PROCESS_CALLS
+                    for stmt in child.body for n in ast.walk(stmt))
+                if in_scope:
+                    for h in child.handlers:
+                        kind = ast.unparse(h.type) if h.type is not None else "*"
+                        found.append((file, ".".join(scope), kind, h.lineno, _handler_ok(h)))
+            visit(child, scope)
+
+    visit(ast.parse(src), [])
+    return found
+
+
+def swallow_report(sources):
+    """`(vi phạm, ngoại lệ trắng đã dùng, số khối except đã xét)` cho `{tệp: nguồn}`."""
+    handlers = [h for file, src in sources.items() for h in except_handlers(src, file)]
+    bad, allowed = [], []
+    for file, func, kind, line, ok in handlers:
+        if ok:
+            continue
+        if (file, func, kind) in SWALLOW_ALLOWED:
+            allowed.append((file, func, kind))
+        else:
+            bad.append(f"{file}:{line} {func} except {kind}")
+    return bad, allowed, len(handlers)
+
+
+def kit_sources():
+    sources = {}
+    for file in ("proctree.py", "run.py"):
+        with open(os.path.join(HERE, file), encoding="utf-8") as f:
+            sources[file] = f.read()
+    return sources
+
+
+class SwallowRuleTest(unittest.TestCase):
+    def test_every_except_raises_or_records(self):
+        bad, allowed, total = swallow_report(kit_sources())
+        self.assertEqual(bad, [], "khối except nuốt lỗi (không ném, không ghi vào nơi được tổng hợp)")
+        self.assertEqual(sorted(allowed), sorted(SWALLOW_ALLOWED), "ngoại lệ trắng phải khớp đúng, không thừa")
+        self.assertEqual(len(SWALLOW_ALLOWED), 4, "danh sách trắng chỉ được NHỎ: đổi số này phải có lý do")
+        print(f"\nSWALLOW_RULE except={total} vi_phạm=0 ngoại_lệ_trắng={len(allowed)}", file=sys.stderr)
+
+    def test_rule_catches_swallowing(self):
+        # Đột biến của quy tắc: mỗi dạng nuốt lỗi chèn vào nguồn ⇒ một vi phạm mới.
+        sources = kit_sources()
+        base, _, _ = swallow_report(sources)
+        swallow = [
+            "def _mutant():\n    try:\n        os.close(-1)\n    except OSError:\n        pass\n",
+            "def _mutant(self, name, stream):\n    try:\n        self._out[name] = stream.read()\n"
+            "    except (OSError, ValueError):\n        self._out[name] = b\"\"\n",
+            "def _mutant(tool):\n    try:\n        os.close(-1)\n    except OSError as e:\n        tool.append(\"lỗi\")\n",
+            "def _mutant():\n    try:\n        os.close(-1)\n    except BaseException:\n        return None\n",
+        ]
+        for text in swallow:
+            with self.subTest(text):
+                bad, _, _ = swallow_report({**sources, "proctree.py": sources["proctree.py"] + "\n\n" + text})
+                self.assertEqual(len(bad), len(base) + 1, bad)
+        bad, _, _ = swallow_report({**sources, "run.py": sources["run.py"] + "\n\ndef _mutant(tree):\n    try:\n"
+                                    "        tree.communicate(timeout=1)\n    except OSError:\n        pass\n"})
+        self.assertEqual(len(bad), len(base) + 1, bad)
+
+    def test_raisers_always_raise(self):
+        # `give_up`, `lock_lost` được tính là ném: thân không có `return`, câu cuối là `raise`.
+        tree = ast.parse(kit_sources()["run.py"])
+        funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        for name in RAISERS:
+            with self.subTest(name):
+                self.assertIsInstance(funcs[name].body[-1], ast.Raise)
+                self.assertFalse([n for n in ast.walk(funcs[name]) if isinstance(n, ast.Return)])
+
+
 # Đột biến của cơ chế thu hồi: mỗi cái phải làm ít nhất một kiểm của `TREE_CHECKS` sai.
 TREE_MUTANTS = [
     ("proctree.py", "bỏ KILL_ON_JOB_CLOSE",
@@ -1128,14 +1395,20 @@ TREE_MUTANTS = [
      [("            self.api.close(self.job)\n            self.job = None\n",
        "            job, self.job = self.job, None\n            self.api.close(job)\n")]),
     ("proctree.py", "bỏ gom lỗi dọn",
-     [("            tool.append(f\"{label}: {type(e).__name__}: {e}\")\n", "            pass\n")]),
+     [("        tool.append(f\"{label}: {type(e).__name__}: {e}\")\n", "        pass\n")]),
     ("proctree.py", "lỗi đóng handle chỉ báo khi còn sót",
      [("            left.append(f\"đóng handle (", "            tool.append(f\"đóng handle (")]),
     ("proctree.py", "không chờ được gốc bị nuốt",
      [("                left.append(f\"pid {self.pid} (gốc): không chờ được", "                (f\"pid {self.pid} (gốc): không chờ được")]),
     ("proctree.py", "hoàn tác không dừng gốc qua handle",
-     [("                self._attempt(tool, f\"dừng gốc pid {self.pid} qua handle\", self.proc.kill)\n",
+     [("                attempt(tool, f\"dừng gốc pid {self.pid} qua handle\", self.proc.kill)\n",
        "                pass\n")]),
+    # Mục 1 của Codex pathb9rtx-r8 (lỗi của luồng phụ phải đến được `communicate`):
+    ("proctree.py", "nuốt lại lỗi đọc ống (đầu ra giả b\"\")",
+     [("            self._fail(f\"đọc ống {name}\", e)\n", "            self._out[name] = b\"\"\n")]),
+    ("proctree.py", "nuốt lỗi chờ gốc", [("            self._fail(WAIT_EXIT, e)\n", "            pass\n")]),
+    ("proctree.py", "communicate không ném lỗi luồng phụ",
+     [("        self._raise_thread_errors()\n        return self._out.get", "        return self._out.get")]),
     ("proctree.py", "đổi killpg thành kill(pid)",
      [("        os.killpg(pgid, signal.SIGKILL)\n", "        os.kill(pgid, signal.SIGKILL)\n")]),
     ("proctree.py", "bỏ start_new_session",

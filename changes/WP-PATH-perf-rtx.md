@@ -302,7 +302,18 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
 
 **Bảng trạng thái của vòng đời cây.** Cột 2 là tên điểm lỗi trong `test_proctree.py`: test tự sinh điểm lỗi từ vết của
 bản giả, chèn lỗi từng điểm và MỌI cặp điểm, kiểm bất biến trên thế giới giả độc lập, và kiểm rằng mọi tên ở cột 2 đều đã
-được chèn lỗi (số điểm tự sinh không ít hơn số điểm khai báo). "Hoàn tác" như trên; "giữ" = handle không bị bỏ.
+được chèn lỗi (số điểm tự sinh không ít hơn số điểm khai báo). Điểm của luồng phụ (đọc ống, chờ gốc) được chèn trong
+vòng đời có `communicate`: từng điểm, từng cặp, và từng điểm kèm mỗi điểm của phần dừng; bất biến "không nuốt lỗi": mọi
+lỗi đã chèn đến được người gọi `communicate`. "Hoàn tác" như trên; "giữ" = handle không bị bỏ.
+
+**Quy tắc nguồn "không nuốt lỗi"** (mục 1 của Codex pathb9rtx-r8; r7 `_refuse`, r8 `_drain`/`_wait_exit` cùng một lớp
+lỗi: nuốt lỗi rồi biến thành kết quả bình thường). `test_proctree.SwallowRuleTest` đọc AST của `proctree.py` (mọi khối
+`except`) và `run.py` (khối `except` của mọi `try` có thao tác cây tiến trình): mỗi khối phải ném (hay gọi hàm luôn ném:
+`give_up`, `lock_lost`), hoặc ghi lỗi vào một nơi được tổng hợp và đưa về người gọi (`tool`, `left`, `cleanup`,
+`ProcessTree._fail`) và dùng lỗi đã bắt. `pass`, `continue`, gán giá trị mặc định mà không ghi lỗi là vi phạm. Danh sách
+trắng có 4 mục, mỗi mục một lý do (`SWALLOW_ALLOWED`: ESRCH và EPERM của `killpg(pgid, 0)` là câu trả lời về nhóm, hết
+một lát chờ của `wait_watched`, quá hạn của `run_child` được ghi vào kết quả); test đếm đúng 4 và tự kiểm bằng đột biến
+(chèn `except OSError: pass` ⇒ đỏ).
 
 | bước | điểm lỗi | bước này lỗi ⇒ tiến trình | handle job (Windows) | báo, mã |
 |---|---|---|---|---|
@@ -312,7 +323,8 @@ bản giả, chèn lỗi từng điểm và MỌI cặp điểm, kiểm bất bi
 | attach: gán vào job | `assign` | còn treo NGOÀI job, không bao giờ chạy tiếp; hoàn tác dừng nó qua handle | đóng; lỗi ⇒ giữ | `TreeError` "hoàn tác xong" hay "hoàn tác KHÔNG xong" + mục còn sót + lỗi dọn ⇒ mã 6 |
 | attach: chạy tiếp | `resume` | trong job, có thể đã chạy; hoàn tác | đóng; lỗi ⇒ giữ | như trên |
 | start_threads: luồng stdout, stderr, chờ gốc | `Thread.start` (lần 1-3) | ĐANG CHẠY, có thể đã có cháu; hoàn tác dừng cả cây | đóng; lỗi ⇒ giữ | như trên |
-| run: luồng chờ gốc (nền) | `waitid` (POSIX; Windows: wait ở luồng nền) | không đổi; lỗi bị bỏ qua trong luồng, `communicate` trả sớm | giữ tới close | không báo ở bước này; stop vẫn dừng và xác minh cả cây |
+| run: luồng đọc ống (nền) | `read_stdout`, `read_stderr` | không đổi; lỗi được ghi (`ProcessTree._fail`), ống vẫn được đóng; KHÔNG giả đầu ra bằng `b""` | giữ tới close | `communicate` ném `TreeError` nêu MỌI lỗi của luồng phụ (`errors`), cả khi quá hạn; người gọi dừng và thu hồi cây rồi ném tiếp (log không có `RUN_END`) |
+| run: luồng chờ gốc (nền) | `waitid` (POSIX; Windows: wait ở luồng nền) | không đổi; lỗi được ghi như trên | giữ tới close | như trên; chỉ bỏ qua khi gốc ĐÃ được xác nhận thoát bằng đường khác (`stop_and_verify` đã thu hồi gốc: `returncode` có giá trị); stop vẫn dừng và xác minh cả cây |
 | stop: dừng cây | `terminate` (Windows), `killpg` (POSIX) | có thể còn | giữ tới close | lỗi gom vào "công cụ dừng"; cây xác minh trống ⇒ xong (không tin mã của công cụ); còn ⇒ mã 6 kèm lỗi |
 | stop (chỉ hoàn tác): dừng gốc qua handle | `kill_root` | gốc có thể còn (vd. treo ngoài job) | giữ tới close | như trên |
 | verify: thu hồi gốc | `wait` | chưa xác minh được gốc đã thoát | giữ tới close | một mục còn sót kèm lỗi ⇒ mã 6 |

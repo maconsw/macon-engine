@@ -38,6 +38,10 @@ An toàn lỗi của khởi tạo (mục 1, 2 của Codex pathb9rtx-r7; bảng t
 ⇒ `_undo_all`: dừng cây và gốc qua handle, thu hồi, xác minh cây trống bằng cùng thước của `stop_and_verify`, đóng ống
 và handle, rồi ném `TreeError` kèm kết quả hoàn tác ("hoàn tác xong" chỉ khi đã xác minh; "hoàn tác KHÔNG xong" kèm từng
 mục còn sót) và mọi lỗi dọn. Không đường dọn nào nuốt lỗi rồi tuyên bố "đã dừng".
+
+Không nuốt lỗi của luồng phụ (mục 1 của Codex pathb9rtx-r8): lỗi đọc ống hay chờ gốc được ghi (`ProcessTree._fail`),
+không thay bằng đầu ra giả; `communicate` ném `TreeError` gom MỌI lỗi đó (`errors`). Quy tắc nguồn tự động
+(`test_proctree.SwallowRuleTest`, AST): mọi khối `except` của mô-đun này phải ném hoặc ghi lỗi vào nơi được tổng hợp.
 """
 
 import ctypes
@@ -53,6 +57,8 @@ WINDOWS = sys.platform == "win32"
 POLL = 0.05
 # Giây chờ tiến trình còn treo thoát sau khi bị dừng vì không vào được job.
 ABORT_TIMEOUT = 30.0
+# Việc của luồng chờ gốc thoát (nhãn lỗi của `ProcessTree._fail`).
+WAIT_EXIT = "chờ gốc thoát"
 
 CREATE_SUSPENDED = 0x00000004
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
@@ -96,12 +102,23 @@ class THREADENTRY32(ctypes.Structure):
 
 
 class TreeError(OSError):
-    """Không tạo hay không dừng được cây có bảo đảm (Job Object, nhóm tiến trình). Lỗi của khởi tạo (`_undo_all`) mang
-    kết quả hoàn tác: `left` (mục chưa xác minh được, rỗng = hoàn tác xong), `cleanup` (lỗi dọn), `tree`."""
+    """Không tạo hay không dừng được cây có bảo đảm (Job Object, nhóm tiến trình), hay luồng phụ của cây lỗi. Lỗi của
+    khởi tạo (`_undo_all`) mang kết quả hoàn tác: `left` (mục chưa xác minh được, rỗng = hoàn tác xong), `cleanup` (lỗi
+    dọn), `tree`. Lỗi của `communicate` mang `errors`: MỌI lỗi của luồng phụ, `[(việc, ngoại lệ)]` (nguyên nhân =
+    lỗi đầu)."""
 
     left = ()
     cleanup = ()
+    errors = ()
     tree = None
+
+
+def attempt(tool, label, fn, *args):
+    """Một bước dọn: lỗi được GOM vào `tool` (không nuốt); bước sau vẫn chạy."""
+    try:
+        fn(*args)
+    except Exception as e:  # noqa: BLE001 - gom lại; người gọi báo, không bao giờ coi là đã dừng
+        tool.append(f"{label}: {type(e).__name__}: {e}")
 
 
 # --- Lớp mỏng của hệ điều hành ---------------------------------------------------------------------------------------
@@ -218,7 +235,8 @@ class GroupApi:
         os.killpg(pgid, signal.SIGKILL)
 
     def group_size(self, pgid):
-        """Số tiến trình còn sống (không zombie) của nhóm `pgid`; None nếu không đọc được."""
+        """Số tiến trình còn sống (không zombie) của nhóm `pgid`. `ps` không chạy được hay quá hạn ⇒ `TreeError`; mã khác 0
+        hay đầu ra sai dạng ⇒ None."""
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -227,8 +245,8 @@ class GroupApi:
             pass
         try:
             p = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, timeout=30)
-        except (OSError, subprocess.SubprocessError):
-            return None
+        except (OSError, subprocess.SubprocessError) as e:
+            raise TreeError(f"đếm nhóm {pgid} bằng ps lỗi: {type(e).__name__}: {e}") from e
         if p.returncode != 0:
             return None
         return count_group(p.stdout.decode("utf-8", errors="replace"), pgid)
@@ -254,11 +272,9 @@ class JobBackend:
         try:
             self.api.set_limit_flags(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
         except Exception as e:
-            closed = "handle job đã đóng"
-            try:
-                self.close()
-            except Exception as c:  # noqa: BLE001 - báo kèm, handle vẫn được giữ
-                closed = f"đóng handle job cũng lỗi ({type(c).__name__}: {c}): handle vẫn được giữ"
+            cleanup = []
+            attempt(cleanup, "đóng handle job cũng lỗi", self.close)
+            closed = f"{cleanup[0]}: handle vẫn được giữ" if cleanup else "handle job đã đóng"
             raise TreeError(f"không đặt được JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: {e}; {closed}; không tạo tiến trình "
                             "con") from e
 
@@ -334,12 +350,13 @@ def default_backend():
 
 class ProcessTree:
     """Một tiến trình con và MỌI hậu duệ của nó, do hệ điều hành giữ (`backend`). Ống ra được đọc ở luồng riêng từ lúc
-    tạo; luồng chờ gốc thoát dùng `backend.wait_exit` (POSIX: không thu hồi)."""
+    tạo; luồng chờ gốc thoát dùng `backend.wait_exit` (POSIX: không thu hồi). Lỗi của luồng phụ được ghi (`_fail`) và
+    `communicate` ném lại (mục 1 của Codex pathb9rtx-r8): không lỗi nào thành kết quả bình thường."""
 
     def __init__(self, argv, backend, **kw):
         self.backend = backend
         self.proc = self.pid = self._result = None
-        self._out, self._threads, self._handed = {}, [], set()
+        self._out, self._threads, self._handed, self._errors = {}, [], set(), []
         backend.prepare()
         # Khối bảo vệ DUY NHẤT (mục 1 của Codex pathb9rtx-r7): từ `Popen`, MỌI bước (tạo tiến trình, gán vào cây, tạo
         # luồng đọc ống và luồng chờ gốc) lỗi ⇒ `_undo_all` (dừng, xác minh, đóng) rồi ném lỗi KÈM kết quả hoàn tác.
@@ -390,40 +407,54 @@ class ProcessTree:
         t.start()
         self._threads.append(t)
 
+    def _fail(self, label, error):
+        """Ghi lỗi của một luồng phụ; `communicate` ném lại (`_raise_thread_errors`)."""
+        self._errors.append((label, error))
+
     def _drain(self, name, stream):
+        """Đọc hết ống `name`. Lỗi đọc ⇒ ghi lỗi, KHÔNG gán đầu ra giả; ống luôn được đóng (lỗi đóng cũng được ghi)."""
         try:
-            self._out[name] = stream.read()
-        except (OSError, ValueError):
-            self._out[name] = b""
+            data = stream.read()
+        except BaseException as e:  # noqa: BLE001 - mọi lỗi của luồng phụ về `communicate`
+            self._fail(f"đọc ống {name}", e)
+        else:
+            self._out[name] = data
         finally:
             try:
                 stream.close()
-            except OSError:
-                pass
+            except BaseException as e:  # noqa: BLE001 - như trên
+                self._fail(f"đóng ống {name}", e)
 
     def _wait_exit(self):
         try:
             self.backend.wait_exit(self.proc)
-        except OSError:
-            pass
+        except BaseException as e:  # noqa: BLE001 - như trên
+            self._fail(WAIT_EXIT, e)
+
+    def _raise_thread_errors(self):
+        """Ném `TreeError` gom MỌI lỗi của luồng phụ (nguyên nhân = lỗi đầu). Lỗi chờ gốc chỉ bị bỏ khi gốc ĐÃ được xác
+        nhận thoát bằng đường khác (`stop_and_verify` đã thu hồi nó: `returncode` có giá trị)."""
+        errors = [(label, e) for label, e in self._errors if label != WAIT_EXIT or self.proc.returncode is None]
+        if not errors:
+            return
+        text = "; ".join(f"{label}: {type(e).__name__}: {e}" for label, e in errors)
+        failure = TreeError(f"cây của pid {self.pid}: luồng phụ lỗi, đầu ra hay trạng thái thoát không tin được: {text}")
+        failure.errors, failure.tree = list(errors), self
+        raise failure from errors[0][1]
 
     def communicate(self, timeout=None):
         """`(stdout, stderr)` (None nếu không phải ống) khi ống đã hết VÀ gốc đã thoát; gọi lại sau quá hạn không mất
-        đầu ra. Quá `timeout` giây ⇒ `subprocess.TimeoutExpired`. POSIX: gốc vẫn chưa được thu hồi."""
+        đầu ra. Luồng phụ lỗi (đọc ống, chờ gốc) ⇒ `TreeError` gom mọi lỗi (`errors`), cả khi quá hạn: không bao giờ
+        trả đầu ra thiếu như bình thường. Quá `timeout` giây ⇒ `subprocess.TimeoutExpired`. POSIX: gốc vẫn chưa được
+        thu hồi."""
         deadline = None if timeout is None else time.monotonic() + timeout
         for t in self._threads:
             t.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
             if t.is_alive():
+                self._raise_thread_errors()
                 raise subprocess.TimeoutExpired(self.proc.args, timeout)
+        self._raise_thread_errors()
         return self._out.get("stdout"), self._out.get("stderr")
-
-    @staticmethod
-    def _attempt(tool, label, fn, *args):
-        """Một bước dọn: lỗi được GOM vào `tool` (không nuốt); bước sau vẫn chạy."""
-        try:
-            fn(*args)
-        except Exception as e:  # noqa: BLE001 - gom lại; người gọi báo, không bao giờ coi là đã dừng
-            tool.append(f"{label}: {type(e).__name__}: {e}")
 
     def _count(self, deadline, tool):
         """Số tiến trình còn lại của cây, thăm dò tới `deadline`: 0 ngay khi cây trống; None nếu lần đọc cuối lỗi. Lỗi
@@ -448,9 +479,9 @@ class ProcessTree:
         Trả `(left, tool)`."""
         left, tool = [], []
         if self.proc is not None:
-            self._attempt(tool, "dừng cây", self.backend.kill, self.proc)
+            attempt(tool, "dừng cây", self.backend.kill, self.proc)
             if undo:
-                self._attempt(tool, f"dừng gốc pid {self.pid} qua handle", self.proc.kill)
+                attempt(tool, f"dừng gốc pid {self.pid} qua handle", self.proc.kill)
             deadline = time.monotonic() + timeout
             try:
                 self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
@@ -469,7 +500,7 @@ class ProcessTree:
                 for name in ("stdin", "stdout", "stderr"):
                     stream = getattr(self.proc, name, None)
                     if stream is not None and name not in self._handed:
-                        self._attempt(tool, f"đóng {name}", stream.close)
+                        attempt(tool, f"đóng {name}", stream.close)
         try:
             self.backend.close()
         except Exception as e:  # noqa: BLE001 - handle không đóng được LUÔN được báo (mục 3 của Codex pathb9rtx-r7)
