@@ -1,6 +1,6 @@
 # Mô hình sổ của pool ở pb2 (WP-LAYER-POOL 3.3.4, #179): MỌI nơi đọc byte pool / ngân sách (bảng B2) đọc qua một hàm
 # `accounted()`; byte ô đã thả nằm ở `pending_release` tới khi GPU xong submit cuối của ô (Q-P5). Cục bộ, không ghi tệp,
-# seed cố định. Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py (kết quả in ra phải trùng từng dòng
+# seed cố định. Chạy: python -I -B -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py (kết quả in ra phải trùng từng dòng
 # khối A.4 của WP-LAYER-POOL.md; check_plan.py kiểm điều đó và chạy các đột biến ở cuối tệp này).
 #
 # Hai phía độc lập:
@@ -30,6 +30,7 @@ import sys
 
 # `-I` không đưa thư mục của tệp vào sys.path; đột biến chạy qua stdin với cwd = thư mục này (check_plan.py).
 sys.path.insert(0, os.path.dirname(os.path.abspath(globals().get('__file__', 'ledger_model.py'))))
+sys.dont_write_bytecode = True  # không sinh `__pycache__` khi nhập `retry_model`, kể cả khi chạy thiếu `-B` (Codex r8)
 import retry_model as rm  # noqa: E402
 
 R_BYTES = 1920 * 1080 * 4  # `R` 1920 × 1080, 4 byte/px

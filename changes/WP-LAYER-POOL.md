@@ -1226,7 +1226,7 @@ trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước m�
 
 ### A.1 `pool_model.py`: đỉnh bộ nhớ theo thuật toán (#174)
 
-Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/pool_model.py` (seed `20261220`; thời gian và phiên bản Python ở
+Lệnh: `python3 -I -B -X utf8 changes/WP-LAYER-POOL-model/pool_model.py` (seed `20261220`; thời gian và phiên bản Python ở
 A.3). Nội dung: cây nút có target; thứ tự `single` (hôm nay) và `split` (3.2.3, không tách cha 4 mẫu); `now` = Σ ô hôm nay
 (mọi ô pin tới cuối khung, attachment một mỗi cỡ); `span` = đỉnh khoảng sống (như `Lifetimes`); `exact` = quét tuyến tính
 khoá đầy đủ; `larger` = "ô to hơn" (Q-P10, hoãn); `chain` = Σ trên đường gốc→lá nặng nhất (tiêu chí cũ của C-L1).
@@ -1272,7 +1272,7 @@ phần lớn lợi của khoảng sống ở cây cỡ ngẫu nhiên (`split_spa
 
 ### A.2 `retry_model.py`: lịch theo phần tử (#178)
 
-Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/retry_model.py [--jobs J]` (`--jobs` chỉ chia seed cho nhiều tiến
+Lệnh: `python3 -I -B -X utf8 changes/WP-LAYER-POOL-model/retry_model.py [--jobs J]` (`--jobs` chỉ chia seed cho nhiều tiến
 trình, mặc định 8; tổng không phụ thuộc số tiến trình; `--fixed-only` bỏ bộ ngẫu nhiên). 100.000 chuỗi × 60 sự kiện (khung
 bước 1/7/16/17/33/30.000 ms hoặc nhảy tới hạn đánh thức ±7 ms, 8 % thế hệ tăng, 2 % mất device, 5 % khung không kết quả,
 5 % khung ẩn, tập thiếu ngẫu nhiên trên 4, 8 hoặc 80 phần tử với xác suất 0,3, hoặc 80 phần tử với xác suất 0,9 để nhóm
@@ -1325,7 +1325,7 @@ phí lớn nhất", "lịch sai" của ca hai phần tử, và hai đột biến
 
 ### A.3 `check_plan.py`: đối chiếu số của kế hoạch
 
-Lệnh (từ gốc repo): `python3 -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py` (`--saved DIR`: đọc `DIR/pool.txt`,
+Lệnh (từ gốc repo): `python3 -I -B -X utf8 changes/WP-LAYER-POOL-model/check_plan.py` (`--saved DIR`: đọc `DIR/pool.txt`,
 `DIR/retry.txt`, `DIR/ledger.txt` thay vì chạy ba mô hình; chỉ để thử nhanh, không phải lượt kiểm hợp lệ). Chạy lại ba
 mô hình (timeout tiến trình con: 900 s, 1.800 s, 600 s; quá ⇒ mã thoát 1), in đầu ra, rồi kiểm. Thiết kế lại ở lượt r4
 sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; r3: đột biến tính mọi mã thoát ≠ 0; r4: số ghim so
@@ -1407,6 +1407,10 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    xét khi chữ, tức đơn vị, theo sau: trước `|` cuối ô hay dấu ngoặc thì Markdown hiện như cũ; biến thể không đổi văn bản
    bị bỏ); và câu mới chứa số (năm giá trị,
    mọi biến thể, hai mẫu câu) chèn ở bốn loại chỗ (văn xuôi, ô bảng viết tay, tiêu đề, gạch đầu dòng) phải đỏ.
+9. **Không ghi tệp** (Codex r8). Lệnh trong tài liệu và mọi tiến trình Python con của `check_plan.py` chạy với `-B`;
+   `ledger_model.py` còn đặt `sys.dont_write_bytecode` trước khi nhập `retry_model`. `check_plan.py` chụp danh sách tệp
+   trong `__pycache__` của thư mục mô hình lúc bắt đầu và so lại sau khi mọi mô hình và đột biến chạy xong: tệp mới hay
+   tệp đổi là đỏ; lệnh Python trong kế hoạch hay trong tệp mô hình thiếu `-B` cũng đỏ.
 
 Lệch, đột biến sống hay ca hồi quy xanh ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch: bảng số ⇒ bảng sinh mới (hàm
 `gen_*` + khối có dấu); số trong văn xuôi ⇒ dòng mới trong `pins`.
@@ -1435,7 +1439,7 @@ này để không phải thêm commit sau cổng.
 
 ### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)
 
-Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py` (seed `20261221`). Nội dung: pool cùng sổ của pb2
+Lệnh: `python3 -I -B -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py` (seed `20261221`). Nội dung: pool cùng sổ của pb2
 (bộ đếm cộng dồn `held`, `reserved`, `pending_release`, phần của `R`) và mỗi nơi đọc B2-1..B2-9 của bảng B2 viết theo
 công thức mới, với đúng phép số học của mã (`saturating_add`/`saturating_sub`/`checked_sub`, bảng B2); oracle tính lại
 từ mảng ô, không qua bộ đếm và không gọi hàm số học của mô hình (`u64` bão hoà viết `max(0, …)`). Ca Codex r4: sáu dòng

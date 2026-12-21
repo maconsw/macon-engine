@@ -1,5 +1,5 @@
 # Mô hình lịch thử lại QĐ-15 đầy đủ theo TỪNG phần tử (bảng R-E của WP-LAYER-POOL 3.4.2, #178). Cục bộ, không ghi tệp.
-# Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/retry_model.py [--fixed-only] [--chains N] [--jobs J]
+# Chạy: python -I -B -X utf8 changes/WP-LAYER-POOL-model/retry_model.py [--fixed-only] [--chains N] [--jobs J]
 # (kết quả in ra phải trùng từng dòng khối A.2 của WP-LAYER-POOL.md; check_plan.py kiểm điều đó). Thời gian ms nguyên,
 # đồng hồ ảo. `--jobs` chỉ chia bộ ngẫu nhiên theo seed cho nhiều tiến trình; tổng (Counter cộng) không phụ thuộc số tiến
 # trình. `--fixed-only` bỏ bộ ngẫu nhiên, chỉ chạy ca tất định (bộ đột biến của check_plan.py dùng chế độ này).

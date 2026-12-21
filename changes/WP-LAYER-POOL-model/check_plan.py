@@ -1,5 +1,5 @@
 # Đối chiếu số trong changes/WP-LAYER-POOL.md với đầu ra của ba mô hình và với hằng số trong mã. Cục bộ, không ghi tệp.
-# Chạy từ gốc repo: python -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py [--saved DIR] [--scan-report] [--quick]
+# Chạy từ gốc repo: python -I -B -X utf8 changes/WP-LAYER-POOL-model/check_plan.py [--saved DIR] [--scan-report] [--quick]
 #   [--print-table re]
 # (`--saved DIR`: đọc DIR/pool.txt, DIR/retry.txt và DIR/ledger.txt, đầu ra đã lưu của ba mô hình (`pool_model.py`,
 # `retry_model.py`, `ledger_model.py`), thay vì chạy lại; `--scan-report`: in mọi token số theo nhóm; `--quick`: bỏ đột
@@ -41,13 +41,32 @@ PLAN = os.path.join(ROOT, 'changes', 'WP-LAYER-POOL.md')
 SRC = os.path.join(ROOT, 'crates', 'macon-engine', 'src')
 TIMEOUT = {'pool_model.py': 900, 'retry_model.py': 1800, 'ledger_model.py': 600}
 MUTANT_TIMEOUT = 120
+# Mọi tiến trình Python con: cô lập (`-I`), không ghi `__pycache__` (`-B`, Codex r8), UTF-8.
+PYTHON = [sys.executable, '-I', '-B', '-X', 'utf8']
+NO_B_RE = re.compile(r'python3? -I (?!-B )')  # lệnh Python trong tài liệu/chú thích thiếu `-B`
+
+
+def bytecode_files():
+    """{đường dẫn: (mtime, cỡ)} của mọi tệp trong các `__pycache__` dưới thư mục mô hình."""
+    out = {}
+    for root, _, files in os.walk(HERE):
+        if os.path.basename(root) == '__pycache__':
+            for name in files:
+                st = os.stat(os.path.join(root, name))
+                out[os.path.relpath(os.path.join(root, name), HERE)] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
+def new_bytecode(before, after):
+    """Tệp bytecode mới hoặc đã đổi giữa hai lần chụp (tệp có sẵn từ trước, không đổi, thì không tính)."""
+    return sorted(k for k, v in after.items() if before.get(k) != v)
 
 
 def run_model(name, args=()):
     t0 = time.time()
     try:
-        out = subprocess.run([sys.executable, '-I', '-X', 'utf8', os.path.join(HERE, name), *args], capture_output=True,
-                             text=True, encoding='utf-8', timeout=TIMEOUT[name])
+        out = subprocess.run([*PYTHON, os.path.join(HERE, name), *args], capture_output=True, text=True,
+                             encoding='utf-8', timeout=TIMEOUT[name])
     except subprocess.TimeoutExpired:
         sys.exit('mô hình %s quá %d s (treo?)' % (name, TIMEOUT[name]))
     dt = time.time() - t0
@@ -573,9 +592,9 @@ NUM_TOKEN_RE = re.compile(
     r'(?:(?<![\w%s])[-+\u2212](?=%s))?' % (SUPERS, DIGIT)  # dấu: không dính chữ/số bên trái
     + r'(?<!%s)%s+(?:%s%s+)*' % (DIGIT, DIGIT, SEP, DIGIT)  # bắt đầu ở đầu dãy chữ số, nhóm qua dấu nghìn/thập phân
     + r'(?:[eE][-+]?\d+(?![\w]))?(?:\^%s+)?' % DIGIT)  # mũ khoa học, luỹ thừa
-RETRY_CMD = 'Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/retry_model.py'
-LEDGER_CMD = 'Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py'
-POOL_CMD = 'Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/pool_model.py'
+RETRY_CMD = 'Lệnh: `python3 -I -B -X utf8 changes/WP-LAYER-POOL-model/retry_model.py'
+LEDGER_CMD = 'Lệnh: `python3 -I -B -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py'
+POOL_CMD = 'Lệnh: `python3 -I -B -X utf8 changes/WP-LAYER-POOL-model/pool_model.py'
 # Bộ quét của lượt r5 (regex số + đơn vị), GIỮ chỉ để ca hồi quy r6 chứng minh nó không thấy hai ca của Codex r6.
 R5_NUM = r'\d+(?:[.,]\d+)*'
 R5_UNIT_RE = re.compile(r'(?<![\w.,])(%s)[ \u00a0]?(?:ms|s|B|KiB|MiB|GiB|lần|lượt|khung|%%|pass|px|chuỗi)(?!\w)' % R5_NUM)
@@ -1420,7 +1439,7 @@ def run_mutant(src, old, new, args):
     for o, n in pairs_of(old, new):
         src = src.replace(o, n)
     try:
-        out = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-', *args], input=src,
+        out = subprocess.run([*PYTHON, '-', *args], input=src,
                              capture_output=True, text=True, encoding='utf-8', timeout=MUTANT_TIMEOUT,
                              cwd=HERE)
     except subprocess.TimeoutExpired:
@@ -1467,6 +1486,7 @@ def mutate_model(name_file, mutants, invalid, args):
 
 def main(argv):
     print('python', sys.version.split()[0])
+    bytecode0 = bytecode_files()
     # Cờ phụ (không phải lượt kiểm hợp lệ): `--print-table TÊN` in khối bảng sinh để chép vào kế hoạch; `--scan-report`
     # in mọi token số theo nhóm; `--quick` bỏ đột biến, fuzz và đột biến mô hình.
     opts = {'saved': None, 'print': None, 'report': False, 'quick': False}
@@ -1771,11 +1791,15 @@ def main(argv):
               ('### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)', ledger))
     text = open(PLAN, encoding='utf-8').read()
     gen = {name: fn(p, r, lg) for name, fn in GENERATED.items()}
+    for name in ('WP-LAYER-POOL.md', 'pool_model.py', 'retry_model.py', 'ledger_model.py', 'check_plan.py'):
+        src = text if name.endswith('.md') else open(os.path.join(HERE, name), encoding='utf-8').read()
+        if NO_B_RE.search(src):
+            pre.append('%s: lệnh Python thiếu `-B` (%d chỗ)' % (name, len(NO_B_RE.findall(src))))
     doc0 = Doc(text)
     n, problems, spans = evaluate(doc0, pins, blocks, rows, gen)
     base = set(problems)
     problems = pre + problems
-    n += 9  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC, E1 (sổ, retry),
+    n += 11  # `-B` trong mọi lệnh, không bytecode mới (Codex r8), phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC, E1 (sổ, retry),
     #         hẹn bảo trì (Q-P16)
     for msg in problems:
         print('LỆCH:', msg)
@@ -1854,6 +1878,11 @@ def main(argv):
     checks.append(('ca số mới không giải trình', red(text + '\nKhoảng cách mới 750 ms.\n', unexplained)))
     checks.append(('ca miễn số không còn khớp', red(text.replace('`REMOTE_EXIT=0`', '`REMOTE_EXIT`', 1),
                                                     'miễn số không còn khớp')))
+    # Không ghi tệp (Codex r8): phép so hai lần chụp phải thấy tệp mới và tệp đổi, không báo tệp cũ nguyên vẹn.
+    checks.append(('ca `__pycache__` mới hoặc đổi', new_bytecode({'a': (1, 1), 'b': (1, 1)}, {'a': (1, 1), 'b': (2, 1),
+                                                                                     'c': (1, 1)}) == ['b', 'c']))
+    checks.append(('ca lệnh Python thiếu `-B`', bool(NO_B_RE.search('python3' + ' -I -X utf8 x.py'))
+                   and not NO_B_RE.search('python3 -I -B -X utf8 x.py')))
     for what, ok in checks:
         print('%s: %s' % (what, 'đỏ' if ok else 'XANH (lỗi)'))
     bad_checks = sum(1 for _, ok in checks if not ok)
@@ -1887,6 +1916,9 @@ def main(argv):
     print('đột biến mô hình sổ (mỗi nơi đọc B2 + QC + E1): %d/%d bị bắt đúng phép kiểm' % (c4, t4))
     print('đột biến không hợp lệ (mô hình sổ) phân loại đúng: %d/%d' % (i4, j4))
     alive3 = alive3 + alive4
+    fresh = new_bytecode(bytecode0, bytecode_files())
+    print('bytecode mới trong thư mục mô hình sau lượt chạy đủ: %d (có sẵn từ trước: %d)' % (len(fresh), len(bytecode0)))
+    alive3 += ['sinh tệp %s (phải không ghi tệp)' % f for f in fresh]
     for a in alive + alive3:
         print('ĐỘT BIẾN SỐNG:', a)
     bad = len(problems) + len(alive) + len(alive3) + bad_checks

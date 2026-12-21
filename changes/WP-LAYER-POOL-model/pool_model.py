@@ -1,5 +1,5 @@
 # Mô hình đỉnh bộ nhớ target của WP-LAYER-POOL (#174). Cục bộ, không ghi tệp, seed cố định.
-# Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/pool_model.py (kết quả in ra phải trùng từng dòng khối A.1 của
+# Chạy: python -I -B -X utf8 changes/WP-LAYER-POOL-model/pool_model.py (kết quả in ra phải trùng từng dòng khối A.1 của
 # WP-LAYER-POOL.md; check_plan.py kiểm điều đó).
 # Cây nút có target (lớp/viewport) dưới lớp chính; mỗi pass có thể 4 mẫu (attachment cùng cỡ).
 # Thứ tự "single": hậu tố như mã hôm nay (frame_plan/FramePlan::tree): cha vẽ MỘT pass sau mọi con, đọc mọi con.
