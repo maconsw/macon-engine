@@ -2440,7 +2440,7 @@ fn reset_peak_ram_mib() -> Option<f64> {
 /// - (ii) khung báo `Error::Budget` như vẽ thẳng;
 /// - (iii) A/B với vẽ thẳng: lớp `o = 1` bỏ đúng chừng ấy ký tự/glyph (`over_budget`), tức vẽ cùng phần đầu của chuỗi.
 ///   Khung cắt chữ luôn trả `Error::Budget` không kèm ảnh (`offscreen_result`), nên so bộ đếm thay cho ảnh;
-/// - (iv) RAM đỉnh (Linux, đỉnh đặt lại ngay trước khung) tăng dưới 64 MiB, đo trong MỘT TIẾN TRÌNH CON riêng (chính
+/// - (iv) RAM đỉnh (Linux, đỉnh đặt lại ngay trước khung) tăng dưới [`LONG_TEXT_RAM_LIMIT_MIB`] (128 MiB), đo trong MỘT TIẾN TRÌNH CON riêng (chính
 ///   binary test này, chỉ chạy test này, chọn bằng [`LONG_TEXT_PEAK_ENV`]): test chạy song song trong cùng tiến trình
 ///   làm đỉnh RAM đỏ giả (gate đầu tiên của layerb4-fix3). Tiến trình cha giữ khoá GPU (`lock_gpu`) suốt lúc con chạy,
 ///   nên không có hai tiến trình vẽ GPU cùng lúc (CLAUDE.md mục 4). Chờ tiến trình con có hạn
@@ -2494,6 +2494,12 @@ fn layer_long_text_small_budget_cut_before_layout() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Ngưỡng RAM đỉnh tăng (MiB) của `layer_long_text_small_budget_cut_before_layout` (iv). Căn cứ số đo: chuỗi đã cắt theo
+/// ngân sách tăng +50 MiB (home1, llvmpipe) và +68 MiB (CI ubuntu, lavapipe; CI đỏ ở ngưỡng cũ 64 MiB), còn lượt biên dàn
+/// CẢ chuỗi (lỗi gốc, đột biến M30) tăng +233 MiB. 128 MiB cách mức đã cắt gần gấp đôi và thấp hơn nửa mức lỗi, nên
+/// không đỏ giả theo môi trường mà vẫn bắt lỗi; phép tất định (i) vẫn là chốt chính của test.
+const LONG_TEXT_RAM_LIMIT_MIB: f64 = 128.0;
 
 /// Biến môi trường chọn tiến trình con đo RAM đỉnh của `layer_long_text_small_budget_cut_before_layout`.
 const LONG_TEXT_PEAK_ENV: &str = "MACON_LAYER_LONG_TEXT_PEAK";
@@ -2570,8 +2576,8 @@ fn long_text_frames(mut rig: Rig, assert_ram: bool) {
                 panic!("{what}: tiến trình con không đo được RAM đỉnh");
             };
             assert!(
-                a - b < 64.0,
-                "{what}: RAM đỉnh tăng {:.0} MiB, vượt ngân sách CPU {cpu_mib} MiB + hằng số",
+                a - b < LONG_TEXT_RAM_LIMIT_MIB,
+                "{what}: RAM đỉnh tăng {:.0} MiB, vượt {LONG_TEXT_RAM_LIMIT_MIB} MiB (ngân sách CPU {cpu_mib} MiB + hằng số)",
                 a - b
             );
         }
