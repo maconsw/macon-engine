@@ -35,7 +35,8 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 - ADR 0019, 0015, 0017, 0018 đã duyệt. API công khai của WP này **chỉ** gồm mục của ADR 0019: 4.4 (`Effect::Backdrop`,
   `BackdropFilter` với `new`, `css`, `with_saturation`, `with_brightness`, `with_tint`, `with_fallback`,
   `effective_fallback`), 4.1 (`MAX_BACKDROPS`), 4.5 (`FrameStats::backdrops`). `BackdropFilter::glass`, `noise`,
-  `highlight` thuộc WP-GLASS. Thời điểm công khai là câu hỏi Q-K1 (mục 0 không tự quyết).
+  `highlight` thuộc WP-GLASS. Thời điểm công khai là câu hỏi Q-K1 (mục 0 không tự quyết); tới lúc đó biến thể sống trong
+  `EffectEntry` nội bộ, không trong `Effect` (3.1, C-K26).
 - Công thức ghép duy nhất (ADR 0019 QĐ-3 bước 4, `0019:134`):
   `out = (1 − o) · B + o · (C' + (1 − a_C') · (M · N + (1 − M) · B))`; lớp có `Backdrop` chạy thật **bắt buộc** có bản chụp
   `B̂` và pass ghép tắt blend trong hộp hình (`0019:140`). Không đổi.
@@ -90,6 +91,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 | C-K23 | WP-LAYER `L-b4`..`L-b13`, WP-BLUR `bl0`..`bl14`: kế hoạch, chưa có mã | Mọi tên trích (`kiểm`, `DENY_LAYER_TARGETS`, `EffectParams`, `effect.wgsl`, `layer_budget_fallbacks`, H-B, `EPS_Q` …) có thể đổi khi cài | R-K1; mỗi `bk*` bắt đầu bằng đối chiếu tên với mã đã merge (5.1) |
 | C-K24 | ADR 0019 QĐ-3 (`0019:140`): pass ghép **tắt blend**, đọc `B` từ `B̂` đúng texel; gốc 4 mẫu (Q-K8) | `B̂` chép từ `T_P` đã resolve (chép hộp con texture nhiều mẫu không có trong WebGPU, theo hiểu biết, chưa kiểm), lệnh ghép ghi **cùng** `out` lên mọi mẫu: thông tin theo mẫu của nền trong `Ŝ` mất, primitive vẽ **sau** backdrop có biên khử răng cưa bị trộn với giá trị đã resolve (ví dụ tính tay ở 3.4: 0,75 thay 1) | Q-K15: hợp đồng "backdrop đọc nền đã resolve, ghi mẫu đồng nhất" (3.4 MSAA), I-K17, test `backdrop_msaa_identity_between_aa_edges` |
 | C-K25 | ADR 0019 X21 (c) (`0019:729`): `Backdrop` σ 0 + `Refraction`; 3.4 (bản đầu) khi `σ_px < 0,25` chỉ đọc `B̂` cỡ `Ŝ` | `N_Δ` lấy mẫu tại `p + Δ_c` ngoài `Ŝ`; nới `A` mà không cấp target chứa `A` không đọc được gì ngoài `Ŝ` | Đường thu mở rộng 3d (3.4): pass `Cap` `read_P` → `X` cỡ `A`, `m_Δ` có `+1` vết song tuyến (3.3), byte 3.5, thang 3.8; test và đột biến ở WP-GLASS B.2, B.3 |
+| C-K26 | WP-BLUR 3.1: `Effect` công khai **một đợt** ở `bl9` (`#[non_exhaustive]`, hai biến thể); Q-K1: không API công khai mới trước `gl6`; bản fix5 của kế hoạch này ghi `bk2` thêm `Effect::Backdrop` "`pub(crate)`" | Rust không có visibility riêng cho biến thể của enum công khai: `Effect::Backdrop` thêm sau `bl9` là công khai ngay (review Codex r6, CHẶN); `ColorMatrix`, `Noise` (WP-GLASS `gl2`), `Refraction` (WP-REFRACT `rf2`) cùng vấn đề | Danh sách lưu `EffectEntry` `pub(crate)` (biến thể riêng cho hiệu ứng chưa công khai), `Effect` không đổi tới bước công khai; chuyển vào `Effect` ở `gl6`/`rf6` là cộng thêm vì `Effect` đã `#[non_exhaustive]` (3.1, bảng sinh `table:api`, luật `check_api_rules`) |
 
 ## 2. Hiện trạng thật của mã (`2518887`)
 
@@ -97,7 +99,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 
 | Hạng mục | Có gì | Thiếu gì cho WP-BACKDROP |
 |---|---|---|
-| Tham số hiệu ứng | `graphics/effect.rs`: `BoxShadow`, `MAX_EFFECT_SIGMA_DP = 64`, `SIGMA_IDENTITY_PX = 0,25` (`:26`) | `Effect` (WP-BLUR `bl3`), `Effect::Backdrop`, `BackdropFilter`, `MAX_BACKDROPS`, `MAX_BACKDROP_GAIN`, `EffectKind::Backdrop` dùng thật |
+| Tham số hiệu ứng | `graphics/effect.rs`: `BoxShadow`, `MAX_EFFECT_SIGMA_DP = 64`, `SIGMA_IDENTITY_PX = 0,25` (`:26`) | `Effect` (WP-BLUR `bl3`, không đổi), `EffectEntry` với `EffectEntry::Backdrop` (thành `Effect::Backdrop` ở `gl6`, C-K26), `BackdropFilter`, `MAX_BACKDROPS`, `MAX_BACKDROP_GAIN`, `EffectKind::Backdrop` dùng thật |
 | Display list | `Primitive::Layer`, `LayerPrimitive`, `layer_depth`, `layer_count` cập nhật trong `push` (`display_list.rs:748-771`, `:829-831`, `:951-952`, `:1035-1038`) | `backdrop_count` cùng cơ chế (3.1), đọc **trước** khi dựng để báo `scene_reads` |
 | Kế hoạch khung | `PassWork { Draw(LayerIndex), Copy { src, rect } }` (`gpu/plan.rs:56-62`); `PassGroup { Scene, Viewport, Layer }`, `COUNT = 3` (`:70-90`); K1–K13 (`:233-270`); `Lifetimes` (`:288-307`) | Cắt `Draw` theo đoạn batch, `Copy` có `dst_origin`, ngoại lệ K13 cho đoạn tiếp nối, nhóm `Backdrop` (3.4) |
 | Pool | `TargetKind { Viewport, Scene, MsaaAttachment, Layer }` (`gpu/targets/book.rs:184-194`); `TargetDesc::viewport` không `COPY_SRC` (`:109-116`), `TargetDesc::scene` có (`:119-128`) | `COPY_SRC` cho mô tả viewport/lớp (D-4); target `EffectTransient` (WP-BLUR `bl4`); mô tả `B̂` (`COPY_DST \| SAMPLED`) |
@@ -120,7 +122,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 | `copy_texture_to_texture` vùng con có `dst_origin` giữa hai texture `Rgba8UnormSrgb` (và biến thể `Bgra8UnormSrgb`) cho đúng byte trên llvmpipe | `bk0` (D-1) | Dò, không commit mã thăm dò |
 | Thêm `COPY_SRC` vào `TargetDesc::viewport`: A/B 82 ca `rt1_ab` và cảnh lớp cùng sha256, cùng bộ đếm | `bk0` (D-4) | C-K10 |
 | Pass 4 mẫu cắt hai đoạn (`Store` rồi `Load` attachment không `TRANSIENT`) bằng từng byte pass một đoạn | `bk0` (D-5) | C-K8, Q-K8 |
-| `size_of::<Effect>()`, `size_of::<LayerPrimitive>()` khi `Effect` có `Backdrop` | `bk0`, `bk2` | `BackdropFilter` 56 B (mô hình, khoá `backdrop_filter_bytes`: 5 `f32` 20 B + `tint` 16 B + `Option<Color>` 20 B; căn 4) |
+| `size_of::<EffectEntry>()`, `size_of::<LayerPrimitive>()` khi danh sách có `Backdrop` (C-K26) | `bk0`, `bk2` | `BackdropFilter` 56 B (mô hình, khoá `backdrop_filter_bytes`: 5 `f32` 20 B + `tint` 16 B + `Option<Color>` 20 B; căn 4) |
 | `ε_q` kênh alpha | đọc từ `L-b0` | Như WP-BLUR 2.3 |
 | Bề rộng khoảng 8 bit của ảnh backdrop (cảnh 6.1) | `bk1` | Mô hình khoảng chưa chạy (8.3) |
 | `encode_ns`, `render` của S-BD-thẳng (7.2) | `bk0` | Baseline và biến thiên |
@@ -133,13 +135,25 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 
 **Phác thảo chữ ký, không biên dịch nguyên văn** (thân hàm lược thành `;`):
 
+Visibility ghi theo **mốc `bk2`..`gl5`** (trước công khai); cột "mốc" ở cuối dòng là bước đổi thành `pub` (bảng
+`table:api` dưới). Hàm thành viên của kiểu `pub(crate)` viết `pub` như ADR: chúng không ra ngoài crate được khi kiểu còn
+`pub(crate)`, và không phải sửa ở `gl6`.
+
 ```rust
-// graphics/effect.rs
-pub const MAX_BACKDROPS: usize = 8;                  // mỗi khung, mọi gốc; Q9 (D-9), số chốt sau M-V3
-pub(crate) const MAX_BACKDROP_GAIN: f32 = 4.0;       // trần saturation/brightness, tạm, chốt sau M-V3 (Q-K3)
-pub enum Effect { Blur(Blur), DropShadow(DropShadow), Backdrop(BackdropFilter) }   // + biến thể của WP-GLASS
+// graphics/effect.rs. `Effect` của WP-BLUR (công khai từ `bl9`, `#[non_exhaustive]`) KHÔNG đổi ở WP này:
+//   pub enum Effect { Blur(Blur), DropShadow(DropShadow) }
+pub(crate) enum EffectEntry {                         // phần tử của danh sách hiệu ứng lưu trong lớp (bk2)
+    Effect(Effect),                                   // mọi biến thể đã công khai
+    Backdrop(BackdropFilter),                         // bk2; gl6: chuyển thành `Effect::Backdrop`
+    // gl2 (WP-GLASS): ColorMatrix(ColorMatrix), Noise(Noise); rf2 (WP-REFRACT): Refraction(Refraction)
+}
+impl From<Effect> for EffectEntry;                    // EffectEntry::Effect
+impl From<BackdropFilter> for EffectEntry;            // bk2: EffectEntry::Backdrop; gl6: EffectEntry::Effect(Effect::Backdrop(..))
+impl EffectEntry { pub(crate) fn kind(&self) -> EffectKind; }   // thẻ của `check_chain` (WP-BLUR bl3)
+pub(crate) const MAX_BACKDROPS: usize = 8;           // gl6. Mỗi khung, mọi gốc; Q9 (D-9), số chốt sau M-V3
+pub(crate) const MAX_BACKDROP_GAIN: f32 = 4.0;       // không công khai. Trần saturation/brightness, tạm, chốt sau M-V3 (Q-K3)
 #[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
-pub struct BackdropFilter {
+pub(crate) struct BackdropFilter {                    // gl6
     pub sigma: f32, pub saturation: f32, pub brightness: f32, pub tint: Color,
     pub noise: f32, pub highlight: f32, pub fallback: Option<Color>,
 }
@@ -152,7 +166,15 @@ impl BackdropFilter {
     #[must_use] pub fn with_fallback(self, color: Color) -> Self; // Some(color), alpha ép 1
     pub fn effective_fallback(&self) -> Color;                    // None ⇒ tint alpha 1; Some(c) ⇒ c alpha 1
 }
-// FrameStats: pub backdrops: u32   (ADR 4.5)
+// display_list/layer.rs
+impl LayerPrimitive {
+    pub(crate) fn with_effect_entries(self, entries: impl IntoIterator<Item = EffectEntry>) -> Result<Self, Error>;
+    pub(crate) fn effect_entries(&self) -> &[EffectEntry];  // danh sách đầy đủ, theo thứ tự: bộ vẽ, biên, damage, `==`
+    // Công khai từ bl9, giữ nguyên chữ ký:
+    //   with_effects(effects) = with_effect_entries(effects.into_iter().map(EffectEntry::Effect))
+    //   effects() -> &[Effect]: các phần tử `EffectEntry::Effect(..)` của danh sách, theo thứ tự
+}
+// profile.rs: FrameStats (đã #[non_exhaustive]) { pub(crate) backdrops: u32 }   // gl6: pub (ADR 4.5), cộng thêm
 ```
 
 - `noise`, `highlight` là trường của ADR; ở WP này chúng được **lưu và kẹp** (`[0, 1]`, NaN ⇒ 0) nhưng **không vẽ**
@@ -160,11 +182,12 @@ impl BackdropFilter {
   `glass` thuộc WP-GLASS.
 - **Kẹp (X1, ADR 4.4, Q-K3):** σ như `Blur` (NaN, âm ⇒ 0; `> 64` hoặc `+∞` ⇒ 64 dp). `saturation`, `brightness`: NaN
   ⇒ 1; `< 0` ⇒ 0; `> MAX_BACKDROP_GAIN` (gồm `+∞`) ⇒ 4 (trần **tạm**, chốt sau M-V3; Q-K3, chủ dự án 2026-12-21). `noise`, `highlight`: NaN ⇒ 0, kẹp `[0, 1]`. Hàm dựng kẹp;
-  `with_effects` kẹp **lại** và lưu bản đã kẹp (C-B11 của WP-BLUR), `effects()` trả bản đã kẹp.
-- **Màu (Q-K2 (a), chủ dự án quyết 2026-12-21; C-K13):** `with_effects` trả `Error::InvalidEffect` khi `tint` có kênh `r`, `g`, `b`, `a`
+  `with_effect_entries` (cửa duy nhất vào danh sách; `with_effects` đi qua nó) kẹp **lại** và lưu bản đã kẹp (C-B11 của
+  WP-BLUR), `effect_entries()` trả bản đã kẹp.
+- **Màu (Q-K2 (a), chủ dự án quyết 2026-12-21; C-K13):** `with_effect_entries` trả `Error::InvalidEffect` khi `tint` có kênh `r`, `g`, `b`, `a`
   không hữu hạn, hoặc `fallback = Some(c)` có `c.r`, `c.g`, `c.b` không hữu hạn. Alpha của `fallback` (mọi giá trị, kể cả
-  NaN) **ép về 1** ở `with_fallback` và lại ở `with_effects` (lưu `Some(c')`, `c'.a = 1`), nên `fallback` gán thẳng alpha
-  0,3 hay NaN vẫn cho cùng `effects()` và cùng ảnh lùi (X4). Kênh hữu hạn ngoài `[0, 1]` giữ nguyên bit (như `BoxShadow`,
+  NaN) **ép về 1** ở `with_fallback` và lại ở `with_effect_entries` (lưu `Some(c')`, `c'.a = 1`), nên `fallback` gán thẳng
+  alpha 0,3 hay NaN vẫn cho cùng `effect_entries()` và cùng ảnh lùi (X4). Kênh hữu hạn ngoài `[0, 1]` giữ nguyên bit (như `BoxShadow`,
   `DropShadow`); lúc vẽ màu premultiplied tuyến tính kẹp `[0, 1]` từng kênh trước khi dùng (`tint.a` kẹp `[0, 1]`, RGB kẹp
   `[0, tint.a]` sau khi nhân), để `N` là premultiplied hợp lệ.
 - **`effective_fallback()`** đúng ADR 4.4 (`None` ⇒ `tint` alpha 1, tính lúc đọc; `Some(c)` ⇒ `c` alpha 1). Ba đột biến
@@ -176,6 +199,60 @@ impl BackdropFilter {
 - **`DisplayList::backdrop_count`** (`pub(crate)`): số lớp có `Backdrop`, đệ quy qua mọi lệnh lồng, cập nhật trong `push`
   và `limit_depth` cùng chỗ với `layer_count` (`display_list.rs:951-952`, `:1035-1038`), bão hoà `u32::MAX`, không tham gia
   `==`. Dùng **trước** khi dựng để báo `scene_reads` (3.9). Đột biến PK-14.
+
+**Biểu diễn nội bộ và mốc công khai (review Codex r6, CHẶN; C-K26).** `Effect` công khai từ `bl9` của WP-BLUR, và Rust
+không cho biến thể của một enum công khai visibility riêng: thêm `Effect::Backdrop` ở `bk2` là công khai nó ngay, trái
+Q-K1 ("Công khai một đợt ở gl6, sau gl5 và WP-SCENE cửa sổ"; trước đó không API công khai mới). Thiết kế:
+
+- **Danh sách lưu `EffectEntry`** (`pub(crate)`): `Effect(Effect)` cho mọi biến thể đã công khai, cộng một biến thể
+  riêng cho mỗi hiệu ứng chưa công khai (`Backdrop` từ `bk2`; `ColorMatrix`, `Noise` từ WP-GLASS `gl2`; `Refraction` từ
+  WP-REFRACT `rf2`). Một hàm kiểm và chuẩn hoá duy nhất (`with_effect_entries`: `check_chain` theo `kind()`, kẹp, kiểm
+  màu, ép alpha `fallback`), một kiểu lưu. Mọi đường nội bộ (bộ vẽ, `effect_chain_bounds`, damage, `==`,
+  `backdrop_count`, M-V3 `gl7`) đọc `effect_entries()`; test của `bk*` dựng lớp bằng `with_effect_entries` qua
+  `From`/`.into()` (vd. `BackdropFilter::new(8.0).into()`), không gọi tên biến thể, nên `gl6` đổi thân `From` mà không
+  sửa test.
+- **API công khai của WP-BLUR giữ nguyên:** `with_effects` bọc mỗi phần tử thành `EffectEntry::Effect`; `effects()` trả
+  các phần tử `Effect(..)` theo thứ tự. Lớp dựng từ ngoài crate (chỉ có `with_effects`) nên luôn có `effects()` bằng cả
+  danh sách. Lưu: một con trỏ `Option<Arc<EffectList>>` (`EffectList { entries, public }`, `public` là phần `Effect(..)`
+  dựng sẵn để `effects()` trả `&[Effect]`), không thêm trường cho `LayerPrimitive`; `size_of` đo ở `bk0` D-2 và `bk2`.
+- **Bước công khai** chuyển biến thể riêng vào `Effect`: `gl6` (`Backdrop`, `ColorMatrix`, `Noise`), `rf6` (`Refraction`);
+  xoá biến thể riêng tương ứng, đổi `From` thành `EffectEntry::Effect(Effect::X(..))`, đổi kiểu/hằng/trường sang `pub`.
+  `Effect` đã `#[non_exhaustive]` từ `bl9` (WP-BLUR 3.1), nên thêm biến thể là **cộng thêm**, không phá mã ngoài crate
+  (mọi `match` ngoài crate đã có nhánh `_`); không có câu hỏi phá API cho chủ dự án. Sau `rf6` `EffectEntry` chỉ còn
+  `Effect(..)`: `rf6` gộp lại thành danh sách `Effect` (dọn dẹp, không đổi API).
+- **Phương án bỏ:** (b) biến thể `#[doc(hidden)]` trong `Effect`: vẫn là API công khai (dựng và `match` được từ ngoài
+  crate), trái Q-K1; (c) `cfg` riêng cho biến thể: mã `bk*` không được biên dịch, test ở cấu hình mặc định của CI; (d)
+  hoãn công khai `Effect` của WP-BLUR tới `gl6`: đổi kế hoạch WP khác và quyết định đã có, ngoài phạm vi.
+- **Mục `pub(crate)` chưa dùng ngoài test** ở bước của nó mang `#[cfg_attr(not(test), allow(dead_code))]` theo tiền lệ
+  `display_list/layer.rs:17`, `gpu/blur_plan.rs:37`, kèm tên bước sẽ dùng.
+
+Mốc theo bước (mô hình, khoá `api_milestones`, hàm `api_rows`; luật `check_api_rules`: biến thể chỉ vào `Effect` ở
+bước công khai đã duyệt, có bước nội bộ trước đó, `gl6` sau `gl5` và `gl7`, không rút lại, không vừa công khai vừa nội
+bộ; đột biến loại *API*, gồm "`Effect::Backdrop` công khai sớm ở `bk2`"):
+
+<!-- model:table api -->
+| Bước (thứ tự thực hiện) | biến thể của `Effect` (công khai) | biến thể riêng của `EffectEntry` (`pub(crate)`) | mục công khai mới | công khai theo |
+|---|---|---|---|---|
+| `bl9` | `Blur`, `DropShadow` | — | `Effect`, `Blur`, `DropShadow`, `with_effects`, `effects()`, `MAX_EFFECTS_PER_LAYER`, `FrameStats::effect_passes` | WP-BLUR 3.1 |
+| `bk2` | `Blur`, `DropShadow` | `Backdrop` | — (không mục công khai mới) | — |
+| `gl2` | `Blur`, `DropShadow` | `Backdrop`, `ColorMatrix`, `Noise` | — (không mục công khai mới) | — |
+| `gl5` | `Blur`, `DropShadow` | `Backdrop`, `ColorMatrix`, `Noise` | — (không mục công khai mới) | — |
+| `gl7` | `Blur`, `DropShadow` | `Backdrop`, `ColorMatrix`, `Noise` | — (không mục công khai mới) | — |
+| `gl6` | `Blur`, `DropShadow`, `Backdrop`, `ColorMatrix`, `Noise` | — | `Effect::Backdrop`; `Effect::ColorMatrix`; `Effect::Noise`; `BackdropFilter` (gồm `glass`, `with_noise`, `with_highlight`), `MAX_BACKDROPS`, `FrameStats::backdrops`; kiểu `ColorMatrix`, `Noise` | Q-K1, Q-G3 |
+| `rf2` | `Blur`, `DropShadow`, `Backdrop`, `ColorMatrix`, `Noise` | `Refraction` | — (không mục công khai mới) | — |
+| `rf6` | `Blur`, `DropShadow`, `Backdrop`, `ColorMatrix`, `Noise`, `Refraction` | — | `Effect::Refraction`; kiểu `Refraction` | WP-REFRACT `rf6` |
+<!-- /model:table -->
+
+**Test của mốc** (`effect_variants_not_public_before_gl6`, ở `bk2`, mở rộng ở `gl2`, `rf2`): doctest `compile_fail` gắn
+trên tài liệu của `EffectEntry` (rustdoc chạy doctest của cả mục `pub(crate)`; doctest là crate ngoài nên thấy đúng API
+công khai). Mỗi ca `compile_fail` đi cặp với một doctest **biên dịch được** chỉ khác tên mục công khai tương ứng, để
+`compile_fail` hỏng vì visibility chứ không vì lỗi gõ: `Effect::Backdrop(..)` / `Effect::Blur(..)`; dùng
+`BackdropFilter` / `Blur` qua cùng đường công khai; `MAX_BACKDROPS` / `MAX_EFFECTS_PER_LAYER`;
+`FrameStats::default().backdrops` / `.effect_passes`; `with_effect_entries` / `with_effects`. `gl2` thêm `ColorMatrix`,
+`Noise`; `rf2` thêm `Refraction`. Ở `gl6` (`rf6`) các ca của bước đó đổi thành doctest biên dịch được (X2 ca công khai).
+CPU `effect_entry_projection` (`bk2`): lớp `[Blur, Backdrop, DropShadow]` dựng bằng `with_effect_entries` có
+`effects() == [Blur, DropShadow]` và `effect_entries()` đủ ba; hai lớp chỉ khác `Backdrop` thì `!=`; `with_effects` cho
+`effect_entries()` toàn `Effect(..)` bằng `effects()`. Đột biến PK-36.
 
 ### 3.2 Phạm vi V1 và những gì KHÔNG làm
 
@@ -637,9 +714,10 @@ huỷ thật, list có lớp backdrop ⇒ `Err(Error::Device)`, `R` `Dead`, khô
 | I-K12 | Phương án lùi không lộ nội dung phía sau: ảnh lùi không phụ thuộc alpha của `fallback` (ép 1) | X4 F6 |
 | I-K13 | `list.backdrop_count() > 0` ⇔ `scene_reads` của khung; khung có `scene_reads` không bỏ `R` trong thang | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame` |
 | I-K14 | Backdrop có gốc lớp/viewport không bao giờ đọc `R` (không pass nào của nó có `R` trong `reads`/`src`) | `backdrop_nested_reads_parent_not_r` (CPU, kế hoạch) |
-| I-K15 | Mọi `f32` trong `effects()` hữu hạn sau `with_effects` (kẹp; màu không hữu hạn bị từ chối); `l == l.clone()` | `with_effects_rejects_non_finite_backdrop_color`, `backdrop_ctor_clamps` |
+| I-K15 | Mọi `f32` trong `effect_entries()` hữu hạn sau `with_effect_entries` (kẹp; màu không hữu hạn bị từ chối); `l == l.clone()` | `with_effects_rejects_non_finite_backdrop_color`, `backdrop_ctor_clamps` |
 | I-K16 | Không compute shader, không feature, không phụ thuộc mới; không đọc về CPU; `std::time::Instant` chỉ ở `src/time.rs` | `check_boundaries.py`, review |
 | I-K17 | Gốc 4 mẫu (hợp đồng MSAA 3.4): sau lệnh ghép mọi mẫu của một pixel trong `Ŝ` bằng nhau và bằng `out` tính trên `B` đã resolve. Ngoài `Ŝ`: (a) lớp **không** có nội dung tràn (tấm trơn, hoặc `E* = ∅` nên `C'` nằm trong hình; gồm backdrop đồng nhất của ca A.6) ⇒ ảnh bằng ảnh không có lớp **từng byte**; (b) lớp có nội dung tràn (`E* ≠ ∅`: bóng, mép mờ ngoài `Ŝ`, pass 5) ⇒ pixel ngoài `Ŝ ∪ (T_C' ∩ K ∩ D)` bằng ảnh không có lớp từng byte, còn pixel dải tràn (`T_C' ∖ Ŝ`) theo oracle riêng: ảnh không có lớp cộng phần tràn qua `content_term`, `(o · tail(C')) over B₀` (`B₀` = ảnh không lớp đã resolve; blend src-over trên từng mẫu rồi resolve bằng blend lên nền đã resolve vì phép blend tuyến tính, khoá `msaa_spill_case`), trong khoảng 8 bit của tham chiếu CPU, và khác ảnh không lớp. Backdrop đồng nhất giữa hai primitive có biên khử răng cưa cho đúng giá trị của hợp đồng (ca A.6: 0,75) theo oracle riêng của ca này (Q-K15); không nới golden/dung sai cho ca này. (Bản trước đòi (a) cho mọi lớp, mâu thuẫn dải tràn của pass 5; review Codex r5) | `backdrop_msaa_identity_between_aa_edges` (a), `backdrop_msaa_spill_outside_shape` (b) |
+| I-K18 | `effects()` là đúng dãy con các phần tử `EffectEntry::Effect(..)` của `effect_entries()`, cùng thứ tự; lớp dựng bằng `with_effects` có `effects()` bằng cả danh sách; `==` của lớp so `effect_entries()`; trước bước công khai của một hiệu ứng, không đường nào ngoài crate dựng hay đọc được biến thể riêng của nó (3.1, C-K26) | `effect_entry_projection`, `effect_variants_not_public_before_gl6` (`bk2`) |
 
 ## 5. Các bước (PR nhỏ, tuần tự; mọi bước ≤ M)
 
@@ -649,9 +727,9 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 
 | Bước | Nội dung | Test (tên) | Cần | Cỡ |
 |---|---|---|---|---|
-| **bk0** | **Đo và dò trên home1, không đổi sản phẩm, không commit mã thăm dò.** D-1: `copy_texture_to_texture` hộp con có `dst_origin` giữa hai texture `Rgba8UnormSrgb` (và `Bgra8UnormSrgb`) cho đúng byte (llvmpipe). D-2: `size_of::<Effect>()`, `size_of::<LayerPrimitive>()` khi `Effect` có biến thể 56 B (bản tạm). D-3: baseline `render`, `encode_ns` của S-BD-thẳng (7.2), 3 lượt × 200 khung. D-4: bản vá tạm thêm `COPY_SRC` vào `TargetDesc::viewport`: 82 ca `rt1_ab` và cảnh lớp cùng sha256, cùng bộ đếm (C-K10). D-5: pass 4 mẫu cắt hai đoạn (`Store` rồi `Load`, attachment không `TRANSIENT`) bằng từng byte pass một đoạn trên cảnh path (C-K8). D-6: đối chiếu mọi tên WP-LAYER/WP-BLUR trích ở đây với mã đã merge; in `device.limits()` | (chỉ đo, báo trong PR tài liệu) | `L-b4`, `bl5` merged (để D-6 có mã đối chiếu); `L-b0` | S |
+| **bk0** | **Đo và dò trên home1, không đổi sản phẩm, không commit mã thăm dò.** D-1: `copy_texture_to_texture` hộp con có `dst_origin` giữa hai texture `Rgba8UnormSrgb` (và `Bgra8UnormSrgb`) cho đúng byte (llvmpipe). D-2: `size_of::<EffectEntry>()`, `size_of::<LayerPrimitive>()` khi `EffectEntry` có biến thể 56 B (bản tạm, 3.1). D-3: baseline `render`, `encode_ns` của S-BD-thẳng (7.2), 3 lượt × 200 khung. D-4: bản vá tạm thêm `COPY_SRC` vào `TargetDesc::viewport`: 82 ca `rt1_ab` và cảnh lớp cùng sha256, cùng bộ đếm (C-K10). D-5: pass 4 mẫu cắt hai đoạn (`Store` rồi `Load`, attachment không `TRANSIENT`) bằng từng byte pass một đoạn trên cảnh path (C-K8). D-6: đối chiếu mọi tên WP-LAYER/WP-BLUR trích ở đây với mã đã merge; in `device.limits()` | (chỉ đo, báo trong PR tài liệu) | `L-b4`, `bl5` merged (để D-6 có mã đối chiếu); `L-b0` | S |
 | **bk1** | Tham chiếu CPU `graphics/backdrop_ref.rs` (`cfg(test)`, 6.2 (a)–(c)): lý tưởng `f64`, thuật toán `f64` của P-K, khoảng 8 bit; công thức `0019:134` đủ với `N` thật; G-K1 | `backdrop_ref_x19_hand_cases` (X19 (a) bốn ca), `backdrop_ref_x19_invariants` (X19 (b)), `backdrop_ref_read_rule_cases` (`read_P`: gốc `R`, gốc lớp trong/ngoài `T_P`, ngoài `G_P`), `backdrop_ref_filter_hand_cases` (A.4), `backdrop_algorithm_meets_q4` (G-K1), `backdrop_ref_interval_contains_algorithm_when_eps_large`, `backdrop_cpu_images_pinned` (G-K4) | `L-b1` (đã merge), `bl1` | M |
-| **bk2** | API `pub(crate)` (3.1): `Effect::Backdrop`, `BackdropFilter`, `kind()`, kẹp, kiểm màu, ép alpha `fallback`, `effective_fallback`, `MAX_BACKDROPS`, `MAX_BACKDROP_GAIN`, `DisplayList::backdrop_count` | `backdrop_ctor_clamps` (X1 phần backdrop, Q-K3), `backdrop_fallback_state` (X1 (i)–(iv) và ba đột biến của X1), `with_effects_backdrop_errors` (X2: hai `Backdrop`; `Backdrop` không hình), `with_effects_rejects_non_finite_backdrop_color` (Q-K2: 4 kênh `tint` × NaN/`±∞`, 3 kênh RGB `fallback` × NaN/`±∞` ⇒ `Err`; alpha `fallback` NaN ⇒ `Ok`, lưu 1), `with_effects_forces_fallback_alpha`, `backdrop_count_tracks_push_and_limit` | `bl3` | S |
+| **bk2** | API `pub(crate)` (3.1): `EffectEntry` (`Effect(..)`, `Backdrop`), `with_effect_entries`, `effect_entries()`, `with_effects`/`effects()` qua `EffectEntry` (chữ ký công khai giữ nguyên), `BackdropFilter`, `kind()`, kẹp, kiểm màu, ép alpha `fallback`, `effective_fallback`, `MAX_BACKDROPS`, `MAX_BACKDROP_GAIN`, `FrameStats::backdrops` (trường `pub(crate)`), `DisplayList::backdrop_count`; **không** thêm biến thể vào `Effect` (C-K26) | `effect_variants_not_public_before_gl6` (doctest `compile_fail` có cặp đối chứng, 3.1), `effect_entry_projection`, `backdrop_ctor_clamps` (X1 phần backdrop, Q-K3), `backdrop_fallback_state` (X1 (i)–(iv) và ba đột biến của X1), `with_effects_backdrop_errors` (X2: hai `Backdrop`; `Backdrop` không hình), `with_effects_rejects_non_finite_backdrop_color` (Q-K2: 4 kênh `tint` × NaN/`±∞`, 3 kênh RGB `fallback` × NaN/`±∞` ⇒ `Err`; alpha `fallback` NaN ⇒ `Ok`, lưu 1), `with_effects_forces_fallback_alpha`, `backdrop_count_tracks_push_and_limit` | `bl3` | S |
 | **bk3** | Hàm thuần `gpu/backdrop_plan.rs` (3.3, 3.5, 3.7, 3.8): `Ŝ`, `A`, `G_P`, `read_box`, hạng, byte P-K, D-K, H-K; lượt biên thấy `Ŝ` của lớp con backdrop | `backdrop_capture_region_cases` (A.1), `backdrop_bytes_fixed` (A.1, A.3), `backdrop_rank_preorder`, `backdrop_decision_table_exhaustive`, `backdrop_offscreen_shape_cases` (K-4, bảng `table:cull`), `backdrop_ladder_texture_limit_per_level` (3.8), `backdrop_ladder_matches_enumeration` (A.3, ≥ 20.000 ca), `content_bounds_includes_backdrop_shape`, `backdrop_plan_matches_model` (10.000 ca CPU, so 6.2 (d)) | `bl4`, `L-b3` | M |
 | **bk4** | Kế hoạch khung: `Draw { layer, batches }` (cắt đoạn), `Copy { src, rect, dst_origin }` và K8 hai hộp, encode chép theo hộp, ngoại lệ K13 `continuation`, `PassGroup::Backdrop`, `COPY_SRC` cho `TargetDesc::viewport` (D-4), mô tả `B̂` | `plan_split_segments_valid`, `plan_copy_dst_origin_k8`, `plan_k13_continuation_only_flagged`, `plan_single_segment_matches_old` (I-K1 trên kế hoạch), `copy_subrect_matches_cpu` (GPU, nhỏ), `backdrop_nested_reads_parent_not_r` (I-K14, kế hoạch) | bk3, `L-b4` | M |
 | **bk5** | `R` và lùi: `scene_reads`, `Retained::ensure_for_scene_reads`, không bỏ `R` trong khung có `scene_reads` (Q-K14), `COPY_DST` offscreen (C-K19), hạng, `gpu/backdrop.wgsl` biến thể `fs_backdrop_solid`, F1, F2, F4, F6 | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame`, `backdrop_resize_frame_allocates_r` (Q-K13), `backdrop_root_no_r_falls_back`, `backdrop_rank_ninth_falls_back` (trước `bk6` chưa có đường chạy: backdrop đủ hạng cũng vẽ bằng `fs_backdrop_solid`, nội bộ; test chỉ kiểm hạng, `backdrop_rank_skipped == 1` và ảnh lùi của hạng 9), `backdrop_fallback_alpha_forced` (X4 F6), `backdrop_layer_fallback_counts` (F4), `offscreen_backdrop_without_retained_flag` | bk4, `L-b5`, `L-b7` | M |
@@ -662,11 +740,11 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk10** | Damage DM-K, X10 | năm test của DM-K (3.10), `damage_backdrop_param_change_old_and_new` (X10) | bk9, `L-b8`, `bl9` | M |
 | **bk11** | QĐ-15 và `B_eff`: phần tử `deficient`, `U_k` gồm target backdrop, X15, X18 ca backdrop | `retry_backdrop_degraded_upgrades`, `u_k_includes_backdrop_targets`, `x18_backdrop_*` (X18 (1)–(5), (7)–(9) với lớp backdrop), `oom_frame_with_backdrop` (X15 (b)), `offscreen_oom_backdrop_err_budget` (X15 (c)), `offscreen_backdrop_device_lost_err` (3.8; `fix128` đã merge, PR #196) | bk10, `L-b9`, `L-b10`, `bl10`, `bl11` | M |
 | **bk12** | Ngẫu nhiên: GPU ≥ 2.000 cảnh có oracle độc lập, CPU 100.000 kế hoạch (6.4) | `backdrop_random_gpu_scenes`, `backdrop_random_cpu_plan_100k` | bk11, `L-b11`, `bl12` | M |
-| **bk13** | Kit đột biến PK-1..PK-35 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
+| **bk13** | Kit đột biến PK-1..PK-36 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
 | **bk14** | Bộ đo (7.2, 7.3), nâng `MAX_TIMED_PASSES` lên 32 (Q-K11), số N-K trên home1; RTX khi có (#116) | `test_parse.py` (ràng buộc chung và theo cảnh, mỗi ô một đột biến; `test_abba_bd4_pair_accepted`, `test_abba_gl1_pair_accepted`, `test_unknown_scene_rejected`) | bk13, `L-b13`, `bl14` | M |
 
 Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bước nào công khai API (Q-K1): dừng ở bất kỳ bước nào chỉ
-để lại mã `pub(crate)` có test.
+để lại mã `pub(crate)` có test; `Effect` công khai giữ đúng hai biến thể của WP-BLUR (bảng `table:api`, 3.1).
 
 ### 5.1 Điều kiện bắt đầu và phụ thuộc
 
@@ -678,7 +756,7 @@ Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bướ
    Q-K10; `bk5` chờ Q-K14; `bk8` chờ Q-K15. Q-K13 (khung đổi cỡ) không nằm trong danh sách ADR của chủ dự án: ghi ở 3.9,
    không tự thêm vào danh sách (chờ PM/chủ dự án nếu cần sửa chữ ADR 0017 QĐ-9.2).
 2. **Review và CI** của PR kế hoạch như WP-BLUR 5.1 (2)–(3).
-3. **WP-BLUR có mã:** WP này dùng `Effect`, `check_chain`, `gpu/blur_plan.rs`, `gpu/effect.wgsl`, U-B, H-B, `EffectTransient`;
+3. **WP-BLUR có mã:** WP này dùng `Effect` (qua `EffectEntry`, 3.1: đúng dù `bk2` merge trước hay sau `bl9`), `check_chain`, `gpu/blur_plan.rs`, `gpu/effect.wgsl`, U-B, H-B, `EffectTransient`;
    không bước nào (trừ `bk1` phần lý tưởng) bắt đầu trước bước WP-BLUR tương ứng ở cột "Cần".
 4. **WP-SCENE** (cửa sổ có `R`) **không** chặn `bk*`; chặn mốc M-V3 (WP-GLASS `gl7`) và bước công khai (`gl6`, đứng
    sau `gl7` theo Q-K15) (Q-K9).
@@ -804,6 +882,7 @@ Kỳ vọng "bắt bởi" là **dự đoán**, trừ PK-1..PK-3 và PK-8 có s�
 | PK-33 | K-4 cull cả lớp khi `Ŝ = ∅`, bỏ bóng/mép mờ tràn vào đích (bản trước review Codex r5) | `backdrop_offscreen_shape_cases` (ca 6 ra cull), `backdrop_offscreen_shape_shadow_drawn` (bóng mất); mô hình: đột biến loại *cull* |
 | PK-34 | Dải tràn ở gốc 4 mẫu ghi thay (tắt blend như lệnh ghép) thay vì blend src-over | `backdrop_msaa_spill_outside_shape` (pixel dải tràn mất nền `B₀`, ra ngoài khoảng của `(o · C') over B₀`) |
 | PK-35 | Thang H-K: bước 1 chỉ `k = 0` khi `σ_b < 0,25` (bản glassplan-fix5), hoặc backdrop `σ_b ≥ 0,25` không hạ theo `k` | `backdrop_ladder_levels_split`, `refraction_ladder_step2` (bảng `table:hk_ladder` 3.8); mô hình: đột biến loại *thang* |
+| PK-36 | `Effect::Backdrop` thêm vào `Effect` ở `bk2` (công khai sớm, bản fix5) hoặc `effects()` trả cả phần tử nội bộ | `effect_variants_not_public_before_gl6` (ca `compile_fail` biên dịch được), `effect_entry_projection`; mô hình: đột biến loại *API* |
 
 ### 6.6 Adapter
 
@@ -890,6 +969,7 @@ RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adap
 | R-K8 | Khoảng 8 bit rộng (lọc màu khuếch đại, chia alpha) ⇒ G-K2 yếu | `bk1` báo bề rộng trước `bk6` (6.1); cảnh nền đục cho G-K2 chặt; ĐO-K3 |
 | R-K9 | Băng thông chép `B̂` + `R` → đích mỗi khung ở 4K | N-K1 đo; nợ NK-5 (offscreen không cần `R`) |
 | R-K10 | Lớp backdrop trong danh sách cuộn dài: `Ŝ` nhỏ nhưng nhiều lớp đủ điều kiện ⇒ hạng 9+ lùi đặc khi cuộn | `MAX_BACKDROPS` chốt sau M-V3 (Q9); hạng chỉ đếm lớp đủ điều kiện (đã cull ngoài clip) |
+| R-K11 | Biến thể chưa công khai lộ ra trước `gl6` (thêm thẳng vào `Effect`), hoặc `gl6` quên chuyển một biến thể (`EffectEntry` còn biến thể riêng, API thiếu) | `EffectEntry` (3.1, C-K26); doctest `compile_fail` có cặp đối chứng mỗi bước; luật `check_api_rules` và bảng `table:api` của mô hình (đột biến *API*); `gl6` đổi ca `compile_fail` thành doctest biên dịch được |
 
 ### 8.2 Câu hỏi cho chủ dự án / PM
 
@@ -923,7 +1003,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 - Bề rộng khoảng 8 bit của ảnh backdrop (6.1): mô hình chưa chạy; `bk1`.
 - `copy_texture_to_texture` hộp con, `COPY_SRC` thêm vào mô tả viewport (ảnh hưởng nén khung đệm của driver), MSAA `Store`/
   `Load` qua đoạn: suy ra từ API wgpu, chưa chạy (D-1, D-4, D-5).
-- `size_of::<Effect>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
+- `size_of::<EffectEntry>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
   (chỗ dự trữ `effects` của `L-b2`).
 - Hệ số độ chói `ℓ` Rec. 709 cho bão hoà (C-K21): chưa so ảnh với trình duyệt; WP-GLASS dùng cùng hằng.
 - Mọi số ms (N-K1, N-K4, N-K7, ĐO-K2): chưa có số đo nào.

@@ -520,6 +520,74 @@ CULL_CASES = (
 CULL_KEYS = ("path", "total", "passes", "reads", "segments", "backdrops", "strip")
 
 # ---------------------------------------------------------------------------------------------
+# Mốc API (WP-BACKDROP 3.1; review Codex r6 CHẶN): Rust không cho biến thể của enum công khai visibility riêng, nên
+# biến thể chưa công khai sống trong `EffectEntry` (`pub(crate)`) tới bước công khai của nó. Bảng sinh `table:api` và
+# luật `check_api_rules` là nguồn duy nhất của "biến thể nào công khai ở mốc nào".
+
+# Thứ tự thực hiện (WP-BLUR `bl9`; WP-BACKDROP `bk2`; WP-GLASS A.5: `gl5` ⇒ `gl7` (M-V3) ⇒ `gl6`; WP-REFRACT B.3).
+API_STEP_ORDER = ("bl9", "bk2", "gl2", "gl5", "gl7", "gl6", "rf2", "rf6")
+# Bước được phép thêm API công khai, kèm nguồn quyết định. Q-K1 (chủ dự án 2026-12-21): "Công khai một đợt ở gl6, sau
+# gl5 và WP-SCENE cửa sổ"; M-V3 (`gl7`) đứng trước theo Q-K15.
+API_PUBLISH_STEPS = {"bl9": "WP-BLUR 3.1", "gl6": "Q-K1, Q-G3", "rf6": "WP-REFRACT `rf6`"}
+# Biến thể của danh sách hiệu ứng: (bước có trong `EffectEntry` nội bộ hoặc None, bước vào `Effect` công khai).
+API_VARIANTS = {"Blur": (None, "bl9"), "DropShadow": (None, "bl9"), "Backdrop": ("bk2", "gl6"),
+                "ColorMatrix": ("gl2", "gl6"), "Noise": ("gl2", "gl6"), "Refraction": ("rf2", "rf6")}
+# Mục công khai khác (ngoài biến thể): bước công khai. Trước bước đó chúng là `pub(crate)` (trường của `FrameStats`
+# `#[non_exhaustive]`: `pub(crate)` rồi `pub`, cộng thêm).
+API_ITEMS = {"`Effect`, `Blur`, `DropShadow`, `with_effects`, `effects()`, `MAX_EFFECTS_PER_LAYER`, "
+             "`FrameStats::effect_passes`": "bl9",
+             "`BackdropFilter` (gồm `glass`, `with_noise`, `with_highlight`), `MAX_BACKDROPS`, `FrameStats::backdrops`":
+                 "gl6",
+             "kiểu `ColorMatrix`, `Noise`": "gl6", "kiểu `Refraction`": "rf6"}
+
+
+def api_rows():
+    """Mỗi bước của `API_STEP_ORDER`: (bước, biến thể của `Effect`, biến thể riêng của `EffectEntry`, mục công khai mới
+    ở bước, nguồn quyết định công khai hoặc '—')."""
+    pos = {s: i for i, s in enumerate(API_STEP_ORDER)}
+    rows = []
+    for i, step in enumerate(API_STEP_ORDER):
+        pub = tuple(v for v, (_a, p) in API_VARIANTS.items() if pos[p] <= i)
+        internal = tuple(v for v, (a, p) in API_VARIANTS.items() if a is not None and pos[a] <= i < pos[p])
+        new = tuple(f"`Effect::{v}`" for v, (_a, p) in API_VARIANTS.items() if p == step and _a is not None)
+        new += tuple(name for name, p in API_ITEMS.items() if p == step)
+        rows.append((step, pub, internal, new, API_PUBLISH_STEPS.get(step, "—")))
+    return tuple(rows)
+
+
+def check_api_rules():
+    """Luật của mốc API (review Codex r6). Rỗng = đạt."""
+    fails = []
+    order = API_STEP_ORDER
+    if len(set(order)) != len(order):
+        return [f"thứ tự bước trùng: {order}"]
+    pos = {s: i for i, s in enumerate(order)}
+    for gate in ("gl5", "gl7"):  # Q-K1: sau gl5; Q-K15: M-V3 (gl7) trước công khai
+        if pos["gl6"] < pos[gate]:
+            fails.append(f"gl6 (công khai, Q-K1) đứng trước {gate}")
+    for v, (a, p) in API_VARIANTS.items():
+        if p not in API_PUBLISH_STEPS:
+            fails.append(f"Effect::{v} công khai ở {p}, không phải bước công khai đã duyệt {sorted(API_PUBLISH_STEPS)}")
+        if a is not None and pos[a] >= pos[p]:
+            fails.append(f"Effect::{v}: bước nội bộ {a} không đứng trước bước công khai {p}")
+    for name, p in API_ITEMS.items():
+        if p not in API_PUBLISH_STEPS:
+            fails.append(f"{name} công khai ở {p}, không phải bước công khai đã duyệt")
+    prev = ()
+    for step, pub, internal, _new, _src in api_rows():
+        if set(pub) & set(internal):
+            fails.append(f"{step}: biến thể vừa công khai vừa nội bộ {sorted(set(pub) & set(internal))}")
+        if not set(prev) <= set(pub):
+            fails.append(f"{step}: biến thể công khai bị rút lại {sorted(set(prev) - set(pub))}")
+        if set(pub) != set(prev) and step not in API_PUBLISH_STEPS:
+            fails.append(f"{step}: thêm biến thể công khai {sorted(set(pub) - set(prev))} ngoài bước công khai")
+        prev = pub
+    if api_rows()[-1][2]:
+        fails.append(f"còn biến thể nội bộ sau bước cuối: {api_rows()[-1][2]}")
+    return fails
+
+
+# ---------------------------------------------------------------------------------------------
 # Thang H-K (WP-BACKDROP 3.8; review Codex r6): bậc của backdrop và bậc của `E*` theo bước.
 
 
@@ -878,6 +946,7 @@ def compute():
             globals()["_step1_levels"] = old
         cases.append((sb, mc, budget) + new + (fix5[:2],))
     put("hk_cases", tuple(cases))
+    put("api_milestones", api_rows())
     return out
 
 
@@ -993,6 +1062,21 @@ PINNED = {
                  (0, 16, 910000, "1", 3, 902144, 3, 0, ("2", 0)), (0, 16, 800000, "2", 0, 786432, 0, 1, ("2", 0)),
                  (0, 16, 540000, "2", 3, 532480, 3, 1, ("2", 3)), (0, 16, 300000, "3", 2, 294912, 2, 2, ("3", 2)),
                  (0, 16, 200000, "4", "—", 0, 0, 4, ("4", "—")), (24, 0, 700000, "1", 1, 684160, 2, 0, ("1", 1))),
+    "api_milestones": (
+        ("bl9", ("Blur", "DropShadow"), (),
+         ("`Effect`, `Blur`, `DropShadow`, `with_effects`, `effects()`, `MAX_EFFECTS_PER_LAYER`, "
+          "`FrameStats::effect_passes`",), "WP-BLUR 3.1"),
+        ("bk2", ("Blur", "DropShadow"), ("Backdrop",), (), "—"),
+        ("gl2", ("Blur", "DropShadow"), ("Backdrop", "ColorMatrix", "Noise"), (), "—"),
+        ("gl5", ("Blur", "DropShadow"), ("Backdrop", "ColorMatrix", "Noise"), (), "—"),
+        ("gl7", ("Blur", "DropShadow"), ("Backdrop", "ColorMatrix", "Noise"), (), "—"),
+        ("gl6", ("Blur", "DropShadow", "Backdrop", "ColorMatrix", "Noise"), (),
+         ("`Effect::Backdrop`", "`Effect::ColorMatrix`", "`Effect::Noise`",
+          "`BackdropFilter` (gồm `glass`, `with_noise`, `with_highlight`), `MAX_BACKDROPS`, `FrameStats::backdrops`",
+          "kiểu `ColorMatrix`, `Noise`"), "Q-K1, Q-G3"),
+        ("rf2", ("Blur", "DropShadow", "Backdrop", "ColorMatrix", "Noise"), ("Refraction",), (), "—"),
+        ("rf6", ("Blur", "DropShadow", "Backdrop", "ColorMatrix", "Noise", "Refraction"), (),
+         ("`Effect::Refraction`", "kiểu `Refraction`"), "WP-REFRACT `rf6`")),
 }
 
 # Kết quả tính được KHÔNG ghim, mỗi khoá một lý do (chuỗi khác rỗng). `check_pin_coverage` đỏ nếu một khoá của
@@ -1234,6 +1318,17 @@ def hk_ladder_table(r):
                      "`effects_skipped`", "bản fix5 (bước, `k`)"], rows)
 
 
+def api_table(r):
+    """Mốc API (WP-BACKDROP 3.1, khoá `api_milestones`): biến thể của `Effect` công khai, biến thể riêng của
+    `EffectEntry` nội bộ, mục công khai mới, nguồn quyết định."""
+    def names(vs):
+        return ", ".join(f"`{v}`" for v in vs) if vs else "—"
+    return md_table(["Bước (thứ tự thực hiện)", "biến thể của `Effect` (công khai)", "biến thể riêng của `EffectEntry` "
+                     "(`pub(crate)`)", "mục công khai mới", "công khai theo"],
+                    [[f"`{s}`", names(pub), names(internal), "; ".join(new) if new else "— (không mục công khai mới)",
+                      src] for s, pub, internal, new, src in r["api_milestones"]])
+
+
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
 GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
 GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
@@ -1242,6 +1337,7 @@ GENERATED[("table", "refraction_normalize")] = ("WP-GLASS.md", lambda r: refract
 GENERATED[("table", "cm_then")] = ("WP-GLASS.md", lambda r: cm_then_table(r))
 GENERATED[("table", "hk_bytes")] = ("WP-BACKDROP.md", hk_bytes_table)
 GENERATED[("table", "hk_ladder")] = ("WP-BACKDROP.md", hk_ladder_table)
+GENERATED[("table", "api")] = ("WP-BACKDROP.md", api_table)
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
 
@@ -1432,7 +1528,7 @@ def doc_spec(r):
                           vi_float(r["sbd4_1080_lvl_mib"], 2) + " MiB", i(r["sbd4_1080_k0_panel"][5])],
         (b, "| C-K11 |"): [f"{r['sbd4_render_passes']} render pass"],
         (b, "| Chuỗi mờ |"): [f"stride {r['ub_slot_stride']}"],
-        (b, "| `size_of::<Effect>()`, `size_of::<LayerPrimitive>()`"): [f"{r['backdrop_filter_bytes']} B"],
+        (b, "| `size_of::<EffectEntry>()`, `size_of::<LayerPrimitive>()`"): [f"{r['backdrop_filter_bytes']} B"],
         (b, "- **Hợp đồng MSAA cho primitive vẽ sau backdrop"): [
             i(r["sbd4_1080_bhat_per_sample"]), i(r["sbd4_1080_k0_bhat_sum"]),
             "resolve " + vi_float(r["msaa_resolve_before"], 1),
@@ -1487,7 +1583,7 @@ def doc_spec(r):
         (b, "| Q-K10 |"): [i(r["sbd4_1080_k0_total"]), mib, mib],
         (b, "| Q-K15 |"): ["+" + i(r["sbd4_1080_bhat_per_sample_extra"]) + " B",
                            "lệch " + vi_float(r["msaa_with_backdrop"] - r["msaa_resolve_before"], 2)],
-        (b, "- `size_of::<Effect>()` khi có `BackdropFilter`"): [f"{r['backdrop_filter_bytes']} B"],
+        (b, "- `size_of::<EffectEntry>()` khi có `BackdropFilter`"): [f"{r['backdrop_filter_bytes']} B"],
         (b, "- **WP-GLASS:** `gpu/backdrop.wgsl`"): [
             f"`BackdropParams` ({r['backdrop_params'][1]} B", f"raw {r['backdrop_params_glass'][0]}",
             f"**{r['backdrop_params_glass'][1]} B**", f"`SIZE` {r['effect_params_backdrop'][1]}"],
@@ -1596,6 +1692,11 @@ MUST_NOT_CONTAIN = [
     (BACKDROP_MD, "bằng `out` tính trên `B` đã resolve; ngoài `Ŝ` ảnh bằng ảnh không có lớp từng byte; backdrop"),
     (BACKDROP_MD, "L2 (`Ŝ = ∅`, tức `SKD = ∅`) giữ nguyên: cull"),
     # Review Codex r6: `then` chuẩn hoá dấu trước khi ép `f32` (bốn bước).
+    # Review Codex r6 (CHẶN): biến thể chưa công khai thêm thẳng vào `Effect` công khai.
+    (BACKDROP_MD, "pub enum Effect { Blur(Blur), DropShadow(DropShadow), Backdrop(BackdropFilter) }"),
+    (BACKDROP_MD, "| **bk2** | API `pub(crate)` (3.1): `Effect::Backdrop`,"),
+    (GLASS_MD, "| **gl2** | API `pub(crate)`: `ColorMatrix`, `Noise`, `glass`"),
+    (GLASS_MD, "| **rf2** | API `pub(crate)` `Refraction`, kẹp"),
     # Review Codex r6: thang H-K chỉ xét `k = 0` ở bước 1 khi σ 0 có khúc xạ.
     (BACKDROP_MD, "Khi σ 0 có khúc xạ, bước 1 chỉ có `k = 0`"), (GLASS_MD, "Thang: bước 1 chỉ `k = 0`"),
     (GLASS_MD, "gồm σ 0: bước 1 chỉ `k = 0`"),
@@ -1827,6 +1928,18 @@ MODEL_MUTANTS = [
      {"CULL_INPUT_COLUMNS": (("σ px", "sigma_px"), ("`m_Δ`", "m_c"))}),
     ("tên", "tham số của panel mang tên cũ m_refr", {"panel": _panel_old_name}),
     ("tên", "m_Δ không cộng +1 ở σ 0 (dùng m_c làm m_Δ)", {"m_delta": lambda s, m: m}),
+    ("API", "Effect::Backdrop công khai sớm ở bk2 (review Codex r6)",
+     {"API_VARIANTS": dict(API_VARIANTS, Backdrop=("bk2", "bk2"))}),
+    ("API", "Effect::Backdrop thêm vào Effect ở bk2, công khai coi như gl6 (không bước nội bộ)",
+     {"API_VARIANTS": dict(API_VARIANTS, Backdrop=(None, "bk2"))}),
+    ("API", "ColorMatrix, Noise công khai ở gl2", {"API_VARIANTS": dict(API_VARIANTS, ColorMatrix=("gl2", "gl2"),
+                                                                         Noise=("gl2", "gl2"))}),
+    ("API", "Refraction công khai cùng đợt gl6 (trước rf2)", {"API_VARIANTS": dict(API_VARIANTS,
+                                                                                    Refraction=("rf2", "gl6"))}),
+    ("API", "FrameStats::backdrops công khai ở bk2",
+     {"API_ITEMS": {k: ("bk2" if "MAX_BACKDROPS" in k else v) for k, v in API_ITEMS.items()}}),
+    ("API", "gl6 trước gl7 (công khai trước M-V3)",
+     {"API_STEP_ORDER": ("bl9", "bk2", "gl2", "gl5", "gl6", "gl7", "rf2", "rf6")}),
     ("thang", "bước 1 chỉ k = 0 khi σ_b = 0 có khúc xạ (bản fix5; review Codex r6)",
      {"_step1_levels": lambda s, m: [0] if s < 0.25 and m > 0 else range(4)}),
     ("thang", "bỏ khúc xạ/backdrop trước khi hạ bậc E* (bước 1 chỉ k = 0 với mọi σ_b)",
@@ -1863,7 +1976,8 @@ def doc_fails(texts, r, items):
 
 def _model_fails(texts):
     r = compute()
-    fails = check_pinned(r) + check_pin_coverage(r) + check_param_names(texts) + check_tables(texts, r)
+    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_param_names(texts)
+             + check_tables(texts, r))
     if not fails:
         fails = check_docs(texts, doc_spec(r))
     return fails
@@ -1910,7 +2024,8 @@ def main(argv):
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
         own = f.read()
     items = doc_spec(r)
-    fails = (check_pinned(r) + check_pin_coverage(r) + check_param_names(texts) + doc_fails(texts, r, items)
+    fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_param_names(texts)
+             + doc_fails(texts, r, items)
              + check_whitespace({__file__: own}))
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
@@ -1947,7 +2062,7 @@ def main(argv):
     if set(per_table) != {f"{k}:{n}" for k, n in GENERATED}:
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
-    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang",
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
                                 "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
