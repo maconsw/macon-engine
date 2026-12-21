@@ -532,7 +532,9 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
 
 #### 3.4.2 Bảng R-E (nguồn duy nhất; mở rộng R-L, mô hình A.2)
 
-Trạng thái toàn cục: `last` (lần thử gần nhất, mọi loại), `gs` (thế hệ đã xét); mỗi phần tử `(n, d, cost_full, biên)`.
+Trạng thái toàn cục: `last` (lần thử gần nhất, mọi loại; `last = None` khi bộ vẽ chưa có lần thử nào kể từ khi được tạo,
+E3 giữ `last`; mọi vế `last + T_MIN` chỉ tính khi `last ≠ None`, `last = None` coi như đủ khoảng cách), `gs` (thế hệ đã
+xét), `xin` (E1 đã xin một khung chưa lập); mỗi phần tử `(n, d, cost_full, biên)`.
 `T(k) = min(0,5 s × 2^(k−1), 8 s)`, `T_MIN = 0,5 s`, `N_RETRY_MAX = 6`. `t` = `Clock::now()` đọc **một lần** lúc lập kế hoạch.
 
 | Dòng | Sự kiện | Điều kiện | Chuyển |
@@ -549,7 +551,7 @@ Trạng thái toàn cục: `last` (lần thử gần nhất, mọi loại), `gs`
 | K4 | 〃 | khoá thiếu, thuộc `A ∖ H`, `d ≠ None` | `n` giữ; `d = max(d, t + T_MIN)` |
 | K5 | 〃 | khoá thiếu, không thử, hoặc thử (a) khi `d = None` | giữ |
 | K6 | 〃, **sau** K3–K5 | khoá thiếu, nguyên nhân khung này `TooLarge`; hoặc khoá đang `TooLarge` mà nguyên nhân khung này khác và `n < N_RETRY_MAX` | `TooLarge`: `d = None`, `n` giữ; rời `TooLarge`: `d = max(t + T(n + 1), last + T_MIN)` |
-| E1 | Thế hệ tăng: `set_budget`, `R` về/đi, đổi cỡ, **bảo trì trả byte** (`maintain` trả > 0, sổ của phần B), `B_eff` **không** tính (`0019:832`) | — | máy không đổi; vòng lặp xin **một** khung nếu P1 sẽ đúng, không thì hạn `last + T_MIN` |
+| E1 | Thế hệ tăng lúc `t` tới `g`: `set_budget`, `R` về/đi, đổi cỡ, **bảo trì trả byte** (byte trả của một lượt rút ô tiến độ > 0: `note_completed` từng báo rồi **một** `maintain`, 3.3.3), `B_eff` **không** tính (`0019:832`) | `A` như P1 với `g` và `headroom` lúc sự kiện; `xin` = E1 đã xin một khung mà chưa khung nào được lập từ đó (mỗi lần lập khung, P1–P3, xoá `xin`) | máy (`n`, `d`, `last`, `gs`) không đổi; vòng lặp: (i) `A = ∅` ⇒ **không** xin khung, không thêm hạn (ADR 0015 QĐ-15: không đủ chỗ thì không yêu cầu khung); (ii) `A ≠ ∅` và (`last = None` hoặc `t ≥ last + T_MIN`) ⇒ xin **một** khung `QualityRetry` ngay, trừ khi `xin` (không xin trùng); (iii) `A ≠ ∅`, `last ≠ None` và `t < last + T_MIN` ⇒ không khung ngay, hạn đánh thức `last + T_MIN` (vế P2) |
 | E2 | Khung không kết quả (validation, bỏ trước submit) | — | như K với tập của khung trước (R-L E3) |
 | E3 | Mất device | — | xoá mọi phần tử (và thành viên `OVERFLOW`), `last` giữ |
 | E4 | Cửa sổ ẩn/thu nhỏ | — | không thử theo hạn (QĐ-15); `H` không vào hạn đánh thức |
@@ -561,6 +563,18 @@ P1 sai vì chưa đủ `T_MIN`, hạn không đổi ⇒ đánh thức lặp khô
 sau mọi khung: khung hiện dùng hạn đầy đủ, khung ẩn dùng hạn khi ẩn (chỉ vế P2, E4). Một bản mô hình trước tính hạn đánh
 thức không phân biệt ẩn/hiện và đỏ sau một khung ẩn (phần tử quá hạn không được thử vì cửa sổ ẩn, đúng QĐ-15, nên hạn nằm
 trong quá khứ); vì vậy có E4. pc2 kiểm lại bằng test headless (6.4).
+
+**E1 có ba trường hợp** (ADR 0015 QĐ-15, `0015:447`; Codex r6): (i) không phần tử nào vừa `headroom` ⇒ **không** yêu cầu
+khung (ADR: "vẫn không đủ chỗ thì không yêu cầu khung nào"), hạn đánh thức chỉ còn hạn của phần tử; (ii) có phần tử vừa
+và đủ khoảng cách (`last = None` hoặc `t ≥ last + T_MIN`) ⇒ xin **một** khung ngay, trừ khi đã có khung E1 xin mà chưa
+lập (nhiều thông báo bảo trì liên tiếp chỉ ra một khung); (iii) có phần tử vừa nhưng `last ≠ None` và `t < last + T_MIN`
+⇒ không khung ngay, hạn đánh thức `last + T_MIN` (vế P2). Khung xin ở (ii) lập với cùng `headroom` thì P1 đúng (A.2
+`assert` ở bộ ngẫu nhiên: `[E1 khung xin]`). A.2 kiểm E1 qua máy thật (`RE.generation`) bằng oracle độc lập `oracle_e1`
+(trạng thái trước sự kiện, không gọi hàm của mô hình) ở **mọi** E1 của bộ ngẫu nhiên (in số lần mỗi trường hợp, không
+trường hợp nào bằng 0) và một ca tất định viết thẳng từ dòng E1 (`last = None` ⇒ ngay; lần hai trước khung ⇒ trùng; chưa đủ `T_MIN` ⇒ hẹn
+`last + T_MIN`; thiếu chỗ ⇒ không; đủ chỗ và khoảng cách ⇒ ngay). A.4 nối E1 với sổ: byte trả của lượt rút (3.3.3) làm
+thế hệ tăng, máy retry quyết định số khung (cửa sổ đứng yên; hai lượt rút liên tiếp ở hai ngân sách: ngay rồi trùng,
+không rồi ngay).
 
 **Mỗi dòng của bảng là một nhánh có nhãn trong `retry_model.py`;** mô hình đếm số lần mỗi dòng chạy trên bộ ngẫu nhiên và
 `assert` mọi dòng (P1–P3, K0, K0M, K1–K6, K2T, E1–E4; K0 đếm mỗi lần chuẩn hoá khoá, K0M mỗi khoá chuyển nhóm) chạy ít
@@ -626,7 +640,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `texture_budget_saturates_at_zero`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `shed_scene_only_when_room_now`, `scene_drop_paths_keep_own_conditions`, `admit_after_maintenance_returns_bytes` (Q-P15 = (a)), `pool_accounting_single_reader` (I-L6), `pool_pending_multi_frame_near_budget` (QC 6.8), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | M |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
 | **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), `retry_headroom_boundary` và `retry_headroom_changes_while_pending` (I-R7, Codex r5: `headroom` tăng tới đúng `cost_full`, giảm dưới, đổi khi P2 đang chờ, thành viên `OVERFLOW` đúng biên; = ca `headroom` của A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
-| **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, `retry_maintenance_requests_one_frame`, `retry_beff_change_not_generation` | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool) | M |
+| **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, bốn ca E1 của 3.4.2 qua máy retry thật (= ca E1 tất định của A.2): `retry_maintenance_requests_one_frame` (đủ chỗ, `last = None` hoặc đủ `T_MIN`), `retry_maintenance_no_duplicate_frame` (thông báo bảo trì thứ hai trước khi khung được lập), `retry_maintenance_waits_t_min` (chưa đủ `T_MIN`: hẹn `last + T_MIN`, không khung ngay), `retry_maintenance_no_room_no_frame` (không phần tử nào vừa `headroom`), `retry_beff_change_not_generation` | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool) | M |
 | **pc2** | Hạn đánh thức theo phần tử, cửa sổ ẩn, headless đồng hồ ảo | `retry_headless_frames_only_at_wake` (`ManualClock`, đếm submit 120 s), `retry_hidden_window_no_timed_wake`, `retry_window_wake_merges_app_deadline` | pc1 | M |
 | **pc3** | (Q-P7) `RETRY_AFTER_FRAMES` của `R` và `AttachmentRetry` thành phần tử QĐ-15 | test có sẵn của `R`/MSAA đổi từ "8 khung" sang hạn đồng hồ ảo (`ManualClock`, mỗi test một dòng R-E) | pc2, E-D4 chốt `R` | M |
 | **pc4** | Kit đột biến phần C (PP-13..PP-21, PP-24, PP-27), số đo 7 | — | pc2 (không chờ pc3) | S |
@@ -714,7 +728,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-16 | Thử (a) tăng `n` | ngẫu nhiên pc0 (cài đặt thứ hai) |
 | PP-17 | `TooLarge` thử theo hạn | `retry_too_large_not_timed` |
 | PP-18 | Damage gồm phần tử chưa đến hạn | `retry_damage_only_due_elements` |
-| PP-19 | E1 do bảo trì bỏ khoảng `T_MIN` | `retry_maintenance_requests_one_frame` |
+| PP-19 | E1 do bảo trì bỏ khoảng `T_MIN` | `retry_maintenance_waits_t_min`; A.2 `[E1 quyết định]` (bản mô hình: PP-51) |
 | PP-20 | `B_eff` đổi tính là thế hệ | `retry_beff_change_not_generation` |
 | PP-21 | Nhóm `OVERFLOW` bỏ qua K3 (không tăng `n`; lỗi của mô hình bản trước) | `retry_overflow_group_counts_attempts` |
 | PP-22 | Đoạn 1 của pass P dùng `Clear` thay `Load` kế thừa | `split_root_partial_keeps_outside_damage` |
@@ -746,6 +760,9 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-48 | Điều kiện (a) so `cost < headroom` thay `cost ≤ headroom` (lệch đúng biên `cost_full`), ở khoá riêng hoặc thành viên `OVERFLOW` (Codex r5) | `retry_headroom_boundary`; A.2 `[I-R7 damage]` |
 | PP-49 | Lập khung bỏ `headroom` hiện tại, dùng hằng hoặc `headroom` của lúc thế hệ đổi (Codex r5) | `retry_headroom_changes_while_pending`; A.2 `[I-R7 damage]` |
 | PP-50 | Lượt rút ô tiến độ gọi `complete_up_to` từng báo và giữ kết quả bảo trì của báo cuối: byte về ở báo giữa bị mất, E1 không tới (Codex r6) | `pool_drain_reports_bytes_of_every_report`; A.4 `[E1 byte trả]` |
+| PP-51 | E1 xin khung khi chưa đủ `T_MIN` từ lần thử trước (`last ≠ None`) thay vì hẹn `last + T_MIN` (Codex r6) | `retry_maintenance_waits_t_min`; A.2 `[E1 quyết định]` |
+| PP-52 | E1 xin khung khi không phần tử thiếu nào vừa `headroom` (ADR 0015 QĐ-15: không đủ chỗ thì không khung; Codex r6) | `retry_maintenance_no_room_no_frame`; A.2 `[E1 quyết định]` |
+| PP-53 | Nhiều thông báo bảo trì liên tiếp trước khi khung được lập, mỗi thông báo một khung (Codex r6) | `retry_maintenance_no_duplicate_frame`; A.2 `[E1 quyết định]` |
 | PP-54 | Ca kiểm tự quyết khung E1 (byte trả > 0 ⇒ một khung) thay vì hỏi máy retry thật (Codex r6) | `window_idle_gpu_done_returns_bytes`; A.4 `[E1 khung xin]` |
 
 ### 6.6 Adapter
@@ -757,8 +774,8 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 | Issue | Đòi hỏi của issue | Đóng khi |
 |---|---|---|
 | #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39, PP-41 bị bắt; QC 6.8 xanh |
-| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43..PP-47 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
-| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42, PP-48, PP-49 bị bắt |
+| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43..PP-47, PP-50, PP-54 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
+| #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42, PP-48, PP-49, PP-51..PP-53 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
 phải là nghiệm thu: chưa nghiệm thu WP khi còn thiếu **đo thực** (N-P4..N-P6, N-L2, N-L3 trên home1/RTX), **wasm
@@ -1075,7 +1092,11 @@ ca chuyển nhóm (K0M; "N phần tử, k hết thiếu ở t ms": phần tử 0
 tăng 100 → 150 cùng thế hệ mới thử (a) phần tử chi phí 150, đúng biên `cost_full`; giảm 100 → 49 giữ lịch một phần tử;
 P2 đang chờ khi `headroom` giảm (không thử) và khi tăng tới biên (thử (a) cả hai phần tử ở `last + T_MIN`); thành viên
 `OVERFLOW` chi phí 50 với `headroom` 50; `headroom` đọc lúc lập khung, không nhớ từ lúc thế hệ đổi), hai phần tử lệch pha (I-R6: `assert`
-trực tiếp 12 sự kiện kỳ vọng viết từ bảng R-E, in số sự kiện và mọi id của mỗi sự kiện). Mọi khung (bộ ngẫu nhiên và ca tất định) `assert`
+trực tiếp 12 sự kiện kỳ vọng viết từ bảng R-E, in số sự kiện và mọi id của mỗi sự kiện). E1 (Codex r6): ca
+tất định qua `generation` của máy (đủ chỗ, `last = None` ⇒ ngay; thông báo thứ hai trước khi khung được lập ⇒ trùng;
+chưa đủ `T_MIN` ⇒ hẹn, khung ở `last + T_MIN`; không phần tử thiếu nào vừa `headroom` ⇒ không), so với `oracle_e1` tính
+độc lập từ trạng thái trước; bộ ngẫu nhiên gọi E1 ở mỗi lần thế hệ tăng và phải phủ cả bốn quyết định. Mọi khung (bộ
+ngẫu nhiên và ca tất định) `assert`
 I-R7 bằng `oracle_p1`: có thử hay không và damage tính độc lập từ trạng thái trước khung (`snapshot`, không gọi hàm của
 mô hình); I-R3 theo khoá và theo phần tử đếm trên tập của oracle. Mỗi `assert` mang nhãn bất biến (vd. `[I-R3 phần tử]`)
 để bộ đột biến kiểm đúng phép kiểm bắt (A.3). Kết quả (nguyên văn):
