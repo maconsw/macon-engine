@@ -329,7 +329,8 @@ class ModelTest(unittest.TestCase):
                     self.assertIn(f"RTX_ROW run=P1 row={row} label={UNREG} data={ma[row]}\n", out, row)
                     self.assertIn(f"RTX_ROW run=P2 row={row} label={UNREG} data={mb[row]}\n", out, row)
                     self.assertIn(f"RTX_VERDICT row={row} label={UNREG} p1={ma[row]} p2={mb[row]}\n", out)
-                self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(ROWS)}\n", out)
+                self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(ROWS)} adapter={K.enc(CONFIG_NAME)} "
+                              f"identity=renderer_name backend=unverified burst_identity=none\n", out)
                 self.assertNotIn("ĐẠT", out)
 
     def test_structural_mutations_follow_the_model(self):
