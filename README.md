@@ -1,6 +1,27 @@
 # macon-engine
 
-A runtime and 2D graphics engine in Rust, built on [wgpu](https://wgpu.rs), [winit](https://github.com/rust-windowing/winit) and [cosmic-text](https://github.com/pop-os/cosmic-text). It provides an event-driven window loop, a headless driver with virtual time, an offscreen renderer that produces RGBA images, and a display list of rectangles, text, viewports and clip groups. All coordinates are in logical units (dp). The engine knows nothing about widgets: `macon-ui` builds on top of it, never the other way around.
+A runtime and 2D graphics engine in Rust, built on [wgpu](https://wgpu.rs), [winit](https://github.com/rust-windowing/winit) and [cosmic-text](https://github.com/pop-os/cosmic-text). It provides an event-driven window loop, a headless driver with virtual time, an offscreen renderer that produces RGBA images, and a display list of rectangles, text, paths, viewports and clip groups. The engine knows nothing about widgets: `macon-ui` builds on top of it, never the other way around.
+
+What the renderer draws today:
+
+- Rectangles (`RectPrimitive`) with rounded corners (`rounded`) and borders (`bordered`), and text.
+- Paths, filled or stroked (`PathPrimitive::fill`, `PathPrimitive::stroke`), added with `DisplayList::push_path`.
+- Linear and radial gradients (`LinearGradient`, `RadialGradient` in `graphics::gradient`) on rectangles with `RectPrimitive::with_paint`; paths take them too through `PathPrimitive::with_paint`.
+- Shadows of (rounded) rectangles (`BoxShadow` in `graphics::effect`), computed analytically in the shader with CSS semantics: an outer box shadow with `RectPrimitive::with_shadow` and an inner (inset) shadow with `RectPrimitive::with_inner_shadow`.
+- Optional 4x MSAA (`Msaa::X4` in `graphics::msaa`), set with `with_msaa` on `WindowConfig`, `HeadlessConfig` or `OffscreenConfig`. The default is `Msaa::Off`: rectangles, borders, text and shadows are already anti-aliased in the shader, so MSAA is meant for path edges (`Msaa::Auto` uses 4 samples only in passes that draw paths).
+
+## Units
+
+Geometry is in dp (device-independent pixels); the renderer multiplies dp by the scale factor to get physical pixels. Images, textures and damage statistics are in physical pixels.
+
+| What | Unit |
+|------|------|
+| Display list and primitive geometry: positions and sizes (`Point`, `Size`, `Rect`), corner radii, border and stroke widths, path points, `BoxShadow` offset, sigma and spread | dp |
+| Window and headless sizes (`WindowConfig::new`, `HeadlessConfig::new`), the size in `PlatformEvent::Resized`, text measurement | dp |
+| Scale factor (`scale_factor` in `PlatformEvent::Resized`, `HeadlessConfig`, `OffscreenRenderer::render`) | physical pixels per dp |
+| Rendered images: `ceil(size * scale_factor)` pixels | physical pixels |
+| Decoded images and textures (`DecodedImage`, `TextureInfo::width`/`height`, the region of `update_texture`) | physical pixels (texels) |
+| Damage statistics (`FrameStats::damage_rects`, `damage_px`, `damage_px_merged`) | physical pixels |
 
 ## Status
 
@@ -14,7 +35,7 @@ Developer Preview (`0.1.0-alpha.1`). The API is not stable and changes without n
 
 Platforms checked so far, and how far:
 
-- Windows: the window path was only probed on one Windows 11 machine (NVIDIA RTX 5060 plus the WARP software adapter). Manual checks of a real window (closing, resizing, DPI other than 100%, surface loss) have **not** been done.
+- Windows: the window path was only probed on one Windows 11 machine (NVIDIA RTX 5060 plus the WARP software adapter). Resizing a real window has been tried by hand on Windows 11 with a real GPU (example `msaa_window`) and has a known performance and quality bug: while the window edge is dragged the picture is blurry and stutters, and it is sharp again when the drag stops, the same with `Msaa::Off` and `Msaa::X4` (tracked in [#154](https://github.com/maconsw/macon-engine/issues/154), open). The other manual checks of a real window have **not** been done: closing, DPI other than 100%, and the items tracked in [#116](https://github.com/maconsw/macon-engine/issues/116) (IME, clipboard, physical keys, window title, GPU timestamps and surface errors when the window is covered or minimized on a real GPU).
 - Linux: only in CI, through lavapipe on the headless and offscreen paths. No real window has been opened on Linux.
 - macOS: **not** checked.
 - Intel and AMD GPUs: **not** checked (no hardware was available).
@@ -124,6 +145,7 @@ Limits to know about: rectangles can be filled with linear or radial gradients (
 
 ## Documentation
 
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): architecture overview, a good first read (layers, the path of one frame from the app to the GPU, resource lifetimes, module boundaries, feature status). The text is in Vietnamese.
 - [`docs/SDK.md`](docs/SDK.md): how to use the engine (event loop, display list, headless and offscreen rendering, text, resource budgets, errors, known limits). The text is in Vietnamese.
 - [`docs/CODEMAP.md`](docs/CODEMAP.md): generated module map. The text is in Vietnamese.
 - API reference: `cargo doc -p macon-engine --no-deps --open`.
