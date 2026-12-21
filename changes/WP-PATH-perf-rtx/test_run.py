@@ -898,6 +898,44 @@ class TreeMutationTest(unittest.TestCase):
         print(f"\nTREE_MUTANTS {len(summary)}/{len(TREE_MUTANTS)} bị bắt: " + " | ".join(summary), file=sys.stderr)
 
 
+class TimeFlagTest(unittest.TestCase):
+    """Mục 6 của Codex pathb9rtx-r5: cờ thời gian phải là số hữu hạn (> 0; `--fake-sleep` ≥ 0); `nan` làm phép so
+    `left <= 0` của vòng chờ luôn sai (chờ vô hạn), `inf` không bao giờ hết hạn."""
+
+    FLAGS = [(["measure", "--out", "o", "--run", "P1"], "--child-timeout", True),
+             (["gauge", "--out", "o"], "--child-timeout", True),
+             (["gauge", "--out", "o"], "--seconds", True),
+             (["busy"], "--seconds", True),
+             (["measure", "--out", "o", "--run", "P1"], "--fake-sleep", False),
+             (["gauge", "--out", "o"], "--fake-sleep", False)]
+
+    def parse(self, argv):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return R.parser().parse_args(argv)
+
+    def test_non_finite_and_non_positive_values_are_refused(self):
+        for base, flag, positive in self.FLAGS:
+            bad = ["nan", "NaN", "inf", "-inf", "infinity", "-1", "-0.5", "x"] + (["0", "0.0", "-0"] if positive else [])
+            for value in bad:
+                with self.subTest(flag=flag, cmd=base[0], value=value):
+                    with self.assertRaises(SystemExit) as e:
+                        self.parse([*base, f"{flag}={value}"])
+                    self.assertEqual(e.exception.code, 2)
+            ok = ["0.5", "1800"] + ([] if positive else ["0"])
+            for value in ok:
+                with self.subTest(flag=flag, cmd=base[0], value=value):
+                    args = self.parse([*base, flag, value])
+                    self.assertEqual(getattr(args, flag[2:].replace("-", "_")), float(value))
+
+    def test_driver_refuses_nan_timeout_before_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out")
+            code, text = driver("measure", "--fake", "--run", "P1", "--out", out, "--child-timeout", "nan")
+            self.assertEqual(code, 2, text)
+            self.assertIn("--child-timeout", text)
+            self.assertFalse(os.path.exists(out))
+
+
 BOUND = "--first-round + --rounds phải ≤ 1000000"
 
 

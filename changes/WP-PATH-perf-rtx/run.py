@@ -52,6 +52,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import platform
 import shlex
@@ -955,6 +956,28 @@ def cmd_lock_status(args):
     return 0
 
 
+def seconds_arg(minimum_excluded):
+    """Kiểu argparse của một cờ thời gian (mục 6 của Codex pathb9rtx-r5): số HỮU HẠN (từ chối `nan`, `inf`: `nan` làm
+    mọi phép so `left <= 0` sai, hạn chờ không bao giờ tới), > 0 nếu `minimum_excluded`, ≥ 0 nếu không. Sai ⇒ argparse
+    báo lỗi, mã 2."""
+
+    def parse(text):
+        try:
+            value = float(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r} không phải số giây") from None
+        if not math.isfinite(value) or value < 0 or (minimum_excluded and value == 0):
+            raise argparse.ArgumentTypeError(f"{text!r}: cần số giây hữu hạn {'> 0' if minimum_excluded else '≥ 0'}")
+        return value
+
+    parse.__name__ = "seconds"
+    return parse
+
+
+POSITIVE_SECONDS = seconds_arg(True)
+NONNEGATIVE_SECONDS = seconds_arg(False)
+
+
 def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -966,22 +989,22 @@ def parser():
         p.add_argument("--fake", action="store_true")
         p.add_argument("--expect-adapter", default="RTX 5060")
         p.add_argument("--lock-file", default=DEFAULT_LOCK)
-        p.add_argument("--child-timeout", type=float, default=1800.0)
+        p.add_argument("--child-timeout", type=POSITIVE_SECONDS, default=1800.0)
         p.add_argument("--fake-adapter", default="FAKE NVIDIA GeForce RTX 5060 (du lieu gia)")
         p.add_argument("--fake-gpu-ns", type=int, default=120_000)
         p.add_argument("--fake-seed", type=int, default=1)
         p.add_argument("--fake-load", type=float, default=0.05)
         p.add_argument("--fake-counters", action="store_true")
         # Giây mỗi lần chạy `fake_frame_report.py` ngủ trước khi in (kiểm tay giám sát khoá, tài liệu mục 7).
-        p.add_argument("--fake-sleep", type=float, default=0.0)
+        p.add_argument("--fake-sleep", type=NONNEGATIVE_SECONDS, default=0.0)
         if name == "measure":
             p.add_argument("--run", required=True)
             # Chỉ với --fake (test): gốc repo khác repo của kit; bật kiểm cây sạch như lượt thật.
             p.add_argument("--repo", default=None)
         else:
-            p.add_argument("--seconds", type=float, default=float(K.GAUGE_SECONDS))
+            p.add_argument("--seconds", type=POSITIVE_SECONDS, default=float(K.GAUGE_SECONDS))
     p = sub.add_parser("busy")
-    p.add_argument("--seconds", type=float, required=True)
+    p.add_argument("--seconds", type=POSITIVE_SECONDS, required=True)
     sub.add_parser("spin")
     return ap
 
