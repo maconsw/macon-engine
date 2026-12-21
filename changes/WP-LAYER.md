@@ -1528,7 +1528,9 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
 - Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: kiểm ở b4 (bộ đếm:
   `layer_replay_*` của layerb4-fix1; không tải lại glyph: `layer_replay_uploads_no_glyphs` của layerb4-fix7, byte glyph
-  tải lên ở từng lần phát nội dung, đột biến M43).
+  tải lên ở từng lần phát nội dung, đột biến M43). Từ layerb4-fix8, lần phát lại lùi cache glyph và bộ xếp atlas về bản
+  chụp; glyph lần phát bị bỏ đã ghi texel mà được cấp lại đúng chỗ cũ thì không tải lại, cấp chỗ khác thì tải lại
+  (`layer_replay_moved_glyphs_uploaded_again`, M44).
 - Cận trên của độ lệch lý tưởng–khoảng (ĐO-L3): không có, và không cần (lý tưởng không là cổng, 6.1). Số trong A.5, A.10
   là kết quả tìm kiếm.
 - Cách bản ghi damage xử lý khung `Err` (OOM) khi `R` bật (R-D D11, 3.14): đọc ở b8.
@@ -3051,8 +3053,8 @@ cmp .ab/sha_a.txt .ab/sha_b.txt && echo AB_ALL_EQUAL
 
 ## Phụ lục C. Đo S20 ở bước nghiệm thu b4 (CHƯA ĐO, PM đo)
 
-Hàng b4 của mục 5, 2.3, N-2 và N-5 đòi số đo S20 so S20-phẳng; b4 tới fix7 **chưa đo** (Codex layerb4-r1 mục 6, r7 mục
-4). Phép đo cần home1 yên (tệp tín hiệu `home1-alone`) và thứ tự ABBA (7.3), nên PM đo ở bước nghiệm thu b4. Không
+Hàng b4 của mục 5, 2.3, N-2 và N-5 đòi số đo S20 so S20-phẳng; b4 tới fix8 **chưa đo** (Codex layerb4-r1 mục 6, r7 mục
+4, r8 mục 3). Phép đo cần home1 yên (tệp tín hiệu `home1-alone`) và thứ tự ABBA (7.3), nên PM đo ở bước nghiệm thu b4. Không
 tuyên bố đạt trước khi có số. Quy tắc 7.3 đăng ký trước, áp nguyên.
 
 1. Cảnh (7.2): S20 = 20 lớp `o = 0,9` của `gpu::layer_plan_tests::s20()` (ô 400 × 300 dp, lưới 5 × 4, đích 1280 × 720
@@ -3721,4 +3723,140 @@ discover -s changes/WP-LAYER` 16 OK.
 đếm của I-L1 theo baseline b0 (MỞ, Phụ lục B); hiệu năng (Phụ lục C, PM đo); cổng của lần phát lại giả định lần phát
 lại duyệt cùng nội dung theo cùng thứ tự với lần dựng đầu (đúng với b4: cùng list, cùng `inner`; chỗ ngân sách khác giữa
 hai lần chỉ có thể cho lần phát lại dàn NHIỀU chữ hơn, khi đó mục nó chèn thêm cũng nâng số mục, ghi chú ở
-`TextRenderer::replay_entries`), chưa có test cho ca chỗ khác nhau ở đúng trần.
+`TextRenderer::replay_entries`), chưa có test cho ca chỗ khác nhau ở đúng trần. (**Sai, thay ở layerb4-fix8**: chỗ lớn
+hơn ở lần dựng đầu cho nó chèn mục mà lần phát lại không gặp, nên số suy từ thứ tự chèn lệch với số mục thật; fix8 bỏ
+`replay_entries`, lùi cache glyph về bản chụp.)
+
+## Nhật ký sửa layerb4-fix8
+
+Nguồn: review Codex layerb4-r8 trên PR #199 (HEAD `7a40155` = fix7 + gộp `origin/main`; 1 chặn, 3 "nên sửa", 1 nhỏ).
+Lớp lỗi lặp ba vòng (r6: cache glyph chạm trần khi phát lại bỏ cả chữ; r7: cách sửa đổi hành vi khung không lớp; r8:
+`replay_entries` suy từ `max(order + 1)` lệch với số mục thật khi ngân sách lúc phát lại khác): không vá thêm, THIẾT
+KẾ LẠI phần cache glyph khi phát lại. Mỗi mục kiểm với mã thật; không mục nào bị bác bỏ.
+
+### Thiết kế lại (mục 1)
+
+Nguyên tắc (PM): quyết định vẽ hay bỏ một khối chữ khi phát lại là hàm của dữ liệu ghi lại lúc chụp, không tính lại từ
+trạng thái cache mà lần phát bị bỏ để lại. Thiết kế đơn giản nhất thoả điều này: `TextMark` (chụp trước lần dựng đầu)
+ghi số mục cache (`entries`) và bản sao bộ xếp của hai atlas (`packer`, `color_packer`); `TextRenderer::begin_replay`
+LÙI cache glyph về đúng tập mục lúc chụp (mục có thứ tự chèn `>= entries` ra khỏi cache, sang `stale` kèm chỗ đã ghi
+texel) và bộ xếp về bản chụp. Từ đó lần phát lại chạy NGUYÊN đường của `main` (`queue_text`, `slot`, không nhánh
+riêng, không `replay_entries`) từ trạng thái lúc chụp với chỗ ngân sách của chính nó. Vì vậy mọi quyết định của lần
+phát giữ lại bằng quyết định của đường dựng một lần cùng nội dung, cùng trạng thái lúc chụp, cùng chỗ: đó là oracle của
+mọi test bên dưới. `stale` chỉ để khỏi làm lại việc thật: glyph mà lần phát bị bỏ đã nạp không rasterize lại; được cấp
+lại đúng chỗ cũ thì không tải lại (texel còn nguyên: mọi lần phát của một lớp cấp chỗ từ cùng bản chụp, chỗ cấp trong
+một lần phát rời nhau, `stale` chỉ giữ chỗ của lần phát ngay trước); cấp chỗ khác thì rasterize lại và tải. Glyph đã
+ghi mà không còn trong cache (đường lùi): đi lại đường của `main` như glyph mới. Rasterize lại ra cỡ khác (không xảy
+ra: ảnh tất định theo khoá) thì bỏ glyph (`glyphs_dropped`) thay vì tải sai cỡ. `end_replay` xoá `stale`. Đường
+không lớp không đổi so với `main`: `git diff origin/main -- crates/macon-engine/src/gpu/text_render.rs` chỉ thêm
+`stale` (rỗng ngoài lần phát lại: tra `stale` bỏ qua khi rỗng), `TextMark` và các hàm phát lại.
+
+Bảng trạng thái. `E` = số mục cache lúc chụp; `N` = số khoá mới (chưa có lúc chụp) mà lần phát gặp theo thứ tự, tới chỗ
+ngân sách của nó; trần `MAX_CACHE_ENTRIES` = 4.096. Cổng khối: `queue_text` bỏ cả primitive chữ (`texts_skipped`) khi
+số mục `>= 4.096` lúc bắt đầu primitive; cổng glyph: `slot` bỏ glyph mới (`glyphs_dropped`, `atlas_full`) khi số mục
+`>= 4.096`. "Nguồn" là dữ liệu mà quyết định đọc.
+
+| Trạng thái | Dựng một lần (không lớp, L1–L5, L7) | Lần dựng đầu bị bỏ (L8, L9, L10) | Phát lại (L9 dựng lại, L8/L10 lùi sau dựng) | Nguồn của quyết định khi phát lại |
+|---|---|---|---|---|
+| `E + N < 4.096` | vẽ mọi glyph vừa ngân sách; mục cuối `E + N` | như cột trước, với chỗ của nó | như dựng một lần với chỗ của lần phát lại | cache lùi về `E` mục lúc chụp; chỗ của lần phát lại |
+| `E + N = 4.096` (vừa đủ) | vẽ mọi glyph; primitive chữ bắt đầu sau đó bị cổng khối bỏ | như cột trước | như dựng một lần | như trên |
+| `E + N = 4.097` (vượt một) | glyph mới cuối bị cổng glyph bỏ; primitive sau bị cổng khối bỏ | như cột trước | như dựng một lần | như trên |
+| `E >= 4.096` lúc chụp (nội dung trước lớp trong khung đã lấp cache; đầu khung luôn `< 4.096`: `reset_if_overflowed`) | mọi primitive chữ của lớp bị cổng khối bỏ | như cột trước | như dựng một lần | số mục lúc chụp |
+| Ngân sách lúc phát lại LỚN hơn lúc dựng (lần phát lại gặp khoá lần dựng đầu không gặp; ca r8) | — | chèn `N1` mục | chèn `N2 > N1` mục từ `E`; cổng thấy `E + i` như dựng một lần (fix7 thấy `max(order + 1)`, lệch) | cache lùi về `E`; chỗ của lần phát lại |
+| Ngân sách lúc phát lại NHỎ hơn lúc dựng (lần dựng đầu chèn khoá lần phát lại không gặp) | — | chèn `N1` mục | chèn `N2 < N1` mục; mục thừa của lần dựng đầu không còn trong cache (số mục cuối khung như dựng một lần) | như trên |
+| Glyph đã nạp trước lúc chụp (thứ tự `< E`) | tra cache, không tải | tra cache | tra cache (giữ khi lùi), không tải | cache lúc chụp |
+| Glyph chỉ lần phát bị bỏ nạp | — | rasterize, tải | chèn lại theo đường của `main`; chỗ cấp trùng chỗ cũ: không rasterize, không tải; khác chỗ: rasterize lại, tải | quyết định: cache và bộ xếp lúc chụp; texel: `stale` |
+| Glyph rỗng (khoảng trắng) chỉ lần phát bị bỏ gặp | — | nhớ `None` | nhớ lại `None` (từ `stale`, không rasterize) dưới cùng điều kiện trần | cache lúc chụp |
+| Glyph màu định dạng chưa hỗ trợ | đếm `glyphs_unsupported` mỗi lần gặp | đếm, nhớ khoá | đếm (bộ đếm khôi phục; khoá giữ chỉ để khỏi rasterize) | bộ đếm lúc chụp |
+| Ngân sách đổi giữa hai khung | mỗi khung theo ngân sách của nó | — | — | (không có phát lại qua khung; mỗi khung chụp lại) |
+
+### Các mục
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | `replay_entries` suy từ `max(order + 1)` lệch với số mục thật khi ngân sách lúc phát lại khác lúc dựng; `WP-LAYER.md` (ghi chú fix7) khẳng định ngược lại | Đúng. Trên mã fix7 (`c828fbc`, cây có test mới) home1 llvmpipe đỏ: `layer_replay_glyph_cache_budget_differs` `L9, 0 chữ cái, ngân sách lúc phát lại lớn hơn: số mục cache` `left: 2` `right: 1`; `layer_replay_glyph_cache_random_model` `ca 1: L9, 4092 chữ cái, khởi động 2046 + 3 khoá, …, khung 0: số mục cache` `left: 4096` `right: 4095` | Thiết kế lại ở trên (`b431b50`); test ở mục "Test" |
+| 2 (nên sửa) | Vế bộ đếm của I-L1 theo baseline b0 chưa đóng | Đúng: tài liệu đã ghi **CÒN MỞ** ở bảng bất biến (I-L1), hàng b4 và ghi chú thực thi 11 | Không đổi tiêu chí, không tuyên bố đóng; câu hỏi cho chủ dự án đi qua PM (báo cáo fix8) |
+| 3 (nên sửa) | Bảng S20 (`render`, `encode_ns`, `content_bounds`) chưa đo | Đúng | Không đo ở lượt này (PM đo ABBA khi home1 yên); Phụ lục C giữ "chưa đo" kèm lệnh, ghi thêm r8 |
+| 4 (nên sửa) | `mut_b4.py`: đột biến `compile` được tính `KILLED` khi đầu ra có `E0027` ở bất kỳ đâu | Đúng (`classify` chỉ tìm chuỗi) | `e0027_sites`: vị trí (dòng `-->` của rustc, đường dẫn chuẩn hoá `/`) của từng lỗi E0027; `KILLED` chỉ khi một vị trí nằm ở tệp bị đột biến. Self-test: E0027 ở tệp khác (kể cả khi tệp bị đột biến có lỗi khác) là `COMPILE_ERROR`, đường dẫn kiểu Windows, `main` trả 1 (`a524217`) |
+| 5 (nhỏ) | Comment `LayerLog` ngoài cấu hình test mô tả kiểu rỗng, struct có sáu trường | Đúng | Sửa mô tả cho khớp mã, không đổi mã (`66da829`) |
+
+### Test
+
+- `layer_replay_glyph_cache_budget_differs` (`c828fbc`, thêm ca 0 chữ cái ở `d805de8`): nội dung `combining_tail_content`
+  (chữ cái rồi "e" + U+0301: chỗ một quad cho "e", hai quad cho glyph ghép "é", nên hai lần phát với chỗ khác nhau gặp
+  khoá KHÁC nhau ở đoạn cuối) với 0, 4.094, 4.095, 4.096 chữ cái (đường dựng một lần cần 1, 4.095, 4.096, 4.097 mục);
+  L9, L8, L10, mỗi dòng hai ca: chỗ lúc phát lại LỚN hơn và NHỎ hơn lúc dựng (móc `Squeeze` bớt chỗ theo lượt). Oracle
+  độc lập: dòng một lần dựng (L7 cho L9, L5 cho L8 và L10) trên bộ vẽ mới với đúng chỗ của lần phát giữ lại; so ảnh hoặc
+  lỗi, `(glyphs_dropped, texts_skipped, over_budget)`, số mục cache; sau khung `stale` rỗng.
+- `layer_replay_glyph_cache_random_model` (`0b18c4f`, mô hình tham chiếu ngẫu nhiên, mục (d) của brief): xorshift64 hạt
+  giống cố định; 12 ca = 3 dòng phát lại × tổng mục của đường dựng một lần 4.095, 4.096, 4.097 (kể cả 0–3 khoá của
+  khung khởi động không có trong lớp) cộng 3 ca 0–1 chữ cái; khung khởi động nạp trước không, một nửa hay mọi khoá của
+  lớp (glyph đã nạp hay chưa, số mục lúc chụp); HAI khung có lớp với ngân sách khác nhau giữa hai khung (chạm trần ở
+  khung đầu thì khung sau bắt đầu với cache rỗng) và `Squeeze` ngẫu nhiên 0–2 quad ở lần dựng đầu hay ở các lần phát
+  lại. Oracle: dòng một lần dựng trên bộ vẽ mới cùng lịch sử; mọi khung so dòng, ảnh hoặc lỗi, ba số đếm, số mục cache.
+- `layer_replay_moved_glyphs_uploaded_again` (`c828fbc`): móc lệch bộ xếp, glyph của lần dựng bị bỏ được cấp chỗ khác:
+  lần phát lại đầu tải lại, lần thứ hai của L10 (cấp đúng chỗ của lần trước) không tải; ảnh bằng dòng một lần dựng.
+- `layer_replay_uploads_no_glyphs` thêm khung cache ấm (`d805de8`): mọi lần phát 0 byte.
+- `layer_replay_repeated_glyph_not_uploaded_again` (`6711aa8`, sửa ở `0f09354`): chữ "A" rồi "Ag" cùng gốc x (hai "A"
+  cùng một khoá cache); lần phát lại gặp "A" lần hai khi glyph "g" của lần bị bỏ còn chờ (`stale` khác rỗng), phải trúng
+  cache: mọi lần phát lại 0 byte. Thêm vì M43 SỐNG ở đợt đột biến đầu trên mã mới (M43 chỉ lộ khi lần phát lại gặp lại
+  một khoá trong lúc `stale` khác rỗng; ảnh, số đếm, số mục không đổi, chỉ tải thừa). Bản đầu dùng "AAg" và M43 vẫn
+  sống (lượt home1 trên `6711aa8`): hai "A" trong một chuỗi ở hai ngăn subpixel khác nhau, tức hai khoá khác nhau.
+
+Đỏ trước sửa: mục 1 ở bảng trên (cây `c828fbc` = mã fix7 cộng test mới, trừ hai dòng kiểm `stale_glyphs` không có ở
+fix7; home1 llvmpipe, `MACON_REQUIRE_GPU=1`, `offscreen::layer_tests::layer_replay`: 7 passed, 3 failed). Đỏ thứ ba,
+`layer_replay_moved_glyphs_uploaded_again` (`L9: lần phát lại đầu tải lại glyph đã dời`): mã fix7 không lùi bộ xếp nên
+không cấp lại chỗ; test này kiểm nhánh tải lại của thiết kế mới, không phải lỗi của fix7.
+
+### Đột biến
+
+Bộ kit `changes/WP-LAYER/mut_b4.py` (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, `python3 -u changes/WP-LAYER/mut_b4.py .
+<mã>`; baseline mỗi đợt xanh). Đột biến cache glyph viết lại theo thiết kế mới và thêm (cùng lớp lỗi của r6–r8):
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M38 | lần phát lại không lùi cache glyph (cổng và trần tính từ trạng thái lần dựng bị bỏ để lại; "tính lại cap lúc phát lại") | `layer_replay_glyph_cache_at_cap`, `…_budget_differs`, `…_random_model`, `layer_replay_moved_glyphs_uploaded_again` |
+| M39 | mốc lùi lệch một mục (như `max(order + 1)`) | `…_at_cap`, `…_budget_differs`, `…_random_model`, `…_moved_glyphs_uploaded_again`, `layer_replay_uploads_no_glyphs` |
+| M41 | cổng cache đầy đòi thêm `atlas_full` (đổi đường không lớp) | `glyph_cache_cap_without_layers_matches_main`, `…_at_cap`, `…_budget_differs` |
+| M43 | lần phát lại bỏ qua cache glyph khi `stale` khác rỗng | `layer_replay_repeated_glyph_not_uploaded_again` (đợt đầu SỐNG, xem mục "Test") |
+| M44 | bộ xếp atlas không lùi về bản chụp | `…_moved_glyphs_uploaded_again`, `layer_replay_uploads_no_glyphs` |
+| M45 | `stale` không xoá ở `end_replay` | `…_budget_differs`, `…_random_model` |
+| M46 | ghi sai khối: glyph cũ lấy theo khoá khác | `…_at_cap`, `…_budget_differs`, `…_random_model`, `…_moved_glyphs_uploaded_again`, `layer_replay_uploads_no_glyphs` |
+| M47 | lần phát lại bỏ cả khối chữ khi chạm trần tính cả glyph cũ ("bỏ khối khi chạm trần") | `…_at_cap`, `…_budget_differs`, `…_random_model` |
+
+Điểm vá của M12, M18, M19 đổi theo mã (móc `Squeeze` thêm dòng `cfg(test)` cạnh điểm vá), nghĩa không đổi.
+Đợt (mã engine như nhau ở mọi bản sao; các commit giữa chúng chỉ đổi test và tài liệu): M1–M15 trên `f8d5c4c`
+`MUT_SUMMARY killed=15/15`; M16–M26 trên `abaa23f` `killed=11/11`; M38, M39, M41, M43–M47 trên `abaa23f` `killed=7/8
+survived=1` (M43); M27–M34, M37, M40, M42 trên `6711aa8` `killed=11/11` (M28, M29 bị bắt khi biên dịch, E0027 tại
+`crates/macon-engine/src/gpu/draw/layer.rs:127` và `crates/macon-engine/src/gpu/path.rs:326`, đúng tệp bị đột biến:
+mục 4 trên đầu ra thật của rustc); M43 trên `6711aa8` (test "AAg") vẫn `survived=1`; M43 trên `54dec78` (HEAD cuối, test
+"A" + "Ag", cùng lượt với gate) `killed=1/1` bởi `layer_replay_repeated_glyph_not_uploaded_again`. Tổng: 45/45 đột biến
+của bộ kit bị bắt (M35, M36 đã bỏ ở fix5).
+
+### A/B I-L1
+
+Phụ lục B nguyên văn (home1, llvmpipe): A = `origin/main` `c1f5059`, B = `f8d5c4c` (mã engine bằng HEAD cuối), cả hai
+cộng bản vá thăm dò v2. Mỗi cây `3 passed`, 170 tệp; `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`; bảng 82 dòng ảnh/lỗi sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở cả A và B (như b4, fix1–fix7); `STATS82` 82 dòng
+mỗi cây, bằng nhau; ba ca biên cache glyph A = B từng byte. `REMOTE_EXIT=0`.
+
+### Gate
+
+home1, trên `54dec78` (HEAD cuối của mã; commit sau chỉ đổi tài liệu): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ && python3 tools/check_boundaries.py && python3
+tools/generate_codemap.py --check && python3 -m unittest discover -s tools -p "test_*.py" && python3 -m unittest
+discover -s changes/WP-LAYER -p "test_*.py" && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --test budget
+--locked -- offscreen::layer_tests gpu::layer_plan_tests glyph_cache --test-threads=1 && echo GATE_ALL_OK` (đầu ra ghi
+vào tệp, không lọc `| grep`): 39 dòng `test result: ok` (crate: 1.313 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `CODEMAP: khớp mã`, `tools` 307 OK, kit 17 OK; phần GPU nhắm
+đích 49 passed (lib) và 2 passed (`budget`), không `SKIPPED` (10 dòng `SKIPPED-CAPABILITY` của lượt workspace là rò
+scissor MSAA đã biết của llvmpipe); `GATE_ALL_OK`; `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --all` không đổi tệp nào,
+`python tools/generate_codemap.py --check` khớp.
+
+**Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) và job `wasm` của CI; vế bộ đếm của I-L1 theo baseline b0 (MỞ, Phụ
+lục B); hiệu năng (Phụ lục C, PM đo). Glyph màu: atlas màu do lần phát bị bỏ tạo được GIỮ (như fix1–fix7, chỉ bộ xếp của
+nó lùi), nên lần phát lại không xin lại chỗ cho atlas; đường dựng một lần từ trạng thái lúc chụp thì xin chỗ (và có thể
+bị từ chối, `over_budget`). Hai đường chỉ khác khi atlas màu vừa ở lần dựng đầu mà không vừa ở lần phát lại; font thử
+không có glyph màu, chưa có test cho ca này. Mô hình ngẫu nhiên chỉ phủ glyph đơn sắc, một lớp mỗi khung, nội dung lớp
+không lồng (b4).
