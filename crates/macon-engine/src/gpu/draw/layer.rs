@@ -182,29 +182,8 @@ impl Gpu {
         let k = clip.pixel_box();
         let opacity = OpacityClass::of(layer.opacity());
         let shape = layer_shape_box(layer.shape(), scale);
-        // L1 không duyệt nội dung (3.14). Chữ trong lượt biên cắt theo hạn ngân sách: chỗ của mọi phiên nhận chỗ
-        // trong khung không vượt hạn này (`Accounting::headroom_split`), nên đường vẽ không dàn quá phần đầu đó.
-        let room = (
-            self.acct.budget.max_gpu_bytes,
-            self.acct.budget.max_cpu_bytes,
-        );
-        #[allow(unused_mut)]
-        let mut bounds = if opacity == OpacityClass::Zero {
-            ContentBounds::default()
-        } else {
-            content_bounds(
-                layer.content(),
-                scale,
-                k,
-                build.text_system.as_deref_mut(),
-                room,
-                DRAW_NESTING,
-            )
-        };
-        #[cfg(test)]
-        hooks::adjust_bounds(&mut bounds, layer);
         let mut facts = LayerFacts {
-            bounds,
+            bounds: ContentBounds::default(),
             ink: Ink::NotBuilt,
             opacity,
             shape,
@@ -214,6 +193,26 @@ impl Gpu {
             fin_ok: true,
             rebuilt: None,
         };
+        // L1 (`o = 0`) và L2 (`SKD = S ∩ K ∩ D` rỗng: lớp ngoài vùng vẽ) không duyệt nội dung (3.14): hai dòng không đọc
+        // biên, nên lượt biên (dàn chữ) chỉ chạy khi `o > 0` và `SKD ≠ ∅` (Codex layerb4-r7 mục 2). Chữ trong lượt biên
+        // cắt theo hạn ngân sách: chỗ của mọi phiên nhận chỗ trong khung không vượt hạn này
+        // (`Accounting::headroom_split`), nên đường vẽ không dàn quá phần đầu đó.
+        if opacity != OpacityClass::Zero && facts.geometry().skd.is_some() {
+            let room = (
+                self.acct.budget.max_gpu_bytes,
+                self.acct.budget.max_cpu_bytes,
+            );
+            facts.bounds = content_bounds(
+                layer.content(),
+                scale,
+                k,
+                build.text_system.as_deref_mut(),
+                room,
+                DRAW_NESTING,
+            );
+        }
+        #[cfg(test)]
+        hooks::adjust_bounds(&mut facts.bounds, layer);
         // Clip của nội dung lớp: clip tổ tiên ∩ hộp hình (scissor khi làm phẳng hay lùi, 3.4).
         let inner = shape.pixel_box().and_then(|s| k.intersect(s));
         let mut log = LayerLog::new(layer, facts.geometry().v);

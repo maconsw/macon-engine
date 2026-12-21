@@ -112,7 +112,8 @@ pub(crate) fn nested_skipped(
 /// đường vẽ). `room`: chỗ `(gpu, cpu)` byte lớn nhất đường vẽ có thể có cho instance chữ (bộ vẽ truyền hạn của ngân
 /// sách): chữ dài hơn bị cắt TRƯỚC khi dàn bằng cùng hàm với đường vẽ (`budget_cut`), nên lượt biên không dàn phần
 /// đường vẽ không bao giờ dàn. Biên chữ là biên của phần đầu đó; đường vẽ cắt theo chỗ còn lại (không quá `room`) nên
-/// chỉ vẽ một phần đầu của nó.
+/// chỉ vẽ một phần đầu của nó. Bộ vẽ không gọi hàm này cho lớp L1 (`o = 0`) hay L2 (`S ∩ K ∩ D = ∅`): hai dòng đó không
+/// duyệt nội dung (`Gpu::add_layer`).
 pub(crate) fn content_bounds(
     list: &DisplayList,
     scale: f32,
