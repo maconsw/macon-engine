@@ -318,7 +318,7 @@ MAX_BLUR_SIGMA_PX)`, `d_σ`, `K = ⌈4σ'⌉`, trọng số, `reach(σ_px) = 8·
 | `G_P` | **vùng có thể có nội dung** của gốc: `R` ⇒ `D`; lớp ⇒ `box(S_P) ∩ K_P ∩ D` (không hình: `K_P ∩ D`); viewport ⇒ hộp clip viewport `∩ K ∩ D` | `T_P ⊆ G_P` (WP-LAYER `V' ⊆ S ∩ K ∩ D`) |
 | `Ŝ` | **hộp ghép**: `box(S) ∩ K ∩ D` của lớp `L` (`box` = hộp pixel làm tròn ra ngoài, như WP-LAYER) | vùng pass ghép tắt blend ghi; cỡ `B̂` |
 | `r` | `[σ_px ≥ SIGMA_IDENTITY_PX] · reach(σ_px) + m_Δ`; `m_Δ = 0` khi không có `Refraction` hoặc `Δmax = 0` | WP-REFRACT đặt `m_Δ` (hai hàng dưới) **trong** hàm này (`0019:346`) |
-| `m_c` | `min(⌈Δmax × scale⌉, PARAM_CLAMP_PX)` (px; tích trong `f64`, kẹp `2^14` **trước** khi đổi kiểu, WP-GLASS B.2, review Codex r7): lề khúc xạ **chưa** gồm vết song tuyến; `0` khi không có `Refraction` hoặc `Δmax = 0` | tham số `m_c` của hàm `panel` của mô hình và cột `m_c` của bảng `table:cull` (3.7) mang đúng đại lượng này (review Codex r6: bản trước ghi cột `m_Δ` mà truyền `m_c`) |
+| `m_c` | `⌈Δmax × scale⌉` khi `≤ PARAM_CLAMP_PX` (px; tích và `⌈⌉` trong `f64`, so `2^14` **trước** khi đổi kiểu, WP-GLASS B.2, review Codex r7); vượt ⇒ **khúc xạ lùi** (bước 2 của 3.8), không kẹp lề rồi chạy, vì shader dịch mẫu tới `Δmax × scale` px (review Codex r8): lề khúc xạ **chưa** gồm vết song tuyến; `0` khi không có `Refraction` hoặc `Δmax = 0` | tham số `m_c` của hàm `panel` của mô hình và cột `m_c` của bảng `table:cull` (3.7) mang đúng đại lượng này (review Codex r6: bản trước ghi cột `m_Δ` mà truyền `m_c`) |
 | `m_Δ` | lề khúc xạ (px): `m_c + [σ_px < 0,25]` khi `m_c > 0`, ngược lại `0`; `0` ở WP này | `+1` khi σ 0 là vết lọc song tuyến của `N_Δ` trên `X` (WP-GLASS B.2); hàm `m_delta` của mô hình, cột `m_Δ` của `table:cull`; `m_Δ > 0` và `σ_px < 0,25` ⇒ đường thu mở rộng 3d (3.4) |
 | `A` | **vùng thu**: `align8((Ŝ ⊕ r))`, `align8` nới ra lưới `8ℤ²` của **toạ độ khung** (Q-K6) | không kẹp vào `G_P` (hàm đọc kẹp, dưới) |
 | `d(k)` | `min(8, d_σ · 2^k)`, `k = 0..3` | như WP-BLUR |
@@ -599,6 +599,12 @@ Kết cục theo ngân sách; cột cuối là luật của bản glassplan-fix5
 Test `backdrop_ladder_levels_split` (`bk3`): luật `k_b` (σ 0 không khúc xạ, đường 3c: `E*` vẫn hạ `k = 0..3`; hàng
 σ_b 24 px: một `k` chung), kỳ vọng viết sẵn từ bảng trên. Các hàng `m_c = 16` là test `refraction_ladder_step2` của
 WP-REFRACT (`rf3`, WP-GLASS B.3). Đột biến PK-35.
+
+**Miền của lề khúc xạ (review Codex r8).** Bước 1 chỉ xét khi `⌈Δmax × scale⌉ ≤ PARAM_CLAMP_PX` (3.3, WP-GLASS B.2);
+vượt ⇒ thẳng bước 2. Kiểm cạnh dưới không thay được điều kiện này: ở `d = 8` cạnh `L1`/`L2` chỉ ~`A/8`, nên lề kẹp nhỏ
+hơn dịch chuyển của shader vẫn qua (bảng `table:refraction_margin`, ca r8). Vét cạn với hằng nhỏ (`check_refraction_reads`
+của mô hình, test `refraction_capture_domain_exhaustive` ở WP-REFRACT `rf3`) kiểm sau mỗi quyết định: mọi texel đọc trong
+`A` hoặc khúc xạ lùi.
 
 **Giới hạn cạnh texture theo bậc (review r2b).** Mỗi bậc của bước 1 (và bước 2) kiểm cạnh của **target thật ở bậc đó**,
 không kiểm `A`: `d(k) = 1` (3a) và đường 3d ⇒ `X`/`Y` cỡ `A`; `d(k) > 1` (3b) ⇒ `L1`/`L2` cỡ `A/d(k)` (`A` căn 8 nên chia

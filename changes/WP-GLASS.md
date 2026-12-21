@@ -423,32 +423,48 @@ khai) ⇒ `rf0`. Cạnh `bk14` ⇒ `gl7` (review Codex r8): `gl7` đo bằng b�
   `thickness_new_monotone`). Trần 1024 dp giữ `thickness · 2 · (1 + K_DISP)` dưới 3.072, không tràn `f32` trong shader.
 - **Biên:** `gpu/backdrop_plan.rs` đặt `m_c = ⌈Δmax × scale⌉` và `m_Δ` của WP-BACKDROP 3.3: `m_Δ = m_c + [σ_px < 0,25]`
   khi `Δmax > 0` (tức `m_c > 0`), ngược lại 0; `Δmax` theo QĐ-7 (nhánh `b = 0` ⇒ 0; trần sau tán sắc), làm tròn theo C-R1. Một chỗ (`0019:346`).
-  **Kiểm giới hạn trước khi đổi kiểu** (review Codex r7): `checked_target_size` (`gpu/target.rs:13`) chỉ đòi `scale`
-  hữu hạn, dương và đích hợp lệ, nên `Δmax × scale` không bị chặn (scale `1e8` với đích vài pixel vẫn hợp lệ), trong khi
-  hộp của shader là `vec4<i32>` (WP-BACKDROP 3.6). Luật: `c = Δmax × scale` tính trong `f64` (`scale` là `f32` hữu hạn,
-  `Δmax ≤ MAX_OFFSET_DP`, nên `c` hữu hạn; trong `f32` thì tràn `+∞` ở `scale` gần `f32::MAX`), `m_c = min(⌈c⌉,
-  PARAM_CLAMP_PX)` với `PARAM_CLAMP_PX = 2^14` px (hằng của `gpu/shadow.rs` mà WP-BLUR 3.1 dùng cho `offset`), kẹp
-  **trước** khi đổi sang `i32` và **trước** khi cộng vào `Ŝ` (`m_Δ`, `A`). Với `Ŝ ⊆ D` và cạnh đích ≤ giới hạn texture,
-  mọi toạ độ của `A` khi đó nằm trong vài chục nghìn px, xa `i32::MAX`. Phương án lùi khi vùng thu không biểu diễn được
-  bằng target: không thêm lỗi công khai; lề kẹp làm `X` (cỡ `A`, đường 3d) hay `L1`/`L2` vượt giới hạn texture hoặc ngân
-  sách ⇒ thang H-K bỏ bậc rồi **bước 2 bỏ khúc xạ** (`m_Δ = 0`, WP-BACKDROP 3.8), đúng nguyên tắc đã duyệt của WP-BLUR
-  (kẹp `±2^14` px, tràn cạnh ⇒ lùi tất định) và thứ tự lùi `0019:246`. Bảng (mô hình, khoá `refraction_margin_cases`,
-  luật `check_margin_rules`; `Ŝ` trục x là 256 px sát mép phải đích 8.192, σ 0 nên `m_Δ = m_c + 1`; hai cột cuối là
-  bản không kiểm, đổi `as i32` bão hoà rồi cộng; đột biến loại *lề* "bỏ kiểm" đỏ):
+  **Miền của lề, kiểm trước khi đổi kiểu** (review Codex r7, r8): `checked_target_size` (`gpu/target.rs:13`) chỉ đòi
+  `scale` hữu hạn, dương và đích hợp lệ, nên `Δmax × scale` không bị chặn (scale `1e8` với đích vài pixel vẫn hợp lệ),
+  trong khi hộp của shader là `vec4<i32>` (WP-BACKDROP 3.6). Luật: `c = Δmax × scale` tính trong `f64` (`scale` là `f32`
+  hữu hạn, `Δmax ≤ MAX_OFFSET_DP`, nên `c` hữu hạn; trong `f32` thì tràn `+∞` ở `scale` gần `f32::MAX`); `⌈c⌉ ≤
+  PARAM_CLAMP_PX` (`2^14` px, hằng của `gpu/shadow.rs` mà WP-BLUR 3.1 dùng cho `offset`) ⇒ `m_c = ⌈c⌉`; `⌈c⌉ >
+  PARAM_CLAMP_PX` ⇒ **khúc xạ lùi** (bước 2 của thang WP-BACKDROP 3.8: `m_Δ = 0`, `effects_skipped += 1`), so trong `f64`
+  **trước** khi đổi sang `i32` và **trước** khi cộng vào `Ŝ` (`m_Δ`, `A`). **Không kẹp lề rồi chạy** (review Codex r8):
+  shader dịch mẫu tới `c` px (`|Δ_c(p)|` kẹp trần `MAX_REFRACTION_OFFSET_DP` mỗi pixel, QĐ-7, cùng trần với `Δmax` của
+  kế hoạch), nên `m_c < c` làm mẫu ra ngoài vùng thu, trái hợp đồng vùng đọc `0019:346`; bản fix7 kẹp `m_c` ở `2^14`
+  và dựa vào kiểm cạnh texture để lùi, nhưng ở `d = 8` cạnh `L1`/`L2` chỉ ~`A/8` (`Δmax` 64, scale 512, σ 256 px: 4.388 <
+  8.192) nên đường 3b vẫn chạy. Bất biến: khúc xạ chạy ⇒ dịch chuyển lấy mẫu lớn nhất `c ≤ m_c ≤ 2^14`, mọi toạ độ của
+  `A` trong vài chục nghìn px (xa `i32::MAX`). Lùi chỉ khi scale > 256 (`Δmax ≤ 64` dp), là hàng `Refraction` của bảng lùi
+  ADR ("thiếu tài nguyên cho vùng thu mở rộng", tất định theo scale như giới hạn cạnh), thứ tự `0019:246`; không thêm lỗi
+  công khai, không thêm hành vi ngoài ADR. Trong miền, `X` (đường 3d) hay `L1`/`L2` vượt giới hạn texture hoặc ngân sách
+  ⇒ thang bỏ bậc rồi bước 2 như cũ. Bảng (mô hình, khoá `refraction_margin_cases`, luật `check_margin_rules`; `Ŝ` 256 ×
+  256 sát góc đích 8.192 × 8.192, hai trục như nhau; σ 0 nên `m_Δ = m_c + 1`, σ > 0 nên `m_Δ = m_c`; cột cạnh là của
+  bước 1 ở bậc chạy, hoặc `k = 3` khi bỏ; hai cột cuối là bản không kiểm, đổi `as i32` bão hoà rồi cộng; đột biến loại
+  *lề* "bỏ kiểm", "bỏ lùi" đỏ). **Vét cạn** (mô hình `check_refraction_reads`, review Codex r8 (b)): hằng nhỏ cấu hình
+  được thay `PARAM_CLAMP_PX` ∈ {24, 40} và giới hạn texture ∈ {48, 96, 160}, `Δ` thô (cả trên trần 64 dp), σ (0, dưới
+  0,25 và dương tới `d = 8`), scale (lưới chung cộng biên `c` = miền − 1, miền, miền + 0,5), hộp `Ŝ` (góc, mép, giữa,
+  tràn, cả đích, ngoài đích); **sau mỗi quyết định** oracle độc lập từ hình học thô kiểm: mọi texel shader có thể đọc
+  (σ 0: song tuyến `⌊u⌋`, `⌊u⌋ + 1` của `p + Δ`; σ > 0: điểm mẫu nới `reach`) nằm trong `A`, target vừa giới hạn, `m_c`
+  trong miền; khúc xạ lùi thì có lý do (không lùi thừa). Đột biến loại *khúc xạ* (bỏ lùi, bỏ kẹp lề, bỏ kẹp dịch chuyển
+  trong shader, bỏ kiểm giới hạn ở đường 3b, bỏ `+1` song tuyến, luôn lùi) đều đỏ; "bỏ lùi" đỏ riêng ở ca r8 của bảng.
 
   <!-- model:table refraction_margin -->
-  | Ca | `Δmax` dp | scale | `c = Δmax × scale` (`f64`) | `m_c` (kẹp trước khi đổi kiểu) | `A` trục x | rộng `A` | đường (giới hạn 8.192) | không kiểm: `m_c` (`as i32` bão hoà) | không kiểm: `Ŝ.max + m_Δ` |
-  |---|---|---|---|---|---|---|---|---|---|
-  | X17 (1) | 8 | 2 | 16 | 16 | [7.912, 8.216) | 304 | 3d | 16 | 8.209 |
-  | trần − 1 | 63,99609375 | 256 | 16.383 | 16.383 | [-8.448, 24.576) | 33.024 | bước 2 (bỏ khúc xạ) | 16.383 | 24.576 |
-  | đúng trần | 64 | 256 | 16.384 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 16.384 | 24.577 |
-  | trần + 0,5 | 64 | 256,0078125 | 16.384,5 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 16.385 | 24.578 |
-  | `Ŝ.max + m_Δ` = `i32::MAX` | 63,999755799770355 | 33.554.432 | 2.147.475.454 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 2.147.475.454 | 2.147.483.647 |
-  | `Ŝ.max + m_Δ` = `i32::MAX` + 1 | 63,99975582957268 | 33.554.432 | 2.147.475.455 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 2.147.475.455 | tràn `i32` |
-  | `c` = `i32::MAX` | 63,99999997019768 | 33.554.432 | 2.147.483.647 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 2.147.483.647 | tràn `i32` |
-  | `c` = `i32::MAX` + 1 | 64 | 33.554.432 | 2.147.483.648 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 2.147.483.647 | tràn `i32` |
-  | scale `1e8` | 64 | 100.000.000 | 6.400.000.000 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 2.147.483.647 | tràn `i32` |
-  | scale `f32::MAX` | 64 | 3,403·10^38 | 2,178·10^40 | 16.384 | [-8.456, 24.584) | 33.040 | bước 2 (bỏ khúc xạ) | 2.147.483.647 | tràn `i32` |
+  | Ca | σ px | `Δmax` dp | scale | `c = Δmax × scale` (`f64`) | `m_c` (kiểm miền trước khi đổi kiểu) | `A` trục x (bước 1) | rộng `A` | cạnh target bước 1 (`A` hoặc `A/d`) | đường (giới hạn 8.192) | không kiểm: `m_c` (`as i32` bão hoà) | không kiểm: `Ŝ.max + m_Δ` |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | X17 (1) | 0 | 8 | 2 | 16 | 16 | [7.912, 8.216) | 304 | 304 | 3d, `k` = 0 | 16 | 8.209 |
+  | trần − 1 | 0 | 63,99609375 | 256 | 16.383 | 16.383 | [-8.448, 24.576) | 33.024 | 33.024 | bước 2 (bỏ khúc xạ: cạnh) | 16.383 | 24.576 |
+  | đúng trần | 0 | 64 | 256 | 16.384 | 16.384 | [-8.456, 24.584) | 33.040 | 33.040 | bước 2 (bỏ khúc xạ: cạnh) | 16.384 | 24.577 |
+  | trần + 0,5 | 0 | 64 | 256,0078125 | 16.384,5 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 16.385 | 24.578 |
+  | `Ŝ.max + m_Δ` = `i32::MAX` | 0 | 63,999755799770355 | 33.554.432 | 2.147.475.454 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 2.147.475.454 | 2.147.483.647 |
+  | `Ŝ.max + m_Δ` = `i32::MAX` + 1 | 0 | 63,99975582957268 | 33.554.432 | 2.147.475.455 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 2.147.475.455 | tràn `i32` |
+  | `c` = `i32::MAX` | 0 | 63,99999997019768 | 33.554.432 | 2.147.483.647 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 2.147.483.647 | tràn `i32` |
+  | `c` = `i32::MAX` + 1 | 0 | 64 | 33.554.432 | 2.147.483.648 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 2.147.483.647 | tràn `i32` |
+  | scale `1e8` | 0 | 64 | 100.000.000 | 6.400.000.000 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 2.147.483.647 | tràn `i32` |
+  | scale `f32::MAX` | 0 | 64 | 3,403·10^38 | 2,178·10^40 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 2.147.483.647 | tràn `i32` |
+  | σ 256, đúng trần | 256 | 64 | 256 | 16.384 | 16.384 | [-9.488, 25.616) | 35.104 | 4.388 | 3b, `k` = 0 | 16.384 | 24.576 |
+  | σ 256, trần + 0,5 | 256 | 64 | 256,0078125 | 16.384,5 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 16.385 | 24.577 |
+  | σ 256, scale 512 (r8) | 256 | 64 | 512 | 32.768 | — (ngoài miền) | — | — | — | bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`) | 32.768 | 40.960 |
+  | σ 8, đúng trần | 8 | 64 | 256 | 16.384 | 16.384 | [-8.496, 24.624) | 33.120 | 4.140 | 3b, `k` = 3 | 16.384 | 24.576 |
   <!-- /model:table -->
 
 - **Đường thu mở rộng khi σ 0** (review r1 CHẶN 1; WP-BACKDROP C-K25, 3.4 dòng 3d). `Backdrop` có `σ_px < 0,25` và
@@ -500,9 +516,9 @@ khai) ⇒ `rf0`. Cạnh `bk14` ⇒ `gl7` (review Codex r8): `gl7` đo bằng b�
 | **rf0** | Dò/ảnh mẫu trên home1 (không commit mã): ảnh `K_DISP` ∈ {0,25; 0,5; 1}, `bevel` > bán kính, `specular` cho chủ dự án (C-R3–C-R5); chi phí ba mẫu (llvmpipe, chỉ tương đối) | (báo cáo, ảnh) | `gl6` | S |
 | **rf1** | Tham chiếu CPU: trường `Δ_c` (QĐ-7), `Δmax`, lấy mẫu theo kênh, mặt nạ ở dải; X17 (a), (b), X21 (b) | `refraction_delta_max_cases` (X17 (a): tám ca của bảng B.2, kỳ vọng là hằng viết sẵn, không gọi hàm của `gpu/`), `refraction_margin_rounding_rule` (hàm làm tròn đứng riêng, đầu vào `c` viết sẵn: 16,0 ⇒ 16; 24,000000000000004 ⇒ 25; 20,000000000000004 ⇒ 21; 7,443609022556393 ⇒ 8; 0 ⇒ 0; 23,999999999999996 ⇒ 24), `refraction_reads_inside_capture` (X17 (b), gồm σ_b = 0 với vết song tuyến trên `X`), `refraction_band_delta_equals_edge` (X21 (b)), `refraction_field_symmetric` | `rf0` | M |
 | **rf2** | API `pub(crate)`: `Refraction` là biến thể riêng `EffectEntry::Refraction` (**không** thêm vào `Effect` đã công khai ở `gl6`; WP-BACKDROP 3.1, bảng `table:api`), kẹp, `check_chain` ca thật (X2: hai `Refraction`, không `Backdrop`) | `effect_variants_not_public_before_gl6` mở rộng (cặp `compile_fail`/đối chứng cho `Effect::Refraction`, kiểu `Refraction`), `refraction_ctor_clamps`, `refraction_thickness_clamp_monotone` (`thickness` ∈ {0; 12; 100; 1.000; 1.024; 1.025; `1e6`; `f32::MAX`; `+∞`} × lưới `ior`/`dispersion` của B.2: `Δmax` không giảm, 1.025 trở lên cho cùng `Δmax` như 1.024, ca `ior` 1,1 ở `+∞` cho 64 dp), `refraction_ctor_clamps` (mỗi ô của bảng `table:refraction_normalize` B.2: hàm dựng với đầu vào cột ⇒ giá trị ô, so bit), `refraction_with_effects_renormalizes` (gán thẳng từng đầu vào của bảng `table:refraction_normalize`, gồm NaN, `−∞`, `+∞`, `f32::MAX`, vào từng trường rồi `with_effects` ⇒ (i) **mọi** trường `f32` của `Refraction` trong `effects()` có `is_finite()`; (ii) bằng **hằng kỳ vọng độc lập** viết sẵn trong test, chép từ bảng (không gọi hàm dựng hay hàm chuẩn hoá của mã); (iii) bằng kết quả hàm dựng cùng đầu vào và `layer == layer.clone()`. (i), (ii) cần vì `+∞ == +∞`: chỉ so với hàm dựng và `layer.clone()` vẫn xanh khi bất biến hữu hạn bị vi phạm, review Codex r5), `with_effects_refraction_errors` | `rf1` | S |
-| **rf3** | Kế hoạch: `m_Δ` (B.2), H-K bước 2, byte, X14 (a) ca `Backdrop + Refraction` | `refraction_capture_region` (gồm σ 0: `m_Δ` có `+1`, byte `4·\|Ŝ\| + 4·\|A\|`), `refraction_ladder_step2` (các hàng `m_c = 16` của bảng `table:hk_ladder` WP-BACKDROP 3.8: σ 0 bước 1 giữ đường 3d và hạ `E*` `k = 0..3` trước khi bước 2 bỏ `X`; `A` của bước 2 bằng `A` của cùng lớp không `Refraction`, cố định qua `k` (I-K6 WP-BACKDROP); PK-35), `refraction_margin_clamped_before_cast` (CPU: mười ca của bảng `table:refraction_margin` B.2, kỳ vọng viết sẵn: `m_c`, `A`, đường; không panic, không tràn ở bản debug), `effect_bounds_backdrop_refraction` (X17 (a): tám ca của bảng B.2 trên `effect_chain_bounds` và `gpu/backdrop_plan.rs`, kỳ vọng viết sẵn) | `rf2` | M |
+| **rf3** | Kế hoạch: `m_Δ` (B.2), H-K bước 2, byte, X14 (a) ca `Backdrop + Refraction` | `refraction_capture_region` (gồm σ 0: `m_Δ` có `+1`, byte `4·\|Ŝ\| + 4·\|A\|`), `refraction_ladder_step2` (các hàng `m_c = 16` của bảng `table:hk_ladder` WP-BACKDROP 3.8: σ 0 bước 1 giữ đường 3d và hạ `E*` `k = 0..3` trước khi bước 2 bỏ `X`; `A` của bước 2 bằng `A` của cùng lớp không `Refraction`, cố định qua `k` (I-K6 WP-BACKDROP); PK-35), `refraction_margin_clamped_before_cast` (CPU: mười bốn ca của bảng `table:refraction_margin` B.2, kỳ vọng viết sẵn: `m_c` hoặc lùi vì miền, `A`, cạnh target, đường; không panic, không tràn ở bản debug; ca r8 σ 256 scale 512 lùi), `refraction_capture_domain_exhaustive` (CPU: lưới hằng nhỏ của B.2 "Vét cạn", `PARAM_CLAMP_PX` và giới hạn texture là tham số của hàm thuần; oracle độc lập viết trong test từ hình học thô: sau mỗi quyết định mọi texel đọc nằm trong `A` hoặc khúc xạ lùi, và không lùi thừa), `effect_bounds_backdrop_refraction` (X17 (a): tám ca của bảng B.2 trên `effect_chain_bounds` và `gpu/backdrop_plan.rs`, kỳ vọng viết sẵn) | `rf2` | M |
 | **rf4** | GPU: `N_Δ`, `specular`, đường thu mở rộng σ 0 (pass `Cap`, B.2); X9, X17 (c), X21 (c) | `refraction_zero_thickness_matches_backdrop` (≤ 1/255, `specular = 0`), `refraction_flat_center_matches_backdrop`, `refraction_bevel_zero_matches_backdrop`, `refraction_symmetric_image`, X17 (c) `refraction_dispersion_inside_capture_gpu`, X21 (c) `refraction_band_gpu` (σ 0 ⇒ đường 3d), `refraction_sigma_zero_capture_gpu` (σ 0, `dispersion` 0 và 1, dải màu đánh dấu ngay trong mép `A`: ảnh khớp tham chiếu CPU, không kẹp cạnh; `effect_passes == 1`, `backdrop_bytes` bằng mô hình) | `rf3` | M |
-| **rf5** | Lùi, damage, `B_eff` (X18 ca refraction), X15, ngẫu nhiên, kit đột biến (X17 (d), X21 (d) và PR-1..PR-12 của B.3) | `refraction_fallback_counts_two`, `x18_refraction_*`, `refraction_random_gpu_scenes`, kit | `rf4` | M |
+| **rf5** | Lùi, damage, `B_eff` (X18 ca refraction), X15, ngẫu nhiên, kit đột biến (X17 (d), X21 (d) và PR-1..PR-16 của B.3) | `refraction_fallback_counts_two`, `x18_refraction_*`, `refraction_random_gpu_scenes`, kit | `rf4` | M |
 | **rf6** | Công khai `Refraction` (chủ dự án): `EffectEntry::Refraction` thành `Effect::Refraction` (cộng thêm), kiểu sang `pub`; `EffectEntry` chỉ còn `Effect(..)` nên gộp danh sách lưu về `Effect` (dọn dẹp, không đổi API); `SDK.md`, ví dụ M-V4 (điều khiển nút/thanh trượt/tab, cửa sổ; CI chỉ biên dịch), đo RF-1, RF-3; 2 vòng chủ dự án | `check_user_docs.py`, doctest (ca `compile_fail` của `Refraction` đổi thành doctest biên dịch được), bộ đo | `rf5`, WP-SCENE | M |
 
 Tổng phần B: **7 bước** (2 S: `rf0`, `rf2`; 5 M).
@@ -523,6 +539,10 @@ Kit PR (ngoài đột biến của X17 (d), X21 (d); "bắt bởi" là dự đo�
 | PR-10 | `with_effects` không kẹp lại `thickness`/`ior` gán thẳng | `refraction_with_effects_renormalizes` |
 | PR-11 | Bỏ chuẩn hoá `bevel` khi dựng (chỉ NaN/âm như bản trước review Codex r5; `+∞` lưu trong `effects()`) | `refraction_with_effects_renormalizes` ((i) `is_finite` đỏ, (ii) hằng 1.024 đỏ), `refraction_ctor_clamps`; mô hình: đột biến loại *chuẩn hoá* |
 | PR-12 | `Refraction` thêm thẳng vào `Effect` ở `rf2` (công khai trước `rf6`, review Codex r6) | `effect_variants_not_public_before_gl6` (ca `compile_fail` của `Effect::Refraction` biên dịch được); mô hình: đột biến loại *API* |
+| PR-13 | Kẹp `m_c` ở `PARAM_CLAMP_PX` rồi vẫn chạy khúc xạ (bản fix7, review Codex r8) | `refraction_capture_domain_exhaustive`; `refraction_margin_clamped_before_cast` ca r8; mô hình: đột biến loại *khúc xạ*, *lề* |
+| PR-14 | `m_c = ⌈c⌉` không kiểm miền | `refraction_capture_domain_exhaustive` (`m_c` > miền); `refraction_margin_clamped_before_cast` (tràn `i32` ở bản debug) |
+| PR-15 | Bỏ kiểm giới hạn texture ở đường 3b | `refraction_capture_domain_exhaustive`; `backdrop_ladder_texture_limit_per_level` (WP-BACKDROP `bk3`) |
+| PR-16 | Shader không kẹp `Δ_c` vào `MAX_REFRACTION_OFFSET_DP` (kế hoạch vẫn kẹp `Δmax`) | X17 (c) `refraction_dispersion_inside_capture_gpu` ở ca X17 (4), (5) (`Δ` thô vượt trần); mô hình: đột biến loại *khúc xạ* |
 
 ## B.4 Câu hỏi (phần B)
 
@@ -552,6 +572,10 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 - Vị trí tệp `MANUAL-CHECKS.md` (C-G8).
 - Chi phí ba mẫu khúc xạ; `Δmax` ở `f32` (C-R1); đường nối góc (C-R5).
 - Đường thu mở rộng σ 0 (B.2): `+1` vết song tuyến suy ra từ văn bản, chưa chạy; X17 (b) kiểm.
+- Miền của lề khúc xạ (B.2, review Codex r8): vét cạn `check_refraction_reads` là mô hình CPU trên lưới hằng nhỏ, chưa có
+  mã; oracle σ > 0 coi `reach(σ)` phủ cả vết song tuyến của mẫu dịch (hợp đồng WP-BLUR, X17 (b) kiểm trên GPU); `|Δ_c(p)|`
+  của shader `f32` không vượt `Δmax` `f64` của kế hoạch quá phần dư của `⌈⌉`, `+1` (σ 0) hay `reach` (σ > 0): suy ra, X17
+  (b), (c) kiểm.
 - Mọi tên của WP-BACKDROP/WP-BLUR/WP-LAYER chưa có mã (C-K23).
 - `then` trung gian `f64` (A.3.4): Rust không tự gộp phép nhân-cộng thành FMA (theo hiểu biết, chưa trích tài liệu);
   làm tròn hai lần (`f64` rồi `f32`) có thể khác làm tròn đúng một lần ở bit cuối, nhưng tất định vì thứ tự cố định.

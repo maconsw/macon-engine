@@ -110,7 +110,7 @@ def panel(box, dst, sigma_px, k=0, m_c=0, content=None):
         a = align8(s_hat, r)
         aw, ah = size(a)
         x = 4 * aw * ah
-        return dict(path="3d", d=1, r=r, A=(aw, ah), lvl=0, bhat=bhat, X=x, total=bhat + x, passes=1,
+        return dict(path="3d", d=1, r=r, A=(aw, ah), box_A=a, lvl=0, bhat=bhat, X=x, total=bhat + x, passes=1,
                     reads=aw * ah + sb * (1 + 4), segments=1, backdrops=1, strip=None)
     ds = d_sigma(sigma_px)
     d = min(8, ds * 2 ** k)
@@ -121,8 +121,9 @@ def panel(box, dst, sigma_px, k=0, m_c=0, content=None):
     lvl = 2 * 4 * lw * lh
     kk = kernel(sigma_px, d)
     reads = (0 if d == 1 else aw * ah) + 2 * (2 * kk + 1) * lw * lh + sb * (1 + (1 if d == 1 else 4))
-    return dict(path="3a" if d == 1 else "3b", d=d, ds=ds, r=r, A=(aw, ah), level=(lw, lh), lvl=lvl, bhat=bhat,
-                X=0, total=lvl + bhat, passes=2 if d == 1 else 3, reads=reads, segments=1, backdrops=1, strip=None)
+    return dict(path="3a" if d == 1 else "3b", d=d, ds=ds, r=r, A=(aw, ah), box_A=a, level=(lw, lh), lvl=lvl,
+                bhat=bhat, X=0, total=lvl + bhat, passes=2 if d == 1 else 3, reads=reads, segments=1, backdrops=1,
+                strip=None)
 
 
 def quadrants(w, h):
@@ -819,67 +820,250 @@ def step_ref_regressions(texts):
 
 
 # ---------------------------------------------------------------------------------------------
-# Lề khúc xạ pixel có kiểm giới hạn (WP-GLASS B.2; review Codex r7). `checked_target_size` (`gpu/target.rs:13`) chỉ đòi
-# `scale` hữu hạn, dương và đích hợp lệ, nên `Δmax × scale` không bị chặn (scale `1e8`, `Δmax` 64 ⇒ 6,4 tỷ px). Tính
-# trong `f64`, kẹp vào `PARAM_CLAMP_PX` TRƯỚC khi đổi kiểu và trước khi cộng vào hộp, cùng nguyên tắc `offset` của WP-BLUR
-# 3.1 (`gpu/shadow.rs`). Lề kẹp làm `A` vượt giới hạn texture ⇒ thang H-K bỏ bậc, rồi bước 2 bỏ khúc xạ (3.8).
+# Lề khúc xạ pixel và miền của vùng thu (WP-GLASS B.2; review Codex r7, r8). `checked_target_size` (`gpu/target.rs:13`)
+# chỉ đòi `scale` hữu hạn, dương và đích hợp lệ, nên `c = Δmax × scale` không bị chặn (scale `1e8`, `Δmax` 64 ⇒ 6,4 tỷ
+# px). `c` và `⌈c⌉` tính trong `f64`; `m_c = ⌈c⌉` chỉ khi `⌈c⌉ ≤ PARAM_CLAMP_PX` (so TRƯỚC khi đổi kiểu và trước khi cộng
+# vào hộp), ngược lại khúc xạ LÙI (bước 2 của thang H-K, `m_Δ = 0`; hàng `Refraction` của bảng lùi `0019`, "thiếu tài
+# nguyên cho vùng thu mở rộng"). Lý do (review Codex r8): shader dịch mẫu tới `c` px, nên kẹp `m_c` dưới `c` rồi vẫn chạy
+# (bản fix7) làm mẫu ra ngoài vùng thu; kiểm cạnh texture không cứu được vì ở `d = 8` cạnh `L1`/`L2` chỉ ~`A/8` (Δmax 64,
+# scale 512, σ 256: 4.388 < 8.192). Bất biến: khúc xạ chạy ⇒ dịch chuyển lấy mẫu lớn nhất `c ≤ m_c ≤ PARAM_CLAMP_PX`.
 PARAM_CLAMP_PX = 2 ** 14
 I32_MIN, I32_MAX = -2 ** 31, 2 ** 31 - 1
 MAX_TEXTURE_DIM = 8192  # `max_texture_dimension_2d` của `Limits::default()` (WP-BLUR 3.7)
-MARGIN_SHAT_X = (8192 - 256, 8192)  # trục x của `Ŝ`: 256 px sát mép phải đích 8.192 (toạ độ lớn nhất có thể), σ 0
+# `Ŝ` của bảng lề: 256 × 256 sát góc phải dưới của đích 8.192 × 8.192 (toạ độ lớn nhất có thể; hai trục như nhau).
+MARGIN_BOX, MARGIN_DST = (8192 - 256, 8192 - 256, 8192, 8192), (8192, 8192)
 F32_MAX = 3.4028234663852886e38
 
 
-def _margin_clamp(m):
-    """Kẹp lề nguyên (đã `⌈⌉` trong `f64`) vào `PARAM_CLAMP_PX`, trước khi đổi sang `i32`."""
-    return min(m, PARAM_CLAMP_PX)
+def _margin_domain(m, clamp):
+    """`m` (= `⌈c⌉`, nguyên trong `f64`) nếu trong miền `[0, clamp]` của vùng thu; None ⇒ khúc xạ lùi."""
+    return m if m <= clamp else None
 
 
-def refraction_margin_px(dmax, scale):
-    """`m_c` (px) = `min(⌈Δmax × scale⌉, PARAM_CLAMP_PX)`, tích và `⌈⌉` trong `f64`. `scale` là `f32` hữu hạn dương và
-    `Δmax ≤ MAX_OFFSET_DP`, nên tích hữu hạn trong `f64` (≤ 64 × `f32::MAX`; trong `f32` thì tràn `+∞`)."""
+def refraction_margin_px(dmax, scale, clamp=None):
+    """`m_c` (px) = `⌈Δmax × scale⌉` (tích và `⌈⌉` trong `f64`) khi `≤ PARAM_CLAMP_PX`; None ⇒ khúc xạ lùi (bước 2).
+    `scale` là `f32` hữu hạn dương và `Δmax ≤ MAX_OFFSET_DP`, nên tích hữu hạn trong `f64` (trong `f32` thì tràn `+∞`)."""
+    clamp = PARAM_CLAMP_PX if clamp is None else clamp
     c = dmax * scale
-    return _margin_clamp(math.ceil(c)) if c > 0 else 0
+    return _margin_domain(math.ceil(c), clamp) if c > 0 else 0
 
 
-def margin_case(dmax, scale):
-    """Một ca của bảng `table:refraction_margin`: (`c`, `m_c`, `A` trục x, rộng `A`, đường; `m_c` nếu không kiểm (đổi
+def target_edge(p):
+    """Cạnh lớn nhất của target thật của đường (WP-BACKDROP 3.8 "Giới hạn cạnh texture theo bậc"): 3a, 3d ⇒ `A`
+    (`X`/`Y`); 3b ⇒ `A/d` (`L1`/`L2`); 3c, tràn, cull ⇒ 0 (`B̂ ⊆ D`)."""
+    if p["path"] == "3b":
+        return max(p["level"])
+    return max(p["A"]) if p["path"] in ("3a", "3d") else 0
+
+
+def _edge_ok(p, lim):
+    return target_edge(p) <= lim
+
+
+def refraction_decision(box, dst, sigma_px, dmax, scale, lim=None, clamp=None):
+    """Bước 1, 2 của thang H-K (WP-BACKDROP 3.8) cho lớp `[Backdrop σ, Refraction Δmax]` khi ngân sách đủ (chỉ miền của
+    lề và giới hạn cạnh quyết định). Trả (bước, k, `m_c`, panel): "1" khúc xạ chạy; "2" khúc xạ lùi (`m_c` None khi vì
+    miền); "3" mọi bậc của bước 1, 2 vượt cạnh (backdrop lùi đặc, F3)."""
+    lim = MAX_TEXTURE_DIM if lim is None else lim
+    mc = refraction_margin_px(dmax, scale, clamp)
+    for step, m in (("1", mc), ("2", 0)):
+        if m is None:
+            continue
+        for k in range(4):
+            p = panel(box, dst, sigma_px, backdrop_level(sigma_px, k), m)
+            if _edge_ok(p, lim):
+                return step, k, mc, p
+    return "3", None, mc, None
+
+
+def margin_case(dmax, scale, sigma=0):
+    """Một ca của bảng `table:refraction_margin` (`Ŝ` = `MARGIN_BOX`): (`c`, `m_c` hoặc None (lùi vì miền), `A` trục x
+    của bước 1 hoặc None, rộng `A`, cạnh target của bước 1 ở bậc chạy hoặc `k = 3`, đường, `m_c` nếu không kiểm (đổi
     `as i32` bão hoà), `Ŝ.max + m_Δ` không kiểm hoặc None khi tràn `i32`)."""
     c = dmax * scale
-    mc = refraction_margin_px(dmax, scale)
-    md = m_delta(0, mc)
-    a0, a1 = math.floor((MARGIN_SHAT_X[0] - md) / 8) * 8, math.ceil((MARGIN_SHAT_X[1] + md) / 8) * 8
-    path = "3d" if a1 - a0 <= MAX_TEXTURE_DIM else "bước 2"
+    step, k, mc, p = refraction_decision(MARGIN_BOX, MARGIN_DST, sigma, dmax, scale)
+    if mc is None:
+        a, edge, path = None, None, "bước 2 (miền)"
+    else:
+        tried = p if step == "1" else panel(MARGIN_BOX, MARGIN_DST, sigma, backdrop_level(sigma, 3), mc)
+        a, edge = tried["box_A"], target_edge(tried)
+        path = f"{p['path']}, k {k}" if step == "1" else "bước 2 (cạnh)"
     naive = min(math.ceil(c), I32_MAX) if c > 0 else 0
-    s = MARGIN_SHAT_X[1] + m_delta(0, naive)
-    return c, mc, (a0, a1), a1 - a0, path, naive, (s if s <= I32_MAX else None)
+    s = MARGIN_BOX[2] + m_delta(sigma, naive)
+    return (c, mc, (a[0], a[2]) if a else None, a[2] - a[0] if a else None, edge, path, naive,
+            (s if s <= I32_MAX else None))
 
 
-MARGIN_CASES = (  # (ca, Δmax dp, scale)
-    ("X17 (1)", 8.0, 2.0), ("trần − 1", 16383 / 256, 256.0), ("đúng trần", 64.0, 256.0),
-    ("trần + 0,5", 64.0, 256.0078125),
+MARGIN_CASES = (  # (ca, Δmax dp, scale, σ px)
+    ("X17 (1)", 8.0, 2.0, 0), ("trần − 1", 16383 / 256, 256.0, 0), ("đúng trần", 64.0, 256.0, 0),
+    ("trần + 0,5", 64.0, 256.0078125, 0),
     # Biên của phép cộng không kiểm: `Ŝ.max + m_Δ` đúng `i32::MAX` (σ 0: `m_Δ = m_c + 1`), rồi thêm 1 thì tràn.
-    ("`Ŝ.max + m_Δ` = `i32::MAX`", (I32_MAX - 8192 - 1) / 2 ** 25, 2.0 ** 25),
-    ("`Ŝ.max + m_Δ` = `i32::MAX` + 1", (I32_MAX - 8192) / 2 ** 25, 2.0 ** 25),
-    ("`c` = `i32::MAX`", I32_MAX / 2 ** 25, 2.0 ** 25), ("`c` = `i32::MAX` + 1", 64.0, 2.0 ** 25),
-    ("scale `1e8`", 64.0, 1e8), ("scale `f32::MAX`", 64.0, F32_MAX),
+    ("`Ŝ.max + m_Δ` = `i32::MAX`", (I32_MAX - 8192 - 1) / 2 ** 25, 2.0 ** 25, 0),
+    ("`Ŝ.max + m_Δ` = `i32::MAX` + 1", (I32_MAX - 8192) / 2 ** 25, 2.0 ** 25, 0),
+    ("`c` = `i32::MAX`", I32_MAX / 2 ** 25, 2.0 ** 25, 0), ("`c` = `i32::MAX` + 1", 64.0, 2.0 ** 25, 0),
+    ("scale `1e8`", 64.0, 1e8, 0), ("scale `f32::MAX`", 64.0, F32_MAX, 0),
+    # σ > 0 (review Codex r8): `d = 8` (σ 256) có `L1`/`L2` ~`A/8`, vừa giới hạn ở mọi lề trong miền.
+    ("σ 256, đúng trần", 64.0, 256.0, 256), ("σ 256, trần + 0,5", 64.0, 256.0078125, 256),
+    ("σ 256, scale 512 (r8)", 64.0, 512.0, 256), ("σ 8, đúng trần", 64.0, 256.0, 8),
 )
 
 
 def check_margin_rules():
-    """Mọi toạ độ của `A` (và rộng) biểu diễn được bằng `i32` của hộp shader (`vec4<i32>`), `m_c ≤ PARAM_CLAMP_PX`,
-    `m_c` không giảm theo `c`. Rỗng = đạt."""
-    fails, prev = [], None
-    for name, dmax, scale in sorted(MARGIN_CASES, key=lambda x: x[1] * x[2]):
-        c, mc, (a0, a1), w, _p, _n, _s = margin_case(dmax, scale)
-        if not all(I32_MIN <= v <= I32_MAX for v in (mc, m_delta(0, mc), a0, a1, w)):
-            fails.append(f"lề khúc xạ ca {name}: m_c {mc}, A [{a0}, {a1}) không biểu diễn được bằng i32")
-        if mc > PARAM_CLAMP_PX:
-            fails.append(f"lề khúc xạ ca {name}: m_c {mc} > PARAM_CLAMP_PX")
+    """Mọi toạ độ của `A` (và rộng) biểu diễn được bằng `i32` của hộp shader (`vec4<i32>`), `c ≤ m_c ≤ PARAM_CLAMP_PX`
+    khi khúc xạ chạy, `m_c` không giảm theo `c`, miền đơn điệu (đã lùi vì miền thì `c` lớn hơn cũng lùi), và oracle độc
+    lập của `check_refraction_reads` đạt ở mọi ca. Rỗng = đạt."""
+    fails, prev, out_of_domain = [], None, False
+    for name, dmax, scale, sig in sorted(MARGIN_CASES, key=lambda x: x[1] * x[2]):
+        c, mc, ax, w, _e, path, _n, _s = margin_case(dmax, scale, sig)
+        if mc is None:
+            out_of_domain = True
+            if not path.startswith("bước 2"):
+                fails.append(f"lề khúc xạ ca {name}: ngoài miền mà đường {path}")
+            continue
+        if out_of_domain:
+            fails.append(f"lề khúc xạ ca {name}: miền không đơn điệu theo c")
+        if not all(I32_MIN <= v <= I32_MAX for v in (mc, m_delta(sig, mc), ax[0], ax[1], w)):
+            fails.append(f"lề khúc xạ ca {name}: m_c {mc}, A {ax} không biểu diễn được bằng i32")
+        if not c <= mc <= PARAM_CLAMP_PX:
+            fails.append(f"lề khúc xạ ca {name}: m_c {mc} ngoài [c, PARAM_CLAMP_PX] (c {c})")
         if prev is not None and mc < prev:
             fails.append(f"lề khúc xạ ca {name}: m_c giảm khi c tăng")
         prev = mc
+        dec = refraction_decision(MARGIN_BOX, MARGIN_DST, sig, dmax, scale)
+        fails += refraction_read_oracle(MARGIN_BOX, MARGIN_DST, sig, dmax, scale, dec, MAX_TEXTURE_DIM, PARAM_CLAMP_PX)
     return fails
+
+
+# Vét cạn phần khúc xạ (review Codex r8, lớp lỗi "giới hạn chỉ kiểm ở đường nghĩ tới", cùng họ PERF2): hằng NHỎ cấu hình
+# được thay `PARAM_CLAMP_PX` (`clamp`) và giới hạn texture (`lim`) để mọi đường (3a, 3b ở `d` 2..8, 3c, 3d, lùi vì miền,
+# lùi vì cạnh, cull) đều xảy ra trên lưới nhỏ; mỗi quyết định của `refraction_decision` được kiểm NGAY bằng oracle độc
+# lập `refraction_read_oracle`. Thô: `Δ` thô trước trần (cả trên `MAX_OFFSET_DP`), σ (0 và dương, `d` 1..8), scale (lưới
+# chung cộng biên `c` = clamp − 1, clamp, clamp + 0,5 cho mỗi `Δmax`), hộp `Ŝ` (góc, mép, giữa, tràn đích, cả đích,
+# ngoài đích).
+REFR_ENUM_CLAMPS = (24, 40)
+REFR_ENUM_LIMS = (48, 96, 160)
+REFR_ENUM_SIGMAS = (0, 0.2, 0.25, 3, 8.5, 16, 33, 40, 70)
+REFR_ENUM_DMAX = (0, 0.3, 2.5, 8, 12.000000000000002, 63.75, 64, 64.5, 1000)
+REFR_ENUM_SCALES = (0.25, 0.5, 1, 1.5, 3, 4)
+
+
+def _shader_disp_cap(dmax_raw):
+    """Trần `|Δ_c(p)|` (dp, sau tán sắc) mà shader áp mỗi pixel (QĐ-7, `MAX_REFRACTION_OFFSET_DP`)."""
+    return min(dmax_raw, MAX_OFFSET_DP)
+
+
+def _plan_dmax(dmax_raw):
+    """`Δmax` (dp) mà kế hoạch dùng cho lề (QĐ-7, cùng trần)."""
+    return min(dmax_raw, MAX_OFFSET_DP)
+
+
+def refraction_read_oracle(box, dst, sigma_px, dmax_raw, scale, dec, lim, clamp):
+    """Oracle ĐỘC LẬP từ hình học thô (phần an toàn không gọi `align8`, `m_delta`, `panel`, `refraction_margin_px`; chỉ
+    phần "không lùi thừa" dùng `panel` của mô hình): rỗng = đạt.
+    Khúc xạ chạy với dịch chuyển `D = trần(Δ thô) × scale > 0` ⇒ đường 3a/3b/3d, `m_c ≤ clamp`, toạ độ trong `i32`, mọi
+    target vừa `lim`, và mọi texel shader có thể đọc nằm trong `A`: σ < 0,25 (3d) mẫu tại `p + Δ` (`p` tâm texel nguyên,
+    `|Δ| ≤ D` mỗi trục), song tuyến chạm `⌊u⌋` và `⌊u⌋ + 1`; σ ≥ 0,25 điểm mẫu nới `reach(σ)` (tầm của chuỗi mờ ở bậc
+    thô nhất, hợp đồng WP-BLUR; phần dư của `reach` phủ vết song tuyến, X17 (b)). Khúc xạ lùi ⇒ có lý do: `⌈c⌉ > clamp`
+    hoặc không bậc nào của bước 1 vừa `lim` (không lùi thừa)."""
+    step, k, mc, p = dec
+    tag = f"(Ŝ {box}, đích {dst}, σ {sigma_px}, Δ thô {dmax_raw}, scale {scale}, lim {lim}, clamp {clamp})"
+    x0, y0, x1, y1 = max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1])
+    if x1 <= x0 or y1 <= y0:
+        return [] if p is not None and p["path"] in ("cull", "tràn") else [f"khúc xạ: Ŝ rỗng mà quyết định {dec[:3]} {tag}"]
+    disp = _shader_disp_cap(dmax_raw) * scale
+    c = _plan_dmax(dmax_raw) * scale
+    if step != "1":
+        need = math.ceil(c) if c > 0 else 0
+        if need <= clamp and any(target_edge(panel(box, dst, sigma_px, backdrop_level(sigma_px, kk), need)) <= lim
+                                 for kk in range(4)):
+            return [f"khúc xạ lùi thừa ở bước {step}: ⌈c⌉ {need} trong miền và có bậc vừa {tag}"]
+        return []
+    if disp == 0:
+        return []
+    if p["path"] not in ("3a", "3b", "3d"):
+        return [f"khúc xạ chạy, dịch {disp} px mà đường {p['path']} không có vùng thu mở rộng {tag}"]
+    fails = []
+    a0, b0, a1, b1 = p["box_A"]
+    if mc is None or mc > clamp or not all(I32_MIN <= v <= I32_MAX for v in (mc, a0, b0, a1, b1, a1 - a0, b1 - b0)):
+        fails.append(f"khúc xạ: m_c {mc} ngoài miền clamp hoặc A {p['box_A']} ngoài i32 {tag}")
+    d = 1 if sigma_px < 0.25 else p["d"]
+    if (a1 - a0) % d or (b1 - b0) % d or max(a1 - a0, b1 - b0) // d > lim:
+        fails.append(f"khúc xạ: target {a1 - a0} × {b1 - b0} / d {d} vượt giới hạn {lim} {tag}")
+    for lo, hi, amin, amax, ax in ((x0, x1, a0, a1, "x"), (y0, y1, b0, b1, "y")):
+        if sigma_px < 0.25:
+            first, last = math.floor(lo - disp), math.floor(hi - 1 + disp) + 1
+        else:
+            first, last = lo - disp - reach(sigma_px), hi - 1 + disp + reach(sigma_px)
+        if first < amin or last > amax - 1:
+            fails.append(f"khúc xạ: trục {ax} đọc [{first}, {last}] ngoài A [{amin}, {amax - 1}] (dịch {disp} px, "
+                         f"m_c {mc}, đường {p['path']}, k {k}) {tag}")
+    return fails
+
+
+def refr_enum_boxes(lim):
+    """Đích `lim × lim/2` và các hộp `Ŝ` thô của lưới vét cạn."""
+    w, h = lim, lim // 2
+    return (w, h), ((0, 0, 8, 8), (w - 8, h - 8, w, h), (16, 8, 40, 24), (-5, -5, 13, 13), (0, 0, w, h),
+                    (w + 3, 0, w + 9, 4))
+
+
+def refr_enum_scales(clamp):
+    """Lưới scale chung cộng biên của miền: `Δmax × scale` = clamp − 1, clamp, clamp + 0,5 với mỗi `Δmax > 0`."""
+    dms = {_plan_dmax(x) for x in REFR_ENUM_DMAX if x > 0}
+    return tuple(sorted(set(REFR_ENUM_SCALES) | {(clamp + e) / dm for dm in dms for e in (-1, 0, 0.5)}))
+
+
+def check_refraction_reads(first=False):
+    """Vét cạn lưới hằng nhỏ. Trả (lỗi, số trạng thái, số trạng thái khúc xạ chạy có dịch chuyển, đường đã gặp)."""
+    fails, n, n_run, paths = [], 0, 0, set()
+    for clamp in REFR_ENUM_CLAMPS:
+        scales = refr_enum_scales(clamp)
+        for lim in REFR_ENUM_LIMS:
+            dst, boxes = refr_enum_boxes(lim)
+            for box in boxes:
+                for sig in REFR_ENUM_SIGMAS:
+                    for raw in REFR_ENUM_DMAX:
+                        for sc in scales:
+                            n += 1
+                            dec = refraction_decision(box, dst, sig, _plan_dmax(raw), sc, lim, clamp)
+                            f = refraction_read_oracle(box, dst, sig, raw, sc, dec, lim, clamp)
+                            run = dec[0] == "1" and raw * sc > 0
+                            n_run += run
+                            paths.add(f"{dec[0]}:{dec[3]['path'] if dec[3] else '—'}"
+                                      + (":miền" if dec[2] is None else ""))
+                            if f:
+                                fails += f
+                                if first:
+                                    return fails, n, n_run, paths
+    return fails, n, n_run, paths
+
+
+# Đột biến của phần khúc xạ: (tên, vá, ca của `MARGIN_CASES` phải đỏ riêng hoặc None).
+REFRACT_MUTANTS = (
+    ("bỏ lùi: kẹp m_c ở PARAM_CLAMP_PX rồi vẫn chạy (bản fix7; review Codex r8)",
+     {"_margin_domain": lambda m, cl: min(m, cl)}, "σ 256, scale 512 (r8)"),
+    ("bỏ kẹp lề: m_c = ⌈c⌉ không kiểm miền", {"_margin_domain": lambda m, cl: m}, None),
+    ("bỏ kẹp dịch chuyển: shader không kẹp Δ_c vào trần MAX_OFFSET_DP", {"_shader_disp_cap": lambda d: d}, None),
+    ("bỏ kiểm giới hạn texture ở đường 3b", {"_edge_ok": lambda p, lim: p["path"] == "3b" or target_edge(p) <= lim},
+     None),
+    ("bỏ +1 song tuyến ở σ 0 (m_Δ = m_c)", {"m_delta": lambda s, m: m}, None),
+    ("luôn lùi khúc xạ", {"refraction_margin_px": lambda *a, **kw: None}, None),
+)
+
+
+def refract_mutant_fails(patches, case):
+    """Lỗi của vét cạn (dừng ở lỗi đầu) và, nếu có, của ca thật `case` dưới vá."""
+    def run():
+        f = check_refraction_reads(first=True)[0]
+        if case is not None:
+            name, dmax, scale, sig = next(x for x in MARGIN_CASES if x[0] == case)
+            dec = refraction_decision(MARGIN_BOX, MARGIN_DST, sig, dmax, scale)
+            g = refraction_read_oracle(MARGIN_BOX, MARGIN_DST, sig, dmax, scale, dec, MAX_TEXTURE_DIM, PARAM_CLAMP_PX)
+            if not g:  # ca thật phải đỏ riêng: không đỏ ⇒ đột biến sống
+                return []
+            f = f + g
+        return f
+    return _run_patched(patches, run)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1273,7 +1457,7 @@ def compute():
         cases.append((sb, mc, budget) + new + (fix5[:2],))
     put("hk_cases", tuple(cases))
     put("api_milestones", api_rows())
-    put("refraction_margin_cases", tuple((name,) + margin_case(d, s) for name, d, s in MARGIN_CASES))
+    put("refraction_margin_cases", tuple((name,) + margin_case(d, s, sig) for name, d, s, sig in MARGIN_CASES))
     put("effect_ram_rows", effect_ram_rows())
     return out
 
@@ -1406,16 +1590,20 @@ PINNED = {
         ("rf6", ("Blur", "DropShadow", "Backdrop", "ColorMatrix", "Noise", "Refraction"), (),
          ("`Effect::Refraction`", "kiểu `Refraction`"), "WP-REFRACT `rf6`")),
     "refraction_margin_cases": (
-        ("X17 (1)", 16.0, 16, (7912, 8216), 304, "3d", 16, 8209),
-        ("trần − 1", 16383.0, 16383, (-8448, 24576), 33024, "bước 2", 16383, 24576),
-        ("đúng trần", 16384.0, 16384, (-8456, 24584), 33040, "bước 2", 16384, 24577),
-        ("trần + 0,5", 16384.5, 16384, (-8456, 24584), 33040, "bước 2", 16385, 24578),
-        ("`Ŝ.max + m_Δ` = `i32::MAX`", 2147475454.0, 16384, (-8456, 24584), 33040, "bước 2", 2147475454, 2147483647),
-        ("`Ŝ.max + m_Δ` = `i32::MAX` + 1", 2147475455.0, 16384, (-8456, 24584), 33040, "bước 2", 2147475455, None),
-        ("`c` = `i32::MAX`", 2147483647.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
-        ("`c` = `i32::MAX` + 1", 2147483648.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
-        ("scale `1e8`", 6400000000.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
-        ("scale `f32::MAX`", 2.1778070184865847e+40, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None)),
+        ('X17 (1)', 16.0, 16, (7912, 8216), 304, 304, '3d, k 0', 16, 8209),
+        ('trần − 1', 16383.0, 16383, (-8448, 24576), 33024, 33024, 'bước 2 (cạnh)', 16383, 24576),
+        ('đúng trần', 16384.0, 16384, (-8456, 24584), 33040, 33040, 'bước 2 (cạnh)', 16384, 24577),
+        ('trần + 0,5', 16384.5, None, None, None, None, 'bước 2 (miền)', 16385, 24578),
+        ('`Ŝ.max + m_Δ` = `i32::MAX`', 2147475454.0, None, None, None, None, 'bước 2 (miền)', 2147475454, 2147483647),
+        ('`Ŝ.max + m_Δ` = `i32::MAX` + 1', 2147475455.0, None, None, None, None, 'bước 2 (miền)', 2147475455, None),
+        ('`c` = `i32::MAX`', 2147483647.0, None, None, None, None, 'bước 2 (miền)', 2147483647, None),
+        ('`c` = `i32::MAX` + 1', 2147483648.0, None, None, None, None, 'bước 2 (miền)', 2147483647, None),
+        ('scale `1e8`', 6400000000.0, None, None, None, None, 'bước 2 (miền)', 2147483647, None),
+        ('scale `f32::MAX`', 2.1778070184865847e+40, None, None, None, None, 'bước 2 (miền)', 2147483647, None),
+        ('σ 256, đúng trần', 16384.0, 16384, (-9488, 25616), 35104, 4388, '3b, k 0', 16384, 24576),
+        ('σ 256, trần + 0,5', 16384.5, None, None, None, None, 'bước 2 (miền)', 16385, 24577),
+        ('σ 256, scale 512 (r8)', 32768.0, None, None, None, None, 'bước 2 (miền)', 32768, 40960),
+        ('σ 8, đúng trần', 16384.0, 16384, (-8496, 24624), 33120, 4140, '3b, k 3', 16384, 24576)),
     "effect_ram_rows": (("bk2", 32, 60, (5, 4), 492, 128), ("gl2", 32, 84, (5, 4), 612, 128),
                         ("gl6", 84, 88, (5, 5), 924, 420), ("rf2", 84, 88, (6, 5), 1012, 420),
                         ("rf6", 84, None, (6, 0), 544, 0)),
@@ -1696,14 +1884,18 @@ def _vbig(x):
 def refraction_margin_table(r):
     """Lề khúc xạ có kiểm giới hạn (WP-GLASS B.2, khoá `refraction_margin_cases`)."""
     rows = []
-    for (name, c, mc, (a0, a1), w, path, naive, s), (_n, dmax, scale) in zip(r["refraction_margin_cases"], MARGIN_CASES):
-        rows.append([name, _vbig(dmax), _vbig(scale), _vbig(c),
-                     vi_int(mc), f"[{vi_int(a0)}, {vi_int(a1)})", vi_int(w),
-                     "3d" if path == "3d" else "bước 2 (bỏ khúc xạ)", vi_int(naive),
+    label = {"bước 2 (miền)": "bước 2 (bỏ khúc xạ: `⌈c⌉ > 2^14`)", "bước 2 (cạnh)": "bước 2 (bỏ khúc xạ: cạnh)"}
+    for (name, c, mc, ax, w, edge, path, naive, s), (_n, dmax, scale, sig) in zip(r["refraction_margin_cases"],
+                                                                                  MARGIN_CASES):
+        rows.append([name, vi_int(sig), _vbig(dmax), _vbig(scale), _vbig(c),
+                     vi_int(mc) if mc is not None else "— (ngoài miền)",
+                     f"[{vi_int(ax[0])}, {vi_int(ax[1])})" if ax else "—", vi_int(w) if ax else "—",
+                     vi_int(edge) if ax else "—", label.get(path, path.replace(", k ", ", `k` = ")), vi_int(naive),
                      vi_int(s) if s is not None else "tràn `i32`"])
-    return md_table(["Ca", "`Δmax` dp", "scale", "`c = Δmax × scale` (`f64`)", "`m_c` (kẹp trước khi đổi kiểu)",
-                     "`A` trục x", "rộng `A`", "đường (giới hạn 8.192)", "không kiểm: `m_c` (`as i32` bão hoà)",
-                     "không kiểm: `Ŝ.max + m_Δ`"], rows)
+    return md_table(["Ca", "σ px", "`Δmax` dp", "scale", "`c = Δmax × scale` (`f64`)",
+                     "`m_c` (kiểm miền trước khi đổi kiểu)", "`A` trục x (bước 1)", "rộng `A`",
+                     "cạnh target bước 1 (`A` hoặc `A/d`)", "đường (giới hạn 8.192)",
+                     "không kiểm: `m_c` (`as i32` bão hoà)", "không kiểm: `Ŝ.max + m_Δ`"], rows)
 
 
 def effect_ram_table(r):
@@ -2357,7 +2549,10 @@ MODEL_MUTANTS = [
      {"STEP_NEEDS": dict(STEP_NEEDS, bk2=("bl3", "bl9"))}),
     ("luồng", "bảng api xếp bk3 trước bk2", {"API_STEP_ORDER": ("bl9", "bk3", "bk2", "gl2", "gl5", "gl7", "gl6", "rf2",
                                                                "rf6")}),
-    ("lề", "bỏ kiểm: m_c chỉ đổi `as i32` bão hoà (bản trước review Codex r7)", {"_margin_clamp": lambda m: min(m, I32_MAX)}),
+    ("lề", "bỏ kiểm: m_c chỉ đổi `as i32` bão hoà (bản trước review Codex r7)",
+     {"_margin_domain": lambda m, cl: min(m, I32_MAX)}),
+    ("lề", "bỏ lùi: kẹp m_c ở PARAM_CLAMP_PX rồi vẫn chạy (bản fix7; review Codex r8)",
+     {"_margin_domain": lambda m, cl: min(m, cl)}),
     ("lề", "kẹp lề vào `i32::MAX` thay `PARAM_CLAMP_PX`", {"PARAM_CLAMP_PX": I32_MAX}),
     ("RAM", "bỏ bản sao `public` khỏi byte cấp phát", {"effect_ram_rows": lambda: tuple(
         (s, e, ee, n, t - pb, 0) for s, e, ee, n, t, pb in _ORIG["effect_ram_rows"]())}),
@@ -2447,6 +2642,13 @@ def main(argv):
     fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
              + check_param_names(texts) + doc_fails(texts, r, items)
              + check_whitespace({__file__: own}))
+    refr_fails, n_states, n_run, refr_paths = check_refraction_reads()
+    fails += refr_fails
+    out(f"KHÚC XẠ vét cạn: {n_states} trạng thái (hằng nhỏ: clamp {REFR_ENUM_CLAMPS}, giới hạn {REFR_ENUM_LIMS}), "
+        f"{n_run} khúc xạ chạy có dịch chuyển, đường gặp: {', '.join(sorted(refr_paths))}")
+    for need in ("1:3a", "1:3b", "1:3d", "2:3c:miền", "2:3b:miền", "2:3c", "3:—"):
+        if need not in refr_paths:
+            fails.append(f"vét cạn khúc xạ không gặp đường {need}")
     n_refs = sum(len(row_step_refs(s, line)) for s, (_b, line) in step_rows(texts).items())
     out(f"THAM CHIẾU bước tự trích: {n_refs} chỗ nêu trong {len(step_rows(texts))} hàng bước, "
         f"{len(STEP_REF_EXEMPT)} miễn có lý do")
@@ -2486,7 +2688,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "tham chiếu", "lề", "RAM", "phủ ghim", "quét")}
+                                "luồng", "tham chiếu", "lề", "khúc xạ", "RAM", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
@@ -2529,6 +2731,10 @@ def main(argv):
         tally("tham chiếu", name, hit and not (must_old_green and old))
         out(f"ĐỘT BIẾN tham chiếu: {name}: " + (f"bị bắt: {hit[0][:90]}" if hit else "SỐNG")
             + (f"; kiểm giao/dùng cũ: {'đỏ' if old else 'xanh (không thấy)'}"))
+    for name, patches, case in REFRACT_MUTANTS:
+        caught = refract_mutant_fails(patches, case)
+        tally("khúc xạ", name, caught)
+        out(f"ĐỘT BIẾN khúc xạ: {name}: " + (f"bị bắt: {caught[0][:110]}" if caught else "SỐNG"))
     for name, exempt in (("miễn không lý do", {k: "" for k in STEP_REF_EXEMPT}),
                          ("miễn thừa cho tổ tiên", {**STEP_REF_EXEMPT, ("gl7", "gl5", "`gl5`"): "thử"})):
         tally("tham chiếu", name, check_step_refs(texts, exempt))
