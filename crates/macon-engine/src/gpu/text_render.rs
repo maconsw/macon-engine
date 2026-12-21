@@ -184,6 +184,7 @@ pub(super) struct TextMark {
     glyphs_unsupported: u64,
     texts_skipped: u64,
     over_budget: u64,
+    atlas_full: bool,
 }
 
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
@@ -204,6 +205,8 @@ pub(crate) struct TextRenderer {
     packer: ShelfPacker,
     /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
     slots: HashMap<CacheKey, Option<Slot>>,
+    /// Đã có glyph mới bị từ chối trong khung này (atlas hay cache đầy): cuối khung đòi vẽ lại sau khi xoá atlas. Cùng
+    /// cache đầy, nó chặn dàn chữ của primitive kế tiếp (`queue_text`).
     atlas_full: bool,
     /// Glyph không vẽ được từ khi tạo (atlas đầy hoặc cache đầy), để báo trong `Diagnostics`.
     glyphs_dropped: u64,
@@ -342,12 +345,14 @@ impl TextRenderer {
     /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
     pub(super) fn replay_mark(&self) -> TextMark {
         let Self {
-            // Khôi phục: số đếm của nội dung (glyph bỏ, glyph màu chưa hỗ trợ, chữ bỏ nguyên khối) và số đếm tạm của
-            // lần `queue_text` đang chạy.
+            // Khôi phục: số đếm của nội dung (glyph bỏ, glyph màu chưa hỗ trợ, chữ bỏ nguyên khối), số đếm tạm của
+            // lần `queue_text` đang chạy, và cờ glyph mới bị từ chối (lần phát lại gặp lại đúng các glyph bị từ chối của
+            // nội dung nó, nên tự đặt lại cờ; giữ cờ thì cổng ở `queue_text` bỏ cả chữ mà lần dựng đầu đã vẽ được).
             glyphs_dropped,
             glyphs_unsupported,
             texts_skipped,
             over_budget,
+            atlas_full,
             // Giữ: atlas và cache glyph thật (glyph đã nạp ở lần dựng đầu không tải lại, 3.6 (iv)), byte texel đã ghi
             // thật, pipeline và tài nguyên.
             pipelines: _,
@@ -359,7 +364,6 @@ impl TextRenderer {
             texture: _,
             packer: _,
             slots: _,
-            atlas_full: _,
             uploaded_bytes: _,
             unsupported: _,
         } = self;
@@ -368,6 +372,7 @@ impl TextRenderer {
             glyphs_unsupported: *glyphs_unsupported,
             texts_skipped: *texts_skipped,
             over_budget: *over_budget,
+            atlas_full: *atlas_full,
         }
     }
 
@@ -378,11 +383,13 @@ impl TextRenderer {
             glyphs_unsupported,
             texts_skipped,
             over_budget,
+            atlas_full,
         } = *mark;
         self.glyphs_dropped = glyphs_dropped;
         self.glyphs_unsupported = glyphs_unsupported;
         self.texts_skipped = texts_skipped;
         self.over_budget = over_budget;
+        self.atlas_full = atlas_full;
     }
 
     pub(crate) fn cache_entries(&self) -> usize {
@@ -449,9 +456,11 @@ impl TextRenderer {
             ink: None,
         };
         self.over_budget = 0;
-        // Cache đã đầy trong khung này: mọi glyph mới đằng nào cũng bị bỏ, nên khỏi dàn chữ (đắt:
-        // ~0,16–0,34 ms/primitive ở release) mà đếm cả primitive là bị bỏ.
-        if self.slots.len() >= MAX_CACHE_ENTRIES {
+        // Cache đã đầy VÀ đã từ chối glyph mới trong khung này: mọi glyph mới đằng nào cũng bị bỏ, nên khỏi dàn chữ
+        // (đắt: ~0,16–0,34 ms/primitive ở release) mà đếm cả primitive là bị bỏ. Cache vừa chạm trần mà chưa từ chối
+        // glyph nào thì vẫn dàn: glyph đã nạp tra được, trần chỉ chặn chèn mục MỚI (`slot`; lần phát lại nội dung lớp
+        // tra lại glyph mà lần dựng đầu đã nạp tới trần, Codex layerb4-r6 mục 1).
+        if self.atlas_full && self.slots.len() >= MAX_CACHE_ENTRIES {
             self.atlas_full = true;
             self.texts_skipped += 1;
             return none;

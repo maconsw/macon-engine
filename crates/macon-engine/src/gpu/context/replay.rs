@@ -17,7 +17,7 @@
 //! | `Accounting` (`resource/mod.rs`) | `diagnostics` (cả trường thêm sau của `Diagnostics`) | — | cấu hình, byte giữ ngoài phần dựng, `pending_instance` (chỗ giữ thật, cân bằng quanh mỗi lần dựng), `buffers_created` |
 //! | `FrameWork` (`profile.rs`) | `primitives`, `shadows`, bộ đếm và damage đặt sau phần dựng, `layers*` | — | `submits`, byte tải, buffer và target tạo, đỉnh target, thời gian, mẫu GPU |
 //! | `LayerCounters` (`gpu/draw/layer.rs`) | `nested_skipped` | — | quyết định của chính lớp (`rebuilds` cộng trước lần dựng lại), lớp con đã dựng (3.6 (iv), b6), `budget_fallbacks` |
-//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget` | — | atlas, cache glyph (không tải lại), `uploaded_bytes`, pipeline |
+//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget`, `atlas_full` (cờ glyph mới bị từ chối) | — | atlas, cache glyph (không tải lại), `uploaded_bytes`, pipeline |
 //! | `PaintState` (`gpu/paint.rs`) | `frame_stops`, `fallbacks` | — | hỗ trợ của device, giới hạn, pipeline |
 //! | `ShadowState` (`gpu/shadow.rs`) | `budget_fallbacks` | — | định dạng, pipeline |
 //! | `PathState` (`gpu/path.rs`) | `room_drops` | — | cấu hình, van và khung chờ submit (đổi sau phần dựng), sổ bộ nhớ |

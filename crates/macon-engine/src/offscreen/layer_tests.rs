@@ -2082,6 +2082,77 @@ fn layer_replay_text_lookups_not_counted_again() {
     }
 }
 
+/// 52 chữ cái khác nhau, mỗi chữ một glyph khác rỗng trong font thử.
+const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Nội dung lớp có đúng `glyphs` khoá cache glyph khác nhau: rect đỏ [8, 4]–[40, 28] dp (chạm mép phải của biên, nên
+/// móc thu cạnh phải ép dựng lại) rồi các đoạn chữ đen tại (8, 6) dp, mỗi đoạn một cỡ riêng và tối đa 52 chữ cái khác
+/// nhau (một khoá mỗi chữ).
+fn glyph_cache_content(glyphs: usize) -> Arc<DisplayList> {
+    let mut list = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::RED))]);
+    let mut left = glyphs;
+    let mut size = 6.0;
+    while left > 0 {
+        let n = left.min(LETTERS.len());
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 6.0),
+            &LETTERS[..n],
+            Color::BLACK,
+            TextStyle::new(size),
+        ));
+        left -= n;
+        size += 0.0625;
+    }
+    Arc::new(list)
+}
+
+/// Cache glyph chạm trần khi phát lại (Codex layerb4-r6 mục 1): lớp `o = 0,5` chứa rect và chữ có đúng 4.096 khoá glyph
+/// khác nhau (vừa đúng trần cache, không glyph nào bị bỏ) hoặc 4.097 (vượt đúng một). Lần dựng đầu đưa cache tới trần;
+/// lần phát lại (L9, L8, L10) tra lại glyph đã nạp mà không bị trần chèn mục MỚI chặn: số glyph bỏ, số primitive chữ bỏ
+/// và số mục cache bằng của dòng một lần dựng tương ứng (L7, L5). Ở đúng trần khung `Ok` và ảnh bằng ảnh của dòng đó
+/// từng byte.
+#[test]
+fn layer_replay_glyph_cache_at_cap() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (48.0, 32.0);
+    for (glyphs, dropped) in [(4_096, 0_u64), (4_097, 1)] {
+        let content = glyph_cache_content(glyphs);
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content.clone(), 0.5));
+        let mut images = Vec::new();
+        for (row, shrink, deny) in REPLAY_MODES {
+            let what = format!("{row:?}, {glyphs} glyph");
+            set_replay_hooks(&content, shrink, deny);
+            let before = rig.r.resource_stats().diagnostics;
+            let (result, _) = rig.try_draw(&list, size, 1.0, Color::WHITE);
+            assert_eq!(only_record(&what).row, row, "{what}");
+            let stats = rig.r.resource_stats();
+            let d = stats.diagnostics;
+            assert_eq!(
+                (
+                    d.glyphs_dropped - before.glyphs_dropped,
+                    d.texts_skipped - before.texts_skipped
+                ),
+                (dropped, 0),
+                "{what}: glyphs_dropped, texts_skipped"
+            );
+            assert_eq!(stats.glyph_cache_entries, 4_096, "{what}: số mục cache");
+            if dropped == 0 {
+                images.push(result.unwrap_or_else(|e| panic!("{what}: {e}")));
+            }
+        }
+        if dropped == 0 {
+            same(&images[1], &images[0], "L9 = L7 ở đúng trần cache");
+            same(&images[3], &images[2], "L8 = L5 ở đúng trần cache");
+            same(&images[4], &images[2], "L10 = L5 ở đúng trần cache");
+        }
+    }
+}
+
 /// I-L1 vế bộ đếm lớp (Codex layerb4-r2 mục 5): khung KHÔNG có lớp (mọi loại lá: rect viền, bóng, gradient, path, chữ;
 /// cả trong `Clip` và viewport) có `layers`, `layers_flattened`, `layers_culled` bằng 0 ở `FrameStats` của `render` và
 /// ở `FrameWork`, mọi bộ đếm lớp của lần vẽ bằng 0 và `budget_fallbacks` không đổi, kể cả ngay sau một khung có lớp.

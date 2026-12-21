@@ -5081,101 +5081,101 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 220,
+          "line": 223,
           "methods": [
             {
               "class": "production",
-              "line": 221,
+              "line": 224,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 277,
+              "line": 280,
               "name": "ensure_pipelines",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 306,
+              "line": 309,
               "name": "color_atlas_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 314,
+              "line": 317,
               "name": "color_bind_group",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 318,
+              "line": 321,
               "name": "glyphs_dropped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 322,
+              "line": 325,
               "name": "glyphs_unsupported",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 326,
+              "line": 329,
               "name": "texts_skipped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 331,
+              "line": 334,
               "name": "uploaded_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 335,
+              "line": 338,
               "name": "set_counters",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 343,
+              "line": 346,
               "name": "replay_mark",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 375,
+              "line": 380,
               "name": "begin_replay",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 388,
+              "line": 395,
               "name": "cache_entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 393,
+              "line": 400,
               "name": "reset_if_overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 411,
+              "line": 418,
               "name": "overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 418,
+              "line": 425,
               "name": "fill_atlas",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 431,
+              "line": 438,
               "name": "queue_text",
               "vis": "pub(crate)"
             }
@@ -7671,7 +7671,7 @@
             "tests": 4
           }
         ],
-        "unit": 274
+        "unit": 275
       },
       "used_by": [
         "headless"
@@ -11580,7 +11580,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 289,
+          "line": 292,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -11612,7 +11612,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 299,
+          "line": 302,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -11651,7 +11651,7 @@
       ]
     }
   ],
-  "src_tests": 1324,
+  "src_tests": 1325,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
