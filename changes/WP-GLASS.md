@@ -92,7 +92,10 @@ cần home1/RTX". Không số nào ở đây là số đo GPU; không chạy car
 ### A.3.3 `ColorMatrix`, `Noise` là bộ lọc nội dung; pass ghép `fs_compose`
 
 - **Cuối danh sách** (sau mọi `Blur`/`DropShadow`): gộp vào pass ghép, 0 pass thêm (X16 (d)). Lớp có `Backdrop`: áp lên
-  `C'` trong `fs_backdrop` (bước 6 của WP-BACKDROP 3.6), không chạm `N` (X12 (c)). Lớp không backdrop: entry mới
+  `C'` trong hàm WGSL dùng chung `content_term` (bước 6 của WP-BACKDROP 3.6), hàm mà **cả** `fs_backdrop` (backdrop chạy)
+  **lẫn** `fs_backdrop_solid` (backdrop lùi F1, F2, F3, F5) gọi; không chạm `N` (X12 (c)). Vì vậy backdrop lùi vẫn đổi
+  màu/thêm hạt cho nội dung đúng như khi chạy (QĐ-8: lùi `Backdrop` không kéo bộ lọc nội dung theo). Một định nghĩa đuôi
+  (`apply_tail`, dùng chung với `fs_compose`), không chép lại trong từng entry. Lớp không backdrop: entry mới
   `fs_compose` (blend src-over premultiplied): `out = o · M? · filters(C)` với `M` nhân ở lần đọc đầu (WP-BLUR C-B15).
 - **Đứng trước** `Blur`/`DropShadow`: pass riêng `fs_color_matrix` hoặc `fs_noise` (trong `gpu/effect.wgsl`), ping-pong qua
   target `X` của WP-BLUR P-B, `effect_passes += 1`; nhân `M` nếu là bước đầu (quy tắc `src` của WP-BLUR 3.5).
@@ -139,8 +142,7 @@ impl BackdropFilter { pub fn glass(tint: Color) -> Self; fn with_noise(self, f32
 
 | Ca | Ảnh | Đếm |
 |---|---|---|
-| `Backdrop`/`glass` lùi (F1–F5 của WP-BACKDROP) | hình đặc `F = effective_fallback()` (alpha 1), mặt nạ `M`, `opacity`; **không** hạt, **không** viền | `effects_skipped += 1` |
-| `ColorMatrix`/`Noise` gộp, cả lớp lùi | nội dung không đổi màu/không hạt | `+1` mỗi phần tử (trong `1 + số hiệu ứng`) |
+| `Backdrop`/`glass` lùi (F1, F2, F3, F5 của WP-BACKDROP) | hình đặc `F = effective_fallback()` (alpha 1), mặt nạ `M`, `opacity`; **không** hạt, **không** viền của glass; nội dung lớp và đuôi `ColorMatrix`/`Noise` của nó vẫn áp qua `content_term` (A.3.3) | `effects_skipped += 1` || `ColorMatrix`/`Noise` gộp, cả lớp lùi (gồm F4 của WP-BACKDROP) | nội dung không đổi màu/không hạt | `+1` mỗi phần tử (trong `1 + số hiệu ứng`) |
 | `ColorMatrix`/`Noise` pass riêng, thiếu `X` | bỏ bước và mọi bước sau (H-B bỏ đuôi) | `+ (n − m)` |
 
 ### A.3.6 Ngân sách (đăng ký trước)
@@ -172,9 +174,9 @@ impl BackdropFilter { pub fn glass(tint: Color) -> Self; fn with_noise(self, f32
 | **gl0** | Dò trên home1, không commit mã thăm dò: băm `lowbias32` CPU = WGSL từng bit (4.096 điểm, llvmpipe); `size_of::<Effect>()` với `ColorMatrix` (80 B, `Effect` lớn hơn: báo, C.2); baseline S-GL4 | (báo cáo) | `bk6` | S |
 | **gl1** | Tham chiếu CPU: mở rộng `backdrop_ref` với hạt, viền (Q-G1), `color_matrix_ref` (năm bước `f64`), băm; mô hình khoảng | `color_matrix_ref_x16_cases` (X16 (a), (b), (c), (f)), `noise_hash_reference_values` (bảng cố định), `glass_ref_highlight_cases`, `glass_ref_zero_terms_identity` | `bk1` | M |
 | **gl2** | API `pub(crate)`: `ColorMatrix`, `Noise`, `glass`, `with_noise`, `with_highlight`; `check_chain` thẻ thật; kẹp | `color_matrix_ctor_nonfinite_identity`, `color_matrix_then_is_product`, `noise_ctor_clamps`, `glass_preset_values`, X1 `glass_fallback_follows_tint` | `bk2` | S |
-| **gl3** | GPU bộ lọc nội dung: `fs_color_matrix`, `fs_noise` (pass riêng), gộp cuối danh sách trong `fs_compose` (lớp không backdrop) và trong `fs_backdrop` (áp lên `C'`) | X16 (d) `color_matrix_tail_no_extra_pass`, X16 (e) đột biến trong kit, `color_matrix_gpu_in_interval`, X12 (c) `backdrop_grayscale_content_keeps_backdrop`, X8 cho `Noise` (`noise_deterministic`, `noise_follows_layer`), `noise_hash_cpu_equals_gpu` (I-G3), `color_matrix_before_blur_separate_pass`, `compose_tail_encode_order` (CPU: `[Noise(seed = 1), ColorMatrix(brightness(0,5)), Noise(seed = 2)]` ⇒ `kinds = [2, 1, 2, 0]`, `seeds = [1, 0, 2, 0]`, `params[0].x = amount`, `params[5..10]` = ma trận, `count = 3`; byte kỳ vọng viết sẵn), `compose_mixed_tail_order_gpu` (cùng chuỗi trên lớp không backdrop và trong `fs_backdrop`: ảnh trong khoảng 8 bit của tham chiếu CPU áp lần lượt; hoán vị `[ColorMatrix, Noise(1), Noise(2)]` và `[Noise(1), ColorMatrix, Noise(1)]` cho ảnh khác, đo ở pixel nền phẳng xám 0,8) | `gl2`, `bk7` | M |
+| **gl3** | GPU bộ lọc nội dung: `fs_color_matrix`, `fs_noise` (pass riêng), gộp cuối danh sách trong `fs_compose` (lớp không backdrop) và trong `fs_backdrop` (áp lên `C'`) | X16 (d) `color_matrix_tail_no_extra_pass`, X16 (e) đột biến trong kit, `color_matrix_gpu_in_interval`, X12 (c) `backdrop_grayscale_content_keeps_backdrop`, `backdrop_solid_fallback_keeps_content_tail` (lớp có `Backdrop`, nội dung đục một nửa hình, đuôi `ColorMatrix::grayscale(1)`; ép backdrop lùi hai cách: `FORCE_BACKDROP_SOLID` và `DENY_SCENE_R` (F1) của WP-BACKDROP 3.8: pixel nội dung trong khoảng 8 bit của tham chiếu CPU áp đuôi, kênh R = G = B, khác ảnh cùng cảnh không đuôi; pixel hình ngoài nội dung bằng `F`; `effects_skipped == 1` (chỉ `Backdrop`); X12 (c) phía lùi), X8 cho `Noise` (`noise_deterministic`, `noise_follows_layer`), `noise_hash_cpu_equals_gpu` (I-G3), `color_matrix_before_blur_separate_pass`, `compose_tail_encode_order` (CPU: `[Noise(seed = 1), ColorMatrix(brightness(0,5)), Noise(seed = 2)]` ⇒ `kinds = [2, 1, 2, 0]`, `seeds = [1, 0, 2, 0]`, `params[0].x = amount`, `params[5..10]` = ma trận, `count = 3`; byte kỳ vọng viết sẵn), `compose_mixed_tail_order_gpu` (cùng chuỗi trên lớp không backdrop và trong `fs_backdrop`: ảnh trong khoảng 8 bit của tham chiếu CPU áp lần lượt; hoán vị `[ColorMatrix, Noise(1), Noise(2)]` và `[Noise(1), ColorMatrix, Noise(1)]` cho ảnh khác, đo ở pixel nền phẳng xám 0,8) | `gl2`, `bk7` | M |
 | **gl4** | Số hạng glass trong `fs_backdrop`: hạt `noise`, viền `highlight` | `glass_zero_terms_equal_backdrop` (I-G1), `noise_static_when_background_scrolls`, `highlight_confined_to_rim`, `highlight_symmetric_shape`, `glass_gpu_in_interval` (G-K2 mở rộng), `glass_fallback_equals_backdrop_fallback` (I-G7), N-G3/N-G4 bộ đếm | `gl3`, `bk9` | M |
-| **gl5** | Ngân sách, damage, ngẫu nhiên, đột biến cho phần mới: H-B với bước `ColorMatrix`/`Noise` pass riêng; ngẫu nhiên GPU thêm 500 cảnh glass; kit PG-1..PG-15 | `ladder_color_matrix_step_skipped`, `glass_random_gpu_scenes`, kit (kết quả trong PR) | `gl4`, `bk13` | M |
+| **gl5** | Ngân sách, damage, ngẫu nhiên, đột biến cho phần mới: H-B với bước `ColorMatrix`/`Noise` pass riêng; ngẫu nhiên GPU thêm 500 cảnh glass; kit PG-1..PG-16 | `ladder_color_matrix_step_skipped`, `glass_random_gpu_scenes`, kit (kết quả trong PR) | `gl4`, `bk13` | M |
 | **gl6** | **Công khai một đợt** (Q-K1, Q-G3): `Effect::Backdrop`, `BackdropFilter` (đủ trường, `glass`), `ColorMatrix`, `Noise`, `MAX_BACKDROPS`, `FrameStats::backdrops`; `SDK.md`, `RELEASE_NOTES.md`, CODEMAP; doctest không GPU (dựng giá trị) và ` ```no_run ` cho ví dụ vẽ | `check_user_docs.py`, doctest; X2 ca công khai | (a): `gl5`, WP-SCENE (cửa sổ có `R`), quyết định Q-G1 (dạng công thức), Q-G2, Q-G3, Q-G4 ("giữ đề xuất ADR tới M-V3"); (b): `gl7` | M |
 | **gl7** | M-V3: ví dụ `examples/glass_dashboard.rs` (cửa sổ; CI chỉ biên dịch), cảnh đo S-GL-DASH, mục MC-GLASS (C-G8), số N-G1/N-G2; chủ dự án xem (vòng chỉnh +0,5–1 ngày mỗi vòng, kế hoạch FX) | bộ đo (theo `bk14`), ảnh/video đính kèm PR | (a): `gl6`; (b): `gl5`, WP-SCENE | M |
 
@@ -217,6 +219,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
   | PG-13 | Đuôi áp theo loại (mọi ma trận trước, rồi mọi hạt) thay thứ tự danh sách | `compose_mixed_tail_order_gpu` (chuỗi Noise, ColorMatrix, Noise) |
   | PG-14 | Một ô hạt duy nhất (chỉ giữ seed/amount của `Noise` cuối) | `compose_tail_encode_order`, `compose_mixed_tail_order_gpu` (seed 1 ≠ seed 2) |
   | PG-15 | Shader bỏ qua `kinds`, đọc mọi ô như ma trận | `compose_mixed_tail_order_gpu` |
+  | PG-16 | `fs_backdrop_solid` không gọi đuôi (nội dung lớp lùi backdrop mất `ColorMatrix`/`Noise`) | `backdrop_solid_fallback_keeps_content_tail` |
 
 ## A.7 Rủi ro
 

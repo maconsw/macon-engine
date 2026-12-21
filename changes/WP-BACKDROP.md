@@ -351,6 +351,11 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
   7. `out = (1 − o)·B + o·(C' + (1 − a_C')·(M·N + (1 − M)·B))`, ghi thay.
   `fs_backdrop_solid` (lùi, blend src-over premultiplied, không đọc `B̂`, không đọc `N`): `S = o·(C' + (1 − a_C')·M·F)`,
   `F` = `effective_fallback()` premultiplied tuyến tính (alpha 1). Đúng công thức với `N := F` đục (rút gọn `0019:139`).
+  **`C'` của hai entry là một hàm WGSL dùng chung** `content_term(p)` (bước 6, một định nghĩa, đọc cùng `BackdropParams`):
+  backdrop lùi (F1, F2, F3, F5) chỉ thay `N` bằng `F`, phần nội dung vẽ đúng như khi backdrop chạy. WP-GLASS `gl3` thêm đuôi
+  bộ lọc `ColorMatrix`/`Noise` vào **chính hàm này**, nên đuôi áp ở cả `fs_backdrop` lẫn `fs_backdrop_solid` (WP-GLASS
+  A.3.3, test `backdrop_solid_fallback_keeps_content_tail`, đột biến PG-16). F4 (lùi cả lớp) không qua hàm này: nội dung
+  phát thẳng vào cha, đuôi lùi theo QĐ-8 (WP-GLASS A.3.5).
 - **Uniform của lệnh ghép:** struct WGSL riêng `BackdropParams` đặt trong **cùng** bố trí ô U-B của WP-BLUR (cửa sổ `SIZE`
   byte, cùng stride, cùng khối): `w_rows: array<vec4<f32>, 3>` (48), `tint` (16), `fallback` (16), `mask_rect`,
   `mask_radii` (32), `bhat_origin`, `n_origin`, `c_origin` (`vec2<i32>` × 3, 24), `opacity: f32`, `d: u32`, `flags: u32`
