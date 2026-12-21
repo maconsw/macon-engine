@@ -1165,7 +1165,7 @@ fn content_bounds_cut_glyphless_prefix_has_text() {
     assert!(flag("\n\n\n\n\n\n", UNLIMITED), "chỉ dòng trống, không cắt");
 }
 
-/// Mực thật của các lá (cắt theo clip của lá): lá đã chứng minh, chữ, và có chữ có glyph không.
+/// Mực thật của các lá (cắt theo clip của lá): lá đã chứng minh, chữ, và có lá chữ với chuỗi không rỗng không.
 #[derive(Default)]
 struct InkOracle {
     proven: Vec<B>,
@@ -1249,7 +1249,8 @@ impl InkOracle {
                     let origin = super::text_render::text_origin(t, s).expect("gốc hữu hạn");
                     let spans = crate::text::spans_for_draw(&t.text, &t.spans);
                     let placed = system.layout_spans(&t.text, &t.style, &spans, s);
-                    let mut any = false;
+                    // Cờ chữ: chuỗi không rỗng, có glyph hay không (`text_bounds`, layerb4-fix5).
+                    self.has_text |= !t.text.is_empty();
                     for glyph in placed.iter() {
                         let bitmap = match system.rasterize(glyph.key) {
                             crate::text::Raster::Mask(b) | crate::text::Raster::Color(b) => b,
@@ -1270,12 +1271,10 @@ impl InkOracle {
                             f64::from(q[0] + q[2]).ceil() as i64,
                             f64::from(q[1] + q[3]).ceil() as i64,
                         );
-                        any = true;
                         if let Some(b) = m_inter(Some(b), Some(clip)) {
                             self.text.push(b);
                         }
                     }
-                    self.has_text |= any;
                 }
                 Primitive::Viewport(v) => {
                     let b = m_placed(&v.rect, s);

@@ -225,8 +225,6 @@ pub(crate) struct TextExtent {
     pub(crate) size: Size,
     /// Cỡ chữ hiệu lực lớn nhất của kiểu và các span (dp, đã kẹp `MAX_FONT_DP`).
     pub(crate) em: f32,
-    /// Bố cục có ít nhất một glyph.
-    pub(crate) glyphs: bool,
 }
 
 /// Kiểm và sắp span; trả bản đã sắp.
@@ -286,7 +284,7 @@ impl TextSystem {
             .map_or(Size::new(0.0, 0.0), |layout| layout.size())
     }
 
-    /// Hộp bố cục (dp), cỡ em lớn nhất (dp) và có glyph không của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
+    /// Hộp bố cục (dp) và cỡ em lớn nhất (dp) của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
     /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau trúng bộ nhớ đệm. Dùng cho
     /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`; người gọi cắt chuỗi dài theo ngân sách trước,
     /// như đường vẽ). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ không được vẽ).
@@ -306,7 +304,6 @@ impl TextSystem {
         Some(TextExtent {
             size: layout.size(),
             em,
-            glyphs: layout.report.glyphs > 0,
         })
     }
 
