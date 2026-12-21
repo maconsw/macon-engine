@@ -1,7 +1,7 @@
 """Bộ đột biến WP-LAYER b4 (mục 10 của `changes/WP-LAYER.md`), giữ trong repo để người duyệt đối chiếu mã đột biến.
 
-Mỗi đột biến: thay đúng một đoạn mã (phải xuất hiện đúng một lần), chạy test lớp b4 (`offscreen::layer_tests`, cùng
-`gpu::lock::tests::test_child*` của fix4) với `MACON_REQUIRE_GPU=1`, ghi test đỏ, trả tệp về nguyên trạng. Đột biến
+Mỗi đột biến: thay đúng một đoạn mã (phải xuất hiện đúng một lần), chạy test lớp b4 (`offscreen::layer_tests`) với
+`MACON_REQUIRE_GPU=1`, ghi test đỏ, trả tệp về nguyên trạng. Đột biến
 có cờ `compile` (thêm trường mà không xếp loại ở hạch toán khi phát lại) bị bắt khi bản dựng lỗi E0027 (pattern thiếu
 trường). Dòng cuối:
 `MUT_SUMMARY killed=<n>/<tổng> ...`; mã thoát 0 CHỈ khi mọi đột biến được chọn đều bị bắt (đột biến INVALID,
@@ -37,7 +37,6 @@ PATH = SRC + "gpu/path.rs"
 TEXT_SYSTEM = SRC + "text/mod.rs"
 RESOURCE = SRC + "resource/mod.rs"
 PROFILE = SRC + "profile.rs"
-LOCK = SRC + "gpu/lock.rs"
 
 # (mã, mô tả, tệp, đoạn cũ, đoạn mới[, "compile"]): "compile" = phải bị bắt lúc biên dịch (E0027).
 MUTATIONS = [
@@ -193,7 +192,7 @@ MUTATIONS = [
             self.acct.budget.max_cpu_bytes,
         );""",
      "        let room = (u64::MAX, u64::MAX);"),
-    # Codex layerb4-r4 (fix4): một quy tắc lồng cho lượt biên và đường vẽ; cờ chữ của chuỗi bị cắt; tiến trình con.
+    # Codex layerb4-r4 (fix4): một quy tắc lồng cho lượt biên và đường vẽ; cờ chữ của chuỗi bị cắt.
     ("M32", "r4-1: lượt biên cộng lại biên của nội dung lồng mà đường vẽ bỏ", BOUNDS,
      """        if !nesting.draws(primitive) {
             continue;
@@ -212,18 +211,10 @@ MUTATIONS = [
      "    let _ = has_text;\n    let glyphs = !system.layout_spans(source, &text.style, "
      "&crate::text::spans_for_draw(source, &text.spans), scale).is_empty();\n"
      "    Some((estimate, glyphs || source.len() < text.text.len()))"),
-    ("M35", "r4-4: chờ tiến trình con không hạn", LOCK,
-     "        if start.elapsed() >= limit {",
-     "        if limit.is_zero() && start.elapsed() >= limit {"),
-    ("M36", "r4-4: thu hồi tiến trình con chỉ wait, không kill", LOCK,
-     """    let _ = child.kill();
-    child.wait().ok()""",
-     """    child.wait().ok()"""),
 ]
 
-# Test lớp b4 và test tiến trình con của test (`gpu/lock.rs`, M35–M36; không cần GPU).
-TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests",
-        "gpu::lock::tests::test_child"]
+# Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại).
+TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests"]
 
 # Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
 TIMEOUT_S = float(os.environ.get("MUT_TIMEOUT_S", "1800"))

@@ -2495,26 +2495,6 @@ fn layer_glyphless_text_past_room_matches_direct() {
 
 // ------------------------------------------------------- chữ dài trong lớp dưới ngân sách nhỏ (Codex r3, mục chặn)
 
-/// RAM đỉnh (`VmHWM` của `/proc/self/status`) của tiến trình, MiB; `None` ngoài Linux.
-fn peak_ram_mib() -> Option<f64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let kib: f64 = status
-        .lines()
-        .find(|l| l.starts_with("VmHWM:"))?
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()?;
-    Some(kib / 1024.0)
-}
-
-/// Đặt lại RAM đỉnh về RSS hiện tại (Linux >= 4.0: ghi `5` vào `/proc/self/clear_refs`) rồi đọc nó, để đỉnh do test
-/// trước trong cùng tiến trình không che phần tăng của khung đo. `None`: không đặt lại hay không đo được.
-fn reset_peak_ram_mib() -> Option<f64> {
-    std::fs::write("/proc/self/clear_refs", "5").ok()?;
-    peak_ram_mib()
-}
-
 /// Chữ dài trong lớp dưới ngân sách nhỏ (như `a_million_glyphs_over_a_small_budget_never_allocate_past_it` ở
 /// `tests/budget_peak.rs`): 1.000.000 ký tự "W" cỡ 8 dp tại gốc, ngân sách GPU 16 MiB / CPU 8 MiB, đích 64x64 dp; vẽ
 /// thẳng (không lớp) rồi trong lớp `o = 1` và `o = 0,5`. Lượt tính biên của lớp phải cắt chuỗi theo ngân sách TRƯỚC khi
@@ -2524,77 +2504,16 @@ fn reset_peak_ram_mib() -> Option<f64> {
 ///   thì là 1.000.000;
 /// - (ii) khung báo `Error::Budget` như vẽ thẳng;
 /// - (iii) A/B với vẽ thẳng: lớp `o = 1` bỏ đúng chừng ấy ký tự/glyph (`over_budget`), tức vẽ cùng phần đầu của chuỗi.
-///   Khung cắt chữ luôn trả `Error::Budget` không kèm ảnh (`offscreen_result`), nên so bộ đếm thay cho ảnh;
-/// - (iv) RAM đỉnh (Linux, đỉnh đặt lại ngay trước khung) tăng dưới [`LONG_TEXT_RAM_LIMIT_MIB`] (128 MiB), đo trong MỘT TIẾN TRÌNH CON riêng (chính
-///   binary test này, chỉ chạy test này, chọn bằng [`LONG_TEXT_PEAK_ENV`]): test chạy song song trong cùng tiến trình
-///   làm đỉnh RAM đỏ giả (gate đầu tiên của layerb4-fix3). Tiến trình cha giữ khoá GPU (`lock_gpu`) suốt lúc con chạy,
-///   nên không có hai tiến trình vẽ GPU cùng lúc (CLAUDE.md mục 4). Chờ tiến trình con có hạn
-///   ([`LONG_TEXT_CHILD_LIMIT`]); quá hạn, test panic hay watchdog abort đều kill + wait nó (`gpu::run_test_child`).
-///   Ngoài Linux chỉ kiểm (i)–(iii).
+///   Khung cắt chữ luôn trả `Error::Budget` không kèm ảnh (`offscreen_result`), nên so bộ đếm thay cho ảnh.
+///
+/// Không đo RAM đỉnh (bỏ ở layerb4-fix5): (i) đo đúng nguyên nhân (độ dài chuỗi được dàn), không phụ thuộc môi trường.
 #[test]
 fn layer_long_text_small_budget_cut_before_layout() {
-    let child = std::env::var_os(LONG_TEXT_PEAK_ENV).is_some();
     let _watchdog = crate::gpu::test_watchdog();
     let _hooks = Hooks::new();
-    let Some(rig) = Rig::new() else {
+    let Some(mut rig) = Rig::new() else {
         return;
     };
-    // Huỷ `rig` (huỷ lấy khoá GPU) TRƯỚC khi giữ khoá cho tiến trình con.
-    long_text_frames(rig, child);
-    if child {
-        return;
-    }
-    if peak_ram_mib().is_none() {
-        println!(
-            "không đo được RAM đỉnh trên nền tảng này (cần /proc/self/status): chỉ kiểm (i)–(iii)"
-        );
-        return;
-    }
-    let _gpu = crate::gpu::lock_gpu();
-    // Chờ có hạn, quá hạn thì kill + wait; watchdog abort cũng thu hồi tiến trình con (`gpu::run_test_child`).
-    let out = crate::gpu::run_test_child(
-        std::process::Command::new(std::env::current_exe().expect("current_exe"))
-            .args([
-                "offscreen::layer_tests::layer_long_text_small_budget_cut_before_layout",
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(LONG_TEXT_PEAK_ENV, "1"),
-        LONG_TEXT_CHILD_LIMIT,
-    )
-    .unwrap_or_else(|e| panic!("tiến trình con đo RAM đỉnh: {e}"));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let measured: Vec<&str> = stdout
-        .lines()
-        .filter(|l| l.contains("MEASURED layer long text"))
-        .collect();
-    for line in &measured {
-        println!("tiến trình con: {line}");
-    }
-    assert!(
-        out.status.success() && measured.len() == 2,
-        "tiến trình con đo RAM đỉnh ({}):\n{stdout}\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// Ngưỡng RAM đỉnh tăng (MiB) của `layer_long_text_small_budget_cut_before_layout` (iv). Căn cứ số đo: chuỗi đã cắt theo
-/// ngân sách tăng +50 MiB (home1, llvmpipe) và +68 MiB (CI ubuntu, lavapipe; CI đỏ ở ngưỡng cũ 64 MiB), còn lượt biên dàn
-/// CẢ chuỗi (lỗi gốc, đột biến M30) tăng +233 MiB. 128 MiB cách mức đã cắt gần gấp đôi và thấp hơn nửa mức lỗi, nên
-/// không đỏ giả theo môi trường mà vẫn bắt lỗi; phép tất định (i) vẫn là chốt chính của test.
-const LONG_TEXT_RAM_LIMIT_MIB: f64 = 128.0;
-
-/// Biến môi trường chọn tiến trình con đo RAM đỉnh của `layer_long_text_small_budget_cut_before_layout`.
-const LONG_TEXT_PEAK_ENV: &str = "MACON_LAYER_LONG_TEXT_PEAK";
-
-/// Hạn chờ tiến trình con đo RAM đỉnh: dưới hạn chạy 300 s của watchdog test (gồm cả các khung của tiến trình cha
-/// trước đó), nên tiến trình con treo bị kill + wait và test đỏ rõ ràng trước khi watchdog abort.
-const LONG_TEXT_CHILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(200);
-
-/// Các khung của test trên trên `rig`: (i)–(iii); `assert_ram` (tiến trình con): cả (iv).
-fn long_text_frames(mut rig: Rig, assert_ram: bool) {
     const MIB: u64 = 1 << 20;
     let size = (64.0, 64.0);
     let (gpu_mib, cpu_mib) = (16, 8);
@@ -2609,7 +2528,7 @@ fn long_text_frames(mut rig: Rig, assert_ram: bool) {
         ));
         list
     };
-    // Khởi động: nạp font/pipeline trước khi đặt ngân sách nhỏ và đo.
+    // Khởi động: nạp font/pipeline trước khi đặt ngân sách nhỏ.
     rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
     rig.r
         .set_budget(ResourceBudget::new(gpu_mib * MIB, cpu_mib * MIB));
@@ -2631,18 +2550,15 @@ fn long_text_frames(mut rig: Rig, assert_ram: bool) {
         let what = format!("lớp o = {o}");
         let mut list = DisplayList::new();
         list.push_layer(layer(content(), o));
-        let ram_before = reset_peak_ram_mib();
         let before = over(&rig);
         crate::text::take_longest_shaped();
         let (result, _) = rig.try_draw(&list, size, 1.0, Color::WHITE);
         let longest = crate::text::take_longest_shaped();
-        let ram_after = peak_ram_mib();
         let dropped = over(&rig) - before;
         let rows: Vec<LayerRow> = layer_hooks::records().iter().map(|r| r.row).collect();
         println!(
             "MEASURED layer long text {what}: rows={rows:?} longest_shaped={longest} (cap {cap}, vẽ thẳng \
-             {direct_longest}) over_budget+={dropped} (vẽ thẳng {direct_dropped}) RAM đỉnh {ram_before:?} → \
-             {ram_after:?} MiB"
+             {direct_longest}) over_budget+={dropped} (vẽ thẳng {direct_dropped})"
         );
         assert!(
             longest <= cap,
@@ -2655,16 +2571,6 @@ fn long_text_frames(mut rig: Rig, assert_ram: bool) {
         );
         if flattened {
             assert_eq!(dropped, direct_dropped, "{what}: over_budget khác vẽ thẳng");
-        }
-        if assert_ram {
-            let (Some(b), Some(a)) = (ram_before, ram_after) else {
-                panic!("{what}: tiến trình con không đo được RAM đỉnh");
-            };
-            assert!(
-                a - b < LONG_TEXT_RAM_LIMIT_MIB,
-                "{what}: RAM đỉnh tăng {:.0} MiB, vượt {LONG_TEXT_RAM_LIMIT_MIB} MiB (ngân sách CPU {cpu_mib} MiB + hằng số)",
-                a - b
-            );
         }
     }
 }
