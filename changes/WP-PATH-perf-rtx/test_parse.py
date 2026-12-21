@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -345,6 +346,19 @@ def m_pair_overlap(p1, p2, g):
     return a, p2, g
 
 
+def set_span(lines, started, ended):
+    """Đổi `started` (RTX_META) và `ended` (RTX_END) của một log."""
+    lines = list(lines)
+    lines[0] = set_field(lines[0], "started", started)
+    lines[-1] = set_field(lines[-1], "ended", ended)
+    return lines
+
+
+def m_gauge_during_run(p1, p2, g):
+    # Thước đo bắt đầu trước P1 nhưng kết thúc sau khi P1 đã bắt đầu: tải của nó nằm trong lượt đo.
+    return p1, p2, set_span(g, "2026-12-21T00:00:00Z", get_field(p1[-1], "ended"))
+
+
 def m_rename(lines, name, adapter_check=True):
     """Mọi bộ vẽ có tên báo `name`: trường `adapter` của mọi dòng `PATHG config` (kể cả khối ADAPTER_CHECK nếu
     `adapter_check`) và tên trong tiêu đề `## path ...`; niêm lại."""
@@ -414,6 +428,7 @@ MUTATIONS = {
     "run.overlap": ("pair", m_pair_overlap),
     "adapter.pair": ("pair", m_pair_adapter),
     "gauge.pair": ("pair", lambda a, b, g: (a, b, m_meta(list(g), host="khac"))),
+    "gauge.order": ("pair", m_gauge_during_run),
     "gauge.pass": ("pair", m_pair_gauge_failed),
     # Chèn NGOÀI mọi khối stdout (ngay trước OTHERS_START): trong khối, dòng chữ tự do là đầu ra hợp lệ.
     "log.stray": ("P1", lambda x: m_insert(x, find(x, lambda y: y.startswith("OTHERS_START=")), "dòng lạ")),
@@ -577,7 +592,8 @@ class SpecialRuleTest(Base):
     def test_fake_two_run_verdict(self):
         p1 = fake_log("base-P1", "measure", "--run", "P1")[1]
         p2 = fake_log("base-P2", "measure", "--run", "P2", "--fake-seed", "2")[1]
-        g = fake_log("gauge", "gauge")[1]
+        # Log thước đo giả được sinh một lần, có thể SAU hai lượt (tuỳ thứ tự test): đặt giờ trước chúng [gauge.order].
+        g = join(set_span(lines_of(fake_log("gauge", "gauge")[1]), "2026-12-21T00:00:00Z", "2026-12-21T00:01:00Z"))
         code, out = parse_main("--verdict", write("f1.log", p1), write("f2.log", p2), "--gauge", write("fg.log", g),
                                "--allow-fake")
         self.assertEqual(code, 7, out)
@@ -747,6 +763,72 @@ class OverlapTest(Base):
         # Log cũ (giờ tới giây): kết thúc và bắt đầu cùng giây có thể chồng ⇒ từ chối.
         code, out = self.verdict_with("2026-12-21T10:00:05Z", "2026-12-21T10:00:05.500000Z")
         self.expect_error(code, out, "run.overlap")
+
+
+# Đột biến của phép kiểm trình tự thước đo [gauge.order]: mỗi cái phải làm `GaugeOrderTest.problems` khác rỗng.
+GAUGE_ORDER_MUTANTS = [
+    ("bỏ kiểm trình tự thước đo", "        if not ended_before(glog[\"end\"][2], run[\"meta\"][\"started\"]):\n",
+     "        if False:\n"),
+    ("chỉ kiểm lượt đầu", "    for run in runs:\n        if not ended_before(",
+     "    for run in runs[:1]:\n        if not ended_before("),
+    ("so giờ tới giây không thận trọng", "    return iso_bounds(ended)[1] <= iso_bounds(started)[0]\n",
+     "    return iso_bounds(ended)[0] <= iso_bounds(started)[0]\n"),
+    ("chạm nhau bị từ chối", "    return iso_bounds(ended)[1] <= iso_bounds(started)[0]\n",
+     "    return iso_bounds(ended)[1] < iso_bounds(started)[0]\n"),
+]
+
+
+class GaugeOrderTest(Base):
+    """Mục 2 của Codex pathb9rtx-r9: trình tự của tài liệu mục 3.2-3.4 là thước đo XONG rồi mới tới hai lượt đo; thước đo
+    kết thúc sau khi P1 hay P2 đã bắt đầu ⇒ [gauge.order]. P1 09:00–10:00, P2 11:00–12:00."""
+
+    CASES = [
+        ("trước cả hai", "08:00:00.000000", "08:05:00.000000", True),
+        ("chạm P1", "08:55:00.000000", "09:00:00.000000", True),
+        ("chồng P1 một micro giây", "08:55:00.000000", "09:00:00.000001", False),
+        ("nằm trong P1", "09:10:00.000000", "09:12:00.000000", False),
+        ("trùm cả hai lượt", "08:00:00.000000", "13:00:00.000000", False),
+        ("giữa hai lượt", "10:10:00.000000", "10:12:00.000000", False),
+        ("nằm trong P2", "11:10:00.000000", "11:12:00.000000", False),
+        ("sau cả hai", "13:00:00.000000", "13:02:00.000000", False),
+        # Giờ tới giây (log cũ) là khoảng [t, t + 1 s): có thể chồng ⇒ từ chối.
+        ("tới giây, cùng giây với P1", "08:55:00", "09:00:00", False),
+        ("tới giây, giây trước P1", "08:55:00", "08:59:59", True),
+    ]
+
+    def problems(self, Pm):
+        """Các ca `Pm` (parse.py hay một đột biến) xử lý sai; mỗi ca chạy với cả hai thứ tự đối số của hai lượt."""
+        p1, p2, g = (lines_of(x) for x in self.base())
+        a = write("go-a.log", join(set_span(p1, "2026-12-21T09:00:00.000000Z", "2026-12-21T10:00:00.000000Z")))
+        b = write("go-b.log", join(set_span(p2, "2026-12-21T11:00:00.000000Z", "2026-12-21T12:00:00.000000Z")))
+        bad = []
+        for label, started, ended, ok in self.CASES:
+            path = write("go-g.log", join(set_span(g, f"2026-12-21T{started}Z", f"2026-12-21T{ended}Z")))
+            for pair in ((a, b), (b, a)):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                    code = Pm.main(["parse.py", "--verdict", *pair, "--gauge", path])
+                out = buf.getvalue()
+                right = (code == 0 and "VERDICT=" in out) if ok else (
+                    code == 2 and "[gauge.order]" in out and "VERDICT=" not in out)
+                if not right:
+                    bad.append(f"{label}: mã {code}, {out[:200]!r}")
+        return bad
+
+    def test_gauge_must_end_before_both_runs(self):
+        self.assertEqual(self.problems(P), [])
+
+    def test_every_order_mutant_is_killed(self):
+        with open(os.path.join(HERE, "parse.py"), encoding="utf-8") as f:
+            src = f.read()
+        for label, old, new in GAUGE_ORDER_MUTANTS:
+            with self.subTest(label):
+                self.assertEqual(src.count(old), 1, f"mẫu đột biến: {old!r}")
+                mod = types.ModuleType("parse_mutant")
+                mod.__file__ = os.path.join(HERE, "parse.py")
+                exec(compile(src.replace(old, new), mod.__file__, "exec"), mod.__dict__)  # noqa: S102 - mã của kit
+                self.assertTrue(self.problems(mod), f"đột biến sống: {label}")
+        print(f"\nGAUGE_ORDER_MUTANTS {len(GAUGE_ORDER_MUTANTS)} đột biến đã chạy", file=sys.stderr)
 
 
 class IdentityTest(Base):

@@ -167,6 +167,9 @@ CROSS_RULES = {
                          "là chồng; giờ tới giây (log cũ) là khoảng [t, t + 1 s), chồng nếu CÓ THỂ chồng"),
     "adapter.pair": ("V", "hai lượt cùng tên adapter (tên do bộ vẽ báo; backend và driver không xác minh)"),
     "gauge.pair": ("V", "log thước đo cùng host, cpu, ncpu, kit với hai lượt"),
+    "gauge.order": ("V", "thước đo kết thúc trước khi P1 và P2 bắt đầu (trình tự 3.2-3.4: thước đo xong rồi mới đo); chạm "
+                         "nhau tới micro giây được nhận; giờ tới giây (log cũ) là khoảng [t, t + 1 s), từ chối "
+                         "nếu CÓ THỂ chồng"),
     "gauge.pass": ("V", "thước đo GAUGE=PASS (mọi vòng trong dải) mới báo số liệu hai lượt"),
     # Cấu trúc log của driver.
     "log.stray": ("E", "ngoài khối stdout của một lần chạy chỉ có dòng của driver; dòng là UTF-8; STDERR theo sau "
@@ -342,6 +345,11 @@ def may_overlap(a, b):
     lượt này < kết thúc của lượt kia, theo cả hai chiều. Chạm nhau (ended = started, tới micro giây) không chồng."""
     (sa, ea), (sb, eb) = ((iso_bounds(s), iso_bounds(e)) for s, e in (a, b))
     return sa[0] < eb[1] and sb[0] < ea[1]
+
+
+def ended_before(ended, started):
+    """Giờ `ended` CHẮC CHẮN không sau giờ `started`: chạm nhau tới micro giây được nhận, giờ tới giây so thận trọng."""
+    return iso_bounds(ended)[1] <= iso_bounds(started)[0]
 
 
 def schemas():
@@ -1288,6 +1296,11 @@ def verdict_report(paths, gauge_path):
     for k in ("host", "cpu_name", "ncpu", "kit"):
         if glog["meta"][k] != runs[0]["meta"][k]:
             fail(gauge_path, 1, f"{k} của thước đo khác hai lượt", "gauge.pair")
+    for run in runs:
+        if not ended_before(glog["end"][2], run["meta"]["started"]):
+            started = run["meta"]["started"]
+            fail(gauge_path, glog["end"][0], f"thước đo kết thúc {glog['end'][2]}, không trước lúc {run['meta']['run']} "
+                                             f"bắt đầu {started}: thước đo phải xong trước cả hai lượt đo", "gauge.order")
     if not all(ok for *_, ok in gverdicts):
         fail(gauge_path, 1, "thước đo không đạt: không báo số liệu hai lượt (chạy lại khi máy yên)", "gauge.pass")
     results, code = [], 0

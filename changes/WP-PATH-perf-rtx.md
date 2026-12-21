@@ -196,6 +196,10 @@ python changes/WP-PATH-perf-rtx/run.py gauge --out <results>/pathb9-rtx
 python changes/WP-PATH-perf-rtx/parse.py --gauge <results>/pathb9-rtx/rtx-gauge.log
 ```
 
+Thước đo chạy XONG trước cả hai lượt đo (mục 3.3): `--verdict` so giờ kết thúc của nó với giờ bắt đầu của P1 và P2, và
+từ chối thước đo còn chạy, hay chạy sau, lúc một lượt bắt đầu [gauge.order] (mục 2 của Codex pathb9rtx-r9). Chạm nhau tới
+micro giây được nhận. Chạy lại thước đo sau khi đã đo thì phải đo lại cả hai lượt.
+
 Cần `GAUGE=PASS`. `FAIL` thì đóng thêm ứng dụng rồi chạy lại vào thư mục mới. Nếu vẫn `FAIL`, dừng: cách đo tải chưa
 dùng được trên máy này, và kết luận là "chưa đủ dữ liệu".
 
