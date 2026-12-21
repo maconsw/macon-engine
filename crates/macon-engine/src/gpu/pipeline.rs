@@ -479,6 +479,34 @@ mod tests {
         );
     }
 
+    /// Như `paint_fragment_reads_no_interpolated_varying` cho đường màu đặc `fs_main` của `rect.wgsl` (issue #131):
+    /// `VsOut` chỉ có trường `flat`, toạ độ so với tâm hình tính từ `in.position.xy`. Chỉ đọc văn bản shader (không
+    /// cần adapter); ba test GPU `paint::fractional_solid_rects_*` của `tests/offscreen.rs` kiểm ảnh.
+    #[test]
+    fn rect_fragment_reads_no_interpolated_varying() {
+        let source = code(include_str!("rect.wgsl"));
+        let out = block(&source, "struct VsOut {");
+        let locations: Vec<&str> = out.lines().filter(|l| l.contains("@location(")).collect();
+        assert_eq!(locations.len(), 4, "VsOut: 4 biến liên giai đoạn");
+        for line in locations {
+            assert!(
+                line.contains("@interpolate(flat)"),
+                "VsOut có varying nội suy (phụ thuộc snap đỉnh): {}",
+                line.trim()
+            );
+        }
+        let fragment = block(&source, "fn fs_main(");
+        assert!(
+            !fragment.contains("in.local"),
+            "fs_main đọc varying `in.local`"
+        );
+        assert!(
+            fragment.contains("let local = in.position.xy - (in.rect.xy + half_size);")
+                && fragment.contains("rounded_box_distance(local, half_size, radius)"),
+            "fs_main phải tính SDF từ `in.position.xy - (in.rect.xy + half_size)`"
+        );
+    }
+
     /// Như `paint_fragment_reads_no_interpolated_varying` cho `fs_shadow` (bài học WARP): `ShadowOut` chỉ có
     /// trường `flat`, toạ độ cục bộ tính từ `in.position.xy`; shader không dùng hàm lượng giác/mũ (WGSL chỉ
     /// hứa sai số tuyệt đối `2^-11` cho `sin`/`cos`). Chỉ đọc văn bản shader (không cần adapter).
