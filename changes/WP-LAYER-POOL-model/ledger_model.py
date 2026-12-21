@@ -80,6 +80,11 @@ class Pool:
         # Nhật ký dữ kiện cho oracle (không phải trạng thái quyết định): mỗi ô vào releasing (sid, thế hệ, submit cuối, cỡ)
         # và mỗi báo hoàn tất nhận được (thế hệ, submit).
         self.release_log, self.callbacks = [], []
+        # Đường callback → sổ (3.3.3, Codex r5): wgpu chỉ chạy callback `on_submitted_work_done` trong `submit`/`poll` của
+        # luồng gọi (`wgpu-core-31.0.1/src/device/queue.rs:1890`: `submit` gọi `device.maintain(PollType::Poll)`), nên
+        # việc GPU đã xong (`fired`, chưa chạy callback) khác việc callback đã chạy (`mailbox`: callback chỉ ghi vào ô tiến
+        # độ dùng chung, không chạm sổ), khác nữa việc chủ sổ đã rút ô đó vào sổ (`drain`, ở mốc bảo trì).
+        self.fired, self.mailbox = [], []
 
     # ---- thao tác của pool (mỗi thao tác sổ ở đúng một chỗ, 3.3.3) ----
     def create(self, size, owner):
@@ -106,7 +111,26 @@ class Pool:
         self.slots[self.scene_id].pinned = True
         return self.scene_id
 
+    def gpu_finish(self, k):
+        """GPU (device hiện tại) xong tới submit `k`; callback của các submit đó chờ `poll`/`submit` kế tiếp."""
+        self.fired.append((self.epoch, min(k, self.submits)))
+
+    def poll(self):
+        """`device.poll(PollType::Poll)` không chặn (hoặc phần triage trong `queue.submit`): callback đã đến hạn chạy,
+        mỗi callback chỉ ghi (thế hệ, submit) vào ô tiến độ dùng chung."""
+        self.mailbox += self.fired
+        self.fired = []
+
+    def drain(self):
+        """Chủ sổ (luồng của bộ vẽ) rút ô tiến độ ở mốc bảo trì: `complete_up_to(thế hệ, submit)` từng báo, rồi bảo trì.
+        Trả byte đã trả (> 0 ⇒ E1 "bảo trì trả byte")."""
+        for epoch, k in self.mailbox:
+            self.note_completed(epoch, k)
+        self.mailbox = []
+        return self.maintain()
+
     def submit(self):
+        self.poll()  # `queue.submit` triage callback của submit trước (wgpu-core `queue.rs:1890`)
         self.submits += 1
         for s in self.slots.values():
             if s.pinned and s.state != 'releasing':
@@ -409,8 +433,10 @@ def random_suite(sequences=3000, ops=60, seed=20261221):
                 p.abandon()
                 check_all(p, stats)
                 p.end_frame()
-            elif r < 0.9:
+            elif r < 0.86:
                 p.complete_up_to(p.completed + rng.choice([0, 1, 2]))
+            elif r < 0.9:  # đường callback: GPU xong, poll, chủ sổ rút ô tiến độ (mỗi bước một thao tác)
+                [lambda: p.gpu_finish(p.submits - rng.choice([0, 1])), p.poll, p.drain][rng.randrange(3)]()
             elif r < 0.92:
                 p.device_lost()
             elif r < 0.94 and p.epoch > 0:
@@ -711,6 +737,45 @@ def abandon_case(st):
     print('lần thử bị bỏ trước kết quả scope: nhả pin trước, thả %d ô Pending; ô bị pin còn lại %d' % (released, pinned))
 
 
+def idle_window_case(st):
+    """Codex r5 (4): cửa sổ đứng yên, GPU xong khi không có khung. Ô lớp đã thả chờ GPU; phần tử lớp đã hết lượt thử
+    theo hạn (chỉ còn E1 "bảo trì trả byte"); ngân sách chỉ đủ khi byte đó về. Mã hôm nay không có gì đánh thức vòng lặp
+    cửa sổ hay `poll` device khi GPU xong (3.3.3), nên: (i) không đánh thức ⇒ callback không chạy, byte vẫn tính, không
+    khung nào được xin; (ii) hẹn bảo trì nội bộ (phương án Q-P16 (a), chờ chủ dự án) ⇒ `poll`, rút ô tiến độ, bảo trì trả
+    byte (> 0) ⇒ E1 xin đúng một khung ⇒ lớp được nhận."""
+    global MAX
+    saved = MAX
+    try:
+        res = {}
+        for wake in (False, True):
+            p = Pool()
+            p.acquire(T_BYTES)
+            p.submit()
+            p.commit_all()
+            p.end_frame()
+            p.evict_idle()  # ô lớp sang pending_release (GPU chưa xong submit 1)
+            MAX = OUTSIDE + T_BYTES
+            check_all(p, st)
+            p.gpu_finish(p.submits)  # GPU xong; không khung, không submit
+            frames, freed = 0, 0
+            for _ in range(3):  # ba lần vòng lặp thức vì việc khác (không vẽ) hay ngủ tiếp
+                if wake:
+                    p.poll()
+                freed += p.drain()  # mốc bảo trì của chủ sổ (không chặn)
+                check_all(p, st)
+            if freed > 0:
+                frames += 1  # E1: bảo trì trả byte ⇒ xin một khung
+            q = admit_layer(p)[0] if frames else '-'
+            check_all(p, st)
+            res[wake] = (p.pending, frames, freed, q)
+        assert res[False][:2] == (T_BYTES, 0) and res[True] == (0, 1, T_BYTES, 'F'), ('[I-L3 cửa sổ đứng yên]', res)
+        print('cửa sổ đứng yên, GPU xong khi không có khung: không đánh thức ⇒ pending_release %d, khung xin %d; '
+              'hẹn bảo trì nội bộ (Q-P16 (a)) ⇒ bảo trì trả %d, khung xin %d, lớp %s'
+              % (res[False][0], res[False][1], res[True][2], res[True][1], res[True][3]))
+    finally:
+        MAX = saved
+
+
 def epoch_cases(st):
     """Codex r5 (1): thế hệ device của ô, của tiến độ GPU và của callback (`GpuProgress::done`, `resource/ledger.rs:505`)."""
     # (a) Ô SỐNG của device đã mất, thả sau `device_lost`: rời sổ ngay (thế hệ khác), không chờ GPU nào.
@@ -756,6 +821,7 @@ def main():
     fixed_cases()
     abandon_case(stats0())
     epoch_cases(stats0())
+    idle_window_case(stats0())
     q_p15_cases(stats0())
     st = random_suite()
     print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '

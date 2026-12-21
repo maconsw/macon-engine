@@ -17,7 +17,8 @@ hoạch (mọi số cần GPU ghi "chưa đo: cần home1"); cổng CI của rep
 Điểm nào đổi hành vi nhìn thấy được hay API công khai mà chủ dự án chưa quyết thì kế hoạch **không** tự quyết. Hai
 **quyết định của PM** (không phải chủ dự án) được ghi riêng (8.2): Q-P8-PM (điều kiện (a) của nhóm `OVERFLOW` theo thành
 viên) áp đúng chữ ADR 0015, không chờ; Q-P6-PM (chuyển nhóm `OVERFLOW`, 3.4.1) đổi số lần thử thấy được nên đã chờ chủ dự
-án, và chủ dự án đã xác nhận (2026-12-21).
+án, và chủ dự án đã xác nhận (2026-12-21). Điểm mới còn chờ: Q-P16 (đánh thức vòng lặp cửa sổ khi GPU xong, 3.3.3,
+8.2).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
@@ -279,10 +280,28 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   sau đó nên lần kiểm cuối khung không thấy; nay sổ tự `assert` khi thả ô bị pin, oracle kiểm I-L4 từ mảng ô sau
   **từng** thao tác (cả từng bước của "kết thúc lần thử"), và `end_frame` là thao tác riêng sau `abandon`. Test pb1
   `pool_ledger_abandon_unpins_before_release` (`debug_assert` I-L4 sau mỗi thao tác pool, không chỉ ở `end_frame`).
-- **Tiến độ GPU theo submit.** `Gpu` đếm submit; sau submit đăng ký `queue.on_submitted_work_done` (đọc mã wgpu: có trong
-  wgpu 31; callback chạy khi `poll`/`maintain`) để báo `complete_up_to(epoch, submit)`. Đường cửa sổ **không** chờ GPU
-  (Q-P5: "Không chờ GPU đường cửa sổ"): chỉ `poll` không chặn ở các mốc bảo trì có sẵn. Trên `wasm32` callback cùng API
-  (WebGPU `onSubmittedWorkDone`): chưa kiểm; pb1 đo phân bố `pending_release` cả native lẫn wasm (Q-P5, N-L3).
+- **Tiến độ GPU theo submit, và đường callback → sổ (Codex r5).** `Gpu` đếm submit; sau submit đăng ký
+  `queue.on_submitted_work_done` (có trong wgpu 31). Đọc mã (Strix, bản sao `wgpu-core-31.0.1`): `Queue::on_submitted_work_done`
+  (`src/device/queue.rs:2130`) chỉ cất closure; closure chạy trong `device.poll` hoặc trong **chính** `queue.submit` kế tiếp
+  (`Queue::submit_inner` gọi `device.maintain(PollType::Poll)` sau mỗi submit, `queue.rs:1890`), trên luồng gọi (native).
+  Cơ chế chốt: closure (phải `Send`) **chỉ** ghi `(epoch, submit)` (lấy `max` theo thế hệ) vào một ô tiến độ dùng chung
+  `pub(crate)` của `Gpu`; nó không chạm sổ. Chủ sổ (luồng của bộ vẽ, nơi gọi `render`) **rút** ô đó ở các mốc bảo trì:
+  đầu mỗi lần thử (sau `poll(PollType::Poll)` không chặn, trước mọi phép nhận chỗ), ngay sau submit, và ở `fit_memory`;
+  rút = `complete_up_to(epoch, submit)` từng báo rồi bảo trì; byte trả > 0 ⇒ E1 (3.4.2). Đường cửa sổ **không** chờ GPU
+  (Q-P5): chỉ `poll` không chặn. **Cửa sổ đứng yên:** mã hôm nay **không** có gì đánh thức vòng lặp cửa sổ hay `poll`
+  device khi GPU xong: `about_to_wait` (`platform/mod.rs:471`) chỉ ngủ tới hẹn của bộ hẹn giờ ứng dụng và mốc "ẩn lâu"
+  (`update_pressure`, `:249`; `control_flow`, `:426`); `Proxy` (`drain_proxy`, `:393`) chỉ chở yêu cầu vẽ lại/đánh thức
+  của ứng dụng; `fit_engine_caches` (`:236`) chỉ chạy khi mức áp lực đổi; `Gpu::idle_deadline` (`gpu/context.rs:601`) chỉ
+  đường offscreen đọc (`offscreen.rs:346`); kho texture chỉ báo hoàn tất ở mốc "GPU rảnh" sau khi bộ vẽ đã chờ GPU
+  (`TextureStore::gpu_idle`, `gpu/textures.rs:398`, gọi từ `offscreen.rs:524`). Vì vậy khi cửa sổ đứng yên, callback
+  không chạy, `pending_release` của pool vẫn tính, và E1 "bảo trì trả byte" không bao giờ tới: phần tử đã hết lượt thử
+  theo hạn (chỉ còn (a)) đứng ở fallback tới sự kiện kế tiếp. Kế hoạch **không** tự thêm cơ chế: câu hỏi **Q-P16** (8.2).
+  Mô hình A.4 (ca "cửa sổ đứng yên") chạy cả hai nhánh: không đánh thức ⇒ byte kẹt, 0 khung; hẹn bảo trì nội bộ ⇒ bảo
+  trì trả byte, E1 xin đúng một khung, lớp được nhận; đột biến "bảo trì không rút ô tiến độ" đỏ (PP-47). Trên `wasm32`
+  callback là WebGPU `onSubmittedWorkDone` (promise của trình duyệt, chạy trên luồng chính khi vòng lặp sự kiện của trình
+  duyệt rảnh, không cần `poll`): chưa kiểm; pb1 đo phân bố `pending_release` cả native lẫn wasm (Q-P5, N-L3). Test pb1:
+  `pool_progress_cell_drained_on_owner_thread` (callback chỉ ghi ô tiến độ; byte về ở mốc bảo trì, không trong
+  callback); test cửa sổ đứng yên (`window_idle_gpu_done_returns_bytes`) theo phương án chủ dự án chọn ở Q-P16.
 - **Mất device.** Dùng `GpuHealth` của #128: lần thử thấy mất device gọi `ledger.device_lost()` một lần (khoản chờ GPU trả
   hết); ô sống vẫn sống tới khi bộ vẽ bị bỏ (khớp #128: `render` trả `Error::Device` trước khi chạm pool). **Thế hệ
   device** (Codex r5, đọc bằng Strix): mỗi mục sổ mang thế hệ lúc cấp chỗ (`State::reserve` trả `Parts.epoch`,
@@ -367,7 +386,7 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   tính byte pool hay byte "được trả" ngoài ba hàm đó bị bỏ sót: B2-4, B2-5 (Codex r3) và B2-6..B2-9 (tìm ra khi lập
   bảng: chúng coi byte ô vừa thả là trả ngay, trái Q-P5).
   **Kiểm của B2.** Mô hình A.4 (`ledger_model.py`) cài mỗi nơi đọc B2-1..B2-9 theo công thức mới và so với oracle tính
-  lại từ mảng ô sau **mọi** thao tác của bộ ngẫu nhiên (thả trên bản sao rồi đọc lại cho các phép dự đoán) (A.4: 260.779
+  lại từ mảng ô sau **mọi** thao tác của bộ ngẫu nhiên (thả trên bản sao rồi đọc lại cho các phép dự đoán) (A.4: 260.838
   trạng thái, 0 vi phạm); mỗi nơi đọc có một đột biến về công thức hôm nay, mỗi đột biến phải bị đúng nhãn của nơi đó
   bắt (A.3). Hai nơi đọc phụ thuộc ngân sách (`texture_budget`, `hard_fits`) được kiểm ở **mỗi** trạng thái với chín mức
   ngân sách quanh hai ngưỡng (gồm mức **bằng** và **thấp hơn** phần đang giữ, Codex r4), kỳ vọng tính trên số nguyên
@@ -623,7 +642,7 @@ sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào q
 | pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm) |
 | pb2 | pb1 | Q-P5 đã duyệt (tính `pending_release` vào trần cứng); Q-P15 = (a) (thả `R` chỉ khi tạo đủ chỗ ngay) |
 | pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 đã duyệt; Q-P8-PM áp chữ ADR (không chờ); Q-P6-PM chủ dự án đã xác nhận (K0M nằm trong pc0) |
-| pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì | — |
+| pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì | Q-P16 (E1 khi cửa sổ đứng yên; không có thì E1 chỉ ở mốc bảo trì của khung/sự kiện, ghi trong PR) |
 | pc3 | pc2; E-D4 chốt `R` | Q-P7 đã duyệt |
 
 Q-P3 đã quyết (số vật lý `pub(crate)`, không API công khai mới), nên không chặn bước mã nào. **Chưa triển khai trước
@@ -707,6 +726,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-44 | Bảo trì sổ pool bỏ thế hệ device của ô: ô sống thả sau mất device vẫn chờ GPU (Codex r5) | `pool_ledger_release_live_after_device_lost`; A.4 `[I-L3]` |
 | PP-45 | Báo hoàn tất bỏ thế hệ device: callback muộn của device cũ trả byte ô của device mới (Codex r5) | `pool_ledger_late_callback_old_device`; A.4 `[I-L3]` |
 | PP-46 | Lần thử bị bỏ thả grant khi ô còn pin (Codex r5); hai bản: sổ tự kiểm, và sổ không tự kiểm (oracle sau từng thao tác phải bắt) | `pool_ledger_abandon_unpins_before_release`; A.4 `[I-L4]` |
+| PP-47 | Mốc bảo trì không rút ô tiến độ do callback ghi (cửa sổ đứng yên: byte không về dù đã `poll`) (Codex r5) | `pool_progress_cell_drained_on_owner_thread`, `window_idle_gpu_done_returns_bytes`; A.4 `[I-L3 cửa sổ đứng yên]` |
 | PP-43 | Thả `R` khi thả không tạo đủ chỗ ngay (phương án (b) của Q-P15, đã loại theo quyết định: thả như `main`) | `shed_scene_only_when_room_now`; A.4 `[Q-P15 (a)]` |
 
 ### 6.6 Adapter
@@ -718,7 +738,7 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 | Issue | Đòi hỏi của issue | Đóng khi |
 |---|---|---|
 | #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39, PP-41 bị bắt; QC 6.8 xanh |
-| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43..PP-46 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
+| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41, PP-43..PP-47 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
 | #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27, PP-42 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
@@ -795,7 +815,7 @@ thật trong sổ; luật thả `R` của Q-P15 = (a)). Mỗi test N ≥ 6 khung
 | RP-1 | Tách pass làm chậm GPU tile (mỗi đoạn `Load`/`Store` cả vùng của cha) | SP chỉ tách khi giảm byte; N-P6 đo RTX; có thể giới hạn số đoạn (tham số, mặc định không giới hạn) |
 | RP-2 | `Store`/`Load` giữa đoạn khác byte so một pass trên một backend nào đó | A/B từng byte là cổng (llvmpipe); RTX chỉ đo được qua `gpu-run`; nếu lệch: tắt tách trên backend đó (câu hỏi lúc đó) |
 | RP-3 | Tái cấu trúc `claim` đổi quyết định ngân sách ngầm | pa2a tách riêng, bản ghi `admit_log` từng mục và A/B mọi bộ đếm |
-| RP-4 | `on_submitted_work_done` không gọi nếu không `poll` (cửa sổ đứng yên) ⇒ `pending_release` treo, và từ pb2 (Q-P5) nó chiếm chỗ trong trần cứng | B1 chỉ bóng; bảo trì (`poll` không chặn) ở `fit_memory`/đầu khung; pb1 đo phân bố (N-L3) trước pb2; tác động lớn ⇒ báo chủ dự án và điều chỉnh thu hồi, không bỏ phần tính (Q-P5) |
+| RP-4 | `on_submitted_work_done` không gọi nếu không `poll`/`submit` (cửa sổ đứng yên; wgpu-core `queue.rs:1890`) ⇒ `pending_release` treo, từ pb2 (Q-P5) nó chiếm chỗ trong trần cứng, và E1 "bảo trì trả byte" không tới | Đường callback → sổ chốt ở 3.3.3 (ô tiến độ, chủ sổ rút ở mốc bảo trì); mã hôm nay không có cơ chế đánh thức ⇒ Q-P16 (8.2); pb1 đo phân bố (N-L3) trước pb2; tác động lớn ⇒ báo chủ dự án và điều chỉnh thu hồi, không bỏ phần tính (Q-P5) |
 | RP-5 | Lịch theo phần tử sinh nhiều khung thử hơn R-L | I-R2 chặn ≤ 2 khung/giây; Q-P6 |
 | RP-6 | Ba phần chạm `gpu/targets.rs`, `gpu/context.rs` cùng WP-BLUR `bl4`–`bl11` | Thứ tự merge mục 5; mỗi PR một ý; Q-P9 |
 | RP-7 | Dùng chung ô làm mất ô dự phòng của khung sau (ít ô `Idle` hơn ⇒ khung sau tạo lại) | Cùng cảnh: khung sau cùng kế hoạch nên cùng số ô; đo `targets_created` khung 2 (bằng 0) trong `alias_cousins_share_slot` |
@@ -843,6 +863,7 @@ pc0 không còn chờ (5.1).
 
 | # | Điểm | Vì sao chưa có câu trả lời | Chặn | Khuyến nghị |
 |---|---|---|---|---|
+| Q-P16 (mới) | Cửa sổ đứng yên khi GPU xong (3.3.3, RP-4): mã hôm nay không `poll` device và không đánh thức vòng lặp khi GPU xong, nên `pending_release` của pool kẹt và E1 "bảo trì trả byte" không tới. (a) Hẹn bảo trì **nội bộ** (`pub(crate)`, không API công khai): khi sổ pool còn `pending_release > 0`, `about_to_wait` thêm một hẹn (như mốc "ẩn lâu"), tối đa một lần mỗi `T_MIN`, chỉ `poll(PollType::Poll)` không chặn rồi rút ô tiến độ; byte trả > 0 ⇒ E1 xin một khung; hết `pending_release` thì thôi hẹn. Trên `wasm32` callback tự chạy, cần đánh thức vòng lặp qua `EventLoopProxy` nội bộ (`WinitWaker`, `platform/mod.rs:170`). (b) Không đánh thức: byte về ở khung hay sự kiện kế tiếp; phần tử đã hết lượt thử theo hạn đứng ở fallback tới lúc đó | Lộ ra ở review Codex r5; đổi hành vi thấy được (vòng lặp thức khi không có việc của ứng dụng; thời điểm phục hồi chất lượng) | pb1 (test cửa sổ đứng yên theo phương án chọn), pc1 (E1 do bảo trì) | (a): đúng QĐ-15 "thử lại do bảo trì trả VRAM", số lần thức bị chặn bởi `T_MIN` và chỉ khi có byte chờ |
 | Q-P10, Q-P11 | — | Hoãn (chủ dự án) | không bước nào | PM tạo issue riêng |
 | ADR (Q-P3) | Sửa ADR 0019 mục 6 theo tiêu chí byte vật lý | PR ADR riêng, PM giao | tiêu chí nghiệm thu theo byte vật lý (5.1) | — |
 
@@ -851,7 +872,8 @@ pc0 không còn chờ (5.1).
 - Tách pass cho cùng byte trên mọi backend (3.2.3, RP-2): chỉ lập luận; llvmpipe là cổng, RTX chưa đo.
 - `Load` trên texture surface của cửa sổ ở đoạn 2..k (D trên cửa sổ): wgpu cho `LoadOp::Load` với surface texture, chưa chạy
   với nhiều pass mỗi khung trên mọi backend; bề mặt `PostMultiplied` có pass chia alpha cuối (không đổi).
-- `on_submitted_work_done` trên `wasm32` và khi cửa sổ đứng yên (RP-4); phân bố `pending_release` (N-L3) chưa đo.
+- `on_submitted_work_done` trên `wasm32` và khi cửa sổ đứng yên (RP-4): đường callback → sổ chỉ đọc mã và mô hình A.4,
+  chưa chạy; cơ chế đánh thức chờ Q-P16; phân bố `pending_release` (N-L3) chưa đo.
 - Mô hình A.1 dùng phân bố cây tự đặt; số trung bình không đại diện giao diện thật. Chỉ S20, S20 gốc 4 mẫu, S10x2 là số
   chắc (tính từ định nghĩa).
 - Mô hình A.2 không mô hình hoá `headroom` thật hay bậc `Reduced` (chỉ `cost` 50/150 so `headroom` 100); `TooLarge` là tập
@@ -1117,9 +1139,11 @@ ngân sách = phần ngoài pool + `R`: `hard_fits` của `R` sau `evict_idle` s
 bằng nhau trước và sau `commit`. Ca Codex r5 (thế hệ device, B2-18): ô sống của device cũ thả sau mất device ⇒
 `pending_release` 0; callback muộn của device cũ (submit 5) sau mất device ⇒ ô của device mới vẫn chờ, chỉ báo của device
 mới trả byte. Ca Codex r5 (I-L4): lần thử bị bỏ khi ô lớp và `R` vừa tạo còn pin ⇒ nhả pin trước, hai ô `Pending` sang
-Releasing, không ô nào bị pin, kiểm ngay sau `abandon` (trước `end_frame`). Bộ ngẫu nhiên 3.000 chuỗi × 60 thao tác (cấp ô, `ensure_scene`, `evict_idle` kể cả trước
+Releasing, không ô nào bị pin, kiểm ngay sau `abandon` (trước `end_frame`). Ca Codex r5 (cửa sổ đứng yên, 3.3.3,
+Q-P16): GPU xong khi không có khung; callback chỉ chạy trong `poll`/`submit` và chỉ ghi ô tiến độ; không đánh thức ⇒ byte
+vẫn tính, 0 khung; hẹn bảo trì nội bộ ⇒ `poll`, rút ô, bảo trì trả byte, E1 xin đúng một khung, lớp được nhận. Bộ ngẫu nhiên 3.000 chuỗi × 60 thao tác (cấp ô, `ensure_scene`, `evict_idle` kể cả trước
 `commit`, thả `R`, kết thúc lần thử, lần thử bị bỏ trước kết quả scope, GPU xong tới một submit, mất device, callback
-muộn của device cũ, bảo trì): sau
+muộn của device cũ, GPU xong / `poll` / rút ô tiến độ từng bước, bảo trì): sau
 **mỗi** thao tác (kể cả từng bước của "kết thúc lần thử", và ngay sau `abandon`, trước `end_frame`) `assert` I-L4 (từ mảng
 ô), I-L3 (tính từ nhật ký ô vào releasing và báo hoàn tất đã nhận, không qua `gpu_done` của mô hình),
 I-L6 và mọi nơi đọc, phép dự đoán so với thả thật trên bản sao, `texture_budget`/`hard_fits` ở
@@ -1141,12 +1165,13 @@ R Pending(HeldGrant): total 9374400 scene 8294400 trước commit, total 9374400
 lần thử bị bỏ trước kết quả scope: nhả pin trước, thả 2 ô Pending; ô bị pin còn lại 0
 thả ô sống của device cũ sau mất device: pending_release 0
 callback muộn của device cũ (submit 5) sau mất device: ô của device mới vẫn chờ GPU, pending_release 1080000; sau báo của device mới: 0
+cửa sổ đứng yên, GPU xong khi không có khung: không đánh thức ⇒ pending_release 1080000, khung xin 0; hẹn bảo trì nội bộ (Q-P16 (a)) ⇒ bảo trì trả 1080000, khung xin 1, lớp F
 Q-P15 (a) thả R: GPU xong False, ngân sách 2080000 (đúng bằng) ⇒ thả R False, lớp f
 Q-P15 (a) thả R: GPU xong False, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
 Q-P15 (a) thả R: GPU xong True, ngân sách 2080000 (đúng bằng) ⇒ thả R True, lớp F
 Q-P15 (a) thả R: GPU xong True, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
 Q-P15 (a) R bỏ vì hạn mức (QuotaBelow), GPU chưa xong: lớp f; bảo trì trả 8294400 ⇒ lớp F
-sổ ngẫu nhiên: trạng thái 260779, có Pending(HeldGrant) 89753, R Pending 27577, có pending_release 80353, có ô rảnh 117498 (GPU chưa xong 81069), evict_idle trước commit 1702, lần kiểm ở ngân sách không vượt phần cố định + pool 1063380, thả ô của device cũ 2996, callback muộn 1462, lần thử bị bỏ 9067
+sổ ngẫu nhiên: trạng thái 260838, có Pending(HeldGrant) 89549, R Pending 27243, có pending_release 94615, có ô rảnh 117827 (GPU chưa xong 86828), evict_idle trước commit 1688, lần kiểm ở ngân sách không vượt phần cố định + pool 1060769, thả ô của device cũ 2960, callback muộn 1443, lần thử bị bỏ 9114
 QC khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
 QC khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
 QC khung 2: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400

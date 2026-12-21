@@ -139,6 +139,8 @@ LEDGER_PATTERNS = [
     ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
      r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+), lần kiểm ở ngân sách không vượt '
      r'phần cố định \+ pool (\d+), thả ô của device cũ (\d+), callback muộn (\d+), lần thử bị bỏ (\d+)'),
+    ('idle_window', r'cửa sổ đứng yên, GPU xong khi không có khung: không đánh thức ⇒ pending_release (\d+), khung xin '
+     r'(\d+); hẹn bảo trì nội bộ \(Q-P16 \(a\)\) ⇒ bảo trì trả (\d+), khung xin (\d+), lớp ([Ff])'),
     ('abandon', r'lần thử bị bỏ trước kết quả scope: nhả pin trước, thả (\d+) ô Pending; ô bị pin còn lại (\d+)'),
     ('epoch_live', r'thả ô sống của device cũ sau mất device: pending_release (\d+)'),
     ('epoch_late', r'callback muộn của device cũ \(submit (\d+)\) sau mất device: ô của device mới vẫn chờ GPU, '
@@ -168,6 +170,8 @@ def parse_ledger(lines):
     v['r_pending'] = tuple(int(x) for x in got['r_pending'][0].groups())
     v['suite'] = tuple(int(x) for x in got['suite'][0].groups())
     v['abandon'] = tuple(int(x) for x in got['abandon'][0].groups())
+    m = got['idle_window'][0]
+    v['idle_window'] = tuple(int(x) for x in m.groups()[:4]) + (m.group(5),)
     v['epoch'] = (int(got['epoch_live'][0].group(1)),) + tuple(int(x) for x in got['epoch_late'][0].groups())
     m = got['qc'][0]
     v['qc'] = (int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), int(m.group(5)))
@@ -435,7 +439,7 @@ TABLE_EXEMPT = {
     'RP-1': 'rủi ro, văn xuôi',
     'Q-P1': 'quyết định nguyên văn của chủ dự án, văn xuôi; số tính có neo (Q-P1, Q-P10)',
     'Q-P6-PM': 'quyết định PM, văn xuôi',
-    'Q-P10, Q-P11': 'điểm còn chờ, văn xuôi',
+    'Q-P16 (mới)': 'điểm còn chờ, văn xuôi',
     'Đổi cỡ, tắt cờ, không cò': 'đường bỏ `R` (Q-P15, 3.3.4): điều kiện, tệp:dòng, văn xuôi',
     'Tách pass cha 4 mẫu (att': 'nợ kỹ thuật, văn xuôi',
 }
@@ -724,6 +728,9 @@ LEDGER_MUTANTS = [
      ('        self.unpin_all()  # nhả pin TRƯỚC khi thả grant\n',
       "        assert not s.pinned, ('[I-L4] thả ô bị pin', sid)  # I-L4: không thao tác sổ nào thả ô bị pin\n"),
      ('', ''), '[I-L4]'),
+    ('bảo trì không rút ô tiến độ do callback ghi (cửa sổ đứng yên, Codex r5, PP-47)',
+     '        for epoch, k in self.mailbox:\n            self.note_completed(epoch, k)\n',
+     '        for epoch, k in []:\n            self.note_completed(epoch, k)\n', '[I-L3 cửa sổ đứng yên]'),
     ('thế hệ device: GpuProgress::done bỏ epoch, ô sống thả sau mất device vẫn chờ GPU (Codex r5, PP-44)',
      'return epoch != self.epoch or at <= self.completed', 'return at <= self.completed', '[I-L3]'),
     ('thế hệ device: note_completed bỏ epoch, callback muộn của device cũ trả byte của device mới (Codex r5, PP-45)',
@@ -837,6 +844,10 @@ def main(argv):
     # Codex r5 (2): lần thử bị bỏ nhả pin trước khi thả grant; không ô nào bị pin ở Releasing.
     if lg['abandon'][0] == 0 or lg['abandon'][1] != 0:
         pre.append('lần thử bị bỏ: %r (phải thả > 0 ô, còn 0 ô bị pin)' % (lg['abandon'],))
+    # Codex r5 (4): cửa sổ đứng yên, không đánh thức ⇒ byte kẹt, 0 khung; hẹn bảo trì nội bộ ⇒ trả byte, đúng 1 khung.
+    tb = p_t_bytes()
+    if lg['idle_window'] != (tb, 0, tb, 1, 'F'):
+        pre.append('cửa sổ đứng yên: %r khác (%d, 0, %d, 1, F)' % (lg['idle_window'], tb, tb))
     if min(lg['suite']) == 0:
         pre.append('sổ ngẫu nhiên: có trạng thái không được phủ %r' % (lg['suite'],))
     qn, qmax, qs, qin, qout = lg['qc']
