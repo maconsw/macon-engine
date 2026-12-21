@@ -390,10 +390,80 @@ COLOR_MATRIX_COEFF_MAX = 2.0 ** 64  # trần |hệ số| hữu hạn của `Colo
 
 
 def normalize_color_matrix(m):
-    """Hàm chuẩn hoá dùng chung của `ColorMatrix` (A.3.4): không hữu hạn ⇒ IDENTITY (ADR); hữu hạn kẹp ±2^64."""
+    """Hàm chuẩn hoá dùng chung của `ColorMatrix` (A.3.4): không hữu hạn ⇒ IDENTITY (ADR); hữu hạn kẹp ±2^64; `−0` ⇒ `+0`
+    (cộng `+0`: để `then` với `IDENTITY` giữ bit, glassplan-fix5)."""
     if not all(math.isfinite(v) for v in m):
         return [1.0 if i in (0, 6, 12, 18) else 0.0 for i in range(20)]
-    return [min(COLOR_MATRIX_COEFF_MAX, max(-COLOR_MATRIX_COEFF_MAX, v)) for v in m]
+    return [min(COLOR_MATRIX_COEFF_MAX, max(-COLOR_MATRIX_COEFF_MAX, v)) + 0.0 for v in m]
+
+
+def _cm_arith(x):
+    """Làm tròn của mỗi phép nhân/cộng trung gian trong `then`: `f64` (số thực Python). Đột biến PG-22 thay bằng `f32r`."""
+    return x
+
+
+def _then_clamp(m):
+    """Bước (3) của `then`: kẹp kết quả bằng hàm chuẩn hoá chung (đột biến "không kẹp kết quả" thay hàm này)."""
+    return normalize_color_matrix(m)
+
+
+def cm_then_raw(a, b):
+    """Bước (1)–(2) của `a.then(b)` (áp `a` rồi `b`, WP-GLASS A.3.4): chuẩn hoá hai đầu vào, rồi
+    `r[i][k] = Σⱼ b[i][j] · a[j][k]` (+ `b[i][4]` ở cột hằng `k = 4`), nhân và cộng trái sang phải `j = 0..3` rồi cộng
+    hằng, mỗi phép làm tròn bằng `_cm_arith`."""
+    a, b = normalize_color_matrix(a), normalize_color_matrix(b)
+    out = []
+    for i in range(4):
+        for k in range(5):
+            acc = _cm_arith(b[5 * i] * a[k])
+            for j in range(1, 4):
+                acc = _cm_arith(acc + _cm_arith(b[5 * i + j] * a[5 * j + k]))
+            if k == 4:
+                acc = _cm_arith(acc + b[5 * i + 4])
+            out.append(acc)
+    return out
+
+
+def cm_then(a, b):
+    """`a.then(b)` đủ bốn bước: (1) kẹp đầu vào, (2) nhân/cộng `f64`, (3) kẹp kết quả, (4) ép `f32`."""
+    return [f32r(v) for v in _then_clamp(cm_then_raw(a, b))]
+
+
+def _cm_with(**kv):
+    """IDENTITY với một số phần tử đặt lại, khoá `m{chỉ số}`."""
+    m = list(CM_IDENTITY)
+    for k, v in kv.items():
+        m[int(k[1:])] = v
+    return m
+
+
+P64 = 2.0 ** 64
+# Ca của `then` (Q-G12, QC của chủ dự án; bảng sinh `table:cm_then`): (tên, a, b, phần tử (i, k), mô tả a, mô tả b).
+CM_THEN_CASES = (
+    ("`2^64 × 2^64`", _cm_with(m0=P64), _cm_with(m0=P64), (0, 0), "`IDENTITY`, `m[0] = 2^64`", "như `a`"),
+    ("bốn tích cùng dấu", _cm_with(m0=P64, m5=P64, m10=P64, m15=P64), _cm_with(m0=P64, m1=P64, m2=P64, m3=P64, m4=P64),
+     (0, 0), "cột 0 = `2^64`", "hàng 0 = `2^64`"),
+    ("hai dương, hai âm", _cm_with(m0=P64, m5=P64, m10=P64, m15=P64), _cm_with(m0=P64, m1=P64, m2=-P64, m3=-P64),
+     (0, 0), "cột 0 = `2^64`", "hàng 0 = `[2^64, 2^64, −2^64, −2^64, 0]`"),
+    ("tổng gần trần", _cm_with(m5=1.0, m10=1.0, m15=1.0), _cm_with(m0=P64, m1=P64, m2=P64, m3=P64),
+     (0, 0), "cột 0 = 1", "hàng 0 = `[2^64, 2^64, 2^64, 2^64, 0]`"),
+)
+
+
+def _f32_bits(m):
+    return tuple(struct.unpack("<I", struct.pack("<f", v))[0] for v in m)
+
+
+def cm_then_identity_matrices():
+    """Ma trận kiểm `then` với `IDENTITY` từng bit (mỗi phần tử là `f32`)."""
+    sat = [x for row in saturate_rows(1.8) for x in row]
+    sat_m = [sat[0], sat[1], sat[2], 0.0, 0.0, sat[3], sat[4], sat[5], 0.0, 0.0, sat[6], sat[7], sat[8], 0.0, 0.0,
+             0.0, 0.0, 0.0, 1.0, 0.0]
+    mixed = [0.1, -0.3, 2.5, -0.0, 0.2, -0.0, 1.0, -7.25, 0.0, -0.0, 1e-30, -1e30, 3.0, 0.5, -1.0, 0.0, 0.0, -0.0, 0.75,
+             0.25]
+    huge = _cm_with(m0=P64, m1=P64, m2=-P64, m3=-P64, m4=-0.0)
+    return [list(CM_IDENTITY), [f32r(v) for v in sat_m], _cm_with(m0=0.5, m6=0.5, m12=0.5), huge,
+            [f32r(v) for v in mixed], [-0.0] * 20]
 
 
 def cm_row_f32(row, c, order):
@@ -637,6 +707,25 @@ def compute():
     put("cm_overflow_normalized_row", tuple(repr(v) for v in nrow))
     put("cm_overflow_normalized", (repr(cm_row_f32(nrow, white, "ltr")), repr(cm_row_f32(nrow, white, "pair"))))
     put("cm_coeff_max_is_f32", f32r(COLOR_MATRIX_COEFF_MAX) == COLOR_MATRIX_COEFF_MAX)
+    # `then` (Q-G12, QC của chủ dự án): mỗi ca (giá trị f64 trung gian, kết quả sau kẹp và ép f32, f32 trung gian thô,
+    # f32 trung gian sau chuẩn hoá); ghi `repr`.
+    rows = []
+    for _n, a, b, (i, k), _da, _db in CM_THEN_CASES:
+        raw64 = cm_then_raw(a, b)[5 * i + k]
+        res = cm_then(a, b)
+        old = globals()["_cm_arith"]
+        globals()["_cm_arith"] = f32r
+        try:
+            raw32 = cm_then_raw(a, b)[5 * i + k]
+            fin32 = [f32r(v) for v in normalize_color_matrix(cm_then_raw(a, b))][5 * i + k]
+        finally:
+            globals()["_cm_arith"] = old
+        rows.append((repr(raw64), repr(res[5 * i + k]), repr(raw32), repr(fin32), all(math.isfinite(v) for v in res)))
+    put("cm_then_cases", tuple(rows))
+    mats = cm_then_identity_matrices()
+    ok = all(_f32_bits(cm_then(CM_IDENTITY, m)) == _f32_bits(normalize_color_matrix(m))
+             == _f32_bits(cm_then(m, CM_IDENTITY)) for m in mats)
+    put("cm_then_identity_bitwise", (len(mats), ok))
     # Chặn trên |c'| khi |m| ≤ 2^64 và |c| ≤ 255 (c = R/A, A ≥ 1/255 trên target 8 bit): 4 · 2^64 · 255 + 2^64.
     put("cm_bound_worst_log2", round(math.log2(4 * COLOR_MATRIX_COEFF_MAX * 255 + COLOR_MATRIX_COEFF_MAX), 2))
     put("f32_max_log2", round(math.log2(F32_MAX), 2))
@@ -770,6 +859,12 @@ PINNED = {
                                    "-1.8446744073709552e+19", "0.0"),
     "cm_overflow_normalized": ("0.0", "0.0"), "cm_coeff_max_is_f32": True, "cm_bound_worst_log2": 74.0,
     "f32_max_log2": 128.0, "cm_safe_c_log2": 61,
+    "cm_then_cases": (("3.402823669209385e+38", "1.8446744073709552e+19", "inf", "1.0", True),
+                      ("1.361129467683754e+39", "1.8446744073709552e+19", "inf", "1.0", True),
+                      ("0.0", "0.0", "nan", "1.0", True),
+                      ("7.378697629483821e+19", "1.8446744073709552e+19", "7.378697629483821e+19",
+                       "1.8446744073709552e+19", True)),
+    "cm_then_identity_bitwise": (6, True),
     # glassplan-fix4 (review Codex r4): 18 kết quả trước đây không ghim, và các ca mới.
     "sbd4_1080_k2_reads": 16779360, "sbd4_1080_k3_reads": 16779360,
     "sbd4_1440_k0_panel": (4, 107, (1504, 944), (376, 236), 709888, 3686400),
@@ -961,11 +1056,40 @@ def refraction_normalize_table(r):
     return md_table(["trường / đầu vào"] + [lbl for lbl, _v in REFRACTION_INPUTS], rows)
 
 
+def _cmv(rs):
+    """Giá trị `repr` của bảng `then`: NaN, `+∞`, 0, luỹ thừa của 2 (`2^k`), số khác kiểu Việt."""
+    x = float(rs)
+    if x != x:
+        return "NaN"
+    if math.isinf(x):
+        return "`+∞`" if x > 0 else "`−∞`"
+    if x == 0:
+        return "0"
+    k = math.log2(abs(x))
+    if k == int(k) and k != 0:
+        return f"`{pow2(x)}`"
+    return vi_g(x)
+
+
+def cm_then_table(r):
+    """Bảng `then` của WP-GLASS A.3.4 (Q-G12): ca `CM_THEN_CASES` với khoá `cm_then_cases`, rồi hàng `IDENTITY`."""
+    rows = []
+    for (name, _a, _b, (i, k), da, db), (raw64, res, raw32, fin32, fin) in zip(CM_THEN_CASES, r["cm_then_cases"]):
+        rows.append([name, da, db, f"`r[{i}][{k}]`", _cmv(raw64), _cmv(res) + ("" if fin else " (không hữu hạn)"),
+                     f"{_cmv(raw32)} ⇒ {_cmv(fin32)}"])
+    n, ok = r["cm_then_identity_bitwise"]
+    rows.append(["`IDENTITY` hai phía", f"{n} ma trận `f32` (gồm `±2^64`, `−0`)", "`IDENTITY`", "mọi", "—",
+                 "bằng `m` đã chuẩn hoá từng bit" if ok else "KHÔNG bằng từng bit", "—"])
+    return md_table(["Ca", "`a`", "`b`", "phần tử của `a.then(b)`", "trung gian `f64`", "kết quả (kẹp, ép `f32`)",
+                     "trung gian `f32` (PG-22): thô ⇒ sau chuẩn hoá"], rows)
+
+
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
 GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
 GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
 GENERATED[("table", "cull")] = ("WP-BACKDROP.md", cull_table)
 GENERATED[("table", "refraction_normalize")] = ("WP-GLASS.md", lambda r: refraction_normalize_table(r))
+GENERATED[("table", "cm_then")] = ("WP-GLASS.md", lambda r: cm_then_table(r))
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
 
@@ -1255,6 +1379,8 @@ def doc_spec(r):
             f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`",
             "lưu `" + ", ".join(pow2(float(x)) for x in r["cm_overflow_normalized_row"][:4]) + "`"],
         (g, "| Q-G12 |"): [f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`"],
+        (g, "- **`then` tính trung gian bằng `f64`**"): [f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, "
+                                                         f"{pow2(COLOR_MATRIX_COEFF_MAX)}]`"],
         (g, "- **Ca cố định của đuôi trộn loại**"): [f"ít nhất {r['tail_min_pair_gap_codes']} mã"] + [
             "`" + ", ".join(str(c) for c in codes) + "`" for _n, codes in r["tail_codes"]],
         (g, "| R-G2 |"): [
@@ -1514,6 +1640,11 @@ MODEL_MUTANTS = [
     ("diện tích", "align8 làm tròn vào trong", {"align8": _align8_inward}),
     ("diện tích", "A không cộng lề khúc xạ m_Δ", {"panel": _panel_no_refr_margin}),
     ("bảng", "X17: lề cột backdrop_read lệch 1 (hàm sinh bảng)", {"_x17_read_margin": lambda m: m - 1 if m else m}),
+    ("then", "then tính trung gian bằng f32 (PG-22; QC của chủ dự án)", {"_cm_arith": f32r}),
+    ("then", "then không kẹp kết quả (chỉ ép f32)", {"_then_clamp": lambda m: m}),
+    ("then", "hàm chuẩn hoá giữ −0 (PG-23)",
+     {"normalize_color_matrix": lambda m: (list(CM_IDENTITY) if not all(math.isfinite(v) for v in m) else
+                                           [min(P64, max(-P64, v)) for v in m])}),
     ("chuẩn hoá", "bỏ chuẩn hoá bevel +∞ khi dựng (chỉ NaN/âm, trần lúc vẽ; review Codex r5)",
      {"clamp_bevel": lambda b: 0.0 if b != b or b < 0 else b}),
     ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
@@ -1630,7 +1761,8 @@ def main(argv):
     if set(per_table) != {f"{k}:{n}" for k, n in GENERATED}:
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
-    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "phủ ghim", "quét")}
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "phủ ghim",
+                                "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
@@ -1644,6 +1776,14 @@ def main(argv):
         tally(cat, f"mô hình: {name}", caught)
         out(f"ĐỘT BIẾN mô hình [{cat}] {name}: " + (f"bị bắt, {len(caught)} lỗi, đầu: {caught[0][:60]}" if caught
                                                     else "SỐNG"))
+    # QC của chủ dự án (Q-G12): đột biến "then bằng f32" phải đỏ ĐÚNG ở ca 2^64 × 2^64 (hàng đầu của `cm_then_cases`).
+    r32 = _run_patched({"_cm_arith": f32r}, compute)
+    pg22 = r32["cm_then_cases"][0]
+    if pg22 != PINNED["cm_then_cases"][0]:
+        out(f"ĐỘT BIẾN PG-22 (then bằng f32) ở ca 2^64 × 2^64: đỏ, r[0][0] = {pg22[1]} thay "
+            f"{PINNED['cm_then_cases'][0][1]} (trung gian f32 {pg22[2]})")
+    else:
+        survived.append("PG-22 ở ca 2^64 × 2^64")
     for k in PINNED:
         tally("phủ ghim", f"bỏ ghim {k}", check_pin_coverage(r, {x: v for x, v in PINNED.items() if x != k}))
     tally("phủ ghim", "kết quả mới không ghim", check_pin_coverage(dict(r, khoa_moi_chua_ghim=1)))
