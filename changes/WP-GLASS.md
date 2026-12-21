@@ -153,9 +153,9 @@ impl BackdropFilter {
   log₂ ≈ 74 < 128 = log₂ `f32::MAX` (khoá `cm_bound_worst_log2`, `f32_max_log2`). Trong pass ghép `A` là tích `M · a`
   nên có thể nhỏ hơn 1/255, nhưng `R/A` vẫn là `r/a` cộng sai số làm tròn; biên an toàn rộng hơn nhiều: mọi `|cⱼ| ≤ 2^61`
   giữ `4 · 2^64 · |cⱼ| + 2^64 ≤ f32::MAX` (khoá `cm_safe_c_log2` = 61). Vì vậy bước (3) không ra `±∞` hay NaN, và phép
-  kẹp ở bước (4) luôn xác định. Lý do chọn: (i) cùng kiểu Q-K3 (giá trị hữu hạn ngoài miền an toàn kẹp
-  về trần, không lỗi, shader không thấy `∞`) và cùng nguyên tắc ADR `0019:185` ("lỗi dữ liệu chỉ ở bước dựng cấu trúc,
-  còn giá trị số ngoài miền thì kẹp"); (ii) không kẹp kết quả trung gian không hữu hạn: `∞ − ∞` ra NaN, kết quả phụ
+  kẹp ở bước (4) luôn xác định. Lý do chọn: (i) cùng kiểu Q-K3 (giá trị hữu hạn ngoài miền an toàn kẹp về trần, không
+  lỗi, shader không thấy `∞`) và cùng nguyên tắc ADR `0019:185` ("lỗi dữ liệu chỉ ở bước dựng cấu trúc, còn giá trị số
+  ngoài miền thì kẹp"); (ii) không kẹp kết quả trung gian không hữu hạn: `∞ − ∞` ra NaN, kết quả phụ
   thuộc thứ tự cộng/FMA của adapter (CPU ≠ GPU, trái tất định), và WGSL cho phép cài đặt giả định không có tràn, vô cực,
   NaN khi chạy shader (theo hiểu biết, chưa trích dòng đặc tả); (iii) không trả lỗi kiểu Q-K2 (`InvalidEffect`): Q-K2
   dành cho màu không hữu hạn, còn ADR đã chọn chuẩn hoá (không lỗi) cho `ColorMatrix`. Không đổi quy tắc không hữu hạn
@@ -163,9 +163,9 @@ impl BackdropFilter {
 - **Trường công khai gán thẳng (I-B14 của WP-BLUR, review r2b).** `ColorMatrix::m`, `Noise::amount` (và mọi trường
   `f32` của `BackdropFilter`, `Refraction`) là trường `pub`, nên giá trị qua được hàm dựng chưa chắc là giá trị nằm trong
   danh sách. `with_effects` (cửa duy nhất vào danh sách) chạy **lại cùng hàm chuẩn hoá** của hàm dựng cho từng phần tử
-  và lưu bản đã chuẩn hoá: `ColorMatrix` có phần tử không hữu hạn ⇒ lưu `IDENTITY` (cả ma trận, như `new`), phần tử hữu hạn kẹp `[−2^64, 2^64]`; `Noise::amount`
-  NaN ⇒ 0, kẹp `[0, 1]`; `seed` giữ. `effects()` trả bản đã chuẩn hoá, nên mọi `f32` trong đó hữu hạn và
-  `layer == layer.clone()` (I-B14). Một hàm chuẩn hoá mỗi kiểu, hàm dựng và `with_effects` gọi chung (không chép quy tắc).
+  và lưu bản đã chuẩn hoá: `ColorMatrix` có phần tử không hữu hạn ⇒ lưu `IDENTITY` (cả ma trận, như `new`), phần tử
+  hữu hạn kẹp `[−2^64, 2^64]`; `Noise::amount` NaN ⇒ 0, kẹp `[0, 1]`; `seed` giữ. `effects()` trả bản đã chuẩn hoá,
+  nên mọi `f32` trong đó hữu hạn và `layer == layer.clone()` (I-B14). Một hàm chuẩn hoá mỗi kiểu, hàm dựng và `with_effects` gọi chung (không chép quy tắc).
 - `glass(t₁).with_tint(t₂).effective_fallback()` = `t₂` alpha 1 (X1 (i)).
 
 ### A.3.5 Phương án lùi có thông số (QĐ-8)
@@ -438,7 +438,8 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
 Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, bốn việc của `--check`
-(gồm số gắn neo và đột biến), kết quả chạy trên home1 nguyên văn ở A.0). Bản trước chép đoạn Python và kết quả bằng tay; C.1 chép kết quả sai (380/384 B, review
+(gồm số gắn neo và đột biến), kết quả chạy trên home1 nguyên văn ở A.0). Bản trước chép đoạn Python và kết quả bằng
+tay; C.1 chép kết quả sai (380/384 B, review
 r2b) và C.3 đọc mã từ một tệp tạm ngoài repo nên không tái tạo được. Mục dưới chỉ nêu khoá.
 
 ### C.1 Cỡ `ComposeParams`, `BackdropParams`, ô pass riêng (A.3.3)

@@ -639,7 +639,7 @@ def _value_label(v):
 
 
 def blocks(text):
-    """Danh sách khối `(dòng đầu, offset đầu, offset cuối)` của văn bản (định nghĩa ở trên)."""
+    """Danh sách khối `[dòng đầu, offset đầu, offset cuối, trong khối mã?]` của văn bản (định nghĩa ở trên)."""
     out, cur, fence, off = [], None, False, 0
     for no, line in enumerate(text.split("\n"), 1):
         a, b = off, off + len(line)
@@ -648,15 +648,19 @@ def blocks(text):
         if s.startswith("```"):
             fence, cur = not fence, None
             continue
-        if fence or s.startswith("|") or s.startswith("#"):
-            out.append([no, a, b])
+        if fence:
+            out.append([no, a, b, True])
+            cur = None
+            continue
+        if s.startswith("|") or s.startswith("#"):
+            out.append([no, a, b, False])
             cur = None
             continue
         if not s:
             cur = None
             continue
         if cur is None or re.match(r"(- |\d+\. )", s):
-            cur = [no, a, b]
+            cur = [no, a, b, False]
             out.append(cur)
             continue
         cur[2] = b
@@ -845,8 +849,8 @@ def check_docs(texts, items):
 
     def find_block(path, anchor):
         pat = re.compile(re.escape(anchor).replace(r"\ ", r"\s+"))
-        hits = [blk for blk in bl[path] if pat.search(texts[path], blk[1], blk[2] + 1)]
-        return hits
+        # Neo không khớp dòng trong khối mã (A.0 chép nguyên văn đầu ra của mô hình).
+        return [blk for blk in bl[path] if not blk[3] and pat.search(texts[path], blk[1], blk[2] + 1)]
 
     covered = {path: [] for path in texts}
     values = {}
@@ -857,7 +861,7 @@ def check_docs(texts, items):
         if len(hits) != 1:
             fails.append(f"{name}: neo {anchor!r} khớp {len(hits)} khối (cần 1)")
             continue
-        no, a, z = hits[0]
+        no, a, z, _code = hits[0]
         found = list(_value_re(v).finditer(texts[path], a, z + 1))
         covered[path] += [(mt.start(), mt.end()) for mt in found]
         if len(found) != n:
@@ -888,10 +892,10 @@ def doc_mutants(texts, items):
     seen = set()
     for path, anchor, v, _n in items:
         pat = re.compile(re.escape(anchor).replace(r"\ ", r"\s+"))
-        hits = [blk for blk in bl[path] if pat.search(texts[path], blk[1], blk[2] + 1)]
+        hits = [blk for blk in bl[path] if not blk[3] and pat.search(texts[path], blk[1], blk[2] + 1)]
         if len(hits) != 1:
             continue
-        _no, a, z = hits[0]
+        _no, a, z, _code = hits[0]
         for mt in _value_re(v).finditer(texts[path], a, z + 1):
             for dg in re.finditer(r"\d+", mt.group(0)):
                 pos = mt.start() + dg.start()
@@ -959,7 +963,7 @@ def main(argv):
     doc_killed = doc_total - len(survived)
     named_killed = 0
     for path, anchor, old, new in NAMED_MUTANTS:
-        blk = [x for x in blocks(texts[path]) if anchor in texts[path][x[1]:x[2] + 1]]
+        blk = [x for x in blocks(texts[path]) if not x[3] and anchor in texts[path][x[1]:x[2] + 1]]
         assert len(blk) == 1 and old in texts[path][blk[0][1]:blk[0][2] + 1], (anchor, old)
         a, z = blk[0][1], blk[0][2] + 1
         mutated = dict(texts)
@@ -967,7 +971,8 @@ def main(argv):
         caught = check_docs(mutated, items)
         if caught:
             named_killed += 1
-            print(f"ĐỘT BIẾN có tên (neo {anchor!r}, giá trị thay bằng {new!r}): bị bắt, {len(caught)} lỗi, lỗi đầu ở "
+            print(f"ĐỘT BIẾN có tên (hàng {anchor.strip('| ')}, giá trị thay bằng {new!r}): bị bắt, {len(caught)} lỗi, "
+                  f"lỗi đầu ở "
                   f"{caught[0].split(' ')[0]}")
         else:
             survived.append(f"có tên: {anchor} {old!r} ⇒ {new!r}")
