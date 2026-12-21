@@ -1084,16 +1084,20 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    rào mã bị xoá) là một lệch có báo lỗi, không ném ngoại lệ.
 2. **Bảng sinh.** Bảng mà mọi ô số là số tính được do hàm `gen_*` của `check_plan.py` sinh từ đầu ra mô hình, đặt giữa
    `<!-- model:table TÊN -->` … `<!-- /model:table -->`; phép kiểm so **toàn bộ** văn bản khối (đầu bảng, mọi hàng, mọi
-   cột), không ghim từng ô. Ba bảng: `scenes` (mục 2, A.1), `texture_budget` (3.3.4, A.4), `qc` (6.8, A.4). Khối lạ,
+   cột), không ghim từng ô. Bốn bảng: `scenes` (mục 2, A.1), `texture_budget` và `q_p15` (3.3.4, A.4), `qc` (6.8, A.4).
+   Khối lạ,
    thiếu, trùng, dấu mở/đóng lệch cặp đều đỏ. Sửa bảng sinh: sửa hàm `gen_*` hoặc mô hình, rồi chép lại khối, không sửa
    tay.
 3. **Quét bảng viết tay.** Mọi bảng markdown khác (ngoài khối mã, ngoài bảng sinh) có chữ số phải nằm trong
    `TABLE_EXEMPT` kèm lý do (bảng văn xuôi: số là tên mục, tệp:dòng, tên bước, câu nguyên văn); không thì đỏ. Ô thuần số
-   trong bảng miễn là đỏ (trừ mẫu được phép của bảng, `TABLE_ALLOW`: số mục), miễn không còn khớp bảng nào là đỏ.
+   trong bảng miễn là đỏ (trừ mẫu được phép của bảng, `TABLE_ALLOW`: số mục), miễn không còn khớp bảng nào là đỏ. Miễn
+   bảng **không** che số có đơn vị trong ô (mục 8; Codex r5: N-R2 `≥ 500 ms` từng lọt qua nhờ miễn cả bảng 7).
 4. **Số ghim trong văn xuôi** (đoạn, hoặc ô của bảng miễn): neo bằng tiền tố đoạn hoặc nhãn hàng + tiêu đề cột (P-C1,
    P-C3, P-C4, P-C9, P-C12, pa2b, pa3b, N-P1, N-P2, N-P6, N-R1, Q-P1, Q-P10; Q-L1, 3.2.2, 3.2.4, "Kiểm của B2", điều kiện
    (a) của nhóm `OVERFLOW`, "Đọc" của A.1, I-R3, I-R5, giá của lịch, 3.4.3, kịch bản QC 6.8, hằng số
-   `T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`); mẫu câu chứa số xuất hiện **đúng một lần** trong ô/đoạn; và mỗi giá trị là **token
+   `T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`; Codex r5: N-R2 và mọi chỗ nêu khoảng cách tối thiểu ghim vào `T_MIN` của mô hình,
+   "≤ 2 khung thử mỗi giây" vào `1000 / T_MIN`, số lượt (Q-P6-PM nguyên văn, 3.4.1, 8.3) vào `N_MAX`, cửa sổ N-R1 vào
+   `static(until=…)`, trần `T(k)` vào `deadline` của mô hình, timeout vào `TIMEOUT`/`MUTANT_TIMEOUT`); mẫu câu chứa số xuất hiện **đúng một lần** trong ô/đoạn; và mỗi giá trị là **token
    nguyên vẹn** (`token_ok`): ký tự kề hai bên không là chữ số, chữ cái, `_`, cũng không là dấu `.`/`,` nối tiếp chữ số
    (dấu chấm nghìn, dấu phẩy thập phân), nên `6` trong `60`, `16`, `6.5` hay `6,5` đều đỏ.
 5. **Hằng số và phủ.** `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và `RETRY_AFTER_FRAMES` (`gpu/retained/policy.rs`) khớp
@@ -1101,10 +1105,12 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    ca Codex r3 của A.4, bốn ca Q-P15 = (a) và ca bảo trì, phủ trạng thái của sổ và kịch bản QC (N ≥ 6, vào ≥ 2, ra ≥ 2) đúng; tập dòng
    bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0.
 6. **Đột biến tự động** trên bản sao tài liệu trong bộ nhớ: với **mỗi** số ghim, **mỗi** ô có chữ số của bảng sinh và
-   số cuối **mỗi** dòng của khối nguyên văn, ba loại: nối thêm một chữ số (`6` → `60`), đổi một chữ số, bỏ một chữ số;
+   số cuối **mỗi** dòng của khối nguyên văn và **mỗi** số của mục 8 (ghim hay miễn), ba loại: nối thêm một chữ số (`6` → `60`), đổi một chữ số, bỏ một chữ số;
    mỗi đột biến phải đỏ, báo số bị bắt theo nhóm và loại. Ca hồi quy: Codex r4 (`N_RETRY_MAX = 6` → `60`; in kèm kết quả
    của phép so chuỗi con cũ, phải "xanh" để chứng tỏ ca tái hiện đúng lỗi), Codex r2 (ô "Hôm nay" của S20 thành 999), xoá
-   tiêu đề A.1, thêm một bảng số viết tay không miễn, xoá dấu đóng của một bảng sinh: mỗi ca phải đỏ đúng loại lỗi.
+   tiêu đề A.1, thêm một bảng số viết tay không miễn, xoá dấu đóng của một bảng sinh, Codex r5 (N-R2 `≥ 500 ms` →
+   `5000 ms`; in kèm kết quả của bộ kiểm r4, không quét và không ghim N-R2, phải "xanh"), thêm một số có đơn vị không
+   ghim không miễn, một chuỗi miễn không còn khớp: mỗi ca phải đỏ đúng loại lỗi.
 7. **Đột biến mô hình.** Mười hai đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của `ledger_model.py` (mỗi
    nơi đọc B2, "bỏ bão hoà" của `texture_budget` và ba đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
    Một đột biến mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của
@@ -1112,6 +1118,13 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    khởi động) là "không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex
    r3). Tự kiểm bộ phân loại: mỗi mô hình có hai đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ", và đầu ra
    của đột biến đầu với nhãn sai phải là "bắt sai phép kiểm".
+8. **Quét số có đơn vị** (Codex r5). Mọi số đi với đơn vị (`ms`, `s`, `B`, `KiB`, `MiB`, `GiB`, `lần`, `lượt`, `khung`,
+   `%`, `pass`, `px`, `chuỗi`) hoặc đứng sau tên hằng dạng `N_…`/`T_…`/`…_MAX` với `=`, `≤`, `≥`, `<`, `>`, ở văn xuôi,
+   bảng viết tay (kể cả bảng miễn) và khối mã khác A.1/A.2/A.4, phải: (i) là giá trị của một số ghim (mục 4), (ii) nằm
+   trong bảng sinh hay khối nguyên văn, hoặc (iii) nằm trong chuỗi của `NUM_EXEMPT` (chuỗi, số chỗ, lý do: trích nguyên
+   văn, số mục, định nghĩa ca, tham số bộ ngẫu nhiên, ngân sách đăng ký trước, bản ghi thời gian chạy). Số không thuộc
+   nhóm nào ⇒ đỏ; chuỗi miễn không còn che số nào, hay che số ở số chỗ khác số ghi kèm ⇒ đỏ (sửa một trong hai chỗ giống
+   nhau không lọt qua nhờ chỗ kia).
 
 Lệch, đột biến sống hay ca hồi quy xanh ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch: bảng số ⇒ bảng sinh mới (hàm
 `gen_*` + khối có dấu); số trong văn xuôi ⇒ dòng mới trong `pins`.

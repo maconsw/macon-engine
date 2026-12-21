@@ -504,8 +504,101 @@ def check_hand_tables(text, exempt=None):
     return problems
 
 
-def evaluate(doc, pins, blocks, rows_model, gen, token=True):
-    """Trả (số phép kiểm, [vấn đề], [vị trí số ghim]). `token=False` chỉ để chứng minh ca hồi quy r4 (so chuỗi con)."""
+# ---- (5) quét số có đơn vị (Codex r5) ----
+# Mọi số đi với đơn vị (`UNITS`) hoặc sau tên hằng (`N_RETRY_MAX = 6`, `T_MIN` = 500 ms) trong văn xuôi, bảng viết tay
+# và khối mã khác A.1/A.2/A.4 phải: (i) là giá trị của một số ghim, (ii) nằm trong bảng sinh hay khối nguyên văn (đã so
+# toàn văn), hoặc (iii) nằm trong một chuỗi của `NUM_EXEMPT` kèm lý do. Số không thuộc ba nhóm ⇒ đỏ; chuỗi miễn không
+# còn khớp số nào, hoặc số chỗ chuỗi miễn che số khác số ghi kèm ⇒ đỏ (sửa một trong hai chỗ giống nhau không
+# lọt qua nhờ chỗ còn lại). Miễn bảng (`TABLE_EXEMPT`) KHÔNG che số có đơn vị (N-R2 từng lọt qua đúng lỗ này, Codex r5).
+UNITS = r'(?:ms|s|B|KiB|MiB|GiB|lần|lượt|khung|%|pass|px|chuỗi)'
+NUM = r'\d+(?:[.,]\d+)*'
+UNIT_RE = re.compile(r'(?<![\w.,])(%s)[ \u00a0]?%s(?!\w)' % (NUM, UNITS))
+CONST_RE = re.compile(r'\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`?\s*(?:=|≤|≥|<|>)\s*`?(?<![\w.,])(%s)(?![\w])' % NUM)
+RETRY_CMD = 'Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/retry_model.py'
+LEDGER_CMD = 'Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py'
+POOL_CMD = 'Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/pool_model.py'
+NUM_EXEMPT = [
+    ('"20,6 MiB → 1,03 MiB"', 1, 'trích nguyên văn issue #174 (số của issue, không phải của kế hoạch)'),
+    ('(6.1 B)', 3, 'số mục: mục 6.1, phần B (mô hình sổ), không phải byte'),
+    ('**thiếu 1 B**', 1, 'biên của ca Q-P15 (định nghĩa: ngân sách thiếu một byte); số tính ở bảng sinh `q_p15`'),
+    ('đúng bằng/thiếu 1 B', 1, 'biên của ca Q-P15 (định nghĩa); số tính ở bảng sinh `q_p15`'),
+    ('`MACON_REQUIRE_GPU=1`', 1, 'biến môi trường của CI, không phải số đo'),
+    ('pha 1 khung 2', 1, 'tên pha và khung của A.1 (định danh), không phải số đo'),
+    ('`TooLarge`: 0 khung theo hạn; cửa sổ ẩn: 0 khung theo hạn', 1, 'định nghĩa I-R8 và E4 (không có khung theo hạn); A.2 '
+     '`assert` I-R8 và E4'),
+    ('N ≥ 6 khung', 2, 'ngưỡng độ dài QC của chủ dự án; check_plan đòi dãy QC của A.4 ≥ 6 khung (kiểm trước, `qc`)'),
+    ('≤ +2 %', 2, 'ngân sách đăng ký trước (WP-LAYER 7.2), không phải số tính'),
+    ('≤ +10 %', 1, 'ngân sách đăng ký trước, không phải số tính'),
+    ('600 × 450 px', 1, 'cỡ cảnh S8 (định nghĩa cảnh của pool_model), không phải số tính'),
+    ('`N_RETRY_MAX = 6` → `60`', 2, 'mô tả ca hồi quy Codex r4 (giá trị trước/sau đột biến); ca chạy thật trong check_plan'),
+    ('`N_RETRY_MAX = 6` đổi thành `60`', 1, 'mô tả ca hồi quy Codex r4 (giá trị trước/sau đột biến)'),
+    ('`N_RETRY_MAX = 60`', 1, 'mô tả ca hồi quy Codex r4 (giá trị sau đột biến)'),
+    ('1/7/16/17/33/30.000 ms', 1, 'tham số bộ ngẫu nhiên A.2 (`run` của retry_model.py), không phải kết quả'),
+    ('±7 ms, 8 % thế hệ tăng, 2 % mất device, 5 % khung không kết quả', 1, 'tham số bộ ngẫu nhiên A.2 (`run`)'),
+    ('5 % khung ẩn', 1, 'tham số bộ ngẫu nhiên A.2 (`run`)'),
+    ('10 % phần tử `TooLarge`', 1, 'tham số bộ ngẫu nhiên A.2 (`run`)'),
+    ('5 % bước khung', 1, 'tham số bộ ngẫu nhiên A.2 (`run`: đổi headroom giữa thế hệ)'),
+    ('3.000 chuỗi × 60', 1, 'tham số bộ ngẫu nhiên A.4 (`random_suite` của ledger_model.py); số trạng thái phủ được ghim'),
+    ('(18 s)', 1, 'thời gian chạy đo trên home1 (bản ghi kết quả A.3)'),
+    ('(102 s)', 1, 'thời gian chạy đo trên home1 (bản ghi kết quả A.3)'),
+    ('(26 s)', 1, 'thời gian chạy đo trên home1 (bản ghi kết quả A.3)'),
+    ('`REMOTE_EXIT=0`', 1, 'mã thoát ghi lại của cổng home1'),
+    ('N-R2 `≥ 500 ms` từng lọt', 1, 'mô tả lỗi Codex r5 (giá trị N-R2 lúc đó); số N-R2 thật ghim vào T_MIN'),
+    ('N-R2 `≥ 500 ms` →\n   `5000 ms`', 1, 'mô tả ca hồi quy Codex r5 (giá trị trước/sau đột biến); ca chạy thật trong '
+     'check_plan'),
+]
+
+
+def unit_hits(doc, blocks):
+    """Vị trí (đầu, cuối) của số có đơn vị hoặc sau tên hằng, ngoài bảng sinh và ngoài ba khối nguyên văn."""
+    skip = [(m.start(), m.end()) for m in GEN_RE.finditer(doc.text)]
+    for heading, _ in blocks:
+        if code_block(doc.lines, heading) is None:
+            continue
+        i = doc.lines.index(heading)
+        j = next(k for k in range(i, len(doc.lines)) if doc.lines[k].startswith('```'))
+        k = next(k for k in range(j + 1, len(doc.lines)) if doc.lines[k].startswith('```'))
+        skip.append((doc.starts[j], doc.starts[k]))
+    out = set()
+    for rx in (UNIT_RE, CONST_RE):
+        for m in rx.finditer(doc.text):
+            lo, hi = m.span(1)
+            if not any(a <= lo < b for a, b in skip):
+                out.add((lo, hi))
+    return sorted(out)
+
+
+def check_units(doc, spans, blocks, exempt=None):
+    exempt = NUM_EXEMPT if exempt is None else exempt
+    problems = []
+    hits = unit_hits(doc, blocks)
+    left = [(lo, hi) for lo, hi in hits if not any(a < hi and lo < b for a, b in spans)]
+    covered = set()
+    for sub, count, why in exempt:
+        if not why.strip():
+            problems.append('miễn số thiếu lý do: %r' % sub)
+        # Chỗ xuất hiện có che số (chỗ trong bảng sinh/khối nguyên văn đã được so toàn văn, không tính).
+        places = [got for got in ([(lo, hi) for lo, hi in left if at <= lo and hi <= at + len(sub)]
+                                  for at in [m.start() for m in re.finditer('(?=%s)' % re.escape(sub), doc.text)]) if got]
+        if not places:
+            problems.append('miễn số không còn khớp số nào: %r' % sub)
+        elif len(places) != count:
+            problems.append('miễn số %r che số ở %d chỗ (ghi %d)' % (sub, len(places), count))
+        for got in places:
+            covered.update(got)
+    for lo, hi in left:
+        if (lo, hi) not in covered:
+            i = doc.text.count('\n', 0, lo)
+            ln = doc.lines[i]
+            c = lo - doc.starts[i]
+            problems.append('dòng %d: số %r không ghim, không sinh, không miễn (%r)'
+                            % (i + 1, doc.text[lo:hi], ln[max(0, c - 30):c + (hi - lo) + 12]))
+    return problems
+
+
+def evaluate(doc, pins, blocks, rows_model, gen, token=True, scan=True):
+    """Trả (số phép kiểm, [vấn đề], [vị trí số ghim]). `token=False` chỉ để chứng minh ca hồi quy r4 (so chuỗi con);
+    `scan=False` chỉ để chứng minh ca hồi quy r5 (bộ kiểm không quét số có đơn vị)."""
     problems, spans, n = [], [], 0
     for loc, template, values in pins:
         n += 1
@@ -556,6 +649,9 @@ def evaluate(doc, pins, blocks, rows_model, gen, token=True):
     n += 2
     problems += check_generated(doc.text, gen)
     problems += check_hand_tables(doc.text)
+    if scan:
+        n += 1
+        problems += check_units(doc, spans, blocks)
     # Bảng R-E: tập dòng = tập nhãn mô hình đếm.
     n += 1
     rows_plan = re_rows(doc)
@@ -611,10 +707,14 @@ def mutate_value(s, kind):
 
 
 def mutation_sites(text, spans, blocks):
-    """Ba nhóm vị trí đột biến: số ghim (vị trí giá trị), ô có chữ số của bảng sinh (dãy chữ số cuối của ô), số cuối mỗi
-    dòng của khối nguyên văn. Trả {nhóm: [(đầu, cuối, mô tả)]}."""
+    """Bốn nhóm vị trí đột biến: số ghim (vị trí giá trị), ô có chữ số của bảng sinh (dãy chữ số cuối của ô), số cuối
+    mỗi dòng của khối nguyên văn, MỌI số có đơn vị hoặc sau tên hằng ngoài hai loại khối trên (ghim hay miễn; Codex r5).
+    Trả {nhóm: [(đầu, cuối, mô tả)]}."""
+    doc = Doc(text)
     sites = {'số ghim': [(lo, hi, 'số ghim %r ở ký tự %d' % (text[lo:hi], lo)) for lo, hi in spans],
-             'ô bảng sinh': [], 'khối nguyên văn': []}
+             'ô bảng sinh': [], 'khối nguyên văn': [],
+             'số có đơn vị': [(lo, hi, 'số %r dòng %d' % (text[lo:hi], text.count('\n', 0, lo) + 1))
+                              for lo, hi in unit_hits(doc, blocks)]}
     for m in GEN_RE.finditer(text):
         pos = m.start(3)
         for line in m.group(3).split('\n'):
@@ -626,7 +726,6 @@ def mutation_sites(text, spans, blocks):
                         sites['ô bảng sinh'].append((lo, lo + len(runs[-1].group(0)), 'bảng %s ô %r' % (
                             m.group(2), cell.group(0).strip())))
             pos += len(line) + 1
-    doc = Doc(text)
     for heading, _ in blocks:
         if code_block(doc.lines, heading) is None:
             continue
@@ -907,6 +1006,11 @@ def main(argv):
     t_min = model_const('T_MIN')
     seen = model_const('SEEN_MAX')
     ratio = s20['exact'] // s20s['exact']
+    s20_gain = str(round(100 * (s20['now'] - s20['exact']) / s20['now']))  # A1 giảm byte S20 bao nhiêu % so hôm nay
+    t_cap = int(re.search(r'return min\(\d+ \* 2 \*\* \(k - 1\), (\d+)\)', model_source()).group(1))  # trần T(k)
+    window = int(re.search(r'def static\(deficient_at, until=(\d+),', model_source()).group(1))  # cửa sổ N-R1
+    late_at = sorted(a for c, g, a in mv if a > one[-1])  # 24.000 ms, hai ca
+    early_at = min(a for c, g, a in mv)
     late = [str(c) for c in sorted({c for c, g, a in mv if a > one[-1]})]  # ca chuyển nhóm SAU khi hết lượt
 
     def cell(row, col, template, *values, row_values=()):
@@ -922,7 +1026,8 @@ def main(argv):
     ]
     pins += [
         cell('| P-C1 |', 'Vấn đề', 'S20 giữ một pass mỗi cha cho {} B cả trước', vn_int(s20['exact'])),
-        cell('| P-C1 |', 'Vấn đề', 'Số {} B (1,03 MiB) chỉ đạt', vn_int(s20s['exact'])),
+        cell('| P-C1 |', 'Vấn đề', 'Số {} B ({} MiB) chỉ đạt', vn_int(s20s['exact']), vn_dec('%.2f' % (s20s['exact'] / 2 ** 20))),
+        cell('| P-C1 |', 'Vấn đề', '(giảm {} %)', s20_gain),
         cell('| P-C1 |', 'Vấn đề', 'khung có {} pass thay {}', str(s20s['passes']), str(s20['passes'])),
         cell('| P-C1 |', 'Cách xử lý', 'S10x2 {} → {} B', vn_int(s10['now']), vn_int(s10['exact'])),
         cell('| P-C3 |', 'Vấn đề', 'giữ {} B ({} B target + attachment 1920 × 1080 × 4 × 4 = {} B', vn_int(m4['exact']),
@@ -962,6 +1067,7 @@ def main(argv):
              str(s20['passes']), str(s20s['passes'])),
         cell('| Q-P10 |', 'Câu hỏi', '(A.1: byte trung bình {} so {})', vn_dec(sl['mean']), vn_dec(sx['mean'])),
         para('Đọc: (1)', '`split_span` {} so `split_exact` {}', vn_dec(ss['mean']), vn_dec(sx['mean'])),
+        para('Đọc: (1)', 'S20 không tách: {} %', s20_gain),
         para('- **I-R5**', '(A.2: {} ms', ms_list(one)),
         para('- **I-R3**', 'mỗi phần tử tối đa {} lần thử theo hạn', str(max(x[2] for x in mv.values()))),
         para('- **I-R3**', 'chuyển nhóm sau khi hết lượt ({} và {} phần tử)', *late),
@@ -979,6 +1085,53 @@ def main(argv):
         para('**Kịch bản QC (chủ dự án).**', 'ngân sách {} B', vn_int(lg['qc'][1])),
         para('**Kịch bản QC (chủ dự án).**', 'dãy {} khung, chất lượng `{}`, fallback vào {} lần, ra {} lần',
              str(lg['qc'][0]), lg['qc'][2], str(lg['qc'][3]), str(lg['qc'][4])),
+    ]
+    # Codex r5 (3): mọi số có đơn vị ngoài bảng sinh/khối nguyên văn được ghim, hoặc miễn có lý do (NUM_EXEMPT). N-R2 và
+    # các chỗ nêu khoảng cách tối thiểu ghim vào T_MIN; số lượt vào N_MAX; cửa sổ 120 s vào `static(until=…)` của mô hình.
+    n_max = model_const('N_MAX')
+    per_s = 1000 // t_min
+    pins += [
+        cell('| N-R2 |', 'Ngân sách', '≥ {} ms ở mọi chuỗi', vn_int(t_min)),
+        para('- **I-R2**', '≤ {} khung thử mỗi giây', str(per_s)),
+        cell('| RP-5 |', 'Giảm', 'I-R2 chặn ≤ {} khung/giây', str(per_s)),
+        para('**Giá của lịch theo phần tử', 'toàn cục tối thiểu {} ms', vn_int(t_min)),
+        cell('| Q-P6 |', 'Quyết định', 'toàn cục giữ tối thiểu {} ms', vn_int(t_min)),
+        cell('| Q-P6-PM (xác nhận) |', 'Quyết định', 'Giữ tối đa {} lần thử mỗi đợt và khoảng cách tối thiểu {} ms',
+             str(n_max), vn_int(t_min)),
+        cell('| Q-P6-PM (xác nhận) |', 'Quyết định', 'có ít hơn {} lượt', str(n_max)),
+        cell('| Q-P6-PM |', 'Điểm', 'nhận lại đủ {} lượt', str(n_max)),
+        para('- **Chuyển nhóm `OVERFLOW`', 'sau {} lần thử phần tử 0', str(n_max)),
+        para('- **Chuyển nhóm `OVERFLOW`', 'nhận lại đủ {} lượt', str(n_max)),
+        para('- **Chuyển nhóm `OVERFLOW`', 'ít hơn {} lượt', str(n_max)),
+        para('- Mô hình A.2 không', 'ít hơn {} lượt', str(n_max)),
+        para('`T(k) = min(', 'min({} s × 2^(k−1), {} s)', vn_dec('%g' % (t_min / 1000)), str(t_cap // 1000)),
+        para(RETRY_CMD, 'trước ≥ {} ms), I-R3 (mỗi khoá ≤ {} lần thử', vn_int(t_min), str(n_max)),
+        para(RETRY_CMD, '{} chuỗi ×', vn_int(r['chains'])),
+        para(RETRY_CMD, '`TooLarge` rồi thế hệ tăng ở {} ms', vn_int(r['too_large'][0])),
+        para(RETRY_CMD, 'thế hệ tăng ở {} ms), `headroom`', vn_int(r['overflow_fit'][0][0])),
+        cell('| N-R1 |', 'Hạng mục', 'trong {} s đồng hồ ảo', str(window // 1000)),
+        cell('| N-R1 |', 'Ngân sách', 'cùng {} khung (A.2)', str(len(ov65[1]))),
+        cell('| N-R1 |', 'Ngân sách', '(K0M, ba ca A.2): cùng {} khung', str(len(mv[(65, 1, 24000)][1]))),
+        para('- **I-R4**', 'trong {} s', str(window // 1000)),
+        cell('| **pc2** |', 'Test đỏ trước', 'đếm submit {} s', str(window // 1000)),
+        cell('| **pc3** |', 'Test đỏ trước', '"{} khung"', str(retry_frames)),
+        cell('| **pc0** |', 'Test đỏ trước', 'thế hệ đổi ở {} ms ⇒ damage', vn_int(r['overflow_fit'][0][0])),
+        cell('| **pc0** |', 'Test đỏ trước', 'phần tử 0 hết thiếu ở {} ms', vn_int(late_at[0])),
+        cell('| **pc0** |', 'Test đỏ trước', '0..7 hết thiếu ở {} ms', vn_int(late_at[1])),
+        cell('| **pc0** |', 'Test đỏ trước', '0..15 hết thiếu ở {} ms', vn_int(early_at)),
+        cell('| **pc0** |', 'Test đỏ trước', 'ngẫu nhiên {} chuỗi', vn_int(r['chains'])),
+        cell('| #178 |', 'Đóng khi', 'khớp trên {} chuỗi', vn_int(r['chains'])),
+        para('pa4 (GPU', '(CPU {} chuỗi)', vn_int(r['chains'])),
+        cell('| Q-P1 |', 'Câu hỏi', 'để S20 đạt {} B?', vn_int(s20s['exact'])),
+        para('- **Tiến độ GPU theo submit', 'byte kẹt, {} khung', str(lg['idle_window'][1])),
+        para(LEDGER_CMD, 'vẫn tính, {} khung', str(lg['idle_window'][1])),
+        para('- Hệ quả xuyên khung', 'một dãy {} khung', str(lg['qc'][0])),
+        para('- 2026-12-21 (lượt sửa sau review Codex r3', '(≤ {} pass)', str(timed)),
+        para(POOL_CMD, '(≤ {} pass khi', str(timed)),
+        para('Lệnh (từ gốc repo)', 'timeout tiến trình con: {} s, {} s, {} s', vn_int(TIMEOUT['pool_model.py']),
+             vn_int(TIMEOUT['retry_model.py']), vn_int(TIMEOUT['ledger_model.py'])),
+        para('1. **Khối nguyên văn.**', 'timeout {} s.', str(MUTANT_TIMEOUT)),
+        para('1. **Khối nguyên văn.**', '"≤ {} khung thử mỗi giây"', str(per_s)),
     ]
     # Ca chuyển nhóm in ra phải là đúng ba ca kế hoạch nêu (65/1/24.000, 80/8/24.000, 80/16/3.500).
     if sorted(mv) != [(65, 1, 24000), (80, 8, 24000), (80, 16, 3500)]:
@@ -1021,6 +1174,20 @@ def main(argv):
     checks.append(('ca bảng số viết tay mới không miễn',
                    red(text + '\n| Ca | Byte |\n|---|---|\n| x | 1.080.000 |\n', 'không miễn')))
     checks.append(('ca xoá dấu đóng bảng sinh', red(text.replace('<!-- /model:table -->', '', 1), 'bảng sinh')))
+    # Ca hồi quy Codex r5 (3): N-R2 `≥ 500 ms` → `5000 ms`. Bộ kiểm r4 (không quét số có đơn vị, không ghim N-R2) cho
+    # qua; bộ kiểm này phải đỏ (ghim T_MIN và quét).
+    nr2 = text.replace('| ≥ 500 ms ở mọi chuỗi', '| ≥ 5000 ms ở mọi chuỗi', 1)
+    assert nr2 != text, 'không thấy N-R2 `≥ 500 ms ở mọi chuỗi` trong kế hoạch'
+    pins_r4 = [x for x in pins if x[0][:2] != ('cell', '| N-R2 |')]
+    r4_base = set(evaluate(Doc(text), pins_r4, blocks, rows, gen, scan=False)[1])
+    nr2_old_red = set(evaluate(Doc(nr2), pins_r4, blocks, rows, gen, scan=False)[1]) != r4_base
+    checks.append(('ca Codex r5 N-R2 `≥ 500 ms` → `5000 ms` (bộ kiểm r4, không quét, không ghim N-R2: %s)'
+                   % ('đỏ' if nr2_old_red else 'xanh'), red(nr2, 'N-R2') and not nr2_old_red))
+    # Số có đơn vị mới trong văn xuôi, không ghim, không miễn ⇒ đỏ; miễn không còn khớp ⇒ đỏ.
+    checks.append(('ca số có đơn vị mới không ghim, không miễn',
+                   red(text + '\nKhoảng cách mới 750 ms.\n', 'không ghim, không sinh, không miễn')))
+    checks.append(('ca miễn số không còn khớp', red(text.replace('`REMOTE_EXIT=0`', '`REMOTE_EXIT`', 1),
+                                                    'miễn số không còn khớp')))
     for what, ok in checks:
         print('%s: %s' % (what, 'đỏ' if ok else 'XANH (lỗi)'))
     report, alive = mutate_text(text, pins, blocks, rows, gen, spans)
