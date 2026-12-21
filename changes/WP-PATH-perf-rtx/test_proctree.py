@@ -5,6 +5,9 @@
 - POSIX, tiến trình thật: cây ba cấp (con → trung gian ĐÃ THOÁT → cháu còn sống). Mỗi hậu duệ được kiểm ĐỘC LẬP với cơ chế
   đang test: pid do chính tiến trình ghi ra tệp, kiểm bằng `ps` của test kèm dấu riêng của lần kiểm trong dòng lệnh
   (`pid_alive`), không bằng `proctree`.
+- Chèn lỗi VÉT CẠN (mục 1-3 của Codex pathb9rtx-r7): mọi điểm có thể lỗi của vòng đời, tự sinh từ vết của bản giả, từng
+  điểm và mọi cặp điểm, kiểm bất biến trên thế giới giả độc lập (`World`); POSIX thêm tiến trình thật cho `Thread.start`
+  và `waitid`. Bảng trạng thái của tài liệu (mục 3.3) phải được phủ (`declared_points`).
 - Đột biến của cơ chế (`TREE_MUTANTS`): mỗi cái phải làm ít nhất một kiểm của `TREE_CHECKS` sai.
 
 Chạy từ gốc repo: python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
@@ -14,10 +17,12 @@ import contextlib
 import ctypes
 import io
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -191,6 +196,446 @@ def check_job_failures_refuse_to_run(Rm, tmp):
     if api.names() != ["create", "set_limit_flags", "popen", "close"]:
         return f"Popen lỗi: lời gọi {api.names()} (cần đóng job)"
     return None
+
+
+# --- Chèn lỗi vét cạn (mục 1-3 của Codex pathb9rtx-r7) --------------------------------------------------------------
+#
+# Mỗi lời gọi có thể lỗi của vòng đời (`start` → `stop_and_verify`) đi qua `Faults.hit(tên)`. Điểm = (tên, lần thứ k của
+# tên đó) trên luồng chính, TỰ SINH từ vết của lần chạy không lỗi và của từng lần chạy có lỗi (không viết tay). Lời gọi ở
+# luồng nền (chờ gốc) không có thứ tự tất định: không đánh số, chèn lỗi theo tên (`async_fail`). Thế giới giả (`World`)
+# giữ trạng thái THẬT của tiến trình và handle, độc lập với `proctree`: bất biến được kiểm trên nó, không trên lời kể
+# của `proctree`. Đồng hồ giả (`FakeClock`): thăm dò tất định, không chờ thật.
+
+
+def fault_text(key):
+    return f"giả lập: {key[0]}#{key[1]} lỗi"
+
+
+class Faults:
+    """Điểm lỗi của một lần chạy. `fail`: tập (tên, k) lỗi `OSError`; `async_fail`: tên lỗi ở luồng nền."""
+
+    def __init__(self, fail=(), async_fail=()):
+        self.fail, self.async_fail = set(fail), set(async_fail)
+        self.trace, self.fired, self.async_seen, self.counts, self.threads = [], [], set(), {}, []
+
+    def hit(self, name):
+        if threading.current_thread() is not threading.main_thread():
+            self.async_seen.add(name)
+            if name in self.async_fail:
+                self.fired.append((name, 0))
+                raise OSError(5, f"giả lập: {name} (nền) lỗi")
+            return
+        k = self.counts[name] = self.counts.get(name, 0) + 1
+        self.trace.append((name, k))
+        if (name, k) in self.fail:
+            self.fired.append((name, k))
+            raise OSError(5, fault_text((name, k)))
+
+    def main_fired(self):
+        return [k for k in self.fired if k[1]]
+
+
+class WorldProc:
+    def __init__(self, world, in_job, group):
+        self.alive, self.in_job, self.group, self.dead = True, in_job, group, threading.Event()
+        world.procs.append(self)
+
+    def die(self):
+        self.alive = False
+        self.dead.set()
+
+
+class World:
+    """Thế giới giả: tiến trình (sống, trong job, nhóm), handle job mở/đóng, ống, vi phạm bất biến."""
+
+    PID = 4242
+
+    def __init__(self):
+        self.procs, self.violations, self.streams = [], [], []
+        self.opened = self.closed = 0
+        self.root, self.reaped = None, False
+
+    def run(self, root):
+        """Gốc bắt đầu chạy: tạo ngay một cháu cùng job/nhóm với gốc lúc đó."""
+        WorldProc(self, root.in_job, root.group)
+
+    def alive(self):
+        return sum(p.alive for p in self.procs)
+
+    def release(self):
+        for p in self.procs:
+            p.die()
+
+
+class WorldStream(io.BytesIO):
+    pass
+
+
+def world_popen(world, faults, job_mode):
+    class WorldPopen:
+        def __init__(self, args, **kw):
+            faults.hit("Popen")
+            self.args, self.pid, self._handle, self.returncode = args, World.PID, 0x99, None
+            group = World.PID if kw.get("start_new_session") else None
+            self._root = world.root = WorldProc(world, False, group)
+            for name in ("stdin", "stdout", "stderr"):
+                stream = None
+                if kw.get(name) == subprocess.PIPE:
+                    stream = WorldStream()
+                    world.streams.append(stream)
+                setattr(self, name, stream)
+            if not kw.get("creationflags", 0) & CREATE_SUSPENDED:
+                if job_mode:
+                    world.violations.append("tiến trình con chạy trước khi vào job (không CREATE_SUSPENDED)")
+                world.run(self._root)
+
+        def wait(self, timeout=None):
+            faults.hit("wait")
+            if self._root.alive:
+                if timeout is not None:
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                self._root.dead.wait()
+            if threading.current_thread() is threading.main_thread():
+                world.reaped = True
+            if self.returncode is None:
+                self.returncode = -9
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            faults.hit("kill_root")
+            self._root.die()
+
+    return WorldPopen
+
+
+class WorldJobApi:
+    """`JobApi` trên thế giới giả: gán, chạy tiếp, dừng job, đếm, mở/đóng handle tác động lên `World`."""
+
+    JOB = 0x5A
+
+    def __init__(self, world, faults):
+        self.world, self.faults = world, faults
+
+    def create(self):
+        self.faults.hit("create")
+        self.world.opened += 1
+        return self.JOB
+
+    def set_limit_flags(self, job, flags):
+        self.faults.hit("set_limit_flags")
+
+    def assign(self, job, handle):
+        self.faults.hit("assign")
+        self.world.root.in_job = True
+
+    def resume(self, pid):
+        self.faults.hit("resume")
+        if not self.world.root.in_job:
+            self.world.violations.append("tiến trình con được chạy tiếp NGOÀI job")
+        self.world.run(self.world.root)
+
+    def terminate(self, job, code):
+        self.faults.hit("terminate")
+        for p in self.world.procs:
+            if p.in_job:
+                p.die()
+
+    def active_processes(self, job):
+        self.faults.hit("active_processes")
+        return sum(p.alive and p.in_job for p in self.world.procs)
+
+    def close(self, job):
+        self.faults.hit("close")
+        self.world.closed += 1
+
+
+class WorldGroupApi:
+    """`GroupApi` trên thế giới giả: killpg dừng cả nhóm (gốc đã thu hồi ⇒ vi phạm), đếm thành viên còn sống."""
+
+    def __init__(self, world, faults):
+        self.world, self.faults = world, faults
+
+    def kill(self, pgid):
+        self.faults.hit("killpg")
+        if self.world.reaped:
+            self.world.violations.append(f"killpg({pgid}) sau khi gốc đã được thu hồi")
+        for p in self.world.procs:
+            if p.group == pgid:
+                p.die()
+
+    def group_size(self, pgid):
+        self.faults.hit("group_size")
+        return sum(p.alive and p.group == pgid for p in self.world.procs)
+
+
+class OsProxy:
+    """`os` của `proctree` khi chạy trên thế giới giả: `waitid` (luồng chờ gốc, POSIX) chờ gốc giả chết."""
+
+    P_PID, WEXITED, WNOWAIT = getattr(os, "P_PID", 0), getattr(os, "WEXITED", 0), getattr(os, "WNOWAIT", 0)
+
+    def __init__(self, world, faults):
+        self.world, self.faults = world, faults
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def waitid(self, *args):
+        self.faults.hit("waitid")
+        self.world.root.dead.wait()
+
+
+class RealOs:
+    """`os` của `proctree` với tiến trình thật: chỉ `waitid` là điểm lỗi, còn lại là `os` thật."""
+
+    def __init__(self, faults):
+        self.faults = faults
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def waitid(self, *args):
+        self.faults.hit("waitid")
+        return os.waitid(*args)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def thread_proxy(faults, before_fail=None):
+    """`threading` của `proctree`: mỗi `Thread.start` là một điểm lỗi; `before_fail()` chạy ngay trước lỗi đã định."""
+
+    class FaultThread(threading.Thread):
+        def start(self):
+            if before_fail is not None and ("Thread.start", faults.counts.get("Thread.start", 0) + 1) in faults.fail:
+                before_fail()
+            faults.hit("Thread.start")
+            faults.threads.append(self)
+            super().start()
+
+    return types.SimpleNamespace(Thread=FaultThread)
+
+
+def lifecycle(Tm, kind, fail=(), async_fail=()):
+    """Một vòng đời trên thế giới giả (`kind`: "job" hay "group"): `start` (ống ra là PIPE) rồi `stop_and_verify`, với
+    các điểm `fail` và tên nền `async_fail` lỗi. Trả trạng thái để kiểm bất biến (`fault_problems`)."""
+    world, faults = World(), Faults(fail, async_fail)
+    if kind == "job":
+        backend = Tm.JobBackend(WorldJobApi(world, faults))
+    else:
+        backend = Tm.GroupBackend(WorldGroupApi(world, faults))
+    out = types.SimpleNamespace(kind=kind, world=world, faults=faults, backend=backend, error=None, left=None,
+                                start_fired=None)
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(Tm.subprocess, "Popen", world_popen(world, faults, kind == "job")))
+        stack.enter_context(mock.patch.object(Tm, "threading", thread_proxy(faults)))
+        stack.enter_context(mock.patch.object(Tm, "time", FakeClock()))
+        stack.enter_context(mock.patch.object(Tm, "os", OsProxy(world, faults)))
+        stack.enter_context(mock.patch.object(Tm, "POLL", 1.0))
+        stack.enter_context(mock.patch.object(Tm, "ABORT_TIMEOUT", 3.0))
+        try:
+            tree = Tm.start(["giả"], backend=backend, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except BaseException as e:  # noqa: BLE001 - lỗi của start là kết quả cần kiểm
+            out.error = e
+        else:
+            out.start_fired = len(faults.main_fired())
+            out.left = tree.stop_and_verify(3.0)
+    out.alive = world.alive()
+    out.violations = list(world.violations)
+    world.release()
+    for t in faults.threads:
+        t.join(5)
+    out.streams_open = sum(not s.closed for s in world.streams)
+    return out
+
+
+def fault_problems(out):
+    """Bất biến sau một vòng đời có lỗi, kiểm trên thế giới giả: (1) không vi phạm (chạy ngoài job, killpg sau thu
+    hồi); (2) `start` lỗi ⇒ còn tiến trình sống thì PHẢI là `TreeError` "hoàn tác KHÔNG xong" (không tuyên bố đã dừng);
+    (3) `start` không nuốt lỗi; `stop_and_verify` còn tiến trình sống thì PHẢI báo; (4) đã báo thì MỌI lỗi đã chèn có
+    trong thông báo (không nuốt); (5) handle job mở = đóng, hoặc lỗi đóng đã được báo VÀ handle vẫn được giữ; (6) mọi
+    ống đã đóng."""
+    problems = list(out.violations)
+    fired = out.faults.main_fired()
+    if out.error is not None:
+        reported = str(out.error)
+        if out.alive and (type(out.error).__name__ != "TreeError" or "hoàn tác KHÔNG xong" not in reported):
+            problems.append(f"start lỗi, còn {out.alive} tiến trình sống mà không báo hoàn tác KHÔNG xong: "
+                            f"{type(out.error).__name__}: {reported}")
+        lost = [fault_text(k) for k in fired if fault_text(k) not in reported]
+        if lost:
+            problems.append(f"start lỗi, thông báo nuốt lỗi {lost}: {reported}")
+    else:
+        reported = " ".join(out.left)
+        if out.start_fired:
+            problems.append(f"start nuốt lỗi {fired[:out.start_fired]}")
+        if out.alive and not out.left:
+            problems.append(f"còn {out.alive} tiến trình sống mà stop_and_verify báo xong")
+        lost = [fault_text(k) for k in fired[out.start_fired:] if fault_text(k) not in reported]
+        if out.left and lost:
+            problems.append(f"stop_and_verify báo sót nhưng nuốt lỗi {lost}: {out.left}")
+    if out.world.opened != out.world.closed:
+        close = [k for k in fired if k[0] == "close"]
+        kept = getattr(out.backend, "job", None) is not None
+        if not (close and kept and any(fault_text(k) in reported for k in close)):
+            problems.append(f"rò handle job: mở {out.world.opened}, đóng {out.world.closed}, handle còn giữ={kept}, "
+                            f"lỗi đóng đã báo={any(fault_text(k) in reported for k in close)}")
+    if out.streams_open:
+        problems.append(f"{out.streams_open} ống chưa đóng")
+    return problems
+
+
+EXPLORED = {}
+
+
+def explore(Tm, kind):
+    """Vét cạn trên thế giới giả: lần chạy không lỗi, mỗi điểm của vết, mỗi cặp (p, q) với q là điểm SAU p trong vết
+    của lần chạy chỉ lỗi p, và mỗi tên ở luồng nền. Trả `(chỗ sai, số liệu, tên mọi điểm đã gặp)`; nhớ theo mô-đun."""
+    key = (Tm, kind)
+    if key in EXPLORED:
+        return EXPLORED[key]
+    problems, names = [], set()
+
+    def run(fail=(), async_fail=()):
+        out = lifecycle(Tm, kind, fail, async_fail)
+        names.update(k[0] for k in out.faults.trace)
+        names.update(out.faults.async_seen)
+        label = f"{kind} lỗi {sorted(fail)}{sorted(async_fail)}"
+        problems.extend(f"{label}: {p}" for p in fault_problems(out))
+        missing = [k for k in fail if k not in out.faults.fired] + [n for n in async_fail if (n, 0) not in out.faults.fired]
+        if missing:
+            problems.append(f"{label}: điểm không bắn {missing} (vết {out.faults.trace})")
+        return out
+
+    base = run()
+    if base.error is not None or base.left or base.alive:
+        problems.append(f"{kind} không lỗi: start/stop báo {base.error!r} {base.left}, còn {base.alive} tiến trình")
+    points = list(base.faults.trace)
+    pairs = 0
+    for p in points:
+        one = run({p})
+        for q in one.faults.trace[one.faults.trace.index(p) + 1:]:
+            run({p, q})
+            pairs += 1
+    background = sorted(base.faults.async_seen)
+    for name in background:
+        run(async_fail={name})
+    stats = {"points": len(points), "pairs": pairs, "background": background}
+    EXPLORED[key] = (problems, stats, names)
+    return EXPLORED[key]
+
+
+def explored_problem(Rm, kind):
+    problems, stats, _ = explore(Rm.T, kind)
+    if not stats["points"]:
+        return f"{kind}: vết không có điểm lỗi nào"
+    if problems:
+        return f"{kind}: {len(problems)} chỗ sai, đầu: " + " | ".join(problems[:6])
+    return None
+
+
+def check_fault_injection_job(Rm, tmp):
+    """Job Object (thế giới giả): mọi điểm và mọi cặp điểm lỗi giữ đủ bất biến của `fault_problems`."""
+    return explored_problem(Rm, "job")
+
+
+def check_fault_injection_group(Rm, tmp):
+    """Nhóm tiến trình POSIX (thế giới giả): mọi điểm và mọi cặp điểm lỗi giữ đủ bất biến của `fault_problems`."""
+    return explored_problem(Rm, "group")
+
+
+def marked_pids(marker):
+    """Pid các tiến trình còn sống (không zombie) có `marker` trong dòng lệnh: `ps` của test, độc lập với `proctree`."""
+    p = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,stat=,args="], capture_output=True, text=True, timeout=30)
+    pids = []
+    for line in p.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and not parts[1].startswith("Z") and marker in parts[2]:
+            pids.append(int(parts[0]))
+    return pids
+
+
+def real_lifecycle(Tm, tmp, fail=(), async_fail=()):
+    """POSIX, tiến trình thật: cây ba cấp (`family_argv`, ống ra là PIPE như `run_child`) với `Thread.start` hay
+    `waitid` lỗi. Lỗi `Thread.start` được chèn khi cây ba cấp đã có (gốc đã ghi tệp pid: trung gian đã thoát, cháu sống).
+    Tiến trình còn sống đếm bằng `ps` của test theo dấu riêng (`marked_pids`), rồi được dọn."""
+    faults = Faults(fail, async_fail)
+    marker, pidfile = new_marker(tmp)
+    out = types.SimpleNamespace(faults=faults, error=None, left=None)
+    with mock.patch.object(Tm, "threading", thread_proxy(faults, lambda: read_pids(pidfile))), \
+            mock.patch.object(Tm, "os", RealOs(faults)):
+        try:
+            tree = Tm.start(family_argv(marker, pidfile, 120), backend=Tm.GroupBackend(), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except BaseException as e:  # noqa: BLE001 - lỗi của start là kết quả cần kiểm
+            out.error = e
+        else:
+            read_pids(pidfile)
+            out.left = tree.stop_and_verify(10.0)
+    out.alive = marked_pids(marker)
+    for pid in out.alive:
+        kill_marked(pid, marker)
+    for t in faults.threads:
+        t.join(10)
+    return out
+
+
+def check_real_start_faults(Rm, tmp):
+    """POSIX, tiến trình thật: mỗi `Thread.start` (tự sinh từ vết) lỗi khi cây ba cấp đã chạy ⇒ `TreeError` "hoàn tác
+    xong" nêu lỗi gốc, không còn tiến trình nào của cây (kiểm bằng `ps` của test); `waitid` của luồng chờ lỗi ⇒ dừng và
+    xác minh vẫn xong, không còn tiến trình."""
+    if not POSIX:
+        return None
+    Tm = Rm.T
+    base = real_lifecycle(Tm, tmp)
+    if base.error is not None or base.left or base.alive:
+        return f"không lỗi: start/stop báo {base.error!r} {base.left}, còn sống {base.alive}"
+    points = [k for k in base.faults.trace if k[0] == "Thread.start"]
+    if len(points) != 3:
+        return f"vết cần 3 lần Thread.start (stdout, stderr, chờ gốc): {base.faults.trace}"
+    for key in points:
+        out = real_lifecycle(Tm, tmp, fail={key})
+        text = str(out.error)
+        if out.alive:
+            return f"{key} lỗi: còn tiến trình sống {out.alive} sau khi start ném {type(out.error).__name__}: {text}"
+        if type(out.error).__name__ != "TreeError" or "hoàn tác xong" not in text or fault_text(key) not in text:
+            return f"{key} lỗi: cần TreeError 'hoàn tác xong' nêu lỗi gốc: {type(out.error).__name__}: {text}"
+    if "waitid" not in base.faults.async_seen:
+        return f"luồng chờ gốc không gọi waitid ({base.faults.async_seen})"
+    out = real_lifecycle(Tm, tmp, async_fail={"waitid"})
+    if out.error is not None or out.left or out.alive or ("waitid", 0) not in out.faults.fired:
+        return f"waitid lỗi: start/stop báo {out.error!r} {out.left}, còn sống {out.alive}, {out.faults.fired}"
+    return None
+
+
+STATE_TABLE = "Bảng trạng thái của vòng đời cây"
+
+
+def declared_points():
+    """Tên các điểm lỗi khai báo ở cột 2 của bảng trạng thái (tài liệu mục 3.3), theo thứ tự."""
+    with open(os.path.join(os.path.dirname(HERE), "WP-PATH-perf-rtx.md"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    at = next(i for i, line in enumerate(lines) if STATE_TABLE in line)
+    rows = []
+    for line in lines[at + 1:]:
+        if line.startswith("|"):
+            rows.append(line)
+        elif rows:
+            break
+    names = []
+    for row in rows[2:]:
+        names += re.findall(r"`([^`]+)`", row.strip("|").split("|")[1])
+    return names
 
 
 # --- Nhóm tiến trình POSIX: bất biến -------------------------------------------------------------------------------
@@ -492,10 +937,10 @@ def check_breakaway_is_refused(Rm, tmp):
 
 
 LOGIC_CHECKS = [check_job_is_ready_before_the_child_runs, check_job_survivors_are_reported,
-                check_job_failures_refuse_to_run]
+                check_job_failures_refuse_to_run, check_fault_injection_job, check_fault_injection_group]
 REAL_CHECKS = [check_group_kill_needs_an_unreaped_root, check_three_level_tree_is_reaped, check_failed_stop_is_reported,
                check_partial_stop_is_reported, check_normal_exit_reaps_leftovers, check_timed_out_run,
-               check_build_timeout, check_breakaway_is_refused]
+               check_build_timeout, check_breakaway_is_refused, check_real_start_faults]
 TREE_CHECKS = LOGIC_CHECKS + REAL_CHECKS
 
 
@@ -534,6 +979,42 @@ class JobLogicTest(unittest.TestCase):
 
     def test_job_failures_refuse_to_run(self):
         self.assertIsNone(check_job_failures_refuse_to_run(R, None))
+
+    def test_fault_injection_job(self):
+        self.assertIsNone(check_fault_injection_job(R, None))
+
+    def test_fault_injection_group(self):
+        self.assertIsNone(check_fault_injection_group(R, None))
+
+    def test_declared_points_are_exercised(self):
+        # Bảng trạng thái (tài liệu mục 3.3) và vết của bản giả phải khớp: mọi điểm khai báo đều đã được chèn lỗi, và số
+        # điểm tự sinh không ít hơn số điểm khai báo.
+        declared = declared_points()
+        self.assertTrue(declared, "bảng trạng thái không khai báo điểm lỗi nào")
+        self.assertEqual(len(set(declared)), len(declared), f"điểm khai báo lặp: {declared}")
+        found = set()
+        stats = {}
+        for kind in ("job", "group"):
+            _, stats[kind], names = explore(T, kind)
+            found |= names
+        self.assertEqual(sorted(set(declared) - found), [], "điểm khai báo mà bản giả không gặp")
+        self.assertGreaterEqual(len(found), len(declared))
+        print(f"\nFAULT_POINTS khai báo={len(declared)} tự sinh={len(found)} ({' '.join(sorted(found))}); " + "; ".join(
+            f"{kind}: điểm={s['points']} đơn={s['points']} cặp={s['pairs']} nền={','.join(s['background'])}"
+            for kind, s in stats.items()), file=sys.stderr)
+
+    def test_close_failure_keeps_the_job_handle(self):
+        # Mục 3 của Codex pathb9rtx-r7: CloseHandle lỗi ⇒ handle vẫn được giữ (đóng lại được), lỗi luôn được báo dù cây
+        # đã trống; lần đóng sau thành công thì mới bỏ handle.
+        api = FakeJobApi(fail=("close",))
+        tree = job_start(T, api)
+        left = tree.stop_and_verify(0.2)
+        self.assertIn("giả lập: close lỗi", " ".join(left))
+        self.assertEqual(tree.backend.job, api.JOB)
+        api.fail.clear()
+        tree.backend.close()
+        self.assertIsNone(tree.backend.job)
+        self.assertEqual(api.names().count("close"), 2)
 
     def test_stop_is_idempotent(self):
         api = FakeJobApi(active=(1,))
@@ -594,6 +1075,9 @@ class PosixTreeTest(unittest.TestCase):
     def test_build_timeout(self):
         self.assertIsNone(check_build_timeout(R, self.tmp.name))
 
+    def test_real_start_faults(self):
+        self.assertIsNone(check_real_start_faults(R, self.tmp.name))
+
     def test_communicate_keeps_the_root_unreaped(self):
         # Bất biến của killpg: đọc hết ống và chờ gốc thoát KHÔNG thu hồi gốc (waitid WNOWAIT), nên pgid còn bị giữ tới
         # khi `stop_and_verify` đã dừng nhóm.
@@ -627,10 +1111,31 @@ TREE_MUTANTS = [
     ("proctree.py", "bỏ CREATE_SUSPENDED",
      [("kw.get(\"creationflags\", 0) | CREATE_SUSPENDED", "kw.get(\"creationflags\", 0)")]),
     ("proctree.py", "gán vào job lỗi vẫn chạy tiếp",
-     [("            self._refuse(proc, e, \"không gán được tiến trình con vào Job Object\")\n", "            pass\n")]),
+     [("        self.api.assign(self.job, int(proc._handle))  # noqa: SLF001 - handle của Popen trên Windows\n",
+       "        try:\n            self.api.assign(self.job, int(proc._handle))\n        except OSError:\n            pass\n")]),
     ("proctree.py", "bỏ kiểm ActiveProcesses",
      [("        return self.api.active_processes(self.job)\n", "        return 0\n")]),
-    ("proctree.py", "kiểm chỉ cha", [("        count = self._count(deadline)\n", "        count = 0\n")]),
+    ("proctree.py", "kiểm chỉ cha", [("            count = self._count(deadline, tool)\n", "            count = 0\n")]),
+    # Mục 1-3 của Codex pathb9rtx-r7 (an toàn lỗi của khởi tạo và đường dọn):
+    ("proctree.py", "bỏ khối bảo vệ quanh t.start()",
+     [("            self._start_threads()\n        except BaseException as error:\n",
+       "            pass\n        except BaseException as error:\n"),
+      ("            raise failure from error\n", "            raise failure from error\n        self._start_threads()\n")]),
+    ("proctree.py", "hoàn tác nuốt lỗi, vẫn báo đã dừng",
+     [("        left, tool = self._halt(ABORT_TIMEOUT, undo=True)\n",
+       "        self._halt(ABORT_TIMEOUT, undo=True)\n        left, tool = [], []\n")]),
+    ("proctree.py", "đặt job=None trước khi đóng",
+     [("            self.api.close(self.job)\n            self.job = None\n",
+       "            job, self.job = self.job, None\n            self.api.close(job)\n")]),
+    ("proctree.py", "bỏ gom lỗi dọn",
+     [("            tool.append(f\"{label}: {type(e).__name__}: {e}\")\n", "            pass\n")]),
+    ("proctree.py", "lỗi đóng handle chỉ báo khi còn sót",
+     [("            left.append(f\"đóng handle (", "            tool.append(f\"đóng handle (")]),
+    ("proctree.py", "không chờ được gốc bị nuốt",
+     [("                left.append(f\"pid {self.pid} (gốc): không chờ được", "                (f\"pid {self.pid} (gốc): không chờ được")]),
+    ("proctree.py", "hoàn tác không dừng gốc qua handle",
+     [("                self._attempt(tool, f\"dừng gốc pid {self.pid} qua handle\", self.proc.kill)\n",
+       "                pass\n")]),
     ("proctree.py", "đổi killpg thành kill(pid)",
      [("        os.killpg(pgid, signal.SIGKILL)\n", "        os.kill(pgid, signal.SIGKILL)\n")]),
     ("proctree.py", "bỏ start_new_session",
