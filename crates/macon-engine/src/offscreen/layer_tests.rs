@@ -2226,9 +2226,7 @@ fn layer_replay_uploads_no_glyphs() {
 /// Hai lần phát với chỗ khác nhau một quad ở đoạn cuối gặp hai khoá KHÁC nhau: dãy khoá của lần này không phải phần đầu
 /// của dãy khoá lần kia.
 fn combining_tail_content(letters: usize) -> Arc<DisplayList> {
-    let mut list = Arc::try_unwrap(glyph_cache_content(letters, false))
-        .ok()
-        .expect("Arc vừa tạo");
+    let mut list = Arc::try_unwrap(glyph_cache_content(letters, false)).expect("Arc vừa tạo");
     list.push_text(TextPrimitive::new(
         Point::new(8.0, 6.0),
         "e\u{301}",
@@ -2445,9 +2443,7 @@ impl XorShift {
 /// Khung khởi động của mô hình ngẫu nhiên (không lớp): `shared` khoá đầu của dãy khoá [`glyph_cache_content`] (cùng
 /// khoá với nội dung lớp: glyph đã nạp trước lúc chụp) và `other` khoá chỉ khung này có (cỡ 20 dp trở lên).
 fn warm_content(shared: usize, other: usize) -> DisplayList {
-    let mut list = Arc::try_unwrap(glyph_cache_content(shared, false))
-        .ok()
-        .expect("Arc vừa tạo");
+    let mut list = Arc::try_unwrap(glyph_cache_content(shared, false)).expect("Arc vừa tạo");
     let mut left = other;
     let mut size = 20.0;
     while left > 0 {
