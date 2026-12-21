@@ -17,8 +17,9 @@ hoạch (mọi số cần GPU ghi "chưa đo: cần home1"); cổng CI của rep
 Điểm nào đổi hành vi nhìn thấy được hay API công khai mà chủ dự án chưa quyết thì kế hoạch **không** tự quyết. Hai
 **quyết định của PM** (không phải chủ dự án) được ghi riêng (8.2): Q-P8-PM (điều kiện (a) của nhóm `OVERFLOW` theo thành
 viên) áp đúng chữ ADR 0015, không chờ; Q-P6-PM (chuyển nhóm `OVERFLOW`, 3.4.1) đổi số lần thử thấy được nên đã chờ chủ dự
-án, và chủ dự án đã xác nhận (2026-12-21). Điểm mới còn chờ: Q-P16 (đánh thức vòng lặp cửa sổ khi GPU xong, 3.3.3,
-8.2).
+án, và chủ dự án đã xác nhận (2026-12-21). Q-P16 (đánh thức vòng lặp cửa sổ khi GPU xong) = (a), hẹn bảo trì nội bộ
+(chủ dự án 2026-12-21, bình luận #195 `7916550230`, review head `8e3147d`; nguyên văn ở 8.2, thiết kế ở 3.3.3); gỡ chặn
+pc1 sau khi kế hoạch cập nhật (lượt fix7), giữ cổng Q-P3, pb1 và CI.
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
@@ -300,14 +301,15 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   bảo trì khác chỉ trả khoản vào AwaitingGpu **sau** lần trước (ô vừa thả trong chính thao tác đó). B2-19; mô hình A.4:
   oracle byte trả sau **mỗi** lượt rút (Σ cỡ ô rời sổ, từ mảng ô), ca ba báo một lượt có byte ở báo giữa, đột biến "giữ
   kết quả `complete_up_to` của báo cuối" đỏ (PP-50). Đường cửa sổ **không** chờ GPU
-  (Q-P5): chỉ `poll` không chặn. **Cửa sổ đứng yên:** mã hôm nay **không** có gì đánh thức vòng lặp cửa sổ hay `poll`
+  (Q-P5): chỉ `poll` không chặn. **Cửa sổ đứng yên (hiện trạng):** mã hôm nay **không** có gì đánh thức vòng lặp cửa sổ hay `poll`
   device khi GPU xong: `about_to_wait` (`platform/mod.rs:471`) chỉ ngủ tới hẹn của bộ hẹn giờ ứng dụng và mốc "ẩn lâu"
   (`update_pressure`, `:249`; `control_flow`, `:426`); `Proxy` (`drain_proxy`, `:393`) chỉ chở yêu cầu vẽ lại/đánh thức
   của ứng dụng; `fit_engine_caches` (`:236`) chỉ chạy khi mức áp lực đổi; `Gpu::idle_deadline` (`gpu/context.rs:601`) chỉ
   đường offscreen đọc (`offscreen.rs:346`); kho texture chỉ báo hoàn tất ở mốc "GPU rảnh" sau khi bộ vẽ đã chờ GPU
   (`TextureStore::gpu_idle`, `gpu/textures.rs:398`, gọi từ `offscreen.rs:524`). Vì vậy khi cửa sổ đứng yên, callback
   không chạy, `pending_release` của pool vẫn tính, và E1 "bảo trì trả byte" không bao giờ tới: phần tử đã hết lượt thử
-  theo hạn (chỉ còn (a)) đứng ở fallback tới sự kiện kế tiếp. Kế hoạch **không** tự thêm cơ chế: câu hỏi **Q-P16** (8.2).
+  theo hạn (chỉ còn (a)) đứng ở fallback tới sự kiện kế tiếp. Chủ dự án chọn **Q-P16 = (a)** (8.2): hẹn bảo trì nội bộ,
+  đặc tả ở gạch "Hẹn bảo trì nội bộ" ngay dưới.
   Mô hình A.4 (ca "cửa sổ đứng yên") chạy cả hai nhánh: không đánh thức ⇒ byte kẹt, 0 khung; hẹn bảo trì nội bộ ⇒ bảo
   trì trả byte, E1 của máy retry thật (`retry_model.RE`, dòng E1 của 3.4.2) xin đúng một khung, lớp được nhận; số khung là
   việc máy trả, không do ca kiểm đếm (Codex r6); đột biến "bảo trì không rút ô tiến độ" đỏ (PP-47). Trên `wasm32`
@@ -315,7 +317,7 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   duyệt rảnh, không cần `poll`): chưa kiểm; pb1 đo phân bố `pending_release` cả native lẫn wasm (Q-P5, N-L3). Test pb1:
   `pool_progress_cell_drained_on_owner_thread` (callback chỉ ghi ô tiến độ; byte về ở mốc bảo trì, không trong
   callback), `pool_drain_reports_bytes_of_every_report` (một lượt rút nhiều báo, byte về ở báo giữa: byte trả = Σ byte
-  rời sổ, PP-50); test cửa sổ đứng yên (`window_idle_gpu_done_returns_bytes`) theo phương án chủ dự án chọn ở Q-P16.
+  rời sổ, PP-50); test cửa sổ đứng yên (`window_idle_gpu_done_returns_bytes` và các test của hẹn bảo trì) ở gạch dưới.
 - **Mất device.** Dùng `GpuHealth` của #128: lần thử thấy mất device gọi `ledger.device_lost()` một lần (khoản chờ GPU trả
   hết); ô sống vẫn sống tới khi bộ vẽ bị bỏ (khớp #128: `render` trả `Error::Device` trước khi chạm pool). **Thế hệ
   device** (Codex r5, đọc bằng Strix): mỗi mục sổ mang thế hệ lúc cấp chỗ (`State::reserve` trả `Parts.epoch`,
@@ -658,8 +660,9 @@ sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào q
   (Q-P13, Q-P14 đã quyết) → pa3a → pa3b → pa4. Q-P1 đã duyệt nên pa3a/pa3b/pa4 không còn nhánh "không tách". Lịch với WP-BLUR (Q-P9): phần A
   sau WP-LAYER b8, trước `bl4` chỉ nếu không chặn Blur; nếu không, sau `bl9`.
 - Phần B: pb0 (độc lập) → pb1 (#128 đã merge) → pb2 → pb4. B3 (một sổ chung) là WP riêng sau pb2 (Q-P4).
-- Phần C: WP-LAYER b9 → WP-BLUR `bl10` → pc0 (có thể trước `bl10`, chỉ cần b9) → pc1 (cần pb1 cho E1 bảo trì; nếu pb1 chưa
-  có thì E1 bảo trì để sau, ghi trong PR) → pc2 → pc4; pc3 sau pc2 **và** E-D4 (Q-P7), không chặn pc4.
+- Phần C: WP-LAYER b9 → WP-BLUR `bl10` → pc0 (có thể trước `bl10`, chỉ cần b9) → pc1 (cần pb1 cho E1 bảo trì và hẹn bảo
+  trì nội bộ của Q-P16 = (a); nếu pb1 chưa có thì E1 bảo trì để sau, ghi trong PR) → pc2 → pc4; pc3 sau pc2 **và** E-D4
+  (Q-P7), không chặn pc4.
 - Ba phần không chạm cùng hàm ngoài: `gpu/targets.rs` (A: `claim`; B: sổ bóng) và `gpu/context.rs` (B: byte; C: hạn). Merge A
   trước B ở hai tệp đó, mỗi PR rebase lên PR trước.
 
@@ -673,10 +676,10 @@ sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào q
 | pa2b | pa2a | Q-P12, Q-P13 (a), Q-P14 đã duyệt; QC 6.8 là test đỏ trước |
 | pa3a, pa3b | pa2b | Q-P1, Q-P2 đã duyệt |
 | pb0 | — | — |
-| pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm) |
+| pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm); Q-P16 = (a) đã quyết (hẹn bảo trì nội bộ thuộc pb1, 3.3.3) |
 | pb2 | pb1 | Q-P5 đã duyệt (tính `pending_release` vào trần cứng); Q-P15 = (a) (thả `R` chỉ khi tạo đủ chỗ ngay) |
 | pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 đã duyệt; Q-P8-PM áp chữ ADR (không chờ); Q-P6-PM chủ dự án đã xác nhận (K0M nằm trong pc0) |
-| pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì | Q-P16 (E1 khi cửa sổ đứng yên; không có thì E1 chỉ ở mốc bảo trì của khung/sự kiện, ghi trong PR) |
+| pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì và hẹn bảo trì nội bộ | Q-P16 = (a) đã quyết (hẹn bảo trì nội bộ, 3.3.3; gỡ chặn sau khi kế hoạch cập nhật); giữ cổng Q-P3, pb1 và CI; phần test wasm thực chờ Q-P17 |
 | pc3 | pc2; E-D4 chốt `R` | Q-P7 đã duyệt |
 
 Q-P3 đã quyết (số vật lý `pub(crate)`, không API công khai mới), nên không chặn bước mã nào. **Chưa triển khai trước
@@ -856,7 +859,7 @@ thật trong sổ; luật thả `R` của Q-P15 = (a)). Mỗi test N ≥ 6 khung
 | RP-1 | Tách pass làm chậm GPU tile (mỗi đoạn `Load`/`Store` cả vùng của cha) | SP chỉ tách khi giảm byte; N-P6 đo RTX; có thể giới hạn số đoạn (tham số, mặc định không giới hạn) |
 | RP-2 | `Store`/`Load` giữa đoạn khác byte so một pass trên một backend nào đó | A/B từng byte là cổng (llvmpipe); RTX chỉ đo được qua `gpu-run`; nếu lệch: tắt tách trên backend đó (câu hỏi lúc đó) |
 | RP-3 | Tái cấu trúc `claim` đổi quyết định ngân sách ngầm | pa2a tách riêng, bản ghi `admit_log` từng mục và A/B mọi bộ đếm |
-| RP-4 | `on_submitted_work_done` không gọi nếu không `poll`/`submit` (cửa sổ đứng yên; wgpu-core `queue.rs:1890`) ⇒ `pending_release` treo, từ pb2 (Q-P5) nó chiếm chỗ trong trần cứng, và E1 "bảo trì trả byte" không tới | Đường callback → sổ chốt ở 3.3.3 (ô tiến độ, chủ sổ rút ở mốc bảo trì); mã hôm nay không có cơ chế đánh thức ⇒ Q-P16 (8.2); pb1 đo phân bố (N-L3) trước pb2; tác động lớn ⇒ báo chủ dự án và điều chỉnh thu hồi, không bỏ phần tính (Q-P5) |
+| RP-4 | `on_submitted_work_done` không gọi nếu không `poll`/`submit` (cửa sổ đứng yên; wgpu-core `queue.rs:1890`) ⇒ `pending_release` treo, từ pb2 (Q-P5) nó chiếm chỗ trong trần cứng, và E1 "bảo trì trả byte" không tới | Đường callback → sổ chốt ở 3.3.3 (ô tiến độ, chủ sổ rút ở mốc bảo trì); mã hôm nay không có cơ chế đánh thức ⇒ Q-P16 = (a) (8.2): hẹn bảo trì nội bộ ở `about_to_wait` khi còn `pending_release` (native, tối đa một lần mỗi `T_MIN`, `poll` không chặn), callback + proxy nội bộ gộp tín hiệu (wasm), huỷ khi hết byte chờ/mất device/đóng cửa sổ (3.3.3, I-L7, PP-55..PP-63); wasm thực chờ vòng lặp web (Q-P17); pb1 đo phân bố (N-L3) trước pb2; tác động lớn ⇒ báo chủ dự án và điều chỉnh thu hồi, không bỏ phần tính (Q-P5) |
 | RP-5 | Lịch theo phần tử sinh nhiều khung thử hơn R-L | I-R2 chặn ≤ 2 khung/giây; Q-P6 |
 | RP-6 | Ba phần chạm `gpu/targets.rs`, `gpu/context.rs` cùng WP-BLUR `bl4`–`bl11` | Thứ tự merge mục 5; mỗi PR một ý; Q-P9 |
 | RP-7 | Dùng chung ô làm mất ô dự phòng của khung sau (ít ô `Idle` hơn ⇒ khung sau tạo lại) | Cùng cảnh: khung sau cùng kế hoạch nên cùng số ô; đo `targets_created` khung 2 (bằng 0) trong `alias_cousins_share_slot` |
@@ -865,7 +868,7 @@ thật trong sổ; luật thả `R` của Q-P15 = (a)). Mỗi test N ≥ 6 khung
 ### 8.2 Quyết định của chủ dự án và điểm còn chờ
 
 Quyết định review của chủ dự án (2026-12-21, áp cho head `b18958f`; Q-P13, Q-P14 cho head `b662e3f`; Q-P15 và xác nhận
-Q-P6-PM sau đó; bình luận trên #195, PM đã xác minh trên GitHub). Cột "Quyết định" chép nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết định.
+Q-P6-PM sau đó; Q-P16 cho head `8e3147d`; bình luận trên #195, PM đã xác minh trên GitHub). Cột "Quyết định" chép nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết định.
 Câu hỏi gốc (bản trước) tóm ở cột 2.
 
 | # | Câu hỏi (tóm) | Quyết định (nguyên văn) | Áp ở |
@@ -886,6 +889,7 @@ Câu hỏi gốc (bản trước) tóm ở cột 2.
 | Q-P14 | `ResourceStats::viewport_textures_created` giảm ở A1 | "duyệt: `viewport_textures_created` tăng ít hơn sau tối ưu được chấp nhận; giữ nguyên ý nghĩa bộ đếm." (head `b662e3f`) | 3.2.2 (bộ đếm), I-P3, 5.1 |
 | Q-P15 | Thả `R` (hay ô rảnh) khi GPU chưa xong submit cuối của nó không tạo chỗ trong khung đó (hệ quả của Q-P5): (a) chỉ thả khi thả tạo chỗ ngay, hay (b) thả như `main` | "Q-P15 chọn (a): chỉ thả `R` nếu việc giải phóng tạo đủ chỗ NGAY; không thả vô ích, không chờ GPU." (#195) | 3.3.4 (luật, bảng `q_p15`, đường bỏ `R` khác), B2-9, 5 (pb2), 5.1, 6.8 (QC chạy (a), (b) đã loại), PP-43, A.4 |
 | Q-P6-PM (xác nhận) | Phần tử rời `OVERFLOW` sang khoá riêng: kế thừa lượt đã tiêu hay đặt lại | "Q-P6-PM xác nhận: phần tử chuyển từ `OVERFLOW` sang khoá riêng PHẢI kế thừa số lần thử đã tiêu, không reset. Giữ tối đa 6 lần thử mỗi đợt và khoảng cách tối thiểu 500 ms giữa các khung retry; thành viên vào `OVERFLOW` muộn được phép có ít hơn 6 lượt. Gỡ chặn pb2 và pc0 (CI, phụ thuộc, review ADR vẫn giữ)." (#195) | 3.4.1, 3.4.2 (K0M), I-R3, 5 (pc0), 5.1, A.2 |
+| Q-P16 | Cửa sổ đứng yên khi GPU xong (3.3.3, RP-4): mã hôm nay không `poll` device và không đánh thức vòng lặp, `pending_release` của pool kẹt, E1 "bảo trì trả byte" không tới. (a) hẹn bảo trì nội bộ; (b) không đánh thức | "Hẹn bảo trì nội bộ ở `about_to_wait` khi còn `pending_release`: native `PollType::Poll` không chặn, tối đa MỘT lần mỗi T_MIN (500 ms), rút ô tiến độ trên luồng chủ sổ; wasm dùng callback + proxy nội bộ, gộp tín hiệu, không giả định phải poll. Bảo trì KHÔNG tự render: chỉ xin khung khi thật sự trả byte và điều kiện E1/headroom/retry hiện tại thoả; giữ giới hạn retry đã duyệt. Huỷ hẹn khi hết byte chờ / mất device / đóng cửa sổ; tín hiệu muộn hoặc lặp khác epoch không trả byte lần hai. Test pb1/pc1 chạy đường event-loop thật hoặc harness có poll/proxy thực (không chỉ mô hình): GPU xong khi đứng yên (kể cả minimize/hidden), chưa xong qua vài hẹn, không có khung mới vẫn trả byte, 0 redraw nếu không deficient, đúng retry nếu đủ headroom, callback trùng/muộn, teardown, wasm thực. Không busy-loop, không Wait, không trừ pending sớm. Q-P16 gỡ chặn SAU khi cập nhật kế hoạch; giữ gate Q-P3, pb1 và CI." (#195, bình luận `7916550230`, review head `8e3147d`; chép từ bản ghi quyết định của PM) | 0, 3.3.3 (hẹn bảo trì nội bộ), 3.3.5 (I-L7), 5 (pb1, pc1), 5.1, 6.5 (PP-55..PP-63), 6.7, RP-4, 8.3, 8.5, A.4 |
 | Chung | — | "Cho phép merge kế hoạch khi ghi quyết định và CI xanh, không tự mở rộng Layer V1; chưa nghiệm thu khi thiếu đo thực, wasm callback, A/B và ngân sách." | 0, 3.1, 6.7 (nghiệm thu) |
 
 **Quyết định của PM (không phải chủ dự án; chủ dự án xem và có thể đổi khi review).** Thẩm quyền: PM chỉ tự áp điều
@@ -904,7 +908,7 @@ pc0 không còn chờ (5.1).
 
 | # | Điểm | Vì sao chưa có câu trả lời | Chặn | Khuyến nghị |
 |---|---|---|---|---|
-| Q-P16 (mới) | Cửa sổ đứng yên khi GPU xong (3.3.3, RP-4): mã hôm nay không `poll` device và không đánh thức vòng lặp khi GPU xong, nên `pending_release` của pool kẹt và E1 "bảo trì trả byte" không tới. (a) Hẹn bảo trì **nội bộ** (`pub(crate)`, không API công khai): khi sổ pool còn `pending_release > 0`, `about_to_wait` thêm một hẹn (như mốc "ẩn lâu"), tối đa một lần mỗi `T_MIN`, chỉ `poll(PollType::Poll)` không chặn rồi rút ô tiến độ; byte trả > 0 ⇒ E1 xin một khung; hết `pending_release` thì thôi hẹn. Trên `wasm32` callback tự chạy, cần đánh thức vòng lặp qua `EventLoopProxy` nội bộ (`WinitWaker`, `platform/mod.rs:170`). (b) Không đánh thức: byte về ở khung hay sự kiện kế tiếp; phần tử đã hết lượt thử theo hạn đứng ở fallback tới lúc đó | Lộ ra ở review Codex r5; đổi hành vi thấy được (vòng lặp thức khi không có việc của ứng dụng; thời điểm phục hồi chất lượng) | pb1 (test cửa sổ đứng yên theo phương án chọn), pc1 (E1 do bảo trì) | (a): đúng QĐ-15 "thử lại do bảo trì trả VRAM", số lần thức bị chặn bởi `T_MIN` và chỉ khi có byte chờ |
+| Q-P17 (mới) | Test "wasm thực" trong danh sách test của Q-P16: hôm nay mọi đường GPU trên `wasm32` trả lỗi trước khi có device (`platform/mod.rs:129` `run`, `gpu/surface.rs:56` `Renderer::new`; `offscreen`, `headless` cùng hằng `WEB_UNSUPPORTED`; ADR 0018 E-W1), nên không có vòng lặp web để gắn hẹn bảo trì hay chạy test wasm thực của pb1/pc1 | Lộ ra khi đọc mã ở lượt fix7 (Strix); Q-P16 đòi "wasm thực" mà kế hoạch không tự miễn | phần test wasm thực của pb1/pc1 (phần native không chờ) | pb1/pc1 merge với đường wasm biên dịch (`cargo check --target wasm32-unknown-unknown`, I-X3) và test CPU của đường tín hiệu trên `Proxy` thật (gộp, thế hệ); test wasm thực là điều kiện nghiệm thu (6.7 đã có "wasm callback"), chạy khi có vòng lặp web |
 | Q-P10, Q-P11 | — | Hoãn (chủ dự án) | không bước nào | PM tạo issue riêng |
 | ADR (Q-P3) | Sửa ADR 0019 mục 6 theo tiêu chí byte vật lý | PR ADR riêng, PM giao | tiêu chí nghiệm thu theo byte vật lý (5.1) | — |
 
@@ -914,7 +918,8 @@ pc0 không còn chờ (5.1).
 - `Load` trên texture surface của cửa sổ ở đoạn 2..k (D trên cửa sổ): wgpu cho `LoadOp::Load` với surface texture, chưa chạy
   với nhiều pass mỗi khung trên mọi backend; bề mặt `PostMultiplied` có pass chia alpha cuối (không đổi).
 - `on_submitted_work_done` trên `wasm32` và khi cửa sổ đứng yên (RP-4): đường callback → sổ chỉ đọc mã và mô hình A.4,
-  chưa chạy; cơ chế đánh thức chờ Q-P16; phân bố `pending_release` (N-L3) chưa đo.
+  chưa chạy; cơ chế đánh thức là Q-P16 = (a) (hẹn bảo trì nội bộ, 3.3.3): chỉ thiết kế và mô hình A.4, chưa có mã;
+  wasm thực chờ vòng lặp web (Q-P17); phân bố `pending_release` (N-L3) chưa đo.
 - Mô hình A.1 dùng phân bố cây tự đặt; số trung bình không đại diện giao diện thật. Chỉ S20, S20 gốc 4 mẫu, S10x2 là số
   chắc (tính từ định nghĩa).
 - Mô hình A.2 không mô hình hoá `headroom` thật hay bậc `Reduced`: `cost` 50/150 so `headroom` lấy từ tập quanh hai biên
