@@ -13,9 +13,10 @@ khung 6.8); Q-P10, Q-P11 **hoãn** (issue riêng). PR ADR của Q-P3 và Q-P15 (
 hoạch vì cùng chạm pool, sổ và bản ghi khung. Kế hoạch không đổi mã Rust: chưa có lượt cargo nào **đo** nội dung kế
 hoạch (mọi số cần GPU ghi "chưa đo: cần home1"); cổng CI của repo (fmt, clippy, doc, test, `check_boundaries.py`,
 `generate_codemap.py --check`) chạy trên home1 ở mỗi lượt sửa chỉ để xác nhận repo vẫn xanh (kết quả nguyên văn ở A.3).
-Điểm nào đổi hành vi nhìn thấy được hay API công khai mà chủ dự án chưa quyết thì kế hoạch **không** tự quyết. Một
-**quyết định của PM** (không phải chủ dự án) được ghi riêng để chủ dự án thấy khi review: Q-P6-PM (chuyển nhóm
-`OVERFLOW`, 3.4.1, 8.2).
+Điểm nào đổi hành vi nhìn thấy được hay API công khai mà chủ dự án chưa quyết thì kế hoạch **không** tự quyết. Hai
+**quyết định của PM** (không phải chủ dự án) được ghi riêng (8.2): Q-P8-PM (điều kiện (a) của nhóm `OVERFLOW` theo thành
+viên) áp đúng chữ ADR 0015, không chờ; Q-P6-PM (chuyển nhóm `OVERFLOW`, 3.4.1) đổi số lần thử thấy được nên **chờ chủ dự
+án xác nhận** và chặn pc0 (5.1).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
@@ -376,16 +377,17 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   nhóm chung `OVERFLOW` (một lịch), như `seen` của R-L. Đây là giới hạn bộ nhớ có từ R-L và có trong kế hoạch lúc chủ dự
   án quyết Q-P6 ("lịch từng phần tử, không gom danh tính"): mọi phần tử trong `SEEN_MAX` có lịch riêng; chỉ phần vượt
   `SEEN_MAX` dùng chung một khoá. Nhóm `OVERFLOW` chịu đúng mọi dòng R-E như một phần tử (K0, A.2 ca 65 và 80 phần tử).
-- **Chuyển nhóm `OVERFLOW` → khoá riêng (Q-P6-PM: quyết định của PM 2026-12-21, chưa phải của chủ dự án; chủ dự án
-  xem khi review, 8.2).** Q-P6 đòi "giới hạn mỗi phần tử". Bản trước cho khoá riêng mới `n = 0` khi một phần tử rời nhóm
-  `OVERFLOW` (một khoá riêng vừa trống): ca 65 phần tử thiếu liên tục, sau 6 lần thử phần tử 0 hết thiếu, phần tử 64 nhận
-  lại đủ 6 lượt (Codex r2). Cách diễn giải PM chọn: phần tử thuộc nhóm `OVERFLOW` ở kết quả khung trước mà khung này lấy
-  khoá riêng **kế thừa** trạng thái của nhóm (`n`, `d`, `TooLarge`; lấy `n` lớn hơn nếu khoá riêng đã có), không bao giờ
-  đặt lại, và đi qua K3–K6 với tập thử của nhóm (lần thử của nhóm trong chính khung chuyển cũng tính). Nhóm `OVERFLOW` là
-  phạm vi theo dõi gộp, nhưng số lần thử theo hạn có một phần tử trong damage, trong một đợt của **phần tử**, luôn ≤
-  `N_RETRY_MAX` (I-R3). Chặt hơn Q-P6, không nới: phần tử vào nhóm muộn có thể nhận ít hơn 6 lượt (nhóm đã tiêu). Thành
-  viên nhóm = các phần tử của kết quả khung trước được xếp vào khoá `OVERFLOW` (tối đa số phần tử trong list của khung,
-  dựng lại ở mỗi K0; không lưu lịch sử). Biên của khoá `OVERFLOW` (damage, I-R7) = hợp biên các thành viên.
+- **Chuyển nhóm `OVERFLOW` → khoá riêng (Q-P6-PM: đề xuất của PM 2026-12-21, chờ chủ dự án xác nhận vì đổi hành vi thấy
+  được; chặn pc0, 5.1, 8.2).** Q-P6 đòi "giới hạn mỗi phần tử". Bản trước cho khoá riêng mới `n = 0` khi một phần tử rời
+  nhóm `OVERFLOW` (một khoá riêng vừa trống): ca 65 phần tử thiếu liên tục, sau 6 lần thử phần tử 0 hết thiếu, phần tử
+  64 nhận lại đủ 6 lượt (Codex r2). Cách diễn giải PM chọn: phần tử thuộc nhóm `OVERFLOW` ở kết quả khung trước mà khung
+  này lấy khoá riêng **kế thừa** trạng thái của nhóm (`n`, `d`, `TooLarge`; lấy `n` lớn hơn nếu khoá riêng đã có), không
+  bao giờ đặt lại, và đi qua K3–K6 với tập thử của nhóm (lần thử của nhóm trong chính khung chuyển cũng tính). Nhóm
+  `OVERFLOW` là phạm vi theo dõi gộp, nhưng số lần thử theo hạn có một phần tử trong damage, trong một đợt của **phần
+  tử**, luôn ≤ `N_RETRY_MAX` (I-R3). Chặt hơn Q-P6, không nới: phần tử vào nhóm muộn có thể nhận ít hơn 6 lượt (nhóm đã
+  tiêu). Thành viên nhóm = các phần tử của kết quả khung trước được xếp vào khoá `OVERFLOW` (tối đa số phần tử trong
+  list của khung, dựng lại ở mỗi K0; không lưu lịch sử). Biên của khoá `OVERFLOW` (damage của lần thử theo hạn, I-R7) =
+  hợp biên các thành viên; lần thử (a) chỉ gồm biên thành viên vừa `headroom` (dưới đây).
 - **Điều kiện (a) của nhóm `OVERFLOW` xét theo từng thành viên (Q-P8-PM, 8.2; Codex r3).** ADR 0015 QĐ-15 (`0015:446`)
   đặt điều kiện (a) cho **phần tử**: "ước tính chi phí chất lượng `Full` của phần tử vừa `headroom`". Bản trước cho khoá
   `OVERFLOW` một `cost` chung = lớn nhất của nhóm, nên phần tử 64 (chi phí 50) không được thử khi thế hệ đổi chỉ vì phần tử
@@ -501,7 +503,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
 | **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `pool_accounting_single_reader` (I-L6), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1; Q-P15 | M |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
-| **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
+| **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9; Q-P6-PM (xác nhận) | M |
 | **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, `retry_maintenance_requests_one_frame`, `retry_beff_change_not_generation` | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool) | M |
 | **pc2** | Hạn đánh thức theo phần tử, cửa sổ ẩn, headless đồng hồ ảo | `retry_headless_frames_only_at_wake` (`ManualClock`, đếm submit 120 s), `retry_hidden_window_no_timed_wake`, `retry_window_wake_merges_app_deadline` | pc1 | M |
 | **pc3** | (Q-P7) `RETRY_AFTER_FRAMES` của `R` và `AttachmentRetry` thành phần tử QĐ-15 | test có sẵn của `R`/MSAA đổi từ "8 khung" sang hạn đồng hồ ảo (`ManualClock`, mỗi test một dòng R-E) | pc2, E-D4 chốt `R` | M |
@@ -532,7 +534,7 @@ sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào q
 | pb0 | — | — |
 | pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm) |
 | pb2 | pb1 | Q-P5 đã duyệt (tính `pending_release` vào trần cứng); **chờ** Q-P15 (thả `R` khi GPU chưa xong) |
-| pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 đã duyệt |
+| pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 đã duyệt; Q-P8-PM áp chữ ADR (không chờ); **chờ** chủ dự án xác nhận Q-P6-PM (K0M nằm trong pc0) |
 | pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì | — |
 | pc3 | pc2; E-D4 chốt `R` | Q-P7 đã duyệt |
 
@@ -707,7 +709,11 @@ Câu hỏi gốc (bản trước) tóm ở cột 2.
 | Q-P14 | `ResourceStats::viewport_textures_created` giảm ở A1 | "duyệt: `viewport_textures_created` tăng ít hơn sau tối ưu được chấp nhận; giữ nguyên ý nghĩa bộ đếm." (head `b662e3f`) | 3.2.2 (bộ đếm), I-P3, 5.1 |
 | Chung | — | "Cho phép merge kế hoạch khi ghi quyết định và CI xanh, không tự mở rộng Layer V1; chưa nghiệm thu khi thiếu đo thực, wasm callback, A/B và ngân sách." | 0, 3.1, 6.7 (nghiệm thu) |
 
-**Quyết định của PM (không phải chủ dự án; chủ dự án xem và có thể đổi khi review).**
+**Quyết định của PM (không phải chủ dự án; chủ dự án xem và có thể đổi khi review).** Thẩm quyền: PM chỉ tự áp điều
+đúng chữ ADR đã duyệt hay quyết định đã có của chủ dự án mà không thêm hành vi thấy được nào ngoài đó (Q-P8-PM: ADR 0015
+`0015:446` nói "chi phí … của phần tử"). Điều đổi hành vi thấy được thì PM chỉ đề xuất, chủ dự án xác nhận trước khi mã
+chạy: Q-P6-PM đổi số lần thử theo hạn và thời điểm phục hồi của phần tử rời nhóm `OVERFLOW` (thấy qua khung
+`QualityRetry`, `effects_retried`), và K0M nằm trong pc0, nên pc0 chờ (5.1, bảng "Điểm còn chờ").
 
 | # | Điểm | Quyết định PM (2026-12-21) | Áp ở |
 |---|---|---|---|
@@ -718,6 +724,7 @@ Câu hỏi gốc (bản trước) tóm ở cột 2.
 
 | # | Điểm | Vì sao chưa có câu trả lời | Chặn | Khuyến nghị |
 |---|---|---|---|---|
+| Q-P6-PM (xác nhận) | Phần tử rời nhóm `OVERFLOW` sang khoá riêng: (a) kế thừa lượt đã tiêu của nhóm (đề xuất PM, K0M; phần tử vào nhóm muộn có thể nhận ít hơn 6 lượt) hay (b) khoá mới `n = 0` (bản trước; phần tử có thể nhận tới 2 × 6 lượt, trái "giới hạn mỗi phần tử" của Q-P6) | Q-P6 không nói tới nhóm `OVERFLOW` (giới hạn 64 có từ R-L); Codex r2 tìm ra ca, PM đề xuất; Codex r3 nêu thẩm quyền | pc0 | (a): đúng "giới hạn mỗi phần tử", chặt hơn Q-P6 |
 | Q-P15 (mới) | Thả `R` (hay ô rảnh) khi GPU chưa xong submit cuối của nó không tạo chỗ trong khung đó (hệ quả của Q-P5, 3.3.4). (a) Phép nhận chỗ dự đoán bằng `release_gain`: `R` chỉ bị thả khi thả thật sự tạo chỗ ngay, không thì bước bị từ chối và `R` được giữ; (b) thả `R` như `main` dù không có chỗ ngay (mất `R`, bước vẫn bị từ chối trong khung đó) | Lộ ra khi lập bảng B2 (Codex r3 đòi phủ mọi nơi đọc); Q-P5 chưa nói tới thả `R` | pb2 | (a): không mất `R` vô ích, mọi phép dự đoán khớp sổ (I-L6); (b) mất `R` mà không được gì trong khung đó |
 | Q-P10, Q-P11 | — | Hoãn (chủ dự án) | không bước nào | PM tạo issue riêng |
 | ADR (Q-P3) | Sửa ADR 0019 mục 6 theo tiêu chí byte vật lý | PR ADR riêng, PM giao | tiêu chí nghiệm thu theo byte vật lý (5.1) | — |
