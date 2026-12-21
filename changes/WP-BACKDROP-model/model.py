@@ -282,6 +282,37 @@ def dmax32(th, ior, bevel, disp):
     return min(MAX_OFFSET_DP, f32(t * u))
 
 
+def f32r(x):
+    """Làm tròn về `f32` như phép tính `f32` của shader: tràn ⇒ ±∞, NaN giữ NaN."""
+    if x != x or math.isinf(x):
+        return x
+    try:
+        return struct.unpack("f", struct.pack("f", x))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
+
+
+COLOR_MATRIX_COEFF_MAX = 2.0 ** 64  # trần |hệ số| hữu hạn của `ColorMatrix` (WP-GLASS A.3.4, C-G10, Q-G12)
+
+
+def normalize_color_matrix(m):
+    """Hàm chuẩn hoá dùng chung của `ColorMatrix` (A.3.4): không hữu hạn ⇒ IDENTITY (ADR); hữu hạn kẹp ±2^64."""
+    if not all(math.isfinite(v) for v in m):
+        return [1.0 if i in (0, 6, 12, 18) else 0.0 for i in range(20)]
+    return [min(COLOR_MATRIX_COEFF_MAX, max(-COLOR_MATRIX_COEFF_MAX, v)) for v in m]
+
+
+def cm_row_f32(row, c, order):
+    """Một hàng `c'_i = Σ m_j c_j + m_4` bằng `f32`: `ltr` cộng trái sang phải, `pair` cộng theo cặp (thứ tự khác)."""
+    p = [f32r(row[j] * c[j]) for j in range(4)]
+    if order == "ltr":
+        s = p[0]
+        for v in p[1:] + [row[4]]:
+            s = f32r(s + v)
+        return s
+    return f32r(f32r(f32r(p[0] + p[1]) + f32r(p[2] + p[3])) + row[4])
+
+
 def clamp_thickness(th):
     """Kẹp `thickness` của WP-GLASS B.2: NaN/âm ⇒ 0; mọi giá trị khác (gồm +∞) kẹp vào [0, MAX_THICKNESS_DP]."""
     if th != th or th < 0:
@@ -437,6 +468,22 @@ def compute():
     min_gap = min(max(abs(a - b) for a, b in zip(codes[p], codes[q]))
                   for i, p in enumerate(names) for q in names[i + 1:])
     put("tail_min_pair_gap_codes", min_gap)
+    # ColorMatrix: hệ số f32::MAX trái dấu (A.3.4, C-G10, test `color_matrix_gpu_huge_coeffs`). Nội dung trắng đục
+    # (c = (1, 1, 1, 1)), hàng R = [MAX, MAX, −MAX, −MAX, 0]: đúng toán học là 0.
+    row = [F32_MAX, F32_MAX, -F32_MAX, -F32_MAX, 0.0]
+    white = (1.0, 1.0, 1.0, 1.0)
+    nrow = normalize_color_matrix(row + [0.0] * 15)[:5]
+    put("cm_overflow_exact", sum(int(v) for v in row))  # số nguyên chính xác: 0
+    put("cm_overflow_raw", (repr(cm_row_f32(row, white, "ltr")), repr(cm_row_f32(row, white, "pair"))))
+    put("cm_overflow_normalized_row", tuple(repr(v) for v in nrow))
+    put("cm_overflow_normalized", (repr(cm_row_f32(nrow, white, "ltr")), repr(cm_row_f32(nrow, white, "pair"))))
+    put("cm_coeff_max_is_f32", f32r(COLOR_MATRIX_COEFF_MAX) == COLOR_MATRIX_COEFF_MAX)
+    # Chặn trên |c'| khi |m| ≤ 2^64 và |c| ≤ 255 (c = R/A, A ≥ 1/255 trên target 8 bit): 4 · 2^64 · 255 + 2^64.
+    put("cm_bound_worst_log2", round(math.log2(4 * COLOR_MATRIX_COEFF_MAX * 255 + COLOR_MATRIX_COEFF_MAX), 2))
+    put("f32_max_log2", round(math.log2(F32_MAX), 2))
+    # Biên an toàn: k lớn nhất để |c| ≤ 2^k vẫn giữ 4 · 2^64 · 2^k + 2^64 ≤ f32::MAX.
+    put("cm_safe_c_log2", max(k for k in range(200) if 4 * COLOR_MATRIX_COEFF_MAX * 2.0 ** k + COLOR_MATRIX_COEFF_MAX
+                              <= F32_MAX))
     # Khúc xạ: bảng X17 (a), biến thể làm tròn (PR-1..PR-4).
     x17 = []
     for case, th, ior, bevel, disp, sc, sigma0 in X17:
@@ -544,6 +591,11 @@ PINNED = {
                    ("T2 [CM, Noise(1), Noise(2)]", (157, 223, 146, 161)),
                    ("T3 [Noise(1), CM, Noise(1)]", (176, 223, 87, 84))),
     "tail_min_pair_gap_codes": 22,
+    "cm_overflow_exact": 0, "cm_overflow_raw": ("inf", "nan"),
+    "cm_overflow_normalized_row": ("1.8446744073709552e+19", "1.8446744073709552e+19", "-1.8446744073709552e+19",
+                                   "-1.8446744073709552e+19", "0.0"),
+    "cm_overflow_normalized": ("0.0", "0.0"), "cm_coeff_max_is_f32": True, "cm_bound_worst_log2": 74.0,
+    "f32_max_log2": 128.0, "cm_safe_c_log2": 61,
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -601,6 +653,8 @@ def must_contain(r):
         (g, "lớn nhất " + str(r["noise_003_srgb_max"][0]) + " mã ở nền đen"),
         (g, "nhỏ nhất " + str(r["noise_003_srgb_min"][0]) + " mã từ nền mã " + str(r["noise_003_srgb_min"][1])),
         (g, "đục ⇒ mã sRGB " + str(r["noise_003_case_9_8"])),
+        (g, "log₂ ≈ " + vi_float(r["cm_bound_worst_log2"], 0) + " < " + vi_float(r["f32_max_log2"], 0)),
+        (g, "`|cⱼ| ≤ 2^" + str(r["cm_safe_c_log2"]) + "`"),
         (g, "changes/WP-BACKDROP-model/model.py"),
         (g, f"`MAX_REFRACTION_THICKNESS_DP = {int(MAX_THICKNESS_DP)}`"),
         (g, f"ít nhất {r['tail_min_pair_gap_codes']} mã"),
