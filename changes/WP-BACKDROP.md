@@ -828,6 +828,7 @@ Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bướ
 | `graphics/backdrop_ref.rs` | tệp thử | `bk1` | `bk3` (`backdrop_plan_matches_model`), `bk6` (`backdrop_gpu_in_interval_`), `gl1`, `rf3` | — |
 | `gpu/backdrop_plan.rs` | tệp | `bk3` | `rf3` | — |
 | `gpu/backdrop.wgsl` | tệp | `bk5` | `bk7` (`fs_backdrop_solid`) | — |
+| bộ đo của `bk14` (7.2, 7.3) | bộ đo | `bk14` | `gl7` (`WP-BACKDROP 7.2, 7.3`) | — |
 <!-- /model:table -->
 
 **Bảng mở khoá** (bước WP khác merge ⇒ bước của WP này mở được; cùng nhịp "chậm hơn một bước" như WP-BLUR):

@@ -612,7 +612,7 @@ STEP_NEEDS = {
     "bk11": ("bk10", "L-b9", "L-b10", "bl10", "bl11"), "bk12": ("bk11", "L-b11", "bl12"),
     "bk13": ("bk12", "L-b12", "bl13"), "bk14": ("bk13", "L-b13", "bl14"),
     "gl0": ("bk6",), "gl1": ("bk1",), "gl2": ("bk2",), "gl3": ("gl2", "bk7"), "gl4": ("gl3", "bk9"),
-    "gl5": ("gl4", "bk13"), "gl7": ("gl5",), "gl6": ("gl7",),
+    "gl5": ("gl4", "bk13"), "gl7": ("gl5", "bk14"), "gl6": ("gl7",),
     "rf0": ("gl6",), "rf1": ("rf0",), "rf2": ("rf1",), "rf3": ("rf2",), "rf4": ("rf3",), "rf5": ("rf4",), "rf6": ("rf5",),
 }
 STEP_TOKEN_RE = re.compile(r"\b(?:bk|bl|gl|rf)\d+\b|\bL-b\d+\b")
@@ -641,6 +641,7 @@ FLOW_ITEMS = (
      {"bk3": "backdrop_plan_matches_model", "bk6": "backdrop_gpu_in_interval_", "gl1": None, "rf3": None}, {}),
     ("`gpu/backdrop_plan.rs`", "tệp", "gpu/backdrop_plan.rs", "bk3", {"rf3": None}, {}),
     ("`gpu/backdrop.wgsl`", "tệp", "gpu/backdrop.wgsl", "bk5", {"bk7": "fs_backdrop_solid"}, {}),
+    ("bộ đo của `bk14` (7.2, 7.3)", "bộ đo", None, "bk14", {"gl7": "WP-BACKDROP 7.2, 7.3"}, {}),
 )
 
 
