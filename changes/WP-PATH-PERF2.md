@@ -330,8 +330,9 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      - gộp vào lượt đã nhiều path, và lưới rỗng: như `main` trên `v12` (`v12 + 12·V`, `idx + 4·I`, `v12/12 + V ≤
        u32::MAX`);
      - gộp vào lượt có đúng một path (chuyển, mục 0): **một** phép kiểm trên trạng thái sau chuyển: `v12 + 12·(V' + V) ≤
-       L`, `idx − r' + 4·(I' + I) ≤ L` (`r'` = `4·I'` chỉ số thô của path trước khi nó không thường trú, 0 khi thường trú)
-       và `v12/12 + V' + V ≤ u32::MAX` (`v8`, `inst` chỉ giảm). Vượt ⇒ path mới bị loại vì giới hạn như `main`, path
+       L`, `idx − r' + 4·(I' + I) ≤ L` (`r'` = `4·I'` chỉ số thô của path trước khi nó không thường trú, 0 khi thường trú),
+       `v12/12 + V' + V ≤ u32::MAX` và (fix9, review r9 chặn) bộ đếm chỉ số sau chuyển `(idx − r')/4 + I' + I ≤
+       u32::MAX` (mục "Bộ đếm" dưới; `v8`, `inst` chỉ giảm). Vượt ⇒ path mới bị loại vì giới hạn như `main`, path
        trước vẫn đứng riêng (không cắt đuôi).
      Hệ quả (thay đổi hành vi, cùng lớp với I-F10 (a), (d); I-F10 (e)): khi hai cây đã cùng quyết định cho mọi
      primitive trước, buffer của HEAD không lớn hơn của `main` (`v12` của HEAD thiếu đúng phần của path đứng riêng, `v8`
@@ -356,19 +357,49 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
        bộ đếm. Khi path bị chuyển (mục 0), `first` của lượt nhiều path đặt lại theo bộ đếm sau khi cắt đuôi. Không có bộ
        đếm logic nào cộng mọi lượt; nếu sau này cần (thống kê), nó là `u64` cộng `saturating_add`, không dùng làm chỉ số;
      - **chặn trước phép nhận chỗ**, cùng chỗ và cùng kết cục với giới hạn buffer ở trên (`exceeds_limits`; loại path,
-       `paths_dropped`, `drop_mark`, không `over_budget`, không thả gì, `render` `Ok`), tính bằng `u64` (`saturating_add`):
-       `idx/4 + I ≤ u32::MAX` cho path ghi chỉ số vào lớp (`main` không có phép này, `:242-254`), `inst/4 + 1 ≤
-       u32::MAX` cho mọi path đứng riêng (chỉ số instance `k`), và phép nâng lên thêm `I ≤ u32::MAX`;
+       `paths_dropped`, `drop_mark`, không `over_budget`, không thả gì, `render` `Ok`), tính bằng `u64` (`saturating_add`)
+       trên **trạng thái sau thao tác** của bố cục mới (sửa ở fix9, review r9 chặn: quy tắc fix8 `idx/4 + I` bỏ sót chỉ số
+       của path thường trú khi nó bị chuyển: hai path cùng clip, path đầu thường trú, mỗi path 2^31 chỉ số ⇒ buffer chung
+       nhận 4.294.967.296 chỉ số mà không path nào bị loại). Gọi `C` = bộ đếm (`= idx/4`), `K` = `inst/4`:
+       - đứng riêng tạm không thường trú: `C + I ≤ u32::MAX`, `K + 1 ≤ u32::MAX` (chỉ số instance `k`);
+       - đứng riêng tạm thường trú: `K + 1 ≤ u32::MAX` (không cộng `C`); phép nâng lên thêm `I ≤ u32::MAX`;
+       - gộp vào lượt đã nhiều path: `C + I ≤ u32::MAX` (`main` không có phép này, `:242-254`);
+       - chuyển (gộp vào lượt có đúng một path, mục 0): `C − r'/4 + I' + I ≤ u32::MAX`: chỉ số thô của path trước rời bộ
+         đếm khi cắt đuôi, rồi cả `I'` (kể cả khi path trước thường trú: chỉ số của nó **vào** buffer chung lúc chuyển)
+         và `I` vào; vượt ⇒ path mới bị loại như mọi giới hạn khác, path trước vẫn đứng riêng (thường trú thì vẫn vẽ từ
+         mục, bộ đếm không đổi). Không có hành vi mới quan sát được: cùng kết cục đã duyệt của giới hạn buffer, và chỉ
+         xảy ra khi `L` ≥ 16 GiB, nơi `main` vốn tràn;
+       - lưới rỗng: không ghi chỉ số, không phép kiểm bộ đếm;
      - `push` dùng `checked_add` trên bộ đếm: `None` là lỗi lập trình (đã chặn ở trên): `debug_assert!` và release giữ
        `saturating_add` (không quấn); `first + count` ở `encode_pass` không tràn vì `first + count ≤` bộ đếm.
      Vì `idx + 4·I ≤ L`, phép chặn chỉ số chỉ có thể bắt khi `L` ≥ 16 GiB, đúng chỗ `main` vốn đã tràn (`*total += count`
      không kiểm): đó là lỗi có sẵn, HEAD sửa, không phải hành vi đã duyệt. A.7 ca `r8`: 70.173 path vẽ, bộ đếm vật lý 0, bộ đếm instance 70.173, không tràn; byte khung 2.526.228 B, buffer chỉ số bản ghi 280.692 B.
-     Ca `index_u32` (hai path đứng riêng không thường trú 2^31 chỉ số): path thứ hai bị loại; `index_u32_edge` (tổng đúng
-     `u32::MAX`) nhận cả hai. Đột biến `resident_counts_indices` (như `push` hôm nay) tràn ở path 70.173 của ca `r8`,
-     `no_count_check` (bỏ chặn) tràn ở path 2 của `index_u32`; cả hai làm `--check` đỏ. Test CPU (không GPU)
-     `path_counters_stay_within_u32`: ở f3 ca `index_u32` và `index_u32_edge` (dựng `BatchPlan` và `LayerRoom`: path thứ
-     hai bị loại với `paths_dropped` 1, `render` `Ok`; tổng đúng `u32::MAX` nhận), f4 thêm ca `r8` (không tràn, `first`
-     của lượt thường trú 0, bộ đếm vật lý 0); PF-29 mở rộng.
+     Fix9 (review r9 mục 2): bộ đếm là trạng thái của **chính** mô hình nhận chỗ `Fix3Layer` của A.7 (`counter`, cộng ở
+     mọi chỗ ghi chỉ số, kể cả phép chuyển), không còn mô hình riêng `batch_counters`. Ca giới hạn thật (L không chạm):
+     `index_u32` (hai path đứng riêng không thường trú 2^31 chỉ số xen hình chữ nhật): path thứ hai bị loại;
+     `index_u32_edge` (tổng đúng `u32::MAX`) nhận cả hai; `convert_u32` (ca review r9: path thường trú 2^31 rồi path cùng
+     clip 2^31) và `convert_u32_lone` (path đầu không thường trú): path thứ hai bị loại ở phép chuyển, bộ đếm 0 / 2^31;
+     `convert_u32_edge` (2^31 rồi 2^31 − 1) chuyển, bộ đếm đúng `u32::MAX`. Đột biến `resident_counts_indices` (như
+     `push` hôm nay) tràn ở path 70.173 của ca `r8`, `no_count_check` (bỏ chặn) tràn ở path 2 của `index_u32` và
+     `convert_u32`, `fix8_count_rule` (quy tắc fix8) tràn ở path 2 của `convert_u32` (bộ đếm 2^32); `--check` đòi cả ba.
+     **Phép kiểm mọi giới hạn số học** (fix9, lớp lỗi lặp r8 → r9: giới hạn chỉ được kiểm ở đường mô hình đã nghĩ tới):
+     (a) mọi giới hạn là tham số của mô hình (`Limits`: byte mỗi buffer, cận `u32` của chỉ số đỉnh, của bộ đếm, của
+     chỉ số instance, cận `i32` của `base_vertex`); A.7 chạy cùng mô hình với cận nhỏ (cận `u32` 15, bản ghi 3, `i32` 7,
+     L ∈ {∞, 8, 36, 48, 96} B), vét cạn mọi list ≤ 4 primitive trên bảng chữ chín ký tự (path đứng riêng, thường trú,
+     cùng / khác clip, mục không vừa giới hạn, lưới rỗng, hình chữ nhật): mọi đường (đứng riêng, thường trú, gộp,
+     chuyển, lưới rỗng, nâng lên bị từ chối) chạm biên; và 3.000 list ngẫu nhiên với L và cận đếm ngẫu nhiên theo quan hệ
+     thật (ba cận `u32` bằng nhau, `i32` bằng nửa); (b) bất biến kiểm sau MỖI primitive bằng oracle độc lập
+     (`LimitOracle`), tính từ sự kiện thô (path đã ghi: clip, `V`, `I`, có vẽ từ mục kho; primitive khác: loại, clip):
+     tự dựng lượt và phân loại cuối, kiểm byte mỗi buffer ≤ L, chỉ số đỉnh, `base_vertex + V`, số chỉ số của buffer chung
+     (= bộ đếm phải có, so với `counter` của mô hình), số bản ghi và cỡ mỗi mục kho dùng; (c) đột biến theo đường (mỗi
+     đột biến bỏ mọi phép kiểm giới hạn của đúng một đường): `skip_lone`, `skip_resident`, `skip_merge`, `skip_convert`,
+     `skip_promote`, cùng `no_buffer_limit`, `limit_skips_conversion`, ba đột biến bộ đếm: phép vét cạn cận nhỏ bắt mỗi
+     cái ở phản ví dụ ngắn nhất (A.7); (d) ca review r9 thu nhỏ (cận đếm 15: path thường trú `I` = 9 rồi path cùng clip
+     `I` = 9): path thứ hai bị loại ở phép chuyển; quy tắc fix8 tràn (bộ đếm 18); biên 6 + 9 = 15 nhận. Test CPU (không
+     GPU) `path_counters_stay_within_u32`: ở f3 ca `index_u32`, `index_u32_edge`, `convert_u32_lone` (dựng `BatchPlan`
+     và `LayerRoom`: path thứ hai bị loại với `paths_dropped` 1, `render` `Ok`; tổng đúng `u32::MAX` nhận), f4 (có kho)
+     thêm ca `r8` (không tràn, `first` của lượt thường trú 0, bộ đếm vật lý 0), `convert_u32` và `convert_u32_edge`
+     (path đầu thường trú bị chuyển); PF-29 mở rộng.
    - **Lớp chỉ có path thường trú** (fix8, review r8 mục 5). Mã hiện có dùng "buffer chỉ số path của lớp rỗng" thay cho
      "lớp không có lượt path" ở nhiều chỗ (rà bằng Strix `refs path_indices`, `has_path`, `probe_add_path`, 8.4 hàng
      29–30): `probe_add_path` trả `answer: !build.path_indices.is_empty()` (`gpu/draw.rs:356`); `BatchPlan::has_path`
@@ -1246,7 +1277,7 @@ cùng tỉ lệ khoảng 80 % như bản 22 PF (18/22, 8/10).
 | PF-26 | Kho đặt `completed ← submitted` sau mọi lời gọi `reclaim_textures`, kể cả `Ok(false)` (không chờ GPU, `gpu/textures.rs:244-245`) | `reclaim_without_pending_textures_keeps_completion`; mô hình A.6 bắt cùng đột biến (`mark_on_ok_false`) |
 | PF-27 | Path đứng riêng bị bỏ vì ngân sách vẫn ghi khoá vào `cur` (ghi trước phép nhận chỗ), hay (fix8) path bị chuyển giữ khoá trong `cur` hoặc giữ mục kho | `a_rejected_path_is_not_a_promotion_candidate`, `a_converted_lone_path_drops_its_history_and_entry`; mô hình A.6 (H) bắt cùng đột biến (`record_rejected`; `convert_keeps_history`, `convert_keeps_entry` ở ca chuyển và bảng 7.4) |
 | PF-28 | Đổi sổ: `attach_memory` lỗi xoá byte chờ trả khỏi byte kho, hay kho chỉ đăng ký `macon.path_gpu` ở sổ mới khi có mục (theo số mục như `PathState::report`) | `attach_memory_moves_pending_store_bytes` (ca lỗi; ca thành công khi kho 0 mục còn byte chờ trả); mô hình A.6 (S) bắt cả hai (`attach_fail_forgets_pending`, `register_on_entries_only`) |
-| PF-29 | Giới hạn buffer của path đứng riêng kiểm theo bố cục 12 B của `main` (hay bỏ kiểm `v8`/`inst`, hay phép chuyển chỉ kiểm phần của path mới, hay (fix8) bỏ kiểm tràn bộ đếm `u32` / cộng chỉ số của path thường trú vào bộ đếm) | `buffer_limits_follow_the_new_layout` (ca (1) ở `max(8·V, 4·I)`, ca (2) ở biên chuyển − 1 B), `path_counters_stay_within_u32`; mô hình A.7 bắt cùng lớp đột biến (`no_buffer_limit`, `limit_skips_conversion`, `no_count_check`, `resident_counts_indices`) |
+| PF-29 | Giới hạn buffer của path đứng riêng kiểm theo bố cục 12 B của `main` (hay bỏ kiểm `v8`/`inst`, hay phép chuyển chỉ kiểm phần của path mới, hay (fix8) bỏ kiểm tràn bộ đếm `u32` / cộng chỉ số của path thường trú vào bộ đếm, hay (fix9) phép chuyển kiểm bộ đếm theo `idx/4 + I`, bỏ sót chỉ số của path thường trú bị chuyển) | `buffer_limits_follow_the_new_layout` (ca (1) ở `max(8·V, 4·I)`, ca (2) ở biên chuyển − 1 B), `path_counters_stay_within_u32` (ca `convert_u32`); mô hình A.7 bắt cùng lớp đột biến (`no_buffer_limit`, `limit_skips_conversion`, `no_count_check`, `resident_counts_indices`, `fix8_count_rule`, và theo đường `skip_lone`, `skip_resident`, `skip_merge`, `skip_convert`, `skip_promote`) |
 
 Đột biến chỉ wgpu validation bắt là `INFRA_ERROR`, không tính (quy tắc kit b8).
 
@@ -1791,15 +1822,17 @@ kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 - 3,000 list ngẫu nhiên (hạt giống 0xBA7C; path cull/rỗng/lỗi/gradient/thường trú, chữ rỗng, hình gradient, bóng, nhóm clip rỗng, lồng; trần buffer paint ngẫu nhiên): ngân sách đủ: cây khác quyết định 0, lệch lượt/lời gọi/byte 0; r3 khác số lượt main 146 (list không trần paint)
 - cùng list, ngân sách ngẫu nhiên (cộng byte thả được theo thang 0/256/1.024 B): 769 list có quyết định khác nhau; khác biệt đầu tiên mà HEAD khắt khe hơn main: 0; theo loại của khác biệt đầu tiên: {'bóng 0→2': 74, 'glyph 0→2': 25, 'hình 0→2': 18, 'hình gradient 0→1': 9, 'hình gradient 0→2': 16, 'hình gradient 1→2': 19, 'path 0→1': 74, 'path 0→2': 475, 'path 1→2': 59}; sau khác biệt đầu tiên có primitive HEAD khắt khe hơn main: 227 list; main không bỏ gì mà HEAD bỏ (offscreen: main `Ok`, HEAD `Err(Budget)`): 2 list, trong đó khác biệt đầu tiên không phải hiệu ứng lùi: 0; chiều ngược (main bỏ, HEAD không bỏ gì: lợi ích Q-F4): 175 list
 - list không khác quyết định: lệch lượt, lời gọi path, byte theo phân loại cuối, byte HEAD > main, hay byte xin ≠ byte ghi, hay vượt ngân sách: 0; nhánh đã chạy: lượt nhiều path 479, hiệu ứng lùi ở main 698, bỏ bóng 874, path bỏ vì trần paint 188, list có thả theo thang khác nhau 129, lưới rỗng được nhận 1,603
-- đột biến của mô hình fix3 (số list bắt được trên 3,000): no_conversion 827; lone_empty 5; lone_never_merges 825
+- đột biến của mô hình fix3 (số list bắt được trên 3,000): no_conversion 827; lone_empty 5; lone_never_merges 830
 - giới hạn buffer, ca lone (V, I như list; ngân sách đủ): L = 31 B: hạng main (0,) (loại vì giới hạn 1), HEAD (0,) (1), số path mỗi lượt Path của HEAD (), lỗi 0, đột biến no_buffer_limit bị bắt; L = 32 B: hạng main (0,) (loại vì giới hạn 1), HEAD (2,) (0), số path mỗi lượt Path của HEAD (1,), lỗi 0, đột biến không bị bắt; L = 40 B: hạng main (0,) (loại vì giới hạn 1), HEAD (2,) (0), số path mỗi lượt Path của HEAD (1,), lỗi 0, đột biến không bị bắt; L = 47 B: hạng main (0,) (loại vì giới hạn 1), HEAD (2,) (0), số path mỗi lượt Path của HEAD (1,), lỗi 0, đột biến không bị bắt; L = 48 B: hạng main (2,) (loại vì giới hạn 0), HEAD (2,) (0), số path mỗi lượt Path của HEAD (1,), lỗi 0, đột biến không bị bắt
 - giới hạn buffer, ca lone_resident (V, I như list; ngân sách đủ): L = 31 B: hạng main (0,) (loại vì giới hạn 1), HEAD (0,) (1), số path mỗi lượt Path của HEAD (), lỗi 0, đột biến no_buffer_limit bị bắt; L = 32 B: hạng main (0,) (loại vì giới hạn 1), HEAD (2,) (0), số path mỗi lượt Path của HEAD (1,), lỗi 0, đột biến không bị bắt
 - giới hạn buffer, ca convert (V, I như list; ngân sách đủ): L = 95 B: hạng main (2, 0) (loại vì giới hạn 1), HEAD (2, 0) (1), số path mỗi lượt Path của HEAD (1,), lỗi 0, đột biến no_buffer_limit/limit_skips_conversion bị bắt; L = 96 B: hạng main (2, 2) (loại vì giới hạn 0), HEAD (2, 2) (0), số path mỗi lượt Path của HEAD (2,), lỗi 0, đột biến không bị bắt
 - giới hạn buffer, ca convert_resident (V, I như list; ngân sách đủ): L = 95 B: hạng main (2, 0) (loại vì giới hạn 1), HEAD (2, 0) (1), số path mỗi lượt Path của HEAD (1,), lỗi 0, đột biến no_buffer_limit/limit_skips_conversion bị bắt; L = 96 B: hạng main (2, 2) (loại vì giới hạn 0), HEAD (2, 2) (0), số path mỗi lượt Path của HEAD (2,), lỗi 0, đột biến không bị bắt
 - giới hạn buffer, ca multi (V, I như list; ngân sách đủ): L = 143 B: hạng main (2, 2, 0) (loại vì giới hạn 1), HEAD (2, 2, 0) (1), số path mỗi lượt Path của HEAD (2,), lỗi 0, đột biến no_buffer_limit bị bắt; L = 144 B: hạng main (2, 2, 2) (loại vì giới hạn 0), HEAD (2, 2, 2) (0), số path mỗi lượt Path của HEAD (3,), lỗi 0, đột biến không bị bắt
 - giới hạn buffer, ca lone_i32 (V, I như list; ngân sách đủ): L = không giới hạn: hạng main (2,) (loại vì giới hạn 0), HEAD (0,) (1), số path mỗi lượt Path của HEAD (), lỗi 0, đột biến no_buffer_limit bị bắt
-- cùng 3,000 list, giới hạn buffer L ngẫu nhiên 48..4,047 B (hạt giống 0x11B1), mỗi list hai lượt (ngân sách đủ; ngân sách và thang như trên): 6,000 lượt; có path bị loại vì giới hạn ở main 1,515, ở HEAD 1,107, main loại nhiều hơn HEAD 820; quyết định khác nhau 1,342; khác biệt đầu tiên mà HEAD khắt khe hơn: 0; sau đó HEAD khắt khe hơn: 310; buffer ghi vượt L hay lệch byte: 0; đột biến (số lượt bắt được): no_buffer_limit 912; limit_skips_conversion 132
-- bộ đếm BatchPlan (review r8 mục 4; L ≥ 16 GiB, mỗi path một lượt đứng riêng): ca r8: vẽ 70,173, loại vì chặn u32 0, bộ đếm chỉ số vật lý 0, bộ đếm instance 70,173, tràn: None; đột biến resident_counts_indices tràn ở path 70173, no_count_check tràn ở path None; ca index_u32: vẽ 1, loại vì chặn u32 1, bộ đếm chỉ số vật lý 2,147,483,648, bộ đếm instance 1, tràn: None; đột biến resident_counts_indices tràn ở path None, no_count_check tràn ở path 2; ca index_u32_edge: vẽ 2, loại vì chặn u32 0, bộ đếm chỉ số vật lý 4,294,967,295, bộ đếm instance 2, tràn: None; đột biến resident_counts_indices tràn ở path None, no_count_check tràn ở path None; ca r8: tổng chỉ số nếu cộng mọi lượt vào u32 = 4,295,008,638 > 4,294,967,295, byte khung 2,526,228 B, buffer chỉ số bản ghi 280,692 B
+- cùng 3,000 list, giới hạn buffer L ngẫu nhiên 48..4,047 B (hạt giống 0x11B1) và cận đếm ngẫu nhiên giữ quan hệ thật (hạt giống 0xC0DE: cận u32 của chỉ số đỉnh, bộ đếm chỉ số và bản ghi bằng nhau, 64..1.023; cận i32 của base_vertex bằng nửa), mỗi list hai lượt (ngân sách đủ; ngân sách và thang như trên): 6,000 lượt; có path bị loại vì giới hạn ở main 1,619, ở HEAD 1,590, main loại nhiều hơn HEAD 704; bộ đếm của main vượt cận (lỗi có sẵn) 423; quyết định khác nhau 1,580; khác biệt đầu tiên mà HEAD khắt khe hơn: 0 (ngoại lệ i32 đã ghi, base_vertex vượt cận khi main còn nhận: 66); sau đó HEAD khắt khe hơn: 393; vượt giới hạn (oracle độc lập), lệch byte hay bộ đếm tràn: 0; đột biến (số list bắt được, ngân sách đủ): no_buffer_limit 821; limit_skips_conversion 172; resident_counts_indices 840; no_count_check 248; fix8_count_rule 17; skip_lone 655; skip_resident 0; skip_merge 46; skip_convert 266; skip_promote 150
+- cận nhỏ (fix9, review r9), vét cạn mọi list dài ≤ 4 trên bảng chữ abcdefgzr (7,380 list) × 5 bộ cận (L∞: L ∞, u32 đỉnh 15, chỉ số 15, instance 3, i32 7; L8: L 8, u32 đỉnh 15, chỉ số 15, instance 3, i32 7; L36: L 36, u32 đỉnh 15, chỉ số 15, instance 3, i32 7; L48: L 48, u32 đỉnh 15, chỉ số 15, instance 3, i32 7; L96: L 96, u32 đỉnh 15, chỉ số 15, instance 3, i32 7): 36,900 lượt; vượt giới hạn (oracle độc lập sau mỗi primitive), lệch byte hay bộ đếm tràn: 0; quyết định khác nhau 19,706; bộ đếm của main vượt cận (lỗi có sẵn) 8,995; lượt có phép chuyển 6,070; số lượt mà mỗi đường chạm biên: đứng riêng 20,549, thường trú 151, gộp 2,276, chuyển 12,993, lưới rỗng 3,075, nâng lên bị từ chối 17,400
+- cận nhỏ, đột biến (phản ví dụ ngắn nhất: list, bộ cận): no_buffer_limit a ở L8; limit_skips_conversion aa ở L48; resident_counts_indices c ở L∞; no_count_check g ở L∞; fix8_count_rule db ở L∞; skip_lone a ở L8; skip_resident aecf ở L∞; skip_merge aaa ở L∞; skip_convert aa ở L36; skip_promote c ở L8. Ca review r9 thu nhỏ (cận đếm 15, path thường trú I = 9 rồi path cùng clip I = 9): (vẽ, loại vì giới hạn, bộ đếm, bản ghi, tràn ở path, lỗi oracle) = (1, 1, 0, 1, None, 0); quy tắc fix8 (2, 0, 18, 0, 2, 1); biên I = 6 rồi 9 (tổng đúng 15) (2, 0, 15, 0, None, 0)
+- bộ đếm BatchPlan trên Fix3Layer (review r8 mục 4, r9; giới hạn thật, L không chạm; (vẽ, loại vì giới hạn, bộ đếm, bản ghi instance, tràn ở path, lỗi oracle)): ca r8: (70173, 0, 0, 70173, None, 0); đột biến (tràn ở path, lỗi oracle) resident_counts_indices (70173, 140346), no_count_check (None, 0), fix8_count_rule (None, 0); ca index_u32: (1, 1, 2147483648, 1, None, 0); đột biến (tràn ở path, lỗi oracle) resident_counts_indices (None, 0), no_count_check (2, 1), fix8_count_rule (None, 0); ca index_u32_edge: (2, 0, 4294967295, 2, None, 0); đột biến (tràn ở path, lỗi oracle) resident_counts_indices (None, 0), no_count_check (None, 0), fix8_count_rule (None, 0); ca convert_u32: (1, 1, 0, 1, None, 0); đột biến (tràn ở path, lỗi oracle) resident_counts_indices (None, 2), no_count_check (2, 1), fix8_count_rule (2, 1); ca convert_u32_lone: (1, 1, 2147483648, 1, None, 0); đột biến (tràn ở path, lỗi oracle) resident_counts_indices (None, 0), no_count_check (2, 1), fix8_count_rule (None, 0); ca convert_u32_edge: (2, 0, 4294967295, 0, None, 0); đột biến (tràn ở path, lỗi oracle) resident_counts_indices (None, 2), no_count_check (None, 0), fix8_count_rule (None, 0); ca r8: tổng chỉ số nếu cộng mọi lượt vào u32 = 4,295,008,638 > 4,294,967,295, byte khung 2,526,228 B, buffer chỉ số bản ghi 280,692 B
 ## A.8 Bảng sinh kịch bản × bất biến (simulate_scene, cùng hàm với A.2 và A.6; chép ở 7.4)
 | Kịch bản (bộ vẽ offscreen, ngân sách đủ) | Mục | tải lên path (B) | Δ`instance_bytes` path (B) | buffer path tạo | mục kho sau khung | byte kho sau khung (B) | lời gọi vẽ path | `main`: tải lên / buffer / lời gọi | I-F3 (a) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
@@ -1904,12 +1937,15 @@ MODEL_CHECK=OK
   48 B; 40 B là ví dụ r7), `lone_resident` 31 / 32 B, `convert` và `convert_resident` 95 / 96 B (hai cây cùng kết cục),
   `multi` 143 / 144 B, `lone_i32` (ngoại lệ: `V` = 2^31, `main` vẽ, HEAD loại); cùng 3.000 list với `L` ngẫu nhiên
   (hai lượt mỗi list: ngân sách đủ, ngân sách ngẫu nhiên). Hai đột biến (bỏ kiểm giới hạn; phép chuyển chỉ kiểm phần của
-  path mới) phải bị bắt ở ca biên dưới và ở phần ngẫu nhiên. Fix8 (review r8 mục 4): `batch_counters` mô hình bộ đếm
-  `BatchPlan` theo 3.1 mục 1 ("Bộ đếm của `BatchPlan` và chỉ số `u32`"): bộ đếm vật lý chỉ cộng chỉ số trong buffer chỉ
-  số chung của lớp, phép nhận chỗ kiểm `idx/4 + I ≤ u32::MAX` trước khi ghi; ca `r8` (H3 thường trú vẽ 70.173 lần, như
-  review), `index_u32` (hai path 2^31 chỉ số không thường trú: path thứ hai bị loại) và `index_u32_edge` (tổng đúng
-  `u32::MAX`, nhận). Đột biến `resident_counts_indices` (path thường trú cộng vào bộ đếm như `push` hôm nay) tràn ở ca
-  `r8`, `no_count_check` (bỏ kiểm tràn) tràn ở ca `index_u32`; `--check` đòi cả hai bị bắt.
+  path mới) phải bị bắt ở ca biên dưới và ở phần ngẫu nhiên. Fix8 (review r8 mục 4) thêm bộ đếm `BatchPlan` trong một
+  mô hình riêng (`batch_counters`, chỉ path đứng riêng); fix9 (review r9 chặn và mục 2) bỏ mô hình đó: bộ đếm là trạng
+  thái của `Fix3Layer` (cộng ở mọi chỗ ghi chỉ số, kể cả phép chuyển), mọi giới hạn số học là tham số (`Limits`), và
+  oracle độc lập `LimitOracle` dựng lại bố cục từ sự kiện thô sau mỗi primitive (3.1 mục 1, "Phép kiểm mọi giới hạn số
+  học"). Ca giới hạn thật: `r8`, `index_u32`, `index_u32_edge`, `convert_u32` (ca review r9), `convert_u32_lone`,
+  `convert_u32_edge`; cận nhỏ: vét cạn list ≤ 4 primitive × 5 bộ cận, đủ mọi đường chạm biên; cùng 3.000 list với L và
+  cận đếm ngẫu nhiên (quan hệ thật). `--check` đòi: thiết kế không vượt giới hạn nào, khác biệt đầu tiên HEAD không khắt
+  khe hơn (trừ ngoại lệ `i32` đã ghi; `main` tràn bộ đếm là lỗi có sẵn, không tính), và mọi đột biến (theo đường, bộ
+  đếm, byte) bị bắt.
 - A.8 (fix8, review r8: các mục của kế hoạch mâu thuẫn nhau) là bảng **sinh** "kịch bản × bất biến": mỗi hàng là một
   khung của một cảnh chạy qua `simulate_scene` (cùng mô hình kho của A.6, cùng phép chuyển), cột là byte tải lên,
   `instance_bytes`, buffer path của lớp, mục kho và byte kho sau khung, lời gọi path, và cột `main`. `--check` so bảng

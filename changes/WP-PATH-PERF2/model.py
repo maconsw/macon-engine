@@ -1600,6 +1600,93 @@ def flatten(prims, clip=None):
             yield (p[0], clip if clip is not None else p[1], p[2:])
 
 
+class Limits:
+    """Mọi giới hạn số học của buffer path một lớp (fix9, review r9 chặn), tham số hoá để A.7 chạy với cận nhỏ:
+    `buffer` = byte mỗi buffer path (`path_buffer_limit`); `vertex` = chỉ số đỉnh lớn nhất của lượt nhiều path (`u32`,
+    gốc cộng vào chỉ số); `index` = bộ đếm chỉ số `BatchPlan.path_indices` (`u32`) và số chỉ số của một mục kho;
+    `instance` = chỉ số bản ghi instance `k` của path đứng riêng (`u32`); `base` = `base_vertex + V` của path đứng riêng
+    (`i32`). Giá trị thật: `HUGE` (hay L của device), `u32::MAX` ×3, `i32::MAX`."""
+
+    def __init__(self, buffer=HUGE, vertex=U32_MAX, index=U32_MAX, instance=U32_MAX, base=I32_MAX):
+        self.buffer, self.vertex, self.index, self.instance, self.base = buffer, vertex, index, instance, base
+
+    def __repr__(self):
+        return (f"L {'∞' if self.buffer == HUGE else self.buffer}, u32 đỉnh {self.vertex}, chỉ số {self.index}, "
+                f"instance {self.instance}, i32 {self.base}")
+
+
+class LimitOracle:
+    """Oracle ĐỘC LẬP của mọi giới hạn số học (fix9). Chỉ đọc SỰ KIỆN THÔ của lớp (path đã ghi: clip, V, I, có vẽ từ mục
+    kho không; primitive khác: loại lượt, clip): tự dựng lượt theo luật gộp (sự kiện `Path` liền nhau cùng clip là một
+    lượt; sự kiện khác loại hay khác clip đóng lượt) và phân loại theo lượt (`main`: mọi path mã hoá nhiều path; HEAD:
+    lượt có một path ⇒ đứng riêng, thường trú khi vẽ từ mục kho), rồi SAU MỖI primitive tính lại bố cục của lớp và kiểm:
+    byte mỗi buffer (`v12`, `v8`, chỉ số, bản ghi) ≤ L; số đỉnh của `v12` ≤ cận `u32` đỉnh, của `v8` ≤ cận `i32`; số chỉ
+    số của buffer chung (bằng giá trị bộ đếm `BatchPlan` phải có) ≤ cận bộ đếm; số bản ghi ≤ cận instance; mỗi path vẽ từ
+    mục kho: `8·V`, `4·I` ≤ L và `I` ≤ cận chỉ số. Bộ đếm của mô hình chỉ được SO với số oracle tính (không dùng để
+    tính). `main` không có phép chặn bộ đếm (lỗi có sẵn, 3.1 mục 1): vượt cận ở `main` ghi `main_overflow` (primitive
+    đầu tiên), không phải lỗi của thiết kế."""
+
+    def __init__(self, lim, main):
+        self.lim, self.main = lim, main
+        self.closed = [0, 0, 0, 0]  # lượt đã đóng: đỉnh v12, đỉnh v8, chỉ số buffer chung, bản ghi instance
+        self.open, self.last = None, None  # lượt Path đang mở: [clip, số path, ΣV, ΣI, (V, I, mục kho) của path đầu]
+        self.errors, self.count, self.main_overflow = [], 0, None  # vài lỗi đầu (để in) và tổng số lỗi
+
+    def fail(self, what):
+        self.count += 1
+        if len(self.errors) < 3:
+            self.errors.append(what)
+
+    def part(self, batch):
+        if batch is None:
+            return 0, 0, 0, 0
+        _, count, sv, si, (v, i, res) = batch
+        if self.main or count >= 2:
+            return sv, 0, si, 0
+        return (0, 0, 0, 1) if res else (0, v, i, 1)
+
+    def close(self):
+        if self.open is not None:
+            self.closed = [a + b for a, b in zip(self.closed, self.part(self.open))]
+            self.open = None
+
+    def event(self, event):
+        lim = self.lim
+        if event[0] == "path":
+            _, clip, v, i, res = event
+            if self.open is not None and self.last == ("Path", clip):
+                self.open[1] += 1
+                self.open[2] += v
+                self.open[3] += i
+            else:
+                self.close()
+                self.open = [clip, 1, v, i, (v, i, res)]
+            if res and (8 * v > lim.buffer or INDEX_BYTES * i > lim.buffer or i > lim.index):
+                self.fail(f"mục kho V = {v}, I = {i} vượt giới hạn ({lim})")
+            self.last = ("Path", clip)
+        else:
+            if (event[1], event[2]) != self.last:
+                self.close()
+            self.last = (event[1], event[2])
+
+    def check(self, n, counter):
+        lim = self.lim
+        v12, v8, idx, inst = (a + b for a, b in zip(self.closed, self.part(self.open)))
+        bad = [what for what, over in (
+            ("byte v12", VERTEX_BYTES * v12 > lim.buffer), ("byte v8", 8 * v8 > lim.buffer),
+            ("byte chỉ số", INDEX_BYTES * idx > lim.buffer), ("byte bản ghi", INSTANCE_BYTES * inst > lim.buffer),
+            ("đỉnh v12 > cận u32", v12 > lim.vertex), ("base_vertex + V > cận i32", v8 > lim.base),
+            ("bản ghi > cận instance", inst > lim.instance),
+            ("bộ đếm ≠ số chỉ số của buffer chung", counter is not None and counter != idx)) if over]
+        if idx > lim.index:
+            if self.main:
+                self.main_overflow = n if self.main_overflow is None else self.main_overflow
+            else:
+                bad.append("số chỉ số của buffer chung > cận bộ đếm")
+        for what in bad:
+            self.fail(f"primitive {n}: {what}")
+
+
 class Room:
     """Phép nhận chỗ của lớp trên phần giữ trừu tượng: `budget` = ngân sách trừ phần giữ không thả được; `slot` = byte
     thả được theo thang (ô rảnh của pool, `R`), thả một lần khi thiếu (`instance_fits`); `room` là phép kiểm chỉ đọc
@@ -1633,42 +1720,59 @@ class Layer:
     `limit` = giới hạn byte của MỖI buffer path của lớp (`path_buffer_limit`, `gpu/draw.rs:2130-2138`: `max_buffer_size`,
     test hạ qua `Gpu::set_path_buffer_limit`). Path vượt bị loại TRƯỚC phép nhận chỗ (`LayerRoom::exceeds_limits`,
     `:240-254`), đếm `paths_dropped` và chỗ của lớp, không `over_budget`, không thả gì (`:2066-2070`): ở đây
-    `limit_drops`. `limit_overrun` đếm lần một buffer đã ghi vượt `limit` (hay chỉ số đỉnh vượt cận): luôn là lỗi."""
+    `limit_drops`. `limit_overrun` đếm lần một buffer đã ghi vượt `limit` (hay chỉ số đỉnh vượt cận): luôn là lỗi.
 
-    def __init__(self, budget, slot, cap, limit=HUGE):
-        self.room, self.cap, self.limit = Room(budget, slot), cap, limit
+    Fix9 (review r9 chặn: phép kiểm tràn chỉ có ở những đường mô hình đã nghĩ tới): MỌI giới hạn số học là tham số của
+    lớp (`lim`, `Limits`: byte mỗi buffer, cận `u32` của chỉ số đỉnh, của bộ đếm chỉ số `BatchPlan`, của chỉ số
+    instance, cận `i32` của `base_vertex`), để A.7 chạy cùng mô hình với cận nhỏ (vét cạn và ngẫu nhiên) mà mọi đường
+    chạm biên. Lớp phát SỰ KIỆN THÔ (`events`: path ghi được với clip, V, I, có dùng mục kho không; primitive khác với
+    loại, clip) cho `LimitOracle`, oracle độc lập kiểm sau MỖI primitive (`oracle_errors`; chỉ đọc sự kiện)."""
+
+    def __init__(self, budget, slot, cap, limit=HUGE, lim=None):
+        self.room, self.cap = Room(budget, slot), cap
+        self.lim = lim or Limits(limit)
+        self.limit = self.lim.buffer
         self.grads, self.paint = set(), 0
         self.buf = {name: [] for name in ("v12", "v8", "idx", "inst", "rect", "prect", "shadow", "glyph")}
+        self.tot = {name: 0 for name in self.buf}  # tổng byte mỗi buffer (giữ cùng `buf`; ca r8 có 140.346 primitive)
         self.over_budget, self.decisions, self.n = 0, [], 0
         self.effects = self.rects_dropped = self.paths_dropped = 0
         self.acct_errors = self.over_commit = self.room_drops = self.empty_admitted = 0
         self.limit_drops = self.limit_overrun = 0
+        self.events, self.oracle = [], LimitOracle(self.lim, isinstance(self, MainLayer))
 
     def nbytes(self, name):
-        return sum(n for _, n in self.buf[name])
+        return self.tot[name]
 
     def over_main(self, v, i):
         """Phép kiểm của `main` (`gpu/draw.rs:240-254`) cho một path ghi vào buffer đỉnh 12 B và buffer chỉ số."""
         v12, idx = self.nbytes("v12"), self.nbytes("idx")
         return (v12 + VERTEX_BYTES * v > self.limit or idx + INDEX_BYTES * i > self.limit
-                or v12 // VERTEX_BYTES + v > U32_MAX)
+                or v12 // VERTEX_BYTES + v > self.lim.vertex)
 
     def write(self, name, owner, nbytes):
         self.buf[name].append((owner, nbytes))
+        self.tot[name] += nbytes
         self.room.used += nbytes
 
     def unwrite(self, name, owner):
         """Cắt phần đuôi của buffer `name`; phần đuôi phải là của `owner` (đứng riêng tạm: không gì ghi sau nó)."""
         seg_owner, nbytes = self.buf[name].pop()
         assert seg_owner == owner, "phần đuôi không phải của path trước"
+        self.tot[name] -= nbytes
         self.room.used -= nbytes
 
     def paint_write(self, nbytes):
         self.paint += nbytes
         self.room.used += nbytes
 
+    def emit(self, event):
+        """Sự kiện thô cho oracle: ("path", clip, V, I, dùng mục kho) hay ("khác", loại lượt, clip)."""
+        self.events.append(event)
+        self.oracle.event(event)
+
     def used_bytes(self):
-        return sum(n for segs in self.buf.values() for _, n in segs) + self.paint
+        return sum(self.tot.values()) + self.paint
 
     def decide(self, kind, rank, shadows=0):
         self.decisions.append((self.n, kind, rank))
@@ -1683,8 +1787,9 @@ class Layer:
         if self.used_bytes() != self.room.used:
             self.acct_errors += 1
         if (any(self.nbytes(name) > self.limit for name in ("v12", "v8", "idx", "inst"))
-                or self.nbytes("v12") // VERTEX_BYTES > U32_MAX or self.nbytes("v8") // 8 > I32_MAX):
+                or self.nbytes("v12") // VERTEX_BYTES > self.lim.vertex or self.nbytes("v8") // 8 > self.lim.base):
             self.limit_overrun += 1
+        self.oracle.check(self.n, getattr(self, "counter", None))
 
     def new_paint_bytes(self, grad):
         if grad is None or grad in self.grads:
@@ -1784,13 +1889,15 @@ def path_rank(ok, grad, keep):
 class MainLayer(Layer):
     """`main`: mọi path `12·V + 4·I + 32` (+ byte gradient mới), một lượt theo `BatchPlan::push`."""
 
-    def __init__(self, budget, slot, cap, limit=HUGE):
-        super().__init__(budget, slot, cap, limit)
+    def __init__(self, budget, slot, cap, limit=HUGE, lim=None):
+        super().__init__(budget, slot, cap, limit, lim)
         self.batches = []  # [loại, clip, count, số path] — `BatchPlan::push` (`gpu/batch.rs:58-86`) cộng số path
 
     def push(self, kind, count, clip, paths=0):
         if count == 0:
             return
+        if kind != "Path":
+            self.emit(("khác", kind, clip))
         last = self.batches[-1] if self.batches else None
         if last and last[0] == kind and last[1] == clip:
             last[2] += count
@@ -1821,6 +1928,7 @@ class MainLayer(Layer):
         if pb:
             self.grads.add(grad)
         self.paint_write(pb + RECORD_BYTES)
+        self.emit(("path", clip, v, i, False))
         self.push("Path", i, clip, 1)
         self.acct_errors += self.room.used - before != multi_cost(v, i) + pb
 
@@ -1833,25 +1941,43 @@ class Fix3Layer(Layer):
     path gộp vào lượt có đúng một path xin phần của nó cộng phần chuyển path trước, vừa thì cắt đuôi và ghi cả hai bằng
     `write_mesh`; lượt đóng ⇒ phân loại cuối; lưới rỗng xin chỗ như `main` (không ghi, không lượt).
 
-    Giới hạn buffer (3.1 mục 1, fix7): kiểm theo byte THỰC của bố cục mới, cùng chỗ và cùng kết cục như `main` (trước
-    phép nhận chỗ, `limit_drops`), trên đúng các buffer path sẽ ghi theo phân loại tạm: đứng riêng không thường trú ⇒
-    `v8 + 8·V`, `idx + 4·I`, `inst + 4` ≤ L và `v8/8 + V` ≤ `i32::MAX`; thường trú ⇒ `inst + 4` ≤ L (mục kho chỉ có khi
-    `8·V`, `4·I` ≤ L); gộp vào lượt nhiều path và lưới rỗng ⇒ như `main` trên `v12`; gộp vào lượt một path ⇒ một phép
-    kiểm trên trạng thái sau chuyển (`v12 + 12·(V' + V)`, `idx − chỉ số thô của path trước + 4·(I' + I)`,
-    `v12/12 + V' + V` ≤ `u32::MAX`).
+    Giới hạn (3.1 mục 1; fix7 byte, fix8 bộ đếm, fix9 mọi đường): kiểm theo trạng thái SAU thao tác của bố cục mới, cùng
+    chỗ và cùng kết cục như `main` (trước phép nhận chỗ, `limit_drops`), trên đúng các buffer path sẽ ghi theo phân loại
+    tạm. `C` = bộ đếm chỉ số của `BatchPlan` (`counter`, = `idx/4`), `K` = chỗ của bản ghi instance (`inst/4`):
+    - đứng riêng không thường trú: `v8 + 8·V`, `idx + 4·I`, `inst + 4` ≤ L; `v8/8 + V` ≤ cận `i32`; `C + I`, `K + 1` ≤
+      cận `u32`;
+    - đứng riêng thường trú: `inst + 4` ≤ L, `K + 1` ≤ cận `u32` (lượt vẽ `0..I` trong buffer của mục, không cộng `C`);
+    - nâng lên (mục kho): `8·V`, `4·I` ≤ L và `I` ≤ cận `u32`, không thì path đi đường không thường trú;
+    - gộp vào lượt nhiều path: như `main` trên `v12` (`v12 + 12·V`, `idx + 4·I` ≤ L, `v12/12 + V` ≤ cận `u32`) và
+      `C + I` ≤ cận `u32` (`main` không có phép này);
+    - chuyển (gộp vào lượt có đúng một path): MỘT phép kiểm trên trạng thái sau chuyển: `v12 + 12·(V' + V)`,
+      `idx − r' + 4·(I' + I)` ≤ L, `v12/12 + V' + V` ≤ cận `u32`, và (fix9, review r9 chặn) `C − r'/4 + I' + I` ≤ cận
+      `u32` (`r'` = chỉ số thô của path trước, 0 khi thường trú: chỉ số của path thường trú VÀO bộ đếm lúc chuyển);
+    - lưới rỗng: như `main` (không ghi gì).
+    `counter` mô hình `BatchPlan.path_indices` (`checked_add`: vượt cận là lỗi lập trình, `counter_overflow`).
 
     Đột biến: `no_conversion` (gộp không xin phần chuyển), `lone_empty` (lưới rỗng xin chỗ đứng riêng `8·V + 36`),
     `lone_never_merges` (lượt đứng riêng không nhận path gộp: quy tắc `LonePath` của r3), `no_buffer_limit` (bỏ kiểm
-    giới hạn buffer), `limit_skips_conversion` (phép chuyển chỉ kiểm phần của path mới)."""
+    giới hạn buffer), `limit_skips_conversion` (phép chuyển chỉ kiểm phần của path mới); bộ đếm: `no_count_check` (bỏ
+    mọi phép kiểm bộ đếm), `resident_counts_indices` (lượt thường trú cộng `I` vào `C`, như `push` hôm nay),
+    `fix8_count_rule` (phép chuyển kiểm `C + I`, quy tắc fix8 mà review r9 bác); theo đường (fix9, mỗi đột biến bỏ MỌI
+    phép kiểm giới hạn của đúng một đường): `skip_lone`, `skip_resident`, `skip_merge`, `skip_convert`,
+    `skip_promote`."""
 
-    def __init__(self, budget, slot, cap, mutation=None, limit=HUGE):
-        super().__init__(budget, slot, cap, limit)
+    def __init__(self, budget, slot, cap, mutation=None, limit=HUGE, lim=None):
+        super().__init__(budget, slot, cap, limit, lim)
         self.mutation = mutation
         self.batches = []  # {"kind", "clip", "count", "members": [[thứ tự, V, I, thường trú, byte đã tính]]}
+        self.counter = 0  # `BatchPlan.path_indices`
+        self.counter_overflow, self.first_overflow, self.paths_seen = 0, None, 0
+        self.edges = {}  # đường → số lần chạm biên (path bị loại vì giới hạn; nâng lên bị từ chối vì giới hạn)
+        self.i32_drops = set()  # primitive bị loại khi `base_vertex + V` vượt cận `i32` (ngoại lệ đã ghi, 3.1 mục 1)
 
     def push(self, kind, count, clip, member=None):
         if count == 0:
             return
+        if kind != "Path":
+            self.emit(("khác", kind, clip))
         last = self.batches[-1] if self.batches else None
         joinable = last is not None and last["kind"] == kind and last["clip"] == clip
         if joinable and not (self.mutation == "lone_never_merges" and kind == "Path" and len(last["members"]) == 1):
@@ -1861,41 +1987,74 @@ class Fix3Layer(Layer):
         else:
             self.batches.append({"kind": kind, "clip": clip, "count": count, "members": [member] if member else []})
 
+    def count(self, delta):
+        """`BatchPlan::push` cộng `delta` chỉ số vào bộ đếm bằng `checked_add`; vượt cận là lỗi (đã phải chặn trước)."""
+        self.counter += delta
+        if self.counter > self.lim.index:
+            self.counter_overflow += 1
+            if self.first_overflow is None:
+                self.first_overflow = self.paths_seen
+
     def path(self, clip, state, v, i, grad, resident):
         if state in ("culled", "invalid"):
             return
+        self.paths_seen += 1
+        mu, lim, L = self.mutation, self.lim, self.limit
+        counted = mu != "no_count_check"
         last = self.batches[-1] if self.batches else None
         merging = last is not None and last["kind"] == "Path" and last["clip"] == clip
-        if merging and self.mutation == "lone_never_merges" and len(last["members"]) == 1:
+        if merging and mu == "lone_never_merges" and len(last["members"]) == 1:
             merging = False
-        resident = resident and 8 * v <= self.limit and INDEX_BYTES * i <= self.limit  # mục kho vừa giới hạn buffer
-        prev, conv = None, 0
+        # Nâng lên (mục kho có sẵn hay vừa tạo) chỉ khi buffer riêng của mục vừa giới hạn và `I` vừa cận `u32`.
+        promotable = 8 * v <= L and INDEX_BYTES * i <= L and (i <= lim.index or not counted)
+        if resident and not promotable and i:
+            self.edges["nâng lên bị từ chối"] = self.edges.get("nâng lên bị từ chối", 0) + 1
+        resident = resident and (promotable or mu == "skip_promote")
+        prev, conv, kind = None, 0, "lưới rỗng"
         v12, v8, idx, inst = (self.nbytes(name) for name in ("v12", "v8", "idx", "inst"))
+        k_over = counted and inst // INSTANCE_BYTES + 1 > lim.instance
         if i == 0:
-            need = lone_cost(v, i) if self.mutation == "lone_empty" else multi_cost(v, i)
+            need = lone_cost(v, i) if mu == "lone_empty" else multi_cost(v, i)
             over = self.over_main(v, i)
         elif merging and len(last["members"]) == 1:
+            kind = "chuyển"
             prev = last["members"][0]
             conv = multi_cost(prev[1], prev[2]) - prev[4]
-            need = multi_cost(v, i) + (0 if self.mutation == "no_conversion" else conv)
-            if self.mutation == "limit_skips_conversion":
+            need = multi_cost(v, i) + (0 if mu == "no_conversion" else conv)
+            pv, pi = prev[1], prev[2]
+            raw = 0 if prev[3] else pi
+            if mu == "limit_skips_conversion":
                 over = self.over_main(v, i)
+            elif mu == "skip_convert":
+                over = False
             else:
-                pv, pi, raw = prev[1], prev[2], 0 if prev[3] else INDEX_BYTES * prev[2]
-                over = (v12 + VERTEX_BYTES * (pv + v) > self.limit
-                        or idx - raw + INDEX_BYTES * (pi + i) > self.limit
-                        or v12 // VERTEX_BYTES + pv + v > U32_MAX)
+                over = (v12 + VERTEX_BYTES * (pv + v) > L or idx + INDEX_BYTES * (pi + i - raw) > L
+                        or v12 // VERTEX_BYTES + pv + v > lim.vertex)
+            if counted and mu not in ("limit_skips_conversion", "skip_convert"):
+                after = self.counter + i if mu == "fix8_count_rule" else self.counter - raw + pi + i
+                over = over or after > lim.index
         elif merging:
+            kind = "gộp"
             need = multi_cost(v, i)
-            over = self.over_main(v, i)
+            over = mu != "skip_merge" and (self.over_main(v, i) or counted and self.counter + i > lim.index)
+        elif resident:
+            kind = "thường trú"
+            need = lone_cost(v, i, True)
+            over = mu != "skip_resident" and (inst + INSTANCE_BYTES > L or k_over)
         else:
-            need = lone_cost(v, i, resident)
-            over = inst + INSTANCE_BYTES > self.limit or not resident and (
-                v8 + 8 * v > self.limit or idx + INDEX_BYTES * i > self.limit or v8 // 8 + v > I32_MAX)
-        res = self.path_admit(grad, need, over and self.mutation != "no_buffer_limit")
+            kind = "đứng riêng"
+            need = lone_cost(v, i)
+            over = mu != "skip_lone" and (
+                inst + INSTANCE_BYTES > L or k_over or v8 + 8 * v > L or idx + INDEX_BYTES * i > L
+                or v8 // 8 + v > lim.base or counted and self.counter + i > lim.index)
+        res = self.path_admit(grad, need, over and mu != "no_buffer_limit")
         if res in ("room", "limit"):
             self.room_drops += res == "room"
             self.limit_drops += res == "limit"
+            if res == "limit":
+                self.edges[kind] = self.edges.get(kind, 0) + 1
+                if kind == "đứng riêng" and v8 // 8 + v > lim.base:
+                    self.i32_drops.add(self.n)
             self.decide("path", 0)
             return
         ok, keep, pb = res
@@ -1913,22 +2072,30 @@ class Fix3Layer(Layer):
             if not p_res:
                 self.unwrite("idx", owner)
                 self.unwrite("v8", owner)
+                self.counter -= pi  # cắt chỉ số thô của path trước khỏi bộ đếm (`first` của lượt đặt lại)
             self.write("v12", owner, VERTEX_BYTES * pv)
             self.write("idx", owner, INDEX_BYTES * pi)
+            self.count(pi)
             prev[4] = multi_cost(pv, pi)
         if pb:
             self.grads.add(grad)
         if merging:
             self.write("v12", self.n, VERTEX_BYTES * v)
             self.write("idx", self.n, INDEX_BYTES * i)
+            self.count(i)
             self.paint_write(pb + RECORD_BYTES)
+            self.emit(("path", clip, v, i, False))
             self.push("Path", i, clip, [self.n, v, i, resident, multi_cost(v, i)])
         else:
             if not resident:
                 self.write("v8", self.n, 8 * v)
                 self.write("idx", self.n, INDEX_BYTES * i)
+                self.count(i)
+            elif mu == "resident_counts_indices":
+                self.count(i)  # đột biến: `push` hôm nay cộng mọi lượt, kể cả lượt vẽ trong buffer của mục
             self.write("inst", self.n, INSTANCE_BYTES)
             self.paint_write(pb + RECORD_BYTES)
+            self.emit(("path", clip, v, i, resident))
             self.push("Path", i, clip, [self.n, v, i, resident, lone_cost(v, i, resident)])
         self.acct_errors += self.room.used - before != need + pb
 
@@ -2053,40 +2220,57 @@ LIMIT_CASES = {
     "lone_i32": ([P(v=2**31, i=3)], (HUGE,)),
 }
 LIMIT_MUTATIONS = ("no_buffer_limit", "limit_skips_conversion")
-# Bộ đếm của `BatchPlan` (fix8, review r8 mục 4). Mã hiện có: `path_indices: u32` (`gpu/batch.rs:49`), `push` cộng
-# `*total += count` không kiểm (`:72`), `first = *total` (`:71`); `place_path` đẩy `indices as u32` (`gpu/draw.rs:2120`).
-# Thiết kế fix8: bộ đếm VẬT LÝ (`u32`) chỉ đếm chỉ số ghi vào buffer chỉ số chung của lớp (lượt nhiều path, chỉ số thô
-# của path đứng riêng không thường trú); path đứng riêng thường trú vẽ `0..I` trong buffer riêng của mục, không cộng. Chặn
-# trước phép nhận chỗ (cùng chỗ `exceeds_limits`): `idx/4 + I ≤ u32::MAX` cho path ghi chỉ số vào lớp, `inst/4 + 1 ≤
-# u32::MAX` (chỉ số instance `k`) cho mọi path đứng riêng, `I ≤ u32::MAX` khi nâng lên; vượt ⇒ loại như giới hạn buffer
-# (`paths_dropped`, không `over_budget`). Ca review r8: H3 thường trú vẽ 70.173 lần trong một lớp. Đột biến
-# `resident_counts_indices` (path thường trú cộng vào bộ đếm vật lý, như `push` hôm nay) và `no_count_check` (bỏ chặn).
+# Bộ đếm của `BatchPlan` (fix8, review r8 mục 4; fix9: chạy trên chính `Fix3Layer`, review r9 mục 2: một mô hình). Mã
+# hiện có: `path_indices: u32` (`gpu/batch.rs:49`), `push` cộng `*total += count` không kiểm (`:72`), `first = *total`
+# (`:71`); `place_path` đẩy `indices as u32` (`gpu/draw.rs:2120`). Thiết kế: bộ đếm chỉ đếm chỉ số ghi vào buffer chỉ số
+# chung của lớp (lượt nhiều path, chỉ số thô của path đứng riêng không thường trú); path đứng riêng thường trú vẽ `0..I`
+# trong buffer riêng của mục, không cộng; mọi phép chặn tính trên trạng thái SAU thao tác (`Fix3Layer`). Ca với giới hạn
+# thật (L không chạm): `r8` (H3 thường trú vẽ 70.173 lần xen hình chữ nhật, review r8), `index_u32` (hai path đứng riêng
+# không thường trú 2^31 chỉ số xen hình chữ nhật), `index_u32_edge` (2^31 và 2^31 − 1), `convert_u32` (review r9 chặn:
+# hai path cùng clip, path đầu thường trú, mỗi path 2^31 chỉ số: phép chuyển đưa 4.294.967.296 chỉ số vào buffer chung),
+# `convert_u32_lone` (như trên, path đầu không thường trú), `convert_u32_edge` (thường trú 2^31 rồi 2^31 − 1: đúng cận).
 R8_DRAWS = 70_173
+RECT = ("rect", 1, None, 0, 0)
 COUNTER_CASES = {
-    "r8": [("resident", 22_754, 61_206)] * R8_DRAWS,
-    "index_u32": [("lone", 3, 2**31), ("lone", 3, 2**31)],
-    "index_u32_edge": [("lone", 3, 2**31), ("lone", 3, 2**31 - 1)],
+    "r8": [P(v=22_754, i=61_206, resident=True), RECT] * R8_DRAWS,
+    "index_u32": [P(v=3, i=2**31), RECT, P(v=3, i=2**31)],
+    "index_u32_edge": [P(v=3, i=2**31), RECT, P(v=3, i=2**31 - 1)],
+    "convert_u32": [P(v=3, i=2**31, resident=True), P(v=3, i=2**31)],
+    "convert_u32_lone": [P(v=3, i=2**31), P(v=3, i=2**31)],
+    "convert_u32_edge": [P(v=3, i=2**31, resident=True), P(v=3, i=2**31 - 1)],
 }
-COUNTER_MUTATIONS = ("resident_counts_indices", "no_count_check")
+COUNTER_MUTATIONS = ("resident_counts_indices", "no_count_check", "fix8_count_rule")
+# Fix9 (review r9 chặn; lớp lỗi "giới hạn chỉ kiểm ở đường đã nghĩ tới"): cùng mô hình với CẬN NHỎ, mỗi bộ cận làm một
+# nhóm phép kiểm thành ràng buộc chặt: `L∞` chỉ các cận đếm (như L ≥ 16 GiB), `L8` byte bản ghi, `L36` (3 đỉnh 12 B)
+# không gộp được, `L48`/`L96` byte và đếm xen nhau. Cận bản ghi 3 và `i32` 7 cố ý chặt hơn quan hệ thật (bằng cận
+# `u32`, bằng nửa) để hai đường đó chạm biên trong list ngắn; vì vậy phần này kiểm "không vượt" và đột biến, còn "khác
+# biệt đầu tiên HEAD không khắt khe hơn" kiểm ở phần ngẫu nhiên (quan hệ thật). Bảng chữ: path clip 1 (V, I) = (3, 6), (4, 9), thường trú hay không;
+# path clip 2 (3, 9) không thường trú, (4, 6) thường trú, (5, 18) thường trú mà mục không vừa (8·5 > 36, 18 > 15: nâng
+# lên bị từ chối); lưới rỗng; hình chữ nhật clip 1. Vét cạn mọi list dài ≤ `SMALL_DEPTH`.
+SMALL_LIMITS = {
+    "L∞": Limits(HUGE, 15, 15, 3, 7),
+    "L8": Limits(8, 15, 15, 3, 7),
+    "L36": Limits(36, 15, 15, 3, 7),
+    "L48": Limits(48, 15, 15, 3, 7),
+    "L96": Limits(96, 15, 15, 3, 7),
+}
+SMALL_ALPHABET = {
+    "a": P(1, v=3, i=6), "b": P(1, v=4, i=9), "c": P(1, v=3, i=6, resident=True), "d": P(1, v=4, i=9, resident=True),
+    "e": P(2, v=3, i=9), "f": P(2, v=4, i=6, resident=True), "g": P(2, v=5, i=18, resident=True),
+    "z": P(1, state="empty", v=3, i=0), "r": RECT,
+}
+SMALL_DEPTH = 4
+PATH_MUTATIONS = ("skip_lone", "skip_resident", "skip_merge", "skip_convert", "skip_promote")
+ALL_LIMIT_MUTATIONS = LIMIT_MUTATIONS + COUNTER_MUTATIONS + PATH_MUTATIONS
+EDGE_KINDS = ("đứng riêng", "thường trú", "gộp", "chuyển", "lưới rỗng", "nâng lên bị từ chối")
 
 
-def batch_counters(paths, mutation=None):
-    """Một lớp, mỗi path một lượt đứng riêng (xen hình chữ nhật), giới hạn buffer không chạm (`L` ≥ 16 GiB). Trả (số path
-    vẽ, số path loại vì chặn, bộ đếm vật lý, bộ đếm instance, path đầu tiên làm một bộ đếm `u32` tràn hay None)."""
-    phys = inst = drawn = drops = 0
-    overflow = None
-    for n, (kind, _, i) in enumerate(paths, 1):
-        writes = kind == "lone" or mutation == "resident_counts_indices"
-        over = (kind == "lone" and phys + i > U32_MAX) or inst + 1 > U32_MAX or i > U32_MAX
-        if over and mutation != "no_count_check":
-            drops += 1
-            continue
-        phys += i if writes else 0
-        inst += 1
-        drawn += 1
-        if overflow is None and (phys > U32_MAX or inst > U32_MAX):
-            overflow = n  # `checked_add` trả `None` ở đây (thiết kế: không bao giờ tới vì đã chặn)
-    return drawn, drops, phys, inst, overflow
+def counter_run(prims, mutation=None, lim=None):
+    """Một lớp `Fix3Layer` (ngân sách đủ). Trả (path vẽ, path loại vì giới hạn, bộ đếm, bản ghi instance, path đầu tiên
+    làm bộ đếm vượt cận hay None, số lỗi của oracle)."""
+    h = Fix3Layer(HUGE, 0, HUGE, mutation, lim=lim).run(prims)
+    drawn = sum(1 for d in h.decisions if d[1] == "path" and d[2] > 0)
+    return drawn, h.limit_drops, h.counter, h.nbytes("inst") // INSTANCE_BYTES, h.first_overflow, h.oracle.count
 
 
 def random_list(rng, depth=0):
@@ -2111,20 +2295,27 @@ def random_list(rng, depth=0):
     return prims
 
 
-def compare(prims, budget, slot, cap, mutation=None, limit=HUGE):
-    """Chạy hai cây độc lập trên cùng (list, ngân sách, giới hạn buffer); trả bảng kết quả so sánh."""
-    m = MainLayer(budget, slot, cap, limit).run(prims)
-    h = Fix3Layer(budget, slot, cap, mutation, limit).run(prims)
-    r = {"main": m, "head": h, "diverged": False, "wrong_first": False, "later_stricter": False, "first": None,
-         "bad": (m.acct_errors + h.acct_errors + m.over_commit + h.over_commit + m.limit_overrun
-                 + h.limit_overrun)}
+def compare(prims, budget, slot, cap, mutation=None, limit=HUGE, lim=None):
+    """Chạy hai cây độc lập trên cùng (list, ngân sách, giới hạn); trả bảng kết quả so sánh. `bad` gồm lỗi của oracle
+    giới hạn độc lập (`LimitOracle`) ở cả hai cây và lần bộ đếm `BatchPlan` của HEAD vượt cận. `main_overflow`: bộ đếm
+    của `main` vượt cận (lỗi có sẵn, chỉ khi cận đếm chặt hơn L/4); khác biệt đầu tiên ở đúng primitive đó hay sau nó
+    không tính là "HEAD khắt khe hơn" (`main` đã ghi sai)."""
+    m = MainLayer(budget, slot, cap, limit, lim).run(prims)
+    h = Fix3Layer(budget, slot, cap, mutation, limit, lim).run(prims)
+    r = {"main": m, "head": h, "diverged": False, "wrong_first": False, "i32_first": False, "later_stricter": False,
+         "first": None, "bad": (m.acct_errors + h.acct_errors + m.over_commit + h.over_commit + m.limit_overrun
+                 + h.limit_overrun + m.oracle.count + h.oracle.count + h.counter_overflow),
+         "main_overflow": m.oracle.main_overflow is not None}
     assert [d[:2] for d in m.decisions] == [d[:2] for d in h.decisions], "điểm quyết định phải trùng (cùng list)"
     diff = [n for n, (a, b) in enumerate(zip(m.decisions, h.decisions)) if a[2] != b[2]]
     if diff:
         r["diverged"] = True
         first = diff[0]
         r["first"] = (m.decisions[first][1], m.decisions[first][2], h.decisions[first][2])
-        r["wrong_first"] = h.decisions[first][2] < m.decisions[first][2]
+        broken = m.oracle.main_overflow is not None and m.oracle.main_overflow <= m.decisions[first][0]
+        stricter = h.decisions[first][2] < m.decisions[first][2] and not broken
+        r["i32_first"] = stricter and h.decisions[first][0] in h.i32_drops  # ngoại lệ i32 (3.1 mục 1, ca lone_i32)
+        r["wrong_first"] = stricter and not r["i32_first"]
         r["later_stricter"] = any(h.decisions[n][2] < m.decisions[n][2] for n in diff[1:])
     else:
         r["bad"] += batch_shape(m) != batch_shape(h)
@@ -2254,51 +2445,102 @@ def part_a7(out, reg):
             f"{hr} ({hd}), số path mỗi lượt Path của HEAD {shape}, lỗi {bad}, đột biến "
             f"{'/'.join(mu for mu, c in zip(LIMIT_MUTATIONS, cs) if c) or 'không'} bị bắt"
             for lim, mr, md, hr, hd, shape, bad, cs in rows))
-    lrng = SplitMix(0x11B1)
-    lc = {k: 0 for k in ("runs", "diverged", "wrong_first", "later_stricter", "bad", "main_drops", "head_drops",
-                         "main_more")}
-    lmut = {mu: 0 for mu in LIMIT_MUTATIONS}
+    # Fix9 (review r9): mọi giới hạn số học tham số hoá; cùng list với L và các cận đếm ngẫu nhiên, mọi đột biến giới hạn.
+    lrng, crng = SplitMix(0x11B1), SplitMix(0xC0DE)
+    lc = {k: 0 for k in ("runs", "diverged", "wrong_first", "i32_first", "later_stricter", "bad", "main_drops",
+                         "head_drops", "main_more", "main_overflow")}
+    lmut = {mu: 0 for mu in ALL_LIMIT_MUTATIONS}
     for prims, budget, slot, cap in lists:
         limit = 48 + lrng.below(4_000)
+        cnt = 64 + crng.below(960)
+        lim = Limits(limit, cnt, cnt, cnt, cnt // 2)  # quan hệ thật: ba cận `u32` bằng nhau, cận `i32` bằng nửa
         for b, s in ((HUGE, 0), (budget, slot)):
-            r = compare(prims, b, s, cap, limit=limit)
+            r = compare(prims, b, s, cap, lim=lim)
             m, h = r["main"], r["head"]
             lc["runs"] += 1
             lc["diverged"] += r["diverged"]
             lc["wrong_first"] += r["wrong_first"]
+            lc["i32_first"] += r["i32_first"]
             lc["later_stricter"] += r["later_stricter"]
             lc["bad"] += r["bad"]
             lc["main_drops"] += m.limit_drops > 0
             lc["head_drops"] += h.limit_drops > 0
             lc["main_more"] += m.limit_drops > h.limit_drops
-            for mu in LIMIT_MUTATIONS:
-                rm = compare(prims, b, s, cap, mu, limit)
-                lmut[mu] += bool(rm["bad"] or rm["wrong_first"])
+            lc["main_overflow"] += r["main_overflow"]
+        for mu in ALL_LIMIT_MUTATIONS:
+            rm = compare(prims, HUGE, 0, cap, mu, lim=lim)
+            lmut[mu] += bool(rm["bad"] or rm["wrong_first"])
     for k, v in lc.items():
         reg[f"a7.lim.{k}"] = v
     for mu, v in lmut.items():
         reg[f"a7.lim.mut.{mu}"] = v
-    out.append(f"- cùng {BATCH_RANDOM_LISTS:,} list, giới hạn buffer L ngẫu nhiên 48..4,047 B (hạt giống 0x11B1), mỗi list "
-               f"hai lượt (ngân sách đủ; ngân sách và thang như trên): {lc['runs']:,} lượt; có path bị loại vì giới hạn "
-               f"ở main {lc['main_drops']:,}, ở HEAD {lc['head_drops']:,}, main loại nhiều hơn HEAD {lc['main_more']:,}; "
-               f"quyết định khác nhau {lc['diverged']:,}; khác biệt đầu tiên mà HEAD khắt khe hơn: {lc['wrong_first']}; "
-               f"sau đó HEAD khắt khe hơn: {lc['later_stricter']:,}; buffer ghi vượt L hay lệch byte: {lc['bad']}; đột "
-               f"biến (số lượt bắt được): " + "; ".join(f"{mu} {v:,}" for mu, v in lmut.items()))
-    # Bộ đếm của `BatchPlan` (fix8, review r8 mục 4): bộ đếm vật lý tách khỏi lượt của path thường trú; chặn tràn `u32`.
-    for name, paths in COUNTER_CASES.items():
-        reg[f"a7.count.{name}"] = batch_counters(paths)
-        reg[f"a7.count.{name}.mut"] = tuple(batch_counters(paths, mu)[4] for mu in COUNTER_MUTATIONS)
-    _, _, i_r8 = COUNTER_CASES["r8"][0]
+    out.append(f"- cùng {BATCH_RANDOM_LISTS:,} list, giới hạn buffer L ngẫu nhiên 48..4,047 B (hạt giống 0x11B1) và cận đếm "
+               f"ngẫu nhiên giữ quan hệ thật (hạt giống 0xC0DE: cận u32 của chỉ số đỉnh, bộ đếm chỉ số và bản ghi bằng nhau, "
+               f"64..1.023; cận i32 của base_vertex bằng nửa), mỗi list hai lượt (ngân sách đủ; ngân sách và thang như trên): {lc['runs']:,} lượt; có path bị "
+               f"loại vì giới hạn ở main {lc['main_drops']:,}, ở HEAD {lc['head_drops']:,}, main loại nhiều hơn HEAD "
+               f"{lc['main_more']:,}; bộ đếm của main vượt cận (lỗi có sẵn) {lc['main_overflow']:,}; quyết định khác nhau "
+               f"{lc['diverged']:,}; khác biệt đầu tiên mà HEAD khắt khe hơn: {lc['wrong_first']} (ngoại lệ i32 đã ghi, "
+               f"base_vertex vượt cận khi main còn nhận: {lc['i32_first']:,}); sau đó HEAD khắt khe "
+               f"hơn: {lc['later_stricter']:,}; vượt giới hạn (oracle độc lập), lệch byte hay bộ đếm tràn: {lc['bad']}; "
+               f"đột biến (số list bắt được, ngân sách đủ): " + "; ".join(f"{mu} {v:,}" for mu, v in lmut.items()))
+    # Fix9 (review r9 chặn): vét cạn với cận nhỏ; mọi đường phải chạm biên, mọi đột biến theo đường phải đỏ.
+    import itertools
+    seqs = [seq for n in range(1, SMALL_DEPTH + 1) for seq in itertools.product(SMALL_ALPHABET, repeat=n)]
+    sc = {k: 0 for k in ("runs", "bad", "diverged", "main_overflow", "conversions")}
+    edges = {k: 0 for k in EDGE_KINDS}
+    for seq in seqs:
+        prims = [SMALL_ALPHABET[c] for c in seq]
+        for lim in SMALL_LIMITS.values():
+            r = compare(prims, HUGE, 0, HUGE, lim=lim)
+            h = r["head"]
+            sc["runs"] += 1
+            for k in ("bad", "diverged", "main_overflow"):
+                sc[k] += r[k]
+            sc["conversions"] += any(len(b["members"]) >= 2 for b in h.batches if b["kind"] == "Path")
+            for k in h.edges:
+                edges[k] += 1
+    small_mut = {}
+    for mu in ALL_LIMIT_MUTATIONS:
+        small_mut[mu] = next((("".join(seq), name) for seq in seqs for name, lim in SMALL_LIMITS.items()
+                              if compare([SMALL_ALPHABET[c] for c in seq], HUGE, 0, HUGE, mu, lim=lim)["bad"]), None)
+    lsmall = SMALL_LIMITS["L∞"]
+    reg.update({"a7.small.lists": len(seqs), "a7.small.edges": tuple(edges[k] for k in EDGE_KINDS),
+                "a7.small.mut": tuple(small_mut[mu] for mu in ALL_LIMIT_MUTATIONS),
+                "a7.small.r9": counter_run([SMALL_ALPHABET["d"], SMALL_ALPHABET["b"]], lim=lsmall),
+                "a7.small.r9_edge": counter_run([SMALL_ALPHABET["c"], SMALL_ALPHABET["b"]], lim=lsmall),
+                "a7.small.r9_fix8": counter_run([SMALL_ALPHABET["d"], SMALL_ALPHABET["b"]], "fix8_count_rule",
+                                                lim=lsmall)})
+    for k, v in sc.items():
+        reg[f"a7.small.{k}"] = v
+    out.append(f"- cận nhỏ (fix9, review r9), vét cạn mọi list dài ≤ {SMALL_DEPTH} trên bảng chữ "
+               f"{''.join(SMALL_ALPHABET)} ({len(seqs):,} list) × {len(SMALL_LIMITS)} bộ cận ("
+               + "; ".join(f"{n}: {lim!r}" for n, lim in SMALL_LIMITS.items())
+               + f"): {sc['runs']:,} lượt; vượt giới hạn (oracle độc lập sau mỗi primitive), lệch byte hay bộ đếm tràn: "
+               f"{sc['bad']}; quyết định khác nhau "
+               f"{sc['diverged']:,}; bộ đếm của main vượt cận (lỗi có sẵn) {sc['main_overflow']:,}; lượt có phép chuyển "
+               f"{sc['conversions']:,}; số lượt mà mỗi đường chạm biên: "
+               + ", ".join(f"{k} {v:,}" for k, v in edges.items()))
+    out.append("- cận nhỏ, đột biến (phản ví dụ ngắn nhất: list, bộ cận): "
+               + "; ".join(f"{mu} {small_mut[mu][0]} ở {small_mut[mu][1]}" if small_mut[mu] else f"{mu} KHÔNG bắt"
+                           for mu in ALL_LIMIT_MUTATIONS)
+               + f". Ca review r9 thu nhỏ (cận đếm 15, path thường trú I = 9 rồi path cùng clip I = 9): (vẽ, loại vì "
+               f"giới hạn, bộ đếm, bản ghi, tràn ở path, lỗi oracle) = {reg['a7.small.r9']}; quy tắc fix8 "
+               f"{reg['a7.small.r9_fix8']}; biên I = 6 rồi 9 (tổng đúng 15) {reg['a7.small.r9_edge']}")
+    # Bộ đếm của `BatchPlan` (fix8, review r8 mục 4; fix9: trên `Fix3Layer`, giới hạn thật, L không chạm).
+    for name, prims in COUNTER_CASES.items():
+        reg[f"a7.count.{name}"] = counter_run(prims)
+        reg[f"a7.count.{name}.mut"] = tuple(counter_run(prims, mu)[4:] for mu in COUNTER_MUTATIONS)
+    i_r8 = COUNTER_CASES["r8"][0][4]
     reg["a7.count.r8.sum"] = i_r8 * R8_DRAWS
     reg["a7.count.r8.frame"] = LONE_RECORD * R8_DRAWS
     reg["a7.count.r8.inst"] = INSTANCE_BYTES * R8_DRAWS
-    out.append(f"- bộ đếm BatchPlan (review r8 mục 4; L ≥ 16 GiB, mỗi path một lượt đứng riêng): " + "; ".join(
-        f"ca {name}: vẽ {d:,}, loại vì chặn u32 {x:,}, bộ đếm chỉ số vật lý {ph:,}, bộ đếm instance {ins:,}, tràn: "
-        f"{ov}; đột biến " + ", ".join(f"{mu} tràn ở path {m}" for mu, m in zip(COUNTER_MUTATIONS,
-                                                                               reg[f"a7.count.{name}.mut"]))
-        for name, (d, x, ph, ins, ov) in ((n, reg[f"a7.count.{n}"]) for n in COUNTER_CASES))
-        + f"; ca r8: tổng chỉ số nếu cộng mọi lượt vào u32 = {reg['a7.count.r8.sum']:,} > {U32_MAX:,}, byte khung "
-          f"{reg['a7.count.r8.frame']:,} B, buffer chỉ số bản ghi {reg['a7.count.r8.inst']:,} B")
+    out.append(f"- bộ đếm BatchPlan trên Fix3Layer (review r8 mục 4, r9; giới hạn thật, L không chạm; (vẽ, loại vì giới "
+               f"hạn, bộ đếm, bản ghi instance, tràn ở path, lỗi oracle)): " + "; ".join(
+                   f"ca {name}: {reg[f'a7.count.{name}']}; đột biến (tràn ở path, lỗi oracle) " + ", ".join(
+                       f"{mu} {m}" for mu, m in zip(COUNTER_MUTATIONS, reg[f"a7.count.{name}.mut"]))
+                   for name in COUNTER_CASES)
+               + f"; ca r8: tổng chỉ số nếu cộng mọi lượt vào u32 = {reg['a7.count.r8.sum']:,} > {U32_MAX:,}, byte khung "
+                 f"{reg['a7.count.r8.frame']:,} B, buffer chỉ số bản ghi {reg['a7.count.r8.inst']:,} B")
 
 # --- A.8 bảng sinh "kịch bản × bất biến" (fix8, review r8: mâu thuẫn giữa các mục của chính kế hoạch) -------------------
 # Mỗi hàng: (mã, nhãn, cảnh, tuỳ chọn của `simulate_scene`, khung đọc, mục kế hoạch dùng hàng này). Số của D1–D4, D2',
@@ -2489,7 +2731,7 @@ EXPECTED = {
                        ("hình gradient 0→2", 16), ("hình gradient 1→2", 19), ("path 0→1", 74), ("path 0→2", 475),
                        ("path 1→2", 59)),
     "a7.grad.multi": 104, "a7.grad.lone": 92, "a7.grad.paint": 96, "a7.grad.budget": 190,
-    "a7.mut.no_conversion": 827, "a7.mut.lone_empty": 5, "a7.mut.lone_never_merges": 825,
+    "a7.mut.no_conversion": 827, "a7.mut.lone_empty": 5, "a7.mut.lone_never_merges": 830,
     "a7.effect.gradient_then_rect": ((187, ((1, 2), 0, 1, 0, 0), ((1, 2), 0, 1, 0, 0)),
                                      (188, ((1, 2), 0, 1, 0, 0), ((2, 0), 1, 0, 1, 0)),
                                      (190, ((1, 2), 0, 1, 0, 0), ((2, 0), 1, 0, 1, 0)),
@@ -2517,14 +2759,33 @@ EXPECTED = {
     "a7.limit.multi": ((143, (2, 2, 0), 1, (2, 2, 0), 1, (2,), 0, (True, False)),
                        (144, (2, 2, 2), 0, (2, 2, 2), 0, (3,), 0, (False, False))),
     "a7.limit.lone_i32": ((HUGE, (2,), 0, (0,), 1, (), 0, (True, False)),),
-    "a7.lim.runs": 6_000, "a7.lim.diverged": 1_342, "a7.lim.wrong_first": 0, "a7.lim.later_stricter": 310,
-    "a7.lim.bad": 0, "a7.lim.main_drops": 1_515, "a7.lim.head_drops": 1_107, "a7.lim.main_more": 820,
-    "a7.lim.mut.no_buffer_limit": 912, "a7.lim.mut.limit_skips_conversion": 132,
-    # Fix8 (review r8 mục 4): bộ đếm của `BatchPlan`.
-    "a7.count.r8": (70_173, 0, 0, 70_173, None), "a7.count.r8.mut": (70_173, None), "a7.count.r8.sum": 4_295_008_638,
-    "a7.count.r8.frame": 2_526_228, "a7.count.r8.inst": 280_692,
-    "a7.count.index_u32": (1, 1, 2**31, 1, None), "a7.count.index_u32.mut": (None, 2),
-    "a7.count.index_u32_edge": (2, 0, 2**32 - 1, 2, None), "a7.count.index_u32_edge.mut": (None, None),
+    "a7.lim.runs": 6_000, "a7.lim.diverged": 1_580, "a7.lim.wrong_first": 0, "a7.lim.i32_first": 66,
+    "a7.lim.later_stricter": 393, "a7.lim.bad": 0, "a7.lim.main_drops": 1_619, "a7.lim.head_drops": 1_590,
+    "a7.lim.main_more": 704, "a7.lim.main_overflow": 423,
+    "a7.lim.mut.no_buffer_limit": 821, "a7.lim.mut.limit_skips_conversion": 172,
+    "a7.lim.mut.resident_counts_indices": 840, "a7.lim.mut.no_count_check": 248, "a7.lim.mut.fix8_count_rule": 17,
+    "a7.lim.mut.skip_lone": 655, "a7.lim.mut.skip_resident": 0, "a7.lim.mut.skip_merge": 46,
+    "a7.lim.mut.skip_convert": 266, "a7.lim.mut.skip_promote": 150,
+    # Fix9 (review r9 chặn): cận nhỏ, vét cạn; ca review r9 thu nhỏ.
+    "a7.small.lists": 7_380, "a7.small.runs": 36_900, "a7.small.bad": 0, "a7.small.diverged": 19_706,
+    "a7.small.main_overflow": 8_995, "a7.small.conversions": 6_070,
+    "a7.small.edges": (20_549, 151, 2_276, 12_993, 3_075, 17_400),
+    "a7.small.mut": (("a", "L8"), ("aa", "L48"), ("c", "L∞"), ("g", "L∞"), ("db", "L∞"), ("a", "L8"), ("aecf", "L∞"),
+                     ("aaa", "L∞"), ("aa", "L36"), ("c", "L8")),
+    "a7.small.r9": (1, 1, 0, 1, None, 0), "a7.small.r9_fix8": (2, 0, 18, 0, 2, 1), "a7.small.r9_edge": (2, 0, 15, 0, None, 0),
+    # Fix8 (review r8 mục 4), fix9 (trên `Fix3Layer`): bộ đếm của `BatchPlan`. Mỗi ca: (vẽ, loại vì giới hạn, bộ đếm, bản
+    # ghi, tràn ở path, lỗi oracle); `.mut`: (tràn ở path, lỗi oracle) của resident_counts_indices, no_count_check,
+    # fix8_count_rule.
+    "a7.count.r8": (70_173, 0, 0, 70_173, None, 0), "a7.count.r8.mut": ((70_173, 140_346), (None, 0), (None, 0)),
+    "a7.count.r8.sum": 4_295_008_638, "a7.count.r8.frame": 2_526_228, "a7.count.r8.inst": 280_692,
+    "a7.count.index_u32": (1, 1, 2**31, 1, None, 0), "a7.count.index_u32.mut": ((None, 0), (2, 1), (None, 0)),
+    "a7.count.index_u32_edge": (2, 0, 2**32 - 1, 2, None, 0),
+    "a7.count.index_u32_edge.mut": ((None, 0), (None, 0), (None, 0)),
+    "a7.count.convert_u32": (1, 1, 0, 1, None, 0), "a7.count.convert_u32.mut": ((None, 2), (2, 1), (2, 1)),
+    "a7.count.convert_u32_lone": (1, 1, 2**31, 1, None, 0),
+    "a7.count.convert_u32_lone.mut": ((None, 0), (2, 1), (None, 0)),
+    "a7.count.convert_u32_edge": (2, 0, 2**32 - 1, 0, None, 0),
+    "a7.count.convert_u32_edge.mut": ((None, 2), (None, 0), (None, 0)),
     # Fix8 (review r8): bảng sinh A.8 = (tải lên, Δinstance, buffer, mục kho, byte kho, lời gọi; main: tải lên, buffer,
     # lời gọi; I-F3 (a) áp dụng).
     "a8.H1.1": (154_400, 154_400, 2, 0, 0, 1, 154_400, 2, 1, False),
@@ -2961,14 +3222,30 @@ def main():
     fix7 = reg["a8.mut.convert_keeps_history+convert_keeps_entry"]
     if not (all(reg[f"a8.mut.{'+'.join(mu)}"][0] > 0 for mu in A8_MUTATIONS) and fix7[1] == ("H1.2", "upload")):
         errs.append("A.8: mỗi đột biến của phép chuyển phải đổi ít nhất một ô; luật fix7 phải đổi hàng H1 khung 2 (D3)")
-    # Review r8 mục 4: bộ đếm vật lý không tràn ở ca r8; đột biến bị bắt ở đúng path 70.173 và path 2.
-    r8, r8m = reg["a7.count.r8"], reg["a7.count.r8.mut"]
-    if not (r8[2] == 0 and r8[4] is None and r8m == (R8_DRAWS, None)
-            and reg["a7.count.r8.sum"] > U32_MAX >= COUNTER_CASES["r8"][0][2] * (R8_DRAWS - 1)
-            and reg["a7.count.index_u32"][:2] == (1, 1) and reg["a7.count.index_u32.mut"] == (None, 2)
-            and reg["a7.count.index_u32_edge"][:3] == (2, 0, U32_MAX) and reg["a7.count.index_u32_edge"][4] is None):
+    # Review r8 mục 4, r9 (fix9): bộ đếm `BatchPlan` trên chính `Fix3Layer`. Ca r8 không tràn; resident_counts_indices
+    # tràn đúng ở path 70.173; chặn loại path thứ hai ở `index_u32`, nhận đúng biên u32::MAX; ca review r9 (`convert_u32`:
+    # chuyển đưa 2^32 chỉ số vào buffer chung) bị chặn ở chính phép chuyển, quy tắc fix8 tràn ở path 2; đúng biên nhận.
+    cnt = {name: reg[f"a7.count.{name}"] for name in COUNTER_CASES}
+    mut = {name: dict(zip(COUNTER_MUTATIONS, reg[f"a7.count.{name}.mut"])) for name in COUNTER_CASES}
+    if not (cnt["r8"] == (R8_DRAWS, 0, 0, R8_DRAWS, None, 0)
+            and mut["r8"]["resident_counts_indices"][0] == R8_DRAWS
+            and reg["a7.count.r8.sum"] > U32_MAX >= COUNTER_CASES["r8"][0][4] * (R8_DRAWS - 1)
+            and cnt["index_u32"] == (1, 1, 2**31, 1, None, 0) and mut["index_u32"]["no_count_check"][0] == 2
+            and cnt["index_u32_edge"] == (2, 0, U32_MAX, 2, None, 0)
+            and cnt["convert_u32"] == (1, 1, 0, 1, None, 0) and cnt["convert_u32_lone"] == (1, 1, 2**31, 1, None, 0)
+            and mut["convert_u32"]["fix8_count_rule"][0] == 2 and mut["convert_u32"]["no_count_check"][0] == 2
+            and cnt["convert_u32_edge"] == (2, 0, U32_MAX, 0, None, 0)
+            and all(m[1] > 0 for m in (mut["r8"]["resident_counts_indices"], mut["convert_u32"]["fix8_count_rule"]))):
         errs.append("bộ đếm BatchPlan: ca r8 không được tràn; resident_counts_indices tràn đúng ở path 70.173; chặn "
-                    "u32 loại path thứ hai ở ca index_u32, nhận đúng biên u32::MAX; no_count_check tràn")
+                    "u32 loại path thứ hai ở index_u32 và ở phép chuyển của convert_u32 (review r9), nhận đúng biên "
+                    "u32::MAX; quy tắc fix8 và no_count_check tràn")
+    # Fix9: cận nhỏ. Không vượt giới hạn ở thiết kế; mọi đường chạm biên; mọi đột biến (theo đường, bộ đếm, byte) đỏ.
+    if not (reg["a7.small.bad"] == 0 and all(e > 0 for e in reg["a7.small.edges"])
+            and all(m is not None for m in reg["a7.small.mut"]) and reg["a7.small.conversions"] > 0
+            and reg["a7.small.r9"] == (1, 1, 0, 1, None, 0) and reg["a7.small.r9_fix8"][4] == 2
+            and reg["a7.small.r9_edge"] == (2, 0, 15, 0, None, 0)):
+        errs.append("A.7 cận nhỏ: thiết kế vượt giới hạn, có đường không chạm biên, có đột biến không bị bắt, hay ca "
+                    "review r9 thu nhỏ khác kỳ vọng")
     # Review r7 mục 4: trần ứng viên tham số hoá.
     if not (reg["a6.cap.case"] == (("drawn",) * 3, ("promoted", "promoted", "drawn"))
             and reg["a6.cap.case_mut"] == "thao tác 2 (khung 1, vẽ C)" and reg["a6.cap.skipped"] > 0
@@ -3043,7 +3320,8 @@ def main():
         errs.append("A.7 giới hạn buffer: biên theo bố cục, ví dụ r7 hay ngoại lệ i32 khác kỳ vọng; hay đột biến bỏ kiểm "
                     "giới hạn không bị bắt ở biên dưới")
     if not (reg["a7.lim.bad"] == 0 == reg["a7.lim.wrong_first"] and reg["a7.lim.main_more"] > 0
-            and reg["a7.lim.later_stricter"] > 0 and all(reg[f"a7.lim.mut.{mu}"] > 0 for mu in LIMIT_MUTATIONS)):
+            and reg["a7.lim.later_stricter"] > 0 and reg["a7.lim.main_overflow"] > 0
+            and all(reg[f"a7.lim.mut.{mu}"] > 0 for mu in LIMIT_MUTATIONS + COUNTER_MUTATIONS)):
         errs.append("A.7 giới hạn buffer ngẫu nhiên: không ghi vượt L, khác biệt đầu tiên HEAD không khắt khe hơn, có "
                     "list main loại nhiều hơn, đột biến bị bắt")
     if not errs:
