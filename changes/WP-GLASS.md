@@ -357,18 +357,21 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M).
   ở `d = 1`) phủ vết này, X17 (b) kiểm. Bộ đếm: `effect_passes += 1`, `passes += 2` (đoạn mới + `Cap`), byte
   `4·|Ŝ| + 4·|A|` (WP-BACKDROP 3.5), chỉ `k = 0` (không mờ thì không hạ mẫu). Thang: bước 1 chỉ `k = 0`; bước 2 bỏ `X`,
   `m_Δ = 0`, `N` từ `B̂` (đường 3c, `Δ = 0`). X21 (c) (σ 0) chạy đúng đường này.
-- **Bảng kỳ vọng X17 (a) viết sẵn** (`K_DISP = 0,5`; mô hình, khoá `x17`, C.4; cột "ADR" là số minh hoạ của `0019:725`):
+- **Bảng kỳ vọng X17 (a) viết sẵn** (`K_DISP = 0,5`; bảng sinh `table:x17` của mô hình, khoá `x17`, C.4, so toàn văn mọi
+  cột; cột "ADR" là số minh hoạ của `0019:725`, hằng `X17_ADR`; cột `m` là `m_Δ` của WP-BACKDROP 3.3, gồm `+1` ở ca (8)):
 
+  <!-- model:table x17 -->
   | Ca | Tham số (`thickness` dp, `ior`, `bevel` dp, `dispersion`, scale, σ_b) | `Δmax` dp (`f64`) | `c = Δmax × scale` | lề `m` kỳ vọng (px) | ADR | lề của `backdrop_read` |
   |---|---|---|---|---|---|---|
   | (1) | 12; 1,5; 18; 0; 2; σ_b > 0 | 8,0 | 16,0 | 16 | 16 | `reach(σ_b) + 16` |
   | (2) | 12; 1,5; 18; 1; 2; σ_b > 0 | 12,000000000000002 | 24,000000000000004 | **25** | 24 | `reach(σ_b) + 25` |
   | (3) | 12; 1,5; 18; 0,5; 2; σ_b > 0 | 10,000000000000002 | 20,000000000000004 | **21** | 20 | `reach(σ_b) + 21` |
   | (4) | 60; 2; 18; 1; 1; σ_b > 0 | 64,0 (trần sau tán sắc) | 64,0 | 64 | 64 | `reach(σ_b) + 64` |
-  | (5) | 100; 3; 18; 0; 1; σ_b > 0 | 64,0 | 64,0 | 64 | 64 | `reach(σ_b) + 64` |
-  | (6) | 12; 1,5; **0**; 1; 2; σ_b > 0 | 0 | 0 | 0 | 0 | `reach(σ_b)` |
+  | (5) | 100; 3; 18; 0; 1; σ_b > 0 | 64,0 (trần) | 64,0 | 64 | 64 | `reach(σ_b) + 64` |
+  | (6) | 12; 1,5; 0; 1; 2; σ_b > 0 | 0 | 0 | 0 | 0 | `reach(σ_b)` |
   | (7) | 10; 1,33; 18; 0; 1,5; σ_b > 0 | 4,962406015037595 | 7,443609022556393 | 8 | — | `reach(σ_b) + 8` |
-  | (8) | như (1), **σ_b = 0** | 8,0 | 16,0 | 16 | — | `16 + 1 = 17` (đường 3d) |
+  | (8) | 12; 1,5; 18; 0; 2; **σ_b = 0** | 8,0 | 16,0 | 17 | — | `16 + 1 = 17` (đường 3d) |
+  <!-- /model:table -->
 
   Ca (2), (3) lệch số minh hoạ của ADR 1 px theo quy tắc C-R1 (bảo thủ, đọc dư); ca (7) có `ior` không nhị phân; ca (8)
   là đường σ 0.
@@ -454,18 +457,19 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
-Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, sáu việc của `--check`
-(gồm phủ ghim, bảng bố cục, số gắn neo và đột biến theo loại), kết quả chạy trên home1 nguyên văn ở A.0). Bản trước
-chép đoạn Python và kết quả bằng tay; C.1 chép kết quả sai (380/384 B, review r2b) và C.3 đọc mã từ một tệp tạm ngoài
-repo nên không tái tạo được. Mục dưới chỉ nêu khoá.
+Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, tám việc của `--check`
+(gồm phủ ghim, bảng sinh so toàn văn, quét bảng viết tay, số gắn neo, khoảng trắng và đột biến theo ô, theo loại), kết
+quả chạy trên home1 nguyên văn ở A.0). Bản trước chép đoạn Python và kết quả bằng tay; C.1 chép kết quả sai (380/384 B,
+review r2b) và C.3 đọc mã từ một tệp tạm ngoài repo nên không tái tạo được. Mục dưới chỉ nêu khoá; mọi bảng số là
+bảng sinh.
 
 ### C.1 Cỡ `ComposeParams`, `BackdropParams`, ô pass riêng (A.3.3)
 
 Khoá `compose_params` (412, 416, 512), `backdrop_params` (148, 160, 256), `backdrop_params_glass` (540, 544, 768),
 `single_filter_params` (164, 176, 256), `ub_slot_stride` 768, `filter_tail` (352, 352); bộ ba là (raw, cỡ, stride nếu
 đứng riêng). Cả ba cỡ ≤ `SIZE` 656 của ô U-B (khoá `effect_params_backdrop`), nên stride ô vẫn 768 B và byte uniform
-của P-K không đổi. Offset, cỡ, align từng trường: bốn bảng dưới, do `model.py --layouts` in từ bảng `STRUCTS` duy nhất;
-`--check` so từng ô theo trường (WP-BACKDROP phụ lục A việc 3). `BackdropParamsGlass` là `BackdropParams` sau `gl3`
+của P-K không đổi. Offset, cỡ, align từng trường: bốn bảng sinh dưới, do `model.py --tables` in từ bảng `STRUCTS` duy
+nhất; `--check` so toàn văn (WP-BACKDROP phụ lục A việc 3). `BackdropParamsGlass` là `BackdropParams` sau `gl3`
 (cùng struct WGSL, tên riêng chỉ trong mô hình); hàng `tail.*` là offset tuyệt đối của trường trong `FilterTail` lồng.
 `anchor` và `count` là trường của struct chứa, không của `FilterTail` (A.3.3).
 

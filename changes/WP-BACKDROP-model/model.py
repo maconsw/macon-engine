@@ -4,11 +4,12 @@
 Chạy (chỉ thư viện chuẩn, không ghi tệp):
     python3 changes/WP-BACKDROP-model/model.py           # in mọi số
     python3 changes/WP-BACKDROP-model/model.py --check   # thêm: so số ghim; mọi kết quả có ghim hoặc miễn có lý
-                                                          # do; bảng bố cục uniform trong kế hoạch đúng từng ô; mỗi
-                                                          # số trích đúng ở khối (hàng bảng, đoạn) của nó; số sai cũ
-                                                          # vắng; rồi chạy đột biến (theo loại: offset, cỡ, tổng,
-                                                          # diện tích, phủ ghim) để chứng minh bộ kiểm đỏ khi sai
-    python3 changes/WP-BACKDROP-model/model.py --layouts # in bảng bố cục để chép vào kế hoạch
+                                                          # do; mọi bảng sinh trong kế hoạch đúng toàn văn; bảng
+                                                          # viết tay có số đều miễn có lý do; mỗi số trích đúng ở
+                                                          # khối (hàng bảng, đoạn) của nó; số sai cũ vắng; không
+                                                          # khoảng trắng cuối dòng; rồi chạy đột biến (theo ô bảng
+                                                          # sinh, theo loại) để chứng minh bộ kiểm đỏ khi sai
+    python3 changes/WP-BACKDROP-model/model.py --tables  # in mọi khối bảng sinh để chép vào kế hoạch
 Dòng cuối của --check: "MODEL OK: ..." (mã thoát 0) hoặc "MODEL FAIL: ..." (mã thoát 1).
 
 Quy ước: pixel vật lý, toạ độ khung; byte là 4 B/px (định dạng đích); số kiểu Việt (dấu chấm ngăn nghìn, dấu phẩy
@@ -138,8 +139,8 @@ ALIGN = 256  # min_uniform_buffer_offset_alignment của Limits::default()
 # BẢNG BỐ CỤC DUY NHẤT (review Codex r4): mọi offset, cỡ trường, raw và cỡ struct của uniform trong hai kế hoạch sinh
 # từ bảng này qua `struct_layout`. Trường là `(tên, cỡ, align)` hoặc `(tên, "TênStruct")` (struct lồng, luật uniform:
 # align = roundUp(16, align lớn nhất của struct), trường kế tiếp bắt đầu ở bội 16). Văn bản trích bảng sinh ra
-# (`render_layout`, `--layouts`) giữa hai dấu `<!-- model:layout Tên -->` … `<!-- /model:layout -->`; `--check` so từng
-# offset, cỡ, align theo trường (`check_layouts`).
+# (`layout_table`, `--tables`) giữa hai dấu `<!-- model:layout Tên -->` … `<!-- /model:layout -->`; `--check` so toàn
+# văn khối (`check_tables`).
 STRUCTS = {
     # EffectParams của WP-BLUR 3.7 (bảng U-B).
     "EffectParams": [("weights", 528, 16), ("color", *V4), ("mask_rect", *V4), ("mask_radii", *V4), ("origin", *V2),
@@ -201,14 +202,17 @@ def layout(name):
     return raw, sz
 
 
-def render_layout(name):
-    """Bảng markdown của một struct (đúng văn bản mà kế hoạch phải chứa giữa hai dấu)."""
+def md_table(header, rows):
+    """Dòng của một bảng markdown (đầu, phân cách, thân); ô là chuỗi."""
+    line = lambda cells: "| " + " | ".join(cells) + " |"  # noqa: E731
+    return [line(header), "|" + "---|" * len(header)] + [line(r) for r in rows]
+
+
+def layout_table(name):
+    """Bảng bố cục của một struct (thân của khối `<!-- model:layout Tên -->` trong kế hoạch)."""
     rows, raw, sz, al = struct_layout(name)
-    out = [f"<!-- model:layout {name} -->", f"| `{name}` | offset | cỡ | align |", "|---|---|---|---|"]
-    for n, sub, o, s, a in rows:
-        out.append(f"| `{n}`{f' (`{sub}`)' if sub else ''} | {o} | {s} | {a} |")
-    out += [f"| **raw / cỡ** | — | {raw} / {sz} | {al} |", "<!-- /model:layout -->"]
-    return "\n".join(out)
+    body = [[f"`{n}`" + (f" (`{sub}`)" if sub else ""), str(o), str(s), str(a)] for n, sub, o, s, a in rows]
+    return md_table([f"`{name}`", "offset", "cỡ", "align"], body + [["**raw / cỡ**", "—", f"{raw} / {sz}", str(al)]])
 
 # ---------------------------------------------------------------------------------------------
 # Lọc màu (WP-BACKDROP 3.6 bước 4–5) và công thức ghép `0019:134`.
@@ -407,6 +411,8 @@ X17 = [  # (ca, thickness, ior, bevel, dispersion, scale, σ_b = 0?)
     ("4", 60, 2, 18, 1, 1, False), ("5", 100, 3, 18, 0, 1, False), ("6", 12, 1.5, 0, 1, 2, False),
     ("7", 10, 1.33, 18, 0, 1.5, False), ("8", 12, 1.5, 18, 0, 2, True),
 ]
+# Số minh hoạ của ADR `0019:725` cho cột "ADR" của bảng X17 (không tính; ca (7), (8) không có trong ADR).
+X17_ADR = {"1": 16, "2": 24, "3": 20, "4": 64, "5": 64, "6": 0}
 
 # ---------------------------------------------------------------------------------------------
 # Tính mọi số.
@@ -822,6 +828,217 @@ def vi_tuple(t):
     return "`(" + ", ".join(vi_g(x) for x in t) + ")`"
 
 
+# ---------------------------------------------------------------------------------------------
+# Bảng sinh (review Codex r5, thiết kế lại sau ba vòng cùng lớp lỗi r3/r4/r5): MỌI bảng số của kế hoạch là văn bản do
+# hàm dưới sinh từ kết quả mô hình, đặt giữa `<!-- model:KIND TÊN -->` … `<!-- /model:KIND -->` (thụt lề như dòng dấu
+# mở). `--check` so TOÀN BỘ văn bản khối (mọi hàng, mọi cột, cả đầu bảng) với văn bản sinh; không ghim từng cột.
+
+
+def _x17_read_margin(m):
+    """Lề px của `backdrop_read` ở cột cuối bảng X17 (đột biến loại "bảng" thay hàm này)."""
+    return m
+
+
+def x17_table(r):
+    """Bảng kỳ vọng X17 (a) của WP-GLASS B.2: một hàng mỗi ca, mọi ô từ `X17`, `X17_ADR` và khoá `x17`."""
+    rows = []
+    for (case, th, ior, bevel, disp, sc, sigma0), res in zip(X17, r["x17"]):
+        _c, dm, cc, m_ = res[:4]
+        note = ""
+        if bevel > 0 and (1 + K_DISP * disp) * 2 * th * (1 - 1 / ior) > MAX_OFFSET_DP:
+            note = " (trần sau tán sắc)" if disp > 0 else " (trần)"
+        adr = X17_ADR.get(case)
+        m_cell = f"**{m_}**" if adr is not None and adr != m_ else str(m_)
+        mr = _x17_read_margin(m_)
+        if sigma0:
+            read = f"`{math.ceil(float(cc))} + 1 = {mr}` (đường 3d)"
+        else:
+            read = f"`reach(σ_b) + {mr}`" if mr else "`reach(σ_b)`"
+        params = "; ".join(vi_g(v) for v in (th, ior, bevel, disp, sc)) + ("; **σ_b = 0**" if sigma0 else "; σ_b > 0")
+        rows.append([f"({case})", params, vi_repr(dm) + note, vi_repr(cc), m_cell,
+                     "—" if adr is None else str(adr), read])
+    return md_table(["Ca", "Tham số (`thickness` dp, `ior`, `bevel` dp, `dispersion`, scale, σ_b)", "`Δmax` dp (`f64`)",
+                     "`c = Δmax × scale`", "lề `m` kỳ vọng (px)", "ADR", "lề của `backdrop_read`"], rows)
+
+
+# (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
+GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
+GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
+
+GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
+
+
+def render_block(kind, name, r, indent=""):
+    """Toàn văn khối sinh (dấu mở, bảng, dấu đóng), mỗi dòng thụt `indent`: đúng văn bản kế hoạch phải chứa."""
+    lines = [f"<!-- model:{kind} {name} -->"] + GENERATED[(kind, name)][1](r) + [f"<!-- /model:{kind} -->"]
+    return "\n".join(indent + x for x in lines)
+
+
+def gen_spans(text):
+    """Khoảng `[đầu, cuối)` của các khối sinh trong văn bản."""
+    return [(mt.start(), mt.end()) for mt in GEN_RE.finditer(text)]
+
+
+def _cells(line):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def check_tables(texts, r):
+    """So từng khối sinh trong kế hoạch với văn bản mô hình sinh, toàn văn. Lỗi nêu tệp:dòng, hàng (ô đầu), cột (đầu
+    cột) và hai giá trị. Khối lạ, thiếu, trùng hay sai tệp đều là lỗi."""
+    fails, found = [], {}
+    for path, t in texts.items():
+        for mt in GEN_RE.finditer(t):
+            found.setdefault((mt.group(2), mt.group(3)), []).append(
+                (os.path.basename(path), t.count("\n", 0, mt.start()) + 1, mt))
+    for key in sorted(set(found) | set(GENERATED)):
+        locs = found.get(key, [])
+        label = f"bảng sinh {key[0]}:{key[1]}"
+        if key not in GENERATED:
+            fails.append(f"{label} lạ ở {locs[0][0]}:{locs[0][1]}")
+            continue
+        if len(locs) != 1 or locs[0][0] != GENERATED[key][0]:
+            fails.append(f"{label}: {[(b, n) for b, n, _m in locs]}, cần đúng một ở {GENERATED[key][0]}")
+            continue
+        base, line0, mt = locs[0]
+        want = render_block(key[0], key[1], r, mt.group(1)).split("\n")
+        got = mt.group(0).split("\n")
+        if want == got:
+            continue
+        head = _cells(want[1]) if len(want) > 1 else []
+        for i in range(max(len(want), len(got))):
+            w = want[i] if i < len(want) else None
+            g = got[i] if i < len(got) else None
+            if w == g:
+                continue
+            if w is None or g is None:
+                fails.append(f"{base}:{line0 + i}: {label} {'thừa' if w is None else 'thiếu'} dòng {(g or w)!r}")
+                continue
+            wc, gc = _cells(w), _cells(g)
+            diffs = [(head[j] if j < len(head) else f"cột {j + 1}", gc[j] if j < len(gc) else None, wc[j])
+                     for j in range(len(wc)) if j >= len(gc) or gc[j] != wc[j]]
+            if len(wc) != len(gc) or not diffs:
+                fails.append(f"{base}:{line0 + i}: {label} dòng: văn bản {g!r} != mô hình {w!r}")
+            for col, gv, wv in diffs:
+                fails.append(f"{base}:{line0 + i}: {label} hàng {wc[0]!r} cột {col!r}: văn bản {gv!r} != mô hình {wv!r}")
+    return fails
+
+
+def table_cell_mutants(texts):
+    """Mỗi ô có chữ số của mỗi bảng sinh (đầu bảng, thân): đổi chữ số đầu của ô. Trả (bảng, mô tả, texts đột biến)."""
+    for path, t in texts.items():
+        for mt in GEN_RE.finditer(t):
+            name = f"{mt.group(2)}:{mt.group(3)}"
+            pos = mt.start(4)
+            for line in mt.group(4).split("\n"):
+                if not re.match(r"^\s*\|[-|]+\|$", line):
+                    for cell in re.finditer(r"(?<=\|)[^|]+(?=\|)", line):
+                        dg = re.search(r"\d", cell.group(0))
+                        if dg:
+                            a = pos + cell.start() + dg.start()
+                            mutated = dict(texts)
+                            mutated[path] = t[:a] + _bump(t[a]) + t[a + 1:]
+                            yield name, f"{line.strip()[:40]}… ô {cell.group(0).strip()!r}", mutated
+                pos += len(line) + 1
+
+
+# Bảng viết tay (không sinh) có chữ số: mỗi bảng phải ở đây, khoá (tệp, ô đầu của hàng thân đầu, cắt 24 ký tự), kèm lý
+# do (bảng văn xuôi: số tính trong ô kiểm bằng neo của `doc_spec`) và mẫu của ô thuần số được phép (số thứ tự, số mục).
+# Bảng mới có chữ số mà không sinh, không miễn là `MODEL FAIL`; ô thuần số khác mẫu trong bảng miễn cũng là lỗi.
+NUM_CELL_RE = re.compile(r"^[\d\s.,;:()×/+−\-±≈~%²]*\d[\d\s.,;:()×/+−\-±≈~%²]*$")
+SEC_REF = r"\d+(\.\d+)+(, \d+(\.\d+)+)*"  # số mục (vd. 6.4; "6.1, 6.4")
+DATE = r"\d{4}-\d{2}-\d{2}"  # ngày của bảng lịch sử
+TABLE_EXEMPT = {
+    ("WP-BACKDROP.md", "C-K1"): ("mâu thuẫn nguồn, văn xuôi; số tính có neo (C-K1, C-K3, C-K11)", None),
+    ("WP-BACKDROP.md", "Tham số hiệu ứng"): ("hiện trạng mã, văn xuôi (số là tệp:dòng)", None),
+    ("WP-BACKDROP.md", "`copy_texture_to_texture"): ("bước dò D-x, văn xuôi", None),
+    ("WP-BACKDROP.md", "`P`"): ("ký hiệu và định nghĩa, văn xuôi (công thức)", None),
+    ("WP-BACKDROP.md", "0"): ("pass của 3.4: cột # là số thứ tự pass, không tính", r"\d"),
+    ("WP-BACKDROP.md", "`B̂`"): ("target và khoảng sống, văn xuôi", None),
+    ("WP-BACKDROP.md", "K-1"): ("bảng D-K, văn xuôi", None),
+    ("WP-BACKDROP.md", "F1"): ("phương án lùi, văn xuôi", None),
+    ("WP-BACKDROP.md", "DM-K1"): ("damage, văn xuôi", None),
+    ("WP-BACKDROP.md", "`FrameStats::backdrops` "): ("bộ đếm, văn xuôi; cột nguồn là số mục", SEC_REF),
+    ("WP-BACKDROP.md", "I-K1"): ("bất biến, văn xuôi; số là số mục", SEC_REF),
+    ("WP-BACKDROP.md", "**bk0**"): ("bước và test, văn xuôi", None),
+    ("WP-BACKDROP.md", "`L-b4`, `bl5` (và `L-b0`"): ("bảng mở khoá, tên bước", None),
+    ("WP-BACKDROP.md", "**G-K1**"): ("cổng dung sai Q4 (hằng của nguồn, không tính)", None),
+    ("WP-BACKDROP.md", "PK-1"): ("kit đột biến, văn xuôi; số tính có neo", None),
+    ("WP-BACKDROP.md", "N-K1"): ("ngân sách, văn xuôi; số tính có neo (N-K2, N-K5..N-K7); cột nguồn là số mục", SEC_REF),
+    ("WP-BACKDROP.md", "R-K1"): ("rủi ro, văn xuôi; số tính có neo (R-K4)", None),
+    ("WP-BACKDROP.md", "Q-K1"): ("câu hỏi và quyết định nguyên văn, văn xuôi; số tính có neo", None),
+    ("WP-BACKDROP.md", "NK-1 Vẽ một phần khung c"): ("nợ kỹ thuật, cột nguồn là số mục", SEC_REF),
+    ("WP-BACKDROP.md", "2026-12-20"): ("lịch sử, văn xuôi; cột ngày", DATE),
+    ("WP-GLASS.md", "C-G1"): ("mâu thuẫn nguồn, văn xuôi; số tính có neo (C-G10)", None),
+    ("WP-GLASS.md", "`Backdrop`/`glass` lùi ("): ("phương án lùi, văn xuôi", None),
+    ("WP-GLASS.md", "N-G1"): ("ngân sách ADR mục 6 (hằng của nguồn, không tính)", None),
+    ("WP-GLASS.md", "I-G1"): ("bất biến, văn xuôi", None),
+    ("WP-GLASS.md", "**gl0**"): ("bước và test, văn xuôi", None),
+    ("WP-GLASS.md", "PG-1"): ("kit đột biến, văn xuôi", None),
+    ("WP-GLASS.md", "R-G1"): ("rủi ro, văn xuôi; số tính có neo (R-G2)", None),
+    ("WP-GLASS.md", "Q-G1"): ("câu hỏi và quyết định nguyên văn, văn xuôi; số tính có neo (Q-G12)", None),
+    ("WP-GLASS.md", "C-R1"): ("mâu thuẫn nguồn, văn xuôi; số tính có neo (C-R1, C-R2)", None),
+    ("WP-GLASS.md", "**rf0**"): ("bước và test, văn xuôi; số tính có neo (rf1)", None),
+    ("WP-GLASS.md", "PR-1"): ("kit đột biến, văn xuôi", None),
+    ("WP-GLASS.md", "Q-G7"): ("câu hỏi, văn xuôi", None),
+    ("WP-GLASS.md", "2026-12-20"): ("lịch sử, văn xuôi; cột ngày", DATE),
+}
+
+
+def hand_tables(text):
+    """Bảng markdown viết tay (ngoài khối mã, ngoài khối sinh): [(dòng đầu, khoá ô đầu, [hàng thân (ô)])]."""
+    spans = gen_spans(text)
+    lines, out, fence, off, i = text.split("\n"), [], False, [], 0
+    for line in lines:
+        off.append(i)
+        i += len(line) + 1
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith("```"):
+            fence = not fence
+        inside = any(a <= off[i] < b for a, b in spans)
+        if (not fence and not inside and s.startswith("|") and i + 1 < len(lines)
+                and re.match(r"^\|[-| :]+\|$", lines[i + 1].strip())):
+            j = i + 2
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                j += 1
+            body = [_cells(x) for x in lines[i + 2:j]]
+            out.append((i + 1, body[0][0][:24] if body else "", body))
+            i = j
+            continue
+        i += 1
+    return out
+
+
+def check_hand_tables(texts, exempt=None):
+    """Bảng viết tay có chữ số phải được miễn có lý do; ô thuần số trong bảng miễn phải khớp mẫu được phép."""
+    exempt = TABLE_EXEMPT if exempt is None else exempt
+    fails, seen = [], set()
+    for path, t in texts.items():
+        base = os.path.basename(path)
+        for line0, key, body in hand_tables(t):
+            if not any(re.search(r"\d", c) for row in body for c in row):
+                continue
+            k = (base, key)
+            if k not in exempt:
+                fails.append(f"{base}:{line0}: bảng có số viết tay, không sinh từ mô hình, không miễn (ô đầu {key!r})")
+                continue
+            seen.add(k)
+            why, allow = exempt[k]
+            if not (isinstance(why, str) and why.strip()):
+                fails.append(f"{base}:{line0}: bảng miễn thiếu lý do (ô đầu {key!r})")
+            for n, row in enumerate(body):
+                for c in row:
+                    v = re.sub(r"[`*]", "", c).strip()
+                    if NUM_CELL_RE.match(v) and not (allow and re.fullmatch(allow, v)):
+                        fails.append(f"{base}:{line0 + 2 + n}: ô số {v!r} trong bảng viết tay (ô đầu {key!r})")
+    for k in exempt:
+        if k not in seen:
+            fails.append(f"miễn bảng không còn khớp bảng nào: {k}")
+    return fails
+
+
 def doc_spec(r):
     """Mục `(tệp, neo, giá trị, n)`: số do mô hình sinh, trích trong kế hoạch, gắn vào khối của neo."""
     b, g = BACKDROP_MD, GLASS_MD
@@ -896,7 +1113,7 @@ def doc_spec(r):
         (b, "- **WP-GLASS:** `gpu/backdrop.wgsl`"): [
             f"`BackdropParams` ({r['backdrop_params'][1]} B", f"raw {r['backdrop_params_glass'][0]}",
             f"**{r['backdrop_params_glass'][1]} B**", f"`SIZE` {r['effect_params_backdrop'][1]}"],
-        (b, "6. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
+        (b, "8. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
         (b, "Khoá `filter_case1..3`"): [vi_float(r["filter_case1_blue_before_clamp"], 4).replace("-", "−")],
         (b, "Khoá `sgl1_s2_sigma0_refr_d0`, `sgl1_s2_sigma0_refr_d1` (`m_Δ`"): [vi_repr(r["x17"][1][1])] + x17f,
         (g, "- **Uniform: đuôi bộ lọc có thẻ loại"): [
@@ -957,13 +1174,7 @@ def doc_spec(r):
         (g, "| **rf1** |"): ["; ".join(f"{vi_repr(repr(float(v)))} ⇒ {c}" for v, c in r["rounding_rule_inputs"])],
         (g, "Khoá `sgl1_s2_refr_d0`, `sgl1_s2_refr_d1` (lề px"): [vi_repr(r["x17"][1][1])] + x17f,
     }
-    for case in r["x17"]:
-        c, dm, cc, m_ = case[0], vi_repr(case[1]), vi_repr(case[2]), math.ceil(float(case[2]))
-        # Mẫu bắt đầu ngay sau ô tham số (kết thúc bằng σ_b), để hàng toàn số 0 như ca (6) không trượt sang ô khác.
-        row = (r"(?:(?<=σ_b > 0 )|(?<=σ_b = 0\*\* ))\| " + re.escape(dm) + r"(?: \([^|]*\))? \| " + re.escape(cc)
-               + r" \| (?:\*\*)?" + str(m_) + r"(?:\*\*)? \|")
-        spec[(g, f"  | ({c}) |")] = [Rx(row, f"X17 ({c}): {dm} | {cc} | {m_}")]
-        spec[(g, f"  | ({c}) |")] += [s for s in (dm, cc) if len(re.sub(r"\D", "", s)) >= 6]
+    # Bảng X17 (B.2) không còn ở đây: là bảng sinh `table:x17`, so toàn văn (`check_tables`).
     items = []
     for (path, anchor), values in spec.items():
         uniq = {}
@@ -1003,7 +1214,8 @@ def check_docs(texts, items):
         # Neo không khớp dòng trong khối mã (A.0 chép nguyên văn đầu ra của mô hình).
         return [blk for blk in bl[path] if not blk[3] and pat.search(texts[path], blk[1], blk[2] + 1)]
 
-    covered = {path: [] for path in texts}
+    # Khối sinh đã so toàn văn (`check_tables`): số trong đó không cần neo.
+    covered = {path: gen_spans(t) for path, t in texts.items()}
     values = {}
     for path, anchor, v, n in items:
         name = os.path.basename(path)
@@ -1059,12 +1271,6 @@ def doc_mutants(texts, items):
                 yield f"{os.path.basename(path)}:{_no} {_value_label(v)!r} cụm {dg.group(0)!r}", mutated
 
 
-# Đột biến có tên: review Codex r3 (N-K2 sửa thành 1 B (0 MiB), mọi bản sao khác giữ nguyên).
-NAMED_MUTANTS = [
-    (BACKDROP_MD, "| N-K2 |", "10.094.080 B (9,63 MiB)", "1 B (0 MiB)"),
-]
-
-
 def _perturb(v):
     if isinstance(v, bool):
         return not v
@@ -1105,58 +1311,19 @@ def check_pin_coverage(r, pinned=None, exempt=None):
     return fails
 
 
-LAYOUT_RE = re.compile(r"<!-- model:layout (\w+) -->\n(.*?)\n<!-- /model:layout -->", re.S)
-LAYOUT_ROW_RE = re.compile(r"^\| `([\w.]+)`(?: \(`(\w+)`\))? \| (\d+) \| (\d+) \| (\d+) \|$")
-LAYOUT_SUM_RE = re.compile(r"^\| \*\*raw / cỡ\*\* \| — \| (\d+) / (\d+) \| (\d+) \|$")
-
-
-def all_layouts():
-    return {name: struct_layout(name) for name in LAYOUT_DOCS}
-
-
-def check_layouts(texts, layouts):
-    """So bảng bố cục trong kế hoạch với bảng của mô hình, từng trường: tên, struct lồng, offset, cỡ, align; rồi raw,
-    cỡ, align của struct. Mỗi struct của `LAYOUT_DOCS` có đúng một bảng, ở đúng tệp."""
-    fails, found = [], {}
+def check_whitespace(texts):
+    """Như `git diff --check` (review Codex r5: bốn dòng thừa khoảng trắng trong đầu ra chép nguyên văn ở A.0): không
+    khoảng trắng cuối dòng, không dấu cách trước tab trong thụt lề, không dòng trống cuối tệp."""
+    fails = []
     for path, t in texts.items():
-        for mt in LAYOUT_RE.finditer(t):
-            found.setdefault(mt.group(1), []).append((os.path.basename(path), t.count("\n", 0, mt.start()) + 1, mt))
-    for name in sorted(set(found) | set(LAYOUT_DOCS)):
-        locs = found.get(name, [])
-        if name not in LAYOUT_DOCS:
-            fails.append(f"bảng bố cục lạ {name} ở {locs[0][0]}:{locs[0][1]}")
-            continue
-        if len(locs) != 1 or locs[0][0] != LAYOUT_DOCS[name]:
-            fails.append(f"bảng bố cục {name}: {[(b, n) for b, n, _m in locs]}, cần đúng một ở {LAYOUT_DOCS[name]}")
-            continue
-        base, line0, mt = locs[0]
-        rows, raw, sz, al = layouts[name]
-        lines = mt.group(2).split("\n")
-        if lines[:2] != [f"| `{name}` | offset | cỡ | align |", "|---|---|---|---|"]:
-            fails.append(f"{base}:{line0 + 1}: đầu bảng {name} sai")
-        body = lines[2:]
-        for i, line in enumerate(body[:-1]):
-            ln = line0 + 3 + i
-            m = LAYOUT_ROW_RE.match(line)
-            if not m:
-                fails.append(f"{base}:{ln}: dòng bảng {name} không đọc được: {line!r}")
-                continue
-            if i >= len(rows):
-                fails.append(f"{base}:{ln}: {name} thừa trường {m.group(1)}")
-                continue
-            got = (m.group(1), m.group(2), int(m.group(3)), int(m.group(4)), int(m.group(5)))
-            for label, g, e in zip(("tên", "struct lồng", "offset", "cỡ", "align"), got, rows[i]):
-                if g != e:
-                    fails.append(f"{base}:{ln}: {name}.{rows[i][0]} {label}: văn bản {g!r} != mô hình {e!r}")
-        if len(body) - 1 < len(rows):
-            fails.append(f"{base}: {name} thiếu trường {[x[0] for x in rows[len(body) - 1:]]}")
-        m = LAYOUT_SUM_RE.match(body[-1]) if body else None
-        if not m:
-            fails.append(f"{base}:{line0 + 2 + len(body)}: {name} thiếu dòng raw / cỡ")
-        else:
-            for label, g, e in zip(("raw", "cỡ", "align"), map(int, m.groups()), (raw, sz, al)):
-                if g != e:
-                    fails.append(f"{base}:{line0 + 2 + len(body)}: {name} {label}: văn bản {g} != mô hình {e}")
+        base = os.path.basename(path)
+        for no, line in enumerate(t.split("\n"), 1):
+            if line != line.rstrip(" \t"):
+                fails.append(f"{base}:{no}: khoảng trắng cuối dòng")
+            if re.match(r"^\t* +\t", line):
+                fails.append(f"{base}:{no}: dấu cách trước tab")
+        if t.endswith("\n\n"):
+            fails.append(f"{base}: dòng trống cuối tệp")
     return fails
 
 
@@ -1164,10 +1331,15 @@ def fmt(v):
     return repr(v)
 
 
+def out(s=""):
+    """In, bỏ khoảng trắng cuối mỗi dòng (A.0 chép nguyên văn đầu ra này; `git diff --check` phải sạch)."""
+    print("\n".join(x.rstrip() for x in str(s).split("\n")))
+
+
 # ---------------------------------------------------------------------------------------------
-# Đột biến theo loại số (review Codex r4): mỗi đột biến sửa sai có chủ đích MỘT chỗ của mô hình (hàm hay bảng) hoặc
-# MỘT ô bảng bố cục của văn bản; bộ kiểm (ghim, phủ ghim, bảng bố cục, số gắn neo) phải đỏ. Loại: offset, cỡ, tổng,
-# diện tích; thêm loại "phủ ghim" (bỏ một ghim, thêm một kết quả không ghim, miễn không lý do).
+# Đột biến theo loại số (review Codex r4, r5): mỗi đột biến sửa sai có chủ đích MỘT chỗ của mô hình (hàm, bảng
+# `STRUCTS`, hàm sinh bảng) hoặc MỘT chỗ của văn bản; bộ kiểm (ghim, phủ ghim, bảng sinh, quét bảng, số gắn neo,
+# khoảng trắng) phải đỏ.
 
 _ORIG = {"panel": panel, "sum_key": sum_key}
 
@@ -1191,8 +1363,8 @@ def _panel_post(fix):
     return f
 
 
-def _panel_no_refr_margin(box, dst, sigma_px, k=0, m_refr=0):
-    return _ORIG["panel"](box, dst, sigma_px, k, 0 if sigma_px >= 0.25 else m_refr)
+def _panel_no_refr_margin(box, dst, sigma_px, k=0, m_refr=0, **kw):
+    return _ORIG["panel"](box, dst, sigma_px, k, 0 if sigma_px >= 0.25 else m_refr, **kw)
 
 
 def _set(p, **kw):
@@ -1234,10 +1406,15 @@ MODEL_MUTANTS = [
     ("diện tích", "Ŝ không cắt theo đích", {"clip_to": lambda box, dst: box}),
     ("diện tích", "align8 làm tròn vào trong", {"align8": _align8_inward}),
     ("diện tích", "A không cộng lề khúc xạ m_Δ", {"panel": _panel_no_refr_margin}),
+    ("bảng", "X17: lề cột backdrop_read lệch 1 (hàm sinh bảng)", {"_x17_read_margin": lambda m: m - 1 if m else m}),
 ]
 
-# Đột biến của review Codex r4 (ô `tail.params` của BackdropParamsGlass 208 ⇒ 209); chạy cùng các đột biến ô bảng.
-R4_CELL = ("BackdropParamsGlass", "tail.params", 208, 209)
+# Đột biến văn bản có tên: (tệp, neo của khối, chuỗi cũ, chuỗi mới, nhãn). Mỗi cái phải làm bộ kiểm văn bản đỏ.
+NAMED_MUTANTS = [
+    (BACKDROP_MD, "| N-K2 |", "10.094.080 B (9,63 MiB)", "1 B (0 MiB)", "r3: N-K2 sửa thành 1 B (0 MiB)"),
+    (GLASS_MD, "| `tail.params` | 208 |", "| 208 |", "| 209 |", "r4: BackdropParamsGlass tail.params 208 ⇒ 209"),
+    (GLASS_MD, "`reach(σ_b) + 25`", "`reach(σ_b) + 25`", "`reach(σ_b) + 24`", "r5: X17 (2) backdrop_read +25 ⇒ +24"),
+]
 
 
 def _run_patched(patches, fn):
@@ -1250,54 +1427,61 @@ def _run_patched(patches, fn):
         g.update(old)
 
 
+def doc_fails(texts, r, items):
+    """Mọi kiểm của văn bản: bảng sinh, quét bảng viết tay, số gắn neo, khoảng trắng."""
+    return check_tables(texts, r) + check_hand_tables(texts) + check_docs(texts, items) + check_whitespace(texts)
+
+
 def _model_fails(texts):
     r = compute()
-    fails = check_pinned(r) + check_pin_coverage(r) + check_layouts(texts, all_layouts())
+    fails = check_pinned(r) + check_pin_coverage(r) + check_tables(texts, r)
     if not fails:
         fails = check_docs(texts, doc_spec(r))
     return fails
 
 
-def layout_cell_mutants(texts):
-    """Mỗi ô số của mỗi bảng bố cục trong văn bản cộng 1 (vd. 208 ⇒ 209). Trả (loại, tên, texts đột biến)."""
-    for path, t in texts.items():
-        for mt in LAYOUT_RE.finditer(t):
-            name, pos = mt.group(1), mt.start(2)
-            for line in mt.group(2).split("\n"):
-                row, sm = LAYOUT_ROW_RE.match(line), LAYOUT_SUM_RE.match(line)
-                cells = []
-                if row:
-                    cells = [("offset", row, 3, row.group(1)), ("cỡ", row, 4, row.group(1)),
-                             ("offset", row, 5, row.group(1) + " (align)")]
-                elif sm:
-                    cells = [("cỡ", sm, 1, "raw"), ("cỡ", sm, 2, "cỡ struct"), ("cỡ", sm, 3, "align struct")]
-                for cat, m, gi, label in cells:
-                    a, z = pos + m.start(gi), pos + m.end(gi)
-                    old = int(t[a:z])
-                    mutated = dict(texts)
-                    mutated[path] = t[:a] + str(old + 1) + t[z:]
-                    yield cat, (name, label.split(" ")[0], old, old + 1), mutated
-                pos += len(line) + 1
+def _named_mutant(texts, path, anchor, old, new):
+    blk = [x for x in blocks(texts[path]) if not x[3] and anchor in texts[path][x[1]:x[2] + 1]]
+    assert len(blk) == 1 and old in texts[path][blk[0][1]:blk[0][2] + 1], (anchor, old)
+    a, z = blk[0][1], blk[0][2] + 1
+    mutated = dict(texts)
+    mutated[path] = texts[path][:a] + texts[path][a:z].replace(old, new, 1) + texts[path][z:]
+    return mutated
+
+
+def scan_mutants(texts):
+    """Đột biến của quét bảng và khoảng trắng: (tên, texts đột biến, miễn bảng dùng)."""
+    b = texts[BACKDROP_MD]
+    yield "bảng số mới viết tay (chưa sinh, chưa miễn)", dict(texts, **{BACKDROP_MD: b + "\n| Ca | byte |\n|---|---|\n| X | 1 |\n"}), None
+    k0 = next(iter(TABLE_EXEMPT))
+    yield "bỏ một mục miễn bảng", texts, {k: v for k, v in TABLE_EXEMPT.items() if k != k0}
+    yield "miễn bảng không lý do", texts, {**TABLE_EXEMPT, k0: ("", None)}
+    i = b.index("| K-5 |")
+    yield "ô thuần số trong bảng miễn (D-K)", dict(texts, **{BACKDROP_MD: b[:i] + "| K-9 | 12.345 | x |\n" + b[i:]}), None
+    i = b.index("\n", b.index("| K-5 |"))
+    yield "khoảng trắng cuối dòng", dict(texts, **{BACKDROP_MD: b[:i] + " " + b[i:]}), None
 
 
 def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    if "--layouts" in argv:  # in bảng bố cục để chép vào kế hoạch
-        for name in LAYOUT_DOCS:
-            print(f"{LAYOUT_DOCS[name]}:\n{render_layout(name)}\n")
-        return 0
     r = compute()
+    if "--tables" in argv or "--layouts" in argv:  # in khối sinh để chép vào kế hoạch (không ghi tệp)
+        for kind, name in GENERATED:
+            out(f"{GENERATED[(kind, name)][0]}:\n{render_block(kind, name, r)}\n")
+        return 0
     for k, v in r.items():
-        print(f"{k} = {fmt(v)}")
+        out(f"{k} = {fmt(v)}")
     if "--check" not in argv:
         return 0
     texts = {}
     for path in (BACKDROP_MD, GLASS_MD):
         with open(path, encoding="utf-8") as f:
             texts[path] = f.read()
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:
+        own = f.read()
     items = doc_spec(r)
-    fails = check_pinned(r) + check_pin_coverage(r) + check_layouts(texts, all_layouts()) + check_docs(texts, items)
+    fails = check_pinned(r) + check_pin_coverage(r) + doc_fails(texts, r, items) + check_whitespace({__file__: own})
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
     for name, mutated in doc_mutants(texts, items):
@@ -1306,20 +1490,13 @@ def main(argv):
             survived.append(f"văn bản {name}")
     doc_killed = doc_total - len(survived)
     named_killed = 0
-    for path, anchor, old, new in NAMED_MUTANTS:
-        blk = [x for x in blocks(texts[path]) if not x[3] and anchor in texts[path][x[1]:x[2] + 1]]
-        assert len(blk) == 1 and old in texts[path][blk[0][1]:blk[0][2] + 1], (anchor, old)
-        a, z = blk[0][1], blk[0][2] + 1
-        mutated = dict(texts)
-        mutated[path] = texts[path][:a] + texts[path][a:z].replace(old, new, 1) + texts[path][z:]
-        caught = check_docs(mutated, items)
+    for path, anchor, old, new, label in NAMED_MUTANTS:
+        caught = doc_fails(_named_mutant(texts, path, anchor, old, new), r, items)
         if caught:
             named_killed += 1
-            print(f"ĐỘT BIẾN có tên (hàng {anchor.strip('| ')}, giá trị thay bằng {new!r}): bị bắt, {len(caught)} lỗi, "
-                  f"lỗi đầu ở "
-                  f"{caught[0].split(' ')[0]}")
+            out(f"ĐỘT BIẾN có tên ({label}): bị bắt, {len(caught)} lỗi, đầu: {caught[0][:100]}")
         else:
-            survived.append(f"có tên: {anchor} {old!r} ⇒ {new!r}")
+            survived.append(f"có tên: {label}")
     pin_killed = 0
     for k in PINNED:
         rr = dict(r)
@@ -1328,8 +1505,19 @@ def main(argv):
             pin_killed += 1
         else:
             survived.append(f"ghim {k}")
+    # Đột biến theo ô của mọi bảng sinh: số bị bắt phải bằng số ô có chữ số.
+    per_table = {}
+    for tname, desc, mutated in table_cell_mutants(texts):
+        cell = per_table.setdefault(tname, [0, 0])
+        cell[1] += 1
+        if check_tables(mutated, r):
+            cell[0] += 1
+        else:
+            survived.append(f"ô bảng sinh {tname}: {desc}")
+    if set(per_table) != {f"{k}:{n}" for k, n in GENERATED}:
+        fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
-    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "phủ ghim")}
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
@@ -1338,42 +1526,39 @@ def main(argv):
         else:
             survived.append(f"{cat}: {name}")
 
-    layouts = all_layouts()
-    r4_seen = False
-    for cat, (sname, field, old, new), mutated in layout_cell_mutants(texts):
-        caught = check_layouts(mutated, layouts)
-        tally(cat, f"ô bảng {sname}.{field} {old} ⇒ {new}", caught)
-        if (sname, field, old, new) == R4_CELL:
-            r4_seen = True
-            print(f"ĐỘT BIẾN r4 (bảng {sname}, {field} {old} ⇒ {new}): "
-                  + (f"bị bắt: {caught[0]}" if caught else "SỐNG"))
-    if not r4_seen:
-        fails.append(f"không tìm thấy ô của đột biến r4 {R4_CELL}")
     for cat, name, patches in MODEL_MUTANTS:
         caught = _run_patched(patches, lambda: _model_fails(texts))
         tally(cat, f"mô hình: {name}", caught)
-        print(f"ĐỘT BIẾN mô hình [{cat}] {name}: " + (f"bị bắt, {len(caught)} lỗi, đầu: {caught[0][:60]}" if caught
-                                                      else "SỐNG"))
+        out(f"ĐỘT BIẾN mô hình [{cat}] {name}: " + (f"bị bắt, {len(caught)} lỗi, đầu: {caught[0][:60]}" if caught
+                                                    else "SỐNG"))
     for k in PINNED:
         tally("phủ ghim", f"bỏ ghim {k}", check_pin_coverage(r, {x: v for x, v in PINNED.items() if x != k}))
     tally("phủ ghim", "kết quả mới không ghim", check_pin_coverage(dict(r, khoa_moi_chua_ghim=1)))
     k0 = next(iter(PINNED))
     tally("phủ ghim", "miễn không lý do", check_pin_coverage(r, {x: v for x, v in PINNED.items() if x != k0}, {k0: ""}))
+    for name, mutated, exempt in scan_mutants(texts):
+        caught = check_hand_tables(mutated, exempt) + check_whitespace(mutated)
+        tally("quét", name, caught)
+        out(f"ĐỘT BIẾN quét: {name}: " + (f"bị bắt: {caught[0][:80]}" if caught else "SỐNG"))
     cat_total = sum(t for _c, t in cats.values())
-    print(f"ĐỘT BIẾN: văn bản {doc_killed}/{doc_total} bị bắt; có tên {named_killed}/{len(NAMED_MUTANTS)}; "
-          f"ghim {pin_killed}/{len(PINNED)}")
-    print("ĐỘT BIẾN theo loại: " + "; ".join(f"{c} {k}/{t}" for c, (k, t) in cats.items()))
+    cell_total = sum(t for _k, t in per_table.values())
+    out(f"ĐỘT BIẾN: văn bản {doc_killed}/{doc_total} bị bắt; có tên {named_killed}/{len(NAMED_MUTANTS)}; "
+        f"ghim {pin_killed}/{len(PINNED)}")
+    out("ĐỘT BIẾN theo ô bảng sinh: " + "; ".join(f"{k} {c}/{t}" for k, (c, t) in sorted(per_table.items())))
+    out("ĐỘT BIẾN theo loại: " + "; ".join(f"{c} {k}/{t}" for c, (k, t) in cats.items()))
     for s in survived:
         fails.append(f"đột biến sống: {s}")
     if fails:
         for f in fails:
-            print("FAIL", f)
-        print(f"MODEL FAIL: {len(fails)} lỗi")
+            out(f"FAIL {f}")
+        out(f"MODEL FAIL: {len(fails)} lỗi")
         return 1
-    print(f"MODEL OK: {len(r)} kết quả ({len(PINNED)} ghim, {len(PIN_EXEMPT)} miễn), {len(LAYOUT_DOCS)} bảng bố cục, "
-          f"{len(items)} mục số gắn neo ({len({(p, a) for p, a, _v, _n in items})} neo), "
-          f"{len(MUST_NOT_CONTAIN)} chuỗi sai cũ vắng, "
-          f"{doc_total + len(NAMED_MUTANTS) + len(PINNED) + cat_total} đột biến đều bị bắt")
+    n_hand = sum(1 for t in texts.values() for _l, _k, body in hand_tables(t)
+                 if any(re.search(r"\d", c) for row in body for c in row))
+    out(f"MODEL OK: {len(r)} kết quả ({len(PINNED)} ghim, {len(PIN_EXEMPT)} miễn), {len(GENERATED)} bảng sinh "
+        f"({cell_total} ô số), {n_hand} bảng viết tay có số đều miễn có lý do, {len(items)} mục số gắn neo "
+        f"({len({(p, a) for p, a, _v, _n in items})} neo), {len(MUST_NOT_CONTAIN)} chuỗi sai cũ vắng, "
+        f"{doc_total + len(NAMED_MUTANTS) + len(PINNED) + cell_total + cat_total} đột biến đều bị bắt")
     return 0
 
 

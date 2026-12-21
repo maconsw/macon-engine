@@ -911,37 +911,49 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 Từ glassplan-fix2 mọi số "tính"/"mô hình" của kế hoạch này **và** của `changes/WP-GLASS.md` do một script sinh: `python3
 changes/WP-BACKDROP-model/model.py` (chỉ thư viện chuẩn, không ghi tệp). Bản trước chép các đoạn Python và kết quả bằng
 tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng review (r2b: `BackdropParams` ghi 380/384 B trong khi chính
-đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm sáu việc:
+đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm tám việc:
 
 1. **Ghim:** so mọi số ghim trong `PINNED` với kết quả mô hình.
 2. **Phủ ghim** (`check_pin_coverage`, từ glassplan-fix4): **mọi** kết quả của `compute()` phải có ghim **hoặc** nằm
    trong `PIN_EXEMPT` kèm lý do (chuỗi khác rỗng), không cả hai; thêm một kết quả mới mà quên ghim là `MODEL FAIL`.
    `PIN_EXEMPT` hiện rỗng: mọi kết quả đều ghim. Bản fix3 ghi "so mọi số tính được" nhưng chỉ ghim 102 trên 120 kết quả
    (review Codex r4).
-3. **Bảng bố cục** (`check_layouts`, từ glassplan-fix4): offset, cỡ, align của từng trường uniform (`BackdropParams`,
-   `FilterTail`, `ComposeParams`…) sinh từ **một** bảng `STRUCTS` của mô hình (`struct_layout`, luật WGSL không gian
-   uniform, struct lồng căn 16). Văn bản chép bảng sinh ra (`model.py --layouts`) giữa hai dấu `<!-- model:layout Tên
-   -->` và `<!-- /model:layout -->`; `--check` đọc từng dòng và so **từng ô** theo trường (tên, struct lồng, offset, cỡ,
-   align; raw, cỡ, align của struct), mỗi struct đúng một bảng ở đúng tệp. Văn xuôi không chép offset (chỉ dẫn bảng).
-   Bản fix3 chép offset vào văn xuôi không kiểm: sửa `params` `208..528` thành `209..528` vẫn qua (review Codex r4).
-4. **Số gắn neo** (`doc_spec`): mỗi mục là (tệp, neo, giá trị, `n`), neo là chuỗi khớp đúng một khối (một hàng bảng, một
+3. **Bảng sinh** (`check_tables`, glassplan-fix5): **mọi** bảng số của hai kế hoạch (bảng bố cục uniform, bảng X17 của
+   WP-GLASS B.2 và các bảng số khác) là văn bản do hàm của mô hình sinh từ kết quả, đặt giữa hai dấu `<!-- model:KIND
+   TÊN -->` và `<!-- /model:KIND -->` (`model.py --tables` in mọi khối để chép). `--check` so **toàn văn** khối (đầu
+   bảng, mọi hàng, mọi cột) với văn bản sinh; lỗi nêu tệp:dòng, hàng, cột và hai giá trị. Mỗi khối của `GENERATED` có
+   đúng một bản ở đúng tệp; khối lạ là lỗi. Ba vòng review liền (r3 chuỗi không neo, r4 offset và 18 kết quả không ghim,
+   r5 cột `backdrop_read` của X17 không kiểm: đổi `reach(σ_b) + 25` thành `+ 24` vẫn qua) cùng một lớp lỗi: kiểm từng
+   cột mà quên cột khác. Vì vậy bảng không còn được kiểm theo cột: cột mới của bảng sinh tự có trong văn bản so.
+4. **Quét bảng viết tay** (`check_hand_tables`, glassplan-fix5): mọi bảng markdown ngoài khối mã và ngoài khối sinh mà
+   có chữ số phải nằm trong `TABLE_EXEMPT` (khoá: tệp và ô đầu của hàng thân đầu) kèm lý do (bảng văn xuôi: số tính
+   trong ô kiểm ở việc 5); ô **thuần số** trong bảng miễn chỉ được khớp mẫu của mục miễn (số thứ tự pass, số mục, ngày).
+   Thêm một bảng số mới mà quên sinh là `MODEL FAIL`; mục miễn không còn khớp bảng nào cũng là lỗi.
+5. **Số gắn neo** (`doc_spec`): mỗi mục là (tệp, neo, giá trị, `n`), neo là chuỗi khớp đúng một khối (một hàng bảng, một
    đoạn hay mục danh sách), giá trị (định dạng kiểu Việt, sinh từ kết quả mô hình) phải xuất hiện đúng `n` lần trong khối
-   đó, và mọi lần xuất hiện của giá trị trong cả tệp phải nằm trong vùng khớp của một mục có neo (không bản sao nào của
-   một số nằm ngoài kiểm). Bản glassplan-fix2 chỉ tìm chuỗi trong cả tệp, nên sửa sai một bản sao (vd. hàng N-K2) vẫn
-   qua khi số còn ở chỗ khác (review Codex r3).
-5. **Chuỗi sai cũ** (`MUST_NOT_CONTAIN`) vắng.
-6. **Đột biến** trong bộ nhớ, không ghi tệp; mọi đột biến phải làm việc (1)–(5) đỏ, một đột biến sống là `MODEL FAIL`:
+   đó, và mọi lần xuất hiện của giá trị trong cả tệp (ngoài khối sinh, đã so ở việc 3) phải nằm trong vùng khớp của một
+   mục có neo (không bản sao nào của một số nằm ngoài kiểm). Bản glassplan-fix2 chỉ tìm chuỗi trong cả tệp, nên sửa sai
+   một bản sao (vd. hàng N-K2) vẫn qua khi số còn ở chỗ khác (review Codex r3).
+6. **Chuỗi sai cũ** (`MUST_NOT_CONTAIN`) vắng.
+7. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
+   không dấu cách trước tab, không dòng trống cuối tệp (như `git diff --check`). Mô hình in qua `out` bỏ khoảng trắng
+   cuối dòng, nên đầu ra chép nguyên văn ở A.0 sạch (review Codex r5: bốn dòng thừa khoảng trắng). Quy trình vẫn chạy
+   `git diff --check origin/main...HEAD` trước commit cuối (kiểm cả tệp khác).
+8. **Đột biến** trong bộ nhớ, không ghi tệp; mọi đột biến phải làm việc (1)–(7) đỏ, một đột biến sống là `MODEL FAIL`:
    (a) với mỗi mục số gắn neo, đổi chữ số đầu của từng cụm chữ số trong mỗi lần giá trị xuất hiện ở khối của neo; (b)
-   đột biến có tên của review Codex r3 (giá trị N-K2 `10.094.080 B (9,63 MiB)` sửa thành `1 B (0 MiB)` chỉ ở hàng N-K2,
-   các bản sao khác giữ); (c) đổi từng số ghim; (d) **theo loại số**: *offset* (mỗi ô offset và align của mỗi bảng bố
-   cục cộng 1, gồm đột biến r4 `tail.params` 208 ⇒ 209; mô hình bỏ căn align; đổi chỗ hai trường cùng cỡ, raw và cỡ
-   không đổi), *cỡ* (mỗi ô cỡ, raw, cỡ struct cộng 1; cỡ struct không làm tròn; `FilterTail.params` 21 ô; `w_rows` 4
-   hàng), *tổng* (tổng byte bỏ `B̂`, bỏ `X` của 3d, đếm một target mức thay hai; cộng các ô bỏ ô cuối), *diện tích*
-   (giao rỗng không xử lý, `Ŝ` không cắt theo đích, `align8` làm tròn vào trong, `A` bỏ lề khúc xạ), *phủ ghim* (bỏ từng
-   ghim, thêm một kết quả không ghim, miễn không lý do). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.
+   đột biến văn bản có tên của review Codex r3 (N-K2 `10.094.080 B (9,63 MiB)` sửa thành `1 B (0 MiB)` chỉ ở hàng
+   N-K2), r4 (`tail.params` 208 ⇒ 209 trong bảng `BackdropParamsGlass`) và r5 (`reach(σ_b) + 25` ⇒ `+ 24` ở hàng (2)
+   của bảng X17); (c) đổi từng số ghim; (d) **theo ô bảng sinh**: mỗi ô có chữ số của mỗi bảng sinh đổi chữ số đầu, số
+   bị bắt phải bằng số ô (dòng `ĐỘT BIẾN theo ô bảng sinh` của A.0); (e) **theo loại**: *offset* (mô hình bỏ căn
+   align; đổi chỗ hai trường cùng cỡ, raw và cỡ không đổi), *cỡ* (cỡ struct không làm tròn; `FilterTail.params` 21 ô;
+   `w_rows` 4 hàng), *tổng* (tổng byte bỏ `B̂`, bỏ `X` của 3d, đếm một target mức thay hai; cộng các ô bỏ ô cuối),
+   *diện tích* (giao rỗng không xử lý, `Ŝ` không cắt theo đích, `align8` làm tròn vào trong, `A` bỏ lề khúc xạ),
+   *bảng* (hàm sinh bảng X17 lệch lề `backdrop_read` 1), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
+   không lý do), *quét* (bảng số mới viết tay, bỏ một mục miễn, miễn không lý do, ô thuần số trong bảng miễn, khoảng
+   trắng cuối dòng). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.
 
-Đổi một số: sửa mô hình, `PINNED`, `doc_spec` (hoặc bảng `STRUCTS` rồi chép lại bảng bằng `--layouts`) và văn bản trong
-**cùng** commit, chạy lại `--check`. Văn bản dẫn số bằng tên khoá (vd. "khoá `backdrop_params_glass`").
+Đổi một số: sửa mô hình, `PINNED`, `doc_spec` (hoặc bảng `STRUCTS`, hàm sinh bảng rồi chép lại khối bằng `--tables`) và
+văn bản trong **cùng** commit, chạy lại `--check`. Văn bản dẫn số bằng tên khoá (vd. "khoá `backdrop_params_glass`").
 
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 
@@ -1081,10 +1093,10 @@ thickness_new_x17_5 = 64.0
 ĐỘT BIẾN có tên (hàng N-K2, giá trị thay bằng '1 B (0 MiB)'): bị bắt, 3 lỗi, lỗi đầu ở WP-BACKDROP.md:763
 ĐỘT BIẾN r4 (bảng BackdropParamsGlass, tail.params 208 ⇒ 209): bị bắt: WP-GLASS.md:499: BackdropParamsGlass.tail.params offset: văn bản 209 != mô hình 208
 ĐỘT BIẾN mô hình [offset] trường không căn theo align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params_backdrop: mô hình (644, 656, 768) !=
-ĐỘT BIẾN mô hình [offset] BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ): bị bắt, 8 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (544, 544, 768) != 
+ĐỘT BIẾN mô hình [offset] BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ): bị bắt, 8 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (544, 544, 768) !=
 ĐỘT BIẾN mô hình [offset] ComposeParams: đổi chỗ mask_rect/mask_radii (cỡ không đổi): bị bắt, 2 lỗi, đầu: WP-GLASS.md:512: ComposeParams.mask_radii tên: văn bản 'mask
 ĐỘT BIẾN mô hình [cỡ] cỡ struct không làm tròn lên align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params: mô hình (612, 612, 768) != ghim (61
-ĐỘT BIẾN mô hình [cỡ] FilterTail.params 21 ô (336 B): bị bắt, 23 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (556, 560, 768) != 
+ĐỘT BIẾN mô hình [cỡ] FilterTail.params 21 ô (336 B): bị bắt, 23 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (556, 560, 768) !=
 ĐỘT BIẾN mô hình [cỡ] BackdropParams.w_rows 4 hàng (64 B): bị bắt, 14 lỗi, đầu: lệch ghim backdrop_params: mô hình (164, 176, 256) != ghim (
 ĐỘT BIẾN mô hình [tổng] tổng byte bỏ B̂ (3a/3b): bị bắt, 25 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 1799680 != ghim 100940
 ĐỘT BIẾN mô hình [tổng] tổng byte 3d bỏ X: bị bắt, 3 lỗi, đầu: lệch ghim sgl1_s2_sigma0_refr_d0: mô hình (17, (848, 648), 1
@@ -1119,8 +1131,8 @@ Hàm `struct_layout(tên)` đọc bảng `STRUCTS` (nguồn duy nhất của m�
 (offset căn `align`, struct lồng căn 16, cỡ làm tròn lên `align` lớn nhất); stride `roundUp(256, cỡ)`. Khoá (raw, cỡ,
 stride riêng): `effect_params` (bảng U-B của WP-BLUR 3.7), `effect_params_backdrop` (+ `read_box`, `clamp_box`),
 `backdrop_params`, `backdrop_params_glass`, `compose_params`, `single_filter_params`; `ub_slot_stride` (stride ô U-B);
-`filter_tail` (raw, cỡ). Bảng dưới do `model.py --layouts` in, `--check` so từng ô (phụ lục A việc 3); bảng của
-`FilterTail`, `BackdropParams` sau WP-GLASS, `ComposeParams` và ô pass riêng ở WP-GLASS C.1.
+`filter_tail` (raw, cỡ). Bảng dưới là bảng sinh (`model.py --tables` in, `--check` so toàn văn, phụ lục A việc 3);
+bảng của `FilterTail`, `BackdropParams` sau WP-GLASS, `ComposeParams` và ô pass riêng ở WP-GLASS C.1.
 
 <!-- model:layout EffectParamsBackdrop -->
 | `EffectParamsBackdrop` | offset | cỡ | align |
