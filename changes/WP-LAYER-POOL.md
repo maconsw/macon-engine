@@ -878,6 +878,20 @@ chạy: Q-P6-PM đổi số lần thử theo hạn và thời điểm phục h�
   ⇒ kiểm số phần tử gán và chỉ số ô, hai ca âm mới; (8) đột biến "bị bắt" khi mọi mã thoát ≠ 0 ⇒ phân loại theo nhãn
   `assert`, đột biến không hợp lệ làm đỏ; (9) `code_block` trả `None` ⇒ báo thiếu khối có kiểm soát, ca xoá tiêu đề. Ghi
   Q-P13 = (a), Q-P14 = duyệt (8.2) và yêu cầu QC nhiều khung của chủ dự án (6.8, A.4).
+- 2026-12-21 (lượt sửa sau review Codex r4): (1) `texture_budget` của mô hình A.4 trừ thường (ra `-600000`) trong khi
+  `gpu/context.rs:739` dùng `saturating_sub`, và oracle lặp cùng công thức ⇒ mô hình dùng đúng phép của mã (`sat_add`,
+  `sat_sub`, `chk_sub`, `admission`), oracle tính độc lập (`max(0, …)` trên số nguyên, không gọi hàm của mô hình), sáu ca
+  viết tay (ngân sách lớn hơn, bằng, thấp hơn phần giữ) và chín mức ngân sách ở mọi trạng thái, đột biến "bỏ bão hoà"
+  (PP-40); bảng B2 thêm cột số học đối chiếu mã thật bằng Strix (tệp:dòng từng phép; hai chỗ từng chép sai: B2-3 ghi
+  `−`, B2-13 ghi `+` thay `saturating_add`); (2) `check_plan.py` so chuỗi con (`N_RETRY_MAX = 6` → `60` vẫn qua) ⇒
+  thiết kế lại từ gốc (A.3): số ghim là token nguyên vẹn, bảng số là bảng sinh so toàn văn, quét bảng viết tay có chữ số
+  phải miễn có lý do, đột biến tự động ba loại (nối, đổi, bỏ một chữ số) cho mọi số ghim, ô bảng sinh, dòng khối nguyên
+  văn, ca hồi quy r4; (3) QC nhiều khung bỏ vế `R` (`r_img` giả, ngưỡng thiếu `R_BYTES`) ⇒ `R` là ô thật của pool qua
+  `ensure_scene`/sổ, ngưỡng của đường retained (ngoài pool + `R` + lớp), chạy dưới cả hai phương án Q-P15 (chưa quyết,
+  không chọn), kiểm thêm trần cứng sau mỗi lần cấp, bảng từng khung, đột biến "bỏ vế `R`" (PP-41), hai đột biến của chủ
+  dự án vẫn đỏ; (4) oracle I-R7 gọi `m.attempted(due)` như mô hình ⇒ `oracle_p1` tính từ trạng thái trước khung theo
+  bảng R-E (từng khoá `d ≤ t`, thành viên `OVERFLOW` từ tập thiếu thô), chạy ở mọi khung kể cả ca tất định, hai đột biến
+  "thành viên đến hạn sai" (PP-42); (5) hướng dẫn `--saved` nêu đủ ba tệp. Q-P6-PM và Q-P15 vẫn chờ chủ dự án.
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
