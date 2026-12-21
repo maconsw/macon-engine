@@ -1899,6 +1899,26 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   -s tools -p "test_*.py"` ⇒ 307 test OK; `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3
   tools/check_user_docs.py` ⇒ OK; `python3 tools/check_boundaries.py` ⇒ OK ⇒ `REMOTE_EXIT=0`. Không chạy clippy,
   `cargo doc`, `cargo test` (không có mã sản phẩm).
+- 2026-12-22: fix11 theo review Codex r11 (1 chặn, 1 nên sửa, 1 nhỏ); phạm vi hẹp, chỉ `changes/WP-PATH-PERF2.md` và
+  `model.py`, không mã engine. Kiểm cả 3 phát hiện bằng mã Rust đọc bằng Strix 0.2.12 ở `origin/main` `c1f5059`: đều
+  đúng. (1) Chặn: `a9_store` gọi `begin` rồi mới gán ngân sách, bỏ qua thu hồi đầu khung của I-F4 (c). Nay mọi ca A.9
+  mở lần thử qua một hàm chung `a9_begin_frame` (ngân sách đặt trước `begin`); kiểm tự động: phép kiểm tĩnh AST (không
+  ca nào gọi `begin`/`act_begin` hay gán `budget`/`cpu_budget` ngoài hàm chung; 4/4 đoạn mã đột biến bị bắt), cờ
+  `begun_with` (ngân sách đổi sau `begin` là vi phạm), đột biến `budget_after_begin` đỏ cả khi tắt cờ (ca Codex r11).
+  Kỳ vọng đã đăng ký đổi, đăng ký lại kèm lý do: ca fix10 "thu hồi B vẫn thiếu 1 B" (A, B 100 B đã xong, 135 B) không
+  xảy ra được khi ngân sách đặt đúng chỗ (đầu khung đưa byte giữ ≤ ngân sách, nên thu hồi một mục ≥ 36 B luôn đủ cho 36
+  B), nên thành ca Codex r11 (đầu khung thu hồi A, A vẽ không thường trú, thang thu hồi B vẫn thiếu 1 B: bỏ, kho rỗng,
+  sổ 0) và thêm ca "B còn bay" (235 B: thang không thu hồi được, bỏ, A và B còn, A không ghim); test f4
+  `a_resident_use_runs_the_ladder_before_dropping` đồng bộ theo hai ca đó (mục 5, hàng f4); "thả hết vẫn thiếu" của
+  `admit` đổi ngân sách 150 → 170 B (cùng kết cục, nay qua bậc kho). (2) Nên sửa: `cpu_other` luôn 0 nên bỏ nó không đổi
+  đầu ra nào; mô hình tách `reserved_cpu`, `pending_instance` (vào cả hai phía như `live` của `Accounting::totals`), sáu
+  ca `admit` mới (`reserved_cpu`, `pending_instance`, `used_here` 20 B; biên đủ / thiếu 1 B), đột biến
+  `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`, `cpu_no_demand` đều đỏ. A.9: 36 → 43 ca (`use` 7 → 8, `admit`
+  9 → 15), 44/44 đột biến bước, 9/9 đột biến có tên đỏ; A.1–A.8 không đổi. (3) Nhỏ: số dòng của bảng 4.1 (sinh từ
+  `STEPS`), 8.5, docstring mô hình và các chỗ dẫn cùng hàm trong thân bài (3.1 mục 2, I-F4 (b), Q-F11) đọc lại một lượt
+  bằng Strix (`body`, `refs`, `outline`); ghi chú fix10 ở 8.5 sai (số cũ của `TextureStore::reclaim` vốn đúng), đã thay.
+  Ghi vào 8.2 quyết định chủ dự án 2026-12-21 (PR #193, bình luận 7916548559): ngưỡng mở WP ưu tiên primitive, duyệt hướng
+  fix8 và điều kiện chặn f4, ADR 0015 (cần PR ADR riêng sửa QĐ-3 trước f4); chỉ sao chép, không thêm phạm vi.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
