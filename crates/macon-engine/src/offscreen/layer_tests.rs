@@ -2221,9 +2221,11 @@ fn layer_replay_uploads_no_glyphs() {
     }
 }
 
-/// Chữ lặp khi phát lại không tải lại (layerb4-fix8, M43): lớp `o = 0,5` chứa rect và "AAg" cỡ 8 dp trở xuống (mỗi dòng
-/// của [`REPLAY_MODES`] một cỡ). Lần phát lại gặp "A" lần hai khi glyph "g" của lần dựng bị bỏ còn chờ dùng lại
-/// (`stale` khác rỗng): tra cache phải trúng như đường của `main`, nên mọi lần phát lại tải 0 byte, lần đầu khác 0.
+/// Glyph lặp khi phát lại không tải lại (layerb4-fix8, M43): lớp `o = 0,5` chứa rect, chữ "A" tại (10, 8) dp rồi "Ag"
+/// tại (10, 16) dp, cỡ 8 dp trở xuống (mỗi dòng của [`REPLAY_MODES`] một cỡ; cùng gốc x nên hai "A" cùng một khoá cache,
+/// còn "AA" trong một chuỗi thì hai "A" khác ngăn subpixel, khác khoá). Lần phát lại gặp "A" lần hai khi glyph "g" của
+/// lần dựng bị bỏ còn chờ dùng lại (`stale` khác rỗng): tra cache phải trúng như đường của `main`, nên mọi lần phát lại
+/// tải 0 byte, lần đầu khác 0.
 #[test]
 fn layer_replay_repeated_glyph_not_uploaded_again() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -2234,12 +2236,14 @@ fn layer_replay_repeated_glyph_not_uploaded_again() {
     for (i, (row, shrink, deny)) in REPLAY_MODES.into_iter().enumerate() {
         let what = format!("{row:?}");
         let mut content = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::GREEN))]);
-        content.push_text(TextPrimitive::new(
-            Point::new(10.0, 8.0),
-            "AAg",
-            color(lr::RED),
-            TextStyle::new(8.0 - 0.25 * i as f32),
-        ));
+        for (y, s) in [(8.0, "A"), (16.0, "Ag")] {
+            content.push_text(TextPrimitive::new(
+                Point::new(10.0, y),
+                s,
+                color(lr::RED),
+                TextStyle::new(8.0 - 0.25 * i as f32),
+            ));
+        }
         let content = Arc::new(content);
         let mut list = DisplayList::new();
         list.push_layer(layer(content.clone(), 0.5));
