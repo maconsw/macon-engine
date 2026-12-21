@@ -1005,6 +1005,10 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
   `Load` qua đoạn: suy ra từ API wgpu, chưa chạy (D-1, D-4, D-5).
 - `size_of::<EffectEntry>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
   (chỗ dự trữ `effects` của `L-b2`).
+- Doctest `compile_fail` gắn trên mục `pub(crate)` (`EffectEntry`) được `cargo test --doc` chạy như crate ngoài (rustdoc
+  thu doctest của mục riêng; lint `rustdoc::private_doc_tests` mặc định tắt) và ca đối chứng biên dịch được: kiểm ở `bk2`
+  trên home1; nếu không chạy thì báo PM trước khi đổi cách kiểm, không tự thêm phụ thuộc (vd. `trybuild`) khi chưa được
+  duyệt (3.1, review Codex r6).
 - Hệ số độ chói `ℓ` Rec. 709 cho bão hoà (C-K21): chưa so ảnh với trình duyệt; WP-GLASS dùng cùng hằng.
 - Mọi số ms (N-K1, N-K4, N-K7, ĐO-K2): chưa có số đo nào.
 - Hành vi CSS `backdrop-filter` ở mép (kẹp hay phản chiếu): chưa đọc đặc tả cho WP này; Q-K4 dựa vào chữ ADR QĐ-7.
@@ -1053,13 +1057,14 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-21 | glassplan-fix3 | Sửa theo review Codex r3: một thứ tự M-V3 (WP-GLASS `gl7`) ⇒ công khai (`gl6`) ở 3.4 điều kiện (3)–(4) của Q-K15, `bk8`, 5.1 (4); `--check` của mô hình gắn mỗi số trích vào khối của nó, mọi bản sao trong tệp phải có neo, và chạy đột biến (phụ lục A, A.0); sửa phân cách bảng 8.2 (mười hàng Q-K) và `\|` trong code span ở bảng C-K1, C-K10, mục 2 hàng Pool, 3.5 hàng `B̂`. Không đổi quyết định nào của chủ dự án. Chưa chạy cargo để sinh số |
 | 2026-12-21 | glassplan-fix4 | Sửa theo review Codex r4: dải tràn vẽ bằng `fs_backdrop_solid` qua `content_term`, không blit, để đuôi bộ lọc của WP-GLASS áp cả ngoài hình (3.4 pass 5, 3.6, `bk7`, F1); mô hình: mọi kết quả có ghim hoặc miễn có lý do, bảng bố cục uniform sinh từ một bảng và so từng ô (3.6, A.2), cull khi `Ŝ = ∅` (A.1), đột biến theo loại số (phụ lục A); nguyên nhân sai số `f64` của `m = 25` (A.5). Không đổi quyết định nào của chủ dự án. Chưa chạy cargo để sinh số |
 | 2026-12-21 | glassplan-fix5 | Sửa theo review Codex r5: K-4 khi `Ŝ = ∅` chỉ bỏ phần thu backdrop, cull khi biên nội dung sau hiệu ứng (`SKD_fx` của WP-BLUR) cũng rỗng, bóng/mép mờ tràn vào đích vẫn vẽ (3.7, bảng sinh `table:cull`, hạng 3.3, `bk3`, `bk7`, PK-33, A.1); I-K17 từng byte chỉ cho lớp không có nội dung tràn, dải tràn ở gốc 4 mẫu có oracle riêng qua `content_term` (3.4 Q-K15 (2), I-K17, `bk8`, PK-34, A.6); mô hình thiết kế lại sau ba vòng cùng lớp lỗi (r3, r4, r5): mọi bảng số là bảng sinh so toàn văn, quét bảng viết tay có số, đột biến theo ô, đột biến có tên r5, kiểm khoảng trắng, đầu ra không khoảng trắng cuối dòng (phụ lục A, A.0). Không đổi quyết định nào của chủ dự án. Chưa chạy cargo để sinh số |
+| 2026-12-21 | glassplan-fix6 | Sửa theo review Codex r6. CHẶN: `Effect` công khai từ `bl9` nên không thêm biến thể chưa công khai vào nó; biến thể chưa công khai sống trong `EffectEntry` `pub(crate)` tới `gl6`/`rf6`, `with_effects`/`effects()` công khai giữ chữ ký (3.1, C-K26, I-K15, I-K18, `bk2`, PK-36, R-K11, 5.1 (3), bảng sinh `table:api`, luật `check_api_rules`, đột biến *API*); `Effect` đã `#[non_exhaustive]` nên chuyển vào `Effect` ở `gl6` là cộng thêm, không có câu hỏi phá API. Thang H-K: bậc backdrop `k_b` tách khỏi bậc `E*`; σ 0 có khúc xạ xét đủ `k = 0..3` cho `E*` trước khi bỏ khúc xạ (3.8, bảng sinh `table:hk_bytes`, `table:hk_ladder`, PK-35, đột biến *thang*). Ký hiệu `m_c` (chưa gồm `+1`) tách khỏi `m_Δ`; cột của `table:cull` mang tên tham số của mô hình, kiểm `check_param_names` (3.3, 3.7, A.1, đột biến *tên*). Phụ lục A: chín việc. Một câu tham chiếu chéo ở WP-BLUR 3.1. Không đổi quyết định nào của chủ dự án. Chưa chạy cargo để sinh số |
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
 
 Từ glassplan-fix2 mọi số "tính"/"mô hình" của kế hoạch này **và** của `changes/WP-GLASS.md` do một script sinh: `python3
 changes/WP-BACKDROP-model/model.py` (chỉ thư viện chuẩn, không ghi tệp). Bản trước chép các đoạn Python và kết quả bằng
 tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng review (r2b: `BackdropParams` ghi 380/384 B trong khi chính
-đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm tám việc:
+đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm chín việc:
 
 1. **Ghim:** so mọi số ghim trong `PINNED` với kết quả mô hình.
 2. **Phủ ghim** (`check_pin_coverage`, từ glassplan-fix4): **mọi** kết quả của `compute()` phải có ghim **hoặc** nằm
@@ -1084,11 +1089,15 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    của một mục có neo (không bản sao nào của một số nằm ngoài kiểm). Bản glassplan-fix2 chỉ tìm chuỗi trong cả tệp, nên sửa sai
    một bản sao (vd. hàng N-K2) vẫn qua khi số còn ở chỗ khác (review Codex r3).
 6. **Chuỗi sai cũ** (`MUST_NOT_CONTAIN`) vắng.
-7. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
+7. **Luật không phải số** (glassplan-fix6, review Codex r6): `check_api_rules` (mốc API của 3.1: biến thể chỉ vào
+   `Effect` ở bước công khai đã duyệt `bl9`, `gl6`, `rf6`, có bước nội bộ trước đó, `gl6` sau `gl5` và `gl7`, không rút lại,
+   không vừa công khai vừa nội bộ, hết biến thể nội bộ sau bước cuối); `check_param_names` (cột đầu vào của bảng
+   `table:cull` mang đúng tên tham số của `panel`, và tên có dấu `` ` `` là ký hiệu của bảng 3.3).
+8. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
    không dấu cách trước tab, không dòng trống cuối tệp (như `git diff --check`). Mô hình in qua `out` bỏ khoảng trắng
    cuối dòng, nên đầu ra chép nguyên văn ở A.0 sạch (review Codex r5: bốn dòng thừa khoảng trắng). Quy trình vẫn chạy
    `git diff --check origin/main...HEAD` trước commit cuối (kiểm cả tệp khác).
-8. **Đột biến** trong bộ nhớ, không ghi tệp; mọi đột biến phải làm việc (1)–(7) đỏ, một đột biến sống là `MODEL FAIL`:
+9. **Đột biến** trong bộ nhớ, không ghi tệp; mọi đột biến phải làm việc (1)–(8) đỏ, một đột biến sống là `MODEL FAIL`:
    (a) với mỗi mục số gắn neo, đổi chữ số đầu của từng cụm chữ số trong mỗi lần giá trị xuất hiện ở khối của neo; (b)
    đột biến văn bản có tên của review Codex r3 (N-K2 `10.094.080 B (9,63 MiB)` sửa thành `1 B (0 MiB)` chỉ ở hàng
    N-K2), r4 (`tail.params` 208 ⇒ 209 trong bảng `BackdropParamsGlass`) và r5 (`reach(σ_b) + 25` ⇒ `+ 24` ở hàng (2)
@@ -1097,7 +1106,11 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    align; đổi chỗ hai trường cùng cỡ, raw và cỡ không đổi), *cỡ* (cỡ struct không làm tròn; `FilterTail.params` 21 ô;
    `w_rows` 4 hàng), *tổng* (tổng byte bỏ `B̂`, bỏ `X` của 3d, đếm một target mức thay hai; cộng các ô bỏ ô cuối),
    *diện tích* (giao rỗng không xử lý, `Ŝ` không cắt theo đích, `align8` làm tròn vào trong, `A` bỏ lề khúc xạ),
-   *bảng* (hàm sinh bảng X17 lệch lề `backdrop_read` 1), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
+   *bảng* (hàm sinh bảng X17 lệch lề `backdrop_read` 1), *then* (`then` bằng `f32`, không kẹp kết quả, chuẩn hoá dấu
+   trước khi ép `f32`, hàm chuẩn hoá giữ `−0`), *tên* (cột cull ghi `m_Δ` cho `m_c`, tham số tên cũ `m_refr`, `m_Δ` không
+   cộng `+1` ở σ 0), *thang* (bước 1 chỉ `k = 0` khi σ 0 có khúc xạ, bước 1 chỉ `k = 0` với mọi σ, backdrop σ > 0 không
+   hạ theo `k`), *API* (`Effect::Backdrop` công khai ở `bk2`, có hay không bước nội bộ; `ColorMatrix`, `Noise` công khai
+   ở `gl2`; `Refraction` công khai ở `gl6`; `FrameStats::backdrops` công khai ở `bk2`; `gl6` trước `gl7`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
    không lý do), *quét* (bảng số mới viết tay, bỏ một mục miễn, miễn không lý do, ô thuần số trong bảng miễn, khoảng
    trắng cuối dòng). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.
 

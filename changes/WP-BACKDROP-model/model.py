@@ -1587,7 +1587,7 @@ def doc_spec(r):
         (b, "- **WP-GLASS:** `gpu/backdrop.wgsl`"): [
             f"`BackdropParams` ({r['backdrop_params'][1]} B", f"raw {r['backdrop_params_glass'][0]}",
             f"**{r['backdrop_params_glass'][1]} B**", f"`SIZE` {r['effect_params_backdrop'][1]}"],
-        (b, "8. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
+        (b, "9. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
         (b, "Khoá `filter_case1..3`"): [vi_float(r["filter_case1_blue_before_clamp"], 4).replace("-", "−")],
         (b, "Khoá `sgl1_s2_sigma0_refr_d0`, `sgl1_s2_sigma0_refr_d1` (`m_Δ`"): [vi_repr(r["x17"][1][1])] + x17f,
         (b, "**Ca số của thang**"): [
