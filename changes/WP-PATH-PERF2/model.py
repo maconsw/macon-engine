@@ -552,6 +552,91 @@ class HistoryOracle:
         self.attempt, self.last, self.uses, self.occurrence = set(), set(), {}, None
 
 
+# --- Bảng trình tự bước (fix10, review r10; kế hoạch 4.1) -------------------------------------------------------------
+# Lớp lỗi r6–r10: mô hình chép SAI TRÌNH TỰ hay ĐIỀU KIỆN của mã thật (từ chối trước khi chạy thang, thiếu phía CPU,
+# xoá khoản chờ chưa tới mốc, chỉ thả ô rảnh khi thả xong sẽ đủ). Mỗi thao tác kho / nhận chỗ là MỘT chuỗi bước: `STEPS`
+# ghi tên bước, chỗ trong mã thật (cây `REF`, đọc bằng Strix) hay trong thiết kế f4, và việc làm; kế hoạch chép bảng sinh
+# từ đây (4.1, `--check` so từng ô). Mô hình CHẠY đúng chuỗi đó (`run_steps`): bước `b` của thao tác `t` là phương thức
+# `t__b`; bước trả `AGAIN` quay về bước đầu (vòng lặp của mã thật), trả giá trị khác None là kết cục. Sau MỖI bước,
+# `step_check` kiểm các bất biến phải giữ cả giữa thao tác. A.9: mọi đột biến theo bước (bỏ một bước, đổi chỗ hai bước kề
+# nhau) phải đỏ ở ít nhất một ca của thao tác đó.
+AGAIN = "again"
+REF = "c1f5059"
+STEPS = {
+    "use": (
+        ("pin", "f4 (3.1 mục 2, «Ghim và chỗ trong trần»)",
+         "ghim mục cần dùng TRƯỚC thang (nhớ đã ghim trước chưa): thang không thu hồi được chính nó"),
+        ("admit", "bảng `admit`", "phép nhận chỗ thường 36 B instance (CPU và GPU) qua thang"),
+        ("settle", "f4", "từ chối ⇒ bỏ ghim vừa thêm (thu hồi đã làm không hoàn tác); kết cục")),
+    "promote": (
+        ("cap", "f4 (3.1 mục 2, «Ghim và chỗ trong trần» (1); I-F4 (b1))",
+         "byte kho + lưới > trần ⇒ thu hồi tự nguyện LRU mục rảnh trả ngay được tới khi vừa; vẫn vượt ⇒ từ chối"),
+        ("budget", "`resource/mod.rs:386-391` (`Accounting::fits`; `totals` `:397-409`); I-F4 (b2)",
+         "`Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối"),
+        ("create", "f4 (`create_buffer_init`)",
+         "tạo buffer và mục (`last_submit = submitted + 1`), byte kho += lưới, ghim, byte khung += 36; nâng lên")),
+    "admit": (
+        ("fits", "`gpu/draw.rs:1741-1744`; `gpu/admit.rs:223`, `:227-228`",
+         "vừa CPU và GPU (`headroom`; `Admission::Fits`) ⇒ nhận, byte khung += n"),
+        ("gpu_short", "`gpu/draw.rs:1745`, `:1751`; `gpu/admit.rs:137-140`, `:230`; `resource/mod.rs:380-383`",
+         "phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì"),
+        ("pool", "`gpu/draw.rs:1746-1752` (`release_next_idle`, `gpu/targets.rs:387-392`); `gpu/admit.rs:142-149`",
+         "thả bậc ô rảnh kế của pool; có ⇒ xét lại từ bước đầu"),
+        ("store", "f4 (3.1 mục 2, «Sổ và ngân sách», thang (2))",
+         "thu hồi tự nguyện mục kho rảnh trả ngay được kế (LRU, không ghim); có ⇒ xét lại từ bước đầu"),
+        ("scene", "`gpu/admit.rs:227-241` (`FitsAfterShed`, `NoFit { scene_short }` ⇒ `shed_scene`)",
+         "`R` sống ⇒ thả `R` (cả khi rồi vẫn từ chối); xét lại từ bước đầu"),
+        ("reject", "`gpu/draw.rs:1751`; `gpu/admit.rs:230`", "từ chối (`over_budget` + 1)")),
+    "room": (
+        ("fits", "`gpu/draw.rs:1741-1744`; `gpu/admit.rs:223`, `:227-228`", "vừa CPU và GPU ⇒ nhận"),
+        ("gpu_short", "`gpu/draw.rs:1745`, `:1751`; `gpu/admit.rs:137-140`, `:230`",
+         "chỉ thiếu CPU ⇒ từ chối, không thả gì"),
+        ("pool", "`gpu/draw.rs:1746-1752`; `gpu/admit.rs:142-149`",
+         "thả bậc ô rảnh kế (thả là thật cả khi cuối cùng từ chối); có ⇒ xét lại từ bước đầu"),
+        ("scene", "`gpu/admit.rs:227-241`", "`R` sống ⇒ thả `R`; xét lại từ bước đầu"),
+        ("reject", "`gpu/draw.rs:1751`; `gpu/admit.rs:230`", "từ chối")),
+    "release": (
+        ("unlink", "f4 (3.1 mục 2, «Thu hồi là quyết định thật», «Handle ngoài bảng tra»)",
+         "tách mục khỏi bảng tra và tập ghim, drop `wgpu::Buffer` (GPU chưa xong `last_submit` ⇒ wgpu còn giữ bộ nhớ)"),
+        ("refund", "f4 (như byte chờ trả của texture, 3.1 mục 2)",
+         "`last_submit ≤ completed` ⇒ trả byte ngay; không ⇒ vào đợt chờ trả `last_submit`")),
+    "reclaim": (
+        ("pending", "`gpu/textures.rs:247-249`", "`pending_release() == 0` ⇒ `Ok(false)` ngay: không chờ, không đặt mốc"),
+        ("wait", "`gpu/textures.rs:250-251` (`check_health`, `wait_idle` `:608`)",
+         "chờ GPU xong mọi việc đã gửi; wgpu bỏ khoản đã drop có mốc ≤ mốc xong, giữ khoản của lần thử chưa submit"),
+        ("idle", "`gpu/textures.rs:252-253` (`gpu_idle`, `Ok(true)`); kho: f4",
+         "sổ texture trả byte chờ; kho `completed ← submitted`, trả đợt tới mốc; `Ok(true)`")),
+    "read_back": (
+        ("wait", "`offscreen.rs:888-892` (`poll(wait_indefinitely)`)", "như bước `wait` của `reclaim`"),
+        ("idle", "`offscreen.rs:524` (`gpu_idle` khi `render` `Ok`); kho: f4", "như bước `idle` của `reclaim`")),
+    "poll": (
+        ("learn", "f4 (3.1 mục 2, «Mốc submit và mốc xong» (ii): `poll(Poll)`, đọc `AtomicU64`)",
+         "kho biết mốc GPU xong: `completed ← mốc của callback`"),
+        ("waves", "f4", "trả các đợt chờ trả có mốc ≤ `completed`")),
+}
+STEP_ORDER = {op: tuple(name for name, _, _ in steps) for op, steps in STEPS.items()}
+
+
+def run_steps(obj, op, ctx):
+    """Chạy thao tác `op` của `obj` theo bảng bước đang gắn (`obj.tables[op]`). Bảng hết mà không có kết cục là lỗi."""
+    table, i, rounds = obj.tables[op], 0, 0
+    while i < len(table):
+        verdict = getattr(obj, f"{op}__{table[i]}")(ctx)
+        obj.step_check(op, table[i])
+        if verdict is AGAIN:
+            rounds += 1
+            if rounds > 10_000:
+                raise Violation(f"bảng bước {op}: vòng lặp không dừng")
+            i = 0
+        elif verdict is not None:
+            return verdict
+        else:
+            i += 1
+    if obj.bad is None:
+        obj.bad = f"bảng bước {op} hết mà không có kết cục"
+    return False
+
+
 class StoreModel:
     """Kho lưới thường trú và sổ của nó theo thiết kế 3.1 mục 2 (fix3: thu hồi là quyết định thật, không hoàn tác).
 
@@ -621,6 +706,9 @@ class StoreModel:
         # Fix10 (review r10 mục 2): phía CPU của ngân sách (`max_cpu_bytes`; `cpu_other` = `reserved_cpu` +
         # `pending_instance`), ô rảnh của pool (byte mỗi bậc) và `R`: mặc định không chạm (chỉ ca bước A.9 đặt).
         self.cpu_budget, self.cpu_other, self.pool, self.scene, self.over_budget = HUGE, 0, [], 0, 0
+        self.tables = dict(STEP_ORDER)  # bảng bước đang chạy (4.1); ca bước A.9 thay bằng bản đột biến
+        if mutation == "ladder_skips_store":  # đột biến PF-13 = bỏ bước `store` của bảng `admit`
+            self.tables["admit"] = tuple(s for s in STEP_ORDER["admit"] if s != "store")
         self.cand_cap, self.cap_skipped = cand_cap, 0
         # Lần dùng mục kho của các lần vẽ đứng riêng tạm trong lần thử (khoá → số), lần vẽ đứng riêng tạm gần nhất
         # (khoá, kết cục, đã ghi `cur`), số mục thả vì chuyển. Chỉ phép chuyển đọc chúng; bảng chữ vét cạn không có phép
@@ -653,6 +741,7 @@ class StoreModel:
         c.buffers, c.deferred, c.waves = dict(self.buffers), list(self.deferred), dict(self.waves)
         c.kept = [(k, list(e)) for k, e in self.kept]
         c.pinned, c.uses = set(self.pinned), dict(self.uses)
+        c.pool = list(self.pool)
         c.prev, c.cur, c.oracle = set(self.prev), set(self.cur), self.oracle.clone()
         return c
 
@@ -732,41 +821,71 @@ class StoreModel:
             self.stats["waves_released"] += 1
 
     def learn(self):
-        """`poll(Poll)` hay callback: kho biết mốc GPU đã xong thật."""
+        """`poll(Poll)` hay callback: kho biết mốc GPU đã xong thật (bảng `poll`)."""
+        run_steps(self, "poll", {})
+
+    def poll__learn(self, ctx):
         self.completed = self.gpu_done
+
+    def poll__waves(self, ctx):
         self.release_waves()
+        return True
 
     def gpu_progress(self, rng):
         self.gpu_done += rng.below(self.submitted - self.gpu_done + 1)
         self.deferred = [(s, b) for s, b in self.deferred if s > self.gpu_done]
 
-    def wait(self):
-        """Một lần chờ GPU ĐÃ XẢY RA và thành công: `read_back` của `render` thành công (`offscreen.rs:885-889`, rồi
-        `gpu_idle` ở `:522-524`) hay `reclaim_textures` trả `Ok(true)` (`wait_idle` trả `Ok`, `gpu/textures.rs:247-250`).
-        GPU xong mọi việc đã gửi (`gpu_done ← submitted`), byte texture đã huỷ về sổ texture, kho đặt `completed`.
-        Fix10 (review r10 mục 3): wgpu chỉ giải phóng buffer đã drop mà submit mang nó đã xong (`s ≤ gpu_done`); khoản
-        của lần thử chưa submit (`s = submitted + 1`, vd. mục vừa nâng rồi bị chuyển) còn giữ. Đột biến
-        `wait_clears_deferred`: xoá hết (bản trước)."""
+    def gpu_wait(self):
+        """Bước `wait` của `read_back` và `reclaim`: lần chờ GPU ĐÃ XẢY RA và thành công, GPU xong mọi việc đã gửi
+        (`gpu_done ← submitted`). Fix10 (review r10 mục 3): wgpu chỉ giải phóng buffer đã drop mà submit mang nó đã xong
+        (`s ≤ gpu_done`); khoản của lần thử chưa submit (`s = submitted + 1`, vd. mục vừa nâng rồi bị chuyển) còn giữ.
+        Đột biến `wait_clears_deferred`: xoá hết (bản trước)."""
         self.gpu_done = self.submitted
         if "wait_clears_deferred" in self.mutations:
             self.deferred = []
         else:
             self.deferred = [(s, b) for s, b in self.deferred if s > self.gpu_done]
+
+    def gpu_idle(self):
+        """Bước `idle` của `read_back` và `reclaim`: `TextureStore::gpu_idle` (byte texture đã huỷ về sổ texture); kho
+        đặt `completed ← submitted` cùng chỗ (f4) và trả các đợt tới mốc."""
         self.tex_pending = False
-        self.learn()
+        self.completed = self.submitted
+        self.release_waves()
+
+    def wait(self):
+        """`read_back` của `render` thành công (bảng `read_back`): `poll(wait_indefinitely)` (`offscreen.rs:888-892`),
+        rồi `gpu_idle` khi `Ok` (`offscreen.rs:522-524`)."""
+        return run_steps(self, "read_back", {})
+
+    def read_back__wait(self, ctx):
+        self.gpu_wait()
+
+    def read_back__idle(self, ctx):
+        self.gpu_idle()
+        return True
 
     def reclaim_textures(self):
-        """`Gpu::reclaim_textures` (`gpu/context.rs:789-791`) → `TextureStore::reclaim` (`gpu/textures.rs:239-251`), gọi
-        ở thang ngân sách của đích (`offscreen.rs:761`): không có byte texture chờ trả ⇒ `Ok(false)` NGAY, không chờ GPU
-        (`:244-245`, trước `wait_idle` ở `:248`); có ⇒ chờ rồi `Ok(true)`. Kho chỉ đặt mốc ở `Ok(true)` (sửa review r5)."""
+        """`Gpu::reclaim_textures` (`gpu/context.rs:789-791`) → `TextureStore::reclaim` (`gpu/textures.rs:239-254`, bảng
+        `reclaim`), gọi ở thang ngân sách của đích (`offscreen.rs:761`): không có byte texture chờ trả ⇒ `Ok(false)` NGAY,
+        không chờ GPU (`:247-249`, trước `check_health` và `wait_idle` ở `:250-251`); có ⇒ chờ rồi `Ok(true)`. Kho chỉ
+        đặt mốc ở `Ok(true)` (sửa review r5)."""
+        return run_steps(self, "reclaim", {})
+
+    def reclaim__pending(self, ctx):
         if not self.tex_pending:
             self.stats["reclaim_ok_false"] += 1
             if self.mutation == "mark_on_ok_false":
                 self.completed = self.submitted  # đột biến: suy mốc từ một lời gọi không chờ GPU
                 self.release_waves()
             return False
+
+    def reclaim__wait(self, ctx):
+        self.gpu_wait()
+
+    def reclaim__idle(self, ctx):
         self.stats["reclaim_waited"] += 1
-        self.wait()
+        self.gpu_idle()
         return True
 
     def clear_history(self):
@@ -781,33 +900,41 @@ class StoreModel:
 
     def evict(self, key):
         """Thu hồi tự nguyện: chỉ mục rảnh trả ngay được; drop buffer và trả byte NGAY (quyết định thật)."""
-        self.lend_check(key)
-        entry = self.entries.pop(key)
-        assert key not in self.pinned and entry[1] <= self.completed
-        self.ledger -= entry[0]
-        del self.buffers[entry[3]]
-        if self.mutation == "refund_without_drop":
-            self.kept.append((key, entry))  # buffer vẫn sống (giữ tới submit), dù byte đã trả
-        self.stats["voluntary"] += 1
-        if self.in_attempt:
-            self.evicted_in_attempt += 1
+        return run_steps(self, "release", {"key": key, "voluntary": True})
 
     def drop_forced(self, key):
-        """Thả bắt buộc (áp lực, lỗi scope, đổi sổ): drop buffer NGAY; byte trả ngay nếu GPU đã xong, không thì vào đợt
-        chờ trả `last_submit` (wgpu còn giữ bộ nhớ tới khi GPU xong)."""
+        """Thả bắt buộc (áp lực, lỗi scope, đổi sổ, phép chuyển): drop buffer NGAY; byte trả ngay nếu GPU đã xong,
+        không thì vào đợt chờ trả `last_submit` (wgpu còn giữ bộ nhớ tới khi GPU xong)."""
+        return run_steps(self, "release", {"key": key, "voluntary": False})
+
+    def release__unlink(self, ctx):
+        key = ctx["key"]
         self.lend_check(key)
-        entry = self.entries.pop(key)
+        entry = ctx["entry"] = self.entries.pop(key)
+        if ctx["voluntary"]:
+            assert key not in self.pinned and entry[1] <= self.completed
         self.pinned.discard(key)
         del self.buffers[entry[3]]
+        if ctx["voluntary"] and self.mutation == "refund_without_drop":
+            self.kept.append((key, entry))  # đột biến: buffer vẫn sống (giữ tới submit), dù byte đã trả
+        elif entry[1] > self.gpu_done:
+            self.deferred.append((entry[1], entry[0]))  # wgpu giữ bộ nhớ tới khi GPU xong submit `last_submit`
+
+    def release__refund(self, ctx):
+        entry = ctx.get("entry") or self.entries[ctx["key"]]
         if entry[1] <= self.completed:
             self.ledger -= entry[0]
         else:
             wave = (entry[5], entry[1])
             self.waves[wave] = self.waves.get(wave, 0) + entry[0]
             self.stats["pending"] += 1
-            if entry[1] > self.gpu_done:
-                self.deferred.append((entry[1], entry[0]))
-        self.stats["forced"] += 1
+        if ctx["voluntary"]:
+            self.stats["voluntary"] += 1
+            if self.in_attempt:
+                self.evicted_in_attempt += 1
+        else:
+            self.stats["forced"] += 1
+        return True
 
     def lend_check(self, key):
         """Fix9 (review r9 mục 3): kho trả byte của mục `key` chỉ khi không `PathDraw` nào còn giữ handle của nó."""
@@ -858,17 +985,25 @@ class StoreModel:
         khung đã nhận + lưới + 36 B ≤ ngân sách GPU VÀ (fix10, review r10 mục 2) phía CPU + byte khung đã nhận + 36 B ≤
         `max_cpu_bytes` (`Accounting::fits` với `Demand { gpu: lưới, instance: 36 }`); không vừa ⇒ không nâng, và mục
         đã thu hồi ở (1) không trở lại (thu hồi là thật; đếm `evict_then_refused`)."""
-        evicted = 0
+        return run_steps(self, "promote", {"key": key, "size": size, "evicted": 0})
+
+    def promote__cap(self, ctx):
+        size = ctx["size"]
         if self.ledger + size > self.cap:
             for k in self.idle_releasable():
                 if self.ledger + size <= self.cap:
                     break
                 self.evict(k)
-                evicted += 1
-        if self.ledger + size > self.cap or not self.fits(size, LONE_RECORD):
-            self.stats["refused"] += 1
-            self.stats["evict_then_refused"] += 1 if evicted else 0
-            return False
+                ctx["evicted"] += 1
+        if self.ledger + size > self.cap:
+            return self.refuse_promotion(ctx)
+
+    def promote__budget(self, ctx):
+        if not self.fits(ctx["size"], LONE_RECORD):
+            return self.refuse_promotion(ctx)
+
+    def promote__create(self, ctx):
+        key, size = ctx["key"], ctx["size"]
         buffer = self.next_buffer
         self.next_buffer += 1
         self.buffers[buffer] = size
@@ -878,33 +1013,84 @@ class StoreModel:
         self.frame += LONE_RECORD
         self.pinned.add(key)
         self.stats["promoted"] += 1
-        self.stats["evict_then_promote"] += 1 if evicted else 0
+        self.stats["evict_then_promote"] += 1 if ctx["evicted"] else 0
         return True
+
+    def refuse_promotion(self, ctx):
+        self.stats["refused"] += 1
+        self.stats["evict_then_refused"] += 1 if ctx["evicted"] else 0
+        return False
 
     def use(self, key):
         """Dùng một mục đã có TRƯỚC thao tác (không gọi sau `promote` thành công: `promote` đã nhận 36 B của nó). Fix10
         (review r10 mục 1, chặn; I-F4 (b)): ghim mục TRƯỚC, rồi phép nhận chỗ thường 36 B qua thang (thả ô rảnh, mục kho
         rảnh khác, `R`) như mọi primitive; chỉ từ chối khi thang không đủ. Từ chối ⇒ bỏ ghim vừa thêm (mục không được
         dùng ở lần thử); thu hồi đã làm không hoàn tác. Bản trước từ chối ngay khi chưa vừa, không chạy thang."""
-        new_pin = key not in self.pinned
-        self.pinned.add(key)
-        ok = self.admit(LONE_RECORD)
-        if not ok and new_pin:
-            self.pinned.discard(key)
+        return run_steps(self, "use", {"key": key})
+
+    def use__pin(self, ctx):
+        ctx["new_pin"] = ctx["key"] not in self.pinned
+        self.pinned.add(ctx["key"])
+
+    def use__admit(self, ctx):
+        ctx["ok"] = self.admit(LONE_RECORD)
+
+    def use__settle(self, ctx):
+        ok = bool(ctx.get("ok"))
+        if not ok and ctx.get("new_pin"):
+            self.pinned.discard(ctx["key"])
         return ok
 
     def admit(self, n):
-        """Phép nhận chỗ thường của một primitive: thiếu chỗ GPU thì thang (2): thả mục rảnh trả ngay được của kho,
-        LRU; chỉ thiếu CPU thì không thả gì (thả byte GPU không giúp, `gpu/draw.rs:1745`, `gpu/admit.rs:137-140`)."""
-        if not self.fits(0, n) and self.mutation != "ladder_skips_store":
-            for key in self.idle_releasable():
-                if self.fits(0, n) or not self.gpu_short(n):
-                    break
-                self.evict(key)
-        if not self.fits(0, n):
-            return False
-        self.frame += n
-        return True
+        """Phép nhận chỗ thường `n` byte instance (bảng `admit`): vừa CPU và GPU ⇒ nhận; chỉ thiếu CPU ⇒ từ chối, không
+        thả gì (thả byte GPU không giúp, `gpu/draw.rs:1745`, `gpu/admit.rs:137-140`); thiếu GPU ⇒ thang: (1) bậc ô rảnh
+        của pool, (2) mục kho rảnh trả ngay được (LRU), (3) `R`, mỗi lần thả một thứ rồi xét lại từ đầu; (4) từ chối."""
+        return run_steps(self, "admit", {"n": n})
+
+    def admit__fits(self, ctx):
+        if self.fits(0, ctx["n"]):
+            self.frame += ctx["n"]
+            return True
+
+    def admit__gpu_short(self, ctx):
+        if not self.gpu_short(ctx["n"]):
+            return self.deny()
+
+    def admit__pool(self, ctx):
+        if self.pool:
+            self.pool.pop(0)
+            return AGAIN
+
+    def admit__store(self, ctx):
+        keys = self.idle_releasable()
+        if keys:
+            self.evict(keys[0])
+            return AGAIN
+
+    def admit__scene(self, ctx):
+        if self.scene:
+            self.scene = 0
+            return AGAIN
+
+    def admit__reject(self, ctx):
+        return self.deny()
+
+    def deny(self):
+        self.over_budget += 1
+        return False
+
+    def step_check(self, op, step):
+        """Bất biến phải giữ cả GIỮA các bước của một thao tác (fix10): GPU giữ thật ≤ sổ (không byte nào trả khi buffer
+        còn sống), mốc kho ≤ mốc GPU xong, mọi khoá ghim có mục trong bảng tra. Vi phạm ghi `bad` (báo ở `check`)."""
+        if self.bad is not None:
+            return
+        real = self.live_bytes() + sum(b for _, b in self.deferred)
+        if real > self.ledger:
+            self.bad = f"sau bước {op}.{step}: GPU giữ thật {real:,} B > sổ {self.ledger:,} B"
+        elif self.completed > self.gpu_done:
+            self.bad = f"sau bước {op}.{step}: mốc kho {self.completed} > mốc GPU xong {self.gpu_done}"
+        elif not self.pinned <= self.entries.keys():
+            self.bad = f"sau bước {op}.{step}: ghim khoá không có mục {sorted(self.pinned - self.entries.keys())}"
 
     def draw(self, key, size):
         """Một lần vẽ path đứng riêng có khoá `key`, lưới `size` B (ba trạng thái, sửa review r6): mục đã có thì dùng
@@ -1792,10 +1978,11 @@ class Room:
     lại; hết ⇒ từ chối. Thả là THẬT kể cả khi cuối cùng từ chối (tác dụng phụ còn lại: ô rảnh và `R` đã thả). Bản trước
     chỉ thả khi thả xong sẽ đủ chỗ. `released` = số bậc ô rảnh và `R` đã thả."""
 
-    def __init__(self, budget, slot, cpu=None, scene=0):
+    def __init__(self, budget, slot, cpu=None, scene=0, mutation=None):
         self.budget, self.used, self.scene, self.released = budget, 0, scene, 0
         self.cpu = HUGE if cpu is None else cpu
         self.pool = [slot] if slot else []
+        self.tables, self.bad, self.mutation = STEP_ORDER, None, mutation
 
     def free(self):
         return self.budget - self.used - sum(self.pool) - self.scene
@@ -1804,18 +1991,38 @@ class Room:
         return self.used + n <= self.cpu and self.budget - self.used >= n
 
     def fits(self, n):
-        while True:
-            if self.used + n <= self.cpu and self.free() >= n:
-                return True
-            if self.free() >= n:
-                return False  # chỉ thiếu CPU: thả byte GPU không giúp, không thả gì
-            if self.pool:
-                self.pool.pop(0)
-            elif self.scene:
-                self.scene = 0
-            else:
-                return False
+        """Bảng `room`. Đột biến `release_only_if_enough` = bản trước fix10: chỉ thả khi thả hết sẽ đủ chỗ."""
+        return run_steps(self, "room", {"n": n})
+
+    def room__fits(self, ctx):
+        if self.used + ctx["n"] <= self.cpu and self.free() >= ctx["n"]:
+            return True
+
+    def room__gpu_short(self, ctx):
+        if self.free() >= ctx["n"]:
+            return False  # chỉ thiếu CPU: thả byte GPU không giúp, không thả gì
+
+    def room__pool(self, ctx):
+        if self.mutation == "release_only_if_enough" and self.free() + sum(self.pool) + self.scene < ctx["n"]:
+            return None
+        if self.pool:
+            self.pool.pop(0)
             self.released += 1
+            return AGAIN
+
+    def room__scene(self, ctx):
+        if self.mutation == "release_only_if_enough" and self.free() + self.scene < ctx["n"]:
+            return None
+        if self.scene:
+            self.scene = 0
+            self.released += 1
+            return AGAIN
+
+    def room__reject(self, ctx):
+        return False
+
+    def step_check(self, op, step):
+        """Không có bất biến giữa bước (phần giữ trừu tượng)."""
 
 
 class Layer:
@@ -2728,6 +2935,298 @@ def part_a8(out, reg):
                    + "; ".join(f"{code} {field} {old:,} → {new:,}" for code, field, old, new in changed))
 
 
+# --- A.9 trình tự bước (fix10, review r10; kế hoạch 4.1) -------------------------------------------------------------
+# Mỗi ca dựng trạng thái bằng bảng bước ĐÚNG, rồi gắn bảng của lần chạy (đúng hay đột biến) và chạy MỘT thao tác; quan
+# sát gồm kết cục và tài nguyên SAU thao tác (cả khi từ chối: tác dụng phụ còn lại), và vi phạm bất biến (`check`).
+# Kỳ vọng viết tay theo mã thật / thiết kế ở bảng 4.1 (số nhỏ, byte).
+A9_ENTRY = 100
+A9_MUT = [None]  # đột biến có tên của lượt chạy ca (gắn vào mọi mô hình ca dựng)
+
+
+def a9_store(entries=(), budget=HUGE, cap=None, pool=(), scene=0, cpu=None, done=True):
+    """Kho offscreen có các mục `entries` (cỡ `A9_ENTRY`, tạo cùng một lần thử theo thứ tự khoá: LRU theo khoá), sau
+    submit; `done`: đã `read_back` (GPU xong). Rồi một lần thử offscreen mới với ngân sách, CPU, pool, `R` cho trước."""
+    s = StoreModel(PATH_GPU_BYTES if cap is None else cap, HUGE, A9_MUT[0], history=False)
+    s.begin(False)
+    for k in entries:
+        s.promote(k, A9_ENTRY)
+    s.submit()
+    if done:
+        s.wait()
+    s.begin(False)
+    s.budget, s.pool, s.scene = budget, list(pool), scene
+    if cpu is not None:
+        s.cpu_budget = cpu
+    return s
+
+
+def a9_verdict(s, step, allocated=False):
+    s.report()
+    try:
+        s.check(step, "ca bước", allocated)
+    except Violation as v:
+        return str(v).split(": ", 1)[1]
+    return None
+
+
+def a9_draw(s, tables, key, size=A9_ENTRY):
+    """Một lần vẽ path đứng riêng dưới bảng `tables`: (kết cục của mô hình, kết cục quan sát, mục, ghim, byte khung,
+    `over_budget`, byte kho, vi phạm)."""
+    s.tables = tables
+    frame, had = s.frame, key in s.entries
+    got = s.draw(key, size)
+    seen = classify_draw(frame, had, s, key, size)
+    s.oracle.observe(key, seen)
+    return (got, seen, tuple(sorted(s.entries)), tuple(sorted(s.pinned)), s.frame, s.over_budget, s.ledger,
+            a9_verdict(s, 0, seen in ALLOCATING))
+
+
+def a9_admit(s, tables, n):
+    s.tables = tables
+    ok = s.admit(n)
+    return ok, tuple(sorted(s.entries)), tuple(s.pool), s.scene, s.frame, s.over_budget, a9_verdict(s, 0, ok)
+
+
+def a9_room(tables, calls, budget, slot, cpu=None, scene=0):
+    r = Room(budget, slot, cpu, scene, A9_MUT[0])
+    r.tables = tables
+    got = tuple(r.fits(n) for n in calls)
+    return got, tuple(r.pool), r.scene, r.released, r.bad
+
+
+def a9_release(tables, done):
+    """Mục A 100 B tạo và submit ở lần thử trước; `done`: GPU đã xong (`read_back`); rồi áp lực (thả bắt buộc)."""
+    s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
+    s.begin(False)
+    s.promote("A", A9_ENTRY)
+    s.submit()
+    if done:
+        s.wait()
+    s.tables = tables
+    act_pressure(s)
+    return (tuple(sorted(s.entries)), s.ledger, tuple(sorted(s.waves.items())), tuple(sorted(s.deferred)),
+            a9_verdict(s, 0))
+
+
+def a9_reclaim(tables, tex, convert=False):
+    """Cửa sổ vẽ A (nâng lên) rồi submit; lần thử offscreen; `convert`: thay vào đó lần thử offscreen vừa nâng A rồi
+    chuyển A sang lượt nhiều path (mục thả vào đợt `submitted + 1`, review r10 mục 3); `tex`: có texture chờ trả."""
+    s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
+    if convert:
+        act_begin(s, False)
+        act_draw(s, "A", A9_ENTRY)
+        act_convert(s, "A", 50)
+    else:
+        act_begin(s, True)
+        act_draw(s, "A", A9_ENTRY)
+        act_submit(s)
+        act_begin(s, False)
+    s.tex_pending = tex
+    s.tables = tables
+    got = s.reclaim_textures()
+    return (got, s.completed, s.gpu_done, s.tex_pending, tuple(sorted(s.waves.items())), tuple(sorted(s.deferred)),
+            a9_verdict(s, 0))
+
+
+def a9_read_back(tables):
+    """Offscreen: nâng A, submit, lỗi scope (A vào đợt chờ trả 1, GPU chưa xong), rồi `read_back`."""
+    s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
+    act_begin(s, False)
+    act_draw(s, "A", A9_ENTRY)
+    act_submit(s)
+    s.scope_error()
+    s.tables = tables
+    s.wait()
+    return s.completed, s.gpu_done, tuple(sorted(s.waves.items())), tuple(s.deferred), s.ledger, a9_verdict(s, 0)
+
+
+def a9_poll(tables):
+    """Cửa sổ: nâng A, submit, áp lực (A vào đợt 1), GPU xong submit 1 (callback), rồi lần vẽ kế: `poll(Poll)`."""
+    s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
+    act_begin(s, True)
+    act_draw(s, "A", A9_ENTRY)
+    act_submit(s)
+    act_pressure(s)
+    s.gpu_done = 1
+    s.deferred = [(m, b) for m, b in s.deferred if m > s.gpu_done]
+    s.tables = tables
+    act_begin(s, True)
+    return s.completed, tuple(sorted(s.waves.items())), s.ledger, a9_verdict(s, 0)
+
+
+R36 = LONE_RECORD
+A9_CASES = {
+    # Dùng mục có sẵn (review r10 mục 1): A, B 100 B, GPU đã xong; vẽ A (36 B). Ca Codex r10: ngân sách 200 B.
+    "use": (
+        ("vừa, không thả", lambda tb: a9_draw(a9_store("AB", 236), tb, "A"),
+         ("resident", "resident", ("A", "B"), ("A",), R36, 0, 200, None)),
+        ("ca Codex r10: thang thu hồi B (ngân sách 200 B)", lambda tb: a9_draw(a9_store("AB", 200), tb, "A"),
+         ("resident", "resident", ("A",), ("A",), R36, 0, 100, None)),
+        ("thu hồi B vẫn thiếu 1 B", lambda tb: a9_draw(a9_store("AB", 135), tb, "A"),
+         ("rejected", "rejected", ("A",), (), 0, 1, 100, None)),
+        ("GPU biên đủ (chỉ A)", lambda tb: a9_draw(a9_store("A", 136), tb, "A"),
+         ("resident", "resident", ("A",), ("A",), R36, 0, 100, None)),
+        ("GPU thiếu 1 B (chỉ A)", lambda tb: a9_draw(a9_store("A", 135), tb, "A"),
+         ("rejected", "rejected", ("A",), (), 0, 1, 100, None)),
+        ("CPU biên đủ", lambda tb: a9_draw(a9_store("AB", 236, cpu=R36), tb, "A"),
+         ("resident", "resident", ("A", "B"), ("A",), R36, 0, 200, None)),
+        ("CPU thiếu 1 B: không thả gì", lambda tb: a9_draw(a9_store("AB", 236, cpu=R36 - 1), tb, "A"),
+         ("rejected", "rejected", ("A", "B"), (), 0, 1, 200, None))),
+    # Nâng lên (I-F4 (b), review r10 mục 2): B 100 B chưa có mục.
+    "promote": (
+        ("trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi", lambda tb: a9_draw(
+            a9_store("A", 2 * A9_ENTRY + R36 - 1, cap=A9_ENTRY), tb, "B"),
+         ("promoted", "promoted", ("B",), ("B",), R36, 0, 100, None)),
+        ("GPU biên đủ", lambda tb: a9_draw(a9_store((), A9_ENTRY + R36), tb, "B"),
+         ("promoted", "promoted", ("B",), ("B",), R36, 0, 100, None)),
+        ("GPU thiếu 1 B", lambda tb: a9_draw(a9_store((), A9_ENTRY + R36 - 1), tb, "B"),
+         ("rejected", "rejected", (), (), 0, 1, 0, None)),
+        ("CPU biên đủ (36 B: lưới không tốn CPU)", lambda tb: a9_draw(a9_store((), 1_000, cpu=R36), tb, "B"),
+         ("promoted", "promoted", ("B",), ("B",), R36, 0, 100, None)),
+        ("CPU thiếu 1 B", lambda tb: a9_draw(a9_store((), 1_000, cpu=R36 - 1), tb, "B"),
+         ("rejected", "rejected", (), (), 0, 1, 0, None))),
+    # Phép nhận chỗ thường n B với kho: A 100 B, ô rảnh pool, `R`.
+    "admit": (
+        ("vừa", lambda tb: a9_admit(a9_store("A", 150), tb, 50), (True, ("A",), (), 0, 50, 0, None)),
+        ("bậc ô rảnh trước kho", lambda tb: a9_admit(a9_store("A", 180, pool=(40,)), tb, 70),
+         (True, ("A",), (), 0, 70, 0, None)),
+        ("bậc kho trước R", lambda tb: a9_admit(a9_store("A", 150, scene=30), tb, 60),
+         (True, (), (), 30, 60, 0, None)),
+        ("bậc R", lambda tb: a9_admit(a9_store((), 100, scene=50), tb, 80), (True, (), (), 0, 80, 0, None)),
+        ("thả hết vẫn thiếu (tác dụng phụ)", lambda tb: a9_admit(a9_store("A", 150, pool=(40,), scene=30), tb, 200),
+         (False, (), (), 0, 0, 1, None)),
+        ("chỉ thiếu CPU: không thả gì", lambda tb: a9_admit(a9_store("A", 1_000, pool=(40,), scene=30, cpu=59), tb, 60),
+         (False, ("A",), (40,), 30, 0, 1, None)),
+        ("CPU biên đủ", lambda tb: a9_admit(a9_store("A", 1_000, pool=(40,), scene=30, cpu=60), tb, 60),
+         (True, ("A",), (40,), 30, 60, 0, None)),
+        ("GPU biên đủ", lambda tb: a9_admit(a9_store((), 60), tb, 60), (True, (), (), 0, 60, 0, None)),
+        ("GPU thiếu 1 B", lambda tb: a9_admit(a9_store((), 59), tb, 60), (False, (), (), 0, 0, 1, None))),
+    # Room của A.7 (review r10 mục 4): ngân sách 100 B, bậc ô rảnh 40 B, `R`.
+    "room": (
+        ("vừa", lambda tb: a9_room(tb, (60,), 100, 40), ((True,), (40,), 0, 0, None)),
+        ("thả một bậc", lambda tb: a9_room(tb, (80,), 100, 40), ((True,), (), 0, 1, None)),
+        ("thả hết vẫn thiếu (tác dụng phụ)", lambda tb: a9_room(tb, (120,), 100, 40), ((False,), (), 0, 1, None)),
+        ("thả hết vẫn thiếu, rồi phép sau", lambda tb: a9_room(tb, (120, 90), 100, 40),
+         ((False, True), (), 0, 1, None)),
+        ("chỉ thiếu CPU", lambda tb: a9_room(tb, (60,), 100, 40, cpu=55), ((False,), (40,), 0, 0, None)),
+        ("bậc R", lambda tb: a9_room(tb, (90,), 100, 0, scene=30), ((True,), (), 0, 1, None)),
+        ("bậc ô rảnh trước R", lambda tb: a9_room(tb, (60,), 100, 40, scene=30), ((True,), (), 30, 1, None)),
+        ("thả cả R vẫn thiếu", lambda tb: a9_room(tb, (120,), 100, 40, scene=30), ((False,), (), 0, 2, None))),
+    "release": (
+        ("mục GPU đã xong: trả ngay", lambda tb: a9_release(tb, True), ((), 0, (), (), None)),
+        ("mục còn bay: đợt chờ trả 1", lambda tb: a9_release(tb, False),
+         ((), A9_ENTRY, (((0, 1), A9_ENTRY),), ((1, A9_ENTRY),), None))),
+    "reclaim": (
+        ("không texture chờ: Ok(false), không chờ", lambda tb: a9_reclaim(tb, False),
+         (False, 0, 0, False, (), (), None)),
+        ("có texture chờ: chờ, Ok(true)", lambda tb: a9_reclaim(tb, True), (True, 1, 1, False, (), (), None)),
+        ("ca Codex r10: mục vừa nâng rồi chuyển (đợt submitted + 1)", lambda tb: a9_reclaim(tb, True, True),
+         (True, 0, 0, False, (((0, 1), A9_ENTRY),), ((1, A9_ENTRY),), None))),
+    "read_back": (
+        ("đợt chờ trả 1 sau lỗi scope", lambda tb: a9_read_back(tb), (1, 1, (), (), 0, None)),),
+    "poll": (
+        ("cửa sổ: GPU xong submit 1", lambda tb: a9_poll(tb), (1, (), 0, None)),),
+}
+# Đột biến có tên (không phải đổi bảng): mỗi cái phải đỏ ở ít nhất một ca của thao tác ghi kèm.
+A9_NAMED = (("no_cpu_limit", ("use", "promote", "admit")), ("no_gpu_limit", ("use", "promote", "admit")),
+            ("wait_clears_deferred", ("reclaim",)), ("release_only_if_enough", ("room",)))
+
+
+def step_mutants(op):
+    """Mọi bảng đột biến của `op`: bỏ từng bước, đổi chỗ từng cặp bước kề nhau. Trả [(nhãn, bảng)]."""
+    order = STEP_ORDER[op]
+    out = [(f"bỏ {order[i]}", order[:i] + order[i + 1:]) for i in range(len(order))]
+    out += [(f"đổi {order[i]}↔{order[i + 1]}", order[:i] + (order[i + 1], order[i]) + order[i + 2:])
+            for i in range(len(order) - 1)]
+    return out
+
+
+def a9_first_red(op, tables, mutation=None):
+    """Ca đầu tiên của `op` mà quan sát khác kỳ vọng dưới `tables` (và đột biến có tên `mutation`), hay None."""
+    A9_MUT[0] = mutation
+    try:
+        for name, run, want in A9_CASES[op]:
+            try:
+                got = run(tables)
+            except Exception as e:  # bảng đột biến làm mô hình hỏng giữa thao tác: cũng là đỏ
+                got = ("lỗi", repr(e))
+            if got != want:
+                return name
+        return None
+    finally:
+        A9_MUT[0] = None
+
+
+def step_methods():
+    """Tên bước của bảng khớp phương thức của mô hình: mỗi bước có `op__bước`, không phương thức `op__x` nào thừa."""
+    bad = []
+    for op, order in STEP_ORDER.items():
+        cls = Room if op == "room" else StoreModel
+        have = {m.split("__", 1)[1] for m in vars(cls) if m.startswith(f"{op}__")}
+        if have != set(order):
+            bad.append((op, tuple(sorted(set(order) - have)), tuple(sorted(have - set(order)))))
+    return tuple(bad)
+
+
+STEP_BEGIN, STEP_END = "<!-- bảng sinh trình tự bước (4.1): bắt đầu -->", "<!-- bảng sinh trình tự bước (4.1): hết -->"
+
+
+def step_table():
+    """Bảng 4.1 của kế hoạch, sinh từ `STEPS` (một hàng mỗi bước, theo thứ tự chạy)."""
+    lines = [f"| Thao tác | # | Bước (phương thức) | Mã thật (`{REF}`) hay thiết kế | Việc làm |", "|---|---|---|---|---|"]
+    for op, steps in STEPS.items():
+        for n, (name, ref, what) in enumerate(steps, 1):
+            lines.append(f"| `{op}` | {n} | `{name}` (`{op}__{name}`) | {ref} | {what} |")
+    return lines
+
+
+def step_table_mutations(body_lines):
+    """Đột biến của bảng 4.1 chép trong kế hoạch: bỏ từng hàng bước, đổi chỗ từng cặp hàng kề nhau (bản sao trong bộ
+    nhớ); mỗi bản phải khác bảng sinh. Trả (bắt, tổng)."""
+    want, caught, total = step_table(), 0, 0
+    rows = list(range(2, len(body_lines)))
+    for i in rows:
+        total += 1
+        caught += body_lines[:i] + body_lines[i + 1:] != want
+    for i in rows[:-1]:
+        mutated = list(body_lines)
+        mutated[i], mutated[i + 1] = mutated[i + 1], mutated[i]
+        total += 1
+        caught += mutated != want
+    return caught, total
+
+
+def part_a9(out, reg):
+    out.append("## A.9 Trình tự bước của thao tác kho và phép nhận chỗ (4.1; fix10, review r10)")
+    cases = design = mutants = red = 0
+    for op, order in STEP_ORDER.items():
+        ok = sum(run(STEP_ORDER) == want for _, run, want in A9_CASES[op])
+        cases += len(A9_CASES[op])
+        design += ok
+        rows = []
+        for label, table in step_mutants(op):
+            first = a9_first_red(op, dict(STEP_ORDER, **{op: table}))
+            mutants += 1
+            red += first is not None
+            rows.append(f"{label}: {first or 'KHÔNG đỏ'}")
+        reg[f"a9.{op}"] = (len(order), len(A9_CASES[op]), ok, sum(not r.endswith("KHÔNG đỏ") for r in rows),
+                           len(rows))
+        out.append(f"- {op} ({len(order)} bước: {' → '.join(order)}): {len(A9_CASES[op])} ca, thiết kế đúng kỳ vọng "
+                   f"{ok}/{len(A9_CASES[op])}; đột biến bước (ca đỏ đầu tiên): " + "; ".join(rows))
+    named = []
+    for mutation, ops in A9_NAMED:
+        first = next(((op, r) for op in ops if (r := a9_first_red(op, STEP_ORDER, mutation))), None)
+        named.append(first)
+        out.append(f"- đột biến '{mutation}': ca đỏ đầu tiên {first[0] + ': ' + first[1] if first else 'KHÔNG đỏ'}")
+    methods = step_methods()
+    reg.update({"a9.ops": len(STEP_ORDER), "a9.steps": sum(len(o) for o in STEP_ORDER.values()), "a9.cases": cases,
+                "a9.design": design, "a9.mutants": mutants, "a9.red": red, "a9.named": tuple(named),
+                "a9.methods": methods})
+    out.append(f"- tổng: {len(STEP_ORDER)} thao tác, {reg['a9.steps']} bước, {cases} ca (thiết kế đúng {design}); "
+               f"đột biến bước đỏ {red}/{mutants}; tên bước của bảng 4.1 khớp phương thức mô hình: "
+               f"{'có' if not methods else methods}")
+
+
 def registered():
     """Chạy các phần; trả (dòng đầu ra, bảng số khoá → giá trị). Mọi số in ra đều lấy từ bảng này."""
     out, reg = [], {}
@@ -2739,11 +3238,15 @@ def registered():
     part_a6(out, reg)
     part_a7(out, reg)
     part_a8(out, reg)
+    part_a9(out, reg)
     return out, reg
 
 
 # --- số đã đăng ký trong kế hoạch (một bảng; đổi số = sửa bảng này và kế hoạch cùng lúc, rồi `--check`) -------------
 EXPECTED = {
+    "a9.ops": None, "a9.steps": None, "a9.cases": None, "a9.design": None, "a9.mutants": None, "a9.red": None,
+    "a9.named": None, "a9.methods": None, "a9.use": None, "a9.promote": None, "a9.admit": None, "a9.room": None,
+    "a9.release": None, "a9.reclaim": None, "a9.read_back": None, "a9.poll": None,
     "a1.1000.a_y": 121_454, "a1.1000.a_y_probe": 121_454, "a1.1000.a_x": 999, "a1.1000.rest": 6_009,
     "a1.1000.u_y": 1_405_957, "a1.1000.u_x1": 562_772, "a1.1000.u_x2": 733_282,
     "a1.10000.a_y": 12_458_507, "a1.10000.a_y_probe": 12_458_507, "a1.10000.a_x": 9_999, "a1.10000.rest": 60_009,
@@ -3195,6 +3698,13 @@ def a8_table_mutations(body_lines, want):
     return caught, total
 
 
+def step_body(text):
+    """Bảng 4.1 chép trong kế hoạch (giữa hai dấu `STEP_BEGIN`/`STEP_END`); None khi thiếu dấu."""
+    if STEP_BEGIN not in text or STEP_END not in text:
+        return None
+    return text[text.index(STEP_BEGIN) + len(STEP_BEGIN):text.index(STEP_END)].strip("\n").split("\n")
+
+
 def plan_sections():
     text = PLAN.read_text(encoding="utf-8")
     start = text.index("## Phụ lục A")
@@ -3210,10 +3720,12 @@ def pin_line():
     fields = sum(len(f) for _, _, f in PINS)
     want = a8_lines({code: EXPECTED[f"a8.{code}"] for code, *_ in A8_ROWS})
     t_caught, t_total = a8_table_mutations(a8_body(text) or [], want)
+    s_caught, s_total = step_table_mutations(step_body(text) or [])
     return (f"- số ghim theo hàng: {len(PINS)} hàng, {fields} trường; đột biến chủ ý (đổi chữ số cuối của từng số trong "
             f"đúng hàng của nó, bản sao trong bộ nhớ): bắt {caught}/{total}; ví dụ review r4 (H2 của D2 thành 999.999): "
-            f"bắt: {codex}; bảng 7.4 (bảng sinh A.8): đổi từng số, bắt {t_caught}/{t_total}"), (
-        caught == total and codex and t_caught == t_total > 0)
+            f"bắt: {codex}; bảng 7.4 (bảng sinh A.8): đổi từng số, bắt {t_caught}/{t_total}; bảng 4.1 (bảng sinh trình "
+            f"tự bước): bỏ từng hàng bước, đổi chỗ từng cặp hàng kề nhau, bắt {s_caught}/{s_total}"), (
+        caught == total and codex and t_caught == t_total > 0 and s_caught == s_total > 0)
 
 
 def check_plan(lines):
@@ -3228,6 +3740,8 @@ def check_plan(lines):
     want = [line for line in lines if line.startswith("|")]
     if a8 != want:
         errs.append("bảng 7.4 khác bảng sinh A.8 (chép lại từ đầu ra mô hình)")
+    if step_body(text) != step_table():
+        errs.append("bảng 4.1 khác bảng sinh trình tự bước (chép lại từ `step_table()`: tên, thứ tự, chỗ trong mã)")
     for stale in STALE:
         if stale in text:
             errs.append(f"kế hoạch còn số cũ {stale}")
@@ -3448,6 +3962,13 @@ def main():
             and all(reg[f"a7.lim.mut.{mu}"] > 0 for mu in LIMIT_MUTATIONS + COUNTER_MUTATIONS)):
         errs.append("A.7 giới hạn buffer ngẫu nhiên: không ghi vượt L, khác biệt đầu tiên HEAD không khắt khe hơn, có "
                     "list main loại nhiều hơn, đột biến bị bắt")
+    # Fix10 (review r10): trình tự bước (4.1, A.9). Thiết kế đúng kỳ vọng ở mọi ca; MỌI đột biến bước (bỏ một bước, đổi
+    # chỗ hai bước kề nhau) và mọi đột biến có tên (bỏ phía CPU, bỏ phía GPU, `wait` xoá hết, Room bản trước) đỏ; tên
+    # bước của bảng khớp phương thức của mô hình.
+    if not (reg["a9.design"] == reg["a9.cases"] and reg["a9.red"] == reg["a9.mutants"] > 0
+            and all(reg["a9.named"]) and reg["a9.methods"] == ()):
+        errs.append("A.9 trình tự bước: thiết kế khác kỳ vọng, có đột biến bước hay đột biến có tên không đỏ, hay tên "
+                    "bước không khớp phương thức")
     if not errs:
         line, ok = pin_line()
         out.append(line)
