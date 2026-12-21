@@ -2272,3 +2272,117 @@ fn layer_target_reuse_frames() {
         }
     }
 }
+
+// ------------------------------------------------------- chữ dài trong lớp dưới ngân sách nhỏ (Codex r3, mục chặn)
+
+/// RAM đỉnh (`VmHWM` của `/proc/self/status`) của tiến trình, MiB; `None` ngoài Linux.
+fn peak_ram_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kib: f64 = status
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some(kib / 1024.0)
+}
+
+/// Đặt lại RAM đỉnh về RSS hiện tại (Linux >= 4.0: ghi `5` vào `/proc/self/clear_refs`) rồi đọc nó, để đỉnh do test
+/// trước trong cùng tiến trình không che phần tăng của khung đo. `None`: không đặt lại hay không đo được.
+fn reset_peak_ram_mib() -> Option<f64> {
+    std::fs::write("/proc/self/clear_refs", "5").ok()?;
+    peak_ram_mib()
+}
+
+/// Chữ dài trong lớp dưới ngân sách nhỏ (như `a_million_glyphs_over_a_small_budget_never_allocate_past_it` ở
+/// `tests/budget_peak.rs`): 1.000.000 ký tự "W" cỡ 8 dp tại gốc, ngân sách GPU 16 MiB / CPU 8 MiB, đích 64x64 dp; vẽ
+/// thẳng (không lớp) rồi trong lớp `o = 1` và `o = 0,5`. Lượt tính biên của lớp phải cắt chuỗi theo ngân sách TRƯỚC khi
+/// dàn, như đường vẽ chữ (`gpu/text_render.rs`), không dàn cả chuỗi:
+/// - (i) tất định: chuỗi dài nhất được dàn trong khung có lớp không quá `cap` = 8 MiB / `BYTES_PER_QUAD` ký tự (mỗi
+///   ký tự tối đa một instance, nên không ký tự nào sau ký tự thứ `cap` vừa ngân sách CPU). Lượt biên dàn cả chuỗi
+///   thì là 1.000.000;
+/// - (ii) khung báo `Error::Budget` như vẽ thẳng;
+/// - (iii) A/B với vẽ thẳng: lớp `o = 1` bỏ đúng chừng ấy ký tự/glyph (`over_budget`), tức vẽ cùng phần đầu của chuỗi.
+///   Khung cắt chữ luôn trả `Error::Budget` không kèm ảnh (`offscreen_result`), nên so bộ đếm thay cho ảnh;
+/// - (iv) RAM đỉnh (Linux, đỉnh đặt lại ngay trước khung) tăng dưới 64 MiB. Test khác chạy song song trong cùng tiến
+///   trình chỉ có thể làm (iv) đỏ giả, không xanh giả; (i) là phép kiểm chính.
+#[test]
+fn layer_long_text_small_budget_cut_before_layout() {
+    const MIB: u64 = 1 << 20;
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (64.0, 64.0);
+    let (gpu_mib, cpu_mib) = (16, 8);
+    let cap = usize::try_from(cpu_mib * MIB).expect("usize") / crate::resource::BYTES_PER_QUAD;
+    let content = || {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            "W".repeat(1_000_000),
+            Color::BLACK,
+            TextStyle::new(8.0),
+        ));
+        list
+    };
+    // Khởi động: nạp font/pipeline trước khi đặt ngân sách nhỏ và đo.
+    rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
+    rig.r
+        .set_budget(ResourceBudget::new(gpu_mib * MIB, cpu_mib * MIB));
+    let over = |rig: &Rig| rig.r.resource_stats().diagnostics.over_budget;
+    // A: cùng chữ vẽ thẳng.
+    let before = over(&rig);
+    crate::text::take_longest_shaped();
+    let (result, _) = rig.try_draw(&content(), size, 1.0, Color::WHITE);
+    let direct_longest = crate::text::take_longest_shaped();
+    let direct_dropped = over(&rig) - before;
+    assert!(
+        matches!(result, Err(Error::Budget(_))),
+        "vẽ thẳng: {:?}",
+        result.map(|_| ())
+    );
+    assert!(direct_longest <= cap, "vẽ thẳng dàn {direct_longest} byte");
+    // B: trong lớp.
+    for (o, flattened) in [(1.0f32, true), (0.5, false)] {
+        let what = format!("lớp o = {o}");
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content(), o));
+        let ram_before = reset_peak_ram_mib();
+        let before = over(&rig);
+        crate::text::take_longest_shaped();
+        let (result, _) = rig.try_draw(&list, size, 1.0, Color::WHITE);
+        let longest = crate::text::take_longest_shaped();
+        let ram_after = peak_ram_mib();
+        let dropped = over(&rig) - before;
+        let rows: Vec<LayerRow> = layer_hooks::records().iter().map(|r| r.row).collect();
+        println!(
+            "MEASURED layer long text {what}: rows={rows:?} longest_shaped={longest} (cap {cap}, vẽ thẳng \
+             {direct_longest}) over_budget+={dropped} (vẽ thẳng {direct_dropped}) RAM đỉnh {ram_before:?} → \
+             {ram_after:?} MiB"
+        );
+        assert!(
+            longest <= cap,
+            "{what}: khung dàn chuỗi {longest} byte, quá {cap} ký tự vừa ngân sách CPU {cpu_mib} MiB"
+        );
+        assert!(
+            matches!(result, Err(Error::Budget(_))),
+            "{what}: {:?}",
+            result.map(|_| ())
+        );
+        if flattened {
+            assert_eq!(dropped, direct_dropped, "{what}: over_budget khác vẽ thẳng");
+        }
+        if let (Some(b), Some(a)) = (ram_before, ram_after) {
+            assert!(
+                a - b < 64.0,
+                "{what}: RAM đỉnh tăng {:.0} MiB, vượt ngân sách CPU {cpu_mib} MiB + hằng số",
+                a - b
+            );
+        } else {
+            println!("{what}: không đo được RAM đỉnh trên nền tảng này, chỉ kiểm (i)–(iii)");
+        }
+    }
+}

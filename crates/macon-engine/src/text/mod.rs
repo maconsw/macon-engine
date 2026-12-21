@@ -25,6 +25,8 @@ pub use caret::{Affinity, CaretPosition};
 use fallback::AppFallback;
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
 use font::{LoadedFont, NEXT_OWNER, WINDOWS_DEFAULT_GENERICS, system_font_bytes};
+#[cfg(test)]
+pub(crate) use layout::take_longest_shaped;
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
 pub(crate) use raster::{PlacedGlyph, Raster};

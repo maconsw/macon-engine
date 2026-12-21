@@ -383,6 +383,8 @@ impl TextSystem {
         spans: &[Span],
         scale: f32,
     ) -> Option<TextLayout> {
+        #[cfg(test)]
+        LONGEST_SHAPED.with(|longest| longest.set(longest.get().max(text.len())));
         let buffer = self.shape_spans(text, style, spans, scale)?;
         let report = report_of(&buffer, self.primary_font(style.family));
         let mut width = 0.0_f32;
@@ -451,6 +453,20 @@ impl TextSystem {
         }
         Ok(layout)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Chỉ test: số byte của chuỗi dài nhất luồng này đã dàn (`shape_layout`, kể cả khi không qua bộ nhớ đệm) từ lần
+    /// đọc trước ([`take_longest_shaped`]).
+    static LONGEST_SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Chỉ test: số byte của chuỗi dài nhất luồng này đã dàn từ lần gọi trước, rồi đặt lại về 0. Đo tất định khối lượng
+/// dàn chữ (vd. lượt tính biên của lớp phải cắt chuỗi dài theo ngân sách như đường vẽ).
+#[cfg(test)]
+pub(crate) fn take_longest_shaped() -> usize {
+    LONGEST_SHAPED.with(|longest| longest.replace(0))
 }
 
 /// Điểm quan sát cho test xen kẽ luồng: móc chạy MỘT lần trên luồng đã đặt nó, ngay sau khi phần lười
