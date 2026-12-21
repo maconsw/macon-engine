@@ -170,8 +170,8 @@ impl Gpu {
         ReplayBefore { path, text_system }
     }
 
-    /// Sau một lần phát lại: mọi trường "không cộng" về `before` (lần phát lại không đếm lượt tra cache); cổng cache
-    /// glyph đầy về số mục thật.
+    /// Sau một lần phát lại: mọi trường "không cộng" về `before` (lần phát lại không đếm lượt tra cache); bỏ glyph cũ
+    /// của lần phát bị bỏ (`stale` của `TextRenderer`).
     pub(in crate::gpu) fn end_replay(
         &mut self,
         before: ReplayBefore,
