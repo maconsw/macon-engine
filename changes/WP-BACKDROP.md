@@ -877,7 +877,10 @@ biến thể chưa vào `Effect` ở bước đó (bảng `table:api`, theo đ�
 `with_effect_entries` và đọc bằng `effect_entries()`. Đột biến loại *tên API*: mỗi chỗ nêu tên API đổi thành mỗi tên
 giao muộn hơn; mỗi đặc tả kiểm biến thể nội bộ đổi `effect_entries()` ⇒ `effects()`, `with_effect_entries` ⇒
 `with_effects`; hai ca hồi quy r9 (đặc tả `gl2`, `rf2` của bản fix8) đỏ ở kiểm này trong khi kiểm giao/dùng và tham
-chiếu của fix8 xanh. Dòng `API TRONG TEST` của A.0 báo số đặc tả và số tên đã quét.
+chiếu của fix8 xanh. Dòng `API TRONG TEST` của A.0 báo số đặc tả và số tên đã quét. Cùng cách tách đặc tả,
+`check_test_names` đòi mỗi tên test (khoảng mã đầu của đặc tả) đúng một đặc tả trên mọi hàng bước, trừ doctest
+`effect_variants_not_public_before_gl6` mở rộng theo mốc (miễn có lý do, vẫn một lần mỗi hàng); bản fix8 nêu
+`refraction_ctor_clamps` hai lần ở `rf2` (review Codex r9, nhỏ; dòng `TÊN TEST` của A.0).
 
 <!-- model:table test_api -->
 | Tên trong đặc tả test | loại | bước giao | nguồn |
@@ -1244,7 +1247,8 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    mọi hàng bước, 5.1), `check_margin_rules` theo miền (`⌈c⌉ > 2^14` ⇒ lùi; `c ≤ m_c` khi chạy) và
    `check_refraction_reads` (vét cạn hằng nhỏ, oracle độc lập sau mỗi quyết định, WP-GLASS B.2); glassplan-fix9 (review
    Codex r9): `check_test_api` (tên API trong cột test của mọi hàng bước tự trích, bước giao và loại phần tử, 5.1),
-   oracle khúc xạ theo thang không thoát sớm và luật nguồn `oracle_source_fails` (WP-GLASS B.2).
+   `check_test_names` (tên test duy nhất trên mọi hàng bước, 5.1), oracle khúc xạ theo thang không thoát sớm và luật
+   nguồn `oracle_source_fails` (WP-GLASS B.2).
 8. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
    không dấu cách trước tab, không dòng trống cuối tệp (như `git diff --check`). Mô hình in qua `out` bỏ khoảng trắng
    cuối dòng, nên đầu ra chép nguyên văn ở A.0 sạch (review Codex r5: bốn dòng thừa khoảng trắng). Quy trình vẫn chạy
@@ -1270,7 +1274,8 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    phải tổ tiên; ca hồi quy r8 đỏ ở kiểm này khi kiểm giao/dùng cũ xanh; miễn không lý do; miễn thừa cho tổ tiên), *tên
    API* (mỗi chỗ nêu tên API trong cột test đổi thành mỗi tên giao muộn hơn; `effect_entries()` ⇒ `effects()` và
    `with_effect_entries` ⇒ `with_effects` ở mỗi đặc tả kiểm biến thể nội bộ; hai ca hồi quy r9 đỏ khi kiểm giao/dùng và
-   tham chiếu của fix8 xanh), *lề*
+   tham chiếu của fix8 xanh), *tên test* (mỗi tên test chép thêm vào chính hàng và vào hàng kế tiếp; hồi quy r9 hàng
+   `rf2` của fix8; miễn không lý do), *lề*
    (bỏ kiểm: chỉ `as i32` bão hoà; bỏ lùi: kẹp ở `2^14` rồi chạy; kẹp vào `i32::MAX`), *khúc xạ* (trên vét cạn: bỏ lùi,
    đỏ riêng ở ca r8; bỏ kẹp lề; shader bỏ kẹp `Δ_c`; bỏ kiểm cạnh ở đường 3b; bỏ `+1` song tuyến; luôn lùi; r9: bỏ kiểm
    cạnh ở bước 2, bỏ backdrop quá sớm, dịch 0 ⇒ bước 1 không kiểm cạnh, cả ba xanh với oracle fix8; ba phản ví dụ r9 là

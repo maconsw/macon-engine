@@ -1017,6 +1017,56 @@ def test_api_regressions(texts):
         yield f"hồi quy r9: {step} đọc `effects()` (bản fix8)", dict(texts, **{GLASS_MD: g.replace(new, old)}), step
 
 
+# Tên test duy nhất toàn kế hoạch (review Codex r9, nhỏ: `refraction_ctor_clamps` hai lần trong hàng `rf2` của bản
+# fix8). Tên test là khoảng mã đầu của một đặc tả (sau nhãn ca như `X16 (d)`, `G-K2`). Mỗi tên đúng một đặc tả trên mọi
+# hàng bước, trừ test mở rộng theo mốc có miễn có lý do (`TEST_NAME_SHARED`, vẫn tối đa một lần mỗi hàng).
+TEST_HEAD_RE = re.compile(r"^(?:[A-ZĐ][\w\-]*(?: \([a-z]\))? )?`([a-z][a-z0-9_]*\*?)`")
+TEST_NAME_SHARED = {DOCTEST_VIS: "doctest mở rộng theo mốc (3.1): `bk10` giao, `gl5` và `rf2` thêm ca"}
+
+
+def test_heads(texts):
+    """[(bước, tên test)] của mọi đặc tả có tên trong cột test của mọi hàng bước."""
+    return [(s, mt.group(1)) for s, (_b, line) in sorted(step_rows(texts).items())
+            for spec in test_specs(_row_cells(line)[2]) for mt in (TEST_HEAD_RE.match(spec),) if mt]
+
+
+def check_test_names(texts, shared=None):
+    """Luật tên test duy nhất (review Codex r9). Rỗng = đạt."""
+    shared = TEST_NAME_SHARED if shared is None else shared
+    fails, where = [], {}
+    for s, name in test_heads(texts):
+        where.setdefault(name, []).append(s)
+    for name, steps in sorted(where.items()):
+        if len(set(steps)) != len(steps):
+            fails.append(f"tên test {name} lặp trong cùng hàng {sorted(steps)}")
+        elif len(steps) > 1 and not shared.get(name, "").strip():
+            fails.append(f"tên test {name} ở nhiều hàng {steps} mà không có miễn có lý do")
+    fails += [f"miễn tên test {n} thừa hoặc không lý do" for n, why in shared.items()
+              if len(where.get(n, ())) < 2 or not why.strip()]
+    return fails
+
+
+def test_name_mutants(texts):
+    """Đột biến: mỗi tên test chép thêm một lần vào cuối ô test của chính hàng nó (lặp trong hàng), và vào hàng bước kế
+    tiếp (lặp giữa hai hàng; trừ tên dùng chung). Trả (số đột biến, danh sách sống)."""
+    rows = sorted(step_rows(texts).items())
+    heads = test_heads(texts)
+    total, survived = 0, []
+    for i, (s, (base, line)) in enumerate(rows):
+        nxt, (nbase, nline) = rows[(i + 1) % len(rows)]
+        for name in [n for st, n in heads if st == s]:
+            targets = [(s, base, line)] + ([(nxt, nbase, nline)] if name not in TEST_NAME_SHARED else [])
+            for t, tbase, tline in targets:
+                cell = _row_cells(tline)[2]
+                bad = tline.replace(cell, cell + f", `{name}`", 1)
+                path = BACKDROP_MD if tbase == "WP-BACKDROP.md" else GLASS_MD
+                total += 1
+                mutated = dict(texts, **{path: texts[path].replace(tline, bad, 1)})
+                if not any(f"tên test {name} " in f for f in check_test_names(mutated)):
+                    survived.append(f"tên test {name}: chép vào {t}")
+    return total, survived
+
+
 # ---------------------------------------------------------------------------------------------
 # Lề khúc xạ pixel và miền của vùng thu (WP-GLASS B.2; review Codex r7, r8). `checked_target_size` (`gpu/target.rs:13`)
 # chỉ đòi `scale` hữu hạn, dương và đích hợp lệ, nên `c = Δmax × scale` không bị chặn (scale `1e8`, `Δmax` 64 ⇒ 6,4 tỷ
@@ -2703,6 +2753,7 @@ MUST_NOT_CONTAIN = [
     (BACKDROP_MD, "`with_effects_rejects_non_finite_backdrop_color`"), (GLASS_MD, "`with_effects_refraction_errors`"),
     # Review Codex r9: "bước đầu là đo" mà đồ thị không ép (bước đo không giao gì).
     (GLASS_MD, "Bước đầu của mỗi WP là đo/dò"), (BACKDROP_MD, "không nằm trong chuỗi và không giao mục nào"),
+    (GLASS_MD, "`Refraction`), `refraction_ctor_clamps`, `refraction_thickness_clamp_monotone`"),
 ]
 
 
@@ -3007,13 +3058,14 @@ def _run_patched(patches, fn):
 def doc_fails(texts, r, items):
     """Mọi kiểm của văn bản: bảng sinh, quét bảng viết tay, số gắn neo, khoảng trắng."""
     return (check_tables(texts, r) + check_hand_tables(texts) + check_docs(texts, items) + check_whitespace(texts)
-            + check_flow_text(texts) + check_step_refs(texts) + check_test_api(texts))
+            + check_flow_text(texts) + check_step_refs(texts) + check_test_api(texts) + check_test_names(texts))
 
 
 def _model_fails(texts):
     r = compute()
     fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
              + check_param_names(texts) + check_flow_text(texts) + check_step_refs(texts) + check_test_api(texts)
+             + check_test_names(texts)
              + check_tables(texts, r))
     if not fails:
         fails = check_docs(texts, doc_spec(r))
@@ -3080,6 +3132,9 @@ def main(argv):
     out(f"API TRONG TEST tự trích: {n_specs} đặc tả test trong cột test của {len(step_rows(texts))} hàng bước, "
         f"{n_api} chỗ nêu tên API ({len(api_seen)} tên khác nhau, {len(TEST_API)} tên đăng ký); {n_eff} đặc tả dùng "
         f"accessor loại `Effect`, {n_entry} loại `EffectEntry`")
+    heads = test_heads(texts)
+    out(f"TÊN TEST: {len(heads)} đặc tả có tên trong cột test của {len(step_rows(texts))} hàng bước, "
+        f"{len({n for _s, n in heads})} tên khác nhau; tên dùng chung có miễn: {len(TEST_NAME_SHARED)}")
     meas = [x for x in FLOW_ITEMS if x[3] in MEASURE_STEPS]
     out(f"KẾT QUẢ ĐO: {len(meas)} mục của {', '.join(MEASURE_STEPS)}, {sum(len(x[4]) for x in meas)} cặp (kết quả, "
         f"bước dùng), mọi bước dùng là hậu duệ của bước đo (luật giao/dùng)")
@@ -3119,7 +3174,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "tham chiếu", "tên API", "lề", "khúc xạ", "RAM", "phủ ghim", "quét")}
+                                "luồng", "tham chiếu", "tên API", "tên test", "lề", "khúc xạ", "RAM", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
@@ -3178,6 +3233,19 @@ def main(argv):
         tally("tên API", name, hit and not old)
         out(f"ĐỘT BIẾN tên API: {name}: " + (f"bị bắt: {hit[0][:110]}" if hit else "SỐNG")
             + f"; kiểm giao/dùng và tham chiếu của fix8: {'đỏ' if old else 'xanh (không thấy)'}")
+    # Tên test duy nhất (review Codex r9, nhỏ): đột biến tự động, hồi quy r9 (hàng `rf2` của fix8), miễn không lý do.
+    n_name_mut, name_survived = test_name_mutants(texts)
+    cats["tên test"][1] += n_name_mut
+    cats["tên test"][0] += n_name_mut - len(name_survived)
+    survived += name_survived
+    g9 = texts[GLASS_MD]
+    new9 = "`Refraction`), `refraction_thickness_clamp_monotone`"
+    assert g9.count(new9) == 1, "hàng rf2 đổi: sửa ca hồi quy tên test r9"
+    hit = [f for f in check_test_names(dict(texts, **{GLASS_MD: g9.replace(
+        new9, "`Refraction`), `refraction_ctor_clamps`, `refraction_thickness_clamp_monotone`")})) if "refraction_ctor_clamps" in f]
+    tally("tên test", "hồi quy r9: refraction_ctor_clamps hai lần ở rf2", hit)
+    out("ĐỘT BIẾN tên test: hồi quy r9 (rf2 bản fix8): " + (f"bị bắt: {hit[0]}" if hit else "SỐNG"))
+    tally("tên test", "miễn tên test không lý do", check_test_names(texts, {k: "" for k in TEST_NAME_SHARED}))
     r9_names = {x[0] for x in REFRACT_R9_MUTANTS}
     for name, patches, case in REFRACT_MUTANTS:
         caught = refract_mutant_fails(patches, case)
