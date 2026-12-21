@@ -153,7 +153,8 @@ impl BackdropFilter {
 
 | Ca | Ảnh | Đếm |
 |---|---|---|
-| `Backdrop`/`glass` lùi (F1, F2, F3, F5 của WP-BACKDROP) | hình đặc `F = effective_fallback()` (alpha 1), mặt nạ `M`, `opacity`; **không** hạt, **không** viền của glass; nội dung lớp và đuôi `ColorMatrix`/`Noise` của nó vẫn áp qua `content_term` (A.3.3) | `effects_skipped += 1` || `ColorMatrix`/`Noise` gộp, cả lớp lùi (gồm F4 của WP-BACKDROP) | nội dung không đổi màu/không hạt | `+1` mỗi phần tử (trong `1 + số hiệu ứng`) |
+| `Backdrop`/`glass` lùi (F1, F2, F3, F5 của WP-BACKDROP) | hình đặc `F = effective_fallback()` (alpha 1), mặt nạ `M`, `opacity`; **không** hạt, **không** viền của glass; nội dung lớp và đuôi `ColorMatrix`/`Noise` của nó vẫn áp qua `content_term` (A.3.3) | `effects_skipped += 1` |
+| `ColorMatrix`/`Noise` gộp, cả lớp lùi (gồm F4 của WP-BACKDROP) | nội dung không đổi màu/không hạt | `+1` mỗi phần tử (trong `1 + số hiệu ứng`) |
 | `ColorMatrix`/`Noise` pass riêng, thiếu `X` | bỏ bước và mọi bước sau (H-B bỏ đuôi) | `+ (n − m)` |
 
 ### A.3.6 Ngân sách (đăng ký trước)
@@ -164,7 +165,7 @@ impl BackdropFilter {
 | N-G2 | GPU: Glass Dashboard 1440p (M-V3) | ≤ 1,7 ms p95; khung p99 ≤ 6,94 ms nếu màn hình 144 Hz | RTX + cửa sổ (cần WP-SCENE) |
 | N-G3 | Byte: Glass so backdrop trần | **0 B** target thêm (bộ đếm `backdrop_bytes` bằng nhau; CI) | CI |
 | N-G4 | Pass: Glass so backdrop trần; hai `ColorMatrix` cuối so một | `effect_passes`, `passes` bằng nhau (X16 (d); CI) | CI |
-| N-G5 | `ColorMatrix` pass riêng | `effect_passes += 1`, byte `X` = `|T| × 4` nếu chưa có (CI) | CI |
+| N-G5 | `ColorMatrix` pass riêng | `effect_passes += 1`, byte `X` = `\|T\| × 4` nếu chưa có (CI) | CI |
 
 ## A.4 Bất biến
 
@@ -352,7 +353,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
 | **rf0** | Dò/ảnh mẫu trên home1 (không commit mã): ảnh `K_DISP` ∈ {0,25; 0,5; 1}, `bevel` > bán kính, `specular` cho chủ dự án (C-R3–C-R5); chi phí ba mẫu (llvmpipe, chỉ tương đối) | (báo cáo, ảnh) | `gl6` | S |
 | **rf1** | Tham chiếu CPU: trường `Δ_c` (QĐ-7), `Δmax`, lấy mẫu theo kênh, mặt nạ ở dải; X17 (a), (b), X21 (b) | `refraction_delta_max_cases` (X17 (a): tám ca của bảng B.2, kỳ vọng là hằng viết sẵn, không gọi hàm của `gpu/`), `refraction_margin_rounding_rule` (hàm làm tròn đứng riêng, đầu vào `c` viết sẵn: 16,0 ⇒ 16; 24,000000000000004 ⇒ 25; 20,000000000000004 ⇒ 21; 7,443609022556393 ⇒ 8; 0 ⇒ 0; 23,999999999999996 ⇒ 24), `refraction_reads_inside_capture` (X17 (b), gồm σ_b = 0 với vết song tuyến trên `X`), `refraction_band_delta_equals_edge` (X21 (b)), `refraction_field_symmetric` | `rf0` | M |
 | **rf2** | API `pub(crate)` `Refraction`, kẹp, `check_chain` ca thật (X2: hai `Refraction`, không `Backdrop`) | `refraction_ctor_clamps`, `refraction_thickness_clamp_monotone` (`thickness` ∈ {0; 12; 100; 1.000; 1.024; 1.025; `1e6`; `f32::MAX`; `+∞`} × lưới `ior`/`dispersion` của B.2: `Δmax` không giảm, 1.025 trở lên cho cùng `Δmax` như 1.024, ca `ior` 1,1 ở `+∞` cho 64 dp), `refraction_with_effects_renormalizes` (gán thẳng NaN/`±∞` vào từng trường ⇒ `effects()` bằng kết quả hàm dựng cùng đầu vào; `layer == layer.clone()`), `with_effects_refraction_errors` | `rf1` | S |
-| **rf3** | Kế hoạch: `m_Δ` (B.2), H-K bước 2, byte, X14 (a) ca `Backdrop + Refraction` | `refraction_capture_region` (gồm σ 0: `m_Δ` có `+1`, byte `4·|Ŝ| + 4·|A|`), `refraction_ladder_step2` (gồm σ 0: bước 1 chỉ `k = 0`, bước 2 bỏ `X`), `effect_bounds_backdrop_refraction` (X17 (a): tám ca của bảng B.2 trên `effect_chain_bounds` và `gpu/backdrop_plan.rs`, kỳ vọng viết sẵn) | `rf2` | M |
+| **rf3** | Kế hoạch: `m_Δ` (B.2), H-K bước 2, byte, X14 (a) ca `Backdrop + Refraction` | `refraction_capture_region` (gồm σ 0: `m_Δ` có `+1`, byte `4·\|Ŝ\| + 4·\|A\|`), `refraction_ladder_step2` (gồm σ 0: bước 1 chỉ `k = 0`, bước 2 bỏ `X`), `effect_bounds_backdrop_refraction` (X17 (a): tám ca của bảng B.2 trên `effect_chain_bounds` và `gpu/backdrop_plan.rs`, kỳ vọng viết sẵn) | `rf2` | M |
 | **rf4** | GPU: `N_Δ`, `specular`, đường thu mở rộng σ 0 (pass `Cap`, B.2); X9, X17 (c), X21 (c) | `refraction_zero_thickness_matches_backdrop` (≤ 1/255, `specular = 0`), `refraction_flat_center_matches_backdrop`, `refraction_bevel_zero_matches_backdrop`, `refraction_symmetric_image`, X17 (c) `refraction_dispersion_inside_capture_gpu`, X21 (c) `refraction_band_gpu` (σ 0 ⇒ đường 3d), `refraction_sigma_zero_capture_gpu` (σ 0, `dispersion` 0 và 1, dải màu đánh dấu ngay trong mép `A`: ảnh khớp tham chiếu CPU, không kẹp cạnh; `effect_passes == 1`, `backdrop_bytes` bằng mô hình) | `rf3` | M |
 | **rf5** | Lùi, damage, `B_eff` (X18 ca refraction), X15, ngẫu nhiên, kit đột biến (X17 (d), X21 (d) và PR-1..PR-10 của B.3) | `refraction_fallback_counts_two`, `x18_refraction_*`, `refraction_random_gpu_scenes`, kit | `rf4` | M |
 | **rf6** | Công khai `Refraction` (chủ dự án), `SDK.md`, ví dụ M-V4 (điều khiển nút/thanh trượt/tab, cửa sổ; CI chỉ biên dịch), đo RF-1, RF-3; 2 vòng chủ dự án | `check_user_docs.py`, doctest, bộ đo | `rf5`, WP-SCENE | M |
