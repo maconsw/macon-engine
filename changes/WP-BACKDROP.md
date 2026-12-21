@@ -396,6 +396,19 @@ gpu: byte target, instance: byte uniform })` của WP-LAYER 3.8/WP-BLUR 3.6, tr�
    nguyên văn cho `E*` (`m = n..0`, `k = 0..3`; `effects_skipped += n − m`).
 4. Không gì vừa ⇒ lùi cả lớp: `effects_skipped += 1 + (số hiệu ứng của lớp)` (QĐ-8 "Quy tắc đếm").
 
+**Giới hạn cạnh texture theo bậc (review r2b).** Mỗi bậc của bước 1 (và bước 2) kiểm cạnh của **target thật ở bậc đó**,
+không kiểm `A`: `d(k) = 1` (3a) và đường 3d ⇒ `X`/`Y` cỡ `A`; `d(k) > 1` (3b) ⇒ `L1`/`L2` cỡ `A/d(k)` (`A` căn 8 nên chia
+hết; `Down` đọc gốc qua `read_P`, không có target cỡ `A`); `B̂` cỡ `Ŝ ⊆ D` luôn vừa vì `D` đã là texture hợp lệ.
+`plan_backdrop_layer` so cạnh lớn nhất của bậc với `max_texture_dimension_2d` (đọc từ `device.limits()`) **trước** khi gọi
+`kiểm`; bậc vượt bị bỏ như một bậc không vừa và thang thử bậc kế. Bỏ vì cạnh là tất định theo device: không `deficient`
+(QĐ-15), không thử lại, không góp `drop_mark`/`layer_budget_fallbacks`; `effects_degraded` vẫn tính theo bậc chạy. Chỉ khi
+mọi bậc của bước 1 và 2 đều vượt mới tới bước 3 (F3). `TooLarge` của target nội dung `T_L` giữ nguyên luật WP-BLUR (lùi cả
+lớp). Ví dụ (mô hình, khoá `toolarge_s4`, `toolarge_s256`; `Ŝ` 8.192 × 512 tại `(0, 0)`, đích 8.192 × 1.024): σ 4 px
+(`d_σ = 1`) ⇒ `k = 0` cạnh 8.256 > 8.192, bỏ; `k = 1` (`d = 2`) cạnh 4.128, chạy, degraded 1. σ 256 px (`d_σ = 8`,
+`reach` 1.035) ⇒ `A` rộng 10.272 nhưng `L1` rộng 1.284 ở mọi bậc: chạy ở `k = 0` (bản trước lùi F3 ở ca này vì so `A`).
+Test `backdrop_ladder_texture_limit_per_level` (`bk3`, hai ca trên với giới hạn 8.192 và một ca giới hạn 1.024 làm mọi bậc
+vượt ⇒ F3), đột biến PK-32.
+
 Thứ tự đúng `0019:246`: hạ độ phân giải (bước 1) trước; rồi lùi theo Refraction → Backdrop → bộ lọc nội dung (bước 2, 3);
 cả lớp cuối cùng (bước 4). Hai cài đặt (thủ tục và liệt kê) so khớp ở `bk3` (`backdrop_ladder_matches_enumeration`,
 mô hình độc lập 6.2 (d)). `B̂` không giảm theo `k` (3.5): nếu bước 1 ở `k = 3` không vừa thì thường chỉ bước 3 vừa.
@@ -502,8 +515,9 @@ thêm `offscreen_backdrop_device_lost_err` (device huỷ thật, list có lớp 
 - **Web:** mọi bước là lệnh GPU trong cùng encoder, **không đọc về CPU**, không chờ đồng bộ (ADR 0018 QĐ-9: kết quả lỗi tới
   bất đồng bộ, X15 (d) sau E-W1b). `copy_texture_to_texture`, `textureLoad`, `COPY_SRC` trên render target đều thuộc
   WebGPU Core (chưa kiểm trên trình duyệt, ĐO-K1). Không `Instant::now`, `std::thread`, `pollster`; hạn thử lại qua
-  `crate::time`. Giới hạn hiệu lực `Limits::default()` (WP-BLUR 3.12): `max_texture_dimension_2d` 8.192 ⇒ `A` vượt cạnh ⇒
-  `TooLarge` ⇒ lùi F3 (σ 256 px: `A` rộng hơn `Ŝ` 2 · (1.035 + 7) px). `R` trên web (canvas cần `COPY_DST`) là việc của
+  `crate::time`. Giới hạn hiệu lực `Limits::default()` (WP-BLUR 3.12): `max_texture_dimension_2d` 8.192, kiểm trên
+  target thật của từng bậc H-K (`A` khi `d = 1`, `A/d` khi `d > 1`), không trên `A` (3.8 "Giới hạn cạnh texture theo
+  bậc"). `R` trên web (canvas cần `COPY_DST`) là việc của
   E-W1b/WP-SCENE, chưa kiểm.
 
 ## 4. Bất biến
@@ -539,7 +553,7 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk0** | **Đo và dò trên home1, không đổi sản phẩm, không commit mã thăm dò.** D-1: `copy_texture_to_texture` hộp con có `dst_origin` giữa hai texture `Rgba8UnormSrgb` (và `Bgra8UnormSrgb`) cho đúng byte (llvmpipe). D-2: `size_of::<Effect>()`, `size_of::<LayerPrimitive>()` khi `Effect` có biến thể 56 B (bản tạm). D-3: baseline `render`, `encode_ns` của S-BD-thẳng (7.2), 3 lượt × 200 khung. D-4: bản vá tạm thêm `COPY_SRC` vào `TargetDesc::viewport`: 82 ca `rt1_ab` và cảnh lớp cùng sha256, cùng bộ đếm (C-K10). D-5: pass 4 mẫu cắt hai đoạn (`Store` rồi `Load`, attachment không `TRANSIENT`) bằng từng byte pass một đoạn trên cảnh path (C-K8). D-6: đối chiếu mọi tên WP-LAYER/WP-BLUR trích ở đây với mã đã merge; in `device.limits()` | (chỉ đo, báo trong PR tài liệu) | `L-b4`, `bl5` merged (để D-6 có mã đối chiếu); `L-b0` | S |
 | **bk1** | Tham chiếu CPU `graphics/backdrop_ref.rs` (`cfg(test)`, 6.2 (a)–(c)): lý tưởng `f64`, thuật toán `f64` của P-K, khoảng 8 bit; công thức `0019:134` đủ với `N` thật; G-K1 | `backdrop_ref_x19_hand_cases` (X19 (a) bốn ca), `backdrop_ref_x19_invariants` (X19 (b)), `backdrop_ref_read_rule_cases` (`read_P`: gốc `R`, gốc lớp trong/ngoài `T_P`, ngoài `G_P`), `backdrop_ref_filter_hand_cases` (A.4), `backdrop_algorithm_meets_q4` (G-K1), `backdrop_ref_interval_contains_algorithm_when_eps_large`, `backdrop_cpu_images_pinned` (G-K4) | `L-b1` (đã merge), `bl1` | M |
 | **bk2** | API `pub(crate)` (3.1): `Effect::Backdrop`, `BackdropFilter`, `kind()`, kẹp, kiểm màu, ép alpha `fallback`, `effective_fallback`, `MAX_BACKDROPS`, `MAX_BACKDROP_GAIN`, `DisplayList::backdrop_count` | `backdrop_ctor_clamps` (X1 phần backdrop, Q-K3), `backdrop_fallback_state` (X1 (i)–(iv) và ba đột biến của X1), `with_effects_backdrop_errors` (X2: hai `Backdrop`; `Backdrop` không hình), `with_effects_rejects_non_finite_backdrop_color` (Q-K2: 4 kênh `tint` × NaN/`±∞`, 3 kênh RGB `fallback` × NaN/`±∞` ⇒ `Err`; alpha `fallback` NaN ⇒ `Ok`, lưu 1), `with_effects_forces_fallback_alpha`, `backdrop_count_tracks_push_and_limit` | `bl3` | S |
-| **bk3** | Hàm thuần `gpu/backdrop_plan.rs` (3.3, 3.5, 3.7, 3.8): `Ŝ`, `A`, `G_P`, `read_box`, hạng, byte P-K, D-K, H-K; lượt biên thấy `Ŝ` của lớp con backdrop | `backdrop_capture_region_cases` (A.1), `backdrop_bytes_fixed` (A.1, A.3), `backdrop_rank_preorder`, `backdrop_decision_table_exhaustive`, `backdrop_ladder_matches_enumeration` (A.3, ≥ 20.000 ca), `content_bounds_includes_backdrop_shape`, `backdrop_plan_matches_model` (10.000 ca CPU, so 6.2 (d)) | `bl4`, `L-b3` | M |
+| **bk3** | Hàm thuần `gpu/backdrop_plan.rs` (3.3, 3.5, 3.7, 3.8): `Ŝ`, `A`, `G_P`, `read_box`, hạng, byte P-K, D-K, H-K; lượt biên thấy `Ŝ` của lớp con backdrop | `backdrop_capture_region_cases` (A.1), `backdrop_bytes_fixed` (A.1, A.3), `backdrop_rank_preorder`, `backdrop_decision_table_exhaustive`, `backdrop_ladder_texture_limit_per_level` (3.8), `backdrop_ladder_matches_enumeration` (A.3, ≥ 20.000 ca), `content_bounds_includes_backdrop_shape`, `backdrop_plan_matches_model` (10.000 ca CPU, so 6.2 (d)) | `bl4`, `L-b3` | M |
 | **bk4** | Kế hoạch khung: `Draw { layer, batches }` (cắt đoạn), `Copy { src, rect, dst_origin }` và K8 hai hộp, encode chép theo hộp, ngoại lệ K13 `continuation`, `PassGroup::Backdrop`, `COPY_SRC` cho `TargetDesc::viewport` (D-4), mô tả `B̂` | `plan_split_segments_valid`, `plan_copy_dst_origin_k8`, `plan_k13_continuation_only_flagged`, `plan_single_segment_matches_old` (I-K1 trên kế hoạch), `copy_subrect_matches_cpu` (GPU, nhỏ), `backdrop_nested_reads_parent_not_r` (I-K14, kế hoạch) | bk3, `L-b4` | M |
 | **bk5** | `R` và lùi: `scene_reads`, `Retained::ensure_for_scene_reads`, không bỏ `R` trong khung có `scene_reads` (Q-K14), `COPY_DST` offscreen (C-K19), hạng, `gpu/backdrop.wgsl` biến thể `fs_backdrop_solid`, F1, F2, F4, F6 | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame`, `backdrop_root_no_r_falls_back`, `backdrop_rank_ninth_falls_back` (trước `bk6` chưa có đường chạy: backdrop đủ hạng cũng vẽ bằng `fs_backdrop_solid`, nội bộ; test chỉ kiểm hạng, `backdrop_rank_skipped == 1` và ảnh lùi của hạng 9), `backdrop_fallback_alpha_forced` (X4 F6), `backdrop_layer_fallback_counts` (F4), `offscreen_backdrop_without_retained_flag` | bk4, `L-b5`, `L-b7` | M |
 | **bk6** | Backdrop chạy ở gốc `R`, tấm trơn (`C' = 0`): pass 2–4 của 3.4, cờ đọc gốc trong `effect.wgsl`, `fs_backdrop`, bão hoà/độ sáng/`tint` | G-K2 `backdrop_gpu_in_interval_*` (6.1), ĐO-K3 báo số, `backdrop_identity_keeps_pixels` (X19 (c) gốc `R`), `backdrop_edge_clamp_at_destination`, `backdrop_static_background_panel_moves` (I-K5), `backdrop_clip_cut_matches_unclipped` (I-K4), `backdrop_over_backdrop_sees_lower`, `backdrop_passes_counted`, `backdrop_sigma_zero_reads_bhat`, `backdrop_large_sigma_scale2` (X13 phần backdrop), `backdrop_uniform_size_matches_wgsl` | bk5, `bl5` | M |
@@ -549,7 +563,7 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk10** | Damage DM-K, X10 | năm test của DM-K (3.10), `damage_backdrop_param_change_old_and_new` (X10) | bk9, `L-b8`, `bl9` | M |
 | **bk11** | QĐ-15 và `B_eff`: phần tử `deficient`, `U_k` gồm target backdrop, X15, X18 ca backdrop | `retry_backdrop_degraded_upgrades`, `u_k_includes_backdrop_targets`, `x18_backdrop_*` (X18 (1)–(5), (7)–(9) với lớp backdrop), `oom_frame_with_backdrop` (X15 (b)), `offscreen_oom_backdrop_err_budget` (X15 (c)), `offscreen_backdrop_device_lost_err` (chỉ khi `fix128` đã merge, 3.8) | bk10, `L-b9`, `L-b10`, `bl10`, `bl11` | M |
 | **bk12** | Ngẫu nhiên: GPU ≥ 2.000 cảnh có oracle độc lập, CPU 100.000 kế hoạch (6.4) | `backdrop_random_gpu_scenes`, `backdrop_random_cpu_plan_100k` | bk11, `L-b11`, `bl12` | M |
-| **bk13** | Kit đột biến PK-1..PK-31 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
+| **bk13** | Kit đột biến PK-1..PK-32 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
 | **bk14** | Bộ đo (7.2, 7.3), nâng `MAX_TIMED_PASSES` lên 32 (Q-K11), số N-K trên home1; RTX khi có (#116) | `test_parse.py` (ràng buộc chung và theo cảnh, mỗi ô một đột biến; `test_abba_bd4_pair_accepted`, `test_abba_gl1_pair_accepted`, `test_unknown_scene_rejected`) | bk13, `L-b13`, `bl14` | M |
 
 Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bước nào công khai API (Q-K1): dừng ở bất kỳ bước nào chỉ
@@ -646,7 +660,7 @@ Gốc ở `bk0`. Ở `bk4`, `bk5`, `bk6`, `bk9`, `bk10`: 82 ca `rt1_ab`, mọi c
   vạch 1 px, chữ (≥ 25 % ca), ≥ 30 % ca nền tối với bảng sáng. Oracle: G-K2 mọi pixel-kênh; I-K3; bộ đếm bằng 6.2 (d); chạy
   đôi cùng byte (I-K8). Ca lỗi in seed và chỉ số.
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 31)
+### 6.5 Kit đột biến (≥ 15; dự kiến 32)
 
 Kỳ vọng "bắt bởi" là **dự đoán**, trừ PK-1..PK-3 và PK-8 có số tính tay (A.4, X19). Kết quả ghi trong mô tả PR `bk13`.
 
@@ -683,6 +697,7 @@ Kỳ vọng "bắt bởi" là **dự đoán**, trừ PK-1..PK-3 và PK-8 có s�
 | PK-29 | Thang `kiểm` bỏ `R` trong khung có `scene_reads` | `backdrop_r_not_shed_in_scene_read_frame` |
 | PK-30 | `U_k` không gồm target backdrop | `u_k_includes_backdrop_targets`, `x18_backdrop_*` |
 | PK-31 | Quad của lệnh ghép co 0,5 px ở biên `Ŝ` (một số mẫu giữ `B` theo mẫu cũ) | `backdrop_msaa_identity_between_aa_edges` (I-K17: mẫu không đồng nhất) |
+| PK-32 | Giới hạn cạnh texture so trên `A` thay target thật của bậc (`A/d` khi `d > 1`) | `backdrop_ladder_texture_limit_per_level` (ca σ 256 px lùi F3 thay chạy `k = 0`) |
 
 ### 6.6 Adapter
 
