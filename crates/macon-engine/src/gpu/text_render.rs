@@ -177,7 +177,8 @@ impl GlyphPlace {
     }
 }
 
-/// Phần của [`TextRenderer`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)).
+/// Phần của [`TextRenderer`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)), và
+/// số mục cache glyph lúc chụp (`entries`, điểm xuất phát của `replay_entries`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TextMark {
     glyphs_dropped: u64,
@@ -185,6 +186,16 @@ pub(super) struct TextMark {
     texts_skipped: u64,
     over_budget: u64,
     atlas_full: bool,
+    entries: usize,
+}
+
+/// Một mục của cache glyph: chỗ trong atlas (`None`: glyph không có ảnh, vd. khoảng trắng) và thứ tự chèn (số mục của
+/// cache ngay trước khi chèn). Trong một khung cache chỉ lớn lên (xoá ở đầu khung), nên thứ tự là duy nhất và mục mà lần
+/// dựng đầu của một lớp chèn có thứ tự `>=` số mục lúc chụp, theo thứ tự lần dựng đó gặp glyph.
+#[derive(Clone, Copy)]
+struct Cached {
+    slot: Option<Slot>,
+    order: usize,
 }
 
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
@@ -203,11 +214,14 @@ pub(crate) struct TextRenderer {
     over_budget: u64,
     texture: wgpu::Texture,
     packer: ShelfPacker,
-    /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
-    slots: HashMap<CacheKey, Option<Slot>>,
-    /// Đã có glyph mới bị từ chối trong khung này (atlas hay cache đầy): cuối khung đòi vẽ lại sau khi xoá atlas. Cùng
-    /// cache đầy, nó chặn dàn chữ của primitive kế tiếp (`queue_text`).
+    /// Slot `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
+    slots: HashMap<CacheKey, Cached>,
     atlas_full: bool,
+    /// Chỉ trong một lần phát lại nội dung lớp (WP-LAYER 3.6 (iv), (v); `None` ở mọi đường khác): số mục cache mà lần
+    /// dựng đầu có tại điểm tương ứng. Bắt đầu bằng số mục lúc chụp; mỗi mục lần phát lại gặp (tra hay chèn) nâng nó lên
+    /// ít nhất thứ tự chèn của mục + 1. Lần phát lại duyệt cùng nội dung theo cùng thứ tự, nên đây đúng là số mục mà cổng
+    /// cache đầy của lần dựng đầu đã thấy (`queue_text`).
+    replay_entries: Option<usize>,
     /// Glyph không vẽ được từ khi tạo (atlas đầy hoặc cache đầy), để báo trong `Diagnostics`.
     glyphs_dropped: u64,
     /// Primitive chữ bỏ qua nguyên khối vì cache glyph đã đầy (không dàn chữ).
@@ -266,6 +280,7 @@ impl TextRenderer {
             packer: ShelfPacker::new(ATLAS_SIZE),
             slots: HashMap::new(),
             atlas_full: false,
+            replay_entries: None,
             glyphs_dropped: 0,
             texts_skipped: 0,
             uploaded_bytes: 0,
@@ -346,15 +361,16 @@ impl TextRenderer {
     pub(super) fn replay_mark(&self) -> TextMark {
         let Self {
             // Khôi phục: số đếm của nội dung (glyph bỏ, glyph màu chưa hỗ trợ, chữ bỏ nguyên khối), số đếm tạm của
-            // lần `queue_text` đang chạy, và cờ glyph mới bị từ chối (lần phát lại gặp lại đúng các glyph bị từ chối của
-            // nội dung nó, nên tự đặt lại cờ; giữ cờ thì cổng ở `queue_text` bỏ cả chữ mà lần dựng đầu đã vẽ được).
+            // lần `queue_text` đang chạy, và cờ glyph mới bị từ chối (cuối khung đòi vẽ lại; lần phát lại gặp lại đúng
+            // các glyph bị từ chối của nội dung nó nên tự đặt lại cờ, cờ của lần dựng bị bỏ không đòi vẽ lại thay nó).
             glyphs_dropped,
             glyphs_unsupported,
             texts_skipped,
             over_budget,
             atlas_full,
-            // Giữ: atlas và cache glyph thật (glyph đã nạp ở lần dựng đầu không tải lại, 3.6 (iv)), byte texel đã ghi
-            // thật, pipeline và tài nguyên.
+            // Giữ: atlas và cache glyph thật (glyph đã nạp ở lần dựng đầu không tải lại, 3.6 (iv); số mục lúc chụp là
+            // điểm xuất phát của `replay_entries`), byte texel đã ghi thật, pipeline và tài nguyên.
+            slots,
             pipelines: _,
             bind_group: _,
             color_pipelines: _,
@@ -363,9 +379,10 @@ impl TextRenderer {
             color_atlas: _,
             texture: _,
             packer: _,
-            slots: _,
             uploaded_bytes: _,
             unsupported: _,
+            // Trạng thái của lần phát lại đang chạy (đặt ở `begin_replay`, bỏ ở `end_replay`); `None` lúc chụp.
+            replay_entries: _,
         } = self;
         TextMark {
             glyphs_dropped: *glyphs_dropped,
@@ -373,10 +390,12 @@ impl TextRenderer {
             texts_skipped: *texts_skipped,
             over_budget: *over_budget,
             atlas_full: *atlas_full,
+            entries: slots.len(),
         }
     }
 
-    /// Trước một lần phát lại: phần khôi phục về `mark`.
+    /// Trước một lần phát lại: phần khôi phục về `mark`; cổng cache đầy của `queue_text` đếm theo lần dựng đầu
+    /// (`replay_entries`) tới [`TextRenderer::end_replay`].
     pub(super) fn begin_replay(&mut self, mark: &TextMark) {
         let TextMark {
             glyphs_dropped,
@@ -384,12 +403,26 @@ impl TextRenderer {
             texts_skipped,
             over_budget,
             atlas_full,
+            entries,
         } = *mark;
         self.glyphs_dropped = glyphs_dropped;
         self.glyphs_unsupported = glyphs_unsupported;
         self.texts_skipped = texts_skipped;
         self.over_budget = over_budget;
         self.atlas_full = atlas_full;
+        self.replay_entries = Some(entries);
+    }
+
+    /// Sau một lần phát lại: cổng cache đầy về số mục thật (đường của `main`).
+    pub(super) fn end_replay(&mut self) {
+        self.replay_entries = None;
+    }
+
+    /// Lần phát lại đang chạy gặp (tra hay chèn) mục có thứ tự chèn `order`.
+    fn replay_reach(&mut self, order: usize) {
+        if let Some(entries) = &mut self.replay_entries {
+            *entries = (*entries).max(order + 1);
+        }
     }
 
     pub(crate) fn cache_entries(&self) -> usize {
@@ -456,11 +489,13 @@ impl TextRenderer {
             ink: None,
         };
         self.over_budget = 0;
-        // Cache đã đầy VÀ đã từ chối glyph mới trong khung này: mọi glyph mới đằng nào cũng bị bỏ, nên khỏi dàn chữ
-        // (đắt: ~0,16–0,34 ms/primitive ở release) mà đếm cả primitive là bị bỏ. Cache vừa chạm trần mà chưa từ chối
-        // glyph nào thì vẫn dàn: glyph đã nạp tra được, trần chỉ chặn chèn mục MỚI (`slot`; lần phát lại nội dung lớp
-        // tra lại glyph mà lần dựng đầu đã nạp tới trần, Codex layerb4-r6 mục 1).
-        if self.atlas_full && self.slots.len() >= MAX_CACHE_ENTRIES {
+        // Cache đã đầy trong khung này: mọi glyph mới đằng nào cũng bị bỏ, nên khỏi dàn chữ (đắt:
+        // ~0,16–0,34 ms/primitive ở release) mà đếm cả primitive là bị bỏ. Ngoài lần phát lại nội dung lớp đây đúng là
+        // điều kiện của `main` (I-L1; Codex layerb4-r7 mục 1). Lần phát lại so số mục mà lần dựng đầu có tại cùng điểm
+        // (`replay_entries`): lần dựng đầu đã nạp glyph tới trần, nên số mục thật bỏ cả chữ mà nó đã vẽ được (Codex
+        // layerb4-r6 mục 1), còn số của lần dựng đầu cho đúng các quyết định của nó.
+        let entries = self.replay_entries.unwrap_or(self.slots.len());
+        if entries >= MAX_CACHE_ENTRIES {
             self.atlas_full = true;
             self.texts_skipped += 1;
             return none;
@@ -572,8 +607,9 @@ impl TextRenderer {
         admit: &mut Admit<'_, S>,
         queued_bytes: u64,
     ) -> Option<Slot> {
-        if let Some(cached) = self.slots.get(&key) {
-            return *cached;
+        if let Some(&cached) = self.slots.get(&key) {
+            self.replay_reach(cached.order);
+            return cached.slot;
         }
         if self.unsupported.contains(&key) {
             self.glyphs_unsupported += 1;
@@ -586,7 +622,7 @@ impl TextRenderer {
                 // Glyph rỗng (khoảng trắng...): nhớ để khỏi rasterize lại, trừ khi cache đã đầy
                 // (không mất gì vì không có gì để vẽ).
                 if self.slots.len() < MAX_CACHE_ENTRIES {
-                    self.slots.insert(key, None);
+                    self.insert_slot(key, None);
                 }
                 return None;
             }
@@ -668,8 +704,15 @@ impl TextRenderer {
             top: bitmap.top,
             color,
         };
-        self.slots.insert(key, Some(slot));
+        self.insert_slot(key, Some(slot));
         Some(slot)
+    }
+
+    /// Chèn mục mới vào cache glyph với thứ tự chèn = số mục hiện có (người gọi đã kiểm trần).
+    fn insert_slot(&mut self, key: CacheKey, slot: Option<Slot>) {
+        let order = self.slots.len();
+        self.slots.insert(key, Cached { slot, order });
+        self.replay_reach(order);
     }
 }
 

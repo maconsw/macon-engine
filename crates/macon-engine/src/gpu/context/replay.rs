@@ -17,7 +17,7 @@
 //! | `Accounting` (`resource/mod.rs`) | `diagnostics` (cả trường thêm sau của `Diagnostics`) | — | cấu hình, byte giữ ngoài phần dựng, `pending_instance` (chỗ giữ thật, cân bằng quanh mỗi lần dựng), `buffers_created` |
 //! | `FrameWork` (`profile.rs`) | `primitives`, `shadows`, bộ đếm và damage đặt sau phần dựng, `layers*` | — | `submits`, byte tải, buffer và target tạo, đỉnh target, thời gian, mẫu GPU |
 //! | `LayerCounters` (`gpu/draw/layer.rs`) | `nested_skipped` | — | quyết định của chính lớp (`rebuilds` cộng trước lần dựng lại), lớp con đã dựng (3.6 (iv), b6), `budget_fallbacks` |
-//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget`, `atlas_full` (cờ glyph mới bị từ chối) | — | atlas, cache glyph (không tải lại), `uploaded_bytes`, pipeline |
+//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget`, `atlas_full` (cờ glyph mới bị từ chối) | — | atlas, cache glyph (không tải lại; trong lần phát lại cổng cache đầy đếm số mục của lần dựng đầu, `replay_entries`), `uploaded_bytes`, pipeline |
 //! | `PaintState` (`gpu/paint.rs`) | `frame_stops`, `fallbacks` | — | hỗ trợ của device, giới hạn, pipeline |
 //! | `ShadowState` (`gpu/shadow.rs`) | `budget_fallbacks` | — | định dạng, pipeline |
 //! | `PathState` (`gpu/path.rs`) | `room_drops` | — | cấu hình, van và khung chờ submit (đổi sau phần dựng), sổ bộ nhớ |
@@ -170,7 +170,8 @@ impl Gpu {
         ReplayBefore { path, text_system }
     }
 
-    /// Sau một lần phát lại: mọi trường "không cộng" về `before` (lần phát lại không đếm lượt tra cache).
+    /// Sau một lần phát lại: mọi trường "không cộng" về `before` (lần phát lại không đếm lượt tra cache); cổng cache
+    /// glyph đầy về số mục thật.
     pub(in crate::gpu) fn end_replay(
         &mut self,
         before: ReplayBefore,
@@ -181,6 +182,7 @@ impl Gpu {
             text_system: text_before,
         } = before;
         self.path.end_replay(&path);
+        self.text.end_replay();
         if let (Some(system), Some(before)) = (text_system, text_before) {
             system.end_replay(&before);
         }
