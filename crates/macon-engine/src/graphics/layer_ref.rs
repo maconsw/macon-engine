@@ -133,7 +133,8 @@ pub(crate) fn round_exact(v: f64) -> u8 {
 }
 
 /// Mã mà GPU được phép lưu cho giá trị trước làm tròn `v`: hai mã kề `(⌊v⌋, ⌊v⌋ + 1)` khi phần lẻ cách `0,5` ít
-/// hơn `eps`, ngược lại một mã làm tròn đúng (trả hai lần). `eps ∈ [0, 0,5)`.
+/// hơn `eps`, ngược lại một mã làm tròn đúng (trả hai lần). `eps ∈ [0, 0,5]`; `eps = 0,5` là giới hạn: mọi `v` không
+/// nguyên cho `(⌊v⌋, ⌊v⌋ + 1)`, tức hai mã kẹp `v` (test khoảng của `blur_ref` dùng điều này).
 pub(crate) fn round_options(v: f64, eps: f64) -> (u8, u8) {
     let floor = v.floor();
     if (v - floor - 0.5).abs() < eps {
