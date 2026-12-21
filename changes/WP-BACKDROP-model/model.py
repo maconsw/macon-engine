@@ -632,7 +632,7 @@ FLOW_ITEMS = (
     ("`MAX_BACKDROPS`", "hằng", "MAX_BACKDROPS", "bk2",
      {"bk5": "backdrop_rank_ninth_falls_back", "bk9": "frame_stats_nine_backdrops", "gl6": None}, {}),
     ("`EffectEntry`", "API nội bộ", "EffectEntry", "bk2", {"gl2": None, "gl6": None, "rf2": None, "rf6": None},
-     {"bk0": "D-2, bản tạm"}),
+     {"bk0": "D-2, bản tạm", "gl0": "đo cỡ, bản tạm"}),
     ("`BackdropFilter`", "API nội bộ (`gl6` công khai)", "BackdropFilter", "bk2", {"gl6": None}, {}),
     ("`FrameStats::backdrops`", "bộ đếm", "FrameStats::backdrops", "bk2", {"gl6": None}, {}),
     ("`DisplayList::backdrop_count`", "API nội bộ", "backdrop_count", "bk2", {"bk5": "scene_reads"}, {}),
@@ -770,6 +770,37 @@ def check_margin_rules():
             fails.append(f"lề khúc xạ ca {name}: m_c giảm khi c tăng")
         prev = mc
     return fails
+
+
+# ---------------------------------------------------------------------------------------------
+# Bộ nhớ của danh sách hiệu ứng theo mốc (WP-BACKDROP 3.1, WP-GLASS R-G4; review Codex r7). CẬN TRÊN ước theo x86_64:
+# payload của biến thể (B), enum = payload lớn nhất + 4 (thẻ, căn 4; không tính tối ưu niche), `Vec`/`Box<[_]>` 24 B,
+# đầu `Arc` 16 B. Mỗi lớp có hiệu ứng: `Arc<EffectList>` = đầu `Arc` + `EffectList { entries, public }` (hai `Vec`) +
+# `entries` × cỡ `EffectEntry` + `public` × cỡ `Effect`; `rf6` gộp về một danh sách `Effect`.
+EFFECT_PAYLOAD = {"Blur": 4, "DropShadow": 8 + 4 + 16, "Backdrop": 5 * 4 + 16 + (4 + 16), "ColorMatrix": 20 * 4,
+                  "Noise": 4 + 4, "Refraction": 5 * 4}
+VEC_BYTES, ARC_HEADER_BYTES, ENUM_TAG_BYTES = 24, 16, 4
+MAX_EFFECTS_PER_LAYER = 4  # WP-BLUR 3.1; `Backdrop`, `Refraction` không tính vào trần (`0019:478`)
+
+
+def effect_ram_rows():
+    """Mỗi mốc của `api_rows` (từ `bk2`, bỏ mốc không đổi biến thể): (bước, cỡ `Effect`, cỡ `EffectEntry` hoặc None,
+    phần tử tối đa (`entries`, `public`), byte cấp phát mỗi lớp, trong đó byte của `public`)."""
+    rows, last = [], None
+    for step, pub, internal, _new, _src in api_rows():
+        if step == "bl9" or (pub, internal) == last:
+            continue
+        last = (pub, internal)
+        e = max(EFFECT_PAYLOAD[v] for v in pub) + ENUM_TAG_BYTES
+        allv = set(pub) | set(internal)
+        n = MAX_EFFECTS_PER_LAYER + sum(1 for v in ("Backdrop", "Refraction") if v in allv)
+        if step == API_STEP_ORDER[-1]:  # gộp về một danh sách `Effect` (WP-BACKDROP 3.1)
+            rows.append((step, e, None, (n, 0), ARC_HEADER_BYTES + VEC_BYTES + n * e, 0))
+            continue
+        ee = max([e] + [EFFECT_PAYLOAD[v] for v in internal]) + ENUM_TAG_BYTES
+        n_pub = MAX_EFFECTS_PER_LAYER + sum(1 for v in ("Backdrop", "Refraction") if v in pub)
+        rows.append((step, e, ee, (n, n_pub), ARC_HEADER_BYTES + 2 * VEC_BYTES + n * ee + n_pub * e, n_pub * e))
+    return tuple(rows)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1133,6 +1164,7 @@ def compute():
     put("hk_cases", tuple(cases))
     put("api_milestones", api_rows())
     put("refraction_margin_cases", tuple((name,) + margin_case(d, s) for name, d, s in MARGIN_CASES))
+    put("effect_ram_rows", effect_ram_rows())
     return out
 
 
@@ -1274,6 +1306,9 @@ PINNED = {
         ("`c` = `i32::MAX` + 1", 2147483648.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
         ("scale `1e8`", 6400000000.0, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None),
         ("scale `f32::MAX`", 2.1778070184865847e+40, 16384, (-8456, 24584), 33040, "bước 2", 2147483647, None)),
+    "effect_ram_rows": (("bk2", 32, 60, (5, 4), 492, 128), ("gl2", 32, 84, (5, 4), 612, 128),
+                        ("gl6", 84, 88, (5, 5), 924, 420), ("rf2", 84, 88, (6, 5), 1012, 420),
+                        ("rf6", 84, None, (6, 0), 544, 0)),
 }
 
 # Kết quả tính được KHÔNG ghim, mỗi khoá một lý do (chuỗi khác rỗng). `check_pin_coverage` đỏ nếu một khoá của
@@ -1561,6 +1596,15 @@ def refraction_margin_table(r):
                      "không kiểm: `Ŝ.max + m_Δ`"], rows)
 
 
+def effect_ram_table(r):
+    """Bộ nhớ danh sách hiệu ứng theo mốc (WP-BACKDROP 3.1, khoá `effect_ram_rows`): cận trên ước, x86_64."""
+    return md_table(["Mốc", "`size_of::<Effect>()` (B)", "`size_of::<EffectEntry>()` (B)",
+                     "phần tử tối đa (`entries`, `public`)", "byte cấp phát mỗi lớp", "trong đó bản sao `public`"],
+                    [[f"`{s}`", str(e), str(ee) if ee is not None else "— (gộp về `Effect`)",
+                      f"{n}, {p}" if ee is not None else f"{n} (một danh sách)", vi_int(tot), vi_int(pb)]
+                     for s, e, ee, (n, p), tot, pb in r["effect_ram_rows"]])
+
+
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
 GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
 GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
@@ -1571,6 +1615,7 @@ GENERATED[("table", "hk_bytes")] = ("WP-BACKDROP.md", hk_bytes_table)
 GENERATED[("table", "hk_ladder")] = ("WP-BACKDROP.md", hk_ladder_table)
 GENERATED[("table", "api")] = ("WP-BACKDROP.md", api_table)
 GENERATED[("table", "flow")] = ("WP-BACKDROP.md", flow_table)
+GENERATED[("table", "effect_ram")] = ("WP-BACKDROP.md", effect_ram_table)
 GENERATED[("table", "refraction_margin")] = ("WP-GLASS.md", refraction_margin_table)
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
@@ -2079,7 +2124,7 @@ def out(s=""):
 # `STRUCTS`, hàm sinh bảng) hoặc MỘT chỗ của văn bản; bộ kiểm (ghim, phủ ghim, bảng sinh, quét bảng, số gắn neo,
 # khoảng trắng) phải đỏ.
 
-_ORIG = {"panel": panel, "sum_key": sum_key}
+_ORIG = {"panel": panel, "sum_key": sum_key, "effect_ram_rows": effect_ram_rows}
 
 
 def _flow_with(i, **kw):
@@ -2204,6 +2249,8 @@ MODEL_MUTANTS = [
                                                                "rf6")}),
     ("lề", "bỏ kiểm: m_c chỉ đổi `as i32` bão hoà (bản trước review Codex r7)", {"_margin_clamp": lambda m: min(m, I32_MAX)}),
     ("lề", "kẹp lề vào `i32::MAX` thay `PARAM_CLAMP_PX`", {"PARAM_CLAMP_PX": I32_MAX}),
+    ("RAM", "bỏ bản sao `public` khỏi byte cấp phát", {"effect_ram_rows": lambda: tuple(
+        (s, e, ee, n, t - pb, 0) for s, e, ee, n, t, pb in _ORIG["effect_ram_rows"]())}),
     ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
      {"panel": lambda box, dst, sig, k=0, m=0, content=None: _ORIG["panel"](box, dst, sig, k, m)}),
     ("cull", "Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop)",
@@ -2326,7 +2373,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "lề", "phủ ghim", "quét")}
+                                "luồng", "lề", "RAM", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1

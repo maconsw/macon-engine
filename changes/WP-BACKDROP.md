@@ -214,7 +214,28 @@ Q-K1 ("Công khai một đợt ở gl6, sau gl5 và WP-SCENE cửa sổ"; trư�
 - **API công khai của WP-BLUR giữ nguyên:** `with_effects` bọc mỗi phần tử thành `EffectEntry::Effect`; `effects()` trả
   các phần tử `Effect(..)` theo thứ tự. Lớp dựng từ ngoài crate (chỉ có `with_effects`) nên luôn có `effects()` bằng cả
   danh sách. Lưu: một con trỏ `Option<Arc<EffectList>>` (`EffectList { entries, public }`, `public` là phần `Effect(..)`
-  dựng sẵn để `effects()` trả `&[Effect]`), không thêm trường cho `LayerPrimitive`; `size_of` đo ở `bk0` D-2 và `bk2`.
+  dựng sẵn để `effects()` trả `&[Effect]`), không thêm trường cho `LayerPrimitive`. **Bộ nhớ** (review Codex r7: chỉ đo
+  cỡ enum không phản ánh RAM vì `public` là bản sao): mỗi lớp có hiệu ứng cấp đầu `Arc` + `EffectList` + `entries` ×
+  `size_of::<EffectEntry>()` + `public` × `size_of::<Effect>()`, cấp đúng độ dài (`Box<[_]>` hoặc `capacity() == len()`).
+  Bảng dưới là **cận trên ước** của mô hình (khoá `effect_ram_rows`, hàm `effect_ram_rows`; x86_64: enum = payload lớn
+  nhất + 4 B thẻ, không tính tối ưu niche; `Vec` 24 B; đầu `Arc` 16 B; `entries` tối đa `MAX_EFFECTS_PER_LAYER` cộng
+  `Backdrop`, `Refraction`). **Tiêu chí (đăng ký trước, không nới ngầm):** ở mỗi mốc, số đo trên home1 của
+  `size_of::<Effect>()`, `size_of::<EffectEntry>()`, `size_of::<EffectList>()` và byte cấp phát mỗi lớp (tính từ
+  `size_of` và `capacity()`) không vượt cận trên của mốc; `size_of::<LayerPrimitive>()` không tăng so với mốc trước
+  (đo lần đầu ở `bl0` của WP-BLUR). Vượt ⇒ báo PM và chủ dự án trong PR, không sửa bảng cho vừa. Đo (báo trong mô tả PR):
+  `bk0` D-2 và WP-GLASS `gl0` (thăm dò bản tạm), `bk2`, `gl2`, `gl6`, `rf2`, `rf6`. Bản sao `public` là giá của việc giữ
+  chữ ký `effects() -> &[Effect]` tới `rf6` (gộp lại); lớn nhất ở `gl6`, `rf2`.
+
+<!-- model:table effect_ram -->
+| Mốc | `size_of::<Effect>()` (B) | `size_of::<EffectEntry>()` (B) | phần tử tối đa (`entries`, `public`) | byte cấp phát mỗi lớp | trong đó bản sao `public` |
+|---|---|---|---|---|---|
+| `bk2` | 32 | 60 | 5, 4 | 492 | 128 |
+| `gl2` | 32 | 84 | 5, 4 | 612 | 128 |
+| `gl6` | 84 | 88 | 5, 5 | 924 | 420 |
+| `rf2` | 84 | 88 | 6, 5 | 1.012 | 420 |
+| `rf6` | 84 | — (gộp về `Effect`) | 6 (một danh sách) | 544 | 0 |
+<!-- /model:table -->
+
 - **Bước công khai** chuyển biến thể riêng vào `Effect`: `gl6` (`Backdrop`, `ColorMatrix`, `Noise`), `rf6` (`Refraction`);
   xoá biến thể riêng tương ứng, đổi `From` thành `EffectEntry::Effect(Effect::X(..))`, đổi kiểu/hằng/trường sang `pub`.
   `Effect` đã `#[non_exhaustive]` từ `bl9` (WP-BLUR 3.1), nên thêm biến thể là **cộng thêm**, không phá mã ngoài crate
@@ -799,7 +820,7 @@ Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bướ
 | `DENY_BACKDROP_BYTES` | móc kiểm thử | `bk9` | `bk10` (`DM-K`) | — |
 | `DENY_SCENE_R` | móc kiểm thử | `bk5` | `bk10` (`DM-K`), `gl3` | — |
 | `MAX_BACKDROPS` | hằng | `bk2` | `bk5` (`backdrop_rank_ninth_falls_back`), `bk9` (`frame_stats_nine_backdrops`), `gl6` | — |
-| `EffectEntry` | API nội bộ | `bk2` | `gl2`, `gl6`, `rf2`, `rf6` | `bk0` (D-2, bản tạm) |
+| `EffectEntry` | API nội bộ | `bk2` | `gl2`, `gl6`, `rf2`, `rf6` | `bk0` (D-2, bản tạm), `gl0` (đo cỡ, bản tạm) |
 | `BackdropFilter` | API nội bộ (`gl6` công khai) | `bk2` | `gl6` | — |
 | `FrameStats::backdrops` | bộ đếm | `bk2` | `gl6` | — |
 | `DisplayList::backdrop_count` | API nội bộ | `bk2` | `bk5` (`scene_reads`) | — |
@@ -1052,7 +1073,8 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 - `copy_texture_to_texture` hộp con, `COPY_SRC` thêm vào mô tả viewport (ảnh hưởng nén khung đệm của driver), MSAA `Store`/
   `Load` qua đoạn: suy ra từ API wgpu, chưa chạy (D-1, D-4, D-5).
 - `size_of::<EffectEntry>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
-  (chỗ dự trữ `effects` của `L-b2`).
+  (chỗ dự trữ `effects` của `L-b2`); cận trên của bảng `table:effect_ram` (3.1) là ước theo luật bố cục giả định (thẻ 4 B,
+  không niche, `Vec` 24 B), chưa đối chiếu trình biên dịch; byte do bộ cấp phát làm tròn không tính.
 - Doctest `compile_fail` gắn trên mục `pub(crate)` (`EffectEntry`) được `cargo test --doc` chạy như crate ngoài (rustdoc
   thu doctest của mục riêng; lint `rustdoc::private_doc_tests` mặc định tắt) và ca đối chứng biên dịch được: kiểm ở `bk10`
   trên home1 (bước đầu đã có API công khai của `bl9`, 3.1); nếu không chạy thì báo PM trước khi đổi cách kiểm, không tự thêm phụ thuộc (vd. `trybuild`) khi chưa được
@@ -1164,7 +1186,8 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    ở `gl2`; `Refraction` công khai ở `gl6`; `FrameStats::backdrops` công khai ở `bk2`; `gl6` trước `gl7`), *luồng* (hai
    ca hồi quy r7: doctest đối chứng ở `bk2`, `FORCE_BACKDROP_SOLID` giao ở `bk9`; doctest mở rộng ở `gl2`; đổi bước giao
    `MAX_BACKDROPS`; đổi bước dùng `DENY_SCENE_R`; bỏ chuỗi tuần tự của WP-BACKDROP; cột "Cần" của `bk2` lệch văn bản;
-   bảng api xếp `bk3` trước `bk2`), *lề* (bỏ kiểm: chỉ `as i32` bão hoà; kẹp vào `i32::MAX`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
+   bảng api xếp `bk3` trước `bk2`), *lề* (bỏ kiểm: chỉ `as i32` bão hoà; kẹp vào `i32::MAX`), *RAM* (bỏ bản sao
+   `public`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
    không lý do), *quét* (bảng số mới viết tay, bỏ một mục miễn, miễn không lý do, ô thuần số trong bảng miễn, khoảng
    trắng cuối dòng). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.
 
