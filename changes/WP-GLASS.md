@@ -271,9 +271,18 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
 ## B.2 Thiết kế (tóm tắt; đủ cho `rf*` khi phần A xong)
 
 - **API** (ADR 4.4): `Refraction { thickness, ior, bevel, dispersion, specular }`, `new`, `with_dispersion`,
-  `with_specular`; kẹp: `thickness` NaN/âm ⇒ 0, `+∞` ⇒ `MAX_REFRACTION_OFFSET_DP` (dp; `Δ` còn bị kẹp theo QĐ-7); `ior`
-  NaN ⇒ 1, kẹp `[1, 3]`; `bevel` NaN/âm ⇒ 0 (kẹp lúc vẽ vào `[0, min(w, h)/2]`); `dispersion`, `specular` NaN ⇒ 0, kẹp
-  `[0, 1]`. Luật danh sách: `Refraction` cần `Backdrop`, tối đa một (`check_chain` có sẵn). Không texture (Q23 hoãn).
+  `with_specular`; kẹp: `thickness` NaN/âm ⇒ 0, rồi **mọi** giá trị (hữu hạn hay `+∞`) kẹp vào
+  `[0, MAX_REFRACTION_THICKNESS_DP]`, `MAX_REFRACTION_THICKNESS_DP = 1024` dp (`pub(crate)`, đề xuất của kế hoạch, ADR chỉ
+  ghi "`>= 0`"; chốt ở `rf0` cùng C-R3..C-R5); `ior` NaN ⇒ 1, kẹp `[1, 3]`; `bevel` NaN/âm ⇒ 0 (kẹp lúc vẽ vào
+  `[0, min(w, h)/2]`); `dispersion`, `specular` NaN ⇒ 0, kẹp `[0, 1]`. Hàm dựng kẹp; `with_effects` kẹp **lại** trường
+  gán thẳng và lưu bản đã kẹp (cùng quy tắc A.3.4). Luật danh sách: `Refraction` cần `Backdrop`, tối đa một
+  (`check_chain` có sẵn). Không texture (Q23 hoãn).
+  **Vì sao một trần cho mọi `thickness`** (review r2b): bản trước đưa riêng `+∞` về 64 dp trong khi giá trị hữu hạn lớn
+  hơn vẫn hợp lệ, nên `Δmax` nhảy xuống khi `thickness` tăng tới `+∞`: `ior` 1,1, `dispersion` 0 cho 18,18 dp ở
+  `thickness` 100 nhưng 11,64 dp ở `+∞` (mô hình, khoá `thickness_jump_old`). Kẹp chung làm `Δmax` không giảm theo
+  `thickness` trên cả miền (gồm `+∞` = `1e6` = 1024 dp), hữu hạn, và không đổi ca X17 (5) (`thickness` 100 < 1024,
+  `Δmax` 64); mô hình kiểm trên lưới `ior` ∈ {1; 1,0001; 1,01; 1,1; 1,5; 3} × `dispersion` ∈ {0; 0,5; 1} (khoá
+  `thickness_new_monotone`). Trần 1024 dp giữ `thickness · 2 · (1 + K_DISP)` dưới 3.072, không tràn `f32` trong shader.
 - **Biên:** `gpu/backdrop_plan.rs` đặt `m_Δ` của WP-BACKDROP 3.3: `m_Δ = ⌈Δmax × scale⌉ + [σ_px < 0,25]` khi
   `Δmax > 0`, ngược lại 0; `Δmax` theo QĐ-7 (nhánh `b = 0` ⇒ 0; trần sau tán sắc), làm tròn theo C-R1. Một chỗ (`0019:346`).
 - **Đường thu mở rộng khi σ 0** (review r1 CHẶN 1; WP-BACKDROP C-K25, 3.4 dòng 3d). `Backdrop` có `σ_px < 0,25` và
@@ -318,10 +327,10 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M) ở cả hai phương á
 |---|---|---|---|---|
 | **rf0** | Dò/ảnh mẫu trên home1 (không commit mã): ảnh `K_DISP` ∈ {0,25; 0,5; 1}, `bevel` > bán kính, `specular` cho chủ dự án (C-R3–C-R5); chi phí ba mẫu (llvmpipe, chỉ tương đối) | (báo cáo, ảnh) | `gl6` | S |
 | **rf1** | Tham chiếu CPU: trường `Δ_c` (QĐ-7), `Δmax`, lấy mẫu theo kênh, mặt nạ ở dải; X17 (a), (b), X21 (b) | `refraction_delta_max_cases` (X17 (a): tám ca của bảng B.2, kỳ vọng là hằng viết sẵn, không gọi hàm của `gpu/`), `refraction_margin_rounding_rule` (hàm làm tròn đứng riêng, đầu vào `c` viết sẵn: 16,0 ⇒ 16; 24,000000000000004 ⇒ 25; 20,000000000000004 ⇒ 21; 7,443609022556393 ⇒ 8; 0 ⇒ 0; 23,999999999999996 ⇒ 24), `refraction_reads_inside_capture` (X17 (b), gồm σ_b = 0 với vết song tuyến trên `X`), `refraction_band_delta_equals_edge` (X21 (b)), `refraction_field_symmetric` | `rf0` | M |
-| **rf2** | API `pub(crate)` `Refraction`, kẹp, `check_chain` ca thật (X2: hai `Refraction`, không `Backdrop`) | `refraction_ctor_clamps`, `with_effects_refraction_errors` | `rf1` | S |
+| **rf2** | API `pub(crate)` `Refraction`, kẹp, `check_chain` ca thật (X2: hai `Refraction`, không `Backdrop`) | `refraction_ctor_clamps`, `refraction_thickness_clamp_monotone` (`thickness` ∈ {0; 12; 100; 1.000; 1.024; 1.025; `1e6`; `f32::MAX`; `+∞`} × lưới `ior`/`dispersion` của B.2: `Δmax` không giảm, 1.025 trở lên cho cùng `Δmax` như 1.024, ca `ior` 1,1 ở `+∞` cho 64 dp), `refraction_with_effects_renormalizes` (gán thẳng NaN/`±∞` vào từng trường ⇒ `effects()` bằng kết quả hàm dựng cùng đầu vào; `layer == layer.clone()`), `with_effects_refraction_errors` | `rf1` | S |
 | **rf3** | Kế hoạch: `m_Δ` (B.2), H-K bước 2, byte, X14 (a) ca `Backdrop + Refraction` | `refraction_capture_region` (gồm σ 0: `m_Δ` có `+1`, byte `4·|Ŝ| + 4·|A|`), `refraction_ladder_step2` (gồm σ 0: bước 1 chỉ `k = 0`, bước 2 bỏ `X`), `effect_bounds_backdrop_refraction` (X17 (a): tám ca của bảng B.2 trên `effect_chain_bounds` và `gpu/backdrop_plan.rs`, kỳ vọng viết sẵn) | `rf2` | M |
 | **rf4** | GPU: `N_Δ`, `specular`, đường thu mở rộng σ 0 (pass `Cap`, B.2); X9, X17 (c), X21 (c) | `refraction_zero_thickness_matches_backdrop` (≤ 1/255, `specular = 0`), `refraction_flat_center_matches_backdrop`, `refraction_bevel_zero_matches_backdrop`, `refraction_symmetric_image`, X17 (c) `refraction_dispersion_inside_capture_gpu`, X21 (c) `refraction_band_gpu` (σ 0 ⇒ đường 3d), `refraction_sigma_zero_capture_gpu` (σ 0, `dispersion` 0 và 1, dải màu đánh dấu ngay trong mép `A`: ảnh khớp tham chiếu CPU, không kẹp cạnh; `effect_passes == 1`, `backdrop_bytes` bằng mô hình) | `rf3` | M |
-| **rf5** | Lùi, damage, `B_eff` (X18 ca refraction), X15, ngẫu nhiên, kit đột biến (X17 (d), X21 (d) và PR-1..PR-8 của B.3) | `refraction_fallback_counts_two`, `x18_refraction_*`, `refraction_random_gpu_scenes`, kit | `rf4` | M |
+| **rf5** | Lùi, damage, `B_eff` (X18 ca refraction), X15, ngẫu nhiên, kit đột biến (X17 (d), X21 (d) và PR-1..PR-10 của B.3) | `refraction_fallback_counts_two`, `x18_refraction_*`, `refraction_random_gpu_scenes`, kit | `rf4` | M |
 | **rf6** | Công khai `Refraction` (chủ dự án), `SDK.md`, ví dụ M-V4 (điều khiển nút/thanh trượt/tab, cửa sổ; CI chỉ biên dịch), đo RF-1, RF-3; 2 vòng chủ dự án | `check_user_docs.py`, doctest, bộ đo | `rf5`, WP-SCENE | M |
 
 Tổng phần B: **7 bước** (2 S: `rf0`, `rf2`; 5 M).
@@ -338,6 +347,8 @@ Kit PR (ngoài đột biến của X17 (d), X21 (d); "bắt bởi" là dự đo�
 | PR-6 | `m_Δ` không cộng `+1` khi σ 0 | X17 (a) ca (8); X17 (b) σ_b = 0 |
 | PR-7 | `B` lấy tại `p + Δ` thay `p` | X21 (c) (dải `0 < M < 1`) |
 | PR-8 | `Backdrop` lùi mà `Refraction` không đếm (`+1` thay `+2`) | `refraction_fallback_counts_two` |
+| PR-9 | `thickness = +∞` đưa riêng về 64 dp (quy tắc trước r2b) | `refraction_thickness_clamp_monotone` |
+| PR-10 | `with_effects` không kẹp lại `thickness`/`ior` gán thẳng | `refraction_with_effects_renormalizes` |
 
 ## B.4 Câu hỏi (phần B)
 
