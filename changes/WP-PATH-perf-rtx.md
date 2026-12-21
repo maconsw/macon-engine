@@ -19,7 +19,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng, định danh adapter |
 | `test_property.py` | mô hình tham chiếu ngẫu nhiên viết độc lập, đột biến cấu trúc và văn bản |
 | `test_run.py` | lịch, mã hoá, từ chối adapter, khoá (tệp, thẻ), tiến trình con không thu hồi được (mã 6), cờ thời gian, ghim HEAD, chạy trọn `--fake` |
-| `test_proctree.py` | thu hồi cả cây: logic Job Object với `JobApi` giả, cây ba cấp thật trên POSIX (trung gian đã thoát, cháu còn sống), lần chạy và build quá hạn, đột biến của cơ chế; kiểm tay Windows (mục 7, bước 6) |
+| `test_proctree.py` | thu hồi cả cây: logic Job Object với `JobApi` giả, cây ba cấp thật trên POSIX (trung gian đã thoát, cháu còn sống), lần chạy và build quá hạn, chèn lỗi vét cạn theo bảng trạng thái (mục 3.3), đột biến của cơ chế; kiểm tay Windows (mục 7, bước 6) |
 | `test_gpulock.py` | bảng trạng thái khoá × điểm kiểm, mô hình tham chiếu ngẫu nhiên, đột biến, gpu-run.sh giả với `ps` thật |
 | `test_provenance.py` | repo git nhỏ: ca cây bẩn bắt buộc, mô hình tham chiếu ngẫu nhiên của `git status`, đột biến |
 
@@ -291,6 +291,34 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
     `JobApi` giả; kịch bản mục 7 bước 6 là lần chạy đầu, chưa chạy (cần chủ dự án cho phép dùng máy dev). (3) Lệnh phụ
     ngắn (`git`, `rustc -Vv`, `cargo -V`, `nvidia-smi`, `ps`, `powercfg`, `tasklist`, qua `subprocess.run` có hạn)
     không đi qua `ProcessTree`: quá hạn thì chỉ chính tiến trình đó bị dừng.
+  - **An toàn lỗi của khởi tạo và đường dọn** (mục 1-3 của Codex pathb9rtx-r7). Mọi bước từ `Popen` (tạo, gán vào cây,
+    chạy tiếp, tạo từng luồng đọc ống và luồng chờ gốc) nằm trong MỘT khối bảo vệ của `ProcessTree`; lỗi ở bất kỳ bước
+    nào ⇒ hoàn tác (`_undo_all`): dừng cây và gốc qua handle, thu hồi gốc, xác minh cây trống bằng cùng thước của
+    `stop_and_verify` (hạn 30 s), đóng ống chưa giao cho luồng đọc, đóng handle; rồi ném `TreeError` (mã 6) nêu lỗi
+    gốc, kết quả hoàn tác ("hoàn tác xong" CHỈ khi đã xác minh; "hoàn tác KHÔNG xong" kèm từng mục còn sót) và MỌI lỗi
+    dọn. Không đường dọn nào nuốt lỗi rồi tuyên bố "đã dừng". Handle job chỉ bị bỏ SAU khi `CloseHandle` thành công;
+    đóng lỗi ⇒ handle vẫn được giữ và lỗi LUÔN được báo (một mục còn sót, kể cả khi cây đã trống). Trạng thái cuối của
+    từng bước khi nó lỗi: bảng dưới.
+
+**Bảng trạng thái của vòng đời cây.** Cột 2 là tên điểm lỗi trong `test_proctree.py`: test tự sinh điểm lỗi từ vết của
+bản giả, chèn lỗi từng điểm và MỌI cặp điểm, kiểm bất biến trên thế giới giả độc lập, và kiểm rằng mọi tên ở cột 2 đều đã
+được chèn lỗi (số điểm tự sinh không ít hơn số điểm khai báo). "Hoàn tác" như trên; "giữ" = handle không bị bỏ.
+
+| bước | điểm lỗi | bước này lỗi ⇒ tiến trình | handle job (Windows) | báo, mã |
+|---|---|---|---|---|
+| spawn: tạo job | `create` | chưa tạo | chưa có | `TreeError` ⇒ mã 6 |
+| spawn: đặt KILL_ON_JOB_CLOSE | `set_limit_flags` | chưa tạo | đóng; đóng lỗi ⇒ giữ | `TreeError` nêu cả lỗi đóng ⇒ mã 6 |
+| spawn: tạo tiến trình | `Popen` | chưa tạo | đóng; đóng lỗi ⇒ giữ | lỗi gốc ném lại; đóng lỗi ⇒ `TreeError` nêu cả hai, mã 6 |
+| attach: gán vào job | `assign` | còn treo NGOÀI job, không bao giờ chạy tiếp; hoàn tác dừng nó qua handle | đóng; lỗi ⇒ giữ | `TreeError` "hoàn tác xong" hay "hoàn tác KHÔNG xong" + mục còn sót + lỗi dọn ⇒ mã 6 |
+| attach: chạy tiếp | `resume` | trong job, có thể đã chạy; hoàn tác | đóng; lỗi ⇒ giữ | như trên |
+| start_threads: luồng stdout, stderr, chờ gốc | `Thread.start` (lần 1-3) | ĐANG CHẠY, có thể đã có cháu; hoàn tác dừng cả cây | đóng; lỗi ⇒ giữ | như trên |
+| run: luồng chờ gốc (nền) | `waitid` (POSIX; Windows: wait ở luồng nền) | không đổi; lỗi bị bỏ qua trong luồng, `communicate` trả sớm | giữ tới close | không báo ở bước này; stop vẫn dừng và xác minh cả cây |
+| stop: dừng cây | `terminate` (Windows), `killpg` (POSIX) | có thể còn | giữ tới close | lỗi gom vào "công cụ dừng"; cây xác minh trống ⇒ xong (không tin mã của công cụ); còn ⇒ mã 6 kèm lỗi |
+| stop (chỉ hoàn tác): dừng gốc qua handle | `kill_root` | gốc có thể còn (vd. treo ngoài job) | giữ tới close | như trên |
+| verify: thu hồi gốc | `wait` | chưa xác minh được gốc đã thoát | giữ tới close | một mục còn sót kèm lỗi ⇒ mã 6 |
+| verify: đếm cây | `active_processes` (Windows), `group_size` (POSIX) | không đổi; thăm dò lại tới hạn | giữ tới close | lần sau đếm được 0 ⇒ xong; tới hạn chưa đếm được ⇒ mục còn sót kèm lỗi ⇒ mã 6 |
+| close: đóng handle | `close` | không đổi | GIỮ (chỉ bỏ sau khi đóng thành công) | LUÔN là một mục còn sót, kể cả khi cây đã trống ⇒ mã 6 |
+
 - `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.
 - Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.
 - Thời gian dự kiến cho mỗi lượt (ước lượng, chưa đo trên máy này):
@@ -309,7 +337,7 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | 3 | adapter bị TỪ CHỐI: tên do bộ vẽ báo là adapter phần mềm (WARP/llvmpipe/lavapipe) hay không chứa `RTX 5060`, chạy với `--software`, hay dòng config tuyên bố điều bộ vẽ không cho biết (backend khác `unverified`, trường của một lần chọn adapter riêng). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
 | 5 | một lần kiểm khoá sau khi mở log thất bại (mục 3.3: khoá mất, đổi, chủ khoá chết hay không còn là gpu-run.sh tổ tiên...; `LOCK_CHECK` của lần kiểm đó, thông báo có `[lock:<mã>]`) |
-| 6 | không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát (xong, quá hạn, khoá mất, Ctrl+C, lỗi tạo tiến trình bận, build quá hạn), hay không tạo được tiến trình con trong cây có bảo đảm (Windows: gán vào Job Object lỗi; tiến trình con không chạy): sau khi dừng cây (Windows `TerminateJobObject`, POSIX `killpg`), driver chờ tối đa 30 s (`REAP_TIMEOUT`, mục 3.3) tới khi cây trống (Windows `ActiveProcesses` = 0, POSIX nhóm trống); còn tiến trình (hay không đếm được) thì dừng lượt, thông báo nêu cây và số tiến trình còn sót, lỗi của công cụ dừng và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
+| 6 | không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát (xong, quá hạn, khoá mất, Ctrl+C, lỗi tạo tiến trình bận, build quá hạn), hay không tạo được tiến trình con trong cây có bảo đảm (Windows: tạo job, gán vào job hay chạy tiếp lỗi; mọi hệ: tạo luồng đọc ống hay luồng chờ lỗi; tiến trình con đã tạo bị hoàn tác, thông báo nêu "hoàn tác xong" hay "hoàn tác KHÔNG xong" kèm mục còn sót và lỗi dọn; bảng trạng thái mục 3.3), hay không đóng được handle job: sau khi dừng cây (Windows `TerminateJobObject`, POSIX `killpg`), driver chờ tối đa 30 s (`REAP_TIMEOUT`, mục 3.3) tới khi cây trống (Windows `ActiveProcesses` = 0, POSIX nhóm trống); còn tiến trình (hay không đếm được) thì dừng lượt, thông báo nêu cây và số tiến trình còn sót, lỗi của công cụ dừng và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
 | 7 | HEAD, tree, toolchain hay SHA-256 nguồn đổi giữa lượt (mục 3.0) |
 | 8 | cây làm việc không sạch (mục 3.0) trước build, sau build, cuối lượt hay trước thước đo; thông báo nêu ≤ 20 mục bẩn đầu (`XY đường dẫn` của `git status`) |
 | 9 | SHA-256 của tệp chạy đo đổi trước một lần chạy dùng GPU (mục 3.0) |
@@ -574,8 +602,9 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    `rtx-tree-<số>` riêng của lần kiểm trong dòng lệnh), gốc còn chạy hay đã thoát. Thêm: dừng cây giả thất bại ⇒
   #    phải báo `còn 2 tiến trình`; chỉ dừng gốc ⇒ phải báo `còn 1 tiến trình`; lần chạy thoát bình thường để lại cháu
   #    ⇒ cháu bị dừng; lần chạy và build quá hạn; cháu xin `CREATE_BREAKAWAY_FROM_JOB` bị từ chối hay vẫn bị dừng; logic
-  #    với `JobApi` giả. Đúng: 11 dòng `TREE_CHECK <tên> ok`, dòng `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi
-  #    lệnh PowerShell không in dòng nào (không còn tiến trình nào của bước này). Một dòng `ngoại lệ TreeError ...`
+  #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: 14 dòng `TREE_CHECK <tên> ok`, dòng
+  #    `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi lệnh PowerShell không in dòng nào (không còn tiến trình nào
+  #    của bước này). Một dòng `ngoại lệ TreeError ...`
   #    (gán vào job hay chạy tiếp lỗi) nghĩa là driver sẽ từ chối chạy (mã 6) trên máy này: gửi lại nguyên văn.
   python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_proctree as t; sys.exit(t.manual_tree_check())"; echo "mã=$?"
   powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*rtx-tree' + '-*') } | Select-Object ProcessId,CommandLine"
@@ -636,9 +665,19 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   chạy hay đã thoát); dừng cây giả thất bại ⇒ báo 2 tiến trình sót; chỉ dừng gốc ⇒ báo 1; đường thường để lại cháu ⇒
   cháu bị dừng; lần chạy quá hạn ⇒ exit -1 hay mã 6; build quá hạn ⇒ mã 11 (cây đã dừng) hay mã 6; killpg không gửi khi
   gốc đã được thu hồi; `communicate` không thu hồi gốc. Giới hạn ghi bằng test: cháu tự `setsid` ngoài khả năng của
-  killpg. 12 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi vẫn chạy tiếp, bỏ kiểm
-  `ActiveProcesses`, kiểm chỉ cha, killpg thành kill(pid), bỏ `start_new_session`, chờ gốc bằng `wait()`, killpg khi gốc
-  đã thu hồi, bỏ kết quả xác minh, đường thường không dừng cây, build không hạn) phải bị bắt.
+  killpg. Chèn lỗi VÉT CẠN (mục 1-3 của Codex pathb9rtx-r7; bảng trạng thái mục 3.3): mỗi lời gọi có thể lỗi của vòng
+  đời (`start` → `stop_and_verify`) là một điểm (tên, lần thứ k), tự sinh từ vết của bản giả (Job Object và nhóm tiến
+  trình trên thế giới giả, đồng hồ giả); chèn lỗi từng điểm, mọi cặp (p, q) với q sau p trong vết của lần chỉ lỗi p, và
+  từng lời gọi ở luồng nền theo tên. Bất biến kiểm trên thế giới giả, độc lập với `proctree`: không chạy ngoài job,
+  không killpg sau khi gốc đã thu hồi; `start` lỗi mà còn tiến trình sống ⇒ `TreeError` "hoàn tác KHÔNG xong"; không
+  nuốt lỗi (mọi lỗi đã chèn có trong thông báo khi đã báo); handle mở = đóng, hay lỗi đóng đã báo VÀ handle vẫn được
+  giữ; mọi ống đã đóng. POSIX thêm tiến trình thật: mỗi `Thread.start` lỗi khi cây ba cấp đã chạy ⇒ "hoàn tác xong",
+  không còn tiến trình (kiểm bằng `ps` của test); `waitid` lỗi ⇒ vẫn dừng và xác minh được. Mọi tên điểm ở cột 2 của
+  bảng trạng thái phải đã được chèn lỗi. 19 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
+  vẫn chạy tiếp, bỏ kiểm `ActiveProcesses`, kiểm chỉ cha, killpg thành kill(pid), bỏ `start_new_session`, chờ gốc bằng
+  `wait()`, killpg khi gốc đã thu hồi, bỏ kết quả xác minh, đường thường không dừng cây, build không hạn; và của r7: bỏ
+  khối bảo vệ quanh `t.start()`, hoàn tác nuốt lỗi vẫn báo đã dừng, đặt `job = None` trước khi đóng, bỏ gom lỗi dọn,
+  lỗi đóng handle chỉ báo khi còn sót, không chờ được gốc bị nuốt, hoàn tác không dừng gốc qua handle) phải bị bắt.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,
