@@ -742,7 +742,7 @@ huỷ thật, list có lớp backdrop ⇒ `Err(Error::Device)`, `R` `Dead`, khô
 | I-K3 | Pixel đổi do lớp backdrop nằm trong `(Ŝ ∪ Out(C')) ∩ K ∩ D` | 6.4 |
 | I-K4 | Clip tổ tiên không đổi pixel trong clip: cùng lớp có/không có clip ⇒ pixel trong `K` bằng từng byte | `backdrop_clip_cut_matches_unclipped` |
 | I-K5 | Nền đứng yên, bảng dịch nguyên pixel `(Δx, Δy)` (hình, nội dung cùng dịch, vùng thu không chạm biên `G_P`) ⇒ pixel trong phần giao của hai `Ŝ` cách mép hình > 1 px bằng từng byte (lưới khung) | `backdrop_static_background_panel_moves` |
-| I-K6 | `A`, `Ŝ`, lá damage, hạng không phụ thuộc bậc `k` hay kết cục của thang | `backdrop_capture_stable_across_levels` |
+| I-K6 | `Ŝ`, lá damage, hạng không phụ thuộc bậc `k` hay kết cục của thang. `A` không phụ thuộc `k` **trong một bước** của thang: bước 1 dùng `m_Δ` của 3.3, bước 2 (WP-REFRACT bỏ khúc xạ) tính lại `A` với `m_Δ = 0` và từ đó cố định qua `k`; bước 3, 4 không có `A`. Phạm vi (review Codex r7): bất biến nói về hạ độ phân giải (`k`), không nói `A` giữ qua bước bỏ khúc xạ; `A` của bước 2 bằng `A` của cùng lớp không có `Refraction` | `backdrop_capture_stable_across_levels`, `refraction_ladder_step2` (WP-REFRACT `rf3`) |
 | I-K7 | Backdrop thấy đúng nội dung vẽ **trước** nó trong gốc (tiền tố), gồm backdrop trước đó; không thấy nội dung sau | `backdrop_over_backdrop_sees_lower`, X6 |
 | I-K8 | Tất định: cùng đầu vào ⇒ cùng byte, cùng `backdrops`, `effect_passes`, `effects_*`, `backdrop_bytes`, `backdrop_copies` | 6.4 (chạy đôi) |
 | I-K9 | Ảnh GPU trong khoảng 8 bit của mô hình (G-K2) ở mọi pixel-kênh | 6.1, 6.4 |
