@@ -703,9 +703,12 @@ class StoreModel:
 
     def __init__(self, cap, budget, mutation=None, history=True, cand_cap=MAX_PROMOTION_CANDIDATES, converts=False):
         self.cap, self.budget, self.other, self.mutation, self.history = cap, budget, 0, mutation, history
-        # Fix10 (review r10 mục 2): phía CPU của ngân sách (`max_cpu_bytes`; `cpu_other` = `reserved_cpu` +
-        # `pending_instance`), ô rảnh của pool (byte mỗi bậc) và `R`: mặc định không chạm (chỉ ca bước A.9 đặt).
-        self.cpu_budget, self.cpu_other, self.pool, self.scene, self.over_budget = HUGE, 0, [], 0, 0
+        # Fix10 (review r10 mục 2), fix11 (review r11 mục 2): phía CPU của ngân sách (`max_cpu_bytes`) và hai thành phần
+        # ngoài lớp của `Accounting::totals` (`resource/mod.rs:394-406`): `reserved_cpu` (chỉ phía CPU) và
+        # `pending_instance` (byte instance của lớp ngoài khi viewport lồng dựng lớp trong: vào cả hai phía); ô rảnh của
+        # pool (byte mỗi bậc) và `R`: mặc định không chạm (chỉ ca bước A.9 đặt).
+        self.cpu_budget, self.reserved_cpu, self.pending_instance = HUGE, 0, 0
+        self.pool, self.scene, self.over_budget = [], 0, 0
         self.begun_with = None  # fix11: (ngân sách GPU, CPU) lúc `begin` của lần thử gần nhất
         self.tables = dict(STEP_ORDER)  # bảng bước đang chạy (4.1); ca bước A.9 thay bằng bản đột biến
         if mutation == "ladder_skips_store":  # đột biến PF-13 = bỏ bước `store` của bảng `admit`
@@ -752,7 +755,8 @@ class StoreModel:
                 tuple(sorted(self.buffers.values())), tuple(sorted(self.deferred)), tuple(sorted(self.waves.items())),
                 tuple(sorted((k, tuple(e[:3])) for k, e in self.kept)), self.ledger, self.submitted, self.completed,
                 self.gpu_done, self.frame, self.in_attempt, tuple(sorted(self.pinned)), self.window, self.epoch,
-                self.budget, self.other, self.cpu_budget, self.cpu_other, tuple(self.pool), self.scene,
+                self.budget, self.other, self.cpu_budget, self.reserved_cpu, self.pending_instance, tuple(self.pool),
+                self.scene,
                 tuple(sorted(self.prev)), tuple(sorted(self.cur)), self.oracle.sig(),
                 self.linked, self.registered, self.reported, self.tex_pending, self.path_free, self.pf_diverged,
                 self.bad) + ((tuple(sorted(self.uses.items())), self.tentative) if self.converts else ())
@@ -796,9 +800,9 @@ class StoreModel:
                 if held != self.waves.get((self.epoch, mark), 0):
                     raise Violation(f"thao tác {step} ({op}): mốc {mark}: GPU còn giữ {held:,} B ≠ đợt chờ trả "
                                     f"{self.waves.get((self.epoch, mark), 0):,} B")
-        if allocated and self.held() + self.frame > self.budget:
+        if allocated and self.held() + self.pending_instance + self.frame > self.budget:
             raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách")
-        if allocated and self.cpu_other + self.frame > self.cpu_budget:
+        if allocated and self.reserved_cpu + self.pending_instance + self.frame > self.cpu_budget:
             raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách CPU")
         if self.oracle.bad:
             raise Violation(f"thao tác {step} ({op}): {self.oracle.bad}")
@@ -947,13 +951,22 @@ class StoreModel:
         return self.other + sum(self.pool) + self.scene + self.ledger
 
     def cpu_fits(self, inst):
-        """Phía CPU của `Accounting::fits` (`resource/mod.rs:407`): `reserved_cpu + pending_instance + used_here +
-        demand.instance ≤ max_cpu_bytes`. Lưới của kho là buffer GPU, không tốn CPU; byte instance tốn cả hai phía."""
-        return "no_cpu_limit" in self.mutations or self.cpu_other + self.frame + inst <= self.cpu_budget
+        """Phía CPU của `Accounting::fits` (`Accounting::totals`, `resource/mod.rs:395-398`, `:404`): `reserved_cpu +
+        live ≤ max_cpu_bytes`, `live = pending_instance + used_here + demand.instance`. Lưới của kho là buffer GPU, không
+        tốn CPU; byte instance tốn cả hai phía. Fix11 (review r11 mục 2: bản fix10 gộp hai thành phần đầu thành
+        `cpu_other`, luôn 0, nên bỏ chúng không đổi đầu ra nào): mỗi thành phần là một số hạng riêng; đột biến
+        `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`, `cpu_no_demand` bỏ đúng một số hạng ở phía CPU."""
+        if "no_cpu_limit" in self.mutations:
+            return True
+        terms = (("cpu_no_reserved", self.reserved_cpu), ("cpu_no_pending", self.pending_instance),
+                 ("cpu_no_used_here", self.frame), ("cpu_no_demand", inst))
+        return sum(b for name, b in terms if name not in self.mutations) <= self.cpu_budget
 
     def gpu_fits(self, gpu, inst):
-        """Phía GPU (`resource/mod.rs:402-406`, `:390`): phần giữ + instance của lớp + nhu cầu ≤ `max_gpu_bytes`."""
-        return "no_gpu_limit" in self.mutations or self.held() + self.frame + gpu + inst <= self.budget
+        """Phía GPU (`resource/mod.rs:399-403`, `:388`): phần giữ + `pending_instance` + instance của lớp + nhu cầu ≤
+        `max_gpu_bytes` (`pending_instance` nằm trong `live`, nên vào cả hai phía)."""
+        return ("no_gpu_limit" in self.mutations
+                or self.held() + self.pending_instance + self.frame + gpu + inst <= self.budget)
 
     def fits(self, gpu=0, inst=0):
         """`Accounting::fits` (`resource/mod.rs:386-391`): `cpu_ok && gpu ≤ max_gpu_bytes` (fix10, review r10 mục 2:
@@ -963,7 +976,7 @@ class StoreModel:
 
     def gpu_short(self, n):
         """`Accounting::gpu_short` (`resource/mod.rs:379-384`): phía GPU (gồm `R`) thiếu chỗ cho `n` byte instance."""
-        return self.held() + self.frame + n > self.budget
+        return self.held() + self.pending_instance + self.frame + n > self.budget
 
     # --- thao tác của lần thử ------------------------------------------------------------------------------------
     def begin(self, window):
@@ -2949,7 +2962,7 @@ A9_FLAG = [True]  # cờ vòng đời của `a9_verdict` (tắt chỉ để đo 
 A9_ENTRY_POINT = "a9_begin_frame"
 
 
-def a9_begin_frame(s, window=False, act=False, budget=None, cpu=None, pool=None, scene=None):
+def a9_begin_frame(s, window=False, act=False, budget=None, cpu=None, pool=None, scene=None, rcpu=None, pend=None):
     """Lối DUY NHẤT để một ca A.9 mở lần thử (fix11, review r11 chặn: bản fix10 của `a9_store` gọi `begin` rồi mới gán
     ngân sách, nên bỏ qua thu hồi đầu khung của I-F4 (c)). Trình tự như mã thật: `set_budget` (và ô rảnh, `R` còn từ
     khung trước) xảy ra GIỮA hai khung, rồi `begin` thấy ngân sách mới và thu hồi theo I-F4 (c). `act`: qua `act_begin`
@@ -2965,6 +2978,10 @@ def a9_begin_frame(s, window=False, act=False, budget=None, cpu=None, pool=None,
             s.pool = list(pool)
         if scene is not None:
             s.scene = scene
+        if rcpu is not None:
+            s.reserved_cpu = rcpu
+        if pend is not None:
+            s.pending_instance = pend
     late = A9_MUT[0] == "budget_after_begin"
     if not late:
         assign()
@@ -2977,17 +2994,24 @@ def a9_begin_frame(s, window=False, act=False, budget=None, cpu=None, pool=None,
     return s
 
 
-def a9_store(entries=(), budget=HUGE, cap=None, pool=(), scene=0, cpu=None, done=True):
+def a9_store(entries=(), budget=HUGE, cap=None, pool=(), scene=0, cpu=None, done=True, rcpu=0, pend=0):
     """Kho offscreen có các mục `entries` (cỡ `A9_ENTRY`, tạo cùng một lần thử theo thứ tự khoá: LRU theo khoá), sau
     submit; `done`: đã `read_back` (GPU xong; không: mọi mục còn bay). Rồi ngân sách, CPU, pool, `R` cho trước được đặt
-    giữa hai khung và một lần thử offscreen mới mở (`a9_begin_frame`: thu hồi đầu khung của I-F4 (c) nếu vượt)."""
+    giữa hai khung và một lần thử offscreen mới mở (`a9_begin_frame`: thu hồi đầu khung của I-F4 (c) nếu vượt).
+    `rcpu`, `pend`: `reserved_cpu`, `pending_instance` của lần thử (fix11, review r11 mục 2)."""
     s = a9_begin_frame(StoreModel(PATH_GPU_BYTES if cap is None else cap, HUGE, A9_MUT[0], history=False))
     for k in entries:
         s.promote(k, A9_ENTRY)
     s.submit()
     if done:
         s.wait()
-    return a9_begin_frame(s, budget=budget, cpu=cpu, pool=pool, scene=scene)
+    return a9_begin_frame(s, budget=budget, cpu=cpu, pool=pool, scene=scene, rcpu=rcpu, pend=pend)
+
+
+def a9_used(s, n):
+    """Lớp đã nhận `n` B instance (`used_here`) trước thao tác của ca (phép nhận chỗ thường, bảng đúng)."""
+    assert s.admit(n)
+    return s
 
 
 def a9_lifecycle_offenders(source=None):
@@ -3180,7 +3204,22 @@ A9_CASES = {
         ("CPU biên đủ", lambda tb: a9_admit(a9_store("A", 1_000, pool=(40,), scene=30, cpu=60), tb, 60),
          (True, ("A",), (40,), 30, 60, 0, None)),
         ("GPU biên đủ", lambda tb: a9_admit(a9_store((), 60), tb, 60), (True, (), (), 0, 60, 0, None)),
-        ("GPU thiếu 1 B", lambda tb: a9_admit(a9_store((), 59), tb, 60), (False, (), (), 0, 0, 1, None))),
+        ("GPU thiếu 1 B", lambda tb: a9_admit(a9_store((), 59), tb, 60), (False, (), (), 0, 0, 1, None)),
+        # Fix11 (review r11 mục 2): phía CPU có phần đã dùng KHÁC 0, mỗi thành phần của `totals` riêng (các thành phần
+        # khác 0), biên đủ và thiếu 1 B, nhận 60 B, GPU dư (1.000 B): `reserved_cpu` 20, `pending_instance` 20,
+        # `used_here` 20 (lớp đã nhận 20 B). `demand.instance`: ca "CPU biên đủ" / "chỉ thiếu CPU" ở trên.
+        ("CPU: reserved_cpu 20 B, biên đủ", lambda tb: a9_admit(a9_store((), 1_000, cpu=80, rcpu=20), tb, 60),
+         (True, (), (), 0, 60, 0, None)),
+        ("CPU: reserved_cpu 20 B, thiếu 1 B", lambda tb: a9_admit(a9_store((), 1_000, cpu=79, rcpu=20), tb, 60),
+         (False, (), (), 0, 0, 1, None)),
+        ("CPU: pending_instance 20 B, biên đủ", lambda tb: a9_admit(a9_store((), 1_000, cpu=80, pend=20), tb, 60),
+         (True, (), (), 0, 60, 0, None)),
+        ("CPU: pending_instance 20 B, thiếu 1 B", lambda tb: a9_admit(a9_store((), 1_000, cpu=79, pend=20), tb, 60),
+         (False, (), (), 0, 0, 1, None)),
+        ("CPU: used_here 20 B, biên đủ", lambda tb: a9_admit(a9_used(a9_store((), 1_000, cpu=80), 20), tb, 60),
+         (True, (), (), 0, 80, 0, None)),
+        ("CPU: used_here 20 B, thiếu 1 B", lambda tb: a9_admit(a9_used(a9_store((), 1_000, cpu=79), 20), tb, 60),
+         (False, (), (), 0, 20, 1, None))),
     # Room của A.7 (review r10 mục 4): ngân sách 100 B, bậc ô rảnh 40 B, `R`.
     "room": (
         ("vừa", lambda tb: a9_room(tb, (60,), 100, 40), ((True,), (40,), 0, 0, None)),
@@ -3210,7 +3249,8 @@ A9_CASES = {
 # Đột biến có tên (không phải đổi bảng): mỗi cái phải đỏ ở ít nhất một ca của thao tác ghi kèm.
 A9_NAMED = (("no_cpu_limit", ("use", "promote", "admit")), ("no_gpu_limit", ("use", "promote", "admit")),
             ("wait_clears_deferred", ("reclaim",)), ("release_only_if_enough", ("room",)),
-            ("budget_after_begin", ("use", "admit")))
+            ("budget_after_begin", ("use", "admit")), ("cpu_no_reserved", ("admit",)), ("cpu_no_pending", ("admit",)),
+            ("cpu_no_used_here", ("admit",)), ("cpu_no_demand", ("use", "promote", "admit")))
 
 
 def step_mutants(op):
