@@ -1431,10 +1431,73 @@ struct BurstFrame {
     dropped: u64,
 }
 
+/// Phần của `Context` mà `BurstApp::step` dùng. Tách ra để test đi qua đúng đường xử lý sự kiện (`step`) với một
+/// ngữ cảnh giả, không cửa sổ, không GPU (mục 7 của Codex pathb9rtx-r5).
+trait BurstCtx {
+    /// Định danh hẹn giờ (`TimerId` ở `Context`).
+    type Timer: Copy + PartialEq;
+    /// Số đo của lần thử khung gần nhất đã kết thúc.
+    fn frame_stats(&self) -> FrameStats;
+    /// `(paths_deferred, paths_dropped)` cộng dồn (`ResourceStats::diagnostics`).
+    fn path_counters(&self) -> (u64, u64);
+    fn set_profile_level(&mut self, level: ProfileLevel);
+    fn request_redraw(&mut self);
+    fn draw(&mut self, list: DisplayList);
+    fn set_timer_after(&mut self, delay: Duration) -> Result<Self::Timer, String>;
+    fn cancel_timer(&mut self, id: Self::Timer);
+    fn exit(&mut self);
+}
+
+impl BurstCtx for Context<'_> {
+    type Timer = TimerId;
+
+    fn frame_stats(&self) -> FrameStats {
+        Context::frame_stats(self)
+    }
+
+    fn path_counters(&self) -> (u64, u64) {
+        let d = self.resource_stats().diagnostics;
+        (d.paths_deferred, d.paths_dropped)
+    }
+
+    fn set_profile_level(&mut self, level: ProfileLevel) {
+        Context::set_profile_level(self, level);
+    }
+
+    fn request_redraw(&mut self) {
+        Context::request_redraw(self);
+    }
+
+    fn draw(&mut self, list: DisplayList) {
+        Context::draw(self, list);
+    }
+
+    fn set_timer_after(&mut self, delay: Duration) -> Result<TimerId, String> {
+        Context::set_timer_after(self, delay).map_err(|e| e.to_string())
+    }
+
+    fn cancel_timer(&mut self, id: TimerId) {
+        Context::cancel_timer(self, id);
+    }
+
+    fn exit(&mut self) {
+        Context::exit(self);
+    }
+}
+
+/// Sự kiện mà `BurstApp::step` xử lý (`BurstApp::event` đổi từ `PlatformEvent`).
+enum BurstEvent<T> {
+    Resized,
+    Redraw,
+    Timer(T),
+    Other,
+}
+
 /// App headless của phần `burst`: đợt 0 khởi động rồi `bursts - 1` đợt đo; mỗi đợt một list mới toàn path mới, vẽ
 /// lại đúng list đó ở mọi khung tới khi một khung không còn path hoãn. Khung sau khung đầu do bộ vẽ tự xin (van
 /// redraw, I-P11); khi van dừng mà path còn hoãn, app tự xin khung và đếm `app_requested` (khác 0 là lệch I-P11).
-struct BurstApp {
+/// `T`: định danh hẹn giờ của ngữ cảnh (`BurstCtx::Timer`; test dùng ngữ cảnh giả).
+struct BurstApp<T = TimerId> {
     name: &'static str,
     bursts: usize,
     burst: usize,
@@ -1445,7 +1508,7 @@ struct BurstApp {
     deferred: u64,
     dropped: u64,
     last_delta: Option<u64>,
-    timer: Option<TimerId>,
+    timer: Option<T>,
     app_requested: Arc<Mutex<Vec<usize>>>,
     frames: Arc<Mutex<Vec<BurstFrame>>>,
     summary: Arc<Mutex<Vec<usize>>>,
@@ -1458,7 +1521,7 @@ fn locked<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
         .map_err(|_| "mutex của phần burst bị đầu độc (một luồng đã panic)".to_string())
 }
 
-impl BurstApp {
+impl<T: Copy + PartialEq> BurstApp<T> {
     /// App của một kịch bản: `bursts` đợt (đợt 0 khởi động), kết quả ghi vào các kênh dùng chung với người gọi.
     fn new(
         name: &'static str,
@@ -1505,13 +1568,13 @@ impl BurstApp {
     }
 
     /// Ghi lỗi rồi dừng vòng lặp. Khoá lỗi bị đầu độc vẫn được ghi (lấy dữ liệu bên trong): lỗi không được mất.
-    fn fail(&mut self, ctx: &mut Context, message: String) {
+    fn fail<C: BurstCtx>(&mut self, ctx: &mut C, message: String) {
         *self.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
         ctx.exit();
     }
 
     /// Ghi lần thử vừa xong (nếu có lần mới); lỗi nếu lỡ một lần thử.
-    fn observe(&mut self, ctx: &Context) -> Result<(), String> {
+    fn observe<C: BurstCtx>(&mut self, ctx: &C) -> Result<(), String> {
         let stats = ctx.frame_stats();
         if stats.frame_attempt_id <= self.last_attempt {
             return Ok(());
@@ -1523,11 +1586,11 @@ impl BurstApp {
             ));
         }
         self.last_attempt = stats.frame_attempt_id;
-        let d = ctx.resource_stats().diagnostics;
-        let deferred = d.paths_deferred - self.deferred;
-        let dropped = d.paths_dropped - self.dropped;
-        self.deferred = d.paths_deferred;
-        self.dropped = d.paths_dropped;
+        let (paths_deferred, paths_dropped) = ctx.path_counters();
+        let deferred = paths_deferred - self.deferred;
+        let dropped = paths_dropped - self.dropped;
+        self.deferred = paths_deferred;
+        self.dropped = paths_dropped;
         self.last_delta = Some(deferred);
         locked(&self.frames)?.push(BurstFrame {
             burst: self.burst,
@@ -1539,18 +1602,15 @@ impl BurstApp {
         Ok(())
     }
 
-    fn arm(&mut self, ctx: &mut Context) -> Result<(), String> {
+    fn arm<C: BurstCtx<Timer = T>>(&mut self, ctx: &mut C) -> Result<(), String> {
         if let Some(old) = self.timer.take() {
             ctx.cancel_timer(old);
         }
-        self.timer = Some(
-            ctx.set_timer_after(BURST_SETTLE)
-                .map_err(|e| e.to_string())?,
-        );
+        self.timer = Some(ctx.set_timer_after(BURST_SETTLE)?);
         Ok(())
     }
 
-    fn start_burst(&mut self, ctx: &mut Context) -> Result<(), String> {
+    fn start_burst<C: BurstCtx>(&mut self, ctx: &mut C) -> Result<(), String> {
         self.list = path_fixtures::burst_list(self.name, self.burst)?;
         self.frame_in_burst = 0;
         self.last_delta = None;
@@ -1559,20 +1619,26 @@ impl BurstApp {
         Ok(())
     }
 
-    fn step(&mut self, event: PlatformEvent, ctx: &mut Context) -> Result<(), String> {
+    /// Xử lý một sự kiện. Cận `BURST_MAX_FRAMES` được kiểm ở cả hai nhánh tạo khung: `Redraw` (`count_frame`) và
+    /// `Timer` khi app tự xin khung (`frames_left`).
+    fn step<C: BurstCtx<Timer = T>>(
+        &mut self,
+        event: BurstEvent<T>,
+        ctx: &mut C,
+    ) -> Result<(), String> {
         match event {
-            PlatformEvent::Resized { .. } if !self.started => {
+            BurstEvent::Resized if !self.started => {
                 self.started = true;
                 ctx.set_profile_level(ProfileLevel::Timings);
                 self.start_burst(ctx)?;
             }
-            PlatformEvent::RedrawRequested => {
+            BurstEvent::Redraw => {
                 self.observe(ctx)?;
                 self.count_frame()?;
                 ctx.draw(self.list.clone());
                 self.arm(ctx)?;
             }
-            PlatformEvent::Timer(id) if Some(id) == self.timer => {
+            BurstEvent::Timer(id) if Some(id) == self.timer => {
                 self.timer = None;
                 self.observe(ctx)?;
                 if self.last_delta == Some(0) {
@@ -1603,6 +1669,12 @@ impl BurstApp {
 
 impl App for BurstApp {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        let event = match event {
+            PlatformEvent::Resized { .. } => BurstEvent::Resized,
+            PlatformEvent::RedrawRequested => BurstEvent::Redraw,
+            PlatformEvent::Timer(id) => BurstEvent::Timer(id),
+            _ => BurstEvent::Other,
+        };
         if let Err(e) = self.step(event, ctx) {
             self.fail(ctx, e);
         }
@@ -1678,7 +1750,7 @@ fn path_bursts(args: &Args) -> Result<(), String> {
         let summary = Arc::new(Mutex::new(Vec::new()));
         let error = Arc::new(Mutex::new(None));
         let app_requested = Arc::new(Mutex::new(Vec::new()));
-        let app = BurstApp::new(
+        let app: BurstApp = BurstApp::new(
             name,
             args.rounds + 1,
             app_requested.clone(),
@@ -2190,7 +2262,8 @@ mod tests {
     //! `cargo test -p macon-engine --example frame_report`.
     use super::*;
 
-    fn app() -> BurstApp {
+    /// App `B1` trên ngữ cảnh giả (`FakeCtx`: hẹn giờ là số `u32`).
+    fn app() -> BurstApp<u32> {
         BurstApp::new(
             "B1",
             2,
@@ -2199,6 +2272,98 @@ mod tests {
             Arc::default(),
             Arc::default(),
         )
+    }
+
+    /// Ngữ cảnh giả của `BurstApp::step`: test đặt lần thử khung đã kết thúc và bộ đếm path hoãn; hẹn giờ là số tăng
+    /// dần (`timer` = hẹn giờ đặt gần nhất); đếm số lần xin khung.
+    #[derive(Default)]
+    struct FakeCtx {
+        stats: FrameStats,
+        deferred: u64,
+        timer: u32,
+        redraws: usize,
+        exited: bool,
+    }
+
+    impl FakeCtx {
+        /// Một lần thử khung kết thúc và còn path hoãn (van redraw chưa dừng).
+        fn attempt_with_deferred_paths(&mut self) {
+            self.stats.frame_attempt_id += 1;
+            self.deferred += 1;
+        }
+    }
+
+    impl BurstCtx for FakeCtx {
+        type Timer = u32;
+
+        fn frame_stats(&self) -> FrameStats {
+            self.stats
+        }
+
+        fn path_counters(&self) -> (u64, u64) {
+            (self.deferred, 0)
+        }
+
+        fn set_profile_level(&mut self, _level: ProfileLevel) {}
+
+        fn request_redraw(&mut self) {
+            self.redraws += 1;
+        }
+
+        fn draw(&mut self, _list: DisplayList) {}
+
+        fn set_timer_after(&mut self, _delay: Duration) -> Result<u32, String> {
+            self.timer += 1;
+            Ok(self.timer)
+        }
+
+        fn cancel_timer(&mut self, _id: u32) {}
+
+        fn exit(&mut self) {
+            self.exited = true;
+        }
+    }
+
+    /// App đã khởi động (`Resized`) rồi nhận `frames` sự kiện `Redraw`, mỗi khung còn path hoãn.
+    fn redrawn(frames: usize) -> (BurstApp<u32>, FakeCtx) {
+        let mut a = app();
+        let mut ctx = FakeCtx::default();
+        a.step(BurstEvent::Resized, &mut ctx).expect("khởi động");
+        for _ in 0..frames {
+            ctx.attempt_with_deferred_paths();
+            a.step(BurstEvent::Redraw, &mut ctx).expect("trong cận");
+        }
+        (a, ctx)
+    }
+
+    /// Mục 7 của Codex pathb9rtx-r5: QUA `step`, chuỗi `Redraw` tự tiếp tục (hẹn giờ không bao giờ tới) bị chặn ở
+    /// đúng `BURST_MAX_FRAMES` khung của đợt.
+    #[test]
+    fn redraw_events_are_bounded() {
+        let (mut a, mut ctx) = redrawn(BURST_MAX_FRAMES);
+        ctx.attempt_with_deferred_paths();
+        let e = a.step(BurstEvent::Redraw, &mut ctx).expect_err("vượt cận");
+        assert!(e.contains("quá 1000 khung"), "{e}");
+    }
+
+    /// Mục 7 của Codex pathb9rtx-r5: QUA `step`, hẹn giờ tới khi van redraw dừng mà path còn hoãn: app xin thêm khung
+    /// khi còn trong cận, và KHÔNG xin (lỗi) khi khung kế tiếp vượt `BURST_MAX_FRAMES`.
+    #[test]
+    fn timer_events_ask_for_frames_only_within_the_bound() {
+        let (mut a, mut ctx) = redrawn(1);
+        let asked = ctx.redraws;
+        a.step(BurstEvent::Timer(ctx.timer), &mut ctx)
+            .expect("trong cận");
+        assert_eq!(ctx.redraws, asked + 1, "app xin một khung");
+
+        let (mut a, mut ctx) = redrawn(BURST_MAX_FRAMES);
+        let asked = ctx.redraws;
+        let e = a
+            .step(BurstEvent::Timer(ctx.timer), &mut ctx)
+            .expect_err("khung kế tiếp vượt cận");
+        assert!(e.contains("quá 1000 khung"), "{e}");
+        assert_eq!(ctx.redraws, asked, "không xin khung vượt cận");
+        assert!(!ctx.exited);
     }
 
     /// Mục 7 của Codex pathb9rtx-r3: chuỗi `RedrawRequested` tự tiếp tục (nhánh `Timer` không bao giờ tới) bị chặn ở
