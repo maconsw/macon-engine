@@ -997,6 +997,21 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked --
   --skip offscreen_` (37 dòng `test result: ok`, 1.606 passed, 0 failed), `python3 tools/check_boundaries.py` (OK), rồi
   `model.py --check` lần nữa ⇒ `REMOTE_EXIT=0`. Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
+- 2026-12-21: fix3 theo review Codex r3 (2 chặn, 2 nên sửa, 1 nhỏ) và quyết định thiết kế của PM: bỏ "thu hồi tạm + hoàn
+  tác"; thu hồi tự nguyện chỉ chạm mục rảnh GPU đã xong, drop buffer và trả byte ngay, thả bắt buộc drop ngay và giữ byte
+  chờ trả tới mốc; bất biến sổ kiểm sau mọi thao tác (I-F2, I-F12 (c) viết lại), mô hình tham chiếu ngẫu nhiên A.6 với
+  đột biến cơ chế r3; đứng riêng theo lượt thực tế của `BatchPlan::push` (đứng riêng tạm, chuyển khi gộp; I-F10 (b) bỏ,
+  I-F11 viết lại, cảnh A/B H5, mô hình A.7); mốc `completed` của cửa sổ tiến độc lập GPU timing và byte chờ trả (callback
+  sau mọi submit, `poll(Poll)` đầu mọi lần vẽ khi kho có mục; test callback thật chuyển sang f3); miền đo H-4 là miền hình
+  học đầy đủ (I-F9 (b3)); công thức `390·steps` của tô Bézier sửa cho khớp mô hình. Kiểm phát hiện bằng mã: chặn 2 đúng về
+  lớp lỗi, nhưng ca đầu (path B cùng clip bị cull giữa A và C) không làm quy tắc r3 lệch; các ca chữ không glyph, nhóm
+  clip rỗng, path bị cull trong nhóm clip khác thì có (A.7). Kết quả chạy trên home1 (`remote-check.sh`, cây ở `d7ef920`,
+  một lượt nối bằng `&&` với `set -o pipefail`): `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒
+  `MODEL_CHECK=OK`; `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest discover -s tools` ⇒ 307 test
+  OK; `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; `RUSTDOCFLAGS="-D warnings"
+  cargo doc --workspace --no-deps --locked`; `cargo test --workspace --locked -- --skip offscreen_` (37 dòng `test result:
+  ok`, 1.610 passed, 0 failed); `python3 tools/check_boundaries.py` (OK) ⇒ `REMOTE_EXIT=0`. Test GPU `offscreen_*` bị bỏ
+  qua theo lệnh cổng; không có mã sản phẩm mới.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
