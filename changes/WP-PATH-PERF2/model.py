@@ -618,6 +618,9 @@ class StoreModel:
 
     def __init__(self, cap, budget, mutation=None, history=True, cand_cap=MAX_PROMOTION_CANDIDATES, converts=False):
         self.cap, self.budget, self.other, self.mutation, self.history = cap, budget, 0, mutation, history
+        # Fix10 (review r10 mục 2): phía CPU của ngân sách (`max_cpu_bytes`; `cpu_other` = `reserved_cpu` +
+        # `pending_instance`), ô rảnh của pool (byte mỗi bậc) và `R`: mặc định không chạm (chỉ ca bước A.9 đặt).
+        self.cpu_budget, self.cpu_other, self.pool, self.scene, self.over_budget = HUGE, 0, [], 0, 0
         self.cand_cap, self.cap_skipped = cand_cap, 0
         # Lần dùng mục kho của các lần vẽ đứng riêng tạm trong lần thử (khoá → số), lần vẽ đứng riêng tạm gần nhất
         # (khoá, kết cục, đã ghi `cur`), số mục thả vì chuyển. Chỉ phép chuyển đọc chúng; bảng chữ vét cạn không có phép
@@ -659,7 +662,8 @@ class StoreModel:
                 tuple(sorted(self.buffers.values())), tuple(sorted(self.deferred)), tuple(sorted(self.waves.items())),
                 tuple(sorted((k, tuple(e[:3])) for k, e in self.kept)), self.ledger, self.submitted, self.completed,
                 self.gpu_done, self.frame, self.in_attempt, tuple(sorted(self.pinned)), self.window, self.epoch,
-                self.budget, self.other, tuple(sorted(self.prev)), tuple(sorted(self.cur)), self.oracle.sig(),
+                self.budget, self.other, self.cpu_budget, self.cpu_other, tuple(self.pool), self.scene,
+                tuple(sorted(self.prev)), tuple(sorted(self.cur)), self.oracle.sig(),
                 self.linked, self.registered, self.reported, self.tex_pending, self.path_free, self.pf_diverged,
                 self.bad) + ((tuple(sorted(self.uses.items())), self.tentative) if self.converts else ())
 
@@ -702,8 +706,10 @@ class StoreModel:
                 if held != self.waves.get((self.epoch, mark), 0):
                     raise Violation(f"thao tác {step} ({op}): mốc {mark}: GPU còn giữ {held:,} B ≠ đợt chờ trả "
                                     f"{self.waves.get((self.epoch, mark), 0):,} B")
-        if allocated and self.other + self.ledger + self.frame > self.budget:
+        if allocated and self.held() + self.frame > self.budget:
             raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách")
+        if allocated and self.cpu_other + self.frame > self.cpu_budget:
+            raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách CPU")
         if self.oracle.bad:
             raise Violation(f"thao tác {step} ({op}): {self.oracle.bad}")
         if self.history and self.oracle.compare and (self.prev != self.oracle.last or self.cur != self.oracle.attempt):
@@ -808,8 +814,28 @@ class StoreModel:
         if self.uses.get(key, 0) and self.bad is None:
             self.bad = f"thả mục {key} (trả byte) khi {self.uses[key]} PathDraw còn giữ handle buffer"
 
-    def fits(self, n):
-        return self.other + self.ledger + self.frame + n <= self.budget
+    def held(self):
+        """Byte GPU đang giữ ngoài lớp đang dựng: phần khác, ô rảnh của pool, `R`, byte kho (sống + chờ trả)."""
+        return self.other + sum(self.pool) + self.scene + self.ledger
+
+    def cpu_fits(self, inst):
+        """Phía CPU của `Accounting::fits` (`resource/mod.rs:407`): `reserved_cpu + pending_instance + used_here +
+        demand.instance ≤ max_cpu_bytes`. Lưới của kho là buffer GPU, không tốn CPU; byte instance tốn cả hai phía."""
+        return "no_cpu_limit" in self.mutations or self.cpu_other + self.frame + inst <= self.cpu_budget
+
+    def gpu_fits(self, gpu, inst):
+        """Phía GPU (`resource/mod.rs:402-406`, `:390`): phần giữ + instance của lớp + nhu cầu ≤ `max_gpu_bytes`."""
+        return "no_gpu_limit" in self.mutations or self.held() + self.frame + gpu + inst <= self.budget
+
+    def fits(self, gpu=0, inst=0):
+        """`Accounting::fits` (`resource/mod.rs:386-391`): `cpu_ok && gpu ≤ max_gpu_bytes` (fix10, review r10 mục 2:
+        bản trước chỉ kiểm GPU). `gpu` = byte GPU cố định (`Demand::gpu`: lưới của mục kho mới), `inst` = byte instance
+        (`Demand::instance`). Đột biến `no_cpu_limit`, `no_gpu_limit`: bỏ một phía."""
+        return self.cpu_fits(inst) and self.gpu_fits(gpu, inst)
+
+    def gpu_short(self, n):
+        """`Accounting::gpu_short` (`resource/mod.rs:379-384`): phía GPU (gồm `R`) thiếu chỗ cho `n` byte instance."""
+        return self.held() + self.frame + n > self.budget
 
     # --- thao tác của lần thử ------------------------------------------------------------------------------------
     def begin(self, window):
@@ -818,9 +844,9 @@ class StoreModel:
         self.path_free, self.pf_diverged = True, False
         if window and (self.entries or self.waves):
             self.learn()  # `poll(Poll)` mỗi lần vẽ khi kho có mục (sống hay chờ trả), độc lập GPU timing
-        if self.other + self.ledger > self.budget:  # ngân sách vừa giảm (I-F4 (c)): chỉ mục trả ngay được
+        if self.held() > self.budget:  # ngân sách vừa giảm (I-F4 (c)): chỉ mục trả ngay được
             for key in self.idle_releasable():
-                if self.other + self.ledger <= self.budget:
+                if self.held() <= self.budget:
                     break
                 self.evict(key)
 
@@ -829,8 +855,9 @@ class StoreModel:
         tự nguyện LRU mục rảnh trả ngay được tới khi vừa trần (thu hồi NỘI BỘ theo trần, ngoại lệ duy nhất của "không
         thả gì"; nó cũng giảm byte kho, tức `gpu_bytes_held`); vẫn không vừa trần ⇒ không nâng. (2) Rồi NGÂN SÁCH, không
         thả thêm gì (không ô pool, không `R`, không thu hồi thêm vì ngân sách): byte ngoài kho + byte kho (sau (1)) + byte
-        khung đã nhận + lưới + 36 B ≤ ngân sách; không vừa ⇒ không nâng, và mục đã thu hồi ở (1) không trở lại (thu hồi
-        là thật; đếm `evict_then_refused`)."""
+        khung đã nhận + lưới + 36 B ≤ ngân sách GPU VÀ (fix10, review r10 mục 2) phía CPU + byte khung đã nhận + 36 B ≤
+        `max_cpu_bytes` (`Accounting::fits` với `Demand { gpu: lưới, instance: 36 }`); không vừa ⇒ không nâng, và mục
+        đã thu hồi ở (1) không trở lại (thu hồi là thật; đếm `evict_then_refused`)."""
         evicted = 0
         if self.ledger + size > self.cap:
             for k in self.idle_releasable():
@@ -838,7 +865,7 @@ class StoreModel:
                     break
                 self.evict(k)
                 evicted += 1
-        if self.ledger + size > self.cap or not self.fits(size + LONE_RECORD):
+        if self.ledger + size > self.cap or not self.fits(size, LONE_RECORD):
             self.stats["refused"] += 1
             self.stats["evict_then_refused"] += 1 if evicted else 0
             return False
@@ -856,20 +883,21 @@ class StoreModel:
 
     def use(self, key):
         """Dùng một mục đã có TRƯỚC thao tác (không gọi sau `promote` thành công: `promote` đã nhận 36 B của nó)."""
-        if not self.fits(LONE_RECORD):
+        if not self.fits(0, LONE_RECORD):
             return False
         self.frame += LONE_RECORD
         self.pinned.add(key)
         return True
 
     def admit(self, n):
-        """Phép nhận chỗ thường của một primitive: thiếu chỗ thì thang (2): thả mục rảnh trả ngay được của kho, LRU."""
-        if not self.fits(n) and self.mutation != "ladder_skips_store":
+        """Phép nhận chỗ thường của một primitive: thiếu chỗ GPU thì thang (2): thả mục rảnh trả ngay được của kho,
+        LRU; chỉ thiếu CPU thì không thả gì (thả byte GPU không giúp, `gpu/draw.rs:1745`, `gpu/admit.rs:137-140`)."""
+        if not self.fits(0, n) and self.mutation != "ladder_skips_store":
             for key in self.idle_releasable():
-                if self.fits(n):
+                if self.fits(0, n) or not self.gpu_short(n):
                     break
                 self.evict(key)
-        if not self.fits(n):
+        if not self.fits(0, n):
             return False
         self.frame += n
         return True
@@ -941,8 +969,8 @@ class StoreModel:
     def reserve(self, n):
         """Phép nhận chỗ của primitive khác path (`admit`). Ở lần thử chưa vẽ path nào (list không path) so với chuỗi kho
         tắt (I-F3 (b) và I-F10 (c), review r5 mục 2)."""
-        store_off = self.other + self.frame + n <= self.budget
-        in_scope = (self.other + self.ledger + self.frame + n <= self.budget
+        store_off = self.other + self.frame + n <= self.budget and self.cpu_fits(n)
+        in_scope = (self.held() + self.frame + n <= self.budget
                     or (not self.waves and all(e[1] <= self.completed for e in self.entries.values())))
         ok = self.admit(n)
         if self.path_free and not self.pf_diverged and ok != store_off:
