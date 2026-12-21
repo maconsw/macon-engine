@@ -1,0 +1,1190 @@
+"""Parser và kết luận của đường đo GPU thật WP-PATH b9 trên Windows (issue #177; tài liệu `changes/WP-PATH-perf-rtx.md`).
+
+Đọc log THÔ của `run.py` (driver), kiểm bằng BẢNG KHOÁ (`CROSS_RULES`, mã ô trong ngoặc vuông ở cuối mỗi thông báo) và
+kết luận theo quy tắc đã đăng ký ở `changes/WP-PATH.md` mục 7.1 ("Đăng ký b9"), KHÔNG nới tiêu chí.
+
+Dùng (từ gốc repo):
+  python changes/WP-PATH-perf-rtx/parse.py --gauge <rtx-gauge.log>                 thước đo tải nền: GAUGE=PASS|FAIL
+  python changes/WP-PATH-perf-rtx/parse.py --run <rtx-P1.log>                      báo cáo một lượt
+  python changes/WP-PATH-perf-rtx/parse.py --verdict <rtx-P1.log> <rtx-P2.log> --gauge <rtx-gauge.log>
+                                                                                   kết luận hai lượt (VERDICT=)
+  python changes/WP-PATH-perf-rtx/parse.py --lint <stdout> --kind path|path-gpu --msaa Off|X4|Auto --round R
+                                                                                   kiểm dạng đầu ra của MỘT lần chạy
+                                                                                   frame_report (không kết luận)
+  Thêm `--allow-fake` để đọc log `fake=1` (dữ liệu giả của `run.py --fake`): mỗi dòng máy đọc thành `FAKE <dòng>` với
+  mọi `=` đổi thành `: ` (không token `VERDICT=` nào) và mã thoát = mã gốc + 7 (7 hay 8), không bao giờ 0.
+
+Mã thoát: 2 log sai (ô E, hay lỗi nội bộ: không bao giờ 0/1); 1 số tất định lệch giữa các vòng (ô D) hay thước đo
+không đạt; 0 còn lại. Kết luận nằm ở dòng `VERDICT=`, không ở mã thoát.
+
+TÁI DÙNG KIT LINUX (chống lệch). Phần dùng chung với `changes/WP-PATH-perf/parse.py` (tách trường và kiểu/miền của dòng
+`PATHM`, bảng `SCHEMA` của năm loại dòng `PATHM`, hằng đăng ký `PATH_ROUNDS`, `PATH_FRAMES`, `HIT_PATHS`, `HIT_CLOSED`,
+`MISS_CASES`, `BURSTS`, `BURST_SCALES`, `LOAD`, `MIN_CLEAN_PATH`, dải thước đo `GAUGE_BANDS`, số học hữu tỉ, quy tắc khoá
+`key_status`, gộp hai lượt `combine`, kiểm chuỗi khung `_frames_of`) được IMPORT từ chính tệp đó, không chép. Trước khi
+import, parser so SHA-256 của tệp (CRLF đổi LF) với `LINUX_PARSE_SHA256` ghim dưới; khác ⇒ PARSE_ERROR [kit.linux], mã
+2: mọi sửa ở kit Linux buộc người sửa xem lại phần dùng chung ở đây rồi ghim lại (test `test_pins_the_linux_parser`).
+Băm này cũng nằm ở `RTX_META linux_parse=` của mọi log và phải khớp [meta.linux]. Phần riêng của đường Windows (dòng
+`PATHG`, ảnh chụp CPU của Windows, metadata, lịch ba cấu hình MSAA) viết ở đây, mã ô của phần `PATHM` giữ đúng tên ô
+của kit Linux để đối chiếu.
+
+THƯỚC ĐO TẢI NỀN. 7.1: vòng sạch khi `tải_ngoài < 1,0` (lõi). Cùng công thức, nguồn số Windows (`run.py`):
+tải_ngoài = (Δbusy − Δcây) · 100 / Δwall_ns, busy = kernel + user − idle của `GetSystemTimes` (100 ns), cây = CPU của
+driver + CPU của các lần chạy đã xong trong vòng. Nguồn số mới nên phải qua thước đo (`--gauge`, k = 0 1 2 2 1 0 tiến
+trình bận, dải `GAUGE_BANDS` của kit Linux) và `--verdict` đòi log thước đo ĐẠT trên cùng máy, cùng kit [gauge.pass].
+
+KẾT LUẬN (một lượt; hai lượt gộp bằng `combine` của kit Linux: cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, cùng BÁO SỐ ⇒
+BÁO SỐ, còn lại CHƯA ĐỦ DỮ LIỆU). Mẫu của một khoá ở vòng r chỉ khi vòng r sạch và điều kiện dùng số thoả; trạng thái
+khoá theo `key_status` (7.1: < 3 mẫu ⇒ CHƯA ĐỦ; trung vị VÀ nhỏ nhất > ngưỡng ⇒ KHÔNG ĐẠT; trung vị ≤ ngưỡng ⇒ ĐẠT;
+còn lại CHƯA ĐỦ).
+
+| hàng | khoá | số của vòng | kết luận |
+|---|---|---|---|
+| `gpu_chart_10k` (ĐĂNG KÝ: bảng mục 7 "GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms (1080p, RTX)", `GpuTimings`) | `Off` (Msaa mặc định giữ `Off`, 7.1) | tổng = p50 GPU của cảnh `H3` (chỉ nét biểu đồ, 1920 × 1080 px); Δ = p50 `H3` − p50 `blank` cùng vòng | ĐẠT khi khoá tổng ĐẠT (tổng ≥ chi phí nét); KHÔNG ĐẠT khi khoá Δ KHÔNG ĐẠT (Δ ≤ chi phí nét); còn lại CHƯA ĐỦ DỮ LIỆU; ô D của cảnh ⇒ CHƯA ĐỦ |
+| `gpu_chart_10k_msaa` (BÁO SỐ, tham khảo: `X4`, `Auto` chưa có ngưỡng đăng ký) | `X4`, `Auto` | như trên | BÁO SỐ khi mọi khoá ≥ 3 mẫu; trạng thái so 0,5 ms in kèm, ghi rõ "tham khảo" |
+| `gpu_path_modes` (BÁO SỐ: "GPU path ở Off/X4/Auto", 7.1 "Chưa đo ở b9") | ba cấu hình × `H1`, `H2`, `H3` | Δ = p50 cảnh − p50 `blank` | BÁO SỐ khi mọi khoá ≥ 3 mẫu và không ô D |
+| `cpu_path_modes` (BÁO SỐ: CPU trên máy dev, KHÔNG phải số đăng ký của home1) | ba cấu hình × `hit:H1..H3` (Δ`encode` so nền), `miss:stroke1k`, `miss:stroke10k` ((Δ`encode` miss − hit) / đoạn) | như kit Linux | BÁO SỐ khi mọi khoá ≥ 3 mẫu và không ô D; ns/đoạn ≤ 2.000 và I-P11 in kèm, tham khảo |
+
+Các hàng CPU đăng ký của 7.1 (`hit_cpu_per_vertex`, `miss_stroke_per_segment`, `ns_le_u`, `acount`) gắn với home1 (1 đơn
+vị công = 1 ns release home1, probe `cfg(test)` của kit Linux) nên KHÔNG kết luận ở đây.
+"""
+
+import hashlib
+import importlib.util
+import os
+import re
+import statistics
+import sys
+from fractions import Fraction
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kitlib as K  # noqa: E402
+
+LINUX_PARSE_PATH = os.path.normpath(os.path.join(K.HERE, "..", "WP-PATH-perf", "parse.py"))
+# SHA-256 (CRLF đổi LF) của `changes/WP-PATH-perf/parse.py` mà phần dùng chung ở đây đã được đối chiếu.
+LINUX_PARSE_SHA256 = "f3dc12483000a46154ede4352f2c7189d2877843b05b46d141622ee337a0ead9"
+
+
+class KitError(Exception):
+    """Kit Linux lệch ghim hay hằng đăng ký lệch giữa hai kit."""
+
+
+def load_linux():
+    digest = K.file_sha256(LINUX_PARSE_PATH)
+    if digest != LINUX_PARSE_SHA256:
+        raise KitError(f"{LINUX_PARSE_PATH}: SHA-256 {digest} khác bản đã ghim {LINUX_PARSE_SHA256}: phần dùng chung "
+                       f"phải được đối chiếu lại rồi mới ghim băm mới [kit.linux]")
+    spec = importlib.util.spec_from_file_location("wp_path_perf_parse_linux", LINUX_PARSE_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if (mod.PATH_ROUNDS, mod.PATH_FRAMES) != (K.ROUNDS, K.FRAMES):
+        raise KitError(f"hằng đăng ký lệch: kit Linux {mod.PATH_ROUNDS} vòng, {mod.PATH_FRAMES} khung; kitlib "
+                       f"{K.ROUNDS}, {K.FRAMES} [kit.linux]")
+    return mod
+
+
+try:
+    L = load_linux()
+    LINUX_ERROR = None
+except (KitError, OSError) as _e:  # báo ở `main`, không làm hỏng import của test
+    L = None
+    LINUX_ERROR = str(_e)
+
+if L is not None:
+    DataError = L.DataError
+    FAIL, INSUFFICIENT, PASS, REPORT = L.FAIL, L.INSUFFICIENT, L.PASS, L.REPORT
+    Q, num = L.Q, L.num
+else:  # pragma: no cover - chỉ để `main` in được lỗi kit
+    class DataError(Exception):
+        pass
+    FAIL, INSUFFICIENT, PASS, REPORT = "KHÔNG ĐẠT", "CHƯA ĐỦ DỮ LIỆU", "ĐẠT", "BÁO SỐ"
+
+GPU_LIMIT_NS = 500_000  # 0,5 ms (bảng mục 7: "GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms (1080p, RTX)")
+MISS_LIMIT_NS = 2000  # 2 µs/đoạn (mục 7), chỉ in tham khảo ở đây
+GPU_WARMUP, GPU_FRAMES, GPU_DRAIN = 5, 200, 8  # `GRADIENT_WARMUP`, `GRADIENT_FRAMES`, `GRADIENT_DRAIN` của frame_report
+GPU_SIZE = (1920, 1080)
+GPU_SCALE = Fraction(3, 2)
+GPU_PATHS = {"blank": 0, "H1": 100, "H2": 1, "H3": 1}
+REGISTERED_ROW = "gpu_chart_10k"
+ROWS = [REGISTERED_ROW, "gpu_chart_10k_msaa", "gpu_path_modes", "cpu_path_modes"]
+TREE_SLACK = 1_000_000  # 0,1 s CPU (100 ns): sai số làm tròn theo tick giữa bộ đếm hệ thống và bộ đếm tiến trình
+ROUND_GAP_NS = 120 * 10**9
+FAKE_EXIT = 7
+HEX40 = re.compile(r"[0-9a-f]{40}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+ISO = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+CROSS_RULES = {
+    # Kit và metadata (E: log sai, lượt không dùng; V: điều kiện của kết luận hai lượt).
+    "kit.linux": ("E", "parse.py của kit Linux đúng bản đã ghim; hằng số vòng/khung trùng kitlib"),
+    "meta.line": ("E", "đúng một dòng RTX_META, là dòng đầu, đủ trường, đúng kiểu"),
+    "meta.kind": ("E", "kind = measure (--run/--verdict) hay gauge (--gauge); run = P1/P2 hay G"),
+    "meta.kit": ("E", "kit = băm kit của chính parser này (các tệp KIT_FILES cạnh parse.py)"),
+    "meta.linux": ("E", "linux_parse = LINUX_PARSE_SHA256"),
+    "meta.real": ("E", "fake = 0 (dữ liệu giả chỉ đọc với --allow-fake, không bao giờ mã 0)"),
+    "meta.head": ("E", "lượt thật: head là SHA 40 hex, tree_clean = 1, fr, fixtures, bin là SHA-256"),
+    "meta.registered": ("E", "measure: rounds = 5, frames = 60, modes = Off,X4,Auto; gauge: rounds = 6"),
+    "meta.power": ("E", "ac_power ≠ 0 (không chạy pin)"),
+    "meta.lock": ("E", "lượt measure thật: lock ≠ `-` (chạy trong khoá gpu.lock của gpu-run.sh)"),
+    "meta.pair": ("V", "hai lượt P1, P2 cùng head, kit, linux_parse, fr, fixtures, bin, host, os, cpu, ncpu, rustc, "
+                       "expect_adapter, fake"),
+    "run.distinct": ("V", "hai lượt khác tệp, khác nội dung, khác giờ bắt đầu, khác ảnh chụp đầu"),
+    "adapter.pair": ("V", "hai lượt cùng adapter, backend, driver, driver_info"),
+    "gauge.pair": ("V", "log thước đo cùng host, cpu, ncpu, kit với hai lượt"),
+    "gauge.pass": ("V", "thước đo ĐẠT (mọi vòng trong dải) mới kết luận"),
+    # Cấu trúc log của driver.
+    "log.stray": ("E", "ngoài khối stdout của một lần chạy chỉ có dòng của driver; dòng là UTF-8; STDERR theo sau "
+                       "RUN_END của đúng lần chạy, đúng số stderr_lines"),
+    "log.schema": ("E", "mỗi dòng máy đọc đúng dạng, đủ trường, không thừa, không lặp, đúng kiểu và miền (SCHEMAS)"),
+    "log.missing": ("E", "mỗi vòng, mỗi cấu hình đủ dòng của mọi khoá PATHM (hit 4 cảnh, miss 3 ca × 2 khối, reject, "
+                         "bsum B1..B3 × đợt 0, 1), không lặp"),
+    "run.order": ("E", "vòng 0..N−1 liền; trong vòng đúng lịch kitlib.schedule (MSAA xoay theo vòng, path rồi path-gpu)"),
+    "run.exit": ("E", "mọi lần chạy exit = 0, không quá hạn"),
+    "run.hash": ("E", "stdout giữa đầu phần và RUN_END khớp stdout_lines, final_newline, stdout_sha256"),
+    "run.skipped": ("E", "không dòng SKIPPED trong stdout (không adapter là không đo)"),
+    "run.done": ("E", "path: một PATHG config, dòng PATHM chỉ trước `PATHM done`, kết thúc bằng nó; path-gpu: một "
+                      "PATHG config đầu, kết thúc bằng `PATHG done`, không PATHM"),
+    "run.others": ("E", "đúng một OTHERS_START trước vòng đầu, một OTHERS_END sau vòng cuối, cả hai = 0"),
+    "run.end": ("E", "dòng cuối là `RTX_END status=ok` (refused/failed: lượt không dùng)"),
+    "run.adapter_check": ("E", "measure: khối ADAPTER_CHECK đầu log, exit = 0, có PATHG config rồi `PATHG done`, khớp "
+                               "stdout_sha256"),
+    # Adapter (yêu cầu 2 của issue #177: không đo bằng adapter phần mềm).
+    "adapter.software": ("E", "adapter, info_name không phải adapter phần mềm (WARP, llvmpipe, lavapipe...); "
+                              "software_flag = 0"),
+    "adapter.device": ("E", "device_type = DiscreteGpu"),
+    "adapter.same": ("E", "adapter (tên của bộ vẽ) = info_name (adapter wgpu chọn)"),
+    "adapter.expect": ("E", "tên adapter chứa expect_adapter (không phân biệt hoa thường)"),
+    "adapter.timestamps": ("E", "timestamps = 1"),
+    "adapter.stable": ("E", "mọi dòng PATHG config của lượt cùng adapter, info_name, backend, device_type, vendor, "
+                            "device, driver, driver_info"),
+    "adapter.header": ("E", "dòng `## path ...` của lần chạy path ghi đúng tên adapter của PATHG config"),
+    "config.mode": ("E", "PATHG config: mode = kind của lần chạy, msaa = cấu hình của lần chạy"),
+    # PATHM (mã ô như kit Linux).
+    "fr.round": ("E", "round của hit/miss/reject = vòng ngoài"),
+    "fr.order": ("E", "thứ tự cảnh hit xoay, thứ tự khối miss/hit đảo theo vòng"),
+    "fr.frames": ("E", "frames của hit/miss/reject = 60"),
+    "hit.paths": ("E", "paths của hit = số path đăng ký của cảnh"),
+    "hit.verts": ("E", "verts của hit = V dạng đóng đăng ký (`-` ở H3)"),
+    "miss.lines": ("E", "lines = số đoạn đăng ký của ca"),
+    "miss.segments": ("E", "segments = lines + 1"),
+    "miss.errors": ("E", "budget_errors ≤ errors ≤ frames"),
+    "miss.dropped": ("E", "dropped ≤ frames"),
+    "reject.paths": ("E", "paths của reject = 10"),
+    "reject.errors": ("E", "budget_errors ≤ errors ≤ frames"),
+    "reject.dropped": ("E", "dropped ≤ frames · paths"),
+    "bframe.scale": ("E", "scale của bframe = scale đăng ký của kịch bản (B3 = 2)"),
+    "bframe.burst": ("E", "mỗi bframe có bsum cùng (kịch bản, đợt), đợt ∈ {0, 1}"),
+    "bframe.frames": ("E", "khung 1..N liền, N = frames của bsum, khung N hết hoãn, khung trước còn hoãn"),
+    "bframe.counts": ("E", "deferred ≤ paths, dropped ≤ paths"),
+    "bsum.paths": ("E", "paths của bsum = số path đăng ký"),
+    "hit.det": ("D", "theo cấu hình: Δinstance_bytes, paths, verts, Δbuffers của hit giống mọi vòng"),
+    "miss.det": ("D", "theo cấu hình: phân loại từ chối/sạch của miss giống mọi vòng"),
+    "reject.det": ("D", "theo cấu hình: (paths, frames, errors, budget_errors, dropped) của reject giống mọi vòng"),
+    "bframe.det": ("D", "theo cấu hình: Σdeferred, Σdropped của đợt 1 giống mọi vòng"),
+    "bsum.det": ("D", "theo cấu hình: (frames, app_requested) của đợt 1 giống mọi vòng"),
+    # PATHG gpu.
+    "gpu.round": ("E", "round của PATHG gpu = vòng ngoài; msaa = cấu hình của lần chạy"),
+    "gpu.order": ("E", "bốn cảnh blank, H1, H2, H3 mỗi vòng, thứ tự xoay theo vòng (kitlib.gpu_scene_order)"),
+    "gpu.size": ("E", "width × height = 1920 × 1080, scale = 1,5"),
+    "gpu.frames": ("E", "warmup = 5, frames = 200, samples ≤ frames, warmup_excluded ≤ warmup, drained ≤ 8"),
+    "gpu.list": ("E", "gpu_ns có đúng `samples` số (`-` ⇔ samples = 0)"),
+    "gpu.stats": ("E", "gpu_p50_ns, gpu_min_ns, gpu_max_ns = p50 (hạng gần nhất, như Percentiles), min, max của gpu_ns"),
+    "gpu.paths": ("E", "paths = số path của cảnh (blank 0, H1 100, H2 1, H3 1)"),
+    "gpu.passes": ("E", "passes ≥ 1"),
+    "gpu.counts": ("E", "skipped_frames, degraded_frames ≤ frames"),
+    "gpu.valid": ("I", "mẫu của vòng chỉ khi samples = frames và skipped, degraded, samples_dropped, untimed_passes, "
+                       "paths_dropped đều 0"),
+    "gpu.det": ("D", "theo (cấu hình, cảnh): paths, primitives, batches, passes, instance_bytes giống mọi vòng"),
+    # Ảnh chụp CPU (thước đo tải nền).
+    "snap.line": ("E", "dòng `== round r start|done` đủ trường uint, kernel ≥ idle"),
+    "snap.order": ("E", "mỗi vòng một start rồi một done bao các lần chạy; wall tăng; bộ đếm không giảm"),
+    "snap.ncpu": ("E", "ncpu của ảnh chụp = ncpu của RTX_META"),
+    "snap.cpus": ("E", "Δ(kernel + user) · 100 / Δwall_ns trong ncpu ± 2 %"),
+    "snap.tree": ("E", "Δself + Δchildren ≤ Δbusy + 0,1 s"),
+    "snap.children": ("E", "Δchildren của vòng = Σ cpu của RUN_END trong vòng"),
+    "snap.gap": ("E", "khoảng giữa done của vòng r và start của vòng r + 1 ≤ 120 s"),
+    # Thước đo.
+    "gauge.k": ("E", "dòng spinners trước start của mỗi vòng, k = 0 1 2 2 1 0"),
+    "gauge.busy": ("E", "mỗi vòng thước đo đúng một lần chạy busy, stdout một dòng `BUSY seconds=… loops=…`"),
+}
+
+KV_LINE = re.compile(r"^(PATHM|PATHG) (\w+)((?: \S+=\S*)+)$")
+SNAP = re.compile(r"^== round ([0-9]+) (start|done) (.*)$")
+SPIN = re.compile(r"^== round ([0-9]+) spinners ([0-9]+)$")
+HEAD = re.compile(r"^=== round ([0-9]+) run ([0-9]+) mode (\S+) kind (\S+) argv=(\S+)$")
+PATH_TITLE = re.compile(r"^## path \(WP-PATH b9\): .*, adapter (.*)$")
+BUSY = re.compile(r"^BUSY seconds=([0-9]+(?:\.[0-9]+)?) loops=([0-9]+)$")
+OTHERS_LINE = re.compile(r"^OTHERS_(START|END)=([0-9]+) names=(\S+)$")
+SNAP_FIELDS = ["wall_ns", "idle", "kernel", "user", "self", "children", "ncpu"]
+
+_RUN = {"fake": False}
+
+
+def fail(path, n, reason, rule=None):
+    raise DataError(f"{path}:{n}: {reason}" + (f" [{rule}]" if rule else ""))
+
+
+def _enc(text):
+    try:
+        return K.dec(text)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError(f"không phải giá trị mã hoá: {e}") from e
+
+
+def _hex(pattern, dash=False):
+    def check(text):
+        if dash and text == "-":
+            return None
+        if not pattern.fullmatch(text):
+            raise ValueError("sai dạng SHA")
+        return text
+    return check
+
+
+def _ns_list(text):
+    if text == "-":
+        return []
+    items = text.split(",")
+    if not all(re.fullmatch(r"[0-9]+", x) for x in items):
+        raise ValueError("cần danh sách số nguyên không âm cách nhau bởi dấu phẩy")
+    return [int(x) for x in items]
+
+
+def _int(text):
+    if not re.fullmatch(r"-?[0-9]+", text):
+        raise ValueError("cần số nguyên")
+    return int(text)
+
+
+def _iso(text):
+    if not ISO.fullmatch(text):
+        raise ValueError("cần giờ UTC dạng YYYY-MM-DDTHH:MM:SSZ")
+    return text
+
+
+def schemas():
+    """Bảng trường của mọi dòng máy đọc: `SCHEMA` của kit Linux cho `PATHM`, phần riêng cho dòng của Windows."""
+    u, pu, ud, pr, en, tx = L._uint, L._pint, L._uint_or_dash, L._preal, L._enum, L._text
+    s = {k: v for k, v in L.SCHEMA.items() if k[0] == "PATHM"}
+    s[("PATHG", "config")] = {"mode": en(K.KINDS), "msaa": en(K.MODES), "adapter": _enc, "info_name": _enc,
+                              "backend": _enc, "device_type": _enc, "vendor": u, "device": u, "driver": _enc,
+                              "driver_info": _enc, "timestamps": en(["0", "1"]), "software_flag": en(["0", "1"])}
+    s[("PATHG", "gpu")] = {"scene": en(K.GPU_SCENES), "msaa": en(K.MODES), "round": u, "width": pu, "height": pu,
+                           "scale": pr, "warmup": pu, "frames": pu, "samples": u, "warmup_excluded": u, "drained": u,
+                           "gpu_p50_ns": ud, "gpu_min_ns": ud, "gpu_max_ns": ud, "gpu_ns": _ns_list,
+                           "cpu_p50_ns": ud, "paths": u, "primitives": u, "batches": u, "passes": u,
+                           "instance_bytes": u, "skipped_frames": u, "degraded_frames": u, "samples_dropped": u,
+                           "untimed_passes": u, "paths_dropped": u}
+    s[("RTX_META", "")] = {"meta": en(["1"]), "kind": en(["measure", "gauge"]), "run": en(K.RUNS + ["G"]),
+                           "rounds": pu, "modes": tx, "frames": tx, "head": _hex(HEX40, True),
+                           "tree_clean": en(["0", "1", "-"]), "kit": _hex(HEX64), "linux_parse": _hex(HEX64),
+                           "fr": _hex(HEX64, True), "fixtures": _hex(HEX64, True), "bin": _hex(HEX64, True),
+                           "fake": en(["0", "1"]), "host": _enc, "os": _enc, "python": _enc, "cpu_name": _enc,
+                           "ncpu": pu, "rustc": _enc, "power_plan": _enc, "ac_power": en(["0", "1", "-"]),
+                           "expect_adapter": _enc, "lock": _enc, "target_dir": _enc, "started": _iso}
+    s[("SNAP", "")] = {k: (pu if k == "ncpu" else u) for k in SNAP_FIELDS}
+    s[("RUN_END", "")] = {"round": u, "run": u, "mode": en(K.MODES + ["-"]), "kind": en(K.KINDS + ["busy"]),
+                          "exit": _int, "timeout": en(["0", "1"]), "cpu": u, "wall_ns": pu, "stdout_lines": u,
+                          "final_newline": en(["0", "1"]), "stdout_sha256": _hex(HEX64), "stderr_lines": u}
+    s[("STDERR", "")] = {"round": u, "run": u, "text": _enc}
+    s[("NVSMI", "")] = {"phase": tx, "ok": en(["0", "1"]), "text": _enc}
+    s[("ADAPTER_CHECK", "begin")] = {"argv": _enc}
+    s[("ADAPTER_CHECK", "end")] = {"exit": _int, "stdout_sha256": _hex(HEX64)}
+    s[("REFUSED", "")] = {"reason": _enc}
+    s[("RTX_END", "")] = {"status": en(["ok", "refused", "failed"])}
+    return s
+
+
+SCHEMAS = schemas() if L is not None else {}
+
+
+def fields(path, n, source, section, text):
+    """Trường của một dòng theo `SCHEMAS` (tách và kiểm bằng `parse_fields` của kit Linux)."""
+    try:
+        return L.parse_fields(path, n, source, section, text, SCHEMAS)
+    except DataError as e:
+        raise DataError(f"{e} [{'meta.line' if source == 'RTX_META' else 'log.schema'}]") from None
+
+
+# --- Đọc log ---------------------------------------------------------------------------------------------------------
+
+
+def read_lines(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    return data, lines
+
+
+def text_of(path, n, raw):
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        fail(path, n, "dòng không phải UTF-8", "log.stray")
+
+
+def read_log(path):
+    """Tách log thô thành cấu trúc: metadata, khối kiểm adapter, các lần chạy (stdout nguyên byte), ảnh chụp, dòng
+    phụ. Chỉ kiểm dạng từng dòng và ô cấu trúc [log.stray], [run.hash], [meta.line]."""
+    data, lines = read_lines(path)
+    log = {"path": path, "data": data, "meta": None, "adapter": None, "runs": [], "snaps": [], "spin": {},
+           "others": {}, "nvsmi": [], "end": None, "refused": None, "eof": len(lines)}
+    i = 0
+    if not lines:
+        fail(path, 1, "log rỗng", "meta.line")
+    first = text_of(path, 1, lines[0])
+    if not first.startswith("RTX_META "):
+        fail(path, 1, "dòng đầu phải là RTX_META", "meta.line")
+    log["meta"] = fields(path, 1, "RTX_META", "", first[len("RTX_META"):])
+    i = 1
+    while i < len(lines):
+        n = i + 1
+        text = text_of(path, n, lines[i])
+        if log["end"] is not None:
+            fail(path, n, "dòng sau RTX_END", "run.end")
+        if text.startswith("RTX_META"):
+            fail(path, n, "RTX_META lặp lại", "meta.line")
+        if text.startswith("ADAPTER_CHECK begin "):
+            if log["adapter"] is not None or log["runs"] or log["snaps"]:
+                fail(path, n, "khối ADAPTER_CHECK lặp lại hay không ở đầu log", "run.adapter_check")
+            begin = fields(path, n, "ADAPTER_CHECK", "begin", text[len("ADAPTER_CHECK begin"):])
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith(b"ADAPTER_CHECK end "):
+                j += 1
+            if j == len(lines):
+                fail(path, n, "khối ADAPTER_CHECK không có dòng end", "run.adapter_check")
+            end = fields(path, j + 1, "ADAPTER_CHECK", "end", text_of(path, j + 1, lines[j])[len("ADAPTER_CHECK end"):])
+            body = lines[i + 1:j]
+            raw = b"".join(x + b"\n" for x in body)
+            if hashlib.sha256(raw).hexdigest() != end["stdout_sha256"]:
+                fail(path, j + 1, "stdout của ADAPTER_CHECK khác stdout_sha256", "run.adapter_check")
+            log["adapter"] = {"line": n, "argv": begin["argv"], "exit": end["exit"],
+                              "lines": [(i + 2 + k, text_of(path, i + 2 + k, x)) for k, x in enumerate(body)]}
+            i = j + 1
+            continue
+        m = HEAD.match(text)
+        if m:
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith(b"RUN_END "):
+                j += 1
+            if j == len(lines):
+                fail(path, n, "lần chạy không có dòng RUN_END (log bị cắt?)", "run.hash")
+            end = fields(path, j + 1, "RUN_END", "", text_of(path, j + 1, lines[j])[len("RUN_END"):])
+            body = lines[i + 1:j]
+            raw = b"".join(x + b"\n" for x in body)
+            if end["final_newline"] == "0":
+                raw = raw[:-1]
+            head = (int(m.group(1)), int(m.group(2)), m.group(3), m.group(4))
+            if (end["round"], end["run"], end["mode"], end["kind"]) != head:
+                fail(path, j + 1, f"RUN_END {end['round']}/{end['run']}/{end['mode']}/{end['kind']} khác đầu phần "
+                                  f"{head}", "run.hash")
+            if len(body) != end["stdout_lines"] or hashlib.sha256(raw).hexdigest() != end["stdout_sha256"]:
+                fail(path, j + 1, f"stdout ({len(body)} dòng) khác stdout_lines={end['stdout_lines']} hay "
+                                  f"stdout_sha256 (log bị sửa, cắt hay chèn?)", "run.hash")
+            try:
+                argv = K.dec(m.group(5))
+            except (ValueError, UnicodeDecodeError):
+                fail(path, n, "argv sai mã hoá", "log.schema")
+            log["runs"].append({"line": n, "round": head[0], "run": head[1], "mode": head[2], "kind": head[3],
+                                "argv": argv, "end": end, "end_line": j + 1, "stderr": [],
+                                "lines": [(i + 2 + k, text_of(path, i + 2 + k, x)) for k, x in enumerate(body)],
+                                "snap_index": len(log["snaps"])})
+            i = j + 1
+            continue
+        m = SNAP.match(text)
+        if m:
+            f = fields(path, n, "SNAP", "", " " + m.group(3))
+            if f["kernel"] < f["idle"]:
+                fail(path, n, "kernel < idle (kernel của GetSystemTimes gồm idle)", "snap.line")
+            log["snaps"].append({"line": n, "round": int(m.group(1)), "kind": m.group(2), **f,
+                                 "run_count": len(log["runs"])})
+            i += 1
+            continue
+        m = SPIN.match(text)
+        if m:
+            r = int(m.group(1))
+            if r in log["spin"]:
+                fail(path, n, f"vòng {r}: dòng spinners lặp lại", "gauge.k")
+            log["spin"][r] = (int(m.group(2)), n, len(log["snaps"]))
+            i += 1
+            continue
+        m = OTHERS_LINE.match(text)
+        if m:
+            log["others"].setdefault(m.group(1), []).append((n, int(m.group(2)), m.group(3), len(log["snaps"])))
+            i += 1
+            continue
+        for source in ("STDERR", "NVSMI", "REFUSED", "RTX_END"):
+            if text.startswith(source + " "):
+                f = fields(path, n, source, "", text[len(source):])
+                if source == "STDERR":
+                    if not log["runs"] or (log["runs"][-1]["round"], log["runs"][-1]["run"]) != (f["round"], f["run"]):
+                        fail(path, n, "STDERR không theo sau RUN_END của đúng lần chạy", "log.stray")
+                    log["runs"][-1]["stderr"].append(f["text"])
+                elif source == "NVSMI":
+                    log["nvsmi"].append((n, f))
+                elif source == "REFUSED":
+                    log["refused"] = (n, f["reason"])
+                else:
+                    log["end"] = (n, f["status"])
+                break
+        else:
+            fail(path, n, f"dòng lạ ngoài khối stdout: {text[:80]!r}", "log.stray")
+        i += 1
+    for run in log["runs"]:
+        if len(run["stderr"]) != run["end"]["stderr_lines"]:
+            fail(path, run["end_line"], f"stderr_lines={run['end']['stderr_lines']} khác số dòng STDERR "
+                                        f"{len(run['stderr'])}", "log.stray")
+    return log
+
+
+# --- Kiểm metadata ---------------------------------------------------------------------------------------------------
+
+
+def check_meta(log, kind):
+    path, m = log["path"], log["meta"]
+    if m["kind"] != kind or (kind == "measure") != (m["run"] in K.RUNS):
+        fail(path, 1, f"kind={m['kind']} run={m['run']}, cần kind={kind}", "meta.kind")
+    if m["kit"] != K.kit_hash():
+        fail(path, 1, f"kit={m['kit']} khác băm kit của parser này {K.kit_hash()}: đọc bằng parse.py của đúng kit đã "
+                      f"đo", "meta.kit")
+    if m["linux_parse"] != LINUX_PARSE_SHA256:
+        fail(path, 1, f"linux_parse={m['linux_parse']} khác bản ghim {LINUX_PARSE_SHA256}", "meta.linux")
+    if m["fake"] == "1" and not _RUN["allow_fake"]:
+        fail(path, 1, "log dữ liệu giả (fake=1): chỉ đọc với --allow-fake, không phải số đo", "meta.real")
+    if m["fake"] == "1":
+        _RUN["fake"] = True
+    if kind == "measure":
+        if (m["rounds"], m["frames"], m["modes"]) != (K.ROUNDS, str(K.FRAMES), ",".join(K.MODES)):
+            fail(path, 1, f"rounds={m['rounds']} frames={m['frames']} modes={m['modes']} khác đăng ký "
+                          f"({K.ROUNDS}, {K.FRAMES}, {','.join(K.MODES)})", "meta.registered")
+    elif m["rounds"] != len(K.GAUGE_SPINNERS):
+        fail(path, 1, f"rounds={m['rounds']}, thước đo cần {len(K.GAUGE_SPINNERS)}", "meta.registered")
+    if m["fake"] == "0":
+        if m["head"] is None or m["tree_clean"] != "1" or (kind == "measure" and None in (m["fr"], m["fixtures"],
+                                                                                         m["bin"])):
+            fail(path, 1, "lượt thật cần head, tree_clean=1 và SHA của frame_report.rs, path_fixtures.rs, tệp chạy",
+                 "meta.head")
+        if kind == "measure" and m["lock"] == "":
+            fail(path, 1, "lượt thật không chạy trong khoá gpu.lock (lock=-)", "meta.lock")
+    if m["ac_power"] == "0":
+        fail(path, 1, "máy chạy pin (ac_power=0): lượt không dùng", "meta.power")
+
+
+def check_frame(log, want):
+    """[run.others], [run.end]."""
+    path = log["path"]
+    if log["end"] is None:
+        fail(path, log["eof"], "thiếu dòng RTX_END (log bị cắt?)", "run.end")
+    if log["end"][1] != "ok":
+        reason = f", lý do: {log['refused'][1]}" if log["refused"] else ""
+        fail(path, log["end"][0], f"RTX_END status={log['end'][1]}{reason}: lượt không dùng", "run.end")
+    first = log["snaps"][0]["line"] if log["snaps"] else log["eof"]
+    last = log["snaps"][-1]["line"] if log["snaps"] else 0
+    for kind in ("START", "END"):
+        rows = log["others"].get(kind, [])
+        if len(rows) != 1:
+            fail(path, rows[1][0] if len(rows) > 1 else log["eof"], f"cần đúng một OTHERS_{kind}", "run.others")
+        n, value, names, _ = rows[0]
+        if (kind == "START" and n > first) or (kind == "END" and n < last):
+            fail(path, n, f"OTHERS_{kind} sai chỗ (START trước vòng đầu, END sau vòng cuối)", "run.others")
+        if value != 0:
+            fail(path, n, f"OTHERS_{kind}={value} ({names}): có tiến trình build/bench khác ⇒ lượt không dùng (7.1 "
+                          f"Máy)", "run.others")
+    if len(log["snaps"]) != 2 * want:
+        fail(path, log["eof"], f"{len(log['snaps'])} dòng ảnh chụp, cần {2 * want}", "snap.order")
+
+
+def check_snaps(log, want, meta_ncpu):
+    """Ô `snap.*`; trả `{vòng: tải_ngoài (Fraction, lõi)}`."""
+    path = log["path"]
+    snaps = log["snaps"]
+    loads = {}
+    prev = None
+    for r in range(want):
+        start, done = snaps[2 * r], snaps[2 * r + 1]
+        for s, kind in ((start, "start"), (done, "done")):
+            if (s["round"], s["kind"]) != (r, kind):
+                fail(path, s["line"], f"ảnh chụp vòng {s['round']} {s['kind']}, cần vòng {r} {kind}", "snap.order")
+            if s["ncpu"] != meta_ncpu:
+                fail(path, s["line"], f"ncpu={s['ncpu']} khác RTX_META ncpu={meta_ncpu}", "snap.ncpu")
+        seq = ([prev] if prev else []) + [start, done]
+        for a, b in zip(seq, seq[1:]):
+            if b["wall_ns"] <= a["wall_ns"] or any(b[k] < a[k] for k in ("idle", "kernel", "user", "self",
+                                                                          "children")):
+                fail(path, b["line"], "wall không tăng hay bộ đếm giảm", "snap.order")
+        if prev and start["wall_ns"] - prev["wall_ns"] > ROUND_GAP_NS:
+            fail(path, start["line"], f"khoảng giữa vòng {r - 1} và {r} > 120 s", "snap.gap")
+        dwall = done["wall_ns"] - start["wall_ns"]
+        dtotal = (done["kernel"] + done["user"]) - (start["kernel"] + start["user"])
+        dbusy = dtotal - (done["idle"] - start["idle"])
+        dtree = (done["self"] - start["self"]) + (done["children"] - start["children"])
+        ratio = Fraction(dtotal * 100, dwall * meta_ncpu)
+        if abs(ratio - 1) > L.CPUS_TOLERANCE:
+            fail(path, done["line"], f"vòng {r}: Σ thời gian CPU / (Δt · ncpu) = {float(ratio):.4f}, ngoài 1 ± 2 %",
+                 "snap.cpus")
+        if dtree > dbusy + TREE_SLACK:
+            fail(path, done["line"], f"vòng {r}: Δcây {dtree} > Δbusy {dbusy} + 0,1 s", "snap.tree")
+        runs = log["runs"][start["run_count"]:done["run_count"]]
+        if done["children"] - start["children"] != sum(x["end"]["cpu"] for x in runs):
+            fail(path, done["line"], f"vòng {r}: Δchildren khác Σ cpu của các lần chạy trong vòng", "snap.children")
+        loads[r] = Fraction((dbusy - dtree) * 100, dwall)
+        prev = done
+    return loads
+
+
+def run_lines_by_round(log, want):
+    """[run.order] phần chung: mọi lần chạy nằm giữa start và done của đúng vòng của nó."""
+    path = log["path"]
+    by_round = {r: [] for r in range(want)}
+    for idx, run in enumerate(log["runs"]):
+        r = run["round"]
+        if r not in by_round:
+            fail(path, run["line"], f"vòng {r} ngoài {want} vòng", "run.order")
+        start, done = log["snaps"][2 * r], log["snaps"][2 * r + 1]
+        if not start["run_count"] <= idx < done["run_count"]:
+            fail(path, run["line"], f"lần chạy của vòng {r} nằm ngoài ảnh chụp start/done của vòng đó", "run.order")
+        by_round[r].append(run)
+    return by_round
+
+
+# --- Kiểm stdout của một lần chạy ------------------------------------------------------------------------------------
+
+
+def parse_stdout(path, run):
+    """Dòng máy đọc của stdout một lần chạy: `(config, title, pathm, pathg_gpu, busy)`; [run.skipped], [run.done]."""
+    kind = run["kind"]
+    config, title, pathm, gpu, busy, done = None, None, [], [], [], None
+    for n, text in run["lines"]:
+        if text.startswith("SKIPPED"):
+            fail(path, n, f"{text.strip()} (không adapter: không phải số đo)", "run.skipped")
+        if done is not None and (text.startswith("PATHM") or text.startswith("PATHG")):
+            fail(path, n, "dòng máy đọc sau dòng kết thúc", "run.done")
+        if text in ("PATHM done", "PATHG done"):
+            if text != ("PATHM done" if kind == "path" else "PATHG done"):
+                fail(path, n, f"{text} trong lần chạy {kind}", "run.done")
+            done = n
+            continue
+        if kind == "path" and title is None:
+            m = PATH_TITLE.match(text)
+            if m:
+                title = (n, m.group(1))
+                continue
+        if kind == "busy":
+            m = BUSY.match(text)
+            if m:
+                busy.append((n, m))
+            continue
+        if text.startswith("PATHM") or text.startswith("PATHG") or text.startswith("PROBE"):
+            m = KV_LINE.match(text)
+            if not m:
+                fail(path, n, f"dòng máy đọc sai dạng: {text[:80]!r}", "log.schema")
+            source, section = m.group(1), m.group(2)
+            if source == "PATHM" and kind != "path":
+                fail(path, n, "dòng PATHM trong lần chạy path-gpu", "run.done")
+            f = fields(path, n, source, section, m.group(3))
+            if (source, section) == ("PATHG", "config"):
+                if config is not None:
+                    fail(path, n, "PATHG config lặp lại", "run.done")
+                if pathm or gpu:
+                    fail(path, n, "PATHG config phải đứng trước mọi dòng số liệu", "run.done")
+                config = (n, f)
+            elif source == "PATHG":
+                gpu.append((n, f))
+            else:
+                pathm.append((n, section, f))
+    if kind == "busy":
+        if len(busy) != 1 or len(run["lines"]) != 1:
+            fail(path, run["line"], "lần chạy busy cần đúng một dòng BUSY", "gauge.busy")
+        return None, None, [], [], busy
+    if config is None:
+        fail(path, run["line"], f"lần chạy {kind} không có dòng PATHG config", "run.done")
+    if done is None:
+        fail(path, run["line"], f"lần chạy {kind} không kết thúc bằng dòng done", "run.done")
+    if kind == "path" and gpu:
+        fail(path, gpu[0][0], "dòng PATHG gpu trong lần chạy path", "run.done")
+    return config, title, pathm, gpu, busy
+
+
+def check_config(path, run, config, title):
+    """[config.mode], [adapter.*] của một lần chạy; trả bộ định danh adapter."""
+    n, c = config
+    if c["mode"] != run["kind"] or c["msaa"] != run["mode"]:
+        fail(path, n, f"PATHG config mode={c['mode']} msaa={c['msaa']} khác lần chạy {run['kind']} {run['mode']}",
+             "config.mode")
+    if run["kind"] == "path":
+        if title is None or title[1] != c["adapter"]:
+            fail(path, title[0] if title else n, "dòng `## path ...` thiếu hay ghi adapter khác PATHG config",
+                 "adapter.header")
+    return identity(c)
+
+
+def identity(c):
+    return tuple(c[k] for k in ("adapter", "info_name", "backend", "device_type", "vendor", "device", "driver",
+                                "driver_info"))
+
+
+def check_adapter_identity(path, n, c, expect):
+    """[adapter.software], [adapter.device], [adapter.same], [adapter.expect], [adapter.timestamps]."""
+    if K.software_name(c["adapter"]) or K.software_name(c["info_name"]) or c["software_flag"] != "0":
+        fail(path, n, f"adapter phần mềm {c['adapter']!r} (software_flag={c['software_flag']}): không đo trên adapter "
+                      f"phần mềm", "adapter.software")
+    if c["device_type"] != "DiscreteGpu":
+        fail(path, n, f"device_type={c['device_type']!r}, cần DiscreteGpu", "adapter.device")
+    if c["adapter"] != c["info_name"]:
+        fail(path, n, f"adapter của bộ vẽ {c['adapter']!r} khác adapter wgpu chọn {c['info_name']!r}", "adapter.same")
+    if expect.lower() not in c["adapter"].lower():
+        fail(path, n, f"adapter {c['adapter']!r} không chứa {expect!r}", "adapter.expect")
+    if c["timestamps"] != "1":
+        fail(path, n, "adapter không có TIMESTAMP_QUERY", "adapter.timestamps")
+
+
+def nearest_rank(values, p):
+    """Phân vị hạng gần nhất như `Percentiles::of` của engine: phần tử thứ ⌈p·n/100⌉ (ít nhất 1) của dãy đã sắp."""
+    s = sorted(values)
+    return s[max(-(-p * len(s) // 100), 1) - 1]
+
+
+def check_gpu(path, r, mode, gpu):
+    """Ô `gpu.*` của một lần chạy path-gpu; trả `{cảnh: trường}`."""
+    want = K.gpu_scene_order(r)
+    got = [f["scene"] for _, f in gpu]
+    if got != want:
+        fail(path, gpu[0][0] if gpu else 0, f"vòng {r}: cảnh {got}, cần {want}", "gpu.order")
+    out = {}
+    for n, f in gpu:
+        s = f["scene"]
+        if f["round"] != r or f["msaa"] != mode:
+            fail(path, n, f"PATHG gpu round={f['round']} msaa={f['msaa']}, cần {r} {mode}", "gpu.round")
+        if (f["width"], f["height"], f["scale"]) != (*GPU_SIZE, GPU_SCALE):
+            fail(path, n, f"{s}: {f['width']}×{f['height']} scale {float(f['scale']):g}, cần 1920×1080 scale 1,5",
+                 "gpu.size")
+        if (f["warmup"], f["frames"]) != (GPU_WARMUP, GPU_FRAMES) or f["samples"] > f["frames"] or \
+                f["warmup_excluded"] > f["warmup"] or f["drained"] > GPU_DRAIN:
+            fail(path, n, f"{s}: warmup={f['warmup']} frames={f['frames']} samples={f['samples']} warmup_excluded="
+                          f"{f['warmup_excluded']} drained={f['drained']} ngoài miền", "gpu.frames")
+        if len(f["gpu_ns"]) != f["samples"]:
+            fail(path, n, f"{s}: gpu_ns có {len(f['gpu_ns'])} số, samples={f['samples']}", "gpu.list")
+        ns = f["gpu_ns"]
+        want_stats = (nearest_rank(ns, 50), min(ns), max(ns)) if ns else (None, None, None)
+        if (f["gpu_p50_ns"], f["gpu_min_ns"], f["gpu_max_ns"]) != want_stats:
+            fail(path, n, f"{s}: p50/min/max in ra khác tính lại từ gpu_ns {want_stats}", "gpu.stats")
+        if f["paths"] != GPU_PATHS[s]:
+            fail(path, n, f"{s}: paths={f['paths']}, cần {GPU_PATHS[s]}", "gpu.paths")
+        if f["passes"] < 1:
+            fail(path, n, f"{s}: passes=0", "gpu.passes")
+        if f["skipped_frames"] > f["frames"] or f["degraded_frames"] > f["frames"]:
+            fail(path, n, f"{s}: skipped/degraded > frames", "gpu.counts")
+        out[s] = f
+    return out
+
+
+def gpu_valid(f):
+    return (f["samples"] == f["frames"] and f["skipped_frames"] == 0 and f["degraded_frames"] == 0
+            and f["samples_dropped"] == 0 and f["untimed_passes"] == 0 and f["paths_dropped"] == 0)
+
+
+def check_pathm(path, r, rows):
+    """Ô E của phần `PATHM` (như `validate_path` của kit Linux, bỏ phần probe). Trả dữ liệu đã chuẩn hoá."""
+    hit = [(n, f) for n, s, f in rows if s == "hit"]
+    miss = [(n, f) for n, s, f in rows if s == "miss"]
+    reject = [(n, f) for n, s, f in rows if s == "reject"]
+    bsum_rows = [(n, f) for n, s, f in rows if s == "bsum"]
+    bframe_rows = [(n, f) for n, s, f in rows if s == "bframe"]
+
+    def one_each(items, keyf, keys, label):
+        table = {}
+        for n, f in items:
+            k = keyf(f)
+            if k in table:
+                fail(path, n, f"vòng {r}: {label} {k} lặp lại", "log.missing")
+            table[k] = (n, f)
+        for k in keys:
+            if k not in table:
+                fail(path, items[0][0] if items else 0, f"vòng {r}: thiếu {label} {k}", "log.missing")
+        return table
+
+    hit_t = one_each(hit, lambda f: f["scene"], L.HIT_ALL, "hit")
+    miss_t = one_each(miss, lambda f: (f["case"], f["kind"]),
+                      [(c, k) for c in L.MISS_CASES for k in ("miss", "hit")], "miss")
+    reject_t = one_each(reject, lambda f: f["scenario"], [L.REJECT], "reject")
+    want = [L.HIT_ALL[(k + r) % len(L.HIT_ALL)] for k in range(len(L.HIT_ALL))]
+    if [f["scene"] for _, f in hit] != want:
+        fail(path, hit[0][0], f"vòng {r}: thứ tự cảnh hit khác {want}", "fr.order")
+    kinds = ["miss", "hit"] if r % 2 == 0 else ["hit", "miss"]
+    if [(f["case"], f["kind"]) for _, f in miss] != [(c, k) for c in L.MISS_CASES for k in kinds]:
+        fail(path, miss[0][0], f"vòng {r}: thứ tự khối miss/hit sai (đảo theo vòng)", "fr.order")
+    for n, f in hit + miss + reject:
+        if f["round"] != r:
+            fail(path, n, f"vòng {r}: dòng ghi round={f['round']}", "fr.round")
+        if f["frames"] != L.PATH_FRAMES:
+            fail(path, n, f"vòng {r}: frames={f['frames']}, cần {L.PATH_FRAMES}", "fr.frames")
+    for n, f in hit:
+        s = f["scene"]
+        if f["paths"] != L.HIT_PATHS[s]:
+            fail(path, n, f"hit {s} paths={f['paths']}, cần {L.HIT_PATHS[s]}", "hit.paths")
+        if f["verts"] != L.HIT_CLOSED[s]:
+            fail(path, n, f"hit {s} verts={f['verts']}, cần {L.HIT_CLOSED[s]}", "hit.verts")
+    for n, f in miss + reject:
+        kind = "miss" if "case" in f else "reject"
+        if not f["budget_errors"] <= f["errors"] <= f["frames"]:
+            fail(path, n, f"{kind}: cần budget_errors ≤ errors ≤ frames", f"{kind}.errors")
+        if kind == "miss":
+            if f["lines"] != L.MISS_CASES[f["case"]]:
+                fail(path, n, f"miss {f['case']} lines={f['lines']}", "miss.lines")
+            if f["segments"] != f["lines"] + 1:
+                fail(path, n, f"miss {f['case']} segments={f['segments']}, cần lines + 1", "miss.segments")
+            if f["dropped"] > f["frames"]:
+                fail(path, n, f"miss {f['case']} dropped > frames", "miss.dropped")
+        else:
+            if f["paths"] != L.BURSTS[L.REJECT]:
+                fail(path, n, f"reject paths={f['paths']}, cần {L.BURSTS[L.REJECT]}", "reject.paths")
+            if f["dropped"] > f["frames"] * f["paths"]:
+                fail(path, n, "reject dropped > frames · paths", "reject.dropped")
+    bsum = one_each(bsum_rows, lambda f: (f["scenario"], f["burst"]),
+                    [(s, b) for s in L.HEADLESS_BURSTS for b in L.BURST_IDS], "bsum")
+    for n, f in bsum_rows:
+        if f["burst"] not in L.BURST_IDS:
+            fail(path, n, f"bsum đợt {f['burst']} ngoài {L.BURST_IDS}", "bframe.burst")
+        if f["paths"] != L.BURSTS[f["scenario"]]:
+            fail(path, n, f"bsum {f['scenario']} paths={f['paths']}", "bsum.paths")
+    groups = {}
+    for n, f in bframe_rows:
+        s = f["scenario"]
+        if (s, f["burst"]) not in bsum:
+            fail(path, n, f"bframe ({s}, đợt {f['burst']}) không có bsum", "bframe.burst")
+        if f["scale"] != Fraction(str(L.BURST_SCALES[s])):
+            fail(path, n, f"bframe {s} scale={float(f['scale']):g}, cần {L.BURST_SCALES[s]:g}", "bframe.scale")
+        if f["deferred"] > L.BURSTS[s] or f["dropped"] > L.BURSTS[s]:
+            fail(path, n, f"bframe {s}: deferred/dropped > {L.BURSTS[s]}", "bframe.counts")
+        groups.setdefault((s, f["burst"]), []).append((n, f))
+    bframes = {k: L._frames_of(path, groups.get(k, []), f"vòng {r}: bframe {k[0]} đợt {k[1]}", (f["frames"], n),
+                               "bframe.frames")
+               for k, (n, f) in bsum.items()}
+    return {"hit": {k: f for k, (_, f) in hit_t.items()}, "miss": {k: f for k, (_, f) in miss_t.items()},
+            "reject": reject_t[L.REJECT][1], "bsum": {k: f for k, (_, f) in bsum.items()}, "bframes": bframes}
+
+
+# --- Một lượt đo -----------------------------------------------------------------------------------------------------
+
+
+def load_measure(path):
+    """Đọc và kiểm một lượt `measure`. Trả dict: meta, adapter (định danh), loads, data[(vòng, cấu hình)] =
+    {"path": dữ liệu PATHM, "gpu": {cảnh: trường}}, stderr, nvsmi."""
+    log = read_log(path)
+    check_meta(log, "measure")
+    m = log["meta"]
+    a = log["adapter"]
+    if a is None:
+        fail(path, 2, "thiếu khối ADAPTER_CHECK", "run.adapter_check")
+    configs = [(n, t) for n, t in a["lines"] if t.startswith("PATHG config ")]
+    if a["exit"] != 0 or len(configs) != 1 or not a["lines"] or a["lines"][-1][1] != "PATHG done":
+        fail(path, a["line"], "ADAPTER_CHECK cần exit=0, một PATHG config, kết thúc `PATHG done`", "run.adapter_check")
+    n0, text0 = configs[0]
+    c0 = fields(path, n0, "PATHG", "config", text0[len("PATHG config"):])
+    if c0["mode"] != "path-gpu" or c0["msaa"] != "Off":
+        fail(path, n0, "ADAPTER_CHECK phải là path-gpu --msaa off", "run.adapter_check")
+    check_adapter_identity(path, n0, c0, m["expect_adapter"])
+    ident = identity(c0)
+    check_frame(log, K.ROUNDS)
+    loads = check_snaps(log, K.ROUNDS, m["ncpu"])
+    by_round = run_lines_by_round(log, K.ROUNDS)
+    data = {}
+    for r in range(K.ROUNDS):
+        runs = by_round[r]
+        sched = K.schedule(r)
+        got = [(x["mode"], x["kind"]) for x in runs]
+        if got != sched or [x["run"] for x in runs] != list(range(len(sched))):
+            fail(path, runs[0]["line"] if runs else 0, f"vòng {r}: lịch {got}, cần {sched}", "run.order")
+        for x in runs:
+            want_argv = (["path", "--rounds", "1", "--frames", str(K.FRAMES)] if x["kind"] == "path"
+                         else ["path-gpu", "--rounds", "1"]) + ["--first-round", str(r), "--msaa",
+                                                                K.MODE_FLAG[x["mode"]]]
+            if not x["argv"].endswith(" " + " ".join(want_argv)):
+                fail(path, x["line"], f"argv {x['argv']!r} không kết thúc bằng {' '.join(want_argv)!r}", "run.order")
+            if x["end"]["exit"] != 0 or x["end"]["timeout"] != "0":
+                fail(path, x["end_line"], f"exit={x['end']['exit']} timeout={x['end']['timeout']}", "run.exit")
+            config, title, pathm, gpu, _ = parse_stdout(path, x)
+            if check_config(path, x, config, title) != ident:
+                fail(path, config[0], "adapter khác khối ADAPTER_CHECK", "adapter.stable")
+            check_adapter_identity(path, config[0], config[1], m["expect_adapter"])
+            cell = data.setdefault((r, x["mode"]), {})
+            if x["kind"] == "path":
+                cell["path"] = check_pathm(path, r, pathm)
+            else:
+                cell["gpu"] = check_gpu(path, r, x["mode"], gpu)
+    return {"path": path, "log": log, "meta": m, "adapter": c0, "ident": ident, "loads": loads, "data": data}
+
+
+def same(values):
+    return all(v == values[0] for v in values)
+
+
+def det_diffs(run):
+    """Ô D theo cấu hình: list `(mã ô, cấu hình, chi tiết)`."""
+    diffs = []
+    data = run["data"]
+    for mode in K.MODES:
+        rs = range(K.ROUNDS)
+        p = [data[(r, mode)]["path"] for r in rs]
+        g = [data[(r, mode)]["gpu"] for r in rs]
+        for s in L.HIT_SCENES:
+            vals = [(d["hit"][s]["instance_bytes"] - d["hit"]["base"]["instance_bytes"], d["hit"][s]["paths"],
+                     d["hit"][s]["verts"], d["hit"][s]["buffers"] - d["hit"]["base"]["buffers"]) for d in p]
+            if not same(vals):
+                diffs.append(("hit.det", mode, s))
+        for c in L.MISS_CASES:
+            if not same([miss_class(d, c) for d in p]):
+                diffs.append(("miss.det", mode, c))
+        if not same([tuple(d["reject"][k] for k in ("paths", "frames", "errors", "budget_errors", "dropped"))
+                      for d in p]):
+            diffs.append(("reject.det", mode, L.REJECT))
+        for s in L.HEADLESS_BURSTS:
+            if not same([(sum(f["deferred"] for f in d["bframes"][(s, 1)]),
+                          sum(f["dropped"] for f in d["bframes"][(s, 1)])) for d in p]):
+                diffs.append(("bframe.det", mode, s))
+            if not same([(d["bsum"][(s, 1)]["frames"], d["bsum"][(s, 1)]["app_requested"]) for d in p]):
+                diffs.append(("bsum.det", mode, s))
+        for s in K.GPU_SCENES:
+            if not same([tuple(d[s][k] for k in ("paths", "primitives", "batches", "passes", "instance_bytes"))
+                         for d in g]):
+                diffs.append(("gpu.det", mode, s))
+    return diffs
+
+
+def miss_class(d, c):
+    """Phân loại một ca `miss` trong một vòng (như kit Linux): `reject`, `clean` hay `other`."""
+    blocks = [d["miss"][(c, k)] for k in ("miss", "hit")]
+    if all(b["errors"] == b["budget_errors"] == b["frames"] == b["dropped"] for b in blocks):
+        return "reject"
+    if all(b["errors"] == 0 and b["dropped"] == 0 and b["encode_p50_ns"] is not None for b in blocks):
+        return "clean"
+    return "other"
+
+
+def clean_rounds(run):
+    return [r for r in range(K.ROUNDS) if run["loads"][r] < L.LOAD_Q]
+
+
+def gpu_series(run, mode, scene, delta):
+    """Mẫu (ns, Fraction) của một khoá GPU qua các vòng sạch: p50 của cảnh, hay p50 cảnh − p50 `blank` (Δ)."""
+    out = []
+    for r in clean_rounds(run):
+        g = run["data"][(r, mode)]["gpu"]
+        f, b = g[scene], g["blank"]
+        if not gpu_valid(f) or (delta and not gpu_valid(b)):
+            continue
+        out.append(Fraction(f["gpu_p50_ns"] - (b["gpu_p50_ns"] if delta else 0)))
+    return out
+
+
+def chart_status(run, mode, diffs):
+    """Trạng thái khoá biểu đồ 10.000 đoạn (`H3`) của một cấu hình: `(trạng thái, khoá tổng, khoá Δ)`."""
+    total = L.key_status(gpu_series(run, mode, "H3", False), GPU_LIMIT_NS)
+    delta = L.key_status(gpu_series(run, mode, "H3", True), GPU_LIMIT_NS)
+    if any(code == "gpu.det" and m == mode and s in ("H3", "blank") for code, m, s in diffs):
+        return INSUFFICIENT, total, delta
+    if total == PASS:
+        return PASS, total, delta
+    if delta == FAIL:
+        return FAIL, total, delta
+    return INSUFFICIENT, total, delta
+
+
+def cpu_series(run, mode, key):
+    """Mẫu của một khoá CPU (BÁO SỐ) qua các vòng sạch."""
+    out = []
+    for r in clean_rounds(run):
+        d = run["data"][(r, mode)]["path"]
+        if key.startswith("hit:"):
+            s = key[4:]
+            f, b = d["hit"][s], d["hit"]["base"]
+            if None in (f["encode_p50_ns"], b["encode_p50_ns"]) or f["dropped"] or b["dropped"]:
+                continue
+            out.append(Fraction(f["encode_p50_ns"] - b["encode_p50_ns"]))
+        else:
+            c = key[5:]
+            if miss_class(d, c) != "clean":
+                continue
+            out.append(Fraction(d["miss"][(c, "miss")]["encode_p50_ns"] - d["miss"][(c, "hit")]["encode_p50_ns"],
+                                L.MISS_CASES[c]))
+    return out
+
+
+CPU_KEYS = [f"hit:{s}" for s in ("H1", "H2", "H3")] + ["miss:stroke1k", "miss:stroke10k"]
+
+
+def analyse(run):
+    """Bảng và kết luận một lượt. Trả `(dòng in, {hàng: kết luận}, dòng máy đọc, số ô D)`."""
+    out, machine = [], []
+    diffs = det_diffs(run)
+    label = run["meta"]["run"]
+    rows = {}
+
+    def key(row, k, values, status, unit="ns"):
+        st = L.stats(values)
+        text = L.rng(st, ".0f") if st[0] is not None else "—"
+        out.append(f"| {row} | {k} | {len(values)} | {text} {unit} | {status} |")
+        med = "-" if st[0] is None else num(st[0], ".0f")
+        machine.append(f"RTX_KEY run={label} row={row} key={k} n={len(values)} median={med} status={status}")
+
+    out.append("| hàng | khoá | mẫu | trung vị [khoảng] | trạng thái |")
+    out.append("|---|---|---:|---|---|")
+    st, total, delta = chart_status(run, "Off", diffs)
+    key(REGISTERED_ROW, "Off:tổng", gpu_series(run, "Off", "H3", False), total)
+    key(REGISTERED_ROW, "Off:Δ", gpu_series(run, "Off", "H3", True), delta)
+    rows[REGISTERED_ROW] = st
+    enough = True
+    for mode in ("X4", "Auto"):
+        ref, total, delta = chart_status(run, mode, diffs)
+        series = gpu_series(run, mode, "H3", False)
+        key("gpu_chart_10k_msaa", f"{mode}:tổng", series, f"tham khảo {total}")
+        key("gpu_chart_10k_msaa", f"{mode}:Δ", gpu_series(run, mode, "H3", True), f"tham khảo {delta}")
+        machine.append(f"RTX_REF run={label} mode={mode} so_0.5ms={ref}")
+        enough = enough and len(series) >= L.MIN_CLEAN_PATH
+    rows["gpu_chart_10k_msaa"] = REPORT if enough else INSUFFICIENT
+    enough = True
+    for mode in K.MODES:
+        bad = {s for code, m, s in diffs if code == "gpu.det" and m == mode}
+        for s in ("H1", "H2", "H3"):
+            series = gpu_series(run, mode, s, True)
+            ok = len(series) >= L.MIN_CLEAN_PATH and not ({s, "blank"} & bad)
+            key("gpu_path_modes", f"{mode}:{s}:Δ", series, REPORT if ok else INSUFFICIENT)
+            enough = enough and ok
+    rows["gpu_path_modes"] = REPORT if enough else INSUFFICIENT
+    enough = True
+    for mode in K.MODES:
+        bad = {(code, s) for code, m, s in diffs if m == mode}
+        for k in CPU_KEYS:
+            series = cpu_series(run, mode, k)
+            if k.startswith("hit:"):
+                ok = ("hit.det", k[4:]) not in bad
+            else:
+                ok = ("miss.det", k[5:]) not in bad
+            ok = ok and len(series) >= L.MIN_CLEAN_PATH
+            unit = "ns" if k.startswith("hit:") else "ns/đoạn"
+            ref = ""
+            if k.startswith("miss:") and series:
+                ref = f" (tham khảo ≤ {MISS_LIMIT_NS} ns/đoạn: {L.key_status(series, MISS_LIMIT_NS)})"
+            key("cpu_path_modes", f"{mode}:{k}", series, (REPORT if ok else INSUFFICIENT) + ref, unit)
+            enough = enough and ok
+    rows["cpu_path_modes"] = REPORT if enough else INSUFFICIENT
+    for row in ROWS:
+        machine.append(f"RTX_ROW run={label} row={row} verdict={rows[row]}")
+    ip11 = []
+    for mode in K.MODES:
+        for s in L.HEADLESS_BURSTS:
+            vals = {(run["data"][(r, mode)]["path"]["bsum"][(s, 1)]["frames"],
+                     run["data"][(r, mode)]["path"]["bsum"][(s, 1)]["app_requested"]) for r in range(K.ROUNDS)}
+            okay = all(f <= L.BURSTS[s] and a == 0 for f, a in vals)
+            ip11.append(f"{mode}/{s}: khung đợt 1 {sorted(vals)} ({'thoả' if okay else 'KHÔNG thoả'} I-P11, tham khảo)")
+    out.append("")
+    out.append("I-P11 (tất định, tham khảo; kết luận đăng ký ở home1): " + "; ".join(ip11))
+    for code, mode, what in diffs:
+        machine.append(f"PATH_DETERMINISTIC_DIFF run={label} mode={mode} item={what} [{code}]")
+    return out, rows, machine, len(diffs)
+
+
+def header(run):
+    m, c = run["meta"], run["adapter"]
+    lines = [f"# WP-PATH b9 trên GPU thật (issue #177), lượt {m['run']}: {run['path']}",
+             f"- HEAD {m['head']}, kit {m['kit'][:12]}, frame_report.rs {(m['fr'] or '-')[:12]}, tệp chạy "
+             f"{(m['bin'] or '-')[:12]}, bắt đầu {m['started']}",
+             f"- máy {m['host']}, {m['os']}, CPU {m['cpu_name']} ({m['ncpu']} luồng), rustc {m['rustc']}, nguồn "
+             f"{'cắm điện' if m['ac_power'] == '1' else 'không rõ'}, chế độ năng lượng {m['power_plan']}",
+             f"- adapter {c['adapter']} ({c['device_type']}, {c['backend']}), driver {c['driver']} {c['driver_info']}"]
+    if m["fake"] == "1":
+        lines.insert(0, "DỮ LIỆU GIẢ (fake=1), KHÔNG PHẢI SỐ ĐO")
+    lines.append("")
+    lines.append("| vòng | tải_ngoài (lõi) | sạch |")
+    lines.append("|---:|---:|---|")
+    for r in range(K.ROUNDS):
+        load = run["loads"][r]
+        lines.append(f"| {r} | {num(load, '.3f')} | {'có' if load < L.LOAD_Q else 'KHÔNG'} |")
+    temps = [f"{f['phase']}: {f['text']}" for _, f in run["log"]["nvsmi"] if f["ok"] == "1"]
+    lines.append("")
+    lines.append("nvidia-smi (" + NVSMI_COLUMNS + "): " + (" | ".join(temps) if temps else "không có"))
+    errs = sum(len(x["stderr"]) for x in run["log"]["runs"])
+    lines.append(f"stderr của frame_report: {errs} dòng" + (
+        f" (đầu tiên: {next(t for x in run['log']['runs'] for t in x['stderr'])!r})" if errs else ""))
+    lines.append("")
+    return lines
+
+
+NVSMI_COLUMNS = "tên, driver, pstate, nhiệt °C, xung SM, xung bộ nhớ, công suất W, tải GPU %, quạt %"
+
+
+def emit(line):
+    """In một dòng máy đọc; dữ liệu giả thì đổi thành `FAKE <dòng>` với `=` thành `: `."""
+    if _RUN["fake"]:
+        line = "FAKE " + line.replace("=", ": ")
+    print(line)
+
+
+def run_report(path):
+    run = load_measure(path)
+    out, rows, machine, diffs = analyse(run)
+    for line in header(run) + out:
+        print(line)
+    for line in machine:
+        emit(line)
+    return 1 if diffs else 0
+
+
+# --- Thước đo --------------------------------------------------------------------------------------------------------
+
+
+def load_gauge(path):
+    log = read_log(path)
+    check_meta(log, "gauge")
+    want = len(K.GAUGE_SPINNERS)
+    check_frame(log, want)
+    loads = check_snaps(log, want, log["meta"]["ncpu"])
+    by_round = run_lines_by_round(log, want)
+    for r, k in enumerate(K.GAUGE_SPINNERS):
+        spin = log["spin"].get(r)
+        if spin is None or spin[0] != k or spin[2] != 2 * r:
+            fail(path, spin[1] if spin else log["eof"], f"vòng {r}: cần dòng spinners {k} ngay trước start",
+                 "gauge.k")
+        runs = by_round[r]
+        if len(runs) != 1 or runs[0]["kind"] != "busy" or runs[0]["run"] != 0:
+            fail(path, runs[0]["line"] if runs else log["eof"], f"vòng {r}: cần đúng một lần chạy busy", "gauge.busy")
+        if runs[0]["end"]["exit"] != 0:
+            fail(path, runs[0]["end_line"], "lần chạy busy lỗi", "run.exit")
+        parse_stdout(path, runs[0])
+    extra = set(log["spin"]) - set(range(want))
+    if extra:
+        fail(path, log["eof"], f"dòng spinners của vòng {sorted(extra)} ngoài {want} vòng", "gauge.k")
+    verdicts = []
+    for r, k in enumerate(K.GAUGE_SPINNERS):
+        lo, hi = L.GAUGE_BANDS_Q[k]
+        x = loads[r]
+        above = x >= hi if k in L.GAUGE_OPEN_UPPER else x > hi
+        verdicts.append((r, k, x, (lo is None or x >= lo) and not above))
+    return log, verdicts
+
+
+def gauge_report(path):
+    log, verdicts = load_gauge(path)
+    if log["meta"]["fake"] == "1":
+        print("DỮ LIỆU GIẢ (fake=1), KHÔNG PHẢI SỐ ĐO")
+    print(f"# Thước đo tải nền (Windows, GetSystemTimes): {path}")
+    print("| vòng | tiến trình bận | tải_ngoài (lõi) | dải | trong dải |")
+    print("|---:|---:|---:|---|---|")
+    for r, k, x, ok in verdicts:
+        lo, hi = L.GAUGE_BANDS[k]
+        band = (f"< {hi}" if lo is None else f"{lo}..{hi}")
+        print(f"| {r} | {k} | {num(x, '.3f')} | {band} | {'có' if ok else 'KHÔNG'} |")
+    passed = all(ok for *_, ok in verdicts)
+    emit(f"GAUGE={'PASS' if passed else 'FAIL'}")
+    return 0 if passed else 1
+
+
+# --- Hai lượt --------------------------------------------------------------------------------------------------------
+
+PAIR_KEYS = ["head", "kit", "linux_parse", "fr", "fixtures", "bin", "host", "os", "cpu_name", "ncpu", "rustc",
+             "expect_adapter", "fake"]
+
+
+def verdict_report(paths, gauge_path):
+    a, b = paths
+    if os.path.abspath(a) == os.path.abspath(b):
+        fail(a, 1, "hai đầu vào là cùng một tệp", "run.distinct")
+    runs = [load_measure(p) for p in paths]
+    labels = sorted(r["meta"]["run"] for r in runs)
+    if labels != K.RUNS:
+        fail(b, 1, f"hai lượt phải là P1 và P2, có {labels}", "meta.pair")
+    for k in PAIR_KEYS:
+        if runs[0]["meta"][k] != runs[1]["meta"][k]:
+            fail(b, 1, f"{k} khác giữa hai lượt", "meta.pair")
+    if runs[0]["ident"] != runs[1]["ident"]:
+        fail(b, 1, "adapter/driver khác giữa hai lượt", "adapter.pair")
+    s0, s1 = runs[0]["log"]["snaps"][0], runs[1]["log"]["snaps"][0]
+    if (runs[0]["log"]["data"] == runs[1]["log"]["data"] or runs[0]["meta"]["started"] == runs[1]["meta"]["started"]
+            or tuple(s0[k] for k in SNAP_FIELDS[:4]) == tuple(s1[k] for k in SNAP_FIELDS[:4])):
+        fail(b, 1, "hai lượt là một (cùng nội dung, giờ bắt đầu hay ảnh chụp đầu)", "run.distinct")
+    glog, gverdicts = load_gauge(gauge_path)
+    for k in ("host", "cpu_name", "ncpu", "kit"):
+        if glog["meta"][k] != runs[0]["meta"][k]:
+            fail(gauge_path, 1, f"{k} của thước đo khác hai lượt", "gauge.pair")
+    if not all(ok for *_, ok in gverdicts):
+        fail(gauge_path, 1, "thước đo không đạt: không kết luận (chạy lại khi máy yên)", "gauge.pass")
+    results, code = [], 0
+    for run in runs:
+        out, rows, machine, diffs = analyse(run)
+        for line in header(run) + out:
+            print(line)
+        for line in machine:
+            emit(line)
+        print("")
+        results.append(rows)
+        code = max(code, 1 if diffs else 0)
+    for row in ROWS:
+        emit(f"RTX_VERDICT row={row} p1={results[0][row]} p2={results[1][row]} verdict="
+             f"{L.combine(results[0][row], results[1][row])}")
+    emit(f"VERDICT={L.combine(results[0][REGISTERED_ROW], results[1][REGISTERED_ROW])}")
+    return code
+
+
+# --- Kiểm dạng một lần chạy ------------------------------------------------------------------------------------------
+
+
+def lint_report(path, kind, mode, r):
+    _, lines = read_lines(path)
+    run = {"line": 1, "kind": kind, "mode": mode, "round": r,
+           "lines": [(i + 1, text_of(path, i + 1, x)) for i, x in enumerate(lines)]}
+    config, title, pathm, gpu, _ = parse_stdout(path, run)
+    check_config(path, run, config, title)
+    if kind == "path":
+        check_pathm(path, r, pathm)
+    else:
+        check_gpu(path, r, mode, gpu)
+    c = config[1]
+    software = int(K.software_name(c["adapter"]) or c["software_flag"] == "1")
+    print(f"LINT_OK kind={kind} msaa={mode} round={r} adapter={K.enc(c['adapter'])} software={software} "
+          f"device_type={K.enc(c['device_type'])} pathm={len(pathm)} gpu={len(gpu)}")
+    return 0
+
+
+def main(argv):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    usage = __doc__.split("\n\n")[1]
+    args = list(argv[1:])
+    _RUN["fake"] = False
+    _RUN["allow_fake"] = "--allow-fake" in args
+    args = [x for x in args if x != "--allow-fake"]
+    code = 2
+    try:
+        if LINUX_ERROR:
+            raise DataError(f"{LINUX_PARSE_PATH}:1: {LINUX_ERROR}")
+        if args[:1] == ["--gauge"] and len(args) == 2:
+            code = gauge_report(args[1])
+        elif args[:1] == ["--run"] and len(args) == 2:
+            code = run_report(args[1])
+        elif args[:1] == ["--verdict"] and len(args) == 5 and args[3] == "--gauge":
+            code = verdict_report(args[1:3], args[4])
+        elif args[:1] == ["--lint"] and len(args) == 8 and args[2::2] == ["--kind", "--msaa", "--round"] \
+                and args[3] in K.KINDS and args[5] in K.MODES and args[7].isdigit():
+            code = lint_report(args[1], args[3], args[5], int(args[7]))
+        else:
+            print(usage, file=sys.stderr)
+            return 2
+    except DataError as e:
+        print(f"PARSE_ERROR {e}", file=sys.stderr)
+        print(f"PARSE_ERROR {e}")
+        return 2
+    except Exception as e:  # noqa: BLE001 - lỗi ngoài dự kiến không được thành mã 0/1
+        import traceback
+        traceback.print_exc()
+        print(f"PARSE_ERROR lỗi nội bộ khi đọc log: {type(e).__name__}: {e}")
+        return 2
+    if _RUN["fake"]:
+        print("EVIDENCE: fake")
+        return code + FAKE_EXIT
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

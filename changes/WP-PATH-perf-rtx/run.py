@@ -1,0 +1,603 @@
+"""Driver đo GPU thật của WP-PATH b9 trên Windows (issue #177; tài liệu `changes/WP-PATH-perf-rtx.md`).
+
+Chạy MỘT lượt đo trong khoá `gpu.lock` mà PM đã giữ bằng `pm/tools/gpu-run.sh`; driver KHÔNG lấy, tạo hay xoá khoá nào
+(chỉ đọc nội dung tệp khoá, ghi vào metadata, và từ chối chạy thật khi tệp khoá không có). Ghi dữ liệu THÔ: đầu ra stdout
+nguyên văn của mỗi lần chạy `frame_report` (từng byte, kèm SHA-256 để parser kiểm), metadata của máy và tải nền.
+Không dùng `taskset`, `/proc`, `LP_NUM_THREADS`: tải nền đo bằng `GetSystemTimes`/`GetProcessTimes` của Windows.
+
+Dùng (từ gốc worktree; xem tài liệu cho lệnh `gpu-run.sh` đầy đủ):
+  python changes/WP-PATH-perf-rtx/run.py gauge --out DIR             thước đo tải nền (CPU, không GPU), ~1,5 phút
+  python changes/WP-PATH-perf-rtx/run.py measure --run P1 --out DIR  một lượt đo (build release + 5 vòng)
+  Thêm `--fake` vào hai lệnh trên: dữ liệu giả (`fake_frame_report.py` thay `frame_report`, không build, không GPU),
+  để thử trọn quy trình; log ghi `fake=1` và parser không kết luận trên nó trừ khi có `--allow-fake` (mã thoát ≠ 0).
+
+Lượt `measure`: build `cargo build --release --locked -p macon-engine --example frame_report` (thư mục target theo
+`CARGO_TARGET_DIR` của gpu-run.sh), kiểm adapter (`frame_report path-gpu --adapter-only`: TỪ CHỐI adapter phần mềm
+(WARP, llvmpipe, lavapipe...), loại thiết bị khác `DiscreteGpu`, tên không chứa `--expect-adapter`, adapter không có
+timestamp), rồi `ROUNDS` = 5 vòng; vòng r chạy `kitlib.schedule(r)`: ba cấu hình MSAA xoay theo vòng, mỗi cấu hình
+`frame_report path --rounds 1 --frames 60 --first-round r --msaa M` rồi `frame_report path-gpu --rounds 1
+--first-round r --msaa M`. Ảnh chụp CPU (`== round r start|done`) bao quanh các lần chạy của vòng; `nvidia-smi` và
+danh sách tiến trình đọc NGOÀI ảnh chụp.
+
+Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu); 3 adapter bị từ chối (log có
+`REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END status=failed`).
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import platform
+import shlex
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kitlib as K  # noqa: E402
+
+REPO = os.path.normpath(os.path.join(K.HERE, "..", ".."))
+FAKE_BIN = os.path.join(K.HERE, "fake_frame_report.py")
+LINUX_PARSE = os.path.join(REPO, "changes", "WP-PATH-perf", "parse.py")
+FRAME_REPORT_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report.rs")
+FIXTURES_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report", "path_fixtures.rs")
+DEFAULT_LOCK = "D:/maconsw/pm/gpu.lock"
+# Tiến trình build/bench mà 7.1 "Máy" không cho chạy song song (tên ảnh của Windows, so không phân biệt hoa thường).
+OTHERS = ["cargo.exe", "rustc.exe", "clippy-driver.exe", "rustdoc.exe", "frame_report.exe", "link.exe",
+          "lld-link.exe", "rust-lld.exe"]
+NVSMI_QUERY = "name,driver_version,pstate,temperature.gpu,clocks.sm,clocks.mem,power.draw,utilization.gpu,fan.speed"
+# Các đường dẫn mà cây phải sạch so với HEAD (binary phải đúng là của HEAD).
+CLEAN_PATHS = ["Cargo.toml", "Cargo.lock", "crates", "changes/WP-PATH-perf-rtx", "changes/WP-PATH-perf"]
+
+
+class Stop(Exception):
+    """Dừng driver với mã thoát `code`."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def say(text):
+    print(text, flush=True)
+
+
+# --- Đo CPU (thước đo `tải_ngoài`) ---------------------------------------------------------------------------------
+#
+# tải_ngoài(vòng) = (Δbusy − Δcây) / Δt, đơn vị lõi, như WP-MSAA 7.3, nguồn số của Windows:
+# - busy = kernel + user − idle của `GetSystemTimes` (kernel đã gồm idle), đơn vị 100 ns, cộng mọi bộ xử lý;
+# - cây = CPU của chính driver (`GetProcessTimes(GetCurrentProcess())`) cộng CPU của mọi lần chạy đã xong
+#   (`GetProcessTimes` trên handle của tiến trình con sau khi nó thoát);
+# - Δt = hiệu `time.perf_counter_ns()` (QueryPerformanceCounter).
+
+
+class WinSampler:
+    """Bộ đếm thật của Windows (ctypes, kernel32)."""
+
+    fake = False
+    children = 0
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.ctypes = ctypes
+
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+
+        self.FILETIME = FILETIME
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetSystemTimes.argtypes = [ctypes.POINTER(FILETIME)] * 3
+        k32.GetSystemTimes.restype = wintypes.BOOL
+        k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(FILETIME)] * 4
+        k32.GetProcessTimes.restype = wintypes.BOOL
+        k32.GetCurrentProcess.argtypes = []
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        self.k32 = k32
+        self.ncpu = os.cpu_count() or 0
+
+    @staticmethod
+    def _ft(f):
+        return (f.hi << 32) | f.lo
+
+    def system(self):
+        """`(idle, kernel, user)` cộng dồn, 100 ns."""
+        idle, kernel, user = self.FILETIME(), self.FILETIME(), self.FILETIME()
+        b = self.ctypes.byref
+        if not self.k32.GetSystemTimes(b(idle), b(kernel), b(user)):
+            raise OSError(self.ctypes.get_last_error(), "GetSystemTimes lỗi")
+        return self._ft(idle), self._ft(kernel), self._ft(user)
+
+    def _process(self, handle):
+        t = [self.FILETIME() for _ in range(4)]
+        if not self.k32.GetProcessTimes(handle, *[self.ctypes.byref(x) for x in t]):
+            raise OSError(self.ctypes.get_last_error(), "GetProcessTimes lỗi")
+        return self._ft(t[2]) + self._ft(t[3])
+
+    def self_cpu(self):
+        return self._process(self.k32.GetCurrentProcess())
+
+    def start_child(self):
+        return None
+
+    def child_cpu(self, proc, token):
+        """CPU (kernel + user, 100 ns) của tiến trình con đã thoát, qua handle mà `subprocess` giữ."""
+        return self._process(int(proc._handle))  # noqa: SLF001 - handle của Popen trên Windows
+
+    def set_external(self, cores):
+        pass
+
+
+class FakeSampler:
+    """Bộ đếm TỔNG HỢP cho `--fake` ngoài Windows (vd. test trên home1): cùng dạng số với `WinSampler`, nhất quán
+    theo cấu tạo (Σ thời gian = ncpu · Δt, busy = cây + tải ngoài giả). CPU của driver và của tiến trình con là số
+    thật (`time.process_time_ns`, `resource.getrusage`); tải ngoài là số đặt (`--fake-load`, cộng số tiến trình bận
+    của thước đo)."""
+
+    fake = True
+    ncpu = 64
+
+    def __init__(self, load):
+        self.load = load
+        self.extra = 0.0
+        self.wall0 = time.perf_counter_ns()
+        self.last_wall = self.wall0
+        self.ext = 0
+        self.children = 0
+
+    def system(self):
+        wall = time.perf_counter_ns()
+        self.ext += int((self.load + self.extra) * (wall - self.last_wall) / 100)
+        self.last_wall = wall
+        busy = self.self_cpu() + self.children + self.ext
+        total = max(self.ncpu * (wall - self.wall0) // 100, busy)
+        idle = total - busy
+        return idle, idle + busy // 3, busy - busy // 3
+
+    def self_cpu(self):
+        return time.process_time_ns() // 100
+
+    def start_child(self):
+        import resource
+        r = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return r.ru_utime + r.ru_stime
+
+    def child_cpu(self, proc, token):
+        import resource
+        r = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = int(round((r.ru_utime + r.ru_stime - token) * 1e7))
+        return max(cpu, 0)
+
+    def set_external(self, cores):
+        self.system()
+        self.extra = cores
+
+
+class Log:
+    """Log thô (nhị phân, LF). Mọi dòng của driver là ASCII/UTF-8; stdout của tiến trình con chép nguyên byte."""
+
+    def __init__(self, path):
+        self.path = path
+        self.f = open(path, "xb")
+
+    def line(self, text):
+        self.f.write(text.encode("utf-8") + b"\n")
+        self.f.flush()
+
+    def raw(self, data):
+        self.f.write(data)
+        if data and not data.endswith(b"\n"):
+            self.f.write(b"\n")
+        self.f.flush()
+
+    def close(self):
+        self.f.close()
+
+
+def kv(fields):
+    return " ".join(f"{k}={v}" for k, v in fields)
+
+
+def snapshot(log, sampler, r, kind, children):
+    """Dòng ảnh chụp `== round r start|done ...` (số nguyên, 100 ns trừ `wall_ns`)."""
+    wall = time.perf_counter_ns()
+    idle, kernel, user = sampler.system()
+    log.line(f"== round {r} {kind} " + kv([("wall_ns", wall), ("idle", idle), ("kernel", kernel), ("user", user),
+                                           ("self", sampler.self_cpu()), ("children", children),
+                                           ("ncpu", sampler.ncpu)]))
+
+
+def run_child(log, sampler, argv, env, timeout, r, i, mode, kind):
+    """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1."""
+    log.line(f"=== round {r} run {i} mode {mode} kind {kind} argv={K.enc(shlex.join(argv))}")
+    token = sampler.start_child()
+    t0 = time.perf_counter_ns()
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        timed_out = True
+    wall = time.perf_counter_ns() - t0
+    cpu = sampler.child_cpu(proc, token)
+    code = -1 if timed_out else proc.returncode
+    log.raw(out)
+    lines = out.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    err_lines = err.decode("utf-8", errors="replace").splitlines()
+    log.line("RUN_END " + kv([("round", r), ("run", i), ("mode", mode), ("kind", kind), ("exit", code),
+                              ("timeout", int(timed_out)), ("cpu", cpu), ("wall_ns", wall),
+                              ("stdout_lines", len(lines)), ("final_newline", int(out.endswith(b"\n") or not out)),
+                              ("stdout_sha256", hashlib.sha256(out).hexdigest()), ("stderr_lines", len(err_lines))]))
+    for text in err_lines:
+        log.line(f"STDERR round={r} run={i} text={K.enc(text)}")
+    say(f"vòng {r} lần {i} {mode} {kind}: exit {code}, {wall / 1e9:.1f} s")
+    return code, cpu
+
+
+# --- Metadata --------------------------------------------------------------------------------------------------------
+
+
+def capture(argv, timeout=60):
+    """stdout (đã cắt khoảng trắng hai đầu) của một lệnh phụ; lỗi ⇒ None."""
+    try:
+        p = subprocess.run(argv, capture_output=True, timeout=timeout, cwd=REPO)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    return p.stdout.decode("utf-8", errors="replace").strip()
+
+
+def git_head():
+    head = capture(["git", "rev-parse", "HEAD"])
+    return head if head and len(head) == 40 else None
+
+
+def tree_clean():
+    """`1` nếu `git status --porcelain` rỗng trên `CLEAN_PATHS`, `0` nếu có thay đổi, None nếu không đọc được."""
+    out = capture(["git", "status", "--porcelain", "--untracked-files=all", "--", *CLEAN_PATHS])
+    if out is None:
+        return None
+    return 1 if out == "" else 0
+
+
+def sha_or_dash(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return "-"
+
+
+def cpu_name():
+    if sys.platform == "win32":
+        try:
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+            return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        except OSError:
+            pass
+    return platform.processor() or "-"
+
+
+def ac_power():
+    """1 cắm điện, 0 chạy pin, `-` không biết (`GetSystemPowerStatus`, ACLineStatus)."""
+    if sys.platform != "win32":
+        return "-"
+    import ctypes
+    from ctypes import wintypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("ac", wintypes.BYTE), ("flag", wintypes.BYTE), ("percent", wintypes.BYTE),
+                    ("saver", wintypes.BYTE), ("life", wintypes.DWORD), ("full", wintypes.DWORD)]
+
+    s = Status()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+        return "-"
+    return {0: "0", 1: "1"}.get(s.ac & 0xFF, "-")
+
+
+def power_plan():
+    if sys.platform != "win32":
+        return "-"
+    return capture(["powercfg", "/getactivescheme"]) or "-"
+
+
+def others(fake):
+    """`(số tiến trình build/bench khác, tên)`; ngoài Windows chỉ có ở `--fake` (số tổng hợp 0)."""
+    if sys.platform != "win32":
+        return 0, "fake"
+    out = capture(["tasklist", "/fo", "csv", "/nh"])
+    if out is None:
+        raise Stop(2, "không đọc được danh sách tiến trình (tasklist)")
+    names = []
+    for row in out.splitlines():
+        name = row.split(",")[0].strip('"').lower()
+        if name in OTHERS:
+            names.append(name)
+    return len(names), ",".join(sorted(names)) or "-"
+
+
+def nvsmi(log, phase):
+    out = capture(["nvidia-smi", f"--query-gpu={NVSMI_QUERY}", "--format=csv,noheader,nounits"], timeout=30)
+    if out is None:
+        log.line(f"NVSMI phase={phase} ok=0 text=-")
+    else:
+        log.line(f"NVSMI phase={phase} ok=1 text={K.enc(out)}")
+
+
+def meta_line(kind, run, args, sampler, bin_sha, fake):
+    head = git_head()
+    clean = tree_clean()
+    lock = "-"
+    if args.lock_file and os.path.exists(args.lock_file):
+        with open(args.lock_file, encoding="utf-8", errors="replace") as f:
+            lock = f.read().strip()
+    fields = [
+        ("meta", 1), ("kind", kind), ("run", run),
+        ("rounds", K.ROUNDS if kind == "measure" else len(K.GAUGE_SPINNERS)),
+        ("modes", ",".join(K.MODES) if kind == "measure" else "-"),
+        ("frames", K.FRAMES if kind == "measure" else "-"),
+        ("head", head or "-"), ("tree_clean", "-" if clean is None else clean),
+        ("kit", K.kit_hash()), ("linux_parse", K.file_sha256(LINUX_PARSE)),
+        ("fr", sha_or_dash(FRAME_REPORT_RS)), ("fixtures", sha_or_dash(FIXTURES_RS)), ("bin", bin_sha),
+        ("fake", int(fake)), ("host", K.enc(platform.node())), ("os", K.enc(platform.platform())),
+        ("python", K.enc(platform.python_version())), ("cpu_name", K.enc(cpu_name())), ("ncpu", sampler.ncpu),
+        ("rustc", K.enc(capture(["rustc", "-V"]) or "-")), ("power_plan", K.enc(power_plan())),
+        ("ac_power", ac_power()), ("expect_adapter", K.enc(args.expect_adapter)),
+        ("lock", K.enc(lock)), ("target_dir", K.enc(os.environ.get("CARGO_TARGET_DIR", "-"))),
+        ("started", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
+    ]
+    return "RTX_META " + kv(fields)
+
+
+# --- Build, adapter --------------------------------------------------------------------------------------------------
+
+
+def build():
+    """Build release `frame_report`; trả đường dẫn tệp chạy (từ thông điệp JSON của cargo)."""
+    cmd = ["cargo", "build", "--release", "--locked", "-p", "macon-engine", "--example", "frame_report",
+           "--message-format=json-render-diagnostics"]
+    say("build: " + shlex.join(cmd))
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, cwd=REPO)
+    exe = None
+    for line in p.stdout.decode("utf-8", errors="replace").splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "frame_report":
+            exe = msg.get("executable") or exe
+    if p.returncode != 0 or not exe:
+        raise Stop(2, f"build lỗi (mã {p.returncode}) hay không thấy tệp chạy frame_report")
+    return exe
+
+
+def adapter_refusal(stdout, expect):
+    """Lý do từ chối (chữ) từ đầu ra `path-gpu --adapter-only`, hay None nếu adapter dùng được."""
+    config = None
+    for line in stdout.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("PATHG config "):
+            config = dict(item.partition("=")[::2] for item in line.split()[2:])
+    if config is None:
+        return "không có dòng PATHG config"
+    try:
+        name, info = K.dec(config.get("adapter", "")), K.dec(config.get("info_name", ""))
+        device = K.dec(config.get("device_type", ""))
+    except ValueError:
+        return "dòng PATHG config sai mã hoá"
+    if K.software_name(name) or K.software_name(info):
+        return f"adapter phần mềm: {name!r}"
+    if config.get("software_flag") != "0":
+        return "frame_report chạy với --software"
+    if device != "DiscreteGpu":
+        return f"loại thiết bị {device!r}, cần DiscreteGpu"
+    if name != info:
+        return f"tên adapter của bộ vẽ {name!r} khác adapter wgpu chọn {info!r}"
+    if expect.lower() not in name.lower():
+        return f"tên adapter {name!r} không chứa {expect!r}"
+    if config.get("timestamps") != "1":
+        return "adapter không có TIMESTAMP_QUERY"
+    return None
+
+
+# --- Lệnh ------------------------------------------------------------------------------------------------------------
+
+
+def make_sampler(args):
+    if sys.platform == "win32":
+        return WinSampler()
+    if not args.fake:
+        raise Stop(2, "đo thật chỉ chạy trên Windows (bộ đếm GetSystemTimes); ngoài Windows chỉ có --fake")
+    return FakeSampler(args.fake_load)
+
+
+def child_env(args):
+    env = dict(os.environ)
+    if args.fake:
+        env.update({"RTX_FAKE_ADAPTER": args.fake_adapter, "RTX_FAKE_DEVICE_TYPE": args.fake_device_type,
+                    "RTX_FAKE_GPU_NS": str(args.fake_gpu_ns), "RTX_FAKE_SEED": str(args.fake_seed)})
+    return env
+
+
+def open_log(args, name):
+    os.makedirs(args.out, exist_ok=True)
+    path = os.path.join(args.out, name)
+    if os.path.exists(path):
+        raise Stop(2, f"{path} đã có: không ghi đè dữ liệu thô, chọn --out khác")
+    return path
+
+
+def check_lock(args):
+    if args.fake:
+        return
+    if not args.lock_file or not os.path.exists(args.lock_file):
+        raise Stop(2, f"không thấy khoá {args.lock_file!r}: chạy qua pm/tools/gpu-run.sh (PM giữ khoá; driver không "
+                      "tự lấy khoá)")
+
+
+def finish(log, path, status):
+    log.line(f"RTX_END status={status}")
+    log.close()
+    say(f"RTX_LOG path={path} sha256={sha_or_dash(path)} status={status}")
+
+
+def child_argv(exe, kind, r, mode):
+    """Dòng lệnh của một lần chạy của vòng `r` (7.1: `path --rounds 1 --frames 60 --first-round r`)."""
+    frames = ["--frames", str(K.FRAMES)] if kind == "path" else []
+    return [*exe, kind, "--rounds", "1", *frames, "--first-round", str(r), "--msaa", K.MODE_FLAG[mode]]
+
+
+def cmd_measure(args):
+    if args.run not in K.RUNS:
+        raise Stop(2, f"--run phải là một trong {K.RUNS}")
+    check_lock(args)
+    sampler = make_sampler(args)
+    path = open_log(args, f"rtx-{args.run}.log")
+    env = child_env(args)
+    if args.fake:
+        exe = [sys.executable, FAKE_BIN]
+        bin_sha = sha_or_dash(FAKE_BIN)
+    else:
+        if tree_clean() != 1:
+            raise Stop(2, f"cây có thay đổi so với HEAD ở {CLEAN_PATHS}: commit hay bỏ trước khi đo")
+        exe = [build()]
+        bin_sha = sha_or_dash(exe[0])
+    check = [*exe, "path-gpu", "--adapter-only", "--msaa", "off"]
+    try:
+        p = subprocess.run(check, capture_output=True, env=env, cwd=REPO, timeout=args.child_timeout)
+    except subprocess.TimeoutExpired as e:
+        raise Stop(2, f"kiểm adapter quá hạn: {e}") from e
+    refusal = adapter_refusal(p.stdout, args.expect_adapter) if p.returncode == 0 else f"mã thoát {p.returncode}"
+    log = Log(path)
+    log.line(meta_line("measure", args.run, args, sampler, bin_sha, args.fake))
+    log.line(f"ADAPTER_CHECK begin argv={K.enc(shlex.join(check))}")
+    log.raw(p.stdout)
+    log.line(f"ADAPTER_CHECK end exit={p.returncode} stdout_sha256={hashlib.sha256(p.stdout).hexdigest()}")
+    if refusal:
+        log.line(f"REFUSED reason={K.enc(refusal)}")
+        finish(log, path, "refused")
+        raise Stop(3, f"TỪ CHỐI đo: {refusal}")
+    nvsmi(log, "start")
+    n, names = others(args.fake)
+    log.line(f"OTHERS_START={n} names={names}")
+    if n:
+        say(f"CẢNH BÁO: có tiến trình build/bench khác ({names}); lượt này sẽ bị parser loại (7.1 Máy)")
+    children = 0
+    for r in range(K.ROUNDS):
+        snapshot(log, sampler, r, "start", children)
+        for i, (mode, kind) in enumerate(K.schedule(r)):
+            code, cpu = run_child(log, sampler, child_argv(exe, kind, r, mode), env, args.child_timeout, r, i, mode,
+                                  kind)
+            children += cpu
+            sampler.children = children
+            if code != 0:
+                finish(log, path, "failed")
+                raise Stop(4, f"vòng {r} lần {i} ({mode} {kind}) lỗi, mã {code}")
+        snapshot(log, sampler, r, "done", children)
+        nvsmi(log, f"round{r}")
+    n, names = others(args.fake)
+    log.line(f"OTHERS_END={n} names={names}")
+    finish(log, path, "ok")
+    return 0
+
+
+def cmd_gauge(args):
+    seconds = args.seconds
+    if seconds != K.GAUGE_SECONDS and not args.fake:
+        raise Stop(2, f"--seconds chỉ đổi được ở --fake (đăng ký: {K.GAUGE_SECONDS} s)")
+    sampler = make_sampler(args)
+    path = open_log(args, "rtx-gauge.log")
+    log = Log(path)
+    log.line(meta_line("gauge", "G", args, sampler, "-", args.fake))
+    n, names = others(args.fake)
+    log.line(f"OTHERS_START={n} names={names}")
+    children = 0
+    me = os.path.abspath(__file__)
+    for r, k in enumerate(K.GAUGE_SPINNERS):
+        spinners = [subprocess.Popen([sys.executable, me, "spin"]) for _ in range(k)]
+        try:
+            sampler.set_external(k)
+            time.sleep(0.5)
+            log.line(f"== round {r} spinners {k}")
+            snapshot(log, sampler, r, "start", children)
+            argv = [sys.executable, me, "busy", "--seconds", str(seconds)]
+            code, cpu = run_child(log, sampler, argv, None, max(60, 10 * seconds), r, 0, "-", "busy")
+            children += cpu
+            sampler.children = children
+            snapshot(log, sampler, r, "done", children)
+        finally:
+            for s in spinners:
+                s.kill()
+                s.wait()
+            sampler.set_external(0)
+        if code != 0:
+            finish(log, path, "failed")
+            raise Stop(4, f"vòng {r} của thước đo lỗi, mã {code}")
+    n, names = others(args.fake)
+    log.line(f"OTHERS_END={n} names={names}")
+    finish(log, path, "ok")
+    return 0
+
+
+def cmd_busy(args):
+    """Tiến trình 'bench' của thước đo: bận đúng một lõi trong `--seconds` giây."""
+    end = time.perf_counter() + args.seconds
+    loops = 0
+    while time.perf_counter() < end:
+        loops += 1
+    print(f"BUSY seconds={args.seconds} loops={loops}")
+    return 0
+
+
+def cmd_spin(_args):
+    """Tiến trình bận của thước đo (tải ngoài): bận một lõi tới khi bị kill."""
+    while True:
+        pass
+
+
+def parser():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("measure", "gauge"):
+        p = sub.add_parser(name)
+        p.add_argument("--out", required=True)
+        p.add_argument("--fake", action="store_true")
+        p.add_argument("--expect-adapter", default="RTX 5060")
+        p.add_argument("--lock-file", default=DEFAULT_LOCK)
+        p.add_argument("--child-timeout", type=float, default=1800.0)
+        p.add_argument("--fake-adapter", default="FAKE NVIDIA GeForce RTX 5060 (du lieu gia)")
+        p.add_argument("--fake-device-type", default="DiscreteGpu")
+        p.add_argument("--fake-gpu-ns", type=int, default=120_000)
+        p.add_argument("--fake-seed", type=int, default=1)
+        p.add_argument("--fake-load", type=float, default=0.05)
+        if name == "measure":
+            p.add_argument("--run", required=True)
+        else:
+            p.add_argument("--seconds", type=float, default=float(K.GAUGE_SECONDS))
+    p = sub.add_parser("busy")
+    p.add_argument("--seconds", type=float, required=True)
+    sub.add_parser("spin")
+    return ap
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", newline="\n")
+    args = parser().parse_args(argv)
+    try:
+        return {"measure": cmd_measure, "gauge": cmd_gauge, "busy": cmd_busy, "spin": cmd_spin}[args.cmd](args)
+    except Stop as e:
+        say(f"RTX_STOP code={e.code} reason={K.enc(str(e))}")
+        print(f"lỗi: {e}", file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
