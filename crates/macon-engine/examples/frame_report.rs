@@ -69,7 +69,7 @@ mod path_fixtures;
 
 use std::process::ExitCode;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
@@ -1431,9 +1431,16 @@ struct BurstApp {
     error: Arc<Mutex<Option<String>>>,
 }
 
+/// Khoá một `Mutex` của phần `burst`; khoá bị đầu độc (một luồng panic khi giữ khoá) thành lỗi thay vì panic.
+fn locked<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
+    m.lock()
+        .map_err(|_| "mutex của phần burst bị đầu độc (một luồng đã panic)".to_string())
+}
+
 impl BurstApp {
+    /// Ghi lỗi rồi dừng vòng lặp. Khoá lỗi bị đầu độc vẫn được ghi (lấy dữ liệu bên trong): lỗi không được mất.
     fn fail(&mut self, ctx: &mut Context, message: String) {
-        *self.error.lock().unwrap() = Some(message);
+        *self.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
         ctx.exit();
     }
 
@@ -1456,7 +1463,7 @@ impl BurstApp {
         self.deferred = d.paths_deferred;
         self.dropped = d.paths_dropped;
         self.last_delta = Some(deferred);
-        self.frames.lock().unwrap().push(BurstFrame {
+        locked(&self.frames)?.push(BurstFrame {
             burst: self.burst,
             frame: self.frame_in_burst,
             stats,
@@ -1481,7 +1488,7 @@ impl BurstApp {
         self.list = path_fixtures::burst_list(self.name, self.burst)?;
         self.frame_in_burst = 0;
         self.last_delta = None;
-        self.app_requested.lock().unwrap().push(0);
+        locked(&self.app_requested)?.push(0);
         ctx.request_redraw();
         Ok(())
     }
@@ -1503,7 +1510,7 @@ impl BurstApp {
                 self.timer = None;
                 self.observe(ctx)?;
                 if self.last_delta == Some(0) {
-                    self.summary.lock().unwrap().push(self.frame_in_burst);
+                    locked(&self.summary)?.push(self.frame_in_burst);
                     self.burst += 1;
                     if self.burst == self.bursts {
                         ctx.exit();
@@ -1511,7 +1518,7 @@ impl BurstApp {
                         self.start_burst(ctx)?;
                     }
                 } else {
-                    let mut all = self.app_requested.lock().unwrap();
+                    let mut all = locked(&self.app_requested)?;
                     let asked = all.last_mut().ok_or("chưa có đợt")?;
                     *asked += 1;
                     if *asked > BURST_MAX_APP_FRAMES {
@@ -1630,11 +1637,11 @@ fn path_bursts(args: &Args) -> Result<(), String> {
             }
             Err(e) => return Err(e.to_string()),
         }
-        if let Some(e) = error.lock().unwrap().take() {
+        if let Some(e) = locked(&error)?.take() {
             return Err(e);
         }
-        let summary = summary.lock().unwrap();
-        let asked = app_requested.lock().unwrap();
+        let summary = locked(&summary)?;
+        let asked = locked(&app_requested)?;
         if summary.len() != args.rounds + 1 {
             return Err(format!(
                 "{name}: {} đợt xong, cần {}",
@@ -1642,7 +1649,7 @@ fn path_bursts(args: &Args) -> Result<(), String> {
                 args.rounds + 1
             ));
         }
-        for f in frames.lock().unwrap().iter() {
+        for f in locked(&frames)?.iter() {
             let s = &f.stats;
             pathm(
                 "bframe",
