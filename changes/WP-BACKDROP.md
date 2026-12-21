@@ -945,10 +945,11 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
 
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 
-Lệnh: `bash remote-check.sh <worktree> planfix-glass-model "python3 --version && python3
-changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `3c10da8` (glassplan-fix3, trước
-khi chép khối này). Dòng đầu do `python3 --version` in; dòng cuối do `remote-check.sh` in. Hai dòng trước `MODEL OK` là
-đột biến (phụ lục A, việc (4)).
+Lệnh: `bash remote-check.sh <worktree> planfix-glass-model "set -o pipefail && python3 --version && python3
+changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `d4256a8` (glassplan-fix4, trước
+khi chép khối này). Dòng đầu do `python3 --version` in; dòng cuối do `remote-check.sh` in. Các dòng `ĐỘT BIẾN …` trước
+`MODEL OK` là đột biến (phụ lục A, việc 6): đột biến có tên r3, đột biến ô bảng r4, mười bốn đột biến mô hình theo loại,
+rồi hai dòng tổng.
 
 ```
 Python 3.10.12
@@ -1026,6 +1027,8 @@ backdrop_params_glass = (540, 544, 768)
 compose_params = (412, 416, 512)
 single_filter_params = (164, 176, 256)
 ub_slot_stride = 768
+filter_tail = (352, 352)
+cull_outside = (('ngoài đích, σ 0', 'cull', 0, 0, 0), ('ngoài đích, σ 24', 'cull', 0, 0, 0), ('ngoài đích, σ 0, m_Δ 16', 'cull', 0, 0, 0), ('toạ độ âm', 'cull', 0, 0, 0), ('rộng 0', 'cull', 0, 0, 0))
 backdrop_filter_bytes = 56
 color_matrix_bytes = 80
 filter_case1 = (0.704936, 0.308936, 0.12, 1.0)
@@ -1049,6 +1052,8 @@ noise_003_case_9_8 = 32
 tail_hashes = ((8, 8, 2351804864, 1419336289), (9, 8, 4197016453, 3030610178), (10, 8, 400712650, 2937866286), (11, 8, 371428690, 3572801512))
 tail_codes = (('T1 [Noise(1), CM, Noise(2)]', (155, 204, 168, 181)), ('T2 [CM, Noise(1), Noise(2)]', (157, 223, 146, 161)), ('T3 [Noise(1), CM, Noise(1)]', (176, 223, 87, 84)))
 tail_min_pair_gap_codes = 22
+mask_order_case = (0.5, (0.3, 0.15, 0.05, 0.5), (0.225, 0.1125, 0.0375, 0.375))
+strip_tail_case = ((0.2, 0.2, 0.7, 1.0), (0.4, 0.4, 0.9, 1.0))
 cm_overflow_exact = 0
 cm_overflow_raw = ('inf', 'nan')
 cm_overflow_normalized_row = ('1.8446744073709552e+19', '1.8446744073709552e+19', '-1.8446744073709552e+19', '-1.8446744073709552e+19', '0.0')
@@ -1058,6 +1063,7 @@ cm_bound_worst_log2 = 74.0
 f32_max_log2 = 128.0
 cm_safe_c_log2 = 61
 x17 = (('1', '8.0', '16.0', 16, 16, 16, 16, 16), ('2', '12.000000000000002', '24.000000000000004', 25, 24, 24, 24, 24), ('3', '10.000000000000002', '20.000000000000004', 21, 20, 20, 20, 20), ('4', '64.0', '64.0', 64, 64, 64, 64, 64), ('5', '64.0', '64.0', 64, 64, 64, 64, 64), ('6', '0.0', '0.0', 0, 0, 0, 0, 0), ('7', '4.962406015037595', '7.443609022556393', 8, 7, 7, 8, 8), ('8', '8.0', '16.0', 17, 16, 16, 16, 16))
+x17_case2_factors = ('0.33333333333333337', '36.0', '12.0')
 rounding_rule_inputs = ((16.0, 16), (24.000000000000004, 25), (20.000000000000004, 21), (7.443609022556393, 8), (0.0, 0), (23.999999999999996, 24))
 sgl1_s2_refr_d0 = (16, (1184, 984), 2065632)
 sgl1_s2_sigma0_refr_d0 = (17, (848, 648), 1920000, 2198016, 4118016, 2949504)
@@ -1072,9 +1078,25 @@ thickness_jump_old = (18.18, 11.64)
 thickness_new_monotone = True
 thickness_new_inf_ior11 = 64.0
 thickness_new_x17_5 = 64.0
-ĐỘT BIẾN có tên (hàng N-K2, giá trị thay bằng '1 B (0 MiB)'): bị bắt, 3 lỗi, lỗi đầu ở WP-BACKDROP.md:751
-ĐỘT BIẾN: văn bản 410/410 bị bắt; có tên 1/1; ghim 102/102
-MODEL OK: 102 số ghim, 159 mục số gắn neo (54 neo), 13 chuỗi sai cũ vắng, 513 đột biến đều bị bắt
+ĐỘT BIẾN có tên (hàng N-K2, giá trị thay bằng '1 B (0 MiB)'): bị bắt, 3 lỗi, lỗi đầu ở WP-BACKDROP.md:763
+ĐỘT BIẾN r4 (bảng BackdropParamsGlass, tail.params 208 ⇒ 209): bị bắt: WP-GLASS.md:499: BackdropParamsGlass.tail.params offset: văn bản 209 != mô hình 208
+ĐỘT BIẾN mô hình [offset] trường không căn theo align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params_backdrop: mô hình (644, 656, 768) !=
+ĐỘT BIẾN mô hình [offset] BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ): bị bắt, 8 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (544, 544, 768) != 
+ĐỘT BIẾN mô hình [offset] ComposeParams: đổi chỗ mask_rect/mask_radii (cỡ không đổi): bị bắt, 2 lỗi, đầu: WP-GLASS.md:512: ComposeParams.mask_radii tên: văn bản 'mask
+ĐỘT BIẾN mô hình [cỡ] cỡ struct không làm tròn lên align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params: mô hình (612, 612, 768) != ghim (61
+ĐỘT BIẾN mô hình [cỡ] FilterTail.params 21 ô (336 B): bị bắt, 23 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (556, 560, 768) != 
+ĐỘT BIẾN mô hình [cỡ] BackdropParams.w_rows 4 hàng (64 B): bị bắt, 14 lỗi, đầu: lệch ghim backdrop_params: mô hình (164, 176, 256) != ghim (
+ĐỘT BIẾN mô hình [tổng] tổng byte bỏ B̂ (3a/3b): bị bắt, 25 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 1799680 != ghim 100940
+ĐỘT BIẾN mô hình [tổng] tổng byte 3d bỏ X: bị bắt, 3 lỗi, đầu: lệch ghim sgl1_s2_sigma0_refr_d0: mô hình (17, (848, 648), 1
+ĐỘT BIẾN mô hình [tổng] tổng byte mức đếm một target thay hai: bị bắt, 25 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 9194240 != ghim 100940
+ĐỘT BIẾN mô hình [tổng] cộng các ô bỏ ô cuối: bị bắt, 32 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 7570560 != ghim 100940
+ĐỘT BIẾN mô hình [diện tích] giao rỗng không xử lý (clip_to cũ): bị bắt, 1 lỗi, đầu: lệch ghim cull_outside: mô hình (('ngoài đích, σ 0', '3c', 3
+ĐỘT BIẾN mô hình [diện tích] Ŝ không cắt theo đích: bị bắt, 1 lỗi, đầu: lệch ghim cull_outside: mô hình (('ngoài đích, σ 0', '3c', 1
+ĐỘT BIẾN mô hình [diện tích] align8 làm tròn vào trong: bị bắt, 55 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 10032384 != ghim 10094
+ĐỘT BIẾN mô hình [diện tích] A không cộng lề khúc xạ m_Δ: bị bắt, 4 lỗi, đầu: lệch ghim sgl1_s2_refr_d0: mô hình (16, (1152, 952), 2057088
+ĐỘT BIẾN: văn bản 469/469 bị bắt; có tên 1/1; ghim 125/125
+ĐỘT BIẾN theo loại: offset 129/129; cỡ 84/84; tổng 4/4; diện tích 4/4; phủ ghim 127/127
+MODEL OK: 125 kết quả (125 ghim, 0 miễn), 6 bảng bố cục, 176 mục số gắn neo (56 neo), 22 chuỗi sai cũ vắng, 943 đột biến đều bị bắt
 REMOTE_EXIT=0
 ```
 
