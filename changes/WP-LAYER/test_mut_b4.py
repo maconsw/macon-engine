@@ -9,6 +9,7 @@ loại kết quả và giới hạn thời gian của `run` kiểm trên cây t�
 
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -126,20 +127,43 @@ class Timeout(unittest.TestCase):
         self.assertTrue(result.timed_out)
         self.assertLess(time.monotonic() - start, 30, "tiến trình bị giết, không đợi hết 60 s")
 
-    # Tiến trình con tạo một cháu ngủ (cháu kế thừa stdout/stderr, tức pipe của `run`), ghi PID cháu ra tệp rồi tự
-    # ngủ: giết riêng con thì cháu còn giữ pipe và `communicate()` không hạn chờ tới khi cháu thoát (như cargo/rustc).
-    TREE = ("import subprocess, sys, time; "
+    # Tiến trình con tạo một cháu ngủ (cháu kế thừa stdout/stderr, tức pipe của `run`), ghi PID cháu ra tệp (ghi tệp
+    # tạm rồi đổi tên: tệp có mặt là đủ nội dung) rồi tự ngủ: giết riêng con thì cháu còn giữ pipe và `communicate()`
+    # không hạn chờ tới khi cháu thoát (như cargo/rustc).
+    TREE = ("import os, subprocess, sys, time; "
             "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)']); "
-            "open(sys.argv[1], 'w').write(str(g.pid)); time.sleep(90)")
+            "f = open(sys.argv[1] + '.tmp', 'w'); f.write(str(g.pid)); f.close(); "
+            "os.replace(sys.argv[1] + '.tmp', sys.argv[1]); time.sleep(90)")
+
+    # Giây tối đa chờ tín hiệu sẵn sàng (tệp PID của cháu) trước khi đồng hồ `timeout` của `run` bắt đầu.
+    READY_S = 120.0
 
     def run_tree(self, timeout):
-        """`run` trên cây con + cháu; trả (kết quả, giây đã chờ). Dọn cháu nếu nó còn sống."""
+        """`run` trên cây con + cháu; trả (kết quả, giây từ lúc cháu sẵn sàng tới khi `run` trả). Dọn cháu nếu nó còn sống.
+
+        Đồng hồ `timeout` chỉ bắt đầu khi cháu đã có (tệp PID): lần `communicate` đầu của `run` thăm dò tệp đó tối đa
+        `READY_S` giây trước khi chờ, nên máy bận khởi động chậm không làm cây bị giết trước khi có cháu (test sẽ không
+        kiểm gì) và không làm test đỏ giả.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = os.path.join(tmp, "grandchild.pid")
-            start = time.monotonic()
-            result = mut_b4.run([sys.executable, "-c", self.TREE, pid_file], timeout=timeout)
-            elapsed = time.monotonic() - start
-            self.assertTrue(os.path.exists(pid_file), "cháu chưa được tạo trước khi quá giờ")
+            ready = []
+            ready_s = self.READY_S
+
+            class Synced(subprocess.Popen):
+                def communicate(self, input=None, timeout=None):
+                    if not ready:
+                        deadline = time.monotonic() + ready_s
+                        while (not os.path.exists(pid_file) and self.poll() is None
+                               and time.monotonic() < deadline):
+                            time.sleep(0.05)
+                        ready.append(time.monotonic())
+                    return super().communicate(input, timeout)
+
+            with mock.patch.object(mut_b4.subprocess, "Popen", Synced):
+                result = mut_b4.run([sys.executable, "-c", self.TREE, pid_file], timeout=timeout)
+            elapsed = time.monotonic() - ready[0]
+            self.assertTrue(os.path.exists(pid_file), f"cháu chưa sẵn sàng sau {self.READY_S:g} s")
             with open(pid_file) as f:
                 pid = int(f.read())
             try:
