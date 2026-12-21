@@ -367,7 +367,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Slot` (`src/gpu/targets/book.rs:314`): `serial` L325, `lifetime` L330
   - `PoolBook` (`src/gpu/targets/book.rs:458`): `new` L460, `detach` L479, `attach` L495, `begin_frame` L511, `acquire` L519, `ensure_persistent` L574, `drop_persistent` L605, `persistent` L617, `release_idle` L623, `release_idle_msaa` L629, `unreserve_msaa` L638, `idle_reclaimable` L655, `end_frame` L688, `fit_to_quota` L717, `idle_deadline` L745, `over_quota` L750, `quota` L758 (test-only), `held` L763, `bytes` L773, `bytes_of` L778, `bytes_transient` L789, `transient_bytes` L801, `has_idle` L818, `transient_count` L826, `created` L835, `viewport_created` L840, `slot` L845, `slot_count` L850, `msaa_slots` L856 (test-only), `slots_scanned` L862 (test-only)
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
-  - `TextRenderer` (`src/gpu/text_render.rs:209`): `new` L210, `ensure_pipelines` L266, `color_atlas_bytes` L295, `color_bind_group` L303, `glyphs_dropped` L307, `glyphs_unsupported` L311, `texts_skipped` L315, `uploaded_bytes` L320, `set_counters` L324, `replay_mark` L332, `begin_replay` L364, `cache_entries` L377, `reset_if_overflowed` L382, `overflowed` L400, `fill_atlas` L407 (test-only), `queue_text` L420
+  - `TextRenderer` (`src/gpu/text_render.rs:220`): `new` L221, `ensure_pipelines` L277, `color_atlas_bytes` L306, `color_bind_group` L314, `glyphs_dropped` L318, `glyphs_unsupported` L322, `texts_skipped` L326, `uploaded_bytes` L331, `set_counters` L335, `replay_mark` L343, `begin_replay` L375, `cache_entries` L388, `reset_if_overflowed` L393, `overflowed` L411, `fill_atlas` L418 (test-only), `queue_text` L431
   - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `device_lost` L131, `lost_message` L136, `simulate_device_lost` L142 (test-only), `create` L192, `reclaim` L239, `update` L292, `destroy` L344, `info` L368, `publish` L377, `gpu_idle` L398, `upload_pending` L413 (test-only), `idle_count` L419 (test-only), `gpu_texture` L425 (test-only), `status` L431 (test-only), `revision` L440 (test-only), `len` L446 (test-only), `ledger` L452 (test-only), `metadata_len` L459 (test-only)
   - `GpuTimer` (`src/gpu/timer.rs:66`): `new` L69, `reserve` L92, `next_pass` L106, `writes` L114, `rewind` L123, `resolve` L129, `collect` L151, `take_total_ns` L188
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L182, `draw` L232, `resolve` L264
@@ -386,7 +386,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1063`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 354
+- Test đơn vị trong module (`#[test]`): 355
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -539,7 +539,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:96`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 270
+- Test đơn vị trong module (`#[test]`): 271
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -733,8 +733,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/style.rs`: Kiểu chữ và quy đổi cỡ chữ (dp).
   - `src/text/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/text/mod.rs`):
-  - struct: `TextSystem` [L39](../crates/macon-engine/src/text/mod.rs#L39)
-  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontConfig` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontFamily` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontId` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontMode` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32), `FontWeight` [L32](../crates/macon-engine/src/text/mod.rs#L32), `GlyphReport` [L31](../crates/macon-engine/src/text/mod.rs#L31), `MAX_FONTS` [L26](../crates/macon-engine/src/text/mod.rs#L26), `MAX_FONT_DP` [L32](../crates/macon-engine/src/text/mod.rs#L32), `Span` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayout` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayoutError` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextStats` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32)
+  - struct: `TextSystem` [L41](../crates/macon-engine/src/text/mod.rs#L41)
+  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontConfig` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontFamily` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontId` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontMode` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontStyle` [L34](../crates/macon-engine/src/text/mod.rs#L34), `FontWeight` [L34](../crates/macon-engine/src/text/mod.rs#L34), `GlyphReport` [L33](../crates/macon-engine/src/text/mod.rs#L33), `MAX_FONTS` [L26](../crates/macon-engine/src/text/mod.rs#L26), `MAX_FONT_DP` [L34](../crates/macon-engine/src/text/mod.rs#L34), `Span` [L30](../crates/macon-engine/src/text/mod.rs#L30), `TextLayout` [L30](../crates/macon-engine/src/text/mod.rs#L30), `TextLayoutError` [L30](../crates/macon-engine/src/text/mod.rs#L30), `TextStats` [L33](../crates/macon-engine/src/text/mod.rs#L33), `TextStyle` [L34](../crates/macon-engine/src/text/mod.rs#L34)
 - Phương thức (`impl Type`):
   - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L292, `hit_test` L326, `selection_rects` L387
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
@@ -742,7 +742,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Span` (`src/text/layout.rs:30`): `new` L32, `with_size` L42, `with_color` L49
   - `TextLayout` (`src/text/layout.rs:133`): `glyph_report` L135, `size` L140, `line_count` L145
   - `TextSystem` (`src/text/layout.rs:277`): `measure` L284, `layout_text` L428
-  - `TextSystem` (`src/text/mod.rs:72`): `new` L97, `deterministic` L114, `with_font_data` L130
+  - `TextSystem` (`src/text/mod.rs:74`): `new` L99, `deterministic` L116, `with_font_data` L132
   - `TextSystem` (`src/text/report.rs:51`): `stats` L53, `validate` L63
   - `TextStyle` (`src/text/style.rs:24`): `new` L26, `with_max_width` L36, `with_family` L43, `wrapped` L51, `family` L58
   - `FontWeight` (`src/text/style.rs:71`): `new` L97, `value` L108
@@ -845,10 +845,10 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/gpu/pipeline.rs:487` `shadow_fragment_reads_no_interpolated_varying` (test-only); `src/gpu/shadow/tests.rs:970` `segment_count_is_the_smallest_that_meets_the_budget` (test-only)
 - [`src/gpu/text.wgsl`](../crates/macon-engine/src/gpu/text.wgsl): Glyph: quad có mặt nạ alpha từ atlas R8. Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L37)
-  - Dùng bởi (`include_str!`): `src/gpu/text_render.rs:278` `TextRenderer::ensure_pipelines`; `src/gpu/pipeline_tests.rs:268` `pipelines_in_pass` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/text_render.rs:289` `TextRenderer::ensure_pipelines`; `src/gpu/pipeline_tests.rs:268` `pipelines_in_pass` (test-only)
 - [`src/gpu/text_color.wgsl`](../crates/macon-engine/src/gpu/text_color.wgsl): Glyph màu: quad lấy mẫu atlas RGBA8 (đã nhân alpha TRONG sRGB mã hoá, KHÔNG phải định dạng *Srgb). Bỏ nhân (`rgb / a`, sRGB mã hoá) → giải mã sRGB → nhân alpha trong không gian tuyến tính: đầu ra premultiplied tuyến tính như mọi shader khác (blend premultiplied). `color.a` là độ mờ của màu chữ (rgb bị bỏ qua).
   - Điểm vào: `vs_main` (vertex, L28), `fs_main` (fragment, L46)
-  - Dùng bởi (`include_str!`): `src/gpu/text_render.rs:288` `TextRenderer::ensure_pipelines`; `src/gpu/pipeline_tests.rs:276` `pipelines_in_pass` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/text_render.rs:299` `TextRenderer::ensure_pipelines`; `src/gpu/pipeline_tests.rs:276` `pipelines_in_pass` (test-only)
 - [`src/gpu/unpremultiply.wgsl`](../crates/macon-engine/src/gpu/unpremultiply.wgsl): Pass cuối của bề mặt `PostMultiplied` (ADR 0015 QĐ-8): đọc khung premultiplied tuyến tính từ đích trung gian (cùng định dạng với bề mặt), chia RGB cho alpha TRONG không gian tuyến tính rồi ghi lên bề mặt; với định dạng *Srgb, `textureLoad` giải mã và phần cứng mã hoá sRGB khi ghi (sau phép chia). `α = 0` ⇒ RGB = 0. Một tam giác phủ cả đích, pixel 1:1, không trộn.
   - Điểm vào: `vs_main` (vertex, L9), `fs_main` (fragment, L17)
   - Dùng bởi (`include_str!`): `src/gpu/unpremultiply.rs:73` `PostMultipliedOutput::new`

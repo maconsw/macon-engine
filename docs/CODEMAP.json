@@ -4962,101 +4962,101 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 209,
+          "line": 220,
           "methods": [
             {
               "class": "production",
-              "line": 210,
+              "line": 221,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 266,
+              "line": 277,
               "name": "ensure_pipelines",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 295,
+              "line": 306,
               "name": "color_atlas_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 303,
+              "line": 314,
               "name": "color_bind_group",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 307,
+              "line": 318,
               "name": "glyphs_dropped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 311,
+              "line": 322,
               "name": "glyphs_unsupported",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 315,
+              "line": 326,
               "name": "texts_skipped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 320,
+              "line": 331,
               "name": "uploaded_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 324,
+              "line": 335,
               "name": "set_counters",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 332,
+              "line": 343,
               "name": "replay_mark",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 364,
+              "line": 375,
               "name": "begin_replay",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 377,
+              "line": 388,
               "name": "cache_entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 382,
+              "line": 393,
               "name": "reset_if_overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 400,
+              "line": 411,
               "name": "overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 407,
+              "line": 418,
               "name": "fill_atlas",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 420,
+              "line": 431,
               "name": "queue_text",
               "vis": "pub(crate)"
             }
@@ -5623,7 +5623,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 354
+        "unit": 355
       },
       "used_by": [
         "offscreen",
@@ -7552,7 +7552,7 @@
             "tests": 4
           }
         ],
-        "unit": 270
+        "unit": 271
       },
       "used_by": [
         "headless"
@@ -10033,7 +10033,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 39,
+          "line": 41,
           "name": "TextSystem",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10097,7 +10097,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 34,
           "name": "FontStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10105,7 +10105,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 34,
           "name": "FontWeight",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10113,7 +10113,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 33,
           "name": "GlyphReport",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10129,7 +10129,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 34,
           "name": "MAX_FONT_DP",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10137,7 +10137,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 28,
+          "line": 30,
           "name": "Span",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10145,7 +10145,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 28,
+          "line": 30,
           "name": "TextLayout",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10153,7 +10153,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 28,
+          "line": 30,
           "name": "TextLayoutError",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10161,7 +10161,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 33,
           "name": "TextStats",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10169,7 +10169,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 34,
           "name": "TextStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -10501,23 +10501,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 72,
+          "line": 74,
           "methods": [
             {
               "class": "production",
-              "line": 97,
+              "line": 99,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 114,
+              "line": 116,
               "name": "deterministic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 130,
+              "line": 132,
               "name": "with_font_data",
               "vis": "pub"
             }
@@ -11454,7 +11454,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 278,
+          "line": 289,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -11486,7 +11486,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 288,
+          "line": 299,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -11525,7 +11525,7 @@
       ]
     }
   ],
-  "src_tests": 1303,
+  "src_tests": 1305,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
