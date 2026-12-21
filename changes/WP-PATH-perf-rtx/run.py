@@ -339,9 +339,10 @@ def nvsmi(log, phase):
         log.line(f"NVSMI phase={phase} ok=1 text={K.enc(out)}")
 
 
-def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None):
+def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None, seconds=None):
     """Dòng `RTX_META`. `tag`: thẻ khoá của lượt (đã kiểm ở `check_lock`) hay None (thước đo, `--fake` ngoài khoá):
-    `lock` = nội dung tệp khoá đọc lúc này, `lock_tag` = thẻ; None ⇒ cả hai `-`."""
+    `lock` = nội dung tệp khoá đọc lúc này, `lock_tag` = thẻ; None ⇒ cả hai `-`. `seconds`: thời lượng mỗi lần chạy
+    busy của thước đo (cùng chữ với `--seconds` mà lần chạy busy nhận và in lại), `-` ở lượt measure."""
     head = git_head()
     clean = tree_clean()
     lock = (read_lock(args.lock_file) or "") if tag else ""
@@ -349,7 +350,7 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None):
         ("meta", 1), ("kind", kind), ("run", run),
         ("rounds", K.ROUNDS if kind == "measure" else len(K.GAUGE_SPINNERS)),
         ("modes", ",".join(K.MODES) if kind == "measure" else "-"),
-        ("frames", K.FRAMES if kind == "measure" else "-"),
+        ("frames", K.FRAMES if kind == "measure" else "-"), ("seconds", "-" if seconds is None else str(seconds)),
         ("head", head or "-"), ("tree_clean", "-" if clean is None else clean),
         ("kit", K.kit_hash()), ("linux_parse", K.file_sha256(LINUX_PARSE)),
         ("fr", sha_or_dash(FRAME_REPORT_RS)), ("fixtures", sha_or_dash(FIXTURES_RS)), ("bin", bin_sha),
@@ -574,7 +575,7 @@ def cmd_gauge(args):
     sampler = make_sampler(args)
     path = open_log(args, "rtx-gauge.log")
     log = Log(path)
-    log.line(meta_line("gauge", "G", args, sampler, "-", args.fake))
+    log.line(meta_line("gauge", "G", args, sampler, "-", args.fake, seconds=seconds))
     n, names = others(args.fake)
     log.line(f"OTHERS_START={n} names={names}")
     children = 0
@@ -606,12 +607,16 @@ def cmd_gauge(args):
 
 
 def cmd_busy(args):
-    """Tiến trình 'bench' của thước đo: bận đúng một lõi trong `--seconds` giây."""
-    end = time.perf_counter() + args.seconds
+    """Tiến trình 'bench' của thước đo: bận đúng một lõi trong `--seconds` giây; in thời lượng đặt và thời gian thực
+    tế của vòng bận (`elapsed_ns`, perf_counter của chính nó) để parser kiểm [gauge.seconds], [gauge.elapsed]."""
+    t0 = time.perf_counter_ns()
+    end = t0 + int(args.seconds * 1e9)
     loops = 0
-    while time.perf_counter() < end:
+    now = t0
+    while now < end:
         loops += 1
-    print(f"BUSY seconds={args.seconds} loops={loops}")
+        now = time.perf_counter_ns()
+    print(f"BUSY seconds={args.seconds} loops={loops} elapsed_ns={now - t0}")
     return 0
 
 

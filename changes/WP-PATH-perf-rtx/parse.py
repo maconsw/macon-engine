@@ -123,7 +123,8 @@ CROSS_RULES = {
     "meta.real": ("E", "fake = 0 và counters = windows (dữ liệu giả hay bộ đếm tổng hợp chỉ đọc với --allow-fake, không "
                        "bao giờ mã 0)"),
     "meta.head": ("E", "lượt thật: head là SHA 40 hex, tree_clean = 1, fr, fixtures, bin là SHA-256"),
-    "meta.registered": ("E", "measure: rounds = 5, frames = 60, modes = Off,X4,Auto; gauge: rounds = 6"),
+    "meta.registered": ("E", "measure: rounds = 5, frames = 60, modes = Off,X4,Auto, seconds = -; gauge: rounds = 6, "
+                             "seconds là số"),
     "meta.power": ("E", "ac_power ≠ 0 (không chạy pin)"),
     "meta.lock": ("E", "measure: lock_tag ≠ `-` ⇒ lock_tag đúng dạng `gpu-<tên> HH:MM:SS pid=<pid>` của gpu-run.sh và "
                        "lock (nội dung tệp khoá) = lock_tag; lượt thật cần lock_tag ≠ `-`; gauge: lock = lock_tag = `-`"),
@@ -212,7 +213,13 @@ CROSS_RULES = {
     "snap.gap": ("E", "khoảng giữa done của vòng r và start của vòng r + 1 ≤ 120 s"),
     # Thước đo.
     "gauge.k": ("E", "dòng spinners trước start của mỗi vòng, k = 0 1 2 2 1 0"),
-    "gauge.busy": ("E", "mỗi vòng thước đo đúng một lần chạy busy, stdout một dòng `BUSY seconds=… loops=…`"),
+    "gauge.busy": ("E", "mỗi vòng thước đo đúng một lần chạy busy, stdout một dòng `BUSY seconds=… loops=… "
+                        "elapsed_ns=…`"),
+    "gauge.seconds": ("E", "seconds của BUSY = seconds của RTX_META; lượt thật: seconds = 10 (GAUGE_SECONDS đăng ký, "
+                           "không dung sai)"),
+    "gauge.timeout": ("E", "lần chạy busy không quá hạn: RUN_END timeout = 0"),
+    "gauge.elapsed": ("E", "thời gian thực tế: S ≤ elapsed_ns của BUSY ≤ S + 0,5 s, elapsed_ns ≤ wall_ns của RUN_END "
+                           "≤ S + 5 s (S = seconds)"),
 }
 
 KV_LINE = re.compile(r"^(PATHM|PATHG) (\w+)((?: \S+=\S*)+)$")
@@ -220,7 +227,12 @@ SNAP = re.compile(r"^== round ([0-9]+) (start|done) (.*)$")
 SPIN = re.compile(r"^== round ([0-9]+) spinners ([0-9]+)$")
 HEAD = re.compile(r"^=== round ([0-9]+) run ([0-9]+) mode (\S+) kind (\S+) argv=(\S+)$")
 PATH_TITLE = re.compile(r"^## path \(WP-PATH b9\): .*, adapter (.*)$")
-BUSY = re.compile(r"^BUSY seconds=([0-9]+(?:\.[0-9]+)?) loops=([0-9]+)$")
+BUSY = re.compile(r"^BUSY seconds=([0-9]+(?:\.[0-9]+)?) loops=([0-9]+) elapsed_ns=([0-9]+)$")
+# Giới hạn kiểm thời gian thực tế của một lần chạy busy [gauge.elapsed] (giới hạn hợp lệ của log, không phải tiêu chí
+# nghiệm thu; đăng ký không có dung sai): vòng bận dừng ở lần đọc đồng hồ đầu tiên ≥ S, nên vượt S chỉ bằng một vòng
+# lặp cộng thời gian bị lập lịch ra ngoài; driver đo thêm phần khởi động Python của tiến trình con.
+BUSY_OVERRUN_NS = 500_000_000
+BUSY_WALL_SLACK_NS = 5 * 10**9
 OTHERS_LINE = re.compile(r"^OTHERS_(START|END)=([0-9]+) names=(\S+)$")
 # Thẻ khoá của `pm/tools/gpu-run.sh` (`MACON_GPU_LOCK_TAG`), cùng dạng với `run.LOCK_TAG`.
 LOCK_TAG = re.compile(r"gpu-\S+ [0-9]{2}:[0-9]{2}:[0-9]{2} pid=[0-9]+")
@@ -265,6 +277,15 @@ def _int(text):
     return int(text)
 
 
+def _seconds(text):
+    if text == "-":
+        return None
+    value = L.decimal_value(text)
+    if value == 0:
+        raise ValueError("cần số dương")
+    return value
+
+
 def _iso(text):
     if not ISO.fullmatch(text):
         raise ValueError("cần giờ UTC dạng YYYY-MM-DDTHH:MM:SSZ")
@@ -285,7 +306,7 @@ def schemas():
                            "instance_bytes": u, "skipped_frames": u, "degraded_frames": u, "samples_dropped": u,
                            "untimed_passes": u, "paths_dropped": u}
     s[("RTX_META", "")] = {"meta": en(["1"]), "kind": en(["measure", "gauge"]), "run": en(K.RUNS + ["G"]),
-                           "rounds": pu, "modes": tx, "frames": tx, "head": _hex(HEX40, True),
+                           "rounds": pu, "modes": tx, "frames": tx, "seconds": _seconds, "head": _hex(HEX40, True),
                            "tree_clean": en(["0", "1", "-"]), "kit": _hex(HEX64), "linux_parse": _hex(HEX64),
                            "fr": _hex(HEX64, True), "fixtures": _hex(HEX64, True), "bin": _hex(HEX64, True),
                            "fake": en(["0", "1"]), "counters": en(["windows", "fake"]), "host": _enc, "os": _enc, "python": _enc, "cpu_name": _enc,
@@ -476,11 +497,16 @@ def check_meta(log, kind):
     if m["fake"] == "1":
         _RUN["fake"] = True
     if kind == "measure":
-        if (m["rounds"], m["frames"], m["modes"]) != (K.ROUNDS, str(K.FRAMES), ",".join(K.MODES)):
-            fail(path, 1, f"rounds={m['rounds']} frames={m['frames']} modes={m['modes']} khác đăng ký "
-                          f"({K.ROUNDS}, {K.FRAMES}, {','.join(K.MODES)})", "meta.registered")
-    elif m["rounds"] != len(K.GAUGE_SPINNERS):
-        fail(path, 1, f"rounds={m['rounds']}, thước đo cần {len(K.GAUGE_SPINNERS)}", "meta.registered")
+        if (m["rounds"], m["frames"], m["modes"], m["seconds"]) != (K.ROUNDS, str(K.FRAMES), ",".join(K.MODES), None):
+            fail(path, 1, f"rounds={m['rounds']} frames={m['frames']} modes={m['modes']} seconds={m['seconds']} khác "
+                          f"đăng ký ({K.ROUNDS}, {K.FRAMES}, {','.join(K.MODES)}, -)", "meta.registered")
+    else:
+        if m["rounds"] != len(K.GAUGE_SPINNERS) or m["seconds"] is None:
+            fail(path, 1, f"rounds={m['rounds']} seconds={m['seconds']}, thước đo cần {len(K.GAUGE_SPINNERS)} vòng và "
+                          f"thời lượng", "meta.registered")
+        if m["fake"] == "0" and m["seconds"] != K.GAUGE_SECONDS:
+            fail(path, 1, f"seconds={float(m['seconds']):g}, thước đo thật cần đúng {K.GAUGE_SECONDS} s (đăng ký, không "
+                          f"dung sai)", "gauge.seconds")
     if m["fake"] == "0":
         if m["head"] is None or m["tree_clean"] != "1" or (kind == "measure" and None in (m["fr"], m["fixtures"],
                                                                                          m["bin"])):
@@ -1107,9 +1133,22 @@ def load_gauge(path):
         runs = by_round[r]
         if len(runs) != 1 or runs[0]["kind"] != "busy" or runs[0]["run"] != 0:
             fail(path, runs[0]["line"] if runs else log["eof"], f"vòng {r}: cần đúng một lần chạy busy", "gauge.busy")
-        if runs[0]["end"]["exit"] != 0:
+        end = runs[0]["end"]
+        if end["timeout"] != "0":
+            fail(path, runs[0]["end_line"], f"vòng {r}: lần chạy busy quá hạn (timeout=1)", "gauge.timeout")
+        if end["exit"] != 0:
             fail(path, runs[0]["end_line"], "lần chạy busy lỗi", "run.exit")
-        parse_stdout(path, runs[0])
+        busy = parse_stdout(path, runs[0])[4]
+        n, m = busy[0]
+        seconds = log["meta"]["seconds"]
+        if Fraction(m.group(1)) != seconds:
+            fail(path, n, f"vòng {r}: BUSY seconds={m.group(1)}, RTX_META seconds={float(seconds):g}", "gauge.seconds")
+        s_ns, elapsed = seconds * 10**9, int(m.group(3))
+        if not s_ns <= elapsed <= s_ns + BUSY_OVERRUN_NS:
+            fail(path, n, f"vòng {r}: elapsed_ns={elapsed} ngoài [{s_ns}, {s_ns} + 0,5 s]", "gauge.elapsed")
+        if not elapsed <= end["wall_ns"] <= s_ns + BUSY_WALL_SLACK_NS:
+            fail(path, runs[0]["end_line"], f"vòng {r}: wall_ns={end['wall_ns']} ngoài [elapsed_ns {elapsed}, {s_ns} + "
+                                            f"5 s]", "gauge.elapsed")
     extra = set(log["spin"]) - set(range(want))
     if extra:
         fail(path, log["eof"], f"dòng spinners của vòng {sorted(extra)} ngoài {want} vòng", "gauge.k")

@@ -125,6 +125,13 @@ python changes/WP-PATH-perf-rtx/parse.py --gauge /d/maconsw/pm/macon-engine/resu
 Cần `GAUGE=PASS`. `FAIL` thì đóng thêm ứng dụng rồi chạy lại vào thư mục mới. Nếu vẫn `FAIL`, dừng: cách đo tải chưa
 dùng được trên máy này, và kết luận là "chưa đủ dữ liệu".
 
+Ngoài dải tải, parser kiểm thời lượng của từng lần chạy busy (`RTX_META seconds=`, dòng `BUSY ... elapsed_ns=`):
+
+- thời lượng đặt đúng 10 s ở thước đo thật, không dung sai (đăng ký của kit, `kitlib.GAUGE_SECONDS`) [gauge.seconds];
+- không quá hạn (`RUN_END timeout=0`) [gauge.timeout];
+- thời gian thực tế: vòng bận của tiến trình con chạy từ S tới S + 0,5 s, và thời gian tường driver đo nằm giữa con số
+  đó và S + 5 s [gauge.elapsed]. Đây là giới hạn hợp lệ của log, không phải tiêu chí nghiệm thu.
+
 ### 3.3 Hai lượt đo (GPU thật, mỗi lượt một lần `gpu-run.sh`)
 
 ```sh

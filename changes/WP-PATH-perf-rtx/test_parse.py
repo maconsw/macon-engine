@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kitlib as K  # noqa: E402
 import parse as P  # noqa: E402
+import test_property as TP  # noqa: E402
 
 TMP = None
 LOGS = {}
@@ -131,6 +132,14 @@ def realify(data, **meta):
     return join(lines)
 
 
+def real_gauge(measure):
+    """Log thước đo THẬT (10 s mỗi lần chạy busy như đăng ký) của `test_property.gauge_text`, cùng máy với lượt
+    `measure` [gauge.pair]. Thước đo giả của driver chạy 0,2 s (`--seconds` chỉ đổi được ở `--fake`), nên không thật
+    hoá được: parser đòi đúng 10 s ở thước đo thật [gauge.seconds]."""
+    meta = lines_of(measure)[0]
+    return TP.gauge_text(get_field(meta, "host"), get_field(meta, "cpu_name"), int(get_field(meta, "ncpu")))
+
+
 def find(lines, pred, nth=0):
     hits = [i for i, x in enumerate(lines) if pred(x)]
     return hits[nth]
@@ -169,8 +178,7 @@ class Base(unittest.TestCase):
         extra = [] if gpu_ns is None else ["--fake-gpu-ns", str(gpu_ns)]
         p1 = realify(fake_log(f"{name}-P1", "measure", "--run", "P1", *extra)[1])
         p2 = realify(fake_log(f"{name}-P2", "measure", "--run", "P2", "--fake-seed", "2", *extra)[1])
-        gauge = realify(fake_log("gauge", "gauge")[1])
-        return p1, p2, gauge
+        return p1, p2, real_gauge(p1)
 
     def verdict(self, p1, p2, gauge, tag="v"):
         return parse_main("--verdict", write(f"{tag}-p1.log", p1), write(f"{tag}-p2.log", p2), "--gauge",
@@ -299,6 +307,22 @@ def m_gauge_busy(lines):
     return reseal(lines)
 
 
+def m_busy(lines, r, **kv):
+    """Đổi trường của dòng BUSY ở vòng `r` của thước đo (niêm lại stdout)."""
+    i = find(lines, lambda x: x.startswith("BUSY "), r)
+    for k, v in kv.items():
+        lines[i] = set_field(lines[i], k, v)
+    return reseal(lines)
+
+
+def m_busy_end(lines, r, **kv):
+    """Đổi trường của RUN_END của lần chạy busy ở vòng `r` (không phải stdout: không niêm lại)."""
+    i = find(lines, lambda x: x.startswith(f"RUN_END round={r} run=0 "))
+    for k, v in kv.items():
+        lines[i] = set_field(lines[i], k, v)
+    return lines
+
+
 def m_pair_same_started(p1, p2, g):
     lines = list(p1)
     lines[0] = set_field(lines[0], "run", "P2")
@@ -423,6 +447,9 @@ MUTATIONS = {
     "snap.gap": ("P1", lambda x: m_snap(x, 2, "wall_ns", 200 * 10**9, onward=True)),
     "gauge.k": ("gauge", lambda x: [re.sub(r"^== round 1 spinners 1$", "== round 1 spinners 2", y) for y in x]),
     "gauge.busy": ("gauge", m_gauge_busy),
+    "gauge.seconds": ("gauge", lambda x: m_busy(x, 2, seconds="9.0")),
+    "gauge.timeout": ("gauge", lambda x: m_busy_end(x, 3, timeout="1")),
+    "gauge.elapsed": ("gauge", lambda x: m_busy(x, 1, elapsed_ns=str(9 * 10**9))),
 }
 
 
@@ -585,6 +612,60 @@ class LockMetaTest(Base):
         code, out = parse_main("--verdict", *logs, "--gauge", logs[0], "--allow-fake")
         self.assertEqual(code, 2, out)
         self.assertIn("[run.overlap]", out)
+
+
+class GaugeDurationTest(Base):
+    """Mục 3 của Codex pathb9rtx-r1: thước đo sai thời lượng, quá hạn hay chạy sai thời gian thực tế không được PASS."""
+
+    def gauge(self):
+        return lines_of(self.base()[2])
+
+    def check(self, lines, rule, label):
+        code, out = parse_main("--gauge", write(f"gd-{rule}-{label}.log", join(lines)))
+        self.expect_error(code, out, rule)
+        self.assertNotIn("GAUGE=", out)
+
+    def test_registered_gauge_passes(self):
+        code, out = parse_main("--gauge", write("gd-ok.log", join(self.gauge())))
+        self.assertEqual(code, 0, out)
+        self.assertIn("GAUGE=PASS", out)
+
+    def test_wrong_registered_duration(self):
+        g = self.gauge()
+        # 9 s ở MỌI chỗ (RTX_META và mọi dòng BUSY nhất quán): vẫn không phải 10 s đăng ký.
+        short = m_meta(list(g), seconds="9.0")
+        for r in range(len(K.GAUGE_SPINNERS)):
+            short = m_busy(short, r, seconds="9.0", elapsed_ns=str(9 * 10**9 + 5))
+        self.check(short, "gauge.seconds", "all9")
+        self.check(m_meta(list(g), seconds="10.5"), "gauge.seconds", "meta")
+        self.check(m_busy(list(g), 0, seconds="10.000001"), "gauge.seconds", "busy")
+        self.check(m_meta(list(g), seconds="-"), "meta.registered", "dash")
+
+    def test_timeout(self):
+        for r in (0, 5):
+            self.check(m_busy_end(list(self.gauge()), r, timeout="1"), "gauge.timeout", str(r))
+        # Driver ghi quá hạn là exit=-1 timeout=1: vẫn báo là quá hạn, không chỉ là lỗi.
+        self.check(m_busy_end(list(self.gauge()), 2, timeout="1", exit="-1"), "gauge.timeout", "exit")
+
+    def test_actual_time(self):
+        g = self.gauge()
+        cases = {
+            "elapsed_short": m_busy(list(g), 0, elapsed_ns=str(10**10 - 1)),
+            "elapsed_long": m_busy(list(g), 4, elapsed_ns=str(10**10 + 500_000_001)),
+            "wall_below_elapsed": m_busy_end(list(g), 1, wall_ns=str(10**10)),
+            "wall_long": m_busy_end(list(g), 3, wall_ns=str(15 * 10**9 + 1)),
+        }
+        for label, lines in cases.items():
+            with self.subTest(label):
+                self.check(lines, "gauge.elapsed", label)
+
+    def test_fake_gauge_keeps_its_own_duration(self):
+        # Thước đo giả 0,2 s của driver: đọc được với --allow-fake (không bao giờ mã 0), thời lượng kiểm theo RTX_META.
+        data = fake_log("gauge", "gauge")[1]
+        self.assertIn(b" seconds=0.2 ", data.split(b"\n", 1)[0])
+        code, out = parse_main("--gauge", write("gd-fake.log", data), "--allow-fake")
+        self.assertIn(code, (P.FAKE_EXIT, P.FAKE_EXIT + 1), out)
+        self.assertNotIn("PARSE_ERROR", out)
 
 
 def to_crlf(lines, every=1):

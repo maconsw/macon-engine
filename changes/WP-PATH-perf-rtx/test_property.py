@@ -163,6 +163,7 @@ def render(run, started, ended=None):
     ended = ended or started.replace(":00:00Z", ":30:00Z")  # nửa giờ sau: P1 01:00–01:30, P2 02:00–02:30
     tag = K.enc(f"gpu-prop-{run['label']} 10:00:00 pid=1")
     meta = {"meta": 1, "kind": "measure", "run": run["label"], "rounds": 5, "modes": "Off,X4,Auto", "frames": 60,
+            "seconds": "-",
             "head": "b" * 40, "tree_clean": 1, "kit": K.kit_hash(), "linux_parse": P.LINUX_PARSE_SHA256,
             "fr": "c" * 64, "fixtures": "d" * 64, "bin": "e" * 64, "fake": 0, "counters": "windows", "host": "may", "os": "Windows",
             "python": "3", "cpu_name": "cpu", "ncpu": NCPU, "rustc": "rustc", "power_plan": "x", "ac_power": 1,
@@ -206,39 +207,42 @@ def render(run, started, ended=None):
     return ("\n".join(out) + "\n").encode("utf-8")
 
 
-def snap(r, kind, wall, idle, kernel, user, self_, children):
+def snap(r, kind, wall, idle, kernel, user, self_, children, ncpu=NCPU):
     return (f"== round {r} {kind} wall_ns={wall} idle={idle} kernel={kernel} user={user} self={self_} "
-            f"children={children} ncpu={NCPU}")
+            f"children={children} ncpu={ncpu}")
 
 
 def sha(lines):
     return hashlib.sha256("".join(x + "\n" for x in lines).encode("utf-8")).hexdigest()
 
 
-def gauge_text():
-    meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- head=" + "b" * 40 + " tree_clean=1 kit="
-            + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256 + " fr=- fixtures=- bin=- fake=0 counters=windows host=may "
-            "os=Windows python=3 cpu_name=cpu ncpu=8 rustc=rustc power_plan=x ac_power=1 expect_adapter=x lock=- "
-            "lock_tag=- target_dir=t started=2026-12-21T00:00:00Z")
+def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU):
+    """Log thước đo THẬT hợp lệ (fake=0, 10 s mỗi lần chạy busy như đăng ký), mọi vòng trong dải; `host`, `cpu_name`
+    (đã mã hoá), `ncpu` để khớp [gauge.pair] với log của test khác."""
+    meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- seconds=10.0 head=" + "b" * 40
+            + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
+            + f" fr=- fixtures=- bin=- fake=0 counters=windows host={host} os=Windows python=3 cpu_name={cpu_name} "
+            f"ncpu={ncpu} rustc=rustc power_plan=x ac_power=1 expect_adapter=x lock=- lock_tag=- target_dir=t "
+            "started=2026-12-21T00:00:00Z")
     out = [meta, "OTHERS_START=0 names=-"]
     wall, idle, kernel, user, children = 10**12, 10**9, 2 * 10**9, 10**9, 0
     for r, k in enumerate(K.GAUGE_SPINNERS):
         out.append(f"== round {r} spinners {k}")
-        out.append(snap(r, "start", wall, idle, kernel, user, 0, children))
-        body = ["BUSY seconds=10.0 loops=5"]
+        out.append(snap(r, "start", wall, idle, kernel, user, 0, children, ncpu))
+        body = [f"BUSY seconds=10.0 loops=5 elapsed_ns={10**10 + 1234 + r}"]
         out.append(f"=== round {r} run 0 mode - kind busy argv=x")
         out += body
         cpu = TICKS // 3
-        out.append(f"RUN_END round={r} run=0 mode=- kind=busy exit=0 timeout=0 cpu={cpu} wall_ns=5 stdout_lines=1 "
-                   f"final_newline=1 stdout_sha256={sha(body)} stderr_lines=0")
+        out.append(f"RUN_END round={r} run=0 mode=- kind=busy exit=0 timeout=0 cpu={cpu} wall_ns={10**10 + 90_000_000} "
+                   f"stdout_lines=1 final_newline=1 stdout_sha256={sha(body)} stderr_lines=0")
         dbusy = cpu + k * TICKS + TICKS // 20
-        dtotal = NCPU * TICKS
+        dtotal = ncpu * TICKS
         wall += ROUND_WALL
         children += cpu
         idle += dtotal - dbusy
         kernel += (dtotal - dbusy) + dbusy // 2
         user += dbusy - dbusy // 2
-        out.append(snap(r, "done", wall, idle, kernel, user, 0, children))
+        out.append(snap(r, "done", wall, idle, kernel, user, 0, children, ncpu))
         wall += 10**9
     out += ["OTHERS_END=0 names=-", "RTX_END status=ok ended=2026-12-21T00:05:00Z"]
     return ("\n".join(out) + "\n").encode("utf-8")
