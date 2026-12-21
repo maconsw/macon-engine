@@ -138,7 +138,10 @@ LEDGER_PATTERNS = [
      r'held_without_scene (\d+) cả hai'),
     ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
      r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+), lần kiểm ở ngân sách không vượt '
-     r'phần cố định \+ pool (\d+)'),
+     r'phần cố định \+ pool (\d+), thả ô của device cũ (\d+), callback muộn (\d+)'),
+    ('epoch_live', r'thả ô sống của device cũ sau mất device: pending_release (\d+)'),
+    ('epoch_late', r'callback muộn của device cũ \(submit (\d+)\) sau mất device: ô của device mới vẫn chờ GPU, '
+     r'pending_release (\d+); sau báo của device mới: (\d+)'),
     ('q_p15', r'Q-P15 \(a\) thả R: GPU xong (False|True), ngân sách (\d+) \((đúng bằng|thiếu 1 B)\) ⇒ thả R (False|True), '
      r'lớp ([Ff])'),
     ('q_p15_quota', r'Q-P15 \(a\) R bỏ vì hạn mức \(QuotaBelow\), GPU chưa xong: lớp ([Ff]); bảo trì trả (\d+) ⇒ lớp ([Ff])'),
@@ -163,6 +166,7 @@ def parse_ledger(lines):
     v['r_after_evict'] = got['r_after_evict'][0].groups()
     v['r_pending'] = tuple(int(x) for x in got['r_pending'][0].groups())
     v['suite'] = tuple(int(x) for x in got['suite'][0].groups())
+    v['epoch'] = (int(got['epoch_live'][0].group(1)),) + tuple(int(x) for x in got['epoch_late'][0].groups())
     m = got['qc'][0]
     v['qc'] = (int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), int(m.group(5)))
     v['qc_frame'] = [(int(m.group(1)),) + m.groups()[1:8] + (int(m.group(9)),) for m in got['qc_frame']]
@@ -173,6 +177,13 @@ def parse_ledger(lines):
     m = got['q_p15_quota'][0]
     v['q_p15_quota'] = (m.group(1), int(m.group(2)), m.group(3))
     return v
+
+
+def p_t_bytes():
+    """Cỡ một target lớp của mô hình sổ (600 × 450 × 4 B), đọc từ mã mô hình."""
+    src = open(os.path.join(HERE, 'ledger_model.py'), encoding='utf-8').read()
+    m = re.search(r'^T_BYTES = (\d+) \* (\d+) \* (\d+)', src, re.M)
+    return int(m.group(1)) * int(m.group(2)) * int(m.group(3))
 
 
 def ints(s):
@@ -705,6 +716,11 @@ LEDGER_MUTANTS = [
      'WRITE_R_ON_FALLBACK = False', '[QC retained]'),
     ('QC: phép nhận chỗ của lớp bỏ vế R (ngưỡng thiếu byte R, Codex r4, PP-41)', 'SCENE_IN_ADMISSION = True',
      'SCENE_IN_ADMISSION = False', '[QC trần cứng]'),
+    ('thế hệ device: GpuProgress::done bỏ epoch, ô sống thả sau mất device vẫn chờ GPU (Codex r5, PP-44)',
+     'return epoch != self.epoch or at <= self.completed', 'return at <= self.completed', '[I-L3]'),
+    ('thế hệ device: note_completed bỏ epoch, callback muộn của device cũ trả byte của device mới (Codex r5, PP-45)',
+     '        if epoch == self.epoch:\n            self.completed = max(self.completed, k)',
+     '        if True:\n            self.completed = max(self.completed, k)', '[I-L3]'),
     ('Q-P15 phương án (b), đã loại theo quyết định: thả R như main dù không tạo chỗ ngay (PP-43)',
      "shed = admission(sat_add(held, R_BYTES - gain), 0, T_BYTES) == 'Fits'",
      "shed = verdict == 'FitsAfterShed' or admission(held, 0, T_BYTES) == 'Fits'", '[Q-P15 (a)]'),
@@ -798,6 +814,10 @@ def main(argv):
         sys.exit('ledger_model: đầu ra thiếu dòng')
     if lg['r_after_evict'] != ('False', 'True', 'True'):
         pre.append('ca Codex r3 (cấp R sau đuổi ô rảnh) %r khác (False, True, True)' % (lg['r_after_evict'],))
+    # Codex r5 (1): ô sống của device cũ thả sau mất device rời sổ ngay; callback muộn của device cũ không trả byte của
+    # ô device mới.
+    if lg['epoch'][0] != 0 or lg['epoch'][2:] != (p_t_bytes(), 0):
+        pre.append('thế hệ device: %r khác (0, _, %d, 0)' % (lg['epoch'], p_t_bytes()))
     if min(lg['suite']) == 0:
         pre.append('sổ ngẫu nhiên: có trạng thái không được phủ %r' % (lg['suite'],))
     qn, qmax, qs, qin, qout = lg['qc']

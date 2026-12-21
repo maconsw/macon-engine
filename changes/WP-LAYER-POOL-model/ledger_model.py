@@ -56,8 +56,9 @@ def admission(held, scene, demand):
 
 
 class Slot:
-    def __init__(self, sid, size, owner):
+    def __init__(self, sid, size, owner, epoch):
         self.sid, self.size, self.owner = sid, size, owner  # owner: 'scene' (R) hoặc 'transient'
+        self.epoch = epoch  # thế hệ device lúc cấp chỗ (`LiveEntry::epoch`, `Parts.epoch` của `State::reserve`)
         self.state = 'grant'  # 'grant' = Pending(HeldGrant) (byte ở reserved), 'live' = Committed, 'releasing'
         self.use = 'inuse'  # 'inuse' | 'idle' (chỉ ô tạm)
         self.pinned = True
@@ -73,11 +74,16 @@ class Pool:
         self.held = self.reserved = self.pending = 0
         self.scene_reserved = self.scene_held = 0  # phần của mục `SceneTarget` còn sống
         self.scene_id = None
-        self.submits = self.completed = 0
+        # Tiến độ GPU như `GpuProgress` (`resource/ledger.rs:497`): thế hệ device hiện tại và submit cuối đã xong CỦA thế hệ
+        # đó; `submits` đếm submit của device hiện tại (device mới bắt đầu lại từ 0, nên chỉ số trùng chỉ số device cũ).
+        self.epoch = self.submits = self.completed = 0
+        # Nhật ký dữ kiện cho oracle (không phải trạng thái quyết định): mỗi ô vào releasing (sid, thế hệ, submit cuối, cỡ)
+        # và mỗi báo hoàn tất nhận được (thế hệ, submit).
+        self.release_log, self.callbacks = [], []
 
     # ---- thao tác của pool (mỗi thao tác sổ ở đúng một chỗ, 3.3.3) ----
     def create(self, size, owner):
-        s = Slot(self.next_id, size, owner)
+        s = Slot(self.next_id, size, owner, self.epoch)
         self.next_id += 1
         self.slots[s.sid] = s
         self.reserved += size  # try_reserve ⇒ Pending(HeldGrant)
@@ -88,7 +94,8 @@ class Pool:
 
     def acquire(self, size):
         for s in self.slots.values():
-            if s.owner == 'transient' and s.use == 'idle' and s.state != 'releasing' and s.size == size:
+            if (s.owner == 'transient' and s.use == 'idle' and s.state != 'releasing' and s.size == size
+                    and s.epoch == self.epoch):  # texture của device đã mất không được dùng lại
                 s.use, s.pinned = 'inuse', True
                 return s.sid
         return self.create(size, 'transient')
@@ -137,24 +144,41 @@ class Pool:
         self.pending += s.size
         s.state = 'releasing'
         s.release_at = self.submits if s.last_submit is None else s.last_submit
+        self.release_log.append((sid, s.epoch, s.release_at, s.size))
         self.maintain()
 
+    def gpu_done(self, epoch, at):
+        """`GpuProgress::done` (`resource/ledger.rs:505`): GPU không còn chạm mục có submit cuối `at` của thế hệ `epoch`:
+        device đó đã mất, hoặc submit đã xong."""
+        return epoch != self.epoch or at <= self.completed
+
     def maintain(self):
+        """`State::maintain` (`resource/ledger.rs:975`): nơi duy nhất trả byte ô đã thả, khi `gpu_done`. Trả byte đã trả."""
         freed = 0
-        for sid in [sid for sid, s in self.slots.items() if s.state == 'releasing' and s.release_at <= self.completed]:
+        for sid in [sid for sid, s in self.slots.items() if s.state == 'releasing' and self.gpu_done(s.epoch, s.release_at)]:
             freed += self.slots[sid].size
             self.pending -= self.slots[sid].size
             del self.slots[sid]
         return freed
 
+    def note_completed(self, epoch, k):
+        """`State::note_completed` (`resource/ledger.rs:555`): báo của thế hệ khác (callback muộn của device cũ) bị bỏ."""
+        self.callbacks.append((epoch, k))
+        if epoch == self.epoch:
+            self.completed = max(self.completed, k)
+
     def complete_up_to(self, k):
-        self.completed = max(self.completed, min(k, self.submits))
+        """`ResourceLedger::complete_up_to(epoch, submit)` của device hiện tại: ghi nhận rồi bảo trì."""
+        self.note_completed(self.epoch, min(k, self.submits))
         return self.maintain()
 
     def device_lost(self):
-        for sid in [sid for sid, s in self.slots.items() if s.state == 'releasing']:
-            self.pending -= self.slots[sid].size
-            del self.slots[sid]
+        """`ResourceLedger::device_lost` (`resource/ledger.rs:1198`): thế hệ mới, tiến độ "chưa xong submit nào", rồi bảo
+        trì: khoản chờ của device cũ trả hết; ô SỐNG của device cũ vẫn sống, nhưng khi thả sau đó thì rời sổ ngay ở lần
+        bảo trì kế tiếp (thế hệ khác, Codex r5). Device mới đếm submit lại từ 0."""
+        self.epoch += 1
+        self.completed = self.submits = 0
+        return self.maintain()
 
     def idle_unpinned(self):
         return [s.sid for s in self.slots.values()
@@ -187,7 +211,7 @@ class Pool:
         for sid in sids:
             s = self.slots[sid]
             at = self.submits if s.last_submit is None else s.last_submit
-            if at <= self.completed:
+            if self.gpu_done(s.epoch, at):
                 gain += s.size
         return gain
 
@@ -296,7 +320,18 @@ def check_budget_readers(p, total, others, stats):
         MAX = saved
 
 
+def oracle_pending(p):
+    """I-L3 tính độc lập từ dữ kiện (nhật ký ô vào releasing, báo hoàn tất đã nhận, thế hệ hiện tại), không qua
+    `gpu_done`/`completed` của mô hình: ô của thế hệ cũ không còn chờ; ô của thế hệ hiện tại chờ khi submit cuối của nó
+    lớn hơn mọi báo hoàn tất CÙNG thế hệ đã nhận. Đúng sau mọi thao tác của mô hình, vì mọi thao tác đổi tiến độ đều bảo trì."""
+    done = max([k for e, k in p.callbacks if e == p.epoch] + [0])
+    return {sid: size for sid, e, at, size in p.release_log if e == p.epoch and at > done}
+
+
 def check_all(p, stats):
+    want = oracle_pending(p)
+    have = {sid: s.size for sid, s in p.slots.items() if s.state == 'releasing'}
+    assert have == want and p.pending == sum(want.values()), ('[I-L3]', sorted(have), sorted(want), p.pending)
     total, scene, others = oracle(p)
     acc = p.accounted()
     assert acc == (total, scene) and acc[0] == acc[1] + others, ('[B2 đẳng thức]', acc, total, scene, others)
@@ -327,6 +362,9 @@ def check_all(p, stats):
         stats['scene_grant'] += 1
     if p.pending > 0:
         stats['pending'] += 1
+    if any(e != p.epoch for _, e, _, _ in p.release_log[stats.get('_log', 0):]):
+        stats['old_epoch_release'] += 1
+    stats['_log'] = len(p.release_log)
 
 
 def random_suite(sequences=3000, ops=60, seed=20261221):
@@ -353,15 +391,20 @@ def random_suite(sequences=3000, ops=60, seed=20261221):
             elif r < 0.72:  # lần thử bị bỏ trước kết quả scope
                 p.abandon()
                 p.end_frame()
-            elif r < 0.92:
+            elif r < 0.9:
                 p.complete_up_to(p.completed + rng.choice([0, 1, 2]))
-            elif r < 0.94:
+            elif r < 0.92:
                 p.device_lost()
+            elif r < 0.94 and p.epoch > 0:
+                # Callback muộn của device cũ (`on_submitted_work_done` của device đã mất), số submit tuỳ ý: bị bỏ.
+                stats['late_callback'] += 1
+                p.note_completed(rng.randrange(p.epoch), rng.randint(0, 12))
+                p.maintain()
             else:
                 p.maintain()
             check_all(p, stats)
     for k, v in stats.items():
-        assert v > 0, ('[B2 phủ trạng thái]', k)
+        assert v > 0 or k == '_log', ('[B2 phủ trạng thái]', k)
     return stats
 
 
@@ -406,7 +449,7 @@ def texture_budget_cases(st):
 def stats0():
     """Bộ đếm phủ trạng thái cho một nhóm ca (ca tất định dùng bộ riêng, không cộng vào bộ ngẫu nhiên)."""
     return {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy', 'evict_before_commit',
-                           'budget_le_held')}
+                           'budget_le_held', 'old_epoch_release', 'late_callback')}
 
 
 def fixed_cases():
@@ -633,14 +676,57 @@ def frames_qc(stats):
         MAX = saved
 
 
+def epoch_cases(st):
+    """Codex r5 (1): thế hệ device của ô, của tiến độ GPU và của callback (`GpuProgress::done`, `resource/ledger.rs:505`)."""
+    # (a) Ô SỐNG của device đã mất, thả sau `device_lost`: rời sổ ngay (thế hệ khác), không chờ GPU nào.
+    p = Pool()
+    p.acquire(T_BYTES)
+    p.submit()
+    p.commit_all()
+    p.end_frame()
+    p.device_lost()
+    check_all(p, st)
+    p.evict_idle()  # thả ô sống của device cũ
+    check_all(p, st)
+    assert p.pending == 0 and not p.slots, ('[I-L3] thả ô sống sau mất device', p.pending)
+    print('thả ô sống của device cũ sau mất device: pending_release %d' % p.pending)
+    # (b) Callback muộn của device cũ (submit 5) tới SAU mất device: ô của device mới (submit 1, GPU mới chưa xong) vẫn
+    # chờ; chỉ báo của device mới trả byte.
+    p = Pool()
+    p.acquire(T_BYTES)
+    for _ in range(5):
+        p.submit()
+    p.commit_all()
+    p.end_frame()
+    old = p.epoch
+    p.device_lost()
+    p.acquire(T_BYTES)  # device mới: ô mới (texture của device cũ không dùng lại)
+    p.submit()
+    p.commit_all()
+    p.end_frame()
+    p.evict_idle()
+    check_all(p, st)
+    p.note_completed(old, 5)
+    p.maintain()
+    check_all(p, st)
+    late = p.pending
+    p.complete_up_to(1)
+    check_all(p, st)
+    assert (late, p.pending) == (T_BYTES, 0), ('[I-L3] callback muộn của device cũ', late, p.pending)
+    print('callback muộn của device cũ (submit 5) sau mất device: ô của device mới vẫn chờ GPU, pending_release %d; '
+          'sau báo của device mới: %d' % (late, p.pending))
+
+
 def main():
     fixed_cases()
+    epoch_cases(stats0())
     q_p15_cases(stats0())
     st = random_suite()
     print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '
-          '(GPU chưa xong %d), evict_idle trước commit %d, lần kiểm ở ngân sách không vượt phần cố định + pool %d'
+          '(GPU chưa xong %d), evict_idle trước commit %d, lần kiểm ở ngân sách không vượt phần cố định + pool %d, '
+          'thả ô của device cũ %d, callback muộn %d'
           % (st['states'], st['grant'], st['scene_grant'], st['pending'], st['idle'], st['idle_gpu_busy'],
-             st['evict_before_commit'], st['budget_le_held']))
+             st['evict_before_commit'], st['budget_le_held'], st['old_epoch_release'], st['late_callback']))
     rows, qs, into, out = frames_qc(st)
     for row in rows:
         print('QC khung %d: thu hồi %d, GPU xong %d, damage ứng dụng %s; lớp %s, R %s, đường %s, damage %s; byte tính %d'
