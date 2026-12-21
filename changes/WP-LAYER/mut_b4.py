@@ -1,8 +1,9 @@
 """Bộ đột biến WP-LAYER b4 (mục 10 của `changes/WP-LAYER.md`), giữ trong repo để người duyệt đối chiếu mã đột biến.
 
-Mỗi đột biến: thay đúng một đoạn mã (phải xuất hiện đúng một lần), chạy test lớp b4 (`offscreen::layer_tests`) với
-`MACON_REQUIRE_GPU=1`, ghi test đỏ, trả tệp về nguyên trạng. Đột biến có cờ `compile` (thêm trường mà không xếp loại ở
-hạch toán khi phát lại) bị bắt khi bản dựng lỗi E0027 (pattern thiếu trường). Dòng cuối:
+Mỗi đột biến: thay đúng một đoạn mã (phải xuất hiện đúng một lần), chạy test lớp b4 (`offscreen::layer_tests`, cùng
+`gpu::lock::tests::test_child*` của fix4) với `MACON_REQUIRE_GPU=1`, ghi test đỏ, trả tệp về nguyên trạng. Đột biến
+có cờ `compile` (thêm trường mà không xếp loại ở hạch toán khi phát lại) bị bắt khi bản dựng lỗi E0027 (pattern thiếu
+trường). Dòng cuối:
 `MUT_SUMMARY killed=<n>/<tổng> ...`; mã thoát 0 CHỈ khi mọi đột biến được chọn đều bị bắt (đột biến INVALID,
 COMPILE_ERROR, SURVIVED hay TIMEOUT đều làm mã thoát là 1), baseline đỏ hay quá giờ cũng là 1.
 
@@ -36,6 +37,7 @@ PATH = SRC + "gpu/path.rs"
 TEXT_SYSTEM = SRC + "text/mod.rs"
 RESOURCE = SRC + "resource/mod.rs"
 PROFILE = SRC + "profile.rs"
+LOCK = SRC + "gpu/lock.rs"
 
 # (mã, mô tả, tệp, đoạn cũ, đoạn mới[, "compile"]): "compile" = phải bị bắt lúc biên dịch (E0027).
 MUTATIONS = [
@@ -101,9 +103,11 @@ MUTATIONS = [
         let _ = replay;
         let ink = inner"""),
     ("M13", "Viewport trong lớp bị bỏ mà không đếm", DRAW,
-     """                        self.layer_counts.nested_skipped += 1;
-                        continue;""",
-     """                        continue;"""),
+     """                self.layer_counts.nested_skipped += 1;
+                self.record_leaf(build, || None);
+                continue;""",
+     """                self.record_leaf(build, || None);
+                continue;"""),
     ("M14", "PL-37: bỏ lần kiểm trước (i)", LAYER,
      "if let Some(v) = v\n            && let Err(cause) = self.layer_room(build, layer, v, Check::Pre)",
      "if let Some(v) = v.filter(|_| false)\n            && let Err(cause) = self.layer_room(build, layer, v, Check::Pre)"),
@@ -189,9 +193,30 @@ MUTATIONS = [
             self.acct.budget.max_cpu_bytes,
         );""",
      "        let room = (u64::MAX, u64::MAX);"),
+    # Codex layerb4-r4 (fix4): một quy tắc lồng cho lượt biên và đường vẽ; cờ chữ của chuỗi bị cắt; tiến trình con.
+    ("M32", "r4-1: lượt biên cộng lại biên của nội dung lồng mà đường vẽ bỏ", BOUNDS,
+     """        if !nesting.draws(primitive) {
+            continue;
+        }""",
+     """        let _ = nesting;"""),
+    ("M33", "r4-1: hằng quy tắc lồng của bộ vẽ đổi sang đầy đủ (b4 vẽ lồng)", BOUNDS,
+     "pub(crate) const DRAW_NESTING: Nesting = Nesting::OneLevel;",
+     "pub(crate) const DRAW_NESTING: Nesting = Nesting::Full;"),
+    ("M34", "r4-3: chuỗi bị cắt mà phần đầu không glyph không đặt cờ chữ", BOUNDS,
+     "Some((estimate, extent.glyphs || cut))",
+     "Some((estimate, extent.glyphs && !cut || extent.glyphs))"),
+    ("M35", "r4-4: chờ tiến trình con không hạn", LOCK,
+     "        if start.elapsed() >= limit {",
+     "        if limit.is_zero() && start.elapsed() >= limit {"),
+    ("M36", "r4-4: thu hồi tiến trình con chỉ wait, không kill", LOCK,
+     """    let _ = child.kill();
+    child.wait().ok()""",
+     """    child.wait().ok()"""),
 ]
 
-TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests"]
+# Test lớp b4 và test tiến trình con của test (`gpu/lock.rs`, M35–M36; không cần GPU).
+TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests",
+        "gpu::lock::tests::test_child"]
 
 # Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
 TIMEOUT_S = float(os.environ.get("MUT_TIMEOUT_S", "1800"))
