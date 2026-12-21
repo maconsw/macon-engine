@@ -287,7 +287,19 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   Cơ chế chốt: closure (phải `Send`) **chỉ** ghi `(epoch, submit)` (lấy `max` theo thế hệ) vào một ô tiến độ dùng chung
   `pub(crate)` của `Gpu`; nó không chạm sổ. Chủ sổ (luồng của bộ vẽ, nơi gọi `render`) **rút** ô đó ở các mốc bảo trì:
   đầu mỗi lần thử (sau `poll(PollType::Poll)` không chặn, trước mọi phép nhận chỗ), ngay sau submit, và ở `fit_memory`;
-  rút = `complete_up_to(epoch, submit)` từng báo rồi bảo trì; byte trả > 0 ⇒ E1 (3.4.2). Đường cửa sổ **không** chờ GPU
+  rút = `ResourceLedger::note_completed(epoch, submit)` cho **từng** báo trong ô (`resource/ledger.rs:1146`: chỉ ghi
+  tiến độ, không trả byte), rồi **một** lần `ResourceLedger::maintain()` (`:1158`, gọi `State::maintain` `:975`, hàm duy
+  nhất trả byte, trả số byte đã trả); số đó là "byte trả" của lượt rút, > 0 ⇒ E1 (3.4.2). **Không** gọi
+  `complete_up_to(epoch, submit)` (`:1151`: `note_completed` rồi `maintain`, trả byte của **riêng** lần bảo trì đó) từng
+  báo rồi lấy kết quả lần cuối (Codex r6): byte có thể về ở báo giữa, các lần bảo trì sau không trả byte nào, E1 mất. Cộng kết quả
+  từng `complete_up_to` cũng đúng, nhưng bảo trì N lần và chỉ đúng khi mọi lần được cộng; chọn một `maintain` vì
+  `note_completed` của mã thật được viết đúng cho việc này ("chưa trả byte nào", `:1146`) và kết quả là một số. Các lời
+  gọi `maintain` khác (`State::make_room` `:781` trong `State::reserve` bỏ kết quả ở `:795`; thả ô của pool, 3.3.4;
+  `device_lost` `:1198`) không lấy mất byte của lượt rút: tiến độ chỉ đổi ở `note_completed` và `device_lost`, lượt rút
+  bảo trì ngay sau khi ghi, `device_lost` tự bảo trì, nên ngay sau mỗi lần bảo trì không còn khoản chờ nào đã xong; lần
+  bảo trì khác chỉ trả khoản vào AwaitingGpu **sau** lần trước (ô vừa thả trong chính thao tác đó). B2-19; mô hình A.4:
+  oracle byte trả sau **mỗi** lượt rút (Σ cỡ ô rời sổ, từ mảng ô), ca ba báo một lượt có byte ở báo giữa, đột biến "giữ
+  kết quả `complete_up_to` của báo cuối" đỏ (PP-50). Đường cửa sổ **không** chờ GPU
   (Q-P5): chỉ `poll` không chặn. **Cửa sổ đứng yên:** mã hôm nay **không** có gì đánh thức vòng lặp cửa sổ hay `poll`
   device khi GPU xong: `about_to_wait` (`platform/mod.rs:471`) chỉ ngủ tới hẹn của bộ hẹn giờ ứng dụng và mốc "ẩn lâu"
   (`update_pressure`, `:249`; `control_flow`, `:426`); `Proxy` (`drain_proxy`, `:393`) chỉ chở yêu cầu vẽ lại/đánh thức
@@ -297,11 +309,13 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   không chạy, `pending_release` của pool vẫn tính, và E1 "bảo trì trả byte" không bao giờ tới: phần tử đã hết lượt thử
   theo hạn (chỉ còn (a)) đứng ở fallback tới sự kiện kế tiếp. Kế hoạch **không** tự thêm cơ chế: câu hỏi **Q-P16** (8.2).
   Mô hình A.4 (ca "cửa sổ đứng yên") chạy cả hai nhánh: không đánh thức ⇒ byte kẹt, 0 khung; hẹn bảo trì nội bộ ⇒ bảo
-  trì trả byte, E1 xin đúng một khung, lớp được nhận; đột biến "bảo trì không rút ô tiến độ" đỏ (PP-47). Trên `wasm32`
+  trì trả byte, E1 của máy retry thật (`retry_model.RE`, dòng E1 của 3.4.2) xin đúng một khung, lớp được nhận; số khung là
+  việc máy trả, không do ca kiểm đếm (Codex r6); đột biến "bảo trì không rút ô tiến độ" đỏ (PP-47). Trên `wasm32`
   callback là WebGPU `onSubmittedWorkDone` (promise của trình duyệt, chạy trên luồng chính khi vòng lặp sự kiện của trình
   duyệt rảnh, không cần `poll`): chưa kiểm; pb1 đo phân bố `pending_release` cả native lẫn wasm (Q-P5, N-L3). Test pb1:
   `pool_progress_cell_drained_on_owner_thread` (callback chỉ ghi ô tiến độ; byte về ở mốc bảo trì, không trong
-  callback); test cửa sổ đứng yên (`window_idle_gpu_done_returns_bytes`) theo phương án chủ dự án chọn ở Q-P16.
+  callback), `pool_drain_reports_bytes_of_every_report` (một lượt rút nhiều báo, byte về ở báo giữa: byte trả = Σ byte
+  rời sổ, PP-50); test cửa sổ đứng yên (`window_idle_gpu_done_returns_bytes`) theo phương án chủ dự án chọn ở Q-P16.
 - **Mất device.** Dùng `GpuHealth` của #128: lần thử thấy mất device gọi `ledger.device_lost()` một lần (khoản chờ GPU trả
   hết); ô sống vẫn sống tới khi bộ vẽ bị bỏ (khớp #128: `render` trả `Error::Device` trước khi chạm pool). **Thế hệ
   device** (Codex r5, đọc bằng Strix): mỗi mục sổ mang thế hệ lúc cấp chỗ (`State::reserve` trả `Parts.epoch`,
@@ -365,6 +379,7 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
 | B2-16 | Chẩn đoán bề mặt `held_over_budget` | `gpu/surface.rs:258`, `:269` | `gpu_over_budget(gpu_bytes_held())` | dẫn xuất (B2-1) | `gpu_over_budget` ⊕ `resource/mod.rs:430-432` | như B2-1 |
 | B2-17 | Chỉ test: `path_room_base` (`gpu/draw.rs:300-305`), ghi chú attachment `#[cfg(test)]` (`gpu/draw.rs:740-746`), `Gpu::pool_bytes` (`gpu/context.rs:831-837`) | như cột trái | `held_without_scene()`, `gpu_bytes_held()`; `pool_bytes` đọc `targets.*` | hai cái đầu dẫn xuất; `pool_bytes` giữ (đối chiếu I-L1) | `path_room_base` ⊕ `gpu/draw.rs:300-305` | — |
 | B2-18 | Điều kiện "GPU xong" của `release_gain` và của bảo trì sổ pool (mọi phép dự đoán B2-6..B2-9 dựa vào nó) | `resource/ledger.rs:505` (`GpuProgress::done`), `:555` (`note_completed`), `:975` (`maintain`), `:1198` (`device_lost`); thế hệ của mục `:820`, `:900` | `last_submit ≤ completed` (bản r4 của mô hình, bỏ thế hệ) | `epoch ≠ progress.epoch` **hoặc** `last_submit ≤ completed`; báo của thế hệ khác bị bỏ | so sánh `!=`, `<=` `resource/ledger.rs:506`; `max` `:557` | `[I-L3]` (thả ô sống sau mất device; callback muộn), PP-44, PP-45; `pool_ledger_release_live_after_device_lost`, `pool_ledger_late_callback_old_device` |
+| B2-19 | Byte trả của một lượt rút ô tiến độ (E1 "bảo trì trả byte", 3.3.3; Codex r6) | `resource/ledger.rs:1146` (`ResourceLedger::note_completed`, chỉ ghi), `:1158` (`ResourceLedger::maintain`, trả byte), `:975` (`State::maintain`); không dùng `:1151` (`complete_up_to`) từng báo | `complete_up_to(epoch, submit)` từng báo, lấy kết quả lần bảo trì cuối (bản r5 của kế hoạch) | `note_completed` từng báo, rồi **một** `maintain`; byte trả = kết quả của `maintain` đó | `retain` cộng `freed += a.gpu` rồi `pending_bytes -= freed` `resource/ledger.rs:975`; `complete_up_to` = `note_completed` + `maintain` `:1151` | `[E1 byte trả]`, PP-50; `pool_drain_reports_bytes_of_every_report` |
 | — | Sổ riêng của kho texture (`textures.rs:214-245`: `pending_release` của kho) | `gpu/textures.rs` | không đọc byte pool | ngoài B2 (một sổ chung là B3, Q-P4) | — | — |
 
   Bảng `texture_budget` (sinh từ A.4; kỳ vọng của mô hình viết tay từ `gpu/context.rs:739`, Codex r4): trạng thái
@@ -607,7 +622,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa3b** | Encode theo đoạn (`encode_pass` tách tải/encode), SP trong bộ vẽ | `split_s20_one_target` (1.080.000 B, 40 pass), `split_images_equal_unsplit` (A/B từng byte mọi golden lớp + 82 ca, tách bật/tắt), `split_root_partial_keeps_outside_damage` (đoạn 1 kế thừa `Load` của P), `split_root_direct_and_full`, `split_post_multiplied_surface` | pa3a | M |
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
 | **pb0** | `ResourceLedger::{retain, unretain}`, L2c mở rộng; `ownership_model.rs` thêm hai thao tác | `retain_charges_soft_quota_once`, `retain_refused_changes_nothing`, `retain_does_not_evict` (tầng 3 thiếu ⇒ `false`, không mục nào bị đuổi), `unretain_returns_tier3`, bộ ngẫu nhiên của mô hình độc lập chạy thêm hai thao tác | — | M |
-| **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_release_live_after_device_lost`, `pool_ledger_late_callback_old_device` (thế hệ device, B2-18), `pool_ledger_abandon_unpins_before_release` (I-L4 sau từng thao tác), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
+| **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_release_live_after_device_lost`, `pool_ledger_late_callback_old_device` (thế hệ device, B2-18), `pool_ledger_abandon_unpins_before_release` (I-L4 sau từng thao tác), `pool_drain_reports_bytes_of_every_report` (B2-19: nhiều báo trong một lượt rút, byte về ở báo giữa), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
 | **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `texture_budget_saturates_at_zero`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `shed_scene_only_when_room_now`, `scene_drop_paths_keep_own_conditions`, `admit_after_maintenance_returns_bytes` (Q-P15 = (a)), `pool_accounting_single_reader` (I-L6), `pool_pending_multi_frame_near_budget` (QC 6.8), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | M |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
 | **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), `retry_headroom_boundary` và `retry_headroom_changes_while_pending` (I-R7, Codex r5: `headroom` tăng tới đúng `cost_full`, giảm dưới, đổi khi P2 đang chờ, thành viên `OVERFLOW` đúng biên; = ca `headroom` của A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
@@ -730,6 +745,8 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-47 | Mốc bảo trì không rút ô tiến độ do callback ghi (cửa sổ đứng yên: byte không về dù đã `poll`) (Codex r5) | `pool_progress_cell_drained_on_owner_thread`, `window_idle_gpu_done_returns_bytes`; A.4 `[I-L3 cửa sổ đứng yên]` |
 | PP-48 | Điều kiện (a) so `cost < headroom` thay `cost ≤ headroom` (lệch đúng biên `cost_full`), ở khoá riêng hoặc thành viên `OVERFLOW` (Codex r5) | `retry_headroom_boundary`; A.2 `[I-R7 damage]` |
 | PP-49 | Lập khung bỏ `headroom` hiện tại, dùng hằng hoặc `headroom` của lúc thế hệ đổi (Codex r5) | `retry_headroom_changes_while_pending`; A.2 `[I-R7 damage]` |
+| PP-50 | Lượt rút ô tiến độ gọi `complete_up_to` từng báo và giữ kết quả bảo trì của báo cuối: byte về ở báo giữa bị mất, E1 không tới (Codex r6) | `pool_drain_reports_bytes_of_every_report`; A.4 `[E1 byte trả]` |
+| PP-54 | Ca kiểm tự quyết khung E1 (byte trả > 0 ⇒ một khung) thay vì hỏi máy retry thật (Codex r6) | `window_idle_gpu_done_returns_bytes`; A.4 `[E1 khung xin]` |
 
 ### 6.6 Adapter
 
@@ -1181,9 +1198,14 @@ bằng nhau trước và sau `commit`. Ca Codex r5 (thế hệ device, B2-18): �
 mới trả byte. Ca Codex r5 (I-L4): lần thử bị bỏ khi ô lớp và `R` vừa tạo còn pin ⇒ nhả pin trước, hai ô `Pending` sang
 Releasing, không ô nào bị pin, kiểm ngay sau `abandon` (trước `end_frame`). Ca Codex r5 (cửa sổ đứng yên, 3.3.3,
 Q-P16): GPU xong khi không có khung; callback chỉ chạy trong `poll`/`submit` và chỉ ghi ô tiến độ; không đánh thức ⇒ byte
-vẫn tính, 0 khung; hẹn bảo trì nội bộ ⇒ `poll`, rút ô, bảo trì trả byte, E1 xin đúng một khung, lớp được nhận. Bộ ngẫu nhiên 3.000 chuỗi × 60 thao tác (cấp ô, `ensure_scene`, `evict_idle` kể cả trước
+vẫn tính, 0 khung; hẹn bảo trì nội bộ ⇒ `poll`, rút ô, bảo trì trả byte, máy retry thật (`retry_model.RE`) quyết định E1 và xin
+đúng một khung, lớp được nhận (Codex r6: ca kiểm không tự đếm khung). Ca Codex r6 (rút nhiều báo, B2-19): hai ô
+Releasing chờ hai submit khác nhau; lượt rút đầu nhận ba báo, byte về ở báo giữa; lượt rút sau nhận một báo; byte trả
+của mỗi lượt = Σ cỡ ô rời sổ (oracle từ mảng ô), E1 qua máy retry ở bốn tổ hợp ngân sách và khoảng cách (đủ chỗ ⇒
+ngay rồi trùng; lượt đầu chưa đủ chỗ ⇒ không rồi ngay; không lớp nào vừa ⇒ không, không; chưa đủ `T_MIN` ⇒ hẹn, hẹn,
+khung ở hạn). Bộ ngẫu nhiên 3.000 chuỗi × 60 thao tác (cấp ô, `ensure_scene`, `evict_idle` kể cả trước
 `commit`, thả `R`, kết thúc lần thử, lần thử bị bỏ trước kết quả scope, GPU xong tới một submit, mất device, callback
-muộn của device cũ, GPU xong / `poll` / rút ô tiến độ từng bước, bảo trì): sau
+muộn của device cũ, GPU xong / `poll` / rút ô tiến độ từng bước, byte trả của mỗi lượt rút so với Σ cỡ ô rời sổ `[E1 byte trả]`, bảo trì): sau
 **mỗi** thao tác (kể cả từng bước của "kết thúc lần thử", và ngay sau `abandon`, trước `end_frame`) `assert` I-L4 (từ mảng
 ô), I-L3 (tính từ nhật ký ô vào releasing và báo hoàn tất đã nhận, không qua `gpu_done` của mô hình),
 I-L6 và mọi nơi đọc, phép dự đoán so với thả thật trên bản sao, `texture_budget`/`hard_fits` ở
