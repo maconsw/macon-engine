@@ -6,10 +6,11 @@ hoá, theo cách của `changes/WP-PATH-perf/test_property.py`.
    log là một CẤU TRÚC (tải ngoài từng vòng, từng mẫu GPU của từng (vòng, cấu hình, cảnh), cờ hợp lệ, số `encode` của
    phần `hit`/`miss`) rồi mới in ra văn bản đúng dạng của driver (ảnh chụp CPU tính ngược từ tải ngoài đã chọn, băm
    stdout tự tính). Đáp án
-   là của MÔ HÌNH THAM CHIẾU viết lại từ quy tắc đăng ký (7.1 và bảng hàng ở đầu parse.py): đọc cấu trúc, có trung vị,
-   phân vị hạng gần nhất, quy tắc khoá và gộp hai lượt của riêng nó, không gọi hàm nào của parse.py. Parser phải cho
-   đúng mọi dòng `RTX_ROW`, `RTX_VERDICT`, `VERDICT=` và mã thoát của mô hình. Giá trị được chọn quanh ngưỡng 0,5 ms (cả
-   đúng 500.000 ns) và quanh tải 1,0 lõi (cả đúng 1,0) để chạm biên.
+   là của MÔ HÌNH THAM CHIẾU viết lại từ đặc tả số liệu (đầu parse.py): đọc cấu trúc, có trung vị, phân vị hạng gần
+   nhất và cách làm tròn của riêng nó, không gọi hàm nào của parse.py. Parser phải cho đúng mọi dòng `RTX_DATA` của khoá
+   GPU, mọi `RTX_ROW`, `RTX_VERDICT`, `VERDICT=` và mã thoát của mô hình. Parser KHÔNG kết luận (nhãn `CHƯA_ĐĂNG_KÝ`):
+   không dòng nào được chứa ĐẠT/KHÔNG ĐẠT. Giá trị được chọn quanh 0,5 ms và quanh tải 1,0 lõi (cả đúng 1,0) để chạm
+   biên của phép lọc vòng sạch.
 2. Đột biến ở mức cấu trúc (một mẫu GPU, một cờ, tải một vòng): mô hình tính lại, parser phải khớp.
 3. Đột biến ở mức văn bản (xoá, nhân đôi, hoán đổi hai dòng liền nhau, cắt cụt): mọi biến đổi đụng dòng máy đọc phải bị
    TỪ CHỐI (mã 2); không lần chạy nào được có lỗi nội bộ (Traceback) hay mã khác 0/1/2.
@@ -37,12 +38,19 @@ SEED = int(os.environ.get("RTX_PROP_SEED", "20261221"))
 SCALE = float(os.environ.get("RTX_PROP_SCALE", "1"))
 
 # --- Hằng của mô hình (viết lại từ đăng ký, không đọc parse.py) -------------------------------------------------------
-LIMIT = 500_000
 LOAD = Fr(1)
 MIN_SAMPLES = 3
 MODES = ["Off", "X4", "Auto"]
 SCENES = ["blank", "H1", "H2", "H3"]
-PASS_, FAIL_, INS_, REP_ = "ĐẠT", "KHÔNG ĐẠT", "CHƯA ĐỦ DỮ LIỆU", "BÁO SỐ"
+UNREG, OK3, SHORT = "CHƯA_ĐĂNG_KÝ", "ĐỦ_3_VÒNG", "THIẾU_VÒNG"
+ROWS = ["gpu_chart_10k", "gpu_chart_10k_msaa", "gpu_path_modes", "cpu_path_modes"]
+# Khoá GPU của từng hàng (đặc tả ở đầu parse.py): (cấu hình, cảnh, Δ so blank).
+GPU_ROWS = {
+    "gpu_chart_10k": [("Off", "H3", False), ("Off", "H3", True)],
+    "gpu_chart_10k_msaa": [("X4", "H3", False), ("X4", "H3", True), ("Auto", "H3", False), ("Auto", "H3", True)],
+    "gpu_path_modes": [(m, s, d) for m in MODES for s, d in (("blank", False), ("H1", False), ("H2", False),
+                                                             ("H1", True), ("H2", True))],
+}
 NCPU = 8
 ROUND_WALL = 30 * 10**9  # ns
 TICKS = ROUND_WALL // 100
@@ -64,17 +72,18 @@ def rank50(xs):
     return s[max(k, 1) - 1]
 
 
-def status(values):
-    if len(values) < MIN_SAMPLES:
-        return INS_
-    m = median(values)
-    if m > LIMIT and min(values) > LIMIT:
-        return FAIL_
-    return PASS_ if m <= LIMIT else INS_
+def rank(xs, p):
+    s = sorted(xs)
+    k = -(-p * len(s) // 100)
+    return s[max(k, 1) - 1]
 
 
-def both(a, b):
-    return a if a == b and a in (PASS_, FAIL_, REP_) else INS_
+def tenth(x):
+    """Một chữ số thập phân, làm tròn nửa ra xa 0 trên giá trị đúng; giữ dấu `-` của số âm tròn về 0."""
+    x = Fr(x)
+    a = abs(x) * 10
+    q = (2 * a.numerator + a.denominator) // (2 * a.denominator)
+    return ("-" if x < 0 else "") + f"{q // 10}.{q % 10}"
 
 
 # --- Bộ sinh ---------------------------------------------------------------------------------------------------------
@@ -252,27 +261,32 @@ def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU):
 
 
 def model_run(run):
+    """`({hàng: tình trạng số liệu}, [dòng RTX_DATA của mọi khoá GPU])` của một lượt."""
     clean = [r for r in range(K.ROUNDS) if run["load"][r] < LOAD]
-
-    def series(mode, scene, delta):
-        out = []
-        for r in clean:
-            if not run["valid"][(r, mode, scene)] or (delta and not run["valid"][(r, mode, "blank")]):
-                continue
-            v = rank50(run["gpu"][(r, mode, scene)])
-            out.append(Fr(v - (rank50(run["gpu"][(r, mode, "blank")]) if delta else 0)))
-        return out
-
-    rows = {}
-    total, delta = status(series("Off", "H3", False)), status(series("Off", "H3", True))
-    rows["gpu_chart_10k"] = PASS_ if total == PASS_ else FAIL_ if delta == FAIL_ else INS_
-    rows["gpu_chart_10k_msaa"] = REP_ if all(len(series(m, "H3", False)) >= MIN_SAMPLES for m in ("X4", "Auto")) \
-        else INS_
-    rows["gpu_path_modes"] = REP_ if all(len(series(m, s, True)) >= MIN_SAMPLES for m in MODES
-                                         for s in ("H1", "H2", "H3")) else INS_
+    rows, lines = {}, []
+    for row, keys in GPU_ROWS.items():
+        enough = True
+        for mode, scene, delta in keys:
+            used = [r for r in clean if run["valid"][(r, mode, scene)]
+                    and (not delta or run["valid"][(r, mode, "blank")])]
+            p50 = {r: rank50(run["gpu"][(r, mode, scene)]) for r in used}
+            if delta:
+                vals = [p50[r] - rank50(run["gpu"][(r, mode, "blank")]) for r in used]
+                pooled, name = None, f"{mode}:{scene}-blank"
+            else:
+                vals = [p50[r] for r in used]
+                pooled, name = [x for r in used for x in run["gpu"][(r, mode, scene)]], f"{mode}:{scene}"
+            n = len(vals) if pooled is None else len(pooled)
+            pct = [tenth(rank(pooled, p)) if pooled else "-" for p in (50, 95, 99)]
+            rv = [tenth(median(vals)), tenth(min(vals)), tenth(max(vals))] if vals else ["-"] * 3
+            lines.append(f"RTX_DATA run={run['label']} row={row} key={name} label={UNREG} used={len(used)}/{K.ROUNDS} "
+                         f"n={n} p50={pct[0]} p95={pct[1]} p99={pct[2]} round_median={rv[0]} round_min={rv[1]} "
+                         f"round_max={rv[2]} det=0")
+            enough = enough and len(used) >= MIN_SAMPLES
+        rows[row] = OK3 if enough else SHORT
     # Bộ sinh không có `dropped` hay `-` ở `hit`, `miss` stroke1k/10k luôn sạch: mỗi vòng sạch là một mẫu của mọi khoá CPU.
-    rows["cpu_path_modes"] = REP_ if len(clean) >= MIN_SAMPLES else INS_
-    return rows
+    rows["cpu_path_modes"] = OK3 if len(clean) >= MIN_SAMPLES else SHORT
+    return rows, lines
 
 
 # --- Chạy parser -----------------------------------------------------------------------------------------------------
@@ -307,13 +321,15 @@ class ModelTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual(code, 0, out + err)
                 self.assertNotIn("Traceback", err)
-                ma, mb = model_run(a), model_run(b)
-                for row in ma:
-                    self.assertIn(f"RTX_ROW run=P1 row={row} verdict={ma[row]}\n", out, row)
-                    self.assertIn(f"RTX_ROW run=P2 row={row} verdict={mb[row]}\n", out, row)
-                    self.assertIn(f"RTX_VERDICT row={row} p1={ma[row]} p2={mb[row]} verdict={both(ma[row], mb[row])}"
-                                  f"\n", out)
-                self.assertIn(f"VERDICT={both(ma['gpu_chart_10k'], mb['gpu_chart_10k'])}\n", out)
+                (ma, la), (mb, lb) = model_run(a), model_run(b)
+                for line in la + lb:
+                    self.assertIn(line + "\n", out)
+                for row in ROWS:
+                    self.assertIn(f"RTX_ROW run=P1 row={row} label={UNREG} data={ma[row]}\n", out, row)
+                    self.assertIn(f"RTX_ROW run=P2 row={row} label={UNREG} data={mb[row]}\n", out, row)
+                    self.assertIn(f"RTX_VERDICT row={row} label={UNREG} p1={ma[row]} p2={mb[row]}\n", out)
+                self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(ROWS)}\n", out)
+                self.assertNotIn("ĐẠT", out)
 
     def test_structural_mutations_follow_the_model(self):
         rng = random.Random(SEED + 1)
@@ -332,8 +348,11 @@ class ModelTest(unittest.TestCase):
             code, out, err = parse("--run", write("s.log", render(run, "2026-12-21T01:00:00Z")))
             with self.subTest(case=case, what=what):
                 self.assertEqual(code, 0, out + err)
-                for row, v in model_run(run).items():
-                    self.assertIn(f"RTX_ROW run=P1 row={row} verdict={v}\n", out)
+                rows, lines = model_run(run)
+                for line in lines:
+                    self.assertIn(line + "\n", out)
+                for row, v in rows.items():
+                    self.assertIn(f"RTX_ROW run=P1 row={row} label={UNREG} data={v}\n", out)
 
 
 class TextMutationTest(unittest.TestCase):

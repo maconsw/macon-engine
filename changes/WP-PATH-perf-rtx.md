@@ -10,7 +10,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | tệp | vai trò |
 |---|---|
 | `run.py` | driver: một lượt đo (`measure`) hay thước đo tải nền (`gauge`), ghi log THÔ |
-| `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, kết luận theo 7.1 |
+| `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
 | `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng |
@@ -19,33 +19,54 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 
 ## 1. Điều gì đo, điều gì kết luận
 
-Đăng ký không đổi. Ngưỡng, số vòng, số khung, quy tắc khoá và quy tắc gộp hai lượt lấy nguyên từ 7.1 và bảng mục 7.
+Đăng ký không đổi. Số vòng, số khung, phép lọc vòng sạch lấy nguyên từ 7.1. **Bộ công cụ không kết luận gì**: nó không
+tự đặt tiêu chí nghiệm thu (quyết định của PM, mục 4 của Codex pathb9rtx-r1). 7.1 chưa đăng ký tiêu chí nào áp dụng được
+cho các hàng ở đây: GPU RTX nằm ở "Chưa đo ở b9", và các hàng CPU đăng ký gắn với home1 (1 đơn vị công = 1 ns release
+home1). Bảng mục 7 có ngưỡng "GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms (1080p, RTX)", nhưng 7.1 chưa đăng ký đại lượng nào
+được so với nó (cảnh, phân vị, cách gộp vòng và lượt). Parser vì thế chỉ báo số liệu.
 
-| hàng | nguồn đăng ký | kết luận có thể có |
+| hàng | nguồn | parser in |
 |---|---|---|
-| `gpu_chart_10k` | bảng mục 7: "GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms (1080p, RTX)", đo bằng `GpuTimings` | ĐẠT / KHÔNG ĐẠT / CHƯA ĐỦ DỮ LIỆU; đây là dòng `VERDICT=` |
-| `gpu_chart_10k_msaa` | 7.1 "Chưa đo ở b9": GPU path ở `X4`/`Auto` | BÁO SỐ (tham khảo, chưa có ngưỡng đăng ký) / CHƯA ĐỦ |
-| `gpu_path_modes` | 7.1 "Chưa đo ở b9": GPU path ở Off/X4/Auto | BÁO SỐ / CHƯA ĐỦ |
-| `cpu_path_modes` | CPU của `frame_report path` ở ba cấu hình | BÁO SỐ / CHƯA ĐỦ; KHÔNG thay số đăng ký của home1 |
+| `gpu_chart_10k` | bảng mục 7 (ngưỡng), 7.1 "Chưa đo ở b9" (chưa đăng ký cách đo) | số liệu `Off:H3`, `Off:H3-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
+| `gpu_chart_10k_msaa` | 7.1 "Chưa đo ở b9": GPU path ở `X4`/`Auto` | số liệu `X4`/`Auto` × `H3`, `H3-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
+| `gpu_path_modes` | 7.1 "Chưa đo ở b9": GPU path ở Off/X4/Auto | số liệu ba cấu hình × `blank`, `H1`, `H2`, `H1-blank`, `H2-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
+| `cpu_path_modes` | CPU của `frame_report path` ở ba cấu hình (máy dev) | số liệu, nhãn `CHƯA_ĐĂNG_KÝ`; KHÔNG thay số đăng ký của home1 |
 
-Cách tính hàng `gpu_chart_10k` (khoá `Off`, vì `Msaa` mặc định vẫn là `Off` theo 7.1):
+Mỗi khoá một dòng `RTX_DATA` (mỗi lượt):
 
-- Mỗi vòng sạch cho hai số của cảnh `H3` (biểu đồ 10.000 đoạn, chỉ nét): **tổng** = p50 thời gian GPU của `H3`, và
-  **Δ** = p50 `H3` − p50 `blank` cùng vòng.
-- `blank` là một hình chữ nhật 1 × 1 dp. Nó gồm chi phí cố định của khung (xoá đích, một lượt vẽ), không gồm path.
-- Mỗi số qua `key_status` của 7.1, nhận từ kit Linux:
-  - dưới 3 mẫu ⇒ CHƯA ĐỦ;
-  - trung vị ≤ 0,5 ms ⇒ ĐẠT;
-  - trung vị VÀ giá trị nhỏ nhất > 0,5 ms ⇒ KHÔNG ĐẠT;
-  - còn lại ⇒ CHƯA ĐỦ.
-- Hàng ĐẠT khi khoá tổng ĐẠT, vì tổng ≥ chi phí của nét.
-- Hàng KHÔNG ĐẠT khi khoá Δ KHÔNG ĐẠT, vì Δ ≤ chi phí của nét.
-- Mọi trường hợp khác là CHƯA ĐỦ DỮ LIỆU. Không chọn một trong hai số theo ý.
-- Một ô D (số tất định lệch giữa các vòng) ở `H3` hay `blank` ⇒ CHƯA ĐỦ.
+- `used` = số vòng dùng được / 5. Vòng dùng được khi sạch (`tải_ngoài < 1,0` lõi, như 7.1) và mẫu của vòng hợp lệ
+  [gpu.valid];
+- khoá GPU tuyệt đối (vd. `Off:H3`): `n` = số mẫu GPU từng khung của các vòng dùng được (200 mỗi vòng), `p50`, `p95`,
+  `p99` theo hạng gần nhất trên các mẫu đó;
+- mọi khoá: `round_median`, `round_min`, `round_max` của số theo vòng (p50 GPU của vòng; với khoá `-blank`:
+  p50 cảnh − p50 `blank` cùng vòng; với khoá CPU: như kit Linux);
+- khoá `-blank` và khoá CPU không có phân vị gộp (`p50=- p95=- p99=-`, `n` = số vòng);
+- `det=1` khi có ô D (số tất định lệch giữa các vòng) ở cảnh của khoá.
 
-Hai lượt P1, P2 gộp bằng `combine` của kit Linux: cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, cùng BÁO SỐ ⇒ BÁO SỐ,
-còn lại CHƯA ĐỦ DỮ LIỆU. Thiếu lượt, thiếu thước đo ĐẠT, hay log bị từ chối thì không có dòng `VERDICT=`. Khi đó ghi
-"chưa đủ dữ liệu", không suy ra kết luận.
+Dòng `RTX_ROW` của mỗi hàng ghi `data=ĐỦ_3_VÒNG` khi mọi khoá có ≥ 3 vòng dùng được và `det=0`, không thì
+`data=THIẾU_VÒNG`. Đây là tình trạng số liệu, không phải ĐẠT hay KHÔNG ĐẠT.
+
+`--verdict` in số của hai lượt cạnh nhau, rồi `VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only=<bốn hàng>`: không hàng nào có
+kết luận, cả bốn chỉ là dữ liệu. Thiếu lượt, thước đo không `PASS`, hay log bị từ chối thì không có dòng `VERDICT=`.
+
+**Δ so `blank` không phải cận.** `blank` (một hình chữ nhật 1 × 1 dp) và `H3` đo ở các khung riêng. Chưa có cơ sở đo
+lường nào cho thấy `p50(H3) − p50(blank)` là cận dưới hay cận trên của chi phí GPU của nét. Bản trước của parser dùng nó
+làm cận dưới để trả KHÔNG ĐẠT; nhánh đó đã bỏ. Δ chỉ còn là một con số để đọc.
+
+### 1.1 Đề xuất tiêu chí GPU (CHƯA đăng ký; PM đăng ký TRƯỚC lượt đo, nếu muốn có kết luận)
+
+Đây chỉ là đề xuất, không có trong parser. Nếu PM đăng ký (ở `changes/WP-PATH.md` mục 7.1, commit riêng, trước lượt
+đo), parser mới thêm hàng vào `CONCLUDED_ROWS` cùng test, trong một thay đổi được duyệt riêng.
+
+- Đại lượng: p50 thời gian GPU theo `GpuTimings` của mỗi vòng, cảnh `H3` (biểu đồ 10.000 đoạn, chỉ nét), 1920 × 1080 px,
+  `Msaa::Off`, 200 khung sau 5 khung khởi động; vòng dùng được như trên.
+- Quy tắc một lượt: quy tắc hàng thời gian đã có của 7.1 với ngưỡng 0,5 ms của bảng mục 7: < 3 vòng dùng được ⇒ CHƯA
+  ĐỦ DỮ LIỆU; trung vị qua vòng ≤ 0,5 ms ⇒ ĐẠT; trung vị VÀ nhỏ nhất > 0,5 ms ⇒ KHÔNG ĐẠT; còn lại CHƯA ĐỦ DỮ LIỆU.
+  Hai lượt: cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, còn lại CHƯA ĐỦ DỮ LIỆU.
+- Lý do chọn khung `H3` toàn phần chứ không phải Δ: `GpuTimings` đo các lượt vẽ của khung có biểu đồ; đó là đại lượng
+  "đo bằng `GpuTimings`" của bảng mục 7. Số này gồm cả phần cố định của khung (xoá đích, một lượt vẽ), nên ĐẠT chặt hơn
+  đòi hỏi, còn KHÔNG ĐẠT có thể do phần cố định. PM cân nhắc điều này trước khi đăng ký.
+- `X4`, `Auto`, `H1`, `H2`: đề xuất giữ là số liệu, vì bảng mục 7 không có ngưỡng cho chúng.
 
 **"1080p".** Cảnh của `frame_report` là 1280 × 720 dp; `path-gpu` vẽ ở scale 1,5 nên đích là 1920 × 1080 px. Parser
 kiểm `width=1920 height=1080 scale=1.5` [gpu.size].
@@ -101,7 +122,8 @@ python changes/WP-PATH-perf-rtx/run.py measure --fake --run P2 --out $D
 python changes/WP-PATH-perf-rtx/parse.py --allow-fake --verdict $D/rtx-P1.log $D/rtx-P2.log --gauge $D/rtx-gauge.log
 ```
 
-- Đúng là mọi dòng máy đọc in dạng `FAKE ...` và mã thoát là 7 (hay 8). Không có dòng `VERDICT=`.
+- Đúng là mọi dòng máy đọc in dạng `FAKE ...` (gồm `FAKE VERDICT: CHỈ_DỮ_LIỆU ...`) và mã thoát là 7 (hay 8). Không có
+  dòng `VERDICT=`.
 - Trên Windows, thước đo `--fake` dùng bộ đếm THẬT (chỉ `frame_report` là giả). Nếu máy chưa yên, parser có thể dừng ở
   `PARSE_ERROR ... [gauge.pass]` (mã 2). Bước thử vẫn đã chạy qua mọi nhánh; chạy lại khi máy yên để thấy mã 7.
 - Thêm `--fake-counters` (chỉ đi với `--fake`) thì bộ đếm cũng là số tổng hợp tất định: tải ngoài của vòng đúng bằng
@@ -181,10 +203,13 @@ python changes/WP-PATH-perf-rtx/parse.py --verdict $R/rtx-P1.log $R/rtx-P2.log -
 
 Mã thoát và dòng cần đọc:
 
-- **0**: có kết luận. Đọc dòng `VERDICT=` (hàng đăng ký) và các dòng `RTX_VERDICT` (bốn hàng).
-- **1**: có ô D (số tất định lệch giữa các vòng). Hàng bị ảnh hưởng là CHƯA ĐỦ; báo kèm các dòng
+- **0**: log hợp lệ. Đọc dòng `VERDICT=CHỈ_DỮ_LIỆU ...` (không hàng nào có kết luận, mục 1), các dòng `RTX_VERDICT`
+  (tình trạng số liệu của bốn hàng ở hai lượt) và `RTX_DATA` (số).
+- **1**: có ô D (số tất định lệch giữa các vòng). Khoá bị ảnh hưởng có `det=1`, hàng là `THIẾU_VÒNG`; báo kèm các dòng
   `PATH_DETERMINISTIC_DIFF`.
 - **2**: log bị từ chối (`PARSE_ERROR ... [mã ô]`). Lượt đó không dùng. Chạy lại lượt mới vào thư mục mới, không sửa log.
+
+Báo cáo ghi số liệu là số liệu, "chưa đăng ký tiêu chí", không suy ra ĐẠT hay KHÔNG ĐẠT.
 
 Báo cáo ghi nguyên văn đầu ra của `--verdict`, kèm `gpu-pathb9-rtx-p1.log` và `gpu-pathb9-rtx-p2.log` của `gpu-run.sh`.
 
@@ -294,10 +319,12 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
 ```
 
 - `test_parse.py`: mỗi mã ô của `CROSS_RULES` có ít nhất một đột biến và cho đúng loại kết quả (E ⇒ mã 2, D ⇒ mã 1,
-  V ⇒ mã 2, I ⇒ CHƯA ĐỦ). Quét mọi trường của mọi loại dòng: xoá, lặp, giá trị sai miền ⇒ mã 2. Có các ca kết luận
-  biên (KHÔNG ĐẠT, tổng KHÔNG ĐẠT nhưng Δ ĐẠT ⇒ CHƯA ĐỦ, mọi vòng bẩn ⇒ CHƯA ĐỦ).
-- `test_property.py`: bộ sinh log và mô hình tham chiếu viết độc lập với parser (trung vị, hạng gần nhất, quy tắc khoá,
-  gộp hai lượt của riêng nó). Các số quanh 0,5 ms và quanh tải 1,0 lõi. Đột biến cấu trúc thì mô hình tính lại; đột
-  biến văn bản trên dòng cấu trúc thì phải bị từ chối. Seed: `RTX_PROP_SEED`; số ca: `RTX_PROP_SCALE`.
+  V ⇒ mã 2, I ⇒ khoá mất vòng, `THIẾU_VÒNG`). Quét mọi trường của mọi loại dòng: xoá, lặp, giá trị sai miền ⇒ mã 2.
+  Số GPU rất lớn hay rất nhỏ so với 0,5 ms vẫn chỉ là số liệu (không ĐẠT, không KHÔNG ĐẠT); mọi vòng bẩn ⇒
+  `used=0/5`. Stdout CRLF và lẫn LF/CRLF; khoá (thẻ, `LOCK_CHECK`, hai driver cùng lúc); thời lượng thước đo.
+- `test_property.py`: bộ sinh log và mô hình tham chiếu viết độc lập với parser (trung vị, hạng gần nhất, làm tròn của
+  riêng nó). Parser phải cho đúng từng dòng `RTX_DATA` của khoá GPU. Các số quanh 0,5 ms và quanh tải 1,0 lõi. Đột
+  biến cấu trúc thì mô hình tính lại; đột biến văn bản trên dòng cấu trúc thì phải bị từ chối. Seed: `RTX_PROP_SEED`;
+  số ca: `RTX_PROP_SCALE`.
 - `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tích hợp (exit 3, tên adapter trong log), luật nguồn (không
   `taskset`, `/proc/`, không ghi/xoá khoá, không ghi đè log), chạy trọn `--fake`.
