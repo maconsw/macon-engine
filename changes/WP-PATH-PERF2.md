@@ -1632,6 +1632,20 @@ Hàng 28–30 thêm ở fix8 (review r8 mục 4, 5), đọc bằng Strix 0.2.8 (
 | 29 | "Lớp có path" suy từ buffer chỉ số path của lớp: `has_path()` = `path_indices > 0`, dùng chọn số mẫu (`Msaa::Auto` không path ⇒ 1); `probe_add_path` trả `!build.path_indices.is_empty()`; nơi gọi probe chỉ là test | `gpu/batch.rs:54-56`; `gpu/draw.rs:698`, `:704-706`; `gpu/samples.rs:14-16`; `gpu/draw.rs:342-362` (`:356`); `offscreen/path_paint_tests.rs:429`, `:453`, `offscreen/path_tests.rs:884`, `:903` | đúng; review r8 mục 5 đúng, và rộng hơn review nêu: số mẫu `Auto` cũng sai cho lớp chỉ có path thường trú (3.1 mục 1, "Lớp chỉ có path thường trú") |
 | 30 | `encode_pass` tạo pipeline path khi buffer chỉ số không rỗng, dựng `path_buffers` chỉ khi đó, nhánh `BatchKind::Path` cần `Some((vertices, indices))`; `instance_bytes` và `used` cộng độ dài buffer | `gpu/draw.rs:1262` (`encode_pass`), `:1313`, `:1370`, `:1462-1471`, `:1306-1307`; `LayerBuild::used` `:201-210`, `BuiltLayer::used` `:446-455` | đúng (hàng 29) |
 
+### 8.5 Việc chuyển sang WP triển khai (fix10)
+
+Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không chặn merge kế hoạch.
+
+- Bảng 4.1 là đặc tả trình tự của f4: mỗi bước ghi "f4" phải thành đúng một nhánh hay hàm của `gpu/path_store.rs` /
+  `gpu/draw.rs` theo cùng thứ tự; PR f4 dẫn tệp:dòng của từng bước vào bảng (thay chữ "f4") và chạy lại `model.py
+  --check`. Bước `store` của `admit` chèn vào chuỗi thả ô rảnh **trước** `R` ở cả hai nhánh (`R` vắng: vòng lặp của
+  `Gpu::instance_fits`, `gpu/draw.rs:1740-1753`; `R` sống: `Admit::reclaim`, `gpu/admit.rs:137-152`).
+- Số dòng mã hiện có ở một số chỗ của 3.1 mục 2 đọc ở cây cũ (`d895f60`, `adc6196`) lệch so với `c1f5059`, vd.
+  `TextureStore::reclaim`: kế hoạch ghi `gpu/textures.rs:239-251` (`:244-245`, `:247`, `:248`, `:249`), ở `c1f5059` là
+  `:239-254` (`pending_release` `:247-249`, `check_health` `:250`, `wait_idle` `:251`, `gpu_idle` `:252`); `read_back`
+  `poll` `offscreen.rs:885-889` nay `:888-892`. Bảng 4.1 dùng số của `c1f5059`; đối chiếu lại các chỗ còn lại khi viết f4.
+- Q-F11 (8.2): nếu chủ dự án đòi ghi hệ quả, thêm vào I-F10 và `RELEASE_NOTES.md` ở f3; không đổi mã.
+
 ## 9. Lịch sử và kết quả
 
 - 2026-12-20: bản đầu (chỉ tài liệu). Đọc mã ở `origin/main` `2518887`, lyon 1.0.23, nhánh `feat/wp-path-b9` (`a02b471`) cho
