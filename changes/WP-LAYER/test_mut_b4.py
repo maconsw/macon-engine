@@ -8,6 +8,7 @@ loại kết quả và giới hạn thời gian của `run` kiểm trên cây t�
 """
 
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -124,6 +125,42 @@ class Timeout(unittest.TestCase):
         result = mut_b4.run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=1)
         self.assertTrue(result.timed_out)
         self.assertLess(time.monotonic() - start, 30, "tiến trình bị giết, không đợi hết 60 s")
+
+    # Tiến trình con tạo một cháu ngủ (cháu kế thừa stdout/stderr, tức pipe của `run`), ghi PID cháu ra tệp rồi tự
+    # ngủ: giết riêng con thì cháu còn giữ pipe và `communicate()` không hạn chờ tới khi cháu thoát (như cargo/rustc).
+    TREE = ("import subprocess, sys, time; "
+            "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)']); "
+            "open(sys.argv[1], 'w').write(str(g.pid)); time.sleep(90)")
+
+    def run_tree(self, timeout):
+        """`run` trên cây con + cháu; trả (kết quả, giây đã chờ). Dọn cháu nếu nó còn sống."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = os.path.join(tmp, "grandchild.pid")
+            start = time.monotonic()
+            result = mut_b4.run([sys.executable, "-c", self.TREE, pid_file], timeout=timeout)
+            elapsed = time.monotonic() - start
+            self.assertTrue(os.path.exists(pid_file), "cháu chưa được tạo trước khi quá giờ")
+            with open(pid_file) as f:
+                pid = int(f.read())
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        return result, elapsed
+
+    def test_run_kills_tree_holding_pipe(self):
+        result, elapsed = self.run_tree(timeout=5)
+        self.assertTrue(result.timed_out)
+        # Giết cả cây thì pipe đóng ngay: xa dưới `timeout + DRAIN_S`.
+        self.assertLess(elapsed, 5 + mut_b4.DRAIN_S / 2, "cháu còn giữ pipe: cây tiến trình chưa bị giết")
+
+    def test_run_bounded_when_pipe_stays_held(self):
+        # Giết riêng con (giả lập cháu thoát khỏi cây): đọc nốt pipe có hạn `DRAIN_S`, trả TIMEOUT, không treo.
+        with mock.patch.object(mut_b4, "kill_tree", lambda p: p.kill()), mock.patch.object(mut_b4, "DRAIN_S", 2.0):
+            result, elapsed = self.run_tree(timeout=5)
+        self.assertTrue(result.timed_out)
+        self.assertEqual(mut_b4.classify(result), "TIMEOUT")
+        self.assertLess(elapsed, 5 + 2 + 20, "chờ pipe không hạn")
 
     def test_run_within_timeout(self):
         result = mut_b4.run([sys.executable, "-c", "print('test a::b ... FAILED')"], timeout=60)

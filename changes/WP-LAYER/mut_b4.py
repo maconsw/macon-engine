@@ -16,8 +16,8 @@ trên home1), không chạy trên worktree đang làm việc.
 Dùng: python mut_b4.py <gốc repo> [M1,M2,...]
   <gốc repo>: thư mục chứa `Cargo.toml` của workspace (bản sao); cargo chạy ở đó.
   danh sách mã (tuỳ chọn): chỉ chạy các đột biến này.
-Test cú pháp, điểm vá, mã thoát và timeout: `python -m unittest discover -s changes/WP-LAYER -p "test_*.py"` (từ gốc
-repo).
+Test cú pháp, điểm vá, mã thoát và timeout (kể cả cây tiến trình giữ pipe):
+`python -m unittest discover -s changes/WP-LAYER -p "test_*.py"` (từ gốc repo).
 """
 import collections
 import os
@@ -186,13 +186,41 @@ TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offsc
 # Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
 TIMEOUT_S = float(os.environ.get("MUT_TIMEOUT_S", "1800"))
 
+# Giây tối đa đọc nốt stdout/stderr sau khi giết cây tiến trình: tiến trình cháu thoát khỏi cây (hay không giết được)
+# mà còn giữ pipe thì bỏ phần còn lại thay vì chờ mãi.
+DRAIN_S = 30.0
+
 Run = collections.namedtuple("Run", "code failed compile_error out timed_out")
+
+
+def kill_tree(p):
+    """Giết `p` và mọi tiến trình con cháu của nó (cargo, rustc, binary test).
+
+    POSIX: `p` chạy trong phiên riêng nên giết cả nhóm (`killpg`). Windows: `taskkill /T /F` theo cây PID cha, rồi
+    `p.kill()` phòng khi `taskkill` không chạy được. Không ném lỗi khi tiến trình đã thoát.
+    """
+    if os.name == "posix":
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return
+    try:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False, timeout=DRAIN_S)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
 
 
 def run(cmd=None, timeout=None):
     """Chạy `cmd` (mặc định `TEST`) với `MACON_REQUIRE_GPU=1`, tối đa `timeout` giây (mặc định `TIMEOUT_S`).
 
-    Quá giờ: giết cả nhóm tiến trình (POSIX: phiên riêng, `killpg`; nơi khác: tiến trình con) và trả `timed_out=True`.
+    Quá giờ: giết cả cây tiến trình (`kill_tree`), đọc nốt đầu ra tối đa `DRAIN_S` giây (pipe còn bị giữ thì bỏ phần
+    còn lại) và trả `timed_out=True`; không bao giờ chờ quá `timeout + DRAIN_S` (cộng thời gian `taskkill`).
     """
     cmd = TEST if cmd is None else cmd
     timeout = TIMEOUT_S if timeout is None else timeout
@@ -205,11 +233,11 @@ def run(cmd=None, timeout=None):
         stdout, stderr = p.communicate(timeout=timeout)
         timed_out = False
     except subprocess.TimeoutExpired:
-        if posix:
-            os.killpg(p.pid, signal.SIGKILL)
-        else:
-            p.kill()
-        stdout, stderr = p.communicate()
+        kill_tree(p)
+        try:
+            stdout, stderr = p.communicate(timeout=DRAIN_S)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", f"(pipe còn bị giữ {DRAIN_S:g} s sau khi giết cây tiến trình; bỏ phần còn lại)"
         timed_out = True
     out = (stdout or "") + (stderr or "")
     failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
