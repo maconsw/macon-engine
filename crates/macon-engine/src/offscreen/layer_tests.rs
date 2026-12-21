@@ -2275,8 +2275,9 @@ fn cache_run(
 
 /// Phát lại với ngân sách KHÁC lần dựng đầu ở trần cache glyph (Codex layerb4-r8 mục 1): nội dung
 /// [`combining_tail_content`] với 4.094, 4.095, 4.096 chữ cái (đường dựng một lần cần 4.095, 4.096, 4.097 mục: chữ cái
-/// cộng glyph của đoạn cuối), và 0 chữ cái (glyph đầu tiên lần dựng đầu chèn là glyph mà lần phát lại không gặp). Ngân sách CPU = ảnh đọc về + `2 + chữ cái + c` quad, nên lần phát vào target lớp (dựng đầu,
-/// dựng lại; giữ một quad cho quad ghép) còn `c` quad cho đoạn cuối, lần phát vào cha (lùi) còn `c + 1`; móc
+/// cộng glyph của đoạn cuối), và 0 chữ cái (glyph đầu tiên lần dựng đầu chèn là glyph mà lần phát lại không gặp).
+/// Ngân sách CPU = ảnh đọc về + `2 + chữ cái + c` quad, nên lần phát vào target lớp (dựng đầu, dựng lại; giữ một quad
+/// cho quad ghép) còn `c` quad cho đoạn cuối, lần phát vào cha (lùi) còn `c + 1`; móc
 /// [`Squeeze`] bớt thêm theo lượt. Mỗi dòng phát lại có hai ca: lần dựng đầu còn 1 quad cho đoạn cuối ("e") và lần
 /// giữ còn 2 ("é"; ngân sách lúc phát lại LỚN hơn), hoặc ngược lại (NHỎ hơn). Oracle độc lập: dòng một lần dựng (L7 cho
 /// L9, L5 cho L8 và L10) trên bộ vẽ mới với đúng chỗ của lần giữ. Ảnh hoặc lỗi, `glyphs_dropped`, `texts_skipped`,
@@ -2406,6 +2407,184 @@ fn layer_replay_glyph_cache_budget_differs() {
                 assert!(want.counts.1 > 0, "{what}: tiền đề, oracle bỏ đoạn cuối");
                 assert_eq!(want.entries, 4_096, "{what}: tiền đề, mục của oracle");
             }
+            assert_eq!(
+                got.counts, want.counts,
+                "{what}: (glyphs_dropped, texts_skipped, over_budget)"
+            );
+            assert_eq!(got.entries, want.entries, "{what}: số mục cache");
+            match (&got.result, &want.result) {
+                (Ok(image), Ok(oracle)) => same(image, oracle, &what),
+                (got, want) => assert_eq!(
+                    got.as_ref().err(),
+                    want.as_ref().err(),
+                    "{what}: kết quả khung"
+                ),
+            }
+        }
+    }
+}
+
+/// Bộ sinh xorshift64 cho mô hình ngẫu nhiên (hạt giống cố định: chạy lại cho đúng dãy ca).
+struct XorShift(u64);
+
+impl XorShift {
+    fn below(&mut self, n: u64) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x % n
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+/// Khung khởi động của mô hình ngẫu nhiên (không lớp): `shared` khoá đầu của dãy khoá [`glyph_cache_content`] (cùng
+/// khoá với nội dung lớp: glyph đã nạp trước lúc chụp) và `other` khoá chỉ khung này có (cỡ 20 dp trở lên).
+fn warm_content(shared: usize, other: usize) -> DisplayList {
+    let mut list = Arc::try_unwrap(glyph_cache_content(shared, false))
+        .ok()
+        .expect("Arc vừa tạo");
+    let mut left = other;
+    let mut size = 20.0;
+    while left > 0 {
+        let n = left.min(LETTERS.len());
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 6.0),
+            &LETTERS[..n],
+            Color::BLACK,
+            TextStyle::new(size),
+        ));
+        left -= n;
+        size += 0.0625;
+    }
+    list
+}
+
+/// Một ca của mô hình ngẫu nhiên trên bộ vẽ mới: khung khởi động `warm` (ngân sách không giới hạn), rồi mỗi phần tử
+/// của `frames` (ngân sách CPU, móc bớt chỗ) là một khung vẽ `list` với móc của dòng. Kết quả từng khung như
+/// [`cache_run`]; số đếm là số cộng dồn từ khi tạo bộ vẽ.
+fn model_run(
+    list: &DisplayList,
+    content: &Arc<DisplayList>,
+    warm: &DisplayList,
+    frames: &[(u64, Option<Squeeze>)],
+    (shrink, deny): (bool, Option<LayerCheck>),
+    what: &str,
+) -> Option<Vec<CacheRun>> {
+    let mut rig = Rig::new()?;
+    rig.r.set_budget(ResourceBudget::new(u64::MAX, u64::MAX));
+    layer_hooks::reset();
+    let (warmed, _) = rig.try_draw(warm, (48.0, 32.0), 1.0, Color::WHITE);
+    warmed.unwrap_or_else(|e| panic!("{what}: khung khởi động: {e}"));
+    let mut runs = Vec::new();
+    for &(cpu, squeeze) in frames {
+        rig.r.set_budget(ResourceBudget::new(u64::MAX, cpu));
+        set_replay_hooks(content, shrink, deny);
+        layer_hooks::set_squeeze(squeeze);
+        let (result, _) = rig.try_draw(list, (48.0, 32.0), 1.0, Color::WHITE);
+        assert_eq!(rig.r.gpu.stale_glyphs(), 0, "{what}: glyph cũ sau khung");
+        let stats = rig.r.resource_stats();
+        let d = stats.diagnostics;
+        runs.push(CacheRun {
+            row: only_record(what).row,
+            result: result.map_err(|e| e.to_string()),
+            counts: (d.glyphs_dropped, d.texts_skipped, d.over_budget),
+            entries: stats.glyph_cache_entries,
+        });
+    }
+    Some(runs)
+}
+
+/// Mô hình tham chiếu ngẫu nhiên của cache glyph khi phát lại (Codex layerb4-r8 mục 1; hạt giống cố định). Mỗi ca: một
+/// dòng phát lại (L9, L8, L10), nội dung [`combining_tail_content`] mà đường dựng một lần cần tổng 4.095, 4.096 hay
+/// 4.097 mục cache (kể cả khoá của khung khởi động không có trong lớp; ba ca thêm với 0 hoặc 1 chữ cái), khung khởi
+/// động [`warm_content`] nạp trước không, một nửa hay mọi khoá của lớp cộng 0–3 khoá khác, rồi HAI khung có lớp: ngân
+/// sách khác nhau giữa hai khung (chạm trần ở khung đầu thì khung sau bắt đầu với cache rỗng) và móc [`Squeeze`] ngẫu
+/// nhiên (bớt 0–2 quad ở lần dựng đầu hay ở các lần phát lại). Oracle ĐỘC LẬP: dòng một lần dựng (L7 cho L9, L5 cho L8
+/// và L10, không phát lại) trên bộ vẽ mới cùng lịch sử, với chỗ của lần phát giữ lại (lần phát lại cuối). Mọi khung:
+/// dòng, ảnh hoặc lỗi, `(glyphs_dropped, texts_skipped, over_budget)` và số mục cache bằng nhau.
+#[test]
+fn layer_replay_glyph_cache_random_model() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let quad = BYTES_PER_QUAD as u64;
+    let pre = (false, Some(LayerCheck::Pre));
+    // (dòng, móc của dòng, oracle, móc của oracle)
+    let rows = [
+        (LayerRow::L9, (true, None), LayerRow::L7, (false, None)),
+        (
+            LayerRow::L8,
+            (false, Some(LayerCheck::Final)),
+            LayerRow::L5,
+            pre,
+        ),
+        (
+            LayerRow::L10,
+            (true, Some(LayerCheck::Rebuilt)),
+            LayerRow::L5,
+            pre,
+        ),
+    ];
+    let mut rng = XorShift(0x9e37_79b9_7f4a_7c15);
+    let mut cases = Vec::new();
+    for row in rows {
+        for total in [4_095_usize, 4_096, 4_097] {
+            cases.push((row, Some(total)));
+        }
+    }
+    for _ in 0..3 {
+        cases.push((rng.pick(&rows), None));
+    }
+    for (case, ((row, hooks, oracle_row, oracle_hooks), total)) in cases.into_iter().enumerate() {
+        let other = rng.below(4) as usize;
+        let letters = match total {
+            Some(total) => total - 1 - other,
+            None => rng.below(2) as usize,
+        };
+        let shared = match rng.below(3) {
+            0 => 0,
+            1 => letters / 2,
+            _ => letters,
+        };
+        let mut frames = Vec::new();
+        let mut oracle_frames = Vec::new();
+        for _ in 0..2 {
+            let room = rng.below(4);
+            let quads = rng.below(3);
+            let squeeze = (quads > 0).then_some(Squeeze {
+                replay: rng.below(2) == 1,
+                bytes: quads * quad,
+            });
+            let cpu = 48 * 32 * 4 + (2 + letters as u64 + room) * quad;
+            frames.push((cpu, squeeze));
+            // Lần phát giữ lại là lần phát lại cuối: oracle (một lần phát, không phát lại) bớt đúng chỗ đó.
+            let kept = squeeze
+                .filter(|s| s.replay)
+                .map(|s| Squeeze { replay: false, ..s });
+            oracle_frames.push((cpu, kept));
+        }
+        let what = format!(
+            "ca {case}: {row:?}, {letters} chữ cái, khởi động {shared} + {other} khoá, khung {frames:?}"
+        );
+        let content = combining_tail_content(letters);
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content.clone(), 0.5));
+        let warm = warm_content(shared, other);
+        let Some(want) = model_run(&list, &content, &warm, &oracle_frames, oracle_hooks, &what)
+        else {
+            return;
+        };
+        let Some(got) = model_run(&list, &content, &warm, &frames, hooks, &what) else {
+            return;
+        };
+        for (frame, (got, want)) in got.iter().zip(&want).enumerate() {
+            let what = format!("{what}, khung {frame}");
+            assert_eq!(want.row, oracle_row, "{what}: dòng của oracle");
+            assert_eq!(got.row, row, "{what}: dòng");
             assert_eq!(
                 got.counts, want.counts,
                 "{what}: (glyphs_dropped, texts_skipped, over_budget)"
