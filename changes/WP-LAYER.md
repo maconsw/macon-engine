@@ -3053,9 +3053,11 @@ cmp .ab/sha_a.txt .ab/sha_b.txt && echo AB_ALL_EQUAL
 
 ## Phụ lục C. Đo S20 ở bước nghiệm thu b4 (CHƯA ĐO, PM đo)
 
-Hàng b4 của mục 5, 2.3, N-2 và N-5 đòi số đo S20 so S20-phẳng; b4 tới fix8 **chưa đo** (Codex layerb4-r1 mục 6, r7 mục
-4, r8 mục 3). Phép đo cần home1 yên (tệp tín hiệu `home1-alone`) và thứ tự ABBA (7.3), nên PM đo ở bước nghiệm thu b4. Không
-tuyên bố đạt trước khi có số. Quy tắc 7.3 đăng ký trước, áp nguyên.
+Hàng b4 của mục 5, 2.3, N-2 và N-5 đòi số đo S20 so S20-phẳng; b4 tới fix9 **chưa đo** (Codex layerb4-r1 mục 6, r7 mục
+4, r8 mục 3, r9 mục 2). Phép đo cần home1 yên (tệp tín hiệu `home1-alone`) và thứ tự ABBA (7.3), nên PM đo ở bước nghiệm thu b4. Không
+tuyên bố đạt trước khi có số. Quy tắc 7.3 đăng ký trước, áp nguyên. **PM đo ở nghiệm thu, không phải việc của vòng sửa**
+(PM, layerb4-fix9): các vòng sửa không chạy phép đo này và không điền bảng ở bước 4; lệnh đo ở bước 3. Nghiệm thu I-L1
+bằng A/B (Phụ lục B) không miễn S20.
 
 1. Cảnh (7.2): S20 = 20 lớp `o = 0,9` của `gpu::layer_plan_tests::s20()` (ô 400 × 300 dp, lưới 5 × 4, đích 1280 × 720
    dp ở scale 1,5 = 1920 × 1080 px); S20-phẳng = cùng nội dung `o = 1` (D-L L4). API lớp còn `pub(crate)` tới b8, nên
