@@ -3334,3 +3334,48 @@ python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.280 pas
 (cần tiến trình test bị abort thật; nó gọi cùng hàm `reap` mà `test_child_reaped_when_test_panics` kiểm); test tiến
 trình con chỉ chạy trên Linux (home1), chưa chạy trên Windows; hiệu năng (như fix1–fix3); vế bộ đếm của I-L1 theo
 baseline b0; job `wasm` không chạy (đổi chỉ trong `gpu/` và test).
+
+## Nhật ký sửa layerb4-fix5
+
+Nguồn: review Codex layerb4-r5 trên PR #199 (HEAD `da3e953`; 1 chặn, 4 "nên sửa", 1 nhỏ). Vòng này ưu tiên hội tụ (PM):
+xoá bớt thay vì gia cố. Bản chụp hạch toán phát lại (fix2), cắt chữ theo ngân sách ở lượt biên (fix3) và quy tắc lồng
+chung `Nesting::draws` (fix4) không đổi.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | Cờ chữ `extent.glyphs \|\| cut`: chuỗi không glyph vừa hạn ngân sách nhưng vượt chỗ CÒN LẠI lúc vẽ bị cull L3, vẽ thẳng vẫn ghi `over_budget` và trả `Error::Budget` (vi phạm I-L1); nhật ký fix4 ghi còn mở | Đúng. Thêm một ca cùng gốc: cỡ chữ không hợp lệ (vd. 0) thì `layout_extent` trả `None`, lượt biên không đặt cờ, trong khi `queue_text` cắt và ghi `over_budget` TRƯỚC khi dàn. Trên `697724c` (test trước sửa), home1 llvmpipe: `layer_glyphless_text_past_room_matches_direct` đỏ: lớp `o = 1` đi L3, `(Error::Budget, over_budget+=) = (false, 0)`, vẽ thẳng `(true, 2)`; `content_bounds_cut_glyphless_prefix_has_text` đỏ ở ca cỡ 0 (`REMOTE_EXIT=101`) | Quyết định PM: chuỗi KHÔNG rỗng là chữ cho cull L3, có glyph hay không (3.6 và ghi chú 14 sửa theo; lý do: I-L1 ưu tiên, lượt biên không biết chỗ còn lại lúc vẽ; giá: lớp chỉ chứa chữ không glyph làm phẳng hay dựng rồi cull L6 thay cho cull L3, hiếm). `text_bounds`: cờ = `!text.is_empty()`, cả khi cỡ chữ không hợp lệ (ước lượng `None`); bỏ trường `TextExtent::glyphs` (không còn ai đọc). Test: `layer_glyphless_text_past_room_matches_direct` ("WWWW" trước lớp tiêu thụ chỗ, rồi lớp chỉ chứa 6 `\n`, ngân sách CPU = ảnh + 8 quad; "WWWW" một mình và dòng trống một mình đều `(false, 0)`): sau sửa `o = 1` L4 `(true, 2)` = vẽ thẳng; `o = 0,5` L6 `(true, 3)` (thêm 1 vì quad ghép, như fix4). Test CPU: chỉ dòng trống và cỡ 0 có cờ, chuỗi rỗng không; oracle của `content_bounds_contains_ink` theo cùng quy tắc |
+| 2 (nên sửa ×3) | `gpu/lock.rs`: `spawn` trước khi đăng ký `TEST_CHILDREN`; `swap_remove` trước `reap`; `wait`/`join` không hạn, kết quả `kill` bị bỏ | Đúng theo mã (chưa tái hiện thực nghiệm) | Quyết định PM: không gia cố; XOÁ phép đo RAM đỉnh (iv) của `layer_long_text_small_budget_cut_before_layout` và toàn bộ bộ máy chỉ phục vụ nó: `run_test_child`, `TEST_CHILDREN`, `ChildGuard`, `Readers`, `abort_reaping_children` (watchdog lại gọi thẳng `abort()`), ba test `test_child_*`, `peak_ram_mib`/`reset_peak_ram_mib`, `LONG_TEXT_PEAK_ENV`, `LONG_TEXT_CHILD_LIMIT`, `LONG_TEXT_RAM_LIMIT_MIB`, đột biến M35, M36 và `gpu::lock::tests::test_child` trong bộ test của kit. `gpu/lock.rs` lấy lại nguyên bản `origin/main` (`git diff origin/main -- crates/macon-engine/src/gpu/lock.rs` rỗng). Lý do: phép RAM đỏ giả trên CI (+68 MiB, home1 +50 MiB) và kéo theo hạ tầng test có race; (i) đo đúng nguyên nhân (độ dài chuỗi được dàn ≤ `cap`) nên đủ, cùng (ii) `Error::Budget` và (iii) A/B bộ đếm với vẽ thẳng, không phụ thuộc môi trường. Số đo lịch sử (+233 MiB trước sửa fix3) vẫn là bằng chứng của lần tái hiện lỗi (nhật ký fix3) |
+| 3 (nên sửa) | Số liệu gate/đột biến của fix4 thuộc `e89ec04`, chưa có bằng chứng M30 vẫn bị bắt ở HEAD (sau khi `da3e953` nới ngưỡng RAM) | Đúng | Chạy lại toàn bộ kit, A/B ảnh và gate ở HEAD mới (dưới): M30, M31 bị bắt bởi (i)–(iii), không còn phép RAM |
+| 4 (nhỏ) | Tài liệu `layout_extent` nói lần vẽ sau trúng bộ nhớ đệm, nhưng chuỗi dài hơn `LAYOUT_CACHE_MAX_TEXT` (16 KiB) không vào bộ nhớ đệm | Đúng (`build_layout` gọi thẳng `shape_layout`) | Sửa mô tả điều kiện |
+
+**Test và đột biến** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, bản sao của `ec587e7`): `cargo test -p macon-engine --lib
+--locked -- offscreen::layer_tests gpu::layer_plan_tests --nocapture --test-threads=1`: 41 passed, 0 failed; lớp chữ
+dài `o = 1` (L4) và `o = 0,5` (L7) `longest_shaped=131072` (cap 131072, vẽ thẳng 130816), `over_budget` +869.184 (=
+vẽ thẳng) và +869.185. Rồi `python3 -u changes/WP-LAYER/mut_b4.py .`: baseline 35/35 xanh, `MUT_SUMMARY killed=35/35
+survived=0 compile_error=0 invalid=0 timeout=0`, `REMOTE_EXIT=0`. M1–M33 bị bắt như fix4 (M30 đổi điểm vá sang
+`let Some(extent) = .. else`); M30, M31 bởi `layer_long_text_small_budget_cut_before_layout` (không còn RAM); M34 viết
+lại theo mã mới (cờ chỉ theo glyph của phần đầu được dàn); M35, M36 bỏ cùng bộ máy của chúng (mã không dùng lại); mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M34 | cờ chữ chỉ theo glyph của phần đầu được dàn (`text_bounds`) | `layer_glyphless_text_past_room_matches_direct`, `layer_text_cut_glyphless_prefix_not_culled` |
+| M37 | cờ chữ theo glyph HOẶC cắt (quy tắc fix4) | `layer_glyphless_text_past_room_matches_direct` |
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `1f99b1f`,
+B = `ec587e7`, cả hai cộng bản vá thăm dò không commit của fix1. Hai cây `2 passed`, mỗi cây 164 tệp; hai bảng bằng
+nhau (`cmp`): **164/164 bằng nhau**. Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` (như b4, fix1–fix4); 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `ec587e7`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.278 passed, 13 ignored; fix4 1.280, bỏ 3 test
+`test_child_*`, thêm 1), 0 dòng `FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Cục bộ:
+`cargo fmt --check`, `python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py`
+OK, `python -m unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** RAM đỉnh của lượt biên với chữ dài (bỏ có chủ đích, trên); chi phí của lớp chỉ chứa chữ không glyph
+(làm phẳng hay dựng thay cull L3) chưa đo; hiệu năng (như fix1–fix4); vế bộ đếm của I-L1 theo baseline b0; job `wasm`
+không chạy (đổi chỉ trong `gpu/`, `text/` và test); kiểm thử Windows.
