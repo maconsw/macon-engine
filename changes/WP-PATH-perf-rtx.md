@@ -535,7 +535,10 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   `ResumeThread`, `TerminateJobObject`, `ActiveProcesses`) CHƯA chạy trên Windows lần nào: KHÔNG được coi là đã kiểm.
   Test trên home1 chạy nhánh POSIX với tiến trình thật và logic Windows với `JobApi` giả (ranh giới mock hạn chế: lời
   gọi ctypes thật, bố cục struct ngoài phép đo kích thước x64, và việc Windows có thật sự dồn cháu vào job hay không
-  đều chưa được kiểm); bước 6 dưới là lần chạy đầu.
+  đều chưa được kiểm); bước 6 dưới là lần chạy đầu. Chèn lỗi vét cạn (mục 1-3 của Codex pathb9rtx-r7) cũng chỉ chạy
+  logic Windows trên bản giả. Mục 5 của r7 đề nghị hoàn thành bước 6: đó là ĐIỀU KIỆN TRƯỚC khi dùng kit thu số liệu
+  chính thức, nhưng bước 6 là bước PM cần chủ dự án cho phép dùng máy dev, và hiện CHƯA được cho phép: chưa chạy, không
+  được coi là đã kiểm.
 
   Kịch bản cho PM (bước PM, cần chủ dự án cho phép dùng máy dev; không cần GPU: mọi bước dùng `--fake`). Chạy trong Git
   Bash, từ `<worktree>` ở đúng commit sẽ đo, tuần tự. Chỗ giữ chỗ như mục 3, thêm: `<pm>` là thư mục chứa `gpu.lock`
