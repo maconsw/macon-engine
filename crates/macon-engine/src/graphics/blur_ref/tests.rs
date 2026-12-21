@@ -31,20 +31,23 @@ fn random_rgba(rng: &mut Rng, w: usize, h: usize) -> Rgba {
     [0, 1, 2, 3].map(|c| Plane::new(w, h, px.iter().map(|p| p[c]).collect()))
 }
 
-// Họ hàm so sánh dùng chung (review r2). Mọi phép so của tệp này đi qua chúng: hình dạng (cỡ, độ dài từng dãy) và tính
-// hữu hạn được khẳng định trước khi duyệt, vì `Iterator::zip` bỏ phần dư của dãy dài hơn và `f64::max` bỏ qua NaN
-// (phép so xanh giả). [`pairs`] là chỗ duy nhất gọi `Iterator::zip` (test `blur_ref_tests_zip_only_in_pairs` quét mã).
+// Họ hàm so sánh dùng chung (review r2, r3). Mọi phép so của tệp này đi qua chúng: hình dạng (cỡ, độ dài từng dãy),
+// miền giá trị (bảng [`domain`] của mô hình) và thứ tự cận (`lo ≤ hi`, cả hai ảnh) được khẳng định trước khi duyệt, vì
+// `Iterator::zip` bỏ phần dư của dãy dài hơn, `f64::max` bỏ qua NaN và cận đảo làm phép "nằm ngoài" thành sai (phép so
+// xanh giả). Test `blur_ref_comparisons_reject_malformed` kiểm điều đó bằng hành vi; [`pairs`] là chỗ duy nhất gọi
+// `Iterator::zip` (test `blur_ref_tests_zip_only_in_pairs` quét token của tệp).
 
 /// Hai dãy cùng độ dài và khác rỗng, không thì panic với `what`.
 fn assert_same_len(what: &str, a: usize, b: usize) {
     assert!(a == b && a > 0, "{what} khác độ dài hoặc rỗng ({a} và {b})");
 }
 
-/// Mọi giá trị hữu hạn, không thì panic với `what`.
-fn assert_all_finite<'a>(what: &str, values: impl IntoIterator<Item = &'a f64>) {
+/// Mọi giá trị trong miền `[0, 1]` của ảnh (bảng [`domain`] của mô hình; NaN, `±∞` ngoài miền), không thì panic với
+/// `what`.
+fn assert_in_domain<'a>(what: &str, values: impl IntoIterator<Item = &'a f64>) {
     assert!(
-        values.into_iter().all(|x| x.is_finite()),
-        "{what}: giá trị không hữu hạn"
+        values.into_iter().all(|&x| in_domain(Kind::Color, x)),
+        "{what}: giá trị ngoài miền"
     );
 }
 
@@ -101,16 +104,18 @@ fn pairs<'a, A, B>(a: &'a [A], b: &'a [B]) -> impl Iterator<Item = (&'a A, &'a B
 /// Sai khác lớn nhất từng texel; hai ảnh cùng cỡ, mọi giá trị hữu hạn.
 fn max_diff(a: &Plane, b: &Plane) -> f64 {
     assert_same_shape("max_diff", a, b);
-    assert_all_finite("max_diff", a.v.iter().chain(&b.v));
+    assert_in_domain("max_diff", a.v.iter().chain(&b.v));
     pairs(&a.v, &b.v)
         .map(|(x, y)| (x - y).abs())
         .fold(0.0, f64::max)
 }
 
-/// Sai khác mã từng pixel-kênh màu (cận dưới) của hai ảnh mã cùng cỡ `w × h`.
+/// Sai khác mã từng pixel-kênh màu (cận dưới) của hai ảnh mã cùng cỡ `w × h`, mỗi ảnh có `lo ≤ hi`.
 fn code_diffs(a: &CodeImage, b: &CodeImage, w: usize, h: usize) -> Vec<u8> {
     assert_code_shape("code_diffs", a, w, h);
     assert_code_shape("code_diffs", b, w, h);
+    assert_code_ordered("code_diffs", a);
+    assert_code_ordered("code_diffs", b);
     pairs(&a.lo, &b.lo)
         .flat_map(|(x, y)| (0..3).map(move |c| x[c].abs_diff(y[c])))
         .collect()
@@ -125,7 +130,7 @@ fn blur_ref_max_diff_rejects_size_mismatch() {
 
 /// [`max_diff`] từ chối giá trị không hữu hạn: `f64::max` bỏ qua NaN, nên không kiểm thì ảnh hỏng cho sai khác 0.
 #[test]
-#[should_panic(expected = "max_diff: giá trị không hữu hạn")]
+#[should_panic(expected = "max_diff: giá trị ngoài miền")]
 fn blur_ref_max_diff_rejects_nan() {
     let nan = Plane::new(2, 2, vec![0.0, f64::NAN, 0.0, 0.0]);
     let _ = max_diff(&Plane::filled(2, 2, 0.0), &nan);
@@ -297,11 +302,11 @@ fn scene_axes(sigma: f64, rw: usize, rh: usize, phase: usize) -> (Vec<f64>, Vec<
 
 /// Max và trung bình (mã, ba kênh, mọi pixel) của `|mã(a_alg) − mã(a_ide)|` với ảnh `a = ax ⊗ ay`, ghép rect màu
 /// `rgb` đục lên nền tuyến tính `bg`: `lin_c·a + (1 − a)·bg`, làm tròn một lần. Mỗi trục của thuật toán và lý tưởng
-/// cùng độ dài, khác rỗng, mọi giá trị hữu hạn (G-B1 dùng trực tiếp hàm này: trục cụt hay NaN không được cho số).
+/// cùng độ dài, khác rỗng, mọi giá trị trong miền (G-B1 dùng trực tiếp hàm này: trục cụt hay NaN không được cho số).
 fn q4_stats(rgb: [u8; 3], bg: f64, alg: (&[f64], &[f64]), ide: (&[f64], &[f64])) -> (u8, f64) {
     assert_same_len("q4_stats: hai trục", alg.0.len(), ide.0.len());
     assert_same_len("q4_stats: hai trục", alg.1.len(), ide.1.len());
-    assert_all_finite(
+    assert_in_domain(
         "q4_stats",
         [alg.0, alg.1, ide.0, ide.1].into_iter().flatten(),
     );
@@ -511,15 +516,17 @@ fn interval_scenes() -> Vec<IntervalScene> {
 }
 
 /// Đếm pixel-kênh mà `inner` nằm ngoài `[outer.lo, outer.hi]`; cả bốn vector mã phải đúng cỡ `w × h` (khoảng mất một
-/// hàng mà giữ chiều rộng thì panic, không đếm thiếu).
+/// hàng mà giữ chiều rộng thì panic, không đếm thiếu) và **cả hai** ảnh có `lo ≤ hi` (cận đảo của `inner` làm phép
+/// đếm thành 0: review r3 (3)).
 fn outside(outer: &CodeImage, inner: &CodeImage, w: usize, h: usize) -> usize {
     assert_code_shape("outside: khoảng", outer, w, h);
     assert_code_shape("outside: ảnh", inner, w, h);
+    assert_code_ordered("outside: khoảng", outer);
+    assert_code_ordered("outside: ảnh", inner);
     let mut n = 0;
     for i in 0..w * h {
         for c in 0..4 {
             let (lo, hi) = (outer.lo[i][c], outer.hi[i][c]);
-            assert!(lo <= hi);
             n += usize::from(inner.lo[i][c] < lo || inner.hi[i][c] > hi);
         }
     }
@@ -1456,7 +1463,7 @@ fn blur_ref_q4_stats_rejects_truncated_axis() {
 
 /// [`q4_stats`] từ chối giá trị không hữu hạn (NaN qua làm tròn mã có thể thành một mã hợp lệ và che lỗi).
 #[test]
-#[should_panic(expected = "q4_stats: giá trị không hữu hạn")]
+#[should_panic(expected = "q4_stats: giá trị ngoài miền")]
 fn blur_ref_q4_stats_rejects_nan() {
     let (ax, ay) = scene_axes(4.0, 64, 64, 0);
     let ide = (ideal_line(&ax, 4.0), ideal_line(&ay, 4.0));
@@ -1484,6 +1491,175 @@ fn blur_ref_outside_rejects_missing_row() {
     outer.lo.truncate(56);
     outer.hi.truncate(56);
     let _ = outside(&outer, &inner, 8, 8);
+}
+
+/// [`outside`] khẳng định thứ tự cận của **cả hai** ảnh (review r3 (3)): khoảng ngoài `[10, 20]` và ảnh trong có cận
+/// đảo `[20, 10]` không được đếm là "nằm trong" (`20 < 10` và `10 > 20` đều sai nên phép đếm cũ cho 0: xanh giả).
+#[test]
+#[should_panic(expected = "outside: ảnh: cận đảo")]
+fn blur_ref_outside_rejects_inverted_inner() {
+    let outer = CodeImage {
+        w: 8,
+        lo: vec![[10; 4]; 64],
+        hi: vec![[20; 4]; 64],
+    };
+    let inner = CodeImage {
+        w: 8,
+        lo: vec![[20; 4]; 64],
+        hi: vec![[10; 4]; 64],
+    };
+    let _ = outside(&outer, &inner, 8, 8);
+}
+
+/// Thông điệp panic của `f`, hoặc `None` nếu `f` không panic.
+fn panic_message(f: impl FnOnce()) -> Option<String> {
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).err()?;
+    Some(
+        err.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| err.downcast_ref::<&str>().map(|m| (*m).to_string()))
+            .unwrap_or_default(),
+    )
+}
+
+/// Họ hàm so sánh kiểm bằng hành vi (review r3, nhỏ 6): mọi phép so của tệp ([`pairs`], [`max_diff`], [`q4_stats`],
+/// [`outside`], [`code_diffs`]) panic với thông điệp rõ khi hai đầu vào khác cỡ, có giá trị ngoài miền hay cận đảo,
+/// thay vì cho một con số. Ca hợp lệ cùng bảng không panic (phép kiểm không phải hằng sai).
+#[test]
+fn blur_ref_comparisons_reject_malformed() {
+    let code = |lo: u8, hi: u8, n: usize| CodeImage {
+        w: 8,
+        lo: vec![[lo; 4]; n],
+        hi: vec![[hi; 4]; n],
+    };
+    let (ax, ay) = scene_axes(4.0, 64, 64, 0);
+    let ide = (ideal_line(&ax, 4.0), ideal_line(&ay, 4.0));
+    let alg = (blur_line(&ax, 4.0, 1), blur_line(&ay, 4.0, 1));
+    let with = |axis: &[f64], v: f64| {
+        let mut a = axis.to_vec();
+        a[axis.len() / 2] = v;
+        a
+    };
+    let poked = |v: f64| Plane::new(2, 2, vec![0.0, v, 0.0, 0.0]);
+    let zero = Plane::filled(2, 2, 0.0);
+    type Probe<'a> = (&'a str, Box<dyn FnOnce() + 'a>, Option<&'a str>);
+    let cases: Vec<Probe> = vec![
+        (
+            "pairs khác độ dài",
+            Box::new(|| {
+                let _ = pairs(&[1, 2], &[1]).count();
+            }),
+            Some("pairs: hai dãy khác độ dài"),
+        ),
+        (
+            "pairs rỗng",
+            Box::new(|| {
+                let _ = pairs::<u8, u8>(&[], &[]).count();
+            }),
+            Some("pairs: hai dãy khác độ dài"),
+        ),
+        (
+            "max_diff khác cỡ",
+            Box::new(|| {
+                let _ = max_diff(&zero, &Plane::filled(2, 1, 0.0));
+            }),
+            Some("max_diff: hai ảnh khác cỡ"),
+        ),
+        (
+            "max_diff NaN",
+            Box::new(|| {
+                let _ = max_diff(&zero, &poked(f64::NAN));
+            }),
+            Some("max_diff: giá trị ngoài miền"),
+        ),
+        (
+            "max_diff 2",
+            Box::new(|| {
+                let _ = max_diff(&poked(2.0), &zero);
+            }),
+            Some("max_diff: giá trị ngoài miền"),
+        ),
+        (
+            "max_diff hợp lệ",
+            Box::new(|| assert_eq!(max_diff(&poked(0.5), &zero), 0.5)),
+            None,
+        ),
+        (
+            "q4_stats trục cụt",
+            Box::new(|| {
+                let _ = q4_stats([0; 3], 1.0, (&alg.0[1..], &alg.1), (&ide.0, &ide.1));
+            }),
+            Some("q4_stats: hai trục khác độ dài"),
+        ),
+        (
+            "q4_stats −0,5",
+            Box::new(|| {
+                let bad = with(&alg.1, -0.5);
+                let _ = q4_stats([0; 3], 1.0, (&alg.0, &bad), (&ide.0, &ide.1));
+            }),
+            Some("q4_stats: giá trị ngoài miền"),
+        ),
+        (
+            "q4_stats hợp lệ",
+            Box::new(|| {
+                let _ = q4_stats([0; 3], 1.0, (&alg.0, &alg.1), (&ide.0, &ide.1));
+            }),
+            None,
+        ),
+        (
+            "outside mất hàng",
+            Box::new(|| {
+                let _ = outside(&code(0, 255, 56), &code(9, 9, 64), 8, 8);
+            }),
+            Some("outside: khoảng: ảnh mã sai cỡ"),
+        ),
+        (
+            "outside khoảng đảo",
+            Box::new(|| {
+                let _ = outside(&code(20, 10, 64), &code(15, 15, 64), 8, 8);
+            }),
+            Some("outside: khoảng: cận đảo"),
+        ),
+        (
+            "outside ảnh đảo",
+            Box::new(|| {
+                let _ = outside(&code(10, 20, 64), &code(20, 10, 64), 8, 8);
+            }),
+            Some("outside: ảnh: cận đảo"),
+        ),
+        (
+            "outside hợp lệ",
+            Box::new(|| assert_eq!(outside(&code(10, 20, 64), &code(5, 15, 64), 8, 8), 256)),
+            None,
+        ),
+        (
+            "code_diffs khác cỡ",
+            Box::new(|| {
+                let _ = code_diffs(&code(9, 9, 64), &code(9, 9, 56), 8, 8);
+            }),
+            Some("code_diffs: ảnh mã sai cỡ"),
+        ),
+        (
+            "code_diffs đảo",
+            Box::new(|| {
+                let _ = code_diffs(&code(9, 9, 64), &code(9, 8, 64), 8, 8);
+            }),
+            Some("code_diffs: cận đảo"),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, f, want) in cases {
+        let got = panic_message(f);
+        let ok = match (&got, want) {
+            (Some(m), Some(w)) => m.contains(w),
+            (None, None) => true,
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!("{name}: muốn {want:?}, được {got:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Trần bộ nhớ trung gian (review r3 (4)), kiểm trong [`check`] trước mọi bản sao: ca của review (target 8.192 × 8.192,
@@ -1537,19 +1713,184 @@ fn blur_ref_memory_capped_before_allocation() {
     );
 }
 
+/// Một chỗ dùng định danh `zip` trong mã Rust (xem [`zip_uses`]).
+#[derive(Debug, PartialEq)]
+enum ZipUse {
+    /// Gọi dạng phương thức `x.zip(..)` (kể cả có khoảng trắng hay xuống dòng quanh dấu chấm).
+    Method,
+    /// Dạng đường dẫn `Đoạn::zip` (`Plane::zip`, `Iterator::zip`, `iter::zip`); giữ đoạn đứng trước.
+    Path(String),
+    /// Dạng khác (hàm tự do `zip(..)` đã nhập, tên biến, ...).
+    Other,
+}
+
+/// `src` với chú thích (`//`, `/* */` lồng), chuỗi (thường, `r#".."#`) và ký tự (`'x'`, `'\n'`) thay bằng khoảng
+/// trắng, giữ xuống dòng; nhãn đời sống (`'a`) giữ nguyên.
+fn strip_code(src: &str) -> Vec<char> {
+    let c: Vec<char> = src.chars().collect();
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut out = Vec::with_capacity(c.len());
+    let mut i = 0;
+    while i < c.len() {
+        let rest = &c[i..];
+        let hashes = rest[1..].iter().take_while(|&&ch| ch == '#').count();
+        let raw =
+            rest[0] == 'r' && (i == 0 || !ident(c[i - 1])) && rest.get(1 + hashes) == Some(&'"');
+        let skip = if rest.starts_with(&['/', '/']) {
+            rest.iter().position(|&ch| ch == '\n').unwrap_or(rest.len())
+        } else if rest.starts_with(&['/', '*']) {
+            let (mut depth, mut j) = (0, 0);
+            while j < rest.len() {
+                if rest[j..].starts_with(&['/', '*']) {
+                    depth += 1;
+                    j += 2;
+                } else if rest[j..].starts_with(&['*', '/']) {
+                    depth -= 1;
+                    j += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            j.min(rest.len())
+        } else if raw {
+            // Thân bắt đầu sau `r`, `#`·n, `"`; kết thúc ở `"` theo sau đúng n dấu `#`.
+            let closes = |j: usize| {
+                rest[j] == '"'
+                    && rest[j + 1..].iter().take_while(|&&ch| ch == '#').count() >= hashes
+            };
+            (2 + hashes..rest.len())
+                .find(|&j| closes(j))
+                .map_or(rest.len(), |j| (j + 1 + hashes).min(rest.len()))
+        } else if rest[0] == '"' {
+            let mut j = 1;
+            while j < rest.len() && rest[j] != '"' {
+                j += if rest[j] == '\\' { 2 } else { 1 };
+            }
+            (j + 1).min(rest.len())
+        } else if rest[0] == '\'' && rest.get(1) == Some(&'\\') {
+            // `'\x'`: ký tự thoát ở chỉ số 2 (có thể là `'`), dấu đóng tìm từ chỉ số 3.
+            rest.get(3..)
+                .and_then(|r| r.iter().position(|&ch| ch == '\''))
+                .map_or(rest.len(), |j| j + 4)
+        } else if rest[0] == '\'' && rest.get(2) == Some(&'\'') {
+            3
+        } else {
+            0
+        };
+        if skip == 0 {
+            out.push(rest[0]);
+            i += 1;
+        } else {
+            out.extend(
+                rest[..skip]
+                    .iter()
+                    .map(|&ch| if ch == '\n' { '\n' } else { ' ' }),
+            );
+            i += skip;
+        }
+    }
+    out
+}
+
+/// Mọi chỗ dùng định danh `zip` (nguyên từ) trong mã Rust `src`, sau [`strip_code`]: (dòng, dạng). Dạng đọc từ token
+/// đứng trước, bỏ qua khoảng trắng: `.` là [`ZipUse::Method`]; `::` là [`ZipUse::Path`] với đoạn trước nó.
+fn zip_uses(src: &str) -> Vec<(usize, ZipUse)> {
+    let code = strip_code(src);
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    // Chỉ số của ký tự khác khoảng trắng cuối cùng trước `end`.
+    let back = |end: usize| code[..end].iter().rposition(|ch| !ch.is_whitespace());
+    let mut uses = Vec::new();
+    for (i, word) in code.windows(3).enumerate() {
+        let starts = i == 0 || !ident(code[i - 1]);
+        let ends = code.get(i + 3).is_none_or(|&ch| !ident(ch));
+        if *word != ['z', 'i', 'p'] || !starts || !ends {
+            continue;
+        }
+        let line = 1 + code[..i].iter().filter(|&&ch| ch == '\n').count();
+        let kind = match back(i) {
+            Some(k) if code[k] == '.' => ZipUse::Method,
+            Some(k) if k > 0 && code[k] == ':' && code[k - 1] == ':' => {
+                let end = back(k - 1).map_or(0, |e| e + 1);
+                let start = code[..end]
+                    .iter()
+                    .rposition(|&ch| !ident(ch))
+                    .map_or(0, |k| k + 1);
+                ZipUse::Path(code[start..end].iter().collect())
+            }
+            _ => ZipUse::Other,
+        };
+        uses.push((line, kind));
+    }
+    uses
+}
+
+/// Dòng `[đầu, cuối]` (đánh số từ 1) của hàm tự do `fn name` trong `src`: từ dòng khai báo tới dòng `}` đầu tiên ở cột 0.
+fn fn_lines(src: &str, name: &str) -> (usize, usize) {
+    let head = format!("fn {name}");
+    let lines: Vec<&str> = src.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.starts_with(&head))
+        .expect("khai báo");
+    let end = start
+        + lines[start..]
+            .iter()
+            .position(|l| *l == "}")
+            .expect("cuối hàm");
+    (start + 1, end + 1)
+}
+
 /// `Iterator::zip` bỏ phần dư của dãy dài hơn, nên trong tệp test này chỉ [`pairs`] gọi nó (sau khi khẳng định cùng độ
-/// dài); quét mã của chính tệp. `Plane::zip` (gọi dạng đường dẫn đầy đủ) kiểm cỡ nên được dùng.
+/// dài); `Plane::zip` (kiểm cỡ) được dùng ở dạng đường dẫn. Quét **token** của chính tệp bằng [`zip_uses`] (bỏ chú
+/// thích, chuỗi, ký tự; không phụ thuộc khoảng trắng hay xuống dòng), sau khi tự kiểm bộ quét trên các dạng viết khác
+/// nhau (review r3, nhỏ 6: quét chuỗi `.zip(` cũ bỏ sót `.zip (b)` và `Iterator::zip(a, b)`). Giới hạn: không thấy
+/// `zip` sinh bởi macro hay gọi qua hàm của module khác; phần còn lại của phép so được kiểm bằng hành vi
+/// (`blur_ref_comparisons_reject_malformed`).
 #[test]
 fn blur_ref_tests_zip_only_in_pairs() {
-    let needle = [".", "zip("].concat();
-    let hits: Vec<(usize, &str)> = include_str!("tests.rs")
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| l.contains(needle.as_str()))
-        .map(|(i, l)| (i + 1, l.trim()))
+    let path = |p: &str| ZipUse::Path(p.to_string());
+    let probes = [
+        ("a.zip(b)", vec![ZipUse::Method]),
+        ("a.zip (b)", vec![ZipUse::Method]),
+        ("a\n    .zip(b)", vec![ZipUse::Method]),
+        ("a . zip(b)", vec![ZipUse::Method]),
+        ("Iterator::zip(a, b)", vec![path("Iterator")]),
+        ("std::iter::zip(a, b)", vec![path("iter")]),
+        (
+            "use std::iter::zip;\nzip(a, b)",
+            vec![path("iter"), ZipUse::Other],
+        ),
+        ("Plane :: zip(&p, &q, f)", vec![path("Plane")]),
+        ("// a.zip(b)\n/* a.zip(b) /* x */ a.zip(b) */", vec![]),
+        ("let s = \"a.zip(b)\"; let t = 'z';", vec![]),
+        ("let s = r#\"a.zip(\"b\")\"#;", vec![]),
+        ("fn f<'a>(x: &'a [u8]) { x.zip(y) }", vec![ZipUse::Method]),
+        ("unzip(a); zipper.zip_with(b); zip_uses(c)", vec![]),
+    ];
+    for (src, want) in probes {
+        let got: Vec<ZipUse> = zip_uses(src).into_iter().map(|(_, u)| u).collect();
+        assert_eq!(got, want, "bộ quét: {src:?}");
+    }
+    let src = include_str!("tests.rs");
+    let (start, end) = fn_lines(src, "pairs");
+    let uses = zip_uses(src);
+    let bad: Vec<&(usize, ZipUse)> = uses
+        .iter()
+        .filter(|(line, u)| match u {
+            ZipUse::Method => !(start..=end).contains(line),
+            ZipUse::Path(p) => p != "Plane",
+            ZipUse::Other => true,
+        })
         .collect();
-    assert_eq!(hits.len(), 1, "zip trần ngoài pairs: {hits:?}");
-    assert_eq!(hits[0].1, ["a.iter()", &needle, "b)"].concat(), "{hits:?}");
+    assert!(bad.is_empty(), "zip ngoài pairs: {bad:?}");
+    let in_pairs = uses.iter().filter(|(_, u)| *u == ZipUse::Method).count();
+    assert_eq!(
+        in_pairs, 1,
+        "pairs gọi Iterator::zip đúng một lần: {uses:?}"
+    );
 }
 
 /// Phần đầu vào mà một mô hình nhận; một ca xấu chỉ áp cho mô hình nhận phần bị hỏng.
