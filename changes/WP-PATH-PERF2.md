@@ -779,10 +779,11 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   `render` thành công kế ⇒ sau `read_back` byte chờ trả 0; đối chứng: thu hồi qua móc sau một `render` thành công ⇒ drop
   và trả ngay);
   `reclaim_without_pending_textures_keeps_completion` (sửa review r5 mục 1; offscreen: H2 thường trú, một `render` trả
-  `Err(Budget)` vẫn submit mà không `read_back` (như ca dưới), nên mục còn bay; rồi `render` với ngân sách làm đích phải
-  qua thang (`offscreen.rs:750-763`) khi **không** có texture đã huỷ nào chờ (`reclaim_textures` trả `Ok(false)`, không
-  chờ GPU, đếm bằng `TextureStore::idle_count` không đổi) ⇒ `completed` không đổi, mục vẫn không thu hồi tự nguyện được,
-  byte chờ trả không giảm; ca đối chứng: huỷ một texture trước đó ⇒ `Ok(true)`, `idle_count` +1, `completed` =
+  `Err(Budget)` vẫn submit mà không `read_back` (như ca dưới), nên mục còn bay; rồi `render` với ngân sách mà đích không vừa
+  cả sau thang (`offscreen.rs:750-763`), khi **không** có texture đã huỷ nào chờ: `reclaim_textures` trả `Ok(false)`,
+  không chờ GPU (`TextureStore::idle_count` không đổi), `render` trả `Err(Budget)` ở `:764-771`, trước mọi vẽ và submit
+  (nên không có `read_back` nào làm mốc tiến hợp lệ) ⇒ `completed` không đổi, mục vẫn không thu hồi tự nguyện được, byte
+  chờ trả không giảm; ca đối chứng: huỷ một texture trước đó ⇒ `Ok(true)`, `idle_count` +1, `completed` =
   `submitted`, mục thu hồi được); `pending_waves_release_by_submit_index` (CPU, móc đặt `completed`: ba đợt chờ ở submit 3, 5, 7; `completed` = 5 ⇒ trả
   đúng hai đợt đầu, đợt 7 còn; callback tới theo thứ tự 7 rồi 3 ⇒ `completed` = 7 nhờ `fetch_max`, trả hết; không đợt nào
   trả trước mốc của nó); `submitted_work_done_advances_completion` (GPU thật, native: chuyển sang **f3**, cổng riêng; 3.1 mục 2, 8.3);
