@@ -2169,7 +2169,8 @@ fn layer_replay_glyph_cache_at_cap() {
 }
 
 /// Lần phát lại không tải lại glyph (3.6 (iv); Codex layerb4-r7 mục 5): lớp `o = 0,5` chứa rect và chữ "Ag", mỗi dòng
-/// của [`REPLAY_MODES`] một cỡ chữ riêng (glyph chưa nạp). Byte glyph tải lên atlas ở từng lần nội dung được phát
+/// của [`REPLAY_MODES`] một cỡ chữ riêng từ 12 dp trở xuống (glyph chưa nạp; chữ to hơn làm ước lượng chữ sau khi thu
+/// 8 px vẫn phủ mép phải của rect, nên không dựng lại). Byte glyph tải lên atlas ở từng lần nội dung được phát
 /// (`LayerLog::uploads`): lần đầu (dựng, hay lùi trước dựng ở L5) khác 0; dựng lại (L9, L10) và lùi sau dựng (L8, L10)
 /// bằng 0: atlas và cache glyph giữ qua phát lại.
 #[test]
@@ -2187,7 +2188,7 @@ fn layer_replay_uploads_no_glyphs() {
             Point::new(10.0, 8.0),
             "Ag",
             color(lr::RED),
-            TextStyle::new(12.0 + i as f32),
+            TextStyle::new(12.0 - 0.5 * i as f32),
         ));
         let content = Arc::new(content);
         let mut list = DisplayList::new();
