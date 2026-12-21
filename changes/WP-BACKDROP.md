@@ -897,10 +897,18 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 Từ glassplan-fix2 mọi số "tính"/"mô hình" của kế hoạch này **và** của `changes/WP-GLASS.md` do một script sinh: `python3
 changes/WP-BACKDROP-model/model.py` (chỉ thư viện chuẩn, không ghi tệp). Bản trước chép các đoạn Python và kết quả bằng
 tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng review (r2b: `BackdropParams` ghi 380/384 B trong khi chính
-đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm ba việc: (1) so mọi số tính được với bảng ghim
-`PINNED`; (2) tìm trong hai tệp kế hoạch mọi chuỗi số mà văn bản trích (`must_contain`, định dạng kiểu Việt); (3) bảo đảm
-chuỗi sai của các bản trước không còn (`MUST_NOT_CONTAIN`). Đổi một số: sửa mô hình, `PINNED` và văn bản trong **cùng**
-commit, chạy lại `--check`. Văn bản dẫn số bằng tên khoá (vd. "khoá `backdrop_params_glass`").
+đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm bốn việc: (1) so mọi số tính được với bảng ghim
+`PINNED`; (2) kiểm mỗi số mà văn bản trích **tại đúng chỗ của nó** (`doc_spec`): mỗi mục là (tệp, neo, giá trị, `n`), neo
+là chuỗi khớp đúng một khối (một hàng bảng, một đoạn hay mục danh sách), giá trị (định dạng kiểu Việt, sinh từ kết quả
+mô hình) phải xuất hiện đúng `n` lần trong khối đó, và mọi lần xuất hiện của giá trị trong cả tệp phải nằm trong vùng
+khớp của một mục có neo (không bản sao nào của một số nằm ngoài kiểm); (3) bảo đảm chuỗi sai của các bản trước không còn
+(`MUST_NOT_CONTAIN`); (4) **đột biến** trong bộ nhớ, không ghi tệp: với mỗi mục, đổi chữ số đầu của từng cụm chữ số trong
+mỗi lần giá trị xuất hiện ở khối của neo (một đột biến mỗi cụm), thêm đột biến có tên của review Codex r3 (giá trị N-K2
+`10.094.080 B (9,63 MiB)` sửa thành `1 B (0 MiB)` chỉ ở hàng N-K2, các bản sao khác giữ), và đổi từng số ghim; mọi đột
+biến phải làm bước (1)–(3) đỏ, một đột biến sống là `MODEL FAIL`. Bản trước (glassplan-fix2) chỉ tìm chuỗi trong cả tệp,
+nên sửa sai một bản sao (vd. hàng N-K2) vẫn qua khi số còn ở chỗ khác (review Codex r3). Đổi một số: sửa mô hình,
+`PINNED`, `doc_spec` và văn bản trong **cùng** commit, chạy lại `--check`. Văn bản dẫn số bằng tên khoá (vd. "khoá
+`backdrop_params_glass`").
 
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 

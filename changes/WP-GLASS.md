@@ -272,7 +272,7 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M).
 | # | Rủi ro | Giảm |
 |---|---|---|
 | R-G1 | Thẩm mỹ cần nhiều vòng (M-V3): công thức viền, preset đổi sau công khai | Preset ghi "có thể đổi giữa 0.x" (ADR R-4); tham số tường minh là hợp đồng; crate alpha, `publish = false`, M-V3 (`gl7`) đứng **trước** công khai (`gl6`, Q-K15), nên vòng chỉnh đầu xong khi API còn `pub(crate)`; chỉnh preset/hằng viền sau `gl6` không phá người dùng phát hành (crate alpha, `publish = false`) |
-| R-G2 | Hạt 0,03 trên 8 bit: biên độ ±0,015 **tuyến tính** (khoá `noise_003_linear`; ±3,8 bước nếu lượng tử 8 bit **tuyến tính**, khoá `noise_003_linear_code_amplitude`, chỉ để so). Ảnh kiểm chứng lưu **mã sRGB** 8 bit, nơi biên độ phụ thuộc nền (khoá `noise_003_srgb_steps`, nền xám đục mã `c` ⇒ số mã lên/xuống): `c` = 0: +33/−0 (kẹp ở 0); 32: +16/−32; 64: +9/−10; 128: +4/−4; 192: +2/−2; 255: +0/−2; lớn nhất 33 mã ở nền đen (khoá `noise_003_srgb_max`), nhỏ nhất 2 mã từ nền mã 190 (khoá `noise_003_srgb_min`). Ca cụ thể (khoá `noise_003_case_9_8`): pixel `(9, 8)`, seed 1, nền đen đục ⇒ mã sRGB 32. Dải màu do bão hoà 1,8 khuếch đại | ĐO-K4 của WP-BACKDROP; khoảng/dung sai của test hạt trên ảnh tính qua hàm mã hoá sRGB (tham chiếu `f64` rồi mã hoá, như A.6), không dùng một biên độ mã cố định; Q10 (`Rgba16Float`) chỉ khi có hai bằng chứng |
+| R-G2 | Hạt 0,03 trên 8 bit: biên độ ±0,015 **tuyến tính** (khoá `noise_003_linear`; ±3,8 bước nếu lượng tử 8 bit **tuyến tính**, khoá `noise_003_linear_code_amplitude`, chỉ để so). Ảnh kiểm chứng lưu **mã sRGB** 8 bit, nơi biên độ phụ thuộc nền (khoá `noise_003_srgb_steps`, nền xám đục mã `c` ⇒ số mã lên/xuống): `c` = 0: +33/−0; 32: +16/−32; 64: +9/−10; 128: +4/−4; 192: +2/−2; 255: +0/−2 (−0 và +0 do kẹp ở 0 và 1); lớn nhất 33 mã ở nền đen (khoá `noise_003_srgb_max`), nhỏ nhất 2 mã từ nền mã 190 (khoá `noise_003_srgb_min`). Ca cụ thể (khoá `noise_003_case_9_8`): pixel `(9, 8)`, seed 1, nền đen đục ⇒ mã sRGB 32. Dải màu do bão hoà 1,8 khuếch đại | ĐO-K4 của WP-BACKDROP; khoảng/dung sai của test hạt trên ảnh tính qua hàm mã hoá sRGB (tham chiếu `f64` rồi mã hoá, như A.6), không dùng một biên độ mã cố định; Q10 (`Rgba16Float`) chỉ khi có hai bằng chứng |
 | R-G3 | Hai bảng cạnh nhau cùng mẫu hạt (seed hằng) thấy lặp | M-V3 xem; Q-G2 |
 | R-G4 | `Effect` lớn hơn (80 B với `ColorMatrix`): `LayerPrimitive` và display list tốn RAM | `gl0` đo; mảng cố định `MAX_EFFECTS_PER_LAYER + 2` hay `Vec` chọn theo số (WP-BLUR 3.1) |
 | R-G5 | Cửa sổ chưa có `R` (WP-SCENE) chặn `gl6`, `gl7` | Q-K9; WP-SCENE lập lịch song song phần A |
@@ -436,8 +436,8 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
-Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, ba việc của `--check`, kết quả
-chạy trên home1 nguyên văn ở A.0). Bản trước chép đoạn Python và kết quả bằng tay; C.1 chép kết quả sai (380/384 B, review
+Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, bốn việc của `--check`
+(gồm số gắn neo và đột biến), kết quả chạy trên home1 nguyên văn ở A.0). Bản trước chép đoạn Python và kết quả bằng tay; C.1 chép kết quả sai (380/384 B, review
 r2b) và C.3 đọc mã từ một tệp tạm ngoài repo nên không tái tạo được. Mục dưới chỉ nêu khoá.
 
 ### C.1 Cỡ `ComposeParams`, `BackdropParams`, ô pass riêng (A.3.3)

@@ -3,8 +3,9 @@
 
 Chạy (chỉ thư viện chuẩn, không ghi tệp):
     python3 changes/WP-BACKDROP-model/model.py           # in mọi số
-    python3 changes/WP-BACKDROP-model/model.py --check   # thêm: so số ghim, tìm số trong hai tệp kế hoạch,
-                                                          # và bảo đảm số sai cũ không còn trong kế hoạch
+    python3 changes/WP-BACKDROP-model/model.py --check   # thêm: so số ghim; kiểm mỗi số trích trong hai tệp kế
+                                                          # hoạch đúng ở khối (hàng bảng, đoạn) của nó; số sai cũ
+                                                          # vắng; rồi chạy đột biến để chứng minh bộ kiểm đỏ khi sai
 Dòng cuối của --check: "MODEL OK: ..." (mã thoát 0) hoặc "MODEL FAIL: ..." (mã thoát 1).
 
 Quy ước: pixel vật lý, toạ độ khung; byte là 4 B/px (định dạng đích); số kiểu Việt (dấu chấm ngăn nghìn, dấu phẩy
@@ -13,6 +14,7 @@ thập phân) chỉ dùng khi tìm trong tệp kế hoạch.
 
 import math
 import os
+import re
 import struct
 import sys
 
@@ -599,7 +601,66 @@ PINNED = {
 }
 
 # ---------------------------------------------------------------------------------------------
-# Chữ phải có trong kế hoạch (số định dạng kiểu Việt) và chữ cũ sai phải không còn.
+# Số trích trong kế hoạch: mỗi số gắn vào ĐÚNG khối của nó (hàng bảng, đoạn, mục danh sách) bằng một chuỗi neo.
+#
+# Khối: một hàng bảng; một tiêu đề; một dòng trong khối mã; hoặc một đoạn/mục danh sách (dòng bắt đầu bằng "- " hay
+# "N. " mở khối mới, dòng tiếp nối thụt lề thuộc khối đang mở; dòng trống đóng khối). Neo là chuỗi con khớp ĐÚNG MỘT
+# khối của tệp. Mỗi mục `(tệp, neo, giá trị, n)`: khối của neo chứa giá trị đúng `n` lần. Thêm nữa, với mỗi giá trị,
+# số lần nó xuất hiện trong CẢ tệp phải bằng tổng `n` của mọi mục cùng giá trị: không bản sao nào của một số nằm ngoài
+# kiểm. So khớp coi mọi khoảng trắng (gồm xuống dòng của đoạn bị ngắt) là một; số không khớp khi dính chữ số khác
+# ("10.094.080" không khớp trong "110.094.080" hay "10.094.0801").
+
+
+class Rx:
+    """Giá trị dạng biểu thức chính quy (khi ô bảng có thể in đậm); `label` để in lỗi."""
+
+    def __init__(self, pattern, label):
+        self.pattern = re.compile(pattern)
+        self.label = label
+
+
+def _value_re(v):
+    if isinstance(v, Rx):
+        return v.pattern
+    p = re.escape(v).replace(r"\ ", r"\s+")
+    if v[0].isdigit():
+        p = r"(?<!\d)(?<!\d[.,])" + p
+    if v[-1].isdigit():
+        p += r"(?!\d)(?![.,]\d)"
+    return re.compile(p)
+
+
+def _value_key(v):
+    return "re:" + v.pattern.pattern if isinstance(v, Rx) else v
+
+
+def _value_label(v):
+    return v.label if isinstance(v, Rx) else v
+
+
+def blocks(text):
+    """Danh sách khối `(dòng đầu, offset đầu, offset cuối)` của văn bản (định nghĩa ở trên)."""
+    out, cur, fence, off = [], None, False, 0
+    for no, line in enumerate(text.split("\n"), 1):
+        a, b = off, off + len(line)
+        off = b + 1
+        s = line.strip()
+        if s.startswith("```"):
+            fence, cur = not fence, None
+            continue
+        if fence or s.startswith("|") or s.startswith("#"):
+            out.append([no, a, b])
+            cur = None
+            continue
+        if not s:
+            cur = None
+            continue
+        if cur is None or re.match(r"(- |\d+\. )", s):
+            cur = [no, a, b]
+            out.append(cur)
+            continue
+        cur[2] = b
+    return out
 
 
 def vi_int(n):
@@ -610,64 +671,162 @@ def vi_float(x, nd):
     return f"{x:.{nd}f}".replace(".", ",")
 
 
-def must_contain(r):
-    """(tệp, chuỗi) mà kế hoạch phải chứa: số do mô hình sinh, trích trong văn bản."""
+def vi_repr(s):
+    """repr `f64` của mô hình (chuỗi) sang cách viết của kế hoạch: dấu phẩy thập phân; 0.0 viết 0."""
+    return "0" if float(s) == 0 else s.replace(".", ",")
+
+
+def pow2(x):
+    """±2^k khi x là luỹ thừa của 2 (cách viết của kế hoạch)."""
+    k = int(math.log2(abs(x)))
+    assert abs(x) == 2.0 ** k, x
+    return ("−" if x < 0 else "") + f"2^{k}"
+
+
+def doc_spec(r):
+    """Mục `(tệp, neo, giá trị, n)`: số do mô hình sinh, trích trong kế hoạch, gắn vào khối của neo."""
     b, g = BACKDROP_MD, GLASS_MD
-    items = [
-        (b, vi_int(r["sbd4_1080_k0_total"])), (b, vi_float(r["sbd4_1080_mib"], 2) + " MiB"),
-        (b, vi_int(r["sbd4_1080_k1_total"])), (b, vi_int(r["sbd4_1080_k0_lvl_sum"])),
-        (b, vi_float(r["sbd4_1080_lvl_mib"], 2) + " MiB"), (b, vi_int(r["sbd4_1080_k0_bhat_sum"])),
-        (b, vi_int(r["sbd4_1080_k0_capture_copy_per_panel"])), (b, vi_int(r["sbd4_1080_k0_panel"][4])),
-        (b, vi_int(r["sbd4_1080_k0_panel"][5])), (b, "1.184 × 760"), (b, "296 × 190"),
-        (b, f"{r['sbd4_render_passes']} render pass"), (b, f"+{r['sbd4_extra_passes']} so S-BD4-0"),
-        (b, vi_float(r["sbd4_capture_copy_mb"], 1) + " MB"),
-        (b, f"{r['sbd4_1080_bhat_share_k0_pct']} % ở `k = 0`"), (b, f"{r['sbd4_1080_bhat_share_k1_pct']} % ở `k = 1`"),
-        (b, vi_int(r["sbd4_1440_k0_total"])), (b, vi_float(r["sbd4_1440_mib"], 2) + " MiB"),
-        (b, vi_int(r["sbd4_1080_k0_reads"])), (b, vi_int(r["sbd4_1440_k0_reads"])),
-        (b, vi_int(r["sbd4_1080_k1_reads"])), (b, vi_int(r["sbd4_1440_k1_reads"])),
-        (b, vi_int(r["sbd4_1080_bhat_per_sample"])), (b, vi_int(r["sbd4_1080_bhat_per_sample_extra"])),
-        (b, "resolve **0,75**"), (b, "lệch 0,25"),
-        (b, vi_int(r["r_1080"])), (b, vi_int(r["r_1440"])),
-        (b, vi_int(r["sgl1_s1_total"])), (b, vi_int(r["sgl1_s1.5_total"])), (b, vi_int(r["sgl1_s2_total"])),
-        (b, vi_int(r["sbdfs_1080_total"])), (b, vi_int(r["sbdfs_1440_total"])), (b, vi_int(r["sbdfs_1080_reads"])),
-        (b, vi_int(r["sbd4s4_total"])), (b, vi_float(r["sbd4s4_mib"], 2) + " MiB"), (b, vi_int(r["sbd4s4_reads"])),
-        (b, "gấp " + vi_float(r["sbd4s4_reads_ratio"], 1) + " lần"),
-        (b, "`r = 107`"), (b, "`[−112, 368)²`, 480 × 480"), (b, vi_int(r["ladder_total"][0])),
-        (b, vi_int(r["ladder_total"][1])), (b, vi_int(r["ladder_total"][0] - 1)),
-        (b, vi_int(r["ladder_total"][1] - 1)), (b, vi_int(r["ladder_uniform"]) + " B"),
-        (b, "8.256"), (b, "4.128"), (b, "10.272"), (b, "1.284"), (b, vi_int(r["reach_256"])),
-        (b, "`SIZE` 656"), (b, "stride 768"), (b, "= 160"), (b, "**544 B**"),
-        (b, f"{r['backdrop_filter_bytes']} B"),
-        (b, "−0,0103"), (b, vi_float(r["sat18_row_abs_sums"][2], 2) + " lần"),
-        (b, "(1,63, −0,57, −0,06)"),
-        (b, vi_int(r["sgl1_s2_sigma0_refr_d0"][4])), (b, vi_int(r["sgl1_s2_sigma0_refr_d1"][4])),
-        (b, vi_int(r["sgl1_s2_sigma0_refr_d0"][3])), (b, "848 × 648"),
-        (b, "changes/WP-BACKDROP-model/model.py"),
-        (g, "**416 B**"), (g, "**544 B**"), (g, "**176 B**"), (g, "540 ⇒"), (g, "412 ⇒"), (g, "164 ⇒"),
-        (g, vi_int(r["r25_refr_d0"][1])), (g, vi_int(r["sgl1_s2_refr_d0"][2])), (g, vi_int(r["sgl1_s2_total"])),
-        (g, vi_int(r["sgl1_s2_refr_d1"][2])), (g, vi_int(r["sgl1_s2_sigma0_refr_d0"][4])),
-        (g, vi_int(r["sgl1_s2_sigma0_refr_d1"][4])), (g, vi_int(r["sgl1_s2_sigma0_norefr"])),
-        (g, vi_float(r["thickness_jump_old"][0], 2)), (g, vi_float(r["thickness_jump_old"][1], 2)),
-        (g, "±" + vi_float(r["noise_003_linear"], 3) + " **tuyến tính**"),
-        (g, "±" + vi_float(r["noise_003_linear_code_amplitude"], 1) + " bước"),
-        (g, "lớn nhất " + str(r["noise_003_srgb_max"][0]) + " mã ở nền đen"),
-        (g, "nhỏ nhất " + str(r["noise_003_srgb_min"][0]) + " mã từ nền mã " + str(r["noise_003_srgb_min"][1])),
-        (g, "đục ⇒ mã sRGB " + str(r["noise_003_case_9_8"])),
-        (g, "log₂ ≈ " + vi_float(r["cm_bound_worst_log2"], 0) + " < " + vi_float(r["f32_max_log2"], 0)),
-        (g, "`|cⱼ| ≤ 2^" + str(r["cm_safe_c_log2"]) + "`"),
-        (g, "changes/WP-BACKDROP-model/model.py"),
-        (g, f"`MAX_REFRACTION_THICKNESS_DP = {int(MAX_THICKNESS_DP)}`"),
-        (g, f"ít nhất {r['tail_min_pair_gap_codes']} mã"),
-    ]
+    i = vi_int
+    nk2 = f"S-BD4 {i(r['sbd4_1080_k0_total'])} B ({vi_float(r['sbd4_1080_mib'], 2)} MiB)"
+    mib = vi_float(r["sbd4_1080_mib"], 2) + " MiB"
+    spec = {
+        (b, "| C-K1 |"): [i(r["sbd4_1080_k0_capture_copy_per_panel"])],
+        (b, "| C-K3 |"): [i(r["sbd4_1080_k0_total"]), mib, i(r["sbd4_1080_k0_lvl_sum"]),
+                          vi_float(r["sbd4_1080_lvl_mib"], 2) + " MiB", i(r["sbd4_1080_k0_panel"][5])],
+        (b, "| C-K11 |"): [f"{r['sbd4_render_passes']} render pass"],
+        (b, "| Chuỗi mờ |"): [f"stride {r['ub_slot_stride']}"],
+        (b, "| `size_of::<Effect>()`, `size_of::<LayerPrimitive>()`"): [f"{r['backdrop_filter_bytes']} B"],
+        (b, "- **Hợp đồng MSAA cho primitive vẽ sau backdrop"): [
+            i(r["sbd4_1080_bhat_per_sample"]), i(r["sbd4_1080_k0_bhat_sum"]),
+            "resolve " + vi_float(r["msaa_resolve_before"], 1),
+            "resolve **" + vi_float(r["msaa_with_backdrop"], 2) + "**",
+            "resolve **" + str(int(r["msaa_without_backdrop"])) + "**",
+            "lệch " + vi_float(r["msaa_with_backdrop"] - r["msaa_resolve_before"], 2)],
+        (b, "`bytes_bd(k) = 4·"): [
+            i(r["sgl1_s2_sigma0_refr_d0"][4]), i(r["sgl1_s2_sigma0_refr_d1"][4]), i(r["sgl1_s2_sigma0_refr_d0"][3]),
+            "{} × {}".format(*map(i, r["sgl1_s2_sigma0_refr_d0"][1])), i(r["sgl1_s2_sigma0_refr_d0"][2]),
+            i(r["sgl1_s2_sigma0_norefr"])],
+        (b, "Ví dụ (tính, A.1): S-BD4"): [
+            i(r["sbd4_1080_k0_total"]), mib, i(r["sbd4_1080_k1_total"]), i(r["sbd4_1080_k0_bhat_sum"]),
+            i(r["sbd4_1080_k0_panel"][4]), i(r["sbd4_1080_k0_panel"][5]),
+            "{} × {}".format(*map(i, r["sbd4_1080_k0_panel"][2])),
+            "{} × {}".format(*map(i, r["sbd4_1080_k0_panel"][3])),
+            f"`r = {r['sbd4_1080_k0_panel'][1]}`"],
+        (b, "- **`Down`/`H` đọc gốc.**"): [f"`SIZE` {r['effect_params_backdrop'][1]}"],
+        (b, "- **Uniform của lệnh ghép:**"): [
+            f"`SIZE` {r['effect_params_backdrop'][1]}", f"= {r['backdrop_params'][1]}", f"= {r['backdrop_params'][1]}",
+            f"raw {r['backdrop_params_glass'][0]}", f"**{r['backdrop_params_glass'][1]} B**"],
+        (b, "**Giới hạn cạnh texture theo bậc"): [
+            i(r["toolarge_s4"][0][2]), i(r["toolarge_s4"][1][3]), i(r["toolarge_s256"][0][2]),
+            i(r["toolarge_s256"][0][3]), i(r["reach_256"])],
+        (b, "- **Ca cố định của thang**"): [
+            f"`r = {r['ladder_r']}`",
+            "`[{}, {})²`, {} × {}".format(vi_int(r["ladder_A_box"][0]).replace("-", "−"), r["ladder_A_box"][2],
+                                          *r["ladder_A"]),
+            i(r["ladder_bhat"]), i(r["ladder_bhat"]), i(r["ladder_total"][0]), i(r["ladder_total"][0]),
+            i(r["ladder_total"][1]), i(r["ladder_total"][1]), i(r["ladder_total"][0] - 1), i(r["ladder_total"][1] - 1),
+            i(r["ladder_uniform"]) + " B"],
+        (b, "| **bk0** |"): [f"{r['backdrop_filter_bytes']} B"],
+        (b, "- **Vì sao G-K1 đặt ở `N_blur`"): [
+            vi_float(r["sat18_row_abs_sums"][2], 2) + " lần", "hàng R " + vi_float(r["sat18_row_abs_sums"][0], 2),
+            "hàng G " + vi_float(r["sat18_row_abs_sums"][1], 2),
+            "({})".format(", ".join(vi_float(x, 2).replace("-", "−") for x in r["sat18_rows"][0]))],
+        (b, "| N-K2 |"): [
+            nk2, i(r["sbd4_1080_k0_total"]), mib, i(r["sgl1_s1_total"]), i(r["sbdfs_1080_total"]),
+            i(r["sbd4_1440_k0_total"]), vi_float(r["sbd4_1440_mib"], 2) + " MiB", i(r["sbdfs_1440_total"]),
+            i(r["sgl1_s1.5_total"]), i(r["sgl1_s2_total"])],
+        (b, "| N-K5 |"): [i(r["r_1080"]), i(r["r_1440"])],
+        (b, "| N-K6 |"): [i(r["sbd4_1080_k0_reads"]), i(r["sbd4_1440_k0_reads"]), i(r["sbd4_1080_k1_reads"]),
+                          i(r["sbd4_1440_k1_reads"]), i(r["sbdfs_1080_reads"])],
+        (b, "| N-K7 |"): [i(r["sbd4s4_total"]), vi_float(r["sbd4s4_mib"], 2) + " MiB", i(r["sbd4s4_reads"]),
+                          "gấp " + vi_float(r["sbd4s4_reads_ratio"], 1) + " lần"],
+        (b, "- **So với ADR mục 6** (C-K3)"): [i(r["sbd4_1080_k0_lvl_sum"]), i(r["sbd4_1080_k0_bhat_sum"]),
+                                               i(r["sbd4_1080_k0_total"]), mib],
+        (b, "- **`B̂` chiếm phần lớn byte"): [f"{r['sbd4_1080_bhat_share_k0_pct']} % ở `k = 0`",
+                                             f"{r['sbd4_1080_bhat_share_k1_pct']} % ở `k = 1`"],
+        (b, "- **S-BD4** (1920 × 1080 và 2560 × 1440"): [f"{r['sbd4_render_passes']} render pass"],
+        (b, "| R-K4 |"): [f"+{r['sbd4_extra_passes']} so S-BD4-0"],
+        (b, "| Q-K7 |"): [vi_float(r["sbd4_capture_copy_mb"], 1) + " MB"],
+        (b, "| Q-K10 |"): [i(r["sbd4_1080_k0_total"]), mib, mib],
+        (b, "| Q-K15 |"): ["+" + i(r["sbd4_1080_bhat_per_sample_extra"]) + " B",
+                           "lệch " + vi_float(r["msaa_with_backdrop"] - r["msaa_resolve_before"], 2)],
+        (b, "- `size_of::<Effect>()` khi có `BackdropFilter`"): [f"{r['backdrop_filter_bytes']} B"],
+        (b, "- **WP-GLASS:** `gpu/backdrop.wgsl`"): [
+            f"`BackdropParams` ({r['backdrop_params'][1]} B", f"raw {r['backdrop_params_glass'][0]}",
+            f"**{r['backdrop_params_glass'][1]} B**", f"`SIZE` {r['effect_params_backdrop'][1]}"],
+        (b, "Từ glassplan-fix2 mọi số"): [i(r["sbd4_1080_k0_total"]), mib],
+        (b, "Khoá `filter_case1..3`"): [vi_float(r["filter_case1_blue_before_clamp"], 4).replace("-", "−")],
+        (b, "Khoá `sgl1_s2_sigma0_refr_d0`, `sgl1_s2_sigma0_refr_d1` (`m_Δ`"): [vi_repr(r["x17"][1][1])],
+        (g, "- **Uniform: đuôi bộ lọc có thẻ loại"): [
+            f"**{r['compose_params'][1]} B**", f"**{r['backdrop_params_glass'][1]} B**",
+            f"**{r['single_filter_params'][1]} B**", f"raw {r['backdrop_params_glass'][0]} ⇒",
+            f"raw {r['compose_params'][0]} ⇒", f"raw {r['single_filter_params'][0]} ⇒",
+            f"`SIZE` {r['effect_params_backdrop'][1]}", f"(raw {r['backdrop_params'][0]}",
+            f"`roundUp(256, {r['effect_params_backdrop'][1]}) = {r['ub_slot_stride']}`"],
+        (g, "Khoá `compose_params` ("): [f"`SIZE` {r['effect_params_backdrop'][1]}"],
+        (g, "| C-G10 |"): [
+            "hàng `[f32::MAX, f32::MAX, −f32::MAX, −f32::MAX, 0]` trên trắng đục, đúng toán học là "
+            + str(r["cm_overflow_exact"]),
+            "cho `+∞` khi cộng trái sang phải và NaN khi cộng theo cặp"
+            if r["cm_overflow_raw"] == ("inf", "nan") else repr(r["cm_overflow_raw"]),
+            f"= {pow2(COLOR_MATRIX_COEFF_MAX)}"],
+        (g, "- Kẹp: `amount`, `noise`, `highlight` NaN"): [f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, "
+                                                           f"{pow2(COLOR_MATRIX_COEFF_MAX)}]`"],
+        (g, "- **Tràn số học của `ColorMatrix` (C-G10).**"): [
+            "(đúng là " + str(r["cm_overflow_exact"]) + ")",
+            "cho `+∞` (cộng trái sang phải) hoặc NaN (cộng theo cặp)"
+            if r["cm_overflow_raw"] == ("inf", "nan") else repr(r["cm_overflow_raw"]),
+            f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`",
+            f"`cm_overflow_normalized`: {vi_repr(r['cm_overflow_normalized'][0])} cả hai"
+            if r["cm_overflow_normalized"][0] == r["cm_overflow_normalized"][1] else "?",
+            "log₂ ≈ " + vi_float(r["cm_bound_worst_log2"], 0) + " < " + vi_float(r["f32_max_log2"], 0),
+            f"`|cⱼ| ≤ 2^{r['cm_safe_c_log2']}`", f"(khoá `cm_safe_c_log2` = {r['cm_safe_c_log2']})"],
+        (g, "- **Trường công khai gán thẳng"): [f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, "
+                                               f"{pow2(COLOR_MATRIX_COEFF_MAX)}]`"],
+        (g, "| **gl2** |"): [
+            f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`",
+            "lưu `" + ", ".join(pow2(float(x)) for x in r["cm_overflow_normalized_row"][:4]) + "`"],
+        (g, "| Q-G12 |"): [f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`"],
+        (g, "- **Ca cố định của đuôi trộn loại**"): [f"ít nhất {r['tail_min_pair_gap_codes']} mã"] + [
+            "`" + ", ".join(str(c) for c in codes) + "`" for _n, codes in r["tail_codes"]],
+        (g, "| R-G2 |"): [
+            "±" + vi_float(r["noise_003_linear"], 3) + " **tuyến tính**",
+            "±" + vi_float(r["noise_003_linear_code_amplitude"], 1) + " bước",
+            "; ".join(("`c` = " if k == 0 else "") + f"{c}: +{u}/−{d}" for k, (c, u, d) in
+                      enumerate(r["noise_003_srgb_steps"])),
+            f"lớn nhất {r['noise_003_srgb_max'][0]} mã ở nền đen",
+            f"nhỏ nhất {r['noise_003_srgb_min'][0]} mã từ nền mã {r['noise_003_srgb_min'][1]}",
+            f"đục ⇒ mã sRGB {r['noise_003_case_9_8']}"],
+        (g, "| C-R1 |"): [vi_repr(r["x17"][1][1]), vi_repr(r["x17"][1][2]), vi_repr(r["x17"][2][1])],
+        (g, "| C-R2 |"): [i(r["r25_refr_d0"][1])],
+        (g, "- **API** (ADR 4.4): `Refraction {"): [
+            vi_float(r["thickness_jump_old"][0], 2), vi_float(r["thickness_jump_old"][1], 2),
+            f"`MAX_REFRACTION_THICKNESS_DP = {int(MAX_THICKNESS_DP)}`"],
+        (g, "- **Ngân sách:** RF-1"): [
+            i(r["sgl1_s2_refr_d0"][2]), i(r["sgl1_s2_total"]), i(r["sgl1_s2_refr_d1"][2]),
+            i(r["sgl1_s2_sigma0_refr_d0"][4]), i(r["sgl1_s2_sigma0_refr_d1"][4]), i(r["sgl1_s2_sigma0_norefr"])],
+        (g, "| **rf1** |"): ["; ".join(f"{vi_repr(repr(float(v)))} ⇒ {c}" for v, c in r["rounding_rule_inputs"])],
+        (g, "Khoá `sgl1_s2_refr_d0`, `sgl1_s2_refr_d1` (lề px"): [vi_repr(r["x17"][1][1])],
+    }
     for case in r["x17"]:
-        for v in (case[1], case[2]):
-            if not v.endswith(".0"):
-                items.append((g, v.replace(".", ",")))
-    items.append((g, "23,999999999999996"))
-    for _name, codes in r["tail_codes"]:
-        items.append((g, "`" + ", ".join(str(c) for c in codes) + "`"))
+        c, dm, cc, m_ = case[0], vi_repr(case[1]), vi_repr(case[2]), math.ceil(float(case[2]))
+        # Mẫu bắt đầu ngay sau ô tham số (kết thúc bằng σ_b), để hàng toàn số 0 như ca (6) không trượt sang ô khác.
+        row = (r"(?:(?<=σ_b > 0 )|(?<=σ_b = 0\*\* ))\| " + re.escape(dm) + r"(?: \([^|]*\))? \| " + re.escape(cc)
+               + r" \| (?:\*\*)?" + str(m_) + r"(?:\*\*)? \|")
+        spec[(g, f"  | ({c}) |")] = [Rx(row, f"X17 ({c}): {dm} | {cc} | {m_}")]
+        spec[(g, f"  | ({c}) |")] += [s for s in (dm, cc) if len(re.sub(r"\D", "", s)) >= 6]
+    items = []
+    for (path, anchor), values in spec.items():
+        uniq = {}
+        for v in values:
+            uniq.setdefault(_value_key(v), [v, 0])[1] += 1
+        for key in sorted(uniq):
+            items.append((path, anchor, uniq[key][0], uniq[key][1]))
     return items
 
+
+# Chuỗi phải có (không phải số: đường dẫn mô hình), chỉ kiểm có mặt.
+PATH_REFS = [(BACKDROP_MD, "changes/WP-BACKDROP-model/model.py"), (GLASS_MD, "changes/WP-BACKDROP-model/model.py")]
 
 # Chuỗi của các bản sai trước (review Codex r2b và lỗi cùng loại): không được còn trong kế hoạch.
 MUST_NOT_CONTAIN = [
@@ -677,6 +836,100 @@ MUST_NOT_CONTAIN = [
     (BACKDROP_MD, "`A` vượt cạnh"), (GLASS_MD, "`+∞` ⇒ `MAX_REFRACTION_OFFSET_DP`"),
     (GLASS_MD, "exec(open("), (GLASS_MD, "biên độ ±3,8 mã"),
 ]
+
+
+def check_docs(texts, items):
+    """Lỗi của phần văn bản (danh sách rỗng = đạt). `texts`: {tệp: nội dung}."""
+    fails = []
+    bl = {path: blocks(t) for path, t in texts.items()}
+
+    def find_block(path, anchor):
+        pat = re.compile(re.escape(anchor).replace(r"\ ", r"\s+"))
+        hits = [blk for blk in bl[path] if pat.search(texts[path], blk[1], blk[2] + 1)]
+        return hits
+
+    covered = {path: [] for path in texts}
+    values = {}
+    for path, anchor, v, n in items:
+        name = os.path.basename(path)
+        values[(path, _value_key(v))] = v
+        hits = find_block(path, anchor)
+        if len(hits) != 1:
+            fails.append(f"{name}: neo {anchor!r} khớp {len(hits)} khối (cần 1)")
+            continue
+        no, a, z = hits[0]
+        found = list(_value_re(v).finditer(texts[path], a, z + 1))
+        covered[path] += [(mt.start(), mt.end()) for mt in found]
+        if len(found) != n:
+            fails.append(f"{name}:{no} (neo {anchor!r}): {_value_label(v)!r} xuất hiện {len(found)} lần, cần {n}")
+    # Mọi lần xuất hiện của một giá trị được kiểm phải nằm trong vùng khớp của một mục có neo.
+    for (path, _key), v in values.items():
+        for mt in _value_re(v).finditer(texts[path]):
+            if not any(s <= mt.start() and mt.end() <= e for s, e in covered[path]):
+                line = texts[path].count("\n", 0, mt.start()) + 1
+                fails.append(f"{os.path.basename(path)}:{line}: {_value_label(v)!r} không thuộc neo nào")
+    for path, s in PATH_REFS:
+        if s not in texts[path]:
+            fails.append(f"{os.path.basename(path)} thiếu {s!r}")
+    for path, s in MUST_NOT_CONTAIN:
+        if s in texts[path]:
+            fails.append(f"{os.path.basename(path)} còn chuỗi sai cũ: {s!r}")
+    return fails
+
+
+def _bump(ch):
+    return str((int(ch) + 1) % 10)
+
+
+def doc_mutants(texts, items):
+    """Đột biến văn bản trong bộ nhớ: với mỗi mục và mỗi lần giá trị xuất hiện trong khối của neo, đổi chữ số đầu của
+    TỪNG cụm chữ số trong lần xuất hiện đó (mỗi cụm một đột biến). Trả (tên, texts đột biến)."""
+    bl = {path: blocks(t) for path, t in texts.items()}
+    seen = set()
+    for path, anchor, v, _n in items:
+        pat = re.compile(re.escape(anchor).replace(r"\ ", r"\s+"))
+        hits = [blk for blk in bl[path] if pat.search(texts[path], blk[1], blk[2] + 1)]
+        if len(hits) != 1:
+            continue
+        _no, a, z = hits[0]
+        for mt in _value_re(v).finditer(texts[path], a, z + 1):
+            for dg in re.finditer(r"\d+", mt.group(0)):
+                pos = mt.start() + dg.start()
+                if (path, pos) in seen:
+                    continue
+                seen.add((path, pos))
+                t = texts[path]
+                mutated = dict(texts)
+                mutated[path] = t[:pos] + _bump(t[pos]) + t[pos + 1:]
+                yield f"{os.path.basename(path)}:{_no} {_value_label(v)!r} cụm {dg.group(0)!r}", mutated
+
+
+# Đột biến có tên: review Codex r3 (N-K2 sửa thành 1 B (0 MiB), mọi bản sao khác giữ nguyên).
+NAMED_MUTANTS = [
+    (BACKDROP_MD, "| N-K2 |", "10.094.080 B (9,63 MiB)", "1 B (0 MiB)"),
+]
+
+
+def _perturb(v):
+    if isinstance(v, bool):
+        return not v
+    if isinstance(v, (int, float)):
+        return v + 1
+    if isinstance(v, str):
+        return v + "x"
+    return (_perturb(v[0]),) + tuple(v[1:])
+
+
+def check_pinned(r):
+    fails = []
+    for k, v in PINNED.items():
+        if k not in r:
+            fails.append(f"ghim không có trong mô hình: {k}")
+        elif r[k] != v:
+            fails.append(f"lệch ghim {k}: mô hình {r[k]!r} != ghim {v!r}")
+    if r["tail_min_pair_gap_codes"] < 3:
+        fails.append("hai hoán vị đuôi cách nhau < 3 mã: test gl3 không phân biệt được trong khoảng ±1")
+    return fails
 
 
 def fmt(v):
@@ -691,35 +944,52 @@ def main(argv):
         print(f"{k} = {fmt(v)}")
     if "--check" not in argv:
         return 0
-    fails = []
-    pinned = dict(PINNED)
-    for k, v in pinned.items():
-        if k not in r:
-            fails.append(f"ghim không có trong mô hình: {k}")
-        elif r[k] != v:
-            fails.append(f"lệch ghim {k}: mô hình {r[k]!r} != ghim {v!r}")
-    if r["tail_min_pair_gap_codes"] < 3:
-        fails.append("hai hoán vị đuôi cách nhau < 3 mã: test gl3 không phân biệt được trong khoảng ±1")
     texts = {}
     for path in (BACKDROP_MD, GLASS_MD):
         with open(path, encoding="utf-8") as f:
             texts[path] = f.read()
-    present = 0
-    for path, s in must_contain(r):
-        if s not in texts[path]:
-            fails.append(f"{os.path.basename(path)} thiếu chuỗi do mô hình sinh: {s!r}")
+    items = doc_spec(r)
+    fails = check_pinned(r) + check_docs(texts, items)
+    # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
+    survived, doc_total = [], 0
+    for name, mutated in doc_mutants(texts, items):
+        doc_total += 1
+        if not check_docs(mutated, items):
+            survived.append(f"văn bản {name}")
+    doc_killed = doc_total - len(survived)
+    named_killed = 0
+    for path, anchor, old, new in NAMED_MUTANTS:
+        blk = [x for x in blocks(texts[path]) if anchor in texts[path][x[1]:x[2] + 1]]
+        assert len(blk) == 1 and old in texts[path][blk[0][1]:blk[0][2] + 1], (anchor, old)
+        a, z = blk[0][1], blk[0][2] + 1
+        mutated = dict(texts)
+        mutated[path] = texts[path][:a] + texts[path][a:z].replace(old, new, 1) + texts[path][z:]
+        caught = check_docs(mutated, items)
+        if caught:
+            named_killed += 1
+            print(f"ĐỘT BIẾN có tên {anchor} {old!r} ⇒ {new!r}: bắt bởi {caught[0]}")
         else:
-            present += 1
-    for path, s in MUST_NOT_CONTAIN:
-        if s in texts[path]:
-            fails.append(f"{os.path.basename(path)} còn chuỗi sai cũ: {s!r}")
+            survived.append(f"có tên: {anchor} {old!r} ⇒ {new!r}")
+    pin_killed = 0
+    for k in PINNED:
+        rr = dict(r)
+        rr[k] = _perturb(r[k])
+        if check_pinned(rr):
+            pin_killed += 1
+        else:
+            survived.append(f"ghim {k}")
+    print(f"ĐỘT BIẾN: văn bản {doc_killed}/{doc_total} bị bắt; có tên {named_killed}/{len(NAMED_MUTANTS)}; "
+          f"ghim {pin_killed}/{len(PINNED)}")
+    for s in survived:
+        fails.append(f"đột biến sống: {s}")
     if fails:
         for f in fails:
             print("FAIL", f)
         print(f"MODEL FAIL: {len(fails)} lỗi")
         return 1
-    print(f"MODEL OK: {len(pinned)} số ghim, {present} chuỗi có trong kế hoạch, "
-          f"{len(MUST_NOT_CONTAIN)} chuỗi sai cũ vắng")
+    print(f"MODEL OK: {len(PINNED)} số ghim, {len(items)} mục số gắn neo "
+          f"({len({(p, a) for p, a, _v, _n in items})} neo), {len(MUST_NOT_CONTAIN)} chuỗi sai cũ vắng, "
+          f"{doc_total + len(NAMED_MUTANTS) + len(PINNED)} đột biến đều bị bắt")
     return 0
 
 
