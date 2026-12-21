@@ -1135,6 +1135,13 @@ trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước m�
   ngữ cảnh khai báo, đếm và băm, kèm fuzz định dạng và hai ca hồi quy r6 (A.3 mục 6 và mục 8); (6) bảng R-E thành bảng sinh,
   kiểm nhãn duy nhất trước khi so với `ROWS`. Mục nhỏ (7): commit `f7f272c` (đã đẩy) gộp hai quyết định; không viết lại
   lịch sử đã đẩy, từ lượt này mỗi ý một commit. Q-P16 vẫn chờ chủ dự án, không chọn.
+- 2026-12-22 (fix7, áp quyết định Q-P16 = (a) của chủ dự án, bình luận #195 `7916550230`, review head `8e3147d`): (1)
+  Q-P16 chuyển từ câu hỏi mở sang đã quyết ở mọi nơi (đầu tệp, 3.3.3, 5 và 5.1, RP-4, 8.2 nguyên văn, 8.3, 6.7); (2)
+  thiết kế hẹn bảo trì nội bộ (3.3.3) với tệp:dòng đọc bằng Strix ở `1bb95b3` (vòng lặp `platform/mod.rs`, `Renderer`,
+  `Proxy`, sổ), không mục `pub` mới; (3) mô hình A.4 thêm tác nhân `Maint`, vòng lặp mô phỏng, bộ kiểm độc lập
+  `check_mt`, tám ca viết tay, bộ ngẫu nhiên và chín đột biến PP-55..PP-63; `check_plan.py` kiểm ca mới bằng kỳ vọng
+  riêng và ghim `T_MIN` trong nguyên văn Q-P16; (4) test pb1/pc1 qua harness có `poll` và `Proxy` thật, bất biến I-L7;
+  (5) mục 8.5 mới ghi việc chưa quyết được bằng đọc mã; câu hỏi mới Q-P17 (wasm thực cần vòng lặp web chưa có).
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
@@ -1416,7 +1423,6 @@ Q-P15 (a) thả R: GPU xong False, ngân sách 2079999 (thiếu 1 B) ⇒ thả R
 Q-P15 (a) thả R: GPU xong True, ngân sách 2080000 (đúng bằng) ⇒ thả R True, lớp F
 Q-P15 (a) thả R: GPU xong True, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
 Q-P15 (a) R bỏ vì hạn mức (QuotaBelow), GPU chưa xong: lớp f; bảo trì trả 8294400 ⇒ lớp F
-```
 hẹn bảo trì native: đứng yên, GPU xong ở +2200 ms: bảo trì ở [500, 1000, 1500, 2000, 2500] ms, byte trả [0, 0, 0, 0, 1080000], E1 [-, -, -, -, ngay], khung xin 1, khung 1, lớp F, pending_release 0
 hẹn bảo trì native: thu nhỏ ở +100 ms, GPU xong ở +700 ms, hiện lại ở +3000 ms: bảo trì ở [500, 1000] ms, byte trả [0, 1080000], E1 [-, ngay], khung xin 1, khung 1, lớp F, pending_release 0
 hẹn bảo trì native: không phần tử thiếu, GPU xong ở +700 ms: bảo trì ở [500, 1000] ms, byte trả [0, 1080000], E1 [-, không], khung xin 0, khung 0, lớp -, pending_release 0
@@ -1426,3 +1432,4 @@ hẹn bảo trì native: mất device ở +700 ms, callback muộn ở +900 ms: 
 hẹn bảo trì wasm: wasm, GPU xong ở +1200 ms, callback lặp ở +1200 và +1300 ms: bảo trì ở [1200, 1300] ms, byte trả [1080000, 0], E1 [ngay, -], khung xin 1, khung 1, lớp F, pending_release 0
 hẹn bảo trì wasm: wasm, đổi device, callback muộn của device cũ ở +300 ms, GPU mới xong ở +800 ms: bảo trì ở [300, 800] ms, byte trả [0, 1080000], E1 [-, không], khung xin 0, khung 0, lớp -, pending_release 0
 hẹn bảo trì ngẫu nhiên: chuỗi 600 (native 300, wasm 300), lần bảo trì 2198 (có byte 271), E1 ngay 106, không 154, khác 11, đóng cửa sổ 103, mất device 85, ẩn 171, callback gộp 55, callback lặp/muộn 257; số lần bảo trì do hẹn ≤ thời gian / T_MIN và byte về trong T_MIN sau khi GPU xong ở mọi chuỗi
+```
