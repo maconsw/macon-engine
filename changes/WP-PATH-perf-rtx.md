@@ -11,14 +11,15 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 |---|---|
 | `run.py` | driver: một lượt đo (`measure`) hay thước đo tải nền (`gauge`), ghi log THÔ |
 | `gpulock.py` | NƠI DUY NHẤT kiểm khoá GPU: bảng điều kiện, `Guard.with_gpu_lock` quanh mọi tiến trình dùng GPU (mục 3.3) |
-| `proctree.py` | cây tiến trình con: liệt kê pid của cả cây TRƯỚC khi dừng, dừng (`taskkill /T /F`, `killpg`), xác minh TỪNG pid đã biến mất (mục 3.3) |
+| `proctree.py` | cây tiến trình con do hệ điều hành giữ: Windows Job Object (KILL_ON_JOB_CLOSE, tạo treo rồi gán, xác minh `ActiveProcesses` = 0), POSIX nhóm tiến trình riêng (`killpg`, xác minh nhóm trống); không dừng hay kiểm theo pid (mục 3.3) |
 | `provenance.py` | NƠI DUY NHẤT kiểm cây sạch và ghim đầu vào build theo git: HEAD, tree, toolchain, băm tệp chạy (mục 3.0) |
 | `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
 | `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng, định danh adapter |
 | `test_property.py` | mô hình tham chiếu ngẫu nhiên viết độc lập, đột biến cấu trúc và văn bản |
-| `test_run.py` | lịch, mã hoá, từ chối adapter, khoá (tệp, thẻ), thu hồi cả cây tiến trình (cháu, cháu mồ côi, đột biến), hạn build, cờ thời gian, ghim HEAD, chạy trọn `--fake` |
+| `test_run.py` | lịch, mã hoá, từ chối adapter, khoá (tệp, thẻ), tiến trình con không thu hồi được (mã 6), cờ thời gian, ghim HEAD, chạy trọn `--fake` |
+| `test_proctree.py` | thu hồi cả cây: logic Job Object với `JobApi` giả, cây ba cấp thật trên POSIX (trung gian đã thoát, cháu còn sống), lần chạy và build quá hạn, đột biến của cơ chế; kiểm tay Windows (mục 7, bước 6) |
 | `test_gpulock.py` | bảng trạng thái khoá × điểm kiểm, mô hình tham chiếu ngẫu nhiên, đột biến, gpu-run.sh giả với `ps` thật |
 | `test_provenance.py` | repo git nhỏ: ca cây bẩn bắt buộc, mô hình tham chiếu ngẫu nhiên của `git status`, đột biến |
 
@@ -259,17 +260,37 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
   của `ps -e -f`, `ps -e -l` (MSYS) là pid MSYS; `os.getpid()` của Python là pid Windows (cột WINPID của `ps -e -l`).
   Driver đổi pid Windows của nó sang pid MSYS (`gpulock.msys_pid`), rồi đi chuỗi PPID và đọc dòng lệnh ở `ps -e -f`.
   Trên POSIX chỉ có một không gian (`ps -A -ww -o pid=,ppid=,args=`).
-- **Thu hồi cả cây tiến trình** (mục 1 của Codex pathb9rtx-r5; `proctree.py`). Mọi đường dừng một tiến trình con (quá
-  hạn, khoá mất, Ctrl+C, lỗi, build quá hạn, tiến trình bận của thước đo) đi qua `run.kill_tree`: liệt kê pid của gốc
-  và MỌI hậu duệ TRƯỚC khi dừng (Windows: `CreateToolhelp32Snapshot` qua ctypes, bao đóng theo pid cha; Windows không
-  đổi cha của tiến trình mồ côi nên cháu mồ côi vẫn thấy được. POSIX: `ps -A -o pid=,ppid=,pgid=,stat=`, cộng mọi tiến
-  trình cùng nhóm với gốc, vì mỗi tiến trình con được tạo trong nhóm riêng), rồi dừng (Windows `taskkill /T /F` với
-  `/PID` của gốc và mọi pid đã liệt kê; POSIX `killpg` + `SIGKILL`; cộng `proc.kill()`), rồi thăm dò TỪNG pid đã liệt
-  kê tới khi biến mất, tối đa `REAP_TIMEOUT` = 30 s (Windows: `OpenProcess` + `GetExitCodeProcess`). Mã thoát của
-  công cụ dừng không được tin: `taskkill` lỗi mà mọi pid đã biến mất ⇒ xong; `taskkill` báo xong mà còn pid sống ⇒
-  mã 6, thông báo nêu pid còn sót và lỗi của công cụ. Không đọc được bảng tiến trình ⇒ không xác minh được ⇒ mã 6.
-  Giới hạn: pid của một tiến trình cha đã chết bị tiến trình lạ dùng lại thì tiến trình lạ có thể bị tính vào cây
-  (bị dừng bởi `taskkill /T` của chính Windows như trước, và bị báo sót nếu không dừng được): lệch về phía báo sót.
+- **Thu hồi cả cây tiến trình** (mục 1, 2 của Codex pathb9rtx-r6; `proctree.py`, chi tiết ở docstring của nó). Cơ chế
+  cũ (r5: chụp bảng tiến trình, liệt kê pid của cây, dừng và kiểm theo TỪNG pid) đã bị bỏ hẳn vì sai về cấu trúc: tiến
+  trình trung gian đã thoát làm mất dấu hậu duệ của nó (Codex tái hiện cây `10 → 11 → 12`, 11 đã thoát: chỉ thấy
+  `{10}`), và dừng theo pid đã chụp có thể trúng một tiến trình khác đã dùng lại pid đó trên máy. Nay MỌI tiến trình
+  con của driver (lần chạy đo, build, kiểm adapter, tiến trình bận và `busy` của thước đo, `fake_frame_report.py`) được
+  tạo qua `run.spawn` → `proctree.start` thành một `ProcessTree` do hệ điều hành giữ, và MỌI đường kết thúc nó (xong,
+  quá hạn, khoá mất, Ctrl+C, lỗi, build quá hạn) đi qua `ProcessTree.stop_and_verify(REAP_TIMEOUT)`:
+  - Windows: Job Object có `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, tạo TRƯỚC tiến trình con. Tiến trình con được tạo treo
+    (`CREATE_SUSPENDED`), gán vào job (`AssignProcessToJobObject`) rồi mới chạy tiếp (`ResumeThread`): không có lúc nào
+    nó chạy, hay tạo cháu, ngoài job. Không dùng `CREATE_BREAKAWAY_FROM_JOB` cho tiến trình con: cờ đó chỉ để thoát job
+    của chính driver và không đóng được cửa sổ "con tạo cháu trước khi vào job"; job không có `BREAKAWAY_OK` nên hậu
+    duệ không tự ra được. Gán hay chạy tiếp lỗi ⇒ tiến trình còn treo bị dừng, job đóng, mã 6: không chạy tiến trình
+    con ngoài job. Dừng = `TerminateJobObject`; xác minh = `ActiveProcesses` (`QueryInformationJobObject`,
+    `JobObjectBasicAccountingInformation`) bằng 0, thăm dò tối đa `REAP_TIMEOUT` = 30 s; còn > 0 ⇒ mã 6 nêu số tiến
+    trình sót. Handle job đóng sau cùng; driver chết giữa chừng thì Windows đóng handle và dừng cả cây.
+  - POSIX: mỗi tiến trình con chạy trong phiên và nhóm riêng (`start_new_session`); hậu duệ thừa hưởng nhóm, kể cả khi
+    cha trung gian đã thoát. Dừng = `killpg(pgid, SIGKILL)`, CHỈ khi gốc chưa được thu hồi. Bất biến: gốc còn (dù là
+    zombie) thì nhóm còn, và POSIX không dùng lại pgid của nhóm còn sống, nên killpg không thể trúng tiến trình khác;
+    driver chờ gốc thoát bằng `waitid(WNOWAIT)` (không thu hồi) và chỉ thu hồi nó SAU killpg. Xác minh = nhóm trống
+    (`killpg(pgid, 0)` báo ESRCH, hay không còn thành viên không zombie ở `ps -A -o pgid=,stat=`), thăm dò tối đa 30 s;
+    còn ⇒ mã 6 nêu số tiến trình sót.
+  - Mã thoát của công cụ dừng không được tin: công cụ lỗi mà cây đã trống ⇒ xong; công cụ báo xong mà cây còn ⇒ mã 6,
+    thông báo kèm lỗi của công cụ. Không đếm được ⇒ không xác minh được ⇒ mã 6. Đường thường cũng dừng và xác minh
+    cây: hậu duệ còn sống sau khi gốc thoát bị dừng, không thành tải ngoài của lần chạy sau.
+  - **Giới hạn còn lại.** (1) POSIX: hậu duệ tự ra phiên hay nhóm riêng (`setsid`, `setpgid`) nằm NGOÀI khả năng của
+    killpg: không bị dừng, không bị đếm, không bị báo (`test_proctree` ghi lại giới hạn này bằng một test). Job Object
+    trên Windows không có giới hạn này. `frame_report`, cargo/rustc và các tiến trình Python của kit không tự ra nhóm.
+    (2) Nhánh Windows (Job Object qua ctypes) CHƯA chạy trên Windows thật: trên home1 chỉ logic của nó được test với
+    `JobApi` giả; kịch bản mục 7 bước 6 là lần chạy đầu, chưa chạy (cần chủ dự án cho phép dùng máy dev). (3) Lệnh phụ
+    ngắn (`git`, `rustc -Vv`, `cargo -V`, `nvidia-smi`, `ps`, `powercfg`, `tasklist`, qua `subprocess.run` có hạn)
+    không đi qua `ProcessTree`: quá hạn thì chỉ chính tiến trình đó bị dừng.
 - `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.
 - Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.
 - Thời gian dự kiến cho mỗi lượt (ước lượng, chưa đo trên máy này):
@@ -288,7 +309,7 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | 3 | adapter bị TỪ CHỐI: tên do bộ vẽ báo là adapter phần mềm (WARP/llvmpipe/lavapipe) hay không chứa `RTX 5060`, chạy với `--software`, hay dòng config tuyên bố điều bộ vẽ không cho biết (backend khác `unverified`, trường của một lần chọn adapter riêng). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
 | 5 | một lần kiểm khoá sau khi mở log thất bại (mục 3.3: khoá mất, đổi, chủ khoá chết hay không còn là gpu-run.sh tổ tiên...; `LOCK_CHECK` của lần kiểm đó, thông báo có `[lock:<mã>]`) |
-| 6 | không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát (quá hạn, khoá mất, Ctrl+C, lỗi tạo tiến trình bận, build quá hạn): driver liệt kê pid của cả cây trước khi dừng, rồi kiểm từng pid tối đa 30 s (`REAP_TIMEOUT`, mục 3.3); còn pid sống (hay không đọc được bảng tiến trình) thì dừng lượt, thông báo nêu pid còn sót, lỗi của `taskkill`/`kill` và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
+| 6 | không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát (xong, quá hạn, khoá mất, Ctrl+C, lỗi tạo tiến trình bận, build quá hạn), hay không tạo được tiến trình con trong cây có bảo đảm (Windows: gán vào Job Object lỗi; tiến trình con không chạy): sau khi dừng cây (Windows `TerminateJobObject`, POSIX `killpg`), driver chờ tối đa 30 s (`REAP_TIMEOUT`, mục 3.3) tới khi cây trống (Windows `ActiveProcesses` = 0, POSIX nhóm trống); còn tiến trình (hay không đếm được) thì dừng lượt, thông báo nêu cây và số tiến trình còn sót, lỗi của công cụ dừng và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
 | 7 | HEAD, tree, toolchain hay SHA-256 nguồn đổi giữa lượt (mục 3.0) |
 | 8 | cây làm việc không sạch (mục 3.0) trước build, sau build, cuối lượt hay trước thước đo; thông báo nêu ≤ 20 mục bẩn đầu (`XY đường dẫn` của `git status`) |
 | 9 | SHA-256 của tệp chạy đo đổi trước một lần chạy dùng GPU (mục 3.0) |
@@ -567,11 +588,12 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   `.cargo/` vào `info/exclude`). Trường hợp đầu do HEAD quyết định; trường hợp sau là lách có chủ đích, không phát hiện
   được. Tệp chưa theo dõi trong thư mục miễn trừ (`--out`, `target-gpu`) chỉ vào build qua mã đã commit trỏ tới nó.
 - **Huỷ hay lỗi giữa lượt** (Ctrl+C, lỗi đọc ống, lỗi tạo tiến trình bận của thước đo): driver dừng và thu hồi mọi
-  tiến trình con đã tạo cùng mọi hậu duệ (mục 3.3: liệt kê pid trước, kiểm từng pid sau) rồi mới thoát. Log khi đó
-  thiếu `RUN_END` hay `RTX_END`, nên parser từ chối nó. Mọi lần chờ thu hồi có hạn (`REAP_TIMEOUT` = 30 s); còn pid sống
-  ⇒ mã 6, thông báo nêu pid còn sót và lỗi của `taskkill`/`kill` (không nuốt lỗi).
-- **Chưa kiểm trên Windows thật**: nhánh ctypes (gồm Toolhelp32/`OpenProcess` của `proctree.py`), `taskkill`,
-  `tasklist`, `powercfg`, `nvidia-smi`, `GetSystemPowerStatus` chỉ được
+  tiến trình con đã tạo cùng mọi hậu duệ (mục 3.3: Windows dừng cả Job Object, POSIX dừng cả nhóm tiến trình; xác
+  minh cây trống, không theo pid) rồi mới thoát. Log khi đó thiếu `RUN_END` hay `RTX_END`, nên parser từ chối nó. Mọi
+  lần chờ thu hồi có hạn (`REAP_TIMEOUT` = 30 s); cây còn tiến trình ⇒ mã 6, thông báo nêu cây, số tiến trình còn sót
+  và lỗi của công cụ dừng (không nuốt lỗi). Giới hạn còn lại (hậu duệ tự ra nhóm trên POSIX, lệnh phụ ngắn): mục 3.3.
+- **Chưa kiểm trên Windows thật**: nhánh ctypes (gồm Job Object, `CREATE_SUSPENDED` + `AssignProcessToJobObject` +
+  `ResumeThread` của `proctree.py`), `tasklist`, `powercfg`, `nvidia-smi`, `GetSystemPowerStatus` chỉ được
   viết theo tài liệu API. Test trên home1 (Linux) chạy nhánh giả. Bước 3.1 là lần đầu các nhánh này chạy.
 
 ## 8. Kiểm của bộ công cụ (home1, không GPU)
@@ -593,16 +615,22 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   [adapter.backend]; hai adapter cùng tên khác backend: không phân biệt được, báo cáo ghi `backend=unverified`.
 - `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tên khác/backend được tuyên bố (exit 3, tên adapter trong log),
   khoá (tệp, nội dung, biến ⇒ mã 2; khoá đổi giữa lượt ⇒ mã 5), tiến trình con không thu hồi được ⇒ mã 6 trong thời
-  gian có hạn, cả trên đường thoát vì lỗi (Ctrl+C, lỗi tạo tiến trình bận). Cây tiến trình THẬT (POSIX, mục 1 của
-  Codex pathb9rtx-r5): công cụ dừng giả thất bại (đứng thay `taskkill` lỗi), cha vẫn dừng được, cháu còn sống ⇒ phải
-  báo sót pid cháu; cháu ra nhóm riêng (chỉ danh sách thu trước khi dừng thấy nó); cháu mồ côi (cha thoát trước khi
-  liệt kê); công cụ dừng thật ⇒ không sót; lần chạy quá hạn với cháu sống ⇒ mã 6; build quá hạn ⇒ mã 11 (cây đã dừng)
-  hay mã 6 (cháu sót). 7 đột biến (`TREE_MUTANTS`: chỉ kiểm cha, liệt kê sau khi dừng, tin mã thoát của công cụ, build
-  không hạn, tiến trình con không ở nhóm riêng, bỏ thành viên cùng nhóm, bỏ hậu duệ theo pid cha) phải bị bắt. Cờ thời
+  gian có hạn, cả trên đường thoát vì lỗi (Ctrl+C, lỗi tạo tiến trình bận); cây thật: `test_proctree.py` (dưới). Cờ thời
   gian: `nan`, `inf`, `0`, số âm ⇒ mã 2. HEAD/nguồn đổi trong lúc build (mã 2) hay
   giữa lượt (mã 7), cận số vòng (chạy `frame_report` thật ở `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn
   (không `taskset`, `/proc/`, không ghi/xoá khoá, run.py không tự đọc khoá hay bảng tiến trình, không ghi đè log), chạy
   trọn `--fake`, `--fake-sleep` tới được `fake_frame_report.py` (kịch bản kiểm tay mục 7, bước 5).
+- `test_proctree.py` (mục 1, 2 của Codex pathb9rtx-r6): logic Job Object với `JobApi` giả, chạy mọi nơi (job có
+  KILL_ON_JOB_CLOSE trước khi tạo tiến trình, tạo treo, gán rồi mới chạy tiếp; `ActiveProcesses` còn > 0 ⇒ báo số sót,
+  kể cả khi `TerminateJobObject` báo xong; gán/chạy tiếp lỗi ⇒ `TreeError`, không chạy ngoài job; đóng job sau cùng;
+  bố cục struct x64). Cây ba cấp THẬT trên POSIX (gốc → trung gian ĐÃ THOÁT → cháu còn sống), mỗi hậu duệ kiểm ĐỘC LẬP
+  bằng `ps` của test theo pid do chính nó ghi và dấu riêng của lần kiểm: cơ chế thật ⇒ không sót, cháu chết (gốc còn
+  chạy hay đã thoát); dừng cây giả thất bại ⇒ báo 2 tiến trình sót; chỉ dừng gốc ⇒ báo 1; đường thường để lại cháu ⇒
+  cháu bị dừng; lần chạy quá hạn ⇒ exit -1 hay mã 6; build quá hạn ⇒ mã 11 (cây đã dừng) hay mã 6; killpg không gửi khi
+  gốc đã được thu hồi; `communicate` không thu hồi gốc. Giới hạn ghi bằng test: cháu tự `setsid` ngoài khả năng của
+  killpg. 12 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi vẫn chạy tiếp, bỏ kiểm
+  `ActiveProcesses`, kiểm chỉ cha, killpg thành kill(pid), bỏ `start_new_session`, chờ gốc bằng `wait()`, killpg khi gốc
+  đã thu hồi, bỏ kết quả xác minh, đường thường không dừng cây, build không hạn) phải bị bắt.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,
