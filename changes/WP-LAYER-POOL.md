@@ -1107,8 +1107,9 @@ mô hình); I-R3 theo khoá và theo phần tử đếm trên tập của oracle
 để bộ đột biến kiểm đúng phép kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
-chuỗi 100000, lần thử 1551252
-phủ dòng R-E P1 1551252 P2 324565 P3 3525669 K0 5401486 K0M 1892719 K1 31703032 K2 31300425 K2T 3467026 K3 14944878 K4 1914626 K5 74008720 K6 1338091 E1 478869 E2 269894 E3 119645 E4 270232
+chuỗi 100000, lần thử 1565027
+phủ dòng R-E P1 1565027 P2 327189 P3 3550476 K0 5442692 K0M 1902036 K1 31892587 K2 31455366 K2T 3486349 K3 14956526 K4 1987395 K5 74360804 K6 1346168 E1 479167 E2 271565 E3 119664 E4 272104
+E1 (bộ ngẫu nhiên): ngay 59512, trùng 1276, hẹn 282876, không 135503
 một phần tử [500, 1500, 3500, 7500, 15500, 23500]
 65 phần tử: khoá 65, lần thử [500, 1500, 3500, 7500, 15500, 23500], mỗi khoá 6 lần thử theo hạn
 80 phần tử: khoá 65, lần thử [500, 1500, 3500, 7500, 15500, 23500], mỗi khoá 6 lần thử theo hạn
@@ -1120,6 +1121,7 @@ kẹp hạn đánh thức [500, 1200, 1700, 3700, 7700, 15700, 23700]
 OVERFLOW theo thành viên: thử (a) [(1200, [64])]
 headroom: tăng tới đúng biên cost_full ⇒ thử (a) [(1200, [1])]; giảm dưới cost_full ⇒ lần thử [500, 1500, 3500, 7500, 15500, 23500]; P2 chờ, headroom giảm ⇒ lần thử [500, 1500, 3500, 7500, 15500, 23500]; P2 chờ, headroom tăng tới biên ⇒ thử (a) [(1000, [0, 1])]; thành viên OVERFLOW đúng biên ⇒ thử (a) [(1200, [64])]
 hai phần tử: 12 sự kiện [(500, [0]), (1500, [0]), (2000, [1]), (3000, [1]), (3500, [0]), (5000, [1]), (7500, [0]), (9000, [1]), (15500, [0]), (17000, [1]), (23500, [0]), (25000, [1])]
+E1 (ca tất định): [('ngay', 100), ('trùng', 110), ('khung', 110, [0]), ('hẹn', 300, 610), ('không', 400, 610), ('khung', 610, [0]), ('ngay', 1200), ('khung', 1200, [0])]
 ```
 
 Ca một phần tử là `assert` (khớp I-L10 của WP-LAYER). Kẹp hạn theo `last + T_MIN` (3.4.2) có từ lần chạy đầu (suy ra
@@ -1272,7 +1274,11 @@ lần thử bị bỏ trước kết quả scope: nhả pin trước, thả 2 ô
 thả ô sống của device cũ sau mất device: pending_release 0
 callback muộn của device cũ (submit 5) sau mất device: ô của device mới vẫn chờ GPU, pending_release 1080000; sau báo của device mới: 0
 cửa sổ đứng yên, GPU xong khi không có khung: không đánh thức ⇒ pending_release 1080000, khung xin 0; hẹn bảo trì nội bộ (Q-P16 (a)) ⇒ bảo trì trả 1080000, khung xin 1, lớp F
-sổ ngẫu nhiên: trạng thái 260838, có Pending(HeldGrant) 89549, R Pending 27243, có pending_release 94615, có ô rảnh 117827 (GPU chưa xong 86828), evict_idle trước commit 1688, lần kiểm ở ngân sách không vượt phần cố định + pool 1060769, thả ô của device cũ 2960, callback muộn 1443, lần thử bị bỏ 9114
+rút ô tiến độ (lượt một: báo submit 1, 2, 3, byte về ở báo 2; lượt hai: báo 4), ngân sách ngoài pool + 2 lớp, mốc bảo trì sau lần thử cuối 1000 và 1100 ms: byte trả [1080000, 1080000], E1 ngay, trùng, khung xin 1, khung ở hạn 0, lớp F
+rút ô tiến độ (lượt một: báo submit 1, 2, 3, byte về ở báo 2; lượt hai: báo 4), ngân sách ngoài pool + 1 lớp, mốc bảo trì sau lần thử cuối 1000 và 1100 ms: byte trả [1080000, 1080000], E1 không, ngay, khung xin 1, khung ở hạn 0, lớp F
+rút ô tiến độ (lượt một: báo submit 1, 2, 3, byte về ở báo 2; lượt hai: báo 4), ngân sách ngoài pool + 0 lớp, mốc bảo trì sau lần thử cuối 1000 và 1100 ms: byte trả [1080000, 1080000], E1 không, không, khung xin 0, khung ở hạn 0, lớp -
+rút ô tiến độ (lượt một: báo submit 1, 2, 3, byte về ở báo 2; lượt hai: báo 4), ngân sách ngoài pool + 2 lớp, mốc bảo trì sau lần thử cuối 100 và 200 ms: byte trả [1080000, 1080000], E1 hẹn, hẹn, khung xin 0, khung ở hạn 1, lớp F
+sổ ngẫu nhiên: trạng thái 260838, có Pending(HeldGrant) 89549, R Pending 27243, có pending_release 94615, có ô rảnh 117827 (GPU chưa xong 86828), evict_idle trước commit 1688, lần kiểm ở ngân sách không vượt phần cố định + pool 1060769, thả ô của device cũ 2960, callback muộn 1443, lần thử bị bỏ 9114, lượt rút nhiều báo có byte 22
 QC khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
 QC khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
 QC khung 2: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
