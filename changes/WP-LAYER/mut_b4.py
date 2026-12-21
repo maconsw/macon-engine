@@ -12,13 +12,18 @@ Giới hạn thời gian: mỗi lần chạy cargo (biên dịch + test) tối �
 Quá giờ: cả nhóm tiến trình (cargo, rustc, test) bị giết; đột biến tính là TIMEOUT, KHÔNG phải bị bắt (không biết treo
 do đột biến hay do máy bận: người chạy phải xem lại), baseline quá giờ là `baseline_failed`.
 
+CHỈ POSIX (layerb4-fix9, Codex layerb4-r9 mục 4): bộ kit chỉ chạy trên home1 theo quy tắc dự án. Mỗi lần chạy cargo có
+nhóm tiến trình riêng (`start_new_session=True`); quá giờ thì `os.killpg` giết cả nhóm, kể cả cháu còn giữ pipe sau khi
+cha đã thoát, rồi kiểm nhóm đã hết. Windows không có nhóm tiến trình như vậy (`taskkill /T` theo cây PID cha, mất dấu
+cháu khi cha thoát trước), nên script từ chối chạy ở đó với thông báo rõ thay vì chạy với cách dọn kém hơn.
+
 Script GHI VÀO cây được chỉ định (rồi trả lại): chỉ chạy trên một bản sao dùng một lần (vd. bản sao của remote-check
 trên home1), không chạy trên worktree đang làm việc.
 
 Dùng: python mut_b4.py <gốc repo> [M1,M2,...]
   <gốc repo>: thư mục chứa `Cargo.toml` của workspace (bản sao); cargo chạy ở đó.
   danh sách mã (tuỳ chọn): chỉ chạy các đột biến này.
-Test cú pháp, điểm vá, mã thoát và timeout (kể cả cây tiến trình giữ pipe):
+Test cú pháp, điểm vá, mã thoát và timeout (kể cả cháu giữ pipe khi cha đã thoát; chỉ POSIX):
 `python -m unittest discover -s changes/WP-LAYER -p "test_*.py"` (từ gốc repo).
 """
 import collections
@@ -27,6 +32,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 SRC = "crates/macon-engine/src/"
 LAYER = SRC + "gpu/draw/layer.rs"
@@ -280,52 +286,76 @@ DRAIN_S = 30.0
 
 Run = collections.namedtuple("Run", "code failed compile_error out timed_out")
 
+# Hệ điều hành có nhóm tiến trình POSIX (`start_new_session`, `os.killpg`); khác thì script từ chối chạy.
+POSIX = os.name == "posix"
 
-def kill_tree(p):
-    """Giết `p` và mọi tiến trình con cháu của nó (cargo, rustc, binary test).
+NOT_POSIX = ("mut_b4.py chỉ chạy trên POSIX (home1, quy tắc dự án): cần nhóm tiến trình riêng và os.killpg để thu hồi "
+             "cả cháu còn giữ pipe khi quá giờ; Windows không được hỗ trợ.")
 
-    POSIX: `p` chạy trong phiên riêng nên giết cả nhóm (`killpg`). Windows: `taskkill /T /F` theo cây PID cha, rồi
-    `p.kill()` phòng khi `taskkill` không chạy được. Không ném lỗi khi tiến trình đã thoát.
-    """
-    if os.name == "posix":
+
+def require_posix():
+    """Từ chối chạy ngoài POSIX (`SystemExit` với thông báo rõ)."""
+    if not POSIX:
+        raise SystemExit(NOT_POSIX)
+
+
+def kill_group(p):
+    """SIGKILL cho cả nhóm tiến trình của `p` (cargo, rustc, binary test). `p` chạy với `start_new_session=True` nên
+    PGID = PID của nó; nhóm còn tồn tại cả khi `p` đã thoát mà cháu còn sống (cháu giữ pipe). Không ném lỗi khi nhóm
+    đã hết."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def group_gone(pgid, wait_s):
+    """Chờ tối đa `wait_s` giây tới khi nhóm `pgid` không còn tiến trình nào (`killpg(pgid, 0)` báo ESRCH); trả nhóm đã
+    hết chưa. Cha của nhóm phải được `wait` trước (zombie của nó vẫn thuộc nhóm); cháu bị giết do init hay subreaper
+    thu hồi."""
+    deadline = time.monotonic() + wait_s
+    while True:
         try:
-            os.killpg(p.pid, signal.SIGKILL)
+            os.killpg(pgid, 0)
         except ProcessLookupError:
+            return True
+        except PermissionError:
             pass
-        return
-    try:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False, timeout=DRAIN_S)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    try:
-        p.kill()
-    except OSError:
-        pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
 
 
 def run(cmd=None, timeout=None):
-    """Chạy `cmd` (mặc định `TEST`) với `MACON_REQUIRE_GPU=1`, tối đa `timeout` giây (mặc định `TIMEOUT_S`).
+    """Chạy `cmd` (mặc định `TEST`) với `MACON_REQUIRE_GPU=1`, tối đa `timeout` giây (mặc định `TIMEOUT_S`), trong
+    nhóm tiến trình riêng. Chỉ POSIX (`require_posix`).
 
-    Quá giờ: giết cả cây tiến trình (`kill_tree`), đọc nốt đầu ra tối đa `DRAIN_S` giây (pipe còn bị giữ thì bỏ phần
-    còn lại) và trả `timed_out=True`; không bao giờ chờ quá `timeout + DRAIN_S` (cộng thời gian `taskkill`).
+    Quá giờ: giết cả nhóm (`kill_group`), đọc nốt đầu ra tối đa `DRAIN_S` giây (pipe còn bị giữ thì bỏ phần còn lại),
+    thu hồi `p`, kiểm nhóm đã hết (`group_gone`, tối đa `DRAIN_S` giây; còn thì ghi chú vào đầu ra) và trả
+    `timed_out=True`; không bao giờ chờ quá `timeout + 3 · DRAIN_S`.
     """
+    require_posix()
     cmd = TEST if cmd is None else cmd
     timeout = TIMEOUT_S if timeout is None else timeout
     # Biên dịch tăng dần giữa các đột biến (remote-check đặt CARGO_INCREMENTAL=0 cho cổng).
     env = dict(os.environ, MACON_REQUIRE_GPU="1", CARGO_INCREMENTAL="1")
-    posix = os.name == "posix"
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                         errors="replace", env=env, start_new_session=posix)
+                         errors="replace", env=env, start_new_session=True)
     try:
         stdout, stderr = p.communicate(timeout=timeout)
         timed_out = False
     except subprocess.TimeoutExpired:
-        kill_tree(p)
+        kill_group(p)
         try:
             stdout, stderr = p.communicate(timeout=DRAIN_S)
         except subprocess.TimeoutExpired:
-            stdout, stderr = "", f"(pipe còn bị giữ {DRAIN_S:g} s sau khi giết cây tiến trình; bỏ phần còn lại)"
+            stdout, stderr = "", f"(pipe còn bị giữ {DRAIN_S:g} s sau khi giết nhóm tiến trình; bỏ phần còn lại)"
+        try:
+            p.wait(timeout=DRAIN_S)
+        except subprocess.TimeoutExpired:
+            pass
+        if not group_gone(p.pid, DRAIN_S):
+            stderr = (stderr or "") + f"\n(nhóm tiến trình {p.pid} còn tiến trình sau {DRAIN_S:g} s)"
         timed_out = True
     out = (stdout or "") + (stderr or "")
     failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
@@ -388,6 +418,9 @@ def selected(only):
 def main(argv, runner=None):
     """Chạy bộ đột biến; trả mã thoát (0 chỉ khi mọi đột biến được chọn bị bắt). `runner`: thay `run` (self-test)."""
     runner = run if runner is None else runner
+    if not POSIX:
+        print(NOT_POSIX, file=sys.stderr)
+        return 2
     if len(argv) not in (1, 2):
         print(__doc__)
         return 2

@@ -4,7 +4,8 @@ Chạy từ gốc repo: python -m unittest discover -s changes/WP-LAYER -p "test
 
 Nạp được script (cú pháp), mã đột biến duy nhất, và với mã THẬT của repo: mỗi đoạn cần thay xuất hiện đúng một lần và
 khác đoạn thay vào. Đổi mã mà quên bộ đột biến thì test này đỏ. Mã thoát (0 chỉ khi mọi đột biến bị bắt), cách phân
-loại kết quả và giới hạn thời gian của `run` kiểm trên cây tạm với bộ chạy giả hay lệnh Python ngủ.
+loại kết quả và giới hạn thời gian của `run` kiểm trên cây tạm với bộ chạy giả hay lệnh Python ngủ. Bộ kit chỉ POSIX
+(home1): test tiến trình bỏ qua ở nơi khác, test từ chối chạy ngoài POSIX chạy mọi nơi.
 """
 
 import os
@@ -135,6 +136,35 @@ class Classify(unittest.TestCase):
         self.assertEqual(mut_b4.classify(fake(timed_out=True), "compile"), "TIMEOUT")
 
 
+class NotPosix(unittest.TestCase):
+    """Ngoài POSIX script từ chối chạy với thông báo rõ (layerb4-fix9): không chạy cargo, không đổi tệp."""
+
+    def test_run_refuses(self):
+        with mock.patch.object(mut_b4, "POSIX", False), mock.patch.object(mut_b4.subprocess, "Popen") as popen:
+            with self.assertRaises(SystemExit) as raised:
+                mut_b4.run([sys.executable, "-c", "pass"], timeout=5)
+        self.assertIn("POSIX", str(raised.exception.code))
+        popen.assert_not_called()
+
+    def test_main_refuses(self):
+        runner = mock.Mock()
+        with mock.patch.object(mut_b4, "POSIX", False):
+            self.assertEqual(mut_b4.main(["."], runner=runner), 2)
+        runner.assert_not_called()
+
+
+def alive(pid):
+    """Tiến trình `pid` còn tồn tại không (zombie chưa thu hồi cũng tính là còn)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@unittest.skipUnless(mut_b4.POSIX, "bộ kit chỉ chạy trên POSIX")
 class Timeout(unittest.TestCase):
     def test_run_kills_after_timeout(self):
         start = time.monotonic()
@@ -143,18 +173,22 @@ class Timeout(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 30, "tiến trình bị giết, không đợi hết 60 s")
 
     # Tiến trình con tạo một cháu ngủ (cháu kế thừa stdout/stderr, tức pipe của `run`), ghi PID cháu ra tệp (ghi tệp
-    # tạm rồi đổi tên: tệp có mặt là đủ nội dung) rồi tự ngủ: giết riêng con thì cháu còn giữ pipe và `communicate()`
-    # không hạn chờ tới khi cháu thoát (như cargo/rustc).
-    TREE = ("import os, subprocess, sys, time; "
-            "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)']); "
-            "f = open(sys.argv[1] + '.tmp', 'w'); f.write(str(g.pid)); f.close(); "
-            "os.replace(sys.argv[1] + '.tmp', sys.argv[1]); time.sleep(90)")
+    # tạm rồi đổi tên: tệp có mặt là đủ nội dung) rồi tự ngủ (TREE: cha còn sống lúc quá giờ) hay thoát ngay (ORPHAN: cha
+    # thoát trước cháu, như cargo thoát mà rustc hay binary test còn giữ pipe). `communicate()` không hạn chờ tới khi
+    # cháu thoát.
+    SPAWN = ("import os, subprocess, sys, time; "
+             "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)']); "
+             "f = open(sys.argv[1] + '.tmp', 'w'); f.write(str(g.pid)); f.close(); "
+             "os.replace(sys.argv[1] + '.tmp', sys.argv[1]); ")
+    TREE = SPAWN + "time.sleep(90)"
+    ORPHAN = SPAWN + "sys.exit(0)"
 
     # Giây tối đa chờ tín hiệu sẵn sàng (tệp PID của cháu) trước khi đồng hồ `timeout` của `run` bắt đầu.
     READY_S = 120.0
 
-    def run_tree(self, timeout):
-        """`run` trên cây con + cháu; trả (kết quả, giây từ lúc cháu sẵn sàng tới khi `run` trả). Dọn cháu nếu nó còn sống.
+    def run_tree(self, script, timeout):
+        """`run` trên con + cháu; trả (kết quả, giây từ lúc cháu sẵn sàng tới khi `run` trả, PID cháu, cháu còn sống lúc
+        `run` trả, nhóm tiến trình của con còn tiến trình lúc `run` trả). Dọn cháu nếu nó còn sống.
 
         Đồng hồ `timeout` chỉ bắt đầu khi cháu đã có (tệp PID): lần `communicate` đầu của `run` thăm dò tệp đó tối đa
         `READY_S` giây trước khi chờ, nên máy bận khởi động chậm không làm cây bị giết trước khi có cháu (test sẽ không
@@ -163,48 +197,83 @@ class Timeout(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = os.path.join(tmp, "grandchild.pid")
             ready = []
+            pgids = []
             ready_s = self.READY_S
 
             class Synced(subprocess.Popen):
                 def communicate(self, input=None, timeout=None):
                     if not ready:
+                        pgids.append(self.pid)
                         deadline = time.monotonic() + ready_s
-                        while (not os.path.exists(pid_file) and self.poll() is None
-                               and time.monotonic() < deadline):
+                        while not os.path.exists(pid_file) and time.monotonic() < deadline:
                             time.sleep(0.05)
                         ready.append(time.monotonic())
                     return super().communicate(input, timeout)
 
             with mock.patch.object(mut_b4.subprocess, "Popen", Synced):
-                result = mut_b4.run([sys.executable, "-c", self.TREE, pid_file], timeout=timeout)
+                result = mut_b4.run([sys.executable, "-c", script, pid_file], timeout=timeout)
             elapsed = time.monotonic() - ready[0]
             self.assertTrue(os.path.exists(pid_file), f"cháu chưa sẵn sàng sau {self.READY_S:g} s")
             with open(pid_file) as f:
                 pid = int(f.read())
+            # Cháu bị giết được init hay subreaper thu hồi (không tức thì): chờ ngắn trước khi kết luận còn sống.
+            deadline = time.monotonic() + 5
+            while alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            grandchild_alive = alive(pid)
+            group_left = not mut_b4.group_gone(pgids[0], 0)
             try:
-                os.kill(pid, signal.SIGTERM)
+                os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-        return result, elapsed
+        return result, elapsed, grandchild_alive, group_left
 
     def test_run_kills_tree_holding_pipe(self):
-        result, elapsed = self.run_tree(timeout=5)
-        self.assertTrue(result.timed_out)
-        # Giết cả cây thì pipe đóng ngay: xa dưới `timeout + DRAIN_S`.
-        self.assertLess(elapsed, 5 + mut_b4.DRAIN_S / 2, "cháu còn giữ pipe: cây tiến trình chưa bị giết")
-
-    def test_run_bounded_when_pipe_stays_held(self):
-        # Giết riêng con (giả lập cháu thoát khỏi cây): đọc nốt pipe có hạn `DRAIN_S`, trả TIMEOUT, không treo.
-        with mock.patch.object(mut_b4, "kill_tree", lambda p: p.kill()), mock.patch.object(mut_b4, "DRAIN_S", 2.0):
-            result, elapsed = self.run_tree(timeout=5)
+        # Ca quá hạn, cha còn sống.
+        result, elapsed, grandchild_alive, group_left = self.run_tree(self.TREE, timeout=5)
         self.assertTrue(result.timed_out)
         self.assertEqual(mut_b4.classify(result), "TIMEOUT")
-        self.assertLess(elapsed, 5 + 2 + 20, "chờ pipe không hạn")
+        # Giết cả nhóm thì pipe đóng ngay: xa dưới `timeout + DRAIN_S`.
+        self.assertLess(elapsed, 5 + mut_b4.DRAIN_S / 2, "cháu còn giữ pipe: nhóm tiến trình chưa bị giết")
+        self.assertFalse(grandchild_alive, "cháu còn sống")
+        self.assertFalse(group_left, "nhóm tiến trình còn tiến trình")
+
+    def test_run_reaps_grandchild_after_parent_exits(self):
+        # Codex layerb4-r9 mục 4: cha thoát trước cháu, cháu giữ pipe. Giết theo PID cha (`p.kill()`, `taskkill /T`)
+        # không tới cháu; giết theo nhóm thì tới.
+        with mock.patch.object(mut_b4, "DRAIN_S", 10.0):
+            result, elapsed, grandchild_alive, group_left = self.run_tree(self.ORPHAN, timeout=5)
+        self.assertTrue(result.timed_out)
+        self.assertEqual(mut_b4.classify(result), "TIMEOUT")
+        self.assertFalse(grandchild_alive, "cháu (cha đã thoát) còn sống: không bị thu hồi")
+        self.assertFalse(group_left, "nhóm tiến trình còn tiến trình")
+        self.assertLess(elapsed, 5 + 5, "cháu còn giữ pipe tới hết DRAIN_S")
+
+    def test_run_bounded_when_pipe_stays_held(self):
+        # Giết riêng con (giả lập cháu thoát khỏi nhóm): đọc nốt pipe có hạn `DRAIN_S`, trả TIMEOUT, không treo, và ghi
+        # chú nhóm còn tiến trình.
+        with mock.patch.object(mut_b4, "kill_group", lambda p: p.kill()), mock.patch.object(mut_b4, "DRAIN_S", 2.0):
+            result, elapsed, _, _ = self.run_tree(self.TREE, timeout=5)
+        self.assertTrue(result.timed_out)
+        self.assertEqual(mut_b4.classify(result), "TIMEOUT")
+        self.assertIn("còn tiến trình", result.out)
+        self.assertLess(elapsed, 5 + 3 * 2 + 20, "chờ pipe không hạn")
 
     def test_run_within_timeout(self):
-        result = mut_b4.run([sys.executable, "-c", "print('test a::b ... FAILED')"], timeout=60)
+        # Hoàn tất bình thường: mã thoát và test đỏ đọc từ đầu ra, không quá giờ, nhóm không còn tiến trình.
+        pgids = []
+
+        class Recorded(subprocess.Popen):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                pgids.append(os.getpgid(self.pid))
+
+        with mock.patch.object(mut_b4.subprocess, "Popen", Recorded):
+            result = mut_b4.run([sys.executable, "-c", "print('test a::b ... FAILED')"], timeout=60)
         self.assertFalse(result.timed_out)
         self.assertEqual((result.code, result.failed), (0, ["a::b"]))
+        self.assertNotEqual(pgids[0], os.getpgrp(), "con chạy trong nhóm tiến trình riêng")
+        self.assertTrue(mut_b4.group_gone(pgids[0], 5), "nhóm tiến trình còn tiến trình")
 
 
 if __name__ == "__main__":
