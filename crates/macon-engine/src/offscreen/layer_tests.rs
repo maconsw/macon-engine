@@ -2280,6 +2280,82 @@ fn layer_b4_skips_nested_content() {
     same(&image, &want, "lớp trong viewport bị bỏ");
 }
 
+/// Lớp chỉ chứa nội dung lồng (Codex layerb4-r6 mục 2; quyết định PM: nhất quán với I-L1): nội dung lớp `o = 0,5` chỉ
+/// có viewport, lớp con, cả hai trong một `Clip`, hay một viewport cùng một `Clip` nằm ngoài đích. Biên rỗng nên D-L
+/// cull ở L3 trước khi dựng, nhưng phần tử lồng vẫn bị bỏ vì hạn chế b4 (đường vẽ thẳng các phần tử đó thì có vẽ), nên
+/// L3 đếm đúng số mà đường vẽ nội dung lớp đếm: so với cùng nội dung thêm một rect (lớp được dựng, L7). `Clip` ngoài đích
+/// không được duyệt ở cả hai đường. Ảnh L3 là nền.
+#[test]
+fn layer_b4_nested_only_culled_counts_same() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (96.0, 32.0);
+    let viewport = || {
+        ViewportPrimitive::new(
+            rect(28.0, 4.0, 44.0, 20.0),
+            color(lr::GREEN),
+            list_of(&[solid(rect(2.0, 2.0, 8.0, 8.0), color(lr::BLUE))]),
+        )
+    };
+    let child = || red_layer(rect(48.0, 4.0, 64.0, 20.0), 0.5);
+    let mut only_viewport = DisplayList::new();
+    only_viewport.push_viewport(viewport());
+    let mut only_child = DisplayList::new();
+    only_child.push_layer(child());
+    let mut both = DisplayList::new();
+    both.push_viewport(viewport());
+    both.push_layer(child());
+    let mut clip_both = DisplayList::new();
+    clip_both.push_clip(clipped(rect(0.0, 0.0, 96.0, 32.0), both));
+    let mut off_clip = DisplayList::new();
+    off_clip.push_viewport(viewport());
+    off_clip.push_clip(clipped(
+        rect(200.0, 0.0, 240.0, 32.0),
+        list_of(&[solid(rect(0.0, 0.0, 1.0, 1.0), color(lr::RED))]),
+    ));
+    off_clip.push_viewport(viewport());
+    let mut off_inner = DisplayList::new();
+    off_inner.push_viewport(viewport());
+    let mut off_clip_nested = DisplayList::new();
+    off_clip_nested.push_viewport(viewport());
+    off_clip_nested.push_clip(clipped(rect(200.0, 0.0, 240.0, 32.0), off_inner));
+    let (blank, _) = rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
+    for (what, content, n) in [
+        ("viewport", only_viewport, 1),
+        ("lớp con", only_child, 1),
+        ("viewport và lớp con trong Clip", clip_both, 2),
+        ("hai viewport, Clip rỗng ngoài đích", off_clip, 2),
+        ("viewport trong Clip ngoài đích", off_clip_nested, 1),
+    ] {
+        layer_hooks::reset();
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content.clone(), 0.5));
+        let (image, _) = rig.draw(&list, size, 1.0, Color::WHITE);
+        assert_eq!(only_record(what).row, LayerRow::L3, "{what}: tiền đề");
+        assert_eq!(
+            rig.r.gpu.layer_counts.nested_skipped, n,
+            "{what}: L3, nested_skipped"
+        );
+        same(&image, &blank, what);
+        layer_hooks::reset();
+        let mut built = list_of(&[solid(rect(8.0, 4.0, 24.0, 20.0), color(lr::RED))]);
+        for p in content.iter() {
+            built.push(p.clone());
+        }
+        let mut list = DisplayList::new();
+        list.push_layer(layer(built, 0.5));
+        rig.draw(&list, size, 1.0, Color::WHITE);
+        assert_eq!(only_record(what).row, LayerRow::L7, "{what}: tiền đề");
+        assert_eq!(
+            rig.r.gpu.layer_counts.nested_skipped, n,
+            "{what}: L7, nested_skipped"
+        );
+    }
+}
+
 /// Nội dung lồng bị bỏ (b4) không góp biên của lớp (Codex layerb4-r4 mục 1–2): lớp `o = 0,5` chứa hai rect chồng nhau
 /// và một viewport (ca 1) hoặc một lớp con (ca 2) phủ cả đích 96 × 64 px. Ngân sách GPU = phần giữ + `bytes(V)` của hai
 /// rect + 1.024: đủ target của hai rect, thiếu xa target cả đích. Lượt biên mà tính nội dung lồng thì `V` = cả đích,

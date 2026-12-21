@@ -184,8 +184,11 @@ impl DisplayList { pub fn push_layer(&mut self, layer: LayerPrimitive); }
     (3.10); lùi có hình ở b5 (`fallback_shape_scissors_bbox`); tint viewport và tint ghép lớp con trong lớp lùi ở b6, cùng
     lúc viewport trong lớp và lớp lồng vẽ được (`fallback_b6_viewport_and_child_scaled`); lùi lồng ở b7. b4–b5 chưa vẽ
     `Viewport` hay `Layer` trong nội dung lớp (b4 vẽ một tầng): mọi phần tử như vậy trong nội dung lớp (dù lớp có target,
-    làm phẳng hay lùi) bị bỏ và đếm ở bộ đếm `pub(crate)` `nested_in_layer_skipped` (như viewport trong viewport hôm nay,
-    `gpu/draw.rs:1559-1563`); test `layer_b4_skips_nested_content`; b6 bỏ hạn chế, bộ đếm và test này. Khi công khai ở b8,
+    làm phẳng hay lùi) bị bỏ và đếm ở bộ đếm `pub(crate)` `LayerCounters::nested_skipped` (như viewport trong viewport
+    hôm nay, `gpu/draw.rs:1559-1563`); lớp mà D-L cull ở L3 (biên rỗng vì nội dung chỉ có phần tử như vậy) cũng đếm
+    đúng số đó, như khi nội dung được vẽ (`layer_bounds::nested_skipped`, layerb4-fix6); L1 (`o = 0`) và L2 (ngoài vùng
+    vẽ) không duyệt nội dung nên không đếm; test `layer_b4_skips_nested_content`,
+    `layer_b4_nested_only_culled_counts_same`; b6 bỏ hạn chế, bộ đếm và test này. Khi công khai ở b8,
     mọi đường lùi đã có test.
 
 ### 3.2 Phạm vi V1 và những gì KHÔNG làm

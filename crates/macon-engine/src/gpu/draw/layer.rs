@@ -43,7 +43,7 @@ use crate::gpu::clip::PixelRect;
 use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::effect_bounds::quad_pixels;
 use crate::gpu::instance::write_floats;
-use crate::gpu::layer_bounds::{DRAW_NESTING, content_bounds, layer_shape_box};
+use crate::gpu::layer_bounds::{DRAW_NESTING, content_bounds, layer_shape_box, nested_skipped};
 use crate::gpu::layer_decide::{
     ContentBounds, Ink, LayerFacts, OpacityClass, Row, Step, contains, decide,
 };
@@ -226,6 +226,17 @@ impl Gpu {
                 } else if g.skd.is_none() {
                     Row::L2
                 } else {
+                    // Biên rỗng nhưng nội dung nằm trong vùng vẽ: lá lồng mà b4 bỏ (3.1) vẫn bị bỏ và đếm như khi nội
+                    // dung được vẽ (L4–L10 qua `add_list`), dù L3 không dựng (Codex layerb4-r6 mục 2). L1 (`o = 0`) và
+                    // L2 (ngoài vùng vẽ) không duyệt nội dung: vẽ thẳng cũng không thấy gì.
+                    if let Some(inner) = inner {
+                        self.layer_counts.nested_skipped += nested_skipped(
+                            layer.content(),
+                            scale,
+                            PixelRect::from_box(Some(inner)),
+                            DRAW_NESTING,
+                        );
+                    }
                     Row::L3
                 };
                 None

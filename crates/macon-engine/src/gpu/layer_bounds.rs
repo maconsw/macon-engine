@@ -20,8 +20,8 @@
 //! # Nội dung nào được tính vào biên (quy tắc chung với đường vẽ)
 //! Biên là cận trên của mực mà ĐƯỜNG VẼ phát ở cấp lớp này, nên chỉ lá mà đường vẽ vẽ mới góp. Lá nào được vẽ trong
 //! nội dung một lớp do MỘT định nghĩa quyết: [`Nesting::draws`] với [`DRAW_NESTING`]. Bộ vẽ (`Gpu::add_list`, nội dung
-//! lớp có target, làm phẳng hay lùi) bỏ và đếm `nested_skipped` đúng những lá mà lượt biên bỏ qua; không nơi nào khác
-//! tự quyết. b4–b5 vẽ lớp một tầng (`changes/WP-LAYER.md` 3.1): viewport và lớp lồng trong nội dung lớp không được vẽ
+//! lớp có target, làm phẳng hay lùi) bỏ và đếm `nested_skipped` đúng những lá mà lượt biên bỏ qua; lớp cull ở L3 không
+//! dựng nên đếm cùng số qua [`nested_skipped`]; không nơi nào khác tự quyết. b4–b5 vẽ lớp một tầng (`changes/WP-LAYER.md` 3.1): viewport và lớp lồng trong nội dung lớp không được vẽ
 //! nên không góp biên (hai quy tắc "viewport" và "lớp lồng" ở trên chỉ áp khi chúng được vẽ: b6 đổi
 //! [`DRAW_NESTING`]). Cây kế hoạch của b3 (test) mô hình hoá V1 đầy đủ với `Nesting::Full` (chỉ có trong test).
 //!
@@ -74,6 +74,36 @@ impl Nesting {
             },
         }
     }
+}
+
+/// Số lá của `list` mà đường vẽ nội dung lớp (`Gpu::add_list`, `in_layer`) bỏ và đếm `nested_skipped` khi vẽ trong clip
+/// `clip`: cùng cách duyệt (nhóm clip giao rỗng không duyệt, segment như nội dung tại chỗ). Lớp mà D-L cull ở L3 (biên
+/// rỗng vì chỉ chứa lá như vậy) không dựng nên đếm bằng hàm này: cùng số như khi nội dung được vẽ (Codex layerb4-r6 mục 2).
+pub(crate) fn nested_skipped(
+    list: &DisplayList,
+    scale: f32,
+    clip: PixelRect,
+    nesting: Nesting,
+) -> u32 {
+    let mut count = 0;
+    for primitive in list.iter() {
+        if !nesting.draws(primitive) {
+            count += 1;
+            continue;
+        }
+        count += match primitive {
+            Primitive::Clip(group) => match group.shape() {
+                ClipShape::Rect(rect) => clip
+                    .intersect(PixelRect::from_clip(rect, scale))
+                    .map_or(0, |inner| {
+                        nested_skipped(group.content(), scale, inner, nesting)
+                    }),
+            },
+            Primitive::Segment(segment) => nested_skipped(segment.content(), scale, clip, nesting),
+            _ => 0,
+        };
+    }
+    count
 }
 
 /// Biên nội dung của `list` ở `scale`, cắt theo clip tổ tiên `clip` (pixel, toạ độ khung), chỉ gồm lá mà `nesting` cho
