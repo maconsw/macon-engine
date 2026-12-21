@@ -967,7 +967,8 @@ def main(argv):
         caught = check_docs(mutated, items)
         if caught:
             named_killed += 1
-            print(f"ĐỘT BIẾN có tên {anchor} {old!r} ⇒ {new!r}: bắt bởi {caught[0]}")
+            print(f"ĐỘT BIẾN có tên (neo {anchor!r}, giá trị thay bằng {new!r}): bị bắt, {len(caught)} lỗi, lỗi đầu ở "
+                  f"{caught[0].split(' ')[0]}")
         else:
             survived.append(f"có tên: {anchor} {old!r} ⇒ {new!r}")
     pin_killed = 0
