@@ -106,8 +106,11 @@ path trong lượt nhiều path như hôm nay. Buffer path tạo mỗi khung m�
 lớp chỉ có lượt nhiều path (như `main`); 3 (đỉnh 8 B, chỉ số, bản ghi instance) khi lớp chỉ có path đứng riêng, có path
 không thường trú; 1 (bản ghi instance) khi mọi path của lớp đứng riêng và đã thường trú; tới 4 khi lớp có cả hai loại
 (đỉnh 12 B, đỉnh 8 B, chỉ số chung, bản ghi instance). Số lời gọi vẽ path = số lượt `Path` + `LonePath` = như `main` (Q-F6).
-600 khung tĩnh (10 s ở 60 Hz), H3: hôm nay 310.742.400 B tải lên; thường trú 448.456 B. H2 và H3 thường trú cùng lúc:
-592.896 B (0,57 MiB) GPU; thêm H4: 718.496 B (0,69 MiB). H1 không đổi so với `main`.
+600 khung tĩnh (10 s ở 60 Hz), H3: hôm nay 310.742.400 B tải lên; thường trú, tính từ kho rỗng theo từng khung (khung 1
+không thường trú 426.892 B; khung 2 nâng lên: lưới 426.856 B vào buffer thường trú cộng 36 B; 598 khung sau, 36 B mỗi
+khung): 875.312 B; tính từ kho đã thường trú (600 × 36 B): 21.600 B. H2 và H3 thường trú cùng lúc: 592.896 B (0,57 MiB)
+GPU; thêm H4: 718.496 B (0,69 MiB). H1 không đổi so với `main`. Mọi số ở đây là số học trên V, I, P, không phải benchmark
+GPU hay CPU (chủ dự án 2026-12-21); thời gian chỉ đo ở f7.
 **Lịch sử b9 (không nghiệm thu):** khung cuối của B3 (100 nét chuỗi Bézier `s2`, trúng cache; một lượt nhiều path, nên
 không hưởng lợi của H-1b) tốn 85–91 ms `encode_ns` và 47–49 ms `upload_ns` trên llvmpipe; Δ`upload_ns` H1..H3 148–216 µs/MiB, tức tải lên tỉ lệ theo
 byte, nên giảm byte là đòn bẩy chính.
@@ -150,8 +153,8 @@ byte, nên giảm byte là đòn bẩy chính.
 - Oracle 2 (`winding_oracle`, khoảng cách tới đường tâm ≤ w/2) **đã độc lập với lyon**; cái thiếu là (i) công cụ đo độ lệch
   trên **nét tùy ý** (b9 ghi "không có công cụ"), (ii) tập nét UI điển hình, (iii) quy tắc "lộ ra mắt thường" có số.
 - Tính (A.3, chỉ M1, đường cong bán kính `R` làm phẳng ở `τ` = 0,05 px: góc quay giữa hai dây cung liên tiếp `θ` với
-  `cos(θ/2) = 1 − τ/R`, nên phủ thừa = `h·τ/(R − τ)`): nét ≤ 4 dp ở scale ≤ 2 (`h` ≤ 4 px) phủ thừa ≤ 0,051 px khi `R` ≥
-  4 px, ≤ 0,103 px khi `R` ≥ 2 px, ≤ 0,211 px khi `R` ≥ 1 px, 0,444 px khi `R` = 0,5 px. Cận khi `θ → 90°` (điểm gãy của
+  `cos(θ/2) = 1 − τ/R`, nên phủ thừa = `h·τ/(R − τ)`): nét ≤ 4 dp ở scale ≤ 2 (`h` ≤ 4 px) phủ thừa ≤ 0,0506 px khi `R` ≥
+  4 px, ≤ 0,1026 px khi `R` ≥ 2 px, ≤ 0,2105 px khi `R` ≥ 1 px, 0,4444 px khi `R` = 0,5 px. Cận khi `θ → 90°` (điểm gãy của
   Bézier): `0,414·h` = 1,657 px. M2, M3 không có công thức: phải đo.
 
 ## 3. Thiết kế: năm hướng, chọn hay bác
@@ -227,7 +230,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      `8·V + 4·I` đúng bằng cỡ hai buffer.
    - **Nâng lên khi ổn định**: một bộ khoá được nâng lên kho ở lần dùng thứ hai **liên tiếp** (khung `k` và `k + 1`, cùng
      `ResidentKey`). Path cuộn (dịch đổi mỗi khung) không bao giờ được nâng, nên không cấp phát GPU mỗi khung; nó đi đường
-     không thường trú (bố cục 8 B) với chi phí ≤ hôm nay (A.2: 0,81–0,84× byte).
+     không thường trú (bố cục 8 B) với chi phí ≤ hôm nay (A.2: 0,806–0,837× byte).
    - **Lịch sử nâng lên (trên CPU)**: hai thế hệ `prev`, `cur: HashSet<ResidentKey>`. `cur` ghi khoá của path đứng riêng
      **không thường trú** vẽ trong khung đang vẽ (tập: một khoá vẽ nhiều lần trong một khung ghi một lần); `prev` là `cur` của
      khung đã submit gần nhất. Path đứng riêng không thường trú có khoá trong `prev` là ứng viên nâng lên (theo trần và ngân
@@ -238,8 +241,8 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      - path mới liên tục (mỗi khung khoá khác) không bao giờ nâng, và lịch sử không lớn dần.
      Trần: `cur` giữ tối đa `MAX_PROMOTION_CANDIDATES` = 4.096 khoá; khoá sau đó (theo thứ tự list) không ghi, nên không
      nâng ở khung sau (tất định). Cỡ `ResidentKey` là 72 B (`PathKey` 40 B ở `gpu/path.rs:79-84`, `offset_bits` 16 B,
-     `FrameCoords` 16 B; kiểm bằng `size_of` ở f4), nên lịch sử ≤ 2 × 4.096 × 72 B = 589.824 B (0,56 MiB) cộng phần bảng
-     băm; byte này là CPU, không tính vào `max_cpu_bytes` (như Q-P9) và không báo trong sổ `macon.path_gpu` (sổ đó chỉ báo
+     `FrameCoords` 16 B; ước, kiểm bằng `size_of` ở f4), nên lịch sử ≤ 2 × 4.096 × 72 B = 589.824 B (0,56 MiB; A.5) cộng
+     phần bảng băm; byte này là CPU, không tính vào `max_cpu_bytes` (như Q-P9) và không báo trong sổ `macon.path_gpu` (sổ đó chỉ báo
      byte GPU); số khoá của hai thế hệ đọc qua móc chỉ test. Xoá cả hai thế hệ khi: áp lực `Low`/`Hidden`, mất device, đổi
      sổ (`attach_memory`). Lần vẽ bị bỏ trước submit không đổi thế hệ (mục vòng đời dưới). Bất biến I-F12 (a).
    - **Tạo**: `create_buffer_init` một lần (đếm `buffers_created`, `bytes_uploaded` ở khung nâng lên). Byte của mục tính
@@ -376,7 +379,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   đếm sai (họ hình thay vì cấu hình); tập hình không đổi, số được sửa.
 - **Quy tắc "lộ ra mắt thường"** (đề xuất, PM chốt trước khi đo: Q-F9): mở bước sửa khi trên tập UI có lưới nào phủ thừa
   hoặc phủ thiếu **> 0,25 px**. Lý do: 0,25 px là 5 lần tolerance 0,05 px, cỡ khoảng cách giữa các mẫu X4 chuẩn theo một trục
-  (1/4–1/2 px), nên lệch lớn hơn đổi được độ phủ một mẫu ở pixel mép trong mọi pha; mô hình M1 (A.3) dự đoán ≤ 0,211 px khi
+  (1/4–1/2 px), nên lệch lớn hơn đổi được độ phủ một mẫu ở pixel mép trong mọi pha; mô hình M1 (A.3) dự đoán ≤ 0,2105 px khi
   `R` ≥ 1 px nên ngưỡng tách được "đường cong bình thường" khỏi "điểm gãy". Không đạt chỉ dẫn tới **đề xuất** bước sửa (tự làm
   phẳng đường cong trước khi đưa lyon, nối tròn giữa các bước, xử lý nối phía trong), viết ở kế hoạch riêng, không trong WP này.
 
@@ -750,9 +753,13 @@ Báo số, không ngưỡng: `encode_ns`, `upload_ns`, `frame_ns` lớn nhất c
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
 Lệnh (từ gốc repo): `python -X utf8 changes/WP-PATH-PERF2/model.py --check` (`-X utf8` cần trên Windows: bảng mã mặc
-định làm `print` lỗi `UnicodeEncodeError`). `--check` so **đúng bằng** mọi số đăng ký (A dọc của bản sao = bộ đếm probe b9
-ở 1.000 và 10.000 đoạn, `A` ngang, phần đếm cặp, `u` ngang, byte A.2, số lưới và bán kính `UI-S` của A.4), không dung sai; chỉ dòng 15.000–25.000 đoạn của A.1
-là ước lượng, kiểm theo chiều (≤ `U_PATH` tới ít nhất 20.000 đoạn), không kiểm số. Đầu ra (2026-12-21):
+định làm `print` lỗi `UnicodeEncodeError`). Một nguồn số: mọi số mô hình sinh ra nằm trong một bảng (khoá → giá trị), và
+`--check` (i) so bảng đó **đúng bằng** bảng `EXPECTED` (cùng tập khoá; gồm A.1 cả dòng ước lượng 15.000–25.000 đoạn, A.2 cả
+tổng 600 khung, A.3 làm tròn 4 chữ số như in, A.4), không dung sai; (ii) kiểm các quan hệ (A dọc bản sao = bộ đếm probe b9,
+A ngang < A dọc, lượt nhiều path giữ byte `main`, tổng 600 khung = khung 1 + khung 2 + 598 khung thường trú, ...); (iii) so
+khối `text` dưới đây với từng dòng đầu ra của chính lần chạy; (iv) kiểm số trích ở thân bài (danh sách `BODY_CITED`, viết
+theo kiểu Việt) có mặt và số cũ đã sửa (`STALE`) không còn. Dòng 15.000–25.000 đoạn là ước lượng về **nghĩa** (phần đếm cặp
+lấy tỉ lệ theo đoạn), còn phép tính tất định nên số được kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 
 ```text
 ## A.1 Hoạt động quét A của vùng tô biểu đồ (dọc so ngang) và công u
@@ -771,10 +778,11 @@ là ước lượng, kiểm theo chiều (≤ `U_PATH` tới ít nhất 20.000 �
 - H2: hôm nay 206,072 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 166,076 B/khung (0.806×, +3 buffer path mỗi lớp); thường trú: 166,040 B một lần, rồi 36 B/khung (0.00017×, +1 buffer path mỗi lớp)
 - H3: hôm nay 517,904 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 426,892 B/khung (0.824×, +3 buffer path mỗi lớp); thường trú: 426,856 B một lần, rồi 36 B/khung (0.00007×, +1 buffer path mỗi lớp)
 - H4: hôm nay 154,400 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 129,200 B/khung (0.837×, +3 buffer path mỗi lớp); thường trú: 125,600 B một lần, rồi 3,600 B/khung (0.02332×, +1 buffer path mỗi lớp)
-- H2, 600 khung tĩnh: hôm nay 123,643,200 B; thường trú 187,640 B; cuộn (offset đổi mỗi khung, không nâng lên): 99,645,600 B
-- H3, 600 khung tĩnh: hôm nay 310,742,400 B; thường trú 448,456 B; cuộn (offset đổi mỗi khung, không nâng lên): 256,135,200 B
-- H4, 600 khung tĩnh: hôm nay 92,640,000 B; thường trú 2,285,600 B; cuộn (offset đổi mỗi khung, không nâng lên): 77,520,000 B
+- H2, 600 khung tĩnh: hôm nay 123,643,200 B; thường trú từ kho rỗng (khung 1 không thường trú, khung 2 nâng lên, từ khung 3 thường trú) 353,680 B; từ kho đã thường trú 21,600 B; cuộn (offset đổi mỗi khung, không nâng lên): 99,645,600 B
+- H3, 600 khung tĩnh: hôm nay 310,742,400 B; thường trú từ kho rỗng (khung 1 không thường trú, khung 2 nâng lên, từ khung 3 thường trú) 875,312 B; từ kho đã thường trú 21,600 B; cuộn (offset đổi mỗi khung, không nâng lên): 256,135,200 B
+- H4, 600 khung tĩnh: hôm nay 92,640,000 B; thường trú từ kho rỗng (khung 1 không thường trú, khung 2 nâng lên, từ khung 3 thường trú) 2,411,200 B; từ kho đã thường trú 2,160,000 B; cuộn (offset đổi mỗi khung, không nâng lên): 77,520,000 B
 - byte GPU thường trú, H2 và H3 cùng lúc: 592,896 B (0.57 MiB); thêm H4: 718,496 B (0.69 MiB)
+- số học trên V, I, P; không phải benchmark GPU hay CPU (thời gian đo ở f7, mục 7.2)
 ## A.3 Phủ thừa M1 của nét Round/Round: h·τ/(R − τ) (h = nửa bề rộng px, τ = 0,05 px, R = bán kính cong px)
 - R = 0.5 px: phủ thừa lớn nhất (w ≤ 4 dp, scale ≤ 2) = 0.4444 px
 - R = 1.0 px: phủ thừa lớn nhất (w ≤ 4 dp, scale ≤ 2) = 0.2105 px
@@ -784,13 +792,20 @@ là ước lượng, kiểm theo chiều (≤ `U_PATH` tới ít nhất 20.000 �
 ## A.4 Tập nét UI của H-4 (3.4, D7)
 - 11 cấu hình × 5 bề rộng × 4 scale = 220 lưới Round/Round; cộng 220 lưới Miter/Butt đối chứng: 440
 - UI-S: bán kính cong nhỏ nhất (quét) = 0.500000 dp; tại t = 0,5: [0.5, 0.5] dp
+## A.5 Số của thiết kế kho (3.1 mục 2)
+- ResidentKey: 40 + 16 + 16 = 72 B; lịch sử hai thế hệ ≤ 2 × 4,096 × 72 = 589,824 B (0.56 MiB), chưa gồm bảng băm
+- trần ứng viên: 5,000 tam giác, lưới 36 B mỗi tam giác, tổng 180,000 B < trần 8,388,608 B: True; khung 2 nâng 4,096, khung 3 nâng 904
 MODEL_CHECK=OK
 ```
 
 - A.1 khớp **đúng** bộ đếm `A` của probe b9 ở 1.000 và 10.000 đoạn (bản sao `Lcg`, `chart_points`, `sweep_activity` của mã
   sản phẩm). Phần đếm cặp (`3·tests + 1.300·far + ⌊far²/16⌋`) suy từ `u` đầy đủ đã ghi, coi là không phụ thuộc hướng quét
   (đếm cặp dùng hộp bao). Cỡ lớn nhất (22.000 đoạn) là ước lượng: phần đếm cặp lấy tỉ lệ theo số đoạn.
-- A.2 chỉ dùng V, I, P (tất định). Không có số thời gian nào trong mô hình.
+- A.2 chỉ dùng V, I, P (tất định). Không có số thời gian nào trong mô hình, và số byte không phải benchmark GPU hay CPU
+  (chủ dự án 2026-12-21). Tổng 600 khung tính theo từng khung (`upload_series`): từ kho rỗng, khung 1 không thường trú,
+  khung 2 nâng lên (tải lưới vào buffer thường trú cộng bản ghi), từ khung 3 chỉ bản ghi; "từ kho đã thường trú" là 600 khung
+  chỉ bản ghi.
 - A.3 chỉ mô hình M1 trên cung tròn làm phẳng đúng `τ`; M2, M3 không có trong mô hình.
+- A.5 tính số của thiết kế kho dùng ở 3.1 mục 2 và test `the_candidate_cap_defers_the_rest` (cỡ khoá là ước, f4 kiểm).
 - A.4 đếm tập nét UI của 3.4 (11 mã) và kiểm bán kính cong nhỏ nhất của `UI-S` = 0,5 dp đúng bằng (tại `t` = 0,5 mỗi
   cubic: `3·g²/(8·h)`, `g` = 4, `h` = 12).
