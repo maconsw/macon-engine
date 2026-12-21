@@ -126,7 +126,7 @@ CONFIG_NAME = "NVIDIA GeForce RTX 5060"
 def config(kind, mode):
     return (f"PATHG config mode={kind} msaa={mode} adapter={K.enc(CONFIG_NAME)} info_name={K.enc(CONFIG_NAME)} "
             f"backend=Vulkan device_type=DiscreteGpu vendor=4318 device=1 driver=NVIDIA driver_info=1 timestamps=1 "
-            f"software_flag=0")
+            f"software_flag=0 same_name=1")
 
 
 def path_stdout(run, r, mode):

@@ -446,6 +446,8 @@ def adapter_refusal(stdout, expect):
         return f"tên adapter {name!r} không chứa {expect!r}"
     if config.get("timestamps") != "1":
         return "adapter không có TIMESTAMP_QUERY"
+    if config.get("same_name") != "1":
+        return f"same_name={config.get('same_name')!r}: cần đúng một adapter có tên đó ở backend đó"
     return None
 
 

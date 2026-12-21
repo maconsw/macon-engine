@@ -187,7 +187,7 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 |---|---|
 | 0 | xong |
 | 2 | điều kiện chạy sai: không Windows, khoá sai (mục 3.3), cây bẩn, build lỗi, log đã có |
-| 3 | adapter bị TỪ CHỐI: phần mềm/WARP/llvmpipe, không phải `DiscreteGpu`, tên không chứa `RTX 5060`, hay không có timestamp. Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
+| 3 | adapter bị TỪ CHỐI: phần mềm/WARP/llvmpipe, không phải `DiscreteGpu`, tên không chứa `RTX 5060`, không có timestamp, hay `same_name` ≠ 1 (định danh không chắc, mục 7). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
 | 5 | khoá GPU đổi hay mất giữa lượt (`LOCK_CHECK` ghi nội dung khác thẻ) |
 
@@ -280,7 +280,7 @@ Vá ngoài repo thì mã đo không qua CI (fmt, clippy, build), và PM phải d
 `crates/macon-engine/examples/frame_report.rs` và chỉ THÊM:
 
 - **`--msaa off|x4|auto`** cho `path` và `path-gpu`. Mặc định `off`. Khi có cờ, `path` in thêm một dòng `PATHG config`
-  (adapter, backend, loại thiết bị, driver, có timestamp không, cờ `--software`) sau tiêu đề. Không có cờ thì đầu ra của
+  (adapter, backend, loại thiết bị, driver, có timestamp không, cờ `--software`, `same_name`) sau tiêu đề. Không có cờ thì đầu ra của
   `path` giống từng byte như trước; kit Linux gọi `path` không có cờ.
 - **Chế độ mới `path-gpu`**: cảnh `blank` và ba cảnh `H1`, `H2`, `H3` của `path`. Mức `GpuTimings`, scale 1,5,
   5 + 200 + ≤ 8 khung mỗi cảnh. In `PATHG config`, một dòng `PATHG gpu` mỗi cảnh mỗi vòng (đủ danh sách mẫu GPU), rồi
@@ -309,6 +309,13 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
 - **Adapter**: driver từ chối adapter phần mềm. Nhưng `wgpu` có thể chọn GPU tích hợp trên laptop hai GPU; khi đó lượt bị
   từ chối với `device_type=IntegratedGpu`. Sửa bằng cài đặt "High performance GPU" của Windows cho `frame_report.exe`
   hay `python.exe`, rồi chạy lại.
+- **Định danh adapter lấy gián tiếp**: API công khai của `OffscreenRenderer` chỉ cho TÊN adapter, và việc này không thêm
+  `pub`. `frame_report` vì thế chọn adapter riêng với đúng tuỳ chọn của bộ vẽ (`test_run.py` ghim hai đoạn nguồn trùng
+  nhau) để lấy backend, loại thiết bị, vendor, device, driver, timestamp. Định danh này chỉ được tin khi: hai lần chọn
+  độc lập cho cùng `AdapterInfo` (khác ⇒ `frame_report` lỗi); tên trùng tên của bộ vẽ [adapter.same]; và đúng một
+  adapter mà wgpu liệt kê có tên đó ở backend đó (`same_name` = 1, [adapter.unique]). Máy có hai GPU cùng tên cùng
+  backend bị từ chối (mã 3) thay vì ghi định danh có thể của GPU kia. Còn lại một giả thiết không kiểm được: wgpu chọn
+  adapter tất định trong một tiến trình (bộ vẽ và lần chọn riêng chạy trong cùng tiến trình, cùng tuỳ chọn).
 - **Huỷ hay lỗi giữa lượt** (Ctrl+C, lỗi đọc ống, lỗi tạo tiến trình bận của thước đo): driver dừng và thu hồi mọi
   tiến trình con đã tạo (Windows: `taskkill /T /F` theo cây PID) rồi mới thoát. Log khi đó thiếu `RUN_END` hay
   `RTX_END`, nên parser từ chối nó.
@@ -329,5 +336,6 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   riêng nó). Parser phải cho đúng từng dòng `RTX_DATA` của khoá GPU. Các số quanh 0,5 ms và quanh tải 1,0 lõi. Đột
   biến cấu trúc thì mô hình tính lại; đột biến văn bản trên dòng cấu trúc thì phải bị từ chối. Seed: `RTX_PROP_SEED`;
   số ca: `RTX_PROP_SCALE`.
-- `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tích hợp (exit 3, tên adapter trong log), luật nguồn (không
+- `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tích hợp/`same_name` ≠ 1 (exit 3, tên adapter trong log), đoạn
+  chọn adapter của `frame_report` trùng `OffscreenRenderer::new`, luật nguồn (không
   `taskset`, `/proc/`, không ghi/xoá khoá, không ghi đè log), chạy trọn `--fake`.

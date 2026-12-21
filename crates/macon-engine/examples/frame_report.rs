@@ -1761,17 +1761,43 @@ fn pathg(section: &str, fields: &[(&str, String)]) {
     println!("PATHG {section} {}", rest.join(" "));
 }
 
-/// Dòng `PATHG config ...`: adapter mà wgpu chọn với đúng tuỳ chọn của bộ vẽ offscreen (`Instance` không display
-/// handle, `force_fallback_adapter` = `software`, còn lại mặc định), kèm tên adapter của chính bộ vẽ (`adapter`) để
-/// kit so hai tên. Kit từ chối adapter phần mềm (WARP, llvmpipe, lavapipe) và loại thiết bị khác `DiscreteGpu`.
-fn adapter_config(mode: &str, msaa: &str, engine: &str, software: bool) -> Result<(), String> {
+/// Chọn adapter với ĐÚNG tuỳ chọn của `OffscreenRenderer::new` (`Instance` không display handle,
+/// `force_fallback_adapter` = `software`, còn lại mặc định). Kit giữ hai đoạn nguồn này trùng nhau bằng test
+/// (`test_adapter_request_matches_the_renderer` của `changes/WP-PATH-perf-rtx/test_run.py`).
+fn request_adapter_like_offscreen(software: bool) -> Result<wgpu::Adapter, String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: software,
         ..Default::default()
     }))
-    .map_err(|e| format!("không lấy được thông tin adapter: {e}"))?;
+    .map_err(|e| format!("không lấy được thông tin adapter: {e}"))
+}
+
+/// Dòng `PATHG config ...`: định danh adapter của bộ vẽ offscreen, kèm tên adapter của chính bộ vẽ (`adapter`). Kit từ
+/// chối adapter phần mềm (WARP, llvmpipe, lavapipe), loại thiết bị khác `DiscreteGpu`, và định danh không chắc chắn.
+///
+/// Giới hạn: API công khai của `OffscreenRenderer` chỉ cho TÊN adapter (`adapter_name`); ví dụ không thêm API công
+/// khai. Backend, loại thiết bị, vendor, device, driver và timestamp vì thế lấy từ một lần chọn adapter riêng với đúng
+/// tuỳ chọn của bộ vẽ (`request_adapter_like_offscreen`), và chỉ được tin khi: (1) hai lần chọn độc lập cho cùng
+/// `AdapterInfo` (wgpu chọn ổn định; khác ⇒ lỗi); (2) tên trùng tên của bộ vẽ (kit so `adapter` với `info_name`);
+/// (3) trong mọi adapter mà `Instance` liệt kê, đúng một adapter có tên đó ở backend đó (`same_name` = 1, kit đòi 1). Hai
+/// GPU cùng tên cùng backend (vd. hai card giống nhau) cho `same_name` = 2 và lượt bị từ chối thay vì ghi định danh có
+/// thể sai.
+fn adapter_config(mode: &str, msaa: &str, engine: &str, software: bool) -> Result<(), String> {
+    let adapter = request_adapter_like_offscreen(software)?;
     let info = adapter.get_info();
+    let again = request_adapter_like_offscreen(software)?.get_info();
+    if again != info {
+        return Err(format!(
+            "wgpu chọn hai adapter khác nhau với cùng tuỳ chọn: {info:?} và {again:?}"
+        ));
+    }
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let same_name = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+        .iter()
+        .map(wgpu::Adapter::get_info)
+        .filter(|i| i.name == engine && i.backend == info.backend)
+        .count();
     let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
     pathg(
         "config",
@@ -1788,6 +1814,7 @@ fn adapter_config(mode: &str, msaa: &str, engine: &str, software: bool) -> Resul
             ("driver_info", kv_text(&info.driver_info)),
             ("timestamps", u8::from(timestamps).to_string()),
             ("software_flag", u8::from(software).to_string()),
+            ("same_name", same_name.to_string()),
         ],
     );
     Ok(())

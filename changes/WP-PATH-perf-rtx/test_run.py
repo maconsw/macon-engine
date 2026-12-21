@@ -58,7 +58,8 @@ def config_line(**over):
     name = over.pop("name", "NVIDIA GeForce RTX 5060")
     f = {"mode": "path-gpu", "msaa": "Off", "adapter": K.enc(name), "info_name": K.enc(over.pop("info", name)),
          "backend": "Vulkan", "device_type": "DiscreteGpu", "vendor": "4318", "device": "1", "driver": "NVIDIA",
-         "driver_info": "1", "timestamps": "1", "software_flag": "0"}
+         "driver_info": "1", "timestamps": "1", "software_flag": "0",
+         "same_name": "1"}
     f.update(over)
     return ("PATHG config " + " ".join(f"{k}={v}" for k, v in f.items()) + "\nPATHG done\n").encode()
 
@@ -127,11 +128,42 @@ class AdapterRefusalTest(unittest.TestCase):
             "mismatch": config_line(info="NVIDIA GeForce RTX 4090"),
             "expect": config_line(name="NVIDIA GeForce RTX 4090"),
             "timestamps": config_line(timestamps="0"),
+            "same_name": config_line(same_name="2"),
+            "same_name_zero": config_line(same_name="0"),
             "missing": b"PATHG done\n",
         }
         for label, out in cases.items():
             with self.subTest(label):
                 self.assertIsNotNone(R.adapter_refusal(out, "RTX 5060"))
+
+    def test_adapter_request_matches_the_renderer(self):
+        # Định danh của PATHG config lấy từ một lần chọn adapter riêng (API công khai chỉ cho tên): đoạn chọn adapter
+        # của frame_report phải trùng đoạn của `OffscreenRenderer::new`, chỉ khác tên biến cờ phần mềm.
+        def read(*parts):
+            with open(os.path.join(R.REPO, "crates", "macon-engine", *parts), encoding="utf-8") as f:
+                return f.read()
+
+        block = re.compile(r"let instance = wgpu::Instance::new\(.*?\.\.Default::default\(\)\s*\}\)\)", re.S)
+
+        def norm(text):
+            return re.sub(r"\s+", " ", text).replace("let adapter = ", "")
+
+        renderer = block.findall(read("src", "offscreen.rs"))
+        self.assertEqual(len(renderer), 1)
+        fr = read("examples", "frame_report.rs")
+        helper = fr[fr.index("fn request_adapter_like_offscreen(software: bool)"):]
+        helper = helper[:helper.index("\n}\n")]
+        mine = block.findall(helper)
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(norm(mine[0]), norm(renderer[0]).replace("config.prefer_software", "software"))
+        self.assertIn("force_fallback_adapter: software,", mine[0])
+        # Hai lần chọn độc lập phải cho cùng AdapterInfo; same_name đếm adapter cùng tên, cùng backend.
+        config = fr[fr.index("fn adapter_config("):]
+        config = config[:config.index("\n}\n")]
+        self.assertEqual(config.count("request_adapter_like_offscreen(software)?"), 2)
+        self.assertIn("if again != info {", config)
+        self.assertIn(".filter(|i| i.name == engine && i.backend == info.backend)", config)
+        self.assertIn('("same_name", same_name.to_string()),', config)
 
 
 class SourceRulesTest(unittest.TestCase):

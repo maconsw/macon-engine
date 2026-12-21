@@ -170,8 +170,10 @@ CROSS_RULES = {
     "adapter.same": ("E", "adapter (tên của bộ vẽ) = info_name (adapter wgpu chọn)"),
     "adapter.expect": ("E", "tên adapter chứa expect_adapter (không phân biệt hoa thường)"),
     "adapter.timestamps": ("E", "timestamps = 1"),
+    "adapter.unique": ("E", "same_name = 1: đúng một adapter có tên đó ở backend đó (định danh lấy từ một lần chọn "
+                            "adapter riêng mới tin được)"),
     "adapter.stable": ("E", "mọi dòng PATHG config của lượt cùng adapter, info_name, backend, device_type, vendor, "
-                            "device, driver, driver_info"),
+                            "device, driver, driver_info, same_name"),
     "adapter.header": ("E", "dòng `## path ...` của lần chạy path ghi đúng tên adapter của PATHG config"),
     "config.mode": ("E", "PATHG config: mode = kind của lần chạy, msaa = cấu hình của lần chạy"),
     # PATHM (mã ô như kit Linux).
@@ -305,7 +307,8 @@ def schemas():
     s = {k: v for k, v in L.SCHEMA.items() if k[0] == "PATHM"}
     s[("PATHG", "config")] = {"mode": en(K.KINDS), "msaa": en(K.MODES), "adapter": _enc, "info_name": _enc,
                               "backend": _enc, "device_type": _enc, "vendor": u, "device": u, "driver": _enc,
-                              "driver_info": _enc, "timestamps": en(["0", "1"]), "software_flag": en(["0", "1"])}
+                              "driver_info": _enc, "timestamps": en(["0", "1"]), "software_flag": en(["0", "1"]),
+                              "same_name": u}
     s[("PATHG", "gpu")] = {"scene": en(K.GPU_SCENES), "msaa": en(K.MODES), "round": u, "width": pu, "height": pu,
                            "scale": pr, "warmup": pu, "frames": pu, "samples": u, "warmup_excluded": u, "drained": u,
                            "gpu_p50_ns": ud, "gpu_min_ns": ud, "gpu_max_ns": ud, "gpu_ns": _ns_list,
@@ -709,11 +712,12 @@ def check_config(path, run, config, title):
 
 def identity(c):
     return tuple(c[k] for k in ("adapter", "info_name", "backend", "device_type", "vendor", "device", "driver",
-                                "driver_info"))
+                                "driver_info", "same_name"))
 
 
 def check_adapter_identity(path, n, c, expect):
-    """[adapter.software], [adapter.device], [adapter.same], [adapter.expect], [adapter.timestamps]."""
+    """[adapter.software], [adapter.device], [adapter.same], [adapter.expect], [adapter.timestamps],
+    [adapter.unique]."""
     if K.software_name(c["adapter"]) or K.software_name(c["info_name"]) or c["software_flag"] != "0":
         fail(path, n, f"adapter phần mềm {c['adapter']!r} (software_flag={c['software_flag']}): không đo trên adapter "
                       f"phần mềm", "adapter.software")
@@ -725,6 +729,9 @@ def check_adapter_identity(path, n, c, expect):
         fail(path, n, f"adapter {c['adapter']!r} không chứa {expect!r}", "adapter.expect")
     if c["timestamps"] != "1":
         fail(path, n, "adapter không có TIMESTAMP_QUERY", "adapter.timestamps")
+    if c["same_name"] != "1":
+        fail(path, n, f"same_name={c['same_name']}: không chắc định danh adapter thuộc đúng adapter của bộ vẽ",
+             "adapter.unique")
 
 
 def nearest_rank(values, p):

@@ -54,7 +54,8 @@ def config(mode, msaa, software):
                              ("backend", "Vulkan"),
                              ("device_type", K.enc(os.environ.get("RTX_FAKE_DEVICE_TYPE", "DiscreteGpu"))),
                              ("vendor", 4318), ("device", 11525), ("driver", K.enc("NVIDIA")),
-                             ("driver_info", K.enc("0.0 fake")), ("timestamps", 1), ("software_flag", int(software))])
+                             ("driver_info", K.enc("0.0 fake")), ("timestamps", 1), ("software_flag", int(software)),
+                             ("same_name", 1)])
     return name
 
 

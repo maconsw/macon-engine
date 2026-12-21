@@ -400,6 +400,7 @@ MUTATIONS = {
     "adapter.same": ("P1", lambda x: m_configs(x, info_name=K.enc("NVIDIA GeForce RTX 5060 khác"))),
     "adapter.expect": ("P1", lambda x: m_meta(x, expect_adapter=K.enc("RTX 4090"))),
     "adapter.timestamps": ("P1", lambda x: m_configs(x, timestamps="0")),
+    "adapter.unique": ("P1", lambda x: m_configs(x, same_name="2")),
     "adapter.stable": ("P1", lambda x: m_pathm(x, 4, "X4", "PATHG config ", driver_info="999")),
     "adapter.header": ("P1", m_title),
     "config.mode": ("P1", lambda x: m_pathm(x, 3, "Off", "PATHG config ", msaa="X4")),
