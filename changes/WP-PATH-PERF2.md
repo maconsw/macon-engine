@@ -1265,6 +1265,13 @@ hết ở chỗ dùng. Các hàng "đúng" là điều thiết kế tiếp tục
   Rà thêm toàn bộ kế hoạch (lớp lỗi r4, r5): bảng 8.4, 6 khẳng định hành vi sai (gồm khung cửa sổ có `NeedsRetry` vẫn
   submit, `Gpu::fit_memory` của cửa sổ không khoá, test nguồn chỉ cấm `Wait`), 2 tham chiếu trỏ sai mã, 11 tham chiếu
   lệch dòng; mọi `tệp:dòng` chuyển sang cây hiện tại. Kit đột biến 26 PF (≥ 21/26).
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `c20035e`, một lượt nối bằng `&&` với `set -o pipefail`, đầu ra
+  `cargo test` ghi vào tệp rồi mới lọc): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D
+  warnings`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo test --workspace --locked --
+  --skip offscreen_` (37 dòng `test result: ok`, 1.610 passed, 0 failed); `python3 tools/check_boundaries.py` (OK);
+  `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒ `MODEL_CHECK=OK` (số ghim 143/143 bị bắt); `python3
+  tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest discover -s tools` ⇒ 307 test OK ⇒ `REMOTE_EXIT=0`.
+  Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
