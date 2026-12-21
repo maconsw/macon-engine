@@ -601,19 +601,22 @@ def check_api_rules():
 # `check_flow_text` (cột "Cần" và hàng bước của kế hoạch khớp dữ liệu này, hai chiều).
 
 # Chuỗi tuần tự của mỗi WP (WP-BACKDROP 5 "tuần tự", 5.1; WP-GLASS A.5 "`gl0` ⇒ … ⇒ `gl5` ⇒ `gl7` ⇒ `gl6`"; B.3). Bước
-# đo (`bk0`, `gl0`, `rf0`) không giao mục nào và không nằm trong chuỗi: cạnh tới chúng chỉ qua cột "Cần". WP-BLUR không có
+# đo (`bk0`, `gl0`, `rf0`) không nằm trong chuỗi; chúng giao KẾT QUẢ ĐO (nhãn `D-n`, `D-Gn`, `D-Rn` trong hàng; mục loại
+# "kết quả đo" của `FLOW_ITEMS`, review Codex r9: bản fix8 không ép "bước đầu là đo", `bk0` không là tổ tiên của `bk2`,
+# `gl0` không là tổ tiên của `gl6`) và cạnh tới bước dùng đi qua cột "Cần" (`bk0` ⇒ `bk2`, `gl0` ⇒ `gl1`, `rf0` ⇒
+# `rf1`); `bk1` (tham chiếu CPU) không dùng kết quả đo nên không cần `bk0`. WP-BLUR không có
 # chuỗi ở đây (cột "Cần" của nó chỉ ghi WP-LAYER, và `bl2` làm được trước `bl1`, WP-BLUR 5.1 (5)): bước `bl*` chỉ là tổ
 # tiên qua cạnh "Cần" ghi rõ, nên luật không bao giờ coi một bước `bl*` là đã merge khi kế hoạch không buộc.
 STEP_CHAINS = (tuple(f"bk{i}" for i in range(1, 15)), ("gl1", "gl2", "gl3", "gl4", "gl5", "gl7", "gl6"),
                tuple(f"rf{i}" for i in range(1, 7)))
 # Cột "Cần" của các bảng bước (WP-BACKDROP 5, WP-GLASS A.5, B.3): mọi tên bước nêu trong ô, so với văn bản.
 STEP_NEEDS = {
-    "bk0": ("L-b4", "bl5", "L-b0"), "bk1": ("L-b1", "bl1"), "bk2": ("bl3",), "bk3": ("bl4", "L-b3"),
+    "bk0": ("L-b4", "bl5", "L-b0"), "bk1": ("L-b1", "bl1"), "bk2": ("bk0", "bl3"), "bk3": ("bl4", "L-b3"),
     "bk4": ("bk3", "L-b4"), "bk5": ("bk4", "L-b5", "L-b7"), "bk6": ("bk5", "bl5"), "bk7": ("bk6", "bl6"),
     "bk8": ("bk7", "L-b6", "bl8"), "bk9": ("bk8", "bl7"), "bk10": ("bk9", "L-b8", "bl9"),
     "bk11": ("bk10", "L-b9", "L-b10", "bl10", "bl11"), "bk12": ("bk11", "L-b11", "bl12"),
     "bk13": ("bk12", "L-b12", "bl13"), "bk14": ("bk13", "L-b13", "bl14"),
-    "gl0": ("bk6",), "gl1": ("bk1",), "gl2": ("bk2",), "gl3": ("gl2", "bk7"), "gl4": ("gl3", "bk9"),
+    "gl0": ("bk6",), "gl1": ("gl0", "bk1"), "gl2": ("bk2",), "gl3": ("gl2", "bk7"), "gl4": ("gl3", "bk9"),
     "gl5": ("gl4", "bk13"), "gl7": ("gl5", "bk14"), "gl6": ("gl7",),
     "rf0": ("gl6",), "rf1": ("rf0",), "rf2": ("rf1",), "rf3": ("rf2",), "rf4": ("rf3",), "rf5": ("rf4",), "rf6": ("rf5",),
 }
@@ -644,7 +647,22 @@ FLOW_ITEMS = (
     ("`gpu/backdrop_plan.rs`", "tệp", "gpu/backdrop_plan.rs", "bk3", {"rf3": None}, {}),
     ("`gpu/backdrop.wgsl`", "tệp", "gpu/backdrop.wgsl", "bk5", {"bk7": "fs_backdrop_solid"}, {}),
     ("bộ đo của `bk14` (7.2, 7.3)", "bộ đo", None, "bk14", {"gl7": "WP-BACKDROP 7.2, 7.3"}, {}),
+    # Kết quả đo/dò của bước đo (review Codex r9): bước dùng phải là hậu duệ của bước đo.
+    ("D-1 của `bk0` (chép hộp con có `dst_origin`, đúng byte)", "kết quả đo", "D-1", "bk0", {"bk4": None}, {}),
+    ("D-2 của `bk0` (`size_of` với `Backdrop` bản tạm)", "kết quả đo", "D-2", "bk0", {"bk2": None}, {}),
+    ("D-3 của `bk0` (baseline `render`, `encode_ns` của S-BD-thẳng)", "kết quả đo", "D-3", "bk0", {"bk14": None}, {}),
+    ("D-4 của `bk0` (`COPY_SRC` của `TargetDesc::viewport`, A/B)", "kết quả đo", "D-4", "bk0", {"bk4": None}, {}),
+    ("D-5 của `bk0` (pass 4 mẫu cắt hai đoạn)", "kết quả đo", "D-5", "bk0", {"bk8": None}, {}),
+    ("D-6 của `bk0` (đối chiếu tên với mã đã merge, `device.limits()`)", "kết quả đo (sửa kế hoạch trong PR của `bk0`)",
+     "D-6", "bk0", {}, {}),
+    ("D-G1 của `gl0` (băm `lowbias32` CPU = WGSL)", "kết quả đo", "D-G1", "gl0", {"gl1": None, "gl3": None}, {}),
+    ("D-G2 của `gl0` (`size_of` với `ColorMatrix` bản tạm)", "kết quả đo", "D-G2", "gl0", {"gl2": None}, {}),
+    ("D-G3 của `gl0` (baseline S-GL4)", "kết quả đo", "D-G3", "gl0", {"gl7": None}, {}),
+    ("D-R1 của `rf0` (ảnh `K_DISP`, `bevel`, `specular`)", "kết quả đo", "D-R1", "rf0", {"rf1": None}, {}),
+    ("D-R2 của `rf0` (chi phí ba mẫu, chỉ tương đối)", "kết quả đo (báo cáo)", "D-R2", "rf0", {}, {}),
 )
+MEASURE_STEPS = ("bk0", "gl0", "rf0")
+MEASURE_LABEL_RE = re.compile(r"\bD-[GR]?\d+\b")
 
 
 def step_graph():
@@ -708,7 +726,17 @@ def check_flow_text(texts):
                            and s not in probes)
             if extra:
                 fails.append(f"{name}: hàng {extra} nêu {tok!r} mà không là bước giao/dùng/thăm dò của mô hình")
+    for m in MEASURE_STEPS:  # mọi nhãn kết quả đo của hàng bước đo là một mục "kết quả đo" (review Codex r9)
+        labels = set(MEASURE_LABEL_RE.findall(rows[m][1])) if m in rows else set()
+        items = {tok for _n, _k, tok, dlv, _u, _p in FLOW_ITEMS if dlv == m and tok}
+        if labels != items:
+            fails.append(f"nhãn kết quả đo của hàng {m} {sorted(labels)} != mục của FLOW_ITEMS {sorted(items)}")
     return fails
+
+
+# Đột biến bỏ cạnh từ bước đo tới bước dùng kết quả đo (review Codex r9): luật giao/dùng phải đỏ ở mục "kết quả đo".
+MEASURE_EDGE_MUTANTS = (("bỏ cạnh bk0 ⇒ bk2 (D-2 dùng ở bk2 trước khi đo)", "bk2", ("bl3",)),
+                        ("bỏ cạnh gl0 ⇒ gl1 (D-G1 dùng ở gl1 trước khi dò)", "gl1", ("bk1",)))
 
 
 # Tham chiếu chéo TỰ TRÍCH từ văn bản (review Codex r8; lớp lỗi lặp r6, r7, r8: kiểm giao/dùng chỉ phủ mục viết tay
@@ -2673,6 +2701,8 @@ MUST_NOT_CONTAIN = [
     # Review Codex r9 (CHẶN): test trước mốc công khai đọc `effects()` (chỉ phần tử `Effect`) cho biến thể nội bộ.
     (GLASS_MD, "lần lượt ⇒ `effects()` chứa `IDENTITY`"), (GLASS_MD, "trường `f32` của `Refraction` trong `effects()`"),
     (BACKDROP_MD, "`with_effects_rejects_non_finite_backdrop_color`"), (GLASS_MD, "`with_effects_refraction_errors`"),
+    # Review Codex r9: "bước đầu là đo" mà đồ thị không ép (bước đo không giao gì).
+    (GLASS_MD, "Bước đầu của mỗi WP là đo/dò"), (BACKDROP_MD, "không nằm trong chuỗi và không giao mục nào"),
 ]
 
 
@@ -2937,7 +2967,7 @@ MODEL_MUTANTS = [
      {"FLOW_ITEMS": _flow_with(4, uses={"bk4": "DENY_SCENE_R", "bk10": "DM-K", "gl3": None})}),
     ("luồng", "bỏ chuỗi tuần tự của WP-BACKDROP (chỉ cột Cần)", {"STEP_CHAINS": STEP_CHAINS[1:]}),
     ("luồng", "cột Cần của bk2 thêm bl9 trong mô hình (lệch văn bản)",
-     {"STEP_NEEDS": dict(STEP_NEEDS, bk2=("bl3", "bl9"))}),
+     {"STEP_NEEDS": dict(STEP_NEEDS, bk2=("bk0", "bl3", "bl9"))}),
     ("luồng", "bảng api xếp bk3 trước bk2", {"API_STEP_ORDER": ("bl9", "bk3", "bk2", "gl2", "gl5", "gl7", "gl6", "rf2",
                                                                "rf6")}),
     ("lề", "bỏ kiểm: m_c chỉ đổi `as i32` bão hoà (bản trước review Codex r7)",
@@ -2960,7 +2990,7 @@ NAMED_MUTANTS = [
     (GLASS_MD, "`reach(σ_b) + 25`", "`reach(σ_b) + 25`", "`reach(σ_b) + 24`", "r5: X17 (2) backdrop_read +25 ⇒ +24"),
     (BACKDROP_MD, "| **bk2** |", "| `effect_entry_projection`,", "| `effect_variants_not_public_before_gl6`, "
      "`effect_entry_projection`,", "r7: doctest visibility trả về hàng bk2"),
-    (BACKDROP_MD, "| **bk2** |", "| `bl3` | S |", "| `bl3`, `bl9` | S |", "r7: cột Cần của bk2 thêm bl9 (lệch mô hình)"),
+    (BACKDROP_MD, "| **bk2** |", "| bk0, `bl3` | S |", "| bk0, `bl3`, `bl9` | S |", "r7: cột Cần của bk2 thêm bl9 (lệch mô hình)"),
 ]
 
 
@@ -3050,6 +3080,9 @@ def main(argv):
     out(f"API TRONG TEST tự trích: {n_specs} đặc tả test trong cột test của {len(step_rows(texts))} hàng bước, "
         f"{n_api} chỗ nêu tên API ({len(api_seen)} tên khác nhau, {len(TEST_API)} tên đăng ký); {n_eff} đặc tả dùng "
         f"accessor loại `Effect`, {n_entry} loại `EffectEntry`")
+    meas = [x for x in FLOW_ITEMS if x[3] in MEASURE_STEPS]
+    out(f"KẾT QUẢ ĐO: {len(meas)} mục của {', '.join(MEASURE_STEPS)}, {sum(len(x[4]) for x in meas)} cặp (kết quả, "
+        f"bước dùng), mọi bước dùng là hậu duệ của bước đo (luật giao/dùng)")
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
     for name, mutated in doc_mutants(texts, items):
@@ -3100,6 +3133,11 @@ def main(argv):
         tally(cat, f"mô hình: {name}", caught)
         out(f"ĐỘT BIẾN mô hình [{cat}] {name}: " + (f"bị bắt, {len(caught)} lỗi, đầu: {caught[0][:60]}" if caught
                                                     else "SỐNG"))
+    for name, step, needs in MEASURE_EDGE_MUTANTS:  # luật giao/dùng (không phải so văn bản) phải đỏ ở mục kết quả đo
+        caught = [f for f in _run_patched({"STEP_NEEDS": dict(STEP_NEEDS, **{step: needs})}, check_flow_rules)
+                  if "D-" in f]
+        tally("luồng", name, caught)
+        out(f"ĐỘT BIẾN luồng: {name}: " + (f"bị bắt, {len(caught)} lỗi, đầu: {caught[0][:90]}" if caught else "SỐNG"))
     # QC của chủ dự án (Q-G12): đột biến "then bằng f32" phải đỏ ĐÚNG ở ca 2^64 × 2^64 (hàng đầu của `cm_then_cases`).
     r32 = _run_patched({"_cm_arith": f32r}, compute)
     pg22 = r32["cm_then_cases"][0]
