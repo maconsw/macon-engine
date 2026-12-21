@@ -126,7 +126,7 @@ class RE:
         for k, (cost, tl) in groups.items():
             in_due, in_tried = k in due, k in tried
             if k in moved:
-                assert OVERFLOW in self.el, 'thành viên OVERFLOW mà nhóm không còn'
+                assert OVERFLOW in self.el, ('[I-R1 thành viên] thành viên OVERFLOW mà nhóm không còn',)
                 if INHERIT:
                     self.hit['K0M'] += 1
                     gn, gd, _, gtl = self.el[OVERFLOW]  # trạng thái nhóm TRƯỚC khung này
@@ -189,7 +189,7 @@ class PerElement:
         for e in elems:
             self.cur[e] += 1
             self.max[e] = max(self.max[e], self.cur[e])
-            assert self.cur[e] <= N_MAX, ('phần tử quá N_MAX lần thử theo hạn trong một đợt', e, self.cur[e])
+            assert self.cur[e] <= N_MAX, ('[I-R3 phần tử] quá N_MAX lần thử theo hạn trong một đợt', e, self.cur[e])
 
     def after_result(self, deficient):
         for e in [e for e in self.cur if e not in deficient]:
@@ -201,16 +201,16 @@ class PerElement:
 
 def check(m, t, g, frame):
     """frame: None (sự kiện không phải khung: E1, E3), 'visible' hoặc 'hidden'."""
-    assert len(m.el) <= SEEN_MAX + 1
-    assert not m.members or OVERFLOW in m.el
+    assert len(m.el) <= SEEN_MAX + 1, ('[I-R1 số khoá]', len(m.el))
+    assert not m.members or OVERFLOW in m.el, ('[I-R1 thành viên]',)
     for e, (n, d, c, tl) in m.el.items():
-        assert 0 <= n <= N_MAX
+        assert 0 <= n <= N_MAX, ('[I-R1 n]', e, n)
         # I-R1: d = None đúng khi hết lượt hoặc TooLarge (I-R8).
-        assert (d is None) == (n == N_MAX or tl), (e, n, d, tl)
+        assert (d is None) == (n == N_MAX or tl), ('[I-R1 d]', e, n, d, tl)
     if frame is not None:
         # I-R4 sau mọi khung, hiện hay ẩn (hạn đánh thức khi ẩn chỉ gồm vế P2, E4).
         w = m.wake(g, visible=frame == 'visible')
-        assert w is None or w > t, ('đánh thức lặp', frame, w, t)
+        assert w is None or w > t, ('[I-R4 đánh thức lặp]', frame, w, t)
 
 
 def run(seed, hit, events=60):
@@ -246,12 +246,12 @@ def run(seed, hit, events=60):
             kind, tried, due = m.plan(t, g, visible=visible)
             if kind:
                 if attempts:
-                    assert t - attempts[-1] >= T_MIN, ('livelock', t, attempts[-1])
+                    assert t - attempts[-1] >= T_MIN, ('[I-R2 livelock]', t, attempts[-1])
                 attempts.append(t)
                 for e in due:
-                    assert not m.el[e][3], 'TooLarge thử theo hạn'
+                    assert not m.el[e][3], ('[I-R8 TooLarge thử theo hạn]', e)
                     per[e] = per.get(e, 0) + 1
-                    assert per[e] <= N_MAX, 'quá N_MAX lần thử theo hạn trong một đợt của khoá'
+                    assert per[e] <= N_MAX, ('[I-R3 khoá] quá N_MAX lần thử theo hạn trong một đợt', e)
                 pe.attempt(m.attempted(due))
             if rng.random() < 0.05:
                 defi = None
@@ -297,7 +297,7 @@ def static(deficient_at, until=120000, gen_at=None, frames_at=()):
             t1 = w
         while pending and pending[0] <= t1:
             pending.pop(0)
-        assert t1 > t or (t1 == 0 and t == 0 and not log), ('hạn đánh thức không tiến', t, t1)
+        assert t1 > t or (t1 == 0 and t == 0 and not log), ('[I-R4 hạn không tiến]', t, t1)
         t = t1
         kind, tried, due = m.plan(t, g)
         if kind:
@@ -308,7 +308,7 @@ def static(deficient_at, until=120000, gen_at=None, frames_at=()):
         pe.after_result(m.prev)
         check(m, t, g, 'visible')
     else:
-        raise AssertionError('ca tĩnh vượt MAX_STEPS khung: hạn đánh thức lặp?')
+        raise AssertionError('[I-R4 vượt MAX_STEPS] ca tĩnh vượt MAX_STEPS khung: hạn đánh thức lặp?')
     return log, per, m, pe.max
 
 
@@ -317,17 +317,17 @@ def fixed():
     # R-L), rồi không khung nào tới 120 s.
     one = [t for t, _ in static(lambda t: {0: (50, False)})[0]]
     print('một phần tử', one)
-    assert one == [500, 1500, 3500, 7500, 15500, 23500]
+    assert one == [500, 1500, 3500, 7500, 15500, 23500], ('[I-R5 một phần tử]', one)
 
     # Nhóm OVERFLOW: 65 và 80 phần tử thiếu liên tục từ 0. 64 khoá riêng + OVERFLOW; mỗi khoá và mỗi phần tử đúng N_MAX
     # lần thử theo hạn, cùng lịch một phần tử.
     for count in (65, 80):
         log, per, m, pe = static(lambda t, c=count: {e: (50, False) for e in range(c)})
         times = [t for t, _ in log]
-        assert times == one, (count, times)
-        assert len(per) == SEEN_MAX + 1 and set(per.values()) == {N_MAX}, (count, per)
-        assert set(pe) == set(range(count)) and set(pe.values()) == {N_MAX}, (count, pe)
-        assert OVERFLOW in m.el and m.el[OVERFLOW][0] == N_MAX and m.el[OVERFLOW][1] is None
+        assert times == one, ('[I-R3 nhóm OVERFLOW] lịch', count, times)
+        assert len(per) == SEEN_MAX + 1 and set(per.values()) == {N_MAX}, ('[I-R3 nhóm OVERFLOW] mỗi khoá', count, per)
+        assert set(pe) == set(range(count)) and set(pe.values()) == {N_MAX}, ('[I-R3 nhóm OVERFLOW] mỗi phần tử', count, pe)
+        assert OVERFLOW in m.el and m.el[OVERFLOW][0] == N_MAX and m.el[OVERFLOW][1] is None, ('[I-R3 nhóm OVERFLOW] hết lượt',)
         print('%d phần tử: khoá %d, lần thử %s, mỗi khoá %d lần thử theo hạn' % (count, len(per), times, N_MAX))
 
     # Chuyển nhóm (K0M, I-R3 theo phần tử). Ca (a) 65 phần tử: phần tử 0 hết thiếu ở 24.000 (SAU khi mọi khoá hết lượt);
@@ -341,10 +341,10 @@ def fixed():
         log, per, m, pe = static(defi, frames_at=[at])
         times = [t for t, _ in log]
         moved = m.hit['K0M']
-        assert times == one, (count, gone, at, times)
-        assert moved == count - SEEN_MAX if count - gone <= SEEN_MAX else moved == gone, (count, gone, moved)
-        assert max(pe.values()) == N_MAX and all(pe[e] == N_MAX for e in range(gone, count)), (count, gone, pe)
-        assert all(m.el[e][0] == N_MAX and m.el[e][1] is None for e in range(SEEN_MAX, SEEN_MAX + moved))
+        assert times == one, ('[K0M chuyển nhóm] lịch', count, gone, at, times)
+        assert moved == count - SEEN_MAX if count - gone <= SEEN_MAX else moved == gone, ('[K0M chuyển nhóm] số khoá', count, gone, moved)
+        assert max(pe.values()) == N_MAX and all(pe[e] == N_MAX for e in range(gone, count)), ('[K0M chuyển nhóm] mỗi phần tử', count, gone, pe)
+        assert all(m.el[e][0] == N_MAX and m.el[e][1] is None for e in range(SEEN_MAX, SEEN_MAX + moved)), ('[K0M chuyển nhóm] kế thừa',)
         print('%d phần tử, %d hết thiếu ở %d ms: chuyển nhóm %d, lần thử %s, mỗi phần tử tối đa %d lần thử theo hạn'
               % (count, gone, at, moved, times, max(pe.values())))
 
@@ -352,16 +352,16 @@ def fixed():
     # TooLarge (thiếu vì ngân sách) ⇒ K6 đưa phần tử vào lại lịch theo hạn.
     log, per, m, pe = static(lambda t: {0: (50, t < 10000)}, gen_at=10000)
     print('TooLarge', [t for t, _ in log], 'theo hạn', dict(per))
-    assert [t for t, _ in log] == [10000, 10500, 11500, 13500, 17500, 25500, 33500] and per[0] == N_MAX
+    assert [t for t, _ in log] == [10000, 10500, 11500, 13500, 17500, 25500, 33500] and per[0] == N_MAX, ('[I-R8 TooLarge]', log)
     log, per, m, pe = static(lambda t: {0: (50, True)})
-    assert log == [] and m.el[0][1] is None
+    assert log == [] and m.el[0][1] is None, ('[I-R8 TooLarge] không thử theo hạn', log)
 
     # Kẹp hạn đánh thức (I-R4, PP-13): A (cost 50) và B (cost 150, không vừa headroom) thiếu từ 0; thế hệ tăng ở 1.200
     # ⇒ lần thử (a) chỉ gồm A; hạn của B (1.500) nằm trước last + T_MIN (1.700), nên hạn đánh thức phải là 1.700. Bỏ kẹp
     # ⇒ đánh thức ở 1.500, P1 sai, hạn không đổi: đánh thức lặp (assert I-R4 / "hạn đánh thức không tiến").
     log, per, m, pe = static(lambda t: {0: (50, False), 1: (150, False)}, gen_at=1200)
     print('kẹp hạn đánh thức', [t for t, _ in log])
-    assert [t for t, _ in log][:3] == [500, 1200, 1700] and set(per.values()) == {N_MAX}
+    assert [t for t, _ in log][:3] == [500, 1200, 1700] and set(per.values()) == {N_MAX}, ('[I-R4 kẹp]', log)
 
     # Hai phần tử lệch pha: A thiếu từ 0, B từ 1.200. Lịch riêng: B không đặt lại n của A (I-R6).
     m = RE()

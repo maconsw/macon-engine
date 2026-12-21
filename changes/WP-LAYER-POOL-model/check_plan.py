@@ -275,6 +275,9 @@ def evaluate(doc, pins, blocks, rows_model):
     for heading, out in blocks:
         n += 1
         got = code_block(doc.lines, heading)
+        if got is None:
+            problems.append('thiếu khối nguyên văn dưới %r (tiêu đề hoặc rào mã không thấy)' % heading)
+            continue
         if got != out:
             problems.append('khối nguyên văn dưới %r khác đầu ra mô hình' % heading)
             for i, (a, b) in enumerate(zip(got + [''] * len(out), out + [''] * len(got))):
@@ -284,13 +287,18 @@ def evaluate(doc, pins, blocks, rows_model):
     # Bảng R-E: tập dòng = tập nhãn mô hình đếm.
     n += 1
     rows_plan = re_rows(doc)
-    if rows_plan != set(rows_model):
+    if rows_plan is None:
+        problems.append('thiếu bảng R-E (dòng tiêu đề không thấy)')
+    elif rows_plan != set(rows_model):
         problems.append('bảng R-E %s khác nhãn mô hình %s' % (sorted(rows_plan), sorted(rows_model)))
     return n, problems, sorted(set(spans))
 
 
 def re_rows(doc):
-    i = doc.lines.index('| Dòng | Sự kiện | Điều kiện | Chuyển |')
+    head = '| Dòng | Sự kiện | Điều kiện | Chuyển |'
+    if head not in doc.lines:
+        return None
+    i = doc.lines.index(head)
     out = set()
     for ln in doc.lines[i + 2:]:
         if not ln.startswith('|'):
@@ -300,11 +308,17 @@ def re_rows(doc):
 
 
 def code_block(plan_lines, heading):
+    """Khối rào mã đầu tiên sau dòng tiêu đề `heading`; None khi thiếu tiêu đề hoặc rào mã (người gọi báo lỗi có
+    kiểm soát, không ném ngoại lệ)."""
     if heading not in plan_lines:
         return None
     i = plan_lines.index(heading)
-    j = next(k for k in range(i, len(plan_lines)) if plan_lines[k].startswith('```'))
-    k = next(k for k in range(j + 1, len(plan_lines)) if plan_lines[k].startswith('```'))
+    j = next((k for k in range(i, len(plan_lines)) if plan_lines[k].startswith('```')), None)
+    if j is None:
+        return None
+    k = next((k for k in range(j + 1, len(plan_lines)) if plan_lines[k].startswith('```')), None)
+    if k is None:
+        return None
     return plan_lines[j + 1:k]
 
 
@@ -330,6 +344,9 @@ def mutate_text(text, pins, blocks, rows_model, spans):
     base = Doc(text)
     bcaught = btotal = 0
     for heading, _ in blocks:
+        if code_block(base.lines, heading) is None:
+            alive.append('khối nguyên văn %r không có để đột biến' % heading)
+            continue
         i = base.lines.index(heading)
         j = next(k for k in range(i, len(base.lines)) if base.lines[k].startswith('```'))
         k = j + 1
@@ -347,39 +364,84 @@ def mutate_text(text, pins, blocks, rows_model, spans):
     return (caught, len(spans)), (bcaught, btotal), alive
 
 
-# Đột biến mô hình retry: (tên, chuỗi cũ, chuỗi mới). Mỗi chuỗi cũ phải xuất hiện đúng một lần trong retry_model.py.
+# Đột biến mô hình: (tên, chuỗi cũ, chuỗi mới, nhãn phép kiểm phải bắt). Mỗi chuỗi cũ phải xuất hiện đúng một lần trong
+# tệp mô hình. "Bị bắt" CHỈ khi tiến trình con kết thúc bằng AssertionError mang đúng nhãn (vd. `[I-R3 phần tử]`) của bất
+# biến mà đột biến nhắm tới; lỗi khác (SyntaxError, NameError, lỗi khởi động...) là "đột biến không hợp lệ", AssertionError
+# mang nhãn khác là "bắt sai phép kiểm": cả hai đều làm check_plan đỏ, không được tính là bắt.
 RETRY_MUTANTS = [
-    ('K0M tắt: phần tử rời OVERFLOW nhận n = 0 (hành vi bản trước, Codex r2)', 'INHERIT = True', 'INHERIT = False'),
+    ('K0M tắt: phần tử rời OVERFLOW nhận n = 0 (hành vi bản trước, Codex r2)', 'INHERIT = True', 'INHERIT = False',
+     '[I-R3 phần tử]'),
     ('K0M bỏ lần thử của nhóm trong khung chuyển', 'in_due, in_tried = OVERFLOW in due, OVERFLOW in tried',
-     'in_due, in_tried = False, False'),
+     'in_due, in_tried = False, False', '[I-R3 phần tử]'),
     ('nhóm OVERFLOW bỏ qua K3 (PP-21)', "            if in_due:\n                self.hit['K3'] += 1",
-     "            if in_due and k != OVERFLOW:\n                self.hit['K3'] += 1"),
-    ('hạn đánh thức không kẹp last + T_MIN (PP-13)', 'ds = [d if f is None else max(d, f) for', 'ds = [d for'),
+     "            if in_due and k != OVERFLOW:\n                self.hit['K3'] += 1", '[I-R3 phần tử]'),
+    ('hạn đánh thức không kẹp last + T_MIN (PP-13)', 'ds = [d if f is None else max(d, f) for', 'ds = [d for',
+     '[I-R4 đánh thức lặp]'),
     ('P1 đòi t > last + T_MIN (đánh thức lặp)', 'spaced = self.last is None or t >= self.last + T_MIN',
-     'spaced = self.last is None or t > self.last + T_MIN'),
+     'spaced = self.last is None or t > self.last + T_MIN', '[I-R4 đánh thức lặp]'),
+]
+
+# Tự kiểm bộ phân loại: đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ" (không phải "bị bắt").
+INVALID_MUTANTS = [
+    ('hỏng cú pháp', 'INHERIT = True', 'INHERIT = = True'),
+    ('tên không tồn tại', 'INHERIT = True', 'INHERIT = True_'),
 ]
 
 
-def mutate_model():
-    src = model_source()
+def classify(returncode, stderr, tag):
+    """'bắt' | 'sống' | 'không hợp lệ' | 'sai phép kiểm' (xem chú thích RETRY_MUTANTS)."""
+    if returncode == 0:
+        return 'sống'
+    last = (stderr.strip().splitlines() or [''])[-1]
+    if not last.startswith('AssertionError'):
+        return 'không hợp lệ'
+    return 'bắt' if tag in last else 'sai phép kiểm'
+
+
+def run_mutant(src, old, new, args):
+    """Chạy mã mô hình đã sửa qua stdin; trả (mã thoát, stderr) hoặc None khi treo."""
+    try:
+        out = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-', *args], input=src.replace(old, new),
+                             capture_output=True, text=True, encoding='utf-8', timeout=MUTANT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
+    return out.returncode, out.stderr
+
+
+def mutate_model(name_file, mutants, invalid, args):
+    """Đột biến một tệp mô hình. Trả ((bắt đúng, tổng), (không hợp lệ phân loại đúng, tổng), [sống/sai])."""
+    src = open(os.path.join(HERE, name_file), encoding='utf-8').read()
     caught, alive = 0, []
-    for name, old, new in RETRY_MUTANTS:
+    first = None
+    for name, old, new, tag in mutants:
         if src.count(old) != 1:
-            alive.append('%s: chuỗi gốc xuất hiện %d lần' % (name, src.count(old)))
+            alive.append('%s: %s: chuỗi gốc xuất hiện %d lần' % (name_file, name, src.count(old)))
             continue
-        try:
-            out = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-', '--fixed-only'], input=src.replace(old, new),
-                                 capture_output=True, text=True, encoding='utf-8', timeout=MUTANT_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            alive.append('%s: treo quá %d s' % (name, MUTANT_TIMEOUT))
+        res = run_mutant(src, old, new, args)
+        if res is None:
+            alive.append('%s: %s: treo quá %d s' % (name_file, name, MUTANT_TIMEOUT))
             continue
-        last = (out.stderr.strip().splitlines() or [''])[-1]
-        if out.returncode != 0:
+        kind = classify(res[0], res[1], tag)
+        last = (res[1].strip().splitlines() or [''])[-1]
+        if first is None:
+            first = res
+        if kind == 'bắt':
             caught += 1
-            print('  đỏ: %s: %s' % (name, last[:150]))
+            print('  đỏ đúng phép kiểm %s: %s: %s' % (tag, name, last[:150]))
         else:
-            alive.append('%s: vẫn xanh' % name)
-    return (caught, len(RETRY_MUTANTS)), alive
+            alive.append('%s: %s: %s (%s)' % (name_file, name, kind, last[:150]))
+    inv_ok = 0
+    for name, old, new in invalid:
+        res = run_mutant(src, old, new, args)
+        kind = None if res is None else classify(res[0], res[1], '[')
+        if kind == 'không hợp lệ':
+            inv_ok += 1
+        else:
+            alive.append('%s: đột biến không hợp lệ %r bị phân loại %r' % (name_file, name, kind))
+    # Tự kiểm: cùng đầu ra của đột biến đầu với nhãn sai phải là "sai phép kiểm", không phải "bắt".
+    if first is not None and classify(first[0], first[1], '[nhãn không có]') != 'sai phép kiểm':
+        alive.append('%s: bộ phân loại không phát hiện bắt sai phép kiểm' % name_file)
+    return (caught, len(mutants)), (inv_ok, len(invalid)), alive
 
 
 def main(argv):
@@ -505,14 +567,20 @@ def main(argv):
     neg = text[:s20row[0][0]] + ' 999 ' + text[s20row[0][1]:]
     neg_red = set(evaluate(Doc(neg), pins, blocks, rows)[1]) != set(problems) - set(pre)
     print('ca âm tính S20 "Hôm nay" = 999: %s' % ('đỏ' if neg_red else 'XANH (lỗi)'))
+    # Ca xoá tiêu đề khối A.1: phải báo "thiếu khối" có kiểm soát, không ném ngoại lệ.
+    gone = text.replace(blocks[0][0] + '\n', '### A.1 (tiêu đề đã xoá)\n', 1)
+    gone_probs = evaluate(Doc(gone), pins, blocks, rows)[1]
+    gone_red = any(m.startswith('thiếu khối nguyên văn') for m in gone_probs)
+    print('ca xoá tiêu đề A.1: %s' % ('đỏ có kiểm soát' if gone_red else 'XANH (lỗi)'))
     (c1, t1), (c2, t2), alive = mutate_text(text, pins, blocks, rows, spans)
     print('đột biến số ghim: %d/%d bị bắt' % (c1, t1))
     print('đột biến khối nguyên văn: %d/%d bị bắt' % (c2, t2))
-    (c3, t3), alive3 = mutate_model()
-    print('đột biến mô hình retry (--fixed-only): %d/%d bị bắt' % (c3, t3))
+    (c3, t3), (i3, j3), alive3 = mutate_model('retry_model.py', RETRY_MUTANTS, INVALID_MUTANTS, ['--fixed-only'])
+    print('đột biến mô hình retry (--fixed-only): %d/%d bị bắt đúng phép kiểm' % (c3, t3))
+    print('đột biến không hợp lệ phân loại đúng: %d/%d' % (i3, j3))
     for a in alive + alive3:
         print('ĐỘT BIẾN SỐNG:', a)
-    bad = len(problems) + len(alive) + len(alive3) + (0 if neg_red else 1)
+    bad = len(problems) + len(alive) + len(alive3) + (0 if neg_red else 1) + (0 if gone_red else 1)
     print('check_plan: %d phép kiểm, %d số ghim, %d lệch' % (n, len(spans), bad))
     sys.exit(1 if bad else 0)
 
