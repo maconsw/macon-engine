@@ -25,6 +25,14 @@ Phần:
   A.3  Phủ thừa M1 của nét `Round/Round` (lyon) theo bán kính cong nhỏ nhất, cho nét UI 1–4 dp.
   A.4  Tập nét UI của H-4: số cấu hình, số lưới, bán kính cong nhỏ nhất của `UI-S`.
   A.5  Số của thiết kế kho (3.1 mục 2): cỡ `ResidentKey`, trần byte lịch sử, số của test trần ứng viên.
+  A.6  Mô hình tham chiếu ngẫu nhiên của kho và sổ (hạt giống cố định, SplitMix64 tự viết): chuỗi thao tác ngẫu nhiên
+       (nâng lên, thu hồi, nhận chỗ, submit, GPU tiến, lần thử bị bỏ, lỗi scope, áp lực, đổi cỡ, ngân sách, mất
+       device); SAU MỖI thao tác kiểm: sổ = byte buffer kho đang giữ + byte chờ trả, GPU giữ thật ≤ sổ ≤ trần kho, cấp
+       phát không vượt ngân sách. Kèm một đột biến có chủ đích (thu hồi trả byte mà không drop buffer, cơ chế
+       `evicted_in_attempt` của bản r3) mà `--check` đòi mô hình bắt ở mọi hạt giống, và ví dụ của review r3.
+  A.7  Path đứng riêng theo lượt thực tế (`BatchPlan::push`): ca cull, lưới rỗng, chữ rỗng, nhóm clip rỗng, lỗi tất
+       định xen giữa, và list ngẫu nhiên; so số lượt với `main` và với quy tắc hàng xóm của bản r3; phép nhận chỗ
+       "đứng riêng tạm, chuyển khi gộp" so với `main` dưới ngân sách ngẫu nhiên.
 
 Số "tất định đã ghi" dùng làm đầu vào (V, I, A, u đầy đủ của vài ca) là bộ đếm tất định của probe b9 (PR #171), không
 phải số thời gian; chúng chỉ dùng để đối chiếu bản sao của mô hình, không làm cơ sở nghiệm thu. Số byte của A.2 là số học
@@ -117,7 +125,9 @@ def sweep_activity(points, axis):
 
 
 def fill_u(segments, steps, activity, tests, far):
-    """Công mô hình đầy đủ của một lần tô (`fill_front_units` + kiểm trước + `fill_lyon_units`)."""
+    """Công mô hình đầy đủ của một lần tô (`fill_front_units` + kiểm trước + `fill_lyon_units`):
+    `BASE + SEGMENT_FILL·segments + TEST·tests + (ACTIVITY_COUNT + STEP_FILL)·steps + ACTIVITY·activity + FAR_PAIR·far +
+    ⌊far²/16⌋`. Phần theo bước là `390·steps`; khi `activity = tests = far = 0` còn `BASE + 150·segments + 390·steps`."""
     return (BASE + SEGMENT_FILL * segments + TEST * tests + ACTIVITY_COUNT * steps
             + STEP_FILL * steps + ACTIVITY * activity + FAR_PAIR * far + far * far // 16)
 
@@ -160,10 +170,14 @@ def part_a1(out, reg):
     # Bézier 1.000 cubic tô (`bez-fill-1k-s1`): riêng phần theo bước đã vượt U_PATH, A = 0 cũng không cứu.
     b = B9_BEZ_FILL_1K_S1
     floor = fill_u(b["segments"], b["steps"], 0, 0, 0)
+    steps_only = (ACTIVITY_COUNT + STEP_FILL) * b["steps"]
     reg["a1.bez1k.steps"] = b["steps"]
+    reg["a1.bez1k.segments"] = b["segments"]
+    reg["a1.bez1k.steps_only"] = steps_only
     reg["a1.bez1k.floor"] = floor
-    out.append(f"- tô Bézier 1.000 cubic s1: công khi A = 0 là {floor:,} > U_PATH = {U_PATH:,}: {floor > U_PATH} "
-               f"(steps = {b['steps']:,}; hướng quét không cứu được ca này)")
+    out.append(f"- tô Bézier 1.000 cubic s1: công khi A = 0 (BASE + 150·segments + 390·steps, segments = "
+               f"{b['segments']:,}, steps = {b['steps']:,}; riêng 390·steps = {steps_only:,}) là {floor:,} > U_PATH = "
+               f"{U_PATH:,}: {floor > U_PATH} (hướng quét không cứu được ca này)")
 
 
 def upload_series(p, v, i, lone, frames, mode):
@@ -306,14 +320,568 @@ def part_a5(out, reg):
                f"{PATH_GPU_BYTES:,} B: {total < PATH_GPU_BYTES}; khung 2 nâng {first:,}, khung 3 nâng {n - first:,}")
 
 
+# --- A.6 mô hình tham chiếu ngẫu nhiên của kho + sổ (3.1 mục 2, I-F2, I-F4, I-F12) --------------------------------
+MIB = 2**20
+STORE_SEEDS = tuple(range(1, 33))
+STORE_OPS = 2_000
+LONE_RECORD = RECORD_BYTES + INSTANCE_BYTES  # chỗ khung của một path đứng riêng thường trú (36 B)
+
+
+class SplitMix:
+    """Bộ sinh số giả ngẫu nhiên SplitMix64 (tự viết, để số không phụ thuộc phiên bản `random` của Python)."""
+
+    MASK = (1 << 64) - 1
+
+    def __init__(self, seed):
+        self.s = seed & self.MASK
+
+    def next(self):
+        self.s = (self.s + 0x9E37_79B9_7F4A_7C15) & self.MASK
+        z = self.s
+        z = ((z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9) & self.MASK
+        z = ((z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB) & self.MASK
+        return z ^ (z >> 31)
+
+    def below(self, n):
+        return self.next() % n
+
+
+class Violation(Exception):
+    """Một bất biến của kho bị vi phạm (kèm số thao tác và tên thao tác)."""
+
+
+class StoreModel:
+    """Kho lưới thường trú và sổ của nó theo thiết kế 3.1 mục 2 (fix3: thu hồi là quyết định thật, không hoàn tác).
+
+    Tài nguyên thật được mô hình riêng với sổ, để một thiết kế sai làm hai bên lệch nhau:
+    - `buffers`: `wgpu::Buffer` kho đang giữ (id → byte); kho không giữ buffer ở nơi nào khác (`kept` chỉ dùng cho đột
+      biến);
+    - `deferred`: buffer kho đã drop nhưng wgpu còn giữ vì GPU chưa xong submit `s` (wgpu tự hoãn việc giải phóng);
+    - sổ: `ledger` (byte sổ `macon.path_gpu` = phần của kho trong `gpu_bytes_held`) và `waves` (byte chờ trả theo mốc).
+    `gpu_done` là mốc GPU xong thật; `completed` là mốc kho đã biết (≤ `gpu_done`), tiến qua `poll`/callback hay lần chờ.
+
+    `mutation = "refund_without_drop"`: thu hồi tự nguyện trả byte nhưng giữ buffer tới submit (rollback khi lần thử bị
+    bỏ): đúng cơ chế `evicted_in_attempt` của bản r3 mà review r3 bác."""
+
+    def __init__(self, cap, budget, mutation=None):
+        self.cap, self.budget, self.other, self.mutation = cap, budget, 0, mutation
+        self.entries = {}  # khoá → [byte, last_submit, last_used, buffer id, tạo ở lần thử số]
+        self.buffers, self.next_buffer, self.deferred, self.kept = {}, 0, [], []
+        self.waves, self.ledger = {}, 0
+        self.submitted = self.completed = self.gpu_done = 0
+        self.frame, self.in_attempt, self.pinned, self.window = 0, False, set(), False
+        self.evicted_in_attempt = 0
+        self.stats = {k: 0 for k in ("promoted", "voluntary", "forced", "pending", "waves_released", "submits",
+                                     "discards", "lost_to_discard", "refused", "evict_then_promote")}
+
+    # --- sổ và tài nguyên -----------------------------------------------------------------------------------------
+    def live_bytes(self):
+        return sum(self.buffers.values()) + sum(e[0] for _, e in self.kept)
+
+    def check(self, step, op, allocated=False):
+        pending = sum(self.waves.values())
+        live = self.live_bytes()
+        real = live + sum(b for _, b in self.deferred)
+        if self.ledger != live + pending:
+            raise Violation(f"thao tác {step} ({op}): sổ {self.ledger:,} ≠ byte buffer sống {live:,} + chờ trả "
+                            f"{pending:,}")
+        if self.ledger != sum(e[0] for e in self.entries.values()) + pending:
+            raise Violation(f"thao tác {step} ({op}): sổ ≠ byte mục + chờ trả")
+        if real > self.ledger:
+            raise Violation(f"thao tác {step} ({op}): GPU giữ thật {real:,} > sổ {self.ledger:,}")
+        if self.ledger > self.cap:
+            raise Violation(f"thao tác {step} ({op}): sổ {self.ledger:,} > trần kho {self.cap:,}")
+        if not self.completed <= self.gpu_done <= self.submitted:
+            raise Violation(f"thao tác {step} ({op}): mốc sai thứ tự")
+        if any(s <= self.completed for s in self.waves):
+            raise Violation(f"thao tác {step} ({op}): đợt chờ trả đã tới mốc mà chưa trả")
+        if allocated and self.other + self.ledger + self.frame > self.budget:
+            raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách")
+
+    def release_waves(self):
+        for s in sorted(s for s in self.waves if s <= self.completed):
+            self.ledger -= self.waves.pop(s)
+            self.stats["waves_released"] += 1
+
+    def learn(self):
+        """`poll(Poll)` hay callback: kho biết mốc GPU đã xong thật."""
+        self.completed = self.gpu_done
+        self.release_waves()
+
+    def gpu_progress(self, rng):
+        self.gpu_done += rng.below(self.submitted - self.gpu_done + 1)
+        self.deferred = [(s, b) for s, b in self.deferred if s > self.gpu_done]
+
+    def wait(self):
+        """Lần chờ có sẵn của offscreen (`read_back`, `reclaim_textures`): `completed ← submitted`."""
+        self.gpu_done = self.submitted
+        self.deferred = []
+        self.learn()
+
+    # --- thu hồi -------------------------------------------------------------------------------------------------
+    def idle_releasable(self):
+        """Mục rảnh (không dùng ở lần thử này) mà GPU đã xong (`last_submit ≤ completed`), theo LRU."""
+        keys = [k for k, e in self.entries.items() if k not in self.pinned and e[1] <= self.completed]
+        return sorted(keys, key=lambda k: (self.entries[k][2], k))
+
+    def evict(self, key):
+        """Thu hồi tự nguyện: chỉ mục rảnh trả ngay được; drop buffer và trả byte NGAY (quyết định thật)."""
+        entry = self.entries.pop(key)
+        assert key not in self.pinned and entry[1] <= self.completed
+        self.ledger -= entry[0]
+        del self.buffers[entry[3]]
+        if self.mutation == "refund_without_drop":
+            self.kept.append((key, entry))  # buffer vẫn sống (giữ tới submit), dù byte đã trả
+        self.stats["voluntary"] += 1
+        if self.in_attempt:
+            self.evicted_in_attempt += 1
+
+    def drop_forced(self, key):
+        """Thả bắt buộc (áp lực, lỗi scope, mất device): drop buffer NGAY; byte trả ngay nếu GPU đã xong, không thì vào
+        đợt chờ trả `last_submit` (wgpu còn giữ bộ nhớ tới khi GPU xong)."""
+        entry = self.entries.pop(key)
+        self.pinned.discard(key)
+        del self.buffers[entry[3]]
+        if entry[1] <= self.completed:
+            self.ledger -= entry[0]
+        else:
+            self.waves[entry[1]] = self.waves.get(entry[1], 0) + entry[0]
+            self.stats["pending"] += 1
+            if entry[1] > self.gpu_done:
+                self.deferred.append((entry[1], entry[0]))
+        self.stats["forced"] += 1
+
+    def fits(self, n):
+        return self.other + self.ledger + self.frame + n <= self.budget
+
+    # --- thao tác của lần thử ------------------------------------------------------------------------------------
+    def begin(self, window):
+        self.in_attempt, self.frame, self.pinned, self.window = True, 0, set(), window
+        self.evicted_in_attempt = 0
+        if window and (self.entries or self.waves):
+            self.learn()  # `poll(Poll)` mỗi lần vẽ khi kho có mục (sống hay chờ trả), độc lập GPU timing
+        if self.other + self.ledger > self.budget:  # ngân sách vừa giảm (I-F4 (c)): chỉ mục trả ngay được
+            for key in self.idle_releasable():
+                if self.other + self.ledger <= self.budget:
+                    break
+                self.evict(key)
+
+    def promote(self, key, size):
+        """Nâng lên: cần chỗ trong trần kho (thu hồi LRU mục rảnh trả ngay được nếu thiếu) và vừa ngân sách mà không
+        thả gì ngoài kho (I-F4 (b)); chỗ khung của path là 36 B."""
+        evicted = 0
+        if self.ledger + size > self.cap:
+            for k in self.idle_releasable():
+                if self.ledger + size <= self.cap:
+                    break
+                self.evict(k)
+                evicted += 1
+        if self.ledger + size > self.cap or not self.fits(size + LONE_RECORD):
+            self.stats["refused"] += 1
+            return False
+        buffer = self.next_buffer
+        self.next_buffer += 1
+        self.buffers[buffer] = size
+        # Lệnh tải lên của `create_buffer_init` đi cùng submit KẾ, nên `last_submit` = submitted + 1 ngay từ lúc tạo.
+        self.entries[key] = [size, self.submitted + 1, self.submitted + 1, buffer, self.submitted + 1]
+        self.ledger += size
+        self.frame += LONE_RECORD
+        self.pinned.add(key)
+        self.stats["promoted"] += 1
+        self.stats["evict_then_promote"] += 1 if evicted else 0
+        return True
+
+    def use(self, key):
+        if self.fits(LONE_RECORD):
+            self.frame += LONE_RECORD
+            self.pinned.add(key)
+
+    def reserve(self, n):
+        """Phép nhận chỗ của primitive: thiếu chỗ thì thang (2): thả mục rảnh trả ngay được của kho, LRU."""
+        if not self.fits(n):
+            for key in self.idle_releasable():
+                if self.fits(n):
+                    break
+                self.evict(key)
+        if not self.fits(n):
+            return False
+        self.frame += n
+        return True
+
+    def submit(self):
+        self.submitted += 1
+        s = self.submitted
+        for key in self.pinned:
+            self.entries[key][1] = s
+            self.entries[key][2] = s
+        if self.mutation == "refund_without_drop":
+            self.kept = []  # commit của r3: drop buffer giữ trong `evicted_in_attempt` (GPU đã xong)
+        self.in_attempt, self.pinned, self.frame = False, set(), 0
+        self.stats["submits"] += 1
+
+    def discard(self):
+        """Lần thử bị bỏ trước submit: không hoàn tác thu hồi (mục mất là chi phí hiệu năng); mục tạo trong lần thử ở
+        lại như mục thường (lệnh tải lên đi cùng submit kế)."""
+        if self.mutation == "refund_without_drop":
+            for key, entry in self.kept:  # rollback của r3
+                self.entries[key] = entry
+                self.buffers[entry[3]] = entry[0]
+                self.ledger += entry[0]
+            self.kept = []
+        self.stats["lost_to_discard"] += self.evicted_in_attempt
+        self.in_attempt, self.pinned, self.frame = False, set(), 0
+        self.stats["discards"] += 1
+
+    def scope_error(self):
+        """Lỗi scope ở lần thử vừa submit: mọi mục tạo ở lần thử đó rời kho (bắt buộc)."""
+        for key in [k for k, e in self.entries.items() if e[4] == self.submitted]:
+            self.drop_forced(key)
+
+    def pressure(self):
+        for key in list(self.entries):
+            self.drop_forced(key)
+
+    def device_loss(self):
+        self.gpu_done = self.completed = self.submitted
+        self.deferred = []
+        self.release_waves()
+        for key in list(self.entries):
+            self.drop_forced(key)
+
+
+def store_size(key):
+    gen, k = key
+    return (1 + (3 * k + gen) % 4) * MIB
+
+
+def run_store(seed, mutation=None, ops=STORE_OPS):
+    """Một chuỗi thao tác ngẫu nhiên; kiểm mọi bất biến SAU MỖI thao tác. Trả (thống kê, lỗi đầu tiên hay None)."""
+    rng = SplitMix(seed)
+    store = StoreModel(8 * MIB, 14 * MIB, mutation)
+    gen = 0
+    try:
+        for step in range(ops):
+            if store.in_attempt:
+                pick = rng.below(100)
+                key = (gen, rng.below(8))
+                if pick < 30:
+                    op = "nâng lên"
+                    allocated = key not in store.entries and store.promote(key, store_size(key))
+                    if key in store.entries:
+                        store.use(key)
+                elif pick < 45:
+                    op = "nhận chỗ"
+                    allocated = store.reserve((1 + rng.below(4)) * MIB)
+                elif pick < 75:
+                    op, allocated = "submit", False
+                    store.submit()
+                    if store.window:
+                        pass  # callback `on_submitted_work_done(s)` đã đăng ký; tới khi `poll` kế
+                    elif rng.below(4) != 0:
+                        store.wait()  # offscreen: `read_back` thành công; còn lại là `Err` vẫn submit, không chờ
+                    if rng.below(20) == 0:
+                        op = "submit + lỗi scope"
+                        store.scope_error()
+                elif pick < 90:
+                    op, allocated = "lần thử bị bỏ", False
+                    store.discard()
+                else:
+                    op, allocated = "GPU tiến", False
+                    store.gpu_progress(rng)
+            else:
+                pick = rng.below(100)
+                allocated = False
+                if pick < 60:
+                    op = "bắt đầu lần vẽ"
+                    store.begin(window=rng.below(2) == 0)
+                elif pick < 70:
+                    op = "GPU tiến"
+                    store.gpu_progress(rng)
+                elif pick < 77:
+                    op = "set_budget"
+                    store.budget = (6 + 4 * rng.below(4)) * MIB
+                elif pick < 84:
+                    op = "tài nguyên khác"
+                    store.other = rng.below(7) * MIB
+                elif pick < 90:
+                    op = "đổi cỡ đích"
+                    gen += 1
+                elif pick < 95:
+                    op = "áp lực"
+                    store.pressure()
+                elif pick < 98:
+                    op = "chờ GPU"
+                    store.wait()
+                else:
+                    op = "mất device"
+                    store.device_loss()
+            store.check(step, op, allocated)
+    except Violation as v:
+        return store.stats, str(v)
+    return store.stats, None
+
+
+def codex_r3_scenario(mutation):
+    """Ví dụ của review r3: kho đầy 8 MiB (hai mục 4 MiB, GPU đã xong), lần thử mới nâng một mục 4 MiB (phải thu hồi một
+    mục). Trả (byte buffer GPU đang sống, sổ) ngay sau khi nâng lên, trước submit."""
+    store = StoreModel(8 * MIB, 64 * MIB, mutation)
+    store.begin(window=False)
+    store.promote((0, 0), 4 * MIB)
+    store.promote((0, 1), 4 * MIB)
+    store.submit()
+    store.wait()
+    store.begin(window=False)
+    store.promote((0, 2), 4 * MIB)
+    return store.live_bytes(), store.ledger
+
+
+def part_a6(out, reg):
+    out.append("## A.6 Mô hình tham chiếu ngẫu nhiên của kho và sổ (3.1 mục 2; bất biến kiểm sau MỖI thao tác)")
+    totals = {}
+    for seed in STORE_SEEDS:
+        stats, err = run_store(seed)
+        if err:
+            raise SystemExit(f"LỖI mô hình kho, hạt giống {seed}: {err}")
+        for k, v in stats.items():
+            totals[k] = totals.get(k, 0) + v
+    seeds = f"{STORE_SEEDS[0]}..{STORE_SEEDS[-1]}"
+    reg["a6.seeds"] = len(STORE_SEEDS)
+    reg["a6.ops"] = len(STORE_SEEDS) * STORE_OPS
+    for k, v in totals.items():
+        reg[f"a6.{k}"] = v
+    out.append(f"- hạt giống SplitMix64 {seeds} ({len(STORE_SEEDS)} chuỗi × {STORE_OPS:,} thao tác = "
+               f"{len(STORE_SEEDS) * STORE_OPS:,}); trần kho 8 MiB; vi phạm: 0")
+    out.append(f"- đã chạy: nâng lên {totals['promoted']:,} (có thu hồi để lấy chỗ: {totals['evict_then_promote']:,}), "
+               f"thu hồi tự nguyện {totals['voluntary']:,}, thả bắt buộc {totals['forced']:,} (vào chờ trả: "
+               f"{totals['pending']:,}), đợt chờ trả đã trả {totals['waves_released']:,}, submit {totals['submits']:,}, "
+               f"lần thử bị bỏ {totals['discards']:,} (mục mất vì thu hồi trong lần thử bị bỏ: "
+               f"{totals['lost_to_discard']:,}), không nâng được {totals['refused']:,}")
+    detected, first = 0, None
+    for seed in STORE_SEEDS:
+        _, err = run_store(seed, "refund_without_drop")
+        if err:
+            detected += 1
+            first = first or (seed, err)
+    reg["a6.mut.detected"] = detected
+    out.append(f"- đột biến 'thu hồi trả byte mà không drop buffer' (cơ chế evicted_in_attempt của r3): bắt ở "
+               f"{detected}/{len(STORE_SEEDS)} hạt giống; đầu tiên: hạt giống {first[0]}, {first[1]}")
+    live_mut, ledger_mut = codex_r3_scenario("refund_without_drop")
+    live_ok, ledger_ok = codex_r3_scenario(None)
+    reg.update({"a6.r3.live_mut": live_mut, "a6.r3.ledger_mut": ledger_mut, "a6.r3.live_ok": live_ok,
+                "a6.r3.ledger_ok": ledger_ok})
+    out.append(f"- ví dụ review r3 (kho 8 MiB, thu hồi một mục 4 MiB rồi nâng một mục 4 MiB trong cùng lần thử): "
+               f"đột biến giữ {live_mut:,} B buffer, sổ {ledger_mut:,} B; thiết kế fix3 giữ {live_ok:,} B, sổ "
+               f"{ledger_ok:,} B")
+
+
+# --- A.7 phân loại path đứng riêng theo lượt thực tế (3.1 mục 0, I-F11) --------------------------------------------
+# Primitive của mô hình: ("path", clip, trạng thái) với trạng thái "draw" | "culled" | "empty" (lưới rỗng) |
+# "invalid" (lỗi tất định, có đếm); ("text", clip, số glyph); ("rect", clip); ("group", clip | None, [con]) với None =
+# giao clip rỗng (cả nhóm bị bỏ, `gpu/draw.rs:1688-1692`). Con của nhóm mang clip của nhóm.
+COST_V, COST_I = 64, 186  # một path nhỏ (H1: 64 đỉnh, 186 chỉ số)
+
+
+def multi_cost(v=COST_V, i=COST_I):
+    return VERTEX_BYTES * v + INDEX_BYTES * i + RECORD_BYTES
+
+
+def lone_cost(v=COST_V, i=COST_I):
+    return 8 * v + INDEX_BYTES * i + LONE_RECORD
+
+
+def flatten(prims, clip=None):
+    """Thứ tự duyệt của bộ vẽ: (loại, clip, trạng thái); nhóm rỗng bỏ cả nhóm."""
+    for p in prims:
+        if p[0] == "group":
+            if p[1] is not None:
+                yield from flatten(p[2], p[1])
+        else:
+            yield (p[0], clip if clip is not None else p[1], p[2] if len(p) > 2 else None)
+
+
+def pushes(prims):
+    """Lần `BatchPlan::push` có `count > 0` của `main` (`gpu/batch.rs:58-86`): path vẽ được, chữ có glyph, hình."""
+    for kind, clip, state in flatten(prims):
+        if kind == "path" and state == "draw":
+            yield ("Path", clip)
+        elif kind == "text" and state:
+            yield ("Glyph", clip)
+        elif kind == "rect":
+            yield ("Rect", clip)
+
+
+def plan(seq):
+    """`BatchPlan::push` của `main`, thêm số path mỗi lượt. Trả danh sách [loại, clip, số path]."""
+    out = []
+    for kind, clip in seq:
+        if out and out[-1][0] == kind and out[-1][1] == clip:
+            out[-1][2] += kind == "Path"
+        else:
+            out.append([kind, clip, int(kind == "Path")])
+    return out
+
+
+def classify_new(prims):
+    """fix3: đứng riêng ⇔ lượt `Path` thực tế (sau cull, primitive rỗng, nhóm rỗng, bỏ) chỉ có một path khi đóng.
+    Trả (số lượt, số lượt path đứng riêng, số lời gọi vẽ path)."""
+    batches = plan(pushes(prims))
+    paths = [b for b in batches if b[0] == "Path"]
+    return len(batches), sum(1 for b in paths if b[2] == 1), len(paths)
+
+
+def classify_old(prims):
+    """r3 (bị bác): đứng riêng ⇔ primitive liền trước và liền sau trong list (nhóm là một primitive ở vị trí của nó,
+    tính cả primitive bị bỏ) không phải path cùng clip. `LonePath` không bao giờ gộp."""
+    items = []
+
+    def walk(ps, clip):
+        for p in ps:
+            if p[0] == "group":
+                items.append(("group", p[1], None))
+                if p[1] is not None:
+                    walk(p[2], p[1])
+            else:
+                items.append((p[0], clip if clip is not None else p[1], p[2] if len(p) > 2 else None))
+
+    walk(prims, None)
+    seq = []
+    for n, (kind, clip, state) in enumerate(items):
+        if kind == "path" and state == "draw":
+            near = [items[m] for m in (n - 1, n + 1) if 0 <= m < len(items)]
+            lone = not any(k == "path" and c == clip for k, c, _ in near)
+            seq.append(("LonePath" if lone else "Path", clip))
+        elif kind == "text" and state:
+            seq.append(("Glyph", clip))
+        elif kind == "rect":
+            seq.append(("Rect", clip))
+    batches = []
+    for kind, clip in seq:
+        if batches and batches[-1][0] == kind and batches[-1][1] == clip and kind != "LonePath":
+            batches[-1][2] += 1
+        else:
+            batches.append([kind, clip, 1])
+    paths = [b for b in batches if b[0] in ("Path", "LonePath")]
+    return len(batches), sum(1 for b in batches if b[0] == "LonePath"), len(paths)
+
+
+BATCH_CASES = {  # mã ca → list; clip 1 là clip của lớp, clip 2 là một nhóm clip lồng
+    "cull": [("path", 1, "draw"), ("path", 1, "culled"), ("path", 1, "draw")],
+    "cull_other_clip": [("path", 1, "draw"), ("group", 2, [("path", 2, "culled")]), ("path", 1, "draw")],
+    "empty_text": [("path", 1, "draw"), ("text", 1, 0), ("path", 1, "draw")],
+    "empty_mesh": [("path", 1, "draw"), ("path", 1, "empty"), ("path", 1, "draw")],
+    "empty_group": [("path", 1, "draw"), ("group", None, [("rect", 3)]), ("path", 1, "draw")],
+    "invalid": [("path", 1, "draw"), ("path", 1, "invalid"), ("path", 1, "draw")],
+    "rect_between": [("path", 1, "draw"), ("rect", 1), ("path", 1, "draw")],
+    "two_paths": [("path", 1, "draw"), ("path", 1, "draw")],
+}
+
+
+def random_list(rng, depth=0):
+    prims = []
+    for _ in range(1 + rng.below(8)):
+        pick = rng.below(10)
+        clip = 1 + rng.below(2)
+        if pick < 5:
+            prims.append(("path", clip, ("draw", "draw", "culled", "empty", "invalid")[rng.below(5)]))
+        elif pick < 6:
+            prims.append(("text", clip, rng.below(2)))
+        elif pick < 8:
+            prims.append(("rect", clip))
+        elif depth < 2:
+            prims.append(("group", (None, 2, 3)[rng.below(3)], random_list(rng, depth + 1)))
+    return prims
+
+
+def admit(prims, budget, head):
+    """Phép nhận chỗ tuần tự. `main`: path `12·V + 4·I + 32`. HEAD (fix3): path mở lượt mới nhận chỗ đứng riêng tạm
+    `8·V + 4·I + 36`; path gộp vào lượt đang có đúng một path xin `12·V + 4·I + 32` của nó cộng phần chuyển path trước
+    sang mã hoá nhiều path (`4·V − 4`), cả hai hay không gì; gộp vào lượt đã nhiều path xin `12·V + 4·I + 32`. Hình
+    `RECT_COST`. Trả (kết quả từng primitive, byte đã nhận, danh sách lượt)."""
+    used, seq, outcome = 0, [], []
+    for kind, clip, state in flatten(prims):
+        if kind == "path" and state == "draw":
+            batches = plan(seq)
+            last = batches[-1] if batches else None
+            merging = last is not None and last[0] == "Path" and last[1] == clip
+            if not head:
+                need = multi_cost()
+            elif merging and last[2] == 1:
+                need = multi_cost() + (multi_cost() - lone_cost())
+            elif merging:
+                need = multi_cost()
+            else:
+                need = lone_cost()
+            ok = used + need <= budget
+            outcome.append(ok)
+            if ok:
+                used += need
+                seq.append(("Path", clip))
+        elif kind == "rect":
+            ok = used + RECT_COST <= budget
+            outcome.append(ok)
+            if ok:
+                used += RECT_COST
+                seq.append(("Rect", clip))
+        elif kind == "text" and state:
+            seq.append(("Glyph", clip))
+    return outcome, used, plan(seq)
+
+
+RECT_COST = 48
+BATCH_RANDOM_LISTS = 3_000
+
+
+def admitted(prims):
+    """Primitive có phép nhận chỗ trong `admit`, đúng thứ tự kết quả của nó (path vẽ được và hình)."""
+    return [f for f in flatten(prims) if f[0] == "rect" or (f[0] == "path" and f[2] == "draw")]
+
+
+def part_a7(out, reg):
+    out.append("## A.7 Path đứng riêng theo lượt thực tế (3.1 mục 0, I-F11): main, fix3, r3 (bị bác)")
+    for name, prims in BATCH_CASES.items():
+        main_batches = len(plan(pushes(prims)))
+        new, old = classify_new(prims), classify_old(prims)
+        reg[f"a7.case.{name}"] = (main_batches, new, old)
+        out.append(f"- {name}: lượt main {main_batches}; fix3 (lượt, đứng riêng, lời gọi path) = {new}; r3 = {old}")
+    rng = SplitMix(0xBA7C)
+    new_bad = old_bad = diverged = wrong_first = bytes_bad = 0
+    for _ in range(BATCH_RANDOM_LISTS):
+        prims = random_list(rng)
+        main_batches = len(plan(pushes(prims)))
+        new, old = classify_new(prims), classify_old(prims)
+        new_bad += new[0] != main_batches
+        old_bad += old[0] != main_batches
+        budget = rng.below(6) * 1_000 + rng.below(1_000)
+        m_out, _, _ = admit(prims, budget, head=False)
+        h_out, h_used, h_batches = admit(prims, budget, head=True)
+        diff = [n for n, (a, b) in enumerate(zip(m_out, h_out)) if a != b]
+        if diff:
+            diverged += 1
+            wrong_first += not (h_out[diff[0]] and not m_out[diff[0]])
+        else:
+            # Byte HEAD đúng bằng công thức theo phân loại CUỐI: lượt một path ⇒ đứng riêng, còn lại nhiều path.
+            want = sum(lone_cost() if b[2] == 1 else b[2] * multi_cost() for b in h_batches if b[0] == "Path")
+            want += RECT_COST * sum(1 for (kind, _, _), ok in zip(admitted(prims), h_out) if kind == "rect" and ok)
+            bytes_bad += h_used != want
+    reg.update({"a7.random": BATCH_RANDOM_LISTS, "a7.new_bad": new_bad, "a7.old_bad": old_bad,
+                "a7.diverged": diverged, "a7.wrong_first": wrong_first, "a7.bytes_bad": bytes_bad})
+    out.append(f"- {BATCH_RANDOM_LISTS:,} list ngẫu nhiên (hạt giống 0xBA7C; cull, lưới rỗng, lỗi tất định, chữ rỗng, nhóm "
+               f"clip rỗng, lồng): số lượt fix3 khác main {new_bad}; r3 khác main {old_bad}")
+    out.append(f"- cùng list, ngân sách ngẫu nhiên: {diverged:,} list có primitive vẽ ở một cây mà cây kia bỏ; khác biệt "
+               f"đầu tiên không phải 'HEAD vẽ, main bỏ': {wrong_first}; byte HEAD khác công thức theo lượt cuối "
+               f"(list không khác biệt): {bytes_bad}")
+
+
 def registered():
-    """Chạy bốn phần; trả (dòng đầu ra, bảng số khoá → giá trị). Mọi số in ra đều lấy từ bảng này."""
+    """Chạy các phần; trả (dòng đầu ra, bảng số khoá → giá trị). Mọi số in ra đều lấy từ bảng này."""
     out, reg = [], {}
     part_a1(out, reg)
     part_a2(out, reg)
     part_a3(out, reg)
     part_a4(out, reg)
     part_a5(out, reg)
+    part_a6(out, reg)
+    part_a7(out, reg)
     return out, reg
 
 
@@ -329,7 +897,8 @@ EXPECTED = {
     "a1.est.22000.a_x": 21_999, "a1.est.22000.u_x2": 15_916_264,
     "a1.est.23000.a_x": 22_999, "a1.est.23000.u_x2": 16_639_262,
     "a1.est.25000.a_x": 24_999, "a1.est.25000.u_x2": 18_085_259,
-    "a1.est.best": 22_000, "a1.bez1k.steps": 51_053, "a1.bez1k.floor": 20_069_270,
+    "a1.est.best": 22_000, "a1.bez1k.steps": 51_053, "a1.bez1k.segments": 1_004, "a1.bez1k.steps_only": 19_910_670,
+    "a1.bez1k.floor": 20_069_270,
     "a2.H1.today": 154_400, "a2.H1.layout": 154_400,
     "a2.H2.today": 206_072, "a2.H2.layout": 166_076, "a2.H2.once": 166_040, "a2.H2.frame": 36,
     "a2.H3.today": 517_904, "a2.H3.layout": 426_892, "a2.H3.once": 426_856, "a2.H3.frame": 36,
@@ -346,6 +915,17 @@ EXPECTED = {
     "a5.key": 72, "a5.history": 589_824, "a5.tri_mesh": 36, "a5.tri_total": 180_000, "a5.tri_first": 4_096,
     "a5.tri_rest": 904,
     "a4.fixtures": 11, "a4.round": 220, "a4.total": 440, "a4.s_min": 0.5, "a4.s_half": (0.5, 0.5),
+    "a6.seeds": 32, "a6.ops": 64_000, "a6.promoted": 5_071, "a6.voluntary": 2_335, "a6.forced": 2_689,
+    "a6.pending": 948, "a6.waves_released": 681, "a6.submits": 11_006, "a6.discards": 5_464,
+    "a6.lost_to_discard": 752, "a6.refused": 4_310, "a6.evict_then_promote": 938, "a6.mut.detected": 32,
+    "a6.r3.live_mut": 12_582_912, "a6.r3.ledger_mut": 8_388_608, "a6.r3.live_ok": 8_388_608,
+    "a6.r3.ledger_ok": 8_388_608,
+    "a7.case.cull": (1, (1, 0, 1), (1, 0, 1)), "a7.case.cull_other_clip": (1, (1, 0, 1), (2, 2, 2)),
+    "a7.case.empty_text": (1, (1, 0, 1), (2, 2, 2)), "a7.case.empty_mesh": (1, (1, 0, 1), (1, 0, 1)),
+    "a7.case.empty_group": (1, (1, 0, 1), (2, 2, 2)), "a7.case.invalid": (1, (1, 0, 1), (1, 0, 1)),
+    "a7.case.rect_between": (3, (3, 2, 2), (3, 2, 2)), "a7.case.two_paths": (1, (1, 0, 1), (1, 0, 1)),
+    "a7.random": 3_000, "a7.new_bad": 0, "a7.old_bad": 179, "a7.diverged": 311, "a7.wrong_first": 0,
+    "a7.bytes_bad": 0,
 }
 
 def vi_int(n):
@@ -376,6 +956,8 @@ BODY_CITED = {
     "a4.round": vi_int, "a4.total": vi_int,
     "a2.H2.ratio": lambda x: vi_dec(x, 3), "a2.H3.ratio": lambda x: vi_dec(x, 3), "a2.H4.ratio": lambda x: vi_dec(x, 3),
     "a5.history": vi_int, "a5.tri_first": vi_int,
+    "a1.bez1k.steps_only": vi_int, "a1.bez1k.segments": vi_int,
+    "a6.ops": vi_int, "a6.r3.live_mut": vi_int, "a6.r3.ledger_mut": vi_int, "a7.old_bad": vi_int,
 }
 
 # Số sai đã sửa, không được còn ở bất cứ đâu trong kế hoạch: tổng 600 khung thường trú cũ tính `một lần + mỗi khung · k`
@@ -438,6 +1020,25 @@ def main():
         errs.append("test trần ứng viên: tổng lưới không dưới trần kho")
     if not (reg["a4.s_half"] == (0.5, 0.5) and reg["a4.s_min"] == 0.5):
         errs.append("bán kính cong nhỏ nhất của UI-S khác 0,5 dp")
+    if reg["a1.bez1k.floor"] != BASE + SEGMENT_FILL * reg["a1.bez1k.segments"] + reg["a1.bez1k.steps_only"]:
+        errs.append("Bézier 1.000 cubic: công khi A = 0 khác BASE + 150·segments + 390·steps")
+    # A.6: mô hình bắt đột biến ở MỌI hạt giống (phép thử của chính mô hình), và ví dụ r3 tái hiện đúng.
+    if reg["a6.mut.detected"] != reg["a6.seeds"]:
+        errs.append("mô hình kho không bắt đột biến 'trả byte mà không drop' ở mọi hạt giống")
+    if not (reg["a6.r3.live_mut"] > reg["a6.r3.ledger_mut"] and reg["a6.r3.live_ok"] == reg["a6.r3.ledger_ok"]
+            <= PATH_GPU_BYTES):
+        errs.append("ví dụ r3: đột biến phải giữ nhiều byte hơn sổ, thiết kế fix3 phải khớp sổ và ≤ trần")
+    for k in ("voluntary", "forced", "pending", "waves_released", "lost_to_discard", "evict_then_promote"):
+        if not reg[f"a6.{k}"] > 0:
+            errs.append(f"mô hình kho không chạy tới nhánh {k}")
+    # A.7: fix3 bằng main ở mọi ca; r3 sai ở ít nhất một ca (mô hình phân biệt được hai quy tắc).
+    for name in BATCH_CASES:
+        main_batches, new, old = reg[f"a7.case.{name}"]
+        if new[0] != main_batches or new[2] != sum(1 for b in plan(pushes(BATCH_CASES[name])) if b[0] == "Path"):
+            errs.append(f"ca {name}: fix3 khác số lượt hay số lời gọi path của main")
+    if not (reg["a7.new_bad"] == 0 < reg["a7.old_bad"] and reg["a7.wrong_first"] == 0 == reg["a7.bytes_bad"]):
+        errs.append("A.7: fix3 phải bằng main trên mọi list, r3 phải lệch ít nhất một list, khác biệt đầu tiên chỉ là "
+                    "'HEAD vẽ, main bỏ', byte HEAD bằng công thức theo lượt cuối")
     status = "MODEL_CHECK=" + ("OK" if not errs else "FAIL")
     errs += check_plan(out + [status]) if not errs else []
     status = "MODEL_CHECK=" + ("OK" if not errs else "FAIL")
