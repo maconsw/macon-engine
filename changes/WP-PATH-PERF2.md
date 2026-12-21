@@ -2043,9 +2043,9 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
 - đột biến convert_keeps_entry: đổi 4 ô: H1t.2 entries 0 → 1; H1t.2 store 0 → 1,256; H1t.3 entries 0 → 1; H1t.3 store 0 → 1,256
 - đột biến convert_keeps_history+convert_keeps_entry (luật fix7): đổi 10 ô: H1.2 upload 154,400 → 155,656; H1.2 buffers 2 → 4; H1.2 entries 0 → 1; H1.2 store 0 → 1,256; H1.3 entries 0 → 1; H1.3 store 0 → 1,256; H1t.2 entries 0 → 1; H1t.2 store 0 → 1,256; H1t.3 entries 0 → 1; H1t.3 store 0 → 1,256
 ## A.9 Trình tự bước của thao tác kho và phép nhận chỗ (4.1; fix10, review r10)
-- use (3 bước: pin → admit → settle): 7 ca, thiết kế đúng kỳ vọng 7/7; đột biến bước (ca đỏ đầu tiên): bỏ pin: vừa, không thả; bỏ admit: vừa, không thả; bỏ settle: vừa, không thả; đổi pin↔admit: ca Codex r10: thang thu hồi B (ngân sách 200 B); đổi admit↔settle: vừa, không thả
+- use (3 bước: pin → admit → settle): 8 ca, thiết kế đúng kỳ vọng 8/8; đột biến bước (ca đỏ đầu tiên): bỏ pin: vừa, không thả; bỏ admit: vừa, không thả; bỏ settle: vừa, không thả; đổi pin↔admit: ca Codex r10: thang thu hồi B (ngân sách 200 B); đổi admit↔settle: vừa, không thả
 - promote (3 bước: cap → budget → create): 5 ca, thiết kế đúng kỳ vọng 5/5; đột biến bước (ca đỏ đầu tiên): bỏ cap: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; bỏ budget: GPU thiếu 1 B; bỏ create: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; đổi cap↔budget: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; đổi budget↔create: GPU thiếu 1 B
-- admit (6 bước: fits → gpu_short → pool → store → scene → reject): 9 ca, thiết kế đúng kỳ vọng 9/9; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU: không thả gì; bỏ pool: bậc ô rảnh trước kho; bỏ store: bậc kho trước R; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU: không thả gì; đổi pool↔store: bậc ô rảnh trước kho; đổi store↔scene: bậc kho trước R; đổi scene↔reject: bậc R
+- admit (6 bước: fits → gpu_short → pool → store → scene → reject): 15 ca, thiết kế đúng kỳ vọng 15/15; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU: không thả gì; bỏ pool: bậc ô rảnh trước kho; bỏ store: bậc kho trước R; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU: không thả gì; đổi pool↔store: bậc ô rảnh trước kho; đổi store↔scene: bậc kho trước R; đổi scene↔reject: bậc R
 - room (5 bước: fits → gpu_short → pool → scene → reject): 8 ca, thiết kế đúng kỳ vọng 8/8; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU; bỏ pool: thả một bậc; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU; đổi pool↔scene: bậc ô rảnh trước R; đổi scene↔reject: bậc R
 - release (2 bước: unlink → refund): 2 ca, thiết kế đúng kỳ vọng 2/2; đột biến bước (ca đỏ đầu tiên): bỏ unlink: mục GPU đã xong: trả ngay; bỏ refund: mục GPU đã xong: trả ngay; đổi unlink↔refund: mục GPU đã xong: trả ngay
 - reclaim (3 bước: pending → wait → idle): 3 ca, thiết kế đúng kỳ vọng 3/3; đột biến bước (ca đỏ đầu tiên): bỏ pending: không texture chờ: Ok(false), không chờ; bỏ wait: có texture chờ: chờ, Ok(true); bỏ idle: có texture chờ: chờ, Ok(true); đổi pending↔wait: không texture chờ: Ok(false), không chờ; đổi wait↔idle: có texture chờ: chờ, Ok(true)
@@ -2055,7 +2055,13 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
 - đột biến 'no_gpu_limit': ca đỏ đầu tiên use: ca Codex r10: thang thu hồi B (ngân sách 200 B)
 - đột biến 'wait_clears_deferred': ca đỏ đầu tiên reclaim: ca Codex r10: mục vừa nâng rồi chuyển (đợt submitted + 1)
 - đột biến 'release_only_if_enough': ca đỏ đầu tiên room: thả hết vẫn thiếu (tác dụng phụ)
-- tổng: 8 thao tác, 26 bước, 36 ca (thiết kế đúng 36); đột biến bước đỏ 44/44; tên bước của bảng 4.1 khớp phương thức mô hình: có
+- đột biến 'budget_after_begin': ca đỏ đầu tiên use: vừa, không thả
+- đột biến 'cpu_no_reserved': ca đỏ đầu tiên admit: CPU: reserved_cpu 20 B, thiếu 1 B
+- đột biến 'cpu_no_pending': ca đỏ đầu tiên admit: CPU: pending_instance 20 B, thiếu 1 B
+- đột biến 'cpu_no_used_here': ca đỏ đầu tiên admit: CPU: used_here 20 B, thiếu 1 B
+- đột biến 'cpu_no_demand': ca đỏ đầu tiên use: CPU thiếu 1 B: không thả gì
+- vòng đời ca (fix11): lời gọi begin/gán ngân sách ngoài a9_begin_frame: không có; đột biến mã bị phép kiểm tĩnh bắt 4/4; 'budget_after_begin' khi tắt cờ (chỉ hành vi): ca đỏ đầu tiên use: ca Codex r11: ngân sách 135 B < byte giữ: đầu khung thu hồi A (LRU), A không thường trú, thang thu hồi B vẫn thiếu 1 B
+- tổng: 8 thao tác, 26 bước, 43 ca (thiết kế đúng 43); đột biến bước đỏ 44/44; tên bước của bảng 4.1 khớp phương thức mô hình: có
 - số ghim theo hàng: 73 hàng, 200 trường; đột biến chủ ý (đổi chữ số cuối của từng số trong đúng hàng của nó, bản sao trong bộ nhớ): bắt 200/200; ví dụ review r4 (H2 của D2 thành 999.999): bắt: True; bảng 7.4 (bảng sinh A.8): đổi từng số, bắt 235/235; bảng 4.1 (bảng sinh trình tự bước): bỏ từng hàng bước, đổi chỗ từng cặp hàng kề nhau, bắt 51/51
 MODEL_CHECK=OK
 ```
