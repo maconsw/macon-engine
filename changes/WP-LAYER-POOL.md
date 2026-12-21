@@ -8,8 +8,8 @@ QĐ-7, QĐ-14, QĐ-15), ADR 0019 (mục 6, 8.2), ADR 0017 QĐ-8; issue #128 (nh�
 `2518887`, đã gộp `origin/main` `1f99b1f` (gồm #196 và WP-BLUR `bl2`).
 
 **Trạng thái: kế hoạch, chưa có mã sản phẩm.** Chủ dự án đã quyết Q-P1..Q-P9 và Q-P12 (2026-12-21, áp cho head
-`b18958f`; nguyên văn và nơi áp ở 8.2); Q-P10, Q-P11 **hoãn** (issue riêng). Hai điểm mới lộ ra khi sửa theo review
-(Q-P13, Q-P14) và PR ADR của Q-P3 **chờ** (8.2). Ba phần A (#174), B (#179), C (#178) độc lập về mã, chung một tệp kế
+`b18958f`; nguyên văn và nơi áp ở 8.2) và Q-P13 = (a), Q-P14 = duyệt (2026-12-21, head `b662e3f`, kèm yêu cầu QC nhiều
+khung 6.8); Q-P10, Q-P11 **hoãn** (issue riêng). PR ADR của Q-P3 và Q-P15 (mới, 3.3.4) **chờ** (8.2). Ba phần A (#174), B (#179), C (#178) độc lập về mã, chung một tệp kế
 hoạch vì cùng chạm pool, sổ và bản ghi khung. Kế hoạch không đổi mã Rust: chưa có lượt cargo nào **đo** nội dung kế
 hoạch (mọi số cần GPU ghi "chưa đo: cần home1"); cổng CI của repo (fmt, clippy, doc, test, `check_boundaries.py`,
 `generate_codemap.py --check`) chạy trên home1 ở mỗi lượt sửa chỉ để xác nhận repo vẫn xanh (kết quả nguyên văn ở A.3).
@@ -60,7 +60,7 @@ ra mô hình theo đúng ô bảng/đoạn, không chép tay. "đọc mã wgpu" 
 | P-C9 | `gpu/retained/policy.rs:53` `RETRY_AFTER_FRAMES = 8`; `gpu/samples.rs:128-172` `AttachmentRetry` | Hai cơ chế thử lại **theo số khung** đang có (cấp lại `R` sau lỗi; 4 mẫu sau OOM attachment), trái chữ QĐ-15 "theo đồng hồ thật, không theo số khung". Pass hạ 1 mẫu đếm `effects_degraded`, tức là phần tử `deficient` theo QĐ-3 hàng `MsaaAttachment` | Gộp vào lịch QĐ-15 đổi thời điểm phục hồi thấy được. Q-P7 = có: bước riêng pc3, sau khi E-D4 chốt `R`, kiểm bằng đồng hồ ảo |
 | P-C10 | ADR 0019 8.2 `U_k` (`0019:767`: "target bị pin cả khung … nên lúc submit khung giữ đúng đỉnh của nó"); WP-LAYER 3.11 | Sau A1, nhiều target logic dùng chung một ô: "byte đang dùng" phải là byte **vật lý** (Σ ô phân biệt loại `Layer`/`EffectTransient` bị pin lúc submit), không là Σ target logic. Hôm nay hai số bằng nhau (chưa có tái dùng trong khung) | Đề nghị WP-LAYER b10 định nghĩa `U_k` theo ô phân biệt ngay (cùng giá trị hôm nay), để A1 không phải sửa `B_eff` (mục 9) |
 | P-C11 | #128, đã merge vào `main` (PR #196); `offscreen.rs:443-473`, `gpu/context.rs:637` ở `1f99b1f` | Sau mất device, `render` trả `Error::Device` **trước** mọi việc chạm pool (`render_attempt` gọi `check_device`); ô pool vẫn sống trong sổ, texture vẫn bị giữ tới khi bỏ bộ vẽ. Bất biến "byte sổ = byte pool" phải đúng ở trạng thái đó | B1 có test riêng cho đường này (#128 đã có trong `main`, mục 5) |
-| P-C12 | Review Codex r1b; `gpu/context.rs:684-700` (`held_without_scene` cộng `bytes_transient()`), `:712-719` (`texture_budget` trừ `targets.bytes()`) | A1 giữ ít ô hơn, và mọi ô về `Idle` ở `end_frame`: khung sau **bắt đầu** với ít byte pool hơn `main`. Mô hình khung 2 (tính, A.1, ngân sách vô hạn, không thu hồi): S10x2 một-một (= `main`) giữ 6.000.000 B suốt pha 1; A1 đầu pha 1 4.920.000 B, cuối pha 1 6.000.000 B (ô ảo bù đủ); S20 tách (SP) đầu 1.080.000 B, cuối 21.600.000 B. Vì vậy ở ngân sách sát, quyết định đầu lần dựng (`Demand`, D-L) và ngân sách của kho texture giữa hai khung có thể khác `main`: I-P1 bản trước ("mọi cảnh, mọi ngân sách") sai xuyên khung | I-P1 thu về "cùng trạng thái đầu khung" (3.2.5). Hệ quả xuyên khung là hành vi thấy được chưa ai duyệt, gần Q-P11 (hoãn): Q-P13 **chờ chủ dự án**; pa2b chờ Q-P13 (5.1) |
+| P-C12 | Review Codex r1b; `gpu/context.rs:684-700` (`held_without_scene` cộng `bytes_transient()`), `:712-719` (`texture_budget` trừ `targets.bytes()`) | A1 giữ ít ô hơn, và mọi ô về `Idle` ở `end_frame`: khung sau **bắt đầu** với ít byte pool hơn `main`. Mô hình khung 2 (tính, A.1, ngân sách vô hạn, không thu hồi): S10x2 một-một (= `main`) giữ 6.000.000 B suốt pha 1; A1 đầu pha 1 4.920.000 B, cuối pha 1 6.000.000 B (ô ảo bù đủ); S20 tách (SP) đầu 1.080.000 B, cuối 21.600.000 B. Vì vậy ở ngân sách sát, quyết định đầu lần dựng (`Demand`, D-L) và ngân sách của kho texture giữa hai khung có thể khác `main`: I-P1 bản trước ("mọi cảnh, mọi ngân sách") sai xuyên khung | I-P1 thu về "cùng trạng thái đầu khung" (3.2.5). Hệ quả xuyên khung: Q-P13 = (a) (chủ dự án 2026-12-21): hạch toán bộ nhớ vật lý thực tế, chấp nhận quyết định cấp phát đổi giữa các khung; kèm QC nhiều khung sát ngưỡng (6.8) |
 | P-C13 | Review Codex r1b; `resource/ledger.rs:1104-1112` (`touch` cần mục Live), `:1414-1427` (`commit` mới trả `ResourceId`; `HeldGrant::begin_release(last_submit)`), `gpu/draw.rs:751` (lỗi scope chỉ đọc sau submit) | Bản trước bắt `touch(id, submit)` lúc submit cho ô vừa tạo, khi ô chưa có `ResourceId` (chỉ có sau `commit` ở cuối lần thử) | Submit cuối do pool giữ trên ô, chuyển cho sổ lúc thả; ô giữ `Pending(HeldGrant)`/`Committed(ResourceId)` như kho texture (3.3.3) |
 
 ## 2. Hiện trạng thật của mã (`2518887`, suy ra từ mã)
@@ -100,7 +100,7 @@ khung (pc3; Q-P7 đã duyệt, sau E-D4).
 KHÔNG làm: tách pass cha 4 mẫu (P-C3; Q-P1 "không tách 4 mẫu trong WP này"); một sổ chung texture + pool (B3; Q-P4: WP
 riêng sau pb2); dùng ô **to hơn** mô tả (khoá tái dùng QĐ-7 là khoá đầy đủ; đổi uv ghép và khoá: Q-P10 hoãn, issue
 riêng); nhận thêm lớp nhờ đỉnh vật lý **dự kiến** thấp hơn (Q-P11 hoãn, issue riêng; hệ quả xuyên khung của A1 là điểm
-riêng, Q-P13); cache lớp `LayerKey`/`quality` trong khoá (WP-FXCACHE); đổi `max_gpu_bytes`; `B_eff` (WP-LAYER b10);
+riêng, Q-P13 = (a) đã chấp nhận); cache lớp `LayerKey`/`quality` trong khoá (WP-FXCACHE); đổi `max_gpu_bytes`; `B_eff` (WP-LAYER b10);
 API công khai mới (Q-P3); Blur/Glass ngoài phần target `EffectTransient` tự hưởng A1; mở rộng Layer V1.
 
 ### 3.2 Phần A (#174): cấp ô theo khoảng sống, tách pass cha
@@ -128,13 +128,13 @@ khoảng sống của kế hoạch thật.
   thì thêm một "ô ảo" `desc.bytes()` vào `bytes_transient()`. Vì vậy, **với cùng trạng thái pool ở đầu khung** (cùng ô
   `Idle`, cùng sổ), `held_without_scene` tại mọi thời điểm dựng bằng đúng giá trị của `main`, và mọi quyết định
   (`Demand`, thang thả, `admit` bỏ `R`, D-L `pre_ok`/`fin_ok`, `B_eff` bước 0) không đổi (I-P1). Không tạo texture ở pha 1.
-- **Xuyên khung (P-C12, chờ Q-P13).** Pha 2 dùng chung ô nên cuối khung pool giữ ít ô hơn `main`; khung sau bắt đầu với
+- **Xuyên khung (P-C12, Q-P13 = (a)).** Pha 2 dùng chung ô nên cuối khung pool giữ ít ô hơn `main`; khung sau bắt đầu với
   ít ô `Idle` hơn, nên trạng thái đầu khung **không** còn bằng `main` và I-P1 không nói gì về khung đó. Mô hình khung 2
   (A.1) cho thấy byte giữ của A1 thấp hơn ở đầu pha 1 và bằng `main` ở cuối pha 1 (ô ảo bù đủ), với cùng các quyết định.
-  Hai cách, chủ dự án chọn ở Q-P13: (a) chấp nhận, vì pool thật sự giữ ít byte hơn (QĐ-4 "tổng vật lý"): ở ngân sách sát,
-  khung sau có thể nhận lớp/viewport hay texture ứng dụng mà `main` từ chối; (b) giữ quyết định y `main` xuyên khung: phép
-  nhận chỗ cộng thêm byte ô mà `main` còn giữ (mô phỏng sổ ô của `main`, kể cả thu hồi theo tuổi và hạn mức), tức hạch
-  toán lớn hơn byte vật lý (lệch QĐ-4 và I-L1). Kế hoạch không tự chọn; pa2b chờ Q-P13.
+  Chủ dự án chọn (a) ở Q-P13 (2026-12-21): hạch toán bộ nhớ vật lý thực tế (QĐ-4 "tổng vật lý"), chấp nhận quyết định cấp
+  phát thay đổi giữa các khung: ở ngân sách sát, khung sau có thể nhận lớp/viewport hay texture ứng dụng mà `main` từ chối.
+  Không làm phương án (b) (mô phỏng sổ ô của `main`, hạch toán lớn hơn byte vật lý). Đi kèm yêu cầu QC của chủ dự án:
+  nhiều khung liên tiếp sát ngưỡng, damage và `R` đúng khi trạng thái fallback đổi (6.8).
 - **Kế hoạch logic.** `FramePlan::declare` nhận `ClaimId` thay `PoolSlot`; `TransientDecl.slot` thành `Option<PoolSlot>`
   tới khi gán. Hàm thuần mới `FramePlan::spans() -> Vec<(usize, usize)>` (chỉ cấu trúc, K1; dùng lại vòng `first`/`last` của
   `validate`, `gpu/plan.rs:592-746`).
@@ -154,12 +154,12 @@ khoảng sống của kế hoạch thật.
   `end_frame` như hôm nay (QĐ-14): wgpu chèn rào giữa các pass ghi rồi lấy mẫu cùng texture trong một encoder.
 - **Attachment.** Đã dùng chung một ô mỗi cỡ cho cả khung (`gpu/draw.rs:721`); A1 không đổi gì thêm cho attachment
   (khoá đầy đủ khác cỡ không dùng chung).
-- **Bộ đếm (Q-P12 đã duyệt; Q-P14 chờ).** `FrameStats::targets_created` giảm (ít texture tạo hơn),
+- **Bộ đếm (Q-P12, Q-P14 đã duyệt).** `FrameStats::targets_created` giảm (ít texture tạo hơn),
   `ResourceStats::viewport_textures` có thể giảm (ít ô hơn): chủ dự án chấp nhận thay số theo mô hình, không đổi nghĩa,
   công bố số trước/sau (PR pa2b có bảng cảnh × bộ đếm, `main` so A1, số theo mô hình). `ResourceStats::viewport_textures_created`
   (tăng khi tạo ô viewport mới, `gpu/targets/book.rs:560-561`; test A/B in nó, `tests/offscreen/rt1_ab.rs:431-434`) cũng
-  giảm ở cảnh có viewport cùng khoá khoảng sống rời; bản trước bỏ sót nó trong câu hỏi Q-P12 nên nó **chưa** được duyệt:
-  Q-P14. `transient_peak_bytes` **không** đổi ở A1 (đỉnh khoảng sống của cùng kế hoạch). Thêm `pub(crate)`
+  giảm ở cảnh có viewport cùng khoá khoảng sống rời; bản trước bỏ sót nó trong câu hỏi Q-P12 nên hỏi riêng ở Q-P14:
+  chủ dự án duyệt (2026-12-21), giữ nguyên ý nghĩa bộ đếm, công bố số trước/sau cùng bảng của Q-P12. `transient_peak_bytes` **không** đổi ở A1 (đỉnh khoảng sống của cùng kế hoạch). Thêm `pub(crate)`
   `FrameWork::transient_physical_bytes` = Σ byte ô phân biệt dùng trong lần thử (cho test, bộ đo, và `U_k`; không công
   khai, Q-P3).
 
@@ -196,13 +196,13 @@ I-P3). Mô hình A.1: chọn tách ở 67,3 % cây ngẫu nhiên, byte trung bì
 - **I-P1** Với **cùng trạng thái pool và sổ ở đầu khung**, mọi quyết định trong lúc dựng của khung đó (bản ghi
   `admit_log`, `layer_denials`, kết cục D-L, `viewports_skipped`, `over_budget`, bỏ `R`) bằng `main` từng mục, ở mọi cảnh
   và mọi ngân sách (A1 chỉ đổi pha 2). Kiểm: bộ vẽ tắt A1 (móc `#[cfg(test)]`) `k` khung rồi bật ở khung `k + 1`, so với bộ
-  vẽ tắt A1 cả `k + 1` khung (cùng trạng thái đầu khung `k + 1`). Xuyên khung (trạng thái đầu khung khác): P-C12, Q-P13.
+  vẽ tắt A1 cả `k + 1` khung (cùng trạng thái đầu khung `k + 1`). Xuyên khung (trạng thái đầu khung khác): P-C12, Q-P13 = (a) (không đòi bằng `main`; QC 6.8).
 - **I-P2** Hai target logic cùng ô ⇒ cùng khoá đầy đủ và khoảng sống rời nhau; số ô mỗi khoá = độ chồng lớn nhất của khoá
   đó trong kế hoạch được chọn (tối ưu); `transient_physical_bytes` = mô hình CPU độc lập của cây (tính lại từ cây, không
   gọi `alias.rs`).
 - **I-P3** Ảnh từng byte bằng hôm nay (A1 và A2), mọi golden và 82 ca `rt1_ab`; bộ đếm bằng hôm nay trừ
-  `targets_created`, `viewport_textures` (A1, Q-P12), `viewport_textures_created` (A1, chỉ khi Q-P14 duyệt; chưa duyệt thì
-  pa2b chưa merge), `transient_physical_bytes` (A1, `pub(crate)`) và `passes`, `transient_peak_bytes`,
+  `targets_created`, `viewport_textures` (A1, Q-P12), `viewport_textures_created` (A1, Q-P14
+  đã duyệt), `transient_physical_bytes` (A1, `pub(crate)`) và `passes`, `transient_peak_bytes`,
   `gpu_passes_untimed` (A2, chỉ khi SP chọn tách; Q-P1), mỗi số bằng mô hình.
 - **I-P4** Không pass nào đọc một ô mà pass sau trong cùng khung ghi lại trước khi lần đọc đó được encode (K3 + K14).
 
@@ -493,7 +493,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa0** | Đo baseline trên home1, không đổi sản phẩm: S20, S20 gốc 4 mẫu, S10x2 (cần lớp lồng của WP-LAYER b6) trên `main`: `transient_peak_bytes`, Σ ô (`TargetPool::book`), `targets_created`, `passes`, `encode_ns`/`render` ABBA; 82 sha256 + bộ đếm `rt1_ab`. Đăng ký ngân sách 7 **trước** khi đo | — | WP-LAYER b8 | S |
 | **pa1** | `gpu/targets/alias.rs` (thuần), `FramePlan::spans`, K12 → K14 trong `gpu/plan.rs`; chưa nối vào bộ vẽ | `alias_matches_interval_model` (≥ 10.000 kế hoạch ngẫu nhiên; oracle: độ chồng lớn nhất theo khoá, viết riêng trong test), `alias_never_same_pass`, `alias_keeps_full_key`, `k14_rejects_overlap`, `k14_accepts_disjoint`, `declare_allows_shared_slot` | WP-LAYER b3 | M |
 | **pa2a** | `TargetPool::claim` + ô ảo, `bytes_transient` gồm ô ảo; bộ vẽ gọi `claim` rồi gán **một-một** (chưa dùng chung): tái cấu trúc thuần | A/B 82/82 ảnh **và** mọi bộ đếm bằng pa0; `claim_bytes_equal_acquire` (bản ghi `admit_log` từng mục bằng `main` trên bộ cảnh WP-LAYER); `claim_reuses_idle_like_acquire` | pa1, WP-LAYER b7 | M |
-| **pa2b** | Bật gán theo khoảng sống (A1); `encode_plan` lấy ô theo `TargetId`; `transient_physical_bytes`; bảng bộ đếm trước/sau (Q-P12) | `alias_cousins_share_slot` (S10x2: 4.920.000 B), `alias_s20_single_pass_no_gain` (21.600.000 B), `alias_decisions_unchanged` (I-P1: cùng trạng thái đầu khung, móc tắt/bật A1), `alias_multi_frame_frame_start_bytes` (byte đầu/cuối pha 1 khung 2 = A.1; nhánh Q-P13), `alias_images_unchanged` (I-P3), `alias_child_fallback_into_msaa_parent` (P-C3 ca 2 của 3.2.1), `alias_multi_frame_near_budget` (QC 6.8) | pa2a; Q-P13, Q-P14 | M |
+| **pa2b** | Bật gán theo khoảng sống (A1); `encode_plan` lấy ô theo `TargetId`; `transient_physical_bytes`; bảng bộ đếm trước/sau (Q-P12) | `alias_cousins_share_slot` (S10x2: 4.920.000 B), `alias_s20_single_pass_no_gain` (21.600.000 B), `alias_decisions_unchanged` (I-P1: cùng trạng thái đầu khung, móc tắt/bật A1), `alias_multi_frame_frame_start_bytes` (byte đầu/cuối pha 1 khung 2 = A.1; Q-P13 (a)), `alias_images_unchanged` (I-P3), `alias_child_fallback_into_msaa_parent` (P-C3 ca 2 của 3.2.1), `alias_multi_frame_near_budget` (QC 6.8) | pa2a | M |
 | **pa3a** | Kế hoạch tách (Q-P1): `PassWork::Draw` mang khoảng batch, `FramePlan::tree` tách cha 1 mẫu, chính sách SP (CPU) | `split_plan_matches_model` (≥ 10.000 cây: pass, đỉnh, byte vật lý = A.1), `split_never_on_four_samples`, `sp_ties_keep_single_pass`, `split_segments_cover_batches_once` | pa2b | M |
 | **pa3b** | Encode theo đoạn (`encode_pass` tách tải/encode), SP trong bộ vẽ | `split_s20_one_target` (1.080.000 B, 40 pass), `split_images_equal_unsplit` (A/B từng byte mọi golden lớp + 82 ca, tách bật/tắt), `split_root_partial_keeps_outside_damage` (đoạn 1 kế thừa `Load` của P), `split_root_direct_and_full`, `split_post_multiplied_surface` | pa3a | M |
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
@@ -511,8 +511,8 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào quá M.
 
 **Thứ tự merge và phụ thuộc.**
-- Phần A: WP-LAYER b8 (lớp vẽ được, lồng b6, thang b7) → pa0 → pa1 (chỉ cần b3; có thể sớm hơn) → pa2a → [Q-P13, Q-P14]
-  pa2b → pa3a → pa3b → pa4. Q-P1 đã duyệt nên pa3a/pa3b/pa4 không còn nhánh "không tách". Lịch với WP-BLUR (Q-P9): phần A
+- Phần A: WP-LAYER b8 (lớp vẽ được, lồng b6, thang b7) → pa0 → pa1 (chỉ cần b3; có thể sớm hơn) → pa2a → pa2b
+  (Q-P13, Q-P14 đã quyết) → pa3a → pa3b → pa4. Q-P1 đã duyệt nên pa3a/pa3b/pa4 không còn nhánh "không tách". Lịch với WP-BLUR (Q-P9): phần A
   sau WP-LAYER b8, trước `bl4` chỉ nếu không chặn Blur; nếu không, sau `bl9`.
 - Phần B: pb0 (độc lập) → pb1 (#128 đã merge) → pb2 → pb4. B3 (một sổ chung) là WP riêng sau pb2 (Q-P4).
 - Phần C: WP-LAYER b9 → WP-BLUR `bl10` → pc0 (có thể trước `bl10`, chỉ cần b9) → pc1 (cần pb1 cho E1 bảo trì; nếu pb1 chưa
@@ -527,7 +527,7 @@ sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào q
 | pa0 | WP-LAYER b8 merge | ngân sách mục 7 đã commit (tệp này) |
 | pa1 | WP-LAYER b3 (`TargetKind::Layer` đã có) | — |
 | pa2a | pa1, WP-LAYER b7 | — |
-| pa2b | pa2a | Q-P12 đã duyệt; **chờ** Q-P13 (xuyên khung) và Q-P14 (`viewport_textures_created`) |
+| pa2b | pa2a | Q-P12, Q-P13 (a), Q-P14 đã duyệt; QC 6.8 là test đỏ trước |
 | pa3a, pa3b | pa2b | Q-P1, Q-P2 đã duyệt |
 | pb0 | — | — |
 | pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm) |
@@ -681,12 +681,13 @@ N ≥ 6 khung, ít nhất hai lần vào và hai lần ra fallback (test tự `a
 | RP-5 | Lịch theo phần tử sinh nhiều khung thử hơn R-L | I-R2 chặn ≤ 2 khung/giây; Q-P6 |
 | RP-6 | Ba phần chạm `gpu/targets.rs`, `gpu/context.rs` cùng WP-BLUR `bl4`–`bl11` | Thứ tự merge mục 5; mỗi PR một ý; Q-P9 |
 | RP-7 | Dùng chung ô làm mất ô dự phòng của khung sau (ít ô `Idle` hơn ⇒ khung sau tạo lại) | Cùng cảnh: khung sau cùng kế hoạch nên cùng số ô; đo `targets_created` khung 2 (bằng 0) trong `alias_cousins_share_slot` |
-| RP-8 | Quyết định ngân sách xuyên khung khác `main` (P-C12) | Q-P13 chờ chủ dự án; pa2b không merge trước khi có câu trả lời |
+| RP-8 | Quyết định ngân sách xuyên khung khác `main` (P-C12) | Q-P13 = (a) (chấp nhận); damage và `R` phải đúng khi fallback đổi giữa các khung: QC nhiều khung sát ngưỡng (6.8, A.4, PP-38, PP-39) |
 
 ### 8.2 Quyết định của chủ dự án và điểm còn chờ
 
-Quyết định review của chủ dự án (2026-12-21, áp cho head `b18958f`; PM đã xác minh trên GitHub). Cột "Quyết định" chép
-nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết định. Câu hỏi gốc (bản trước) tóm ở cột 2.
+Quyết định review của chủ dự án (2026-12-21, áp cho head `b18958f`; Q-P13, Q-P14 cho head `b662e3f`, bình luận trên
+#195; PM đã xác minh trên GitHub). Cột "Quyết định" chép nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết định.
+Câu hỏi gốc (bản trước) tóm ở cột 2.
 
 | # | Câu hỏi (tóm) | Quyết định (nguyên văn) | Áp ở |
 |---|---|---|---|
@@ -702,6 +703,8 @@ nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết địn
 | Q-P10 | Ô to hơn mô tả dùng chung (A.1: byte trung bình 0,701 so 0,775) | "Q-P10/11 hoãn và tạo issue riêng." | 3.1, 8.4 (hoãn) |
 | Q-P11 | Nhận thêm lớp nhờ đỉnh vật lý dự kiến thấp hơn | 〃 | 3.1, 8.4 (hoãn) |
 | Q-P12 | Giá trị `targets_created`, `viewport_textures` nhỏ hơn ở A1 | "chấp nhận thay số targets_created/viewport_textures theo mô hình; không đổi nghĩa; công bố số trước/sau." | 3.2.2 (bộ đếm), I-P3, 5 (pa2b) |
+| Q-P13 | Hệ quả xuyên khung của A1 (P-C12): (a) chấp nhận, hạch toán vật lý; hay (b) giữ quyết định y `main` xuyên khung | "Q-P13 chọn (a): hạch toán bộ nhớ vật lý thực tế, chấp nhận thay đổi quyết định cấp phát giữa các khung. Yêu cầu QC bổ sung: kiểm nhiều khung liên tiếp sát ngưỡng ngân sách, bảo đảm damage và retained target cập nhật đúng khi trạng thái fallback đổi." (head `b662e3f`) | P-C12, 3.1, 3.2.2 (xuyên khung), I-P1, 5 (pa2b, thứ tự), 5.1, 6.8, RP-8, A.4 |
+| Q-P14 | `ResourceStats::viewport_textures_created` giảm ở A1 | "duyệt: `viewport_textures_created` tăng ít hơn sau tối ưu được chấp nhận; giữ nguyên ý nghĩa bộ đếm." (head `b662e3f`) | 3.2.2 (bộ đếm), I-P3, 5.1 |
 | Chung | — | "Cho phép merge kế hoạch khi ghi quyết định và CI xanh, không tự mở rộng Layer V1; chưa nghiệm thu khi thiếu đo thực, wasm callback, A/B và ngân sách." | 0, 3.1, 6.7 (nghiệm thu) |
 
 **Quyết định của PM (không phải chủ dự án; chủ dự án xem và có thể đổi khi review).**
@@ -715,8 +718,6 @@ nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết địn
 
 | # | Điểm | Vì sao chưa có câu trả lời | Chặn | Khuyến nghị |
 |---|---|---|---|---|
-| Q-P13 (mới) | Hệ quả xuyên khung của A1 (P-C12): khung sau bắt đầu với ít ô `Idle` hơn ⇒ ở ngân sách sát, quyết định nhận chỗ và ngân sách kho texture có thể khác `main`. Chọn (a) chấp nhận (I-P1 chỉ trong khung, cùng trạng thái đầu khung) hay (b) giữ quyết định y `main` xuyên khung (hạch toán lớn hơn byte vật lý) | Lộ ra ở review Codex r1b, sau khi chủ dự án quyết; gần Q-P11 (hoãn) nhưng khác cơ chế (byte thật sự giữ, không phải đỉnh dự kiến) | pa2b | (a): đúng QĐ-4 "tổng vật lý" và hướng Q-P5; (b) lệch QĐ-4 và I-L1 |
-| Q-P14 (mới) | `ResourceStats::viewport_textures_created` cũng giảm ở A1 (bản trước bỏ sót trong Q-P12) | Q-P12 chỉ nêu `targets_created`/`viewport_textures` | pa2b | Chấp nhận như Q-P12 (cùng nghĩa, số theo mô hình, công bố trước/sau) |
 | Q-P15 (mới) | Thả `R` (hay ô rảnh) khi GPU chưa xong submit cuối của nó không tạo chỗ trong khung đó (hệ quả của Q-P5, 3.3.4). (a) Phép nhận chỗ dự đoán bằng `release_gain`: `R` chỉ bị thả khi thả thật sự tạo chỗ ngay, không thì bước bị từ chối và `R` được giữ; (b) thả `R` như `main` dù không có chỗ ngay (mất `R`, bước vẫn bị từ chối trong khung đó) | Lộ ra khi lập bảng B2 (Codex r3 đòi phủ mọi nơi đọc); Q-P5 chưa nói tới thả `R` | pb2 | (a): không mất `R` vô ích, mọi phép dự đoán khớp sổ (I-L6); (b) mất `R` mà không được gì trong khung đó |
 | Q-P10, Q-P11 | — | Hoãn (chủ dự án) | không bước nào | PM tạo issue riêng |
 | ADR (Q-P3) | Sửa ADR 0019 mục 6 theo tiêu chí byte vật lý | PR ADR riêng, PM giao | tiêu chí nghiệm thu theo byte vật lý (5.1) | — |
@@ -733,8 +734,8 @@ nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết địn
   ngẫu nhiên đổi khi thế hệ tăng, không phải luật thật của device. Chuyển nhóm `OVERFLOW` → khoá riêng kế thừa lượt
   của nhóm (K0M, Q-P6-PM); phần tử hết thiếu rồi thiếu lại bắt đầu đợt mới (như phần tử có khoá riêng, K1 rồi K2). Phần
   tử vào nhóm muộn có thể nhận ít hơn 6 lượt: chặt hơn Q-P6, chưa đo tác động trên giao diện thật.
-- Hệ quả xuyên khung (P-C12) chỉ tính cho cảnh cố định, ngân sách vô hạn, không thu hồi (A.1 khung 2); quyết định ở ngân
-  sách sát xuyên khung chưa mô hình hoá (tuỳ Q-P13).
+- Hệ quả xuyên khung (P-C12) chỉ tính cho cảnh cố định, ngân sách vô hạn, không thu hồi (A.1 khung 2); ở ngân sách sát
+  (Q-P13 = (a)) chỉ có một dãy 8 khung của QC (A.4, 6.8), chưa phải mọi cảnh; bản Rust ở pa2b/pb2.
 - Số đoạn tối đa một cha (giới hạn timestamp, P-C4) và chi phí CPU lập hai kế hoạch (N-P5).
 - Cách `claim` tương tác với dựng lại lớp (WP-LAYER 3.6 (iv), `layer_rebuild_keeps_child_target`): suy ra là không đổi gì
   (dựng lại không giữ chỗ lại cho con), kiểm ở pa2a.
