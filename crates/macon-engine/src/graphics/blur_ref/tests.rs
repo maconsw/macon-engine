@@ -73,6 +73,25 @@ fn assert_code_shape(what: &str, c: &CodeImage, w: usize, h: usize) {
     );
 }
 
+/// Hai cận của một ảnh khoảng có `lo ≤ hi` ở mọi texel mọi kênh (hai cận cùng cỡ), không thì panic với `what`.
+fn assert_bounds_ordered(what: &str, b: &Bounds) {
+    for c in 0..4 {
+        assert_same_shape(what, &b.lo[c], &b.hi[c]);
+        assert!(
+            pairs(&b.lo[c].v, &b.hi[c].v).all(|(l, h)| l <= h),
+            "{what}: cận đảo (kênh {c})"
+        );
+    }
+}
+
+/// Ảnh mã có `lo ≤ hi` ở mọi pixel-kênh (hai cận cùng độ dài), không thì panic với `what`.
+fn assert_code_ordered(what: &str, c: &CodeImage) {
+    assert!(
+        pairs(&c.lo, &c.hi).all(|(l, h)| (0..4).all(|k| l[k] <= h[k])),
+        "{what}: cận đảo"
+    );
+}
+
 /// Cặp phần tử của hai dãy cùng độ dài (khác thì panic): thay `Iterator::zip` trần.
 fn pairs<'a, A, B>(a: &'a [A], b: &'a [B]) -> impl Iterator<Item = (&'a A, &'a B)> {
     assert_same_len("pairs: hai dãy", a.len(), b.len());
@@ -526,7 +545,11 @@ fn blur_ref_interval_contains_algorithm_unquantized_when_eps_large() {
     let mut nominal_misses = 0;
     for (name, steps, with_mask, bg) in interval_scenes() {
         let m = with_mask.then_some(&mask);
-        let runs = |store| run(&content, m, &steps, store).expect(name);
+        let runs = |store| {
+            let out = run(&content, m, &steps, store).expect(name);
+            assert_bounds_ordered(name, &out.image);
+            out
+        };
         let codes = |store| composite(bg, &runs(store).image, 1.0, store).expect(name);
         let alg = codes(Store::Exact);
         let wide = codes(Store::Quantize { eps: 0.5 });
@@ -818,13 +841,17 @@ fn blur_ref_cost_report() {
     let store = Store::Quantize {
         eps: layer_ref::EPS_Q,
     };
-    let mut largest = 0;
+    let (mut largest, mut largest_bytes) = (0, 0);
     for sigma in [1.0, 4.0, 8.0, 12.0, 24.0, 48.0, 128.0] {
         let (step, content) = scene(sigma);
         let d = step.full_level();
         let (w, h) = (content.lo[0].w, content.lo[0].h);
         let steps = [(step, d)];
         let units = work(w, h, &steps);
+        // Trần bộ nhớ (review r3 (4)): mọi cảnh `Blur` của `bl5` chạy được qua `run`.
+        let bytes = model_bytes(w, h, RUN_PEAK_PLANES);
+        assert!(bytes <= MAX_MODEL_BYTES, "σ {sigma}: {bytes} byte");
+        largest_bytes = largest_bytes.max(bytes);
         let started = crate::time::Instant::now();
         let out = run(&content, None, &steps, store).expect("cảnh bl5 dưới trần");
         let elapsed = started.elapsed();
@@ -837,6 +864,7 @@ fn blur_ref_cost_report() {
         largest = largest.max(units);
     }
     println!("trần {MAX_WORK}, cảnh lớn nhất {largest}");
+    println!("bộ nhớ lớn nhất của run {largest_bytes} byte, trần {MAX_MODEL_BYTES}");
     assert!(
         largest.saturating_mul(4) <= MAX_WORK,
         "cảnh lớn nhất {largest}"
@@ -1458,6 +1486,57 @@ fn blur_ref_outside_rejects_missing_row() {
     let _ = outside(&outer, &inner, 8, 8);
 }
 
+/// Trần bộ nhớ trung gian (review r3 (4)), kiểm trong [`check`] trước mọi bản sao: ca của review (target 8.192 × 8.192,
+/// chuỗi rỗng) dưới trần công việc nhưng vượt trần bộ nhớ của [`run`] và [`ideal`], nên phần cỡ của [`check`]
+/// ([`size_ok`]) từ chối; kiểm bằng phép tính, không dựng ảnh. Biên thật qua [`check`] với ảnh 4 kênh (~45 MB):
+/// [`run`] nhận 1.176 × 1.176 và từ chối 1.184 × 1.184 (`MAX_MODEL_BYTES / (8 · RUN_PEAK_PLANES)` = 1.398.101 texel);
+/// chính [`run`] cũng từ chối 1.184 × 1.184.
+#[test]
+fn blur_ref_memory_capped_before_allocation() {
+    assert!(work(8192, 8192, &[]) <= MAX_WORK);
+    assert!(ideal_work(8192, 8192, &[]) <= MAX_WORK);
+    for (name, peak) in [("run", RUN_PEAK_PLANES), ("ideal", IDEAL_PEAK_PLANES)] {
+        assert!(model_bytes(8192, 8192, peak) > MAX_MODEL_BYTES, "{name}");
+        assert!(!size_ok(8192, 8192, true, peak), "{name}");
+        assert!(!size_ok(8192, 8192, false, peak), "{name}");
+    }
+    // `composite` chỉ cấp ảnh mã (8 byte mỗi texel): 8.192² vừa đúng trần.
+    assert_eq!(
+        model_bytes(8192, 8192, COMPOSITE_PEAK_PLANES),
+        MAX_MODEL_BYTES
+    );
+    assert!(size_ok(8192, 8192, false, COMPOSITE_PEAK_PLANES));
+    assert_eq!(MAX_MODEL_BYTES / (8 * RUN_PEAK_PLANES), 1_398_101);
+    for (side, want) in [
+        (1176, Ok((1176, 1176))),
+        (1184, Err(RefError::InvalidInput)),
+    ] {
+        assert_eq!(
+            size_ok(side, side, true, RUN_PEAK_PLANES),
+            want.is_ok(),
+            "{side}"
+        );
+        let img = filled(side, side, [0.1, 0.1, 0.1, 0.5]);
+        let input = Input {
+            lo: &img,
+            hi: &img,
+            grid: true,
+            peak_planes: RUN_PEAK_PLANES,
+            mask: None,
+            steps: Vec::new(),
+            store: Store::Exact,
+            opacity: 1.0,
+        };
+        assert_eq!(check(&input), want, "{side}");
+    }
+    // Qua mô hình: `run` khai đúng số kênh đỉnh của nó, nên từ chối 1.184² trước khi sao chép (nội dung ~90 MB).
+    let content = Bounds::exact(filled(1184, 1184, [0.1, 0.1, 0.1, 0.5]));
+    assert_eq!(
+        run(&content, None, &[], Store::Exact).unwrap_err(),
+        RefError::InvalidInput
+    );
+}
+
 /// `Iterator::zip` bỏ phần dư của dãy dài hơn, nên trong tệp test này chỉ [`pairs`] gọi nó (sau khi khẳng định cùng độ
 /// dài); quét mã của chính tệp. `Plane::zip` (gọi dạng đường dẫn đầy đủ) kiểm cỡ nên được dùng.
 #[test]
@@ -1511,8 +1590,10 @@ type Model = (
     fn(&Case) -> Result<(), RefError>,
 );
 
+/// [`run`] và hậu điều kiện: kết quả có `lo ≤ hi`.
 fn model_run(c: &Case) -> Result<(), RefError> {
-    run(&c.content, c.mask.as_ref(), &c.steps, c.store).map(drop)
+    run(&c.content, c.mask.as_ref(), &c.steps, c.store)
+        .map(|r| assert_bounds_ordered("run: kết quả", &r.image))
 }
 
 fn model_ideal(c: &Case) -> Result<(), RefError> {
@@ -1520,8 +1601,13 @@ fn model_ideal(c: &Case) -> Result<(), RefError> {
     ideal(&c.content.lo, c.mask.as_ref(), &chain).map(drop)
 }
 
+/// [`composite`] và hậu điều kiện: ảnh mã đúng cỡ, `lo ≤ hi`.
 fn model_composite(c: &Case) -> Result<(), RefError> {
-    composite(WHITE, &c.content, c.opacity, c.store).map(drop)
+    composite(WHITE, &c.content, c.opacity, c.store).map(|out| {
+        let (w, h) = c.content.size();
+        assert_code_shape("composite: kết quả", &out, w, h);
+        assert_code_ordered("composite: kết quả", &out);
+    })
 }
 
 /// Mọi mô hình ảnh công khai-trong-crate của `blur_ref.rs`. Thêm mô hình là phải thêm vào đây:
@@ -1633,6 +1719,22 @@ fn bad_cases() -> Vec<(String, Part, Case)> {
             );
         }
     }
+    // Giá trị hữu hạn ngoài miền `[0, 1]` (review r3 (1); `f64::MAX` từng làm `M·C` thành `∞` mà `run` vẫn `Ok`):
+    // màu và alpha, dưới và trên, ngay trên dung sai.
+    for (c, v) in [
+        (0, f64::MAX),
+        (1, -0.1),
+        (2, 1.5),
+        (0, 1.0 + 1e-6),
+        (3, 1.5),
+        (3, -1.0),
+    ] {
+        add(
+            format!("nội dung {v} kênh {c}"),
+            Part::Content,
+            with_content(poke(c, v)),
+        );
+    }
     let edge = MAX_TEXTURE_DIM_2D as usize + GRID_PX as usize;
     add(
         format!("cạnh {edge}"),
@@ -1651,6 +1753,19 @@ fn bad_cases() -> Vec<(String, Part, Case)> {
     let mut hi_nan = base_case();
     hi_nan.content.hi = poke(1, f64::NAN);
     add("hi NaN".into(), Part::Hi, hi_nan);
+    // Thứ tự cận (review r3 (2)): cận trên dưới cận dưới ở một texel (màu, alpha); ca của review (RGB `lo` 1, `hi` 0,
+    // alpha 1: `composite` từng trả khoảng mã đảo `(255, 0)`).
+    for c in [0, 3] {
+        let mut inv = base_case();
+        inv.content.hi = poke(c, 0.05);
+        add(format!("hi < lo kênh {c}"), Part::Hi, inv);
+    }
+    let mut flip = base_case();
+    flip.content = Bounds {
+        lo: filled(8, 8, [1.0, 1.0, 1.0, 1.0]),
+        hi: filled(8, 8, [0.0, 0.0, 0.0, 1.0]),
+    };
+    add("RGB lo 1, hi 0".into(), Part::Hi, flip);
     // Lưới của target.
     add(
         "8×12 không bội 8".into(),
@@ -1668,7 +1783,7 @@ fn bad_cases() -> Vec<(String, Part, Case)> {
         v: vec![1.0; 56],
     });
     add("mặt nạ v.len ≠ w·h".into(), Part::Mask, mask_short);
-    for v in [f64::NAN, f64::INFINITY] {
+    for v in [f64::NAN, f64::INFINITY, 2.0, -1.0, 1.0 + 1e-6] {
         let mut m = base_case();
         m.mask = Some(Plane::filled(8, 8, v));
         add(format!("mặt nạ {v}"), Part::Mask, m);
@@ -1797,6 +1912,17 @@ fn edge_cases() -> Vec<(String, Case)> {
     let mut no_mask = base_case();
     no_mask.mask = None;
     rows.push(("không mặt nạ".into(), no_mask));
+    // Biên của miền: 0 và 1 ở mọi kênh, mặt nạ 0; lệch cỡ ULP (như tổng trọng số chuẩn hoá) nằm trong dung sai.
+    for color in [[0.0; 4], [1.0; 4]] {
+        rows.push((
+            format!("nội dung {color:?}"),
+            with_content(filled(8, 8, color)),
+        ));
+    }
+    rows.push(("alpha 1 + 1e-12".into(), with_content(poke(3, 1.0 + 1e-12))));
+    let mut mask0 = base_case();
+    mask0.mask = Some(Plane::filled(8, 8, 0.0));
+    rows.push(("mặt nạ 0".into(), mask0));
     rows
 }
 

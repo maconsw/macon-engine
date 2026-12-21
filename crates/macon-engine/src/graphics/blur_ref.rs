@@ -29,14 +29,17 @@
 //!
 //! # Kiểm đầu vào
 //! Ba mô hình ảnh ([`run`], [`ideal`], [`composite`]) dựng một [`Input`] từ tham số và gọi **một** hàm kiểm [`check`]
-//! trước mọi việc khác (cỡ, lưới, mặt nạ, hữu hạn, miền σ và offset, bậc, `ε_q`, opacity ⇒
-//! [`RefError::InvalidInput`]); không mô hình nào có bản kiểm riêng. Các phép một trục ([`blur_line`], [`ideal_line`],
+//! trước mọi việc khác (cỡ, lưới, bộ nhớ, mặt nạ, miền giá trị của từng loại kênh theo một bảng [`domain`], thứ tự
+//! cận `lo ≤ hi`, miền σ và offset, bậc, `ε_q`, opacity ⇒ [`RefError::InvalidInput`]); không mô hình nào có bản kiểm
+//! riêng. Các phép một trục ([`blur_line`], [`ideal_line`],
 //! [`resample_line`], ...) là nhân riêng của module: chỉ mô hình (sau [`check`]) và test của module gọi chúng.
 //!
 //! # Trần công việc
 //! [`run`] ((b), (c)) và [`ideal`] ((a)) ước lượng công việc sau [`check`] và trước khi cấp bộ đệm ([`work`],
 //! [`ideal_work`] với nhân `⌈6σ⌉`); vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], như `MAX_CONVOLUTION_WORK` của
-//! `shadow_ref`. Ước lượng bão hoà nên không tràn số. Số đo đặt trần: mục kết quả `bl1` của kế hoạch.
+//! `shadow_ref`. Ước lượng bão hoà nên không tràn số. Số đo đặt trần: mục kết quả `bl1` của kế hoạch. Trần công việc
+//! không chặn bộ nhớ: [`check`] còn so byte của các kênh mô hình sẽ giữ cùng lúc ([`model_bytes`]) với
+//! [`MAX_MODEL_BYTES`] trước mọi bản sao.
 
 #[cfg(test)]
 mod tests;
@@ -74,9 +77,10 @@ pub(crate) const MAX_WORK: u64 = 1 << 30;
 /// Lỗi của tham chiếu: đầu vào ngoài miền hoặc quá lớn; không kẹp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefError {
-    /// Đầu vào bị [`check`] từ chối: cỡ 0 hay cạnh quá [`MAX_TEXTURE_DIM_2D`], target có cạnh không bội 8, kênh hay
-    /// mặt nạ khác cỡ hoặc có giá trị không hữu hạn, σ ngoài miền, offset ngoài `±OFFSET_CLAMP_PX`, màu ngoài `[0, 1]`,
-    /// bậc ngoài {1, 2, 4, 8}, bóng sắc ở bậc khác 1, `ε_q` ngoài `[0, 0,5]`, opacity ngoài `[0, 1]`.
+    /// Đầu vào bị [`check`] từ chối: cỡ 0 hay cạnh quá [`MAX_TEXTURE_DIM_2D`], target có cạnh không bội 8, bộ nhớ
+    /// trung gian quá [`MAX_MODEL_BYTES`], kênh hay mặt nạ khác cỡ hoặc có giá trị ngoài miền ([`domain`]), cận trên
+    /// dưới cận dưới, σ ngoài miền, offset ngoài `±OFFSET_CLAMP_PX`, màu ngoài `[0, 1]`, bậc ngoài {1, 2, 4, 8}, bóng
+    /// sắc ở bậc khác 1, `ε_q` ngoài `[0, 0,5]`, opacity ngoài `[0, 1]`.
     InvalidInput,
     /// Ước lượng công việc vượt [`MAX_WORK`].
     TooLarge,
@@ -713,10 +717,14 @@ fn step_ok(s: &StepPx) -> bool {
 /// tham số của mình và gọi [`check`] **trước** mọi việc khác; không mô hình nào có bản kiểm riêng. Phần mô hình không
 /// nhận để giá trị trung tính (`None`, rỗng, [`Store::Exact`], opacity 1).
 struct Input<'a> {
-    /// Mọi kênh ảnh của đầu vào (nội dung; cả hai cận nếu có): cùng cỡ.
-    planes: Vec<&'a Plane>,
+    /// Cận dưới của nội dung (mô hình một ảnh truyền cùng ảnh ở `lo` và `hi`).
+    lo: &'a Rgba,
+    /// Cận trên của nội dung: cùng cỡ `lo`, `lo ≤ hi` từng texel từng kênh.
+    hi: &'a Rgba,
     /// Ảnh là target `T`: cạnh bội [`GRID_PX`] (3.3).
     grid: bool,
+    /// Số kênh `f64` cỡ ảnh mà mô hình giữ cùng lúc ([`RUN_PEAK_PLANES`], ...): bộ nhớ trung gian.
+    peak_planes: u64,
     /// Mặt nạ `M`, cùng cỡ ảnh.
     mask: Option<&'a Plane>,
     /// Bước và bậc (`None`: mô hình không bậc).
@@ -727,22 +735,98 @@ struct Input<'a> {
     opacity: f64,
 }
 
-/// Kênh đúng cỡ `w × h`, `v.len() = w·h`, mọi giá trị hữu hạn.
-fn plane_ok(p: &Plane, w: usize, h: usize) -> bool {
-    (p.w, p.h) == (w, h) && p.v.len() == w.saturating_mul(h) && p.v.iter().all(|v| v.is_finite())
+/// Loại một kênh đầu vào của mô hình ảnh; miền giá trị của mỗi loại ở [`domain`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// Kênh màu R, G, B (tuyến tính premultiplied).
+    Color,
+    /// Kênh alpha.
+    Alpha,
+    /// Mặt nạ `M`.
+    Mask,
+}
+
+/// Loại của bốn kênh một ảnh [`Rgba`].
+const RGBA_KINDS: [Kind; 4] = [Kind::Color, Kind::Color, Kind::Color, Kind::Alpha];
+
+/// Dung sai làm tròn của [`domain`], hai phía: ảnh `f64` do chính mô hình sinh (thuật toán [`Store::Exact`]) là đầu
+/// vào của [`composite`], và tổng trọng số chuẩn hoá hay `1 − a` lệch `[0, 1]` vài ULP (`~1e-16`) qua các pass.
+const DOMAIN_SLACK: f64 = 1e-9;
+
+/// Miền giá trị của từng loại kênh: **bảng duy nhất**, [`check`] dùng cho mọi kênh (nội dung, cả hai cận, mặt nạ) của
+/// mọi mô hình. Cả ba loại là `[0, 1]` (nới [`DOMAIN_SLACK`]):
+/// - màu và alpha: nội dung `C` là trạng thái của target 8 bit RGBA (C-B7, 3.5; 6.2 (a): ảnh nội dung dựng bằng
+///   `layer_ref`), nên mỗi kênh là `decode(mã/255)` (màu) hay `mã/255` (alpha), trong `[0, 1]`. Không đòi `màu ≤ alpha`:
+///   mã bất kỳ là trạng thái hợp lệ của target `*Srgb`;
+/// - mặt nạ: `M = clamp(d + 0,5, 0, 1)` ([`layer_ref::RoundedBox::mask`], 3.5).
+fn domain(kind: Kind) -> std::ops::RangeInclusive<f64> {
+    let (lo, hi) = match kind {
+        Kind::Color | Kind::Alpha | Kind::Mask => (0.0, 1.0),
+    };
+    (lo - DOMAIN_SLACK)..=(hi + DOMAIN_SLACK)
+}
+
+/// `v` thuộc miền của loại `kind` (NaN, `±∞` và số hữu hạn ngoài miền đều không).
+fn in_domain(kind: Kind, v: f64) -> bool {
+    domain(kind).contains(&v)
+}
+
+/// Trần bộ nhớ trung gian của một lần gọi mô hình ảnh (byte theo [`model_bytes`]), kiểm trong [`check`] trước mọi bản
+/// sao hay cấp phát: [`MAX_WORK`] chặn thời gian nhưng không chặn bộ nhớ (target 8.192 × 8.192 chuỗi rỗng có
+/// `work` 536.870.912 dưới trần mà một [`Bounds`] đã là 4 GiB). Số: lũy thừa 2 nhỏ nhất cho cảnh `Blur` lớn nhất của
+/// `bl5` mà [`run`] phải chạy (`T` 1.120 × 1.120, `blur_ref_cost_report`): 1.254.400 texel × 8 byte ×
+/// [`RUN_PEAK_PLANES`] = 481.689.600 byte (459 MiB).
+pub(crate) const MAX_MODEL_BYTES: u64 = 512 << 20;
+/// Số kênh `f64` cỡ `w × h` mà [`run`] giữ cùng lúc, cận trên. Đếm từ mã: tối đa 40 (ảnh hiện tại, `src`, kết quả của
+/// pass, kết quả của lần ghi, mỗi cái 8 kênh; đệm tạm của [`Plane::rows`], [`Plane::cols`] và ảnh mức `d > 1` nằm
+/// trong lúc một trong bốn cái chưa đủ); 48 để dư.
+const RUN_PEAK_PLANES: u64 = 48;
+/// Như [`RUN_PEAK_PLANES`] cho [`ideal`]: đếm tối đa 13 (ảnh hiện tại, `src`, kết quả, mỗi cái 4 kênh, cộng bóng);
+/// 16 để dư.
+const IDEAL_PEAK_PLANES: u64 = 16;
+/// Như [`RUN_PEAK_PLANES`] cho [`composite`]: hai vector mã `[u8; 4]` cỡ `w·h` (8 byte mỗi texel, bằng một kênh).
+const COMPOSITE_PEAK_PLANES: u64 = 1;
+
+/// Byte của `planes` kênh `f64` cỡ `w × h`; bão hoà.
+fn model_bytes(w: usize, h: usize, planes: u64) -> u64 {
+    (w as u64)
+        .saturating_mul(h as u64)
+        .saturating_mul(8)
+        .saturating_mul(planes)
+}
+
+/// Phần cỡ của [`check`] (chỉ tính trên `w`, `h`, không đọc kênh): cỡ khác 0, cạnh `≤ MAX_TEXTURE_DIM_2D` (3.4),
+/// target (`grid`) có cạnh bội 8, bộ nhớ trung gian ([`model_bytes`] của `peak_planes`) `≤ MAX_MODEL_BYTES`.
+fn size_ok(w: usize, h: usize, grid: bool, peak_planes: u64) -> bool {
+    let dims = 1..=MAX_TEXTURE_DIM_2D as usize;
+    let g = GRID_PX as usize;
+    dims.contains(&w)
+        && dims.contains(&h)
+        && (!grid || (w.is_multiple_of(g) && h.is_multiple_of(g)))
+        && model_bytes(w, h, peak_planes) <= MAX_MODEL_BYTES
+}
+
+/// Kênh loại `kind` đúng cỡ `w × h`, `v.len() = w·h`, mọi giá trị trong miền của loại ([`domain`]).
+fn plane_ok(p: &Plane, kind: Kind, w: usize, h: usize) -> bool {
+    (p.w, p.h) == (w, h)
+        && p.v.len() == w.saturating_mul(h)
+        && p.v.iter().all(|&v| in_domain(kind, v))
+}
+
+/// Hai kênh cùng độ dài (đã kiểm trước, nên `zip` không bỏ phần nào) có `lo ≤ hi` ở mọi texel.
+fn ordered(lo: &Plane, hi: &Plane) -> bool {
+    lo.v.iter().zip(&hi.v).all(|(l, h)| l <= h)
 }
 
 /// Hàm kiểm đầu vào **duy nhất** của các mô hình ảnh; trả cỡ `(w, h)` của ảnh. [`RefError::InvalidInput`] khi:
-/// không có kênh; cỡ 0 hay cạnh lớn hơn [`MAX_TEXTURE_DIM_2D`] (3.4); target (`grid`) có cạnh không bội 8; một kênh
-/// hay mặt nạ khác cỡ, `v.len() ≠ w·h` hoặc có giá trị không hữu hạn; bước ngoài miền ([`step_ok`]); bậc ngoài
-/// {1, 2, 4, 8} hay bóng sắc ở bậc khác 1; `ε_q` ngoài `[0, 0,5]`; opacity ngoài `[0, 1]`. Không cấp bộ nhớ theo
-/// đầu vào và không có phép số học tràn được.
+/// cỡ 0 hay cạnh lớn hơn [`MAX_TEXTURE_DIM_2D`] (3.4); target (`grid`) có cạnh không bội 8; bộ nhớ trung gian của
+/// mô hình vượt [`MAX_MODEL_BYTES`] ([`size_ok`], chỉ tính trên cỡ, trước khi đọc kênh); một kênh hay mặt nạ khác cỡ,
+/// `v.len() ≠ w·h` hoặc có giá trị ngoài miền của loại kênh ([`domain`]: màu, alpha, mặt nạ; NaN, `±∞` cũng ngoài);
+/// cận trên dưới cận dưới ở một texel-kênh; bước ngoài miền ([`step_ok`]); bậc ngoài {1, 2, 4, 8} hay bóng sắc ở bậc
+/// khác 1; `ε_q` ngoài `[0, 0,5]`; opacity ngoài `[0, 1]`. Không cấp bộ nhớ theo đầu vào và không có phép số học tràn
+/// được.
 fn check(input: &Input<'_>) -> Result<(usize, usize), RefError> {
-    let (w, h) = input.planes.first().map_or((0, 0), |p| (p.w, p.h));
-    let dims = 1..=MAX_TEXTURE_DIM_2D as usize;
-    let grid = GRID_PX as usize;
-    let size_ok =
-        dims.contains(&w) && dims.contains(&h) && (!input.grid || (w % grid == 0 && h % grid == 0));
+    let (w, h) = (input.lo[0].w, input.lo[0].h);
     let level_ok = |s: &StepPx, d: Option<u32>| {
         d.is_none_or(|d| [1, 2, 4, 8].contains(&d) && (!s.is_sharp() || d == 1))
     };
@@ -750,9 +834,16 @@ fn check(input: &Input<'_>) -> Result<(usize, usize), RefError> {
         Store::Exact => true,
         Store::Quantize { eps } => (0.0..=0.5).contains(&eps),
     };
-    let ok = size_ok
-        && input.planes.iter().all(|p| plane_ok(p, w, h))
-        && input.mask.is_none_or(|m| plane_ok(m, w, h))
+    let content_ok = || {
+        [input.lo, input.hi]
+            .iter()
+            .all(|img| (0..4).all(|c| plane_ok(&img[c], RGBA_KINDS[c], w, h)))
+    };
+    // Thứ tự: cỡ và bộ nhớ trước khi đọc kênh; miền và cỡ mọi kênh trước thứ tự cận (cần cùng độ dài).
+    let ok = size_ok(w, h, input.grid, input.peak_planes)
+        && content_ok()
+        && (0..4).all(|c| ordered(&input.lo[c], &input.hi[c]))
+        && input.mask.is_none_or(|m| plane_ok(m, Kind::Mask, w, h))
         && input
             .steps
             .iter()
@@ -775,8 +866,10 @@ pub(crate) fn run(
     store: Store,
 ) -> Result<Run, RefError> {
     let input = Input {
-        planes: content.lo.iter().chain(&content.hi).collect(),
+        lo: &content.lo,
+        hi: &content.hi,
         grid: true,
+        peak_planes: RUN_PEAK_PLANES,
         mask,
         steps: steps.iter().map(|&(s, d)| (s, Some(d))).collect(),
         store,
@@ -878,8 +971,10 @@ pub(crate) fn composite(
     store: Store,
 ) -> Result<CodeImage, RefError> {
     let input = Input {
-        planes: layer.lo.iter().chain(&layer.hi).collect(),
+        lo: &layer.lo,
+        hi: &layer.hi,
         grid: false,
+        peak_planes: COMPOSITE_PEAK_PLANES,
         mask: None,
         steps: Vec::new(),
         store,
@@ -934,8 +1029,10 @@ pub(crate) fn ideal(
     chain: &[StepPx],
 ) -> Result<Rgba, RefError> {
     let input = Input {
-        planes: content.iter().collect(),
+        lo: content,
+        hi: content,
         grid: false,
+        peak_planes: IDEAL_PEAK_PLANES,
         mask,
         steps: chain.iter().map(|&s| (s, None)).collect(),
         store: Store::Exact,
