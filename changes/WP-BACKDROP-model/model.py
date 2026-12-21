@@ -1449,6 +1449,10 @@ def check_docs(texts, items):
 
     # Khối sinh đã so toàn văn (`check_tables`): số trong đó không cần neo.
     covered = {path: gen_spans(t) for path, t in texts.items()}
+    # Khối mã chép nguyên văn đầu ra chạy trên home1 (A.0, kết thúc bằng `REMOTE_EXIT=`) là bản ghi, không là số của kế
+    # hoạch: dòng đột biến trong đó trích lại giá trị (vd. r3 nêu `10.094.080`).
+    for path, t in texts.items():
+        covered[path] += [mt.span() for mt in re.finditer(r"^```\n(?:(?!```).*\n)*?REMOTE_EXIT=\d+\n```$", t, re.M)]
     values = {}
     for path, anchor, v, n in items:
         name = os.path.basename(path)

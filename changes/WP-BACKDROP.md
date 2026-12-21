@@ -954,8 +954,9 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    Thêm một bảng số mới mà quên sinh là `MODEL FAIL`; mục miễn không còn khớp bảng nào cũng là lỗi.
 5. **Số gắn neo** (`doc_spec`): mỗi mục là (tệp, neo, giá trị, `n`), neo là chuỗi khớp đúng một khối (một hàng bảng, một
    đoạn hay mục danh sách), giá trị (định dạng kiểu Việt, sinh từ kết quả mô hình) phải xuất hiện đúng `n` lần trong khối
-   đó, và mọi lần xuất hiện của giá trị trong cả tệp (ngoài khối sinh, đã so ở việc 3) phải nằm trong vùng khớp của một
-   mục có neo (không bản sao nào của một số nằm ngoài kiểm). Bản glassplan-fix2 chỉ tìm chuỗi trong cả tệp, nên sửa sai
+   đó, và mọi lần xuất hiện của giá trị trong cả tệp (ngoài khối sinh, đã so ở việc 3, và ngoài khối mã chép nguyên văn
+   đầu ra home1 kết thúc bằng `REMOTE_EXIT=` ở A.0, là bản ghi chứ không là số của kế hoạch) phải nằm trong vùng khớp
+   của một mục có neo (không bản sao nào của một số nằm ngoài kiểm). Bản glassplan-fix2 chỉ tìm chuỗi trong cả tệp, nên sửa sai
    một bản sao (vd. hàng N-K2) vẫn qua khi số còn ở chỗ khác (review Codex r3).
 6. **Chuỗi sai cũ** (`MUST_NOT_CONTAIN`) vắng.
 7. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
@@ -980,11 +981,12 @@ văn bản trong **cùng** commit, chạy lại `--check`. Văn bản dẫn số
 
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 
-Lệnh: `bash remote-check.sh <worktree> planfix-glass-model "set -o pipefail && python3 --version && python3
-changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `d4256a8` (glassplan-fix4, trước
+Lệnh: `bash remote-check.sh <worktree> glassfix5-model "set -o pipefail && python3 --version && python3
+changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `42e91bd` (glassplan-fix5, trước
 khi chép khối này). Dòng đầu do `python3 --version` in; dòng cuối do `remote-check.sh` in. Các dòng `ĐỘT BIẾN …` trước
-`MODEL OK` là đột biến (phụ lục A, việc 6): đột biến có tên r3, đột biến ô bảng r4, mười bốn đột biến mô hình theo loại,
-rồi hai dòng tổng.
+`MODEL OK` là đột biến (phụ lục A, việc 8): ba đột biến văn bản có tên (r3, r4, r5), hai mươi mốt đột biến mô hình theo
+loại, đột biến PG-22 ở ca `2^64 × 2^64`, năm đột biến quét, rồi ba dòng tổng (dòng `theo ô bảng sinh`: số bị bắt / số ô
+có chữ số của mỗi bảng sinh).
 
 ```
 Python 3.10.12
@@ -1027,6 +1029,7 @@ sbd4_1080_bhat_per_sample_extra = 24883200
 msaa_resolve_before = 0.5
 msaa_with_backdrop = 0.75
 msaa_without_backdrop = 1.0
+msaa_spill_case = ((0.65, 0.65, 0.65, 1.0), (0.65, 0.65, 0.65, 1.0), True)
 r_1080 = 8294400
 r_1440 = 14745600
 sgl1_s1_total = 622496
@@ -1063,7 +1066,7 @@ compose_params = (412, 416, 512)
 single_filter_params = (164, 176, 256)
 ub_slot_stride = 768
 filter_tail = (352, 352)
-cull_outside = (('ngoài đích, σ 0', 'cull', 0, 0, 0), ('ngoài đích, σ 24', 'cull', 0, 0, 0), ('ngoài đích, σ 0, m_Δ 16', 'cull', 0, 0, 0), ('toạ độ âm', 'cull', 0, 0, 0), ('rộng 0', 'cull', 0, 0, 0))
+cull_cases = (('ngoài đích, σ 0', 'cull', 0, 0, 0, 0, 0, 0), ('ngoài đích, σ 24', 'cull', 0, 0, 0, 0, 0, 0), ('ngoài đích, σ 0, m_Δ 16', 'cull', 0, 0, 0, 0, 0, 0), ('toạ độ âm', 'cull', 0, 0, 0, 0, 0, 0), ('rộng 0', 'cull', 0, 0, 0, 0, 0, 0), ('hình ngoài đích 5 px, bóng dời 12 px vào đích', 'tràn', 0, 0, 0, 0, 0, 280), ('hình ngoài đích 5 px, bóng dời 12 px ra xa', 'cull', 0, 0, 0, 0, 0, 0))
 backdrop_filter_bytes = 56
 color_matrix_bytes = 80
 filter_case1 = (0.704936, 0.308936, 0.12, 1.0)
@@ -1094,6 +1097,8 @@ cm_overflow_raw = ('inf', 'nan')
 cm_overflow_normalized_row = ('1.8446744073709552e+19', '1.8446744073709552e+19', '-1.8446744073709552e+19', '-1.8446744073709552e+19', '0.0')
 cm_overflow_normalized = ('0.0', '0.0')
 cm_coeff_max_is_f32 = True
+cm_then_cases = (('3.402823669209385e+38', '1.8446744073709552e+19', 'inf', '1.0', True), ('1.361129467683754e+39', '1.8446744073709552e+19', 'inf', '1.0', True), ('0.0', '0.0', 'nan', '1.0', True), ('7.378697629483821e+19', '1.8446744073709552e+19', '7.378697629483821e+19', '1.8446744073709552e+19', True))
+cm_then_identity_bitwise = (6, True)
 cm_bound_worst_log2 = 74.0
 f32_max_log2 = 128.0
 cm_safe_c_log2 = 61
@@ -1113,25 +1118,42 @@ thickness_jump_old = (18.18, 11.64)
 thickness_new_monotone = True
 thickness_new_inf_ior11 = 64.0
 thickness_new_x17_5 = 64.0
-ĐỘT BIẾN có tên (hàng N-K2, giá trị thay bằng '1 B (0 MiB)'): bị bắt, 3 lỗi, lỗi đầu ở WP-BACKDROP.md:763
-ĐỘT BIẾN r4 (bảng BackdropParamsGlass, tail.params 208 ⇒ 209): bị bắt: WP-GLASS.md:499: BackdropParamsGlass.tail.params offset: văn bản 209 != mô hình 208
+refraction_normalize = (('thickness', 0.0, 0.0, 0.0, 0.5, 18.0, 1024.0, 1024.0, 1024.0, 1024.0), ('ior', 1.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0, 3.0), ('bevel', 0.0, 0.0, 0.0, 0.5, 18.0, 1024.0, 1024.0, 1024.0, 1024.0), ('dispersion', 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0), ('specular', 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0))
+refraction_normalized_finite = True
+ĐỘT BIẾN có tên (r3: N-K2 sửa thành 1 B (0 MiB)): bị bắt, 3 lỗi, đầu: WP-BACKDROP.md:785 (neo '| N-K2 |'): '10.094.080' xuất hiện 0 lần, cần 1
+ĐỘT BIẾN có tên (r4: BackdropParamsGlass tail.params 208 ⇒ 209): bị bắt, 1 lỗi, đầu: WP-GLASS.md:556: bảng sinh layout:BackdropParamsGlass hàng '`tail.params`' cột 'offset': văn bản '20
+ĐỘT BIẾN có tên (r5: X17 (2) backdrop_read +25 ⇒ +24): bị bắt, 1 lỗi, đầu: WP-GLASS.md:416: bảng sinh table:x17 hàng '(2)' cột 'lề của `backdrop_read`': văn bản '`reach(σ_b) +
 ĐỘT BIẾN mô hình [offset] trường không căn theo align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params_backdrop: mô hình (644, 656, 768) !=
 ĐỘT BIẾN mô hình [offset] BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ): bị bắt, 8 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (544, 544, 768) !=
-ĐỘT BIẾN mô hình [offset] ComposeParams: đổi chỗ mask_rect/mask_radii (cỡ không đổi): bị bắt, 2 lỗi, đầu: WP-GLASS.md:512: ComposeParams.mask_radii tên: văn bản 'mask
+ĐỘT BIẾN mô hình [offset] ComposeParams: đổi chỗ mask_rect/mask_radii (cỡ không đổi): bị bắt, 2 lỗi, đầu: WP-GLASS.md:569: bảng sinh layout:ComposeParams hàng '`mask_
 ĐỘT BIẾN mô hình [cỡ] cỡ struct không làm tròn lên align: bị bắt, 9 lỗi, đầu: lệch ghim effect_params: mô hình (612, 612, 768) != ghim (61
-ĐỘT BIẾN mô hình [cỡ] FilterTail.params 21 ô (336 B): bị bắt, 23 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (556, 560, 768) !=
-ĐỘT BIẾN mô hình [cỡ] BackdropParams.w_rows 4 hàng (64 B): bị bắt, 14 lỗi, đầu: lệch ghim backdrop_params: mô hình (164, 176, 256) != ghim (
+ĐỘT BIẾN mô hình [cỡ] FilterTail.params 21 ô (336 B): bị bắt, 20 lỗi, đầu: lệch ghim backdrop_params_glass: mô hình (556, 560, 768) !=
+ĐỘT BIẾN mô hình [cỡ] BackdropParams.w_rows 4 hàng (64 B): bị bắt, 13 lỗi, đầu: lệch ghim backdrop_params: mô hình (164, 176, 256) != ghim (
 ĐỘT BIẾN mô hình [tổng] tổng byte bỏ B̂ (3a/3b): bị bắt, 25 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 1799680 != ghim 100940
 ĐỘT BIẾN mô hình [tổng] tổng byte 3d bỏ X: bị bắt, 3 lỗi, đầu: lệch ghim sgl1_s2_sigma0_refr_d0: mô hình (17, (848, 648), 1
 ĐỘT BIẾN mô hình [tổng] tổng byte mức đếm một target thay hai: bị bắt, 25 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 9194240 != ghim 100940
 ĐỘT BIẾN mô hình [tổng] cộng các ô bỏ ô cuối: bị bắt, 32 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 7570560 != ghim 100940
-ĐỘT BIẾN mô hình [diện tích] giao rỗng không xử lý (clip_to cũ): bị bắt, 1 lỗi, đầu: lệch ghim cull_outside: mô hình (('ngoài đích, σ 0', '3c', 3
-ĐỘT BIẾN mô hình [diện tích] Ŝ không cắt theo đích: bị bắt, 1 lỗi, đầu: lệch ghim cull_outside: mô hình (('ngoài đích, σ 0', '3c', 1
+ĐỘT BIẾN mô hình [diện tích] giao rỗng không xử lý (clip_to cũ): bị bắt, 57 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', '3c', 324
+ĐỘT BIẾN mô hình [diện tích] Ŝ không cắt theo đích: bị bắt, 58 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', '3c', 160
 ĐỘT BIẾN mô hình [diện tích] align8 làm tròn vào trong: bị bắt, 55 lỗi, đầu: lệch ghim sbd4_1080_k0_total: mô hình 10032384 != ghim 10094
 ĐỘT BIẾN mô hình [diện tích] A không cộng lề khúc xạ m_Δ: bị bắt, 4 lỗi, đầu: lệch ghim sgl1_s2_refr_d0: mô hình (16, (1152, 952), 2057088
-ĐỘT BIẾN: văn bản 469/469 bị bắt; có tên 1/1; ghim 125/125
-ĐỘT BIẾN theo loại: offset 129/129; cỡ 84/84; tổng 4/4; diện tích 4/4; phủ ghim 127/127
-MODEL OK: 125 kết quả (125 ghim, 0 miễn), 6 bảng bố cục, 176 mục số gắn neo (56 neo), 22 chuỗi sai cũ vắng, 943 đột biến đều bị bắt
+ĐỘT BIẾN mô hình [bảng] X17: lề cột backdrop_read lệch 1 (hàm sinh bảng): bị bắt, 7 lỗi, đầu: WP-GLASS.md:415: bảng sinh table:x17 hàng '(1)' cột 'lề của
+ĐỘT BIẾN mô hình [then] then tính trung gian bằng f32 (PG-22; QC của chủ dự án): bị bắt, 7 lỗi, đầu: lệch ghim cm_then_cases: mô hình (('inf', '1.0', 'inf', '1.0
+ĐỘT BIẾN mô hình [then] then không kẹp kết quả (chỉ ép f32): bị bắt, 4 lỗi, đầu: lệch ghim cm_then_cases: mô hình (('3.402823669209385e+38',
+ĐỘT BIẾN mô hình [then] hàm chuẩn hoá giữ −0 (PG-23): bị bắt, 2 lỗi, đầu: lệch ghim cm_then_identity_bitwise: mô hình (6, False) != gh
+ĐỘT BIẾN mô hình [chuẩn hoá] bỏ chuẩn hoá bevel +∞ khi dựng (chỉ NaN/âm, trần lúc vẽ; review Codex r5): bị bắt, 6 lỗi, đầu: lệch ghim refraction_normalize: mô hình (('thickness', 0.0,
+ĐỘT BIẾN mô hình [cull] K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5): bị bắt, 3 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', 'cull', 0
+ĐỘT BIẾN mô hình [cull] Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop): bị bắt, 3 lỗi, đầu: lệch ghim cull_cases: mô hình (('ngoài đích, σ 0', 'cull', 0
+ĐỘT BIẾN PG-22 (then bằng f32) ở ca 2^64 × 2^64: đỏ, r[0][0] = 1.0 thay 1.8446744073709552e+19 (trung gian f32 inf)
+ĐỘT BIẾN quét: bảng số mới viết tay (chưa sinh, chưa miễn): bị bắt: WP-BACKDROP.md:1232: bảng có số viết tay, không sinh từ mô hình, không miễn (ô đ
+ĐỘT BIẾN quét: bỏ một mục miễn bảng: bị bắt: WP-BACKDROP.md:66: bảng có số viết tay, không sinh từ mô hình, không miễn (ô đầu
+ĐỘT BIẾN quét: miễn bảng không lý do: bị bắt: WP-BACKDROP.md:66: bảng miễn thiếu lý do (ô đầu 'C-K1')
+ĐỘT BIẾN quét: ô thuần số trong bảng miễn (D-K): bị bắt: WP-BACKDROP.md:408: ô số '12.345' trong bảng viết tay (ô đầu 'K-1')
+ĐỘT BIẾN quét: khoảng trắng cuối dòng: bị bắt: WP-BACKDROP.md:408: khoảng trắng cuối dòng
+ĐỘT BIẾN: văn bản 436/436 bị bắt; có tên 3/3; ghim 130/130
+ĐỘT BIẾN theo ô bảng sinh: layout:BackdropParams 35/35; layout:BackdropParamsGlass 56/56; layout:ComposeParams 35/35; layout:EffectParamsBackdrop 38/38; layout:FilterTail 11/11; layout:SingleFilterParams 26/26; table:cm_then 28/28; table:cull 79/79; table:refraction_normalize 51/51; table:x17 54/54
+ĐỘT BIẾN theo loại: offset 3/3; cỡ 3/3; tổng 4/4; diện tích 4/4; bảng 1/1; cull 2/2; chuẩn hoá 1/1; then 3/3; phủ ghim 132/132; quét 5/5
+MODEL OK: 130 kết quả (130 ghim, 0 miễn), 10 bảng sinh (413 ô số), 33 bảng viết tay có số đều miễn có lý do, 164 mục số gắn neo (50 neo), 25 chuỗi sai cũ vắng, 1140 đột biến đều bị bắt
 REMOTE_EXIT=0
 ```
 
