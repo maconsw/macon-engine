@@ -154,14 +154,23 @@ def meta_of(text):
 
 
 def check_required_dirty(Rm, tmp):
+    """Mỗi thay đổi chưa commit ⇒ mã 8 ở kiểm TRƯỚC build: không build (không gọi `prepare`), chưa ghi log."""
     for i, (label, change) in enumerate(REQUIRED_DIRTY.items()):
         repo = make_repo(os.path.join(tmp, f"d{i}"))
         with git_env():
             change(repo)
         out = os.path.join(repo, OUT)
-        code, err = measure(Rm, repo, out)
-        if code != 8 or read_log(out) is not None:
-            return f"{label}: mã {code}, log {read_log(out) is not None} (cần mã 8, chưa ghi log): {err[-300:]}"
+        real_prepare, built = Rm.prepare, []
+
+        def prepare(args):
+            built.append(1)
+            return real_prepare(args)
+
+        with mock.patch.object(Rm, "prepare", prepare):
+            code, err = measure(Rm, repo, out)
+        if code != 8 or built or read_log(out) is not None:
+            return (f"{label}: mã {code}, build {bool(built)}, log {read_log(out) is not None} "
+                    f"(cần mã 8, chưa build, chưa ghi log): {err[-300:]}")
     return None
 
 
