@@ -318,6 +318,51 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
   `pool_progress_cell_drained_on_owner_thread` (callback chỉ ghi ô tiến độ; byte về ở mốc bảo trì, không trong
   callback), `pool_drain_reports_bytes_of_every_report` (một lượt rút nhiều báo, byte về ở báo giữa: byte trả = Σ byte
   rời sổ, PP-50); test cửa sổ đứng yên (`window_idle_gpu_done_returns_bytes` và các test của hẹn bảo trì) ở gạch dưới.
+- **Hẹn bảo trì nội bộ (Q-P16 = (a), chủ dự án 2026-12-21, bình luận #195 `7916550230`, review head `8e3147d`).** Không
+  thêm mục `pub` nào (I-X1): hàm mới là `pub(crate)` hoặc riêng; `Proxy` công khai không thêm phương thức công khai.
+  **Chỗ trong mã** (đọc bằng Strix ở `1bb95b3`, chưa sửa gì): vòng lặp cửa sổ `platform/mod.rs`: `run` (`:129`;
+  `ControlFlow::Wait`, `Proxy::new(WinitWaker(…))`; trên `wasm32` trả `Error::EventLoop` ngay), `WinitWaker::wake`
+  (`:173`, `EventLoopProxy::send_event`), `Runner` (`:186`; `state` giữ `Gfx { window, renderer }`),
+  `Runner::fit_engine_caches` (`:236`), `Runner::update_pressure` (`:249`), `Runner::dispatch_event` (`:272`: lần thử
+  khung `begin_attempt` rồi `Renderer::render`), `Runner::drain_proxy` (`:393`), `control_flow` (`:426`:
+  `map_or(ControlFlow::Wait, ControlFlow::WaitUntil)`), `user_event` (`:461`), `new_events` (`:465`), `about_to_wait`
+  (`:471`: `min` của `timers.next_deadline()` và mốc "ẩn lâu" rồi `control_flow`), `window_event` (`:483`:
+  `CloseRequested`, `Resized` gọi `LoopState::set_minimized`, `Occluded`). Bộ vẽ cửa sổ `Renderer` (`gpu/surface.rs:31`,
+  `pub(crate)`; `Renderer::new` `:56` trả `Error::NoAdapter` trên `wasm32`; `Renderer::fit_memory` `:145` gọi
+  `Gpu::fit_memory`, `gpu/context.rs:581`). Proxy `runtime/scheduler.rs`: `Proxy` (`:233`, `pub`; trạng thái chung
+  `ProxyShared` `:223` gồm bit chờ `AtomicU8`), `Proxy::post` (`:261`: `fetch_or` bit, gọi `Waker::wake` chỉ khi trước
+  đó chưa có bit nào, tức gộp), `Proxy::take` (`:286`, `pub(crate)`, trả `Requests` `:245`), `Proxy::close` (`:295`).
+  Sổ: `ResourceLedger::note_completed` (`resource/ledger.rs:1146`), `complete_up_to` (`:1151`), `maintain` (`:1158`),
+  `device_lost` (`:1198`), `pending_release` (`:1230`). Tiền lệ `poll` không chặn trên đường cửa sổ:
+  `FrameTimer::harvest` (`gpu/frame_timer.rs:308`, `device.poll(wgpu::PollType::Poll)` ở `:312`).
+  - **Native.** (i) Bộ vẽ cửa sổ có hai hàm `pub(crate)`: `maintenance_deadline()` = `Some(mốc)` khi sổ pool còn
+    `pending_release` khác không và device còn (`GpuHealth`), `None` khác; mốc đặt **một lần** = lúc đặt + `T_MIN` (lúc
+    đặt là `about_to_wait` đầu tiên thấy byte chờ, hoặc lần bảo trì do hẹn vừa xong), đã đặt thì giữ, không dời; và
+    `maintain_idle(now)` = `poll(PollType::Poll)` không chặn (như `FrameTimer::harvest`), rút ô tiến độ (`note_completed`
+    từng báo, **một** `maintain`, gạch trên), byte trả khác không ⇒ E1 qua máy retry (`RetryBook` của pc0, nối ở pc1),
+    rồi trả việc của vòng lặp: `ngay` ⇒ đúng một `window.request_redraw()`; `hẹn` ⇒ hạn `last + T_MIN` vào hạn đánh thức
+    (pc2); `trùng`, `không` ⇒ không gì. (ii) `about_to_wait` (`:471`) thêm vế `maintenance_deadline()` vào `min` cùng hẹn
+    giờ ứng dụng và mốc "ẩn lâu", nên `control_flow` cho `WaitUntil`; **không** `ControlFlow::Poll`, **không**
+    `PollType::Wait` (không busy-loop, không chặn). (iii) `new_events` (`:465`) gọi `maintain_idle` khi tới mốc, trước
+    `update_pressure`; lần thức vì hẹn **không** phát sự kiện nào cho ứng dụng (không `Woken`) và không tự dựng khung
+    (không `RedrawRequested` tự thân). Thu nhỏ hay ẩn không đổi hẹn: byte vẫn về; khung E1 xin chỉ vẽ khi hệ điều hành
+    giao `RedrawRequested`. (iv) Huỷ: hết `pending_release` ⇒ `None` ở `about_to_wait` kế tiếp; mất device ⇒ `None`
+    (`device_lost` đã trả mọi khoản chờ của device cũ, nên đây cũng là "hết byte chờ"; vẫn kiểm `GpuHealth` để không
+    `poll` device đã mất); đóng cửa sổ ⇒ `CloseRequested`/`exit`, `state` bỏ bộ vẽ cùng sổ, không còn hẹn. (v) Byte chỉ
+    rời sổ ở `maintain` sau báo của GPU (không trừ sớm, Q-P5). Số lần bảo trì do hẹn trong khoảng `D` ≤ `D / T_MIN`.
+  - **Wasm.** Hôm nay `run` và `Renderer::new` trả lỗi trên `wasm32` (vòng lặp web chưa có, ADR 0018 E-W1), nên chưa có
+    vòng lặp nào để gắn (Q-P17). Thiết kế khi có: không hẹn, không giả định phải `poll`; callback `on_submitted_work_done`
+    (trình duyệt chạy) ghi ô tiến độ như native rồi đặt một bit **nội bộ** mới của `Proxy` (qua hàm `pub(crate)`, không
+    qua `wake`/`request_redraw` công khai; bit đã có thì `Proxy::post` không gọi `Waker::wake` lần nữa: gộp);
+    `drain_proxy` (`:393`) thấy bit thì gọi `maintain_idle` (không `poll`), không phát `Woken`. `Proxy::close` sau vòng
+    lặp làm mọi tín hiệu sau đó bị bỏ (teardown).
+  - **Báo lặp, muộn, khác thế hệ.** Báo mang thế hệ của submit (gạch "Mất device" dưới); `note_completed` bỏ báo khác
+    thế hệ; byte trả là kết quả của `maintain` (mỗi ô rời sổ một lần), nên báo hay tín hiệu lặp trả 0 byte và **không**
+    là E1; giới hạn retry đã duyệt (I-R2, I-R3, `N_RETRY_MAX`) giữ nguyên vì E1 không đổi `n`.
+  - **Mô hình** (A.4): tác nhân thứ tư `Maint` cạnh sổ, GPU và máy retry thật, trong một vòng lặp mô phỏng đồng hồ ảo;
+    bộ kiểm độc lập `check_mt` (nhật ký, mảng ô, "sự thật GPU" `Pool.truth`, không gọi hàm của `Maint`); tám ca viết tay
+    và bộ ngẫu nhiên; mỗi điều kiện của quyết định một đột biến đỏ đúng nhãn (PP-55..PP-63). Test: mục 5 (pb1, pc1);
+    bất biến: I-L7; việc còn để bước mã quyết: 8.5.
 - **Mất device.** Dùng `GpuHealth` của #128: lần thử thấy mất device gọi `ledger.device_lost()` một lần (khoản chờ GPU trả
   hết); ô sống vẫn sống tới khi bộ vẽ bị bỏ (khớp #128: `render` trả `Error::Device` trước khi chạm pool). **Thế hệ
   device** (Codex r5, đọc bằng Strix): mỗi mục sổ mang thế hệ lúc cấp chỗ (`State::reserve` trả `Parts.epoch`,
@@ -950,6 +995,34 @@ pc0 không còn chờ (5.1).
 | Một sổ chung texture + pool (B3) | Q-P4: WP riêng sau pb2 | chưa có: PM ghi issue B3 |
 | Trần `MAX_TIMED_PASSES` với cảnh tách nhiều đoạn | P-C4 | chung N-9 của WP-BLUR |
 | Sửa ADR 0019 mục 6 theo Q-P3 | Q-P3 (đã quyết, "PR ADR riêng") | PR ADR riêng, PM giao; không viết trong WP này |
+
+### 8.5 Việc chuyển sang WP triển khai (chưa quyết được bằng đọc mã)
+
+Những điểm sau thuộc hẹn bảo trì nội bộ (Q-P16 = (a), 3.3.3); đọc mã không đủ để chốt, nên bước mã (pb1, pc1) chốt và ghi
+trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước mã thấy cần thì dừng và hỏi chủ dự án (I-X1).
+
+1. **Chỗ đặt logic.** `maintenance_deadline`/`maintain_idle` ở `Renderer` (`gpu/surface.rs`) hay ở `Gpu`
+   (`gpu/context.rs`) với `Renderer` chuyển tiếp. Đặt ở `Gpu` thì harness test dùng được device offscreen thật; chọn ở
+   pb1.
+2. **Nối callback với proxy không thêm cạnh phụ thuộc.** Callback ở `gpu`, `Proxy` ở `runtime`; `platform` là chủ cả hai.
+   Hướng đề xuất: `platform` truyền vào bộ vẽ một móc `Arc<dyn Fn() + Send + Sync>` gọi hàm `pub(crate)` của `Proxy`, để
+   `gpu` không nhập `runtime`; `check_boundaries.py` xác nhận ở pb1.
+3. **Harness thay vòng lặp winit trên CI.** CI không mở cửa sổ (ví dụ cửa sổ chỉ biên dịch). Tách phần quyết định của
+   `about_to_wait`/`new_events` thành hàm thuần (như `control_flow`, `:426`) để test gọi trực tiếp, theo mẫu `ClipboardSim`
+   trong test của `platform/mod.rs`; harness dùng `poll` thật (device offscreen), `Proxy` thật với `Waker` đếm, đồng hồ ảo.
+   Đường winit thật chỉ chạy tay (`runtime_window`), ghi kết quả vào PR.
+4. **"Chưa xong qua vài hẹn" trên llvmpipe.** GPU phần mềm xong gần như ngay; cần móc `#[cfg(test)]` giữ báo trong ô tiến độ
+   (callback thật đã chạy, báo tới muộn) hoặc công việc GPU đủ dài. Chọn ở pb1; móc không có trong bản phát hành.
+5. **Thu nhỏ.** Hệ điều hành có giao `RedrawRequested` cho cửa sổ thu nhỏ hay không tuỳ nền tảng (winit); test khẳng định
+   byte về và E1 xin khung, không khẳng định khung được vẽ khi thu nhỏ.
+6. **Hằng `T_MIN`.** Dùng chung hằng của `gpu/retry.rs` (WP-LAYER b9) hay hằng riêng cùng giá trị: pb1 có thể merge trước pc0,
+   nên hằng phải ở chỗ pb1 dùng được; giá trị không đổi.
+7. **Mất device trên đường cửa sổ.** Sau `Error::Device` bộ vẽ có được dựng lại không (#128); nếu có, sổ mới và hẹn mới.
+   `GpuHealth` đủ cho điều kiện "device còn"; xác nhận ở pb1.
+8. **Đóng cửa sổ.** Byte chờ bị bỏ cùng sổ khi bộ vẽ bị bỏ (không trả); xác nhận không `debug_assert` nào đòi sổ rỗng khi
+   bỏ, và `about_to_wait` sau `exit` (`event_loop.exiting()`) không đặt hẹn.
+9. **Wasm.** Q-P17 (vòng lặp web chưa có); khi có: callback chạy trên luồng chính của trình duyệt, cách gọi proxy từ đó
+   (ràng buộc `Send` của backend WebGPU) chốt cùng vòng lặp web.
 
 ## 9. Quan hệ với WP-LAYER (b4..b10) và WP-BLUR
 
