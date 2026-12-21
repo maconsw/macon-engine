@@ -1121,6 +1121,28 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   thêm `path_store.rs` vào danh sách và thêm khẳng định nguồn mới: `gpu/surface.rs` gọi `begin_window_attempt`);
   `a_scope_error_evicts_meshes_created_in_the_attempt` (cờ lỗi tiêm `force_scope_error`, `offscreen.rs:606`).
 
+### 4.1 Trình tự bước của thao tác kho và phép nhận chỗ (fix10, review r10)
+
+Lớp lỗi lặp r6–r10: mô hình chép sai **trình tự** hay **điều kiện** của mã thật (lần dùng mục bị từ chối trước khi chạy
+thang, phép nâng lên thiếu phía CPU, lần chờ xoá cả khoản chưa tới mốc, `Room` chỉ thả ô rảnh khi thả xong sẽ đủ).
+Cách bám mã thay đổi ở fix10: mỗi thao tác kho hay nhận chỗ là **một chuỗi bước**, ghi dưới đây kèm chỗ trong mã thật
+(cây `c1f5059`, đọc bằng Strix 0.2.12: `body`, `refs`) hay trong thiết kế f4 (mã chưa có). Bảng này **sinh** từ
+`STEPS` của mô hình (`step_table()`); `--check` so từng ô (tên, thứ tự, chỗ trong mã, việc làm) và tự kiểm bằng đột
+biến (bỏ từng hàng, đổi chỗ từng cặp hàng kề nhau của bản chép). Mô hình **chạy** đúng chuỗi đó (`run_steps`): bước `b`
+của thao tác `t` là phương thức `t__b` (`--check` đòi tập phương thức `t__*` bằng tập bước, không thiếu, không thừa);
+bước trả `AGAIN` quay về bước đầu (vòng lặp của mã thật); bước trả kết cục kết thúc thao tác; bảng hết mà không có kết
+cục là lỗi. Sau **mỗi bước** mô hình kiểm các bất biến phải giữ cả giữa thao tác: GPU giữ thật ≤ sổ (không byte nào
+trả khi buffer còn sống), mốc kho ≤ mốc GPU xong, khoá ghim có mục trong bảng tra. A.9 chạy mỗi thao tác trên các ca
+viết tay (kỳ vọng tính tay từ mã ở cột thứ tư; mỗi ca quan sát kết cục **và** tài nguyên sau thao tác, kể cả khi từ
+chối) và đòi **mọi** đột biến bước (bỏ một bước; đổi chỗ hai bước kề nhau) đỏ ở ít nhất một ca của thao tác đó, cùng
+các đột biến có tên `no_cpu_limit`, `no_gpu_limit` (bỏ một phía của `Accounting::fits`), `wait_clears_deferred` (lần
+chờ xoá hết khoản chờ), `release_only_if_enough` (`Room` bản trước). `room` là phép nhận chỗ của **mã hiện có**
+(`main`, f3; A.7), `admit` là phép đó cộng bước `store` của f4. Bước `wait` của `reclaim` gộp `check_health` với
+`wait_idle` (mất device ⇒ `Err`, không đổi gì: trong mô hình không có lần chờ, mất device là thao tác riêng).
+
+<!-- bảng sinh trình tự bước (4.1): bắt đầu -->
+<!-- bảng sinh trình tự bước (4.1): hết -->
+
 ## 5. Các bước (PR nhỏ, tuần tự)
 
 Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bước** (home1, `remote-check.sh`): `cargo fmt --check`,
@@ -2012,3 +2034,15 @@ MODEL_CHECK=OK
   từng số ghim). Ba đột biến mô hình (`convert_keeps_history`, `convert_keeps_entry`, cả hai = luật fix7) phải đổi ít
   nhất một ô của bảng; luật fix7 đổi ô `H1.2` trước tiên. `--check` cũng kiểm chéo: H1 0 mục kho ở mọi khung; phạm vi
   I-F3 (a) (hàng `L0`) bằng `main`; hàng H2–H4 theo công thức 3.1 mục 1.
+- A.9 (fix10, review r10) chạy **bảng trình tự bước** 4.1: mỗi thao tác (`use`, `promote`, `admit`, `room`, `release`,
+  `reclaim`, `read_back`, `poll`) trên các ca viết tay, kỳ vọng tính tay từ mã (cột thứ tư của 4.1). Ca dựng trạng thái
+  bằng bảng đúng rồi gắn bảng của lượt chạy và chạy **một** thao tác; quan sát gồm kết cục, kết cục suy từ tài nguyên
+  (như oracle của A.6), mục, ghim, byte khung, `over_budget`, ô rảnh, `R`, mốc, đợt chờ trả, khoản wgpu còn giữ, và vi
+  phạm bất biến, tức cả **tác dụng phụ còn lại sau phép bị từ chối**. Ca gồm: ca Codex r10 mục 1 (A, B 100 B, ngân
+  sách 200 B: thang thu hồi B rồi dùng A), biên đủ / thiếu 1 B **riêng** ở phía CPU và phía GPU cho `use`, `promote`,
+  `admit` (mục 2), ca Codex r10 mục 3 (mục vừa nâng rồi chuyển, rồi `reclaim_textures` có chờ: khoản `submitted + 1`
+  còn giữ), và ca `room` "thả hết vẫn thiếu" (mục 4: bậc ô rảnh đã thả sau phép bị từ chối). Đột biến: mọi bảng có một
+  bước bị bỏ hay hai bước kề nhau đổi chỗ, cùng `no_cpu_limit`, `no_gpu_limit`, `wait_clears_deferred`,
+  `release_only_if_enough`; `--check` đòi thiết kế đúng kỳ vọng ở mọi ca, mọi đột biến đỏ ở ít nhất một ca của thao
+  tác đó, và tên bước khớp phương thức. Giới hạn: kỳ vọng của bước thiết kế f4 (cột thứ tư ghi "f4") tính từ thiết kế,
+  không từ mã; mã f4 phải theo đúng bảng (bảng là đặc tả).
