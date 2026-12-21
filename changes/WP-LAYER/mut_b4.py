@@ -187,11 +187,11 @@ MUTATIONS = [
      "let Some(extent) = system.layout_extent(source, &text.style, &text.spans, scale) else {",
      "let _ = source;\n    let Some(extent) = system.layout_extent(&text.text, &text.style, &text.spans, scale) else {"),
     ("M31", "bộ vẽ lớp truyền chỗ không giới hạn cho chữ của lượt biên (Codex r3)", LAYER,
-     """        let room = (
-            self.acct.budget.max_gpu_bytes,
-            self.acct.budget.max_cpu_bytes,
-        );""",
-     "        let room = (u64::MAX, u64::MAX);"),
+     """            let room = (
+                self.acct.budget.max_gpu_bytes,
+                self.acct.budget.max_cpu_bytes,
+            );""",
+     "            let room = (u64::MAX, u64::MAX);"),
     # Codex layerb4-r4 (fix4): một quy tắc lồng cho lượt biên và đường vẽ; cờ chữ của chuỗi bị cắt.
     ("M32", "r4-1: lượt biên cộng lại biên của nội dung lồng mà đường vẽ bỏ", BOUNDS,
      """        if !nesting.draws(primitive) {
@@ -211,20 +211,36 @@ MUTATIONS = [
      "    let _ = has_text;\n    let glyphs = !system.layout_spans(source, &text.style, "
      "&crate::text::spans_for_draw(source, &text.spans), scale).is_empty();\n"
      "    Some((estimate, glyphs || source.len() < text.text.len()))"),
-    # Codex layerb4-r6 (fix6): cache glyph chạm trần khi phát lại; L3 đếm nội dung lồng.
-    ("M38", "r6-1: cổng cache đầy chặn cả tra cứu glyph đã nạp (chỉ theo số mục)", TEXT,
-     "        if self.atlas_full && self.slots.len() >= MAX_CACHE_ENTRIES {",
-     "        if self.slots.len() >= MAX_CACHE_ENTRIES {"),
-    ("M39", "r6-1: cờ glyph mới bị từ chối không khôi phục khi phát lại", TEXT,
-     "        self.atlas_full = atlas_full;",
-     "        let _ = atlas_full;"),
+    # Codex layerb4-r6 (fix6): cache glyph chạm trần khi phát lại; L3 đếm nội dung lồng. fix7 (r7 mục 1) đổi cách sửa
+    # r6-1: đường không phát lại giữ cổng của `main`, lần phát lại đếm số mục của lần dựng đầu (`replay_entries`). M38,
+    # M39 viết lại theo mã mới; M39 cũ (`atlas_full` không khôi phục) tương đương sau fix7: cờ không còn ở cổng, và lần
+    # phát lại gặp lại các glyph mà lần dựng đầu từ chối nên tự đặt lại cờ (nhật ký layerb4-fix7).
+    ("M38", "r6-1: cổng cache đầy của lần phát lại theo số mục thật (bỏ cả chữ lần dựng đầu đã vẽ)", TEXT,
+     "        let entries = self.replay_entries.unwrap_or(self.slots.len());",
+     "        let entries = self.slots.len();"),
+    ("M39", "r7-1: lần phát lại tra glyph đã nạp mà không nâng số mục của lần dựng đầu (vẽ chữ lần dựng đầu đã bỏ)",
+     TEXT,
+     "            self.replay_reach(cached.order);\n            return cached.slot;",
+     "            return cached.slot;"),
     ("M40", "r6-2: lớp cull ở L3 không đếm nội dung lồng", LAYER,
      "self.layer_counts.nested_skipped += nested_skipped(",
      "let _ = nested_skipped("),
+    # Codex layerb4-r7 (fix7).
+    ("M41", "r7-1: đường không lớp đòi thêm cờ atlas_full ở cổng cache đầy (như fix6)", TEXT,
+     "        if entries >= MAX_CACHE_ENTRIES {",
+     "        if (self.replay_entries.is_some() || self.atlas_full) && entries >= MAX_CACHE_ENTRIES {"),
+    ("M42", "r7-2: tính biên nội dung trước khi cull L2 (dàn chữ của lớp ngoài vùng vẽ)", LAYER,
+     "        if opacity != OpacityClass::Zero && facts.geometry().skd.is_some() {",
+     "        if opacity != OpacityClass::Zero {"),
+    ("M43", "r7-5: lần phát lại bỏ qua cache glyph (tải lại glyph)", TEXT,
+     "        if let Some(&cached) = self.slots.get(&key) {",
+     "        if let Some(&cached) = self.slots.get(&key).filter(|_| self.replay_entries.is_none()) {"),
 ]
 
-# Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại).
-TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "offscreen::layer_tests"]
+# Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
+# `glyph_cache_cap_without_layers_matches_main` (I-L1 ở trần cache glyph, fix7; tên lọc không khớp test nào của `--lib`).
+TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--test", "budget", "--locked", "--",
+        "offscreen::layer_tests", "glyph_cache_cap_without_layers"]
 
 # Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
 TIMEOUT_S = float(os.environ.get("MUT_TIMEOUT_S", "1800"))
