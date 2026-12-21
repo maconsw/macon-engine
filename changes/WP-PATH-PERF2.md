@@ -232,18 +232,35 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      nhận của path trước: `4·V' − 4`, hay `12·V' + 4·I' − 4` khi path trước thường trú); vừa thì cắt phần đuôi của path
      trước, ghi cả hai bằng `write_mesh` (lưới CPU của path trước còn ghim trong khung, WP-PATH 3.4) rồi `push`; không vừa
      thì path mới bị bỏ như nay (`paths_dropped`, `over_budget`) và path trước vẫn đứng riêng. Path gộp vào lượt đã nhiều
-     path xin `12·V + 4·I + 32` như `main`. Khi lượt đóng, phân loại là cuối cùng **cho mã hoá và byte khung** (mục 3,
-     I-F2). **Ngoại lệ chính thức** (fix7, review r7 mục 2; bản trước để mục 3 và I-F12 (a) nói khác nhau): lịch sử nâng
-     lên và phép nâng lên dùng phân loại **tạm** lúc nhận chỗ, không chờ lượt đóng. Path đứng riêng tạm vẽ không thường
-     trú ghi khoá vào `cur` ngay khi được nhận chỗ (mục 2, kết cục (iii)); path đứng riêng tạm có khoá trong `prev` được
-     nâng lên ngay ở phép nhận chỗ của nó (mục 2, kết cục (ii)). Nếu sau đó một path gộp vào và path này bị chuyển sang mã
-     hoá nhiều path, khoá **ở lại** `cur` và mục vừa nâng hay đang dùng **ở lại** kho (ghim trong lần thử, không vẽ ở
-     khung đó; không hoàn tác, như mọi thao tác của kho). Lý do: phép nhận chỗ và phép nâng lên có trước `push`, khi chưa
-     biết lượt sẽ đóng thế nào; hoàn tác lúc chuyển sẽ cần trả buffer vừa tạo, trái quy tắc "không hoàn tác" của mục 2.
-     Hệ quả: path đứng riêng ở khung `k` rồi bị chuyển ở khung `k + 1` vẫn được nâng ở `k + 1`; path bị chuyển ở khung `k`
-     rồi đứng riêng ở `k + 1` vẫn được nâng ở `k + 1` (A.6, ca chuyển). Path gộp vào (lượt có một hay nhiều path) không
-     bao giờ là đứng riêng tạm: không ghi `cur`, không nâng lên, không tra kho. Path bị bỏ vì ngân sách không sinh lượt,
-     không vào `cur`.
+     path xin `12·V + 4·I + 32` như `main`. Khi lượt đóng, phân loại là cuối cùng cho mã hoá, byte khung (mục 3, I-F2),
+     lịch sử nâng lên và kho (dưới).
+   - *Lịch sử và kho khi path bị chuyển* (fix8, review r8 chặn; thay "ngoại lệ chính thức" của fix7, vốn giữ khoá trong
+     `cur` và giữ mục khi path bị chuyển, nên với H1 tĩnh path đầu, đứng riêng tạm ở mọi khung, được nâng ở khung 2 và
+     ở lại kho, trái D3 "H1: kho 0 mục"; quyết định PM: ngân sách H1 là ràng buộc cứng). Phép nhận chỗ và phép nâng lên
+     vẫn dùng phân loại **tạm** (chúng có trước `push`, khi chưa biết lượt sẽ đóng thế nào): path đứng riêng tạm vẽ không
+     thường trú ghi khoá vào `cur` khi được nhận chỗ (mục 2, kết cục (iii)); path đứng riêng tạm có khoá trong `prev` được
+     nâng lên ở phép nhận chỗ của nó (kết cục (ii)). Khi một path gộp vào làm path đứng riêng tạm `Q` chuyển sang mã hoá
+     nhiều path, **cùng phép chuyển đó** (chỉ khi phép nhận chỗ của nó thành công; không vừa thì không đổi gì):
+     (a) nếu chính lần nhận chỗ đứng riêng tạm của `Q` đã ghi khoá vào `cur` (khoá chưa có trong `cur` trước đó) thì khoá
+     **rời** `cur`; khoá đã có từ một lần vẽ khác của cùng khung thì ở lại; (b) nếu `Q` dùng mục kho (kết cục (i)) hay
+     vừa nâng lên (kết cục (ii)) và không còn lần vẽ đứng riêng tạm nào khác của lần thử này dùng mục đó (đếm lần dùng
+     trong lần thử), mục bị **thả** theo luật thả bắt buộc (mục 2: rời bảng tra, drop buffer ngay; byte trả ngay nếu
+     `last_submit ≤ completed`, không thì vào đợt chờ trả `last_submit`; mục vừa nâng có `last_submit = submitted + 1`,
+     nên byte của nó trả ở mốc GPU của submit kế). Thả là quyết định thật như thu hồi: lần thử bị bỏ sau đó không khôi
+     phục nó. Hệ quả: khoá trong `cur` ⇔ có path đứng riêng **cuối** vẽ không thường trú; mục chỉ ở lại kho khi path dùng
+     nó đứng riêng cuối. H1 (100 path một lượt) không bao giờ ghi `cur` nên không bao giờ nâng: kho 0 mục, 154.400 B và
+     2 buffer path ở mọi khung từ kho rỗng (D1–D3). Sau một khung mà path đầu đứng riêng (vd. list chỉ có path đó), khung
+     chuyển nâng path đó rồi thả ngay (+2 `buffers_created`, +1.256 B tải lên, byte trả theo mốc GPU), từ khung sau kho
+     0 mục (bảng sinh 7.4, hàng "H1 sau một khung chỉ có path đầu"). Path đứng riêng ở khung `k` rồi bị chuyển ở `k + 1`:
+     nâng ở `k + 1` rồi thả; path bị chuyển ở `k` rồi đứng riêng ở `k + 1`, `k + 2`: vẽ không thường trú ở `k + 1`, nâng ở
+     `k + 2` (A.6, ca chuyển). Phương án đơn giản hơn đã cân nhắc: chỉ (a) (không nâng khi khung trước ở dạng gộp) giữ H1
+     tĩnh 0 mục nhưng sau khung chuyển mục ở lại kho mãi (dùng mỗi khung qua tra cứu đứng riêng tạm, nên không bị LRU thu
+     hồi): A.8 đột biến `convert_keeps_entry` đổi hàng "H1 sau một khung chỉ có path đầu" thành 1 mục, 1.256 B; chỉ (b)
+     làm H1 tĩnh nâng rồi thả cứ hai khung một lần (đột biến `convert_keeps_history`: 155.656 B, 4 buffer ở khung 2). Không
+     đổi hành vi mà chủ dự án đã duyệt: byte khung theo Q-F4 (phần chuyển như trước), thả theo luật thả bắt buộc và byte
+     chờ trả theo Q-F1 (sát ngân sách là I-F10 (c)), Q-F10 không liên quan. Path gộp vào (lượt có một hay nhiều path)
+     không bao giờ là đứng riêng tạm: không ghi `cur`, không nâng lên, không tra kho. Path bị bỏ vì ngân sách không sinh
+     lượt, không vào `cur`.
    - *Path lưới rỗng xin chỗ như `main`* (thêm ở fix4, do mô hình A.7 sinh ra): `draw_screened` gọi `room.admit(V, I)`
      cả khi lưới rỗng (`gpu/path.rs:481-559`; `indices == 0` chỉ bị loại **sau** phép nhận chỗ, `gpu/draw.rs:2077-2079`),
      nên lưới rỗng ở `main` tốn một phép nhận chỗ `12·V + 4·I + 32` (`V = 0`: 32 B) và bị bỏ, đếm `over_budget`, khi không
@@ -331,6 +348,45 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      ba path 143/144 B) và cùng 3.000 list với `L` ngẫu nhiên; đột biến `no_buffer_limit` (bỏ kiểm) và
      `limit_skips_conversion` (phép chuyển chỉ kiểm phần của path mới) đỏ (ghi vượt `L`). Test f3
      `buffer_limits_follow_the_new_layout` (I-F10 (e)), PF-29.
+   - **Bộ đếm của `BatchPlan` và chỉ số `u32`** (fix8, review r8 mục 4; mã đọc bằng Strix ở `c411adf`, 8.4 hàng 28–29): `BatchPlan.path_indices: u32` (`gpu/batch.rs:49`), `push` đặt `first = *total` rồi `*total += count` không kiểm (`:71-72`), `place_path` đẩy `indices as u32` (`gpu/draw.rs:2120`), `encode_pass` vẽ `batch.first..batch.first + batch.count` (`:1402`). Nếu path thường trú vẫn đi qua `push` như hôm nay thì bộ đếm cộng cả chỉ số không nằm trong buffer chung của lớp: H3 thường trú (61.206 chỉ số) vẽ 70.173 lần trong một lớp: cộng mọi lượt vào bộ đếm `u32` như `push` hôm nay cho 4.295.008.638 > `u32::MAX` (debug: panic tràn; release: quấn, `first` sai, vẽ sai khoảng), dù mọi buffer đều nhỏ.
+     Quy tắc của HEAD:
+     - **tách bộ đếm vật lý khỏi lượt**: `path_indices` chỉ đếm chỉ số ghi vào buffer chỉ số chung của lớp (lượt nhiều
+       path, chỉ số thô của path đứng riêng không thường trú), đúng bằng `idx/4`; lượt của path đứng riêng thường trú mang
+       `first` = 0, `count` = `I` (vẽ `0..I` trong buffer riêng của mục kho, theo `PathDraw`, mục 2) và **không** cộng vào
+       bộ đếm. Khi path bị chuyển (mục 0), `first` của lượt nhiều path đặt lại theo bộ đếm sau khi cắt đuôi. Không có bộ
+       đếm logic nào cộng mọi lượt; nếu sau này cần (thống kê), nó là `u64` cộng `saturating_add`, không dùng làm chỉ số;
+     - **chặn trước phép nhận chỗ**, cùng chỗ và cùng kết cục với giới hạn buffer ở trên (`exceeds_limits`; loại path,
+       `paths_dropped`, `drop_mark`, không `over_budget`, không thả gì, `render` `Ok`), tính bằng `u64` (`saturating_add`):
+       `idx/4 + I ≤ u32::MAX` cho path ghi chỉ số vào lớp (`main` không có phép này, `:242-254`), `inst/4 + 1 ≤
+       u32::MAX` cho mọi path đứng riêng (chỉ số instance `k`), và phép nâng lên thêm `I ≤ u32::MAX`;
+     - `push` dùng `checked_add` trên bộ đếm: `None` là lỗi lập trình (đã chặn ở trên): `debug_assert!` và release giữ
+       `saturating_add` (không quấn); `first + count` ở `encode_pass` không tràn vì `first + count ≤` bộ đếm.
+     Vì `idx + 4·I ≤ L`, phép chặn chỉ số chỉ có thể bắt khi `L` ≥ 16 GiB, đúng chỗ `main` vốn đã tràn (`*total += count`
+     không kiểm): đó là lỗi có sẵn, HEAD sửa, không phải hành vi đã duyệt. A.7 ca `r8`: 70.173 path vẽ, bộ đếm vật lý 0, bộ đếm instance 70.173, không tràn; byte khung 2.526.228 B, buffer chỉ số bản ghi 280.692 B.
+     Ca `index_u32` (hai path đứng riêng không thường trú 2^31 chỉ số): path thứ hai bị loại; `index_u32_edge` (tổng đúng
+     `u32::MAX`) nhận cả hai. Đột biến `resident_counts_indices` (như `push` hôm nay) tràn ở path 70.173 của ca `r8`,
+     `no_count_check` (bỏ chặn) tràn ở path 2 của `index_u32`; cả hai làm `--check` đỏ. Test CPU (không GPU)
+     `path_counters_stay_within_u32`: ở f3 ca `index_u32` và `index_u32_edge` (dựng `BatchPlan` và `LayerRoom`: path thứ
+     hai bị loại với `paths_dropped` 1, `render` `Ok`; tổng đúng `u32::MAX` nhận), f4 thêm ca `r8` (không tràn, `first`
+     của lượt thường trú 0, bộ đếm vật lý 0); PF-29 mở rộng.
+   - **Lớp chỉ có path thường trú** (fix8, review r8 mục 5). Mã hiện có dùng "buffer chỉ số path của lớp rỗng" thay cho
+     "lớp không có lượt path" ở nhiều chỗ (rà bằng Strix `refs path_indices`, `has_path`, `probe_add_path`, 8.4 hàng
+     29–30): `probe_add_path` trả `answer: !build.path_indices.is_empty()` (`gpu/draw.rs:356`); `BatchPlan::has_path`
+     = `path_indices > 0` (`gpu/batch.rs:54-56`), dùng ở `gpu/draw.rs:698`, `:704-706` để chọn số mẫu
+     (`requested_samples`, `gpu/samples.rs:14-16`: `Msaa::Auto` mà không có path ⇒ 1 mẫu); `encode_pass` tạo pipeline path
+     khi `!path_indices.is_empty()` (`:1313`) và chỉ dựng `path_buffers` khi buffer chỉ số không rỗng (`:1370`), nhánh
+     `BatchKind::Path` cần `Some((vertices, indices))` (`:1462-1471`); `LayerBuild::used` (`:201-210`), `BuiltLayer::used`
+     (`:446-455`), `instance_bytes` (`:1306-1307`) và `exceeds_limits` (`:242-254`) đọc độ dài buffer. Lớp chỉ có path
+     đứng riêng thường trú có buffer chỉ số chung **rỗng** (H2, H3, H4 từ khung 3), nên nếu giữ các điều kiện này: probe
+     trả sai, `Msaa::Auto` chọn 1 mẫu thay vì số mẫu của path (ảnh khác `main`, vi phạm I-F1), pipeline không được tạo,
+     lượt bị bỏ qua. Quy tắc của HEAD: "lớp có path" = có ít nhất một lượt `Path` (`BatchPlan` giữ cờ hay số lượt path,
+     không suy từ bộ đếm chỉ số; `has_path` đổi định nghĩa, `probe_add_path` trả `build.plan.has_path()`); pipeline và
+     buffer tạo theo **từng loại** lượt có mặt (pipeline 12 B khi có lượt nhiều path, pipeline mới khi có path đứng riêng;
+     buffer đỉnh/chỉ số chung chỉ khi không rỗng; buffer chỉ số bản ghi khi có path đứng riêng); nhánh vẽ đọc `PathDraw`
+     của lượt (buffer chung hay buffer của mục kho), không đọc `path_buffers` chung. Byte và giới hạn vẫn theo độ dài
+     buffer (đúng nghĩa của chúng). Test f4: `a_layer_of_only_resident_paths_draws_like_main` (H2 ba khung với
+     `Msaa::Auto`: khung 3 số mẫu như `main`, ảnh bằng `main` từng byte, Δ`buffers_created` 1, `probe_add_path` trả
+     `true`) và `has_path_counts_resident_lone_paths` (CPU: `BatchPlan` có một lượt thường trú, bộ đếm 0 ⇒ `has_path`).
 1'. **Lượt nhiều path: như `main`.** `write_mesh` (stride 12, `record` theo đỉnh, chỉ số cộng `base`), một `draw_indexed`
    mỗi lượt, byte khung `12·V + 4·I + 32`; không thường trú. `write_mesh` vẫn là mã sản phẩm và là oracle bit của `write_ndc`.
 2. **Kho lưới thường trú** `gpu/path_store.rs` (mới, `pub(crate)`), chỉ nhận path đứng riêng:
@@ -346,8 +402,8 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      đứng riêng có đúng một trong bốn kết cục (sửa review r6 mục 1: bản trước ghi khoá vào `cur` **trước** phép nhận chỗ,
      nên path bị bỏ vì ngân sách vẫn thành ứng viên khung sau): (i) **thường trú**: dùng mục kho, không ghi `cur`;
      (ii) **nâng lên**: khoá có trong `prev`, phép nâng lên thành công (I-F4 (b)), không ghi `cur`; (iii) **vẽ không
-     thường trú**: phép nhận chỗ (thang, `8·V + 4·I + 36`) **thành công**, path sinh lượt ⇒ ghi khoá vào `cur` (cả khi
-     sau đó bị chuyển sang lượt nhiều path: ngoại lệ chính thức ở mục 0);
+     thường trú**: phép nhận chỗ (thang, `8·V + 4·I + 36`) **thành công**, path sinh lượt ⇒ ghi khoá vào `cur` (sau đó
+     bị chuyển sang lượt nhiều path thì khoá rời `cur` ở phép chuyển; ở (i), (ii) bị chuyển thì mục bị thả: mục 0);
      (iv) **bị bỏ**: phép nhận chỗ thất bại (`paths_dropped`, `over_budget`) hay path bị loại vì giới hạn buffer (mục 1;
      `paths_dropped`, không `over_budget`), không sinh lượt ⇒ **không** ghi `cur`, nên
      không là ứng viên ở khung sau (tập: một khoá vẽ nhiều lần trong một khung ghi một lần). Ứng viên nâng lên mà phép
@@ -487,10 +543,14 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      trần ứng viên (≤ 8 khoá mỗi thế hệ); hai điều đó chỉ kiểm ở các ca riêng của fix7 dưới. Ca riêng (review r6): path A
      4 MiB bị bỏ ở khung 1 offscreen vì ngân sách 0 B
      hay thiếu 1 B, khung 2 và 3 đủ: kết cục bị bỏ → vẽ không thường trú → nâng lên, `prev` rỗng sau khung 1; ngân sách đủ:
-     vẽ không thường trú → nâng lên → dùng mục. Ca riêng của fix7 (review r7): (a) **chuyển lượt** (mục 0, ngoại lệ chính
-     thức): path A 4 MiB bị chuyển sang lượt nhiều path (phần chuyển + path gộp: một phép nhận chỗ 2 MiB) ở khung 1, ở
-     khung 2, hay cả hai, ba khung offscreen: mọi ca vẽ không thường trú → nâng lên → dùng mục, mục A ở lại kho sau khung
-     2; đột biến `convert_forgets` (phép chuyển xoá khoá khỏi `cur`) bị bắt ở chính phép chuyển của khung 1; (b) **trần
+     vẽ không thường trú → nâng lên → dùng mục. Ca riêng của fix7 (review r7), (a) viết lại ở fix8 (review r8 chặn):
+     (a) **chuyển lượt** (mục 0, "Lịch sử và kho khi path bị chuyển"): path A 4 MiB bị chuyển sang lượt nhiều path (phần
+     chuyển + path gộp: một phép nhận chỗ 2 MiB) ở khung 1, ở khung 2, hay cả hai, ba khung offscreen; oracle nhận sự kiện
+     thô "chuyển" và tự tính khoá rời `cur`, mục phải còn hay mất: chuyển ở khung 1 ⇒ vẽ không thường trú → vẽ không
+     thường trú → nâng lên; chuyển ở khung 2 ⇒ vẽ không thường trú → nâng lên (rồi thả ở phép chuyển) → vẽ không thường
+     trú; cả hai ⇒ ba lần vẽ không thường trú; kho 0 mục sau khung 1 và 2 ở mọi ca. Đột biến `convert_keeps_history` (giữ
+     khoá) bị bắt ở phép chuyển của khung 1, `convert_keeps_entry` (giữ mục) ở phép chuyển của khung 2; cả hai cùng lúc là
+     luật fix7, và bảng sinh A.8 (7.4) cho thấy nó đổi hàng H1 khung 2 thành 1 mục (D3 đỏ); (b) **trần
      ứng viên** tham số hoá 2 (lịch sử và oracle cùng trần) trên ba khoá 1 MiB: khung 1 ghi A, B, không ghi C; khung 2
      nâng A, B, vẽ C không thường trú; phần ngẫu nhiên (H) với trần 2: 0 vi phạm; đột biến `no_candidate_cap` bắt ở ca
      nhỏ (khung 1, vẽ C) và ở 32/32 hạt giống; (c) **offscreen sau `render` trả `Err`** (submit, không `read_back`; I-F10
@@ -582,10 +642,10 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
    `8·V + 4·I + 36`; path đứng riêng thường trú `36` (bản ghi 32 B + chỉ số bản ghi 4 B); path trong lượt nhiều path
    `12·V + 4·I + 32` như nay. Phép nhận chỗ có trước `push`, nên path mở lượt mới xin chỗ đứng riêng tạm, còn path gộp vào
    lượt đang có một path xin thêm phần chuyển path trước sang mã hoá nhiều path, cả hai trong một phép (mục 0); sau khi
-   lượt đóng, byte khung đúng bằng công thức theo phân loại cuối (I-F2; A.7). Path đứng riêng tạm vừa được nâng lên rồi bị
-   chuyển khi gộp vẫn để mục ở kho (cache, ghim trong lần thử, không vẽ khung đó; byte mục vẫn tính vào kho và ngân
-   sách), và khoá đã ghi vào `cur` lúc nhận chỗ đứng riêng tạm ở lại: đó là **ngoại lệ chính thức** của phân loại cuối
-   (mục 0, I-F12 (a); A.6 ca chuyển), không phải sai lệch; ca hiếm (path đứng riêng ở khung trước, gộp ở khung này).
+   lượt đóng, byte khung đúng bằng công thức theo phân loại cuối (I-F2; A.7). Path đứng riêng tạm bị chuyển khi gộp thì
+   khoá mà lần nhận chỗ của nó ghi vào `cur` rời `cur`, và mục kho nó dùng hay vừa nâng bị thả (byte theo mốc GPU) khi
+   không còn lần dùng khác trong lần thử (mục 0, fix8; I-F12 (a); A.6 ca chuyển; bảng sinh 7.4). Lịch sử và kho vì thế
+   theo phân loại cuối như byte khung; khung chuyển chỉ tốn thêm một lần tạo rồi thả mục (+2 `buffers_created`).
    Bố cục đổi số công khai trong `SDK.md:336` (C-F4, Q-F4).
 4. **Bất biến phải giữ**: I-F1 (ảnh giống từng byte khi cả hai cây đủ tài nguyên), I-F2 (byte hạch toán = byte cấp phát),
    I-F3 (list không path giống hệt `main`, I-P1), I-F4 (kho ≤ trần, ngân sách), I-F10 (thay đổi do ngân sách chỉ theo hướng
@@ -732,8 +792,13 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   submit, áp lực, lỗi scope, mất device sau nâng lên và lần thử bị bỏ); mô hình A.6 kiểm cùng bất biến trên 64.000
   thao tác ngẫu nhiên và trên mọi chuỗi ≤ 10 thao tác (vét cạn).
 - **I-F3 (= I-P1), hai phạm vi** (sửa review r2b: kho có thể còn mục sau khi list có path dừng):
-  - (a) bộ vẽ **chưa từng nâng path nào** lên kho (gồm mọi bộ vẽ chỉ vẽ list không path): ảnh, bộ đếm, pipeline, buffer,
-    byte giữ giống hệt `main`; kho không tạo, sổ không có `macon.path_gpu`;
+  - (a) **list không path** trên bộ vẽ mà kho chưa từng có mục (sửa review r8 mục 3: bản trước nói "bộ vẽ chưa từng nâng path nào: bộ đếm, buffer giống hệt `main`", mâu thuẫn D2: khung 1 của H2 trên bộ vẽ đó tốn 166.076 B và 3 buffer path, `main` 206.072 B và 2 buffer).
+    Phạm vi so sánh: mỗi khung của một list không path, trên bộ vẽ mà kho chưa từng có mục (gồm mọi bộ vẽ chỉ vẽ list
+    không path); so với `main` cùng chuỗi: ảnh, Δ`Diagnostics`, `FrameStats` (`instance_bytes`, `buffers_created`,
+    `batches`), `gpu_bytes_held` giống hệt; kho không tạo, sổ không có `macon.path_gpu`; pipeline giống hệt chỉ khi bộ vẽ
+    chưa từng vẽ path (pipeline bố cục mới tạo lười, 3.1 mục 1, sống theo bộ vẽ). Phạm vi ngân sách: như I-F1 (cả hai
+    cây đủ tài nguyên). List có path **không** thuộc I-F3: số của chúng theo D1–D4, I-F1, I-F11 và bảng sinh 7.4 (hàng
+    `L0` là phạm vi của (a); `--check` đòi hàng đó bằng `main` và chỉ hàng đó mang dấu I-F3 (a));
   - (b) list không path vẽ **sau** list có path thường trú trên cùng bộ vẽ. Luôn đúng: kho không tạo mục mới; mục cũ chỉ
     rời kho theo luật đã nêu (LRU theo trần, áp lực, ngân sách, mất device), không tự xoá vì có khung không path; phần của
     kho trong `gpu_bytes_held` = byte kho (sống + chờ trả) = byte sổ `macon.path_gpu`. **Phạm vi ngân sách** (sửa review r5
@@ -907,10 +972,11 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   - (a) lịch sử: một khoá được nâng ở khung `k + 1` khi và chỉ khi path đó **thực sự được vẽ** không thường trú **như
     path đứng riêng tạm** ở khung đã submit `k` (phép nhận chỗ đứng riêng tạm thành công, sinh lượt; path bị bỏ vì ngân
     sách hay giới hạn buffer không tính, sửa review r6 mục 1; khoá ở trong `cur` khi trần ứng viên còn chỗ) và ở `k + 1`
-    lại là path đứng riêng tạm (mở lượt mới), trong trần `PATH_GPU_BYTES` và ngân sách. Phân loại dùng ở đây là phân
-    loại **tạm** lúc nhận chỗ, không phải phân loại cuối khi lượt đóng: path bị chuyển sang lượt nhiều path sau khi đã
-    ghi `cur` hay đã nâng lên giữ khoá trong `cur` và mục trong kho (ngoại lệ chính thức, 3.1 mục 0; sửa ở fix7, review r7
-    mục 2); số khoá mỗi thế hệ ≤ `MAX_PROMOTION_CANDIDATES`; lịch sử xoá rỗng ở `Low`/`Hidden`, mất device,
+    lại là path đứng riêng tạm (mở lượt mới), trong trần `PATH_GPU_BYTES` và ngân sách. Phép nâng lên dùng phân loại
+    **tạm** lúc nhận chỗ; lịch sử và kho theo phân loại **cuối**: path bị chuyển sang lượt nhiều path thì khoá mà lần nhận
+    chỗ đó ghi vào `cur` rời `cur`, mục nó dùng hay vừa nâng bị thả khi không còn lần dùng khác trong lần thử (3.1 mục 0;
+    fix8, review r8 chặn, thay ngoại lệ "giữ khoá và mục" của fix7); nên H1 (một lượt nhiều path) có kho 0 mục ở mọi khung
+    (D1–D3); số khoá mỗi thế hệ ≤ `MAX_PROMOTION_CANDIDATES`; lịch sử xoá rỗng ở `Low`/`Hidden`, mất device,
     `attach_memory`;
   - (b) thu hồi tự nguyện chỉ chạm mục rảnh có `last_submit ≤ completed`, drop buffer và trả byte ngay; thả bắt buộc (áp
     lực, lỗi scope) drop buffer ngay, byte của mục còn bay vào đợt chờ trả `last_submit`, vẫn tính vào kho, sổ
@@ -938,11 +1004,17 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   (thiếu 1 B) ⇒ A bị bỏ (`paths_dropped` 1), số khoá của `cur` (móc chỉ test) không đổi, sau submit `prev` không có A;
   khung 2 ngân sách đủ ⇒ A vẽ không thường trú, **không** nâng (`buffers_created` không tăng vì kho, kho 0 mục); khung 3 ⇒
   A nâng; đối chứng: khung 1 đủ (phần giữ + `8·V + 4·I + 36`) ⇒ A nâng ở khung 2, dùng mục ở khung 3, như A.6 "ca riêng");
-  `a_converted_lone_path_keeps_its_history_and_entry` (a, ngoại lệ chính thức; fix7, review r7 mục 2; offscreen, list
-  đổi giữa các khung, A và B cùng clip: (1) khung 1 `[A]`, khung 2 `[A, B]`, khung 3 `[A]` ⇒ khung 2 A được nâng lên
-  rồi chuyển (kho 1 mục, `buffers_created` +2, một lượt hai path, một lời gọi, ảnh bằng `main`), khung 3 A dùng mục
-  (byte khung của A `36`); (2) khung 1 `[A, B]`, khung 2 `[A]`, khung 3 `[A]` ⇒ khung 2 A nâng lên (khoá ghi ở khung 1
-  dù A bị chuyển), khung 3 dùng mục; như A.6 ca chuyển);
+  `a_converted_lone_path_drops_its_history_and_entry` (a; fix8, review r8 chặn, thay
+  `a_converted_lone_path_keeps_its_history_and_entry` của fix7; offscreen, list đổi giữa các khung, A và B cùng clip:
+  (1) khung 1 `[A]`, khung 2 `[A, B]`, khung 3 `[A]`, khung 4 `[A]` ⇒ khung 2 A được nâng lên rồi chuyển: mục bị thả
+  (sau `read_back` kho 0 mục, byte chờ trả 0, `buffers_created` của khung = 2 buffer lớp + 2 của mục, một lượt hai path,
+  một lời gọi, ảnh bằng `main`), khung 3 A vẽ không thường trú (`prev` rỗng), khung 4 A nâng lên; (2) khung 1 `[A, B]`,
+  khung 2 `[A]`, khung 3 `[A]` ⇒ khoá của A rời `cur` ở khung 1 (móc đếm khoá của `cur` về 0), khung 2 A vẽ không thường
+  trú, khung 3 A nâng lên; như A.6 ca chuyển; (3) H1 năm khung từ kho rỗng ⇒ mỗi khung Δ`instance_bytes` 154.400 B, 2
+  buffer path, kho 0 mục, `cur` 0 khoá sau mỗi khung (D1–D3, bảng sinh 7.4); (4) H1 sau một khung `[path đầu]` ⇒ khung 2
+  tải lên 155.656 B, 4 buffer, kho 0 mục sau `read_back`, khung 3 như (3); (5) list `[A, rect, A, B]` (cùng khoá A vẽ
+  đứng riêng rồi bị chuyển trong một khung) ⇒ khoá A ở lại `cur`, mục A (nếu có) không bị thả vì còn lần dùng đứng
+  riêng cuối);
   `attach_memory_moves_pending_store_bytes` (f; 3.1 mục 2, "Đổi sổ": ca thành công và ca lỗi);
   `fresh_paths_every_frame_keep_the_history_bounded` (5.000 path đứng riêng mới mỗi khung trong 10 khung: 0 mục nâng, mỗi thế hệ ≤ 4.096 khoá); `the_candidate_cap_defers_the_rest` (5.000 tam giác
   tĩnh đứng riêng, 36 B mỗi lưới, tổng dưới trần 8 MiB: khung 2 nâng đúng 4.096 path đầu theo thứ tự list, khung 3 nâng
@@ -1001,8 +1073,8 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 | **f0** | **Đăng ký đo, không đổi sản phẩm.** Sau khi #171 merge và home1 yên (C-F6; chủ dự án 2026-12-21). Thêm vào kit `changes/WP-PATH-perf` (hoặc kit mới `changes/WP-PATH-PERF2-perf`, PM chọn): cảnh S1 (H3 dịch +1 dp mỗi khung), khởi động ≥ 3 khung trước mọi cảnh `hit` (để kho nâng lên), khối `hit`/`miss`/`scroll` đảo thứ tự theo vòng (bài học b9 fix1), probe `tess` thêm `chart-fill-{10k,20k}-{s1,s2}` (cùng `chart_fill(n, 11, FULL)` như `poly-fill-10k-*` của b9) gọi **đúng** `Path::tessellate` và `work_split` có sẵn, **không** móc ép hướng (mục 5, "Probe theo cây"); bộ điều khiển A/B `changes/WP-PATH-PERF2-ab/` (6.2: `path_ab.rs`, `ab_hooks_base.rs`, `prepare_ab.sh`; JSON có `path_batches_expected`, `path_draw_calls`; nhóm "ngân sách" có lượt đối chứng ngân sách đủ và hai ca "gradient sát ngân sách", "bóng sát ngân sách" với kỳ vọng theo Q-F10 = A đăng ký trước mọi lượt đo; quét S-Q10 của 8.2 cho điều kiện mở WP riêng); parser đọc ngưỡng của mục 7 **nguyên văn** | test của parser (ngưỡng mục 7, ba kết luận, khoá mới; khoá `chart-fill-*` có `result=err` trên cây chưa có f2 là trạng thái chờ, không phải `RUN_FAILED`) | Lượt thử kit và A/B (`main` với chính nó: đúng kỳ vọng hàng f0 của bảng 6.2) trên home1 (số không dùng); commit đăng ký trước mọi lượt đo; `git diff` của `crates/*/src` rỗng | S |
 | **f1** | H-5: `docs/SDK.md` mục 5 (`:424-437`), rustdoc `headless::run`, `HeadlessRunner::run`, comment `headless.rs:1317` | `headless_stops_at_a_path_over_the_work_cap` (sao `{363/181}`, bị trần cặp xa từ chối ở mọi hướng quét: `run` trả `Err(Budget)` ở khung 1, `on_frame` không gọi). **Khẳng định hành vi có sẵn**, không đỏ trước: ghi rõ trong PR. Q-F2 = (a): không thêm cấu hình, không đổi mặc định | `check_user_docs.py` | S |
 | **f2** | H-3: `graphics/path.rs` (`sweep_activity` theo trục, `plan`: quét ngang khi `u_dọc > U_PATH`, đếm lần hai cộng dồn), móc `#[cfg(test)]` ép hướng; `SDK.md:339`, `RELEASE_NOTES.md` "Thay đổi hành vi" (ghi cả: không bảo đảm mọi path lớn đều vẽ được, Q-F3) | `chart_fill_is_accepted_by_a_horizontal_sweep` (10.000 đoạn: `main` `Err(Budget)`; sau: `Ok`, công = giá trị tính trong test bằng `A_x` vét cạn); `fills_within_the_cap_keep_the_vertical_mesh` (2.000 `fill_cases`, 3 ô tô của golden `path_*`, biểu đồ 1.000: lưới giống từng bit lưới ép dọc); `horizontal_activity_matches_a_brute_force_count`; `the_second_activity_count_is_charged`; `horizontal_fills_pass_the_winding_oracle` (2.000 ca ép ngang: Oracle 2 0 lệch, I-P8 nghiêm ngặt ở `offset = 0`); `a_path_over_the_cap_both_ways_is_still_a_budget_error` (tô Bézier 1.000 cubic `s1`; biểu đồ 30.000 đoạn); `the_sweep_choice_follows_the_cap_boundaries` (Q-F3 "kiểm các biên quyết định": trần truyền vào hàm nội bộ `#[cfg(test)]` của `plan`, `U_PATH` sản phẩm giữ nguyên; với một path cố định: trần = `u_dọc` ⇒ quét dọc, lưới bằng `main`; trần = `u_dọc − 1` ⇒ thử quét ngang; trần = `u_ngang` gồm lần đếm thứ hai ⇒ `Ok` ngang; trần = `u_ngang − 1` ⇒ `Err(Budget)`); GPU `chart_fill_draws_and_matches_the_reference` (G-1/G-2 trên lưới quét ngang) | A/B 6.2 (ảnh path không đổi; chỉ ca mới vẽ thêm) | M |
-| **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (đứng riêng theo lượt thực tế: path mở lượt là đứng riêng tạm, chuyển sang mã hoá nhiều path khi path thứ hai gộp vào, phép nhận chỗ gồm phần chuyển; `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt đứng riêng một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`Batch::paths`; quy tắc gộp không đổi), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); lưới rỗng xin chỗ như `main` (3.1 mục 0); `changes/WP-PATH-PERF2-ab/ab_hooks_lone.rs` (adapter A/B của cây có bộ đếm lời gọi path, 6.2); `SDK.md:336` và mục ngân sách sát với gradient hay bóng, `RELEASE_NOTES.md` "Thay đổi hành vi (không đổi chữ ký)" (giá path đứng riêng và hệ quả I-F10 (d) theo Q-F10 = A; giới hạn buffer theo bố cục mới, I-F10 (e), `SDK.md:341`; nội dung dòng ở 8.2) | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_paths_follow_the_batch_plan` (CPU, I-F11: đứng riêng ⇔ lượt `Path` thực tế có một path khi đóng; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp, và xen giữa hai path cùng clip: path ngoài scissor, path lưới rỗng, chữ không glyph, nhóm clip giao rỗng, nhóm clip mà mọi con bị cull ⇒ một lượt như `main`, như A.7); `a_merging_path_converts_the_lone_one` (path thứ hai gộp vào: phần đuôi đứng riêng của path trước bị cắt, cả hai ghi bằng `write_mesh`, byte khung = `12·V + 4·I + 32` mỗi path; biên ngân sách đúng bằng phần của path mới cộng phần chuyển ⇒ gộp, thiếu 1 B ⇒ path mới bị bỏ và path trước vẫn đứng riêng); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, H5 ⇒ 1 mỗi biến thể, list trộn ⇒ đúng số lượt `Path`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `a_budget_between_the_two_costs_draws_a_lone_path` và `a_dropped_neighbour_merges_like_main` (I-F10 (a), I-F11); `empty_meshes_are_admitted_like_main` (3.1 mục 0); `a_kept_gradient_can_drop_a_later_primitive` và `a_kept_shadow_can_drop_a_later_primitive` (I-F10 (d), QC của Q-F10: biên đủ và thiếu 1 B, bộ đếm đúng, biến thể cửa sổ); `vertex_base_is_capped_at_i32`; `buffer_limits_follow_the_new_layout` (I-F10 (e), PF-29: giới hạn buffer theo byte thực của bố cục mới, biên theo bố cục và khi chuyển, ví dụ review r7); `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR); `first_instance_reads_the_record_on_this_adapter` (GPU: ba path đứng riêng, `first_instance` 0, 1, 2, ba màu khác nhau, so từng pixel tâm; in tên adapter); `submitted_work_done_advances_completion` (GPU thật, 3.1 mục 2: submit, đăng ký `on_submitted_work_done`, chỉ `poll(Poll)` lặp có giới hạn ⇒ callback tới, mốc = chỉ số submit; in tên adapter; kiểm hành vi wgpu 31.0.1 trước khi f4 dựa vào nó) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1, `batches` bằng `main` ở mọi khung trong phạm vi đó (gồm H5)**; **`submitted_work_done_advances_completion` `ok` trên home1 (llvmpipe) và CI (lavapipe, WARP)**, không `SKIPPED`; thiếu ⇒ f4 dùng đường lùi của 3.1 mục 2 và báo PM; `rt1_ab` 82/82 + bộ đếm (I-F3); **`first_instance` chạy thật trên WARP** (chủ dự án 2026-12-21): log job `check (windows-latest)` của PR có tên adapter WARP và `first_instance_reads_the_record_on_this_adapter` cùng `lone_paths_keep_their_records` là `ok`, không `SKIPPED`; job đó không đặt `MACON_REQUIRE_GPU` và WP này không đổi `.github`, nên PR dẫn nguyên văn dòng log; thiếu ⇒ f3 không merge, báo PM | M |
-| **f4** | H-1 thường trú: mới `gpu/path_store.rs` (`PathGpuStore`, `ResidentKey`, nâng lên, ghim, LRU, áp lực, mất device), `gpu/draw.rs` (`place_path` tra kho, `PathDraw` trỏ buffer thường trú), phép nhận chỗ thả mục rảnh của kho (theo Q-F1), `gpu/context.rs` (đăng ký sổ lười; `store_wants_fit`, `fit_store_memory` trong khoá GPU), `offscreen.rs` (`fit_memory` lấy khoá khi kho cần thả; `lost_attempt` thả kho), CODEMAP; `changes/WP-PATH-PERF2-ab/ab_hooks_store.rs` (adapter A/B của cây có kho, 6.2); thêm `path_store.rs` vào danh sách của `window_path_sources_never_wait_for_the_gpu` | `a_static_path_is_promoted_on_its_second_frame` (khung 1 không thường trú, khung 2 +2 buffer mỗi path nâng lên, từ khung 3: 1 buffer path mỗi lớp (bản ghi instance), Δ`instance_bytes` = 36·P); `a_scrolling_path_is_never_promoted` (I-F7); `resident_key_follows_offset_size_and_scale`; `resident_images_equal_non_resident_images` (móc tắt kho, `Off`/`X4`/`Auto`); `store_stays_within_its_cap` (trần nhỏ qua móc); `store_bytes_are_reported_and_budgeted`; `shrinking_the_budget_evicts_the_store_on_the_next_frame` (I-F4 (c)); `budget_admission_releases_idle_resident_meshes_first`; `pressure_low_and_hidden_release_the_store`; `device_loss_clears_the_store` (gồm nâng lên → lần thử bị bỏ → mất device); `fit_memory_releases_the_store_under_the_gpu_lock` (hai luồng, khoá GPU); `path_free_lists_never_create_the_store`; `retained_equals_direct_with_resident_paths` (F == D); `a_path_free_list_after_resident_paths_keeps_only_store_bytes` và `a_path_free_list_with_in_flight_store_bytes_is_i_f10_c` (I-F3 (b), phạm vi ngân sách); `reclaim_without_pending_textures_keeps_completion` (I-F12 (b), PF-26); `store_ledger_matches_live_buffers_after_every_operation` (I-F2); `a_rejected_path_is_not_a_promotion_candidate` (I-F12 (a), PF-27); `a_converted_lone_path_keeps_its_history_and_entry` (I-F12 (a), ngoại lệ chính thức của 3.1 mục 0); `a_failed_render_keeps_store_bytes_in_flight` (I-F10 (c) offscreen sau `render` `Err`); `attach_memory_moves_pending_store_bytes` (I-F12 (f), PF-28: đổi sổ thành công và lỗi khi kho còn byte chờ trả); các test I-F12 (lịch sử, trần ứng viên, byte chờ trả, đợt chờ theo mốc submit, lần vẽ bị bỏ, lần vẽ bị bỏ có thu hồi, mốc tiến không cần GPU timing hay byte chờ trả, lỗi scope; mục 4) | A/B 6.2 100 %; I-F2 bằng bộ đếm | L |
+| **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (đứng riêng theo lượt thực tế: path mở lượt là đứng riêng tạm, chuyển sang mã hoá nhiều path khi path thứ hai gộp vào, phép nhận chỗ gồm phần chuyển; `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt đứng riêng một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`Batch::paths`; quy tắc gộp không đổi), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); lưới rỗng xin chỗ như `main` (3.1 mục 0); `changes/WP-PATH-PERF2-ab/ab_hooks_lone.rs` (adapter A/B của cây có bộ đếm lời gọi path, 6.2); `SDK.md:336` và mục ngân sách sát với gradient hay bóng, `RELEASE_NOTES.md` "Thay đổi hành vi (không đổi chữ ký)" (giá path đứng riêng và hệ quả I-F10 (d) theo Q-F10 = A; giới hạn buffer theo bố cục mới, I-F10 (e), `SDK.md:341`; nội dung dòng ở 8.2) | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_paths_follow_the_batch_plan` (CPU, I-F11: đứng riêng ⇔ lượt `Path` thực tế có một path khi đóng; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp, và xen giữa hai path cùng clip: path ngoài scissor, path lưới rỗng, chữ không glyph, nhóm clip giao rỗng, nhóm clip mà mọi con bị cull ⇒ một lượt như `main`, như A.7); `a_merging_path_converts_the_lone_one` (path thứ hai gộp vào: phần đuôi đứng riêng của path trước bị cắt, cả hai ghi bằng `write_mesh`, byte khung = `12·V + 4·I + 32` mỗi path; biên ngân sách đúng bằng phần của path mới cộng phần chuyển ⇒ gộp, thiếu 1 B ⇒ path mới bị bỏ và path trước vẫn đứng riêng); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, H5 ⇒ 1 mỗi biến thể, list trộn ⇒ đúng số lượt `Path`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `a_budget_between_the_two_costs_draws_a_lone_path` và `a_dropped_neighbour_merges_like_main` (I-F10 (a), I-F11); `empty_meshes_are_admitted_like_main` (3.1 mục 0); `a_kept_gradient_can_drop_a_later_primitive` và `a_kept_shadow_can_drop_a_later_primitive` (I-F10 (d), QC của Q-F10: biên đủ và thiếu 1 B, bộ đếm đúng, biến thể cửa sổ); `vertex_base_is_capped_at_i32`; `buffer_limits_follow_the_new_layout` (I-F10 (e), PF-29: giới hạn buffer theo byte thực của bố cục mới, biên theo bố cục và khi chuyển, ví dụ review r7); `path_counters_stay_within_u32` (CPU, PF-29, 3.1 mục 1 "Bộ đếm": chặn `u32` trước phép nhận chỗ, ca `index_u32` và `index_u32_edge`; f4 thêm ca `r8`); `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR); `first_instance_reads_the_record_on_this_adapter` (GPU: ba path đứng riêng, `first_instance` 0, 1, 2, ba màu khác nhau, so từng pixel tâm; in tên adapter); `submitted_work_done_advances_completion` (GPU thật, 3.1 mục 2: submit, đăng ký `on_submitted_work_done`, chỉ `poll(Poll)` lặp có giới hạn ⇒ callback tới, mốc = chỉ số submit; in tên adapter; kiểm hành vi wgpu 31.0.1 trước khi f4 dựa vào nó) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1, `batches` bằng `main` ở mọi khung trong phạm vi đó (gồm H5)**; **`submitted_work_done_advances_completion` `ok` trên home1 (llvmpipe) và CI (lavapipe, WARP)**, không `SKIPPED`; thiếu ⇒ f4 dùng đường lùi của 3.1 mục 2 và báo PM; `rt1_ab` 82/82 + bộ đếm (I-F3); **`first_instance` chạy thật trên WARP** (chủ dự án 2026-12-21): log job `check (windows-latest)` của PR có tên adapter WARP và `first_instance_reads_the_record_on_this_adapter` cùng `lone_paths_keep_their_records` là `ok`, không `SKIPPED`; job đó không đặt `MACON_REQUIRE_GPU` và WP này không đổi `.github`, nên PR dẫn nguyên văn dòng log; thiếu ⇒ f3 không merge, báo PM | M |
+| **f4** | H-1 thường trú: mới `gpu/path_store.rs` (`PathGpuStore`, `ResidentKey`, nâng lên, ghim, LRU, áp lực, mất device), `gpu/draw.rs` (`place_path` tra kho, `PathDraw` trỏ buffer thường trú), phép nhận chỗ thả mục rảnh của kho (theo Q-F1), `gpu/context.rs` (đăng ký sổ lười; `store_wants_fit`, `fit_store_memory` trong khoá GPU), `offscreen.rs` (`fit_memory` lấy khoá khi kho cần thả; `lost_attempt` thả kho), CODEMAP; `changes/WP-PATH-PERF2-ab/ab_hooks_store.rs` (adapter A/B của cây có kho, 6.2); thêm `path_store.rs` vào danh sách của `window_path_sources_never_wait_for_the_gpu` | `a_static_path_is_promoted_on_its_second_frame` (khung 1 không thường trú, khung 2 +2 buffer mỗi path nâng lên, từ khung 3: 1 buffer path mỗi lớp (bản ghi instance), Δ`instance_bytes` = 36·P); `a_scrolling_path_is_never_promoted` (I-F7); `resident_key_follows_offset_size_and_scale`; `resident_images_equal_non_resident_images` (móc tắt kho, `Off`/`X4`/`Auto`); `store_stays_within_its_cap` (trần nhỏ qua móc); `store_bytes_are_reported_and_budgeted`; `shrinking_the_budget_evicts_the_store_on_the_next_frame` (I-F4 (c)); `budget_admission_releases_idle_resident_meshes_first`; `pressure_low_and_hidden_release_the_store`; `device_loss_clears_the_store` (gồm nâng lên → lần thử bị bỏ → mất device); `fit_memory_releases_the_store_under_the_gpu_lock` (hai luồng, khoá GPU); `path_free_lists_never_create_the_store`; `retained_equals_direct_with_resident_paths` (F == D); `a_path_free_list_after_resident_paths_keeps_only_store_bytes` và `a_path_free_list_with_in_flight_store_bytes_is_i_f10_c` (I-F3 (b), phạm vi ngân sách); `reclaim_without_pending_textures_keeps_completion` (I-F12 (b), PF-26); `store_ledger_matches_live_buffers_after_every_operation` (I-F2); `a_rejected_path_is_not_a_promotion_candidate` (I-F12 (a), PF-27); `a_converted_lone_path_drops_its_history_and_entry` (I-F12 (a), luật chuyển fix8 của 3.1 mục 0, H1 0 mục; PF-27); `a_layer_of_only_resident_paths_draws_like_main` và `has_path_counts_resident_lone_paths` (3.1 mục 1, "Lớp chỉ có path thường trú": số mẫu `Msaa::Auto`, probe, pipeline); ca `r8` của `path_counters_stay_within_u32` (lượt thường trú không cộng vào bộ đếm vật lý); `a_failed_render_keeps_store_bytes_in_flight` (I-F10 (c) offscreen sau `render` `Err`); `attach_memory_moves_pending_store_bytes` (I-F12 (f), PF-28: đổi sổ thành công và lỗi khi kho còn byte chờ trả); các test I-F12 (lịch sử, trần ứng viên, byte chờ trả, đợt chờ theo mốc submit, lần vẽ bị bỏ, lần vẽ bị bỏ có thu hồi, mốc tiến không cần GPU timing hay byte chờ trả, lỗi scope; mục 4) | A/B 6.2 100 %; I-F2 bằng bộ đếm | L |
 | **f5** | H-4: `graphics/stroke_deviation.rs` (`#[cfg(test)]`), tập nét UI (3.4) | `tool_reproduces_the_recorded_mismatch_sets` (I-F9 (a): R1, R2; cổng cứng), `tool_reproduces_the_b1_fix1_sweep` (R3; lệch ⇒ dừng, báo PM), `tool_reports_an_exact_offset_rectangle` (I-F9 (b1)), `tool_bounds_an_offset_circle` (I-F9 (b2)), `tool_measures_coverage_outside_any_band` (I-F9 (b3)); `ui_stroke_fixtures_are_the_registered_ones` (11 mã của 3.4, 220 + 220 lưới, bán kính nhỏ nhất của `UI-S` = 0,5 dp); `ui_stroke_deviation_is_recorded` (in số 220 lưới `Round/Round` và 220 đối chứng, không ngưỡng: quyết định theo D7) | Số vào mục 9; quy tắc D7 áp đúng như đăng ký | M |
 | **f6** | Kit đột biến: thêm PF-1..PF-29 (6.3) vào `changes/WP-PATH-mutations/run.py` (cách chạy như b8) | — | ≥ 24/29 `KILLED` (f4 vắng: ≥ 10/12, bỏ 17 PF của kho), nền `PASS` | M |
 | **f7** | Đo theo mục 7 (hai lượt ABBA, một lượt probe), một mình trên home1; kết luận ghi mục 9 | — | Mục 7 | M |
@@ -1088,7 +1160,7 @@ khỏi phần riêng của cây.
 - **Kịch bản mỗi cảnh** (cùng một `OffscreenRenderer`, sổ `MemoryLedger` của driver gắn bằng `attach_memory` ngay sau
   `new`, cùng list, hai cây chạy y hệt nhau):
   - khung 1, 2, 3: `render` ba lần liên tiếp. Ở A có kho: không thường trú, nâng lên, thường trú (A khẳng định bằng
-    `resident_len`: 0, P', P' với P' = số path đứng riêng); ở B và A không kho: ba khung thường (cache CPU trúng từ khung 2);
+    `resident_len`: 0, P', P' với P' = số path đứng riêng theo phân loại cuối; H1: P' = 0, fix8); ở B và A không kho: ba khung thường (cache CPU trúng từ khung 2);
   - khung 4 "sau thu hồi LRU": `hooks::evict_resident`, rồi `render`. A có kho: mục rảnh bị thu hồi, khung 4 là khung
     không thường trú (trúng cache CPU). B: thao tác tương ứng là **không làm gì** (không có kho), khung 4 là khung thường;
   - khung 5 "sau áp lực": `set_memory_pressure(Hidden)`, `fit_memory`, `set_memory_pressure(Normal)`, rồi `render`. Cùng API
@@ -1126,7 +1198,7 @@ khỏi phần riêng của cây.
   | f0: `main` (lượt thử, A = B) | 100 % giống | A và B cùng `Err(Budget)`, cùng Δ`Diagnostics`, ảnh không có (không `read_back`) | A và B cùng `Ok`, `effects_skipped` 1, `over_budget` 0, `rects_dropped` 0, ảnh giống nhau (gradient: path màu đặc, hình được vẽ; bóng: không bóng, hai hình được vẽ) | `-` (`store_kind` = `none` ở cả hai) |
   | cây f2 | 100 % giống trừ ca chỉ A vẽ được | như hàng f0 (f2 không đổi byte khung) | như hàng f0 | `-` |
   | cây f3 | 100 % giống | B `Err(Budget)`; A `Ok`, ảnh A bằng ảnh ngân sách đủ của B | B như hàng f0; A `Err(Budget)`, `over_budget` 1, `rects_dropped` 1, `effects_skipped` 0 (Q-F10 = A, I-F10 (d)) | `-` |
-  | cây f4 | 100 % giống | B `Err(Budget)`; A `Ok` mọi khung, ảnh A bằng ảnh ngân sách đủ của B; `resident_len` chỉ ghi, không khẳng định (nâng lên chỉ khi vừa ngân sách, I-F4 (b)) | như hàng cây f3 (byte kho có thể đổi kết cục từ khung 2: chỉ ghi khung 2..5, khẳng định khung 1) | cảnh ngoài nhóm "ngân sách": 0, P', P', 0, 0 |
+  | cây f4 | 100 % giống | B `Err(Budget)`; A `Ok` mọi khung, ảnh A bằng ảnh ngân sách đủ của B; `resident_len` chỉ ghi, không khẳng định (nâng lên chỉ khi vừa ngân sách, I-F4 (b)) | như hàng cây f3 (byte kho có thể đổi kết cục từ khung 2: chỉ ghi khung 2..5, khẳng định khung 1) | cảnh ngoài nhóm "ngân sách": 0, P', P', 0, 0 (H1 0, 0, 0, 0, 0; H2, H3 0, 1, 1, 0, 0; H4 0, 100, 100, 0, 0; A.8) |
 
   Hàng f3/f4 của hai ca "sát ngân sách" theo Q-F10 = A (chủ dự án 2026-12-21, 8.2); phương án không chọn (nhận chỗ
   tương đương `main`) không có hàng nào. QC 2 của Q-F10: mọi cảnh trong phạm vi I-F1 (cùng quyết định vẽ ở hai cây) giữ
@@ -1172,9 +1244,9 @@ cùng tỉ lệ khoảng 80 % như bản 22 PF (18/22, 8/10).
 | PF-24 | `fit_memory` thả buffer kho trước khi lấy khoá GPU (trong `fit_path_memory`) | `fit_memory_releases_the_store_under_the_gpu_lock` |
 | PF-25 | Lưới rỗng xin chỗ đứng riêng `8·V + 4·I + 36` | `empty_meshes_are_admitted_like_main`; mô hình A.7 bắt cùng đột biến (`lone_empty`) |
 | PF-26 | Kho đặt `completed ← submitted` sau mọi lời gọi `reclaim_textures`, kể cả `Ok(false)` (không chờ GPU, `gpu/textures.rs:244-245`) | `reclaim_without_pending_textures_keeps_completion`; mô hình A.6 bắt cùng đột biến (`mark_on_ok_false`) |
-| PF-27 | Path đứng riêng bị bỏ vì ngân sách vẫn ghi khoá vào `cur` (ghi trước phép nhận chỗ) | `a_rejected_path_is_not_a_promotion_candidate`; mô hình A.6 (H) bắt cùng đột biến (`record_rejected`) |
+| PF-27 | Path đứng riêng bị bỏ vì ngân sách vẫn ghi khoá vào `cur` (ghi trước phép nhận chỗ), hay (fix8) path bị chuyển giữ khoá trong `cur` hoặc giữ mục kho | `a_rejected_path_is_not_a_promotion_candidate`, `a_converted_lone_path_drops_its_history_and_entry`; mô hình A.6 (H) bắt cùng đột biến (`record_rejected`; `convert_keeps_history`, `convert_keeps_entry` ở ca chuyển và bảng 7.4) |
 | PF-28 | Đổi sổ: `attach_memory` lỗi xoá byte chờ trả khỏi byte kho, hay kho chỉ đăng ký `macon.path_gpu` ở sổ mới khi có mục (theo số mục như `PathState::report`) | `attach_memory_moves_pending_store_bytes` (ca lỗi; ca thành công khi kho 0 mục còn byte chờ trả); mô hình A.6 (S) bắt cả hai (`attach_fail_forgets_pending`, `register_on_entries_only`) |
-| PF-29 | Giới hạn buffer của path đứng riêng kiểm theo bố cục 12 B của `main` (hay bỏ kiểm `v8`/`inst`, hay phép chuyển chỉ kiểm phần của path mới) | `buffer_limits_follow_the_new_layout` (ca (1) ở `max(8·V, 4·I)`, ca (2) ở biên chuyển − 1 B); mô hình A.7 bắt cùng lớp đột biến (`no_buffer_limit`, `limit_skips_conversion`) |
+| PF-29 | Giới hạn buffer của path đứng riêng kiểm theo bố cục 12 B của `main` (hay bỏ kiểm `v8`/`inst`, hay phép chuyển chỉ kiểm phần của path mới, hay (fix8) bỏ kiểm tràn bộ đếm `u32` / cộng chỉ số của path thường trú vào bộ đếm) | `buffer_limits_follow_the_new_layout` (ca (1) ở `max(8·V, 4·I)`, ca (2) ở biên chuyển − 1 B), `path_counters_stay_within_u32`; mô hình A.7 bắt cùng lớp đột biến (`no_buffer_limit`, `limit_skips_conversion`, `no_count_check`, `resident_counts_indices`) |
 
 Đột biến chỉ wgpu validation bắt là `INFRA_ERROR`, không tính (quy tắc kit b8).
 
@@ -1195,14 +1267,14 @@ hoặc báo PM; không đổi ngưỡng. "CHƯA ĐỦ DỮ LIỆU" không phải
 
 | # | Đại lượng | Ngưỡng | Cách tính (phụ lục A.2 / A.1) |
 |---|---|---|---|
-| D1 | Khung tĩnh có path, từ khung 3 (mọi path đứng riêng đã nâng lên) | H2, H3, H4: Δ`buffers_created` do path = 1 mỗi lớp (bản ghi instance; hôm nay 2); byte đỉnh/chỉ số path tải lên = 0; Δ`instance_bytes` do path = 36·P: H2 36 B, H3 36 B, H4 3.600 B. H1 (lượt nhiều path): như `main`, 154.400 B và 2 buffer mỗi khung | `(RECORD_BYTES + 4) · P`; H1 `12·V + 4·I + 32·P` |
-| D2 | Khung không thường trú (khung 1, cuộn, kho tắt) | Δ`instance_bytes` do path = `8·V + 4·I + 36·P`: H2 166.076, H3 426.892, H4 129.200 B; 3 buffer path mỗi lớp. H1: 154.400 B, 2 buffer | A.2 |
-| D3 | Khung nâng lên | byte kho tăng `8·V + 4·I` mỗi path đứng riêng: H2 166.040, H3 426.856, H4 125.600 B; +2 `buffers_created` mỗi path nâng lên (H4: 200). H1: kho 0 mục | A.2 |
-| D4 | Cảnh S1 (cuộn 60 khung) | kho 0 mục, 0 buffer thường trú; Δ`instance_bytes` = 426.892 B mỗi khung | A.2, I-F7 |
+| D1 | Khung tĩnh có path, từ khung 3 (mọi path đứng riêng đã nâng lên) | H2, H3, H4: Δ`buffers_created` do path = 1 mỗi lớp (bản ghi instance; hôm nay 2); byte đỉnh/chỉ số path tải lên = 0; Δ`instance_bytes` do path = 36·P: H2 36 B, H3 36 B, H4 3.600 B; kho H2 1 mục, H4 100 mục. H1 (lượt nhiều path): như `main`, 154.400 B và 2 buffer mỗi khung, kho 0 mục (cả khi khung trước chỉ có path đầu, hàng `H1t.3`) | `(RECORD_BYTES + 4) · P`; H1 `12·V + 4·I + 32·P`; bảng 7.4 |
+| D2 | Khung không thường trú (khung 1, cuộn, kho tắt) | Δ`instance_bytes` do path = `8·V + 4·I + 36·P`: H2 166.076, H3 426.892, H4 129.200 B; 3 buffer path mỗi lớp (`main` 2); kho 0 mục. H1: 154.400 B, 2 buffer, kho 0 mục | A.2; bảng 7.4 |
+| D3 | Khung nâng lên | byte kho tăng `8·V + 4·I` mỗi path đứng riêng: H2 166.040, H3 426.856, H4 125.600 B; +2 `buffers_created` mỗi path nâng lên (H4: 200; buffer path của khung: H2 3, H4 201). H1: kho 0 mục, 154.400 B, 2 buffer (fix8: path đầu đứng riêng tạm bị chuyển không để khoá ở `cur` nên không bao giờ được nâng); ca hiếm H1 sau một khung chỉ có path đầu, khung chuyển nâng rồi thả một mục: 155.656 B tải lên, 4 buffer; khung sau 0 mục (3.1 mục 0) | A.2; bảng 7.4 |
+| D4 | Cảnh S1 (cuộn 60 khung) | kho 0 mục, 0 buffer thường trú; Δ`instance_bytes` = 426.892 B mỗi khung, 3 buffer path | A.2, I-F7; bảng 7.4 |
 | D5 | Biểu đồ tô 10.000 đoạn ở `s1` (offscreen) | vẽ, `over_budget` 0; công path = **7.240.282** đơn vị (bản sao `A_x` = 9.999, phần đếm cặp 60.009) | A.1 |
 | D6 | Ảnh có path | A/B 6.2, trong phạm vi I-F1: 100 % giống từng byte (f2 trừ ca chỉ HEAD vẽ được, f3, f4); nhóm "ngân sách": đúng hàng của giai đoạn trong bảng kỳ vọng 6.2 | 6.2 |
 | D7 | Nét UI (H-4, 11 mã fixture của 3.4 × 5 bề rộng × 4 scale = 220 lưới `Round/Round`; 220 lưới `Miter/Butt` chỉ báo) | Báo phủ thừa/thiếu lớn nhất (cực đại trên mọi mẫu 1/16 px của miền hình học đầy đủ, cách M của 3.4; không giới hạn theo dải) từng lưới. **Mở bước sửa** nếu có lưới `Round/Round` > 0,25 px (Q-F9: PM chấp nhận làm đề xuất, đăng ký ở f0) | 3.4; A.3 dự đoán M1 ≤ 0,2105 px khi `R` ≥ 1 px |
-| D8 | List không path | `rt1_ab` 82/82 + bộ đếm giống `main` | I-F3 |
+| D8 | List không path | `rt1_ab` 82/82 + bộ đếm giống `main` (bảng 7.4: 0 B, 0 buffer path, 0 mục kho, bằng `main`) | I-F3 (a) |
 | D9 | Số draw call (hàng gốc `changes/WP-PATH.md:948`, nghĩa giữ nguyên theo Q-F6, PM quyết 2026-12-20) | = số lượt `Path` sau gộp (100 path liên tiếp cùng clip ⇒ 1): `FrameStats::batches` bằng `main` ở H1..H5, và bộ đếm lời gọi `draw_indexed` của path (chỉ test) = số lượt `Path`: H1 1, H2 1, H3 1, H4 100, H5 1 mỗi biến thể | I-F11 |
 
 ### 7.2 Thời gian (llvmpipe, home1, một mình)
@@ -1237,12 +1309,44 @@ f7 dùng bộ dưới đây, đăng ký ở f0 cùng các ngưỡng khác. Kết
 | # | Thay cho | Ngưỡng khi dừng ở f3 |
 |---|---|---|
 | D1, D3 | khung tĩnh thường trú, khung nâng lên | **không áp dụng** (không có kho) |
-| D2' | D2 | mọi khung `hit` của H2, H3, H4 là khung không thường trú: Δ`instance_bytes` do path = `8·V + 4·I + 36·P` (H2 166.076, H3 426.892, H4 129.200 B), 3 buffer path mỗi lớp; H1 như `main` |
+| D2' | D2 | mọi khung `hit` của H2, H3, H4 là khung không thường trú: Δ`instance_bytes` do path = `8·V + 4·I + 36·P` (H2 166.076, H3 426.892, H4 129.200 B), 3 buffer path mỗi lớp; H1 như `main` (154.400 B, 2 buffer) |
 | D4' | D4 | như D4 (không có kho nên điều kiện "kho 0 mục" đúng hiển nhiên; chỉ kiểm byte mỗi khung) |
 | D5–D9 | — | như 7.1; D6 dùng hàng "cây f3" của bảng kỳ vọng 6.2 |
 | T1-f3 | T1 | Δ`encode_ns` và Δ`upload_ns` của khung trúng cache, H2 và H3, ≤ **1,00** (byte 0,806× / 0,824×, A.2; chỉ đòi không chậm hơn, như T1' H4) |
 | T1', T2..T6 | — | như 7.2 |
 | f6 | ≥ 24/29 | ≥ 10/12 (bỏ 17 PF của kho, 6.3) |
+
+### 7.4 Bảng sinh "kịch bản × bất biến" (A.8)
+
+Thêm ở fix8 (review r8: các mục của kế hoạch mâu thuẫn nhau, H1 ở 3.1 mục 0 so với D3, I-F3 (a) so với D2). Bảng dưới
+**sinh** bởi `model.py` (A.8: `simulate_scene`, cùng mô hình kho, phân loại và phép chuyển với A.2 và A.6), chép nguyên
+văn; không sửa tay. Mỗi hàng là một khung của một cảnh trên bộ vẽ offscreen từ kho rỗng, ngân sách đủ; "buffer path tạo"
+gồm buffer path của lớp theo phân loại cuối và 2 buffer mỗi mục nâng lên; "mục kho" và "byte kho" đọc sau `read_back`
+của khung. `--check` đòi: bảng này bằng đúng đầu ra A.8 (đổi từng số của bảng phải đỏ); các số của D1–D4, D8, D2' (7.1,
+7.3), I-F3 (a), cột `resident_len` của 6.2 ghim vào ô của bảng (`PINS`); H1 0 mục kho ở mọi hàng; chỉ hàng list không
+path mang dấu I-F3 (a) và hàng đó bằng `main`. Ngân sách thời gian (7.2) đọc tỉ số byte từ A.2, cùng nguồn.
+
+<!-- bảng sinh A.8: bắt đầu -->
+| Kịch bản (bộ vẽ offscreen, ngân sách đủ) | Mục | tải lên path (B) | Δ`instance_bytes` path (B) | buffer path tạo | mục kho sau khung | byte kho sau khung (B) | lời gọi vẽ path | `main`: tải lên / buffer / lời gọi | I-F3 (a) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| H1, khung 1 (`H1.1`) | → D2 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1, khung 2 (`H1.2`) | → D3 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1, khung 3 (`H1.3`) | → D1 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1 sau một khung chỉ có path đầu, khung 2 (`H1t.2`) | → 3.1 mục 0 | 155.656 | 154.400 | 4 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1 sau một khung chỉ có path đầu, khung 3 (`H1t.3`) | → D1 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H2, khung 1 (`H2.1`) | → D2, D2' | 166.076 | 166.076 | 3 | 0 | 0 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H2, khung 2 (`H2.2`) | → D3 | 166.076 | 36 | 3 | 1 | 166.040 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H2, khung 3 (`H2.3`) | → D1, T1 | 36 | 36 | 1 | 1 | 166.040 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H2, kho tắt (`H2.off`) | → D2, D2', T1-f3 | 166.076 | 166.076 | 3 | 0 | 0 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H3, khung 1 (`H3.1`) | → D2, D2' | 426.892 | 426.892 | 3 | 0 | 0 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| H3, khung 2 (`H3.2`) | → D3 | 426.892 | 36 | 3 | 1 | 426.856 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| H3, khung 3 (`H3.3`) | → D1, T1 | 36 | 36 | 1 | 1 | 426.856 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| S1 (H3 cuộn), khung 3 (`S1`) | → D4, T2 | 426.892 | 426.892 | 3 | 0 | 0 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| H4, khung 1 (`H4.1`) | → D2, D2' | 129.200 | 129.200 | 3 | 0 | 0 | 100 | 154.400 / 2 / 100 | không (list có path) |
+| H4, khung 2 (`H4.2`) | → D3 | 129.200 | 3.600 | 201 | 100 | 125.600 | 100 | 154.400 / 2 / 100 | không (list có path) |
+| H4, khung 3 (`H4.3`) | → D1, T1' | 3.600 | 3.600 | 1 | 100 | 125.600 | 100 | 154.400 / 2 / 100 | không (list có path) |
+| list không path, khung 3 (`L0`) | → I-F3 (a), D8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 / 0 / 0 | có: bằng `main` |
+<!-- bảng sinh A.8: hết -->
 
 ## 8. Rủi ro, câu hỏi, chưa kiểm
 
@@ -1398,6 +1502,8 @@ sai (hàng 1–6), 2 tham chiếu trỏ sai mã (hàng 7, 8), 11 tham chiếu (1
 hết ở chỗ dùng. Các hàng "đúng" là điều thiết kế tiếp tục dựa vào. Hàng 21–24 thêm ở fix6 (review r6 mục 4), đọc bằng
 Strix ở cây `d895f60` (cột `tệp:dòng` của các hàng đó theo cây này). Hàng 25–27 thêm ở fix7 (review r7 mục 1, 3), đọc
 bằng Strix ở `627447f`; `gpu/draw.rs`, `offscreen.rs` không đổi từ `97d73c2`/`d895f60` nên số dòng trùng cây đầu tài liệu.
+Hàng 28–30 thêm ở fix8 (review r8 mục 4, 5), đọc bằng Strix 0.2.8 (`body`, `refs`) ở `c411adf`; `gpu/batch.rs`,
+`gpu/draw.rs`, `gpu/samples.rs` không đổi từ `97d73c2` (`git diff --stat` rỗng), nên số dòng trùng cây đầu tài liệu.
 
 | # | Khẳng định (về mã hiện có) | `tệp:dòng` (cây `97d73c2`) | Đối chiếu |
 |---|---|---|---|
@@ -1428,6 +1534,9 @@ bằng Strix ở `627447f`; `gpu/draw.rs`, `offscreen.rs` không đổi từ `97
 | 25 | `LayerRoom::exceeds_limits` kiểm riêng buffer đỉnh (12 B mỗi đỉnh) và buffer chỉ số path của lớp với giới hạn, và chỉ số đỉnh ≤ `u32::MAX`; `fits`/`admit` gọi nó **trước** phép nhận chỗ (fix7, đọc bằng Strix ở `627447f`; `gpu/draw.rs` không đổi từ `97d73c2`) | `gpu/draw.rs:240-254` (hàm `:242-254`; bản trước trích `:243-255`, lệch một dòng), `fits` `:258-263`, `admit` `:265-284` | đúng; quy tắc của HEAD theo bố cục mới (3.1 mục 1) |
 | 26 | Giới hạn = `max_buffer_size` của device, test hạ được; path bị loại đếm `paths_dropped` và chỗ của lớp, không `over_budget`, không thả gì | `gpu/draw.rs:2130-2138` (`path_buffer_limit`), `:2066-2070` (nhánh `Drawn::Refused if over_limit` của `place_path`); `gpu/context.rs:985` (`Gpu::set_path_buffer_limit`); `offscreen/path_tests.rs:861` (`a_path_over_the_buffer_limit_releases_nothing`); `docs/SDK.md:341` | đúng |
 | 27 | Offscreen trả `Err` sau khi vẽ vẫn submit mà không `read_back`, nên mục kho dùng ở lần đó còn bay tới lần chờ thành công kế (cơ sở của I-F10 (c) cho offscreen, fix7) | `offscreen.rs:828-835` (hàng 18), mốc chỉ tiến ở `:885-889`/`:522-524` (hàng 10) và `reclaim_textures` `Ok(true)` (hàng 1) | đúng (suy từ hàng 1, 10, 18; không đọc lại mã) |
+| 28 | Bộ đếm chỉ số path của `BatchPlan` là `u32`, `push` đặt `first = *total` rồi cộng `count` không kiểm; `place_path` đẩy `indices as u32`; `encode_pass` vẽ `first..first + count`; `exceeds_limits` không kiểm số chỉ số so với `u32::MAX` (chỉ byte và số đỉnh) | `gpu/batch.rs:41-50` (`path_indices: u32` `:49`), `:58-86` (`:71`, `:72`), `Batch` `:31-38`; `gpu/draw.rs:2120`, `:1402`, `:242-254` | đúng; review r8 mục 4 đúng: nếu lượt thường trú đi qua `push` như nay thì tràn (3.1 mục 1, "Bộ đếm") |
+| 29 | "Lớp có path" suy từ buffer chỉ số path của lớp: `has_path()` = `path_indices > 0`, dùng chọn số mẫu (`Msaa::Auto` không path ⇒ 1); `probe_add_path` trả `!build.path_indices.is_empty()`; nơi gọi probe chỉ là test | `gpu/batch.rs:54-56`; `gpu/draw.rs:698`, `:704-706`; `gpu/samples.rs:14-16`; `gpu/draw.rs:342-362` (`:356`); `offscreen/path_paint_tests.rs:429`, `:453`, `offscreen/path_tests.rs:884`, `:903` | đúng; review r8 mục 5 đúng, và rộng hơn review nêu: số mẫu `Auto` cũng sai cho lớp chỉ có path thường trú (3.1 mục 1, "Lớp chỉ có path thường trú") |
+| 30 | `encode_pass` tạo pipeline path khi buffer chỉ số không rỗng, dựng `path_buffers` chỉ khi đó, nhánh `BatchKind::Path` cần `Some((vertices, indices))`; `instance_bytes` và `used` cộng độ dài buffer | `gpu/draw.rs:1262` (`encode_pass`), `:1313`, `:1370`, `:1462-1471`, `:1306-1307`; `LayerBuild::used` `:201-210`, `BuiltLayer::used` `:446-455` | đúng (hàng 29) |
 
 ## 9. Lịch sử và kết quả
 
@@ -1546,6 +1655,30 @@ bằng Strix ở `627447f`; `gpu/draw.rs`, `offscreen.rs` không đổi từ `97
   `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒ `MODEL_CHECK=OK` (số ghim 162/162 bị bắt); `python3
   tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest discover -s tools` ⇒ 307 test OK ⇒ `REMOTE_EXIT=0`.
   Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
+- 2026-12-21: fix8 theo review Codex r8 (1 chặn, 4 nên sửa); giữ Q-F1..Q-F10, phạm vi hẹp. Kiểm cả 5 phát hiện bằng mã
+  (Strix 0.2.8) và mô hình: đều đúng; lớp lỗi chung là các mục của kế hoạch mâu thuẫn nhau mà không gì kiểm chéo.
+  (1) Chặn: luật fix7 (chuyển giữ khoá trong `cur` và giữ mục) làm H1 tĩnh nâng path đầu ở khung 2 và giữ một mục từ
+  đó, trái D3 (H1 0 mục; mô hình: luật fix7 đổi 10 ô của bảng 7.4, ô đầu tiên là `H1.2`). Thay bằng luật fix8 (3.1 mục
+  0, mục 2 kết cục (iii), mục 3, I-F12 (a)): khoá do lần nhận chỗ của path bị chuyển ghi vào `cur` rời `cur`; mục nó
+  dùng hay vừa nâng bị thả (byte theo mốc GPU) khi không còn lần dùng khác trong lần thử. H1 nay như `main` ở mọi khung
+  (154.400 B, 2 buffer, 0 mục); ca hiếm (khung trước chỉ có path đầu) tốn một lần tạo rồi thả mục (155.656 B, 4 buffer,
+  khung sau 0 mục). Phương án ít hơn (chỉ xoá khoá, hay chỉ thả mục) đều bị một ô của bảng 7.4 bác (đột biến
+  `convert_keeps_entry`, `convert_keeps_history`). Không đổi hành vi đã duyệt: ảnh (I-F1), số lời gọi (Q-F6), thứ tự
+  nhận chỗ (Q-F10 = A) không đổi; H1 trở lại đúng "như `main`" của D1–D3. A.6 ca chuyển tính lại (khung 1: drawn →
+  drawn → promoted, mục A sau khung 3; khung 2: drawn → promoted → drawn, 0 mục; cả hai: drawn × 3); oracle bỏ lần vẽ
+  bị chuyển khỏi tập khung và kiểm "có mục ⇔ còn lần dùng"; test đổi thành
+  `a_converted_lone_path_drops_its_history_and_entry` (thêm H1 năm khung). (2) A.2 đọc mọi số từ `simulate_scene`
+  (cùng `StoreModel`, oracle và phép chuyển của A.6) nên A.2 và A.6 không thể khác định nghĩa; ca H1 nhiều khung kiểm
+  cùng lúc byte tải lên, buffer tạo và mục kho (hàng `H1.*`, `H1t.*` của bảng 7.4). (3) I-F3 (a) giới hạn vào list
+  không path, nêu phạm vi so sánh (ảnh, Δ`Diagnostics`, `FrameStats`, `gpu_bytes_held`; pipeline chỉ khi bộ vẽ chưa từng
+  vẽ path); hàng `L0` của bảng 7.4. (4) Bộ đếm `BatchPlan` (8.4 hàng 28): tách bộ đếm vật lý (chỉ chỉ số trong buffer
+  chung) khỏi lượt thường trú, chặn `u32` trước phép nhận chỗ như giới hạn buffer, `push` dùng `checked_add`; A.7 ca
+  `r8`, `index_u32`, `index_u32_edge`, đột biến `resident_counts_indices`, `no_count_check`; test
+  `path_counters_stay_within_u32`, PF-29 mở rộng. (5) Lớp chỉ có path thường trú (8.4 hàng 29–30): rà mọi điều kiện
+  "buffer chỉ số path rỗng" (probe, `has_path` và số mẫu `Msaa::Auto`, pipeline, `path_buffers`, nhánh vẽ); "lớp có
+  path" theo lượt `Path`; test `a_layer_of_only_resident_paths_draws_like_main`, `has_path_counts_resident_lone_paths`.
+  Kiểm chéo tự động mới: bảng sinh A.8 chép ở 7.4 (17 hàng × 9 cột), `--check` so từng ô, ghim D1–D4, D8, D2', I-F3 (a)
+  và cột `resident_len` của 6.2 vào ô của bảng, đột biến tự động đổi từng số của bảng 7.4 và từng số ghim.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
@@ -1557,7 +1690,9 @@ A ngang < A dọc, lượt nhiều path giữ byte `main`, tổng 600 khung = kh
 khối `text` dưới đây với từng dòng đầu ra của chính lần chạy; (iv) kiểm số ghim ở thân bài THEO HÀNG (`PINS`: mỗi hàng
 bảng hay dòng văn có một neo duy nhất và một mẫu chứa số viết kiểu Việt, lấy từ `EXPECTED` qua mã chỉ tiêu) và số cũ đã sửa
 (`STALE`) không còn; phép (iv) tự kiểm bằng đột biến (đổi chữ số cuối của từng số ghim trong đúng hàng của nó, và ví dụ
-review r4 H2 của D2 thành 999.999), số đột biến bị bắt in ở dòng `số ghim theo hàng` ngay trước `MODEL_CHECK`.
+review r4 H2 của D2 thành 999.999), số đột biến bị bắt in ở dòng `số ghim theo hàng` ngay trước `MODEL_CHECK`; (v)
+(fix8) so bảng 7.4 (giữa hai dấu `bảng sinh A.8`) với các dòng bảng của A.8 trong đầu ra, và tự kiểm bằng đột biến đổi
+chữ số cuối của từng số trong bảng 7.4 (in cùng dòng `số ghim theo hàng`).
 Dòng 15.000–25.000 đoạn là ước lượng về **nghĩa** (phần đếm cặp lấy tỉ lệ theo đoạn), còn phép tính tất định nên số được
 kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 
@@ -1574,7 +1709,8 @@ kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 - cỡ biểu đồ lớn nhất trong lưới thử còn ≤ U_PATH khi quét ngang: 22000 đoạn
 - tô Bézier 1.000 cubic s1: công khi A = 0 (BASE + 150·segments + 390·steps, segments = 1,004, steps = 51,053; riêng 390·steps = 19,910,670) là 20,069,270 > U_PATH = 16,000,000: True (hướng quét không cứu được ca này)
 ## A.2 Byte tải lên và buffer tạo mỗi khung trúng cache (P path, V đỉnh, I chỉ số)
-- H1: hôm nay 154,400 B/khung (+2 buffer path mỗi lớp); lượt nhiều path: như main, 154,400 B/khung (1.000×), không thường trú
+- mọi số dưới đây đọc từ simulate_scene (mô hình kho A.6 + phép chuyển lượt), cùng hàm với A.8
+- H1: hôm nay 154,400 B/khung (+2 buffer path mỗi lớp); lượt nhiều path: như main, 154,400 B/khung (1.000×, +2 buffer path mỗi lớp), kho 0 mục ở khung 1..3
 - H2: hôm nay 206,072 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 166,076 B/khung (0.806×, +3 buffer path mỗi lớp); thường trú: 166,040 B một lần, rồi 36 B/khung (0.00017×, +1 buffer path mỗi lớp)
 - H3: hôm nay 517,904 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 426,892 B/khung (0.824×, +3 buffer path mỗi lớp); thường trú: 426,856 B một lần, rồi 36 B/khung (0.00007×, +1 buffer path mỗi lớp)
 - H4: hôm nay 154,400 B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú 129,200 B/khung (0.837×, +3 buffer path mỗi lớp); thường trú: 125,600 B một lần, rồi 3,600 B/khung (0.02332×, +1 buffer path mỗi lớp)
@@ -1627,7 +1763,7 @@ kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 - path A (lưới 4 MiB) bị bỏ vì ngân sách ở khung 1 (offscreen; khung 2, 3 đủ ngân sách; review r6): ngân sách khung 1 0 B: kết cục ba khung rejected → drawn → promoted, prev sau khung 1 []; đột biến record_rejected bắt ở thao tác 1 (khung 1, vẽ A), khi tắt phép so lịch sử với oracle bắt ở thao tác 4 (khung 2, vẽ A); ngân sách khung 1 thiếu 1 B: kết cục ba khung rejected → drawn → promoted, prev sau khung 1 []; đột biến record_rejected bắt ở thao tác 1 (khung 1, vẽ A), khi tắt phép so lịch sử với oracle bắt ở thao tác 4 (khung 2, vẽ A); ngân sách khung 1 đủ: kết cục ba khung drawn → promoted → resident, prev sau khung 1 ['A']; đột biến record_rejected bắt ở None, khi tắt phép so lịch sử với oracle bắt ở None
 - ví dụ review r3 (kho 8 MiB, thu hồi một mục 4 MiB rồi nâng một mục 4 MiB trong cùng lần thử): đột biến giữ 12,582,912 B buffer, sổ 8,388,608 B; thiết kế fix3 giữ 8,388,608 B, sổ 8,388,608 B
 - list không path xin 2 MiB sau khi kho có một mục 4 MiB (I-F3 (b) giao I-F10 (c)): cửa sổ, mục còn bay, ngân sách 6 MiB (đủ chứa kho, b-i): kho nhận, chuỗi kho tắt nhận, sổ kho 4,194,304 B; cửa sổ, mục còn bay, ngân sách 6 MiB − 1 B (ngoài phạm vi, I-F10 (c)): kho bỏ, chuỗi kho tắt nhận, sổ kho 4,194,304 B; offscreen sau read_back, ngân sách 6 MiB − 1 B (mục trả ngay được, b-ii): kho nhận, chuỗi kho tắt nhận, sổ kho 0 B; offscreen sau render Err (submit, không read_back), ngân sách 6 MiB (đủ chứa kho, b-i): kho nhận, chuỗi kho tắt nhận, sổ kho 4,194,304 B; offscreen sau render Err, ngân sách 6 MiB − 1 B (mục còn bay, ngoài phạm vi, I-F10 (c)): kho bỏ, chuỗi kho tắt nhận, sổ kho 4,194,304 B
-- path A 4 MiB đứng riêng tạm bị chuyển sang lượt nhiều path (phần chuyển + path gộp 2 MiB), ba khung offscreen: chuyển ở khung 1: kết cục drawn → promoted → resident, mục kho sau khung 2 ['A'] (sổ 4,194,304 B); đột biến convert_forgets bắt ở thao tác 1 (khung 1, chuyển A); chuyển ở khung 2: kết cục drawn → promoted → resident, mục kho sau khung 2 ['A'] (sổ 4,194,304 B); đột biến convert_forgets bắt ở None; chuyển ở khung 1 và 2: kết cục drawn → promoted → resident, mục kho sau khung 2 ['A'] (sổ 4,194,304 B); đột biến convert_forgets bắt ở thao tác 1 (khung 1, chuyển A)
+- path A 4 MiB đứng riêng tạm bị chuyển sang lượt nhiều path (phần chuyển + path gộp 2 MiB), ba khung offscreen: chuyển ở khung 1: kết cục drawn → drawn → promoted, mục kho sau khung 1..3 [] / [] / ['A'] (sổ sau khung 3 4,194,304 B); đột biến convert_keeps_history bắt ở thao tác 1 (khung 1, chuyển A), convert_keeps_entry bắt ở None; chuyển ở khung 2: kết cục drawn → promoted → drawn, mục kho sau khung 1..3 [] / [] / [] (sổ sau khung 3 0 B); đột biến convert_keeps_history bắt ở None, convert_keeps_entry bắt ở thao tác 3 (khung 2, chuyển A); chuyển ở khung 1 và 2: kết cục drawn → drawn → drawn, mục kho sau khung 1..3 [] / [] / [] (sổ sau khung 3 0 B); đột biến convert_keeps_history bắt ở thao tác 1 (khung 1, chuyển A), convert_keeps_entry bắt ở None
 - trần ứng viên 2 (thay 4,096; lịch sử prev/cur và oracle cùng trần), ba khoá 1 MiB, hai khung offscreen: kết cục drawn/drawn/drawn → promoted/promoted/drawn; đột biến no_candidate_cap (bỏ trần) bắt ở thao tác 2 (khung 1, vẽ C). Ngẫu nhiên (lịch sử prev/cur, 3 khoá mỗi thế hệ, 32 × 2,000 thao tác): vi phạm 0; khoá không ghi vì trần 161, nâng lên 730; đột biến no_candidate_cap bắt ở 32/32 hạt giống (đầu tiên: hạt giống 1)
 ## A.7 Path đứng riêng theo lượt thực tế và phép nhận chỗ (3.1 mục 0, I-F10, I-F11): main, fix3, r3 (bị bác)
 - cull: lượt main 1; fix3 (lượt, đứng riêng, lời gọi path) = (1, 0, 1); r3 = (1, 0, 1)
@@ -1656,7 +1792,32 @@ kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 - giới hạn buffer, ca multi (V, I như list; ngân sách đủ): L = 143 B: hạng main (2, 2, 0) (loại vì giới hạn 1), HEAD (2, 2, 0) (1), số path mỗi lượt Path của HEAD (2,), lỗi 0, đột biến no_buffer_limit bị bắt; L = 144 B: hạng main (2, 2, 2) (loại vì giới hạn 0), HEAD (2, 2, 2) (0), số path mỗi lượt Path của HEAD (3,), lỗi 0, đột biến không bị bắt
 - giới hạn buffer, ca lone_i32 (V, I như list; ngân sách đủ): L = không giới hạn: hạng main (2,) (loại vì giới hạn 0), HEAD (0,) (1), số path mỗi lượt Path của HEAD (), lỗi 0, đột biến no_buffer_limit bị bắt
 - cùng 3,000 list, giới hạn buffer L ngẫu nhiên 48..4,047 B (hạt giống 0x11B1), mỗi list hai lượt (ngân sách đủ; ngân sách và thang như trên): 6,000 lượt; có path bị loại vì giới hạn ở main 1,515, ở HEAD 1,107, main loại nhiều hơn HEAD 820; quyết định khác nhau 1,342; khác biệt đầu tiên mà HEAD khắt khe hơn: 0; sau đó HEAD khắt khe hơn: 310; buffer ghi vượt L hay lệch byte: 0; đột biến (số lượt bắt được): no_buffer_limit 912; limit_skips_conversion 132
-- số ghim theo hàng: 67 hàng, 162 trường; đột biến chủ ý (đổi chữ số cuối của từng số trong đúng hàng của nó, bản sao trong bộ nhớ): bắt 162/162; ví dụ review r4 (H2 của D2 thành 999.999): bắt: True
+- bộ đếm BatchPlan (review r8 mục 4; L ≥ 16 GiB, mỗi path một lượt đứng riêng): ca r8: vẽ 70,173, loại vì chặn u32 0, bộ đếm chỉ số vật lý 0, bộ đếm instance 70,173, tràn: None; đột biến resident_counts_indices tràn ở path 70173, no_count_check tràn ở path None; ca index_u32: vẽ 1, loại vì chặn u32 1, bộ đếm chỉ số vật lý 2,147,483,648, bộ đếm instance 1, tràn: None; đột biến resident_counts_indices tràn ở path None, no_count_check tràn ở path 2; ca index_u32_edge: vẽ 2, loại vì chặn u32 0, bộ đếm chỉ số vật lý 4,294,967,295, bộ đếm instance 2, tràn: None; đột biến resident_counts_indices tràn ở path None, no_count_check tràn ở path None; ca r8: tổng chỉ số nếu cộng mọi lượt vào u32 = 4,295,008,638 > 4,294,967,295, byte khung 2,526,228 B, buffer chỉ số bản ghi 280,692 B
+## A.8 Bảng sinh kịch bản × bất biến (simulate_scene, cùng hàm với A.2 và A.6; chép ở 7.4)
+| Kịch bản (bộ vẽ offscreen, ngân sách đủ) | Mục | tải lên path (B) | Δ`instance_bytes` path (B) | buffer path tạo | mục kho sau khung | byte kho sau khung (B) | lời gọi vẽ path | `main`: tải lên / buffer / lời gọi | I-F3 (a) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| H1, khung 1 (`H1.1`) | → D2 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1, khung 2 (`H1.2`) | → D3 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1, khung 3 (`H1.3`) | → D1 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1 sau một khung chỉ có path đầu, khung 2 (`H1t.2`) | → 3.1 mục 0 | 155.656 | 154.400 | 4 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H1 sau một khung chỉ có path đầu, khung 3 (`H1t.3`) | → D1 | 154.400 | 154.400 | 2 | 0 | 0 | 1 | 154.400 / 2 / 1 | không (list có path) |
+| H2, khung 1 (`H2.1`) | → D2, D2' | 166.076 | 166.076 | 3 | 0 | 0 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H2, khung 2 (`H2.2`) | → D3 | 166.076 | 36 | 3 | 1 | 166.040 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H2, khung 3 (`H2.3`) | → D1, T1 | 36 | 36 | 1 | 1 | 166.040 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H2, kho tắt (`H2.off`) | → D2, D2', T1-f3 | 166.076 | 166.076 | 3 | 0 | 0 | 1 | 206.072 / 2 / 1 | không (list có path) |
+| H3, khung 1 (`H3.1`) | → D2, D2' | 426.892 | 426.892 | 3 | 0 | 0 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| H3, khung 2 (`H3.2`) | → D3 | 426.892 | 36 | 3 | 1 | 426.856 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| H3, khung 3 (`H3.3`) | → D1, T1 | 36 | 36 | 1 | 1 | 426.856 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| S1 (H3 cuộn), khung 3 (`S1`) | → D4, T2 | 426.892 | 426.892 | 3 | 0 | 0 | 1 | 517.904 / 2 / 1 | không (list có path) |
+| H4, khung 1 (`H4.1`) | → D2, D2' | 129.200 | 129.200 | 3 | 0 | 0 | 100 | 154.400 / 2 / 100 | không (list có path) |
+| H4, khung 2 (`H4.2`) | → D3 | 129.200 | 3.600 | 201 | 100 | 125.600 | 100 | 154.400 / 2 / 100 | không (list có path) |
+| H4, khung 3 (`H4.3`) | → D1, T1' | 3.600 | 3.600 | 1 | 100 | 125.600 | 100 | 154.400 / 2 / 100 | không (list có path) |
+| list không path, khung 3 (`L0`) | → I-F3 (a), D8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 / 0 / 0 | có: bằng `main` |
+- resident_len khung 1..5 theo kịch bản 6.2 (khung 4 sau thu hồi mọi mục rảnh, khung 5 sau áp lực Hidden): H1 0, 0, 0, 0, 0; H2 0, 1, 1, 0, 0; H3 0, 1, 1, 0, 0; H4 0, 100, 100, 0, 0
+- đột biến convert_keeps_history: đổi 2 ô: H1.2 upload 154,400 → 155,656; H1.2 buffers 2 → 4
+- đột biến convert_keeps_entry: đổi 4 ô: H1t.2 entries 0 → 1; H1t.2 store 0 → 1,256; H1t.3 entries 0 → 1; H1t.3 store 0 → 1,256
+- đột biến convert_keeps_history+convert_keeps_entry (luật fix7): đổi 10 ô: H1.2 upload 154,400 → 155,656; H1.2 buffers 2 → 4; H1.2 entries 0 → 1; H1.2 store 0 → 1,256; H1.3 entries 0 → 1; H1.3 store 0 → 1,256; H1t.2 entries 0 → 1; H1t.2 store 0 → 1,256; H1t.3 entries 0 → 1; H1t.3 store 0 → 1,256
+- số ghim theo hàng: 73 hàng, 200 trường; đột biến chủ ý (đổi chữ số cuối của từng số trong đúng hàng của nó, bản sao trong bộ nhớ): bắt 200/200; ví dụ review r4 (H2 của D2 thành 999.999): bắt: True; bảng 7.4 (bảng sinh A.8): đổi từng số, bắt 235/235
 MODEL_CHECK=OK
 ```
 
@@ -1664,9 +1825,11 @@ MODEL_CHECK=OK
   sản phẩm). Phần đếm cặp (`3·tests + 1.300·far + ⌊far²/16⌋`) suy từ `u` đầy đủ đã ghi, coi là không phụ thuộc hướng quét
   (đếm cặp dùng hộp bao). Cỡ lớn nhất (22.000 đoạn) là ước lượng: phần đếm cặp lấy tỉ lệ theo số đoạn.
 - A.2 chỉ dùng V, I, P (tất định). Không có số thời gian nào trong mô hình, và số byte không phải benchmark GPU hay CPU
-  (chủ dự án 2026-12-21). Tổng 600 khung tính theo từng khung (`upload_series`): từ kho rỗng, khung 1 không thường trú,
-  khung 2 nâng lên (tải lưới vào buffer thường trú cộng bản ghi), từ khung 3 chỉ bản ghi; "từ kho đã thường trú" là 600 khung
-  chỉ bản ghi.
+  (chủ dự án 2026-12-21). Từ fix8 (review r8 mục 2) mọi số của A.2 đọc từ `simulate_scene`, tức chạy chính mô hình kho
+  của A.6 (`StoreModel` cùng oracle, `act_draw`/`act_convert`/`act_submit`) trên từng cảnh, nên A.2 và A.6 dùng một định
+  nghĩa phân loại và phép chuyển; H1 là một lượt nhiều path (path đầu đứng riêng tạm rồi bị chuyển ở mỗi khung). Tổng 600
+  khung tính theo từng khung: từ kho rỗng, khung 1 không thường trú, khung 2 nâng lên (tải lưới vào buffer thường trú
+  cộng bản ghi), từ khung 3 chỉ bản ghi; "từ kho đã thường trú" là 600 khung chỉ bản ghi.
 - A.3 chỉ mô hình M1 trên cung tròn làm phẳng đúng `τ`; M2, M3 không có trong mô hình.
 - A.5 tính số của thiết kế kho dùng ở 3.1 mục 2 và test `the_candidate_cap_defers_the_rest` (cỡ khoá là ước, f4 kiểm).
 - A.4 đếm tập nét UI của 3.4 (11 mã) và kiểm bán kính cong nhỏ nhất của `UI-S` = 0,5 dp đúng bằng (tại `t` = 0,5 mỗi
@@ -1709,12 +1872,14 @@ MODEL_CHECK=OK
   kết cục đã nêu, ba ca list không path đúng như I-F3 (b), và mọi nhánh (gồm vẽ không thường trú, bị bỏ, đổi sổ lỗi,
   đổi sổ còn byte chờ trả) đều đã chạy ở cả hai bảng. Bộ sinh SplitMix64 tự viết nên số không phụ thuộc phiên bản
   Python. Fix7 (review r7): hai ca list không path offscreen sau `render` trả `Err` (không `read_back`; I-F10 (c)); ca
-  chuyển path đứng riêng tạm sang lượt nhiều path ở khung 1, 2 hay cả hai (ngoại lệ chính thức của 3.1 mục 0; đột biến
-  `convert_forgets` bắt ở phép chuyển của khung 1; ở ca chuyển ở khung 2 path đã được nâng lên nên không có khoá nào để
-  xoá, đột biến không đổi gì); trần ứng viên tham số hoá (`MAX_PROMOTION_CANDIDATES` trong lịch sử của mô hình và trong
+  chuyển path đứng riêng tạm sang lượt nhiều path ở khung 1, 2 hay cả hai (luật fix8 của 3.1 mục 0: khoá do lần nhận
+  chỗ ghi rời `cur`, mục không còn lần dùng bị thả; oracle bỏ lần vẽ bị chuyển khỏi tập khung và kiểm "có mục ⇔ còn lần
+  dùng"; đột biến `convert_keeps_history` bắt ở phép chuyển của khung 1, `convert_keeps_entry` ở phép chuyển của khung
+  2, cả hai cùng lúc là luật fix7); trần ứng viên tham số hoá (`MAX_PROMOTION_CANDIDATES` trong lịch sử của mô hình và trong
   oracle, độc lập): ca nhỏ trần 2 trên ba khoá và 32 hạt giống (H) với trần 2, đột biến `no_candidate_cap`. **Giới hạn
   của A.6**: (S), (H) và phần ngẫu nhiên mặc định không có thao tác chuyển và có ≤ 8 khoá mỗi thế hệ, nên trần 4.096
-  không bao giờ chạm ở đó; trần chỉ được kiểm ở phần trần 2, phép chuyển chỉ ở ba ca viết tay.
+  không bao giờ chạm ở đó; trần chỉ được kiểm ở phần trần 2, phép chuyển chỉ ở ba ca viết tay và ở các cảnh H1 của A.8
+  (cùng mô hình, nhiều khung).
 - A.7 có hai mô hình nhận chỗ của một lớp, viết độc lập, mỗi bên có buffer riêng: `main` (chép `place_path`,
   `add_rect_shape`, `add_gradient_rect`, `add_shadowed_rect`, `LayerRoom::admit`, `paint_cap_fallback`,
   `BatchPlan::push`) và fix3 (đứng riêng tạm `8·V + 4·I + 36`, cắt đuôi và ghi lại `12·V + 4·I + 32` khi gộp, đóng lượt
@@ -1731,4 +1896,17 @@ MODEL_CHECK=OK
   48 B; 40 B là ví dụ r7), `lone_resident` 31 / 32 B, `convert` và `convert_resident` 95 / 96 B (hai cây cùng kết cục),
   `multi` 143 / 144 B, `lone_i32` (ngoại lệ: `V` = 2^31, `main` vẽ, HEAD loại); cùng 3.000 list với `L` ngẫu nhiên
   (hai lượt mỗi list: ngân sách đủ, ngân sách ngẫu nhiên). Hai đột biến (bỏ kiểm giới hạn; phép chuyển chỉ kiểm phần của
-  path mới) phải bị bắt ở ca biên dưới và ở phần ngẫu nhiên.
+  path mới) phải bị bắt ở ca biên dưới và ở phần ngẫu nhiên. Fix8 (review r8 mục 4): `batch_counters` mô hình bộ đếm
+  `BatchPlan` theo 3.1 mục 1 ("Bộ đếm của `BatchPlan` và chỉ số `u32`"): bộ đếm vật lý chỉ cộng chỉ số trong buffer chỉ
+  số chung của lớp, phép nhận chỗ kiểm `idx/4 + I ≤ u32::MAX` trước khi ghi; ca `r8` (H3 thường trú vẽ 70.173 lần, như
+  review), `index_u32` (hai path 2^31 chỉ số không thường trú: path thứ hai bị loại) và `index_u32_edge` (tổng đúng
+  `u32::MAX`, nhận). Đột biến `resident_counts_indices` (path thường trú cộng vào bộ đếm như `push` hôm nay) tràn ở ca
+  `r8`, `no_count_check` (bỏ kiểm tràn) tràn ở ca `index_u32`; `--check` đòi cả hai bị bắt.
+- A.8 (fix8, review r8: các mục của kế hoạch mâu thuẫn nhau) là bảng **sinh** "kịch bản × bất biến": mỗi hàng là một
+  khung của một cảnh chạy qua `simulate_scene` (cùng mô hình kho của A.6, cùng phép chuyển), cột là byte tải lên,
+  `instance_bytes`, buffer path của lớp, mục kho và byte kho sau khung, lời gọi path, và cột `main`. `--check` so bảng
+  này với bảng 7.4 của thân bài (từng ô) và với số ghim ở D1–D4, D8, D2', I-F3 (a), 6.2, 3.1 mục 0 (qua `C(k)`); đổi
+  một số ở một mục mà không đổi ở mục kia thì `--check` đỏ (đột biến tự động đổi chữ số cuối của từng ô bảng 7.4 và của
+  từng số ghim). Ba đột biến mô hình (`convert_keeps_history`, `convert_keeps_entry`, cả hai = luật fix7) phải đổi ít
+  nhất một ô của bảng; luật fix7 đổi ô `H1.2` trước tiên. `--check` cũng kiểm chéo: H1 0 mục kho ở mọi khung; phạm vi
+  I-F3 (a) (hàng `L0`) bằng `main`; hàng H2–H4 theo công thức 3.1 mục 1.
