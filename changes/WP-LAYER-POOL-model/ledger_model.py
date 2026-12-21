@@ -19,9 +19,18 @@
 # `sat_sub`, `checked_sub` ⇒ `chk_sub` (None khi âm). Python không tràn số nên `sat_add` chỉ khác `+` ở trần `u64`.
 #
 # Mỗi `assert` mang nhãn của nơi đọc (vd. `[B2 hard_fits]`); check_plan.py đòi mỗi đột biến bị đúng nhãn đó bắt.
+#
+# E1 "bảo trì trả byte" (Codex r6): byte trả của một lượt rút ô tiến độ là kết quả của MỘT `maintain` sau mọi
+# `note_completed` của lượt (`drain`), và việc vòng lặp làm với E1 (xin khung, hẹn, không, trùng) do máy trạng thái retry
+# THẬT của `retry_model.py` (bảng R-E, A.2) quyết định, không do ca kiểm tự đếm.
 import copy
+import os
 import random
 import sys
+
+# `-I` không đưa thư mục của tệp vào sys.path; đột biến chạy qua stdin với cwd = thư mục này (check_plan.py).
+sys.path.insert(0, os.path.dirname(os.path.abspath(globals().get('__file__', 'ledger_model.py'))))
+import retry_model as rm  # noqa: E402
 
 R_BYTES = 1920 * 1080 * 4  # `R` 1920 × 1080, 4 byte/px
 T_BYTES = 600 * 450 * 4  # target lớp 600 × 450
@@ -122,8 +131,11 @@ class Pool:
         self.fired = []
 
     def drain(self):
-        """Chủ sổ (luồng của bộ vẽ) rút ô tiến độ ở mốc bảo trì: `complete_up_to(thế hệ, submit)` từng báo, rồi bảo trì.
-        Trả byte đã trả (> 0 ⇒ E1 "bảo trì trả byte")."""
+        """Chủ sổ (luồng của bộ vẽ) rút ô tiến độ ở mốc bảo trì (3.3.3, Codex r6): `ResourceLedger::note_completed(thế hệ,
+        submit)` cho TỪNG báo (`resource/ledger.rs:1146`: chỉ ghi, không trả byte), rồi MỘT lần `ResourceLedger::maintain()`
+        (`:1158`, `State::maintain` `:975`, hàm duy nhất trả byte). Trả byte của lần bảo trì đó = mọi byte mà các báo vừa
+        rút làm rời sổ (> 0 ⇒ E1). Không gọi `complete_up_to` (`:1151` = ghi + bảo trì, trả byte của RIÊNG lần bảo trì
+        đó) từng báo rồi giữ kết quả lần cuối: lần bảo trì có byte có thể là lần giữa, các lần sau trả 0 (đột biến PP-50)."""
         for epoch, k in self.mailbox:
             self.note_completed(epoch, k)
         self.mailbox = []
@@ -198,10 +210,15 @@ class Pool:
         if epoch == self.epoch:
             self.completed = max(self.completed, k)
 
-    def complete_up_to(self, k):
-        """`ResourceLedger::complete_up_to(epoch, submit)` của device hiện tại: ghi nhận rồi bảo trì."""
-        self.note_completed(self.epoch, min(k, self.submits))
+    def complete_up_to_at(self, epoch, k):
+        """`ResourceLedger::complete_up_to(epoch, submit)` (`resource/ledger.rs:1151`): `note_completed` rồi `maintain`;
+        trả byte của RIÊNG lần bảo trì này."""
+        self.note_completed(epoch, k)
         return self.maintain()
+
+    def complete_up_to(self, k):
+        """`complete_up_to` của device hiện tại (ca kiểm gọi thẳng, không qua ô tiến độ)."""
+        return self.complete_up_to_at(self.epoch, min(k, self.submits))
 
     def device_lost(self):
         """`ResourceLedger::device_lost` (`resource/ledger.rs:1198`): thế hệ mới, tiến độ "chưa xong submit nào", rồi bảo
@@ -436,7 +453,13 @@ def random_suite(sequences=3000, ops=60, seed=20261221):
             elif r < 0.86:
                 p.complete_up_to(p.completed + rng.choice([0, 1, 2]))
             elif r < 0.9:  # đường callback: GPU xong, poll, chủ sổ rút ô tiến độ (mỗi bước một thao tác)
-                [lambda: p.gpu_finish(p.submits - rng.choice([0, 1])), p.poll, p.drain][rng.randrange(3)]()
+                op = rng.randrange(3)
+                if op == 0:
+                    p.gpu_finish(p.submits - rng.choice([0, 1]))
+                elif op == 1:
+                    p.poll()
+                else:
+                    drain_checked(p, stats)
             elif r < 0.92:
                 p.device_lost()
             elif r < 0.94 and p.epoch > 0:
@@ -493,7 +516,20 @@ def texture_budget_cases(st):
 def stats0():
     """Bộ đếm phủ trạng thái cho một nhóm ca (ca tất định dùng bộ riêng, không cộng vào bộ ngẫu nhiên)."""
     return {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy', 'evict_before_commit',
-                           'budget_le_held', 'old_epoch_release', 'late_callback', 'abandon')}
+                           'budget_le_held', 'old_epoch_release', 'late_callback', 'abandon', 'drain_multi')}
+
+
+def drain_checked(p, stats=None):
+    """Một lượt rút ô tiến độ; byte trả so với oracle (Codex r6): Σ cỡ các ô Releasing rời sổ trong lượt, tính từ mảng ô
+    trước và sau (không qua `maintain`). `drain_multi` đếm lượt có nhiều báo mà có byte trả."""
+    before = {sid: s.size for sid, s in p.slots.items() if s.state == 'releasing'}
+    reports = len(p.mailbox)
+    freed = p.drain()
+    want = sum(size for sid, size in before.items() if sid not in p.slots)
+    assert freed == want, ('[E1 byte trả] byte trả của lượt rút khác byte rời sổ', freed, want, reports)
+    if stats is not None and reports > 1 and want > 0:
+        stats['drain_multi'] += 1
+    return freed
 
 
 def fixed_cases():
@@ -737,12 +773,67 @@ def abandon_case(st):
     print('lần thử bị bỏ trước kết quả scope: nhả pin trước, thả %d ô Pending; ô bị pin còn lại %d' % (released, pinned))
 
 
+def headroom(p):
+    """Chỗ trống cho lớp khi không có `R`: ngân sách − (phần ngoài pool + byte pool tính, gồm pending_release), bão hoà 0."""
+    return max(0, MAX - OUTSIDE - oracle(p)[0])
+
+
+def layer_retry(hr):
+    """Máy retry THẬT (`retry_model.RE`) với phần tử lớp 0 (chi phí `Full` = T_BYTES) thiếu từ 0 và đã HẾT lượt thử theo
+    hạn (chỉ còn (a)): khung ở hạn đánh thức tới khi `d = None`, mỗi khung vẫn thiếu. Trả (máy, lần thử cuối)."""
+    m = rm.RE()
+    m.result(0, set(), set(), {0: (T_BYTES, False)}, 0)
+    t = 0
+    while m.el[0][1] is not None:
+        t = m.wake(0, headroom=hr)
+        rm.frame_fixed(m, t, 0, {0: (T_BYTES, False)}, hr)
+    assert m.el[0][0] == rm.N_MAX and m.last == t, ('[E1 máy retry] chưa hết lượt', m.el, m.last)
+    return m, t
+
+
+def maintenance_e1(p, m, points, st, wake=True):
+    """Các mốc bảo trì của chủ sổ (vòng lặp thức vì việc khác, không vẽ). `points` = [(t, submit GPU vừa xong)]: GPU xong
+    các submit đó, `poll` (khi có đánh thức), rút ô tiến độ (`drain_checked`, oracle byte trả); byte trả > 0 ⇒ thế hệ
+    tăng ⇒ E1 qua máy retry THẬT (`rm.e1_event`, so oracle độc lập) với headroom sau lượt rút. Rồi khung của E1 (nếu có):
+    khung xin ('ngay') lập ở mốc cuối, hoặc khung ở hạn đánh thức (`RE.wake`, phải là `last + T_MIN`) khi chỉ có 'hẹn';
+    khung đó phải là lần thử (a) gồm phần tử lớp (oracle P1/I-R7), nhận chỗ của lớp, kết quả về máy. Số khung là việc máy
+    trả, không do ca kiểm đếm. Trả (byte trả mỗi mốc, việc E1 mỗi mốc có byte, số khung xin, số khung hẹn, lớp hoặc '-')."""
+    g, freed_at, acts = 0, [], []
+    for t, done in points:
+        for k in done:
+            p.gpu_finish(k)
+        if wake:
+            p.poll()
+        freed = drain_checked(p)
+        check_all(p, st)
+        freed_at.append(freed)
+        if freed > 0:
+            g += 1
+            acts.append(rm.e1_event(m, t, g, headroom(p)))
+    frames = acts.count('ngay')
+    later = 0
+    q = '-'
+    t = points[-1][0] if frames else None
+    if not frames and 'hẹn' in acts:
+        t, later = m.wake(g, headroom=headroom(p)), 1
+        assert t == m.last + rm.T_MIN, ('[E1 khung xin] hạn của E1 hẹn', t, m.last)
+    if t is not None:
+        pre = rm.snapshot(m)
+        kind, tried, due = m.plan(t, g, headroom=headroom(p))
+        rm.check_r7(m, pre, t, g, True, kind, headroom(p))
+        assert kind == 'gen' and m.damage == {0}, ('[E1 khung xin] khung E1 xin không thử lớp', kind, m.damage)
+        q = admit_layer(p)[0]
+        check_all(p, st)
+        m.result(t, tried, due, {} if q == 'F' else {0: (T_BYTES, False)}, g)
+    return freed_at, acts, frames, later, q
+
+
 def idle_window_case(st):
-    """Codex r5 (4): cửa sổ đứng yên, GPU xong khi không có khung. Ô lớp đã thả chờ GPU; phần tử lớp đã hết lượt thử
-    theo hạn (chỉ còn E1 "bảo trì trả byte"); ngân sách chỉ đủ khi byte đó về. Mã hôm nay không có gì đánh thức vòng lặp
-    cửa sổ hay `poll` device khi GPU xong (3.3.3), nên: (i) không đánh thức ⇒ callback không chạy, byte vẫn tính, không
-    khung nào được xin; (ii) hẹn bảo trì nội bộ (phương án Q-P16 (a), chờ chủ dự án) ⇒ `poll`, rút ô tiến độ, bảo trì trả
-    byte (> 0) ⇒ E1 xin đúng một khung ⇒ lớp được nhận."""
+    """Codex r5 (4), r6 (3): cửa sổ đứng yên, GPU xong khi không có khung. Ô lớp đã thả chờ GPU; phần tử lớp đã hết lượt
+    thử theo hạn trong máy retry thật (chỉ còn E1 "bảo trì trả byte"); ngân sách chỉ đủ khi byte đó về. Mã hôm nay không
+    có gì đánh thức vòng lặp cửa sổ hay `poll` device khi GPU xong (3.3.3), nên: (i) không đánh thức ⇒ callback không
+    chạy, byte vẫn tính, không E1, không khung; (ii) hẹn bảo trì nội bộ (phương án Q-P16 (a), chờ chủ dự án) ⇒ `poll`,
+    rút ô tiến độ, bảo trì trả byte (> 0) ⇒ E1 của máy retry xin đúng một khung ⇒ lớp được nhận."""
     global MAX
     saved = MAX
     try:
@@ -756,22 +847,65 @@ def idle_window_case(st):
             p.evict_idle()  # ô lớp sang pending_release (GPU chưa xong submit 1)
             MAX = OUTSIDE + T_BYTES
             check_all(p, st)
-            p.gpu_finish(p.submits)  # GPU xong; không khung, không submit
-            frames, freed = 0, 0
-            for _ in range(3):  # ba lần vòng lặp thức vì việc khác (không vẽ) hay ngủ tiếp
-                if wake:
-                    p.poll()
-                freed += p.drain()  # mốc bảo trì của chủ sổ (không chặn)
-                check_all(p, st)
-            if freed > 0:
-                frames += 1  # E1: bảo trì trả byte ⇒ xin một khung
-            q = admit_layer(p)[0] if frames else '-'
-            check_all(p, st)
-            res[wake] = (p.pending, frames, freed, q)
+            m, last = layer_retry(headroom(p))
+            # GPU xong submit 1 khi không có khung; ba mốc vòng lặp thức vì việc khác, cách lần thử cuối hơn T_MIN.
+            points = [(last + 1000, [p.submits]), (last + 1100, []), (last + 1200, [])]
+            freed_at, acts, frames, later, q = maintenance_e1(p, m, points, st, wake)
+            assert later == 0, ('[I-L3 cửa sổ đứng yên] hẹn', acts)
+            res[wake] = (p.pending, frames, sum(freed_at), q)
         assert res[False][:2] == (T_BYTES, 0) and res[True] == (0, 1, T_BYTES, 'F'), ('[I-L3 cửa sổ đứng yên]', res)
         print('cửa sổ đứng yên, GPU xong khi không có khung: không đánh thức ⇒ pending_release %d, khung xin %d; '
               'hẹn bảo trì nội bộ (Q-P16 (a)) ⇒ bảo trì trả %d, khung xin %d, lớp %s'
               % (res[False][0], res[False][1], res[True][2], res[True][1], res[True][3]))
+    finally:
+        MAX = saved
+
+
+# Codex r6 (1), (2): ca viết tay (kỳ vọng không lấy từ mô hình). Ô B thả với submit cuối 2, ô A với submit cuối 4. Lượt
+# rút thứ nhất có ba báo (submit 1, 2, 3): B rời sổ ở báo 2 (báo GIỮA), báo 3 không trả gì; lượt rút thứ hai (submit 4)
+# trả A. Mỗi lượt trả T_BYTES. Ngân sách ngoài pool + 2 lớp: lượt một đủ chỗ ⇒ 'ngay', lượt hai trước khung xin ⇒
+# 'trùng' (hai thông báo bảo trì liên tiếp, một khung). Ngoài pool + 1 lớp: lượt một còn thiếu (A chờ GPU) ⇒ 'không',
+# lượt hai ⇒ 'ngay'. Cả hai: đúng một khung xin, lớp được nhận. Ngoài pool, không chỗ cho lớp: hai lượt đều 'không',
+# không khung. Ngoài pool + 2 lớp mà hai mốc bảo trì chỉ cách lần thử cuối 100 và 200 ms (< T_MIN): hai lượt 'hẹn', không
+# khung xin, một khung ở hạn last + T_MIN thử lớp và nhận. Giữ kết quả `complete_up_to` của báo cuối (đột biến PP-50) ⇒
+# lượt một trả 0: đỏ ở `[E1 byte trả]`. Cột: (số lớp ngân sách cho thêm, khoảng từ lần thử cuối tới hai mốc (ms), việc
+# E1, số khung xin, số khung hẹn, lớp).
+DRAIN_E1_CASES = (
+    (2, (1000, 1100), ['ngay', 'trùng'], 1, 0, 'F'),
+    (1, (1000, 1100), ['không', 'ngay'], 1, 0, 'F'),
+    (0, (1000, 1100), ['không', 'không'], 0, 0, '-'),
+    (2, (100, 200), ['hẹn', 'hẹn'], 0, 1, 'F'),
+)
+
+
+def drain_e1_case(st):
+    global MAX
+    saved = MAX
+    try:
+        for layers, (d1, d2), want, want_frames, want_later, want_q in DRAIN_E1_CASES:
+            p = Pool()
+            a = p.acquire(T_BYTES)
+            b = p.acquire(T_BYTES)
+            for k in range(4):  # submit 1..4: A dùng ở cả bốn, B chỉ ở 1 và 2
+                p.slots[a].pinned = True
+                p.slots[b].pinned = k < 2
+                p.submit()
+                p.unpin_all()
+            p.commit_all()
+            p.end_frame()
+            p.evict_idle()  # A (submit cuối 4) và B (submit cuối 2) sang pending_release
+            assert (p.slots[a].release_at, p.slots[b].release_at) == (4, 2), ('[E1 byte trả] dựng ca',)
+            MAX = OUTSIDE + layers * T_BYTES
+            check_all(p, st)
+            m, last = layer_retry(headroom(p))
+            points = [(last + d1, [1, 2, 3]), (last + d2, [4])]
+            freed_at, acts, frames, later, q = maintenance_e1(p, m, points, st)
+            got = (freed_at, acts, frames, later, q)
+            assert got == ([T_BYTES, T_BYTES], want, want_frames, want_later, want_q), ('[E1 byte trả] ca rút nhiều báo',
+                                                                                     layers, got)
+            print('rút ô tiến độ (lượt một: báo submit 1, 2, 3, byte về ở báo 2; lượt hai: báo 4), ngân sách ngoài pool + %d '
+                  'lớp, mốc bảo trì sau lần thử cuối %d và %d ms: byte trả %s, E1 %s, khung xin %d, khung ở hạn %d, lớp %s'
+                  % (layers, d1, d2, freed_at, ', '.join(acts), frames, later, q))
     finally:
         MAX = saved
 
@@ -822,13 +956,14 @@ def main():
     abandon_case(stats0())
     epoch_cases(stats0())
     idle_window_case(stats0())
+    drain_e1_case(stats0())
     st = random_suite()
     print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '
           '(GPU chưa xong %d), evict_idle trước commit %d, lần kiểm ở ngân sách không vượt phần cố định + pool %d, '
-          'thả ô của device cũ %d, callback muộn %d, lần thử bị bỏ %d'
+          'thả ô của device cũ %d, callback muộn %d, lần thử bị bỏ %d, lượt rút nhiều báo có byte %d'
           % (st['states'], st['grant'], st['scene_grant'], st['pending'], st['idle'], st['idle_gpu_busy'],
              st['evict_before_commit'], st['budget_le_held'], st['old_epoch_release'], st['late_callback'],
-             st['abandon']))
+             st['abandon'], st['drain_multi']))
     rows, qs, into, out = frames_qc(st)
     for row in rows:
         print('QC khung %d: thu hồi %d, GPU xong %d, damage ứng dụng %s; lớp %s, R %s, đường %s, damage %s; byte tính %d'
