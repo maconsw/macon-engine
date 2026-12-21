@@ -882,12 +882,16 @@ class StoreModel:
         return True
 
     def use(self, key):
-        """Dùng một mục đã có TRƯỚC thao tác (không gọi sau `promote` thành công: `promote` đã nhận 36 B của nó)."""
-        if not self.fits(0, LONE_RECORD):
-            return False
-        self.frame += LONE_RECORD
+        """Dùng một mục đã có TRƯỚC thao tác (không gọi sau `promote` thành công: `promote` đã nhận 36 B của nó). Fix10
+        (review r10 mục 1, chặn; I-F4 (b)): ghim mục TRƯỚC, rồi phép nhận chỗ thường 36 B qua thang (thả ô rảnh, mục kho
+        rảnh khác, `R`) như mọi primitive; chỉ từ chối khi thang không đủ. Từ chối ⇒ bỏ ghim vừa thêm (mục không được
+        dùng ở lần thử); thu hồi đã làm không hoàn tác. Bản trước từ chối ngay khi chưa vừa, không chạy thang."""
+        new_pin = key not in self.pinned
         self.pinned.add(key)
-        return True
+        ok = self.admit(LONE_RECORD)
+        if not ok and new_pin:
+            self.pinned.discard(key)
+        return ok
 
     def admit(self, n):
         """Phép nhận chỗ thường của một primitive: thiếu chỗ GPU thì thang (2): thả mục rảnh trả ngay được của kho,
