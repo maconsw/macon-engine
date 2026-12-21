@@ -251,12 +251,20 @@ khi các batch đứng trước `L` trong pass của gốc đã chạy, và pass
 | 3c | `σ_px < 0,25`, `m_Δ = 0`: không pass; `N` đọc từ `B̂` | — | |
 | 3d | `σ_px < 0,25`, `m_Δ > 0` (chỉ khi có `Refraction` với `Δmax > 0`, WP-REFRACT): `Cap`: `read_P` → `X` (cỡ `A`), là `fs_blur` của WP-BLUR với `K = 0` (một mẫu, trọng số 1) và cờ đọc gốc | `Effect` | `N_Δ` lấy mẫu tại `p + Δ` có thể ra ngoài `Ŝ`, mà `B̂` chỉ phủ `Ŝ` (C-K25) |
 | 4 | Đoạn `j + 1` của `P`, batch đầu là **lệnh ghép** của `L` (pipeline `backdrop`, tắt blend, scissor `Ŝ` ∩ scissor hiện hành của `P`), đọc `B̂`, `N` (`Y`, `L1`, `X` hoặc `B̂`), `C'` | `Draw` | luôn |
-| 5 | Cùng đoạn, ngay sau lệnh ghép: **dải tràn** của `C'` ngoài `Ŝ` (bóng, mép mờ: tối đa bốn hình chữ nhật `T_C' ∖ Ŝ`), blit src-over `(1, 1, 1, o)` có sẵn | `Draw` | `L` có bộ lọc nội dung chạy (`E* ≠ ∅`): `C'` tràn ra ngoài hình |
+| 5 | Cùng đoạn, ngay sau lệnh ghép: **dải tràn** của `C'` ngoài `Ŝ` (bóng, mép mờ: tối đa bốn hình chữ nhật `T_C' ∖ Ŝ`), vẽ bằng entry `fs_backdrop_solid` (blend src-over, cùng ô `BackdropParams`, cùng hàm `content_term` của 3.6), **không** bằng blit có sẵn | `Draw` | `L` có bộ lọc nội dung chạy (`E* ≠ ∅`): `C'` tràn ra ngoài hình |
 
 - **Đúng công thức.** Trong `Ŝ`: shader tính `out` của `0019:134` và **ghi thay** (tắt blend), đọc `B` từ `B̂` đúng texel
   (`textureLoad`), đúng cách thực hiện bắt buộc của `0019:140`. Ngoài `Ŝ`: `M = 0` nên `out = (o · C') over B`, blend
   src-over thường (`0019:140` (3)). Pixel của `Ŝ` ngoài góc bo có `M = 0`, công thức cho đúng giá trị đó. Khi
   `E* = ∅`, `C' = M · C` (QĐ-3 bước 2; WP-BLUR C-B15): shader ghép nhân `M` vào `C` (cờ), và không có dải tràn.
+- **Một đường cho mọi nơi ghép `C'` của lớp backdrop** (review Codex r4). Dải tràn (pass 5) dùng `fs_backdrop_solid`:
+  ngoài `Ŝ` thì `M = 0` (trong scissor của `P` và trong đích, ngoài `Ŝ` là ngoài hộp hình `box(S)`, nơi độ phủ bằng
+  0), nên `S = o · (C' + (1 − a_C') · M · F) = o · C'` và blend src-over cho đúng `(o · C') over B`, không cần `B̂`,
+  không cần ô uniform thêm. Vì `C'` của dải tràn đọc qua **cùng**
+  `content_term` với lệnh ghép, đuôi bộ lọc mà WP-GLASS `gl3` thêm vào hàm này (`apply_tail`: `ColorMatrix`/`Noise` cuối
+  danh sách, ADR `0019:126` "vẫn chỉ áp lên `C'`") áp cả trên dải tràn: chuỗi `Backdrop → Blur → ColorMatrix` đổi màu cả
+  mép mờ ngoài hình. Blit có sẵn không gọi `content_term` nên bị cấm cho `C'` của lớp backdrop (đột biến PG-20 của
+  WP-GLASS, test `backdrop_overflow_strip_applies_tail`). Lùi F1, F2, F3, F5 vẽ dải tràn cùng cách (3.8).
 - **`B̂` đúng là `B`.** Giữa pass 2 và lệnh ghép ở pass 4 không pass nào ghi `T_P` (pass 3 ghi target riêng), nên `B̂` bằng
   nền gốc lúc ghép (`0019:140` (1)). Pass 2 chạy **trước** pass 3 hay sau đều đúng; kế hoạch đặt trước (giữ `B̂` và chuỗi mờ
   đọc cùng một trạng thái của `T_P` theo thứ tự pass dễ kiểm).
@@ -307,7 +315,8 @@ khi các batch đứng trước `L` trong pass của gốc đã chạy, và pass
 
 **Pass và bộ đếm của một lớp backdrop chạy thật** (bậc `d` của backdrop): render pass thêm `1` (đoạn mới) `+ {2, 3, 0, 1}`
 (3a/3b/3c/3d); chép thêm 1. `effect_passes += {2, 3, 0, 1}`; `passes += 1 + {2, 3, 0, 1}`; `backdrop_copies += 1`;
-`backdrops += 1`. Lệnh ghép và dải tràn là batch trong đoạn, không là pass. Ca 3d chỉ có từ WP-REFRACT; mọi số của WP này
+`backdrops += 1`. Lệnh ghép và dải tràn là batch trong đoạn, không là pass; dải tràn dùng lại ô uniform của lệnh ghép
+(cùng `BackdropParams`), nên byte uniform của 3.5 không đổi. Ca 3d chỉ có từ WP-REFRACT; mọi số của WP này
 (7.1) không có `Refraction`.
 
 ### 3.5 Bộ nhớ và mô hình byte P-K (nguồn duy nhất; tính, A.1)
@@ -367,9 +376,10 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
   `F` = `effective_fallback()` premultiplied tuyến tính (alpha 1). Đúng công thức với `N := F` đục (rút gọn `0019:139`).
   **`C'` của hai entry là một hàm WGSL dùng chung** `content_term(p)` (bước 6, một định nghĩa, đọc cùng `BackdropParams`):
   backdrop lùi (F1, F2, F3, F5) chỉ thay `N` bằng `F`, phần nội dung vẽ đúng như khi backdrop chạy. WP-GLASS `gl3` thêm đuôi
-  bộ lọc `ColorMatrix`/`Noise` vào **chính hàm này**, nên đuôi áp ở cả `fs_backdrop` lẫn `fs_backdrop_solid` (WP-GLASS
-  A.3.3, test `backdrop_solid_fallback_keeps_content_tail`, đột biến PG-16). F4 (lùi cả lớp) không qua hàm này: nội dung
-  phát thẳng vào cha, đuôi lùi theo QĐ-8 (WP-GLASS A.3.5).
+  bộ lọc `ColorMatrix`/`Noise` vào **chính hàm này**, nên đuôi áp ở cả `fs_backdrop`, `fs_backdrop_solid` lẫn dải tràn
+  (3.4 pass 5) (WP-GLASS A.3.3, test `backdrop_solid_fallback_keeps_content_tail`, `backdrop_overflow_strip_applies_tail`,
+  đột biến PG-16, PG-20). F4 (lùi cả lớp) không qua hàm này: nội dung phát thẳng vào cha, đuôi lùi theo QĐ-8 (WP-GLASS
+  A.3.5).
 - **Uniform của lệnh ghép:** struct WGSL riêng `BackdropParams` đặt trong **cùng** bố trí ô U-B của WP-BLUR (cửa sổ `SIZE`
   byte, cùng stride, cùng khối): `w_rows: array<vec4<f32>, 3>` (48), `tint` (16), `fallback` (16), `mask_rect`,
   `mask_radii` (32), `bhat_origin`, `n_origin`, `c_origin` (`vec2<i32>` × 3, 24), `opacity: f32`, `d: u32`, `flags: u32`
@@ -432,7 +442,7 @@ sống): khung `Ok`, offscreen `Ok`, không cộng `over_budget` (`0019:268`). M
 
 | # | Ca | Ảnh | Đếm | Test |
 |---|---|---|---|---|
-| F1 | Gốc cấp cao nhất không có `R` vì ngân sách (đường D `NoBudget`; khung đổi cỡ chỉ khi không đủ ngân sách cho `R` cỡ mới, Q-K13; cửa sổ trước WP-SCENE luôn D) | `fs_backdrop_solid` trong hình; nội dung lớp như thường | `effects_skipped += 1` | `backdrop_root_no_r_falls_back` (móc `DENY_SCENE_R`) |
+| F1 | Gốc cấp cao nhất không có `R` vì ngân sách (đường D `NoBudget`; khung đổi cỡ chỉ khi không đủ ngân sách cho `R` cỡ mới, Q-K13; cửa sổ trước WP-SCENE luôn D) | `fs_backdrop_solid` trong hình và trên dải tràn (3.4 pass 5); nội dung lớp như thường | `effects_skipped += 1` | `backdrop_root_no_r_falls_back` (móc `DENY_SCENE_R`) |
 | F2 | Hạng `> MAX_BACKDROPS` (3.3) | như F1 | `+1`; `backdrop_rank_skipped += 1` | X7 9 backdrop: `backdrops == 8`, `effects_skipped == 1` |
 | F3 | Thang H-K bước 3 | như F1; bộ lọc nội dung theo H-B | `+1 + (n − m)`; `effects_degraded` theo bậc của `E*` | `backdrop_ladder_fixed_budgets` (3.8 ca cố định) |
 | F4 | Lùi cả lớp (H-K bước 4; WP-LAYER L5, L8, L10) | hình đặc `F` vẽ thẳng vào cha bằng `fs_backdrop_solid` với `C' = 0`, alpha `o` (`alpha_scale` của tổ tiên lùi nhân vào, WP-LAYER 3.10), **trước** nội dung lớp phát thẳng vào cha | `+1 + số hiệu ứng` | `backdrop_layer_fallback_counts` |
@@ -580,7 +590,7 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk4** | Kế hoạch khung: `Draw { layer, batches }` (cắt đoạn), `Copy { src, rect, dst_origin }` và K8 hai hộp, encode chép theo hộp, ngoại lệ K13 `continuation`, `PassGroup::Backdrop`, `COPY_SRC` cho `TargetDesc::viewport` (D-4), mô tả `B̂` | `plan_split_segments_valid`, `plan_copy_dst_origin_k8`, `plan_k13_continuation_only_flagged`, `plan_single_segment_matches_old` (I-K1 trên kế hoạch), `copy_subrect_matches_cpu` (GPU, nhỏ), `backdrop_nested_reads_parent_not_r` (I-K14, kế hoạch) | bk3, `L-b4` | M |
 | **bk5** | `R` và lùi: `scene_reads`, `Retained::ensure_for_scene_reads`, không bỏ `R` trong khung có `scene_reads` (Q-K14), `COPY_DST` offscreen (C-K19), hạng, `gpu/backdrop.wgsl` biến thể `fs_backdrop_solid`, F1, F2, F4, F6 | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame`, `backdrop_resize_frame_allocates_r` (Q-K13), `backdrop_root_no_r_falls_back`, `backdrop_rank_ninth_falls_back` (trước `bk6` chưa có đường chạy: backdrop đủ hạng cũng vẽ bằng `fs_backdrop_solid`, nội bộ; test chỉ kiểm hạng, `backdrop_rank_skipped == 1` và ảnh lùi của hạng 9), `backdrop_fallback_alpha_forced` (X4 F6), `backdrop_layer_fallback_counts` (F4), `offscreen_backdrop_without_retained_flag` | bk4, `L-b5`, `L-b7` | M |
 | **bk6** | Backdrop chạy ở gốc `R`, tấm trơn (`C' = 0`): pass 2–4 của 3.4, cờ đọc gốc trong `effect.wgsl`, `fs_backdrop`, bão hoà/độ sáng/`tint` | G-K2 `backdrop_gpu_in_interval_*` (6.1), ĐO-K3 báo số, `backdrop_identity_keeps_pixels` (X19 (c) gốc `R`), `backdrop_edge_clamp_at_destination`, `backdrop_static_background_panel_moves` (I-K5), `backdrop_clip_cut_matches_unclipped` (I-K4), `backdrop_over_backdrop_sees_lower`, `backdrop_passes_counted`, `backdrop_sigma_zero_reads_bhat`, `backdrop_large_sigma_scale2` (X13 phần backdrop), `backdrop_uniform_size_matches_wgsl` | bk5, `bl5` | M |
-| **bk7** | Lớp backdrop có nội dung: `C'` từ WP-LAYER/WP-BLUR, nhân `M` khi `E* = ∅`, dải tràn, `opacity` | `backdrop_with_content_in_interval`, `backdrop_content_mask_when_no_filter`, `backdrop_spill_strips_outside_shape`, `backdrop_opacity_half`, X12 (a) `backdrop_content_blur_does_not_blur_backdrop`, X12 (b) `backdrop_x12_formula`, X12 (d) `backdrop_dropshadow_over_backdrop`, `backdrop_x12_counts` (X12: `targets_created`, `effect_passes` chính xác) | bk6, `bl6` | M |
+| **bk7** | Lớp backdrop có nội dung: `C'` từ WP-LAYER/WP-BLUR, nhân `M` khi `E* = ∅`, dải tràn (entry `fs_backdrop_solid`, 3.4 pass 5), `opacity` | `backdrop_with_content_in_interval`, `backdrop_content_mask_when_no_filter`, `backdrop_spill_strips_outside_shape` (pixel dải tràn khớp tham chiếu `(o · C') over B`, chạy và ép lùi `FORCE_BACKDROP_SOLID`), `backdrop_opacity_half`, X12 (a) `backdrop_content_blur_does_not_blur_backdrop`, X12 (b) `backdrop_x12_formula`, X12 (d) `backdrop_dropshadow_over_backdrop`, `backdrop_x12_counts` (X12: `targets_created`, `effect_passes` chính xác) | bk6, `bl6` | M |
 | **bk8** | Gốc lớp và viewport, lồng, MSAA cắt pass (Q-K8) và hợp đồng MSAA của pass ghép (Q-K15, I-K17), F5 | X6 `backdrop_root_semantics_x6` (năm ca của X6), X19 (c) `backdrop_identity_nested_keeps_pixels`, `backdrop_in_viewport`, `backdrop_nested_root_outside_content_transparent` (`read_P` trả 0 trong `G_P` ngoài `T_P`), `backdrop_split_msaa_path_behind`, `backdrop_msaa_identity_between_aa_edges` (I-K17: gốc `Msaa::X4`, path biên lệch nửa pixel vẽ trước, lớp backdrop đồng nhất phủ, path biên bù vẽ sau; kỳ vọng pixel biên theo hợp đồng tính từ tham chiếu CPU "resolve rồi vẽ 1 mẫu", ngoài `Ŝ` bằng ảnh không lớp từng byte; PR đính kèm ảnh ca này cho chủ dự án xem theo Q-K15 (xem lại ở M-V3, WP-GLASS `gl7`, trước công khai `gl6`), viền không đạt ⇒ dừng, phương án (c) là việc riêng), `backdrop_parent_fallback_child_solid` (F5) | bk7, `L-b6`, `bl8` | M |
 | **bk9** | Thang H-K trong khung, móc `DENY_BACKDROP_BYTES`, `FORCE_BACKDROP_SOLID`, X13, X7 | `backdrop_ladder_fixed_budgets` (3.8), `backdrop_ladder_real_budget`, `backdrop_ladder_drops_backdrop_before_content`, `backdrop_capture_stable_across_levels` (I-K6), `backdrop_x13_forced_short_falls_back` (σ 128 px ép thiếu ⇒ lùi ngay), `frame_stats_nine_backdrops` (X7: 9 backdrop chạy được ⇒ `backdrops == 8`, `effects_skipped == 1`) | bk8, `bl7` | M |
 | **bk10** | Damage DM-K, X10 | năm test của DM-K (3.10), `damage_backdrop_param_change_old_and_new` (X10) | bk9, `L-b8`, `bl9` | M |
