@@ -3,7 +3,8 @@
 Mỗi đột biến: thay đúng một đoạn mã (phải xuất hiện đúng một lần), chạy test lớp b4 (`offscreen::layer_tests`) với
 `MACON_REQUIRE_GPU=1`, ghi test đỏ, trả tệp về nguyên trạng. Đột biến
 có cờ `compile` (thêm trường mà không xếp loại ở hạch toán khi phát lại) bị bắt khi bản dựng lỗi E0027 (pattern thiếu
-trường). Dòng cuối:
+trường) mà vị trí của chẩn đoán (dòng `--> <đường dẫn>:<dòng>:<cột>` của rustc) nằm trong chính tệp bị đột biến; E0027
+ở tệp khác (không do đột biến) là COMPILE_ERROR. Dòng cuối:
 `MUT_SUMMARY killed=<n>/<tổng> ...`; mã thoát 0 CHỈ khi mọi đột biến được chọn đều bị bắt (đột biến INVALID,
 COMPILE_ERROR, SURVIVED hay TIMEOUT đều làm mã thoát là 1), baseline đỏ hay quá giờ cũng là 1.
 
@@ -307,15 +308,38 @@ def run(cmd=None, timeout=None):
     return Run(p.returncode, failed, compile_error, out, timed_out)
 
 
-def classify(run_result, expect=None):
+LOCATION = re.compile(r"^\s*--> (.+?):(\d+):(\d+)\s*$")
+
+
+def e0027_sites(out):
+    """Vị trí `(đường dẫn, dòng)` của mọi lỗi E0027 trong đầu ra của rustc (dòng `-->` đầu tiên sau tiêu đề lỗi, trước
+    chẩn đoán kế tiếp). Đường dẫn chuẩn hoá: `/` thay `\\`, bỏ `./` đầu."""
+    sites = []
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith("error[E0027]"):
+            continue
+        for follow in lines[i + 1:]:
+            if follow.startswith(("error", "warning")):
+                break
+            m = LOCATION.match(follow)
+            if m:
+                path = m.group(1).replace("\\", "/")
+                sites.append((path[2:] if path.startswith("./") else path, int(m.group(2))))
+                break
+    return sites
+
+
+def classify(run_result, expect=None, path=None):
     """Trạng thái của một đột biến từ kết quả chạy: KILLED, SURVIVED, COMPILE_ERROR hay TIMEOUT.
 
-    `expect="compile"`: chỉ KILLED khi bản dựng lỗi E0027 (pattern thiếu trường); lỗi biên dịch khác là COMPILE_ERROR.
+    `expect="compile"`: chỉ KILLED khi bản dựng có lỗi E0027 (pattern thiếu trường) ĐẶT Ở tệp bị đột biến `path`
+    (`e0027_sites`); E0027 chỉ ở tệp khác, hay lỗi biên dịch khác, là COMPILE_ERROR.
     """
     if run_result.timed_out:
         return "TIMEOUT"
     if expect == "compile":
-        if run_result.compile_error and "E0027" in run_result.out:
+        if run_result.compile_error and any(site == path for site, _ in e0027_sites(run_result.out)):
             return "KILLED"
         return "COMPILE_ERROR" if run_result.compile_error else "SURVIVED"
     if run_result.compile_error:
@@ -371,11 +395,11 @@ def main(argv, runner=None):
         finally:
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
-        status = classify(result, expect)
+        status = classify(result, expect, path)
         counts[status] += 1
         if status == "KILLED" and expect == "compile":
-            errs = [line for line in result.out.splitlines() if "E0027" in line][:3]
-            print(f"{mid} KILLED ({desc}) by compile {errs}", flush=True)
+            sites = [f"{p}:{n}" for p, n in e0027_sites(result.out) if p == path][:3]
+            print(f"{mid} KILLED ({desc}) by compile E0027 at {sites}", flush=True)
         elif status == "KILLED":
             short = [f.split("::")[-1] for f in result.failed]
             print(f"{mid} KILLED ({desc}) by {short}", flush=True)

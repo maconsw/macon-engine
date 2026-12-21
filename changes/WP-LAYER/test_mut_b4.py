@@ -54,7 +54,7 @@ class ExitCode(unittest.TestCase):
         ("T3", "biên dịch", "a.rs", "gamma", "GAMMA", "compile"),
     ]
     KILLED = fake(101, ["x::t"])
-    E0027 = fake(101, [], True, "error[E0027]: pattern does not mention field `x`")
+    E0027 = fake(101, [], True, "error[E0027]: pattern does not mention field `x`\n  --> a.rs:1:7\n")
 
     def setUp(self):
         self.cwd = os.getcwd()
@@ -91,6 +91,11 @@ class ExitCode(unittest.TestCase):
         other = fake(101, [], True, "error[E0308]: mismatched types")
         self.assertEqual(self.main([other, self.KILLED, self.E0027]), 1)
 
+    def test_e0027_elsewhere_not_killed(self):
+        # Dương tính giả (Codex layerb4-r8 mục 4): E0027 ở tệp khác tệp bị đột biến không phải là bắt.
+        other = fake(101, [], True, "error[E0027]: pattern does not mention field `x`\n  --> b.rs:3:9\n")
+        self.assertEqual(self.main([self.KILLED, self.KILLED, other]), 1)
+
     def test_compile_expected_but_built(self):
         self.assertEqual(self.main([self.KILLED, self.KILLED, fake()]), 1)
 
@@ -114,7 +119,17 @@ class Classify(unittest.TestCase):
         self.assertEqual(mut_b4.classify(fake()), "SURVIVED")
         self.assertEqual(mut_b4.classify(fake(101, [], True, "error[E0308]")), "COMPILE_ERROR")
         self.assertEqual(mut_b4.classify(fake(timed_out=True)), "TIMEOUT")
-        self.assertEqual(mut_b4.classify(fake(101, [], True, "error[E0027]"), "compile"), "KILLED")
+        here = "error[E0027]: pattern does not mention field `x`\n   --> crates/a/src/x.rs:12:9\n"
+        self.assertEqual(mut_b4.classify(fake(101, [], True, here), "compile", "crates/a/src/x.rs"), "KILLED")
+        windows = "error[E0027]: pattern does not mention field `x`\n   --> crates\\a\\src\\x.rs:12:9\n"
+        self.assertEqual(mut_b4.classify(fake(101, [], True, windows), "compile", "crates/a/src/x.rs"), "KILLED")
+        # Chỉ chuỗi E0027, không vị trí; hay vị trí ở tệp khác (cả khi tệp bị đột biến có lỗi khác): không bắt.
+        self.assertEqual(mut_b4.classify(fake(101, [], True, "error[E0027]"), "compile", "x.rs"), "COMPILE_ERROR")
+        elsewhere = ("error[E0027]: pattern does not mention field `x`\n   --> crates/a/src/y.rs:4:5\n"
+                     "error[E0308]: mismatched types\n   --> crates/a/src/x.rs:12:9\n")
+        self.assertEqual(mut_b4.classify(fake(101, [], True, elsewhere), "compile", "crates/a/src/x.rs"),
+                         "COMPILE_ERROR")
+        self.assertEqual(mut_b4.e0027_sites(elsewhere), [("crates/a/src/y.rs", 4)])
         self.assertEqual(mut_b4.classify(fake(101, [], True, "error[E0308]"), "compile"), "COMPILE_ERROR")
         self.assertEqual(mut_b4.classify(fake(), "compile"), "SURVIVED")
         self.assertEqual(mut_b4.classify(fake(timed_out=True), "compile"), "TIMEOUT")
