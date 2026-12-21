@@ -255,6 +255,14 @@ MUTATIONS = [
      "        if self.slots.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
      "        if self.slots.len() + self.stale.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n"
      "            self.texts_skipped"),
+    # Codex layerb4-r9 (fix9): phát lại glyph màu (`layer_replay_color_glyphs_match_single_build`).
+    ("M48", "r9-3: bộ xếp atlas màu không lùi về bản chụp (glyph màu được cấp chỗ mới, tải lại)", TEXT,
+     "            atlas.packer = color_packer\n                .clone()\n"
+     "                .unwrap_or_else(|| ShelfPacker::new(COLOR_ATLAS_SIZE));",
+     "            let _ = (&atlas.packer, color_packer);"),
+    ("M49", "r9-3: atlas màu tạo sau lúc chụp: bộ xếp màu không về rỗng (giữ chỗ của lần dựng bị bỏ)", TEXT,
+     "                .unwrap_or_else(|| ShelfPacker::new(COLOR_ATLAS_SIZE));",
+     "                .unwrap_or_else(|| atlas.packer.clone());"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
