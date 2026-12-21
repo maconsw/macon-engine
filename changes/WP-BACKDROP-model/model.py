@@ -819,6 +819,175 @@ def step_ref_regressions(texts):
             "FLOW_ITEMS": tuple(x for x in FLOW_ITEMS if x[3] != "bk14")}, ("gl7", "bk14"), True)
 
 
+# Tên API trong đặc tả test (review Codex r9, CHẶN; lớp lỗi "test dùng accessor/API chưa có ở mốc của nó, hoặc accessor
+# không trả loại phần tử test kiểm"). Bản fix8 đòi `effects()` của `gl2` chứa `ColorMatrix::IDENTITY` và `effects()` của
+# `rf2` chứa `Refraction`, mà tới `gl6`/`rf6` hai biến thể đó chỉ có trong `EffectEntry`; kiểm giao/dùng và tham chiếu
+# không thấy vì chỉ xét tên bước. Luật TỰ TRÍCH từ cột test của MỌI hàng bước (`check_test_api`): (1) mọi tên dạng
+# `ident()` hay `Type::ident` trong khoảng mã, cùng tên hàm dựng danh sách (`TEST_API_BARE`), phải có trong `TEST_API`
+# với bước giao là tổ tiên hoặc chính bước (bảng sinh `table:test_api`, WP-BACKDROP 5.1); tên của ca `compile_fail` thì
+# ngược lại: phải nằm trong đặc tả có `compile_fail` và CHƯA giao; (2) loại phần tử: đặc tả của một test (đoạn tách bởi
+# dấu phẩy ở mức ngoặc 0) dùng accessor hay hàm dựng loại `Effect` (kể cả trong tên test, vd. `with_effects_x`) mà nêu
+# biến thể chưa vào `Effect` ở bước đó (theo `API_VARIANTS` và đồ thị) là lỗi: phải đi qua `effect_entries()`,
+# `with_effect_entries`.
+TEST_API = {  # tên: (bước giao, None = có sẵn trên `main` hay thư viện chuẩn; loại; nguồn)
+    "effects()": ("bl3", "Effect", "WP-BLUR `bl3` (`pub(crate)`, công khai `bl9`); chỉ phần tử `EffectEntry::Effect(..)`"),
+    "with_effects": ("bl3", "Effect", "WP-BLUR `bl3`; nhận `Effect`, bọc thành `EffectEntry::Effect`"),
+    "effect_entries()": ("bk2", "EffectEntry", "3.1; mọi phần tử, gồm biến thể nội bộ"),
+    "with_effect_entries": ("bk2", "EffectEntry", "3.1; cửa duy nhất vào danh sách"),
+    "BackdropFilter::new": ("bk2", "mục", "3.1 (`pub(crate)` tới `gl6`)"),
+    "FrameStats::backdrops": ("bk2", "mục", "3.1 (`pub(crate)` tới `gl6`)"),
+    "BackdropFilter::glass": ("gl2", "mục", "WP-GLASS A.3.4"),
+    "ColorMatrix::IDENTITY": ("gl2", "mục", "WP-GLASS A.3.4 (`pub(crate)` tới `gl6`)"),
+    "ColorMatrix::brightness": ("gl2", "mục", "WP-GLASS A.3.4"),
+    "ColorMatrix::grayscale": ("gl2", "mục", "WP-GLASS A.3.4"),
+    "Noise::amount": ("gl2", "mục", "WP-GLASS A.3.4"),
+    "Refraction::new": ("rf2", "mục", "WP-GLASS B.2 (`pub(crate)` tới `rf6`)"),
+    "Effect::ColorMatrix": ("gl6", "compile_fail", "ca `compile_fail` (3.1) trước `gl6`"),
+    "Effect::Noise": ("gl6", "compile_fail", "ca `compile_fail` (3.1) trước `gl6`"),
+    "Effect::Refraction": ("rf6", "compile_fail", "ca `compile_fail` (3.1) trước `rf6`"),
+    "Msaa::X4": (None, "có sẵn", "`Msaa` trên `main`"),
+    "clone()": (None, "có sẵn", "`Clone`"),
+    "is_finite()": (None, "có sẵn", "`f32`"),
+    "to_bits()": (None, "có sẵn", "`f32`"),
+}
+TEST_API_BARE = ("with_effects", "with_effect_entries")
+TEST_API_RE = re.compile(r"\b[A-Z]\w*::[A-Za-z_]\w*|\b[A-Za-z_]\w*\(\)")
+# Chữ nhận biến thể trong đặc tả (cả trong tên test, nối bằng `_`).
+VARIANT_WORDS = {"Backdrop": ("Backdrop", "BackdropFilter", "backdrop"),
+                 "ColorMatrix": ("ColorMatrix", "color_matrix", "IDENTITY"), "Noise": ("Noise", "noise"),
+                 "Refraction": ("Refraction", "refraction")}
+
+
+def _word_re(w):
+    """Tên `w` đứng riêng (ranh giới là ký tự không phải chữ, số; `_` tính là ranh giới để thấy tên trong tên test)."""
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(w)}(?![A-Za-z0-9])")
+
+
+def _row_cells(line):
+    """Ô của một hàng bảng, tách ở `|` không thoát (`\\|` trong ô giữ nguyên)."""
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def test_specs(cell):
+    """Đặc tả từng test của ô test: các đoạn tách bởi dấu phẩy ở mức ngoặc tròn 0, ngoài khoảng mã."""
+    specs, depth, code, cur = [], 0, False, ""
+    for ch in cell:
+        code = (not code) if ch == "`" else code
+        depth += (ch == "(" and not code) - (ch == ")" and not code)
+        if ch == "," and depth == 0 and not code:
+            specs.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    return [s for s in specs + [cur.strip()] if s]
+
+
+def spec_api_names(spec):
+    """Tên API của một đặc tả: `Type::ident`, `ident()` và tên hàm dựng của `TEST_API_BARE`, chỉ trong khoảng mã."""
+    names = []
+    for span in re.findall(r"`([^`]*)`", spec):
+        names += TEST_API_RE.findall(span)
+        names += [b for b in TEST_API_BARE if re.search(rf"(?<!\w){b}(?!\w)", span)]
+    return names
+
+
+def test_api_scan(texts, g=None, registry=None):
+    """Quét cột test của mọi hàng bước. Trả (lỗi, số đặc tả, số chỗ nêu tên, tên khác nhau, số đặc tả dùng accessor
+    loại `Effect`, số đặc tả dùng loại `EffectEntry`)."""
+    g = step_graph() if g is None else g
+    registry = TEST_API if registry is None else registry
+    fails, n_specs, n_names, seen, n_eff, n_entry = [], 0, 0, set(), 0, 0
+    for s, (base, line) in sorted(step_rows(texts).items()):
+        anc = ancestors(s, g)
+        outside = {v for v, (a, p) in API_VARIANTS.items() if a is not None and p not in anc}
+        for spec in test_specs(_row_cells(line)[2]):
+            n_specs += 1
+            names = spec_api_names(spec)
+            n_names += len(names)
+            seen.update(names)
+            for nm in names:
+                dlv, kind, _src = registry.get(nm, ("?", "?", ""))
+                if kind == "?":
+                    fails.append(f"{base}: hàng {s}, test …{spec[:70]}…: tên {nm} không có trong TEST_API (chưa biết "
+                                 f"bước giao)")
+                elif kind == "compile_fail" and ("compile_fail" not in spec or dlv in anc):
+                    fails.append(f"{base}: hàng {s}: {nm} chỉ được nêu trong ca `compile_fail` trước bước giao {dlv}")
+                elif kind != "compile_fail" and dlv is not None and dlv not in anc:
+                    fails.append(f"{base}: hàng {s}, test …{spec[:70]}…: dùng {nm} giao ở {dlv}, không là tổ tiên "
+                                 f"của {s}")
+            eff = [nm for nm, (_d, kind, _x) in registry.items() if kind == "Effect" and _word_re(nm).search(spec)]
+            n_eff += bool(eff)
+            n_entry += any(_word_re(nm).search(spec) for nm, (_d, kind, _x) in registry.items()
+                           if kind == "EffectEntry")
+            bad = sorted(v for v in outside if any(_word_re(w).search(spec) for w in VARIANT_WORDS[v]))
+            if eff and bad:
+                fails.append(f"{base}: hàng {s}, test …{spec[:70]}…: dùng {eff} (chỉ phần tử `Effect`) mà kiểm "
+                             f"{bad}, chưa vào `Effect` ở {s}: phải dùng `effect_entries()`/`with_effect_entries`")
+    return fails, n_specs, n_names, seen, n_eff, n_entry
+
+
+def check_test_api(texts, g=None, registry=None):
+    """Luật tên API trong đặc tả test (review Codex r9). Rỗng = đạt."""
+    return test_api_scan(texts, g, registry)[0]
+
+
+def test_api_mutants(texts):
+    """Đột biến tự động: (a) mỗi chỗ nêu tên API trong cột test của mỗi hàng đổi thành MỖI tên đăng ký giao muộn hơn
+    (bước giao không là tổ tiên, không phải ca `compile_fail`); (b) mỗi đặc tả dùng accessor loại `EffectEntry` mà nêu
+    biến thể chưa vào `Effect` đổi `effect_entries()` ⇒ `effects()`, `with_effect_entries` ⇒ `with_effects`. Trả (số đột
+    biến, danh sách sống)."""
+    g, total, survived = step_graph(), 0, []
+    for s, (base, line) in sorted(step_rows(texts).items()):
+        anc = ancestors(s, g)
+        cell = _row_cells(line)[2]
+        later = [x for x, (d, kind, _src) in TEST_API.items() if d is not None and d not in anc and kind != "compile_fail"]
+        for spec in test_specs(cell):
+            for nm in sorted(set(spec_api_names(spec))):
+                for x in later:
+                    total += 1
+                    mut = re.sub(rf"(?<!\w){re.escape(nm)}(?!\w)", lambda _m, x=x: x, spec, count=1)
+                    bad = line.replace(cell, cell.replace(spec, mut, 1), 1)
+                    if not any(f"dùng {x} giao ở" in f for f in row_test_api_fails(s, base, bad, g)):
+                        survived.append(f"tên API {s}: {nm} ⇒ {x}")
+            outside = {v for v, (a, p) in API_VARIANTS.items() if a is not None and p not in anc}
+            if any(_word_re(w).search(spec) for v in outside for w in VARIANT_WORDS[v]):
+                for a, b in (("effect_entries()", "effects()"), ("with_effect_entries", "with_effects")):
+                    if a in spec:
+                        total += 1
+                        bad = line.replace(cell, cell.replace(spec, spec.replace(a, b), 1), 1)
+                        if not any("chỉ phần tử `Effect`" in f for f in row_test_api_fails(s, base, bad, g)):
+                            survived.append(f"loại phần tử {s}: {a} ⇒ {b}")
+    return total, survived
+
+
+def row_test_api_fails(step, base, line, g):
+    """`check_test_api` trên một hàng (văn bản chỉ có hàng đó)."""
+    path = BACKDROP_MD if base == os.path.basename(BACKDROP_MD) else GLASS_MD
+    other = GLASS_MD if path == BACKDROP_MD else BACKDROP_MD
+    return check_test_api({path: line + "\n", other: ""}, g)
+
+
+def test_api_regressions(texts):
+    """Ca hồi quy r9: đặc tả của `gl2`, `rf2` bản glassplan-fix8 (đọc `effects()`, dựng bằng `with_effects`). Trả (tên,
+    văn bản, bước phải bị bắt); kiểm giao/dùng và tham chiếu tự trích của fix8 phải xanh trên cùng văn bản."""
+    g = texts[GLASS_MD]
+    pairs = (("gl2", "`with_effect_entries_normalizes_direct_fields` (lớp dựng bằng `with_effect_entries` qua `From`, "
+                     "đọc lại bằng `effect_entries()`; gán thẳng `m[0]`, `m[4]`, `m[19]` = NaN, `+∞`, `−∞` lần lượt ⇒ "
+                     "`effect_entries()` chứa `ColorMatrix::IDENTITY`;",
+              "`with_effects_normalizes_direct_fields` (gán thẳng `m[0]`, `m[4]`, `m[19]` = NaN, `+∞`, `−∞` lần lượt "
+              "⇒ `effects()` chứa `IDENTITY`;"),
+             ("rf2", "`refraction_with_effect_entries_renormalizes` (gán thẳng từng đầu vào của bảng "
+                     "`table:refraction_normalize`, gồm NaN, `−∞`, `+∞`, `f32::MAX`, vào từng trường rồi "
+                     "`with_effect_entries` (qua `From`) ⇒ (i) **mọi** trường `f32` của phần tử `Refraction` trong "
+                     "`effect_entries()` có `is_finite()`;",
+              "`refraction_with_effects_renormalizes` (gán thẳng từng đầu vào của bảng `table:refraction_normalize`, "
+              "gồm NaN, `−∞`, `+∞`, `f32::MAX`, vào từng trường rồi `with_effects` ⇒ (i) **mọi** trường `f32` của "
+              "`Refraction` trong `effects()` có `is_finite()`;"))
+    for step, new, old in pairs:
+        assert g.count(new) == 1, f"đặc tả test của {step} đổi: sửa ca hồi quy r9"
+        yield f"hồi quy r9: {step} đọc `effects()` (bản fix8)", dict(texts, **{GLASS_MD: g.replace(new, old)}), step
+
+
 # ---------------------------------------------------------------------------------------------
 # Lề khúc xạ pixel và miền của vùng thu (WP-GLASS B.2; review Codex r7, r8). `checked_target_size` (`gpu/target.rs:13`)
 # chỉ đòi `scale` hữu hạn, dương và đích hợp lệ, nên `c = Δmax × scale` không bị chặn (scale `1e8`, `Δmax` 64 ⇒ 6,4 tỷ
@@ -1164,7 +1333,7 @@ def clamp_bevel(b):
 
 
 def normalize_refraction_field(name, v):
-    """Hàm chuẩn hoá một trường `f32` của `Refraction` (hàm dựng và `with_effects` gọi chung, WP-GLASS B.2)."""
+    """Hàm chuẩn hoá một trường `f32` của `Refraction` (hàm dựng và `with_effect_entries` gọi chung, WP-GLASS B.2)."""
     if name == "thickness":
         return clamp_thickness(v)
     if name == "bevel":
@@ -1431,8 +1600,8 @@ def compute():
     put("thickness_new_monotone", mono)
     put("thickness_new_inf_ior11", round(dmax64(clamp_thickness(math.inf), 1.1, 18, 0), 2))
     put("thickness_new_x17_5", dmax64(clamp_thickness(100), 3, 18, 0))
-    # Chuẩn hoá `Refraction` (B.2, review Codex r5): giá trị lưu trong `effects()` của mỗi trường với mỗi đầu vào; kỳ
-    # vọng độc lập của `refraction_ctor_clamps`, `refraction_with_effects_renormalizes`.
+    # Chuẩn hoá `Refraction` (B.2, review Codex r5): giá trị lưu trong `effect_entries()` của mỗi trường với mỗi đầu vào; kỳ
+    # vọng độc lập của `refraction_ctor_clamps`, `refraction_with_effect_entries_renormalizes`.
     vals = tuple(tuple(normalize_refraction_field(f, F32_MAX if v is None else v) for _l, v in REFRACTION_INPUTS)
                  for f in REFRACTION_FIELDS)
     put("refraction_normalize", tuple((f,) + row for f, row in zip(REFRACTION_FIELDS, vals)))
@@ -1797,7 +1966,7 @@ def _vnum(x):
 
 
 def refraction_normalize_table(r):
-    """Bảng chuẩn hoá `Refraction` của WP-GLASS B.2: giá trị lưu (hàm dựng = `with_effects`) theo trường và đầu vào."""
+    """Bảng chuẩn hoá `Refraction` của WP-GLASS B.2: giá trị lưu (hàm dựng = `with_effect_entries`) theo trường và đầu vào."""
     rows = [[f"`{row[0]}`"] + [_vnum(v) for v in row[1:]] for row in r["refraction_normalize"]]
     return md_table(["trường / đầu vào"] + [lbl for lbl, _v in REFRACTION_INPUTS], rows)
 
@@ -1869,6 +2038,15 @@ def flow_table(_r):
                      for name, kind, _tok, dlv, u, pr in FLOW_ITEMS])
 
 
+def test_api_table(_r):
+    """Tên API được phép trong đặc tả test (WP-BACKDROP 5.1, review Codex r9): sinh từ `TEST_API`."""
+    kinds = {"Effect": "chỉ phần tử `Effect`", "EffectEntry": "mọi phần tử (`EffectEntry`)", "mục": "mục nội bộ",
+             "compile_fail": "chỉ trong ca `compile_fail`, trước bước giao", "có sẵn": "có sẵn"}
+    return md_table(["Tên trong đặc tả test", "loại", "bước giao", "nguồn"],
+                    [[f"`{n}`", kinds[k], f"`{d}`" if d else "— (`main`, thư viện chuẩn)", src]
+                     for n, (d, k, src) in TEST_API.items()])
+
+
 def _vbig(x):
     """Số của bảng lề, đúng giá trị `f64`: nguyên ⇒ `vi_int`; ngoài `2^53` ⇒ dạng mũ `a,bcd·10^n` (làm tròn, chỉ để
     đọc); còn lại phần nguyên nhóm nghìn và mọi chữ số thập phân của `repr`."""
@@ -1917,6 +2095,7 @@ GENERATED[("table", "hk_bytes")] = ("WP-BACKDROP.md", hk_bytes_table)
 GENERATED[("table", "hk_ladder")] = ("WP-BACKDROP.md", hk_ladder_table)
 GENERATED[("table", "api")] = ("WP-BACKDROP.md", api_table)
 GENERATED[("table", "flow")] = ("WP-BACKDROP.md", flow_table)
+GENERATED[("table", "test_api")] = ("WP-BACKDROP.md", test_api_table)
 GENERATED[("table", "effect_ram")] = ("WP-BACKDROP.md", effect_ram_table)
 GENERATED[("table", "refraction_margin")] = ("WP-GLASS.md", refraction_margin_table)
 
@@ -2282,6 +2461,9 @@ MUST_NOT_CONTAIN = [
     (BACKDROP_MD, "Khi σ 0 có khúc xạ, bước 1 chỉ có `k = 0`"), (GLASS_MD, "Thang: bước 1 chỉ `k = 0`"),
     (GLASS_MD, "gồm σ 0: bước 1 chỉ `k = 0`"),
     (GLASS_MD, "theo bốn bước của A.3.4"), (GLASS_MD, "(3) **kẹp kết quả** bằng cùng hàm chuẩn hoá"),
+    # Review Codex r9 (CHẶN): test trước mốc công khai đọc `effects()` (chỉ phần tử `Effect`) cho biến thể nội bộ.
+    (GLASS_MD, "lần lượt ⇒ `effects()` chứa `IDENTITY`"), (GLASS_MD, "trường `f32` của `Refraction` trong `effects()`"),
+    (BACKDROP_MD, "`with_effects_rejects_non_finite_backdrop_color`"), (GLASS_MD, "`with_effects_refraction_errors`"),
 ]
 
 
@@ -2586,13 +2768,14 @@ def _run_patched(patches, fn):
 def doc_fails(texts, r, items):
     """Mọi kiểm của văn bản: bảng sinh, quét bảng viết tay, số gắn neo, khoảng trắng."""
     return (check_tables(texts, r) + check_hand_tables(texts) + check_docs(texts, items) + check_whitespace(texts)
-            + check_flow_text(texts) + check_step_refs(texts))
+            + check_flow_text(texts) + check_step_refs(texts) + check_test_api(texts))
 
 
 def _model_fails(texts):
     r = compute()
     fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
-             + check_param_names(texts) + check_flow_text(texts) + check_step_refs(texts) + check_tables(texts, r))
+             + check_param_names(texts) + check_flow_text(texts) + check_step_refs(texts) + check_test_api(texts)
+             + check_tables(texts, r))
     if not fails:
         fails = check_docs(texts, doc_spec(r))
     return fails
@@ -2652,6 +2835,10 @@ def main(argv):
     n_refs = sum(len(row_step_refs(s, line)) for s, (_b, line) in step_rows(texts).items())
     out(f"THAM CHIẾU bước tự trích: {n_refs} chỗ nêu trong {len(step_rows(texts))} hàng bước, "
         f"{len(STEP_REF_EXEMPT)} miễn có lý do")
+    _f, n_specs, n_api, api_seen, n_eff, n_entry = test_api_scan(texts)
+    out(f"API TRONG TEST tự trích: {n_specs} đặc tả test trong cột test của {len(step_rows(texts))} hàng bước, "
+        f"{n_api} chỗ nêu tên API ({len(api_seen)} tên khác nhau, {len(TEST_API)} tên đăng ký); {n_eff} đặc tả dùng "
+        f"accessor loại `Effect`, {n_entry} loại `EffectEntry`")
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
     for name, mutated in doc_mutants(texts, items):
@@ -2688,7 +2875,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "tham chiếu", "lề", "khúc xạ", "RAM", "phủ ghim", "quét")}
+                                "luồng", "tham chiếu", "tên API", "lề", "khúc xạ", "RAM", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
@@ -2731,6 +2918,17 @@ def main(argv):
         tally("tham chiếu", name, hit and not (must_old_green and old))
         out(f"ĐỘT BIẾN tham chiếu: {name}: " + (f"bị bắt: {hit[0][:90]}" if hit else "SỐNG")
             + (f"; kiểm giao/dùng cũ: {'đỏ' if old else 'xanh (không thấy)'}"))
+    # Tên API trong đặc tả test (review Codex r9): đột biến tự động và hồi quy r9.
+    n_api_mut, api_survived = test_api_mutants(texts)
+    cats["tên API"][1] += n_api_mut
+    cats["tên API"][0] += n_api_mut - len(api_survived)
+    survived += api_survived
+    for name, mutated, step in test_api_regressions(texts):
+        hit = [f for f in check_test_api(mutated) if f": hàng {step}," in f and "chỉ phần tử `Effect`" in f]
+        old = check_flow_rules() + check_flow_text(mutated) + check_step_refs(mutated)
+        tally("tên API", name, hit and not old)
+        out(f"ĐỘT BIẾN tên API: {name}: " + (f"bị bắt: {hit[0][:110]}" if hit else "SỐNG")
+            + f"; kiểm giao/dùng và tham chiếu của fix8: {'đỏ' if old else 'xanh (không thấy)'}")
     for name, patches, case in REFRACT_MUTANTS:
         caught = refract_mutant_fails(patches, case)
         tally("khúc xạ", name, caught)
