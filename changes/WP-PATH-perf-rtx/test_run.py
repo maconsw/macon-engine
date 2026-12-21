@@ -9,10 +9,12 @@ import contextlib
 import io
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -20,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gpulock as G  # noqa: E402
 import kitlib as K  # noqa: E402
+import proctree as T  # noqa: E402
 import run as R  # noqa: E402
 import test_gpulock as TG  # noqa: E402
 
@@ -181,7 +184,7 @@ class SourceRulesTest(unittest.TestCase):
     def test_no_linux_only_tools(self):
         # Chỉ xét mã (tên, thuộc tính, chuỗi không phải docstring); docstring và comment được nhắc tới các công cụ này
         # để nói rằng driver KHÔNG dùng chúng.
-        for name in ("run.py", "gpulock.py", "kitlib.py", "fake_frame_report.py"):
+        for name in ("run.py", "gpulock.py", "kitlib.py", "fake_frame_report.py", "proctree.py"):
             src = code_words(self.read(name))
             for word in ("taskset", "/proc/", "LP_NUM_THREADS"):
                 self.assertNotIn(word, src, f"{name}: {word}")
@@ -297,26 +300,29 @@ class CleanupTest(unittest.TestCase):
             p.wait()
 
     def popen_class(self, fail_spin=None, interrupt=False, stuck_spin=None, stuck=False):
-        """`Popen` ghi lại mọi tiến trình. `fail_spin`: lần tạo spinner thứ n lỗi; `interrupt`: `communicate` có hạn giờ
-        bị huỷ (Ctrl+C); `stuck_spin`/`stuck`: spinner thứ n / mọi tiến trình không thu hồi được (kill lỗi, `wait` quá
-        hạn), như một tiến trình treo trong driver."""
+        """`Popen` ghi lại mọi tiến trình con của driver. `fail_spin`: lần tạo spinner thứ n lỗi; `interrupt`:
+        `communicate` có hạn giờ bị huỷ (Ctrl+C); `stuck_spin`/`stuck`: spinner thứ n / mọi tiến trình không thu hồi được
+        (kill lỗi, `wait` quá hạn), như một tiến trình treo trong driver. Lần đọc bảng tiến trình của `proctree` (`ps`,
+        cũng qua `subprocess.Popen` đã vá) đi thẳng, không ghi, không giả lập lỗi: nó không phải tiến trình con."""
         real, created = subprocess.Popen, self.created
 
         class Recording(real):
             spins = 0
 
             def __init__(self, args, *a, **kw):
-                self.stuck = stuck
-                if args[-1] == "spin":
+                self.tool = list(args)[:1] == ["ps"]
+                self.stuck = stuck and not self.tool
+                if not self.tool and args[-1] == "spin":
                     Recording.spins += 1
                     if Recording.spins == fail_spin:
                         raise OSError("giả lập: không tạo được tiến trình bận")
                     self.stuck = stuck or Recording.spins == stuck_spin
                 super().__init__(args, *a, **kw)
-                created.append(self)
+                if not self.tool:
+                    created.append(self)
 
             def communicate(self, input=None, timeout=None):
-                if interrupt and timeout is not None:
+                if interrupt and timeout is not None and not self.tool:
                     raise KeyboardInterrupt
                 return super().communicate(input, timeout)
 
@@ -595,6 +601,269 @@ class DriverTest(unittest.TestCase):
         code, out = driver("gauge", "--out", self.out, "--seconds", "1")
         self.assertEqual(code, 2, out)
         self.assertIn("--seconds chỉ đổi được ở --fake", out)
+
+
+# --- Thu hồi cả cây tiến trình (mục 1, 2 của Codex pathb9rtx-r5) ----------------------------------------------------
+#
+# Cây thật: tiến trình cha (tạo qua `run.spawn`, như mọi tiến trình con của driver) tạo một tiến trình cháu ngủ 120 s,
+# ghi pid của cháu vào một tệp rồi ngủ `linger` giây. Công cụ dừng giả thất bại (`failing_stop`, đứng thay `taskkill`
+# thất bại: không dừng gì, báo lỗi) để cháu còn sống sau khi cha bị `proc.kill()`: driver PHẢI báo sót (mã 6). Kiểm
+# cháu còn sống bằng `ps` riêng của test (`pid_alive`), độc lập với `proctree`.
+
+POSIX = not T.WINDOWS
+
+
+def failing_stop(root, pids):
+    """Công cụ dừng thất bại (như `taskkill` lỗi): không dừng tiến trình nào, chỉ báo lỗi."""
+    return ["taskkill mã 1: giả lập, không dừng gì"]
+
+
+def family_argv(pidfile, escape, linger):
+    """Dòng lệnh của tiến trình cha: tạo cháu (`escape`: cháu ra nhóm/phiên riêng, như một tiến trình tự `setsid`),
+    ghi pid của cháu vào `pidfile`, rồi ngủ `linger` giây."""
+    code = ("import os, subprocess, sys, time\n"
+            "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], stdin=subprocess.DEVNULL, "
+            f"stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session={escape!r})\n"
+            f"with open({pidfile!r} + '.tmp', 'w') as f:\n"
+            "    f.write(str(g.pid))\n"
+            f"os.replace({pidfile!r} + '.tmp', {pidfile!r})\n"
+            f"time.sleep({linger!r})\n")
+    return [sys.executable, "-c", code]
+
+
+def read_pid(pidfile, timeout=60):
+    deadline = time.monotonic() + timeout
+    while not os.path.exists(pidfile):
+        if time.monotonic() > deadline:
+            raise AssertionError("tiến trình cha không ghi pid của cháu")
+        time.sleep(0.02)
+    with open(pidfile, encoding="utf-8") as f:
+        return int(f.read())
+
+
+def pid_alive(pid):
+    """Pid còn sống, độc lập với `proctree`: POSIX `ps -o stat= -p` (zombie coi như đã dừng); Windows `tasklist`."""
+    if T.WINDOWS:
+        p = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                           timeout=60)
+        return f'"{pid}"' in p.stdout
+    p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=30)
+    stat = p.stdout.strip()
+    return p.returncode == 0 and bool(stat) and not stat.startswith("Z")
+
+
+def kill_quietly(pid):
+    if T.WINDOWS:
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=60)
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def family(Rm, tmp, escape, linger, **kw):
+    """`(proc cha, pid cháu)`; dọn cả hai khi ra khỏi khối."""
+    pidfile = os.path.join(tmp, f"g{time.monotonic_ns()}.pid")
+    proc = Rm.spawn(family_argv(pidfile, escape, linger), stdin=subprocess.DEVNULL, **kw)
+    g = None
+    try:
+        g = read_pid(pidfile)
+        yield proc, g
+    finally:
+        if g is not None:
+            kill_quietly(g)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=60)
+        for stream in (proc.stdout, proc.stderr):
+            if stream:
+                stream.close()
+
+
+def reported(left, g):
+    return any(item.startswith(f"pid {g} ") for item in left)
+
+
+# Mỗi kiểm nhận (mô-đun run, thư mục tạm) và trả mô tả chỗ sai hay None (dùng cho test thường và test đột biến).
+
+
+def check_tool_failure_grandchild(Rm, tmp):
+    """`taskkill` thất bại nhưng cha vẫn dừng được (`proc.kill`), cháu cùng nhóm còn sống ⇒ PHẢI báo sót cháu."""
+    with family(Rm, tmp, escape=False, linger=120) as (proc, g), mock.patch.object(Rm.T, "stop", failing_stop), \
+            mock.patch.object(Rm, "REAP_TIMEOUT", 1.0):
+        left = Rm.stop_all([proc])
+        if proc.poll() is None:
+            return "cha chưa dừng"
+        if not pid_alive(g):
+            return "ca kiểm hỏng: cháu đã chết dù công cụ dừng không làm gì"
+        if not reported(left, g) or "giả lập" not in " ".join(left):
+            return f"cháu {g} còn sống mà không bị báo (kèm lỗi công cụ): {left}"
+    return None
+
+
+def check_escaped_grandchild(Rm, tmp):
+    """Cháu ra nhóm riêng (`setsid`), cha bị dừng sau đó: chỉ danh sách pid thu TRƯỚC khi dừng (cháu còn là con của cha)
+    biết cháu thuộc cây ⇒ PHẢI báo sót."""
+    with family(Rm, tmp, escape=True, linger=120) as (proc, g), mock.patch.object(Rm.T, "stop", failing_stop), \
+            mock.patch.object(Rm, "REAP_TIMEOUT", 1.0):
+        left = Rm.stop_all([proc])
+        if not reported(left, g):
+            return f"cháu {g} ra nhóm riêng còn sống mà không bị báo: {left}"
+    return None
+
+
+def check_orphan(Rm, tmp):
+    """Cháu mồ côi: cha đã thoát TRƯỚC khi liệt kê (POSIX đổi cha của cháu) ⇒ tìm theo nhóm của gốc, PHẢI báo sót."""
+    with family(Rm, tmp, escape=False, linger=0) as (proc, g), mock.patch.object(Rm.T, "stop", failing_stop), \
+            mock.patch.object(Rm, "REAP_TIMEOUT", 1.0):
+        proc.wait(timeout=60)
+        left = Rm.stop_all([proc])
+        if not reported(left, g):
+            return f"cháu mồ côi {g} còn sống mà không bị báo: {left}"
+    return None
+
+
+def check_real_stop_reaps_the_tree(Rm, tmp):
+    """Công cụ dừng thật: cháu cùng nhóm, cháu ra nhóm riêng và cháu mồ côi đều bị dừng, không mục sót nào."""
+    for escape, linger in [(False, 120), (True, 120), (False, 0)]:
+        with family(Rm, tmp, escape=escape, linger=linger) as (proc, g):
+            if linger == 0:
+                proc.wait(timeout=60)
+            left = Rm.stop_all([proc])
+            if left or pid_alive(g):
+                return f"escape={escape} linger={linger}: còn sót {left}, cháu sống {pid_alive(g)}"
+    return None
+
+
+def check_reap_after_timeout(Rm, tmp):
+    """Lần chạy quá hạn (`run_child` → `reap`), `taskkill` thất bại, cháu còn sống ⇒ `Stop(6)` nêu pid cháu."""
+    log = Rm.Log(os.path.join(tmp, f"reap{time.monotonic_ns()}.log"))
+    pidfile = os.path.join(tmp, f"r{time.monotonic_ns()}.pid")
+    try:
+        with mock.patch.object(Rm.T, "stop", failing_stop), mock.patch.object(Rm, "REAP_TIMEOUT", 1.0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                Rm.run_child(log, Rm.FakeSampler(0.0), family_argv(pidfile, False, 120), None, 0.5, 0, 0, "-", "busy")
+            except Rm.Stop as e:
+                g = read_pid(pidfile)
+                if e.code != 6 or f"pid {g} " not in str(e):
+                    return f"Stop({e.code}) không nêu cháu {g}: {e}"
+                return None
+            return "lần chạy quá hạn với cháu còn sống không dừng lượt"
+    finally:
+        log.close()
+        if os.path.exists(pidfile):
+            kill_quietly(read_pid(pidfile))
+
+
+TREE_CHECKS = [check_tool_failure_grandchild, check_escaped_grandchild, check_orphan, check_real_stop_reaps_the_tree,
+               check_reap_after_timeout]
+
+
+def manual_tree_check():
+    """Kiểm tay của PM trên Windows (tài liệu mục 7, bước 6): chạy mọi kiểm của `TREE_CHECKS` với cây tiến trình thật
+    (Toolhelp32, `taskkill /T /F`, `OpenProcess`); trên Windows `start_new_session` bị bỏ qua nên ca "ra nhóm riêng"
+    giống ca cháu thường. In `TREE_CHECK <tên> ok|<chỗ sai>` mỗi kiểm và `TREE_CHECK_ALL ok|failed`; trả mã thoát."""
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for check in TREE_CHECKS:
+            try:
+                problem = check(R, tmp)
+            except Exception as e:  # noqa: BLE001 - lỗi của kiểm là kết quả sai, in ra cho PM
+                problem = f"ngoại lệ {type(e).__name__}: {e}"
+            bad += problem is not None
+            print(f"TREE_CHECK {check.__name__} {'ok' if problem is None else K.enc(problem)}", flush=True)
+    print(f"TREE_CHECK_ALL {'ok' if bad == 0 else 'failed'} platform={sys.platform}", flush=True)
+    return 0 if bad == 0 else 1
+
+
+@unittest.skipUnless(POSIX, "cây thật dùng nhóm tiến trình POSIX và `ps`; Windows: kiểm tay (tài liệu mục 7)")
+class TreeReapTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_tool_failure_with_a_living_grandchild_is_reported(self):
+        self.assertIsNone(check_tool_failure_grandchild(R, self.tmp.name))
+
+    def test_grandchild_that_left_the_group_is_reported(self):
+        self.assertIsNone(check_escaped_grandchild(R, self.tmp.name))
+
+    def test_orphan_grandchild_is_reported(self):
+        self.assertIsNone(check_orphan(R, self.tmp.name))
+
+    def test_real_stop_reaps_every_descendant(self):
+        self.assertIsNone(check_real_stop_reaps_the_tree(R, self.tmp.name))
+
+    def test_timed_out_run_with_a_living_grandchild_stops_with_code_6(self):
+        self.assertIsNone(check_reap_after_timeout(R, self.tmp.name))
+
+    def test_ps_parser(self):
+        self.assertEqual(T.parse_ps("  10     1    10 Ss\n  11    10    10 Z+\n"),
+                         {10: (1, 10, False), 11: (10, 10, True)})
+        self.assertIsNone(T.parse_ps("x y\n"))
+        rows = {10: (1, 10, False), 11: (10, 10, False), 12: (1, 10, False), 13: (12, 99, False), 14: (1, 1, False),
+                15: (10, 10, True)}
+        self.assertEqual(T.members(10, rows), {10, 11, 12, 13})
+
+
+# Đột biến của phần thu hồi (mục 1 của Codex pathb9rtx-r5): mỗi cái phải làm ít nhất một kiểm của `TREE_CHECKS` sai.
+TREE_MUTANTS = [
+    ("run.py", "chỉ kiểm cha", [("        left += tree_left(p.pid, pids, problems)\n", ""),
+                                ("    left = tree_left(proc.pid, pids, problems)\n", "    left = []\n")]),
+    ("run.py", "bỏ thu danh sách trước (liệt kê sau khi dừng)",
+     [("    pids = T.tree(proc.pid)\n    problems = T.stop(proc.pid, pids if pids is not None else {proc.pid})\n",
+       "    problems = T.stop(proc.pid, {proc.pid})\n"),
+      ("            problems.append(f\"kill: {e}\")\n    return pids, problems\n",
+       "            problems.append(f\"kill: {e}\")\n    pids = T.tree(proc.pid)\n    return pids, problems\n")]),
+    ("run.py", "tin mã thoát của công cụ dừng (không thăm dò pid)",
+     [("    alive = T.survivors(set(pids) - {root}, REAP_TIMEOUT)\n", "    alive = []\n")]),
+    ("run.py", "tiến trình con không ở nhóm riêng", [("    return subprocess.Popen(argv, **kw, **T.spawn_options())\n",
+                                                      "    return subprocess.Popen(argv, **kw)\n")]),
+    ("proctree.py", "bỏ thành viên cùng nhóm (cháu mồ côi)",
+     [("        if pgid == root and not zombie:\n", "        if False:\n")]),
+    ("proctree.py", "bỏ hậu duệ theo pid cha", [("            if ppid in found and pid not in found",
+                                                  "            if False and ppid in found and pid not in found")]),
+]
+
+
+def load_mutant(file, pairs, name):
+    path = os.path.join(HERE, file)
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    for old, new in pairs:
+        if src.count(old) != 1:
+            raise AssertionError(f"{file}: mẫu đột biến xuất hiện {src.count(old)} lần: {old!r}")
+        src = src.replace(old, new)
+    mod = types.ModuleType(name)
+    mod.__file__ = path
+    exec(compile(src, path, "exec"), mod.__dict__)  # noqa: S102 - mã của chính kit
+    return mod
+
+
+@unittest.skipUnless(POSIX, "cây thật dùng nhóm tiến trình POSIX và `ps`")
+class TreeMutationTest(unittest.TestCase):
+    def test_every_mutant_is_killed(self):
+        summary = []
+        for file, label, pairs in TREE_MUTANTS:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                mod = load_mutant(file, pairs, f"{file[:-3]}_mutant")
+                Rm, ctx = (R, mock.patch.object(R, "T", mod)) if file == "proctree.py" else (mod, contextlib.nullcontext())
+                killed = None
+                with ctx:
+                    for check in TREE_CHECKS:
+                        try:
+                            problem = check(Rm, tmp)
+                        except Exception as e:  # noqa: BLE001 - đột biến làm driver lỗi cũng là bị bắt
+                            problem = f"ngoại lệ {type(e).__name__}: {e}"
+                        if problem:
+                            killed = check.__name__
+                            break
+                self.assertIsNotNone(killed, f"đột biến sống: {label}")
+                summary.append(f"{label}: {killed}")
+        print(f"\nTREE_MUTANTS {len(summary)}/{len(TREE_MUTANTS)} bị bắt: " + " | ".join(summary), file=sys.stderr)
 
 
 BOUND = "--first-round + --rounds phải ≤ 1000000"
