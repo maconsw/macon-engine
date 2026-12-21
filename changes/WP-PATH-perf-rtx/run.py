@@ -1,13 +1,13 @@
 """Driver đo GPU thật của WP-PATH b9 trên Windows (issue #177; tài liệu `changes/WP-PATH-perf-rtx.md`).
 
 Chạy MỘT lượt đo trong khoá `gpu.lock` mà PM đã giữ bằng `pm/tools/gpu-run.sh`; driver KHÔNG lấy, tạo hay xoá khoá nào.
-gpu-run.sh xuất `MACON_GPU_LOCK` (đường dẫn khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`, `pid` là
-`$$` của chính gpu-run.sh), và ghi đúng thẻ đó làm nội dung tệp khoá. Lượt thật chỉ chạy khi tệp khoá có, nội dung (bỏ
-khoảng trắng cuối) = thẻ, VÀ tiến trình `pid` của thẻ còn sống và là tổ tiên của driver (bảng tiến trình của `ps`; trên
-Windows là `ps` của MSYS, cùng không gian pid với `$$`): khoá cũ (kể cả khi nội dung trùng biến môi trường mà gpu-run.sh
-của nó đã chết), khoá của tiến trình khác, thiếu biến hay tệp tuỳ ý đều bị từ chối (mã 2). Driver đọc lại khoá
-trước vòng đầu, sau mỗi vòng và cuối lượt (dòng `LOCK_CHECK`); khoá đổi hay mất giữa lượt (driver khác chạy cùng lúc,
-khoá bị xoá) ⇒ dừng, mã 5. Thẻ ghi ở `RTX_META lock_tag=` để parser kiểm. Ghi dữ liệu THÔ: đầu ra stdout
+Mọi phép kiểm khoá nằm ở `gpulock.py` (bảng điều kiện, không gian pid, giới hạn đã biết): driver kiểm đầu lượt
+(`begin`), NGAY TRƯỚC và NGAY SAU mỗi tiến trình dùng GPU (`Guard.with_gpu_lock`: kiểm adapter và 30 lần chạy
+`frame_report`), trước vòng đầu (`start`), sau mỗi vòng (`round<r>`) và cuối lượt (`end`); mỗi lần kiểm xác minh ĐỦ:
+tệp khoá có, nội dung = thẻ `MACON_GPU_LOCK_TAG`, tiến trình `pid=` của thẻ còn sống, là tổ tiên của driver và có dòng
+lệnh `gpu-run.sh <worktree> <tên lượt của thẻ>`. Sai trước khi mở log ⇒ mã 2, chưa ghi log; sau ⇒ dòng `LOCK_CHECK`
+của lần kiểm đó, `RTX_END status=failed`, mã 5. Dòng `LOCK_CHECK` của `start`, `round<r>`, `end` luôn được ghi; thẻ ghi
+ở `RTX_META lock_tag=` để parser kiểm. Ghi dữ liệu THÔ: đầu ra stdout
 nguyên văn của mỗi lần chạy `frame_report` (từng byte, kèm SHA-256 để parser kiểm), metadata của máy và tải nền.
 Không dùng `taskset`, `/proc`, `LP_NUM_THREADS`: tải nền đo bằng `GetSystemTimes`/`GetProcessTimes` của Windows.
 
@@ -26,12 +26,16 @@ hình `frame_report path --rounds 1 --frames 60 --first-round r --msaa M` rồi 
 --first-round r --msaa M`. Ảnh chụp CPU (`== round r start|done`) bao quanh các lần chạy của vòng; `nvidia-smi` và
 danh sách tiến trình đọc NGOÀI ảnh chụp. Cuối lượt kiểm lại phần ghim lần nữa.
 
-Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu), gồm khoá sai và HEAD/nguồn đổi
-trong lúc build; 3 adapter bị từ chối (log có `REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END
-status=failed`); 5 khoá đổi hay mất giữa lượt (log có `LOCK_CHECK` ghi nội dung khác thẻ và `RTX_END status=failed`);
-6 không thu hồi được một tiến trình con sau khi dừng nó (quá hạn chờ `REAP_TIMEOUT` sau kill; lỗi của kill nằm trong
-thông báo; log có `RTX_END status=failed` nếu đã mở); 7 HEAD hay băm nguồn đổi giữa lượt (log có `RTX_END
-status=failed`).
+Mã thoát: 0 xong; 2 đối số/điều kiện chạy sai (chưa ghi log hay log không bắt đầu), gồm khoá sai trước khi mở log
+(kể cả trong lúc build hay lúc kiểm adapter) và HEAD/nguồn đổi trong lúc build; 3 adapter bị từ chối (log có
+`REFUSED`); 4 một lần chạy lỗi hay quá hạn (log có `RTX_END status=failed`); 5 một lần kiểm khoá sau khi mở log thất
+bại (log có `LOCK_CHECK` của lần kiểm đó và `RTX_END status=failed`; thông báo có `[lock:<mã>]` của `gpulock`); 6
+không thu hồi được một tiến trình con sau khi dừng nó, trên MỌI đường thoát (`give_up`: thông báo nêu pid, lỗi của
+kill và lỗi gốc nếu đang thoát vì lỗi; log có `RTX_END status=failed` nếu đã mở); 7 HEAD hay băm nguồn đổi giữa lượt
+(log có `RTX_END status=failed`).
+
+`python run.py lock-status` (chạy qua gpu-run.sh): in kết quả một lần kiểm khoá (`LOCK_STATUS code=ok|<mã>`), pid của
+driver ở hai không gian và chuỗi tổ tiên; để PM kiểm tay trên Windows (tài liệu mục 7).
 """
 
 import argparse
@@ -40,13 +44,13 @@ import hashlib
 import json
 import os
 import platform
-import re
 import shlex
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gpulock as G  # noqa: E402
 import kitlib as K  # noqa: E402
 
 REPO = os.path.normpath(os.path.join(K.HERE, "..", ".."))
@@ -54,12 +58,10 @@ FAKE_BIN = os.path.join(K.HERE, "fake_frame_report.py")
 LINUX_PARSE = os.path.join(REPO, "changes", "WP-PATH-perf", "parse.py")
 FRAME_REPORT_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report.rs")
 FIXTURES_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report", "path_fixtures.rs")
-# Đường dẫn khoá và thẻ của lượt do công cụ PM đặt qua biến môi trường (không ghi đường dẫn máy cục bộ vào kho); thiếu thì
-# lượt thật bị từ chối.
-DEFAULT_LOCK = os.environ.get("MACON_GPU_LOCK", "")
-LOCK_TAG_ENV = "MACON_GPU_LOCK_TAG"
-# Dạng thẻ của `gpu-run.sh`: `export MACON_GPU_LOCK_TAG="gpu-$name $(date +%H:%M:%S) pid=$$"`.
-LOCK_TAG = re.compile(r"gpu-\S+ [0-9]{2}:[0-9]{2}:[0-9]{2} pid=[0-9]+")
+# Đường dẫn khoá do công cụ PM đặt qua biến môi trường (không ghi đường dẫn máy cục bộ vào kho); thiếu thì lượt thật bị
+# từ chối.
+DEFAULT_LOCK = os.environ.get(G.LOCK_ENV, "")
+HINT = "chạy qua pm/tools/gpu-run.sh (PM giữ khoá; driver không tự lấy khoá)"
 # Tiến trình build/bench mà 7.1 "Máy" không cho chạy song song (tên ảnh của Windows, so không phân biệt hoa thường).
 OTHERS = ["cargo.exe", "rustc.exe", "clippy-driver.exe", "rustdoc.exe", "frame_report.exe", "link.exe",
           "lld-link.exe", "rust-lld.exe"]
@@ -209,6 +211,10 @@ class Log:
             self.f.write(b"\n")
         self.f.flush()
 
+    @property
+    def closed(self):
+        return self.f.closed
+
     def close(self):
         self.f.close()
 
@@ -251,7 +257,7 @@ def kill_tree(proc):
 
 def stop_all(procs):
     """`kill_tree` rồi `wait` (tối đa `REAP_TIMEOUT` mỗi tiến trình) mọi tiến trình đã tạo; lỗi ở một tiến trình không
-    bỏ qua các tiến trình còn lại. Trả danh sách `pid: lỗi` của các tiến trình CHƯA thu hồi được (rỗng nếu đủ)."""
+    bỏ qua các tiến trình còn lại. Trả danh sách `pid N: lỗi` của các tiến trình CHƯA thu hồi được (rỗng nếu đủ)."""
     problems = {p.pid: kill_tree(p) for p in procs}
     left = []
     for p in procs:
@@ -262,37 +268,54 @@ def stop_all(procs):
     return left
 
 
-def reap(proc):
+def give_up(left, context, error=None):
+    """Đường thoát DUY NHẤT khi còn tiến trình con chưa thu hồi được (mục 4 của Codex pathb9rtx-r3): `Stop(6)` nêu
+    `context`, từng `pid N: lỗi kill` của `left` và lỗi gốc `error` nếu đang thoát vì lỗi (lỗi gốc thành `__cause__`,
+    không bị nuốt)."""
+    cause = f"; đang thoát vì lỗi {type(error).__name__}: {error}" if error is not None else ""
+    raise Stop(6, f"không thu hồi được tiến trình con ({context}) trong {REAP_TIMEOUT:g} s sau khi dừng nó: "
+                  f"{'; '.join(left)}{cause}: dừng lượt, kiểm tiến trình còn sót bằng tay") from error
+
+
+def reap_all(procs, context, error=None):
+    """Dừng và thu hồi `procs` (`stop_all`) trên mọi đường thoát, thường hay vì lỗi `error`. Còn sót ⇒ `give_up`
+    (`Stop(6)`); đủ ⇒ trả về, người gọi đi tiếp hay ném tiếp lỗi gốc."""
+    left = stop_all(procs)
+    if left:
+        give_up(left, context, error)
+
+
+def reap(proc, context):
     """Thu hồi `proc` đã quá hạn: `kill_tree` rồi chờ tối đa `REAP_TIMEOUT` để đọc nốt ống (một tiến trình cháu còn
-    giữ ống cũng làm `communicate` chờ). Trả `(out, err)`; không xong ⇒ `Stop(6)` kèm lỗi của kill."""
+    giữ ống cũng làm `communicate` chờ). Trả `(out, err)`; không xong ⇒ `give_up` kèm lỗi của kill."""
     problems = kill_tree(proc)
     try:
         return proc.communicate(timeout=REAP_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise Stop(6, f"không thu hồi được tiến trình con pid {proc.pid} trong {REAP_TIMEOUT:g} s sau khi dừng nó ("
-                      + ("; ".join(problems) or "kill không báo lỗi") + "): dừng lượt, kiểm tiến trình còn sót bằng tay"
-                   ) from None
+        give_up([f"pid {proc.pid}: " + ("; ".join(problems) or "kill không báo lỗi")], context)
 
 
 def run_child(log, sampler, argv, env, timeout, r, i, mode, kind):
     """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1
     (thu hồi ở `reap`: không xong ⇒ `Stop(6)`, không chờ vô hạn). Huỷ (Ctrl+C) hay lỗi khi đọc ống ⇒ dừng và thu hồi
-    cây tiến trình con rồi ném tiếp (log không có `RUN_END`, parser từ chối)."""
+    cây tiến trình con (`reap_all`: không thu hồi được ⇒ `Stop(6)` nêu pid và lỗi gốc) rồi ném tiếp lỗi gốc (log không
+    có `RUN_END`, parser từ chối)."""
     log.line(f"=== round {r} run {i} mode {mode} kind {kind} argv={K.enc(shlex.join(argv))}")
     token = sampler.start_child()
     t0 = time.perf_counter_ns()
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
     timed_out = False
+    context = f"vòng {r} lần {i} {mode} {kind}"
     try:
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            out, err = reap(proc)
+            out, err = reap(proc, context)
     except Stop:
         raise
-    except BaseException:
-        stop_all([proc])
+    except BaseException as e:
+        reap_all([proc], context, e)
         raise
     wall = time.perf_counter_ns() - t0
     cpu = sampler.child_cpu(proc, token)
@@ -418,14 +441,22 @@ def nvsmi(log, phase):
         log.line(f"NVSMI phase={phase} ok=1 text={K.enc(out)}")
 
 
-def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None, seconds=None, pin=None):
-    """Dòng `RTX_META`. `tag`: thẻ khoá của lượt (đã kiểm ở `check_lock`) hay None (thước đo, `--fake` ngoài khoá):
-    `lock` = nội dung tệp khoá đọc lúc này, `lock_tag` = thẻ; None ⇒ cả hai `-`. `seconds`: thời lượng mỗi lần chạy
-    busy của thước đo (cùng chữ với `--seconds` mà lần chạy busy nhận và in lại), `-` ở lượt measure. `pin`: phần ghim
-    trước build của lượt measure (`source_pin`); None ⇒ đọc lúc này (thước đo)."""
+def utc_now():
+    """Giờ UTC tới micro giây (`2026-12-21T10:00:00.123456Z`), cho `started`/`ended` (mục 6 của Codex pathb9rtx-r3:
+    giờ tới giây để hai lượt chồng nhau trong cùng một giây lọt qua [run.overlap])."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None, pin=None, started=None):
+    """Dòng `RTX_META`. `guard`: khoá của lượt (`gpulock.Guard`) hay None (thước đo): lượt giữ khoá ghi `lock` = nội
+    dung tệp khoá ở lần kiểm khoá gần nhất, `lock_tag` = thẻ; ngoài khoá ⇒ cả hai `-`. `seconds`: thời lượng mỗi lần
+    chạy busy của thước đo (cùng chữ với `--seconds` mà lần chạy busy nhận và in lại), `-` ở lượt measure. `pin`: phần
+    ghim trước build của lượt measure (`source_pin`); None ⇒ đọc lúc này (thước đo). `started`: giờ bắt đầu lượt
+    (`utc_now` lúc bắt đầu `measure`, trước build và kiểm adapter); None ⇒ lúc này."""
     pin = pin or source_pin()
     head, clean = pin["head"], pin["tree_clean"]
-    lock = (read_lock(args.lock_file) or "") if tag else ""
+    tag = guard.tag if guard is not None else None
+    lock = (guard.content or "") if tag else ""
     fields = [
         ("meta", 1), ("kind", kind), ("run", run),
         ("rounds", K.ROUNDS if kind == "measure" else len(K.GAUGE_SPINNERS)),
@@ -441,7 +472,7 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, tag=None, seconds=None, p
         ("ac_power", ac_power()), ("expect_adapter", K.enc(args.expect_adapter)),
         ("lock", K.enc(lock)), ("lock_tag", K.enc(tag or "")),
         ("target_dir", K.enc(os.environ.get("CARGO_TARGET_DIR", "-"))),
-        ("started", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        ("started", started or utc_now()),
     ]
     return "RTX_META " + kv(fields)
 
@@ -537,111 +568,78 @@ def open_log(args, name):
     return path
 
 
-def read_lock(path):
-    """Nội dung tệp khoá, bỏ khoảng trắng cuối (`echo` của gpu-run.sh thêm LF); None nếu không có tệp hay không đọc
-    được. CHỈ đọc: driver không tạo, ghi hay xoá khoá."""
-    if not path:
-        return None
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read().rstrip()
-    except OSError:
-        return None
+class Lot:
+    """Một lượt `measure`: khoá (`gpulock.Guard`), đường dẫn log và log (None tới khi mở: kiểm khoá sai trước đó ⇒ mã
+    2, sau ⇒ mã 5)."""
+
+    def __init__(self, guard):
+        self.guard, self.path, self.log = guard, None, None
 
 
-def process_table():
-    """`({pid: pid cha}, pid của driver)` trong CÙNG không gian pid với `$$` của gpu-run.sh, hay None nếu không đọc
-    được. Windows: `ps -l` của MSYS (cột PID, PPID, PGID, WINPID; tiến trình Windows gốc như python.exe do bash của MSYS
-    tạo cũng có dòng, WINPID = pid Windows của nó), driver là dòng có WINPID = `os.getpid()`; không có dòng đó (driver
-    không chạy từ bash của MSYS) ⇒ pid của driver là None. Nơi khác: `ps -A -o pid=,ppid=` (POSIX), driver là
-    `os.getpid()`. Không dùng `/proc`."""
-    win = sys.platform == "win32"
-    out = capture(["ps", "-l"] if win else ["ps", "-A", "-o", "pid=,ppid="])
-    if out is None:
-        return None
-    table, me = {}, None if win else os.getpid()
-    for line in out.splitlines()[1 if win else 0:]:
-        cols = line.split()
-        if cols and not cols[0].isdigit():  # cột trạng thái một chữ của `ps -l` (MSYS) ở đầu dòng, nếu có
-            cols = cols[1:]
-        try:
-            pid, ppid = int(cols[0]), int(cols[1])
-            winpid = int(cols[3]) if win else None
-        except (IndexError, ValueError):
-            return None
-        table[pid] = ppid
-        if win and winpid == os.getpid():
-            me = pid
-    return table, me
-
-
-def lock_owner_problem(tag):
-    """Mục 4 của Codex pathb9rtx-r2: thẻ đúng nội dung chưa đủ (một khoá cũ có thể trùng biến môi trường). Tiến trình
-    `pid=` của thẻ (`$$` của gpu-run.sh) phải còn sống VÀ là tổ tiên (cha, ông...) của driver. Trả lý do (chữ) hay
-    None."""
-    pid = int(tag.rsplit("pid=", 1)[1])
-    result = process_table()
-    if result is None:
-        return "không đọc được bảng tiến trình (`ps`): không kiểm được tiến trình giữ khoá"
-    table, me = result
-    if pid not in table:
-        return f"tiến trình giữ khoá pid={pid} không còn chạy (khoá cũ bị bỏ lại)"
-    if me is None:
-        return "không thấy driver trong bảng tiến trình của `ps` (driver phải chạy từ gpu-run.sh, qua bash của MSYS)"
-    seen, p = {me}, table.get(me)
-    while p is not None and p not in seen:
-        if p == pid:
-            return None
-        seen.add(p)
-        p = table.get(p)
-    return f"tiến trình pid={pid} còn chạy nhưng không phải tổ tiên của driver (không phải gpu-run.sh của lượt này)"
-
-
-def check_lock(args):
-    """Khoá GPU của lượt (mục 2 của Codex pathb9rtx-r1, mục 4 của r2). Trả thẻ (chuỗi), hay None khi `--fake` chạy ngoài
-    khoá (không có `MACON_GPU_LOCK_TAG`). Lượt thật: thiếu `MACON_GPU_LOCK` hay `MACON_GPU_LOCK_TAG`, thẻ sai dạng, không
-    có tệp khoá, nội dung tệp khoá khác thẻ (khoá của tiến trình khác, tệp tuỳ ý), hay tiến trình giữ khoá không còn
-    hoặc không phải tổ tiên của driver (`lock_owner_problem`: khoá cũ, kể cả khi trùng thẻ) ⇒ `Stop(2)`. `--fake` có
-    thẻ thì kiểm y như lượt thật (để thử đường khoá trong gpu-run.sh mà không cần GPU)."""
-    tag = os.environ.get(LOCK_TAG_ENV, "")
-    if args.fake and not tag:
-        return None
-    hint = "chạy qua pm/tools/gpu-run.sh (PM giữ khoá; driver không tự lấy khoá)"
+def open_guard(args):
+    """Khoá của lượt (`gpulock.Guard`) từ biến môi trường của gpu-run.sh; chưa kiểm tệp khoá (đó là việc của
+    `Guard.check`). `--fake` không có `MACON_GPU_LOCK_TAG` ⇒ `Guard` ngoài khoá (mọi lần kiểm không làm gì). Lượt thật
+    hay `--fake` có thẻ: thiếu `MACON_GPU_LOCK` hay `MACON_GPU_LOCK_TAG`, thẻ sai dạng ⇒ `Stop(2)`."""
+    tag = os.environ.get(G.TAG_ENV, "")
+    if getattr(args, "fake", False) and not tag:
+        return G.Guard(None, None)
     if not args.lock_file:
-        raise Stop(2, f"thiếu MACON_GPU_LOCK (đường dẫn khoá): {hint}")
+        raise Stop(2, f"thiếu {G.LOCK_ENV} (đường dẫn khoá): {HINT}")
     if not tag:
-        raise Stop(2, f"thiếu {LOCK_TAG_ENV} (thẻ của lượt giữ khoá): {hint}")
-    if not LOCK_TAG.fullmatch(tag):
-        raise Stop(2, f"{LOCK_TAG_ENV}={tag!r} sai dạng `gpu-<tên> HH:MM:SS pid=<pid>`: {hint}")
-    content = read_lock(args.lock_file)
-    if content is None:
-        raise Stop(2, f"không thấy khoá {args.lock_file!r}: {hint}")
-    if content != tag:
-        raise Stop(2, f"khoá {args.lock_file!r} ghi {content!r}, khác thẻ của lượt này {tag!r} (khoá cũ, khoá của tiến "
-                      f"trình khác hay tệp không phải khoá): {hint}")
-    problem = lock_owner_problem(tag)
-    if problem:
-        raise Stop(2, f"khoá {args.lock_file!r} (thẻ {tag!r}): {problem}: {hint}")
-    return tag
+        raise Stop(2, f"thiếu {G.TAG_ENV} (thẻ của lượt giữ khoá): {HINT}")
+    if not G.TAG.fullmatch(tag):
+        raise Stop(2, f"{G.TAG_ENV}={tag!r} sai dạng `gpu-<tên> HH:MM:SS pid=<pid>`: {HINT}")
+    return G.Guard(args.lock_file, tag)
 
 
-def recheck_lock(log, path, args, tag, phase):
-    """Dòng `LOCK_CHECK phase=<phase> tag=<nội dung tệp khoá lúc này>`; nội dung khác thẻ (khoá bị xoá, bị ghi đè bởi
-    một gpu-run.sh khác, hay hai driver cùng chạy) ⇒ kết thúc lượt `failed`, `Stop(5)`. Không có thẻ ⇒ không làm gì."""
-    if tag is None:
-        return
-    content = read_lock(args.lock_file)
-    log.line(f"LOCK_CHECK phase={phase} tag={K.enc(content or '')}")
-    if content != tag:
-        finish(log, path, "failed")
-        raise Stop(5, f"khoá đổi hay mất giữa lượt ({phase}): tệp ghi {content!r}, thẻ của lượt {tag!r}")
+def lock_lost(lot, e):
+    """Một lần kiểm khoá thất bại (`gpulock.LockLost`). Log chưa mở ⇒ `Stop(2)` (chưa ghi log). Log đã mở ⇒ dòng
+    `LOCK_CHECK phase=<điểm kiểm> tag=<nội dung tệp khoá>` của lần kiểm đó, `RTX_END status=failed`, `Stop(5)`."""
+    msg = f"khoá {lot.guard.path!r} (thẻ {lot.guard.tag!r}) sai ở điểm kiểm {e.phase} [lock:{e.code}]: {e.text}"
+    if lot.log is None:
+        raise Stop(2, f"{msg}: {HINT}")
+    lot.log.line(f"LOCK_CHECK phase={e.phase} tag={K.enc(e.content or '')}")
+    finish(lot.log, lot.path, "failed")
+    raise Stop(5, f"khoá đổi hay mất giữa lượt: {msg}")
+
+
+def checkpoint(lot, phase):
+    """Điểm kiểm khoá không gắn với một tiến trình (`begin`, `start`, `round<r>`, `end`). Log đã mở và lượt giữ khoá ⇒
+    dòng `LOCK_CHECK phase=<phase> tag=<nội dung tệp khoá>` (parser kiểm [lock.held] trên `start`, `round<r>`, `end`)."""
+    try:
+        content = lot.guard.check(phase)
+    except G.LockLost as e:
+        lock_lost(lot, e)
+    if lot.log is not None and lot.guard.tag is not None:
+        lot.log.line(f"LOCK_CHECK phase={phase} tag={K.enc(content or '')}")
+
+
+def gpu_process(lot, label, spawn):
+    """MỌI tiến trình dùng GPU của lượt đi qua đây (`Guard.with_gpu_lock`): kiểm khoá ngay trước khi tạo tiến trình
+    (`pre_<label>`) và ngay sau khi nó thoát (`post_<label>`); sai ⇒ `lock_lost`."""
+    try:
+        return lot.guard.with_gpu_lock(label, spawn)
+    except G.LockLost as e:
+        lock_lost(lot, e)
 
 
 def finish(log, path, status):
-    ended = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    log.line(f"RTX_END status={status} ended={ended}")
+    """`RTX_END status=<status> ended=<giờ>` rồi đóng log; log đã đóng (một đường thoát trước đã kết thúc nó) ⇒ không
+    làm gì."""
+    if log.closed:
+        return
+    log.line(f"RTX_END status={status} ended={utc_now()}")
     log.close()
     say(f"RTX_LOG path={path} sha256={sha_or_dash(path)} status={status}")
+
+
+def adapter_check(argv, env, timeout):
+    """`frame_report path-gpu --adapter-only`: `(mã thoát, stdout)`; quá hạn ⇒ `Stop(2)` (chưa mở log)."""
+    try:
+        p = subprocess.run(argv, capture_output=True, env=env, cwd=REPO, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise Stop(2, f"kiểm adapter quá hạn: {e}") from e
+    return p.returncode, p.stdout
 
 
 def child_argv(exe, kind, r, mode):
@@ -651,13 +649,18 @@ def child_argv(exe, kind, r, mode):
 
 
 def cmd_measure(args):
+    """Một lượt đo (docstring của mô-đun). Điểm kiểm khoá theo thứ tự: `begin`, `pre_adapter`/`post_adapter` quanh lần
+    kiểm adapter (sau build: khoá mất trong lúc build bị bắt ở `pre_adapter`, TRƯỚC khi tạo tiến trình dùng GPU),
+    `start`, rồi mỗi vòng r: `pre_r<r>_<i>`/`post_r<r>_<i>` quanh lần chạy thứ i và `round<r>`; cuối là `end`."""
+    started = utc_now()
     if args.run not in K.RUNS:
         raise Stop(2, f"--run phải là một trong {K.RUNS}")
     if args.fake_counters and not args.fake:
         raise Stop(2, "--fake-counters chỉ dùng với --fake (lượt thật cần bộ đếm Windows)")
-    tag = check_lock(args)
+    lot = Lot(open_guard(args))
+    checkpoint(lot, "begin")
     sampler = make_sampler(args)
-    path = open_log(args, f"rtx-{args.run}.log")
+    lot.path = open_log(args, f"rtx-{args.run}.log")
     env = child_env(args)
     # Mục 5 của Codex pathb9rtx-r2: ghim HEAD và băm nguồn TRƯỚC build; metadata ghi đúng phần đã ghim.
     pin = source_pin()
@@ -674,56 +677,59 @@ def cmd_measure(args):
     if changed:
         raise Stop(2, f"HEAD hay nguồn đổi trong lúc build ({changed}): tệp chạy không chắc là của HEAD đã ghim")
     check = [*exe, "path-gpu", "--adapter-only", "--msaa", "off"]
-    try:
-        p = subprocess.run(check, capture_output=True, env=env, cwd=REPO, timeout=args.child_timeout)
-    except subprocess.TimeoutExpired as e:
-        raise Stop(2, f"kiểm adapter quá hạn: {e}") from e
-    refusal = adapter_refusal(p.stdout, args.expect_adapter) if p.returncode == 0 else f"mã thoát {p.returncode}"
-    log = Log(path)
-    log.line(meta_line("measure", args.run, args, sampler, bin_sha, args.fake, tag, pin=pin))
+    code, stdout = gpu_process(lot, "adapter", lambda: adapter_check(check, env, args.child_timeout))
+    refusal = adapter_refusal(stdout, args.expect_adapter) if code == 0 else f"mã thoát {code}"
+    lot.log = log = Log(lot.path)
+    log.line(meta_line("measure", args.run, args, sampler, bin_sha, args.fake, lot.guard, pin=pin, started=started))
     log.line(f"ADAPTER_CHECK begin argv={K.enc(shlex.join(check))}")
-    log.raw(p.stdout)
-    log.line(f"ADAPTER_CHECK end exit={p.returncode} stdout_sha256={hashlib.sha256(p.stdout).hexdigest()}")
+    log.raw(stdout)
+    log.line(f"ADAPTER_CHECK end exit={code} stdout_sha256={hashlib.sha256(stdout).hexdigest()}")
     if refusal:
         log.line(f"REFUSED reason={K.enc(refusal)}")
-        finish(log, path, "refused")
+        finish(log, lot.path, "refused")
         raise Stop(3, f"TỪ CHỐI đo: {refusal}")
     nvsmi(log, "start")
     n, names = others(args.fake)
     log.line(f"OTHERS_START={n} names={names}")
     if n:
         say(f"CẢNH BÁO: có tiến trình build/bench khác ({names}); lượt này sẽ bị parser loại (7.1 Máy)")
-    recheck_lock(log, path, args, tag, "start")
+    checkpoint(lot, "start")
     children = 0
     for r in range(K.ROUNDS):
         snapshot(log, sampler, r, "start", children)
         for i, (mode, kind) in enumerate(K.schedule(r)):
+            argv = child_argv(exe, kind, r, mode)
+
+            def one():
+                return run_child(log, sampler, argv, env, args.child_timeout, r, i, mode, kind)
+
             try:
-                code, cpu = run_child(log, sampler, child_argv(exe, kind, r, mode), env, args.child_timeout, r, i,
-                                      mode, kind)
+                code, cpu = gpu_process(lot, f"r{r}_{i}", one)
             except Stop:
-                finish(log, path, "failed")
+                finish(log, lot.path, "failed")
                 raise
             children += cpu
             sampler.children = children
             if code != 0:
-                finish(log, path, "failed")
+                finish(log, lot.path, "failed")
                 raise Stop(4, f"vòng {r} lần {i} ({mode} {kind}) lỗi, mã {code}")
         snapshot(log, sampler, r, "done", children)
         nvsmi(log, f"round{r}")
-        recheck_lock(log, path, args, tag, f"round{r}")
+        checkpoint(lot, f"round{r}")
     n, names = others(args.fake)
     log.line(f"OTHERS_END={n} names={names}")
-    recheck_lock(log, path, args, tag, "end")
+    checkpoint(lot, "end")
     changed = pin_change(pin)
     if changed:
-        finish(log, path, "failed")
+        finish(log, lot.path, "failed")
         raise Stop(7, f"HEAD hay nguồn đổi giữa lượt ({changed}): số đo không gắn được với HEAD đã ghim")
-    finish(log, path, "ok")
+    finish(log, lot.path, "ok")
     return 0
 
 
 def cmd_gauge(args):
+    """Thước đo tải nền: CPU, không tiến trình nào dùng GPU (`busy`, `spin` là Python), nên chạy NGOÀI khoá GPU
+    (`lock=- lock_tag=-`, parser đòi [meta.lock])."""
     seconds = args.seconds
     if seconds != K.GAUGE_SECONDS and not args.fake:
         raise Stop(2, f"--seconds chỉ đổi được ở --fake (đăng ký: {K.GAUGE_SECONDS} s)")
@@ -737,6 +743,7 @@ def cmd_gauge(args):
     me = os.path.abspath(__file__)
     for r, k in enumerate(K.GAUGE_SPINNERS):
         spinners = []
+        context = f"tiến trình bận của vòng {r} thước đo"
         try:
             # Tạo từng tiến trình bận TRONG khối bảo vệ: tạo cái sau lỗi thì cái đã tạo vẫn bị dừng ở `except`.
             for _ in range(k):
@@ -751,17 +758,22 @@ def cmd_gauge(args):
             sampler.children = children
             snapshot(log, sampler, r, "done", children)
         except BaseException as e:
-            stop_all(spinners)
             sampler.set_external(0)
+            try:
+                reap_all(spinners, context, e)
+            except Stop:
+                finish(log, path, "failed")
+                raise
             if isinstance(e, Stop):
                 finish(log, path, "failed")
             raise
         # Tiến trình bận còn sót sẽ thành tải ngoài của vòng sau: không thu hồi được ⇒ dừng (mã 6), không đo tiếp.
-        left = stop_all(spinners)
         sampler.set_external(0)
-        if left:
+        try:
+            reap_all(spinners, context)
+        except Stop:
             finish(log, path, "failed")
-            raise Stop(6, f"không thu hồi được tiến trình bận của vòng {r} thước đo: {'; '.join(left)}")
+            raise
         if code != 0:
             finish(log, path, "failed")
             raise Stop(4, f"vòng {r} của thước đo lỗi, mã {code}")
@@ -791,9 +803,26 @@ def cmd_spin(_args):
         pass
 
 
+def cmd_lock_status(args):
+    """Kiểm tay (tài liệu mục 7): một lần kiểm khoá đủ như lượt thật, in `LOCK_STATUS code=ok|<mã>`, pid của driver
+    (Python và không gian của `ps`) và chuỗi tổ tiên với dòng lệnh. Không đụng GPU, không ghi gì. Khoá sai ⇒ mã 2."""
+    guard = open_guard(args)
+    for line in G.describe(guard.path, guard.tag):
+        say(f"LOCK_STATUS {line}")
+    try:
+        guard.check("status")
+    except G.LockLost as e:
+        say(f"LOCK_STATUS code={e.code} text={e.text}")
+        return 2
+    say("LOCK_STATUS code=ok")
+    return 0
+
+
 def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("lock-status")
+    p.add_argument("--lock-file", default=DEFAULT_LOCK)
     for name in ("measure", "gauge"):
         p = sub.add_parser(name)
         p.add_argument("--out", required=True)
@@ -822,7 +851,8 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", newline="\n")
     args = parser().parse_args(argv)
     try:
-        return {"measure": cmd_measure, "gauge": cmd_gauge, "busy": cmd_busy, "spin": cmd_spin}[args.cmd](args)
+        return {"measure": cmd_measure, "gauge": cmd_gauge, "busy": cmd_busy, "spin": cmd_spin,
+                "lock-status": cmd_lock_status}[args.cmd](args)
     except Stop as e:
         say(f"RTX_STOP code={e.code} reason={K.enc(str(e))}")
         print(f"lỗi: {e}", file=sys.stderr)

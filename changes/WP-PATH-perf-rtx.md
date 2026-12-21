@@ -10,12 +10,14 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | tệp | vai trò |
 |---|---|
 | `run.py` | driver: một lượt đo (`measure`) hay thước đo tải nền (`gauge`), ghi log THÔ |
+| `gpulock.py` | NƠI DUY NHẤT kiểm khoá GPU: bảng điều kiện, `Guard.with_gpu_lock` quanh mọi tiến trình dùng GPU (mục 3.3) |
 | `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
 | `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng, định danh adapter |
 | `test_property.py` | mô hình tham chiếu ngẫu nhiên viết độc lập, đột biến cấu trúc và văn bản |
-| `test_run.py` | lịch, mã hoá, từ chối adapter, khoá và chủ khoá, thu hồi tiến trình, ghim HEAD, chạy trọn `--fake` |
+| `test_run.py` | lịch, mã hoá, từ chối adapter, khoá (tệp, thẻ), thu hồi tiến trình, ghim HEAD, chạy trọn `--fake` |
+| `test_gpulock.py` | bảng trạng thái khoá × điểm kiểm, mô hình tham chiếu ngẫu nhiên, đột biến, gpu-run.sh giả với `ps` thật |
 
 ## 1. Điều gì đo, điều gì kết luận
 
@@ -171,20 +173,43 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
 ```
 
 - Chạy P2 sau khi P1 xong, không cùng lúc. Nên nghỉ 5–10 phút giữa hai lượt để GPU nguội.
-- `gpu-run.sh` lấy `gpu.lock`, đặt `CARGO_TARGET_DIR=<worktree>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
-  `results/gpu-<tên>.log`, xoá khoá và `target-gpu` khi xong. Nó xuất hai biến cho driver: `MACON_GPU_LOCK` (đường dẫn
-  khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`), và ghi đúng thẻ đó làm nội dung tệp khoá.
-- Driver chỉ ĐỌC tệp khoá, không tạo, sửa hay xoá nó. Lượt thật chạy khi tệp khoá có, nội dung (bỏ khoảng trắng cuối)
-  bằng thẻ, VÀ tiến trình `pid=` của thẻ (`$$` của gpu-run.sh) còn sống và là tổ tiên của driver. Driver đọc bảng tiến
-  trình bằng `ps -l` của MSYS (Git Bash), cùng không gian pid với `$$`; python.exe do bash của MSYS tạo cũng có dòng ở
-  đó (cột WINPID = pid Windows của nó), nên driver đi ngược chuỗi PPID tới gpu-run.sh. Thiếu một trong hai biến, thẻ sai
-  dạng, không có tệp, khoá cũ (thẻ của lần gpu-run.sh trước, kể cả khi nội dung TRÙNG biến môi trường mà gpu-run.sh đó
-  đã chết), khoá của tiến trình khác, tệp tuỳ ý, hay driver không chạy từ bash của MSYS (không thấy nó trong bảng của
-  `ps`) ⇒ từ chối, mã 2, chưa ghi log.
-- Driver đọc lại khoá trước vòng đầu, sau mỗi vòng và cuối lượt (dòng `LOCK_CHECK`). Khoá đổi hay mất giữa lượt ⇒ dừng,
-  mã 5, `RTX_END status=failed`. Parser kiểm lại các dòng này [lock.held] và, ở `--verdict`, khoảng
-  `[started, ended]` của P1 và P2 không chồng nhau [run.overlap]: hai driver chạy cùng lúc trong CÙNG một khoá (cùng
-  thẻ) bị bắt ở đây, vì khoá của chúng còn nguyên.
+- `gpu-run.sh` lấy `gpu.lock` NGUYÊN TỬ (noclobber: tạo tệp độc quyền; khoá đang có thì chờ), ghi thẻ
+  `gpu-<tên> HH:MM:SS pid=<pid>` (giờ lấy khoá, `pid` = `$$` của gpu-run.sh) làm nội dung tệp khoá, đặt
+  `CARGO_TARGET_DIR=<worktree>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi `results/gpu-<tên>.log`, và khi thoát (kể cả bị
+  ngắt) chỉ xoá khoá nếu nội dung vẫn là thẻ của nó, rồi xoá `target-gpu`. Nó xuất hai biến cho driver:
+  `MACON_GPU_LOCK` (đường dẫn khoá) và `MACON_GPU_LOCK_TAG` (thẻ). Khoá có ⇒ chính là của lượt gpu-run.sh đang giữ; hai
+  lượt không thể cùng giữ.
+- Driver chỉ ĐỌC tệp khoá, không tạo, sửa hay xoá nó, và mọi phép kiểm khoá nằm ở `gpulock.py` (mục 1-3 của Codex
+  pathb9rtx-r3). Mỗi lần kiểm xác minh ĐỦ, theo thứ tự (điều đầu tiên sai là lý do, mã trong ngoặc):
+
+  | điều kiện | mã khi sai |
+  |---|---|
+  | tệp khoá có | `absent` |
+  | nội dung (bỏ khoảng trắng cuối) = thẻ | `other` |
+  | đọc được bảng tiến trình (`ps`) | `no_table` |
+  | tiến trình `pid=` của thẻ còn sống | `dead` |
+  | thấy driver trong bảng | `no_driver` |
+  | tiến trình đó là tổ tiên của driver | `not_ancestor` |
+  | dòng lệnh của nó là `[bash\|sh] .../gpu-run.sh <worktree> <tên lượt của thẻ>` | `not_gpu_run` |
+  | đọc lại tệp khoá sau khi đọc bảng: vẫn đúng thẻ | `absent`/`other` |
+
+- Điểm kiểm, theo thứ tự: `begin` (đầu lượt), `pre_adapter`/`post_adapter` (ngay trước và ngay sau lần kiểm adapter,
+  tức sau build: khoá mất trong lúc build bị bắt TRƯỚC khi tạo tiến trình dùng GPU), `start` (trước vòng đầu), với mỗi
+  lần chạy i của vòng r `pre_r<r>_<i>`/`post_r<r>_<i>` (ngay trước khi tạo tiến trình, ngay sau khi nó thoát),
+  `round<r>` (sau vòng r) và `end`. Mọi tiến trình dùng GPU (kiểm adapter, 30 lần chạy `frame_report`) đi qua MỘT hàm,
+  `Guard.with_gpu_lock`. Thước đo (`gauge`) không chạy tiến trình nào dùng GPU và chạy ngoài khoá; `nvidia-smi` chỉ đọc
+  bộ đếm của driver GPU, không vẽ, và chạy giữa hai điểm kiểm.
+- Kiểm sai trước khi mở log (`begin`, `pre_adapter`, `post_adapter`) ⇒ mã 2, chưa ghi log. Sau đó ⇒ dòng
+  `LOCK_CHECK phase=<điểm kiểm> tag=<nội dung tệp khoá>`, `RTX_END status=failed`, mã 5; thông báo có
+  `điểm kiểm <điểm> [lock:<mã>]`. Dòng `LOCK_CHECK` của `start`, `round<r>`, `end` luôn được ghi (của `pre_`/`post_`
+  chỉ khi sai). Parser kiểm lại các dòng này [lock.held] và, ở `--verdict`, khoảng `[started, ended]` của P1 và P2
+  không chồng nhau [run.overlap]: hai driver chạy cùng lúc trong CÙNG một khoá (cùng thẻ) bị bắt ở đây, vì khoá của
+  chúng còn nguyên. `started` lấy lúc bắt đầu `measure` (trước build và kiểm adapter), `started` và `ended` ghi tới
+  micro giây; log cũ ghi tới giây được so thận trọng (mục 6 của Codex pathb9rtx-r3).
+- Không gian pid (mục 5 của Codex pathb9rtx-r3): trên Windows, `$$` của gpu-run.sh (pid trong thẻ) và cột PID/PPID
+  của `ps -e -f`, `ps -e -l` (MSYS) là pid MSYS; `os.getpid()` của Python là pid Windows (cột WINPID của `ps -e -l`).
+  Driver đổi pid Windows của nó sang pid MSYS (`gpulock.msys_pid`), rồi đi chuỗi PPID và đọc dòng lệnh ở `ps -e -f`.
+  Trên POSIX chỉ có một không gian (`ps -A -ww -o pid=,ppid=,args=`).
 - `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.
 - Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.
 - Thời gian dự kiến cho mỗi lượt (ước lượng, chưa đo trên máy này):
@@ -199,11 +224,11 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | mã | nghĩa |
 |---|---|
 | 0 | xong |
-| 2 | điều kiện chạy sai: không Windows, khoá sai hay chủ khoá không phải tổ tiên còn sống (mục 3.3), cây bẩn, HEAD/nguồn đổi trong lúc build, build lỗi, log đã có |
+| 2 | điều kiện chạy sai: không Windows, khoá sai trước khi mở log (mục 3.3: kể cả khoá mất trong lúc build hay lúc kiểm adapter), cây bẩn, HEAD/nguồn đổi trong lúc build, build lỗi, log đã có |
 | 3 | adapter bị TỪ CHỐI: tên do bộ vẽ báo là adapter phần mềm (WARP/llvmpipe/lavapipe) hay không chứa `RTX 5060`, chạy với `--software`, hay dòng config tuyên bố điều bộ vẽ không cho biết (backend khác `unverified`, trường của một lần chọn adapter riêng). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
-| 5 | khoá GPU đổi hay mất giữa lượt (`LOCK_CHECK` ghi nội dung khác thẻ) |
-| 6 | không thu hồi được một tiến trình con sau khi dừng nó: sau quá hạn, driver dừng cây tiến trình rồi chờ tối đa 30 s (`REAP_TIMEOUT`); hết hạn thì dừng lượt, thông báo nêu pid và lỗi của `taskkill`/`kill`. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
+| 5 | một lần kiểm khoá sau khi mở log thất bại (mục 3.3: khoá mất, đổi, chủ khoá chết hay không còn là gpu-run.sh tổ tiên...; `LOCK_CHECK` của lần kiểm đó, thông báo có `[lock:<mã>]`) |
+| 6 | không thu hồi được một tiến trình con sau khi dừng nó, trên MỌI đường thoát (quá hạn, Ctrl+C, lỗi tạo tiến trình bận): driver dừng cây tiến trình rồi chờ tối đa 30 s (`REAP_TIMEOUT`); hết hạn thì dừng lượt, thông báo nêu pid, lỗi của `taskkill`/`kill` và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
 | 7 | HEAD hay SHA-256 nguồn đổi giữa lượt (mục 3.0) |
 
 ### 3.4 Kết luận
@@ -240,7 +265,7 @@ Một lượt `measure` có hai phần.
 - SHA-256 của `frame_report.rs`, `path_fixtures.rs` và tệp chạy;
 - host, OS, Python, tên CPU, số luồng, `rustc -V`;
 - chế độ năng lượng, nguồn điện, adapter mong đợi, nội dung tệp khoá (`lock`) và thẻ của lượt (`lock_tag`),
-  `CARGO_TARGET_DIR`, giờ UTC bắt đầu; `counters` (`windows` hay `fake`).
+  `CARGO_TARGET_DIR`, giờ UTC bắt đầu (tới micro giây, lấy lúc bắt đầu `measure`, trước build); `counters` (`windows` hay `fake`).
 
 **Các khối theo thứ tự**:
 
@@ -347,9 +372,38 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   Nếu chủ dự án muốn xác minh backend (và định danh của phần burst), cần một accessor công khai, ví dụ
   `Renderer::adapter_backend()` hay một `adapter_info()` trả bản sao thông tin adapter của bộ vẽ, cộng một đường cho
   headless. Đó là API công khai mới: đề xuất xin duyệt riêng, không làm trong bộ công cụ này.
-- **Kiểm chủ khoá cần `ps` của MSYS**: driver tìm chính nó trong `ps -l` theo WINPID. Chạy driver từ PowerShell hay
-  cmd (không qua bash của MSYS) thì không có dòng đó và lượt thật bị từ chối (mã 2). Đã thử trên máy dev: chuỗi PPID qua
-  `timeout` và `bash -c` vẫn dẫn về `$$` của bash ngoài cùng; chưa chạy qua `gpu-run.sh` thật.
+- **Quyền sở hữu khoá: giới hạn đã biết, không phải bảo đảm.** Driver không chứng minh được theo nghĩa mật mã rằng
+  khoá là của lượt này. Nó tin khoá khi: thẻ khớp biến `MACON_GPU_LOCK_TAG`, tiến trình `pid=` của thẻ còn sống, là tổ
+  tiên của driver, có dòng lệnh `gpu-run.sh <worktree> <tên lượt của thẻ>`, và khoá do gpu-run.sh tạo nguyên tử. Ai đó
+  tự ghi tay một thẻ khớp biến môi trường rồi chạy driver dưới một script tên `gpu-run.sh` (hay dưới gpu-run.sh thật với
+  tệp khoá ghi tay) thì driver VẪN tin. Cách phát hiện lách: `results/gpu-<tên>.log` của gpu-run.sh thật phải có cho
+  đúng tên lượt và giờ trong `RTX_META lock_tag=`, dòng `== gpu-run <tên>` ở đầu log đó trùng HEAD của lượt, và không
+  có hai log gpu-run chồng thời gian. Khoá mất rồi trở lại đúng thẻ GIỮA hai lần kiểm thì không thấy được (không lần
+  kiểm nào rơi vào khoảng đó; `test_gpulock` có ca này và mô hình ghi nó là "đúng").
+- **Kiểm chủ khoá cần `ps` của MSYS**: driver tìm chính nó trong `ps -e -l` theo WINPID và đọc dòng lệnh ở `ps -e -f`
+  (MSYS in dòng lệnh đầy đủ, không dấu nháy; thử trên máy dev 2026-12-21: `bash /.../watch.sh 300` hiện đủ đối số).
+  Chạy driver từ PowerShell hay cmd (không qua bash của MSYS) thì không có dòng đó và lượt thật bị từ chối (mã 2,
+  `no_driver`). Worktree có khoảng trắng làm lệch đối số của dòng lệnh ⇒ `not_gpu_run` (từ chối).
+- **CHƯA KIỂM TRÊN WINDOWS VỚI gpu-run.sh THẬT**: test tự động của phần khoá chạy trên home1 (POSIX, gpu-run.sh giả).
+  Trên máy dev (Git Bash, Python 3.10, 2026-12-21) chỉ mới kiểm tay `lock-status` dưới gpu-run.sh GIẢ của
+  `test_gpulock.STUB`: `ps_pid` đổi đúng (pid Windows 50908 ⇒ pid MSYS 749845), chuỗi tổ tiên tới
+  `bash .../gpu-run.sh <worktree> pathb9-rtx-win ...`, `LOCK_STATUS code=ok`; khoá ghi tay (thẻ khớp biến môi
+  trường, `pid=` là bash cha, không qua gpu-run.sh) ⇒ `not_gpu_run`. Chưa chạy dưới gpu-run.sh thật, chưa chạy
+  `measure`. Kịch bản kiểm tay cho PM ở bước thử giả đầu tiên trên máy dev (Git Bash, từ `<worktree>`; không cần
+  GPU):
+
+  ```sh
+  # 1. Ngoài khoá: phải từ chối (mã 2), in pid hai không gian và chuỗi tổ tiên.
+  MACON_GPU_LOCK=<pm>/gpu.lock MACON_GPU_LOCK_TAG="gpu-x 00:00:00 pid=1" python changes/WP-PATH-perf-rtx/run.py lock-status; echo "mã=$?"
+  # 2. Trong gpu-run.sh thật: phải in `LOCK_STATUS code=ok`, `ps_pid` khác `None`, và một dòng `chain` chứa
+  #    `gpu-run.sh <worktree> pathb9-rtx-lockcheck`.
+  bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-lockcheck "python changes/WP-PATH-perf-rtx/run.py lock-status" 300
+  cat <results>/gpu-pathb9-rtx-lockcheck.log
+  # 3. Lượt giả trọn đường khoá trong gpu-run.sh thật: GPU_EXIT=0, log có 7 dòng LOCK_CHECK (start, round0..4, end).
+  bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-lockfake "python changes/WP-PATH-perf-rtx/run.py measure --fake --run P1 --out <results>/pathb9-rtx-lockfake" 900
+  ```
+
+  Bước 2 hay 3 sai thì KHÔNG chạy mục 3.3; gửi lại `gpu-pathb9-rtx-lockcheck.log`.
 - **Huỷ hay lỗi giữa lượt** (Ctrl+C, lỗi đọc ống, lỗi tạo tiến trình bận của thước đo): driver dừng và thu hồi mọi
   tiến trình con đã tạo (Windows: `taskkill /T /F` theo cây PID) rồi mới thoát. Log khi đó thiếu `RUN_END` hay
   `RTX_END`, nên parser từ chối nó. Mọi lần chờ thu hồi có hạn (`REAP_TIMEOUT` = 30 s); không thu hồi được ⇒ mã 6,
@@ -375,8 +429,20 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   kỳ vọng ⇒ [adapter.expect]; phần burst ghi tên hay backend, thiếu dòng `PATHG burst` ⇒ [adapter.burst],
   [adapter.backend]; hai adapter cùng tên khác backend: không phân biệt được, báo cáo ghi `backend=unverified`.
 - `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tên khác/backend được tuyên bố (exit 3, tên adapter trong log),
-  khoá (khoá cũ TRÙNG thẻ mà pid không còn, pid còn sống nhưng không phải tổ tiên ⇒ mã 2), tiến trình con không thu
-  hồi được ⇒ mã 6 trong thời gian có hạn, HEAD/nguồn đổi trong lúc build (mã 2) hay giữa lượt (mã 7), cận số vòng
-  (chạy `frame_report` thật ở `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn (không `taskset`, `/proc/`, không
-  ghi/xoá khoá, không ghi đè log), chạy trọn `--fake`. Test khoá dùng `ps` POSIX của home1; chạy trên Windows ngoài
-  bash của MSYS thì các test cần khoá hợp lệ bị từ chối (đúng thiết kế, mục 7).
+  khoá (tệp, nội dung, biến ⇒ mã 2; khoá đổi giữa lượt ⇒ mã 5), tiến trình con không thu hồi được ⇒ mã 6 trong thời
+  gian có hạn, cả trên đường thoát vì lỗi (Ctrl+C, lỗi tạo tiến trình bận), HEAD/nguồn đổi trong lúc build (mã 2) hay
+  giữa lượt (mã 7), cận số vòng (chạy `frame_report` thật ở `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn
+  (không `taskset`, `/proc/`, không ghi/xoá khoá, run.py không tự đọc khoá hay bảng tiến trình, không ghi đè log), chạy
+  trọn `--fake`.
+- `test_gpulock.py`: đọc `ps` (POSIX, MSYS `-f`/`-l`) và đổi pid Windows → MSYS; dòng lệnh của gpu-run.sh. BẢNG TRẠNG
+  THÁI: lượt đúng + 7 trạng thái sai (`lose`, `steal`, `kill_owner`, `foreign_owner`, `wrong_cmd`, `ps_fails`,
+  `driver_gone`) × 8 loại điểm kiểm (đầu lượt, trước/trong kiểm adapter, trước vòng đầu, trước/trong một lần chạy, giữa
+  lượt, cuối lượt) + một ca khoá mất rồi trở lại giữa hai lần kiểm: `run.main` thật (trong tiến trình, `--fake`) trên
+  tệp khoá và bảng tiến trình giả, so với mô hình tham chiếu viết độc lập (chuỗi kiểm/tạo tiến trình, mã thoát, mã lý
+  do, điểm kiểm dừng, dòng `LOCK_CHECK`/`RTX_END`). 150 kịch bản ngẫu nhiên (`RTX_LOCK_SEED`, `RTX_LOCK_SCALE`). 13 đột
+  biến của `gpulock.py`/`run.py` (bỏ kiểm trước/sau tạo tiến trình, đổi thứ tự, bỏ kiểm chủ sống, chỉ kiểm chủ ở lần
+  đầu, bỏ kiểm tổ tiên, dòng lệnh, nội dung, kiểm adapter hay lần chạy không qua `with_gpu_lock`, bỏ điểm kiểm giữa
+  lượt hay đầu lượt, mã 2 sau khi mở log) phải bị bắt. Tích hợp (POSIX, có bash): gpu-run.sh giả (lấy/trả khoá như bản
+  thật) với `ps` thật: lượt giả qua, `lock-status`, gpu-run.sh khác còn sống không phải tổ tiên, tổ tiên không phải
+  gpu-run.sh, chủ khoá đã chết, lượt thứ hai không lấy được khoá. Đột biến không bắt được: bỏ lần đọc lại tệp khoá
+  sau khi đọc bảng (thế giới giả không đổi khoá GIỮA hai lần đọc của một lần kiểm). Trên Windows chưa chạy (mục 7).

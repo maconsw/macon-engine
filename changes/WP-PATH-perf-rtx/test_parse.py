@@ -20,6 +20,7 @@ import hashlib
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kitlib as K  # noqa: E402
 import parse as P  # noqa: E402
+import test_gpulock as TG  # noqa: E402
 import test_property as TP  # noqa: E402
 
 TMP = None
@@ -44,29 +46,21 @@ def run_driver(*args, env=None):
     return p.returncode, p.stdout + p.stderr
 
 
-def lock_env(name):
-    """Khoá như gpu-run.sh: tệp khoá chứa đúng thẻ, hai biến môi trường (mỗi tên một lần gpu-run.sh, một thẻ). `pid=`
-    là pid của test: tiến trình giữ khoá phải còn sống và là tổ tiên của driver (driver là tiến trình con của test)."""
-    tag = f"gpu-{name} 10:{len(name) % 60:02d}:00 pid={os.getpid()}"
-    path = os.path.join(TMP, f"{name}.lock")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(tag + "\n")
-    return {"MACON_GPU_LOCK": path, "MACON_GPU_LOCK_TAG": tag}
-
-
 def fake_log(name, cmd, *extra, env=None, lock=True):
-    """Log của `run.py <cmd> --fake ...`, sinh một lần cho mỗi tên. `measure` mặc định chạy trong khoá đúng thẻ (lượt
-    giả đi qua đúng đường khoá của lượt thật: `RTX_META lock_tag=`, dòng `LOCK_CHECK`)."""
+    """Log của `run.py <cmd> --fake ...`, sinh một lần cho mỗi tên. `measure` mặc định chạy trong khoá dưới
+    gpu-run.sh giả (`test_gpulock.under_stub`, tên lượt = `name`): lượt giả đi qua đúng đường khoá của lượt thật
+    (`RTX_META lock_tag=`, dòng `LOCK_CHECK`, kiểm chủ khoá bằng `ps` thật)."""
     if name not in LOGS:
-        if cmd == "measure" and lock:
-            env = {**lock_env(name), **(env or {})}
         out = os.path.join(TMP, name)
         # `--fake-counters`: bộ đếm tổng hợp tất định, tải nền thật của máy chạy test không vào số (mục 6 của Codex
         # pathb9rtx-r1: trên Windows driver từng luôn dùng bộ đếm thật).
         args = [cmd, "--fake", "--fake-counters", "--out", out, *extra]
         if cmd == "gauge":
             args += ["--seconds", "0.2"]
-        code, text = run_driver(*args, env=env)
+        if cmd == "measure" and lock:
+            code, text = TG.under_stub(TMP, name, TG.driver_argv(*args), os.path.join(TMP, f"{name}.lock"), env=env)
+        else:
+            code, text = run_driver(*args, env=env)
         files = os.listdir(out) if os.path.isdir(out) else []
         assert len(files) == 1, (code, text)
         with open(os.path.join(out, files[0]), "rb") as f:
@@ -639,13 +633,13 @@ class LockMetaTest(Base):
         # Hai driver trong CÙNG một khoá (cùng thẻ: một lần gpu-run.sh chạy hai lượt song song): khoá còn nguyên, nhưng
         # khoảng thời gian chồng nhau ⇒ [run.overlap]. Hai driver khởi động cùng giây thì [run.distinct] (cùng giờ bắt
         # đầu) bắt trước; cả hai luật đều từ chối cặp. Ca tất định của [run.overlap] là đột biến `run.overlap`.
-        env = lock_env("both")
         outs = [os.path.join(TMP, f"both-{r}") for r in K.RUNS]
-        full = {**os.environ, **env}
-        procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "run.py"), "measure", "--fake",
-                                   "--fake-counters", "--run", r, "--out", o], env=full, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) for r, o in zip(K.RUNS, outs)]
-        self.assertEqual([p.wait(timeout=600) for p in procs], [0, 0])
+        drivers = [shlex.join(TG.driver_argv("measure", "--fake", "--fake-counters", "--run", r, "--out", o))
+                   for r, o in zip(K.RUNS, outs)]
+        cmd = (f"{drivers[0]} & a=$!; {drivers[1]} & b=$!; wait $a; ea=$?; wait $b; eb=$?; "
+               f'echo "DRIVERS=$ea,$eb"')
+        code, text = TG.under_stub(TMP, "both", cmd, os.path.join(TMP, "both.lock"))
+        self.assertIn("DRIVERS=0,0", text)
         logs = [os.path.join(o, f"rtx-{r}.log") for r, o in zip(K.RUNS, outs)]
         code, out = parse_main("--verdict", *logs, "--gauge", logs[0], "--allow-fake")
         self.assertEqual(code, 2, out)
@@ -656,8 +650,63 @@ class LockMetaTest(Base):
                 text = f.read()
             spans.append((re.search(r" started=(\S+)", text).group(1),
                           re.search(r"RTX_END status=ok ended=(\S+)", text).group(1)))
-        (s1, e1), (s2, e2) = spans
-        self.assertTrue(s1 <= e2 and s2 <= e1, spans)
+        self.assertTrue(P.may_overlap(*spans), spans)
+
+
+class OverlapTest(Base):
+    """Mục 6 của Codex pathb9rtx-r3: giờ `started`/`ended` tới micro giây; chồng dưới một giây bị bắt, chạm nhau thì
+    không; log cũ ghi tới giây được so thận trọng (chồng nếu CÓ THỂ chồng)."""
+
+    def test_bounds(self):
+        self.assertEqual(P.iso_bounds("2026-12-21T10:00:05.250000Z")[0], P.iso_bounds("2026-12-21T10:00:05.250000Z")[1])
+        lo, hi = P.iso_bounds("2026-12-21T10:00:05Z")
+        self.assertEqual((hi - lo).total_seconds(), 0.999999)
+        for bad in ["2026-12-21T10:00:05.25Z", "2026-12-21T10:00:05.1234567Z", "2026-02-30T10:00:05Z",
+                    "2026-12-21 10:00:05Z"]:
+            with self.subTest(bad), self.assertRaises(ValueError):
+                P._iso(bad)
+
+    def test_may_overlap(self):
+        t = "2026-12-21T10:00:{}Z"
+        cases = [
+            ((t.format("00.000000"), t.format("05.000000")), (t.format("05.000000"), t.format("09.000000")), False),
+            ((t.format("00.000000"), t.format("05.000001")), (t.format("05.000000"), t.format("09.000000")), True),
+            ((t.format("00.000000"), t.format("05.400000")), (t.format("05.000000"), t.format("09.000000")), True),
+            ((t.format("00.000000"), t.format("04.999999")), (t.format("05.000000"), t.format("09.000000")), False),
+            ((t.format("00"), t.format("05")), (t.format("05"), t.format("09")), True),
+            ((t.format("00"), t.format("05")), (t.format("06"), t.format("09")), False),
+            ((t.format("00"), t.format("05")), (t.format("05.500000"), t.format("09.000000")), True),
+            ((t.format("00"), t.format("05")), (t.format("05.999999"), t.format("09.000000")), False),
+            ((t.format("00"), t.format("05")), (t.format("06.000000"), t.format("09.000000")), False),
+        ]
+        for a, b, want in cases:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(P.may_overlap(a, b), want)
+                self.assertEqual(P.may_overlap(b, a), want)
+
+    def test_driver_writes_microseconds(self):
+        text = self.base()[0].decode("utf-8")
+        self.assertRegex(text, r" started=[0-9-]{10}T[0-9:]{8}\.[0-9]{6}Z")
+        self.assertRegex(text, r"RTX_END status=ok ended=[0-9-]{10}T[0-9:]{8}\.[0-9]{6}Z\n\Z")
+
+    def verdict_with(self, ended_a, started_b):
+        p1, p2, g = self.base()
+        a, b = lines_of(p1), lines_of(p2)
+        a[0] = set_field(a[0], "started", "2026-12-21T09:00:00.000000Z")
+        a[-1] = set_field(a[-1], "ended", ended_a)
+        b[0] = set_field(b[0], "started", started_b)
+        b[-1] = set_field(b[-1], "ended", "2026-12-21T11:00:00.000000Z")
+        return self.verdict(join(a), join(b), g, tag=f"ov{len(ended_a)}{ended_a[-9:]}{started_b[-9:]}")
+
+    def test_touching_runs_pass_and_sub_second_overlap_is_caught(self):
+        code, out = self.verdict_with("2026-12-21T10:00:05.000000Z", "2026-12-21T10:00:05.000000Z")
+        self.assertNotIn("[run.overlap]", out)
+        self.assertIn("VERDICT", out)
+        code, out = self.verdict_with("2026-12-21T10:00:05.400000Z", "2026-12-21T10:00:05.000000Z")
+        self.expect_error(code, out, "run.overlap")
+        # Log cũ (giờ tới giây): kết thúc và bắt đầu cùng giây có thể chồng ⇒ từ chối.
+        code, out = self.verdict_with("2026-12-21T10:00:05Z", "2026-12-21T10:00:05.500000Z")
+        self.expect_error(code, out, "run.overlap")
 
 
 class IdentityTest(Base):

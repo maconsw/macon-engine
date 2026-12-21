@@ -18,8 +18,10 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import gpulock as G  # noqa: E402
 import kitlib as K  # noqa: E402
 import run as R  # noqa: E402
+import test_gpulock as TG  # noqa: E402
 
 
 def code_words(src):
@@ -159,18 +161,27 @@ class SourceRulesTest(unittest.TestCase):
                 self.assertNotRegex(f.read(), dev)
 
     def test_driver_never_takes_or_removes_the_lock(self):
-        src = self.read("run.py")
-        self.assertNotRegex(src, r"os\.(remove|unlink|rename|replace)\(")
-        self.assertNotRegex(src, r"open\([^)]*lock[^)]*, *[\"'][wax]")
-        self.assertNotIn("shutil", src)
-        # Tệp khoá chỉ được mở ở `read_lock`, chế độ đọc (mặc định).
-        self.assertEqual(len(re.findall(r"\bopen\(", src)), 3, "open: read_lock, Log (xb), sha_or_dash (rb)")
-        self.assertIn('with open(path, encoding="utf-8", errors="replace") as f:', src)
+        for name in ("run.py", "gpulock.py"):
+            src = self.read(name)
+            self.assertNotRegex(src, r"os\.(remove|unlink|rename|replace)\(", name)
+            self.assertNotRegex(src, r"open\([^)]*lock[^)]*, *[\"'][wax]", name)
+            self.assertNotIn("shutil", src, name)
+        # Tệp khoá chỉ được mở ở `gpulock.read_lock`, chế độ đọc (mặc định); run.py không mở khoá.
+        self.assertEqual(len(re.findall(r"\bopen\(", self.read("run.py"))), 2, "open: Log (xb), sha_or_dash (rb)")
+        lock_src = self.read("gpulock.py")
+        self.assertEqual(len(re.findall(r"\bopen\(", lock_src)), 1, "gpulock: chỉ read_lock")
+        self.assertIn('with open(path, encoding="utf-8", errors="replace") as f:', lock_src)
+
+    def test_lock_is_checked_only_in_gpulock(self):
+        # Mục 1-3 của Codex pathb9rtx-r3: run.py không đọc tệp khoá, không đọc bảng tiến trình, không tự so thẻ.
+        words = set(code_words(self.read("run.py")).split("\n"))
+        for word in ("read_lock", "process_table", "verify", "run_ps", "ps", "is_gpu_run", "ancestors"):
+            self.assertNotIn(word, words)
 
     def test_no_linux_only_tools(self):
         # Chỉ xét mã (tên, thuộc tính, chuỗi không phải docstring); docstring và comment được nhắc tới các công cụ này
         # để nói rằng driver KHÔNG dùng chúng.
-        for name in ("run.py", "kitlib.py", "fake_frame_report.py"):
+        for name in ("run.py", "gpulock.py", "kitlib.py", "fake_frame_report.py"):
             src = code_words(self.read(name))
             for word in ("taskset", "/proc/", "LP_NUM_THREADS"):
                 self.assertNotIn(word, src, f"{name}: {word}")
@@ -180,24 +191,16 @@ class SourceRulesTest(unittest.TestCase):
         self.assertIn('open(path, "xb")', self.read("run.py"))
 
 
-# Thẻ như gpu-run.sh: `pid=` là pid của tiến trình giữ khoá, một TỔ TIÊN còn sống của driver. Driver chạy bằng `driver()`
-# là tiến trình con của test nên pid của test là tổ tiên; driver chạy trong tiến trình test (`R.main`) thì tổ tiên là cha
-# của test. Kiểm tổ tiên dùng `ps` (POSIX; Windows: `ps` của MSYS): các test này chạy trên home1 như mục 8 của tài liệu.
-TAG = f"gpu-pathb9-rtx-p1 12:34:56 pid={os.getpid()}"
-TAG_IN_PROCESS = f"gpu-pathb9-rtx-p1 12:34:56 pid={os.getppid()}"
-
-
-def dead_pid():
-    """Pid của một tiến trình đã thoát (khoá cũ bị bỏ lại: gpu-run.sh của nó không còn)."""
-    p = subprocess.Popen([sys.executable, "-c", "pass"])
-    p.wait()
-    return p.pid
+# Thẻ đúng dạng cho các ca bị từ chối TRƯỚC khi xét chủ khoá (tệp, nội dung, biến). Ca chủ khoá (còn sống, tổ tiên,
+# dòng lệnh gpu-run.sh) chạy với `ps` thật dưới gpu-run.sh giả ở `test_gpulock.StubIntegrationTest`, và trên bảng
+# tiến trình giả ở `test_gpulock.LockModelTest`: pid trong thẻ phải ở không gian của `ps` (docstring của `gpulock`).
+TAG = "gpu-pathb9-rtx-p1 12:34:56 pid=1"
 
 
 class LockTest(unittest.TestCase):
     """Mục 2 của Codex pathb9rtx-r1 và mục 4 của r2, phía driver: lượt thật chỉ chạy khi tệp khoá có VÀ ghi đúng thẻ
-    `MACON_GPU_LOCK_TAG` của gpu-run.sh VÀ tiến trình `pid=` của thẻ còn sống và là tổ tiên của driver; driver không tạo,
-    sửa hay xoá khoá; khoá đổi giữa lượt ⇒ dừng."""
+    `MACON_GPU_LOCK_TAG` của gpu-run.sh (chủ khoá: `test_gpulock`); driver không tạo, sửa hay xoá khoá; khoá đổi giữa
+    lượt ⇒ dừng."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -242,54 +245,16 @@ class LockTest(unittest.TestCase):
     def test_malformed_tag_is_refused(self):
         self.refused(*self.real(self.lockfile("gpu-x\n"), "gpu-x"), "sai dạng")
 
-    def test_stale_lock_with_the_same_tag_and_a_dead_pid_is_refused(self):
-        # Mục 4 của Codex pathb9rtx-r2: khoá cũ mà nội dung TRÙNG biến môi trường (thẻ chép lại, hay gpu-run.sh chết
-        # để lại khoá và biến) nhưng tiến trình giữ khoá không còn ⇒ từ chối.
-        tag = f"gpu-pathb9-rtx-p1 12:34:56 pid={dead_pid()}"
-        self.refused(*self.real(self.lockfile(tag + "\n"), tag), "không còn chạy")
-
-    def test_live_lock_holder_that_is_not_an_ancestor_is_refused(self):
-        # Tiến trình `pid=` còn sống nhưng không phải tổ tiên của driver (vd. pid đã được dùng lại) ⇒ từ chối.
-        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-        self.addCleanup(other.wait)
-        self.addCleanup(other.kill)
-        tag = f"gpu-pathb9-rtx-p1 12:34:56 pid={other.pid}"
-        self.refused(*self.real(self.lockfile(tag + "\n"), tag), "không phải tổ tiên")
-
-    def test_lock_owner_is_checked_against_the_process_table(self):
-        # Bảng tiến trình giả (pid → cha): tổ tiên ⇒ nhận; không còn ⇒ từ chối; còn nhưng không là tổ tiên ⇒ từ chối;
-        # driver không có trong bảng (Windows: chạy không qua bash của MSYS) hay không đọc được bảng ⇒ từ chối.
-        table = {10: 1, 20: 10, 30: 20, 40: 1}
-        cases = [((table, 30), 10, None), ((table, 30), 20, None), ((table, 30), 99, "không còn chạy"),
-                 ((table, 30), 40, "không phải tổ tiên"), ((table, 30), 30, "không phải tổ tiên"),
-                 ((table, None), 10, "không thấy driver"), (None, 10, "không đọc được")]
-        for result, pid, words in cases:
-            with self.subTest(pid=pid, words=words), mock.patch.object(R, "process_table", return_value=result):
-                problem = R.lock_owner_problem(f"gpu-x 01:02:03 pid={pid}")
-                if words is None:
-                    self.assertIsNone(problem)
-                else:
-                    self.assertIn(words, problem or "")
-
     def test_fake_run_with_a_wrong_tag_is_refused(self):
         self.refused(*self.real(self.lockfile("gpu-other 01:02:03 pid=7\n"), TAG, "--fake"), "khác thẻ")
 
-    def test_fake_run_with_the_right_tag(self):
-        path = self.lockfile(TAG + "\n")
-        code, out = self.real(path, TAG, "--fake")
-        self.assertEqual(code, 0, out)
-        with open(os.path.join(self.out, "rtx-P1.log"), encoding="utf-8") as f:
-            text = f.read()
-        meta = text.split("\n", 1)[0]
-        self.assertIn(f" lock={K.enc(TAG)} lock_tag={K.enc(TAG)} ", meta)
-        phases = re.findall(r"(?m)^LOCK_CHECK phase=(\S+) tag=(\S+)$", text)
-        self.assertEqual(phases, [(p, K.enc(TAG)) for p in ["start", *(f"round{r}" for r in range(5)), "end"]])
-        with open(path, encoding="utf-8") as f:
-            self.assertEqual(f.read(), TAG + "\n", "driver không sửa khoá")
-
     def test_lock_changed_mid_run_stops_the_run(self):
-        # Một gpu-run.sh/driver khác ghi đè khoá giữa lượt (sau vòng 1): driver dừng ở LOCK_CHECK round1, mã 5.
-        path = self.lockfile(TAG_IN_PROCESS + "\n")
+        # Một gpu-run.sh/driver khác ghi đè khoá giữa lượt (sau vòng 1): driver dừng ở LOCK_CHECK round1, mã 5. Bảng
+        # tiến trình giả: chủ khoá là gpu-run.sh tổ tiên của driver.
+        tag = "gpu-pathb9-rtx-p1 12:34:56 pid=4000"
+        table = G.Table({4000: (1, "bash /pm/gpu-run.sh /wt pathb9-rtx-p1 python run.py"), 4001: (4000, "python")},
+                        4001)
+        path = self.lockfile(tag + "\n")
         other = "gpu-intruder 12:40:00 pid=77"
         nvsmi = R.nvsmi
 
@@ -300,10 +265,13 @@ class LockTest(unittest.TestCase):
                     f.write(other + "\n")
 
         argv = ["measure", "--fake", "--fake-counters", "--run", "P1", "--out", self.out, "--lock-file", path]
-        with mock.patch.dict(os.environ, {"MACON_GPU_LOCK_TAG": TAG_IN_PROCESS}), mock.patch.object(R, "nvsmi", steal), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"MACON_GPU_LOCK_TAG": tag}), mock.patch.object(R, "nvsmi", steal), \
+                mock.patch.object(G, "process_table", lambda: table), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = R.main(argv)
-        self.assertEqual(code, 5)
+        self.assertEqual(code, 5, err.getvalue())
+        self.assertIn("[lock:other]", err.getvalue())
         with open(os.path.join(self.out, "rtx-P1.log"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn(f"LOCK_CHECK phase=round1 tag={K.enc(other)}\n", text)
@@ -323,21 +291,27 @@ class CleanupTest(unittest.TestCase):
 
     def reap(self):
         for p in self.created:
+            p.stuck = False
             if p.poll() is None:
                 p.kill()
             p.wait()
 
-    def popen_class(self, fail_spin=None, interrupt=False):
+    def popen_class(self, fail_spin=None, interrupt=False, stuck_spin=None, stuck=False):
+        """`Popen` ghi lại mọi tiến trình. `fail_spin`: lần tạo spinner thứ n lỗi; `interrupt`: `communicate` có hạn giờ
+        bị huỷ (Ctrl+C); `stuck_spin`/`stuck`: spinner thứ n / mọi tiến trình không thu hồi được (kill lỗi, `wait` quá
+        hạn), như một tiến trình treo trong driver."""
         real, created = subprocess.Popen, self.created
 
         class Recording(real):
             spins = 0
 
             def __init__(self, args, *a, **kw):
+                self.stuck = stuck
                 if args[-1] == "spin":
                     Recording.spins += 1
                     if Recording.spins == fail_spin:
                         raise OSError("giả lập: không tạo được tiến trình bận")
+                    self.stuck = stuck or Recording.spins == stuck_spin
                 super().__init__(args, *a, **kw)
                 created.append(self)
 
@@ -345,6 +319,16 @@ class CleanupTest(unittest.TestCase):
                 if interrupt and timeout is not None:
                     raise KeyboardInterrupt
                 return super().communicate(input, timeout)
+
+            def kill(self):
+                if self.stuck:
+                    raise OSError("giả lập: kill lỗi")
+                super().kill()
+
+            def wait(self, timeout=None):
+                if self.stuck:
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                return super().wait(timeout)
         return Recording
 
     def test_failed_spinner_creation_stops_the_ones_already_started(self):
@@ -369,6 +353,38 @@ class CleanupTest(unittest.TestCase):
                 R.run_child(log, R.FakeSampler(0.0), argv, None, 60, 0, 0, "-", "busy")
         self.assertEqual(len(self.created), 1)
         self.assertIsNotNone(self.created[0].poll(), "tiến trình con phải bị dừng và thu hồi")
+
+    def test_interrupt_with_an_unreapable_child_reports_it(self):
+        # Mục 4 của Codex pathb9rtx-r3: đường thoát vì lỗi cũng báo tiến trình không thu hồi được (pid, lỗi kill, lỗi
+        # gốc), mã 6, không chỉ đường thường.
+        log = R.Log(os.path.join(self.tmp.name, "x.log"))
+        self.addCleanup(log.close)
+        argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        with mock.patch.object(R.subprocess, "Popen", self.popen_class(interrupt=True, stuck=True)), \
+                mock.patch.object(R, "REAP_TIMEOUT", 0.2), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(R.Stop) as e:
+                R.run_child(log, R.FakeSampler(0.0), argv, None, 60, 0, 0, "-", "busy")
+        self.assertEqual(e.exception.code, 6)
+        text = str(e.exception)
+        self.assertIn(f"pid {self.created[0].pid}", text)
+        self.assertIn("giả lập: kill lỗi", text)
+        self.assertIn("KeyboardInterrupt", text)
+        self.assertIsInstance(e.exception.__cause__, KeyboardInterrupt, "lỗi gốc không bị nuốt")
+
+    def test_failed_spinner_creation_with_an_unreapable_spinner_reports_it(self):
+        out = os.path.join(self.tmp.name, "g2")
+        args = R.parser().parse_args(["gauge", "--fake", "--fake-counters", "--out", out, "--seconds", "0.1"])
+        # Vòng 2 (k = 2): spinner 2 không thu hồi được, spinner 3 lỗi khi tạo ⇒ đường ngoại lệ phải báo spinner 2.
+        with mock.patch.object(R.subprocess, "Popen", self.popen_class(fail_spin=3, stuck_spin=2)), \
+                mock.patch.object(R, "REAP_TIMEOUT", 0.2), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(R.Stop) as e:
+                R.cmd_gauge(args)
+        self.assertEqual(e.exception.code, 6)
+        stuck = [p for p in self.created if p.args[-1] == "spin"][1]
+        self.assertIn(f"pid {stuck.pid}", str(e.exception))
+        self.assertIn("OSError", str(e.exception))
+        with open(os.path.join(out, "rtx-gauge.log"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"\nRTX_END status=failed ended=\S+\n\Z")
 
 
 NEVER_DIES = "rtx-test-never-dies"
@@ -498,14 +514,12 @@ class DriverTest(unittest.TestCase):
         with open(os.path.join(self.out, name), encoding="utf-8") as f:
             return f.read()
 
-    @unittest.skipIf(sys.platform == "win32", "ngoài Windows: đo thật phải bị từ chối")
+    @unittest.skipUnless(TG.POSIX_BASH, "ngoài Windows, có bash: đo thật phải bị từ chối")
     def test_real_run_needs_windows(self):
-        # Khoá đúng thẻ (kiểm trước) để tới phép kiểm hệ điều hành.
+        # Khoá đúng (gpu-run.sh giả, kiểm trước) để tới phép kiểm hệ điều hành.
         lock = os.path.join(self.tmp.name, "gpu.lock")
-        with open(lock, "w", encoding="utf-8") as f:
-            f.write(TAG + "\n")
-        code, out = driver("measure", "--run", "P1", "--out", self.out, "--lock-file", lock,
-                           env={"MACON_GPU_LOCK_TAG": TAG})
+        code, out = TG.under_stub(self.tmp.name, "pathb9-rtx-p1",
+                                  TG.driver_argv("measure", "--run", "P1", "--out", self.out), lock)
         self.assertEqual(code, 2, out)
         self.assertIn("chỉ chạy trên Windows", out)
         self.assertFalse(os.path.exists(self.out) and os.listdir(self.out))

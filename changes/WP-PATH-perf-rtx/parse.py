@@ -64,6 +64,7 @@ Các hàng CPU đăng ký của 7.1 (`hit_cpu_per_vertex`, `miss_stroke_per_segm
 (1 đơn vị công = 1 ns release home1, probe `cfg(test)` của kit Linux) nên KHÔNG kết luận ở đây, kể cả "tham khảo".
 """
 
+import datetime
 import hashlib
 import importlib.util
 import os
@@ -73,6 +74,7 @@ import sys
 from fractions import Fraction
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gpulock as G  # noqa: E402
 import kitlib as K  # noqa: E402
 
 LINUX_PARSE_PATH = os.path.normpath(os.path.join(K.HERE, "..", "WP-PATH-perf", "parse.py"))
@@ -129,7 +131,9 @@ ROUND_GAP_NS = 120 * 10**9
 FAKE_EXIT = 7
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
-ISO = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+# Giờ UTC của `started`/`ended`: driver ghi tới micro giây (mục 6 của Codex pathb9rtx-r3); log cũ ghi tới giây vẫn đọc
+# được, nhưng giờ tới giây là một khoảng [t, t + 1 s) và được so thận trọng (`iso_bounds`).
+ISO = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{6})?Z")
 
 CROSS_RULES = {
     # Kit và metadata (E: log sai, lượt không dùng; V: điều kiện của kết luận hai lượt).
@@ -153,7 +157,8 @@ CROSS_RULES = {
                        "expect_adapter, fake"),
     "run.distinct": ("V", "hai lượt khác tệp, khác nội dung, khác giờ bắt đầu, khác ảnh chụp đầu"),
     "run.overlap": ("V", "khoảng [started, ended] của P1 và P2 không chồng nhau (hai driver không chạy cùng lúc, kể cả "
-                         "trong cùng một lần gpu-run.sh)"),
+                         "trong cùng một lần gpu-run.sh); giờ tới micro giây, chạm nhau (ended = started) không tính "
+                         "là chồng; giờ tới giây (log cũ) là khoảng [t, t + 1 s), chồng nếu CÓ THỂ chồng"),
     "adapter.pair": ("V", "hai lượt cùng tên adapter (tên do bộ vẽ báo; backend và driver không xác minh)"),
     "gauge.pair": ("V", "log thước đo cùng host, cpu, ncpu, kit với hai lượt"),
     "gauge.pass": ("V", "thước đo GAUGE=PASS (mọi vòng trong dải) mới báo số liệu hai lượt"),
@@ -170,8 +175,8 @@ CROSS_RULES = {
     "run.done": ("E", "path: một PATHG config, dòng PATHM chỉ trước `PATHM done`, kết thúc bằng nó; path-gpu: một "
                       "PATHG config đầu, kết thúc bằng `PATHG done`, không PATHM"),
     "run.others": ("E", "đúng một OTHERS_START trước vòng đầu, một OTHERS_END sau vòng cuối, cả hai = 0"),
-    "run.end": ("E", "dòng cuối là `RTX_END status=ok ended=<giờ UTC>` (refused/failed: lượt không dùng); ended ≥ "
-                     "started"),
+    "run.end": ("E", "dòng cuối là `RTX_END status=ok ended=<giờ UTC>` (refused/failed: lượt không dùng); ended không "
+                     "chắc chắn trước started"),
     "run.adapter_check": ("E", "measure: khối ADAPTER_CHECK đầu log, exit = 0, có PATHG config rồi `PATHG done`, khớp "
                                "stdout_sha256"),
     # Adapter (yêu cầu 2 của issue #177: không đo bằng adapter phần mềm).
@@ -254,8 +259,8 @@ BUSY = re.compile(r"^BUSY seconds=([0-9]+(?:\.[0-9]+)?) loops=([0-9]+) elapsed_n
 BUSY_OVERRUN_NS = 500_000_000
 BUSY_WALL_SLACK_NS = 5 * 10**9
 OTHERS_LINE = re.compile(r"^OTHERS_(START|END)=([0-9]+) names=(\S+)$")
-# Thẻ khoá của `pm/tools/gpu-run.sh` (`MACON_GPU_LOCK_TAG`), cùng dạng với `run.LOCK_TAG`.
-LOCK_TAG = re.compile(r"gpu-\S+ [0-9]{2}:[0-9]{2}:[0-9]{2} pid=[0-9]+")
+# Thẻ khoá của `pm/tools/gpu-run.sh` (`MACON_GPU_LOCK_TAG`): đúng biểu thức mà driver kiểm (`gpulock.TAG`).
+LOCK_TAG = G.TAG
 SNAP_FIELDS = ["wall_ns", "idle", "kernel", "user", "self", "children", "ncpu"]
 # Giá trị của trường định danh mà frame_report không lấy được từ bộ vẽ (backend; tên adapter của phần burst).
 UNVERIFIED = "unverified"
@@ -310,8 +315,27 @@ def _seconds(text):
 
 def _iso(text):
     if not ISO.fullmatch(text):
-        raise ValueError("cần giờ UTC dạng YYYY-MM-DDTHH:MM:SSZ")
+        raise ValueError("cần giờ UTC dạng YYYY-MM-DDTHH:MM:SS.ffffffZ (hay YYYY-MM-DDTHH:MM:SSZ của log cũ)")
+    iso_bounds(text)
     return text
+
+
+def iso_bounds(text):
+    """`(sớm nhất, muộn nhất)` của thời điểm thật mà giờ `text` ghi: tới micro giây ⇒ hai đầu bằng nhau; tới giây (log
+    cũ) ⇒ `[t, t + 1 s − 1 µs]`. Ngày giờ không có thật ⇒ `ValueError`."""
+    m = ISO.fullmatch(text)
+    t = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")
+    if m.group(2):
+        t += datetime.timedelta(microseconds=int(m.group(2)[1:]))
+        return t, t
+    return t, t + datetime.timedelta(seconds=1) - datetime.timedelta(microseconds=1)
+
+
+def may_overlap(a, b):
+    """Hai lượt `(started, ended)` CÓ THỂ chạy chồng nhau không: có thời điểm thật của hai khoảng thoả bắt đầu của
+    lượt này < kết thúc của lượt kia, theo cả hai chiều. Chạm nhau (ended = started, tới micro giây) không chồng."""
+    (sa, ea), (sb, eb) = ((iso_bounds(s), iso_bounds(e)) for s, e in (a, b))
+    return sa[0] < eb[1] and sb[0] < ea[1]
 
 
 def schemas():
@@ -556,7 +580,7 @@ def check_frame(log, want):
     if log["end"][1] != "ok":
         reason = f", lý do: {log['refused'][1]}" if log["refused"] else ""
         fail(path, log["end"][0], f"RTX_END status={log['end'][1]}{reason}: lượt không dùng", "run.end")
-    if log["end"][2] < log["meta"]["started"]:
+    if iso_bounds(log["end"][2])[1] < iso_bounds(log["meta"]["started"])[0]:
         fail(path, log["end"][0], f"ended={log['end'][2]} trước started={log['meta']['started']}", "run.end")
     first = log["snaps"][0]["line"] if log["snaps"] else log["eof"]
     last = log["snaps"][-1]["line"] if log["snaps"] else 0
@@ -1244,7 +1268,7 @@ def verdict_report(paths, gauge_path):
             or tuple(s0[k] for k in SNAP_FIELDS[:4]) == tuple(s1[k] for k in SNAP_FIELDS[:4])):
         fail(b, 1, "hai lượt là một (cùng nội dung, giờ bắt đầu hay ảnh chụp đầu)", "run.distinct")
     (sa, ea), (sb, eb) = ((r["meta"]["started"], r["log"]["end"][2]) for r in runs)
-    if sa < eb and sb < ea:
+    if may_overlap((sa, ea), (sb, eb)):
         fail(b, 1, f"hai lượt chạy chồng thời gian ([{sa}, {ea}] và [{sb}, {eb}]): hai driver chạy cùng lúc",
              "run.overlap")
     glog, gverdicts = load_gauge(gauge_path)
