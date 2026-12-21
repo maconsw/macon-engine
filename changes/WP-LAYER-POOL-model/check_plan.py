@@ -177,8 +177,8 @@ LEDGER_PATTERNS = [
      r'R (tạo|có|thả|không), đường ([PCFD]), damage ([^;]+); byte tính (\d+)'),
     ('qc', r'QC nhiều khung sát ngưỡng \(Q-P15 = \(a\)\): (\d+) khung, ngân sách (\d+) \(ngoài pool \+ R \+ lớp\), chất '
      r'lượng ([Ff]+), fallback vào (\d+) ra (\d+); damage, R và trần khớp ở mọi khung'),
-    # Hẹn bảo trì nội bộ (Q-P16 = (a)): mười lăm ca viết tay (mất device và lịch retry còn lượt từ Codex r7) và bộ ngẫu
-    # nhiên.
+    # Hẹn bảo trì nội bộ (Q-P16 = (a)): mười sáu ca viết tay (mất device và lịch retry còn lượt từ Codex r7, vòng lặp
+    # native chỉ thức vì việc của cửa sổ từ Codex r8) và bộ ngẫu nhiên.
     ('mt_case', r'hẹn bảo trì (native|wasm): ([^:]+): bảo trì ở ' + LIST + r' ms, byte trả ' + LIST + r', E1 \[([^\]]*)\], '
      r'khung xin (\d+), khung (\d+), lớp ([Ff-]), pending_release (\d+); mất device ở ' + LIST + r' ms \[([^\]]*)\] trả '
      + LIST + r'; lần thử ở ' + LIST + r' ms \[([^\]]*)\], lượt (\d+|-)→(\d+|-)'),
@@ -189,7 +189,7 @@ LEDGER_PATTERNS = [
      r'callback mất device lặp (\d+); số lần bảo trì do hẹn ≤ thời gian / T_MIN và byte về trong T_MIN sau khi GPU xong '
      r'ở mọi chuỗi'),
 ]
-LEDGER_COUNT = {'texture_budget': 6, 'q_p15': 4, 'qc_frame': 8, 'drain_e1': 4, 'mt_case': 15}
+LEDGER_COUNT = {'texture_budget': 6, 'q_p15': 4, 'qc_frame': 8, 'drain_e1': 4, 'mt_case': 16}
 
 
 def parse_ledger(lines):
@@ -1372,6 +1372,10 @@ LEDGER_MUTANTS = [
      'MAINT_KEEPS_RETRY = False', '[MT retry lượt]'),
     ('máy retry bỏ khoảng T_MIN giữa hai lần thử trong vòng lặp (Codex r7, PP-70)', 'RETRY_SPACED = True',
      'RETRY_SPACED = False', '[MT retry nhịp]'),
+    # Codex r8 (fix9): mô hình không được có cơ hội xử lý mà vòng lặp native thật không có.
+    ('GPU xong (và callback muộn) đánh thức vòng lặp native: mô hình lợi hơn mã thật (Codex r8, PP-71)',
+     "NATIVE_WAKES = ('hide', 'show', 'close')", "NATIVE_WAKES = ('hide', 'show', 'close', 'gpu', 'late')",
+     '[MT đánh thức]'),
 ]
 LEDGER_INVALID = [
     ('hỏng cú pháp', 'R_BYTES = 1920', 'R_BYTES = = 1920'),
@@ -1516,6 +1520,8 @@ def main(argv):
     # trì trước/sau `poll`, `about_to_wait`, đầu lần thử) gọi `device_lost` đúng một lần, byte chờ về, E3, không E1, không
     # khung, không hẹn nữa; hẹn bảo trì không tiêu lượt retry, lần thử theo hạn ở hạn của máy, khung E1 cách lần thử trước
     # ≥ T_MIN (hạn trùng: một khung; xen kẽ: E1 hẹn tới `last + T_MIN`).
+    # Codex r8 (fix9): GPU xong, callback muộn và mất device không đánh thức vòng lặp native: cửa sổ đứng yên thì lần bảo trì
+    # do hẹn kế tiếp ghi nhận; `about_to_wait` ghi nhận trước hẹn chỉ khi sự kiện cửa sổ (thu nhỏ) đánh thức vòng lặp.
     want_mt = [
         ('native', 'đứng yên, GPU xong ở +2200 ms', [500, 1000, 1500, 2000, 2500], [0, 0, 0, 0, tb], '-, -, -, -, ngay',
          1, 1, 'F', 0, [], '', [], [2500], 'a', '6', '-'),
@@ -1533,8 +1539,10 @@ def main(argv):
          'F', 0, [], '', [], [1200], 'a', '6', '-'),
         ('wasm', 'wasm, đổi device, callback muộn của device cũ ở +300 ms, GPU mới xong ở +800 ms', [300, 800], [0, tb],
          '-, không', 0, 0, '-', 0, [], '', [], [], '', '-', '-'),
-        ('native', 'mất device ở +700 ms (callback ngay), callback muộn ở +800 ms', [500], [0], '-', 0, 0, '-', 0, [800],
-         'chờ', [tb], [], '', '6', '-'),
+        ('native', 'mất device ở +700 ms (callback ngay), callback muộn ở +800 ms', [500, 1000], [0, 0], '-, -', 0, 0, '-',
+         0, [1000], 'bảo trì', [tb], [], '', '6', '-'),
+        ('native', 'mất device ở +700 ms (callback ngay), thu nhỏ ở +800 ms', [500], [0], '-', 0, 0, '-', 0, [800], 'chờ',
+         [tb], [], '', '6', '-'),
         ('native', 'thu nhỏ ở +100 ms, mất device ở +700 ms (callback trong poll kế tiếp)', [500, 1000], [0, 0], '-, -', 0,
          0, '-', 0, [1000], 'bảo trì', [tb], [], '', '6', '-'),
         ('native', 'đã tiêu 2 lượt, hạn retry trùng hẹn ở +2000 ms, GPU xong ở +1700 ms', [500, 1000, 1500, 2000],

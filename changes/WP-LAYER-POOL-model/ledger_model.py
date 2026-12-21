@@ -991,6 +991,10 @@ MAINT_LOST_QUIET = True  # đột biến False: byte do `device_lost` trả đi 
 MAINT_KEEPS_RETRY = True  # đột biến False: mỗi lần bảo trì tiêu một lượt thử theo hạn của phần tử thiếu
 RETRY_SPACED = True  # đột biến False: máy retry bỏ khoảng T_MIN giữa hai lần thử trong vòng lặp (`rm.T_MIN = 0`)
 MT_T_MIN = rm.T_MIN  # T_MIN của hẹn bảo trì và của bộ kiểm, chụp lúc nạp: đột biến RETRY_SPACED chỉ đổi máy retry
+# Sự kiện đánh thức vòng lặp native: chỉ sự kiện cửa sổ (Codex r8). GPU xong ('gpu'), callback lặp/muộn ('late') và mất
+# device ('lost') chỉ đổi trạng thái phía GPU/`Health`; vòng lặp thấy chúng ở lần thức kế tiếp vì việc khác (cửa sổ, hẹn bảo
+# trì, khung xin, hạn retry). Wasm: callback của trình duyệt gửi tín hiệu proxy nên mọi sự kiện đánh thức.
+NATIVE_WAKES = ('hide', 'show', 'close')
 LOOP_STEPS = 2000  # trần số lần thức của một chuỗi: hồi quy busy-loop phải đỏ, không treo
 STAMP = [0]  # dấu thứ tự toàn cục (lúc cờ mất device bật, mỗi lần bảo trì xin khung) cho `[MT sau mất]`
 
@@ -1171,6 +1175,16 @@ def check_mt(p, m, mt, t, closed_at, phase, ctx):
             assert at <= p.truth.get(e, 0), ('[MT pending sớm] ô rời sổ trước khi GPU xong', sid, at, p.truth)
 
 
+def check_wake(native, t, due, at, w, redraw):
+    """Bộ kiểm độc lập của lần thức (Codex r8): vòng lặp native chỉ thức vì sự kiện cửa sổ, hẹn bảo trì, khung đang xin hoặc
+    hạn đánh thức của máy retry; GPU xong, callback muộn và mất device không tự đánh thức. `due`: loại các sự kiện tới hạn
+    chưa giao; `at`, `w`: hẹn bảo trì và hạn retry lúc vòng lặp ngủ (không đọc `NATIVE_WAKES`)."""
+    if native:
+        window = [k for k in due if k not in ('gpu', 'late', 'lost')]
+        assert window or redraw or any(x is not None and x <= t for x in (at, w)), (
+            '[MT đánh thức] việc phía GPU đánh thức vòng lặp native', t, due, at, w)
+
+
 def loop_frame(p, m, mt, t, g, st):
     """Khung của vòng lặp. `render` đọc cờ mất device TRƯỚC khi chạm pool (`gpu/surface.rs:188`: `lost_message`, lần thử
     `Failed`): mất ⇒ chủ sổ ghi nhận (`note_lost`), không lập khung. Rồi mốc bảo trì đầu lần thử (`poll`, đọc cờ lần nữa,
@@ -1205,10 +1219,11 @@ def run_loop(p, m, mt, events, t_end, st, ctx):
     """Vòng lặp cửa sổ mô phỏng (đồng hồ ảo ms), ứng dụng không vẽ gì (cửa sổ đứng yên). `events`: [(t, việc, đối số)],
     việc ∈ 'gpu' (GPU xong tới submit k), 'late' (callback lặp/muộn, đối số (thế hệ, submit)), 'hide', 'show', 'close',
     'lost' (callback mất device; native: đối số 'ngay' = chạy ngay ở luồng khác, 'poll' = chạy trong `poll` kế tiếp của
-    chủ sổ; cả hai không đánh thức vòng lặp native). Vòng lặp bắt đầu ở `ctx['start']`, thức ở sự kiện kế tiếp (trừ
-    'lost' native), hẹn bảo trì (native), tín hiệu proxy (wasm), khung xin hoặc hạn đánh thức của máy retry (chỉ khi cửa
-    sổ hiện; hạn khi ẩn thuộc pc2). Mỗi lần thức: sự kiện tới hạn, tín hiệu, hẹn, khung, rồi `about_to_wait`; `check_mt`
-    sau mỗi bước. Lần thử và byte rút ở khung ghi vào `ctx`. Trả (số khung, lớp của khung cuối có lần thử, lúc đóng)."""
+    chủ sổ). Vòng lặp bắt đầu ở `ctx['start']`, thức ở sự kiện cửa sổ kế tiếp (native: `NATIVE_WAKES`; việc phía GPU không
+    đánh thức, chỉ được giao ở lần thức kế tiếp, trước `poll` của lần đó; wasm: mọi sự kiện), hẹn bảo trì (native), tín hiệu
+    proxy (wasm), khung xin hoặc hạn đánh thức của máy retry (chỉ khi cửa sổ hiện; hạn khi ẩn thuộc pc2). Mỗi lần thức: sự
+    kiện tới hạn, tín hiệu, hẹn, khung, rồi `about_to_wait`; `check_wake` khi thức, `check_mt` sau mỗi bước. Lần thử và
+    byte rút ở khung ghi vào `ctx`. Trả (số khung, lớp của khung cuối có lần thử, lúc đóng)."""
     ev = sorted(events, key=lambda e: e[0])
     i, t, steps, frames, q, visible, ask, closed_at, g = 0, ctx['start'], 0, 0, '-', True, 0, None, 0
     g = mt.about_to_wait(p, m, t, g)
@@ -1218,13 +1233,15 @@ def run_loop(p, m, mt, events, t_end, st, ctx):
         assert steps <= LOOP_STEPS, ('[MT nhịp] vòng lặp không ngủ', t, mt.log[-3:])
         live = visible and not mt.closed
         w = m.wake(g, headroom=headroom(p)) if live else None
-        wakes = next((e[0] for e in ev[i:] if not (mt.native and e[1] == 'lost')), None)
+        wakes = next((e[0] for e in ev[i:] if not mt.native or e[1] in NATIVE_WAKES), None)
         nxt = [x for x in (wakes, mt.at, w) if x is not None]
-        if mt.signals or (live and mt.redraws > ask):
+        redraw = live and mt.redraws > ask
+        if mt.signals or redraw:
             nxt.append(t)
         if not nxt or min(nxt) > t_end:
             return frames, q, closed_at
         t = max(t, min(nxt))
+        check_wake(mt.native, t, [e[1] for e in ev[i:] if e[0] <= t], mt.at, w, redraw)
         while i < len(ev) and ev[i][0] <= t:
             _, kind, arg = ev[i]
             i += 1
@@ -1334,6 +1351,11 @@ MT_CASES = (
     # và hẹn bảo trì cạnh lịch retry còn lượt (hạn trùng, xen kẽ).
     ('mất device ở +700 ms (callback ngay), callback muộn ở +800 ms', True, 1, 'hết', 'một ô', 0,
      [(700, 'lost', 'ngay'), (800, 'late', (0, 1))],
+     ([500, 1000], [0, 0], [None, None], 0, 0, '-', 0, [1000], ['bảo trì'], [1], [], [], 6, None)),
+    # Codex r8 (fix9): việc phía GPU không đánh thức vòng lặp native, nên `about_to_wait` chỉ ghi nhận trước hẹn khi một sự
+    # kiện cửa sổ đánh thức vòng lặp.
+    ('mất device ở +700 ms (callback ngay), thu nhỏ ở +800 ms', True, 1, 'hết', 'một ô', 0,
+     [(700, 'lost', 'ngay'), (800, 'hide', None)],
      ([500], [0], [None], 0, 0, '-', 0, [800], ['chờ'], [1], [], [], 6, None)),
     ('thu nhỏ ở +100 ms, mất device ở +700 ms (callback trong poll kế tiếp)', True, 1, 'hết', 'một ô', 0,
      [(100, 'hide', None), (700, 'lost', 'poll')],
