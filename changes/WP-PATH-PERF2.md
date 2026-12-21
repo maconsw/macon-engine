@@ -1821,6 +1821,7 @@ kiểm đúng bằng. Đầu ra (2026-12-21, `--check`):
 | H4, khung 3 (`H4.3`) | → D1, T1' | 3.600 | 3.600 | 1 | 100 | 125.600 | 100 | 154.400 / 2 / 100 | không (list có path) |
 | list không path, khung 3 (`L0`) | → I-F3 (a), D8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 / 0 / 0 | có: bằng `main` |
 - resident_len khung 1..5 theo kịch bản 6.2 (khung 4 sau thu hồi mọi mục rảnh, khung 5 sau áp lực Hidden): H1 0, 0, 0, 0, 0; H2 0, 1, 1, 0, 0; H3 0, 1, 1, 0, 0; H4 0, 100, 100, 0, 0
+- H1 cuộn (khoá đổi mỗi khung; ca hồi quy review r9), khung 1..3 (upload, instance, buffers, entries, store, calls): (154.400, 154.400, 2, 0, 0, 1); (154.400, 154.400, 2, 0, 0, 1); (154.400, 154.400, 2, 0, 0, 1)
 - đột biến convert_keeps_history: đổi 2 ô: H1.2 upload 154,400 → 155,656; H1.2 buffers 2 → 4
 - đột biến convert_keeps_entry: đổi 4 ô: H1t.2 entries 0 → 1; H1t.2 store 0 → 1,256; H1t.3 entries 0 → 1; H1t.3 store 0 → 1,256
 - đột biến convert_keeps_history+convert_keeps_entry (luật fix7): đổi 10 ô: H1.2 upload 154,400 → 155,656; H1.2 buffers 2 → 4; H1.2 entries 0 → 1; H1.2 store 0 → 1,256; H1.3 entries 0 → 1; H1.3 store 0 → 1,256; H1t.2 entries 0 → 1; H1t.2 store 0 → 1,256; H1t.3 entries 0 → 1; H1t.3 store 0 → 1,256

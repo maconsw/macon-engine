@@ -246,9 +246,13 @@ def simulate_scene(name, frames, mode="static", lone_first=False, ab=False, muta
         count = 1 if lone_first and f == 1 else p
         promoted, lone_new, lone_res, merged = 0, 0, 0, 0
 
+        def key(j, f=f):
+            """MỘT hàm khoá cho lần vẽ và phép chuyển (fix9, review r9 mục nhỏ 4: phép chuyển từng dùng khoá tĩnh)."""
+            return (f, j) if mode == "scroll" else ("p", j)
+
         def draw(j):
             nonlocal promoted, lone_new, lone_res
-            out = act_draw(s, (f, j) if mode == "scroll" else ("p", j), mesh)
+            out = act_draw(s, key(j), mesh)
             assert out in ALLOCATING, "ngân sách đủ: không path nào bị bỏ"
             promoted += out == "promoted"
             return out
@@ -265,7 +269,7 @@ def simulate_scene(name, frames, mode="static", lone_first=False, ab=False, muta
                 lone_res += out != "drawn"
                 lone_new += out == "drawn"
             else:
-                assert act_convert(s, ("p", 0), multi + (multi - charged))  # path thứ hai + phần chuyển (3.1 mục 0)
+                assert act_convert(s, key(0), multi + (multi - charged))  # path thứ hai + phần chuyển (3.1 mục 0)
                 for _ in range(2, count):
                     assert s.admit(multi)  # gộp vào lượt đã nhiều path: như `main`
                 merged = count
@@ -2359,6 +2363,11 @@ def part_a8(out, reg):
         reg[f"a8.ab.{name}"] = seq
     out.append("- resident_len khung 1..5 theo kịch bản 6.2 (khung 4 sau thu hồi mọi mục rảnh, khung 5 sau áp lực "
                "Hidden): " + "; ".join(f"{name} {', '.join(str(x) for x in seq)}" for name, seq in ab.items()))
+    # Fix9 (review r9 mục nhỏ 4): H1 cuộn (lượt nhiều path, khoá đổi mỗi khung) chạy hết, cùng khoá cho vẽ và chuyển.
+    scroll = tuple(tuple(r[k] for k in A8_FIELDS) for r in simulate_scene("H1", 3, mode="scroll"))
+    reg["a8.H1.scroll"] = scroll
+    out.append("- H1 cuộn (khoá đổi mỗi khung; ca hồi quy review r9), khung 1..3 (" + ", ".join(A8_FIELDS) + "): "
+               + "; ".join("(" + ", ".join(vi_int(x) for x in r) + ")" for r in scroll))
     for mu in A8_MUTATIONS:
         bad = a8_rows(mu if len(mu) > 1 else mu[0])
         changed = [(code, A8_FIELDS[k], table[code][k], bad[code][k]) for code, _, _, _, _, _ in A8_ROWS
@@ -2535,6 +2544,7 @@ EXPECTED = {
     "a8.H4.2": (129_200, 3_600, 201, 100, 125_600, 100, 154_400, 2, 100, False),
     "a8.H4.3": (3_600, 3_600, 1, 100, 125_600, 100, 154_400, 2, 100, False),
     "a8.L0": (0, 0, 0, 0, 0, 0, 0, 0, 0, True),
+    "a8.H1.scroll": ((154_400, 154_400, 2, 0, 0, 1),) * 3,
     "a8.ab.H1": (0, 0, 0, 0, 0), "a8.ab.H2": (0, 1, 1, 0, 0), "a8.ab.H3": (0, 1, 1, 0, 0), "a8.ab.H4": (0, 100, 100, 0, 0),
     "a8.mut.convert_keeps_history": (2, ("H1.2", "upload")), "a8.mut.convert_keeps_entry": (4, ("H1t.2", "entries")),
     "a8.mut.convert_keeps_history+convert_keeps_entry": (10, ("H1.2", "upload")),
@@ -2936,6 +2946,8 @@ def main():
                 errs.append(f"{name}: bảng A.8 khác công thức 3.1 (8·V + 4·I + 36·P, rồi 36·P; +2 buffer mỗi mục)")
         elif any(r[:6] != (r[6], r[6], 2, 0, 0, 1) for r in rows + [reg["a8.H1t.3"]]):
             errs.append(f"{name}: lượt nhiều path phải như main và kho 0 mục ở mọi khung (D1–D3)")
+    if any(r != reg["a8.H1.1"][:6] for r in reg["a8.H1.scroll"]):
+        errs.append("H1 cuộn (review r9 mục nhỏ 4): phải chạy hết và như H1 tĩnh ở mọi khung (lượt nhiều path, 0 mục)")
     if reg["a8.H1t.2"][3:5] != (0, 0) or reg["a8.H1t.2"][2] != 4:
         errs.append("H1 sau khung đứng riêng: khung chuyển nâng rồi thả đúng một mục (+2 buffer), sau khung 0 mục")
     for code, row in ((c, reg[f"a8.{c}"]) for c, *_ in A8_ROWS):
