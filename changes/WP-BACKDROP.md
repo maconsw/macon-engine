@@ -204,8 +204,9 @@ MAX_BLUR_SIGMA_PX)`, `d_σ`, `K = ⌈4σ'⌉`, trọng số, `reach(σ_px) = 8·
 | `T_P` | hộp target của gốc, toạ độ khung: `R` ⇒ đích `D`; lớp ⇒ `T_L` của lớp đó (WP-LAYER 3.7); viewport ⇒ hộp target viewport | texel `(i, j)` là pixel `T_P.min + (i, j)` |
 | `G_P` | **vùng có thể có nội dung** của gốc: `R` ⇒ `D`; lớp ⇒ `box(S_P) ∩ K_P ∩ D` (không hình: `K_P ∩ D`); viewport ⇒ hộp clip viewport `∩ K ∩ D` | `T_P ⊆ G_P` (WP-LAYER `V' ⊆ S ∩ K ∩ D`) |
 | `Ŝ` | **hộp ghép**: `box(S) ∩ K ∩ D` của lớp `L` (`box` = hộp pixel làm tròn ra ngoài, như WP-LAYER) | vùng pass ghép tắt blend ghi; cỡ `B̂` |
-| `r` | `[σ_px ≥ SIGMA_IDENTITY_PX] · reach(σ_px) + m_Δ`; `m_Δ = 0` khi không có `Refraction` hoặc `Δmax = 0` | WP-REFRACT đặt `m_Δ = ⌈Δmax × scale⌉ + [σ_px < 0,25]` **trong** hàm này (`0019:346`); `+1` khi σ 0 là vết lọc song tuyến của `N_Δ` trên `X` (WP-GLASS B.2) |
-| `m_Δ` | lề khúc xạ (px), `0` ở WP này | `m_Δ > 0` và `σ_px < 0,25` ⇒ đường thu mở rộng 3d (3.4) |
+| `r` | `[σ_px ≥ SIGMA_IDENTITY_PX] · reach(σ_px) + m_Δ`; `m_Δ = 0` khi không có `Refraction` hoặc `Δmax = 0` | WP-REFRACT đặt `m_Δ` (hai hàng dưới) **trong** hàm này (`0019:346`) |
+| `m_c` | `⌈Δmax × scale⌉` (px): lề khúc xạ **chưa** gồm vết song tuyến; `0` khi không có `Refraction` hoặc `Δmax = 0` | tham số `m_c` của hàm `panel` của mô hình và cột `m_c` của bảng `table:cull` (3.7) mang đúng đại lượng này (review Codex r6: bản trước ghi cột `m_Δ` mà truyền `m_c`) |
+| `m_Δ` | lề khúc xạ (px): `m_c + [σ_px < 0,25]` khi `m_c > 0`, ngược lại `0`; `0` ở WP này | `+1` khi σ 0 là vết lọc song tuyến của `N_Δ` trên `X` (WP-GLASS B.2); hàm `m_delta` của mô hình, cột `m_Δ` của `table:cull`; `m_Δ > 0` và `σ_px < 0,25` ⇒ đường thu mở rộng 3d (3.4) |
 | `A` | **vùng thu**: `align8((Ŝ ⊕ r))`, `align8` nới ra lưới `8ℤ²` của **toạ độ khung** (Q-K6) | không kẹp vào `G_P` (hàm đọc kẹp, dưới) |
 | `d(k)` | `min(8, d_σ · 2^k)`, `k = 0..3` | như WP-BLUR |
 | `read_P(q)` | `q' = clamp(q, G_P)`; `q' ∈ T_P` ⇒ texel của gốc tại `q'`; ngược lại 0 (trong suốt) | **hàm đọc gốc duy nhất** (Q-K4, C-K12) |
@@ -407,20 +408,21 @@ Lớp `L` có `Backdrop` (luôn có hình, QĐ-9 bảng 1). D-K = D-B của WP-B
 | K-4 | L1 (`o == 0`) giữ nguyên: cull. `Ŝ = ∅` (hình ngoài `K ∩ D`) **chỉ bỏ phần thu backdrop**: không chụp `B̂`, không pass mờ, không lệnh ghép, không cắt đoạn, không đếm `backdrops`, không vào hạng, không cộng `effects_skipped` (không có pixel nào backdrop đổi được, không phải lùi). L2 xét theo `SKD_fx` của WP-BLUR 3.4 (biên nội dung **sau** hiệu ứng, gồm bóng và mép mờ tràn ngoài hình, cắt theo clip và đích): `SKD_fx = ∅` ⇒ cull (0 byte, 0 pass); ngược lại `C'` vẽ trên `T_C' ∩ K ∩ D` bằng `fs_backdrop_solid` như dải tràn (3.4 pass 5; `M = 0` ở mọi pixel đó), cùng `content_term`, trong đoạn hiện hành của gốc; byte và pass nội dung theo WP-BLUR P-B, byte uniform `(pass hiệu ứng + 1 ô ghép) × stride`, 0 byte backdrop. Ca số: bảng sinh `table:cull` dưới | QĐ-3 `opacity == 0`; ADR `0019:126` (mép mờ, bóng tràn ngoài hình); `SKD_fx` của WP-BLUR 3.4 (review Codex r5: bản trước cull cả lớp khi `Ŝ = ∅`, mất bóng nhìn thấy) |
 | K-5 | Lùi cả lớp (L5, L8, L10): ảnh theo QĐ-8 hàng `Layer` (3.8 dòng F4) | |
 
-**Ca của K-4** (mô hình, khoá `cull_cases`, hàm `panel` với biên nội dung sau hiệu ứng; hộp `(x0, y0, x1, y1)` px, đích
+**Ca của K-4** (mô hình, khoá `cull_cases`, hàm `panel` với biên nội dung sau hiệu ứng; cột `m_c` là đầu vào `m_c`
+của `panel` (3.3), cột `m_Δ` tính từ nó; hộp `(x0, y0, x1, y1)` px, đích
 là `K ∩ D`; ca 6, 7: hình 40 × 40 ngoài mép phải đích 5 px, `DropShadow` σ 0 dời 12 px; "pass backdrop", "đoạn mới",
 `backdrops` chỉ tính phần backdrop, nội dung theo WP-BLUR P-B):
 
 <!-- model:table cull -->
-| Ca | hình `box(S)` | đích | σ px | `m_Δ` | nội dung sau hiệu ứng | `Ŝ` | nội dung ∩ đích | kết cục | byte backdrop | pass backdrop | lần đọc | đoạn mới | `backdrops` | px dải tràn |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| ngoài đích, σ 0 | `(100, 100, 120, 120)` | 10 × 10 | 0 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
-| ngoài đích, σ 24 | `(100, 100, 120, 120)` | 10 × 10 | 24 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
-| ngoài đích, σ 0, m_Δ 16 | `(100, 100, 120, 120)` | 10 × 10 | 0 | 16 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
-| toạ độ âm | `(−50, −50, −10, −10)` | 100 × 100 | 24 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
-| rộng 0 | `(40, 0, 40, 50)` | 100 × 100 | 24 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
-| hình ngoài đích 5 px, bóng dời 12 px vào đích | `(105, 20, 145, 60)` | 100 × 100 | 24 | 0 | `(93, 20, 145, 60)` | ∅ | `(93, 20, 100, 60)` | chỉ `C'` (dải tràn) | 0 | 0 | 0 | 0 | 0 | 280 |
-| hình ngoài đích 5 px, bóng dời 12 px ra xa | `(105, 20, 145, 60)` | 100 × 100 | 24 | 0 | `(105, 20, 157, 60)` | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
+| Ca | hình `box(S)` | đích | σ px | `m_c` | `m_Δ` | nội dung sau hiệu ứng | `Ŝ` | nội dung ∩ đích | kết cục | byte backdrop | pass backdrop | lần đọc | đoạn mới | `backdrops` | px dải tràn |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ngoài đích, σ 0 | `(100, 100, 120, 120)` | 10 × 10 | 0 | 0 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
+| ngoài đích, σ 24 | `(100, 100, 120, 120)` | 10 × 10 | 24 | 0 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
+| ngoài đích, σ 0, m_c 16 | `(100, 100, 120, 120)` | 10 × 10 | 0 | 16 | 17 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
+| toạ độ âm | `(−50, −50, −10, −10)` | 100 × 100 | 24 | 0 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
+| rộng 0 | `(40, 0, 40, 50)` | 100 × 100 | 24 | 0 | 0 | — | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
+| hình ngoài đích 5 px, bóng dời 12 px vào đích | `(105, 20, 145, 60)` | 100 × 100 | 24 | 0 | 0 | `(93, 20, 145, 60)` | ∅ | `(93, 20, 100, 60)` | chỉ `C'` (dải tràn) | 0 | 0 | 0 | 0 | 0 | 280 |
+| hình ngoài đích 5 px, bóng dời 12 px ra xa | `(105, 20, 145, 60)` | 100 × 100 | 24 | 0 | 0 | `(105, 20, 157, 60)` | ∅ | ∅ | cull | 0 | 0 | 0 | 0 | 0 | 0 |
 <!-- /model:table -->
 
 Kết cục của lớp backdrop vì vậy là một trong: cull (K-4); chỉ nội dung tràn (K-4, `Ŝ = ∅`, `SKD_fx ≠ ∅`); tấm trơn
@@ -1159,7 +1161,8 @@ REMOTE_EXIT=0
 
 ### A.1 Byte, pass, lần đọc theo P-K (3.5, 7.1)
 
-Hàm `panel(box, dst, σ_px, k, m_refr)`: `Ŝ = box ∩ D`; σ ≥ 0,25 ⇒ `A = align8(Ŝ ⊕ (reach + m_refr))`, `d = min(8, d_σ·2^k)`,
+Hàm `panel(box, dst, σ_px, k, m_c)` (`m_c` của 3.3; `m_Δ = m_delta(σ_px, m_c)`): `Ŝ = box ∩ D`; σ ≥ 0,25 ⇒
+`A = align8(Ŝ ⊕ (reach + m_Δ))`, `d = min(8, d_σ·2^k)`,
 byte `4·|Ŝ| + 2·4·|A|/d²`, pass hiệu ứng 2 (`d = 1`) hoặc 3; σ < 0,25 không khúc xạ ⇒ chỉ `B̂` (đường 3c); σ < 0,25 có
 khúc xạ ⇒ đường 3d (A.5). Khoá: `sbd4_1080_k*`, `sbd4_1440_k*` (S-BD4, bốn ô góc phần tư, σ 24 px), `sgl1_s*` (S-GL1),
 `sbdfs_*` (S-BDFS), `sbd4s4_*` (S-BD4 σ 4 px), `sigma0_quadrant_total` (σ 0, `B̂` cỡ `Ŝ`), `r_1080`, `r_1440` (`R`),

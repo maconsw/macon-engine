@@ -16,6 +16,7 @@ Quy ước: pixel vật lý, toạ độ khung; byte là 4 B/px (định dạng 
 thập phân) chỉ dùng khi tìm trong tệp kế hoạch.
 """
 
+import inspect
 import math
 import os
 import re
@@ -75,10 +76,18 @@ CULLED = dict(path="cull", d=None, r=0, A=None, lvl=0, bhat=0, X=0, total=0, pas
               backdrops=0, strip=0)
 
 
-def panel(box, dst, sigma_px, k=0, m_refr=0, content=None):
+def m_delta(sigma_px, m_c):
+    """`m_Δ` của WP-BACKDROP 3.3 (nguồn duy nhất): `m_c + [σ_px < 0,25]` khi `m_c > 0`, ngược lại 0. `+1` khi σ 0 là
+    vết lọc song tuyến của `N_Δ` trên `X` (WP-GLASS B.2)."""
+    return 0 if m_c == 0 else m_c + (1 if sigma_px < 0.25 else 0)
+
+
+def panel(box, dst, sigma_px, k=0, m_c=0, content=None):
     """Một lớp backdrop ở bậc `k` (P-K, WP-BACKDROP 3.4–3.5; K-4 của 3.7).
 
-    `m_refr` = `⌈Δmax × scale⌉` của WP-REFRACT (0 khi không khúc xạ). `content`: biên nội dung **sau** hiệu ứng (bóng,
+    `m_c` = `⌈Δmax × scale⌉` của WP-REFRACT (ký hiệu `m_c` của WP-BACKDROP 3.3, CHƯA gồm `+1` của σ 0; 0 khi không khúc
+    xạ); lề thật `m_Δ` do `m_delta` tính (review Codex r6: bản trước gọi tham số này `m_refr` và cột bảng cull ghi
+    `m_Δ`, lệch `+1` ở σ 0). `content`: biên nội dung **sau** hiệu ứng (bóng,
     mép mờ tràn ngoài hình; `None` khi không có nội dung tràn). Trả byte target, pass hiệu ứng, lần đọc, đoạn mới,
     `backdrops` (`strip` chỉ tính ở ca `Ŝ = ∅`, `None` khi backdrop chạy). `Ŝ = ∅` (K-4, review Codex r5) chỉ bỏ phần thu backdrop: biên nội dung sau hiệu ứng cắt theo đích còn
     khác rỗng ⇒ đường `tràn` (0 byte, 0 pass, 0 đoạn backdrop; `strip` px của `C'` vẽ như dải tràn); rỗng ⇒ cull.
@@ -92,11 +101,12 @@ def panel(box, dst, sigma_px, k=0, m_refr=0, content=None):
     sw, sh = size(s_hat)
     sb = sw * sh
     bhat = 4 * sb
+    md = m_delta(sigma_px, m_c)
     if sigma_px < 0.25:
-        if m_refr == 0:  # đường 3c: không pass, N đọc từ B̂
+        if md == 0:  # đường 3c: không pass, N đọc từ B̂
             return dict(path="3c", d=None, r=0, A=None, lvl=0, bhat=bhat, X=0, total=bhat, passes=0, reads=2 * sb,
                         segments=1, backdrops=1, strip=None)
-        r = m_refr + 1  # đường 3d: +1 vết song tuyến (WP-BACKDROP 3.3)
+        r = md  # đường 3d: `m_Δ` đã gồm +1 vết song tuyến (WP-BACKDROP 3.3)
         a = align8(s_hat, r)
         aw, ah = size(a)
         x = 4 * aw * ah
@@ -104,7 +114,7 @@ def panel(box, dst, sigma_px, k=0, m_refr=0, content=None):
                     reads=aw * ah + sb * (1 + 4), segments=1, backdrops=1, strip=None)
     ds = d_sigma(sigma_px)
     d = min(8, ds * 2 ** k)
-    r = reach(sigma_px) + m_refr
+    r = reach(sigma_px) + md
     a = align8(s_hat, r)
     aw, ah = size(a)
     lw, lh = aw // d, ah // d
@@ -495,12 +505,13 @@ def clamp_thickness(th):
     return min(th, MAX_THICKNESS_DP)
 
 
-# Ca của K-4 (WP-BACKDROP 3.7, bảng sinh `table:cull`): (tên, hình `box(S)`, đích, σ px, m_Δ, biên nội dung sau hiệu ứng).
+# Ca của K-4 (WP-BACKDROP 3.7, bảng sinh `table:cull`): (tên, hình `box(S)`, đích, σ px, `m_c`, biên nội dung sau hiệu
+# ứng). Cột đầu vào của bảng mang đúng tên tham số của `panel` (`CULL_INPUT_COLUMNS`, kiểm ở `check_param_names`).
 # Ca 6, 7: hình 40 × 40 ngoài mép phải đích 5 px, `DropShadow` σ 0 dời 12 px (ADR `0019:126`: bóng tràn ngoài hình).
 CULL_CASES = (
     ("ngoài đích, σ 0", (100, 100, 120, 120), (10, 10), 0, 0, None),
     ("ngoài đích, σ 24", (100, 100, 120, 120), (10, 10), 24, 0, None),
-    ("ngoài đích, σ 0, m_Δ 16", (100, 100, 120, 120), (10, 10), 0, 16, None),
+    ("ngoài đích, σ 0, m_c 16", (100, 100, 120, 120), (10, 10), 0, 16, None),
     ("toạ độ âm", (-50, -50, -10, -10), (100, 100), 24, 0, None),
     ("rộng 0", (40, 0, 40, 50), (100, 100), 24, 0, None),
     ("hình ngoài đích 5 px, bóng dời 12 px vào đích", (105, 20, 145, 60), (100, 100), 24, 0, (93, 20, 145, 60)),
@@ -751,7 +762,7 @@ def compute():
     for case, th, ior, bevel, disp, sc, sigma0 in X17:
         dm = dmax64(th, ior, bevel, disp)
         cc = dm * sc
-        m_ = math.ceil(cc) + (1 if sigma0 and cc > 0 else 0)
+        m_ = m_delta(0.0 if sigma0 else 1.0, math.ceil(cc))
         fc = f32(dmax32(th, ior, bevel, disp) * sc)
         x17.append((case, repr(dm), repr(cc), m_, math.floor(cc), round(cc), math.ceil(cc - 1e-6), math.ceil(fc)))
     put("x17", tuple(x17))
@@ -894,7 +905,7 @@ PINNED = {
                              (0.0, 0), (23.999999999999996, 24)),
     "filter_tail": (352, 352),
     "cull_cases": (("ngoài đích, σ 0", "cull", 0, 0, 0, 0, 0, 0), ("ngoài đích, σ 24", "cull", 0, 0, 0, 0, 0, 0),
-                   ("ngoài đích, σ 0, m_Δ 16", "cull", 0, 0, 0, 0, 0, 0), ("toạ độ âm", "cull", 0, 0, 0, 0, 0, 0),
+                   ("ngoài đích, σ 0, m_c 16", "cull", 0, 0, 0, 0, 0, 0), ("toạ độ âm", "cull", 0, 0, 0, 0, 0, 0),
                    ("rộng 0", "cull", 0, 0, 0, 0, 0, 0),
                    ("hình ngoài đích 5 px, bóng dời 12 px vào đích", "tràn", 0, 0, 0, 0, 0, 280),
                    ("hình ngoài đích 5 px, bóng dời 12 px ra xa", "cull", 0, 0, 0, 0, 0, 0)),
@@ -1034,11 +1045,19 @@ def x17_table(r):
         rows.append([f"({case})", params, vi_repr(dm) + note, vi_repr(cc), m_cell,
                      "—" if adr is None else str(adr), read])
     return md_table(["Ca", "Tham số (`thickness` dp, `ior`, `bevel` dp, `dispersion`, scale, σ_b)", "`Δmax` dp (`f64`)",
-                     "`c = Δmax × scale`", "lề `m` kỳ vọng (px)", "ADR", "lề của `backdrop_read`"], rows)
+                     "`c = Δmax × scale`", "`m_Δ` kỳ vọng (px)", "ADR", "lề của `backdrop_read`"], rows)
 
 
 def _box(b):
     return "∅" if b is None else "`(" + ", ".join(str(v).replace("-", "−") for v in b) + ")`"
+
+
+# Cột đầu vào của bảng cull: (đầu cột, tên tham số của `panel`). Đầu cột phải là tên của tham số trong kế hoạch
+# (`PARAM_DOC_NAME`), và tên có dấu `` ` `` phải là ký hiệu định nghĩa ở bảng ký hiệu WP-BACKDROP 3.3 (review Codex r6:
+# cột ghi `m_Δ` trong khi giá trị truyền vào là `m_c`, chưa gồm `+1`).
+PARAM_DOC_NAME = {"sigma_px": "σ px", "m_c": "`m_c`"}
+CULL_INPUT_COLUMNS = (("σ px", "sigma_px"), ("`m_c`", "m_c"))
+CULL_DERIVED_COLUMN = "`m_Δ`"  # cột tính bằng `m_delta(σ px, m_c)`, không phải đầu vào
 
 
 def cull_table(r):
@@ -1047,13 +1066,30 @@ def cull_table(r):
     for (name, box, dst, sig, m, content), res in zip(CULL_CASES, r["cull_cases"]):
         path, total, passes, reads, seg, nbd, strip = res[1:]
         vis = clip_to(content, dst) if content is not None else None
-        rows.append([name, _box(box), "{} × {}".format(*dst), vi_g(sig), str(m), "—" if content is None else _box(content),
-                     _box(clip_to(box, dst)),
+        rows.append([name, _box(box), "{} × {}".format(*dst), vi_g(sig), str(m), str(m_delta(sig, m)),
+                     "—" if content is None else _box(content), _box(clip_to(box, dst)),
                      _box(vis), {"cull": "cull", "tràn": "chỉ `C'` (dải tràn)"}.get(path, path), vi_int(total),
                      str(passes), vi_int(reads), str(seg), str(nbd), "—" if strip is None else vi_int(strip)])
-    return md_table(["Ca", "hình `box(S)`", "đích", "σ px", "`m_Δ`", "nội dung sau hiệu ứng", "`Ŝ`",
-                     "nội dung ∩ đích", "kết cục", "byte backdrop", "pass backdrop", "lần đọc", "đoạn mới",
-                     "`backdrops`", "px dải tràn"], rows)
+    return md_table(["Ca", "hình `box(S)`", "đích"] + [h for h, _p in CULL_INPUT_COLUMNS] + [
+        CULL_DERIVED_COLUMN, "nội dung sau hiệu ứng", "`Ŝ`", "nội dung ∩ đích", "kết cục", "byte backdrop",
+        "pass backdrop", "lần đọc", "đoạn mới", "`backdrops`", "px dải tràn"], rows)
+
+
+def check_param_names(texts):
+    """Tên cột đầu vào của bảng cull = tên tham số của mô hình (review Codex r6)."""
+    fails = []
+    params = inspect.signature(panel).parameters
+    symbols = set(re.findall(r"^\| (`[^`|]+`) \|", texts[BACKDROP_MD], re.M))
+    for head, param in CULL_INPUT_COLUMNS:
+        if param not in params:
+            fails.append(f"cột {head!r} của bảng cull: {param!r} không là tham số của panel{tuple(params)}")
+        if PARAM_DOC_NAME.get(param) != head:
+            fails.append(f"cột {head!r} của bảng cull mang tên khác tham số {param!r} ({PARAM_DOC_NAME.get(param)!r})")
+        if head.startswith("`") and head not in symbols:
+            fails.append(f"cột {head!r} của bảng cull không là ký hiệu của bảng ký hiệu WP-BACKDROP 3.3")
+    if CULL_DERIVED_COLUMN not in symbols:
+        fails.append(f"cột tính {CULL_DERIVED_COLUMN!r} không là ký hiệu của bảng ký hiệu WP-BACKDROP 3.3")
+    return fails
 
 
 def _vnum(x):
@@ -1623,8 +1659,13 @@ def _panel_post(fix):
     return f
 
 
-def _panel_no_refr_margin(box, dst, sigma_px, k=0, m_refr=0, content=None):
-    return _ORIG["panel"](box, dst, sigma_px, k, 0 if sigma_px >= 0.25 else m_refr, content)
+def _panel_no_refr_margin(box, dst, sigma_px, k=0, m_c=0, content=None):
+    return _ORIG["panel"](box, dst, sigma_px, k, 0 if sigma_px >= 0.25 else m_c, content)
+
+
+def _panel_old_name(box, dst, sigma_px, k=0, m_refr=0, content=None):
+    """Bản trước review Codex r6: tham số tên `m_refr` (bảng ghi `m_Δ`)."""
+    return _ORIG["panel"](box, dst, sigma_px, k, m_refr, content)
 
 
 def _set(p, **kw):
@@ -1675,6 +1716,10 @@ MODEL_MUTANTS = [
                                            [min(P64, max(-P64, v)) for v in m])}),
     ("chuẩn hoá", "bỏ chuẩn hoá bevel +∞ khi dựng (chỉ NaN/âm, trần lúc vẽ; review Codex r5)",
      {"clamp_bevel": lambda b: 0.0 if b != b or b < 0 else b}),
+    ("tên", "cột cull ghi `m_Δ` cho tham số m_c (bản fix5; review Codex r6)",
+     {"CULL_INPUT_COLUMNS": (("σ px", "sigma_px"), ("`m_Δ`", "m_c"))}),
+    ("tên", "tham số của panel mang tên cũ m_refr", {"panel": _panel_old_name}),
+    ("tên", "m_Δ không cộng +1 ở σ 0 (dùng m_c làm m_Δ)", {"m_delta": lambda s, m: m}),
     ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
      {"panel": lambda box, dst, sig, k=0, m=0, content=None: _ORIG["panel"](box, dst, sig, k, m)}),
     ("cull", "Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop)",
@@ -1706,7 +1751,7 @@ def doc_fails(texts, r, items):
 
 def _model_fails(texts):
     r = compute()
-    fails = check_pinned(r) + check_pin_coverage(r) + check_tables(texts, r)
+    fails = check_pinned(r) + check_pin_coverage(r) + check_param_names(texts) + check_tables(texts, r)
     if not fails:
         fails = check_docs(texts, doc_spec(r))
     return fails
@@ -1753,7 +1798,8 @@ def main(argv):
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
         own = f.read()
     items = doc_spec(r)
-    fails = check_pinned(r) + check_pin_coverage(r) + doc_fails(texts, r, items) + check_whitespace({__file__: own})
+    fails = (check_pinned(r) + check_pin_coverage(r) + check_param_names(texts) + doc_fails(texts, r, items)
+             + check_whitespace({__file__: own}))
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
     for name, mutated in doc_mutants(texts, items):
@@ -1789,8 +1835,8 @@ def main(argv):
     if set(per_table) != {f"{k}:{n}" for k, n in GENERATED}:
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
-    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "phủ ghim",
-                                "quét")}
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên",
+                                "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1

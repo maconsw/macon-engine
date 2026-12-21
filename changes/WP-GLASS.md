@@ -402,8 +402,8 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M).
   `thickness` trên cả miền (gồm `+∞` = `1e6` = 1024 dp), hữu hạn, và không đổi ca X17 (5) (`thickness` 100 < 1024,
   `Δmax` 64); mô hình kiểm trên lưới `ior` ∈ {1; 1,0001; 1,01; 1,1; 1,5; 3} × `dispersion` ∈ {0; 0,5; 1} (khoá
   `thickness_new_monotone`). Trần 1024 dp giữ `thickness · 2 · (1 + K_DISP)` dưới 3.072, không tràn `f32` trong shader.
-- **Biên:** `gpu/backdrop_plan.rs` đặt `m_Δ` của WP-BACKDROP 3.3: `m_Δ = ⌈Δmax × scale⌉ + [σ_px < 0,25]` khi
-  `Δmax > 0`, ngược lại 0; `Δmax` theo QĐ-7 (nhánh `b = 0` ⇒ 0; trần sau tán sắc), làm tròn theo C-R1. Một chỗ (`0019:346`).
+- **Biên:** `gpu/backdrop_plan.rs` đặt `m_c = ⌈Δmax × scale⌉` và `m_Δ` của WP-BACKDROP 3.3: `m_Δ = m_c + [σ_px < 0,25]`
+  khi `Δmax > 0` (tức `m_c > 0`), ngược lại 0; `Δmax` theo QĐ-7 (nhánh `b = 0` ⇒ 0; trần sau tán sắc), làm tròn theo C-R1. Một chỗ (`0019:346`).
 - **Đường thu mở rộng khi σ 0** (review r1 CHẶN 1; WP-BACKDROP C-K25, 3.4 dòng 3d). `Backdrop` có `σ_px < 0,25` và
   `Refraction` có `Δmax > 0`: `N_Δ` lấy mẫu tại `p + Δ_c` có thể ra ngoài `Ŝ`, nên `B̂` (cỡ `Ŝ`) không đủ. Thêm pass `Cap`
   (`fs_blur` với `K = 0`, cờ đọc gốc): `read_P` → `X` cỡ `A`, `A = align8(Ŝ ⊕ m_Δ)`. Lệnh ghép đọc `N₀` bằng song tuyến
@@ -414,10 +414,10 @@ Tổng phần A: **8 bước** (2 S: `gl0`, `gl2`; 6 M).
   `4·|Ŝ| + 4·|A|` (WP-BACKDROP 3.5), chỉ `k = 0` (không mờ thì không hạ mẫu). Thang: bước 1 chỉ `k = 0`; bước 2 bỏ `X`,
   `m_Δ = 0`, `N` từ `B̂` (đường 3c, `Δ = 0`). X21 (c) (σ 0) chạy đúng đường này.
 - **Bảng kỳ vọng X17 (a) viết sẵn** (`K_DISP = 0,5`; bảng sinh `table:x17` của mô hình, khoá `x17`, C.4, so toàn văn mọi
-  cột; cột "ADR" là số minh hoạ của `0019:725`, hằng `X17_ADR`; cột `m` là `m_Δ` của WP-BACKDROP 3.3, gồm `+1` ở ca (8)):
+  cột; cột "ADR" là số minh hoạ của `0019:725`, hằng `X17_ADR`; cột `m_Δ` là `m_Δ` của WP-BACKDROP 3.3: `m_c = ⌈c⌉`, cộng `+1` ở ca (8) vì σ_b = 0):
 
   <!-- model:table x17 -->
-  | Ca | Tham số (`thickness` dp, `ior`, `bevel` dp, `dispersion`, scale, σ_b) | `Δmax` dp (`f64`) | `c = Δmax × scale` | lề `m` kỳ vọng (px) | ADR | lề của `backdrop_read` |
+  | Ca | Tham số (`thickness` dp, `ior`, `bevel` dp, `dispersion`, scale, σ_b) | `Δmax` dp (`f64`) | `c = Δmax × scale` | `m_Δ` kỳ vọng (px) | ADR | lề của `backdrop_read` |
   |---|---|---|---|---|---|---|
   | (1) | 12; 1,5; 18; 0; 2; σ_b > 0 | 8,0 | 16,0 | 16 | 16 | `reach(σ_b) + 16` |
   | (2) | 12; 1,5; 18; 1; 2; σ_b > 0 | 12,000000000000002 | 24,000000000000004 | **25** | 24 | `reach(σ_b) + 25` |
