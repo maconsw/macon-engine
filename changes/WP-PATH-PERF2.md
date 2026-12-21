@@ -1409,6 +1409,13 @@ Strix ở cây `d895f60` (cột `tệp:dòng` của các hàng đó theo cây n�
   bằng offscreen. (4) Đổi sổ: quy tắc byte chờ trả và lỗi đăng ký (3.1 mục 2 "Đổi sổ", I-F12 (f), 8.4 hàng 21–24, test
   `attach_memory_moves_pending_store_bytes`, PF-28; A.6 có thao tác gắn sổ mới/lỗi). (5) Thứ tự trần rồi ngân sách của
   phép nâng lên và ngoại lệ thu hồi nội bộ (3.1 mục 2, I-F4 (b)). Kit đột biến 28 PF (≥ 23/28).
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `02d986e`, một lượt nối bằng `&&` với `set -o pipefail`, đầu ra
+  `cargo test` ghi vào tệp rồi mới lọc): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D
+  warnings`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo test --workspace --locked --
+  --skip offscreen_` (37 dòng `test result: ok`, 1.610 passed, 0 failed); `python3 tools/check_boundaries.py` (OK);
+  `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒ `MODEL_CHECK=OK` (số ghim 157/157 bị bắt); `python3
+  tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest discover -s tools` ⇒ 307 test OK ⇒ `REMOTE_EXIT=0`.
+  Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
