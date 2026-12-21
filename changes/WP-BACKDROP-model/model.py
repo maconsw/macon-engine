@@ -250,6 +250,8 @@ def srgb_decode(code):
 
 
 TAIL_CONTENT = (srgb_decode(TAIL_CONTENT_CODE),) * 3 + (1.0,)  # premultiplied tuyến tính
+GLASS_NOISE = 0.03  # `noise` của preset `glass` (ADR 4.4)
+NOISE_SRGB_BASES = (0, 32, 64, 128, 192, 255)  # nền xám đục (mã sRGB) của bảng biên độ hạt R-G2
 
 # ---------------------------------------------------------------------------------------------
 # Khúc xạ (ADR 0019 QĐ-7; WP-GLASS B.2, C-R1).
@@ -409,10 +411,22 @@ def compute():
     rows = saturate_rows(1.8)
     put("sat18_rows", tuple(tuple(round(x, 5) for x in r) for r in rows))
     put("sat18_row_abs_sums", tuple(round(sum(abs(x) for x in r), 2) for r in rows))
-    # Hạt: trung bình phân bố, biên độ mã của amount 0,03.
+    # Hạt: trung bình phân bố; biên độ của amount 0,03 (R-G2). Đơn vị tuyến tính: amount · 0,5 trên kênh premultiplied
+    # tuyến tính; "× 255" chỉ là bước lượng tử TUYẾN TÍNH 8 bit, không phải mã sRGB của ảnh kiểm chứng.
     put("noise_mean", -(2.0 ** -25))
     put("noise_mean_below_bound", 2.0 ** -25 < 2.0 ** -17 / 255)
-    put("noise_003_code_amplitude", round(0.03 * 0.5 * 255, 1))
+    amp = GLASS_NOISE * 0.5
+    put("noise_003_linear", amp)
+    put("noise_003_linear_code_amplitude", round(amp * 255, 1))
+    # Trong không gian mã sRGB 8 bit (ảnh kiểm chứng): nền xám đục mã c, hạt ±amp ⇒ (c, số mã lên, số mã xuống).
+    steps = {c: (srgb_code(srgb_decode(c) + amp) - c, c - srgb_code(srgb_decode(c) - amp)) for c in range(256)}
+    put("noise_003_srgb_steps", tuple((c,) + steps[c] for c in NOISE_SRGB_BASES))
+    worst = max(range(256), key=lambda c: max(steps[c]))
+    best = min(range(256), key=lambda c: max(steps[c]))
+    put("noise_003_srgb_max", (max(steps[worst]), worst))
+    put("noise_003_srgb_min", (max(steps[best]), best))
+    # Ca cụ thể: pixel (9, 8), seed 1, nền đen đục: mã sRGB sau hạt.
+    put("noise_003_case_9_8", srgb_code(apply_noise((0.0, 0.0, 0.0, 1.0), GLASS_NOISE, 1, 9, 8)[0]))
     # Đuôi bộ lọc trộn loại (gl3 compose_mixed_tail_order_gpu).
     put("tail_hashes", tuple((x, y, noise_hash(x, y, 1), noise_hash(x, y, 2)) for x, y in TAIL_PIXELS))
     codes = {}
@@ -503,7 +517,9 @@ PINNED = {
     "compose_case4": (0.363117, 0.163617, 0.14, 0.625), "compose_case4_old": (0.363117, 0.163617, 0.14, 0.625),
     "compose_case5": (0.291617, 0.130367, 0.125, 0.525), "compose_case5_old": (0.311617, 0.150367, 0.145, 0.565),
     "sat18_row_abs_sums": (2.26, 1.46, 2.48),
-    "noise_mean_below_bound": True, "noise_003_code_amplitude": 3.8,
+    "noise_mean_below_bound": True, "noise_003_linear": 0.015, "noise_003_linear_code_amplitude": 3.8,
+    "noise_003_srgb_steps": ((0, 33, 0), (32, 16, 32), (64, 9, 10), (128, 4, 4), (192, 2, 2), (255, 0, 2)),
+    "noise_003_srgb_max": (33, 0), "noise_003_srgb_min": (2, 190), "noise_003_case_9_8": 32,
     "x17": (
         ("1", "8.0", "16.0", 16, 16, 16, 16, 16),
         ("2", "12.000000000000002", "24.000000000000004", 25, 24, 24, 24, 24),
@@ -580,7 +596,11 @@ def must_contain(r):
         (g, vi_int(r["sgl1_s2_refr_d1"][2])), (g, vi_int(r["sgl1_s2_sigma0_refr_d0"][4])),
         (g, vi_int(r["sgl1_s2_sigma0_refr_d1"][4])), (g, vi_int(r["sgl1_s2_sigma0_norefr"])),
         (g, vi_float(r["thickness_jump_old"][0], 2)), (g, vi_float(r["thickness_jump_old"][1], 2)),
-        (g, "±" + vi_float(r["noise_003_code_amplitude"], 1) + " mã"),
+        (g, "±" + vi_float(r["noise_003_linear"], 3) + " **tuyến tính**"),
+        (g, "±" + vi_float(r["noise_003_linear_code_amplitude"], 1) + " bước"),
+        (g, "lớn nhất " + str(r["noise_003_srgb_max"][0]) + " mã ở nền đen"),
+        (g, "nhỏ nhất " + str(r["noise_003_srgb_min"][0]) + " mã từ nền mã " + str(r["noise_003_srgb_min"][1])),
+        (g, "đục ⇒ mã sRGB " + str(r["noise_003_case_9_8"])),
         (g, "changes/WP-BACKDROP-model/model.py"),
         (g, f"`MAX_REFRACTION_THICKNESS_DP = {int(MAX_THICKNESS_DP)}`"),
         (g, f"ít nhất {r['tail_min_pair_gap_codes']} mã"),
@@ -601,7 +621,7 @@ MUST_NOT_CONTAIN = [
     (BACKDROP_MD, "384 B ≤"), (BACKDROP_MD, "612 + 32"), (BACKDROP_MD, "644 ⇒"),
     (BACKDROP_MD, "≈ 2,26 lần"), (BACKDROP_MD, "P == F == D từng byte ở mọi dòng"),
     (BACKDROP_MD, "`A` vượt cạnh"), (GLASS_MD, "`+∞` ⇒ `MAX_REFRACTION_OFFSET_DP`"),
-    (GLASS_MD, "exec(open("),
+    (GLASS_MD, "exec(open("), (GLASS_MD, "biên độ ±3,8 mã"),
 ]
 
 
