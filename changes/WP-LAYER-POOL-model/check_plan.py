@@ -115,7 +115,7 @@ def parse_retry(lines):
             v['too_large'] = [int(x) for x in m.group(1).split(', ')]
         m = re.match(r'hai phần tử (.*)$', ln)
         if m:
-            v['two'] = [(int(t), e) for t, e in re.findall(r'\((\d+), \[(\d+)\]\)', m.group(1))]
+            v['two'] = [(int(t), int(e)) for t, e in re.findall(r'\((\d+), \[(\d+)\]\)', m.group(1))]
     return v
 
 
@@ -160,7 +160,7 @@ def main():
     one, two = r['one'], r['two']
     a_times = [t for t, e in two if e == 0]
     b_times = [t for t, e in two if e == 1]
-    assert a_times == one
+    assert a_times == one, (a_times, one)
 
     checks = [
         ('| S20 (20 lớp anh em', [vn_int(s20['now']), vn_int(s20['exact']), vn_int(s20s['exact']),
