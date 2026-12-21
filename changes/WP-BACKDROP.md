@@ -473,7 +473,9 @@ huỷ thật, list có lớp backdrop ⇒ `Err(Error::Device)`, `R` `Dead`, khô
 - **Khung đổi cỡ (Q-K13, chủ dự án quyết 2026-12-21).** Khung đổi cỡ có `scene_reads` **thử** cấp `R` đúng cỡ mới
   qua `ensure_for_scene_reads` (thay nhánh "đổi cỡ ⇒ D" của ADR 0017 QĐ-9.2 cho riêng khung có `scene_reads`; khung không
   backdrop giữ QĐ-9.2); không đủ ngân sách ⇒ lùi **đúng F1** (như mọi khung thiếu `R`); không chờ GPU (không `poll`, không
-  chờ hàng đợi thêm so với khung đổi cỡ hôm nay). Test mức máy trạng thái ở `bk5`
+  chờ hàng đợi thêm so với khung đổi cỡ hôm nay). Nhánh hiện có `if self.resizing … DirectReason::Resizing` của `select`
+  (suy ra từ mã ở `1f99b1f`; đột biến có sẵn `Mutation::AllocateOnResize`) giữ cho khung **không** `scene_reads`, nên test
+  bắt `AllocateOnResize` hiện có phải vẫn đỏ với đột biến đó. Test mức máy trạng thái ở `bk5`
   (`backdrop_resize_frame_allocates_r`: cờ đổi cỡ + `scene_reads` ⇒ `R` cỡ mới, đường F; `DENY_SCENE_R` ⇒ F1, cùng ảnh
   tham chiếu F1); test đổi cỡ thật trên cửa sổ khi WP-SCENE cho cửa sổ có `R` (điều kiện của `gl6`), đo thời gian khung
   đổi cỡ theo giao thức của #154 (`changes/WIN-RESIZE-DIAG.md`) trước/sau, không được làm nặng thêm #154.
@@ -900,7 +902,122 @@ commit, chạy lại `--check`. Văn bản dẫn số bằng tên khoá (vd. "kh
 
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 
-<<MODEL_OUTPUT>>
+Lệnh: `bash remote-check.sh <worktree> planfix-glass-model "python3 --version && python3
+changes/WP-BACKDROP-model/model.py --check"` trên home1, 2026-12-21, cây làm việc ở `0d0ee3b` cộng một câu của 3.9 (Q-K13, không có số). Dòng đầu do
+`python3 --version` in; dòng cuối do `remote-check.sh` in.
+
+```
+Python 3.10.12
+sbd4_1080_k0_total = 10094080
+sbd4_1080_k0_reads = 36013440
+sbd4_1080_k0_panel = (4, 107, (1184, 760), (296, 190), 449920, 2073600)
+sbd4_1080_k0_lvl_sum = 1799680
+sbd4_1080_k0_bhat_sum = 8294400
+sbd4_1080_k0_effect_passes = 12
+sbd4_1080_k0_capture_copy_per_panel = 3599360
+sbd4_1080_k1_total = 8744320
+sbd4_1080_k1_reads = 16779360
+sbd4_1080_k2_total = 8744320
+sbd4_1080_k2_reads = 16779360
+sbd4_1080_k3_total = 8744320
+sbd4_1080_k3_reads = 16779360
+sbd4_1440_k0_total = 17585152
+sbd4_1440_k0_reads = 58895616
+sbd4_1440_k0_panel = (4, 107, (1504, 944), (376, 236), 709888, 3686400)
+sbd4_1440_k0_lvl_sum = 2839552
+sbd4_1440_k0_bhat_sum = 14745600
+sbd4_1440_k0_effect_passes = 12
+sbd4_1440_k0_capture_copy_per_panel = 5679104
+sbd4_1440_k1_total = 15455488
+sbd4_1440_k1_reads = 28547904
+sbd4_1440_k2_total = 15455488
+sbd4_1440_k2_reads = 28547904
+sbd4_1440_k3_total = 15455488
+sbd4_1440_k3_reads = 28547904
+sbd4_1080_mib = 9.63
+sbd4_1440_mib = 16.77
+sbd4_1080_bhat_share_k0_pct = 82
+sbd4_1080_bhat_share_k1_pct = 95
+sbd4_1080_lvl_mib = 1.72
+sbd4_render_passes = 17
+sbd4_extra_passes = 16
+sbd4_capture_copy_mb = 3.6
+sbd4_1080_bhat_per_sample = 33177600
+sbd4_1080_bhat_per_sample_extra = 24883200
+msaa_resolve_before = 0.5
+msaa_with_backdrop = 0.75
+msaa_without_backdrop = 1.0
+r_1080 = 8294400
+r_1440 = 14745600
+sgl1_s1_total = 622496
+sgl1_s1_panel = (4, 91, (584, 488), 142496, 480000, 3)
+sgl1_s1.5_total = 1393920
+sgl1_s1.5_panel = (4, 131, (872, 720), 313920, 1080000, 3)
+sgl1_s2_total = 2057088
+sgl1_s2_panel = (8, 171, (1152, 952), 137088, 1920000, 3)
+sbdfs_1080_total = 9637632
+sbdfs_1080_reads = 26822592
+sbdfs_1440_total = 16991232
+sbdfs_1440_reads = 45940992
+sbd4s4_total = 27955200
+sbd4s4_mib = 26.66
+sbd4s4_reads = 166348800
+sbd4s4_reads_ratio = 4.6
+sigma0_quadrant_total = 2073600
+ladder_r = 107
+ladder_A_box = (-112, -112, 368, 368)
+ladder_A = (480, 480)
+ladder_bhat = 262144
+ladder_lvl = (115200, 28800, 28800, 28800)
+ladder_total = (377344, 290944, 290944, 290944)
+ladder_d = (4, 8, 8, 8)
+ladder_uniform = 3072
+toolarge_s4 = ((0, 1, 8256, 8256, False), (1, 2, 8256, 4128, True), (2, 4, 8256, 2064, True), (3, 8, 8256, 1032, True))
+toolarge_s256 = ((0, 8, 10272, 1284, True), (1, 8, 10272, 1284, True), (2, 8, 10272, 1284, True), (3, 8, 10272, 1284, True))
+reach_256 = 1035
+effect_params = (612, 624, 768)
+effect_params_backdrop = (656, 656, 768)
+backdrop_params = (148, 160, 256)
+backdrop_params_glass = (540, 544, 768)
+compose_params = (412, 416, 512)
+single_filter_params = (164, 176, 256)
+ub_slot_stride = 768
+backdrop_filter_bytes = 56
+color_matrix_bytes = 80
+filter_case1 = (0.704936, 0.308936, 0.12, 1.0)
+filter_case2 = (0.13294, 0.04294, 0.0, 0.2)
+filter_case3 = (0.5, 0.5, 0.5, 0.5)
+filter_case1_blue_before_clamp = -0.0103
+compose_case4 = (0.363117, 0.163617, 0.14, 0.625)
+compose_case4_old = (0.363117, 0.163617, 0.14, 0.625)
+compose_case5 = (0.291617, 0.130367, 0.125, 0.525)
+compose_case5_old = (0.311617, 0.150367, 0.145, 0.565)
+sat18_rows = ((1.62992, -0.57216, -0.05776), (-0.17008, 1.22784, -0.05776), (-0.17008, -0.57216, 1.74224))
+sat18_row_abs_sums = (2.26, 1.46, 2.48)
+noise_mean = -2.9802322387695312e-08
+noise_mean_below_bound = True
+noise_003_code_amplitude = 3.8
+tail_hashes = ((8, 8, 2351804864, 1419336289), (9, 8, 4197016453, 3030610178), (10, 8, 400712650, 2937866286), (11, 8, 371428690, 3572801512))
+tail_codes = (('T1 [Noise(1), CM, Noise(2)]', (155, 204, 168, 181)), ('T2 [CM, Noise(1), Noise(2)]', (157, 223, 146, 161)), ('T3 [Noise(1), CM, Noise(1)]', (176, 223, 87, 84)))
+tail_min_pair_gap_codes = 22
+x17 = (('1', '8.0', '16.0', 16, 16, 16, 16, 16), ('2', '12.000000000000002', '24.000000000000004', 25, 24, 24, 24, 24), ('3', '10.000000000000002', '20.000000000000004', 21, 20, 20, 20, 20), ('4', '64.0', '64.0', 64, 64, 64, 64, 64), ('5', '64.0', '64.0', 64, 64, 64, 64, 64), ('6', '0.0', '0.0', 0, 0, 0, 0, 0), ('7', '4.962406015037595', '7.443609022556393', 8, 7, 7, 8, 8), ('8', '8.0', '16.0', 17, 16, 16, 16, 16))
+rounding_rule_inputs = ((16.0, 16), (24.000000000000004, 25), (20.000000000000004, 21), (7.443609022556393, 8), (0.0, 0), (23.999999999999996, 24))
+sgl1_s2_refr_d0 = (16, (1184, 984), 2065632)
+sgl1_s2_sigma0_refr_d0 = (17, (848, 648), 1920000, 2198016, 4118016, 2949504)
+r25_refr_d0 = (8, 7630848, 91342080)
+sgl1_s2_refr_d1 = (25, (1200, 1000), 2070000)
+sgl1_s2_sigma0_refr_d1 = (26, (864, 664), 1920000, 2294784, 4214784, 2973696)
+r25_refr_d1 = (13, 7768064, 93571840)
+r25_norefr = (7412736, 87797760)
+sgl1_s2_sigma0_norefr = 1920000
+r25_sigma0_refr_d0 = (9, (992, 568), 4327424, 3155456)
+thickness_jump_old = (18.18, 11.64)
+thickness_new_monotone = True
+thickness_new_inf_ior11 = 64.0
+thickness_new_x17_5 = 64.0
+MODEL OK: 89 số ghim, 92 chuỗi có trong kế hoạch, 12 chuỗi sai cũ vắng
+REMOTE_EXIT=0
+```
 
 ### A.1 Byte, pass, lần đọc theo P-K (3.5, 7.1)
 
