@@ -375,9 +375,13 @@ def default_backend():
 
 
 class ProcessTree:
-    """Một tiến trình con và MỌI hậu duệ của nó, do hệ điều hành giữ (`backend`). Ống ra được đọc ở luồng riêng từ lúc
-    tạo; luồng chờ gốc thoát dùng `backend.wait_exit` (POSIX: không thu hồi). Lỗi của luồng phụ được ghi (`_fail`) và
-    `communicate` ném lại (mục 1 của Codex pathb9rtx-r8): không lỗi nào thành kết quả bình thường."""
+    """Một tiến trình con và các hậu duệ của nó mà hệ điều hành giữ được (`backend`). Phạm vi bảo đảm: Windows: mọi tiến
+    trình trong job (hậu duệ không tự ra khỏi job được); POSIX: các tiến trình CÒN thuộc nhóm của gốc; hậu duệ tự ra
+    phiên hay nhóm riêng (`setsid`, `setpgid`) nằm ngoài: không bị dừng, không bị đếm, không bị báo.
+
+    Ống ra được đọc ở luồng riêng từ lúc tạo; luồng chờ gốc thoát dùng `backend.wait_exit` (POSIX: không thu hồi). Lỗi
+    của luồng phụ được ghi (`_fail`) và `communicate` ném lại (mục 1 của Codex pathb9rtx-r8): không lỗi nào thành kết
+    quả bình thường."""
 
     def __init__(self, argv, backend, trees=None, **kw):
         self.backend = backend

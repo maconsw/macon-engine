@@ -663,7 +663,7 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   `.cargo/` vào `info/exclude`). Trường hợp đầu do HEAD quyết định; trường hợp sau là lách có chủ đích, không phát hiện
   được. Tệp chưa theo dõi trong thư mục miễn trừ (`--out`, `target-gpu`) chỉ vào build qua mã đã commit trỏ tới nó.
 - **Huỷ hay lỗi giữa lượt** (Ctrl+C, lỗi đọc ống, lỗi tạo tiến trình bận của thước đo): driver dừng và thu hồi mọi
-  tiến trình con đã tạo cùng mọi hậu duệ (mục 3.3: Windows dừng cả Job Object, POSIX dừng cả nhóm tiến trình; xác
+  tiến trình con đã tạo cùng hậu duệ trong phạm vi hệ điều hành giữ (mục 3.3: Windows dừng cả Job Object, POSIX dừng cả nhóm tiến trình; xác
   minh cây trống, không theo pid) rồi mới thoát. Log khi đó thiếu `RUN_END` hay `RTX_END`, nên parser từ chối nó. Mọi
   lần chờ thu hồi có hạn (`REAP_TIMEOUT` = 30 s); cây còn tiến trình ⇒ mã 6, thông báo nêu cây, số tiến trình còn sót
   và lỗi của công cụ dừng (không nuốt lỗi). Giới hạn còn lại (hậu duệ tự ra nhóm trên POSIX, lệnh phụ ngắn): mục 3.3.
