@@ -115,21 +115,23 @@ cần home1/RTX". Không số nào ở đây là số đo GPU; không chạy car
   target `X` của WP-BLUR P-B, `effect_passes += 1`; nhân `M` nếu là bước đầu (quy tắc `src` của WP-BLUR 3.5).
 - **Uniform: đuôi bộ lọc có thẻ loại, giữ thứ tự** (ADR `0019:126`, `:199`, `:203`). Đuôi gộp là dãy **tối đa
   `MAX_EFFECTS_PER_LAYER` = 4 ô**, ô `i` là phần tử thứ `i` của đuôi theo **đúng thứ tự danh sách**, loại trộn tuỳ ý (vd.
-  `[Noise(seed = 1), ColorMatrix, Noise(seed = 2)]` là ba ô: Noise, ColorMatrix, Noise). Khối `FilterTail` (WGSL):
-  `kinds: vec4<u32>` (thẻ ô `i`: 0 trống, 1 `ColorMatrix`, 2 `Noise`), `seeds: vec4<u32>` (seed của ô Noise, 0 ở ô khác),
-  `params: array<vec4<f32>, 20>` (ô `i` dùng `params[5i .. 5i + 5]`: `ColorMatrix` đủ 20 `f32`; `Noise` dùng
-  `params[5i].x = amount`, phần còn lại 0), `count: u32`; gốc neo hạt `anchor: vec2<i32>` một lần cho cả lớp (mọi `Noise`
-  của một lớp có cùng gốc neo theo QĐ-6). Shader lặp `i = 0 .. count` và rẽ theo `kinds[i]`: áp đúng một phép mỗi ô,
-  không gộp, không sắp lại. Seed để ở `vec4<u32>` riêng, không `bitcast` vào `f32` (tránh mẫu bit NaN qua bộ nhớ uniform).
-  Cỡ (mô hình `changes/WP-BACKDROP-model/model.py`, khoá `compose_params`, `backdrop_params_glass`,
-  `single_filter_params`; luật bố trí WGSL, offset từng trường do hàm `layout` sinh, C.1): `ComposeParams` (lớp không
-  backdrop) = `FilterTail` (offset 0, 352 B) + `mask_rect`, `mask_radii` (352, 368) + `anchor`, `c_origin` (384, 392) +
-  `opacity`, `flags`, `count` (400, 404, 408) ⇒ raw 412 ⇒ **416 B** ≤ `SIZE` 656; `BackdropParams` của WP-BACKDROP
-  (raw 148, offset cuối `flags` 144) + số hạng glass `glass: vec4<f32>` (`noise`, `highlight`, `W`, 0; offset 160) +
-  `FilterTail` (`kinds` 176, `seeds` 192, `params` 208..528) + `anchor` (528), `count` (536) ⇒ raw 540 ⇒ **544 B** ≤ 656;
-  ô của pass riêng (`fs_color_matrix`/`fs_noise`, một ô có thẻ) raw 164 ⇒ **176 B**. Cả ba nằm trong ô U-B có sẵn: stride
-  vẫn `roundUp(256, 656) = 768` B (alignment 256 của `Limits::default()`), nên mô hình byte uniform của WP-BACKDROP 3.5
-  (`(số pass hiệu ứng + 1) × 768`) **không đổi**; nếu đứng riêng, stride là 512 B cho 416 B và 768 B cho 544 B.
+  `[Noise(seed = 1), ColorMatrix, Noise(seed = 2)]` là ba ô: Noise, ColorMatrix, Noise). Struct WGSL `FilterTail` có
+  **đúng ba trường** (bảng `FilterTail` ở C.1): `kinds: vec4<u32>` (thẻ ô `i`: 0 trống, 1 `ColorMatrix`, 2 `Noise`),
+  `seeds: vec4<u32>` (seed của ô Noise, 0 ở ô khác), `params: array<vec4<f32>, 20>` (ô `i` dùng `params[5i .. 5i + 5]`:
+  `ColorMatrix` đủ 20 `f32`; `Noise` dùng `params[5i].x = amount`, phần còn lại 0). Hai trường **không** thuộc
+  `FilterTail` mà thuộc struct chứa nó (`ComposeParams`, `BackdropParams` sau `gl3`), mỗi lớp một lần, sau trường `tail`:
+  `anchor: vec2<i32>` (gốc neo hạt; mọi `Noise` của một lớp có cùng gốc neo theo QĐ-6) và `count: u32` (số ô dùng,
+  0..4). Shader lặp `i = 0 .. count` và rẽ theo `kinds[i]`: áp đúng một phép mỗi ô, không gộp, không sắp lại. Seed để ở
+  `vec4<u32>` riêng, không `bitcast` vào `f32` (tránh mẫu bit NaN qua bộ nhớ uniform). Cỡ (mô hình
+  `changes/WP-BACKDROP-model/model.py`, khoá `compose_params`, `backdrop_params_glass`, `single_filter_params`; offset,
+  cỡ, align từng trường ở bảng bố cục C.1, sinh từ bảng `STRUCTS` duy nhất của mô hình, luật WGSL không gian uniform):
+  `ComposeParams` (lớp không backdrop) = `tail: FilterTail` + `mask_rect`, `mask_radii`, `anchor`, `c_origin`,
+  `opacity`, `flags`, `count` ⇒ raw 412 ⇒ **416 B** ≤ `SIZE` 656; `BackdropParams` của WP-BACKDROP (raw 148) + số hạng
+  glass `glass: vec4<f32>` (`noise`, `highlight`, `W`, 0) + `tail: FilterTail` + `anchor`, `count` ⇒ raw 540 ⇒
+  **544 B** ≤ 656; ô của pass riêng (`fs_color_matrix`/`fs_noise`, một ô có thẻ) raw 164 ⇒ **176 B**. Cả ba nằm trong
+  ô U-B có sẵn: stride vẫn `roundUp(256, 656) = 768` B (alignment 256 của `Limits::default()`), nên mô hình byte
+  uniform của WP-BACKDROP 3.5 (`(số pass hiệu ứng + 1) × 768`) **không đổi**; nếu đứng riêng, stride là 512 B cho
+  416 B và 768 B cho 544 B.
   `min_binding_size` của layout ghép backdrop (cả `fs_backdrop` lẫn `fs_backdrop_solid`, A.3.3 dưới) là 544 từ `gl3`;
   test `backdrop_uniform_size_matches_wgsl` của WP-BACKDROP (`bk6`) chạy lại với 544 và 544 − 16 (như
   `effect_uniform_size_matches_wgsl` của WP-BLUR), `compose_uniform_size_matches_wgsl` mới cho 416.
@@ -451,16 +453,84 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
-Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, bốn việc của `--check`
-(gồm số gắn neo và đột biến), kết quả chạy trên home1 nguyên văn ở A.0). Bản trước chép đoạn Python và kết quả bằng
-tay; C.1 chép kết quả sai (380/384 B, review
-r2b) và C.3 đọc mã từ một tệp tạm ngoài repo nên không tái tạo được. Mục dưới chỉ nêu khoá.
+Mọi số "tính" của tệp này do cùng script với WP-BACKDROP sinh (WP-BACKDROP phụ lục A: lệnh, sáu việc của `--check`
+(gồm phủ ghim, bảng bố cục, số gắn neo và đột biến theo loại), kết quả chạy trên home1 nguyên văn ở A.0). Bản trước
+chép đoạn Python và kết quả bằng tay; C.1 chép kết quả sai (380/384 B, review r2b) và C.3 đọc mã từ một tệp tạm ngoài
+repo nên không tái tạo được. Mục dưới chỉ nêu khoá.
 
 ### C.1 Cỡ `ComposeParams`, `BackdropParams`, ô pass riêng (A.3.3)
 
 Khoá `compose_params` (412, 416, 512), `backdrop_params` (148, 160, 256), `backdrop_params_glass` (540, 544, 768),
-`single_filter_params` (164, 176, 256), `ub_slot_stride` 768; bộ ba là (raw, cỡ, stride nếu đứng riêng). Cả ba cỡ
-≤ `SIZE` 656 của ô U-B (khoá `effect_params_backdrop`), nên stride ô vẫn 768 B và byte uniform của P-K không đổi.
+`single_filter_params` (164, 176, 256), `ub_slot_stride` 768, `filter_tail` (352, 352); bộ ba là (raw, cỡ, stride nếu
+đứng riêng). Cả ba cỡ ≤ `SIZE` 656 của ô U-B (khoá `effect_params_backdrop`), nên stride ô vẫn 768 B và byte uniform
+của P-K không đổi. Offset, cỡ, align từng trường: bốn bảng dưới, do `model.py --layouts` in từ bảng `STRUCTS` duy nhất;
+`--check` so từng ô theo trường (WP-BACKDROP phụ lục A việc 3). `BackdropParamsGlass` là `BackdropParams` sau `gl3`
+(cùng struct WGSL, tên riêng chỉ trong mô hình); hàng `tail.*` là offset tuyệt đối của trường trong `FilterTail` lồng.
+`anchor` và `count` là trường của struct chứa, không của `FilterTail` (A.3.3).
+
+<!-- model:layout FilterTail -->
+| `FilterTail` | offset | cỡ | align |
+|---|---|---|---|
+| `kinds` | 0 | 16 | 16 |
+| `seeds` | 16 | 16 | 16 |
+| `params` | 32 | 320 | 16 |
+| **raw / cỡ** | — | 352 / 352 | 16 |
+<!-- /model:layout -->
+
+<!-- model:layout BackdropParamsGlass -->
+| `BackdropParamsGlass` | offset | cỡ | align |
+|---|---|---|---|
+| `w_rows` | 0 | 48 | 16 |
+| `tint` | 48 | 16 | 16 |
+| `fallback` | 64 | 16 | 16 |
+| `mask_rect` | 80 | 16 | 16 |
+| `mask_radii` | 96 | 16 | 16 |
+| `bhat_origin` | 112 | 8 | 8 |
+| `n_origin` | 120 | 8 | 8 |
+| `c_origin` | 128 | 8 | 8 |
+| `opacity` | 136 | 4 | 4 |
+| `d` | 140 | 4 | 4 |
+| `flags` | 144 | 4 | 4 |
+| `glass` | 160 | 16 | 16 |
+| `tail` (`FilterTail`) | 176 | 352 | 16 |
+| `tail.kinds` | 176 | 16 | 16 |
+| `tail.seeds` | 192 | 16 | 16 |
+| `tail.params` | 208 | 320 | 16 |
+| `anchor` | 528 | 8 | 8 |
+| `count` | 536 | 4 | 4 |
+| **raw / cỡ** | — | 540 / 544 | 16 |
+<!-- /model:layout -->
+
+<!-- model:layout ComposeParams -->
+| `ComposeParams` | offset | cỡ | align |
+|---|---|---|---|
+| `tail` (`FilterTail`) | 0 | 352 | 16 |
+| `tail.kinds` | 0 | 16 | 16 |
+| `tail.seeds` | 16 | 16 | 16 |
+| `tail.params` | 32 | 320 | 16 |
+| `mask_rect` | 352 | 16 | 16 |
+| `mask_radii` | 368 | 16 | 16 |
+| `anchor` | 384 | 8 | 8 |
+| `c_origin` | 392 | 8 | 8 |
+| `opacity` | 400 | 4 | 4 |
+| `flags` | 404 | 4 | 4 |
+| `count` | 408 | 4 | 4 |
+| **raw / cỡ** | — | 412 / 416 | 16 |
+<!-- /model:layout -->
+
+<!-- model:layout SingleFilterParams -->
+| `SingleFilterParams` | offset | cỡ | align |
+|---|---|---|---|
+| `kinds` | 0 | 16 | 16 |
+| `seeds` | 16 | 16 | 16 |
+| `params` | 32 | 80 | 16 |
+| `anchor` | 112 | 8 | 8 |
+| `src_origin` | 120 | 8 | 8 |
+| `mask_rect` | 128 | 16 | 16 |
+| `mask_radii` | 144 | 16 | 16 |
+| `flags` | 160 | 4 | 4 |
+| **raw / cỡ** | — | 164 / 176 | 16 |
+<!-- /model:layout -->
 
 ### C.2 `ColorMatrix`
 

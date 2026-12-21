@@ -3,9 +3,12 @@
 
 Chạy (chỉ thư viện chuẩn, không ghi tệp):
     python3 changes/WP-BACKDROP-model/model.py           # in mọi số
-    python3 changes/WP-BACKDROP-model/model.py --check   # thêm: so số ghim; kiểm mỗi số trích trong hai tệp kế
-                                                          # hoạch đúng ở khối (hàng bảng, đoạn) của nó; số sai cũ
-                                                          # vắng; rồi chạy đột biến để chứng minh bộ kiểm đỏ khi sai
+    python3 changes/WP-BACKDROP-model/model.py --check   # thêm: so số ghim; mọi kết quả có ghim hoặc miễn có lý
+                                                          # do; bảng bố cục uniform trong kế hoạch đúng từng ô; mỗi
+                                                          # số trích đúng ở khối (hàng bảng, đoạn) của nó; số sai cũ
+                                                          # vắng; rồi chạy đột biến (theo loại: offset, cỡ, tổng,
+                                                          # diện tích, phủ ghim) để chứng minh bộ kiểm đỏ khi sai
+    python3 changes/WP-BACKDROP-model/model.py --layouts # in bảng bố cục để chép vào kế hoạch
 Dòng cuối của --check: "MODEL OK: ..." (mã thoát 0) hoặc "MODEL FAIL: ..." (mã thoát 1).
 
 Quy ước: pixel vật lý, toạ độ khung; byte là 4 B/px (định dạng đích); số kiểu Việt (dấu chấm ngăn nghìn, dấu phẩy
@@ -57,20 +60,27 @@ def align8(box, r):
 
 
 def clip_to(box, dst):
-    """`Ŝ = box ∩ D`."""
-    return (max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1]))
+    """`Ŝ = box ∩ D`; giao rỗng (bề rộng hoặc bề cao ≤ 0) ⇒ `None` (cull K-4 của WP-BACKDROP, review Codex r4)."""
+    s = (max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1]))
+    return s if s[2] > s[0] and s[3] > s[1] else None
 
 
 def size(box):
     return box[2] - box[0], box[3] - box[1]
 
 
+CULLED = dict(path="cull", d=None, r=0, A=None, lvl=0, bhat=0, X=0, total=0, passes=0, reads=0)
+
+
 def panel(box, dst, sigma_px, k=0, m_refr=0):
     """Một lớp backdrop chạy thật ở bậc `k` (P-K, WP-BACKDROP 3.4–3.5).
 
     `m_refr` = `⌈Δmax × scale⌉` của WP-REFRACT (0 khi không khúc xạ). Trả byte target, pass hiệu ứng, lần đọc.
+    `Ŝ = ∅` ⇒ cull (K-4): không chụp, 0 byte, 0 pass, 0 lần đọc.
     """
     s_hat = clip_to(box, dst)
+    if s_hat is None:
+        return dict(CULLED)
     sw, sh = size(s_hat)
     sb = sw * sh
     bhat = 4 * sb
@@ -122,32 +132,83 @@ def ru(a, x):
     return (x + a - 1) // a * a
 
 
-def layout(fields):
-    off, maxal = 0, 1
-    for _name, sz, al in fields:
-        off = ru(al, off) + sz
-        maxal = max(maxal, al)
-    return off, ru(maxal, off)
-
-
 V4, V2, S1 = (16, 16), (8, 8), (4, 4)
 ALIGN = 256  # min_uniform_buffer_offset_alignment của Limits::default()
 
-# EffectParams của WP-BLUR 3.7 (bảng U-B), thêm hai trường của WP-BACKDROP 3.6.
-EFFECT_PARAMS_BLUR = [("weights", 528, 16), ("color", *V4), ("mask_rect", *V4), ("mask_radii", *V4),
-                      ("origin", *V2), ("offset", *V2), ("dir", *V2), ("k", *S1), ("d", *S1), ("flags", *S1)]
-EFFECT_PARAMS_BACKDROP = EFFECT_PARAMS_BLUR + [("read_box", *V4), ("clamp_box", *V4)]
-# BackdropParams của WP-BACKDROP 3.6.
-BACKDROP_PARAMS = [("w_rows", 48, 16), ("tint", *V4), ("fallback", *V4), ("mask_rect", *V4), ("mask_radii", *V4),
-                   ("bhat_origin", *V2), ("n_origin", *V2), ("c_origin", *V2), ("opacity", *S1), ("d", *S1),
-                   ("flags", *S1)]
-# Đuôi bộ lọc có thẻ loại của WP-GLASS A.3.3.
-FILTER_TAIL = [("kinds", *V4), ("seeds", *V4), ("params", 320, 16)]
-BACKDROP_PARAMS_GLASS = BACKDROP_PARAMS + [("glass", *V4)] + FILTER_TAIL + [("anchor", *V2), ("count", *S1)]
-COMPOSE_PARAMS = FILTER_TAIL + [("mask_rect", *V4), ("mask_radii", *V4), ("anchor", *V2), ("c_origin", *V2),
-                                ("opacity", *S1), ("flags", *S1), ("count", *S1)]
-SINGLE_FILTER_PARAMS = [("kinds", *V4), ("seeds", *V4), ("params", 80, 16), ("anchor", *V2), ("src_origin", *V2),
-                        ("mask_rect", *V4), ("mask_radii", *V4), ("flags", *S1)]
+# BẢNG BỐ CỤC DUY NHẤT (review Codex r4): mọi offset, cỡ trường, raw và cỡ struct của uniform trong hai kế hoạch sinh
+# từ bảng này qua `struct_layout`. Trường là `(tên, cỡ, align)` hoặc `(tên, "TênStruct")` (struct lồng, luật uniform:
+# align = roundUp(16, align lớn nhất của struct), trường kế tiếp bắt đầu ở bội 16). Văn bản trích bảng sinh ra
+# (`render_layout`, `--layouts`) giữa hai dấu `<!-- model:layout Tên -->` … `<!-- /model:layout -->`; `--check` so từng
+# offset, cỡ, align theo trường (`check_layouts`).
+STRUCTS = {
+    # EffectParams của WP-BLUR 3.7 (bảng U-B).
+    "EffectParams": [("weights", 528, 16), ("color", *V4), ("mask_rect", *V4), ("mask_radii", *V4), ("origin", *V2),
+                     ("offset", *V2), ("dir", *V2), ("k", *S1), ("d", *S1), ("flags", *S1)],
+    # BackdropParams của WP-BACKDROP 3.6.
+    "BackdropParams": [("w_rows", 48, 16), ("tint", *V4), ("fallback", *V4), ("mask_rect", *V4), ("mask_radii", *V4),
+                       ("bhat_origin", *V2), ("n_origin", *V2), ("c_origin", *V2), ("opacity", *S1), ("d", *S1),
+                       ("flags", *S1)],
+    # Đuôi bộ lọc có thẻ loại của WP-GLASS A.3.3: đúng ba trường; `count`, `anchor` thuộc struct chứa.
+    "FilterTail": [("kinds", *V4), ("seeds", *V4), ("params", 320, 16)],
+    "SingleFilterParams": [("kinds", *V4), ("seeds", *V4), ("params", 80, 16), ("anchor", *V2), ("src_origin", *V2),
+                           ("mask_rect", *V4), ("mask_radii", *V4), ("flags", *S1)],
+}
+STRUCTS["EffectParamsBackdrop"] = STRUCTS["EffectParams"] + [("read_box", *V4), ("clamp_box", *V4)]
+STRUCTS["BackdropParamsGlass"] = STRUCTS["BackdropParams"] + [("glass", *V4), ("tail", "FilterTail"), ("anchor", *V2),
+                                                               ("count", *S1)]
+STRUCTS["ComposeParams"] = [("tail", "FilterTail"), ("mask_rect", *V4), ("mask_radii", *V4), ("anchor", *V2),
+                            ("c_origin", *V2), ("opacity", *S1), ("flags", *S1), ("count", *S1)]
+
+# Struct có bảng trong kế hoạch: tên ⇒ tệp chứa (đúng một lần, không có ở tệp kia).
+LAYOUT_DOCS = {"EffectParamsBackdrop": "WP-BACKDROP.md", "BackdropParams": "WP-BACKDROP.md",
+               "FilterTail": "WP-GLASS.md", "BackdropParamsGlass": "WP-GLASS.md", "ComposeParams": "WP-GLASS.md",
+               "SingleFilterParams": "WP-GLASS.md"}
+
+
+def _field_offset(off, al):
+    """Offset của trường: căn `off` lên `al` (đột biến loại offset thay hàm này)."""
+    return ru(al, off)
+
+
+def _struct_size(raw, al):
+    """Cỡ struct: raw làm tròn lên align lớn nhất (đột biến loại cỡ thay hàm này)."""
+    return ru(al, raw)
+
+
+def struct_layout(name):
+    """`(hàng, raw, cỡ, align)`; hàng `(tên, struct lồng hoặc None, offset, cỡ, align)`, struct lồng có thêm hàng
+    `tên.trường` với offset tuyệt đối."""
+    rows, off, maxal = [], 0, 1
+    for f in STRUCTS[name]:
+        if isinstance(f[1], str):
+            sub_rows, _raw, sz, al = struct_layout(f[1])
+            al = ru(16, al)
+            o = _field_offset(off, al)
+            rows.append((f[0], f[1], o, sz, al))
+            rows += [(f"{f[0]}.{n}", s, o + so, ss, sa) for n, s, so, ss, sa in sub_rows]
+            off = ru(16, o + sz)
+        else:
+            _n, sz, al = f
+            o = _field_offset(off, al)
+            rows.append((f[0], None, o, sz, al))
+            off = o + sz
+        maxal = max(maxal, al)
+    return rows, off, _struct_size(off, maxal), maxal
+
+
+def layout(name):
+    _rows, raw, sz, _al = struct_layout(name)
+    return raw, sz
+
+
+def render_layout(name):
+    """Bảng markdown của một struct (đúng văn bản mà kế hoạch phải chứa giữa hai dấu)."""
+    rows, raw, sz, al = struct_layout(name)
+    out = [f"<!-- model:layout {name} -->", f"| `{name}` | offset | cỡ | align |", "|---|---|---|---|"]
+    for n, sub, o, s, a in rows:
+        out.append(f"| `{n}`{f' (`{sub}`)' if sub else ''} | {o} | {s} | {a} |")
+    out += [f"| **raw / cỡ** | — | {raw} / {sz} | {al} |", "<!-- /model:layout -->"]
+    return "\n".join(out)
 
 # ---------------------------------------------------------------------------------------------
 # Lọc màu (WP-BACKDROP 3.6 bước 4–5) và công thức ghép `0019:134`.
@@ -421,7 +482,7 @@ def compute():
     put("ladder_lvl", tuple(p["lvl"] for p in lad))
     put("ladder_total", tuple(p["total"] for p in lad))
     put("ladder_d", tuple(p["d"] for p in lad))
-    put("ladder_uniform", (3 + 1) * ru(ALIGN, layout(EFFECT_PARAMS_BACKDROP)[1]))
+    put("ladder_uniform", (3 + 1) * ru(ALIGN, layout("EffectParamsBackdrop")[1]))
     # Giới hạn cạnh texture theo bậc (3.12): A/d chứ không phải A.
     limit = 8192
     for name, box, dst, sig in (("toolarge_s4", (0, 0, 8192, 512), (8192, 1024), 4),
@@ -434,12 +495,21 @@ def compute():
         put(name, tuple(rows))
     put("reach_256", reach(256))
     # Uniform (3.6, WP-GLASS A.3.3).
-    for name, fields in (("effect_params", EFFECT_PARAMS_BLUR), ("effect_params_backdrop", EFFECT_PARAMS_BACKDROP),
-                         ("backdrop_params", BACKDROP_PARAMS), ("backdrop_params_glass", BACKDROP_PARAMS_GLASS),
-                         ("compose_params", COMPOSE_PARAMS), ("single_filter_params", SINGLE_FILTER_PARAMS)):
-        raw, sz = layout(fields)
+    for name, struct in (("effect_params", "EffectParams"), ("effect_params_backdrop", "EffectParamsBackdrop"),
+                         ("backdrop_params", "BackdropParams"), ("backdrop_params_glass", "BackdropParamsGlass"),
+                         ("compose_params", "ComposeParams"), ("single_filter_params", "SingleFilterParams")):
+        raw, sz = layout(struct)
         put(name, (raw, sz, ru(ALIGN, sz)))
-    put("ub_slot_stride", ru(ALIGN, layout(EFFECT_PARAMS_BACKDROP)[1]))
+    put("ub_slot_stride", ru(ALIGN, layout("EffectParamsBackdrop")[1]))
+    put("filter_tail", layout("FilterTail"))
+    # Cull (K-4): lớp có `Ŝ = ∅` (hoàn toàn ngoài đích, hay rộng/cao 0) ⇒ (đường, byte, pass, lần đọc) = ("cull", 0, 0, 0).
+    put("cull_outside", tuple((name,) + tuple(panel(box, dst, sig, 0, m)[k] for k in ("path", "total", "passes", "reads"))
+                              for name, box, dst, sig, m in (
+                                  ("ngoài đích, σ 0", (100, 100, 120, 120), (10, 10), 0, 0),
+                                  ("ngoài đích, σ 24", (100, 100, 120, 120), (10, 10), 24, 0),
+                                  ("ngoài đích, σ 0, m_Δ 16", (100, 100, 120, 120), (10, 10), 0, 16),
+                                  ("toạ độ âm", (-50, -50, -10, -10), (100, 100), 24, 0),
+                                  ("rộng 0", (40, 0, 40, 50), (100, 100), 24, 0))))
     # BackdropFilter: 5 f32 + tint (4 f32) + Option<Color> (thẻ 4 + 4 f32), căn 4.
     put("backdrop_filter_bytes", 5 * 4 + 16 + (4 + 16))
     # ColorMatrix của WP-GLASS: [f32; 20].
@@ -630,7 +700,31 @@ PINNED = {
                                    "-1.8446744073709552e+19", "0.0"),
     "cm_overflow_normalized": ("0.0", "0.0"), "cm_coeff_max_is_f32": True, "cm_bound_worst_log2": 74.0,
     "f32_max_log2": 128.0, "cm_safe_c_log2": 61,
+    # glassplan-fix4 (review Codex r4): 18 kết quả trước đây không ghim, và các ca mới.
+    "sbd4_1080_k2_reads": 16779360, "sbd4_1080_k3_reads": 16779360,
+    "sbd4_1440_k0_panel": (4, 107, (1504, 944), (376, 236), 709888, 3686400),
+    "sbd4_1440_k0_lvl_sum": 2839552, "sbd4_1440_k0_bhat_sum": 14745600, "sbd4_1440_k0_effect_passes": 12,
+    "sbd4_1440_k0_capture_copy_per_panel": 5679104, "sbd4_1440_k2_total": 15455488, "sbd4_1440_k2_reads": 28547904,
+    "sbd4_1440_k3_total": 15455488, "sbd4_1440_k3_reads": 28547904,
+    "sgl1_s1_panel": (4, 91, (584, 488), 142496, 480000, 3), "sgl1_s1.5_panel": (4, 131, (872, 720), 313920, 1080000, 3),
+    "sgl1_s2_panel": (8, 171, (1152, 952), 137088, 1920000, 3), "sbdfs_1440_reads": 45940992,
+    "sat18_rows": ((1.62992, -0.57216, -0.05776), (-0.17008, 1.22784, -0.05776), (-0.17008, -0.57216, 1.74224)),
+    "noise_mean": -2.9802322387695312e-08,
+    "rounding_rule_inputs": ((16.0, 16), (24.000000000000004, 25), (20.000000000000004, 21), (7.443609022556393, 8),
+                             (0.0, 0), (23.999999999999996, 24)),
+    "filter_tail": (352, 352),
+    "cull_outside": (("ngoài đích, σ 0", "cull", 0, 0, 0), ("ngoài đích, σ 24", "cull", 0, 0, 0),
+                     ("ngoài đích, σ 0, m_Δ 16", "cull", 0, 0, 0), ("toạ độ âm", "cull", 0, 0, 0),
+                     ("rộng 0", "cull", 0, 0, 0)),
+    "mask_order_case": (0.5, (0.3, 0.15, 0.05, 0.5), (0.225, 0.1125, 0.0375, 0.375)),
+    "strip_tail_case": ((0.2, 0.2, 0.7, 1.0), (0.4, 0.4, 0.9, 1.0)),
+    "x17_case2_factors": ("0.33333333333333337", "36.0", "12.0"),
 }
+
+# Kết quả tính được KHÔNG ghim, mỗi khoá một lý do (chuỗi khác rỗng). `check_pin_coverage` đỏ nếu một khoá của
+# `compute()` không ở `PINNED` cũng không ở đây, nếu khoá ở cả hai, hay khoá miễn không còn trong mô hình. Hiện rỗng: mọi
+# kết quả đều ghim.
+PIN_EXEMPT = {}
 
 # ---------------------------------------------------------------------------------------------
 # Số trích trong kế hoạch: mỗi số gắn vào ĐÚNG khối của nó (hàng bảng, đoạn, mục danh sách) bằng một chuỗi neo.
@@ -719,10 +813,22 @@ def pow2(x):
     return ("−" if x < 0 else "") + f"2^{k}"
 
 
+def vi_g(x):
+    """Số thực ngắn gọn kiểu Việt (`0.15` ⇒ `0,15`, `1.0` ⇒ `1`)."""
+    return format(x, "g").replace(".", ",")
+
+
+def vi_tuple(t):
+    return "`(" + ", ".join(vi_g(x) for x in t) + ")`"
+
+
 def doc_spec(r):
     """Mục `(tệp, neo, giá trị, n)`: số do mô hình sinh, trích trong kế hoạch, gắn vào khối của neo."""
     b, g = BACKDROP_MD, GLASS_MD
     i = vi_int
+    x17f = ["`" + vi_repr(r["x17_case2_factors"][0]) + "`", "`" + r["x17_case2_factors"][1].replace(".", ",") + "`",
+            "`" + r["x17_case2_factors"][2].replace(".", ",") + "`"]
+    triple = lambda k: "({}, {}, {})".format(*r[k])  # noqa: E731
     nk2 = f"S-BD4 {i(r['sbd4_1080_k0_total'])} B ({vi_float(r['sbd4_1080_mib'], 2)} MiB)"
     mib = vi_float(r["sbd4_1080_mib"], 2) + " MiB"
     spec = {
@@ -790,16 +896,23 @@ def doc_spec(r):
         (b, "- **WP-GLASS:** `gpu/backdrop.wgsl`"): [
             f"`BackdropParams` ({r['backdrop_params'][1]} B", f"raw {r['backdrop_params_glass'][0]}",
             f"**{r['backdrop_params_glass'][1]} B**", f"`SIZE` {r['effect_params_backdrop'][1]}"],
-        (b, "Từ glassplan-fix2 mọi số"): [i(r["sbd4_1080_k0_total"]), mib],
+        (b, "6. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
         (b, "Khoá `filter_case1..3`"): [vi_float(r["filter_case1_blue_before_clamp"], 4).replace("-", "−")],
-        (b, "Khoá `sgl1_s2_sigma0_refr_d0`, `sgl1_s2_sigma0_refr_d1` (`m_Δ`"): [vi_repr(r["x17"][1][1])],
+        (b, "Khoá `sgl1_s2_sigma0_refr_d0`, `sgl1_s2_sigma0_refr_d1` (`m_Δ`"): [vi_repr(r["x17"][1][1])] + x17f,
         (g, "- **Uniform: đuôi bộ lọc có thẻ loại"): [
             f"**{r['compose_params'][1]} B**", f"**{r['backdrop_params_glass'][1]} B**",
             f"**{r['single_filter_params'][1]} B**", f"raw {r['backdrop_params_glass'][0]} ⇒",
             f"raw {r['compose_params'][0]} ⇒", f"raw {r['single_filter_params'][0]} ⇒",
             f"`SIZE` {r['effect_params_backdrop'][1]}", f"(raw {r['backdrop_params'][0]}",
             f"`roundUp(256, {r['effect_params_backdrop'][1]}) = {r['ub_slot_stride']}`"],
-        (g, "Khoá `compose_params` ("): [f"`SIZE` {r['effect_params_backdrop'][1]}"],
+        (g, "Khoá `compose_params` ("): [
+            f"`SIZE` {r['effect_params_backdrop'][1]}", "`compose_params` " + triple("compose_params"),
+            "`backdrop_params` " + triple("backdrop_params"), "`backdrop_params_glass` " + triple("backdrop_params_glass"),
+            "`single_filter_params` " + triple("single_filter_params"), f"`ub_slot_stride` {r['ub_slot_stride']}",
+            "`filter_tail` ({}, {})".format(*r["filter_tail"])],
+        (g, "Khoá `mask_order_case` ("): [f"`M = {vi_g(r['mask_order_case'][0])}`", vi_tuple(r["mask_order_case"][1]),
+                                          vi_tuple(r["mask_order_case"][2])],
+        (g, "Khoá `strip_tail_case` ("): [vi_tuple(r["strip_tail_case"][0]), vi_tuple(r["strip_tail_case"][1])],
         (g, "| C-G10 |"): [
             "hàng `[f32::MAX, f32::MAX, −f32::MAX, −f32::MAX, 0]` trên trắng đục, đúng toán học là "
             + str(r["cm_overflow_exact"]),
@@ -842,7 +955,7 @@ def doc_spec(r):
             i(r["sgl1_s2_refr_d0"][2]), i(r["sgl1_s2_total"]), i(r["sgl1_s2_refr_d1"][2]),
             i(r["sgl1_s2_sigma0_refr_d0"][4]), i(r["sgl1_s2_sigma0_refr_d1"][4]), i(r["sgl1_s2_sigma0_norefr"])],
         (g, "| **rf1** |"): ["; ".join(f"{vi_repr(repr(float(v)))} ⇒ {c}" for v, c in r["rounding_rule_inputs"])],
-        (g, "Khoá `sgl1_s2_refr_d0`, `sgl1_s2_refr_d1` (lề px"): [vi_repr(r["x17"][1][1])],
+        (g, "Khoá `sgl1_s2_refr_d0`, `sgl1_s2_refr_d1` (lề px"): [vi_repr(r["x17"][1][1])] + x17f,
     }
     for case in r["x17"]:
         c, dm, cc, m_ = case[0], vi_repr(case[1]), vi_repr(case[2]), math.ceil(float(case[2]))
@@ -871,6 +984,12 @@ MUST_NOT_CONTAIN = [
     (BACKDROP_MD, "≈ 2,26 lần"), (BACKDROP_MD, "P == F == D từng byte ở mọi dòng"),
     (BACKDROP_MD, "`A` vượt cạnh"), (GLASS_MD, "`+∞` ⇒ `MAX_REFRACTION_OFFSET_DP`"),
     (GLASS_MD, "exec(open("), (GLASS_MD, "biên độ ±3,8 mã"),
+    # Review Codex r4: offset trong văn xuôi (nay chỉ ở bảng bố cục), `count` trong `FilterTail`, `M` sau bộ lọc, dải tràn
+    # bằng blit, nguyên nhân sai số quy cho `1,5 × 8`.
+    (GLASS_MD, "208..528"), (GLASS_MD, "offset cuối `flags`"), (GLASS_MD, "(offset 0, 352 B)"),
+    (GLASS_MD, "phần còn lại 0), `count: u32`"), (GLASS_MD, "`out = o · M? · filters(C)`"),
+    (BACKDROP_MD, "blit src-over `(1, 1, 1, o)` có sẵn"), (BACKDROP_MD, "`mask_radii` (32)"),
+    (GLASS_MD, "vì `1,5 × 8` trong `f64` là"), (BACKDROP_MD, "vì `1,5 × 8` trong `f64` là"),
 ]
 
 
@@ -968,13 +1087,206 @@ def check_pinned(r):
     return fails
 
 
+def check_pin_coverage(r, pinned=None, exempt=None):
+    """Mọi kết quả tính được có ghim HOẶC nằm trong `PIN_EXEMPT` có lý do, không cả hai (review Codex r4)."""
+    pinned = PINNED if pinned is None else pinned
+    exempt = PIN_EXEMPT if exempt is None else exempt
+    fails = []
+    for k in r:
+        if k in pinned and k in exempt:
+            fails.append(f"khoá vừa ghim vừa miễn: {k}")
+        elif k not in pinned and k not in exempt:
+            fails.append(f"kết quả không ghim, không miễn: {k}")
+    for k, why in exempt.items():
+        if k not in r:
+            fails.append(f"khoá miễn không có trong mô hình: {k}")
+        if not (isinstance(why, str) and why.strip()):
+            fails.append(f"khoá miễn thiếu lý do: {k}")
+    return fails
+
+
+LAYOUT_RE = re.compile(r"<!-- model:layout (\w+) -->\n(.*?)\n<!-- /model:layout -->", re.S)
+LAYOUT_ROW_RE = re.compile(r"^\| `([\w.]+)`(?: \(`(\w+)`\))? \| (\d+) \| (\d+) \| (\d+) \|$")
+LAYOUT_SUM_RE = re.compile(r"^\| \*\*raw / cỡ\*\* \| — \| (\d+) / (\d+) \| (\d+) \|$")
+
+
+def all_layouts():
+    return {name: struct_layout(name) for name in LAYOUT_DOCS}
+
+
+def check_layouts(texts, layouts):
+    """So bảng bố cục trong kế hoạch với bảng của mô hình, từng trường: tên, struct lồng, offset, cỡ, align; rồi raw,
+    cỡ, align của struct. Mỗi struct của `LAYOUT_DOCS` có đúng một bảng, ở đúng tệp."""
+    fails, found = [], {}
+    for path, t in texts.items():
+        for mt in LAYOUT_RE.finditer(t):
+            found.setdefault(mt.group(1), []).append((os.path.basename(path), t.count("\n", 0, mt.start()) + 1, mt))
+    for name in sorted(set(found) | set(LAYOUT_DOCS)):
+        locs = found.get(name, [])
+        if name not in LAYOUT_DOCS:
+            fails.append(f"bảng bố cục lạ {name} ở {locs[0][0]}:{locs[0][1]}")
+            continue
+        if len(locs) != 1 or locs[0][0] != LAYOUT_DOCS[name]:
+            fails.append(f"bảng bố cục {name}: {[(b, n) for b, n, _m in locs]}, cần đúng một ở {LAYOUT_DOCS[name]}")
+            continue
+        base, line0, mt = locs[0]
+        rows, raw, sz, al = layouts[name]
+        lines = mt.group(2).split("\n")
+        if lines[:2] != [f"| `{name}` | offset | cỡ | align |", "|---|---|---|---|"]:
+            fails.append(f"{base}:{line0 + 1}: đầu bảng {name} sai")
+        body = lines[2:]
+        for i, line in enumerate(body[:-1]):
+            ln = line0 + 3 + i
+            m = LAYOUT_ROW_RE.match(line)
+            if not m:
+                fails.append(f"{base}:{ln}: dòng bảng {name} không đọc được: {line!r}")
+                continue
+            if i >= len(rows):
+                fails.append(f"{base}:{ln}: {name} thừa trường {m.group(1)}")
+                continue
+            got = (m.group(1), m.group(2), int(m.group(3)), int(m.group(4)), int(m.group(5)))
+            for label, g, e in zip(("tên", "struct lồng", "offset", "cỡ", "align"), got, rows[i]):
+                if g != e:
+                    fails.append(f"{base}:{ln}: {name}.{rows[i][0]} {label}: văn bản {g!r} != mô hình {e!r}")
+        if len(body) - 1 < len(rows):
+            fails.append(f"{base}: {name} thiếu trường {[x[0] for x in rows[len(body) - 1:]]}")
+        m = LAYOUT_SUM_RE.match(body[-1]) if body else None
+        if not m:
+            fails.append(f"{base}:{line0 + 2 + len(body)}: {name} thiếu dòng raw / cỡ")
+        else:
+            for label, g, e in zip(("raw", "cỡ", "align"), map(int, m.groups()), (raw, sz, al)):
+                if g != e:
+                    fails.append(f"{base}:{line0 + 2 + len(body)}: {name} {label}: văn bản {g} != mô hình {e}")
+    return fails
+
+
 def fmt(v):
     return repr(v)
+
+
+# ---------------------------------------------------------------------------------------------
+# Đột biến theo loại số (review Codex r4): mỗi đột biến sửa sai có chủ đích MỘT chỗ của mô hình (hàm hay bảng) hoặc
+# MỘT ô bảng bố cục của văn bản; bộ kiểm (ghim, phủ ghim, bảng bố cục, số gắn neo) phải đỏ. Loại: offset, cỡ, tổng,
+# diện tích; thêm loại "phủ ghim" (bỏ một ghim, thêm một kết quả không ghim, miễn không lý do).
+
+_ORIG = {"panel": panel, "sum_key": sum_key}
+
+
+def _clip_to_no_empty(box, dst):
+    """Bản cũ (trước review r4): không xử lý giao rỗng, trả hộp đảo biên."""
+    return (max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1]))
+
+
+def _align8_inward(box, r):
+    x0, y0, x1, y1 = box
+    return (math.ceil((x0 - r) / 8) * 8, math.ceil((y0 - r) / 8) * 8, math.floor((x1 + r) / 8) * 8,
+            math.floor((y1 + r) / 8) * 8)
+
+
+def _panel_post(fix):
+    def f(*a, **kw):
+        p = _ORIG["panel"](*a, **kw)
+        fix(p)
+        return p
+    return f
+
+
+def _panel_no_refr_margin(box, dst, sigma_px, k=0, m_refr=0):
+    return _ORIG["panel"](box, dst, sigma_px, k, 0 if sigma_px >= 0.25 else m_refr)
+
+
+def _set(p, **kw):
+    p.update(kw)
+
+
+def _structs_with(name, fields):
+    s = dict(STRUCTS)
+    s[name] = fields
+    return s
+
+
+def _swap(fields, a, b):
+    f = list(fields)
+    i = [x[0] for x in f].index(a)
+    j = [x[0] for x in f].index(b)
+    f[i], f[j] = f[j], f[i]
+    return f
+
+
+MODEL_MUTANTS = [
+    ("offset", "trường không căn theo align", {"_field_offset": lambda off, al: off}),
+    ("offset", "BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ)",
+     {"STRUCTS": _structs_with("BackdropParamsGlass", _swap(STRUCTS["BackdropParamsGlass"], "anchor", "count"))}),
+    ("offset", "ComposeParams: đổi chỗ mask_rect/mask_radii (cỡ không đổi)",
+     {"STRUCTS": _structs_with("ComposeParams", _swap(STRUCTS["ComposeParams"], "mask_rect", "mask_radii"))}),
+    ("cỡ", "cỡ struct không làm tròn lên align", {"_struct_size": lambda raw, al: raw}),
+    ("cỡ", "FilterTail.params 21 ô (336 B)",
+     {"STRUCTS": _structs_with("FilterTail", [("kinds", *V4), ("seeds", *V4), ("params", 336, 16)])}),
+    ("cỡ", "BackdropParams.w_rows 4 hàng (64 B)",
+     {"STRUCTS": _structs_with("BackdropParams", [("w_rows", 64, 16)] + STRUCTS["BackdropParams"][1:])}),
+    ("tổng", "tổng byte bỏ B̂ (3a/3b)",
+     {"panel": _panel_post(lambda p: p["path"] in ("3a", "3b") and _set(p, total=p["lvl"]))}),
+    ("tổng", "tổng byte 3d bỏ X", {"panel": _panel_post(lambda p: p["path"] == "3d" and _set(p, total=p["bhat"]))}),
+    ("tổng", "tổng byte mức đếm một target thay hai",
+     {"panel": _panel_post(lambda p: p["path"] in ("3a", "3b") and _set(p, total=p["lvl"] // 2 + p["bhat"]))}),
+    ("tổng", "cộng các ô bỏ ô cuối", {"sum_key": lambda ps, key: sum(p[key] for p in ps[:-1])}),
+    ("diện tích", "giao rỗng không xử lý (clip_to cũ)", {"clip_to": _clip_to_no_empty}),
+    ("diện tích", "Ŝ không cắt theo đích", {"clip_to": lambda box, dst: box}),
+    ("diện tích", "align8 làm tròn vào trong", {"align8": _align8_inward}),
+    ("diện tích", "A không cộng lề khúc xạ m_Δ", {"panel": _panel_no_refr_margin}),
+]
+
+# Đột biến của review Codex r4 (ô `tail.params` của BackdropParamsGlass 208 ⇒ 209); chạy cùng các đột biến ô bảng.
+R4_CELL = ("BackdropParamsGlass", "tail.params", 208, 209)
+
+
+def _run_patched(patches, fn):
+    g = globals()
+    old = {k: g[k] for k in patches}
+    g.update(patches)
+    try:
+        return fn()
+    finally:
+        g.update(old)
+
+
+def _model_fails(texts):
+    r = compute()
+    fails = check_pinned(r) + check_pin_coverage(r) + check_layouts(texts, all_layouts())
+    if not fails:
+        fails = check_docs(texts, doc_spec(r))
+    return fails
+
+
+def layout_cell_mutants(texts):
+    """Mỗi ô số của mỗi bảng bố cục trong văn bản cộng 1 (vd. 208 ⇒ 209). Trả (loại, tên, texts đột biến)."""
+    for path, t in texts.items():
+        for mt in LAYOUT_RE.finditer(t):
+            name, pos = mt.group(1), mt.start(2)
+            for line in mt.group(2).split("\n"):
+                row, sm = LAYOUT_ROW_RE.match(line), LAYOUT_SUM_RE.match(line)
+                cells = []
+                if row:
+                    cells = [("offset", row, 3, row.group(1)), ("cỡ", row, 4, row.group(1)),
+                             ("offset", row, 5, row.group(1) + " (align)")]
+                elif sm:
+                    cells = [("cỡ", sm, 1, "raw"), ("cỡ", sm, 2, "cỡ struct"), ("cỡ", sm, 3, "align struct")]
+                for cat, m, gi, label in cells:
+                    a, z = pos + m.start(gi), pos + m.end(gi)
+                    old = int(t[a:z])
+                    mutated = dict(texts)
+                    mutated[path] = t[:a] + str(old + 1) + t[z:]
+                    yield cat, (name, label.split(" ")[0], old, old + 1), mutated
+                pos += len(line) + 1
 
 
 def main(argv):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if "--layouts" in argv:  # in bảng bố cục để chép vào kế hoạch
+        for name in LAYOUT_DOCS:
+            print(f"{LAYOUT_DOCS[name]}:\n{render_layout(name)}\n")
+        return 0
     r = compute()
     for k, v in r.items():
         print(f"{k} = {fmt(v)}")
@@ -985,7 +1297,7 @@ def main(argv):
         with open(path, encoding="utf-8") as f:
             texts[path] = f.read()
     items = doc_spec(r)
-    fails = check_pinned(r) + check_docs(texts, items)
+    fails = check_pinned(r) + check_pin_coverage(r) + check_layouts(texts, all_layouts()) + check_docs(texts, items)
     # Đột biến: bộ kiểm phải đỏ với từng sửa sai có chủ đích (trong bộ nhớ, không ghi tệp).
     survived, doc_total = [], 0
     for name, mutated in doc_mutants(texts, items):
@@ -1016,8 +1328,41 @@ def main(argv):
             pin_killed += 1
         else:
             survived.append(f"ghim {k}")
+    # Đột biến theo loại.
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "phủ ghim")}
+
+    def tally(cat, name, caught):
+        cats[cat][1] += 1
+        if caught:
+            cats[cat][0] += 1
+        else:
+            survived.append(f"{cat}: {name}")
+
+    layouts = all_layouts()
+    r4_seen = False
+    for cat, (sname, field, old, new), mutated in layout_cell_mutants(texts):
+        caught = check_layouts(mutated, layouts)
+        tally(cat, f"ô bảng {sname}.{field} {old} ⇒ {new}", caught)
+        if (sname, field, old, new) == R4_CELL:
+            r4_seen = True
+            print(f"ĐỘT BIẾN r4 (bảng {sname}, {field} {old} ⇒ {new}): "
+                  + (f"bị bắt: {caught[0]}" if caught else "SỐNG"))
+    if not r4_seen:
+        fails.append(f"không tìm thấy ô của đột biến r4 {R4_CELL}")
+    for cat, name, patches in MODEL_MUTANTS:
+        caught = _run_patched(patches, lambda: _model_fails(texts))
+        tally(cat, f"mô hình: {name}", caught)
+        print(f"ĐỘT BIẾN mô hình [{cat}] {name}: " + (f"bị bắt, {len(caught)} lỗi, đầu: {caught[0][:60]}" if caught
+                                                      else "SỐNG"))
+    for k in PINNED:
+        tally("phủ ghim", f"bỏ ghim {k}", check_pin_coverage(r, {x: v for x, v in PINNED.items() if x != k}))
+    tally("phủ ghim", "kết quả mới không ghim", check_pin_coverage(dict(r, khoa_moi_chua_ghim=1)))
+    k0 = next(iter(PINNED))
+    tally("phủ ghim", "miễn không lý do", check_pin_coverage(r, {x: v for x, v in PINNED.items() if x != k0}, {k0: ""}))
+    cat_total = sum(t for _c, t in cats.values())
     print(f"ĐỘT BIẾN: văn bản {doc_killed}/{doc_total} bị bắt; có tên {named_killed}/{len(NAMED_MUTANTS)}; "
           f"ghim {pin_killed}/{len(PINNED)}")
+    print("ĐỘT BIẾN theo loại: " + "; ".join(f"{c} {k}/{t}" for c, (k, t) in cats.items()))
     for s in survived:
         fails.append(f"đột biến sống: {s}")
     if fails:
@@ -1025,9 +1370,10 @@ def main(argv):
             print("FAIL", f)
         print(f"MODEL FAIL: {len(fails)} lỗi")
         return 1
-    print(f"MODEL OK: {len(PINNED)} số ghim, {len(items)} mục số gắn neo "
-          f"({len({(p, a) for p, a, _v, _n in items})} neo), {len(MUST_NOT_CONTAIN)} chuỗi sai cũ vắng, "
-          f"{doc_total + len(NAMED_MUTANTS) + len(PINNED)} đột biến đều bị bắt")
+    print(f"MODEL OK: {len(r)} kết quả ({len(PINNED)} ghim, {len(PIN_EXEMPT)} miễn), {len(LAYOUT_DOCS)} bảng bố cục, "
+          f"{len(items)} mục số gắn neo ({len({(p, a) for p, a, _v, _n in items})} neo), "
+          f"{len(MUST_NOT_CONTAIN)} chuỗi sai cũ vắng, "
+          f"{doc_total + len(NAMED_MUTANTS) + len(PINNED) + cat_total} đột biến đều bị bắt")
     return 0
 
 

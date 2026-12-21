@@ -382,11 +382,12 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
   đột biến PG-16, PG-20). F4 (lùi cả lớp) không qua hàm này: nội dung phát thẳng vào cha, đuôi lùi theo QĐ-8 (WP-GLASS
   A.3.5).
 - **Uniform của lệnh ghép:** struct WGSL riêng `BackdropParams` đặt trong **cùng** bố trí ô U-B của WP-BLUR (cửa sổ `SIZE`
-  byte, cùng stride, cùng khối): `w_rows: array<vec4<f32>, 3>` (48), `tint` (16), `fallback` (16), `mask_rect`,
-  `mask_radii` (32), `bhat_origin`, `n_origin`, `c_origin` (`vec2<i32>` × 3, 24), `opacity: f32`, `d: u32`, `flags: u32`
-  (12) ⇒ raw 148 ⇒ `roundUp(16) = 160` B ≤ `SIZE` (mô hình, khoá `backdrop_params`, A.2). `min_binding_size` của
-  layout ghép = 160 ở WP này; WP-GLASS `gl3` nối số hạng glass và đuôi bộ lọc vào cùng struct, raw 540 ⇒ **544 B** (WP-GLASS
-  A.3.3, khoá `backdrop_params_glass`), vẫn ≤ `SIZE` 656 nên stride ô không đổi. Test
+  byte, cùng stride, cùng khối): `w_rows: array<vec4<f32>, 3>`, `tint`, `fallback`, `mask_rect`, `mask_radii`
+  (`vec4<f32>`), `bhat_origin`, `n_origin`, `c_origin` (`vec2<i32>`), `opacity: f32`, `d: u32`, `flags: u32` ⇒ raw 148 ⇒
+  `roundUp(16) = 160` B ≤ `SIZE` (mô hình, khoá `backdrop_params`; offset, cỡ từng trường ở bảng bố cục A.2, sinh từ
+  bảng duy nhất của mô hình). `min_binding_size` của layout ghép = 160 ở WP này; WP-GLASS `gl3` nối số hạng glass và
+  đuôi bộ lọc vào cùng struct, raw 540 ⇒ **544 B** (WP-GLASS A.3.3, khoá `backdrop_params_glass`), vẫn ≤ `SIZE` 656 nên
+  stride ô không đổi. Test
   `backdrop_uniform_size_matches_wgsl` (cùng cách WP-BLUR: `min_binding_size` đúng cỡ không lỗi, cỡ − 16 có lỗi) chạy
   lại khi cỡ đổi. Nhóm 0 uniform, nhóm 1 ba texture (`B̂`, `N`, `C`; thiếu thì
   bind texture 1 × 1 trong suốt dùng chung): 3 ≤ `max_sampled_textures_per_shader_stage` 16.
@@ -909,18 +910,37 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 Từ glassplan-fix2 mọi số "tính"/"mô hình" của kế hoạch này **và** của `changes/WP-GLASS.md` do một script sinh: `python3
 changes/WP-BACKDROP-model/model.py` (chỉ thư viện chuẩn, không ghi tệp). Bản trước chép các đoạn Python và kết quả bằng
 tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng review (r2b: `BackdropParams` ghi 380/384 B trong khi chính
-đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm bốn việc: (1) so mọi số tính được với bảng ghim
-`PINNED`; (2) kiểm mỗi số mà văn bản trích **tại đúng chỗ của nó** (`doc_spec`): mỗi mục là (tệp, neo, giá trị, `n`), neo
-là chuỗi khớp đúng một khối (một hàng bảng, một đoạn hay mục danh sách), giá trị (định dạng kiểu Việt, sinh từ kết quả
-mô hình) phải xuất hiện đúng `n` lần trong khối đó, và mọi lần xuất hiện của giá trị trong cả tệp phải nằm trong vùng
-khớp của một mục có neo (không bản sao nào của một số nằm ngoài kiểm); (3) bảo đảm chuỗi sai của các bản trước không còn
-(`MUST_NOT_CONTAIN`); (4) **đột biến** trong bộ nhớ, không ghi tệp: với mỗi mục, đổi chữ số đầu của từng cụm chữ số trong
-mỗi lần giá trị xuất hiện ở khối của neo (một đột biến mỗi cụm), thêm đột biến có tên của review Codex r3 (giá trị N-K2
-`10.094.080 B (9,63 MiB)` sửa thành `1 B (0 MiB)` chỉ ở hàng N-K2, các bản sao khác giữ), và đổi từng số ghim; mọi đột
-biến phải làm bước (1)–(3) đỏ, một đột biến sống là `MODEL FAIL`. Bản trước (glassplan-fix2) chỉ tìm chuỗi trong cả tệp,
-nên sửa sai một bản sao (vd. hàng N-K2) vẫn qua khi số còn ở chỗ khác (review Codex r3). Đổi một số: sửa mô hình,
-`PINNED`, `doc_spec` và văn bản trong **cùng** commit, chạy lại `--check`. Văn bản dẫn số bằng tên khoá (vd. "khoá
-`backdrop_params_glass`").
+đoạn mã cho 540/544 B), nên phụ lục không còn mã chép tay. `--check` làm sáu việc:
+
+1. **Ghim:** so mọi số ghim trong `PINNED` với kết quả mô hình.
+2. **Phủ ghim** (`check_pin_coverage`, từ glassplan-fix4): **mọi** kết quả của `compute()` phải có ghim **hoặc** nằm
+   trong `PIN_EXEMPT` kèm lý do (chuỗi khác rỗng), không cả hai; thêm một kết quả mới mà quên ghim là `MODEL FAIL`.
+   `PIN_EXEMPT` hiện rỗng: mọi kết quả đều ghim. Bản fix3 ghi "so mọi số tính được" nhưng chỉ ghim 102 trên 120 kết quả
+   (review Codex r4).
+3. **Bảng bố cục** (`check_layouts`, từ glassplan-fix4): offset, cỡ, align của từng trường uniform (`BackdropParams`,
+   `FilterTail`, `ComposeParams`…) sinh từ **một** bảng `STRUCTS` của mô hình (`struct_layout`, luật WGSL không gian
+   uniform, struct lồng căn 16). Văn bản chép bảng sinh ra (`model.py --layouts`) giữa hai dấu `<!-- model:layout Tên
+   -->` và `<!-- /model:layout -->`; `--check` đọc từng dòng và so **từng ô** theo trường (tên, struct lồng, offset, cỡ,
+   align; raw, cỡ, align của struct), mỗi struct đúng một bảng ở đúng tệp. Văn xuôi không chép offset (chỉ dẫn bảng).
+   Bản fix3 chép offset vào văn xuôi không kiểm: sửa `params` `208..528` thành `209..528` vẫn qua (review Codex r4).
+4. **Số gắn neo** (`doc_spec`): mỗi mục là (tệp, neo, giá trị, `n`), neo là chuỗi khớp đúng một khối (một hàng bảng, một
+   đoạn hay mục danh sách), giá trị (định dạng kiểu Việt, sinh từ kết quả mô hình) phải xuất hiện đúng `n` lần trong khối
+   đó, và mọi lần xuất hiện của giá trị trong cả tệp phải nằm trong vùng khớp của một mục có neo (không bản sao nào của
+   một số nằm ngoài kiểm). Bản glassplan-fix2 chỉ tìm chuỗi trong cả tệp, nên sửa sai một bản sao (vd. hàng N-K2) vẫn
+   qua khi số còn ở chỗ khác (review Codex r3).
+5. **Chuỗi sai cũ** (`MUST_NOT_CONTAIN`) vắng.
+6. **Đột biến** trong bộ nhớ, không ghi tệp; mọi đột biến phải làm việc (1)–(5) đỏ, một đột biến sống là `MODEL FAIL`:
+   (a) với mỗi mục số gắn neo, đổi chữ số đầu của từng cụm chữ số trong mỗi lần giá trị xuất hiện ở khối của neo; (b)
+   đột biến có tên của review Codex r3 (giá trị N-K2 `10.094.080 B (9,63 MiB)` sửa thành `1 B (0 MiB)` chỉ ở hàng N-K2,
+   các bản sao khác giữ); (c) đổi từng số ghim; (d) **theo loại số**: *offset* (mỗi ô offset và align của mỗi bảng bố
+   cục cộng 1, gồm đột biến r4 `tail.params` 208 ⇒ 209; mô hình bỏ căn align; đổi chỗ hai trường cùng cỡ, raw và cỡ
+   không đổi), *cỡ* (mỗi ô cỡ, raw, cỡ struct cộng 1; cỡ struct không làm tròn; `FilterTail.params` 21 ô; `w_rows` 4
+   hàng), *tổng* (tổng byte bỏ `B̂`, bỏ `X` của 3d, đếm một target mức thay hai; cộng các ô bỏ ô cuối), *diện tích*
+   (giao rỗng không xử lý, `Ŝ` không cắt theo đích, `align8` làm tròn vào trong, `A` bỏ lề khúc xạ), *phủ ghim* (bỏ từng
+   ghim, thêm một kết quả không ghim, miễn không lý do). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.
+
+Đổi một số: sửa mô hình, `PINNED`, `doc_spec` (hoặc bảng `STRUCTS` rồi chép lại bảng bằng `--layouts`) và văn bản trong
+**cùng** commit, chạy lại `--check`. Văn bản dẫn số bằng tên khoá (vd. "khoá `backdrop_params_glass`").
 
 ### A.0 Kết quả chạy trên home1 (nguyên văn)
 
@@ -1064,15 +1084,55 @@ byte `4·|Ŝ| + 2·4·|A|/d²`, pass hiệu ứng 2 (`d = 1`) hoặc 3; σ < 0,2
 khúc xạ ⇒ đường 3d (A.5). Khoá: `sbd4_1080_k*`, `sbd4_1440_k*` (S-BD4, bốn ô góc phần tư, σ 24 px), `sgl1_s*` (S-GL1),
 `sbdfs_*` (S-BDFS), `sbd4s4_*` (S-BD4 σ 4 px), `sigma0_quadrant_total` (σ 0, `B̂` cỡ `Ŝ`), `r_1080`, `r_1440` (`R`),
 `sbd4_render_passes`, `sbd4_extra_passes`, `sbd4_capture_copy_per_panel`, `sbd4_capture_copy_mb` (C-K1).
+`Ŝ = ∅` (lớp hoàn toàn ngoài đích, hay rộng/cao 0) ⇒ cull K-4: `panel` trả đường `cull`, 0 byte, 0 pass, 0 lần đọc,
+trước mọi phép diện tích (khoá `cull_outside`, năm ca: ngoài đích với σ 0, σ 24 và σ 0 có `m_Δ`, toạ độ âm, rộng 0). Bản
+fix3 không xử lý giao rỗng: lớp `[100, 120)²` trên đích 10 × 10 ra hộp đảo biên và byte dương (review Codex r4).
 "reads" đếm `Down` `d²`/texel mức, `H` + `V` `2K + 1`/texel mức, ghép 1 (`B̂`) + 1 hoặc 4 (`N`) mỗi pixel `Ŝ`; không gồm
 chép và nội dung (chỉ báo, N-K6).
 
 ### A.2 Cỡ ô uniform (3.6; WP-GLASS A.3.3)
 
-Hàm `layout(fields)` theo luật WGSL không gian uniform (offset căn `align`, cỡ làm tròn lên `align` lớn nhất); stride
-`roundUp(256, cỡ)`. Khoá (raw, cỡ, stride riêng): `effect_params` (bảng U-B của WP-BLUR 3.7), `effect_params_backdrop`
-(+ `read_box`, `clamp_box`), `backdrop_params`, `backdrop_params_glass`, `compose_params`, `single_filter_params`;
-`ub_slot_stride` (stride ô U-B).
+Hàm `struct_layout(tên)` đọc bảng `STRUCTS` (nguồn duy nhất của mọi trường uniform) theo luật WGSL không gian uniform
+(offset căn `align`, struct lồng căn 16, cỡ làm tròn lên `align` lớn nhất); stride `roundUp(256, cỡ)`. Khoá (raw, cỡ,
+stride riêng): `effect_params` (bảng U-B của WP-BLUR 3.7), `effect_params_backdrop` (+ `read_box`, `clamp_box`),
+`backdrop_params`, `backdrop_params_glass`, `compose_params`, `single_filter_params`; `ub_slot_stride` (stride ô U-B);
+`filter_tail` (raw, cỡ). Bảng dưới do `model.py --layouts` in, `--check` so từng ô (phụ lục A việc 3); bảng của
+`FilterTail`, `BackdropParams` sau WP-GLASS, `ComposeParams` và ô pass riêng ở WP-GLASS C.1.
+
+<!-- model:layout EffectParamsBackdrop -->
+| `EffectParamsBackdrop` | offset | cỡ | align |
+|---|---|---|---|
+| `weights` | 0 | 528 | 16 |
+| `color` | 528 | 16 | 16 |
+| `mask_rect` | 544 | 16 | 16 |
+| `mask_radii` | 560 | 16 | 16 |
+| `origin` | 576 | 8 | 8 |
+| `offset` | 584 | 8 | 8 |
+| `dir` | 592 | 8 | 8 |
+| `k` | 600 | 4 | 4 |
+| `d` | 604 | 4 | 4 |
+| `flags` | 608 | 4 | 4 |
+| `read_box` | 624 | 16 | 16 |
+| `clamp_box` | 640 | 16 | 16 |
+| **raw / cỡ** | — | 656 / 656 | 16 |
+<!-- /model:layout -->
+
+<!-- model:layout BackdropParams -->
+| `BackdropParams` | offset | cỡ | align |
+|---|---|---|---|
+| `w_rows` | 0 | 48 | 16 |
+| `tint` | 48 | 16 | 16 |
+| `fallback` | 64 | 16 | 16 |
+| `mask_rect` | 80 | 16 | 16 |
+| `mask_radii` | 96 | 16 | 16 |
+| `bhat_origin` | 112 | 8 | 8 |
+| `n_origin` | 120 | 8 | 8 |
+| `c_origin` | 128 | 8 | 8 |
+| `opacity` | 136 | 4 | 4 |
+| `d` | 140 | 4 | 4 |
+| `flags` | 144 | 4 | 4 |
+| **raw / cỡ** | — | 148 / 160 | 16 |
+<!-- /model:layout -->
 
 ### A.3 Ca cố định của thang H-K (3.8)
 
