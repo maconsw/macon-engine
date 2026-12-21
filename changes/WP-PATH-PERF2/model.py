@@ -706,6 +706,7 @@ class StoreModel:
         # Fix10 (review r10 mục 2): phía CPU của ngân sách (`max_cpu_bytes`; `cpu_other` = `reserved_cpu` +
         # `pending_instance`), ô rảnh của pool (byte mỗi bậc) và `R`: mặc định không chạm (chỉ ca bước A.9 đặt).
         self.cpu_budget, self.cpu_other, self.pool, self.scene, self.over_budget = HUGE, 0, [], 0, 0
+        self.begun_with = None  # fix11: (ngân sách GPU, CPU) lúc `begin` của lần thử gần nhất
         self.tables = dict(STEP_ORDER)  # bảng bước đang chạy (4.1); ca bước A.9 thay bằng bản đột biến
         if mutation == "ladder_skips_store":  # đột biến PF-13 = bỏ bước `store` của bảng `admit`
             self.tables["admit"] = tuple(s for s in STEP_ORDER["admit"] if s != "store")
@@ -966,6 +967,9 @@ class StoreModel:
 
     # --- thao tác của lần thử ------------------------------------------------------------------------------------
     def begin(self, window):
+        # Fix11 (review r11 chặn): cờ vòng đời "ngân sách đặt trước begin": ngân sách (GPU, CPU) mà lần thử này mở với;
+        # ca A.9 đòi ngân sách không đổi sau đó (`a9_verdict`), vì `set_budget` chỉ xảy ra giữa hai khung (I-F4 (c)).
+        self.begun_with = (self.budget, self.cpu_budget)
         self.in_attempt, self.frame, self.pinned, self.window = True, 0, set(), window
         self.evicted_in_attempt, self.uses, self.tentative = 0, {}, None
         self.path_free, self.pf_diverged = True, False
@@ -2941,26 +2945,94 @@ def part_a8(out, reg):
 # Kỳ vọng viết tay theo mã thật / thiết kế ở bảng 4.1 (số nhỏ, byte).
 A9_ENTRY = 100
 A9_MUT = [None]  # đột biến có tên của lượt chạy ca (gắn vào mọi mô hình ca dựng)
+A9_FLAG = [True]  # cờ vòng đời của `a9_verdict` (tắt chỉ để đo đột biến `budget_after_begin` bằng hành vi)
+A9_ENTRY_POINT = "a9_begin_frame"
+
+
+def a9_begin_frame(s, window=False, act=False, budget=None, cpu=None, pool=None, scene=None):
+    """Lối DUY NHẤT để một ca A.9 mở lần thử (fix11, review r11 chặn: bản fix10 của `a9_store` gọi `begin` rồi mới gán
+    ngân sách, nên bỏ qua thu hồi đầu khung của I-F4 (c)). Trình tự như mã thật: `set_budget` (và ô rảnh, `R` còn từ
+    khung trước) xảy ra GIỮA hai khung, rồi `begin` thấy ngân sách mới và thu hồi theo I-F4 (c). `act`: qua `act_begin`
+    (báo oracle). Kiểm tự động: `a9_lifecycle_offenders` (AST: không hàm `a9_*` nào khác, không ca nào gọi `begin`/
+    `act_begin` hay gán `budget`/`cpu_budget`) và cờ `begun_with` (`a9_verdict`). Đột biến `budget_after_begin`: mở lần
+    thử rồi mới gán (bản fix10)."""
+    def assign():
+        if budget is not None:
+            s.budget = budget
+        if cpu is not None:
+            s.cpu_budget = cpu
+        if pool is not None:
+            s.pool = list(pool)
+        if scene is not None:
+            s.scene = scene
+    late = A9_MUT[0] == "budget_after_begin"
+    if not late:
+        assign()
+    if act:
+        act_begin(s, window)
+    else:
+        StoreModel.begin(s, window)
+    if late:
+        assign()
+    return s
 
 
 def a9_store(entries=(), budget=HUGE, cap=None, pool=(), scene=0, cpu=None, done=True):
     """Kho offscreen có các mục `entries` (cỡ `A9_ENTRY`, tạo cùng một lần thử theo thứ tự khoá: LRU theo khoá), sau
-    submit; `done`: đã `read_back` (GPU xong). Rồi một lần thử offscreen mới với ngân sách, CPU, pool, `R` cho trước."""
-    s = StoreModel(PATH_GPU_BYTES if cap is None else cap, HUGE, A9_MUT[0], history=False)
-    s.begin(False)
+    submit; `done`: đã `read_back` (GPU xong; không: mọi mục còn bay). Rồi ngân sách, CPU, pool, `R` cho trước được đặt
+    giữa hai khung và một lần thử offscreen mới mở (`a9_begin_frame`: thu hồi đầu khung của I-F4 (c) nếu vượt)."""
+    s = a9_begin_frame(StoreModel(PATH_GPU_BYTES if cap is None else cap, HUGE, A9_MUT[0], history=False))
     for k in entries:
         s.promote(k, A9_ENTRY)
     s.submit()
     if done:
         s.wait()
-    s.begin(False)
-    s.budget, s.pool, s.scene = budget, list(pool), scene
-    if cpu is not None:
-        s.cpu_budget = cpu
-    return s
+    return a9_begin_frame(s, budget=budget, cpu=cpu, pool=pool, scene=scene)
+
+
+def a9_lifecycle_offenders(source=None):
+    """Kiểm tĩnh (AST) của vòng đời ca A.9 (fix11): trong mọi hàm cấp đầu tên `a9_*` (trừ `a9_begin_frame`) và trong
+    `A9_CASES`, không lời gọi `begin`/`act_begin` (thuộc tính hay tên) và không phép gán vào thuộc tính `budget`/
+    `cpu_budget` (cả trong bộ, vd. `s.budget, s.pool = ...` của fix10). `source`: mã cần kiểm (mặc định: tệp này).
+    Trả [(nơi, dòng, tên)]."""
+    import ast
+    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8") if source is None else source)
+    bad = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("a9_") and node.name != A9_ENTRY_POINT:
+            scope = node.name
+        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "A9_CASES" for t in node.targets):
+            scope = "A9_CASES"
+        else:
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                f = sub.func
+                name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
+                if name in ("begin", "act_begin"):
+                    bad.append((scope, sub.lineno, name))
+            targets = (sub.targets if isinstance(sub, ast.Assign)
+                       else [sub.target] if isinstance(sub, (ast.AugAssign, ast.AnnAssign)) else [])
+            for t in targets:
+                for el in (t.elts if isinstance(t, ast.Tuple) else [t]):
+                    if isinstance(el, ast.Attribute) and el.attr in ("budget", "cpu_budget"):
+                        bad.append((scope, sub.lineno, el.attr))
+    return bad
+
+
+# Đột biến của phép kiểm tĩnh: mỗi đoạn thêm vào cuối mã phải làm `a9_lifecycle_offenders` báo lỗi.
+A9_LIFECYCLE_MUTANTS = (
+    "\n\ndef a9_mut_direct_begin(s):\n    s.begin(False)\n",
+    "\n\ndef a9_mut_act_begin(s):\n    act_begin(s, True)\n",
+    "\n\ndef a9_mut_fix10(s):\n    s.budget, s.pool, s.scene = 1, [], 0\n",
+    "\n\ndef a9_mut_cpu(s):\n    s.cpu_budget = 1\n",
+)
 
 
 def a9_verdict(s, step, allocated=False):
+    if A9_FLAG[0] and s.begun_with != (s.budget, s.cpu_budget):
+        return (f"ngân sách đổi sau begin: mở lần thử với {s.begun_with}, nay {(s.budget, s.cpu_budget)} (cờ vòng đời "
+                f"'ngân sách đặt trước begin')")
     s.report()
     try:
         s.check(step, "ca bước", allocated)
@@ -2997,7 +3069,7 @@ def a9_room(tables, calls, budget, slot, cpu=None, scene=0):
 def a9_release(tables, done):
     """Mục A 100 B tạo và submit ở lần thử trước; `done`: GPU đã xong (`read_back`); rồi áp lực (thả bắt buộc)."""
     s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
-    s.begin(False)
+    a9_begin_frame(s)
     s.promote("A", A9_ENTRY)
     s.submit()
     if done:
@@ -3013,14 +3085,14 @@ def a9_reclaim(tables, tex, convert=False):
     chuyển A sang lượt nhiều path (mục thả vào đợt `submitted + 1`, review r10 mục 3); `tex`: có texture chờ trả."""
     s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
     if convert:
-        act_begin(s, False)
+        a9_begin_frame(s, False, act=True)
         act_draw(s, "A", A9_ENTRY)
         act_convert(s, "A", 50)
     else:
-        act_begin(s, True)
+        a9_begin_frame(s, True, act=True)
         act_draw(s, "A", A9_ENTRY)
         act_submit(s)
-        act_begin(s, False)
+        a9_begin_frame(s, False, act=True)
     s.tex_pending = tex
     s.tables = tables
     got = s.reclaim_textures()
@@ -3031,7 +3103,7 @@ def a9_reclaim(tables, tex, convert=False):
 def a9_read_back(tables):
     """Offscreen: nâng A, submit, lỗi scope (A vào đợt chờ trả 1, GPU chưa xong), rồi `read_back`."""
     s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
-    act_begin(s, False)
+    a9_begin_frame(s, False, act=True)
     act_draw(s, "A", A9_ENTRY)
     act_submit(s)
     s.scope_error()
@@ -3043,27 +3115,34 @@ def a9_read_back(tables):
 def a9_poll(tables):
     """Cửa sổ: nâng A, submit, áp lực (A vào đợt 1), GPU xong submit 1 (callback), rồi lần vẽ kế: `poll(Poll)`."""
     s = StoreModel(PATH_GPU_BYTES, HUGE, A9_MUT[0], history=False)
-    act_begin(s, True)
+    a9_begin_frame(s, True, act=True)
     act_draw(s, "A", A9_ENTRY)
     act_submit(s)
     act_pressure(s)
     s.gpu_done = 1
     s.deferred = [(m, b) for m, b in s.deferred if m > s.gpu_done]
     s.tables = tables
-    act_begin(s, True)
+    a9_begin_frame(s, True, act=True)
     return s.completed, tuple(sorted(s.waves.items())), s.ledger, a9_verdict(s, 0)
 
 
 R36 = LONE_RECORD
 A9_CASES = {
     # Dùng mục có sẵn (review r10 mục 1): A, B 100 B, GPU đã xong; vẽ A (36 B). Ca Codex r10: ngân sách 200 B.
+    # Fix11 (review r11 chặn): ngân sách đặt giữa hai khung, trước `begin` (I-F4 (c)). Khi B trả ngay được, đầu khung
+    # đã đưa byte giữ ≤ ngân sách, nên "thu hồi B (≥ 36 B) vẫn thiếu" không xảy ra với mục đã xong; ca fix10 (135 B) thành
+    # ca Codex r11 (đầu khung thu hồi A theo LRU); "thang không thu hồi được, thiếu 1 B" dùng B còn bay.
     "use": (
         ("vừa, không thả", lambda tb: a9_draw(a9_store("AB", 236), tb, "A"),
          ("resident", "resident", ("A", "B"), ("A",), R36, 0, 200, None)),
         ("ca Codex r10: thang thu hồi B (ngân sách 200 B)", lambda tb: a9_draw(a9_store("AB", 200), tb, "A"),
          ("resident", "resident", ("A",), ("A",), R36, 0, 100, None)),
-        ("thu hồi B vẫn thiếu 1 B", lambda tb: a9_draw(a9_store("AB", 135), tb, "A"),
-         ("rejected", "rejected", ("A",), (), 0, 1, 100, None)),
+        ("ca Codex r11: ngân sách 135 B < byte giữ: đầu khung thu hồi A (LRU), A không thường trú, thang thu hồi B vẫn "
+         "thiếu 1 B", lambda tb: a9_draw(a9_store("AB", 135), tb, "A"),
+         ("rejected", "rejected", (), (), 0, 1, 0, None)),
+        ("B còn bay: thang không thu hồi được, thiếu 1 B", lambda tb: a9_draw(
+            a9_store("AB", 2 * A9_ENTRY + R36 - 1, done=False), tb, "A"),
+         ("rejected", "rejected", ("A", "B"), (), 0, 1, 200, None)),
         ("GPU biên đủ (chỉ A)", lambda tb: a9_draw(a9_store("A", 136), tb, "A"),
          ("resident", "resident", ("A",), ("A",), R36, 0, 100, None)),
         ("GPU thiếu 1 B (chỉ A)", lambda tb: a9_draw(a9_store("A", 135), tb, "A"),
@@ -3093,7 +3172,8 @@ A9_CASES = {
         ("bậc kho trước R", lambda tb: a9_admit(a9_store("A", 150, scene=30), tb, 60),
          (True, (), (), 30, 60, 0, None)),
         ("bậc R", lambda tb: a9_admit(a9_store((), 100, scene=50), tb, 80), (True, (), (), 0, 80, 0, None)),
-        ("thả hết vẫn thiếu (tác dụng phụ)", lambda tb: a9_admit(a9_store("A", 150, pool=(40,), scene=30), tb, 200),
+        # Fix11: ngân sách 150 → 170 B (= byte giữ): ở 150 B đầu khung đã thu hồi A (I-F4 (c)), ca không còn qua bậc kho.
+        ("thả hết vẫn thiếu (tác dụng phụ)", lambda tb: a9_admit(a9_store("A", 170, pool=(40,), scene=30), tb, 200),
          (False, (), (), 0, 0, 1, None)),
         ("chỉ thiếu CPU: không thả gì", lambda tb: a9_admit(a9_store("A", 1_000, pool=(40,), scene=30, cpu=59), tb, 60),
          (False, ("A",), (40,), 30, 0, 1, None)),
@@ -3129,7 +3209,8 @@ A9_CASES = {
 }
 # Đột biến có tên (không phải đổi bảng): mỗi cái phải đỏ ở ít nhất một ca của thao tác ghi kèm.
 A9_NAMED = (("no_cpu_limit", ("use", "promote", "admit")), ("no_gpu_limit", ("use", "promote", "admit")),
-            ("wait_clears_deferred", ("reclaim",)), ("release_only_if_enough", ("room",)))
+            ("wait_clears_deferred", ("reclaim",)), ("release_only_if_enough", ("room",)),
+            ("budget_after_begin", ("use", "admit")))
 
 
 def step_mutants(op):
@@ -3218,6 +3299,22 @@ def part_a9(out, reg):
         first = next(((op, r) for op in ops if (r := a9_first_red(op, STEP_ORDER, mutation))), None)
         named.append(first)
         out.append(f"- đột biến '{mutation}': ca đỏ đầu tiên {first[0] + ': ' + first[1] if first else 'KHÔNG đỏ'}")
+    # Fix11 (review r11 chặn): vòng đời của ca. Tĩnh: không ca nào gọi `begin` hay gán ngân sách ngoài `a9_begin_frame`
+    # (mỗi đoạn đột biến phải bị bắt); động: đột biến `budget_after_begin` đỏ cả khi tắt cờ (chỉ bằng hành vi).
+    offenders = tuple(a9_lifecycle_offenders())
+    source = pathlib.Path(__file__).read_text(encoding="utf-8")
+    caught = sum(bool(a9_lifecycle_offenders(source + extra)) for extra in A9_LIFECYCLE_MUTANTS)
+    A9_FLAG[0] = False
+    try:
+        behaviour = next(((op, r) for op in STEP_ORDER if (r := a9_first_red(op, STEP_ORDER, "budget_after_begin"))),
+                         None)
+    finally:
+        A9_FLAG[0] = True
+    reg["a9.lifecycle"] = (offenders, caught, len(A9_LIFECYCLE_MUTANTS), behaviour)
+    out.append(f"- vòng đời ca (fix11): lời gọi begin/gán ngân sách ngoài {A9_ENTRY_POINT}: "
+               f"{list(offenders) or 'không có'}; đột biến mã bị phép kiểm tĩnh bắt {caught}/{len(A9_LIFECYCLE_MUTANTS)}; "
+               f"'budget_after_begin' khi tắt cờ (chỉ hành vi): ca đỏ đầu tiên "
+               f"{behaviour[0] + ': ' + behaviour[1] if behaviour else 'KHÔNG đỏ'}")
     methods = step_methods()
     reg.update({"a9.ops": len(STEP_ORDER), "a9.steps": sum(len(o) for o in STEP_ORDER.values()), "a9.cases": cases,
                 "a9.design": design, "a9.mutants": mutants, "a9.red": red, "a9.named": tuple(named),
@@ -3973,6 +4070,10 @@ def main():
             and all(reg["a9.named"]) and reg["a9.methods"] == ()):
         errs.append("A.9 trình tự bước: thiết kế khác kỳ vọng, có đột biến bước hay đột biến có tên không đỏ, hay tên "
                     "bước không khớp phương thức")
+    offenders, caught, total, behaviour = reg["a9.lifecycle"]
+    if not (offenders == () and caught == total > 0 and behaviour is not None):
+        errs.append("A.9 vòng đời ca (fix11): có ca gọi begin hay gán ngân sách ngoài a9_begin_frame, phép kiểm tĩnh bỏ "
+                    "sót đột biến mã, hay đột biến budget_after_begin không đỏ bằng hành vi")
     if not errs:
         line, ok = pin_line()
         out.append(line)
