@@ -254,6 +254,7 @@ class World:
     def __init__(self):
         self.procs, self.violations, self.streams = [], [], []
         self.opened = self.closed = 0
+        self.handles = []  # handle luồng và snapshot đang mở (`WorldKernel32`)
         self.root, self.reaped = None, False
 
     def run(self, root):
@@ -322,45 +323,108 @@ def world_popen(world, faults, job_mode):
     return WorldPopen
 
 
-class WorldJobApi:
-    """`JobApi` trên thế giới giả: gán, chạy tiếp, dừng job, đếm, mở/đóng handle tác động lên `World`."""
+class WorldKernel32:
+    """`kernel32` trên thế giới giả, dưới lớp ctypes THẬT `proctree.JobApi` (mục 1 của Codex pathb9rtx-r9: lỗi của
+    `CloseHandle` ở `JobApi.resume` nằm dưới tầm của một `JobApi` giả): gán, chạy tiếp, dừng job, đếm, mở/đóng handle
+    tác động lên `World`. Hàm lỗi trả giá trị lỗi của Win32 (0, NULL, INVALID_HANDLE_VALUE, 0xFFFFFFFF) và đặt mã lỗi
+    cuối (`last`), như Win32: chỉ người gọi KIỂM giá trị trả về mới thấy lỗi."""
 
-    JOB = 0x5A
+    JOB, THREAD, SNAPSHOT, TID = 0x5A, 0x71, 0x72, 7
+    POINTS = {JOB: "close", THREAD: "close_thread", SNAPSHOT: "close_snapshot"}
+    FAILED = {"CreateToolhelp32Snapshot": ctypes.c_void_p(-1).value, "ResumeThread": 0xFFFFFFFF}
 
     def __init__(self, world, faults):
-        self.world, self.faults = world, faults
+        self.world, self.faults, self.last = world, faults, ""
 
-    def create(self):
+    def __getattr__(self, name):
+        impl = getattr(type(self), "do_" + name)
+
+        def call(*args):
+            try:
+                return impl(self, *args)
+            except OSError as e:
+                self.last = str(e)
+                return self.FAILED.get(name, 0)
+
+        return call
+
+    def do_CreateJobObjectW(self, security, name):
         self.faults.hit("create")
         self.world.opened += 1
         return self.JOB
 
-    def set_limit_flags(self, job, flags):
+    def do_SetInformationJobObject(self, job, kind, info, size):
         self.faults.hit("set_limit_flags")
+        return 1
 
-    def assign(self, job, handle):
+    def do_AssignProcessToJobObject(self, job, handle):
         self.faults.hit("assign")
         self.world.root.in_job = True
+        return 1
 
-    def resume(self, pid):
+    def do_CreateToolhelp32Snapshot(self, flags, pid):
+        self.faults.hit("snapshot")
+        self.world.handles.append(self.SNAPSHOT)
+        return self.SNAPSHOT
+
+    def do_Thread32First(self, snap, entry):
+        entry._obj.th32OwnerProcessID, entry._obj.th32ThreadID = World.PID, self.TID  # noqa: SLF001 - đích của byref
+        return 1
+
+    def do_Thread32Next(self, snap, entry):
+        return 0
+
+    def do_OpenThread(self, access, inherit, tid):
+        self.faults.hit("open_thread")
+        self.world.handles.append(self.THREAD)
+        return self.THREAD
+
+    def do_ResumeThread(self, thread):
         self.faults.hit("resume")
         if not self.world.root.in_job:
             self.world.violations.append("tiến trình con được chạy tiếp NGOÀI job")
         self.world.run(self.world.root)
+        return 1
 
-    def terminate(self, job, code):
+    def do_TerminateJobObject(self, job, code):
         self.faults.hit("terminate")
         for p in self.world.procs:
             if p.in_job:
                 p.die()
+        return 1
 
-    def active_processes(self, job):
+    def do_QueryInformationJobObject(self, job, kind, info, size, returned):
         self.faults.hit("active_processes")
-        return sum(p.alive and p.in_job for p in self.world.procs)
+        info._obj.ActiveProcesses = sum(p.alive and p.in_job for p in self.world.procs)  # noqa: SLF001 - như trên
+        return 1
 
-    def close(self, job):
-        self.faults.hit("close")
-        self.world.closed += 1
+    def do_CloseHandle(self, handle):
+        self.faults.hit(self.POINTS[handle])
+        if handle == self.JOB:
+            self.world.closed += 1
+        else:
+            self.world.handles.remove(handle)
+        return 1
+
+
+class CtypesProxy:
+    """`ctypes` của `proctree` trên thế giới giả: `WinDLL`, `get_last_error`, `FormatError` là của `WorldKernel32`, còn
+    lại (struct, `byref`...) là `ctypes` thật."""
+
+    def __init__(self, k32):
+        self.k32 = k32
+
+    def __getattr__(self, name):
+        return getattr(ctypes, name)
+
+    def WinDLL(self, name, use_last_error):  # noqa: N802 - tên của ctypes
+        return self.k32
+
+    def get_last_error(self):
+        return 5
+
+    def FormatError(self, code):  # noqa: N802 - tên của ctypes
+        return self.k32.last
 
 
 class WorldGroupApi:
@@ -446,14 +510,15 @@ def lifecycle(Tm, kind, fail=(), async_fail=(), comm=False):
     `communicate`], `stop_and_verify` rồi gọi lại `stop_and_verify` (đóng lại handle nếu lần đầu đóng lỗi), với các
     điểm `fail` và tên nền `async_fail` lỗi. Trả trạng thái để kiểm bất biến (`fault_problems`)."""
     world, faults = World(), Faults(fail, async_fail)
-    if kind == "job":
-        backend = Tm.JobBackend(WorldJobApi(world, faults))
-    else:
-        backend = Tm.GroupBackend(WorldGroupApi(world, faults))
-    out = types.SimpleNamespace(kind=kind, world=world, faults=faults, backend=backend, error=None, left=None,
+    out = types.SimpleNamespace(kind=kind, world=world, faults=faults, backend=None, error=None, left=None,
                                 start_fired=None, start_len=None, comm=comm, comm_out=None, comm_error=None,
                                 left2=None, kept_after_first=False, second_calls=0)
     with contextlib.ExitStack() as stack:
+        if kind == "job":
+            stack.enter_context(mock.patch.object(Tm, "ctypes", CtypesProxy(WorldKernel32(world, faults))))
+            backend = out.backend = Tm.JobBackend(Tm.JobApi())
+        else:
+            backend = out.backend = Tm.GroupBackend(WorldGroupApi(world, faults))
         stack.enter_context(mock.patch.object(Tm.subprocess, "Popen", world_popen(world, faults, kind == "job")))
         stack.enter_context(mock.patch.object(Tm, "threading", thread_proxy(faults)))
         stack.enter_context(mock.patch.object(Tm, "time", FakeClock()))
@@ -514,7 +579,8 @@ def fault_problems(out):
     ống đã đóng; (7) KHÔNG NUỐT LỖI của luồng phụ (mục 1 của Codex pathb9rtx-r8): lỗi đọc ống hay chờ gốc đã chèn ⇒
     `communicate` ném `TreeError` nêu MỌI lỗi đó (`errors` đủ), không trả kết quả như bình thường; không lỗi ⇒ trả đúng
     dữ liệu của ống; (8) gọi lại `stop_and_verify` (mục 3 của Codex pathb9rtx-r8): handle đã đóng ⇒ đúng kết quả cũ,
-    không lời gọi nào; handle còn giữ ⇒ thử đóng lại, đóng được thì kết quả không còn lỗi đóng."""
+    không lời gọi nào; handle còn giữ ⇒ thử đóng lại, đóng được thì kết quả không còn lỗi đóng; (9) handle luồng và
+    snapshot của `JobApi.resume` (mục 1 của Codex pathb9rtx-r9) đã đóng, hoặc lỗi đóng đã được báo."""
     problems = list(out.violations)
     fired = out.faults.main_fired()
     if out.error is not None:
@@ -550,6 +616,10 @@ def fault_problems(out):
         if not (close and kept and any(fault_text(k) in reported for k in close)):
             problems.append(f"rò handle job: mở {out.world.opened}, đóng {out.world.closed}, handle còn giữ={kept}, "
                             f"lỗi đóng đã báo={any(fault_text(k) in reported for k in close)}")
+    names = {WorldKernel32.THREAD: "close_thread", WorldKernel32.SNAPSHOT: "close_snapshot"}
+    for handle in out.world.handles:
+        if not any(k[0] == names[handle] and fault_text(k) in reported for k in fired):
+            problems.append(f"rò handle ({names[handle]}) mà không có lỗi đóng đã báo: {reported}")
     if out.streams_open:
         problems.append(f"{out.streams_open} ống chưa đóng")
     return problems
@@ -1244,6 +1314,26 @@ class JobLogicTest(unittest.TestCase):
         self.assertIsNone(tree.backend.job)
         self.assertEqual(api.names().count("close"), 2)
 
+    def test_resume_reports_every_close_error(self):
+        # Mục 1 của Codex pathb9rtx-r9: `CloseHandle` của handle luồng và snapshot lỗi ⇒ `TreeError` gom MỌI lỗi
+        # (`errors`), kể cả khi `ResumeThread` cũng lỗi; không lỗi nào ⇒ không ném, hai handle đã đóng.
+        for names in ((), ("close_thread",), ("close_snapshot",), ("close_thread", "close_snapshot"),
+                      ("resume", "close_thread", "close_snapshot"), ("open_thread", "close_snapshot")):
+            world = World()
+            world.root = WorldProc(world, True, None)
+            k32 = WorldKernel32(world, Faults({(name, 1) for name in names}))
+            with self.subTest(names), mock.patch.object(T, "ctypes", CtypesProxy(k32)):
+                api = T.JobApi()
+                if not names:
+                    api.resume(World.PID)
+                    self.assertEqual(world.handles, [])
+                    continue
+                with self.assertRaises(T.TreeError) as e:
+                    api.resume(World.PID)
+                self.assertEqual(len(e.exception.errors), len(names), e.exception)
+                for name in names:
+                    self.assertIn(fault_text((name, 1)), str(e.exception))
+
     def test_stop_is_idempotent(self):
         api = FakeJobApi(active=(1,))
         tree = job_start(T, api)
@@ -1509,6 +1599,14 @@ TREE_MUTANTS = [
     # Mục 3 của Codex pathb9rtx-r8 (gọi lại khi handle còn giữ phải đóng lại):
     ("proctree.py", "gọi lại trả kết quả cũ, không đóng lại handle",
      [("        elif not self._unclosed:\n", "        else:\n")]),
+    # Mục 1 của Codex pathb9rtx-r9 (một đường đóng handle có kiểm):
+    ("proctree.py", "bỏ kiểm giá trị trả về của CloseHandle",
+     [("        if not self._close(handle):\n            raise self._error(\"CloseHandle\")\n",
+       "        self._close(handle)\n")]),
+    ("proctree.py", "đóng handle luồng không kiểm",
+     [("self._close_into(cleanup, \"đóng handle luồng\", thread)", "self._close(thread)")]),
+    ("proctree.py", "đóng handle snapshot không kiểm",
+     [("self._close_into(cleanup, \"đóng handle snapshot\", snap)", "self._close(snap)")]),
     ("proctree.py", "đổi killpg thành kill(pid)",
      [("        os.killpg(pgid, signal.SIGKILL)\n", "        os.kill(pgid, signal.SIGKILL)\n")]),
     ("proctree.py", "bỏ start_new_session",

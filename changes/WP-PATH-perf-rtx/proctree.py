@@ -108,8 +108,8 @@ class THREADENTRY32(ctypes.Structure):
 class TreeError(OSError):
     """Không tạo hay không dừng được cây có bảo đảm (Job Object, nhóm tiến trình), hay luồng phụ của cây lỗi. Lỗi của
     khởi tạo (`_undo_all`) mang kết quả hoàn tác: `left` (mục chưa xác minh được, rỗng = hoàn tác xong), `cleanup` (lỗi
-    dọn), `tree`. Lỗi của `communicate` mang `errors`: MỌI lỗi của luồng phụ, `[(việc, ngoại lệ)]` (nguyên nhân =
-    lỗi đầu)."""
+    dọn), `tree`. Lỗi của `communicate` (luồng phụ) và của `JobApi.resume` (chạy tiếp, đóng handle) mang `errors`: MỌI
+    lỗi, `[(việc, ngoại lệ)]` (nguyên nhân = lỗi đầu)."""
 
     left = ()
     cleanup = ()
@@ -177,31 +177,50 @@ class JobApi:
 
     def resume(self, pid):
         """Chạy tiếp mọi luồng của tiến trình treo `pid` (tiến trình mới tạo treo chỉ có luồng chính). Người gọi giữ
-        handle của tiến trình nên `pid` chưa thể bị dùng lại."""
+        handle của tiến trình nên `pid` chưa thể bị dùng lại. Mọi handle được đóng qua `close` (có kiểm); lỗi được gom:
+        bất kỳ lỗi nào, kể cả chỉ lỗi đóng ⇒ `TreeError` nêu MỌI lỗi (`errors`; mục 1 của Codex pathb9rtx-r9)."""
         snap = self._snapshot(TH32CS_SNAPTHREAD, 0)
         if not snap or snap == ctypes.c_void_p(-1).value:
             raise self._error("CreateToolhelp32Snapshot")
+        cleanup = []
         try:
-            entry = THREADENTRY32()
-            entry.dwSize = ctypes.sizeof(THREADENTRY32)
-            resumed = 0
-            more = self._first(snap, ctypes.byref(entry))
-            while more:
-                if entry.th32OwnerProcessID == pid:
-                    thread = self._open_thread(THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
-                    if not thread:
-                        raise self._error("OpenThread")
-                    try:
-                        if self._resume(thread) == 0xFFFFFFFF:
-                            raise self._error("ResumeThread")
-                    finally:
-                        self._close(thread)
-                    resumed += 1
-                more = self._next(snap, ctypes.byref(entry))
-            if not resumed:
-                raise OSError(0, "ResumeThread: không thấy luồng nào của tiến trình con")
+            self._resume_threads(snap, pid, cleanup)
+        except Exception as e:  # noqa: BLE001 - gom lại, ném ở dưới cùng với các lỗi đóng
+            cleanup.append(("chạy tiếp tiến trình con", e))
         finally:
-            self._close(snap)
+            self._close_into(cleanup, "đóng handle snapshot", snap)
+        if cleanup:
+            failure = TreeError("; ".join(f"{label}: {e}" for label, e in cleanup))
+            failure.errors = cleanup
+            raise failure from cleanup[0][1]
+
+    def _resume_threads(self, snap, pid, cleanup):
+        """Thân của `resume`: lỗi đóng handle luồng được gom vào `cleanup`, lỗi khác được ném."""
+        entry = THREADENTRY32()
+        entry.dwSize = ctypes.sizeof(THREADENTRY32)
+        resumed = 0
+        more = self._first(snap, ctypes.byref(entry))
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                thread = self._open_thread(THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                if not thread:
+                    raise self._error("OpenThread")
+                try:
+                    if self._resume(thread) == 0xFFFFFFFF:
+                        raise self._error("ResumeThread")
+                finally:
+                    self._close_into(cleanup, "đóng handle luồng", thread)
+                resumed += 1
+            more = self._next(snap, ctypes.byref(entry))
+        if not resumed:
+            raise OSError(0, "ResumeThread: không thấy luồng nào của tiến trình con")
+
+    def _close_into(self, cleanup, label, handle):
+        """Đóng `handle` bằng `close`; lỗi được gom vào `cleanup` là `(việc, ngoại lệ)`."""
+        try:
+            self.close(handle)
+        except OSError as e:
+            cleanup.append((label, e))
 
     def terminate(self, job, code):
         if not self._terminate(job, code):
@@ -214,8 +233,9 @@ class JobApi:
             raise self._error("QueryInformationJobObject")
         return int(info.ActiveProcesses)
 
-    def close(self, job):
-        if not self._close(job):
+    def close(self, handle):
+        """Đường DUY NHẤT đóng một handle (job, luồng, snapshot): `CloseHandle` có kiểm giá trị trả về."""
+        if not self._close(handle):
             raise self._error("CloseHandle")
 
 

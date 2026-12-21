@@ -322,7 +322,8 @@ một lát chờ của `wait_watched`, quá hạn của `run_child` được ghi
 | spawn: đặt KILL_ON_JOB_CLOSE | `set_limit_flags` | chưa tạo | đóng; đóng lỗi ⇒ giữ | `TreeError` nêu cả lỗi đóng ⇒ mã 6 |
 | spawn: tạo tiến trình | `Popen` | chưa tạo | đóng; đóng lỗi ⇒ giữ | lỗi gốc ném lại; đóng lỗi ⇒ `TreeError` nêu cả hai, mã 6 |
 | attach: gán vào job | `assign` | còn treo NGOÀI job, không bao giờ chạy tiếp; hoàn tác dừng nó qua handle | đóng; lỗi ⇒ giữ | `TreeError` "hoàn tác xong" hay "hoàn tác KHÔNG xong" + mục còn sót + lỗi dọn ⇒ mã 6 |
-| attach: chạy tiếp | `resume` | trong job, có thể đã chạy; hoàn tác | đóng; lỗi ⇒ giữ | như trên |
+| attach: chạy tiếp | `snapshot`, `open_thread`, `resume` | trong job, có thể đã chạy; hoàn tác | đóng; lỗi ⇒ giữ | như trên |
+| attach: đóng handle luồng, handle snapshot (cùng hàm đóng có kiểm `JobApi.close` như handle job) | `close_thread`, `close_snapshot` | trong job, có thể đã chạy; hoàn tác | đóng; lỗi ⇒ giữ | như trên, nêu MỌI lỗi của bước (chạy tiếp và đóng); handle đóng lỗi mở tới khi driver thoát (mã 6 dừng lượt) |
 | start_threads: luồng stdout, stderr, chờ gốc | `Thread.start` (lần 1-3) | ĐANG CHẠY, có thể đã có cháu; hoàn tác dừng cả cây | đóng; lỗi ⇒ giữ | như trên |
 | run: luồng đọc ống (nền) | `read_stdout`, `read_stderr` | không đổi; lỗi được ghi (`ProcessTree._fail`), ống vẫn được đóng; KHÔNG giả đầu ra bằng `b""` | giữ tới close | `communicate` ném `TreeError` nêu MỌI lỗi của luồng phụ (`errors`), cả khi quá hạn; người gọi dừng và thu hồi cây rồi ném tiếp (log không có `RUN_END`) |
 | run: luồng chờ gốc (nền) | `waitid` (POSIX; Windows: wait ở luồng nền) | không đổi; lỗi được ghi như trên | giữ tới close | như trên; chỉ bỏ qua khi gốc ĐÃ được xác nhận thoát bằng đường khác (`stop_and_verify` đã thu hồi gốc: `returncode` có giá trị); stop vẫn dừng và xác minh cả cây |
@@ -701,11 +702,16 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   nuốt lỗi (mọi lỗi đã chèn có trong thông báo khi đã báo); handle mở = đóng, hay lỗi đóng đã báo VÀ handle vẫn được
   giữ; mọi ống đã đóng. POSIX thêm tiến trình thật: mỗi `Thread.start` lỗi khi cây ba cấp đã chạy ⇒ "hoàn tác xong",
   không còn tiến trình (kiểm bằng `ps` của test); `waitid` lỗi ⇒ vẫn dừng và xác minh được. Mọi tên điểm ở cột 2 của
-  bảng trạng thái phải đã được chèn lỗi. 19 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
+  bảng trạng thái phải đã được chèn lỗi. Ở phần Job Object, thế giới giả nằm DƯỚI lớp ctypes: `JobApi` thật chạy trên
+  `kernel32` giả (`WorldKernel32`: hàm lỗi chỉ trả giá trị lỗi như Win32), nên bỏ kiểm giá trị trả về là đỏ (mục 1 của
+  Codex pathb9rtx-r9). 28 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
   vẫn chạy tiếp, bỏ kiểm `ActiveProcesses`, kiểm chỉ cha, killpg thành kill(pid), bỏ `start_new_session`, chờ gốc bằng
   `wait()`, killpg khi gốc đã thu hồi, bỏ kết quả xác minh, đường thường không dừng cây, build không hạn; và của r7: bỏ
   khối bảo vệ quanh `t.start()`, hoàn tác nuốt lỗi vẫn báo đã dừng, đặt `job = None` trước khi đóng, bỏ gom lỗi dọn,
-  lỗi đóng handle chỉ báo khi còn sót, không chờ được gốc bị nuốt, hoàn tác không dừng gốc qua handle) phải bị bắt.
+  lỗi đóng handle chỉ báo khi còn sót, không chờ được gốc bị nuốt, hoàn tác không dừng gốc qua handle; của r8: nuốt lỗi
+  đọc ống, nuốt lỗi chờ gốc, `communicate` không ném lỗi luồng phụ, phép đếm hay `ps` không nhận hạn còn lại, gọi lại
+  không đóng lại handle; của r9: bỏ kiểm giá trị trả về của `CloseHandle`, đóng handle luồng hay snapshot không kiểm)
+  phải bị bắt.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,
