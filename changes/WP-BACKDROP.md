@@ -603,8 +603,10 @@ WP-REFRACT (`rf3`, WP-GLASS B.3). Đột biến PK-35.
 **Miền của lề khúc xạ (review Codex r8).** Bước 1 chỉ xét khi `⌈Δmax × scale⌉ ≤ PARAM_CLAMP_PX` (3.3, WP-GLASS B.2);
 vượt ⇒ thẳng bước 2. Kiểm cạnh dưới không thay được điều kiện này: ở `d = 8` cạnh `L1`/`L2` chỉ ~`A/8`, nên lề kẹp nhỏ
 hơn dịch chuyển của shader vẫn qua (bảng `table:refraction_margin`, ca r8). Vét cạn với hằng nhỏ (`check_refraction_reads`
-của mô hình, test `refraction_capture_domain_exhaustive` ở WP-REFRACT `rf3`) kiểm sau mỗi quyết định: mọi texel đọc trong
-`A` hoặc khúc xạ lùi.
+của mô hình, test `refraction_capture_domain_exhaustive` ở WP-REFRACT `rf3`) kiểm sau mỗi quyết định: quyết định là
+(bước, bậc) hợp lệ đầu tiên của thang theo thứ tự ưu tiên, với trạng thái hợp lệ của mọi bước tính độc lập cho mọi đầu
+vào kể cả dịch 0 (review Codex r9: oracle fix8 thoát sớm); target của panel đã chọn vừa giới hạn; mọi texel đọc trong
+`A` khi khúc xạ chạy (WP-GLASS B.2).
 
 **Giới hạn cạnh texture theo bậc (review r2b).** Mỗi bậc của bước 1 (và bước 2) kiểm cạnh của **target thật ở bậc đó**,
 không kiểm `A`: `d(k) = 1` (3a) và đường 3d ⇒ `X`/`Y` cỡ `A`; `d(k) > 1` (3b) ⇒ `L1`/`L2` cỡ `A/d(k)` (`A` căn 8 nên chia
@@ -1223,7 +1225,8 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    WP-GLASS B.2); glassplan-fix8 (review Codex r8): `check_step_refs` (tham chiếu tới bước khác tự trích từ mọi ô của
    mọi hàng bước, 5.1), `check_margin_rules` theo miền (`⌈c⌉ > 2^14` ⇒ lùi; `c ≤ m_c` khi chạy) và
    `check_refraction_reads` (vét cạn hằng nhỏ, oracle độc lập sau mỗi quyết định, WP-GLASS B.2); glassplan-fix9 (review
-   Codex r9): `check_test_api` (tên API trong cột test của mọi hàng bước tự trích, bước giao và loại phần tử, 5.1).
+   Codex r9): `check_test_api` (tên API trong cột test của mọi hàng bước tự trích, bước giao và loại phần tử, 5.1),
+   oracle khúc xạ theo thang không thoát sớm và luật nguồn `oracle_source_fails` (WP-GLASS B.2).
 8. **Khoảng trắng** (`check_whitespace`, glassplan-fix5) trên hai kế hoạch và `model.py`: không khoảng trắng cuối dòng,
    không dấu cách trước tab, không dòng trống cuối tệp (như `git diff --check`). Mô hình in qua `out` bỏ khoảng trắng
    cuối dòng, nên đầu ra chép nguyên văn ở A.0 sạch (review Codex r5: bốn dòng thừa khoảng trắng). Quy trình vẫn chạy
@@ -1250,7 +1253,9 @@ tay vào phụ lục; số chép tay lệch script đã lặp qua nhiều vòng 
    `with_effect_entries` ⇒ `with_effects` ở mỗi đặc tả kiểm biến thể nội bộ; hai ca hồi quy r9 đỏ khi kiểm giao/dùng và
    tham chiếu của fix8 xanh), *lề*
    (bỏ kiểm: chỉ `as i32` bão hoà; bỏ lùi: kẹp ở `2^14` rồi chạy; kẹp vào `i32::MAX`), *khúc xạ* (trên vét cạn: bỏ lùi,
-   đỏ riêng ở ca r8; bỏ kẹp lề; shader bỏ kẹp `Δ_c`; bỏ kiểm cạnh ở đường 3b; bỏ `+1` song tuyến; luôn lùi), *RAM* (bỏ bản sao
+   đỏ riêng ở ca r8; bỏ kẹp lề; shader bỏ kẹp `Δ_c`; bỏ kiểm cạnh ở đường 3b; bỏ `+1` song tuyến; luôn lùi; r9: bỏ kiểm
+   cạnh ở bước 2, bỏ backdrop quá sớm, dịch 0 ⇒ bước 1 không kiểm cạnh, cả ba xanh với oracle fix8; ba phản ví dụ r9 là
+   ca hồi quy; đột biến nguồn: oracle thoát sớm khi dịch 0, `ladder_valid` trả sớm, oracle không đánh giá thang), *RAM* (bỏ bản sao
    `public`), *phủ ghim* (bỏ từng ghim, thêm một kết quả không ghim, miễn
    không lý do), *quét* (bảng số mới viết tay, bỏ một mục miễn, miễn không lý do, ô thuần số trong bảng miễn, khoảng
    trắng cuối dòng). Dòng `ĐỘT BIẾN theo loại` của A.0 báo số bị bắt mỗi loại.

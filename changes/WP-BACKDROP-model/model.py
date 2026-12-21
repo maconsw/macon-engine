@@ -16,6 +16,7 @@ Quy ước: pixel vật lý, toạ độ khung; byte là 4 B/px (định dạng 
 thập phân) chỉ dùng khi tìm trong tệp kế hoạch.
 """
 
+import ast
 import inspect
 import math
 import os
@@ -1126,14 +1127,185 @@ def _plan_dmax(dmax_raw):
     return min(dmax_raw, MAX_OFFSET_DP)
 
 
+# Oracle của thang khúc xạ (review Codex r9; lớp lỗi lặp r8, r9: oracle thoát sớm, thiếu kiểm độc lập). Bản fix8
+# (`_refraction_read_oracle_fix8`, giữ làm ca hồi quy) trả rỗng ngay khi quyết định không phải bước 1 sau khi chỉ hỏi
+# "bước 1 có khả thi không", và trả rỗng khi dịch 0, nên chấp nhận bước 2 có target cạnh 75 > giới hạn 48, bước 3 khi
+# bước 2 hợp lệ, và bước 1 dịch 0 có target vượt giới hạn. Thiết kế lại: `ladder_target` tính target thật từ hình học
+# thô (không gọi `panel`, `align8`, `d_sigma`, `m_delta`); `ladder_valid` cho TRẠNG THÁI hợp lệ của MỖI (bước, bậc) theo
+# thứ tự ưu tiên `LADDER_ORDER` (bước 1 `k` 0..3 ⇒ bước 2 `k` 0..3 ⇒ bước 3); oracle tính mọi trạng thái cho MỌI đầu
+# vào (cả dịch 0, cả `Ŝ` rỗng), lấy bước hợp lệ đầu tiên làm quyết định mong đợi rồi so với quyết định của mô hình, rồi
+# mới kiểm an toàn của panel đã chọn. Luật nguồn `oracle_source_fails` (AST): mỗi hàm của `ORACLE_FUNCS` có đúng một
+# `return`, là câu cuối thân hàm.
+LADDER_ORDER = tuple(("1", k) for k in range(4)) + tuple(("2", k) for k in range(4)) + (("3", None),)
+ORACLE_FUNCS = ("ladder_target", "ladder_valid", "refraction_read_oracle")
+
+
+def _o_floor8(v):
+    return v // 8 * 8
+
+
+def _o_ceil8(v):
+    return -(-v // 8) * 8
+
+
+def _o_dsig(sigma_px):
+    """`d_σ` tính lại (bậc nhỏ nhất trong 1, 2, 4, 8 có σ ≤ 8d)."""
+    d = 1
+    while d < 8 and sigma_px > 8 * d:
+        d *= 2
+    return d
+
+
+def ladder_target(box, dst, sigma_px, m, k):
+    """Target thật lớn nhất của một bước chạy với lề `m` px (`⌈c⌉` hoặc 0) ở bậc `k`, tính lại từ hình học thô (không
+    gọi `panel`, `align8`, `d_sigma`, `m_delta`): (hộp `A` hoặc None, `d`, cạnh texel lớn nhất). Không target ngoài
+    `B̂ ⊆ D` (`Ŝ` rỗng, hay σ < 0,25 không lề: đường 3c) ⇒ (None, d, 0). σ < 0,25: lề `m + 1` (vết song tuyến), `d = 1`,
+    target `X` cỡ `A`; σ ≥ 0,25: lề `reach(σ) + m`, `d = min(8, d_σ · 2^k)`, target `L1`/`L2` cỡ `A/d` (`X` cỡ `A` khi
+    `d = 1`)."""
+    x0, y0, x1, y1 = max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1])
+    none = x1 <= x0 or y1 <= y0 or (sigma_px < 0.25 and m == 0)
+    r = m + 1 if sigma_px < 0.25 else reach(sigma_px) + m
+    d = 1 if sigma_px < 0.25 else min(8, _o_dsig(sigma_px) * 2 ** k)
+    a = None if none else (_o_floor8(x0 - r), _o_floor8(y0 - r), _o_ceil8(x1 + r), _o_ceil8(y1 + r))
+    return a, d, (max(a[2] - a[0], a[3] - a[1]) // d if a is not None else 0)
+
+
+def ladder_valid(step, k, box, dst, sigma_px, need, lim, clamp):
+    """Lý do (bước, bậc) của thang H-K (WP-BACKDROP 3.8) KHÔNG hợp lệ cho lớp `[Backdrop σ, Refraction]` khi ngân sách
+    đủ; rỗng = hợp lệ. Bước 1: khúc xạ chạy với lề `need = ⌈c⌉` (miền `need ≤ clamp`, `A` trong `i32`, cạnh target ≤
+    `lim`); bước 2: khúc xạ lùi, backdrop chạy với lề 0 (`A` trong `i32`, cạnh ≤ `lim`); bước 3: backdrop lùi đặc, luôn
+    hợp lệ. Tính cho mọi đầu vào, không điều kiện theo dịch chuyển."""
+    m = need if step == "1" else 0
+    a, _d, edge = ladder_target(box, dst, sigma_px, m, k or 0)
+    why = []
+    if step == "1" and need > clamp:
+        why.append(f"⌈c⌉ {need} > clamp {clamp}")
+    if step != "3" and a is not None and not all(I32_MIN <= v <= I32_MAX for v in a + (a[2] - a[0], a[3] - a[1])):
+        why.append(f"A {a} ngoài i32")
+    if step != "3" and edge > lim:
+        why.append(f"cạnh {edge} > {lim}")
+    return why
+
+
 def refraction_read_oracle(box, dst, sigma_px, dmax_raw, scale, dec, lim, clamp):
-    """Oracle ĐỘC LẬP từ hình học thô (phần an toàn không gọi `align8`, `m_delta`, `panel`, `refraction_margin_px`; chỉ
-    phần "không lùi thừa" dùng `panel` của mô hình): rỗng = đạt.
-    Khúc xạ chạy với dịch chuyển `D = trần(Δ thô) × scale > 0` ⇒ đường 3a/3b/3d, `m_c ≤ clamp`, toạ độ trong `i32`, mọi
-    target vừa `lim`, và mọi texel shader có thể đọc nằm trong `A`: σ < 0,25 (3d) mẫu tại `p + Δ` (`p` tâm texel nguyên,
-    `|Δ| ≤ D` mỗi trục), song tuyến chạm `⌊u⌋` và `⌊u⌋ + 1`; σ ≥ 0,25 điểm mẫu nới `reach(σ)` (tầm của chuỗi mờ ở bậc
-    thô nhất, hợp đồng WP-BLUR; phần dư của `reach` phủ vết song tuyến, X17 (b)). Khúc xạ lùi ⇒ có lý do: `⌈c⌉ > clamp`
-    hoặc không bậc nào của bước 1 vừa `lim` (không lùi thừa)."""
+    """Oracle ĐỘC LẬP từ hình học thô (không gọi `panel`, `align8`, `m_delta`, `refraction_margin_px`,
+    `refraction_decision`): rỗng = đạt. Không `return` sớm (luật `oracle_source_fails`).
+    (1) Thang: trạng thái hợp lệ của mọi (bước, bậc) theo `LADDER_ORDER` (`ladder_valid`), quyết định mong đợi là phần
+    tử hợp lệ đầu tiên; quyết định của mô hình phải bằng nó (bước và `k`), kèm lý do bỏ mọi bước trước. (2) `m_c` = `⌈c⌉`
+    khi `⌈c⌉ ≤ clamp`, ngược lại None. (3) Panel đã chọn (bước 1, 2): đường cull khi và chỉ khi `Ŝ` rỗng, hộp `A` bằng
+    hộp của `ladder_target`, toạ độ trong `i32`, target chia hết cho `d` và cạnh ≤ `lim`; bước 3 không panel. (4) Khúc xạ
+    chạy với dịch chuyển `D = trần(Δ thô) × scale > 0` ⇒ có vùng thu mở rộng và mọi texel shader có thể đọc nằm trong
+    `A`: σ < 0,25 (3d) mẫu tại `p + Δ` (`p` tâm texel nguyên, `|Δ| ≤ D` mỗi trục), song tuyến chạm `⌊u⌋` và `⌊u⌋ + 1`;
+    σ ≥ 0,25 điểm mẫu nới `reach(σ)` (tầm của chuỗi mờ ở bậc thô nhất, hợp đồng WP-BLUR; phần dư của `reach` phủ vết
+    song tuyến, X17 (b))."""
+    step, k, mc, p = dec
+    tag = f"(Ŝ {box}, đích {dst}, σ {sigma_px}, Δ thô {dmax_raw}, scale {scale}, lim {lim}, clamp {clamp})"
+    x0, y0, x1, y1 = max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1])
+    empty = x1 <= x0 or y1 <= y0
+    disp = _shader_disp_cap(dmax_raw) * scale
+    c = _plan_dmax(dmax_raw) * scale
+    need = math.ceil(c) if c > 0 else 0
+    status = {sk: ladder_valid(sk[0], sk[1], box, dst, sigma_px, need, lim, clamp) for sk in LADDER_ORDER}
+    want = next(sk for sk in LADDER_ORDER if not status[sk])
+    fails = []
+    if (step, k) != want:
+        why = "; ".join(f"{s}/{kk}: {', '.join(status[(s, kk)])}" for s, kk in LADDER_ORDER[:LADDER_ORDER.index(want)])
+        fails.append(f"thang khúc xạ: mô hình chọn bước {step} k {k}, oracle chọn bước {want[0]} k {want[1]} (bỏ các "
+                     f"bước trước vì: {why or '—'}) {tag}")
+    if mc != (need if need <= clamp else None):
+        fails.append(f"khúc xạ: m_c {mc} khác ⌈c⌉ {need} trong miền clamp {clamp} {tag}")
+    if (step == "3") != (p is None):
+        fails.append(f"khúc xạ: bước {step} mà panel {'không có' if p is None else 'có'} {tag}")
+    if p is not None:
+        oa, _od, _oe = ladder_target(box, dst, sigma_px, need if step == "1" else 0, k or 0)
+        pa = p.get("box_A")
+        if empty != (p["path"] in ("cull", "tràn")):
+            fails.append(f"khúc xạ: Ŝ {'rỗng' if empty else 'khác rỗng'} mà đường {p['path']} {tag}")
+        if pa != oa:
+            fails.append(f"khúc xạ: A của mô hình {pa} khác oracle {oa} (bước {step}, k {k}) {tag}")
+        if pa is not None:
+            pd, w, h = (1 if sigma_px < 0.25 else p["d"]), pa[2] - pa[0], pa[3] - pa[1]
+            if mc is not None and step == "1" and mc > clamp or not all(I32_MIN <= v <= I32_MAX for v in pa + (w, h)):
+                fails.append(f"khúc xạ: m_c {mc} ngoài miền clamp hoặc A {pa} ngoài i32 {tag}")
+            if w % pd or h % pd or max(w, h) // pd > lim:
+                fails.append(f"khúc xạ: target {w} × {h} / d {pd} vượt giới hạn {lim} (bước {step}, k {k}) {tag}")
+    if step == "1" and disp > 0 and not empty:
+        pa = p.get("box_A") if p is not None else None
+        if pa is None:
+            fails.append(f"khúc xạ chạy, dịch {disp} px mà đường {p and p['path']} không có vùng thu mở rộng {tag}")
+        for lo, hi, amin, amax, ax in (((x0, x1, pa[0], pa[2], "x"), (y0, y1, pa[1], pa[3], "y")) if pa else ()):
+            if sigma_px < 0.25:
+                first, last = math.floor(lo - disp), math.floor(hi - 1 + disp) + 1
+            else:
+                first, last = lo - disp - reach(sigma_px), hi - 1 + disp + reach(sigma_px)
+            if first < amin or last > amax - 1:
+                fails.append(f"khúc xạ: trục {ax} đọc [{first}, {last}] ngoài A [{amin}, {amax - 1}] (dịch {disp} px, "
+                             f"m_c {mc}, đường {p['path']}, k {k}) {tag}")
+    return fails
+
+
+def oracle_source_fails(src=None):
+    """Luật nguồn của oracle khúc xạ (review Codex r9): mỗi hàm của `ORACLE_FUNCS` có đúng một `return`, là câu cuối
+    của thân hàm (không `return` sớm, không `return` trong nhánh hay vòng lặp); oracle gọi `ladder_valid` trên
+    `LADDER_ORDER`. Rỗng = đạt."""
+    if src is None:
+        with open(os.path.abspath(__file__), encoding="utf-8") as f:
+            src = f.read()
+    fns = {n.name: n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)}
+    fails = []
+    for name in ORACLE_FUNCS:
+        fn = fns.get(name)
+        rets = [n for n in ast.walk(fn) if isinstance(n, ast.Return)] if fn is not None else []
+        if fn is None or len(rets) != 1 or fn.body[-1] is not rets[0]:
+            fails.append(f"oracle {name}: {len(rets)} câu return, phải đúng một và là câu cuối (cấm return sớm)")
+    names = {n.id for n in ast.walk(fns["refraction_read_oracle"]) if isinstance(n, ast.Name)} \
+        if "refraction_read_oracle" in fns else set()
+    fails += [f"oracle refraction_read_oracle không dùng {x}" for x in ("ladder_valid", "LADDER_ORDER") if x not in names]
+    return fails
+
+
+def _mutate_fn(src, fname, old, new):
+    """Nguồn mô-đun với `old` ⇒ `new` chỉ trong thân hàm `fname` (đúng một chỗ)."""
+    node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == fname)
+    seg = ast.get_source_segment(src, node)
+    assert src.count(seg) == 1 and seg.count(old) == 1, f"{fname} đổi: sửa đột biến nguồn"
+    return src.replace(seg, seg.replace(old, new))
+
+
+def oracle_source_mutants(src):
+    """Đột biến nguồn của oracle (review Codex r9): (tên, nguồn đột biến). Mỗi cái phải làm `oracle_source_fails` đỏ."""
+    anchor = "    c = _plan_dmax(dmax_raw) * scale\n"
+    yield "oracle thoát sớm khi dịch 0 (`if disp == 0: return []`)", _mutate_fn(
+        src, "refraction_read_oracle", anchor, anchor + "    if disp == 0:\n        return []\n")
+    head = "    m = need if step == \"1\" else 0\n"
+    yield "ladder_valid trả hợp lệ ngay cho bước 2 (bỏ kiểm cạnh bước 2)", _mutate_fn(
+        src, "ladder_valid", head, "    if step == \"2\":\n        return []\n" + head)
+    yield "oracle không đánh giá thang (mọi bước coi như hợp lệ)", _mutate_fn(
+        src, "refraction_read_oracle", "ladder_valid(sk[0], sk[1], box, dst, sigma_px, need, lim, clamp)", "[]")
+
+
+def oracle_from_source(src):
+    """Hàm `refraction_read_oracle` dựng từ nguồn (đột biến), các tên khác lấy từ mô-đun."""
+    node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "refraction_read_oracle")
+    ns = dict(globals())
+    exec(compile(ast.get_source_segment(src, node), "<oracle đột biến>", "exec"), ns)
+    return ns["refraction_read_oracle"]
+
+
+# Ca hồi quy r9 (phản ví dụ của review Codex r9, tái hiện trong bộ nhớ): (tên, hộp, đích, σ, Δ thô, scale, lim, clamp,
+# quyết định SAI dựng tay). Oracle phải đỏ; quyết định thật của mô hình phải xanh và bằng bước ghi ở tên.
+def oracle_regressions():
+    box, dst = (0, 0, 8, 8), (48, 24)
+    yield ("r9 (a): bước 2 có target cạnh 75 > giới hạn 48 (σ 70, đúng: bước 3)", box, dst, 70, 8.0, 1.0, 48, 24,
+           ("2", 3, 8, panel(box, dst, 70, 3, 0)), "3")
+    yield ("r9 (a): bước 3 khi bước 2 hợp lệ (σ 0, ⌈c⌉ 64 > clamp 24; đúng: bước 2)", box, dst, 0, 64.0, 1.0, 48, 24,
+           ("3", None, None, None), "2")
+    yield ("r9 (b): khúc xạ dịch 0, σ 70, bước 1 với target cạnh 75 > giới hạn 48 (đúng: bước 3)", box, dst, 70, 0.0,
+           1.0, 48, 24, ("1", 3, 0, panel(box, dst, 70, 3, 0)), "3")
+
+
+def _refraction_read_oracle_fix8(box, dst, sigma_px, dmax_raw, scale, dec, lim, clamp):
+    """Oracle của bản glassplan-fix8 (giữ nguyên văn để làm ca hồi quy r9; KHÔNG dùng để kiểm)."""
     step, k, mc, p = dec
     tag = f"(Ŝ {box}, đích {dst}, σ {sigma_px}, Δ thô {dmax_raw}, scale {scale}, lim {lim}, clamp {clamp})"
     x0, y0, x1, y1 = max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1])
@@ -1199,7 +1371,8 @@ def check_refraction_reads(first=False):
                             run = dec[0] == "1" and raw * sc > 0
                             n_run += run
                             paths.add(f"{dec[0]}:{dec[3]['path'] if dec[3] else '—'}"
-                                      + (":miền" if dec[2] is None else ""))
+                                      + (":miền" if dec[2] is None else "")
+                                      + (":dịch0" if dec[0] == "3" and raw * sc == 0 else ""))
                             if f:
                                 fails += f
                                 if first:
@@ -1207,8 +1380,44 @@ def check_refraction_reads(first=False):
     return fails, n, n_run, paths
 
 
-# Đột biến của phần khúc xạ: (tên, vá, ca của `MARGIN_CASES` phải đỏ riêng hoặc None).
-REFRACT_MUTANTS = (
+def _dec_step2_no_edge(box, dst, sigma_px, dmax, scale, lim=None, clamp=None):
+    """Đột biến (review Codex r9): bước 1 như mô hình, bước 2 nhận bậc 0 không kiểm cạnh texture."""
+    lim = MAX_TEXTURE_DIM if lim is None else lim
+    mc = refraction_margin_px(dmax, scale, clamp)
+    hit = [(k, p) for k in (range(4) if mc is not None else ())
+           for p in (panel(box, dst, sigma_px, backdrop_level(sigma_px, k), mc),) if _edge_ok(p, lim)]
+    return ("1", hit[0][0], mc, hit[0][1]) if hit else ("2", 0, mc, panel(box, dst, sigma_px, 0, 0))
+
+
+def _dec_skip_step2(box, dst, sigma_px, dmax, scale, lim=None, clamp=None):
+    """Đột biến (review Codex r9): bước 1 không vừa ⇒ bước 3 ngay (bỏ backdrop quá sớm, không thử bước 2)."""
+    lim = MAX_TEXTURE_DIM if lim is None else lim
+    mc = refraction_margin_px(dmax, scale, clamp)
+    hit = [(k, p) for k in (range(4) if mc is not None else ())
+           for p in (panel(box, dst, sigma_px, backdrop_level(sigma_px, k), mc),) if _edge_ok(p, lim)]
+    return ("1", hit[0][0], mc, hit[0][1]) if hit else ("3", None, mc, None)
+
+
+def _dec_zero_disp_no_edge(box, dst, sigma_px, dmax, scale, lim=None, clamp=None):
+    """Đột biến (review Codex r9, phía mô hình của "oracle thoát sớm khi dịch 0"): `m_c = 0` ⇒ bước 1 bậc 0 không kiểm
+    cạnh; còn lại như mô hình."""
+    lim = MAX_TEXTURE_DIM if lim is None else lim
+    mc = refraction_margin_px(dmax, scale, clamp)
+    hit = [(s, k, p) for s, m in (("1", mc), ("2", 0)) for k in (range(4) if m is not None else ())
+           for p in (panel(box, dst, sigma_px, backdrop_level(sigma_px, k), m),) if _edge_ok(p, lim)]
+    return (("1", 0, 0, panel(box, dst, sigma_px, 0, 0)) if mc == 0 else
+            (hit[0][0], hit[0][1], mc, hit[0][2]) if hit else ("3", None, mc, None))
+
+
+# Đột biến của phần khúc xạ: (tên, vá, ca của `MARGIN_CASES` phải đỏ riêng hoặc None). Ba đột biến r9 cuối cũng chạy
+# với oracle của bản fix8 (`_refraction_read_oracle_fix8`) để ghi rằng oracle cũ không thấy chúng.
+REFRACT_R9_MUTANTS = (
+    ("bỏ kiểm cạnh ở bước 2 (review Codex r9)", {"refraction_decision": _dec_step2_no_edge}, None),
+    ("bỏ backdrop quá sớm: bước 1 không vừa ⇒ bước 3, không thử bước 2 (review Codex r9)",
+     {"refraction_decision": _dec_skip_step2}, None),
+    ("dịch 0 ⇒ bước 1 không kiểm cạnh (review Codex r9)", {"refraction_decision": _dec_zero_disp_no_edge}, None),
+)
+REFRACT_MUTANTS = REFRACT_R9_MUTANTS + (
     ("bỏ lùi: kẹp m_c ở PARAM_CLAMP_PX rồi vẫn chạy (bản fix7; review Codex r8)",
      {"_margin_domain": lambda m, cl: min(m, cl)}, "σ 256, scale 512 (r8)"),
     ("bỏ kẹp lề: m_c = ⌈c⌉ không kiểm miền", {"_margin_domain": lambda m, cl: m}, None),
@@ -2824,12 +3033,14 @@ def main(argv):
     items = doc_spec(r)
     fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
              + check_param_names(texts) + doc_fails(texts, r, items)
-             + check_whitespace({__file__: own}))
+             + check_whitespace({__file__: own}) + oracle_source_fails(own))
     refr_fails, n_states, n_run, refr_paths = check_refraction_reads()
     fails += refr_fails
     out(f"KHÚC XẠ vét cạn: {n_states} trạng thái (hằng nhỏ: clamp {REFR_ENUM_CLAMPS}, giới hạn {REFR_ENUM_LIMS}), "
         f"{n_run} khúc xạ chạy có dịch chuyển, đường gặp: {', '.join(sorted(refr_paths))}")
-    for need in ("1:3a", "1:3b", "1:3d", "2:3c:miền", "2:3b:miền", "2:3c", "3:—"):
+    # Mỗi lớp quyết định của thang phải xảy ra trên lưới (review Codex r9: bước 2 vì cạnh, bước 3 khi dịch 0, bước 3
+    # sau lùi vì miền).
+    for need in ("1:3a", "1:3b", "1:3d", "2:3c:miền", "2:3b:miền", "2:3c", "2:3b", "3:—", "3:—:miền", "3:—:dịch0"):
         if need not in refr_paths:
             fails.append(f"vét cạn khúc xạ không gặp đường {need}")
     n_refs = sum(len(row_step_refs(s, line)) for s, (_b, line) in step_rows(texts).items())
@@ -2929,10 +3140,32 @@ def main(argv):
         tally("tên API", name, hit and not old)
         out(f"ĐỘT BIẾN tên API: {name}: " + (f"bị bắt: {hit[0][:110]}" if hit else "SỐNG")
             + f"; kiểm giao/dùng và tham chiếu của fix8: {'đỏ' if old else 'xanh (không thấy)'}")
+    r9_names = {x[0] for x in REFRACT_R9_MUTANTS}
     for name, patches, case in REFRACT_MUTANTS:
         caught = refract_mutant_fails(patches, case)
-        tally("khúc xạ", name, caught)
-        out(f"ĐỘT BIẾN khúc xạ: {name}: " + (f"bị bắt: {caught[0][:110]}" if caught else "SỐNG"))
+        old = (refract_mutant_fails(dict(patches, refraction_read_oracle=_refraction_read_oracle_fix8), case)
+               if name in r9_names else [])
+        tally("khúc xạ", name, caught and not old)
+        out(f"ĐỘT BIẾN khúc xạ: {name}: " + (f"bị bắt: {caught[0][:110]}" if caught else "SỐNG")
+            + (f"; oracle fix8: {'đỏ' if old else 'xanh (không thấy)'}" if name in r9_names else ""))
+    # Oracle khúc xạ (review Codex r9): ca hồi quy (phản ví dụ của r9) và đột biến nguồn (luật không `return` sớm).
+    for name, box, dst, sig, raw, sc, lim, clamp, bad, want in oracle_regressions():
+        caught = refraction_read_oracle(box, dst, sig, raw, sc, bad, lim, clamp)
+        good = refraction_decision(box, dst, sig, _plan_dmax(raw), sc, lim, clamp)
+        good_ok = good[0] == want and not refraction_read_oracle(box, dst, sig, raw, sc, good, lim, clamp)
+        old = _refraction_read_oracle_fix8(box, dst, sig, raw, sc, bad, lim, clamp)
+        tally("khúc xạ", f"hồi quy {name}", caught and good_ok and not old)
+        out(f"ĐỘT BIẾN khúc xạ: hồi quy {name}: " + (f"bị bắt: {caught[0][:100]}" if caught else "SỐNG")
+            + f"; quyết định thật: bước {good[0]} ({'oracle xanh' if good_ok else 'SAI'}); oracle fix8: "
+            + ("đỏ" if old else "xanh (không thấy)"))
+    for name, msrc in oracle_source_mutants(own):
+        caught = oracle_source_fails(msrc)
+        mut = oracle_from_source(msrc)
+        missed = sum(not mut(box, dst, sig, raw, sc, bad, lim, clamp)
+                     for _n, box, dst, sig, raw, sc, lim, clamp, bad, _w in oracle_regressions())
+        tally("khúc xạ", f"nguồn: {name}", caught)
+        out(f"ĐỘT BIẾN khúc xạ: nguồn: {name}: " + (f"bị bắt: {caught[0][:90]}" if caught else "SỐNG")
+            + f"; oracle đột biến bỏ lọt {missed}/3 ca hồi quy r9")
     for name, exempt in (("miễn không lý do", {k: "" for k in STEP_REF_EXEMPT}),
                          ("miễn thừa cho tổ tiên", {**STEP_REF_EXEMPT, ("gl7", "gl5", "`gl5`"): "thử"})):
         tally("tham chiếu", name, check_step_refs(texts, exempt))
