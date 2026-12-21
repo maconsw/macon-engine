@@ -350,6 +350,8 @@ def run(cmd=None, timeout=None):
             stdout, stderr = p.communicate(timeout=DRAIN_S)
         except subprocess.TimeoutExpired:
             stdout, stderr = "", f"(pipe còn bị giữ {DRAIN_S:g} s sau khi giết nhóm tiến trình; bỏ phần còn lại)"
+            p.stdout.close()
+            p.stderr.close()
         try:
             p.wait(timeout=DRAIN_S)
         except subprocess.TimeoutExpired:
