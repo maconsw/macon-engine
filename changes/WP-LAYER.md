@@ -678,7 +678,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
     (`gpu/draw.rs:101`), lớp con đặt thẳng với `o = 0,25` (cùng nội dung target, tint ghép `(1, 1, 1, 0,25)` như nhau). Ảnh
     bằng từng byte; `effects_skipped == 1`, `layers == 1` (lớp con).
   - `layer_b4_skips_nested_content` (b4, chỉ b4–b5): lớp `o = 0,5` chứa một rect, một viewport và một lớp con. Kỳ vọng
-    `nested_in_layer_skipped == 2`, ảnh bằng cảnh chỉ có lớp chứa rect; test và bộ đếm bị xoá ở b6.
+    `nested_skipped == 2`, ảnh bằng cảnh chỉ có lớp chứa rect; test và bộ đếm bị xoá ở b6.
 
 ### 3.11 `B_eff`: hạ ngân sách sau OOM thật (ADR 0019 8.2, phạm vi và nghiệm thu)
 
@@ -706,7 +706,7 @@ tắc của bản trước để hở ca sau khi hết lượt (`max` với `Non
   L10), lớp có pass hạ 1 mẫu, mọi lớp có target của khung OOM (bảng 2 (b)). **Danh tính** = `LayerOrdinal(u32)`: chỉ số
   tiền tố của primitive `Layer` trong cây của list khung, đếm **mọi** `Layer` (đi qua `Clip`, `Segment`, `Viewport` và
   nội dung lớp). Ở mọi chỗ bộ vẽ không duyệt một nội dung (D-L L1–L3 cull ở giai đoạn A; viewport trong viewport bị bỏ;
-  `nested_in_layer_skipped` của b4–b5), bộ đếm tiến thêm `layer_count` của nội dung đó (3.3). Bộ đếm `next: u32` của
+  `nested_skipped` của b4–b5), bộ đếm tiến thêm `layer_count` của nội dung đó (3.3). Bộ đếm `next: u32` của
   khung cộng bằng `saturating_add` (mỗi lớp gặp: lấy `LayerOrdinal(next)` rồi `+1`; bỏ qua nội dung: `+ layer_count`), nên
   `next = min(chỉ số tiền tố thật, u32::MAX)` (cùng lập luận "đúng hoặc bão hoà" của 3.3). **Tràn có kết quả xác định**
   (layerplan-fix5, review r5): mọi danh tính `< u32::MAX` là chỉ số tiền tố đúng, nên duy nhất; mọi lớp có chỉ số tiền tố
@@ -2947,7 +2947,7 @@ không mục nào bị bác bỏ.
 | 5 | Sau sáu lần thất bại: `max` với `None`, `n = 7` | Đúng (A.8) | R-L: K4 giữ `n`, `None` giữ `None`; P2/P3 với khoảng `T_MIN`; bất biến 1; test `retry_schedule_generation_after_stop`, I-L10 thêm 60–120 s sau `set_budget`; PL-46, PL-47 |
 | 6 | Danh tính gồm biên `paint`: cảnh động đặt lại `n` mãi, `seen` không chặn | Đúng (A.8) | R-L: danh tính = `LayerIndex`, `SEEN_MAX = 64`, vòng đời `seen`; bất biến 2, 5; test `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`; PL-44, PL-45 |
 | 7 | Target ↔ lùi cùng `Arc` không vô hiệu bản ghi retained | Đúng: đường C chạy khi damage rỗng (`gpu/retained/policy.rs:508-513`) | 3.14: lùi vì ngân sách và pass hạ mẫu góp `drop_mark` (`layer_budget_fallbacks`); bảng R-D; bảy test b8 (hai chiều cùng `Arc`, đổi ngân sách bằng móc và `set_budget`, so ảnh retained với ảnh D); PL-42 |
-| 8 | Test lùi b4 chứa viewport; §3.1 b4 áp hệ số cho ghép lớp con | Đúng: viewport trong lớp và lồng thuộc b6 | 3.1, 3.10, mục 5: lá ở b4; viewport và lớp con trong lớp lùi ở b6 (`fallback_b6_viewport_and_child_scaled`); b4–b5 bỏ và đếm `nested_in_layer_skipped` (`layer_b4_skips_nested_content`, xoá ở b6) |
+| 8 | Test lùi b4 chứa viewport; §3.1 b4 áp hệ số cho ghép lớp con | Đúng: viewport trong lớp và lồng thuộc b6 | 3.1, 3.10, mục 5: lá ở b4; viewport và lớp con trong lớp lùi ở b6 (`fallback_b6_viewport_and_child_scaled`); b4–b5 bỏ và đếm `nested_skipped` (`layer_b4_skips_nested_content`, xoá ở b6) |
 | 9 | Test tích hợp không truy cập `layer_ref.rs` (`cfg(test)`) và mục `pub(crate)` | Đúng: `tests/` là crate riêng | Mục 0, b11, 6.4: mọi test GPU của WP là unit test trong `src/offscreen/layer*_tests.rs` (tiền lệ `msaa_random_tests.rs`); không mở API, không thêm feature |
 | 10 | Golden `layer_shape_*` một lớp hai opacity | Đúng: API một `o` mỗi lớp | 6.2: hai lớp, toạ độ, màu, nền kẻ ô, pixel kỳ vọng (A.9); PL-15 |
 | 11 | `layer_text_matches_direct`: `g.x = 32` không khớp layout (24 dp) | Đúng (`TextPrimitive::origin` là góc trên-trái hộp chữ, `display_list.rs:419-420`) | 6.4: thêm `Clip` [32, 0]–[96, 32] dp, `g` tính độc lập = (32, 0) dp, test đọc `V` thật và khẳng định `g`, `I ⊆ V` trước khi kiểm ảnh và PL-28 |
