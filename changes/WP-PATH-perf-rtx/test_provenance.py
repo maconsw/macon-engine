@@ -326,8 +326,11 @@ def check_pin_change_mid_run(Rm, tmp):
 
 
 def fake_bin_copy(tmp):
+    """Bản chép của `fake_frame_report.py` (kèm `kitlib.py` mà nó import) để test đổi được tệp chạy."""
+    os.makedirs(tmp, exist_ok=True)
     path = os.path.join(tmp, "fake_frame_report.py")
     shutil.copyfile(R.FAKE_BIN, path)
+    shutil.copyfile(os.path.join(HERE, "kitlib.py"), os.path.join(tmp, "kitlib.py"))
     return path
 
 
@@ -336,7 +339,7 @@ def check_binary_changed(Rm, tmp):
     ⇒ mã 9, chưa ghi log."""
     repo = make_repo(os.path.join(tmp, "x"))
     out = os.path.join(tmp, "x-out")
-    copy = fake_bin_copy(tmp)
+    copy = fake_bin_copy(os.path.join(tmp, "bin1"))
 
     def touch_bin(phase):
         if phase == "round1":
@@ -349,7 +352,7 @@ def check_binary_changed(Rm, tmp):
     if code != 9 or "=== round 2 run 0" in text or not re.search(r"\nRTX_END status=failed ended=\S+\n\Z", text):
         return f"tệp chạy đổi giữa lượt: mã {code} (cần 9, không chạy vòng 2): {err[-300:]}"
     out = os.path.join(tmp, "y-out")
-    copy = fake_bin_copy(os.path.join(tmp, "x"))
+    copy = fake_bin_copy(os.path.join(tmp, "bin2"))  # ngoài repo `x`: tệp lạ trong repo làm cây bẩn (mã 8)
     real_pin, n = Rm.source_pin, []
 
     def source_pin(repo, exempt):
@@ -448,16 +451,17 @@ NEW_DIRS = ["", ".cargo/", "crates/macon-engine/src/", f"{EX}/", f"{EX}/frame_re
 class Model:
     """MÔ HÌNH THAM CHIẾU (viết độc lập với `provenance`): ba bản `head`, `index`, `work` (đường dẫn → nội dung).
     Mục bẩn = đường dẫn mà index khác HEAD, hay đã có trong index mà cây làm việc khác index, hay chưa có trong index mà
-    có trên đĩa, không bị bỏ qua (`target/`, `__pycache__/`) và không nằm trong thư mục miễn trừ."""
+    có trên đĩa, không bị bỏ qua và không nằm trong thư mục miễn trừ. Bị bỏ qua: `target/...`, `.../__pycache__/...`,
+    chỉ khi `.gitignore` còn trên đĩa (git đọc `.gitignore` của cây làm việc; thao tác ngẫu nhiên có thể xoá hay đổi
+    tên nó; dòng thêm vào cuối nó không khớp tên tệp nào của kịch bản)."""
 
     def __init__(self, files):
         self.head = dict(files)
         self.index = dict(files)
         self.work = dict(files)
 
-    @staticmethod
-    def ignored(path):
-        return path.startswith(IGNORED_PREFIXES) or "__pycache__/" in path
+    def ignored(self, path):
+        return ".gitignore" in self.work and (path.startswith(IGNORED_PREFIXES) or "__pycache__/" in path)
 
     def dirty(self):
         out = set()
@@ -598,7 +602,8 @@ MUTANTS = [
     ("provenance.py", "nhận thư mục miễn trừ lồng nhau", [("len(parts) != 1 or ", "")]),
     ("provenance.py", "workload bỏ thư mục frame_report*/ (lỗ hổng kiểu kit Linux)",
      [(', f":(glob){EXAMPLES}/frame_report*/**"]', "]")]),
-    ("provenance.py", "workload bỏ tệp nạp qua #[path]/include_*!", [("                    todo.append(ref)\n", "")]),
+    ("provenance.py", "workload bỏ tệp nạp qua #[path]/include_*!",
+     [("                    todo.append(ref)\n", "                    pass\n")]),
     ("provenance.py", "băm workload không vào ghim", [('"cargo": cargo, "workload": workload(repo)}',
                                                          '"cargo": cargo, "workload": "0" * 64}')]),
 ]
