@@ -479,8 +479,10 @@ Vá ngoài repo thì mã đo không qua CI (fmt, clippy, build), và PM phải d
   5 + 200 + ≤ 8 khung mỗi cảnh. In `PATHG config`, một dòng `PATHG gpu` mỗi cảnh mỗi vòng (đủ danh sách mẫu GPU), rồi
   `PATHG done`. `--adapter-only` chỉ in `PATHG config` và `PATHG done`; driver dùng nó để kiểm adapter trước khi đo.
 - **`--first-round`** nay nhận cả `path-gpu`. Thông báo lỗi cũ giữ nguyên.
-- **Cận số vòng** (mọi chế độ): `--first-round` + `--rounds` phải ≤ 1 000 000, không thì lỗi đối số (mã 2). Nhờ cận,
-  các phép cộng số vòng (`first_round + local`, `(k + round) % n`, `rounds + 1`) không thể tràn.
+- **Cận số vòng** (chỉ họ `path`: `path`, `path-gpu`; mục nhỏ 6 của Codex pathb9rtx-r8): `--first-round` +
+  `--rounds` phải ≤ 1 000 000, không thì lỗi đối số (mã 2). Nhờ cận, các phép cộng số vòng của họ đó
+  (`first_round + local`, `(k + round) % n`, `rounds + 1`) không thể tràn. Chế độ cũ (`overhead`, `copy`, `window`,
+  `gradient`, `shadow`, `viewports`) không bị áp cận: hành vi CLI của chúng không đổi.
 
 Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_report.rs` giữ nguyên số lần xuất hiện. Không thêm
 `pub`; không đổi Cargo, CI, golden.
@@ -669,7 +671,8 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   khoá (tệp, nội dung, biến ⇒ mã 2; khoá đổi giữa lượt ⇒ mã 5), tiến trình con không thu hồi được ⇒ mã 6 trong thời
   gian có hạn, cả trên đường thoát vì lỗi (Ctrl+C, lỗi tạo tiến trình bận); cây thật: `test_proctree.py` (dưới). Cờ thời
   gian: `nan`, `inf`, `0`, số âm ⇒ mã 2. HEAD/nguồn đổi trong lúc build (mã 2) hay
-  giữa lượt (mã 7), cận số vòng (chạy `frame_report` thật ở `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn
+  giữa lượt (mã 7), cận số vòng chỉ ở họ `path`, chế độ cũ không bị áp (chạy `frame_report` thật ở
+  `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn
   (không `taskset`, `/proc/`, không ghi/xoá khoá, run.py không tự đọc khoá hay bảng tiến trình, không ghi đè log), chạy
   trọn `--fake`, `--fake-sleep` tới được `fake_frame_report.py` (kịch bản kiểm tay mục 7, bước 5).
 - `test_proctree.py` (mục 1, 2 của Codex pathb9rtx-r6): logic Job Object với `JobApi` giả, chạy mọi nơi (job có

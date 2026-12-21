@@ -667,7 +667,6 @@ class RoundRangeTest(unittest.TestCase):
             ("path", "--rounds", big),
             ("path", "--first-round", "999999", "--rounds", "2"),
             ("path-gpu", "--first-round", "1000000", "--rounds", "1"),
-            ("overhead", "--rounds", "1000001"),
         ]
         for argv in cases:
             with self.subTest(argv):
@@ -682,6 +681,17 @@ class RoundRangeTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertNotIn(BOUND, out)
         self.assertIn("--first-round chỉ dùng cho chế độ path", out)
+
+    def test_bound_is_only_for_path_modes(self):
+        # Mục nhỏ 6 của Codex pathb9rtx-r8: giới hạn chỉ áp cho họ `path` (`path`, `path-gpu`); chế độ cũ giữ hành vi CLI
+        # cũ: số vòng lớn không bị từ chối vì giới hạn. Mỗi ca dừng ở luật `--first-round` (không chạm GPU).
+        for mode in ("overhead", "copy", "window", "gradient", "shadow", "viewports"):
+            for rounds in ("1000001", str(2**64 - 1)):
+                with self.subTest(mode=mode, rounds=rounds):
+                    code, out = self.run_fr(mode, "--rounds", rounds, "--first-round", "0")
+                    self.assertEqual(code, 2, out)
+                    self.assertNotIn(BOUND, out)
+                    self.assertIn("--first-round chỉ dùng cho chế độ path", out)
 
     def test_number_beyond_usize_is_a_parse_error(self):
         code, out = self.run_fr("path", "--first-round", str(2**64))

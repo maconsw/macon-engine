@@ -94,8 +94,9 @@ use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 use workload::{Mode, Scenario, frame_lines, pieces};
 
 const FONT_DP: f32 = 14.0;
-/// Cận của số vòng: `first_round + rounds` (số sau vòng cuối) không quá giá trị này. Nhờ cận, mọi phép cộng số vòng
-/// (`first_round + local`, `(k + round) % n`, `rounds + 1`) không thể tràn `usize`.
+/// Cận của số vòng ở họ `path` (`path`, `path-gpu`): `first_round + rounds` (số sau vòng cuối) không quá giá trị này.
+/// Nhờ cận, mọi phép cộng số vòng của họ đó (`first_round + local`, `(k + round) % n`, `rounds + 1`) không thể tràn
+/// `usize`. Chế độ cũ không bị áp cận (giữ hành vi CLI cũ).
 const MAX_ROUND_END: usize = 1_000_000;
 const FONT: &[u8] = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf");
 const LEVELS: [ProfileLevel; 4] = [
@@ -183,11 +184,14 @@ fn parse_args() -> Result<Args, String> {
     if args.rows == 0 || args.cols == 0 || args.frames == 0 || args.rounds == 0 {
         return Err("rows, cols, frames, rounds phải > 0".into());
     }
-    if args
-        .first_round
-        .unwrap_or(0)
-        .checked_add(args.rounds)
-        .is_none_or(|end| end > MAX_ROUND_END)
+    // Cận chỉ áp cho họ `path`, nơi có phép cộng số vòng; chế độ cũ giữ hành vi CLI cũ.
+    let path_family = args.command == "path" || args.command == "path-gpu";
+    if path_family
+        && args
+            .first_round
+            .unwrap_or(0)
+            .checked_add(args.rounds)
+            .is_none_or(|end| end > MAX_ROUND_END)
     {
         return Err(format!(
             "--first-round + --rounds phải ≤ {MAX_ROUND_END} (số vòng không được tràn)"
