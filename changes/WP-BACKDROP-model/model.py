@@ -1080,7 +1080,6 @@ I32_MIN, I32_MAX = -2 ** 31, 2 ** 31 - 1
 MAX_TEXTURE_DIM = 8192  # `max_texture_dimension_2d` của `Limits::default()` (WP-BLUR 3.7)
 # `Ŝ` của bảng lề: 256 × 256 sát góc phải dưới của đích 8.192 × 8.192 (toạ độ lớn nhất có thể; hai trục như nhau).
 MARGIN_BOX, MARGIN_DST = (8192 - 256, 8192 - 256, 8192, 8192), (8192, 8192)
-F32_MAX = 3.4028234663852886e38
 
 
 def _margin_domain(m, clamp):
@@ -1340,6 +1339,31 @@ def oracle_source_fails(src=None):
         if "refraction_read_oracle" in fns else set()
     fails += [f"oracle refraction_read_oracle không dùng {x}" for x in ("ladder_valid", "LADDER_ORDER") if x not in names]
     return fails
+
+
+def duplicate_name_fails(src):
+    """Luật nguồn (review Codex r10, nhỏ: `F32_MAX` định nghĩa hai lần, cái sau ghi đè im lặng cái trước): mỗi tên cấp
+    mô-đun (hằng, kể cả trong bộ gán và có chú kiểu; hàm; lớp) chỉ được gán một lần. Rỗng = đạt."""
+    lines = {}
+    for node in ast.parse(src).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [n.id for t in targets for n in ast.walk(t)
+                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        else:
+            names = []
+        for name in names:
+            lines.setdefault(name, []).append(node.lineno)
+    return [f"tên cấp mô-đun {name} gán {len(at)} lần (dòng {at})" for name, at in lines.items() if len(at) > 1]
+
+
+def duplicate_name_mutants(src):
+    """Đột biến nguồn của `duplicate_name_fails`: (tên, nguồn đột biến, tên phải bị bắt)."""
+    yield "F32_MAX gán lần hai (bản fix9)", src + "\nF32_MAX = 3.4028234663852886e38\n", "F32_MAX"
+    yield "I32_MAX gán lần hai trong bộ gán", src + "\n_X, I32_MAX = 0, 1\n", "I32_MAX"
+    yield "hàm reach định nghĩa lần hai", src + "\ndef reach(s):\n    return 0\n", "reach"
 
 
 def _mutate_fn(src, fname, old, new):
@@ -3119,7 +3143,7 @@ def main(argv):
     items = doc_spec(r)
     fails = (check_pinned(r) + check_pin_coverage(r) + check_api_rules() + check_flow_rules() + check_margin_rules()
              + check_param_names(texts) + doc_fails(texts, r, items)
-             + check_whitespace({__file__: own}) + oracle_source_fails(own))
+             + check_whitespace({__file__: own}) + oracle_source_fails(own) + duplicate_name_fails(own))
     refr_fails, n_states, n_run, refr_paths = check_refraction_reads()
     fails += refr_fails
     out(f"KHÚC XẠ vét cạn: {n_states} trạng thái (hằng nhỏ: clamp {REFR_ENUM_CLAMPS}, giới hạn {REFR_ENUM_LIMS}), "
@@ -3178,7 +3202,8 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "tham chiếu", "tên API", "tên test", "lề", "khúc xạ", "RAM", "phủ ghim", "quét")}
+                                "luồng", "tham chiếu", "tên API", "tên test", "lề", "khúc xạ", "RAM", "phủ ghim", "quét",
+                                "nguồn")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
@@ -3277,6 +3302,10 @@ def main(argv):
         tally("khúc xạ", f"nguồn: {name}", caught)
         out(f"ĐỘT BIẾN khúc xạ: nguồn: {name}: " + (f"bị bắt: {caught[0][:90]}" if caught else "SỐNG")
             + f"; oracle đột biến bỏ lọt {missed}/3 ca hồi quy r9")
+    for name, msrc, must in duplicate_name_mutants(own):  # review Codex r10
+        caught = [f for f in duplicate_name_fails(msrc) if f"mô-đun {must} gán" in f]
+        tally("nguồn", name, caught)
+        out(f"ĐỘT BIẾN nguồn: {name}: " + (f"bị bắt: {caught[0]}" if caught else "SỐNG"))
     for name, exempt in (("miễn không lý do", {k: "" for k in STEP_REF_EXEMPT}),
                          ("miễn thừa cho tổ tiên", {**STEP_REF_EXEMPT, ("gl7", "gl5", "`gl5`"): "thử"})):
         tally("tham chiếu", name, check_step_refs(texts, exempt))
