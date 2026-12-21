@@ -1126,15 +1126,17 @@ def refraction_decision(box, dst, sigma_px, dmax, scale, lim=None, clamp=None):
 def margin_case(dmax, scale, sigma=0):
     """Một ca của bảng `table:refraction_margin` (`Ŝ` = `MARGIN_BOX`): (`c`, `m_c` hoặc None (lùi vì miền), `A` trục x
     của bước 1 hoặc None, rộng `A`, cạnh target của bước 1 ở bậc chạy hoặc `k = 3`, đường, `m_c` nếu không kiểm (đổi
-    `as i32` bão hoà), `Ŝ.max + m_Δ` không kiểm hoặc None khi tràn `i32`)."""
+    `as i32` bão hoà), `Ŝ.max + m_Δ` không kiểm hoặc None khi tràn `i32`). Đường lấy từ bước mà `refraction_decision`
+    chọn thật, không suy từ `m_c` (review Codex r10: bản fix9 gán cứng "bước 2 (miền)" khi `m_c` None)."""
     c = dmax * scale
     step, k, mc, p = refraction_decision(MARGIN_BOX, MARGIN_DST, sigma, dmax, scale)
+    path = {"1": f"{p['path'] if p else '—'}, k {k}", "2": "bước 2 (miền)" if mc is None else "bước 2 (cạnh)",
+            "3": "bước 3"}[step]
     if mc is None:
-        a, edge, path = None, None, "bước 2 (miền)"
+        a, edge = None, None
     else:
         tried = p if step == "1" else panel(MARGIN_BOX, MARGIN_DST, sigma, backdrop_level(sigma, 3), mc)
         a, edge = tried["box_A"], target_edge(tried)
-        path = f"{p['path']}, k {k}" if step == "1" else "bước 2 (cạnh)"
     naive = min(math.ceil(c), I32_MAX) if c > 0 else 0
     s = MARGIN_BOX[2] + m_delta(sigma, naive)
     return (c, mc, (a[0], a[2]) if a else None, a[2] - a[0] if a else None, edge, path, naive,
@@ -1158,13 +1160,15 @@ MARGIN_CASES = (  # (ca, Δmax dp, scale, σ px)
 def check_margin_rules():
     """Mọi toạ độ của `A` (và rộng) biểu diễn được bằng `i32` của hộp shader (`vec4<i32>`), `c ≤ m_c ≤ PARAM_CLAMP_PX`
     khi khúc xạ chạy, `m_c` không giảm theo `c`, miền đơn điệu (đã lùi vì miền thì `c` lớn hơn cũng lùi), và oracle độc
-    lập của `check_refraction_reads` đạt ở mọi ca. Rỗng = đạt."""
+    lập của `check_refraction_reads` đạt ở mọi ca, kể cả ca lề vượt miền (review Codex r10). Rỗng = đạt."""
     fails, prev, out_of_domain = [], None, False
     for name, dmax, scale, sig in sorted(MARGIN_CASES, key=lambda x: x[1] * x[2]):
         c, mc, ax, w, _e, path, _n, _s = margin_case(dmax, scale, sig)
+        dec = refraction_decision(MARGIN_BOX, MARGIN_DST, sig, dmax, scale)
+        fails += refraction_read_oracle(MARGIN_BOX, MARGIN_DST, sig, dmax, scale, dec, MAX_TEXTURE_DIM, PARAM_CLAMP_PX)
         if mc is None:
             out_of_domain = True
-            if not path.startswith("bước 2"):
+            if path != "bước 2 (miền)":
                 fails.append(f"lề khúc xạ ca {name}: ngoài miền mà đường {path}")
             continue
         if out_of_domain:
@@ -1176,9 +1180,22 @@ def check_margin_rules():
         if prev is not None and mc < prev:
             fails.append(f"lề khúc xạ ca {name}: m_c giảm khi c tăng")
         prev = mc
-        dec = refraction_decision(MARGIN_BOX, MARGIN_DST, sig, dmax, scale)
-        fails += refraction_read_oracle(MARGIN_BOX, MARGIN_DST, sig, dmax, scale, dec, MAX_TEXTURE_DIM, PARAM_CLAMP_PX)
     return fails
+
+
+def _dec_out_of_domain_step3(only=None):
+    """Đột biến (review Codex r10): `m_c` None ⇒ bước 3 thay bước 2, ở mọi ca hoặc chỉ ở `only` = (σ, scale)."""
+    def f(box, dst, sigma_px, dmax, scale, lim=None, clamp=None):
+        dec = _ORIG["refraction_decision"](box, dst, sigma_px, dmax, scale, lim, clamp)
+        return ("3", None, None, None) if dec[2] is None and only in (None, (sigma_px, scale)) else dec
+    return f
+
+
+# (tên, ca bị sửa (σ, scale) hoặc None = mọi ca, số ca lề phải đỏ hoặc None = mọi ca ngoài miền).
+MARGIN_DOMAIN_MUTANTS = (
+    ("ngoài miền ⇒ bước 3 thay bước 2, chỉ ca σ 256, scale 512 (review Codex r10)", (256, 512.0), 1),
+    ("ngoài miền ⇒ bước 3 thay bước 2, mọi ca (review Codex r10)", None, None),
+)
 
 
 # Vét cạn phần khúc xạ (review Codex r8, lớp lỗi "giới hạn chỉ kiểm ở đường nghĩ tới", cùng họ PERF2): hằng NHỎ cấu hình
@@ -2960,7 +2977,8 @@ def out(s=""):
 # `STRUCTS`, hàm sinh bảng) hoặc MỘT chỗ của văn bản; bộ kiểm (ghim, phủ ghim, bảng sinh, quét bảng, số gắn neo,
 # khoảng trắng) phải đỏ.
 
-_ORIG = {"panel": panel, "sum_key": sum_key, "effect_ram_rows": effect_ram_rows}
+_ORIG = {"panel": panel, "sum_key": sum_key, "effect_ram_rows": effect_ram_rows,
+         "refraction_decision": refraction_decision}
 
 
 def _flow_with(i, **kw):
@@ -3336,6 +3354,16 @@ def main(argv):
         tally("khúc xạ", f"nguồn: {name}", caught)
         out(f"ĐỘT BIẾN khúc xạ: nguồn: {name}: " + (f"bị bắt: {caught[0][:90]}" if caught else "SỐNG")
             + f"; oracle đột biến bỏ lọt {missed}/3 ca hồi quy r9")
+    # Ca lề vượt miền (review Codex r10): cả oracle (thang) lẫn so đường của `check_margin_rules` phải đỏ ở mọi ca bị sửa.
+    n_out = sum(refraction_margin_px(d, s) is None for _n, d, s, _sig in MARGIN_CASES)
+    for name, only, want in MARGIN_DOMAIN_MUTANTS:
+        f = _run_patched({"refraction_decision": _dec_out_of_domain_step3(only)}, check_margin_rules)
+        by_oracle = [x for x in f if x.startswith("thang khúc xạ: mô hình chọn bước 3")]
+        by_path = [x for x in f if x.endswith("ngoài miền mà đường bước 3")]
+        need = n_out if want is None else want
+        tally("lề", name, len(by_oracle) == len(by_path) == need)
+        out(f"ĐỘT BIẾN lề: {name}: oracle đỏ {len(by_oracle)}/{need}, so đường đỏ {len(by_path)}/{need} ca"
+            + (f", đầu: {by_oracle[0][:80]}" if by_oracle else ""))
     # Từng trường của panel đã chọn (review Codex r10); oracle bỏ phép so trường (bản fix9) phải bỏ lọt mọi ca.
     fix9_oracle = oracle_from_source(_mutate_fn(own, "refraction_read_oracle", "if got != exp:", "if False:"))
     n_field = n_field_missed = 0
