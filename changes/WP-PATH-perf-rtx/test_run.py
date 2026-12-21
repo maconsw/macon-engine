@@ -553,7 +553,7 @@ class DriverTest(unittest.TestCase):
         self.assertIn(" fake=1 ", text.split("\n", 1)[0])
         self.assertEqual(len(re.findall(r"(?m)^=== round [0-9] run ", text)), 30)
         self.assertEqual(text.count("PATHG done"), 1 + 15)
-        self.assertRegex(text, r"\nRTX_END status=ok ended=[0-9T:-]+Z\n\Z")
+        self.assertRegex(text, r"\nRTX_END status=ok ended=[0-9T:-]+\.[0-9]{6}Z\n\Z")
         code, out = driver("measure", "--fake", "--run", "P1", "--out", self.out)
         self.assertEqual(code, 2, out)
         self.assertIn("không ghi đè", out)
@@ -567,7 +567,7 @@ class DriverTest(unittest.TestCase):
         self.assertIn("llvmpipe", K.dec(re.search(r"REFUSED reason=(\S+)", text).group(1)))
         self.assertIn(K.enc("llvmpipe (LLVM 15.0.7, 256 bits)"), text, "tên adapter nằm trong dữ liệu thô")
         self.assertNotIn("=== round", text)
-        self.assertRegex(text, r"\nRTX_END status=refused ended=[0-9T:-]+Z\n\Z")
+        self.assertRegex(text, r"\nRTX_END status=refused ended=[0-9T:-]+\.[0-9]{6}Z\n\Z")
 
     def test_adapter_name_without_the_expected_text_is_refused(self):
         # Không còn `device_type` (chỉ có từ một lần chọn adapter khác bộ vẽ): GPU tích hợp hay GPU khác bị từ chối vì
