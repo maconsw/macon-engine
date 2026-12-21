@@ -117,6 +117,7 @@ RETRY_PATTERNS = [
      + r', mỗi phần tử tối đa (\d+) lần thử theo hạn'),
     ('too_large', r'TooLarge ' + LIST + r' theo hạn (\{.*\})'),
     ('clamp', r'kẹp hạn đánh thức ' + LIST),
+    ('overflow_fit', r'OVERFLOW theo thành viên: thử \(a\) (\[.*\])'),
     ('two', r'hai phần tử: (\d+) sự kiện (\[.*\])'),
 ]
 
@@ -157,6 +158,7 @@ def parse_retry(lines):
                    int(m.group(6))) for m in got['moved']]
     v['too_large'] = ints(got['too_large'][0].group(1))
     v['clamp'] = ints(got['clamp'][0].group(1))
+    v['overflow_fit'] = ast.literal_eval(got['overflow_fit'][0].group(1))
     m = got['two'][0]
     # Danh sách đầy đủ: mỗi sự kiện (t, [id, ...]) với MỌI id (sự kiện nhiều phần tử không bị bỏ); số sự kiện phân tích
     # phải bằng số mô hình in.
@@ -380,6 +382,8 @@ RETRY_MUTANTS = [
      '[I-R4 đánh thức lặp]'),
     ('P1 đòi t > last + T_MIN (đánh thức lặp)', 'spaced = self.last is None or t >= self.last + T_MIN',
      'spaced = self.last is None or t > self.last + T_MIN', '[I-R4 đánh thức lặp]'),
+    ('nhóm OVERFLOW xét headroom bằng chi phí lớn nhất của nhóm (Codex r3)', 'FIT_PER_MEMBER = True',
+     'FIT_PER_MEMBER = False', '[I-R7 OVERFLOW theo thành viên]'),
     ('lịch sai: phần tử mới đặt lại n của phần tử khác (PP-15, Codex r3)', "                    self.hit['K2'] += 1\n",
      "                    self.hit['K2'] += 1\n                    for v in keep.values():\n                        v[0] = 0\n",
      '[I-R6 hai phần tử]'),
@@ -484,6 +488,8 @@ def main(argv):
     if a_times != one:
         pre.append('hai phần tử: lịch A %r khác lịch một phần tử %r' % (a_times, one))
     ov65 = r[('overflow', 65)]
+    if r['overflow_fit'] != [(1200, [64])]:
+        pre.append('ca OVERFLOW theo thành viên %r khác [(1200, [64])]' % r['overflow_fit'])
     mv = {(c, g, a): (k, ts, mx) for c, g, a, k, ts, mx in r['moved']}
     t_min = model_const('T_MIN')
     seen = model_const('SEEN_MAX')
@@ -558,6 +564,8 @@ def main(argv):
         para('- **I-R5**', '(A.2: {} ms', ms_list(one)),
         para('- **I-R3**', 'mỗi phần tử tối đa {} lần thử theo hạn', str(max(x[2] for x in mv.values()))),
         para('- **I-R3**', 'chuyển nhóm sau khi hết lượt ({} và {} phần tử)', *late),
+        para('- **Điều kiện (a) của nhóm `OVERFLOW`', 'A.2: thử (a) ở {} ms, damage chỉ gồm phần tử {}',
+             vn_int(r['overflow_fit'][0][0]), str(r['overflow_fit'][0][1][0])),
         para('**Giá của lịch theo phần tử', '{} khung thử trong {} s', str(len(two)), str((two[-1][0] + 999) // 1000)),
         para('**Giá của lịch theo phần tử', 'A ở {} … {}', vn_int(a_times[0]), vn_int(a_times[-1])),
         para('**Giá của lịch theo phần tử', 'B ở {})', ms_list(b_times)),

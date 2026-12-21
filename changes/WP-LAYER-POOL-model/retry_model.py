@@ -28,6 +28,10 @@ HEADROOM = 100
 OVERFLOW = 1 << 32  # khoá chung cho phần tử vượt SEEN_MAX
 ROWS = ('P1', 'P2', 'P3', 'K0', 'K0M', 'K1', 'K2', 'K2T', 'K3', 'K4', 'K5', 'K6', 'E1', 'E2', 'E3', 'E4')
 INHERIT = True  # K0M; bộ đột biến của check_plan.py đặt False (hành vi bản trước) và đòi ca tất định đỏ.
+# Điều kiện (a) "chi phí Full vừa headroom" (ADR 0015 QĐ-15, docs/adr/0015-gpu-resource-contract.md:446) xét theo TỪNG
+# thành viên của nhóm OVERFLOW (quyết định PM 2026-12-21 theo Codex r3). Đột biến đặt False: xét chi phí LỚN NHẤT của
+# nhóm (hành vi bản trước), ca 64/65 phải đỏ.
+FIT_PER_MEMBER = True
 MAX_STEPS = 10000  # trần số khung của một ca tĩnh: hồi quy lặp hạn đánh thức phải đỏ, không treo công cụ QC.
 
 
@@ -41,6 +45,8 @@ class RE:
 
     def __init__(self):
         self.el, self.members, self.prev, self.last, self.gs = {}, set(), {}, None, 0
+        self.mcost = {}  # chi phí Full của từng thành viên OVERFLOW (kết quả khung trước)
+        self.damage, self.damage_log = set(), []  # phần tử trong damage của lần thử vừa lập; nhật ký (t, damage)
         self.hit = Counter()
 
     def floor(self):
@@ -57,8 +63,18 @@ class RE:
             ds.append(f)
         return min(ds) if ds else None
 
+    def fit_members(self, k):
+        """Phần tử của khoá k có chi phí Full vừa headroom (điều kiện (a) theo phần tử). Khoá riêng: chính nó hoặc rỗng.
+        Khoá OVERFLOW: các thành viên vừa headroom; nhóm thuộc A khi tập này khác rỗng, và damage của lần thử (a) chỉ gồm
+        các thành viên đó."""
+        if k != OVERFLOW:
+            return {k} if self.el[k][2] <= HEADROOM else set()
+        if FIT_PER_MEMBER:
+            return {e for e in self.members if self.mcost[e] <= HEADROOM}
+        return set(self.members) if self.el[k][2] <= HEADROOM else set()
+
     def gen_ready(self, g):
-        return g != self.gs and any(c <= HEADROOM for n, d, c, tl in self.el.values())
+        return g != self.gs and any(self.fit_members(k) for k in self.el)
 
     def plan(self, t, g, visible=True):
         """Pha P (P1..P3). Trả (loại, tập thử H ∪ A, tập thử theo hạn H). loại ∈ {'timed', 'gen', None}."""
@@ -67,10 +83,13 @@ class RE:
         spaced = self.last is None or t >= self.last + T_MIN
         due = {e for e, (n, d, c, tl) in self.el.items() if visible and d is not None and t >= d}
         ready = self.gen_ready(g)
-        fit = {e for e, (n, d, c, tl) in self.el.items() if c <= HEADROOM} if ready else set()
+        fit = {e for e in self.el if self.fit_members(e)} if ready else set()
+        self.damage = set()
         if (due or ready) and spaced:
             self.hit['P1'] += 1
             self.last, self.gs = t, g
+            # I-R7: damage = phần tử đến hạn (mọi thành viên nếu khoá OVERFLOW đến hạn) ∪ phần tử vừa headroom.
+            self.damage = self.attempted(due).union(*[self.fit_members(k) for k in fit])
             return ('timed' if due else 'gen'), due | fit, due
         if ready:
             self.hit['P2'] += 1  # gs giữ: chờ tới last + T_MIN
@@ -94,6 +113,7 @@ class RE:
         self.hit['K0'] += 1
         own = sum(1 for e in deficient if e in self.el and e != OVERFLOW)
         out, members, moved = {}, set(), set()
+        self.next_mcost = {}
         for e, (cost, tl) in sorted(deficient.items()):
             if e in self.el:
                 k = e
@@ -105,6 +125,7 @@ class RE:
             else:
                 k = OVERFLOW
                 members.add(e)
+                self.next_mcost[e] = cost
             if k in out:
                 c0, tl0 = out[k]
                 out[k] = (max(c0, cost), tl0 and tl)
@@ -133,7 +154,9 @@ class RE:
                         on, od, _, otl = self.el[k]
                         gn, gd, gtl = max(gn, on), (gd if gn >= on else od), (gtl if gn >= on else otl)
                     state = (gn, gd, gtl)
-                    in_due, in_tried = OVERFLOW in due, OVERFLOW in tried
+                    # Lần thử của nhóm trong khung chuyển: theo hạn thì mọi thành viên có trong damage; (a) chỉ thành
+                    # viên vừa headroom (I-R7), nên "đã thử" xét theo chính phần tử.
+                    in_due, in_tried = OVERFLOW in due, OVERFLOW in tried and k in self.damage
                 else:
                     state = None  # hành vi bản trước: khoá mới, n = 0
             elif k in self.el:
@@ -168,13 +191,14 @@ class RE:
                 self.hit['K6'] += 1
                 d = t + T(n + 1) if f is None else max(t + T(n + 1), f)
             keep[k] = [n, d, cost, tl]
-        self.el, self.members, self.prev = keep, members, deficient
+        self.el, self.members, self.prev, self.mcost = keep, members, deficient, self.next_mcost
+        self.damage = set()
         if not self.el:
             self.gs = g
 
     def device_lost(self):
         self.hit['E3'] += 1
-        self.el, self.members, self.prev = {}, set(), {}
+        self.el, self.members, self.prev, self.mcost = {}, set(), {}, {}
 
 
 class PerElement:
@@ -242,8 +266,14 @@ def run(seed, hit, events=60):
                 t += step
             visible = rng.random() < 0.95
             frame = 'visible' if visible else 'hidden'
+            # Oracle độc lập của I-R7 (tính từ tập thiếu thô của kết quả trước, không qua khoá/fit_members): phần tử
+            # vừa headroom khi thế hệ đổi, cộng phần tử đến hạn.
+            spaced = m.last is None or t >= m.last + T_MIN
+            fit_raw = {e for e, (c, tl) in m.prev.items() if c <= HEADROOM} if g != m.gs else set()
             kind, tried, due = m.plan(t, g, visible=visible)
             if kind:
+                want = m.attempted(due) | (fit_raw if spaced else set())
+                assert m.damage == want, ('[I-R7 damage]', t, sorted(m.damage), sorted(want))
                 if attempts:
                     assert t - attempts[-1] >= T_MIN, ('[I-R2 livelock]', t, attempts[-1])
                 attempts.append(t)
@@ -301,6 +331,7 @@ def static(deficient_at, until=120000, gen_at=None, frames_at=()):
         kind, tried, due = m.plan(t, g)
         if kind:
             log.append((t, len(due)))
+            m.damage_log.append((t, sorted(m.damage)))
             per.update(due)
             pe.attempt(m.attempted(due))
         m.result(t, tried, due, deficient_at(t), g)
@@ -361,6 +392,20 @@ def fixed():
     log, per, m, pe = static(lambda t: {0: (50, False), 1: (150, False)}, gen_at=1200)
     print('kẹp hạn đánh thức', [t for t, _ in log])
     assert [t for t, _ in log][:3] == [500, 1200, 1700] and set(per.values()) == {N_MAX}, ('[I-R4 kẹp]', log)
+
+    # Nhóm OVERFLOW, (a) theo thành viên (Codex r3, ADR 0015:446): 66 phần tử thiếu từ 0; 0..63 (khoá riêng) và 65 có
+    # chi phí 150, phần tử 64 chi phí 50, headroom 100. Thế hệ tăng ở 1.200 ⇒ một lần thử (a) mà damage chỉ gồm 64 (đủ
+    # ngân sách), không gồm 65. Xét chi phí lớn nhất của nhóm (150) ⇒ không thử gì ở 1.200: đỏ.
+    def defi64(t):
+        out = {e: (150, False) for e in range(66)}
+        out[64] = (50, False)
+        return out
+    log, per, m, pe = static(defi64, gen_at=1200)
+    gen = [(t, es) for t, es in m.damage_log if t == 1200]
+    print('OVERFLOW theo thành viên: thử (a) %s' % gen)
+    assert gen == [(1200, [64])], ('[I-R7 OVERFLOW theo thành viên]', gen)
+    # Lần thử theo hạn kế tiếp (hạn 1.500) bị kẹp tới last + T_MIN = 1.700 (I-R2), như ca kẹp hạn đánh thức.
+    assert [t for t, _ in log][:3] == [500, 1200, 1700], ('[I-R7 OVERFLOW theo thành viên] lịch', log)
 
     # Hai phần tử lệch pha: A thiếu từ 0, B từ 1.200. Lịch riêng: B không đặt lại n của A (I-R6). Kỳ vọng viết thẳng từ
     # bảng R-E (K2: d = max(t + T(1), last + T_MIN); K3: d = t + T(n + 1); P1 cách lần trước ≥ T_MIN), không lấy từ mô
