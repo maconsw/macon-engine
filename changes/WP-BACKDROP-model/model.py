@@ -424,9 +424,17 @@ def cm_then_raw(a, b):
     return out
 
 
+def _then_zero_sign(m):
+    """Bước (5) của `then`: `−0` ⇒ `+0` trên giá trị ĐÃ ép `f32` (review Codex r6: ép `f32` làm tròn số `f64` rất nhỏ
+    âm về `−0`, vd. `−2^-150` ⇒ `−0`; chuẩn hoá ở bước (3) không thấy số này vì nó khác 0 trong `f64`). Đột biến "chuẩn
+    hoá dấu trước khi ép" thay hàm này bằng hàm đồng nhất."""
+    return [v + 0.0 for v in m]
+
+
 def cm_then(a, b):
-    """`a.then(b)` đủ bốn bước: (1) kẹp đầu vào, (2) nhân/cộng `f64`, (3) kẹp kết quả, (4) ép `f32`."""
-    return [f32r(v) for v in _then_clamp(cm_then_raw(a, b))]
+    """`a.then(b)` đủ năm bước: (1) kẹp đầu vào, (2) nhân/cộng `f64`, (3) kẹp kết quả vào `[−2^64, 2^64]`, (4) ép
+    `f32`, (5) `−0` ⇒ `+0` sau khi ép."""
+    return _then_zero_sign([f32r(v) for v in _then_clamp(cm_then_raw(a, b))])
 
 
 def _cm_with(**kv):
@@ -447,6 +455,9 @@ CM_THEN_CASES = (
      (0, 0), "cột 0 = `2^64`", "hàng 0 = `[2^64, 2^64, −2^64, −2^64, 0]`"),
     ("tổng gần trần", _cm_with(m5=1.0, m10=1.0, m15=1.0), _cm_with(m0=P64, m1=P64, m2=P64, m3=P64),
      (0, 0), "cột 0 = 1", "hàng 0 = `[2^64, 2^64, 2^64, 2^64, 0]`"),
+    # Review Codex r6: tích `f64` khác 0 rất nhỏ âm, ép `f32` làm tròn (về chẵn) thành `−0`.
+    ("underflow về `−0`", _cm_with(m0=-(2.0 ** -149)), _cm_with(m0=0.5), (0, 0), "`IDENTITY`, `m[0] = −2^-149`",
+     "`IDENTITY`, `m[0] = 0,5`"),
 )
 
 
@@ -708,11 +719,13 @@ def compute():
     put("cm_overflow_normalized", (repr(cm_row_f32(nrow, white, "ltr")), repr(cm_row_f32(nrow, white, "pair"))))
     put("cm_coeff_max_is_f32", f32r(COLOR_MATRIX_COEFF_MAX) == COLOR_MATRIX_COEFF_MAX)
     # `then` (Q-G12, QC của chủ dự án): mỗi ca (giá trị f64 trung gian, kết quả sau kẹp và ép f32, f32 trung gian thô,
-    # f32 trung gian sau chuẩn hoá); ghi `repr`.
+    # f32 trung gian sau chuẩn hoá, mọi phần tử hữu hạn, bit f32 của kết quả, bit f32 khi chuẩn hoá dấu TRƯỚC ép như bản
+    # glassplan-fix5); ghi `repr`, bit dạng hex 8 chữ số.
     rows = []
     for _n, a, b, (i, k), _da, _db in CM_THEN_CASES:
         raw64 = cm_then_raw(a, b)[5 * i + k]
         res = cm_then(a, b)
+        sign_first = [f32r(v) for v in _then_clamp(cm_then_raw(a, b))][5 * i + k]
         old = globals()["_cm_arith"]
         globals()["_cm_arith"] = f32r
         try:
@@ -720,7 +733,8 @@ def compute():
             fin32 = [f32r(v) for v in normalize_color_matrix(cm_then_raw(a, b))][5 * i + k]
         finally:
             globals()["_cm_arith"] = old
-        rows.append((repr(raw64), repr(res[5 * i + k]), repr(raw32), repr(fin32), all(math.isfinite(v) for v in res)))
+        rows.append((repr(raw64), repr(res[5 * i + k]), repr(raw32), repr(fin32), all(math.isfinite(v) for v in res),
+                     f"{_f32_bits([res[5 * i + k]])[0]:08X}", f"{_f32_bits([sign_first])[0]:08X}"))
     put("cm_then_cases", tuple(rows))
     mats = cm_then_identity_matrices()
     ok = all(_f32_bits(cm_then(CM_IDENTITY, m)) == _f32_bits(normalize_color_matrix(m))
@@ -859,11 +873,12 @@ PINNED = {
                                    "-1.8446744073709552e+19", "0.0"),
     "cm_overflow_normalized": ("0.0", "0.0"), "cm_coeff_max_is_f32": True, "cm_bound_worst_log2": 74.0,
     "f32_max_log2": 128.0, "cm_safe_c_log2": 61,
-    "cm_then_cases": (("3.402823669209385e+38", "1.8446744073709552e+19", "inf", "1.0", True),
-                      ("1.361129467683754e+39", "1.8446744073709552e+19", "inf", "1.0", True),
-                      ("0.0", "0.0", "nan", "1.0", True),
+    "cm_then_cases": (("3.402823669209385e+38", "1.8446744073709552e+19", "inf", "1.0", True, "5F800000", "5F800000"),
+                      ("1.361129467683754e+39", "1.8446744073709552e+19", "inf", "1.0", True, "5F800000", "5F800000"),
+                      ("0.0", "0.0", "nan", "1.0", True, "00000000", "00000000"),
                       ("7.378697629483821e+19", "1.8446744073709552e+19", "7.378697629483821e+19",
-                       "1.8446744073709552e+19", True)),
+                       "1.8446744073709552e+19", True, "5F800000", "5F800000"),
+                      ("-7.006492321624085e-46", "0.0", "0.0", "0.0", True, "00000000", "80000000")),
     "cm_then_identity_bitwise": (6, True),
     # glassplan-fix4 (review Codex r4): 18 kết quả trước đây không ghim, và các ca mới.
     "sbd4_1080_k2_reads": 16779360, "sbd4_1080_k3_reads": 16779360,
@@ -1074,13 +1089,15 @@ def _cmv(rs):
 def cm_then_table(r):
     """Bảng `then` của WP-GLASS A.3.4 (Q-G12): ca `CM_THEN_CASES` với khoá `cm_then_cases`, rồi hàng `IDENTITY`."""
     rows = []
-    for (name, _a, _b, (i, k), da, db), (raw64, res, raw32, fin32, fin) in zip(CM_THEN_CASES, r["cm_then_cases"]):
+    for (name, _a, _b, (i, k), da, db), (raw64, res, raw32, fin32, fin, bits, bits_first) in zip(
+            CM_THEN_CASES, r["cm_then_cases"]):
         rows.append([name, da, db, f"`r[{i}][{k}]`", _cmv(raw64), _cmv(res) + ("" if fin else " (không hữu hạn)"),
-                     f"{_cmv(raw32)} ⇒ {_cmv(fin32)}"])
+                     f"`{bits}`", f"`{bits_first}`", f"{_cmv(raw32)} ⇒ {_cmv(fin32)}"])
     n, ok = r["cm_then_identity_bitwise"]
     rows.append(["`IDENTITY` hai phía", f"{n} ma trận `f32` (gồm `±2^64`, `−0`)", "`IDENTITY`", "mọi", "—",
-                 "bằng `m` đã chuẩn hoá từng bit" if ok else "KHÔNG bằng từng bit", "—"])
-    return md_table(["Ca", "`a`", "`b`", "phần tử của `a.then(b)`", "trung gian `f64`", "kết quả (kẹp, ép `f32`)",
+                 "bằng `m` đã chuẩn hoá từng bit" if ok else "KHÔNG bằng từng bit", "—", "—", "—"])
+    return md_table(["Ca", "`a`", "`b`", "phần tử của `a.then(b)`", "trung gian `f64`", "kết quả (bước 1–5)",
+                     "bit `f32` của kết quả", "bit nếu `−0` ⇒ `+0` trước khi ép (bản fix5)",
                      "trung gian `f32` (PG-22): thô ⇒ sau chuẩn hoá"], rows)
 
 
@@ -1379,8 +1396,12 @@ def doc_spec(r):
             f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`",
             "lưu `" + ", ".join(pow2(float(x)) for x in r["cm_overflow_normalized_row"][:4]) + "`"],
         (g, "| Q-G12 |"): [f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`"],
-        (g, "- **`then` tính trung gian bằng `f64`**"): [f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, "
-                                                         f"{pow2(COLOR_MATRIX_COEFF_MAX)}]`"],
+        (g, "- **`then` tính trung gian bằng `f64`**"): [
+            f"`[{pow2(-COLOR_MATRIX_COEFF_MAX)}, {pow2(COLOR_MATRIX_COEFF_MAX)}]`",
+            # Ca underflow (review Codex r6): hàng cuối của `CM_THEN_CASES`.
+            f"`{pow2(CM_THEN_CASES[-1][1][0])} · {vi_g(CM_THEN_CASES[-1][2][0])} = "
+            f"{pow2(float(r['cm_then_cases'][-1][0]))}`",
+            f"`{pow2(CM_THEN_CASES[-1][1][0])}` và `−0`", f"bit `{r['cm_then_cases'][-1][6]}`"],
         (g, "- **Ca cố định của đuôi trộn loại**"): [f"ít nhất {r['tail_min_pair_gap_codes']} mã"] + [
             "`" + ", ".join(str(c) for c in codes) + "`" for _n, codes in r["tail_codes"]],
         (g, "| R-G2 |"): [
@@ -1434,6 +1455,8 @@ MUST_NOT_CONTAIN = [
     (GLASS_MD, "`bevel` NaN/âm ⇒ 0 (kẹp lúc vẽ vào"),
     (BACKDROP_MD, "bằng `out` tính trên `B` đã resolve; ngoài `Ŝ` ảnh bằng ảnh không có lớp từng byte; backdrop"),
     (BACKDROP_MD, "L2 (`Ŝ = ∅`, tức `SKD = ∅`) giữ nguyên: cull"),
+    # Review Codex r6: `then` chuẩn hoá dấu trước khi ép `f32` (bốn bước).
+    (GLASS_MD, "theo bốn bước của A.3.4"), (GLASS_MD, "(3) **kẹp kết quả** bằng cùng hàm chuẩn hoá"),
 ]
 
 
@@ -1646,6 +1669,7 @@ MODEL_MUTANTS = [
     ("bảng", "X17: lề cột backdrop_read lệch 1 (hàm sinh bảng)", {"_x17_read_margin": lambda m: m - 1 if m else m}),
     ("then", "then tính trung gian bằng f32 (PG-22; QC của chủ dự án)", {"_cm_arith": f32r}),
     ("then", "then không kẹp kết quả (chỉ ép f32)", {"_then_clamp": lambda m: m}),
+    ("then", "chuẩn hoá dấu số 0 trước khi ép f32 (bản fix5; review Codex r6)", {"_then_zero_sign": lambda m: m}),
     ("then", "hàm chuẩn hoá giữ −0 (PG-23)",
      {"normalize_color_matrix": lambda m: (list(CM_IDENTITY) if not all(math.isfinite(v) for v in m) else
                                            [min(P64, max(-P64, v)) for v in m])}),
