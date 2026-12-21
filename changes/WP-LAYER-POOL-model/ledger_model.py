@@ -7,9 +7,16 @@
 #  - "cài đặt": `Pool` giữ bộ đếm sổ CỘNG DỒN theo thao tác (held, reserved, pending, phần `R`), như `ResourceLedger`;
 #    mỗi nơi đọc của bảng B2 là một hàm `r_*` viết theo công thức MỚI của kế hoạch (đột biến: công thức cũ).
 #  - "oracle": tính lại từ mảng ô (`Slot`) sau MỌI thao tác, không qua bộ đếm: tổng, phần `R` sống (gồm `R` đang
-#    `Pending(HeldGrant)`), phần còn lại, và byte thực sự rời sổ khi thả (thả thử trên bản sao rồi đọc lại).
+#    `Pending(HeldGrant)`), phần còn lại, và byte thực sự rời sổ khi thả (thả thử trên bản sao rồi đọc lại). Oracle
+#    KHÔNG gọi hàm số học của cài đặt (`sat_*`, `chk_sub`, `admission`): kết quả `u64` bão hoà viết bằng `max(0, ...)`
+#    trên số nguyên Python, cộng một bảng ca viết tay (`TEXTURE_BUDGET_CASES`) đọc từ mã Rust.
 # Đẳng thức `total == scene + others` và mọi nơi đọc được kiểm ở mọi trạng thái của bộ ngẫu nhiên, kể cả giữa các lần
-# kiểm của một lần thử, giữa evict_idle và commit, khi có ô Pending(HeldGrant) và khi `R` vừa tạo chưa commit.
+# kiểm của một lần thử, giữa evict_idle và commit, khi có ô Pending(HeldGrant) và khi `R` vừa tạo chưa commit. Nơi đọc
+# phụ thuộc ngân sách (`texture_budget`, `hard_fits`) được kiểm ở MỖI trạng thái với nhiều mức ngân sách, gồm mức BẰNG và
+# THẤP HƠN phần đang giữ (Codex r4: `texture_budget` phải ra 0, không âm).
+#
+# Phép số học theo đúng mã Rust (bảng B2 của kế hoạch ghi tệp:dòng): `u64::saturating_add`/`saturating_sub` ⇒ `sat_add`/
+# `sat_sub`, `checked_sub` ⇒ `chk_sub` (None khi âm). Python không tràn số nên `sat_add` chỉ khác `+` ở trần `u64`.
 #
 # Mỗi `assert` mang nhãn của nơi đọc (vd. `[B2 hard_fits]`); check_plan.py đòi mỗi đột biến bị đúng nhãn đó bắt.
 import copy
@@ -21,6 +28,31 @@ T_BYTES = 600 * 450 * 4  # target lớp 600 × 450
 OUTSIDE = 1_000_000  # phần giữ ngoài pool (cố định + texture ứng dụng), không đổi trong mô hình
 FIXED = 600_000  # phần cố định (trong OUTSIDE)
 MAX = 40_000_000
+U64_MAX = 2 ** 64 - 1
+
+
+def sat_add(a, b):
+    """`u64::saturating_add`."""
+    return min(a + b, U64_MAX)
+
+
+def sat_sub(a, b):
+    """`u64::saturating_sub`: 0 khi `b > a` (Codex r4: bản trước trừ thường, `texture_budget` ra số âm)."""
+    return a - b if a >= b else 0
+
+
+def chk_sub(a, b):
+    """`u64::checked_sub`: None khi `b > a`."""
+    return a - b if a >= b else None
+
+
+def admission(held, scene, demand):
+    """`Accounting::admission` (`resource/mod.rs:337-356`, `totals` `:394-405`) với `reserved_gpu` = 0, không instance,
+    CPU vừa: `gpu = held ⊕ demand`; Fits khi `gpu ≤ max` và `gpu ⊕ scene ≤ max`, FitsAfterShed khi chỉ vế đầu."""
+    gpu = sat_add(held, demand)
+    if gpu > MAX:
+        return 'NoFit'
+    return 'Fits' if sat_add(gpu, scene) <= MAX else 'FitsAfterShed'
 
 
 class Slot:
@@ -167,18 +199,21 @@ class Pool:
 
 # ---- các nơi đọc của bảng B2 (công thức mới; đột biến thay bằng công thức cũ) ----
 def r_gpu_bytes_held(p):
+    """B2-1 (`gpu/context.rs:706-710`: `saturating_add` `:708`, `:709`)."""
     total, scene = p.accounted()
-    return FIXED + total + (OUTSIDE - FIXED)
+    return sat_add(sat_add(FIXED, total), OUTSIDE - FIXED)
 
 
 def r_held_without_scene(p):
+    """B2-2 (`:714-717`: `saturating_add` `:716`); `total ⊖ scene` (I-L6: không bao giờ âm)."""
     total, scene = p.accounted()
-    return OUTSIDE + (total - scene)
+    return sat_add(OUTSIDE, sat_sub(total, scene))
 
 
 def r_texture_budget(p):
+    """B2-3 (`:734-742`: `max_gpu_bytes.saturating_sub(fixed_bytes().saturating_add(..))` `:739`)."""
     total, scene = p.accounted()
-    return MAX - (FIXED + total)
+    return sat_sub(MAX, sat_add(FIXED, total))
 
 
 def r_rest(p):
@@ -187,28 +222,31 @@ def r_rest(p):
 
 
 def r_hard_fits(p, rest, size):
-    """`SceneRoom::hard_fits`: đọc lại `accounted()` ở MỖI lần gọi (sau mỗi evict_idle / drop_texture)."""
+    """`SceneRoom::hard_fits` (`gpu/draw.rs:479-489`: `saturating_add` `:483`, rồi `admission(held, 0, ..) == Fits`):
+    đọc lại `accounted()` ở MỖI lần gọi (sau mỗi evict_idle / drop_texture)."""
     total, scene = p.accounted()
-    return rest + (total - scene) + size <= MAX
+    return admission(sat_add(rest, sat_sub(total, scene)), 0, size) == 'Fits'
 
 
 def r_branch_held_after_idle(p):
-    """`samples::branch`: phần giữ (không `R`) sau khi thả ô rảnh (nhánh ReleaseIdle)."""
-    return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())
+    """`samples::branch`: phần giữ (không `R`) sau khi thả ô rảnh (nhánh ReleaseIdle; `checked_sub`
+    `gpu/samples.rs:119`, None ⇒ không nhánh nào)."""
+    return chk_sub(r_held_without_scene(p), p.release_gain(p.idle_unpinned()))
 
 
 def r_instance_room_held(p):
-    """`Gpu::instance_room`: phần giữ đã trừ phần mà thang thả ô rảnh sẽ trả NGAY."""
-    return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())
+    """`Gpu::instance_room`: phần giữ đã trừ phần mà thang thả ô rảnh sẽ trả NGAY (`saturating_sub` `gpu/draw.rs:1759`)."""
+    return sat_sub(r_held_without_scene(p), p.release_gain(p.idle_unpinned()))
 
 
 def r_admit_reclaim(p):
-    """`Admit::reclaim`: thả ô rảnh từng bậc; phần giữ của phiên trừ byte rời sổ thật (release_gain), không trừ cỡ ô."""
+    """`Admit::reclaim`: thả ô rảnh từng bậc; phần giữ của phiên trừ byte rời sổ thật (release_gain), không trừ cỡ ô
+    (`saturating_sub` `gpu/admit.rs:145`)."""
     held = r_held_without_scene(p)
     for sid in p.idle_unpinned():
         gain = p.release_gain([sid])
         p.release(sid)
-        held -= gain
+        held = sat_sub(held, gain)
     return held
 
 
@@ -227,16 +265,41 @@ def oracle(p):
     return total, scene, others
 
 
+def budgets(total, others):
+    """Mức ngân sách kiểm ở mỗi trạng thái: ngân sách hiện hành, và quanh hai ngưỡng tính từ oracle: phần cố định +
+    pool (`texture_budget`: lớn hơn 1 B, BẰNG, THẤP HƠN 1 B) và phần giữ không `R` + một target (`hard_fits`), cùng 0."""
+    out = [MAX, FIXED + total + 1, FIXED + total, FIXED + total - 1, 0]
+    for size in (T_BYTES, R_BYTES):
+        out += [OUTSIDE + others + size, OUTSIDE + others + size - 1]
+    return out
+
+
+def check_budget_readers(p, total, others, stats):
+    """`texture_budget` và `hard_fits` ở mọi mức của `budgets`. Kỳ vọng tính độc lập trên số nguyên Python (không gọi
+    `sat_*`/`admission`): `u64` bão hoà ⇒ `max(0, ...)`."""
+    global MAX
+    saved = MAX
+    try:
+        for b in budgets(total, others):
+            MAX = b
+            want = max(0, b - FIXED - total)
+            assert r_texture_budget(p) == want, ('[B2 texture_budget]', b, r_texture_budget(p), want)
+            if b <= FIXED + total:
+                stats['budget_le_held'] += 1
+            for size in (T_BYTES, R_BYTES):
+                fits = OUTSIDE + others + size <= b
+                assert r_hard_fits(p, r_rest(p), size) == fits, ('[B2 hard_fits]', b, size, fits)
+    finally:
+        MAX = saved
+
+
 def check_all(p, stats):
     total, scene, others = oracle(p)
     acc = p.accounted()
     assert acc == (total, scene) and acc[0] == acc[1] + others, ('[B2 đẳng thức]', acc, total, scene, others)
     assert r_gpu_bytes_held(p) == OUTSIDE + total, ('[B2 gpu_bytes_held]', r_gpu_bytes_held(p), OUTSIDE + total)
     assert r_held_without_scene(p) == OUTSIDE + others, ('[B2 held_without_scene]',)
-    assert r_texture_budget(p) == MAX - FIXED - total, ('[B2 texture_budget]',)
-    for size in (T_BYTES, R_BYTES):
-        want = OUTSIDE + others + size <= MAX
-        assert r_hard_fits(p, r_rest(p), size) == want, ('[B2 hard_fits]', size, want)
+    check_budget_readers(p, total, others, stats)
     idle = p.idle_unpinned()
     if idle:
         q = copy.deepcopy(p)
@@ -264,7 +327,8 @@ def check_all(p, stats):
 
 
 def random_suite(sequences=3000, ops=60, seed=20261221):
-    stats = {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy', 'evict_before_commit')}
+    stats = {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy', 'evict_before_commit',
+                            'budget_le_held')}
     rng = random.Random(seed)
     for _ in range(sequences):
         p = Pool()
@@ -299,11 +363,50 @@ def random_suite(sequences=3000, ops=60, seed=20261221):
     return stats
 
 
+# Codex r4 (1): `texture_budget` ở ngân sách LỚN HƠN, BẰNG và THẤP HƠN phần cố định + pool. Kỳ vọng viết tay từ mã Rust
+# `gpu/context.rs:739` (`max_gpu_bytes.saturating_sub(fixed_bytes().saturating_add(targets.bytes()))`, trong pb2
+# `total` thay `targets.bytes()`): trạng thái = ô lớp 1.080.000 B đã thả, GPU chưa xong (pending_release) + `R`
+# 8.294.400 B, cố định 600.000 B ⇒ cố định + pool = 9.974.400 B. Không tính từ công thức của cài đặt.
+TEXTURE_BUDGET_CASES = (
+    (40_000_000, 30_025_600),
+    (9_974_401, 1),
+    (9_974_400, 0),
+    (9_974_399, 0),
+    (600_000, 0),
+    (0, 0),
+)
+
+
+def texture_budget_cases(st):
+    global MAX
+    p = Pool()
+    p.acquire(T_BYTES)
+    p.ensure_scene()
+    p.submit()
+    p.commit_all()
+    p.end_frame()
+    p.evict_idle()  # ô lớp sang pending_release (GPU chưa xong submit 1)
+    held = FIXED + oracle(p)[0]
+    assert held == 9_974_400 and p.pending == T_BYTES, ('[B2 texture_budget] trạng thái ca', held, p.pending)
+    saved = MAX
+    try:
+        for budget, want in TEXTURE_BUDGET_CASES:
+            MAX = budget
+            check_all(p, st)  # đẳng thức trước: đột biến của `accounted()` bị đúng nhãn `[B2 đẳng thức]` bắt
+            got = r_texture_budget(p)
+            assert got == want, ('[B2 texture_budget] ca ngân sách', budget, got, want)
+            rel = 'lớn hơn' if budget > held else 'bằng' if budget == held else 'thấp hơn'
+            print('texture_budget: ngân sách %d, cố định + pool %d (%s) ⇒ %d' % (budget, held, rel, got))
+    finally:
+        MAX = saved
+
+
 def fixed_cases():
     # Codex r3 (1): cấp `R` sau khi đuổi ô rảnh mà GPU chưa xong submit cuối của ô. Ngân sách vừa đúng phần ngoài pool
     # + `R`; ô tạm 1.080.000 B rảnh từ khung trước (submit 1, GPU chưa xong).
     global MAX
-    st = {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy')}
+    st = {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy', 'budget_le_held')}
+    texture_budget_cases(st)
     saved, MAX = MAX, OUTSIDE + R_BYTES
     try:
         p = Pool()
@@ -402,8 +505,9 @@ def main():
     fixed_cases()
     st = random_suite()
     print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '
-          '(GPU chưa xong %d), evict_idle trước commit %d' % (st['states'], st['grant'], st['scene_grant'], st['pending'],
-                                                         st['idle'], st['idle_gpu_busy'], st['evict_before_commit']))
+          '(GPU chưa xong %d), evict_idle trước commit %d, lần kiểm ở ngân sách không vượt phần cố định + pool %d'
+          % (st['states'], st['grant'], st['scene_grant'], st['pending'], st['idle'], st['idle_gpu_busy'],
+             st['evict_before_commit'], st['budget_le_held']))
     qs, into, out = frames_qc(st)
     print('QC nhiều khung sát ngưỡng: %d khung, chất lượng %s, fallback vào %d ra %d; damage và R khớp ảnh đầy đủ ở mọi khung'
           % (len(qs), qs, into, out))

@@ -123,12 +123,14 @@ RETRY_PATTERNS = [
 
 
 LEDGER_PATTERNS = [
+    ('texture_budget', r'texture_budget: ngân sách (\d+), cố định \+ pool (\d+) \((lớn hơn|bằng|thấp hơn)\) ⇒ (\d+)'),
     ('r_after_evict', r'cấp R sau đuổi ô rảnh, GPU chưa xong: hard_fits (False|True) \(công thức hôm nay (False|True)\); '
      r'sau complete_up_to: (False|True)'),
     ('r_pending', r'R Pending\(HeldGrant\): total (\d+) scene (\d+) trước commit, total (\d+) scene (\d+) sau commit; '
      r'held_without_scene (\d+) cả hai'),
     ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
-     r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+)'),
+     r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+), lần kiểm ở ngân sách không vượt '
+     r'phần cố định \+ pool (\d+)'),
     ('qc', r'QC nhiều khung sát ngưỡng: (\d+) khung, chất lượng ([Ff]+), fallback vào (\d+) ra (\d+); damage và R khớp ảnh '
      r'đầy đủ ở mọi khung'),
 ]
@@ -138,10 +140,12 @@ def parse_ledger(lines):
     got, unknown = parse(lines, LEDGER_PATTERNS)
     v = {'unknown': unknown, 'problems': []}
     for name, _ in LEDGER_PATTERNS:
-        if len(got.get(name, [])) != 1:
-            v['problems'].append('ledger_model: dòng %r xuất hiện %d lần (phải 1)' % (name, len(got.get(name, []))))
+        want = 6 if name == 'texture_budget' else 1
+        if len(got.get(name, [])) != want:
+            v['problems'].append('ledger_model: dòng %r xuất hiện %d lần (phải %d)' % (name, len(got.get(name, [])), want))
     if v['problems']:
         return v
+    v['texture_budget'] = [(int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4))) for m in got['texture_budget']]
     v['r_after_evict'] = got['r_after_evict'][0].groups()
     v['r_pending'] = tuple(int(x) for x in got['r_pending'][0].groups())
     v['suite'] = tuple(int(x) for x in got['suite'][0].groups())
@@ -425,16 +429,20 @@ RETRY_MUTANTS = [
 # Đột biến của mô hình sổ (A.4): mỗi nơi đọc của bảng B2 trở về công thức hôm nay (hoặc bản kế hoạch trước), mỗi đột
 # biến phải bị đúng nhãn của nơi đọc đó bắt; hai đột biến QC nhiều khung (yêu cầu chủ dự án, 6.8).
 LEDGER_MUTANTS = [
-    ('gpu_bytes_held đọc targets.bytes() (bỏ pending_release, PP-35)', 'return FIXED + total + (OUTSIDE - FIXED)',
-     'return FIXED + p.bytes_live() + (OUTSIDE - FIXED)', '[B2 gpu_bytes_held]'),
-    ('held_without_scene đọc bytes_transient() (PP-36)', 'return OUTSIDE + (total - scene)\n',
-     'return OUTSIDE + p.bytes_transient()\n', '[B2 held_without_scene]'),
-    ('texture_budget đọc targets.bytes() (PP-25)', 'return MAX - (FIXED + total)', 'return MAX - (FIXED + p.bytes_live())',
-     '[B2 texture_budget]'),
-    ('SceneRoom::hard_fits đọc rest + bytes_transient() (Codex r3, PP-28)', 'return rest + (total - scene) + size <= MAX',
-     'return rest + p.bytes_transient() + size <= MAX', '[B2 hard_fits]'),
+    ('gpu_bytes_held đọc targets.bytes() (bỏ pending_release, PP-35)',
+     'return sat_add(sat_add(FIXED, total), OUTSIDE - FIXED)',
+     'return sat_add(sat_add(FIXED, p.bytes_live()), OUTSIDE - FIXED)', '[B2 gpu_bytes_held]'),
+    ('held_without_scene đọc bytes_transient() (PP-36)', 'return sat_add(OUTSIDE, sat_sub(total, scene))\n',
+     'return sat_add(OUTSIDE, p.bytes_transient())\n', '[B2 held_without_scene]'),
+    ('texture_budget đọc targets.bytes() (PP-25)', 'return sat_sub(MAX, sat_add(FIXED, total))',
+     'return sat_sub(MAX, sat_add(FIXED, p.bytes_live()))', '[B2 texture_budget]'),
+    ('texture_budget bỏ bão hoà: trừ thường, ra số âm (Codex r4, PP-40)', 'return sat_sub(MAX, sat_add(FIXED, total))',
+     'return MAX - (FIXED + total)', '[B2 texture_budget]'),
+    ('SceneRoom::hard_fits đọc rest + bytes_transient() (Codex r3, PP-28)',
+     'return admission(sat_add(rest, sat_sub(total, scene)), 0, size)',
+     'return admission(sat_add(rest, p.bytes_transient()), 0, size)', '[B2 hard_fits]'),
     ('rest của choose_path = held_without_scene − bytes_transient (tính pending hai lần, PP-29)', '    return OUTSIDE\n',
-     '    return r_held_without_scene(p) - p.bytes_transient()\n', '[B2 hard_fits]'),
+     '    return sat_sub(r_held_without_scene(p), p.bytes_transient())\n', '[B2 hard_fits]'),
     ('scene = held(SceneTarget), bỏ R Pending(HeldGrant) (Codex r3, PP-30)',
      'return self.held + self.reserved + self.pending, self.scene_held + self.scene_reserved',
      'return self.held + self.reserved + self.pending, self.scene_held', '[B2 đẳng thức]'),
@@ -442,12 +450,12 @@ LEDGER_MUTANTS = [
      'return self.held + self.reserved + self.pending, self.scene_held + self.scene_reserved',
      'return self.held + self.reserved, self.scene_held + self.scene_reserved', '[B2 đẳng thức]'),
     ('samples::branch trừ mọi byte ô rảnh như đã thả (PP-31)',
-     'return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())\n\n\ndef r_instance_room_held',
-     'return r_held_without_scene(p) - sum(p.slots[s].size for s in p.idle_unpinned())\n\n\ndef r_instance_room_held',
+     'return chk_sub(r_held_without_scene(p), p.release_gain(p.idle_unpinned()))',
+     'return chk_sub(r_held_without_scene(p), sum(p.slots[s].size for s in p.idle_unpinned()))',
      '[B2 samples::branch]'),
     ('instance_room trừ idle_reclaimable (PP-32)',
-     'return r_held_without_scene(p) - p.release_gain(p.idle_unpinned())\n\n\ndef r_admit_reclaim',
-     'return r_held_without_scene(p) - sum(p.slots[s].size for s in p.idle_unpinned())\n\n\ndef r_admit_reclaim',
+     'return sat_sub(r_held_without_scene(p), p.release_gain(p.idle_unpinned()))',
+     'return sat_sub(r_held_without_scene(p), sum(p.slots[s].size for s in p.idle_unpinned()))',
      '[B2 instance_room]'),
     ('Admit::reclaim trừ cỡ ô đã thả (PP-33)', 'gain = p.release_gain([sid])', 'gain = p.slots[sid].size',
      '[B2 Admit::reclaim]'),
