@@ -122,15 +122,22 @@ class Pool:
                     self.scene_reserved -= s.size
                     self.scene_held += s.size
 
+    def unpin_all(self):
+        """Pin của khung hết hiệu lực (`PoolBook::end_frame`, `gpu/targets/book.rs:688`: `drop(pins)` TRƯỚC mọi việc giữ
+        hay thả ô)."""
+        for s in self.slots.values():
+            s.pinned = False
+
     def end_frame(self):
+        self.unpin_all()
         for s in self.slots.values():
             if s.owner == 'transient' and s.state != 'releasing':
                 s.use = 'idle'
-            s.pinned = False
 
     def release(self, sid):
         """begin_release(last_submit) + confirm_released + maintain không chặn (3.3.3, 3.3.4)."""
         s = self.slots[sid]
+        assert not s.pinned, ('[I-L4] thả ô bị pin', sid)  # I-L4: không thao tác sổ nào thả ô bị pin
         if s.state == 'grant':
             self.reserved -= s.size
             if s.owner == 'scene':
@@ -194,7 +201,11 @@ class Pool:
             self.release(self.scene_id)
 
     def abandon(self):
-        """Lần thử bị bỏ trước khi có kết quả scope: thả mọi ô Pending (`held.begin_release(last_submit)`)."""
+        """Lần thử bị bỏ trước khi có kết quả scope (lỗi validation, unwind). Thứ tự theo mã thật (`PoolBook::end_frame`,
+        `gpu/targets/book.rs:688`, đi cả đường "bỏ encoder"): pin của lần thử hết hiệu lực TRƯỚC, rồi mới thả mọi ô Pending
+        (`held.begin_release(last_submit)`). Bản r4 thả khi ô còn pin (`releasing, pinned`, vi phạm I-L4, Codex r5).
+        `end_frame` (đánh dấu ô rảnh) là thao tác riêng sau đó, nên trạng thái ngay sau `abandon` được kiểm."""
+        self.unpin_all()  # nhả pin TRƯỚC khi thả grant
         for sid in [sid for sid, s in self.slots.items() if s.state == 'grant']:
             self.release(sid)
 
@@ -329,6 +340,9 @@ def oracle_pending(p):
 
 
 def check_all(p, stats):
+    # I-L4 (oracle, từ mảng ô): không ô nào vừa bị pin vừa ở Releasing, sau MỌI thao tác (không chỉ cuối khung).
+    bad = [sid for sid, s in p.slots.items() if s.pinned and s.state == 'releasing']
+    assert not bad, ('[I-L4]', bad)
     want = oracle_pending(p)
     have = {sid: s.size for sid, s in p.slots.items() if s.state == 'releasing'}
     assert have == want and p.pending == sum(want.values()), ('[I-L3]', sorted(have), sorted(want), p.pending)
@@ -384,12 +398,16 @@ def random_suite(sequences=3000, ops=60, seed=20261221):
                 p.evict_idle()  # giữa các lần kiểm, có thể trước commit
             elif r < 0.47:
                 p.shed_scene()
-            elif r < 0.67:  # kết thúc lần thử: submit, commit, end_frame
+            elif r < 0.67:  # kết thúc lần thử: submit, commit, end_frame (kiểm sau TỪNG bước)
                 p.submit()
+                check_all(p, stats)
                 p.commit_all()
+                check_all(p, stats)
                 p.end_frame()
-            elif r < 0.72:  # lần thử bị bỏ trước kết quả scope
+            elif r < 0.72:  # lần thử bị bỏ trước kết quả scope; kiểm NGAY sau abandon, rồi end_frame là thao tác riêng
+                stats['abandon'] += 1
                 p.abandon()
+                check_all(p, stats)
                 p.end_frame()
             elif r < 0.9:
                 p.complete_up_to(p.completed + rng.choice([0, 1, 2]))
@@ -449,7 +467,7 @@ def texture_budget_cases(st):
 def stats0():
     """Bộ đếm phủ trạng thái cho một nhóm ca (ca tất định dùng bộ riêng, không cộng vào bộ ngẫu nhiên)."""
     return {k: 0 for k in ('states', 'grant', 'scene_grant', 'pending', 'idle', 'idle_gpu_busy', 'evict_before_commit',
-                           'budget_le_held', 'old_epoch_release', 'late_callback')}
+                           'budget_le_held', 'old_epoch_release', 'late_callback', 'abandon')}
 
 
 def fixed_cases():
@@ -676,6 +694,23 @@ def frames_qc(stats):
         MAX = saved
 
 
+def abandon_case(st):
+    """Codex r5 (2): lần thử bị bỏ khi ô vừa tạo còn pin. Kiểm I-L4 ngay sau `abandon`, trước `end_frame`."""
+    p = Pool()
+    p.submit()  # submit của khung trước (GPU chưa xong): ô chưa submit lần nào lấy mốc này (bảo thủ, 3.3.3)
+    p.acquire(T_BYTES)
+    p.ensure_scene()
+    check_all(p, st)
+    p.abandon()
+    check_all(p, st)
+    released = sum(1 for s in p.slots.values() if s.state == 'releasing')
+    pinned = sum(1 for s in p.slots.values() if s.pinned)
+    p.end_frame()
+    check_all(p, st)
+    assert (released, pinned) == (2, 0), ('[I-L4] lần thử bị bỏ', released, pinned)
+    print('lần thử bị bỏ trước kết quả scope: nhả pin trước, thả %d ô Pending; ô bị pin còn lại %d' % (released, pinned))
+
+
 def epoch_cases(st):
     """Codex r5 (1): thế hệ device của ô, của tiến độ GPU và của callback (`GpuProgress::done`, `resource/ledger.rs:505`)."""
     # (a) Ô SỐNG của device đã mất, thả sau `device_lost`: rời sổ ngay (thế hệ khác), không chờ GPU nào.
@@ -719,14 +754,16 @@ def epoch_cases(st):
 
 def main():
     fixed_cases()
+    abandon_case(stats0())
     epoch_cases(stats0())
     q_p15_cases(stats0())
     st = random_suite()
     print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '
           '(GPU chưa xong %d), evict_idle trước commit %d, lần kiểm ở ngân sách không vượt phần cố định + pool %d, '
-          'thả ô của device cũ %d, callback muộn %d'
+          'thả ô của device cũ %d, callback muộn %d, lần thử bị bỏ %d'
           % (st['states'], st['grant'], st['scene_grant'], st['pending'], st['idle'], st['idle_gpu_busy'],
-             st['evict_before_commit'], st['budget_le_held'], st['old_epoch_release'], st['late_callback']))
+             st['evict_before_commit'], st['budget_le_held'], st['old_epoch_release'], st['late_callback'],
+             st['abandon']))
     rows, qs, into, out = frames_qc(st)
     for row in rows:
         print('QC khung %d: thu hồi %d, GPU xong %d, damage ứng dụng %s; lớp %s, R %s, đường %s, damage %s; byte tính %d'

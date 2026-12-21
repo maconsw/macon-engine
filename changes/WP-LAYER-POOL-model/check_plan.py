@@ -138,7 +138,8 @@ LEDGER_PATTERNS = [
      r'held_without_scene (\d+) cả hai'),
     ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
      r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+), lần kiểm ở ngân sách không vượt '
-     r'phần cố định \+ pool (\d+), thả ô của device cũ (\d+), callback muộn (\d+)'),
+     r'phần cố định \+ pool (\d+), thả ô của device cũ (\d+), callback muộn (\d+), lần thử bị bỏ (\d+)'),
+    ('abandon', r'lần thử bị bỏ trước kết quả scope: nhả pin trước, thả (\d+) ô Pending; ô bị pin còn lại (\d+)'),
     ('epoch_live', r'thả ô sống của device cũ sau mất device: pending_release (\d+)'),
     ('epoch_late', r'callback muộn của device cũ \(submit (\d+)\) sau mất device: ô của device mới vẫn chờ GPU, '
      r'pending_release (\d+); sau báo của device mới: (\d+)'),
@@ -166,6 +167,7 @@ def parse_ledger(lines):
     v['r_after_evict'] = got['r_after_evict'][0].groups()
     v['r_pending'] = tuple(int(x) for x in got['r_pending'][0].groups())
     v['suite'] = tuple(int(x) for x in got['suite'][0].groups())
+    v['abandon'] = tuple(int(x) for x in got['abandon'][0].groups())
     v['epoch'] = (int(got['epoch_live'][0].group(1)),) + tuple(int(x) for x in got['epoch_late'][0].groups())
     m = got['qc'][0]
     v['qc'] = (int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), int(m.group(5)))
@@ -716,6 +718,12 @@ LEDGER_MUTANTS = [
      'WRITE_R_ON_FALLBACK = False', '[QC retained]'),
     ('QC: phép nhận chỗ của lớp bỏ vế R (ngưỡng thiếu byte R, Codex r4, PP-41)', 'SCENE_IN_ADMISSION = True',
      'SCENE_IN_ADMISSION = False', '[QC trần cứng]'),
+    ('lần thử bị bỏ không nhả pin trước khi thả grant (Codex r5, PP-46): sổ tự kiểm khi thả',
+     '        self.unpin_all()  # nhả pin TRƯỚC khi thả grant\n', '', '[I-L4]'),
+    ('lần thử bị bỏ không nhả pin, sổ không tự kiểm: oracle sau từng thao tác phải bắt (Codex r5, PP-46)',
+     ('        self.unpin_all()  # nhả pin TRƯỚC khi thả grant\n',
+      "        assert not s.pinned, ('[I-L4] thả ô bị pin', sid)  # I-L4: không thao tác sổ nào thả ô bị pin\n"),
+     ('', ''), '[I-L4]'),
     ('thế hệ device: GpuProgress::done bỏ epoch, ô sống thả sau mất device vẫn chờ GPU (Codex r5, PP-44)',
      'return epoch != self.epoch or at <= self.completed', 'return at <= self.completed', '[I-L3]'),
     ('thế hệ device: note_completed bỏ epoch, callback muộn của device cũ trả byte của device mới (Codex r5, PP-45)',
@@ -747,10 +755,17 @@ def classify(returncode, stderr, tag):
     return 'bắt' if tag in last else 'sai phép kiểm'
 
 
+def pairs_of(old, new):
+    """Một đột biến là một cặp (cũ, mới), hoặc hai bộ cùng dài khi phải sửa nhiều chỗ cùng lúc."""
+    return list(zip(old, new)) if isinstance(old, tuple) else [(old, new)]
+
+
 def run_mutant(src, old, new, args):
     """Chạy mã mô hình đã sửa qua stdin; trả (mã thoát, stderr) hoặc None khi treo."""
+    for o, n in pairs_of(old, new):
+        src = src.replace(o, n)
     try:
-        out = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-', *args], input=src.replace(old, new),
+        out = subprocess.run([sys.executable, '-I', '-X', 'utf8', '-', *args], input=src,
                              capture_output=True, text=True, encoding='utf-8', timeout=MUTANT_TIMEOUT)
     except subprocess.TimeoutExpired:
         return None
@@ -763,8 +778,9 @@ def mutate_model(name_file, mutants, invalid, args):
     caught, alive = 0, []
     first = None
     for name, old, new, tag in mutants:
-        if src.count(old) != 1:
-            alive.append('%s: %s: chuỗi gốc xuất hiện %d lần' % (name_file, name, src.count(old)))
+        counts = [src.count(o) for o, _ in pairs_of(old, new)]
+        if counts != [1] * len(counts):
+            alive.append('%s: %s: chuỗi gốc xuất hiện %r lần' % (name_file, name, counts))
             continue
         res = run_mutant(src, old, new, args)
         if res is None:
@@ -818,6 +834,9 @@ def main(argv):
     # ô device mới.
     if lg['epoch'][0] != 0 or lg['epoch'][2:] != (p_t_bytes(), 0):
         pre.append('thế hệ device: %r khác (0, _, %d, 0)' % (lg['epoch'], p_t_bytes()))
+    # Codex r5 (2): lần thử bị bỏ nhả pin trước khi thả grant; không ô nào bị pin ở Releasing.
+    if lg['abandon'][0] == 0 or lg['abandon'][1] != 0:
+        pre.append('lần thử bị bỏ: %r (phải thả > 0 ô, còn 0 ô bị pin)' % (lg['abandon'],))
     if min(lg['suite']) == 0:
         pre.append('sổ ngẫu nhiên: có trạng thái không được phủ %r' % (lg['suite'],))
     qn, qmax, qs, qin, qout = lg['qc']
