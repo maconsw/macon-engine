@@ -17,6 +17,11 @@
 # K3–K6 với tập thử của nhóm. Vì vậy số lần thử theo hạn có phần tử trong damage, trong một đợt của PHẦN TỬ, không bao
 # giờ vượt N_MAX (I-R3), kể cả khi phần tử đổi khoá. Bản trước cho khoá riêng mới n = 0 (lỗi Codex r2: phần tử 64 nhận lại
 # toàn bộ lượt sau khi đã tiêu hết lượt trong nhóm).
+#
+# E1 (thông báo bảo trì trả byte, Codex r6): `generation` trả một trong bốn quyết định: 'ngay' (đủ chỗ và `last = None`
+# hoặc đủ `T_MIN`: xin đúng một khung), 'trùng' (đã xin, khung chưa lập: không xin lại), 'hẹn' (đủ chỗ nhưng chưa đủ
+# `T_MIN`: không khung ngay, hạn đánh thức ≤ `last + T_MIN` qua P2), 'không' (không phần tử thiếu nào vừa `headroom`:
+# không khung). `oracle_e1` tính độc lập từ trạng thái trước; `ledger_model.py` hỏi đúng máy này ở ca cửa sổ đứng yên.
 import random
 import sys
 from collections import Counter
@@ -27,7 +32,51 @@ SEEN_MAX = 64
 HEADROOM = 100  # headroom mặc định; bộ ngẫu nhiên và ca headroom đổi nó (tăng, giảm, đúng biên cost_full; Codex r5)
 HEADROOMS = (49, 50, 51, 100, 149, 150, 151, 200)  # quanh hai mức chi phí 50/150: thấp hơn 1, bằng, cao hơn 1
 OVERFLOW = 1 << 32  # khoá chung cho phần tử vượt SEEN_MAX
-ROWS = ('P1', 'P2', 'P3', 'K0', 'K0M', 'K1', 'K2', 'K2T', 'K3', 'K4', 'K5', 'K6', 'E1', 'E2', 'E3', 'E4')
+# Bảng R-E (WP-LAYER-POOL 3.4.2) là bảng SINH từ hằng này (Codex r6: so toàn văn từng dòng, nhãn duy nhất): mỗi dòng
+# (nhãn, sự kiện, điều kiện, chuyển) là một nhánh có nhãn trong `RE` dưới đây. Sửa bảng thì sửa ở đây và nhánh tương ứng.
+RE_TABLE = (
+    ('P1', 'Lập khung tại `t`, thế hệ `g`, `headroom`',
+     '(`H ≠ ∅` hoặc `A ≠ ∅`) và (`last = None` hoặc `t ≥ last + T_MIN`); với `H = {e : d_e ≠ None, d_e ≤ t}` khi cửa sổ '
+     'hiện, `H = ∅` khi ẩn (E4); `A = {e : cost_e ≤ headroom}` khi `g ≠ gs`, `A = ∅` khi `g = gs`; `A` xét **từng phần '
+     'tử**, kể cả thành viên nhóm `OVERFLOW` (Q-P8-PM)',
+     'khung `QualityRetry`: damage ∪= biên của `H ∪ A` (chỉ phần tử đến hạn, QĐ-15); `last = t`, `gs = g`'),
+    ('P2', '〃', 'không P1; `A ≠ ∅` (nên `t < last + T_MIN`)', 'khung thường; `gs` giữ (chờ tới `last + T_MIN`)'),
+    ('P3', '〃', 'không P1, P2', 'khung thường; `gs = g` (thế hệ đã xét)'),
+    ('K0', 'Kết quả khung (hoặc tập của E2), **trước** K1–K6', '—',
+     'chuẩn hoá khoá cho cả khung: phần tử đang theo dõi giữ khoá; phần tử mới lấy khoá riêng khi số khoá riêng '
+     '`< SEEN_MAX`, không thì khoá `OVERFLOW`; khoá `OVERFLOW` không có `cost` chung (P1 xét `cost_e` của từng thành '
+     'viên, Q-P8-PM), nguyên nhân `TooLarge` chỉ khi mọi phần tử của nhóm là `TooLarge`; dựng lại tập thành viên '
+     '`OVERFLOW`. Mỗi khoá qua K1–K6 **đúng một lần**'),
+    ('K0M', '〃', 'khoá riêng mới của phần tử thuộc nhóm `OVERFLOW` ở kết quả khung trước (Q-P6-PM)',
+     'khoá kế thừa `(n, d, TooLarge)` của nhóm **trước** khung này (`n` lớn hơn nếu khoá riêng đã có), coi như thuộc `H` '
+     'khi nhóm thuộc `H`, thuộc `A` khi chính phần tử vừa `headroom` và nhóm thuộc `A`, rồi qua K3–K6 như khoá đang theo '
+     'dõi (không K2/K2T)'),
+    ('K1', '〃', 'khoá `Full` hoặc không còn trong list', 'xoá khoá'),
+    ('K2', '〃', 'khoá thiếu, chưa theo dõi, không K0M, nguyên nhân khác `TooLarge`',
+     '`n = 0`, `d = max(t + T(1), last + T_MIN)` (bỏ vế sau khi `last = None`)'),
+    ('K2T', '〃', 'khoá thiếu, chưa theo dõi, không K0M, nguyên nhân `TooLarge`', '`n = 0`, `d = None`'),
+    ('K3', '〃', 'khoá thiếu, thuộc `H`', '`n += 1`; `d = t + T(n + 1)` nếu `n < N_RETRY_MAX`, `None` nếu bằng'),
+    ('K4', '〃', 'khoá thiếu, thuộc `A ∖ H`, `d ≠ None`', '`n` giữ; `d = max(d, t + T_MIN)`'),
+    ('K5', '〃', 'khoá thiếu, không thử, hoặc thử (a) khi `d = None`', 'giữ'),
+    ('K6', '〃, **sau** K3–K5',
+     'khoá thiếu, nguyên nhân khung này `TooLarge`; hoặc khoá đang `TooLarge` mà nguyên nhân khung này khác và '
+     '`n < N_RETRY_MAX`',
+     '`TooLarge`: `d = None`, `n` giữ; rời `TooLarge`: `d = max(t + T(n + 1), last + T_MIN)`'),
+    ('E1', 'Thế hệ tăng lúc `t` tới `g`: `set_budget`, `R` về/đi, đổi cỡ, **bảo trì trả byte** (byte trả của một lượt '
+     'rút ô tiến độ > 0: `note_completed` từng báo rồi **một** `maintain`, 3.3.3), `B_eff` **không** tính (`0019:832`)',
+     '`A` như P1 với `g` và `headroom` lúc sự kiện; `xin` = E1 đã xin một khung mà chưa khung nào được lập từ đó (mỗi '
+     'lần lập khung, P1–P3, xoá `xin`)',
+     'máy (`n`, `d`, `last`, `gs`) không đổi; vòng lặp: (i) `A = ∅` ⇒ **không** xin khung, không thêm hạn (ADR 0015 '
+     'QĐ-15: không đủ chỗ thì không yêu cầu khung); (ii) `A ≠ ∅` và (`last = None` hoặc `t ≥ last + T_MIN`) ⇒ xin '
+     '**một** khung `QualityRetry` ngay, trừ khi `xin` (không xin trùng); (iii) `A ≠ ∅`, `last ≠ None` và '
+     '`t < last + T_MIN` ⇒ không khung ngay, hạn đánh thức `last + T_MIN` (vế P2)'),
+    ('E2', 'Khung không kết quả (validation, bỏ trước submit)', '—', 'như K với tập của khung trước (R-L E3)'),
+    ('E3', 'Mất device', '—', 'xoá mọi phần tử (và thành viên `OVERFLOW`), `last` giữ'),
+    ('E4', 'Cửa sổ ẩn/thu nhỏ', '—', 'không thử theo hạn (QĐ-15); `H` không vào hạn đánh thức'),
+)
+ROWS = tuple(row[0] for row in RE_TABLE)
+assert len(set(ROWS)) == len(ROWS), ('[R-E nhãn trùng]', ROWS)
+E1_ACTS = ('ngay', 'trùng', 'hẹn', 'không')  # việc của vòng lặp sau E1 (`RE.generation`)
 INHERIT = True  # K0M; bộ đột biến của check_plan.py đặt False (hành vi bản trước) và đòi ca tất định đỏ.
 # Điều kiện (a) "chi phí Full vừa headroom" (ADR 0015 QĐ-15, docs/adr/0015-gpu-resource-contract.md:446) xét theo TỪNG
 # thành viên của nhóm OVERFLOW (quyết định PM 2026-12-21 theo Codex r3). Đột biến đặt False: xét chi phí LỚN NHẤT của
@@ -49,6 +98,22 @@ class RE:
         self.mcost = {}  # chi phí Full của từng thành viên OVERFLOW (kết quả khung trước)
         self.damage, self.damage_log = set(), []  # phần tử trong damage của lần thử vừa lập; nhật ký (t, damage)
         self.hit = Counter()
+        self.requested = False  # E1 đã xin một khung mà khung đó chưa lập (chống xin trùng)
+
+    def generation(self, t, g, headroom=HEADROOM):
+        """E1 (bảng R-E, Codex r6): thế hệ ngân sách tăng tới `g` lúc `t` (vd. bảo trì trả byte > 0). Máy không đổi; trả
+        việc của vòng lặp: 'ngay' (xin MỘT khung `QualityRetry` ngay), 'trùng' (đã có khung xin chưa lập: không xin
+        thêm), 'hẹn' (`last ≠ None`, chưa đủ `T_MIN`: hạn đánh thức `last + T_MIN`, vế P2 của `wake`), 'không' (không
+        phần tử nào vừa headroom: không xin khung, không thêm hạn; ADR 0015 QĐ-15)."""
+        self.hit['E1'] += 1
+        if not self.gen_ready(g, headroom):
+            return 'không'
+        if self.last is None or t >= self.last + T_MIN:
+            if self.requested:
+                return 'trùng'
+            self.requested = True
+            return 'ngay'
+        return 'hẹn'
 
     def floor(self):
         return None if self.last is None else self.last + T_MIN
@@ -81,6 +146,7 @@ class RE:
         """Pha P (P1..P3) với `headroom` đọc lúc lập khung (không nhớ headroom của lúc thế hệ đổi: P2 đang chờ xét lại A
         với headroom mới). Trả (loại, tập thử H ∪ A, tập thử theo hạn H). loại ∈ {'timed', 'gen', None}."""
         hr = headroom  # headroom của khung này
+        self.requested = False  # khung xin của E1 (nếu có) là khung này hoặc đã được khung này thay
         if not visible:
             self.hit['E4'] += 1
         spaced = self.last is None or t >= self.last + T_MIN
@@ -247,6 +313,31 @@ def oracle_p1(pre, t, g, visible, headroom):
     return attempt, due_keys, (due_elems | fit) if attempt else set(), due_elems if attempt else set()
 
 
+def oracle_e1(pre, t, g, headroom, requested):
+    """Oracle ĐỘC LẬP của E1 (Codex r6), viết thẳng từ dòng E1 của bảng R-E trên trạng thái trước sự kiện `pre` (không
+    gọi hàm của mô hình): A = phần tử của tập thiếu thô có `cost ≤ headroom` khi `g ≠ gs`; A rỗng ⇒ 'không'; đủ khoảng
+    cách (`last = None` hoặc `t ≥ last + T_MIN`) ⇒ 'trùng' nếu đã có khung xin chưa lập, không thì 'ngay'; còn lại 'hẹn'."""
+    el, prev, gs, last = pre
+    fit = {e for e, (c, tl) in prev.items() if c <= headroom} if g != gs else set()
+    if not fit:
+        return 'không'
+    if last is None or t >= last + T_MIN:
+        return 'trùng' if requested else 'ngay'
+    return 'hẹn'
+
+
+def e1_event(m, t, g, headroom):
+    """E1 qua máy thật, so với oracle độc lập; trả việc của vòng lặp ('ngay' | 'trùng' | 'hẹn' | 'không')."""
+    pre, req = snapshot(m), m.requested
+    act = m.generation(t, g, headroom)
+    want = oracle_e1(pre, t, g, headroom, req)
+    assert act == want, ('[E1 quyết định]', t, g, headroom, act, want)
+    if act == 'hẹn':
+        w = m.wake(g, headroom=headroom)
+        assert w is not None and w <= m.last + T_MIN, ('[E1 hẹn]', t, w, m.last)
+    return act
+
+
 def check_r7(m, pre, t, g, visible, kind, headroom=HEADROOM):
     """I-R7: khung có thử đúng khi oracle nói có, và damage của lần thử = oracle. Trả (khoá H, phần tử thử theo hạn)
     của ORACLE (I-R3 đếm trên tập này, không trên tập của mô hình)."""
@@ -270,7 +361,7 @@ def check(m, t, g, frame, headroom=HEADROOM):
         assert w is None or w > t, ('[I-R4 đánh thức lặp]', frame, w, t)
 
 
-def run(seed, hit, events=60):
+def run(seed, hit, e1, events=60):
     rng = random.Random(seed)
     m = RE()
     t, g = 0, 0
@@ -281,14 +372,45 @@ def run(seed, hit, events=60):
     ids, p = rng.choice([(4, 0.3), (8, 0.3), (80, 0.3), (80, 0.9)])
     too_large = {e for e in range(ids) if rng.random() < 0.1}
     hr = HEADROOM
+
+    def frame_at(t, visible, asked):
+        # Oracle độc lập của P1/I-R7 (`oracle_p1`, trạng thái trước khung, không gọi hàm của mô hình).
+        pre = snapshot(m)
+        kind, tried, due = m.plan(t, g, visible=visible, headroom=hr)
+        due_keys, due_elems = check_r7(m, pre, t, g, visible, kind, hr)
+        # Khung E1 xin ngay (cùng t, cùng headroom): P1 phải đúng, vì A ≠ ∅ và đủ khoảng cách.
+        assert not asked or kind is not None, ('[E1 khung xin]', t, kind)
+        if kind:
+            if attempts:
+                assert t - attempts[-1] >= T_MIN, ('[I-R2 livelock]', t, attempts[-1])
+            attempts.append(t)
+            for e in due_keys:
+                assert not pre[0][e][3], ('[I-R8 TooLarge thử theo hạn]', e)
+                per[e] = per.get(e, 0) + 1
+                assert per[e] <= N_MAX, ('[I-R3 khoá] quá N_MAX lần thử theo hạn trong một đợt', e)
+            pe.attempt(due_elems)
+        if rng.random() < 0.05:
+            defi = None
+        else:
+            defi = {e: (rng.choice([50, 150]), e in too_large) for e in range(ids) if rng.random() < p}
+        m.result(t, tried, due, defi, g)
+        pe.after_result(m.prev)
+        for e in [e for e in per if e not in m.el]:
+            del per[e]
+
     for _ in range(events):
         r = rng.random()
         frame = None
         if r < 0.08:
-            m.hit['E1'] += 1
             g += 1
             too_large = {e for e in range(ids) if rng.random() < 0.1}  # đổi cỡ/scale: tập TooLarge đổi
             hr = rng.choice(HEADROOMS)  # đổi ngân sách: headroom tăng, giảm, hoặc đúng biên cost_full
+            act = e1_event(m, t, g, hr)  # E1 qua máy thật, so oracle độc lập (Codex r6)
+            e1[act] += 1
+            # Khung xin thường chạy ngay; đôi khi chưa (E1 kế tiếp tới trước khung: ca 'trùng').
+            if act == 'ngay' and rng.random() < 0.7:
+                frame = 'visible' if rng.random() < 0.95 else 'hidden'
+                frame_at(t, frame == 'visible', True)
         elif r < 0.1:
             m.device_lost()
             per.clear()
@@ -302,29 +424,8 @@ def run(seed, hit, events=60):
                 t = max(t + 1, w + rng.randint(-7, 7))
             else:
                 t += step
-            visible = rng.random() < 0.95
-            frame = 'visible' if visible else 'hidden'
-            # Oracle độc lập của P1/I-R7 (`oracle_p1`, trạng thái trước khung, không gọi hàm của mô hình).
-            pre = snapshot(m)
-            kind, tried, due = m.plan(t, g, visible=visible, headroom=hr)
-            due_keys, due_elems = check_r7(m, pre, t, g, visible, kind, hr)
-            if kind:
-                if attempts:
-                    assert t - attempts[-1] >= T_MIN, ('[I-R2 livelock]', t, attempts[-1])
-                attempts.append(t)
-                for e in due_keys:
-                    assert not pre[0][e][3], ('[I-R8 TooLarge thử theo hạn]', e)
-                    per[e] = per.get(e, 0) + 1
-                    assert per[e] <= N_MAX, ('[I-R3 khoá] quá N_MAX lần thử theo hạn trong một đợt', e)
-                pe.attempt(due_elems)
-            if rng.random() < 0.05:
-                defi = None
-            else:
-                defi = {e: (rng.choice([50, 150]), e in too_large) for e in range(ids) if rng.random() < p}
-            m.result(t, tried, due, defi, g)
-            pe.after_result(m.prev)
-            for e in [e for e in per if e not in m.el]:
-                del per[e]
+            frame = 'visible' if rng.random() < 0.95 else 'hidden'
+            frame_at(t, frame == 'visible', False)
         check(m, t, g, frame, hr)
     hit.update(m.hit)
     return len(attempts)
@@ -332,9 +433,9 @@ def run(seed, hit, events=60):
 
 def run_range(bounds):
     lo, hi = bounds
-    hit = Counter()
-    total = sum(run(s, hit) for s in range(lo, hi))
-    return total, hit
+    hit, e1 = Counter(), Counter()
+    total = sum(run(s, hit, e1) for s in range(lo, hi))
+    return total, hit, e1
 
 
 def static(deficient_at, until=120000, gen_at=None, frames_at=(), headroom_at=lambda t: HEADROOM):
@@ -500,6 +601,41 @@ def fixed():
         m.result(t, tried, due, defi, 0)
     assert len(log) == 12 and log == expect, ('[I-R6 hai phần tử]', log)
     print('hai phần tử: %d sự kiện %s' % (len(log), log))
+    print('E1 (ca tất định): %s' % e1_fixed())
+
+
+def frame_fixed(m, t, g, defi, headroom=HEADROOM):
+    """Một khung (hiện) của ca tất định: oracle P1/I-R7, kết quả `defi`, kiểm I-R1/I-R4. Trả damage của lần thử hoặc None."""
+    pre = snapshot(m)
+    kind, tried, due = m.plan(t, g, headroom=headroom)
+    check_r7(m, pre, t, g, True, kind, headroom)
+    dmg = sorted(m.damage) if kind else None
+    m.result(t, tried, due, defi, g)
+    check(m, t, g, 'visible', headroom)
+    return dmg
+
+
+def e1_fixed():
+    """E1 qua máy thật (Codex r6), ba trường hợp của dòng E1 và chống xin trùng; kỳ vọng viết thẳng từ bảng R-E, không
+    lấy từ mô hình. Phần tử 0 chi phí 50: `TooLarge` ở 0 (K2T, `d = None`, chưa có lần thử nào: `last = None`).
+    100: thế hệ 1, headroom 100 ⇒ (ii) `last = None` ⇒ 'ngay'. 110: thế hệ 2 trước khung xin ⇒ 'trùng'. Khung 110: thử (a)
+    {0}; kết quả thiếu vì ngân sách ⇒ K6 `d = max(110 + T(1), 110 + T_MIN)` = 610. 300: thế hệ 3 ⇒ (iii) 300 < 610 ⇒ 'hẹn'
+    ở 610. 400: thế hệ 4, headroom 49 < 50 ⇒ (i) 'không' (hạn đánh thức vẫn là hạn 610 của phần tử). Khung 610: thử theo hạn
+    {0}, K3 ⇒ d = 1.610. 1.200: thế hệ 5, headroom 100, 1.200 ≥ 610 + T_MIN ⇒ 'ngay'; khung 1.200 thử (a) {0}."""
+    m = RE()
+    m.result(0, set(), set(), {0: (50, True)}, 0)
+    log = []
+    for t, g, hr, frame in ((100, 1, 100, False), (110, 2, 100, False), (110, 2, 100, True), (300, 3, 100, False),
+                            (400, 4, 49, False), (610, 4, 49, True), (1200, 5, 100, False), (1200, 5, 100, True)):
+        if frame:
+            log.append(('khung', t, frame_fixed(m, t, g, {0: (50, False)}, hr)))
+            continue
+        act = e1_event(m, t, g, hr)
+        log.append((act, t) if act in ('ngay', 'trùng') else (act, t, m.wake(g, headroom=hr)))
+    expect = [('ngay', 100), ('trùng', 110), ('khung', 110, [0]), ('hẹn', 300, 610), ('không', 400, 610),
+              ('khung', 610, [0]), ('ngay', 1200), ('khung', 1200, [0])]
+    assert log == expect, ('[E1 ca tất định]', log)
+    return log
 
 
 def main(argv):
@@ -527,14 +663,17 @@ def main(argv):
         else:
             res = [run_range(b) for b in parts]
         total = sum(r[0] for r in res)
-        hit = Counter()
+        hit, e1 = Counter(), Counter()
         for r in res:
             hit.update(r[1])
+            e1.update(r[2])
         missing = [r for r in ROWS if hit[r] == 0]
         assert not missing, ('dòng R-E không chạy', missing)
         assert set(hit) <= set(ROWS), ('nhãn ngoài ROWS', set(hit) - set(ROWS))
+        assert all(e1[a] > 0 for a in E1_ACTS) and set(e1) <= set(E1_ACTS), ('[E1 phủ]', e1)
         print('chuỗi %d, lần thử %d' % (chains, total))
         print('phủ dòng R-E', ' '.join('%s %d' % (r, hit[r]) for r in ROWS))
+        print('E1 (bộ ngẫu nhiên):', ', '.join('%s %d' % (a, e1[a]) for a in E1_ACTS))
     fixed()
 
 
