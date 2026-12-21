@@ -1363,10 +1363,12 @@ def oracle_source_mutants(src):
 
 
 def oracle_from_source(src):
-    """Hàm `refraction_read_oracle` dựng từ nguồn (đột biến), các tên khác lấy từ mô-đun."""
-    node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "refraction_read_oracle")
+    """Hàm `refraction_read_oracle` dựng từ nguồn (đột biến): mọi hàm của `ORACLE_FUNCS` lấy từ `src`, các tên khác từ
+    mô-đun."""
     ns = dict(globals())
-    exec(compile(ast.get_source_segment(src, node), "<oracle đột biến>", "exec"), ns)
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.FunctionDef) and node.name in ORACLE_FUNCS:
+            exec(compile(ast.get_source_segment(src, node), "<oracle đột biến>", "exec"), ns)
     return ns["refraction_read_oracle"]
 
 
