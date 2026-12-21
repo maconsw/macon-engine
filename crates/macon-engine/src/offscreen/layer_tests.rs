@@ -2305,16 +2305,62 @@ fn reset_peak_ram_mib() -> Option<f64> {
 /// - (ii) khung báo `Error::Budget` như vẽ thẳng;
 /// - (iii) A/B với vẽ thẳng: lớp `o = 1` bỏ đúng chừng ấy ký tự/glyph (`over_budget`), tức vẽ cùng phần đầu của chuỗi.
 ///   Khung cắt chữ luôn trả `Error::Budget` không kèm ảnh (`offscreen_result`), nên so bộ đếm thay cho ảnh;
-/// - (iv) RAM đỉnh (Linux, đỉnh đặt lại ngay trước khung) tăng dưới 64 MiB. Test khác chạy song song trong cùng tiến
-///   trình chỉ có thể làm (iv) đỏ giả, không xanh giả; (i) là phép kiểm chính.
+/// - (iv) RAM đỉnh (Linux, đỉnh đặt lại ngay trước khung) tăng dưới 64 MiB, đo trong MỘT TIẾN TRÌNH CON riêng (chính
+///   binary test này, chỉ chạy test này, chọn bằng [`LONG_TEXT_PEAK_ENV`]): test chạy song song trong cùng tiến trình
+///   làm đỉnh RAM đỏ giả (gate đầu tiên của layerb4-fix3). Tiến trình cha giữ khoá GPU (`lock_gpu`) suốt lúc con chạy,
+///   nên không có hai tiến trình vẽ GPU cùng lúc (CLAUDE.md mục 4). Ngoài Linux chỉ kiểm (i)–(iii).
 #[test]
 fn layer_long_text_small_budget_cut_before_layout() {
-    const MIB: u64 = 1 << 20;
+    let child = std::env::var_os(LONG_TEXT_PEAK_ENV).is_some();
     let _watchdog = crate::gpu::test_watchdog();
     let _hooks = Hooks::new();
-    let Some(mut rig) = Rig::new() else {
+    let Some(rig) = Rig::new() else {
         return;
     };
+    // Huỷ `rig` (huỷ lấy khoá GPU) TRƯỚC khi giữ khoá cho tiến trình con.
+    long_text_frames(rig, child);
+    if child {
+        return;
+    }
+    if peak_ram_mib().is_none() {
+        println!(
+            "không đo được RAM đỉnh trên nền tảng này (cần /proc/self/status): chỉ kiểm (i)–(iii)"
+        );
+        return;
+    }
+    let _gpu = crate::gpu::lock_gpu();
+    let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args([
+            "offscreen::layer_tests::layer_long_text_small_budget_cut_before_layout",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(LONG_TEXT_PEAK_ENV, "1")
+        .output()
+        .expect("chạy tiến trình con");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let measured: Vec<&str> = stdout
+        .lines()
+        .filter(|l| l.contains("MEASURED layer long text"))
+        .collect();
+    for line in &measured {
+        println!("tiến trình con: {line}");
+    }
+    assert!(
+        out.status.success() && measured.len() == 2,
+        "tiến trình con đo RAM đỉnh ({}):\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Biến môi trường chọn tiến trình con đo RAM đỉnh của `layer_long_text_small_budget_cut_before_layout`.
+const LONG_TEXT_PEAK_ENV: &str = "MACON_LAYER_LONG_TEXT_PEAK";
+
+/// Các khung của test trên trên `rig`: (i)–(iii); `assert_ram` (tiến trình con): cả (iv).
+fn long_text_frames(mut rig: Rig, assert_ram: bool) {
+    const MIB: u64 = 1 << 20;
     let size = (64.0, 64.0);
     let (gpu_mib, cpu_mib) = (16, 8);
     let cap = usize::try_from(cpu_mib * MIB).expect("usize") / crate::resource::BYTES_PER_QUAD;
@@ -2375,14 +2421,15 @@ fn layer_long_text_small_budget_cut_before_layout() {
         if flattened {
             assert_eq!(dropped, direct_dropped, "{what}: over_budget khác vẽ thẳng");
         }
-        if let (Some(b), Some(a)) = (ram_before, ram_after) {
+        if assert_ram {
+            let (Some(b), Some(a)) = (ram_before, ram_after) else {
+                panic!("{what}: tiến trình con không đo được RAM đỉnh");
+            };
             assert!(
                 a - b < 64.0,
                 "{what}: RAM đỉnh tăng {:.0} MiB, vượt ngân sách CPU {cpu_mib} MiB + hằng số",
                 a - b
             );
-        } else {
-            println!("{what}: không đo được RAM đỉnh trên nền tảng này, chỉ kiểm (i)–(iii)");
         }
     }
 }
