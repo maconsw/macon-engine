@@ -866,11 +866,14 @@ def cmd_gauge(args):
     seconds = args.seconds
     if seconds != K.GAUGE_SECONDS and not args.fake:
         raise Stop(2, f"--seconds chỉ đổi được ở --fake (đăng ký: {K.GAUGE_SECONDS} s)")
-    sampler = make_sampler(args)
     path = open_log(args, "rtx-gauge.log")
+    # Mục 5 của Codex pathb9rtx-r5: parser đòi `tree_clean=1` ở MỌI lượt thật, kể cả thước đo ⇒ kiểm cây sạch TRƯỚC khi
+    # đo (cùng phép kiểm `require_clean` của `measure`; bẩn ⇒ mã 8, chưa ghi log), không đo xong rồi bị parser từ chối.
+    pin = source_pin(REPO, exempt_of(args, REPO))
+    require_clean(pin, not args.fake, "trước thước đo")
+    sampler = make_sampler(args)
     log = Log(path)
-    log.line(meta_line("gauge", "G", args, sampler, "-", args.fake, seconds=seconds,
-                       pin=source_pin(REPO, exempt_of(args, REPO))))
+    log.line(meta_line("gauge", "G", args, sampler, "-", args.fake, seconds=seconds, pin=pin))
     n, names = others(args.fake)
     log.line(f"OTHERS_START={n} names={names}")
     children = 0

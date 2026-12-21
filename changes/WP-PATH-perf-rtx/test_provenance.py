@@ -12,11 +12,11 @@ danh sách tệp viết tay; ghim HEAD, tree, toolchain; băm binary kiểm lạ
 - Kịch bản NGẪU NHIÊN: tập thao tác sửa/thêm/xoá/stage/đổi tên trên repo, so `provenance.dirty` với MÔ HÌNH THAM CHIẾU
   viết độc lập (ba bản HEAD/index/cây làm việc). Seed `RTX_PROV_SEED`, số ca `RTX_PROV_SCALE` (hệ số, 1 = 120 ca).
 - Cờ `assume-unchanged`/`skip-worktree` che thay đổi khỏi `git status` (mục 3 của Codex pathb9rtx-r5): tệp có cờ ⇒
-  từ chối (mã 8), kể cả khi đã sửa mà `git status` rỗng.
+  từ chối (mã 8), kể cả khi đã sửa mà `git status` rỗng. Thước đo thật kiểm cây sạch trước khi đo (mục 5).
 - Xuống dòng (mục 4 của Codex pathb9rtx-r5): tệp nguồn văn bản CRLF và LF cho cùng băm; tài nguyên nhị phân chỉ khác
   CRLF/LF cho băm KHÁC.
 - ĐỘT BIẾN của `provenance.py`/`run.py` (bỏ kiểm cuối lượt, bỏ kiểm trước chạy GPU, chỉ kiểm tệp đã theo dõi, bỏ băm
-  binary, bỏ kiểm cờ, đổi CRLF cả tệp nhị phân...): mỗi cái phải bị bắt.
+  binary, bỏ kiểm cờ, đổi CRLF cả tệp nhị phân, bỏ kiểm sạch ở thước đo...): mỗi cái phải bị bắt.
 
 Chạy từ gốc repo: python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
 """
@@ -440,6 +440,22 @@ def check_line_endings(Rm, tmp):
     return None
 
 
+def check_gauge_clean(Rm, tmp):
+    """Mục 5 của Codex pathb9rtx-r5: thước đo thật kiểm cây sạch TRƯỚC khi đo (parser đòi `tree_clean=1` ở mọi lượt
+    thật): cây bẩn ⇒ mã 8, chưa ghi log (trước cả phép kiểm hệ điều hành, nên kiểm được ngoài Windows)."""
+    out = os.path.join(tmp, "g-out")
+    pin = {"head": "a" * 40, "tree": "b" * 40, "dirty": ("?? crates/macon-engine/src/x.rs",), "rustc": "r",
+           "cargo": "c", "workload": "f" * 64}
+    err = io.StringIO()
+    with mock.patch.object(Rm, "source_pin", lambda repo, exempt: dict(pin)), \
+            mock.patch.dict(os.environ, {"MACON_GPU_LOCK_TAG": ""}), \
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+        code = Rm.main(["gauge", "--out", out])
+    if code != 8 or "x.rs" not in err.getvalue() or os.path.exists(os.path.join(out, "rtx-gauge.log")):
+        return f"thước đo thật, cây bẩn: mã {code} (cần 8, chưa ghi log): {err.getvalue()[-300:]}"
+    return None
+
+
 def check_exempt_rules(Rm, tmp):
     repo = make_repo(os.path.join(tmp, "e"))
     bad = {"gốc repo": repo, "thư mục lồng": os.path.join(repo, "crates", "new-out"),
@@ -457,7 +473,7 @@ def check_exempt_rules(Rm, tmp):
 
 CHECKS = [check_required_dirty, check_required_clean, check_meta, check_dirty_after_build, check_dirty_mid_run,
           check_pin_change_mid_run, check_binary_changed, check_exempt_rules, check_workload, check_hidden_flags,
-          check_line_endings]
+          check_line_endings, check_gauge_clean]
 
 
 @unittest.skipUnless(GIT, "cần git")
@@ -500,6 +516,9 @@ class ProvenanceDriverTest(unittest.TestCase):
 
     def test_only_text_sources_have_line_endings_normalized(self):
         self.assertIsNone(check_line_endings(R, self.tmp))
+
+    def test_real_gauge_checks_the_tree_before_measuring(self):
+        self.assertIsNone(check_gauge_clean(R, self.tmp))
 
     def test_repo_option_needs_fake(self):
         code, err = measure(R, self.tmp, os.path.join(self.tmp, "o"), extra=())
@@ -690,6 +709,7 @@ MUTANTS = [
      [("    if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:\n", "    if True:\n")]),
     ("provenance.py", "không đổi CRLF tệp văn bản",
      [("    if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:\n", "    if False:\n")]),
+    ("run.py", "bỏ kiểm sạch ở thước đo", [('    require_clean(pin, not args.fake, "trước thước đo")\n', "")]),
 ]
 
 
