@@ -758,8 +758,36 @@ def check_reap_after_timeout(Rm, tmp):
             kill_quietly(read_pid(pidfile))
 
 
+def check_build_timeout(Rm, tmp):
+    """Build quá hạn (mục 2): công cụ dừng thật ⇒ `Stop(11)` và cả cây của build đã dừng; công cụ dừng thất bại, cháu
+    còn sống ⇒ `Stop(6)` nêu pid cháu. Tiến trình cha ngủ 20 s: một driver không có hạn build chờ hết rồi báo lỗi khác."""
+    for failing in (False, True):
+        pidfile = os.path.join(tmp, f"b{time.monotonic_ns()}.pid")
+        patches = [mock.patch.object(Rm, "BUILD_TIMEOUT", 1.0), mock.patch.object(Rm, "REAP_TIMEOUT", 1.0)]
+        if failing:
+            patches.append(mock.patch.object(Rm.T, "stop", failing_stop))
+        try:
+            with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+                for p in patches:
+                    stack.enter_context(p)
+                try:
+                    Rm.build(family_argv(pidfile, False, 20))
+                    return f"failing={failing}: build quá hạn không dừng lượt"
+                except Rm.Stop as e:
+                    g = read_pid(pidfile)
+                    want = 6 if failing else 11
+                    if e.code != want or (failing and f"pid {g} " not in str(e)):
+                        return f"failing={failing}: Stop({e.code}) (cần {want}): {e}"
+                    if not failing and pid_alive(g):
+                        return "build quá hạn: cháu của build còn sống sau Stop(11)"
+        finally:
+            if os.path.exists(pidfile):
+                kill_quietly(read_pid(pidfile))
+    return None
+
+
 TREE_CHECKS = [check_tool_failure_grandchild, check_escaped_grandchild, check_orphan, check_real_stop_reaps_the_tree,
-               check_reap_after_timeout]
+               check_reap_after_timeout, check_build_timeout]
 
 
 def manual_tree_check():
@@ -800,6 +828,9 @@ class TreeReapTest(unittest.TestCase):
     def test_timed_out_run_with_a_living_grandchild_stops_with_code_6(self):
         self.assertIsNone(check_reap_after_timeout(R, self.tmp.name))
 
+    def test_build_has_its_own_deadline_and_reaps_its_tree(self):
+        self.assertIsNone(check_build_timeout(R, self.tmp.name))
+
     def test_ps_parser(self):
         self.assertEqual(T.parse_ps("  10     1    10 Ss\n  11    10    10 Z+\n"),
                          {10: (1, 10, False), 11: (10, 10, True)})
@@ -820,6 +851,7 @@ TREE_MUTANTS = [
        "            problems.append(f\"kill: {e}\")\n    pids = T.tree(proc.pid)\n    return pids, problems\n")]),
     ("run.py", "tin mã thoát của công cụ dừng (không thăm dò pid)",
      [("    alive = T.survivors(set(pids) - {root}, REAP_TIMEOUT)\n", "    alive = []\n")]),
+    ("run.py", "build không hạn", [("out, _ = proc.communicate(timeout=BUILD_TIMEOUT)", "out, _ = proc.communicate()")]),
     ("run.py", "tiến trình con không ở nhóm riêng", [("    return subprocess.Popen(argv, **kw, **T.spawn_options())\n",
                                                       "    return subprocess.Popen(argv, **kw)\n")]),
     ("proctree.py", "bỏ thành viên cùng nhóm (cháu mồ côi)",

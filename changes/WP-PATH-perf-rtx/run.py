@@ -79,6 +79,9 @@ NVSMI_QUERY = "name,driver_version,pstate,temperature.gpu,clocks.sm,clocks.mem,p
 # Giây chờ thu hồi một tiến trình con sau khi đã dừng nó (kill, `taskkill /T /F`), và chờ MỖI hậu duệ đã liệt kê của
 # nó biến mất (`proctree.survivors`); quá ⇒ mã 6, không chờ vô hạn.
 REAP_TIMEOUT = 30.0
+# Giây tối đa của build release `frame_report` (mục 2 của Codex pathb9rtx-r5: hạn nằm TRONG driver, không phụ thuộc
+# script bao ngoài); quá ⇒ thu hồi cây tiến trình của cargo (`reap`), mã 11.
+BUILD_TIMEOUT = 3600.0
 # Giá trị duy nhất của trường `backend` mà `frame_report` in: bộ vẽ không cho backend qua API công khai.
 UNVERIFIED = "unverified"
 
@@ -547,22 +550,38 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None,
 # --- Build, adapter --------------------------------------------------------------------------------------------------
 
 
-def build():
-    """Build release `frame_report`; trả đường dẫn tệp chạy (từ thông điệp JSON của cargo)."""
-    cmd = ["cargo", "build", "--release", "--locked", "-p", "macon-engine", "--example", "frame_report",
-           "--message-format=json-render-diagnostics"]
+BUILD_CMD = ["cargo", "build", "--release", "--locked", "-p", "macon-engine", "--example", "frame_report",
+             "--message-format=json-render-diagnostics"]
+
+
+def build(cmd=BUILD_CMD):
+    """Build release `frame_report`; trả đường dẫn tệp chạy (từ thông điệp JSON của cargo). Hạn `BUILD_TIMEOUT` giây
+    nằm trong driver (mục 2 của Codex pathb9rtx-r5): quá hạn ⇒ thu hồi cây tiến trình của cargo (`reap`: liệt kê trước,
+    xác minh từng pid; còn sót ⇒ `Stop(6)`) rồi `Stop(11)`; huỷ hay lỗi khi đọc ống ⇒ thu hồi cây (`reap_all`) rồi ném
+    tiếp lỗi gốc. stderr của cargo đi thẳng ra màn hình."""
     say("build: " + shlex.join(cmd))
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, cwd=REPO)
+    proc = spawn(cmd, stdout=subprocess.PIPE, cwd=REPO)
+    try:
+        try:
+            out, _ = proc.communicate(timeout=BUILD_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            reap(proc, "build")
+            raise Stop(11, f"build quá hạn ({BUILD_TIMEOUT:g} s): đã dừng và thu hồi cây tiến trình của cargo") from None
+    except Stop:
+        raise
+    except BaseException as e:
+        reap_all([proc], "build", e)
+        raise
     exe = None
-    for line in p.stdout.decode("utf-8", errors="replace").splitlines():
+    for line in out.decode("utf-8", errors="replace").splitlines():
         try:
             msg = json.loads(line)
         except ValueError:
             continue
         if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "frame_report":
             exe = msg.get("executable") or exe
-    if p.returncode != 0 or not exe:
-        raise Stop(2, f"build lỗi (mã {p.returncode}) hay không thấy tệp chạy frame_report")
+    if proc.returncode != 0 or not exe:
+        raise Stop(2, f"build lỗi (mã {proc.returncode}) hay không thấy tệp chạy frame_report")
     return exe
 
 
