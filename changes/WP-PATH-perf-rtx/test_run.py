@@ -579,6 +579,18 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(code, 3, out)
         self.assertIn("REFUSED reason=", self.log("rtx-P1.log"))
 
+    def test_fake_sleep_reaches_the_fake_frame_report(self):
+        # Kịch bản kiểm tay giám sát khoá (tài liệu mục 7) cần lần chạy giả đủ dài để xoá khoá khi nó đang chạy.
+        args = R.parser().parse_args(["measure", "--fake", "--run", "P1", "--out", self.out, "--fake-sleep", "0.6"])
+        env = R.child_env(args)
+        self.assertEqual(env["RTX_FAKE_SLEEP"], "0.6")
+        t0 = time.monotonic()
+        p = subprocess.run([sys.executable, R.FAKE_BIN, "path-gpu", "--adapter-only", "--msaa", "off"],
+                           capture_output=True, env=env, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.6)
+        self.assertIn(b"PATHG done", p.stdout)
+
     def test_gauge_seconds_are_registered(self):
         code, out = driver("gauge", "--out", self.out, "--seconds", "1")
         self.assertEqual(code, 2, out)

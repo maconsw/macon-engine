@@ -4,7 +4,8 @@ GPU. Chỉ để thử trọn quy trình driver → log thô → parser trên m�
 Mọi log có số từ tệp này mang `fake=1` ở `RTX_META`; parser không kết luận trên chúng trừ khi có `--allow-fake`.
 
 Biến môi trường (driver đặt từ các cờ `--fake-*`): `RTX_FAKE_ADAPTER` (tên adapter mà các bộ vẽ giả báo),
-`RTX_FAKE_GPU_NS` (p50 GPU của cảnh `H3` ở `Off`, ns), `RTX_FAKE_SEED`.
+`RTX_FAKE_GPU_NS` (p50 GPU của cảnh `H3` ở `Off`, ns), `RTX_FAKE_SEED`, `RTX_FAKE_SLEEP` (giây ngủ trước khi in, mặc
+định 0: để PM thấy driver dừng một tiến trình đang chạy khi khoá mất, tài liệu mục 7).
 
 Định danh như `frame_report`: dòng `PATHG config` ghi tên adapter do bộ vẽ báo và `backend=unverified`; phần burst
 (bộ vẽ riêng của `headless::run`) ghi mỗi kịch bản một dòng `PATHG burst ... adapter=unverified backend=unverified`.
@@ -13,6 +14,7 @@ Biến môi trường (driver đặt từ các cờ `--fake-*`): `RTX_FAKE_ADAPT
 import os
 import random
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kitlib as K  # noqa: E402
@@ -154,6 +156,7 @@ def main(argv):
     # `RTX_FAKE_CRLF=1` (chỉ test): kết thúc dòng CRLF, để thử parser với stdout CRLF của một tiến trình con.
     sys.stdout.reconfigure(encoding="utf-8", newline="\r\n" if os.environ.get("RTX_FAKE_CRLF") == "1" else "\n")
     a = args_of(argv)
+    time.sleep(float(os.environ.get("RTX_FAKE_SLEEP", "0")))
     seed = int(os.environ.get("RTX_FAKE_SEED", "1"))
     rng = random.Random(f"{seed}/{a['command']}/{a['msaa']}/{a['first']}")
     if a["command"] == "path":

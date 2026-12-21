@@ -603,7 +603,7 @@ def child_env(args):
     env = dict(os.environ)
     if args.fake:
         env.update({"RTX_FAKE_ADAPTER": args.fake_adapter, "RTX_FAKE_GPU_NS": str(args.fake_gpu_ns),
-                    "RTX_FAKE_SEED": str(args.fake_seed)})
+                    "RTX_FAKE_SEED": str(args.fake_seed), "RTX_FAKE_SLEEP": str(args.fake_sleep)})
     return env
 
 
@@ -922,6 +922,8 @@ def parser():
         p.add_argument("--fake-seed", type=int, default=1)
         p.add_argument("--fake-load", type=float, default=0.05)
         p.add_argument("--fake-counters", action="store_true")
+        # Giây mỗi lần chạy `fake_frame_report.py` ngủ trước khi in (kiểm tay giám sát khoá, tài liệu mục 7).
+        p.add_argument("--fake-sleep", type=float, default=0.0)
         if name == "measure":
             p.add_argument("--run", required=True)
             # Chỉ với --fake (test): gốc repo khác repo của kit; bật kiểm cây sạch như lượt thật.
