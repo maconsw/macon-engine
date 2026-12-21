@@ -164,6 +164,9 @@ FILE_GROUPS = {
         )),
         ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
         ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("layer_bounds", "layer_decide", "layer_plan_tests")),
+        ("Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)", (
+            "blur_plan", "effect_bounds",
+        )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),
         ("Mô hình và phép đo chỉ cho test", ("damage_tests", "limits_probe")),

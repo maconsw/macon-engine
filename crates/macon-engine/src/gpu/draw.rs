@@ -56,6 +56,7 @@ use super::admit::{Admit, Item, SceneHolder};
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
 use super::clip::PixelRect;
 use super::context::Gpu;
+use super::effect_bounds::rect_shadow_bounds;
 use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
 };
@@ -74,9 +75,7 @@ use super::plan::{
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
 use super::samples::{SampleChoice, choose_samples, distinct, pass_samples, requested_samples};
-use super::shadow::{
-    BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
-};
+use super::shadow::{BYTES_PER_SHADOW, ShadowKind, clip_quad, plan_shadow, shadow_instance};
 use super::target::viewport_placement;
 use super::targets::book::{
     FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
@@ -1958,13 +1957,14 @@ impl Gpu {
     /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel, kẹp tham
     /// số, áp điều kiện bỏ và mã hoá hình học (`shadow::plan_shadow`): ba điều kiện của ADR 4.2 ⇒ không vẽ, không
     /// đếm; hình ngoài miền (không hữu hạn hoặc vượt `2^15` px) ⇒ không vẽ, `effects_skipped += 1` (không góp vào
-    /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad của `effect_chain_bounds` giao `clip`
-    /// rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
+    /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad bóng của `rect_shadow_bounds`, tức
+    /// `effect_chain_bounds` của `gpu/effect_bounds.rs`, giao `clip` rỗng ⇒ không instance, không đếm). Ngân
+    /// sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
     /// ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì device hay trần) + 96 B mỗi bóng; không vừa ⇒
     /// bỏ MỌI bóng của hình (`effects_skipped += số bóng`, góp vào `drop_mark`: khung coi như có primitive bị
     /// bỏ), rồi hình đi đúng đường của hình không bóng: gradient có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ
     /// hình (`rects_dropped`, `over_budget`), các bóng đã đếm `effects_skipped` ở bước trước vẫn được tính. Không
-    /// cộng `over_budget` vì bóng. Damage: biên `effect_chain_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt
+    /// cộng `over_budget` vì bóng. Damage: biên `rect_shadow_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt
     /// clip).
     fn add_shadowed_rect(
         &mut self,
@@ -1985,7 +1985,7 @@ impl Gpu {
             };
         let outer = plan(rect.shadow.as_deref(), ShadowKind::Outer);
         let inner = plan(rect.inner_shadow.as_deref(), ShadowKind::Inner);
-        let bounds = effect_chain_bounds(rect, scale, outer.as_ref());
+        let bounds = rect_shadow_bounds(rect, scale, outer.as_ref());
         let mut outer = outer.and_then(|g| Some((g, clip_quad(bounds.outer?, clip)?)));
         let mut inner = inner.and_then(|g| Some((g, clip_quad(bounds.shape, clip)?)));
         let count = u64::from(outer.is_some()) + u64::from(inner.is_some());

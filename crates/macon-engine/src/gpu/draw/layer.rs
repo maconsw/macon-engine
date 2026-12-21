@@ -39,8 +39,9 @@ use crate::geometry::Color;
 use crate::gpu::batch::BatchKind;
 use crate::gpu::clip::PixelRect;
 use crate::gpu::context::{Gpu, ReplayMark};
+use crate::gpu::effect_bounds::quad_pixels;
 use crate::gpu::instance::write_floats;
-use crate::gpu::layer_bounds::{content_bounds, layer_shape_box, quad_pixels};
+use crate::gpu::layer_bounds::{content_bounds, layer_shape_box};
 use crate::gpu::layer_decide::{
     ContentBounds, Ink, LayerFacts, OpacityClass, Row, Step, contains, decide,
 };

@@ -7,7 +7,7 @@
 //!   `[floor(x), ceil(x + w))` mỗi trục. Không nới vòng khử răng cưa 1 px của quad (pixel ở đó cách mép ≥ 0,5 px nên
 //!   độ phủ 0) và không nới lề damage: mép nguyên pixel cho đúng hộp của hình (số của kế hoạch: `V` = [10, 6]–[30, 26]
 //!   px ở `layer_texel_edges_exact`, 600 × 450 px mỗi lớp của S20). Có bóng trong thì lấy quad rasterize (nới 1 px) cho
-//!   chắc. Bóng ngoài: quad bóng của `effect_chain_bounds` (nới `reach(σ)` và 1 px);
+//!   chắc. Bóng ngoài: quad bóng của `effect_chain_bounds` (`gpu/effect_bounds.rs`; nới `⌈3σ⌉` và 1 px);
 //! - path: hộp bao điểm điều khiển nới nét và lề của cull (`PathRequest::conservative_box`); path mà tessellation từ chối
 //!   không được vẽ nên không góp;
 //! - chữ (cần `TextSystem`, như đường vẽ): hộp bố cục, góc trên-trái là gốc chữ làm tròn pixel như đường vẽ, nới 1 em
@@ -27,9 +27,10 @@ use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive, Text
 use crate::text::TextSystem;
 
 use super::clip::PixelRect;
+use super::effect_bounds::{quad_pixels, rect_shadow_bounds};
 use super::layer_decide::{ContentBounds, LayerShapeBox, OpacityClass};
 use super::path::PathRequest;
-use super::shadow::{ShadowKind, effect_chain_bounds, plan_shadow, shape_px};
+use super::shadow::{ShadowKind, plan_shadow, shape_px};
 use super::target::viewport_placement;
 use super::text_render::{budget_cut, text_origin};
 
@@ -83,19 +84,6 @@ fn pixel_span(x0: f64, y0: f64, x1: f64, y1: f64) -> Option<PixelBox> {
         x1.ceil() as i64,
         y1.ceil() as i64,
     )
-}
-
-/// Pixel mà quad `[x, y, rộng, cao]` (pixel) có thể phủ; không hữu hạn ⇒ cả mặt phẳng; cạnh `<= 0` ⇒ không pixel nào.
-/// Bộ vẽ tính mực của lá trong lớp bằng cùng hàm (3.6, `gpu/draw/layer.rs`).
-pub(crate) fn quad_pixels(quad: [f32; 4]) -> Option<PixelBox> {
-    let [x, y, w, h] = quad.map(f64::from);
-    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
-        return Some(PixelBox::EVERYTHING);
-    }
-    if w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-    pixel_span(x, y, x + w, y + h)
 }
 
 fn add_list(
@@ -186,7 +174,7 @@ fn rect_bounds(rect: &RectPrimitive, scale: f32) -> Option<PixelBox> {
         .shadow
         .as_deref()
         .and_then(|shadow| plan_shadow(rect, shadow, ShadowKind::Outer, scale).ok());
-    let outer = effect_chain_bounds(rect, scale, outer.as_ref())
+    let outer = rect_shadow_bounds(rect, scale, outer.as_ref())
         .outer
         .and_then(quad_pixels);
     let quad = shape_px(rect, scale);
