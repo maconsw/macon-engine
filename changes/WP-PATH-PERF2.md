@@ -1864,6 +1864,12 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   ngẫu nhiên lịch sử trừu tượng nâng lên 5.617 → 5.611, bị bỏ vì ngân sách 3.577 → 3.569; vét cạn (S) 77.606 → 77.307
   trạng thái, (H) 83.672 → 83.668, (C) 28.173 → 28.170 (số chuỗi không đổi); phần lịch sử `prev`/`cur` ngẫu nhiên
   không đổi. Việc không đổi hành vi chuyển sang WP triển khai: 8.5.
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `c7f0419`, một lượt nối bằng `&&` với `set -o pipefail`; gate nhẹ
+  vì diff chỉ chạm `changes/**`): `cargo fmt --check`; `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒
+  `MODEL_CHECK=OK` (số ghim 200/200, bảng 7.4 235/235, bảng 4.1 51/51 bị bắt; A.9 44/44); `python3 -m unittest discover
+  -s tools -p "test_*.py"` ⇒ 307 test OK; `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3
+  tools/check_user_docs.py` ⇒ OK; `python3 tools/check_boundaries.py` ⇒ OK ⇒ `REMOTE_EXIT=0`. Không chạy clippy,
+  `cargo doc`, `cargo test` (không có mã sản phẩm).
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
