@@ -13,9 +13,9 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
-| `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng |
+| `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng, định danh adapter |
 | `test_property.py` | mô hình tham chiếu ngẫu nhiên viết độc lập, đột biến cấu trúc và văn bản |
-| `test_run.py` | lịch, mã hoá, từ chối adapter, luật nguồn của driver, chạy trọn `--fake` |
+| `test_run.py` | lịch, mã hoá, từ chối adapter, khoá và chủ khoá, thu hồi tiến trình, ghim HEAD, chạy trọn `--fake` |
 
 ## 1. Điều gì đo, điều gì kết luận
 
@@ -109,7 +109,10 @@ Lượt không đạt các điều kiện này thì không dùng; parser từ ch
   dùng. `gpu-run.sh` giữ `gpu.lock` nên không có lượt GPU nào khác chạy cùng.
 - **Màn hình**: để máy ở desktop, không chơi video, không khoá màn hình hay ngủ giữa lượt. Tắt ngủ trong khoảng 1 giờ.
 - **Cây sạch**: lượt thật chỉ chạy khi `git status` sạch ở `Cargo.toml`, `Cargo.lock`, `crates/`,
-  `changes/WP-PATH-perf-rtx/`, `changes/WP-PATH-perf/` [meta.head]. Binary đo phải đúng là của HEAD.
+  `changes/WP-PATH-perf-rtx/`, `changes/WP-PATH-perf/` [meta.head]. Binary đo phải đúng là của HEAD. Driver ghim HEAD,
+  cây sạch và SHA-256 của `frame_report.rs`, `path_fixtures.rs` TRƯỚC build, kiểm lại sau build (đổi ⇒ mã 2, chưa ghi
+  log) và cuối lượt (đổi ⇒ mã 7, `RTX_END status=failed`). `RTX_META head=` là HEAD đã ghim. Không commit, checkout
+  hay sửa tệp trong worktree khi lượt đang chạy.
 
 Các lệnh dưới dùng chỗ giữ chỗ, thay bằng đường dẫn của máy đo (dạng MSYS, vd. `/x/...`):
 
@@ -171,9 +174,13 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
 - `gpu-run.sh` lấy `gpu.lock`, đặt `CARGO_TARGET_DIR=<worktree>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
   `results/gpu-<tên>.log`, xoá khoá và `target-gpu` khi xong. Nó xuất hai biến cho driver: `MACON_GPU_LOCK` (đường dẫn
   khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`), và ghi đúng thẻ đó làm nội dung tệp khoá.
-- Driver chỉ ĐỌC tệp khoá, không tạo, sửa hay xoá nó. Lượt thật chạy khi tệp khoá có VÀ nội dung (bỏ khoảng trắng cuối)
-  bằng thẻ. Thiếu một trong hai biến, thẻ sai dạng, không có tệp, khoá cũ (thẻ của lần gpu-run.sh trước), khoá của tiến
-  trình khác hay tệp tuỳ ý ⇒ từ chối, mã 2, chưa ghi log.
+- Driver chỉ ĐỌC tệp khoá, không tạo, sửa hay xoá nó. Lượt thật chạy khi tệp khoá có, nội dung (bỏ khoảng trắng cuối)
+  bằng thẻ, VÀ tiến trình `pid=` của thẻ (`$$` của gpu-run.sh) còn sống và là tổ tiên của driver. Driver đọc bảng tiến
+  trình bằng `ps -l` của MSYS (Git Bash), cùng không gian pid với `$$`; python.exe do bash của MSYS tạo cũng có dòng ở
+  đó (cột WINPID = pid Windows của nó), nên driver đi ngược chuỗi PPID tới gpu-run.sh. Thiếu một trong hai biến, thẻ sai
+  dạng, không có tệp, khoá cũ (thẻ của lần gpu-run.sh trước, kể cả khi nội dung TRÙNG biến môi trường mà gpu-run.sh đó
+  đã chết), khoá của tiến trình khác, tệp tuỳ ý, hay driver không chạy từ bash của MSYS (không thấy nó trong bảng của
+  `ps`) ⇒ từ chối, mã 2, chưa ghi log.
 - Driver đọc lại khoá trước vòng đầu, sau mỗi vòng và cuối lượt (dòng `LOCK_CHECK`). Khoá đổi hay mất giữa lượt ⇒ dừng,
   mã 5, `RTX_END status=failed`. Parser kiểm lại các dòng này [lock.held] và, ở `--verdict`, khoảng
   `[started, ended]` của P1 và P2 không chồng nhau [run.overlap]: hai driver chạy cùng lúc trong CÙNG một khoá (cùng
@@ -192,10 +199,12 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | mã | nghĩa |
 |---|---|
 | 0 | xong |
-| 2 | điều kiện chạy sai: không Windows, khoá sai (mục 3.3), cây bẩn, build lỗi, log đã có |
-| 3 | adapter bị TỪ CHỐI: phần mềm/WARP/llvmpipe, không phải `DiscreteGpu`, tên không chứa `RTX 5060`, không có timestamp, hay `same_name` ≠ 1 (định danh không chắc, mục 7). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
+| 2 | điều kiện chạy sai: không Windows, khoá sai hay chủ khoá không phải tổ tiên còn sống (mục 3.3), cây bẩn, HEAD/nguồn đổi trong lúc build, build lỗi, log đã có |
+| 3 | adapter bị TỪ CHỐI: tên do bộ vẽ báo là adapter phần mềm (WARP/llvmpipe/lavapipe) hay không chứa `RTX 5060`, chạy với `--software`, hay dòng config tuyên bố điều bộ vẽ không cho biết (backend khác `unverified`, trường của một lần chọn adapter riêng). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
 | 5 | khoá GPU đổi hay mất giữa lượt (`LOCK_CHECK` ghi nội dung khác thẻ) |
+| 6 | không thu hồi được một tiến trình con sau khi dừng nó: sau quá hạn, driver dừng cây tiến trình rồi chờ tối đa 30 s (`REAP_TIMEOUT`); hết hạn thì dừng lượt, thông báo nêu pid và lỗi của `taskkill`/`kill`. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
+| 7 | HEAD hay SHA-256 nguồn đổi giữa lượt (mục 3.0) |
 
 ### 3.4 Kết luận
 
@@ -210,7 +219,9 @@ python changes/WP-PATH-perf-rtx/parse.py --verdict $R/rtx-P1.log $R/rtx-P2.log -
 Mã thoát và dòng cần đọc:
 
 - **0**: log hợp lệ. Đọc dòng `VERDICT=CHỈ_DỮ_LIỆU ...` (không hàng nào có kết luận, mục 1), các dòng `RTX_VERDICT`
-  (tình trạng số liệu của bốn hàng ở hai lượt) và `RTX_DATA` (số).
+  (tình trạng số liệu của bốn hàng ở hai lượt) và `RTX_DATA` (số). Dòng VERDICT kết thúc bằng định danh GPU của cặp
+  lượt: `adapter=<tên do bộ vẽ báo> identity=renderer_name backend=unverified burst_identity=none`. Báo cáo ghi nguyên
+  như vậy: tên adapter là tên do bộ vẽ báo, backend không xác minh, phần burst không có định danh (mục 7).
 - **1**: có ô D (số tất định lệch giữa các vòng). Khoá bị ảnh hưởng có `det=1`, hàng là `THIẾU_VÒNG`; báo kèm các dòng
   `PATH_DETERMINISTIC_DIFF`.
 - **2**: log bị từ chối (`PARSE_ERROR ... [mã ô]`). Lượt đó không dùng. Chạy lại lượt mới vào thư mục mới, không sửa log.
@@ -286,8 +297,9 @@ Vá ngoài repo thì mã đo không qua CI (fmt, clippy, build), và PM phải d
 `crates/macon-engine/examples/frame_report.rs` và chỉ THÊM:
 
 - **`--msaa off|x4|auto`** cho `path` và `path-gpu`. Mặc định `off`. Khi có cờ, `path` in thêm một dòng `PATHG config`
-  (adapter, backend, loại thiết bị, driver, có timestamp không, cờ `--software`, `same_name`) sau tiêu đề. Không có cờ thì đầu ra của
-  `path` giống từng byte như trước; kit Linux gọi `path` không có cờ.
+  (`adapter` = tên do bộ vẽ offscreen báo qua `adapter_name`, `backend=unverified`, cờ `--software`) sau tiêu đề, và
+  trước dòng của mỗi kịch bản burst một dòng `PATHG burst scenario=B<k> adapter=unverified backend=unverified`. Không
+  có cờ thì đầu ra của `path` giống từng byte như trước; kit Linux gọi `path` không có cờ (và bỏ qua mọi dòng `PATHG`).
 - **Chế độ mới `path-gpu`**: cảnh `blank` và ba cảnh `H1`, `H2`, `H3` của `path`. Mức `GpuTimings`, scale 1,5,
   5 + 200 + ≤ 8 khung mỗi cảnh. In `PATHG config`, một dòng `PATHG gpu` mỗi cảnh mỗi vòng (đủ danh sách mẫu GPU), rồi
   `PATHG done`. `--adapter-only` chỉ in `PATHG config` và `PATHG done`; driver dùng nó để kiểm adapter trước khi đo.
@@ -314,19 +326,34 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   Windows. Đổi phiên bản Python lớn có thể làm hỏng nó; khi đó driver dừng với lỗi chứ không ghi số sai.
 - **Timestamp query** đo thời gian của các lượt vẽ có `GpuTimings`, không gồm present hay compositor. Đó là đại lượng mà
   mục 7 đăng ký ("đo bằng `GpuTimings`").
-- **Adapter**: driver từ chối adapter phần mềm. Nhưng `wgpu` có thể chọn GPU tích hợp trên laptop hai GPU; khi đó lượt bị
-  từ chối với `device_type=IntegratedGpu`. Sửa bằng cài đặt "High performance GPU" của Windows cho `frame_report.exe`
-  hay `python.exe`, rồi chạy lại.
-- **Định danh adapter lấy gián tiếp**: API công khai của `OffscreenRenderer` chỉ cho TÊN adapter, và việc này không thêm
-  `pub`. `frame_report` vì thế chọn adapter riêng với đúng tuỳ chọn của bộ vẽ (`test_run.py` ghim hai đoạn nguồn trùng
-  nhau) để lấy backend, loại thiết bị, vendor, device, driver, timestamp. Định danh này chỉ được tin khi: hai lần chọn
-  độc lập cho cùng `AdapterInfo` (khác ⇒ `frame_report` lỗi); tên trùng tên của bộ vẽ [adapter.same]; và đúng một
-  adapter mà wgpu liệt kê có tên đó ở backend đó (`same_name` = 1, [adapter.unique]). Máy có hai GPU cùng tên cùng
-  backend bị từ chối (mã 3) thay vì ghi định danh có thể của GPU kia. Còn lại một giả thiết không kiểm được: wgpu chọn
-  adapter tất định trong một tiến trình (bộ vẽ và lần chọn riêng chạy trong cùng tiến trình, cùng tuỳ chọn).
+- **Adapter**: driver từ chối adapter phần mềm. Nhưng `wgpu` có thể chọn GPU tích hợp trên laptop hai GPU; khi đó tên do
+  bộ vẽ báo không chứa `RTX 5060` và lượt bị từ chối (mã 3). Sửa bằng cài đặt "High performance GPU" của Windows cho
+  `frame_report.exe` hay `python.exe`, rồi chạy lại.
+- **Định danh GPU = tên do bộ vẽ báo; backend không xác minh.** API công khai của bộ vẽ chỉ cho TÊN adapter
+  (`OffscreenRenderer::adapter_name`), và việc này không thêm `pub`. Định danh của lượt là tên đó, lấy từ CHÍNH từng
+  bộ vẽ tham gia đo: bộ vẽ của `ADAPTER_CHECK`, của phần hit/miss/reject mỗi lần chạy `path`, và của mỗi lần chạy
+  `path-gpu`. Parser đòi: tên chứa chuỗi kỳ vọng [adapter.expect], không phải adapter phần mềm [adapter.software], mọi
+  bộ vẽ báo cùng một tên [adapter.stable], hai lượt cùng tên [adapter.pair]. `frame_report` không chọn adapter lần thứ
+  hai: một lần chọn riêng không chứng minh được bộ vẽ đang đo dùng đúng adapter đó. Vì vậy:
+  - backend (DX12/Vulkan), loại thiết bị, driver, vendor và có timestamp không đều KHÔNG được xác minh. Mọi dòng
+    định danh ghi `backend=unverified` [adapter.backend]; dòng VERDICT ghi `backend=unverified`. Adapter không có
+    timestamp chỉ lộ ra ở số liệu: `samples=0`, vòng không dùng được [gpu.valid];
+  - hai adapter cùng tên (cùng card ở hai backend, hay hai card giống nhau) KHÔNG phân biệt được. Log của chúng giống
+    hệt nhau; parser không giả vờ kiểm (`test_same_name_on_two_backends_is_not_distinguishable`);
+  - phần burst (`headless::run`) tạo bộ vẽ riêng, và `Context`, `Image`, `FrameStats` không mang tên adapter: không có
+    đường lấy tên mà không thêm `pub`. Mỗi kịch bản ghi `PATHG burst ... adapter=unverified` [adapter.burst]; phần đó
+    không phải bằng chứng định danh và không dùng cho kết luận về GPU (`burst_identity=none` ở dòng VERDICT).
+
+  Nếu chủ dự án muốn xác minh backend (và định danh của phần burst), cần một accessor công khai, ví dụ
+  `Renderer::adapter_backend()` hay một `adapter_info()` trả bản sao thông tin adapter của bộ vẽ, cộng một đường cho
+  headless. Đó là API công khai mới: đề xuất xin duyệt riêng, không làm trong bộ công cụ này.
+- **Kiểm chủ khoá cần `ps` của MSYS**: driver tìm chính nó trong `ps -l` theo WINPID. Chạy driver từ PowerShell hay
+  cmd (không qua bash của MSYS) thì không có dòng đó và lượt thật bị từ chối (mã 2). Đã thử trên máy dev: chuỗi PPID qua
+  `timeout` và `bash -c` vẫn dẫn về `$$` của bash ngoài cùng; chưa chạy qua `gpu-run.sh` thật.
 - **Huỷ hay lỗi giữa lượt** (Ctrl+C, lỗi đọc ống, lỗi tạo tiến trình bận của thước đo): driver dừng và thu hồi mọi
   tiến trình con đã tạo (Windows: `taskkill /T /F` theo cây PID) rồi mới thoát. Log khi đó thiếu `RUN_END` hay
-  `RTX_END`, nên parser từ chối nó.
+  `RTX_END`, nên parser từ chối nó. Mọi lần chờ thu hồi có hạn (`REAP_TIMEOUT` = 30 s); không thu hồi được ⇒ mã 6,
+  thông báo nêu lỗi của `taskkill`/`kill` (không nuốt lỗi).
 - **Chưa kiểm trên Windows thật**: nhánh ctypes, `tasklist`, `powercfg`, `nvidia-smi`, `GetSystemPowerStatus` chỉ được
   viết theo tài liệu API. Test trên home1 (Linux) chạy nhánh giả. Bước 3.1 là lần đầu các nhánh này chạy.
 
@@ -344,7 +371,12 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   riêng nó). Parser phải cho đúng từng dòng `RTX_DATA` của khoá GPU. Các số quanh 0,5 ms và quanh tải 1,0 lõi. Đột
   biến cấu trúc thì mô hình tính lại; đột biến văn bản trên dòng cấu trúc thì phải bị từ chối. Seed: `RTX_PROP_SEED`;
   số ca: `RTX_PROP_SCALE`.
-- `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tích hợp/`same_name` ≠ 1 (exit 3, tên adapter trong log), đoạn
-  chọn adapter của `frame_report` trùng `OffscreenRenderer::new`, cận số vòng (chạy `frame_report` thật ở
-  `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn (không
-  `taskset`, `/proc/`, không ghi/xoá khoá, không ghi đè log), chạy trọn `--fake`.
+- `test_parse.py` (định danh, `IdentityTest`): hai bộ vẽ báo tên khác nhau ⇒ [adapter.stable]; tên không chứa chuỗi
+  kỳ vọng ⇒ [adapter.expect]; phần burst ghi tên hay backend, thiếu dòng `PATHG burst` ⇒ [adapter.burst],
+  [adapter.backend]; hai adapter cùng tên khác backend: không phân biệt được, báo cáo ghi `backend=unverified`.
+- `test_run.py`: lịch, mã hoá, từ chối adapter phần mềm/tên khác/backend được tuyên bố (exit 3, tên adapter trong log),
+  khoá (khoá cũ TRÙNG thẻ mà pid không còn, pid còn sống nhưng không phải tổ tiên ⇒ mã 2), tiến trình con không thu
+  hồi được ⇒ mã 6 trong thời gian có hạn, HEAD/nguồn đổi trong lúc build (mã 2) hay giữa lượt (mã 7), cận số vòng
+  (chạy `frame_report` thật ở `RTX_FRAME_REPORT`, bỏ qua nếu không đặt), luật nguồn (không `taskset`, `/proc/`, không
+  ghi/xoá khoá, không ghi đè log), chạy trọn `--fake`. Test khoá dùng `ps` POSIX của home1; chạy trên Windows ngoài
+  bash của MSYS thì các test cần khoá hợp lệ bị từ chối (đúng thiết kế, mục 7).
