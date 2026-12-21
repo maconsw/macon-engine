@@ -61,7 +61,8 @@ def align8(box, r):
 
 
 def clip_to(box, dst):
-    """`Ŝ = box ∩ D`; giao rỗng (bề rộng hoặc bề cao ≤ 0) ⇒ `None` (cull K-4 của WP-BACKDROP, review Codex r4)."""
+    """`box ∩ D`; giao rỗng (bề rộng hoặc bề cao ≤ 0) ⇒ `None` (review Codex r4). Dùng cho `Ŝ` và cho biên nội dung sau
+    hiệu ứng (K-4)."""
     s = (max(box[0], 0), max(box[1], 0), min(box[2], dst[0]), min(box[3], dst[1]))
     return s if s[2] > s[0] and s[3] > s[1] else None
 
@@ -70,30 +71,37 @@ def size(box):
     return box[2] - box[0], box[3] - box[1]
 
 
-CULLED = dict(path="cull", d=None, r=0, A=None, lvl=0, bhat=0, X=0, total=0, passes=0, reads=0)
+CULLED = dict(path="cull", d=None, r=0, A=None, lvl=0, bhat=0, X=0, total=0, passes=0, reads=0, segments=0,
+              backdrops=0, strip=0)
 
 
-def panel(box, dst, sigma_px, k=0, m_refr=0):
-    """Một lớp backdrop chạy thật ở bậc `k` (P-K, WP-BACKDROP 3.4–3.5).
+def panel(box, dst, sigma_px, k=0, m_refr=0, content=None):
+    """Một lớp backdrop ở bậc `k` (P-K, WP-BACKDROP 3.4–3.5; K-4 của 3.7).
 
-    `m_refr` = `⌈Δmax × scale⌉` của WP-REFRACT (0 khi không khúc xạ). Trả byte target, pass hiệu ứng, lần đọc.
-    `Ŝ = ∅` ⇒ cull (K-4): không chụp, 0 byte, 0 pass, 0 lần đọc.
+    `m_refr` = `⌈Δmax × scale⌉` của WP-REFRACT (0 khi không khúc xạ). `content`: biên nội dung **sau** hiệu ứng (bóng,
+    mép mờ tràn ngoài hình; `None` khi không có nội dung tràn). Trả byte target, pass hiệu ứng, lần đọc, đoạn mới,
+    `backdrops` (`strip` chỉ tính ở ca `Ŝ = ∅`, `None` khi backdrop chạy). `Ŝ = ∅` (K-4, review Codex r5) chỉ bỏ phần thu backdrop: biên nội dung sau hiệu ứng cắt theo đích còn
+    khác rỗng ⇒ đường `tràn` (0 byte, 0 pass, 0 đoạn backdrop; `strip` px của `C'` vẽ như dải tràn); rỗng ⇒ cull.
     """
     s_hat = clip_to(box, dst)
     if s_hat is None:
-        return dict(CULLED)
+        vis = clip_to(content, dst) if content is not None else None
+        if vis is None:
+            return dict(CULLED)
+        return dict(CULLED, path="tràn", strip=size(vis)[0] * size(vis)[1])
     sw, sh = size(s_hat)
     sb = sw * sh
     bhat = 4 * sb
     if sigma_px < 0.25:
         if m_refr == 0:  # đường 3c: không pass, N đọc từ B̂
-            return dict(path="3c", d=None, r=0, A=None, lvl=0, bhat=bhat, X=0, total=bhat, passes=0, reads=2 * sb)
+            return dict(path="3c", d=None, r=0, A=None, lvl=0, bhat=bhat, X=0, total=bhat, passes=0, reads=2 * sb,
+                        segments=1, backdrops=1, strip=None)
         r = m_refr + 1  # đường 3d: +1 vết song tuyến (WP-BACKDROP 3.3)
         a = align8(s_hat, r)
         aw, ah = size(a)
         x = 4 * aw * ah
         return dict(path="3d", d=1, r=r, A=(aw, ah), lvl=0, bhat=bhat, X=x, total=bhat + x, passes=1,
-                    reads=aw * ah + sb * (1 + 4))
+                    reads=aw * ah + sb * (1 + 4), segments=1, backdrops=1, strip=None)
     ds = d_sigma(sigma_px)
     d = min(8, ds * 2 ** k)
     r = reach(sigma_px) + m_refr
@@ -104,7 +112,7 @@ def panel(box, dst, sigma_px, k=0, m_refr=0):
     kk = kernel(sigma_px, d)
     reads = (0 if d == 1 else aw * ah) + 2 * (2 * kk + 1) * lw * lh + sb * (1 + (1 if d == 1 else 4))
     return dict(path="3a" if d == 1 else "3b", d=d, ds=ds, r=r, A=(aw, ah), level=(lw, lh), lvl=lvl, bhat=bhat,
-                X=0, total=lvl + bhat, passes=2 if d == 1 else 3, reads=reads)
+                X=0, total=lvl + bhat, passes=2 if d == 1 else 3, reads=reads, segments=1, backdrops=1, strip=None)
 
 
 def quadrants(w, h):
@@ -406,6 +414,19 @@ def clamp_thickness(th):
     return min(th, MAX_THICKNESS_DP)
 
 
+# Ca của K-4 (WP-BACKDROP 3.7, bảng sinh `table:cull`): (tên, hình `box(S)`, đích, σ px, m_Δ, biên nội dung sau hiệu ứng).
+# Ca 6, 7: hình 40 × 40 ngoài mép phải đích 5 px, `DropShadow` σ 0 dời 12 px (ADR `0019:126`: bóng tràn ngoài hình).
+CULL_CASES = (
+    ("ngoài đích, σ 0", (100, 100, 120, 120), (10, 10), 0, 0, None),
+    ("ngoài đích, σ 24", (100, 100, 120, 120), (10, 10), 24, 0, None),
+    ("ngoài đích, σ 0, m_Δ 16", (100, 100, 120, 120), (10, 10), 0, 16, None),
+    ("toạ độ âm", (-50, -50, -10, -10), (100, 100), 24, 0, None),
+    ("rộng 0", (40, 0, 40, 50), (100, 100), 24, 0, None),
+    ("hình ngoài đích 5 px, bóng dời 12 px vào đích", (105, 20, 145, 60), (100, 100), 24, 0, (93, 20, 145, 60)),
+    ("hình ngoài đích 5 px, bóng dời 12 px ra xa", (105, 20, 145, 60), (100, 100), 24, 0, (105, 20, 157, 60)),
+)
+CULL_KEYS = ("path", "total", "passes", "reads", "segments", "backdrops", "strip")
+
 X17 = [  # (ca, thickness, ior, bevel, dispersion, scale, σ_b = 0?)
     ("1", 12, 1.5, 18, 0, 2, False), ("2", 12, 1.5, 18, 1, 2, False), ("3", 12, 1.5, 18, 0.5, 2, False),
     ("4", 60, 2, 18, 1, 1, False), ("5", 100, 3, 18, 0, 1, False), ("6", 12, 1.5, 0, 1, 2, False),
@@ -508,14 +529,9 @@ def compute():
         put(name, (raw, sz, ru(ALIGN, sz)))
     put("ub_slot_stride", ru(ALIGN, layout("EffectParamsBackdrop")[1]))
     put("filter_tail", layout("FilterTail"))
-    # Cull (K-4): lớp có `Ŝ = ∅` (hoàn toàn ngoài đích, hay rộng/cao 0) ⇒ (đường, byte, pass, lần đọc) = ("cull", 0, 0, 0).
-    put("cull_outside", tuple((name,) + tuple(panel(box, dst, sig, 0, m)[k] for k in ("path", "total", "passes", "reads"))
-                              for name, box, dst, sig, m in (
-                                  ("ngoài đích, σ 0", (100, 100, 120, 120), (10, 10), 0, 0),
-                                  ("ngoài đích, σ 24", (100, 100, 120, 120), (10, 10), 24, 0),
-                                  ("ngoài đích, σ 0, m_Δ 16", (100, 100, 120, 120), (10, 10), 0, 16),
-                                  ("toạ độ âm", (-50, -50, -10, -10), (100, 100), 24, 0),
-                                  ("rộng 0", (40, 0, 40, 50), (100, 100), 24, 0))))
+    # K-4 (review Codex r5): `Ŝ = ∅` chỉ bỏ phần thu backdrop; cull khi biên nội dung sau hiệu ứng cắt theo đích cũng rỗng.
+    put("cull_cases", tuple((name,) + tuple(panel(box, dst, sig, 0, m, content)[k] for k in CULL_KEYS)
+                            for name, box, dst, sig, m, content in CULL_CASES))
     # BackdropFilter: 5 f32 + tint (4 f32) + Option<Color> (thẻ 4 + 4 f32), căn 4.
     put("backdrop_filter_bytes", 5 * 4 + 16 + (4 + 16))
     # ColorMatrix của WP-GLASS: [f32; 20].
@@ -719,9 +735,11 @@ PINNED = {
     "rounding_rule_inputs": ((16.0, 16), (24.000000000000004, 25), (20.000000000000004, 21), (7.443609022556393, 8),
                              (0.0, 0), (23.999999999999996, 24)),
     "filter_tail": (352, 352),
-    "cull_outside": (("ngoài đích, σ 0", "cull", 0, 0, 0), ("ngoài đích, σ 24", "cull", 0, 0, 0),
-                     ("ngoài đích, σ 0, m_Δ 16", "cull", 0, 0, 0), ("toạ độ âm", "cull", 0, 0, 0),
-                     ("rộng 0", "cull", 0, 0, 0)),
+    "cull_cases": (("ngoài đích, σ 0", "cull", 0, 0, 0, 0, 0, 0), ("ngoài đích, σ 24", "cull", 0, 0, 0, 0, 0, 0),
+                   ("ngoài đích, σ 0, m_Δ 16", "cull", 0, 0, 0, 0, 0, 0), ("toạ độ âm", "cull", 0, 0, 0, 0, 0, 0),
+                   ("rộng 0", "cull", 0, 0, 0, 0, 0, 0),
+                   ("hình ngoài đích 5 px, bóng dời 12 px vào đích", "tràn", 0, 0, 0, 0, 0, 280),
+                   ("hình ngoài đích 5 px, bóng dời 12 px ra xa", "cull", 0, 0, 0, 0, 0, 0)),
     "mask_order_case": (0.5, (0.3, 0.15, 0.05, 0.5), (0.225, 0.1125, 0.0375, 0.375)),
     "strip_tail_case": ((0.2, 0.2, 0.7, 1.0), (0.4, 0.4, 0.9, 1.0)),
     "x17_case2_factors": ("0.33333333333333337", "36.0", "12.0"),
@@ -861,9 +879,29 @@ def x17_table(r):
                      "`c = Δmax × scale`", "lề `m` kỳ vọng (px)", "ADR", "lề của `backdrop_read`"], rows)
 
 
+def _box(b):
+    return "∅" if b is None else "`(" + ", ".join(str(v).replace("-", "−") for v in b) + ")`"
+
+
+def cull_table(r):
+    """Bảng K-4 của WP-BACKDROP 3.7: mỗi ca của `CULL_CASES`, kết cục và số từ khoá `cull_cases`."""
+    rows = []
+    for (name, box, dst, sig, m, content), res in zip(CULL_CASES, r["cull_cases"]):
+        path, total, passes, reads, seg, nbd, strip = res[1:]
+        vis = clip_to(content, dst) if content is not None else None
+        rows.append([name, _box(box), "{} × {}".format(*dst), vi_g(sig), str(m), "—" if content is None else _box(content),
+                     _box(clip_to(box, dst)),
+                     _box(vis), {"cull": "cull", "tràn": "chỉ `C'` (dải tràn)"}.get(path, path), vi_int(total),
+                     str(passes), vi_int(reads), str(seg), str(nbd), "—" if strip is None else vi_int(strip)])
+    return md_table(["Ca", "hình `box(S)`", "đích", "σ px", "`m_Δ`", "nội dung sau hiệu ứng", "`Ŝ`",
+                     "nội dung ∩ đích", "kết cục", "byte backdrop", "pass backdrop", "lần đọc", "đoạn mới",
+                     "`backdrops`", "px dải tràn"], rows)
+
+
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
 GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
 GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
+GENERATED[("table", "cull")] = ("WP-BACKDROP.md", cull_table)
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
 
@@ -955,7 +993,7 @@ TABLE_EXEMPT = {
     ("WP-BACKDROP.md", "`P`"): ("ký hiệu và định nghĩa, văn xuôi (công thức)", None),
     ("WP-BACKDROP.md", "0"): ("pass của 3.4: cột # là số thứ tự pass, không tính", r"\d"),
     ("WP-BACKDROP.md", "`B̂`"): ("target và khoảng sống, văn xuôi", None),
-    ("WP-BACKDROP.md", "K-1"): ("bảng D-K, văn xuôi", None),
+    ("WP-BACKDROP.md", "K-1"): ("bảng D-K, văn xuôi; ca số của K-4 ở bảng sinh `table:cull` ngay dưới", None),
     ("WP-BACKDROP.md", "F1"): ("phương án lùi, văn xuôi", None),
     ("WP-BACKDROP.md", "DM-K1"): ("damage, văn xuôi", None),
     ("WP-BACKDROP.md", "`FrameStats::backdrops` "): ("bộ đếm, văn xuôi; cột nguồn là số mục", SEC_REF),
@@ -1201,6 +1239,8 @@ MUST_NOT_CONTAIN = [
     (GLASS_MD, "phần còn lại 0), `count: u32`"), (GLASS_MD, "`out = o · M? · filters(C)`"),
     (BACKDROP_MD, "blit src-over `(1, 1, 1, o)` có sẵn"), (BACKDROP_MD, "`mask_radii` (32)"),
     (GLASS_MD, "vì `1,5 × 8` trong `f64` là"), (BACKDROP_MD, "vì `1,5 × 8` trong `f64` là"),
+    # Review Codex r5: K-4 cull cả lớp khi `Ŝ = ∅` (bỏ bóng nhìn thấy).
+    (BACKDROP_MD, "L2 (`Ŝ = ∅`, tức `SKD = ∅`) giữ nguyên: cull"),
 ]
 
 
@@ -1363,8 +1403,8 @@ def _panel_post(fix):
     return f
 
 
-def _panel_no_refr_margin(box, dst, sigma_px, k=0, m_refr=0, **kw):
-    return _ORIG["panel"](box, dst, sigma_px, k, 0 if sigma_px >= 0.25 else m_refr, **kw)
+def _panel_no_refr_margin(box, dst, sigma_px, k=0, m_refr=0, content=None):
+    return _ORIG["panel"](box, dst, sigma_px, k, 0 if sigma_px >= 0.25 else m_refr, content)
 
 
 def _set(p, **kw):
@@ -1407,6 +1447,10 @@ MODEL_MUTANTS = [
     ("diện tích", "align8 làm tròn vào trong", {"align8": _align8_inward}),
     ("diện tích", "A không cộng lề khúc xạ m_Δ", {"panel": _panel_no_refr_margin}),
     ("bảng", "X17: lề cột backdrop_read lệch 1 (hàm sinh bảng)", {"_x17_read_margin": lambda m: m - 1 if m else m}),
+    ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
+     {"panel": lambda box, dst, sig, k=0, m=0, content=None: _ORIG["panel"](box, dst, sig, k, m)}),
+    ("cull", "Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop)",
+     {"panel": _panel_post(lambda p: p["path"] == "tràn" and _set(p, backdrops=1, segments=1))}),
 ]
 
 # Đột biến văn bản có tên: (tệp, neo của khối, chuỗi cũ, chuỗi mới, nhãn). Mỗi cái phải làm bộ kiểm văn bản đỏ.
@@ -1517,7 +1561,7 @@ def main(argv):
     if set(per_table) != {f"{k}:{n}" for k, n in GENERATED}:
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
-    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "phủ ghim", "quét")}
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
         cats[cat][1] += 1
