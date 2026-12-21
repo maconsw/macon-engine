@@ -1842,6 +1842,28 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   `MODEL_CHECK=OK` (số ghim 200/200, bảng 7.4 235/235 bị bắt); `python3 -m unittest discover -s tools -p "test_*.py"` ⇒
   307 test OK; `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3 tools/check_user_docs.py` ⇒ OK; `python3
   tools/check_boundaries.py` ⇒ OK ⇒ `REMOTE_EXIT=0`. Không chạy clippy, `cargo doc`, `cargo test` (không có mã sản phẩm).
+- 2026-12-22: fix10 theo review Codex r10 (2 chặn, 2 nên sửa); vòng cuối, phạm vi hẹp, giữ Q-F1..Q-F10, không mã engine.
+  Kiểm cả 4 phát hiện bằng mã Rust đọc bằng Strix 0.2.12 ở `c1f5059` (`body`, `refs`): đều đúng. Lớp lỗi lặp r6–r10:
+  mô hình chép sai trình tự hay điều kiện của mã thật. (1) Chặn: lần dùng mục có sẵn từ chối ngay khi 36 B chưa vừa,
+  trái I-F4 (b); nay ghim mục, chạy thang (ô rảnh, mục kho rảnh khác, `R`), chỉ bỏ path khi thang không đủ, bỏ ghim vừa
+  thêm (3.1 mục 2 "Ghim và chỗ trong trần", I-F4 (b); test f4 `a_resident_use_runs_the_ladder_before_dropping`; ca
+  Codex: A, B 100 B, ngân sách 200 B ⇒ thu hồi B, dùng A). (2) Chặn: phép nâng lên chỉ kiểm GPU; `Accounting::fits`
+  (`resource/mod.rs:386-391`) kiểm `cpu_ok && gpu ≤ max_gpu_bytes`: thêm phía CPU (36 B instance; lưới không tốn CPU)
+  vào 3.1 mục 2 (2), I-F4 (b2) và mô hình (cả kiểm cấp phát); thang chỉ thả khi phía GPU thiếu (`gpu_short`); test f4
+  `promotion_checks_cpu_and_gpu_budgets`. (3) Lần chờ GPU của mô hình xoá cả khoản chờ của `submitted + 1`: nay chỉ bỏ
+  khoản có mốc ≤ mốc GPU xong; bất biến mới của A.6 "byte wgpu còn giữ theo mốc = đợt chờ trả ở mốc đó"; đột biến
+  `wait_clears_deferred` đỏ ở ca Codex (mục vừa nâng rồi chuyển, rồi `reclaim_textures`). (4) `Room.fits` (A.7) thả ô
+  rảnh theo vòng lặp như `Gpu::instance_fits` (`gpu/draw.rs:1740-1753`) và `Admit` (`gpu/admit.rs:137-152`, `:223-241`),
+  kể cả khi cuối cùng từ chối; chỉ thiếu CPU thì không thả; mọi quyết định của A.7 giữ nguyên, chỉ số list "thả theo thang
+  khác nhau" đổi 129 → 76. Hệ quả quan sát được của tác dụng phụ đó ở khác biệt I-F10 (a), (d) chưa nêu trong Q-F10:
+  câu hỏi Q-F11 (8.2), không tự quyết. Thiết kế lại cách mô hình bám mã: bảng trình tự bước 4.1 (8 thao tác, 26 bước,
+  sinh từ `STEPS`, `--check` so từng ô và tự kiểm 51/51 đột biến bỏ hay đổi chỗ hàng), mô hình chạy theo bảng
+  (`run_steps`, phương thức `thao tác__bước`, tên khớp bảng), bất biến kiểm sau mỗi bước; A.9: 36 ca, 44/44 đột biến
+  bước (bỏ một bước, đổi chỗ hai bước kề nhau) đỏ, 4/4 đột biến có tên (`no_cpu_limit`, `no_gpu_limit`,
+  `wait_clears_deferred`, `release_only_if_enough`) đỏ. Số A.6 đổi vì (1) (lần dùng mục nay có thể thu hồi mục khác):
+  ngẫu nhiên lịch sử trừu tượng nâng lên 5.617 → 5.611, bị bỏ vì ngân sách 3.577 → 3.569; vét cạn (S) 77.606 → 77.307
+  trạng thái, (H) 83.672 → 83.668, (C) 28.173 → 28.170 (số chuỗi không đổi); phần lịch sử `prev`/`cur` ngẫu nhiên
+  không đổi. Việc không đổi hành vi chuyển sang WP triển khai: 8.5.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
