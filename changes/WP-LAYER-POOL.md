@@ -580,7 +580,7 @@ pa4 (GPU ≥ 2.000 cảnh: lớp lồng ≤ 4 tầng, viewport, path; byte vật
 pb1 (CPU ≥ 100.000 thao tác), pc0 (CPU 100.000 chuỗi), pc2 (headless: vòng lặp mô phỏng chỉ sinh khung ở hạn đánh thức hoặc
 khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 40)
+### 6.5 Kit đột biến (≥ 15; dự kiến 41)
 
 | # | Đột biến | Test bắt |
 |---|---|---|
@@ -624,6 +624,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-38 | Damage không mở rộng khi fallback của phần tử đổi giữa hai khung (QC 6.8) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget` |
 | PP-39 | `R` không được ghi khi khung chỉ đổi fallback (đi đường C; QC 6.8) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget` |
 | PP-40 | `texture_budget` trừ thường thay `saturating_sub` (B2-3; Codex r4: số âm ở ngân sách thấp hơn phần giữ) | `texture_budget_saturates_at_zero`; A.4 `[B2 texture_budget]` |
+| PP-41 | Phép nhận chỗ của lớp bỏ vế `R` ở đường retained (ngưỡng thiếu byte `R`; QC 6.8, Codex r4) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget`; A.4 `[QC trần cứng]` |
 
 ### 6.6 Adapter
 
@@ -633,8 +634,8 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 
 | Issue | Đòi hỏi của issue | Đóng khi |
 |---|---|---|
-| #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39 bị bắt; QC 6.8 xanh |
-| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
+| #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39, PP-41 bị bắt; QC 6.8 xanh |
+| #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37, PP-40, PP-41 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
 | #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27 bị bắt |
 
 **Nghiệm thu (chủ dự án, 2026-12-21).** Merge kế hoạch được khi đã ghi quyết định và CI xanh. Merge một bước mã không
@@ -649,18 +650,27 @@ fallback của một phần tử đổi giữa hai khung (vào hay ra) mà ứng
 `R` (retained target) phải được ghi lại; nếu không, `R` giữ ảnh của chất lượng cũ (đường P chỉ vẽ trong damage, đường C giữ
 nguyên `R`).
 
-**Kịch bản QC (chủ dự án).** Một phần tử lớp, ngân sách **đúng ngưỡng** (lớp chỉ vừa khi pool không giữ gì khác), N ≥ 6
-khung liên tiếp; thu hồi ô rảnh và tiến độ GPU theo dãy cố định để `pending_release` (Q-P5) đẩy lớp vào fallback rồi ra
-lại; damage của ứng dụng có ở vài khung, không có ở các khung mà fallback đổi. Sau **mỗi** khung kiểm: (1) damage chứa mọi
-vùng có ảnh đổi so với khung trước, kể cả vùng chỉ đổi vì fallback vào/ra; (2) `R` sau khung bằng ảnh dựng đầy đủ của
-khung (oracle). Mô hình A.4 chạy kịch bản này: dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần, cả hai
-phép kiểm đúng ở mọi khung; hai đột biến đỏ đúng phép kiểm (A.3): "damage không mở rộng khi fallback đổi" (PP-38, nhãn
-`[QC damage]`) và "retained target không đổi khi fallback đổi" (PP-39, nhãn `[QC retained]`).
+**Kịch bản QC (chủ dự án).** Một phần tử lớp trên đường retained (bộ vẽ có `R`). `R` là ô `SceneTarget` thật của pool
+(`ensure_scene`, sổ, pin khi khung đọc/ghi `R`), nên byte của `R` nằm trong mọi nơi đọc B2 (Codex r4: bản trước mô phỏng
+`R` ngoài sổ, ngưỡng thiếu byte `R`). Ngân sách **đúng ngưỡng của đường retained**: lớp chỉ vừa khi pool không giữ gì
+khác ngoài `R` (phần ngoài pool + `R` + một target lớp = ngân sách 10.374.400 B), N ≥ 6 khung liên tiếp; thu hồi ô rảnh
+và tiến độ GPU theo dãy cố định để `pending_release` (Q-P5) đẩy lớp vào fallback rồi ra lại; damage của ứng dụng có ở vài
+khung, không có ở các khung mà fallback đổi. Khi lớp chỉ vừa nếu thả `R` (`FitsAfterShed`), việc thả `R` thuộc Q-P15
+(**chưa quyết**), nên mô hình chạy kịch bản dưới **cả hai** phương án, không chọn: (a) thả `R` chỉ khi thả tạo chỗ ngay
+(`release_gain(R)`, B2-9), không thì từ chối lớp và giữ `R` (đường P); (b) thả `R` như `main` rồi xét lại bằng sổ (byte
+`R` chờ GPU vẫn tính), mất `R` (đường D, rồi F khi `hard_fits` cho tạo lại). Sau **mỗi** khung kiểm: (1) damage chứa mọi
+vùng có ảnh đổi so với khung trước, kể cả vùng chỉ đổi vì fallback vào/ra; (2) `R` sau khung (nếu còn) bằng ảnh dựng đầy
+đủ của khung (oracle); (3) sau mỗi lần cấp (lớp, `R`), byte tính lại từ mảng ô (gồm `pending_release`) không vượt ngân
+sách. Kết quả A.4 (từng khung ở khối A.4): (a): dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; (b):
+dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; ba phép kiểm đúng ở mọi khung của cả hai. Ba đột biến
+đỏ đúng phép kiểm (A.3): "damage không mở rộng khi fallback đổi" (PP-38, nhãn `[QC damage]`), "retained target không đổi
+khi fallback đổi" (PP-39, nhãn `[QC retained]`) và "phép nhận chỗ của lớp bỏ vế `R`" (PP-41, nhãn `[QC trần cứng]`).
 
 Test Rust (GPU, offscreen có `R` qua `OffscreenConfig::with_retained_target`, so ảnh đọc lại sau mỗi khung với ảnh của bộ
 vẽ thứ hai không `R` dựng đầy đủ cùng khung, và damage của bản ghi khung với vùng ảnh đổi): pa2b
 `alias_multi_frame_near_budget` (A1 bật, Q-P13 (a); fallback vào/ra do ô `Idle` ít hơn sau A1 và `set_budget` quanh
-ngưỡng); pb2 `pool_pending_multi_frame_near_budget` (fallback vào/ra do `pending_release`, đúng dãy của A.4). Mỗi test
+ngưỡng); pb2 `pool_pending_multi_frame_near_budget` (fallback vào/ra do `pending_release`, đúng dãy và ngân sách của A.4, `R`
+thật trong sổ; luật thả `R` theo phương án Q-P15 mà chủ dự án chọn, pb2 chờ Q-P15). Mỗi test
 N ≥ 6 khung, ít nhất hai lần vào và hai lần ra fallback (test tự `assert` điều này, không thì kịch bản không kiểm gì).
 
 ## 7. Ngân sách đo (ĐĂNG KÝ TRƯỚC khi đo; quy tắc đo của WP-LAYER 7.3, ABBA 24 vòng, ba kết luận)
@@ -753,7 +763,7 @@ chạy: Q-P6-PM đổi số lần thử theo hạn và thời điểm phục h�
   của nhóm (K0M, Q-P6-PM); phần tử hết thiếu rồi thiếu lại bắt đầu đợt mới (như phần tử có khoá riêng, K1 rồi K2). Phần
   tử vào nhóm muộn có thể nhận ít hơn 6 lượt: chặt hơn Q-P6, chưa đo tác động trên giao diện thật.
 - Hệ quả xuyên khung (P-C12) chỉ tính cho cảnh cố định, ngân sách vô hạn, không thu hồi (A.1 khung 2); ở ngân sách sát
-  (Q-P13 = (a)) chỉ có một dãy 8 khung của QC (A.4, 6.8), chưa phải mọi cảnh; bản Rust ở pa2b/pb2.
+  (Q-P13 = (a)) chỉ có một dãy 8 khung của QC (A.4, 6.8; hai phương án Q-P15), chưa phải mọi cảnh; bản Rust ở pa2b/pb2.
 - Số đoạn tối đa một cha (giới hạn timestamp, P-C4) và chi phí CPU lập hai kế hoạch (N-P5).
 - Cách `claim` tương tác với dựng lại lớp (WP-LAYER 3.6 (iv), `layer_rebuild_keeps_child_target`): suy ra là không đổi gì
   (dựng lại không giữ chỗ lại cho con), kiểm ở pa2a.
@@ -936,8 +946,8 @@ oracle `pool_model.py` đều bị cả hai chế độ bắt; ca Codex r3 của
 2, ra ≥ 2) đúng; tập dòng bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0; (4) đột biến chủ
 ý: ca âm tính của Codex r2 (cột "Hôm nay" của S20 thành 999), ca xoá tiêu đề A.1, đổi **từng** số ghim (kể cả số trong
 nhãn hàng; giá trị không có chữ số thì đổi hoa/thường) và một số mỗi dòng của khối nguyên văn trong bản sao tài liệu
-trong bộ nhớ, mỗi đột biến phải đỏ; bảy đột biến của `retry_model.py` (chạy `--fixed-only`) và mười bốn của
-`ledger_model.py` (mỗi nơi đọc B2, "bỏ bão hoà" của `texture_budget` và hai đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s. Một đột biến
+trong bộ nhớ, mỗi đột biến phải đỏ; bảy đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của
+`ledger_model.py` (mỗi nơi đọc B2, "bỏ bão hoà" của `texture_budget` và ba đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s. Một đột biến
 mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của bất biến mà đột
 biến nhắm tới (vd. `[I-R6 hai phần tử]`, `[B2 hard_fits]`); lỗi khác (`SyntaxError`, `NameError`, lỗi khởi động) là
 "không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex r3). Tự kiểm bộ
@@ -975,7 +985,7 @@ bằng nhau trước và sau `commit`. Bộ ngẫu nhiên 3.000 chuỗi × 60 th
 `commit`, thả `R`, kết thúc lần thử, lần thử bị bỏ trước kết quả scope, GPU xong tới một submit, mất device, bảo trì): sau
 **mỗi** thao tác `assert` I-L6 và mọi nơi đọc, phép dự đoán so với thả thật trên bản sao, `texture_budget`/`hard_fits` ở
 chín mức ngân sách; cuối cùng `assert` mỗi loại trạng thái được phủ (> 0), gồm lần kiểm ở ngân sách không vượt phần
-cố định + pool. QC nhiều khung: 6.8. Mỗi `assert` mang nhãn (`[B2 …]`, `[QC …]`) để bộ đột biến kiểm đúng phép
+cố định + pool. QC nhiều khung: 6.8 (`R` thật trong sổ, chạy dưới cả hai phương án Q-P15, một dòng mỗi khung). Mỗi `assert` mang nhãn (`[B2 …]`, `[QC …]`) để bộ đột biến kiểm đúng phép
 kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
@@ -988,5 +998,22 @@ texture_budget: ngân sách 0, cố định + pool 9974400 (thấp hơn) ⇒ 0
 cấp R sau đuổi ô rảnh, GPU chưa xong: hard_fits False (công thức hôm nay True); sau complete_up_to: True
 R Pending(HeldGrant): total 9374400 scene 8294400 trước commit, total 9374400 scene 8294400 sau commit; held_without_scene 2080000 cả hai
 sổ ngẫu nhiên: trạng thái 180000, có Pending(HeldGrant) 71530, R Pending 22676, có pending_release 60756, có ô rảnh 80544 (GPU chưa xong 63245), evict_idle trước commit 1309, lần kiểm ở ngân sách không vượt phần cố định + pool 736286
-QC nhiều khung sát ngưỡng: 8 khung, chất lượng FfFFffFF, fallback vào 2 ra 2; damage và R khớp ảnh đầy đủ ở mọi khung
+QC (a) khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
+QC (a) khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
+QC (a) khung 2: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
+QC (a) khung 3: thu hồi 1, GPU xong 0, damage ứng dụng 0; lớp F, R có, đường P, damage 0; byte tính 10374400
+QC (a) khung 4: thu hồi 0, GPU xong 0, damage ứng dụng ∅; lớp f, R có, đường P, damage 2–4; byte tính 10374400
+QC (a) khung 5: thu hồi 0, GPU xong 1, damage ứng dụng 6; lớp f, R có, đường P, damage 6; byte tính 10374400
+QC (a) khung 6: thu hồi 1, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường P, damage 2–4; byte tính 10374400
+QC (a) khung 7: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường C, damage ∅; byte tính 10374400
+QC nhiều khung sát ngưỡng, Q-P15 (a): 8 khung, ngân sách 10374400 (ngoài pool + R + lớp), chất lượng FfFFffFF, fallback vào 2 ra 2; damage, R và trần khớp ở mọi khung
+QC (b) khung 0: thu hồi 1, GPU xong 0, damage ứng dụng 0–7; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
+QC (b) khung 1: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp f, R thả, đường D, damage 0–7; byte tính 10374400
+QC (b) khung 2: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
+QC (b) khung 3: thu hồi 1, GPU xong 0, damage ứng dụng 0; lớp F, R có, đường P, damage 0; byte tính 10374400
+QC (b) khung 4: thu hồi 0, GPU xong 0, damage ứng dụng ∅; lớp f, R thả, đường D, damage 0–7; byte tính 10374400
+QC (b) khung 5: thu hồi 0, GPU xong 1, damage ứng dụng 6; lớp f, R không, đường D, damage 0–7; byte tính 10374400
+QC (b) khung 6: thu hồi 1, GPU xong 1, damage ứng dụng ∅; lớp F, R tạo, đường F, damage 0–7; byte tính 10374400
+QC (b) khung 7: thu hồi 0, GPU xong 1, damage ứng dụng ∅; lớp F, R có, đường C, damage ∅; byte tính 10374400
+QC nhiều khung sát ngưỡng, Q-P15 (b): 8 khung, ngân sách 10374400 (ngoài pool + R + lớp), chất lượng FfFFffFF, fallback vào 2 ra 2; damage, R và trần khớp ở mọi khung
 ```

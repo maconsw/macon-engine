@@ -131,16 +131,19 @@ LEDGER_PATTERNS = [
     ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
      r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+), lần kiểm ở ngân sách không vượt '
      r'phần cố định \+ pool (\d+)'),
-    ('qc', r'QC nhiều khung sát ngưỡng: (\d+) khung, chất lượng ([Ff]+), fallback vào (\d+) ra (\d+); damage và R khớp ảnh '
-     r'đầy đủ ở mọi khung'),
+    ('qc_frame', r'QC \((a|b)\) khung (\d+): thu hồi (\d), GPU xong (\d), damage ứng dụng ([^;]+); lớp ([Ff]), '
+     r'R (tạo|có|thả|không), đường ([PCFD]), damage ([^;]+); byte tính (\d+)'),
+    ('qc', r'QC nhiều khung sát ngưỡng, Q-P15 \((a|b)\): (\d+) khung, ngân sách (\d+) \(ngoài pool \+ R \+ lớp\), chất '
+     r'lượng ([Ff]+), fallback vào (\d+) ra (\d+); damage, R và trần khớp ở mọi khung'),
 ]
+LEDGER_COUNT = {'texture_budget': 6, 'qc_frame': 16, 'qc': 2}
 
 
 def parse_ledger(lines):
     got, unknown = parse(lines, LEDGER_PATTERNS)
     v = {'unknown': unknown, 'problems': []}
     for name, _ in LEDGER_PATTERNS:
-        want = 6 if name == 'texture_budget' else 1
+        want = LEDGER_COUNT.get(name, 1)
         if len(got.get(name, [])) != want:
             v['problems'].append('ledger_model: dòng %r xuất hiện %d lần (phải %d)' % (name, len(got.get(name, [])), want))
     if v['problems']:
@@ -149,8 +152,13 @@ def parse_ledger(lines):
     v['r_after_evict'] = got['r_after_evict'][0].groups()
     v['r_pending'] = tuple(int(x) for x in got['r_pending'][0].groups())
     v['suite'] = tuple(int(x) for x in got['suite'][0].groups())
-    m = got['qc'][0]
-    v['qc'] = (int(m.group(1)), m.group(2), int(m.group(3)), int(m.group(4)))
+    v['qc'] = {m.group(1): (int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5)), int(m.group(6)))
+               for m in got['qc']}
+    v['qc_frame'] = {}
+    for m in got['qc_frame']:
+        v['qc_frame'].setdefault(m.group(1), []).append((int(m.group(2)),) + m.groups()[2:9] + (int(m.group(10)),))
+    if sorted(v['qc']) != ['a', 'b'] or any([r[0] for r in v['qc_frame'].get(k, [])] != list(range(8)) for k in 'ab'):
+        v['problems'].append('ledger_model: QC phải có hai luật (a), (b), mỗi luật khung 0..7 %r' % sorted(v['qc']))
     return v
 
 
@@ -465,6 +473,8 @@ LEDGER_MUTANTS = [
      '[QC damage]'),
     ('QC: retained target không đổi khi fallback đổi (PP-39)', 'WRITE_R_ON_FALLBACK = True',
      'WRITE_R_ON_FALLBACK = False', '[QC retained]'),
+    ('QC: phép nhận chỗ của lớp bỏ vế R (ngưỡng thiếu byte R, Codex r4, PP-41)', 'SCENE_IN_ADMISSION = True',
+     'SCENE_IN_ADMISSION = False', '[QC trần cứng]'),
 ]
 LEDGER_INVALID = [
     ('hỏng cú pháp', 'R_BYTES = 1920', 'R_BYTES = = 1920'),
@@ -557,9 +567,9 @@ def main(argv):
         pre.append('ca Codex r3 (cấp R sau đuổi ô rảnh) %r khác (False, True, True)' % (lg['r_after_evict'],))
     if min(lg['suite']) == 0:
         pre.append('sổ ngẫu nhiên: có trạng thái không được phủ %r' % (lg['suite'],))
-    qn, qs, qin, qout = lg['qc']
-    if qn < 6 or qin < 2 or qout < 2:
-        pre.append('QC nhiều khung: %r không đủ N ≥ 6, vào ≥ 2, ra ≥ 2' % (lg['qc'],))
+    for rule, (qn, qmax, qs, qin, qout) in sorted(lg['qc'].items()):
+        if qn < 6 or qin < 2 or qout < 2:
+            pre.append('QC nhiều khung (%s): %r không đủ N ≥ 6, vào ≥ 2, ra ≥ 2' % (rule, lg['qc'][rule]))
     rows = model_rows()
     if set(r['cover']) != set(rows) or min(r['cover'].values()) == 0:
         pre.append('phủ dòng R-E %r khác ROWS %r hoặc có dòng 0' % (r['cover'], rows))
@@ -671,8 +681,11 @@ def main(argv):
         para('- **Phần tử** =', 'SEEN_MAX = {}', str(seen)),
         para('- **Phần tử** =', 'phần tử thứ {} trở đi', str(seen + 1)),
         para('**Kiểm của B2.**', '(A.4: {} trạng thái, 0 vi phạm', vn_int(lg['suite'][0])),
-        para('**Kịch bản QC (chủ dự án).**', 'dãy {} khung, chất lượng `{}`, fallback vào {} lần, ra {} lần', str(qn), qs,
-             str(qin), str(qout)),
+        para('**Kịch bản QC (chủ dự án).**', 'ngân sách {} B', vn_int(lg['qc']['a'][1])),
+        para('**Kịch bản QC (chủ dự án).**', '(a): dãy {} khung, chất lượng `{}`, fallback vào {} lần, ra {} lần',
+             str(lg['qc']['a'][0]), lg['qc']['a'][2], str(lg['qc']['a'][3]), str(lg['qc']['a'][4])),
+        para('**Kịch bản QC (chủ dự án).**', '(b): dãy {} khung, chất lượng `{}`, fallback vào {} lần, ra {} lần',
+             str(lg['qc']['b'][0]), lg['qc']['b'][2], str(lg['qc']['b'][3]), str(lg['qc']['b'][4])),
     ]
     # Ca chuyển nhóm in ra phải là đúng ba ca kế hoạch nêu (65/1/24.000, 80/8/24.000, 80/16/3.500).
     if sorted(mv) != [(65, 1, 24000), (80, 8, 24000), (80, 16, 3500)]:

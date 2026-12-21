@@ -443,11 +443,23 @@ def fixed_cases():
 
 
 # ---- QC nhiều khung sát ngưỡng (yêu cầu chủ dự án 2026-12-21 kèm Q-P13 (a); kế hoạch 6.8) ----
-# Một dải 8 ô màn hình; phần tử lớp phủ ô 2..4, cần một target T_BYTES. Ngân sách ĐÚNG ngưỡng: lớp chỉ vừa khi pool không
-# giữ gì khác (MAX = phần ngoài pool + T_BYTES). Thu hồi ô rảnh (EVICT) và tiến độ GPU (COMPLETE) theo dãy cố định làm
-# pending_release (Q-P5) đẩy lớp vào fallback rồi ra lại qua các khung. Mỗi khung: oracle = ảnh dựng đầy đủ của khung;
-# kiểm (1) damage phủ mọi ô có ảnh đổi so với khung trước (kể cả ô chỉ đổi vì fallback vào/ra) và (2) `R` (retained
-# target, đường P: ngoài damage giữ nguyên) bằng oracle sau khung.
+# Đường retained (bộ vẽ có `R`): `R` là ô `SceneTarget` THẬT của pool (`ensure_scene`, sổ, pin khi khung đọc/ghi `R`), nên
+# byte của `R` nằm trong mọi nơi đọc (Codex r4: bản trước dùng `r_img` giả, không `ensure_scene`, ngân sách thiếu vế `R`).
+# Một dải 8 ô màn hình; phần tử lớp phủ ô 2..4, cần một target T_BYTES. Ngân sách ĐÚNG ngưỡng của đường retained: lớp chỉ
+# vừa khi pool không giữ gì khác ngoài `R` (MAX = phần ngoài pool + R_BYTES + T_BYTES). Mỗi khung:
+#  1. nhận chỗ của lớp lúc dựng (`R` chưa pin): ô rảnh cùng khoá ⇒ dùng lại; `R` sống ⇒ `admission(held, scene = R, T)`
+#     (B2-2, B2-9): Fits ⇒ cấp; FitsAfterShed/NoFit ⇒ luật thả `R` của Q-P15 (CHƯA QUYẾT, mô hình chạy CẢ HAI):
+#     (a) thả `R` chỉ khi thả tạo chỗ NGAY (`release_gain(R)`, B2-9), không thì từ chối, giữ `R`; (b) thả `R` như `main`
+#     (FitsAfterShed, hoặc NoFit thiếu vì `R`), rồi xét lại bằng sổ (byte `R` chờ GPU vẫn tính, Q-P5); `R` vắng ⇒ nhánh
+#     "R vắng" (`held + T ≤ max`);
+#  2. chọn đường (`choose_path`): `R` sống ⇒ P (vẽ trong damage, `LoadOp::Load`) hoặc C (damage rỗng, `R` không đổi);
+#     `R` vắng ⇒ `hard_fits(R)` (B2-4) ⇒ tạo `R` (`ensure_scene`), đường F (vẽ đủ vào `R`), không vừa ⇒ D (vẽ thẳng,
+#     không `R`);
+#  3. oracle = ảnh dựng đầy đủ của khung; kiểm (1) damage phủ mọi ô có ảnh đổi so với khung trước (kể cả ô chỉ đổi vì
+#     fallback vào/ra), (2) `R` sau khung (nếu còn) bằng oracle, (3) sau mỗi lần cấp, byte tính (oracle, từ mảng ô)
+#     không vượt trần (QĐ-4, Q-P5: pending_release vẫn tính);
+#  4. submit, commit, end_frame; thu hồi ô rảnh (EVICT) và tiến độ GPU (COMPLETE) theo dãy cố định làm pending_release
+#     (Q-P5) đẩy lớp vào fallback rồi ra lại.
 CELLS = 8
 ELEM = set(range(2, 5))
 EVICT = [1, 0, 0, 1, 0, 0, 1, 0]
@@ -455,35 +467,92 @@ COMPLETE = [0, 1, 1, 0, 0, 1, 1, 1]
 APP_DAMAGE = [set(range(CELLS)), set(), set(), {0}, set(), {6}, set(), set()]
 EXPAND_ON_FALLBACK = True  # đột biến False: damage không mở rộng khi fallback đổi
 WRITE_R_ON_FALLBACK = True  # đột biến False: khung chỉ đổi fallback đi đường C, `R` không đổi
+SCENE_IN_ADMISSION = True  # đột biến False: phép nhận chỗ của lớp bỏ vế `R` (ngưỡng của bản trước, Codex r4)
 
 
-def frames_qc(stats):
+def cells(s):
+    """Tập ô ⇒ chữ gọn: '∅', '0–7', '2–4', '0, 2–4'."""
+    s, out = sorted(s), []
+    while s:
+        a = b = s.pop(0)
+        while s and s[0] == b + 1:
+            b = s.pop(0)
+        out.append(str(a) if a == b else '%d–%d' % (a, b))
+    return ', '.join(out) or '∅'
+
+
+def cap_ok(p, k, what):
+    """Trần cứng sau một lần cấp: byte tính (oracle, Σ mảng ô gồm pending_release) + phần ngoài pool ≤ ngân sách."""
+    total = oracle(p)[0]
+    assert OUTSIDE + total <= MAX, ('[QC trần cứng]', k, what, OUTSIDE + total, MAX)
+
+
+def admit_layer(p, rule):
+    """Nhận chỗ của lớp lúc dựng. Trả (chất lượng, đã thả `R`)."""
+    if any(p.slots[sid].size == T_BYTES for sid in p.idle_unpinned()):
+        p.acquire(T_BYTES)  # ô rảnh cùng khoá: không thêm byte
+        return 'F', False
+    held = r_held_without_scene(p)
+    if p.scene_id is None:
+        if admission(held, 0, T_BYTES) == 'Fits':
+            p.acquire(T_BYTES)
+            return 'F', False
+        return 'f', False
+    scene = R_BYTES if SCENE_IN_ADMISSION else 0
+    verdict = admission(held, scene, T_BYTES)
+    if verdict == 'Fits':
+        p.acquire(T_BYTES)
+        return 'F', False
+    if rule == 'a':
+        gain = r_scene_gain(p)
+        shed = admission(sat_add(held, R_BYTES - gain), 0, T_BYTES) == 'Fits'
+    else:
+        shed = verdict == 'FitsAfterShed' or admission(held, 0, T_BYTES) == 'Fits'
+    if not shed:
+        return 'f', False
+    p.shed_scene()
+    if admission(r_held_without_scene(p), 0, T_BYTES) == 'Fits':
+        p.acquire(T_BYTES)
+        return 'F', True
+    return 'f', True
+
+
+def frames_qc(stats, rule):
+    """Kịch bản QC dưới luật thả `R` `rule` ∈ {'a', 'b'} của Q-P15. Trả (dòng mỗi khung, chất lượng, vào, ra)."""
     global MAX
-    saved, MAX = MAX, OUTSIDE + T_BYTES
+    saved, MAX = MAX, OUTSIDE + R_BYTES + T_BYTES
     try:
         p = Pool()
-        r_img, version, prev_q, prev_img, qs = [None] * CELLS, [0] * CELLS, None, None, []
+        version, prev_q, prev_img, r_img, qs, rows = [0] * CELLS, None, None, None, [], []
         for k in range(len(EVICT)):
             for c in APP_DAMAGE[k]:
                 version[c] += 1
-            # Nhận chỗ của lớp (công thức mới): ô rảnh cùng khoá thì không thêm byte, không thì cần T_BYTES.
-            reuse = [sid for sid in p.idle_unpinned() if p.slots[sid].size == T_BYTES]
-            if reuse or r_held_without_scene(p) + T_BYTES <= MAX:
-                p.acquire(T_BYTES)
-                q = 'F'
-            else:
-                q = 'f'
+            q, shed = admit_layer(p, rule)
+            cap_ok(p, k, 'lớp')
+            if shed:
+                r_img = None  # `R` đã thả: nội dung mất
             qs.append(q)
             img = [(version[c], q if c in ELEM else None) for c in range(CELLS)]
-            damage = set(APP_DAMAGE[k])
-            if EXPAND_ON_FALLBACK and q != prev_q:
-                damage |= ELEM
             changed = set(range(CELLS)) if prev_img is None else {c for c in range(CELLS) if img[c] != prev_img[c]}
-            assert changed <= damage, ('[QC damage]', k, sorted(changed - damage))
-            if WRITE_R_ON_FALLBACK or APP_DAMAGE[k]:
-                for c in damage:
-                    r_img[c] = img[c]
-            assert r_img == img, ('[QC retained]', k, r_img, img)
+            if p.scene_id is not None:
+                p.ensure_scene()  # pin `R` (khung đọc/ghi `R`)
+                damage = set(APP_DAMAGE[k])
+                if EXPAND_ON_FALLBACK and q != prev_q:
+                    damage |= ELEM
+                path = 'P' if damage else 'C'
+                assert changed <= damage, ('[QC damage]', rule, k, sorted(changed - damage))
+                if WRITE_R_ON_FALLBACK or APP_DAMAGE[k]:
+                    for c in damage:
+                        r_img[c] = img[c]
+            elif r_hard_fits(p, r_rest(p), R_BYTES):
+                p.ensure_scene()  # `R` mới: Pending(HeldGrant) tới commit cuối lần thử
+                cap_ok(p, k, 'R')
+                path, damage, r_img = 'F', set(range(CELLS)), list(img)
+            else:
+                path, damage = 'D', set(range(CELLS))
+            if p.scene_id is not None:
+                assert r_img == img, ('[QC retained]', rule, k, r_img, img)
+            held = r_gpu_bytes_held(p)
             p.submit()
             p.commit_all()
             p.end_frame()
@@ -492,11 +561,13 @@ def frames_qc(stats):
             if COMPLETE[k]:
                 p.complete_up_to(p.submits)
             check_all(p, stats)
+            r_state = 'thả' if shed else 'tạo' if path == 'F' else 'có' if p.scene_id is not None else 'không'
+            rows.append((k, EVICT[k], COMPLETE[k], cells(APP_DAMAGE[k]), q, r_state, path, cells(damage), held))
             prev_q, prev_img = q, img
         into = sum(1 for a, b in zip(qs, qs[1:]) if a == 'F' and b == 'f')
         out = sum(1 for a, b in zip(qs, qs[1:]) if a == 'f' and b == 'F')
-        assert len(qs) >= 6 and into >= 2 and out >= 2, ('[QC kịch bản]', qs)
-        return ''.join(qs), into, out
+        assert len(qs) >= 6 and into >= 2 and out >= 2, ('[QC kịch bản]', rule, qs)
+        return rows, ''.join(qs), into, out
     finally:
         MAX = saved
 
@@ -508,9 +579,14 @@ def main():
           '(GPU chưa xong %d), evict_idle trước commit %d, lần kiểm ở ngân sách không vượt phần cố định + pool %d'
           % (st['states'], st['grant'], st['scene_grant'], st['pending'], st['idle'], st['idle_gpu_busy'],
              st['evict_before_commit'], st['budget_le_held']))
-    qs, into, out = frames_qc(st)
-    print('QC nhiều khung sát ngưỡng: %d khung, chất lượng %s, fallback vào %d ra %d; damage và R khớp ảnh đầy đủ ở mọi khung'
-          % (len(qs), qs, into, out))
+    for rule in ('a', 'b'):
+        rows, qs, into, out = frames_qc(st, rule)
+        for row in rows:
+            print('QC (%s) khung %d: thu hồi %d, GPU xong %d, damage ứng dụng %s; lớp %s, R %s, đường %s, damage %s; '
+                  'byte tính %d' % ((rule,) + row))
+        print('QC nhiều khung sát ngưỡng, Q-P15 (%s): %d khung, ngân sách %d (ngoài pool + R + lớp), chất lượng %s, '
+              'fallback vào %d ra %d; damage, R và trần khớp ở mọi khung'
+              % (rule, len(qs), OUTSIDE + R_BYTES + T_BYTES, qs, into, out))
 
 
 if __name__ == '__main__':
