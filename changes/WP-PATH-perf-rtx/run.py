@@ -1,9 +1,11 @@
 """Driver đo GPU thật của WP-PATH b9 trên Windows (issue #177; tài liệu `changes/WP-PATH-perf-rtx.md`).
 
 Chạy MỘT lượt đo trong khoá `gpu.lock` mà PM đã giữ bằng `pm/tools/gpu-run.sh`; driver KHÔNG lấy, tạo hay xoá khoá nào.
-gpu-run.sh xuất `MACON_GPU_LOCK` (đường dẫn khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`), và ghi
-đúng thẻ đó làm nội dung tệp khoá. Lượt thật chỉ chạy khi tệp khoá có VÀ nội dung (bỏ khoảng trắng cuối) = thẻ: khoá cũ
-(thẻ của lượt trước), khoá của tiến trình khác, thiếu biến hay tệp tuỳ ý đều bị từ chối (mã 2). Driver đọc lại khoá
+gpu-run.sh xuất `MACON_GPU_LOCK` (đường dẫn khoá) và `MACON_GPU_LOCK_TAG` (thẻ `gpu-<tên> HH:MM:SS pid=<pid>`, `pid` là
+`$$` của chính gpu-run.sh), và ghi đúng thẻ đó làm nội dung tệp khoá. Lượt thật chỉ chạy khi tệp khoá có, nội dung (bỏ
+khoảng trắng cuối) = thẻ, VÀ tiến trình `pid` của thẻ còn sống và là tổ tiên của driver (bảng tiến trình của `ps`; trên
+Windows là `ps` của MSYS, cùng không gian pid với `$$`): khoá cũ (kể cả khi nội dung trùng biến môi trường mà gpu-run.sh
+của nó đã chết), khoá của tiến trình khác, thiếu biến hay tệp tuỳ ý đều bị từ chối (mã 2). Driver đọc lại khoá
 trước vòng đầu, sau mỗi vòng và cuối lượt (dòng `LOCK_CHECK`); khoá đổi hay mất giữa lượt (driver khác chạy cùng lúc,
 khoá bị xoá) ⇒ dừng, mã 5. Thẻ ghi ở `RTX_META lock_tag=` để parser kiểm. Ghi dữ liệu THÔ: đầu ra stdout
 nguyên văn của mỗi lần chạy `frame_report` (từng byte, kèm SHA-256 để parser kiểm), metadata của máy và tải nền.
@@ -528,11 +530,60 @@ def read_lock(path):
         return None
 
 
+def process_table():
+    """`({pid: pid cha}, pid của driver)` trong CÙNG không gian pid với `$$` của gpu-run.sh, hay None nếu không đọc
+    được. Windows: `ps -l` của MSYS (cột PID, PPID, PGID, WINPID; tiến trình Windows gốc như python.exe do bash của MSYS
+    tạo cũng có dòng, WINPID = pid Windows của nó), driver là dòng có WINPID = `os.getpid()`; không có dòng đó (driver
+    không chạy từ bash của MSYS) ⇒ pid của driver là None. Nơi khác: `ps -A -o pid=,ppid=` (POSIX), driver là
+    `os.getpid()`. Không dùng `/proc`."""
+    win = sys.platform == "win32"
+    out = capture(["ps", "-l"] if win else ["ps", "-A", "-o", "pid=,ppid="])
+    if out is None:
+        return None
+    table, me = {}, None if win else os.getpid()
+    for line in out.splitlines()[1 if win else 0:]:
+        cols = line.split()
+        if cols and not cols[0].isdigit():  # cột trạng thái một chữ của `ps -l` (MSYS) ở đầu dòng, nếu có
+            cols = cols[1:]
+        try:
+            pid, ppid = int(cols[0]), int(cols[1])
+            winpid = int(cols[3]) if win else None
+        except (IndexError, ValueError):
+            return None
+        table[pid] = ppid
+        if win and winpid == os.getpid():
+            me = pid
+    return table, me
+
+
+def lock_owner_problem(tag):
+    """Mục 4 của Codex pathb9rtx-r2: thẻ đúng nội dung chưa đủ (một khoá cũ có thể trùng biến môi trường). Tiến trình
+    `pid=` của thẻ (`$$` của gpu-run.sh) phải còn sống VÀ là tổ tiên (cha, ông...) của driver. Trả lý do (chữ) hay
+    None."""
+    pid = int(tag.rsplit("pid=", 1)[1])
+    result = process_table()
+    if result is None:
+        return "không đọc được bảng tiến trình (`ps`): không kiểm được tiến trình giữ khoá"
+    table, me = result
+    if pid not in table:
+        return f"tiến trình giữ khoá pid={pid} không còn chạy (khoá cũ bị bỏ lại)"
+    if me is None:
+        return "không thấy driver trong bảng tiến trình của `ps` (driver phải chạy từ gpu-run.sh, qua bash của MSYS)"
+    seen, p = {me}, table.get(me)
+    while p is not None and p not in seen:
+        if p == pid:
+            return None
+        seen.add(p)
+        p = table.get(p)
+    return f"tiến trình pid={pid} còn chạy nhưng không phải tổ tiên của driver (không phải gpu-run.sh của lượt này)"
+
+
 def check_lock(args):
-    """Khoá GPU của lượt (mục 2 của Codex pathb9rtx-r1). Trả thẻ (chuỗi), hay None khi `--fake` chạy ngoài khoá (không có
-    `MACON_GPU_LOCK_TAG`). Lượt thật: thiếu `MACON_GPU_LOCK` hay `MACON_GPU_LOCK_TAG`, thẻ sai dạng, không có tệp khoá,
-    hay nội dung tệp khoá khác thẻ (khoá cũ, khoá của tiến trình khác, tệp tuỳ ý) ⇒ `Stop(2)`. `--fake` có thẻ thì kiểm
-    y như lượt thật (để thử đường khoá trong gpu-run.sh mà không cần GPU)."""
+    """Khoá GPU của lượt (mục 2 của Codex pathb9rtx-r1, mục 4 của r2). Trả thẻ (chuỗi), hay None khi `--fake` chạy ngoài
+    khoá (không có `MACON_GPU_LOCK_TAG`). Lượt thật: thiếu `MACON_GPU_LOCK` hay `MACON_GPU_LOCK_TAG`, thẻ sai dạng, không
+    có tệp khoá, nội dung tệp khoá khác thẻ (khoá của tiến trình khác, tệp tuỳ ý), hay tiến trình giữ khoá không còn
+    hoặc không phải tổ tiên của driver (`lock_owner_problem`: khoá cũ, kể cả khi trùng thẻ) ⇒ `Stop(2)`. `--fake` có
+    thẻ thì kiểm y như lượt thật (để thử đường khoá trong gpu-run.sh mà không cần GPU)."""
     tag = os.environ.get(LOCK_TAG_ENV, "")
     if args.fake and not tag:
         return None
@@ -549,6 +600,9 @@ def check_lock(args):
     if content != tag:
         raise Stop(2, f"khoá {args.lock_file!r} ghi {content!r}, khác thẻ của lượt này {tag!r} (khoá cũ, khoá của tiến "
                       f"trình khác hay tệp không phải khoá): {hint}")
+    problem = lock_owner_problem(tag)
+    if problem:
+        raise Stop(2, f"khoá {args.lock_file!r} (thẻ {tag!r}): {problem}: {hint}")
     return tag
 
 

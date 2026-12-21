@@ -45,8 +45,9 @@ def run_driver(*args, env=None):
 
 
 def lock_env(name):
-    """Khoá như gpu-run.sh: tệp khoá chứa đúng thẻ, hai biến môi trường (mỗi tên một lần gpu-run.sh, một thẻ)."""
-    tag = f"gpu-{name} 10:{len(name) % 60:02d}:00 pid={1000 + len(LOGS)}"
+    """Khoá như gpu-run.sh: tệp khoá chứa đúng thẻ, hai biến môi trường (mỗi tên một lần gpu-run.sh, một thẻ). `pid=`
+    là pid của test: tiến trình giữ khoá phải còn sống và là tổ tiên của driver (driver là tiến trình con của test)."""
+    tag = f"gpu-{name} 10:{len(name) % 60:02d}:00 pid={os.getpid()}"
     path = os.path.join(TMP, f"{name}.lock")
     with open(path, "w", encoding="utf-8") as f:
         f.write(tag + "\n")
