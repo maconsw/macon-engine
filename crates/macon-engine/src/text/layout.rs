@@ -285,7 +285,9 @@ impl TextSystem {
     }
 
     /// Hộp bố cục (dp) và cỡ em lớn nhất (dp) của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
-    /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau trúng bộ nhớ đệm. Dùng cho
+    /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau dùng lại bố cục đã lưu khi
+    /// chuỗi không dài quá `LAYOUT_CACHE_MAX_TEXT` byte (16 KiB, `text/cache.rs`); chuỗi dài hơn không vào bộ nhớ đệm
+    /// (`build_layout` gọi thẳng `shape_layout`), nên đường vẽ dàn lại nó. Dùng cho
     /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`; người gọi cắt chuỗi dài theo ngân sách trước,
     /// như đường vẽ). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ không được vẽ).
     pub(crate) fn layout_extent(
