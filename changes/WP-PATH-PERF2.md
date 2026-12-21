@@ -20,10 +20,11 @@ của probe b9 (V, I, `A`, công `u`) chỉ dùng để đối chiếu bản sao
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python cục bộ `changes/WP-PATH-PERF2/model.py`
 (phụ lục A). "đếm từ tệp" = đọc tệp trong repo. "chưa đo: cần home1" = bước f0/f7. "chưa đo: cần RTX" = nợ #116. Mọi
-`tệp:dòng` dưới `crates/macon-engine/src/` đọc ở `2518887`; lyon đọc ở `lyon_tessellation-1.0.23` (registry cục bộ, cùng
-phiên bản `Cargo.lock`). Từ `2518887` tới `1f99b1f`, `main` đổi `offscreen.rs`, `gpu/draw.rs`, `gpu/context.rs`,
-`docs/SDK.md` (kiểm mất device #128: `Gpu::check_device`, `OffscreenRenderer::lost_attempt`; WP-BLUR bl2): dòng trích từ
-bốn tệp này giữ theo `2518887` và được đối chiếu lại ở đầu mỗi bước chạm chúng.
+`tệp:dòng` dưới `crates/macon-engine/src/` đọc ở cây của nhánh này (`97d73c2`; mã sản phẩm bằng `main` đã gộp ở
+`408002a`); lyon đọc ở `lyon_tessellation-1.0.23` (registry cục bộ, cùng phiên bản `Cargo.lock`). Sửa ở fix5 (review r5):
+bản trước trích `offscreen.rs`, `gpu/draw.rs`, `gpu/context.rs` theo `2518887` ở một số chỗ và theo cây hiện tại ở chỗ
+khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) với cây hiện tại và chuyển hết sang cách đánh số đó (bảng
+"giả định về mã hiện có", 8.4). Tiêu đề mục 2 giữ `2518887` là lúc đọc ban đầu.
 
 ## 0. Quyết định đã có, không đổi trong WP này
 
@@ -84,12 +85,12 @@ bốn tệp này giữ theo `2518887` và được đối chiếu lại ở đ�
 
 | Bước | Mã | Chi phí theo khung (suy ra từ mã) |
 |---|---|---|
-| Tra cache, nhận chỗ `12·V + 4·I + 32` | `gpu/path.rs:481-559` (`draw_screened`), `gpu/draw.rs:2071` | O(1) + phép nhận chỗ |
+| Tra cache, nhận chỗ `12·V + 4·I + 32` | `gpu/path.rs:481-559` (`draw_screened`), `gpu/draw.rs:2060` | O(1) + phép nhận chỗ |
 | Kiểm giới hạn buffer lớp, chỉ số `u32` | `gpu/draw.rs:243-255` (`LayerRoom::exceeds_limits`) | O(1) |
-| Ghi đỉnh: mỗi đỉnh `x = p + offset`, `ndc_x = (x / W · 2 − 1) as f32`, `ndc_y = (1 − y / H · 2) as f32` (tính `f64`), nối `record: u32`; mỗi chỉ số `+ base` | `gpu/path.rs:1017-1041` (`write_mesh`), gọi ở `gpu/draw.rs:2121-2130` | O(V + I) CPU, mỗi khung, kể cả khi không gì đổi |
+| Ghi đỉnh: mỗi đỉnh `x = p + offset`, `ndc_x = (x / W · 2 − 1) as f32`, `ndc_y = (1 − y / H · 2) as f32` (tính `f64`), nối `record: u32`; mỗi chỉ số `+ base` | `gpu/path.rs:1017-1041` (`write_mesh`), gọi ở `gpu/draw.rs:2110-2119` | O(V + I) CPU, mỗi khung, kể cả khi không gì đổi |
 | Dịch pixel làm tròn về bội 1/256 px | `graphics/path.rs:58-62` (`offset_pixels`) | O(1) |
-| Tạo buffer đỉnh và buffer chỉ số của lớp (`create_buffer_init`, `VERTEX`/`INDEX`), +2 `buffers_created` | `gpu/draw.rs:1380-1398`, `:2198-2211` (`path_buffer`), trong `upload_ns` | O(12·V + 4·I) byte tải lên mỗi khung, 2 lần cấp phát mỗi lớp có path |
-| Vẽ: một `draw_indexed(range, 0, 0..1)` mỗi lượt `Path` sau gộp | `gpu/draw.rs:1472-1483`; `gpu/batch.rs:24`, `:49-69` | O(số lượt) |
+| Tạo buffer đỉnh và buffer chỉ số của lớp (`create_buffer_init`, `VERTEX`/`INDEX`), +2 `buffers_created` | `gpu/draw.rs:1376-1383`, `:2188-2202` (`path_buffer`), trong `upload_ns` | O(12·V + 4·I) byte tải lên mỗi khung, 2 lần cấp phát mỗi lớp có path |
+| Vẽ: một `draw_indexed(range, 0, 0..1)` mỗi lượt `Path` sau gộp | `gpu/draw.rs:1460-1471`; `gpu/batch.rs:24`, `:58-86` | O(số lượt) |
 | Vertex shader: nhận NDC sẵn, chuyền `record` (flat) | `gpu/path.wgsl:12-29` | — |
 | Fragment shader: đọc bản ghi `paint_words[record + …]` | `gpu/path.wgsl:31-39` | — |
 | Cache lưới CPU: pixel, `offset = 0`, byte `8·cap + 4·cap + 256` | `gpu/path.rs:215-272` | giữ qua khung |
@@ -368,7 +369,8 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
        ADR 0015);
      - **thả bắt buộc** (áp lực `Low`/`Hidden`, lỗi scope): mục rời bảng và buffer bị drop ngay, kể cả mục còn
        bay; byte của mục còn bay vào **chờ trả** theo **đợt** gắn chỉ số `last_submit` (wgpu tự giữ bộ nhớ tới khi GPU xong,
-       như texture đã huỷ, `gpu/context.rs:678-687`, `gpu/textures.rs:392-404`), vẫn tính vào byte kho, sổ và
+       như texture đã huỷ của ứng dụng: sổ texture giữ byte tới lần GPU rảnh kế, `gpu/textures.rs:341-365`, `:397-409`),
+       vẫn tính vào byte kho, sổ và
        `gpu_bytes_held`; đợt `s` trả khi `completed ≥ s`, không đợt nào trả sớm hơn. Mục GPU đã xong thì trả ngay;
      - **mất device** (sửa review r4): không phải thả theo đợt. Device mất huỷ mọi tài nguyên của nó và không lệnh nào còn
        bay, nên kho drop **mọi** mục sống, **kể cả** mục tạo ở lần thử chưa submit (`last_submit = submitted + 1`, vd. nâng
@@ -386,20 +388,24 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
    - **Lần thử** (lần vẽ):
      - **submit**: mọi mục mà lệnh của lần thử tham chiếu nhận `last_submit = s`, `last_used = s`; xoá tập ghim; đổi thế hệ
        lịch sử;
-     - **lần vẽ bị bỏ trước submit** (atlas glyph đầy ở lần vẽ đầu: `discard_frame` rồi vẽ lại cùng list,
-       `offscreen.rs:764-779`; cửa sổ: lần vẽ có `NeedsRetry`): **không hoàn tác gì**. Mục đã thu hồi trong lần thử đã mất
+     - **lần vẽ bị bỏ trước submit** (chỉ offscreen: atlas glyph đầy ở lần vẽ đầu, `discard_frame` rồi vẽ lại cùng list,
+       `offscreen.rs:811-826`; `discard_frame` chỉ được gọi ở đó). Sửa ở fix5: bản trước ghi "cửa sổ: lần vẽ có
+       `NeedsRetry`", sai với mã: bộ vẽ cửa sổ luôn `submit_frame` sau khi vẽ (`gpu/surface.rs:353`) rồi present
+       (`:244`), kể cả khi atlas tràn (khi đó trả `NeedsRetry(AtlasReset)`, `gpu/frame.rs:76-77`, để khung sau vẽ lại);
+       với kho đó là một **submit** thường (mục dùng nhận `last_submit = s`, lịch sử đổi thế hệ). Lần vẽ bị bỏ:
+       **không hoàn tác gì**. Mục đã thu hồi trong lần thử đã mất
        (buffer đã drop, byte đã trả): đó chỉ là chi phí hiệu năng (lần vẽ lại đi đường không thường trú cho các path đó, rồi
        chúng được nâng lại theo luật thường), không đổi ảnh (ảnh thường trú = ảnh không thường trú, I-F1); đếm bằng bộ đếm
        nội bộ `PathGpuStore::counters.lost_to_discard` (`pub(crate)`, như `PathCounters` ở `gpu/path.rs:305-317`; không phải
        API công khai). Mục nâng lên trong lần thử ở lại như mục thường (nội dung đúng với khoá; `last_submit` = `submitted +
        1`, đúng submit sẽ mang lệnh tải lên); xoá tập ghim; `cur` của lần thử bị bỏ, thế hệ lịch sử không đổi. Lần vẽ lại
        dùng mục đó nếu path vẫn đứng riêng, như lần thử không bị bỏ sẽ làm;
-     - **lần thử lỗi nhưng vẫn submit** (offscreen trả `Err` vẫn gửi lệnh đã ghi, `offscreen.rs:781-786`, không
+     - **lần thử lỗi nhưng vẫn submit** (offscreen trả `Err` vẫn gửi lệnh đã ghi, `offscreen.rs:828-835`, không
        `read_back`): là submit (GPU đã nhận lệnh); `completed` không tiến, nên mục mà lệnh đó tham chiếu không thu hồi tự
        nguyện được tới lần chờ GPU kế;
      - **lỗi scope** (OOM/validation) ở lần thử có tạo buffer thường trú: sau submit, mọi mục tạo trong lần thử đó bị thả
        bắt buộc (`last_submit = s`, nên vào chờ trả tới mốc), như attachment nhiều mẫu (`finish_attachments`,
-       `gpu/context.rs:651-662`); nâng lại theo luật thường;
+       `gpu/context.rs:678-688`); nâng lại theo luật thường;
      - cửa sổ không vẽ được khung (surface `Lost`/`Outdated`/`Timeout`): không có lần vẽ, kho và lịch sử không đổi.
      Bất biến I-F12 (a)–(e). Mô hình tham chiếu A.6 **sinh** các tổ hợp thao tác theo hai cách và kiểm mọi bất biến sau
      mỗi thao tác: (i) ngẫu nhiên, 64.000 thao tác (hạt giống cố định) cho mỗi bảng trạng thái dưới, gồm mất device trong
@@ -430,8 +436,10 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      texture. Quy tắc cho f4: (1) đường cache CPU giữ nguyên (`fit_path_memory` không khoá, không đổi); (2) thêm
      `Gpu::store_wants_fit()` (O(1), không khoá, không chạm GPU: kho có mục **và** mức áp lực của sổ là `Low`/`Hidden`,
      hay byte kho vượt hạn mức nội bộ) vào điều kiện lấy khoá của `fit_memory`, cạnh `expired || memory_over_quota()`;
-     (3) phần thả kho (`Gpu::fit_store_memory`) chỉ chạy trong khối đã giữ `lock_gpu()` (gọi từ `Gpu::fit_memory`, vốn
-     chỉ được gọi khi đã giữ khoá); (4) `attach_memory` (đã giữ khoá, `offscreen.rs:330`) thả kho trong khoá đó; (5)
+     (3) phần thả kho (`Gpu::fit_store_memory`) chỉ chạy trong khối đã giữ `lock_gpu()` (gọi từ `Gpu::fit_memory`; trên
+     offscreen nó chỉ được gọi trong khối đã giữ khoá, `offscreen.rs:350-353`; bộ vẽ cửa sổ gọi nó không khoá,
+     `gpu/surface.rs:145-148`, vì cửa sổ không dùng khoá toàn cục; sửa ở fix5, bản trước ghi "vốn chỉ được gọi khi đã giữ
+     khoá"); (4) `attach_memory` (đã giữ khoá, `offscreen.rs:330`) thả kho trong khoá đó; (5)
      `render` và mất device thả kho trong khoá của lần vẽ. Không có gì để thả thì `fit_memory` vẫn không chờ khoá (hợp
      đồng hiện có). Cửa sổ không dùng khoá toàn cục (`lock_gpu` chỉ ở offscreen): đường cửa sổ giữ nguyên. Điểm quan
      sát: chỗ drop buffer của kho gọi `super::lock::before_destroy()` (chỉ test, `gpu/lock.rs:73-83`; như `TargetPool` ở
@@ -453,7 +461,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
        mà `main` vẽ được (I-F10 (c)). Chủ dự án chấp nhận hệ quả này ở ngân sách sát (Q-F1); không bao giờ vượt trần
        (nâng lên chỉ khi vừa, I-F4 (b)) và không chờ GPU.
      Nâng lên chỉ khi vừa ngân sách mà không thả gì (I-F4 (b)).
-   - **Ngân sách giảm lúc chạy** (`set_budget` chỉ gán, `offscreen.rs:578-582`, `gpu/surface.rs:151-153`): kho không làm gì
+   - **Ngân sách giảm lúc chạy** (`set_budget` chỉ gán, `offscreen.rs:627-629`, `gpu/surface.rs:151-153`): kho không làm gì
      trong `set_budget`; đầu lần vẽ kế tiếp, nếu `gpu_bytes_held > max_gpu_bytes` thì thu hồi tự nguyện mục rảnh trả ngay
      được theo LRU tới khi vừa hoặc hết mục như vậy (I-F4 (c)); mục còn bay ở lại tới một lần vẽ sau khi GPU xong. Thu hồi
      là thật: lần thử bị bỏ không hoàn tác nó.
@@ -632,7 +640,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
     đổi). Mô hình A.6 kiểm cùng mệnh đề sau mọi phép nhận chỗ của lần thử không path (vét cạn và ngẫu nhiên; đột biến
     "thang không thả mục kho" bị bắt) và in ba ca của đoạn này (dòng cuối A.6).
 - **I-F4 Trần kho và ngân sách.** Bản đầu ghi "tổng GPU không vượt `ResourceBudget` lúc nào"; câu đó sai khi ngân sách giảm
-  lúc chạy: `OffscreenRenderer::set_budget` (`offscreen.rs:578-582`) và `set_budget` của cửa sổ (`gpu/surface.rs:151-153`)
+  lúc chạy: `OffscreenRenderer::set_budget` (`offscreen.rs:627-629`) và `set_budget` của cửa sổ (`gpu/surface.rs:151-153`)
   chỉ gán `acct.budget`, và hợp đồng công khai cho giữ texture đã tạo ("Texture đã tạo không bị thu hồi khi ngân sách
   giảm"), nên tổng có thể vượt ngân sách mới ngay sau lời gọi. Bất biến đúng:
   - (a) byte kho (sống + chờ trả) ≤ `PATH_GPU_BYTES` sau mọi thao tác;
@@ -792,8 +800,10 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   offscreen: GPU timing tắt (`FrameTimer` không có bộ đo nào), kho có một mục rảnh, không có byte chờ trả, submit qua
   queue không có lần chờ nào; khẳng định trong số lần gọi có giới hạn `completed` tiến tới chỉ số submit chỉ nhờ
   `poll(Poll)` của kho, không có `poll(Wait)`, và mục rảnh trở thành thu hồi được; test nguồn
-  `window_path_sources_never_wait_for_the_gpu` (`gpu/frame_timer.rs:444`) khẳng định bộ vẽ cửa sổ gọi hàm đó);
-  `a_scope_error_evicts_meshes_created_in_the_attempt` (cờ lỗi tiêm `force_scope_error`, `offscreen.rs:559`).
+  `window_path_sources_never_wait_for_the_gpu` (`gpu/frame_timer.rs:438-460`) hôm nay chỉ khẳng định các tệp trong danh
+  sách không chứa `wait_indefinitely`/`PollType::Wait` (sửa ở fix5: bản trước ghi test đó khẳng định lời gọi), nên f4
+  thêm `path_store.rs` vào danh sách và thêm khẳng định nguồn mới: `gpu/surface.rs` gọi `begin_window_attempt`);
+  `a_scope_error_evicts_meshes_created_in_the_attempt` (cờ lỗi tiêm `force_scope_error`, `offscreen.rs:606`).
 
 ## 5. Các bước (PR nhỏ, tuần tự)
 
@@ -1054,7 +1064,7 @@ f7 dùng bộ dưới đây, đăng ký ở f0 cùng các ngưỡng khác. Kết
 | R-F6 | Thứ tự thả trong phép nhận chỗ (kho, ô rảnh pool, `R`) đổi số `direct_no_budget_frames` hay đường `R` | thả mục rảnh **trả ngay được** của kho **trước** `R` (tạo lại kho rẻ hơn vẽ lại toàn khung; Q-F1); test `budget_admission_releases_idle_resident_meshes_first` kiểm: offscreen (mọi mục rảnh trả ngay sau `read_back`) `R` giữ khi kho đủ bù; cửa sổ giả lập (mục rảnh chưa trả được) kho không thả, thang tới `R` (I-F10 (c)). Sửa review r2b: bản trước đòi `R` giữ cả khi byte thu hồi chưa về. Sửa review r3: thu hồi ở bước (2) là thật (drop buffer, trả byte ngay), không hoàn tác khi lần thử bị bỏ (R-F9) |
 | R-F7 | Path vừa qua ngưỡng `U_PATH` (thêm một điểm) đổi từ lưới dọc sang ngang: pixel dời nhẹ | chấp nhận, ghi `SDK.md` (cả hai lưới đều qua G-1/G-2, Oracle 2) |
 | R-F8 | Tập nét UI của H-4 không đại diện | Tập đề xuất PM đã chấp nhận (Q-F9, 2026-12-20); 11 mã fixture liệt kê chính xác ở 3.4 (220 lưới `Round/Round`; bản đầu đếm sai 180), đăng ký ở f0 |
-| R-F9 | Lần thử bị bỏ (atlas đầy, `NeedsRetry`) sau khi đã thu hồi mục kho làm mất mục cache (thu hồi không hoàn tác, quyết định PM fix3) | chỉ là chi phí hiệu năng: lần vẽ lại đi đường không thường trú cho các path đó, nâng lại ở các khung sau; ảnh không đổi (I-F1). Đếm ở bộ đếm nội bộ `lost_to_discard` (không phải API công khai); f7 báo số (khung có atlas đầy hiếm) |
+| R-F9 | Lần thử bị bỏ (atlas đầy ở offscreen, `discard_frame`; cửa sổ không bỏ lần thử nào, 3.1 mục 2) sau khi đã thu hồi mục kho làm mất mục cache (thu hồi không hoàn tác, quyết định PM fix3) | chỉ là chi phí hiệu năng: lần vẽ lại đi đường không thường trú cho các path đó, nâng lại ở các khung sau; ảnh không đổi (I-F1). Đếm ở bộ đếm nội bộ `lost_to_discard` (không phải API công khai); f7 báo số (khung có atlas đầy hiếm) |
 
 ### 8.2 Câu hỏi và quyết định
 
@@ -1153,6 +1163,37 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
 | Móc `fill_atlas` (`gpu/text_render.rs:326`) gọi được từ test offscreen để ép lần vẽ bị bỏ (I-F12 (c)) | f4 |
 | Mọi số RTX, web | #116; nợ chung |
 
+
+### 8.4 Giả định về mã hiện có (đối chiếu ở fix5)
+
+Lớp lỗi của review r4 và r5: kế hoạch giả định hành vi mã hiện có mà chưa đọc mã. Fix5 đọc lại mọi khẳng định về hành vi
+mã hiện có mà thiết kế dựa vào, và đối chiếu cả 79 tham chiếu `tệp:dòng` với cây `97d73c2`. Kết quả: 6 khẳng định hành vi
+sai (hàng 1–6), 2 tham chiếu trỏ sai mã (hàng 7, 8), 11 tham chiếu (12 chỗ) lệch dòng do trộn hai cách đánh số (hàng 9); đã sửa
+hết ở chỗ dùng. Các hàng "đúng" là điều thiết kế tiếp tục dựa vào.
+
+| # | Khẳng định (về mã hiện có) | `tệp:dòng` (cây `97d73c2`) | Đối chiếu |
+|---|---|---|---|
+| 1 | `reclaim_textures` luôn chờ GPU, nên sau nó đặt được `completed ← submitted` | `gpu/context.rs:789-791` → `gpu/textures.rs:239-251`: `pending_release() == 0` ⇒ `Ok(false)` ở `:244-245`, trước `check_health` `:247` và `wait_idle` `:248` | **SAI** (review r5 mục 1). Chỉ `Ok(true)` là đã chờ; sửa 3.1 mục 2 (i-b), I-F12 (b), PF-26 |
+| 2 | Đường lùi cửa sổ có "lần chờ có sẵn (`TextureStore::reclaim`)" | nơi gọi `reclaim_textures` duy nhất: `offscreen.rs:761`; `reclaim` trong `create` bỏ giá trị trả về: `gpu/textures.rs:204-206` | **SAI**. Cửa sổ chỉ tiến ở mất device; sửa 3.1 mục 2 |
+| 3 | Cửa sổ có "lần vẽ bị bỏ trước submit" khi `NeedsRetry` | `gpu/surface.rs:353` (`submit_frame` luôn), `:244` (present), `gpu/frame.rs:76-77` (`NeedsRetry(AtlasReset)`); `discard_frame` chỉ ở `offscreen.rs:816` | **SAI**. Với kho đó là submit thường; sửa 3.1 mục 2, R-F9 |
+| 4 | `Gpu::fit_memory` chỉ được gọi khi đã giữ khoá GPU | offscreen: trong khoá, `offscreen.rs:350-353`; cửa sổ: không khoá, `gpu/surface.rs:145-148` | **SAI** cho cửa sổ (cửa sổ không dùng khoá toàn cục); sửa 3.1 mục 2 |
+| 5 | Test nguồn `window_path_sources_never_wait_for_the_gpu` khẳng định bộ vẽ cửa sổ gọi một hàm | `gpu/frame_timer.rs:438-460`: chỉ cấm `wait_indefinitely`/`PollType::Wait` trong danh sách tệp | **SAI**. f4 thêm khẳng định nguồn mới; sửa I-F12 test |
+| 6 | Lệch > 0,25 px đổi độ phủ một mẫu X4 ở mọi pha | vị trí mẫu `graphics/golden_cpu.rs:518`; A.4: khe 0,25 px chỉ với cạnh dọc/ngang, tới 0,3536 px với cạnh chéo | **SAI** cho cạnh chéo (review r5 mục 4); sửa 3.4, ngưỡng giữ |
+| 7 | (i) trích `offscreen.rs:495-497` cho lần chờ của `read_back` | `:495-497` là `Gpu::scene_events`; lần chờ ở `offscreen.rs:885-889`, `gpu_idle` ở `:522-524` | **trỏ sai**; sửa |
+| 8 | wgpu giữ bộ nhớ texture đã huỷ, trích `gpu/context.rs:678-687`, `gpu/textures.rs:392-404` | `context.rs:678-688` là `finish_attachments`; sổ texture giữ byte texture đã huỷ tới lần GPU rảnh: `gpu/textures.rs:341-365`, `:397-409` | **trỏ sai**; sửa |
+| 9 | Dòng trích theo `2518887` trộn với dòng của cây hiện tại | `gpu/draw.rs` 2071→2060, 2121-2130→2110-2119, 1380-1398→1376-1383, 2198-2211→2188-2202, 1472-1483→1460-1471; `gpu/batch.rs` 49-69→58-86; `gpu/context.rs` 651-662→678-688; `offscreen.rs` 764-779→811-826, 781-786→828-835, 578-582→627-629 (hai chỗ), 559→606 | **lệch dòng**; chuyển hết sang cây hiện tại (đầu tài liệu) |
+| 10 | `render` trả `Ok` ⇒ `read_back` đã chờ GPU xong mọi việc đã gửi | `offscreen.rs:876` (submit), `:885-889` (`poll(wait_indefinitely)`, lỗi ⇒ `Err`), `:522-524` (`gpu_idle` khi `Ok`) | đúng |
+| 11 | `wait_idle` submit rồi chờ mọi việc đã gửi, có hạn; `make_room_for_upload` chờ trong `create`/`update` | `gpu/textures.rs:608-620`, `:587-599`, gọi ở `:272`, `:319` | đúng (không là mốc của kho) |
+| 12 | Mất device: offscreen kiểm đầu lần thử, phần còn lại không chạm device, trong khoá GPU | `offscreen.rs:454` (khoá), `:473-474`, `:536-550`; `gpu/context.rs:637-642` | đúng |
+| 13 | Cửa sổ phát hiện mất device đầu `render`, không vẽ | `gpu/surface.rs:202-209` | đúng |
+| 14 | `FrameTimer::harvest` bỏ `poll` khi không có bộ đo đang chờ | `gpu/frame_timer.rs:308-312` | đúng |
+| 15 | `set_budget` chỉ gán; "Texture đã tạo không bị thu hồi khi ngân sách giảm" | `offscreen.rs:626-629`, `gpu/surface.rs:151-153` | đúng |
+| 16 | `fit_memory` của offscreen không lấy khoá khi không có gì để thả; `attach_memory` giữ khoá | `offscreen.rs:343-354`, `:328-330` | đúng |
+| 17 | `lock_gpu` chỉ dùng ở offscreen; `before_destroy` là móc chỉ test, `TargetPool` gọi nó | Grep `lock_gpu()`: chỉ `offscreen.rs` và test của `gpu/lock.rs`; `gpu/lock.rs:73-83`, `gpu/targets.rs:545-549` | đúng |
+| 18 | Lần thử lỗi vẫn submit, không `read_back`; atlas đầy ⇒ `discard_frame` rồi vẽ lại | `offscreen.rs:828-835`, `:811-826` | đúng |
+| 19 | `draw_screened` gọi `room.admit` cả với lưới rỗng (cache trúng) | `gpu/path.rs:500-503` | đúng |
+| 20 | `fill_atlas` là móc chỉ test; `TextureStore::simulate_device_lost`, `idle_count` chỉ test | `gpu/text_render.rs:324-326`; `gpu/textures.rs:142-144`, `:417-421` | đúng |
+
 ## 9. Lịch sử và kết quả
 
 - 2026-12-20: bản đầu (chỉ tài liệu). Đọc mã ở `origin/main` `2518887`, lyon 1.0.23, nhánh `feat/wp-path-b9` (`a02b471`) cho
@@ -1209,6 +1250,20 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   warnings`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo test --workspace --locked --
   --skip offscreen_` (37 dòng `test result: ok`, 1.610 passed, 0 failed); `python3 tools/check_boundaries.py` (OK) ⇒
   `REMOTE_EXIT=0`. Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
+- 2026-12-21: fix5 theo review Codex r5 (1 chặn, 3 nên sửa, 1 nhỏ); giữ Q-F1..Q-F9, Q-F10 vẫn chờ chủ dự án (hai phương
+  án giữ nguyên). Kiểm cả 4 phát hiện bằng mã: đều đúng. (1) `TextureStore::reclaim` trả `Ok(false)` ngay khi không có
+  byte chờ trả, trước `wait_idle` (`gpu/textures.rs:244-245`): mốc `completed` của offscreen chỉ tiến ở lần chờ đã thành
+  công (`read_back` của `render` `Ok`, `reclaim_textures` trả `Ok(true)`), không ở `Ok(false)`/`Err`; mô hình A.6 có
+  `reclaim_textures` theo mã và đột biến `mark_on_ok_false` (PF-26, test `reclaim_without_pending_textures_keeps_completion`).
+  (2) I-F3 (b) nêu phạm vi ngân sách (b-i) ngân sách đủ chứa kho, (b-ii) mọi byte kho trả ngay được; ngoài đó là I-F10
+  (c); mô hình kiểm mệnh đề ở mọi phép nhận chỗ của lần thử không path, in ba ca, đột biến `ladder_skips_store` (PF-13);
+  thêm test `a_path_free_list_with_in_flight_store_bytes_is_i_f10_c`. (3) A.6 có lịch sử `prev`/`cur` và oracle I-F12 (a)
+  (bảng (H), vét cạn ≤ 11 thao tác, giới hạn phạm vi ghi ở 3.1), đột biến `promote_first_frame` (PF-3), `cur_not_cleared`
+  (PF-18), `discard_swaps_history` (PF-20) đỏ; bảng (S) giữ lịch sử trừu tượng hoá cho phép kiểm sổ. (4) Cơ sở của ngưỡng
+  0,25 px viết lại theo mức đã chứng minh (khe mẫu X4 0,25 px chỉ cho cạnh dọc/ngang, tới 0,3536 px cho cạnh chéo; A.4).
+  Rà thêm toàn bộ kế hoạch (lớp lỗi r4, r5): bảng 8.4, 6 khẳng định hành vi sai (gồm khung cửa sổ có `NeedsRetry` vẫn
+  submit, `Gpu::fit_memory` của cửa sổ không khoá, test nguồn chỉ cấm `Wait`), 2 tham chiếu trỏ sai mã, 11 tham chiếu
+  lệch dòng; mọi `tệp:dòng` chuyển sang cây hiện tại. Kit đột biến 26 PF (≥ 21/26).
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
@@ -1328,7 +1383,7 @@ MODEL_CHECK=OK
   oracle I-F12 (a); ở lần thử không path, mỗi phép nhận chỗ trong phạm vi I-F3 (b) cho cùng quyết định với chuỗi kho tắt.
   `reclaim_textures` mô hình theo mã (`gpu/textures.rs:239-251`): không có texture đã huỷ chờ ⇒ `Ok(false)` không chờ;
   có ⇒ chờ rồi `Ok(true)`; chỉ lần chờ thật đặt mốc. Đọc ngược và `reclaim_textures` chỉ có ở lần thử offscreen; mô hình
-  vẫn cho lần thử cửa sổ bị bỏ (mã không có: cửa sổ luôn submit): bao hơn mã, không làm yếu phép kiểm. Hai bảng trạng thái: (S)
+  vẫn cho lần thử cửa sổ bị bỏ (mã không có, 8.4 hàng 3): bao hơn mã, không làm yếu phép kiểm. Hai bảng trạng thái: (S)
   lịch sử trừu tượng hoá (vẽ = thử nâng lên), bao mọi chuỗi mà luật lịch sử cho phép; (H) lịch sử `prev`/`cur` đúng 3.1
   mục 2. Tổ hợp thao tác sinh theo hai cách: ngẫu nhiên (64.000 thao tác mỗi bảng, 32 hạt giống; (S) 8 khoá, (H) 3 khoá
   mỗi thế hệ cỡ đích để có khoá lặp lại ở khung liên tiếp) và vét cạn từ kho rỗng ((S) mọi chuỗi ≤ 10 thao tác, (H) ≤ 11;
