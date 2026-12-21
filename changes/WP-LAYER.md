@@ -3648,3 +3648,77 @@ unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-L
 ở khung chạm trần (primitive chữ sau lúc chạm trần mà chưa từ chối glyph nào nay được dàn: chưa đo, chỉ xảy ra ở khung
 cache đầy); hiệu năng (như fix1–fix5); vế bộ đếm của I-L1 theo baseline b0; job `wasm` không chạy (đổi chỉ trong `gpu/`,
 test và tài liệu); kiểm thử Windows của bộ kit chỉ phần self-test Python (16 OK).
+
+## Nhật ký sửa layerb4-fix7
+
+Nguồn: review Codex layerb4-r7 trên PR #199 (HEAD `d49f137` = fix6 + gộp `origin/main` `f619a08`; 1 chặn, 4 "nên
+sửa"). Nguyên tắc tối thượng (I-L1, chủ dự án duyệt): khung không có lớp cho ảnh từng byte và mọi bộ đếm có sẵn bằng
+`origin/main`; mọi thay đổi hành vi của b4 nằm trong đường lớp (dựng, phát lại, lùi). Mỗi mục kiểm với mã thật; không
+mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | fix6 mục 1 thêm `self.atlas_full &&` vào cổng cache đầy của `queue_text` cho MỌI đường: khung không lớp mà cache vừa đủ 4.096 mục vẽ primitive chữ kế tiếp, `main` bỏ nó (`texts_skipped`) | Đúng (`git diff origin/main -- gpu/text_render.rs`; chính nhật ký fix6 ghi "đường không lớp: chỉ khác ở khung …"). Test tích hợp `glyph_cache_cap_without_layers_matches_main` (`tests/budget.rs`, chỉ API công khai): khung không lớp có 4.095, 4.096, 4.097 khoá glyph rồi "AB" đã nạp; số mong đợi suy từ mã `main` (4.095: `Ok`, 0/0, ảnh bằng cảnh có "AB" đứng đầu; 4.096: `Error::Device`, `texts_skipped` 1; 4.097: `Error::Device`, 1 glyph bỏ, 1 primitive bỏ; số mục cache 4.095/4.096/4.096). Cách so với `main`: chạy NGUYÊN VĂN tệp `budget.rs` mới trên cây `git archive origin/main` (`f619a08`) và trên HEAD cũ `d49f137`, cùng một lượt home1: `origin/main` xanh (`1 passed`), `d49f137` đỏ `4096 khoá: …` `left: (0, 0, 0, 0, 4096)` `right: (0, 1, 0, 0, 4096)`. Thêm A/B đầy đủ bộ đếm của ba ca (Phụ lục B) | `queue_text` giữ đúng cổng của `main` (`slots.len() >= MAX_CACHE_ENTRIES`) ngoài lần phát lại. Lần phát lại dùng đường tra riêng, chỉ bật giữa `Gpu::begin_replay` và `Gpu::end_replay`: `TextRenderer::replay_entries` = số mục cache mà lần dựng đầu có tại cùng điểm (bắt đầu bằng số mục lúc chụp, `TextMark::entries`; mỗi mục lần phát lại tra hay chèn nâng nó lên ít nhất thứ tự chèn + 1; mục cache mang thứ tự chèn, `Cached::order`). Cổng của lần phát lại so số đó, nên lặp lại đúng quyết định của lần dựng đầu: không bỏ chữ lần dựng đầu đã vẽ (ca r6), bỏ đúng chữ lần dựng đầu đã bỏ (ca mới "4.096 rồi AB" của `layer_replay_glyph_cache_at_cap`). `atlas_full` vẫn "khôi phục" (bảng `gpu/context/replay.rs`) nhưng không còn ở cổng. `docs/SDK.md` về đúng bản `main` (`git diff origin/main -- docs/SDK.md` rỗng). Dòng fix6 mục 1 ghi chú "thay ở fix7" |
+| 2 | `add_layer` gọi `content_bounds` (có thể dàn chữ qua `layout_extent`) TRƯỚC `decide`, kể cả lớp L2 (ngoài vùng vẽ) mà tài liệu ghi "không duyệt nội dung" | Đúng. `layer_outside_draw_area_does_not_shape_text` (lớp `o = 0,5` có hình [40, 4]–[60, 28] trong clip [0, 0]–[32, 32], chứa rect và "Ag"; `TextSystem` mới): trên `d49f137` đỏ `L2: (shapes, layout_cache_hits)` `left: (1, 0)` `right: (0, 0)` | `add_layer` dựng `LayerFacts` với biên rỗng, rồi chỉ chạy lượt biên khi `o > 0` và `SKD = S ∩ K ∩ D ≠ ∅`: L1, L2 không đọc biên (bảng D-L), nên quyết định của mọi dòng không đổi; L3–L10 vẫn tính biên như trước (mọi test D-L, `layer_*` xanh). Doc của `content_bounds` ghi điều kiện này |
+| 3 | Nghiệm thu vế bộ đếm của I-L1 dựa trên 82 `.stats` của bản vá thăm dò không commit; tiêu chí theo baseline b0 vẫn mở | Đúng | Phụ lục B (mới): từng bước, cây A/B, lệnh, cách so; bản vá thăm dò v2 (`probe.py`, bản fix1 cộng test `rt1_ab_glyph_cap` cho 3 ca biên cache glyph) và kịch bản `ab.sh` dán nguyên văn; không thêm mã vào cây, không `pub`. Ghi chú thực thi 11, bảng bất biến (I-L1) và hàng b4: vế bộ đếm theo baseline b0 **CÒN MỞ**, không tuyên bố đóng |
+| 4 | Đo S20 so S20-phẳng (`render`, `encode_ns`, chi phí `content_bounds`) chưa làm | Đúng | Không đo ở lượt này (cần home1 yên, ABBA, PM làm). Phụ lục C (mới): cảnh, cách dựng bộ đo tạm ngoài repo, lệnh, bảng thu số; hàng b4 và "Kết quả b4": "chưa đo, PM đo ở bước nghiệm thu b4", không tuyên bố đạt |
+| 5 | "Không tải lại glyph khi phát lại" chưa có test | Đúng (8.3) | `layer_replay_uploads_no_glyphs`: mỗi dòng của `REPLAY_MODES` một cỡ chữ mới; móc test ghi byte glyph tải lên ở từng lần phát nội dung (`LayerLog::uploads`, `cfg(test)`): lần đầu > 0, dựng lại và lùi sau dựng = 0. 8.3 cập nhật |
+
+Test mới và đổi: `glyph_cache_cap_without_layers_matches_main` (`tests/budget.rs`, mục 1), `layer_outside_draw_area_does_not_shape_text`
+(mục 2), `layer_replay_uploads_no_glyphs` (mục 5), `layer_replay_glyph_cache_at_cap` thêm ca "4.096 khoá rồi AB" (mục
+1, đường lớp: lần dựng đầu và lần phát lại cùng bỏ "AB", `texts_skipped` 1 ở cả năm dòng).
+
+**Đỏ trước sửa** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, một lượt: cây `git archive origin/main` `f619a08` cộng
+`tests/budget.rs` mới, và cây `d49f137` (HEAD cũ) cộng các test mới): `origin/main` `glyph_cache_cap_without_layers_matches_main`
+`1 passed`; `d49f137` đỏ ở test đó (`4096 khoá` `left: (0, 0, 0, 0, 4096)` `right: (0, 1, 0, 0, 4096)`) và ở
+`layer_outside_draw_area_does_not_shape_text` (`L2: (shapes, layout_cache_hits)` `left: (1, 0)` `right: (0, 0)`).
+`layer_replay_uploads_no_glyphs` bản đầu hỏng vì chính cảnh của nó (dòng L10 cỡ 16 dp: ước lượng chữ sau khi thu vẫn phủ
+mép rect nên ra L7), sửa cỡ chữ (12 dp trở xuống); bốn dòng trước đó (L7, L9, L5, L8) đã qua phần byte tải trên
+`d49f137`, đúng như mong đợi (hành vi đã đúng, mục 5 chỉ thiếu test).
+
+Đột biến mới và viết lại (bộ kit `changes/WP-LAYER/mut_b4.py`; lệnh test của kit nay gồm `--test budget` với bộ lọc
+`glyph_cache_cap_without_layers`; M31 chỉ đổi thụt lề theo mã mới):
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M38 | (viết lại) cổng cache đầy của lần phát lại theo số mục thật | `layer_replay_glyph_cache_at_cap` |
+| M39 | (viết lại; M39 cũ "`atlas_full` không khôi phục" tương đương sau fix7: cờ không còn ở cổng, lần phát lại gặp lại glyph mà lần dựng đầu từ chối nên tự đặt lại cờ) lần phát lại tra glyph đã nạp mà không nâng số mục của lần dựng đầu | `layer_replay_glyph_cache_at_cap` |
+| M41 | đường không lớp đòi thêm `atlas_full` ở cổng (như fix6) | `glyph_cache_cap_without_layers_matches_main`, `layer_replay_glyph_cache_at_cap` |
+| M42 | tính biên trước khi cull L2 | `layer_outside_draw_area_does_not_shape_text` |
+| M43 | lần phát lại bỏ qua cache glyph (tải lại glyph) | `layer_replay_glyph_cache_at_cap`, `layer_replay_uploads_no_glyphs` |
+
+**Đột biến** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, `python3 -u changes/WP-LAYER/mut_b4.py . <mã>`; baseline
+mỗi đợt xanh: 39 passed (lib) và 1 passed (`budget`)). Đợt 1 (bản sao `4919a08`, M1–M21): `MUT_SUMMARY killed=21/21
+survived=0 compile_error=0 invalid=0 timeout=0`. Đợt 2 (bản sao `4919a08`, M22–M34, M37–M43): `MUT_SUMMARY
+killed=19/20 survived=0 compile_error=1`. M33 là `COMPILE_ERROR` (`E0599`: `Nesting::Full` chỉ có ở `cfg(test)`), do
+chính bộ kit: lệnh test nay gồm `--test budget` nên cargo dựng cả lib không test. Cũng ở đợt 2, M41 chỉ được ghi đỏ bởi
+`layer_replay_glyph_cache_at_cap`, vì `cargo test` dừng sau binary lib đỏ và không chạy binary `budget`. Sửa bộ kit
+(`2b26116`, mã engine không đổi): M33 vá nhánh `Self::OneLevel => false` của `Nesting::draws` thành `true` (cùng nghĩa
+"bộ vẽ b4 vẽ lồng", biên dịch được ở lib không test); lệnh test thêm `--no-fail-fast`. Đợt 3 (bản sao `2b26116`, M33,
+M41): `MUT_SUMMARY killed=2/2 survived=0 compile_error=0 invalid=0 timeout=0`, `REMOTE_EXIT=0`. M33 bị bắt bởi
+`layer_b4_nested_content_not_in_bounds`, `layer_b4_nested_only_culled_counts_same`, `layer_b4_skips_nested_content`.
+M41 bị bắt bởi `glyph_cache_cap_without_layers_matches_main` và `layer_replay_glyph_cache_at_cap`. Tổng: 41/41 đột
+biến của bộ kit bị bắt (M35, M36 đã bỏ ở fix5).
+
+**A/B I-L1** (Phụ lục B; home1, llvmpipe): A = `origin/main` `f619a08`, B = `4919a08`, cả hai cộng bản vá thăm dò v2.
+Mỗi cây `3 passed`, 170 tệp; hai bảng đầy đủ bằng nhau (`FULL_EQUAL 170/170`, `AB_ALL_EQUAL`). Bảng 82 dòng ảnh/lỗi
+có sha256 `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở cả A và B (như b4, fix1–fix6); 82
+`.stats` bằng nhau. Ba ca biên cache glyph, A = B từng byte (ảnh, lỗi và `.stats`): 4.095 khoá `Presented`, 80
+primitive, `shapes` 80, 0 bỏ, 4.095 mục; 4.096 khoá `GPU device: glyph atlas too small for this scene`, `Failed`
+(lần vẽ lại), `texts_skipped` 1, 4.096 mục; 4.097 khoá cùng lỗi, `glyphs_dropped` 1, `texts_skipped` 1, 4.096 mục.
+
+**Gate** (home1, trên `4919a08`; commit sau chỉ đổi bộ kit Python và tài liệu): `set -o pipefail && cargo fmt --check && cargo clippy
+--workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+&& cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" && python3
+tools/check_boundaries.py && echo GATE_ALL_OK`: 37 dòng `test result: ok` (crate: 1.283 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `GATE_ALL_OK`; cùng lượt, `MACON_REQUIRE_GPU=1 cargo test -p
+macon-engine --lib --test budget --locked -- offscreen::layer_tests gpu::layer_plan_tests glyph_cache --test-threads=1`:
+45 passed (lib) và 2 passed (`budget`), không `SKIPPED`, `TARGETED_OK`; `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --all` không đổi tệp nào,
+`python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK, `python -m unittest
+discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) của CI; job `wasm` (đổi chỉ trong `gpu/`, test và tài liệu); vế bộ
+đếm của I-L1 theo baseline b0 (MỞ, Phụ lục B); hiệu năng (Phụ lục C, PM đo); cổng của lần phát lại giả định lần phát
+lại duyệt cùng nội dung theo cùng thứ tự với lần dựng đầu (đúng với b4: cùng list, cùng `inner`; chỗ ngân sách khác giữa
+hai lần chỉ có thể cho lần phát lại dàn NHIỀU chữ hơn, khi đó mục nó chèn thêm cũng nâng số mục, ghi chú ở
+`TextRenderer::replay_entries`), chưa có test cho ca chỗ khác nhau ở đúng trần.
