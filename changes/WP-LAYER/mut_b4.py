@@ -185,8 +185,8 @@ MUTATIONS = [
     pub(crate) mutant_extra: u64,
     /// Số lần sàng lọc""", "compile"),
     ("M30", "lượt biên dàn cả chuỗi chữ, không cắt theo ngân sách (Codex r3)", BOUNDS,
-     "let extent = system.layout_extent(source, &text.style, &text.spans, scale)?;",
-     "let _ = source;\n    let extent = system.layout_extent(&text.text, &text.style, &text.spans, scale)?;"),
+     "let Some(extent) = system.layout_extent(source, &text.style, &text.spans, scale) else {",
+     "let _ = source;\n    let Some(extent) = system.layout_extent(&text.text, &text.style, &text.spans, scale) else {"),
     ("M31", "bộ vẽ lớp truyền chỗ không giới hạn cho chữ của lượt biên (Codex r3)", LAYER,
      """        let room = (
             self.acct.budget.max_gpu_bytes,
