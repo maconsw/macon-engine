@@ -407,8 +407,8 @@ def unreapable(target):
                     return inner.kill(proc)
                 raise OSError("giả lập: dừng cây lỗi")
 
-            def count(self):
-                return 1 if self.stuck else inner.count()
+            def count(self, timeout):
+                return 1 if self.stuck else inner.count(timeout)
 
         return Unreapable()
 

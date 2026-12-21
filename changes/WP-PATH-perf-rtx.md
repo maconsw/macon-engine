@@ -328,7 +328,7 @@ một lát chờ của `wait_watched`, quá hạn của `run_child` được ghi
 | stop: dừng cây | `terminate` (Windows), `killpg` (POSIX) | có thể còn | giữ tới close | lỗi gom vào "công cụ dừng"; cây xác minh trống ⇒ xong (không tin mã của công cụ); còn ⇒ mã 6 kèm lỗi |
 | stop (chỉ hoàn tác): dừng gốc qua handle | `kill_root` | gốc có thể còn (vd. treo ngoài job) | giữ tới close | như trên |
 | verify: thu hồi gốc | `wait` | chưa xác minh được gốc đã thoát | giữ tới close | một mục còn sót kèm lỗi ⇒ mã 6 |
-| verify: đếm cây | `active_processes` (Windows), `group_size` (POSIX) | không đổi; thăm dò lại tới hạn | giữ tới close | lần sau đếm được 0 ⇒ xong; tới hạn chưa đếm được ⇒ mục còn sót kèm lỗi ⇒ mã 6 |
+| verify: đếm cây | `active_processes` (Windows), `group_size` (POSIX) | không đổi; thăm dò lại tới hạn; mỗi lần đếm nhận thời gian CÒN LẠI của hạn (POSIX: `ps` có hạn `min(còn lại, 30 s)`), nên dừng + chờ + đếm không vượt hạn đã khai báo | giữ tới close | lần sau đếm được 0 ⇒ xong; tới hạn chưa đếm được ⇒ mục còn sót kèm lỗi ⇒ mã 6 |
 | close: đóng handle | `close` | không đổi | GIỮ (chỉ bỏ sau khi đóng thành công) | LUÔN là một mục còn sót, kể cả khi cây đã trống ⇒ mã 6 |
 
 - `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.

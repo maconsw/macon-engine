@@ -377,7 +377,7 @@ class WorldGroupApi:
             if p.group == pgid:
                 p.die()
 
-    def group_size(self, pgid):
+    def group_size(self, pgid, timeout):
         self.faults.hit("group_size")
         return sum(p.alive and p.group == pgid for p in self.world.procs)
 
@@ -752,6 +752,55 @@ def check_real_communicate_faults(Rm, tmp):
     return None
 
 
+class SlowGroupApi:
+    """Phép đếm nhóm treo tới hạn được truyền (`ps` treo) trên đồng hồ giả; dừng nhóm không dừng gì (cây còn)."""
+
+    def __init__(self, world, clock):
+        self.world, self.clock, self.timeouts = world, clock, []
+
+    def kill(self, pgid):
+        pass
+
+    def group_size(self, pgid, timeout):
+        self.timeouts.append(timeout)
+        self.clock.sleep(min(timeout, 30.0))
+        raise subprocess.TimeoutExpired(["ps"], timeout)
+
+
+def check_count_respects_deadline(Rm, tmp):
+    """Mục 2 của Codex pathb9rtx-r8: `stop_and_verify(t)` cam kết MỘT hạn `t` giây cho cả dừng, chờ gốc và đếm. Phép
+    đếm treo (đồng hồ giả) nhận thời gian CÒN LẠI, nên tổng thời gian không vượt `t`; `GroupApi.group_size` đưa
+    `min(còn lại, 30)` cho `ps`."""
+    Tm = Rm.T
+    world, faults, clock = World(), Faults(), FakeClock()
+    api = SlowGroupApi(world, clock)
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(Tm.subprocess, "Popen", world_popen(world, faults, False)))
+        stack.enter_context(mock.patch.object(Tm, "time", clock))
+        stack.enter_context(mock.patch.object(Tm, "os", OsProxy(world, faults)))
+        stack.enter_context(mock.patch.object(Tm, "POLL", 0.5))
+        tree = Tm.start(["giả"], backend=Tm.GroupBackend(api))
+        begin = clock.now
+        left = tree.stop_and_verify(2.0)
+        spent = clock.now - begin
+    world.release()
+    if spent > 2.0 or not api.timeouts or max(api.timeouts) > 2.0:
+        return f"stop_and_verify(2 s) tốn {spent:g} s (đồng hồ giả), hạn đưa cho phép đếm {api.timeouts}"
+    if "không đếm được" not in " ".join(left):
+        return f"phép đếm quá hạn mà không báo: {left}"
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    with mock.patch.object(Tm, "os", types.SimpleNamespace(killpg=lambda pgid, sig: None)), \
+            mock.patch.object(Tm.subprocess, "run", run):
+        Tm.GroupApi().group_size(77, 0.5)
+        Tm.GroupApi().group_size(77, 100.0)
+    if seen != [0.5, 30]:
+        return f"ps của GroupApi.group_size nhận hạn {seen}, cần [0.5, 30] (min(còn lại, 30))"
+    return None
 STATE_TABLE = "Bảng trạng thái của vòng đời cây"
 
 
@@ -785,8 +834,8 @@ class RecordingGroupApi:
         self.killed.append(pgid)
         self.inner.kill(pgid)
 
-    def group_size(self, pgid):
-        return self.inner.group_size(pgid)
+    def group_size(self, pgid, timeout):
+        return self.inner.group_size(pgid, timeout)
 
 
 def check_group_kill_needs_an_unreaped_root(Rm, tmp):
@@ -1071,7 +1120,8 @@ def check_breakaway_is_refused(Rm, tmp):
 
 
 LOGIC_CHECKS = [check_job_is_ready_before_the_child_runs, check_job_survivors_are_reported,
-                check_job_failures_refuse_to_run, check_fault_injection_job, check_fault_injection_group]
+                check_job_failures_refuse_to_run, check_fault_injection_job, check_fault_injection_group,
+                check_count_respects_deadline]
 REAL_CHECKS = [check_group_kill_needs_an_unreaped_root, check_three_level_tree_is_reaped, check_failed_stop_is_reported,
                check_partial_stop_is_reported, check_normal_exit_reaps_leftovers, check_timed_out_run,
                check_build_timeout, check_breakaway_is_refused, check_real_start_faults, check_real_communicate_faults]
@@ -1137,6 +1187,9 @@ class JobLogicTest(unittest.TestCase):
             f"{kind}: điểm={s['points']} đơn={s['points']} cặp={s['pairs']} nền={','.join(s['background'])} "
             f"communicate: nền={','.join(s['comm_background'])} lượt={s['comm_runs']}"
             for kind, s in stats.items()), file=sys.stderr)
+
+    def test_count_respects_deadline(self):
+        self.assertIsNone(check_count_respects_deadline(R, None))
 
     def test_close_failure_keeps_the_job_handle(self):
         # Mục 3 của Codex pathb9rtx-r7: CloseHandle lỗi ⇒ handle vẫn được giữ (đóng lại được), lỗi luôn được báo dù cây
@@ -1409,6 +1462,10 @@ TREE_MUTANTS = [
     ("proctree.py", "nuốt lỗi chờ gốc", [("            self._fail(WAIT_EXIT, e)\n", "            pass\n")]),
     ("proctree.py", "communicate không ném lỗi luồng phụ",
      [("        self._raise_thread_errors()\n        return self._out.get", "        return self._out.get")]),
+    # Mục 2 của Codex pathb9rtx-r8 (một hạn cho cả dừng, chờ và đếm):
+    ("proctree.py", "phép đếm không nhận thời gian còn lại",
+     [("n = self.backend.count(max(0.0, deadline - time.monotonic()))", "n = self.backend.count(PS_TIMEOUT)")]),
+    ("proctree.py", "ps không nhận hạn còn lại", [("timeout=min(timeout, PS_TIMEOUT))", "timeout=PS_TIMEOUT)")]),
     ("proctree.py", "đổi killpg thành kill(pid)",
      [("        os.killpg(pgid, signal.SIGKILL)\n", "        os.kill(pgid, signal.SIGKILL)\n")]),
     ("proctree.py", "bỏ start_new_session",

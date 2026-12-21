@@ -42,6 +42,7 @@ mục còn sót) và mọi lỗi dọn. Không đường dọn nào nuốt lỗi
 Không nuốt lỗi của luồng phụ (mục 1 của Codex pathb9rtx-r8): lỗi đọc ống hay chờ gốc được ghi (`ProcessTree._fail`),
 không thay bằng đầu ra giả; `communicate` ném `TreeError` gom MỌI lỗi đó (`errors`). Quy tắc nguồn tự động
 (`test_proctree.SwallowRuleTest`, AST): mọi khối `except` của mô-đun này phải ném hoặc ghi lỗi vào nơi được tổng hợp.
+Một hạn (mục 2): `stop_and_verify(t)` tính hạn trước khi dừng; phép đếm nhận thời gian còn lại.
 """
 
 import ctypes
@@ -57,6 +58,8 @@ WINDOWS = sys.platform == "win32"
 POLL = 0.05
 # Giây chờ tiến trình còn treo thoát sau khi bị dừng vì không vào được job.
 ABORT_TIMEOUT = 30.0
+# Hạn tối đa của một lần `ps` đếm nhóm; mỗi lần nhận min(thời gian còn lại của hạn dừng, hạn này).
+PS_TIMEOUT = 30.0
 # Việc của luồng chờ gốc thoát (nhãn lỗi của `ProcessTree._fail`).
 WAIT_EXIT = "chờ gốc thoát"
 
@@ -234,9 +237,10 @@ class GroupApi:
     def kill(self, pgid):
         os.killpg(pgid, signal.SIGKILL)
 
-    def group_size(self, pgid):
-        """Số tiến trình còn sống (không zombie) của nhóm `pgid`. `ps` không chạy được hay quá hạn ⇒ `TreeError`; mã khác 0
-        hay đầu ra sai dạng ⇒ None."""
+    def group_size(self, pgid, timeout):
+        """Số tiến trình còn sống (không zombie) của nhóm `pgid`. `timeout`: thời gian còn lại của hạn dừng; `ps` nhận
+        `min(timeout, PS_TIMEOUT)` (mục 2 của Codex pathb9rtx-r8). `ps` không chạy được hay quá hạn ⇒ `TreeError`; mã
+        khác 0 hay đầu ra sai dạng ⇒ None."""
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -244,7 +248,8 @@ class GroupApi:
         except PermissionError:
             pass
         try:
-            p = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, timeout=30)
+            p = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
+                               timeout=min(timeout, PS_TIMEOUT))
         except (OSError, subprocess.SubprocessError) as e:
             raise TreeError(f"đếm nhóm {pgid} bằng ps lỗi: {type(e).__name__}: {e}") from e
         if p.returncode != 0:
@@ -293,7 +298,7 @@ class JobBackend:
     def kill(self, proc):
         self.api.terminate(self.job, 1)
 
-    def count(self):
+    def count(self, timeout):
         return self.api.active_processes(self.job)
 
     def close(self):
@@ -333,8 +338,8 @@ class GroupBackend:
                             "có thể đã bị dùng lại)")
         self.api.kill(self.pgid)
 
-    def count(self):
-        return self.api.group_size(self.pgid)
+    def count(self, timeout):
+        return self.api.group_size(self.pgid, timeout)
 
     def close(self):
         pass
@@ -457,32 +462,39 @@ class ProcessTree:
         return self._out.get("stdout"), self._out.get("stderr")
 
     def _count(self, deadline, tool):
-        """Số tiến trình còn lại của cây, thăm dò tới `deadline`: 0 ngay khi cây trống; None nếu lần đọc cuối lỗi. Lỗi
-        của mỗi lần đọc được gom vào `tool`."""
+        """Số tiến trình còn lại của cây, thăm dò tới `deadline`; mỗi lần đếm nhận thời gian CÒN LẠI (mục 2 của Codex
+        pathb9rtx-r8). 0 ngay khi cây trống; tới hạn ⇒ số của lần đếm được gần nhất (lần cuối có thể hết giờ), None nếu
+        chưa lần nào đếm được. Lỗi của mỗi lần đọc được gom vào `tool`."""
+        last = None
         while True:
             try:
-                n = self.backend.count()
+                n = self.backend.count(max(0.0, deadline - time.monotonic()))
             except Exception as e:  # noqa: BLE001 - không đếm được = không xác minh được; lỗi được gom
                 n = None
                 error = f"đếm tiến trình còn lại: {type(e).__name__}: {e}"
                 if error not in tool:
                     tool.append(error)
-            if n == 0 or time.monotonic() >= deadline:
-                return n
-            time.sleep(POLL)
+            if n is not None:
+                last = n
+            remaining = deadline - time.monotonic()
+            if n == 0 or remaining <= 0:
+                return last
+            time.sleep(min(POLL, remaining))
 
     def _halt(self, timeout, undo):
-        """Dừng cây (`backend.kill`; hoàn tác: thêm dừng gốc qua handle), thu hồi gốc, xác minh cây TRỐNG theo cơ chế
-        của hệ điều hành (`backend.count`) cùng một hạn `timeout` giây; hoàn tác: đóng ống chưa giao cho luồng đọc; đóng
-        handle sau cùng. Không nuốt lỗi: lỗi của từng bước dừng, đếm, đóng ống vào `tool`; mỗi điều CHƯA XÁC MINH được
-        (gốc chưa thoát hay không chờ được, cây còn hay không đếm được, handle không đóng được) là một mục của `left`.
-        Trả `(left, tool)`."""
+        """Dừng cây (`backend.kill`; hoàn tác: thêm dừng gốc qua handle), xác minh cây TRỐNG theo cơ chế của hệ điều
+        hành (`backend.count`), rồi thu hồi gốc, cùng MỘT hạn `timeout` giây tính từ trước khi dừng (mục 2 của Codex
+        pathb9rtx-r8: phép đếm nhận thời gian còn lại; đếm trước nên chờ gốc không ăn hết hạn của phép đếm; cây trống thì
+        gốc đã thoát, chờ trả ngay); hoàn tác: đóng ống chưa giao cho luồng đọc; đóng handle sau cùng. Không nuốt lỗi:
+        lỗi của từng bước dừng, đếm, đóng ống vào `tool`; mỗi điều CHƯA XÁC MINH được (gốc chưa thoát hay không chờ được,
+        cây còn hay không đếm được, handle không đóng được) là một mục của `left`. Trả `(left, tool)`."""
         left, tool = [], []
         if self.proc is not None:
+            deadline = time.monotonic() + timeout
             attempt(tool, "dừng cây", self.backend.kill, self.proc)
             if undo:
                 attempt(tool, f"dừng gốc pid {self.pid} qua handle", self.proc.kill)
-            deadline = time.monotonic() + timeout
+            count = self._count(deadline, tool)
             try:
                 self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
@@ -490,7 +502,6 @@ class ProcessTree:
             except Exception as e:  # noqa: BLE001 - không chờ được = không xác minh được, phải báo
                 left.append(f"pid {self.pid} (gốc): không chờ được ({type(e).__name__}: {e}), không xác minh được gốc "
                             "đã thoát")
-            count = self._count(deadline, tool)
             if count is None:
                 left.append(f"cây của pid {self.pid} ({self.backend.what()}): không đếm được tiến trình còn lại, "
                             "không xác minh được cây đã dừng")
@@ -508,10 +519,10 @@ class ProcessTree:
         return left, tool
 
     def stop_and_verify(self, timeout):
-        """Dừng cả cây (`backend.kill`), thu hồi gốc, rồi xác minh cây TRỐNG theo cơ chế của hệ điều hành
-        (`backend.count`), cùng một hạn `timeout` giây; đóng job sau cùng (`_halt`). Trả danh sách mục còn sót (rỗng =
-        đã dừng, đã xác minh VÀ đã đóng handle); lỗi của công cụ dừng/đếm chỉ kèm theo khi còn sót (cây trống đã xác
-        minh thì không tin mã của công cụ), lỗi đóng handle luôn là một mục. Gọi lại trả đúng kết quả lần đầu."""
+        """Dừng cả cây (`backend.kill`), xác minh cây TRỐNG theo cơ chế của hệ điều hành (`backend.count`), rồi thu hồi
+        gốc, cùng một hạn `timeout` giây; đóng job sau cùng (`_halt`). Trả danh sách mục còn sót (rỗng = đã dừng, đã xác
+        minh VÀ đã đóng handle); lỗi của công cụ dừng/đếm chỉ kèm theo khi còn sót (cây trống đã xác minh thì không tin
+        mã của công cụ), lỗi đóng handle luôn là một mục. Gọi lại trả đúng kết quả lần đầu."""
         if self._result is not None:
             return list(self._result)
         left, tool = self._halt(timeout, undo=False)
