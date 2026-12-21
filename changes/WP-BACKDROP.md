@@ -370,7 +370,8 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
      trận `W = brightness(b) · saturate(s)` (3 × 3 trên RGB, alpha giữ), kẹp `[0, 1]`, nhân alpha lại.
      `saturate(s)`: `W_s = (1 − s)·[ℓ ℓ ℓ]ᵀ-hàng + s·I` với `ℓ = (0,2126, 0,7152, 0,0722)`; `brightness(b) = b·I`.
   5. `N = t + (1 − t.a) · N₁`, `t` = `tint` premultiplied tuyến tính đã kẹp (3.1).
-  6. `C'`: `textureLoad(C, p − T_C.min)` (ngoài `T_C` ⇒ 0); cờ `E* = ∅` ⇒ nhân `M`; lớp không nội dung ⇒ 0.
+  6. `C'`: `textureLoad(C, p − T_C.min)` (ngoài `T_C` ⇒ 0); cờ `E* = ∅` ⇒ nhân `M`; lớp không nội dung ⇒ 0. Đuôi
+     bộ lọc của WP-GLASS áp **sau** phép nhân `M` (ADR bước 2: `M` nhân khi `C` được đọc lần đầu, trước bộ lọc đầu tiên).
   7. `out = (1 − o)·B + o·(C' + (1 − a_C')·(M·N + (1 − M)·B))`, ghi thay.
   `fs_backdrop_solid` (lùi, blend src-over premultiplied, không đọc `B̂`, không đọc `N`): `S = o·(C' + (1 − a_C')·M·F)`,
   `F` = `effective_fallback()` premultiplied tuyến tính (alpha 1). Đúng công thức với `N := F` đục (rút gọn `0019:139`).

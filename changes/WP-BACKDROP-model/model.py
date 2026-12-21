@@ -221,6 +221,25 @@ def apply_brightness_matrix(px, k):
     return (c[0] * a, c[1] * a, c[2] * a, a)
 
 
+CM_IDENTITY = tuple(1.0 if i in (0, 6, 12, 18) else 0.0 for i in range(20))
+
+
+def apply_color_matrix(px, m):
+    """`ColorMatrix` đủ 4 × 5 theo năm bước QĐ-6 trên pixel premultiplied: alpha 0 giữ trong suốt; bỏ nhân alpha, nhân
+    ma trận (hàng chính, cột 5 là hằng), kẹp `[0, 1]`, nhân lại bằng alpha mới."""
+    r, g, b, a = px
+    if a == 0:
+        return px
+    c = (r / a, g / a, b / a, a)
+    o = [min(1.0, max(0.0, sum(m[5 * i + j] * c[j] for j in range(4)) + m[5 * i + 4])) for i in range(4)]
+    return (o[0] * o[3], o[1] * o[3], o[2] * o[3], o[3])
+
+
+def over(s, b):
+    """src-over premultiplied `s over b`."""
+    return tuple(s[i] + (1 - s[3]) * b[i] for i in range(4))
+
+
 def run_tail(px, tail, x, y):
     for op in tail:
         if op[0] == "noise":
@@ -470,6 +489,17 @@ def compute():
     min_gap = min(max(abs(a - b) for a, b in zip(codes[p], codes[q]))
                   for i, p in enumerate(names) for q in names[i + 1:])
     put("tail_min_pair_gap_codes", min_gap)
+    # Thứ tự mặt nạ (ADR 0019 bước 2: `M` nhân khi `C` được đọc lần đầu, TRƯỚC bộ lọc đầu tiên): pixel mép `M = 0,5`,
+    # nội dung đục, ma trận `IDENTITY` với hàng alpha `a' = 0,5·a + 0,25`. Đúng: `filters(M·C)`; sai: `M·filters(C)`.
+    mm = list(CM_IDENTITY)
+    mm[18], mm[19] = 0.5, 0.25
+    cm_c, cm_m = (0.6, 0.3, 0.1, 1.0), 0.5
+    put("mask_order_case", (cm_m, rnd(apply_color_matrix(tuple(cm_m * v for v in cm_c), mm)),
+                            rnd(tuple(cm_m * v for v in apply_color_matrix(cm_c, mm)))))
+    # Dải tràn ngoài hình (WP-BACKDROP 3.4 pass 5): `C'` sau `Blur` tại một pixel ngoài `Ŝ`, đuôi `[brightness(0,5)]`,
+    # nền xanh đục, `o = 1`. Đúng: `(o·tail(C')) over B`; blit thẳng (bỏ đuôi): `(o·C') over B`.
+    st_c, st_b = (0.4, 0.4, 0.4, 0.5), (0.0, 0.0, 1.0, 1.0)
+    put("strip_tail_case", (rnd(over(apply_brightness_matrix(st_c, 0.5), st_b)), rnd(over(st_c, st_b))))
     # ColorMatrix: hệ số f32::MAX trái dấu (A.3.4, C-G10, test `color_matrix_gpu_huge_coeffs`). Nội dung trắng đục
     # (c = (1, 1, 1, 1)), hàng R = [MAX, MAX, −MAX, −MAX, 0]: đúng toán học là 0.
     row = [F32_MAX, F32_MAX, -F32_MAX, -F32_MAX, 0.0]
