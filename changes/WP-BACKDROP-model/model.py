@@ -506,6 +506,14 @@ def compute():
     put("msaa_resolve_before", b_res)
     put("msaa_with_backdrop", sum((p if p is not None else a) for p, a in zip(prim, after)) / 4)
     put("msaa_without_backdrop", sum((p if p is not None else a) for p, a in zip(prim, bg)) / 4)
+    # I-K17 (b) (review Codex r5): dải tràn `S = o·C'` blend src-over trên từng mẫu của nền `bg` rồi resolve, so blend lên
+    # nền đã resolve: bằng nhau (phép blend tuyến tính theo nền), nên oracle là "ảnh không lớp đã resolve + phần tràn".
+    sp = (0.4, 0.4, 0.4, 0.5)
+    spill_samples = [over(sp, (v, v, v, 1.0)) for v in bg]
+    resolved = tuple(sum(px[i] for px in spill_samples) / 4 for i in range(4))
+    on_resolved = over(sp, (b_res, b_res, b_res, 1.0))
+    put("msaa_spill_case", (tuple(round(x, 6) for x in resolved), tuple(round(x, 6) for x in on_resolved),
+                            all(abs(a - b) < 1e-12 for a, b in zip(resolved, on_resolved))))
     # R (N-K5).
     put("r_1080", 4 * 1920 * 1080)
     put("r_1440", 4 * 2560 * 1440)
@@ -701,6 +709,7 @@ PINNED = {
     "sbd4_render_passes": 17, "sbd4_extra_passes": 16, "sbd4_capture_copy_mb": 3.6,
     "sbd4_1080_bhat_per_sample": 33177600, "sbd4_1080_bhat_per_sample_extra": 24883200,
     "msaa_resolve_before": 0.5, "msaa_with_backdrop": 0.75, "msaa_without_backdrop": 1.0,
+    "msaa_spill_case": ((0.65, 0.65, 0.65, 1.0), (0.65, 0.65, 0.65, 1.0), True),
     "r_1080": 8294400, "r_1440": 14745600,
     "sgl1_s1_total": 622496, "sgl1_s1.5_total": 1393920, "sgl1_s2_total": 2057088,
     "sbdfs_1080_total": 9637632, "sbdfs_1440_total": 16991232, "sbdfs_1080_reads": 26822592,
@@ -1297,6 +1306,7 @@ MUST_NOT_CONTAIN = [
     (GLASS_MD, "vì `1,5 × 8` trong `f64` là"), (BACKDROP_MD, "vì `1,5 × 8` trong `f64` là"),
     # Review Codex r5: K-4 cull cả lớp khi `Ŝ = ∅` (bỏ bóng nhìn thấy); `bevel` chỉ chuẩn hoá NaN/âm.
     (GLASS_MD, "`bevel` NaN/âm ⇒ 0 (kẹp lúc vẽ vào"),
+    (BACKDROP_MD, "bằng `out` tính trên `B` đã resolve; ngoài `Ŝ` ảnh bằng ảnh không có lớp từng byte; backdrop"),
     (BACKDROP_MD, "L2 (`Ŝ = ∅`, tức `SKD = ∅`) giữ nguyên: cull"),
 ]
 
