@@ -11,7 +11,8 @@
 //! - path: hộp bao điểm điều khiển nới nét và lề của cull (`PathRequest::conservative_box`); path mà tessellation từ chối
 //!   không được vẽ nên không góp;
 //! - chữ (cần `TextSystem`, như đường vẽ): hộp bố cục, góc trên-trái là gốc chữ làm tròn pixel như đường vẽ, nới 1 em
-//!   (cỡ chữ lớn nhất của kiểu và span) mỗi phía, vào `E_t`; cờ chữ khi bố cục có glyph;
+//!   (cỡ chữ lớn nhất của kiểu và span) mỗi phía, vào `E_t`; cờ chữ khi phần đầu được dàn có glyph, HOẶC chuỗi bị cắt
+//!   theo hạn ngân sách (xem [`text_bounds`]);
 //! - viewport: hộp ghép của nó (`viewport_placement`), vào `E_p`; chữ trong viewport bị hộp đó chặn, không đặt cờ;
 //! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`); giao rỗng thì nhóm không được vẽ, không góp;
 //! - segment: như nội dung đặt tại chỗ;
@@ -235,8 +236,15 @@ fn rect_bounds(rect: &RectPrimitive, scale: f32) -> Option<PixelBox> {
     union_opt(shape, outer)
 }
 
-/// Ước lượng biên của một đoạn chữ (hộp bố cục nới 1 em, chưa cắt clip) và cờ có glyph; `None` khi đường vẽ không
-/// vẽ đoạn này (gốc không hữu hạn, cỡ chữ không hợp lệ). Chỉ dàn phần đầu vừa `room` (xem [`content_bounds`]).
+/// Ước lượng biên của một đoạn chữ (hộp bố cục nới 1 em, chưa cắt clip) và cờ chữ; `None` khi đường vẽ không vẽ
+/// đoạn này (gốc không hữu hạn, cỡ chữ không hợp lệ). Chỉ dàn phần đầu vừa `room` (xem [`content_bounds`]).
+///
+/// Cờ chữ (đầu vào "có chữ" của D-L, chặn cull L3 khi `V_p = ∅`) bật khi phần đầu được dàn có glyph, HOẶC chuỗi bị
+/// cắt theo `room`: chỗ của đường vẽ không vượt `room`, nên đường vẽ cắt ít nhất chừng ấy và ghi phần bị cắt vào
+/// `over_budget` (`TextRenderer::queue_text`), kể cả khi phần đầu giữ lại không sinh glyph (dòng trống). Cull lớp ở L3
+/// thì phần đó không được ghi và khung không báo `Error::Budget` như vẽ thẳng (Codex layerb4-r4 mục 3). Còn lại (chưa
+/// xử lý, ghi ở `changes/WP-LAYER.md`): chuỗi vừa `room` (không cắt) và không có glyph nào, mà đường vẽ vẫn cắt vì chỗ
+/// còn lại lúc vẽ nhỏ hơn hạn: phần bị bỏ không có glyph (không mất mực) nhưng vẽ thẳng vẫn ghi `over_budget`.
 fn text_bounds(
     system: &mut TextSystem,
     text: &TextPrimitive,
@@ -244,9 +252,9 @@ fn text_bounds(
     room: (u64, u64),
 ) -> Option<(Option<PixelBox>, bool)> {
     let (ox, oy) = text_origin(text, scale)?;
-    let source = match budget_cut(&text.text, room) {
-        (_, Some(cut)) => &text.text[..cut],
-        (_, None) => text.text.as_str(),
+    let (source, cut) = match budget_cut(&text.text, room) {
+        (_, Some(cut)) => (&text.text[..cut], true),
+        (_, None) => (text.text.as_str(), false),
     };
     let extent = system.layout_extent(source, &text.style, &text.spans, scale)?;
     let s = f64::from(scale);
@@ -259,5 +267,5 @@ fn text_bounds(
     } else {
         Some(PixelBox::EVERYTHING)
     };
-    Some((estimate, extent.glyphs))
+    Some((estimate, extent.glyphs || cut))
 }

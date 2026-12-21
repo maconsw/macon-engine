@@ -338,7 +338,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ShapeBounds` (`src/gpu/effect_bounds.rs:278`): `paint` L281
   - `GroupTimes` (`src/gpu/frame_timer.rs:65`): `total_ns` L67
   - `FrameTimer` (`src/gpu/frame_timer.rs:116`): `new` L118, `begin` L159, `next_pass` L178, `mark` L199, `rewind` L212, `writes` L222, `finish_recording` L235, `encode_resolve` L254, `after_submit` L262, `release` L290, `take_untimed` L295, `harvest` L308
-  - `Nesting` (`src/gpu/layer_bounds.rs:59`): `draws` L63
+  - `Nesting` (`src/gpu/layer_bounds.rs:60`): `draws` L64
   - `ContentBounds` (`src/gpu/layer_decide.rs:39`): `merge` L41
   - `OpacityClass` (`src/gpu/layer_decide.rs:64`): `of` L66
   - `LayerShapeBox` (`src/gpu/layer_decide.rs:96`): `class` L98, `pixel_box` L107
