@@ -1141,6 +1141,34 @@ chờ xoá hết khoản chờ), `release_only_if_enough` (`Room` bản trước
 `wait_idle` (mất device ⇒ `Err`, không đổi gì: trong mô hình không có lần chờ, mất device là thao tác riêng).
 
 <!-- bảng sinh trình tự bước (4.1): bắt đầu -->
+| Thao tác | # | Bước (phương thức) | Mã thật (`c1f5059`) hay thiết kế | Việc làm |
+|---|---|---|---|---|
+| `use` | 1 | `pin` (`use__pin`) | f4 (3.1 mục 2, «Ghim và chỗ trong trần») | ghim mục cần dùng TRƯỚC thang (nhớ đã ghim trước chưa): thang không thu hồi được chính nó |
+| `use` | 2 | `admit` (`use__admit`) | bảng `admit` | phép nhận chỗ thường 36 B instance (CPU và GPU) qua thang |
+| `use` | 3 | `settle` (`use__settle`) | f4 | từ chối ⇒ bỏ ghim vừa thêm (thu hồi đã làm không hoàn tác); kết cục |
+| `promote` | 1 | `cap` (`promote__cap`) | f4 (3.1 mục 2, «Ghim và chỗ trong trần» (1); I-F4 (b1)) | byte kho + lưới > trần ⇒ thu hồi tự nguyện LRU mục rảnh trả ngay được tới khi vừa; vẫn vượt ⇒ từ chối |
+| `promote` | 2 | `budget` (`promote__budget`) | `resource/mod.rs:386-391` (`Accounting::fits`; `totals` `:397-409`); I-F4 (b2) | `Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối |
+| `promote` | 3 | `create` (`promote__create`) | f4 (`create_buffer_init`) | tạo buffer và mục (`last_submit = submitted + 1`), byte kho += lưới, ghim, byte khung += 36; nâng lên |
+| `admit` | 1 | `fits` (`admit__fits`) | `gpu/draw.rs:1741-1744`; `gpu/admit.rs:223`, `:227-228` | vừa CPU và GPU (`headroom`; `Admission::Fits`) ⇒ nhận, byte khung += n |
+| `admit` | 2 | `gpu_short` (`admit__gpu_short`) | `gpu/draw.rs:1745`, `:1751`; `gpu/admit.rs:137-140`, `:230`; `resource/mod.rs:380-383` | phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì |
+| `admit` | 3 | `pool` (`admit__pool`) | `gpu/draw.rs:1746-1752` (`release_next_idle`, `gpu/targets.rs:387-392`); `gpu/admit.rs:142-149` | thả bậc ô rảnh kế của pool; có ⇒ xét lại từ bước đầu |
+| `admit` | 4 | `store` (`admit__store`) | f4 (3.1 mục 2, «Sổ và ngân sách», thang (2)) | thu hồi tự nguyện mục kho rảnh trả ngay được kế (LRU, không ghim); có ⇒ xét lại từ bước đầu |
+| `admit` | 5 | `scene` (`admit__scene`) | `gpu/admit.rs:227-241` (`FitsAfterShed`, `NoFit { scene_short }` ⇒ `shed_scene`) | `R` sống ⇒ thả `R` (cả khi rồi vẫn từ chối); xét lại từ bước đầu |
+| `admit` | 6 | `reject` (`admit__reject`) | `gpu/draw.rs:1751`; `gpu/admit.rs:230` | từ chối (`over_budget` + 1) |
+| `room` | 1 | `fits` (`room__fits`) | `gpu/draw.rs:1741-1744`; `gpu/admit.rs:223`, `:227-228` | vừa CPU và GPU ⇒ nhận |
+| `room` | 2 | `gpu_short` (`room__gpu_short`) | `gpu/draw.rs:1745`, `:1751`; `gpu/admit.rs:137-140`, `:230` | chỉ thiếu CPU ⇒ từ chối, không thả gì |
+| `room` | 3 | `pool` (`room__pool`) | `gpu/draw.rs:1746-1752`; `gpu/admit.rs:142-149` | thả bậc ô rảnh kế (thả là thật cả khi cuối cùng từ chối); có ⇒ xét lại từ bước đầu |
+| `room` | 4 | `scene` (`room__scene`) | `gpu/admit.rs:227-241` | `R` sống ⇒ thả `R`; xét lại từ bước đầu |
+| `room` | 5 | `reject` (`room__reject`) | `gpu/draw.rs:1751`; `gpu/admit.rs:230` | từ chối |
+| `release` | 1 | `unlink` (`release__unlink`) | f4 (3.1 mục 2, «Thu hồi là quyết định thật», «Handle ngoài bảng tra») | tách mục khỏi bảng tra và tập ghim, drop `wgpu::Buffer` (GPU chưa xong `last_submit` ⇒ wgpu còn giữ bộ nhớ) |
+| `release` | 2 | `refund` (`release__refund`) | f4 (như byte chờ trả của texture, 3.1 mục 2) | `last_submit ≤ completed` ⇒ trả byte ngay; không ⇒ vào đợt chờ trả `last_submit` |
+| `reclaim` | 1 | `pending` (`reclaim__pending`) | `gpu/textures.rs:247-249` | `pending_release() == 0` ⇒ `Ok(false)` ngay: không chờ, không đặt mốc |
+| `reclaim` | 2 | `wait` (`reclaim__wait`) | `gpu/textures.rs:250-251` (`check_health`, `wait_idle` `:608`) | chờ GPU xong mọi việc đã gửi; wgpu bỏ khoản đã drop có mốc ≤ mốc xong, giữ khoản của lần thử chưa submit |
+| `reclaim` | 3 | `idle` (`reclaim__idle`) | `gpu/textures.rs:252-253` (`gpu_idle`, `Ok(true)`); kho: f4 | sổ texture trả byte chờ; kho `completed ← submitted`, trả đợt tới mốc; `Ok(true)` |
+| `read_back` | 1 | `wait` (`read_back__wait`) | `offscreen.rs:888-892` (`poll(wait_indefinitely)`) | như bước `wait` của `reclaim` |
+| `read_back` | 2 | `idle` (`read_back__idle`) | `offscreen.rs:524` (`gpu_idle` khi `render` `Ok`); kho: f4 | như bước `idle` của `reclaim` |
+| `poll` | 1 | `learn` (`poll__learn`) | f4 (3.1 mục 2, «Mốc submit và mốc xong» (ii): `poll(Poll)`, đọc `AtomicU64`) | kho biết mốc GPU xong: `completed ← mốc của callback` |
+| `poll` | 2 | `waves` (`poll__waves`) | f4 | trả các đợt chờ trả có mốc ≤ `completed` |
 <!-- bảng sinh trình tự bước (4.1): hết -->
 
 ## 5. Các bước (PR nhỏ, tuần tự)
