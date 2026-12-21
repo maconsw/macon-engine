@@ -12,8 +12,8 @@ dừng hay kiểm theo pid của hậu duệ:
   đặt `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, nên cháu xin `CREATE_BREAKAWAY_FROM_JOB` bị từ chối). KHÔNG dùng
   `CREATE_BREAKAWAY_FROM_JOB` cho tiến trình con: cờ đó chỉ để thoát job của chính driver (nếu có) và không đóng được
   cửa sổ "con chạy và tạo cháu trước khi vào job"; Windows 8 trở lên cho job lồng nhau nên gán vẫn được khi driver đã ở
-  trong một job. Gán hay chạy tiếp lỗi ⇒ tiến trình (còn treo) bị dừng qua handle, job đóng, `TreeError`: không bao giờ
-  chạy tiến trình con ngoài job. Dừng = `TerminateJobObject`; xác minh = `QueryInformationJobObject(
+  trong một job. Gán lỗi ⇒ không chạy tiếp; gán hay chạy tiếp lỗi ⇒ hoàn tác (dưới): không bao giờ chạy tiến trình con
+  ngoài job. Dừng = `TerminateJobObject`; xác minh = `QueryInformationJobObject(
   JobObjectBasicAccountingInformation).ActiveProcesses == 0`, thăm dò tới hạn; đóng handle job sau cùng. `ResumeThread`
   cần luồng chính của tiến trình, mà `subprocess.Popen` đã đóng handle luồng: `JobApi.resume` tìm luồng bằng
   `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` theo pid của gốc. Pid đó không thể bị dùng lại lúc này: `Popen` còn giữ
@@ -32,6 +32,12 @@ dừng hay kiểm theo pid của hậu duệ:
 Giao diện duy nhất, dùng ở MỌI chỗ tạo tiến trình con của driver (đo, build, kiểm adapter, thước đo, chế độ giả):
 `start(argv, **popen_kw)` → `ProcessTree`; `tree.communicate(timeout)`; `tree.stop_and_verify(timeout)` → danh sách mục
 còn sót (rỗng = cả cây đã dừng VÀ đã xác minh). Lỗi của công cụ dừng chỉ được ghi kèm khi còn sót: không tin nó.
+
+An toàn lỗi của khởi tạo (mục 1, 2 của Codex pathb9rtx-r7; bảng trạng thái ở tài liệu mục 3.3): mọi bước từ `Popen`
+(tạo, gán vào cây, chạy tiếp, tạo từng luồng đọc ống và luồng chờ gốc) nằm trong MỘT khối bảo vệ; lỗi ở bất kỳ bước nào
+⇒ `_undo_all`: dừng cây và gốc qua handle, thu hồi, xác minh cây trống bằng cùng thước của `stop_and_verify`, đóng ống
+và handle, rồi ném `TreeError` kèm kết quả hoàn tác ("hoàn tác xong" chỉ khi đã xác minh; "hoàn tác KHÔNG xong" kèm từng
+mục còn sót) và mọi lỗi dọn. Không đường dọn nào nuốt lỗi rồi tuyên bố "đã dừng".
 """
 
 import ctypes
@@ -90,7 +96,12 @@ class THREADENTRY32(ctypes.Structure):
 
 
 class TreeError(OSError):
-    """Không tạo hay không dừng được cây có bảo đảm (Job Object, nhóm tiến trình)."""
+    """Không tạo hay không dừng được cây có bảo đảm (Job Object, nhóm tiến trình). Lỗi của khởi tạo (`_undo_all`) mang
+    kết quả hoàn tác: `left` (mục chưa xác minh được, rỗng = hoàn tác xong), `cleanup` (lỗi dọn), `tree`."""
+
+    left = ()
+    cleanup = ()
+    tree = None
 
 
 # --- Lớp mỏng của hệ điều hành ---------------------------------------------------------------------------------------
@@ -250,29 +261,10 @@ class JobBackend:
         return {**kw, "creationflags": kw.get("creationflags", 0) | CREATE_SUSPENDED}
 
     def attach(self, proc):
-        """Gán tiến trình còn treo vào job rồi cho chạy tiếp; lỗi ⇒ `_refuse`."""
-        try:
-            self.api.assign(self.job, int(proc._handle))  # noqa: SLF001 - handle của Popen trên Windows
-        except BaseException as e:
-            self._refuse(proc, e, "không gán được tiến trình con vào Job Object")
-        try:
-            self.api.resume(proc.pid)
-        except BaseException as e:
-            self._refuse(proc, e, "không chạy tiếp được tiến trình con đã treo")
-
-    def _refuse(self, proc, error, what):
-        """Tiến trình con chưa chạy ngoài job: dừng cả job và tiến trình (qua handle), chờ nó, đóng job, rồi ném
-        `TreeError` (hay lỗi gốc nếu không phải lỗi hệ điều hành, vd. Ctrl+C)."""
-        for step in (lambda: self.api.terminate(self.job, 1), proc.kill, lambda: proc.wait(timeout=ABORT_TIMEOUT),
-                     self.close):
-            try:
-                step()
-            except Exception:  # noqa: BLE001 - dọn hết sức, lỗi gốc mới là điều cần báo
-                pass
-        if isinstance(error, OSError):
-            raise TreeError(f"{what}: {error}; tiến trình con đã bị dừng khi còn treo, không chạy ngoài Job Object") \
-                from error
-        raise error
+        """Gán tiến trình còn treo vào job rồi cho chạy tiếp. Gán lỗi ⇒ KHÔNG chạy tiếp; lỗi được ném ra và
+        `ProcessTree._undo_all` hoàn tác (dừng job VÀ tiến trình treo qua handle, chờ, xác minh, đóng job)."""
+        self.api.assign(self.job, int(proc._handle))  # noqa: SLF001 - handle của Popen trên Windows
+        self.api.resume(proc.pid)
 
     def wait_exit(self, proc):
         proc.wait()
@@ -339,22 +331,52 @@ class ProcessTree:
 
     def __init__(self, argv, backend, **kw):
         self.backend = backend
+        self.proc = self.pid = self._result = None
+        self._out, self._threads, self._handed = {}, [], set()
         backend.prepare()
+        # Khối bảo vệ DUY NHẤT (mục 1 của Codex pathb9rtx-r7): từ `Popen`, MỌI bước (tạo tiến trình, gán vào cây, tạo
+        # luồng đọc ống và luồng chờ gốc) lỗi ⇒ `_undo_all` (dừng, xác minh, đóng) rồi ném lỗi KÈM kết quả hoàn tác.
+        # Không bước nào sau `Popen` nằm ngoài khối: constructor không thoát khi tiến trình con còn sống mà không báo.
         try:
             self.proc = subprocess.Popen(argv, **backend.popen_kw(kw))
-        except BaseException:
-            backend.close()
-            raise
-        backend.attach(self.proc)
-        self.pid = self.proc.pid
-        self._result = None
-        self._out = {}
-        self._threads = []
+            self.pid = self.proc.pid
+            backend.attach(self.proc)
+            self._start_threads()
+        except BaseException as error:
+            failure = self._undo_all(error)
+            if failure is error:
+                raise
+            raise failure from error
+
+    def _start_threads(self):
         for name in ("stdout", "stderr"):
             stream = getattr(self.proc, name)
             if stream is not None:
                 self._thread(self._drain, name, stream)
+                self._handed.add(name)
         self._thread(self._wait_exit)
+
+    def _undo_all(self, error):
+        """Hoàn tác khi `__init__` lỗi ở bất kỳ bước nào từ `Popen`: dừng cây VÀ gốc qua handle (gốc có thể còn treo
+        ngoài job), thu hồi gốc, xác minh cây trống (cùng thước của `stop_and_verify`, hạn `ABORT_TIMEOUT`), đóng ống
+        chưa giao cho luồng đọc, đóng handle. Trả lỗi để ném: `TreeError` nêu lỗi gốc, kết quả hoàn tác ("hoàn tác xong"
+        chỉ khi ĐÃ XÁC MINH; còn lại "hoàn tác KHÔNG xong" kèm từng mục) và MỌI lỗi dọn. Chỉ trả nguyên lỗi gốc khi hoàn
+        tác xong không lỗi dọn nào VÀ chưa có tiến trình (`Popen` lỗi) hay lỗi gốc không phải `Exception` (Ctrl+C)."""
+        left, tool = self._halt(ABORT_TIMEOUT, undo=True)
+        self._result = left
+        if not left and not tool and (self.proc is None or not isinstance(error, Exception)):
+            return error
+        if left:
+            state = "hoàn tác KHÔNG xong: " + "; ".join(left)
+        elif self.proc is None:
+            state = "hoàn tác xong: chưa có tiến trình con, handle đã đóng"
+        else:
+            state = "hoàn tác xong: cây đã dừng và đã xác minh trống, handle đã đóng"
+        where = "tạo tiến trình con" if self.proc is None else f"khởi tạo cây của pid {self.pid}"
+        cleanup = f"; lỗi dọn: {'; '.join(tool)}" if tool else ""
+        failure = TreeError(f"{where} lỗi ({type(error).__name__}: {error}); {state}{cleanup}")
+        failure.left, failure.cleanup, failure.tree = left, tool, self
+        return failure
 
     def _thread(self, target, *args):
         t = threading.Thread(target=target, args=args, daemon=True)
@@ -388,44 +410,73 @@ class ProcessTree:
                 raise subprocess.TimeoutExpired(self.proc.args, timeout)
         return self._out.get("stdout"), self._out.get("stderr")
 
-    def _count(self, deadline):
-        """Số tiến trình còn lại của cây, thăm dò tới `deadline`: 0 ngay khi cây trống; None nếu lần đọc cuối lỗi."""
+    @staticmethod
+    def _attempt(tool, label, fn, *args):
+        """Một bước dọn: lỗi được GOM vào `tool` (không nuốt); bước sau vẫn chạy."""
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001 - gom lại; người gọi báo, không bao giờ coi là đã dừng
+            tool.append(f"{label}: {type(e).__name__}: {e}")
+
+    def _count(self, deadline, tool):
+        """Số tiến trình còn lại của cây, thăm dò tới `deadline`: 0 ngay khi cây trống; None nếu lần đọc cuối lỗi. Lỗi
+        của mỗi lần đọc được gom vào `tool`."""
         while True:
             try:
                 n = self.backend.count()
-            except OSError:
+            except Exception as e:  # noqa: BLE001 - không đếm được = không xác minh được; lỗi được gom
                 n = None
+                error = f"đếm tiến trình còn lại: {type(e).__name__}: {e}"
+                if error not in tool:
+                    tool.append(error)
             if n == 0 or time.monotonic() >= deadline:
                 return n
             time.sleep(POLL)
 
-    def stop_and_verify(self, timeout):
-        """Dừng cả cây (`backend.kill`), thu hồi gốc, rồi xác minh cây TRỐNG theo cơ chế của hệ điều hành
-        (`backend.count`), cùng một hạn `timeout` giây; đóng job sau cùng. Trả danh sách mục còn sót (rỗng = đã dừng và
-        đã xác minh); lỗi của công cụ dừng chỉ kèm theo khi còn sót. Gọi lại trả đúng kết quả lần đầu."""
-        if self._result is not None:
-            return list(self._result)
-        tool = []
-        try:
-            self.backend.kill(self.proc)
-        except OSError as e:
-            tool.append(f"dừng cây: {e}")
-        deadline = time.monotonic() + timeout
-        left = []
-        try:
-            self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            left.append(f"pid {self.pid} (gốc): chưa thoát {timeout:g} s sau khi dừng cây")
-        count = self._count(deadline)
-        if count is None:
-            left.append(f"cây của pid {self.pid} ({self.backend.what()}): không đếm được tiến trình còn lại, không "
-                        "xác minh được cây đã dừng")
-        elif count:
-            left.append(f"cây của pid {self.pid} ({self.backend.what()}): còn {count} tiến trình sau khi dừng cây")
+    def _halt(self, timeout, undo):
+        """Dừng cây (`backend.kill`; hoàn tác: thêm dừng gốc qua handle), thu hồi gốc, xác minh cây TRỐNG theo cơ chế
+        của hệ điều hành (`backend.count`) cùng một hạn `timeout` giây; hoàn tác: đóng ống chưa giao cho luồng đọc; đóng
+        handle sau cùng. Không nuốt lỗi: lỗi của từng bước dừng, đếm, đóng ống vào `tool`; mỗi điều CHƯA XÁC MINH được
+        (gốc chưa thoát hay không chờ được, cây còn hay không đếm được, handle không đóng được) là một mục của `left`.
+        Trả `(left, tool)`."""
+        left, tool = [], []
+        if self.proc is not None:
+            self._attempt(tool, "dừng cây", self.backend.kill, self.proc)
+            if undo:
+                self._attempt(tool, f"dừng gốc pid {self.pid} qua handle", self.proc.kill)
+            deadline = time.monotonic() + timeout
+            try:
+                self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                left.append(f"pid {self.pid} (gốc): chưa thoát {timeout:g} s sau khi dừng cây")
+            except Exception as e:  # noqa: BLE001 - không chờ được = không xác minh được, phải báo
+                left.append(f"pid {self.pid} (gốc): không chờ được ({type(e).__name__}: {e}), không xác minh được gốc "
+                            "đã thoát")
+            count = self._count(deadline, tool)
+            if count is None:
+                left.append(f"cây của pid {self.pid} ({self.backend.what()}): không đếm được tiến trình còn lại, "
+                            "không xác minh được cây đã dừng")
+            elif count:
+                left.append(f"cây của pid {self.pid} ({self.backend.what()}): còn {count} tiến trình sau khi dừng cây")
+            if undo:
+                for name in ("stdin", "stdout", "stderr"):
+                    stream = getattr(self.proc, name, None)
+                    if stream is not None and name not in self._handed:
+                        self._attempt(tool, f"đóng {name}", stream.close)
         try:
             self.backend.close()
-        except OSError as e:
-            tool.append(f"đóng: {e}")
+        except Exception as e:  # noqa: BLE001 - gom lại
+            tool.append(f"đóng handle ({self.backend.what()}) lỗi ({type(e).__name__}: {e})")
+        return left, tool
+
+    def stop_and_verify(self, timeout):
+        """Dừng cả cây (`backend.kill`), thu hồi gốc, rồi xác minh cây TRỐNG theo cơ chế của hệ điều hành
+        (`backend.count`), cùng một hạn `timeout` giây; đóng job sau cùng (`_halt`). Trả danh sách mục còn sót (rỗng =
+        đã dừng, đã xác minh VÀ đã đóng handle); lỗi của công cụ dừng/đếm chỉ kèm theo khi còn sót (cây trống đã xác
+        minh thì không tin mã của công cụ), lỗi đóng handle luôn là một mục. Gọi lại trả đúng kết quả lần đầu."""
+        if self._result is not None:
+            return list(self._result)
+        left, tool = self._halt(timeout, undo=False)
         if left and tool:
             left = [f"{item} (công cụ dừng: {'; '.join(tool)})" for item in left]
         self._result = left
