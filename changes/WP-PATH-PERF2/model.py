@@ -3381,11 +3381,18 @@ def registered():
 
 # --- số đã đăng ký trong kế hoạch (một bảng; đổi số = sửa bảng này và kế hoạch cùng lúc, rồi `--check`) -------------
 EXPECTED = {
-    "a9.ops": 8, "a9.steps": 26, "a9.cases": 36, "a9.design": 36, "a9.mutants": 44, "a9.red": 44,
+    # Fix11 (review r11): `use` 7 → 8 ca (ca "thu hồi B vẫn thiếu 1 B" của fix10 không xảy ra khi ngân sách đặt trước
+    # `begin`: thành ca Codex r11, thêm ca "B còn bay"), `admit` 9 → 15 ca (sáu ca CPU từng thành phần); năm đột biến có
+    # tên mới; vòng đời ca: không vi phạm, 4/4 đoạn mã đột biến bị bắt, `budget_after_begin` đỏ bằng hành vi.
+    "a9.ops": 8, "a9.steps": 26, "a9.cases": 43, "a9.design": 43, "a9.mutants": 44, "a9.red": 44,
     "a9.named": (("use", "CPU thiếu 1 B: không thả gì"), ("use", "ca Codex r10: thang thu hồi B (ngân sách 200 B)"),
                  ("reclaim", "ca Codex r10: mục vừa nâng rồi chuyển (đợt submitted + 1)"),
-                 ("room", "thả hết vẫn thiếu (tác dụng phụ)")),
-    "a9.methods": (), "a9.use": (3, 7, 7, 5, 5), "a9.promote": (3, 5, 5, 5, 5), "a9.admit": (6, 9, 9, 11, 11),
+                 ("room", "thả hết vẫn thiếu (tác dụng phụ)"), ("use", "vừa, không thả"),
+                 ("admit", "CPU: reserved_cpu 20 B, thiếu 1 B"), ("admit", "CPU: pending_instance 20 B, thiếu 1 B"),
+                 ("admit", "CPU: used_here 20 B, thiếu 1 B"), ("use", "CPU thiếu 1 B: không thả gì")),
+    "a9.lifecycle": ((), 4, 4, ("use", "ca Codex r11: ngân sách 135 B < byte giữ: đầu khung thu hồi A (LRU), A không "
+                                       "thường trú, thang thu hồi B vẫn thiếu 1 B")),
+    "a9.methods": (), "a9.use": (3, 8, 8, 5, 5), "a9.promote": (3, 5, 5, 5, 5), "a9.admit": (6, 15, 15, 11, 11),
     "a9.room": (5, 8, 8, 9, 9), "a9.release": (2, 2, 2, 3, 3), "a9.reclaim": (3, 3, 3, 5, 5),
     "a9.read_back": (2, 1, 1, 3, 3), "a9.poll": (2, 1, 1, 3, 3),
     "a1.1000.a_y": 121_454, "a1.1000.a_y_probe": 121_454, "a1.1000.a_x": 999, "a1.1000.rest": 6_009,
