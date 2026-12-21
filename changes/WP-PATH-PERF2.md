@@ -1679,6 +1679,13 @@ Hàng 28–30 thêm ở fix8 (review r8 mục 4, 5), đọc bằng Strix 0.2.8 (
   path" theo lượt `Path`; test `a_layer_of_only_resident_paths_draws_like_main`, `has_path_counts_resident_lone_paths`.
   Kiểm chéo tự động mới: bảng sinh A.8 chép ở 7.4 (17 hàng × 9 cột), `--check` so từng ô, ghim D1–D4, D8, D2', I-F3 (a)
   và cột `resident_len` của 6.2 vào ô của bảng, đột biến tự động đổi từng số của bảng 7.4 và từng số ghim.
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `911983f`, một lượt nối bằng `&&` với `set -o pipefail`, đầu ra
+  `cargo test` ghi vào tệp rồi mới lọc): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D
+  warnings`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo test --workspace --locked --
+  --skip offscreen_` (37 dòng `test result: ok`, 1.636 passed, 0 failed); `python3 tools/check_boundaries.py` (OK);
+  `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒ `MODEL_CHECK=OK` (số ghim 200/200, bảng 7.4 235/235 bị
+  bắt); `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest discover -s tools` ⇒ 307 test OK ⇒
+  `REMOTE_EXIT=0`. Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
