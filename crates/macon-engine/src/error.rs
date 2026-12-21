@@ -46,7 +46,9 @@ pub enum Error {
     Surface(String),
     /// Không có adapter GPU phù hợp.
     NoAdapter(String),
-    /// Không tạo được thiết bị GPU.
+    /// Không tạo được thiết bị GPU, hoặc thiết bị lỗi lúc chạy: lỗi validation của GPU, hay thiết bị GPU đã mất
+    /// (vd. `OffscreenRenderer::render` sau khi mất device trả lỗi này ở mọi lần gọi; thông báo nêu "thiết bị GPU
+    /// đã mất").
     Device(String),
     /// Không nạp được font hệ thống.
     Font(String),

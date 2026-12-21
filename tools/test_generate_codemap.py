@@ -104,14 +104,14 @@ class Render(unittest.TestCase):
     def test_public_items_for_pub_module_exclude_pub_crate_and_carry_lines(self):
         sec = section(self.render({})[0], "api")
         self.assertIn("- API (mục `pub` cấp tệp gốc `src/api.rs`):", sec)
-        self.assertIn("  - struct: `Api` L8\n", sec)
-        self.assertIn("  - fn: `run` L9\n", sec)
+        self.assertIn("  - struct: `Api` [L8](../crates/macon-engine/src/api.rs#L8)\n", sec)
+        self.assertIn("  - fn: `run` [L9](../crates/macon-engine/src/api.rs#L9)\n", sec)
         self.assertNotIn("inner", sec)
 
     def test_internal_module_lists_pub_crate_too(self):
         sec = section(self.render({})[0], "core")
-        self.assertIn("  - struct: `Engine` L4, `Hidden` L3\n", sec)
-        self.assertIn("  - const: `LIMIT` L5\n", sec)
+        self.assertIn("  - struct: `Engine` [L4](../crates/macon-engine/src/core.rs#L4), `Hidden` [L3](../crates/macon-engine/src/core.rs#L3)\n", sec)
+        self.assertIn("  - const: `LIMIT` [L5](../crates/macon-engine/src/core.rs#L5)\n", sec)
 
     def test_reexports_at_crate_root(self):
         out, _ = self.render({})
@@ -148,8 +148,8 @@ class Render(unittest.TestCase):
         self.assertIn("`src/big/part.rs`: Phần con.", sec)
         self.assertIn(f"`src/big/bare.rs`: {gc.NO_DOC}", sec)
         self.assertIn("`src/big/tests.rs` (test-only): (test đơn vị)", sec)
-        self.assertIn("  - `pub use`: `P` L7\n", sec)
-        self.assertIn("  - struct: `Root` L8\n", sec)
+        self.assertIn("  - `pub use`: `P` [L7](../crates/macon-engine/src/big/mod.rs#L7)\n", sec)
+        self.assertIn("  - struct: `Root` [L8](../crates/macon-engine/src/big/mod.rs#L8)\n", sec)
         self.assertIn("(`#[test]`): 2", sec)
         missing = section(out, "Thiếu tài liệu module")
         self.assertIn("src/big/bare.rs", missing)
@@ -226,7 +226,7 @@ class Render(unittest.TestCase):
             md, js = gc.render_all(make(d, files))
         data = {m["name"]: m for m in json.loads(js)["modules"]}
         self.assertEqual(data["a"]["root"], data["b"]["root"])
-        self.assertEqual(data["a"]["files"], [{"path": "src/shared.rs", "class": "production", "doc": "Dùng chung.", "declared": True}])
+        self.assertEqual(data["a"]["files"], [{"path": "src/shared.rs", "class": "production", "doc": "Dùng chung.", "doc_items": [], "declared": True}])
         self.assertEqual([(f["path"], f["class"]) for f in data["b"]["files"]], [("src/shared.rs", "test-only")])
         self.assertEqual([m["type"] for m in data["a"]["methods"]], ["S"])
         self.assertEqual(data["b"]["methods"], [])
@@ -303,8 +303,8 @@ class MethodsAndClasses(unittest.TestCase):
             sec = section(gc.render(make(d, self.FILES)), "api")
         self.assertIn("- Phương thức (`impl Type`):\n  - `S` (`src/api.rs:3`): `open` L4, `probe` L8 (test-only)\n", sec)
         self.assertIn("- `impl Trait for Type`:\n  - `Drop for S` (`src/api.rs:10`): `drop`\n", sec)
-        self.assertIn("`hidden` L14 (experimental)", sec)
-        self.assertIn("`test_helper` L16 (test-only)", sec)
+        self.assertIn("`hidden` [L14](../crates/macon-engine/src/api.rs#L14) (experimental)", sec)
+        self.assertIn("`test_helper` [L16](../crates/macon-engine/src/api.rs#L16) (test-only)", sec)
 
     def test_item_classes_in_json(self):
         api = module(model_of(self.FILES), "api")
@@ -573,7 +573,7 @@ class SameModel(unittest.TestCase):
             deps = ", ".join(f"`{x}`" for x in mod["depends_on"]) or "(không module nào trong crate)"
             self.assertIn(f"- Phụ thuộc: {deps}\n", sec)
             for a in mod["api"]:
-                self.assertIn(f"`{a['name']}` L{a['line']}", sec)
+                self.assertIn(f"`{a['name']}` [L{a['line']}](../crates/macon-engine/{a['path']}#L{a['line']})", sec)
 
 
 class CheckMode(unittest.TestCase):
@@ -822,7 +822,8 @@ class CheckMode(unittest.TestCase):
             self.assertEqual(code, 1)
             lines = text.split("\n")
             self.assertIn("còn", lines[-4] + lines[-3] + lines[-2])
-            self.assertIn("còn 50 mục lệch nữa", text)
+            # 80 module mới + "Mục lục" + "Mục lục theo nhóm chức năng" = 82 mục lệch, hiện 30
+            self.assertIn("còn 52 mục lệch nữa", text)
             per_file = gc.MAX_NAMED_LINES + gc.MAX_DIFF_LINES + 5
             self.assertLess(len(lines), 2 * per_file + 10)
 
@@ -862,6 +863,375 @@ class RealTree(unittest.TestCase):
         for path in ("src/graphics/shadow_ref.rs", "src/graphics/shadow_ref/tests.rs", "src/damage/model.rs", "src/damage/tests.rs"):
             self.assertEqual(classes.get(path), "test-only", path)
         self.assertEqual(classes.get("src/damage/merge.rs"), "production")
+
+
+class DocSummary(unittest.TestCase):
+    """(b) của review CODEMAP: đoạn đầu kết thúc bằng `:` thì danh sách liền sau đi kèm, không bị cắt ở dấu hai chấm."""
+
+    def test_list_after_colon_paragraph_is_kept_with_continuations(self):
+        lines = gc.doc_block(
+            "//! Chia theo trách nhiệm:\n//!\n//! - `a`: một;\n//!   tiếp nối.\n//! - `b`: hai.\n//!\n//! Đoạn sau không vào.\n"
+        )
+        self.assertEqual(gc.doc_summary(lines), ("Chia theo trách nhiệm:", ["`a`: một; tiếp nối.", "`b`: hai."]))
+
+    def test_numbered_list_is_kept(self):
+        self.assertEqual(gc.doc_summary(["Các phép dò:", "", "1. x", "2. y"]), ("Các phép dò:", ["x", "y"]))
+
+    def test_no_colon_or_no_list_gives_no_items(self):
+        self.assertEqual(gc.doc_summary(["Một.", "", "- a"]), ("Một.", []))
+        self.assertEqual(gc.doc_summary(["Như sau:", "", "Đoạn văn."]), ("Như sau:", []))
+        self.assertEqual(gc.doc_summary(["Chỉ một đoạn:"]), ("Chỉ một đoạn:", []))
+        self.assertEqual(gc.doc_summary([]), ("", []))
+        self.assertEqual(gc.doc_summary(["Một", "dòng hai."]), ("Một dòng hai.", []))  # như `first_paragraph`
+
+    def test_items_render_under_responsibility_and_file_and_in_json(self):
+        files = {
+            f"{SRC}/lib.rs": BASE[f"{SRC}/lib.rs"] + "mod big;\n",
+            f"{SRC}/big/mod.rs": "//! Module lớn, gồm:\n//!\n//! - `part`: phần con.\n\nmod part;\n",
+            f"{SRC}/big/part.rs": "//! Phần con làm:\n//!\n//! 1. việc một\n//! 2. việc hai\n",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, {**BASE, **files}))
+        sec = section(md, "big")
+        self.assertIn("- Trách nhiệm: Module lớn, gồm:\n  - `part`: phần con.\n", sec)
+        self.assertIn("  - `src/big/part.rs`: Phần con làm:\n    - việc một\n    - việc hai\n", sec)
+        big = module(json.loads(js), "big")
+        self.assertEqual((big["doc"], big["doc_items"]), ("Module lớn, gồm:", ["`part`: phần con."]))
+        self.assertEqual({f["path"]: f["doc_items"] for f in big["files"]}["src/big/part.rs"], ["việc một", "việc hai"])
+
+    def test_real_gpu_responsibility_is_no_longer_cut_at_the_colon(self):
+        gpu = module(gc.build_model(REPO), "gpu")
+        self.assertTrue(gpu["doc"].endswith(":"), gpu["doc"])
+        self.assertTrue(gpu["doc_items"], "danh sách của `//!` ở src/gpu/mod.rs phải vào CODEMAP")
+        self.assertTrue(any(i.startswith("`context`") for i in gpu["doc_items"]), gpu["doc_items"])
+
+
+GPU_TREE = {
+    f"{SRC}/lib.rs": "//! C.\nmod gpu;\n",
+    f"{SRC}/gpu/mod.rs": "//! G.\nmod draw;\nmod plan;\n#[cfg(test)]\n#[path = \"../../tests/common/probe.rs\"]\nmod probe;\n",
+    f"{SRC}/gpu/draw.rs": "//! Vẽ.\n",
+    f"{SRC}/gpu/plan.rs": "//! Kế hoạch.\n#[cfg(test)]\nmod tests;\n",
+    f"{SRC}/gpu/plan/tests.rs": "#[test]\nfn t() {}\n",
+    f"{TESTS}/common/probe.rs": "//! Dò.\n",
+}
+GPU_GROUPS = {"gpu": (("Vẽ", ("draw", "tests/common/probe.rs")), ("Kế hoạch", ("plan",)))}
+
+
+class FileGroups(unittest.TestCase):
+    """Phần `gpu` chia theo nhóm chức năng bằng bảng cố định; bảng lệch cây mã thì bộ sinh dừng."""
+
+    def test_files_are_grouped_by_direct_submodule_or_full_path(self):
+        with mock.patch.dict(gc.FILE_GROUPS, GPU_GROUPS, clear=True), tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, GPU_TREE))
+        gpu = module(json.loads(js), "gpu")
+        self.assertEqual(gpu["file_groups"], [
+            {"title": "Vẽ", "files": ["src/gpu/draw.rs", "tests/common/probe.rs"]},
+            {"title": "Kế hoạch", "files": ["src/gpu/plan.rs", "src/gpu/plan/tests.rs"]},
+        ])
+        sec = section(md, "gpu")
+        self.assertIn("- Tệp theo nhóm chức năng (bảng `FILE_GROUPS` của `tools/generate_codemap.py`):\n  - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)\n  - Vẽ:\n    - `src/gpu/draw.rs`: Vẽ.\n", sec)
+        self.assertIn("  - Kế hoạch:\n    - `src/gpu/plan.rs`: Kế hoạch.\n    - `src/gpu/plan/tests.rs` (test-only): (test đơn vị)\n", sec)
+
+    def test_module_without_table_keeps_flat_file_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, {**BASE, f"{SRC}/lib.rs": BASE[f"{SRC}/lib.rs"] + "mod big;\n", f"{SRC}/big.rs": "//! B.\nmod x;\n", f"{SRC}/big/x.rs": "//! X.\n"}))
+        self.assertEqual(module(json.loads(js), "big")["file_groups"], [])
+        self.assertIn("- Tệp:\n", section(md, "big"))
+
+    def test_unclassified_file_or_stale_key_raises(self):
+        tree = {**GPU_TREE, f"{SRC}/gpu/mod.rs": GPU_TREE[f"{SRC}/gpu/mod.rs"] + "mod fresh;\n", f"{SRC}/gpu/fresh.rs": "//! Mới.\n"}
+        with mock.patch.dict(gc.FILE_GROUPS, GPU_GROUPS, clear=True), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(gc.GroupError) as cm:
+                gc.build_model(make(d, tree))
+        self.assertIn("src/gpu/fresh.rs", str(cm.exception))
+        stale = {"gpu": GPU_GROUPS["gpu"] + (("Cũ", ("gone",)),)}
+        with mock.patch.dict(gc.FILE_GROUPS, stale, clear=True), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(gc.GroupError) as cm:
+                gc.build_model(make(d, GPU_TREE))
+        self.assertIn("gone", str(cm.exception))
+
+    def test_key_listed_in_two_groups_raises(self):
+        # review docarch r1 (6): khoá trùng từng bị ghi đè im lặng (nhóm đầu rỗng, bộ sinh vẫn thành công)
+        dup = {"gpu": (("Vẽ", ("draw", "tests/common/probe.rs")), ("Kế hoạch", ("plan", "draw")))}
+        with mock.patch.dict(gc.FILE_GROUPS, dup, clear=True), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(gc.GroupError) as cm:
+                gc.build_model(make(d, GPU_TREE))
+        msg = str(cm.exception)
+        self.assertIn("'draw'", msg)
+        self.assertIn("'Vẽ'", msg)
+        self.assertIn("'Kế hoạch'", msg)
+
+    def test_cli_exits_1_in_check_and_write_mode_when_the_real_table_does_not_match(self):
+        # cây giả có module `gpu` khác cây thật: bảng thật lệch (tệp chưa xếp nhóm và khoá thừa) -> thoát 1, không ghi
+        with tempfile.TemporaryDirectory() as d:
+            make(d, {**GPU_TREE, f"{SRC}/gpu/mod.rs": "//! G.\nmod unlisted_x;\n", f"{SRC}/gpu/unlisted_x.rs": "//! X.\n"})
+            for extra in ((), ("--check",)):
+                with self.subTest(extra=extra):
+                    r = subprocess.run([sys.executable, str(SCRIPT), "--root", d, *extra], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("src/gpu/unlisted_x.rs", r.stderr)
+                    self.assertIn("FILE_GROUPS", r.stderr)
+            self.assertFalse((Path(d) / "docs").exists())
+
+    def test_real_gpu_table_matches_every_file_and_has_no_stale_key(self):
+        gpu = module(gc.build_model(REPO), "gpu")  # build_model ném GroupError nếu lệch
+        grouped = [p for g in gpu["file_groups"] for p in g["files"]]
+        self.assertEqual(len(grouped), len(set(grouped)))
+        self.assertEqual(sorted(grouped + [gpu["root"]]), sorted(f["path"] for f in gpu["files"]))
+        # đếm độc lập: mọi tệp .rs dưới src/gpu/ đều được xếp (hoặc là tệp gốc)
+        on_disk = {"src/" + p.relative_to(REPO / SRC).as_posix() for p in (REPO / SRC / "gpu").rglob("*.rs")}
+        self.assertLessEqual(on_disk, set(grouped) | {gpu["root"]})
+
+
+class ModuleGroups(unittest.TestCase):
+    def test_toc_by_group_then_ungrouped_and_alphabetical_lookup_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, BASE))
+        groups = json.loads(js)["module_groups"]
+        self.assertEqual(groups[-1], {"title": gc.UNGROUPED, "modules": ["api", "core"]})
+        self.assertIn({"title": "Tài nguyên, bộ nhớ và chẩn đoán", "modules": ["error"]}, groups)
+        toc = section(md, "Mục lục theo nhóm chức năng")
+        self.assertIn("- Tài nguyên, bộ nhớ và chẩn đoán: [`error`](#error)\n", toc)
+        self.assertIn(f"- {gc.UNGROUPED}: [`api`](#api), [`core`](#core)\n", toc)
+        self.assertIn("[Shader (WGSL)](#shader-wgsl)", toc)
+        self.assertIn("- [`api`](#api): `pub mod`", section(md, "Mục lục"))
+        self.assertLess(md.index("## Mục lục theo nhóm chức năng"), md.index("## Mục lục\n"))
+
+    def test_real_tree_has_no_ungrouped_module_and_no_stale_name(self):
+        names = {m["name"] for m in gc.build_model(REPO)["modules"]}
+        listed = [m for _, mods in gc.MODULE_GROUPS for m in mods]
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(set(listed), names)
+
+    def test_header_points_to_the_handwritten_architecture_overview(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = gc.render(make(d, BASE))
+        self.assertIn("[`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)", section(md, "(đầu tệp)"))
+        self.assertTrue((REPO / "docs/ARCHITECTURE.md").is_file())
+
+
+SHADER_TREE = {
+    f"{SRC}/lib.rs": "//! C.\nmod gfx;\n",
+    f"{SRC}/gfx/mod.rs": (
+        "//! G.\n"
+        "// include_str!(\"b.wgsl\") trong comment không tính\n"   # 2
+        "const BOTH: &str = concat!(include_str!(\"a.wgsl\"), include_str!(\"b.wgsl\"));\n"  # 3
+        "pub struct P;\n"                                           # 4
+        "impl P {\n"                                                # 5
+        "    pub fn make(\n"                                        # 6
+        "        x: u32,\n"                                         # 7
+        "    ) -> u32 {\n"                                          # 8
+        "        let d = Desc {\n"                                  # 9
+        "            src: include_str!(\"a.wgsl\"),\n"              # 10
+        "        };\n"                                              # 11
+        "        x\n"                                               # 12
+        "    }\n"                                                   # 13
+        "}\n"                                                       # 14
+        "#[cfg(test)]\n"                                            # 15
+        "mod tests {\n"                                             # 16
+        "    #[test]\n"                                             # 17
+        "    fn reads() {\n"                                        # 18
+        "        let _ = include_str!(\"../gfx/b.wgsl\");\n"        # 19
+        "    }\n"                                                   # 20
+        "}\n"                                                       # 21
+    ),
+    f"{SRC}/gfx/a.wgsl": (
+        "// Shader A: hình.\n//\n// Đoạn hai không vào.\n\n"
+        "// @vertex fn fake() {} (comment)\n"                      # 5
+        "@vertex\n"                                                 # 6
+        "fn vs_a(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return vec4<f32>(); }\n"  # 7
+        "@fragment fn fs_a() -> @location(0) vec4<f32> { return vec4<f32>(); }\n"  # 8
+        "@compute @workgroup_size(1)\nfn cs_a() {}\n"              # 9, 10
+    ),
+    f"{SRC}/gfx/b.wgsl": "fn helper() -> f32 { return 1.0; }\n",
+    f"{SRC}/gfx/unused.wgsl": "// Không ai dùng.\n",
+}
+
+
+class Shaders(unittest.TestCase):
+    """(c) của review CODEMAP: mỗi tệp `.wgsl` có mục riêng: đường dẫn, điểm vào, nơi `include_str!`."""
+
+    def model(self):
+        with tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, SHADER_TREE))
+        return md, {s["path"]: s for s in json.loads(js)["shaders"]}
+
+    def test_entry_points_doc_and_uses(self):
+        _, sh = self.model()
+        self.assertEqual(sorted(sh), ["src/gfx/a.wgsl", "src/gfx/b.wgsl", "src/gfx/unused.wgsl"])
+        a = sh["src/gfx/a.wgsl"]
+        self.assertEqual(a["doc"], "Shader A: hình.")
+        self.assertEqual(a["entry_points"], [
+            {"stage": "vertex", "name": "vs_a", "line": 7}, {"stage": "fragment", "name": "fs_a", "line": 8},
+            {"stage": "compute", "name": "cs_a", "line": 10},
+        ])
+        self.assertEqual([(u["path"], u["line"], u["item"], u["class"], u["module"]) for u in a["used_by"]], [
+            ("src/gfx/mod.rs", 3, "BOTH", "production", "gfx"), ("src/gfx/mod.rs", 10, "P::make", "production", "gfx"),
+        ])
+        b = sh["src/gfx/b.wgsl"]
+        self.assertEqual((b["doc"], b["entry_points"]), ("", []))
+        self.assertEqual([(u["line"], u["item"], u["class"]) for u in b["used_by"]], [(3, "BOTH", "production"), (19, "reads", "test-only")])
+        self.assertEqual(sh["src/gfx/unused.wgsl"]["used_by"], [])
+
+    def test_markdown_section(self):
+        md, _ = self.model()
+        sec = section(md, "Shader (WGSL)")
+        self.assertIn("- [`src/gfx/a.wgsl`](../crates/macon-engine/src/gfx/a.wgsl): Shader A: hình.\n", sec)
+        self.assertIn("  - Điểm vào: `vs_a` (vertex, L7), `fs_a` (fragment, L8), `cs_a` (compute, L10)\n", sec)
+        self.assertIn("  - Dùng bởi (`include_str!`): `src/gfx/mod.rs:3` `BOTH`; `src/gfx/mod.rs:10` `P::make`\n", sec)
+        self.assertIn("`src/gfx/mod.rs:19` `reads` (test-only)", sec)
+        self.assertIn("  - Điểm vào: (không có; chỉ được ghép vào module khác)\n", sec)
+        self.assertIn("  - Dùng bởi (`include_str!`): (không thấy)\n", sec)
+
+    def test_real_tree_lists_every_wgsl_with_entry_points_and_a_production_use(self):
+        shaders = {s["path"]: s for s in gc.build_model(REPO)["shaders"]}
+        on_disk = {"src/" + p.relative_to(REPO / SRC).as_posix() for p in (REPO / SRC).rglob("*.wgsl")}
+        self.assertEqual(set(shaders), on_disk)
+        self.assertTrue(on_disk)
+        for path, s in shaders.items():
+            stages = {e["stage"] for e in s["entry_points"]}
+            self.assertEqual(stages, {"vertex", "fragment"}, path)
+            self.assertTrue(all(e["name"].startswith(("vs_", "fs_")) for e in s["entry_points"]), path)
+            self.assertTrue(any(u["class"] == "production" for u in s["used_by"]), path)
+
+    def test_nested_block_comments_hide_entry_points(self):
+        # review docarch r1 (4): WGSL cho phép comment khối lồng nhau; regex `/\*.*?\*/` dừng ở `*/` đầu tiên
+        self.assertEqual(gc.wgsl_entry_points("/* outer /* inner */ @vertex fn fake() {} */ @fragment fn real() {}"),
+                         [{"stage": "fragment", "name": "real", "line": 1}])
+        text = (
+            "/* outer\n"                     # 1
+            "   /* inner\n"                  # 2
+            "   */ @vertex fn fake() {}\n"   # 3
+            "*/\n"                           # 4
+            "@fragment fn real() {}\n"       # 5
+        )
+        self.assertEqual(gc.wgsl_entry_points(text), [{"stage": "fragment", "name": "real", "line": 5}])
+
+    def test_line_and_block_comments_do_not_interact(self):
+        # `/*` trong comment dòng không mở khối; `//` trong comment khối không nuốt `*/`
+        text = "// /* không mở\n@vertex fn vs() {}\n/* // */ @fragment fn fs() {}\n"
+        self.assertEqual(gc.wgsl_entry_points(text), [
+            {"stage": "vertex", "name": "vs", "line": 2}, {"stage": "fragment", "name": "fs", "line": 3},
+        ])
+        blanked = gc._blank_wgsl_comments("a /* b\n/* c */ d */ e // f\ng")
+        self.assertEqual(blanked, "a     \n             e     \ng")
+
+    def test_unclosed_block_comment_raises_without_hanging(self):
+        with self.assertRaises(gc.ShaderError) as cm:
+            gc.wgsl_entry_points("@vertex fn vs() {}\n/* mở /* lồng */\n")
+        self.assertIn("dòng 2", str(cm.exception))
+        with self.assertRaises(gc.ShaderError):
+            gc.wgsl_entry_points("/*")
+        tree = {**SHADER_TREE, f"{SRC}/gfx/a.wgsl": SHADER_TREE[f"{SRC}/gfx/a.wgsl"] + "/* không đóng\n"}
+        with tempfile.TemporaryDirectory() as d:
+            make(d, tree)
+            with self.assertRaises(gc.ShaderError) as cm:
+                gc.build_model(Path(d))
+            self.assertIn("src/gfx/a.wgsl", str(cm.exception))
+            for extra in ((), ("--check",)):
+                with self.subTest(extra=extra):
+                    r = subprocess.run([sys.executable, str(SCRIPT), "--root", d, *extra], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertIn("src/gfx/a.wgsl", r.stderr)
+                    self.assertIn("không đóng", r.stderr)
+            self.assertFalse((Path(d) / "docs").exists())
+
+    def test_shader_schema_is_enforced(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = gc.build_model(make(d, SHADER_TREE))
+        self.assertEqual(gc.schema_errors(data), [])
+        for change, key in [
+            (lambda x: x["shaders"][0]["entry_points"][0].__setitem__("stage", "geometry"), "stage"),
+            (lambda x: x["shaders"][0]["used_by"][0].__setitem__("class", "planned"), "class"),
+            (lambda x: x["shaders"][0]["used_by"][0].pop("item"), "item"),
+            (lambda x: x["shaders"][0].pop("entry_points"), "entry_points"),
+            (lambda x: x["modules"][0].__setitem__("doc_items", [1]), "doc_items"),
+            (lambda x: x["modules"][0].__setitem__("file_groups", [{"title": "t"}]), "files"),
+            (lambda x: x["module_groups"][0].__setitem__("modules", [2]), "modules"),
+            (lambda x: x["modules"][0]["files"][0].pop("doc_items"), "doc_items"),
+        ]:
+            with self.subTest(key=key):
+                bad = json.loads(json.dumps(data))
+                change(bad)
+                errs = gc.schema_errors(bad)
+                self.assertTrue(any(key in e for e in errs), errs)
+
+
+API_LINK = re.compile(r"`([^`]+)` \[L(\d+)\]\(\.\./(crates/macon-engine/[^)#]+)#L(\d+)\)")
+
+
+def api_link_errors(md, root):
+    """Lỗi của mọi liên kết API `` `Tên` [Ln](../<tệp>#Ln) `` trong `md` (gốc repo `root`): nhãn và neo lệch nhau,
+    dòng ngoài tệp, hoặc dòng đích không chứa tên khai báo như một định danh (khai báo `pub`, hoặc lá `pub use`)."""
+    errors = []
+    for name, label, path, anchor in API_LINK.findall(md):
+        lines = (Path(root) / path).read_text(encoding="utf-8").split("\n")
+        n = int(anchor)
+        if label != anchor:
+            errors.append(f"{name}: nhãn L{label} khác neo #L{anchor} ({path})")
+        elif not 1 <= n <= len(lines):
+            errors.append(f"{name}: {path}:{n} ngoài tệp ({len(lines)} dòng)")
+        elif not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", lines[n - 1]):
+            errors.append(f"{name}: {path}:{n} không chứa tên khai báo: {lines[n - 1].strip()!r}")
+    return errors
+
+
+class LineLinks(unittest.TestCase):
+    """(e) của review CODEMAP: mục API có liên kết tới dòng, tương đối từ thư mục của tệp Markdown."""
+
+    def test_links_follow_the_output_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            r = subprocess.run([sys.executable, str(SCRIPT), "--root", d, "--out", str(Path(d) / "map.md")], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            md = (Path(d) / "map.md").read_text(encoding="utf-8")
+            self.assertIn("`Api` [L8](crates/macon-engine/src/api.rs#L8)", md)
+            self.assertIn("[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)", md)
+            r = subprocess.run([sys.executable, str(SCRIPT), "--root", d], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("`Api` [L8](../crates/macon-engine/src/api.rs#L8)", (Path(d) / "docs/CODEMAP.md").read_text(encoding="utf-8"))
+
+    def test_every_api_link_of_the_real_map_points_at_its_declaration(self):
+        md = gc.render(REPO)
+        self.assertEqual(len(API_LINK.findall(md)), len(re.findall(r"\]\(\.\./crates/macon-engine/[^)#]+#L\d+\)", md)))
+        self.assertGreater(len(API_LINK.findall(md)), 100)
+        self.assertEqual(api_link_errors(md, REPO), [])
+
+    def test_shifted_api_link_is_reported(self):
+        # review docarch r1 (7): liên kết lệch dòng mà vẫn trong tệp phải làm test đỏ
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            md = gc.render(Path(d))
+            self.assertIn("`Api` [L8](../crates/macon-engine/src/api.rs#L8)", md)
+            self.assertEqual(api_link_errors(md, Path(d)), [])
+            shifted = md.replace("`Api` [L8](../crates/macon-engine/src/api.rs#L8)", "`Api` [L9](../crates/macon-engine/src/api.rs#L9)")
+            errors = api_link_errors(shifted, Path(d))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("Api", errors[0])
+        self.assertIn("api.rs:9", errors[0])
+
+    def test_no_relative_path_is_a_named_error_not_a_guess(self):
+        # review docarch r1 (5): khác ổ đĩa (Windows) `relpath` ném ValueError; trước đây rơi về "..", liên kết sai im lặng
+        no_rel = mock.patch.object(gc.os.path, "relpath", side_effect=ValueError("path is on mount 'D:', start on mount 'C:'"))
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            out_dir = Path(d) / "other"
+            with no_rel, self.assertRaises(gc.RelativeLinkError) as cm:
+                gc.relative_link_prefix(d, out_dir)
+            self.assertIn(os.path.abspath(d), str(cm.exception))
+            self.assertIn(os.path.abspath(out_dir), str(cm.exception))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(no_rel)
+                stack.enter_context(contextlib.redirect_stdout(out))
+                stack.enter_context(contextlib.redirect_stderr(err))
+                code = gc.main(["--root", d, "--out", str(out_dir / "map.md")])
+            self.assertEqual(code, 2, err.getvalue())
+            self.assertIn("liên kết tương đối", err.getvalue())
+            self.assertIn(os.path.abspath(d), err.getvalue())
+            self.assertIn(os.path.abspath(out_dir), err.getvalue())
+            self.assertFalse(out_dir.exists())
+            self.assertFalse((Path(d) / "docs").exists())
 
 
 class DocBlock(unittest.TestCase):
