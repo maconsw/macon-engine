@@ -10,9 +10,12 @@ QĐ-7, QĐ-14, QĐ-15), ADR 0019 (mục 6, 8.2), ADR 0017 QĐ-8; issue #128 (nh�
 **Trạng thái: kế hoạch, chưa có mã sản phẩm.** Chủ dự án đã quyết Q-P1..Q-P9 và Q-P12 (2026-12-21, áp cho head
 `b18958f`; nguyên văn và nơi áp ở 8.2); Q-P10, Q-P11 **hoãn** (issue riêng). Hai điểm mới lộ ra khi sửa theo review
 (Q-P13, Q-P14) và PR ADR của Q-P3 **chờ** (8.2). Ba phần A (#174), B (#179), C (#178) độc lập về mã, chung một tệp kế
-hoạch vì cùng chạm pool, sổ và bản ghi khung. Chưa chạy cargo nào cho nội dung kế hoạch (mọi số cần GPU ghi "chưa đo:
-cần home1"). Điểm nào đổi hành vi nhìn thấy được hay API công khai mà chủ dự án chưa quyết thì kế hoạch **không** tự
-quyết.
+hoạch vì cùng chạm pool, sổ và bản ghi khung. Kế hoạch không đổi mã Rust: chưa có lượt cargo nào **đo** nội dung kế
+hoạch (mọi số cần GPU ghi "chưa đo: cần home1"); cổng CI của repo (fmt, clippy, doc, test, `check_boundaries.py`,
+`generate_codemap.py --check`) chạy trên home1 ở mỗi lượt sửa chỉ để xác nhận repo vẫn xanh (kết quả nguyên văn ở A.3).
+Điểm nào đổi hành vi nhìn thấy được hay API công khai mà chủ dự án chưa quyết thì kế hoạch **không** tự quyết. Một
+**quyết định của PM** (không phải chủ dự án) được ghi riêng để chủ dự án thấy khi review: Q-P6-PM (chuyển nhóm
+`OVERFLOW`, 3.4.1, 8.2).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
@@ -683,6 +686,15 @@ nguyên văn; cột "Áp ở" là nơi tệp này đã sửa theo quyết địn
   (7) `viewport_textures_created` ⇒ Q-P14; (8) pa4/pc4 không còn phụ thuộc nhánh chưa quyết (5, 6.7). Gốc của loại lỗi lặp
   (số trong kế hoạch lệch mô hình): thêm `check_plan.py` (A.3), khối A.1/A.2 là đầu ra nguyên văn. Hai mô hình và
   `check_plan.py` chạy trên home1 (A.3).
+- 2026-12-21 (lượt sửa sau review Codex r2): (1) chuyển nhóm `OVERFLOW` → khoá riêng đặt lại lượt ⇒ quyết định PM
+  Q-P6-PM (kế thừa lượt của nhóm), dòng K0M, I-R3 theo phần tử, ba ca tất định chuyển nhóm và đột biến "K0M tắt" đỏ
+  (A.2, A.3); (2) `texture_budget` vẫn trừ `targets.bytes()` ⇒ một hàm đọc `TargetPool::accounted()` cho cả ba đường
+  hạch toán, test cấp texture ứng dụng khi pool còn byte chờ GPU, PP-25 (3.3.4); (3) hạn mức mềm hai chủ ⇒ sổ pool là chủ
+  duy nhất của tầng 3, `Quota` bỏ `try_reserve`/`release`, đối chiếu I-L2, PP-26 (3.3.3); (4) `check_plan.py` kiểm
+  `w in text` ⇒ neo theo ô bảng (nhãn hàng + tiêu đề cột) hoặc đoạn, mẫu xuất hiện đúng một lần, đột biến từng số ghim;
+  (5) bộ phân tích bỏ sự kiện nhiều phần tử ⇒ `ast.literal_eval` cả danh sách, đếm sự kiện, mọi dòng đầu ra phải được
+  nhận; (6) không timeout, `while True` ⇒ timeout tiến trình con, `MAX_STEPS`, assert thời gian tiến; (7) trạng thái
+  cargo ở đầu tệp đồng bộ với A.3; (8) K0 thành dòng có nhãn, tập dòng R-E = `ROWS` do `check_plan.py` kiểm.
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
@@ -778,12 +790,13 @@ số trong nhãn hàng) và một số mỗi dòng của khối nguyên văn tro
 năm đột biến của `retry_model.py` (sửa mã trong bộ nhớ, chạy `--fixed-only` qua stdin, timeout 120 s; treo tính là sống)
 phải đỏ. Lệch hoặc đột biến sống ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch thì thêm dòng vào `pins`.
 
-Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt cuối 2026-12-21 03:57:55–04:05:31 UTC trên kế hoạch và
-script của commit này: `pool_model.py` mã thoát 0 (17 s), `retry_model.py` mã thoát 0 (439 s), dòng cuối nguyên văn
-`check_plan: 94 phép kiểm, 0 lệch`, `REMOTE_EXIT=0`. Hai lượt trước cùng ngày (trước khi thêm hai dòng `CHECKS` và sửa
-chữ I-R4/I-R8, không đổi số): `check_plan: 90 phép kiểm, 0 lệch`. Thử âm tính (cục bộ, chỉ phần đối chiếu văn bản trên đầu
-ra home1 đã lưu, không chạy mô hình): sửa hai số trong bản sao kế hoạch ⇒ `check_plan: 90 phép kiểm, 2 lệch`, mã thoát 1.
-Đột biến "nhóm `OVERFLOW` bỏ qua K3" chạy cục bộ trên phần tất định của `retry_model.py`: ca 65 phần tử đỏ (lần thử mỗi
-500 ms thay lịch 500; 1.500; …). Cổng cargo của lượt sửa này trên home1 (không đổi mã Rust): `cargo fmt --check`, `clippy
--D warnings`, `cargo doc -D warnings`, `cargo test --workspace --locked -- --skip offscreen_` (37 dòng `test result: ok`,
-0 lỗi), `check_boundaries.py` ("Ranh giới kiến trúc: OK"), `generate_codemap.py --check` (khớp): `REMOTE_EXIT=0`.
+Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt cuối kết thúc 2026-12-21 06:58:05 UTC trên kế hoạch và
+script của lượt sửa sau Codex r2 (trước khi viết đoạn này; đoạn này không chứa số ghim): `pool_model.py` mã thoát 0
+(17 s), `retry_model.py` mã thoát 0 (84 s, 8 tiến trình; một tiến trình trước đây 439 s); dòng nguyên văn `ca âm tính
+S20 "Hôm nay" = 999: đỏ`, `đột biến số ghim: 94/94 bị bắt`, `đột biến khối nguyên văn: 33/33 bị bắt`, `đột biến mô hình
+retry (--fixed-only): 5/5 bị bắt`, `check_plan: 63 phép kiểm, 94 số ghim, 0 lệch`, `REMOTE_EXIT=0`. Cùng lượt, cổng của
+repo (không đổi mã Rust): `cargo fmt --check`, `clippy --workspace --all-targets --locked -D warnings`, `cargo doc
+--workspace --no-deps --locked` với `-D warnings`, `cargo test --workspace --locked -- --skip offscreen_` (37 dòng `test
+result: ok`, không dòng `FAILED`/`panicked`/`error`), `check_boundaries.py` ("Ranh giới kiến trúc: OK"), `unittest` của
+`tools/` (307 test, OK), `generate_codemap.py --check` (khớp). Sau khi viết đoạn này, `check_plan.py --saved` cục bộ trên
+đầu ra home1 đã lưu và tệp cuối: 0 lệch (chỉ phần đối chiếu văn bản).
