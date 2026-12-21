@@ -379,6 +379,8 @@ impl Gpu {
         #[cfg(test)]
         let uploaded = self.text.uploaded_bytes();
         let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
+        #[cfg(test)]
+        let reserved = reserved + hooks::squeeze(replay.is_some());
         self.acct.pending_instance += reserved;
         let mut content = LayerBuild::new(
             build.text_system.as_deref_mut(),
@@ -550,7 +552,17 @@ impl Gpu {
         #[cfg(test)]
         let uploaded = self.text.uploaded_bytes();
         let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
+        #[cfg(test)]
+        let squeeze = hooks::squeeze(replay.is_some());
+        #[cfg(test)]
+        {
+            self.acct.pending_instance += squeeze;
+        }
         let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
+        #[cfg(test)]
+        {
+            self.acct.pending_instance -= squeeze;
+        }
         if let Some(before) = before {
             self.end_replay(before, build.text_system.as_deref_mut());
         }
@@ -765,12 +777,48 @@ pub(crate) mod hooks {
         }
     }
 
+    /// Bớt chỗ instance CPU của các lần phát nội dung lớp (ngân sách khác giữa lần dựng đầu và lần phát lại): `bytes`
+    /// byte giữ thêm trong suốt mỗi lần phát lại (`replay`) hoặc mỗi lần phát không phải phát lại (dựng đầu, lùi trước
+    /// dựng, làm phẳng; `!replay`).
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct Squeeze {
+        pub(crate) replay: bool,
+        pub(crate) bytes: u64,
+    }
+
     thread_local! {
         static DENY: RefCell<Option<Deny>> = const { RefCell::new(None) };
         static SHRINK: RefCell<Option<Shrink>> = const { RefCell::new(None) };
         static TEXT_SHIFT: RefCell<Option<(i64, i64)>> = const { RefCell::new(None) };
+        static SQUEEZE: RefCell<Option<Squeeze>> = const { RefCell::new(None) };
+        static REPLAY_SKEW: RefCell<bool> = const { RefCell::new(false) };
         static RECORDS: RefCell<Vec<LayerLog>> = const { RefCell::new(Vec::new()) };
         static UPLOADS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Đặt (hoặc bỏ) móc bớt chỗ instance.
+    pub(crate) fn set_squeeze(squeeze: Option<Squeeze>) {
+        SQUEEZE.with(|s| *s.borrow_mut() = squeeze);
+    }
+
+    /// Byte móc bớt chỗ giữ thêm trong một lần phát nội dung lớp (`replay`: lần đó là phát lại).
+    pub(super) fn squeeze(replay: bool) -> u64 {
+        SQUEEZE.with(|s| {
+            s.borrow()
+                .filter(|s| s.replay == replay)
+                .map_or(0, |s| s.bytes)
+        })
+    }
+
+    /// Đặt (hoặc bỏ) móc lệch bộ xếp atlas: đầu mỗi lần phát lại, sau khi cache glyph về bản chụp, atlas đơn sắc cấp
+    /// trước một ô 1 × 1 nên glyph được cấp lại ở chỗ khác lần dựng đầu (`gpu/text_render.rs`).
+    pub(crate) fn set_replay_skew(skew: bool) {
+        REPLAY_SKEW.with(|s| *s.borrow_mut() = skew);
+    }
+
+    /// Móc lệch bộ xếp atlas có đặt không.
+    pub(in crate::gpu) fn replay_skew() -> bool {
+        REPLAY_SKEW.with(|s| *s.borrow())
     }
 
     /// Byte glyph tải lên atlas trong một lần phát nội dung của lớp đang xử lý (vào bản ghi của nó ở `finish`).
@@ -798,6 +846,8 @@ pub(crate) mod hooks {
         set_deny(None);
         set_shrink(None);
         set_text_shift(None);
+        set_squeeze(None);
+        set_replay_skew(false);
         RECORDS.with(|r| r.borrow_mut().clear());
     }
 

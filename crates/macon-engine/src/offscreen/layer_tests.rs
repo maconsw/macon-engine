@@ -33,14 +33,14 @@ use crate::display_list::{
 };
 use crate::geometry::{Point, Rect};
 use crate::gpu::damage_tests::FONT;
-use crate::gpu::layer_hooks::{self, Deny, Edges, LayerLog, Select, Shrink};
+use crate::gpu::layer_hooks::{self, Deny, Edges, LayerLog, Select, Shrink, Squeeze};
 use crate::gpu::{LayerCheck, LayerDenial, LayerRow, PaintFallback};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::golden_cpu;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::layer_ref::{self as lr, Code, Interval, Node};
 use crate::graphics::path::{FillRule, PathBuilder};
-use crate::resource::ResourceBudget;
+use crate::resource::{BYTES_PER_QUAD, ResourceBudget};
 use crate::text::TextStyle;
 
 /// Đồng hồ đứng yên: ô rảnh của pool chỉ già theo số khung (`T_IDLE` không tới).
@@ -2210,6 +2210,256 @@ fn layer_replay_uploads_no_glyphs() {
             "{what}: byte glyph tải ở lần phát lại"
         );
     }
+}
+
+/// Nội dung của [`glyph_cache_content`] (`letters` khoá chữ cái, không đoạn "AB") rồi đoạn cuối "e" + U+0301 cỡ 5 dp tại
+/// (8, 6) dp. Font thử ghép hai ký tự thành MỘT glyph "é"; chỗ chỉ đủ một ký tự thì chuỗi bị cắt sau "e" và glyph là "e".
+/// Hai lần phát với chỗ khác nhau một quad ở đoạn cuối gặp hai khoá KHÁC nhau: dãy khoá của lần này không phải phần đầu
+/// của dãy khoá lần kia.
+fn combining_tail_content(letters: usize) -> Arc<DisplayList> {
+    let mut list = Arc::try_unwrap(glyph_cache_content(letters, false))
+        .ok()
+        .expect("Arc vừa tạo");
+    list.push_text(TextPrimitive::new(
+        Point::new(8.0, 6.0),
+        "e\u{301}",
+        Color::BLACK,
+        TextStyle::new(5.0),
+    ));
+    Arc::new(list)
+}
+
+/// Kết quả một khung trên bộ vẽ MỚI (cache glyph rỗng lúc đầu): dòng D-L, ảnh hoặc lỗi, `(glyphs_dropped,
+/// texts_skipped, over_budget)` và số mục cache glyph cuối khung.
+struct CacheRun {
+    row: LayerRow,
+    result: Result<Image, String>,
+    counts: (u64, u64, u64),
+    entries: usize,
+}
+
+/// Vẽ `list` (lớp có nội dung `content`) một khung 48 × 32 dp trên bộ vẽ mới, ngân sách CPU `cpu` byte, móc của dòng
+/// (`shrink`, `deny`) và móc bớt chỗ `squeeze`. `None` khi không có adapter.
+fn cache_run(
+    list: &DisplayList,
+    content: &Arc<DisplayList>,
+    cpu: u64,
+    (shrink, deny): (bool, Option<LayerCheck>),
+    squeeze: Option<Squeeze>,
+    what: &str,
+) -> Option<CacheRun> {
+    let mut rig = Rig::new()?;
+    rig.r.set_budget(ResourceBudget::new(u64::MAX, cpu));
+    set_replay_hooks(content, shrink, deny);
+    layer_hooks::set_squeeze(squeeze);
+    let (result, _) = rig.try_draw(list, (48.0, 32.0), 1.0, Color::WHITE);
+    let stats = rig.r.resource_stats();
+    let d = stats.diagnostics;
+    Some(CacheRun {
+        row: only_record(what).row,
+        result: result.map_err(|e| e.to_string()),
+        counts: (d.glyphs_dropped, d.texts_skipped, d.over_budget),
+        entries: stats.glyph_cache_entries,
+    })
+}
+
+/// Phát lại với ngân sách KHÁC lần dựng đầu ở trần cache glyph (Codex layerb4-r8 mục 1): nội dung
+/// [`combining_tail_content`] với 4.094, 4.095, 4.096 chữ cái (đường dựng một lần cần 4.095, 4.096, 4.097 mục: chữ cái
+/// cộng glyph của đoạn cuối). Ngân sách CPU = ảnh đọc về + `2 + chữ cái + c` quad, nên lần phát vào target lớp (dựng đầu,
+/// dựng lại; giữ một quad cho quad ghép) còn `c` quad cho đoạn cuối, lần phát vào cha (lùi) còn `c + 1`; móc
+/// [`Squeeze`] bớt thêm theo lượt. Mỗi dòng phát lại có hai ca: lần dựng đầu còn 1 quad cho đoạn cuối ("e") và lần
+/// giữ còn 2 ("é"; ngân sách lúc phát lại LỚN hơn), hoặc ngược lại (NHỎ hơn). Oracle độc lập: dòng một lần dựng (L7 cho
+/// L9, L5 cho L8 và L10) trên bộ vẽ mới với đúng chỗ của lần giữ. Ảnh hoặc lỗi, `glyphs_dropped`, `texts_skipped`,
+/// `over_budget` và số mục cache phải bằng nhau. Tiền đề: font thử ghép "e" + U+0301 thành "é".
+#[test]
+fn layer_replay_glyph_cache_budget_differs() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let quad = BYTES_PER_QUAD as u64;
+    {
+        let Some(mut rig) = Rig::new() else {
+            return;
+        };
+        let one = |s: &str| {
+            let mut list = DisplayList::new();
+            list.push_text(TextPrimitive::new(
+                Point::new(8.0, 6.0),
+                s,
+                Color::BLACK,
+                TextStyle::new(12.0),
+            ));
+            list
+        };
+        let (composed, _) = rig.draw(&one("e\u{301}"), (48.0, 32.0), 1.0, Color::WHITE);
+        let (single, _) = rig.draw(&one("\u{e9}"), (48.0, 32.0), 1.0, Color::WHITE);
+        same(&composed, &single, "tiền đề: e + U+0301 là một glyph é");
+    }
+    let squeeze = |replay: bool, quads: u64| {
+        Some(Squeeze {
+            replay,
+            bytes: quads * quad,
+        })
+    };
+    let target = (true, None);
+    let pre = (false, Some(LayerCheck::Pre));
+    // (dòng, móc của dòng, oracle, móc của oracle, c, bớt chỗ của dòng, bớt chỗ của oracle, chỗ của lần giữ)
+    let cases = [
+        (
+            LayerRow::L9,
+            target,
+            LayerRow::L7,
+            (false, None),
+            2,
+            squeeze(false, 1),
+            None,
+            2,
+        ),
+        (
+            LayerRow::L9,
+            target,
+            LayerRow::L7,
+            (false, None),
+            2,
+            squeeze(true, 1),
+            squeeze(false, 1),
+            1,
+        ),
+        (
+            LayerRow::L8,
+            (false, Some(LayerCheck::Final)),
+            LayerRow::L5,
+            pre,
+            1,
+            None,
+            None,
+            2,
+        ),
+        (
+            LayerRow::L8,
+            (false, Some(LayerCheck::Final)),
+            LayerRow::L5,
+            pre,
+            2,
+            squeeze(true, 2),
+            squeeze(false, 2),
+            1,
+        ),
+        (
+            LayerRow::L10,
+            (true, Some(LayerCheck::Rebuilt)),
+            LayerRow::L5,
+            pre,
+            1,
+            None,
+            None,
+            2,
+        ),
+        (
+            LayerRow::L10,
+            (true, Some(LayerCheck::Rebuilt)),
+            LayerRow::L5,
+            pre,
+            2,
+            squeeze(true, 2),
+            squeeze(false, 2),
+            1,
+        ),
+    ];
+    for letters in [4_094_usize, 4_095, 4_096] {
+        let content = combining_tail_content(letters);
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content.clone(), 0.5));
+        for (row, hooks, oracle_row, oracle_hooks, room, squeezed, oracle_squeezed, kept) in cases {
+            let relation = if kept == 2 {
+                "lớn hơn"
+            } else {
+                "nhỏ hơn"
+            };
+            let what = format!("{row:?}, {letters} chữ cái, ngân sách lúc phát lại {relation}");
+            let cpu = 48 * 32 * 4 + (2 + letters as u64 + room) * quad;
+            let Some(want) = cache_run(&list, &content, cpu, oracle_hooks, oracle_squeezed, &what)
+            else {
+                return;
+            };
+            let Some(got) = cache_run(&list, &content, cpu, hooks, squeezed, &what) else {
+                return;
+            };
+            assert_eq!(want.row, oracle_row, "{what}: dòng của oracle");
+            assert_eq!(got.row, row, "{what}: dòng");
+            // Tiền đề của oracle: trần cache tới đúng ở đoạn cuối, chỗ của đoạn cuối như đã tính.
+            if letters < 4_096 {
+                let cut = u64::from(kept == 1);
+                assert_eq!(want.counts, (cut, 0, cut), "{what}: tiền đề, oracle");
+                assert_eq!(want.entries, letters + 1, "{what}: tiền đề, mục của oracle");
+            } else {
+                assert!(want.counts.1 > 0, "{what}: tiền đề, oracle bỏ đoạn cuối");
+                assert_eq!(want.entries, 4_096, "{what}: tiền đề, mục của oracle");
+            }
+            assert_eq!(
+                got.counts, want.counts,
+                "{what}: (glyphs_dropped, texts_skipped, over_budget)"
+            );
+            assert_eq!(got.entries, want.entries, "{what}: số mục cache");
+            match (&got.result, &want.result) {
+                (Ok(image), Ok(oracle)) => same(image, oracle, &what),
+                (got, want) => assert_eq!(
+                    got.as_ref().err(),
+                    want.as_ref().err(),
+                    "{what}: kết quả khung"
+                ),
+            }
+        }
+    }
+}
+
+/// Glyph nạp ở lần dựng bị bỏ được cấp lại ở chỗ KHÁC khi phát lại (nhánh tải lại của cache glyph lúc phát lại): móc
+/// lệch cấp trước một ô 1 × 1 trong atlas đơn sắc ở đầu mỗi lần phát lại, nên "Ag" cỡ 12 dp của lớp `o = 0,5` không còn
+/// ở chỗ lần dựng đầu đã ghi texel. Lần phát lại đầu tiên (L9, L8, L10) tải lại glyph (byte tải > 0); lần phát lại thứ hai
+/// của L10 cấp đúng chỗ của lần thứ nhất nên dùng lại texel (0 byte). Ảnh bằng ảnh của dòng một lần dựng tương ứng (L7,
+/// L5) từng byte. Mỗi dòng một bộ vẽ mới.
+#[test]
+fn layer_replay_moved_glyphs_uploaded_again() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let mut images = Vec::new();
+    for (row, shrink, deny) in REPLAY_MODES {
+        let what = format!("{row:?}");
+        let Some(mut rig) = Rig::new() else {
+            return;
+        };
+        let mut content = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::GREEN))]);
+        content.push_text(TextPrimitive::new(
+            Point::new(10.0, 8.0),
+            "Ag",
+            color(lr::RED),
+            TextStyle::new(12.0),
+        ));
+        let content = Arc::new(content);
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content.clone(), 0.5));
+        set_replay_hooks(&content, shrink, deny);
+        layer_hooks::set_replay_skew(true);
+        let (image, _) = rig.draw(&list, (48.0, 32.0), 1.0, Color::WHITE);
+        let record = only_record(&what);
+        assert_eq!(record.row, row, "{what}");
+        assert!(record.uploads[0] > 0, "{what}: lần đầu nạp glyph");
+        if record.uploads.len() > 1 {
+            assert!(
+                record.uploads[1] > 0,
+                "{what}: lần phát lại đầu tải lại glyph đã dời"
+            );
+        }
+        if row == LayerRow::L10 {
+            assert_eq!(
+                record.uploads[2], 0,
+                "{what}: lần phát lại thứ hai dùng lại texel"
+            );
+        }
+        images.push(image);
+    }
+    same(&images[1], &images[0], "L9 = L7, glyph dời chỗ");
+    same(&images[3], &images[2], "L8 = L5, glyph dời chỗ");
+    same(&images[4], &images[2], "L10 = L5, glyph dời chỗ");
 }
 
 /// L2 không duyệt nội dung (3.14; Codex layerb4-r7 mục 2): lớp `o = 0,5` có hình nằm ngoài clip tổ tiên (`S ∩ K = ∅`)

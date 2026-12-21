@@ -411,6 +411,11 @@ impl TextRenderer {
         self.over_budget = over_budget;
         self.atlas_full = atlas_full;
         self.replay_entries = Some(entries);
+        #[cfg(test)]
+        if super::draw::layer_hooks::replay_skew() {
+            let skewed = self.packer.allocate(1, 1);
+            debug_assert!(skewed.is_some(), "móc lệch: atlas còn chỗ cho ô 1 × 1");
+        }
     }
 
     /// Sau một lần phát lại: cổng cache đầy về số mục thật (đường của `main`).
