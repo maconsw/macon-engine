@@ -2886,7 +2886,7 @@ baseline b0 vẫn **MỞ**, không tuyên bố đóng. Không thêm mã sản ph
    -x -C .ab/a && git archive HEAD | tar -x -C .ab/b`. Thư mục `.ab/` chưa theo dõi: tạo ngay trước lượt chạy và xoá
    ngay sau; không `git add -A` khi nó còn.
 2. Chép bản vá thăm dò (B.2, lưu thành `.ab/probe.py`) và kịch bản A/B (B.3, `.ab/ab.sh`).
-3. Chạy trên home1 qua `remote-check.sh` (khoá chung, nên có thể chờ): `bash /d/maconsw/pm/tools/remote-check.sh
+3. Chạy trên home1 qua `remote-check.sh` (khoá chung, nên có thể chờ): `bash <pm>/tools/remote-check.sh
    <worktree> <tên> "bash .ab/ab.sh" > <tệp log ngoài worktree> 2>&1`. Kịch bản áp bản vá lên từng cây, chạy
    `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture
    --test-threads=1` trong cây đó (mỗi cây một thư mục `target` riêng), rồi `sha256sum *` trong `target/tmp/rt1-ab`.
