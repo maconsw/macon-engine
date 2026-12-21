@@ -880,7 +880,7 @@
           {
             "file": "tests/budget.rs",
             "match": "import",
-            "tests": 10
+            "tests": 11
           },
           {
             "file": "tests/budget_final.rs",
@@ -1049,7 +1049,7 @@
           {
             "file": "tests/budget.rs",
             "match": "import",
-            "tests": 10
+            "tests": 11
           },
           {
             "file": "tests/budget_final.rs",
@@ -1286,7 +1286,7 @@
           {
             "file": "tests/budget.rs",
             "match": "import",
-            "tests": 10
+            "tests": 11
           },
           {
             "file": "tests/budget_final.rs",
@@ -3047,13 +3047,13 @@
             },
             {
               "class": "production",
-              "line": 174,
+              "line": 175,
               "name": "end_replay",
               "vis": "pub(in crate::gpu)"
             },
             {
               "class": "production",
-              "line": 191,
+              "line": 193,
               "name": "refund_frame_stops",
               "vis": "pub(in crate::gpu)"
             }
@@ -5081,101 +5081,107 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 223,
+          "line": 237,
           "methods": [
             {
               "class": "production",
-              "line": 224,
+              "line": 238,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 280,
+              "line": 295,
               "name": "ensure_pipelines",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 309,
+              "line": 324,
               "name": "color_atlas_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 317,
+              "line": 332,
               "name": "color_bind_group",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 321,
+              "line": 336,
               "name": "glyphs_dropped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 325,
+              "line": 340,
               "name": "glyphs_unsupported",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 329,
+              "line": 344,
               "name": "texts_skipped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 334,
+              "line": 349,
               "name": "uploaded_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 338,
+              "line": 353,
               "name": "set_counters",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 346,
+              "line": 361,
               "name": "replay_mark",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 380,
+              "line": 399,
               "name": "begin_replay",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 395,
+              "line": 417,
+              "name": "end_replay",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 428,
               "name": "cache_entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 400,
+              "line": 433,
               "name": "reset_if_overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 418,
+              "line": 451,
               "name": "overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 425,
+              "line": 458,
               "name": "fill_atlas",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 438,
+              "line": 471,
               "name": "queue_text",
               "vis": "pub(crate)"
             }
@@ -7618,7 +7624,7 @@
           {
             "file": "tests/budget.rs",
             "match": "import",
-            "tests": 10
+            "tests": 11
           },
           {
             "file": "tests/clip.rs",
@@ -7671,7 +7677,7 @@
             "tests": 4
           }
         ],
-        "unit": 276
+        "unit": 278
       },
       "used_by": [
         "headless"
@@ -9130,7 +9136,7 @@
           {
             "file": "tests/budget.rs",
             "match": "import",
-            "tests": 10
+            "tests": 11
           },
           {
             "file": "tests/budget_final.rs",
@@ -10941,7 +10947,7 @@
           {
             "file": "tests/budget.rs",
             "match": "import",
-            "tests": 10
+            "tests": 11
           },
           {
             "file": "tests/budget_peak.rs",
@@ -11580,7 +11586,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 292,
+          "line": 307,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -11612,7 +11618,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 302,
+          "line": 317,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -11651,7 +11657,7 @@
       ]
     }
   ],
-  "src_tests": 1326,
+  "src_tests": 1328,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
