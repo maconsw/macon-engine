@@ -1,11 +1,12 @@
 # Mô hình đỉnh bộ nhớ target của WP-LAYER-POOL (#174). Cục bộ, không ghi tệp, seed cố định.
-# Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/pool_model.py (khoảng 10 s; kết quả ghi ở WP-LAYER-POOL.md A.1).
+# Chạy: python -I -X utf8 changes/WP-LAYER-POOL-model/pool_model.py (kết quả in ra phải trùng từng dòng khối A.1 của
+# WP-LAYER-POOL.md; check_plan.py kiểm điều đó).
 # Cây nút có target (lớp/viewport) dưới lớp chính; mỗi pass có thể 4 mẫu (attachment cùng cỡ).
 # Thứ tự "single": hậu tố như mã hôm nay (frame_plan/FramePlan::tree): cha vẽ MỘT pass sau mọi con, đọc mọi con.
 # Thứ tự "split": cha tách thành k đoạn (k = số con có target), đoạn i chạy ngay sau cây con thứ i và ghép nó
 # (Load từ đoạn 2); pass 4 mẫu KHÔNG tách (K13: attachment Discard + resolve, không Load được).
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 BPP = 4
 SAMPLES = 4
@@ -98,12 +99,19 @@ def linear_scan(targets, fit):
             s = len(slots) - 1
         assign[k] = s
         release_at[b].append(s)
-    return sum(bytes_of(d) for d in slots), assign
+    return sum(bytes_of(d) for d in slots), assign, slots
 
 
-def check_assignment(targets, assign, fit):
-    """Oracle độc lập: hai target cùng ô có khoảng sống rời nhau; mô tả hợp; 'exact' thì số ô mỗi lớp mô tả bằng
-    độ chồng lớn nhất của lớp đó (tô màu đồ thị khoảng: tham lam theo điểm đầu là tối ưu)."""
+def check_assignment(targets, assign, slots, fit):
+    """Oracle độc lập với linear_scan: (1) mô tả của ô hợp với target: 'exact' thì ô có ĐÚNG khoá đầy đủ của target,
+    'larger' thì cùng số mẫu, rộng và cao ≥; (2) hai target cùng ô có khoảng sống rời nhau; (3) 'exact' thì số ô mỗi
+    khoá bằng độ chồng lớn nhất của khoá đó (tô màu đồ thị khoảng: tham lam theo điểm đầu là tối ưu)."""
+    for k, s in enumerate(assign):
+        d, o = targets[k][0], slots[s]
+        if fit == 'exact':
+            assert o == d, ("ô khác khoá", k, d, o)
+        else:
+            assert o[2] == d[2] and o[0] >= d[0] and o[1] >= d[1], ("ô không chứa được target", k, d, o)
     by = defaultdict(list)
     for k, s in enumerate(assign):
         by[s].append(k)
@@ -125,6 +133,20 @@ def check_assignment(targets, assign, fit):
             assert used == best, (d, used, best)
 
 
+def oracle_catches_wrong_key():
+    """Ca gán sai có chủ đích: hai target khác khoá, khoảng sống rời, cùng một ô. Bản oracle trước (chỉ khoảng sống và
+    số ô mỗi khoá) cho qua; bản này phải bắt ở cả 'exact' (khác khoá) và 'larger' (ô nhỏ hơn target)."""
+    targets = [((10, 10, 1), 0, 0), ((20, 20, 1), 1, 1)]
+    caught = []
+    for fit in ('exact', 'larger'):
+        try:
+            check_assignment(targets, [0, 0], [(10, 10, 1)], fit)
+        except AssertionError:
+            caught.append(fit)
+    assert caught == ['exact', 'larger'], caught
+    return caught
+
+
 def chain_peak(root):
     """Σ byte target trên đường gốc→lá nặng nhất (tiêu chí cũ "Σ biên lớp lồng sâu nhất"), không attachment."""
     def go(n):
@@ -137,22 +159,55 @@ def s20(msaa_root=False):
 
 
 def report(name, root):
-    row = {}
+    """Một dòng mỗi thứ tự. now = Σ ô hôm nay (mọi ô pin tới end_frame) = byte ô Idle đầu khung 2 của main; exact = byte
+    vật lý A1 (khoá đầy đủ) = byte ô Idle đầu khung 2 sau A1 (mọi ô về Idle ở end_frame, chưa thu hồi)."""
     for order in ('single', 'split'):
         ps = passes_of(root, order == 'split')
         t = logical(root, ps)
-        ex, asg = linear_scan(t, 'exact')
-        check_assignment(t, asg, 'exact')
-        lg, asg2 = linear_scan(t, 'larger')
-        check_assignment(t, asg2, 'larger')
-        row[order] = dict(passes=len(ps), now=phys_now(root, ps), span=span_peak(t, len(ps)), exact=ex, larger=lg)
-    print(name, row, 'chain', chain_peak(root))
+        ex, asg, sl = linear_scan(t, 'exact')
+        check_assignment(t, asg, sl, 'exact')
+        lg, asg2, sl2 = linear_scan(t, 'larger')
+        check_assignment(t, asg2, sl2, 'larger')
+        print('%s %s: passes %d, now %d, span %d, exact %d, larger %d, chain %d' % (
+            name, order, len(ps), phys_now(root, ps), span_peak(t, len(ps)), ex, lg, chain_peak(root)))
+
+
+def frame2(name, root, split):
+    """Hai khung liên tiếp cùng cảnh, ngân sách vô hạn, không thu hồi. Pha 1 của khung 2 giữ chỗ theo thứ tự dựng:
+    giữ ô Idle cùng khoá nếu còn, không thì thêm ô ảo (3.2.2). In byte pool giữ ở đầu và cuối pha 1 của khung 2 cho
+    "một-một" (một ô mỗi target logic: main với thứ tự single, pa2a) và A1 (ô theo khoảng sống trên cùng thứ tự).
+    Attachment như nhau ở hai bên nên không tính."""
+    ps = passes_of(root, split)
+    t = [x for x in logical(root, ps) if x[0][2] == 1]
+    _, _, slots = linear_scan(t, 'exact')
+    idle_main = Counter(d for d, _, _ in t)
+    idle_a1 = Counter(slots)
+    claimed = Counter()
+    start_main = sum(bytes_of(d) * c for d, c in idle_main.items())
+    start_a1 = sum(bytes_of(d) * c for d, c in idle_a1.items())
+    for d, _, _ in t:  # thứ tự giữ chỗ không đổi kết quả ở cuối pha 1
+        claimed[d] += 1
+        a1 = sum(bytes_of(k) * max(idle_a1[k], claimed[k]) for k in idle_main)
+        assert a1 <= start_main, (name, a1, start_main)
+    end_a1 = sum(bytes_of(k) * max(idle_a1[k], claimed[k]) for k in idle_main)
+    print('%s khung 2, pha 1: một-một đầu %d cuối %d; A1 đầu %d cuối %d' % (name, start_main, start_main, start_a1,
+                                                                          end_a1))
+
+
+def s10x2():
+    # Hai lớp lồng: 10 cha 400x300 px, mỗi cha một con 200x150 px (cây cháu dùng lại được giữa anh em).
+    return Node(1920, 1080, False, [Node(400, 300, False, [Node(200, 150)]) for _ in range(10)])
 
 
 report('S20', s20())
 report('S20 gốc 4 mẫu', s20(True))
-# Hai lớp lồng: 10 cha 400x300 px, mỗi cha một con 200x150 px (cây cháu dùng lại được giữa anh em).
-report('S10x2', Node(1920, 1080, False, [Node(400, 300, False, [Node(200, 150)]) for _ in range(10)]))
+report('S10x2', s10x2())
+print('attachment gốc 4 mẫu 1920x1080: %d' % bytes_of((1920, 1080, SAMPLES)))
+frame2('S20 single', s20(), False)
+frame2('S20 split', s20(), True)
+frame2('S10x2 single', s10x2(), False)
+frame2('S10x2 split', s10x2(), True)
+print('oracle bắt gán sai khoá:', ', '.join(oracle_catches_wrong_key()))
 
 SIZES = [(600, 450), (600, 450), (256, 256), (300, 200), (128, 64)]
 
@@ -186,10 +241,10 @@ for case in range(cases):
     for order in ('single', 'split'):
         ps = passes_of(root, order == 'split')
         t = logical(root, ps)
-        ex, asg = linear_scan(t, 'exact')
-        check_assignment(t, asg, 'exact')
-        lg, asg2 = linear_scan(t, 'larger')
-        check_assignment(t, asg2, 'larger')
+        ex, asg, sl = linear_scan(t, 'exact')
+        check_assignment(t, asg, sl, 'exact')
+        lg, asg2, sl2 = linear_scan(t, 'larger')
+        check_assignment(t, asg2, sl2, 'larger')
         sp = span_peak(t, len(ps))
         assert sp <= ex <= phys_now(root, ps), (sp, ex)
         res[order] = (len(ps), phys_now(root, ps), sp, ex, lg)
