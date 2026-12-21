@@ -436,13 +436,55 @@ viết sẵn).
 **Thang H-K** (hàm thuần `plan_backdrop_layer(Ŝ, A, σ_b, chuỗi E*, kiểm)`, thứ tự ưu tiên; mỗi bước gọi `kiểm(Demand {
 gpu: byte target, instance: byte uniform })` của WP-LAYER 3.8/WP-BLUR 3.6, trả kế hoạch đầu tiên vừa):
 
-1. `k = 0, 1, 2, 3`: backdrop chạy ở `d_b(k)`, mọi bước của `E*` chạy ở bậc `k` (H-B của WP-BLUR với `m = n`).
-   `effects_degraded = log2(d_b(k)/d_σb) + Σ_i log2(d_i/d_σ(i))`.
-2. (WP-REFRACT chèn ở đây: `Refraction` lùi, backdrop chạy, `k = 0..3`. Khi σ 0 có khúc xạ, bước 1 chỉ có `k = 0`
-   (đường 3d, `X` cỡ `A`); bước 2 bỏ `X`, `m_Δ = 0`, `N` đọc từ `B̂` (3c).)
+1. `k = 0, 1, 2, 3`: mọi bước của `E*` chạy ở bậc `k` (H-B của WP-BLUR với `m = n`); backdrop chạy ở bậc
+   `k_b = backdrop_level(σ_b, k)`: `k_b = k` (tức `d_b(k)`) khi `σ_b ≥ 0,25`, `k_b = 0` khi `σ_b < 0,25` (đường 3c/3d
+   không có bậc: không mờ thì không hạ mẫu, `B̂` và `X` luôn ở độ phân giải đầy đủ). Vì vậy khi σ 0 có khúc xạ, bước 1
+   vẫn xét đủ `k = 0..3` cho `E*` với đường 3d giữ nguyên, **trước** khi bước 2 bỏ khúc xạ (thứ tự `0019:246`: hạ độ
+   phân giải trước, lùi theo loại sau; review Codex r6: bản trước chỉ xét `k = 0` ở ca này, bỏ khúc xạ khi hạ `E*` một
+   bậc đã đủ). `effects_degraded = [σ_b ≥ 0,25] · log2(d_b(k)/d_σb) + Σ_i log2(d_i/d_σ(i))`.
+   **Vì sao một `k` chung khi `σ_b ≥ 0,25`** (không tách `k_b` và `k_E` thành 16 tổ hợp): như H-B của WP-BLUR (một bậc
+   cho mọi bước), thang có đúng một chiều hạ, thử theo thứ tự `k` tăng dần là thứ tự chất lượng giảm dần; tách hai bậc
+   cần một thứ tự toàn phần giữa "hạ backdrop" và "hạ `E*`" mà ADR không cho. `B̂` (phần lớn byte backdrop, 3.5) không
+   đổi theo `k`, nên hạ backdrop sớm hay muộn ít đổi byte. Ca `σ_b < 0,25` khác về bản chất: backdrop **không có** bậc nào
+   để hạ, nên `k` chỉ còn là bậc của `E*`.
+2. (WP-REFRACT chèn ở đây: `Refraction` lùi, backdrop chạy, `k = 0..3` theo cùng quy tắc `k_b` của bước 1. Khi σ 0:
+   bước 2 bỏ `X`, `m_Δ = 0`, `N` đọc từ `B̂` (3c).)
 3. Backdrop lùi đặc (`fs_backdrop_solid`, không `B̂`, không target mờ): `effects_skipped += 1`; rồi H-B của WP-BLUR
    nguyên văn cho `E*` (`m = n..0`, `k = 0..3`; `effects_skipped += n − m`).
 4. Không gì vừa ⇒ lùi cả lớp: `effects_skipped += 1 + (số hiệu ứng của lớp)` (QĐ-8 "Quy tắc đếm").
+
+**Ca số của thang** (mô hình, hàm `hk_ladder`, khoá `hk_bytes`, `hk_cases`; `Ŝ` 256 × 256 tại `(64, 64)`, đích
+512 × 512, `T = Ŝ`, `E* = [Blur 8 px]` theo P-B của WP-BLUR 3.5 rút gọn (`C` cỡ `T` cộng target mờ, không lề),
+`kiểm` = byte target `≤` ngân sách, bỏ byte uniform cho gọn; `m_c` của 3.3). Byte theo bước và `k`:
+
+<!-- model:table hk_bytes -->
+| Bước (đường backdrop) | `k = 0` | `k = 1` | `k = 2` | `k = 3` |
+|---|---|---|---|---|
+| 1 (3d) | 1.156.096 | 1.025.024 | 926.720 | 902.144 |
+| 2 (3c) | 786.432 | 655.360 | 557.056 | 532.480 |
+| 1 (σ_b 24 px) | 901.632 | 684.160 | 585.856 | 561.280 |
+| 3 (lùi đặc) | 524.288 | 393.216 | 294.912 | 270.336 |
+<!-- /model:table -->
+
+Kết cục theo ngân sách; cột cuối là luật của bản glassplan-fix5 (bước 1 chỉ `k = 0` khi σ 0 có khúc xạ), lệch ở hai ca
+(bỏ khúc xạ trong khi hạ `E*` một hoặc ba bậc đã vừa):
+
+<!-- model:table hk_ladder -->
+| σ_b px | `m_c` | ngân sách (B) | bước | `k` | byte | `effects_degraded` | `effects_skipped` | bản fix5 (bước, `k`) |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 16 | 1.200.000 | 1 | 0 | 1.156.096 | 0 | 0 | 1, 0 |
+| 0 | 16 | 1.100.000 | 1 | 1 | 1.025.024 | 1 | 0 | 2, 0 |
+| 0 | 16 | 910.000 | 1 | 3 | 902.144 | 3 | 0 | 2, 0 |
+| 0 | 16 | 800.000 | 2 | 0 | 786.432 | 0 | 1 | 2, 0 |
+| 0 | 16 | 540.000 | 2 | 3 | 532.480 | 3 | 1 | 2, 3 |
+| 0 | 16 | 300.000 | 3 | 2 | 294.912 | 2 | 2 | 3, 2 |
+| 0 | 16 | 200.000 | 4 | — | 0 | 0 | 4 | 4, — |
+| 24 | 0 | 700.000 | 1 | 1 | 684.160 | 2 | 0 | 1, 1 |
+<!-- /model:table -->
+
+Test `backdrop_ladder_levels_split` (`bk3`): luật `k_b` (σ 0 không khúc xạ, đường 3c: `E*` vẫn hạ `k = 0..3`; hàng
+σ_b 24 px: một `k` chung), kỳ vọng viết sẵn từ bảng trên. Các hàng `m_c = 16` là test `refraction_ladder_step2` của
+WP-REFRACT (`rf3`, WP-GLASS B.3). Đột biến PK-35.
 
 **Giới hạn cạnh texture theo bậc (review r2b).** Mỗi bậc của bước 1 (và bước 2) kiểm cạnh của **target thật ở bậc đó**,
 không kiểm `A`: `d(k) = 1` (3a) và đường 3d ⇒ `X`/`Y` cỡ `A`; `d(k) > 1` (3b) ⇒ `L1`/`L2` cỡ `A/d(k)` (`A` căn 8 nên chia
@@ -620,7 +662,7 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk10** | Damage DM-K, X10 | năm test của DM-K (3.10), `damage_backdrop_param_change_old_and_new` (X10) | bk9, `L-b8`, `bl9` | M |
 | **bk11** | QĐ-15 và `B_eff`: phần tử `deficient`, `U_k` gồm target backdrop, X15, X18 ca backdrop | `retry_backdrop_degraded_upgrades`, `u_k_includes_backdrop_targets`, `x18_backdrop_*` (X18 (1)–(5), (7)–(9) với lớp backdrop), `oom_frame_with_backdrop` (X15 (b)), `offscreen_oom_backdrop_err_budget` (X15 (c)), `offscreen_backdrop_device_lost_err` (3.8; `fix128` đã merge, PR #196) | bk10, `L-b9`, `L-b10`, `bl10`, `bl11` | M |
 | **bk12** | Ngẫu nhiên: GPU ≥ 2.000 cảnh có oracle độc lập, CPU 100.000 kế hoạch (6.4) | `backdrop_random_gpu_scenes`, `backdrop_random_cpu_plan_100k` | bk11, `L-b11`, `bl12` | M |
-| **bk13** | Kit đột biến PK-1..PK-34 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
+| **bk13** | Kit đột biến PK-1..PK-35 (6.5) | (kit; kết quả trong mô tả PR) | bk12, `L-b12`, `bl13` | M |
 | **bk14** | Bộ đo (7.2, 7.3), nâng `MAX_TIMED_PASSES` lên 32 (Q-K11), số N-K trên home1; RTX khi có (#116) | `test_parse.py` (ràng buộc chung và theo cảnh, mỗi ô một đột biến; `test_abba_bd4_pair_accepted`, `test_abba_gl1_pair_accepted`, `test_unknown_scene_rejected`) | bk13, `L-b13`, `bl14` | M |
 
 Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bước nào công khai API (Q-K1): dừng ở bất kỳ bước nào chỉ
@@ -761,6 +803,7 @@ Kỳ vọng "bắt bởi" là **dự đoán**, trừ PK-1..PK-3 và PK-8 có s�
 | PK-32 | Giới hạn cạnh texture so trên `A` thay target thật của bậc (`A/d` khi `d > 1`) | `backdrop_ladder_texture_limit_per_level` (ca σ 256 px lùi F3 thay chạy `k = 0`) |
 | PK-33 | K-4 cull cả lớp khi `Ŝ = ∅`, bỏ bóng/mép mờ tràn vào đích (bản trước review Codex r5) | `backdrop_offscreen_shape_cases` (ca 6 ra cull), `backdrop_offscreen_shape_shadow_drawn` (bóng mất); mô hình: đột biến loại *cull* |
 | PK-34 | Dải tràn ở gốc 4 mẫu ghi thay (tắt blend như lệnh ghép) thay vì blend src-over | `backdrop_msaa_spill_outside_shape` (pixel dải tràn mất nền `B₀`, ra ngoài khoảng của `(o · C') over B₀`) |
+| PK-35 | Thang H-K: bước 1 chỉ `k = 0` khi `σ_b < 0,25` (bản glassplan-fix5), hoặc backdrop `σ_b ≥ 0,25` không hạ theo `k` | `backdrop_ladder_levels_split`, `refraction_ladder_step2` (bảng `table:hk_ladder` 3.8); mô hình: đột biến loại *thang* |
 
 ### 6.6 Adapter
 

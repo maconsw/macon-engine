@@ -519,6 +519,61 @@ CULL_CASES = (
 )
 CULL_KEYS = ("path", "total", "passes", "reads", "segments", "backdrops", "strip")
 
+# ---------------------------------------------------------------------------------------------
+# Thang H-K (WP-BACKDROP 3.8; review Codex r6): bậc của backdrop và bậc của `E*` theo bước.
+
+
+def content_bytes(t, sigma_c, k):
+    """Byte target của lớp có `E* = [Blur σ_c]` ở bậc `k` theo P-B của WP-BLUR 3.5 (rút gọn: `T` cho sẵn, chia hết cho 8,
+    không lề): `C` cỡ `T`, cộng `X` cỡ `T` khi `d = 1`, hoặc `L1_d`, `L2_d` cỡ `T/d` khi `d > 1`. Trả (byte, `d`)."""
+    w, h = t
+    d = min(8, d_sigma(sigma_c) * 2 ** k)
+    return 4 * w * h + (4 * w * h if d == 1 else 2 * 4 * (w // d) * (h // d)), d
+
+
+def backdrop_level(sigma_b, k):
+    """Bậc của backdrop khi bước của thang chạy `E*` ở bậc `k`: σ_b ≥ 0,25 ⇒ cùng `k` (một chiều hạ, như H-B của
+    WP-BLUR); σ_b < 0,25 ⇒ 0 (đường 3c/3d không có bậc: không mờ thì không hạ mẫu, thu ở độ phân giải đầy đủ)."""
+    return k if sigma_b >= 0.25 else 0
+
+
+def _step1_levels(sigma_b, m_c):
+    """Các `k` của bước 1 (và 2): luôn 0..3. Bản glassplan-fix5 chỉ xét `k = 0` khi σ_b = 0 có khúc xạ (đột biến)."""
+    return range(4)
+
+
+def hk_ladder(box, dst, sigma_b, m_c, t, sigma_c, budget):
+    """Thang H-K của WP-BACKDROP 3.8 cho lớp `[Blur σ_c, Backdrop σ_b, Refraction (m_c > 0)]`, `kiểm` = byte target
+    `<= budget` (bỏ byte uniform cho gọn; thứ tự thang không đổi). Trả (bước, k, byte, degraded, skipped)."""
+    d_sb = d_sigma(sigma_b) if sigma_b >= 0.25 else None
+    n_fx = 2 + (1 if m_c > 0 else 0)  # Blur, Backdrop, Refraction?
+
+    def degr(kb, dc):
+        return (int(math.log2(min(8, d_sb * 2 ** kb) // d_sb)) if d_sb else 0) + int(math.log2(dc // d_sigma(sigma_c)))
+
+    steps = [("1", m_c, 0)] + ([("2", 0, 1)] if m_c > 0 else [])
+    for name, mc, skipped in steps:
+        for k in _step1_levels(sigma_b, mc):
+            kb = backdrop_level(sigma_b, k)
+            cb, dc = content_bytes(t, sigma_c, k)
+            total = panel(box, dst, sigma_b, kb, mc)["total"] + cb
+            if total <= budget:
+                return name, k, total, degr(kb, dc), skipped
+    for k in range(4):  # bước 3: backdrop (và khúc xạ) lùi đặc, H-B cho E*
+        cb, dc = content_bytes(t, sigma_c, k)
+        if cb <= budget:
+            return "3", k, cb, int(math.log2(dc // d_sigma(sigma_c))), n_fx - 1
+    if 4 * t[0] * t[1] <= budget:  # bước 3, m = 0: mọi bước của E* bỏ
+        return "3", "—", 4 * t[0] * t[1], 0, n_fx
+    return "4", "—", 0, 0, 1 + n_fx
+
+
+# Cảnh của thang (review Codex r6): `Ŝ` 256 × 256 tại (64, 64), đích 512 × 512, `T` = `Ŝ`, `E* = [Blur 8 px]`.
+HK_BOX, HK_DST, HK_T, HK_SIGMA_C = (64, 64, 320, 320), (512, 512), (256, 256), 8
+# (σ_b px, `m_c`, ngân sách byte).
+HK_CASES = ((0, 16, 1200000), (0, 16, 1100000), (0, 16, 910000), (0, 16, 800000), (0, 16, 540000), (0, 16, 300000),
+            (0, 16, 200000), (24, 0, 700000))
+
 MAX_BEVEL_DP = 1024.0  # `MAX_REFRACTION_BEVEL_DP` của WP-GLASS B.2 (review Codex r5)
 
 
@@ -804,6 +859,25 @@ def compute():
                  for f in REFRACTION_FIELDS)
     put("refraction_normalize", tuple((f,) + row for f, row in zip(REFRACTION_FIELDS, vals)))
     put("refraction_normalized_finite", all(math.isfinite(v) for row in vals for v in row))
+    # Thang H-K (3.8, review Codex r6): byte theo (bước, k) của cảnh σ_b = 0 có khúc xạ, và kết cục của từng ca; cột
+    # "bản fix5" chạy lại với bước 1 chỉ `k = 0` khi σ_b = 0 có khúc xạ.
+    rows = []
+    for name, sb, mc in (("1 (3d)", 0, 16), ("2 (3c)", 0, 0), ("1 (σ_b 24 px)", 24, 0)):
+        rows.append((name,) + tuple(panel(HK_BOX, HK_DST, sb, backdrop_level(sb, k), mc)["total"]
+                                    + content_bytes(HK_T, HK_SIGMA_C, k)[0] for k in range(4)))
+    rows.append(("3 (lùi đặc)",) + tuple(content_bytes(HK_T, HK_SIGMA_C, k)[0] for k in range(4)))
+    put("hk_bytes", tuple(rows))
+    old = globals()["_step1_levels"]
+    cases = []
+    for sb, mc, budget in HK_CASES:
+        new = hk_ladder(HK_BOX, HK_DST, sb, mc, HK_T, HK_SIGMA_C, budget)
+        globals()["_step1_levels"] = lambda s, m: [0] if s < 0.25 and m > 0 else range(4)
+        try:
+            fix5 = hk_ladder(HK_BOX, HK_DST, sb, mc, HK_T, HK_SIGMA_C, budget)
+        finally:
+            globals()["_step1_levels"] = old
+        cases.append((sb, mc, budget) + new + (fix5[:2],))
+    put("hk_cases", tuple(cases))
     return out
 
 
@@ -912,6 +986,13 @@ PINNED = {
     "mask_order_case": (0.5, (0.3, 0.15, 0.05, 0.5), (0.225, 0.1125, 0.0375, 0.375)),
     "strip_tail_case": ((0.2, 0.2, 0.7, 1.0), (0.4, 0.4, 0.9, 1.0)),
     "x17_case2_factors": ("0.33333333333333337", "36.0", "12.0"),
+    # glassplan-fix6 (review Codex r6): thang H-K tách bậc backdrop (σ 0 không hạ) và bậc `E*`.
+    "hk_bytes": (("1 (3d)", 1156096, 1025024, 926720, 902144), ("2 (3c)", 786432, 655360, 557056, 532480),
+                 ("1 (σ_b 24 px)", 901632, 684160, 585856, 561280), ("3 (lùi đặc)", 524288, 393216, 294912, 270336)),
+    "hk_cases": ((0, 16, 1200000, "1", 0, 1156096, 0, 0, ("1", 0)), (0, 16, 1100000, "1", 1, 1025024, 1, 0, ("2", 0)),
+                 (0, 16, 910000, "1", 3, 902144, 3, 0, ("2", 0)), (0, 16, 800000, "2", 0, 786432, 0, 1, ("2", 0)),
+                 (0, 16, 540000, "2", 3, 532480, 3, 1, ("2", 3)), (0, 16, 300000, "3", 2, 294912, 2, 2, ("3", 2)),
+                 (0, 16, 200000, "4", "—", 0, 0, 4, ("4", "—")), (24, 0, 700000, "1", 1, 684160, 2, 0, ("1", 1))),
 }
 
 # Kết quả tính được KHÔNG ghim, mỗi khoá một lý do (chuỗi khác rỗng). `check_pin_coverage` đỏ nếu một khoá của
@@ -1137,12 +1218,30 @@ def cm_then_table(r):
                      "trung gian `f32` (PG-22): thô ⇒ sau chuẩn hoá"], rows)
 
 
+def hk_bytes_table(r):
+    """Byte target (backdrop + `E*`) của cảnh thang H-K theo bước và `k` (WP-BACKDROP 3.8, khoá `hk_bytes`)."""
+    return md_table(["Bước (đường backdrop)"] + [f"`k = {k}`" for k in range(4)],
+                    [[name] + [vi_int(v) for v in vals] for name, *vals in r["hk_bytes"]])
+
+
+def hk_ladder_table(r):
+    """Kết cục của thang H-K theo ngân sách (WP-BACKDROP 3.8, khoá `hk_cases`); cột cuối là luật của bản fix5."""
+    rows = []
+    for sb, mc, budget, step, k, total, degr, skipped, (ostep, ok) in r["hk_cases"]:
+        rows.append([vi_g(sb), str(mc), vi_int(budget), step, str(k), vi_int(total), str(degr), str(skipped),
+                     f"{ostep}, {ok}"])
+    return md_table(["σ_b px", "`m_c`", "ngân sách (B)", "bước", "`k`", "byte", "`effects_degraded`",
+                     "`effects_skipped`", "bản fix5 (bước, `k`)"], rows)
+
+
 # (kind, tên) ⇒ (tệp chứa, hàm sinh thân bảng từ kết quả `r`). Mỗi khoá có đúng một khối ở đúng tệp.
 GENERATED = {("layout", n): (LAYOUT_DOCS[n], (lambda r, n=n: layout_table(n))) for n in LAYOUT_DOCS}
 GENERATED[("table", "x17")] = ("WP-GLASS.md", x17_table)
 GENERATED[("table", "cull")] = ("WP-BACKDROP.md", cull_table)
 GENERATED[("table", "refraction_normalize")] = ("WP-GLASS.md", lambda r: refraction_normalize_table(r))
 GENERATED[("table", "cm_then")] = ("WP-GLASS.md", lambda r: cm_then_table(r))
+GENERATED[("table", "hk_bytes")] = ("WP-BACKDROP.md", hk_bytes_table)
+GENERATED[("table", "hk_ladder")] = ("WP-BACKDROP.md", hk_ladder_table)
 
 GEN_RE = re.compile(r"^( *)<!-- model:(\w+) (\w+) -->\n(.*?)\n\1<!-- /model:\2 -->$", re.S | re.M)
 
@@ -1395,6 +1494,11 @@ def doc_spec(r):
         (b, "8. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
         (b, "Khoá `filter_case1..3`"): [vi_float(r["filter_case1_blue_before_clamp"], 4).replace("-", "−")],
         (b, "Khoá `sgl1_s2_sigma0_refr_d0`, `sgl1_s2_sigma0_refr_d1` (`m_Δ`"): [vi_repr(r["x17"][1][1])] + x17f,
+        (b, "**Ca số của thang**"): [
+            "`Ŝ` {} × {} tại `({}, {})`".format(HK_BOX[2] - HK_BOX[0], HK_BOX[3] - HK_BOX[1], HK_BOX[0], HK_BOX[1]),
+            "đích\n{} × {}".format(*HK_DST), f"`E* = [Blur {HK_SIGMA_C} px]`"],
+        (b, "Test `backdrop_ladder_levels_split`"): [f"`m_c = {HK_CASES[0][1]}`", f"σ_b {HK_CASES[-1][0]} px"],
+        (g, "| **rf3** |"): [f"`m_c = {HK_CASES[0][1]}`"],
         (g, "- **Uniform: đuôi bộ lọc có thẻ loại"): [
             f"**{r['compose_params'][1]} B**", f"**{r['backdrop_params_glass'][1]} B**",
             f"**{r['single_filter_params'][1]} B**", f"raw {r['backdrop_params_glass'][0]} ⇒",
@@ -1492,6 +1596,9 @@ MUST_NOT_CONTAIN = [
     (BACKDROP_MD, "bằng `out` tính trên `B` đã resolve; ngoài `Ŝ` ảnh bằng ảnh không có lớp từng byte; backdrop"),
     (BACKDROP_MD, "L2 (`Ŝ = ∅`, tức `SKD = ∅`) giữ nguyên: cull"),
     # Review Codex r6: `then` chuẩn hoá dấu trước khi ép `f32` (bốn bước).
+    # Review Codex r6: thang H-K chỉ xét `k = 0` ở bước 1 khi σ 0 có khúc xạ.
+    (BACKDROP_MD, "Khi σ 0 có khúc xạ, bước 1 chỉ có `k = 0`"), (GLASS_MD, "Thang: bước 1 chỉ `k = 0`"),
+    (GLASS_MD, "gồm σ 0: bước 1 chỉ `k = 0`"),
     (GLASS_MD, "theo bốn bước của A.3.4"), (GLASS_MD, "(3) **kẹp kết quả** bằng cùng hàm chuẩn hoá"),
 ]
 
@@ -1720,6 +1827,11 @@ MODEL_MUTANTS = [
      {"CULL_INPUT_COLUMNS": (("σ px", "sigma_px"), ("`m_Δ`", "m_c"))}),
     ("tên", "tham số của panel mang tên cũ m_refr", {"panel": _panel_old_name}),
     ("tên", "m_Δ không cộng +1 ở σ 0 (dùng m_c làm m_Δ)", {"m_delta": lambda s, m: m}),
+    ("thang", "bước 1 chỉ k = 0 khi σ_b = 0 có khúc xạ (bản fix5; review Codex r6)",
+     {"_step1_levels": lambda s, m: [0] if s < 0.25 and m > 0 else range(4)}),
+    ("thang", "bỏ khúc xạ/backdrop trước khi hạ bậc E* (bước 1 chỉ k = 0 với mọi σ_b)",
+     {"_step1_levels": lambda s, m: [0]}),
+    ("thang", "backdrop σ_b > 0 không hạ theo k", {"backdrop_level": lambda s, k: 0}),
     ("cull", "K-4 cũ: Ŝ = ∅ cull cả lớp, bỏ bóng tràn vào đích (review Codex r5)",
      {"panel": lambda box, dst, sig, k=0, m=0, content=None: _ORIG["panel"](box, dst, sig, k, m)}),
     ("cull", "Ŝ = ∅ mà nội dung thấy vẫn chụp B̂ (đếm backdrop)",
@@ -1835,7 +1947,7 @@ def main(argv):
     if set(per_table) != {f"{k}:{n}" for k, n in GENERATED}:
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
-    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên",
+    cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang",
                                 "phủ ghim", "quét")}
 
     def tally(cat, name, caught):
