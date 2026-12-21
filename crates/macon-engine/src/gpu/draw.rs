@@ -1602,7 +1602,10 @@ impl Gpu {
                         self.add_shadowed_rect(build, rect, clip);
                     } else {
                         let quad = self.add_rect_shape(build, rect, clip);
-                        build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
+                        // Chỉ tính biên khi build đang tính mực (như nhánh bóng).
+                        if build.tracks_ink {
+                            build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
+                        }
                         self.record_leaf(build, || {
                             quad.and_then(|q| quad_box(rect_raster_quad(q), clip.pixel_box()))
                         });
@@ -2142,7 +2145,9 @@ impl Gpu {
         let mut cache = std::mem::replace(&mut self.path.cache, PathCache::new());
         let quad = self.place_path(build, path, &request, &mut cache, clip);
         self.path.cache = cache;
-        build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
+        if build.tracks_ink {
+            build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
+        }
         self.record_leaf(build, || quad.and_then(|q| quad_box(q, clip.pixel_box())));
     }
 
