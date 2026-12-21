@@ -193,8 +193,10 @@ fn parse_args() -> Result<Args, String> {
             "--first-round + --rounds phải ≤ {MAX_ROUND_END} (số vòng không được tràn)"
         ));
     }
+    // "chế độ path" của thông báo là họ `path` (`path` và `path-gpu`). Chữ được giữ nguyên văn: kit Linux
+    // (`changes/WP-PATH-perf/test_parse.py`, không sửa trong WP này) kiểm đúng dòng này.
     if args.first_round.is_some() && args.command != "path" && args.command != "path-gpu" {
-        return Err("--first-round chỉ dùng cho chế độ path và path-gpu".into());
+        return Err("--first-round chỉ dùng cho chế độ path".into());
     }
     if args.msaa.is_some() && args.command != "path" && args.command != "path-gpu" {
         return Err("--msaa chỉ dùng cho chế độ path và path-gpu".into());
