@@ -525,6 +525,8 @@ def compute():
         fc = f32(dmax32(th, ior, bevel, disp) * sc)
         x17.append((case, repr(dm), repr(cc), m_, math.floor(cc), round(cc), math.ceil(cc - 1e-6), math.ceil(fc)))
     put("x17", tuple(x17))
+    # Nguồn sai số của ca (2): thừa số `1 − 1/1,5` trong `f64` lớn hơn 1/3; `1,5 × 8` thì đúng 12 (review Codex r4).
+    put("x17_case2_factors", (repr(1 - 1 / 1.5), repr((1 + K_DISP * 1) * 2 * 12), repr(1.5 * 8)))
     put("rounding_rule_inputs", tuple((v, math.ceil(v)) for v in
                                       (16.0, 24.000000000000004, 20.000000000000004, 7.443609022556393, 0.0,
                                        23.999999999999996)))

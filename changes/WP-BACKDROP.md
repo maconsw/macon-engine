@@ -1092,8 +1092,10 @@ bắt PK-1.
 
 Khoá `sgl1_s2_sigma0_refr_d0`, `sgl1_s2_sigma0_refr_d1` (`m_Δ`, `A`, `B̂`, `X`, tổng, reads), `sgl1_s2_sigma0_norefr`,
 `r25_sigma0_refr_d0`. "reads" của 3d = `|A|` (pass `Cap`) + mỗi pixel `Ŝ` đọc `B̂` một lần và `X` bốn lần (song tuyến).
-`dispersion` 1 cho `m = 25` (không phải 24 của ví dụ ADR) vì `1,5 × 8` trong `f64` là `12,000000000000002` (WP-GLASS
-C-R1), nên `m_Δ = 26`.
+`dispersion` 1 cho `m = 25` (không phải 24 của ví dụ ADR) vì `Δmax = (1 + 0,5 · 1) · 2 · 12 · (1 − 1/1,5)` tính trong
+`f64` theo đúng thứ tự công thức (`dmax64`) là `12,000000000000002` (WP-GLASS C-R1), nên `m_Δ = 26`. Sai số đến từ thừa
+số `1 − 1/1,5` = `0,33333333333333337` (lớn hơn 1/3), nhân `36,0`; tích `1,5 × 8` thì đúng `12,0` (khoá
+`x17_case2_factors`; bản fix3 quy sai cho `1,5 × 8`, review Codex r4).
 
 ### A.6 Ca tính tay MSAA (3.4, C-K24, Q-K15)
 

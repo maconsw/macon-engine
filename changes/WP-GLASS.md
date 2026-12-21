@@ -470,8 +470,10 @@ Khoá `color_matrix_bytes`: `[f32; 20]` = 80 B; `Effect` là enum nên cỡ ≥ 
 
 Khoá `sgl1_s2_refr_d0`, `sgl1_s2_refr_d1` (lề px, `A`, byte; S-GL1 scale 2, σ 40 px), so `sgl1_s2_total` không khúc xạ;
 `r25_refr_d0`, `r25_refr_d1`, `r25_norefr` (phần tử 960 × 540 giữa màn hình 1080p, σ 8 px, `d = 1`; byte, reads);
-`sgl1_s2_sigma0_*` (đường σ 0, WP-BACKDROP A.5). `dispersion` 1 cho lề 25 px thay 24 vì `1,5 × 8` trong `f64` là
-`12,000000000000002` (C-R1).
+`sgl1_s2_sigma0_*` (đường σ 0, WP-BACKDROP A.5). `dispersion` 1 cho lề 25 px thay 24 vì `Δmax` của ca X17 (2), tính
+trong `f64` theo đúng thứ tự công thức (`dmax64`: `(1 + 0,5 · 1) · 2 · 12 · (1 − 1/1,5)`), là `12,000000000000002`
+(C-R1). Sai số đến từ thừa số `1 − 1/1,5` = `0,33333333333333337` (lớn hơn 1/3), nhân `36,0`; tích `1,5 × 8` thì
+đúng `12,0` (khoá `x17_case2_factors`; bản fix3 quy sai cho `1,5 × 8`, review Codex r4).
 
 ### C.4 Bảng X17 (a) và các biến thể làm tròn (B.2, C-R1, PR-1..PR-4)
 
