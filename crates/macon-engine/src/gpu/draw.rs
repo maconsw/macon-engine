@@ -60,6 +60,7 @@ use super::effect_bounds::rect_shadow_bounds;
 use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
 };
+use super::layer_bounds::DRAW_NESTING;
 use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, Place, encode_placed, encode_translated,
     exceeds_frame_cap, paint_instance, write_words,
@@ -1595,6 +1596,14 @@ impl Gpu {
         self.acct.diagnostics.nested_too_deep += list.too_deep() as u64;
         for primitive in list.iter() {
             self.work.primitives += 1;
+            if build.in_layer && !DRAW_NESTING.draws(primitive) {
+                // Nội dung lớp (target, làm phẳng hay lùi): lá lồng mà b4 không vẽ (3.1; b6 vẽ được) bị bỏ, đếm, ghi
+                // một lá damage rỗng. Cùng một quy tắc với lượt biên (`gpu/layer_bounds.rs`), nên lá bị bỏ ở đây
+                // không bao giờ góp biên của lớp.
+                self.layer_counts.nested_skipped += 1;
+                self.record_leaf(build, || None);
+                continue;
+            }
             match primitive {
                 Primitive::Rect(rect) => {
                     if rect.shadow.is_some() || rect.inner_shadow.is_some() {
@@ -1660,11 +1669,7 @@ impl Gpu {
                     }
                 }
                 Primitive::Viewport(viewport) => {
-                    if build.in_layer {
-                        // WP-LAYER b4 vẽ lớp một tầng: viewport trong nội dung lớp bị bỏ, đếm (3.1; b6 vẽ được).
-                        self.layer_counts.nested_skipped += 1;
-                        continue;
-                    }
+                    // Viewport trong nội dung lớp đã bị bỏ ở đầu vòng (`DRAW_NESTING`).
                     if !build.allow_viewports {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).

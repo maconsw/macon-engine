@@ -29,7 +29,9 @@
 //!
 //! # Hạn chế của b4 (3.1)
 //! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
-//! trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lớp có hình cần target ghép
+//! trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lá nào trong nội dung lớp
+//! được vẽ do một định nghĩa quyết (`layer_bounds::DRAW_NESTING`), dùng chung cho đường vẽ và lượt biên: nội dung lồng
+//! bị bỏ không góp biên, nên không làm `V` (và lần kiểm ngân sách trước dựng) lớn ra. Lớp có hình cần target ghép
 //! không mặt nạ (nội dung đã cắt theo hộp hình `S`); mặt nạ SDF ở b5. Phép kiểm ngân sách dùng `Item::Viewport` của
 //! phép nhận chỗ (b7 thêm `Item::Layer` và thả target lớp rảnh riêng); `B_eff` (bước 0) là vô hạn tới b10.
 
@@ -41,7 +43,7 @@ use crate::gpu::clip::PixelRect;
 use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::effect_bounds::quad_pixels;
 use crate::gpu::instance::write_floats;
-use crate::gpu::layer_bounds::{content_bounds, layer_shape_box};
+use crate::gpu::layer_bounds::{DRAW_NESTING, content_bounds, layer_shape_box};
 use crate::gpu::layer_decide::{
     ContentBounds, Ink, LayerFacts, OpacityClass, Row, Step, contains, decide,
 };
@@ -168,8 +170,10 @@ impl Gpu {
         layer: &LayerPrimitive,
         clip: PixelRect,
     ) {
-        // b4 vẽ lớp một tầng (3.1): chỉ ở lớp chính, không trong nội dung lớp hay viewport.
-        if build.in_layer || !build.allow_viewports {
+        // b4 vẽ lớp một tầng (3.1): chỉ ở lớp chính. Lớp trong nội dung lớp đã bị bỏ ở `Gpu::add_list`
+        // (`DRAW_NESTING`, cùng quy tắc với lượt biên); lớp trong nội dung viewport bị bỏ ở đây.
+        debug_assert!(!build.in_layer, "lớp lồng trong lớp đã bị bỏ ở add_list");
+        if !build.allow_viewports {
             self.layer_counts.nested_skipped += 1;
             self.record_leaf(build, || None);
             return;
@@ -194,6 +198,7 @@ impl Gpu {
                 k,
                 build.text_system.as_deref_mut(),
                 room,
+                DRAW_NESTING,
             )
         };
         #[cfg(test)]

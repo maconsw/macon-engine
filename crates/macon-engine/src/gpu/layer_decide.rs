@@ -31,7 +31,8 @@ pub(crate) struct ContentBounds {
     pub(crate) proven: Option<PixelBox>,
     /// `E_t`: ước lượng biên chữ (hộp bố cục nới 1 em). Không bao giờ tự nó gây cull (D-L chỉ cull theo `V_p`).
     pub(crate) text_estimate: Option<PixelBox>,
-    /// Có lá chữ có glyph (đệ quy qua `Clip`, `Segment`, `Layer`; không qua `Viewport`).
+    /// Có lá chữ có glyph; đệ quy qua `Clip`, `Segment`, và `Layer` khi lớp lồng được vẽ (`gpu/layer_bounds.rs`);
+    /// không qua `Viewport`.
     pub(crate) has_text: bool,
 }
 

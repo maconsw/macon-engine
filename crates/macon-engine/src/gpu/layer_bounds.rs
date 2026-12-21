@@ -17,6 +17,14 @@
 //! - segment: như nội dung đặt tại chỗ;
 //! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp.
 //!
+//! # Nội dung nào được tính vào biên (quy tắc chung với đường vẽ)
+//! Biên là cận trên của mực mà ĐƯỜNG VẼ phát ở cấp lớp này, nên chỉ lá mà đường vẽ vẽ mới góp. Lá nào được vẽ trong
+//! nội dung một lớp do MỘT định nghĩa quyết: [`Nesting::draws`] với [`DRAW_NESTING`]. Bộ vẽ (`Gpu::add_list`, nội dung
+//! lớp có target, làm phẳng hay lùi) bỏ và đếm `nested_skipped` đúng những lá mà lượt biên bỏ qua; không nơi nào khác
+//! tự quyết. b4–b5 vẽ lớp một tầng (`changes/WP-LAYER.md` 3.1): viewport và lớp lồng trong nội dung lớp không được vẽ
+//! nên không góp biên (hai quy tắc "viewport" và "lớp lồng" ở trên chỉ áp khi chúng được vẽ: b6 đổi
+//! [`DRAW_NESTING`]). Cây kế hoạch của b3 (test) mô hình hoá V1 đầy đủ với `Nesting::Full` (chỉ có trong test).
+//!
 //! Lệnh bị kẹp sâu (`too_deep`) không còn trong list nên không góp. Hộp không hữu hạn của một lá (toạ độ NaN, vô cực)
 //! là cả mặt phẳng (bảo thủ). Bộ vẽ gọi ở `gpu/draw/layer.rs` (b4) và tính mực của lá bằng cùng quy tắc
 //! ([`quad_pixels`]); test `content_bounds_contains_ink` so với mực của từng lá.
@@ -34,7 +42,42 @@ use super::shadow::{ShadowKind, plan_shadow, shape_px};
 use super::target::viewport_placement;
 use super::text_render::{budget_cut, text_origin};
 
-/// Biên nội dung của `list` ở `scale`, cắt theo clip tổ tiên `clip` (pixel, toạ độ khung). Chữ chỉ có biên khi có
+/// Lớp vẽ được bao nhiêu tầng (`changes/WP-LAYER.md` 3.1): quyết định lá nào trong nội dung một lớp được vẽ ở cấp lớp
+/// đó. Một định nghĩa cho đường vẽ (bỏ và đếm `nested_skipped`) và lượt biên (không góp); xem đầu module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Nesting {
+    /// b4–b5: một tầng. Viewport và lớp lồng trong nội dung lớp không được vẽ.
+    OneLevel,
+    /// V1 đầy đủ (b6): mọi lá được vẽ. Chỉ cây kế hoạch của b3 (test) dùng tới khi b6 vẽ được lồng.
+    #[cfg(test)]
+    Full,
+}
+
+/// Quy tắc lồng của bộ vẽ hiện tại (b4: một tầng). b6 đổi hằng này cùng lúc đường vẽ vẽ được lồng.
+pub(crate) const DRAW_NESTING: Nesting = Nesting::OneLevel;
+
+impl Nesting {
+    /// `primitive` (gặp trong nội dung một lớp, kể cả trong clip hay segment của nội dung đó) được vẽ ở cấp lớp này,
+    /// tức góp biên của lớp. `false`: đường vẽ bỏ và đếm `nested_skipped`, lượt biên bỏ qua. Liệt kê đủ biến thể:
+    /// thêm loại lá mà không xếp loại là lỗi biên dịch.
+    pub(crate) fn draws(self, primitive: &Primitive) -> bool {
+        match primitive {
+            Primitive::Rect(_)
+            | Primitive::Path(_)
+            | Primitive::Text(_)
+            | Primitive::Clip(_)
+            | Primitive::Segment(_) => true,
+            Primitive::Viewport(_) | Primitive::Layer(_) => match self {
+                Self::OneLevel => false,
+                #[cfg(test)]
+                Self::Full => true,
+            },
+        }
+    }
+}
+
+/// Biên nội dung của `list` ở `scale`, cắt theo clip tổ tiên `clip` (pixel, toạ độ khung), chỉ gồm lá mà `nesting` cho
+/// là được vẽ (bộ vẽ truyền [`DRAW_NESTING`]). Chữ chỉ có biên khi có
 /// `text` (không có `TextSystem` thì đường vẽ không vẽ chữ). Gọi bố cục chữ qua bộ nhớ đệm của `text` (cùng khoá với
 /// đường vẽ). `room`: chỗ `(gpu, cpu)` byte lớn nhất đường vẽ có thể có cho instance chữ (bộ vẽ truyền hạn của ngân
 /// sách): chữ dài hơn bị cắt TRƯỚC khi dàn bằng cùng hàm với đường vẽ (`budget_cut`), nên lượt biên không dàn phần
@@ -46,9 +89,10 @@ pub(crate) fn content_bounds(
     clip: PixelBox,
     mut text: Option<&mut TextSystem>,
     room: (u64, u64),
+    nesting: Nesting,
 ) -> ContentBounds {
     let mut out = ContentBounds::default();
-    add_list(&mut out, list, scale, clip, &mut text, room);
+    add_list(&mut out, list, scale, clip, &mut text, room, nesting);
     out
 }
 
@@ -93,6 +137,7 @@ fn add_list(
     clip: PixelBox,
     text: &mut Option<&mut TextSystem>,
     room: (u64, u64),
+    nesting: Nesting,
 ) {
     let proven = |out: &mut ContentBounds, b: Option<PixelBox>| {
         out.merge(ContentBounds {
@@ -101,6 +146,10 @@ fn add_list(
         });
     };
     for primitive in list.iter() {
+        // Lá mà đường vẽ không vẽ ở cấp lớp này không góp (quy tắc chung, xem đầu module).
+        if !nesting.draws(primitive) {
+            continue;
+        }
         match primitive {
             Primitive::Rect(rect) => proven(out, rect_bounds(rect, scale)),
             Primitive::Path(path) => {
@@ -148,12 +197,12 @@ fn add_list(
                     if let Some(inner) =
                         clip.intersect(PixelRect::from_clip(rect, scale).pixel_box())
                     {
-                        add_list(out, group.content(), scale, inner, text, room);
+                        add_list(out, group.content(), scale, inner, text, room, nesting);
                     }
                 }
             },
             Primitive::Segment(segment) => {
-                add_list(out, segment.content(), scale, clip, text, room)
+                add_list(out, segment.content(), scale, clip, text, room, nesting)
             }
             Primitive::Layer(layer) => {
                 if OpacityClass::of(layer.opacity()) == OpacityClass::Zero {
@@ -161,7 +210,7 @@ fn add_list(
                 }
                 let shape = layer_shape_box(layer.shape(), scale).pixel_box();
                 if let Some(inner) = shape.and_then(|s| clip.intersect(s)) {
-                    add_list(out, layer.content(), scale, inner, text, room);
+                    add_list(out, layer.content(), scale, inner, text, room, nesting);
                 }
             }
         }
