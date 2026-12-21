@@ -177,8 +177,15 @@ LEDGER_PATTERNS = [
      r'R (tạo|có|thả|không), đường ([PCFD]), damage ([^;]+); byte tính (\d+)'),
     ('qc', r'QC nhiều khung sát ngưỡng \(Q-P15 = \(a\)\): (\d+) khung, ngân sách (\d+) \(ngoài pool \+ R \+ lớp\), chất '
      r'lượng ([Ff]+), fallback vào (\d+) ra (\d+); damage, R và trần khớp ở mọi khung'),
+    # Hẹn bảo trì nội bộ (Q-P16 = (a)): tám ca viết tay và bộ ngẫu nhiên.
+    ('mt_case', r'hẹn bảo trì (native|wasm): ([^:]+): bảo trì ở ' + LIST + r' ms, byte trả ' + LIST + r', E1 \[([^\]]*)\], '
+     r'khung xin (\d+), khung (\d+), lớp ([Ff-]), pending_release (\d+)'),
+    ('mt_random', r'hẹn bảo trì ngẫu nhiên: chuỗi (\d+) \(native (\d+), wasm (\d+)\), lần bảo trì (\d+) \(có byte (\d+)\), '
+     r'E1 ngay (\d+), không (\d+), khác (\d+), đóng cửa sổ (\d+), mất device (\d+), ẩn (\d+), callback gộp (\d+), '
+     r'callback lặp/muộn (\d+); số lần bảo trì do hẹn ≤ thời gian / T_MIN và byte về trong T_MIN sau khi GPU xong ở '
+     r'mọi chuỗi'),
 ]
-LEDGER_COUNT = {'texture_budget': 6, 'q_p15': 4, 'qc_frame': 8, 'drain_e1': 4}
+LEDGER_COUNT = {'texture_budget': 6, 'q_p15': 4, 'qc_frame': 8, 'drain_e1': 4, 'mt_case': 8}
 
 
 def parse_ledger(lines):
@@ -210,6 +217,10 @@ def parse_ledger(lines):
                   for m in got['q_p15']]
     m = got['q_p15_quota'][0]
     v['q_p15_quota'] = (m.group(1), int(m.group(2)), m.group(3))
+    # (loại, tên, mốc bảo trì, byte trả, việc E1, khung xin, khung, lớp, pending_release)
+    v['mt'] = [(m.group(1), m.group(2), ints(m.group(3)), ints(m.group(4)), m.group(5), int(m.group(6)), int(m.group(7)),
+                m.group(8), int(m.group(9))) for m in got['mt_case']]
+    v['mt_random'] = tuple(int(x) for x in got['mt_random'][0].groups())
     return v
 
 
@@ -642,7 +653,7 @@ NUM_EXEMPT = [
     ('(≥ 15; dự kiến 49)', 1, 'cỡ kit đột biến đăng ký trước (6.5), không phải số tính'),
     ('ABBA 24 vòng', 1, 'quy tắc đo của WP-LAYER 7.3 (đăng ký trước)'),
     ('Q-P10/11', 1, 'tên hai câu hỏi Q-P10, Q-P11'),
-    (', 5 (', 8, 'số mục 5 (các bước) trong cột "Áp dụng ở" của bảng quyết định'),
+    (', 5 (', 9, 'số mục 5 (các bước) trong cột "Áp dụng ở" của bảng quyết định'),
     ('| 5 (', 1, 'số mục 5 (các bước) trong cột "Áp dụng ở" của bảng quyết định'),
     ('4 (I-X1)', 1, 'số mục 4 (bất biến) trong cột "Áp dụng ở" của bảng quyết định'),
     ('`1000 / T_MIN`', 1, 'công thức (một giây chia `T_MIN`); giá trị ghim vào `1000 / T_MIN`'),
@@ -1315,6 +1326,30 @@ LEDGER_MUTANTS = [
     ('Q-P15 phương án (b), đã loại theo quyết định: thả R như main dù không tạo chỗ ngay (PP-43)',
      "shed = admission(sat_add(held, R_BYTES - gain), 0, T_BYTES) == 'Fits'",
      "shed = verdict == 'FitsAfterShed' or admission(held, 0, T_BYTES) == 'Fits'", '[Q-P15 (a)]'),
+    # Hẹn bảo trì nội bộ (Q-P16 = (a), chủ dự án 2026-12-21): mỗi điều kiện của quyết định một đột biến, bộ kiểm độc lập
+    # `check_mt` (nhật ký, mảng ô, sự thật GPU) phải đỏ đúng nhãn.
+    ('hẹn bảo trì bỏ giới hạn một lần mỗi T_MIN: hẹn ngay lúc about_to_wait, vòng lặp không ngủ (PP-55)',
+     'MAINT_SPACED = True', 'MAINT_SPACED = False', '[MT nhịp]'),
+    ('tín hiệu lặp hay muộn khác epoch tính là bảo trì trả byte lần hai: E1 thêm (PP-56)',
+     '        if freed > 0:  # tín hiệu lặp hay muộn khác epoch: 0 byte, không E1\n',
+     '        if freed > 0 or sig is not None:  # tín hiệu lặp hay muộn khác epoch: 0 byte, không E1\n',
+     '[MT byte một lần]'),
+    ('callback muộn ghi thế hệ hiện tại thay thế hệ của submit: trả byte ô device mới trước khi GPU mới xong (PP-57)',
+     'p.mailbox.append((epoch, k))', 'p.mailbox.append((p.epoch, k))', '[MT pending sớm]'),
+    ('bảo trì tự render: mỗi lần bảo trì xin một khung, bỏ quyết định E1 của máy retry (PP-58)',
+     '        self.log.append((t, freed, act))\n', '        self.redraws += 1\n        self.log.append((t, freed, act))\n',
+     '[MT không tự render]'),
+    ('đóng cửa sổ (teardown) không huỷ hẹn, không bỏ tín hiệu chờ (PP-59)', 'MAINT_CANCEL_CLOSED = True',
+     'MAINT_CANCEL_CLOSED = False', '[MT huỷ hẹn]'),
+    ('bảo trì trừ pending sớm: coi mọi submit đã xong, không chờ báo của GPU (PP-60)',
+     'freed = drain_checked(p)  # một `maintain`', 'freed = drain_checked(p) + p.complete_up_to(p.submits)  # một `maintain`',
+     '[MT pending sớm]'),
+    ('hẹn khi sổ không còn pending_release (PP-61)', 'MAINT_NEEDS_PENDING = True', 'MAINT_NEEDS_PENDING = False',
+     '[MT không pending]'),
+    ('wasm không gộp tín hiệu proxy: mỗi callback một tín hiệu (PP-62)', 'MAINT_COALESCE = True', 'MAINT_COALESCE = False',
+     '[MT gộp]'),
+    ('wasm hẹn poll như native thay tín hiệu của callback (PP-63)',
+     '        if not self.native:\n            return\n        if (self.closed', '        if (self.closed', '[MT wasm]'),
 ]
 LEDGER_INVALID = [
     ('hỏng cú pháp', 'R_BYTES = 1920', 'R_BYTES = = 1920'),
@@ -1451,6 +1486,34 @@ def main(argv):
                   (0, 1000, 1100, tb, tb, ('không', 'không'), 0, 0, '-'), (2, 100, 200, tb, tb, ('hẹn', 'hẹn'), 0, 1, 'F')]
     if lg['drain_e1'] != want_drain:
         pre.append('rút ô tiến độ nhiều báo / E1: %r khác %r' % (lg['drain_e1'], want_drain))
+    # Q-P16 = (a) (chủ dự án 2026-12-21): hẹn bảo trì nội bộ. Kỳ vọng viết tay từ quyết định (độc lập với `MT_CASES` của
+    # ledger_model.py): native bảo trì mỗi T_MIN từ lúc đặt hẹn, byte về ở lần đầu sau khi GPU xong, chỉ E1 'ngay' xin
+    # khung; không phần tử thiếu hay thiếu headroom ⇒ không khung; đóng cửa sổ/mất device ⇒ không bảo trì nữa; wasm bảo
+    # trì đúng lúc callback (gộp hai callback cùng lúc), báo lặp hay muộn khác thế hệ trả 0 byte, không E1.
+    want_mt = [
+        ('native', 'đứng yên, GPU xong ở +2200 ms', [500, 1000, 1500, 2000, 2500], [0, 0, 0, 0, tb], '-, -, -, -, ngay',
+         1, 1, 'F', 0),
+        ('native', 'thu nhỏ ở +100 ms, GPU xong ở +700 ms, hiện lại ở +3000 ms', [500, 1000], [0, tb], '-, ngay', 1, 1, 'F',
+         0),
+        ('native', 'không phần tử thiếu, GPU xong ở +700 ms', [500, 1000], [0, tb], '-, không', 0, 0, '-', 0),
+        ('native', 'thiếu headroom, GPU xong ở +700 ms', [500, 1000], [0, tb], '-, không', 0, 0, '-', 0),
+        ('native', 'đóng cửa sổ ở +700 ms, GPU xong ở +1200 ms', [500], [0], '-', 0, 0, '-', tb),
+        ('native', 'mất device ở +700 ms, callback muộn ở +900 ms', [500], [0], '-', 0, 0, '-', 0),
+        ('wasm', 'wasm, GPU xong ở +1200 ms, callback lặp ở +1200 và +1300 ms', [1200, 1300], [tb, 0], 'ngay, -', 1, 1,
+         'F', 0),
+        ('wasm', 'wasm, đổi device, callback muộn của device cũ ở +300 ms, GPU mới xong ở +800 ms', [300, 800], [0, tb],
+         '-, không', 0, 0, '-', 0),
+    ]
+    if lg['mt'] != want_mt:
+        pre.append('hẹn bảo trì: %r khác %r' % (lg['mt'], want_mt))
+    # Không busy-loop (tính lại từ đầu ra, không tin mô hình): mốc native cách nhau ≥ T_MIN, lần thứ i ở ≥ i × T_MIN.
+    step = model_const('T_MIN')
+    for kind, name, at, *_ in lg['mt']:
+        if kind == 'native' and any(x < (i + 1) * step or (i and x - at[i - 1] < step) for i, x in enumerate(at)):
+            pre.append('hẹn bảo trì %s: nhịp %r vi phạm T_MIN %d' % (name, at, step))
+    mr = lg['mt_random']
+    if min(mr[:7]) == 0 or min(mr[8:]) == 0:
+        pre.append('hẹn bảo trì ngẫu nhiên: có trạng thái không được phủ %r' % (mr,))
     want_e1 = [('ngay', 100), ('trùng', 110), ('khung', 110, [0]), ('hẹn', 300, 610), ('không', 400, 610),
                ('khung', 610, [0]), ('ngay', 1200), ('khung', 1200, [0])]
     if r['e1_fixed'] != want_e1:
@@ -1598,6 +1661,7 @@ def main(argv):
         cell('| Q-P6-PM (xác nhận) |', 'Quyết định', 'Giữ tối đa {} lần thử mỗi đợt và khoảng cách tối thiểu {} ms',
              str(n_max), vn_int(t_min)),
         cell('| Q-P6-PM (xác nhận) |', 'Quyết định', 'có ít hơn {} lượt', str(n_max)),
+        cell('| Q-P16 |', 'Quyết định', 'mỗi T_MIN ({} ms)', vn_int(t_min)),
         cell('| Q-P6-PM |', 'Điểm', 'nhận lại đủ {} lượt', str(n_max)),
         para('- **Chuyển nhóm `OVERFLOW`', 'sau {} lần thử phần tử 0', str(n_max)),
         para('- **Chuyển nhóm `OVERFLOW`', 'nhận lại đủ {} lượt', str(n_max)),
@@ -1646,7 +1710,8 @@ def main(argv):
     n, problems, spans = evaluate(doc0, pins, blocks, rows, gen)
     base = set(problems)
     problems = pre + problems
-    n += 8  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC, E1 (sổ, retry)
+    n += 9  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC, E1 (sổ, retry),
+    #         hẹn bảo trì (Q-P16)
     for msg in problems:
         print('LỆCH:', msg)
     print('bảng sinh: %d (%s), %d dòng thân; bảng viết tay có chữ số: %d, đều miễn có lý do'

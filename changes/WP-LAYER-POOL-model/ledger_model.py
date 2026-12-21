@@ -94,6 +94,9 @@ class Pool:
         # việc GPU đã xong (`fired`, chưa chạy callback) khác việc callback đã chạy (`mailbox`: callback chỉ ghi vào ô tiến
         # độ dùng chung, không chạm sổ), khác nữa việc chủ sổ đã rút ô đó vào sổ (`drain`, ở mốc bảo trì).
         self.fired, self.mailbox = [], []
+        # "Sự thật GPU" cho bộ kiểm hẹn bảo trì (`check_mt`, Q-P16): submit lớn nhất GPU thật sự đã xong, theo thế hệ. Chỉ
+        # `gpu_finish` ghi; không thao tác nào của sổ đọc nó (sổ chỉ biết báo hoàn tất đã rút).
+        self.truth = {}
 
     # ---- thao tác của pool (mỗi thao tác sổ ở đúng một chỗ, 3.3.3) ----
     def create(self, size, owner):
@@ -123,6 +126,7 @@ class Pool:
     def gpu_finish(self, k):
         """GPU (device hiện tại) xong tới submit `k`; callback của các submit đó chờ `poll`/`submit` kế tiếp."""
         self.fired.append((self.epoch, min(k, self.submits)))
+        self.truth[self.epoch] = max(self.truth.get(self.epoch, 0), min(k, self.submits))
 
     def poll(self):
         """`device.poll(PollType::Poll)` không chặn (hoặc phần triage trong `queue.submit`): callback đã đến hạn chạy,
@@ -832,7 +836,7 @@ def idle_window_case(st):
     """Codex r5 (4), r6 (3): cửa sổ đứng yên, GPU xong khi không có khung. Ô lớp đã thả chờ GPU; phần tử lớp đã hết lượt
     thử theo hạn trong máy retry thật (chỉ còn E1 "bảo trì trả byte"); ngân sách chỉ đủ khi byte đó về. Mã hôm nay không
     có gì đánh thức vòng lặp cửa sổ hay `poll` device khi GPU xong (3.3.3), nên: (i) không đánh thức ⇒ callback không
-    chạy, byte vẫn tính, không E1, không khung; (ii) hẹn bảo trì nội bộ (phương án Q-P16 (a), chờ chủ dự án) ⇒ `poll`,
+    chạy, byte vẫn tính, không E1, không khung; (ii) hẹn bảo trì nội bộ (Q-P16 = (a), chủ dự án 2026-12-21) ⇒ `poll`,
     rút ô tiến độ, bảo trì trả byte (> 0) ⇒ E1 của máy retry xin đúng một khung ⇒ lớp được nhận."""
     global MAX
     saved = MAX
@@ -951,6 +955,313 @@ def epoch_cases(st):
           'sau báo của device mới: %d' % (late, p.pending))
 
 
+# ---- Hẹn bảo trì nội bộ của vòng lặp cửa sổ (Q-P16 = (a), chủ dự án 2026-12-21, #195; kế hoạch 3.3.3) ----
+# Tác nhân thứ tư của mô hình sự kiện, cạnh sổ, GPU và máy retry. Native: khi sổ pool còn pending_release, `about_to_wait`
+# đặt MỘT hẹn (vòng lặp ngủ `WaitUntil` tới đó, không chạy liên tục), tối đa một lần bảo trì mỗi T_MIN; tới hẹn: `poll`
+# không chặn, rút ô tiến độ, một `maintain`. Wasm: không hẹn; callback của trình duyệt chạy khi GPU xong (không cần
+# `poll`), ghi ô tiến độ và gửi tín hiệu proxy nội bộ, gộp (có tín hiệu chờ thì không gửi thêm). Bảo trì không tự render:
+# chỉ byte trả > 0 mới là E1, và chỉ E1 'ngay' của máy retry thật mới xin khung. Huỷ hẹn khi hết byte chờ, mất device,
+# đóng cửa sổ. Bộ kiểm `check_mt` độc lập với tác nhân: đọc nhật ký, mảng ô và "sự thật GPU" `Pool.truth`, không gọi hàm
+# của `Maint`. Mỗi cờ dưới đây là một điều kiện của quyết định; check_plan.py lật từng cờ (hoặc sửa một dòng của `Maint`)
+# và đòi đúng nhãn `[MT …]` đỏ.
+MAINT_SPACED = True  # đột biến False: bỏ giới hạn một lần mỗi T_MIN (hẹn ngay lúc `about_to_wait`: vòng lặp không ngủ)
+MAINT_CANCEL_CLOSED = True  # đột biến False: đóng cửa sổ (teardown) không huỷ hẹn, không bỏ tín hiệu chờ
+MAINT_NEEDS_PENDING = True  # đột biến False: hẹn cả khi sổ không còn pending_release
+MAINT_COALESCE = True  # đột biến False (wasm): mỗi callback một tín hiệu proxy, không gộp
+LOOP_STEPS = 2000  # trần số lần thức của một chuỗi: hồi quy busy-loop phải đỏ, không treo
+
+
+class Maint:
+    """Tác nhân hẹn bảo trì. `at`: hẹn kế tiếp (native). `signals`: tín hiệu proxy chờ vòng lặp (wasm; thế hệ của
+    callback gửi nó). `log`: mỗi lần bảo trì do hẹn hoặc tín hiệu, (t, byte trả, việc E1 hoặc None). `redraws`: số khung
+    bảo trì xin. `merged`: số callback gộp vào tín hiệu đang chờ (chỉ để báo phủ)."""
+
+    def __init__(self, native):
+        self.native = native
+        self.at = None
+        self.signals = []
+        self.closed = self.lost = False
+        self.log = []
+        self.redraws = self.merged = 0
+
+    def about_to_wait(self, p, t):
+        """Native: đặt hoặc huỷ hẹn trước khi vòng lặp ngủ. Hẹn chỉ khi sổ còn pending_release, cửa sổ mở, device còn.
+        Hẹn đã đặt thì giữ (không dời); hẹn mới ở t + T_MIN, nên hai lần bảo trì do hẹn cách nhau ≥ T_MIN."""
+        if not self.native:
+            return
+        if (self.closed and MAINT_CANCEL_CLOSED) or self.lost or (p.pending == 0 and MAINT_NEEDS_PENDING):
+            self.at = None
+        elif self.at is None:
+            self.at = t + rm.T_MIN if MAINT_SPACED else t
+
+    def close(self):
+        """Đóng cửa sổ (teardown): huỷ hẹn, bỏ tín hiệu chờ (sổ bị bỏ cùng bộ vẽ, không bảo trì nữa)."""
+        self.closed = True
+        if MAINT_CANCEL_CLOSED:
+            self.at, self.signals = None, []
+
+    def device_lost(self):
+        """Mất device: huỷ hẹn (`ResourceLedger::device_lost` đã trả mọi khoản chờ của device cũ)."""
+        self.lost, self.at = True, None
+
+    def callback(self, p, epoch, k):
+        """Wasm: `onSubmittedWorkDone` do trình duyệt chạy khi GPU xong (không cần `poll`): ghi ô tiến độ với thế hệ của
+        submit (không đọc thế hệ lúc chạy), gửi tín hiệu proxy nội bộ nếu chưa có tín hiệu chờ (gộp)."""
+        p.mailbox.append((epoch, k))
+        if self.closed and MAINT_CANCEL_CLOSED:
+            return  # proxy nội bộ đã đóng cùng cửa sổ: không tín hiệu
+        if not self.signals or not MAINT_COALESCE:
+            self.signals.append(epoch)
+        else:
+            self.merged += 1
+
+    def fire(self, p, m, t, g, sig=None):
+        """Một lần bảo trì do hẹn (native, `sig = None`) hoặc tín hiệu (wasm, `sig` = thế hệ của tín hiệu). Không chặn,
+        không chờ GPU, không tự xin khung. Trả thế hệ ngân sách (tăng khi bảo trì trả byte)."""
+        self.at = None
+        if self.native:
+            p.poll()  # `device.poll(PollType::Poll)`: không chặn, chỉ chạy callback đã tới hạn
+        freed = drain_checked(p)  # một `maintain` sau mọi `note_completed`: chỉ byte GPU đã báo xong
+        act = None
+        if freed > 0:  # tín hiệu lặp hay muộn khác epoch: 0 byte, không E1
+            g += 1
+            act = rm.e1_event(m, t, g, headroom(p))
+            if act == 'ngay':  # chỉ E1 'ngay' của máy retry xin khung; bảo trì không tự render
+                self.redraws += 1
+        self.log.append((t, freed, act))
+        return g
+
+
+def check_mt(p, mt, t, t0, closed_at):
+    """Bộ kiểm độc lập của hẹn bảo trì (nhật ký, mảng ô, sự thật GPU; không gọi hàm của `Maint`), sau mỗi lần vòng lặp
+    xử lý sự kiện và sau `about_to_wait`."""
+    fires = [x[0] for x in mt.log]
+    if mt.native:
+        gaps = [b - a for a, b in zip(fires, fires[1:])]
+        assert all(d >= rm.T_MIN for d in gaps) and len(fires) <= (t - t0) // rm.T_MIN, ('[MT nhịp]', t0, t, fires)
+    else:
+        assert mt.at is None, ('[MT wasm] wasm không hẹn poll', mt.at)
+        assert len(mt.signals) <= 1, ('[MT gộp] tín hiệu proxy không gộp', mt.signals)
+    assert mt.at is None or not (mt.closed or mt.lost), ('[MT huỷ hẹn] còn hẹn sau đóng cửa sổ/mất device', t, mt.at)
+    assert closed_at is None or all(f <= closed_at for f in fires), ('[MT huỷ hẹn] bảo trì sau khi đóng', closed_at, fires)
+    assert mt.at is None or p.pending > 0, ('[MT không pending] hẹn khi không còn pending_release', t, mt.at)
+    assert all(a is None for _, f, a in mt.log if f == 0), ('[MT byte một lần] E1 khi bảo trì không trả byte', mt.log)
+    assert mt.redraws == sum(1 for _, _, a in mt.log if a == 'ngay'), ('[MT không tự render]', mt.redraws, mt.log)
+    for sid, e, at, _ in p.release_log:
+        if sid not in p.slots and e == p.epoch:
+            assert at <= p.truth.get(e, 0), ('[MT pending sớm] ô rời sổ trước khi GPU xong', sid, at, p.truth)
+
+
+def loop_frame(p, m, t, g, st):
+    """Khung của vòng lặp: mốc bảo trì đầu lần thử (`poll`, rút ô; byte trả > 0 ⇒ thế hệ tăng), pha P của máy retry (oracle
+    P1/I-R7), nhận chỗ của lớp khi có lần thử, kết thúc lần thử, kết quả về máy. Trả (thế hệ, lớp hoặc '-')."""
+    p.poll()
+    if drain_checked(p) > 0:
+        g += 1
+    hr = headroom(p)
+    pre = rm.snapshot(m)
+    kind, tried, due = m.plan(t, g, headroom=hr)
+    rm.check_r7(m, pre, t, g, True, kind, hr)
+    q = '-'
+    if kind is not None:
+        q = admit_layer(p)[0]
+        p.submit()
+        p.commit_all()
+        p.end_frame()
+        m.result(t, tried, due, {} if q == 'F' else {0: (T_BYTES, False)}, g)
+    check_all(p, st)
+    return g, q
+
+
+def run_loop(p, m, mt, events, t0, t_end, st):
+    """Vòng lặp cửa sổ mô phỏng (đồng hồ ảo ms), ứng dụng không vẽ gì (cửa sổ đứng yên). `events`: [(t, việc, đối số)],
+    việc ∈ 'gpu' (GPU xong tới submit k), 'late' (callback lặp/muộn, đối số (thế hệ, submit)), 'hide', 'show', 'close',
+    'lost'. Vòng lặp thức ở sự kiện kế tiếp, hẹn bảo trì (native), tín hiệu proxy (wasm), khung xin hoặc hạn đánh thức của
+    máy retry (chỉ khi cửa sổ hiện; hạn khi ẩn thuộc pc2). Mỗi lần thức: sự kiện tới hạn, tín hiệu, hẹn, khung, rồi
+    `about_to_wait`. Trả (số khung, lớp của khung cuối có lần thử, lúc đóng cửa sổ)."""
+    ev = sorted(events, key=lambda e: e[0])
+    i, t, steps, frames, q, visible, ask, closed_at, g = 0, t0, 0, 0, '-', True, 0, None, 0
+    mt.about_to_wait(p, t)
+    check_mt(p, mt, t, t0, closed_at)
+    while True:
+        steps += 1
+        assert steps <= LOOP_STEPS, ('[MT nhịp] vòng lặp không ngủ', t, mt.log[-3:])
+        live = visible and not mt.closed
+        w = m.wake(g, headroom=headroom(p)) if live else None
+        nxt = [x for x in (ev[i][0] if i < len(ev) else None, mt.at, w) if x is not None]
+        if mt.signals or (live and mt.redraws > ask):
+            nxt.append(t)
+        if not nxt or min(nxt) > t_end:
+            return frames, q, closed_at
+        t = max(t, min(nxt))
+        while i < len(ev) and ev[i][0] <= t:
+            _, kind, arg = ev[i]
+            i += 1
+            if kind == 'gpu':
+                p.gpu_finish(arg)
+                if not mt.native:  # trình duyệt chạy callback ngay khi GPU xong
+                    for e, k in p.fired:
+                        mt.callback(p, e, k)
+                    p.fired = []
+            elif kind == 'late':
+                if mt.native:
+                    p.fired.append(arg)  # closure chạy ở `poll` kế tiếp, nếu còn ai `poll`
+                else:
+                    mt.callback(p, *arg)
+            elif kind in ('hide', 'show'):
+                visible = kind == 'show'
+            elif kind == 'close':
+                mt.close()
+                closed_at = t
+            elif kind == 'lost':
+                mt.device_lost()
+                p.device_lost()
+                m.device_lost()
+            check_all(p, st)
+        check_mt(p, mt, t, t0, closed_at)
+        while mt.signals:
+            g = mt.fire(p, m, t, g, mt.signals.pop(0))
+            check_all(p, st)
+        if mt.at is not None and mt.at <= t:
+            g = mt.fire(p, m, t, g)
+            check_all(p, st)
+        w = m.wake(g, headroom=headroom(p))
+        if visible and not mt.closed and (mt.redraws > ask or (w is not None and w <= t)):
+            ask = mt.redraws
+            g, got = loop_frame(p, m, t, g, st)
+            frames += 1
+            q = got if got != '-' else q
+        mt.about_to_wait(p, t)
+        check_mt(p, mt, t, t0, closed_at)
+
+
+def mt_setup(room, deficient, setup):
+    """Trạng thái đầu của một chuỗi hẹn bảo trì. 'một ô': ô lớp đã thả chờ GPU (submit 1). 'đổi device': ô của device cũ
+    (submit 5) và ô của device mới (submit 1) cùng thả sau mất device: ô cũ rời sổ ngay, ô mới chờ GPU mới. Ngân sách =
+    phần ngoài pool + `room` lớp. Máy retry: phần tử lớp đã hết lượt thử theo hạn (`deficient`, chỉ còn E1) hoặc không phần
+    tử nào thiếu. Trả (pool, máy, t0 = lần thử cuối của máy)."""
+    global MAX
+    p = Pool()
+    p.acquire(T_BYTES)
+    for _ in range(5 if setup == 'đổi device' else 1):
+        p.submit()
+    p.commit_all()
+    p.end_frame()
+    if setup == 'đổi device':
+        p.device_lost()
+        p.acquire(T_BYTES)
+        p.submit()
+        p.commit_all()
+        p.end_frame()
+    p.evict_idle()
+    MAX = OUTSIDE + room * T_BYTES
+    if deficient:
+        m, t0 = layer_retry(headroom(p))
+    else:
+        m, t0 = rm.RE(), 0
+    return p, m, t0
+
+
+# Ca viết tay (kỳ vọng không lấy từ mô hình; check_plan.py có bản kỳ vọng riêng). Thời gian tính từ t0 = lần thử cuối
+# của máy retry (`about_to_wait` ngay sau khung đó đặt hẹn đầu ở t0 + T_MIN). Cột: (tên, native, chỗ thêm cho lớp, có phần
+# tử thiếu, trạng thái đầu, sự kiện, kỳ vọng (mốc bảo trì, byte trả theo T_BYTES, việc E1, khung xin, khung, lớp,
+# pending_release cuối theo T_BYTES)).
+MT_CASES = (
+    ('đứng yên, GPU xong ở +2200 ms', True, 1, True, 'một ô', [(2200, 'gpu', 1)],
+     ([500, 1000, 1500, 2000, 2500], [0, 0, 0, 0, 1], [None, None, None, None, 'ngay'], 1, 1, 'F', 0)),
+    ('thu nhỏ ở +100 ms, GPU xong ở +700 ms, hiện lại ở +3000 ms', True, 1, True, 'một ô',
+     [(100, 'hide', None), (700, 'gpu', 1), (3000, 'show', None)],
+     ([500, 1000], [0, 1], [None, 'ngay'], 1, 1, 'F', 0)),
+    ('không phần tử thiếu, GPU xong ở +700 ms', True, 1, False, 'một ô', [(700, 'gpu', 1)],
+     ([500, 1000], [0, 1], [None, 'không'], 0, 0, '-', 0)),
+    ('thiếu headroom, GPU xong ở +700 ms', True, 0, True, 'một ô', [(700, 'gpu', 1)],
+     ([500, 1000], [0, 1], [None, 'không'], 0, 0, '-', 0)),
+    ('đóng cửa sổ ở +700 ms, GPU xong ở +1200 ms', True, 1, True, 'một ô', [(700, 'close', None), (1200, 'gpu', 1)],
+     ([500], [0], [None], 0, 0, '-', 1)),
+    ('mất device ở +700 ms, callback muộn ở +900 ms', True, 1, True, 'một ô', [(700, 'lost', None), (900, 'late', (0, 1))],
+     ([500], [0], [None], 0, 0, '-', 0)),
+    ('wasm, GPU xong ở +1200 ms, callback lặp ở +1200 và +1300 ms', False, 1, True, 'một ô',
+     [(1200, 'gpu', 1), (1200, 'late', (0, 1)), (1300, 'late', (0, 1))],
+     ([1200, 1300], [1, 0], ['ngay', None], 1, 1, 'F', 0)),
+    ('wasm, đổi device, callback muộn của device cũ ở +300 ms, GPU mới xong ở +800 ms', False, 1, False, 'đổi device',
+     [(300, 'late', (0, 5)), (800, 'gpu', 1)],
+     ([300, 800], [0, 1], [None, 'không'], 0, 0, '-', 0)),
+)
+MT_SPAN = 6000  # mỗi chuỗi chạy tới t0 + MT_SPAN
+
+
+def mt_run(native, room, deficient, setup, events, st):
+    """Một chuỗi hẹn bảo trì; sự kiện tính từ t0. Trả (pool, tác nhân, t0, số khung, lớp, lúc đóng)."""
+    global MAX
+    saved = MAX
+    try:
+        p, m, t0 = mt_setup(room, deficient, setup)
+        mt = Maint(native)
+        frames, q, closed_at = run_loop(p, m, mt, [(t0 + a, k, x) for a, k, x in events], t0, t0 + MT_SPAN, st)
+        return p, mt, t0, frames, q, closed_at
+    finally:
+        MAX = saved
+
+
+def mt_cases(st):
+    for name, native, room, deficient, setup, events, want in MT_CASES:
+        p, mt, t0, frames, q, _ = mt_run(native, room, deficient, setup, events, st)
+        got = ([t - t0 for t, _, _ in mt.log], [f // T_BYTES for _, f, _ in mt.log], [a for _, _, a in mt.log],
+               mt.redraws, frames, q, p.pending // T_BYTES)
+        assert got == want and all(f % T_BYTES == 0 for _, f, _ in mt.log), ('[MT ca]', name, got, want)
+        print('hẹn bảo trì %s: %s: bảo trì ở %s ms, byte trả %s, E1 [%s], khung xin %d, khung %d, lớp %s, pending_release %d'
+              % ('native' if native else 'wasm', name, got[0], [f for _, f, _ in mt.log],
+                 ', '.join(a or '-' for a in got[2]), got[3], got[4], got[5], p.pending))
+
+
+def mt_random(chains=600, seed=20261222):
+    """Bộ ngẫu nhiên hẹn bảo trì: native/wasm xen kẽ, chỗ cho lớp 0–2, có/không phần tử thiếu, GPU xong ở thời điểm ngẫu
+    nhiên (hoặc không), callback lặp (sau khi GPU xong, có khi cùng lúc: gộp) và callback muộn của device cũ (sau mất
+    device), ẩn/hiện, đóng cửa sổ, mất device. Sau mỗi lần thức: `check_all`, `check_mt`. Cuối chuỗi `[MT sống]`: GPU xong
+    lúc tg, cửa sổ mở và device còn tới tg + T_MIN ⇒ byte về ở một lần bảo trì trong [tg, tg + T_MIN] (wasm: đúng tg)."""
+    rng = random.Random(seed)
+    st, c = stats0(), dict.fromkeys(('native', 'wasm', 'fires', 'freed', 'ngay', 'không', 'khác', 'close', 'lost', 'hide',
+                                     'merged', 'late'), 0)
+    for n in range(chains):
+        native = n % 2 == 0
+        room, deficient = rng.choice((0, 1, 2)), rng.random() < 0.7
+        tg = rng.choice((None, rng.randrange(0, 4000)))
+        events = [] if tg is None else [(tg, 'gpu', 1)]
+        lost = rng.randrange(0, 5000) if rng.random() < 0.15 else None
+        close = rng.randrange(0, 5000) if rng.random() < 0.15 else None
+        if lost is not None:
+            events += [(lost, 'lost', None), (lost + rng.randrange(0, 800), 'late', (0, 1))]
+        if close is not None:
+            events.append((close, 'close', None))
+        if tg is not None and rng.random() < 0.5:
+            events.append((tg + rng.choice((0, 0, rng.randrange(1, 900))), 'late', (0, 1)))  # callback lặp
+        if rng.random() < 0.3:
+            h = rng.randrange(0, 4000)
+            events += [(h, 'hide', None), (h + rng.randrange(1, 2000), 'show', None)]
+        p, mt, t0, frames, q, closed_at = mt_run(native, room, deficient, 'một ô', events, st)
+        if tg is not None:
+            end = tg + rm.T_MIN
+            blocked = (lost is not None and lost <= end) or (close is not None and close <= end)
+            if not blocked:
+                at = [t - t0 for t, f, _ in mt.log if f > 0]
+                ok = at and tg <= at[0] <= (end if native else tg)
+                assert ok and p.pending == 0, ('[MT sống] GPU xong mà byte không về', native, tg, mt.log, p.pending)
+        c['native' if native else 'wasm'] += 1
+        c['fires'] += len(mt.log)
+        c['freed'] += sum(1 for _, f, _ in mt.log if f > 0)
+        for _, _, a in mt.log:
+            if a is not None:
+                c[a if a in ('ngay', 'không') else 'khác'] += 1
+        c['close'] += close is not None
+        c['lost'] += lost is not None
+        c['hide'] += any(k == 'hide' for _, k, _ in events)
+        c['merged'] += mt.merged
+        c['late'] += sum(1 for _, k, _ in events if k == 'late')
+    for k in c:
+        assert c[k] > 0 or k == 'khác', ('[MT phủ]', k, c)
+    return chains, c
+
+
 def main():
     fixed_cases()
     abandon_case(stats0())
@@ -972,6 +1283,14 @@ def main():
           'fallback vào %d ra %d; damage, R và trần khớp ở mọi khung'
           % (len(qs), OUTSIDE + R_BYTES + T_BYTES, qs, into, out))
     q_p15_cases(stats0())  # sau QC: đột biến "bỏ vế R" (PP-41) phải đỏ ở QC trước, không ở ca Q-P15
+    # Hẹn bảo trì (Q-P16 = (a)) chạy SAU mọi ca cũ: đột biến cũ vẫn đỏ ở đúng nhãn cũ trước khi tới đây.
+    mt_cases(stats0())
+    chains, c = mt_random()
+    print('hẹn bảo trì ngẫu nhiên: chuỗi %d (native %d, wasm %d), lần bảo trì %d (có byte %d), E1 ngay %d, không %d, '
+          'khác %d, đóng cửa sổ %d, mất device %d, ẩn %d, callback gộp %d, callback lặp/muộn %d; số lần bảo trì do hẹn ≤ '
+          'thời gian / T_MIN và byte về trong T_MIN sau khi GPU xong ở mọi chuỗi'
+          % (chains, c['native'], c['wasm'], c['fires'], c['freed'], c['ngay'], c['không'], c['khác'], c['close'],
+             c['lost'], c['hide'], c['merged'], c['late']))
 
 
 if __name__ == '__main__':

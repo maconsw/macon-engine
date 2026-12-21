@@ -1273,7 +1273,9 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    ca Codex r3 của A.4, bốn ca Q-P15 = (a) và ca bảo trì, phủ trạng thái của sổ và kịch bản QC (N ≥ 6, vào ≥ 2, ra ≥ 2) đúng; tập dòng
    bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0. E1 (Codex r6): bốn ca rút nhiều báo của
    A.4 cho đúng byte trả, đúng quyết định của máy retry và đúng số khung; ca E1 tất định của A.2 đúng; bộ ngẫu nhiên A.2
-   phủ cả bốn quyết định E1 (ngay, trùng, hẹn, không).
+   phủ cả bốn quyết định E1 (ngay, trùng, hẹn, không). Hẹn bảo trì (Q-P16 = (a)): tám ca của A.4 khớp kỳ vọng viết tay
+   riêng trong check_plan.py, mốc native cách nhau ≥ `T_MIN` (tính lại từ đầu ra), bộ ngẫu nhiên phủ mọi trạng thái
+   (trừ E1 khác `ngay`/`không`).
 6. **Đột biến tự động** trên bản sao tài liệu trong bộ nhớ, ba loại: nối thêm một chữ số (`6` → `60`), đổi một chữ số,
    bỏ một chữ số, ở **mọi** vị trí của sáu nhóm: số ghim, số viết sẵn trong mẫu ghim, ô có chữ số của bảng sinh, số cuối
    mỗi dòng của khối nguyên văn, token của cụm miễn, token thuộc ngữ cảnh (mục 8; bắt nhờ dấu băm). Mỗi đột biến phải
@@ -1286,10 +1288,12 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    cũ, phải "xanh"), một số mục mới không khai báo, một số mới không giải trình, một chuỗi miễn không còn khớp: mỗi ca
    phải đỏ đúng loại lỗi.
 7. **Đột biến mô hình.** Mười lăm đột biến của `retry_model.py` (chạy `--fixed-only`; gồm ba đột biến E1: bỏ `T_MIN`, xin
-   khung khi không đủ chỗ, xin trùng) và hai mươi ba của `ledger_model.py`
+   khung khi không đủ chỗ, xin trùng) và ba mươi hai của `ledger_model.py`
    (mỗi nơi đọc B2, "bỏ bão hoà" của `texture_budget`, ba đột biến QC, Q-P15 (b) đã loại, hai đột biến thế hệ device, hai
    đột biến pin của lần thử bị bỏ, một đột biến cửa sổ đứng yên, lượt rút giữ kết quả bảo trì của báo cuối, ca kiểm tự
-   quyết khung E1), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
+   quyết khung E1, chín đột biến hẹn bảo trì của Q-P16: bỏ nhịp `T_MIN`, báo lặp hay muộn tính trả byte lần hai, callback
+   muộn ghi thế hệ hiện tại, tự render, không huỷ khi đóng cửa sổ, trừ pending sớm, hẹn khi hết byte chờ, wasm không gộp,
+   wasm hẹn `poll`), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
    Một đột biến mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của
    bất biến mà đột biến nhắm tới (vd. `[I-R7 damage]`, `[B2 texture_budget]`); lỗi khác (`SyntaxError`, `NameError`, lỗi
    khởi động) là "không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex
@@ -1367,7 +1371,17 @@ I-L6 và mọi nơi đọc, phép dự đoán so với thả thật trên bản 
 chín mức ngân sách; cuối cùng `assert` mỗi loại trạng thái được phủ (> 0), gồm lần kiểm ở ngân sách không vượt phần
 cố định + pool. Q-P15 = (a) (3.3.4): bốn ca GPU chưa xong/đã xong × ngân sách đúng bằng/thiếu 1 B, kỳ vọng viết tay
 (`Q_P15_CASES`), B2-9 và I-L6 trước và sau quyết định, và ca `R` bỏ vì hạn mức rồi bảo trì trả byte. QC nhiều khung: 6.8
-(`R` thật trong sổ, luật thả `R` của Q-P15 = (a), một dòng mỗi khung; phương án (b) đã loại, chỉ còn là đột biến). Mỗi `assert` mang nhãn (`[B2 …]`, `[QC …]`) để bộ đột biến kiểm đúng phép
+(`R` thật trong sổ, luật thả `R` của Q-P15 = (a), một dòng mỗi khung; phương án (b) đã loại, chỉ còn là đột biến). Hẹn
+bảo trì nội bộ (Q-P16 = (a), 3.3.3, I-L7): tác nhân `Maint` trong vòng lặp mô phỏng `run_loop` (đồng hồ ảo; thức ở sự
+kiện, hẹn native, tín hiệu proxy wasm, khung xin hoặc hạn đánh thức của máy retry khi cửa sổ hiện), sau mỗi lần thức
+`check_all` và bộ kiểm độc lập `check_mt` (nhịp `T_MIN` và số lần ≤ thời gian / `T_MIN`, huỷ hẹn khi đóng cửa sổ, mất
+device hay hết byte chờ, wasm không hẹn và gộp tín hiệu, E1 chỉ khi bảo trì trả byte, số khung bảo trì xin = số E1
+`ngay`, không ô nào rời sổ trước "sự thật GPU"). Tám ca viết tay (`MT_CASES`; check_plan.py có bản kỳ vọng riêng): đứng
+yên với GPU xong sau vài hẹn, thu nhỏ rồi hiện lại, không phần tử thiếu, thiếu `headroom`, đóng cửa sổ, mất device rồi
+callback muộn, wasm với callback lặp (gộp), wasm đổi device với callback muộn của device cũ. Bộ ngẫu nhiên (native và
+wasm xen kẽ, GPU xong ở lúc ngẫu nhiên, callback lặp và muộn, ẩn/hiện, đóng cửa sổ, mất device) thêm `[MT sống]`: GPU
+xong lúc `tg`, cửa sổ mở, device còn ⇒ byte về trong `[tg, tg + T_MIN]` (wasm: đúng `tg`). Chín đột biến (PP-55..PP-63)
+đỏ đúng nhãn `[MT …]` (A.3). Mỗi `assert` mang nhãn (`[B2 …]`, `[QC …]`) để bộ đột biến kiểm đúng phép
 kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
@@ -1403,3 +1417,12 @@ Q-P15 (a) thả R: GPU xong True, ngân sách 2080000 (đúng bằng) ⇒ thả 
 Q-P15 (a) thả R: GPU xong True, ngân sách 2079999 (thiếu 1 B) ⇒ thả R False, lớp f
 Q-P15 (a) R bỏ vì hạn mức (QuotaBelow), GPU chưa xong: lớp f; bảo trì trả 8294400 ⇒ lớp F
 ```
+hẹn bảo trì native: đứng yên, GPU xong ở +2200 ms: bảo trì ở [500, 1000, 1500, 2000, 2500] ms, byte trả [0, 0, 0, 0, 1080000], E1 [-, -, -, -, ngay], khung xin 1, khung 1, lớp F, pending_release 0
+hẹn bảo trì native: thu nhỏ ở +100 ms, GPU xong ở +700 ms, hiện lại ở +3000 ms: bảo trì ở [500, 1000] ms, byte trả [0, 1080000], E1 [-, ngay], khung xin 1, khung 1, lớp F, pending_release 0
+hẹn bảo trì native: không phần tử thiếu, GPU xong ở +700 ms: bảo trì ở [500, 1000] ms, byte trả [0, 1080000], E1 [-, không], khung xin 0, khung 0, lớp -, pending_release 0
+hẹn bảo trì native: thiếu headroom, GPU xong ở +700 ms: bảo trì ở [500, 1000] ms, byte trả [0, 1080000], E1 [-, không], khung xin 0, khung 0, lớp -, pending_release 0
+hẹn bảo trì native: đóng cửa sổ ở +700 ms, GPU xong ở +1200 ms: bảo trì ở [500] ms, byte trả [0], E1 [-], khung xin 0, khung 0, lớp -, pending_release 1080000
+hẹn bảo trì native: mất device ở +700 ms, callback muộn ở +900 ms: bảo trì ở [500] ms, byte trả [0], E1 [-], khung xin 0, khung 0, lớp -, pending_release 0
+hẹn bảo trì wasm: wasm, GPU xong ở +1200 ms, callback lặp ở +1200 và +1300 ms: bảo trì ở [1200, 1300] ms, byte trả [1080000, 0], E1 [ngay, -], khung xin 1, khung 1, lớp F, pending_release 0
+hẹn bảo trì wasm: wasm, đổi device, callback muộn của device cũ ở +300 ms, GPU mới xong ở +800 ms: bảo trì ở [300, 800] ms, byte trả [0, 1080000], E1 [-, không], khung xin 0, khung 0, lớp -, pending_release 0
+hẹn bảo trì ngẫu nhiên: chuỗi 600 (native 300, wasm 300), lần bảo trì 2198 (có byte 271), E1 ngay 106, không 154, khác 11, đóng cửa sổ 103, mất device 85, ẩn 171, callback gộp 55, callback lặp/muộn 257; số lần bảo trì do hẹn ≤ thời gian / T_MIN và byte về trong T_MIN sau khi GPU xong ở mọi chuỗi
