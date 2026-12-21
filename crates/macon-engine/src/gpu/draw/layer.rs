@@ -177,12 +177,23 @@ impl Gpu {
         let k = clip.pixel_box();
         let opacity = OpacityClass::of(layer.opacity());
         let shape = layer_shape_box(layer.shape(), scale);
-        // L1 không duyệt nội dung (3.14).
+        // L1 không duyệt nội dung (3.14). Chữ trong lượt biên cắt theo hạn ngân sách: chỗ của mọi phiên nhận chỗ
+        // trong khung không vượt hạn này (`Accounting::headroom_split`), nên đường vẽ không dàn quá phần đầu đó.
+        let room = (
+            self.acct.budget.max_gpu_bytes,
+            self.acct.budget.max_cpu_bytes,
+        );
         #[allow(unused_mut)]
         let mut bounds = if opacity == OpacityClass::Zero {
             ContentBounds::default()
         } else {
-            content_bounds(layer.content(), scale, k, build.text_system.as_deref_mut())
+            content_bounds(
+                layer.content(),
+                scale,
+                k,
+                build.text_system.as_deref_mut(),
+                room,
+            )
         };
         #[cfg(test)]
         hooks::adjust_bounds(&mut bounds, layer);

@@ -423,7 +423,7 @@ impl Driver {
         let bounds = if opacity == OpacityClass::Zero {
             Default::default()
         } else {
-            content_bounds(layer.content(), self.scale, clip, None)
+            content_bounds(layer.content(), self.scale, clip, None, UNLIMITED)
         };
         let mut facts = LayerFacts {
             bounds,
@@ -1070,6 +1070,50 @@ fn test_text_system() -> TextSystem {
     TextSystem::with_font_data(font).expect("phông của repo")
 }
 
+/// Chỗ không giới hạn cho chữ của lượt biên (ngân sách mặc định): không cắt chữ.
+const UNLIMITED: (u64, u64) = (u64::MAX, u64::MAX);
+
+/// Lượt biên cắt chữ theo `room` bằng cùng hàm với đường vẽ (`text_render::budget_cut`, Codex r3): 100 "W" với chỗ
+/// CPU đủ đúng 5 instance cho đúng biên của 5 "W" (biên theo phần đầu được vẽ), hẹp hơn biên của cả chuỗi; chỗ GPU
+/// thiếu cũng cắt (instance phải vừa cả hai); chỗ đủ cả chuỗi không đổi biên.
+#[test]
+fn content_bounds_cut_text_to_room() {
+    let mut system = test_text_system();
+    let d = PixelBox::full((4096, 64)).expect("đích");
+    let list = |n: usize| {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 8.0),
+            "W".repeat(n),
+            Color::BLACK,
+            TextStyle::new(16.0),
+        ));
+        list
+    };
+    let quad = crate::resource::BYTES_PER_QUAD as u64;
+    let mut bounds =
+        |n: usize, room: (u64, u64)| content_bounds(&list(n), 1.0, d, Some(&mut system), room);
+    let five = bounds(5, UNLIMITED);
+    let all = bounds(100, UNLIMITED);
+    assert!(five.has_text, "có glyph");
+    assert_ne!(five.text_estimate, all.text_estimate, "100 W rộng hơn 5 W");
+    assert_eq!(
+        bounds(100, (u64::MAX, 5 * quad)),
+        five,
+        "chỗ CPU đủ 5 instance"
+    );
+    assert_eq!(
+        bounds(100, (6 * quad - 1, u64::MAX)),
+        five,
+        "chỗ GPU đủ 5 instance"
+    );
+    assert_eq!(
+        bounds(100, (100 * quad, 100 * quad)),
+        all,
+        "chỗ đủ cả chuỗi"
+    );
+}
+
 /// Mực thật của các lá (cắt theo clip của lá): lá đã chứng minh, chữ, và có chữ có glyph không.
 #[derive(Default)]
 struct InkOracle {
@@ -1242,7 +1286,13 @@ fn content_bounds_contains_ink() {
                 y0 + 1 + rng.below(80) as i64,
             )
         };
-        let bounds = content_bounds(&list, s, pixel_box(k).expect("clip"), Some(&mut system));
+        let bounds = content_bounds(
+            &list,
+            s,
+            pixel_box(k).expect("clip"),
+            Some(&mut system),
+            UNLIMITED,
+        );
         let mut oracle = InkOracle {
             exact: true,
             ..InkOracle::default()
@@ -1320,7 +1370,7 @@ fn content_bounds_cost_report() {
     // `E` của mỗi lớp là ô của nó (lề chữ nằm trong ô), nên `V` = ô = 600 × 450 px (7.2).
     let mut cells = Vec::new();
     for layer in &layers {
-        let bounds = content_bounds(layer.content(), SCALE, d, Some(&mut system));
+        let bounds = content_bounds(layer.content(), SCALE, d, Some(&mut system), UNLIMITED);
         let facts = LayerFacts {
             bounds,
             ink: Ink::NotBuilt,
@@ -1400,7 +1450,7 @@ fn content_bounds_cost_report() {
     for _ in 0..=ROUNDS {
         let started = std::time::Instant::now();
         for layer in &layers {
-            let bounds = content_bounds(layer.content(), SCALE, d, Some(&mut system));
+            let bounds = content_bounds(layer.content(), SCALE, d, Some(&mut system), UNLIMITED);
             std::hint::black_box(bounds);
         }
         samples.push(started.elapsed().as_nanos() as f64 / 1000.0);

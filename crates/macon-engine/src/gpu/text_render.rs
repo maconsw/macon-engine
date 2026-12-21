@@ -125,6 +125,17 @@ pub(super) fn text_origin(text: &TextPrimitive, scale: f32) -> Option<(i32, i32)
     ))
 }
 
+/// Cắt chữ theo chỗ, TRƯỚC khi dàn (dàn chuỗi 1e6 ký tự tốn hàng trăm MB): mỗi glyph tối đa một instance, nên không
+/// cần dàn nhiều ký tự hơn số instance còn ghi được trong chỗ `(gpu, cpu)` byte (instance phải vừa CẢ hai). Trả số ký tự
+/// vừa chỗ và byte cắt `text` sau chừng ấy ký tự (ranh giới ký tự; `None` khi cả chuỗi vừa). Dùng chung cho đường vẽ
+/// ([`TextRenderer::queue_text`], chỗ của phiên nhận chỗ) và lượt tính biên của lớp (`gpu/layer_bounds.rs`, chỗ tối đa
+/// của ngân sách), để lượt biên không dàn phần chữ mà đường vẽ không bao giờ dàn.
+pub(super) fn budget_cut(text: &str, (room_gpu, room_cpu): (u64, u64)) -> (usize, Option<usize>) {
+    let fits =
+        usize::try_from(room_gpu.min(room_cpu) / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX);
+    (fits, text.char_indices().nth(fits).map(|(cut, _)| cut))
+}
+
 /// Quad `[x, y, rộng, cao]` (pixel vật lý) của một glyph: gốc chữ + vị trí bút + lệch của ảnh glyph
 /// (`left`, `top`, cỡ ảnh). Một định nghĩa cho cả instance ghi lên GPU lẫn biên damage.
 pub(super) fn glyph_quad(
@@ -453,27 +464,20 @@ impl TextRenderer {
         let mut count = 0;
         let mut color_count = 0;
         let mut ink = None;
-        // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
-        // được ghi (kể cả khi thả `R`). Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn
-        // hàng trăm MB). Instance phải vừa CẢ hai ngân sách GPU và CPU.
-        let allowed = |(room_gpu, room_cpu): (u64, u64)| {
-            usize::try_from(room_gpu.min(room_cpu) / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX)
-        };
+        // Ngân sách: cắt chuỗi theo chỗ còn ghi được (kể cả khi thả `R`) trước khi dàn (`budget_cut`).
         // Nhu cầu của ký tự đầu tiên vượt chỗ.
         let past = |allowed: usize| {
             let quads = (allowed as u64).saturating_add(1);
             Demand::instance(quads.saturating_mul(BYTES_PER_QUAD as u64))
         };
-        let mut fits = allowed(admit.room());
-        let mut cut = text.text.char_indices().nth(fits);
+        let (mut fits, mut cut) = budget_cut(&text.text, admit.room());
         if cut.is_some() && admit.reclaim(past(fits)) {
             // Attachment rảnh của khung trước chiếm chỗ: đã thả, tính lại TRƯỚC khi cắt (WP-MSAA 3.5).
-            fits = allowed(admit.room());
-            cut = text.text.char_indices().nth(fits);
+            (fits, cut) = budget_cut(&text.text, admit.room());
         }
         let mut over_budget = 0_u64;
         let source = match cut {
-            Some((cut, _)) => {
+            Some(cut) => {
                 // Ký tự bị cắt cũng là bị bỏ: ký tự đầu tiên bị cắt xin chỗ qua phép nhận chỗ như mọi glyph.
                 // Nó không vừa kể cả khi thả `R` (vượt `room`), nên bị từ chối; nếu `R` góp vào phần thiếu
                 // GPU thì `R` được thả TRƯỚC khi cắt (bất biến của `gpu/admit.rs`).

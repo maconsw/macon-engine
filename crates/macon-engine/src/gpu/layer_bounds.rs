@@ -31,19 +31,23 @@ use super::layer_decide::{ContentBounds, LayerShapeBox, OpacityClass};
 use super::path::PathRequest;
 use super::shadow::{ShadowKind, effect_chain_bounds, plan_shadow, shape_px};
 use super::target::viewport_placement;
-use super::text_render::text_origin;
+use super::text_render::{budget_cut, text_origin};
 
 /// Biên nội dung của `list` ở `scale`, cắt theo clip tổ tiên `clip` (pixel, toạ độ khung). Chữ chỉ có biên khi có
 /// `text` (không có `TextSystem` thì đường vẽ không vẽ chữ). Gọi bố cục chữ qua bộ nhớ đệm của `text` (cùng khoá với
-/// đường vẽ).
+/// đường vẽ). `room`: chỗ `(gpu, cpu)` byte lớn nhất đường vẽ có thể có cho instance chữ (bộ vẽ truyền hạn của ngân
+/// sách): chữ dài hơn bị cắt TRƯỚC khi dàn bằng cùng hàm với đường vẽ (`budget_cut`), nên lượt biên không dàn phần
+/// đường vẽ không bao giờ dàn. Biên chữ là biên của phần đầu đó; đường vẽ cắt theo chỗ còn lại (không quá `room`) nên
+/// chỉ vẽ một phần đầu của nó.
 pub(crate) fn content_bounds(
     list: &DisplayList,
     scale: f32,
     clip: PixelBox,
     mut text: Option<&mut TextSystem>,
+    room: (u64, u64),
 ) -> ContentBounds {
     let mut out = ContentBounds::default();
-    add_list(&mut out, list, scale, clip, &mut text);
+    add_list(&mut out, list, scale, clip, &mut text, room);
     out
 }
 
@@ -100,6 +104,7 @@ fn add_list(
     scale: f32,
     clip: PixelBox,
     text: &mut Option<&mut TextSystem>,
+    room: (u64, u64),
 ) {
     let proven = |out: &mut ContentBounds, b: Option<PixelBox>| {
         out.merge(ContentBounds {
@@ -129,7 +134,7 @@ fn add_list(
             }
             Primitive::Text(t) => {
                 if let Some(system) = text.as_deref_mut()
-                    && let Some((estimate, glyphs)) = text_bounds(system, t, scale)
+                    && let Some((estimate, glyphs)) = text_bounds(system, t, scale, room)
                 {
                     // Móc test `TEXT_BOUNDS_SHIFT_PX` (3.6): dời ước lượng TRƯỚC khi cắt clip.
                     #[cfg(test)]
@@ -155,18 +160,20 @@ fn add_list(
                     if let Some(inner) =
                         clip.intersect(PixelRect::from_clip(rect, scale).pixel_box())
                     {
-                        add_list(out, group.content(), scale, inner, text);
+                        add_list(out, group.content(), scale, inner, text, room);
                     }
                 }
             },
-            Primitive::Segment(segment) => add_list(out, segment.content(), scale, clip, text),
+            Primitive::Segment(segment) => {
+                add_list(out, segment.content(), scale, clip, text, room)
+            }
             Primitive::Layer(layer) => {
                 if OpacityClass::of(layer.opacity()) == OpacityClass::Zero {
                     continue;
                 }
                 let shape = layer_shape_box(layer.shape(), scale).pixel_box();
                 if let Some(inner) = shape.and_then(|s| clip.intersect(s)) {
-                    add_list(out, layer.content(), scale, inner, text);
+                    add_list(out, layer.content(), scale, inner, text, room);
                 }
             }
         }
@@ -192,14 +199,19 @@ fn rect_bounds(rect: &RectPrimitive, scale: f32) -> Option<PixelBox> {
 }
 
 /// Ước lượng biên của một đoạn chữ (hộp bố cục nới 1 em, chưa cắt clip) và cờ có glyph; `None` khi đường vẽ không
-/// vẽ đoạn này (gốc không hữu hạn, cỡ chữ không hợp lệ).
+/// vẽ đoạn này (gốc không hữu hạn, cỡ chữ không hợp lệ). Chỉ dàn phần đầu vừa `room` (xem [`content_bounds`]).
 fn text_bounds(
     system: &mut TextSystem,
     text: &TextPrimitive,
     scale: f32,
+    room: (u64, u64),
 ) -> Option<(Option<PixelBox>, bool)> {
     let (ox, oy) = text_origin(text, scale)?;
-    let extent = system.layout_extent(&text.text, &text.style, &text.spans, scale)?;
+    let source = match budget_cut(&text.text, room) {
+        (_, Some(cut)) => &text.text[..cut],
+        (_, None) => text.text.as_str(),
+    };
+    let extent = system.layout_extent(source, &text.style, &text.spans, scale)?;
     let s = f64::from(scale);
     let em = f64::from(extent.em) * s;
     let (ox, oy) = (f64::from(ox), f64::from(oy));
