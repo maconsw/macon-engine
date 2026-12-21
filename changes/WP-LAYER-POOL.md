@@ -493,7 +493,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa0** | Đo baseline trên home1, không đổi sản phẩm: S20, S20 gốc 4 mẫu, S10x2 (cần lớp lồng của WP-LAYER b6) trên `main`: `transient_peak_bytes`, Σ ô (`TargetPool::book`), `targets_created`, `passes`, `encode_ns`/`render` ABBA; 82 sha256 + bộ đếm `rt1_ab`. Đăng ký ngân sách 7 **trước** khi đo | — | WP-LAYER b8 | S |
 | **pa1** | `gpu/targets/alias.rs` (thuần), `FramePlan::spans`, K12 → K14 trong `gpu/plan.rs`; chưa nối vào bộ vẽ | `alias_matches_interval_model` (≥ 10.000 kế hoạch ngẫu nhiên; oracle: độ chồng lớn nhất theo khoá, viết riêng trong test), `alias_never_same_pass`, `alias_keeps_full_key`, `k14_rejects_overlap`, `k14_accepts_disjoint`, `declare_allows_shared_slot` | WP-LAYER b3 | M |
 | **pa2a** | `TargetPool::claim` + ô ảo, `bytes_transient` gồm ô ảo; bộ vẽ gọi `claim` rồi gán **một-một** (chưa dùng chung): tái cấu trúc thuần | A/B 82/82 ảnh **và** mọi bộ đếm bằng pa0; `claim_bytes_equal_acquire` (bản ghi `admit_log` từng mục bằng `main` trên bộ cảnh WP-LAYER); `claim_reuses_idle_like_acquire` | pa1, WP-LAYER b7 | M |
-| **pa2b** | Bật gán theo khoảng sống (A1); `encode_plan` lấy ô theo `TargetId`; `transient_physical_bytes`; bảng bộ đếm trước/sau (Q-P12) | `alias_cousins_share_slot` (S10x2: 4.920.000 B), `alias_s20_single_pass_no_gain` (21.600.000 B), `alias_decisions_unchanged` (I-P1: cùng trạng thái đầu khung, móc tắt/bật A1), `alias_multi_frame_frame_start_bytes` (byte đầu/cuối pha 1 khung 2 = A.1; nhánh Q-P13), `alias_images_unchanged` (I-P3), `alias_child_fallback_into_msaa_parent` (P-C3 ca 2 của 3.2.1) | pa2a; Q-P13, Q-P14 | M |
+| **pa2b** | Bật gán theo khoảng sống (A1); `encode_plan` lấy ô theo `TargetId`; `transient_physical_bytes`; bảng bộ đếm trước/sau (Q-P12) | `alias_cousins_share_slot` (S10x2: 4.920.000 B), `alias_s20_single_pass_no_gain` (21.600.000 B), `alias_decisions_unchanged` (I-P1: cùng trạng thái đầu khung, móc tắt/bật A1), `alias_multi_frame_frame_start_bytes` (byte đầu/cuối pha 1 khung 2 = A.1; nhánh Q-P13), `alias_images_unchanged` (I-P3), `alias_child_fallback_into_msaa_parent` (P-C3 ca 2 của 3.2.1), `alias_multi_frame_near_budget` (QC 6.8) | pa2a; Q-P13, Q-P14 | M |
 | **pa3a** | Kế hoạch tách (Q-P1): `PassWork::Draw` mang khoảng batch, `FramePlan::tree` tách cha 1 mẫu, chính sách SP (CPU) | `split_plan_matches_model` (≥ 10.000 cây: pass, đỉnh, byte vật lý = A.1), `split_never_on_four_samples`, `sp_ties_keep_single_pass`, `split_segments_cover_batches_once` | pa2b | M |
 | **pa3b** | Encode theo đoạn (`encode_pass` tách tải/encode), SP trong bộ vẽ | `split_s20_one_target` (1.080.000 B, 40 pass), `split_images_equal_unsplit` (A/B từng byte mọi golden lớp + 82 ca, tách bật/tắt), `split_root_partial_keeps_outside_damage` (đoạn 1 kế thừa `Load` của P), `split_root_direct_and_full`, `split_post_multiplied_surface` | pa3a | M |
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
@@ -568,7 +568,7 @@ pa4 (GPU ≥ 2.000 cảnh: lớp lồng ≤ 4 tầng, viewport, path; byte vật
 pb1 (CPU ≥ 100.000 thao tác), pc0 (CPU 100.000 chuỗi), pc2 (headless: vòng lặp mô phỏng chỉ sinh khung ở hạn đánh thức hoặc
 khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 37)
+### 6.5 Kit đột biến (≥ 15; dự kiến 39)
 
 | # | Đột biến | Test bắt |
 |---|---|---|
@@ -609,6 +609,8 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-35 | `gpu_bytes_held` đọc `targets.bytes()` (B2-1) | `pool_accounting_single_reader` |
 | PP-36 | `held_without_scene` đọc `bytes_transient()` (B2-2) | `pool_accounting_single_reader` |
 | PP-37 | `total` bỏ `pending_release` của sổ pool | `pending_counts_toward_hard_cap`, I-L6 |
+| PP-38 | Damage không mở rộng khi fallback của phần tử đổi giữa hai khung (QC 6.8) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget` |
+| PP-39 | `R` không được ghi khi khung chỉ đổi fallback (đi đường C; QC 6.8) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget` |
 
 ### 6.6 Adapter
 
@@ -618,7 +620,7 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 
 | Issue | Đòi hỏi của issue | Đóng khi |
 |---|---|---|
-| #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22 bị bắt |
+| #174 | lớp anh em không chồng dùng chung target theo thời gian sống, "ngân sách đo được"; không sang Blur/Glass | pa2b, pa3b merge (Q-P1 đã duyệt nên không còn nhánh "không tách"); N-P1, N-P2 bằng mô hình trên home1; N-P3 82/82; N-P4, N-P5 trong ngân sách; N-P6 đã đo (Q-P1: đo CPU/GPU `Load`/`Store` trước nghiệm thu); pa4 xanh; PP-1..PP-8, PP-22, PP-38, PP-39 bị bắt; QC 6.8 xanh |
 | #179 | "tổng byte ledger = byte pool (bất biến), không đổi kết quả vẽ (A/B)" | pb1, pb2 merge; N-L1 (I-L1..I-L4 gồm OOM tiêm và mất device thật), I-L5 qua A/B 82/82 ở ngân sách không sát và mô hình sổ ở ngân sách sát; N-L2; N-L3 đã đo; PP-9..PP-12, PP-23, PP-25, PP-26, PP-28..PP-37 bị bắt. Q-P4: #179 hoàn tất bằng sổ pool + I-L1..I-L5; B3 là issue/WP riêng |
 | #178 | QĐ-15 đầy đủ, "ngân sách đo được và mô hình tham chiếu/bảng trạng thái" | pc0–pc4 merge (pc3 sau E-D4, Q-P7); bảng R-E là nguồn duy nhất, cài đặt thứ hai khớp trên 100.000 chuỗi và phủ mọi dòng R-E; N-R1, N-R2 qua `ManualClock`; PP-13..PP-21, PP-24, PP-27 bị bắt |
 
@@ -626,6 +628,27 @@ Như WP-LAYER 6.6: llvmpipe home1 là cổng; số ms GPU thật chỉ trên RTX
 phải là nghiệm thu: chưa nghiệm thu WP khi còn thiếu **đo thực** (N-P4..N-P6, N-L2, N-L3 trên home1/RTX), **wasm
 callback** (`on_submitted_work_done` trên `wasm32`, 3.3.3), **A/B** (N-P3) hay **ngân sách** (mục 7). Tiêu chí bộ nhớ theo
 byte vật lý trong ADR 0019 mục 6 chờ PR ADR riêng (Q-P3, 5.1).
+
+### 6.8 QC nhiều khung sát ngưỡng (yêu cầu chủ dự án 2026-12-21, kèm Q-P13 (a))
+
+Q-P13 (a) chấp nhận quyết định cấp phát đổi giữa các khung (hạch toán vật lý thực tế). Rủi ro đi kèm: khi trạng thái
+fallback của một phần tử đổi giữa hai khung (vào hay ra) mà ứng dụng không báo damage, vùng của phần tử phải vào damage và
+`R` (retained target) phải được ghi lại; nếu không, `R` giữ ảnh của chất lượng cũ (đường P chỉ vẽ trong damage, đường C giữ
+nguyên `R`).
+
+**Kịch bản QC (chủ dự án).** Một phần tử lớp, ngân sách **đúng ngưỡng** (lớp chỉ vừa khi pool không giữ gì khác), N ≥ 6
+khung liên tiếp; thu hồi ô rảnh và tiến độ GPU theo dãy cố định để `pending_release` (Q-P5) đẩy lớp vào fallback rồi ra
+lại; damage của ứng dụng có ở vài khung, không có ở các khung mà fallback đổi. Sau **mỗi** khung kiểm: (1) damage chứa mọi
+vùng có ảnh đổi so với khung trước, kể cả vùng chỉ đổi vì fallback vào/ra; (2) `R` sau khung bằng ảnh dựng đầy đủ của
+khung (oracle). Mô hình A.4 chạy kịch bản này: dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần, cả hai
+phép kiểm đúng ở mọi khung; hai đột biến đỏ đúng phép kiểm (A.3): "damage không mở rộng khi fallback đổi" (PP-38, nhãn
+`[QC damage]`) và "retained target không đổi khi fallback đổi" (PP-39, nhãn `[QC retained]`).
+
+Test Rust (GPU, offscreen có `R` qua `OffscreenConfig::with_retained_target`, so ảnh đọc lại sau mỗi khung với ảnh của bộ
+vẽ thứ hai không `R` dựng đầy đủ cùng khung, và damage của bản ghi khung với vùng ảnh đổi): pa2b
+`alias_multi_frame_near_budget` (A1 bật, Q-P13 (a); fallback vào/ra do ô `Idle` ít hơn sau A1 và `set_budget` quanh
+ngưỡng); pb2 `pool_pending_multi_frame_near_budget` (fallback vào/ra do `pending_release`, đúng dãy của A.4). Mỗi test
+N ≥ 6 khung, ít nhất hai lần vào và hai lần ra fallback (test tự `assert` điều này, không thì kịch bản không kiểm gì).
 
 ## 7. Ngân sách đo (ĐĂNG KÝ TRƯỚC khi đo; quy tắc đo của WP-LAYER 7.3, ABBA 24 vòng, ba kết luận)
 
@@ -892,7 +915,7 @@ result: ok`, không dòng `FAILED`/`panicked`/`error`), `check_boundaries.py` ("
 `tools/` (307 test, OK), `generate_codemap.py --check` (khớp). Sau khi viết đoạn này, `check_plan.py --saved` cục bộ trên
 đầu ra home1 đã lưu và tệp cuối: 0 lệch (chỉ phần đối chiếu văn bản).
 
-### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte (#179)
+### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)
 
 Lệnh: `python3 -I -X utf8 changes/WP-LAYER-POOL-model/ledger_model.py` (seed `20261221`). Nội dung: pool cùng sổ của pb2
 (bộ đếm cộng dồn `held`, `reserved`, `pending_release`, phần của `R`) và mỗi nơi đọc B2-1..B2-9 của bảng B2 viết theo
@@ -902,10 +925,12 @@ ngân sách = phần ngoài pool + `R`: `hard_fits` của `R` sau `evict_idle` s
 bằng nhau trước và sau `commit`. Bộ ngẫu nhiên 3.000 chuỗi × 60 thao tác (cấp ô, `ensure_scene`, `evict_idle` kể cả trước
 `commit`, thả `R`, kết thúc lần thử, lần thử bị bỏ trước kết quả scope, GPU xong tới một submit, mất device, bảo trì): sau
 **mỗi** thao tác `assert` I-L6 và mọi nơi đọc, phép dự đoán so với thả thật trên bản sao; cuối cùng `assert` mỗi loại
-trạng thái được phủ (> 0). Mỗi `assert` mang nhãn (`[B2 …]`) để bộ đột biến kiểm đúng phép kiểm bắt (A.3). Kết quả (nguyên văn):
+trạng thái được phủ (> 0). QC nhiều khung: 6.8. Mỗi `assert` mang nhãn (`[B2 …]`, `[QC …]`) để bộ đột biến kiểm đúng phép
+kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
 cấp R sau đuổi ô rảnh, GPU chưa xong: hard_fits False (công thức hôm nay True); sau complete_up_to: True
 R Pending(HeldGrant): total 9374400 scene 8294400 trước commit, total 9374400 scene 8294400 sau commit; held_without_scene 2080000 cả hai
 sổ ngẫu nhiên: trạng thái 180000, có Pending(HeldGrant) 71530, R Pending 22676, có pending_release 60756, có ô rảnh 80544 (GPU chưa xong 63245), evict_idle trước commit 1309
+QC nhiều khung sát ngưỡng: 8 khung, chất lượng FfFFffFF, fallback vào 2 ra 2; damage và R khớp ảnh đầy đủ ở mọi khung
 ```

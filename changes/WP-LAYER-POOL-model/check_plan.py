@@ -129,6 +129,8 @@ LEDGER_PATTERNS = [
      r'held_without_scene (\d+) cả hai'),
     ('suite', r'sổ ngẫu nhiên: trạng thái (\d+), có Pending\(HeldGrant\) (\d+), R Pending (\d+), có pending_release (\d+), '
      r'có ô rảnh (\d+) \(GPU chưa xong (\d+)\), evict_idle trước commit (\d+)'),
+    ('qc', r'QC nhiều khung sát ngưỡng: (\d+) khung, chất lượng ([Ff]+), fallback vào (\d+) ra (\d+); damage và R khớp ảnh '
+     r'đầy đủ ở mọi khung'),
 ]
 
 
@@ -143,6 +145,8 @@ def parse_ledger(lines):
     v['r_after_evict'] = got['r_after_evict'][0].groups()
     v['r_pending'] = tuple(int(x) for x in got['r_pending'][0].groups())
     v['suite'] = tuple(int(x) for x in got['suite'][0].groups())
+    m = got['qc'][0]
+    v['qc'] = (int(m.group(1)), m.group(2), int(m.group(3)), int(m.group(4)))
     return v
 
 
@@ -350,9 +354,14 @@ def code_block(plan_lines, heading):
 
 
 def bump(s):
-    """Đổi chữ số cuối của `s` (một số định dạng tiếng Việt) thành chữ số khác."""
-    k = max(i for i, ch in enumerate(s) if ch.isdigit())
-    return s[:k] + str((int(s[k]) + 1) % 10) + s[k + 1:]
+    """Đổi chữ số cuối của `s` (một số định dạng tiếng Việt) thành chữ số khác; giá trị không có chữ số (vd. dãy chất
+    lượng `FfFF…` của QC) thì đổi hoa/thường chữ cái cuối."""
+    digits = [i for i, ch in enumerate(s) if ch.isdigit()]
+    if digits:
+        k = digits[-1]
+        return s[:k] + str((int(s[k]) + 1) % 10) + s[k + 1:]
+    k = max(i for i, ch in enumerate(s) if ch.isalpha())
+    return s[:k] + s[k].swapcase() + s[k + 1:]
 
 
 def mutate_text(text, pins, blocks, rows_model, spans):
@@ -414,7 +423,7 @@ RETRY_MUTANTS = [
 ]
 
 # Đột biến của mô hình sổ (A.4): mỗi nơi đọc của bảng B2 trở về công thức hôm nay (hoặc bản kế hoạch trước), mỗi đột
-# biến phải bị đúng nhãn của nơi đọc đó bắt.
+# biến phải bị đúng nhãn của nơi đọc đó bắt; hai đột biến QC nhiều khung (yêu cầu chủ dự án, 6.8).
 LEDGER_MUTANTS = [
     ('gpu_bytes_held đọc targets.bytes() (bỏ pending_release, PP-35)', 'return FIXED + total + (OUTSIDE - FIXED)',
      'return FIXED + p.bytes_live() + (OUTSIDE - FIXED)', '[B2 gpu_bytes_held]'),
@@ -444,6 +453,10 @@ LEDGER_MUTANTS = [
      '[B2 Admit::reclaim]'),
     ('thả R tính là trả ngay toàn bộ byte R (PP-34)', 'return p.release_gain([p.scene_id])',
      'return p.slots[p.scene_id].size', '[B2 shed R]'),
+    ('QC: damage không mở rộng khi fallback đổi (PP-38)', 'EXPAND_ON_FALLBACK = True', 'EXPAND_ON_FALLBACK = False',
+     '[QC damage]'),
+    ('QC: retained target không đổi khi fallback đổi (PP-39)', 'WRITE_R_ON_FALLBACK = True',
+     'WRITE_R_ON_FALLBACK = False', '[QC retained]'),
 ]
 LEDGER_INVALID = [
     ('hỏng cú pháp', 'R_BYTES = 1920', 'R_BYTES = = 1920'),
@@ -536,7 +549,9 @@ def main(argv):
         pre.append('ca Codex r3 (cấp R sau đuổi ô rảnh) %r khác (False, True, True)' % (lg['r_after_evict'],))
     if min(lg['suite']) == 0:
         pre.append('sổ ngẫu nhiên: có trạng thái không được phủ %r' % (lg['suite'],))
-
+    qn, qs, qin, qout = lg['qc']
+    if qn < 6 or qin < 2 or qout < 2:
+        pre.append('QC nhiều khung: %r không đủ N ≥ 6, vào ≥ 2, ra ≥ 2' % (lg['qc'],))
     rows = model_rows()
     if set(r['cover']) != set(rows) or min(r['cover'].values()) == 0:
         pre.append('phủ dòng R-E %r khác ROWS %r hoặc có dòng 0' % (r['cover'], rows))
@@ -648,17 +663,19 @@ def main(argv):
         para('- **Phần tử** =', 'SEEN_MAX = {}', str(seen)),
         para('- **Phần tử** =', 'phần tử thứ {} trở đi', str(seen + 1)),
         para('**Kiểm của B2.**', '(A.4: {} trạng thái, 0 vi phạm', vn_int(lg['suite'][0])),
+        para('**Kịch bản QC (chủ dự án).**', 'dãy {} khung, chất lượng `{}`, fallback vào {} lần, ra {} lần', str(qn), qs,
+             str(qin), str(qout)),
     ]
     # Ca chuyển nhóm in ra phải là đúng ba ca kế hoạch nêu (65/1/24.000, 80/8/24.000, 80/16/3.500).
     if sorted(mv) != [(65, 1, 24000), (80, 8, 24000), (80, 16, 3500)]:
         pre.append('ca chuyển nhóm %r khác ba ca của kế hoạch' % sorted(mv))
     blocks = (('### A.1 `pool_model.py`: đỉnh bộ nhớ theo thuật toán (#174)', pool),
               ('### A.2 `retry_model.py`: lịch theo phần tử (#178)', retry),
-              ('### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte (#179)', ledger))
+              ('### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)', ledger))
     text = open(PLAN, encoding='utf-8').read()
     n, problems, spans = evaluate(Doc(text), pins, blocks, rows)
     problems = pre + problems
-    n += 5  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ
+    n += 6  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC
     for msg in problems:
         print('LỆCH:', msg)
     # Ca âm tính của Codex r2: cột "Hôm nay" của S20 thành 999 (số đúng vẫn còn ở cột A1) ⇒ phải đỏ.
@@ -679,7 +696,7 @@ def main(argv):
     print('đột biến mô hình retry (--fixed-only): %d/%d bị bắt đúng phép kiểm' % (c3, t3))
     print('đột biến không hợp lệ phân loại đúng: %d/%d' % (i3, j3))
     (c4, t4), (i4, j4), alive4 = mutate_model('ledger_model.py', LEDGER_MUTANTS, LEDGER_INVALID, [])
-    print('đột biến mô hình sổ (mỗi nơi đọc B2): %d/%d bị bắt đúng phép kiểm' % (c4, t4))
+    print('đột biến mô hình sổ (mỗi nơi đọc B2 + QC): %d/%d bị bắt đúng phép kiểm' % (c4, t4))
     print('đột biến không hợp lệ (mô hình sổ) phân loại đúng: %d/%d' % (i4, j4))
     alive3 = alive3 + alive4
     for a in alive + alive3:

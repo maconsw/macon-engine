@@ -339,12 +339,74 @@ def fixed_cases():
           % (before[0][0], before[0][1], after[0][0], after[0][1], before[1]))
 
 
+# ---- QC nhiều khung sát ngưỡng (yêu cầu chủ dự án 2026-12-21 kèm Q-P13 (a); kế hoạch 6.8) ----
+# Một dải 8 ô màn hình; phần tử lớp phủ ô 2..4, cần một target T_BYTES. Ngân sách ĐÚNG ngưỡng: lớp chỉ vừa khi pool không
+# giữ gì khác (MAX = phần ngoài pool + T_BYTES). Thu hồi ô rảnh (EVICT) và tiến độ GPU (COMPLETE) theo dãy cố định làm
+# pending_release (Q-P5) đẩy lớp vào fallback rồi ra lại qua các khung. Mỗi khung: oracle = ảnh dựng đầy đủ của khung;
+# kiểm (1) damage phủ mọi ô có ảnh đổi so với khung trước (kể cả ô chỉ đổi vì fallback vào/ra) và (2) `R` (retained
+# target, đường P: ngoài damage giữ nguyên) bằng oracle sau khung.
+CELLS = 8
+ELEM = set(range(2, 5))
+EVICT = [1, 0, 0, 1, 0, 0, 1, 0]
+COMPLETE = [0, 1, 1, 0, 0, 1, 1, 1]
+APP_DAMAGE = [set(range(CELLS)), set(), set(), {0}, set(), {6}, set(), set()]
+EXPAND_ON_FALLBACK = True  # đột biến False: damage không mở rộng khi fallback đổi
+WRITE_R_ON_FALLBACK = True  # đột biến False: khung chỉ đổi fallback đi đường C, `R` không đổi
+
+
+def frames_qc(stats):
+    global MAX
+    saved, MAX = MAX, OUTSIDE + T_BYTES
+    try:
+        p = Pool()
+        r_img, version, prev_q, prev_img, qs = [None] * CELLS, [0] * CELLS, None, None, []
+        for k in range(len(EVICT)):
+            for c in APP_DAMAGE[k]:
+                version[c] += 1
+            # Nhận chỗ của lớp (công thức mới): ô rảnh cùng khoá thì không thêm byte, không thì cần T_BYTES.
+            reuse = [sid for sid in p.idle_unpinned() if p.slots[sid].size == T_BYTES]
+            if reuse or r_held_without_scene(p) + T_BYTES <= MAX:
+                p.acquire(T_BYTES)
+                q = 'F'
+            else:
+                q = 'f'
+            qs.append(q)
+            img = [(version[c], q if c in ELEM else None) for c in range(CELLS)]
+            damage = set(APP_DAMAGE[k])
+            if EXPAND_ON_FALLBACK and q != prev_q:
+                damage |= ELEM
+            changed = set(range(CELLS)) if prev_img is None else {c for c in range(CELLS) if img[c] != prev_img[c]}
+            assert changed <= damage, ('[QC damage]', k, sorted(changed - damage))
+            if WRITE_R_ON_FALLBACK or APP_DAMAGE[k]:
+                for c in damage:
+                    r_img[c] = img[c]
+            assert r_img == img, ('[QC retained]', k, r_img, img)
+            p.submit()
+            p.commit_all()
+            p.end_frame()
+            if EVICT[k]:
+                p.evict_idle()
+            if COMPLETE[k]:
+                p.complete_up_to(p.submits)
+            check_all(p, stats)
+            prev_q, prev_img = q, img
+        into = sum(1 for a, b in zip(qs, qs[1:]) if a == 'F' and b == 'f')
+        out = sum(1 for a, b in zip(qs, qs[1:]) if a == 'f' and b == 'F')
+        assert len(qs) >= 6 and into >= 2 and out >= 2, ('[QC kịch bản]', qs)
+        return ''.join(qs), into, out
+    finally:
+        MAX = saved
+
+
 def main():
     fixed_cases()
     st = random_suite()
     print('sổ ngẫu nhiên: trạng thái %d, có Pending(HeldGrant) %d, R Pending %d, có pending_release %d, có ô rảnh %d '
           '(GPU chưa xong %d), evict_idle trước commit %d' % (st['states'], st['grant'], st['scene_grant'], st['pending'],
                                                          st['idle'], st['idle_gpu_busy'], st['evict_before_commit']))
+    qs, into, out = frames_qc(st)
+    print('QC nhiều khung sát ngưỡng: %d khung, chất lượng %s, fallback vào %d ra %d; damage và R khớp ảnh đầy đủ ở mọi khung'
+          % (len(qs), qs, into, out))
 
 
 if __name__ == '__main__':
