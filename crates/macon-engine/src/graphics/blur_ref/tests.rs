@@ -352,7 +352,7 @@ fn blur_algorithm_meets_q4() {
             let diff = max_diff(&out.image.lo[c], &want);
             assert!(diff <= 1e-12, "σ {sigma} d {d} kênh {c}: {diff:e}");
         }
-        let codes = composite(WHITE, &out.image, 1.0, Store::Exact);
+        let codes = composite(WHITE, &out.image, 1.0, Store::Exact).expect("ghép");
         assert_code_shape("mã ghép", &codes, w, h);
         assert_eq!(codes.lo, codes.hi);
         let mismatched = (0..w * h)
@@ -527,7 +527,7 @@ fn blur_ref_interval_contains_algorithm_unquantized_when_eps_large() {
     for (name, steps, with_mask, bg) in interval_scenes() {
         let m = with_mask.then_some(&mask);
         let runs = |store| run(&content, m, &steps, store).expect(name);
-        let codes = |store| composite(bg, &runs(store).image, 1.0, store);
+        let codes = |store| composite(bg, &runs(store).image, 1.0, store).expect(name);
         let alg = codes(Store::Exact);
         let wide = codes(Store::Quantize { eps: 0.5 });
         assert_eq!(
@@ -598,13 +598,14 @@ fn blur_ref_dropshadow_algorithm_meets_q4() {
             Store::Exact,
         )
         .expect("run");
-        let alg = composite(WHITE, &alg.image, 1.0, Store::Exact);
+        let alg = composite(WHITE, &alg.image, 1.0, Store::Exact).expect("ghép");
         let ide = composite(
             WHITE,
             &Bounds::exact(ideal(&content, Some(&mask), chain).expect("lý tưởng")),
             1.0,
             Store::Exact,
-        );
+        )
+        .expect("ghép");
         let diffs = code_diffs(&alg, &ide, w, h);
         let max = *diffs.iter().max().unwrap();
         let mean = diffs.iter().map(|&d| f64::from(d)).sum::<f64>() / diffs.len() as f64;
@@ -1345,7 +1346,74 @@ fn blur_ref_target_edge_limit_falls_back() {
     assert_eq!(p.outcome, fallback);
 }
 
-// ---------------------------------------------------------------- phép so có kiểm (review r2)
+// ---------------------------------------------------------------- kiểm đầu vào (review r2)
+
+/// Mặt nạ khác cỡ nội dung ⇒ `InvalidInput` ở cả [`run`] và [`ideal`] (review r2 (1): `ideal` từng panic trong
+/// `Plane::zip`).
+#[test]
+fn blur_ref_mask_size_mismatch_rejected_by_run_and_ideal() {
+    let content = Bounds::exact(code_content(64, 64));
+    let small_mask = Plane::filled(8, 8, 1.0);
+    let blur = StepPx::Blur { sigma: 2.0 };
+    assert_eq!(
+        run(&content, Some(&small_mask), &[(blur, 1)], Store::Exact).unwrap_err(),
+        RefError::InvalidInput
+    );
+    assert_eq!(
+        ideal(&content.lo, Some(&small_mask), &[blur]).unwrap_err(),
+        RefError::InvalidInput
+    );
+}
+
+/// Miền offset của `DropShadow` là `±OFFSET_CLAMP_PX` (kẹp của [`effective_chain`], 3.1) ở cả [`run`] và [`ideal`]:
+/// biên thuộc miền (bóng sắc và mờ, từng trục); ngoài miền (hữu hạn ngay trên biên, `±f64::MAX`, `±∞`, NaN) ⇒
+/// `InvalidInput`, không panic (review r2 (2): `−f64::MAX` từng tràn `j0 + 1` trong lấy mẫu song tuyến).
+#[test]
+fn blur_ref_offset_domain_checked() {
+    let content = Bounds::exact(filled(8, 8, [0.1, 0.1, 0.1, 0.5]));
+    let lim = f64::from(OFFSET_CLAMP_PX);
+    let ds = |offset: [f64; 2], sigma: f64| StepPx::DropShadow {
+        offset,
+        sigma,
+        color: [0.0, 0.0, 0.0, 0.5],
+    };
+    for sigma in [0.0, 1.0] {
+        for o in [
+            -f64::MAX,
+            f64::MAX,
+            lim.next_up(),
+            (-lim).next_down(),
+            1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            for offset in [[o, 0.0], [0.0, o]] {
+                let step = ds(offset, sigma);
+                assert_eq!(
+                    run(&content, None, &[(step, 1)], Store::Exact).unwrap_err(),
+                    RefError::InvalidInput,
+                    "run {step:?}"
+                );
+                assert_eq!(
+                    ideal(&content.lo, None, &[step]).unwrap_err(),
+                    RefError::InvalidInput,
+                    "ideal {step:?}"
+                );
+            }
+        }
+        for o in [lim, -lim] {
+            for offset in [[o, 0.0], [0.0, o]] {
+                let step = ds(offset, sigma);
+                assert!(
+                    run(&content, None, &[(step, 1)], Store::Exact).is_ok(),
+                    "{step:?}"
+                );
+                assert!(ideal(&content.lo, None, &[step]).is_ok(), "{step:?}");
+            }
+        }
+    }
+}
 
 /// G-B1 dùng [`q4_stats`] trực tiếp: một trục của thuật toán cụt một phần tử ⇒ panic, không cho số (review r2 (3)).
 #[test]
@@ -1403,4 +1471,471 @@ fn blur_ref_tests_zip_only_in_pairs() {
         .collect();
     assert_eq!(hits.len(), 1, "zip trần ngoài pairs: {hits:?}");
     assert_eq!(hits[0].1, ["a.iter()", &needle, "b)"].concat(), "{hits:?}");
+}
+
+/// Phần đầu vào mà một mô hình nhận; một ca xấu chỉ áp cho mô hình nhận phần bị hỏng.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    /// Nội dung (mọi kênh; cận dưới và trên như nhau).
+    Content,
+    /// Riêng cận trên của nội dung.
+    Hi,
+    /// Ảnh là target `T` (cạnh bội 8).
+    Grid,
+    /// Mặt nạ.
+    Mask,
+    /// Bước của chuỗi.
+    Steps,
+    /// Bậc của bước.
+    Levels,
+    /// Cách ghi (`ε_q`).
+    Store,
+    /// Opacity của ghép.
+    Opacity,
+}
+
+/// Đầu vào chung của bảng phản chiếu; mỗi mô hình lấy phần nó nhận.
+#[derive(Clone)]
+struct Case {
+    content: Bounds,
+    mask: Option<Plane>,
+    steps: Vec<(StepPx, u32)>,
+    store: Store,
+    opacity: f64,
+}
+
+/// Một mô hình ảnh: tên (đúng tên hàm), phần đầu vào nó nhận, lời gọi.
+type Model = (
+    &'static str,
+    &'static [Part],
+    fn(&Case) -> Result<(), RefError>,
+);
+
+fn model_run(c: &Case) -> Result<(), RefError> {
+    run(&c.content, c.mask.as_ref(), &c.steps, c.store).map(drop)
+}
+
+fn model_ideal(c: &Case) -> Result<(), RefError> {
+    let chain: Vec<StepPx> = c.steps.iter().map(|&(s, _)| s).collect();
+    ideal(&c.content.lo, c.mask.as_ref(), &chain).map(drop)
+}
+
+fn model_composite(c: &Case) -> Result<(), RefError> {
+    composite(WHITE, &c.content, c.opacity, c.store).map(drop)
+}
+
+/// Mọi mô hình ảnh công khai-trong-crate của `blur_ref.rs`. Thêm mô hình là phải thêm vào đây:
+/// `blur_ref_models_listed` quét mã và đòi mọi hàm tự do `pub(crate)` nhận ảnh hay bước nằm ở đây hoặc ở
+/// [`NOT_MODELS`].
+const MODELS: &[Model] = &[
+    (
+        "run",
+        &[
+            Part::Content,
+            Part::Hi,
+            Part::Grid,
+            Part::Mask,
+            Part::Steps,
+            Part::Levels,
+            Part::Store,
+        ],
+        model_run,
+    ),
+    (
+        "ideal",
+        &[Part::Content, Part::Mask, Part::Steps],
+        model_ideal,
+    ),
+    (
+        "composite",
+        &[Part::Content, Part::Hi, Part::Store, Part::Opacity],
+        model_composite,
+    ),
+];
+
+/// Ca hợp lệ: nội dung 8 × 8, mặt nạ, `Blur` rồi `DropShadow` mờ ở bậc 1, khoảng `EPS_Q`, opacity 1.
+fn base_case() -> Case {
+    Case {
+        content: Bounds::exact(filled(8, 8, [0.1, 0.1, 0.1, 0.5])),
+        mask: Some(Plane::filled(8, 8, 1.0)),
+        steps: vec![
+            (StepPx::Blur { sigma: 1.0 }, 1),
+            (
+                StepPx::DropShadow {
+                    offset: [1.5, -2.0],
+                    sigma: 1.0,
+                    color: [0.0, 0.0, 0.0, 0.5],
+                },
+                1,
+            ),
+        ],
+        store: Store::Quantize {
+            eps: layer_ref::EPS_Q,
+        },
+        opacity: 1.0,
+    }
+}
+
+/// Ca hợp lệ với nội dung `img` (hai cận như nhau) và mặt nạ 1 cùng cỡ: chỉ nội dung khác ca gốc.
+fn with_content(img: Rgba) -> Case {
+    let (w, h) = (img[0].w, img[0].h);
+    Case {
+        content: Bounds::exact(img),
+        mask: Some(Plane::filled(w, h, 1.0)),
+        ..base_case()
+    }
+}
+
+/// Ca hợp lệ với một bước duy nhất `(step, d)`.
+fn with_step(step: StepPx, d: u32) -> Case {
+    Case {
+        steps: vec![(step, d)],
+        ..base_case()
+    }
+}
+
+/// Ảnh 8 × 8 hợp lệ với texel `(3, 2)` kênh `c` đổi thành `v`.
+fn poke(c: usize, v: f64) -> Rgba {
+    let mut img = filled(8, 8, [0.1, 0.1, 0.1, 0.5]);
+    img[c].v[2 * 8 + 3] = v;
+    img
+}
+
+/// Bảng ca xấu: (tên, phần bị hỏng, ca). Mỗi ca chỉ hỏng một phần so với [`base_case`].
+fn bad_cases() -> Vec<(String, Part, Case)> {
+    let mut rows: Vec<(String, Part, Case)> = Vec::new();
+    let mut add = |name: String, part: Part, case: Case| rows.push((name, part, case));
+    let ok = [0.1, 0.1, 0.1, 0.5];
+    // Nội dung: cỡ 0, độ dài khác w·h, kênh khác cỡ, giá trị không hữu hạn, cạnh quá giới hạn.
+    for (w, h) in [(0, 0), (0, 8), (8, 0)] {
+        add(
+            format!("cỡ {w}×{h}"),
+            Part::Content,
+            with_content(filled(w, h, ok)),
+        );
+    }
+    let mut short = filled(8, 8, ok);
+    short[3] = Plane {
+        w: 8,
+        h: 8,
+        v: vec![0.5; 63],
+    };
+    add("v.len ≠ w·h".into(), Part::Content, with_content(short));
+    let mut ragged = filled(8, 8, ok);
+    ragged[1] = Plane::filled(16, 8, 0.1);
+    add("kênh khác cỡ".into(), Part::Content, with_content(ragged));
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for c in [0, 3] {
+            add(
+                format!("nội dung {v} kênh {c}"),
+                Part::Content,
+                with_content(poke(c, v)),
+            );
+        }
+    }
+    let edge = MAX_TEXTURE_DIM_2D as usize + GRID_PX as usize;
+    add(
+        format!("cạnh {edge}"),
+        Part::Content,
+        with_content(filled(edge, 8, ok)),
+    );
+    add(
+        format!("cao {edge}"),
+        Part::Content,
+        with_content(filled(8, edge, ok)),
+    );
+    // Riêng cận trên.
+    let mut hi_size = base_case();
+    hi_size.content.hi = filled(16, 8, ok);
+    add("hi khác cỡ lo".into(), Part::Hi, hi_size);
+    let mut hi_nan = base_case();
+    hi_nan.content.hi = poke(1, f64::NAN);
+    add("hi NaN".into(), Part::Hi, hi_nan);
+    // Lưới của target.
+    add(
+        "8×12 không bội 8".into(),
+        Part::Grid,
+        with_content(filled(8, 12, ok)),
+    );
+    // Mặt nạ: ca của review r2 (1), độ dài sai, không hữu hạn.
+    let mut mask_small = with_content(filled(64, 64, ok));
+    mask_small.mask = Some(Plane::filled(8, 8, 1.0));
+    add("mặt nạ 8×8, nội dung 64×64".into(), Part::Mask, mask_small);
+    let mut mask_short = base_case();
+    mask_short.mask = Some(Plane {
+        w: 8,
+        h: 8,
+        v: vec![1.0; 56],
+    });
+    add("mặt nạ v.len ≠ w·h".into(), Part::Mask, mask_short);
+    for v in [f64::NAN, f64::INFINITY] {
+        let mut m = base_case();
+        m.mask = Some(Plane::filled(8, 8, v));
+        add(format!("mặt nạ {v}"), Part::Mask, m);
+    }
+    // Bước: σ ngoài miền (Blur và DropShadow), Blur dưới ngưỡng, offset ngoài miền, màu ngoài [0, 1].
+    let max = f64::from(MAX_BLUR_SIGMA_PX);
+    let lim = f64::from(OFFSET_CLAMP_PX);
+    let ds = |offset: [f64; 2], sigma: f64, color: Lin| StepPx::DropShadow {
+        offset,
+        sigma,
+        color,
+    };
+    let black = [0.0, 0.0, 0.0, 0.5];
+    for sigma in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        -1.0,
+        max.next_up(),
+        f64::MAX,
+    ] {
+        add(
+            format!("Blur σ {sigma}"),
+            Part::Steps,
+            with_step(StepPx::Blur { sigma }, 1),
+        );
+        add(
+            format!("DS σ {sigma}"),
+            Part::Steps,
+            with_step(ds([1.0, 1.0], sigma, black), 1),
+        );
+    }
+    add(
+        "Blur σ 0,2".into(),
+        Part::Steps,
+        with_step(StepPx::Blur { sigma: 0.2 }, 1),
+    );
+    for o in [
+        -f64::MAX,
+        f64::MAX,
+        lim.next_up(),
+        (-lim).next_down(),
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        for (offset, sigma) in [([o, 0.0], 0.0), ([0.0, o], 1.0)] {
+            add(
+                format!("offset {offset:?} σ {sigma}"),
+                Part::Steps,
+                with_step(ds(offset, sigma, black), 1),
+            );
+        }
+    }
+    for c in [f64::NAN, 1.5, -0.1] {
+        add(
+            format!("màu {c}"),
+            Part::Steps,
+            with_step(ds([1.0, 1.0], 1.0, [c, 0.0, 0.0, 0.5]), 1),
+        );
+    }
+    // Bậc.
+    for d in [0, 3, 16] {
+        add(
+            format!("bậc {d}"),
+            Part::Levels,
+            with_step(StepPx::Blur { sigma: 1.0 }, d),
+        );
+    }
+    add(
+        "bóng sắc bậc 2".into(),
+        Part::Levels,
+        with_step(ds([1.0, 1.0], 0.0, black), 2),
+    );
+    // Cách ghi và opacity.
+    for eps in [f64::NAN, -0.1, 0.6, f64::INFINITY] {
+        let mut s = base_case();
+        s.store = Store::Quantize { eps };
+        add(format!("ε_q {eps}"), Part::Store, s);
+    }
+    for opacity in [f64::NAN, -0.1, 1.5, f64::INFINITY] {
+        let mut s = base_case();
+        s.opacity = opacity;
+        add(format!("opacity {opacity}"), Part::Opacity, s);
+    }
+    rows
+}
+
+/// Ca biên hợp lệ: mọi mô hình nhận.
+fn edge_cases() -> Vec<(String, Case)> {
+    let lim = f64::from(OFFSET_CLAMP_PX);
+    let mut rows = vec![("gốc".to_string(), base_case())];
+    for o in [lim, -lim] {
+        for (offset, sigma) in [([o, 0.0], 0.0), ([0.0, o], 1.0)] {
+            let step = StepPx::DropShadow {
+                offset,
+                sigma,
+                color: [0.0, 0.0, 0.0, 0.5],
+            };
+            rows.push((format!("offset {offset:?} σ {sigma}"), with_step(step, 1)));
+        }
+    }
+    let max = f64::from(MAX_BLUR_SIGMA_PX);
+    rows.push((
+        "Blur σ 256 bậc 8".into(),
+        with_step(StepPx::Blur { sigma: max }, 8),
+    ));
+    rows.push((
+        "Blur σ 0,25".into(),
+        with_step(
+            StepPx::Blur {
+                sigma: SIGMA_IDENTITY_PX,
+            },
+            1,
+        ),
+    ));
+    for eps in [0.0, 0.5] {
+        let mut s = base_case();
+        s.store = Store::Quantize { eps };
+        rows.push((format!("ε_q {eps}"), s));
+    }
+    for opacity in [0.0, 1.0] {
+        let mut s = base_case();
+        s.opacity = opacity;
+        rows.push((format!("opacity {opacity}"), s));
+    }
+    let mut no_mask = base_case();
+    no_mask.mask = None;
+    rows.push(("không mặt nạ".into(), no_mask));
+    rows
+}
+
+/// Bảng phản chiếu (review r2): mọi ca xấu của [`bad_cases`] qua **mọi** mô hình của [`MODELS`] nhận phần bị hỏng đều
+/// trả `InvalidInput`, không panic, không `Ok`; mọi ca biên hợp lệ qua mọi mô hình đều `Ok`. Mô hình quên gọi hàm kiểm
+/// chung thì ít nhất các ca nội dung (mọi mô hình nhận nội dung) đỏ.
+#[test]
+fn blur_ref_every_model_rejects_bad_input() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let call = |m: &Model, c: &Case| catch_unwind(AssertUnwindSafe(|| (m.2)(c)));
+    let mut failures = Vec::new();
+    for (name, case) in edge_cases() {
+        for m in MODELS {
+            match call(m, &case) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => failures.push(format!("biên {name} × {}: {e:?}", m.0)),
+                Err(_) => failures.push(format!("biên {name} × {}: panic", m.0)),
+            }
+        }
+    }
+    let rows = bad_cases();
+    for (name, part, case) in &rows {
+        let takers: Vec<&Model> = MODELS.iter().filter(|m| m.1.contains(part)).collect();
+        assert!(
+            !takers.is_empty(),
+            "{name}: không mô hình nào nhận {part:?}"
+        );
+        for m in takers {
+            match call(m, case) {
+                Ok(Err(RefError::InvalidInput)) => {}
+                Ok(Ok(())) => failures.push(format!("{name} × {}: Ok", m.0)),
+                Ok(Err(e)) => failures.push(format!("{name} × {}: {e:?}", m.0)),
+                Err(_) => failures.push(format!("{name} × {}: panic", m.0)),
+            }
+        }
+    }
+    for m in MODELS {
+        assert!(m.1.contains(&Part::Content), "{} phải nhận nội dung", m.0);
+    }
+    assert!(
+        failures.is_empty(),
+        "{} lỗi:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Hàm tự do `pub(crate)` nhận ảnh hay bước mà không phải mô hình ảnh, kèm lý do (xem [`MODELS`]).
+const NOT_MODELS: [(&str, &str); 6] = [
+    (
+        "work",
+        "ước lượng của run (gọi sau check), bão hoà với mọi đầu vào, không đọc ảnh",
+    ),
+    ("ideal_work", "ước lượng của ideal, như work"),
+    (
+        "chain_insets",
+        "(d) kế hoạch, không ảnh: E* do effective_chain sinh (offset kẹp ±2^14 px, σ ≤ 256)",
+    ),
+    ("target_bytes", "(d) kế hoạch, như chain_insets"),
+    ("plan_passes", "(d) kế hoạch, như chain_insets"),
+    ("ladder", "(d) kế hoạch, như chain_insets"),
+];
+
+/// Danh sách mô hình đầy đủ: mọi hàm tự do `pub(crate)` của `blur_ref.rs` có tham số kiểu ảnh hay bước (`Plane`,
+/// `Rgba`, `Bounds`, `CodeImage`, `StepPx`) nằm ở [`MODELS`] (nên qua bảng phản chiếu) hoặc [`NOT_MODELS`], và hai
+/// danh sách không có tên thừa. Thêm mô hình mà quên liệt kê ⇒ đỏ ở đây.
+#[test]
+fn blur_ref_models_listed() {
+    let src = include_str!("../blur_ref.rs");
+    let head = "\npub(crate) fn ";
+    let mut found: Vec<&str> = Vec::new();
+    for (at, _) in src.match_indices(head) {
+        let rest = &src[at + head.len()..];
+        let name_end = rest.find(['(', '<']).expect("tên hàm");
+        let open = rest.find('(').expect("tham số");
+        let mut depth = 0;
+        let close = rest[open..]
+            .char_indices()
+            .find_map(|(i, ch)| {
+                depth += match ch {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                (depth == 0).then_some(open + i)
+            })
+            .expect("ngoặc đóng");
+        let params = &rest[open..close];
+        if ["Plane", "Rgba", "Bounds", "CodeImage", "StepPx"]
+            .iter()
+            .any(|t| params.contains(t))
+        {
+            found.push(&rest[..name_end]);
+        }
+    }
+    let mut listed: Vec<&str> = MODELS
+        .iter()
+        .map(|m| m.0)
+        .chain(NOT_MODELS.iter().map(|m| m.0))
+        .collect();
+    found.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(
+        found, listed,
+        "hàm nhận ảnh hay bước chưa liệt kê, hoặc tên thừa"
+    );
+}
+
+/// Ép kiểu từ `f64` của module không tràn (review r2 (2)): lấy mẫu song tuyến với offset `±f64::MAX` (chỉ số `j0` bão
+/// hoà ở `i64::MAX`, `j0 + 1` bão hoà) cho 0, không panic; tầm của σ ngoài miền bão hoà ở `i64::MAX` thay vì số âm;
+/// nhân một trục từ chối σ ngoài miền thay vì cấp bộ nhớ theo nó.
+#[test]
+fn blur_ref_casts_saturate() {
+    let line = [1.0; 8];
+    for off in [-f64::MAX, f64::MAX] {
+        for d in [1, 8] {
+            assert_eq!(
+                resample_line(&line, d, 8, off),
+                vec![0.0; 8],
+                "off {off} d {d}"
+            );
+        }
+    }
+    for d in [1, 2, 4, 8] {
+        assert_eq!(reach_at(f64::MAX, d), i64::MAX, "d {d}");
+        assert_eq!(reach_at(f64::INFINITY, d), i64::MAX, "d {d}");
+    }
+    for sigma in [
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::from(MAX_BLUR_SIGMA_PX).next_up(),
+        f64::MAX,
+    ] {
+        let k = std::panic::catch_unwind(|| kernel(sigma, CUT_SIGMAS));
+        assert!(k.is_err(), "kernel σ {sigma}");
+        let s = std::panic::catch_unwind(|| ideal_shift_line(&line, sigma, 0.0));
+        assert!(s.is_err(), "ideal_shift_line σ {sigma}");
+    }
+    let off = std::panic::catch_unwind(|| ideal_shift_line(&line, 1.0, -f64::MAX));
+    assert!(off.is_err(), "ideal_shift_line offset −f64::MAX");
 }

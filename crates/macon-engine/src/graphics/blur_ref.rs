@@ -27,11 +27,16 @@
 //!   `effect_passes`, `effects_degraded`, `effects_skipped`. Thang viết theo thủ tục **liệt kê** (cài đặt thứ hai của
 //!   A.6), không theo vòng lặp của 3.6.
 //!
+//! # Kiểm đầu vào
+//! Ba mô hình ảnh ([`run`], [`ideal`], [`composite`]) dựng một [`Input`] từ tham số và gọi **một** hàm kiểm [`check`]
+//! trước mọi việc khác (cỡ, lưới, mặt nạ, hữu hạn, miền σ và offset, bậc, `ε_q`, opacity ⇒
+//! [`RefError::InvalidInput`]); không mô hình nào có bản kiểm riêng. Các phép một trục ([`blur_line`], [`ideal_line`],
+//! [`resample_line`], ...) là nhân riêng của module: chỉ mô hình (sau [`check`]) và test của module gọi chúng.
+//!
 //! # Trần công việc
-//! [`run`] ((b), (c)) và [`ideal`] ((a)) ước lượng công việc trước khi cấp bộ đệm ([`work`], [`ideal_work`] với nhân
-//! `⌈6σ⌉`); vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], như `MAX_CONVOLUTION_WORK` của `shadow_ref`. Cả hai kiểm miền
-//! σ (`[0, 256]` px) trước khi ước lượng, và ước lượng bão hoà nên không tràn số. Số đo đặt trần: mục kết quả `bl1`
-//! của kế hoạch.
+//! [`run`] ((b), (c)) và [`ideal`] ((a)) ước lượng công việc sau [`check`] và trước khi cấp bộ đệm ([`work`],
+//! [`ideal_work`] với nhân `⌈6σ⌉`); vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], như `MAX_CONVOLUTION_WORK` của
+//! `shadow_ref`. Ước lượng bão hoà nên không tràn số. Số đo đặt trần: mục kết quả `bl1` của kế hoạch.
 
 #[cfg(test)]
 mod tests;
@@ -69,8 +74,9 @@ pub(crate) const MAX_WORK: u64 = 1 << 30;
 /// Lỗi của tham chiếu: đầu vào ngoài miền hoặc quá lớn; không kẹp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefError {
-    /// Kích thước không bội 8, bậc ngoài {1, 2, 4, 8}, bóng sắc ở bậc khác 1, σ không hợp lệ, màu ngoài `[0, 1]`,
-    /// mặt nạ khác cỡ.
+    /// Đầu vào bị [`check`] từ chối: cỡ 0 hay cạnh quá [`MAX_TEXTURE_DIM_2D`], target có cạnh không bội 8, kênh hay
+    /// mặt nạ khác cỡ hoặc có giá trị không hữu hạn, σ ngoài miền, offset ngoài `±OFFSET_CLAMP_PX`, màu ngoài `[0, 1]`,
+    /// bậc ngoài {1, 2, 4, 8}, bóng sắc ở bậc khác 1, `ε_q` ngoài `[0, 0,5]`, opacity ngoài `[0, 1]`.
     InvalidInput,
     /// Ước lượng công việc vượt [`MAX_WORK`].
     TooLarge,
@@ -78,9 +84,18 @@ pub(crate) enum RefError {
 
 // ---------------------------------------------------------------- nhân, bậc, tầm (3.3)
 
-/// Bán kính nhân `⌈cut · σ⌉`.
+/// Bán kính nhân `⌈cut · σ⌉`; ép kiểu `f64 → usize` bão hoà (NaN ⇒ 0, quá lớn ⇒ `usize::MAX`).
 pub(crate) fn kernel_radius(sigma: f64, cut: f64) -> usize {
     (cut * sigma).ceil() as usize
+}
+
+/// Điều kiện trước của các nhân một trục: `0 < σ ≤ MAX_BLUR_SIGMA_PX` (σ của bước sau [`check`], hay `σ/d`), nên
+/// bán kính `⌈6σ⌉ ≤ 1.536` và mọi ép kiểu sang `i64` đúng. σ = 0 cho nhân NaN.
+fn assert_kernel_sigma(sigma: f64) {
+    assert!(
+        sigma > 0.0 && sigma <= f64::from(MAX_BLUR_SIGMA_PX),
+        "σ {sigma} ngoài miền của nhân"
+    );
 }
 
 /// Số mẫu `2K + 1` của nhân `⌈cut · σ⌉`, bão hoà: không tràn kể cả khi σ ngoài miền (`K` có thể là `usize::MAX`).
@@ -91,7 +106,10 @@ fn taps(sigma: f64, cut: f64) -> u64 {
 }
 
 /// Nhân Gaussian rời rạc `w_j = exp(−j²/(2σ²))`, `|j| ≤ ⌈cut · σ⌉`, chuẩn hoá tổng 1 (`f64`). Chỉ số `j + K`.
-pub(crate) fn kernel(sigma: f64, cut: f64) -> Vec<f64> {
+/// σ trong miền của [`assert_kernel_sigma`], `cut ∈ (0, 6]`.
+fn kernel(sigma: f64, cut: f64) -> Vec<f64> {
+    assert_kernel_sigma(sigma);
+    assert!(cut > 0.0 && cut <= IDEAL_CUT_SIGMAS, "cắt {cut}");
     let k = kernel_radius(sigma, cut) as i64;
     let w: Vec<f64> = (-k..=k)
         .map(|j| {
@@ -116,11 +134,16 @@ pub(crate) fn level_radius(sigma_px: f64, d: u32) -> usize {
     kernel_radius(sigma_px / f64::from(d), CUT_SIGMAS)
 }
 
-/// Tầm của thuật toán ở bậc `d` (3.3): `d = 1` ⇒ `K`; `d > 1` ⇒ `d·K + 3d/2 − 1`.
+/// Tầm của thuật toán ở bậc `d` (3.3): `d = 1` ⇒ `K`; `d > 1` ⇒ `d·K + 3d/2 − 1`. Bão hoà ở `i64::MAX` (σ ngoài miền
+/// cho `K` tới `usize::MAX`; ép `as i64` thì ra số âm).
 pub(crate) fn reach_at(sigma_px: f64, d: u32) -> i64 {
-    let k = level_radius(sigma_px, d) as i64;
+    let k = i64::try_from(level_radius(sigma_px, d)).unwrap_or(i64::MAX);
     let d = i64::from(d);
-    if d == 1 { k } else { d * k + 3 * d / 2 - 1 }
+    if d == 1 {
+        k
+    } else {
+        d.saturating_mul(k).saturating_add(3 * d / 2 - 1)
+    }
 }
 
 /// `reach(σ_px)`: tầm ở bậc thô nhất `d = 8` (ADR 0019 QĐ-12), `8·⌈σ_px/2⌉ + 11`.
@@ -129,6 +152,9 @@ pub(crate) fn reach(sigma_px: f64) -> i64 {
 }
 
 // ---------------------------------------------------------------- phép một trục (đọc ngoài biên = 0)
+//
+// Nhân riêng của module: không kiểm đầu vào (đã [`check`] ở mô hình gọi chúng); test của module gọi trực tiếp với
+// tham số trong miền.
 
 fn at(src: &[f64], i: i64) -> f64 {
     usize::try_from(i)
@@ -139,7 +165,7 @@ fn at(src: &[f64], i: i64) -> f64 {
 }
 
 /// Chập một trục với nhân đối xứng `w` (độ dài `2K + 1`), cùng độ dài; ngoài biên là 0.
-pub(crate) fn conv_line(src: &[f64], w: &[f64]) -> Vec<f64> {
+fn conv_line(src: &[f64], w: &[f64]) -> Vec<f64> {
     let k = (w.len() / 2) as i64;
     (0..src.len() as i64)
         .map(|p| {
@@ -153,28 +179,29 @@ pub(crate) fn conv_line(src: &[f64], w: &[f64]) -> Vec<f64> {
 }
 
 /// `Down` một trục: trung bình hộp `d` texel, độ dài `n / d` (`n` bội `d`).
-pub(crate) fn down_line(src: &[f64], d: usize) -> Vec<f64> {
+fn down_line(src: &[f64], d: usize) -> Vec<f64> {
     src.chunks_exact(d)
         .map(|c| c.iter().sum::<f64>() / d as f64)
         .collect()
 }
 
 /// Lấy mẫu song tuyến một trục của ảnh mức `d` tại `u = (p + 0,5 − off)/d − 0,5` cho `p = 0..n_out` (texel ngoài
-/// mức là 0). `Up` là `off = 0`; ảnh bóng của `Merge` là `off` = thành phần offset (px).
-pub(crate) fn resample_line(src: &[f64], d: usize, n_out: usize, off: f64) -> Vec<f64> {
+/// mức là 0). `Up` là `off = 0`; ảnh bóng của `Merge` là `off` = thành phần offset (px). Chỉ số `j0` ép kiểu bão hoà
+/// và `j0 + 1` bão hoà: offset ngoài miền (bị [`check`] chặn ở mô hình) không tràn số.
+fn resample_line(src: &[f64], d: usize, n_out: usize, off: f64) -> Vec<f64> {
     (0..n_out)
         .map(|p| {
             let u = (p as f64 + 0.5 - off) / d as f64 - 0.5;
             let j0 = u.floor();
             let f = u - j0;
             let j0 = j0 as i64;
-            (1.0 - f) * at(src, j0) + f * at(src, j0 + 1)
+            (1.0 - f) * at(src, j0) + f * at(src, j0.saturating_add(1))
         })
         .collect()
 }
 
 /// Thuật toán `Blur` một trục ở bậc `d` với cắt `cut` (chỉ để test so cắt khác; sản phẩm là [`CUT_SIGMAS`]).
-pub(crate) fn blur_line_cut(src: &[f64], sigma_px: f64, d: u32, cut: f64) -> Vec<f64> {
+fn blur_line_cut(src: &[f64], sigma_px: f64, d: u32, cut: f64) -> Vec<f64> {
     let w = kernel(sigma_px / f64::from(d), cut);
     if d == 1 {
         return conv_line(src, &w);
@@ -186,18 +213,24 @@ pub(crate) fn blur_line_cut(src: &[f64], sigma_px: f64, d: u32, cut: f64) -> Vec
 /// Thuật toán `Blur` một trục ở bậc `d` (cắt `⌈4σ'⌉`): `d = 1` chập; `d > 1` `Down`, chập ở `σ/d`, `Up`. Ảnh 2D của
 /// [`run`] là các phép này theo hàng rồi theo cột, nên với nội dung tách được (rect) ảnh 2D là tích ngoài của hai
 /// trục (test G-B1 dùng điều này, và kiểm nó với [`run`]).
-pub(crate) fn blur_line(src: &[f64], sigma_px: f64, d: u32) -> Vec<f64> {
+fn blur_line(src: &[f64], sigma_px: f64, d: u32) -> Vec<f64> {
     blur_line_cut(src, sigma_px, d, CUT_SIGMAS)
 }
 
 /// Lý tưởng một trục: chập nhân `⌈6σ⌉` chuẩn hoá ở độ phân giải đầy đủ.
-pub(crate) fn ideal_line(src: &[f64], sigma_px: f64) -> Vec<f64> {
+fn ideal_line(src: &[f64], sigma_px: f64) -> Vec<f64> {
     conv_line(src, &kernel(sigma_px, IDEAL_CUT_SIGMAS))
 }
 
 /// Lý tưởng một trục của ảnh bóng dịch `off`: `out(p) = Σ_q g(p − off − q)·src(q) / Σ_q g(p − off − q)`, `q` nguyên
-/// với `|p − off − q| ≤ ⌈6σ⌉`; `off` nguyên cho đúng [`ideal_line`] dịch `off`.
-pub(crate) fn ideal_shift_line(src: &[f64], sigma_px: f64, off: f64) -> Vec<f64> {
+/// với `|p − off − q| ≤ ⌈6σ⌉`; `off` nguyên cho đúng [`ideal_line`] dịch `off`. Điều kiện trước: σ như
+/// [`assert_kernel_sigma`], `|off| ≤ OFFSET_CLAMP_PX` (nên hai cận của `q` ép kiểu đúng, tầm `2⌈6σ⌉ + 1`).
+fn ideal_shift_line(src: &[f64], sigma_px: f64, off: f64) -> Vec<f64> {
+    assert_kernel_sigma(sigma_px);
+    assert!(
+        off.abs() <= f64::from(OFFSET_CLAMP_PX),
+        "offset {off} ngoài miền"
+    );
     let r = kernel_radius(sigma_px, IDEAL_CUT_SIGMAS) as f64;
     (0..src.len())
         .map(|p| {
@@ -660,17 +693,77 @@ fn sigma_in_domain(sigma: f64) -> bool {
     (0.0..=f64::from(MAX_BLUR_SIGMA_PX)).contains(&sigma)
 }
 
-/// Bước hợp lệ, không kể bậc (chung cho [`run`] và [`ideal`]): σ trong miền, `Blur` có `σ ≥ 0,25` (thuộc `E*`),
-/// `DropShadow` có màu trong `[0, 1]` và offset hữu hạn.
+/// Bước hợp lệ, không kể bậc (phần bước của [`check`]): σ trong miền, `Blur` có `σ ≥ 0,25` (thuộc `E*`),
+/// `DropShadow` có màu trong `[0, 1]` và mỗi thành phần offset trong `±OFFSET_CLAMP_PX` (kẹp của
+/// [`effective_chain`], 3.1; NaN, `±∞` và số hữu hạn lớn hơn đều ngoài miền).
 fn step_ok(s: &StepPx) -> bool {
     let blur_ok = !matches!(*s, StepPx::Blur { sigma } if sigma < SIGMA_IDENTITY_PX);
-    let color_ok = match *s {
+    let lim = f64::from(OFFSET_CLAMP_PX);
+    let shadow_ok = match *s {
         StepPx::DropShadow { color, offset, .. } => {
-            color.iter().all(|c| (0.0..=1.0).contains(c)) && offset.iter().all(|o| o.is_finite())
+            color.iter().all(|c| (0.0..=1.0).contains(c))
+                && offset.iter().all(|o| (-lim..=lim).contains(o))
         }
         StepPx::Blur { .. } => true,
     };
-    sigma_in_domain(s.sigma()) && blur_ok && color_ok
+    sigma_in_domain(s.sigma()) && blur_ok && shadow_ok
+}
+
+/// Đầu vào của một mô hình ảnh ([`run`], [`ideal`], [`composite`]) ở dạng chung. Mỗi mô hình dựng giá trị này từ
+/// tham số của mình và gọi [`check`] **trước** mọi việc khác; không mô hình nào có bản kiểm riêng. Phần mô hình không
+/// nhận để giá trị trung tính (`None`, rỗng, [`Store::Exact`], opacity 1).
+struct Input<'a> {
+    /// Mọi kênh ảnh của đầu vào (nội dung; cả hai cận nếu có): cùng cỡ.
+    planes: Vec<&'a Plane>,
+    /// Ảnh là target `T`: cạnh bội [`GRID_PX`] (3.3).
+    grid: bool,
+    /// Mặt nạ `M`, cùng cỡ ảnh.
+    mask: Option<&'a Plane>,
+    /// Bước và bậc (`None`: mô hình không bậc).
+    steps: Vec<(StepPx, Option<u32>)>,
+    /// Cách ghi.
+    store: Store,
+    /// Opacity của blit ghép.
+    opacity: f64,
+}
+
+/// Kênh đúng cỡ `w × h`, `v.len() = w·h`, mọi giá trị hữu hạn.
+fn plane_ok(p: &Plane, w: usize, h: usize) -> bool {
+    (p.w, p.h) == (w, h) && p.v.len() == w.saturating_mul(h) && p.v.iter().all(|v| v.is_finite())
+}
+
+/// Hàm kiểm đầu vào **duy nhất** của các mô hình ảnh; trả cỡ `(w, h)` của ảnh. [`RefError::InvalidInput`] khi:
+/// không có kênh; cỡ 0 hay cạnh lớn hơn [`MAX_TEXTURE_DIM_2D`] (3.4); target (`grid`) có cạnh không bội 8; một kênh
+/// hay mặt nạ khác cỡ, `v.len() ≠ w·h` hoặc có giá trị không hữu hạn; bước ngoài miền ([`step_ok`]); bậc ngoài
+/// {1, 2, 4, 8} hay bóng sắc ở bậc khác 1; `ε_q` ngoài `[0, 0,5]`; opacity ngoài `[0, 1]`. Không cấp bộ nhớ theo
+/// đầu vào và không có phép số học tràn được.
+fn check(input: &Input<'_>) -> Result<(usize, usize), RefError> {
+    let (w, h) = input.planes.first().map_or((0, 0), |p| (p.w, p.h));
+    let dims = 1..=MAX_TEXTURE_DIM_2D as usize;
+    let grid = GRID_PX as usize;
+    let size_ok =
+        dims.contains(&w) && dims.contains(&h) && (!input.grid || (w % grid == 0 && h % grid == 0));
+    let level_ok = |s: &StepPx, d: Option<u32>| {
+        d.is_none_or(|d| [1, 2, 4, 8].contains(&d) && (!s.is_sharp() || d == 1))
+    };
+    let store_ok = match input.store {
+        Store::Exact => true,
+        Store::Quantize { eps } => (0.0..=0.5).contains(&eps),
+    };
+    let ok = size_ok
+        && input.planes.iter().all(|p| plane_ok(p, w, h))
+        && input.mask.is_none_or(|m| plane_ok(m, w, h))
+        && input
+            .steps
+            .iter()
+            .all(|&(s, d)| step_ok(&s) && level_ok(&s, d))
+        && store_ok
+        && (0.0..=1.0).contains(&input.opacity);
+    if ok {
+        Ok((w, h))
+    } else {
+        Err(RefError::InvalidInput)
+    }
 }
 
 /// Chạy chuỗi `steps` (mỗi phần tử: bước và bậc của nó) trên nội dung `content` của target `T` theo bảng P-B (3.5).
@@ -681,21 +774,15 @@ pub(crate) fn run(
     steps: &[(StepPx, u32)],
     store: Store,
 ) -> Result<Run, RefError> {
-    let (w, h) = content.size();
-    let valid_step = |&(s, d): &(StepPx, u32)| {
-        let level_ok = [1, 2, 4, 8].contains(&d) && (!s.is_sharp() || d == 1);
-        step_ok(&s) && level_ok
+    let input = Input {
+        planes: content.lo.iter().chain(&content.hi).collect(),
+        grid: true,
+        mask,
+        steps: steps.iter().map(|&(s, d)| (s, Some(d))).collect(),
+        store,
+        opacity: 1.0,
     };
-    let same = |img: &Rgba| img.iter().all(|p| (p.w, p.h) == (w, h));
-    if w % GRID_PX as usize != 0
-        || h % GRID_PX as usize != 0
-        || !same(&content.lo)
-        || !same(&content.hi)
-        || mask.is_some_and(|m| (m.w, m.h) != (w, h))
-        || !steps.iter().all(valid_step)
-    {
-        return Err(RefError::InvalidInput);
-    }
+    let (w, h) = check(&input)?;
     if work(w, h, steps) > MAX_WORK {
         return Err(RefError::TooLarge);
     }
@@ -782,10 +869,24 @@ pub(crate) struct CodeImage {
 }
 
 /// Ghép ảnh của lớp lên nền `bg` (mã đã lưu) bằng blit `(1, 1, 1, o)`: `out = o·C + (1 − o·a_C)·B`, rồi ghi mã.
-/// [`Store::Exact`] làm tròn đúng một lần (`lo == hi`); [`Store::Quantize`] cho hai mã kề quanh điểm hoà.
-pub(crate) fn composite(bg: Code, layer: &Bounds, opacity: f64, store: Store) -> CodeImage {
+/// [`Store::Exact`] làm tròn đúng một lần (`lo == hi`); [`Store::Quantize`] cho hai mã kề quanh điểm hoà. Đầu vào qua
+/// [`check`] (hai cận cùng cỡ, hữu hạn; `ε_q`, opacity trong miền) ⇒ [`RefError::InvalidInput`].
+pub(crate) fn composite(
+    bg: Code,
+    layer: &Bounds,
+    opacity: f64,
+    store: Store,
+) -> Result<CodeImage, RefError> {
+    let input = Input {
+        planes: layer.lo.iter().chain(&layer.hi).collect(),
+        grid: false,
+        mask: None,
+        steps: Vec::new(),
+        store,
+        opacity,
+    };
+    let (w, h) = check(&input)?;
     let b = layer_ref::load(bg);
-    let (w, h) = layer.size();
     let code = |c: &Rgba, a: &Rgba, i: usize, ch: usize, upper: bool| {
         let v = opacity * c[ch].v[i] + (1.0 - opacity * a[3].v[i]) * b[ch];
         let pre = pre_code(v, ch == 3);
@@ -814,28 +915,34 @@ pub(crate) fn composite(bg: Code, layer: &Bounds, opacity: f64, store: Store) ->
             })
             .collect()
     };
-    CodeImage {
+    Ok(CodeImage {
         w,
         lo: pixels(false),
         hi: pixels(true),
-    }
+    })
 }
 
 // ---------------------------------------------------------------- (a): lý tưởng 2D
 
 /// Lý tưởng `f64` của chuỗi `chain` (không bậc, không lượng tử): `src = M·C` ở bước đầu; `Blur` chập tách hai trục
 /// với nhân `⌈6σ⌉`; `DropShadow` `Cm + (1 − a_Cm)·col·Ã`, `Ã` là [`ideal_shift_line`] theo hai trục (bóng mờ) hoặc
-/// song tuyến tại `p − off` (bóng sắc). Chuỗi rỗng ⇒ `M·C`. Bước ngoài miền (như [`run`], không kể bậc) ⇒
+/// song tuyến tại `p − off` (bóng sắc). Chuỗi rỗng ⇒ `M·C`. Đầu vào qua [`check`] (như [`run`], trừ lưới và bậc) ⇒
 /// [`RefError::InvalidInput`]; [`ideal_work`] vượt [`MAX_WORK`] ⇒ [`RefError::TooLarge`], trước khi chập.
 pub(crate) fn ideal(
     content: &Rgba,
     mask: Option<&Plane>,
     chain: &[StepPx],
 ) -> Result<Rgba, RefError> {
-    if !chain.iter().all(step_ok) {
-        return Err(RefError::InvalidInput);
-    }
-    if ideal_work(content[0].w, content[0].h, chain) > MAX_WORK {
+    let input = Input {
+        planes: content.iter().collect(),
+        grid: false,
+        mask,
+        steps: chain.iter().map(|&s| (s, None)).collect(),
+        store: Store::Exact,
+        opacity: 1.0,
+    };
+    let (w, h) = check(&input)?;
+    if ideal_work(w, h, chain) > MAX_WORK {
         return Err(RefError::TooLarge);
     }
     let mut cur = content.clone();
