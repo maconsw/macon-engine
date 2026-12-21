@@ -193,7 +193,10 @@ impl LayerPrimitive {
   ```
 
   `with_effects` gọi `check_chain` với thẻ của danh sách; mọi luật của bảng QĐ-9 hàng đầu (`0019:263`) nằm trong
-  `check_chain`, kể cả luật chưa dựng được. WP-BACKDROP/WP-REFRACT chỉ thêm biến thể và hàm `kind()`, không viết lại luật.
+  `check_chain`, kể cả luật chưa dựng được. WP-BACKDROP/WP-REFRACT chỉ thêm biến thể và hàm `kind()`, không viết lại luật;
+  biến thể chưa công khai nằm trong danh sách nội bộ `EffectEntry`, không trong `Effect`, tới bước công khai của chúng
+  (`changes/WP-BACKDROP.md` 3.1; câu này là tham chiếu chéo do kế hoạch WP-BACKDROP thêm ở glassplan-fix6, review Codex
+  r6, không đổi thiết kế của WP-BLUR).
 - **Phần tử đếm:** "bộ lọc nội dung" = `Blur`, `DropShadow`, `ColorMatrix`, `Noise` (ADR `0019:204`); `Backdrop`,
   `Refraction` không tính vào trần 4 (bố trí `MAX_EFFECTS_PER_LAYER + 2` của `0019:478`). Kiểu lưu: mảng cố định
   `[Option<Effect>; MAX_EFFECTS_PER_LAYER + 2]` hoặc `Vec` (không thêm phụ thuộc); chọn ở `bl3` theo
