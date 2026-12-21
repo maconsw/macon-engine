@@ -135,6 +135,8 @@ class Pool:
         """`device.poll(PollType::Poll)` không chặn (hoặc phần triage trong `queue.submit`): callback đã đến hạn chạy,
         mỗi callback chỉ ghi (thế hệ, submit) vào ô tiến độ dùng chung; callback mất device đến hạn chỉ đặt cờ
         (`GpuHealth::record_lost`), không chạm sổ."""
+        if self.health is not None:
+            self.health.trace.append(('poll', self.health.flag))  # nhật ký cho bộ kiểm: cờ đã bật TRƯỚC lần `poll` này?
         self.mailbox += self.fired
         self.fired = []
         for _ in range(self.lost_queued):
@@ -984,7 +986,9 @@ MAINT_SPACED = True  # đột biến False: bỏ giới hạn một lần mỗi 
 MAINT_CANCEL_CLOSED = True  # đột biến False: đóng cửa sổ (teardown) không huỷ hẹn, không bỏ tín hiệu chờ
 MAINT_NEEDS_PENDING = True  # đột biến False: hẹn cả khi sổ không còn pending_release
 MAINT_COALESCE = True  # đột biến False (wasm): mỗi callback một tín hiệu proxy, không gộp
-MAINT_READS_FLAG = True  # đột biến False: lần bảo trì không đọc cờ mất device (chỉ lần thử và about_to_wait đọc)
+MAINT_READS_BEFORE = True  # đột biến False: lần bảo trì không đọc cờ mất device TRƯỚC `poll` (`poll` device đã mất)
+MAINT_READS_AFTER = True  # đột biến False: lần bảo trì không đọc cờ SAU `poll` (callback chạy trong `poll` không ai thấy)
+MT_CHECK_ORDER = True  # False chỉ trong đột biến: tắt oracle thứ tự để chứng minh phép kiểm hậu quả tự bắt được
 MAINT_LOST_LATCH = True  # đột biến False: không chốt: mỗi mốc thấy cờ lại gọi `device_lost` (giải phóng hai lần)
 MAINT_LOST_FIRST = True  # đột biến False: about_to_wait quyết hẹn TRƯỚC khi đọc cờ (hẹn cũ sống qua lần ghi nhận)
 MAINT_LOST_QUIET = True  # đột biến False: byte do `device_lost` trả đi qua E1 trước E3 (xin khung sau mất device)
@@ -1007,10 +1011,16 @@ def stamp():
 class Health:
     """`GpuHealth` (`resource/mod.rs:225`): callback mất device chỉ gọi `record_lost` (`:233`: lần đầu thắng, cờ bật với
     `Release`); chủ sổ chỉ đọc cờ (`is_lost`, `Acquire`). `seq`: dấu thứ tự lúc cờ bật (sự thật cho bộ kiểm; không mốc nào
-    của chủ sổ đọc nó). `calls`: số lần callback chạy (lặp, muộn)."""
+    của chủ sổ đọc nó). `calls`: số lần callback chạy (lặp, muộn). `trace`: nhật ký ('đọc' | 'poll', cờ lúc đó) theo thứ tự,
+    ghi ở chính lần đọc cờ và chính `Pool.poll`, chỉ cho bộ kiểm (Codex r8)."""
 
     def __init__(self):
-        self.flag, self.seq, self.calls = False, None, 0
+        self.flag, self.seq, self.calls, self.trace = False, None, 0, []
+
+    def is_lost(self):
+        """`GpuHealth::is_lost` (`resource/mod.rs:245`): đường đọc cờ duy nhất của chủ sổ."""
+        self.trace.append(('đọc', self.flag))
+        return self.flag
 
     def record_lost(self):
         self.calls += 1
@@ -1042,7 +1052,7 @@ class Maint:
         một lần (`resource/ledger.rs:1198`: mọi khoản chờ của device cũ rời sổ, pending_release về 0); (2) E3 của máy
         retry; byte đó KHÔNG là E1 (không xin khung). Hẹn huỷ ở `about_to_wait` (device còn là điều kiện hẹn). Cửa sổ đã
         đóng: sổ bỏ cùng bộ vẽ, không ghi nhận. Trả (device đã mất?, thế hệ ngân sách)."""
-        if not self.health.flag or self.closed:
+        if not self.health.is_lost() or self.closed:
             return self.lost, g
         if self.lost and MAINT_LOST_LATCH:
             return True, g
@@ -1106,11 +1116,11 @@ class Maint:
         ngân sách (tăng khi bảo trì trả byte)."""
         self.at = None
         was, lost = self.lost, False
-        if MAINT_READS_FLAG:
+        if MAINT_READS_BEFORE:
             lost, g = self.note_lost(p, m, t, g, 'bảo trì')
         if self.native and not lost:
             p.poll()  # `device.poll(PollType::Poll)`: không chặn, chỉ chạy callback đã tới hạn
-            if MAINT_READS_FLAG:
+            if MAINT_READS_AFTER:
                 lost, g = self.note_lost(p, m, t, g, 'bảo trì')
         if lost:
             if not was:
@@ -1175,6 +1185,18 @@ def check_mt(p, m, mt, t, closed_at, phase, ctx):
             assert at <= p.truth.get(e, 0), ('[MT pending sớm] ô rời sổ trước khi GPU xong', sid, at, p.truth)
 
 
+def check_order(native, h, orders):
+    """Oracle độc lập của thứ tự đọc cờ và `poll` (Codex r8), tính từ `Health.trace`, không từ mã của `Maint.fire`. Mỗi lần
+    bảo trì native khi cờ chưa bật: đúng 'đọc', 'poll', 'đọc'; cờ đã bật từ trước: đúng một lần 'đọc', không `poll`. Wasm:
+    một lần 'đọc', không `poll`. Cả chuỗi: 0 lần `poll` bắt đầu sau khi cờ đã bật (gồm mốc đầu lần thử và `submit`)."""
+    if MT_CHECK_ORDER and orders:
+        t, was, _, ops = orders[-1]
+        want = ['đọc', 'poll', 'đọc'] if native and not was else ['đọc']
+        assert ops == want, ('[MT thứ tự] đọc cờ, poll, đọc cờ', t, was, ops, want)
+    extra = sum(1 for op, flag in h.trace if op == 'poll' and flag)
+    assert extra == 0, ('[MT poll thừa] poll device đã mất: số lần poll sau khi cờ đã bật', extra)
+
+
 def check_wake(native, t, due, at, w, redraw):
     """Bộ kiểm độc lập của lần thức (Codex r8): vòng lặp native chỉ thức vì sự kiện cửa sổ, hẹn bảo trì, khung đang xin hoặc
     hạn đánh thức của máy retry; GPU xong, callback muộn và mất device không tự đánh thức. `due`: loại các sự kiện tới hạn
@@ -1224,6 +1246,17 @@ def run_loop(p, m, mt, events, t_end, st, ctx):
     proxy (wasm), khung xin hoặc hạn đánh thức của máy retry (chỉ khi cửa sổ hiện; hạn khi ẩn thuộc pc2). Mỗi lần thức: sự
     kiện tới hạn, tín hiệu, hẹn, khung, rồi `about_to_wait`; `check_wake` khi thức, `check_mt` sau mỗi bước. Lần thử và
     byte rút ở khung ghi vào `ctx`. Trả (số khung, lớp của khung cuối có lần thử, lúc đóng)."""
+    def fire(sig=None):
+        """Một lần bảo trì, kèm nhật ký (lúc, cờ trước, cờ sau, thứ tự 'đọc'/'poll') cho `check_order`."""
+        h = mt.health
+        was, k = h.flag, len(h.trace)
+        out = mt.fire(p, m, t, g, sig)
+        ctx['orders'].append((t, was, h.flag, [op for op, _ in h.trace[k:]]))
+        check_all(p, st)
+        check_mt(p, m, mt, t, closed_at, 'bảo trì', ctx)
+        check_order(mt.native, h, ctx['orders'])
+        return out
+
     ev = sorted(events, key=lambda e: e[0])
     i, t, steps, frames, q, visible, ask, closed_at, g = 0, ctx['start'], 0, 0, '-', True, 0, None, 0
     g = mt.about_to_wait(p, m, t, g)
@@ -1269,13 +1302,9 @@ def run_loop(p, m, mt, events, t_end, st, ctx):
             check_all(p, st)
         check_mt(p, m, mt, t, closed_at, 'sự kiện', ctx)
         while mt.signals:
-            g = mt.fire(p, m, t, g, mt.signals.pop(0))
-            check_all(p, st)
-            check_mt(p, m, mt, t, closed_at, 'bảo trì', ctx)
+            g = fire(mt.signals.pop(0))
         if mt.at is not None and mt.at <= t:
-            g = mt.fire(p, m, t, g)
-            check_all(p, st)
-            check_mt(p, m, mt, t, closed_at, 'bảo trì', ctx)
+            g = fire()
         w = m.wake(g, headroom=headroom(p))
         if visible and not mt.closed and (mt.redraws > ask or (w is not None and w <= t)):
             ask = mt.redraws
@@ -1289,6 +1318,7 @@ def run_loop(p, m, mt, events, t_end, st, ctx):
             check_mt(p, m, mt, t, closed_at, 'bảo trì', ctx)
         g = mt.about_to_wait(p, m, t, g)
         check_mt(p, m, mt, t, closed_at, 'chờ', ctx)
+        check_order(mt.native, mt.health, [])  # cả khung: không `poll` nào sau khi cờ đã bật
 
 
 def mt_setup(room, retry, setup):
@@ -1391,7 +1421,7 @@ def mt_run(native, room, retry, setup, lag, events, st):
         p.health = Health()
         mt = Maint(native, p.health)
         ctx = {'lost0': p.lost_calls, 'n0': m.el[0][0] if 0 in m.el else None, 'last0': m.last, 'tries': [],
-               'drained': [], 'start': t0 + lag}
+               'drained': [], 'orders': [], 'start': t0 + lag}
         if not RETRY_SPACED:
             rm.T_MIN = 0
         frames, q, closed_at = run_loop(p, m, mt, [(t0 + a, k, x) for a, k, x in events], t0 + MT_SPAN, st, ctx)
@@ -1429,7 +1459,7 @@ def mt_random(chains=600, seed=20261222):
     st = stats0()
     c = dict.fromkeys(('native', 'wasm', 'fires', 'freed', 'ngay', 'không', 'khác', 'close', 'lost', 'hide', 'merged',
                        'late', 'còn lượt', 'hạn', 'a', 'trùng', 'xen', 'mất bảo trì', 'mất chờ', 'mất lần thử',
-                       'mất lặp'), 0)
+                       'mất lặp', 'mất trước poll', 'mất trong poll'), 0)
     for n in range(chains):
         native = n % 2 == 0
         room, retry = rng.choice((0, 1, 2)), rng.choice((None, 'hết', 'hết', 0, 1, 2, 3))
@@ -1479,6 +1509,9 @@ def mt_random(chains=600, seed=20261222):
         c['xen'] += any(a < f < b for a, b in zip(times, times[1:]) for f in fire_t)
         for _, _, w in mt.lost_log:
             c['mất ' + w] += 1
+        if native:  # cả hai lần đọc cờ của lần bảo trì đều phải có lúc là lần thấy đầu tiên
+            c['mất trước poll'] += any(was for _, was, _, _ in ctx['orders'])
+            c['mất trong poll'] += any(now and not was for _, was, now, _ in ctx['orders'])
         c['mất lặp'] += sum(1 for _, k, _ in events if k == 'lost') > 1
     for k in c:  # 'khác' (E1 trùng/hẹn) và 'mất lần thử' (phủ bằng ca viết tay) có thể bằng 0
         assert c[k] > 0 or k in ('khác', 'mất lần thử'), ('[MT phủ]', k, c)

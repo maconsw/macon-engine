@@ -1358,8 +1358,18 @@ LEDGER_MUTANTS = [
      '        if self.native:\n            if (self.closed', '        if True:\n            if (self.closed', '[MT wasm]'),
     # Codex r7 (fix8): mất device trên đường hẹn bảo trì (callback chỉ đặt cờ, mốc của chủ sổ ghi nhận), I-L7 hai chiều,
     # hẹn bảo trì cạnh lịch retry còn lượt.
-    ('lần bảo trì không đọc cờ mất device, chỉ lần thử và about_to_wait đọc (Codex r7, PP-64)', 'MAINT_READS_FLAG = True',
-     'MAINT_READS_FLAG = False', '[MT mất phát hiện]'),
+    # Codex r8 (fix9): hai lần đọc cờ là hai đột biến riêng; mỗi đột biến chạy hai lần: oracle thứ tự bật (đỏ ở thứ tự) và
+    # tắt (đỏ ở hậu quả, nên từng lần đọc đều cần thiết, không chỉ vì oracle thứ tự đòi).
+    ('lần bảo trì bỏ đọc cờ mất device SAU poll (Codex r7, r8, PP-64)', 'MAINT_READS_AFTER = True',
+     'MAINT_READS_AFTER = False', '[MT thứ tự]'),
+    ('lần bảo trì bỏ đọc cờ SAU poll, oracle thứ tự tắt: mất device trong poll không ai ghi nhận (Codex r8, PP-64)',
+     ('MAINT_READS_AFTER = True', 'MT_CHECK_ORDER = True'), ('MAINT_READS_AFTER = False', 'MT_CHECK_ORDER = False'),
+     '[MT mất phát hiện]'),
+    ('lần bảo trì bỏ đọc cờ mất device TRƯỚC poll (Codex r8, PP-72)', 'MAINT_READS_BEFORE = True',
+     'MAINT_READS_BEFORE = False', '[MT thứ tự]'),
+    ('lần bảo trì bỏ đọc cờ TRƯỚC poll, oracle thứ tự tắt: poll device đã mất (Codex r8, PP-72)',
+     ('MAINT_READS_BEFORE = True', 'MT_CHECK_ORDER = True'), ('MAINT_READS_BEFORE = False', 'MT_CHECK_ORDER = False'),
+     '[MT poll thừa]'),
     ('không chốt ghi nhận mất device: mỗi mốc thấy cờ lại gọi device_lost, giải phóng hai lần (Codex r7, PP-65)',
      'MAINT_LOST_LATCH = True', 'MAINT_LOST_LATCH = False', '[MT mất một lần]'),
     ('about_to_wait quyết hẹn trước khi đọc cờ: hẹn không huỷ sau mất device (Codex r7, PP-66)', 'MAINT_LOST_FIRST = True',
