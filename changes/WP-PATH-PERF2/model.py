@@ -18,13 +18,17 @@ ký trong kế hoạch. `--check` kiểm, không dung sai:
      `EXPECTED`, phải là chuỗi con của đúng dòng đó; không chuỗi nào trong `STALE` (số sai đã sửa) còn trong kế hoạch. Phép
      4 tự kiểm bằng đột biến: đổi chữ số cuối của MỖI số ghim trong đúng hàng của nó (bản sao trong bộ nhớ) phải làm phép
      4 báo lỗi, và ví dụ review r4 (H2 của D2 thành 999.999) cũng vậy; dòng kết quả in trước `MODEL_CHECK` (chỉ khi
-     `--check`, vì cần đọc kế hoạch).
+     `--check`, vì cần đọc kế hoạch);
+  5. (fix8, review r8) bảng 7.4 của kế hoạch (giữa hai dấu `bảng sinh A.8`) bằng từng dòng bảng của A.8, các quan hệ
+     chéo của A.8 (H1 0 mục kho ở mọi khung, chỉ hàng list không path trong phạm vi I-F3 (a) và bằng `main`, hàng H2–H4
+     theo công thức 3.1 mục 1), đột biến mô hình của A.8 đổi ít nhất một ô, và đột biến đổi từng số của bảng 7.4 bị bắt.
 
 Phần:
   A.1  Hoạt động quét `A` của vùng tô biểu đồ theo hướng quét dọc (lyon mặc định) và ngang
        (`FillOptions::sweep_orientation = Horizontal`), và công mô hình `u` suy ra.
   A.2  Byte tải lên và số buffer tạo mỗi khung của các cách ghi lưới (hôm nay, bố cục mới, lưới thường trú), và tổng
-       600 khung tính theo từng khung (khung 1 không thường trú, khung 2 nâng lên, từ khung 3 thường trú).
+       600 khung tính theo từng khung (khung 1 không thường trú, khung 2 nâng lên, từ khung 3 thường trú). Từ fix8 mọi
+       số đọc từ `simulate_scene` (mô hình kho của A.6), không có định nghĩa phân loại riêng.
   A.3  Phủ thừa M1 của nét `Round/Round` (lyon) theo bán kính cong nhỏ nhất, cho nét UI 1–4 dp.
   A.4  Tập nét UI của H-4: số cấu hình, số lưới, bán kính cong nhỏ nhất của `UI-S`.
   A.5  Số của thiết kế kho (3.1 mục 2): cỡ `ResidentKey`, trần byte lịch sử, số của test trần ứng viên.
@@ -39,7 +43,8 @@ Phần:
        không thường trú), list không path trong phạm vi I-F3 (b) như chuỗi kho tắt. Mười đột biến có chủ đích mà
        `--check` đòi bắt ở mọi hạt giống và bằng phép vét cạn; ví dụ của review r3, r4, r5, r6. Fix7 (review r7): ca
        offscreen sau `render` trả `Err` (submit, không `read_back`) ở ngân sách sát; ca chuyển path đứng riêng tạm sang
-       lượt nhiều path giữa các khung (đột biến `convert_forgets`); trần ứng viên tham số hoá (2 thay 4.096) trong lịch
+       lượt nhiều path giữa các khung (fix8, review r8 chặn: khoá do lần nhận chỗ ghi rời `cur`, mục không còn lần dùng
+       bị thả; đột biến `convert_keeps_history`, `convert_keeps_entry`, cả hai = luật fix7); trần ứng viên tham số hoá (2 thay 4.096) trong lịch
        sử và oracle, ca nhỏ và phần ngẫu nhiên (đột biến `no_candidate_cap`). Giới hạn của (H) và phần ngẫu nhiên mặc
        định: ≤ 8 khoá mỗi thế hệ nên trần 4.096 không chạm; trần chỉ được kiểm ở phần trần 2.
   A.7  Hai mô hình nhận chỗ ĐỘC LẬP của một lớp (sửa review r4): `main` (chép `place_path`, `add_rect_shape`,
@@ -51,7 +56,13 @@ Phần:
        `over_budget`, `effects_skipped`, `rects_dropped`; list ngẫu nhiên với ngân sách đủ và ngẫu nhiên; quy tắc hàng xóm
        của r3; ba đột biến của mô hình fix3. Fix7 (review r7): giới hạn byte mỗi buffer path của lớp (`exceeds_limits`)
        theo bố cục của từng cây: ca biên cho từng bố cục và cho phép chuyển hai path sang lượt gộp, ngoại lệ chỉ số
-       `i32`, cùng list với giới hạn ngẫu nhiên; đột biến `no_buffer_limit`, `limit_skips_conversion`.
+       `i32`, cùng list với giới hạn ngẫu nhiên; đột biến `no_buffer_limit`, `limit_skips_conversion`. Fix8 (review r8
+       mục 4): bộ đếm `BatchPlan` (`batch_counters`): ca `r8`, `index_u32`, `index_u32_edge`; đột biến
+       `resident_counts_indices`, `no_count_check`.
+  A.8  (fix8, review r8) Bảng sinh "kịch bản × bất biến": mỗi hàng một khung của một cảnh (H1, H1 sau khung chỉ có path
+       đầu, H2, H2 kho tắt, H3, S1, H4, list không path) qua `simulate_scene`; cột byte tải lên, `instance_bytes`, buffer
+       path tạo, mục và byte kho, lời gọi, `main`, I-F3 (a). Chép nguyên văn ở 7.4; số của D1–D4, D8, D2', I-F3 (a),
+       `resident_len` của 6.2 ghim vào ô của bảng.
 
 Số "tất định đã ghi" dùng làm đầu vào (V, I, A, u đầy đủ của vài ca) là bộ đếm tất định của probe b9 (PR #171), không
 phải số thời gian; chúng chỉ dùng để đối chiếu bản sao của mô hình, không làm cơ sở nghiệm thu. Số byte của A.2 là số học
@@ -82,12 +93,17 @@ INSTANCE_BYTES = 4  # mới (3.1): chỉ số bản ghi `u32` mỗi path, buffer
 B9_CHART_FILL_10K = {"segments": 10_004, "steps": 10_003, "A": 12_458_507, "u_full": 92_679_328}
 B9_CHART_FILL_1K = {"segments": 1_004, "steps": 1_003, "A": 121_454, "u_full": 1_405_957}
 B9_BEZ_FILL_1K_S1 = {"segments": 1_004, "steps": 51_053, "A": 6_956_529, "u_full": 68_770_982}
-B9_HIT_SCENES = {  # cảnh: số path, V, I (khung trúng cache), path đứng riêng trong lượt (3.1, Q-F6)
-    "H1": (100, 6_400, 18_600, False),  # 100 path liên tiếp cùng clip: một lượt, mã hoá như `main`
+B9_HIT_SCENES = {  # cảnh: số path, V, I (khung trúng cache, tổng của cảnh), mỗi path một lượt (đầu vào: cấu trúc lượt)
+    "H1": (100, 6_400, 18_600, False),  # 100 path liên tiếp cùng clip: một lượt (Q-F6); chia đều 64 đỉnh, 186 chỉ số
     "H2": (1, 10_000, 21_510, True),
     "H3": (1, 22_754, 61_206, True),
     "H4": (100, 6_400, 18_600, True),  # cảnh mới của f0: H1 xen hình chữ nhật, mỗi path đứng riêng (phần path)
 }
+SCENES = {**B9_HIT_SCENES, "L0": (0, 0, 0, True)}  # L0: list không path (I-F3 (a), D8; chỉ dùng ở A.8)
+# Fix8 (review r8 mục 2): cờ cuối chỉ là CẤU TRÚC lượt của cảnh (đầu vào). Thường trú hay không là ĐẦU RA của một hàm
+# duy nhất, `simulate_scene`, chạy cảnh qua mô hình kho của A.6 (`StoreModel`, phép chuyển lượt); A.2, ca H1 nhiều khung
+# và bảng sinh A.8 đều đọc số từ hàm đó (bản trước: A.2 mặc định "lượt nhiều path không thường trú" bằng `if not lone`,
+# còn A.6 giữ mục khi chuyển; hai phần không kiểm chéo).
 
 
 def f32(x):
@@ -199,53 +215,114 @@ def part_a1(out, reg):
                f"{U_PATH:,}: {floor > U_PATH} (hướng quét không cứu được ca này)")
 
 
-def upload_series(p, v, i, lone, frames, mode):
-    """Byte tải lên của từng khung 1..`frames` cho một cảnh trúng cache CPU, theo đúng thiết kế 3.1.
+def simulate_scene(name, frames, mode="static", lone_first=False, ab=False, mutation=None, checked=True):
+    """MỘT định nghĩa cho A.2, A.6 (ca H1 nhiều khung) và A.8 (sửa review r8 mục 2): chạy cảnh `name` qua mô hình kho
+    của A.6 (`StoreModel`: nâng lên theo lịch sử `prev`/`cur`, phép chuyển lượt của 3.1 mục 0) trên bộ vẽ offscreen với
+    ngân sách đủ (`render` `Ok`, `read_back` sau mỗi khung), `frames` khung trúng cache CPU. Cấu trúc lượt là đầu vào
+    (`B9_HIT_SCENES`): mỗi path một lượt (đứng riêng tạm rồi đứng riêng cuối), hay mọi path một lượt (path đầu mở lượt là
+    đứng riêng tạm, path thứ hai gộp vào và chuyển nó, các path sau gộp như `main`). Thường trú hay không là ĐẦU RA.
 
-    `mode`: `today` (mã `main`); `static` (path tĩnh, kho rỗng lúc đầu: khung 1 không thường trú, khung 2 nâng lên: tải
-    lưới vào buffer thường trú cộng bản ghi, từ khung 3 chỉ bản ghi); `warm` (kho đã thường trú từ trước khung 1);
-    `scroll` (dịch đổi mỗi khung: không bao giờ nâng lên). Lượt nhiều path (`lone` sai) mã hoá như `main` ở mọi chế độ."""
-    today = VERTEX_BYTES * v + INDEX_BYTES * i + RECORD_BYTES * p
-    if mode == "today" or not lone:
-        return [today] * frames
-    mesh = 8 * v + INDEX_BYTES * i  # NDC 8 B mỗi đỉnh + chỉ số thô
-    record = (RECORD_BYTES + INSTANCE_BYTES) * p  # bản ghi 32 B + chỉ số bản ghi 4 B mỗi path
-    if mode == "scroll":
-        return [mesh + record] * frames
-    if mode == "warm":
-        return [record] * frames
-    assert mode == "static"
-    return [mesh + record if f == 1 else (mesh + record if f == 2 else record) for f in range(1, frames + 1)]
+    `mode`: `static` (khoá như nhau mọi khung), `scroll` (dịch đổi mỗi khung nên khoá đổi), `off` (kho tắt: trần 0, mọi
+    phép nâng lên bị từ chối). `lone_first`: khung 1 chỉ có path đầu (đứng riêng), từ khung 2 đủ cảnh. `ab`: kịch bản 6.2
+    (trước khung 4 thu hồi mọi mục rảnh như `hooks::evict_resident`; trước khung 5 áp lực `Hidden`).
+
+    Trả mỗi khung: byte tải lên path (byte khung của path + lưới tạo vào kho), Δ`instance_bytes` do path, buffer path tạo
+    (buffer của lớp theo phân loại cuối: đỉnh 12 B khi có lượt nhiều path, đỉnh 8 B khi có path đứng riêng không thường
+    trú, chỉ số khi có một trong hai, bản ghi instance khi có path đứng riêng; cộng 2 mỗi mục kho tạo), số mục kho và byte
+    kho sau khung (sau `read_back`), số lời gọi vẽ path. `checked`: kiểm mọi bất biến của A.6 (sổ, lịch sử và phép chuyển
+    so oracle) sau mỗi khung; tắt chỉ để đo đột biến làm đổi ô nào của bảng A.8 (oracle bắt chúng ở A.6)."""
+    p, v, i, own = SCENES[name]
+    pv, pi = (v // p, i // p) if p else (0, 0)
+    mesh, multi = 8 * pv + INDEX_BYTES * pi, VERTEX_BYTES * pv + INDEX_BYTES * pi + RECORD_BYTES
+    s = StoreModel(0 if mode == "off" else PATH_GPU_BYTES, HUGE, mutation)
+    rows = []
+    for f in range(1, frames + 1):
+        if ab and f == 4:
+            for key in s.idle_releasable():
+                s.evict(key)
+        if ab and f == 5:
+            act_pressure(s)
+        act_begin(s, False)
+        count = 1 if lone_first and f == 1 else p
+        promoted, lone_new, lone_res, merged = 0, 0, 0, 0
+
+        def draw(j):
+            nonlocal promoted, lone_new, lone_res
+            out = act_draw(s, (f, j) if mode == "scroll" else ("p", j), mesh)
+            assert out in ALLOCATING, "ngân sách đủ: không path nào bị bỏ"
+            promoted += out == "promoted"
+            return out
+
+        if own:
+            for j in range(count):
+                out = draw(j)
+                lone_res += out != "drawn"
+                lone_new += out == "drawn"
+        elif count:
+            out = draw(0)
+            charged = LONE_RECORD if out != "drawn" else mesh + LONE_RECORD
+            if count == 1:
+                lone_res += out != "drawn"
+                lone_new += out == "drawn"
+            else:
+                assert act_convert(s, ("p", 0), multi + (multi - charged))  # path thứ hai + phần chuyển (3.1 mục 0)
+                for _ in range(2, count):
+                    assert s.admit(multi)  # gộp vào lượt đã nhiều path: như `main`
+                merged = count
+        instance = s.frame
+        layer = (merged > 0) + (lone_new > 0) + (merged > 0 or lone_new > 0) + (lone_new + lone_res > 0)
+        act_submit(s)
+        s.wait()
+        s.report()
+        if checked:
+            s.check(f, f"{name} khung {f}")
+        rows.append({"upload": instance + promoted * mesh, "instance": instance, "buffers": layer + 2 * promoted,
+                     "entries": len(s.entries), "store": s.ledger, "calls": (count if own else min(count, 1))})
+    return rows
+
+
+def main_frame(name):
+    """`main` (mã hôm nay, công thức độc lập với `simulate_scene`): mỗi path `12·V + 4·I + 32`, 2 buffer path mỗi lớp có
+    path, một lời gọi mỗi lượt `Path`, không kho."""
+    p, v, i, own = SCENES[name]
+    return {"upload": VERTEX_BYTES * v + INDEX_BYTES * i + RECORD_BYTES * p, "buffers": 2 if p else 0,
+            "calls": (p if own else 1) if p else 0}
 
 
 def part_a2(out, reg):
     out.append("## A.2 Byte tải lên và buffer tạo mỗi khung trúng cache (P path, V đỉnh, I chỉ số)")
-    for name, (p, v, i, lone) in B9_HIT_SCENES.items():
-        today = VERTEX_BYTES * v + INDEX_BYTES * i + RECORD_BYTES * p
+    out.append("- mọi số dưới đây đọc từ simulate_scene (mô hình kho A.6 + phép chuyển lượt), cùng hàm với A.8")
+    sims = {}
+    for name, (p, v, i, own) in B9_HIT_SCENES.items():
+        if not p:
+            continue
+        today = main_frame(name)["upload"]
+        rows = sims[name] = simulate_scene(name, 3)
         reg[f"a2.{name}.today"] = today
         reg.update({f"a2.{name}.p": p, f"a2.{name}.v": v, f"a2.{name}.i": i})  # đầu vào (bộ đếm b9), ghim ở bảng 2.2
-        if not lone:
-            # Lượt nhiều path (Q-F6: một lời gọi mỗi lượt): mã hoá như `main`, không thường trú.
-            reg[f"a2.{name}.layout"] = today
+        layout = rows[0]["upload"]
+        reg[f"a2.{name}.layout"] = layout
+        if not rows[2]["entries"]:
+            # Lượt nhiều path (Q-F6: một lời gọi mỗi lượt): mã hoá như `main`; kho 0 mục ở mọi khung (phép chuyển, 3.1).
             out.append(f"- {name}: hôm nay {today:,} B/khung (+2 buffer path mỗi lớp); lượt nhiều path: như main, "
-                       f"{today:,} B/khung (1.000×), không thường trú")
+                       f"{layout:,} B/khung ({layout / today:.3f}×, +{rows[0]['buffers']} buffer path mỗi lớp), kho "
+                       f"{rows[2]['entries']} mục ở khung 1..3")
             continue
-        # Path đứng riêng, bố cục mới, không thường trú: NDC 8 B mỗi đỉnh, chỉ số thô, bản ghi 32 B trong buffer paint,
-        # chỉ số bản ghi 4 B mỗi path trong buffer `step_mode: Instance` của lớp.
-        layout = 8 * v + INDEX_BYTES * i + (RECORD_BYTES + INSTANCE_BYTES) * p
-        once = 8 * v + INDEX_BYTES * i  # thường trú: tải một lần lúc nâng lên (khung 2)
-        frame = (RECORD_BYTES + INSTANCE_BYTES) * p  # mỗi khung: bản ghi + chỉ số bản ghi
-        reg.update({f"a2.{name}.layout": layout, f"a2.{name}.once": once, f"a2.{name}.frame": frame,
+        once, frame = rows[1]["store"], rows[2]["upload"]
+        reg.update({f"a2.{name}.once": once, f"a2.{name}.frame": frame,
                     f"a2.{name}.ratio": round(layout / today, 3), f"a2.{name}.frame_ratio": round(frame / today, 5)})
         out.append(
             f"- {name}: hôm nay {today:,} B/khung (+2 buffer path mỗi lớp); đứng riêng, không thường trú {layout:,} B/khung "
-            f"({layout / today:.3f}×, +3 buffer path mỗi lớp); thường trú: {once:,} B một lần, rồi "
-            f"{frame:,} B/khung ({frame / today:.5f}×, +1 buffer path mỗi lớp)")
+            f"({layout / today:.3f}×, +{rows[0]['buffers']} buffer path mỗi lớp); thường trú: {once:,} B một lần, rồi "
+            f"{frame:,} B/khung ({frame / today:.5f}×, +{rows[2]['buffers']} buffer path mỗi lớp)")
     k = 600  # 10 s ở 60 Hz
-    for name, (p, v, i, lone) in B9_HIT_SCENES.items():
-        if not lone:
+    for name, rows in sims.items():
+        if not rows[2]["entries"]:
             continue
-        tot = {m: sum(upload_series(p, v, i, lone, k, m)) for m in ("today", "static", "warm", "scroll")}
+        tot = {"today": k * main_frame(name)["upload"],
+               "static": sum(r["upload"] for r in simulate_scene(name, k)),
+               "warm": sum(r["upload"] for r in simulate_scene(name, k + 2)[2:]),
+               "scroll": sum(r["upload"] for r in simulate_scene(name, k, "scroll"))}
         for m, val in tot.items():
             reg[f"a2.{name}.600.{m}"] = val
         out.append(f"- {name}, {k} khung tĩnh: hôm nay {tot['today']:,} B; thường trú từ kho rỗng (khung 1 không thường "
@@ -402,44 +479,73 @@ class HistoryOracle:
 
     `cap` = `MAX_PROMOTION_CANDIDATES` (review r7 mục 4): khoá vẽ không thường trú chỉ vào `attempt` khi đã có ở đó hay
     `attempt` còn dưới trần (khoá sau đó theo thứ tự vẽ không ghi). Với trần 4.096 và ≤ 8 khoá mỗi thế hệ, trần không
-    bao giờ chạm; phần "trần ứng viên" của A.6 chạy với trần 2 trên 3 khoá. Chuyển path sang lượt nhiều path (review r7
-    mục 2) không phải sự kiện của oracle: khoá đã ghi lúc nhận chỗ đứng riêng tạm ở lại (3.1 mục 3)."""
+    bao giờ chạm; phần "trần ứng viên" của A.6 chạy với trần 2 trên 3 khoá.
+
+    Chuyển path sang lượt nhiều path (fix8, review r8 chặn; 3.1 mục 0) là sự kiện thô `convert`: lần vẽ đứng riêng tạm
+    vừa quan sát bị chuyển. Luật của oracle, tính từ sự kiện: khoá mà chính lần vẽ đó ghi vào `attempt` thì rời
+    `attempt` (lịch sử theo phân loại CUỐI); lần vẽ đó dùng mục hay nâng lên thì bớt một lần dùng của mục trong lần thử,
+    và mục phải còn trong kho khi và chỉ khi còn lần dùng khác (`has_entry` do bộ điều khiển quan sát)."""
 
     def __init__(self, track, cap=MAX_PROMOTION_CANDIDATES):
         self.track = self.compare = track
         self.cap = cap
         self.attempt, self.last, self.bad = set(), set(), None
+        self.uses, self.occurrence = {}, None  # lần dùng mục kho trong lần thử; lần vẽ vừa quan sát (khoá, kết cục, đã ghi)
 
     def clone(self):
         c = HistoryOracle.__new__(HistoryOracle)
         c.__dict__.update(self.__dict__)
-        c.attempt, c.last = set(self.attempt), set(self.last)
+        c.attempt, c.last, c.uses = set(self.attempt), set(self.last), dict(self.uses)
         return c
 
     def sig(self):
         return tuple(sorted(self.attempt)), tuple(sorted(self.last)), self.bad
 
     def begin(self):
-        self.attempt = set()
+        self.attempt, self.uses, self.occurrence = set(), {}, None
 
     def observe(self, key, outcome):
+        inserted = False
         if outcome is None:
             self.bad = f"lần vẽ {key}: thay đổi tài nguyên không ứng với kết cục nào (dùng, nâng lên, vẽ, bị bỏ)"
         elif outcome == "drawn" and self.track:
-            if key in self.attempt or len(self.attempt) < self.cap:
+            if key not in self.attempt and len(self.attempt) < self.cap:
                 self.attempt.add(key)
+                inserted = True
         elif outcome == "promoted" and self.track and key not in self.last:
             self.bad = f"I-F12 (a): nâng {key} mà khung đã submit ngay trước không vẽ nó (không thường trú)"
+        if outcome in ("resident", "promoted"):
+            self.uses[key] = self.uses.get(key, 0) + 1
+        self.occurrence = (key, outcome, inserted)
+
+    def convert(self, key, has_entry):
+        """Lần vẽ đứng riêng tạm vừa quan sát (`key`) bị chuyển sang lượt nhiều path; `has_entry`: kho còn mục của
+        `key` ngay sau phép chuyển (quan sát được)."""
+        if self.occurrence is None or self.occurrence[0] != key:
+            self.bad = f"chuyển {key}: không phải lần vẽ đứng riêng tạm vừa quan sát"
+            return
+        _, outcome, inserted = self.occurrence
+        self.occurrence = None
+        if inserted:
+            self.attempt.discard(key)
+        if outcome in ("resident", "promoted"):
+            self.uses[key] -= 1
+            if has_entry != (self.uses[key] > 0):
+                self.bad = (f"3.1 mục 0 (fix8): chuyển {key} ({outcome}): mục kho "
+                            f"{'còn' if has_entry else 'mất'} khi còn {self.uses[key]} lần dùng khác trong lần thử")
+        elif has_entry:
+            self.bad = f"chuyển {key} ({outcome}): kho có mục của path vẽ không thường trú"
 
     def submit(self):
         if self.track:
             self.last, self.attempt = self.attempt, set()
+        self.uses, self.occurrence = {}, None
 
     def discard(self):
-        self.attempt = set()
+        self.attempt, self.uses, self.occurrence = set(), {}, None
 
     def clear(self):
-        self.attempt, self.last = set(), set()
+        self.attempt, self.last, self.uses, self.occurrence = set(), set(), {}, None
 
 
 class StoreModel:
@@ -492,12 +598,20 @@ class StoreModel:
     Fix7 (review r7): `cand_cap` = trần ứng viên của `cur` (`MAX_PROMOTION_CANDIDATES`; khoá vẽ không thường trú sau khi
     `cur` đầy không ghi, đếm `cap_skipped`; đột biến `no_candidate_cap`: bỏ trần). `convert`: path đứng riêng tạm (vừa
     vẽ, dùng mục hay nâng lên ở lần thử này) bị chuyển sang lượt nhiều path khi một path gộp vào (3.1 mục 0): một phép
-    nhận chỗ thường (phần chuyển + path gộp); lịch sử và mục kho KHÔNG đổi (ngoại lệ chính thức của phân loại cuối, 3.1
-    mục 3, I-F12 (a)); đột biến `convert_forgets`: phép chuyển xoá khoá khỏi `cur`."""
+    nhận chỗ thường (phần chuyển + path gộp). Fix8 (review r8 chặn: luật fix7 giữ khoá và mục, nên H1 tĩnh nâng path
+    đầu ở khung 2, trái D3): phép chuyển xoá khoá khỏi `cur` nếu chính lần nhận chỗ đứng riêng tạm của path đã ghi nó,
+    và thả mục kho mà path dùng hay vừa nâng (luật thả bắt buộc: byte trả ngay hay vào đợt chờ trả `last_submit`) khi
+    không còn lần vẽ đứng riêng nào khác của lần thử dùng mục đó (`uses`). Hai đột biến: `convert_keeps_history` (giữ
+    khoá trong `cur`), `convert_keeps_entry` (giữ mục); cả hai cùng lúc là luật fix7."""
 
     def __init__(self, cap, budget, mutation=None, history=True, cand_cap=MAX_PROMOTION_CANDIDATES):
         self.cap, self.budget, self.other, self.mutation, self.history = cap, budget, 0, mutation, history
         self.cand_cap, self.cap_skipped = cand_cap, 0
+        # Lần dùng mục kho của các lần vẽ đứng riêng tạm trong lần thử (khoá → số), lần vẽ đứng riêng tạm gần nhất
+        # (khoá, kết cục, đã ghi `cur`), số mục thả vì chuyển. Chỉ phép chuyển đọc chúng; bảng chữ vét cạn không có phép
+        # chuyển nên chúng không vào `signature`.
+        self.uses, self.tentative, self.convert_released = {}, None, 0
+        self.mutations = set(mutation) if isinstance(mutation, tuple) else {mutation}
         self.entries = {}  # khoá → [byte, last_submit, last_used, buffer id, tạo ở lần thử số, epoch]
         self.buffers, self.next_buffer, self.deferred, self.kept = {}, 0, [], []
         self.waves, self.ledger = {}, 0  # (epoch, mốc submit) → byte chờ trả
@@ -523,7 +637,7 @@ class StoreModel:
         c.entries = {k: list(e) for k, e in self.entries.items()}
         c.buffers, c.deferred, c.waves = dict(self.buffers), list(self.deferred), dict(self.waves)
         c.kept = [(k, list(e)) for k, e in self.kept]
-        c.pinned = set(self.pinned)
+        c.pinned, c.uses = set(self.pinned), dict(self.uses)
         c.prev, c.cur, c.oracle = set(self.prev), set(self.cur), self.oracle.clone()
         return c
 
@@ -667,7 +781,7 @@ class StoreModel:
     # --- thao tác của lần thử ------------------------------------------------------------------------------------
     def begin(self, window):
         self.in_attempt, self.frame, self.pinned, self.window = True, 0, set(), window
-        self.evicted_in_attempt = 0
+        self.evicted_in_attempt, self.uses, self.tentative = 0, {}, None
         self.path_free, self.pf_diverged = True, False
         if window and (self.entries or self.waves):
             self.learn()  # `poll(Poll)` mỗi lần vẽ khi kho có mục (sống hay chờ trả), độc lập GPU timing
@@ -734,29 +848,51 @@ class StoreModel:
         vào `cur` CHỈ khi được nhận chỗ); không vừa thì bị bỏ: không vẽ, không ghi lịch sử. Trả kết cục ("resident",
         "promoted", "drawn", "rejected"); bộ điều khiển không dùng giá trị này cho oracle (`classify_draw`)."""
         self.path_free = False
+        self.tentative = None
         if key in self.entries:
-            return "resident" if self.use(key) else self.reject(key)
+            if not self.use(key):
+                return self.reject(key)
+            self.uses[key] = self.uses.get(key, 0) + 1
+            self.tentative = (key, "resident", False)
+            return "resident"
         candidate = not self.history or key in self.prev or self.mutation == "promote_first_frame"
         if candidate and self.promote(key, size):
+            self.uses[key] = self.uses.get(key, 0) + 1
+            self.tentative = (key, "promoted", False)
             return "promoted"
         if self.admit(size + LONE_RECORD):
-            if self.history and (key in self.cur or len(self.cur) < self.cand_cap
-                                 or self.mutation == "no_candidate_cap"):
+            inserted = False
+            if self.history and key not in self.cur and (len(self.cur) < self.cand_cap
+                                                         or self.mutation == "no_candidate_cap"):
                 self.cur.add(key)
-            elif self.history:
+                inserted = True
+            elif self.history and key not in self.cur:
                 self.cap_skipped += 1  # trần ứng viên: khoá sau đó (theo thứ tự vẽ) không ghi (3.1 mục 2)
             self.stats["drawn"] += 1
+            self.tentative = (key, "drawn", inserted)
             return "drawn"
         return self.reject(key)
 
     def convert(self, key, n):
-        """Path `key` (đứng riêng tạm, đã vẽ ở lần thử này) bị chuyển sang lượt nhiều path vì một path gộp vào: một phép
-        nhận chỗ thường `n` B (phần chuyển + path gộp, 3.1 mục 0); không vừa thì path gộp bị bỏ, `key` vẫn đứng riêng.
-        Lịch sử và mục kho không đổi (ngoại lệ chính thức, 3.1 mục 3)."""
-        assert self.in_attempt
+        """Path `key` (đứng riêng tạm, lần vẽ gần nhất của lần thử này) bị chuyển sang lượt nhiều path vì một path gộp
+        vào: một phép nhận chỗ thường `n` B (phần chuyển + path gộp, 3.1 mục 0); không vừa thì path gộp bị bỏ, `key` vẫn
+        đứng riêng (không đổi gì). Vừa thì (fix8, review r8 chặn): khoá rời `cur` nếu chính lần nhận chỗ đứng riêng tạm
+        đã ghi nó; mục kho mà lần vẽ đó dùng hay vừa nâng bị thả (thả bắt buộc) khi không còn lần dùng nào khác trong
+        lần thử. Lịch sử và kho khớp phân loại CUỐI; H1 không bao giờ nâng (D3)."""
+        assert self.in_attempt and self.tentative is not None and self.tentative[0] == key
         ok = self.admit(n)
-        if ok and self.mutation == "convert_forgets" and self.history:
-            self.cur.discard(key)  # đột biến: phân loại cuối (nhiều path) xoá khoá đã ghi lúc nhận chỗ đứng riêng tạm
+        if not ok:
+            return ok
+        _, outcome, inserted = self.tentative
+        self.tentative = None
+        if inserted and "convert_keeps_history" not in self.mutations:
+            self.cur.discard(key)
+        if outcome in ("resident", "promoted") and "convert_keeps_entry" not in self.mutations:
+            self.uses[key] -= 1
+            if self.uses[key] == 0:
+                self.drop_forced(key)  # rời bảng, drop buffer; byte trả ngay hay vào đợt `last_submit` (3.1 mục 2)
+                self.stats["forced"] -= 1  # không phải thả bắt buộc của áp lực / lỗi scope: đếm riêng
+                self.convert_released += 1
         return ok
 
     def reject(self, key):
@@ -795,7 +931,7 @@ class StoreModel:
             self.prev = set(self.cur)  # đột biến: `cur` không xoá, khoá của khung cũ còn là ứng viên
         else:
             self.prev, self.cur = self.cur, set()
-        self.in_attempt, self.pinned, self.frame = False, set(), 0
+        self.in_attempt, self.pinned, self.frame, self.uses, self.tentative = False, set(), 0, {}, None
         self.stats["submits"] += 1
 
     def discard(self):
@@ -814,7 +950,7 @@ class StoreModel:
         else:
             self.cur = set()
         self.stats["lost_to_discard"] += self.evicted_in_attempt
-        self.in_attempt, self.pinned, self.frame = False, set(), 0
+        self.in_attempt, self.pinned, self.frame, self.uses, self.tentative = False, set(), 0, {}, None
         self.stats["discards"] += 1
 
     def scope_error(self):
@@ -870,7 +1006,7 @@ class StoreModel:
         self.clear_history()
         self.stats["device_losses"] += 1
         if self.in_attempt:
-            self.in_attempt, self.pinned, self.frame = False, set(), 0
+            self.in_attempt, self.pinned, self.frame, self.uses, self.tentative = False, set(), 0, {}, None
             self.stats["lost_attempts"] += 1
 
 
@@ -908,9 +1044,12 @@ def act_draw(store, key, size):
 
 
 def act_convert(store, key, n):
-    """Path gộp vào lượt có đúng path `key`: `key` chuyển sang mã hoá nhiều path. Oracle không có sự kiện nào (khoá ghi
-    lúc nhận chỗ đứng riêng tạm ở lại; 3.1 mục 3, I-F12 (a))."""
-    return store.convert(key, n)
+    """Path gộp vào lượt có đúng path `key`: `key` chuyển sang mã hoá nhiều path. Vừa chỗ thì báo oracle sự kiện thô
+    "chuyển" cùng điều quan sát được (kho còn mục của `key` không; fix8, 3.1 mục 0)."""
+    ok = store.convert(key, n)
+    if ok:
+        store.oracle.convert(key, key in store.entries)
+    return ok
 
 
 def act_submit(store):
@@ -1226,9 +1365,11 @@ def frames_scenario(frames, mutation=None, cand_cap=MAX_PROMOTION_CANDIDATES):
     return tuple(outcomes), tuple(after), None
 
 
-# Review r7 mục 2: path A (4 MiB) đứng riêng tạm rồi bị chuyển sang lượt nhiều path (một path gộp vào; phần chuyển +
-# path gộp 2 MiB) ở khung 1 hay khung 2, ba khung liên tiếp. Ngoại lệ chính thức (3.1 mục 3): phân loại của lịch sử và
-# của phép nâng lên là phân loại TẠM lúc nhận chỗ; chuyển không xoá khoá khỏi `cur`, không thả mục vừa nâng.
+# Review r7 mục 2, fix8 (review r8 chặn): path A (4 MiB) đứng riêng tạm rồi bị chuyển sang lượt nhiều path (một path
+# gộp vào; phần chuyển + path gộp 2 MiB) ở khung 1 hay khung 2, ba khung liên tiếp. Luật fix8 (3.1 mục 0): phép nhận
+# chỗ và phép nâng lên dùng phân loại TẠM; phép chuyển xoá khoá mà lần nhận chỗ đó ghi vào `cur` và thả mục mà nó dùng
+# hay vừa nâng, nên lịch sử và kho theo phân loại CUỐI. Đột biến: `convert_keeps_history`, `convert_keeps_entry`.
+CONVERT_MUTATIONS = ("convert_keeps_history", "convert_keeps_entry")
 CONVERT_CASES = {
     "chuyển ở khung 1": [[("vẽ", "A", 4), ("chuyển", "A", 2)], [("vẽ", "A", 4)], [("vẽ", "A", 4)]],
     "chuyển ở khung 2": [[("vẽ", "A", 4)], [("vẽ", "A", 4), ("chuyển", "A", 2)], [("vẽ", "A", 4)]],
@@ -1376,19 +1517,21 @@ def part_a6(out, reg):
     out.append("- list không path xin 2 MiB sau khi kho có một mục 4 MiB (I-F3 (b) giao I-F10 (c)): "
                + "; ".join(f"{label}: kho {'nhận' if ok else 'bỏ'}, chuỗi kho tắt {'nhận' if off else 'bỏ'}, sổ kho "
                            f"{ledger:,} B" for (label, _, _, _), (ok, off, ledger) in zip(cases, pf)))
-    # Review r7 mục 2: chuyển path đứng riêng tạm sang lượt nhiều path giữa hai khung (ngoại lệ chính thức, 3.1 mục 3).
+    # Review r7 mục 2, fix8 (review r8 chặn): chuyển path đứng riêng tạm sang lượt nhiều path giữa hai khung (3.1 mục 0).
     conv = {}
     for name, frames in CONVERT_CASES.items():
         outcomes, after, err = frames_scenario(frames)
         if err:
             raise SystemExit(f"LỖI mô hình kho, ca {name}: {err}")
-        conv[name] = (outcomes, after, frames_scenario(frames, "convert_forgets")[2])
+        conv[name] = (outcomes, after, tuple(frames_scenario(frames, mu)[2] for mu in CONVERT_MUTATIONS))
     reg["a6.convert"] = tuple((name, o, a) for name, (o, a, _) in conv.items())
     reg["a6.convert.mut"] = tuple(m for _, _, m in conv.values())
     out.append("- path A 4 MiB đứng riêng tạm bị chuyển sang lượt nhiều path (phần chuyển + path gộp 2 MiB), ba khung "
                "offscreen: " + "; ".join(
-                   f"{name}: kết cục {' → '.join('/'.join(x) for x in o)}, mục kho sau khung 2 {list(a[1][0])} (sổ "
-                   f"{a[1][1]:,} B); đột biến convert_forgets bắt ở {m}" for name, (o, a, m) in conv.items()))
+                   f"{name}: kết cục {' → '.join('/'.join(x) for x in o)}, mục kho sau khung 1..3 "
+                   f"{' / '.join(str(list(k)) for k, _ in a)} (sổ sau khung 3 {a[2][1]:,} B); đột biến "
+                   + ", ".join(f"{mu} bắt ở {r}" for mu, r in zip(CONVERT_MUTATIONS, m))
+                   for name, (o, a, m) in conv.items()))
     # Review r7 mục 4: trần ứng viên tham số hoá (2) trong mô hình lịch sử và oracle; ca nhỏ, rồi phần ngẫu nhiên.
     cap_out, cap_after, cap_err = frames_scenario(CAP_CASE, cand_cap=CAP_SMALL)
     cap_mut = frames_scenario(CAP_CASE, "no_candidate_cap", CAP_SMALL)[2]
@@ -1906,6 +2049,40 @@ LIMIT_CASES = {
     "lone_i32": ([P(v=2**31, i=3)], (HUGE,)),
 }
 LIMIT_MUTATIONS = ("no_buffer_limit", "limit_skips_conversion")
+# Bộ đếm của `BatchPlan` (fix8, review r8 mục 4). Mã hiện có: `path_indices: u32` (`gpu/batch.rs:49`), `push` cộng
+# `*total += count` không kiểm (`:72`), `first = *total` (`:71`); `place_path` đẩy `indices as u32` (`gpu/draw.rs:2120`).
+# Thiết kế fix8: bộ đếm VẬT LÝ (`u32`) chỉ đếm chỉ số ghi vào buffer chỉ số chung của lớp (lượt nhiều path, chỉ số thô
+# của path đứng riêng không thường trú); path đứng riêng thường trú vẽ `0..I` trong buffer riêng của mục, không cộng. Chặn
+# trước phép nhận chỗ (cùng chỗ `exceeds_limits`): `idx/4 + I ≤ u32::MAX` cho path ghi chỉ số vào lớp, `inst/4 + 1 ≤
+# u32::MAX` (chỉ số instance `k`) cho mọi path đứng riêng, `I ≤ u32::MAX` khi nâng lên; vượt ⇒ loại như giới hạn buffer
+# (`paths_dropped`, không `over_budget`). Ca review r8: H3 thường trú vẽ 70.173 lần trong một lớp. Đột biến
+# `resident_counts_indices` (path thường trú cộng vào bộ đếm vật lý, như `push` hôm nay) và `no_count_check` (bỏ chặn).
+R8_DRAWS = 70_173
+COUNTER_CASES = {
+    "r8": [("resident", 22_754, 61_206)] * R8_DRAWS,
+    "index_u32": [("lone", 3, 2**31), ("lone", 3, 2**31)],
+    "index_u32_edge": [("lone", 3, 2**31), ("lone", 3, 2**31 - 1)],
+}
+COUNTER_MUTATIONS = ("resident_counts_indices", "no_count_check")
+
+
+def batch_counters(paths, mutation=None):
+    """Một lớp, mỗi path một lượt đứng riêng (xen hình chữ nhật), giới hạn buffer không chạm (`L` ≥ 16 GiB). Trả (số path
+    vẽ, số path loại vì chặn, bộ đếm vật lý, bộ đếm instance, path đầu tiên làm một bộ đếm `u32` tràn hay None)."""
+    phys = inst = drawn = drops = 0
+    overflow = None
+    for n, (kind, _, i) in enumerate(paths, 1):
+        writes = kind == "lone" or mutation == "resident_counts_indices"
+        over = (kind == "lone" and phys + i > U32_MAX) or inst + 1 > U32_MAX or i > U32_MAX
+        if over and mutation != "no_count_check":
+            drops += 1
+            continue
+        phys += i if writes else 0
+        inst += 1
+        drawn += 1
+        if overflow is None and (phys > U32_MAX or inst > U32_MAX):
+            overflow = n  # `checked_add` trả `None` ở đây (thiết kế: không bao giờ tới vì đã chặn)
+    return drawn, drops, phys, inst, overflow
 
 
 def random_list(rng, depth=0):
@@ -2103,6 +2280,93 @@ def part_a7(out, reg):
                f"quyết định khác nhau {lc['diverged']:,}; khác biệt đầu tiên mà HEAD khắt khe hơn: {lc['wrong_first']}; "
                f"sau đó HEAD khắt khe hơn: {lc['later_stricter']:,}; buffer ghi vượt L hay lệch byte: {lc['bad']}; đột "
                f"biến (số lượt bắt được): " + "; ".join(f"{mu} {v:,}" for mu, v in lmut.items()))
+    # Bộ đếm của `BatchPlan` (fix8, review r8 mục 4): bộ đếm vật lý tách khỏi lượt của path thường trú; chặn tràn `u32`.
+    for name, paths in COUNTER_CASES.items():
+        reg[f"a7.count.{name}"] = batch_counters(paths)
+        reg[f"a7.count.{name}.mut"] = tuple(batch_counters(paths, mu)[4] for mu in COUNTER_MUTATIONS)
+    _, _, i_r8 = COUNTER_CASES["r8"][0]
+    reg["a7.count.r8.sum"] = i_r8 * R8_DRAWS
+    reg["a7.count.r8.frame"] = LONE_RECORD * R8_DRAWS
+    reg["a7.count.r8.inst"] = INSTANCE_BYTES * R8_DRAWS
+    out.append(f"- bộ đếm BatchPlan (review r8 mục 4; L ≥ 16 GiB, mỗi path một lượt đứng riêng): " + "; ".join(
+        f"ca {name}: vẽ {d:,}, loại vì chặn u32 {x:,}, bộ đếm chỉ số vật lý {ph:,}, bộ đếm instance {ins:,}, tràn: "
+        f"{ov}; đột biến " + ", ".join(f"{mu} tràn ở path {m}" for mu, m in zip(COUNTER_MUTATIONS,
+                                                                               reg[f"a7.count.{name}.mut"]))
+        for name, (d, x, ph, ins, ov) in ((n, reg[f"a7.count.{n}"]) for n in COUNTER_CASES))
+        + f"; ca r8: tổng chỉ số nếu cộng mọi lượt vào u32 = {reg['a7.count.r8.sum']:,} > {U32_MAX:,}, byte khung "
+          f"{reg['a7.count.r8.frame']:,} B, buffer chỉ số bản ghi {reg['a7.count.r8.inst']:,} B")
+
+# --- A.8 bảng sinh "kịch bản × bất biến" (fix8, review r8: mâu thuẫn giữa các mục của chính kế hoạch) -------------------
+# Mỗi hàng: (mã, nhãn, cảnh, tuỳ chọn của `simulate_scene`, khung đọc, mục kế hoạch dùng hàng này). Số của D1–D4, D2',
+# I-F3 (a), bảng kỳ vọng 6.2 và ngân sách 7.2/7.3 ghim vào các ô của bảng này (`PINS`); bảng in nguyên văn ở 7.4.
+A8_ROWS = (
+    ("H1.1", "H1, khung 1", "H1", {}, 1, "D2"),
+    ("H1.2", "H1, khung 2", "H1", {}, 2, "D3"),
+    ("H1.3", "H1, khung 3", "H1", {}, 3, "D1"),
+    ("H1t.2", "H1 sau một khung chỉ có path đầu, khung 2", "H1", {"lone_first": True}, 2, "3.1 mục 0"),
+    ("H1t.3", "H1 sau một khung chỉ có path đầu, khung 3", "H1", {"lone_first": True}, 3, "D1"),
+    ("H2.1", "H2, khung 1", "H2", {}, 1, "D2, D2'"),
+    ("H2.2", "H2, khung 2", "H2", {}, 2, "D3"),
+    ("H2.3", "H2, khung 3", "H2", {}, 3, "D1, T1"),
+    ("H2.off", "H2, kho tắt", "H2", {"mode": "off"}, 3, "D2, D2', T1-f3"),
+    ("H3.1", "H3, khung 1", "H3", {}, 1, "D2, D2'"),
+    ("H3.2", "H3, khung 2", "H3", {}, 2, "D3"),
+    ("H3.3", "H3, khung 3", "H3", {}, 3, "D1, T1"),
+    ("S1", "S1 (H3 cuộn), khung 3", "H3", {"mode": "scroll"}, 3, "D4, T2"),
+    ("H4.1", "H4, khung 1", "H4", {}, 1, "D2, D2'"),
+    ("H4.2", "H4, khung 2", "H4", {}, 2, "D3"),
+    ("H4.3", "H4, khung 3", "H4", {}, 3, "D1, T1'"),
+    ("L0", "list không path, khung 3", "L0", {}, 3, "I-F3 (a), D8"),
+)
+A8_COLUMNS = ("tải lên path (B)", "Δ`instance_bytes` path (B)", "buffer path tạo", "mục kho sau khung",
+              "byte kho sau khung (B)", "lời gọi vẽ path", "`main`: tải lên / buffer / lời gọi", "I-F3 (a)")
+A8_FIELDS = ("upload", "instance", "buffers", "entries", "store", "calls")
+A8_MUTATIONS = (("convert_keeps_history",), ("convert_keeps_entry",), ("convert_keeps_history", "convert_keeps_entry"))
+
+
+def a8_rows(mutation=None):
+    """Bảng: mã → (sáu số của HEAD, ba số của `main`, I-F3 (a) áp dụng). I-F3 (a) áp cho list không path trên bộ vẽ mà
+    kho chưa từng có mục (sửa review r8 mục 3); trong phạm vi đó bộ đếm của HEAD phải bằng `main` (kiểm ở `main()`)."""
+    table = {}
+    for code, _, scene, opts, frame, _ in A8_ROWS:
+        rows = simulate_scene(scene, frame, mutation=mutation, checked=mutation is None, **opts)
+        r, m = rows[frame - 1], main_frame(scene)
+        applies = SCENES[scene][0] == 0 and all(x["entries"] == 0 and x["store"] == 0 for x in rows)
+        table[code] = tuple(r[k] for k in A8_FIELDS) + (m["upload"], m["buffers"], m["calls"], applies)
+    return table
+
+
+def a8_lines(table):
+    """Bảng markdown (in ở phụ lục A và chép nguyên văn ở 7.4; `--check` so cả hai)."""
+    lines = ["| Kịch bản (bộ vẽ offscreen, ngân sách đủ) | Mục | " + " | ".join(A8_COLUMNS) + " |",
+             "|---|---|" + "---:|" * 7 + "---|"]
+    for code, label, _, _, _, item in A8_ROWS:
+        row = table[code]
+        head = " | ".join(vi_int(x) for x in row[:6])
+        lines.append(f"| {label} (`{code}`) | → {item} | {head} | {vi_int(row[6])} / {row[7]} / {row[8]} | "
+                     f"{'có: bằng `main`' if row[9] else 'không (list có path)'} |")
+    return lines
+
+
+def part_a8(out, reg):
+    out.append("## A.8 Bảng sinh kịch bản × bất biến (simulate_scene, cùng hàm với A.2 và A.6; chép ở 7.4)")
+    table = a8_rows()
+    for code, row in table.items():
+        reg[f"a8.{code}"] = row
+    out.extend(a8_lines(table))
+    ab = {name: tuple(r["entries"] for r in simulate_scene(name, 5, ab=True)) for name in B9_HIT_SCENES}
+    for name, seq in ab.items():
+        reg[f"a8.ab.{name}"] = seq
+    out.append("- resident_len khung 1..5 theo kịch bản 6.2 (khung 4 sau thu hồi mọi mục rảnh, khung 5 sau áp lực "
+               "Hidden): " + "; ".join(f"{name} {', '.join(str(x) for x in seq)}" for name, seq in ab.items()))
+    for mu in A8_MUTATIONS:
+        bad = a8_rows(mu if len(mu) > 1 else mu[0])
+        changed = [(code, A8_FIELDS[k], table[code][k], bad[code][k]) for code, _, _, _, _, _ in A8_ROWS
+                   for k in range(len(A8_FIELDS)) if table[code][k] != bad[code][k]]
+        name = "+".join(mu)
+        reg[f"a8.mut.{name}"] = (len(changed), changed[0][:2] if changed else None)
+        out.append(f"- đột biến {name}{' (luật fix7)' if len(mu) > 1 else ''}: đổi {len(changed)} ô: "
+                   + "; ".join(f"{code} {field} {old:,} → {new:,}" for code, field, old, new in changed))
 
 
 def registered():
@@ -2115,6 +2379,7 @@ def registered():
     part_a5(out, reg)
     part_a6(out, reg)
     part_a7(out, reg)
+    part_a8(out, reg)
     return out, reg
 
 
@@ -2170,10 +2435,12 @@ EXPECTED = {
     "a6.order.codex": (0, 4_194_304, True), "a6.order.mut_caught": 4, "a6.order.total": 12,
     "a6.path_free": ((True, True, 4_194_304), (False, True, 4_194_304), (True, True, 0), (True, True, 4_194_304),
                      (False, True, 4_194_304)),
-    "a6.convert": tuple((name, (("drawn",), ("promoted",), ("resident",)),
-                         (((), 0), (("A",), 4_194_304), (("A",), 4_194_304)))
-                        for name in ("chuyển ở khung 1", "chuyển ở khung 2", "chuyển ở khung 1 và 2")),
-    "a6.convert.mut": ("thao tác 1 (khung 1, chuyển A)", None, "thao tác 1 (khung 1, chuyển A)"),
+    "a6.convert": (("chuyển ở khung 1", (("drawn",), ("drawn",), ("promoted",)),
+                    (((), 0), ((), 0), (("A",), 4_194_304))),
+                   ("chuyển ở khung 2", (("drawn",), ("promoted",), ("drawn",)), (((), 0), ((), 0), ((), 0))),
+                   ("chuyển ở khung 1 và 2", (("drawn",), ("drawn",), ("drawn",)), (((), 0), ((), 0), ((), 0)))),
+    "a6.convert.mut": (("thao tác 1 (khung 1, chuyển A)", None), (None, "thao tác 3 (khung 2, chuyển A)"),
+                       ("thao tác 1 (khung 1, chuyển A)", None)),
     "a6.cap.case": (("drawn", "drawn", "drawn"), ("promoted", "promoted", "drawn")),
     "a6.cap.case_mut": "thao tác 2 (khung 1, vẽ C)", "a6.cap.mut": 32, "a6.cap.promoted": 730, "a6.cap.skipped": 161,
     "a6.r3.ledger_mut": 8_388_608,
@@ -2244,6 +2511,33 @@ EXPECTED = {
     "a7.lim.runs": 6_000, "a7.lim.diverged": 1_342, "a7.lim.wrong_first": 0, "a7.lim.later_stricter": 310,
     "a7.lim.bad": 0, "a7.lim.main_drops": 1_515, "a7.lim.head_drops": 1_107, "a7.lim.main_more": 820,
     "a7.lim.mut.no_buffer_limit": 912, "a7.lim.mut.limit_skips_conversion": 132,
+    # Fix8 (review r8 mục 4): bộ đếm của `BatchPlan`.
+    "a7.count.r8": (70_173, 0, 0, 70_173, None), "a7.count.r8.mut": (70_173, None), "a7.count.r8.sum": 4_295_008_638,
+    "a7.count.r8.frame": 2_526_228, "a7.count.r8.inst": 280_692,
+    "a7.count.index_u32": (1, 1, 2**31, 1, None), "a7.count.index_u32.mut": (None, 2),
+    "a7.count.index_u32_edge": (2, 0, 2**32 - 1, 2, None), "a7.count.index_u32_edge.mut": (None, None),
+    # Fix8 (review r8): bảng sinh A.8 = (tải lên, Δinstance, buffer, mục kho, byte kho, lời gọi; main: tải lên, buffer,
+    # lời gọi; I-F3 (a) áp dụng).
+    "a8.H1.1": (154_400, 154_400, 2, 0, 0, 1, 154_400, 2, 1, False),
+    "a8.H1.2": (154_400, 154_400, 2, 0, 0, 1, 154_400, 2, 1, False),
+    "a8.H1.3": (154_400, 154_400, 2, 0, 0, 1, 154_400, 2, 1, False),
+    "a8.H1t.2": (155_656, 154_400, 4, 0, 0, 1, 154_400, 2, 1, False),
+    "a8.H1t.3": (154_400, 154_400, 2, 0, 0, 1, 154_400, 2, 1, False),
+    "a8.H2.1": (166_076, 166_076, 3, 0, 0, 1, 206_072, 2, 1, False),
+    "a8.H2.2": (166_076, 36, 3, 1, 166_040, 1, 206_072, 2, 1, False),
+    "a8.H2.3": (36, 36, 1, 1, 166_040, 1, 206_072, 2, 1, False),
+    "a8.H2.off": (166_076, 166_076, 3, 0, 0, 1, 206_072, 2, 1, False),
+    "a8.H3.1": (426_892, 426_892, 3, 0, 0, 1, 517_904, 2, 1, False),
+    "a8.H3.2": (426_892, 36, 3, 1, 426_856, 1, 517_904, 2, 1, False),
+    "a8.H3.3": (36, 36, 1, 1, 426_856, 1, 517_904, 2, 1, False),
+    "a8.S1": (426_892, 426_892, 3, 0, 0, 1, 517_904, 2, 1, False),
+    "a8.H4.1": (129_200, 129_200, 3, 0, 0, 100, 154_400, 2, 100, False),
+    "a8.H4.2": (129_200, 3_600, 201, 100, 125_600, 100, 154_400, 2, 100, False),
+    "a8.H4.3": (3_600, 3_600, 1, 100, 125_600, 100, 154_400, 2, 100, False),
+    "a8.L0": (0, 0, 0, 0, 0, 0, 0, 0, 0, True),
+    "a8.ab.H1": (0, 0, 0, 0, 0), "a8.ab.H2": (0, 1, 1, 0, 0), "a8.ab.H3": (0, 1, 1, 0, 0), "a8.ab.H4": (0, 100, 100, 0, 0),
+    "a8.mut.convert_keeps_history": (2, ("H1.2", "upload")), "a8.mut.convert_keeps_entry": (4, ("H1t.2", "entries")),
+    "a8.mut.convert_keeps_history+convert_keeps_entry": (10, ("H1.2", "upload")),
 }
 
 def vi_int(n):
@@ -2271,6 +2565,15 @@ I, M, MIBF = vi_int, vi_mega, vi_mib
 
 def D(digits):
     return lambda x: vi_dec(x, digits)
+
+
+def C(k):
+    """Ô thứ `k` của một hàng bảng A.8, viết kiểu Việt."""
+    return lambda row: vi_int(row[k])
+
+
+def J(seq):
+    return ", ".join(vi_int(x) for x in seq)
 
 
 # Số ghim ở thân bài (ngoài phụ lục A), THEO HÀNG (sửa review r4 mục 4: bản trước chỉ kiểm chuỗi số có ở đâu đó trong
@@ -2367,14 +2670,34 @@ PINS = (
     ("tổng dưới trần 8 MiB: khung 2 nâng đúng", "{m} B mỗi lưới, tổng dưới trần 8 MiB: khung 2 nâng đúng {f} path đầu",
      {"m": ("a5.tri_mesh", I), "f": ("a5.tri_first", I)}),
     ("path còn lại);", "{r} path còn lại);", {"r": ("a5.tri_rest", I)}),
-    ("| D1 |", "H2 {f2} B, H3 {f3} B, H4 {f4} B. H1 (lượt nhiều path): như `main`, {h1} B",
-     {"f2": ("a2.H2.frame", I), "f3": ("a2.H3.frame", I), "f4": ("a2.H4.frame", I), "h1": ("a2.H1.today", I)}),
-    ("| D2 | Khung không thường trú", "H2 {l2}, H3 {l3}, H4 {l4} B; 3 buffer path mỗi lớp. H1: {h1} B",
-     {"l2": ("a2.H2.layout", I), "l3": ("a2.H3.layout", I), "l4": ("a2.H4.layout", I), "h1": ("a2.H1.today", I)}),
-    ("| D3 |", "H2 {o2}, H3 {o3}, H4 {o4} B; +2 `buffers_created` mỗi path nâng lên (H4: {n})",
-     {"o2": ("a2.H2.once", I), "o3": ("a2.H3.once", I), "o4": ("a2.H4.once", I),
-      "n": ("a2.H4.p", lambda x: vi_int(2 * x))}),
-    ("| D4 | Cảnh S1", "Δ`instance_bytes` = {x} B mỗi khung", {"x": ("a2.H3.layout", I)}),
+    # D1–D4 (fix8, review r8): mọi số ghim vào ô của bảng sinh A.8 (7.4), cùng nguồn với A.2 và A.6.
+    ("| D1 |", "Δ`buffers_created` do path = {b} mỗi lớp (bản ghi instance; hôm nay {mb}); byte đỉnh/chỉ số path tải "
+     "lên = {z}; Δ`instance_bytes` do path = 36·P: H2 {f2} B, H3 {f3} B, H4 {f4} B; kho H2 {e2} mục, H4 {e4} mục. H1 "
+     "(lượt nhiều path): như `main`, {h1} B và {h1b} buffer mỗi khung, kho {h1e} mục",
+     {"b": ("a8.H2.3", C(2)), "mb": ("a8.H2.3", C(7)), "z": ("a8.H2.3", lambda r: vi_int(r[0] - r[1])),
+      "f2": ("a8.H2.3", C(1)), "f3": ("a8.H3.3", C(1)), "f4": ("a8.H4.3", C(1)), "e2": ("a8.H2.3", C(3)),
+      "e4": ("a8.H4.3", C(3)), "h1": ("a8.H1.3", C(1)), "h1b": ("a8.H1.3", C(2)), "h1e": ("a8.H1t.3", C(3))}),
+    ("| D2 | Khung không thường trú", "H2 {l2}, H3 {l3}, H4 {l4} B; {b} buffer path mỗi lớp (`main` {mb}); kho {e} "
+     "mục. H1: {h1} B, {h1b} buffer, kho {h1e} mục",
+     {"l2": ("a8.H2.1", C(1)), "l3": ("a8.H3.1", C(1)), "l4": ("a8.H4.1", C(1)), "b": ("a8.H2.1", C(2)),
+      "mb": ("a8.H2.1", C(7)), "e": ("a8.H2.off", C(3)), "h1": ("a8.H1.1", C(1)), "h1b": ("a8.H1.1", C(2)),
+      "h1e": ("a8.H1.1", C(3))}),
+    ("| D3 |", "H2 {o2}, H3 {o3}, H4 {o4} B; +2 `buffers_created` mỗi path nâng lên (H4: {n}; buffer path của khung: "
+     "H2 {b2}, H4 {b4}). H1: kho {h1e} mục, {h1} B, {h1b} buffer",
+     {"o2": ("a8.H2.2", C(4)), "o3": ("a8.H3.2", C(4)), "o4": ("a8.H4.2", C(4)),
+      "n": ("a2.H4.p", lambda x: vi_int(2 * x)), "b2": ("a8.H2.2", C(2)), "b4": ("a8.H4.2", C(2)),
+      "h1e": ("a8.H1.2", C(3)), "h1": ("a8.H1.2", C(1)), "h1b": ("a8.H1.2", C(2))}),
+    ("| D3 |", "khung chuyển nâng rồi thả một mục: {tu} B tải lên, {tb} buffer; khung sau {te} mục",
+     {"tu": ("a8.H1t.2", C(0)), "tb": ("a8.H1t.2", C(2)), "te": ("a8.H1t.3", C(3))}),
+    ("| D4 | Cảnh S1", "kho {e} mục, 0 buffer thường trú; Δ`instance_bytes` = {x} B mỗi khung, {b} buffer path",
+     {"e": ("a8.S1", C(3)), "x": ("a8.S1", C(1)), "b": ("a8.S1", C(2))}),
+    ("| D8 | List không path", "(bảng 7.4: {u} B, {b} buffer path, {e} mục kho, bằng `main`)",
+     {"u": ("a8.L0", C(0)), "b": ("a8.L0", C(2)), "e": ("a8.L0", C(3))}),
+    ("  - (a) **list không path** trên bộ vẽ mà kho chưa từng có mục",
+     "khung 1 của H2 trên bộ vẽ đó tốn {l} B và {b} buffer path, `main` {ml} B và {mb} buffer",
+     {"l": ("a8.H2.1", C(0)), "b": ("a8.H2.1", C(2)), "ml": ("a8.H2.1", C(6)), "mb": ("a8.H2.1", C(7))}),
+    ("cảnh ngoài nhóm \"ngân sách\": 0, P', P', 0, 0", "(H1 {h1}; H2, H3 {h2}; H4 {h4}; A.8)",
+     {"h1": ("a8.ab.H1", J), "h2": ("a8.ab.H2", J), "h4": ("a8.ab.H4", J)}),
     ("| D5 |", "công path = **{u}** đơn vị (bản sao `A_x` = {ax}, phần đếm cặp {rest})",
      {"u": ("a1.10000.u_x2", I), "ax": ("a1.10000.a_x", I), "rest": ("a1.10000.rest", I)}),
     ("| D7 | Nét UI", "= {r} lưới `Round/Round`; {r2} lưới `Miter/Butt` chỉ báo", {"r": ("a4.round", I), "r2": ("a4.round", I)}),
@@ -2382,8 +2705,8 @@ PINS = (
     ("| T1 | Δ`encode_ns` và Δ`upload_ns` (cảnh − nền)", "byte tải lên còn {f2}× / {f3}×", {"f2": ("a2.H2.frame_ratio", D(5)), "f3": ("a2.H3.frame_ratio", D(5))}),
     ("| T1' |", "byte path còn {fr}×", {"fr": ("a2.H4.frame_ratio", D(4))}),
     ("| T2 |", "A.2: byte {r}×", {"r": ("a2.H3.ratio", D(3))}),
-    ("| D2' |", "(H2 {l2}, H3 {l3}, H4 {l4} B)",
-     {"l2": ("a2.H2.layout", I), "l3": ("a2.H3.layout", I), "l4": ("a2.H4.layout", I)}),
+    ("| D2' |", "(H2 {l2}, H3 {l3}, H4 {l4} B), {b} buffer path mỗi lớp",
+     {"l2": ("a8.H2.off", C(1)), "l3": ("a2.H3.layout", I), "l4": ("a2.H4.layout", I), "b": ("a8.H2.off", C(2))}),
     ("| T1-f3 |", "(byte {r2}× / {r3}×, A.2;", {"r2": ("a2.H2.ratio", D(3)), "r3": ("a2.H3.ratio", D(3))}),
     ("| R-F8 |", "({r} lưới `Round/Round`; bản đầu đếm sai 180)", {"r": ("a4.round", I)}),
     ("**Q-F8** `PATH_GPU_BYTES` = 8 MiB", "H2 và H3 thường trú cùng lúc dùng {mib} MiB", {"mib": ("a2.held.H2H3", MIBF)}),
@@ -2393,6 +2716,12 @@ PINS = (
     ("chiều. A.7: ca biên theo bố cục và", "và {runs} lượt với `L` ngẫu nhiên (lượt có HEAD khắt khe hơn ở khác biệt đầu "
      "tiên: {wf};", {"runs": ("a7.lim.runs", I), "wf": ("a7.lim.wrong_first", I)}),
     ("nhỏ (khung 1, vẽ C) và ở", "và ở {n}/{s} hạt giống;", {"n": ("a6.cap.mut", I), "s": ("a6.seeds", I)}),
+    # Fix8 (review r8 mục 4): bộ đếm của `BatchPlan`.
+    ("**Bộ đếm của `BatchPlan` và chỉ số `u32`**", "H3 thường trú ({i} chỉ số) vẽ {d} lần trong một lớp: cộng mọi "
+     "lượt vào bộ đếm `u32` như `push` hôm nay cho {s}", {"i": ("a2.H3.i", I), "d": ("a7.count.r8", C(0)),
+                                                         "s": ("a7.count.r8.sum", I)}),
+    ("A.7 ca `r8`:", "byte khung {f} B, buffer chỉ số bản ghi {b} B", {"f": ("a7.count.r8.frame", I),
+                                                                  "b": ("a7.count.r8.inst", I)}),
 )
 
 # Số sai đã sửa, không được còn ở bất cứ đâu trong kế hoạch: tổng 600 khung thường trú cũ tính `một lần + mỗi khung · k`
@@ -2454,6 +2783,30 @@ def pin_mutations(body):
     return caught, total, codex
 
 
+A8_BEGIN, A8_END = "<!-- bảng sinh A.8: bắt đầu -->", "<!-- bảng sinh A.8: hết -->"
+
+
+def a8_body(text):
+    """Bảng chép ở 7.4 (giữa hai dấu); None khi thiếu dấu."""
+    if A8_BEGIN not in text or A8_END not in text:
+        return None
+    return text[text.index(A8_BEGIN) + len(A8_BEGIN):text.index(A8_END)].strip("\n").split("\n")
+
+
+def a8_table_mutations(body_lines, want):
+    """Đột biến tự động của bảng 7.4 (review r8): đổi chữ số cuối của TỪNG số trong từng hàng (bản sao trong bộ nhớ);
+    mỗi bản phải khác bảng sinh. Trả (bắt, tổng)."""
+    import re
+    caught = total = 0
+    for n, line in enumerate(body_lines):
+        for m in re.finditer(r"\d[\d.]*", line):
+            mutated = list(body_lines)
+            mutated[n] = line[:m.start()] + bump(m.group()) + line[m.end():]
+            total += 1
+            caught += mutated != want
+    return caught, total
+
+
 def plan_sections():
     text = PLAN.read_text(encoding="utf-8")
     start = text.index("## Phụ lục A")
@@ -2463,13 +2816,16 @@ def plan_sections():
 
 
 def pin_line():
-    """Dòng đầu ra của phép đột biến số ghim (chỉ khi `--check`: cần đọc kế hoạch)."""
-    _, body, _ = plan_sections()
+    """Dòng đầu ra của phép đột biến số ghim và của bảng 7.4 (chỉ khi `--check`: cần đọc kế hoạch)."""
+    text, body, _ = plan_sections()
     caught, total, codex = pin_mutations(body)
     fields = sum(len(f) for _, _, f in PINS)
+    want = a8_lines({code: EXPECTED[f"a8.{code}"] for code, *_ in A8_ROWS})
+    t_caught, t_total = a8_table_mutations(a8_body(text) or [], want)
     return (f"- số ghim theo hàng: {len(PINS)} hàng, {fields} trường; đột biến chủ ý (đổi chữ số cuối của từng số trong "
             f"đúng hàng của nó, bản sao trong bộ nhớ): bắt {caught}/{total}; ví dụ review r4 (H2 của D2 thành 999.999): "
-            f"bắt: {codex}"), caught == total and codex
+            f"bắt: {codex}; bảng 7.4 (bảng sinh A.8): đổi từng số, bắt {t_caught}/{t_total}"), (
+        caught == total and codex and t_caught == t_total > 0)
 
 
 def check_plan(lines):
@@ -2480,6 +2836,10 @@ def check_plan(lines):
         diff = [(n, a, b) for n, (a, b) in enumerate(zip(block, lines)) if a != b][:3]
         errs.append(f"khối đầu ra của phụ lục A khác đầu ra mô hình ({len(block)} so {len(lines)} dòng; {diff})")
     errs += check_pins(body)
+    a8 = a8_body(text)
+    want = [line for line in lines if line.startswith("|")]
+    if a8 != want:
+        errs.append("bảng 7.4 khác bảng sinh A.8 (chép lại từ đầu ra mô hình)")
     for stale in STALE:
         if stale in text:
             errs.append(f"kế hoạch còn số cũ {stale}")
@@ -2552,13 +2912,51 @@ def main():
                                (False, True, 4 * MIB)):
         errs.append("ca list không path: trong phạm vi phải như kho tắt, ngoài phạm vi (cửa sổ, hay offscreen sau "
                     "render Err không read_back, ngân sách sát) phải khác")
-    # Review r7 mục 2: chuyển sang lượt nhiều path không đổi lịch sử, không thả mục vừa nâng; đột biến convert_forgets
-    # bị bắt ở chính phép chuyển khi khoá vừa được ghi (khung 1).
-    want = (("drawn",), ("promoted",), ("resident",))
-    if any(o != want or a[1] != (("A",), 4 * MIB) for _, o, a in reg["a6.convert"]) or not (
-            reg["a6.convert.mut"][0] == reg["a6.convert.mut"][2] == "thao tác 1 (khung 1, chuyển A)"):
-        errs.append("ca chuyển lượt: phải vẽ → nâng lên → dùng mục, mục A ở lại sau khung 2; đột biến convert_forgets "
-                    "phải bị bắt ở phép chuyển của khung 1")
+    # Fix8 (review r8 chặn): phép chuyển xoá khoá mà chính lần nhận chỗ đó ghi vào `cur` và thả mục vừa nâng hay đang
+    # dùng; mỗi đột biến (giữ khoá, giữ mục) bị bắt ở chính phép chuyển của ca tương ứng.
+    d, pr, none = ("drawn",), ("promoted",), ((), 0)
+    want = {"chuyển ở khung 1": ((d, d, pr), (none, none, (("A",), 4 * MIB)),
+                                 ("thao tác 1 (khung 1, chuyển A)", None)),
+            "chuyển ở khung 2": ((d, pr, d), (none, none, none), (None, "thao tác 3 (khung 2, chuyển A)")),
+            "chuyển ở khung 1 và 2": ((d, d, d), (none, none, none), ("thao tác 1 (khung 1, chuyển A)", None))}
+    if tuple((n, o, a) for n, (o, a, _) in want.items()) != reg["a6.convert"] or tuple(
+            m for _, _, m in want.values()) != reg["a6.convert.mut"]:
+        errs.append("ca chuyển lượt: khoá rời cur và mục bị thả ở phép chuyển (H1 không bao giờ nâng); mỗi đột biến "
+                    "convert_keeps_* phải bị bắt ở phép chuyển của ca tương ứng")
+    # A.2 = A.6 = A.8 (review r8 mục 2): cùng `simulate_scene`; kiểm chéo với công thức độc lập của 3.1 (byte theo phân
+    # loại cuối) và với D1–D3: lượt nhiều path (H1) 0 mục, byte và buffer như `main` ở mọi khung, kể cả sau khung chuyển.
+    for name, (p, v, i, own) in B9_HIT_SCENES.items():
+        rows = [reg[f"a8.{name}.{f}"] for f in (1, 2, 3)]
+        if own:
+            mesh = 8 * v + INDEX_BYTES * i
+            want = ((mesh + LONE_RECORD * p, mesh + LONE_RECORD * p, 3, 0, 0, p),
+                    (mesh + LONE_RECORD * p, LONE_RECORD * p, 1 + 2 * p, p, mesh, p),
+                    (LONE_RECORD * p, LONE_RECORD * p, 1, p, mesh, p))
+            if tuple(r[:6] for r in rows) != want or reg[f"a2.{name}.once"] != mesh:
+                errs.append(f"{name}: bảng A.8 khác công thức 3.1 (8·V + 4·I + 36·P, rồi 36·P; +2 buffer mỗi mục)")
+        elif any(r[:6] != (r[6], r[6], 2, 0, 0, 1) for r in rows + [reg["a8.H1t.3"]]):
+            errs.append(f"{name}: lượt nhiều path phải như main và kho 0 mục ở mọi khung (D1–D3)")
+    if reg["a8.H1t.2"][3:5] != (0, 0) or reg["a8.H1t.2"][2] != 4:
+        errs.append("H1 sau khung đứng riêng: khung chuyển nâng rồi thả đúng một mục (+2 buffer), sau khung 0 mục")
+    for code, row in ((c, reg[f"a8.{c}"]) for c, *_ in A8_ROWS):
+        if row[9] and row[:6] != (row[6], row[6], row[7], 0, 0, row[8]):
+            errs.append(f"I-F3 (a): hàng {code} trong phạm vi mà bộ đếm khác main")
+        if row[9] != (code == "L0"):
+            errs.append(f"I-F3 (a): phạm vi sai ở hàng {code} (chỉ list không path trên bộ vẽ chưa từng có mục kho)")
+    if not (reg["a8.ab.H1"] == (0,) * 5 and all(reg[f"a8.ab.{n}"] == (0, p, p, 0, 0)
+                                                for n, (p, _, _, own) in B9_HIT_SCENES.items() if own)):
+        errs.append("6.2: resident_len khung 1..5 phải là 0, P', P', 0, 0 (H1: 0 mọi khung)")
+    fix7 = reg["a8.mut.convert_keeps_history+convert_keeps_entry"]
+    if not (all(reg[f"a8.mut.{'+'.join(mu)}"][0] > 0 for mu in A8_MUTATIONS) and fix7[1] == ("H1.2", "upload")):
+        errs.append("A.8: mỗi đột biến của phép chuyển phải đổi ít nhất một ô; luật fix7 phải đổi hàng H1 khung 2 (D3)")
+    # Review r8 mục 4: bộ đếm vật lý không tràn ở ca r8; đột biến bị bắt ở đúng path 70.173 và path 2.
+    r8, r8m = reg["a7.count.r8"], reg["a7.count.r8.mut"]
+    if not (r8[2] == 0 and r8[4] is None and r8m == (R8_DRAWS, None)
+            and reg["a7.count.r8.sum"] > U32_MAX >= COUNTER_CASES["r8"][0][2] * (R8_DRAWS - 1)
+            and reg["a7.count.index_u32"][:2] == (1, 1) and reg["a7.count.index_u32.mut"] == (None, 2)
+            and reg["a7.count.index_u32_edge"][:3] == (2, 0, U32_MAX) and reg["a7.count.index_u32_edge"][4] is None):
+        errs.append("bộ đếm BatchPlan: ca r8 không được tràn; resident_counts_indices tràn đúng ở path 70.173; chặn "
+                    "u32 loại path thứ hai ở ca index_u32, nhận đúng biên u32::MAX; no_count_check tràn")
     # Review r7 mục 4: trần ứng viên tham số hoá.
     if not (reg["a6.cap.case"] == (("drawn",) * 3, ("promoted", "promoted", "drawn"))
             and reg["a6.cap.case_mut"] == "thao tác 2 (khung 1, vẽ C)" and reg["a6.cap.skipped"] > 0
