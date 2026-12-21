@@ -98,10 +98,12 @@ MUTATIONS = [
      "let _ = ink;"),
     ("M12", "PL-25: lùi sau dựng đếm lại lá (không trả hạch toán về bản chụp trước lần dựng đầu)", LAYER,
      """        let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
-        let ink = inner""",
+        #[cfg(test)]
+        let squeeze = hooks::squeeze(replay.is_some());""",
      """        let before = None;
         let _ = replay;
-        let ink = inner"""),
+        #[cfg(test)]
+        let squeeze = hooks::squeeze(replay.is_some());"""),
     ("M13", "Viewport trong lớp bị bỏ mà không đếm", DRAW,
      """                self.layer_counts.nested_skipped += 1;
                 self.record_leaf(build, || None);
@@ -126,19 +128,20 @@ MUTATIONS = [
     # Codex layerb4-r1 (fix1): hạch toán khi phát lại.
     ("M18", "r1-1: dựng lại không về bản chụp trước lần dựng đầu (stop và chẩn đoán tính trùng)", LAYER,
      """        let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
-        self.acct.pending_instance += reserved;""",
+        #[cfg(test)]
+        let reserved = reserved + hooks::squeeze(replay.is_some());""",
      """        let before = None;
         let _ = replay;
-        self.acct.pending_instance += reserved;"""),
+        #[cfg(test)]
+        let reserved = reserved + hooks::squeeze(replay.is_some());"""),
     ("M19", "r1-2: chẩn đoán của lần phát lại bị ghi đè bằng giá trị trước nó", LAYER,
-     """        let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
-        if let Some(before) = before {""",
+     "        let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));\n",
      """        let kept = replay.map(|_| self.acct.diagnostics);
         let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
         if let Some(d) = kept {
             self.acct.diagnostics = d;
         }
-        if let Some(before) = before {"""),
+"""),
     ("M20", "r1-3: cull sau dựng (L6) không hoàn trả stop của khung", LAYER,
      """                self.refund_frame_stops(&mark);
                 self.layer_counts.culled += 1;""",
@@ -214,30 +217,44 @@ MUTATIONS = [
      "    let _ = has_text;\n    let glyphs = !system.layout_spans(source, &text.style, "
      "&crate::text::spans_for_draw(source, &text.spans), scale).is_empty();\n"
      "    Some((estimate, glyphs || source.len() < text.text.len()))"),
-    # Codex layerb4-r6 (fix6): cache glyph chạm trần khi phát lại; L3 đếm nội dung lồng. fix7 (r7 mục 1) đổi cách sửa
-    # r6-1: đường không phát lại giữ cổng của `main`, lần phát lại đếm số mục của lần dựng đầu (`replay_entries`). M38,
-    # M39 viết lại theo mã mới; M39 cũ (`atlas_full` không khôi phục) tương đương sau fix7: cờ không còn ở cổng, và lần
-    # phát lại gặp lại các glyph mà lần dựng đầu từ chối nên tự đặt lại cờ (nhật ký layerb4-fix7).
-    ("M38", "r6-1: cổng cache đầy của lần phát lại theo số mục thật (bỏ cả chữ lần dựng đầu đã vẽ)", TEXT,
-     "        let entries = self.replay_entries.unwrap_or(self.slots.len());",
-     "        let entries = self.slots.len();"),
-    ("M39", "r7-1: lần phát lại tra glyph đã nạp mà không nâng số mục của lần dựng đầu (vẽ chữ lần dựng đầu đã bỏ)",
-     TEXT,
-     "            self.replay_reach(cached.order);\n            return cached.slot;",
-     "            return cached.slot;"),
+    # Codex layerb4-r6 (fix6): cache glyph chạm trần khi phát lại; L3 đếm nội dung lồng. fix8 (r8 mục 1) thiết kế lại
+    # cache glyph khi phát lại: lần phát lại lùi cache glyph (mục chèn sau lúc chụp sang `stale`) và bộ xếp atlas về bản
+    # chụp, nên mọi quyết định của nó là của đường `main` từ trạng thái lúc chụp; `replay_entries` (fix7) bỏ. M38, M39,
+    # M41, M43 viết lại theo mã mới (cùng lớp lỗi), M44–M47 thêm.
+    ("M38", "r6-1/r8-1: lần phát lại không lùi cache glyph (cổng và trần tính từ trạng thái lần dựng bị bỏ để lại)", TEXT,
+     "            let kept = cached.order < *entries;",
+     "            let kept = cached.order < *entries || cached.order >= *entries;"),
+    ("M39", "r8-1: mốc lùi lệch một mục (như `max(order + 1)`: giữ mục đầu tiên lần dựng bị bỏ chèn)", TEXT,
+     "            let kept = cached.order < *entries;",
+     "            let kept = cached.order <= *entries;"),
     ("M40", "r6-2: lớp cull ở L3 không đếm nội dung lồng", LAYER,
      "self.layer_counts.nested_skipped += nested_skipped(",
      "let _ = nested_skipped("),
     # Codex layerb4-r7 (fix7).
-    ("M41", "r7-1: đường không lớp đòi thêm cờ atlas_full ở cổng cache đầy (như fix6)", TEXT,
-     "        if entries >= MAX_CACHE_ENTRIES {",
-     "        if (self.replay_entries.is_some() || self.atlas_full) && entries >= MAX_CACHE_ENTRIES {"),
+    ("M41", "r7-1: cổng cache đầy đòi thêm cờ atlas_full (đổi đường không lớp, như fix6)", TEXT,
+     "        if self.slots.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
+     "        if self.atlas_full && self.slots.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n"
+     "            self.texts_skipped"),
     ("M42", "r7-2: tính biên nội dung trước khi cull L2 (dàn chữ của lớp ngoài vùng vẽ)", LAYER,
      "        if opacity != OpacityClass::Zero && facts.geometry().skd.is_some() {",
      "        if opacity != OpacityClass::Zero {"),
     ("M43", "r7-5: lần phát lại bỏ qua cache glyph (tải lại glyph)", TEXT,
      "        if let Some(&cached) = self.slots.get(&key) {",
-     "        if let Some(&cached) = self.slots.get(&key).filter(|_| self.replay_entries.is_none()) {"),
+     "        if let Some(&cached) = self.slots.get(&key).filter(|_| self.stale.is_empty()) {"),
+    # Codex layerb4-r8 (fix8).
+    ("M44", "r8-1: bộ xếp atlas không lùi về bản chụp (glyph được cấp chỗ mới)", TEXT,
+     "        self.packer = packer.clone();",
+     "        let _ = packer;"),
+    ("M45", "r8-1: glyph cũ còn sau lần phát lại (`stale` không xoá ở end_replay)", TEXT,
+     "        self.stale.clear();",
+     "        let _ = &self.stale;"),
+    ("M46", "r8-1: ghi sai khối: glyph cũ lấy theo khoá khác (ảnh và chỗ của glyph khác)", TEXT,
+     "            self.stale.remove(&key)",
+     "            self.stale.keys().next().copied().and_then(|other| self.stale.remove(&other))"),
+    ("M47", "r8-1: lần phát lại bỏ cả khối chữ khi chạm trần tính cả glyph cũ của lần bị bỏ", TEXT,
+     "        if self.slots.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
+     "        if self.slots.len() + self.stale.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n"
+     "            self.texts_skipped"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
