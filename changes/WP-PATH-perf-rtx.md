@@ -73,7 +73,7 @@ Những mục sau KHÔNG kết luận được ở đây. Kết luận của ch�
 
 ## 3. Cách chạy (cho PM)
 
-Mọi lệnh chạy trong Git Bash, từ worktree `D:\maconsw\wt\eng-path-rtx` (hay worktree chứa commit đã duyệt).
+Mọi lệnh chạy trong Git Bash, từ worktree `<worktree>` (hay worktree chứa commit đã duyệt).
 
 ### 3.0 Điều kiện máy
 
@@ -130,7 +130,7 @@ bash /d/maconsw/pm/tools/gpu-run.sh /d/maconsw/wt/eng-path-rtx pathb9-rtx-p2 "py
 ```
 
 - Chạy P2 sau khi P1 xong, không cùng lúc. Nên nghỉ 5–10 phút giữa hai lượt để GPU nguội.
-- `gpu-run.sh` lấy `gpu.lock`, đặt `CARGO_TARGET_DIR=<wt>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
+- `gpu-run.sh` lấy `gpu.lock`, đặt biến `MACON_GPU_LOCK` (đường dẫn khoá; driver đọc biến này, thiếu thì từ chối), đặt `CARGO_TARGET_DIR=<wt>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi
   `results/gpu-<tên>.log`, xoá khoá và `target-gpu` khi xong. Driver chỉ đọc tệp khoá (thiếu ⇒ từ chối, mã 2), không
   tạo hay xoá nó.
 - Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.

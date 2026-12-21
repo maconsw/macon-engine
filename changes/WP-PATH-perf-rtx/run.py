@@ -42,7 +42,8 @@ FAKE_BIN = os.path.join(K.HERE, "fake_frame_report.py")
 LINUX_PARSE = os.path.join(REPO, "changes", "WP-PATH-perf", "parse.py")
 FRAME_REPORT_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report.rs")
 FIXTURES_RS = os.path.join(REPO, "crates", "macon-engine", "examples", "frame_report", "path_fixtures.rs")
-DEFAULT_LOCK = "D:/maconsw/pm/gpu.lock"
+# Đường dẫn khoá do công cụ PM đặt qua biến môi trường (không ghi đường dẫn máy cục bộ vào kho); thiếu thì driver từ chối.
+DEFAULT_LOCK = os.environ.get("MACON_GPU_LOCK", "")
 # Tiến trình build/bench mà 7.1 "Máy" không cho chạy song song (tên ảnh của Windows, so không phân biệt hoa thường).
 OTHERS = ["cargo.exe", "rustc.exe", "clippy-driver.exe", "rustdoc.exe", "frame_report.exe", "link.exe",
           "lld-link.exe", "rust-lld.exe"]
