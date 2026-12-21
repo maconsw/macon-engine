@@ -20,7 +20,8 @@ viên) áp đúng chữ ADR 0015, không chờ; Q-P6-PM (chuyển nhóm `OVERFLO
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
-ra mô hình theo đúng ô bảng/đoạn, không chép tay. "đọc mã wgpu" = mã nguồn `wgpu-31.0.1` trong `~/.cargo/registry`.
+ra mô hình: bảng số là bảng sinh (`<!-- model:table … -->`, so toàn văn), số trong văn xuôi là số ghim theo đúng
+ô/đoạn và token nguyên vẹn; không chép tay. "đọc mã wgpu" = mã nguồn `wgpu-31.0.1` trong `~/.cargo/registry`.
 "chưa đo: cần home1" = bước đo ghi ở 7. Mọi `tệp:dòng` dưới `crates/macon-engine/src/` đọc ở `2518887` trừ chỗ ghi
 `1f99b1f` hoặc `b662e3f`; giữa hai mốc đầu, `main` đổi `gpu/context.rs`, `gpu/draw.rs`, `gpu/retained/policy.rs`,
 `resource/mod.rs` (dòng dẫn trong các tệp đó có thể lệch vài dòng ở `1f99b1f`, chưa dò lại từng chỗ).
@@ -80,6 +81,7 @@ ra mô hình theo đúng ô bảng/đoạn, không chép tay. "đọc mã wgpu" 
 Mô hình (tính, A.1) cho thấy độ lớn, **không** phải số đo; cây ngẫu nhiên của mô hình là phân bố tự đặt, không đại diện
 giao diện thật.
 
+<!-- model:table scenes -->
 | Cảnh (A.1) | Hôm nay (Σ ô) | A1 (một pass mỗi cha) | A1 + A2 (tách) | Pass (một / tách) |
 |---|---|---|---|---|
 | S20 (20 lớp anh em 600 × 450 px, gốc 1 mẫu) | 21.600.000 | 21.600.000 | 1.080.000 | 21 / 40 |
@@ -87,6 +89,7 @@ giao diện thật.
 | S10x2 (10 lớp 400 × 300 px, mỗi lớp một con 200 × 150 px) | 6.000.000 | 4.920.000 | 600.000 | 21 / 30 |
 | 16.687 cây ngẫu nhiên: byte so hôm nay, trung bình (p50) | 1 | 0,834 (0,845) | 0,775 (0,777) | pass ×1,414 (p50 ×1,471, lớn nhất ×1,781) |
 | Như trên, chính sách SP (3.2.4: tách chỉ khi giảm byte) | 1 | — | 0,772 (p50 0,772); chọn tách ở 67,3 % ca | pass ×1,350 |
+<!-- /model:table -->
 
 ## 3. Thiết kế
 
@@ -326,6 +329,21 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
 | B2-16 | Chẩn đoán bề mặt `held_over_budget` | `gpu/surface.rs:258`, `:269` | `gpu_over_budget(gpu_bytes_held())` | dẫn xuất (B2-1) | `gpu_over_budget` ⊕ `resource/mod.rs:430-432` | như B2-1 |
 | B2-17 | Chỉ test: `path_room_base` (`gpu/draw.rs:300-305`), ghi chú attachment `#[cfg(test)]` (`gpu/draw.rs:740-746`), `Gpu::pool_bytes` (`gpu/context.rs:831-837`) | như cột trái | `held_without_scene()`, `gpu_bytes_held()`; `pool_bytes` đọc `targets.*` | hai cái đầu dẫn xuất; `pool_bytes` giữ (đối chiếu I-L1) | `path_room_base` ⊕ `gpu/draw.rs:300-305` | — |
 | — | Sổ riêng của kho texture (`textures.rs:214-245`: `pending_release` của kho) | `gpu/textures.rs` | không đọc byte pool | ngoài B2 (một sổ chung là B3, Q-P4) | — | — |
+
+  Bảng `texture_budget` (sinh từ A.4; kỳ vọng của mô hình viết tay từ `gpu/context.rs:739`, Codex r4): trạng thái
+  có một ô lớp đã thả mà GPU chưa xong (`pending_release`) và `R`; ngân sách bằng hoặc thấp hơn phần cố định + pool
+  cho 0, không âm.
+
+<!-- model:table texture_budget -->
+| `max_gpu_bytes` (B) | cố định + `total` (B) | so với phần giữ | `texture_budget` (B) |
+|---|---|---|---|
+| 40.000.000 | 9.974.400 | lớn hơn | 30.025.600 |
+| 9.974.401 | 9.974.400 | lớn hơn | 1 |
+| 9.974.400 | 9.974.400 | bằng | 0 |
+| 9.974.399 | 9.974.400 | thấp hơn | 0 |
+| 600.000 | 9.974.400 | thấp hơn | 0 |
+| 0 | 9.974.400 | thấp hơn | 0 |
+<!-- /model:table -->
 
   Trước lượt sửa này kế hoạch phủ B2-1..B2-3 (B2-2 với `scene` sai khi `R` đang `Pending(HeldGrant)`); **sáu** nơi tự
   tính byte pool hay byte "được trả" ngoài ba hàm đó bị bỏ sót: B2-4, B2-5 (Codex r3) và B2-6..B2-9 (tìm ra khi lập
@@ -668,10 +686,23 @@ khung, không có ở các khung mà fallback đổi. Khi lớp chỉ vừa nế
 `R` chờ GPU vẫn tính), mất `R` (đường D, rồi F khi `hard_fits` cho tạo lại). Sau **mỗi** khung kiểm: (1) damage chứa mọi
 vùng có ảnh đổi so với khung trước, kể cả vùng chỉ đổi vì fallback vào/ra; (2) `R` sau khung (nếu còn) bằng ảnh dựng đầy
 đủ của khung (oracle); (3) sau mỗi lần cấp (lớp, `R`), byte tính lại từ mảng ô (gồm `pending_release`) không vượt ngân
-sách. Kết quả A.4 (từng khung ở khối A.4): (a): dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; (b):
+sách. Kết quả A.4 (từng khung: bảng sinh ngay dưới): (a): dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; (b):
 dãy 8 khung, chất lượng `FfFFffFF`, fallback vào 2 lần, ra 2 lần; ba phép kiểm đúng ở mọi khung của cả hai. Ba đột biến
 đỏ đúng phép kiểm (A.3): "damage không mở rộng khi fallback đổi" (PP-38, nhãn `[QC damage]`), "retained target không đổi
 khi fallback đổi" (PP-39, nhãn `[QC retained]`) và "phép nhận chỗ của lớp bỏ vế `R`" (PP-41, nhãn `[QC trần cứng]`).
+
+<!-- model:table qc -->
+| Khung | Thu hồi ô rảnh cuối khung | GPU xong cuối khung | Damage ứng dụng | (a) lớp | (a) `R` | (a) đường | (a) damage | (b) lớp | (b) `R` | (b) đường | (b) damage | Byte tính trước submit |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | có | không | 0–7 | Full | tạo | F | 0–7 | Full | tạo | F | 0–7 | 10.374.400 |
+| 1 | không | có | ∅ | fallback | có | P | 2–4 | fallback | thả | D | 0–7 | 10.374.400 |
+| 2 | không | có | ∅ | Full | có | P | 2–4 | Full | tạo | F | 0–7 | 10.374.400 |
+| 3 | có | không | 0 | Full | có | P | 0 | Full | có | P | 0 | 10.374.400 |
+| 4 | không | không | ∅ | fallback | có | P | 2–4 | fallback | thả | D | 0–7 | 10.374.400 |
+| 5 | không | có | 6 | fallback | có | P | 6 | fallback | không | D | 0–7 | 10.374.400 |
+| 6 | có | có | ∅ | Full | có | P | 2–4 | Full | tạo | F | 0–7 | 10.374.400 |
+| 7 | không | có | ∅ | Full | có | C | ∅ | Full | có | C | ∅ | 10.374.400 |
+<!-- /model:table -->
 
 Test Rust (GPU, offscreen có `R` qua `OffscreenConfig::with_retained_target`, so ảnh đọc lại sau mỗi khung với ảnh của bộ
 vẽ thứ hai không `R` dựng đầy đủ cùng khung, và damage của bản ghi khung với vùng ảnh đổi): pa2b
@@ -940,28 +971,48 @@ phí lớn nhất", "lịch sai" của ca hai phần tử, và hai đột biến
 
 ### A.3 `check_plan.py`: đối chiếu số của kế hoạch
 
-Lệnh (từ gốc repo): `python3 -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py`. Chạy lại ba mô hình (timeout tiến
-trình con: 900 s, 1.800 s, 600 s; quá ⇒ mã thoát 1), in đầu ra, rồi kiểm: (1) khối A.1, A.2 và A.4 trùng từng dòng đầu
-ra, và mọi dòng đầu ra khớp đúng một mẫu của bộ phân tích (không bỏ sót dòng; danh sách sự kiện "hai phần tử" đọc bằng
-`ast.literal_eval` với mọi id, số sự kiện phân tích = số mô hình in); khối thiếu (tiêu đề hay rào mã bị xoá) là một lệch
-có báo lỗi, không ném ngoại lệ; (2) mỗi số ghim trong bảng `pins` nằm **đúng chỗ**: ô bảng neo bằng nhãn hàng và tiêu đề
-cột (bảng mục 2, P-C1, P-C3, P-C4, P-C9, P-C12, pa2b, pa3b, N-P1, N-P2, N-P6, N-R1, Q-P1, Q-P10) hoặc đoạn neo bằng tiền
-tố (Q-L1, 3.2.2, 3.2.4, "Kiểm của B2", điều kiện (a) của nhóm `OVERFLOW`, "Đọc" của A.1, I-R3, I-R5, giá của lịch,
-3.4.3, kịch bản QC 6.8, hằng số `T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`), trong một mẫu câu chứa số, mẫu xuất hiện **đúng một
-lần** trong ô/đoạn (số đúng ở cột khác không cứu được số sai); (3) `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và
-`RETRY_AFTER_FRAMES` (`gpu/retained/policy.rs`) khớp số kế hoạch dẫn, cảnh đo S8 tách ≤ `MAX_TIMED_PASSES`; ba ca âm của
-oracle `pool_model.py` đều bị cả hai chế độ bắt; ca Codex r3 của A.4, phủ trạng thái của sổ và kịch bản QC (N ≥ 6, vào ≥
-2, ra ≥ 2) đúng; tập dòng bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0; (4) đột biến chủ
-ý: ca âm tính của Codex r2 (cột "Hôm nay" của S20 thành 999), ca xoá tiêu đề A.1, đổi **từng** số ghim (kể cả số trong
-nhãn hàng; giá trị không có chữ số thì đổi hoa/thường) và một số mỗi dòng của khối nguyên văn trong bản sao tài liệu
-trong bộ nhớ, mỗi đột biến phải đỏ; chín đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của
-`ledger_model.py` (mỗi nơi đọc B2, "bỏ bão hoà" của `texture_budget` và ba đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s. Một đột biến
-mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của bất biến mà đột
-biến nhắm tới (vd. `[I-R6 hai phần tử]`, `[B2 hard_fits]`); lỗi khác (`SyntaxError`, `NameError`, lỗi khởi động) là
-"không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex r3). Tự kiểm bộ
-phân loại: mỗi mô hình có hai đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ", và đầu ra của đột biến đầu
-với nhãn sai phải là "bắt sai phép kiểm". Lệch hoặc đột biến sống ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch thì thêm
-dòng vào `pins`.
+Lệnh (từ gốc repo): `python3 -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py` (`--saved DIR`: đọc `DIR/pool.txt`,
+`DIR/retry.txt`, `DIR/ledger.txt` thay vì chạy ba mô hình; chỉ để thử nhanh, không phải lượt kiểm hợp lệ). Chạy lại ba
+mô hình (timeout tiến trình con: 900 s, 1.800 s, 600 s; quá ⇒ mã thoát 1), in đầu ra, rồi kiểm. Thiết kế lại ở lượt r4
+sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; r3: đột biến tính mọi mã thoát ≠ 0; r4: số ghim so
+**chuỗi con**, nên `N_RETRY_MAX = 6` đổi thành `60` vẫn qua):
+
+1. **Khối nguyên văn.** A.1, A.2 và A.4 trùng từng dòng đầu ra; mọi dòng đầu ra khớp đúng một mẫu của bộ phân tích
+   (không bỏ sót dòng; danh sách sự kiện "hai phần tử" đọc bằng `ast.literal_eval` với mọi id); khối thiếu (tiêu đề hay
+   rào mã bị xoá) là một lệch có báo lỗi, không ném ngoại lệ.
+2. **Bảng sinh.** Bảng mà mọi ô số là số tính được do hàm `gen_*` của `check_plan.py` sinh từ đầu ra mô hình, đặt giữa
+   `<!-- model:table TÊN -->` … `<!-- /model:table -->`; phép kiểm so **toàn bộ** văn bản khối (đầu bảng, mọi hàng, mọi
+   cột), không ghim từng ô. Ba bảng: `scenes` (mục 2, A.1), `texture_budget` (3.3.4, A.4), `qc` (6.8, A.4). Khối lạ,
+   thiếu, trùng, dấu mở/đóng lệch cặp đều đỏ. Sửa bảng sinh: sửa hàm `gen_*` hoặc mô hình, rồi chép lại khối, không sửa
+   tay.
+3. **Quét bảng viết tay.** Mọi bảng markdown khác (ngoài khối mã, ngoài bảng sinh) có chữ số phải nằm trong
+   `TABLE_EXEMPT` kèm lý do (bảng văn xuôi: số là tên mục, tệp:dòng, tên bước, câu nguyên văn); không thì đỏ. Ô thuần số
+   trong bảng miễn là đỏ (trừ mẫu được phép của bảng, `TABLE_ALLOW`: số mục), miễn không còn khớp bảng nào là đỏ.
+4. **Số ghim trong văn xuôi** (đoạn, hoặc ô của bảng miễn): neo bằng tiền tố đoạn hoặc nhãn hàng + tiêu đề cột (P-C1,
+   P-C3, P-C4, P-C9, P-C12, pa2b, pa3b, N-P1, N-P2, N-P6, N-R1, Q-P1, Q-P10; Q-L1, 3.2.2, 3.2.4, "Kiểm của B2", điều kiện
+   (a) của nhóm `OVERFLOW`, "Đọc" của A.1, I-R3, I-R5, giá của lịch, 3.4.3, kịch bản QC 6.8, hằng số
+   `T_MIN`/`N_RETRY_MAX`/`SEEN_MAX`); mẫu câu chứa số xuất hiện **đúng một lần** trong ô/đoạn; và mỗi giá trị là **token
+   nguyên vẹn** (`token_ok`): ký tự kề hai bên không là chữ số, chữ cái, `_`, cũng không là dấu `.`/`,` nối tiếp chữ số
+   (dấu chấm nghìn, dấu phẩy thập phân), nên `6` trong `60`, `16`, `6.5` hay `6,5` đều đỏ.
+5. **Hằng số và phủ.** `MAX_TIMED_PASSES` (`gpu/frame_timer.rs`) và `RETRY_AFTER_FRAMES` (`gpu/retained/policy.rs`) khớp
+   số kế hoạch dẫn, cảnh đo S8 tách ≤ `MAX_TIMED_PASSES`; ba ca âm của oracle `pool_model.py` đều bị cả hai chế độ bắt;
+   ca Codex r3 của A.4, phủ trạng thái của sổ và kịch bản QC (mỗi phương án Q-P15: N ≥ 6, vào ≥ 2, ra ≥ 2) đúng; tập dòng
+   bảng R-E = `ROWS` của mô hình = nhãn của dòng "phủ dòng R-E", mỗi dòng > 0.
+6. **Đột biến tự động** trên bản sao tài liệu trong bộ nhớ: với **mỗi** số ghim, **mỗi** ô có chữ số của bảng sinh và
+   số cuối **mỗi** dòng của khối nguyên văn, ba loại: nối thêm một chữ số (`6` → `60`), đổi một chữ số, bỏ một chữ số;
+   mỗi đột biến phải đỏ, báo số bị bắt theo nhóm và loại. Ca hồi quy: Codex r4 (`N_RETRY_MAX = 6` → `60`; in kèm kết quả
+   của phép so chuỗi con cũ, phải "xanh" để chứng tỏ ca tái hiện đúng lỗi), Codex r2 (ô "Hôm nay" của S20 thành 999), xoá
+   tiêu đề A.1, thêm một bảng số viết tay không miễn, xoá dấu đóng của một bảng sinh: mỗi ca phải đỏ đúng loại lỗi.
+7. **Đột biến mô hình.** Chín đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của `ledger_model.py` (mỗi
+   nơi đọc B2, "bỏ bão hoà" của `texture_budget` và ba đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
+   Một đột biến mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của
+   bất biến mà đột biến nhắm tới (vd. `[I-R7 damage]`, `[B2 texture_budget]`); lỗi khác (`SyntaxError`, `NameError`, lỗi
+   khởi động) là "không hợp lệ", nhãn khác là "bắt sai phép kiểm", treo là "sống": cả ba đều làm `check_plan` đỏ (Codex
+   r3). Tự kiểm bộ phân loại: mỗi mô hình có hai đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ", và đầu ra
+   của đột biến đầu với nhãn sai phải là "bắt sai phép kiểm".
+
+Lệch, đột biến sống hay ca hồi quy xanh ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch: bảng số ⇒ bảng sinh mới (hàm
+`gen_*` + khối có dấu); số trong văn xuôi ⇒ dòng mới trong `pins`.
 
 Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt r3 kết thúc 2026-12-21 08:11 UTC, một lượt gate tuần tự
 (`set -o pipefail`): cổng của repo (không đổi mã Rust) `cargo fmt --check`, `cargo clippy --workspace --all-targets

@@ -1,17 +1,25 @@
-# Đối chiếu số trong changes/WP-LAYER-POOL.md với đầu ra của hai mô hình và với hằng số trong mã. Cục bộ, không ghi tệp.
+# Đối chiếu số trong changes/WP-LAYER-POOL.md với đầu ra của ba mô hình và với hằng số trong mã. Cục bộ, không ghi tệp.
 # Chạy từ gốc repo: python -I -X utf8 changes/WP-LAYER-POOL-model/check_plan.py [--saved DIR]
-# (`--saved DIR`: đọc DIR/pool.txt và DIR/retry.txt, đầu ra đã lưu của hai mô hình, thay vì chạy lại; chỉ để thử nhanh
-# phần đối chiếu văn bản, không phải lượt kiểm hợp lệ.)
+# (`--saved DIR`: đọc DIR/pool.txt, DIR/retry.txt và DIR/ledger.txt, đầu ra đã lưu của ba mô hình (`pool_model.py`,
+# `retry_model.py`, `ledger_model.py`), thay vì chạy lại; chỉ để thử nhanh phần đối chiếu văn bản và đột biến, không phải
+# lượt kiểm hợp lệ.)
 #
-# Vì sao có tệp này: các vòng review trước lặp cùng một loại lỗi (số trong kế hoạch lệch với mô hình, bảng R-E lệch với
-# mã mô hình). Mọi số "tính" trong kế hoạch phải nằm trong bảng PINS dưới đây hoặc trong khối nguyên văn A.1/A.2. Tệp này
-# chạy lại hai mô hình (có timeout), in đầu ra, rồi kiểm:
-#  (1) khối A.1/A.2 trùng từng dòng đầu ra; mọi dòng đầu ra đều được bộ phân tích nhận (không bỏ sót dòng/sự kiện);
-#  (2) mỗi số ghim nằm ĐÚNG chỗ: ô bảng (neo bằng nhãn hàng và tiêu đề cột) hoặc đoạn văn (neo bằng tiền tố), trong một
-#      mẫu câu chứa số, và mẫu đó xuất hiện ĐÚNG MỘT lần trong ô/đoạn (số trùng ở cột khác không cứu được số sai);
-#  (3) hằng số kế hoạch dẫn khớp mã; tập dòng của bảng R-E trùng tập nhãn mô hình đếm, mỗi dòng chạy ≥ 1 lần;
-#  (4) đột biến chủ ý: đổi TỪNG số ghim (và một số mỗi dòng của khối nguyên văn) trong bản sao tài liệu trong bộ nhớ
-#      ⇒ phép kiểm phải đỏ; đột biến mô hình retry (chạy `--fixed-only` trên mã đã sửa trong bộ nhớ, có timeout) ⇒ phải đỏ.
+# Vì sao có tệp này: các vòng review lặp cùng một lớp lỗi (số trong kế hoạch lệch mô hình; bộ kiểm có lỗ: r2 `w in
+# text`, r3 đột biến tính mọi mã thoát ≠ 0, r4 pin so CHUỖI CON nên `N_RETRY_MAX = 6` đổi thành `60` vẫn qua). Thiết kế
+# (lượt r4):
+#  (1) khối nguyên văn A.1/A.2/A.4 trùng từng dòng đầu ra; mọi dòng đầu ra khớp đúng một mẫu của bộ phân tích;
+#  (2) BẢNG SINH: mọi bảng mà mọi ô số là số tính được do hàm `gen_*` sinh từ đầu ra mô hình, đặt giữa
+#      `<!-- model:table TÊN -->` … `<!-- /model:table -->`; so TOÀN BỘ văn bản khối (đầu bảng, mọi hàng, mọi cột);
+#  (3) QUÉT BẢNG: mọi bảng markdown khác (ngoài khối mã, ngoài bảng sinh) có chữ số phải nằm trong `TABLE_EXEMPT` kèm
+#      lý do (bảng văn xuôi), không thì đỏ; ô thuần số trong bảng miễn là đỏ; miễn không còn khớp bảng nào là đỏ;
+#  (4) SỐ GHIM trong văn xuôi (đoạn hoặc ô của bảng miễn): neo bằng tiền tố đoạn hoặc nhãn hàng + tiêu đề cột, mẫu câu
+#      xuất hiện ĐÚNG MỘT lần trong ô/đoạn, và mỗi giá trị là TOKEN NGUYÊN VẸN (`token_ok`: không dính chữ số/chữ cái,
+#      không dính dấu chấm nghìn/phẩy thập phân nối tiếp chữ số);
+#  (5) hằng số kế hoạch dẫn khớp mã; tập dòng bảng R-E = nhãn mô hình đếm, mỗi dòng ≥ 1 lần;
+#  (6) ĐỘT BIẾN TỰ ĐỘNG trên bản sao tài liệu trong bộ nhớ: với MỖI số ghim, MỖI ô có chữ số của bảng sinh và số cuối
+#      mỗi dòng khối nguyên văn: nối thêm một chữ số, đổi một chữ số, bỏ một chữ số ⇒ phải đỏ (báo theo loại); ca hồi quy
+#      Codex r4 (`N_RETRY_MAX = 6` → `60`) phải đỏ; đột biến mô hình chạy trên mã đã sửa trong bộ nhớ, chỉ tính "bị bắt"
+#      khi `AssertionError` mang đúng nhãn.
 # Lệch hoặc đột biến sống ⇒ mã thoát 1.
 import ast
 import os
@@ -286,8 +294,187 @@ def place(template, values):
     return out + pieces[-1], offs
 
 
-def evaluate(doc, pins, blocks, rows_model):
-    """Trả (số phép kiểm, [vấn đề], [vị trí số ghim])."""
+def token_ok(s, lo, hi):
+    """`s[lo:hi]` là token NGUYÊN VẸN: ký tự kề hai bên không là chữ số/chữ cái/`_`, cũng không là `.`/`,` nối tiếp một
+    chữ số (dấu chấm nghìn, dấu phẩy thập phân): `6` trong `60`, `16`, `6.5`, `1.6`, `6,5` hay `x6` đều sai (Codex r4)."""
+    def bad(c, nxt):
+        return c.isalnum() or c == '_' or (c in '.,' and nxt is not None and nxt.isdigit())
+    if lo > 0 and bad(s[lo - 1], s[lo - 2] if lo >= 2 else None):
+        return False
+    if hi < len(s) and bad(s[hi], s[hi + 1] if hi + 1 < len(s) else None):
+        return False
+    return True
+
+
+# ---- (2) bảng sinh ----
+GEN_RE = re.compile(r'^( *)<!-- model:table ([\w-]+) -->\n(.*?)\n\1<!-- /model:table -->$', re.S | re.M)
+
+
+def md_table(head, rows):
+    return (['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)]
+            + ['| ' + ' | '.join(row) + ' |' for row in rows])
+
+
+def gen_scenes(p, r, lg):
+    """Bảng cảnh của mục 2 (A.1): byte Σ ô hôm nay, A1, A1 + A2 và số pass của ba cảnh cố định, rồi cây ngẫu nhiên."""
+    rows = []
+    for label, key in (('S20 (20 lớp anh em 600 × 450 px, gốc 1 mẫu)', 'S20'),
+                       ('S20, gốc 4 mẫu (path ở lớp chính)', 'S20 gốc 4 mẫu'),
+                       ('S10x2 (10 lớp 400 × 300 px, mỗi lớp một con 200 × 150 px)', 'S10x2')):
+        a, c = p[(key, 'single')], p[(key, 'split')]
+        split = vn_int(c['exact']) + (' (không tách, P-C3)' if c['passes'] == a['passes'] else '')
+        rows.append([label, vn_int(a['now']), vn_int(a['exact']), split, '%d / %d' % (a['passes'], c['passes'])])
+    se, sx, pr = p['single_exact'], p['split_exact'], p['pass_ratio']
+    rows.append(['%s cây ngẫu nhiên: byte so hôm nay, trung bình (p50)' % vn_int(p['cases']), '1',
+                 '%s (%s)' % (vn_dec(se['mean']), vn_dec(se['p50'])), '%s (%s)' % (vn_dec(sx['mean']), vn_dec(sx['p50'])),
+                 'pass ×%s (p50 ×%s, lớn nhất ×%s)' % (vn_dec(pr['mean']), vn_dec(pr['p50']), vn_dec(pr['max']))])
+    rows.append(['Như trên, chính sách SP (3.2.4: tách chỉ khi giảm byte)', '1', '—',
+                 '%s (p50 %s); chọn tách ở %s %% ca' % (vn_dec(p['sp_byte']['mean']), vn_dec(p['sp_byte']['p50']),
+                                                       vn_pct(p['sp_pick'])),
+                 'pass ×%s' % vn_dec(p['sp_pass']['mean'])])
+    return md_table(['Cảnh (A.1)', 'Hôm nay (Σ ô)', 'A1 (một pass mỗi cha)', 'A1 + A2 (tách)', 'Pass (một / tách)'], rows)
+
+
+def gen_texture_budget(p, r, lg):
+    """Bảng `texture_budget` của 3.3.4 (A.4, Codex r4): ngân sách lớn hơn, bằng, thấp hơn phần cố định + pool."""
+    rows = [[vn_int(b), vn_int(h), rel, vn_int(v)] for b, h, rel, v in lg['texture_budget']]
+    return md_table(['`max_gpu_bytes` (B)', 'cố định + `total` (B)', 'so với phần giữ', '`texture_budget` (B)'], rows)
+
+
+def gen_qc(p, r, lg):
+    """Bảng QC nhiều khung của 6.8 (A.4): mỗi khung, hai phương án Q-P15."""
+    a, b = lg['qc_frame']['a'], lg['qc_frame']['b']
+    rows = []
+    for fa, fb in zip(a, b):
+        assert fa[:4] == fb[:4] and fa[8] == fb[8], (fa, fb)
+        k, ev, done, app = fa[:4]
+        rows.append([str(k), 'có' if ev == '1' else 'không', 'có' if done == '1' else 'không', app]
+                    + ['Full' if fa[4] == 'F' else 'fallback', fa[5], fa[6], fa[7]]
+                    + ['Full' if fb[4] == 'F' else 'fallback', fb[5], fb[6], fb[7], vn_int(fa[8])])
+    return md_table(['Khung', 'Thu hồi ô rảnh cuối khung', 'GPU xong cuối khung', 'Damage ứng dụng', '(a) lớp', '(a) `R`',
+                     '(a) đường', '(a) damage', '(b) lớp', '(b) `R`', '(b) đường', '(b) damage',
+                     'Byte tính trước submit'], rows)
+
+
+GENERATED = {'scenes': gen_scenes, 'texture_budget': gen_texture_budget, 'qc': gen_qc}
+
+
+def render(name, lines, indent=''):
+    return '\n'.join(indent + x for x in ['<!-- model:table %s -->' % name] + lines + ['<!-- /model:table -->'])
+
+
+def check_generated(text, gen):
+    """Mỗi khối sinh đúng một lần và trùng TOÀN BỘ văn bản sinh; khối lạ, thiếu, trùng, dấu lệch cặp đều là lỗi."""
+    problems, found = [], {}
+    for m in GEN_RE.finditer(text):
+        found.setdefault(m.group(2), []).append(m)
+    # Dấu là dòng riêng (thụt lề được); dấu nhắc trong văn xuôi (giữa dấu `) không tính.
+    opened = len(re.findall(r'^ *<!-- model:table ', text, re.M))
+    closed = len(re.findall(r'^ *<!-- /model:table -->', text, re.M))
+    if opened != closed or opened != sum(len(v) for v in found.values()):
+        problems.append('bảng sinh: %d dấu mở, %d dấu đóng, %d khối khớp cặp' % (opened, closed,
+                                                                             sum(len(v) for v in found.values())))
+    for name in sorted(set(found) | set(gen)):
+        ms = found.get(name, [])
+        if name not in gen:
+            problems.append('bảng sinh lạ %r' % name)
+            continue
+        if len(ms) != 1:
+            problems.append('bảng sinh %r xuất hiện %d lần (phải 1)' % (name, len(ms)))
+            continue
+        want = render(name, gen[name], ms[0].group(1)).split('\n')
+        got = ms[0].group(0).split('\n')
+        if want != got:
+            line0 = text.count('\n', 0, ms[0].start()) + 1
+            i = next(i for i in range(max(len(want), len(got)))
+                     if (want[i] if i < len(want) else None) != (got[i] if i < len(got) else None))
+            problems.append('bảng sinh %r dòng %d: kế hoạch %r / mô hình %r'
+                            % (name, line0 + i, got[i] if i < len(got) else None, want[i] if i < len(want) else None))
+    return problems
+
+
+# ---- (3) bảng viết tay ----
+# Khoá = ô đầu của hàng thân đầu (cắt 24 ký tự). Mỗi bảng viết tay có chữ số phải ở đây kèm lý do: bảng văn xuôi (số là
+# tên mục, tệp:dòng, tên bước/đột biến, câu nguyên văn), số tính trong ô của chúng kiểm bằng số ghim có neo (4). Bảng mới
+# có chữ số mà không sinh, không miễn ⇒ đỏ; ô thuần số trong bảng miễn ⇒ đỏ (số tính phải ở bảng sinh), trừ ô khớp mẫu
+# được phép của bảng đó (`TABLE_ALLOW`: số mục như `3.1, 3.2.4`).
+SEC_REF = r'\d+(\.\d+)+(, \d+(\.\d+)+)*'
+TABLE_ALLOW = {'Q-P1': SEC_REF}
+TABLE_EXEMPT = {
+    'P-C1': 'mâu thuẫn nguồn, văn xuôi; số tính có neo (P-C1, P-C3, P-C4, P-C9, P-C12)',
+    'Sổ pool': 'hiện trạng mã, văn xuôi; số là tệp:dòng',
+    '`Viewport`': 'ánh xạ loại, văn xuôi; số là tệp:dòng ADR',
+    'B2-1': 'nơi đọc, công thức, tệp:dòng đối chiếu Strix, văn xuôi; ca số ở bảng sinh `texture_budget`',
+    '`Ok`': 'máy trạng thái, văn xuôi (`n = 0`, tên dòng R-E)',
+    'P1': 'bảng R-E, văn xuôi; tập dòng = `ROWS` của mô hình (kiểm riêng)',
+    '**pa0**': 'bước và test, văn xuôi; số tính có neo (pa2b, pa3b)',
+    'pa0': 'điều kiện bắt đầu: tên bước và quyết định',
+    'PP-1': 'kit đột biến, văn xuôi (tên đột biến, tên test)',
+    '#174': 'điều kiện đóng issue: tên issue, bước, đột biến',
+    'N-P1': 'ngân sách, văn xuôi; số tính có neo (N-P1, N-P2, N-P6, N-R1)',
+    'RP-1': 'rủi ro, văn xuôi',
+    'Q-P1': 'quyết định nguyên văn của chủ dự án, văn xuôi; số tính có neo (Q-P1, Q-P10)',
+    'Q-P6-PM': 'quyết định PM, văn xuôi',
+    'Q-P6-PM (xác nhận)': 'điểm còn chờ, văn xuôi',
+    'Tách pass cha 4 mẫu (att': 'nợ kỹ thuật, văn xuôi',
+}
+NUM_CELL_RE = re.compile(r'^[\d\s.,;:()×/+−\-±≈~%]*\d[\d\s.,;:()×/+−\-±≈~%]*$')
+
+
+def cells_of(line):
+    return [c.strip() for c in line.strip().strip('|').split('|')]
+
+
+def hand_tables(text):
+    """Bảng markdown viết tay (ngoài khối mã, ngoài khối sinh): [(dòng đầu, khoá, [hàng thân (ô)])]."""
+    spans = [(m.start(), m.end()) for m in GEN_RE.finditer(text)]
+    lines, out, fence, off, pos = text.split('\n'), [], False, [], 0
+    for ln in lines:
+        off.append(pos)
+        pos += len(ln) + 1
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith('```'):
+            fence = not fence
+        inside = any(a <= off[i] < b for a, b in spans)
+        if (not fence and not inside and s.startswith('|') and i + 1 < len(lines)
+                and re.match(r'^\|[-| :]+\|$', lines[i + 1].strip())):
+            j = i + 2
+            while j < len(lines) and lines[j].strip().startswith('|'):
+                j += 1
+            body = [cells_of(x) for x in lines[i + 2:j]]
+            out.append((i + 1, body[0][0][:24] if body else '', body))
+            i = j
+            continue
+        i += 1
+    return out
+
+
+def check_hand_tables(text, exempt=None):
+    exempt = TABLE_EXEMPT if exempt is None else exempt
+    problems, seen = [], set()
+    for line0, key, body in hand_tables(text):
+        if not any(re.search(r'\d', c) for row in body for c in row):
+            continue
+        if key not in exempt:
+            problems.append('dòng %d: bảng có số viết tay, không sinh từ mô hình, không miễn (ô đầu %r)' % (line0, key))
+            continue
+        seen.add(key)
+        if not exempt[key].strip():
+            problems.append('dòng %d: bảng miễn thiếu lý do (ô đầu %r)' % (line0, key))
+        for n, row in enumerate(body):
+            for c in row:
+                v = re.sub(r'[`*]', '', c).strip()
+                if NUM_CELL_RE.match(v) and not (key in TABLE_ALLOW and re.fullmatch(TABLE_ALLOW[key], v)):
+                    problems.append('dòng %d: ô thuần số %r trong bảng viết tay %r' % (line0 + 2 + n, v, key))
+    for key in sorted(set(exempt) - seen):
+        problems.append('miễn bảng không còn khớp bảng nào: %r' % key)
+    return problems
+
+
+def evaluate(doc, pins, blocks, rows_model, gen, token=True):
+    """Trả (số phép kiểm, [vấn đề], [vị trí số ghim]). `token=False` chỉ để chứng minh ca hồi quy r4 (so chuỗi con)."""
     problems, spans, n = [], [], 0
     for loc, template, values in pins:
         n += 1
@@ -302,6 +489,10 @@ def evaluate(doc, pins, blocks, rows_model):
             if region is not None:
                 i = next(i for i, ln in enumerate(doc.lines) if ln.startswith('|') and ln.startswith(row_prefix))
                 spans += [(doc.starts[i] + a, doc.starts[i] + b) for a, b in row_offs]
+                line = doc.lines[i]
+                for a, b in row_offs:
+                    if token and not token_ok(line, a, b):
+                        problems.append('%s: nhãn hàng %r không là token nguyên vẹn' % (where_txt, line[a:b]))
         if region is None:
             problems.append('không thấy (hoặc không duy nhất) %s' % where_txt)
             continue
@@ -312,6 +503,10 @@ def evaluate(doc, pins, blocks, rows_model):
             problems.append('%s: %r xuất hiện %d lần (phải đúng 1)' % (where_txt, want, len(at)))
             continue
         for a, b in offs:
+            if token and not token_ok(text, at[0] + a, at[0] + b):
+                ctx = text[max(0, at[0] + a - 3):at[0] + b + 3]
+                problems.append('%s: %r của %r không là token nguyên vẹn (%r)' % (where_txt, text[at[0] + a:at[0] + b],
+                                                                                 want, ctx))
             lo, hi = where[at[0] + a], where[at[0] + b - 1]
             assert lo is not None and hi is not None and hi - lo == b - a - 1, (want, a, b)
             spans.append((lo, hi + 1))
@@ -327,6 +522,9 @@ def evaluate(doc, pins, blocks, rows_model):
                 if a != b:
                     problems.append('  dòng %d: kế hoạch %r / mô hình %r' % (i + 1, a, b))
                     break
+    n += 2
+    problems += check_generated(doc.text, gen)
+    problems += check_hand_tables(doc.text)
     # Bảng R-E: tập dòng = tập nhãn mô hình đếm.
     n += 1
     rows_plan = re_rows(doc)
@@ -365,51 +563,71 @@ def code_block(plan_lines, heading):
     return plan_lines[j + 1:k]
 
 
-def bump(s):
-    """Đổi chữ số cuối của `s` (một số định dạng tiếng Việt) thành chữ số khác; giá trị không có chữ số (vd. dãy chất
-    lượng `FfFF…` của QC) thì đổi hoa/thường chữ cái cuối."""
+KINDS = ('nối', 'đổi', 'bỏ')
+
+
+def mutate_value(s, kind):
+    """Đột biến `s` theo loại: nối thêm một chữ số sau chữ số cuối (`6` → `60`, ca Codex r4), đổi chữ số cuối, bỏ chữ số
+    cuối. Giá trị không có chữ số (dãy chất lượng `FfFF…` của QC): nhân đôi, đổi hoa/thường, bỏ chữ cái cuối."""
     digits = [i for i, ch in enumerate(s) if ch.isdigit()]
     if digits:
         k = digits[-1]
-        return s[:k] + str((int(s[k]) + 1) % 10) + s[k + 1:]
-    k = max(i for i, ch in enumerate(s) if ch.isalpha())
-    return s[:k] + s[k].swapcase() + s[k + 1:]
+        new = {'nối': s[k] + '0', 'đổi': str((int(s[k]) + 1) % 10), 'bỏ': ''}[kind]
+    else:
+        k = max(i for i, ch in enumerate(s) if ch.isalpha())
+        new = {'nối': s[k] * 2, 'đổi': s[k].swapcase(), 'bỏ': ''}[kind]
+    return s[:k] + new + s[k + 1:]
 
 
-def mutate_text(text, pins, blocks, rows_model, spans):
-    """Đột biến từng số ghim, rồi một số mỗi dòng của khối nguyên văn. Bị bắt = tập vấn đề khác tập vấn đề của bản gốc
-    (bản gốc đã lệch thì đột biến không được tính là bắt chỉ vì lệch có sẵn). Trả (bắt/tổng số ghim, bắt/tổng khối,
-    sống)."""
-    alive = []
-    caught = 0
-    base_problems = set(evaluate(Doc(text), pins, blocks, rows_model)[1])
-    for lo, hi in spans:
-        doc = Doc(text[:lo] + bump(text[lo:hi]) + text[hi:])
-        if set(evaluate(doc, pins, blocks, rows_model)[1]) != base_problems:
-            caught += 1
-        else:
-            alive.append('số ghim %r ở ký tự %d' % (text[lo:hi], lo))
-    base = Doc(text)
-    bcaught = btotal = 0
+def mutation_sites(text, spans, blocks):
+    """Ba nhóm vị trí đột biến: số ghim (vị trí giá trị), ô có chữ số của bảng sinh (dãy chữ số cuối của ô), số cuối mỗi
+    dòng của khối nguyên văn. Trả {nhóm: [(đầu, cuối, mô tả)]}."""
+    sites = {'số ghim': [(lo, hi, 'số ghim %r ở ký tự %d' % (text[lo:hi], lo)) for lo, hi in spans],
+             'ô bảng sinh': [], 'khối nguyên văn': []}
+    for m in GEN_RE.finditer(text):
+        pos = m.start(3)
+        for line in m.group(3).split('\n'):
+            if not re.match(r'^\s*\|[-|]+\|$', line):
+                for cell in re.finditer(r'(?<=\|)[^|]+(?=\|)', line):
+                    runs = list(re.finditer(r'\d+', cell.group(0)))
+                    if runs:
+                        lo = pos + cell.start() + runs[-1].start()
+                        sites['ô bảng sinh'].append((lo, lo + len(runs[-1].group(0)), 'bảng %s ô %r' % (
+                            m.group(2), cell.group(0).strip())))
+            pos += len(line) + 1
+    doc = Doc(text)
     for heading, _ in blocks:
-        if code_block(base.lines, heading) is None:
-            alive.append('khối nguyên văn %r không có để đột biến' % heading)
+        if code_block(doc.lines, heading) is None:
             continue
-        i = base.lines.index(heading)
-        j = next(k for k in range(i, len(base.lines)) if base.lines[k].startswith('```'))
+        i = doc.lines.index(heading)
+        j = next(k for k in range(i, len(doc.lines)) if doc.lines[k].startswith('```'))
         k = j + 1
-        while not base.lines[k].startswith('```'):
-            m = list(re.finditer(r'\d+', base.lines[k]))
-            if m:
-                btotal += 1
-                lo, hi = base.starts[k] + m[-1].start(), base.starts[k] + m[-1].end()
-                doc = Doc(text[:lo] + bump(text[lo:hi]) + text[hi:])
-                if set(evaluate(doc, pins, blocks, rows_model)[1]) != base_problems:
-                    bcaught += 1
-                else:
-                    alive.append('khối nguyên văn dòng %d' % (k + 1))
+        while not doc.lines[k].startswith('```'):
+            runs = list(re.finditer(r'\d+', doc.lines[k]))
+            if runs:
+                lo = doc.starts[k] + runs[-1].start()
+                sites['khối nguyên văn'].append((lo, lo + len(runs[-1].group(0)), 'khối nguyên văn dòng %d' % (k + 1)))
             k += 1
-    return (caught, len(spans)), (bcaught, btotal), alive
+    return sites
+
+
+def mutate_text(text, pins, blocks, rows_model, gen, spans):
+    """Mọi vị trí × ba loại đột biến. Bị bắt = tập vấn đề khác tập của bản gốc (bản gốc lệch sẵn thì đột biến không được
+    tính là bắt chỉ vì lệch có sẵn). Trả ({nhóm: {loại: (bắt, tổng)}}, [sống])."""
+    base = set(evaluate(Doc(text), pins, blocks, rows_model, gen)[1])
+    report, alive = {}, []
+    for group, sites in mutation_sites(text, spans, blocks).items():
+        report[group] = {}
+        for kind in KINDS:
+            caught = 0
+            for lo, hi, what in sites:
+                doc = Doc(text[:lo] + mutate_value(text[lo:hi], kind) + text[hi:])
+                if set(evaluate(doc, pins, blocks, rows_model, gen)[1]) != base:
+                    caught += 1
+                else:
+                    alive.append('%s (%s): %s' % (group, kind, what))
+            report[group][kind] = (caught, len(sites))
+    return report, alive
 
 
 # Đột biến mô hình: (tên, chuỗi cũ, chuỗi mới, nhãn phép kiểm phải bắt). Mỗi chuỗi cũ phải xuất hiện đúng một lần trong
@@ -612,24 +830,12 @@ def main(argv):
     def para(prefix, template, *values):
         return (('para', prefix), template, list(values))
 
-    T2 = 'Hôm nay (Σ ô)', 'A1 (một pass', 'A1 + A2 (tách)', 'Pass (một / tách)'
     pins = [
         para('- Q-L1 (chủ dự án', 'chênh {} lần ở S20 ({} B so {} B)', str(ratio), vn_int(s20['exact']),
              vn_int(s20s['exact'])),
         para('Theo lớp mô tả, quét tuyến tính', '{} cây × 2 thứ tự', vn_int(p['cases'])),
     ]
-    for row, a, c in (('| S20 (20 lớp anh em', s20, s20s), ('| S20, gốc 4 mẫu', m4, m4s), ('| S10x2 (10 lớp', s10, s10s)):
-        pins += [cell(row, T2[0], '{}', vn_int(a['now'])), cell(row, T2[1], '{}', vn_int(a['exact'])),
-                 cell(row, T2[2], '{}', vn_int(c['exact'])),
-                 cell(row, T2[3], '{} / {}', str(a['passes']), str(c['passes']))]
     pins += [
-        cell('| {} cây ngẫu nhiên', T2[1], '{} ({})', vn_dec(se['mean']), vn_dec(se['p50']), row_values=[vn_int(p['cases'])]),
-        cell('| {} cây ngẫu nhiên', T2[2], '{} ({})', vn_dec(sx['mean']), vn_dec(sx['p50']), row_values=[vn_int(p['cases'])]),
-        cell('| {} cây ngẫu nhiên', T2[3], 'pass ×{} (p50 ×{}, lớn nhất ×{})', vn_dec(pr['mean']), vn_dec(pr['p50']),
-             vn_dec(pr['max']), row_values=[vn_int(p['cases'])]),
-        cell('| Như trên, chính sách SP', T2[2], '{} (p50 {}); chọn tách ở {} % ca', vn_dec(p['sp_byte']['mean']),
-             vn_dec(p['sp_byte']['p50']), vn_pct(p['sp_pick'])),
-        cell('| Như trên, chính sách SP', T2[3], 'pass ×{}', vn_dec(p['sp_pass']['mean'])),
         cell('| P-C1 |', 'Vấn đề', 'S20 giữ một pass mỗi cha cho {} B cả trước', vn_int(s20['exact'])),
         cell('| P-C1 |', 'Vấn đề', 'Số {} B (1,03 MiB) chỉ đạt', vn_int(s20s['exact'])),
         cell('| P-C1 |', 'Vấn đề', 'khung có {} pass thay {}', str(s20s['passes']), str(s20['passes'])),
@@ -698,25 +904,45 @@ def main(argv):
               ('### A.2 `retry_model.py`: lịch theo phần tử (#178)', retry),
               ('### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)', ledger))
     text = open(PLAN, encoding='utf-8').read()
-    n, problems, spans = evaluate(Doc(text), pins, blocks, rows)
+    gen = {name: fn(p, r, lg) for name, fn in GENERATED.items()}
+    n, problems, spans = evaluate(Doc(text), pins, blocks, rows, gen)
+    base = set(problems)
     problems = pre + problems
     n += 6  # phân tích đủ dòng, phủ R-E = ROWS, ba ca chuyển nhóm, ca Codex r3 sổ, phủ trạng thái sổ, QC
     for msg in problems:
         print('LỆCH:', msg)
-    # Ca âm tính của Codex r2: cột "Hôm nay" của S20 thành 999 (số đúng vẫn còn ở cột A1) ⇒ phải đỏ.
-    d0 = Doc(text)
-    s20row = d0.cell('| S20 (20 lớp anh em', T2[0])
-    neg = text[:s20row[0][0]] + ' 999 ' + text[s20row[0][1]:]
-    neg_red = set(evaluate(Doc(neg), pins, blocks, rows)[1]) != set(problems) - set(pre)
-    print('ca âm tính S20 "Hôm nay" = 999: %s' % ('đỏ' if neg_red else 'XANH (lỗi)'))
+    print('bảng sinh: %d (%s), %d dòng thân; bảng viết tay có chữ số: %d, đều miễn có lý do'
+          % (len(gen), ', '.join(sorted(gen)), sum(len(v) - 2 for v in gen.values()),
+             sum(1 for _, _, body in hand_tables(text) if any(re.search(r'\d', c) for row in body for c in row))))
+    checks = []  # (mô tả, đỏ?) của các ca hồi quy/âm tính; mỗi ca phải đỏ
+
+    def red(mutated, want=None):
+        got = set(evaluate(Doc(mutated), pins, blocks, rows, gen)[1])
+        return got != base and (want is None or any(want in m for m in got))
+    # Ca hồi quy Codex r4: `N_RETRY_MAX = 6` → `60` trong đoạn của bảng R-E. So chuỗi con (bộ kiểm r4) cho qua; token
+    # nguyên vẹn phải đỏ.
+    r4 = text.replace('`N_RETRY_MAX = 6`.', '`N_RETRY_MAX = 60`.', 1)
+    assert r4 != text, 'không thấy `N_RETRY_MAX = 6`. trong kế hoạch'
+    sub_base = set(evaluate(Doc(text), pins, blocks, rows, gen, token=False)[1])
+    r4_sub_red = set(evaluate(Doc(r4), pins, blocks, rows, gen, token=False)[1]) != sub_base
+    checks.append(('ca Codex r4 `N_RETRY_MAX = 6` → `60` (so chuỗi con như bản r4: %s)'
+                   % ('đỏ' if r4_sub_red else 'xanh'), red(r4, 'không là token nguyên vẹn')))
+    # Ca âm tính của Codex r2: ô "Hôm nay" của S20 (nay trong bảng sinh) thành 999 ⇒ phải đỏ.
+    s20row = Doc(text).cell('| S20 (20 lớp anh em', 'Hôm nay (Σ ô)')
+    checks.append(('ca âm tính S20 "Hôm nay" = 999',
+                   s20row is not None and red(text[:s20row[0][0]] + ' 999 ' + text[s20row[0][1]:], 'bảng sinh')))
     # Ca xoá tiêu đề khối A.1: phải báo "thiếu khối" có kiểm soát, không ném ngoại lệ.
     gone = text.replace(blocks[0][0] + '\n', '### A.1 (tiêu đề đã xoá)\n', 1)
-    gone_probs = evaluate(Doc(gone), pins, blocks, rows)[1]
-    gone_red = any(m.startswith('thiếu khối nguyên văn') for m in gone_probs)
-    print('ca xoá tiêu đề A.1: %s' % ('đỏ có kiểm soát' if gone_red else 'XANH (lỗi)'))
-    (c1, t1), (c2, t2), alive = mutate_text(text, pins, blocks, rows, spans)
-    print('đột biến số ghim: %d/%d bị bắt' % (c1, t1))
-    print('đột biến khối nguyên văn: %d/%d bị bắt' % (c2, t2))
+    checks.append(('ca xoá tiêu đề A.1 (báo thiếu khối có kiểm soát)', red(gone, 'thiếu khối nguyên văn')))
+    # Bảng số mới viết tay, không sinh, không miễn ⇒ đỏ; dấu đóng của một bảng sinh bị xoá ⇒ đỏ.
+    checks.append(('ca bảng số viết tay mới không miễn',
+                   red(text + '\n| Ca | Byte |\n|---|---|\n| x | 1.080.000 |\n', 'không miễn')))
+    checks.append(('ca xoá dấu đóng bảng sinh', red(text.replace('<!-- /model:table -->', '', 1), 'bảng sinh')))
+    for what, ok in checks:
+        print('%s: %s' % (what, 'đỏ' if ok else 'XANH (lỗi)'))
+    report, alive = mutate_text(text, pins, blocks, rows, gen, spans)
+    for group, kinds in report.items():
+        print('đột biến %s: %s bị bắt' % (group, ', '.join('%s %d/%d' % (k, c, n_) for k, (c, n_) in kinds.items())))
     (c3, t3), (i3, j3), alive3 = mutate_model('retry_model.py', RETRY_MUTANTS, INVALID_MUTANTS, ['--fixed-only'])
     print('đột biến mô hình retry (--fixed-only): %d/%d bị bắt đúng phép kiểm' % (c3, t3))
     print('đột biến không hợp lệ phân loại đúng: %d/%d' % (i3, j3))
@@ -726,7 +952,7 @@ def main(argv):
     alive3 = alive3 + alive4
     for a in alive + alive3:
         print('ĐỘT BIẾN SỐNG:', a)
-    bad = len(problems) + len(alive) + len(alive3) + (0 if neg_red else 1) + (0 if gone_red else 1)
+    bad = len(problems) + len(alive) + len(alive3) + sum(1 for _, ok in checks if not ok)
     print('check_plan: %d phép kiểm, %d số ghim, %d lệch' % (n, len(spans), bad))
     sys.exit(1 if bad else 0)
 
