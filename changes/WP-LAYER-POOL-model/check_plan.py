@@ -380,6 +380,9 @@ RETRY_MUTANTS = [
      '[I-R4 đánh thức lặp]'),
     ('P1 đòi t > last + T_MIN (đánh thức lặp)', 'spaced = self.last is None or t >= self.last + T_MIN',
      'spaced = self.last is None or t > self.last + T_MIN', '[I-R4 đánh thức lặp]'),
+    ('lịch sai: phần tử mới đặt lại n của phần tử khác (PP-15, Codex r3)', "                    self.hit['K2'] += 1\n",
+     "                    self.hit['K2'] += 1\n                    for v in keep.values():\n                        v[0] = 0\n",
+     '[I-R6 hai phần tử]'),
 ]
 
 # Tự kiểm bộ phân loại: đột biến hỏng cú pháp/tên phải được phân loại "không hợp lệ" (không phải "bị bắt").

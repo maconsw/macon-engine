@@ -17,7 +17,6 @@
 # K3–K6 với tập thử của nhóm. Vì vậy số lần thử theo hạn có phần tử trong damage, trong một đợt của PHẦN TỬ, không bao
 # giờ vượt N_MAX (I-R3), kể cả khi phần tử đổi khoá. Bản trước cho khoá riêng mới n = 0 (lỗi Codex r2: phần tử 64 nhận lại
 # toàn bộ lượt sau khi đã tiêu hết lượt trong nhóm).
-import ast
 import random
 import sys
 from collections import Counter
@@ -363,18 +362,23 @@ def fixed():
     print('kẹp hạn đánh thức', [t for t, _ in log])
     assert [t for t, _ in log][:3] == [500, 1200, 1700] and set(per.values()) == {N_MAX}, ('[I-R4 kẹp]', log)
 
-    # Hai phần tử lệch pha: A thiếu từ 0, B từ 1.200. Lịch riêng: B không đặt lại n của A (I-R6).
+    # Hai phần tử lệch pha: A thiếu từ 0, B từ 1.200. Lịch riêng: B không đặt lại n của A (I-R6). Kỳ vọng viết thẳng từ
+    # bảng R-E (K2: d = max(t + T(1), last + T_MIN); K3: d = t + T(n + 1); P1 cách lần trước ≥ T_MIN), không lấy từ mô
+    # hình: A ở 500, 1.500, 3.500, 7.500, 15.500, 23.500 (lịch một phần tử); B thiếu ở 1.200 ⇒ d = max(1.700, 2.000) =
+    # 2.000, rồi 2.000 + T(2) = 3.000, 3.000 + T(3) = 5.000, 9.000, 17.000, 25.000.
+    expect = [(500, [0]), (1500, [0]), (2000, [1]), (3000, [1]), (3500, [0]), (5000, [1]), (7500, [0]), (9000, [1]),
+              (15500, [0]), (17000, [1]), (23500, [0]), (25000, [1])]
     m = RE()
     log = []
     for t in range(0, 30001, 100):
         kind, tried, due = m.plan(t, 0)
         if kind:
-            log.append((t, sorted(due)))
+            log.append((t, sorted(m.attempted(due))))
         defi = {0: (50, False)}
         if t >= 1200:
             defi[1] = (50, False)
         m.result(t, tried, due, defi, 0)
-    assert ast.literal_eval(repr(log)) == log
+    assert len(log) == 12 and log == expect, ('[I-R6 hai phần tử]', log)
     print('hai phần tử: %d sự kiện %s' % (len(log), log))
 
 

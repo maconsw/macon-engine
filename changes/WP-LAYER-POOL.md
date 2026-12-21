@@ -402,7 +402,8 @@ thì sửa nhánh tương ứng và chạy lại `check_plan.py`.
   ngoài hạn đánh thức hay khung E1 xin (nội dung tĩnh, lỗi kéo dài: số khung `QualityRetry` trong 120 s ≤
   `N_RETRY_MAX × số phần tử + số lần thế hệ tăng`).
 - **I-R5** Một phần tử: đúng lịch của R-L (A.2: 500; 1.500; 3.500; 7.500; 15.500; 23.500 ms, khớp I-L10 của WP-LAYER).
-- **I-R6** Phần tử mới không đặt lại `n` của phần tử khác (khác R-L; A.2 ca hai phần tử lệch pha).
+- **I-R6** Phần tử mới không đặt lại `n` của phần tử khác (khác R-L; A.2 ca hai phần tử lệch pha: `assert` trực tiếp 12
+  sự kiện kỳ vọng, thời điểm và phần tử được thử, viết thẳng từ bảng R-E; đột biến "lịch sai" đỏ ở `--fixed-only`, A.3).
 - **I-R7** Damage của khung thử chỉ gồm biên của phần tử trong `H ∪ A`.
 - **I-R8** Khoá đang `TooLarge` không bao giờ thuộc `H` (không thử theo hạn); nó chỉ rời `TooLarge` khi kết quả một khung
   không còn nguyên nhân `TooLarge` (K6; thường sau một lần thử (a) khi thế hệ đổi; A.2 ca `TooLarge`).
@@ -758,8 +759,9 @@ hạn); cuối cùng `assert` mọi dòng R-E đều chạy ("phủ dòng R-E": 
 hạn đánh thức, thế hệ tăng hoặc nội dung đổi; tối đa `MAX_STEPS` khung và thời gian phải tăng hẳn mỗi khung, nên hồi quy
 lặp hạn đánh thức là `assert`, không treo): một phần tử (I-R5), 65 và 80 phần tử thiếu liên tục (nhóm `OVERFLOW`, I-R3), ba
 ca chuyển nhóm (K0M; "N phần tử, k hết thiếu ở t ms": phần tử 0..k−1 hết thiếu ở t), `TooLarge` rồi thế hệ tăng ở
-10.000 ms và kết quả đổi sang thiếu vì ngân sách (K6), kẹp hạn đánh thức (I-R4), hai phần tử lệch pha (I-R6, in số sự
-kiện và mọi id của mỗi sự kiện). Kết quả (nguyên văn):
+10.000 ms và kết quả đổi sang thiếu vì ngân sách (K6), kẹp hạn đánh thức (I-R4), hai phần tử lệch pha (I-R6: `assert`
+trực tiếp 12 sự kiện kỳ vọng viết từ bảng R-E, in số sự kiện và mọi id của mỗi sự kiện). Mỗi `assert` mang nhãn bất biến
+(vd. `[I-R3 phần tử]`) để bộ đột biến kiểm đúng phép kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
 chuỗi 100000, lần thử 1549761
