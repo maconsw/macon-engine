@@ -1734,6 +1734,21 @@ Hàng 28–30 thêm ở fix8 (review r8 mục 4, 5), đọc bằng Strix 0.2.8 (
   `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒ `MODEL_CHECK=OK` (số ghim 200/200, bảng 7.4 235/235 bị
   bắt); `python3 tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest discover -s tools` ⇒ 307 test OK ⇒
   `REMOTE_EXIT=0`. Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
+- 2026-12-21: fix9 theo review Codex r9 (1 chặn, 2 nên sửa, 1 nhỏ); giữ Q-F1..Q-F10, phạm vi hẹp, không mã engine.
+  Kiểm cả 4 phát hiện bằng mô hình (và mã Rust đọc bằng Strix 0.2.12 cho mục 3): đều đúng. Lớp lỗi lặp (r8 mục 4 →
+  r9 chặn): giới hạn số học chỉ được kiểm ở những đường mô hình đã nghĩ tới. (1) Chặn: quy tắc fix8 `idx/4 + I ≤
+  u32::MAX` bỏ sót chỉ số của path thường trú khi nó bị chuyển (hai path cùng clip, mỗi path 2^31 chỉ số ⇒ buffer chung
+  4.294.967.296 chỉ số, không path nào bị loại). Thay bằng phép kiểm trên trạng thái sau thao tác ở mọi đường (3.1 mục
+  1, "Bộ đếm"): phép chuyển kiểm `C − r'/4 + I' + I ≤ u32::MAX`; vượt ⇒ path mới bị loại như mọi giới hạn (kết cục đã
+  duyệt; chỉ khi `L` ≥ 16 GiB, nơi `main` vốn tràn), nên không có câu hỏi mới cho chủ dự án. Thiết kế lại phép kiểm
+  giới hạn của mô hình: mọi giới hạn là tham số (`Limits`), oracle độc lập `LimitOracle` từ sự kiện thô sau mỗi
+  primitive, vét cạn với cận nhỏ (list ≤ 4 primitive × 5 bộ cận) để mọi đường chạm biên, đột biến theo từng đường; ca
+  `convert_u32`, `convert_u32_lone`, `convert_u32_edge` (giới hạn thật) và ca r9 thu nhỏ. (2) Bộ đếm `BatchPlan` là
+  trạng thái của chính `Fix3Layer` (bỏ `batch_counters`). (3) Handle của `PathDraw`: quy định nơi handle sống ngoài
+  bảng tra (`place_path` tới hết `encode_pass`, `gpu/draw.rs:598-599`, `:649`, `:1262-1282`) và thứ tự "drop handle
+  trước khi trả byte" (3.1 mục 2), test f4 `path_draw_handles_drop_before_store_bytes`; mô hình A.6 kiểm sau mọi thao
+  tác, bảng vét cạn (C) có phép chuyển và trần ứng viên 2. (4) Nhỏ: `simulate_scene` dùng một hàm khoá cho lần vẽ và
+  phép chuyển; ca hồi quy H1 cuộn (A.8).
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
