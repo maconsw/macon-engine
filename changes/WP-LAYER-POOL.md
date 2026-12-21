@@ -221,8 +221,10 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
 
 #### 3.3.2 Thay đổi sổ (B0, thuần CPU)
 
-- `ResourceLedger::retain(id, cache) -> bool`: mục sống nhóm Khung đổi sang Giữ lại; tầng 3 `try_reserve` trên `cache`;
-  từ chối thì không đổi gì (người gọi thả ô như `retire_where` hôm nay). `ResourceLedger::unretain(id)`: tầng 3 `release`,
+- `ResourceLedger::retain(id, cache) -> bool`: mục sống nhóm Khung đổi sang Giữ lại; tầng 3 `try_reserve` trên `cache`
+  **không** đuổi LRU (`reserve_soft` với tập cho phép rỗng, `resource/ledger.rs:799-816` ở `b662e3f`: chỉ một lần
+  `MemoryLedger::try_reserve`, đúng như `retire_where` hôm nay); từ chối thì không đổi gì (người gọi thả ô như
+  `retire_where` hôm nay). `ResourceLedger::unretain(id)`: tầng 3 `release`,
   về nhóm Khung (cho `unreserve_msaa`). Tầng 1 không đổi ở cả hai. Đẳng thức L2c (`0015` QĐ-4) mở rộng: `held` của cache =
   Σ tầng 3 của mục sống **đang** Giữ lại + grant mở.
 - `graphics/texture/ownership_model.rs` (mô hình độc lập) thêm hai thao tác và phép kiểm L2c tương ứng; bộ ngẫu nhiên có
@@ -230,13 +232,30 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
 
 #### 3.3.3 Sổ của pool, chế độ bóng (B1)
 
-- `TargetPool` giữ một `ResourceLedger` riêng (ngân sách ∞ ở B1: không từ chối gì, chỉ hạch toán). Mỗi thao tác của sổ pool
-  có một thao tác sổ tương ứng, ở **đúng một** chỗ: `PoolBook::create` ⇒ `try_reserve(kind, Frame)`, rồi `object_created`
+- `TargetPool` giữ một `ResourceLedger` riêng (tầng 1 ngân sách ∞ ở B1: không từ chối gì, chỉ hạch toán; tầng 3 xem
+  "Hạn mức mềm" dưới đây). Mỗi thao tác của sổ pool có một thao tác sổ tương ứng, ở **đúng một** chỗ: `PoolBook::create`
+  ⇒ `try_reserve(kind, Frame)`, rồi `object_created`
   ngay khi `create_texture` trả về; ô giữ `Creation::Pending(HeldGrant)` (byte ở `reserved`, I-L1 cộng cả `reserved`) tới
   `commit` ở cuối lần thử khi có kết quả scope, **với mọi kết quả** (`ledger.rs:72-77`), rồi `Creation::Committed(ResourceId)`.
   Cùng mẫu với kho texture (`graphics/texture.rs:534`, `:965`, `:1001`). `retire_where` giữ ⇒ `retain`; `unreserve_msaa`
   ⇒ `unretain`; `free` ⇒ thả (dưới đây) rồi `confirm_released` ngay (pool thả handle ngay); `ensure_persistent` ⇒ như
   `create`.
+- **Hạn mức mềm `macon.viewport_pool`: một chủ duy nhất (Codex r2).** Hôm nay `PoolBook` tự đặt trước qua `CacheLink`
+  (`retire_where` gọi `memory.try_reserve`, `gpu/targets/book.rs:990` ở `b662e3f`; `unreserve_msaa` và `free` gọi
+  `release`, `:645-647`, `:916-920`), còn
+  `ResourceLedger` cũng đặt trước tầng 3 trên cùng `MemoryLedger` (`reserve`, `resource/ledger.rs:867-877` ở `b662e3f`; trả ở
+  `enter_releasing`, `:741-746`). Giữ cả hai thì mỗi ô rảnh bị tính **hai lần** vào hạn mức. Từ pb1, chủ duy nhất của
+  mọi lần đặt trước/trả tầng 3 của pool là **sổ pool** (`ResourceLedger`): `retire_where` gọi `ledger.retain(id, cache)`
+  **thay** `memory.try_reserve(...)` và lấy `reserved` từ kết quả; `unreserve_msaa` gọi `ledger.unretain(id)` thay
+  `memory.release`; thả ô đã đặt trước đi qua `begin_release` (sổ trả tầng 3 trong `enter_releasing`), không gọi
+  `memory.release`. Trait `Quota` của `PoolBook` (`book.rs:251-258`) bỏ `try_reserve` và `release`, chỉ còn `quota()`
+  (cho `trim`) và `report` (đối chiếu), nên trình biên dịch chặn đường đặt trước thứ hai. Quyết định giữ/thả không đổi
+  (I-L5): `retain` gọi đúng một `MemoryLedger::try_reserve(desc.bytes())`, không đuổi LRU (3.3.2). **Đối chiếu bóng**
+  (I-L2) sau mỗi thao tác pool: `PoolBook::held()` (Σ ô `reserved`, tính từ mảng ô) = `ledger.held_cache(pool)` (L2c,
+  `State::held_cache_bytes`) = byte `MemoryLedger` báo cho `macon.viewport_pool`; tính hai lần thì số của
+  `MemoryLedger` gấp đôi hai số kia ⇒ đỏ. Test `pool_soft_quota_single_owner` (pb1): giữ `k` ô rảnh qua `end_frame`,
+  so ba số; đặt hạn mức bằng đúng Σ `k` ô ⇒ cả `k` ô được giữ (tính hai lần thì ô thứ `k/2 + 1` bị từ chối); đột biến
+  PP-26.
 - **Submit cuối và thứ tự (P-C13).** Pool giữ trên mỗi ô `last_submit` = số submit lớn nhất đã dùng ô, ghi lúc submit
   lần thử cho mọi ô bị pin (một nguồn cho cả `Pending` lẫn `Committed`; không dùng `touch`, vốn đòi `ResourceId` mà ô vừa
   tạo chưa có). Thả ô: `Committed(id)` ⇒ `ledger.begin_release(id, slot.last_submit)`; `Pending(held)` (thả trước
@@ -271,7 +290,8 @@ khác; ghi trong `//!`). Byte theo loại của lần cấp gần nhất (nếu 
 #### 3.3.5 Bất biến của B (kiểm sau **mọi** thao tác pool, kể cả OOM và mất device)
 
 - **I-L1** Với mỗi loại pool `k`: `ledger.held(k) + reserved(k)` = Σ `desc.bytes()` của ô sống có loại tạo `k` trong sổ pool.
-- **I-L2** `ledger.held_cache(macon.viewport_pool)` = `PoolBook::held()` (ô `reserved`), và `MemoryLedger` báo cùng số.
+- **I-L2** `ledger.held_cache(macon.viewport_pool)` = `PoolBook::held()` (ô `reserved`), và `MemoryLedger` báo cùng số
+  (không gấp đôi: sổ pool là chủ duy nhất của tầng 3, 3.3.3).
 - **I-L3** `ledger.pending_release()` = Σ byte ô đã thả mà submit cuối của chúng chưa xong (mô hình); sau `device_lost` = 0.
 - **I-L4** Không mục nào của ô bị pin (`FramePins`) ở Releasing/AwaitingGpu; không thao tác sổ nào thả ô bị pin.
 - **I-L5** B1: quyết định nhận chỗ và ảnh bằng hôm nay. B2: bằng hôm nay khi `pending_release` của pool bằng 0 hoặc ngân
@@ -379,8 +399,8 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa3a** | Kế hoạch tách (Q-P1): `PassWork::Draw` mang khoảng batch, `FramePlan::tree` tách cha 1 mẫu, chính sách SP (CPU) | `split_plan_matches_model` (≥ 10.000 cây: pass, đỉnh, byte vật lý = A.1), `split_never_on_four_samples`, `sp_ties_keep_single_pass`, `split_segments_cover_batches_once` | pa2b | M |
 | **pa3b** | Encode theo đoạn (`encode_pass` tách tải/encode), SP trong bộ vẽ | `split_s20_one_target` (1.080.000 B, 40 pass), `split_images_equal_unsplit` (A/B từng byte mọi golden lớp + 82 ca, tách bật/tắt), `split_root_partial_keeps_outside_damage` (đoạn 1 kế thừa `Load` của P), `split_root_direct_and_full`, `split_post_multiplied_surface` | pa3a | M |
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
-| **pb0** | `ResourceLedger::{retain, unretain}`, L2c mở rộng; `ownership_model.rs` thêm hai thao tác | `retain_charges_soft_quota_once`, `retain_refused_changes_nothing`, `unretain_returns_tier3`, bộ ngẫu nhiên của mô hình độc lập chạy thêm hai thao tác | — | M |
-| **pb1** | Sổ bóng của pool (3.3.3), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
+| **pb0** | `ResourceLedger::{retain, unretain}`, L2c mở rộng; `ownership_model.rs` thêm hai thao tác | `retain_charges_soft_quota_once`, `retain_refused_changes_nothing`, `retain_does_not_evict` (tầng 3 thiếu ⇒ `false`, không mục nào bị đuổi), `unretain_returns_tier3`, bộ ngẫu nhiên của mô hình độc lập chạy thêm hai thao tác | — | M |
+| **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
 | **pb2** | Byte pool đọc từ sổ, `pending_release` của pool tính vào trần cứng (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | S |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
 | **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
@@ -477,6 +497,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-21 | Nhóm `OVERFLOW` bỏ qua K3 (không tăng `n`; lỗi của mô hình bản trước) | `retry_overflow_group_counts_attempts` |
 | PP-22 | Đoạn 1 của pass P dùng `Clear` thay `Load` kế thừa | `split_root_partial_keeps_outside_damage` |
 | PP-23 | Thả ô `Pending` không mang `last_submit` của ô (dùng 0) | `pool_ledger_release_before_commit` |
+| PP-26 | `retire_where` vẫn gọi `memory.try_reserve` cạnh `ledger.retain` (tầng 3 tính hai lần) | `pool_soft_quota_single_owner` (I-L2) |
 
 ### 6.6 Adapter
 
