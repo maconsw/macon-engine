@@ -19,7 +19,10 @@ tệp viết tay: git là nguồn sự thật.
 - **Workload** (`workload`): mọi tệp git theo dõi khớp `examples/frame_report*` hay nằm trong `examples/frame_report*/`
   (gồm `frame_report/path_fixtures.rs`: hình H1-H3, cảnh miss, burst), cộng mọi tệp mà các tệp `.rs` đó nạp qua
   `#[path = "..."]` hay `include_bytes!`/`include_str!` (đệ quy; vd. `term_grid_bench/workload.rs`, phông chữ của
-  test). Băm = SHA-256 của các dòng `<đường dẫn> <SHA-256 của tệp, CRLF đổi LF>\n` theo thứ tự đường dẫn.
+  test). Băm = SHA-256 của các dòng `<đường dẫn> <SHA-256 của tệp>\n` theo thứ tự đường dẫn; tệp nguồn VĂN BẢN
+  (`TEXT_SUFFIXES`: `.rs`, `.wgsl`, `.toml`...) băm sau khi đổi CRLF thành LF (không phụ thuộc cách checkout), mọi tệp
+  khác (phông `.ttf`/`.otf`, ảnh...) băm NGUYÊN BYTE (mục 4 của Codex pathb9rtx-r5: hai tài nguyên nhị phân khác nhau
+  chỉ ở cặp byte CR LF không được cho cùng băm).
 - **Binary** (`binary_sha256`): SHA-256 từng byte của tệp chạy; driver băm ngay sau build và kiểm lại trước MỖI lần
   chạy dùng GPU.
 
@@ -36,6 +39,10 @@ EXAMPLES = "crates/macon-engine/examples"
 WORKLOAD_SPECS = [f":(glob){EXAMPLES}/frame_report*", f":(glob){EXAMPLES}/frame_report*/**"]
 # `#[path = "x"]` và `include_bytes!("x")`/`include_str!("x")` trên dòng không phải comment.
 _REF = re.compile(r'#\[path\s*=\s*"([^"]+)"\]|include_(?:bytes|str)!\(\s*"([^"]+)"\s*\)')
+
+# Đuôi tệp nguồn văn bản: băm sau khi đổi CRLF thành LF. Đuôi khác: băm nguyên byte (`file_sha256`).
+TEXT_SUFFIXES = {".rs", ".wgsl", ".toml", ".txt", ".md", ".json", ".ron", ".csv", ".py", ".sh", ".yml", ".yaml",
+                 ".glsl", ".hlsl"}
 
 # Các khoá của một ghim (`snapshot` trả dict; driver thêm khoá riêng của nó).
 PIN_KEYS = ["head", "tree", "dirty", "rustc", "cargo", "workload"]
@@ -163,12 +170,16 @@ def toolchain(repo):
 
 
 def file_sha256(path):
-    """SHA-256 của tệp nguồn, CRLF đổi LF (không phụ thuộc cách checkout); None nếu không đọc được."""
+    """SHA-256 của một tệp workload; None nếu không đọc được. Tệp nguồn văn bản (đuôi thuộc `TEXT_SUFFIXES`): CRLF đổi
+    LF trước khi băm (không phụ thuộc cách checkout); tệp khác (tài nguyên nhị phân): nguyên byte."""
     try:
         with open(path, "rb") as f:
-            return hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
+            data = f.read()
     except OSError:
         return None
+    if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
 
 
 def binary_sha256(path):

@@ -13,8 +13,10 @@ danh sách tệp viết tay; ghim HEAD, tree, toolchain; băm binary kiểm lạ
   viết độc lập (ba bản HEAD/index/cây làm việc). Seed `RTX_PROV_SEED`, số ca `RTX_PROV_SCALE` (hệ số, 1 = 120 ca).
 - Cờ `assume-unchanged`/`skip-worktree` che thay đổi khỏi `git status` (mục 3 của Codex pathb9rtx-r5): tệp có cờ ⇒
   từ chối (mã 8), kể cả khi đã sửa mà `git status` rỗng.
+- Xuống dòng (mục 4 của Codex pathb9rtx-r5): tệp nguồn văn bản CRLF và LF cho cùng băm; tài nguyên nhị phân chỉ khác
+  CRLF/LF cho băm KHÁC.
 - ĐỘT BIẾN của `provenance.py`/`run.py` (bỏ kiểm cuối lượt, bỏ kiểm trước chạy GPU, chỉ kiểm tệp đã theo dõi, bỏ băm
-  binary, bỏ kiểm cờ...): mỗi cái phải bị bắt.
+  binary, bỏ kiểm cờ, đổi CRLF cả tệp nhị phân...): mỗi cái phải bị bắt.
 
 Chạy từ gốc repo: python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
 """
@@ -210,13 +212,18 @@ def check_meta(Rm, tmp):
 # `text_bench.rs`, phông `g.ttf`, `term_grid_bench/main.rs`, `lib.rs`, tệp chỉ nêu trong comment.
 WORKLOAD = [f"{EX}/frame_report.rs", f"{EX}/frame_report/path_fixtures.rs", f"{EX}/frame_report/scenes.txt",
             f"{EX}/term_grid_bench/workload.rs", "crates/macon-engine/tests/fonts/f.ttf"]
+# Tệp văn bản của `WORKLOAD` (CRLF đổi LF trước khi băm); phông `.ttf` băm nguyên byte (mục 4 của Codex pathb9rtx-r5).
+TEXT_WORKLOAD = {rel for rel in WORKLOAD if rel.endswith((".rs", ".txt"))}
 
 
 def workload_reference(repo):
     lines = ""
     for rel in sorted(WORKLOAD):
         with open(os.path.join(repo, *rel.split("/")), "rb") as f:
-            digest = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
+            data = f.read()
+        if rel in TEXT_WORKLOAD:
+            data = data.replace(b"\r\n", b"\n")
+        digest = hashlib.sha256(data).hexdigest()
         lines += f"{rel} {digest}\n"
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()
 
@@ -400,6 +407,39 @@ def check_hidden_flags(Rm, tmp):
     return None
 
 
+def check_line_endings(Rm, tmp):
+    """Mục 4 của Codex pathb9rtx-r5: băm workload chỉ đổi CRLF thành LF ở tệp nguồn văn bản; tài nguyên nhị phân
+    (`include_bytes!` phông) băm nguyên byte."""
+    Pm = Rm.P
+    folder = os.path.join(tmp, "crlf")
+    os.makedirs(folder)
+    pairs = {"f.ttf": False, "g.otf": False, "i.png": False, "a.rs": True, "b.wgsl": True, "c.toml": True}
+    for name, same in pairs.items():
+        lf, crlf = os.path.join(folder, "lf-" + name), os.path.join(folder, "crlf-" + name)
+        with open(lf, "wb") as f:
+            f.write(b"\x00\x01line\nmore\n")
+        with open(crlf, "wb") as f:
+            f.write(b"\x00\x01line\r\nmore\r\n")
+        if (Pm.file_sha256(lf) == Pm.file_sha256(crlf)) != same:
+            return f"{name}: CRLF và LF cho băm {'khác' if same else 'giống'} (cần {'giống' if same else 'khác'})"
+    repo = make_repo(os.path.join(tmp, "crlf-repo"))
+    with git_env():
+        base = Pm.workload(repo)
+        for rel, changes_hash in [("crates/macon-engine/tests/fonts/f.ttf", True),
+                                  (f"{EX}/frame_report/path_fixtures.rs", False)]:
+            path = os.path.join(repo, *rel.split("/"))
+            with open(path, "rb") as f:
+                old = f.read()
+            with open(path, "wb") as f:
+                f.write(old.replace(b"\n", b"\r\n"))
+            now = Pm.workload(repo)
+            with open(path, "wb") as f:
+                f.write(old)
+            if (now != base) != changes_hash:
+                return f"{rel} đổi LF thành CRLF: băm workload {'không ' if changes_hash else ''}đổi"
+    return None
+
+
 def check_exempt_rules(Rm, tmp):
     repo = make_repo(os.path.join(tmp, "e"))
     bad = {"gốc repo": repo, "thư mục lồng": os.path.join(repo, "crates", "new-out"),
@@ -416,7 +456,8 @@ def check_exempt_rules(Rm, tmp):
 
 
 CHECKS = [check_required_dirty, check_required_clean, check_meta, check_dirty_after_build, check_dirty_mid_run,
-          check_pin_change_mid_run, check_binary_changed, check_exempt_rules, check_workload, check_hidden_flags]
+          check_pin_change_mid_run, check_binary_changed, check_exempt_rules, check_workload, check_hidden_flags,
+          check_line_endings]
 
 
 @unittest.skipUnless(GIT, "cần git")
@@ -456,6 +497,9 @@ class ProvenanceDriverTest(unittest.TestCase):
 
     def test_assume_unchanged_and_skip_worktree_are_refused(self):
         self.assertIsNone(check_hidden_flags(R, self.tmp))
+
+    def test_only_text_sources_have_line_endings_normalized(self):
+        self.assertIsNone(check_line_endings(R, self.tmp))
 
     def test_repo_option_needs_fake(self):
         code, err = measure(R, self.tmp, os.path.join(self.tmp, "o"), extra=())
@@ -642,6 +686,10 @@ MUTANTS = [
                                                          '"cargo": cargo, "workload": "0" * 64}')]),
     ("provenance.py", "bỏ kiểm cờ assume-unchanged/skip-worktree", [("    return sorted(entries + hidden)\n",
                                                                        "    return sorted(entries)\n")]),
+    ("provenance.py", "đổi CRLF cả tài nguyên nhị phân",
+     [("    if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:\n", "    if True:\n")]),
+    ("provenance.py", "không đổi CRLF tệp văn bản",
+     [("    if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:\n", "    if False:\n")]),
 ]
 
 
