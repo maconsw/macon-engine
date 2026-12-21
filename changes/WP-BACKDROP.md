@@ -400,7 +400,7 @@ sống): khung `Ok`, offscreen `Ok`, không cộng `over_budget` (`0019:268`). M
 
 | # | Ca | Ảnh | Đếm | Test |
 |---|---|---|---|---|
-| F1 | Gốc cấp cao nhất không có `R` vì ngân sách hay cỡ (đường D `NoBudget`, `Resizing`; cửa sổ trước WP-SCENE luôn D) | `fs_backdrop_solid` trong hình; nội dung lớp như thường | `effects_skipped += 1` | `backdrop_root_no_r_falls_back` (ép `R` từ chối) |
+| F1 | Gốc cấp cao nhất không có `R` vì ngân sách hay cỡ (đường D `NoBudget`, `Resizing`; cửa sổ trước WP-SCENE luôn D) | `fs_backdrop_solid` trong hình; nội dung lớp như thường | `effects_skipped += 1` | `backdrop_root_no_r_falls_back` (móc `DENY_SCENE_R`) |
 | F2 | Hạng `> MAX_BACKDROPS` (3.3) | như F1 | `+1`; `backdrop_rank_skipped += 1` | X7 9 backdrop: `backdrops == 8`, `effects_skipped == 1` |
 | F3 | Thang H-K bước 3 | như F1; bộ lọc nội dung theo H-B | `+1 + (n − m)`; `effects_degraded` theo bậc của `E*` | `backdrop_ladder_fixed_budgets` (3.8 ca cố định) |
 | F4 | Lùi cả lớp (H-K bước 4; WP-LAYER L5, L8, L10) | hình đặc `F` vẽ thẳng vào cha bằng `fs_backdrop_solid` với `C' = 0`, alpha `o` (`alpha_scale` của tổ tiên lùi nhân vào, WP-LAYER 3.10), **trước** nội dung lớp phát thẳng vào cha | `+1 + số hiệu ứng` | `backdrop_layer_fallback_counts` |
@@ -420,8 +420,10 @@ thêm `offscreen_backdrop_device_lost_err` (device huỷ thật, list có lớp 
 
 - Ảnh tham chiếu của F1–F5: CPU `backdrop_ref` (6.2) với `N := F`, và A/B trên GPU: cùng cảnh dựng lại với hình đặc `F`
   vẽ bằng `fs_backdrop_solid` qua móc `FORCE_BACKDROP_SOLID` (`#[cfg(test)]`): so **từng byte**.
-- Ép lùi: móc `DENY_BACKDROP_BYTES` (`#[cfg(test)]`, như `DENY_EFFECT_BYTES` của WP-BLUR, chỉ so ngưỡng phần target) và
-  ngân sách thật (`backdrop_ladder_real_budget`).
+- Ép lùi: móc `DENY_BACKDROP_BYTES` (`#[cfg(test)]`, như `DENY_EFFECT_BYTES` của WP-BLUR, chỉ so ngưỡng phần target),
+  móc `DENY_SCENE_R` (`#[cfg(test)]`: `ensure_for_scene_reads` và `select` coi như không cấp được `R` vì ngân sách,
+  khung đi D `NoBudget`; dùng cho F1, DM-K5 và tham chiếu cùng kết cục của 3.10) và ngân sách thật
+  (`backdrop_ladder_real_budget`).
 - **Ca cố định của thang** (`backdrop_ladder_fixed_budgets`, tính A.3): tấm trơn `Ŝ` 256 × 256 tại `(0, 0)`, đích 512 × 512,
   σ 24 px (`d_σ = 4`, `r = 107`, `A` = `[−112, 368)²`, 480 × 480). Byte: `k = 0` 262.144 + 2·120·120·4 = 377.344;
   `k = 1` (`d = 8`) 262.144 + 2·60·60·4 = 290.944; `k = 2, 3` như `k = 1`. Kỳ vọng theo byte còn trống (phần target):
@@ -460,7 +462,15 @@ thêm `offscreen_backdrop_device_lost_err` (device huỷ thật, list có lớp 
   | DM-K4 | Đổi hạng (thêm backdrop thứ 9 phía trước) | lớp đổi ⇒ cũ ∪ mới; khung có backdrop ⇒ toàn khung | `damage_backdrop_rank_shift` |
   | DM-K5 | Lùi F1 vì `R` từ chối ↔ chạy | toàn khung (lùi vì ngân sách góp `drop_mark`) | `retained_backdrop_r_denied_toggle` |
 
-  Ảnh P == F == D từng byte ở mọi dòng (X10 vế ảnh). P thật (vẽ vùng hỏng) không áp cho khung có backdrop (ADR 0015 QĐ-9).
+  **Vế ảnh (X10) so theo cùng kết cục, không so trơn F với D.** P thật (vẽ vùng hỏng) không áp cho khung có backdrop
+  (ADR 0015 QĐ-9). Đường F (có `R`) và đường D (không `R`) nói chung **không** cùng ảnh: ở D mọi backdrop gốc `R` lùi F1
+  (`fs_backdrop_solid`), ở F chúng chạy thật (3.8 F1, 3.9). Vì vậy mỗi dòng DM-K so ảnh của khung retained với **ảnh
+  tham chiếu cùng kết cục**: renderer mới, cùng list, cùng ngân sách, cùng móc ép (`DENY_BACKDROP_BYTES`, `DENY_SCENE_R`,
+  3.8), vẽ khung đó một lần từ đầu. Test kiểm trước `render_path` và `backdrop_plan_log` (gốc, hạng, `k`, kết cục từng
+  lớp) hai bên bằng nhau, rồi ảnh bằng nhau từng byte (`max_channel_diff == Some(0)`). Khung C/F so với tham chiếu có
+  `R` (cùng `k`, cùng tập lùi); khung D (DM-K5 phía `R` từ chối) so với tham chiếu cũng ép `R` từ chối (cùng F1 cho mọi
+  backdrop gốc `R`), **không** so với ảnh F của khung có `R`. Khung không có lớp backdrop giữ nguyên P == F == D của
+  WP-LAYER/WP-BLUR (I-K1).
 - **QĐ-15.** Lớp backdrop hạ/lùi vì ngân sách (`B_eff`, `Demand`, `R` từ chối) là phần tử `deficient`, danh tính
   `LayerOrdinal` (WP-LAYER 3.12); khung thử chạy lại H-K. Lùi vì hạng (F2) **không** `deficient` (tất định theo list).
 - **`B_eff`.** `B̂`, `X`/`Y`/`L1`/`L2` là `EffectTransient` nhóm Khung: vào bước 0 của `kiểm` và vào `U_k` (bản ghi khung).
@@ -505,7 +515,7 @@ thêm `offscreen_backdrop_device_lost_err` (device huỷ thật, list có lớp 
 | I-K8 | Tất định: cùng đầu vào ⇒ cùng byte, cùng `backdrops`, `effect_passes`, `effects_*`, `backdrop_bytes`, `backdrop_copies` | 6.4 (chạy đôi) |
 | I-K9 | Ảnh GPU trong khoảng 8 bit của mô hình (G-K2) ở mọi pixel-kênh | 6.1, 6.4 |
 | I-K10 | Bộ đếm và byte bằng mô hình P-K/H-K chính xác | 6.2 (d), 6.4 |
-| I-K11 | Retained: P == F == D từng byte ở mọi dòng DM-K | `bk10` |
+| I-K11 | Retained: ở mọi dòng DM-K, ảnh của khung (C, F hoặc D) bằng từng byte ảnh tham chiếu **cùng kết cục** (renderer mới, cùng list, ngân sách và móc ép; `render_path`, `backdrop_plan_log` bằng nhau trước khi so ảnh, 3.10); ảnh D chỉ so với tham chiếu D, không so với ảnh F có `R` | `bk10` |
 | I-K12 | Phương án lùi không lộ nội dung phía sau: ảnh lùi không phụ thuộc alpha của `fallback` (ép 1) | X4 F6 |
 | I-K13 | `list.backdrop_count() > 0` ⇔ `scene_reads` của khung; khung có `scene_reads` không bỏ `R` trong thang | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame` |
 | I-K14 | Backdrop có gốc lớp/viewport không bao giờ đọc `R` (không pass nào của nó có `R` trong `reads`/`src`) | `backdrop_nested_reads_parent_not_r` (CPU, kế hoạch) |
