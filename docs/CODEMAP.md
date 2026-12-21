@@ -396,7 +396,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1063`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 370
+- Test đơn vị trong module (`#[test]`): 371
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -841,18 +841,18 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
 - [`src/gpu/blit.wgsl`](../crates/macon-engine/src/gpu/blit.wgsl): Ghép texture viewport lên khung: quad 1:1, lấy mẫu RGBA. Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L37)
   - Dùng bởi (`include_str!`): `src/gpu/targets.rs:144` `TargetPool::ensure_pipeline`; `src/gpu/pipeline_tests.rs:284` `pipelines_in_pass` (test-only)
-- [`src/gpu/paint_rect.wgsl`](../crates/macon-engine/src/gpu/paint_rect.wgsl): Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`; `rect.wgsl` và pipeline màu đặc không đổi.
-  - Điểm vào: `vs_paint` (vertex, L32), `fs_paint` (fragment, L103)
+- [`src/gpu/paint_rect.wgsl`](../crates/macon-engine/src/gpu/paint_rect.wgsl): Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-GRAD không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này.
+  - Điểm vào: `vs_paint` (vertex, L33), `fs_paint` (fragment, L104)
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:169` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:229` `PATH_WGSL`; `src/gpu/pipeline.rs:459` `paint_fragment_reads_no_interpolated_varying` (test-only)
 - [`src/gpu/path.wgsl`](../crates/macon-engine/src/gpu/path.wgsl): Path 2D (WP-PATH b3). Ghép SAU `rect.wgsl` và `paint_rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `paint_words` (buffer paint của lớp, cùng layout bind group với pipeline gradient) và `paint_f32`.
   - Điểm vào: `vs_path` (vertex, L24), `fs_path` (fragment, L32)
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:230` `PATH_WGSL`
 - [`src/gpu/rect.wgsl`](../crates/macon-engine/src/gpu/rect.wgsl): Hình chữ nhật bo góc + viền bằng khoảng cách có dấu (SDF). Mọi giá trị ở pixel vật lý.
-  - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L47)
-  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:107` `create_rect_pipeline`; `src/gpu/pipeline.rs:169` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:228` `PATH_WGSL`; `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/damage/tests.rs:56` `rect_raster_quad_matches_the_shader_expansion` (test-only)
-- [`src/gpu/shadow.wgsl`](../crates/macon-engine/src/gpu/shadow.wgsl): Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`; `rect.wgsl` và pipeline màu đặc không đổi. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.
-  - Điểm vào: `vs_shadow` (vertex, L33), `fs_shadow` (fragment, L135)
-  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/gpu/pipeline.rs:487` `shadow_fragment_reads_no_interpolated_varying` (test-only); `src/gpu/shadow/tests.rs:972` `segment_count_is_the_smallest_that_meets_the_budget` (test-only)
+  - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L46)
+  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:107` `create_rect_pipeline`; `src/gpu/pipeline.rs:169` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:228` `PATH_WGSL`; `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/damage/tests.rs:56` `rect_raster_quad_matches_the_shader_expansion` (test-only); `src/gpu/pipeline.rs:487` `rect_fragment_reads_no_interpolated_varying` (test-only)
+- [`src/gpu/shadow.wgsl`](../crates/macon-engine/src/gpu/shadow.wgsl): Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-SHADOW không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.
+  - Điểm vào: `vs_shadow` (vertex, L34), `fs_shadow` (fragment, L136)
+  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/gpu/pipeline.rs:515` `shadow_fragment_reads_no_interpolated_varying` (test-only); `src/gpu/shadow/tests.rs:972` `segment_count_is_the_smallest_that_meets_the_budget` (test-only)
 - [`src/gpu/text.wgsl`](../crates/macon-engine/src/gpu/text.wgsl): Glyph: quad có mặt nạ alpha từ atlas R8. Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L37)
   - Dùng bởi (`include_str!`): `src/gpu/text_render.rs:289` `TextRenderer::ensure_pipelines`; `src/gpu/pipeline_tests.rs:268` `pipelines_in_pass` (test-only)
