@@ -887,7 +887,12 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   f3" (7.3); điều kiện quyết định của chủ dự án trong bảng phụ thuộc; cận hai phía cho I-F9 (b2); I-F3 hai phạm vi; tổng 600
   khung tính từng khung từ kho rỗng (sửa số cũ); `model.py --check` thành một nguồn số: bảng `EXPECTED` gồm mọi số (cả A.3,
   tổng 600 khung, dòng ước lượng), kiểm khối đầu ra của phụ lục A và số trích ở thân bài. Thêm test và PF-21, PF-22 (6.3).
-  Kết quả chạy trên home1: mục 9 dưới.
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `8751c75`): (1) `python3 -X utf8 changes/WP-PATH-PERF2/model.py
+  --check` ⇒ `MODEL_CHECK=OK`, `python3 tools/generate_codemap.py --check` ⇒ khớp, `python3 -m unittest discover -s tools`
+  ⇒ 307 test OK, `REMOTE_EXIT=0`; (2) cổng: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D
+  warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace --locked --
+  --skip offscreen_` (37 dòng `test result: ok`, 1.606 passed, 0 failed), `python3 tools/check_boundaries.py` (OK), rồi
+  `model.py --check` lần nữa ⇒ `REMOTE_EXIT=0`. Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
