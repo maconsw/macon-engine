@@ -1222,7 +1222,11 @@ hay mã GPU, nên ảnh của mọi cảnh không hiệu ứng giống `main` th
 `blur_ref_dropshadow_algorithm_meets_q4` (Q4 cho `DropShadow` và `Blur` có mặt nạ), `blur_ref_reach_matches_pipeline_support`
 (tầm 3.3 bằng vết thật của thuật toán, bản Rust của A.1 (1)), `blur_ref_pipeline_passes_match_plan` (số pass thật bằng
 P-B, lỗi đầu vào, trần công việc), `blur_ref_cost_report` (số đo của trần, (4)). `blur_ref_kernel_independent_matches_plan`
-thuộc `bl2`: không cần chuẩn bị gì thêm, `blur_ref::kernel` đã là `pub(crate)`.
+thuộc `bl2` (viết sau khi `bl1` vào `main`): `blur_ref::kernel` là hàm **riêng** của module (từ `blurbl1-fix2`, (9)), nên
+test đó đặt trong `graphics/blur_ref/tests.rs` (module con đọc được hàm riêng, không thêm `pub` hay `pub(crate)`) và đi
+qua một lối vào thử nghiệm có kiểm tra viết trong chính tệp test: dựng `StepPx::Blur { sigma }` và bậc `d`, khẳng định
+`step_ok` và `d ∈ {1, 2, 4, 8}` (miền của `check`) rồi mới gọi `kernel(σ/d, CUT_SIGMAS)`, so với
+`gpu::blur_plan::kernel_weights` (≤ 1e-7); ghi chú (10).
 (2) **Mô hình khoảng (6.2 (c)), điểm kế hoạch không nói.** Mọi pass đơn điệu tăng theo từng đầu vào (trọng số ≥ 0),
 **trừ** `Merge` và lần ghép cuối ở kênh màu: `Cm + (1 − a_Cm)·col·Ã` và `o·C + (1 − o·a_C)·B` giảm theo alpha, nên cận
 dưới kênh màu lấy alpha **trên** và ngược lại (alpha vẫn tăng theo chính nó vì `col_a·Ã ≤ 1`, `o·B_a ≤ 1`). Mặt nạ `M`
@@ -1308,15 +1312,15 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 | MR-39 | — | Kiểm cạnh `T` chỉ chiều rộng | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
 | MR-40 | — | Kiểm cạnh của `T/8` thay `T` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
 | MR-41 | — | Lùi do cạnh đếm `n` thay `1 + n` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
-| MR-42 | — | `max_diff` (test) bỏ kiểm cùng cỡ | ĐỎ | `blur_ref_max_diff_rejects_size_mismatch` |
-| MR-43 | — | `max_diff` (test) bỏ kiểm hữu hạn | ĐỎ | `blur_ref_max_diff_rejects_nan` |
+| MR-42 | — | `max_diff` (test) bỏ kiểm cùng cỡ | ĐỎ | `blur_ref_comparisons_reject_malformed`, `blur_ref_max_diff_rejects_size_mismatch` |
+| MR-43 | — | `max_diff` (test) bỏ kiểm miền (gồm hữu hạn) | ĐỎ | `blur_ref_comparisons_reject_malformed`, `blur_ref_max_diff_rejects_nan` |
 | MR-44 | — | Thuật toán một trục trả vector cụt (σ < 4, chỉ cảnh G-B1) | ĐỎ | `blur_algorithm_meets_q4` |
-| MR-45 | — | `run` bỏ gọi `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`, `blur_ref_offset_domain_checked`, `blur_ref_pipeline_passes_match_plan`, `blur_ref_sigma_domain_checked_before_work` |
+| MR-45 | — | `run` bỏ gọi `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`, `blur_ref_memory_capped_before_allocation`, `blur_ref_offset_domain_checked`, `blur_ref_pipeline_passes_match_plan`, `blur_ref_sigma_domain_checked_before_work` |
 | MR-46 | — | `ideal` bỏ gọi `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`, `blur_ref_offset_domain_checked`, `blur_ref_sigma_domain_checked_before_work` |
 | MR-47 | — | `composite` bỏ gọi `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
 | MR-48 | — | Offset chỉ kiểm hữu hạn (như trước r2) | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_offset_domain_checked` |
 | MR-49 | — | `check` bỏ kiểm mặt nạ | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`, `blur_ref_pipeline_passes_match_plan` |
-| MR-50 | — | `plane_ok` bỏ kiểm hữu hạn | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-50 | — | `plane_ok` bỏ kiểm miền (gồm hữu hạn) | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
 | MR-51 | — | `check` bỏ trần cạnh 8.192 | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
 | MR-52 | — | `check` nhận cỡ 0 | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
 | MR-53 | — | `check` bỏ kiểm lưới bội 8 | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_pipeline_passes_match_plan` |
@@ -1327,10 +1331,19 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 | MR-58 | — | Tầm: ép `usize → i64` bằng `as` (số âm khi σ ngoài miền) | ĐỎ | `blur_ref_casts_saturate` |
 | MR-59 | — | Nhân một trục bỏ kiểm σ | ĐỎ | `blur_ref_casts_saturate` |
 | MR-60 | — | `q4_stats` (test): zip trần thay `pairs` | ĐỎ | `blur_ref_tests_zip_only_in_pairs` |
-| MR-61 | — | `q4_stats` (test): bỏ kiểm độ dài và hữu hạn | ĐỎ | `blur_ref_q4_stats_rejects_nan`, `blur_ref_q4_stats_rejects_truncated_axis` |
-| MR-62 | — | `outside` (test): bỏ kiểm cỡ, duyệt theo `outer.lo.len()` | ĐỎ | `blur_ref_outside_rejects_missing_row` |
+| MR-61 | — | `q4_stats` (test): bỏ kiểm độ dài và hữu hạn | ĐỎ | `blur_ref_comparisons_reject_malformed`, `blur_ref_q4_stats_rejects_nan`, `blur_ref_q4_stats_rejects_truncated_axis` |
+| MR-62 | — | `outside` (test): bỏ kiểm cỡ, duyệt theo `outer.lo.len()` | ĐỎ | `blur_ref_comparisons_reject_malformed`, `blur_ref_outside_rejects_missing_row` |
 | MR-63 | — | `code_diffs` (test): zip trần thay `pairs` | ĐỎ | `blur_ref_tests_zip_only_in_pairs` |
 | MR-64 | — | `MODELS` (test) thiếu `composite` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_models_listed` |
+| MR-65 | — | Miền kênh màu chỉ hữu hạn | ĐỎ | `blur_ref_comparisons_reject_malformed`, `blur_ref_every_model_rejects_bad_input` |
+| MR-66 | — | Miền alpha chỉ hữu hạn | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-67 | — | Miền mặt nạ chỉ hữu hạn | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-68 | — | `check` bỏ kiểm `lo ≤ hi` | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-69 | — | `check` bỏ trần bộ nhớ | ĐỎ | `blur_ref_memory_capped_before_allocation` |
+| MR-70 | — | `run` khai số kênh đỉnh của `ideal` | ĐỎ | `blur_ref_memory_capped_before_allocation` |
+| MR-71 | — | `outside` (test) chỉ kiểm thứ tự cận của `outer` | ĐỎ | `blur_ref_comparisons_reject_malformed`, `blur_ref_outside_rejects_inverted_inner` |
+| MR-72 | — | Quét `zip` (test) không bỏ khoảng trắng trước `zip` | ĐỎ | `blur_ref_tests_zip_only_in_pairs` |
+| MR-73 | — | Quét `zip` (test) không bỏ chuỗi | ĐỎ | `blur_ref_tests_zip_only_in_pairs` |
 
 (7) **Gate** (home1, `remote-check.sh`, mã ở `e158df1`): `cargo fmt --check`, `cargo clippy --workspace --all-targets
 --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace
@@ -1453,6 +1466,82 @@ mà làm hai thay đổi tổng quát rồi sửa bốn mục bằng chúng. Kh�
   `python3 tools/check_boundaries.py` (OK); `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --check`, `generate_codemap.py --check`,
   `check_user_docs.py`, `check_boundaries.py`, `python -m unittest discover -s tools` OK. Không chạy test `offscreen_`
   hay job `wasm` (chỉ đổi mã `cfg(test)`).
+(10) **Sửa sau review r3 (`blurbl1-fix3`): hoàn thiện miền hợp lệ của `check`.** Năm phát hiện "nên sửa" và một "nhỏ"
+của r3 đều đúng khi đối chiếu mã. Đây là vòng thứ ba cùng lớp (kiểm đầu vào của mô hình tham chiếu), nên không vá từng
+chỗ: miền hợp lệ của `check` (hàm kiểm duy nhất của (9)) được định nghĩa đầy đủ một lần (giá trị theo loại kênh, thứ tự
+cận, bộ nhớ), mọi mô hình và mọi phép so của test suy ra từ đó. Không thêm `pub`; mã đổi chỉ ở `graphics/blur_ref.rs` và
+`graphics/blur_ref/tests.rs` (đều `cfg(test)`).
+- **Miền giá trị theo loại kênh (r3 (1)).** Một bảng `domain(Kind)` với ba loại: màu, alpha, mặt nạ, đều `[0, 1]`. Màu và
+  alpha: nội dung `C` là trạng thái của target 8 bit RGBA (C-B7, 3.5; 6.2 (a): ảnh nội dung dựng bằng `layer_ref`), nên
+  mỗi kênh là `decode(mã/255)` (màu) hay `mã/255` (alpha). Không đòi `màu ≤ alpha`, vì mã bất kỳ là trạng thái hợp lệ
+  của target `*Srgb`. Mặt nạ: `M = clamp(d + 0,5, 0, 1)` (`layer_ref::RoundedBox::mask`, 3.5). Bảng nới
+  `DOMAIN_SLACK = 1e-9` hai phía: ảnh `f64` của chính thuật toán (`Store::Exact`) là đầu vào của `composite`, và tổng trọng
+  số chuẩn hoá hay `1 − a` lệch `[0, 1]` vài ULP. `check` áp bảng cho mọi kênh (hai cận của nội dung và mặt nạ) của cả ba
+  mô hình. Trước sửa `plane_ok` chỉ kiểm hữu hạn: nội dung `f64::MAX` qua được và `M·C` thành `∞`.
+- **Thứ tự cận (r3 (2)).** `check` đòi `lo ≤ hi` ở mọi texel-kênh của nội dung (`run`, `composite`; `ideal` truyền cùng ảnh
+  làm hai cận). Test khẳng định hậu điều kiện: kết quả của `run` có `lo ≤ hi` (bảng phản chiếu và test khoảng, mọi cảnh,
+  mọi cách ghi), ảnh mã của `composite` đúng cỡ và `lo ≤ hi`.
+- **Trần bộ nhớ trung gian (r3 (4)).** `MAX_WORK` chặn thời gian, không chặn bộ nhớ: target 8.192 × 8.192 chuỗi rỗng có
+  `work` 536.870.912, dưới trần, mà một `Bounds` đã là 4 GiB và `content.clone()` cấp thêm 4 GiB. Mỗi mô hình khai số kênh
+  `f64` cỡ ảnh nó giữ cùng lúc. `run`: `RUN_PEAK_PLANES = 48`, đếm từ mã được tối đa 40 (ảnh hiện tại, `src`, kết quả
+  pass, kết quả ghi, mỗi cái 8 kênh). `ideal`: 16, đếm được 13. `composite`: 1 (hai vector mã, 8 byte mỗi texel). Phần cỡ
+  của `check` (`size_ok`, chỉ tính trên `w`, `h`, trước khi đọc kênh, nên trước mọi bản sao) đòi
+  `w·h·8·peak ≤ MAX_MODEL_BYTES = 512 MiB`; vượt thì `InvalidInput`. `MAX_WORK` không đổi. Số 512 MiB **lớn hơn** ví dụ
+  256 MiB của PM, có lý do: cảnh `Blur` lớn nhất của `bl5` mà `run` phải chạy (`T` 1.120 × 1.120, σ 128 px,
+  `blur_ref_cost_report`, chính cảnh đặt `MAX_WORK`) cần 1.254.400 × 8 × 48 = 481.689.600 byte (459 MiB). Với 256 MiB thì
+  `run` từ chối cảnh đó, và test số đo của trần công việc không chạy được nữa. 512 MiB là lũy thừa 2 nhỏ nhất đủ cho cảnh
+  ấy (dư 1,11 lần). Giới hạn suy ra: `run` nhận tối đa 1.398.101 texel (vuông, bội 8: 1.176 × 1.176), `ideal` 4.194.304
+  texel (2.048 × 2.048; σ lớn bị trần công việc chặn trước), `composite` 8.192 × 8.192. Test
+  `blur_ref_memory_capped_before_allocation`: ca của review chỉ bằng phép tính (`work` và `ideal_work` dưới `MAX_WORK`,
+  `size_ok` từ chối với số kênh đỉnh của `run` và `ideal`); biên thật qua `check` với ảnh 4 kênh (~45 MB: 1.176² nhận,
+  1.184² từ chối); `run` từ chối 1.184² trước khi sao chép (nội dung ~90 MB). `blur_ref_cost_report` khẳng định mọi cảnh
+  `Blur` của `bl5` dưới trần bộ nhớ.
+  **Ảnh hưởng tới ĐO-B3 và `bl5`:** ĐO-B3 chỉ báo số, không phải cổng (6.1). Cảnh có `T` vượt trần (hơn 1.398.101 texel ở
+  `run`, hơn 4.194.304 texel ở `ideal`; mọi cảnh có `T` cạnh 8.192, như cảnh giới hạn cạnh của 3.4 hay cảnh σ lớn trên đích
+  lớn của X13) không đi qua `run`/`ideal` 2D. Theo quyết định của PM ở (8): cảnh tách được đo bằng đường tích ngoài hai
+  trục (`blur_line`/`ideal_line` trên từng trục, như G-B1, không cấp ảnh 2D), cảnh khác ghi "không đo được, vượt trần"
+  trong báo cáo PR. Không nới `MAX_WORK` hay `MAX_MODEL_BYTES` để vừa cảnh như vậy.
+- **Phép so của test (r3 (3) và nhỏ 6).** Họ hàm so sánh của (9) (B) thêm `assert_in_domain` (thay `assert_all_finite`,
+  dùng bảng `domain` của mô hình), `assert_bounds_ordered`, `assert_code_ordered`. `outside` khẳng định thứ tự cận của
+  **cả hai** ảnh. Trước sửa chỉ kiểm `outer`: khoảng `[10, 20]` và ảnh trong `[20, 10]` cho 0 (xanh giả). `code_diffs`
+  cũng khẳng định thứ tự. Test hành vi `blur_ref_comparisons_reject_malformed`: `pairs`, `max_diff`, `q4_stats`,
+  `outside`, `code_diffs` panic với thông điệp nêu rõ lỗi khi hai đầu vào khác cỡ, có giá trị ngoài miền hay cận đảo; ca
+  hợp lệ trong cùng bảng không panic. Quét `zip` không còn tìm chuỗi `.zip(` theo dòng. `zip_uses` quét **token**: bỏ
+  chú thích (cả `/* */` lồng), chuỗi (cả `r#".."#`) và ký tự, không phụ thuộc khoảng trắng hay xuống dòng, phân dạng
+  phương thức, đường dẫn (giữ đoạn đứng trước) và dạng khác. Test tự kiểm bộ quét trên 13 cách viết (`.zip (b)`,
+  `Iterator::zip(a, b)`, `std::iter::zip`, `use` rồi `zip(..)`, `Plane :: zip`, `zip` trong chú thích, chuỗi, chuỗi thô,
+  `unzip`, ...), rồi đòi: dạng phương thức chỉ có một chỗ, nằm trong thân `pairs`; dạng đường dẫn chỉ là `Plane::zip`
+  (kiểm cỡ); không có dạng khác. Không dùng `tools/rust_scan.py` vì test là Rust và không thêm phụ thuộc. Giới hạn: không
+  thấy `zip` do macro sinh hay gọi qua hàm của module khác; phần đó được kiểm bằng hành vi (test trên).
+- **Tài liệu (r3 (5)).** Ghi chú (1) từng nói `blur_ref::kernel` "đã là `pub(crate)`", trái với mã và với (9). Đã sửa theo
+  mã: `kernel` là hàm riêng. Test đối chiếu độc lập `blur_ref_kernel_independent_matches_plan` (sau `bl1`) đặt trong
+  `graphics/blur_ref/tests.rs` (module con đọc được hàm riêng) và đi qua lối vào thử nghiệm có kiểm tra của chính tệp
+  test (`step_ok` và bậc trong miền của `check`, rồi `kernel(σ/d, CUT_SIGMAS)`). Không mở hàm, không thêm `pub`.
+- **Test đỏ trước sửa** (home1, `cargo test -p macon-engine --lib --locked graphics::blur_ref`; test mới trên hành vi
+  cũ, cộng khung API tối thiểu: bảng `domain`, `Input` có `lo`/`hi`/`peak_planes`, `size_ok`, `model_bytes` có mặt nhưng
+  `check` chưa dùng; `outside` cũ; quét `zip` cũ đặt trong `zip_uses`): 21 qua, 5 hỏng.
+  (1) `blur_ref_every_model_rejects_bad_input`: 30 lỗi. Nội dung `f64::MAX`, −0,1, 1,5, `1 + 1e-6` ở kênh màu và 1,5, −1 ở
+  alpha: `Ok` ở cả `run`, `ideal`, `composite` (18). Mặt nạ 2, −1, `1 + 1e-6`: `Ok` ở `run`, `ideal` (6). `hi < lo` (màu,
+  alpha) và ca của review (RGB `lo` 1, `hi` 0): `run` và `composite` trả kết quả có cận đảo, hậu điều kiện panic
+  "`run: kết quả: cận đảo`", "`composite: kết quả: cận đảo`" (6).
+  (2) `blur_ref_memory_capped_before_allocation`: panic "run" (`size_ok(8192, 8192, ..)` nhận).
+  (3) `blur_ref_outside_rejects_inverted_inner`: "test did not panic as expected".
+  (4) `blur_ref_comparisons_reject_malformed`: "outside khoảng đảo" panic với thông điệp không rõ (`assertion failed:
+  lo <= hi`), "outside ảnh đảo" không panic.
+  (5) `blur_ref_tests_zip_only_in_pairs`: quét cũ cho `[]` với `"a.zip (b)"` (muốn một chỗ dạng phương thức).
+  Ca biên hợp lệ mới (nội dung 0 và 1 mọi kênh, alpha `1 + 1e-12`, mặt nạ 0) qua trên cả mã cũ lẫn mã mới.
+- **Đột biến:** cùng kit (script ngoài repo, không commit), chạy `cargo test -p macon-engine --lib graphics::blur_ref`
+  cho từng đột biến. Cột "Test đỏ" của bảng (6) đo lại trên mã mới cho cả 64 dòng cũ. Chuỗi thay của MR-43, MR-46,
+  MR-49, MR-50, MR-53, MR-61, MR-62 đổi theo mã mới: MR-43 và MR-50 nay là "bỏ kiểm miền (gồm hữu hạn)"; MR-62 giữ hai
+  khẳng định thứ tự cận. Thêm MR-65 tới MR-73: bỏ miền của từng loại kênh (màu, alpha, mặt nạ), bỏ `lo ≤ hi`, bỏ trần
+  bộ nhớ, `run` khai số kênh đỉnh của `ideal`, `outside` chỉ kiểm `outer`, hai đột biến của bộ quét `zip` (không bỏ
+  khoảng trắng; không bỏ chuỗi). Kết quả: 73/73 đỏ, home1, bốn lượt nối tiếp: MR-1–18 trên cây của `d7a0ba8`; MR-19–45,
+  MR-46–59, MR-60–73 trên `f061a19` (mã giống hệt, chỉ khác một dòng tài liệu của `composite`).
+- **Commit trung gian:** `207288e` (miền của `check`, bộ nhớ, bảng xấu và biên, hậu điều kiện; phép so của test chưa đổi)
+  chạy `cargo clippy -p macon-engine --all-targets --locked -- -D warnings` và
+  `cargo test -p macon-engine --lib graphics::blur_ref` trên home1 (cây `git archive`): 24 qua, 0 hỏng. Bản cuối: 26 qua,
+  0 hỏng.
+- **Gate:** GATE_PLACEHOLDER
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
