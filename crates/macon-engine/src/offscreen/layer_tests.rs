@@ -2209,6 +2209,76 @@ fn layer_b4_skips_nested_content() {
     same(&image, &want, "lớp trong viewport bị bỏ");
 }
 
+/// Nội dung lồng bị bỏ (b4) không góp biên của lớp (Codex layerb4-r4 mục 1–2): lớp `o = 0,5` chứa hai rect chồng nhau
+/// và một viewport (ca 1) hoặc một lớp con (ca 2) phủ cả đích 96 × 64 px. Ngân sách GPU = phần giữ + `bytes(V)` của hai
+/// rect + 1.024: đủ target của hai rect, thiếu xa target cả đích. Lượt biên mà tính nội dung lồng thì `V` = cả đích,
+/// lần kiểm trước thiếu và lớp lùi (L5), vùng chồng đổi màu (mỗi rect nhân 0,5 riêng). Kỳ vọng: L7, `V` = target =
+/// hộp bao hai rect, không lùi, một target, ảnh bằng lớp chỉ chứa hai rect (ngân sách mặc định) từng byte và khác ảnh lùi.
+#[test]
+fn layer_b4_nested_content_not_in_bounds() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let size = (96.0, 64.0);
+    let px = (96, 64);
+    let pair = [
+        solid(rect(8.0, 8.0, 40.0, 32.0), color(lr::RED)),
+        solid(rect(24.0, 16.0, 56.0, 40.0), color(lr::BLUE)),
+    ];
+    let hull = pixel_box(8, 8, 56, 40);
+    let whole = rect(0.0, 0.0, 96.0, 64.0);
+    for (what, viewport) in [("viewport lồng", true), ("lớp con", false)] {
+        let _hooks = Hooks::new();
+        let Some(mut rig) = Rig::new() else {
+            return;
+        };
+        // Khởi động: vẽ thẳng (pipeline), pool không ô nào.
+        rig.draw(&list_of(&pair), size, 1.0, Color::WHITE);
+        assert_eq!(rig.r.gpu.pool_bytes(), (0, 0, 0), "{what}: pool rỗng");
+        let budget = rig.base_bytes(px) + bytes(hull) + 1024;
+        assert!(
+            bytes(hull) + 1024 < bytes(pixel_box(0, 0, 96, 64)),
+            "ngân sách thiếu target cả đích"
+        );
+        let mut content = list_of(&pair);
+        if viewport {
+            content.push_viewport(ViewportPrimitive::new(
+                whole,
+                color(lr::GREEN),
+                list_of(&[solid(rect(2.0, 2.0, 8.0, 8.0), color(lr::BLUE))]),
+            ));
+        } else {
+            content.push_layer(red_layer(whole, 0.5));
+        }
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content, 0.5));
+        rig.r.set_budget(ResourceBudget::new(budget, u64::MAX));
+        let (image, work) = rig.draw(&list, size, 1.0, Color::WHITE);
+        let c = rig.r.gpu.layer_counts;
+        assert_eq!(
+            (c.layers, c.fallbacks, c.nested_skipped),
+            (1, 0, 1),
+            "{what}: layers, fallbacks, nested_skipped"
+        );
+        let record = only_record(what);
+        assert_eq!(record.row, LayerRow::L7, "{what}");
+        assert_eq!(record.v, Some(hull), "{what}: V");
+        assert_eq!(record.target, Some(hull), "{what}: T_L");
+        assert_eq!(work.targets_created, 1, "{what}: targets_created");
+        assert_eq!(work.transient_peak_bytes, bytes(hull), "{what}: bytes(V)");
+        layer_hooks::reset();
+        rig.r.set_budget(ResourceBudget::default());
+        let mut plain = DisplayList::new();
+        plain.push_layer(layer(list_of(&pair), 0.5));
+        let (want, _) = rig.draw(&plain, size, 1.0, Color::WHITE);
+        same(&image, &want, what);
+        let fallback = list_of(&[
+            solid(rect(8.0, 8.0, 40.0, 32.0), faded(color(lr::RED), 0.5)),
+            solid(rect(24.0, 16.0, 56.0, 40.0), faded(color(lr::BLUE), 0.5)),
+        ]);
+        let (lui, _) = rig.draw(&fallback, size, 1.0, Color::WHITE);
+        assert_ne!(image.rgba, lui.rgba, "{what}: ảnh lùi khác ở vùng chồng");
+    }
+}
+
 /// Dùng lại target qua các khung (3.8, I-L6a, I-L6b, PL-39): bộ vẽ mới (pool rỗng), ba lớp `o = 0,5`, hai cùng cỡ.
 /// Khung 1 tạo 3; khung 2 cùng cảnh dùng lại 3, tạo 0, `layers`/`passes`/`transient_peak_bytes` như khung 1; khung 3
 /// đổi cỡ một lớp: tạo 1; khung 4 thay lớp đầu bằng viewport cùng cỡ: tạo 0 (viewport lấy ô rảnh của lớp); khung 5
@@ -2269,6 +2339,71 @@ fn layer_target_reuse_frames() {
                 (f.layers, f.passes, f.transient_peak_bytes),
                 "{what}: I-L6a không đổi theo pool"
             );
+        }
+    }
+}
+
+/// Chuỗi bị cắt theo ngân sách mà phần đầu được giữ không sinh glyph vẫn là chữ cho quyết định cull (Codex layerb4-r4
+/// mục 3): 64 ký tự xuống dòng rồi 16 "W" cỡ 8 dp, đích 16 × 16 dp, ngân sách CPU = ảnh trả về + 4 quad. Lượt biên cắt
+/// theo hạn ngân sách (`(1.024 + 256) / 64` = 20 ký tự), đường vẽ theo chỗ còn lại (khoảng 4): cả hai trong phần xuống
+/// dòng, nên phần đầu không có glyph. Vẽ thẳng ghi phần bị cắt vào `over_budget` và khung `Error::Budget`; lớp chỉ chứa
+/// chuỗi đó không được cull ở L3 (trước khi đường vẽ chạy): lớp `o = 1` làm phẳng (L4) và bỏ đúng chừng ấy ký tự như
+/// vẽ thẳng; lớp `o = 0,5` dựng (mực rỗng, L6, chẩn đoán của lần dựng giữ) và cũng `Error::Budget`.
+#[test]
+fn layer_text_cut_glyphless_prefix_not_culled() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (16.0, 16.0);
+    let content = || {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            format!("{}{}", "\n".repeat(64), "W".repeat(16)),
+            Color::BLACK,
+            TextStyle::new(8.0),
+        ));
+        list
+    };
+    // Khởi động: nạp font/pipeline trước khi đặt ngân sách nhỏ.
+    rig.draw(&DisplayList::new(), size, 1.0, Color::WHITE);
+    rig.r
+        .set_budget(ResourceBudget::new(u64::MAX, 16 * 16 * 4 + 4 * 64));
+    let over = |rig: &Rig| rig.r.resource_stats().diagnostics.over_budget;
+    let before = over(&rig);
+    let (result, _) = rig.try_draw(&content(), size, 1.0, Color::WHITE);
+    let direct = over(&rig) - before;
+    assert!(
+        matches!(result, Err(Error::Budget(_))) && direct > 0,
+        "vẽ thẳng: over_budget += {direct}, {:?}",
+        result.map(|_| ())
+    );
+    for (o, row) in [(1.0f32, LayerRow::L4), (0.5, LayerRow::L6)] {
+        let what = format!("lớp o = {o}");
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content(), o));
+        let before = over(&rig);
+        let (result, _) = rig.try_draw(&list, size, 1.0, Color::WHITE);
+        let dropped = over(&rig) - before;
+        println!(
+            "MEASURED layer text glyphless prefix {what}: rows={:?} over_budget+={dropped} (vẽ thẳng {direct})",
+            layer_hooks::records()
+                .iter()
+                .map(|r| r.row)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(only_record(&what).row, row, "{what}: không cull ở L3");
+        assert!(
+            matches!(result, Err(Error::Budget(_))),
+            "{what}: {:?}",
+            result.map(|_| ())
+        );
+        if row == LayerRow::L4 {
+            assert_eq!(dropped, direct, "{what}: over_budget như vẽ thẳng");
+        } else {
+            assert!(dropped >= direct, "{what}: over_budget += {dropped}");
         }
     }
 }

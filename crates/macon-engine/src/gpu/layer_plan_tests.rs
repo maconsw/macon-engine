@@ -1114,6 +1114,38 @@ fn content_bounds_cut_text_to_room() {
     );
 }
 
+/// Cờ chữ của chuỗi bị cắt (Codex layerb4-r4 mục 3): 6 ký tự xuống dòng rồi 3 "W". Chỗ đủ 5 instance thì phần đầu
+/// được dàn chỉ có dòng trống (không glyph), nhưng đường vẽ chắc chắn cắt và ghi phần bị cắt vào `over_budget`: cờ chữ
+/// bật (lớp không bị cull L3). Chỗ đủ cả chuỗi: cờ theo glyph (có "W"). Chỉ dòng trống, không cắt: không cờ.
+#[test]
+fn content_bounds_cut_glyphless_prefix_has_text() {
+    let mut system = test_text_system();
+    let d = PixelBox::full((256, 256)).expect("đích");
+    let list = |s: &str| {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 8.0),
+            s,
+            Color::BLACK,
+            TextStyle::new(16.0),
+        ));
+        list
+    };
+    let quad = crate::resource::BYTES_PER_QUAD as u64;
+    let mut flag = |s: &str, room: (u64, u64)| {
+        content_bounds(&list(s), 1.0, d, Some(&mut system), room).has_text
+    };
+    assert!(
+        flag("\n\n\n\n\n\nWWW", (u64::MAX, 5 * quad)),
+        "phần đầu không glyph, bị cắt"
+    );
+    assert!(flag("\n\n\n\n\n\nWWW", UNLIMITED), "không cắt, có glyph");
+    assert!(
+        !flag("\n\n\n\n\n\n", UNLIMITED),
+        "chỉ dòng trống, không cắt"
+    );
+}
+
 /// Mực thật của các lá (cắt theo clip của lá): lá đã chứng minh, chữ, và có chữ có glyph không.
 #[derive(Default)]
 struct InkOracle {
