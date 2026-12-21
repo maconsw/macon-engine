@@ -1539,6 +1539,13 @@ bằng Strix ở `627447f`; `gpu/draw.rs`, `offscreen.rs` không đổi từ `97
   (4) Trần ứng viên tham số hoá trong lịch sử và oracle của A.6 (trần 2 trên ba khoá: ca nhỏ và phần ngẫu nhiên), đột
   biến `no_candidate_cap`; giới hạn phạm vi của (S)/(H) ghi ở 3.1 mục 2. Số cũ của A.6, A.7 không đổi (phần mới dùng hạt
   giống và ca riêng). Kit đột biến 29 PF (≥ 24/29).
+  Kết quả chạy trên home1 (`remote-check.sh`, cây ở `ee57484`, một lượt nối bằng `&&` với `set -o pipefail`, đầu ra
+  `cargo test` ghi vào tệp rồi mới lọc): `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D
+  warnings`; `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `cargo test --workspace --locked --
+  --skip offscreen_` (37 dòng `test result: ok`, 1.636 passed, 0 failed); `python3 tools/check_boundaries.py` (OK);
+  `python3 -X utf8 changes/WP-PATH-PERF2/model.py --check` ⇒ `MODEL_CHECK=OK` (số ghim 162/162 bị bắt); `python3
+  tools/generate_codemap.py --check` ⇒ khớp; `python3 -m unittest discover -s tools` ⇒ 307 test OK ⇒ `REMOTE_EXIT=0`.
+  Test GPU `offscreen_*` bị bỏ qua theo lệnh cổng; không có mã sản phẩm mới.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
