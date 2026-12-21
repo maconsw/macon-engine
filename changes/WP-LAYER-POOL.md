@@ -19,7 +19,8 @@ hoạch (mọi số cần GPU ghi "chưa đo: cần home1"); cổng CI của rep
 viên) áp đúng chữ ADR 0015, không chờ; Q-P6-PM (chuyển nhóm `OVERFLOW`, 3.4.1) đổi số lần thử thấy được nên đã chờ chủ dự
 án, và chủ dự án đã xác nhận (2026-12-21). Q-P16 (đánh thức vòng lặp cửa sổ khi GPU xong) = (a), hẹn bảo trì nội bộ
 (chủ dự án 2026-12-21, bình luận #195 `7916550230`, review head `8e3147d`; nguyên văn ở 8.2, thiết kế ở 3.3.3); gỡ chặn
-pc1 sau khi kế hoạch cập nhật (lượt fix7), giữ cổng Q-P3, pb1 và CI.
+pc1 sau khi kế hoạch cập nhật (lượt fix7), giữ cổng Q-P3, pb1 và CI. Q-P17 (test wasm thực của Q-P16 khi chưa có vòng
+lặp web) **chưa quyết**: tới khi chủ dự án quyết, điều kiện merge của pb1 và pc1 giữ test wasm thực theo Q-P16 (8.2, 5.1).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = mô hình Python `changes/WP-LAYER-POOL-model/` chạy trên
 home1 (lệnh và kết quả nguyên văn ở phụ lục A); mọi số "tính" trong tệp này được `check_plan.py` (A.3) đối chiếu với đầu
@@ -728,10 +729,10 @@ sau pb2); giữ tên pb4 để không đổi tham chiếu. Không bước nào q
 | pa2b | pa2a | Q-P12, Q-P13 (a), Q-P14 đã duyệt; QC 6.8 là test đỏ trước |
 | pa3a, pa3b | pa2b | Q-P1, Q-P2 đã duyệt |
 | pb0 | — | — |
-| pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm); Q-P16 = (a) đã quyết (hẹn bảo trì nội bộ thuộc pb1, 3.3.3) |
+| pb1 | pb0 (#128 đã merge, PR #196) | Q-P5 đã duyệt (đo phân bố native/wasm); Q-P16 = (a) đã quyết (hẹn bảo trì nội bộ thuộc pb1, 3.3.3); **Q-P17 chưa quyết, chặn merge pb1**: nhánh B (hiện hành tới khi chủ dự án quyết, giữ Q-P16): merge pb1 chờ test wasm thực, tức chờ vòng lặp web; nhánh A (khuyến nghị, chưa duyệt): merge với đường wasm biên dịch và test CPU của đường tín hiệu, test wasm thực thành điều kiện nghiệm thu. Phần native làm và review được trong cả hai nhánh |
 | pb2 | pb1 | Q-P5 đã duyệt (tính `pending_release` vào trần cứng); Q-P15 = (a) (thả `R` chỉ khi tạo đủ chỗ ngay) |
 | pc0 | WP-LAYER b9 merge | Q-P6, Q-P8 đã duyệt; Q-P8-PM áp chữ ADR (không chờ); Q-P6-PM chủ dự án đã xác nhận (K0M nằm trong pc0) |
-| pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì và hẹn bảo trì nội bộ | Q-P16 = (a) đã quyết (hẹn bảo trì nội bộ, 3.3.3; gỡ chặn sau khi kế hoạch cập nhật); giữ cổng Q-P3, pb1 và CI; phần test wasm thực chờ Q-P17 |
+| pc1 | pc0; `bl10` cho bậc `Reduced` (không có thì chỉ `Full`/`Fallback`, ghi trong PR); pb1 cho E1 bảo trì và hẹn bảo trì nội bộ | Q-P16 = (a) đã quyết (hẹn bảo trì nội bộ, 3.3.3; gỡ chặn sau khi kế hoạch cập nhật); giữ cổng Q-P3, pb1 và CI; **Q-P17 chưa quyết, chặn merge pc1** như pb1 (nhánh B hiện hành: chờ test wasm thực; nhánh A khuyến nghị, chưa duyệt) |
 | pc3 | pc2; E-D4 chốt `R` | Q-P7 đã duyệt |
 
 Q-P3 đã quyết (số vật lý `pub(crate)`, không API công khai mới), nên không chặn bước mã nào. **Chưa triển khai trước
@@ -970,7 +971,7 @@ pc0 không còn chờ (5.1).
 
 | # | Điểm | Vì sao chưa có câu trả lời | Chặn | Khuyến nghị |
 |---|---|---|---|---|
-| Q-P17 (mới) | Test "wasm thực" trong danh sách test của Q-P16: hôm nay mọi đường GPU trên `wasm32` trả lỗi trước khi có device (`platform/mod.rs:129` `run`, `gpu/surface.rs:56` `Renderer::new`; `offscreen`, `headless` cùng hằng `WEB_UNSUPPORTED`; ADR 0018 E-W1), nên không có vòng lặp web để gắn hẹn bảo trì hay chạy test wasm thực của pb1/pc1 | Lộ ra khi đọc mã ở lượt fix7 (Strix); Q-P16 đòi "wasm thực" mà kế hoạch không tự miễn | phần test wasm thực của pb1/pc1 (phần native không chờ) | pb1/pc1 merge với đường wasm biên dịch (`cargo check --target wasm32-unknown-unknown`, I-X3) và test CPU của đường tín hiệu trên `Proxy` thật (gộp, thế hệ); test wasm thực là điều kiện nghiệm thu (6.7 đã có "wasm callback"), chạy khi có vòng lặp web |
+| Q-P17 (mới) | Test "wasm thực" trong danh sách test của Q-P16: hôm nay mọi đường GPU trên `wasm32` trả lỗi trước khi có device (`platform/mod.rs:129` `run`, `gpu/surface.rs:56` `Renderer::new`; `offscreen`, `headless` cùng hằng `WEB_UNSUPPORTED`; ADR 0018 E-W1), nên không có vòng lặp web để gắn hẹn bảo trì hay chạy test wasm thực của pb1/pc1 | Lộ ra khi đọc mã ở lượt fix7 (Strix). **Q-P17 CHƯA quyết**; kế hoạch không tự miễn (Codex r7): cho tới khi chủ dự án quyết, điều kiện merge pb1/pc1 **giữ** test wasm thực theo Q-P16 | **merge pb1 và pc1** (5.1): nhánh B (hiện hành) chờ test wasm thực, tức chờ vòng lặp web; phần native làm và review được trong cả hai nhánh | nhánh A (khuyến nghị, cần chủ dự án duyệt): pb1/pc1 merge với đường wasm biên dịch (`cargo check --target wasm32-unknown-unknown`, I-X3) và test CPU của đường tín hiệu trên `Proxy` thật (gộp, thế hệ); test wasm thực thành điều kiện nghiệm thu (6.7 đã có "wasm callback"), chạy khi có vòng lặp web. Nhánh B (giữ Q-P16): như hiện hành |
 | Q-P10, Q-P11 | — | Hoãn (chủ dự án) | không bước nào | PM tạo issue riêng |
 | ADR (Q-P3) | Sửa ADR 0019 mục 6 theo tiêu chí byte vật lý | PR ADR riêng, PM giao | tiêu chí nghiệm thu theo byte vật lý (5.1) | — |
 
@@ -1038,8 +1039,9 @@ trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước m�
    `GpuHealth` đủ cho điều kiện "device còn"; xác nhận ở pb1.
 8. **Đóng cửa sổ.** Byte chờ bị bỏ cùng sổ khi bộ vẽ bị bỏ (không trả); xác nhận không `debug_assert` nào đòi sổ rỗng khi
    bỏ, và `about_to_wait` sau `exit` (`event_loop.exiting()`) không đặt hẹn.
-9. **Wasm.** Q-P17 (vòng lặp web chưa có); khi có: callback chạy trên luồng chính của trình duyệt, cách gọi proxy từ đó
-   (ràng buộc `Send` của backend WebGPU) chốt cùng vòng lặp web.
+9. **Wasm.** Q-P17 (vòng lặp web chưa có; chưa quyết, nhánh B hiện hành giữ test wasm thực làm điều kiện merge); khi
+   có: callback chạy trên luồng chính của trình duyệt, cách gọi proxy từ đó (ràng buộc `Send` của backend WebGPU) chốt
+   cùng vòng lặp web.
 
 ## 9. Quan hệ với WP-LAYER (b4..b10) và WP-BLUR
 
