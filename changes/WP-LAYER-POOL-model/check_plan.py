@@ -126,6 +126,9 @@ RETRY_PATTERNS = [
     ('too_large', r'TooLarge ' + LIST + r' theo hạn (\{.*\})'),
     ('clamp', r'kẹp hạn đánh thức ' + LIST),
     ('overflow_fit', r'OVERFLOW theo thành viên: thử \(a\) (\[.*\])'),
+    ('headroom', r'headroom: tăng tới đúng biên cost_full ⇒ thử \(a\) (\[.*?\]); giảm dưới cost_full ⇒ lần thử ' + LIST
+     + r'; P2 chờ, headroom giảm ⇒ lần thử ' + LIST + r'; P2 chờ, headroom tăng tới biên ⇒ thử \(a\) (\[.*?\]); thành viên '
+     r'OVERFLOW đúng biên ⇒ thử \(a\) (\[.*\])'),
     ('two', r'hai phần tử: (\d+) sự kiện (\[.*\])'),
 ]
 
@@ -229,6 +232,9 @@ def parse_retry(lines):
     v['too_large'] = ints(got['too_large'][0].group(1))
     v['clamp'] = ints(got['clamp'][0].group(1))
     v['overflow_fit'] = ast.literal_eval(got['overflow_fit'][0].group(1))
+    m = got['headroom'][0]
+    v['headroom'] = (ast.literal_eval(m.group(1)), ints(m.group(2)), ints(m.group(3)), ast.literal_eval(m.group(4)),
+                     ast.literal_eval(m.group(5)))
     m = got['two'][0]
     # Danh sách đầy đủ: mỗi sự kiện (t, [id, ...]) với MỌI id (sự kiện nhiều phần tử không bị bỏ); số sự kiện phân tích
     # phải bằng số mô hình in.
@@ -679,6 +685,14 @@ RETRY_MUTANTS = [
     ('thành viên đến hạn sai: khoá OVERFLOW đến hạn không đưa thành viên vào damage (Codex r4, PP-42; trước đây oracle gọi '
      'cùng hàm nên sống)', '            out |= self.members\n', '            out |= set()\n', '[I-R7 damage]'),
     ('đến hạn sai: phần tử đến hạn khi t > d thay d ≤ t (Codex r4, PP-42)', 'and t >= d}', 'and t > d}', '[I-R7 damage]'),
+    ('headroom cố định: khung bỏ headroom hiện tại, dùng HEADROOM = 100 (Codex r5, PP-49)',
+     '        hr = headroom  # headroom của khung này\n', '        hr = HEADROOM  # headroom của khung này\n', '[I-R7 damage]'),
+    ('biên cost_full: khoá riêng vừa headroom khi cost < headroom thay ≤ (Codex r5, PP-48)',
+     "return {k} if self.el[k][2] <= headroom else set()", "return {k} if self.el[k][2] < headroom else set()",
+     '[I-R7 damage]'),
+    ('biên cost_full: thành viên OVERFLOW vừa headroom khi cost < headroom thay ≤ (Codex r5, PP-48)',
+     'return {e for e in self.members if self.mcost[e] <= headroom}',
+     'return {e for e in self.members if self.mcost[e] < headroom}', '[I-R7 damage]'),
 ]
 
 # Đột biến của mô hình sổ (A.4): mỗi nơi đọc của bảng B2 trở về công thức hôm nay (hoặc bản kế hoạch trước), mỗi đột
@@ -884,6 +898,11 @@ def main(argv):
     ov65 = r[('overflow', 65)]
     if r['overflow_fit'] != [(1200, [64])]:
         pre.append('ca OVERFLOW theo thành viên %r khác [(1200, [64])]' % r['overflow_fit'])
+    # Ca headroom đổi (Codex r5), kỳ vọng viết từ bảng R-E: tăng tới đúng biên thử (a) phần tử 1 ở 1.200; giảm dưới biên
+    # và P2 chờ rồi headroom giảm giữ đúng lịch một phần tử; P2 chờ rồi headroom tăng thử (a) {0, 1} ở 1.000; thành viên
+    # OVERFLOW đúng biên thử (a) phần tử 64 ở 1.200.
+    if r['headroom'] != ([(1200, [1])], one, one, [(1000, [0, 1])], [(1200, [64])]):
+        pre.append('ca headroom đổi %r khác kỳ vọng' % (r['headroom'],))
     mv = {(c, g, a): (k, ts, mx) for c, g, a, k, ts, mx in r['moved']}
     t_min = model_const('T_MIN')
     seen = model_const('SEEN_MAX')

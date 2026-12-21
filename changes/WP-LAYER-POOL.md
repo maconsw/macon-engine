@@ -610,7 +610,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_release_live_after_device_lost`, `pool_ledger_late_callback_old_device` (thế hệ device, B2-18), `pool_ledger_abandon_unpins_before_release` (I-L4 sau từng thao tác), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
 | **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `texture_budget_saturates_at_zero`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `shed_scene_only_when_room_now`, `scene_drop_paths_keep_own_conditions`, `admit_after_maintenance_returns_bytes` (Q-P15 = (a)), `pool_accounting_single_reader` (I-L6), `pool_pending_multi_frame_near_budget` (QC 6.8), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1 | M |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
-| **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
+| **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), `retry_headroom_boundary` và `retry_headroom_changes_while_pending` (I-R7, Codex r5: `headroom` tăng tới đúng `cost_full`, giảm dưới, đổi khi P2 đang chờ, thành viên `OVERFLOW` đúng biên; = ca `headroom` của A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9 | M |
 | **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, `retry_maintenance_requests_one_frame`, `retry_beff_change_not_generation` | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool) | M |
 | **pc2** | Hạn đánh thức theo phần tử, cửa sổ ẩn, headless đồng hồ ảo | `retry_headless_frames_only_at_wake` (`ManualClock`, đếm submit 120 s), `retry_hidden_window_no_timed_wake`, `retry_window_wake_merges_app_deadline` | pc1 | M |
 | **pc3** | (Q-P7) `RETRY_AFTER_FRAMES` của `R` và `AttachmentRetry` thành phần tử QĐ-15 | test có sẵn của `R`/MSAA đổi từ "8 khung" sang hạn đồng hồ ảo (`ManualClock`, mỗi test một dòng R-E) | pc2, E-D4 chốt `R` | M |
@@ -723,6 +723,8 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 | PP-40 | `texture_budget` trừ thường thay `saturating_sub` (B2-3; Codex r4: số âm ở ngân sách thấp hơn phần giữ) | `texture_budget_saturates_at_zero`; A.4 `[B2 texture_budget]` |
 | PP-41 | Phép nhận chỗ của lớp bỏ vế `R` ở đường retained (ngưỡng thiếu byte `R`; QC 6.8, Codex r4) | `alias_multi_frame_near_budget`, `pool_pending_multi_frame_near_budget`; A.4 `[QC trần cứng]` |
 | PP-42 | Xác định phần tử đến hạn sai: khoá `OVERFLOW` đến hạn không đưa thành viên vào damage, hoặc đến hạn khi `t > d` thay `d ≤ t` (Codex r4) | `retry_damage_only_due_elements`, ngẫu nhiên pc0 (cài đặt thứ hai, I-R7) |
+| PP-48 | Điều kiện (a) so `cost < headroom` thay `cost ≤ headroom` (lệch đúng biên `cost_full`), ở khoá riêng hoặc thành viên `OVERFLOW` (Codex r5) | `retry_headroom_boundary`; A.2 `[I-R7 damage]` |
+| PP-49 | Lập khung bỏ `headroom` hiện tại, dùng hằng hoặc `headroom` của lúc thế hệ đổi (Codex r5) | `retry_headroom_changes_while_pending`; A.2 `[I-R7 damage]` |
 | PP-44 | Bảo trì sổ pool bỏ thế hệ device của ô: ô sống thả sau mất device vẫn chờ GPU (Codex r5) | `pool_ledger_release_live_after_device_lost`; A.4 `[I-L3]` |
 | PP-45 | Báo hoàn tất bỏ thế hệ device: callback muộn của device cũ trả byte ô của device mới (Codex r5) | `pool_ledger_late_callback_old_device`; A.4 `[I-L3]` |
 | PP-46 | Lần thử bị bỏ thả grant khi ô còn pin (Codex r5); hai bản: sổ tự kiểm, và sổ không tự kiểm (oracle sau từng thao tác phải bắt) | `pool_ledger_abandon_unpins_before_release`; A.4 `[I-L4]` |
@@ -876,7 +878,8 @@ pc0 không còn chờ (5.1).
   chưa chạy; cơ chế đánh thức chờ Q-P16; phân bố `pending_release` (N-L3) chưa đo.
 - Mô hình A.1 dùng phân bố cây tự đặt; số trung bình không đại diện giao diện thật. Chỉ S20, S20 gốc 4 mẫu, S10x2 là số
   chắc (tính từ định nghĩa).
-- Mô hình A.2 không mô hình hoá `headroom` thật hay bậc `Reduced` (chỉ `cost` 50/150 so `headroom` 100); `TooLarge` là tập
+- Mô hình A.2 không mô hình hoá `headroom` thật hay bậc `Reduced`: `cost` 50/150 so `headroom` lấy từ tập quanh hai biên
+  (A.2; tăng, giảm, đúng biên `cost_full`, cả khi P2 đang chờ), không tính từ sổ thật; `TooLarge` là tập
   ngẫu nhiên đổi khi thế hệ tăng, không phải luật thật của device. Chuyển nhóm `OVERFLOW` → khoá riêng kế thừa lượt
   của nhóm (K0M, Q-P6-PM); phần tử hết thiếu rồi thiếu lại bắt đầu đợt mới (như phần tử có khoá riêng, K1 rồi K2). Phần
   tử vào nhóm muộn có thể nhận ít hơn 6 lượt: chặt hơn Q-P6, chưa đo tác động trên giao diện thật.
@@ -1028,7 +1031,8 @@ trình, mặc định 8; tổng không phụ thuộc số tiến trình; `--fixe
 bước 1/7/16/17/33/30.000 ms hoặc nhảy tới hạn đánh thức ±7 ms, 8 % thế hệ tăng, 2 % mất device, 5 % khung không kết quả,
 5 % khung ẩn, tập thiếu ngẫu nhiên trên 4, 8 hoặc 80 phần tử với xác suất 0,3, hoặc 80 phần tử với xác suất 0,9 để nhóm
 `OVERFLOW` thường có mặt và phần tử thường chuyển nhóm; 10 % phần tử `TooLarge`, đổi khi thế hệ tăng; chi phí 50/150 so
-`headroom` 100). `assert` sau mọi sự kiện: I-R1 (gồm `d = None` ⇔ hết lượt hoặc `TooLarge`), I-R2 (mỗi lần thử cách lần
+`headroom` chọn lại khi thế hệ tăng và ở 5 % bước khung không đổi thế hệ, trong {49, 50, 51, 100, 149, 150, 151, 200}:
+thấp hơn 1, bằng và cao hơn 1 so mỗi mức chi phí, nên P2 đang chờ có lúc gặp `headroom` mới; Codex r5). `assert` sau mọi sự kiện: I-R1 (gồm `d = None` ⇔ hết lượt hoặc `TooLarge`), I-R2 (mỗi lần thử cách lần
 trước ≥ 500 ms), I-R3 (mỗi khoá ≤ 6 lần thử theo hạn trong một đợt của khoá **và** mỗi phần tử ≤ 6 trong một đợt của phần
 tử, kể cả qua nhóm `OVERFLOW` và khi chuyển nhóm), I-R4 (sau mọi khung, hiện và ẩn), I-R8 (khoá `TooLarge` không thử theo
 hạn); cuối cùng `assert` mọi dòng R-E đều chạy ("phủ dòng R-E": số lần mỗi dòng, gồm K0 và K0M). Ca tất định (khung chỉ ở
@@ -1036,15 +1040,18 @@ hạn đánh thức, thế hệ tăng hoặc nội dung đổi; tối đa `MAX_S
 lặp hạn đánh thức là `assert`, không treo): một phần tử (I-R5), 65 và 80 phần tử thiếu liên tục (nhóm `OVERFLOW`, I-R3), ba
 ca chuyển nhóm (K0M; "N phần tử, k hết thiếu ở t ms": phần tử 0..k−1 hết thiếu ở t), `TooLarge` rồi thế hệ tăng ở
 10.000 ms và kết quả đổi sang thiếu vì ngân sách (K6), kẹp hạn đánh thức (I-R4), (a) theo thành viên nhóm `OVERFLOW`
-(I-R7, Q-P8-PM: 66 phần tử, 64 chi phí 50, còn lại 150, thế hệ tăng ở 1.200 ms), hai phần tử lệch pha (I-R6: `assert`
+(I-R7, Q-P8-PM: 66 phần tử, 64 chi phí 50, còn lại 150, thế hệ tăng ở 1.200 ms), `headroom` đổi (I-R7, Codex r5:
+tăng 100 → 150 cùng thế hệ mới thử (a) phần tử chi phí 150, đúng biên `cost_full`; giảm 100 → 49 giữ lịch một phần tử;
+P2 đang chờ khi `headroom` giảm (không thử) và khi tăng tới biên (thử (a) cả hai phần tử ở `last + T_MIN`); thành viên
+`OVERFLOW` chi phí 50 với `headroom` 50; `headroom` đọc lúc lập khung, không nhớ từ lúc thế hệ đổi), hai phần tử lệch pha (I-R6: `assert`
 trực tiếp 12 sự kiện kỳ vọng viết từ bảng R-E, in số sự kiện và mọi id của mỗi sự kiện). Mọi khung (bộ ngẫu nhiên và ca tất định) `assert`
 I-R7 bằng `oracle_p1`: có thử hay không và damage tính độc lập từ trạng thái trước khung (`snapshot`, không gọi hàm của
 mô hình); I-R3 theo khoá và theo phần tử đếm trên tập của oracle. Mỗi `assert` mang nhãn bất biến (vd. `[I-R3 phần tử]`)
 để bộ đột biến kiểm đúng phép kiểm bắt (A.3). Kết quả (nguyên văn):
 
 ```
-chuỗi 100000, lần thử 1549761
-phủ dòng R-E P1 1549761 P2 346121 P3 3504682 K0 5400564 K0M 1896464 K1 31686681 K2 31271554 K2T 3466615 K3 14904373 K4 1547819 K5 74411171 K6 1340158 E1 479707 E2 269714 E3 119729 E4 269913
+chuỗi 100000, lần thử 1551252
+phủ dòng R-E P1 1551252 P2 324565 P3 3525669 K0 5401486 K0M 1892719 K1 31703032 K2 31300425 K2T 3467026 K3 14944878 K4 1914626 K5 74008720 K6 1338091 E1 478869 E2 269894 E3 119645 E4 270232
 một phần tử [500, 1500, 3500, 7500, 15500, 23500]
 65 phần tử: khoá 65, lần thử [500, 1500, 3500, 7500, 15500, 23500], mỗi khoá 6 lần thử theo hạn
 80 phần tử: khoá 65, lần thử [500, 1500, 3500, 7500, 15500, 23500], mỗi khoá 6 lần thử theo hạn
@@ -1054,6 +1061,7 @@ một phần tử [500, 1500, 3500, 7500, 15500, 23500]
 TooLarge [10000, 10500, 11500, 13500, 17500, 25500, 33500] theo hạn {0: 6}
 kẹp hạn đánh thức [500, 1200, 1700, 3700, 7700, 15700, 23700]
 OVERFLOW theo thành viên: thử (a) [(1200, [64])]
+headroom: tăng tới đúng biên cost_full ⇒ thử (a) [(1200, [1])]; giảm dưới cost_full ⇒ lần thử [500, 1500, 3500, 7500, 15500, 23500]; P2 chờ, headroom giảm ⇒ lần thử [500, 1500, 3500, 7500, 15500, 23500]; P2 chờ, headroom tăng tới biên ⇒ thử (a) [(1000, [0, 1])]; thành viên OVERFLOW đúng biên ⇒ thử (a) [(1200, [64])]
 hai phần tử: 12 sự kiện [(500, [0]), (1500, [0]), (2000, [1]), (3000, [1]), (3500, [0]), (5000, [1]), (7500, [0]), (9000, [1]), (15500, [0]), (17000, [1]), (23500, [0]), (25000, [1])]
 ```
 
@@ -1097,7 +1105,7 @@ sau ba vòng cùng một lớp lỗi của chính bộ kiểm (r2: `w in text`; 
    mỗi đột biến phải đỏ, báo số bị bắt theo nhóm và loại. Ca hồi quy: Codex r4 (`N_RETRY_MAX = 6` → `60`; in kèm kết quả
    của phép so chuỗi con cũ, phải "xanh" để chứng tỏ ca tái hiện đúng lỗi), Codex r2 (ô "Hôm nay" của S20 thành 999), xoá
    tiêu đề A.1, thêm một bảng số viết tay không miễn, xoá dấu đóng của một bảng sinh: mỗi ca phải đỏ đúng loại lỗi.
-7. **Đột biến mô hình.** Chín đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của `ledger_model.py` (mỗi
+7. **Đột biến mô hình.** Mười hai đột biến của `retry_model.py` (chạy `--fixed-only`) và mười lăm của `ledger_model.py` (mỗi
    nơi đọc B2, "bỏ bão hoà" của `texture_budget` và ba đột biến QC), sửa mã trong bộ nhớ, chạy qua stdin, timeout 120 s.
    Một đột biến mô hình chỉ được tính **bị bắt** khi tiến trình con kết thúc bằng `AssertionError` mang đúng nhãn của
    bất biến mà đột biến nhắm tới (vd. `[I-R7 damage]`, `[B2 texture_budget]`); lỗi khác (`SyntaxError`, `NameError`, lỗi

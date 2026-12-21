@@ -24,7 +24,8 @@ from collections import Counter
 T_MIN = 500
 N_MAX = 6
 SEEN_MAX = 64
-HEADROOM = 100
+HEADROOM = 100  # headroom mặc định; bộ ngẫu nhiên và ca headroom đổi nó (tăng, giảm, đúng biên cost_full; Codex r5)
+HEADROOMS = (49, 50, 51, 100, 149, 150, 151, 200)  # quanh hai mức chi phí 50/150: thấp hơn 1, bằng, cao hơn 1
 OVERFLOW = 1 << 32  # khoá chung cho phần tử vượt SEEN_MAX
 ROWS = ('P1', 'P2', 'P3', 'K0', 'K0M', 'K1', 'K2', 'K2T', 'K3', 'K4', 'K5', 'K6', 'E1', 'E2', 'E3', 'E4')
 INHERIT = True  # K0M; bộ đột biến của check_plan.py đặt False (hành vi bản trước) và đòi ca tất định đỏ.
@@ -52,44 +53,46 @@ class RE:
     def floor(self):
         return None if self.last is None else self.last + T_MIN
 
-    def wake(self, g, visible=True):
+    def wake(self, g, visible=True, headroom=HEADROOM):
         """Hạn đánh thức: hạn của phần tử (chỉ khi cửa sổ hiện, E4), kẹp dưới bởi last + T_MIN; cộng last + T_MIN khi
-        P2 đang chờ."""
+        P2 đang chờ (với headroom hiện tại)."""
         f = self.floor()
         ds = []
         if visible:
             ds = [d if f is None else max(d, f) for n, d, c, tl in self.el.values() if d is not None]
-        if self.gen_ready(g) and f is not None:
+        if self.gen_ready(g, headroom) and f is not None:
             ds.append(f)
         return min(ds) if ds else None
 
-    def fit_members(self, k):
-        """Phần tử của khoá k có chi phí Full vừa headroom (điều kiện (a) theo phần tử). Khoá riêng: chính nó hoặc rỗng.
-        Khoá OVERFLOW: các thành viên vừa headroom; nhóm thuộc A khi tập này khác rỗng, và damage của lần thử (a) chỉ gồm
-        các thành viên đó."""
+    def fit_members(self, k, headroom):
+        """Phần tử của khoá k có chi phí Full vừa `headroom` (điều kiện (a) theo phần tử; vừa = `cost ≤ headroom`, gồm
+        đúng biên). Khoá riêng: chính nó hoặc rỗng. Khoá OVERFLOW: các thành viên vừa headroom; nhóm thuộc A khi tập này
+        khác rỗng, và damage của lần thử (a) chỉ gồm các thành viên đó."""
         if k != OVERFLOW:
-            return {k} if self.el[k][2] <= HEADROOM else set()
+            return {k} if self.el[k][2] <= headroom else set()
         if FIT_PER_MEMBER:
-            return {e for e in self.members if self.mcost[e] <= HEADROOM}
-        return set(self.members) if self.el[k][2] <= HEADROOM else set()
+            return {e for e in self.members if self.mcost[e] <= headroom}
+        return set(self.members) if self.el[k][2] <= headroom else set()
 
-    def gen_ready(self, g):
-        return g != self.gs and any(self.fit_members(k) for k in self.el)
+    def gen_ready(self, g, headroom):
+        return g != self.gs and any(self.fit_members(k, headroom) for k in self.el)
 
-    def plan(self, t, g, visible=True):
-        """Pha P (P1..P3). Trả (loại, tập thử H ∪ A, tập thử theo hạn H). loại ∈ {'timed', 'gen', None}."""
+    def plan(self, t, g, visible=True, headroom=HEADROOM):
+        """Pha P (P1..P3) với `headroom` đọc lúc lập khung (không nhớ headroom của lúc thế hệ đổi: P2 đang chờ xét lại A
+        với headroom mới). Trả (loại, tập thử H ∪ A, tập thử theo hạn H). loại ∈ {'timed', 'gen', None}."""
+        hr = headroom  # headroom của khung này
         if not visible:
             self.hit['E4'] += 1
         spaced = self.last is None or t >= self.last + T_MIN
         due = {e for e, (n, d, c, tl) in self.el.items() if visible and d is not None and t >= d}
-        ready = self.gen_ready(g)
-        fit = {e for e in self.el if self.fit_members(e)} if ready else set()
+        ready = self.gen_ready(g, hr)
+        fit = {e for e in self.el if self.fit_members(e, hr)} if ready else set()
         self.damage = set()
         if (due or ready) and spaced:
             self.hit['P1'] += 1
             self.last, self.gs = t, g
             # I-R7: damage = phần tử đến hạn (mọi thành viên nếu khoá OVERFLOW đến hạn) ∪ phần tử vừa headroom.
-            self.damage = self.attempted(due).union(*[self.fit_members(k) for k in fit])
+            self.damage = self.attempted(due).union(*[self.fit_members(k, hr) for k in fit])
             return ('timed' if due else 'gen'), due | fit, due
         if ready:
             self.hit['P2'] += 1  # gs giữ: chờ tới last + T_MIN
@@ -228,7 +231,7 @@ def snapshot(m):
     return {k: tuple(v) for k, v in m.el.items()}, dict(m.prev), m.gs, m.last
 
 
-def oracle_p1(pre, t, g, visible):
+def oracle_p1(pre, t, g, visible, headroom):
     """Oracle ĐỘC LẬP của P1 và I-R7 (Codex r4: bản trước gọi `m.attempted(due)` y như mô hình), viết thẳng từ bảng R-E
     trên trạng thái trước khung `pre`: H = khoá có `d ≠ None`, `d ≤ t` (cửa sổ hiện); thành viên `OVERFLOW` = phần tử
     của tập thiếu thô khung trước không có khoá riêng; A = phần tử của tập thiếu thô có `cost ≤ headroom` khi `g ≠ gs`;
@@ -239,21 +242,21 @@ def oracle_p1(pre, t, g, visible):
     own = {k for k in el if k != OVERFLOW}
     members = {e for e in prev if e not in own}
     due_elems = {k for k in due_keys if k != OVERFLOW} | (members if OVERFLOW in due_keys else set())
-    fit = {e for e, (c, tl) in prev.items() if c <= HEADROOM} if g != gs else set()
+    fit = {e for e, (c, tl) in prev.items() if c <= headroom} if g != gs else set()
     attempt = bool(due_keys or fit) and (last is None or t >= last + T_MIN)
     return attempt, due_keys, (due_elems | fit) if attempt else set(), due_elems if attempt else set()
 
 
-def check_r7(m, pre, t, g, visible, kind):
+def check_r7(m, pre, t, g, visible, kind, headroom=HEADROOM):
     """I-R7: khung có thử đúng khi oracle nói có, và damage của lần thử = oracle. Trả (khoá H, phần tử thử theo hạn)
     của ORACLE (I-R3 đếm trên tập này, không trên tập của mô hình)."""
-    attempt, due_keys, want, due_elems = oracle_p1(pre, t, g, visible)
+    attempt, due_keys, want, due_elems = oracle_p1(pre, t, g, visible, headroom)
     assert (kind is not None) == attempt and m.damage == want, (
         '[I-R7 damage]', t, kind, attempt, sorted(m.damage), sorted(want))
     return (due_keys if attempt else set()), due_elems
 
 
-def check(m, t, g, frame):
+def check(m, t, g, frame, headroom=HEADROOM):
     """frame: None (sự kiện không phải khung: E1, E3), 'visible' hoặc 'hidden'."""
     assert len(m.el) <= SEEN_MAX + 1, ('[I-R1 số khoá]', len(m.el))
     assert not m.members or OVERFLOW in m.el, ('[I-R1 thành viên]',)
@@ -263,7 +266,7 @@ def check(m, t, g, frame):
         assert (d is None) == (n == N_MAX or tl), ('[I-R1 d]', e, n, d, tl)
     if frame is not None:
         # I-R4 sau mọi khung, hiện hay ẩn (hạn đánh thức khi ẩn chỉ gồm vế P2, E4).
-        w = m.wake(g, visible=frame == 'visible')
+        w = m.wake(g, visible=frame == 'visible', headroom=headroom)
         assert w is None or w > t, ('[I-R4 đánh thức lặp]', frame, w, t)
 
 
@@ -277,6 +280,7 @@ def run(seed, hit, events=60):
     frame = None
     ids, p = rng.choice([(4, 0.3), (8, 0.3), (80, 0.3), (80, 0.9)])
     too_large = {e for e in range(ids) if rng.random() < 0.1}
+    hr = HEADROOM
     for _ in range(events):
         r = rng.random()
         frame = None
@@ -284,13 +288,16 @@ def run(seed, hit, events=60):
             m.hit['E1'] += 1
             g += 1
             too_large = {e for e in range(ids) if rng.random() < 0.1}  # đổi cỡ/scale: tập TooLarge đổi
+            hr = rng.choice(HEADROOMS)  # đổi ngân sách: headroom tăng, giảm, hoặc đúng biên cost_full
         elif r < 0.1:
             m.device_lost()
             per.clear()
             pe.clear()
         else:
             step = rng.choice([16, 17, 33, 1, 7, 30000])
-            w = m.wake(g)
+            if rng.random() < 0.05:
+                hr = rng.choice(HEADROOMS)  # nội dung khác đổi phần đang giữ: headroom đổi mà thế hệ KHÔNG đổi
+            w = m.wake(g, headroom=hr)
             if w is not None and rng.random() < 0.3:
                 t = max(t + 1, w + rng.randint(-7, 7))
             else:
@@ -299,8 +306,8 @@ def run(seed, hit, events=60):
             frame = 'visible' if visible else 'hidden'
             # Oracle độc lập của P1/I-R7 (`oracle_p1`, trạng thái trước khung, không gọi hàm của mô hình).
             pre = snapshot(m)
-            kind, tried, due = m.plan(t, g, visible=visible)
-            due_keys, due_elems = check_r7(m, pre, t, g, visible, kind)
+            kind, tried, due = m.plan(t, g, visible=visible, headroom=hr)
+            due_keys, due_elems = check_r7(m, pre, t, g, visible, kind, hr)
             if kind:
                 if attempts:
                     assert t - attempts[-1] >= T_MIN, ('[I-R2 livelock]', t, attempts[-1])
@@ -318,7 +325,7 @@ def run(seed, hit, events=60):
             pe.after_result(m.prev)
             for e in [e for e in per if e not in m.el]:
                 del per[e]
-        check(m, t, g, frame)
+        check(m, t, g, frame, hr)
     hit.update(m.hit)
     return len(attempts)
 
@@ -330,7 +337,7 @@ def run_range(bounds):
     return total, hit
 
 
-def static(deficient_at, until=120000, gen_at=None, frames_at=()):
+def static(deficient_at, until=120000, gen_at=None, frames_at=(), headroom_at=lambda t: HEADROOM):
     """Nội dung tĩnh: khung chỉ ở hạn đánh thức, ở gen_at (thế hệ tăng) và ở frames_at (nội dung đổi, vd. một phần tử
     hết thiếu). deficient_at(t) trả tập thiếu. Trả [(t, số khoá thử theo hạn)], số lần thử theo hạn mỗi khoá, máy, và
     số lần thử theo hạn lớn nhất mỗi phần tử trong một đợt. Tối đa MAX_STEPS khung; t phải tăng hẳn mỗi khung (hồi quy
@@ -342,7 +349,7 @@ def static(deficient_at, until=120000, gen_at=None, frames_at=()):
     t, g = 0, 0
     pending = sorted(frames_at)
     for _ in range(MAX_STEPS):
-        w = m.wake(g)
+        w = m.wake(g, headroom=headroom_at(t))
         nxt = pending[0] if pending else None
         if gen_at is not None and g == 0 and (w is None or w > gen_at) and (nxt is None or nxt >= gen_at):
             t1, g = gen_at, 1
@@ -357,8 +364,8 @@ def static(deficient_at, until=120000, gen_at=None, frames_at=()):
         assert t1 > t or (t1 == 0 and t == 0 and not log), ('[I-R4 hạn không tiến]', t, t1)
         t = t1
         pre = snapshot(m)
-        kind, tried, due = m.plan(t, g)
-        due_keys, due_elems = check_r7(m, pre, t, g, True, kind)
+        kind, tried, due = m.plan(t, g, headroom=headroom_at(t))
+        due_keys, due_elems = check_r7(m, pre, t, g, True, kind, headroom_at(t))
         if kind:
             log.append((t, len(due_keys)))
             m.damage_log.append((t, sorted(m.damage)))
@@ -366,7 +373,7 @@ def static(deficient_at, until=120000, gen_at=None, frames_at=()):
             pe.attempt(due_elems)
         m.result(t, tried, due, deficient_at(t), g)
         pe.after_result(m.prev)
-        check(m, t, g, 'visible')
+        check(m, t, g, 'visible', headroom_at(t))
     else:
         raise AssertionError('[I-R4 vượt MAX_STEPS] ca tĩnh vượt MAX_STEPS khung: hạn đánh thức lặp?')
     return log, per, m, pe.max
@@ -436,6 +443,42 @@ def fixed():
     assert gen == [(1200, [64])], ('[I-R7 OVERFLOW theo thành viên]', gen)
     # Lần thử theo hạn kế tiếp (hạn 1.500) bị kẹp tới last + T_MIN = 1.700 (I-R2), như ca kẹp hạn đánh thức.
     assert [t for t, _ in log][:3] == [500, 1200, 1700], ('[I-R7 OVERFLOW theo thành viên] lịch', log)
+
+    # headroom đổi (Codex r5): kỳ vọng viết thẳng từ bảng R-E (P1: A = {e : cost_e ≤ headroom} với headroom LÚC LẬP KHUNG;
+    # P2 chờ tới last + T_MIN rồi xét lại A với headroom khi đó), không lấy từ mô hình.
+    # (h1) tăng tới ĐÚNG biên: phần tử 1 (chi phí 150) thiếu từ 0; headroom 100, từ 1.200 là 150 cùng thế hệ mới ⇒ (a) ở
+    # 1.200 gồm phần tử 1 (150 ≤ 150). So `<` thay `≤` ⇒ không thử: đỏ.
+    log, per, m, pe = static(lambda t: {1: (150, False)}, gen_at=1200, headroom_at=lambda t: 150 if t >= 1200 else 100)
+    h1 = [(t, es) for t, es in m.damage_log if t == 1200]
+    assert h1 == [(1200, [1])] and [t for t, _ in log][:3] == [500, 1200, 1700], ('[I-R7 headroom] tăng tới biên', log, h1)
+    # (h2) giảm dưới cost_full: phần tử 0 (chi phí 50), từ 1.200 headroom 49 cùng thế hệ mới ⇒ không thử (a); lịch theo hạn
+    # giữ nguyên lịch một phần tử. Dùng headroom cố định 100 ⇒ thử ở 1.200: đỏ.
+    log, per, m, pe = static(lambda t: {0: (50, False)}, gen_at=1200, headroom_at=lambda t: 49 if t >= 1200 else 100)
+    h2 = [t for t, _ in log]
+    assert h2 == one, ('[I-R7 headroom] giảm dưới cost_full', h2)
+    # (h3) P2 đang chờ, headroom giảm trước hạn: phần tử 0 (50) thử theo hạn ở 500; thế hệ đổi ở 700 với headroom 100 ⇒ P2
+    # (700 < 500 + T_MIN); từ 900 headroom 49 ⇒ ở 1.000 A rỗng, không thử (P3); lịch theo hạn giữ nguyên.
+    log, per, m, pe = static(lambda t: {0: (50, False)}, gen_at=700, headroom_at=lambda t: 49 if t >= 900 else 100)
+    h3 = [t for t, _ in log]
+    assert h3 == one, ('[I-R7 headroom] P2 chờ, headroom giảm', h3)
+    # (h4) P2 đang chờ, headroom tăng tới biên: phần tử 0 (50) và 1 (150) thử theo hạn ở 500; thế hệ đổi ở 700 với headroom
+    # 100 ⇒ P2; từ 800 headroom 150 ⇒ ở 1.000 thử (a) với damage {0, 1}.
+    log, per, m, pe = static(lambda t: {0: (50, False), 1: (150, False)}, gen_at=700,
+                             headroom_at=lambda t: 150 if t >= 800 else 100)
+    h4 = [(t, es) for t, es in m.damage_log if t == 1000]
+    assert h4 == [(1000, [0, 1])], ('[I-R7 headroom] P2 chờ, headroom tăng', log, h4)
+    # (h5) biên theo thành viên OVERFLOW: ca 66 phần tử dưới đây (0..63 và 65 chi phí 150, 64 chi phí 50), từ 1.200 headroom
+    # 50 cùng thế hệ mới ⇒ (a) chỉ gồm thành viên 64 (50 ≤ 50); khoá riêng 150 > 50 không thử.
+    def defi64h(t):
+        out = {e: (150, False) for e in range(66)}
+        out[64] = (50, False)
+        return out
+    log, per, m, pe = static(defi64h, gen_at=1200, headroom_at=lambda t: 50 if t >= 1200 else 100)
+    h5 = [(t, es) for t, es in m.damage_log if t == 1200]
+    assert h5 == [(1200, [64])], ('[I-R7 headroom] biên thành viên OVERFLOW', h5)
+    print('headroom: tăng tới đúng biên cost_full ⇒ thử (a) %s; giảm dưới cost_full ⇒ lần thử %s; P2 chờ, headroom giảm '
+          '⇒ lần thử %s; P2 chờ, headroom tăng tới biên ⇒ thử (a) %s; thành viên OVERFLOW đúng biên ⇒ thử (a) %s'
+          % (h1, h2, h3, h4, h5))
 
     # Hai phần tử lệch pha: A thiếu từ 0, B từ 1.200. Lịch riêng: B không đặt lại n của A (I-R6). Kỳ vọng viết thẳng từ
     # bảng R-E (K2: d = max(t + T(1), last + T_MIN); K3: d = t + T(n + 1); P1 cách lần trước ≥ T_MIN), không lấy từ mô
