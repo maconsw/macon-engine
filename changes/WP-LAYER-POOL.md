@@ -501,7 +501,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | **pa4** | Ngẫu nhiên GPU ≥ 2.000 cảnh (byte vật lý = mô hình, ảnh tách = không tách), kit đột biến phần A (6.5), bộ đo và số đo 7 | — | pa3b | M |
 | **pb0** | `ResourceLedger::{retain, unretain}`, L2c mở rộng; `ownership_model.rs` thêm hai thao tác | `retain_charges_soft_quota_once`, `retain_refused_changes_nothing`, `retain_does_not_evict` (tầng 3 thiếu ⇒ `false`, không mục nào bị đuổi), `unretain_returns_tier3`, bộ ngẫu nhiên của mô hình độc lập chạy thêm hai thao tác | — | M |
 | **pb1** | Sổ bóng của pool (3.3.3), hạn mức mềm một chủ (sổ pool; `Quota` bỏ `try_reserve`/`release`), submit cuối trên ô, tiến độ theo submit, mất device, OOM; đo phân bố `pending_release` (N-L3) | `pool_ledger_matches_book_random` (CPU, ≥ 100.000 thao tác: `acquire`/`end_frame`/`release_idle`/`fit_to_quota`/`attach`/`detach`/`ensure_scene`/`drop_scene`/lỗi scope/mất device, kiểm I-L1..I-L4 sau mỗi thao tác), `pool_soft_quota_single_owner` (I-L2: ba số bằng nhau, hạn mức = Σ ô rảnh giữ đủ mọi ô), `pool_ledger_pending_until_submit_done`, `pool_ledger_release_before_commit` (ô `Pending` thả với `last_submit` của ô), `pool_ledger_commit_before_finish_attachments`, `pool_ledger_device_lost_frees_pending` (cùng mẫu device thật của #128), `pool_ledger_oom_attempt` (cờ lỗi tiêm) | pb0 (#128 đã merge) | M |
-| **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `pool_accounting_single_reader` (I-L6), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1; Q-P15 | M |
+| **pb2** | Byte pool đọc từ sổ qua `TargetPool::accounted()` và `release_gain` cho **mọi** nơi đọc của bảng B2 (B2-1..B2-17); `pending_release` của pool tính vào trần cứng và ngân sách kho texture (3.3.4, Q-P5) | A/B 82/82 + bộ đếm ở ngân sách không sát; `pending_counts_toward_hard_cap`, `pending_not_released_before_gpu_done`, `texture_budget_counts_pool_pending`, `scene_room_counts_pool_pending`, `scene_reserved_counts_as_scene`, `choose_samples_counts_pool_pending`, `admit_reclaim_counts_pool_pending`, `shed_scene_counts_pending`, `pool_accounting_single_reader` (I-L6), `pool_pending_multi_frame_near_budget` (QC 6.8), danh sách quyết định đổi ở ngân sách sát = mô hình sổ (6.1 B) | pb1; Q-P15 | M |
 | **pb4** | Kit đột biến phần B, A/B cuối | — | pb2 | S |
 | **pc0** | `gpu/retry.rs` (của WP-LAYER b9) thêm `RetryBook` theo phần tử, bảng R-E (thuần, đồng hồ ms) | bản Rust của A.2: ca một phần tử (I-R5), hai phần tử lệch pha (I-R6), `retry_wake_clamped_to_spacing` (I-R4, ca "kẹp hạn đánh thức" của A.2), `retry_too_large_not_timed` và `retry_too_large_reenters_schedule` (K2T, K6, I-R8), `retry_overflow_group_counts_attempts` (65 và 80 phần tử, I-R3), `retry_overflow_fit_per_member` (Q-P8-PM, I-R7: 66 phần tử, 64 chi phí 50, 0..63 và 65 chi phí 150, thế hệ đổi ở 1.200 ms ⇒ damage chỉ phần tử 64), `retry_overflow_migration_inherits_attempts` (K0M, Q-P6-PM: 65 phần tử, phần tử 0 hết thiếu ở 24.000 ms sau khi hết lượt; 80 phần tử, 0..7 hết thiếu ở 24.000 ms; 80 phần tử, 0..15 hết thiếu ở 3.500 ms; lần thử và số lần thử mỗi phần tử = A.2), ngẫu nhiên 100.000 chuỗi với cài đặt thứ hai viết theo bảng (I-R1..I-R4 gồm I-R3 theo phần tử, I-R8) và phủ mọi dòng R-E | WP-LAYER b9; Q-P6-PM (xác nhận) | M |
 | **pc1** | Bản ghi khung: `quality_used`, `cost_full`, biên; damage chỉ phần tử đến hạn; (a) với `headroom`; E1 do bảo trì | `retry_damage_only_due_elements`, `retry_generation_needs_headroom`, `retry_maintenance_requests_one_frame`, `retry_beff_change_not_generation` | pc0, WP-BLUR `bl10` (bậc `Reduced`), pb1 (bảo trì của sổ pool) | M |
@@ -934,16 +934,21 @@ phân loại: mỗi mô hình có hai đột biến hỏng cú pháp/tên phải
 với nhãn sai phải là "bắt sai phép kiểm". Lệch hoặc đột biến sống ⇒ mã thoát 1. Thêm số "tính" mới vào kế hoạch thì thêm
 dòng vào `pins`.
 
-Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt cuối kết thúc 2026-12-21 06:58:05 UTC trên kế hoạch và
-script của lượt sửa sau Codex r2 (trước khi viết đoạn này; đoạn này không chứa số ghim): `pool_model.py` mã thoát 0
-(17 s), `retry_model.py` mã thoát 0 (84 s, 8 tiến trình; một tiến trình trước đây 439 s); dòng nguyên văn `ca âm tính
-S20 "Hôm nay" = 999: đỏ`, `đột biến số ghim: 94/94 bị bắt`, `đột biến khối nguyên văn: 33/33 bị bắt`, `đột biến mô hình
-retry (--fixed-only): 5/5 bị bắt`, `check_plan: 63 phép kiểm, 94 số ghim, 0 lệch`, `REMOTE_EXIT=0`. Cùng lượt, cổng của
-repo (không đổi mã Rust): `cargo fmt --check`, `clippy --workspace --all-targets --locked -D warnings`, `cargo doc
---workspace --no-deps --locked` với `-D warnings`, `cargo test --workspace --locked -- --skip offscreen_` (37 dòng `test
-result: ok`, không dòng `FAILED`/`panicked`/`error`), `check_boundaries.py` ("Ranh giới kiến trúc: OK"), `unittest` của
-`tools/` (307 test, OK), `generate_codemap.py --check` (khớp). Sau khi viết đoạn này, `check_plan.py --saved` cục bộ trên
-đầu ra home1 đã lưu và tệp cuối: 0 lệch (chỉ phần đối chiếu văn bản).
+Kết quả trên home1 (`remote-check.sh`, Python 3.10.12), lượt r3 kết thúc 2026-12-21 08:11 UTC, một lượt gate tuần tự
+(`set -o pipefail`): cổng của repo (không đổi mã Rust) `cargo fmt --check`, `cargo clippy --workspace --all-targets
+--locked -- -D warnings`, `cargo doc --workspace --no-deps --locked` với `RUSTDOCFLAGS="-D warnings"`, `cargo test
+--workspace --locked -- --skip offscreen_` (37 dòng `test result: ok`, không dòng `FAILED`/`panicked`/`error`),
+`check_boundaries.py` ("Ranh giới kiến trúc: OK"), `unittest` của `tools/` (307 test, OK), `generate_codemap.py --check`
+(khớp); rồi `check_plan.py` chạy đủ (không `--saved`) trên ảnh `changes/` của **từng** commit trong mười commit của lượt
+r3 (`git archive`), cả mười mã thoát 0 (`check_plan: 63 … 76 phép kiểm, 94 … 110 số ghim, 0 lệch`). Ở commit cuối có mô
+hình (trước đoạn này; đoạn này không chứa số ghim): `pool_model.py` mã thoát 0 (17 s), `retry_model.py` mã thoát 0 (90
+s, 8 tiến trình), `ledger_model.py` mã thoát 0 (18 s); dòng nguyên văn `ca âm tính S20 "Hôm nay" = 999: đỏ`, `ca xoá
+tiêu đề A.1: đỏ có kiểm soát`, `đột biến số ghim: 110/110 bị bắt`, `đột biến khối nguyên văn: 39/39 bị bắt`, `đột biến
+mô hình retry (--fixed-only): 7/7 bị bắt đúng phép kiểm`, `đột biến không hợp lệ phân loại đúng: 2/2`, `đột biến mô hình
+sổ (mỗi nơi đọc B2 + QC): 13/13 bị bắt đúng phép kiểm`, `đột biến không hợp lệ (mô hình sổ) phân loại đúng: 2/2`,
+`check_plan: 76 phép kiểm, 110 số ghim, 0 lệch`, `ALL_SNAPSHOTS_OK`, `REMOTE_EXIT=0`. Sau khi viết đoạn này (và thêm
+`pool_pending_multi_frame_near_budget` vào hàng pb2), `check_plan.py --saved` cục bộ trên đầu ra home1 đã lưu và tệp
+cuối: 0 lệch (phần đối chiếu văn bản và đột biến; mô hình không chạy lại).
 
 ### A.4 `ledger_model.py`: sổ của pool, mọi nơi đọc byte, QC nhiều khung (#179, Q-P13)
 
