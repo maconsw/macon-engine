@@ -263,7 +263,7 @@ Mọi biên là hộp pixel, làm tròn ra ngoài, toạ độ khung.
 pub(crate) struct ContentBounds {          // giai đoạn A, từ content_bounds (3.6), trước mọi lần dựng
     pub(crate) proven: Option<PixelBox>,          // E_p
     pub(crate) text_estimate: Option<PixelBox>,   // E_t
-    pub(crate) has_text: bool,                    // có lá chữ có glyph (đệ quy qua Clip, Segment, Layer; không qua Viewport)
+    pub(crate) has_text: bool,                    // có lá chữ với chuỗi không rỗng (đệ quy qua Clip, Segment, Layer; không qua Viewport)
 }
 pub(crate) enum Ink { NotBuilt, Built(Option<PixelBox>) }   // giai đoạn B/C, từ LayerBuild.ink giao SKD
 pub(crate) struct LayerFacts { bounds: ContentBounds, ink: Ink, /* o, hình, SKD, pre_ok, fin_ok, đã dựng lại */ }
@@ -397,7 +397,11 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   - path: hộp bao lưới, như WP-PATH mục 9, vào `E_p`;
   - chữ: hộp layout (góc trên-trái = `TextPrimitive::origin`, `display_list.rs:419-420`) cộng lề 1 em (nhắm bảo thủ cho
     dấu và nét nghiêng; chưa kiểm đủ với mọi phông), vào `E_t` (**ước lượng**, không bao giờ tự nó gây cull: D-L chỉ cull
-    theo `V_p` khi không có chữ); đặt `has_text` nếu lá có glyph;
+    theo `V_p` khi không có chữ); đặt `has_text` nếu chuỗi của lá KHÔNG rỗng, có glyph hay không (layerb4-fix5,
+    quyết định PM; bản trước: "nếu lá có glyph". Lý do: I-L1 ưu tiên. Đường vẽ cắt chuỗi theo chỗ CÒN LẠI lúc vẽ và
+    ghi phần bị cắt vào `over_budget` trước khi dàn, kể cả chuỗi không glyph như dòng trống; lượt biên không biết chỗ
+    còn lại, nên cull L3 theo glyph có thể làm lớp trả `Ok` trong khi vẽ thẳng trả `Error::Budget`. Giá: lớp chỉ chứa
+    chữ không glyph không còn bị cull L3 mà làm phẳng hoặc dựng rồi cull L6; hiếm);
   - viewport: rect của viewport, vào `E_p` (chữ trong viewport bị rect của viewport chặn, không đặt `has_text`);
   - clip: giao `E_p` và `E_t` của nội dung với scissor của clip;
   - segment: đệ quy;
@@ -1735,8 +1739,9 @@ Lệch kế hoạch và quyết định thực thi (có lý do):
     màu (mỗi lá nhân `o` riêng). Kế hoạch không buộc biên của b4 tính nội dung không vẽ. Cây kế hoạch của b3 (test
     `plan_tree_matches_model`, mô hình V1) gọi `content_bounds(.., Nesting::Full)` (biến thể chỉ có trong test).
     Lớp trong nội dung VIEWPORT (không phải lớp trong lớp) vẫn bị bỏ ở `Gpu::add_layer` (ghi chú 1): không liên quan
-    biên của lớp nào. Cờ chữ: lá chữ đặt cờ khi phần đầu được dàn có glyph HOẶC chuỗi bị cắt theo hạn ngân sách
-    (`text_bounds`; nhật ký fix4 mục 3).
+    biên của lớp nào. Cờ chữ: lá chữ đặt cờ khi chuỗi không rỗng, có glyph hay không (`text_bounds`; 3.6, nhật ký
+    fix4 mục 3 và fix5 mục 1; bản fix4 "có glyph HOẶC bị cắt theo hạn" còn để lệch khi chuỗi không glyph vừa hạn mà
+    vượt chỗ còn lại lúc vẽ).
 
 Test (`src/offscreen/layer_tests.rs`, test đơn vị của crate theo mục 0, không thêm dòng `GPU_TESTS`): golden
 `layer_opacity_golden` (X5: G-L1 ≤ 3/255 so hai PNG đã duyệt, G-L2, `layer_rebuilds == 0`), `layer_counters_exact` (X7,
@@ -3290,11 +3295,9 @@ vì phần bị bỏ không có mực. `layer_b4_skips_nested_content`: `V` từ
 1` và ảnh bằng cảnh chỉ có rect như trước. Lớp có nội dung lồng mà trước đây lùi vì `V` phình nay có target (mục 2).
 Cảnh không có lớp lồng: không đổi (A/B dưới). Chưa có cảnh nào của bộ A/B chứa lớp (lớp là `pub(crate)`).
 
-**Còn lại của mục 3 (chưa xử lý, ghi ở `text_bounds`):** chuỗi vừa hạn ngân sách (lượt biên không cắt) và không có
-glyph nào, mà lúc vẽ chỗ còn lại nhỏ hơn hạn nên đường vẽ vẫn cắt: lớp chỉ chứa chuỗi đó vẫn bị cull L3 trong khi vẽ
-thẳng ghi `over_budget`. Phần bị bỏ khi đó không có glyph (không mất mực). Đóng hẳn cần coi mọi chuỗi khác rỗng là chữ
-(chặn L3 cho chữ chỉ có dòng trống, đổi sang dựng rồi L6, hoặc lùi khi ngân sách chật): chưa làm vì đổi quy tắc cờ chữ
-của 3.6 ("đặt `has_text` nếu lá có glyph") rộng hơn phát hiện; chờ PM quyết.
+**Còn lại của mục 3 (đã đóng ở layerb4-fix5 mục 1, PM quyết):** chuỗi vừa hạn ngân sách (lượt biên không cắt) và
+không có glyph nào, mà lúc vẽ chỗ còn lại nhỏ hơn hạn nên đường vẽ vẫn cắt: lớp chỉ chứa chuỗi đó bị cull L3 trong khi
+vẽ thẳng ghi `over_budget`. Nay mọi chuỗi không rỗng là chữ (3.6).
 
 **Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, bản sao của `e89ec04`): `cargo test -p macon-engine --lib --locked --
 offscreen::layer_tests gpu::layer_plan_tests gpu::lock::tests --nocapture --test-threads=1`: 52 passed, 0 failed.
@@ -3327,7 +3330,7 @@ python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.280 pas
 `python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK,
 `python -m unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-LAYER` 16 OK.
 
-**Chưa kiểm:** phần còn lại của mục 3 (trên, chờ PM quyết); đường `abort_reaping_children` của watchdog không có test
+**Chưa kiểm:** phần còn lại của mục 3 (trên; đóng ở fix5); đường `abort_reaping_children` của watchdog không có test
 (cần tiến trình test bị abort thật; nó gọi cùng hàm `reap` mà `test_child_reaped_when_test_panics` kiểm); test tiến
 trình con chỉ chạy trên Linux (home1), chưa chạy trên Windows; hiệu năng (như fix1–fix3); vế bộ đếm của I-L1 theo
 baseline b0; job `wasm` không chạy (đổi chỉ trong `gpu/` và test).
