@@ -642,7 +642,9 @@ impl Gpu {
     }
 }
 
-/// Bản ghi một lớp của lần vẽ (móc test, 3.6 "bản ghi lớp"); bản không test là kiểu rỗng.
+/// Bản ghi một lớp của lần vẽ (móc test, 3.6 "bản ghi lớp"). Bản không test giữ đủ các trường mà bộ vẽ ghi (dòng D-L,
+/// lần kiểm thiếu, target cuối, quad ghép, `Out(L)`), để đường vẽ dùng chung một mã với bản test, nhưng không ai đọc
+/// (`finish` bỏ đi); danh sách hộp dựng là `NoBuilds` (không cấp phát). Bản test là `hooks::LayerLog`.
 #[cfg(not(test))]
 struct LayerLog {
     row: Row,
