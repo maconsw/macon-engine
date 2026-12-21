@@ -251,6 +251,66 @@ class LockTest(unittest.TestCase):
         self.assertNotIn("== round 2 start", text)
 
 
+class CleanupTest(unittest.TestCase):
+    """Mục 7, 8 của Codex pathb9rtx-r1: lỗi khi tạo tiến trình bận hay huỷ giữa một lần chạy không để lại tiến trình
+    con chạy tiếp (spinner `while True`, benchmark đang đo)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.created = []
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        for p in self.created:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+
+    def popen_class(self, fail_spin=None, interrupt=False):
+        real, created = subprocess.Popen, self.created
+
+        class Recording(real):
+            spins = 0
+
+            def __init__(self, args, *a, **kw):
+                if args[-1] == "spin":
+                    Recording.spins += 1
+                    if Recording.spins == fail_spin:
+                        raise OSError("giả lập: không tạo được tiến trình bận")
+                super().__init__(args, *a, **kw)
+                created.append(self)
+
+            def communicate(self, input=None, timeout=None):
+                if interrupt and timeout is not None:
+                    raise KeyboardInterrupt
+                return super().communicate(input, timeout)
+        return Recording
+
+    def test_failed_spinner_creation_stops_the_ones_already_started(self):
+        args = R.parser().parse_args(["gauge", "--fake", "--fake-counters", "--out", os.path.join(self.tmp.name, "g"),
+                                      "--seconds", "0.1"])
+        # Vòng 1 (k = 1) tạo spinner 1; vòng 2 (k = 2) tạo spinner 2 rồi lỗi ở spinner 3.
+        with mock.patch.object(R.subprocess, "Popen", self.popen_class(fail_spin=3)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):
+                R.cmd_gauge(args)
+        spins = [p for p in self.created if p.args[-1] == "spin"]
+        self.assertEqual(len(spins), 2)
+        self.assertEqual([p.poll() is not None for p in spins], [True, True], "spinner đã tạo phải bị dừng")
+
+    def test_interrupt_during_a_run_kills_the_child(self):
+        log = R.Log(os.path.join(self.tmp.name, "x.log"))
+        self.addCleanup(log.close)
+        argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        with mock.patch.object(R.subprocess, "Popen", self.popen_class(interrupt=True)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                R.run_child(log, R.FakeSampler(0.0), argv, None, 60, 0, 0, "-", "busy")
+        self.assertEqual(len(self.created), 1)
+        self.assertIsNotNone(self.created[0].poll(), "tiến trình con phải bị dừng và thu hồi")
+
+
 class DriverTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

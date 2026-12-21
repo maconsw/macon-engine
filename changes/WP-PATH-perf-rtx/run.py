@@ -216,19 +216,52 @@ def snapshot(log, sampler, r, kind, children):
                                            ("ncpu", sampler.ncpu)]))
 
 
+def kill_tree(proc):
+    """Dừng tiến trình con `proc` và mọi tiến trình cháu của nó (Windows: `taskkill /T /F` theo cây PID; nơi khác:
+    `kill`, đủ cho `frame_report`, `busy`, `spin` vốn không sinh tiến trình). Đã thoát ⇒ không làm gì. Không ném lỗi."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def stop_all(procs):
+    """`kill_tree` rồi `wait` mọi tiến trình đã tạo; lỗi ở một tiến trình không bỏ qua các tiến trình còn lại."""
+    for p in procs:
+        kill_tree(p)
+    for p in procs:
+        try:
+            p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def run_child(log, sampler, argv, env, timeout, r, i, mode, kind):
-    """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1."""
+    """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1.
+    Huỷ (Ctrl+C) hay lỗi khi đọc ống ⇒ dừng và thu hồi cây tiến trình con rồi ném tiếp (log không có `RUN_END`, parser
+    từ chối)."""
     log.line(f"=== round {r} run {i} mode {mode} kind {kind} argv={K.enc(shlex.join(argv))}")
     token = sampler.start_child()
     t0 = time.perf_counter_ns()
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
     timed_out = False
     try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, err = proc.communicate()
-        timed_out = True
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            out, err = proc.communicate()
+            timed_out = True
+    except BaseException:
+        stop_all([proc])
+        raise
     wall = time.perf_counter_ns() - t0
     cpu = sampler.child_cpu(proc, token)
     code = -1 if timed_out else proc.returncode
@@ -581,8 +614,11 @@ def cmd_gauge(args):
     children = 0
     me = os.path.abspath(__file__)
     for r, k in enumerate(K.GAUGE_SPINNERS):
-        spinners = [subprocess.Popen([sys.executable, me, "spin"]) for _ in range(k)]
+        spinners = []
         try:
+            # Tạo từng tiến trình bận TRONG khối bảo vệ: tạo cái sau lỗi thì cái đã tạo vẫn bị dừng ở `finally`.
+            for _ in range(k):
+                spinners.append(subprocess.Popen([sys.executable, me, "spin"]))
             sampler.set_external(k)
             time.sleep(0.5)
             log.line(f"== round {r} spinners {k}")
@@ -593,9 +629,7 @@ def cmd_gauge(args):
             sampler.children = children
             snapshot(log, sampler, r, "done", children)
         finally:
-            for s in spinners:
-                s.kill()
-                s.wait()
+            stop_all(spinners)
             sampler.set_external(0)
         if code != 0:
             finish(log, path, "failed")

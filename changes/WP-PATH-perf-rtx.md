@@ -309,6 +309,9 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
 - **Adapter**: driver từ chối adapter phần mềm. Nhưng `wgpu` có thể chọn GPU tích hợp trên laptop hai GPU; khi đó lượt bị
   từ chối với `device_type=IntegratedGpu`. Sửa bằng cài đặt "High performance GPU" của Windows cho `frame_report.exe`
   hay `python.exe`, rồi chạy lại.
+- **Huỷ hay lỗi giữa lượt** (Ctrl+C, lỗi đọc ống, lỗi tạo tiến trình bận của thước đo): driver dừng và thu hồi mọi
+  tiến trình con đã tạo (Windows: `taskkill /T /F` theo cây PID) rồi mới thoát. Log khi đó thiếu `RUN_END` hay
+  `RTX_END`, nên parser từ chối nó.
 - **Chưa kiểm trên Windows thật**: nhánh ctypes, `tasklist`, `powercfg`, `nvidia-smi`, `GetSystemPowerStatus` chỉ được
   viết theo tài liệu API. Test trên home1 (Linux) chạy nhánh giả. Bước 3.1 là lần đầu các nhánh này chạy.
 
