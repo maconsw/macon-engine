@@ -1077,7 +1077,7 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 | MR-6 | PB-6 | `reach = ⌈3σ_px⌉` | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_target_edge_limit_falls_back` |
 | MR-7 | PB-7 | Lề chuỗi lấy max thay tổng | ĐỎ | `blur_ref_plan_bytes_fixed` |
 | MR-8 | PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | ĐỎ | `blur_ref_plan_bytes_fixed`, `blur_ref_target_edge_limit_falls_back` |
-| MR-9 | PB-9 | Đọc ngoài biên kẹp toạ độ thay trả 0 | ĐỎ | `blur_ref_ideal_separable_matches_direct_2d` |
+| MR-9 | PB-9 | Đọc ngoài biên kẹp toạ độ thay trả 0 | ĐỎ | `blur_ref_casts_saturate`, `blur_ref_ideal_separable_matches_direct_2d` |
 | MR-10 | PB-10 | Lưới `T` neo theo toạ độ khung | ĐỎ | `blur_ref_plan_bytes_fixed` |
 | MR-11 | PB-31 | Nguồn bóng `α(cur)` không mặt nạ, `Cm` vẫn nhân `M` | ĐỎ | `blur_ref_dropshadow_algorithm_meets_q4` |
 | MR-12 | PB-20 | `Merge` bỏ hệ số `(1 − a_Cm)` | ĐỎ | `blur_ref_dropshadow_algorithm_meets_q4`, `blur_ref_interval_contains_algorithm_unquantized_when_eps_large` |
@@ -1101,8 +1101,8 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 | MR-30 | — | Lý tưởng bỏ kiểm trần công việc | ĐỎ | `blur_ref_cost_report`, `blur_ref_ideal_work_capped` |
 | MR-31 | — | `ideal_work` dùng nhân `4σ` thay `6σ` | ĐỎ | `blur_ref_ideal_work_capped` |
 | MR-32 | — | `ideal_work` tính một trục thay hai | ĐỎ | `blur_ref_ideal_work_capped` |
-| MR-33 | — | Lý tưởng bỏ kiểm miền bước | ĐỎ | `blur_ref_sigma_domain_checked_before_work` |
-| MR-34 | — | Miền σ không trần 256 (chỉ hữu hạn, không âm) | ĐỎ | `blur_ref_sigma_domain_checked_before_work` |
+| MR-33 | — | Lý tưởng không đưa bước vào `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_offset_domain_checked`, `blur_ref_sigma_domain_checked_before_work` |
+| MR-34 | — | Miền σ không trần 256 (chỉ hữu hạn, không âm) | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_sigma_domain_checked_before_work` |
 | MR-35 | — | Số mẫu `2K + 1` không bão hoà | ĐỎ | `blur_ref_work_estimates_saturate` |
 | MR-36 | — | `work`: `w·h` không bão hoà | ĐỎ | `blur_ref_work_estimates_saturate` |
 | MR-37 | — | Bỏ kiểm cạnh `T` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
@@ -1112,6 +1112,27 @@ ngân sách, `content_bounds` của khung), PB-19 (mô hình nhận màu đã pr
 | MR-41 | — | Lùi do cạnh đếm `n` thay `1 + n` | ĐỎ | `blur_ref_target_edge_limit_falls_back` |
 | MR-42 | — | `max_diff` (test) bỏ kiểm cùng cỡ | ĐỎ | `blur_ref_max_diff_rejects_size_mismatch` |
 | MR-43 | — | `max_diff` (test) bỏ kiểm hữu hạn | ĐỎ | `blur_ref_max_diff_rejects_nan` |
+| MR-44 | — | Thuật toán một trục trả vector cụt (σ < 4, chỉ cảnh G-B1) | ĐỎ | `blur_algorithm_meets_q4` |
+| MR-45 | — | `run` bỏ gọi `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`, `blur_ref_offset_domain_checked`, `blur_ref_pipeline_passes_match_plan`, `blur_ref_sigma_domain_checked_before_work` |
+| MR-46 | — | `ideal` bỏ gọi `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`, `blur_ref_offset_domain_checked`, `blur_ref_sigma_domain_checked_before_work` |
+| MR-47 | — | `composite` bỏ gọi `check` | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-48 | — | Offset chỉ kiểm hữu hạn (như trước r2) | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_offset_domain_checked` |
+| MR-49 | — | `check` bỏ kiểm mặt nạ | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`, `blur_ref_pipeline_passes_match_plan` |
+| MR-50 | — | `plane_ok` bỏ kiểm hữu hạn | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-51 | — | `check` bỏ trần cạnh 8.192 | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-52 | — | `check` nhận cỡ 0 | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-53 | — | `check` bỏ kiểm lưới bội 8 | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_pipeline_passes_match_plan` |
+| MR-54 | — | `check` bỏ kiểm bậc | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_pipeline_passes_match_plan` |
+| MR-55 | — | `check` bỏ kiểm `ε_q` | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-56 | — | `check` bỏ kiểm opacity | ĐỎ | `blur_ref_every_model_rejects_bad_input` |
+| MR-57 | — | Song tuyến: `j0 + 1` không bão hoà | ĐỎ | `blur_ref_casts_saturate` |
+| MR-58 | — | Tầm: ép `usize → i64` bằng `as` (số âm khi σ ngoài miền) | ĐỎ | `blur_ref_casts_saturate` |
+| MR-59 | — | Nhân một trục bỏ kiểm σ | ĐỎ | `blur_ref_casts_saturate` |
+| MR-60 | — | `q4_stats` (test): zip trần thay `pairs` | ĐỎ | `blur_ref_tests_zip_only_in_pairs` |
+| MR-61 | — | `q4_stats` (test): bỏ kiểm độ dài và hữu hạn | ĐỎ | `blur_ref_q4_stats_rejects_nan`, `blur_ref_q4_stats_rejects_truncated_axis` |
+| MR-62 | — | `outside` (test): bỏ kiểm cỡ, duyệt theo `outer.lo.len()` | ĐỎ | `blur_ref_outside_rejects_missing_row` |
+| MR-63 | — | `code_diffs` (test): zip trần thay `pairs` | ĐỎ | `blur_ref_tests_zip_only_in_pairs` |
+| MR-64 | — | `MODELS` (test) thiếu `composite` | ĐỎ | `blur_ref_every_model_rejects_bad_input`, `blur_ref_models_listed` |
 
 (7) **Gate** (home1, `remote-check.sh`, mã ở `e158df1`): `cargo fmt --check`, `cargo clippy --workspace --all-targets
 --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, `cargo test --workspace
@@ -1160,6 +1181,74 @@ test đỏ trước khi sửa (home1: test mới chạy trên mã cũ cộng khu
   offscreen_` (lib 1.241 qua, 0 hỏng, 13 bỏ qua; mọi bộ khác qua), `python3 tools/check_boundaries.py` (OK);
   `REMOTE_EXIT=0`. Cục bộ: `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` OK. Không chạy
   test `offscreen_` hay job `wasm` (chỉ đổi mã `cfg(test)`).
+(9) **Sửa sau review r2 (`blurbl1-fix2`): thiết kế lại kiểm đầu vào và phép so.** Bốn phát hiện "nên sửa" của r2 đều
+đúng khi đối chiếu mã và đều tái hiện đỏ trên mã cũ. Đây là lần thứ hai cùng loại với r1 (kiểm đầu vào rải rác, hai bản
+kiểm của `run` và `ideal` đã lệch nhau; phép so trong test `zip` hai dãy mà không kiểm hình dạng), nên không vá từng chỗ
+mà làm hai thay đổi tổng quát rồi sửa bốn mục bằng chúng. Không thêm `pub`; mã đổi chỉ ở `graphics/blur_ref.rs` và
+`graphics/blur_ref/tests.rs` (đều `cfg(test)`).
+- **(A) Một hàm kiểm cho mọi mô hình ảnh.** `check(&Input)` (riêng của module) là bản kiểm duy nhất: có kênh; cỡ khác 0
+  và cạnh `≤ MAX_TEXTURE_DIM_2D`; target (`run`) cạnh bội 8; mọi kênh và mặt nạ cùng cỡ, `v.len() = w·h`, giá trị hữu
+  hạn; bước trong miền (`step_ok`: σ `[0, 256]`, `Blur` `σ ≥ 0,25`, màu `[0, 1]`, offset `±OFFSET_CLAMP_PX` như kẹp của
+  `effective_chain`); bậc {1, 2, 4, 8}, bóng sắc ở bậc 1; `ε_q ∈ [0, 0,5]`; opacity `[0, 1]` ⇒ `InvalidInput`. Ba mô
+  hình ảnh `pub(crate)` (`run`, `ideal`, `composite`; `composite` nay trả `Result`) dựng `Input` từ tham số của mình và
+  gọi `check` trước mọi việc khác; bản kiểm riêng của `run` và `ideal` bị xoá. Các phép một trục (`kernel`, `conv_line`,
+  `down_line`, `resample_line`, `blur_line(_cut)`, `ideal_line`, `ideal_shift_line`) thành riêng của module (chỉ mô hình
+  sau `check` và test của module gọi). Ép kiểu từ `f64`: `resample_line` cộng `j0 + 1` bão hoà; `reach_at` đổi
+  `usize → i64` bằng `try_from` (trước: `as i64` ra −1 khi σ ngoài miền) và bão hoà phép nhân, cộng; `kernel` và
+  `ideal_shift_line` khẳng định σ (và offset) trong miền trước khi ép kiểu hay cấp bộ nhớ; các ép `f64 → số nguyên` còn
+  lại là `as` (bão hoà theo ngôn ngữ) trên giá trị đã qua `check`.
+- **Danh sách mô hình đầy đủ.** Test liệt kê mô hình trong `MODELS` (tên, phần đầu vào nhận, lời gọi).
+  `blur_ref_models_listed` quét `blur_ref.rs`: mọi hàm tự do `pub(crate)` có tham số kiểu `Plane`, `Rgba`, `Bounds`,
+  `CodeImage` hay `StepPx` phải nằm ở `MODELS` hoặc `NOT_MODELS` (có lý do), không thừa tên. Thêm mô hình mà quên liệt
+  kê ⇒ đỏ ở đây; đã liệt kê mà quên gọi `check` ⇒ đỏ ở bảng phản chiếu (mọi mô hình nhận nội dung, nên các ca nội dung
+  xấu áp cho mọi mô hình).
+- **Bảng phản chiếu** `blur_ref_every_model_rejects_bad_input`: ca hợp lệ gốc (8 × 8, mặt nạ, `Blur` + `DropShadow` mờ,
+  `EPS_Q`) và mỗi ca xấu hỏng đúng một phần (nội dung cỡ 0, `v.len ≠ w·h`, kênh khác cỡ, NaN/`±∞`, cạnh 8.200; cận trên
+  khác cỡ hay NaN; cạnh không bội 8; mặt nạ 8 × 8 với nội dung 64 × 64, độ dài sai, NaN/`∞`; σ NaN/`±∞`/âm/trên 256/
+  `f64::MAX` ở `Blur` và `DropShadow`; `Blur` σ 0,2; offset `±f64::MAX`, ngay ngoài `±2^14`, NaN, `∞` từng trục, bóng
+  sắc và mờ; màu NaN/1,5/−0,1; bậc 0/3/16, bóng sắc bậc 2; `ε_q` NaN/−0,1/0,6/`∞`; opacity NaN/−0,1/1,5/`∞`) chạy qua
+  mọi mô hình của `MODELS` nhận phần đó (`catch_unwind`): tất cả `InvalidInput`, không panic, không `Ok`. Ca biên hợp lệ
+  (offset `±2^14` từng trục, sắc và mờ; σ 256 bậc 8; σ 0,25; `ε_q` 0 và 0,5; opacity 0 và 1; không mặt nạ) qua mọi mô
+  hình đều `Ok`.
+- **(B) Một họ hàm so sánh trong `tests.rs`.** `assert_same_len`, `assert_all_finite`, `assert_same_shape` (ảnh),
+  `assert_code_shape` (ảnh mã: `w` và độ dài cả hai cận theo `w × h` kỳ vọng) và `pairs` (khẳng định cùng độ dài rồi mới
+  ghép cặp). `max_diff`, `q4_stats`, `outside`, `code_diffs` (phép so mã của `DropShadow`, trước là `zip` trần) gọi
+  chúng trước khi duyệt. Chọn quét mã thay kiểu `Plane` có toán tử so: phép so trong test duyệt ba loại dữ liệu (ảnh
+  `Plane`, trục `&[f64]`, vector mã `[u8; 4]`), một kiểu bọc phải phủ cả ba và vẫn không ngăn `Iterator::zip` trên
+  `.v`; quét mã chặn đúng chỗ nguy hiểm với ít mã nhất. `blur_ref_tests_zip_only_in_pairs` quét chính `tests.rs`:
+  `Iterator::zip` dạng phương thức chỉ được có một chỗ, trong `pairs` (`Plane::zip` gọi dạng đường dẫn đầy đủ, vì nó
+  kiểm cỡ). Mọi `zip` cũ (10 chỗ) đã đổi sang `pairs`, `Plane::zip`, `Iterator::eq` hoặc `enumerate`.
+- **Bốn mục của r2, test đỏ trước sửa** (home1, test mới trên mã cũ, `outside` hai tham số và `composite` chưa trả
+  `Result`; 7 hỏng, 14 qua):
+  (1) `ideal` với nội dung 64 × 64 và mặt nạ 8 × 8 panic `assertion left == right failed (64, 64) / (8, 8)` ở
+  `Plane::zip` (`blur_ref_mask_size_mismatch_rejected_by_run_and_ideal`; bảng: "mặt nạ 8×8, nội dung 64×64 × ideal:
+  panic").
+  (2) `run` với offset `−f64::MAX` panic `attempt to add with overflow` ở `blur_ref.rs:171` (`j0 + 1`); offset hữu hạn
+  ngay ngoài `±2^14` và `+f64::MAX` được cả `run` và `ideal` nhận (`blur_ref_offset_domain_checked`; bảng: 16 dòng
+  offset). Thêm `blur_ref_casts_saturate` (song tuyến với offset `±f64::MAX` cho 0; tầm của σ `f64::MAX`/`∞` là
+  `i64::MAX`; `kernel`, `ideal_shift_line` từ chối σ hay offset ngoài miền).
+  (3) `q4_stats` với một trục của thuật toán cụt một phần tử hoặc có NaN không panic
+  (`blur_ref_q4_stats_rejects_truncated_axis`, `blur_ref_q4_stats_rejects_nan`: "test did not panic as expected"). Đột
+  biến MR-44 (thuật toán một trục trả vector cụt ở σ < 4 px, chỉ cảnh G-B1) chạy trên mã cũ: `blur_algorithm_meets_q4`
+  **xanh** (G-B1 xanh giả).
+  (4) `outside` với khoảng mất hàng cuối (giữ chiều rộng) không panic (`blur_ref_outside_rejects_missing_row`).
+  Bảng phản chiếu trên mã cũ: 76 lỗi (cỡ 0 cả ba mô hình `Ok`; NaN/`∞` trong nội dung, mặt nạ và cận trên `Ok`; cạnh
+  8.200 `Ok`; `ε_q` và opacity ngoài miền `Ok`; mặt nạ hay kênh sai độ dài panic). Quét `zip`: 10 chỗ ngoài `pairs`.
+- **Phạm vi.** Mô hình kế hoạch (d) (`plan_layer`, `ladder`, `chain_insets`, `target_bytes`, `plan_passes`) và hai ước
+  lượng (`work`, `ideal_work`) không qua `check`, ghi trong `NOT_MODELS`: không nhận ảnh; (d) nhận `EffectDp` đã kẹp bởi
+  `with_effects` (C-B11, C-B22, I-B14) hoặc `E*` do `effective_chain` sinh (offset kẹp `±2^14`, σ `≤ 256`), và cách kẹp
+  đó là hành vi được mô hình hoá (test `blur_ref_plan_bytes_fixed`, `blur_ref_target_edge_limit_falls_back`); hai ước
+  lượng bão hoà với mọi đầu vào. Chưa kiểm: `plan_layer` với `scale` NaN (σ_px thành 256 vì `f32::min` bỏ NaN) hay
+  toạ độ `IRect` gần `i64::MAX` (cộng trừ lề có thể tràn); cả hai nằm ngoài miền mà `with_effects` và D-L cho tới.
+- **Đột biến:** cùng kit, cột "Test đỏ" của bảng (6) đo lại trên mã mới cho cả 43 dòng cũ (chuỗi thay của MR-2, MR-25,
+  MR-30, MR-33, MR-42, MR-43 đổi theo mã mới; MR-33 nay là "lý tưởng không đưa bước vào `check`"), thêm MR-44 tới MR-64:
+  bỏ gọi `check` ở từng mô hình (MR-45 tới MR-47), từng điều kiện của `check` (MR-48 tới MR-56), ép kiểu (MR-57 tới
+  MR-59), phép so của test trở lại `zip` trần hay bỏ kiểm (MR-60 tới MR-63, sửa `tests.rs`), `MODELS` thiếu một mô hình
+  (MR-64). MR-44 (trục cụt) đỏ ở `blur_algorithm_meets_q4` trên mã mới, xanh trên mã cũ (mục (3)). Kit sửa thêm: tên test
+  đỏ lấy cả từ dòng `---- tên stdout ----` (test `should_panic` "did not panic" không in dòng `panicked`). 64/64 đỏ
+  (home1, ba lượt MR-1–22, MR-23–43, MR-44–64, mã ở `56860e5`).
+- **Commit trung gian:** `96d68e3` (B, trên mã sản phẩm cũ) chạy `cargo clippy ... -D warnings` và `cargo test -p
+  macon-engine --lib graphics::blur_ref` trên home1: 18 qua, 0 hỏng; `56860e5` (A): 23 qua, 0 hỏng.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
