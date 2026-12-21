@@ -488,7 +488,7 @@ TABLE_EXEMPT = {
     'RP-1': 'rủi ro, văn xuôi',
     'Q-P1': 'quyết định nguyên văn của chủ dự án, văn xuôi; số tính có neo (Q-P1, Q-P10)',
     'Q-P6-PM': 'quyết định PM, văn xuôi',
-    'Q-P16 (mới)': 'điểm còn chờ, văn xuôi',
+    'Q-P17 (mới)': 'điểm còn chờ, văn xuôi',
     'Đổi cỡ, tắt cờ, không cò': 'đường bỏ `R` (Q-P15, 3.3.4): điều kiện, tệp:dòng, văn xuôi',
     'Tách pass cha 4 mẫu (att': 'nợ kỹ thuật, văn xuôi',
 }
@@ -796,19 +796,19 @@ CONTEXTS = [
 # Mỗi ngữ cảnh: (số token, 12 ký tự đầu SHA-256 của dãy token nối bằng U+001F), đếm trên kế hoạch hiện tại; thêm, bớt hay
 # đổi một token ngữ cảnh mà không sửa khai báo ⇒ đỏ. Cập nhật: chạy `--scan-report`, xem từng token, chép số và dấu mới.
 CONTEXT_COUNT = {
-    'ngày giờ': (86, '75e20ae7c44c'),
-    'commit, seed': (57, '567473c362df'),
-    'tệp:dòng': (347, 'c8c342c06a6b'),
-    'số tài liệu': (36, '926f9f139870'),
-    'định danh': (1628, 'a6478a5d9035'),
-    'mục': (406, '5a659d790af9'),
-    'thứ tự': (66, 'b7cc502990cd'),
+    'ngày giờ': (95, '747e79c6f4ac'),
+    'commit, seed': (77, '9f31bbd66640'),
+    'tệp:dòng': (381, 'fe2d9b20078b'),
+    'số tài liệu': (38, 'f3f9613bf35a'),
+    'định danh': (1772, '6ca8e67e6a10'),
+    'mục': (451, '7fe5d3e73aff'),
+    'thứ tự': (80, '739a2464c200'),
     'mã thoát': (6, '10d9f51c572c'),
     'phiên bản': (3, '60a11321b022'),
     'số mẫu MSAA': (23, '5162a8465d0a'),
-    'số không': (42, '331fbdd0d353'),
+    'số không': (43, '667e5db52b9c'),
     'biểu thức': (19, 'a0844baa475d'),
-    'bản ghi lịch sử': (21, '74e95613f3f0'),
+    'bản ghi lịch sử': (22, '840116793502'),
 }
 
 
