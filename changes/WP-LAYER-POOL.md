@@ -1028,6 +1028,18 @@ pc0 không còn chờ (5.1).
   rút ở luồng giữ sổ, mô hình "GPU xong khi không có khung", câu hỏi mới Q-P16 (PP-47); (5) `headroom` cố định ⇒ đổi
   theo khung trong A.2 (tăng, giảm, đúng biên `cost_full`, P2 đang chờ; PP-48, PP-49). Ghi chú quy trình (mục nhỏ 6):
   commit `ab2676f` (đã đẩy) gộp nhiều ý; không viết lại lịch sử đã đẩy, từ lượt này mỗi mục một commit.
+- 2026-12-21 (fix6, đáp review Codex r6): (1) CHẶN: kế hoạch gọi `complete_up_to(epoch, submit)` từng báo rồi bảo trì,
+  nhưng `ResourceLedger::complete_up_to` đã gọi `maintain` và trả byte (`resource/ledger.rs:1151`), nên byte về ở báo
+  giữa bị mất và E1 không tới (kiểm bằng Strix: `:1146`, `:1158`, `State::maintain` `:975`) ⇒ lượt rút gọi
+  `note_completed` từng báo rồi **một** `maintain`, byte trả là kết quả của `maintain` đó; lý do và tệp:dòng ở 3.3.3 và
+  B2-19; (2) `ledger_model.py` theo đúng dãy gọi đó, ca rút nhiều báo (byte về ở báo giữa) và đột biến "giữ kết quả
+  của báo cuối" (PP-50); (3) ca cửa sổ đứng yên không tự quyết khung: E1 đi qua máy retry thật `retry_model.RE` (đủ
+  chỗ, không đủ chỗ, nhiều thông báo liên tiếp, khoảng `T_MIN`, chống xin trùng) với oracle độc lập (PP-54); (4) E1
+  viết ba trường hợp và chống trùng, định nghĩa `last = None` (3.4.2, khớp ADR 0015 QĐ-15, không sửa ADR), ca tất định
+  và đột biến PP-51..PP-53; (5) và lớp lỗi lặp của bộ quét số: bỏ regex "số + đơn vị", quét đảo ngược mọi token số có
+  ngữ cảnh khai báo, đếm và băm, kèm fuzz định dạng và hai ca hồi quy r6 (A.3 mục 6 và mục 8); (6) bảng R-E thành bảng sinh,
+  kiểm nhãn duy nhất trước khi so với `ROWS`. Mục nhỏ (7): commit `f7f272c` (đã đẩy) gộp hai quyết định; không viết lại
+  lịch sử đã đẩy, từ lượt này mỗi ý một commit. Q-P16 vẫn chờ chủ dự án, không chọn.
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
