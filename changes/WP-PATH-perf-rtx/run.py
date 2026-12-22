@@ -246,10 +246,14 @@ def snapshot(log, sampler, r, kind, children):
 
 
 def spawn(argv, trees, **kw):
-    """MỌI tiến trình con của driver được tạo ở đây, thành một cây do hệ điều hành giữ (`proctree.start`: Windows Job
-    Object, POSIX nhóm tiến trình riêng; mục 1, 2 của Codex pathb9rtx-r6). Không tạo được cây có bảo đảm (vd. không gán
+    """Mọi tiến trình con CHẠY LÂU của driver (lần chạy đo, build, kiểm adapter, tiến trình bận và `busy` của thước đo,
+    `fake_frame_report.py`) được tạo ở đây, thành một cây do hệ điều hành giữ (`proctree.start`: Windows Job Object, POSIX
+    nhóm tiến trình riêng; mục 1, 2 của Codex pathb9rtx-r6). Lệnh phụ ngắn KHÔNG qua đây: `capture` (`powercfg`,
+    `tasklist`, `nvidia-smi`), `provenance._run` (`git`, `rustc`, `cargo -V`), `gpulock.run_ps` và phép đếm nhóm của
+    `proctree` (`ps`) gọi `subprocess.run` có hạn, chỉ tiến trình trực tiếp được dừng khi quá hạn hay Ctrl+C (danh sách
+    `test_proctree.AUX_SITES`, test đếm đúng). Không tạo được cây có bảo đảm (vd. không gán
     được vào Job Object) ⇒ `Stop(6)`; tiến trình con không chạy ngoài cây. Cây tự ghi mình vào `trees` (danh sách của
-    `child_scope`, hay của người gọi có `except` thu hồi) TRƯỚC khi có tiến trình con: Ctrl+C ngay sau khi tạo, trước khi
+    `child_scope`) TRƯỚC khi có tiến trình con: Ctrl+C ngay sau khi tạo, trước khi
     người gọi nhận được cây, vẫn tới đường thu hồi (mục 3 của Codex pathb9rtx-r9)."""
     try:
         return T.start(argv, trees=trees, **kw)
@@ -408,7 +412,8 @@ def run_child(log, sampler, argv, env, timeout, r, i, mode, kind, watch=no_watch
 
 
 def capture(argv, timeout=60):
-    """stdout (đã cắt khoảng trắng hai đầu) của một lệnh phụ; lỗi ⇒ None."""
+    """stdout (đã cắt khoảng trắng hai đầu) của một lệnh phụ ngắn (`subprocess.run` có hạn, không phải cây của `spawn`);
+    lỗi ⇒ None."""
     try:
         p = subprocess.run(argv, capture_output=True, timeout=timeout, cwd=REPO)
     except (OSError, subprocess.SubprocessError):

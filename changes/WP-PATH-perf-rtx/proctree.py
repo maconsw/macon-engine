@@ -29,7 +29,8 @@ dừng hay kiểm theo pid của hậu duệ:
   GIỚI HẠN: hậu duệ tự ra phiên/nhóm riêng (`setsid`, `setpgid`) không còn thuộc nhóm; killpg không dừng được và phép
   đếm không thấy nó. Job Object trên Windows không có giới hạn này.
 
-Giao diện duy nhất, dùng ở MỌI chỗ tạo tiến trình con của driver (đo, build, kiểm adapter, thước đo, chế độ giả):
+Giao diện duy nhất của mọi tiến trình con chạy lâu của driver (đo, build, kiểm adapter, thước đo, chế độ giả; lệnh phụ
+ngắn như `git`, `ps` dùng `subprocess.run` có hạn, xem `run.spawn`):
 `start(argv, **popen_kw)` → `ProcessTree`; `tree.communicate(timeout)`; `tree.stop_and_verify(timeout)` → danh sách mục
 còn sót (rỗng = cả cây đã dừng VÀ đã xác minh). Lỗi của công cụ dừng chỉ được ghi kèm khi còn sót: không tin nó.
 
