@@ -219,7 +219,7 @@ class SessionTest(Base):
             "git status --porcelain --untracked-files=all", "git rev-parse HEAD",
             f"{run} lock-status",
             gpu("lockcheck", 300), f"{run} lock-status",
-            gpu("fake", 900), f"{run} measure --fake --repo . --run P1 --out {out}/fake",
+            gpu("fake", 900), f"{run} measure --fake --fake-sleep 1 --repo . --run P1 --out {out}/fake",
             "git rev-parse HEAD", "git rev-parse HEAD^{tree}", f"python {KIT}/parse.py --allow-fake --run {out}/fake/rtx-P1.log",
             f"{run} measure --fake --repo . --run P1 --out {out}/dirty", f"{run} gauge --out {out}/dirty-gauge",
             "git ls-files -v Cargo.lock", "git update-index --skip-worktree Cargo.lock",

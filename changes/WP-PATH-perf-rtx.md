@@ -716,13 +716,14 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-lockcheck "python changes/WP-PATH-perf-rtx/run.py lock-status" 300
   cat <gpu-logs>/gpu-pathb9-rtx-lockcheck.log
 
-  # 3. Lượt giả trọn đường khoá trong gpu-run.sh thật, kiểm cây sạch như lượt thật (`--repo .`). Đúng: `GPU_EXIT=0`;
+  # 3. (`--fake-sleep 1`: vòng quá ngắn thì sai số bộ đếm CPU có thể vượt ±2 % [snap.cpus] khi máy bận; thêm ~31 s.)
+  #    Lượt giả trọn đường khoá trong gpu-run.sh thật, kiểm cây sạch như lượt thật (`--repo .`). Đúng: `GPU_EXIT=0`;
   #    dòng đầu của rtx-P1.log có `tree_clean=1`, `head=` bằng `git rev-parse HEAD`, `tree=` bằng
   #    `git rev-parse HEAD^{tree}`, `workload=` và `rustc=`/`cargo=` khác `-`, `lock_tag=` mã hoá của thẻ
   #    `gpu-pathb9-rtx-lockfake HH:MM:SS pid=<số>`; đúng 7 dòng `LOCK_CHECK` (start, round0..round4, end), không dòng
   #    `LOCK_CHECK phase=during_`; dòng cuối `RTX_END status=ok`; parser in các dòng `FAKE ...` và `mã=7` (hay 8; dữ
   #    liệu giả không bao giờ cho 0).
-  bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-lockfake "python changes/WP-PATH-perf-rtx/run.py measure --fake --repo . --run P1 --out <results>/pathb9-rtx-lockfake" 900
+  bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-lockfake "python changes/WP-PATH-perf-rtx/run.py measure --fake --fake-sleep 1 --repo . --run P1 --out <results>/pathb9-rtx-lockfake" 900
   cat <gpu-logs>/gpu-pathb9-rtx-lockfake.log
   head -c 3000 <results>/pathb9-rtx-lockfake/rtx-P1.log; echo
   grep -c "^LOCK_CHECK " <results>/pathb9-rtx-lockfake/rtx-P1.log; tail -n 1 <results>/pathb9-rtx-lockfake/rtx-P1.log

@@ -166,7 +166,8 @@ step_2() {
 step_3() {
   local raw="$out/fake/rtx-P1.log" meta="$out/step3-meta.txt" head tree rc phases tag="gpu-pathb9-rtx-$stamp-fake" key
   begin 3 "lượt giả trọn đường khoá trong gpu-run.sh"
-  gpu fake 900 "python $KIT/run.py measure --fake --repo . --run P1 --out $out/fake"
+  # Ngủ 1 s mỗi lần chạy: vòng quá ngắn (~1 s) thì sai số của bộ đếm CPU có thể vượt ±2 % [snap.cpus] khi máy bận.
+  gpu fake 900 "python $KIT/run.py measure --fake --fake-sleep 1 --repo . --run P1 --out $out/fake"
   head=$(git rev-parse HEAD) && tree=$(git rev-parse 'HEAD^{tree}') || die "git rev-parse lỗi"
   head -n 1 "$raw" > "$meta" || die "không đọc được $raw"
   cat "$meta"
