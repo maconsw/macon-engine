@@ -34,6 +34,8 @@ pub(crate) struct LoopState {
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
     /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
     surface_stalled: bool,
+    /// Có lời xin khung đến lúc cửa sổ ẩn (issue #229): xin winit khi cửa sổ hiện lại.
+    redraw_deferred: bool,
 }
 
 /// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
@@ -45,7 +47,7 @@ pub(crate) struct Outcome {
 
 impl LoopState {
     /// Áp lệnh của ứng dụng. `drawable`: cửa sổ có kích thước khác 0. `needs_redraw`: renderer
-    /// yêu cầu vẽ lại (atlas glyph vừa xoá).
+    /// yêu cầu vẽ lại (atlas glyph vừa xoá). Cửa sổ đang ẩn thì lời xin được giữ lại (xem `admit_redraw`).
     pub(crate) fn apply(
         &mut self,
         commands: &Commands,
@@ -56,10 +58,21 @@ impl LoopState {
             self.mode = mode;
         }
         let continuous = self.wants_continuous_frame(drawable);
+        let wanted = commands.redraw || needs_redraw || continuous;
         Outcome {
-            request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
+            request_redraw: !commands.exit && self.admit_redraw(wanted, drawable),
             exit: commands.exit,
         }
+    }
+
+    /// Có xin winit một khung bây giờ không. Cửa sổ thu nhỏ hoặc bị che thì khung không present nên không gì chặn nhịp: app
+    /// xin khung ở mỗi `RedrawRequested` sẽ quay bận CPU (issue #229). Khi đó mọi lời xin gộp thành MỘT lời, giữ tới lúc hiện
+    /// lại: lần gọi kế tiếp với cửa sổ vẽ được (sau `Resized`), hoặc `set_occluded(false)`.
+    pub(crate) fn admit_redraw(&mut self, wanted: bool, drawable: bool) -> bool {
+        let wanted = wanted || self.redraw_deferred;
+        let visible = drawable && !self.occluded;
+        self.redraw_deferred = wanted && !visible;
+        wanted && visible
     }
 
     pub(crate) fn is_continuous(&self) -> bool {
@@ -74,11 +87,16 @@ impl LoopState {
         self.surface_stalled = stalled;
     }
 
-    /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
+    /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần xin một khung: đá lại vòng vẽ liên tục, hoặc trả
+    /// lời xin đã giữ lúc ẩn (cửa sổ còn thu nhỏ thì giữ tiếp).
     pub(crate) fn set_occluded(&mut self, occluded: bool, now: Instant) -> bool {
         self.occluded = occluded;
         self.track_hidden(now);
-        !occluded && self.mode == RedrawMode::Continuous
+        if occluded {
+            return false;
+        }
+        let deferred = !self.minimized && std::mem::take(&mut self.redraw_deferred);
+        deferred || self.mode == RedrawMode::Continuous
     }
 
     /// Ghi nhận cửa sổ thu nhỏ (kích thước 0) hay không, lúc `now`.

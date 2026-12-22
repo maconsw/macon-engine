@@ -387,6 +387,19 @@ fn the_window_asks_for_a_path_frame_before_the_attempt_ends() {
     );
 }
 
+/// Issue #229, kiểm bằng quét nguồn: khung do hẹn giờ và do `Proxy` xin cũng qua cổng "cửa sổ đang ẩn" của `LoopState`
+/// (`Runner::request_frame`), không xin thẳng winit.
+#[test]
+fn timer_and_proxy_frames_wait_for_a_visible_window() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
+    let timers = body(&platform, "fnfire_due_timers(", "fnrequest_frame(");
+    for (name, code) in [("drain_proxy", drain), ("fire_due_timers", timers)] {
+        assert!(code.contains("self.request_frame();"), "{name}");
+        assert!(!code.contains("window.request_redraw()"), "{name}");
+    }
+}
+
 #[test]
 fn a_window_frame_with_a_broken_color_atlas_does_not_poison_later_frames() {
     let _gpu = crate::gpu::test_gpu();

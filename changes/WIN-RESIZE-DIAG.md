@@ -261,7 +261,7 @@ Việc cần người ngồi máy (đặt vào issue kiểu #116):
 
 ## 7. Phát hiện phụ (ngoài phạm vi, chưa kiểm trên máy thật)
 
-- **Quay rỗng khi thu nhỏ.** `LoopState::apply` (`runtime/loop_state.rs:58-61`) vẫn xin khung khi app gọi
+- **Quay rỗng khi thu nhỏ (đã sửa, issue #229: `LoopState::admit_redraw`).** `LoopState::apply` (`runtime/loop_state.rs:58-61`) vẫn xin khung khi app gọi
   `request_redraw` dù cửa sổ không vẽ được; `render` trả `SkippedHidden` không chờ gì (`gpu/surface.rs:191-196`). Ví dụ
   `msaa_window --seconds` xin khung mỗi lần nên quay khoảng 1 700 lần/giây khi thu nhỏ (`fps-x4.log`, `p50=0,03 ms`).
   Ứng dụng vẽ liên tục bằng `request_redraw` sẽ tốn CPU khi thu nhỏ; `RedrawMode::Continuous` thì không (`:69-71`).

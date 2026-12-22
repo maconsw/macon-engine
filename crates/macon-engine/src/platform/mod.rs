@@ -399,10 +399,8 @@ impl<A: App> Runner<A> {
             return;
         }
         let requests = self.proxy.take();
-        if requests.redraw
-            && let Some(gfx) = self.state.as_ref()
-        {
-            gfx.window.request_redraw();
+        if requests.redraw {
+            self.request_frame();
         }
         // Mất device mà chưa khung nào báo: phát đúng một `Frame`. App đang thoát thì không phát.
         if requests.device_lost
@@ -426,10 +424,19 @@ impl<A: App> Runner<A> {
         let (events, redraw) = due_events(&mut self.timers, SystemClock.now());
         // Một hẹn làm app thoát thì các hẹn cùng đến hạn còn lại không được phát.
         let exited = dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
-        if !exited
-            && redraw
-            && let Some(gfx) = self.state.as_ref()
-        {
+        if !exited && redraw {
+            self.request_frame();
+        }
+    }
+
+    /// Xin một khung ngoài lượt xử lý sự kiện (hẹn giờ, `Proxy`); cửa sổ đang ẩn thì giữ lại (`LoopState::admit_redraw`).
+    fn request_frame(&mut self) {
+        let Some(gfx) = self.state.as_ref() else {
+            return;
+        };
+        let physical = gfx.window.inner_size();
+        let drawable = physical.width > 0 && physical.height > 0;
+        if self.loop_state.admit_redraw(true, drawable) {
             gfx.window.request_redraw();
         }
     }
@@ -1515,6 +1522,46 @@ mod tests {
             outcome.request_redraw,
             "khung bị bỏ vì mất bề mặt phải được vẽ lại, không để màn hình trống tới sự kiện sau"
         );
+    }
+
+    /// Issue #229: app theo sự kiện xin khung ở MỌI `RedrawRequested`. Cửa sổ ẩn thì không khung nào present nên không có gì
+    /// chặn nhịp: vòng lặp phải giữ lời xin lại, rồi xin đúng một khung khi cửa sổ hiện ra.
+    #[test]
+    fn a_hidden_window_keeps_one_redraw_request_until_it_is_shown() {
+        // Số khung vòng lặp xin (tối đa 1000) khi app xin lại ở mỗi khung.
+        let spin = |state: &mut LoopState, drawable: bool| {
+            (0..1000)
+                .take_while(|_| {
+                    let ask = commands(|c| c.redraw = true);
+                    state.apply(&ask, drawable, false).request_redraw
+                })
+                .count()
+        };
+        let quiet = Commands::default();
+        let now = Instant::now();
+
+        let mut state = LoopState::default();
+        state.set_minimized(true, now);
+        assert_eq!(spin(&mut state, false), 0, "thu nhỏ");
+        assert!(!state.apply(&quiet, false, true).request_redraw, "bộ vẽ");
+        // Mở lại: `Resized` có cỡ thật, app không xin gì thêm.
+        state.set_minimized(false, now);
+        assert!(state.apply(&quiet, true, false).request_redraw, "mở lại");
+        assert!(!state.apply(&quiet, true, false).request_redraw, "một lần");
+
+        assert!(!state.set_occluded(true, now));
+        assert_eq!(spin(&mut state, true), 0, "bị che");
+        // Hết bị che nhưng còn thu nhỏ: chưa có gì để vẽ, lời xin được giữ tiếp.
+        state.set_minimized(true, now);
+        assert!(!state.set_occluded(false, now));
+        state.set_minimized(false, now);
+        assert!(!state.set_occluded(true, now));
+        assert!(state.set_occluded(false, now), "hiện lại");
+        assert!(!state.apply(&quiet, true, false).request_redraw, "một lần");
+
+        // Ẩn mà không ai xin khung thì hiện lại không vẽ thừa.
+        assert!(!state.set_occluded(true, now));
+        assert!(!state.set_occluded(false, now));
     }
 
     /// Vẽ (clear + draw) ở MỌI sự kiện, kể cả chuột/phím.
