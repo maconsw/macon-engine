@@ -60,8 +60,9 @@ flowchart TD
    lại. Sau đó `platform` áp ngân sách, con trỏ, tiêu đề, IME, rồi gọi `Renderer::render` với `DisplayList` (tham
    chiếu), `TextSystem`, hệ số scale và kích thước pixel vật lý.
 4. **Bề mặt.** `Renderer::render` (`gpu/surface.rs`) trả sớm nếu kích thước bằng 0 (`is_drawable`, `gpu/target.rs`)
-   hoặc device đã mất. Phần còn lại chạy trong `with_frame_scopes` (`gpu/scope.rs`: error scope validation và hết bộ
-   nhớ quanh MỘT khung): `prepare_and_draw` cấu hình lại bề mặt nếu cần, lấy texture
+   hoặc device đã mất. `Renderer::resize` cấu hình lại bề mặt nếu cần; chưa cấu hình được thì khung trả lỗi đó và không
+   lấy texture (`unready_outcome`). Phần còn lại chạy trong `with_frame_scopes` (`gpu/scope.rs`: error scope validation
+   và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` lấy texture
    (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`), vẽ bằng `Gpu::draw` (hoặc
    `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
    `queue.present` nằm NGOÀI scope. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).

@@ -199,17 +199,18 @@ impl Renderer {
                 FrameAttemptOutcome::SkippedHidden,
             );
         }
-        if let Some(lost) = self.health.lost_message() {
-            // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
-            let outcome = frame_after_draw(DrawReport {
-                lost: Some(&lost),
-                ..DrawReport::default()
-            });
+        // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn). Cấu hình TRƯỚC khung,
+        // trong scope riêng của `resize`: phải biết kết quả trước khi lấy texture (`unready_outcome`).
+        self.resize(physical.0, physical.1);
+        let lost = self.health.lost_message();
+        if let Some(outcome) = unready_outcome(lost.as_deref(), self.configured, &mut self.deferred)
+        {
+            self.hard_failures = next_hard_failures(self.hard_failures, true);
             return (outcome, FrameAttemptOutcome::Failed);
         }
         let uncaptured_before = self.health.uncaptured_count();
         let device = self.gpu.core.device.clone();
-        // Scope ĐỒNG BỘ bao cấu hình lại bề mặt, lấy texture, cấp phát và vẽ (KHÔNG bao `present`).
+        // Scope ĐỒNG BỘ bao lấy texture (và cấu hình lại khi bề mặt mất/lỗi thời), cấp phát và vẽ (KHÔNG bao `present`).
         let (step, errors) = with_frame_scopes(&device, || {
             self.prepare_and_draw(color, list, text_system, scale, physical)
         });
@@ -279,7 +280,7 @@ impl Renderer {
         (outcome, attempt)
     }
 
-    /// Phần của khung chạy trong error scope: cấu hình lại bề mặt nếu cần, lấy texture, vẽ. `Err` là kết
+    /// Phần của khung chạy trong error scope: lấy texture của bề mặt ĐÃ cấu hình, vẽ. `Err` là kết
     /// quả sớm (bề mặt chưa dùng được, hoặc đích trung gian `PostMultiplied` không vừa trần cứng) kèm kết quả
     /// lần thử (cho profiler) và cờ "lỗi cứng" (vượt ngân sách giữ cố định).
     fn prepare_and_draw(
@@ -290,10 +291,6 @@ impl Renderer {
         scale: f32,
         physical: (u32, u32),
     ) -> Result<Drawn, (FrameOutcome, FrameAttemptOutcome, bool)> {
-        // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn).
-        if needs_configure(self.configured, physical) {
-            self.apply_config(physical.0, physical.1);
-        }
         let surface = &self.surface;
         let acquired = self.gpu.timed(
             |work| &mut work.acquire_ns,
@@ -516,6 +513,30 @@ fn merge_deferred(
         // NeedsRetry / không present: giữ lỗi hoãn cho khung sau, không làm mất.
         (deferred, outcome) => (outcome, deferred),
     }
+}
+
+/// Kết quả của khung khi bề mặt chưa dùng được, `None` nếu lấy texture được. Hỏi SAU `Renderer::resize` và TRƯỚC
+/// `get_current_texture`: với bề mặt chưa `configure` thành công lần nào, wgpu không có device để báo lỗi nên panic
+/// (`SurfaceError::NotConfigured`). Mất device đứng trước `configured`: `configure` gặp mất device không báo vào scope
+/// nào, nên `configured` vẫn có thể là `Some`. Lỗi của lần cấu hình (`deferred`) được lấy ra: khung này báo nó.
+fn unready_outcome(
+    lost: Option<&str>,
+    configured: Option<(u32, u32)>,
+    deferred: &mut Option<FrameOutcome>,
+) -> Option<FrameOutcome> {
+    if lost.is_some() {
+        // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
+        return Some(frame_after_draw(DrawReport {
+            lost,
+            ..DrawReport::default()
+        }));
+    }
+    if configured.is_some() {
+        return None;
+    }
+    Some(deferred.take().unwrap_or_else(|| {
+        FrameOutcome::GpuError(Error::Surface("the surface is not configured".into()))
+    }))
 }
 
 /// Giá trị `configured` sau một bước có error scope: scope báo lỗi (OOM/validation) thì kích thước vừa
@@ -789,6 +810,88 @@ mod tests {
             configured_after_scope(size, true),
             (800, 600)
         ));
+    }
+
+    /// W-5: bề mặt chưa cấu hình được thì khung báo lỗi của lần cấu hình (đúng một lần) và KHÔNG lấy texture; mất device
+    /// ngay trong lần cấu hình đầu cũng vậy, dù `configured` đã là `Some`.
+    #[test]
+    fn an_unconfigured_surface_is_never_acquired() {
+        let size = Some((800, 600));
+        let mut deferred = Some(FrameOutcome::ResourceExhausted);
+        assert_eq!(unready_outcome(None, size, &mut deferred), None);
+        assert_eq!(deferred, Some(FrameOutcome::ResourceExhausted));
+        assert_eq!(
+            unready_outcome(None, None, &mut deferred),
+            Some(FrameOutcome::ResourceExhausted)
+        );
+        assert_eq!(deferred, None);
+        assert!(matches!(
+            unready_outcome(None, None, &mut deferred),
+            Some(FrameOutcome::GpuError(Error::Surface(_)))
+        ));
+        for configured in [None, size] {
+            assert!(matches!(
+                unready_outcome(Some("gone"), configured, &mut None),
+                Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("gone")
+            ));
+        }
+    }
+
+    /// W-5, cả chuỗi như `Renderer::new` rồi các khung: cửa sổ rộng hơn giới hạn nên mọi `configure` lỗi, tới khi thu nhỏ.
+    /// Bề mặt giả theo wgpu: lấy texture khi chưa cấu hình được lần nào là panic.
+    #[test]
+    fn a_surface_too_large_from_the_start_reports_until_it_shrinks() {
+        let (mut configured, mut deferred, mut hard) = (None, None, 0);
+        let mut ever_configured = false;
+        // Như `Renderer::resize`.
+        let mut resize =
+            |configured: &mut Option<(u32, u32)>, deferred: &mut _, size: (u32, u32)| {
+                if should_configure(*configured, size, false) {
+                    let error = (size.0 > 8192).then_some("too large");
+                    ever_configured |= error.is_none();
+                    let new = scope_failure(false, error);
+                    *configured = configured_after_scope(Some(size), new.is_some());
+                    *deferred = keep_first_failure(Option::take(deferred), new);
+                }
+                ever_configured
+            };
+        resize(&mut configured, &mut deferred, (9000, 600));
+        for _ in 0..MAX_FRAME_RETRIES {
+            assert!(!hard_failures_stalled(hard));
+            let acquirable = resize(&mut configured, &mut deferred, (9000, 600));
+            let early = unready_outcome(None, configured, &mut deferred);
+            assert!(early.is_some() || acquirable, "wgpu panic: NotConfigured");
+            assert!(
+                matches!(&early, Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("too large")),
+                "{early:?}"
+            );
+            hard = next_hard_failures(hard, true);
+        }
+        assert!(hard_failures_stalled(hard));
+        assert!(resize(&mut configured, &mut deferred, (800, 600)));
+        assert_eq!(unready_outcome(None, configured, &mut deferred), None);
+    }
+
+    /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình, hỏi `unready_outcome`, rồi mới tới
+    /// `prepare_and_draw`, nơi DUY NHẤT lấy texture.
+    #[test]
+    fn render_checks_the_surface_before_acquiring() {
+        let code = super::super::non_test_lines(include_str!("surface.rs"))
+            .iter()
+            .map(|line| line.split("//").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(code.matches(".get_current_texture()").count(), 1);
+        let after = |from: usize, what: &str| {
+            let at = code[from..].find(what);
+            from + at.unwrap_or_else(|| panic!("thiếu `{what}` sau vị trí {from}"))
+        };
+        let render = after(0, "fn render(");
+        let resize = after(render, "self.resize(physical.0, physical.1);");
+        let check = after(resize, "unready_outcome(");
+        let draw = after(check, "self.prepare_and_draw(");
+        let body = after(draw, "fn prepare_and_draw(");
+        after(body, ".get_current_texture()");
     }
 
     /// QA #866: hai resize liên tiếp (lỗi rồi sạch) không được ghi đè lỗi đầu bằng `None`.
