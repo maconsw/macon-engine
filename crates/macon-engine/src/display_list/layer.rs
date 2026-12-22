@@ -27,7 +27,8 @@ use crate::geometry::Rect;
 pub(crate) const MAX_LAYER_DEPTH: usize = 8;
 
 /// Hình của một lớp: nội dung bị cắt theo hình (mặt nạ SDF, từ b5). `#[non_exhaustive]`: sẽ thêm hình khác.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Không `Copy`: hình path sẽ giữ `Arc` (#243).
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum LayerShape {
     /// Hình chữ nhật bo góc (dp). Dựng bằng `LayerShape::rounded_rect`.

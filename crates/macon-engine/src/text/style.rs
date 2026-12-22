@@ -17,7 +17,10 @@ pub struct TextStyle {
     pub size: f32,
     /// Họ font.
     pub family: FontFamily,
-    /// Chiều rộng tối đa trước khi xuống dòng (dp); `None` là không xuống dòng.
+    /// Chiều rộng tối đa trước khi xuống dòng (dp); `None` là không xuống dòng. Đặt đúng bằng bề
+    /// rộng mà `measure` trả về thì không làm rớt dòng, ở mọi scale: giới hạn được nới 1/16384 để bù
+    /// sai số làm tròn, nên một dòng có thể dài hơn `max_width` tối đa chừng đó. Giá trị âm, NaN
+    /// hoặc trên 1.000.000 dp được coi như `None`.
     pub max_width: Option<f32>,
 }
 
@@ -138,4 +141,21 @@ pub(super) fn effective_size(size: f32) -> Option<f32> {
 
 pub(super) fn line_height(size: f32) -> f32 {
     size * LINE_HEIGHT_FACTOR
+}
+
+/// `max_width` lớn nhất còn có nghĩa (dp). Trên mức này coi như không giới hạn: chữ RTL neo theo mép
+/// phải, nên giá trị cực lớn làm tràn toạ độ glyph (`i32`).
+const MAX_WRAP_DP: f32 = 1_000_000.0;
+
+/// Phần nới tương đối của giới hạn xuống dòng. cosmic-text cộng dồn bề rộng bằng `f32` ở cỡ đã nhân
+/// scale, nên tổng ở scale lẻ lệch vài ulp so với `scale` nhân tổng ở scale 1. 2^-14 lớn hơn sai số
+/// tích luỹ của dòng cỡ một nghìn glyph mà vẫn dưới 1/16 px trên dòng rộng 1000 px.
+const WRAP_SLACK: f32 = 1.0 / 16384.0;
+
+/// Giới hạn xuống dòng (dp) thực sự dùng: `None` nếu không giới hạn (âm, NaN, quá lớn). Phần nới áp ở
+/// mọi scale, kể cả scale 1, để `measure` và vẽ ngắt dòng như nhau.
+pub(super) fn wrap_limit(max_width: f32) -> Option<f32> {
+    (0.0..=MAX_WRAP_DP)
+        .contains(&max_width)
+        .then_some(max_width * (1.0 + WRAP_SLACK))
 }
