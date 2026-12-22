@@ -10,6 +10,7 @@ use winit::window::{Window, WindowId};
 
 mod clipboard;
 mod input;
+mod window_frame;
 
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
@@ -22,12 +23,14 @@ pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
 use crate::runtime::frame::FrameOutcome;
-use crate::runtime::input::{Modifiers, TextDedup};
+use crate::runtime::input::{ButtonState, Modifiers, PointerButton, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::title::apply_title;
+pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
+use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
@@ -144,7 +147,8 @@ fn dispatch_start<T>(
 }
 
 /// Phát các sự kiện do engine sinh ra NGAY SAU một sự kiện, theo thứ tự cố định: phản hồi clipboard của
-/// chính sự kiện đó, rồi `Frame` của khung vừa vẽ (nếu có). Mỗi sự kiện được phát đầy đủ (kể cả phản hồi
+/// chính sự kiện đó, rồi `Frame` của khung vừa vẽ (nếu có), rồi `drag_release` (lần nhả nút chính khi app vừa bắt đầu
+/// kéo cửa sổ). Mỗi sự kiện được phát đầy đủ (kể cả phản hồi
 /// của riêng nó) trước sự kiện kế tiếp, nên các phản hồi clipboard luôn đến theo đúng thứ tự yêu cầu: phản
 /// hồi của callback `RedrawRequested` đến trước `Frame`, phản hồi của callback `Frame` đến sau nó. Sự kiện
 /// không mang mã yêu cầu, nên thứ tự này là thứ duy nhất phân biệt các phản hồi. `dispatch` trả `true` khi
@@ -152,14 +156,45 @@ fn dispatch_start<T>(
 fn dispatch_follow_ups(
     clipboard_reply: Option<PlatformEvent>,
     frame: Option<FrameOutcome>,
+    drag_release: Option<PlatformEvent>,
     dispatch: impl FnMut(PlatformEvent) -> bool,
 ) -> bool {
     dispatch_in_order(
         clipboard_reply
             .into_iter()
-            .chain(frame.map(PlatformEvent::Frame)),
+            .chain(frame.map(PlatformEvent::Frame))
+            .chain(drag_release),
         dispatch,
     )
+}
+
+/// Lần nhả nút chính tổng hợp, phát khi vừa bắt đầu kéo cửa sổ (xem `FrameState::run`).
+fn drag_release(position: Point) -> PlatformEvent {
+    PlatformEvent::PointerButton {
+        button: PointerButton::Primary,
+        state: ButtonState::Released,
+        position,
+    }
+}
+
+/// Cỡ vùng client của `window` (dp), để dò dải mép dưới con trỏ (không có khi thu nhỏ). Cỡ để vẽ hoặc báo ứng dụng thì
+/// dùng `FrameState::physical_size`.
+fn client_size(window: &Window) -> Size {
+    physical_to_logical(window.inner_size(), window.scale_factor())
+}
+
+/// Ghi nhận `WindowEvent::Resized(reported)`: thu nhỏ hay không vào `loop_state`, phóng to hay không vào `frame`. Trả cỡ
+/// vật lý phải dùng thay cho `reported`, và `MaximizedChanged` phải phát trước `Resized` (nếu có).
+fn window_resized(
+    frame: &mut FrameState,
+    loop_state: &mut LoopState,
+    window: &impl FrameWindow,
+    reported: PhysicalSize<u32>,
+    now: Instant,
+) -> (PhysicalSize<u32>, Option<PlatformEvent>) {
+    let (physical, maximized) = frame.resized(window, reported);
+    loop_state.set_minimized(!has_area(physical), now);
+    (physical, maximized)
 }
 
 /// Đổi kích thước vật lý sang dp.
@@ -191,6 +226,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
     let mut runner = Runner {
         last_title: Some(config.title.clone()),
+        frame: FrameState::new(config.frame),
         config,
         app,
         text,
@@ -250,6 +286,8 @@ struct Runner<A: App> {
     /// Clipboard của hệ điều hành; giữ suốt vòng đời cửa sổ.
     clipboard: clipboard::SystemClipboard,
     loop_state: LoopState,
+    /// Kéo, phóng to và nút đang giữ của cửa sổ.
+    frame: FrameState,
     timers: Timers,
     proxy: Proxy,
     /// Tiêu đề đã áp lên cửa sổ gần nhất (ban đầu là `config.title`); chỉ gọi hệ điều hành khi đổi.
@@ -273,13 +311,14 @@ impl<A: App> Runner<A> {
                 f64::from(self.config.size.width),
                 f64::from(self.config.size.height),
             ));
+        let attributes = frame_attributes(attributes, self.config.frame);
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
-        let size = window.inner_size();
+        let size = self.frame.physical_size(&*window);
         let mut renderer =
             Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
         renderer
@@ -384,8 +423,10 @@ impl<A: App> Runner<A> {
         if let Some(budget) = commands.budget {
             gfx.renderer.set_budget(budget);
         }
-        if let Some(icon) = commands.cursor {
-            gfx.window.set_cursor(input::map_cursor(icon));
+        if let Some(icon) = commands.cursor
+            && let Some(icon) = self.frame.app_cursor(icon)
+        {
+            gfx.window.set_cursor(icon);
         }
         apply_title(&mut self.last_title, commands.title.take(), |title| {
             gfx.window.set_title(title);
@@ -397,7 +438,8 @@ impl<A: App> Runner<A> {
             let (position, size) = input::ime_area_to_physical(area, gfx.window.scale_factor());
             gfx.window.set_ime_cursor_area(position, size);
         }
-        let physical = gfx.window.inner_size();
+        let window_command = commands.window.take();
+        let physical = self.frame.physical_size(&*gfx.window);
         let mut needs_redraw = false;
         let mut frame_report = None;
         let mut attempt_outcome = FrameAttemptOutcome::NotDrawn;
@@ -425,7 +467,6 @@ impl<A: App> Runner<A> {
             self.profiler
                 .finish(attempt_outcome, work, text, Instant::now);
         }
-        let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
             .set_surface_stalled(gfx.renderer.surface_stalled());
         let outcome = self.loop_state.apply(
@@ -434,7 +475,7 @@ impl<A: App> Runner<A> {
                 list: None,
                 ..commands
             },
-            drawable,
+            has_area(physical),
             needs_redraw,
         );
         let reveal = reveal_after(
@@ -453,14 +494,30 @@ impl<A: App> Runner<A> {
             event_loop.exit();
             return true;
         }
+        let release = self
+            .frame
+            .command(&*gfx.window, window_command, self.shown)
+            .then(|| drag_release(self.pointer));
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
-        dispatch_follow_ups(clipboard_reply, frame_report, |event| {
+        dispatch_follow_ups(clipboard_reply, frame_report, release, |event| {
             self.dispatch_event(event_loop, event)
         })
     }
 }
 
 impl<A: App> Runner<A> {
+    /// Đặt hình con trỏ rồi giao sự kiện của `reaction`. Trả `true` nếu app đã thoát.
+    fn react(&mut self, event_loop: &ActiveEventLoop, reaction: Reaction) -> bool {
+        if let Some(cursor) = reaction.cursor
+            && let Some(gfx) = self.state.as_ref()
+        {
+            gfx.window.set_cursor(cursor);
+        }
+        dispatch_in_order(reaction.event, |event| {
+            self.dispatch_event(event_loop, event)
+        })
+    }
+
     /// Xử lý yêu cầu từ `Proxy`. Chưa có cửa sổ thì giữ lại (không xoá) tới `resumed`.
     fn drain_proxy(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
@@ -515,7 +572,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
         }
         match self.create(event_loop) {
             Ok(gfx) => {
-                let size = physical_to_logical(gfx.window.inner_size(), gfx.window.scale_factor());
+                let physical = self.frame.physical_size(&*gfx.window);
+                let size = physical_to_logical(physical, gfx.window.scale_factor());
                 let scale_factor = gfx.window.scale_factor() as f32;
                 self.state = Some(gfx);
                 // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`.
@@ -561,22 +619,29 @@ impl<A: App> ApplicationHandler for Runner<A> {
         };
         match event {
             WindowEvent::CloseRequested => self.dispatch(event_loop, PlatformEvent::CloseRequested),
-            WindowEvent::Resized(physical) => {
+            WindowEvent::Resized(reported) => {
+                let now = SystemClock.now();
+                let (physical, maximized) = window_resized(
+                    &mut self.frame,
+                    &mut self.loop_state,
+                    &*gfx.window,
+                    reported,
+                    now,
+                );
                 gfx.renderer.resize(physical.width, physical.height);
                 let scale = gfx.window.scale_factor();
                 let size = physical_to_logical(physical, scale);
                 let scale_factor = scale as f32;
-                let now = SystemClock.now();
-                self.loop_state
-                    .set_minimized(physical.width == 0 || physical.height == 0, now);
                 self.update_pressure(event_loop, now);
-                // `exit` ở `MemoryPressure` vừa phát thì không phát `Resized`.
+                // `exit` ở `MemoryPressure` vừa phát thì không phát `Resized`; ở `MaximizedChanged` cũng vậy.
                 if !event_loop.exiting() {
-                    self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
+                    let resized = PlatformEvent::Resized { size, scale_factor };
+                    let events = maximized.into_iter().chain([resized]);
+                    dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                let physical = gfx.window.inner_size();
+                let physical = self.frame.physical_size(&*gfx.window);
                 let size = physical_to_logical(physical, scale_factor);
                 self.dispatch(
                     event_loop,
@@ -587,7 +652,12 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 );
             }
             WindowEvent::RedrawRequested => {
-                self.dispatch(event_loop, PlatformEvent::RedrawRequested)
+                let events = self
+                    .frame
+                    .before_redraw(&*gfx.window)
+                    .into_iter()
+                    .chain([PlatformEvent::RedrawRequested]);
+                dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::Occluded(occluded) => {
                 let now = SystemClock.now();
@@ -598,19 +668,36 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.update_pressure(event_loop, now);
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.frame.is_drag_echo(position) {
+                    return;
+                }
                 self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
-                let position = self.pointer;
-                self.dispatch(event_loop, PlatformEvent::PointerMoved { position });
+                let reaction = self
+                    .frame
+                    .pointer_moved(self.pointer, || client_size(&gfx.window));
+                self.react(event_loop, reaction);
             }
-            WindowEvent::CursorLeft { .. } => self.dispatch(event_loop, PlatformEvent::PointerLeft),
+            WindowEvent::CursorLeft { .. } => {
+                let reaction = self.frame.pointer_left();
+                self.react(event_loop, reaction);
+            }
             WindowEvent::MouseInput { state, button, .. } => {
-                let event = PlatformEvent::PointerButton {
-                    button: input::map_button(button),
-                    state: input::map_state(state),
-                    position: self.pointer,
-                };
-                self.dispatch(event_loop, event);
+                let (button, state) = (input::map_button(button), input::map_state(state));
+                let position = self.pointer;
+                let size = || client_size(&gfx.window);
+                let (reaction, deliver) =
+                    self.frame
+                        .button(&*gfx.window, button, state, position, size);
+                if !self.react(event_loop, reaction) && deliver {
+                    let event = PlatformEvent::PointerButton {
+                        button,
+                        state,
+                        position,
+                    };
+                    self.dispatch(event_loop, event);
+                }
             }
+            WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
                 let event = PlatformEvent::Scroll {
                     delta: input::map_scroll(delta, gfx.window.scale_factor()),
@@ -626,6 +713,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::Focused(focused) => {
                 // Cập nhật trước khi phát: lệnh clipboard trong chính `FocusChanged` thấy trạng thái mới.
                 self.focused = focused;
+                self.frame.focused(focused);
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
             WindowEvent::KeyboardInput {
@@ -688,6 +776,7 @@ fn map_ime(ime: Ime) -> Option<PlatformEvent> {
 mod tests {
     use std::time::Duration;
 
+    use super::window_frame::tests::{FakeWindow, ICONIC, windows_custom};
     use super::*;
     use crate::display_list::DisplayList;
     use crate::resource::ResourceBudget;
@@ -862,6 +951,25 @@ mod tests {
     }
 
     #[test]
+    fn window_command_records_the_last_call_and_is_absent_by_default() {
+        let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWake);
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
+        assert_eq!(ctx.commands.window, None, "không gọi: không có lệnh");
+        ctx.window_command(WindowCommand::Minimize);
+        ctx.window_command(WindowCommand::show_menu(Point::new(3.0, 4.0)));
+        assert_eq!(
+            ctx.into_commands().window,
+            Some(WindowCommand::ShowMenu {
+                position: Point::new(3.0, 4.0)
+            }),
+            "lần cuối thắng"
+        );
+    }
+
+    #[test]
     fn set_title_commands_apply_only_on_change() {
         use crate::runtime::title::apply_title;
         let mut text = TextSystem::deterministic();
@@ -948,6 +1056,8 @@ mod tests {
     struct ClipApp {
         requests: &'static [&'static str],
         exit_on: &'static [&'static str],
+        /// Lệnh cửa sổ gửi ở sự kiện có tên tương ứng.
+        window_commands: Vec<(&'static str, WindowCommand)>,
         seen: Vec<PlatformEvent>,
     }
 
@@ -956,6 +1066,7 @@ mod tests {
             Self {
                 requests,
                 exit_on,
+                window_commands: Vec::new(),
                 seen: Vec::new(),
             }
         }
@@ -967,7 +1078,13 @@ mod tests {
             PlatformEvent::Frame(_) => "Frame",
             PlatformEvent::ClipboardText(_) => "Clipboard",
             PlatformEvent::Key { .. } => "Key",
+            PlatformEvent::PointerButton {
+                button: PointerButton::Primary,
+                state: ButtonState::Released,
+                ..
+            } => "Release",
             PlatformEvent::PointerButton { .. } => "Button",
+            PlatformEvent::MaximizedChanged(_) => "Maximized",
             PlatformEvent::FocusChanged(_) => "Focus",
             PlatformEvent::TextInput(_) => "Text",
             PlatformEvent::Resized { .. } => "Resized",
@@ -984,6 +1101,11 @@ mod tests {
             }
             if self.exit_on.contains(&name) {
                 ctx.exit();
+            }
+            for &(on, command) in &self.window_commands {
+                if on == name {
+                    ctx.window_command(command);
+                }
             }
             self.seen.push(event);
         }
@@ -1003,6 +1125,8 @@ mod tests {
         focused: bool,
         /// Kết quả khung mà "bộ vẽ" báo sau mỗi `RedrawRequested`.
         frame: Option<FrameOutcome>,
+        window: FakeWindow,
+        frame_state: FrameState,
         /// Kết quả lần thử khung mà "bộ vẽ" báo cho mỗi `RedrawRequested`.
         attempt: FrameAttemptOutcome,
         /// Như `Runner::shown`.
@@ -1026,6 +1150,8 @@ mod tests {
                 },
                 focused: DEFAULT_FOCUSED,
                 frame: None,
+                window: FakeWindow::default(),
+                frame_state: FrameState::default(),
                 attempt: FrameAttemptOutcome::Presented,
                 shown: false,
                 reveals: Vec::new(),
@@ -1048,17 +1174,58 @@ mod tests {
             let (mut commands, reply) =
                 deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
             settle(is_redraw, &mut commands);
-            let exit = self.loop_state.apply(&commands, true, false).exit;
+            let drawable = has_area(self.frame_state.physical_size(&self.window));
+            let exit = self.loop_state.apply(&commands, drawable, false).exit;
             let reveal = reveal_after(&mut self.shown, is_redraw.then_some(self.attempt), exit);
             if reveal != Reveal::Keep {
                 self.reveals.push((reveal, self.app.seen.len()));
+                self.window.calls.borrow_mut().push("show".into());
             }
             if exit {
                 return true;
             }
             let frame = if is_redraw { self.frame.clone() } else { None };
+            let release = self
+                .frame_state
+                .command(&self.window, commands.window, self.shown)
+                .then(|| drag_release(Point::default()));
             // Tách mượn: `dispatch_follow_ups` gọi lại `self.dispatch`.
-            dispatch_follow_ups(reply, frame, |event| self.dispatch(event))
+            dispatch_follow_ups(reply, frame, release, |event| self.dispatch(event))
+        }
+
+        /// Như nhánh `WindowEvent::MouseInput` với nút trái.
+        fn left(&mut self, state: ButtonState) {
+            let button = PointerButton::Primary;
+            let position = Point::default();
+            let size = || Size::new(100.0, 100.0);
+            let (_, deliver) = self
+                .frame_state
+                .button(&self.window, button, state, position, size);
+            if deliver {
+                self.dispatch(PlatformEvent::PointerButton {
+                    button,
+                    state,
+                    position,
+                });
+            }
+        }
+
+        /// Như nhánh `WindowEvent::Resized`, với cỡ mà cửa sổ giả đang báo.
+        fn resized(&mut self) -> bool {
+            let (physical, maximized) = window_resized(
+                &mut self.frame_state,
+                &mut self.loop_state,
+                &self.window,
+                self.window.size.get(),
+                Instant::now(),
+            );
+            let resized = PlatformEvent::Resized {
+                size: physical_to_logical(physical, 1.0),
+                scale_factor: 1.0,
+            };
+            dispatch_in_order(maximized.into_iter().chain([resized]), |event| {
+                self.dispatch(event)
+            })
         }
 
         /// Như nhánh `WindowEvent::KeyboardInput`: `Key` rồi `TextInput` (nếu phím sinh ra văn bản), dùng
@@ -1294,6 +1461,141 @@ mod tests {
         assert!(sim.key_with_text(key_press(), "v"), "vẫn báo đã thoát");
         assert!(sim.dispatch(PlatformEvent::RedrawRequested));
         assert_eq!(sim.kinds(), ["Resized"], "không sự kiện nào sau exit");
+    }
+
+    #[test]
+    fn a_window_drag_releases_the_button_after_the_other_follow_ups() {
+        let mut app = ClipApp::new(&["Button"], &[]);
+        app.window_commands = vec![("Button", WindowCommand::Drag)];
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.shown = true;
+        sim.left(ButtonState::Pressed);
+        assert_eq!(sim.kinds(), ["Button", "Clipboard", "Release"]);
+        sim.left(ButtonState::Released);
+        assert_eq!(sim.kinds().len(), 3, "lần nhả thật bị nuốt");
+        sim.left(ButtonState::Pressed);
+        assert_eq!(sim.kinds()[3..], ["Button", "Clipboard", "Release"]);
+        assert_eq!(sim.window.take(), ["drag", "drag"]);
+    }
+
+    #[test]
+    fn a_refused_window_drag_leaves_the_real_release_to_the_app() {
+        let mut app = ClipApp::new(&[], &[]);
+        app.window_commands = vec![("Button", WindowCommand::Drag)];
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.shown = true;
+        sim.window.refuses_drag.set(true);
+        sim.left(ButtonState::Pressed);
+        assert_eq!(sim.kinds(), ["Button"]);
+        sim.left(ButtonState::Released);
+        assert_eq!(sim.kinds(), ["Button", "Release"]);
+    }
+
+    #[test]
+    fn window_commands_are_dropped_when_the_app_exits() {
+        let mut app = ClipApp::new(&[], &["Focus"]);
+        app.window_commands = vec![("Focus", WindowCommand::Minimize)];
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.shown = true;
+        sim.focus(true);
+        assert!(sim.window.take().is_empty());
+    }
+
+    /// Chạy lúc khởi động với một `wake` đang chờ; trả các lời gọi tới cửa sổ, kể cả sau sự kiện focus kế tiếp.
+    fn window_calls_at_start(
+        commands: &[(&'static str, WindowCommand)],
+        exit_on: &'static [&'static str],
+    ) -> Vec<String> {
+        let mut app = ClipApp::new(&[], exit_on);
+        app.window_commands = commands.to_vec();
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.proxy.wake().unwrap();
+        sim.resume();
+        sim.focus(true);
+        sim.window.take()
+    }
+
+    #[test]
+    fn window_commands_sent_while_hidden_run_once_after_the_window_is_shown() {
+        // Chạy lúc còn ẩn thì trên Windows `Maximize` nháy cửa sổ trắng (issue #252), `Minimize` mất lúc hiện.
+        for (command, call) in [
+            (WindowCommand::Maximize, "maximized true"),
+            (WindowCommand::Minimize, "minimize"),
+        ] {
+            for on in ["Resized", "Woken", "Redraw"] {
+                assert_eq!(
+                    window_calls_at_start(&[(on, command)], &[]),
+                    ["show", call],
+                    "{command:?} ở {on}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_window_command_sent_while_hidden_wins() {
+        let maximize = ("Resized", WindowCommand::Maximize);
+        for on in ["Woken", "Redraw"] {
+            assert_eq!(
+                window_calls_at_start(&[maximize, (on, WindowCommand::Minimize)], &[]),
+                ["show", "minimize"],
+                "lệnh sau ở {on}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_commands_sent_while_hidden_are_dropped_when_the_app_exits() {
+        for exit_on in [&["Resized"][..], &["Woken"], &["Redraw"]] {
+            let calls = window_calls_at_start(&[("Resized", WindowCommand::Maximize)], exit_on);
+            assert!(calls.is_empty(), "thoát ở {exit_on:?}: {calls:?}");
+        }
+    }
+
+    #[test]
+    fn maximized_changed_comes_right_before_resized() {
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        sim.window.maximized.set(true);
+        assert!(!sim.resized());
+        assert!(!sim.resized());
+        assert_eq!(sim.kinds(), ["Maximized", "Resized", "Resized"]);
+
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &["Maximized"]), "x");
+        sim.window.maximized.set(true);
+        assert!(sim.resized(), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Maximized"], "không phát Resized sau exit");
+    }
+
+    #[test]
+    fn a_minimized_custom_window_on_windows_counts_as_hidden() {
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        sim.frame_state = windows_custom();
+        sim.window.maximized.set(true);
+        sim.resized();
+        sim.window.iconify(ICONIC);
+        sim.resized();
+        assert_eq!(
+            sim.app.seen.last(),
+            Some(&PlatformEvent::Resized {
+                size: Size::new(0.0, 0.0),
+                scale_factor: 1.0
+            }),
+            "như cửa sổ có khung hệ thống"
+        );
+        let wakeup = |sim: &ClipboardSim| {
+            sim.loop_state
+                .hidden_wakeup(crate::memory::MemoryPressure::Normal)
+        };
+        assert!(wakeup(&sim).is_some(), "đang đếm giờ ẩn lâu");
+
+        sim.window.reopen(true);
+        sim.resized();
+        assert!(wakeup(&sim).is_none(), "đã hiện lại");
+        assert_eq!(
+            sim.kinds(),
+            ["Maximized", "Resized", "Resized", "Resized"],
+            "thu nhỏ rồi mở lại không phát MaximizedChanged"
+        );
     }
 
     #[test]

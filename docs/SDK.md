@@ -85,6 +85,7 @@ Phương thức của `Context`:
 | `exit()` | Thoát vòng lặp. |
 | `set_cursor(icon)` | Đặt hình con trỏ chuột. |
 | `set_title(title)` | Đổi tiêu đề cửa sổ sau khi `event` trả về (`impl AsRef<str>`); lần gọi cuối thắng; chỉ gọi hệ điều hành khi tiêu đề đổi. Lọc ký tự điều khiển, cắt ở 1024 ký tự và chỉ duyệt 8192 ký tự đầu vào (xem dưới); headless không làm gì. |
+| `window_command(command)` | **Experimental.** Kéo, thu nhỏ, phóng to, khôi phục cửa sổ, mở menu hệ thống (`WindowCommand`); lệnh hoãn, lần gọi cuối trong một sự kiện thắng; headless không làm gì. Xem "Thanh tiêu đề tự vẽ" dưới. |
 | `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
 | `set_ime_allowed(bool)` | Bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ áp khi giá trị đổi; mặc định `true`; headless hợp lệ và không làm gì. |
 | `set_clipboard_text(text)` | Ghi văn bản vào clipboard sau khi `event` trả về; lần gọi cuối thắng; chỉ áp khi cửa sổ có focus; `Err(ClipboardError::TooLarge)` ngay nếu quá 16 MiB. Xem "Clipboard" dưới. |
@@ -96,7 +97,7 @@ Phương thức của `Context`:
 | `resource_stats()` | Ảnh chụp `ResourceStats` lúc bắt đầu sự kiện. |
 | `set_budget(budget)` | Đặt `ResourceBudget` cho các khung sau. |
 
-`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
+`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`, `MaximizedChanged(bool)`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
 
 **Phím logic và phím vật lý.** `PlatformEvent::Key { key, physical, state, repeat, modifiers, .. }` có hai định danh:
 
@@ -190,6 +191,59 @@ impl TextSource {
 Trường `text` là cộng thêm (biến thể `Key` đã `#[non_exhaustive]`): mã dựng bằng constructor và pattern có `..` không phải sửa, và luồng sự kiện không đổi (cùng `Key`, cùng `TextInput`, cùng thứ tự). Thứ tự thật giữa commit và phím chốt chữ trên Windows chưa kiểm (quy tắc đúng với mọi thứ tự); lý do chọn thiết kế và các phương án đã loại: `docs/research/e-textsrc.md`.
 
 `Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó. Ngoại lệ: ở đường cửa sổ, mất thiết bị GPU mà chưa khung nào báo thì `Frame(GpuError(Error::Device(..)))` đến ngay, không cần `RedrawRequested` (mục 8).
+
+### Thanh tiêu đề tự vẽ (Experimental)
+
+API của mục này có thể đổi ở bản sau. Mặc định không đổi gì: cửa sổ mở với khung của hệ điều hành.
+
+`WindowConfig::with_frame(WindowFrame::Custom)` bỏ thanh tiêu đề của hệ điều hành; ứng dụng vẽ thanh của mình trong vùng client và điều khiển cửa sổ bằng `ctx.window_command(..)`. Ví dụ chạy được: `cargo run -p macon-engine --example custom_frame`.
+
+```rust
+use macon_engine::geometry::{Point, Size};
+use macon_engine::input::{ButtonState, PointerButton};
+use macon_engine::platform::{Context, PlatformEvent, WindowCommand, WindowConfig, WindowFrame};
+
+fn config() -> WindowConfig {
+    WindowConfig::new("App", Size::new(960.0, 600.0)).with_frame(WindowFrame::Custom)
+}
+
+/// Vùng trống của thanh tiêu đề; `press` là chỗ nhấn trái, `None` nếu không giữ.
+fn title_bar(event: &PlatformEvent, press: &mut Option<Point>, ctx: &mut Context) {
+    match event {
+        PlatformEvent::PointerButton { button: PointerButton::Primary, state, position } => {
+            *press = (*state == ButtonState::Pressed && position.y < 36.0).then_some(*position);
+        }
+        PlatformEvent::PointerMoved { position } => {
+            // Chờ rê quá 4 dp: kéo ngay lúc nhấn sẽ làm hỏng nhấp đúp.
+            if press.is_some_and(|p| (position.x - p.x).hypot(position.y - p.y) > 4.0) {
+                ctx.window_command(WindowCommand::Drag);
+            }
+        }
+        PlatformEvent::PointerButton {
+            button: PointerButton::Secondary,
+            state: ButtonState::Released,
+            position,
+        } if position.y < 36.0 => ctx.window_command(WindowCommand::show_menu(*position)),
+        _ => {}
+    }
+}
+```
+
+| Lệnh | Việc làm |
+|---|---|
+| `Drag` | Kéo cửa sổ theo chuột. Bị bỏ qua nếu nút trái không giữ. Kéo bắt đầu được thì ứng dụng nhận ngay một `PointerButton` nhả nút trái, và lần nhả thật không được giao nữa: mỗi lần nhấn vẫn có đúng một lần nhả. |
+| `Minimize`, `Maximize`, `Restore`, `ToggleMaximize` | `Restore` chỉ bỏ phóng to, không mở lại cửa sổ đã thu nhỏ. |
+| `WindowCommand::show_menu(điểm)` | Menu hệ thống tại điểm (dp). Windows và Wayland; nơi khác không làm gì. Gửi ở lần NHẢ nút phải: gửi lúc nhấn thì ứng dụng mất lần nhả. |
+
+- Đang thu nhỏ thì mọi lệnh trừ `Minimize` bị bỏ qua. Gọi `exit` trong cùng sự kiện thì lệnh bị bỏ.
+- Cửa sổ chỉ hiện sau khung đầu tiên. Lệnh gửi trước đó (vd. `Maximize` ở `Resized` đầu tiên) được giữ lại, lệnh cuối thắng, và chạy ngay khi cửa sổ hiện.
+- `PlatformEvent::MaximizedChanged(bool)` đến ngay trước `Resized` khi cửa sổ được phóng to hoặc thôi phóng to: dùng nó để đổi biểu tượng nút. Cửa sổ mở ra coi như `false`. Sự kiện này có với cả khung hệ thống.
+- **Đổi cỡ do engine lo** (Windows, Linux): dải 4 dp sát mép, phần gần góc 12 dp đổi cỡ hai chiều. Chuột trong dải không tới ứng dụng: vào dải thì ứng dụng nhận `PointerLeft`, nhấn và cuộn trong dải bị bỏ. Đừng đặt thứ cần bấm ở đó; **thanh cuộn sát mép phải phải chừa lề ít nhất 4 dp**, nếu không nó bị che một phần. Không có dải khi đang phóng to.
+- **Nút đóng**: gọi cùng một hàm với `PlatformEvent::CloseRequested`. `exit` thoát ngay, không phát `CloseRequested`, nên nút gọi thẳng `exit` sẽ bỏ qua hộp hỏi lưu của ứng dụng.
+- **Hộp thoại che thanh tiêu đề**: engine không biết hộp thoại nào đang mở. Muốn vẫn kéo được cửa sổ thì ứng dụng phải xét thanh tiêu đề trước hộp thoại.
+- **Windows**: vẫn có bóng và góc bo (Windows 11). Hệ điều hành vẽ một vạch 1 px ở mép trên và hàng pixel cuối bị cắt: đừng vẽ viền 1 px sát đáy. Trong lúc menu hệ thống mở hoặc đang kéo, vòng lặp do Windows giữ: khung có thể đứng. **Giới hạn đã biết:** hẹn giờ không chạy khi menu hệ thống đang mở (issue #271), và có thể đứng khi đang kéo. Bảng Snap Layouts khi rê lên nút phóng to chưa có.
+- **macOS**: hệ điều hành vẫn vẽ ba nút ở góc trên trái, đè lên nội dung; đừng vẽ nút của mình và chừa khoảng 78 dp bên trái (chưa đo). **Linux**: không bóng, không góc bo. Cả hai chưa kiểm trên máy thật.
+- **Bàn phím và trình đọc màn hình**: engine không đụng Alt+Space, Alt+F4, Win+mũi tên. Trình đọc màn hình không đọc được nút tự vẽ, vì engine chưa có cây trợ năng; đó là một lý do `System` là mặc định.
 
 ### Clipboard
 
@@ -685,6 +739,15 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Gõ `aas` rồi phím chốt chữ (Space hoặc phím kế) với IME bật: ghi lại THỨ TỰ thật giữa `TextInput("ấ")` (commit) và `Key` của phím chốt chữ, và `key`/`text` của `Key` đó (dự kiến `Key::Unidentified`, `text: None` nếu IME xử lý phím). Dù thứ tự nào, mỗi lần gõ chỉ ra MỘT `TextInput`, và `TextInput` của commit không đi ngay sau một `Key` có `text` bằng nó.
   - Chưa kiểm: mọi điều trên. Test tự động phủ mọi thứ tự qua đúng hàm của nhánh `KeyboardInput`/`Ime::Commit` (dữ liệu giả, không IME thật) và kịch bản headless; thứ tự thật của Windows chỉ kiểm tay (`docs/research/e-textsrc.md`).
 - **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
+- **Thanh tiêu đề tự vẽ (`WindowFrame::Custom`), Windows 11**, qua `cargo run -p macon-engine --example custom_frame` (in sự kiện chuột ra console; `-- --system` để so với khung gốc). Chưa kiểm mục nào:
+  - Bóng, góc bo, vạch 1 px ở mép trên; hàng pixel cuối.
+  - Kéo thanh rồi thả: console có đúng một `Primary Released` cho mỗi `Primary Pressed`, hover không kẹt, nút thu nhỏ/đóng không nháy, bấm lại ngay không thành phóng to. Lúc bắt đầu kéo, con trỏ không nháy sang hình đổi cỡ.
+  - Kéo lên mép trên, mép trái, mép phải để dính cửa sổ; Win+mũi tên; Win+Z. Kéo cửa sổ đang phóng to.
+  - Đổi cỡ từ tám hướng, ở tỉ lệ 100 % và 150 %; con trỏ trở lại đúng hình khi rời mép; đổi cỡ xong nhấn lại ngay tại chỗ.
+  - Kéo thanh cuộn giả ở mép phải khi chưa phóng to.
+  - Nhấp đúp; phóng to, thu nhỏ rồi mở lại: biểu tượng đúng, console không có `MaximizedChanged` thừa.
+  - Nhấp phải và Alt+Space: mỗi cách mở đúng MỘT menu, đúng chỗ; đóng menu xong phím và nút không kẹt; mức CPU khi menu đang mở.
+  - Hai màn hình khác tỉ lệ; thanh tác vụ tự ẩn khi phóng to.
 
 ## 10. Ví dụ chạy được
 
@@ -692,6 +755,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 |---|---|---|
 | `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
 | `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung; nhấn phím đổi tiêu đề (`set_title`, chữ Việt). Cần màn hình; CI chỉ biên dịch. |
+| `custom_frame` | `cargo run -p macon-engine --example custom_frame` | Cửa sổ không khung: thanh tiêu đề và ba nút tự vẽ, kéo, nhấp đúp, menu, đổi cỡ ở mép; `-- --system` để so với khung gốc. Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
 | `clipboard_probe` | `cargo run -p macon-engine --example clipboard_probe` | Kiểm tay clipboard: `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V`/nhả chuột giữa dán (in độ dài, thời gian, kết quả so khớp; KHÔNG in nội dung, trừ khi chạy với `--hex` hoặc `MACON_PROBE_HEX=1` thì in thêm hex 64 byte đầu, tức nội dung clipboard), `T` đọc từ hẹn giờ (phải `NotAllowed`), `W` ghi từ hẹn giờ 8 s (chuyển focus trước khi đến hạn: clipboard không đổi). Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |

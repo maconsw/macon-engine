@@ -166,7 +166,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 8 test)
+  - `headless_script.rs` (theo import; 9 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -192,7 +192,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -204,7 +204,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 8 test)
+  - `headless_script.rs` (theo import; 9 test)
   - `lifecycle.rs` (theo import; 5 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -458,7 +458,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 246
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 11 test)
   - `image_decode.rs` (theo import; 20 test)
 
@@ -468,14 +468,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
 - API (mục `pub` cấp tệp gốc `src/headless.rs`):
-  - struct: `HeadlessConfig` [L60](../crates/macon-engine/src/headless.rs#L60), `HeadlessRunner` [L914](../crates/macon-engine/src/headless.rs#L914), `InputScript` [L366](../crates/macon-engine/src/headless.rs#L366)
+  - struct: `HeadlessConfig` [L60](../crates/macon-engine/src/headless.rs#L60), `HeadlessRunner` [L915](../crates/macon-engine/src/headless.rs#L915), `InputScript` [L366](../crates/macon-engine/src/headless.rs#L366)
   - enum: `TimeMode` [L38](../crates/macon-engine/src/headless.rs#L38)
-  - fn: `run` [L966](../crates/macon-engine/src/headless.rs#L966)
+  - fn: `run` [L967](../crates/macon-engine/src/headless.rs#L967)
   - const: `DEFAULT_MAX_EVENTS` [L81](../crates/macon-engine/src/headless.rs#L81), `MAX_SCRIPT_EVENTS` [L88](../crates/macon-engine/src/headless.rs#L88)
 - Phương thức (`impl Type`):
   - `HeadlessConfig` (`src/headless.rs:90`): `new` L116, `with_scale_factor` L130, `with_time` L137, `with_duration` L144, `with_prefer_software` L151, `with_max_events` L158, `with_msaa` L166
-  - `InputScript` (`src/headless.rs:451`): `new` L453, `push` L489, `with` L547, `type_text` L572, `with_key` L648, `with_ime_commit` L696, `len` L818, `is_empty` L823
-  - `HeadlessRunner` (`src/headless.rs:919`): `new` L921, `with_script` L929, `run` L943
+  - `InputScript` (`src/headless.rs:452`): `new` L454, `push` L490, `with` L548, `type_text` L573, `with_key` L649, `with_ime_commit` L697, `len` L819, `is_empty` L824
+  - `HeadlessRunner` (`src/headless.rs:920`): `new` L922, `with_script` L930, `run` L944
 - `impl Trait for Type`:
   - `Waker for HeadlessWaker` (`src/headless.rs:181`): `wake`
   - `Pacer for RealPacer` (`src/headless.rs:202`): `now`, `wait`
@@ -486,9 +486,9 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 8 test)
   - `headless_clipboard.rs` (theo tên; 7 test)
-  - `headless_script.rs` (theo tên; 8 test)
+  - `headless_script.rs` (theo tên; 9 test)
   - `alpha_pixels.rs` (theo import; 11 test)
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
 
 ## memory
 
@@ -563,7 +563,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
   - `budget.rs` (theo import; 10 test)
   - `clip.rs` (theo import; 11 test)
   - `hardening_repro.rs` (theo import; 16 test)
@@ -584,23 +584,26 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
+  - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L179](../crates/macon-engine/src/platform/mod.rs#L179)
-  - `pub use`: `App` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `Context` [L21](../crates/macon-engine/src/platform/mod.rs#L21), `PlatformEvent` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `RedrawMode` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `WindowConfig` [L23](../crates/macon-engine/src/platform/mod.rs#L23)
+  - fn: `run` [L214](../crates/macon-engine/src/platform/mod.rs#L214)
+  - `pub use`: `App` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `Context` [L22](../crates/macon-engine/src/platform/mod.rs#L22), `PlatformEvent` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `RedrawMode` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `WindowCommand` [L30](../crates/macon-engine/src/platform/mod.rs#L30), `WindowConfig` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `WindowFrame` [L30](../crates/macon-engine/src/platform/mod.rs#L30)
 - `impl Trait for Type`:
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:223`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:511`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:259`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:568`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 87
+- Test đơn vị trong module (`#[test]`): 123
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 8 test)
+  - `headless_script.rs` (theo import; 9 test)
 
 ## profile
 
@@ -620,7 +623,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 5 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -674,7 +677,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test đơn vị trong module (`#[test]`): 58
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 3 test)
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -699,22 +702,24 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/runtime/mod.rs`: (gốc module, mô tả ở trên)
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
   - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
+  - `src/runtime/window.rs`: Khung cửa sổ và lệnh cửa sổ do ứng dụng gửi (thanh tiêu đề tự vẽ). Không biết `winit`.
 - API (mục `pub` cấp tệp gốc `src/runtime/mod.rs`):
-  - mod: `clipboard` [L5](../crates/macon-engine/src/runtime/mod.rs#L5), `conformance` [L7](../crates/macon-engine/src/runtime/mod.rs#L7) (test-only), `context` [L8](../crates/macon-engine/src/runtime/mod.rs#L8), `event` [L9](../crates/macon-engine/src/runtime/mod.rs#L9), `frame` [L10](../crates/macon-engine/src/runtime/mod.rs#L10), `input` [L11](../crates/macon-engine/src/runtime/mod.rs#L11), `loop_state` [L12](../crates/macon-engine/src/runtime/mod.rs#L12), `scheduler` [L13](../crates/macon-engine/src/runtime/mod.rs#L13), `title` [L14](../crates/macon-engine/src/runtime/mod.rs#L14)
+  - mod: `clipboard` [L5](../crates/macon-engine/src/runtime/mod.rs#L5), `conformance` [L7](../crates/macon-engine/src/runtime/mod.rs#L7) (test-only), `context` [L8](../crates/macon-engine/src/runtime/mod.rs#L8), `event` [L9](../crates/macon-engine/src/runtime/mod.rs#L9), `frame` [L10](../crates/macon-engine/src/runtime/mod.rs#L10), `input` [L11](../crates/macon-engine/src/runtime/mod.rs#L11), `loop_state` [L12](../crates/macon-engine/src/runtime/mod.rs#L12), `scheduler` [L13](../crates/macon-engine/src/runtime/mod.rs#L13), `title` [L14](../crates/macon-engine/src/runtime/mod.rs#L14), `window` [L15](../crates/macon-engine/src/runtime/mod.rs#L15)
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `clipboard`, `input`, `scheduler`
 - Phương thức (`impl Type`):
   - `EventOrigin` (`src/runtime/clipboard.rs:160`): `of` L162
-  - `Context` (`src/runtime/context.rs:38`): `new` L40, `into_commands` L61
-  - `Context` (`src/runtime/context.rs:66`): `request_redraw` L68, `proxy` L73, `request_redraw_after` L79, `request_redraw_at` L84, `set_timer_after` L89, `set_timer_at` L94, `cancel_timer` L99, `set_redraw_mode` L104, `resource_stats` L111, `set_budget` L118, `frame_stats` L128, `frame_attempt_id` L136, `set_profile_level` L142, `exit` L147, `draw` L155, `clear` L160, `set_cursor` L165, `set_title` L181, `set_ime_cursor_area` L191, `set_ime_allowed` L221, `set_clipboard_text` L241, `request_clipboard_text` L307, `measure_text` L312, `load_font` L326, `font_by_name` L333, `system_font` L368, `is_monospace` L374, `set_generic` L380, `set_font_config` L386, `text_generation` L415, `register_cache` L514, `unregister_cache` L520, `set_cache_weight` L526, `try_reserve` L531, `release` L536, `report_cache` L541, `cache_quota` L546, `memory_profile` L551, `set_memory_profile` L559, `memory_pressure` L564, `memory_stats` L569
-  - `WindowConfig` (`src/runtime/event.rs:55`): `new` L68, `with_title` L78, `with_size` L85, `with_msaa` L105
-  - `PlatformEvent` (`src/runtime/event.rs:352`): `key` L396, `key_with_physical` L430, `with_text` L469
+  - `Context` (`src/runtime/context.rs:39`): `new` L41, `into_commands` L62
+  - `Context` (`src/runtime/context.rs:67`): `request_redraw` L69, `proxy` L74, `request_redraw_after` L80, `request_redraw_at` L85, `set_timer_after` L90, `set_timer_at` L95, `cancel_timer` L100, `set_redraw_mode` L105, `resource_stats` L112, `set_budget` L119, `frame_stats` L129, `frame_attempt_id` L137, `set_profile_level` L143, `exit` L148, `draw` L156, `clear` L161, `set_cursor` L166, `set_title` L182, `window_command` L191, `set_ime_cursor_area` L201, `set_ime_allowed` L231, `set_clipboard_text` L251, `request_clipboard_text` L317, `measure_text` L322, `load_font` L336, `font_by_name` L343, `system_font` L378, `is_monospace` L384, `set_generic` L390, `set_font_config` L396, `text_generation` L425, `register_cache` L524, `unregister_cache` L530, `set_cache_weight` L536, `try_reserve` L541, `release` L546, `report_cache` L551, `cache_quota` L556, `memory_profile` L561, `set_memory_profile` L569, `memory_pressure` L574, `memory_stats` L579
+  - `WindowConfig` (`src/runtime/event.rs:58`): `new` L71, `with_title` L82, `with_size` L89, `with_msaa` L109, `with_frame` L125
+  - `PlatformEvent` (`src/runtime/event.rs:378`): `key` L422, `key_with_physical` L456, `with_text` L495
   - `FrameOutcome` (`src/runtime/frame.rs:50`): `wants_redraw` L52, `into_failure` L57, `should_report` L62
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:723`): `accept_key` L724, `accept_ime` L728, `key_released` L733, `may_drop_key_text` L740
-  - `LoopState` (`src/runtime/loop_state.rs:48`): `apply` L51, `has_exited` L69, `is_continuous` L73, `wants_continuous_frame` L77, `set_surface_stalled` L81, `set_occluded` L86, `set_minimized` L93, `memory_pressure` L108, `hidden_wakeup` L121, `sync_hidden` L157
+  - `LoopState` (`src/runtime/loop_state.rs:49`): `apply` L52, `has_exited` L70, `is_continuous` L74, `wants_continuous_frame` L78, `set_surface_stalled` L82, `set_occluded` L87, `set_minimized` L94, `memory_pressure` L109, `hidden_wakeup` L122, `sync_hidden` L158
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
   - `Proxy` (`src/runtime/scheduler.rs:253`): `new` L254, `wake` L279, `request_redraw` L284, `device_lost` L289, `take` L294, `close` L304
+  - `WindowCommand` (`src/runtime/window.rs:72`): `show_menu` L83
 - `impl Trait for Type`:
   - `fmt::Display for ClipboardError` (`src/runtime/clipboard.rs:81`): `fmt`
   - `std::error::Error for ClipboardError` (`src/runtime/clipboard.rs:99`): (không có `fn`)
@@ -725,10 +730,10 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Được dùng bởi: `gpu`, `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 54
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 16 test)
+  - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 8 test)
+  - `headless_script.rs` (theo import; 9 test)
 
 ## text
 
