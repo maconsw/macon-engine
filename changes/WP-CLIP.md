@@ -111,16 +111,19 @@ impl ClipShape {
 | Mã | Luật |
 |---|---|
 | **V1** | Mặt nạ `M = clamp(0,5 − d, 0, 1)`, `d` là khoảng cách có dấu tới mép tại tâm pixel, cùng biểu thức `outer_cover` của `rect.wgsl`. Thẻ và clip cùng `rect`, cùng bán kính thì có cùng mép |
-| **V2** | Cạnh thẳng **không** làm tròn về lưới, khác `ClipShape::Rect`. Bán kính 0 trên lưới pixel cho đúng ảnh của `Rect` cùng vùng; ngoài lưới thì cạnh mượt |
+| **V2** | Cạnh thẳng **không** làm tròn về lưới, khác `ClipShape::Rect`. Bán kính 0 trên lưới pixel vật lý cho đúng ảnh và đúng số byte của `Rect` cùng vùng (3.3 bước 1); ngoài lưới thì cạnh mượt |
 | **V3** | Đầu ra premultiplied nhân cả RGBA với `M`. Đúng cho mọi loại lệnh vì mọi pipeline dùng cùng blend |
 | **V4** | Clip bo góc lồng nhau: lấy `M` **nhỏ nhất**, không nhân. Giao với clip chữ nhật vẫn là scissor |
-| **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`): không pixel nào có `M > 0` nằm ngoài |
+| **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`). Với `d` chính xác, mọi pixel ngoài hộp có `M = 0`. Với `f32` của shader, `M` ngoài hộp có thể dương nhưng nhỏ hơn 1/64; scissor bỏ các pixel đó, nên kết quả vẫn là 0 như phép tính chính xác |
 | **V6** | Ở 4 mẫu, `M` tính một lần tại tâm pixel và áp cho mọi mẫu. Ngoài sai lệch vốn có của path, 1 và 4 mẫu cho cùng mép clip |
 | **V7** | List không có clip bo góc: cùng byte ảnh, cùng số pipeline, buffer, lượt vẽ như trước |
 | **V8** | Hình có toạ độ pixel vượt 2^15 (miền số của bóng, WP-SHADOW): chỉ cắt theo hộp ngoài, góc vuông. Có tài liệu, không đếm |
 
 Vì sao V4 lấy nhỏ nhất: hai clip trùng hoặc chung cạnh là ca thường gặp (danh sách bo góc nằm khít trong thẻ bo góc). Phép nhân làm
-mép mỏng đi mỗi lần lồng. Ở hai clip đặt bất kỳ, trung bình hai cách ngang nhau, còn sai số lớn nhất của min cao hơn (mục 6).
+mép mỏng đi mỗi lần lồng. Ở hai clip đặt bất kỳ, tích tốt hơn một chút ở trung bình và tốt hơn rõ ở sai số lớn nhất (mục 6).
+
+Ví dụ của V5: hình `(-16383,9990234375; 0; 1; 10)`, bán kính 0, pixel có tâm `(1,5; 5,5)` nằm ngoài hộp nhưng `f32` cho
+`M = 2^-10`. Phép làm tròn lấy theo mô hình (làm tròn sau từng phép tính); GPU có thể gộp phép tính nên số cụ thể có thể khác.
 
 ### 3.3 Từ list tới lượt vẽ (CPU)
 
@@ -128,10 +131,15 @@ Tham số `clip: PixelRect` của `Gpu::add_list` và các hàm con đổi thàn
 
 Gặp nhóm `RoundedRect`:
 
-1. `scissor' = scissor ∩ hộp ngoài`. Rỗng thì bỏ cả nhóm, như clip chữ nhật hôm nay.
-2. Tập hình = các hình của clip cha cộng hình này, ở pixel vật lý.
+1. `scissor' = scissor ∩ hộp ngoài`. Rỗng thì bỏ cả nhóm, như clip chữ nhật hôm nay. **Hình trên lưới:** bán kính (sau khi kẹp)
+   bằng 0 và `x·scale`, `y·scale`, `rộng·scale`, `cao·scale` (`f32`) đều là số nguyên thì hình là đúng một scissor: không thêm vào
+   tập, đi thẳng tới bước 3. So bằng chính xác, không có dung sai. Xét trên bề rộng và cao, không xét trên cạnh phải và dưới đã
+   cộng, để hộp trùng với `PixelRect::from_clip` kể cả khi phép cộng `f32` làm tròn. Nhóm vẫn tính vào
+   `MAX_ROUNDED_CLIP_DEPTH`, vì lúc dựng chưa biết scale.
+2. Tập hình = các hình của clip cha cộng hình này (trừ hình trên lưới), ở pixel vật lý.
 3. **Bỏ hình thừa:** hình bị bỏ khi tâm bốn pixel góc của `scissor'` đều sâu hơn mép ít nhất `0,5 + 1/64` px. Đủ, vì tập điểm sâu ít
-   nhất 0,5 px của một hình bo góc là tập lồi; 1/64 bù sai số `f32` của shader.
+   nhất 0,5 px của một hình bo góc là tập lồi; 1/64 bù sai số `f32` của shader. Riêng luật này không bỏ được hình trên lưới khi
+   scissor trùng hình (tâm pixel góc sâu đúng 0,5), nên bước 1 phải xét trước.
 4. Tập rỗng thì `ClipSetId::NONE`: các lệnh bên trong đi đúng đường không clip. Ngược lại thêm một bản ghi 256 B, trừ khi bằng bản
    ghi cuối.
 
@@ -165,8 +173,11 @@ Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của 
   `DamageTracker::reuse_in_place` (`damage.rs:558`), `Diff::pair` (`damage.rs:1102`)) đều đi qua phép so này.
 - `shape` là số do `ClipInterner` của `DamageTracker` cấp cho **giá trị** tập hình sau khi bỏ hình thừa, so đủ bit (không kết luận
   theo hash). 0 là không clip.
-- Số sống qua khung, vì nhánh dùng lại giữ `Child` của khung cũ. Bảng đạt 1.024 mục (đề xuất) thì đầu khung xoá bảng, bỏ bản ghi khung
-  trước và vẽ toàn khung.
+- Số sống qua khung, vì nhánh dùng lại giữ `Child` của khung cũ.
+- **Ngưỡng của bảng chỉ xét ở đầu khung**, không phải giới hạn cứng. Đầu khung mà bảng có từ `ngưỡng` mục trở lên thì xoá bảng, bỏ
+  bản ghi khung trước và vẽ toàn khung. Trong khung, bảng được vượt ngưỡng: xoá giữa khung sẽ cho hai tập khác nhau cùng một số.
+- `ngưỡng = max(1.024, 2 × số mục sau khung gần nhất dựng bảng từ rỗng)` (1.024 là đề xuất). Nếu cố định 1.024, một cảnh tĩnh có
+  hơn 1.024 tập sẽ vẽ toàn khung ở mọi khung.
 - Lệnh rời không cần sửa: `loose_eq` (`damage.rs:892`) đã so `ClipShape`.
 
 ### 3.6 KHÔNG làm
@@ -248,17 +259,17 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Mã | Test | Bước | Loại | Khẳng định |
 |---|---|---|---|---|
 | T01 | `clip_ref_matches_hand_cases` | c0 | CPU | cạnh ở 10,3: tâm 9,5 cho `M = 0`, tâm 10,5 cho 0,7; hai clip trùng nhau bằng một clip |
-| T02 | `rounded_clip_outer_box_covers_the_mask` | c1 | CPU | V5 ở bốn scale, hình ngẫu nhiên |
-| T03 | `redundant_rounded_clips_are_dropped_exactly` | c1 | CPU | clip bị bỏ thì `M == 1` (`f32`) ở mọi pixel của scissor; tập rỗng cho `NONE` |
+| T02 | `rounded_clip_outer_box_covers_the_mask` | c1 | CPU | V5 ở bốn scale, hình ngẫu nhiên và hai ca biên `f32` của mô hình: `f64` cho 0, `f32` cho dưới 1/64 ở mọi pixel ngoài hộp |
+| T03 | `redundant_rounded_clips_are_dropped_exactly` | c1 | CPU | clip bị bỏ thì `M == 1` (`f32`) ở mọi pixel của scissor; tập rỗng cho `NONE`. `(0,0,10,10)` bán kính 0, scissor trùng hình: `NONE`, 0 bản ghi, scissor bằng của `Rect`; lệch lưới 0,25 px hoặc bán kính 2 thì còn một bản ghi |
 | T04 | `clip_sets_split_and_merge_batches` | c1 | CPU | cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp |
-| T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | mục thứ 1.025: khung toàn phần, khung sau trở lại bình thường |
+| T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | khung đầu 1 tập (ngưỡng 1.024); khung N từ 1.023 lên 1.025 mục: không xoá, damage bình thường; đầu khung N+1: xoá, vẽ toàn khung; khung N+2 trở lại bình thường. Cảnh tĩnh 1.100 tập: không khung nào sau khung đầu phải vẽ toàn khung |
 | T06 | `clipped_sources_replace_exactly_one_entry` | c2 | CPU | mọi shader, `\n` và `\r\n`; hàm khoảng cách giống `rect.wgsl` |
 | T07 | `rounded_clip_rejects_bad_shapes_and_depth` | c2 | CPU | rect NaN hoặc cạnh ≤ 0 lỗi; bán kính NaN, âm, vô cực được kẹp; tầng 4 được, tầng 5 lỗi, kể cả khi xuyên `Segment` |
 | T08 | `lists_without_rounded_clips_are_unchanged` | c2 | GPU | V7: A/B 0 byte lệch, bộ đếm bằng nhau, 0 pipeline có clip |
 | T09 | `rounded_clip_goldens` | c2 | GPU, `tests/clip.rs` | thẻ, danh sách cuộn, clip lồng, góc nửa cạnh; 1x, 1,25x, 1,5x, 2x; ≤ 3/255 |
 | T10 | `every_primitive_kind_is_clipped` | c2 | GPU | hình, gradient, bóng ngoài và trong, chữ, emoji, path, viewport (và ảnh nếu đã có): ngoài góc là nền, trong là nội dung |
 | T11 | `rounded_clip_matches_a_rounded_rect_edge` | c2 | GPU | V1: hình phủ kín trong clip bằng `RectPrimitive` bo góc cùng cỡ, ≤ 1/255 |
-| T12 | `zero_radius_on_grid_equals_rect_clip` | c2 | GPU | V2: 0 byte lệch, `instance_bytes` bằng nhau |
+| T12 | `zero_radius_on_grid_equals_rect_clip` | c2 | GPU | V2: 0 byte lệch, `instance_bytes` bằng nhau, 0 pipeline có clip (nhờ 3.3 bước 1; phần CPU ở T03) |
 | T13 | `radius_change_damages_an_unchanged_segment` | c2 | GPU | cùng `Arc`, cùng hộp, khác bán kính: damage khác rỗng; ảnh giữ `R` bằng ảnh vẽ mới từng byte |
 | T14 | `rounded_clip_over_budget_is_reported` | c2 | GPU | thiếu đúng 1 byte: offscreen trả `Error::Budget`, `over_budget == 1`; đủ byte thì `Ok` |
 | T15 | `random_rounded_clips_match_the_cpu_reference` | c3 | GPU | ≥ 2.000 cảnh màu đặc, 1 và 4 mẫu, ≤ 3/255; giữ `R` bằng vẽ mới |
@@ -272,6 +283,8 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Nhân mặt nạ thay vì lấy nhỏ nhất | T01, T15 |
 | Hộp ngoài làm tròn như `PixelRect::from_clip` (`gpu/clip.rs:34`) | T02, T09 |
 | Bỏ clip khi góc chỉ sâu 0 px | T03 |
+| Quên luật hình trên lưới (3.3 bước 1) | T03, T12 |
+| Xoá bảng giữa khung, hoặc ngưỡng cố định | T05 |
 | Gộp lượt chỉ theo scissor | T04, T15 |
 | Danh tính damage chỉ theo hộp | T13 |
 | Xoá bảng mà không vẽ toàn khung | T05 |
@@ -306,7 +319,7 @@ Home1 từng không phân giải được mức 2 % ở WP-SHADOW. P2 không k�
 | # | Câu hỏi | Khuyến nghị | Nếu chọn khác |
 |---|---|---|---|
 | **Q1** | "Clip" của điều kiện Beta có gồm clip bo góc không? | **Có**, giữ như SCOPE v2; sửa `RELEASE_ALPHA_BETA.md:14` thành "clip (chữ nhật và bo góc)" | Không: chọn phương án C, sửa SCOPE v2 và ghi giới hạn vào ghi chú phát hành. Chặn mọi bước |
-| **Q2** | Duyệt API công khai ở 3.1 (biến thể `RoundedRect`, hàm `rounded_rect`, hằng `MAX_ROUNDED_CLIP_DEPTH`)? | **Duyệt**, một bán kính cho cả bốn góc | Bốn bán kính ngay từ đầu: thêm 64 B mỗi bản ghi và công thức góc riêng. Chặn c2 |
+| **Q2** | Duyệt API công khai ở 3.1 (biến thể `RoundedRect`, hàm `rounded_rect`, hằng `MAX_ROUNDED_CLIP_DEPTH`)? | **Duyệt**, một bán kính cho cả bốn góc | Bốn bán kính ngay từ đầu: phần bán kính từ 16 lên 64 B, dữ liệu mỗi bản ghi từ 96 lên 144 B (thêm 48 B), vẫn trong bước 256 B nên bộ nhớ không đổi; thêm công thức góc riêng. Chặn c2 |
 | **Q3** | Trần 4 clip bo góc lồng nhau, quá thì `Err` lúc dựng? | **Có**: người viết thấy lỗi ngay, bộ vẽ không lùi im lặng | Lùi về góc vuông lúc vẽ và đếm trong `Diagnostics`. Chặn c2 |
 | **Q4** | Chấp nhận mép lộ màu ở 2.2 cho clip thường, và chỉ sang Layer khi cần đúng tuyệt đối? | **Chấp nhận**; xem golden của c0 trước khi chốt | Không: phải đi đường Layer (phương án B), Beta chờ thêm b5–b8. Chặn c2 |
 | **Q5** | Thứ tự: #199, rồi WP-IMG i1–i2, rồi WP-CLIP? | **Có** | Clip trước ảnh: được về kỹ thuật, i2 làm thêm biến thể ảnh. Không chặn |
