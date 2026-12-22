@@ -107,20 +107,21 @@ impl Renderer {
     }
 
     /// Cấu hình bề mặt theo kích thước vật lý mới; 0 (minimized), không đổi, hoặc device đã mất thì bỏ qua.
-    /// Lệnh GPU nằm trong error scope; lỗi (hết bộ nhớ, validation) được báo ở khung kế tiếp (`deferred`).
+    /// Lệnh GPU nằm trong error scope; lỗi (hết bộ nhớ, validation, không vào scope nào) được báo ở khung kế tiếp
+    /// (`deferred`).
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
         let lost = self.health.lost_message().is_some();
         if !should_configure(self.configured, (width, height), lost) {
             return;
         }
         let device = self.gpu.core.device.clone();
-        let ((), errors) = with_frame_scopes(&device, || self.apply_config(width, height));
-        let new = scope_failure(errors.out_of_memory, errors.validation.as_deref());
-        self.configured = configured_after_scope(self.configured, new.is_some());
-        self.deferred = keep_first_failure(self.deferred.take(), new);
+        let health = Arc::clone(&self.health);
+        let ((), errors) =
+            with_counted_scopes(&device, &health, || self.apply_config(width, height));
+        record_configure(&mut self.configured, &mut self.deferred, &errors);
     }
 
-    /// Ghi kích thước mới và gọi `configure` (KHÔNG có scope: người gọi phải bao trong `with_frame_scopes`).
+    /// Ghi kích thước mới và gọi `configure` (KHÔNG có scope: người gọi phải bao trong `with_counted_scopes`).
     fn apply_config(&mut self, width: u32, height: u32) {
         self.config.width = width;
         self.config.height = height;
@@ -200,24 +201,23 @@ impl Renderer {
             );
         }
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn). Cấu hình TRƯỚC khung,
-        // trong scope riêng của `resize`: phải biết kết quả trước khi lấy texture (`unready_outcome`).
+        // trong scope riêng của `resize`: phải biết kết quả trước khi lấy texture (`acquire_permit`).
         self.resize(physical.0, physical.1);
         let lost = self.health.lost_message();
-        if let Some(outcome) = unready_outcome(lost.as_deref(), self.configured, &mut self.deferred)
-        {
-            self.hard_failures = next_hard_failures(self.hard_failures, true);
-            return (outcome, FrameAttemptOutcome::Failed);
-        }
-        let uncaptured_before = self.health.uncaptured_count();
+        let permit = match acquire_permit(lost.as_deref(), self.configured, &mut self.deferred) {
+            Ok(permit) => permit,
+            Err(outcome) => {
+                self.hard_failures = next_hard_failures(self.hard_failures, true);
+                return (outcome, FrameAttemptOutcome::Failed);
+            }
+        };
         let device = self.gpu.core.device.clone();
+        let health = Arc::clone(&self.health);
         // Scope ĐỒNG BỘ bao lấy texture (và cấu hình lại khi bề mặt mất/lỗi thời), cấp phát và vẽ (KHÔNG bao `present`).
-        let (step, errors) = with_frame_scopes(&device, || {
-            self.prepare_and_draw(color, list, text_system, scale, physical)
+        let (step, errors) = with_counted_scopes(&device, &health, || {
+            self.prepare_and_draw(permit, color, list, text_system, scale, physical)
         });
-        let uncaptured = self.health.uncaptured_count() - uncaptured_before;
-        let uncaptured_message =
-            (uncaptured > 0).then(|| format!("{uncaptured} uncaptured GPU error(s)"));
-        let validation = errors.validation.or(uncaptured_message);
+        let validation = errors.validation;
         let scope_failed = errors.out_of_memory || validation.is_some();
         settle_frame(&mut self.gpu, self.post.as_mut(), scope_failed);
         let presented = step.is_ok();
@@ -285,6 +285,7 @@ impl Renderer {
     /// lần thử (cho profiler) và cờ "lỗi cứng" (vượt ngân sách giữ cố định).
     fn prepare_and_draw(
         &mut self,
+        _permit: AcquirePermit,
         color: Color,
         list: &DisplayList,
         text_system: &mut TextSystem,
@@ -429,7 +430,9 @@ pub(super) fn window_gpu(
     let alpha_mode = choose_alpha_mode(alpha_modes);
     // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
     // texture nào (WP-MSAA 7.1).
-    let (gpu, post) = build_checked(&device.clone(), health, || {
+    // `Gpu` nhận quyền sở hữu `device`; error scope cần một tay cầm riêng của cùng device.
+    let scope_device = device.clone();
+    let (gpu, post) = build_checked(&scope_device, health, || {
         let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
         gpu.set_msaa(msaa);
         let post = needs_unpremultiply(alpha_mode)
@@ -443,6 +446,22 @@ pub(super) fn window_gpu(
         alpha_mode,
         post,
     })
+}
+
+/// `with_frame_scopes` cộng lưới an toàn của `health`: lỗi `f` gây ra mà không vào scope nào thì tính như lỗi validation.
+/// Dùng cho khung và cho `configure`. `health` phải đã gắn vào `device` (`attach_health`).
+fn with_counted_scopes<T>(
+    device: &wgpu::Device,
+    health: &GpuHealth,
+    f: impl FnOnce() -> T,
+) -> (T, ScopeErrors) {
+    let uncaptured_before = health.uncaptured_count();
+    let (value, mut errors) = with_frame_scopes(device, f);
+    let uncaptured = health.uncaptured_count() - uncaptured_before;
+    if uncaptured > 0 && errors.validation.is_none() {
+        errors.validation = Some(format!("{uncaptured} uncaptured GPU error(s)"));
+    }
+    (value, errors)
 }
 
 /// Chạy `build` (tạo đối tượng GPU của bộ vẽ) và đổi mọi lỗi GPU của nó thành `Err`. Error scope không đủ: lỗi
@@ -579,6 +598,33 @@ fn unready_outcome(
     Some(deferred.take().unwrap_or_else(|| {
         FrameOutcome::GpuError(Error::Surface("the surface is not configured".into()))
     }))
+}
+
+/// Bằng chứng bề mặt lấy texture được: `prepare_and_draw` đòi nó, nên `render` không thể đi tiếp khi `acquire_permit` từ
+/// chối (mã không biên dịch). Chỉ `acquire_permit` tạo.
+struct AcquirePermit(());
+
+/// `unready_outcome` dưới dạng giấy phép lấy texture: `Err` là kết quả của khung, không được lấy texture.
+fn acquire_permit(
+    lost: Option<&str>,
+    configured: Option<(u32, u32)>,
+    deferred: &mut Option<FrameOutcome>,
+) -> Result<AcquirePermit, FrameOutcome> {
+    match unready_outcome(lost, configured, deferred) {
+        Some(outcome) => Err(outcome),
+        None => Ok(AcquirePermit(())),
+    }
+}
+
+/// Ghi kết quả một lần cấu hình (`errors`): lỗi thì huỷ `configured` và hoãn lỗi tới khung kế tiếp.
+fn record_configure(
+    configured: &mut Option<(u32, u32)>,
+    deferred: &mut Option<FrameOutcome>,
+    errors: &ScopeErrors,
+) {
+    let new = scope_failure(errors.out_of_memory, errors.validation.as_deref());
+    *configured = configured_after_scope(*configured, new.is_some());
+    *deferred = keep_first_failure(deferred.take(), new);
 }
 
 /// Giá trị `configured` sau một bước có error scope: scope báo lỗi (OOM/validation) thì kích thước vừa
@@ -879,43 +925,108 @@ mod tests {
         }
     }
 
-    /// W-5, cả chuỗi như `Renderer::new` rồi các khung: cửa sổ rộng hơn giới hạn nên mọi `configure` lỗi, tới khi thu nhỏ.
-    /// Bề mặt giả theo wgpu: lấy texture khi chưa cấu hình được lần nào là panic.
+    /// W-5, cả chuỗi như `Renderer::new` rồi các khung: cửa sổ rộng hơn giới hạn nên mọi `configure` lỗi và vòng liên tục
+    /// dừng; thu nhỏ thì khung kế tiếp lấy texture, present và vòng chạy tiếp. Chỉ `configure` và lấy texture là giả.
     #[test]
     fn a_surface_too_large_from_the_start_reports_until_it_shrinks() {
+        use crate::runtime::loop_state::{Commands, LoopState};
         let (mut configured, mut deferred, mut hard) = (None, None, 0);
-        let mut ever_configured = false;
-        // Như `Renderer::resize`.
-        let mut resize =
-            |configured: &mut Option<(u32, u32)>, deferred: &mut _, size: (u32, u32)| {
-                if should_configure(*configured, size, false) {
-                    let error = (size.0 > 8192).then_some("too large");
-                    ever_configured |= error.is_none();
-                    let new = scope_failure(false, error);
-                    *configured = configured_after_scope(Some(size), new.is_some());
-                    *deferred = keep_first_failure(Option::take(deferred), new);
+        let mut acquired = 0;
+        let resize = |configured: &mut _, deferred: &mut _, size: (u32, u32)| {
+            if should_configure(*configured, size, false) {
+                *configured = Some(size);
+                let errors = ScopeErrors {
+                    validation: (size.0 > 8192).then(|| "too large".into()),
+                    ..ScopeErrors::default()
+                };
+                record_configure(configured, deferred, &errors);
+            }
+        };
+        let mut frame = |size| {
+            resize(&mut configured, &mut deferred, size);
+            let outcome = match acquire_permit(None, configured, &mut deferred) {
+                Err(outcome) => {
+                    hard = next_hard_failures(hard, true);
+                    outcome
                 }
-                ever_configured
+                Ok(AcquirePermit(())) => {
+                    acquired += 1;
+                    hard = next_hard_failures(hard, false);
+                    let drawn = frame_after_draw(DrawReport::default());
+                    let (outcome, remaining) = merge_deferred(deferred.take(), drawn);
+                    deferred = remaining;
+                    outcome
+                }
             };
-        resize(&mut configured, &mut deferred, (9000, 600));
-        for _ in 0..MAX_FRAME_RETRIES {
-            assert!(!hard_failures_stalled(hard));
-            let acquirable = resize(&mut configured, &mut deferred, (9000, 600));
-            let early = unready_outcome(None, configured, &mut deferred);
-            assert!(early.is_some() || acquirable, "wgpu panic: NotConfigured");
+            (outcome, acquired, hard_failures_stalled(hard))
+        };
+        let mut state = LoopState::default();
+        let continuous = Commands {
+            mode: Some(crate::runtime::event::RedrawMode::Continuous),
+            ..Commands::default()
+        };
+        assert!(state.apply(&continuous, true, false).request_redraw);
+        for n in 1..=MAX_FRAME_RETRIES {
+            let (outcome, acquired, stalled) = frame((9000, 600));
             assert!(
-                matches!(&early, Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("too large")),
-                "{early:?}"
+                matches!(&outcome, FrameOutcome::GpuError(Error::Device(m)) if m.contains("too large")),
+                "{outcome:?}"
             );
-            hard = next_hard_failures(hard, true);
+            assert_eq!(acquired, 0, "lấy texture của bề mặt chưa cấu hình");
+            state.set_surface_stalled(stalled);
+            assert_eq!(
+                state.wants_continuous_frame(true),
+                n < MAX_FRAME_RETRIES,
+                "khung lỗi thứ {n}"
+            );
         }
-        assert!(hard_failures_stalled(hard));
-        assert!(resize(&mut configured, &mut deferred, (800, 600)));
-        assert_eq!(unready_outcome(None, configured, &mut deferred), None);
+        let (outcome, acquired, stalled) = frame((800, 600));
+        assert_eq!(outcome, FrameOutcome::Success { presented: true });
+        assert_eq!(acquired, 1);
+        state.set_surface_stalled(stalled);
+        assert!(state.wants_continuous_frame(true));
     }
 
-    /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình, hỏi `unready_outcome`, rồi mới tới
-    /// `prepare_and_draw`, nơi DUY NHẤT lấy texture.
+    /// Lỗi không vào scope nào trong lúc cấu hình (ghi thẳng vào `health` như handler của wgpu) làm hỏng lần cấu hình đó, và
+    /// khung kế tiếp báo nó. Lỗi cũ hơn không tính; lỗi scope vẫn giữ thông điệp của wgpu.
+    #[test]
+    fn an_uncaptured_error_while_configuring_fails_the_configuration() {
+        let _gpu = crate::gpu::test_gpu();
+        let Some((device, _queue)) = super::super::unpremultiply::software_device() else {
+            return;
+        };
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
+        health.record_uncaptured("older than the configuration");
+        let size = Some((800, 600));
+        let (mut configured, mut deferred) = (size, None);
+        let ((), clean) = with_counted_scopes(&device, &health, || ());
+        record_configure(&mut configured, &mut deferred, &clean);
+        assert_eq!((configured, &deferred), (size, &None));
+
+        let ((), errors) =
+            with_counted_scopes(&device, &health, || health.record_uncaptured("internal"));
+        record_configure(&mut configured, &mut deferred, &errors);
+        assert_eq!(configured, None);
+        assert!(matches!(
+            acquire_permit(None, configured, &mut deferred),
+            Err(FrameOutcome::GpuError(Error::Device(m))) if m.contains("1 uncaptured")
+        ));
+
+        let ((), both) = with_counted_scopes(&device, &health, || {
+            health.record_uncaptured("internal");
+            let _ = device.create_sampler(&wgpu::SamplerDescriptor {
+                lod_min_clamp: -1.0,
+                ..Default::default()
+            });
+        });
+        let message = both.validation.expect("lỗi validation");
+        assert!(!message.contains("uncaptured"), "{message}");
+    }
+
+    /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình rồi mới xin giấy phép, và
+    /// `prepare_and_draw` là nơi DUY NHẤT lấy texture (kiểu `AcquirePermit` ép phần còn lại). Cấu hình và khung đều đếm lỗi
+    /// không vào scope: `with_frame_scopes` chỉ được gọi trong `with_counted_scopes` và `build_checked`.
     #[test]
     fn render_checks_the_surface_before_acquiring() {
         let code = super::super::non_test_lines(include_str!("surface.rs"))
@@ -924,15 +1035,16 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(code.matches(".get_current_texture()").count(), 1);
+        assert_eq!(code.matches("with_frame_scopes(").count(), 2);
+        assert_eq!(code.matches("Ok(AcquirePermit(()))").count(), 1);
         let after = |from: usize, what: &str| {
             let at = code[from..].find(what);
             from + at.unwrap_or_else(|| panic!("thiếu `{what}` sau vị trí {from}"))
         };
         let render = after(0, "fn render(");
         let resize = after(render, "self.resize(physical.0, physical.1);");
-        let check = after(resize, "unready_outcome(");
-        let draw = after(check, "self.prepare_and_draw(");
-        let body = after(draw, "fn prepare_and_draw(");
+        let permit = after(resize, "acquire_permit(");
+        let body = after(permit, "fn prepare_and_draw(");
         after(body, ".get_current_texture()");
     }
 
@@ -973,8 +1085,7 @@ mod tests {
         });
         device_error(internal, "1 uncaptured");
         let lost = build_checked(&device, &health, || {
-            device.destroy();
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            crate::gpu::frame_fault::lose(&device, &health);
             Ok(())
         });
         device_error(lost, "device lost");

@@ -110,7 +110,7 @@ pub(crate) fn hit(stage: Stage, device: &wgpu::Device) -> bool {
 
 /// Huỷ `device` rồi chờ callback mất device của nó, tối đa [`LOST_WAIT_LIMIT`]. Panic (test đỏ, nêu lý do) nếu `poll`
 /// lỗi, hết hạn, hay callback chưa ghi vào `health`: khi đó ca test không thử được điều nó nói.
-fn lose(device: &wgpu::Device, health: &GpuHealth) {
+pub(super) fn lose(device: &wgpu::Device, health: &GpuHealth) {
     device.destroy();
     let polled = device.poll(wgpu::PollType::Wait {
         submission_index: None,

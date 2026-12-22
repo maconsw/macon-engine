@@ -4245,61 +4245,61 @@
             },
             {
               "class": "production",
-              "line": 111,
+              "line": 112,
               "name": "resize",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 137,
+              "line": 138,
               "name": "attach_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 145,
+              "line": 146,
               "name": "fit_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 151,
+              "line": 152,
               "name": "set_budget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 156,
+              "line": 157,
               "name": "stats",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 161,
+              "line": 162,
               "name": "begin_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 166,
+              "line": 167,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 171,
+              "line": 172,
               "name": "wants_path_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 177,
               "name": "surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 188,
+              "line": 189,
               "name": "render",
               "vis": "pub(crate)"
             }
@@ -5554,7 +5554,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 375
+        "unit": 376
       },
       "used_by": [
         "offscreen",
@@ -11447,7 +11447,7 @@
       ]
     }
   ],
-  "src_tests": 1329,
+  "src_tests": 1330,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
