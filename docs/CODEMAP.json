@@ -4353,31 +4353,31 @@
             },
             {
               "class": "production",
-              "line": 225,
+              "line": 219,
               "name": "ensure_scene",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 258,
+              "line": 252,
               "name": "drop_scene",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 267,
+              "line": 261,
               "name": "scene_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 279,
+              "line": 273,
               "name": "scene_view",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 285,
+              "line": 279,
               "name": "copy_scene_to",
               "vis": "pub(crate)"
             },
