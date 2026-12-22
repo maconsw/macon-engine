@@ -326,14 +326,19 @@ class Machine:
         self.next_budget = b
 
     def frame(self, submits=True):
-        """Lần thử vẽ: rút tiến độ, lấy damage, một submit có mốc. Offscreen và headless còn phân giải và chờ GPU; khung
-        đầu của headless dựng bộ vẽ. `submits=False`: lần thử bị bỏ trước submit, không cấp mốc và không chờ GPU."""
+        """Lần thử vẽ, ở mọi máy chủ: rút tiến độ, phân giải, RỒI MỚI lấy damage (D3), một submit có mốc. Báo cáo chờ lượt
+        phát. Offscreen và headless còn chờ GPU; khung đầu của headless dựng bộ vẽ. `submits=False`: lần thử bị bỏ trước
+        submit, không cấp mốc và không chờ GPU."""
         self.renderer = self.renderer or self.host == 'headless' and self.adapter
         if self.mut != 'frame_skips_drain':
             self.poll()
-        if self.host != 'window':
+        early = self.damage.take() if self.mut == 'damage_before_settle' else None
+        if self.host != 'window' or self.mut != 'window_skips_settle':
             self.resolve()
-        taken = self.damage.take()
+        if self.mut == 'frame_drops_reports':
+            while (i := self.queue.pop(self.queue.seq)) is not None:
+                self.tex[i].queued = False
+        taken = self.damage.take() if early is None else early
         self.frames += 1
         for t in self.tex:
             t.dmg = 0
@@ -440,8 +445,7 @@ class Oracle:
         dead = self.death(i)
         for k in range(n + 1, len(self.log) if dead is None else dead):
             e = self.log[k]
-            if e.kind == 'turn' or e.kind in ATTEMPTS and self.host != 'window' or (
-                    e.kind == 'update_blocking' and e.i == i and e.acc):
+            if e.kind in ('turn', *ATTEMPTS) or e.kind == 'update_blocking' and e.i == i and e.acc:
                 return k
         return None
 
@@ -782,6 +786,11 @@ HAND = [
     ('offscreen: render phân giải lỗi, rồi mất device', 'offscreen', [
         (('create', 'Validation'), None), (FRAME, (None, 'Failed(Validation)', 2, 4, 0)), (LOSE, None),
         (TURN, ([(0, 'Failed(Validation)')], LOST, 2, 4, 0))]),
+    ('cửa sổ: khung phân giải lần tạo hỏng, sự kiện ở lượt phát', 'window', [  # S1, I13 của WP-IMG
+        (('create', 'Validation'), None), (FRAME, (None, 'Failed(Validation)', 2, 4, 0)),
+        (TURN, ([(0, 'Failed(Validation)')], 'Failed(Validation)', 2, 4, 0)), (TURN, ([], 'Failed(Validation)', 2, 4, 0))]),
+    ('cửa sổ: lần thử bị bỏ trước submit cũng phân giải', 'window', [
+        (NEW, (('Ok', 0), 'Pending', 1, 4, 0)), (DROP, (None, 'Ready', 1, 4, 0)), (TURN, ([(0, 'Ready')], 'Ready', 1, 4, 0))]),
     ('vòng đời byte, cửa sổ', 'window', [
         (NEW, (('Ok', 0), 'Pending', 1, 4, 0)), (TURN, ([(0, 'Ready')], 'Ready', 1, 4, 0)),
         (KILL, (OK, GONE, None, 0, 4)), (DONE, (None, GONE, None, 0, 4)), (FRAME, (None, GONE, None, 0, 4)),
@@ -1027,7 +1036,8 @@ MUTANTS = ['no_coalescing', 'event_after_destroy', 'drain_until_empty', 'event_s
            'blocking_leaks', 'blocking_err_rolls_back', 'refused_bumps', 'budget_now', 'query_creates', 'ignores_owner',
            'destroy_keeps_report', 'reports_never_compact', 'refused_drops_renderer', 'destroy_drops_waiting',
            'drop_counts_as_submit', 'upload_only_with_release', 'upload_one_bucket', 'upload_waits_before_poll',
-           'lost_is_device', 'blocking_lost_is_device', 'no_renderer_is_lost']
+           'lost_is_device', 'blocking_lost_is_device', 'no_renderer_is_lost',
+           'window_skips_settle', 'damage_before_settle', 'frame_drops_reports']
 
 
 def budget_cases():

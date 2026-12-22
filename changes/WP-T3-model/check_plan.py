@@ -17,7 +17,7 @@ import rust_scan  # noqa: E402
 SRC = 'crates/macon-engine/src/'
 DOCS = ['changes/WP-T3.md', 'changes/WP-T4.md']
 # Việc ngoài hai WP này. `main`: đã có trước chúng.
-OUTSIDE = {'main': '`main`', 'adr': 'PR sửa ADR 0013 và 0014', 'lost': 'PR thêm `Error::DeviceLost`'}
+OUTSIDE = {'main': '`main`', 'adr': 'PR sửa ADR 0013 và 0014 (#225)', 'lost': 'PR thêm `Error::DeviceLost`'}
 # Bước -> các bước phải merge trước.
 DEPS = {'main': [], 'adr': ['main'], 'lost': ['adr'], 't3a': ['main'], 't3b': ['t3a'], 't3c': ['t3b'],
         't3d': ['t3c', 'adr', 'lost'], 't3e': ['t3d', 'adr', 'lost'], 't3f': ['t3e'],
@@ -74,19 +74,21 @@ TESTS = {
     'reports_skip_destroyed_and_pending_textures': ('t3b', CPU, [], 'Textures::next_report', 'V15, E2'),
     'settling_without_a_frame_keeps_damage': ('t3b', CPU, [], 'Textures::take_damage', 'V16, D1'),
     'damage_stays_bounded_without_frames': ('t3b', CPU, [], 'Textures::damage_len', 'D2'),
-    'window_frame_takes_damage_without_settling': (
-        't3b', GPU, [], 'window_gpu, Gpu::submit_frame, Textures::take_damage', 'V16, D1'),
-    'offscreen_render_queues_reports': ('t3b', GPU, [], 'Gpu::next_texture_report', 'V15'),
+    'window_attempt_settles_then_takes_damage': (
+        't3b', GPU, [], 'window_gpu, Gpu::open_texture_attempt, Gpu::next_texture_report', 'V16, D1, D3'),
+    'offscreen_render_queues_reports': ('t3b', GPU, [], 'Gpu::next_texture_report', 'V15, D3'),
     'damage_compaction_cost_timing': ('t3b', BENCH, [], 'Textures::damage_len', 'P9'),
     'texture_report_cost_timing': ('t3b', BENCH, [], 'Textures::next_report', 'P5'),
     'release_needs_a_submit_after_the_destroy': ('t3c', CPU, [], 'TextureStore::note_submit', 'B1'),
     'completed_bytes_stay_pending_until_drained': ('t3c', CPU, [], 'TextureStore::drain_progress', 'B1'),
     'late_progress_of_a_lost_device_is_ignored': ('t3c', CPU, [], 'TextureStore::drain_progress', 'B1'),
-    'window_gpu_returns_texture_bytes_without_waiting': ('t3c', GPU, [], 'window_gpu, Gpu::submit_frame', 'B2'),
+    'window_gpu_returns_texture_bytes_without_waiting': (
+        't3c', GPU, [], 'window_gpu, Gpu::open_texture_attempt, Gpu::submit_frame', 'B2'),
     'create_polls_before_it_waits': ('t3c', GPU, [], 'TextureStore::idle_count', 'B2'),
     'texture_progress_poll_timing': ('t3c', BENCH, [], 'TextureStore::drain_progress', 'P6'),
     'dropped_attempt_keeps_texture_bytes_waiting': (
-        't3c', GPU, [], 'window_gpu, Gpu::discard_frame, TextureStore::drain_progress, TextureStore::upload_pending', 'B1, U1'),
+        't3c', GPU, [], 'window_gpu, Gpu::open_texture_attempt, Gpu::discard_frame, TextureStore::drain_progress, TextureStore::upload_pending',
+        'B1, U1'),
     'older_submit_does_not_return_newer_uploads': (
         't3c', GPU, [], 'window_gpu, TextureStore::drain_progress, TextureStore::upload_pending', 'U1'),
     'window_uploads_without_a_destroy_never_wait': (
@@ -102,7 +104,7 @@ TESTS = {
         'V15, R1, R2'),
     'device_loss_is_noted_only_by_the_listed_calls': (
         't3d', GPU, [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'],
-        'window_gpu, TextureStore::simulate_device_lost, TextureStore::drain_progress', 'L1, L3, B1'),
+        'window_gpu, Gpu::open_texture_attempt, TextureStore::simulate_device_lost, TextureStore::drain_progress', 'L1, L3, B1'),
     'offscreen_device_loss_keeps_recorded_failures': ('t3d', GPU, [OFF + 'flush_resources'], '', 'L1, L2'),
     'offscreen_flush_after_device_loss': ('t3d', GPU, [OFF + 'flush_resources'], '', 'V15, L1'),
     'context_without_renderer_refuses_every_texture_call': ('t3e', CPU, [], SERVICE, 'V9'),
@@ -143,7 +145,7 @@ TESTS = {
         'QĐ-11, S3'),
     'texture_fields_match_the_internal_rows': (
         't4a', GPU, STATS_A + [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'],
-        'window_gpu, TextureStore::simulate_device_lost, TextureStore::drain_progress', 'QĐ-11, S3'),
+        'window_gpu, Gpu::open_texture_attempt, TextureStore::simulate_device_lost, TextureStore::drain_progress', 'QĐ-11, S3'),
     'texture_fields_never_overlap': ('t4a', GPU, STATS_A, 'TextureStore::bytes', 'QĐ-11, S1, S2'),
     'resource_stats_cost_timing': ('t4a', BENCH, STATS_A, '', 'P8'),
     'texture_fields_settle_at_the_event_turn': (
@@ -171,6 +173,7 @@ INTERNAL = {
     'FrameWork::transient_peak_bytes': 'main', 'window_gpu': 'main', 'Gpu::submit_frame': 'main', 'Gpu::discard_frame': 'main',
     'TextureStore::upload_pending': 'main', 'Context': 'main',
     'Textures::next_report': 't3b', 'Gpu::next_texture_report': 't3b', SETTLE: 't3b',
+    'Gpu::open_texture_attempt': 't3b',
     'TextureStore::note_submit': 't3c', 'TextureStore::drain_progress': 't3c', SERVICE: 't3e',
 }
 
@@ -219,7 +222,7 @@ EXISTING = {
 # Tiêu chí Beta: phải có test ở một bước không thuộc LATER. AFTER_BETA: tiêu chí của các bước LATER.
 AFTER_BETA = ['4.2', 'S4']
 REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', 'P1', 'P2', 'P3', 'P5', 'P6', 'P8', 'P9',
-            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
+            'A1', 'B1', 'B2', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
 # Neo mã ở 938c9fd: (tệp, dòng, chuỗi phải có trên dòng đó)
@@ -231,7 +234,7 @@ ANCHORS = [
     ('headless.rs', 390, 'fn engine_owned_name('), ('headless.rs', 1155, 'fn deliver('),
     ('headless.rs', 1184, 'Context::new('), ('headless.rs', 1293, 'fn draw_frame('),
     ('headless.rs', 1408, 'fn step('), ('headless.rs', 1471, 'fn run('),
-    ('gpu/surface.rs', 188, 'fn render('), ('gpu/surface.rs', 408, 'fn window_gpu('),
+    ('gpu/draw.rs', 540, 'fn draw_frame('), ('gpu/surface.rs', 188, 'fn render('), ('gpu/surface.rs', 408, 'fn window_gpu('),
     ('gpu/context.rs', 392, 'fn submit_frame('), ('gpu/context.rs', 748, 'fn texture_budget('),
     ('gpu/context.rs', 762, 'fn with_texture_budget<'), ('gpu/context.rs', 803, 'fn reclaim_textures('),
     ('gpu/context.rs', 813, 'fn publish_textures('), ('gpu/context.rs', 1073, 'fn stats('),
@@ -249,6 +252,14 @@ ANCHORS = [
     ('resource/mod.rs', 143, 'effects_skipped'), ('resource/mod.rs', 149, 'effects_degraded'),
     ('resource/mod.rs', 174, 'pub struct ResourceStats'), ('resource/ledger.rs', 1146, 'fn note_completed('),
     ('resource/ledger.rs', 1158, 'fn maintain('), ('profile.rs', 351, 'transient_peak_bytes'),
+]
+
+# Điều mà kế hoạch này dựa vào ở kế hoạch khác: (tệp, chuỗi phải còn trong tệp). Đổi bên kia thì phải xem lại bên này.
+NEIGHBOURS = [
+    ('changes/WP-IMG.md', '| **S1** | Mọi kết quả GPU đã biết được phân giải trước khi dựng instance, ở mọi đường vẽ. Đặt ở đầu `draw_frame`'),
+    ('changes/WP-IMG.md', '| I13 | `window_gpu_settles_textures_before_it_builds` | i2 |'),
+    ('changes/WP-IMG.md', '| **D3** | Lần thử lỗi trước khi vẽ không nuốt thay đổi nào |'),
+    ('changes/WP-IMG.md', '**R1:** khi lượt phát của WP-T3 đưa một texture sang `Failed`'),
 ]
 
 
@@ -434,6 +445,10 @@ def anchor_problem(path, line, needle, text):
     return [] if needle in got else ['neo %s:%d không chứa %r: %r' % (path, line, needle, got.strip())]
 
 
+def neighbour_problem(path, needle, text):
+    return [] if needle in text else ['%s không còn chứa %r' % (path, needle)]
+
+
 def existing_problem(name, path, text):
     """Hàm phải mang `#[test]` (giữa hai dòng chỉ có thuộc tính khác), tính trên mã đã bỏ chú thích và chuỗi."""
     found = re.search(r'#\[test\](?:\s*#\[[^\]]*\])*\s*fn %s\(' % name, rust_scan.mask(text))
@@ -453,6 +468,8 @@ def sources(texts):
         out += signature_problem(name, sig, adr, read(adr))
     for path, line, needle in ANCHORS:
         out += anchor_problem(path, line, needle, read(SRC + path))
+    for path, needle in NEIGHBOURS:
+        out += neighbour_problem(path, needle, read(path))
     for name, (_s, path, _how, _c) in EXISTING.items():
         out += existing_problem(name, path, read('crates/macon-engine/' + path))
     code = ''
@@ -711,6 +728,7 @@ def self_test():
            ['%stexture_status: chữ ký không có trong mục của nó ở %s' % (CTX, A13)], 'chữ ký trong chú thích')
     expect(anchor_problem('a.rs', 9, 'x', 'x\n'), ['neo a.rs:9 ngoài tệp (2 dòng)'], 'neo ngoài tệp')
     expect(anchor_problem('a.rs', 1, 'y', 'x\n'), ["neo a.rs:1 không chứa 'y': 'x'"], 'neo lệch')
+    expect(neighbour_problem('b.md', 'S1', 'x'), ["b.md không còn chứa 'S1'"], 'kế hoạch bên cạnh đổi')
     expect(existing_problem('t', 'a.rs', '#[test]\n// c\n#[ignore]\nfn t() {}'), [], 'test thật')
     expect(existing_problem('t', 'a.rs', '// #[test]\nfn t() {}'), ['test cũ t không phải `#[test]` trong a.rs'], '#[test] trong chú thích')
     expect(existing_problem('t', 'a.rs', '#[test]\nfn u() {}\nfn t() {}'),

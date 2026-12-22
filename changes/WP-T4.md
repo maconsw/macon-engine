@@ -99,7 +99,7 @@ thao tác. "Phần chờ của kho" bằng `pending_release_bytes` cho tới khi
 | lượt phát | DG | — | 0 | 0 | −cỡ texture | — | T63, t4c, trong crate |
 | lượt phát | L LP | — | 0 | 0 | 0 | có | T63, t4c, trong crate |
 | lượt phát | LD | — | 0 | 0 | −cỡ texture | có | T63, t4c, trong crate |
-| lần thử vẽ | P PU R F D0 X D Fo | — | 0 | 0 | 0 | — | T60, t4a, trong crate |
+| lần thử vẽ | P PU PE PV R F D0 X D Fo | — | 0 | 0 | 0 | — | T60, t4a, trong crate |
 | lần thử vẽ | DG | — | 0 | 0 | −cỡ texture | — | T60, t4a, trong crate |
 | lần thử vẽ | L LP LPo | — | 0 | 0 | 0 | có | T60, t4a, trong crate |
 | lần thử vẽ | LD | — | 0 | 0 | −cỡ texture | có | T60, t4a, trong crate |
@@ -121,7 +121,7 @@ Bảng không có hàng nào chạm trần upload 64 MiB: khi đó tạo và c�
 | Mã | Test | Bước | Loại | Mục `pub` dùng | Đường nội bộ | Nơi | Tiêu chí |
 |---|---|---|---|---|---|---|---|
 | T59 | `texture_fields_follow_the_life_cycle` | t4a | GPU lavapipe | 6 mục | — | công khai | QĐ-11, S3 |
-| T60 | `texture_fields_match_the_internal_rows` | t4a | GPU lavapipe | 6 mục | `window_gpu`, `TextureStore::simulate_device_lost`, `TextureStore::drain_progress` | trong crate | QĐ-11, S3 |
+| T60 | `texture_fields_match_the_internal_rows` | t4a | GPU lavapipe | 6 mục | `window_gpu`, `Gpu::open_texture_attempt`, `TextureStore::simulate_device_lost`, `TextureStore::drain_progress` | trong crate | QĐ-11, S3 |
 | T61 | `texture_fields_never_overlap` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | `TextureStore::bytes` | trong crate | QĐ-11, S1, S2 |
 | T62 | `resource_stats_cost_timing` | t4a | đo (`#[ignore]`) | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | trong crate | P8 |
 | T63 | `texture_fields_settle_at_the_event_turn` | t4c | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | `window_gpu`, `TextureStore::simulate_device_lost`, `Gpu::next_texture_report` | trong crate | QĐ-11, S3 |

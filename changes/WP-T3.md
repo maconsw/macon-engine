@@ -63,7 +63,7 @@ Cho Beta, số mục `pub` mới: WP-T3 13, WP-T4 3; test mới: WP-T3 71 (gồm
 
 ### 3.1 Trạng thái
 
-"Lượt phát" là lúc engine phân giải kết quả và phát sự kiện (mục 4.2). Hàng "không" ở cột cuối là trạng thái phụ, chỉ dùng cho vài
+"Lượt phát" là lúc engine phân giải kết quả và phát sự kiện (mục 4.2). Đầu mỗi lần thử vẽ cũng phân giải, nhưng không phát (D3). Hàng "không" ở cột cuối là trạng thái phụ, chỉ dùng cho vài
 hàng của 3.3.
 
 <!-- gen:states -->
@@ -84,6 +84,7 @@ hàng của 3.3.
 | **LD** | cửa sổ | đã huỷ rồi mất device, engine chưa ghi nhận | `create` → `turn` → `frame` → `destroy(0)` → `lose` | có |
 | **E** | cửa sổ | bộ vẽ chưa có texture nào | không | không |
 | **PV** | cửa sổ | cập nhật chờ đã hỏng `Validation` | `create` → `turn` → `frame` → `update(0, Validation)` | không |
+| **PE** | cửa sổ | lần tạo chờ đã hỏng `Validation`, engine chưa phân giải | `create(Validation)` | không |
 | **PC** | cửa sổ | đủ trần thao tác chờ | `create` → `turn` → `frame` → `update(0)` → `update(0)` → `update(0)` | không |
 | **B** | cửa sổ | đầy ngân sách, không có byte chờ | `create` → `create` → `create` → `turn` → `frame` | không |
 | **BD** | cửa sổ | đầy ngân sách, byte chờ đủ bù, GPU chưa xong | `create` → `create` → `create` → `turn` → `frame` → `destroy(0)` | không |
@@ -186,14 +187,15 @@ texture đó ở lượt phát kế tiếp, hoặc ở chính lượt đó. Hàn
 | lượt phát | L | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | có | 0 | không | T49, t3f, trong crate |
 | lượt phát | LP | — | `Err(DeviceLost)` | +1 | +1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T49, t3f, trong crate |
 | lượt phát | LD | — | `Err(DeviceLost)` | — | 0 | 0 | −cỡ texture | có | 0 | không | T49, t3f, trong crate |
-| lần thử vẽ | P PU | — | `Pending` | 0 | −1 | 0 | 0 | — | 0 | `Ready` | T07, t3b, trong crate |
+| lần thử vẽ | P PU | — | `Ready` | 0 | −1 | 0 | 0 | — | 0 | `Ready` | T07, t3b, trong crate |
+| lần thử vẽ | PE PV | — | `Failed(Validation)` | +1 | −1 | 0 | 0 | — | 0 | `Failed(Validation)` | T07, t3b, trong crate |
 | lần thử vẽ | R | — | `Ready` | 0 | 0 | 0 | 0 | — | 0 | không | T07, t3b, trong crate |
 | lần thử vẽ | F | — | `Failed(Validation)` | 0 | 0 | 0 | 0 | — | 0 | không | T07, t3b, trong crate |
 | lần thử vẽ | D0 X | — | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T14, t3c, trong crate |
 | lần thử vẽ | D | — | `Err(InvalidHandle)` | — | −1 | 0 | 0 | — | 0 | không | T14, t3c, trong crate |
 | lần thử vẽ | DG | — | `Err(InvalidHandle)` | — | 0 | 0 | −cỡ texture | — | 0 | không | T14, t3c, trong crate |
 | lần thử vẽ | L | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | có | 0 | không | T25, t3d, trong crate |
-| lần thử vẽ | LP | — | `Err(DeviceLost)` | 0 | −1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
+| lần thử vẽ | LP | — | `Err(DeviceLost)` | +1 | −1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
 | lần thử vẽ | LD | — | `Err(DeviceLost)` | — | −1 | 0 | −cỡ texture | có | 0 | không | T25, t3d, trong crate |
 | lần thử vẽ | Po | — | `Ready` | 0 | −1 | 0 | 0 | — | 0 | `Ready` | T08, t3b, trong crate |
 | lần thử vẽ | Fo | — | `Failed(Validation)` | +1 | −1 | 0 | 0 | — | 0 | `Failed(Validation)` | T08, t3b, trong crate |
@@ -215,10 +217,14 @@ Các ô ngoài bảng:
 
 - "Hàm đọc" là `texture_status`; `texture_info` trả lỗi như nó ở mọi trạng thái, khi `Ok` có thêm kích thước và byte.
 - `max_texture_dimension`: `None` ở N và H0, không tạo bộ vẽ; ngược lại `Some`, kể cả sau mất device.
-- Cửa sổ và headless cho cùng kết quả ở mọi ô từ P trở đi, trừ hàng "lần thử vẽ": offscreen phân giải và chờ GPU trong `render`
-  (các trạng thái có đuôi `o`). Test bảng chạy trên cả hai.
-- Hàng "lần thử vẽ" là lần thử **có submit**. Lần thử bị bỏ trước submit vẫn rút tiến độ và lấy damage (offscreen còn phân
-  giải), nhưng không cấp mốc và không chờ GPU: byte của D và Do ở lại phần chờ, kể cả sau "GPU xong" (B1).
+- Cửa sổ và headless cho cùng kết quả ở mọi ô từ P trở đi, trừ một điểm ở hàng "lần thử vẽ": offscreen chờ GPU trong `render`, nên
+  byte của texture đã huỷ về ngay (Do so với D). Test bảng chạy trên cả hai.
+- Hàng "lần thử vẽ" là lần thử **có submit**. Lần thử bị bỏ trước submit vẫn rút tiến độ, phân giải và lấy damage, nhưng không
+  cấp mốc và không chờ GPU: byte của D và Do ở lại phần chờ, kể cả sau "GPU xong" (B1).
+- **Khung ẩn** của cửa sổ (bề mặt cỡ 0, `SkippedHidden`) **không** phải lần thử vẽ: `Renderer::render` trả về trước khi chạm kho. Nó không
+  rút tiến độ, không phân giải, không lấy damage. Kết quả chờ lượt phát, damage chờ lần thử kế tiếp. Offscreen không có ca này:
+  cỡ sai trả lỗi **sau** đầu lần thử, tức là một lần thử bị bỏ trước submit.
+- Các hàng "lần thử vẽ" là của native, nơi kết quả GPU đã có khi lời gọi trả về. Trên web, kết quả chưa tới thì thao tác vẫn chờ.
 - **R1** Lời gọi **bị từ chối** (`Err` trước khi thao tác được nhận) giữ nguyên bảng, trạng thái, revision, damage, hàng
   báo cáo. Chỉ hai thứ có thể đã đổi:
   - byte chờ trả của texture đã huỷ có thể đã **giảm**, không bao giờ tăng: do rút tiến độ, do chờ GPU
@@ -267,6 +273,10 @@ Phần cần quyết là **khi nào** nó thành trạng thái công khai.
    `Driver::step` (`headless.rs:1408`), mốc là lúc callback bắt đầu, dấu tạo là lúc callback trả về, như `Woken`.
 2. Trong một `event`, texture vừa tạo luôn là `Pending`. Trừ bản blocking, không kết quả GPU nào được công bố giữa chừng một
    `event`: trạng thái chỉ đổi vì chính lời gọi của ứng dụng, hoặc thành `Err(DeviceLost)` khi mất device.
+   Khung của `RedrawRequested` vẽ ngay sau khi `App::event` trả về (`Runner::dispatch_event`), **trước** lượt phát, nên nó tự phân giải ở đầu
+   lần thử (D3). Nhờ vậy texture tạo hỏng trong chính `event` đó đã là `Failed` khi dựng khung, không làm hỏng cả khung (H-2, S1
+   của `changes/WP-IMG.md`). Lần thử vẽ chỉ ghi báo cáo vào hàng; sự kiện vẫn phát ở lượt phát kế tiếp. Vì vậy sự kiện phát giữa hai
+   mốc đó (`Frame`, kết quả clipboard) đã thấy trạng thái mới trước khi `TextureStatus` tới.
 3. Một lượt làm theo thứ tự: rút tiến độ GPU, phân giải mọi thao tác chờ, rồi phát các báo cáo **có sẵn lúc bắt đầu
    lượt**. Báo cáo sinh trong lúc phát để lượt sau (E4); cửa sổ khi đó đặt `ControlFlow::WaitUntil(bây giờ)`, không đệ
    quy (G-5). Headless phát mỗi báo cáo ở một bước và tính vào `max_events`.
@@ -279,8 +289,9 @@ Phần cần quyết là **khi nào** nó thành trạng thái công khai.
 
    Thứ tự giữa các texture trong một lượt không phải là hợp đồng.
 5. `exit` trong một sự kiện texture dừng phát, như các sự kiện khác. Sau `exit` không phát gì.
-6. `Ready` và `Failed` không xin khung ở WP này: chưa có primitive nào hiện texture. "Yêu cầu một khung khi `Failed`" của
-   V16 (b) cần biết ảnh có đang hiển thị, nên chuyển sang WP-IMG.
+6. WP này không xin khung cho `Ready` hay `Failed`. Khi bước i2 của WP-IMG đã merge thì có primitive hiện texture, nhưng "yêu cầu một khung
+   khi `Failed`" của V16 (b) cần biết ảnh có đang hiện không: đó là R1 của WP-IMG, bước i5, làm sau t3f. Texture sang `Failed` ở đầu
+   một lần thử vẽ thì khung đó đã không vẽ nó, nên không cần xin thêm khung.
 
 Bất biến sự kiện:
 
@@ -298,6 +309,15 @@ Bất biến sự kiện:
   Nén có thể chạy giữa một lượt phát, nên E4 dừng theo **số thứ tự** của báo cáo cuối lúc bắt đầu lượt, không theo số phần tử.
 - `publish` tách hai: phân giải kết quả, và lấy damage.
 - **D1** Phân giải không lấy damage. Chỉ đầu một lần thử vẽ mới lấy.
+- **D3** Đầu mọi lần thử vẽ, ở **mọi** máy chủ, theo đúng thứ tự: rút tiến độ GPU, phân giải, rồi mới lấy damage. Đảo hai bước sau thì khung
+  bỏ ảnh vừa `Failed` lại không có damage cho nó: revision tăng sau khi damage đã lấy.
+- **Chỗ đặt D3:** một hàm `Gpu::open_texture_attempt` (t3b; t3c thêm bước rút tiến độ), trả damage đã lấy. Hai nơi gọi:
+  - offscreen và headless: chỗ gọi `publish_textures` hôm nay (`offscreen.rs:477`), trước phép kiểm mất device;
+  - cửa sổ: trong `Renderer::render`, ngay sau phép kiểm khung ẩn, **trước** phép kiểm mất device và trước khi lấy texture bề mặt. Cả hai đều
+    trả về sớm; đặt muộn hơn thì lần thử trên device đã mất không ghi nhận gì, trái L3.
+
+  Lời gọi phân giải mà WP-IMG đặt ở đầu `Gpu::draw_frame` (`gpu/draw.rs:540`, S1) giữ nguyên và **chỉ** phân giải, không lấy damage. Sau
+  `open_texture_attempt` nó không còn kết quả nào để xử lý; nó chặn đường vẽ nào quên gọi hàm đó.
 - **D2** Số mục damage còn giữ của một texture sống ≤ 1 + `MAX_OUTSTANDING_OPS`, dù không khung nào được vẽ. Khi huỷ:
   - texture sinh **sau** lần lấy damage trước: bỏ hết mục của nó, không ghi mục huỷ (chưa khung nào vẽ nó);
   - texture đã qua một lần lấy damage: giữ các mục đang chờ và thêm đúng một mục huỷ.
@@ -392,7 +412,7 @@ Bất biến sự kiện:
 
 ## 5. Diễn giải ADR (không đổi ADR)
 
-Cả bảy diễn giải đã được đồng ý ngày 2026-12-22, quyết theo ủy quyền của chủ dự án (mục 12).
+I-1..I-7 đã được đồng ý ngày 2026-12-22, quyết theo ủy quyền của chủ dự án (mục 12). I-8 thêm sau review #209 và chưa có quyết định riêng.
 
 | # | Chỗ ADR để ngỏ | Kế hoạch chọn |
 |---|---|---|
@@ -403,6 +423,7 @@ Cả bảy diễn giải đã được đồng ý ngày 2026-12-22, quyết theo
 | I-5 | V16 giao cho cả WP-T3 và WP-IMG | WP-T3 kiểm trạng thái, revision, damage; phần pixel, `images_skipped` và xin khung ở WP-IMG. V14 ở WP-IMG |
 | I-6 | Câu "`Err` không đổi gì" của `update_texture` (4.1) có áp cho bản blocking không | Chỉ cho lỗi CPU. Lỗi GPU của bản blocking theo V15: bằng bản bất đồng bộ cộng phân giải (R2) |
 | I-7 | Callback của một sự kiện gọi bản blocking lên texture khác đang chờ phát | Texture đó phát ngay lượt này, một sự kiện, trạng thái mới; thứ tự giữa các texture không hứa (4.2 mục 4) |
+| I-8 | QĐ-5 (bản sửa ở #225, đọc ở `3061f44`) nêu cho cửa sổ và headless chỉ một mốc phân giải là lượt phát | Đầu lần thử vẽ cũng là mốc phân giải, khi nó tới trước lượt phát (D3). Kế hoạch WP-IMG đã merge đòi điều này (S1, I13). Sự kiện vẫn chỉ phát ở lượt phát |
 
 ## 6. Mô hình tham chiếu
 
@@ -423,24 +444,24 @@ một hiểu sai chung về ADR vẫn lọt.
   sạch, `Validation`, mất device; cập nhật sạch, `Validation`; `update_blocking` sạch, `OutOfMemory`, mất device. Các tổ hợp
   thao tác và lỗi khác, và chuỗi dài hơn, không nằm trong miền này.
 - **Ngẫu nhiên:** cùng tập thao tác, seed cố định.
-- **Chuỗi viết tay:** L2, L3, hai mốc của byte, lần thử vẽ bị bỏ trước submit, upload không kèm lần huỷ nào, E4 với hai texture, số sự kiện của V10, tay cầm chéo giữa hai bộ vẽ, bốn ca ngân
+- **Chuỗi viết tay:** L2, L3, hai mốc của byte, lần thử vẽ bị bỏ trước submit, khung cửa sổ phân giải lần tạo hỏng, upload không kèm lần huỷ nào, E4 với hai texture, số sự kiện của V10, tay cầm chéo giữa hai bộ vẽ, bốn ca ngân
   sách của ADR 0014 5.3, bộ vẽ headless còn lại sau lần tạo bị từ chối, tạo rồi huỷ liên tục không có lượt phát.
 - **Đột biến** của `Machine`: chỉ tính là bị bắt khi phép so báo sai lệch; ngoại lệ khác làm cả lượt kiểm hỏng.
 
 <!-- gen:model -->
 ```text
-hợp đồng: 146 ô, Machine và Oracle khớp riêng từng ô
+hợp đồng: 148 ô, Machine và Oracle khớp riêng từng ô
 window: 156601 chuỗi độ dài 4 từ máy rỗng, 34744 sự kiện, 0 lệch
-window: 500 chuỗi ngẫu nhiên độ dài 40, 1182 sự kiện, 0 lệch
+window: 500 chuỗi ngẫu nhiên độ dài 40, 1166 sự kiện, 0 lệch
 offscreen: 156601 chuỗi độ dài 4 từ máy rỗng, 34744 sự kiện, 0 lệch
 offscreen: 500 chuỗi ngẫu nhiên độ dài 40, 1166 sự kiện, 0 lệch
 headless: 138181 chuỗi độ dài 4 từ máy rỗng, 33756 sự kiện, 0 lệch
 headless: 500 chuỗi ngẫu nhiên độ dài 40, 1102 sự kiện, 0 lệch
-ca viết tay: 24 chuỗi, 2 ca tay cầm, 4 ca upload, 40 vòng tạo rồi huỷ, đều đúng
+ca viết tay: 26 chuỗi, 2 ca tay cầm, 4 ca upload, 40 vòng tạo rồi huỷ, đều đúng
 ngân sách, cửa sổ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
 ngân sách, headless, chưa có bộ vẽ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
 damage, 20000 texture và 80000 cập nhật một texture: duyệt 1.22 mục mỗi mục ghi (nén ngay: 16.40)
-đột biến: 38/38 bị bắt
+đột biến: 41/41 bị bắt
 ```
 <!-- /gen -->
 
@@ -464,9 +485,9 @@ damage, 20000 texture và 80000 cập nhật một texture: duyệt 1.22 mục m
 | `dead_destroy_notes_loss` | `window: lose → destroy(0)` | ghi nhận mất device |
 | `ready_bumps` | `window: create → turn` | revision |
 | `failed_keeps_revision` | `window: create → create → update(1, Validation) → turn(update_self)` | revision |
-| `last_failure` | `window: create_blocking(Validation) → create_blocking → create_blocking → update(2, Validation) → update_blocking(2, OutOfMemory)` | update_blocking |
+| `last_failure` | `window: create(OutOfMemory) → create_blocking → create(OutOfMemory) → update(2, Validation) → frame` | trạng thái |
 | `lost_is_ready` | `window: create_blocking → turn(update_self) → lose → turn(destroy_other)` | trạng thái sự kiện |
-| `lost_overrides` | `window: create(OutOfMemory) → create_blocking(DeviceLost) → turn(destroy_other)` | trạng thái sự kiện |
+| `lost_overrides` | `window: create(OutOfMemory) → create_blocking(DeviceLost) → turn(update_self)` | trạng thái sự kiện |
 | `resolve_at_call` | `window: create` | trạng thái |
 | `blocking_leaks` | `window: create_blocking(Validation)` | trạng thái |
 | `blocking_err_rolls_back` | `window: create → update_blocking(0, OutOfMemory)` | revision |
@@ -485,6 +506,9 @@ damage, 20000 texture và 80000 cập nhật một texture: duyệt 1.22 mục m
 | `lost_is_device` | `window: create_blocking(DeviceLost)` | trạng thái |
 | `blocking_lost_is_device` | `window: create_blocking(DeviceLost)` | create_blocking |
 | `no_renderer_is_lost` | `ô hợp đồng` | ô N × create (None) |
+| `window_skips_settle` | `window: create_blocking(Validation) → create_blocking → create_blocking → update(2, Validation) → drop` | trạng thái |
+| `damage_before_settle` | `window: create_blocking(Validation) → create_blocking → create_blocking → update(2, Validation) → drop` | damage chờ |
+| `frame_drops_reports` | `window: create_blocking → drop → turn(update_self)` | sự kiện sót |
 <!-- /gen -->
 
 Mô hình thu nhỏ: trần thao tác chờ là 3, tối đa 4 texture cùng cỡ (trừ chuỗi tạo rồi huỷ), ngân sách 0, 2 hoặc 3 texture, trần upload là 6 lần ghi. Nó không mô tả:
@@ -507,17 +531,17 @@ Test "trong crate" được dùng cả đường nội bộ. "Mục `pub` dùng"
 | T04 | `reports_skip_destroyed_and_pending_textures` | t3b | CPU |  | `Textures::next_report` | trong crate | V15, E2 |
 | T05 | `settling_without_a_frame_keeps_damage` | t3b | CPU |  | `Textures::take_damage` | trong crate | V16, D1 |
 | T06 | `damage_stays_bounded_without_frames` | t3b | CPU |  | `Textures::damage_len` | trong crate | D2 |
-| T07 | `window_frame_takes_damage_without_settling` | t3b | GPU lavapipe |  | `window_gpu`, `Gpu::submit_frame`, `Textures::take_damage` | trong crate | V16, D1 |
-| T08 | `offscreen_render_queues_reports` | t3b | GPU lavapipe |  | `Gpu::next_texture_report` | trong crate | V15 |
+| T07 | `window_attempt_settles_then_takes_damage` | t3b | GPU lavapipe |  | `window_gpu`, `Gpu::open_texture_attempt`, `Gpu::next_texture_report` | trong crate | V16, D1, D3 |
+| T08 | `offscreen_render_queues_reports` | t3b | GPU lavapipe |  | `Gpu::next_texture_report` | trong crate | V15, D3 |
 | T09 | `damage_compaction_cost_timing` | t3b | đo (`#[ignore]`) |  | `Textures::damage_len` | trong crate | P9 |
 | T10 | `texture_report_cost_timing` | t3b | đo (`#[ignore]`) |  | `Textures::next_report` | trong crate | P5 |
 | T11 | `release_needs_a_submit_after_the_destroy` | t3c | CPU |  | `TextureStore::note_submit` | trong crate | B1 |
 | T12 | `completed_bytes_stay_pending_until_drained` | t3c | CPU |  | `TextureStore::drain_progress` | trong crate | B1 |
 | T13 | `late_progress_of_a_lost_device_is_ignored` | t3c | CPU |  | `TextureStore::drain_progress` | trong crate | B1 |
-| T14 | `window_gpu_returns_texture_bytes_without_waiting` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::submit_frame` | trong crate | B2 |
+| T14 | `window_gpu_returns_texture_bytes_without_waiting` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::open_texture_attempt`, `Gpu::submit_frame` | trong crate | B2 |
 | T15 | `create_polls_before_it_waits` | t3c | GPU lavapipe |  | `TextureStore::idle_count` | trong crate | B2 |
 | T16 | `texture_progress_poll_timing` | t3c | đo (`#[ignore]`) |  | `TextureStore::drain_progress` | trong crate | P6 |
-| T17 | `dropped_attempt_keeps_texture_bytes_waiting` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::discard_frame`, `TextureStore::drain_progress`, `TextureStore::upload_pending` | trong crate | B1, U1 |
+| T17 | `dropped_attempt_keeps_texture_bytes_waiting` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::open_texture_attempt`, `Gpu::discard_frame`, `TextureStore::drain_progress`, `TextureStore::upload_pending` | trong crate | B1, U1 |
 | T18 | `older_submit_does_not_return_newer_uploads` | t3c | GPU lavapipe |  | `window_gpu`, `TextureStore::drain_progress`, `TextureStore::upload_pending` | trong crate | U1 |
 | T19 | `window_uploads_without_a_destroy_never_wait` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::submit_frame`, `TextureStore::idle_count`, `TextureStore::upload_pending` | trong crate | U2 |
 | T20 | `offscreen_texture_status_follows_the_contract` | t3d | GPU lavapipe | `OffscreenRenderer::texture_status` | — | trong crate | V15 |
@@ -525,7 +549,7 @@ Test "trong crate" được dùng cả đường nội bộ. "Mục `pub` dùng"
 | T22 | `offscreen_blocking_matches_async_plus_flush` | t3d | GPU lavapipe | 4 mục | — | trong crate | V15 |
 | T23 | `offscreen_blocking_create_failure_frees_the_slot` | t3d | GPU lavapipe | `OffscreenRenderer::create_texture_blocking` | — | trong crate | V15 |
 | T24 | `offscreen_blocking_errors_leave_the_listed_state` | t3d | GPU lavapipe | `OffscreenRenderer::create_texture_blocking`, `OffscreenRenderer::update_texture_blocking`, `OffscreenRenderer::texture_status` | — | trong crate | V15, R1, R2 |
-| T25 | `device_loss_is_noted_only_by_the_listed_calls` | t3d | GPU lavapipe | `OffscreenRenderer::create_texture_blocking`, `OffscreenRenderer::update_texture_blocking`, `OffscreenRenderer::texture_status` | `window_gpu`, `TextureStore::simulate_device_lost`, `TextureStore::drain_progress` | trong crate | L1, L3, B1 |
+| T25 | `device_loss_is_noted_only_by_the_listed_calls` | t3d | GPU lavapipe | `OffscreenRenderer::create_texture_blocking`, `OffscreenRenderer::update_texture_blocking`, `OffscreenRenderer::texture_status` | `window_gpu`, `Gpu::open_texture_attempt`, `TextureStore::simulate_device_lost`, `TextureStore::drain_progress` | trong crate | L1, L3, B1 |
 | T26 | `offscreen_device_loss_keeps_recorded_failures` | t3d | GPU lavapipe | `OffscreenRenderer::flush_resources` | — | trong crate | L1, L2 |
 | T27 | `offscreen_flush_after_device_loss` | t3d | GPU lavapipe | `OffscreenRenderer::flush_resources` | — | trong crate | V15, L1 |
 | T28 | `context_without_renderer_refuses_every_texture_call` | t3e | CPU |  | `Context::service` | trong crate | V9 |
@@ -583,6 +607,10 @@ Test "trong crate" được dùng cả đường nội bộ. "Mục `pub` dùng"
 | cũ | `headless_context_reports_real_resource_stats_after_the_first_frame` | t3e | đã có, chạy lại | — | — | — | ảnh chụp đầu sự kiện |
 <!-- /gen -->
 
+`window_gpu` dựng `Gpu`, không có `Renderer`. T07 vì vậy kiểm `Gpu::open_texture_attempt` và thứ tự bên trong nó; việc `Renderer::render` gọi hàm
+đó đúng chỗ (4.3) không test nào ở đây tới được, phải kiểm khi review t3b và bằng ví dụ cửa sổ ở t3g. I13 của WP-IMG kiểm phần còn lại:
+khung không hỏng vì một lần tạo hỏng.
+
 Tiêu chí V của ADR 0013 ở WP này: V7, V8, V9, V10, V15 trọn; V16 phần trạng thái, revision, damage; V13 chạy lại. V1–V6 đã có ở
 WP-T1/T2, chỉ chạy lại. V11, V12, V14 và phần pixel của V16 ở WP-IMG.
 
@@ -637,8 +665,8 @@ Thứ tự của cả hai WP, sinh từ `DEPS` trong `check_plan.py`:
 | **t3a** | `main` |
 | **t3b** | t3a |
 | **t3c** | t3b |
-| **t3d** | t3c, PR sửa ADR 0013 và 0014, PR thêm `Error::DeviceLost` |
-| **t3e** | t3d, PR sửa ADR 0013 và 0014, PR thêm `Error::DeviceLost` |
+| **t3d** | t3c, PR sửa ADR 0013 và 0014 (#225), PR thêm `Error::DeviceLost` |
+| **t3e** | t3d, PR sửa ADR 0013 và 0014 (#225), PR thêm `Error::DeviceLost` |
 | **t3f** | t3e |
 | **t3g** | t3f |
 | **t3h** | t3g |
@@ -656,7 +684,7 @@ Thứ tự của cả hai WP, sinh từ `DEPS` trong `check_plan.py`:
 | Bước | Nội dung | Điều kiện hoàn thành thêm |
 |---|---|---|
 | **t3a** | Hai bench số nền của P1 và P2 (gọi thẳng `OffscreenRenderer`) trên mã chưa đổi; ghi số nền của P1–P4. Kiểm bằng biên dịch thử: `Context` hôm nay có `Send` không; `&mut dyn` trong `Context` có biên dịch với cách mượn ở 4.1 không | Số nền hai lượt ghi vào tài liệu này; không đổi mã sản phẩm |
-| **t3b** | Hàng báo cáo, tách phân giải khỏi damage, trần damage (4.3); mô hình `ownership_model` của WP-T1/T2 thêm phân giải không kèm lấy damage | D1, D2; P5, P9 |
+| **t3b** | Hàng báo cáo, tách phân giải khỏi damage, `Gpu::open_texture_attempt` ở cả hai đường vẽ (D3), trần damage (4.3); mô hình `ownership_model` của WP-T1/T2 thêm phân giải không kèm lấy damage | D1–D3; P5, P9 |
 | **t3c** | Mốc submit, ô tiến độ, `poll` không chặn, cho cả byte chờ trả và byte upload (4.4) | B1, B2, U1, U2; P6; `reclaim` vẫn trả `Ok(false)` ngay khi không có byte chờ |
 | **t3d** | Công khai bốn phương thức của `OffscreenRenderer` | Doctest; R1, R2, L1–L3; sửa `///` nói "`render` là mốc công bố" ở `create_texture`, `update_texture` |
 | **t3e** | `ResourceService`, trường `resources`, hai cài đặt, headless lười, bốn ca ngân sách | V7, V8, V9; P2 |
@@ -684,19 +712,24 @@ Các trường `textures`, `texture_bytes` chỉ có từ WP-T4, nên ví dụ i
 
 ## 10. Tương tác với PR đang mở
 
-#195 đọc ở head `7f77d012`, còn mở. #193 **đã merge** vào `main` (`23aa323`) sau khi nhánh này tách ra; đối chiếu bản đã merge.
-Cả hai là kế hoạch, chưa có mã.
+Đối chiếu ở `main` `938c9fd`. #193, #195, #206 và kế hoạch WP-IMG **đã merge**; #195 là `changes/WP-LAYER-POOL.md`. Cả ba kế hoạch chưa có mã trên
+`main`. Còn mở: #199, #218, #224 (WP-IMG i1), #225.
 
 | Điểm chạm | Phía WP-T3 | Phía kia | Quy tắc |
 |---|---|---|---|
+| Phân giải và lấy damage: `publish_textures` (`gpu/context.rs:813`) | t3b tách nó, thêm `open_texture_attempt` (4.3) | WP-IMG i2 phân giải ở đầu `draw_frame` (S1, I13); i3 đánh dấu damage đã lấy trên bản ghi ảnh của khung trước (D3 **của WP-IMG**: lần thử lỗi không nuốt thay đổi) | Theo S1: mọi đường vẽ phân giải trước khi dựng. i2, i3 dự kiến merge trước; t3b rebase, giữ I13 xanh, đổi lời gọi ở `draw_frame` thành chỉ phân giải, và đưa damage mà `open_texture_attempt` trả về vào đúng chỗ đánh dấu của i3. Báo cáo sinh ở mọi lần phân giải phải vào hàng, không bị bỏ như `_published` hôm nay |
+| Xin khung khi ảnh đang hiện sang `Failed` | t3f có lượt phát, không xin khung | WP-IMG i5 (R1) | i5 chờ t3b, t3f, t3g; WP-T3 không chờ i5 |
+| `Renderer::render` (`gpu/surface.rs:188`) | t3b thêm một lời gọi sau phép kiểm khung ẩn | #218 sửa cách xử lý khung lỗi ở cùng tệp | Bên sau rebase |
 | Ô tiến độ và `Queue::on_submitted_work_done` | t3c, `Gpu::submit_frame` (`gpu/context.rs:392`) | #195 bước pb1, mục 3.3.3: cùng cơ chế cho sổ pool | Một ô duy nhất trong `Gpu`. Bên merge trước giao ô; bên sau thêm sổ của mình vào chỗ rút và vào điều kiện đăng ký callback (còn byte chờ ở bất kỳ sổ nào, hoặc còn byte upload). Quy tắc rút: `note_completed` rồi một `maintain`. Ô giữ mốc lớn nhất (4.4) cho cùng kết quả với ghi từng báo, vì `note_completed` lấy max |
 | Hẹn bảo trì khi cửa sổ đứng yên | Không thêm (Q6) | #195 Q-P16 (a): chỉ cho sổ pool | Khi pb1 có, thêm điều kiện "sổ texture còn byte chờ" vào hẹn đó |
 | `about_to_wait` (`platform/mod.rs:471`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
 | Ngân sách kho: `texture_budget` (`gpu/context.rs:748`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |
-| `reclaim_textures` (`gpu/context.rs:803`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:556` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. f4 còn chờ ADR (#206) nên t3c nhiều khả năng tới trước |
+| `reclaim_textures` (`gpu/context.rs:803`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:556` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. ADR mà f4 chờ (#206) đã merge, nên không giả định t3c tới trước: bên sau rebase |
 | Một sổ chung texture và pool | Không làm | #195 để lại cho WP riêng sau pb2 | WP-T3 chỉ dùng sổ hiện có của kho |
 
-- **Giả định:** WP-T3 không cần #195 merge trước, và không cần mã nào của #193. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
+- **Giả định:** WP-T3 không cần mã nào của #195 hay #193. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
+- **Thứ tự với WP-IMG:** đã quyết (2026-12-22, theo ủy quyền) là i1–i4 merge trước WP-T3. Không bước nào của WP-T3 cần mã của WP-IMG, nên thứ tự
+  này không nằm trong `DEPS`; nếu t3b tới trước i2 thì i2 rebase theo cùng quy tắc ở bảng.
 - **Thứ tự đề xuất:** t3a, t3b, t3c trước pb1 nếu được. t3e và t3f không chạy song song với WP nào sửa `Context` hoặc
   `Commands`. #199 (WP-LAYER b4) sửa `gpu/context.rs`, `offscreen.rs`, `resource/mod.rs`: merge nó trước t3c rồi rebase. #206, #207, #208 là PR ADR khác; kế hoạch này không dựa vào chúng. PR ADR mà t3d chờ là PR riêng, nêu ở mục 9.
 
@@ -826,6 +859,23 @@ Bảng 3.3 không có cột byte upload: mô hình so nó giữa hai bên sau m�
   chúng. Nay mất device là `Err(DeviceLost)`; ba đột biến `lost_is_device`, `blocking_lost_is_device`, `no_renderer_is_lost` giữ ranh giới này.
 - `check_plan.py`: hai PR ngoài WP nằm trong đồ thị bước; t4b nằm trong danh sách hoãn. Không bước Beta nào được chờ bước hoãn, và test của bước hoãn
   không được tính cho tiêu chí Beta. Mỗi luật có ca self-test làm nó đỏ.
+
+### 14.6 Review Opus ở `56f03e5`
+
+| Phát hiện | Kiểm bằng mã | Sửa |
+|---|---|---|
+| A1 (chặn): kế hoạch nói khung cửa sổ không phân giải, WP-IMG đã merge nói có | Đúng: `Runner::dispatch_event` gọi `Renderer::render` ngay sau `App::event`, trước `about_to_wait` | D3; hàng P, PU, LP của "lần thử vẽ"; hàng mới PE, PV; ba đột biến `window_skips_settle`, `damage_before_settle`, `frame_drops_reports`; WP-IMG vào mục 10 |
+| A2: #199 không chặn t3c | Đúng | Mục 10 |
+| A3: "chưa có primitive nào hiện texture" sẽ sai sau i2 | Đúng | 4.2 mục 6 |
+| A4: 18 trên 50 neo lệch với `main` | Đúng | Gộp `main`, sửa neo trong văn và trong `ANCHORS` |
+| Nhỏ: #202, issue của t4b, khung ẩn | Đúng: #211 đã merge, issue #219 đã mở, `is_drawable` trả về trước khi chạm kho | Mục 13; WP-T4 mục 7; 3.3 |
+
+Chỗ đặt lời gọi khác đề xuất ở một điểm: chỉ đặt ở đầu `draw_frame` như S1 thì đủ cho WP-IMG nhưng không đủ cho L3, vì `Renderer::render` trả về
+sớm khi mất device (4.3).
+
+A1 lọt vì hợp đồng, `Machine` và `Oracle` cùng chép một câu sai, và không gì so kế hoạch này với kế hoạch khác. `check_plan.py` nay có
+`NEIGHBOURS`: các câu của `changes/WP-IMG.md` mà kế hoạch này dựa vào phải còn nguyên chữ. Nó báo khi bên kia **đổi**, không hiểu được nghĩa, và
+không biết một điểm chạm chưa được liệt kê.
 
 ## 15. Đã chạy
 

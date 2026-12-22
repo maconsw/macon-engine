@@ -30,6 +30,7 @@ STATES = {
     # Trạng thái phụ: chỉ có ở vài hàng, không nằm trong bảng trạng thái × thao tác.
     'E': ('window', [], 'bộ vẽ chưa có texture nào'),
     'PV': ('window', READY + [('update', 0, 'Validation')], 'cập nhật chờ đã hỏng `Validation`'),
+    'PE': ('window', [('create', 'Validation')], 'lần tạo chờ đã hỏng `Validation`, engine chưa phân giải'),
     'PC': ('window', READY + [UP] * CAP, 'đủ trần thao tác chờ'),
     'B': ('window', [NEW] * 3 + [TURN, FRAME], 'đầy ngân sách, không có byte chờ'),
     'BD': ('window', [NEW] * 3 + [TURN, FRAME, KILL], 'đầy ngân sách, byte chờ đủ bù, GPU chưa xong'),
@@ -78,7 +79,7 @@ T_IDLE_TURN = 'turn_without_a_renderer_sends_nothing'
 T_SILENT = 'destroy_while_pending_sends_no_event'
 T_LOST_EVENT = 'device_loss_reports_pending_textures_once'
 T_TURN_BYTES = 'turn_returns_finished_texture_bytes'
-T_TAKE = 'window_frame_takes_damage_without_settling'
+T_TAKE = 'window_attempt_settles_then_takes_damage'
 T_WINDOW_BYTES = 'window_gpu_returns_texture_bytes_without_waiting'
 T_DONE = 'completed_bytes_stay_pending_until_drained'
 T_POLL = 'create_polls_before_it_waits'
@@ -163,15 +164,16 @@ ROWS = [
     row('turn', 'L', out(None, LOST, 0, noted=YES), T_LOST_EVENT),
     row('turn', 'LP', out(None, LOST, 1, 1, noted=YES, event=FL), T_LOST_EVENT),
     row('turn', 'LD', out(None, LOST, pending=-SIZE, noted=YES), T_LOST_EVENT),
-    # Lần thử vẽ
-    row('frame', 'P PU', out(None, 'Pending', 0, -1, event='Ready'), T_TAKE),
+    # Lần thử vẽ: mọi máy chủ phân giải trước, rồi mới lấy damage (D3)
+    row('frame', 'P PU', out(None, 'Ready', 0, -1, event='Ready'), T_TAKE),
+    row('frame', 'PE PV', out(None, FV, 1, -1, event=FV), T_TAKE),
     row('frame', 'R', out(None, 'Ready', 0), T_TAKE),
     row('frame', 'F', out(None, FV, 0), T_TAKE),
     row('frame', 'D0 X', out(None, GONE), T_WINDOW_BYTES),
     row('frame', 'D', out(None, GONE, None, -1), T_WINDOW_BYTES),
     row('frame', 'DG', out(None, GONE, pending=-SIZE), T_WINDOW_BYTES),
     row('frame', 'L', out(None, LOST, 0, noted=YES), T_NOTED),
-    row('frame', 'LP', out(None, LOST, 0, -1, noted=YES, event=FL), T_NOTED),
+    row('frame', 'LP', out(None, LOST, 1, -1, noted=YES, event=FL), T_NOTED),
     row('frame', 'LD', out(None, LOST, None, -1, pending=-SIZE, noted=YES), T_NOTED),
     row('frame', 'Po', out(None, 'Ready', 0, -1, event='Ready'), T_RENDER),
     row('frame', 'Fo', out(None, FV, 1, -1, event=FV), T_RENDER),
