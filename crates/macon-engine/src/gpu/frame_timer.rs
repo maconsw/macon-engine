@@ -3,10 +3,11 @@
 //!
 //! Một vòng `FRAME_TIMER_SETS` bộ (query set, buffer resolve, buffer đọc về). Mỗi lần thử lấy một bộ
 //! rảnh, ghi timestamp đầu/cuối của từng render pass vào đó; resolve và chép sang buffer đọc về nằm trong
-//! encoder duy nhất của khung (WP-RT1 b3: một submit mỗi khung), rồi sau submit gọi `map_async`. Các lần thử sau gọi `device.poll(Poll)` (không
-//! chờ) và đọc những bộ đã map xong. Module này KHÔNG BAO GIỜ chờ GPU (không `PollType::Wait`):
-//! offscreen có số cùng lần thử chỉ vì bản thân nó đã chờ lúc đọc ảnh về. Cả vòng bận (GPU chậm hơn CPU
-//! nhiều khung) thì lần thử đó không được đo và pass của nó đếm vào `gpu_passes_untimed`.
+//! encoder duy nhất của khung (WP-RT1 b3: một submit mỗi khung), rồi sau submit gọi `map_async`. `submit` của
+//! các lần thử sau chạy callback map (không chờ), và cuối mỗi lần thử đọc những bộ đã map xong. Module này KHÔNG BAO GIỜ
+//! chờ GPU và không gọi `Device::poll` (xem [`FrameTimer::harvest`]): offscreen có số cùng lần thử chỉ vì bản thân nó
+//! đã chờ lúc đọc ảnh về. Cả vòng bận (GPU chậm hơn CPU nhiều khung) thì lần thử đó không được đo và pass của nó đếm vào
+//! `gpu_passes_untimed`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -307,13 +308,9 @@ impl FrameTimer {
             .sum()
     }
 
-    /// Thu mẫu đã sẵn sàng: `device.poll(Poll)` KHÔNG chờ, rồi đọc các bộ đã map xong và trả chúng về
-    /// rảnh. Không có bộ nào đang chờ thì không gọi `poll`.
-    pub(crate) fn harvest(&mut self, device: &wgpu::Device) -> Harvest {
-        if self.in_flight() == 0 {
-            return Harvest::default();
-        }
-        let _ = device.poll(wgpu::PollType::Poll);
+    /// Thu mẫu đã sẵn sàng: đọc các bộ đã map xong và trả chúng về rảnh. Không gọi `Device::poll`: `Queue::submit` của
+    /// wgpu tự chạy callback map của những submit đã xong, còn `poll` thì panic nếu fence báo mất device (Vulkan; W-7).
+    pub(crate) fn harvest(&mut self) -> Harvest {
         let mut ready = Vec::new();
         let mut failed = 0;
         for set in &mut self.sets {
@@ -444,6 +441,8 @@ mod tests {
     /// `window_gpu_has_no_blocking_timer` ở `context.rs`). Từ WP-RT1 b2 gồm cả kế hoạch khung và pool target
     /// (3.1), và quét cả tệp tới module test cuối tệp (`crate::gpu::non_test_lines`), không dừng ở
     /// `#[cfg(test)]` đầu tiên (vd. `draw.rs` có mục chỉ test ở đầu tệp).
+    ///
+    /// Cũng không được gọi `Device::poll` dạng nào (W-7): fence báo mất device thì wgpu panic trong `poll`.
     #[test]
     fn window_path_sources_never_wait_for_the_gpu() {
         for (name, source) in [
@@ -459,7 +458,7 @@ mod tests {
         ] {
             let code = crate::gpu::non_test_lines(source);
             assert!(code.len() > 20, "{name}: phần mã không test quá ngắn");
-            let forbidden = ["wait_indefinitely", concat!("PollType::", "Wait")];
+            let forbidden = ["wait_indefinitely", concat!("PollType::", "Wait"), ".poll("];
             for word in forbidden {
                 assert!(
                     !code.iter().any(|line| {
