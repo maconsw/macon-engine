@@ -24,6 +24,7 @@ RANDOM_RUNS = 500
 WORKERS = 8
 RANDOM_LEN = 40
 SEED = 20261222
+HOSTS = ('window', 'offscreen', 'headless')
 STRIDE = 1000  # tay cầm = số bộ vẽ * STRIDE + ô; bộ vẽ số 0 có tay cầm bằng số ô
 FOREIGN = STRIDE  # tay cầm ô 0 của bộ vẽ số 1
 FAIL_TO_ERR = {'OutOfMemory': 'Budget', 'Validation': 'Device', 'DeviceLost': 'Device'}
@@ -87,11 +88,46 @@ class DamageList:
         return out
 
 
+class Reports:
+    """Hàng báo cáo: huỷ để lại bia mộ, duyệt để bỏ khi bia mộ chiếm ít nhất nửa hàng. Mỗi báo cáo có số thứ tự: một lượt dừng
+    theo số đó, không theo số phần tử, vì nén giữa lượt làm số phần tử đổi."""
+
+    def __init__(self, lazy=False):
+        self.items, self.dead, self.seq, self.lazy = deque(), set(), 0, lazy
+
+    def push(self, i):
+        self.seq += 1
+        self.items.append((self.seq, i))
+
+    def remove(self, i):
+        self.dead.add(i)
+        self.shrink()
+
+    def shrink(self):
+        if self.dead and not self.lazy and 2 * len(self.dead) >= len(self.items):
+            self.items = deque((n, i) for n, i in self.items if i not in self.dead)
+            self.dead = set()
+
+    def pop(self, last):
+        """Báo cáo đầu tiên có số thứ tự tới `last`, hoặc None."""
+        while self.items and self.items[0][0] <= last:
+            i = self.items.popleft()[1]
+            if i in self.dead:
+                self.dead.remove(i)
+                continue
+            self.shrink()
+            return i
+        return None
+
+    def live(self):
+        return [i for _n, i in self.items if i not in self.dead]
+
+
 class Machine:
     def __init__(self, host='window', adapter=True, mut=None, rid=0):
         self.host, self.adapter, self.mut, self.rid = host, adapter, mut, rid
         self.renderer = host in ('window', 'offscreen')
-        self.tex, self.queue, self.damage = [], deque(), DamageList(lazy=mut == 'damage_never_compacts')
+        self.tex, self.queue, self.damage = [], Reports(mut == 'reports_never_compact'), DamageList(lazy=mut == 'damage_never_compacts')
         self.pending = []  # (byte, mốc) của texture đã huỷ
         self.issued = self.done = self.frames = self.waits = 0
         self.lost = self.noted = False  # đã mất; engine đã ghi nhận
@@ -141,7 +177,7 @@ class Machine:
             if t.fail and self.mut != 'failed_keeps_revision' or self.mut == 'ready_bumps':
                 self.bump(i)
             if not t.queued or self.mut == 'no_coalescing':
-                self.queue.append(i)
+                self.queue.push(i)
                 t.queued = True
 
     def slot(self, h):
@@ -178,6 +214,8 @@ class Machine:
         if self.used() + SIZE > self.budget and back and self.used() - back + SIZE <= self.budget:
             self.wait()
         if self.used() + SIZE > self.budget:
+            if self.mut == 'refused_drops_renderer':
+                self.renderer = self.host != 'headless' or len(self.tex) > 0
             return ('Err', 'Budget')
         self.tex.append(Tex(self.frames))
         i = len(self.tex) - 1
@@ -214,6 +252,8 @@ class Machine:
             return ('Err', 'InvalidHandle')
         t = self.tex[i]
         t.alive = False
+        if t.queued and self.mut not in ('destroy_keeps_report', 'event_after_destroy'):
+            self.queue.remove(i)
         self.pending.append((SIZE, self.issued + (0 if self.mut == 'early_release' else 1)))
         if t.born == self.frames and self.mut != 'destroy_always_records':  # sinh sau lần lấy damage trước: bỏ hết mục
             self.damage.remove(i, t.dmg)
@@ -263,10 +303,12 @@ class Machine:
         self.next_budget = b
 
     def frame(self):
-        """Lần thử vẽ: rút tiến độ, lấy damage, một submit có mốc. Offscreen còn phân giải và chờ GPU."""
+        """Lần thử vẽ: rút tiến độ, lấy damage, một submit có mốc. Offscreen và headless còn phân giải và chờ GPU; khung
+        đầu của headless dựng bộ vẽ."""
+        self.renderer = self.renderer or self.host == 'headless' and self.adapter
         if self.mut != 'frame_skips_drain':
             self.poll()
-        if self.host == 'offscreen':
+        if self.host != 'window':
             self.resolve()
         taken = self.damage.take()
         self.frames += 1
@@ -274,7 +316,7 @@ class Machine:
             t.dmg = 0
         if not self.lost and self.renderer:
             self.issued += 1
-            if self.host == 'offscreen':
+            if self.host != 'window':
                 self.done = self.issued
                 self.poll()
         return set(taken)
@@ -287,11 +329,9 @@ class Machine:
         self.resolve()
         if self.mut == 'turn_takes_damage':
             self.damage.take()
-        out, left = [], len(self.queue)
+        out, last = [], self.queue.seq
         stale = [t.status() for t in self.tex] if self.mut == 'event_status_is_stale' else None
-        while self.queue and (left > 0 or self.mut == 'drain_until_empty') and len(out) < 50:
-            left -= 1
-            i = self.queue.popleft()
+        while (i := self.queue.pop(self.queue.seq if self.mut == 'drain_until_empty' else last)) is not None:
             t = self.tex[i]
             t.queued = False
             if (not t.alive and self.mut != 'event_after_destroy') or t.out:
@@ -332,6 +372,13 @@ class Oracle:
     def where(self, *kinds):
         return [n for n, e in enumerate(self.log) if e.kind in kinds]
 
+    @fact
+    def drawn(self):
+        """Có bộ vẽ (H1): headless có từ lời gọi tạo hay khung đầu tiên, kể cả khi lời gọi đó rồi bị từ chối."""
+        if self.host == 'headless':
+            return self.adapter and bool(self.where('create', 'create_blocking', 'frame'))
+        return self.host != 'none'
+
     # --- mất device
     @fact
     def loss(self):
@@ -370,7 +417,7 @@ class Oracle:
         dead = self.death(i)
         for k in range(n + 1, len(self.log) if dead is None else dead):
             e = self.log[k]
-            if e.kind == 'turn' or e.kind == 'frame' and self.host == 'offscreen' or (
+            if e.kind == 'turn' or e.kind == 'frame' and self.host != 'window' or (
                     e.kind == 'update_blocking' and e.i == i and e.acc):
                 return k
         return None
@@ -429,7 +476,7 @@ class Oracle:
         if any(n >= dead for n in self.notes()) or any(e.wait for e in self.log[dead + 1:]):
             return True
         submit = next((n for n in self.where('frame') if n > dead and (lost is None or n < lost)), None)
-        if submit is None or self.host == 'offscreen':
+        if submit is None or self.host != 'window':
             return submit is not None
         done = next((n for n in self.where('gpu_done') if n > submit), None)
         return done is not None and any(e.kind in ('turn', 'frame') or e.short for e in self.log[done + 1:])
@@ -447,7 +494,7 @@ class Oracle:
     # --- lời gọi: tự quyết kết quả rồi ghi nhật ký
     def refusal(self, kind, i):
         """Lý do từ chối, theo thứ tự ưu tiên của mục 3; None là được nhận."""
-        drawn = self.host != 'headless' or len(self.ids()) > 0
+        drawn = self.drawn()
         dead = i is None or i not in self.ids() or self.death(i) is not None
         checks = [(self.host == 'none', 'Device')]
         if kind in ('create', 'create_blocking'):
@@ -500,7 +547,7 @@ class Run:
     def frozen(self):
         """Mọi thứ một lời gọi bị từ chối không được đổi (R1; byte chờ trả là ngoại lệ, so riêng)."""
         m = self.m
-        return [(t.alive, list(t.out), t.fail, t.rev, t.queued) for t in m.tex], list(m.queue), m.damage.live(), m.frames
+        return [(t.alive, list(t.out), t.fail, t.rev, t.queued) for t in m.tex], m.queue.live(), m.damage.live(), m.frames
 
     def call(self, kind, *args):
         before, held, notes = self.frozen(), self.m.used(), len(self.o.log)
@@ -561,6 +608,7 @@ class Run:
         m, o = self.m, self.o
         lost, records, damage = o.loss() is not None, m.damage.live(), o.damage()
         self.same('số texture', len(m.tex), len(o.ids()))
+        self.same('có bộ vẽ', m.renderer, o.drawn())
         last = max(o.where('frame'), default=-1)
         for i in o.ids():
             dead = o.death(i) is not None
@@ -576,14 +624,19 @@ class Run:
         self.same('byte', (SIZE * sum(t.alive for t in m.tex), sum(b for b, _ in m.pending)), (o.live(), o.pending()))
         self.same('ghi nhận mất device', m.noted, lost and bool(o.notes()))
         self.same('số lần chờ GPU', m.waits, sum(e.wait for e in o.log))
-        if len(m.queue) > len(m.tex):
-            raise Mismatch('hàng báo cáo lớn hơn số texture')
+        reports = m.queue.live()
+        if len(set(reports)) != len(reports) or any(o.death(i) is not None for i in reports):
+            raise Mismatch('báo cáo trùng hoặc của texture đã huỷ')  # vậy số báo cáo <= số texture CÒN SỐNG
+        if len(m.queue.items) > 2 * len(reports):
+            raise Mismatch('hàng báo cáo vật lý lớn hơn hai lần phần còn giữ')
 
 
 def actions(run):
     n = len(run.m.tex)
     out = [('frame',), ('gpu_done',), ('lose',), ('turn', None), ('turn', 'destroy_other'), ('turn', 'update_self'),
-           ('turn', 'block_other'), ('budget', SMALL), ('budget', BIG)]
+           ('turn', 'block_other'), ('budget', 0), ('budget', SMALL), ('budget', BIG)]
+    if not run.o.drawn():  # chưa có bộ vẽ thì chưa có device để mất hay việc để xong
+        out = [a for a in out if a[0] not in ('lose', 'gpu_done')]
     if n < 4:
         out += [('create', r) for r in (None, 'OutOfMemory', 'DeviceLost')]
         out += [('create_blocking', r) for r in (None, 'Validation', 'DeviceLost')]
@@ -716,7 +769,13 @@ HAND = [
         (UP, None), (UP, None), (UP, None), (TURN, ([(0, 'Ready')], 'Ready', 5, 4, 0)),
         (KILL, None), (TURN, ([], GONE, None, 0, 4)), (NEW, None), (('destroy', 1), None),
         (TURN, ([], GONE, None, 0, 8))]),
+    ('headless: tạo bị từ chối vẫn để lại bộ vẽ', 'headless', [  # Codex r3
+        (('budget', 0), (None, GONE)), (TURN, ([], GONE)), (NEW, (('Err', 'Budget'), GONE, None, 0, 0)),
+        (LOSE, (None, DEV, None, 0, 0)), (('update', 0, None), (DEV, DEV)), (NEW, (DEV, DEV, None, 0, 0))]),
+    ('headless: khung đầu dựng bộ vẽ', 'headless', [
+        (FRAME, (None, GONE)), (LOSE, (None, DEV)), (NEW, (DEV, DEV, None, 0, 0))]),
 ]
+CHURN = 40
 
 
 def hand_cases(mut=None):
@@ -728,12 +787,15 @@ def hand_cases(mut=None):
                 continue
             m = run.m
             kind, value = m.status(0)
+            run.same('trạng thái', (kind, value), run.o.call('status', 0))
             live, waiting = SIZE * sum(t.alive for t in m.tex), sum(b for b, _ in m.pending)
-            seen = (got if a[0] != 'frame' else None, value if kind == 'Ok' else (kind, value), m.tex[0].rev, live, waiting)
+            seen = (got if a[0] != 'frame' else None, value if kind == 'Ok' else (kind, value), m.tex[0].rev if m.tex else None, live,
+                    waiting)
             for g, w in zip(seen, want):
                 if w is not None and g != w:
                     raise Mismatch('ca viết tay "%s", bước %d: có %r, cần %r' % (name, n + 1, seen, want))
     foreign_case(mut)
+    churn_case(mut)
     m = Machine('headless', adapter=False, mut=mut)
     if m.status(0) != GONE:
         raise Mismatch('ca viết tay "truy vấn không tạo bộ vẽ"')
@@ -748,6 +810,20 @@ def foreign_case(mut=None):
         got = [m.update(other), m.update_blocking(other), m.status(other), m.destroy(other)]
         if got != [GONE] * 4 or m.status(own) != ('Ok', 'Ready') or m.tex[0].rev != 1:
             raise Mismatch('ca viết tay "tay cầm của bộ vẽ khác": %r' % got)
+
+
+def churn_case(mut=None):
+    """Codex r3: tạo blocking rồi huỷ, không lượt phát nào. Hàng báo cáo theo texture còn sống, không theo lịch sử."""
+    for host in HOSTS:
+        run = Run(host, mut)
+        run.step(('create_blocking', None))  # texture 0 sống suốt: hàng luôn còn một báo cáo thật
+        for i in range(1, CHURN + 1):
+            run.step(('create_blocking', None))
+            run.step(('destroy', i))
+            if len(run.m.queue.items) > 2:
+                raise Mismatch('ca viết tay "tạo rồi huỷ": %d báo cáo sau %d vòng' % (len(run.m.queue.items), i))
+        if run.step(TURN) != [(0, 'Ready')]:
+            raise Mismatch('ca viết tay "tạo rồi huỷ": sự kiện')
 
 
 class MachineSide:
@@ -874,7 +950,8 @@ MUTANTS = ['no_coalescing', 'event_after_destroy', 'drain_until_empty', 'event_s
            'damage_uncapped', 'damage_cap_plus_one', 'damage_never_compacts', 'destroy_always_records', 'early_release',
            'done_is_processed', 'frame_skips_drain', 'wait_before_poll', 'read_notes_loss', 'dead_destroy_notes_loss',
            'ready_bumps', 'failed_keeps_revision', 'last_failure', 'lost_is_ready', 'lost_overrides', 'resolve_at_call',
-           'blocking_leaks', 'blocking_err_rolls_back', 'refused_bumps', 'budget_now', 'query_creates', 'ignores_owner']
+           'blocking_leaks', 'blocking_err_rolls_back', 'refused_bumps', 'budget_now', 'query_creates', 'ignores_owner',
+           'destroy_keeps_report', 'reports_never_compact', 'refused_drops_renderer']
 
 
 def budget_cases():
@@ -917,7 +994,7 @@ def show(a):
 
 def killed(mut):
     """Phản ví dụ của đột biến: (chuỗi, sai lệch), hoặc None nếu nó sống. Chỉ `Mismatch` được tính."""
-    for host in ('window', 'offscreen'):
+    for host in HOSTS:
         seq = fuzz(host, 400, mut)[1]
         if seq:
             seq = shrink(host, seq, mut)
@@ -934,7 +1011,7 @@ def diag():
     """Gỡ lỗi: nhật ký ngắn nhất của mỗi loại lệch, thay vì dừng ở lệch đầu tiên."""
     rng, seen = random.Random(1), {}
     for n in range(1500):
-        run = Run(('window', 'offscreen')[n % 2])
+        run = Run(HOSTS[n % 3])
         try:
             for _ in range(12):
                 run.step(rng.choice(actions(run)))
@@ -952,20 +1029,19 @@ def need(ok, what):
 
 def check():
     """Các dòng kết quả; `Mismatch` khi có gì sai."""
-    lines, hosts = [], ('window', 'offscreen')
+    lines = []
     lines.append('hợp đồng: %d ô, Machine và Oracle khớp riêng từng ô' % contract_cells())
-    roots = len(actions(Run('window')))
     with ProcessPoolExecutor(WORKERS) as pool:
-        full = [[pool.submit(exhaustive, h, n, DEPTH) for n in range(roots)] for h in hosts]
-        rand = [pool.submit(fuzz, h, RANDOM_RUNS) for h in hosts]
+        full = [[pool.submit(exhaustive, h, n, DEPTH) for n in range(len(actions(Run(h))))] for h in HOSTS]
+        rand = [pool.submit(fuzz, h, RANDOM_RUNS) for h in HOSTS]
         dead = dict(zip(MUTANTS, pool.map(killed, MUTANTS)))
-    for host, f, r in zip(hosts, full, rand):
+    for host, f, r in zip(HOSTS, full, rand):
         total, events = (sum(x) for x in zip(*(g.result() for g in f)))
         lines.append('%s: %d chuỗi độ dài %d từ máy rỗng, %d sự kiện, 0 lệch' % (host, total, DEPTH, events))
         lines.append('%s: %d chuỗi ngẫu nhiên độ dài %d, %d sự kiện, 0 lệch' % (
             host, RANDOM_RUNS, RANDOM_LEN, r.result()[0]))
     hand_cases()
-    lines.append('ca viết tay: %d chuỗi, 2 ca tay cầm, đều đúng' % len(HAND))
+    lines.append('ca viết tay: %d chuỗi, 2 ca tay cầm, %d vòng tạo rồi huỷ, đều đúng' % (len(HAND), CHURN))
     budgets = budget_cases()
     for (label, mut), rows in budgets.items():
         if mut is None:

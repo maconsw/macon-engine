@@ -290,7 +290,9 @@ Bất biến sự kiện:
 ### 4.3 Hàng báo cáo và damage
 
 - `Textures` (`graphics/texture.rs`, thuần CPU) giữ hàng báo cáo: `resolve` (`:987`) ghi texture vào hàng nếu chưa có;
-  `next_report` lấy từng báo cáo theo 4.2 mục 4. Huỷ gỡ báo cáo bằng cùng cách bia mộ của `ByTexture`.
+  `next_report` lấy từng báo cáo theo 4.2 mục 4. Huỷ gỡ báo cáo bằng cùng cách bia mộ của `ByTexture`: số báo cáo ≤ số
+  texture **còn sống**, số phần tử vật lý ≤ 2 × số báo cáo, dù tạo rồi huỷ bao nhiêu lần mà không có lượt phát nào.
+  Nén có thể chạy giữa một lượt phát, nên E4 dừng theo **số thứ tự** của báo cáo cuối lúc bắt đầu lượt, không theo số phần tử.
 - `publish` tách hai: phân giải kết quả, và lấy damage.
 - **D1** Phân giải không lấy damage. Chỉ đầu một lần thử vẽ mới lấy.
 - **D2** Số mục damage còn giữ của một texture sống ≤ 1 + `MAX_OUTSTANDING_OPS`, dù không khung nào được vẽ. Khi huỷ:
@@ -389,69 +391,75 @@ Bất biến sự kiện:
 - `contract.py`: hậu điều kiện viết tay, nguồn của mọi bảng ở mục 3 và ở `changes/WP-T4.md`.
 - `Machine`: máy trạng thái tăng dần theo mục 4.
 - `Oracle`: chỉ giữ nhật ký các lời gọi và sự việc bên ngoài; tự quyết kết quả từng lời gọi và tính mọi đại lượng bằng định nghĩa
-  trên nhật ký. Nó không có hàng đợi, danh sách byte chờ hay cờ mất device, và bộ chạy không báo cho nó bước nội bộ nào.
+  trên nhật ký. Nó không có hàng đợi, danh sách byte chờ, cờ mất device hay cờ có bộ vẽ, và bộ chạy không báo cho nó bước nội bộ nào.
 
 `Machine` và `Oracle` được so với hợp đồng riêng rẽ, rồi so với nhau sau mỗi bước của mọi chuỗi. Ba bên do cùng người viết, nên
 một hiểu sai chung về ADR vẫn lọt.
 
 - **Hợp đồng:** mọi thao tác × mọi trạng thái chính có đúng một ô; thiếu hay trùng là lỗi.
-- **Vét cạn:** mọi chuỗi đúng 4 thao tác, từ máy rỗng, trên các thao tác của hàm `actions`: khung, GPU xong, mất device, bốn
-  kiểu lượt phát, hai mức ngân sách, huỷ; tạo với kết quả sạch, `OutOfMemory`, mất device giữa lời gọi; `create_blocking`
+- **Vét cạn:** mọi chuỗi đúng 4 thao tác, từ máy rỗng, ở cửa sổ, offscreen và headless (bắt đầu từ H0), trên các thao tác của
+  hàm `actions`: khung, GPU xong, mất device (hai việc này chỉ khi đã có bộ vẽ), bốn kiểu lượt phát, ba mức ngân sách, huỷ; tạo với kết quả sạch, `OutOfMemory`, mất device giữa lời gọi; `create_blocking`
   sạch, `Validation`, mất device; cập nhật sạch, `Validation`; `update_blocking` sạch, `OutOfMemory`, mất device. Các tổ hợp
   thao tác và lỗi khác, và chuỗi dài hơn, không nằm trong miền này.
 - **Ngẫu nhiên:** cùng tập thao tác, seed cố định.
 - **Chuỗi viết tay:** L2, L3, hai mốc của byte, E4 với hai texture, số sự kiện của V10, tay cầm chéo giữa hai bộ vẽ, bốn ca ngân
-  sách của ADR 0014 5.3.
+  sách của ADR 0014 5.3, bộ vẽ headless còn lại sau lần tạo bị từ chối, tạo rồi huỷ liên tục không có lượt phát.
 - **Đột biến** của `Machine`: chỉ tính là bị bắt khi phép so báo sai lệch; ngoại lệ khác làm cả lượt kiểm hỏng.
 
 <!-- gen:model -->
 ```text
 hợp đồng: 146 ô, Machine và Oracle khớp riêng từng ô
-window: 109161 chuỗi độ dài 4 từ máy rỗng, 28184 sự kiện, 0 lệch
-window: 500 chuỗi ngẫu nhiên độ dài 40, 1295 sự kiện, 0 lệch
-offscreen: 109161 chuỗi độ dài 4 từ máy rỗng, 28184 sự kiện, 0 lệch
-offscreen: 500 chuỗi ngẫu nhiên độ dài 40, 1300 sự kiện, 0 lệch
-ca viết tay: 20 chuỗi, 2 ca tay cầm, đều đúng
+window: 131056 chuỗi độ dài 4 từ máy rỗng, 31336 sự kiện, 0 lệch
+window: 500 chuỗi ngẫu nhiên độ dài 40, 1190 sự kiện, 0 lệch
+offscreen: 131056 chuỗi độ dài 4 từ máy rỗng, 31336 sự kiện, 0 lệch
+offscreen: 500 chuỗi ngẫu nhiên độ dài 40, 1186 sự kiện, 0 lệch
+headless: 114938 chuỗi độ dài 4 từ máy rỗng, 30396 sự kiện, 0 lệch
+headless: 500 chuỗi ngẫu nhiên độ dài 40, 1217 sự kiện, 0 lệch
+ca viết tay: 22 chuỗi, 2 ca tay cầm, 40 vòng tạo rồi huỷ, đều đúng
 ngân sách, cửa sổ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
 ngân sách, headless, chưa có bộ vẽ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
 damage, 20000 texture và 80000 cập nhật một texture: duyệt 1.22 mục mỗi mục ghi (nén ngay: 16.40)
-đột biến: 27/27 bị bắt
+đột biến: 30/30 bị bắt
 ```
 <!-- /gen -->
 
 <!-- gen:mutants -->
 | Đột biến | Phản ví dụ đã rút gọn | Sai lệch |
 |---|---|---|
-| `no_coalescing` | `window: create_blocking → create_blocking → update_blocking(1)` | hàng báo cáo lớn hơn số texture |
-| `event_after_destroy` | `window: create_blocking → create → turn(destroy_other)` | sự kiện |
+| `no_coalescing` | `window: create(OutOfMemory) → create → turn(block_other) → update_blocking(1, OutOfMemory)` | báo cáo trùng hoặc của texture đã huỷ |
+| `event_after_destroy` | `window: create_blocking(Validation)` | báo cáo trùng hoặc của texture đã huỷ |
 | `drain_until_empty` | `window: create → turn(update_self)` | sự kiện |
 | `event_status_is_stale` | `ca viết tay` | trạng thái sự kiện |
 | `turn_takes_damage` | `window: create → turn(block_other)` | damage chờ |
-| `damage_uncapped` | `window: create_blocking → create_blocking → turn(block_other) → update(1, Validation) → update_blocking(1, OutOfMemory)` | damage của texture vượt trần |
-| `damage_cap_plus_one` | `window: create_blocking → create → turn(block_other) → update(1, Validation) → update(1, Validation) → turn` | damage của texture vượt trần |
-| `damage_never_compacts` | `window: create → destroy(0)` | damage vật lý lớn hơn hai lần phần còn giữ |
-| `destroy_always_records` | `window: create_blocking → create → turn(destroy_other)` | damage chờ |
-| `early_release` | `window: create_blocking → create → turn(destroy_other) → frame` | byte |
+| `damage_uncapped` | `window: create_blocking → create → update_blocking(1) → turn(update_self) → update(1) → turn(update_self)` | damage của texture vượt trần |
+| `damage_cap_plus_one` | `window: create_blocking → create → update_blocking(1) → turn(update_self) → update(1) → turn(update_self)` | damage của texture vượt trần |
+| `damage_never_compacts` | `window: create_blocking(Validation)` | damage vật lý lớn hơn hai lần phần còn giữ |
+| `destroy_always_records` | `window: create_blocking(Validation)` | damage chờ |
+| `early_release` | `window: create_blocking(Validation) → frame` | byte |
 | `done_is_processed` | `window: create_blocking(Validation) → frame → gpu_done` | byte |
-| `frame_skips_drain` | `window: lose → frame` | ghi nhận mất device |
-| `wait_before_poll` | `window: create(OutOfMemory) → create_blocking(Validation) → create_blocking → frame → gpu_done → create(OutOfMemory)` | số lần chờ GPU |
-| `read_notes_loss` | `window: create_blocking → lose` | ghi nhận mất device |
-| `dead_destroy_notes_loss` | `window: lose → destroy(3)` | ghi nhận mất device |
-| `ready_bumps` | `window: create → turn(update_self)` | revision |
-| `failed_keeps_revision` | `window: create → create_blocking → create → update_blocking(2, DeviceLost)` | revision |
-| `last_failure` | `window: create_blocking → create_blocking → update(1, Validation) → update_blocking(1, OutOfMemory)` | update_blocking |
-| `lost_is_ready` | `window: create → create(DeviceLost) → turn(update_self)` | trạng thái sự kiện |
-| `lost_overrides` | `window: create_blocking(Validation) → create(OutOfMemory) → create(OutOfMemory) → update_blocking(2, DeviceLost)` | update_blocking |
-| `resolve_at_call` | `window: create` | trạng thái |
+| `frame_skips_drain` | `window: create(OutOfMemory) → destroy(0) → frame → gpu_done → frame` | byte |
+| `wait_before_poll` | `window: create(OutOfMemory) → create(OutOfMemory) → budget(8) → create → turn(destroy_other) → create_blocking` | byte |
+| `read_notes_loss` | `window: create(OutOfMemory) → lose` | ghi nhận mất device |
+| `dead_destroy_notes_loss` | `window: create_blocking(Validation) → create(DeviceLost) → destroy(0)` | byte |
+| `ready_bumps` | `window: create_blocking` | revision |
+| `failed_keeps_revision` | `window: create(OutOfMemory) → turn(block_other)` | revision |
+| `last_failure` | `window: create_blocking → update(0, Validation) → update_blocking(0, OutOfMemory)` | update_blocking |
+| `lost_is_ready` | `window: create → lose → turn(block_other)` | trạng thái sự kiện |
+| `lost_overrides` | `window: create(OutOfMemory) → lose → turn` | trạng thái sự kiện |
+| `resolve_at_call` | `window: create(OutOfMemory)` | trạng thái |
 | `blocking_leaks` | `window: create_blocking(Validation)` | trạng thái |
-| `blocking_err_rolls_back` | `window: create → create_blocking → create → update_blocking(2, DeviceLost)` | revision |
-| `refused_bumps` | `window: create → update(0) → update(0) → update_blocking(0)` | bị từ chối mà đổi trạng thái |
-| `budget_now` | `window: create_blocking → budget(8) → create_blocking → turn(block_other) → budget(12) → create_blocking` | create_blocking |
-| `query_creates` | `ca viết tay` | ca viết tay "truy vấn không tạo bộ vẽ" |
+| `blocking_err_rolls_back` | `window: create(OutOfMemory) → create → update_blocking(1, OutOfMemory)` | revision |
+| `refused_bumps` | `window: create → create_blocking → create → update(2, Validation) → update(2, Validation) → update(2)` | bị từ chối mà đổi trạng thái |
+| `budget_now` | `window: budget(0) → turn(update_self) → budget(8) → create_blocking(Validation)` | create_blocking |
+| `query_creates` | `ca viết tay` | có bộ vẽ |
 | `ignores_owner` | `ca viết tay` | ca viết tay "tay cầm của bộ vẽ khác" |
+| `destroy_keeps_report` | `window: create_blocking(Validation)` | báo cáo trùng hoặc của texture đã huỷ |
+| `reports_never_compact` | `window: create_blocking(Validation)` | hàng báo cáo vật lý lớn hơn hai lần phần còn giữ |
+| `refused_drops_renderer` | `headless: budget(0) → turn(destroy_other) → create` | có bộ vẽ |
 <!-- /gen -->
 
-Mô hình thu nhỏ: trần thao tác chờ là 3, tối đa 4 texture cùng cỡ, ngân sách 2 hoặc 3 texture. Nó không mô tả: panic trong
+Mô hình thu nhỏ: trần thao tác chờ là 3, tối đa 4 texture cùng cỡ (trừ chuỗi tạo rồi huỷ), ngân sách 0, 2 hoặc 3 texture. Nó không mô tả:
+headless thiếu adapter ngoài lời gọi truy vấn, `run` trả lỗi khi khung vượt ngân sách, panic trong
 `apply` (mô hình Rust của WP-T2 đã phủ), dùng lại ô với thế hệ mới (test của `resource/table.rs`), `flush_resources`, trần
 upload, hết hạn chờ GPU, thứ tự với hẹn giờ, luồng.
 
