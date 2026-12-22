@@ -243,7 +243,7 @@ Lỗi chia hai loại: **(A) lỗi CPU, trả ngay trong `Result` của lời g�
 
   (Người soạn thêm) Nhiều thao tác trên một texture: lỗi của thao tác hỏng đầu tiên theo thứ tự nhận (`Textures::resolve`, `graphics/texture.rs:987`).
 
-- **Trong lúc chưa có GPU (sửa 5, đề xuất; ADR 0014 9.13):** từ khi thả bộ vẽ cũ tới `GpuRestored`, và sau `GpuUnavailable`: tạo, cập nhật và hàm đọc ⇒ `Err(DeviceLost)`; `destroy_texture` ⇒ `Ok`; `max_texture_dimension` ⇒ `None`. Không dùng hàng "`Context` không có bộ vẽ ⇒ `Device`" của bảng cho ca này. `TextureStatus(Failed(DeviceLost))` của texture còn thao tác chờ phải được phát **trước** khi thả bộ vẽ cũ. Sau `GpuRestored`, handle cũ ⇒ `InvalidHandle` (QĐ-6).
+- **Trong lúc chưa có GPU (sửa 5, đề xuất; ADR 0014 9.13):** từ khi thả bộ vẽ cũ tới `GpuRestored`, và sau `GpuUnavailable`: tạo, cập nhật và hàm đọc ⇒ `Err(DeviceLost)`; `destroy_texture` ⇒ `Ok`; `max_texture_dimension` ⇒ `None`. Không dùng hàng "`Context` không có bộ vẽ ⇒ `Device`" của bảng cho ca này. Headless cũng vậy: quy tắc tạo bộ vẽ lười ở lời gọi tài nguyên đầu tiên chỉ áp khi lượt chạy **chưa từng** có bộ vẽ. Trong lúc phục hồi và ở Ngừng, lời gọi tài nguyên **không** tạo bộ vẽ; chỉ lịch thử của ADR 0014 9.13.3 tạo. `TextureStatus(Failed(DeviceLost))` của texture còn thao tác chờ phải được phát **trước** khi thả bộ vẽ cũ. Sau `GpuRestored`, handle cũ ⇒ `InvalidHandle` (QĐ-6).
 
 - Thêm `Error::Unsupported` cho tổ hợp định dạng/loại không hỗ trợ là cộng thêm (enum `#[non_exhaustive]`). Chỉ xét khi có định dạng thứ hai (Q10).
 
