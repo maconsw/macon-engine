@@ -24,7 +24,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `test_proctree.py` | thu hồi cả cây: logic Job Object với `JobApi` giả, cây ba cấp thật trên POSIX (trung gian đã thoát, cháu còn sống), lần chạy và build quá hạn, chèn lỗi vét cạn theo bảng trạng thái (mục 3.3), đột biến của cơ chế; kiểm tay Windows (mục 7, bước 6) |
 | `test_sysquery.py` | tiêm lỗi vào từng chỗ hỏi trạng thái bằng lệnh ngoài, đột biến của các phép kiểm |
 | `test_gpulock.py` | bảng trạng thái khoá × điểm kiểm, mô hình tham chiếu ngẫu nhiên, đột biến, gpu-run.sh giả với `ps` thật |
-| `test_session.py` | `session.sh` với `python`, `git`, `sleep`, gpu-run.sh giả: thứ tự, đối số, dừng khi bước bất kỳ lỗi |
+| `test_session.py` | `session.sh` với lệnh giả: thứ tự, đối số, từng tiêu chí của bước 1-5, dừng và hoàn tác khi lỗi hay có tín hiệu, khoá của lượt khác; bước 0-5 với kit thật trong repo tạm |
 | `test_provenance.py` | repo git nhỏ: ca cây bẩn bắt buộc, mô hình tham chiếu ngẫu nhiên của `git status`, đột biến |
 
 ## 1. Điều gì đo, điều gì kết luận
@@ -181,8 +181,8 @@ Parser cưỡng chế phần của bước 6 [tree.gate]: `--gauge`, `--run`, `-
 - các giờ theo thứ tự: `TREE_META started` ≤ `TREE_CHECK_ALL ended` ≤ `LEFTOVER_ALL started` ≤ `LEFTOVER_ALL ended` ≤ giờ
   bắt đầu của mọi log, kể cả thước đo (tức cả hai lệnh của bước 6 xong trước mọi số đo).
 
-SHA-256 của tệp này nằm ở cuối dòng `VERDICT=` (`tree_check=`). Điều parser KHÔNG cưỡng chế được: bước 0-5 (người chạy đối
-chiếu và lưu đầu ra), và việc tệp không bị viết hay sửa tay (văn bản không có chữ ký). Log giả (`--allow-fake`) không cần
+SHA-256 của tệp này nằm ở cuối dòng `VERDICT=` (`tree_check=`). Điều parser KHÔNG cưỡng chế được: bước 0-5 (`session.sh`,
+mục 3.5, hay người chạy đối chiếu và lưu đầu ra), và việc tệp không bị viết hay sửa tay (văn bản không có chữ ký). Log giả (`--allow-fake`) không cần
 tệp này vì số của nó không bao giờ là kết quả.
 
 ### 3.1 Thử trọn quy trình bằng dữ liệu giả (không GPU, không khoá, ~2 phút)
@@ -476,16 +476,37 @@ dòng lệnh của chúng ⇒ `no_table`):
 bash <worktree>/changes/WP-PATH-perf-rtx/session.sh <worktree> <results> <pm-tools>/gpu-run.sh <gpu-logs>
 ```
 
-- Thứ tự: lượt giả P1 dưới gpu-run.sh (như bước 3 mục 7) → bước 6 → thước đo → P1 → nghỉ 5 phút → P2 → `--verdict`. Mỗi lượt
-  được parser đọc ngay sau khi xong.
+- Thứ tự: bước 0-6 của kịch bản kiểm (mục 7) → thước đo → P1 → nghỉ 5 phút → P2 → `--verdict`. Mỗi lượt được parser đọc ngay
+  sau khi xong. Cả buổi ở cùng một commit, nên đủ cổng chấp nhận (cuối mục 3.0) mà không chạy tay kịch bản trước.
+- Mỗi bước kiểm in `ĐẠT bước <k>` hay `KHÔNG ĐẠT bước <k>`, theo đúng tiêu chí ghi ở mục 7:
+
+  | bước | script tự kiểm |
+  |---|---|
+  | 0 | `git status` rỗng (trước khi tạo thư mục kết quả; bẩn ⇒ mã 2) |
+  | 1 | mã 2; `ps_pid` là số; có dòng `chain`; `code=absent` hay `code=other` |
+  | 2 | `GPU_EXIT=0`; `code=ok`; `ps_pid` là số; đúng một dòng `chain` của gpu-run.sh với tên lượt |
+  | 3 | `GPU_EXIT=0`; `tree_clean`, `head`, `tree`, `workload`, `rustc`, `cargo`, `lock_tag`; đúng 7 `LOCK_CHECK` đúng thứ tự; `RTX_END status=ok`; parser in `FAKE`, mã 7 hay 8 |
+  | 4 | ba lần mã 8 với đúng mục bẩn (`??`, `??`, `SW`), không tệp nào được ghi; sau đó cờ đã bỏ, cây sạch lại |
+  | 5 | xoá khoá khi tiến trình giả đang chạy ⇒ lượt giả kết thúc trong ≤ 10 s ("vài giây" của mục 7), `GPU_EXIT=10`, `RTX_STOP code=10`, `during_adapter` hay `during_r0_0` với `[lock:absent]` hay `[lock:other]`, `LEFTOVER_ALL none` |
+  | 6 | hai lệnh mã 0; parser kiểm lại từng dòng của `tree-check.txt` [tree.gate] |
+
+- **Bước 5 tự động.** Script chạy gpu-run.sh ở nền với lượt giả ngủ 30 s, chờ (≤ 120 s) tới khi khoá là của lượt đó VÀ
+  `sysquery.py fake` thấy tiến trình giả, rồi mới xoá khoá. Khoá chỉ bị xoá khi nội dung ghi đúng tên lượt (có giờ của buổi) và đúng
+  pid của gpu-run.sh mà script vừa tạo, đọc ngay trước khi xoá. Có tiến trình giả từ trước ⇒ KHÔNG ĐẠT, không đụng tới nó.
+- **Khoá đang do lượt khác giữ thì dừng**: trước mỗi lần gọi gpu-run.sh, tệp khoá đã có ⇒ mã 1, không chờ, không xoá. Lượt khác lấy
+  khoá đúng giữa phép kiểm này và gpu-run.sh thì gpu-run.sh chờ (ở bước 5: dừng sau 120 s). Đường dẫn khoá đọc từ dòng
+  `export MACON_GPU_LOCK=` của gpu-run.sh; không đọc được ⇒ mã 2.
+- **Hoàn tác** trên mọi đường ra, kể cả Ctrl+C: xoá tệp thử và bỏ cờ `skip-worktree` của bước 4 (chỉ khi chính script đã đặt); ở
+  bước 5, báo gpu-run.sh nền dừng, xoá khoá nếu là của nó, chờ nó thoát (đóng cửa sổ Git Bash: gpu-run.sh thoát ngay và trả khoá,
+  driver tự dừng vài giây sau). Bị dừng cứng (mất điện, đóng tiến trình bash bằng Task
+  Manager) thì không hoàn tác được: chạy `git status` và `git ls-files -v Cargo.lock` (phải là `H`).
 - Bước nào lỗi thì dừng ngay, mã 1 (`DỪNG: ...`), kể cả thước đo `FAIL` và parser mã 1 (số tất định lệch). Đối số sai hay cây
-  bẩn: mã 2, chưa chạy gì. Script không dừng tiến trình nào, không xoá gì, không chạy ca hết bộ nhớ, không chạy tiếp từ giữa
-  chừng: chạy lại là một buổi mới. Khoá đang do lượt khác giữ thì gpu-run.sh chờ (không hạn).
+  bẩn: mã 2, chưa chạy gì. Script không đụng tiến trình, khoá hay tệp nào không do nó tạo, không chạy ca hết bộ nhớ, không chạy
+  tiếp từ giữa chừng: chạy lại là một buổi mới.
 - Bốn đường dẫn phải tuyệt đối, dạng `/x/...`, chỉ gồm chữ, số và `. _ / + -`.
-- Kết quả ở `<results>/pathb9-rtx-<giờ>/`: `session.log`, `tree-check.txt`, `fake/`, `real/`; log của gpu-run.sh ở
-  `<gpu-logs>/gpu-pathb9-rtx-<giờ>-{fake,p1,p2}.log`.
-- KHÔNG thay bước 1, 2, 4, 5 của kịch bản kiểm tay (mục 7): cổng chấp nhận vẫn đòi đủ 7 bước, chạy chúng trước buổi đo.
-- Script CHƯA chạy thật lần nào: chỉ kiểm cú pháp và test giả lập trên home1.
+- Kết quả ở `<results>/pathb9-rtx-<giờ>/`: `session.log` (toàn bộ đầu ra), `step<k>*.txt`, `tree-check.txt`, `fake/`, `real/`; log của
+  gpu-run.sh ở `<gpu-logs>/gpu-pathb9-rtx-<giờ>-{lockcheck,fake,watch,p1,p2}.log`.
+- Script CHƯA chạy thật lần nào trên Windows: chỉ kiểm cú pháp và test trên home1 (lệnh giả, và bước 0-5 với kit thật trên POSIX).
 
 ## 4. Log thô và cách đo tải
 
@@ -672,6 +693,9 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   hỏi tiến trình như mục 3.3; bước 6 CHƯA chạy, không được coi là đã kiểm. Riêng truy vấn của `sysquery.py` (PowerShell,
   `tasklist`; chỉ đọc danh sách tiến trình) đã chạy thử trên máy dev 2026-12-22, cả ca `Get-CimInstance` lỗi.
   Parser từ chối báo số của log thật khi thiếu bằng chứng bước 6 (cổng chấp nhận, cuối mục 3.0).
+
+  `session.sh` (mục 3.5) tự chạy cả 7 bước dưới trước khi đo và dừng khi một bước không đạt; phần dưới là bản chạy tay, và là
+  nơi ghi tiêu chí.
 
   Kịch bản cho PM (bước PM, cần chủ dự án cho phép dùng máy dev; không cần GPU: mọi bước dùng `--fake`). Chạy trong Git
   Bash, từ `<worktree>` ở đúng commit sẽ đo, tuần tự. Chỗ giữ chỗ như mục 3, thêm: `<pm>` là thư mục chứa `gpu.lock`
@@ -864,8 +888,11 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   đúng kết quả "không chắc" của nó, và phải trả lời đúng khi không lỗi; 16 bảng mã 0 thiếu dấu hiệu dương hay sai dạng; các
   dạng lỗi của `ask` với tiến trình con thật; một tiến trình thật còn sống rồi đã chết. 20 đột biến phải bị bắt. Trên Windows
   thêm ca `Get-CimInstance` lỗi thật; trên home1 kịch bản PowerShell chỉ được kiểm bằng chữ và đầu ra giả.
-- `test_session.py`: `session.sh` thật với lệnh giả ghi lại lời gọi: đúng thứ tự và đối số, mỗi lời gọi lỗi ⇒ dừng ngay sau nó,
-  gpu-run.sh thoát 0 mà `GPU_EXIT` khác 0 hay không có log ⇒ dừng, đối số sai hay cây bẩn ⇒ mã 2 và chưa chạy gì.
+- `test_session.py`: `session.sh` thật với lệnh giả ghi lại lời gọi: đúng thứ tự và đối số; mỗi lời gọi lỗi, hay thoát 0 ở chỗ phải
+  bị từ chối ⇒ dừng; đầu ra sai ở từng tiêu chí của bước 1-5 ⇒ `KHÔNG ĐẠT` ở đúng bước đó; khoá của lượt khác (có từ trước, lấy
+  trước lượt nền, thay ngay trước khi xoá) còn nguyên; SIGINT/SIGTERM/SIGHUP ở bước 4, 5 ⇒ tệp thử, cờ, khoá và lượt nền không
+  còn; hai đột biến (xoá khoá không xét chủ, không hoàn tác) phải bị bắt; đối số sai hay cây bẩn ⇒ mã 2 và chưa chạy gì. Bước 0-5
+  còn chạy với `run.py`, `parse.py`, `sysquery.py`, `git`, `ps` thật trong một repo tạm (gpu-run.sh, `rustc`, `cargo` giả).
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,
