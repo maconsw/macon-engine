@@ -149,6 +149,9 @@ class AdapterRefusalTest(unittest.TestCase):
 
 
 class SourceRulesTest(unittest.TestCase):
+    def test_kit_hash_covers_every_python_file(self):
+        self.assertEqual(K.KIT_FILES, sorted(n for n in os.listdir(HERE) if n.endswith(".py")))
+
     def read(self, name):
         with open(os.path.join(HERE, name), encoding="utf-8") as f:
             return f.read()
