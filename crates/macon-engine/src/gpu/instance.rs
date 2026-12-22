@@ -1,7 +1,7 @@
 //! Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.
 
 use crate::display_list::RectPrimitive;
-use crate::geometry::Color;
+use crate::geometry::{Color, Rect};
 use crate::resource::FLOATS_PER_QUAD;
 
 /// Đổi một kênh sRGB sang tuyến tính.
@@ -22,7 +22,30 @@ pub(super) fn linear_rgba(color: Color) -> [f32; 4] {
     ]
 }
 
-/// Dữ liệu instance của một hình, đã đổi dp -> pixel vật lý (chỗ đổi đơn vị duy nhất của hình).
+/// Mép hình nằm ngoài đích quá khoảng này (px, cộng bán kính và viền) thì được kéo về đúng khoảng này. Bằng miền
+/// của hình có bóng (`shadow::plan_shadow`), nên hình có bóng được vẽ luôn giữ nguyên toạ độ.
+const FAR_PX: f32 = 32_768.0;
+
+/// Gốc và cỡ (px) của hình trên một trục của đích dài `extent` px. Shader tính khoảng cách tới mép qua tâm hình bằng
+/// `f32`: hình dài từ 2^23 px làm mất phần lẻ của tâm pixel và mép bị mờ (#238), nên mép xa hơn `margin` ngoài đích
+/// được kéo về `margin`. `margin` lớn hơn bán kính cộng viền thì không pixel nào của đích đổi màu. Hình có hai mép
+/// trong khoảng đó, và gốc không hữu hạn, giữ nguyên.
+fn axis_px(start: f32, length: f32, scale: f32, extent: u32, margin: f32) -> (f32, f32) {
+    let (x, w) = (start * scale, length.max(0.0) * scale);
+    let (low, high) = (-margin, extent as f32 + margin);
+    if (x >= low && x + w <= high) || !start.is_finite() || !margin.is_finite() {
+        return (x, w);
+    }
+    // `f64`: tích và tổng của toạ độ `f32` hữu hạn không tràn.
+    let (low, high) = (f64::from(low), f64::from(high));
+    let x0 = f64::from(start) * f64::from(scale);
+    let x1 = x0 + f64::from(length.max(0.0)) * f64::from(scale);
+    let x0 = x0.clamp(low, high) as f32;
+    (x0, (x1.clamp(low, high) - f64::from(x0)) as f32)
+}
+
+/// Dữ liệu instance của một hình, đã đổi dp -> pixel vật lý (chỗ đổi đơn vị duy nhất của hình), mép ở rất xa đích
+/// được kéo về gần ([`axis_px`]).
 /// `params` = [bán kính, độ dày viền, rộng viewport, cao viewport]; viewport nằm trong instance
 /// để pipeline không cần bind group.
 pub(super) fn rect_instance(
@@ -43,11 +66,17 @@ pub(super) fn rect_instance_filled(
     let border_color = rect.border.map_or(fill, |b| b.color);
     let [fr, fg, fb, fa] = linear_rgba(fill);
     let [br, bg, bb, ba] = linear_rgba(border_color);
+    let radius = rect.effective_corner_radius() * scale;
+    let border_width = rect.effective_border_width() * scale;
+    let margin = FAR_PX + radius + border_width;
+    let Rect { origin, size } = rect.rect;
+    let (x, w) = axis_px(origin.x, size.width, scale, viewport.0, margin);
+    let (y, h) = axis_px(origin.y, size.height, scale, viewport.1, margin);
     [
-        rect.rect.origin.x * scale,
-        rect.rect.origin.y * scale,
-        rect.rect.size.width.max(0.0) * scale,
-        rect.rect.size.height.max(0.0) * scale,
+        x,
+        y,
+        w,
+        h,
         fr,
         fg,
         fb,
@@ -56,8 +85,8 @@ pub(super) fn rect_instance_filled(
         bg,
         bb,
         ba,
-        rect.effective_corner_radius() * scale,
-        rect.effective_border_width() * scale,
+        radius,
+        border_width,
         viewport.0 as f32,
         viewport.1 as f32,
     ]
@@ -88,7 +117,7 @@ mod tests {
 
     #[test]
     fn rect_instance_converts_dp_to_physical_once() {
-        use crate::geometry::{Point, Rect, Size};
+        use crate::geometry::{Point, Size};
         let prim = RectPrimitive::new(
             Rect::new(Point::new(10.0, 20.0), Size::new(100.0, 40.0)),
             Color::WHITE,
@@ -102,9 +131,40 @@ mod tests {
         assert_eq!(&data[12..16], &[12.0, 3.0, 1200.0, 800.0]);
     }
 
+    /// Hình trong khoảng [`FAR_PX`] quanh đích là đúng tích `dp · scale`, từng bit; xa hơn thì chỉ mép ở xa bị kéo.
+    #[test]
+    fn only_edges_far_outside_the_target_are_pulled_in() {
+        for (start, length) in [(0.1_f32, 7.3), (-20_000.7, 40_001.3), (26_000.0, 5.1)] {
+            for scale in [1.0_f32, 1.25] {
+                let got = axis_px(start, length, scale, 300, FAR_PX);
+                let want = (start * scale, length * scale);
+                assert_eq!(
+                    (got.0.to_bits(), got.1.to_bits()),
+                    (want.0.to_bits(), want.1.to_bits())
+                );
+            }
+        }
+        let far = FAR_PX;
+        assert_eq!(
+            axis_px(10.5, 1e10, 1.0, 300, far),
+            (10.5, 300.0 + far - 10.5)
+        );
+        assert_eq!(
+            axis_px(-24_000_000.0, 24_000_200.0, 1.0, 300, far),
+            (-far, far + 200.0)
+        );
+        assert_eq!(
+            axis_px(-f32::MAX, f32::INFINITY, 2.0, 300, far),
+            (-far, 300.0 + 2.0 * far)
+        );
+        // Hẳn ngoài đích: vẫn ngoài đích.
+        assert_eq!(axis_px(1e10, 5.0, 1.0, 300, far), (300.0 + far, 0.0));
+        assert!(axis_px(f32::NAN, 5.0, 1.0, 300, far).0.is_nan());
+    }
+
     #[test]
     fn rect_without_border_uses_fill_as_border_color() {
-        use crate::geometry::{Point, Rect, Size};
+        use crate::geometry::{Point, Size};
         let prim = RectPrimitive::new(
             Rect::new(Point::new(0.0, 0.0), Size::new(10.0, 10.0)),
             Color::new(0.5, 0.5, 0.5, 0.5),
