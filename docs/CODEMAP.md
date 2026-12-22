@@ -451,7 +451,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GeometryBuilder for Collector` (`src/graphics/path.rs:997`): `add_triangle`
   - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1010`): `add_fill_vertex`
   - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1019`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:1473`): `from`
+  - `From<Error> for Stop` (`src/graphics/path.rs:1472`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:192`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:608`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`

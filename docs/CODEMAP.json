@@ -6317,11 +6317,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1473,
+          "line": 1472,
           "methods": [
             {
               "class": "production",
-              "line": 1474,
+              "line": 1473,
               "name": "from",
               "vis": ""
             }

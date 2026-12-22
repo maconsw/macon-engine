@@ -1071,9 +1071,8 @@ impl Path {
     /// Từ WP-PATH b2 cũng trả `Err(Budget)` khi công ước lượng vượt [`U_PATH`] đơn vị, khi số cặp xa vượt
     /// [`MAX_CROSSING_PAIRS`] (4.096, trước là 65.536 cặp tính cả cặp kề nhau) và khi số bước làm phẳng ước lượng
     /// vượt [`MAX_FLATTEN_STEPS`] (2^18, trước là 2^21). Lưới bỏ tam giác ngược chiều sau snap 1/256 px ở toạ độ của
-    /// lưới (I-P8). "Không mẫu nào bị phủ hai lần" mới được kiểm trên bộ 2.000 lưới tô ngẫu nhiên của tham chiếu CPU
-    /// với `offset = 0`. Vẽ với `offset` lẻ (làm tròn về lưới 1/256 px bằng [`offset_pixels`] như renderer): 3 trên
-    /// 8.000 lần dịch có một mẫu bị phủ hai lần (tam giác mảnh cùng hướng chồng nhau sau snap; WP-PATH b3).
+    /// lưới (I-P8). Lưới nào phải bỏ tam giác lật thì biên được tô lại (issue #162), nên không còn chỗ chồng trong
+    /// 2.000 lưới tô ngẫu nhiên và 2.000 mũi tên xoay của tham chiếu CPU. Ngoại lệ: `docs/SDK.md`, mục path, "Cạnh".
     pub(crate) fn fill_mesh(
         &self,
         rule: FillRule,
