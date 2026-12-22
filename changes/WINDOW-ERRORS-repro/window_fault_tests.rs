@@ -168,10 +168,24 @@ fn a_broken_frame_timer_does_not_poison_later_frames() {
 fn out_of_memory_is_reported_as_resource_exhausted() {
     let _gpu = crate::gpu::test_gpu();
     let mut text = TextSystem::deterministic();
-    let fault = Some((Stage::Viewport, FrameFault::OutOfMemory));
-    let Some((outcomes, _)) = run(&viewport_scene(), &mut text, ProfileLevel::Counters, fault)
-    else {
-        return;
-    };
-    assert_eq!(outcomes[0], FrameOutcome::ResourceExhausted, "W-4");
+    let Some(mut w) = Window::new() else { return };
+    let list = viewport_scene();
+    let level = ProfileLevel::Counters;
+    let (clean, _) = w.frame(&list, &mut text, level, || false);
+    assert_eq!(
+        clean,
+        FrameOutcome::Success { presented: true },
+        "đối chứng"
+    );
+    // Bộ vẽ mới để khung tiêm lỗi phải cấp texture viewport. Chỉ dựng khung cần kiểm: không khung sau, không đọc ảnh.
+    let mut w = Window::new().expect("có adapter");
+    arm(
+        Stage::Viewport,
+        FrameFault::OutOfMemory,
+        w.gpu.textures.health(),
+    );
+    let (outcome, _) = w.frame(&list, &mut text, level, || take_out_of_memory().is_some());
+    assert!(!disarm(), "khung không tới điểm tiêm");
+    println!("  khung OOM: {}", first_line(&format!("{outcome:?}")));
+    assert_eq!(outcome, FrameOutcome::ResourceExhausted, "W-4");
 }
