@@ -639,6 +639,9 @@ def watch_problem(Rm, Gm, tmp, action, child_timeout=60):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = Rm.main(argv)
         done = time.time()
+        # Ghi NGAY khi driver trả về, trước phần dọn của test: `poll`/`kill`/`wait` ở dưới tự thu hồi tiến trình mà driver
+        # bỏ sót. Đọc thuộc tính `returncode`, không gọi `poll` (nó cũng thu hồi).
+        unreaped = [p.pid for p in created if p.returncode is None]
     finally:
         for p in created:
             if p.poll() is None:
@@ -651,8 +654,8 @@ def watch_problem(Rm, Gm, tmp, action, child_timeout=60):
         elapsed = done - float(f.read())
     if elapsed > WATCH_BUDGET:
         return f"{action}: dừng sau {elapsed:.2f} s, cần ≤ {WATCH_BUDGET} s"
-    if len(sleepers) != 1 or sleepers[0].returncode is None:
-        return f"{action}: tiến trình giả chưa bị dừng và thu hồi"
+    if len(sleepers) != 1 or unreaped:
+        return f"{action}: driver trả về khi {unreaped} chưa bị dừng và thu hồi ({len(sleepers)} tiến trình giả)"
     with open(os.path.join(out, "rtx-P1.log"), encoding="utf-8") as f:
         text = f.read()
     r, i = WATCH_TARGET
@@ -669,6 +672,8 @@ WATCH_MUTANTS = [
     ("run.py", "chờ tiến trình không gọi watch", "        watch()\n        left = deadline", "        left = deadline"),
     ("run.py", "chờ cả hạn một lần, không chia lát", "tree.communicate(timeout=min(G.WATCH_PERIOD, left))",
      "tree.communicate(timeout=left)"),
+    ("run.py", "khoá mất nhưng không thu hồi tiến trình", "        left, cleanup = self.stop()\n",
+     "        left, cleanup = [], []\n"),
 ]
 
 
