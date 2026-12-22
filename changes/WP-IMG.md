@@ -28,7 +28,8 @@ chọn đường, và sẽ thành pixel cũ khi E-D3b vẽ một phần. ADR 001
 
 ## 2. Kiểm kê: trạng thái texture × cách vẽ
 
-Mô hình (mục 6) tính mọi ô của hai bảng.
+Mỗi ô là một lần vẽ của mô hình (mục 6), đã được Oracle đối chiếu số ảnh vẽ, số ảnh bỏ, `over_budget` và toàn bộ tập
+damage. Ô của 2.1 thử mọi cách tới trạng thái (vd. hỏng khi tạo và khi cập nhật) ở cả ba chỗ đặt.
 
 ### 2.1 Một khung
 
@@ -48,8 +49,10 @@ Mọi ô "bỏ" cộng một vào `images_skipped`, khung vẫn `Ok`, pixel là 
 `Error::Budget`, như hình và chữ. Test: I07 cho mọi ô, I11 và I12 qua API công khai, I14 cho cột hết chỗ.
 
 - "Không nhìn thấy" gồm: đích rỗng, toạ độ không hữu hạn, opacity 0, nằm ngoài clip hay ngoài đích.
-- Kết quả không phụ thuộc chỗ đặt ảnh (gốc, segment, clip, viewport), đường D hay F, offscreen, headless hay cửa sổ.
+- Vẽ hay bỏ không phụ thuộc chỗ đặt ảnh (gốc, segment, clip, viewport), đường D hay F, offscreen, headless hay cửa sổ.
 - Mất device: offscreen trả `Error::Device`, cửa sổ báo lỗi khung, trước khi xét ảnh nào. Không đếm.
+- Hàng P: nếu GPU đã trả kết quả khi khung bắt đầu (native) thì S1 đưa nó sang R hoặc F trước khi vẽ. Ô ghi "vẽ" là khi kết
+  quả chưa tới, kể cả khi sau đó nó hỏng (web, mục 10).
 - Nội dung vẽ là mọi cập nhật đã nhận, kể cả khi còn `Pending` (ADR 0013 4.1).
 
 ### 2.2 Hai khung liên tiếp, cùng một danh sách
@@ -71,27 +74,28 @@ Toàn khung vẫn hỏng khi khung trước hoặc khung này bỏ thứ gì vì
 
 ## 3. Mục công khai
 
-Chữ ký chép từ ADR; `check_plan.py` so từng chữ ký. Không mục nào ngoài ADR.
+Không mục nào ngoài ADR. `check_plan.py` chỉ so được tới mức ADR ghi, theo cột thứ ba. Hai mục có dòng chú thích là trường của
+struct đã công khai và biến thể của enum đã công khai; `pub` của trường `images_skipped` là theo các trường bên cạnh.
 
 <!-- gen:items -->
-| Mục `pub` mới | Nguồn | Bước |
-|---|---|---|
-| `PixelRegion` | ADR 0013 4.1 | i2 |
-| `ImageSampling` | ADR 0013 4.1 | i2 |
-| `ImagePrimitive` | ADR 0013 4.1 | i2 |
-| `ImagePrimitive::new` | ADR 0013 4.1 | i2 |
-| `ImagePrimitive::with_source` | ADR 0013 4.1 | i2 |
-| `ImagePrimitive::with_sampling` | ADR 0013 4.1 | i2 |
-| `ImagePrimitive::with_opacity` | ADR 0013 4.1 | i2 |
-| `Primitive::Image` | ADR 0013 4.1 | i2 |
-| `DisplayList::push_image` | ADR 0013 4.1 | i2 |
-| `Diagnostics::images_skipped` | ADR 0013 4.1 | i2 |
-| `FrameStats::resource_damage_rects` | ADR 0015 QĐ-12 | i3 |
+| Mục `pub` mới | Nguồn | ADR ghi tới đâu | Bước |
+|---|---|---|---|
+| `PixelRegion` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `ImageSampling` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `ImagePrimitive` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `ImagePrimitive::new` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `ImagePrimitive::with_source` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `ImagePrimitive::with_sampling` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `ImagePrimitive::with_opacity` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `Primitive::Image` | ADR 0013 4.1 | dòng chú thích: tên và kiểu | i2 |
+| `DisplayList::push_image` | ADR 0013 4.1 | khai báo đầy đủ | i2 |
+| `Diagnostics::images_skipped` | ADR 0013 4.1 | dòng chú thích: tên và kiểu | i2 |
+| `FrameStats::resource_damage_rects` | ADR 0015 QĐ-12 | chỉ tên, "đề xuất"; kiểu và `pub` chờ Q2 | i3 |
 <!-- /gen -->
 
 - `PixelRegion` đã có trong crate (`graphics/texture.rs:121`), chỉ đổi thành công khai.
 - `FrameStats::resource_damage_rects: u32`, cùng kiểu `damage_rects`: số hộp cộng vào damage vì texture đổi, trước khi gộp.
-  ADR 0015 ghi nó là "đề xuất" (câu hỏi Q2).
+  ADR 0015 chỉ nêu tên và ghi "đề xuất": kiểu `u32` và việc công khai là đề nghị của kế hoạch này, chưa được duyệt (Q2).
 - Trường của `ImagePrimitive` gán thẳng được, nên bộ vẽ kẹp opacity lần nữa: ngoài `[0, 1]` thì kẹp, NaN thành 0.
 
 ## 4. Thiết kế
@@ -116,7 +120,11 @@ Chữ ký chép từ ADR; `check_plan.py` so từng chữ ký. Không mục nào
 | **G1** | Đích của ảnh trùng đích của viewport cùng `rect`, cùng scale |
 | **G2** | Không đọc texel ngoài vùng nguồn; ảnh 1:1 đọc đúng tâm texel |
 | **G3** | `Nearest` tất định ở mọi ca hoà |
-| **G4** | Cắt quad không đổi texel của pixel nào |
+| **G4** | Cắt quad theo clip không đổi pixel nào khi ảnh 1:1 hoặc khi `Nearest` gặp ca hoà. Ngoài ra toạ độ dời dưới 1/512 texel; `Nearest` chỉ đổi sang texel kề, và chỉ khi tâm pixel cách ngưỡng của `floor` không quá 1/1024 texel |
+
+G4 không thể là "không đổi pixel nào": `t0` và bước làm tròn về `f32` sau khi cắt, nên hai cách cắt cho hai sai số khác nhau. Ví
+dụ: vùng 1.752 texel từ texel 4.551 vẽ ra 10.709 pixel ở x = 150; pixel 1.537 đổi texel khi mép cắt dời từ 150 sang 746.
+Damage không cắt quad, nên D1 không bị ảnh hưởng. Cách giữ tuyệt đối: câu hỏi Q5.
 
 ### 4.2 Bỏ hay vẽ
 
@@ -195,27 +203,41 @@ phải: trừ gốc của target, nhân hệ số alpha của lớp lùi vào op
 ## 6. Mô hình tham chiếu
 
 `changes/WP-IMG-model/model.py` có `Machine` theo mục 4 và `Oracle` chỉ giữ nhật ký rồi tính lại từ đầu: tay cầm nào vẽ được,
-pixel nào đổi, texture nào hỏng khi đang hiện. Gộp lượt so với phép nhóm hiển nhiên. Toạ độ texel `f32` so với phân số đúng.
+pixel nào đổi, texture nào hỏng khi đang hiện. Gộp lượt so với phép nhóm hiển nhiên. Toạ độ texel `f32` so với phân số đúng, và so cùng một pixel trước và sau khi cắt quad.
 
 <!-- gen:model -->
 ```text
-khung và damage: 10396 chuỗi (mọi chuỗi 3 việc, 300 chuỗi ngẫu nhiên 40 việc, 6000 chuỗi 8 việc), 0 lệch
-đột biến khung và damage: 17/17 bị bắt
+khung và damage: 22684 chuỗi (4 cách tạo texture x mọi chuỗi 3 việc, 300 chuỗi ngẫu nhiên 40 việc, 6000 chuỗi 8 việc), 0 lệch
+đột biến khung và damage: 20/20 bị bắt
 gộp lượt: 11111 dãy tới 4 lệnh, 0 lệch
 đột biến gộp lượt: 6/6 bị bắt
-toạ độ texel: sai số f32 lớn nhất 0.000594 texel, dưới nửa độ dời 0.001953
-Nearest: 450 ca hoà đều chọn texel bên phải; bỏ độ dời thì 32 ca chọn sai
-Linear: rò tối đa 0.000235 trọng số ở texture tới 8192, tức 0.77/255 trên nền đen
+bảng 2.1: 28 ô, bảng 2.2: 18 ô, mỗi ô đối chiếu với Oracle, 0 lệch
+đột biến khung và damage mà riêng hai bảng bắt: 16/16
+toạ độ texel: sai số f32 lớn nhất 0.000658 texel, dưới nửa độ dời 0.001953
+Nearest: 1301 ca hoà đều chọn texel bên phải; bỏ độ dời thì 42 ca chọn sai
+cắt quad: 336888 cặp trước và sau khi cắt; 1016 cặp đổi sang texel kề, đều cách ngưỡng không quá 1/1024 texel
+cắt quad: toạ độ dời tối đa 0.000977 texel
+Linear: rò tối đa 0.000235 trọng số ở texture tới 8192, tức 0.78/255 trên nền đen
+đột biến lấy mẫu: 4/4 bị bắt
 ```
 <!-- /gen -->
 
 - Kết quả GPU có thể tới ngay (native) hoặc tới sau khi khung đã vẽ lúc `Pending` (web). Thiếu ca thứ hai thì ba đột biến
   sống: damage khi `Ready`, thiếu damage khi `Failed`, và bỏ ảnh `Pending`.
-- Mô hình thu nhỏ: ba danh sách cố định, damage là tập hộp chưa gộp, "hết ngân sách" bỏ mọi ảnh cùng lúc. Nó không mô tả
+- Texture được vẽ có đủ bốn cách tạo: thành công, hỏng ngay, hỏng tới muộn, thành công tới muộn.
+- Mô hình thu nhỏ: ba danh sách cố định (hai bảng dùng danh sách một ảnh), damage là tập hộp chưa gộp, "hết ngân sách" bỏ mọi ảnh cùng lúc. Nó không mô tả
   chữ, atlas thật, lớp hay thứ tự luồng.
 - Ngoài ca hoà, độ dời của `Nearest` có thể chọn texel kế khi tâm pixel cách biên dưới 1/128 texel. Tham chiếu CPU của test
   dùng cùng quy tắc và bỏ qua dải đó.
 - Rò của `Linear` là sai số làm tròn khi chuẩn hoá toạ độ, tính cho phép lọc lý tưởng. Phần cứng thật chưa đo.
+
+### 6.1 `check_plan: OK` nghĩa là gì
+
+Có: khai báo khớp ADR tới mức ghi ở mục 3; mỗi mục `pub` có test không sớm hơn bước giao; mỗi tiêu chí, kể cả mọi V mà ADR 0013
+giao cho WP-IMG, có test hoặc cổng nêu tên; neo mã còn đúng; khối sinh khớp mô hình; mỗi luật đỏ khi dữ liệu bị làm hỏng.
+
+Không: checker không biên dịch Rust, không so attribute (`derive`, `#[non_exhaustive]`), không xét test có thật sự kiểm tiêu chí
+của nó, và không chạy cổng V13. Neo mã là chuỗi tìm quanh một số dòng, nên lệch khi tệp nguồn đổi.
 
 ## 7. Test và ngân sách
 
@@ -257,10 +279,16 @@ Linear: rò tối đa 0.000235 trọng số ở texture tới 8192, tức 0.77/2
 | — | doctest của `ImagePrimitive`, `ImageSampling`, `PixelRegion`, `DisplayList::push_image` | i2 | doctest `no_run` | ví dụ biên dịch | tài liệu |
 <!-- /gen -->
 
-`tests/image.rs` thêm một dòng `GPU_TESTS`. **V13:** mọi golden hiện có không đổi sau commit mã cuối của i2, i3, i4, không đặt
-`MACON_UPDATE_GOLDEN`. Golden mới của I08 phải được người xem duyệt trước khi commit.
+`tests/image.rs` thêm một dòng `GPU_TESTS`. Golden mới của I08 phải được người xem duyệt trước khi commit. Tiêu chí không có test
+mới, nghiệm thu bằng cổng:
 
-**Đột biến Rust (i4):** đủ 17 đột biến khung và 6 đột biến gộp lượt của mô hình, cộng: bỏ độ dời `Nearest`, bỏ kẹp nửa
+<!-- gen:gates -->
+| Tiêu chí | Sau commit mã cuối của | Cổng |
+|---|---|---|
+| **V13** | i2, i3, i4 | mọi test golden hiện có xanh, không đặt `MACON_UPDATE_GOLDEN`; và `git diff --exit-code --diff-filter=a origin/main...HEAD -- crates/macon-engine/tests/golden` rỗng (chỉ được thêm tệp) |
+<!-- /gen -->
+
+**Đột biến Rust (i4):** đủ 20 đột biến khung, 6 đột biến gộp lượt và 4 đột biến lấy mẫu của mô hình, cộng: bỏ kẹp nửa
 texel, nội suy UV từ đỉnh, nhân alpha hai lần, đảo hai sampler. Mỗi đột biến phải bị một test nêu tên bắt. Đột biến nội
 suy UV có thể chỉ lộ trên WARP.
 
@@ -286,8 +314,8 @@ thành khi cổng đầy đủ trên home1 xanh với `MACON_REQUIRE_GPU=1`, `ca
 |---|---|---|---|
 | **i0** | Bench nền cho P2, P3; không đổi mã sản phẩm | (đo) | Số nền hai lượt ghi vào tài liệu này |
 | **i1** | `gpu/image.rs` (mới): đặt quad, toạ độ texel, instance, thuần CPU; `BatchKind::Image` | Hàm chưa có | G1–G4, B1; `expect(dead_code)` có ghi chú, i2 gỡ |
-| **i2** | `gpu/image.wgsl`, bind group, sampler, pipeline; mọi mục công khai trừ `resource_damage_rects`; S1 ở `draw_frame`; nhánh ảnh ở mọi `match`; bước CI | `Primitive::Image` chưa có; I13 đỏ khi bỏ lời gọi phân giải | V11, V12 (offscreen và nửa headless), S1–S5, M1, M2; doctest |
-| **i3** | Bản ghi ảnh trong `damage.rs`; nối damage của kho; `resource_damage_rects`; ảnh trong mô hình `damage_tests` | I20: damage rỗng ở nhánh dùng lại; I23: thay đổi mất | V14, V16 (a), (c), pixel của (b); D1–D4 |
+| **i2** | `gpu/image.wgsl`, bind group, sampler, pipeline; mọi mục công khai trừ `resource_damage_rects`; S1 ở `draw_frame`; nhánh ảnh ở mọi `match`; bước CI | `Primitive::Image` chưa có; I13 đỏ khi bỏ lời gọi phân giải | V11, V12 (offscreen và nửa headless), S1–S5, M1, M2; V13; doctest |
+| **i3** | Bản ghi ảnh trong `damage.rs`; nối damage của kho; `resource_damage_rects`; ảnh trong mô hình `damage_tests` | I20: damage rỗng ở nhánh dùng lại; I23: thay đổi mất | V14, V16 (a), (c), pixel của (b); D1–D4; V13 |
 | **i4** | Test ngẫu nhiên với tham chiếu CPU, đột biến, đo; `docs/SDK.md`, `docs/RELEASE_NOTES.md`, câu "ảnh chưa có" ở `lib.rs` và `display_list.rs` | (nghiệm thu) | Mọi ngưỡng có kết luận; V13 |
 | **i5** | R1; test headless; `examples/image_window.rs`. **Cần t3b, t3f, t3g** | Không khung nào được xin | V12, V16 trọn; biên bản của người xem |
 
@@ -306,6 +334,7 @@ i2 không tách nhỏ hơn: ADR 0013 QĐ-7 đòi biến thể công khai ra đ�
 | J-3 | `Nearest` ở ca hoà | Texel bên phải, bên dưới |
 | J-4 | Bản ghi damage của ADR 0017 có `content_revision` | Chỉ giữ tay cầm: kho đã báo mọi lần đổi (4.4) |
 | J-5 | "Ảnh đang hiển thị" | Đã được vẽ ở khung gần nhất, không xét bị hình khác che |
+| J-6 | "Kết quả không phụ thuộc clip" ở mức bit | Trừ dải sai số `f32` của G4 (Q5) |
 
 ## 10. Rủi ro
 
@@ -324,6 +353,7 @@ i2 không tách nhỏ hơn: ADR 0013 QĐ-7 đòi biến thể công khai ra đ�
 | **Q2** | `FrameStats::resource_damage_rects` chỉ là "đề xuất" trong ADR 0015 QĐ-12, nhưng T-revision đòi nó. Có công khai không? | **Có**, ở i3 | Không: giữ nội bộ, test đọc qua đường trong crate. Chặn i3 |
 | **Q3** | Có merge i1–i4 trước WP-T3 không? Khi đó `Primitive::Image` công khai nhưng cửa sổ chưa tạo được texture | **Có.** Hai làn độc lập tới i5 | Không: Desktop Beta chờ hai WP nối tiếp |
 | **Q4** | i1 có chờ #199 merge không? | **Có** nếu #199 merge sớm; cả hai sửa `gpu/draw.rs` và `add_list` | Không chờ: bên merge sau rebase phần ảnh trong lớp (mục 5). Chặn i1 |
+| **Q5** | Chấp nhận dải sai số của G4 không? Nó chỉ chạm ảnh `Nearest` khác tỉ lệ 1:1, ở pixel có tâm gần như trúng ngưỡng | **Có.** Giữ quad cắt trên CPU, 64 byte | Không: chỉ cắt theo đích, để scissor lo clip. Khi đó kết quả không phụ thuộc clip, nhưng M1 dựa vào scissor, nơi lavapipe ở 4 mẫu từng rò một pixel. Chặn i1 |
 
 ## 12. Đã chạy khi soạn kế hoạch
 
@@ -331,10 +361,14 @@ Mọi lệnh chạy trên home1 qua `remote-check.sh`. Máy dev không chạy ca
 
 | Lệnh | Kết quả |
 |---|---|
-| `check_plan.py` (không cờ, chạy cả mô hình) | 11 mục, 32 test, 37 neo mã, 0 lỗi; 16 s |
+| `check_plan.py` (không cờ, chạy cả mô hình) | 11 mục, 32 test, 1 cổng, 37 neo mã, 0 lỗi; chạy với `python3 -O` cho cùng kết quả |
 | Vét cạn ca hoà của `Nearest` khi **không** có độ dời (script dùng một lần, không commit) | 4.686 trên 255.759 ca chọn sai texel, vd. vùng 2 texel vẽ ra 41 pixel. Vì vậy 4.1 có độ dời |
 | `cargo fmt --check`, `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py`, `unittest discover -s tools` | xanh; 307 test, OK |
 
 Gate nhẹ, vì diff chỉ có `changes/**`: không chạy clippy, test Rust hay build. Khi soạn, bốn đột biến sống đã lộ ba chỗ yếu của
 chính mô hình: thiếu kết quả GPU tới muộn, thiếu chuỗi dài vừa phải, và mọi danh sách mẫu đều hiện cùng một tập texture. Cả ba đã
 sửa; không lỗi nào thuộc thiết kế.
+
+Sửa sau review r1: hàng P trước đây dựng như PU; texture tạo hỏng không bao giờ được vẽ trong mô hình; ô của hai bảng không qua
+Oracle. Sửa cả ba không đổi ô nào. Phép so trước và sau khi cắt quad thì bác G4 bản đầu ("không đổi texel của pixel nào"), nên G4
+đã được viết lại.
