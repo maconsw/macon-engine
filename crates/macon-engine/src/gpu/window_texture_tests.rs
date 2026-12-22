@@ -333,15 +333,15 @@ fn window_gpu_returns_texture_bytes_without_waiting() {
         frame(&mut gpu);
         assert_eq!(store_state(&gpu), (0, 0, 0, 0), "framed: {framed}");
     }
-    // Không ai khác `poll` hay submit: chính lần rút không chặn của kho chạy callback khi GPU xong.
+    // Không ai `poll`: chính lần submit của các khung sau chạy callback khi GPU xong (issue #266).
     let texture = gpu.create_texture(&img).expect("accepted");
     gpu.destroy_texture(texture).expect("destroy");
     frame(&mut gpu);
     let start = Instant::now();
     while gpu.textures.bytes() > 0 {
-        assert!(start.elapsed().as_secs() < 10, "the poll never ran it");
+        assert!(start.elapsed().as_secs() < 10, "no submit ever ran it");
         std::thread::sleep(std::time::Duration::from_millis(1));
-        gpu.textures.drain_progress(&gpu.core.device);
+        frame(&mut gpu);
     }
     assert_eq!(store_state(&gpu), (0, 0, 0, 0));
     // X: tay cầm của bộ vẽ khác không chạm texture trùng số ô ở đây.
@@ -399,8 +399,9 @@ fn create_polls_before_it_waits() {
     }
 }
 
-/// B1, L3: device mất mà chưa ai biết, rồi `poll` của lần rút là chỗ đầu tiên thấy. wgpu gọi callback mất device rồi panic
-/// (Vulkan); lần thử vẽ phải ghi nhận mất device chứ không sập. Panic khi device còn sống thì không bị nuốt.
+/// B1, L3: device mất mà chưa ai biết, rồi `poll` của lời gọi thiếu chỗ là chỗ đầu tiên thấy. wgpu gọi callback mất device
+/// rồi panic (Vulkan); kho phải ghi nhận mất device chứ không sập. Panic khi device còn sống thì không bị nuốt. Đầu lần thử
+/// vẽ không `poll` (W-7, issue #266): lỗi đã tiêm vẫn còn nguyên sau nó.
 #[test]
 fn device_loss_found_by_the_progress_poll_is_noted() {
     let _gpu = crate::gpu::test_gpu();
@@ -408,8 +409,10 @@ fn device_loss_found_by_the_progress_poll_is_noted() {
     let img = image(2, [1, 2, 3, 255]);
     let texture = gpu.create_texture(&img).expect("accepted");
     arm_fault(FaultPoint::Poll, Fault::Panic);
+    let _ = gpu.open_texture_attempt();
+    assert!(gpu.textures.upload_pending() > 0, "a poll would have run");
     let alive = catch_unwind(AssertUnwindSafe(|| {
-        gpu.textures.drain_progress(&gpu.core.device);
+        gpu.textures.poll_progress(&gpu.core.device);
     }));
     assert!(alive.is_err(), "not a device loss: it must propagate");
     frame(&mut gpu);
@@ -419,7 +422,8 @@ fn device_loss_found_by_the_progress_poll_is_noted() {
     gpu.core.device.destroy();
     assert!(!gpu.textures.device_lost(), "nobody knows yet");
     arm_fault(FaultPoint::Poll, Fault::Panic);
-    let _ = gpu.open_texture_attempt();
+    gpu.textures.poll_progress(&gpu.core.device);
+    gpu.settle_textures();
     assert!(gpu.textures.device_lost());
     assert_eq!(store_state(&gpu), (16, 0, 0, 0), "nothing waits any more");
     let changes = reports(&mut gpu);
@@ -638,11 +642,11 @@ fn dropped_attempt_keeps_texture_bytes_waiting() {
     draw(&mut gpu);
     gpu.discard_frame(&Instant::now);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(store_state(&gpu), (32, 16, uploads, 0), "nothing submitted");
     frame(&mut gpu);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(store_state(&gpu), (16, 0, 0, 0));
 }
 
@@ -662,11 +666,11 @@ fn older_submit_does_not_return_newer_uploads() {
     let newer = both - older;
     assert!(newer > 0 && newer < older);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(gpu.textures.upload_pending(), newer);
     frame(&mut gpu);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(store_state(&gpu), (64, 0, 0, 0));
 }
 
@@ -716,10 +720,10 @@ fn texture_progress_poll_timing() {
         gpu.destroy_texture(texture).expect("destroy");
         frame(&mut gpu);
         let start = std::time::Instant::now();
-        gpu.textures.drain_progress(&gpu.core.device);
+        gpu.textures.poll_progress(&gpu.core.device);
         us.push(start.elapsed().as_secs_f64() * 1e6);
         gpu_done(&gpu);
-        gpu.textures.drain_progress(&gpu.core.device);
+        gpu.textures.drain_progress();
         assert_eq!(store_state(&gpu), (0, 0, 0, 0));
     }
     us.sort_by(f64::total_cmp);

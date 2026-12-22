@@ -442,7 +442,9 @@ mod tests {
     /// (3.1), và quét cả tệp tới module test cuối tệp (`crate::gpu::non_test_lines`), không dừng ở
     /// `#[cfg(test)]` đầu tiên (vd. `draw.rs` có mục chỉ test ở đầu tệp).
     ///
-    /// Cũng không được gọi `Device::poll` dạng nào (W-7): fence báo mất device thì wgpu panic trong `poll`.
+    /// Cũng không được gọi `Device::poll` dạng nào (W-7): fence báo mất device thì wgpu panic trong `poll`. Kho texture
+    /// (`textures.rs`) có `poll`, nhưng chỉ trong lời gọi tạo hay cập nhật thiếu chỗ và trong các hàm chờ của offscreen: danh
+    /// sách hàm chạm tới `poll` phải đúng bằng danh sách dưới đây, nên đầu khung và lượt phát không có mặt (issue #266).
     #[test]
     fn window_path_sources_never_wait_for_the_gpu() {
         for (name, source) in [
@@ -455,10 +457,18 @@ mod tests {
             ("plan.rs", include_str!("plan.rs")),
             ("targets.rs", include_str!("targets.rs")),
             ("targets/book.rs", include_str!("targets/book.rs")),
+            ("service.rs", include_str!("service.rs")),
         ] {
             let code = crate::gpu::non_test_lines(source);
             assert!(code.len() > 20, "{name}: phần mã không test quá ngắn");
-            let forbidden = ["wait_indefinitely", concat!("PollType::", "Wait"), ".poll("];
+            let forbidden = [
+                "wait_indefinitely",
+                concat!("PollType::", "Wait"),
+                ".poll(",
+                "poll_progress(",
+                "wait_submitted(",
+                "reclaim_textures()",
+            ];
             for word in forbidden {
                 assert!(
                     !code.iter().any(|line| {
@@ -468,6 +478,51 @@ mod tests {
                     "{name} gọi {word} trên đường cửa sổ"
                 );
             }
+            // `Gpu::reclaim_textures` là chỗ gọi duy nhất, và không tệp nào ở đây gọi nó.
+            let reclaims = code.iter().filter(|l| l.contains("textures.reclaim("));
+            let expected = usize::from(name == "context.rs");
+            assert_eq!(reclaims.count(), expected, "{name}: số chỗ gọi reclaim");
         }
+        let mut polling = std::collections::BTreeSet::new();
+        let mut function = "";
+        for line in crate::gpu::non_test_lines(include_str!("textures.rs")) {
+            let line = line.trim_start();
+            if line.starts_with("//") {
+                continue;
+            }
+            let words = [
+                ".poll(",
+                "poll_checked(",
+                "poll_progress(",
+                "wait_idle(",
+                "make_room_for_upload(",
+                "reclaim(",
+            ];
+            if let Some((_, rest)) = line.split_once("fn ")
+                && line.ends_with(['(', '{', ')', ',', '>'])
+                && !line.starts_with("let ")
+            {
+                function = rest.split(['(', '<']).next().unwrap_or_default();
+            } else if words.iter().any(|word| line.contains(word)) {
+                polling.insert(function);
+            }
+        }
+        let allowed = [
+            "create",
+            "hit", // Lỗi tiêm của test.
+            "make_room_for_upload",
+            "poll_checked",
+            "poll_progress",
+            "reclaim",
+            "try_create",
+            "update",
+            "wait_idle",
+            "wait_submitted",
+        ];
+        assert_eq!(
+            polling.into_iter().collect::<Vec<_>>(),
+            allowed,
+            "textures.rs: hàm chạm tới Device::poll"
+        );
     }
 }
