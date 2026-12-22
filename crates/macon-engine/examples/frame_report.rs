@@ -1,6 +1,6 @@
 //! Công cụ profiler khung (ADR 0017 R0-PROFILE): in bảng p50/p95/p99 từ chuỗi `FrameStats` và đo chi phí.
 //!
-//! Bảy chế độ (đối số đầu):
+//! Tám chế độ (đối số đầu):
 //!
 //! - `overhead` (mặc định): lưới terminal R×C (mặc định 60×200 = 12.000 ô, tải của `term_grid_bench`) vẽ
 //!   bằng MỘT `OffscreenRenderer`, đổi mức đo `Off`/`Counters`/`Timings`/`GpuTimings` xen kẽ theo khối để
@@ -40,12 +40,25 @@
 //!   bị trần chặn, B4), `burst` (headless đồng hồ ảo, công tessellation mỗi khung như cửa sổ: B1..B3, nhiều path
 //!   mới cùng lúc; mỗi khung `frame_ns`, `encode_ns`, `upload_ns`, số path hoãn, số khung tới khi hết hàng). Chỉ
 //!   dùng API công khai: `tessellate_ns`, `tessellate_units` không có trong API nên phần nội bộ đo bằng kit. Không
-//!   có trên `main` trước WP-PATH b3. `--first-round N` (chỉ chế độ này, mặc định 0): số của vòng đầu, để kit chạy
+//!   có trên `main` trước WP-PATH b3. `--first-round N` (chỉ `path` và `path-gpu`, mặc định 0): số của vòng đầu, để kit chạy
 //!   mỗi vòng ngoài một tiến trình (`--rounds 1`) mà thứ tự cảnh của `hit` và thứ tự khối `miss`/`hit` vẫn đổi theo
-//!   vòng ngoài; dòng `PATHM` ghi `round` là số vòng này.
+//!   vòng ngoài; dòng `PATHM` ghi `round` là số vòng này. `--msaa off|x4|auto` (chỉ `path` và `path-gpu`; mặc định
+//!   `off`, như khi không có cờ): số mẫu của bộ vẽ offscreen và của headless; có cờ thì in thêm một dòng
+//!   `PATHG config ...` (tên adapter do bộ vẽ offscreen báo, `backend=unverified`, cờ `--software`) sau dòng tiêu đề,
+//!   và trước phần burst của mỗi kịch bản một dòng `PATHG burst ... adapter=unverified backend=unverified` (bộ vẽ
+//!   riêng của `headless::run` không cho tên adapter qua API công khai). Không có cờ thì đầu ra giữ nguyên từng dòng
+//!   như trước khi có cờ (kit Linux `changes/WP-PATH-perf` không truyền cờ này).
+//! - `path-gpu` (WP-PATH b9, đường đo GPU thật `changes/WP-PATH-perf-rtx`, issue #177): mức `GpuTimings`, cảnh của
+//!   chế độ `path` vẽ KHÔNG có nền UI, đích 1280 × 720 dp ở scale 1,5 (1920 × 1080 px, "1080p" của ngân sách GPU
+//!   mục 7 của `changes/WP-PATH.md`). Bốn cảnh: `blank` (một hình 1 × 1 dp, để khung chắc có một pass được đo) và
+//!   `H1`, `H2`, `H3` của `frame_report/path_fixtures.rs` (`H3` là nét biểu đồ 10.000 đoạn). Mỗi vòng mỗi cảnh 5 khung
+//!   khởi động rồi 200 khung đo, mẫu GPU ghép theo `GpuSample::attempt_id` như chế độ `gradient`; thứ tự cảnh xoay
+//!   theo số vòng (tính từ `--first-round`). In dòng `PATHG config ...` rồi mỗi (vòng, cảnh) một dòng `PATHG gpu ...`
+//!   có đủ 200 mẫu (`gpu_ns`), cuối là `PATHG done`. `--adapter-only`: chỉ in dòng `config` rồi `PATHG done`.
 //!
-//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports|path] [--rows 60] [--cols 200]
-//! [--frames 60] [--rounds 8] [--first-round 0] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
+//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports|path|path-gpu] [--rows 60]
+//! [--cols 200] [--frames 60] [--rounds 8] [--first-round 0] [--msaa off|x4|auto] [--adapter-only] [--software]
+//! [--seconds 10] [--level off|counters|timings|gpu]`
 //!
 //! Số đo là của máy chạy, bị nhiễu bởi tải nền; chạy lại vài lần. Không dùng thời gian làm cổng CI.
 
@@ -58,7 +71,7 @@ mod path_fixtures;
 
 use std::process::ExitCode;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
@@ -70,6 +83,7 @@ use macon_engine::graphics::effect::BoxShadow;
 use macon_engine::graphics::gradient::{
     GradientStop, LinearGradient, Paint, RadialGradient, Spread,
 };
+use macon_engine::graphics::msaa::Msaa;
 use macon_engine::graphics::path::{FillRule, LineCap, LineJoin, Path, PathBuilder, StrokeStyle};
 use macon_engine::headless::{self, HeadlessConfig, TimeMode};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
@@ -80,6 +94,10 @@ use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 use workload::{Mode, Scenario, frame_lines, pieces};
 
 const FONT_DP: f32 = 14.0;
+/// Cận của số vòng ở họ `path` (`path`, `path-gpu`): `first_round + rounds` (số sau vòng cuối) không quá giá trị này.
+/// Nhờ cận, mọi phép cộng số vòng của họ đó (`first_round + local`, `(k + round) % n`, `rounds + 1`) không thể tràn
+/// `usize`. Chế độ cũ không bị áp cận (giữ hành vi CLI cũ).
+const MAX_ROUND_END: usize = 1_000_000;
 const FONT: &[u8] = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf");
 const LEVELS: [ProfileLevel; 4] = [
     ProfileLevel::Off,
@@ -94,11 +112,24 @@ struct Args {
     cols: usize,
     frames: usize,
     rounds: usize,
-    /// Số của vòng đầu (chỉ chế độ `path`; `None` = 0).
+    /// Số của vòng đầu (chỉ chế độ `path`, `path-gpu`; `None` = 0).
     first_round: Option<usize>,
+    /// Số mẫu và tên in ra (chỉ chế độ `path`, `path-gpu`; `None` = không có cờ, tức `Off`).
+    msaa: Option<(Msaa, &'static str)>,
+    /// Chỉ in dòng `PATHG config` (chỉ chế độ `path-gpu`).
+    adapter_only: bool,
     software: bool,
     seconds: u64,
     level: ProfileLevel,
+}
+
+fn parse_msaa(name: &str) -> Result<(Msaa, &'static str), String> {
+    match name {
+        "off" => Ok((Msaa::Off, "Off")),
+        "x4" => Ok((Msaa::X4, "X4")),
+        "auto" => Ok((Msaa::Auto, "Auto")),
+        other => Err(format!("--msaa lạ: {other} (off|x4|auto)")),
+    }
 }
 
 fn parse_level(name: &str) -> Result<ProfileLevel, String> {
@@ -119,6 +150,8 @@ fn parse_args() -> Result<Args, String> {
         frames: 60,
         rounds: 8,
         first_round: None,
+        msaa: None,
+        adapter_only: false,
         software: false,
         seconds: 10,
         level: ProfileLevel::GpuTimings,
@@ -142,6 +175,8 @@ fn parse_args() -> Result<Args, String> {
             }
             "--seconds" => args.seconds = number(value("--seconds")?, "--seconds")? as u64,
             "--level" => args.level = parse_level(&value("--level")?)?,
+            "--msaa" => args.msaa = Some(parse_msaa(&value("--msaa")?)?),
+            "--adapter-only" => args.adapter_only = true,
             "--software" => args.software = true,
             other => return Err(format!("đối số lạ: {other}")),
         }
@@ -149,8 +184,29 @@ fn parse_args() -> Result<Args, String> {
     if args.rows == 0 || args.cols == 0 || args.frames == 0 || args.rounds == 0 {
         return Err("rows, cols, frames, rounds phải > 0".into());
     }
-    if args.first_round.is_some() && args.command != "path" {
+    // Cận chỉ áp cho họ `path`, nơi có phép cộng số vòng; chế độ cũ giữ hành vi CLI cũ.
+    let path_family = args.command == "path" || args.command == "path-gpu";
+    if path_family
+        && args
+            .first_round
+            .unwrap_or(0)
+            .checked_add(args.rounds)
+            .is_none_or(|end| end > MAX_ROUND_END)
+    {
+        return Err(format!(
+            "--first-round + --rounds phải ≤ {MAX_ROUND_END} (số vòng không được tràn)"
+        ));
+    }
+    // "chế độ path" của thông báo là họ `path` (`path` và `path-gpu`). Chữ được giữ nguyên văn: kit Linux
+    // (`changes/WP-PATH-perf/test_parse.py`, không sửa trong WP này) kiểm đúng dòng này.
+    if args.first_round.is_some() && args.command != "path" && args.command != "path-gpu" {
         return Err("--first-round chỉ dùng cho chế độ path".into());
+    }
+    if args.msaa.is_some() && args.command != "path" && args.command != "path-gpu" {
+        return Err("--msaa chỉ dùng cho chế độ path và path-gpu".into());
+    }
+    if args.adapter_only && args.command != "path-gpu" {
+        return Err("--adapter-only chỉ dùng cho chế độ path-gpu".into());
     }
     Ok(args)
 }
@@ -1205,6 +1261,10 @@ const PATH_TARGET: Size = Size::new(path_fixtures::TARGET_W, path_fixtures::TARG
 const BURST_SETTLE: Duration = Duration::from_secs(1);
 /// Số khung do app tự xin tối đa trong một đợt (chỉ khi van redraw dừng mà path vẫn hoãn); vượt là lỗi.
 const BURST_MAX_APP_FRAMES: usize = 1_000;
+/// Số khung tối đa của một đợt, MỌI khung (do van redraw của bộ vẽ hay do app xin); vượt là lỗi. Nhánh
+/// `RedrawRequested` đặt lại hẹn giờ ở mỗi khung, nên một chuỗi redraw không dừng không bao giờ tới nhánh `Timer` (nơi
+/// đếm `BURST_MAX_APP_FRAMES`): cận này được kiểm ở cả hai nhánh (`BurstApp::count_frame`, `BurstApp::frames_left`).
+const BURST_MAX_FRAMES: usize = 1_000;
 
 /// In một dòng `PATHM <phần> k=v ...` (máy đọc: `changes/WP-PATH-perf/parse.py`). Giá trị không chứa khoảng trắng.
 fn pathm(section: &str, fields: &[(&str, String)]) {
@@ -1375,10 +1435,73 @@ struct BurstFrame {
     dropped: u64,
 }
 
+/// Phần của `Context` mà `BurstApp::step` dùng. Tách ra để test đi qua đúng đường xử lý sự kiện (`step`) với một
+/// ngữ cảnh giả, không cửa sổ, không GPU (mục 7 của Codex pathb9rtx-r5).
+trait BurstCtx {
+    /// Định danh hẹn giờ (`TimerId` ở `Context`).
+    type Timer: Copy + PartialEq;
+    /// Số đo của lần thử khung gần nhất đã kết thúc.
+    fn frame_stats(&self) -> FrameStats;
+    /// `(paths_deferred, paths_dropped)` cộng dồn (`ResourceStats::diagnostics`).
+    fn path_counters(&self) -> (u64, u64);
+    fn set_profile_level(&mut self, level: ProfileLevel);
+    fn request_redraw(&mut self);
+    fn draw(&mut self, list: DisplayList);
+    fn set_timer_after(&mut self, delay: Duration) -> Result<Self::Timer, String>;
+    fn cancel_timer(&mut self, id: Self::Timer);
+    fn exit(&mut self);
+}
+
+impl BurstCtx for Context<'_> {
+    type Timer = TimerId;
+
+    fn frame_stats(&self) -> FrameStats {
+        Context::frame_stats(self)
+    }
+
+    fn path_counters(&self) -> (u64, u64) {
+        let d = self.resource_stats().diagnostics;
+        (d.paths_deferred, d.paths_dropped)
+    }
+
+    fn set_profile_level(&mut self, level: ProfileLevel) {
+        Context::set_profile_level(self, level);
+    }
+
+    fn request_redraw(&mut self) {
+        Context::request_redraw(self);
+    }
+
+    fn draw(&mut self, list: DisplayList) {
+        Context::draw(self, list);
+    }
+
+    fn set_timer_after(&mut self, delay: Duration) -> Result<TimerId, String> {
+        Context::set_timer_after(self, delay).map_err(|e| e.to_string())
+    }
+
+    fn cancel_timer(&mut self, id: TimerId) {
+        Context::cancel_timer(self, id);
+    }
+
+    fn exit(&mut self) {
+        Context::exit(self);
+    }
+}
+
+/// Sự kiện mà `BurstApp::step` xử lý (`BurstApp::event` đổi từ `PlatformEvent`).
+enum BurstEvent<T> {
+    Resized,
+    Redraw,
+    Timer(T),
+    Other,
+}
+
 /// App headless của phần `burst`: đợt 0 khởi động rồi `bursts - 1` đợt đo; mỗi đợt một list mới toàn path mới, vẽ
 /// lại đúng list đó ở mọi khung tới khi một khung không còn path hoãn. Khung sau khung đầu do bộ vẽ tự xin (van
 /// redraw, I-P11); khi van dừng mà path còn hoãn, app tự xin khung và đếm `app_requested` (khác 0 là lệch I-P11).
-struct BurstApp {
+/// `T`: định danh hẹn giờ của ngữ cảnh (`BurstCtx::Timer`; test dùng ngữ cảnh giả).
+struct BurstApp<T = TimerId> {
     name: &'static str,
     bursts: usize,
     burst: usize,
@@ -1389,21 +1512,73 @@ struct BurstApp {
     deferred: u64,
     dropped: u64,
     last_delta: Option<u64>,
-    timer: Option<TimerId>,
+    timer: Option<T>,
     app_requested: Arc<Mutex<Vec<usize>>>,
     frames: Arc<Mutex<Vec<BurstFrame>>>,
     summary: Arc<Mutex<Vec<usize>>>,
     error: Arc<Mutex<Option<String>>>,
 }
 
-impl BurstApp {
-    fn fail(&mut self, ctx: &mut Context, message: String) {
-        *self.error.lock().unwrap() = Some(message);
+/// Khoá một `Mutex` của phần `burst`; khoá bị đầu độc (một luồng panic khi giữ khoá) thành lỗi thay vì panic.
+fn locked<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
+    m.lock()
+        .map_err(|_| "mutex của phần burst bị đầu độc (một luồng đã panic)".to_string())
+}
+
+impl<T: Copy + PartialEq> BurstApp<T> {
+    /// App của một kịch bản: `bursts` đợt (đợt 0 khởi động), kết quả ghi vào các kênh dùng chung với người gọi.
+    fn new(
+        name: &'static str,
+        bursts: usize,
+        app_requested: Arc<Mutex<Vec<usize>>>,
+        frames: Arc<Mutex<Vec<BurstFrame>>>,
+        summary: Arc<Mutex<Vec<usize>>>,
+        error: Arc<Mutex<Option<String>>>,
+    ) -> Self {
+        BurstApp {
+            name,
+            bursts,
+            burst: 0,
+            frame_in_burst: 0,
+            list: DisplayList::new(),
+            started: false,
+            last_attempt: 0,
+            deferred: 0,
+            dropped: 0,
+            last_delta: None,
+            timer: None,
+            app_requested,
+            frames,
+            summary,
+            error,
+        }
+    }
+
+    /// Lỗi nếu đợt đã có `frames` khung mà vẫn vượt `BURST_MAX_FRAMES`.
+    fn frames_left(&self, frames: usize) -> Result<(), String> {
+        if frames > BURST_MAX_FRAMES {
+            return Err(format!(
+                "{}: đợt {} quá {BURST_MAX_FRAMES} khung (chuỗi redraw không dừng)",
+                self.name, self.burst
+            ));
+        }
+        Ok(())
+    }
+
+    /// Đếm một khung của đợt (nhánh `RedrawRequested`, mọi khung); vượt `BURST_MAX_FRAMES` là lỗi.
+    fn count_frame(&mut self) -> Result<(), String> {
+        self.frame_in_burst += 1;
+        self.frames_left(self.frame_in_burst)
+    }
+
+    /// Ghi lỗi rồi dừng vòng lặp. Khoá lỗi bị đầu độc vẫn được ghi (lấy dữ liệu bên trong): lỗi không được mất.
+    fn fail<C: BurstCtx>(&mut self, ctx: &mut C, message: String) {
+        *self.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
         ctx.exit();
     }
 
     /// Ghi lần thử vừa xong (nếu có lần mới); lỗi nếu lỡ một lần thử.
-    fn observe(&mut self, ctx: &Context) -> Result<(), String> {
+    fn observe<C: BurstCtx>(&mut self, ctx: &C) -> Result<(), String> {
         let stats = ctx.frame_stats();
         if stats.frame_attempt_id <= self.last_attempt {
             return Ok(());
@@ -1415,13 +1590,13 @@ impl BurstApp {
             ));
         }
         self.last_attempt = stats.frame_attempt_id;
-        let d = ctx.resource_stats().diagnostics;
-        let deferred = d.paths_deferred - self.deferred;
-        let dropped = d.paths_dropped - self.dropped;
-        self.deferred = d.paths_deferred;
-        self.dropped = d.paths_dropped;
+        let (paths_deferred, paths_dropped) = ctx.path_counters();
+        let deferred = paths_deferred - self.deferred;
+        let dropped = paths_dropped - self.dropped;
+        self.deferred = paths_deferred;
+        self.dropped = paths_dropped;
         self.last_delta = Some(deferred);
-        self.frames.lock().unwrap().push(BurstFrame {
+        locked(&self.frames)?.push(BurstFrame {
             burst: self.burst,
             frame: self.frame_in_burst,
             stats,
@@ -1431,44 +1606,47 @@ impl BurstApp {
         Ok(())
     }
 
-    fn arm(&mut self, ctx: &mut Context) -> Result<(), String> {
+    fn arm<C: BurstCtx<Timer = T>>(&mut self, ctx: &mut C) -> Result<(), String> {
         if let Some(old) = self.timer.take() {
             ctx.cancel_timer(old);
         }
-        self.timer = Some(
-            ctx.set_timer_after(BURST_SETTLE)
-                .map_err(|e| e.to_string())?,
-        );
+        self.timer = Some(ctx.set_timer_after(BURST_SETTLE)?);
         Ok(())
     }
 
-    fn start_burst(&mut self, ctx: &mut Context) -> Result<(), String> {
+    fn start_burst<C: BurstCtx>(&mut self, ctx: &mut C) -> Result<(), String> {
         self.list = path_fixtures::burst_list(self.name, self.burst)?;
         self.frame_in_burst = 0;
         self.last_delta = None;
-        self.app_requested.lock().unwrap().push(0);
+        locked(&self.app_requested)?.push(0);
         ctx.request_redraw();
         Ok(())
     }
 
-    fn step(&mut self, event: PlatformEvent, ctx: &mut Context) -> Result<(), String> {
+    /// Xử lý một sự kiện. Cận `BURST_MAX_FRAMES` được kiểm ở cả hai nhánh tạo khung: `Redraw` (`count_frame`) và
+    /// `Timer` khi app tự xin khung (`frames_left`).
+    fn step<C: BurstCtx<Timer = T>>(
+        &mut self,
+        event: BurstEvent<T>,
+        ctx: &mut C,
+    ) -> Result<(), String> {
         match event {
-            PlatformEvent::Resized { .. } if !self.started => {
+            BurstEvent::Resized if !self.started => {
                 self.started = true;
                 ctx.set_profile_level(ProfileLevel::Timings);
                 self.start_burst(ctx)?;
             }
-            PlatformEvent::RedrawRequested => {
+            BurstEvent::Redraw => {
                 self.observe(ctx)?;
-                self.frame_in_burst += 1;
+                self.count_frame()?;
                 ctx.draw(self.list.clone());
                 self.arm(ctx)?;
             }
-            PlatformEvent::Timer(id) if Some(id) == self.timer => {
+            BurstEvent::Timer(id) if Some(id) == self.timer => {
                 self.timer = None;
                 self.observe(ctx)?;
                 if self.last_delta == Some(0) {
-                    self.summary.lock().unwrap().push(self.frame_in_burst);
+                    locked(&self.summary)?.push(self.frame_in_burst);
                     self.burst += 1;
                     if self.burst == self.bursts {
                         ctx.exit();
@@ -1476,12 +1654,14 @@ impl BurstApp {
                         self.start_burst(ctx)?;
                     }
                 } else {
-                    let mut all = self.app_requested.lock().unwrap();
+                    let mut all = locked(&self.app_requested)?;
                     let asked = all.last_mut().ok_or("chưa có đợt")?;
                     *asked += 1;
                     if *asked > BURST_MAX_APP_FRAMES {
                         return Err(format!("{}: đợt {} không hết hàng", self.name, self.burst));
                     }
+                    drop(all);
+                    self.frames_left(self.frame_in_burst + 1)?;
                     ctx.request_redraw();
                 }
             }
@@ -1493,6 +1673,12 @@ impl BurstApp {
 
 impl App for BurstApp {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        let event = match event {
+            PlatformEvent::Resized { .. } => BurstEvent::Resized,
+            PlatformEvent::RedrawRequested => BurstEvent::Redraw,
+            PlatformEvent::Timer(id) => BurstEvent::Timer(id),
+            _ => BurstEvent::Other,
+        };
         if let Err(e) = self.step(event, ctx) {
             self.fail(ctx, e);
         }
@@ -1558,33 +1744,29 @@ fn path_reject(r: &mut OffscreenRenderer, args: &Args) -> Result<(), String> {
 /// Phần `burst`: headless (đồng hồ ảo, công tessellation mỗi khung như cửa sổ), mức `Timings`, kịch bản B1..B3 của
 /// `path_fixtures::BURSTS` (B4 ở phần `reject`), 1 đợt khởi động + `rounds` đợt đo. In mỗi khung một dòng `bframe` và
 /// mỗi đợt một dòng `bsum` (số khung, số khung app tự xin).
+///
+/// Có `--msaa` thì trước dòng của mỗi kịch bản in `PATHG burst scenario=.. adapter=unverified backend=unverified`:
+/// `headless::run` tạo bộ vẽ riêng bên trong nó, và cả `Context`, `Image` lẫn `FrameStats` đều không mang tên adapter,
+/// nên phần burst không có bằng chứng định danh (ví dụ không thêm API công khai để lấy nó).
 fn path_bursts(args: &Args) -> Result<(), String> {
     for (name, scale, paths) in path_fixtures::BURSTS.into_iter().take(3) {
         let frames = Arc::new(Mutex::new(Vec::new()));
         let summary = Arc::new(Mutex::new(Vec::new()));
         let error = Arc::new(Mutex::new(None));
         let app_requested = Arc::new(Mutex::new(Vec::new()));
-        let app = BurstApp {
+        let app: BurstApp = BurstApp::new(
             name,
-            bursts: args.rounds + 1,
-            burst: 0,
-            frame_in_burst: 0,
-            list: DisplayList::new(),
-            started: false,
-            last_attempt: 0,
-            deferred: 0,
-            dropped: 0,
-            last_delta: None,
-            timer: None,
-            app_requested: app_requested.clone(),
-            frames: frames.clone(),
-            summary: summary.clone(),
-            error: error.clone(),
-        };
+            args.rounds + 1,
+            app_requested.clone(),
+            frames.clone(),
+            summary.clone(),
+            error.clone(),
+        );
         let config = HeadlessConfig::new(PATH_TARGET)
             .with_scale_factor(scale)
             .with_time(TimeMode::Virtual)
-            .with_prefer_software(args.software);
+            .with_prefer_software(args.software)
+            .with_msaa(args.msaa.map_or(Msaa::Off, |(m, _)| m));
         let result = headless::run(config, app, |_| {});
         match result {
             Ok(()) => {}
@@ -1594,11 +1776,11 @@ fn path_bursts(args: &Args) -> Result<(), String> {
             }
             Err(e) => return Err(e.to_string()),
         }
-        if let Some(e) = error.lock().unwrap().take() {
+        if let Some(e) = locked(&error)?.take() {
             return Err(e);
         }
-        let summary = summary.lock().unwrap();
-        let asked = app_requested.lock().unwrap();
+        let summary = locked(&summary)?;
+        let asked = locked(&app_requested)?;
         if summary.len() != args.rounds + 1 {
             return Err(format!(
                 "{name}: {} đợt xong, cần {}",
@@ -1606,7 +1788,17 @@ fn path_bursts(args: &Args) -> Result<(), String> {
                 args.rounds + 1
             ));
         }
-        for f in frames.lock().unwrap().iter() {
+        if args.msaa.is_some() {
+            pathg(
+                "burst",
+                &[
+                    ("scenario", name.to_string()),
+                    ("adapter", UNVERIFIED.to_string()),
+                    ("backend", UNVERIFIED.to_string()),
+                ],
+            );
+        }
+        for f in locked(&frames)?.iter() {
             let s = &f.stats;
             pathm(
                 "bframe",
@@ -1652,7 +1844,8 @@ fn path_bursts(args: &Args) -> Result<(), String> {
 
 /// Chế độ `path` (WP-PATH b9): bốn phần `hit`, `miss`, `reject` (offscreen) và `burst` (headless), xem các hàm trên.
 fn run_path(args: &Args) -> Result<(), String> {
-    let Some(mut r) = renderer(args.software, ProfileLevel::Timings)? else {
+    let msaa = args.msaa.map_or(Msaa::Off, |(m, _)| m);
+    let Some(mut r) = renderer_msaa(args.software, ProfileLevel::Timings, msaa)? else {
         return Ok(());
     };
     println!(
@@ -1663,12 +1856,278 @@ fn run_path(args: &Args) -> Result<(), String> {
         PATH_TARGET.height,
         r.adapter_name()
     );
+    if let Some((_, name)) = args.msaa {
+        adapter_config("path", name, r.adapter_name(), args.software);
+    }
     path_hit(&mut r, args)?;
     path_miss(&mut r, args)?;
     path_reject(&mut r, args)?;
     drop(r);
     path_bursts(args)?;
     println!("PATHM done");
+    Ok(())
+}
+
+// --- path-gpu: WP-PATH b9 trên GPU thật (`changes/WP-PATH-perf-rtx`, issue #177) --------------------------------------
+
+/// Scale của chế độ `path-gpu`: đích 1280 × 720 dp ⇒ 1920 × 1080 px ("1080p" của ngân sách GPU, mục 7 của
+/// `changes/WP-PATH.md`).
+const PATH_GPU_SCALE: f32 = 1.5;
+
+/// Như `renderer`, thêm số mẫu `msaa` (chế độ `path`, `path-gpu`); `Msaa::Off` cho đúng cấu hình của `renderer`.
+fn renderer_msaa(
+    software: bool,
+    level: ProfileLevel,
+    msaa: Msaa,
+) -> Result<Option<OffscreenRenderer>, String> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(software)
+        .with_profile_level(level)
+        .with_msaa(msaa);
+    match OffscreenRenderer::new(config) {
+        Ok(r) => Ok(Some(r)),
+        Err(e @ Error::NoAdapter(_)) => {
+            println!("SKIPPED: {e}");
+            Ok(None)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Giá trị chữ tự do của dòng `PATHG` (không khoảng trắng, không `=`): byte ngoài `[A-Za-z0-9._()+:/]` viết `%XX`
+/// (byte UTF-8, hex hoa); chuỗi rỗng viết `-`. Kit đọc lại bằng phép ngược (`changes/WP-PATH-perf-rtx/parse.py`).
+fn kv_text(s: &str) -> String {
+    if s.is_empty() {
+        return "-".into();
+    }
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"._()+:/".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// In một dòng `PATHG <phần> k=v ...` (máy đọc: `changes/WP-PATH-perf-rtx/parse.py`). Giá trị không chứa khoảng trắng.
+fn pathg(section: &str, fields: &[(&str, String)]) {
+    let rest: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    println!("PATHG {section} {}", rest.join(" "));
+}
+
+/// Giá trị của một trường định danh mà ví dụ không lấy được từ bộ vẽ đang đo (backend; tên adapter của bộ vẽ headless).
+const UNVERIFIED: &str = "unverified";
+
+/// Dòng `PATHG config ...`: tên adapter do CHÍNH bộ vẽ đang đo báo (`engine` = `OffscreenRenderer::adapter_name`),
+/// cấu hình và cờ `--software`. Kit từ chối adapter phần mềm (WARP, llvmpipe, lavapipe) và tên không chứa chuỗi kỳ
+/// vọng, và đòi mọi bộ vẽ của lượt báo cùng một tên.
+///
+/// Giới hạn: API công khai của bộ vẽ chỉ cho TÊN adapter, và ví dụ không thêm API công khai. Backend vì thế ghi
+/// `unverified`; loại thiết bị, driver và timestamp không ghi. Ví dụ KHÔNG chọn adapter lần thứ hai để suy ra chúng: một
+/// lần chọn riêng không chứng minh được bộ vẽ đang đo dùng đúng adapter đó (mục 1 của Codex pathb9rtx-r2). Hai adapter
+/// cùng tên (khác backend, hay hai card giống nhau) vì thế không phân biệt được.
+fn adapter_config(mode: &str, msaa: &str, engine: &str, software: bool) {
+    pathg(
+        "config",
+        &[
+            ("mode", mode.to_string()),
+            ("msaa", msaa.to_string()),
+            ("adapter", kv_text(engine)),
+            ("backend", UNVERIFIED.to_string()),
+            ("software_flag", u8::from(software).to_string()),
+        ],
+    );
+}
+
+/// Số đo GPU của một cảnh (chế độ `path-gpu`).
+struct PathGpuMeasure {
+    /// Thời gian GPU (ns) của các khung đo, ghép theo `GpuSample::attempt_id`, theo thứ tự id.
+    gpu: Vec<u64>,
+    /// `encode_ns + upload_ns` của các khung đo.
+    cpu: Vec<u64>,
+    /// `FrameStats` của khung đo cuối.
+    last: FrameStats,
+    /// Cỡ ảnh (pixel) của khung đo cuối.
+    size: (u32, u32),
+    /// Số mẫu GPU của khung khởi động (bị loại).
+    warmup_excluded: usize,
+    /// Số khung không đo vẽ thêm để thu mẫu trễ.
+    drained: usize,
+    /// Số khung đo có `effects_skipped > 0`.
+    skipped_frames: usize,
+    /// Số khung đo có `effects_degraded > 0` (MSAA phải vẽ 1 mẫu).
+    degraded_frames: usize,
+    /// Tổng `gpu_samples_dropped` của các khung đo.
+    samples_dropped: u64,
+    /// Tổng `gpu_passes_untimed` của các khung đo.
+    untimed_passes: u64,
+    /// Số path bị bỏ trong các khung đo (`Diagnostics::paths_dropped`).
+    paths_dropped: u64,
+}
+
+/// `GRADIENT_WARMUP` khung khởi động rồi `GRADIENT_FRAMES` khung đo của `list` ở `PATH_TARGET`, scale
+/// `PATH_GPU_SCALE`, như `measure_scene` (mẫu trễ thu thêm tối đa `GRADIENT_DRAIN` khung không đo).
+///
+/// Bộ vẽ được dùng lại qua các cảnh, nên mẫu trễ của cảnh TRƯỚC (khung đo, khung thu thêm) có thể về trong khung khởi
+/// động của cảnh này. `warmup_excluded` chỉ đếm mẫu có `attempt_id` trong khoảng lần thử của chính các khung khởi động
+/// (mỗi lần thử một lần), nên luôn ≤ `GRADIENT_WARMUP`; mẫu của cảnh trước nằm ngoài cả khoảng đó lẫn cửa sổ đo, bị bỏ.
+fn measure_path_gpu(
+    r: &mut OffscreenRenderer,
+    list: &DisplayList,
+    clear: Color,
+) -> Result<PathGpuMeasure, String> {
+    let mut samples: Vec<GpuSample> = Vec::new();
+    let mut warmup_first = None;
+    for _ in 0..GRADIENT_WARMUP {
+        r.render(list, PATH_TARGET, PATH_GPU_SCALE, clear, None)
+            .map_err(|e| e.to_string())?;
+        let stats = r.last_frame_stats();
+        warmup_first.get_or_insert(stats.frame_attempt_id);
+        samples.extend(stats.gpu);
+    }
+    let dropped_before = r.resource_stats().diagnostics.paths_dropped;
+    let mut cpu = Vec::new();
+    let mut first = None;
+    let mut last = FrameStats::default();
+    let mut size = (0, 0);
+    let (mut skipped_frames, mut degraded_frames) = (0usize, 0usize);
+    let (mut samples_dropped, mut untimed_passes) = (0u64, 0u64);
+    for _ in 0..GRADIENT_FRAMES {
+        let image = r
+            .render(list, PATH_TARGET, PATH_GPU_SCALE, clear, None)
+            .map_err(|e| e.to_string())?;
+        size = (image.width, image.height);
+        last = r.last_frame_stats();
+        first.get_or_insert(last.frame_attempt_id);
+        skipped_frames += usize::from(last.effects_skipped > 0);
+        degraded_frames += usize::from(last.effects_degraded > 0);
+        samples_dropped += u64::from(last.gpu_samples_dropped);
+        untimed_passes += u64::from(last.gpu_passes_untimed);
+        samples.extend(last.gpu);
+        cpu.extend(last.encode_ns.zip(last.upload_ns).map(|(e, u)| e + u));
+    }
+    let paths_dropped = r.resource_stats().diagnostics.paths_dropped - dropped_before;
+    let window = first.unwrap_or(0)..=last.frame_attempt_id;
+    let mut drained = 0;
+    while drained < GRADIENT_DRAIN && !samples.iter().any(|s| s.attempt_id >= *window.end()) {
+        r.render(list, PATH_TARGET, PATH_GPU_SCALE, clear, None)
+            .map_err(|e| e.to_string())?;
+        samples.extend(r.last_frame_stats().gpu);
+        drained += 1;
+    }
+    let warmup = warmup_first.unwrap_or(*window.start())..*window.start();
+    let mut warmed: Vec<u64> = samples
+        .iter()
+        .map(|s| s.attempt_id)
+        .filter(|id| warmup.contains(id))
+        .collect();
+    warmed.sort_unstable();
+    warmed.dedup();
+    let warmup_excluded = warmed.len();
+    let mut measured: Vec<GpuSample> = samples
+        .into_iter()
+        .filter(|s| window.contains(&s.attempt_id))
+        .collect();
+    measured.sort_by_key(|s| s.attempt_id);
+    measured.dedup_by_key(|s| s.attempt_id);
+    Ok(PathGpuMeasure {
+        gpu: measured.iter().map(|s| s.ns).collect(),
+        cpu,
+        last,
+        size,
+        warmup_excluded,
+        drained,
+        skipped_frames,
+        degraded_frames,
+        samples_dropped,
+        untimed_passes,
+        paths_dropped,
+    })
+}
+
+/// Chế độ `path-gpu` (xem đầu tệp): cảnh `blank`, `H1`, `H2`, `H3`, mức `GpuTimings`, 1920 × 1080 px.
+fn run_path_gpu(args: &Args) -> Result<(), String> {
+    let (msaa, msaa_name) = args.msaa.unwrap_or((Msaa::Off, "Off"));
+    let Some(mut r) = renderer_msaa(args.software, ProfileLevel::GpuTimings, msaa)? else {
+        return Ok(());
+    };
+    adapter_config("path-gpu", msaa_name, r.adapter_name(), args.software);
+    if args.adapter_only {
+        println!("PATHG done");
+        return Ok(());
+    }
+    println!(
+        "## path-gpu (WP-PATH b9, GPU thật): {GRADIENT_FRAMES} khung đo sau {GRADIENT_WARMUP} khung khởi động mỗi \
+         cảnh, {} vòng, mức GpuTimings, Msaa {msaa_name}, đích {}x{} dp ở scale {PATH_GPU_SCALE}, adapter {}\n",
+        args.rounds,
+        PATH_TARGET.width,
+        PATH_TARGET.height,
+        r.adapter_name()
+    );
+    let clear = Color::rgb(0.95, 0.95, 0.95);
+    let mut blank = DisplayList::new();
+    blank.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)),
+        Color::rgb(0.2, 0.25, 0.3),
+    ));
+    let mut scenes: Vec<(&str, DisplayList, usize)> = vec![("blank", blank, 0)];
+    for (name, list, paths, _) in path_fixtures::hit_scenes()? {
+        scenes.push((name, list, paths));
+    }
+    let n = scenes.len();
+    for local in 0..args.rounds {
+        let round = local + args.first_round.unwrap_or(0);
+        for k in 0..n {
+            let (name, list, paths) = &scenes[(k + round) % n];
+            let m = measure_path_gpu(&mut r, list, clear)?;
+            let p = Percentiles::of(m.gpu.clone());
+            let gpu_ns: Vec<String> = m.gpu.iter().map(u64::to_string).collect();
+            pathg(
+                "gpu",
+                &[
+                    ("scene", (*name).to_string()),
+                    ("msaa", msaa_name.to_string()),
+                    ("round", round.to_string()),
+                    ("width", m.size.0.to_string()),
+                    ("height", m.size.1.to_string()),
+                    ("scale", PATH_GPU_SCALE.to_string()),
+                    ("warmup", GRADIENT_WARMUP.to_string()),
+                    ("frames", GRADIENT_FRAMES.to_string()),
+                    ("samples", m.gpu.len().to_string()),
+                    ("warmup_excluded", m.warmup_excluded.to_string()),
+                    ("drained", m.drained.to_string()),
+                    ("gpu_p50_ns", p.map_or("-".into(), |p| p.p50.to_string())),
+                    (
+                        "gpu_min_ns",
+                        m.gpu.iter().min().map_or("-".into(), u64::to_string),
+                    ),
+                    ("gpu_max_ns", p.map_or("-".into(), |p| p.max.to_string())),
+                    (
+                        "gpu_ns",
+                        if gpu_ns.is_empty() {
+                            "-".into()
+                        } else {
+                            gpu_ns.join(",")
+                        },
+                    ),
+                    ("cpu_p50_ns", p50_text(&m.cpu)),
+                    ("paths", paths.to_string()),
+                    ("primitives", m.last.primitives.to_string()),
+                    ("batches", m.last.batches.to_string()),
+                    ("passes", m.last.passes.to_string()),
+                    ("instance_bytes", m.last.instance_bytes.to_string()),
+                    ("skipped_frames", m.skipped_frames.to_string()),
+                    ("degraded_frames", m.degraded_frames.to_string()),
+                    ("samples_dropped", m.samples_dropped.to_string()),
+                    ("untimed_passes", m.untimed_passes.to_string()),
+                    ("paths_dropped", m.paths_dropped.to_string()),
+                ],
+            );
+        }
+    }
+    println!("PATHG done");
     Ok(())
 }
 
@@ -1787,8 +2246,9 @@ fn main() -> ExitCode {
         "shadow" => run_shadow(&args),
         "viewports" => run_viewports(&args),
         "path" => run_path(&args),
+        "path-gpu" => run_path_gpu(&args),
         other => Err(format!(
-            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow|viewports|path)"
+            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow|viewports|path|path-gpu)"
         )),
     };
     match result {
@@ -1797,5 +2257,137 @@ fn main() -> ExitCode {
             eprintln!("lỗi: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Test của phần thuần của `frame_report` (không GPU, không cửa sổ). CI không chạy test của ví dụ; chạy bằng
+    //! `cargo test -p macon-engine --example frame_report`.
+    use super::*;
+
+    /// App `B1` trên ngữ cảnh giả (`FakeCtx`: hẹn giờ là số `u32`).
+    fn app() -> BurstApp<u32> {
+        BurstApp::new(
+            "B1",
+            2,
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        )
+    }
+
+    /// Ngữ cảnh giả của `BurstApp::step`: test đặt lần thử khung đã kết thúc và bộ đếm path hoãn; hẹn giờ là số tăng
+    /// dần (`timer` = hẹn giờ đặt gần nhất); đếm số lần xin khung.
+    #[derive(Default)]
+    struct FakeCtx {
+        stats: FrameStats,
+        deferred: u64,
+        timer: u32,
+        redraws: usize,
+        exited: bool,
+    }
+
+    impl FakeCtx {
+        /// Một lần thử khung kết thúc và còn path hoãn (van redraw chưa dừng).
+        fn attempt_with_deferred_paths(&mut self) {
+            self.stats.frame_attempt_id += 1;
+            self.deferred += 1;
+        }
+    }
+
+    impl BurstCtx for FakeCtx {
+        type Timer = u32;
+
+        fn frame_stats(&self) -> FrameStats {
+            self.stats
+        }
+
+        fn path_counters(&self) -> (u64, u64) {
+            (self.deferred, 0)
+        }
+
+        fn set_profile_level(&mut self, _level: ProfileLevel) {}
+
+        fn request_redraw(&mut self) {
+            self.redraws += 1;
+        }
+
+        fn draw(&mut self, _list: DisplayList) {}
+
+        fn set_timer_after(&mut self, _delay: Duration) -> Result<u32, String> {
+            self.timer += 1;
+            Ok(self.timer)
+        }
+
+        fn cancel_timer(&mut self, _id: u32) {}
+
+        fn exit(&mut self) {
+            self.exited = true;
+        }
+    }
+
+    /// App đã khởi động (`Resized`) rồi nhận `frames` sự kiện `Redraw`, mỗi khung còn path hoãn.
+    fn redrawn(frames: usize) -> (BurstApp<u32>, FakeCtx) {
+        let mut a = app();
+        let mut ctx = FakeCtx::default();
+        a.step(BurstEvent::Resized, &mut ctx).expect("khởi động");
+        for _ in 0..frames {
+            ctx.attempt_with_deferred_paths();
+            a.step(BurstEvent::Redraw, &mut ctx).expect("trong cận");
+        }
+        (a, ctx)
+    }
+
+    /// Mục 7 của Codex pathb9rtx-r5: QUA `step`, chuỗi `Redraw` tự tiếp tục (hẹn giờ không bao giờ tới) bị chặn ở
+    /// đúng `BURST_MAX_FRAMES` khung của đợt.
+    #[test]
+    fn redraw_events_are_bounded() {
+        let (mut a, mut ctx) = redrawn(BURST_MAX_FRAMES);
+        ctx.attempt_with_deferred_paths();
+        let e = a.step(BurstEvent::Redraw, &mut ctx).expect_err("vượt cận");
+        assert!(e.contains("quá 1000 khung"), "{e}");
+    }
+
+    /// Mục 7 của Codex pathb9rtx-r5: QUA `step`, hẹn giờ tới khi van redraw dừng mà path còn hoãn: app xin thêm khung
+    /// khi còn trong cận, và KHÔNG xin (lỗi) khi khung kế tiếp vượt `BURST_MAX_FRAMES`.
+    #[test]
+    fn timer_events_ask_for_frames_only_within_the_bound() {
+        let (mut a, mut ctx) = redrawn(1);
+        let asked = ctx.redraws;
+        a.step(BurstEvent::Timer(ctx.timer), &mut ctx)
+            .expect("trong cận");
+        assert_eq!(ctx.redraws, asked + 1, "app xin một khung");
+
+        let (mut a, mut ctx) = redrawn(BURST_MAX_FRAMES);
+        let asked = ctx.redraws;
+        let e = a
+            .step(BurstEvent::Timer(ctx.timer), &mut ctx)
+            .expect_err("khung kế tiếp vượt cận");
+        assert!(e.contains("quá 1000 khung"), "{e}");
+        assert_eq!(ctx.redraws, asked, "không xin khung vượt cận");
+        assert!(!ctx.exited);
+    }
+
+    /// Mục 7 của Codex pathb9rtx-r3: chuỗi `RedrawRequested` tự tiếp tục (nhánh `Timer` không bao giờ tới) bị chặn ở
+    /// đúng `BURST_MAX_FRAMES` khung của đợt.
+    #[test]
+    fn redraw_chain_is_bounded() {
+        let mut a = app();
+        for _ in 0..BURST_MAX_FRAMES {
+            a.count_frame().expect("trong cận");
+        }
+        let e = a.count_frame().expect_err("vượt cận");
+        assert!(e.contains("quá 1000 khung"), "{e}");
+        assert_eq!(a.frame_in_burst, BURST_MAX_FRAMES + 1);
+    }
+
+    /// Nhánh `Timer` không xin thêm khung khi khung kế tiếp vượt cận.
+    #[test]
+    fn app_requested_frame_respects_the_bound() {
+        let a = app();
+        assert!(a.frames_left(BURST_MAX_FRAMES).is_ok());
+        assert!(a.frames_left(BURST_MAX_FRAMES + 1).is_err());
     }
 }

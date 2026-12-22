@@ -1114,6 +1114,20 @@ không dùng cho kết luận nào; điều duy nhất nó đổi là B4 đo ở
     `Msaa::Auto` làm mặc định: nợ #116. Độ lệch trên các nét UI điển hình 1–4 px (PM b1 (b)): không có công cụ đo độ lệch trên
     nét tùy ý (oracle `path_ref` chỉ chạy bộ ca ngẫu nhiên cố định của b1); làm công cụ mới ngoài phạm vi b9 ⇒ "chưa đo",
     đề xuất PM.
+- **Hàng "GPU: biểu đồ 10.000 đoạn" trên RTX** (`gpu_chart_10k`; PM đăng ký 2026-12-22, commit riêng, trước lượt đo: **chưa có số
+  nào khi đăng ký**). Theo đề xuất ở `changes/WP-PATH-perf-rtx.md` mục 1.1; ngưỡng ≤ 0,5 ms của bảng mục 7 không đổi. Không sửa
+  sau khi có số.
+  - *Đại lượng*: p50 thời gian GPU theo `GpuTimings` của mỗi vòng, cảnh `H3` (biểu đồ 10.000 đoạn, chỉ nét), 1920 × 1080 px,
+    `Msaa::Off`, 200 khung sau 5 khung khởi động; 5 vòng mỗi lượt, hai lượt P1, P2, bằng kit `changes/WP-PATH-perf-rtx/`. Vòng
+    dùng được: sạch (`tải_ngoài < 1,0` lõi) và mẫu của vòng hợp lệ (đủ 200 mẫu, không khung bỏ, không path bị bỏ; [gpu.valid]).
+  - *Một lượt*: < 3 vòng dùng được ⇒ CHƯA ĐỦ DỮ LIỆU; trung vị qua vòng dùng được ≤ 0,5 ms ⇒ ĐẠT; trung vị VÀ giá trị nhỏ
+    nhất > 0,5 ms ⇒ KHÔNG ĐẠT; còn lại CHƯA ĐỦ DỮ LIỆU.
+  - *Hai lượt*: cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, còn lại CHƯA ĐỦ DỮ LIỆU.
+  - Số là của cả khung `H3`, gồm phần cố định (xoá đích, một lượt vẽ), không phải Δ so `blank`: ĐẠT chặt hơn đòi hỏi, KHÔNG ĐẠT có
+    thể do phần cố định.
+  - `X4`, `Auto`, `H1`, `H2` và Δ so `blank`: chỉ là số liệu, không tiêu chí.
+  - Parser của kit chưa kết luận hàng này (`CONCLUDED_ROWS` rỗng); thêm hàng vào parser là một thay đổi riêng, theo đúng quy tắc
+    trên.
 
 ## 8. Rủi ro, câu hỏi, chưa kiểm
 
