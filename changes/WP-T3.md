@@ -829,13 +829,13 @@ Bảng 3.3 không có cột byte upload: mô hình so nó giữa hai bên sau m�
 
 ## 15. Đã chạy
 
-Bản sau r4, commit `c33580b`, chạy trên home1 qua `remote-check.sh`, ba cổng song song, đều `REMOTE_EXIT=0`. Sau khi gửi mã lên, chỉ mục này đổi;
+Bản ghi quyết định (14.5), commit `fc1336e`, chạy trên home1 qua `remote-check.sh`, ba cổng song song, đều `REMOTE_EXIT=0`. Sau khi gửi mã lên, chỉ mục này đổi;
 `check_plan.py --static` chạy lại trên máy dev: OK.
 
 | Lệnh | Kết quả |
 |---|---|
 | `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 79 test, 50 neo mã, 0 lỗi; mô hình như khối ở mục 6 |
-| `python3 -O model.py --check`, `python3 -O check_plan.py --static` | xanh: không phép kiểm nào dựa vào `assert` |
+| `python3 -O model.py --check`, `python3 -O check_plan.py --static` | xanh, 38/38 đột biến bị bắt: không phép kiểm nào dựa vào `assert` |
 | `cargo fmt --check`, `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` | xanh |
 | `python3 -m unittest discover -s tools -p test_*.py` | 307 test, OK |
 
