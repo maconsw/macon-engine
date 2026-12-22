@@ -5,7 +5,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::msaa_budget_tests::{BACKGROUND, SIZE, rects, renderer};
-use super::path_tests::{pt, rect_path};
+use super::path_tests::{polygon, pt};
 use super::*;
 use crate::display_list::{PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
@@ -52,7 +52,8 @@ const PLAIN: Setup = Setup {
     legacy_timer: false,
 };
 
-/// Cảnh dùng mọi loại tài nguyên của bộ vẽ: hình, path gradient, viewport, emoji (atlas màu).
+/// Cảnh dùng mọi loại tài nguyên của bộ vẽ: hình, path gradient, viewport, emoji (atlas màu). Path có cạnh xiên: ảnh 1 mẫu
+/// và ảnh 4 mẫu khác nhau.
 fn scene() -> DisplayList {
     let mut list = rects(5);
     let stops = vec![
@@ -63,7 +64,7 @@ fn scene() -> DisplayList {
         LinearGradient::new(pt(70.0, 0.0), pt(100.0, 0.0), stops, Spread::Clamp).expect("gradient");
     list.push_path(
         PathPrimitive::fill(
-            rect_path(70.0, 20.0, 100.0, 50.0),
+            polygon(&[[70.0, 20.0], [100.0, 27.0], [78.0, 50.0]]),
             FillRule::NonZero,
             Color::WHITE,
         )
@@ -136,11 +137,39 @@ fn expect_error(result: Result<Image, Error>, fault: FrameFault) -> Result<(), S
     })
 }
 
+/// Ảnh của bộ vẽ chưa gặp lỗi.
+struct References {
+    /// Vẽ 1 mẫu.
+    single: Image,
+    /// Vẽ ở số mẫu của ca.
+    full: Image,
+}
+
+impl References {
+    fn new(setup: Setup) -> Result<Self, String> {
+        let image = |samples| {
+            let mut text = TextSystem::with_font_data(EMOJI.to_vec()).map_err(|e| e.to_string())?;
+            let mut healthy = new_renderer(Setup { samples, ..setup })?;
+            frame(&mut healthy, &mut text).map_err(|e| format!("ảnh đối chiếu: {e}"))
+        };
+        let (single, full) = (image(1)?, image(setup.samples)?);
+        let same = single.max_channel_diff(&full) == Some(0);
+        check(same == (setup.samples == 1), || {
+            "ảnh đối chiếu 1 mẫu và nhiều mẫu phải khác nhau, cùng số mẫu thì giống".into()
+        })?;
+        Ok(Self { single, full })
+    }
+}
+
 /// Một ca. Lượt vẽ không tới `stage` là lỗi của ca.
-fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<(), String> {
+fn case(
+    setup: Setup,
+    references: &References,
+    stage: Stage,
+    fault: FrameFault,
+) -> Result<(), String> {
     let mut text = TextSystem::with_font_data(EMOJI.to_vec()).map_err(|e| e.to_string())?;
-    let (mut healthy, mut r) = (new_renderer(setup)?, new_renderer(setup)?);
-    let reference = frame(&mut healthy, &mut text).map_err(|e| format!("ảnh đối chiếu: {e}"))?;
+    let mut r = new_renderer(setup)?;
     let before = r.resource_stats();
 
     arm(stage, fault, r.gpu.textures.health());
@@ -178,23 +207,25 @@ fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<(), String> {
         }
         return Ok(());
     }
-    // Lỗi khi vừa tạo attachment hay `R`: vài khung sau vẽ không có chúng, rồi thử lại.
-    let mut last = None;
+    // MỌI lượt sau lỗi, kể cả lượt đầu, phải ra đúng ảnh. Bộ vẽ còn mới nên lượt lỗi nào cũng là lượt vừa tạo attachment:
+    // `RETRY_AFTER_FRAMES` lượt kế vẽ 1 mẫu (`AttachmentRetry`), rồi vẽ lại ở số mẫu của ca. `R` thử lại cùng nhịp.
     for i in 0..RETRY_AFTER_FRAMES + 2 {
-        last = Some(frame(&mut r, &mut text).map_err(|e| format!("lượt {i} sau lỗi: {e}"))?);
-        if i == 0 && stage == Stage::Attachment {
-            check(r.gpu.drawn_samples.iter().all(|&n| n == 1), || {
-                format!(
-                    "lượt ngay sau lỗi cấp attachment phải vẽ 1 mẫu, được {:?}",
-                    r.gpu.drawn_samples
-                )
-            })?;
-        }
+        let image = frame(&mut r, &mut text).map_err(|e| format!("lượt {i} sau lỗi: {e}"))?;
+        let (samples, reference) = if i < RETRY_AFTER_FRAMES {
+            (1, &references.single)
+        } else {
+            (setup.samples, &references.full)
+        };
+        let drawn = &r.gpu.drawn_samples;
+        check(drawn.iter().all(|&n| n == samples), || {
+            format!("lượt {i} sau lỗi phải vẽ {samples} mẫu, được {drawn:?}")
+        })?;
+        let diff = image.max_channel_diff(reference);
+        check(diff == Some(0), || {
+            format!("ảnh của lượt {i} sau lỗi lệch {diff:?} so với bộ vẽ chưa gặp lỗi")
+        })?;
     }
-    check(
-        last.and_then(|image| image.max_channel_diff(&reference)) == Some(0),
-        || "ảnh sau khi phục hồi khác ảnh của bộ vẽ chưa gặp lỗi".into(),
-    )
+    Ok(())
 }
 
 /// Chạy mọi ca của `stages` × [`FAULTS`], in kết quả từng ca, và đỏ nếu có ca sai hay không tới chặng của nó. Chỉ bỏ qua
@@ -203,11 +234,12 @@ fn run(setup: Setup, stages: &[Stage]) {
     if renderer(1, false).is_none() {
         return;
     }
+    let references = References::new(setup).expect("ảnh đối chiếu");
     let mut failed = Vec::new();
     for &stage in stages {
         for fault in FAULTS {
             let name = format!("{stage:?} {fault:?}");
-            match case(setup, stage, fault) {
+            match case(setup, &references, stage, fault) {
                 Ok(()) => eprintln!("{name}: đạt"),
                 Err(e) => failed.push(format!("{name}: {e}")),
             }
@@ -270,7 +302,8 @@ fn a_device_lost_after_the_readback_returns_no_image() {
     if renderer(1, false).is_none() {
         return;
     }
-    if let Err(e) = case(PLAIN, Stage::Returned, FrameFault::Lost) {
+    let references = References::new(PLAIN).expect("ảnh đối chiếu");
+    if let Err(e) = case(PLAIN, &references, Stage::Returned, FrameFault::Lost) {
         panic!("{e}");
     }
 }
