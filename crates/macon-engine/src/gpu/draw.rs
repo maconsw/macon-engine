@@ -1562,7 +1562,7 @@ impl Gpu {
                     let Some((dst, size)) = viewport_placement(
                         &viewport.rect,
                         build.scale,
-                        self.core.device.limits().max_texture_dimension_2d,
+                        super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.record_leaf(build, || None);

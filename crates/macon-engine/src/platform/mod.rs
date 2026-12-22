@@ -8,10 +8,12 @@ use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
+mod alarm;
 mod clipboard;
 mod input;
 mod window_frame;
 
+use self::alarm::Alarm;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
@@ -224,6 +226,10 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     text.attach_memory(&memory)
         .map_err(|e| Error::Budget(e.to_string()))?;
     let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
+    // Chỉ Windows có vòng lặp riêng làm `ControlFlow::WaitUntil` đứng (issue #230).
+    let alarm = Alarm::new(
+        cfg!(windows).then(|| Box::new(WinitWaker(Mutex::new(event_loop.create_proxy()))) as _),
+    );
     let mut runner = Runner {
         last_title: Some(config.title.clone()),
         frame: FrameState::new(config.frame),
@@ -239,6 +245,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         clipboard: clipboard::SystemClipboard::default(),
         loop_state: LoopState::default(),
         timers: Timers::default(),
+        alarm,
         proxy,
         profiler: FrameProfiler::default(),
         state: None,
@@ -289,6 +296,8 @@ struct Runner<A: App> {
     /// Kéo, phóng to và nút đang giữ của cửa sổ.
     frame: FrameState,
     timers: Timers,
+    /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
+    alarm: Alarm,
     proxy: Proxy,
     /// Tiêu đề đã áp lên cửa sổ gần nhất (ban đầu là `config.title`); chỉ gọi hệ điều hành khi đổi.
     last_title: Option<String>,
@@ -524,10 +533,8 @@ impl<A: App> Runner<A> {
             return;
         }
         let requests = self.proxy.take();
-        if requests.redraw
-            && let Some(gfx) = self.state.as_ref()
-        {
-            gfx.window.request_redraw();
+        if requests.redraw {
+            self.request_frame();
         }
         // Mất device mà chưa khung nào báo: phát đúng một `Frame`. App đang thoát thì không phát.
         if requests.device_lost
@@ -551,13 +558,35 @@ impl<A: App> Runner<A> {
         let (events, redraw) = due_events(&mut self.timers, SystemClock.now());
         // Một hẹn làm app thoát thì các hẹn cùng đến hạn còn lại không được phát.
         let exited = dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
-        if !exited
-            && redraw
-            && let Some(gfx) = self.state.as_ref()
-        {
+        if !exited && redraw {
+            self.request_frame();
+        }
+    }
+
+    /// Đặt chuông theo hẹn gần nhất hiện tại (hẹn giờ của app, mốc "ẩn lâu").
+    fn arm_alarm(&mut self) {
+        let next = self
+            .loop_state
+            .alarm_deadline(self.timers.next_deadline(), self.memory.memory_pressure());
+        self.alarm.set(next);
+    }
+
+    /// Xin một khung ngoài lượt xử lý sự kiện (hẹn giờ, `Proxy`); cửa sổ đang ẩn thì giữ lại (`LoopState::admit_redraw`).
+    fn request_frame(&mut self) {
+        let Some(gfx) = self.state.as_ref() else {
+            return;
+        };
+        let physical = gfx.window.inner_size();
+        let drawable = physical.width > 0 && physical.height > 0;
+        if self.loop_state.admit_redraw(true, drawable) {
             gfx.window.request_redraw();
         }
     }
+}
+
+/// Mốc sớm hơn trong hai mốc, bỏ qua mốc không có.
+fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    a.into_iter().chain(b).min()
 }
 
 /// Điều khiển vòng lặp khi rảnh: ngủ tới hẹn kế tiếp, hoặc ngủ hẳn nếu không có hẹn.
@@ -593,12 +622,21 @@ impl<A: App> ApplicationHandler for Runner<A> {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
         self.drain_proxy(event_loop);
+        // Trong vòng lặp riêng của Windows không có `new_events`: lời đánh thức của chuông xử lý hẹn đến hạn ở đây. Lúc
+        // khác thì `new_events` vừa chạy, thường không còn gì đến hạn.
+        if !event_loop.exiting() {
+            self.fire_due_timers(event_loop);
+            self.update_pressure(event_loop, SystemClock.now());
+        }
+        self.arm_alarm();
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
         self.fire_due_timers(event_loop);
         // Cửa sổ vừa ẩn đủ `HIDDEN_LONG` (vòng lặp thức dậy ở mốc `hidden_wakeup`): áp `Hidden`.
         self.update_pressure(event_loop, SystemClock.now());
+        // Một thông điệp của lượt này có thể mở vòng lặp riêng của Windows (issue #230).
+        self.arm_alarm();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -606,11 +644,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
         // trước khi ngủ, không để "quá hạn mà chưa áp" đi kèm "không có lịch thức". Đọc hẹn giờ SAU
         // bước này vì app có thể hẹn giờ khi nhận `MemoryPressure`.
         let hidden = self.update_pressure(event_loop, SystemClock.now());
-        let next = match (self.timers.next_deadline(), hidden) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let next = earliest(self.timers.next_deadline(), hidden);
         event_loop.set_control_flow(control_flow(next));
+        // Từ đây winit tự ngủ tới hẹn; `new_events` đặt lại chuông trước khi có thông điệp nào được chuyển.
+        self.alarm.set(None);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -749,6 +786,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             _ => {}
         }
+        // Ứng dụng có thể vừa hẹn giờ, và trong vòng lặp riêng của Windows không có `about_to_wait` để thấy hẹn đó.
+        self.arm_alarm();
     }
 }
 
@@ -779,6 +818,7 @@ mod tests {
     use super::window_frame::tests::{FakeWindow, ICONIC, windows_custom};
     use super::*;
     use crate::display_list::DisplayList;
+    use crate::memory::MemoryPressure;
     use crate::resource::ResourceBudget;
     use crate::runtime::frame::FrameOutcome;
     use crate::runtime::loop_state::{HiddenSync, Outcome};
@@ -1980,6 +2020,75 @@ mod tests {
             outcome.request_redraw,
             "khung bị bỏ vì mất bề mặt phải được vẽ lại, không để màn hình trống tới sự kiện sau"
         );
+    }
+
+    /// Issue #229: app theo sự kiện xin khung ở MỌI `RedrawRequested`. Cửa sổ ẩn thì không khung nào present nên không có gì
+    /// chặn nhịp: vòng lặp phải giữ lời xin lại, rồi xin đúng một khung khi cửa sổ hiện ra.
+    #[test]
+    fn a_hidden_window_keeps_one_redraw_request_until_it_is_shown() {
+        // Số khung vòng lặp xin (tối đa 1000) khi app xin lại ở mỗi khung.
+        let spin = |state: &mut LoopState, drawable: bool| {
+            (0..1000)
+                .take_while(|_| {
+                    let ask = commands(|c| c.redraw = true);
+                    state.apply(&ask, drawable, false).request_redraw
+                })
+                .count()
+        };
+        let quiet = Commands::default();
+        let now = Instant::now();
+
+        let mut state = LoopState::default();
+        state.set_minimized(true, now);
+        assert_eq!(spin(&mut state, false), 0, "thu nhỏ");
+        assert!(!state.apply(&quiet, false, true).request_redraw, "bộ vẽ");
+        // Mở lại: `Resized` có cỡ thật, app không xin gì thêm.
+        state.set_minimized(false, now);
+        assert!(state.apply(&quiet, true, false).request_redraw, "mở lại");
+        assert!(!state.apply(&quiet, true, false).request_redraw, "một lần");
+
+        assert!(!state.set_occluded(true, now));
+        assert_eq!(spin(&mut state, true), 0, "bị che");
+        // Hết bị che nhưng còn thu nhỏ: chưa có gì để vẽ, lời xin được giữ tiếp.
+        state.set_minimized(true, now);
+        assert!(!state.set_occluded(false, now));
+        state.set_minimized(false, now);
+        assert!(!state.set_occluded(true, now));
+        assert!(state.set_occluded(false, now), "hiện lại");
+        assert!(!state.apply(&quiet, true, false).request_redraw, "một lần");
+
+        // Ẩn mà không ai xin khung thì hiện lại không vẽ thừa.
+        assert!(!state.set_occluded(true, now));
+        assert!(!state.set_occluded(false, now));
+    }
+
+    /// `exit` lúc Windows đang chạy vòng lặp kéo: hẹn quá hạn không còn được lấy ra, nên đặt chuông cho nó thì chuông reo
+    /// ngay, đánh thức, đặt lại, quay bận CPU tới khi thả chuột.
+    #[test]
+    fn no_alarm_after_the_app_has_exited() {
+        let overdue = Instant::now();
+        let mut state = LoopState::default();
+        state.set_minimized(true, overdue);
+        let level = MemoryPressure::Normal;
+        assert_eq!(state.alarm_deadline(Some(overdue), level), Some(overdue));
+        state.apply(&commands(|c| c.exit = true), true, false);
+        assert_eq!(
+            state.alarm_deadline(Some(overdue), level),
+            None,
+            "hẹn của app"
+        );
+        assert_eq!(state.alarm_deadline(None, level), None, "mốc ẩn lâu");
+    }
+
+    /// Cửa sổ `Custom` thu nhỏ trên Windows vẫn báo `inner_size` khác 0 (160 x 28): trạng thái thu nhỏ phải tự chặn.
+    #[test]
+    fn a_minimized_window_holds_the_redraw_request_even_with_a_nonzero_size() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        state.set_minimized(true, now);
+        assert!(!state.admit_redraw(true, true), "còn thu nhỏ");
+        state.set_minimized(false, now);
+        assert!(state.admit_redraw(false, true), "lời xin được giữ");
     }
 
     /// Vẽ (clear + draw) ở MỌI sự kiện, kể cả chuột/phím.
