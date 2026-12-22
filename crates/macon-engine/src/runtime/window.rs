@@ -13,8 +13,6 @@ pub enum WindowFrame {
     System,
     /// Ứng dụng vẽ thanh tiêu đề trong vùng client và điều khiển cửa sổ bằng
     /// [`Context::window_command`](crate::platform::Context::window_command).
-    ///
-    /// CHƯA có tác dụng: cửa sổ vẫn mở với khung của hệ điều hành.
     Custom,
 }
 

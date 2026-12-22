@@ -6,7 +6,9 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon as WinitCursor, ResizeDirection, Window, WindowId};
+
+use crate::runtime::input::{ButtonState, PointerButton};
 
 mod clipboard;
 mod input;
@@ -159,6 +161,11 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         profiler: FrameProfiler::default(),
         state: None,
         error: None,
+        left_down: false,
+        drag_release: false,
+        swallow_release: false,
+        maximized: false,
+        resize_edge: None,
     };
     let result = event_loop
         .run_app(&mut runner)
@@ -209,6 +216,31 @@ struct Runner<A: App> {
     profiler: FrameProfiler,
     state: Option<Gfx>,
     error: Option<Error>,
+    /// Khung tự vẽ: trạng thái chuột và phóng to (bản xem trước).
+    left_down: bool,
+    drag_release: bool,
+    swallow_release: bool,
+    maximized: bool,
+    resize_edge: Option<ResizeDirection>,
+}
+
+/// Cạnh/góc dưới con trỏ (dải 4 dp) khi cửa sổ không có khung hệ điều hành.
+fn resize_edge(position: Point, size: Size) -> Option<ResizeDirection> {
+    const BAND: f32 = 4.0;
+    let (w, e) = (position.x < BAND, position.x >= size.width - BAND);
+    let (n, so) = (position.y < BAND, position.y >= size.height - BAND);
+    use ResizeDirection as D;
+    match (n, so, w, e) {
+        (true, _, true, _) => Some(D::NorthWest),
+        (true, _, _, true) => Some(D::NorthEast),
+        (_, true, true, _) => Some(D::SouthWest),
+        (_, true, _, true) => Some(D::SouthEast),
+        (true, ..) => Some(D::North),
+        (_, true, ..) => Some(D::South),
+        (_, _, true, _) => Some(D::West),
+        (_, _, _, true) => Some(D::East),
+        _ => None,
+    }
 }
 
 impl<A: App> Runner<A> {
@@ -219,6 +251,13 @@ impl<A: App> Runner<A> {
                 f64::from(self.config.size.width),
                 f64::from(self.config.size.height),
             ));
+        let custom = self.config.frame == WindowFrame::Custom;
+        let attributes = attributes.with_decorations(!custom);
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_undecorated_shadow(custom)
+        };
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -270,6 +309,45 @@ impl<A: App> Runner<A> {
     /// (không còn gì để bỏ qua sau `exit`). Còn việc nối tiếp thì dùng `dispatch_event` và `dispatch_then`.
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
         self.dispatch_event(event_loop, event);
+        // Kéo cửa sổ đã bắt đầu: hệ điều hành giữ chuột, nên tự phát lần nhả cho ứng dụng.
+        if std::mem::take(&mut self.drag_release) {
+            let release = PlatformEvent::PointerButton {
+                button: PointerButton::Primary,
+                state: ButtonState::Released,
+                position: self.pointer,
+            };
+            self.dispatch_event(event_loop, release);
+        }
+    }
+
+    fn run_window_command(&mut self, command: WindowCommand) {
+        let Some(gfx) = self.state.as_ref() else {
+            return;
+        };
+        let window = &gfx.window;
+        let minimized = window.is_minimized() == Some(true);
+        match command {
+            WindowCommand::Minimize => window.set_minimized(true),
+            _ if minimized => {}
+            WindowCommand::Drag => {
+                if self.left_down && window.drag_window().is_ok() {
+                    self.left_down = false;
+                    self.drag_release = true;
+                    self.swallow_release = true;
+                }
+            }
+            WindowCommand::Maximize => window.set_maximized(true),
+            WindowCommand::Restore => window.set_maximized(false),
+            WindowCommand::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+            WindowCommand::ShowMenu { position } => {
+                if position.x.is_finite() && position.y.is_finite() {
+                    window.show_window_menu(winit::dpi::LogicalPosition::new(
+                        f64::from(position.x),
+                        f64::from(position.y),
+                    ));
+                }
+            }
+        }
     }
 
     /// Phát một sự kiện, áp lệnh của app, rồi phát các sự kiện theo sau (xem `dispatch_follow_ups`).
@@ -323,6 +401,9 @@ impl<A: App> Runner<A> {
         self.fit_engine_caches();
         if let Some(level) = commands.profile_level {
             self.profiler.set_level(level);
+        }
+        if let Some(command) = commands.window.take() {
+            self.run_window_command(command);
         }
         let Some(gfx) = self.state.as_mut() else {
             return false;
@@ -517,6 +598,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 if !event_loop.exiting() {
                     self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
                 }
+                // Không đọc khi đang thu nhỏ: winit báo `false` giả.
+                if physical.width > 0 && physical.height > 0 && !event_loop.exiting() {
+                    let now_max = self.state.as_ref().is_some_and(|g| g.window.is_maximized());
+                    if now_max != self.maximized {
+                        self.maximized = now_max;
+                        self.dispatch(event_loop, PlatformEvent::MaximizedChanged(now_max));
+                    }
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let physical = gfx.window.inner_size();
@@ -543,10 +632,38 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
                 let position = self.pointer;
+                let edge = if self.config.frame == WindowFrame::Custom && !self.maximized {
+                    let size = physical_to_logical(gfx.window.inner_size(), gfx.window.scale_factor());
+                    resize_edge(position, size)
+                } else {
+                    None
+                };
+                if edge != self.resize_edge {
+                    self.resize_edge = edge;
+                    match edge {
+                        Some(direction) => gfx.window.set_cursor(WinitCursor::from(direction)),
+                        None => gfx.window.set_cursor(WinitCursor::Default),
+                    }
+                }
                 self.dispatch(event_loop, PlatformEvent::PointerMoved { position });
             }
             WindowEvent::CursorLeft { .. } => self.dispatch(event_loop, PlatformEvent::PointerLeft),
             WindowEvent::MouseInput { state, button, .. } => {
+                if button == winit::event::MouseButton::Left {
+                    let pressed = state == winit::event::ElementState::Pressed;
+                    if pressed {
+                        self.swallow_release = false;
+                        if let Some(direction) = self.resize_edge
+                            && gfx.window.drag_resize_window(direction).is_ok()
+                        {
+                            self.swallow_release = true;
+                            return;
+                        }
+                    } else if std::mem::take(&mut self.swallow_release) {
+                        return;
+                    }
+                    self.left_down = pressed;
+                }
                 let event = PlatformEvent::PointerButton {
                     button: input::map_button(button),
                     state: input::map_state(state),
