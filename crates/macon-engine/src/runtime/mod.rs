@@ -13,3 +13,4 @@ pub mod loop_state;
 pub(crate) mod resources;
 pub mod scheduler;
 pub(crate) mod title;
+pub mod window;

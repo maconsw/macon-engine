@@ -51,7 +51,9 @@ flowchart TD
 
 1. **Khởi động.** `platform::run` (`platform/mod.rs`) tạo `EventLoop`, `TextSystem` và `MemoryLedger`, rồi chạy
    `Runner`. Ở `resumed`, `Runner::create` gọi `Renderer::new` (`gpu/surface.rs`), dựng `Gpu` (`gpu/context.rs`) và
-   gắn sổ cái bộ nhớ (`Renderer::attach_memory` → `Gpu::attach_memory`).
+   gắn sổ cái bộ nhớ (`Renderer::attach_memory` → `Gpu::attach_memory`). Cửa sổ được tạo ẩn; `dispatch_start` phát
+   `Resized` rồi khung đầu ngay trong `resumed` (Windows không gửi `WM_PAINT` cho cửa sổ ẩn), và `reveal_after` hiện
+   cửa sổ sau lần thử khung đầu, dù khung đó có present được hay không.
 2. **Sự kiện tới ứng dụng.** `Runner::dispatch_event` (`platform/mod.rs`) mở lần thử khung khi là `RedrawRequested`
    (`Renderer::begin_attempt` → `Gpu::begin_attempt`), dựng `Context` và gọi `App::event` qua `deliver_to_app`.
    Ứng dụng dựng `DisplayList` (`display_list.rs`) và gọi `Context::draw` (`runtime/context.rs`), hàm này chỉ ghi
@@ -63,11 +65,11 @@ flowchart TD
    hoặc device đã mất. `Renderer::resize` cấu hình lại bề mặt nếu cần; chưa cấu hình được thì khung trả lỗi đó và không
    lấy texture (`unready_outcome`). Phần còn lại chạy trong `with_frame_scopes` (`gpu/scope.rs`: error scope validation
    và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` lấy texture
-   (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`), vẽ bằng `Gpu::draw` (hoặc
+   (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`; `Lost` thì `recover_surface` tạo lại bề mặt), vẽ bằng `Gpu::draw` (hoặc
    `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
    Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
    đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.
-   `queue.present` nằm NGOÀI scope. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).
+   `queue.present` có scope riêng (`present_checked`); lỗi của nó tính vào khung. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).
 5. **Vẽ.** `Gpu::draw` (`gpu/draw.rs`) gọi `Gpu::draw_frame` với `output = None`: bộ vẽ cửa sổ luôn đi đường D (vẽ
    thẳng), không có `R`. `draw_frame` lần lượt:
    - `begin_plan` (pha `Building`), `targets.begin_frame`, `text.reset_if_overflowed`;
@@ -150,6 +152,10 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   `MemoryPressure`.
 - Áp lực bộ nhớ: cửa sổ ẩn liên tục `HIDDEN_LONG` (30 s, `runtime/loop_state.rs`) thì `MemoryPressure::Hidden`, hạn
   mức lớp GPU về 0. Headless chỉ có áp lực khi kịch bản tiêm vào (`InputScript`).
+- Cửa sổ ẩn (thu nhỏ, bị che): `LoopState::admit_redraw` giữ mọi lời xin khung (app, bộ vẽ, hẹn giờ, `Proxy`) thành một, trả lại
+  khi cửa sổ hiện ra.
+- Hẹn giờ khi Windows chạy vòng lặp riêng (giữ thanh tiêu đề, kéo mép): `platform/alarm.rs` đánh thức vòng lặp từ một luồng, vì
+  winit không phát `new_events` lúc đó; `Runner::user_event` xử lý hẹn đến hạn.
 - Mất device: đường cửa sổ trả lỗi GPU, không tạo lại device (`Renderer::render`); chưa khung nào báo thì callback đánh
   thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
   lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.

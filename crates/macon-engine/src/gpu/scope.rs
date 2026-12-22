@@ -21,7 +21,7 @@ impl ScopeErrors {
 }
 
 /// Chạy `f` giữa hai error scope (validation, hết bộ nhớ) rồi gom lỗi. Mọi thứ `f` gọi trên `device` đều
-/// được bao; KHÔNG đưa `present` vào `f`.
+/// được bao. Khung của cửa sổ không đưa `present` vào `f`: nó có scope riêng (`surface::present_checked`).
 pub(crate) fn with_frame_scopes<T>(
     device: &wgpu::Device,
     f: impl FnOnce() -> T,

@@ -11,6 +11,7 @@ Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-eng
 - Mọi toạ độ và kích thước là đơn vị logic (dp), gốc ở góc trên-trái. Đổi sang pixel vật lý chỉ ở ranh giới platform/renderer (`scale_factor` trong `Resized`).
 - Chế độ vẽ (`RedrawMode`, đặt bằng `ctx.set_redraw_mode`):
   - `OnDemand` (mặc định): chỉ vẽ khi ứng dụng gọi `request_redraw` (hoặc hẹn khung) hoặc hệ điều hành yêu cầu.
+    Cửa sổ thu nhỏ hoặc bị che thì mọi lời xin khung được giữ lại và gộp thành một `RedrawRequested` khi cửa sổ hiện lại; `Timer` và `Woken` vẫn đến. Đừng dựa vào `RedrawRequested` để chạy việc nền.
   - `Continuous`: vẽ lại sau mỗi khung theo nhịp vsync (animation, viewport). Theo thiết kế, khi cửa sổ bị che thì không xin khung mới (logic có test đơn vị); chưa đo trên cửa sổ thật bị che/minimize (xem [`research/core-acceptance-status.md`](research/core-acceptance-status.md), mục 5).
 - Hợp đồng `draw`: chỉ present trong `RedrawRequested`. `ctx.draw(list)` ở sự kiện khác không present mà tự hẹn một `RedrawRequested`. Lần gọi `draw`/`clear` cuối thắng; không gọi thì giữ khung trước.
 - `PlatformEvent` và `Error` là `#[non_exhaustive]`: `match` bên ngoài crate phải có nhánh `_`.
@@ -85,6 +86,7 @@ Phương thức của `Context`:
 | `exit()` | Thoát vòng lặp. |
 | `set_cursor(icon)` | Đặt hình con trỏ chuột. |
 | `set_title(title)` | Đổi tiêu đề cửa sổ sau khi `event` trả về (`impl AsRef<str>`); lần gọi cuối thắng; chỉ gọi hệ điều hành khi tiêu đề đổi. Lọc ký tự điều khiển, cắt ở 1024 ký tự và chỉ duyệt 8192 ký tự đầu vào (xem dưới); headless không làm gì. |
+| `window_command(command)` | **Experimental.** Kéo, thu nhỏ, phóng to, khôi phục cửa sổ, mở menu hệ thống (`WindowCommand`); lệnh hoãn, lần gọi cuối trong một sự kiện thắng; headless không làm gì. Xem "Thanh tiêu đề tự vẽ" dưới. |
 | `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
 | `set_ime_allowed(bool)` | Bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ áp khi giá trị đổi; mặc định `true`; headless hợp lệ và không làm gì. |
 | `set_clipboard_text(text)` | Ghi văn bản vào clipboard sau khi `event` trả về; lần gọi cuối thắng; chỉ áp khi cửa sổ có focus; `Err(ClipboardError::TooLarge)` ngay nếu quá 16 MiB. Xem "Clipboard" dưới. |
@@ -96,7 +98,9 @@ Phương thức của `Context`:
 | `resource_stats()` | Ảnh chụp `ResourceStats` lúc bắt đầu sự kiện. |
 | `set_budget(budget)` | Đặt `ResourceBudget` cho các khung sau. |
 
-`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
+`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`, `MaximizedChanged(bool)`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
+
+**Cảm ứng và bút.** Windows: chưa hỗ trợ màn cảm ứng và bút. Ứng dụng không nhận sự kiện nào từ chúng, và Windows cũng không đổi chúng thành chuột: chạm vào nút không có tác dụng, vuốt không cuộn. Chuột và touchpad hoạt động bình thường. (Suy từ mã, chưa thử trên máy có màn cảm ứng.) Theo dõi: issue #242.
 
 **Phím logic và phím vật lý.** `PlatformEvent::Key { key, physical, state, repeat, modifiers, .. }` có hai định danh:
 
@@ -190,6 +194,59 @@ impl TextSource {
 Trường `text` là cộng thêm (biến thể `Key` đã `#[non_exhaustive]`): mã dựng bằng constructor và pattern có `..` không phải sửa, và luồng sự kiện không đổi (cùng `Key`, cùng `TextInput`, cùng thứ tự). Thứ tự thật giữa commit và phím chốt chữ trên Windows chưa kiểm (quy tắc đúng với mọi thứ tự); lý do chọn thiết kế và các phương án đã loại: `docs/research/e-textsrc.md`.
 
 `Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó. Ngoại lệ: ở đường cửa sổ, mất thiết bị GPU mà chưa khung nào báo thì `Frame(GpuError(Error::DeviceLost(..)))` đến ngay, không cần `RedrawRequested` (mục 8).
+
+### Thanh tiêu đề tự vẽ (Experimental)
+
+API của mục này có thể đổi ở bản sau. Mặc định không đổi gì: cửa sổ mở với khung của hệ điều hành.
+
+`WindowConfig::with_frame(WindowFrame::Custom)` bỏ thanh tiêu đề của hệ điều hành; ứng dụng vẽ thanh của mình trong vùng client và điều khiển cửa sổ bằng `ctx.window_command(..)`. Ví dụ chạy được: `cargo run -p macon-engine --example custom_frame`.
+
+```rust
+use macon_engine::geometry::{Point, Size};
+use macon_engine::input::{ButtonState, PointerButton};
+use macon_engine::platform::{Context, PlatformEvent, WindowCommand, WindowConfig, WindowFrame};
+
+fn config() -> WindowConfig {
+    WindowConfig::new("App", Size::new(960.0, 600.0)).with_frame(WindowFrame::Custom)
+}
+
+/// Vùng trống của thanh tiêu đề; `press` là chỗ nhấn trái, `None` nếu không giữ.
+fn title_bar(event: &PlatformEvent, press: &mut Option<Point>, ctx: &mut Context) {
+    match event {
+        PlatformEvent::PointerButton { button: PointerButton::Primary, state, position } => {
+            *press = (*state == ButtonState::Pressed && position.y < 36.0).then_some(*position);
+        }
+        PlatformEvent::PointerMoved { position } => {
+            // Chờ rê quá 4 dp: kéo ngay lúc nhấn sẽ làm hỏng nhấp đúp.
+            if press.is_some_and(|p| (position.x - p.x).hypot(position.y - p.y) > 4.0) {
+                ctx.window_command(WindowCommand::Drag);
+            }
+        }
+        PlatformEvent::PointerButton {
+            button: PointerButton::Secondary,
+            state: ButtonState::Released,
+            position,
+        } if position.y < 36.0 => ctx.window_command(WindowCommand::show_menu(*position)),
+        _ => {}
+    }
+}
+```
+
+| Lệnh | Việc làm |
+|---|---|
+| `Drag` | Kéo cửa sổ theo chuột. Bị bỏ qua nếu nút trái không giữ. Kéo bắt đầu được thì ứng dụng nhận ngay một `PointerButton` nhả nút trái, và lần nhả thật không được giao nữa: mỗi lần nhấn vẫn có đúng một lần nhả. |
+| `Minimize`, `Maximize`, `Restore`, `ToggleMaximize` | `Restore` chỉ bỏ phóng to, không mở lại cửa sổ đã thu nhỏ. |
+| `WindowCommand::show_menu(điểm)` | Menu hệ thống tại điểm (dp). Windows và Wayland; nơi khác không làm gì. Gửi ở lần NHẢ nút phải: gửi lúc nhấn thì ứng dụng mất lần nhả. |
+
+- Đang thu nhỏ thì mọi lệnh trừ `Minimize` bị bỏ qua. Gọi `exit` trong cùng sự kiện thì lệnh bị bỏ.
+- Cửa sổ chỉ hiện sau khung đầu tiên. Lệnh gửi trước đó (vd. `Maximize` ở `Resized` đầu tiên) được giữ lại, lệnh cuối thắng, và chạy ngay khi cửa sổ hiện.
+- `PlatformEvent::MaximizedChanged(bool)` đến ngay trước `Resized` khi cửa sổ được phóng to hoặc thôi phóng to: dùng nó để đổi biểu tượng nút. Cửa sổ mở ra coi như `false`. Sự kiện này có với cả khung hệ thống.
+- **Đổi cỡ do engine lo** (Windows, Linux): dải 4 dp sát mép, phần gần góc 12 dp đổi cỡ hai chiều. Chuột trong dải không tới ứng dụng: vào dải thì ứng dụng nhận `PointerLeft`, nhấn và cuộn trong dải bị bỏ. Đừng đặt thứ cần bấm ở đó; **thanh cuộn sát mép phải phải chừa lề ít nhất 4 dp**, nếu không nó bị che một phần. Không có dải khi đang phóng to.
+- **Nút đóng**: gọi cùng một hàm với `PlatformEvent::CloseRequested`. `exit` thoát ngay, không phát `CloseRequested`, nên nút gọi thẳng `exit` sẽ bỏ qua hộp hỏi lưu của ứng dụng.
+- **Hộp thoại che thanh tiêu đề**: engine không biết hộp thoại nào đang mở. Muốn vẫn kéo được cửa sổ thì ứng dụng phải xét thanh tiêu đề trước hộp thoại.
+- **Windows**: vẫn có bóng và góc bo (Windows 11). Hệ điều hành vẽ một vạch 1 px ở mép trên và hàng pixel cuối bị cắt: đừng vẽ viền 1 px sát đáy. Trong lúc menu hệ thống mở hoặc đang kéo, vòng lặp do Windows giữ: khung có thể đứng. **Giới hạn đã biết:** hẹn giờ không chạy khi menu hệ thống do ứng dụng mở đang hiện (issue #271); khi đang kéo thì hẹn giờ vẫn chạy (issue #230). Bảng Snap Layouts khi rê lên nút phóng to chưa có.
+- **macOS**: hệ điều hành vẫn vẽ ba nút ở góc trên trái, đè lên nội dung; đừng vẽ nút của mình và chừa khoảng 78 dp bên trái (chưa đo). **Linux**: không bóng, không góc bo. Cả hai chưa kiểm trên máy thật.
+- **Bàn phím và trình đọc màn hình**: engine không đụng Alt+Space, Alt+F4, Win+mũi tên. Trình đọc màn hình không đọc được nút tự vẽ, vì engine chưa có cây trợ năng; đó là một lý do `System` là mặc định.
 
 ### Clipboard
 
@@ -330,7 +387,7 @@ list.push_path(PathPrimitive::stroke(
 
 - **Toạ độ**: dp, cùng hệ với hình chữ nhật, cộng `offset`. Bộ vẽ tessellate path ở pixel vật lý (sai số làm phẳng 0,05 px, lớn hơn với path rất lớn) rồi dịch lưới theo `offset` làm tròn về lưới 1/256 px. Đổi `offset` không tessellate lại.
 - **Cache lưới**: lưới giữ qua khung theo từng `Path` đã dựng (bản `clone` dùng chung), kiểu và scale. Giữ `Path` qua các khung để dùng lại lưới; dựng lại một path cùng nội dung là path mới và được tessellate lại. Cache có trần nội bộ 8 MiB (CPU) áp cho byte hạch toán của phần không ghim: sau mỗi khung, cache giữ tối đa `max(8 MiB, byte của các lưới dùng ở khung đó)`; tập của chính khung đang vẽ được vượt trần (khung cần nhiều hơn 8 MiB lưới thì cache giữ đủ tập đó, lưới không dùng ở khung đó bị thu hồi cuối khung). Cache được ghi nhận ở sổ cái bộ nhớ dưới tên `"macon.path_mesh"`, loại `CacheKind::Other`, từ khung đầu tiên có path. Áp lực `Low` thu hồi lưới không dùng ở khung gần nhất, `Hidden` xoá hết. Path nằm hẳn ngoài vùng vẽ (clip, đích) không được tessellate.
-- **Cạnh**: ở `Msaa::Off` mỗi pixel lấy một mẫu ở tâm, nên cạnh path có răng cưa. Lưới tô được lọc để không mẫu nào bị phủ hai lần khi độ dịch bằng 0 (kiểm trên 2.000 lưới ngẫu nhiên), nên path tô bán trong suốt không đậm lên ở chỗ nối tam giác; với độ dịch khác 0, hiếm khi một mẫu bị phủ hai lần (đo được 3 mẫu trên 2.000 lưới × 4 độ dịch) và pixel đó đậm hơn một chút. Phạm vi bảo đảm: chỉ ở độ dịch bằng 0. Bộ vẽ luôn làm tròn độ dịch về bội 1/256 px; dịch theo bội đó giữ hướng của các tam giác sau snap (lọc tam giác lật vẫn đúng), nhưng không bảo đảm không chồng: 3 ca đo được ở trên xảy ra ở chính các bội 1/256 px, là hai tam giác mảnh cùng hướng chồng nhau sau snap. Đây là giới hạn đã chấp nhận của bản này, đang được theo dõi. Lưới nét có thể chồng lên chính nó (chỗ nối, chỗ nét tự cắt), nên nét bán trong suốt có thể đậm hơn ở đó. Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình; ở `Msaa::Auto` chỉ pass (lớp chính hay viewport) có path vẽ 4 mẫu (mục 5, "MSAA"). Ở 4 mẫu, vị trí của bốn mẫu trong pixel do adapter quyết định; engine không đặt hay kiểm chúng lúc chạy. Kết quả so ảnh sau chỉ áp cho adapter mà phép dò của test cho đúng tập bốn vị trí chuẩn `(6,2) (14,6) (2,10) (10,14)`/16 (bộ vẽ phần mềm llvmpipe đã kiểm): ở đó ảnh khớp tham chiếu CPU 4 mẫu của cùng lưới trong 3/255 mỗi kênh, trừ pixel có mẫu nằm sát cạnh (tối đa 3 pixel mỗi ảnh golden). Adapter có vị trí mẫu khác vẫn vẽ 4 mẫu, chỉ mép khác đôi chút. Path tô gradient chưa kiểm ở 4 mẫu.
+- **Cạnh**: ở `Msaa::Off` mỗi pixel lấy một mẫu ở tâm, nên cạnh path có răng cưa. Path tô bán trong suốt không đậm lên ở chỗ nối tam giác, ở mọi độ dịch: bộ vẽ làm tròn độ dịch về bội 1/256 px, bỏ các tam giác bị lật khi đỉnh snap về lưới đó, và tô lại biên của lưới nào có tam giác bị bỏ. Đây là kết quả kiểm, không phải chứng minh: trong 2.000 lưới ngẫu nhiên và 2.000 mũi tên xoay của test, không lưới nào có nút 1/256 px bị phủ hai lần. Còn hai ngoại lệ, ở đó vài pixel có thể đậm hơn: (1) hiếm khi thư viện tessellate tự sinh lưới chồng mà không có tam giác lật (1 trên 20.000 lưới của khảo sát issue #162); (2) path rất phức tạp mà lượt tô lại vượt trần công của một path, trần đỉnh, trần chỉ số hay trần 4.096 cặp đoạn chồng hộp bao (đếm trên cạnh đã làm phẳng, nên một path không quá lớn như nhiều vành khuyên đồng tâm cũng có thể vượt): path vẫn được vẽ, bằng lưới chỉ lọc. Bảo đảm này giả định GPU snap đỉnh về lưới 1/256 px, mới đối chiếu trên bộ vẽ phần mềm llvmpipe. Lưới nét có thể chồng lên chính nó (chỗ nối, chỗ nét tự cắt), nên nét bán trong suốt có thể đậm hơn ở đó. Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình; ở `Msaa::Auto` chỉ pass (lớp chính hay viewport) có path vẽ 4 mẫu (mục 5, "MSAA"). Ở 4 mẫu, vị trí của bốn mẫu trong pixel do adapter quyết định; engine không đặt hay kiểm chúng lúc chạy. Kết quả so ảnh sau chỉ áp cho adapter mà phép dò của test cho đúng tập bốn vị trí chuẩn `(6,2) (14,6) (2,10) (10,14)`/16 (bộ vẽ phần mềm llvmpipe đã kiểm): ở đó ảnh khớp tham chiếu CPU 4 mẫu của cùng lưới trong 3/255 mỗi kênh, trừ pixel có mẫu nằm sát cạnh (tối đa 3 pixel mỗi ảnh golden). Adapter có vị trí mẫu khác vẫn vẽ 4 mẫu, chỉ mép khác đôi chút. Path tô gradient chưa kiểm ở 4 mẫu.
 - **Paint**: `with_paint(Paint::Solid(c))` (hay một `Color`) đặt màu `c`. `with_paint` nhận gradient (`LinearGradient`, `RadialGradient`) cho cả tô lẫn nét. Toạ độ của gradient nằm trong hệ toạ độ của path (cùng hệ với các điểm của `Path`) và dịch theo `offset`: dời path bằng `offset` thì gradient đi theo, không cần dựng lại. Màu lấy ở tâm pixel vật lý (ở `Msaa::Off`, mỗi pixel một mẫu), cùng độ chính xác với gradient trên hình chữ nhật (mục "Gradient"). Chỗ lưới nét chồng lên chính nó, gradient bán trong suốt được trộn hai lần, như màu đặc bán trong suốt. Trong một lớp, dữ liệu gradient được dùng chung khi cùng bảng stop (cùng gradient qua `clone`), cùng loại và spread, và cùng header đã quy về pixel của lớp; header gồm cả phần dịch theo `offset`. Hai `offset` khác nhau thường cho hai header nên tải hai lần, nhưng không phải luôn vậy: gradient tuyến tính ngang (điểm đầu và điểm cuối cùng `y`) không phụ thuộc phần dịch theo trục Y, nên hai `offset` chỉ khác nhau theo Y cho cùng header và dùng chung dữ liệu (gradient dọc: tương tự theo trục X).
 - **Phương án lùi của gradient**: gradient không vẽ được mà path vẫn vẽ được thì path được vẽ (cùng lưới), tô `color`, và `Diagnostics::effects_skipped` tăng một. Lý do: device có storage buffer ở fragment shader nhưng giới hạn binding nhỏ hơn dữ liệu gradient lớn nhất (656 B, gradient 32 stop); gradient làm tổng stop của khung vượt trần (chung với hình chữ nhật); buffer paint của lớp còn chỗ cho bản ghi màu 32 B của path nhưng không đủ cho bản ghi cộng dữ liệu gradient; ngân sách đủ cho lưới và bản ghi nhưng không đủ cho dữ liệu gradient. Lùi không phải lỗi: không cộng `over_budget`, `render` vẫn `Ok`. Với damage, lùi vì trần stop của khung, vì chỗ của buffer paint trong lớp hay vì ngân sách được tính như path bị bỏ (khung sau vẽ lại toàn bộ, như hình chữ nhật); lùi vì device thì không. Device không có storage buffer ở fragment shader, hay buffer paint của lớp không còn 32 B cho bản ghi màu, thì không có màu lùi: path bị bỏ (mục "Khi path không được vẽ").
 - **Chi phí**: mỗi path vẽ trong khung tốn `12 × số đỉnh + 4 × số chỉ số + 32` byte, cộng dữ liệu gradient (16 B + 20 B mỗi stop) khi gradient chưa có trong lớp, tính vào `ResourceBudget` (`max_cpu_bytes` và GPU) cùng instance của các hình khác, `FrameStats::instance_bytes` và `bytes_uploaded`. Mỗi lớp có path thêm hai buffer (đỉnh, chỉ số), đếm ở `ResourceStats::buffers_created`. List không có path không tạo pipeline hay buffer nào cho path.
@@ -426,7 +483,7 @@ assert_eq!(list.len(), 1);
 - `headless::run(config, app, on_frame)` chạy cùng một `App` không cửa sổ. Mỗi khung có `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu) và đưa cho `on_frame(&Image)`. App không bao giờ vẽ thì không cần adapter GPU. Nhưng `headless::run` tạo `TextSystem::new()?` ngay lúc khởi tạo, nên máy không có font hệ thống thì trả `Error::Font` ngay, kể cả app không vẽ gì.
 - `HeadlessConfig::new(size)` rồi ghi đè trường: `scale_factor` (mặc định 1), `time: TimeMode::{Real, Virtual}`, `duration: Option<Duration>`, `prefer_software`, `max_events` (mặc định `DEFAULT_MAX_EVENTS`; vượt thì `Error::Budget`, chặn app tự xin khung mãi), `msaa` (mặc định `Msaa::Off`; xem "MSAA" bên dưới).
 - Kịch bản input: `HeadlessRunner::new(config).with_script(script).run(app, on_frame)` bơm sự kiện input vào app tại các mốc thời gian (tính từ lúc bắt đầu chạy, theo đồng hồ đã chọn). `headless::run(config, app, on_frame)` giữ nguyên và bằng `HeadlessRunner::new(config).run(app, on_frame)`.
-  - `InputScript::new()`, `push(at, event)` hoặc `with(at, event)` (nối chuỗi) thêm một sự kiện; trả `Error::InvalidEvent` nếu là sự kiện do engine sở hữu (`RedrawRequested`, `Woken`, `Timer`, `Frame`, `ClipboardText`; thông báo lỗi chỉ nêu tên biến thể, không chứa dữ liệu của sự kiện), hoặc là `ImePreedit` có `cursor` sai hợp đồng (đầu > cuối, vượt độ dài `text`, hay nằm giữa một ký tự UTF-8; đường cửa sổ đổi cursor sai thành `None`, còn kịch bản từ chối để lỗi của test lộ ra), hoặc là `Key` có `text` mà đường cửa sổ không bao giờ phát (`text` ở lần nhả, chuỗi rỗng, có ký tự điều khiển, hay phím tắt: Ctrl không kèm Alt, hoặc Logo; Ctrl+Alt là AltGr nên được; cùng bộ lọc với đường cửa sổ; thông báo lỗi không chứa chuỗi). Sự kiện trùng mốc giữ thứ tự đã thêm. `len`, `is_empty`. Kịch bản có trần `headless::MAX_SCRIPT_EVENTS` (1 000 000, bằng `DEFAULT_MAX_EVENTS`): thêm quá trần thì `push`/`with`/`type_text` trả `Error::Budget`. `push` thêm theo mốc tăng dần là O(1). Ngoài các trường hợp trên, `push` nhận mọi sự kiện, kể cả `Resized` có kích thước 0/âm/NaN (khung vẽ sau đó làm `run` trả `Error::InvalidSize`, không panic); biến thể `PlatformEvent` mới phải được quyết định rõ trong `engine_owned_name` mới biên dịch được, không tự lọt vào kịch bản.
+  - `InputScript::new()`, `push(at, event)` hoặc `with(at, event)` (nối chuỗi) thêm một sự kiện; trả `Error::InvalidEvent` nếu là sự kiện do engine sở hữu (`RedrawRequested`, `Woken`, `Timer`, `Frame`, `ClipboardText`; thông báo lỗi chỉ nêu tên biến thể, không chứa dữ liệu của sự kiện), hoặc là `ImePreedit` có `cursor` sai hợp đồng (đầu > cuối, vượt độ dài `text`, hay nằm giữa một ký tự UTF-8; đường cửa sổ đổi cursor sai thành `None`, còn kịch bản từ chối để lỗi của test lộ ra), hoặc là `Key` có `text` mà đường cửa sổ không bao giờ phát (`text` ở lần nhả, chuỗi rỗng, có ký tự điều khiển, hay phím tắt: Ctrl không kèm Alt, Alt không kèm Ctrl (trừ macOS), hoặc Logo; Ctrl+Alt là AltGr nên được; cùng bộ lọc với đường cửa sổ; thông báo lỗi không chứa chuỗi). Sự kiện trùng mốc giữ thứ tự đã thêm. `len`, `is_empty`. Kịch bản có trần `headless::MAX_SCRIPT_EVENTS` (1 000 000, bằng `DEFAULT_MAX_EVENTS`): thêm quá trần thì `push`/`with`/`type_text` trả `Error::Budget`. `push` thêm theo mốc tăng dần là O(1). Ngoài các trường hợp trên, `push` nhận mọi sự kiện, kể cả `Resized` có kích thước 0/âm/NaN (khung vẽ sau đó làm `run` trả `Error::InvalidSize`, không panic); biến thể `PlatformEvent` mới phải được quyết định rõ trong `engine_owned_name` mới biên dịch được, không tự lọt vào kịch bản.
   - `type_text(at, text, step)` (trả `Result`) gõ từng ký tự: `Key` nhấn, `TextInput`, `Key` nhả, đúng thứ tự như đường cửa sổ, cách nhau `step`. Lần nhấn sinh chữ có `text: Some(ký tự)` (chữ có nguồn là phím, xem mục 2, "Nguồn của `TextInput`"); lần nhả và phím không sinh chữ có `text: None`. Dấu cách là `NamedKey::Space`; `\n`/`\t` là `Enter`/`Tab` và không sinh `TextInput`. Phím vật lý theo bố cục US, giống nhau ở lần nhấn và lần nhả của một ký tự (`'a'`/`'A'` là `KeyA`, `'!'` là `Digit1`, ký tự ngoài bố cục US như `'ấ'` là `Unidentified(0)`); không có phím bổ trợ. Số sự kiện (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; vượt `MAX_SCRIPT_EVENTS` thì `Error::Budget`, không cấp phát gì cho chuỗi đó.
   - `with_key(at, key, physical, state, modifiers)` thêm một sự kiện phím (không lặp) với phím vật lý tường minh, vd. mô phỏng nhấn Shift+1 (`"!"`, `Digit1`), `ModifiersChanged` thả Shift, rồi nhả phím 1 (`"1"`, `Digit1`). Lần nhấn có `text: None`.
   - `with_ime_commit(at, text)` thêm commit của IME: app nhận `TextInput(text)` nguyên văn, kịch bản đánh dấu nội bộ đó là commit (văn bản độc lập, không bao giờ là chữ của phím). Hai thứ tự mà Windows có thể sinh: phím chốt chữ không chữ (`with_key(.., Key::Unidentified, ..)`) rồi `with_ime_commit` cùng mốc; hoặc `with_ime_commit` rồi phím có cùng chữ với `text: None` (đường cửa sổ đã bỏ chữ trùng của phím). Kịch bản tự dựng lần nhấn có chữ thì dùng `PlatformEvent::key(..).with_text(..)` rồi `TextInput` cùng chuỗi, cùng mốc, liền sau.
@@ -665,6 +722,8 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 - Cửa sổ thật không chạy được trên CI: `runtime_window`, `runtime_animation`, `clipboard_probe` chỉ được biên dịch ở đó; kiểm tay trên máy có màn hình.
 - `OffscreenRenderer` tuần tự hoá mọi thao tác GPU (tạo, `render`, huỷ) bằng một khoá toàn cục trong tiến trình, vì tạo/dùng nhiều device đồng thời từng gây treo hoặc crash trên lavapipe/Windows (xem [`research/gpu-concurrency.md`](research/gpu-concurrency.md)). Hệ quả: các `OffscreenRenderer` trong cùng tiến trình không chạy song song với nhau; đừng chạy nhiều tiến trình test GPU cùng lúc.
 - Kết quả dàn chữ với `TextSystem::new()` phụ thuộc font của máy; ảnh golden dùng font nạp tường minh.
+- Windows: chưa hỗ trợ màn cảm ứng và bút. Ứng dụng không nhận sự kiện nào từ chúng, và Windows cũng không đổi chúng thành chuột: chạm vào nút không có tác dụng, vuốt không cuộn. Chuột và touchpad hoạt động bình thường. (Suy từ mã, chưa thử trên máy có màn cảm ứng.) (issue #242)
+- Lưới tô của path hiếm khi vẫn phủ hai lần một mẫu, trong hai ngoại lệ nêu ở mục 4, "Path", "Cạnh" (issue #162).
 - Chưa phục hồi device-lost cho mọi tài nguyên GPU (xem `docs/research/e6b-text.md`).
 - Web (`wasm32-unknown-unknown`): engine chỉ mới BIÊN DỊCH được (CI kiểm `cargo check -p macon-engine --target wasm32-unknown-unknown`), chưa chạy được trên trình duyệt. Trên `wasm32`, `platform::run` trả `Error::EventLoop` ngay, `OffscreenRenderer::new` trả `Error::NoAdapter`, `HeadlessRunner` ở `TimeMode::Real` trả `Error::EventLoop` (cả ba vì chúng chặn luồng: chờ GPU hoặc chờ `Condvar`); clipboard hệ thống chưa được hỗ trợ (xem "Clipboard": headless dùng bộ nhớ). Headless `TimeMode::Virtual` không vẽ chạy trên CPU và nhảy thời gian tới hẹn kế tiếp thay vì ngủ, NHƯNG còn một chỗ chờ `Condvar`: khi app chưa `exit`, `HeadlessConfig::duration` là `None` và không còn việc nào có mốc (hẹn, khung xin vẽ, sự kiện kịch bản), runner chờ `wake` từ luồng khác bằng `Condvar`; trên `wasm32` chỗ đó có thể panic hoặc chặn luồng. Trên web hãy đặt `duration` hoặc bảo đảm app gọi `exit`; bỏ hẳn chỗ chờ này là việc của E-W2 (scheduler hợp tác). Đường này chưa được chạy thử trên trình duyệt.
 
@@ -692,6 +751,15 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Gõ `aas` rồi phím chốt chữ (Space hoặc phím kế) với IME bật: ghi lại THỨ TỰ thật giữa `TextInput("ấ")` (commit) và `Key` của phím chốt chữ, và `key`/`text` của `Key` đó (dự kiến `Key::Unidentified`, `text: None` nếu IME xử lý phím). Dù thứ tự nào, mỗi lần gõ chỉ ra MỘT `TextInput`, và `TextInput` của commit không đi ngay sau một `Key` có `text` bằng nó.
   - Chưa kiểm: mọi điều trên. Test tự động phủ mọi thứ tự qua đúng hàm của nhánh `KeyboardInput`/`Ime::Commit` (dữ liệu giả, không IME thật) và kịch bản headless; thứ tự thật của Windows chỉ kiểm tay (`docs/research/e-textsrc.md`).
 - **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
+- **Thanh tiêu đề tự vẽ (`WindowFrame::Custom`), Windows 11**, qua `cargo run -p macon-engine --example custom_frame` (in sự kiện chuột ra console; `-- --system` để so với khung gốc). Chưa kiểm mục nào:
+  - Bóng, góc bo, vạch 1 px ở mép trên; hàng pixel cuối.
+  - Kéo thanh rồi thả: console có đúng một `Primary Released` cho mỗi `Primary Pressed`, hover không kẹt, nút thu nhỏ/đóng không nháy, bấm lại ngay không thành phóng to. Lúc bắt đầu kéo, con trỏ không nháy sang hình đổi cỡ.
+  - Kéo lên mép trên, mép trái, mép phải để dính cửa sổ; Win+mũi tên; Win+Z. Kéo cửa sổ đang phóng to.
+  - Đổi cỡ từ tám hướng, ở tỉ lệ 100 % và 150 %; con trỏ trở lại đúng hình khi rời mép; đổi cỡ xong nhấn lại ngay tại chỗ.
+  - Kéo thanh cuộn giả ở mép phải khi chưa phóng to.
+  - Nhấp đúp; phóng to, thu nhỏ rồi mở lại: biểu tượng đúng, console không có `MaximizedChanged` thừa.
+  - Nhấp phải và Alt+Space: mỗi cách mở đúng MỘT menu, đúng chỗ; đóng menu xong phím và nút không kẹt; mức CPU khi menu đang mở.
+  - Hai màn hình khác tỉ lệ; thanh tác vụ tự ẩn khi phóng to.
 
 ## 10. Ví dụ chạy được
 
@@ -699,6 +767,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 |---|---|---|
 | `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
 | `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung; nhấn phím đổi tiêu đề (`set_title`, chữ Việt). Cần màn hình; CI chỉ biên dịch. |
+| `custom_frame` | `cargo run -p macon-engine --example custom_frame` | Cửa sổ không khung: thanh tiêu đề và ba nút tự vẽ, kéo, nhấp đúp, menu, đổi cỡ ở mép; `-- --system` để so với khung gốc. Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
 | `clipboard_probe` | `cargo run -p macon-engine --example clipboard_probe` | Kiểm tay clipboard: `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V`/nhả chuột giữa dán (in độ dài, thời gian, kết quả so khớp; KHÔNG in nội dung, trừ khi chạy với `--hex` hoặc `MACON_PROBE_HEX=1` thì in thêm hex 64 byte đầu, tức nội dung clipboard), `T` đọc từ hẹn giờ (phải `NotAllowed`), `W` ghi từ hẹn giờ 8 s (chuyển focus trước khi đến hạn: clipboard không đổi). Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |

@@ -406,6 +406,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         | PlatformEvent::ImePreedit { .. }
         | PlatformEvent::ModifiersChanged(_)
         | PlatformEvent::FocusChanged(_)
+        | PlatformEvent::MaximizedChanged(_)
         // Không có cửa sổ nên không có nguồn áp lực: kịch bản đưa vào, driver áp mức vào sổ trước.
         | PlatformEvent::MemoryPressure(_) => None,
         PlatformEvent::RedrawRequested => Some("RedrawRequested"),
@@ -478,7 +479,7 @@ impl InputScript {
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
     /// trả lỗi này với `Key` có `text` mà bộ lọc chữ của đường cửa sổ không bao giờ cho qua (cùng
     /// một hàm cho hai đường): `text` ở lần nhả, chuỗi rỗng, có ký tự điều khiển, hay phím tắt (Ctrl
-    /// không kèm Alt, hoặc Logo; Ctrl+Alt là AltGr nên được) (xem [`PlatformEvent::with_text`]).
+    /// không kèm Alt, Alt không kèm Ctrl trừ trên macOS, hoặc Logo; Ctrl+Alt là AltGr nên được) (xem [`PlatformEvent::with_text`]).
     /// Quy tắc nối nhiều sự kiện (`TextInput` theo sau `Key` có `text`, commit bị khử trùng) không
     /// kiểm ở đây vì sự kiện có thể được thêm theo bất kỳ thứ tự nào; [`HeadlessRunner::run`] kiểm
     /// cả kịch bản (mục "Văn bản" ở [`InputScript`]).
@@ -516,7 +517,7 @@ impl InputScript {
             // Không đưa chuỗi vào lỗi (có thể lớn); trạng thái và phím bổ trợ là đủ để tìm.
             return Err(Error::InvalidEvent(format!(
                 "Key text is only set on a press, non-empty, without control characters and \
-                 not on a shortcut (Ctrl without Alt, or Logo) (got a {state:?} key with \
+                 not on a shortcut (Ctrl without Alt, Alt without Ctrl except on macOS, or Logo) (got a {state:?} key with \
                  {modifiers:?} and a {}-byte text)",
                 text.len()
             )));
@@ -2816,6 +2817,12 @@ mod tests {
                     None
                 );
             }
+        }
+        // Alt một mình là phím tắt, trừ macOS (Option gõ ký tự).
+        let alt = Modifiers { alt: true, ..none };
+        for modifiers in [alt, Modifiers { shift: true, ..alt }] {
+            let r = InputScript::new().with(Duration::ZERO, with(modifiers, "f"));
+            assert_eq!(r.is_ok(), cfg!(target_os = "macos"), "{modifiers:?}: {r:?}");
         }
         // Ctrl+Alt là AltGr: chữ được giữ, như đường cửa sổ.
         InputScript::new()

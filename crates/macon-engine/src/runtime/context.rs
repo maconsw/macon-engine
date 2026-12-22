@@ -18,6 +18,7 @@ use crate::runtime::loop_state::Commands;
 use crate::runtime::resources::ResourceService;
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers};
 use crate::runtime::title::sanitize_title;
+use crate::runtime::window::WindowCommand;
 use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
 use crate::time::Instant;
 
@@ -199,6 +200,15 @@ impl Context<'_> {
     /// Headless: KHÔNG làm gì (không có cửa sổ); hợp lệ để gọi.
     pub fn set_title(&mut self, title: impl AsRef<str>) {
         self.commands.title = Some(sanitize_title(title.as_ref()));
+    }
+
+    /// Gửi một lệnh cho cửa sổ của sự kiện đang xử lý (kéo, thu nhỏ, phóng to, menu hệ thống; xem
+    /// [`WindowCommand`]). **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Lệnh hoãn: áp sau khi `event` trả về; lần gọi cuối trong một sự kiện thắng. Không làm gì nếu ứng dụng đã
+    /// gọi `exit` trong cùng sự kiện, chưa có cửa sổ, chạy headless, hoặc nền tảng không hỗ trợ lệnh.
+    pub fn window_command(&mut self, command: WindowCommand) {
+        self.commands.window = Some(command);
     }
 
     /// Báo vùng (dp, gốc ở góc trên-trái cửa sổ) của con trỏ/ô đang nhập để hệ điều hành đặt cửa

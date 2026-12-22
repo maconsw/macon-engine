@@ -17,10 +17,11 @@ use std::sync::Arc;
 
 use super::context::Gpu;
 use super::retained::policy::RETRY_AFTER_FRAMES;
+use super::scope::with_frame_scopes;
 use super::surface::{NO_MSAA_FORMAT, window_gpu};
 use super::unpremultiply::{
     FORMAT, PostMultipliedOutput, assert_straight_pixels, frame, frame_with, half_green,
-    pass_table, read_rgba, rgba_bytes, software_device, staging_bytes_per_pixel,
+    pass_table, read_rgba, rgba_bytes, software_device, staging_bytes_per_pixel, surface_stand_in,
 };
 use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use crate::error::Error;
@@ -29,6 +30,7 @@ use crate::graphics::msaa::Msaa;
 use crate::memory::MemoryLedger;
 use crate::profile::ProfileLevel;
 use crate::resource::{GpuHealth, ResourceBudget};
+use crate::time::Instant;
 
 /// Adapter phần mềm; `None` (in `SKIPPED`) nếu máy không có, trừ khi `MACON_REQUIRE_GPU`.
 fn software_adapter() -> Option<wgpu::Adapter> {
@@ -269,6 +271,60 @@ fn a_renderer_that_fails_to_build_is_an_error() {
         "được {built:?}"
     );
     assert_eq!(health.uncaptured_count(), 0, "lỗi phải nằm trong scope");
+}
+
+/// W-13: cửa sổ rộng hơn 8192 pixel (nhiều màn hình ghép) vẽ được nếu adapter cho phép. Chỉ bề mặt được lớn hơn: texture của
+/// app và viewport giữ giới hạn 8192 như offscreen, để cùng một cảnh không vẽ khác nhau tuỳ máy.
+#[test]
+fn a_window_wider_than_8192_pixels_draws_on_a_capable_adapter() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(adapter) = software_adapter() else {
+        return;
+    };
+    let max = adapter.limits().max_texture_dimension_2d;
+    if max <= 8192 {
+        println!("SKIPPED: adapter chỉ có {max}");
+        return;
+    }
+    let health = Arc::new(GpuHealth::default());
+    let built = window_gpu(
+        &adapter,
+        &[FORMAT],
+        &[wgpu::CompositeAlphaMode::Opaque],
+        Msaa::Off,
+        &health,
+    );
+    let mut gpu = built.expect("bộ vẽ").gpu;
+    let device = gpu.core.device.clone();
+    assert_eq!(device.limits().max_texture_dimension_2d, max);
+    assert_eq!(gpu.textures.max_dimension(), 8192, "texture của app");
+
+    // Rộng chia hết 64: `read_rgba` không cần đệm hàng.
+    let size = (8256, 4);
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(8252.0, 0.0), Size::new(4.0, 4.0)),
+        Color::rgb(1.0, 0.0, 0.0),
+    ));
+    list.push_viewport(ViewportPrimitive::new(
+        Rect::new(Point::default(), Size::new(8193.0, 1.0)),
+        Color::WHITE,
+        DisplayList::new(),
+    ));
+    let ((image, skipped), errors) = with_frame_scopes(&device, || {
+        let target = surface_stand_in(&device, size);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.draw(&view, Color::BLACK, &list, None, 1.0, size);
+        gpu.submit_frame(&Instant::now);
+        let queue = gpu.core.queue.clone();
+        let skipped = gpu.acct.diagnostics.viewports_skipped;
+        (read_rgba(&device, &queue, &target), skipped)
+    });
+    assert_eq!(errors, Default::default());
+    assert_eq!(skipped, 1, "viewport rộng hơn 8192 vẫn bị bỏ qua");
+    let pixels = image.as_chunks::<4>().0;
+    assert_eq!(pixels[0], [0, 0, 0, 255]);
+    assert_eq!(pixels[8255], [255, 0, 0, 255], "mép phải của cửa sổ");
 }
 
 /// Đường cửa sổ gọi `Gpu::finish_attachments` sau error scope của khung (`surface::settle_frame`, như offscreen): khung vừa
