@@ -371,7 +371,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `AttachmentRetry` (`src/gpu/samples.rs:143`): `begin_attempt` L145, `blocks` L150, `created` L164, `end_attempt` L169
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
-  - `Renderer` (`src/gpu/surface.rs:52`): `new` L56, `resize` L111, `attach_memory` L137, `fit_memory` L145, `set_budget` L151, `stats` L156, `begin_attempt` L161, `end_attempt` L166, `wants_path_frame` L171, `surface_stalled` L176, `render` L188
+  - `Renderer` (`src/gpu/surface.rs:52`): `new` L56, `resize` L112, `attach_memory` L138, `fit_memory` L146, `set_budget` L152, `stats` L157, `begin_attempt` L162, `end_attempt` L167, `wants_path_frame` L172, `surface_stalled` L177, `render` L189
   - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L152, `attach` L163, `detach` L180, `begin_frame` L186, `acquire` L196, `ensure_scene` L219, `drop_scene` L252, `scene_bytes` L261, `scene_view` L273, `copy_scene_to` L279, `release_idle` L390, `release_next_idle` L399, `idle_reclaimable` L407, `release_idle_msaa` L412, `unreserve_msaa` L422, `end_frame` L430, `fit_to_quota` L442, `idle_deadline` L448, `over_quota` L454, `format` L459, `set_transient_attachments` L466 (test-only), `slot_of` L472 (test-only), `output` L482, `bytes` L487, `bytes_transient` L492, `viewport_count` L497, `created` L502, `viewport_created` L507, `book` L512, `view` L524, `bind_group` L529
   - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
   - `TargetUsage` (`src/gpu/targets/book.rs:70`): `union` L88, `contains` L93
@@ -400,7 +400,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 382
+- Test đơn vị trong module (`#[test]`): 390
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -581,13 +581,13 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L129](../crates/macon-engine/src/platform/mod.rs#L129)
+  - fn: `run` [L130](../crates/macon-engine/src/platform/mod.rs#L130)
   - `pub use`: `App` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `Context` [L21](../crates/macon-engine/src/platform/mod.rs#L21), `PlatformEvent` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `RedrawMode` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `WindowConfig` [L23](../crates/macon-engine/src/platform/mod.rs#L23)
 - `impl Trait for Type`:
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:172`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:430`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:173`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:431`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 81
