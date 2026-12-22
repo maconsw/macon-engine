@@ -13,6 +13,7 @@ import contextlib
 import io
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -206,6 +207,20 @@ def run_main(_):
     return "; ".join(problems) or None
 
 
+def run_args(_):
+    """`--job` với tham số không hợp lệ: thoát 2, không chạy ca nào."""
+    problems = []
+    for bad in ("-1", "abc", "1.5", "", "²", str(len(JOBS))):
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = main(["--job", bad])
+            except (ValueError, IndexError) as error:
+                code = type(error).__name__
+        if code != 2:
+            problems.append(f"--job {bad!r}: {code}")
+    return "; ".join(problems) or None
+
+
 def run_optimized(_):
     """Chạy thật cả chương trình đã đột biến bằng `python -O ... --write`: phải thoát 1 và không ghi."""
     source = MODEL.read_text(encoding="utf-8").replace(*ROUND_BOX)
@@ -233,7 +248,7 @@ def run_hang(_):
 
 
 # Ca dài nhất vào trước để các tiến trình kết thúc gần nhau.
-JOBS = [(run_optimized, 0), (run_anchors, 0), (run_main, 0)]
+JOBS = [(run_optimized, 0), (run_anchors, 0), (run_main, 0), (run_args, 0)]
 JOBS += [(run_mutant, i) for i in sorted(range(len(MUTANTS)), key=lambda i: MUTANTS[i][1] != "damage")]
 JOBS += [(run_clean, call) for call in CALLS]
 REAL = len(JOBS)
@@ -255,7 +270,7 @@ def launch(index, seconds=JOB_SECONDS):
 
 
 def main(argv):
-    if len(argv) == 2 and argv[0] == "--job":
+    if len(argv) == 2 and argv[0] == "--job" and re.fullmatch(r"[0-9]+", argv[1]) and int(argv[1]) < len(JOBS):
         job, argument = JOBS[int(argv[1])]
         problem = job(argument)
         if problem:
