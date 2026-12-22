@@ -29,7 +29,7 @@ STRIDE = 1000  # tay cầm = số bộ vẽ * STRIDE + ô; bộ vẽ số 0 có 
 FOREIGN = STRIDE  # tay cầm ô 0 của bộ vẽ số 1
 UPLOAD_CAP = 6 * SIZE  # MAX_PENDING_UPLOAD_BYTES thu nhỏ: 6 lần ghi; không ô nào của hợp đồng chạm tới
 ATTEMPTS = ('frame', 'drop')  # lần thử vẽ có submit; lần thử bị bỏ trước submit
-FAIL_TO_ERR = {'OutOfMemory': 'Budget', 'Validation': 'Device', 'DeviceLost': 'Device'}
+FAIL_TO_ERR = {'OutOfMemory': 'Budget', 'Validation': 'Device', 'DeviceLost': 'DeviceLost'}
 
 
 class Tex:
@@ -207,7 +207,7 @@ class Machine:
     def guard(self, creates=False, writes=True):
         """Lỗi trước mọi việc: không có bộ vẽ, headless chưa tạo bộ vẽ, mất device."""
         if self.host == 'none':
-            return 'Device'
+            return 'DeviceLost' if self.mut == 'no_renderer_is_lost' else 'Device'
         if not self.renderer:
             if not creates and self.mut != 'query_creates':
                 return 'InvalidHandle'
@@ -216,7 +216,7 @@ class Machine:
             self.renderer = True
         if self.lost and (writes or self.mut == 'read_notes_loss'):  # lần đầu thấy mất device thì sổ được báo và trả khoản chờ
             self.poll()
-        return 'Device' if self.lost else None
+        return ('Device' if self.mut == 'lost_is_device' else 'DeviceLost') if self.lost else None
 
     # --- API; trả ('Ok', giá trị) hoặc ('Err', loại)
     def create(self, res=None):
@@ -297,6 +297,8 @@ class Machine:
         if self.lost:
             self.poll()
         fail = self.tex[i].fail
+        if fail == 'DeviceLost' and self.mut == 'blocking_lost_is_device':
+            return ('Err', 'Device')
         return ('Err', FAIL_TO_ERR[fail]) if fail else None
 
     def create_blocking(self, res=None):
@@ -530,10 +532,10 @@ class Oracle:
         dead = i is None or i not in self.ids() or self.death(i) is not None
         checks = [(self.host == 'none', 'Device')]
         if kind in ('create', 'create_blocking'):
-            checks += [(not drawn and not self.adapter, 'NoAdapter'), (self.loss() is not None, 'Device'),
+            checks += [(not drawn and not self.adapter, 'NoAdapter'), (self.loss() is not None, 'DeviceLost'),
                        (self.live() + SIZE > self.budget(), 'Budget')]
         else:
-            checks += [(not drawn, 'InvalidHandle'), (kind != 'destroy' and self.loss() is not None, 'Device'),
+            checks += [(not drawn, 'InvalidHandle'), (kind != 'destroy' and self.loss() is not None, 'DeviceLost'),
                        (dead, 'InvalidHandle')]
             if kind in ('update', 'update_blocking') and not dead:
                 checks += [(self.failure(i)[1] is not None, 'InvalidHandle'), (len(self.waiting(i)) >= CAP, 'Budget')]
@@ -755,31 +757,31 @@ def shrink(host, seq, mut):
 # Ca viết tay: (tên, máy chủ, [(thao tác, kỳ vọng)]). Kỳ vọng: (kết quả, trạng thái texture 0, revision, byte sống,
 # byte chờ); None = không xét. Kết quả của `turn` là danh sách sự kiện. Viết từ L1, S3, B1, mục 4.6 và bảng của WP-T4.
 DROP = ('drop',)
-OK, DEV, GONE = ('Ok', None), ('Err', 'Device'), ('Err', 'InvalidHandle')
+OK, LOST, GONE = ('Ok', None), ('Err', 'DeviceLost'), ('Err', 'InvalidHandle')
 
 
 def lost_case(res, told):
     return ('%s rồi mất device' % (res or 'thành công'), 'window', [
-        (('create', res), (('Ok', 0), 'Pending', 1, 4, 0)), (LOSE, (None, DEV, 1, 4, 0)),
-        (TURN, ([(0, 'Failed(%s)' % told)], DEV, 2, 4, 0)), (TURN, ([], DEV, 2, 4, 0))])
+        (('create', res), (('Ok', 0), 'Pending', 1, 4, 0)), (LOSE, (None, LOST, 1, 4, 0)),
+        (TURN, ([(0, 'Failed(%s)' % told)], LOST, 2, 4, 0)), (TURN, ([], LOST, 2, 4, 0))])
 
 
 HAND = [
     lost_case(None, 'DeviceLost'), lost_case('OutOfMemory', 'OutOfMemory'), lost_case('Validation', 'Validation'),
     ('mất device giữa lời gọi', 'window', [
-        (('create', 'DeviceLost'), (('Ok', 0), DEV, 1, 4, 0)), (TURN, ([(0, 'Failed(DeviceLost)')], DEV, 2, 4, 0))]),
+        (('create', 'DeviceLost'), (('Ok', 0), LOST, 1, 4, 0)), (TURN, ([(0, 'Failed(DeviceLost)')], LOST, 2, 4, 0))]),
     ('lỗi đầu tiên theo thứ tự nhận', 'window', [
         (NEW, None), (('update', 0, 'Validation'), (OK, 'Pending', 2, 4, 0)), (LOSE, None),
-        (TURN, ([(0, 'Failed(DeviceLost)')], DEV, 3, 4, 0))]),
+        (TURN, ([(0, 'Failed(DeviceLost)')], LOST, 3, 4, 0))]),
     ('lỗi cập nhật rồi mất device', 'window', [
         (NEW, None), (TURN, ([(0, 'Ready')], 'Ready', 1, 4, 0)), (('update', 0, 'Validation'), None), (LOSE, None),
-        (TURN, ([(0, 'Failed(Validation)')], DEV, 3, 4, 0))]),
+        (TURN, ([(0, 'Failed(Validation)')], LOST, 3, 4, 0))]),
     ('đã báo trước khi mất device', 'window', [
         (('create', 'OutOfMemory'), None), (TURN, ([(0, 'Failed(OutOfMemory)')], 'Failed(OutOfMemory)', 2, 4, 0)),
-        (LOSE, None), (TURN, ([], DEV, 2, 4, 0))]),
+        (LOSE, None), (TURN, ([], LOST, 2, 4, 0))]),
     ('offscreen: render phân giải lỗi, rồi mất device', 'offscreen', [
         (('create', 'Validation'), None), (FRAME, (None, 'Failed(Validation)', 2, 4, 0)), (LOSE, None),
-        (TURN, ([(0, 'Failed(Validation)')], DEV, 2, 4, 0))]),
+        (TURN, ([(0, 'Failed(Validation)')], LOST, 2, 4, 0))]),
     ('vòng đời byte, cửa sổ', 'window', [
         (NEW, (('Ok', 0), 'Pending', 1, 4, 0)), (TURN, ([(0, 'Ready')], 'Ready', 1, 4, 0)),
         (KILL, (OK, GONE, None, 0, 4)), (DONE, (None, GONE, None, 0, 4)), (FRAME, (None, GONE, None, 0, 4)),
@@ -801,14 +803,14 @@ HAND = [
     ('offscreen: render chờ GPU nên byte về ngay', 'offscreen', [
         (NEW, None), (KILL, (OK, GONE, None, 0, 4)), (FRAME, (None, GONE, None, 0, 0))]),
     ('huỷ rồi mất device', 'window', [
-        (NEW, None), (KILL, (OK, GONE, None, 0, 4)), (LOSE, (None, DEV, None, 0, 4)), (TURN, ([], DEV, None, 0, 0))]),
+        (NEW, None), (KILL, (OK, GONE, None, 0, 4)), (LOSE, (None, LOST, None, 0, 4)), (TURN, ([], LOST, None, 0, 0))]),
     ('lời gọi bị từ chối ghi nhận mất device', 'window', [
-        (NEW, None), (KILL, None), (LOSE, (None, DEV, None, 0, 4)), (NEW, (DEV, DEV, None, 0, 0))]),
+        (NEW, None), (KILL, None), (LOSE, (None, LOST, None, 0, 4)), (NEW, (LOST, LOST, None, 0, 0))]),
     ('mất device rồi huỷ', 'window', [
-        (NEW, None), (TURN, None), (LOSE, (None, DEV, 1, 4, 0)), (KILL, (OK, DEV, None, 0, 0))]),
+        (NEW, None), (TURN, None), (LOSE, (None, LOST, 1, 4, 0)), (KILL, (OK, LOST, None, 0, 0))]),
     ('huỷ tay cầm chết không ghi nhận mất device', 'window', [
-        (NEW, None), (KILL, (OK, GONE, None, 0, 4)), (LOSE, (None, DEV, None, 0, 4)), (KILL, (GONE, DEV, None, 0, 4)),
-        (('update', 0, None), (DEV, DEV, None, 0, 0))]),
+        (NEW, None), (KILL, (OK, GONE, None, 0, 4)), (LOSE, (None, LOST, None, 0, 4)), (KILL, (GONE, LOST, None, 0, 4)),
+        (('update', 0, None), (LOST, LOST, None, 0, 0))]),
     ('E4: cập nhật blocking texture đang chờ phát', 'window', [  # B phát ngay lượt này, trạng thái mới; phản ứng của B lên A để lượt sau
         (('create', 'Validation'), None), (NEW, None),
         (('turn', 'block_other'), ([(0, 'Failed(Validation)'), (1, 'Ready')], 'Failed(Validation)', 2, 8, 0)),
@@ -823,9 +825,9 @@ HAND = [
         (TURN, ([], GONE, None, 0, 8))]),
     ('headless: tạo bị từ chối vẫn để lại bộ vẽ', 'headless', [  # Codex r3
         (('budget', 0), (None, GONE)), (TURN, ([], GONE)), (NEW, (('Err', 'Budget'), GONE, None, 0, 0)),
-        (LOSE, (None, DEV, None, 0, 0)), (('update', 0, None), (DEV, DEV)), (NEW, (DEV, DEV, None, 0, 0))]),
+        (LOSE, (None, LOST, None, 0, 0)), (('update', 0, None), (LOST, LOST)), (NEW, (LOST, LOST, None, 0, 0))]),
     ('headless: khung đầu dựng bộ vẽ', 'headless', [
-        (FRAME, (None, GONE)), (LOSE, (None, DEV)), (NEW, (DEV, DEV, None, 0, 0))]),
+        (FRAME, (None, GONE)), (LOSE, (None, LOST)), (NEW, (LOST, LOST, None, 0, 0))]),
 ]
 CHURN = 40
 
@@ -1024,7 +1026,8 @@ MUTANTS = ['no_coalescing', 'event_after_destroy', 'drain_until_empty', 'event_s
            'ready_bumps', 'failed_keeps_revision', 'last_failure', 'lost_is_ready', 'lost_overrides', 'resolve_at_call',
            'blocking_leaks', 'blocking_err_rolls_back', 'refused_bumps', 'budget_now', 'query_creates', 'ignores_owner',
            'destroy_keeps_report', 'reports_never_compact', 'refused_drops_renderer', 'destroy_drops_waiting',
-           'drop_counts_as_submit', 'upload_only_with_release', 'upload_one_bucket', 'upload_waits_before_poll']
+           'drop_counts_as_submit', 'upload_only_with_release', 'upload_one_bucket', 'upload_waits_before_poll',
+           'lost_is_device', 'blocking_lost_is_device', 'no_renderer_is_lost']
 
 
 def budget_cases():

@@ -57,7 +57,9 @@ ABSENT = {(s, op) for s in ('N', 'H0') for op in ENGINE_OPS} | {(s, 'lose') for 
 Out = namedtuple('Out', 'result status rev damage live pending noted event waits')
 Row = namedtuple('Row', 'ops fault states out test')
 
-DEV, GONE, BUDGET = 'Err(Device)', 'Err(InvalidHandle)', 'Err(Budget)'
+# `Err(Device)`: không có bộ vẽ, hay validation. Mất device luôn là `Err(DeviceLost)`, ở mọi lời gọi.
+DEV, LOST = 'Err(Device)', 'Err(DeviceLost)'
+GONE, BUDGET = 'Err(InvalidHandle)', 'Err(Budget)'
 YES, NO = True, False
 
 
@@ -107,14 +109,14 @@ ROWS = [
     # Tạo
     row('create', 'P PU R F D0 D DG X', out('Ok', 'Pending', 1, 1, SIZE, event='Ready'), T_MATRIX),
     row('create_blocking', 'P PU R F D0 D DG X', out('Ok', 'Ready', 1, 1, SIZE, event='Ready'), T_MATRIX),
-    row(BOTH_CREATE, 'L LP', out(DEV, None, noted=YES), T_NOTED),
-    row(BOTH_CREATE, 'LD', out(DEV, None, pending=-SIZE, noted=YES), T_NOTED),
+    row(BOTH_CREATE, 'L LP', out(LOST, None, noted=YES), T_NOTED),
+    row(BOTH_CREATE, 'LD', out(LOST, None, pending=-SIZE, noted=YES), T_NOTED),
     row('create', 'E', out('Ok', 'Pending', 1, 1, SIZE, event=FO), T_STATUS, 'OutOfMemory'),
     row('create', 'E', out('Ok', 'Pending', 1, 1, SIZE, event=FV), T_STATUS, 'Validation'),
-    row('create', 'E', out('Ok', DEV, 1, 1, SIZE, noted=NO, event=FL), T_FIRST, 'DeviceLost'),
+    row('create', 'E', out('Ok', LOST, 1, 1, SIZE, noted=NO, event=FL), T_FIRST, 'DeviceLost'),
     row('create_blocking', 'E', out(BUDGET, None, pending=SIZE), T_ERRORS, 'OutOfMemory'),
     row('create_blocking', 'E', out(DEV, None, pending=SIZE), T_ERRORS, 'Validation'),
-    row('create_blocking', 'E', out(DEV, None, noted=YES), T_ERRORS, 'DeviceLost'),
+    row('create_blocking', 'E', out(LOST, None, noted=YES), T_ERRORS, 'DeviceLost'),
     # Tạo khi thiếu ngân sách
     row(BOTH_CREATE, 'B', out(BUDGET, None), T_ERRORS),
     row('create', 'BD', out('Ok', 'Pending', 1, 1, SIZE, -SIZE, event='Ready', waits=1), T_POLL),
@@ -126,41 +128,41 @@ ROWS = [
     row('update_blocking', 'P PU R', out('Ok', 'Ready', 1, 1, event='Ready'), T_MATRIX),
     row(BOTH_UPDATE, 'F', out(GONE, FV, 0), T_MATRIX),
     row(BOTH_UPDATE, 'D0 D DG X', out(GONE, GONE), T_MATRIX),
-    row(BOTH_UPDATE, 'L', out(DEV, DEV, 0, noted=YES), T_NOTED),
-    row(BOTH_UPDATE, 'LP', out(DEV, DEV, 0, noted=YES, event=FL), T_NOTED),
-    row(BOTH_UPDATE, 'LD', out(DEV, DEV, pending=-SIZE, noted=YES), T_NOTED),
+    row(BOTH_UPDATE, 'L', out(LOST, LOST, 0, noted=YES), T_NOTED),
+    row(BOTH_UPDATE, 'LP', out(LOST, LOST, 0, noted=YES, event=FL), T_NOTED),
+    row(BOTH_UPDATE, 'LD', out(LOST, LOST, pending=-SIZE, noted=YES), T_NOTED),
     row(BOTH_UPDATE, 'PC', out(BUDGET, 'Pending', 0, event='Ready'), T_ERRORS),
     row('update', 'R', out('Ok', 'Pending', 1, 1, event=FO), T_STATUS, 'OutOfMemory'),
     row('update', 'R', out('Ok', 'Pending', 1, 1, event=FV), T_STATUS, 'Validation'),
-    row('update', 'R', out('Ok', DEV, 1, 1, noted=NO, event=FL), T_FIRST, 'DeviceLost'),
+    row('update', 'R', out('Ok', LOST, 1, 1, noted=NO, event=FL), T_FIRST, 'DeviceLost'),
     row('update_blocking', 'R', out(BUDGET, FO, 2, 2, event=FO), T_ERRORS, 'OutOfMemory'),
     row('update_blocking', 'R', out(DEV, FV, 2, 2, event=FV), T_ERRORS, 'Validation'),
-    row('update_blocking', 'R', out(DEV, DEV, 2, 2, noted=YES, event=FL), T_ERRORS, 'DeviceLost'),
+    row('update_blocking', 'R', out(LOST, LOST, 2, 2, noted=YES, event=FL), T_ERRORS, 'DeviceLost'),
     row('update_blocking', 'PV', out(DEV, FV, 2, 2, event=FV), T_ERRORS),
     # Huỷ
     row('destroy', 'P', out('Ok', GONE, None, -1, -SIZE, SIZE), T_MATRIX),
     row('destroy', 'PU R F', out('Ok', GONE, None, 1, -SIZE, SIZE), T_MATRIX),
     row('destroy', 'D0 D DG X', out(GONE, GONE), T_MATRIX),
-    row('destroy', 'L', out('Ok', DEV, None, 1, -SIZE, noted=YES), T_NOTED),
-    row('destroy', 'LP', out('Ok', DEV, None, -1, -SIZE, noted=YES), T_NOTED),
-    row('destroy', 'LD', out(GONE, DEV, noted=NO), T_NOTED),
+    row('destroy', 'L', out('Ok', LOST, None, 1, -SIZE, noted=YES), T_NOTED),
+    row('destroy', 'LP', out('Ok', LOST, None, -1, -SIZE, noted=YES), T_NOTED),
+    row('destroy', 'LD', out(GONE, LOST, noted=NO), T_NOTED),
     # Hàm đọc: `texture_status`, `texture_info`, thống kê
     row('read', 'P PU', out('Pending', 'Pending', 0, event='Ready'), T_MATRIX),
     row('read', 'R', out('Ready', 'Ready', 0), T_MATRIX),
     row('read', 'F', out(FV, FV, 0), T_MATRIX),
     row('read', 'D0 D DG X', out(GONE, GONE), T_MATRIX),
-    row('read', 'L', out(DEV, DEV, 0, noted=NO), T_NOTED),
-    row('read', 'LP', out(DEV, DEV, 0, noted=NO, event=FL), T_NOTED),
-    row('read', 'LD', out(DEV, DEV, noted=NO), T_NOTED),
+    row('read', 'L', out(LOST, LOST, 0, noted=NO), T_NOTED),
+    row('read', 'LP', out(LOST, LOST, 0, noted=NO, event=FL), T_NOTED),
+    row('read', 'LD', out(LOST, LOST, noted=NO), T_NOTED),
     # Lượt phát
     row('turn', 'P PU', out(None, 'Ready', 0, event='Ready'), T_EVENT),
     row('turn', 'R', out(None, 'Ready', 0), T_EVENT),
     row('turn', 'F', out(None, FV, 0), T_EVENT),
     row('turn', 'D0 D X', out(None, GONE), T_SILENT),
     row('turn', 'DG', out(None, GONE, pending=-SIZE), T_TURN_BYTES),
-    row('turn', 'L', out(None, DEV, 0, noted=YES), T_LOST_EVENT),
-    row('turn', 'LP', out(None, DEV, 1, 1, noted=YES, event=FL), T_LOST_EVENT),
-    row('turn', 'LD', out(None, DEV, pending=-SIZE, noted=YES), T_LOST_EVENT),
+    row('turn', 'L', out(None, LOST, 0, noted=YES), T_LOST_EVENT),
+    row('turn', 'LP', out(None, LOST, 1, 1, noted=YES, event=FL), T_LOST_EVENT),
+    row('turn', 'LD', out(None, LOST, pending=-SIZE, noted=YES), T_LOST_EVENT),
     # Lần thử vẽ
     row('frame', 'P PU', out(None, 'Pending', 0, -1, event='Ready'), T_TAKE),
     row('frame', 'R', out(None, 'Ready', 0), T_TAKE),
@@ -168,24 +170,24 @@ ROWS = [
     row('frame', 'D0 X', out(None, GONE), T_WINDOW_BYTES),
     row('frame', 'D', out(None, GONE, None, -1), T_WINDOW_BYTES),
     row('frame', 'DG', out(None, GONE, pending=-SIZE), T_WINDOW_BYTES),
-    row('frame', 'L', out(None, DEV, 0, noted=YES), T_NOTED),
-    row('frame', 'LP', out(None, DEV, 0, -1, noted=YES, event=FL), T_NOTED),
-    row('frame', 'LD', out(None, DEV, None, -1, pending=-SIZE, noted=YES), T_NOTED),
+    row('frame', 'L', out(None, LOST, 0, noted=YES), T_NOTED),
+    row('frame', 'LP', out(None, LOST, 0, -1, noted=YES, event=FL), T_NOTED),
+    row('frame', 'LD', out(None, LOST, None, -1, pending=-SIZE, noted=YES), T_NOTED),
     row('frame', 'Po', out(None, 'Ready', 0, -1, event='Ready'), T_RENDER),
     row('frame', 'Fo', out(None, FV, 1, -1, event=FV), T_RENDER),
     row('frame', 'Do', out(None, GONE, None, -1, pending=-SIZE), T_CYCLES),
-    row('frame', 'LPo', out(None, DEV, 1, -1, noted=YES, event=FL), T_RENDER_LOST),
+    row('frame', 'LPo', out(None, LOST, 1, -1, noted=YES, event=FL), T_RENDER_LOST),
     # Sự việc bên ngoài, engine chưa biết
     row('gpu_done', 'P PU', out(None, 'Pending', 0, event='Ready'), T_DONE),
     row('gpu_done', 'R', out(None, 'Ready', 0), T_DONE),
     row('gpu_done', 'F', out(None, FV, 0), T_DONE),
     row('gpu_done', 'D0 D DG X', out(None, GONE), T_DONE),
-    row('gpu_done', 'L', out(None, DEV, 0, noted=NO), T_NOTED),
-    row('gpu_done', 'LP', out(None, DEV, 0, noted=NO, event=FL), T_NOTED),
-    row('gpu_done', 'LD', out(None, DEV, noted=NO), T_NOTED),
-    row('lose', 'P PU', out(None, DEV, 0, noted=NO, event=FL), T_NOTED),
-    row('lose', 'R F', out(None, DEV, 0, noted=NO), T_NOTED),
-    row('lose', 'D0 D DG X', out(None, DEV, noted=NO), T_NOTED),
+    row('gpu_done', 'L', out(None, LOST, 0, noted=NO), T_NOTED),
+    row('gpu_done', 'LP', out(None, LOST, 0, noted=NO, event=FL), T_NOTED),
+    row('gpu_done', 'LD', out(None, LOST, noted=NO), T_NOTED),
+    row('lose', 'P PU', out(None, LOST, 0, noted=NO, event=FL), T_NOTED),
+    row('lose', 'R F', out(None, LOST, 0, noted=NO), T_NOTED),
+    row('lose', 'D0 D DG X', out(None, LOST, noted=NO), T_NOTED),
 ]
 
 
