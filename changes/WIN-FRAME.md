@@ -50,4 +50,5 @@ Chỉ với `Custom` trên Windows và Linux (macOS tự lo). Dải 4 dp, phần
 - **Không có dải** khi đang phóng to hoặc khi ứng dụng đang giữ một nút chuột.
 - Dải được tính lại ở mỗi lần nhấn, vì cửa sổ có thể đổi cỡ mà con trỏ không di chuyển.
 
-Bất biến (test 20.000 bước ngẫu nhiên): ứng dụng không bao giờ thấy nhả mà không thấy nhấn, không kẹt nút, không nhận hai `PointerLeft` liền nhau.
+Bất biến (test 20.000 bước ngẫu nhiên): ứng dụng không bao giờ thấy nhả mà không thấy nhấn, không kẹt nút, và engine
+không tự thêm `PointerLeft` thứ hai. Hệ thống báo con trỏ rời cửa sổ hai lần liền thì ứng dụng vẫn nhận cả hai, như trước.
