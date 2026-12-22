@@ -1,6 +1,7 @@
 # ADR 0013 — Texture API công khai
 
 - **Trạng thái:** **Chấp nhận — 2026-12-14** (chủ dự án duyệt PR #92: "oke rồi, merge"; duyệt cả văn bản như đã đẩy, gồm các câu hỏi chủ dự án với khuyến nghị đi kèm). Trước đó: Đề xuất (2026-12-13). Đã sửa theo review của chủ dự án trên PR #92 (2026-12-13, review commit `ee79942`); phần không sửa và lý do ghi ở ADR 0015 mục "Phản biện review" (một mục chung cho cả hai ADR).
+- **Sửa 4 (2026-12-22), quyết theo ủy quyền của chủ dự án:** chủ dự án giao Opus review và duyệt; đây không phải lời của chủ dự án. Chữ ADR có hiệu lực khi chủ dự án merge PR chứa nó. Nguồn: `macon-engine/results/opus-owner-delegated-2026-12-22.md` trong thư mục PM (ngoài repo), mục 2 và 3.4, gọi tắt là **QĐ-UQ**. Câu hỏi gốc nằm ở `changes/WP-T3.md` mục 12 (PR #209), ghi là "WP-T3 Q1"… để không lẫn với Q1–Q15 ở mục 9. Chỗ nào trái chữ cũ đều ghi **Trái chữ cũ** kèm chữ cũ. Tóm tắt: `changes/ADR-TEXTURE-DEVICE-LOST.md`.
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - API công khai cho texture của ứng dụng: handle, tạo, cập nhật, huỷ, tra cứu; dùng texture trong `DisplayList` (`Primitive::Image`); định dạng, lấy mẫu, quy ước màu và alpha của ảnh; lỗi; đường cửa sổ, headless và offscreen.
@@ -78,7 +79,7 @@
 | K4 | Không giữ bản CPU. Mất device ⇒ handle chết, ứng dụng tạo lại | G3-4 |
 | K5 | `Context` là resource service qua **trait nội bộ**. Không đưa `Gpu`/`Renderer` vào `runtime` | G3-5; ADR 0014 5.3 |
 | K6 | Không dùng `FrameOutcome` để báo lỗi tạo tài nguyên ngoài khung | ADR 0014 5.3 |
-| K7 | Mất device: thao tác ⇒ `Error::Device`; `destroy` vẫn `Ok` | ADR 0014 4.3, 5.2 |
+| K7 | Mất device: thao tác, kể cả hàm đọc, ⇒ `Error::DeviceLost`; `destroy` vẫn `Ok`. **Trái chữ cũ** (sửa 4): "thao tác ⇒ `Error::Device`" | ADR 0014 4.3 (sửa 2026-12-22), 5.2; QĐ-UQ 2 (Q3), 3.4 |
 | K8 | Thao tác ở luồng sở hữu bộ vẽ. Luồng nền đi qua `Proxy` | ADR 0014 5.2 |
 | K9 | `set_budget` là lệnh hoãn. Mọi kiểm ngân sách trong một `event` dùng ngân sách đang hiệu lực lúc `event` bắt đầu | ADR 0014 5.3, M-8 |
 | K10 | `destroy_*` vô hiệu lookup ngay (H1). Công việc đã giữ tham chiếu tiếp tục (H2). Bộ nhớ trả theo vòng đời riêng (H3). Vẽ handle chết ⇒ bỏ primitive và đếm, không lỗi cả khung (H4) | ADR 0014 9.4 |
@@ -112,7 +113,7 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
   - `RenderTarget` (sau Beta, mục 4.3): ứng dụng vẽ `DisplayList` vào texture rồi dùng như ảnh. Usage nội bộ `RENDER_ATTACHMENT | TEXTURE_BINDING`.
   - `Readback` (sau Beta): thêm `COPY_SRC`.
 - Loại là **hàm tạo khác nhau** (`create_texture` cho `Sampled`; `create_render_texture` về sau), không phải cờ trong một struct. Lý do: mỗi loại có tham số khác (dữ liệu ảnh hay kích thước + màu xoá) và người dùng không thể tạo tổ hợp vô nghĩa.
-- Handle là **một kiểu** cho mọi loại. Thao tác không hợp với loại (vd. `update_texture` trên render texture) ⇒ `Error::InvalidHandle` với thông điệp nêu loại. Không thêm biến thể `Error` ở Beta.
+- Handle là **một kiểu** cho mọi loại. Thao tác không hợp với loại (vd. `update_texture` trên render texture) ⇒ `Error::InvalidHandle` với thông điệp nêu loại. Không thêm biến thể `Error` cho ca này (sửa 4: chữ cũ "ở Beta" không còn đúng chung, xem QĐ-9).
 - Tổ hợp (định dạng, loại, kích thước) mà device không hỗ trợ ⇒ lỗi rõ lúc tạo, không âm thầm hạ cấp (yêu cầu Q6 của bản nháp G6a của PM). Ở Beta chỉ có một định dạng (QĐ-3) nên chỉ còn ca kích thước.
 
 ### QĐ-3 — Định dạng và cách lưu
@@ -153,9 +154,9 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
 **Khuyến nghị (a).** Xử lý 5 chỗ vướng của ADR 0014 5.3:
 1. **Headless tạo bộ vẽ lười.** Service headless tạo `OffscreenRenderer` ở lời gọi tài nguyên **đầu tiên**. Lỗi `NoAdapter` trả qua chính lời gọi đó. Hợp đồng "app không vẽ thì không cần adapter" sửa thành "app không vẽ **và** không tạo tài nguyên thì không cần adapter". `max_texture_dimension()` **không** kích hoạt tạo lười; trả `None` khi chưa có bộ vẽ.
 2. **Thứ tự ngân sách:** theo K9. `set_budget(b)` rồi `create_texture` trong cùng `event` kiểm theo ngân sách **cũ**. Bốn test bắt buộc (a)–(d) của ADR 0014 5.3 thuộc WP-T3.
-3. **Mất device không lộ qua scope khi tạo tài nguyên:** service kiểm health **trước** mọi thao tác. Vẫn còn cửa sổ thời gian handle "sinh ra đã chết" (ADR 0014 R-3); handle đó sẽ bị bỏ khi vẽ theo H4.
-4. **Khoá:** trong giai đoạn 1 của G2 và khi có từ 2 device, tạo texture ở cửa sổ đi qua gate, nên `App::event` có thể chờ `poll` của offscreen. ADR này không đổi điều đó, chỉ yêu cầu đo (X-M biến thể cửa sổ).
-5. **Điểm dựng `Context`:** mọi chỗ dựng `Context` thêm trường `resources: Option<&mut dyn ResourceService>`. Test runtime/platform không có GPU ⇒ `None`, phương thức trả `Error::Device("no GPU renderer in this context")`, không panic.
+3. **Mất device không lộ qua scope khi tạo tài nguyên:** service kiểm health **trước** mọi thao tác, mất thì trả `Error::DeviceLost` (sửa 4). Vẫn còn cửa sổ thời gian handle "sinh ra đã chết" (ADR 0014 R-3); handle đó sẽ bị bỏ khi vẽ theo H4.
+4. **Khoá:** trong giai đoạn 1 của G2 và khi có từ 2 device, tạo texture ở cửa sổ đi qua gate, nên `App::event` có thể chờ `poll` của offscreen. ADR này không đổi điều đó, chỉ yêu cầu đo (X-M biến thể cửa sổ). **Trước khi có G2** (sửa 4): đường cửa sổ không lấy khoá GPU cho lời gọi texture, như khung cửa sổ hôm nay; giới hạn đi kèm ở mục 9.
+5. **Điểm dựng `Context`:** mọi chỗ dựng `Context` thêm trường `resources: Option<&mut dyn ResourceService>`. Test runtime/platform không có GPU ⇒ `None`, phương thức trả `Error::Device("no GPU renderer in this context")`, không panic. Đây không phải mất device nên giữ `Error::Device` (sửa 4).
 
 - `ResourceService` là `pub(crate) trait`, đặt ở `runtime/` (dữ liệu thuần, không import `gpu`). `platform` cài cho `Renderer`; `headless` cài qua `offscreen` (K11).
 - Tài liệu `runtime/context.rs:16` sửa: "Lệnh vẽ, ngân sách và các lệnh khác có hiệu lực sau khi `event` trả về; thao tác tài nguyên (`create_texture`…) có hiệu lực ngay." `Context` đã có tiền lệ thao tác có hiệu lực ngay (`cancel_timer`, `set_timer_*`).
@@ -163,9 +164,16 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
 
 **Hợp đồng chung bất đồng bộ + API blocking riêng cho native (chủ dự án đồng ý 2026-12-14, Q15; đồng bộ với ADR 0018 QĐ-13, PR #100).** Khuyến nghị (a) ở trên được **sửa**: `create_texture` và `update_texture` **không** chờ kết quả GPU.
 - **Kiểm tra CPU đồng bộ, trả ngay:** kích thước, định dạng, ngân sách (đặt trước), handle hợp lệ. Lỗi ở bước này là `Err(Error)` (bảng QĐ-9). Qua bước này, `create_texture` trả `TextureHandle` ngay và texture ở trạng thái `Pending`.
-- **Kết quả GPU bất đồng bộ:** validation, OOM (error scope) và mất device sau lời gọi hợp lệ hoá sau, thành `TextureStatus::Ready` hoặc `Failed(TextureFailure)`. Báo bằng `texture_status(h)` và **một** sự kiện `PlatformEvent::TextureStatus { texture, status }` mỗi lần chuyển sang `Ready` hoặc `Failed`.
+- **Kết quả GPU bất đồng bộ:** validation, OOM (error scope) và mất device sau lời gọi hợp lệ hoá sau, thành `TextureStatus::Ready` hoặc `Failed(TextureFailure)`. Báo bằng `texture_status(h)` và sự kiện `PlatformEvent::TextureStatus { texture, status }`.
+- **Gộp sự kiện (sửa 4; QĐ-UQ 2, WP-T3 Q4):** mỗi texture có tối đa **một** sự kiện mỗi lượt phát, mang trạng thái lúc phát. **Trái chữ cũ:** "một sự kiện mỗi lần chuyển sang `Ready` hoặc `Failed`". Lý do: bản blocking có thể chuyển trạng thái nhiều lần trong một `event`, và V15 đã đòi hai `update` gộp một sự kiện. **Người soạn thêm (không phải QĐ-UQ):** ứng dụng không được đếm sự kiện để biết số thao tác.
 - **Native-only, blocking:** `create_texture_blocking` và `update_texture_blocking` (`cfg(not(target_arch = "wasm32"))`) chờ tới khi trạng thái phân giải và đổi kết quả GPU thành `Err` theo QĐ-9. Chỉ dùng ở khởi động, offscreen/headless, test và công cụ; không có trong mã dùng chung (ADR 0018 QĐ-13). Tài liệu ghi `Native-only, blocking`.
-- **Khi nào trạng thái phân giải:** cửa sổ native và web: khi error scope của khung chứa thao tác trả về (ADR 0018 QĐ-9 ở web); offscreen/headless: ở lần `render` kế tiếp hoặc `flush_resources()` hoặc bản blocking. Thứ tự hàng đợi GPU đảm bảo texture `Pending` được lấy mẫu đúng nội dung ở các khung sau.
+- **Khi nào trạng thái phân giải (sửa 4; QĐ-UQ 2, WP-T3 Q2):**
+  - Cửa sổ native và headless: ở **lượt phát**, sau khi `App::event` trả về và các lệnh hoãn đã áp, **hoặc ở đầu lần thử vẽ, nếu lần thử vẽ tới trước**; sự kiện vẫn phát ở lượt phát. Không cần khung nào. Trong chính `event` đó texture vẫn `Pending`, trừ khi gọi bản blocking.
+  - Nguyên tắc chung cho mọi máy chủ (cửa sổ, headless, `OffscreenRenderer` trực tiếp, web): đầu mỗi lần thử vẽ phân giải mọi kết quả GPU đã có **trước** khi lấy damage. Offscreen đã làm vậy (`offscreen.rs:477`); đường cửa sổ chưa, việc đó thuộc WP-IMG (S1). **Người soạn thêm (không phải QĐ-UQ):** nguyên tắc này và mốc đầu lần thử vẽ ở gạch trên.
+  - `OffscreenRenderer` dùng trực tiếp (không có `App::event`): như cũ, ở lần `render` kế tiếp, `flush_resources()` hoặc bản blocking. **Người soạn thêm (không phải QĐ-UQ):** QĐ-UQ không nhắc ca này.
+  - Web: không đổi ở sửa này, theo ADR 0018 QĐ-9 mục 7. **Người soạn thêm (không phải QĐ-UQ).**
+  - **Trái chữ cũ:** "cửa sổ native: khi error scope của khung chứa thao tác trả về" và "headless: ở lần `render` kế tiếp". Lý do: trên native, kết quả scope của thao tác đã có khi lời gọi trả về (`with_frame_scopes` chờ đồng bộ, `gpu/textures.rs:280`, `:334`). Giữ chữ cũ thì ứng dụng chờ `Ready` rồi mới vẽ sẽ không bao giờ nhận được `Ready`.
+- Thứ tự hàng đợi GPU đảm bảo texture `Pending` được lấy mẫu đúng nội dung ở các khung sau.
 - **Vẽ:** texture `Pending` được vẽ bình thường; texture `Failed` bị bỏ khi vẽ như handle đã huỷ (H4, đếm `images_skipped`). Handle `Failed` vẫn phải `destroy_texture` để trả slot (ADR 0015 QĐ-5).
 
 ### QĐ-6 — Huỷ, vòng đời, vẽ bằng handle chết
@@ -201,18 +209,33 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
 
 ### QĐ-9 — Lỗi
 
-Không thêm biến thể `Error` ở Beta. Lỗi chia hai loại: **(A) lỗi CPU, trả ngay trong `Result` của lời gọi**; **(B) lỗi GPU bất đồng bộ, báo qua `TextureStatus::Failed`** (và ở bản blocking đổi thành `Err` theo cột "Lỗi"). Bảng:
+**Thêm một biến thể: `Error::DeviceLost(String)`** (sửa 4; QĐ-UQ 3.4), mang lý do của wgpu. **Trái chữ cũ:** "Không thêm biến thể `Error` ở Beta".
+- Dùng ở **mọi** chỗ báo mất device: khung cửa sổ, offscreen, texture (gồm bản blocking), khởi tạo (ADR 0014 4.3).
+- `Error::Device` giữ cho: lỗi validation, tạo device thất bại, `Context` không có bộ vẽ.
+- Lý do: hôm nay ba nơi tự ghép ba thông báo (`gpu/frame.rs:109`, `gpu/context.rs:642`, `gpu/textures.rs:471`), nên ứng dụng phải so chuỗi mới biết là mất device (`changes/WINDOW-ERRORS.md` W-11).
+
+Lỗi chia hai loại: **(A) lỗi CPU, trả ngay trong `Result` của lời gọi**; **(B) lỗi GPU bất đồng bộ, báo qua `TextureStatus::Failed`** (và ở bản blocking đổi thành `Err` theo cột "Lỗi"). Bảng:
 
 | Tình huống | Lỗi |
 |---|---|
 | Cạnh 0, vượt giới hạn texture, vùng cập nhật ra ngoài texture | `InvalidSize` |
 | **(A)** Vượt `ResourceBudget` (GPU hoặc CPU tạm: đặt trước ở sổ, ADR 0015 QĐ-4), tràn số | `Budget` |
 | Handle đã huỷ, giả, của bộ vẽ khác, sai loại cho thao tác | `InvalidHandle` |
-| Mất device; `Context` không có bộ vẽ | `Device` |
+| Mất device đã được ghi nhận trước thao tác, kể cả hàm đọc (sửa 4; **trái chữ cũ:** `Device`) | `DeviceLost` |
+| `Context` không có bộ vẽ | `Device` |
 | Headless tạo bộ vẽ lười thất bại | `NoAdapter` |
 | **(B)** Lỗi validation của wgpu khi tạo hoặc ghi (lỗi cài đặt) | `TextureStatus::Failed(Validation)`; bản blocking: `Device` (thông điệp nêu validation) |
 | **(B)** OOM GPU bắt qua error scope sau khi lời gọi đã được nhận | `Failed(OutOfMemory)`; bản blocking: `Budget` |
-| **(B)** Mất device sau khi lời gọi đã được nhận | `Failed(DeviceLost)`; bản blocking: `Device` |
+| **(B)** Mất device sau khi lời gọi đã được nhận | `Failed(DeviceLost)`; bản blocking: `DeviceLost` (sửa 4; **trái chữ cũ:** `Device`) |
+
+- **Hàm đọc sau khi mất device (sửa 4; QĐ-UQ 2, WP-T3 Q3):** `texture_info` và `texture_status` trả `Err(DeviceLost)`, không trả `Ok(Failed(DeviceLost))`. `Failed(DeviceLost)` tới ứng dụng qua sự kiện hoặc `flush_resources`. **Trái chữ cũ:** câu "báo qua `TextureStatus::Failed`" ở trên cùng câu "Báo bằng `texture_status(h)`" ở QĐ-5 cho phép hiểu là hàm đọc trả `Ok`; với mất device thì không. Khớp mã đã merge (`TextureStore::info`, `gpu/textures.rs:374`).
+- **Mất device không sinh sự kiện cho mọi texture** (**người soạn thêm**, không phải QĐ-UQ; theo ADR 0018 QĐ-9 mục 7 và `Textures::resolve`, `graphics/texture.rs:987`): chỉ texture còn thao tác **chờ** phân giải mới chuyển sang `Failed` và được báo. Texture đã `Ready` hoặc `Failed` và không còn thao tác chờ **không** có chuyển trạng thái mới, nên không có sự kiện, dù tay cầm của nó đã chết. Ứng dụng nhận biết mất device qua `Error::DeviceLost` từ lời gọi hoặc kết quả khung, **không** chờ sự kiện cho từng texture.
+- **Thao tác đã có lỗi rồi mới mất device (sửa 4; QĐ-UQ 2, WP-T3 Q8):** giữ lỗi đã ghi. Chữ cũ không nêu thứ tự, nên đây là bổ sung, không trái. QĐ-UQ chỉ quyết mục 2 dưới đây. **Người soạn thêm (không phải QĐ-UQ):** mục 1 và câu về thao tác hỏng đầu tiên, ghi theo mã đã merge (mục 3 đã có ở hàng (B) của bảng trên). Thứ tự đầy đủ:
+  1. (người soạn thêm) mất device đã được ghi nhận lúc scope của thao tác đóng ⇒ `DeviceLost`, dù scope có lỗi (`classify`, `gpu/textures.rs:177`);
+  2. scope có lỗi, rồi mới mất device trước lúc phân giải ⇒ giữ `OutOfMemory` hoặc `Validation` (`publish`, `gpu/textures.rs:391`);
+  3. scope sạch, rồi mất device trước lúc phân giải ⇒ `DeviceLost`.
+
+  (Người soạn thêm) Nhiều thao tác trên một texture: lỗi của thao tác hỏng đầu tiên theo thứ tự nhận (`Textures::resolve`, `graphics/texture.rs:987`).
 
 - Thêm `Error::Unsupported` cho tổ hợp định dạng/loại không hỗ trợ là cộng thêm (enum `#[non_exhaustive]`). Chỉ xét khi có định dạng thứ hai (Q10).
 
@@ -302,7 +325,10 @@ pub fn update_texture_blocking(&mut self, texture: TextureHandle, origin: (u32, 
 pub fn max_texture_dimension(&self) -> u32;
 
 // platform: sự kiện (cộng thêm, enum PlatformEvent là #[non_exhaustive])
-// PlatformEvent::TextureStatus { texture: TextureHandle, status: TextureStatus }  // mỗi lần sang Ready hoặc Failed
+// PlatformEvent::TextureStatus { texture: TextureHandle, status: TextureStatus }  // tối đa một mỗi texture mỗi lượt (QĐ-5)
+
+// error.rs: biến thể mới (enum đã #[non_exhaustive]; sửa 4, QĐ-9)
+// Error::DeviceLost(String)
 
 // display_list.rs — thêm ở WP-IMG; tên và hình dạng chốt tại đây
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -336,12 +362,12 @@ impl DisplayList { pub fn push_image(&mut self, image: ImagePrimitive); }
 
 | Tình huống | Trạng thái | Nội dung khi vẽ | `content_revision` | Ghi chú |
 |---|---|---|---|---|
-| Lỗi CPU (QĐ-9 (A)): `InvalidSize`, `Budget` ở đặt trước, `InvalidHandle`, `Device`/không có bộ vẽ | không đổi | không đổi | **không đổi** | Texture, bảng và sổ giữ nguyên; không hàng đợi GPU |
+| Lỗi CPU (QĐ-9 (A)): `InvalidSize`, `Budget` ở đặt trước, `InvalidHandle`, `DeviceLost`, `Device` (không có bộ vẽ) | không đổi | không đổi | **không đổi** | Texture, bảng và sổ giữ nguyên; không hàng đợi GPU |
 | Thao tác được nhận (qua kiểm CPU, vào hàng đợi GPU) | `Pending` | **Theo thứ tự thực thi GPU**: khung nào được mã hoá **sau** thao tác thì thấy nội dung mới; **không cam kết giữ pixel cũ**, không cam kết trạng thái trung gian | **+1** ngay khi nhận | Vì thế khung kế có `a > 0` cho ảnh đang hiển thị (ADR 0015 QĐ-13); không dựa vào việc `Ready` mới tới |
 | GPU xác nhận | `Ready` | nội dung đã xác nhận | **không đổi** (đã tăng lúc nhận) | Khung đã vẽ lúc `Pending` đã đúng nội dung theo thứ tự hàng đợi nên **không** cần vẽ lại chỉ vì `Ready`; chỉ phát sự kiện |
-| GPU báo lỗi (OOM, validation, mất device) | `Failed(kind)` | texture **bị bỏ khi vẽ** (H4), đếm `images_skipped` | **+1** | Phát hỏng pixel (khung kế vẽ lại vùng ảnh về nền, kể cả khi `DisplayList` không đổi) và **yêu cầu một khung** nếu ảnh đang hiển thị (cửa sổ đứng yên không được giữ pixel của nội dung đã mất) |
+| GPU báo lỗi (OOM, validation, mất device; mất device chỉ áp cho texture còn thao tác chờ, QĐ-9) | `Failed(kind)` | texture **bị bỏ khi vẽ** (H4), đếm `images_skipped` | **+1** | Phát hỏng pixel (khung kế vẽ lại vùng ảnh về nền, kể cả khi `DisplayList` không đổi) và **yêu cầu một khung** nếu ảnh đang hiển thị (cửa sổ đứng yên không được giữ pixel của nội dung đã mất) |
 | `destroy_texture` (mọi trạng thái) | handle chết | bỏ khi vẽ | **+1** | Như `Failed` về mặt damage (ADR 0015 QĐ-13) |
-- Mỗi thao tác chỉ phát sự kiện khi **chuyển** sang `Ready` hoặc `Failed`; thao tác thứ hai trong lúc `Pending` gộp (một sự kiện cho kết quả cuối). `Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: ứng dụng nên `destroy_texture` để trả slot.
+- Sự kiện chỉ phát khi texture đã **chuyển** sang `Ready` hoặc `Failed`, tối đa một sự kiện mỗi texture mỗi lượt phát (QĐ-5, sửa 4); thao tác thứ hai trong lúc `Pending` gộp (một sự kiện cho kết quả cuối). `Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: ứng dụng nên `destroy_texture` để trả slot.
 - `update_texture` thay vùng kích thước bằng ảnh vào tại `origin` (pixel). Vùng phải nằm trọn trong texture (kiểm bằng `checked_add`). Không đổi kích thước texture; muốn đổi thì huỷ rồi tạo. Thành công thì tăng `content_revision` của texture; khung kế tiếp hiện nội dung mới dù display list và handle không đổi (QĐ-6, ADR 0015 QĐ-13). Thất bại thì texture và revision không đổi.
 - `source` ngoài texture: kẹp vào texture khi vẽ và đếm `images_skipped` nếu vùng sau kẹp rỗng. Không lỗi khung (H4 cùng tinh thần).
 
@@ -370,13 +396,14 @@ pub fn render_to_texture(&mut self, texture: TextureHandle, list: DisplayList, s
 
 ## 5. Phá API và di chuyển
 
-**Không phá.** Mọi thứ là cộng thêm: kiểu mới, phương thức mới, biến thể mới của enum `#[non_exhaustive]`, trường mới của struct `#[non_exhaustive]`.
+**Không phá biên dịch.** Mọi thứ là cộng thêm: kiểu mới, phương thức mới, biến thể mới của enum `#[non_exhaustive]`, trường mới của struct `#[non_exhaustive]`. Sửa 4 có đổi hành vi, xem mục 5 dưới đây.
 
 **Đổi hành vi (ghi `docs/RELEASE_NOTES.md`):**
 1. `Context` không còn "mọi lệnh có hiệu lực sau `event`" (`runtime/context.rs:16`): thao tác tài nguyên có hiệu lực ngay.
 2. Hợp đồng headless "không cần adapter" chỉ còn đúng khi app không vẽ **và** không tạo tài nguyên.
 3. `gpu_bytes_held` tăng theo texture và byte chờ trả. App đặt ngân sách sát có thể thấy primitive khác bị bỏ sớm hơn sau khi tạo texture lớn. Đây là K3 đúng như thiết kế.
 4. Tài liệu `ImageHandle` (`graphics/image.rs:304-309`, `:341-344`) và `image.rs:60` sửa theo QĐ-1, QĐ-8.
+5. (Sửa 4) Mất device trả `Error::DeviceLost`, không còn `Error::Device`. Mã bắt `Error::Device(_)` để nhận biết mất device, hoặc so chuỗi thông báo, vẫn biên dịch nhưng không còn khớp: phải thêm nhánh `Error::DeviceLost(_)`.
 
 **Thủ tục:** như ADR 0017 mục 5: ghi chú phát hành, commit cuối chưa đổi để người dùng ghim, chạy `engine-compat` của macon-ui trước khi merge.
 
@@ -423,7 +450,7 @@ Test GPU chạy adapter phần mềm (WARP cục bộ, lavapipe trên CI) với 
 | V3 | Ngân sách đúng biên (bằng, cộng 1) cho GPU và CPU tạm; bảng không đổi khi bị từ chối | CPU | WP-T1 |
 | V4 | Tải rồi đọc ngược **nội bộ** (`#[cfg(test)]`) khớp byte **chính xác** với giá trị đã nhân alpha | GPU lavapipe | WP-T2 |
 | V5 | Handle chết/giả/khác bộ vẽ ⇒ `InvalidHandle`, 0 panic; cạnh 0 hoặc vượt giới hạn ⇒ `InvalidSize` | GPU lavapipe | WP-T2 |
-| V6 | `device.destroy()` ⇒ thao tác trả `Error::Device`, `destroy_texture` trả `Ok`, 0 panic | GPU lavapipe | WP-T2 |
+| V6 | `device.destroy()` ⇒ thao tác và hàm đọc trả `Error::DeviceLost` (sửa 4; chữ cũ: `Error::Device`), `destroy_texture` trả `Ok`, 0 panic | GPU lavapipe | WP-T2 |
 | V7 | Bốn test thứ tự ngân sách (a)–(d) của ADR 0014 5.3 | GPU lavapipe (headless) | WP-T3 |
 | V8 | Headless: tạo texture ở sự kiện đầu, trước mọi khung ⇒ `Ok`; app không vẽ và không tạo tài nguyên vẫn chạy khi không có adapter (giữ test hiện có) | GPU lavapipe + CPU | WP-T3 |
 | V9 | `Context` không có bộ vẽ ⇒ `Err(Device)` xác định | CPU | WP-T3 |
@@ -432,7 +459,7 @@ Test GPU chạy adapter phần mềm (WARP cục bộ, lavapipe trên CI) với 
 | V12 | Vẽ handle đã huỷ: `images_skipped` tăng đúng số primitive bị bỏ; khung `Ok`; pixel vị trí đó là nền (không mang tài nguyên khác) — ở cả offscreen, headless | GPU lavapipe | WP-IMG |
 | V15 | **Trạng thái bất đồng bộ:** tạo hợp lệ ⇒ `Ok(handle)`, `Pending`, rồi đúng một sự kiện `Ready`; tiêm OOM/validation/mất device ⇒ đúng một `Failed(kind)` tương ứng, `images_skipped` tăng khi vẽ, `destroy_texture` vẫn `Ok` và trả slot; huỷ khi `Pending` không sự kiện thừa; hai `update` liên tiếp gộp một sự kiện; bản blocking ⇒ `Err` đúng ánh xạ QĐ-9 và **bằng** kết quả của bản bất đồng bộ cộng `flush_resources`; `content_revision` tăng khi nhận và tăng thêm khi `Failed` (ADR 0015 QĐ-13); lỗi CPU ⇒ `Err` ngay, không đổi bảng | GPU lavapipe + CPU | WP-T3 |
 | V13 | Golden hiện có **không đổi** sau WP-T và WP-IMG | GPU lavapipe | WP-T2, WP-IMG |
-| V16 | **Pending → Ready/Failed khi `DisplayList` không đổi** (cùng `TextureHandle`, cùng `Arc<DisplayList>`): (a) `update_texture` hợp lệ: khung ngay sau (vẫn `Pending`) hiện **ảnh mới** bằng oracle; khi `Ready` đến: **không** sinh khung và `content_revision` không đổi; (b) tiêm OOM/validation: `Failed`: `content_revision` +1, **một** khung được yêu cầu dù cửa sổ đứng yên, pixel vùng ảnh về nền, `images_skipped` đúng; (c) lỗi CPU (cạnh 0, handle giả, vượt ngân sách) ⇒ `Err`, texture/trạng thái/`content_revision` **giữ nguyên** từng trường, ảnh khung kế không đổi; (d) không có test nào đòi pixel cũ trong lúc `Pending` | GPU lavapipe + CPU | WP-T3, WP-IMG |
+| V16 | **Pending → Ready/Failed khi `DisplayList` không đổi** (cùng `TextureHandle`, cùng `Arc<DisplayList>`): (a) `update_texture` hợp lệ: khung ngay sau hiện **ảnh mới** bằng oracle, dù trạng thái lúc đó là `Pending` hay đã `Ready` (sửa 4: theo QĐ-5, `Ready` có thể tới trước khung; chữ cũ: "vẫn `Pending`"); khi `Ready` đến: **không** sinh khung và `content_revision` không đổi; (b) tiêm OOM/validation: `Failed`: `content_revision` +1, **một** khung được yêu cầu dù cửa sổ đứng yên, pixel vùng ảnh về nền, `images_skipped` đúng; (c) lỗi CPU (cạnh 0, handle giả, vượt ngân sách) ⇒ `Err`, texture/trạng thái/`content_revision` **giữ nguyên** từng trường, ảnh khung kế không đổi; (d) không có test nào đòi pixel cũ trong lúc `Pending` | GPU lavapipe + CPU | WP-T3, WP-IMG |
 | V14 | **Cập nhật texture nhưng giữ nguyên `DisplayList`:** cùng `TextureHandle`, cùng `Arc<DisplayList>` giữa hai khung, chỉ gọi `update_texture` ⇒ khung sau hiện ảnh mới, bằng oracle vẽ toàn khung. Trên đường D (hôm nay) test khoá hành vi; khi E-D3 có `with_retained_target`, chạy lại với đường F và P ép bằng móc test và kiểm bộ chọn đường không chọn C (ADR 0015 T-revision). Như trên với `destroy_texture` (pixel về nền) | GPU lavapipe | WP-IMG; mở rộng ở E-D3 |
 
 ---
@@ -472,7 +499,13 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 
 "Như Q7" nghĩa là reviewer gộp Q7–Q14 vào một khuyến nghị: duyệt, bổ sung vô hiệu theo tài nguyên. Phần vô hiệu đã thêm ở QĐ-6, 4.1, 4.3, V14 và ADR 0015 QĐ-13.
 
-**Điều kiện trước khi mở mã:** ADR 0013 và ADR 0015 được duyệt; G2 không cần xong để mở WP-T1, WP-T2, nhưng merge WP-T3 (đường cửa sổ) cần kết luận G2 về gate (ADR 0014 4.7) và nơi đặt health. Phần `pending_release` của QĐ-6 phụ thuộc M-3 (G2.5). Thứ tự với R0-MEM (PR #97), R0-PROFILE (PR #96), G2.5 và G3: ADR 0015 mục 1.6.
+**Điều kiện trước khi mở mã:** ADR 0013 và ADR 0015 được duyệt; G2 không cần xong để mở WP-T1, WP-T2, và merge WP-T3 (gồm đường cửa sổ) **không** chờ kết luận G2 (sửa 4, dưới đây). Phần `pending_release` của QĐ-6 phụ thuộc M-3 (G2.5). Thứ tự với R0-MEM (PR #97), R0-PROFILE (PR #96), G2.5 và G3: ADR 0015 mục 1.6.
+
+**Bỏ điều kiện G2 cho WP-T3 (sửa 4; QĐ-UQ 2, WP-T3 Q1).** **Trái chữ cũ:** "merge WP-T3 (đường cửa sổ) cần kết luận G2 về gate (ADR 0014 4.7) và nơi đặt health".
+- Lý do: G2 chưa bắt đầu, cần người ngồi máy, và không nằm trong điều kiện Beta. Khung cửa sổ hôm nay cũng không lấy `lock_gpu`, nên khoá riêng lời gọi texture không bảo vệ được gì.
+- **Giới hạn phải ghi trong `docs/SDK.md` cùng PR mở texture cho cửa sổ:** chạy `OffscreenRenderer` ở luồng khác cùng lúc với cửa sổ là **chưa kiểm**.
+- G2 khi làm phải đưa cả `ResourceService` vào gate, không chỉ khung vẽ.
+- G2.5 là một gói của G2, nên WP-T3 cũng không chờ G2.5. Đây là cách người soạn đọc QĐ-UQ, vì ADR 0015 1.6 bước 5 còn xếp WP-T2/T3 sau G2.5 và chưa được sửa. Vòng đời byte của M-3 không đổi ở đây.
 
 ---
 
@@ -490,5 +523,6 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 
 - 2026-12-13: Đề xuất. Soạn trên `main` `5aa0779`, thay bản nháp ngoài repo của PM (2026-12-12); hợp nhất với ADR 0014 (M-8, 9.4 H4) và ADR 0015.
 - 2026-12-13 (sửa 1): theo review của chủ dự án trên PR #92 (review commit `ee79942`). Mốc đổi sang `main` `ca8b31a` và ADR 0017 đã chấp nhận; sửa số dòng bị trôi. P1-1: đổi nội dung mà giữ handle phải hiện ở khung sau (QĐ-6, 4.1, 4.3; cơ chế ở ADR 0015 QĐ-13); thêm V14. P2 (a): vùng nguồn kẹp nửa texel, không rò sprite bên cạnh (QĐ-7, V11). Bảng câu hỏi thêm cột ý kiến reviewer (chưa phải quyết định).
+- 2026-12-22 (sửa 4): quyết theo ủy quyền của chủ dự án (QĐ-UQ, xem đầu văn bản). Trái chữ cũ: bỏ điều kiện G2 cho WP-T3 (mục 9); phân giải sau `App::event` hoặc ở đầu lần thử vẽ (QĐ-5); gộp một sự kiện mỗi texture mỗi lượt (QĐ-5, 4.1); `Error::DeviceLost` (K7, QĐ-9, mục 5, V6); hàm đọc trả `Err` sau khi mất device (QĐ-9). Bổ sung: giữ lỗi đã ghi khi mất device sau đó (QĐ-9). Các phần người soạn thêm ngoài QĐ-UQ được gắn nhãn tại chỗ (QĐ-5, QĐ-9). V16 (a) sửa theo thời điểm phân giải mới.
 - 2026-12-14 (sửa 3): bảng hợp đồng trạng thái, nội dung và revision (Pending không cam kết pixel cũ), V16.
 - 2026-12-14 (sửa 2): Q15 đã được chủ dự án đồng ý (hợp đồng chung bất đồng bộ + API blocking riêng cho native). Đổi QĐ-5 (kiểm CPU đồng bộ, kết quả GPU bất đồng bộ), QĐ-9 (lỗi loại A/B), 4.1 (`TextureStatus`, `TextureFailure`, `texture_status`, `flush_resources`, `*_blocking`, sự kiện), thêm V15. Các Q còn lại của ADR này **chưa** được duyệt.

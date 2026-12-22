@@ -10,6 +10,16 @@ pub(crate) struct ScopeErrors {
     pub(crate) validation: Option<String>,
 }
 
+impl ScopeErrors {
+    /// Lỗi của bước này rồi của bước `later`: hết bộ nhớ ở bước nào cũng tính, lỗi validation giữ cái đầu tiên.
+    pub(crate) fn then(self, later: Self) -> Self {
+        Self {
+            out_of_memory: self.out_of_memory || later.out_of_memory,
+            validation: self.validation.or(later.validation),
+        }
+    }
+}
+
 /// Chạy `f` giữa hai error scope (validation, hết bộ nhớ) rồi gom lỗi. Mọi thứ `f` gọi trên `device` đều
 /// được bao; KHÔNG đưa `present` vào `f`.
 pub(crate) fn with_frame_scopes<T>(
