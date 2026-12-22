@@ -7,9 +7,9 @@ mục 7, 8.1–8.5, mục 10: b1 fix1 "(B2)", b1 quyết định PM, b2, b3); `c
 ngày 2026-12-21.
 
 **Trạng thái: kế hoạch, chưa có mã sản phẩm.** PM quyết Q-F6..Q-F9 ngày 2026-12-20; chủ dự án quyết Q-F1..Q-F5 ngày
-2026-12-21 (nguyên văn ở 8.2) và cho phép merge kế hoạch sau khi CI xanh và đã đồng bộ `main`. Có cần ADR cho kho GPU
-thường trú hay không: chủ dự án chưa quyết, **chờ ADR** (C-F1; f4 chưa triển khai trước đó; 2026-12-21: "f4 VẪN CHỜ
-duyệt ADR 0015 về bộ nhớ mesh GPU"). Q-F10 (hệ quả gradient và bóng của giá đứng riêng, fix4): chủ dự án chọn **A** ngày
+2026-12-21 (nguyên văn ở 8.2) và cho phép merge kế hoạch sau khi CI xanh và đã đồng bộ `main`. Kho GPU thường trú cần
+ADR: chủ dự án đã quyết 2026-12-21, và ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`) đã thêm hàng riêng ở bảng QĐ-3
+(C-F1). f4 vẫn chưa triển khai: còn chờ f3 và các test resident/MSAA/byte chủ dự án đã duyệt (mục 5, 8.2). Q-F10 (hệ quả gradient và bóng của giá đứng riêng, fix4): chủ dự án chọn **A** ngày
 2026-12-21 (8.2), gỡ chặn f0 và f3. Cổng cargo của repo chạy
 trên home1 cho nhánh kế hoạch (mục 9); không cargo nào đo số của kế hoạch. Mọi số cần GPU hay cần chạy Rust ghi "chưa
 đo: cần home1" và nằm ở bước f0 hoặc f7. Số byte của mô hình (vd. H3 517.904 → 36 B/khung) là số học trên V, I, P,
@@ -43,7 +43,8 @@ khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) v�
   `rust-toolchain.toml`, `.github`, ADR. Test GPU ở module con / unit test của crate (C-P12), không thêm dòng `GPU_TESTS`.
 - **Mọi mục mới là `pub(crate)`.** Chỗ nào cần API công khai hay đổi hợp đồng công khai (giá trị bộ đếm công khai, nghĩa
   của `ResourceBudget`, hành vi của `headless::run`) đều nêu thành câu hỏi cho chủ dự án ở 8.2, không tự quyết. Chủ dự án
-  đã quyết Q-F1..Q-F5 và Q-F10 (2026-12-21, 8.2); điều chưa quyết (ADR cho kho GPU) ghi "chờ ADR", không tự quyết.
+  đã quyết Q-F1..Q-F5 và Q-F10 (2026-12-21, 8.2); ADR cho kho GPU: đã quyết và đã merge (C-F1); điều còn chờ
+  chủ dự án là Q-F11 (8.2), không tự quyết.
 - **Ngoài phạm vi** (issue #175 có nêu, nhưng không thuộc năm hướng của đề bài): hai hàng CPU `render` `Off`/`Auto` "chưa
   đủ dữ liệu" (đang đo lại theo b9; số GPU thật là #116); `ns/u` của lần lặp chậm nhất 1,01–1,08 (đã báo ở b9, quy tắc D-4
   dùng trung vị); mọi số RTX (#116); chạy trên trình duyệt.
@@ -70,7 +71,7 @@ khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) v�
 
 | # | Nguồn | Vấn đề | Cách xử lý |
 |---|---|---|---|
-| C-F1 | ADR 0015 QĐ-3; `resource/mod.rs:189` (`gpu_bytes_held`); `memory/mod.rs:61-73` | Buffer lưới **thường trú trên GPU qua khung** (H-1b) là loại tài nguyên mới: không thuộc nhóm Khung, không phải texture của `GpuLayer`. Không tính vào ngân sách thì `max_gpu_bytes` hở | **Q-F1, chủ dự án duyệt 2026-12-21**: byte kho (đang giữ và chờ trả) tính vào trần cứng `max_gpu_bytes`/`gpu_bytes_held`; cache thả được trước `R` và trước khi bỏ primitive; sổ `macon.path_gpu` loại `CacheKind::Other` + trần nội bộ (8 MiB ban đầu). Bảng QĐ-3 của ADR 0015 (`docs/adr/0015-gpu-resource-contract.md:121-141`) chưa có hàng cho loại này (nhóm "Giữ lại" đòi `try_reserve` loại `GpuLayer`; kho dùng `CacheKind::Other`). Có cần ADR (mới hay sửa ADR 0015) hay không: chủ dự án chưa quyết ⇒ **chờ ADR**; f4 chưa triển khai trước quyết định đó (mục 5) |
+| C-F1 | ADR 0015 QĐ-3; `resource/mod.rs:189` (`gpu_bytes_held`); `memory/mod.rs:61-73` | Buffer lưới **thường trú trên GPU qua khung** (H-1b) là loại tài nguyên mới: không thuộc nhóm Khung, không phải texture của `GpuLayer`. Không tính vào ngân sách thì `max_gpu_bytes` hở | **Q-F1, chủ dự án duyệt 2026-12-21**: byte kho (đang giữ và chờ trả) tính vào trần cứng `max_gpu_bytes`/`gpu_bytes_held`; cache thả được trước `R` và trước khi bỏ primitive; sổ `macon.path_gpu` loại `CacheKind::Other` + trần nội bộ (8 MiB ban đầu). Bảng QĐ-3 từng không có hàng cho loại này; chủ dự án quyết 2026-12-21 cần PR ADR riêng, và ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`) đã thêm hàng "Lưới path thường trú trên GPU" (`docs/adr/0015-gpu-resource-contract.md:139`), chỗ trong thang từ chối (`:190`) và ca mất device, áp lực, đổi sổ (`:227`). f4 theo ADR đó (mục 5) |
 | C-F2 | WP-PATH 3.6, 3.14 | Hướng 1a (NDC trong vertex shader) phá tiền đề "tham chiếu dùng đúng bit NDC bộ vẽ ghi" | 1a bị bác (3.1); 1b giữ nguyên bit NDC. Q-F5, chủ dự án 2026-12-21: không trong WP này; NDC giống từng bit, shader không đổi; transform trên GPU chỉ mở ở WP khác nếu đo cuộn (T2) còn không đạt; không nới `δ` ngầm |
 | C-F3 | WP-PATH mục 7 hàng "Số draw call" (`changes/WP-PATH.md:948`) | Bản đầu của H-1b vẽ mỗi path một `draw_indexed`, nên lượt nhiều path (H1: 100 path, 1 lượt) cần 100 lời gọi, trái hàng đã đăng ký | Q-F6, PM quyết 2026-12-20: giữ nghĩa gốc, không nới ⇒ bố cục mới và kho chỉ cho path đứng riêng trong lượt; lượt nhiều path mã hoá như `main` (3.1); I-F11, D9 |
 | C-F4 | `docs/SDK.md:336` | Bố cục đỉnh mới 8 B ⇒ byte khung của path đứng riêng `8·V + 4·I + 36`; path đứng riêng thường trú chỉ tốn 36 B mỗi khung (bản ghi 32 B, chỉ số bản ghi 4 B); path trong lượt nhiều path giữ `12·V + 4·I + 32` | Đổi số trong `SDK.md`, `RELEASE_NOTES.md` ("Thay đổi hành vi"); giá trị `FrameStats::instance_bytes`/`bytes_uploaded` đổi. Q-F4, chủ dự án duyệt 2026-12-21: ghi rõ thay đổi số công khai; không tăng số draw call, không đổi nghĩa `batches` |
@@ -555,7 +556,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      còn `PathDraw` giữ handle là vi phạm, đột biến `release_before_cut`, `loss_releases_before_abandon` đỏ (bảng (C)).
      Vậy **bất biến sổ**: sau mọi
      thao tác, kể cả giữa lần thử, byte sổ = Σ cỡ buffer kho đang giữ + Σ byte các đợt chờ trả ≤ `PATH_GPU_BYTES` (I-F2,
-     I-F4 (a)), và không byte đã trả nào còn handle sống. Trần và ngân sách tính `sống + chờ trả` (Q-F1). Khớp ADR 0015 (`docs/adr/0015-gpu-resource-contract.md:167`):
+     I-F4 (a)), và không byte đã trả nào còn handle sống. Trần và ngân sách tính `sống + chờ trả` (Q-F1). Khớp ADR 0015 (`docs/adr/0015-gpu-resource-contract.md:168`):
      việc đuổi đã làm hợp lệ trong thang từ chối không được hoàn tác.
    - **Lần thử** (lần vẽ):
      - **submit**: mọi mục mà lệnh của lần thử tham chiếu nhận `last_submit = s`, `last_used = s`; xoá tập ghim; đổi thế hệ
@@ -891,7 +892,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
     đi đường không thường trú qua phép nhận chỗ thường (có thể bị bỏ, khi đó không vào `cur`, I-F12 (a)). Thiếu chỗ
     cho primitive thì thu hồi tự nguyện mục rảnh **trả ngay được** của kho (`last_submit ≤ completed`, 3.1 mục 2: drop
     buffer và trả byte ngay) trước `R` và trước khi bỏ primitive; mục chưa trả được không bị thu hồi (không cho chỗ trong
-    khung); không chờ GPU trên đường cửa sổ; thu hồi đã làm không bao giờ hoàn tác (ADR 0015 `:167`). Quy tắc này áp
+    khung); không chờ GPU trên đường cửa sổ; thu hồi đã làm không bao giờ hoàn tác (ADR 0015 `:168`). Quy tắc này áp
     cho **mọi** primitive, kể cả lần **dùng mục có sẵn** (36 B; fix10, review r10 mục 1, chặn): mục đang dùng được ghim
     trước, rồi thang chạy, chỉ khi thang không đủ mới bỏ path. Thang chỉ thả khi **phía GPU** thiếu (`Accounting::gpu_short`,
     `resource/mod.rs:379-382`; `gpu/draw.rs:1740`): chỉ thiếu CPU thì từ chối mà không thả gì. Trình tự: bảng 4.1;
@@ -1206,14 +1207,14 @@ merge. Quyết định của chủ dự án mà mỗi bước cần (sửa revie
 | f1 | ngay (độc lập); Q-F2 = (a) đã có (2026-12-21) | chỉ tài liệu và một test khẳng định hành vi có sẵn |
 | f2 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge **và** Q-F3 duyệt (có, 2026-12-21) | đổi hành vi: path hôm nay bị từ chối nay vẽ được |
 | f3 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge **và** Q-F4 duyệt (có, 2026-12-21) **và** Q-F5 (không, 2026-12-21) **và** Q-F10 (A, 2026-12-21) | đổi số công khai của byte khung; cùng vùng `gpu/path.rs`/`gpu/draw.rs` với b4 |
-| f4 | f3 đã merge **và** Q-F1 duyệt (có, 2026-12-21) **và** quyết định về ADR cho kho GPU (C-F1): **chờ ADR** (chủ dự án 2026-12-21: f4 vẫn chờ duyệt ADR 0015 về bộ nhớ mesh GPU), chưa triển khai trước đó | kho thường trú tính vào ngân sách; loại tài nguyên chưa có hàng ở ADR 0015 QĐ-3 |
+| f4 | f3 đã merge **và** Q-F1 duyệt (có, 2026-12-21) **và** ADR cho kho GPU đã duyệt và merge (có: ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`)) **và** WP có đủ test resident/MSAA/byte đã duyệt (8.2, "điều kiện chặn của f4"; thiếu thì f4 không merge) | kho thường trú tính vào ngân sách; loại tài nguyên theo hàng riêng của ADR 0015 QĐ-3 (`:139`) |
 | f5 | f0 đã commit đăng ký (D7) **và** WP-LAYER b4 đã merge | PM xếp f2..f5 sau WP-LAYER b4 |
 | f6 | f2, f3, f5 đã merge, và f4 đã merge hoặc PM chọn dừng ở f3 (khi đó bỏ PF của kho) | kit đột biến chạy trên mã đã có |
 | f7 | f6 xong | đo cuối, theo bộ nghiệm thu của nhánh đã chọn (mục 7) |
 
 **Phương án lùi.** f1 vô hại một mình. f2 độc lập với f3/f4 về mã. f3 dừng được mà không cần f4 (đã có 0,806–0,837×
-byte cho path đứng riêng, A.2). Q-F1 đã duyệt, nên f4 không còn bị Q-F1 chặn; f4 vẫn có thể vắng khi việc ADR chưa xong
-(chờ ADR) hay PM chọn dừng ở f3 (vd. R-F1). Khi dừng ở f3, f6 và f7 dùng **bộ nghiệm thu "dừng ở f3"** đăng ký ở mục 7
+byte cho path đứng riêng, A.2). Q-F1 đã duyệt, và ADR 0015 sửa 15 đã merge, nên hai điều đó không còn chặn f4; f4 vẫn có
+thể vắng khi thiếu test đã duyệt hay PM chọn dừng ở f3 (vd. R-F1). Khi dừng ở f3, f6 và f7 dùng **bộ nghiệm thu "dừng ở f3"** đăng ký ở mục 7
 (sửa review r2b: bộ đầy đủ đòi kho hoạt động). f5 độc lập (chỉ test).
 
 **Probe theo cây (giải phụ thuộc f0 ↔ f2).** Bản đầu bắt probe của f0 "ép quét ngang qua móc test", mà móc đó chỉ có từ f2.
@@ -1420,7 +1421,7 @@ T2 không đạt không dẫn tới nới ngưỡng hay đổi thiết kế tron
 
 ### 7.3 Bộ nghiệm thu khi dừng ở f3 (không có f4)
 
-Sửa review r2b: bộ 7.1/7.2 đầy đủ đòi kho hoạt động (D1, D3, T1), nên khi f4 vắng (chờ ADR hay PM chọn dừng, mục 5) f6 và
+Sửa review r2b: bộ 7.1/7.2 đầy đủ đòi kho hoạt động (D1, D3, T1), nên khi f4 vắng (thiếu test đã duyệt hay PM chọn dừng, mục 5) f6 và
 f7 dùng bộ dưới đây, đăng ký ở f0 cùng các ngưỡng khác. Kết luận ghi rõ "dừng ở f3: lợi ích kho (D1, D3, T1) chưa giao".
 
 | # | Thay cho | Ngưỡng khi dừng ở f3 |
@@ -1498,8 +1499,8 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   **Quyết định (nguyên văn):** "Có. Tính kho mesh GPU cả byte đang giữ lẫn chờ trả vào trần cứng
   max_gpu_bytes/gpu_bytes_held; cache thả được trước R và trước bỏ primitive; chấp nhận hệ quả ở ngân sách sát, nhưng cấm
   vượt trần/đợi GPU trên đường cửa sổ. 8 MiB chỉ là trần nội bộ ban đầu." Áp ở: 3.1 mục 2 ("Sổ và ngân sách", "Mốc submit
-  và mốc xong", "Thu hồi và byte chờ trả"), I-F4, I-F10 (c), I-F12 (e), C-F1. Chưa quyết: có cần ADR cho loại tài nguyên
-  này (bảng QĐ-3 của ADR 0015 chưa có hàng) ⇒ **chờ ADR**, f4 chưa triển khai trước đó (mục 5).
+  và mốc xong", "Thu hồi và byte chờ trả"), I-F4, I-F10 (c), I-F12 (e), C-F1. ADR cho loại tài nguyên này:
+  đã quyết và merge (ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`); gạch "ADR 0015" dưới).
 - **Q-F2** Hợp đồng headless khi khung có primitive bị bỏ vì ngân sách: (a) giữ, ghi tài liệu; (b) thêm cấu hình công khai để
   bỏ và đếm như cửa sổ; (c) đổi mặc định? **Khuyến nghị: (a) ở f1; (b) nếu cần; không (c).**
   **Quyết định (nguyên văn):** "A, giữ Err(Budget) headless, ghi rõ SDK/rustdoc. Không đổi mặc định." Áp ở: 3.5, f1,
@@ -1576,7 +1577,9 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
 - **ADR 0015** (chủ dự án 2026-12-21, cùng bình luận; ghi ở fix11, chỉ sao chép): duyệt nguyên tắc: hàng GPU resident
   mesh riêng; trần nội bộ 8 MiB; `CacheKind::Other` chỉ để báo; hard cap tính held + reserved + pending_release đúng
   một lần; thả mục rảnh trước `R`/primitive, không đủ thì streamed; không đợi GPU trên đường cửa sổ. **Cần PR ADR
-  riêng** sửa QĐ-3; chủ dự án review diff trước merge; f4 chưa triển khai trước ADR (khớp "chờ ADR" của Q-F1).
+  riêng** sửa QĐ-3; chủ dự án review diff trước merge; f4 chưa triển khai trước ADR. **Trạng thái 2026-12-22: PR ADR
+  riêng đã merge** (PR #206, `938c9fd`; bảng truy vết ở `changes/ADR-0015-resident-mesh.md`). ADR không còn chặn f4; các
+  điều kiện khác của f4 (mục 5) giữ nguyên.
 
 **PM** (đã quyết 2026-12-20; chủ dự án 2026-12-21: "Giữ quyết định PM Q-F6..9"):
 
@@ -1627,7 +1630,6 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
 | `Queue::on_submitted_work_done` của wgpu 31.0.1: callback gọi khi nào trên native (trong `device.poll(Poll)`, hay cả trong `submit`), có cần `poll` không, và trên WebGPU (mốc `completed` ở cửa sổ, 3.1 mục 2): **chưa xác minh** | native: **f3**, test GPU thật `submitted_work_done_advances_completion` (cổng riêng: `ok` trên home1, lavapipe, WARP); đường cửa sổ: f4 `completion_advances_without_gpu_timing_or_pending_bytes`; WebGPU: chưa kiểm (không chạy trình duyệt, mục 0); không dùng được ⇒ đường lùi đã ghi ở 3.1 |
 | `create_buffer_init` của wgpu 31.0.1 đưa lệnh tải lên vào "pending writes" đi cùng submit kế (lý do `last_submit` của mục mới = `submitted + 1`, 3.1 mục 2); drop buffer có lệnh tải lên chưa submit hay còn bay thì wgpu tự hoãn giải phóng | đầu f4 (đọc mã wgpu 31.0.1 khi có trong registry); cách bảo thủ đúng cả khi sai (byte chỉ tính lâu hơn) |
 | Runner `windows-latest` của job `check` có adapter WARP mà test GPU của crate dùng (job không đặt `MACON_REQUIRE_GPU`, nên thiếu adapter thì test in `SKIPPED`) | PR f3 (cổng riêng); thiếu ⇒ f3 không merge, báo PM |
-| Có cần ADR (mới, hay sửa bảng QĐ-3 của ADR 0015) cho kho GPU thường trú (C-F1) | chủ dự án chưa quyết: **chờ ADR**; f4 chưa triển khai trước đó |
 | Dòng trích từ `offscreen.rs`, `gpu/draw.rs`, `gpu/context.rs`, `docs/SDK.md` sau khi gộp `main` `1f99b1f` (kế hoạch trích theo `2518887`) | đầu mỗi bước chạm các tệp đó |
 | `size_of::<ResidentKey>()` = 72 B (ước: `PathKey` 40 B với đệm, `offset_bits` 16 B, `FrameCoords` 16 B) | f4 (test `size_of`) |
 | Lượt b1 fix1 (R3 của 3.4: 183 lưới, mọi mẫu X4 và tâm, `τ_o` = 0,002) tái dựng được từ mô tả trong `WP-PATH.md:1563-1569` (test gốc không commit) | f5; lệch ⇒ báo PM, R1/R2 vẫn là cổng |
@@ -1701,6 +1703,9 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   `shed_scene` `:237-242`); `TargetPool::release_next_idle` `gpu/targets.rs:384-389`; `Accounting::gpu_short`
   `resource/mod.rs:379-382`, `fits` `:386-389`, `totals` `:394-406` (CPU `:404`). Bảng 4.1 (sinh từ `STEPS`), docstring
   của mô hình và các chỗ dẫn trong thân bài đã theo số này; lịch sử (mục 9) giữ nguyên số đã ghi lúc đó.
+- ADR 0015 sửa 15 là nguồn của hợp đồng kho; phần thân bài nói lại chỉ là chi tiết. Đầu f4 PM chốt các câu hỏi mà PR #206
+  để mở (thứ tự thả so với `LayerCache`; `FramePins` hay tập ghim riêng; byte kho vào `ResourceLedger` hay cộng vào
+  `gpu_bytes_held`; bảo trì Q-P16), và `Gpu::texture_budget` phải trừ thêm byte kho.
 - Q-F11 (8.2): nếu chủ dự án đòi ghi hệ quả, thêm vào I-F10 và `RELEASE_NOTES.md` ở f3; không đổi mã.
 
 ## 9. Lịch sử và kết quả
