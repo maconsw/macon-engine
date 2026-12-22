@@ -1148,7 +1148,7 @@ Còn lại cho chủ dự án sau QC: M-14 (khuyến nghị duyệt), CM-3, CM-4
 
 ### 9.13 Sửa đổi 2026-12-22 — tự phục hồi khi mất GPU [ĐỀ XUẤT, chờ chủ dự án duyệt]
 
-**Trạng thái.** Cả mục này là **đề xuất**: chưa duyệt, **chưa có mã**, chưa chạy thử. Tới khi chủ dự án duyệt, quyết định 6.1 #4 ("báo lỗi, chưa tự phục hồi") vẫn hiệu lực. Riêng cách nghiệm thu bằng giả lập đã được chủ dự án đồng ý ngày 2026-12-22 (9.13.6). Nguồn: `macon-engine/plans/DEVICE-RECOVERY.md` trong thư mục PM (ngoài repo). Mã đối chiếu: `29865f5`.
+**Trạng thái.** Cả mục này là **đề xuất**: chưa duyệt, **chưa có mã**, chưa chạy thử. Tới khi chủ dự án duyệt, quyết định 6.1 #4 ("báo lỗi, chưa tự phục hồi") vẫn hiệu lực. Riêng cách nghiệm thu bằng giả lập đã được chủ dự án đồng ý ngày 2026-12-22 (9.13.6). **Mốc:** thuộc production, **không phải điều kiện Beta**; Beta chỉ báo lỗi, không tự tạo lại (quyết theo ủy quyền của chủ dự án, `macon-engine/results/opus-owner-delegated-2026-12-22.md` mục 3.1, trong thư mục PM). Nguồn: `macon-engine/plans/DEVICE-RECOVERY.md` trong thư mục PM (ngoài repo). Mã đối chiếu: `29865f5`.
 
 **Trái quyết định cũ.** Đề xuất này thay 6.1 #4 (2026-12-12) và gạch "Không tự phục hồi" ở 4.3 cho đường cửa sổ và headless. Lý do là tiêu chí production 2026-12-22: GPU mất thì cửa sổ tự vẽ lại được mà không mở lại ứng dụng, không panic, không vẽ sai âm thầm, không lặp vô hạn. `OffscreenRenderer` dùng trực tiếp vẫn do ứng dụng tự tạo lại.
 
