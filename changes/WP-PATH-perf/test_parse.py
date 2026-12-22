@@ -2833,6 +2833,7 @@ class ReadOnceTest(unittest.TestCase):
         first = call(["--path", path, "--rounds", "5"])
         write(self.folder, "a.log", PathLog(hit_ns=lambda r, s: 150).lines())
         second = call(["--path", path, "--rounds", "5"])
+        self.assertIsNone(parse._RUN["logs"])
         self.assertEqual(path_verdicts(first[1])["hit_cpu_per_vertex"], parse.PASS)
         self.assertEqual(path_verdicts(second[1])["hit_cpu_per_vertex"], parse.FAIL)
 
@@ -3353,6 +3354,7 @@ class RunShTest(unittest.TestCase):
             ("cargo", ["cargo", "--config", "build.jobs = 2", "tree"]),
             ("cargo", ["cargo", "--config", "test", "--version"]),
             ("cargo", ["cargo", "metadata", "test"]), ("cargo", ["cargo"]), ("cargo", []),
+            ("cargo", ["cargo", "-q\x1ftest"]), ("cargo", ["cargo", "--config=a\n9999\t1\t1\trustc\tx"]),
             ("bash", ["bash", "-lc", "cd /x && ./measure.sh"]),
             ("bash", ["bash", "-c", "cargo test", "measure.sh"]),
             ("bash", ["bash", "notes.txt measure.sh"]),
@@ -3360,6 +3362,7 @@ class RunShTest(unittest.TestCase):
         ]
         procs = [(1000 + k, comm, argv) for k, (comm, argv) in enumerate(yes + no)]
         got = set(self.counted(procs))
+        self.assertNotIn(9999, got)  # đối số có xuống dòng và tab không giả được một dòng của bảng
         for pid, _, argv in procs:
             with self.subTest(argv=argv):
                 self.assertEqual(pid in got, pid < 1000 + len(yes))
