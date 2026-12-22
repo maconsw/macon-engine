@@ -16,6 +16,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `provenance.py` | NƠI DUY NHẤT kiểm cây sạch và ghim đầu vào build theo git: HEAD, tree, toolchain, băm tệp chạy (mục 3.0) |
 | `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, đòi bằng chứng bước 6 cho log thật (mục 3), báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
+| `session.sh` | cả buổi đo bằng một lệnh, dừng ở bước lỗi đầu tiên (mục 3.5); không nằm trong băm kit (băm chỉ gồm `.py`), được ghim qua HEAD |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
 | `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng, định danh adapter |
 | `test_property.py` | mô hình tham chiếu ngẫu nhiên viết độc lập, đột biến cấu trúc và văn bản |
@@ -23,6 +24,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `test_proctree.py` | thu hồi cả cây: logic Job Object với `JobApi` giả, cây ba cấp thật trên POSIX (trung gian đã thoát, cháu còn sống), lần chạy và build quá hạn, chèn lỗi vét cạn theo bảng trạng thái (mục 3.3), đột biến của cơ chế; kiểm tay Windows (mục 7, bước 6) |
 | `test_sysquery.py` | tiêm lỗi vào từng chỗ hỏi trạng thái bằng lệnh ngoài, đột biến của các phép kiểm |
 | `test_gpulock.py` | bảng trạng thái khoá × điểm kiểm, mô hình tham chiếu ngẫu nhiên, đột biến, gpu-run.sh giả với `ps` thật |
+| `test_session.py` | `session.sh` với `python`, `git`, `sleep`, gpu-run.sh giả: thứ tự, đối số, dừng khi bước bất kỳ lỗi |
 | `test_provenance.py` | repo git nhỏ: ca cây bẩn bắt buộc, mô hình tham chiếu ngẫu nhiên của `git status`, đột biến |
 
 ## 1. Điều gì đo, điều gì kết luận
@@ -464,6 +466,26 @@ Báo cáo ghi số liệu là số liệu, "chưa đăng ký tiêu chí", không
 
 Báo cáo ghi nguyên văn đầu ra của `--verdict`, kèm `gpu-pathb9-rtx-p1.log` và `gpu-pathb9-rtx-p2.log` của `gpu-run.sh`.
 
+### 3.5 Cả buổi bằng một lệnh (`session.sh`)
+
+Người dùng tự chạy trong Git Bash, khi máy đạt mục 3.0 và ĐÃ ĐÓNG mọi phiên `claude` (mục 7: `ps -e -f` có thể sập khi đọc
+dòng lệnh của chúng ⇒ `no_table`):
+
+```sh
+bash <worktree>/changes/WP-PATH-perf-rtx/session.sh <worktree> <results> <pm-tools>/gpu-run.sh <gpu-logs>
+```
+
+- Thứ tự: lượt giả P1 dưới gpu-run.sh (như bước 3 mục 7) → bước 6 → thước đo → P1 → nghỉ 5 phút → P2 → `--verdict`. Mỗi lượt
+  được parser đọc ngay sau khi xong.
+- Bước nào lỗi thì dừng ngay, mã 1 (`DỪNG: ...`), kể cả thước đo `FAIL` và parser mã 1 (số tất định lệch). Đối số sai hay cây
+  bẩn: mã 2, chưa chạy gì. Script không dừng tiến trình nào, không xoá gì, không chạy ca hết bộ nhớ, không chạy tiếp từ giữa
+  chừng: chạy lại là một buổi mới. Khoá đang do lượt khác giữ thì gpu-run.sh chờ (không hạn).
+- Bốn đường dẫn phải tuyệt đối, dạng `/x/...`, chỉ gồm chữ, số và `. _ / + -`.
+- Kết quả ở `<results>/pathb9-rtx-<giờ>/`: `session.log`, `tree-check.txt`, `fake/`, `real/`; log của gpu-run.sh ở
+  `<gpu-logs>/gpu-pathb9-rtx-<giờ>-{fake,p1,p2}.log`.
+- KHÔNG thay bước 1, 2, 4, 5 của kịch bản kiểm tay (mục 7): cổng chấp nhận vẫn đòi đủ 7 bước, chạy chúng trước buổi đo.
+- Script CHƯA chạy thật lần nào: chỉ kiểm cú pháp và test giả lập trên home1.
+
 ## 4. Log thô và cách đo tải
 
 Một lượt `measure` có hai phần.
@@ -841,6 +863,8 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   đúng kết quả "không chắc" của nó, và phải trả lời đúng khi không lỗi; 16 bảng mã 0 thiếu dấu hiệu dương hay sai dạng; các
   dạng lỗi của `ask` với tiến trình con thật; một tiến trình thật còn sống rồi đã chết. 20 đột biến phải bị bắt. Trên Windows
   thêm ca `Get-CimInstance` lỗi thật; trên home1 kịch bản PowerShell chỉ được kiểm bằng chữ và đầu ra giả.
+- `test_session.py`: `session.sh` thật với lệnh giả ghi lại lời gọi: đúng thứ tự và đối số, mỗi lời gọi lỗi ⇒ dừng ngay sau nó,
+  gpu-run.sh thoát 0 mà `GPU_EXIT` khác 0 hay không có log ⇒ dừng, đối số sai hay cây bẩn ⇒ mã 2 và chưa chạy gì.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,

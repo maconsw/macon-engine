@@ -194,7 +194,7 @@ class SourceRulesTest(unittest.TestCase):
     def test_no_dev_machine_paths(self):
         # Kit và tài liệu dùng chỗ giữ chỗ (`<worktree>`, `<results>`, `<pm-tools>`), không đường dẫn của máy dev.
         dev = re.compile("(?i)(/d/" + "maconsw|[a-z]:[\\\\/]+" + "maconsw)")
-        files = [os.path.join(HERE, n) for n in K.KIT_FILES] + [os.path.join(HERE, os.pardir, "WP-PATH-perf-rtx.md")]
+        files = [os.path.join(HERE, n) for n in [*K.KIT_FILES, "session.sh", os.path.join(os.pardir, "WP-PATH-perf-rtx.md")]]
         for path in files:
             with self.subTest(os.path.basename(path)), open(path, encoding="utf-8") as f:
                 self.assertNotRegex(f.read(), dev)
