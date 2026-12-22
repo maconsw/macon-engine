@@ -403,7 +403,14 @@ fn gpu_out_of_memory_is_an_error_not_a_panic() {
         ));
     }
     let first = r.render(&list, Size::new(8192.0, 64.0), 1.0, Color::BLACK, None);
-    eprintln!("lần 1: {:?}", first.map(|_| ()));
+    // `Ok` không chứng minh gì về OOM (driver cấp đủ): nói rõ trong log, để không đọc nhầm "đạt" thành "đã kiểm OOM".
+    let evidence = match &first {
+        Err(Error::Budget(m)) if m.starts_with("GPU out of memory") => "OOM-OBSERVED",
+        Err(Error::Device(_)) => "OOM-INCONCLUSIVE (lỗi device, không phải OOM)",
+        Err(_) => "OOM-INCONCLUSIVE (lỗi khác, không từ GPU)",
+        Ok(_) => "OOM-INCONCLUSIVE (driver cấp đủ, không có lỗi)",
+    };
+    eprintln!("{evidence}: lần 1: {:?}", first.map(|_| ()));
     // Còn dùng được sau đó.
     r.set_budget(ResourceBudget::default());
     let second = r.render(
