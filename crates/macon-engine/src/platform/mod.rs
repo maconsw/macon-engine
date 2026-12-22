@@ -230,6 +230,9 @@ impl<A: App> Runner<A> {
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;
+        // Mất device lúc rảnh: đánh thức vòng lặp để `drain_proxy` báo ngay. Vòng lặp đã đóng thì `Proxy` bỏ qua.
+        let proxy = self.proxy.clone();
+        renderer.on_device_lost(move || proxy.device_lost());
         Ok(Gfx { window, renderer })
     }
 
@@ -400,6 +403,15 @@ impl<A: App> Runner<A> {
             && let Some(gfx) = self.state.as_ref()
         {
             gfx.window.request_redraw();
+        }
+        // Mất device mà chưa khung nào báo: phát đúng một `Frame`. App đang thoát thì không phát.
+        if requests.device_lost
+            && !event_loop.exiting()
+            && let Some(gfx) = self.state.as_mut()
+            && let Some(lost) = gfx.renderer.take_loss_report()
+            && self.dispatch_event(event_loop, PlatformEvent::Frame(lost))
+        {
+            return;
         }
         if requests.woken {
             self.dispatch(event_loop, PlatformEvent::Woken);

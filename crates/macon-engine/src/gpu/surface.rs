@@ -44,6 +44,8 @@ pub(crate) struct Renderer {
     deferred: Option<FrameOutcome>,
     /// Lỗi GPU lúc bắt đầu lần thử (`begin_attempt`); tính vào khung kế tiếp được vẽ.
     begin_errors: ScopeErrors,
+    /// Mất device đã báo ứng dụng chưa.
+    loss: LossReport,
     /// Mất device và lỗi không bị scope bắt (callback của wgpu ghi vào đây).
     health: Arc<GpuHealth>,
     /// Chỉ bề mặt `PostMultiplied`: khung vẽ vào đích trung gian rồi pass cuối chia alpha lên bề mặt.
@@ -101,6 +103,7 @@ impl Renderer {
             hard_failures: 0,
             deferred: None,
             begin_errors: ScopeErrors::default(),
+            loss: LossReport::default(),
             health,
             post,
             gpu,
@@ -184,6 +187,17 @@ impl Renderer {
         !self.surface_stalled() && self.gpu.wants_path_frame()
     }
 
+    /// Đăng ký `notify`, chạy một lần khi device mất (có thể trên luồng khác), kể cả khi nó đã mất. Người gọi nhờ đó đánh
+    /// thức vòng lặp, rồi vòng lặp hỏi `take_loss_report`.
+    pub(crate) fn on_device_lost(&self, notify: impl FnOnce() + Send + 'static) {
+        self.health.on_lost(notify);
+    }
+
+    /// Kết quả mất device mà chưa khung nào báo; chỉ trả `Some` một lần.
+    pub(crate) fn take_loss_report(&mut self) -> Option<FrameOutcome> {
+        self.loss.take(self.health.lost_message().as_deref())
+    }
+
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
         self.failed_frames >= MAX_FRAME_RETRIES
@@ -219,6 +233,7 @@ impl Renderer {
             Ok(permit) => permit,
             Err(outcome) => {
                 self.hard_failures = next_hard_failures(self.hard_failures, true);
+                self.loss.note(lost.as_deref(), &outcome);
                 return (outcome, FrameAttemptOutcome::Failed);
             }
         };
@@ -284,6 +299,8 @@ impl Renderer {
         // Lỗi lúc resize (ngoài khung) thay thế một khung present bình thường; khung NeedsRetry/ẩn giữ nó lại.
         let (outcome, remaining) = merge_deferred(self.deferred.take(), outcome);
         self.deferred = remaining;
+        self.loss
+            .note(self.health.lost_message().as_deref(), &outcome);
         let attempt = if presented {
             presented_attempt_outcome(&outcome)
         } else {
@@ -561,6 +578,34 @@ pub(super) fn begin_attempt(
     errors
 }
 
+/// Mất device đã tới ứng dụng chưa. Khung vẽ trên device đã mất tự báo; ngoài ra vòng lặp phát đúng một `Frame` khi
+/// callback mất device đánh thức nó (W-10).
+#[derive(Debug, Default)]
+struct LossReport {
+    reported: bool,
+}
+
+impl LossReport {
+    /// Khung vừa cho `outcome`, kết quả sẽ tới ứng dụng.
+    fn note(&mut self, lost: Option<&str>, outcome: &FrameOutcome) {
+        self.reported |= lost.is_some_and(|lost| *outcome == lost_outcome(lost));
+    }
+
+    /// Kết quả cần phát nếu device đã mất mà chưa báo; từ đó coi như đã báo.
+    fn take(&mut self, lost: Option<&str>) -> Option<FrameOutcome> {
+        let outcome = lost_outcome(lost?);
+        (!std::mem::replace(&mut self.reported, true)).then_some(outcome)
+    }
+}
+
+/// Kết quả báo mất device (lý do `lost`).
+fn lost_outcome(lost: &str) -> FrameOutcome {
+    frame_after_draw(DrawReport {
+        lost: Some(lost),
+        ..DrawReport::default()
+    })
+}
+
 /// Khung đã vẽ xong nhưng chưa present.
 struct Drawn {
     frame: wgpu::SurfaceTexture,
@@ -587,11 +632,8 @@ fn early_outcome(
     validation: Option<&str>,
     early: FrameOutcome,
 ) -> FrameOutcome {
-    if lost.is_some() {
-        return frame_after_draw(DrawReport {
-            lost,
-            ..DrawReport::default()
-        });
+    if let Some(lost) = lost {
+        return lost_outcome(lost);
     }
     scope_failure(out_of_memory, validation).unwrap_or(early)
 }
@@ -629,12 +671,9 @@ fn unready_outcome(
     configured: Option<(u32, u32)>,
     deferred: &mut Option<FrameOutcome>,
 ) -> Option<FrameOutcome> {
-    if lost.is_some() {
+    if let Some(lost) = lost {
         // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
-        return Some(frame_after_draw(DrawReport {
-            lost,
-            ..DrawReport::default()
-        }));
+        return Some(lost_outcome(lost));
     }
     if configured.is_some() {
         return None;
@@ -878,6 +917,69 @@ mod tests {
         assert!(!should_configure(None, (800, 600), true));
         assert!(!should_configure(Some((1, 1)), (800, 600), true));
         assert!(!should_configure(None, (0, 0), false));
+    }
+
+    /// W-10: mất device thật đánh thức vòng lặp (không `Woken`) và cho đúng một kết quả để phát. Khung đã báo mất device
+    /// thì lời đánh thức không phát thêm.
+    #[test]
+    fn a_lost_device_wakes_the_loop_and_is_reported_once() {
+        use crate::runtime::scheduler::{Proxy, Requests, Waker};
+        struct Open;
+        impl Waker for Open {
+            fn wake(&self) -> bool {
+                true
+            }
+        }
+        let _gpu = crate::gpu::test_gpu();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: true,
+                ..Default::default()
+            }))
+        else {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "MACON_REQUIRE_GPU set but no software adapter"
+            );
+            println!("SKIPPED: no software adapter");
+            return;
+        };
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
+        let proxy = Proxy::new(Open);
+        let notifier = proxy.clone();
+        health.on_lost(move || notifier.device_lost());
+        let mut idle = LossReport::default();
+        assert_eq!(idle.take(health.lost_message().as_deref()), None);
+        assert_eq!(proxy.take(), Requests::default());
+
+        device.destroy();
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(
+            proxy.take(),
+            Requests {
+                device_lost: true,
+                ..Requests::default()
+            }
+        );
+        let lost = health.lost_message();
+        let first = idle.take(lost.as_deref());
+        assert!(
+            matches!(&first, Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("Destroyed")),
+            "{first:?}"
+        );
+        assert_eq!(idle.take(lost.as_deref()), None, "chỉ phát một lần");
+
+        let mut drawing = LossReport::default();
+        // Khung báo kết quả khác không tính là đã báo mất device.
+        drawing.note(lost.as_deref(), &FrameOutcome::ResourceExhausted);
+        drawing.note(None, first.as_ref().expect("có kết quả"));
+        assert!(!drawing.reported);
+        drawing.note(lost.as_deref(), first.as_ref().expect("có kết quả"));
+        assert_eq!(drawing.take(lost.as_deref()), None, "khung đã báo rồi");
     }
 
     /// P2-e: chỉ lỗi cứng liên tiếp (OOM, validation, vượt ngân sách giữ cố định) mới làm vòng liên tục dừng.

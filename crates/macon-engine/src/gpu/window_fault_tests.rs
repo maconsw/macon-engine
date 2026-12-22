@@ -327,10 +327,11 @@ fn render_settles_the_frame_after_its_scopes() {
     assert_eq!(code.matches(call).count(), 1);
 }
 
-/// Điểm nối của W-3 và issue #226, kiểm bằng quét nguồn vì không có cửa sổ thật: `Renderer::render` tính lỗi của
-/// `begin_attempt` vào khung; `platform` xin khung khi cửa sổ hiện lại mà còn path bị hoãn.
+/// Điểm nối của W-3, W-10 và issue #226, kiểm bằng quét nguồn vì không có cửa sổ thật: `Renderer::render` tính lỗi của
+/// `begin_attempt` vào khung và ghi nhận khung đã báo mất device ở cả hai lối ra; `platform` đăng ký lời đánh thức, phát kết
+/// quả, và xin khung khi cửa sổ hiện lại mà còn path bị hoãn.
 #[test]
-fn the_window_wires_begin_errors() {
+fn the_window_wires_begin_errors_and_device_loss() {
     let code = |source: &'static str| {
         super::non_test_lines(source)
             .iter()
@@ -354,9 +355,15 @@ fn the_window_wires_begin_errors() {
     let merged = render.find("take(&mutself.begin_errors).then(errors);");
     let failed = render.find("letscope_failed=");
     assert!(merged.is_some() && merged < failed, "lỗi của begin_attempt");
+    assert_eq!(render.matches("self.loss.note(").count(), 2);
 
     let platform = code(include_str!("../platform/mod.rs"));
+    let create = body(&platform, "fncreate(", "fnfit_engine_caches(");
+    assert!(create.contains("renderer.on_device_lost(move||proxy.device_lost());"));
     assert!(platform.contains("resume||(!occluded&&gfx.renderer.has_deferred_paths())"));
+    let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
+    assert!(drain.contains("requests.device_lost&&!event_loop.exiting()"));
+    assert_eq!(drain.matches("take_loss_report()").count(), 1);
 }
 
 #[test]
