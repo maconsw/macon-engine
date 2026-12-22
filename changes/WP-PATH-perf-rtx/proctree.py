@@ -55,6 +55,9 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sysquery as Q  # noqa: E402
+
 WINDOWS = sys.platform == "win32"
 # Khoảng thăm dò khi chờ cây trống.
 POLL = 0.05
@@ -273,8 +276,9 @@ class GroupApi:
 
     def group_size(self, pgid, timeout):
         """Số tiến trình còn sống (không zombie) của nhóm `pgid`. `timeout`: thời gian còn lại của hạn dừng; `ps` nhận
-        `min(timeout, PS_TIMEOUT)` (mục 2 của Codex pathb9rtx-r8). `ps` không chạy được hay quá hạn ⇒ `TreeError`; mã
-        khác 0 hay đầu ra sai dạng ⇒ None."""
+        `min(timeout, PS_TIMEOUT)` (mục 2 của Codex pathb9rtx-r8). Truy vấn lỗi (`sysquery.ask`: mã khác 0, stderr,
+        stdout rỗng hay cụt, quá hạn), dòng sai dạng, hay bảng không có nhóm của chính driver ⇒ `TreeError`: không bao
+        giờ thành 0 tiến trình."""
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
@@ -282,13 +286,12 @@ class GroupApi:
         except PermissionError:
             pass
         try:
-            p = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True,
-                               timeout=min(timeout, PS_TIMEOUT))
-        except (OSError, subprocess.SubprocessError) as e:
-            raise TreeError(f"đếm nhóm {pgid} bằng ps lỗi: {type(e).__name__}: {e}") from e
-        if p.returncode != 0:
-            return None
-        return count_group(p.stdout.decode("utf-8", errors="replace"), pgid)
+            text = Q.ask(["ps", "-A", "-o", "pgid=,stat="], timeout=min(timeout, PS_TIMEOUT))
+        except Q.QueryError as e:
+            raise TreeError(f"đếm nhóm {pgid} bằng ps lỗi: {e}") from e
+        if not count_group(text, os.getpgrp()):
+            raise TreeError(f"đếm nhóm {pgid} bằng ps lỗi: bảng sai dạng hay thiếu nhóm của driver {os.getpgrp()}")
+        return count_group(text, pgid)
 
 
 # --- Logic của hai cơ chế (test được với lớp mỏng giả) ---------------------------------------------------------------

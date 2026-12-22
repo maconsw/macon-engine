@@ -57,8 +57,10 @@ trình.
 import collections
 import os
 import re
-import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sysquery as Q  # noqa: E402
 
 LOCK_ENV = "MACON_GPU_LOCK"
 TAG_ENV = "MACON_GPU_LOCK_TAG"
@@ -91,15 +93,13 @@ def read_lock(path):
         return None
 
 
-def run_ps(argv):
-    """stdout của một lệnh `ps`, hay None nếu lỗi."""
+def run_ps(*flags):
+    """stdout của `ps <flags>`, hay None nếu truy vấn không chứng minh được là đã thành công (`sysquery.ask`: không chạy
+    được, quá hạn, mã khác 0, có stderr, stdout rỗng hay cụt); người gọi từ chối khoá (`no_table`)."""
     try:
-        p = subprocess.run(argv, capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
+        return Q.ask(["ps", *flags], timeout=60)
+    except Q.QueryError:
         return None
-    if p.returncode != 0:
-        return None
-    return p.stdout.decode("utf-8", errors="replace")
 
 
 _POSIX_ROW = re.compile(r"\s*([0-9]+)\s+([0-9]+)(?:\s(.*))?")
@@ -151,21 +151,24 @@ def ps_pid(os_pid):
     nguyên; Windows tra WINPID trong `ps -e -l` (None nếu không thấy hay không đọc được)."""
     if not WINDOWS:
         return os_pid
-    text = run_ps(["ps", "-e", "-l"])
+    text = run_ps("-e", "-l")
     return None if text is None else msys_pid(text, os_pid)
 
 
 def process_table():
-    """Bảng tiến trình trong không gian pid của thẻ, hay None nếu không đọc được. Không dùng `/proc`."""
+    """Bảng tiến trình trong không gian pid của thẻ, hay None nếu không đọc được (kể cả khi không dòng nào đúng dạng).
+    Không dùng `/proc`."""
     if WINDOWS:
-        full, long_text = run_ps(["ps", "-e", "-f"]), run_ps(["ps", "-e", "-l"])
+        full, long_text = run_ps("-e", "-f"), run_ps("-e", "-l")
         if full is None or long_text is None:
             return None
-        return Table(parse_ps_msys_full(full), msys_pid(long_text, os.getpid()))
-    out = run_ps(["ps", "-A", "-ww", "-o", "pid=,ppid=,args="])
-    if out is None:
-        return None
-    return Table(parse_ps_posix(out), os.getpid())
+        table = Table(parse_ps_msys_full(full), msys_pid(long_text, os.getpid()))
+    else:
+        out = run_ps("-A", "-ww", "-o", "pid=,ppid=,args=")
+        if out is None:
+            return None
+        table = Table(parse_ps_posix(out), os.getpid())
+    return table if table.procs else None
 
 
 def ancestors(table, limit=32):

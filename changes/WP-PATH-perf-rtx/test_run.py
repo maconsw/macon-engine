@@ -182,7 +182,8 @@ class SourceRulesTest(unittest.TestCase):
     def test_no_linux_only_tools(self):
         # Chỉ xét mã (tên, thuộc tính, chuỗi không phải docstring); docstring và comment được nhắc tới các công cụ này
         # để nói rằng driver KHÔNG dùng chúng.
-        for name in ("run.py", "gpulock.py", "kitlib.py", "fake_frame_report.py", "proctree.py"):
+        for name in ("run.py", "gpulock.py", "kitlib.py", "fake_frame_report.py", "proctree.py",
+                     "sysquery.py"):
             src = code_words(self.read(name))
             for word in ("taskset", "/proc/", "LP_NUM_THREADS"):
                 self.assertNotIn(word, src, f"{name}: {word}")

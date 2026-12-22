@@ -65,6 +65,7 @@ import gpulock as G  # noqa: E402
 import kitlib as K  # noqa: E402
 import proctree as T  # noqa: E402
 import provenance as P  # noqa: E402
+import sysquery as Q  # noqa: E402
 
 REPO = os.path.normpath(os.path.join(K.HERE, "..", ".."))
 FAKE_BIN = os.path.join(K.HERE, "fake_frame_report.py")
@@ -248,9 +249,9 @@ def snapshot(log, sampler, r, kind, children):
 def spawn(argv, trees, **kw):
     """Mọi tiến trình con CHẠY LÂU của driver (lần chạy đo, build, kiểm adapter, tiến trình bận và `busy` của thước đo,
     `fake_frame_report.py`) được tạo ở đây, thành một cây do hệ điều hành giữ (`proctree.start`: Windows Job Object, POSIX
-    nhóm tiến trình riêng; mục 1, 2 của Codex pathb9rtx-r6). Lệnh phụ ngắn KHÔNG qua đây: `capture` (`powercfg`,
-    `tasklist`, `nvidia-smi`), `provenance._run` (`git`, `rustc`, `cargo -V`), `gpulock.run_ps` và phép đếm nhóm của
-    `proctree` (`ps`) gọi `subprocess.run` có hạn, chỉ tiến trình trực tiếp được dừng khi quá hạn hay Ctrl+C (danh sách
+    nhóm tiến trình riêng; mục 1, 2 của Codex pathb9rtx-r6). Lệnh phụ ngắn KHÔNG qua đây: `sysquery.ask` (`powercfg`,
+    `tasklist`, `nvidia-smi`, `ps`, `powershell`) và `provenance._run` (`git`, `rustc`, `cargo -V`) gọi `subprocess.run`
+    có hạn, chỉ tiến trình trực tiếp được dừng khi quá hạn hay Ctrl+C (danh sách
     `test_proctree.AUX_SITES`, test đếm đúng). Không tạo được cây có bảo đảm (vd. không gán
     được vào Job Object) ⇒ `Stop(6)`; tiến trình con không chạy ngoài cây. Cây tự ghi mình vào `trees` (danh sách của
     `child_scope`) TRƯỚC khi có tiến trình con: Ctrl+C ngay sau khi tạo, trước khi
@@ -411,18 +412,6 @@ def run_child(log, sampler, argv, env, timeout, r, i, mode, kind, watch=no_watch
 # --- Metadata --------------------------------------------------------------------------------------------------------
 
 
-def capture(argv, timeout=60):
-    """stdout (đã cắt khoảng trắng hai đầu) của một lệnh phụ ngắn (`subprocess.run` có hạn, không phải cây của `spawn`);
-    lỗi ⇒ None."""
-    try:
-        p = subprocess.run(argv, capture_output=True, timeout=timeout, cwd=REPO)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if p.returncode != 0:
-        return None
-    return p.stdout.decode("utf-8", errors="replace").strip()
-
-
 def sha_or_dash(path):
     try:
         with open(path, "rb") as f:
@@ -499,30 +488,36 @@ def ac_power():
 def power_plan():
     if sys.platform != "win32":
         return "-"
-    return capture(["powercfg", "/getactivescheme"]) or "-"
+    try:
+        return Q.ask(["powercfg", "/getactivescheme"], timeout=60).strip()
+    except Q.QueryError:
+        return "-"
 
 
 def others(fake):
-    """`(số tiến trình build/bench khác, tên)`; ngoài Windows chỉ có ở `--fake` (số tổng hợp 0)."""
+    """`(số tiến trình build/bench khác, tên)`; ngoài Windows chỉ có ở `--fake` (số tổng hợp 0). Không chứng minh được
+    `tasklist` đã trả đủ bảng ⇒ `Stop(2)`, không bao giờ thành 0."""
     if sys.platform != "win32":
         return 0, "fake"
-    out = capture(["tasklist", "/fo", "csv", "/nh"])
-    if out is None:
-        raise Stop(2, "không đọc được danh sách tiến trình (tasklist)")
-    names = []
-    for row in out.splitlines():
-        name = row.split(",")[0].strip('"').lower()
-        if name in OTHERS:
-            names.append(name)
+    try:
+        names = [name for name in Q.image_names() if name in OTHERS]
+    except Q.QueryError as e:
+        raise Stop(2, f"không đọc được danh sách tiến trình: {e}") from e
     return len(names), ",".join(sorted(names)) or "-"
 
 
 def nvsmi(log, phase):
-    out = capture(["nvidia-smi", f"--query-gpu={NVSMI_QUERY}", "--format=csv,noheader,nounits"], timeout=30)
-    if out is None:
-        log.line(f"NVSMI phase={phase} ok=0 text=-")
-    else:
+    """Dòng `NVSMI`: `ok=1` chỉ khi mỗi GPU trả đủ trường của `NVSMI_QUERY`; còn lại `ok=0` (số liệu tham khảo, parser
+    không dùng để kết luận)."""
+    try:
+        out = Q.ask(["nvidia-smi", f"--query-gpu={NVSMI_QUERY}", "--format=csv,noheader,nounits"], timeout=30).strip()
+    except Q.QueryError:
+        out = ""
+    fields = NVSMI_QUERY.count(",") + 1
+    if out and all(len(row.split(",")) == fields for row in out.splitlines()):
         log.line(f"NVSMI phase={phase} ok=1 text={K.enc(out)}")
+    else:
+        log.line(f"NVSMI phase={phase} ok=0 text=-")
 
 
 def utc_now():

@@ -35,6 +35,7 @@ sys.path.insert(0, HERE)
 import kitlib as K  # noqa: E402
 import proctree as T  # noqa: E402
 import run as R  # noqa: E402
+import sysquery as Q  # noqa: E402
 
 POSIX = not T.WINDOWS
 # Giá trị Win32 viết lại ở đây (không lấy từ `proctree`): đột biến đổi hằng của mô-đun vẫn bị bắt.
@@ -715,14 +716,9 @@ def check_fault_injection_group(Rm, tmp):
 
 
 def marked_pids(marker):
-    """Pid các tiến trình còn sống (không zombie) có `marker` trong dòng lệnh: `ps` của test, độc lập với `proctree`."""
-    p = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,stat=,args="], capture_output=True, text=True, timeout=30)
-    pids = []
-    for line in p.stdout.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0].isdigit() and not parts[1].startswith("Z") and marker in parts[2]:
-            pids.append(int(parts[0]))
-    return pids
+    """Pid các tiến trình còn sống (không zombie) có `marker` trong dòng lệnh, độc lập với `proctree`; truy vấn lỗi ⇒
+    `sysquery.QueryError`."""
+    return [pid for pid, cmd in Q.processes().items() if cmd is not None and marker in cmd]
 
 
 def real_lifecycle(Tm, tmp, fail=(), async_fail=()):
@@ -889,9 +885,10 @@ def check_count_respects_deadline(Rm, tmp):
 
     def run(argv, **kw):
         seen.append(kw.get("timeout"))
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
+        return subprocess.CompletedProcess(argv, 0, b"5 S\n", b"")
 
-    with mock.patch.object(Tm, "os", types.SimpleNamespace(killpg=lambda pgid, sig: None)), \
+    fake_os = types.SimpleNamespace(killpg=lambda pgid, sig: None, getpgrp=lambda: 5)
+    with mock.patch.object(Tm, "os", fake_os), \
             mock.patch.object(Tm.subprocess, "run", run):
         Tm.GroupApi().group_size(77, 0.5)
         Tm.GroupApi().group_size(77, 100.0)
@@ -1012,7 +1009,7 @@ def new_marker(tmp):
 
 
 def read_pids(pidfile, timeout=60):
-    """`(pid cháu hay None, pid gốc)` từ tệp của gốc."""
+    """`(pid cháu, pid gốc)` từ tệp của gốc; pid cháu None CHỈ khi hệ điều hành từ chối tạo nó (`refused`)."""
     deadline = time.monotonic() + timeout
     while not os.path.exists(pidfile):
         if time.monotonic() > deadline:
@@ -1020,28 +1017,24 @@ def read_pids(pidfile, timeout=60):
         time.sleep(0.02)
     with open(pidfile, encoding="utf-8") as f:
         g, root = f.read().split()
+    if not g.isdigit() and g != "refused":
+        raise AssertionError(f"tiến trình trung gian không cho biết pid của cháu: {g!r}")
     return (int(g) if g.isdigit() else None), int(root)
 
 
 def pid_alive(pid, marker):
     """Tiến trình `pid` còn sống VÀ là của lần kiểm này (dòng lệnh có `marker`), độc lập với `proctree`: POSIX `ps -ww`
-    (zombie coi như đã dừng); Windows `Get-CimInstance Win32_Process`."""
+    (zombie coi như đã dừng); Windows `Get-CimInstance Win32_Process`. Truy vấn lỗi hay không chắc ⇒
+    `sysquery.QueryError`, không bao giờ thành "đã chết"; không có pid để hỏi cũng vậy."""
     if pid is None:
-        return False
-    if T.WINDOWS:
-        p = subprocess.run(["powershell", "-NoProfile", "-Command",
-                            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
-                           capture_output=True, text=True, timeout=120)
-        return marker in p.stdout
-    p = subprocess.run(["ps", "-ww", "-o", "stat=,args=", "-p", str(pid)], capture_output=True, text=True, timeout=30)
-    out = p.stdout.strip()
-    return p.returncode == 0 and bool(out) and not out.startswith("Z") and marker in out
+        raise Q.QueryError("không có pid của cháu để hỏi (cháu chưa từng được tạo)")
+    return Q.alive(pid, marker)
 
 
 def kill_marked(pid, marker):
     """Dọn của test (POSIX): dừng `pid` chỉ khi nó còn là tiến trình của lần kiểm này (`pid_alive` kèm `marker`).
     Windows: không làm gì, job đóng (KILL_ON_JOB_CLOSE) dừng phần còn lại."""
-    if POSIX and pid_alive(pid, marker):
+    if POSIX and pid is not None and pid_alive(pid, marker):
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
@@ -1526,8 +1519,9 @@ def check_breakaway_is_refused(Rm, tmp):
         return None
     with family(Rm, tmp, 120, escape=True) as (tree, g, marker):
         left = Rm.stop_all([tree])
-        if left or pid_alive(g, marker):
-            return f"cháu xin ra khỏi job: báo {left}, còn sống {pid_alive(g, marker)}"
+        alive = g is not None and pid_alive(g, marker)  # None: hệ điều hành đã từ chối tạo cháu
+        if left or alive:
+            return f"cháu xin ra khỏi job: báo {left}, còn sống {alive}"
     return None
 
 
@@ -1917,10 +1911,11 @@ class SwallowRuleTest(unittest.TestCase):
 # (i) `spawn(argv, X, ...)` trong thân của `with child_scope(...) as X`, đúng danh sách X của phạm vi đó;
 # (ii) `FRAME_SITES`: chính khung (`spawn` → `proctree.start` → `ProcessTree` → `Popen`);
 # (iii) `AUX_SITES`: lệnh phụ ngắn qua `subprocess.run` có `timeout=` (tự dừng và thu hồi tiến trình trực tiếp ở mọi ngoại
-# lệ), và mỗi lời gọi hàm phụ nêu tên lệnh là hằng trong danh sách của nó.
+# lệ), và mỗi lời gọi hàm phụ nêu tên lệnh là hằng trong danh sách của tệp gọi (`AUX_COMMANDS`). Mọi truy vấn trạng thái
+# tiến trình/GPU đi qua `sysquery.ask`, nơi mọi kết quả không chắc đều ném lỗi.
 # Nhắc tới `subprocess.Popen` mà không gọi (gán bí danh), hay import tên/bí danh từ `subprocess`, cũng là vi phạm.
 
-LIFECYCLE_FILES = ("run.py", "proctree.py", "provenance.py", "gpulock.py")
+LIFECYCLE_FILES = ("run.py", "proctree.py", "provenance.py", "gpulock.py", "sysquery.py")
 CREATORS = {
     "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
     "os": {"system", "popen", "fork", "forkpty", "posix_spawn", "posix_spawnp", "startfile", "spawnl", "spawnle",
@@ -1936,10 +1931,16 @@ FRAME_SITES = {
     ("proctree.py", "ProcessTree.__init__", "subprocess.Popen"): "cây đã ghi vào danh sách, trong khối bảo vệ hoàn tác",
 }
 AUX_SITES = {
-    ("run.py", "capture", "subprocess.run"): {"powercfg", "tasklist", "nvidia-smi"},
-    ("provenance.py", "_run", "subprocess.run"): {"git", "rustc", "cargo"},
-    ("proctree.py", "GroupApi.group_size", "subprocess.run"): {"ps"},
-    ("gpulock.py", "run_ps", "subprocess.run"): {"ps"},
+    ("sysquery.py", "ask", "subprocess.run"): "truy vấn trạng thái tiến trình/GPU, mọi kết quả không chắc ném `QueryError`",
+    ("provenance.py", "_run", "subprocess.run"): "git và toolchain; lỗi ⇒ None ⇒ driver từ chối lượt",
+}
+# Lệnh mà mỗi tệp được gọi qua hàm phụ của nó.
+AUX_COMMANDS = {
+    "run.py": {"powercfg", "nvidia-smi"},
+    "provenance.py": {"git", "rustc", "cargo"},
+    "proctree.py": {"ps"},
+    "gpulock.py": {"ps"},
+    "sysquery.py": {"ps", "powershell", "tasklist"},
 }
 
 
@@ -1954,7 +1955,7 @@ def process_sites(src, file):
     """`[(tệp, hàm, chỗ tạo, dòng, trong child_scope, lời gọi hay None)]` của mọi chỗ tạo tiến trình, và lời gọi các hàm
     phụ của `AUX_SITES` (chỗ tạo = `aux <hàm>`)."""
     found = []
-    helpers = {func for f, func, _ in AUX_SITES if f == file and "." not in func}
+    helpers = {func for f, func, _ in AUX_SITES if f == file}
 
     def creator(node):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and \
@@ -1977,6 +1978,8 @@ def process_sites(src, file):
             return
         elif isinstance(node, ast.Call):
             name = creator(node.func)
+            if ast.unparse(node.func) == "Q.ask":
+                name = "aux ask"
             if name is None and isinstance(node.func, ast.Name):
                 if node.func.id in NAME_CREATORS.get(file, ()):
                     name = node.func.id
@@ -2007,13 +2010,12 @@ def process_sites(src, file):
 def lifecycle_report(sources):
     """`(vi phạm, mục khung/lệnh phụ đã gặp, số chỗ trong child_scope, số chỗ tạo, số lời gọi hàm phụ)`."""
     bad, listed, inside_n, total, helper_calls = [], [], 0, 0, 0
-    aux = {func: names for (_, func, _), names in AUX_SITES.items()}
     for file, src in sources.items():
         for file_, func, name, line, inside, call in process_sites(src, file):
             key = (file_, func, name)
             if name.startswith("aux "):
                 helper_calls += 1
-                ok = _command(call) in aux[name[4:]]
+                ok = _command(call) in AUX_COMMANDS[file_]
             else:
                 total += 1
                 inside_n += inside
@@ -2022,7 +2024,6 @@ def lifecycle_report(sources):
                     listed.append(key)
                 if key in AUX_SITES:
                     ok = any(k.arg == "timeout" for k in call.keywords)
-                    ok = ok and ("." not in func or _command(call) in AUX_SITES[key])
             if not ok:
                 bad.append(f"{file_}:{line} {func} {name}")
     return bad, listed, inside_n, total, helper_calls
@@ -2041,7 +2042,7 @@ class LifecycleRuleTest(unittest.TestCase):
         bad, listed, inside, total, helper_calls = lifecycle_report(lifecycle_sources())
         self.assertEqual(bad, [], "chỗ tạo tiến trình ngoài `with child_scope(...) as X` + `spawn(argv, X)`")
         self.assertEqual(sorted(listed), sorted([*FRAME_SITES, *AUX_SITES]), "danh sách trắng phải khớp đúng, không thừa")
-        self.assertEqual((len(FRAME_SITES), len(AUX_SITES)), (3, 4), "danh sách trắng chỉ được NHỎ: đổi số phải có lý do")
+        self.assertEqual((len(FRAME_SITES), len(AUX_SITES)), (3, 2), "danh sách trắng chỉ được NHỎ: đổi số phải có lý do")
         self.assertEqual(inside, 4, "lần chạy, build, kiểm adapter, tiến trình bận")
         print(f"\nLIFECYCLE_RULE chỗ_tạo={total} trong_child_scope={inside} khung={len(FRAME_SITES)} "
               f"lệnh_phụ={len(AUX_SITES)} lời_gọi_hàm_phụ={helper_calls} vi_phạm=0", file=sys.stderr)
@@ -2058,7 +2059,9 @@ class LifecycleRuleTest(unittest.TestCase):
             ("run.py", "def _m():\n    return subprocess.Popen(['x'])\n"),
             ("run.py", "def _m():\n    make = subprocess.Popen\n    return make(['x'])\n"),
             ("run.py", "from subprocess import Popen\n"),
-            ("run.py", "def _m():\n    return capture([sys.executable, 'run.py', 'spin'])\n"),
+            ("run.py", "def _m():\n    return Q.ask([sys.executable, 'run.py', 'spin'], timeout=1)\n"),
+            ("run.py", "def _m():\n    return Q.ask(['tasklist'], timeout=1)\n"),
+            ("sysquery.py", "def _m():\n    subprocess.run(['ps'], timeout=1)\n"),
             ("provenance.py", "def _m():\n    return subprocess.check_output(['git'], timeout=1)\n"),
             ("proctree.py", "def _m():\n    os.system('x')\n"),
             ("gpulock.py", "def _m():\n    subprocess.run(['ps'], timeout=1)\n"),
@@ -2069,7 +2072,7 @@ class LifecycleRuleTest(unittest.TestCase):
                 self.assertEqual(len(bad), 1, bad)
         for file, old, new in (
                 ("run.py", "], spinners)", "], [])"),
-                ("proctree.py", "timeout=min(timeout, PS_TIMEOUT)", "check=False")):
+                ("sysquery.py", "capture_output=True, timeout=timeout, cwd=cwd)", "capture_output=True, cwd=cwd)")):
             with self.subTest(new):
                 self.assertEqual(sources[file].count(old), 1)
                 bad, _, _, _, _ = lifecycle_report({**sources, file: sources[file].replace(old, new)})

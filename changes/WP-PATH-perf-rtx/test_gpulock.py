@@ -161,12 +161,12 @@ class PsTest(unittest.TestCase):
     def test_windows_table_joins_both_outputs(self):
         outs = {"-f": MSYS_FULL, "-l": MSYS_LONG}
         with mock.patch.object(G, "WINDOWS", True), mock.patch.object(G.os, "getpid", return_value=51484), \
-                mock.patch.object(G, "run_ps", lambda argv: outs[argv[-1]]):
+                mock.patch.object(G, "run_ps", lambda *flags: outs[flags[-1]]):
             table = G.process_table()
             self.assertEqual(table.me, 400)
             self.assertEqual(G.ps_pid(51484), 400)
             self.assertEqual([p for p, _ in G.ancestors(table)], [400, 300, 200])
-        with mock.patch.object(G, "WINDOWS", True), mock.patch.object(G, "run_ps", lambda argv: None):
+        with mock.patch.object(G, "WINDOWS", True), mock.patch.object(G, "run_ps", lambda *flags: None):
             self.assertIsNone(G.process_table())
 
     def test_posix_pid_space_is_the_identity(self):
@@ -371,7 +371,7 @@ def run_real(Rm, world, events, out):
             mock.patch.object(Rm, "adapter_check", adapter), \
             mock.patch.object(Rm, "run_child", child), mock.patch.object(Rm, "nvsmi", lambda log, phase: None), \
             mock.patch.object(Rm, "others", lambda fake: (0, "-")), mock.patch.object(Rm, "source_pin", lambda repo, exempt: PIN), \
-            mock.patch.object(Rm, "capture", lambda *a, **k: None), \
+            mock.patch.object(Rm, "power_plan", lambda: "-"), \
             mock.patch.object(Gm, "read_lock", lambda path: world.content()), \
             mock.patch.object(Gm, "process_table", world.table), \
             mock.patch.dict(os.environ, {G.TAG_ENV: world.tag}), \
@@ -560,6 +560,8 @@ class LockMutationTest(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="rtx-lockmut-")
         self.addCleanup(shutil.rmtree, tmp, True)
         cases = scenarios()
+        seed, start, events = cases[0]
+        self.assertIsNone(mismatch(R, seed, start, events, tmp), "bản gốc phải khớp: ca kiểm hỏng không được tính là bắt")
         summary = []
         for file, label, old, new in MUTANTS:
             with self.subTest(label):
