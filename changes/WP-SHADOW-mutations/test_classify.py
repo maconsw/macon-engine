@@ -129,8 +129,10 @@ class FakeTreeTest(unittest.TestCase):
 
     def test_device_failure_is_infra_error(self):
         path = f"{ENG}/src/offscreen/shadow_random_tests.rs"
-        verdict, _ = self.verdict(path, 'Err(e) => panic!("{e}")', "GPU device: lost")
-        self.assertEqual(verdict, "INFRA_ERROR")
+        for message in ("GPU device: lost", "GPU device lost: driver reset"):
+            verdict, reason = self.verdict(path, 'Err(e) => panic!("{e}")', message)
+            self.assertEqual(verdict, "INFRA_ERROR")
+            self.assertIn("GPU setup failed", reason)
 
     def test_other_panic_of_a_test_file_is_not_a_comparison(self):
         # Trước Codex shadowb-r1: mọi `panic!(` trong tệp test là KILLED, kể cả nhánh `Err(e)` của `renderer()`.

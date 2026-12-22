@@ -26,7 +26,7 @@ launcher's job (`remote-check.sh` deletes `target`, old copies are removed by it
          10 real comparison failures of those helpers as INFRA_ERROR; narrowed after Codex shadowb-r1 (ý 2): any
          other `panic!` of a test file (e.g. `renderer()`'s `Err(e) => panic!("{e}")`) is NOT a comparison;
    - INFRA_ERROR first, whatever the panic site, when the panic message says the GPU could not be set up
-     (`GPU_INIT_MARKERS`: `Error::NoAdapter`/`Error::Device` display text);
+     (`GPU_INIT_MARKERS`: `Error::NoAdapter`/`Error::Device`/`Error::DeviceLost` display text);
    - SURVIVED: exactly that one test ran and passed;
    - PASS: same as SURVIVED, on the base tree;
    - BUILD_ERROR: rustc errors, or a shader/wgpu validation panic;
@@ -190,9 +190,9 @@ MUTANTS = [
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
 # Panic messages of a shader or wgpu validation failure: the mutant did not build, it was not caught by a test.
 VALIDATION_MARKERS = ("Validation Error", "wgpu error", "Shader validation", "naga::", "Parse error")
-# Panic messages of a GPU that could not be set up (`Display` of `Error::NoAdapter` and `Error::Device`): the test
-# did not compare anything.
-GPU_INIT_MARKERS = ("no suitable GPU adapter", "NoAdapter", "GPU device: ")
+# Panic messages of a GPU that could not be set up or was lost (`Display` of `Error::NoAdapter`, `Error::Device` and
+# `Error::DeviceLost`): the test did not compare anything.
+GPU_INIT_MARKERS = ("no suitable GPU adapter", "NoAdapter", "GPU device: ", "GPU device lost: ")
 # An assert macro invocation (in code, after stripping a `//` comment).
 ASSERT_RE = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[(\[{]")
 # Comparison `panic!` sites counted as KILLED: (file, enclosing function, text that must appear in the panic line
