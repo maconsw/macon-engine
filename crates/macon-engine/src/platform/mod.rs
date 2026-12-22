@@ -307,6 +307,7 @@ impl<A: App> Runner<A> {
         ctx.stats = stats;
         ctx.frame_stats = self.profiler.last();
         ctx.frame_attempt = attempt;
+        ctx.resources = self.state.as_mut().map(|gfx| gfx.renderer.resources());
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         let (mut commands, clipboard_reply) =
             deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);

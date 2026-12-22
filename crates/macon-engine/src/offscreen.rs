@@ -25,6 +25,10 @@ use crate::time::Instant;
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+/// Watchdog cho test ngoài module này không được import `gpu` (vd. `headless`).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use crate::gpu::test_watchdog;
+
 #[cfg(test)]
 thread_local! {
     /// Móc test: lần thử kế tiếp trên luồng này coi như error scope báo lỗi (sau khi ảnh đã vẽ), để kiểm
@@ -767,6 +771,12 @@ impl OffscreenRenderer {
     /// ```
     pub fn texture_status(&self, texture: TextureHandle) -> Result<TextureStatus, Error> {
         self.gpu.textures.status(texture)
+    }
+
+    /// Các cột số của bảng 3.3 `changes/WP-T3.md` (chỉ test).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn observe_texture(&self, texture: TextureHandle) -> crate::gpu::Observed {
+        self.gpu.textures.observe(texture)
     }
 
     /// Phân giải mọi thao tác texture đang chờ mà không cần vẽ, rồi trả mọi chuyển trạng thái **chưa báo**, gồm cả những

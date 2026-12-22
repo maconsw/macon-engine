@@ -725,6 +725,7 @@ impl TextureStore {
         let pending = self.ledger.pending_release();
         Observed {
             revision: self.textures.revision(texture).ok(),
+            latest: self.textures.last_revision(),
             damage: self.textures.damage_len(),
             live: self.ledger.used() - pending,
             pending,
@@ -746,6 +747,8 @@ impl TextureStore {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Observed {
     revision: Option<u64>,
+    /// Revision lớn nhất kho đã cấp.
+    latest: u64,
     damage: usize,
     live: u64,
     pending: u64,
@@ -760,6 +763,14 @@ pub(crate) type Change = (Option<i64>, i64, i64, i64, bool, u64);
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 impl Observed {
+    /// Mốc để so một texture **chưa tạo** với chính nó sau khi tạo: revision đánh số chung cả kho.
+    pub(crate) fn before_create(self) -> Self {
+        Self {
+            revision: Some(self.latest),
+            ..self
+        }
+    }
+
     pub(crate) fn since(self, before: Self) -> Change {
         let diff = |after: u64, before: u64| after.cast_signed() - before.cast_signed();
         (

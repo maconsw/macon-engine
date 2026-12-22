@@ -8,17 +8,21 @@
 //! Cần bơm input vào app (phím, chuột, văn bản) thì dựng [`InputScript`] và chạy bằng
 //! [`HeadlessRunner`]; [`run`] giữ nguyên cho trường hợp không có kịch bản.
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod resource_tests;
+mod resources;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use self::resources::HeadlessResources;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::graphics::msaa::Msaa;
 use crate::memory::MemoryLedger;
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, FrameWork, TextCounters};
-use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
@@ -1057,8 +1061,11 @@ fn drive_with_clipboard(
         text,
         memory,
         clipboard,
-        renderer: None,
-        budget: None,
+        resources: HeadlessResources::new(
+            OffscreenConfig::new()
+                .with_prefer_software(config.prefer_software)
+                .with_msaa(config.msaa),
+        ),
         profiler: FrameProfiler::default(),
         state: LoopState::default(),
         timers: Timers::default(),
@@ -1133,9 +1140,8 @@ struct Driver<'p, A, F, P, C> {
     memory: MemoryLedger,
     /// Clipboard trong bộ nhớ của lần chạy (bắt đầu rỗng); không bao giờ chạm clipboard của hệ thống.
     clipboard: C,
-    renderer: Option<OffscreenRenderer>,
-    /// Ngân sách app đặt bằng `Context::set_budget`; áp cho bộ vẽ ngay khi nó có (tạo lười ở khung đầu).
-    budget: Option<ResourceBudget>,
+    /// Bộ vẽ (tạo lười), cấu hình và ngân sách của nó; `Context` mượn nó cho các lời gọi texture.
+    resources: HeadlessResources,
     /// Id khung và `FrameStats` (ADR 0017 QĐ-14.1): mỗi `RedrawRequested` là một lần thử, như cửa sổ.
     profiler: FrameProfiler,
     state: LoopState,
@@ -1190,12 +1196,16 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         );
         ctx.frame_stats = frame_stats;
         ctx.frame_attempt = attempt;
-        // Số liệu thật của bộ vẽ offscreen (0 khi chưa vẽ khung nào: bộ vẽ tạo lười).
-        if let Some(renderer) = &self.renderer {
+        // Số liệu thật của bộ vẽ offscreen (0 khi chưa có: bộ vẽ tạo lười).
+        if let Some(renderer) = &self.resources.renderer {
             ctx.stats = renderer.resource_stats();
         }
+        self.resources.set_profile_level(self.profiler.level());
+        ctx.resources = Some(&mut self.resources);
         self.app.event(event, &mut ctx);
         let mut commands = ctx.into_commands();
+        // Bộ vẽ vừa tạo trong callback vào sổ của runner trước mọi việc khác (H2).
+        self.resources.attach_memory(&self.memory)?;
         // Headless luôn coi là có focus (ADR 0016 QĐ-8); cổng cử chỉ vẫn áp theo loại sự kiện. App đã gọi
         // `exit` thì vẫn ghi nhưng không đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích.
         let clipboard_reply = apply_clipboard(
@@ -1206,10 +1216,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             true,
         );
         if let Some(budget) = commands.budget {
-            self.budget = Some(budget);
-            if let Some(renderer) = &mut self.renderer {
-                renderer.set_budget(budget);
-            }
+            self.resources.set_budget(budget);
         }
         if let Some(profile) = commands.memory_profile.take()
             && profile != self.memory.memory_profile()
@@ -1248,6 +1255,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         // Khung vừa vẽ có path bị hoãn và van còn cho xin (WP-PATH I-P11): tự xin khung kế tiếp, như cửa sổ.
         let path_frame = settled_draw
             && self
+                .resources
                 .renderer
                 .as_ref()
                 .is_some_and(OffscreenRenderer::wants_path_frame);
@@ -1300,27 +1308,16 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         };
         // Nguồn thời gian của vòng lặp (ảo ở `TimeMode::Virtual`) cũng là đồng hồ của pool target (WP-RT1 3.2).
         let pacer = self.pacer;
-        let renderer = match &mut self.renderer {
-            Some(renderer) => renderer,
-            none => {
-                let config = OffscreenConfig::new()
-                    .with_prefer_software(self.config.prefer_software)
-                    .with_profile_level(self.profiler.level())
-                    .with_msaa(self.config.msaa);
-                let mut created = match OffscreenRenderer::new(config) {
-                    Ok(created) => created,
-                    Err(e) => return (Err(e), FrameWork::default()),
-                };
-                if let Some(budget) = self.budget {
-                    created.set_budget(budget);
-                }
-                // Headless chạy như cửa sổ: path quá công của khung được hoãn và tự xin khung sau (WP-PATH 3.5).
-                created.use_window_path_budget();
-                if let Err(e) = created.attach_memory(&self.memory) {
-                    return (Err(e), FrameWork::default());
-                }
-                none.insert(created)
-            }
+        let ready = self
+            .resources
+            .renderer_or_create()
+            .map(drop)
+            .and_then(|()| self.resources.attach_memory(&self.memory));
+        if let Err(e) = ready {
+            return (Err(e), FrameWork::default());
+        }
+        let Some(renderer) = &mut self.resources.renderer else {
+            return (Ok(None), FrameWork::default());
         };
         let list = commands.list.take().unwrap_or_default();
         let (result, work) = renderer.render_attempt(
@@ -1344,7 +1341,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
     fn fit_engine_caches(&mut self) {
         self.text.fit_memory();
         let pacer = self.pacer;
-        if let Some(renderer) = &mut self.renderer {
+        if let Some(renderer) = &mut self.resources.renderer {
             renderer.fit_memory(|| pacer.now());
         }
     }

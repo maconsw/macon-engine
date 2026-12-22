@@ -112,8 +112,10 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
   encoder trước submit rồi `draw_frame` vẽ lại ngay một lần. Cuối lần thử: `end_attempt`, `finish_scene` (khi khung
   qua `R`), và `TextureStore::gpu_idle` CHỈ khi lần thử thành công (`result.is_ok()`, sau khi `read_back` đã chờ GPU).
 - `headless` (`headless.rs`): `run` → `drive_with_clipboard` → `Driver::run` lặp sự kiện với thời gian thật hoặc ảo
-  (`Pacer`). `Driver::deliver` làm như `dispatch_event` (gọi `App::event`, `settle`), `Driver::draw_frame` tạo
-  `OffscreenRenderer` lười rồi gọi `render_attempt`. `headless` không gọi `gpu` trực tiếp (mục 5).
+  (`Pacer`). `Driver::deliver` làm như `dispatch_event` (gọi `App::event`, `settle`), `Driver::draw_frame` gọi
+  `render_attempt`. `OffscreenRenderer` tạo lười trong `HeadlessResources` (`headless/resources.rs`): ở khung đầu, hoặc ở lời
+  gọi tạo texture đầu tiên qua `Context::service` (seam `ResourceService` ở `runtime/resources.rs`, nội bộ crate; bên cửa sổ
+  do `gpu/service.rs` cài). `headless` không gọi `gpu` trực tiếp (mục 5).
 
 ### 3.3 Pipeline và shader
 

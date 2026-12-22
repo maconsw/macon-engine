@@ -26,7 +26,7 @@ use crate::time::Instant;
 const SIZE: (u32, u32) = (16, 16);
 
 /// Bộ vẽ của cửa sổ trên adapter phần mềm; `None` (in `SKIPPED`) nếu máy không có, trừ khi `MACON_REQUIRE_GPU`.
-fn window() -> Option<Gpu> {
+pub(super) fn window() -> Option<Gpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,
@@ -45,7 +45,7 @@ fn window() -> Option<Gpu> {
     Some(window.expect("window renderer").gpu)
 }
 
-fn image(side: u32, texel: [u8; 4]) -> DecodedImage {
+pub(super) fn image(side: u32, texel: [u8; 4]) -> DecodedImage {
     DecodedImage::from_rgba8(side, side, texel.repeat((side * side) as usize)).expect("image")
 }
 
@@ -57,7 +57,7 @@ fn draw(gpu: &mut Gpu) {
 }
 
 /// Một lần thử vẽ có submit, theo thứ tự của `Renderer::render`; trả damage đã lấy.
-fn frame(gpu: &mut Gpu) -> Vec<ResourceDamage> {
+pub(super) fn frame(gpu: &mut Gpu) -> Vec<ResourceDamage> {
     let damage = gpu.open_texture_attempt();
     draw(gpu);
     gpu.submit_frame(&Instant::now);
@@ -288,7 +288,7 @@ fn late_progress_of_a_lost_device_is_ignored() {
 }
 
 /// GPU xong mọi việc đã gửi, **ngoài** engine: callback chạy, kho chưa xử lý.
-fn gpu_done(gpu: &Gpu) {
+pub(super) fn gpu_done(gpu: &Gpu) {
     let waited = gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
     waited.expect("the GPU finishes");
 }

@@ -141,7 +141,7 @@ pub(crate) struct Gpu {
     /// Móc giữa khung (chỉ test, D-1, T-pin): chạy một lần ở lần vẽ kế tiếp, sau khi chọn đường và pin, trước
     /// encode (vd. hạ hạn mức của sổ cái giữa khung).
     #[cfg(test)]
-    pub(crate) mid_frame: Option<Box<dyn FnOnce() + Send>>,
+    pub(crate) mid_frame: Option<Box<dyn FnOnce() + Send + Sync>>,
     /// Số lần `Gpu::frame_plan` chép cờ lớp (`msaa_layers`) để gắn attachment (chỉ test, review pathb5-r1: không chép khi
     /// khung không có attachment).
     #[cfg(test)]
