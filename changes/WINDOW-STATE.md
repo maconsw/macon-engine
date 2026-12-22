@@ -52,7 +52,8 @@ Không đổi API công khai, không thêm biến thể `Error`.
 - Khung vừa hết bộ nhớ vừa có lỗi validation không liên quan chỉ báo `ResourceExhausted`; thông báo validation bị bỏ, như
   offscreen.
 - Khung lỗi ở mức `GpuTimings` không có mẫu thời gian GPU, và các mẫu của khung trước chưa thu cũng mất: vòng timer bị bỏ
-  trước `end_attempt`. `gpu_samples_dropped` không đếm các mẫu này.
+  trước `end_attempt`. `gpu_samples_dropped` của khung lỗi đếm các mẫu này. `gpu_passes_untimed` của khung lỗi thì bằng 0,
+  kể cả khi khung có pass không đo.
 - Khung lỗi nào cũng bỏ mọi glyph đã nạp; khung sau nạp lại glyph nó cần.
 
 ## 5. Kết quả sau khi sửa
