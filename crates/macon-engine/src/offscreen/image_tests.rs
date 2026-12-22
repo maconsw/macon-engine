@@ -1075,12 +1075,56 @@ fn texture_change_survives_a_failed_attempt() {
     }
 }
 
+/// Lần thử lỗi SAU khi damage đã tính: nó đã dùng hết dấu của texture, nên khung kế tiếp có damage rỗng. Khung đó vẫn phải đi
+/// đường F, dù đường C được phép: `R` Cũ vì lỗi scope. Đối chứng: bỏ việc đánh dấu Cũ thì chính khung đó chép `R` (C).
+#[test]
+fn a_failure_after_the_damage_is_followed_by_a_full_redraw() {
+    use crate::gpu::{MUTATION, Mutation};
+
+    let _watchdog = crate::gpu::test_watchdog();
+    for place in [Place::Root, Place::Segment, Place::Clip] {
+        for (mutation, want) in [
+            (Mutation::None, RenderPath::RetainedFull),
+            (Mutation::NoStaleOnScopeError, RenderPath::RetainedCopyOnly),
+        ] {
+            let case = format!("{place:?} {mutation:?}");
+            let Some(mut r) = renderer_with(true, Msaa::Off) else {
+                return;
+            };
+            r.gpu.path_caps = PathCaps {
+                partial: false,
+                copy_only: true,
+            };
+            let texture = r.create_texture(&solid(OLD)).expect("create");
+            let list = placed(place, texture);
+            draw(&mut r, &list, &case);
+            draw(&mut r, &list, &case);
+            let path = r.last_frame_stats().render_path;
+            assert_eq!(path, Some(RenderPath::RetainedCopyOnly), "{case}: tiền đề");
+
+            r.update_texture(texture, (0, 0), &solid(TEXEL))
+                .expect("update");
+            MUTATION.with(|c| c.set(mutation));
+            OffscreenRenderer::force_scope_error();
+            let _ = r.render(&list, AREA, 1.0, Color::BLACK, None);
+            MUTATION.with(|c| c.set(Mutation::None));
+            assert_damage(&r, &[dirty_box(place)], &case);
+
+            let output = draw(&mut r, &list, &case);
+            assert_damage(&r, &[], &case);
+            let path = r.last_frame_stats().render_path;
+            assert_eq!(path, Some(want), "{case}");
+            check_solid(&output, true, &case);
+        }
+    }
+}
+
 /// Đường P và C chỉ đúng khi mọi pixel đổi nằm trong damage. Bật chúng cho sản phẩm (E-D3b) là một quyết định phải đi cùng
 /// bằng chứng. Đổi mặc định của `PathCaps` mà chưa đủ các việc sau thì đỏ ở đây:
 /// - đường P vẽ đúng vùng hỏng và xoá nền trong vùng đó (P của E-D3a vẽ lại cả danh sách lên nội dung cũ);
 /// - đường C nhận khung có viewport (kế hoạch của E-D3a từ chối nó: `UnusedTransient`, texture viewport không ai đọc);
-/// - lần thử lỗi SAU khi tính damage đã dùng hết dấu của texture: khung kế tiếp có damage rỗng dù `R` còn ảnh cũ, nên phải
-///   có test rằng nó đi đường F;
+/// - lần thử lỗi SAU khi tính damage đã dùng hết dấu của texture: khung kế tiếp có damage rỗng dù `R` có thể còn ảnh cũ, nên
+///   [`a_failure_after_the_damage_is_followed_by_a_full_redraw`] phải giữ xanh khi P cũng bật;
 /// - [`texture_change_never_selects_the_copy_path`] và [`random_image_frames_match_a_full_redraw`] chạy với năng lực thật, ở
 ///   cả ảnh trong viewport.
 #[test]
