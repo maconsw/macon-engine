@@ -4365,19 +4365,25 @@
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 177,
               "name": "wants_path_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 181,
+              "line": 183,
+              "name": "has_deferred_paths",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 188,
               "name": "surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 193,
+              "line": 200,
               "name": "render",
               "vis": "pub(crate)"
             }
@@ -5632,7 +5638,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 393
+        "unit": 395
       },
       "used_by": [
         "offscreen",
@@ -11530,7 +11536,7 @@
       ]
     }
   ],
-  "src_tests": 1347,
+  "src_tests": 1349,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

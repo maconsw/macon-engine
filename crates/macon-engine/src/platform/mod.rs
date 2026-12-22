@@ -517,7 +517,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::Occluded(occluded) => {
                 let now = SystemClock.now();
-                if self.loop_state.set_occluded(occluded, now) {
+                let resume = self.loop_state.set_occluded(occluded, now);
+                if resume || (!occluded && gfx.renderer.has_deferred_paths()) {
                     gfx.window.request_redraw();
                 }
                 self.update_pressure(event_loop, now);

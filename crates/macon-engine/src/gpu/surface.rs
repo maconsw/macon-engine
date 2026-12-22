@@ -172,9 +172,16 @@ impl Renderer {
         self.gpu.end_attempt()
     }
 
-    /// Khung vừa vẽ có path bị hoãn mà van redraw còn cho xin khung tiếp (WP-PATH 3.5, I-P11).
+    /// Khung vừa vẽ có path bị hoãn mà van redraw còn cho xin khung tiếp (WP-PATH 3.5, I-P11). Hỏi giữa `render` và
+    /// `end_attempt` (xem `path_frame_due`).
     pub(crate) fn wants_path_frame(&self) -> bool {
-        self.gpu.wants_path_frame()
+        path_frame_due(&self.gpu, self.surface_stalled())
+    }
+
+    /// Cửa sổ vừa hiện lại: khung submit cuối còn path bị hoãn. Lần thử lúc bị che không xin khung (`path_frame_due`), nên
+    /// vòng lặp xin một khung ở đây để chuỗi path chạy tiếp.
+    pub(crate) fn has_deferred_paths(&self) -> bool {
+        !self.surface_stalled() && self.gpu.wants_path_frame()
     }
 
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
@@ -525,6 +532,13 @@ pub(super) fn settle_frame(
     if scope_failed {
         gpu.distrust_frame_resources();
     }
+}
+
+/// Vòng lặp có tự xin khung tiếp cho path bị hoãn không. Hỏi trước `Gpu::end_attempt`. Van path chỉ đổi khi có khung
+/// submit, nên lần thử không submit (mất device, bề mặt chưa cấu hình được, bị che) không được đọc lại lời xin của khung
+/// cũ: engine sẽ xin khung mãi (issue #226). `stalled`: `Renderer::surface_stalled`, vòng lặp đang dừng tự vẽ.
+pub(super) fn path_frame_due(gpu: &Gpu, stalled: bool) -> bool {
+    !stalled && gpu.work.submits > 0 && gpu.wants_path_frame()
 }
 
 /// `Gpu::begin_attempt` của cửa sổ; trả lỗi GPU của nó để tính vào khung của lần thử. Chỉ mức `GpuTimings` chạm device
