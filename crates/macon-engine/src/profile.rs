@@ -331,7 +331,7 @@ pub struct FrameStats {
     pub duplicate_segment_keys: u32,
     /// Số vùng (hộp pixel khác nhau, TRƯỚC khi gộp) cộng vào damage vì texture của ảnh đã vẽ ở lần trước đổi nội dung,
     /// hỏng (`TextureStatus::Failed`) hoặc bị huỷ (ADR 0015 QĐ-12, QĐ-13), dù danh sách có đổi hay không. Ảnh trong
-    /// viewport tính hộp của cả viewport. `Pending` sang `Ready` và lời gọi trả lỗi không sinh vùng nào. 0 khi damage là
+    /// viewport tính hộp của cả viewport. Đếm trước khi gộp nên có thể lớn hơn `damage_rects`. `Pending` sang `Ready` và lời gọi trả lỗi không sinh vùng nào. 0 khi damage là
     /// toàn khung (`full_redraw`), khi lần thử không vẽ và ở mức `Off`.
     pub resource_damage_rects: u32,
     /// Đường vẽ của lần vẽ cuối trong lần thử (ADR 0017 QĐ-9.2). `None` nếu lần thử không vẽ hoặc ở mức
