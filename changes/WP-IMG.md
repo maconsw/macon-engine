@@ -135,7 +135,7 @@ Kiểm theo đúng thứ tự: nhìn thấy, tay cầm, vùng nguồn, ngân sá
 | **S1** | Mọi kết quả GPU đã biết được phân giải trước khi dựng instance, ở mọi đường vẽ. Đặt ở đầu `draw_frame` (`gpu/draw.rs:540`), điểm chung của offscreen và cửa sổ; lần gọi ở `offscreen.rs:477` giữ lại |
 | **S2** | Tay cầm chết, giả, của bộ vẽ khác hoặc `Failed` không bao giờ tới lệnh vẽ GPU |
 | **S3** | `images_skipped` tăng đúng số ảnh nhìn thấy mà bị bỏ, mỗi lần thử một lần, kể cả khi vẽ lại vì atlas đầy |
-| **S4** | Chỉ ảnh bị bỏ vì ngân sách cộng `over_budget`. Ảnh chết **không** vào `drop_mark` (`gpu/context.rs:936`): nó tất định theo danh sách và revision, nếu tính thì mọi khung có tay cầm chết đều hỏng toàn khung |
+| **S4** | Chỉ ảnh bị bỏ vì ngân sách cộng `over_budget`. Ảnh chết **không** vào `drop_mark` (`gpu/context.rs:949`): nó tất định theo danh sách và revision, nếu tính thì mọi khung có tay cầm chết đều hỏng toàn khung |
 | **S5** | Opacity luôn hữu hạn trong `[0, 1]` khi tới GPU |
 
 Phép nhận chỗ dùng `instance_fits` (`gpu/draw.rs:1730`) với 64 byte, như hình.
@@ -190,15 +190,14 @@ Giao diện hai bên phải khớp:
 
 | Điểm chạm | WP-T3 | WP-IMG | Quy tắc |
 |---|---|---|---|
-| Tách `publish_textures` (`gpu/context.rs:812`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
+| Tách `publish_textures` (`gpu/context.rs:817`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
 | Nén damage, giữ mục mới nhất mỗi texture | t3b | Chỉ cần tập tay cầm | Tương thích |
 | Trạng thái phân giải ngay sau `App::event` | t3f, chờ Q2 của WP-T3 | S1 không phụ thuộc: đầu khung vẫn phân giải | Kết quả Q2 nào cũng đúng |
 | `images_skipped` | Q5 của WP-T3 đề nghị giao WP-IMG | i2 giao | Kế hoạch này giả định đề nghị đó được duyệt |
 | Byte của texture huỷ khi khung còn dùng | t3c: mốc submit sau lần huỷ | Khung giữ bind group tới khi submit | Không cần pin thêm |
 
-**#199 (WP-LAYER b4, còn mở)** đổi `add_list`, `LayerBuild` và `layer_bounds`. Đề xuất merge nó trước i1. Sau đó ảnh trong lớp
-phải: trừ gốc của target, nhân hệ số alpha của lớp lùi vào opacity, và báo mực qua `record_leaf`. Nếu i2 merge trước,
-#199 nhận ba việc đó.
+**#199 (WP-LAYER b4)** đổi `add_list`, `LayerBuild` và `layer_bounds`. WP-IMG không chờ nó (Q4). Bên merge sau rebase và nhận phần
+ảnh trong lớp: trừ gốc của target, nhân hệ số alpha của lớp lùi vào opacity, và báo mực qua `record_leaf`.
 
 ## 6. Mô hình tham chiếu
 
