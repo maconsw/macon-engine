@@ -21,6 +21,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PLAN = HERE.parent / "WP-CLIP.md"
 SRC = HERE.parent.parent / "crates" / "macon-engine" / "src"
+TOOLS = HERE.parent.parent / "tools"
+sys.path.insert(0, str(TOOLS))
+import rust_scan  # noqa: E402  (bộ che comment/chuỗi dùng chung của repo)
 SLACK = 1.0 / 64.0  # nới của phép bỏ clip thừa, bù sai số f32 của shader
 DOMAIN = 32768.0  # V8: miền số của mặt nạ, như SHAPE_DOMAIN_PX của bóng
 F32_MAX = (2.0 - 2.0**-23) * 2.0**127
@@ -672,20 +675,46 @@ EXPECTED_ANCHORS = (
 )
 
 
+def enclosing_header(code):
+    """Đầu khối `{` trong cùng còn mở ở cuối `code` (đã che comment/chuỗi); rỗng nếu ở mức ngoài cùng."""
+    stack, start = [], 0
+    for token in re.finditer(r"[{};]", code):
+        if token.group() == "{":
+            stack.append(code[start : token.start()])
+        elif token.group() == "}" and stack:
+            stack.pop()
+        start = token.end()
+    return stack[-1] if stack else ""
+
+
+def owner_of(header):
+    """Tên kiểu của khối `impl ..` hoặc `struct ..`; `None` cho khối khác."""
+    header = re.sub(r"#\[[^\]]*\]", " ", header).strip()
+    found = re.match(r"(?:pub(?:\([^)]*\))?\s+)?(impl|struct)\b(.*)", header, re.S)
+    if not found:
+        return None
+    if found.group(1) == "impl":
+        return rust_scan.impl_header(found.group(2))[1].split("<")[0]
+    return re.match(r"\s*(\w*)", found.group(2)).group(1)
+
+
 def declares(lines, number, name):
-    """Dòng `number` khai báo đúng tên (định danh trọn vẹn, ngoài chú thích); `Kiểu::hàm` phải nằm trong `impl Kiểu`."""
+    """Dòng `number` khai báo đúng tên (định danh trọn vẹn, ngoài comment và chuỗi); với `Kiểu::tên` thì khối trong cùng
+    bao dòng đó phải là `impl Kiểu`, `impl Trait for Kiểu` hoặc `struct Kiểu`."""
     if not 1 <= number <= len(lines):
         return False
     owner, _, item = name.rpartition("::")
-    code = lines[number - 1].split("//")[0]
+    masked = rust_scan.mask("\n".join(lines)).split("\n")
+    code = masked[number - 1]
     keyword = rf"\b(?:fn|struct|enum|type|const|static|trait|mod)\s+{re.escape(item)}\b"
     field = rf"^\s*(?:pub(?:\([^)]*\))?\s+)?{re.escape(item)}\s*:(?!:)"
-    if not (re.search(keyword, code) or re.search(field, code)):
+    found = re.search(keyword, code) or re.search(field, code)
+    if not found:
         return False
     if not owner:
         return True
-    heads = [line for line in lines[: number - 1] if re.match(r"(?:impl|(?:pub(?:\([^)]*\))?\s+)?struct)\b", line)]
-    return bool(heads) and re.search(rf"\b{re.escape(owner)}\b", heads[-1]) is not None
+    before = "\n".join([*masked[: number - 1], code[: found.start()]])
+    return owner_of(enclosing_header(before)) == owner
 
 
 def check_anchors(text):

@@ -146,16 +146,30 @@ def run_anchors(_):
         module.check_anchors(plan.replace(good, new))
         problems.append(judge(name, module.ERRORS, want))
     declares = load().declares
-    for line, name, want in (
+    for source, name, want in (
         ("fn enter(", "enter", True),
         ("    pub(crate) used: u64,", "used", True),
         ("fn reenter(", "enter", False),
         ("fn enter_all(", "enter", False),
         ("// fn enter(", "enter", False),
         ("self.enter(segment);", "enter", False),
+        ("/* fn enter() {} */", "enter", False),
+        ("/*\n/* lồng */\nfn enter() {}\n*/", "enter", False),
+        ('let s = "\nfn enter() {}\n";', "enter", False),
+        ("impl A {\n    fn enter() {}", "A::enter", True),
+        ("impl<'a> A<'a> {\n    fn f() { g('}') }\n    fn enter() {}", "A::enter", True),
+        ("impl T for A {\n    fn enter() {}", "A::enter", True),
+        ("impl A for B {\n    fn enter() {}", "A::enter", False),
+        ("struct A {\n    used: u64,", "A::used", True),
+        ("impl A {\n}\nfn enter() {}", "A::enter", False),
+        ("struct A;\nfn enter() {}", "A::enter", False),
+        ("impl A {\n}\nimpl B {\n    fn enter() {}", "A::enter", False),
+        ("impl A {\n    fn f() {\n        fn enter() {}", "A::enter", False),
     ):
-        if declares([line], 1, name) != want:
-            problems.append(f"nhận khai báo sai: {line!r}")
+        lines = source.split("\n")
+        number = next((i + 1 for i, line in enumerate(lines) if "enter" in line or "used" in line), 0)
+        if declares(lines, number, name) != want:
+            problems.append(f"nhận khai báo sai: {source!r} {name}")
     return "; ".join(p for p in problems if p) or None
 
 
@@ -198,7 +212,7 @@ def run_optimized(_):
     clean = load()
     source = source.replace(
         'SRC = HERE.parent.parent / "crates" / "macon-engine" / "src"', f"SRC = Path({str(clean.SRC)!r})"
-    )
+    ).replace('TOOLS = HERE.parent.parent / "tools"', f"TOOLS = Path({str(clean.TOOLS)!r})")
     with tempfile.TemporaryDirectory() as tmp:
         model, plan = Path(tmp) / "m" / "model.py", Path(tmp) / "WP-CLIP.md"
         model.parent.mkdir()

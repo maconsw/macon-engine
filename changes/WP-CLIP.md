@@ -287,7 +287,8 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
   vẽ, khoá trùng, hay lớp. Con số của đột biến chỉ cho thấy phép kiểm bắt được lỗi, không phải tần suất ngoài thực tế.
 - "Diện tích thật" lấy 16×16 mẫu mỗi pixel. "Pixel mép" là pixel có tâm cách mép vùng giao dưới √½ px, kể cả khi mặt nạ đoán 0
   hoặc 1. Ngoài dải đó cả hai cách ghép đều đúng nên không tính vào trung bình.
-- `model.py` kiểm **vị trí** khai báo của các neo mã trong văn bản, không xác minh chữ ký hay hành vi. Neo tới tệp `.md` được in ra
+- `model.py` kiểm **vị trí** khai báo của các neo mã trong văn bản (đã che comment, chuỗi bằng `tools/rust_scan.py`; `Kiểu::tên` phải
+  nằm trực tiếp trong khối của `Kiểu`), không xác minh chữ ký hay hành vi. Neo tới tệp `.md` được in ra
   là không kiểm.
 - `mut_model.py` chạy mỗi ca trong một tiến trình có hạn 300 s; quá hạn thì giết tiến trình và tính là lỗi. Một ca treo giả kiểm chính
   cơ chế này ở mỗi lượt chạy.
