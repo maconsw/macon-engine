@@ -314,6 +314,13 @@ impl TextRenderer {
         reset
     }
 
+    /// Lượt vẽ gặp lỗi GPU (issue #202): glyph nạp trong lượt có thể chưa tới atlas, và atlas màu có thể là texture hỏng.
+    /// Bỏ atlas màu; khung sau dựng lại cả hai từ đầu, qua đường của atlas đầy.
+    pub(crate) fn distrust(&mut self) {
+        self.color_atlas = None;
+        self.atlas_full = true;
+    }
+
     /// Cuối khung: atlas có hết chỗ trong khung này không. Nếu có, khung này thiếu glyph và cần vẽ
     /// lại; lần `draw` sau sẽ xoá atlas trước.
     pub(crate) fn overflowed(&self) -> bool {

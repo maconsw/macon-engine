@@ -401,10 +401,12 @@ impl OffscreenRenderer {
     ///
     /// Mất thiết bị GPU (driver reset, device bị huỷ) đã được ghi nhận (callback mất device của wgpu đã chạy) trước
     /// lần kiểm ở đầu lần gọi ⇒ `Error::Device` nêu "thiết bị GPU đã mất", ở lần gọi này và mọi lần sau, kiểm TRƯỚC
-    /// mọi việc chạm GPU: không vẽ, không panic, lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Chưa bảo đảm:
-    /// callback chưa chạy lúc kiểm (wgpu gọi callback của device bị huỷ ở lần `poll`/`submit` kế tiếp) và device mất
-    /// giữa lần vẽ; khi đó lần gọi ấy vẫn có thể panic trong wgpu. Bộ vẽ không tạo lại device: tạo
-    /// `OffscreenRenderer` mới.
+    /// mọi việc chạm GPU: không vẽ, không panic, lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Mất
+    /// giữa lần vẽ và đã được ghi nhận trước khi `render` trả về cũng là `Error::Device` đó. Bộ vẽ không tạo lại device:
+    /// tạo `OffscreenRenderer` mới.
+    ///
+    /// GPU hết bộ nhớ trong lần vẽ (ngân sách không biết VRAM thật) ⇒ `Error::Budget`; lỗi validation ⇒ `Error::Device`.
+    /// Lần vẽ gặp lỗi GPU không bao giờ trả ảnh; bộ vẽ bỏ các tài nguyên có thể đã hỏng và lần gọi sau tạo lại chúng.
     pub fn render(
         &mut self,
         list: &DisplayList,
@@ -459,7 +461,7 @@ impl OffscreenRenderer {
         let _published = self.gpu.publish_textures();
         // Mất device (issue #128): kiểm TRƯỚC mọi việc chạm device (tạo timer, error scope, đích, buffer). Device còn:
         // một lần đọc nguyên tử. Mất device đã được callback ghi nhận: `Error::Device` ở lần thử này và mọi lần sau,
-        // không panic. Callback chưa chạy, hay device mất sau lần kiểm này: không bảo đảm (xem `///` của `render`).
+        // không panic. Device mất sau lần kiểm này: kiểm lại ở cuối lần thử.
         #[cfg(test)]
         let check = !crate::gpu::retained_mutated(crate::gpu::Mutation::NoDeviceCheck);
         #[cfg(not(test))]
@@ -475,14 +477,15 @@ impl OffscreenRenderer {
         if check && let Err(e) = self.gpu.check_device() {
             return (Err(e), self.lost_attempt());
         }
-        if !late_check {
-            self.gpu.begin_attempt(attempt, level);
-        }
         // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
         // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
         let device = self.gpu.core.device.clone();
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        // Trong scope: lần đầu ở `GpuTimings` tạo timer GPU.
+        if !late_check {
+            self.gpu.begin_attempt(attempt, level);
+        }
         // Lần thử đi qua máy trạng thái của `R` khi cờ bật, hoặc cờ vừa tắt mà `R` còn (khung này bỏ `R`).
         // Quyết MỘT lần, trước mọi bước có thể thả `R`: cờ tắt và `R` vắng ⇒ `R` không thể xuất hiện trong
         // lần thử, lần thử không chạm máy trạng thái (như trước E-D3).
@@ -511,16 +514,24 @@ impl OffscreenRenderer {
             || FORCE_SCOPE_ERROR.with(|f| f.replace(false));
         #[cfg(not(test))]
         let scope_error = out_of_memory.is_some() || validation.is_some();
-        // Lỗi scope trong lần thử ghi `R` ⇒ `R` Cũ (QĐ-9.1); khung sau gieo lại hoặc vẽ thẳng. Lần thử không
+        // Mất device giữa lượt không vào scope nào của wgpu, chỉ vào callback: hỏi lại.
+        let device = self.gpu.check_device();
+        let failed = scope_error || device.is_err();
+        // Lỗi GPU trong lần thử ghi `R` ⇒ `R` Cũ (QĐ-9.1); khung sau gieo lại hoặc vẽ thẳng. Lần thử không
         // qua máy trạng thái: `R` vắng (mặc định của `FrameWork`).
         if through_scene {
-            (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(scope_error);
+            (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(failed);
         }
-        self.gpu.finish_attachments(scope_error);
-        let result = match (out_of_memory, validation) {
-            (Some(e), _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
-            (None, Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
-            (None, None) => result,
+        self.gpu.finish_attachments(failed);
+        if failed {
+            self.gpu.distrust_frame_resources();
+        }
+        // Chỉ lượt không lỗi mới có ảnh: lượt lỗi có thể đã không chạy pass nào, byte đọc về khi đó toàn 0 (issue #202).
+        let result = match (out_of_memory, device, validation) {
+            (Some(e), _, _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
+            (None, Err(e), _) => Err(e),
+            (None, Ok(()), Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
+            (None, Ok(()), None) => result.map(|image| into_straight(image, clear.a >= 1.0)),
         };
         self.gpu.acct.clear_reservations();
         if result.is_ok() {
@@ -840,18 +851,17 @@ impl OffscreenRenderer {
             self.gpu.collect_legacy_timer();
             return Err(e);
         }
-        self.read_back(&texture, width, height, clear.a >= 1.0, now)
+        self.read_back(&texture, width, height, now)
     }
 
     /// Chép target về CPU trong encoder của khung, submit khung MỘT lần (WP-RT1 3.6: vẽ, chép `R`, resolve
-    /// timestamp và chép ảnh về chung một submit), chờ GPU rồi đổi sang hợp đồng của [`Image`]. `opaque_clear`:
-    /// nền xoá có alpha 1. `now`: nguồn thời gian của host cho pool target (cuối khung).
+    /// timestamp và chép ảnh về chung một submit), chờ GPU rồi trả byte như trong đích (đã nhân alpha). Người gọi
+    /// chỉ đổi chúng thành ảnh ([`into_straight`]) sau khi biết lượt không gặp lỗi GPU. `now`: nguồn thời gian của host cho pool target (cuối khung).
     fn read_back(
         &mut self,
         texture: &wgpu::Texture,
         width: u32,
         height: u32,
-        opaque_clear: bool,
         now: &dyn Fn() -> Instant,
     ) -> Result<Image, Error> {
         let padded = padded_bytes_per_row(width);
@@ -903,7 +913,7 @@ impl OffscreenRenderer {
             .map_err(|e| Error::Device(e.to_string()))?;
         // GPU đã xong khung: timestamp của timer cũ đọc được mà không chờ thêm (C-10).
         self.gpu.collect_legacy_timer();
-        let mut rgba = {
+        let rgba = {
             let view = buffer
                 .slice(..)
                 .get_mapped_range()
@@ -913,23 +923,27 @@ impl OffscreenRenderer {
         buffer.unmap();
         #[cfg(test)]
         frame_fault::hit(frame_fault::Stage::Returned, &self.gpu.core.device);
-        // Biên hợp đồng màu: bên trong premultiplied tuyến tính, `Image` hứa alpha thẳng. Nền xoá đục thì mọi
-        // pixel đục (mọi pipeline trộn `A = As + Ad·(1 − As)`, với `Ad = 1` ra 1) và phép đổi là đồng nhất, nên
-        // bỏ hẳn lượt duyệt CPU (ảnh nền đục không tốn thêm gì so với trước). Bản debug kiểm bất biến này.
-        if opaque_clear {
-            debug_assert!(
-                rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
-                "nền xoá đục nhưng ảnh có pixel không đục"
-            );
-        } else {
-            premultiplied_to_straight(&mut rgba);
-        }
         Ok(Image {
             width,
             height,
             rgba,
         })
     }
+}
+
+/// Biên hợp đồng màu: bên trong premultiplied tuyến tính, `Image` hứa alpha thẳng. `opaque_clear`: nền xoá có alpha 1;
+/// khi đó mọi pixel đục (mọi pipeline trộn `A = As + Ad·(1 − As)`, với `Ad = 1` ra 1) và phép đổi là đồng nhất, nên bỏ hẳn
+/// lượt duyệt CPU (ảnh nền đục không tốn thêm gì). Bản debug kiểm bất biến này, chỉ đúng cho lượt vẽ không gặp lỗi GPU.
+fn into_straight(mut image: Image, opaque_clear: bool) -> Image {
+    if opaque_clear {
+        debug_assert!(
+            image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+            "nền xoá đục nhưng ảnh có pixel không đục"
+        );
+    } else {
+        premultiplied_to_straight(&mut image.rgba);
+    }
+    image
 }
 
 /// Đổi pixel đọc về từ target `Rgba8UnormSrgb` sang hợp đồng của [`Image`] (sRGB, alpha THẲNG).

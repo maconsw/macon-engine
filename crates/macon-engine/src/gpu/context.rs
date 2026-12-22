@@ -634,8 +634,8 @@ impl Gpu {
     /// Device đã mất (callback `set_device_lost_callback` của wgpu đã ghi `GpuHealth`, issue #128) ⇒
     /// `Error::Device` nêu "thiết bị GPU đã mất" kèm lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá,
     /// không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
-    /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng, và
-    /// `create_buffer_init` panic khi map buffer hỏng.
+    /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng.
+    /// Gọi lại sau lần vẽ: device mất giữa chừng cũng chỉ lộ ra ở đây.
     pub(crate) fn check_device(&self) -> Result<(), Error> {
         match self.textures.lost_message() {
             None => Ok(()),
@@ -686,6 +686,18 @@ impl Gpu {
         let budget = self.budget_key();
         if self.attachment_retry.end_attempt(scope_error, budget) {
             self.release_idle_attachments();
+        }
+    }
+
+    /// Lượt vẽ vừa gặp lỗi GPU (error scope hoặc mất device; issue #202): tài nguyên tạo trong lượt có thể hỏng mà wgpu
+    /// không cho hỏi từng cái, nên bỏ mọi thứ sống qua khung có thể đã được tạo trong lượt; lượt sau tạo lại. Gọi sau
+    /// `end_attempt` (khung đã đóng, không ô nào bị pin). `R` do `finish_scene` xử lý.
+    pub(crate) fn distrust_frame_resources(&mut self) {
+        self.release_idle_viewports();
+        self.text.distrust();
+        self.frame_timer = None;
+        if let Some(timer) = &mut self.timer {
+            timer.distrust();
         }
     }
 

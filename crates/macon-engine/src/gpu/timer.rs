@@ -106,6 +106,13 @@ impl GpuTimer {
         self.pending = 0;
     }
 
+    /// Lượt vẽ gặp lỗi GPU (issue #202): set có thể hỏng. Khung sau tạo lại nó (`reserve`).
+    pub(crate) fn distrust(&mut self) {
+        self.capacity = 0;
+        self.used = 0;
+        self.pending = 0;
+    }
+
     /// Cặp query cho render pass kế tiếp của khung; `None` nếu đã hết chỗ (pass không được đo).
     pub(crate) fn next_pass(&mut self) -> Option<u32> {
         (self.used < self.capacity).then(|| {
