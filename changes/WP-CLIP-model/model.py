@@ -444,16 +444,23 @@ class Interner:
         return self.ids.setdefault(kept, len(self.ids) + 1) if kept else 0
 
 
-def stale(frames, identity="tập", **options):
-    """Có khung nào để lại ảnh cũ không. `identity`: tập (thiết kế), scissor (mã hôm nay), cuối (chỉ hình trong cùng)."""
+def squared(groups):
+    """Khung thiếu ngân sách: mọi nhóm bo góc chỉ còn cắt theo hộp ngoài."""
+    return tuple(map(group_box, groups))
+
+
+def stale(frames, identity="tập", short=(), dropped_full=(0, 1), **options):
+    """Có khung nào để lại ảnh cũ không. `identity`: tập (thiết kế), scissor (mã hôm nay), cuối (chỉ hình trong cùng).
+    `short`: số thứ tự các khung thiếu ngân sách. `dropped_full`: khung thiếu (0) và khung ngay sau nó (1) vẽ toàn khung."""
     interner, previous, shown = Interner(**options), None, {}
 
     def clip(groups):
         scissor, kept = state(groups)
         return scissor, interner.get({"tập": kept, "cuối": kept[-1:], "scissor": ()}[identity])
 
-    for frame in frames:
-        full = interner.begin() or previous is None
+    for index, frame in enumerate(frames):
+        full = interner.begin() or previous is None or any(index - after in short for after in dropped_full)
+        seen = squared if index in short else tuple
         old, record, right = {} if full else previous, {}, {}
         for key, (p, c, q, d) in frame.items():
             place, content = clip(p), (c, q, d)
@@ -462,7 +469,7 @@ def stale(frames, identity="tập", **options):
                 record[key] = a  # dùng lại nhánh: T không được ghi lại, giữ số cấp ở khung trước
             else:
                 record[key] = (place, content, (clip(p + q), d))
-            right[key] = [(pixels(p), c), (pixels(p + q), d)]
+            right[key] = [(pixels(seen(p)), c), (pixels(seen(p + q)), d)]
         if full:
             shown = {k: list(v) for k, v in right.items()}
         else:
@@ -535,6 +542,21 @@ def check_damage(rng, sequences=4000, step=1):
     return len(pairs), sequences, len(fixed), bad, caught
 
 
+def check_budget(rng, sequences):
+    """T14: ảnh retained qua chuỗi đủ, thiếu, đủ ngân sách. Cảnh tĩnh là ca khó nhất: danh tính clip không đổi."""
+    cells = list(itertools.product(OUTER, CONTENTS, INNER, CONTENTS))
+    runs = [([{0: (OUTER[2], "c0", (), "c0")}] * 5, {1, 2})]
+    for _ in range(sequences):
+        runs.append((random_run(rng, cells), {i for i in range(12) if rng.random() < 0.3}))
+    bad = sum(stale(frames, short=short) for frames, short in runs)
+    need(bad == 0, f"ngân sách: {bad} chuỗi để ảnh cũ")
+    mutants = {"không góp vào drop_mark": (), "chỉ khung thiếu vẽ toàn khung": (0,), "chỉ khung sau vẽ toàn khung": (1,)}
+    caught = {name: sum(stale(f, short=s, dropped_full=when) for f, s in runs) for name, when in mutants.items()}
+    for name, count in caught.items():
+        need(count > 0, f"đột biến '{name}' sống")
+    return len(runs), bad, caught
+
+
 def check_interner():
     """T05 với bảng 1.024 mục: vượt ngưỡng giữa khung, xoá ở đầu khung kế tiếp, và cảnh tĩnh nhiều tập hơn ngưỡng."""
 
@@ -578,6 +600,7 @@ def report():
     grid, grid_wrong, records, without_rule = check_grid(rng, 2000)
     nesting = compare_nesting(rng, 25)
     pairs, sequences, fixed_runs, bad, caught = check_damage(rng)
+    budget_runs, budget_bad, budget_caught = check_budget(rng, 1000)
     resets, fixed_resets = check_interner()
     lines = [
         f"hộp ngoài, hình nhỏ: {boxes} hình; ngoài hộp: f64 {leaked} pixel khác 0, f32 lớn nhất {leak32:.7f}",
@@ -605,6 +628,8 @@ def report():
     lines.append(
         f"bảng số, cảnh tĩnh 1.100 tập, 10 khung: xoá {resets} lần; đột biến 'ngưỡng cố định 1.024': {fixed_resets} lần"
     )
+    lines.append(f"ngân sách đủ và thiếu xen kẽ: {budget_runs} chuỗi, {budget_bad} chuỗi để ảnh cũ")
+    lines += [f"đột biến '{name}': {count} chuỗi để ảnh cũ" for name, count in budget_caught.items()]
     for n in (1, 2, 3):
         total, hidden = stacked(n)
         lines.append(f"mép phủ 0,5, {n} hình đục chồng nhau: phủ {total:.3f}, màu bị che lộ {hidden:.3f}")
@@ -622,12 +647,15 @@ DOC_REF = re.compile(r"[\w/.-]+\.md:\d+")
 EXPECTED_ANCHORS = (
     "Batch",
     "BatchPlan::push",
+    "BuiltLayer::used",
     "Clip",
     "DamageTracker::enter",
     "DamageTracker::reuse_in_place",
     "Diff::pair",
     "DisplayList::max_clip_depth",
     "Gpu::add_list",
+    "Gpu::discard_frame",
+    "Gpu::paint_bind_group",
     "LayerBuild::used",
     "LayerPrimitive",
     "LayerShape",

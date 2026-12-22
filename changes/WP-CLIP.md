@@ -115,7 +115,7 @@ impl ClipShape {
 | **V3** | Đầu ra premultiplied nhân cả RGBA với `M`. Đúng cho mọi loại lệnh vì mọi pipeline dùng cùng blend |
 | **V4** | Clip bo góc lồng nhau: lấy `M` **nhỏ nhất**, không nhân. Giao với clip chữ nhật vẫn là scissor |
 | **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`, bảng "Số học" ở 3.3). Với `d` tính bằng `f64`, mọi pixel ngoài hộp có `M = 0`. Với `f32` của shader, `M` ngoài hộp có thể dương nhưng nhỏ hơn 1/64; scissor bỏ các pixel đó, nên kết quả vẫn là 0 như khi tính bằng `f64` |
-| **V6** | Ở 4 mẫu, `M` tính một lần tại tâm pixel và áp cho mọi mẫu. Ngoài sai lệch vốn có của path, 1 và 4 mẫu cho cùng mép clip |
+| **V6** | Ở 4 mẫu, `M` tính một lần tại tâm pixel và áp cho mọi mẫu. Ngoài sai lệch vốn có của path, 1 và 4 mẫu cho cùng mép clip. Không đúng trên adapter lọt scissor ở 4 mẫu, xem 7.4 |
 | **V7** | List không có clip bo góc: cùng byte ảnh, cùng số pipeline, buffer, lượt vẽ như trước |
 | **V8** | Hình có một trong `\|x\|, \|y\|, w, h, \|x + w\|, \|y + h\|` vượt 2^15 px (miền số của bóng, WP-SHADOW): chỉ cắt theo hộp ngoài, góc vuông, không có bản ghi. Đúng 2^15 vẫn trong miền. Có tài liệu, không đếm |
 
@@ -163,8 +163,9 @@ Gặp nhóm `Rect`: thu scissor rồi làm lại bước 3 và 4. Nhờ vậy h�
 trả phí shader.
 
 - `Batch` (`gpu/batch.rs:31`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:58`) chỉ gộp khi cả scissor và `clip` bằng nhau.
-- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:201`), ngân sách instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó
-  chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:931`).
+- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:201`) và `BuiltLayer::used` (`gpu/draw.rs:446`), ngân sách
+  instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:931`). Nhờ đó khung thiếu **và** khung ngay sau nó
+  đều vẽ toàn khung; danh tính clip không đổi nên damage một mình sẽ để ảnh góc vuông ở lại (T14).
 - Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
 - `content_bounds` (`gpu/layer_bounds.rs:41`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
 
@@ -179,6 +180,21 @@ trả phí shader.
 - `clip.wgsl` có hàm khoảng cách tên riêng để không trùng với `rect.wgsl` khi ghép module; test so thân hai hàm.
 - Pipeline không dùng group 0 như `create_rect_pipeline` (`gpu/pipeline.rs:100`) khai `[None, Some(clip)]`. Kiểu của wgpu 31 nhận
   `Option`, nhưng **chưa chạy thử**. Nếu bị từ chối thì dùng một layout rỗng ở group 0.
+
+**Vòng đời tài nguyên.** Theo đúng mẫu của buffer paint (`Gpu::paint_bind_group` (`gpu/draw.rs:2160`)), không thêm cơ chế tái sử dụng:
+
+| Tài nguyên | Tạo | Sống tới | Tính vào |
+|---|---|---|---|
+| `Vec` bản ghi của lớp | khi dựng list | hết `encode_pass`, như các `Vec` instance khác | `used`; lớp viewport nằm trong `pending_instance` tới khi khung submit |
+| Uniform buffer: **một** mỗi pass có tập khác rỗng, `số bản ghi × 256` B | `encode_pass`, bằng `create_buffer_init` | handle thả ở cuối `encode_pass`; encoder rồi wgpu giữ tới khi GPU xong khung | `buffers_created` + 1, `instance_bytes` |
+| Bind group: **một** mỗi buffer đó, cửa sổ 96 B, mỗi lượt vẽ một dynamic offset | cùng lúc với buffer | như buffer | không đếm |
+| Bind group layout và pipeline có clip | lười, ở lượt đầu cần | cùng `Gpu`; mất device thì tạo lại cùng `Gpu` | bộ đếm pipeline của test |
+
+- Không ghi đè buffer của khung trước và không giữ buffer qua khung, nên không có tranh chấp với khung GPU chưa vẽ xong và không có
+  luật thu hồi riêng. Giá là một buffer và một bind group mỗi pass có clip mỗi khung, như paint hôm nay.
+- Bước 256 B là giá trị mặc định của `min_uniform_buffer_offset_alignment`; c2 kiểm 256 chia hết cho giới hạn thật của device.
+- Bản ghi mới làm buffer vượt `max_buffer_size` thì xử lý như thiếu ngân sách (3.3). Kiểm đó cũng giữ offset trong `u32`.
+- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:419`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
 
 ### 3.5 Damage: chỗ dễ sai nhất
 
@@ -223,7 +239,7 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   `ClipInterner` và `Clip` mới trong `damage.rs`. Chưa có hình nào tạo ra tập khác rỗng. Xong khi T02–T05 và T16 xanh, A/B lệch 0 byte.
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
   API ở 3.1; sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
-  PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`, CODEMAP. Xong khi T06–T14 xanh.
+  PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`, CODEMAP. Xong khi T06–T14 và T17 xanh.
 - [ ] **c3 (M), ngẫu nhiên và đột biến.** T15 và bộ đột biến `changes/WP-CLIP-mutations/run.py` theo mẫu của WP-SHADOW. Xong khi mọi
   đột biến ở 7.2 bị bắt.
 - [ ] **c4 (S), đo.** Ghi cảnh, số lượt và ngưỡng **trước** khi đo. Đo mục 8 trên home1. Số ms GPU chờ RTX (#116), không chặn merge.
@@ -250,6 +266,10 @@ damage: 11664 cặp khung (đủ), 4000 chuỗi 12 khung (ngẫu nhiên), 3 ca c
 đột biến 'xoá bảng mà không vẽ toàn khung': 13 chuỗi để ảnh cũ
 đột biến 'cấp số lại mỗi khung': 1304 chuỗi để ảnh cũ
 bảng số, cảnh tĩnh 1.100 tập, 10 khung: xoá 0 lần; đột biến 'ngưỡng cố định 1.024': 9 lần
+ngân sách đủ và thiếu xen kẽ: 1001 chuỗi, 0 chuỗi để ảnh cũ
+đột biến 'không góp vào drop_mark': 874 chuỗi để ảnh cũ
+đột biến 'chỉ khung thiếu vẽ toàn khung': 812 chuỗi để ảnh cũ
+đột biến 'chỉ khung sau vẽ toàn khung': 815 chuỗi để ảnh cũ
 mép phủ 0,5, 1 hình đục chồng nhau: phủ 0.500, màu bị che lộ 0.000
 mép phủ 0,5, 2 hình đục chồng nhau: phủ 0.750, màu bị che lộ 0.250
 mép phủ 0,5, 3 hình đục chồng nhau: phủ 0.875, màu bị che lộ 0.375
@@ -259,6 +279,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 
 - Phần số học kiểm bảng ở 3.3 bằng phản ví dụ cố định (cả hai trục) và hình ngẫu nhiên quanh lưới. "Mặt nạ `f32`" là mô phỏng làm
   tròn sau từng phép tính, chưa phải kết quả của GPU thật.
+- Phần ngân sách kiểm T14 trên cùng mô hình damage: khung thiếu làm **mọi** nhóm bo góc lùi về scissor, không xét thiếu một phần.
 - Phần damage kiểm luật 3.5 **trên mô hình thu nhỏ và các chuỗi đã xét**; không phải chứng minh, và không nói gì về mã Rust. Mô hình
   có chín dãy clip ngoài (gồm clip lồng và clip làm hình ngoài thành thừa), ba dãy clip trong, segment lồng một tầng, nhánh dùng
   lại, 0 đến 2 segment và bảng ba mục. Mọi cặp hai khung của một segment được xét đủ; chuỗi 12 khung là mẫu ngẫu nhiên. Hai ca cố
@@ -292,9 +313,10 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | T11 | `rounded_clip_matches_a_rounded_rect_edge` | c2 | GPU | V1: hình phủ kín trong clip bằng `RectPrimitive` bo góc cùng cỡ, ≤ 1/255 |
 | T12 | `zero_radius_on_grid_equals_rect_clip` | c2 | GPU | V2: 0 byte lệch, `instance_bytes` bằng nhau, 0 pipeline có clip (nhờ 3.3 bước 1; phần CPU ở T03) |
 | T13 | `radius_change_damages_an_unchanged_segment` | c2 | GPU | cùng `Arc`, cùng hộp, khác bán kính: damage khác rỗng; ảnh giữ `R` bằng ảnh vẽ mới từng byte |
-| T14 | `rounded_clip_over_budget_is_reported` | c2 | GPU | thiếu đúng 1 byte: offscreen trả `Error::Budget`, `over_budget == 1`; đủ byte thì `Ok` |
-| T15 | `random_rounded_clips_match_the_cpu_reference` | c3 | GPU | ≥ 2.000 cảnh màu đặc, 1 và 4 mẫu, ≤ 3/255; giữ `R` bằng vẽ mới |
+| T14 | `rounded_clip_over_budget_is_reported` | c2 | GPU | thiếu đúng 1 byte: offscreen trả `Error::Budget`, `over_budget == 1`; đủ byte thì `Ok`. Có `R`, cảnh **tĩnh** có clip bo góc, ngân sách đủ → thiếu → đủ → đủ (thiếu cả sau khi `Gpu::admit` đã thả `R`): `Ok`, `Err`, `Ok`, `Ok`; ảnh khung 3 và 4 bằng ảnh vẽ mới từng byte (góc bo trở lại); khung 2 và 3 vẽ toàn khung, khung 4 damage rỗng |
+| T15 | `random_rounded_clips_match_the_cpu_reference` | c3 | GPU | ≥ 2.000 cảnh màu đặc, 1 và 4 mẫu (4 mẫu theo 7.4), ≤ 3/255; giữ `R` bằng vẽ mới |
 | T16 | `rounded_clips_outside_the_domain_use_the_box` | c1 | CPU | V8 trên cả hai trục, theo bảng ca của mô hình: đúng ±2^15 còn bản ghi; vượt ở `x`, chỉ ở `w`, chỉ ở `x + w` (`32767 + 1,001`), chỉ sau khi nhân scale 2, và tích tràn `f32`: 0 bản ghi, scissor đúng bằng hộp ngoài, không panic |
+| T17 | `clip_buffers_do_not_accumulate` | c2 | GPU | 300 khung liên tiếp, bán kính đổi mỗi khung, 3 tập, một viewport có clip: mỗi khung thêm đúng 2 buffer so với cùng cảnh không clip, `instance_bytes` thêm đúng 256 B mỗi bản ghi; từ khung 2, `gpu_bytes_held` không tăng và không tạo pipeline. Ngân sách vừa đủ cho một khung thì cả 300 khung `Ok` |
 
 `tests/clip.rs` đã có trong `GPU_TESTS`, nên không phải sửa CI.
 
@@ -308,6 +330,8 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Quên luật hình trên lưới (3.3 bước 1) | T03, T12 |
 | Xét lưới trên cạnh đã cộng `f32`, hoặc cộng cạnh bằng `f32` | T02, T03, T16 |
 | Bỏ kiểm miền V8, hoặc bỏ một vế của nó | T16 |
+| Lùi vì ngân sách mà không góp `drop_mark` | T14 |
+| Giữ bản ghi của khung trước, hoặc một buffer mỗi bản ghi | T17 |
 | Xoá bảng giữa khung, hoặc ngưỡng cố định | T05 |
 | Gộp lượt chỉ theo scissor | T04, T15 |
 | Danh tính damage chỉ theo hộp | T13 |
@@ -323,6 +347,26 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 3. Clip ở toạ độ lẻ, màn hình 125 %: mép khớp với nền thẻ (T09, T11).
 4. Clip cao hoặc rộng 0 khi thu gọn: `Err` lúc dựng, như `Rect` hôm nay; tài liệu nhắc bỏ nhóm (T07).
 5. Emoji và chữ chạm góc: bị cắt mượt, không lòi (T10).
+
+### 7.4 Adapter lọt scissor ở 4 mẫu
+
+llvmpipe LLVM 15.0.7 (home1) lem một hàng trên và một cột trái của scissor ở 4 mẫu; WARP và llvmpipe LLVM 22.1.2 của CI đúng
+(`docs/RELEASE_NOTES.md:52`). Áp quy tắc `changes/WP-MSAA.md` 3.9, không nới dung sai chung:
+
+- Mỗi test GPU chạy phần 1 mẫu và đòi đúng **trước**, trên mọi adapter.
+- Phần 4 mẫu hỏi phép dò `tests/common/scissor_probe.rs`, không hỏi tên adapter. `Clean`: chạy thật. `KnownLeak`: chỉ ca mà **scissor**
+  là thứ cắt được bỏ, in một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak`, và phần lệch phải chỉ nằm ở hàng trên và cột trái. `Other`: đỏ.
+- Ca mà **mặt nạ** cắt (hình bo góc còn trong tập) không được bỏ: ngoài hộp `M` bằng 0 nên pixel lem vẫn là nền. Đây là dự kiến
+  theo V5, chưa chạy; c2 kiểm bằng T11 trên home1. Nếu sai thì báo PM, không nới ngưỡng.
+
+| Test | Có phần 4 mẫu | Trên adapter `KnownLeak` |
+|---|---|---|
+| T09, T10, T11 | có | chạy đủ, trừ ca lồng `ClipShape::Rect` và viewport trong T09, T10 |
+| T12 | có | bỏ phần 4 mẫu: chỉ có scissor |
+| T13, T14, T17 | không | — |
+| T15 | có | cảnh có scissor cắt (nhóm `Rect`, hình trên lưới, hình V8) bỏ phần 4 mẫu, cảnh còn lại chạy |
+
+V6 chỉ coi là đã kiểm khi có ít nhất một adapter `Clean` chạy đủ phần 4 mẫu, tức job GPU của CI.
 
 ## 8. Ngân sách (đề xuất, chưa đo)
 
