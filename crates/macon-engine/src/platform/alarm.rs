@@ -135,6 +135,8 @@ mod tests {
     const LONG: Duration = Duration::from_secs(20);
     /// Khoảng chờ để thấy một chuông KHÔNG reo.
     const QUIET: Duration = Duration::from_millis(150);
+    /// Hẹn sẽ bị thay trước khi đến hạn.
+    const REPLACED: Duration = Duration::from_secs(1);
 
     struct Bell(Mutex<Sender<Instant>>);
     impl Waker for Bell {
@@ -170,9 +172,10 @@ mod tests {
         rings.recv_timeout(LONG).expect("hẹn sớm hơn phải reo");
         // Bỏ hẹn, rồi dời hẹn ra xa: luồng thức ở mốc cũ nhưng không reo.
         for later in [None, Some(far)] {
-            alarm.set(Some(Instant::now() + Duration::from_millis(50)));
+            // Hẹn đủ xa để luồng test bị ngắt giữa hai lệnh cũng không làm nó reo trước khi được thay.
+            alarm.set(Some(Instant::now() + REPLACED));
             alarm.set(later);
-            assert!(rings.recv_timeout(QUIET).is_err(), "{later:?}");
+            assert!(rings.recv_timeout(REPLACED + QUIET).is_err(), "{later:?}");
         }
     }
 
