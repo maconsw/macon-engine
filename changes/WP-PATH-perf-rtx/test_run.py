@@ -172,6 +172,21 @@ class SourceRulesTest(unittest.TestCase):
     def test_kit_hash_covers_every_python_file(self):
         self.assertEqual(K.KIT_FILES, sorted(n for n in os.listdir(HERE) if n.endswith(".py")))
 
+    def test_document_counts_match_the_tests(self):
+        import test_gpulock as TG
+        import test_proctree as TT
+        import test_provenance as TV
+        import test_sysquery as TS
+
+        doc = " ".join(self.read(os.path.join(os.pardir, "WP-PATH-perf-rtx.md")).replace("#    ", "").split())
+        for text in (f"{len(TT.TREE_CHECKS)} dòng `TREE_CHECK <tên> ok`", f"{len(TT.TREE_MUTANTS)} đột biến (`TREE_MUTANTS`",
+                     f"{len(TS.BAD_TABLES)} bảng mã 0", f"{len(TS.MUTANTS)} đột biến phải bị bắt. Trên Windows",
+                     f"{len(TV.MUTANTS)} đột biến phải bị bắt: bỏ kiểm cuối lượt",
+                     f"{len(TG.MUTANTS)} đột biến của `gpulock.py`/`run.py`",
+                     f"{len(TG.WATCH_MUTANTS)} đột biến chỉ thấy với tiến trình thật"):
+            with self.subTest(text):
+                self.assertEqual(doc.count(text), 1)
+
     def read(self, name):
         with open(os.path.join(HERE, name), encoding="utf-8") as f:
             return f.read()

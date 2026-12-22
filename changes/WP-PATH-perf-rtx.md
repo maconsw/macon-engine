@@ -14,7 +14,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `proctree.py` | cây tiến trình con do hệ điều hành giữ: Windows Job Object (KILL_ON_JOB_CLOSE, tạo treo rồi gán, xác minh `ActiveProcesses` = 0), POSIX nhóm tiến trình riêng (`killpg`, xác minh nhóm trống); không dừng hay kiểm theo pid (mục 3.3) |
 | `sysquery.py` | đường DUY NHẤT hỏi trạng thái tiến trình/GPU bằng lệnh ngoài: truy vấn không chứng minh được là đã thành công ⇒ lỗi, không bao giờ thành "0 tiến trình" (mục 3.3); lệnh tay tìm tiến trình còn sót (mục 7, bước 5, 6) |
 | `provenance.py` | NƠI DUY NHẤT kiểm cây sạch và ghim đầu vào build theo git: HEAD, tree, toolchain, băm tệp chạy (mục 3.0) |
-| `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, báo số liệu (không kết luận, mục 1) |
+| `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, đòi bằng chứng bước 6 cho log thật (mục 3), báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
 | `test_parse.py` | bảng khoá: mỗi ô một đột biến, quét từng trường của từng loại dòng, định danh adapter |
@@ -162,8 +162,23 @@ Các lệnh dưới dùng chỗ giữ chỗ, thay bằng đường dẫn của m
 - `<pm>`, `<gpu-logs>` (chỉ ở kịch bản kiểm tay mục 7): thư mục chứa `gpu.lock`, và thư mục gpu-run.sh ghi
   `gpu-<tên>.log`.
 
-**Trước mục 3.2-3.4: kịch bản kiểm tay trên Windows ở mục 7 phải qua đủ.** Kit chưa được dùng để thu số liệu chính thức
-cho tới khi bước đó qua.
+**CỔNG CHẤP NHẬN: không dùng BẤT KỲ số nào của kit (thước đo, P1, P2) trước khi kịch bản kiểm tay ở mục 7 qua đủ 7
+bước (0-6), trên chính máy đo, ở đúng commit sẽ đo.** Hôm nay kịch bản CHƯA chạy, nên chưa số nào của kit được dùng. Số đo
+trước khi bước 6 đạt không được "hợp thức hoá" sau: chạy bước 6 rồi đo lại, kể cả thước đo.
+
+Parser cưỡng chế phần của bước 6 [tree.gate]: `--gauge`, `--run`, `--verdict` với log thật (`fake=0`) đòi
+`--tree-check <tệp>`, tệp chứa đầu ra của hai lệnh ở bước 6. Thiếu hay sai một điều dưới ⇒ `PARSE_ERROR ... [tree.gate]`, mã
+2, không in số nào:
+
+- `TREE_META`: băm kit = kit của parser (đổi một tệp `.py` của kit là phải chạy lại bước 6); `platform=win32`; `host`, `os`,
+  `python` trùng `RTX_META` của mọi log;
+- đủ, đúng thứ tự, mọi dòng `TREE_CHECK <tên> ok` của `kitlib.TREE_CHECK_NAMES`, rồi `TREE_CHECK_ALL ok`;
+- đúng một `LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0`, không dòng `LEFTOVER` nào khác;
+- bước 6 kết thúc trước giờ bắt đầu của mọi log, kể cả thước đo.
+
+SHA-256 của tệp này nằm ở cuối dòng `VERDICT=` (`tree_check=`). Điều parser KHÔNG cưỡng chế được: bước 0-5 (người chạy đối
+chiếu và lưu đầu ra), và việc tệp không bị viết hay sửa tay (văn bản không có chữ ký). Log giả (`--allow-fake`) không cần
+tệp này vì số của nó không bao giờ là kết quả.
 
 ### 3.1 Thử trọn quy trình bằng dữ liệu giả (không GPU, không khoá, ~2 phút)
 
@@ -195,7 +210,7 @@ của WP-MSAA 7.3. Nó không cần khoá GPU, nhưng cần máy yên như mục
 ```sh
 cd <worktree>
 python changes/WP-PATH-perf-rtx/run.py gauge --out <results>/pathb9-rtx
-python changes/WP-PATH-perf-rtx/parse.py --gauge <results>/pathb9-rtx/rtx-gauge.log
+python changes/WP-PATH-perf-rtx/parse.py --gauge <results>/pathb9-rtx/rtx-gauge.log --tree-check <results>/pathb9-rtx-manual/tree-check.txt
 ```
 
 Thước đo chạy XONG trước cả hai lượt đo (mục 3.3): `--verdict` so giờ kết thúc của nó với giờ bắt đầu của P1 và P2, và
@@ -329,16 +344,16 @@ không kết thúc bằng xuống dòng. Bảng tiến trình còn phải có d�
 | `test_proctree.pid_alive` (POSIX) | `ps` | mọi dòng đúng dạng; có tiến trình đang hỏi | "đã chết" | `QueryError` |
 | `pid_alive`, `read_pids` khi không có pid của cháu | không | không | "đã chết" (kiểm đạt dù cháu chưa từng được tạo) | lỗi; chỉ ca `CREATE_BREAKAWAY_FROM_JOB` nhận cháu bị từ chối |
 | `test_proctree.marked_pids` | `ps` | như trên | "không còn tiến trình" | `QueryError` |
-| lệnh tay của bước 5, 6 (mục 7) | PowerShell | như `pid_alive`; in `LEFTOVER_ALL` kèm số đếm | không in dòng nào = đạt | `sysquery.py tree\|fake`, mã 2 |
+| lệnh tay của bước 5, 6 (mục 7) | PowerShell | như `pid_alive`; tiến trình có thể là Python mà không đọc được dòng lệnh ⇒ không rõ; in `LEFTOVER_ALL` kèm số đếm | không in dòng nào = đạt | `sysquery.py tree\|fake`, mã 2 |
 | `GroupApi.group_size` | `ps` | mọi dòng đúng dạng; có nhóm của driver | stdout rỗng, mã 0 ⇒ 0 tiến trình; mã khác 0 ⇒ không đếm được | `TreeError` ⇒ không xác minh được, mã 6 |
 | `run.others` | `tasklist` | mọi dòng 5 trường; có driver | stdout rỗng hay lạ, mã 0 ⇒ 0 tiến trình build khác | mã 2 |
 | `gpulock.process_table`, `ps_pid` | `ps` | có dòng đúng dạng; thiếu driver ⇒ `no_driver` | từ chối, nhưng có thể sai lý do (`dead`) | từ chối, `no_table` |
 | `run.nvsmi` | `nvidia-smi` | mỗi dòng đủ trường | đầu ra rỗng hay thông báo ⇒ `ok=1` | `ok=0` (chỉ để tham khảo) |
 | `run.power_plan` | `powercfg` | không | `-` | `-` (chỉ để tham khảo) |
 
-Không đổi: `provenance._run` (`git`, `rustc`, `cargo`) hỏi cây làm việc và toolchain, không hỏi tiến trình hay GPU; lỗi hay
-mã khác 0 ⇒ None ⇒ lượt bị từ chối. Nó chưa kiểm stderr: cảnh báo của `git status` với mã 0 (vd. thư mục không đọc được)
-không làm cây bẩn. Giới hạn: bảng `ps`/`tasklist` cụt đúng ở ranh giới dòng, mã 0, mà vẫn có dòng của tiến trình đang hỏi thì
+`provenance._run` (`git`, `rustc`, `cargo`) hỏi cây làm việc và toolchain, không hỏi tiến trình hay GPU; lỗi, mã khác 0,
+hay mã 0 kèm stderr (vd. `git status` cảnh báo thư mục không đọc được: danh sách có thể thiếu) ⇒ None ⇒ lượt bị từ chối, cảnh
+báo được in lại ra stderr. Giới hạn: bảng `ps`/`tasklist` cụt đúng ở ranh giới dòng, mã 0, mà vẫn có dòng của tiến trình đang hỏi thì
 không phân biệt được với bảng đủ.
 
 **Bảng trạng thái của vòng đời cây.** Cột 2 là tên điểm lỗi trong `test_proctree.py`: test tự sinh điểm lỗi từ vết của
@@ -377,9 +392,12 @@ sách thừa/thiếu mục ⇒ đỏ.
 | run: luồng chờ gốc (nền) | `waitid` (POSIX; Windows: wait ở luồng nền) | không đổi; lỗi được ghi như trên | giữ tới close | như trên; chỉ bỏ qua khi gốc ĐÃ được xác nhận thoát bằng đường khác (`stop_and_verify` đã thu hồi gốc: `returncode` có giá trị); stop vẫn dừng và xác minh cả cây |
 | stop: dừng cây | `terminate` (Windows), `killpg` (POSIX) | có thể còn | giữ tới close | lỗi gom vào "công cụ dừng"; cây xác minh trống ⇒ xong (không tin mã của công cụ); còn ⇒ mã 6 kèm lỗi |
 | stop (chỉ hoàn tác): dừng gốc qua handle | `kill_root` | gốc có thể còn (vd. treo ngoài job) | giữ tới close | như trên |
-| verify: thu hồi gốc | `wait` | chưa xác minh được gốc đã thoát | giữ tới close | một mục còn sót kèm lỗi ⇒ mã 6 |
+| verify: thu hồi gốc | `wait` | chưa xác minh được gốc đã thoát | giữ tới close | một mục còn sót kèm lỗi ⇒ mã 6; cây trống mà luồng đọc ống hay chờ gốc chưa kết thúc trong phần còn lại của hạn (một tiến trình ngoài cây còn giữ ống) ⇒ cũng là một mục còn sót, nêu tên luồng |
 | verify: đếm cây | `active_processes` (Windows), `group_size` (POSIX) | không đổi; thăm dò lại tới hạn; mỗi lần đếm nhận thời gian CÒN LẠI của hạn (POSIX: `ps` có hạn `min(còn lại, 30 s)`), nên dừng + chờ + đếm không vượt hạn đã khai báo | giữ tới close | lần sau đếm được 0 ⇒ xong; tới hạn chưa đếm được ⇒ mục còn sót kèm lỗi ⇒ mã 6 |
 | close: đóng handle | `close` | không đổi | GIỮ (chỉ bỏ sau khi đóng thành công); gọi lại `stop_and_verify` ⇒ CHỈ thử đóng lại (không dừng lại cây) | LUÔN là một mục còn sót, kể cả khi cây đã trống ⇒ mã 6; đóng lại được ⇒ kết quả cập nhật (không còn mục này); handle đã đóng ⇒ gọi lại trả đúng kết quả cũ |
+
+Một phạm vi có nhiều cây (tiến trình bận của thước đo): cây này ném ngoại lệ khi dừng thì ngoại lệ thành một mục còn sót (mã 6)
+và các cây sau VẪN được dừng và xác minh (`run.stop_all`).
 
 - `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.
 - Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.
@@ -396,7 +414,7 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 |---|---|
 | 0 | xong |
 | 2 | điều kiện chạy sai: không Windows, khoá sai trước khi mở log (mục 3.3: kể cả khoá mất trong lúc build hay lúc kiểm adapter), HEAD/tree/toolchain/nguồn đổi trong lúc build hay không đọc được, thư mục miễn trừ sai, build lỗi, log đã có |
-| 3 | adapter bị TỪ CHỐI: tên do bộ vẽ báo là adapter phần mềm (WARP/llvmpipe/lavapipe) hay không chứa `RTX 5060`, chạy với `--software`, hay dòng config tuyên bố điều bộ vẽ không cho biết (backend khác `unverified`, trường của một lần chọn adapter riêng). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
+| 3 | adapter bị TỪ CHỐI: tên do bộ vẽ báo là adapter phần mềm (WARP/llvmpipe/lavapipe) hay không chứa `RTX 5060`, chạy với `--software`, hay dòng config tuyên bố điều bộ vẽ không cho biết (backend khác `unverified`, trường của một lần chọn adapter riêng), hay đầu ra sai cấu trúc (không đúng một dòng config, trường lặp, `mode`/`msaa` khác lệnh, thiếu `PATHG done` ở cuối). Tên adapter in trong log ở khối `ADAPTER_CHECK` và dòng `REFUSED` |
 | 4 | một lần chạy `frame_report` lỗi hay quá hạn |
 | 5 | một lần kiểm khoá sau khi mở log thất bại (mục 3.3: khoá mất, đổi, chủ khoá chết hay không còn là gpu-run.sh tổ tiên...; `LOCK_CHECK` của lần kiểm đó, thông báo có `[lock:<mã>]`) |
 | 6 | không thu hồi được một tiến trình con HAY MỘT HẬU DUỆ của nó sau khi dừng cây, trên MỌI đường thoát (xong, quá hạn, khoá mất, Ctrl+C, lỗi tạo tiến trình bận, build quá hạn), hay không tạo được tiến trình con trong cây có bảo đảm (Windows: tạo job, gán vào job hay chạy tiếp lỗi; mọi hệ: tạo luồng đọc ống hay luồng chờ lỗi; tiến trình con đã tạo bị hoàn tác, thông báo nêu "hoàn tác xong" hay "hoàn tác KHÔNG xong" kèm mục còn sót và lỗi dọn; bảng trạng thái mục 3.3), hay không đóng được handle job: sau khi dừng cây (Windows `TerminateJobObject`, POSIX `killpg`), driver chờ tối đa 30 s (`REAP_TIMEOUT`, mục 3.3) tới khi cây trống (Windows `ActiveProcesses` = 0, POSIX nhóm trống); còn tiến trình (hay không đếm được) thì dừng lượt, thông báo nêu cây và số tiến trình còn sót, lỗi của công cụ dừng và lỗi gốc nếu đang thoát vì lỗi. Kiểm và dừng tiến trình còn sót bằng tay trước lượt sau |
@@ -406,17 +424,18 @@ Driver in dòng cuối `RTX_LOG path=... sha256=... status=ok|refused|failed`. M
 | 10 | khoá mất hay đổi chủ TRONG lúc một tiến trình dùng GPU đang chạy (mục 3.3, giám sát): driver đã dừng và thu hồi cây tiến trình đó; `LOCK_CHECK phase=during_<lần chạy>` nếu log đã mở, thông báo có `[lock:absent]` hay `[lock:other]` |
 | 11 | build quá `BUILD_TIMEOUT` = 3600 s (mục 3.0): cây tiến trình của cargo đã được dừng và xác minh (không được ⇒ mã 6); chưa ghi log |
 
-Cờ thời gian (`--child-timeout`, `--seconds`, `--fake-sleep`) phải là số hữu hạn, > 0 (`--fake-sleep` ≥ 0); `nan`,
-`inf`, `0`, số âm ⇒ argparse từ chối, mã 2 (mục 6 của Codex pathb9rtx-r5: `nan` làm phép so hạn chờ luôn sai).
+Cờ thời gian (`--child-timeout`, `--seconds`, `--fake-sleep`) phải là số hữu hạn, > 0 (`--fake-sleep` ≥ 0), ≤ 86 400 s
+(`run.MAX_SECONDS`: số quá lớn làm các hàm chờ của hệ điều hành tràn); `nan`, `inf`, `0`, số âm, số lớn hơn ⇒ argparse từ chối, mã 2 (mục 6 của Codex pathb9rtx-r5: `nan` làm phép so hạn chờ luôn sai).
 
 ### 3.4 Kết luận
 
 ```sh
 cd <worktree>
 R=<results>/pathb9-rtx
-python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P1.log
-python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P2.log
-python changes/WP-PATH-perf-rtx/parse.py --verdict $R/rtx-P1.log $R/rtx-P2.log --gauge $R/rtx-gauge.log
+T=<results>/pathb9-rtx-manual/tree-check.txt   # đầu ra của bước 6 (cổng chấp nhận, đầu mục 3.1)
+python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P1.log --tree-check $T
+python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P2.log --tree-check $T
+python changes/WP-PATH-perf-rtx/parse.py --verdict $R/rtx-P1.log $R/rtx-P2.log --gauge $R/rtx-gauge.log --tree-check $T
 ```
 
 Mã thoát và dòng cần đọc:
@@ -425,11 +444,13 @@ Mã thoát và dòng cần đọc:
   (tình trạng số liệu của bốn hàng ở hai lượt) và `RTX_DATA` (số). Dòng VERDICT kết thúc bằng định danh GPU của cặp
   lượt: `adapter=<tên do bộ vẽ báo> identity=renderer_name backend=unverified burst_identity=none`, rồi bằng chứng
   binary đo là của HEAD sạch: `head=<HEAD> tree=<HEAD^{tree}> workload=<SHA-256 workload> bin=<SHA-256 tệp chạy>
-  toolchain=<SHA-256 của rustc -Vv + cargo -V>` (cùng ở hai lượt, mục 3.0). Báo cáo ghi nguyên như vậy: tên adapter là tên do bộ vẽ báo, backend không xác
+  toolchain=<SHA-256 của rustc -Vv + cargo -V>` (cùng ở hai lượt, mục 3.0), và `tree_check=<SHA-256 của bằng chứng bước 6>`. Hai lượt
+  luôn in theo nhãn P1, P2, không theo thứ tự đối số. Báo cáo ghi nguyên như vậy: tên adapter là tên do bộ vẽ báo, backend không xác
   minh, phần burst không có định danh (mục 7).
 - **1**: có ô D (số tất định lệch giữa các vòng). Khoá bị ảnh hưởng có `det=1`, hàng là `THIẾU_VÒNG`; báo kèm các dòng
   `PATH_DETERMINISTIC_DIFF`.
 - **2**: log bị từ chối (`PARSE_ERROR ... [mã ô]`). Lượt đó không dùng. Chạy lại lượt mới vào thư mục mới, không sửa log.
+  Riêng [tree.gate]: chưa có bằng chứng bước 6 hợp lệ (cổng chấp nhận); đo trước khi bước 6 đạt thì phải đo lại.
 
 Báo cáo ghi số liệu là số liệu, "chưa đăng ký tiêu chí", không suy ra ĐẠT hay KHÔNG ĐẠT.
 
@@ -485,17 +506,19 @@ Parser kiểm tính nhất quán của các số này:
 ## 5. Chống lệch với kit Linux
 
 - `parse.py` IMPORT phần dùng chung từ `changes/WP-PATH-perf/parse.py`, không chép: tách trường, `SCHEMA` của dòng
-  `PATHM`, hằng đăng ký, số học hữu tỉ, `key_status`, `combine`, kiểm chuỗi khung, dải thước đo.
+  `PATHM`, hằng đăng ký, số học hữu tỉ, trung vị `stats`, kiểm chuỗi khung `_frames_of`, dải thước đo. Phần KẾT LUẬN của kit
+  Linux (`key_status`, `combine`) không được dùng: kit này không kết luận (mục 1).
 - Trước khi import, nó so SHA-256 của tệp đó (CRLF đổi LF) với `LINUX_PARSE_SHA256`. Khác thì PARSE_ERROR [kit.linux].
-  Mọi sửa ở kit Linux buộc xem lại phần dùng chung rồi ghim lại (`test_pins_the_linux_parser`).
+  Mọi sửa ở kit Linux buộc xem lại phần dùng chung rồi ghim lại (`test_linux_parser_pin`).
 - Băm này nằm trong `RTX_META linux_parse=` của mọi log [meta.linux]. Băm của chính kit này nằm ở `kit=` [meta.kit]:
   log phải đọc bằng parser của đúng kit đã đo.
 - `test_run.py` đối chiếu lịch xoay cảnh GPU và tập ký tự mã hoá của `kitlib` với chuỗi nguồn của `frame_report.rs`.
 
 ### 5.1 Phát hiện về kit Linux (#171)
 
-Mục 3 của Codex pathb9rtx-r4. Kit Linux `changes/WP-PATH-perf/` thuộc #171 và KHÔNG được sửa ở PR này; phần dưới ghi
-lại để PM áp dụng ở #171.
+Mục 3 của Codex pathb9rtx-r4. Kit Linux `changes/WP-PATH-perf/` thuộc #171 và KHÔNG được sửa ở PR này. **Đã xử lý ở nhánh
+base** (`feat/wp-path-b9`, đã gộp vào nhánh này): `KIT_META` nay có `inputs=`, băm đầu vào do `inputs.py` tính, và `KIT_FILES`
+có thêm `inputs.py`, `test_inputs.py`. Phần dưới giữ lại phát hiện như lúc báo, theo kit Linux khi đó.
 
 - **Lỗ hổng.** `kit_meta` của `changes/WP-PATH-perf/run.sh` ghi `fr=` = SHA-256 của `frame_report.rs` của gốc cây đo,
   và `kit=` = băm `KIT_FILES` (`parse.py prepare.sh probe_frame.rs probe_tess.rs run.sh test_parse.py
@@ -506,7 +529,7 @@ lại để PM áp dụng ở #171.
   (`a=` của `KIT_META`, từ `.bench/commits`), nên fixtures của lượt đo là fixtures của commit đó. Nhưng `KIT_META` tự nó
   không chứng minh được fixtures: hai cây cùng `a=`, `kit=`, `fr=` mà khác `path_fixtures.rs` (cây bị sửa tay sau khi
   dựng) cho cùng một dòng `KIT_META`.
-- **Đề xuất sửa** (PM áp dụng khi đo lại hai dòng CPU của #171): `kit_meta` băm cả thư mục fixtures, ví dụ thêm một
+- **Đề xuất sửa khi đó** (base chọn trường `inputs=` thay cho `fixtures=`): `kit_meta` băm cả thư mục fixtures, ví dụ thêm một
   trường `fixtures=` = SHA-256 của các dòng `<tên> <sha256>` của mọi tệp `git ls-files` trong
   `crates/macon-engine/examples/frame_report/` (hay thêm thư mục đó vào `KIT_FILES`, như kit RTX băm toàn bộ nguồn
   workload ở mục 3.0), parser Linux đòi trường mới và so nó giữa hai lượt, test đổi một byte ở `path_fixtures.rs` ⇒
@@ -596,6 +619,10 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   (MSYS in dòng lệnh đầy đủ, không dấu nháy; thử trên máy dev 2026-12-21: `bash /.../watch.sh 300` hiện đủ đối số).
   Chạy driver từ PowerShell hay cmd (không qua bash của MSYS) thì không có dòng đó và lượt thật bị từ chối (mã 2,
   `no_driver`). Worktree có khoảng trắng làm lệch đối số của dòng lệnh ⇒ `not_gpu_run` (từ chối).
+  **`ps -e -f` có thể tự sập**: trên máy dev 2026-12-22 (MSYS 3.6.6), gọi từ Python, nó thoát mã 1536 hay 2816 với stdout
+  rỗng khi đọc dòng lệnh của một tiến trình `claude` đang chạy; có sập hay không còn tuỳ biến môi trường (bỏ `PATH` hay
+  `PSMODULEPATH` thì chạy được). Driver từ chối đúng (mã 2, `no_table`), không coi là "không có ai". Gặp `no_table` ở bước
+  1, 2 dưới: đóng các phiên `claude` (đằng nào cũng cần để máy yên) rồi chạy lại.
 - **KỊCH BẢN DƯỚI CHƯA CHẠY. PM chạy nó (cần chủ dự án cho phép dùng máy dev) TRƯỚC khi thu số liệu chính thức, và lưu
   toàn bộ đầu ra ở `<results>/pathb9-rtx-manual/` (bản chép đầu ra của từng bước, `<gpu-logs>/gpu-pathb9-rtx-*.log`,
   `<results>/pathb9-rtx-*/rtx-*.log`). KIT CHƯA ĐƯỢC DÙNG ĐỂ THU SỐ LIỆU CHÍNH THỨC cho tới khi kịch bản qua đủ 7
@@ -613,6 +640,7 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   chính thức. Chủ dự án đã cho phép PM chạy bước 6 và buổi kiểm `--fake` (PR #203, 2026-12-22), với điều kiện sửa phép
   hỏi tiến trình như mục 3.3; bước 6 CHƯA chạy, không được coi là đã kiểm. Riêng truy vấn của `sysquery.py` (PowerShell,
   `tasklist`; chỉ đọc danh sách tiến trình) đã chạy thử trên máy dev 2026-12-22, cả ca `Get-CimInstance` lỗi.
+  Parser từ chối báo số của log thật khi thiếu bằng chứng bước 6 (cổng chấp nhận, đầu mục 3.1).
 
   Kịch bản cho PM (bước PM, cần chủ dự án cho phép dùng máy dev; không cần GPU: mọi bước dùng `--fake`). Chạy trong Git
   Bash, từ `<worktree>` ở đúng commit sẽ đo, tuần tự. Chỗ giữ chỗ như mục 3, thêm: `<pm>` là thư mục chứa `gpu.lock`
@@ -669,8 +697,10 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    Đúng: A kết thúc trong vài giây sau `rm`; <gpu-logs>/gpu-pathb9-rtx-watch.log có `GPU_EXIT=10`, dòng
   #    `RTX_STOP code=10 ...` và dòng `lỗi: ...` chứa `điểm kiểm during_adapter` (hay `during_r0_0`) và `[lock:absent]`
   #    (hay `[lock:other]` nếu một lượt gpu-run.sh khác vừa lấy khoá). Không còn tiến trình giả: lệnh `sysquery.py`
-  #    dưới in `LEFTOVER_ALL none mark=fake_frame_report.py left=0 total=<số, khác 0> ...` và `mã=0`. `mã=1`: còn sót (các
-  #    dòng `LEFTOVER`); `mã=2` hay không có dòng `LEFTOVER_ALL`: truy vấn lỗi, KHÔNG phải là không còn tiến trình.
+  #    dưới in `LEFTOVER_ALL none mark=fake_frame_report.py left=0 unclear=0 total=<số, khác 0> ...` và `mã=0`. `mã=1`:
+  #    còn sót (các dòng `LEFTOVER`); `mã=2` hay không có dòng `LEFTOVER_ALL`: truy vấn lỗi, hay có tiến trình có thể là
+  #    Python mà không đọc được dòng lệnh (các dòng `LEFTOVER_UNREADABLE pid= name=`; `unclear=` khác 0): KHÔNG phải là
+  #    không còn tiến trình. `unreadable=` đếm mọi tiến trình không đọc được dòng lệnh (của hệ thống): chỉ để tham khảo.
   cat <gpu-logs>/gpu-pathb9-rtx-watch.log
   python changes/WP-PATH-perf-rtx/sysquery.py fake; echo "mã=$?"
 
@@ -680,13 +710,17 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    `rtx-tree-<số>` riêng của lần kiểm trong dòng lệnh), gốc còn chạy hay đã thoát. Thêm: dừng cây giả thất bại ⇒
   #    phải báo `còn 2 tiến trình`; chỉ dừng gốc ⇒ phải báo `còn 1 tiến trình`; lần chạy thoát bình thường để lại cháu
   #    ⇒ cháu bị dừng; lần chạy và build quá hạn; cháu xin `CREATE_BREAKAWAY_FROM_JOB` bị từ chối hay vẫn bị dừng; logic
-  #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: 18 dòng `TREE_CHECK <tên> ok`, dòng
-  #    `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi `LEFTOVER_ALL none mark=rtx-tree- left=0 total=<số, khác 0>
-  #    ...` và `mã=0` (không còn tiến trình nào của bước này; cách đọc mã như bước 5). Một dòng `ngoại lệ QueryError ...`
+  #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: dòng `TREE_META kit=...`, 22 dòng `TREE_CHECK <tên> ok`,
+  #    dòng `TREE_CHECK_ALL ok platform=win32 ...` và `mã=0`; rồi `LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0
+  #    total=<số, khác 0> ...` và `mã=0` (không còn tiến trình nào của bước này; cách đọc mã như bước 5). Một dòng `ngoại lệ QueryError ...`
   #    nghĩa là truy vấn tiến trình lỗi: bước 6 không đạt, không phải cháu đã chết. Một dòng `ngoại lệ TreeError ...`
   #    (gán vào job hay chạy tiếp lỗi) nghĩa là driver sẽ từ chối chạy (mã 6) trên máy này: gửi lại nguyên văn.
-  python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_proctree as t; sys.exit(t.manual_tree_check())"; echo "mã=$?"
-  python changes/WP-PATH-perf-rtx/sysquery.py tree; echo "mã=$?"
+  #    Hai lệnh ghi vào MỘT tệp, mỗi lần chạy bước 6 một tệp mới: đó là `--tree-check` của parser (cổng chấp nhận, đầu mục
+  #    3.1). Chạy trong Git Bash: `>` của PowerShell 5 ghi UTF-16, parser từ chối.
+  mkdir -p <results>/pathb9-rtx-manual; T=<results>/pathb9-rtx-manual/tree-check.txt; ls "$T"   # phải chưa có tệp
+  python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_proctree as t; sys.exit(t.manual_tree_check())" > "$T"; echo "mã=$?"
+  python changes/WP-PATH-perf-rtx/sysquery.py tree >> "$T"; echo "mã=$?"
+  cat "$T"
   ```
 
   Cách đọc: bước 0, 1 chỉ đọc. Bước 2 là đường khoá thật (đổi pid Windows ⇒ MSYS, chuỗi tổ tiên tới gpu-run.sh thật).
@@ -722,6 +756,9 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   V ⇒ mã 2, I ⇒ khoá mất vòng, `THIẾU_VÒNG`). Quét mọi trường của mọi loại dòng: xoá, lặp, giá trị sai miền ⇒ mã 2.
   Số GPU rất lớn hay rất nhỏ so với 0,5 ms vẫn chỉ là số liệu (không ĐẠT, không KHÔNG ĐẠT); mọi vòng bẩn ⇒
   `used=0/5`. Stdout CRLF và lẫn LF/CRLF; khoá (thẻ, `LOCK_CHECK`, hai driver cùng lúc); thời lượng thước đo.
+- `test_parse.py` (cổng chấp nhận, `TreeGateTest`): log thật ở cả ba chế độ mà thiếu bằng chứng bước 6 ⇒ [tree.gate], không in số;
+  21 dạng bằng chứng hỏng (nền tảng, kit, máy khác, thiếu/lặp/lỗi một kiểm, tệp cụt, còn sót, không rõ, xong sau khi lượt
+  bắt đầu...) bị từ chối; đầu ra của chính `manual_tree_check` và `sysquery.py` được nhận; log giả không cần.
 - `test_property.py`: bộ sinh log và mô hình tham chiếu viết độc lập với parser (trung vị, hạng gần nhất, làm tròn của
   riêng nó). Parser phải cho đúng từng dòng `RTX_DATA` của khoá GPU. Các số quanh 0,5 ms và quanh tải 1,0 lõi. Đột
   biến cấu trúc thì mô hình tính lại; đột biến văn bản trên dòng cấu trúc thì phải bị từ chối. Seed: `RTX_PROP_SEED`;
@@ -755,7 +792,7 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   không còn tiến trình (kiểm bằng `ps` của test); `waitid` lỗi ⇒ vẫn dừng và xác minh được. Mọi tên điểm ở cột 2 của
   bảng trạng thái phải đã được chèn lỗi. Ở phần Job Object, thế giới giả nằm DƯỚI lớp ctypes: `JobApi` thật chạy trên
   `kernel32` giả (`WorldKernel32`: hàm lỗi chỉ trả giá trị lỗi như Win32), nên bỏ kiểm giá trị trả về là đỏ (mục 1 của
-  Codex pathb9rtx-r9). 42 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
+  Codex pathb9rtx-r9). 44 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
   vẫn chạy tiếp, bỏ kiểm `ActiveProcesses`, kiểm chỉ cha, killpg thành kill(pid), bỏ `start_new_session`, chờ gốc bằng
   `wait()`, killpg khi gốc đã thu hồi, bỏ kết quả xác minh, đường thường không dừng cây, build không hạn; và của r7: bỏ
   khối bảo vệ quanh `t.start()`, hoàn tác nuốt lỗi vẫn báo đã dừng, đặt `job = None` trước khi đóng, bỏ gom lỗi dọn,
@@ -765,15 +802,16 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   tạo cây ngoài phạm vi quản lý ở từng chỗ tạo (4), cây chỉ được ghi sau khi `start` trả về hay không tự ghi mình,
   `child_scope` không thu hồi; của r10: coi mọi giá trị 0 của `Thread32First`/`Thread32Next` là hết danh sách, coi hết
   danh sách là lỗi, thước đo thu hồi ngoài phạm vi, không có lưới cuối ở `main`, Ctrl+C bỏ dở việc thu hồi, hoàn tác bị
-  cắt ngang không dừng gốc qua handle, ngắt giữa `Popen` và `attach` không biết nhóm) phải bị bắt. Ctrl+C ngay sau `proctree.start` và ngay sau `run.spawn` (chèn ở cả năm chỗ
+  cắt ngang không dừng gốc qua handle, ngắt giữa `Popen` và `attach` không biết nhóm; và của r6b: một cây lỗi làm bỏ các
+  cây sau, không chờ luồng phụ kết thúc) phải bị bắt. Ctrl+C ngay sau `proctree.start` và ngay sau `run.spawn` (chèn ở cả năm chỗ
   tạo tiến trình con, tiến trình thật) ⇒ cây đã dừng, KeyboardInterrupt được ném tiếp. Mục 1 của r10: Ctrl+C sau từng
   bước của vòng thước đo (tiến trình thật), và ở MỌI dòng của `run.py`/`proctree.py` mà lượt `gauge` chạy qua
   (`sys.settrace` trên tiến trình giả; hai cơ chế, và khi đang hoàn tác một lần gán job lỗi; in `INTERRUPT_POINTS`) ⇒
   không còn tiến trình sống. Chưa chèn Ctrl+C theo dòng vào lượt `measure`: nó dùng cùng khung, giữ bằng quy tắc nguồn.
 - `test_sysquery.py` (mục 3.3, truy vấn trạng thái bằng lệnh ngoài): 14 ca hỏi × 8 dạng lỗi (không chạy được, quá hạn, mã
   khác 0 có và không có stdout, stderr, stdout rỗng, chỉ khoảng trắng, đầu ra cụt) tiêm ở `subprocess.run`, mỗi ca phải cho
-  đúng kết quả "không chắc" của nó, và phải trả lời đúng khi không lỗi; 15 bảng mã 0 thiếu dấu hiệu dương hay sai dạng; các
-  dạng lỗi của `ask` với tiến trình con thật; một tiến trình thật còn sống rồi đã chết. 17 đột biến phải bị bắt. Trên Windows
+  đúng kết quả "không chắc" của nó, và phải trả lời đúng khi không lỗi; 16 bảng mã 0 thiếu dấu hiệu dương hay sai dạng; các
+  dạng lỗi của `ask` với tiến trình con thật; một tiến trình thật còn sống rồi đã chết. 20 đột biến phải bị bắt. Trên Windows
   thêm ca `Get-CimInstance` lỗi thật; trên home1 kịch bản PowerShell chỉ được kiểm bằng chữ và đầu ra giả.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
@@ -788,11 +826,11 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   phân chỉ khác CRLF/LF ⇒ băm khác, nguồn văn bản CRLF/LF ⇒ băm giống. Cờ `assume-unchanged`/`skip-worktree` (đã sửa
   mà `git status` rỗng, hay chưa sửa) ⇒ mã 8. Thước đo thật với cây bẩn ⇒ mã 8 trước khi đo.
   120 kịch bản ngẫu nhiên (`RTX_PROV_SEED`, `RTX_PROV_SCALE`): sửa/thêm/xoá/stage/đổi tên, so `provenance.dirty` với
-  mô hình tham chiếu ba bản HEAD/index/cây làm việc. 15 đột biến phải bị bắt: bỏ kiểm cuối lượt, bỏ kiểm trước chạy
+  mô hình tham chiếu ba bản HEAD/index/cây làm việc. 16 đột biến phải bị bắt: bỏ kiểm cuối lượt, bỏ kiểm trước chạy
   GPU, chỉ kiểm tệp đã theo dõi, bỏ băm binary, bỏ kiểm trước build, bỏ kiểm sau build, miễn trừ cả mục đã theo dõi
   trong thư mục miễn trừ, nhận thư mục miễn trừ lồng nhau, workload bỏ thư mục `frame_report*/`, workload bỏ tệp nạp
   qua `#[path]`/`include_*!`, băm workload không vào ghim, bỏ kiểm cờ `assume-unchanged`/`skip-worktree`, đổi CRLF cả
-  tài nguyên nhị phân, không đổi CRLF tệp văn bản, bỏ kiểm sạch ở thước đo.
+  tài nguyên nhị phân, không đổi CRLF tệp văn bản, bỏ kiểm sạch ở thước đo, bỏ kiểm stderr của lệnh git.
 - `test_gpulock.py`: đọc `ps` (POSIX, MSYS `-f`/`-l`) và đổi pid Windows → MSYS; dòng lệnh của gpu-run.sh. BẢNG TRẠNG
   THÁI: lượt đúng + 7 trạng thái sai (`lose`, `steal`, `kill_owner`, `foreign_owner`, `wrong_cmd`, `ps_fails`,
   `driver_gone`) × 10 loại điểm kiểm (đầu lượt, trước/TRONG (giám sát)/sau kiểm adapter, trước vòng đầu,
@@ -805,8 +843,8 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   lần đầu, bỏ kiểm tổ tiên, dòng lệnh, nội dung, kiểm adapter hay lần chạy không qua `with_gpu_lock`, bỏ điểm kiểm
   giữa lượt hay đầu lượt, mã 2 sau khi mở log) phải bị bắt. Giám sát với tiến trình THẬT (`WatchTest`): tiến trình giả
   của vòng 1 lần 2 xoá tệp khoá hay ghi thẻ khác rồi ngủ 120 s ⇒ driver dừng và thu hồi nó trong ≤ 3 s, mã 10,
-  `LOCK_CHECK phase=during_r1_2`, không `RUN_END` của lần đó; 3 đột biến chỉ thấy với tiến trình thật (không giám sát,
-  chờ không gọi `watch`, chờ cả hạn một lần không chia lát) phải đỏ. Tích hợp (POSIX, có bash): gpu-run.sh giả (lấy/trả khoá như bản
+  `LOCK_CHECK phase=during_r1_2`, không `RUN_END` của lần đó; 4 đột biến chỉ thấy với tiến trình thật (không giám sát,
+  chờ không gọi `watch`, chờ cả hạn một lần không chia lát, khoá mất mà không thu hồi tiến trình) phải đỏ. Tích hợp (POSIX, có bash): gpu-run.sh giả (lấy/trả khoá như bản
   thật) với `ps` thật: lượt giả qua, `lock-status`, gpu-run.sh khác còn sống không phải tổ tiên, tổ tiên không phải
   gpu-run.sh, chủ khoá đã chết, lượt thứ hai không lấy được khoá. Đột biến không bắt được: bỏ lần đọc lại tệp khoá
   sau khi đọc bảng (thế giới giả không đổi khoá GIỮA hai lần đọc của một lần kiểm). Trên Windows chưa chạy (mục 7).
