@@ -102,7 +102,8 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 
 - `OffscreenRenderer::new` (`offscreen.rs`) dựng `Gpu::new`, gắn sổ cái bộ nhớ riêng và bật `R` nếu
   `OffscreenConfig::with_retained_target`.
-- `OffscreenRenderer::render` gọi `render_attempt`: khoá GPU (`lock_gpu`, `gpu/lock.rs`), `publish_textures`, mở error
+- `OffscreenRenderer::render` gọi `render_attempt`: khoá GPU (`lock_gpu`, `gpu/lock.rs`), `Gpu::open_texture_attempt`
+  (phân giải thao tác texture rồi lấy damage của chúng; `Renderer::render` của cửa sổ gọi cùng hàm), mở error
   scope ngay trong hàm (không qua `with_frame_scopes`), rồi `render_locked`: kiểm ngân sách và thang giải phóng
   (`release_idle_viewports`, `admit`, `reclaim_textures`), tạo texture đích, gọi `Gpu::draw_frame` (với
   `output = Some(..)` khi khung đi qua `R`), rồi `read_back`: chép texture sang buffer, `submit_frame`, chờ map và đổi

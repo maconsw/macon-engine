@@ -687,6 +687,17 @@ Chèn hàm kiểm vào `runtime/context.rs` của một cây tạm, `cargo check
 Kéo theo cho t3e: trait phải mang `Send` trên native để không bỏ mất `Send` mà `Context` đang có. Tính hiệp biến thì mất với cách mượn này; t3e phải quyết đó có là
 đổi hành vi biên dịch của API công khai không.
 
+### 8.3 Kết quả ở t3b
+
+home1, bản `--release`, hai lượt, máy đang có việc khác (tải khoảng 42–47):
+
+| Mã | Lượt 1 | Lượt 2 | Ngưỡng | Kết luận |
+|---|---|---|---|---|
+| P9 | 254,6 ns (N = 1k), 198,1 ns (N = 100k): tỉ lệ 0,78 | 176,5 và 183,3 ns: 1,04 | ≤ 2 | đạt |
+| P5 | 1,862 ms (10k), 20,886 ms (100k): tỉ lệ 11,22 | 2,579 và 25,787 ms: 10,00 | ≤ 14 | đạt |
+
+Số mục duyệt mỗi lần ghi của P9 (không phụ thuộc máy): 1,97 ở N = 1k và 1,50 ở N = 100k, dưới trần 2 của 4.3.
+
 ## 9. Thang bước
 
 Mỗi bước là một PR. Hoàn thành khi test của bước ở mục 7 xanh, test cũ xanh, cổng đầy đủ trên home1 xanh với
