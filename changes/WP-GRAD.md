@@ -4,7 +4,7 @@ ADR 0019 (QĐ-1 "Gradient", QĐ-2, QĐ-8 hàng paint, QĐ-9, QĐ-10, QĐ-11, 4.1
 R-2), ADR 0018 QĐ-7, ADR 0015 QĐ-4/QĐ-6/QĐ-8; `ENGINE-FX-PLAN.md` mục 4.1 hàng WP-GRAD; `docs/research/odo-webgpu.md`,
 `docs/research/odo-ram-before.md`. Mốc: `origin/main` `ee57869` (sau E-D3a). Nhánh `feat/wp-grad`.
 
-**Trạng thái: GRAD-a đã merge (PR #129, mục 9–11). GRAD-b ĐÃ LÀM, chờ review (mục 12).** PM duyệt kế hoạch 2026-12-15: `Option<Arc<Paint>>`
+**Trạng thái: GRAD-a đã merge (PR #129, mục 9–11). GRAD-b đã merge (PR #130, mục 12–15).** PM duyệt kế hoạch 2026-12-15: `Option<Arc<Paint>>`
 theo quy tắc tự chọn (2.1), chia GRAD-a/GRAD-b (G-3), G-12 trộn premultiplied, chỉ `effects_skipped` (G-4), không trường
 công khai cho byte paint hay lý do lùi (G-5, G-14); G-1..G-18 còn lại duyệt như đề xuất. Mục 0–8 dưới đây là kế hoạch
 như đã duyệt (số trong đó là số "tính" lúc viết); số đo và chỗ làm khác kế hoạch ở mục 9.
