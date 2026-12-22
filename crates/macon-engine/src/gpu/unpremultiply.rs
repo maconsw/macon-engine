@@ -299,12 +299,12 @@ impl PostMultipliedOutput {
     }
 }
 
-/// Các hàm dựng cảnh, khung và đọc ảnh của `tests`, dùng lại ở `gpu::window_msaa_tests` (WP-MSAA b7). `tests` vẫn là
-/// `mod tests` riêng tư ở cuối tệp: các test quét mã (`gpu::non_test_lines`) dừng ở đó.
+/// Các hàm dựng cảnh, khung và đọc ảnh của `tests`, dùng lại ở `gpu::window_msaa_tests` (WP-MSAA b7) và
+/// `gpu::window_fault_tests`. `tests` vẫn là `mod tests` riêng tư ở cuối tệp: các test quét mã (`gpu::non_test_lines`) dừng ở đó.
 #[cfg(test)]
 pub(super) use tests::{
     FORMAT, assert_straight_pixels, frame, frame_with, half_green, pass_table, read_rgba,
-    rgba_bytes, software_device,
+    rgba_bytes, software_device, surface_stand_in,
 };
 
 #[cfg(test)]

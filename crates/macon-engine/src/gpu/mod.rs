@@ -36,6 +36,7 @@
 //! - `frame_fault` (chỉ test, issue #202): lỗi GPU tiêm vào từng chặng của một lượt vẽ.
 //! - `pipeline_tests` (chỉ test, WP-MSAA b2): bảng pipeline theo số mẫu (`PerSamples`) và số pipeline bộ vẽ tạo
 //!   ở cấu hình `Off`.
+//! - `window_fault_tests` (chỉ test): khung cửa sổ gặp lỗi GPU báo đúng loại và không làm hỏng các khung sau.
 //! - `window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu
 //!   của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung
 //!   gian và attachment rảnh).
@@ -87,6 +88,8 @@ mod text_render;
 mod textures;
 mod timer;
 mod unpremultiply;
+#[cfg(test)]
+mod window_fault_tests;
 #[cfg(test)]
 mod window_msaa_tests;
 

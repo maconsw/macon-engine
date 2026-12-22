@@ -299,17 +299,18 @@ impl FrameTimer {
         std::mem::take(&mut self.untimed)
     }
 
-    /// Có bộ nào đang chờ GPU không.
-    fn in_flight(&self) -> bool {
+    /// Số bộ đã submit mà mẫu chưa được thu.
+    pub(crate) fn in_flight(&self) -> u32 {
         self.sets
             .iter()
-            .any(|s| matches!(s.state, SetState::InFlight { .. }))
+            .map(|s| u32::from(matches!(s.state, SetState::InFlight { .. })))
+            .sum()
     }
 
     /// Thu mẫu đã sẵn sàng: `device.poll(Poll)` KHÔNG chờ, rồi đọc các bộ đã map xong và trả chúng về
     /// rảnh. Không có bộ nào đang chờ thì không gọi `poll`.
     pub(crate) fn harvest(&mut self, device: &wgpu::Device) -> Harvest {
-        if !self.in_flight() {
+        if self.in_flight() == 0 {
             return Harvest::default();
         }
         let _ = device.poll(wgpu::PollType::Poll);
