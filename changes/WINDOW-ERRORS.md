@@ -28,7 +28,7 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | W-9 | Trung bình | Bề mặt `Lost`: engine chỉ `configure` lại (`gpu/surface.rs:308`), wgpu đòi tạo lại surface | thử lại, rồi `GpuError(Surface)`; cửa sổ có thể không hiện lại được | không | chỉ đọc mã; ADR 0014 mục 9 đã nêu "Hỏng surface" |
 | W-10 (đã sửa phần lớn, xem 6.1) | Trung bình | Mất device khi app theo sự kiện đang rảnh: callback chỉ ghi `GpuHealth`, không đánh thức vòng lặp (`gpu/surface.rs:546`) | app chỉ biết ở khung kế, có thể rất lâu sau | không | chỉ đọc mã |
 | W-11 | Thấp | App không phân biệt được mất device với validation, trừ khi so chuỗi: cả hai là `Error::Device(String)`, và chuỗi khác offscreen ("GPU device lost" so với "thiết bị GPU đã mất") | tới app, nhưng mơ hồ | không | `gpu/frame.rs:107`, `gpu/context.rs:637` |
-| W-12 | Thấp | Lỗi của `present` không làm mất device: chạy sau khi bộ đếm đã đọc (`gpu/surface.rs:216`, `:244`) | chỉ stderr; khung báo `Success`. wgpu còn bỏ hẳn trạng thái `Lost`/`Outdated` của present, lần lấy texture kế mới thấy | không | chỉ đọc mã |
+| W-12 (đã sửa, xem 6.2) | Thấp | Lỗi của `present` không làm mất device: chạy sau khi bộ đếm đã đọc (`gpu/surface.rs:216`, `:244`) | chỉ stderr; khung báo `Success`. wgpu còn bỏ hẳn trạng thái `Lost`/`Outdated` của present, lần lấy texture kế mới thấy | không | chỉ đọc mã |
 | W-13 | Thấp | Cửa sổ kéo rộng hơn `max_texture_dimension_2d` (8192, giới hạn mặc định mà engine xin) sau khi đã chạy | `GpuError` validation ở mọi khung tới khi thu nhỏ; thông báo đúng nhưng loại lỗi không gợi ý cách xử lý | không | chỉ đọc mã |
 
 ### 2.1. Vì sao W-1 và W-5 xảy ra được ngoài đời
@@ -62,7 +62,7 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | Pipeline tạo lười | `gpu/draw.rs:1311-1317` | validation | scope của khung; pipeline hỏng được giữ, `distrust` của #211 cũng không bỏ |
 | `submit` | `gpu/context.rs:392` | validation; OOM (kéo theo mất device) | `GpuError` |
 | `present` | `gpu/surface.rs:244` | lỗi device | mất device, đọc lại ngay sau đó: `GpuError` |
-| như trên | như trên | lỗi khác | stderr (**W-12**) |
+| như trên | như trên | lỗi khác | stderr (**W-12**, đã sửa, xem 6.2) |
 | Tạo vòng timer | `gpu/context.rs:263`, `gpu/frame_timer.rs:118` | OOM, validation | stderr (**W-3**, đã sửa, xem 6.1) |
 | `map_async` của timer | `gpu/frame_timer.rs:278` | lỗi map | đếm `gpu_samples_dropped`, không ảnh hưởng khung |
 | `poll` của timer | `gpu/frame_timer.rs:312` | mất device | **panic** trên Vulkan (**W-7**, đã sửa: bỏ hẳn `poll`, xem 6.1) |
@@ -171,6 +171,14 @@ Lúc kiểm toán, các đề xuất này chưa được viết hay chạy thử
 - **W-10.** `GpuHealth::on_lost` → `Proxy::device_lost` → `Runner::drain_proxy` phát đúng một `Frame`; `LossReport` nhớ khung nào
   đã báo. **Còn lại:** wgpu chỉ gọi callback bên trong một lời gọi của engine (`Device::lose`, `maintain`). App đứng yên hoàn
   toàn không gọi gì, nên vẫn chưa biết ngay; muốn vậy phải dò định kỳ, chưa làm.
+
+### 6.2. Đã sửa ở nhánh `fix/window-batch` (2026-12-23)
+
+Kiểm bằng test đơn vị và quét nguồn trên adapter phần mềm. Chưa mục nào chạy trên cửa sổ thật.
+
+- **W-12.** `surface::present_checked` present trong scope riêng có đếm lỗi: lỗi thành kết quả của khung, là lỗi cứng, và bề
+  mặt được cấu hình lại ở khung sau. **Còn lại:** wgpu 31.0.1 bỏ trạng thái `Lost`/`Outdated` của present
+  (`wgpu_core.rs:1916`), lần lấy texture kế mới thấy; engine không đọc được.
 
 ## 7. Câu hỏi cho chủ dự án
 

@@ -239,7 +239,8 @@ impl Renderer {
         };
         let device = self.gpu.core.device.clone();
         let health = Arc::clone(&self.health);
-        // Scope ĐỒNG BỘ bao lấy texture (và cấu hình lại khi bề mặt mất/lỗi thời), cấp phát và vẽ (KHÔNG bao `present`).
+        // Scope ĐỒNG BỘ bao lấy texture (và cấu hình lại khi bề mặt mất/lỗi thời), cấp phát và vẽ. `present` có scope riêng
+        // (`present_checked`), sau khi `settle_frame` đã xử lý tài nguyên của khung.
         let (step, errors) = with_counted_scopes(&device, &health, || {
             self.prepare_and_draw(permit, color, list, text_system, scale, physical)
         });
@@ -250,6 +251,7 @@ impl Renderer {
         let presented = step.is_ok();
         let mut early_attempt = FrameAttemptOutcome::Failed;
         let mut early_hard = false;
+        let mut present_failed = false;
         let outcome = match step {
             Err((early, surface, hard)) => {
                 early_hard = hard;
@@ -268,8 +270,16 @@ impl Renderer {
                 )
             }
             Ok(drawn) => {
+                let frame_errors = ScopeErrors {
+                    out_of_memory: errors.out_of_memory,
+                    validation,
+                };
+                let queue = &self.gpu.core.queue;
                 let started = self.gpu.times().then(Instant::now);
-                self.gpu.core.queue.present(drawn.frame);
+                let (errors, failed) = present_checked(&device, &health, frame_errors, || {
+                    queue.present(drawn.frame);
+                });
+                present_failed = failed;
                 if let Some(started) = started {
                     let now = Instant::now();
                     self.gpu.work.present_ns =
@@ -282,7 +292,7 @@ impl Renderer {
                 frame_after_draw(DrawReport {
                     lost: lost.as_deref(),
                     out_of_memory: errors.out_of_memory,
-                    validation: validation.as_deref(),
+                    validation: errors.validation.as_deref(),
                     held_over_budget: self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held()),
                     retry,
                     overflowed: drawn.overflowed,
@@ -290,8 +300,10 @@ impl Renderer {
                 })
             }
         };
-        self.configured = configured_after_scope(self.configured, scope_failed);
-        let hard = scope_failed
+        // `present` lỗi: khung có thể không hiện, và bề mặt được cấu hình lại ở khung sau.
+        let frame_failed = scope_failed || present_failed;
+        self.configured = configured_after_scope(self.configured, frame_failed);
+        let hard = frame_failed
             || early_hard
             || (matches!(outcome, FrameOutcome::ResourceExhausted)
                 && self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held()));
@@ -491,6 +503,19 @@ fn with_counted_scopes<T>(
         errors.validation = Some(format!("{uncaptured} uncaptured GPU error(s)"));
     }
     (value, errors)
+}
+
+/// Present khung có lỗi `frame`, trong scope riêng (W-12). Trả lỗi của cả khung lẫn `present` (lỗi của khung có trước nên
+/// đứng trước), và `present` có lỗi không. wgpu 31 bỏ trạng thái `Lost`/`Outdated` của `present`: lần lấy texture kế mới thấy.
+fn present_checked(
+    device: &wgpu::Device,
+    health: &GpuHealth,
+    frame: ScopeErrors,
+    present: impl FnOnce(),
+) -> (ScopeErrors, bool) {
+    let ((), errors) = with_counted_scopes(device, health, present);
+    let failed = errors != ScopeErrors::default();
+    (frame.then(errors), failed)
 }
 
 /// Chạy `build` (tạo đối tượng GPU của bộ vẽ) và đổi mọi lỗi GPU của nó thành `Err`. Error scope không đủ: lỗi
@@ -1185,6 +1210,73 @@ mod tests {
         });
         let message = both.validation.expect("lỗi validation");
         assert!(!message.contains("uncaptured"), "{message}");
+    }
+
+    /// W-12: lỗi GPU của `present` thành kết quả của chính khung đó, không chỉ ra stderr. Lỗi của khung, có trước, vẫn là
+    /// nguyên nhân được báo. Không có bề mặt thật: một lỗi validation thật của device đứng thay lỗi của `Queue::present`.
+    #[test]
+    fn a_present_error_is_reported_by_its_frame() {
+        let _gpu = crate::gpu::test_gpu();
+        let Some((device, _queue)) = super::super::unpremultiply::software_device() else {
+            return;
+        };
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
+        let broken = || {
+            let _ = device.create_sampler(&wgpu::SamplerDescriptor {
+                lod_min_clamp: -1.0,
+                ..Default::default()
+            });
+        };
+        let clean = ScopeErrors::default;
+        assert_eq!(
+            present_checked(&device, &health, clean(), || ()),
+            (clean(), false)
+        );
+        let (errors, failed) = present_checked(&device, &health, clean(), broken);
+        assert!(failed, "present lỗi mà không ai biết");
+        assert_eq!(health.uncaptured_count(), 0, "lỗi phải nằm trong scope");
+        let outcome = scope_failure(errors.out_of_memory, errors.validation.as_deref());
+        assert!(
+            matches!(&outcome, Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("validation")),
+            "{outcome:?}"
+        );
+        // Lỗi không vào scope nào (`Internal` của wgpu) cũng tính.
+        let (errors, failed) = present_checked(&device, &health, clean(), || {
+            health.record_uncaptured("internal");
+        });
+        assert!(failed && errors.validation.is_some());
+
+        let own = ScopeErrors {
+            out_of_memory: false,
+            validation: Some("own".into()),
+        };
+        let (errors, failed) = present_checked(&device, &health, own, broken);
+        assert_eq!((errors.validation.as_deref(), failed), (Some("own"), true));
+    }
+
+    /// Điểm nối của W-12, kiểm bằng quét nguồn: `render` chỉ present qua `present_checked`, và một `present` lỗi làm khung là
+    /// lỗi cứng, bề mặt được cấu hình lại ở khung sau.
+    #[test]
+    fn render_checks_the_present() {
+        let code: String = super::super::non_test_lines(include_str!("surface.rs"))
+            .iter()
+            .flat_map(|line| {
+                line.split("//")
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+            })
+            .collect();
+        assert_eq!(code.matches("queue.present(").count(), 1);
+        let call = code
+            .find("=present_checked(&device,&health,")
+            .expect("lời gọi");
+        let present = code.find("queue.present(").expect("present");
+        let after = code.find("letframe_failed=scope_failed||present_failed;");
+        assert!(call < present && Some(present) < after);
+        assert!(code.contains("configured_after_scope(self.configured,frame_failed)"));
+        assert!(code.contains("lethard=frame_failed||early_hard"));
     }
 
     /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình rồi mới xin giấy phép, và

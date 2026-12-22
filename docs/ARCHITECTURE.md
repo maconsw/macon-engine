@@ -67,7 +67,7 @@ flowchart TD
    `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
    Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
    đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.
-   `queue.present` nằm NGOÀI scope. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).
+   `queue.present` có scope riêng (`present_checked`); lỗi của nó tính vào khung. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).
 5. **Vẽ.** `Gpu::draw` (`gpu/draw.rs`) gọi `Gpu::draw_frame` với `output = None`: bộ vẽ cửa sổ luôn đi đường D (vẽ
    thẳng), không có `R`. `draw_frame` lần lượt:
    - `begin_plan` (pha `Building`), `targets.begin_frame`, `text.reset_if_overflowed`;
