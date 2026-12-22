@@ -52,13 +52,20 @@ fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
 /// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
 /// (hợp đồng đã chọn) nhưng KHÔNG đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích. Dùng chung với vòng
 /// lặp mô phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
+///
+/// `None`: app đã gọi `exit` ở một sự kiện trước nên KHÔNG được gọi nữa (winit phát nốt hàng đợi sau `exit()`).
+/// Đây là chỗ duy nhất của đường cửa sổ gọi `App::event`, nên kiểm ở đây chặn mọi callback.
 fn deliver_to_app(
     app: &mut impl App,
     event: PlatformEvent,
     mut ctx: Context<'_>,
     clipboard: &mut impl ClipboardBackend,
     focused: bool,
-) -> (Commands, Option<PlatformEvent>) {
+    loop_state: &LoopState,
+) -> Option<(Commands, Option<PlatformEvent>)> {
+    if loop_state.has_exited() {
+        return None;
+    }
     let origin = EventOrigin::of(&event);
     app.event(event, &mut ctx);
     let mut commands = ctx.commands;
@@ -69,7 +76,7 @@ fn deliver_to_app(
         origin,
         focused,
     );
-    (commands, reply)
+    Some((commands, reply))
 }
 
 /// Phát lần lượt `events`, dừng ngay sau sự kiện đầu tiên làm app thoát (`dispatch` trả `true`): các sự
@@ -240,6 +247,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         pointer: Point::default(),
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
+        held_keys: input::HeldKeys::for_platform(),
         ime_allowed: DEFAULT_IME_ALLOWED,
         focused: DEFAULT_FOCUSED,
         clipboard: clipboard::SystemClipboard::default(),
@@ -286,6 +294,7 @@ struct Runner<A: App> {
     pointer: Point,
     modifiers: Modifiers,
     text_dedup: TextDedup,
+    held_keys: input::HeldKeys,
     /// Trạng thái IME đã áp lên cửa sổ (khởi đầu `DEFAULT_IME_ALLOWED`).
     ime_allowed: bool,
     /// Theo `WindowEvent::Focused` cuối cùng (khởi đầu `DEFAULT_FOCUSED`); cổng ghi/đọc clipboard.
@@ -377,10 +386,6 @@ impl<A: App> Runner<A> {
     /// Phát một sự kiện, áp lệnh của app, rồi phát các sự kiện theo sau (xem `dispatch_follow_ups`).
     /// Trả `true` nếu app đã yêu cầu thoát (khi đó không phát gì thêm, kể cả ở các callback sau).
     fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) -> bool {
-        // winit phát nốt hàng đợi sau `exit()`: chặn ở đây cho mọi callback.
-        if self.loop_state.has_exited() {
-            return true;
-        }
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
         // Cache bị drop mà chưa hủy đăng ký: trả hạn mức trước khi app chạy.
         self.memory.sweep_orphans();
@@ -411,8 +416,17 @@ impl<A: App> Runner<A> {
         ctx.frame_stats = self.profiler.last();
         ctx.frame_attempt = attempt;
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
-        let (mut commands, clipboard_reply) =
-            deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
+        // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
+        let Some((mut commands, clipboard_reply)) = deliver_to_app(
+            &mut self.app,
+            event,
+            ctx,
+            &mut self.clipboard,
+            self.focused,
+            &self.loop_state,
+        ) else {
+            return true;
+        };
         let render = settle(is_redraw_event, &mut commands);
         if let Some(profile) = commands.memory_profile.take()
             && profile != self.memory.memory_profile()
@@ -751,6 +765,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 // Cập nhật trước khi phát: lệnh clipboard trong chính `FocusChanged` thấy trạng thái mới.
                 self.focused = focused;
                 self.frame.focused(focused);
+                // Chỉ lúc MẤT focus: trên Windows lần nhấn giả có thể tới trước `Focused(true)`.
+                if !focused {
+                    self.held_keys.clear();
+                }
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
             WindowEvent::KeyboardInput {
@@ -758,29 +776,28 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 is_synthetic,
                 ..
             } => {
-                if input::is_synthetic_press(event.state, is_synthetic) {
-                    return;
-                }
-                let (key_event, text) = input::keyboard_events(
-                    event.state,
-                    &event.logical_key,
-                    event.physical_key,
-                    event.text.as_deref(),
-                    event.repeat,
+                let key_input = input::KeyInput {
+                    state: event.state,
+                    logical_key: &event.logical_key,
+                    physical_key: event.physical_key,
+                    text: event.text.as_deref(),
+                    repeat: event.repeat,
+                    is_synthetic,
+                };
+                let Some((key_event, text)) = input::keyboard_events(
+                    key_input,
                     self.modifiers,
                     &mut self.text_dedup,
-                );
+                    &mut self.held_keys,
+                ) else {
+                    return;
+                };
                 // `exit` ở `Key` (hoặc ở phản hồi `ClipboardText` của nó) thì không phát `TextInput`.
                 let events = std::iter::once(key_event).chain(text);
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
-            WindowEvent::Ime(Ime::Commit(text)) => {
-                if let Some(event) = ime_commit_event(&mut self.text_dedup, text) {
-                    self.dispatch(event_loop, event);
-                }
-            }
             WindowEvent::Ime(ime) => {
-                if let Some(event) = map_ime(ime) {
+                if let Some(event) = ime_event(ime, &mut self.text_dedup, &mut self.held_keys) {
                     self.dispatch(event_loop, event);
                 }
             }
@@ -788,6 +805,19 @@ impl<A: App> ApplicationHandler for Runner<A> {
         }
         // Ứng dụng có thể vừa hẹn giờ, và trong vòng lặp riêng của Windows không có `about_to_wait` để thấy hẹn đó.
         self.arm_alarm();
+    }
+}
+
+/// Một `WindowEvent::Ime` sang sự kiện gửi ứng dụng (commit qua `TextDedup`, còn lại qua `map_ime`). Trong lúc
+/// IME soạn chữ, winit trên X11 không báo lần nhả phím, nên soạn hay commit thì quên các phím giữ từ trước:
+/// nếu không, lần nhấn kế tiếp của phím đó sẽ bị nuốt.
+fn ime_event(ime: Ime, dedup: &mut TextDedup, held: &mut input::HeldKeys) -> Option<PlatformEvent> {
+    if matches!(ime, Ime::Preedit(..) | Ime::Commit(_)) {
+        held.clear();
+    }
+    match ime {
+        Ime::Commit(text) => ime_commit_event(dedup, text),
+        ime => map_ime(ime),
     }
 }
 
@@ -1200,9 +1230,6 @@ mod tests {
 
         /// Như `Runner::dispatch_event`. Trả `true` nếu app đã thoát.
         fn dispatch(&mut self, event: PlatformEvent) -> bool {
-            if self.loop_state.has_exited() {
-                return true;
-            }
             let is_redraw = event == PlatformEvent::RedrawRequested;
             let ctx = Context::new(
                 &mut self.text,
@@ -1211,8 +1238,16 @@ mod tests {
                 &self.proxy,
                 Instant::now(),
             );
-            let (mut commands, reply) =
-                deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
+            let Some((mut commands, reply)) = deliver_to_app(
+                &mut self.app,
+                event,
+                ctx,
+                &mut self.clipboard,
+                self.focused,
+                &self.loop_state,
+            ) else {
+                return true;
+            };
             settle(is_redraw, &mut commands);
             let drawable = has_area(self.frame_state.physical_size(&self.window));
             let exit = self.loop_state.apply(&commands, drawable, false).exit;
@@ -1658,7 +1693,16 @@ mod tests {
         };
         let mut memory = MemoryLedger::new();
         let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
-        let (_, reply) = deliver_to_app(&mut WriteExit, key_press(), ctx, &mut backend, true);
+        let running = LoopState::default();
+        let (_, reply) = deliver_to_app(
+            &mut WriteExit,
+            key_press(),
+            ctx,
+            &mut backend,
+            true,
+            &running,
+        )
+        .expect("app chưa thoát");
         assert!(reply.is_none());
         assert_eq!(backend.gets, 0);
         assert_eq!(backend.text, "ghi");
@@ -3148,7 +3192,7 @@ mod tests {
             (ElementState::Pressed, Some("a")),
             (ElementState::Released, None),
         ] {
-            let (key, text) = input::keyboard_events(
+            let (key, text) = real_key(
                 state,
                 &a,
                 WinitPhysical::Code(KeyCode::KeyQ),
@@ -3177,6 +3221,59 @@ mod tests {
         );
     }
 
+    /// `input::keyboard_events` cho một phím thật khi không có phím nào giữ từ trước.
+    fn real_key(
+        state: winit::event::ElementState,
+        logical_key: &winit::keyboard::Key,
+        physical_key: winit::keyboard::PhysicalKey,
+        text: Option<&str>,
+        repeat: bool,
+        modifiers: Modifiers,
+        dedup: &mut TextDedup,
+    ) -> (PlatformEvent, Option<PlatformEvent>) {
+        let input = input::KeyInput {
+            state,
+            logical_key,
+            physical_key,
+            text,
+            repeat,
+            is_synthetic: false,
+        };
+        let mut held = input::HeldKeys::for_platform();
+        input::keyboard_events(input, modifiers, dedup, &mut held)
+            .expect("phím thật luôn được phát")
+    }
+
+    #[test]
+    fn composing_with_an_ime_forgets_keys_held_before_focus() {
+        use winit::event::ElementState::Pressed;
+        use winit::keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysical};
+        for ime in [Ime::Preedit("a".into(), None), Ime::Commit("ấ".into())] {
+            let mut dedup = TextDedup::default();
+            // Như X11: không có cờ lặp để nhận ra lần nhấn mới.
+            let mut held = input::HeldKeys::new(false);
+            let a = WinitKey::Character("a".into());
+            let press = |is_synthetic| input::KeyInput {
+                state: Pressed,
+                logical_key: &a,
+                physical_key: WinitPhysical::Code(KeyCode::KeyA),
+                text: Some("a"),
+                repeat: false,
+                is_synthetic,
+            };
+            let none = Modifiers::default();
+            for is_synthetic in [true, false] {
+                let events =
+                    input::keyboard_events(press(is_synthetic), none, &mut dedup, &mut held);
+                assert!(events.is_none(), "{is_synthetic} {events:?}");
+            }
+            assert!(ime_event(ime, &mut dedup, &mut held).is_some());
+            // Lần nhả bị nuốt trong lúc soạn; lần nhấn mới vẫn phải gõ được.
+            let events = input::keyboard_events(press(false), none, &mut dedup, &mut held);
+            assert!(matches!(events, Some((_, Some(_)))), "{events:?}");
+        }
+    }
+
     /// Một bước của đường cửa sổ: một `KeyboardInput` (trạng thái, phím logic, `KeyEvent.text`) hoặc
     /// một `Ime::Commit`.
     enum WinitStep {
@@ -3197,7 +3294,7 @@ mod tests {
         for step in steps {
             let events: Vec<PlatformEvent> = match step {
                 WinitStep::Key(state, logical, text) => {
-                    let (key, text) = input::keyboard_events(
+                    let (key, text) = real_key(
                         state,
                         &logical,
                         WinitPhysical::Code(KeyCode::KeyE),
@@ -3344,7 +3441,7 @@ mod tests {
         let a = WinitKey::Character("a".into());
         let mut events = Vec::new();
         for repeat in [false, true] {
-            let (key, text) = input::keyboard_events(
+            let (key, text) = real_key(
                 Pressed,
                 &a,
                 WinitPhysical::Code(KeyCode::KeyA),
@@ -3368,20 +3465,27 @@ mod tests {
     fn shortcut_text_never_reaches_the_app() {
         use winit::event::ElementState::Pressed;
         use winit::keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysical};
-        // Ctrl và Logo là phím tắt: lần nhấn `text: None`, không `TextInput`. Ctrl+Alt là AltGr: giữ chữ.
+        // Ctrl, Logo và Alt (trừ macOS) là phím tắt: lần nhấn `text: None`, không `TextInput`. Ctrl+Alt là
+        // AltGr: giữ chữ. Trên bố cục có AltGr, winit bỏ cả Ctrl và Alt: ca `none`.
         // Cùng bộ lọc mà `InputScript::push` dùng (`key_text_allowed`).
         let none = Modifiers::default();
         let ctrl = Modifiers { ctrl: true, ..none };
         let logo = Modifiers { logo: true, ..none };
         let altgr = Modifiers { alt: true, ..ctrl };
+        let alt = Modifiers { alt: true, ..none };
+        let shift_alt = Modifiers { shift: true, ..alt };
+        let macos = cfg!(target_os = "macos");
         for (modifiers, text, expected) in [
             (ctrl, "c", None),
             (logo, "a", None),
+            (alt, "f", macos.then_some("f")),
+            (shift_alt, "F", macos.then_some("F")),
             (altgr, "€", Some("€")),
+            (none, "€", Some("€")),
             (none, "a", Some("a")),
         ] {
             let mut dedup = TextDedup::default();
-            let (key, input) = input::keyboard_events(
+            let (key, input) = real_key(
                 Pressed,
                 &WinitKey::Character(text.into()),
                 WinitPhysical::Code(KeyCode::KeyC),
@@ -3481,7 +3585,7 @@ mod tests {
                             continue;
                         }
                     };
-                    let (key, text) = input::keyboard_events(
+                    let (key, text) = real_key(
                         state,
                         &logical,
                         WinitPhysical::Code(KeyCode::KeyA),
@@ -3670,7 +3774,7 @@ mod tests {
                             continue;
                         }
                     };
-                    let (key, input) = input::keyboard_events(
+                    let (key, input) = real_key(
                         state,
                         &logical,
                         WinitPhysical::Code(KeyCode::KeyA),

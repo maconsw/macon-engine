@@ -591,18 +591,18 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L216](../crates/macon-engine/src/platform/mod.rs#L216)
+  - fn: `run` [L223](../crates/macon-engine/src/platform/mod.rs#L223)
   - `pub use`: `App` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `Context` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `PlatformEvent` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `RedrawMode` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `WindowCommand` [L32](../crates/macon-engine/src/platform/mod.rs#L32), `WindowConfig` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `WindowFrame` [L32](../crates/macon-engine/src/platform/mod.rs#L32)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:266`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:597`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:274`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:611`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 130
+- Test đơn vị trong module (`#[test]`): 133
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -716,10 +716,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Context` (`src/runtime/context.rs:39`): `new` L41, `into_commands` L62
   - `Context` (`src/runtime/context.rs:67`): `request_redraw` L69, `proxy` L74, `request_redraw_after` L80, `request_redraw_at` L85, `set_timer_after` L90, `set_timer_at` L95, `cancel_timer` L100, `set_redraw_mode` L105, `resource_stats` L112, `set_budget` L119, `frame_stats` L129, `frame_attempt_id` L137, `set_profile_level` L143, `exit` L148, `draw` L156, `clear` L161, `set_cursor` L166, `set_title` L182, `window_command` L191, `set_ime_cursor_area` L201, `set_ime_allowed` L231, `set_clipboard_text` L251, `request_clipboard_text` L317, `measure_text` L322, `load_font` L336, `font_by_name` L343, `system_font` L378, `is_monospace` L384, `set_generic` L390, `set_font_config` L396, `text_generation` L425, `register_cache` L524, `unregister_cache` L530, `set_cache_weight` L536, `try_reserve` L541, `release` L546, `report_cache` L551, `cache_quota` L556, `memory_profile` L561, `set_memory_profile` L569, `memory_pressure` L574, `memory_stats` L579
   - `WindowConfig` (`src/runtime/event.rs:58`): `new` L71, `with_title` L82, `with_size` L89, `with_msaa` L109, `with_frame` L125
-  - `PlatformEvent` (`src/runtime/event.rs:378`): `key` L422, `key_with_physical` L456, `with_text` L495
+  - `PlatformEvent` (`src/runtime/event.rs:383`): `key` L427, `key_with_physical` L461, `with_text` L501
   - `FrameOutcome` (`src/runtime/frame.rs:50`): `wants_redraw` L52, `into_failure` L57, `should_report` L62
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
-  - `TextDedup` (`src/runtime/input.rs:723`): `accept_key` L724, `accept_ime` L728, `key_released` L733, `may_drop_key_text` L740
+  - `TextDedup` (`src/runtime/input.rs:738`): `accept_key` L739, `accept_ime` L743, `key_released` L748, `may_drop_key_text` L755
   - `LoopState` (`src/runtime/loop_state.rs:51`): `apply` L54, `admit_redraw` L75, `has_exited` L84, `is_continuous` L88, `wants_continuous_frame` L92, `set_surface_stalled` L96, `set_occluded` L102, `set_minimized` L113, `memory_pressure` L128, `hidden_wakeup` L141, `alarm_deadline` L151, `sync_hidden` L190
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
@@ -733,7 +733,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:239`): `fmt`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 54
+- Test đơn vị trong module (`#[test]`): 55
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
