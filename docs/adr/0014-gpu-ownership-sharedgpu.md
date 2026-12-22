@@ -1227,12 +1227,17 @@ Tần suất chưa biết. Đọc wgpu-hal 31.0.1: Vulkan trả `Lost` khi `ERRO
 Bằng chứng nghiệm thu là `device.destroy()` và lỗi tiêm. Không đòi gây mất GPU thật, reset driver hay TDR. Phải có (**chưa viết**):
 
 - CPU, đồng hồ ảo, nhà máy bộ vẽ giả: lịch thử, giới hạn, focus lại, thứ tự sự kiện, tạo thất bại N lần, card phần mềm, `Unsupported`, thoát giữa chừng.
-- GPU phần mềm (lavapipe, WARP): mất device ở từng chặng `frame_fault::Stage`, dựng lại, ảnh giống từng byte ảnh đối chứng; `Weak<GpuHealth>` chết sau khi thả bộ vẽ; ngân sách giữ nguyên, bộ đếm không giảm; 50 vòng không tăng dần; texture theo ADR 0013 QĐ-6.
+- GPU phần mềm (lavapipe, WARP): mất device ở từng chặng `frame_fault::Stage`, dựng lại, ảnh giống từng byte ảnh đối chứng; vật canh chết sau khi thả bộ vẽ (mục dưới); ngân sách giữ nguyên, bộ đếm không giảm; 50 vòng không tăng dần; texture theo ADR 0013 QĐ-6.
+- **Vật canh "device cũ đã được thả"**, khác nhau theo đường:
+  - Cửa sổ: `Weak<GpuHealth>`. Hàm `on_uncaptured_error` giữ một `Arc` (`attach_health`, `gpu/surface.rs:660`) và nằm trong device của wgpu-core (`src/error.rs:203`) tới khi device đó bị huỷ.
+  - Headless, offscreen: `Weak<GpuHealth>` **không dùng được**. `Gpu::new` chỉ gắn callback mất device (`gpu/context.rs:166`), và wgpu-core lấy callback đó ra khi mất device (`src/device/resource.rs:1226`, `:5701`). `Arc` vì vậy được nhả **dù device còn bị giữ**: test xanh giả. Test phải gắn thêm `on_uncaptured_error` giữ một `Arc` riêng và kiểm `Weak` của `Arc` đó. Hàm này thay cách xử lý mặc định của wgpu (panic), nên trong test nó cũng phải làm test đỏ khi có lỗi.
+  - Phải có đột biến "giữ lại một bản sao `wgpu::Device`" làm test đỏ ở **cả hai** đường.
+  - Vật canh chết chỉ chứng minh device của wgpu-core đã bị huỷ, không chứng minh driver đã trả bộ nhớ (9.4).
 - Cửa sổ thật (`#[ignore]`): `device.destroy()`, phục hồi, vẽ tiếp, 20 lần; trên WARP rồi RTX.
 
 **Giả lập KHÔNG bắt được** (rủi ro đã chấp nhận). `device.destroy()` chỉ làm hỏng device ở tầng wgpu; driver và device D3D12/Vulkan bên dưới vẫn khoẻ:
 
-1. **Device cũ còn bị giữ nên không tạo được cái mới** (9.13.1, lý do 1). D3D12 trả lại device cũ còn khoẻ, nên test **vẫn xanh dù còn rò**. Test `Weak` chỉ đỡ một phần, không phủ `OffscreenRenderer` do ứng dụng giữ.
+1. **Device cũ còn bị giữ nên không tạo được cái mới** (9.13.1, lý do 1). D3D12 trả lại device cũ còn khoẻ, nên test **vẫn xanh dù còn rò**. Vật canh ở trên chỉ đỡ một phần, không phủ `OffscreenRenderer` do ứng dụng giữ.
 2. **Lỗi từ driver ở thời điểm bất kỳ**, gồm chỗ wgpu tự panic hoặc chờ không trả về khi thả surface. Chỉ các chặng có móc tiêm được phủ.
 3. **Callback tới trễ hoặc không tới.** Móc tiêm `frame_fault::lose` chờ callback xong rồi mới chạy tiếp.
 4. **Card vắng mặt tạm thời, đổi card, cập nhật driver, ngủ/thức máy, rút eGPU.** Chỉ phủ bằng nhà máy giả; năm mốc thử là phỏng đoán.
