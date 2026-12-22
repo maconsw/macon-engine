@@ -1,6 +1,6 @@
 # WP-T4: thống kê texture, tài liệu và ghi chú phát hành (kế hoạch, BƯỚC 0)
 
-ENGINE-FX-PLAN hàng WP-T4. Nguồn: ADR 0013 QĐ-11, ADR 0015 mục 4.2, `changes/WP-T3.md`. Mã đọc bằng Strix ở `1cc7927`.
+ENGINE-FX-PLAN hàng WP-T4. Nguồn: ADR 0013 QĐ-11, ADR 0015 mục 4.2, `changes/WP-T3.md`. Mã đọc bằng Strix ở `938c9fd`.
 Các bảng giữa `<!-- gen:… -->` do `changes/WP-T3-model/check_plan.py --write` sinh.
 
 KHÔNG làm: `Diagnostics::images_skipped` (WP-IMG, Q5 ở `changes/WP-T3.md` mục 12); đổi nghĩa trường cũ; đổi kế toán
@@ -12,7 +12,7 @@ thiết kế của nó giữ lại ở đây cho lúc làm.
 ## 1. Hiện trạng
 
 - `ResourceStats` (`resource/mod.rs:174`) là `#[non_exhaustive]`, dựng ở đúng một chỗ: `Gpu::stats`
-  (`gpu/context.rs:1059`). Thêm trường là cộng thêm.
+  (`gpu/context.rs:1073`). Thêm trường là cộng thêm.
 - `Diagnostics::effects_skipped` và `effects_degraded` của ADR 0015 4.2 **đã có** (`resource/mod.rs:143`, `:149`).
 - `gpu_bytes_held` đã gồm mọi byte của kho texture, kể cả byte chờ trả. WP này chỉ tách nó ra để đọc được.
 
@@ -33,7 +33,7 @@ thiết kế của nó giữ lại ở đây cho lúc làm.
 | `textures` | Số tay cầm sống của ứng dụng, gồm cả `Pending` và `Failed` (chưa huỷ) | 0 |
 | `texture_bytes` | Byte GPU của các texture đó: `held + reserved` của sổ kho | 0 |
 | `pending_release_bytes` | Byte đã vô hiệu mà engine chưa xử lý xong: chờ GPU, hoặc GPU đã xong nhưng engine chưa rút tiến độ (`changes/WP-T3.md` 4.4). Hôm nay chỉ kho texture; thêm pool khi #195 có sổ pool | 0 |
-| `gpu_layer_bytes` | Byte engine giữ qua khung và bỏ được: `R` cộng ô của pool, đọc từ `TargetPool::bytes` (`gpu/targets.rs:472`), nơi `R` được đếm đúng một lần. Cache lớp cộng thêm khi có WP-FXCACHE | 0 |
+| `gpu_layer_bytes` | Byte engine giữ qua khung và bỏ được: `R` cộng ô của pool, đọc từ `TargetPool::bytes` (`gpu/targets.rs:487`), nơi `R` được đếm đúng một lần. Cache lớp cộng thêm khi có WP-FXCACHE | 0 |
 | `transient_peak_bytes` | Đỉnh byte target tạm của khung gần nhất, cùng nguồn với `FrameStats::transient_peak_bytes` (`profile.rs:351`), có ở mọi mức đo | 0 trước khung đầu |
 
 Bất biến:
