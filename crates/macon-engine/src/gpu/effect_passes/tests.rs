@@ -93,7 +93,13 @@ fn frame(steps: &[StepPx], divisors: &[u32], first_slot: u32) -> (Vec<String>, S
     plan.push(draw(content, vec![], PassGroup::Layer));
     let mut slot = first_slot;
     let last = push_effect_passes(
-        &mut plan, steps, divisors, SIZE, content, &targets, &mut slot,
+        &mut plan,
+        LayerIndex(0),
+        (steps, divisors),
+        SIZE,
+        content,
+        &targets,
+        &mut slot,
     );
     let count = plan.passes().len() as u32 - 1;
     assert_eq!(slot, first_slot + count, "một ô uniform mỗi pass");
@@ -107,6 +113,7 @@ fn frame(steps: &[StepPx], divisors: &[u32], first_slot: u32) -> (Vec<String>, S
     let mut lines = Vec::new();
     for (i, pass) in plan.passes()[1..=count as usize].iter().enumerate() {
         let PassWork::Effect(EffectPass {
+            layer: LayerIndex(0),
             kind,
             step,
             divisor,

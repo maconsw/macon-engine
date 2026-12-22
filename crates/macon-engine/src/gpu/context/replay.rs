@@ -89,6 +89,8 @@ impl Gpu {
             frame: _,
             phase: _,
             textures: _,
+            // Giữ: pipeline của pass hiệu ứng (tạo lười khi encode, sau phần dựng).
+            effects: _,
             timer: _,
             frame_timer: _,
             gpu_groups: _,

@@ -2364,6 +2364,7 @@ fn plan_validate_effect_ping_pong() {
     let other = fx.declare(&mut plan, VP);
     let effect = |target, source, slot| PassDesc {
         work: PassWork::Effect(EffectPass {
+            layer: LayerIndex(0),
             kind: EffectPassKind::H,
             step: 0,
             divisor: 1,
@@ -2397,6 +2398,7 @@ fn effect_passes_follow_the_draw_rules() {
         for pass in &mut plan.passes {
             if let PassWork::Draw(_) = pass.work {
                 pass.work = PassWork::Effect(EffectPass {
+                    layer: LayerIndex(0),
                     kind: EffectPassKind::Merge,
                     step: 0,
                     divisor: 1,

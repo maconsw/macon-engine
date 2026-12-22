@@ -526,7 +526,21 @@ pub(crate) enum Store {
         /// `ε_q`.
         eps: f64,
     },
+    /// Như [`Store::Quantize`], thêm sai số khi pass sau ĐỌC mã sRGB về tuyến tính: kênh màu lệch tối đa `load` mã
+    /// (`[0, 0,5]`); alpha và hai mã 0, 255 đọc chính xác.
+    Adapter {
+        /// `ε_q` của riêng phép ghi.
+        eps: f64,
+        /// Sai số đọc (mã).
+        load: f64,
+    },
 }
+
+/// Sai số ghi `*Srgb` của [`Store::Adapter`]: llvmpipe home1 lệch tối đa 0,158 mã khỏi làm tròn gần nhất.
+pub(crate) const STORE_EPS: f64 = 0.2;
+/// Sai số đọc `*Srgb` của [`Store::Adapter`]: llvmpipe giải mã sRGB bằng đa thức, lệch tối đa 0,342 mã (ở mã 30).
+/// `ε_q = 0,3997` của WP-PATH A.12 đo một lần trộn, tức gộp phép đọc đích và phép ghi.
+pub(crate) const LOAD_EPS: f64 = 0.35;
 
 /// Cận dưới và trên của mọi kênh (thuật toán: `lo == hi`).
 #[derive(Clone, Debug, PartialEq)]
@@ -573,12 +587,30 @@ fn code_value(c: u8, alpha: bool) -> f64 {
     }
 }
 
+/// Cận của giá trị tuyến tính mà shader đọc được từ mã `c`, khi phép đọc lệch tối đa `load` mã.
+fn read_value(c: u8, alpha: bool, upper: bool, load: f64) -> f64 {
+    if alpha || c == 0 || c == 255 {
+        return code_value(c, alpha);
+    }
+    let shift = if upper { load } else { -load };
+    layer_ref::decode((f64::from(c) + shift) / 255.0)
+}
+
+/// [`read_value`] của cả bốn kênh.
+pub(crate) fn read_color(c: Code, upper: bool, load: f64) -> Lin {
+    [0, 1, 2, 3].map(|i| read_value(c[i], i == 3, upper, load))
+}
+
 fn store_plane(p: &Plane, alpha: bool, upper: bool, store: Store) -> Plane {
     match store {
         Store::Exact => p.clone(),
         Store::Quantize { eps } => p.map(|v| {
             let (lo, hi) = layer_ref::round_options(pre_code(v, alpha), eps);
             code_value(if upper { hi } else { lo }, alpha)
+        }),
+        Store::Adapter { eps, load } => p.map(|v| {
+            let (lo, hi) = layer_ref::round_options(pre_code(v, alpha), eps);
+            read_value(if upper { hi } else { lo }, alpha, upper, load)
         }),
     }
 }
@@ -833,6 +865,7 @@ fn check(input: &Input<'_>) -> Result<(usize, usize), RefError> {
     let store_ok = match input.store {
         Store::Exact => true,
         Store::Quantize { eps } => (0.0..=0.5).contains(&eps),
+        Store::Adapter { eps, load } => (0.0..=0.5).contains(&eps) && (0.0..=0.5).contains(&load),
     };
     let content_ok = || {
         [input.lo, input.hi]
@@ -988,7 +1021,7 @@ pub(crate) fn composite(
         let pre = pre_code(v, ch == 3);
         match store {
             Store::Exact => layer_ref::round_exact(pre),
-            Store::Quantize { eps } => {
+            Store::Quantize { eps } | Store::Adapter { eps, .. } => {
                 let (lo, hi) = layer_ref::round_options(pre, eps);
                 if upper { hi } else { lo }
             }

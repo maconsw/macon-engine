@@ -73,6 +73,8 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Pipeline của pass hiệu ứng (`gpu/effect_draw.rs`).
+    pub(super) effects: super::effect_draw::EffectState,
     /// Path (WP-PATH): cache lưới, công tối đa mỗi khung, van redraw tự xin.
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
@@ -207,6 +209,7 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            effects: super::effect_draw::EffectState::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
             timer: None,

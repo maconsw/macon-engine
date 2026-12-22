@@ -57,6 +57,7 @@ use super::batch::{BatchKind, BatchPlan, InstanceBuffers, filled_buffer};
 use super::clip::PixelRect;
 use super::context::Gpu;
 use super::effect_bounds::rect_shadow_bounds;
+use super::effect_passes::NodeEffects;
 use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
 };
@@ -70,8 +71,8 @@ use super::path::{
     write_mesh,
 };
 use super::plan::{
-    DeclareError, FramePlan, LayerIndex, Load, NodeKind, PassGroup, PassWork, PlanEnv, PlanError,
-    PlanPath, PlanStep, Store, TargetId, TargetRef, TreeNode, tree_parents,
+    DeclareError, EffectPass, FramePlan, LayerIndex, Load, NodeKind, PassGroup, PassWork, PlanEnv,
+    PlanError, PlanPath, PlanStep, Store, TargetId, TargetRef, TreeNode, tree_parents,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
@@ -519,6 +520,22 @@ struct ChildLayer {
     clear: Color,
     kind: NodeKind,
     children: u32,
+    /// Hiệu ứng chạy trên target của lớp (WP-BLUR); viewport và lớp không hiệu ứng: `None`.
+    effects: Option<NodeEffects>,
+}
+
+impl ChildLayer {
+    /// Byte vẽ của nút giữ tới khi khung submit: instance của nội dung và uniform của pass hiệu ứng.
+    fn deferred_bytes(&self) -> u64 {
+        self.built.used() + self.effects.as_ref().map_or(0, |fx| fx.uniform_bytes)
+    }
+
+    /// Ô mà cha lấy mẫu khi ghép.
+    fn shown(&self) -> PoolSlot {
+        self.effects
+            .as_ref()
+            .map_or(self.slot, |fx| fx.shown(self.slot))
+    }
 }
 
 /// Attachment nhiều mẫu của MỘT cỡ trong khung, mọi pass cùng cỡ dùng chung (WP-MSAA 3.3): mô tả và ô của pool, pin tới hết
@@ -550,7 +567,7 @@ fn clear_rgba(color: Color) -> [f64; 4] {
 }
 
 /// Thao tác nạp của render pass theo kế hoạch.
-fn load_op(load: Load) -> wgpu::LoadOp<wgpu::Color> {
+pub(super) fn load_op(load: Load) -> wgpu::LoadOp<wgpu::Color> {
     match load {
         Load::Clear([r, g, b, a]) => wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
         Load::Load => wgpu::LoadOp::Load,
@@ -558,7 +575,7 @@ fn load_op(load: Load) -> wgpu::LoadOp<wgpu::Color> {
 }
 
 /// Thao tác lưu của render pass theo kế hoạch.
-fn store_op(store: Store) -> wgpu::StoreOp {
+pub(super) fn store_op(store: Store) -> wgpu::StoreOp {
     match store {
         Store::Store => wgpu::StoreOp::Store,
         Store::Discard => wgpu::StoreOp::Discard,
@@ -741,7 +758,7 @@ impl Gpu {
         self.work.layers_culled = self.layer_counts.culled;
         self.path.end_frame(scale, physical);
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
-        let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
+        let deferred: u64 = children.iter().map(ChildLayer::deferred_bytes).sum();
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
             atlas: atlas_reset || self.text.overflowed(),
@@ -790,6 +807,8 @@ impl Gpu {
         let root_samples = plan.root_samples();
         self.encode_plan(&plan, target, output, decision, built, children, &skipped);
         self.acct.pending_instance = self.acct.pending_instance.saturating_sub(deferred);
+        // Sau khi chọn số mẫu (đặt lại bộ đếm): nấc hạ của thang H-B cộng thêm (WP-BLUR 3.11).
+        self.work.effects_degraded += u64::from(self.layer_counts.effects_degraded);
         if retained {
             // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
             // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
@@ -1043,9 +1062,11 @@ impl Gpu {
             self.plan_fallbacks += 1;
         }
         let child = error.pass.and_then(|pass| match plan.passes()[pass].work {
-            PassWork::Draw(LayerIndex(layer)) if (layer as usize) < children.len() => {
-                Some(layer as usize)
-            }
+            PassWork::Draw(LayerIndex(layer))
+            | PassWork::Effect(EffectPass {
+                layer: LayerIndex(layer),
+                ..
+            }) if (layer as usize) < children.len() => Some(layer as usize),
             _ => None,
         });
         match child {
@@ -1162,6 +1183,7 @@ impl Gpu {
                 slot: child.slot,
                 clear: clear_rgba(child.clear),
                 children: child.children,
+                effects: child.effects.as_ref(),
             })
             .collect();
         let reads = match plan.tree(&nodes, skipped, !list.is_empty(), &mut attach) {
@@ -1277,13 +1299,16 @@ impl Gpu {
             .unwrap_or_else(|| vec![None; root]);
         let mut blits: Vec<Vec<Option<PoolSlot>>> = vec![Vec::new(); root + 1];
         for ((child, &skip), parent) in children.iter().zip(skipped).zip(&parents) {
-            blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
+            blits[parent.unwrap_or(root)].push((!skip).then(|| child.shown()));
         }
-        let mut layers: Vec<Option<BuiltLayer>> = children
-            .into_iter()
-            .map(|child| Some(child.built))
-            .chain([Some(built)])
-            .collect();
+        let mut layers: Vec<Option<BuiltLayer>> = Vec::with_capacity(root + 1);
+        let mut effects = Vec::new();
+        for child in children {
+            layers.push(Some(child.built));
+            effects.push(child.effects);
+        }
+        layers.push(Some(built));
+        let uniforms = self.effect_uniforms(plan, &effects);
         let scene = if decision.writes_scene() {
             self.targets.scene_view().cloned()
         } else {
@@ -1292,7 +1317,7 @@ impl Gpu {
         let draws = plan
             .passes()
             .iter()
-            .filter(|pass| matches!(pass.work, PassWork::Draw(_)))
+            .filter(|pass| !matches!(pass.work, PassWork::Copy { .. }))
             .count();
         let mark = self.timer_mark();
         let mut encoder = self.open_frame(u32::try_from(draws).unwrap_or(u32::MAX));
@@ -1338,8 +1363,9 @@ impl Gpu {
                         self.targets.copy_scene_to(&mut encoder, output);
                     }
                 }
-                // Chưa nơi nào lập pass hiệu ứng cho khung thật (WP-BLUR bl5 encode).
-                PassWork::Effect(_) => debug_assert!(false, "pass hiệu ứng chưa có bộ vẽ"),
+                PassWork::Effect(effect) => {
+                    self.encode_effect(&mut encoder, plan, pass, effect, uniforms.as_ref());
+                }
             }
         }
         self.hold_frame(encoder, mark);
@@ -1766,6 +1792,7 @@ impl Gpu {
                         clear: viewport.background,
                         kind: NodeKind::Viewport,
                         children: 0,
+                        effects: None,
                     });
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     #[cfg(not(test))]

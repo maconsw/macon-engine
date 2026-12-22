@@ -301,7 +301,7 @@ struct Build {
 
 struct Driver {
     scale: f32,
-    nodes: Vec<TreeNode>,
+    nodes: Vec<TreeNode<'static>>,
     book: PoolBook<NoQuota>,
     pins: FramePins,
     counts: Counts,
@@ -333,6 +333,7 @@ impl Driver {
             .expect("cấp ô")
             .slot;
         self.nodes.push(TreeNode {
+            effects: None,
             kind,
             desc,
             slot,
@@ -956,6 +957,7 @@ fn plan_tree_drops_whole_subtree() {
             .expect("ô")
             .slot;
         TreeNode {
+            effects: None,
             kind,
             desc,
             slot,
@@ -1480,11 +1482,12 @@ fn content_bounds_cost_report() {
     let mut book: PoolBook<NoQuota> = PoolBook::new(IdlePolicy::ADR);
     book.begin_frame();
     let mut pins = FramePins::default();
-    let nodes: Vec<TreeNode> = cells
+    let nodes: Vec<TreeNode<'static>> = cells
         .iter()
         .map(|_| {
             let desc = TargetDesc::viewport((600, 450), FMT);
             TreeNode {
+                effects: None,
                 kind: NodeKind::Layer,
                 desc,
                 slot: book

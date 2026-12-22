@@ -370,6 +370,96 @@ pub(super) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLa
     })
 }
 
+/// Layout nhóm của pass hiệu ứng (`gpu/effect.wgsl`): nhóm 0 là tham số, nhóm 1 là ảnh nguồn.
+pub(super) struct EffectLayouts {
+    pub(super) params: wgpu::BindGroupLayout,
+    pub(super) source: wgpu::BindGroupLayout,
+}
+
+/// Layout của pass hiệu ứng; `params_size`: cỡ cửa sổ uniform mà mỗi pass bind (dynamic offset).
+pub(super) fn effect_layouts(device: &wgpu::Device, params_size: u64) -> EffectLayouts {
+    let layout = |label, ty| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty,
+                count: None,
+            }],
+        })
+    };
+    EffectLayouts {
+        params: layout(
+            "effect uniforms",
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: std::num::NonZeroU64::new(params_size),
+            },
+        ),
+        source: layout(
+            "effect source",
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+        ),
+    }
+}
+
+/// Ba pipeline của pass hiệu ứng (một shader, ba entry), 1 mẫu, ghi đè đích.
+pub(super) fn create_effect_pipelines(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layouts: EffectLayouts,
+) -> super::effect_draw::EffectPipelines {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("effect"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("effect.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("effect"),
+        bind_group_layouts: &[Some(&layouts.params), Some(&layouts.source)],
+        ..Default::default()
+    });
+    let create = |entry: &str| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: multisample(1),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let (blur, down, up) = (create("fs_blur"), create("fs_down"), create("fs_up"));
+    super::effect_draw::EffectPipelines {
+        layouts,
+        blur,
+        down,
+        up,
+    }
+}
+
 /// Pipeline quad instanced (4 vec4 mỗi instance) lấy mẫu một texture, trộn premultiplied (`BLEND`).
 pub(super) fn create_textured_quad_pipeline(
     device: &wgpu::Device,

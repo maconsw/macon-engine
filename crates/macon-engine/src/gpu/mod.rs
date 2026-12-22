@@ -11,10 +11,10 @@
 //!   chỉ số).
 //! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).
 //! - `effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của
-//!   lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU, chưa nối
-//!   vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU, chưa
-//!   nối vào bộ vẽ): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target
-//!   trung gian và danh sách pass của nó trong kế hoạch khung.
+//!   lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (thuần CPU): σ px, bậc
+//!   hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (thuần CPU): chuỗi hiệu dụng, target `T` và thang hạ
+//!   của một lớp có hiệu ứng; `effect_passes`: target trung gian và danh sách pass của nó trong kế hoạch khung;
+//!   `effect_draw` (WP-BLUR bl5): ô uniform, pipeline và encode các pass đó. Bộ vẽ gọi chúng ở `draw::layer`.
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
@@ -55,6 +55,7 @@ mod context;
 pub(crate) mod damage_tests;
 mod draw;
 mod effect_bounds;
+mod effect_draw;
 mod effect_passes;
 mod effect_plan;
 #[cfg(test)]
@@ -105,6 +106,8 @@ pub(crate) use admit::probe as admit_probe;
 pub(crate) use context::Gpu;
 #[cfg(test)]
 pub(crate) use draw::{LayerCheck, LayerDenial, PlanFault, layer_hooks, set_test_blit_tint};
+#[cfg(test)]
+pub(crate) use effect_draw::hooks as effect_hooks;
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{

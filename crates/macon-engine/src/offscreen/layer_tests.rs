@@ -23,6 +23,8 @@
 //! `layer_texel_edges_exact` không đọc texture target lớp (không có móc đọc texture): thay bằng ảnh cuối với mép
 //! nguyên, mọi pixel trong `V` bằng nhau từng byte, nằm trong khoảng (bề rộng 0), mọi pixel ngoài `V` là nền từng byte.
 
+mod effect_tests;
+
 use std::sync::{Arc, LazyLock};
 
 use super::*;

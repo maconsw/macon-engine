@@ -259,6 +259,24 @@ pub(crate) struct EffectTargets<T> {
     pub(crate) low: Vec<(u32, [T; 2])>,
 }
 
+impl<T: Copy> EffectTargets<T> {
+    /// Đổi từng target bằng `f`, theo thứ tự `X`, `Z`, rồi từng cặp bậc; dừng ở lỗi đầu.
+    pub(crate) fn try_map<U, E>(
+        &self,
+        mut f: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<EffectTargets<U>, E> {
+        Ok(EffectTargets {
+            x: self.x.map(&mut f).transpose()?,
+            z: self.z.map(&mut f).transpose()?,
+            low: self
+                .low
+                .iter()
+                .map(|&(d, [a, b])| Ok((d, [f(a)?, f(b)?])))
+                .collect::<Result<_, E>>()?,
+        })
+    }
+}
+
 /// Target mà các bước `steps` ở bậc `divisors` cần, ngoài `C`. Nguồn duy nhất của byte ngân sách và của target được cấp.
 pub(crate) fn effect_targets(
     steps: &[StepPx],

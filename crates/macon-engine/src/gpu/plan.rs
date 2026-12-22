@@ -6,6 +6,7 @@
 //! hoạch kèm mô tả và chỉ số ô; phép kiểm đọc sổ qua `PoolState` (K11).
 
 use super::clip::PixelRect;
+use super::effect_passes::NodeEffects;
 use super::targets::book::{
     FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
 };
@@ -72,6 +73,8 @@ pub(crate) enum EffectPassKind {
 /// rồi ảnh bóng (chỉ `Merge`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EffectPass {
+    /// Nút (lớp) có hiệu ứng này.
+    pub(crate) layer: LayerIndex,
     pub(crate) kind: EffectPassKind,
     /// Chỉ số bước trong chuỗi hiệu dụng `E*` của lớp.
     pub(crate) step: u32,
@@ -88,8 +91,7 @@ pub(crate) enum PassWork {
     Draw(LayerIndex),
     /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
     Copy { src: TargetRef, rect: PixelRect },
-    /// Pass hiệu ứng của một lớp (render pass). Bộ vẽ chưa encode (WP-BLUR bl5).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Pass hiệu ứng của một lớp (render pass, `gpu/effect_draw.rs`).
     Effect(EffectPass),
 }
 
@@ -104,8 +106,7 @@ pub(crate) enum PassGroup {
     /// Pass vẽ nội dung của một lớp vào target của nó (WP-LAYER 3.5): tách khỏi `Viewport` để thời gian của hai loại
     /// không trộn.
     Layer,
-    /// Pass hiệu ứng của lớp (WP-BLUR 3.5). Bộ vẽ chưa encode (bl5).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Pass hiệu ứng của lớp (WP-BLUR 3.5).
     Effect,
 }
 
@@ -200,13 +201,15 @@ impl NodeKind {
 /// theo thứ tự trong list; lớp chính không phải nút và đứng sau mọi nút. `children` cây con đứng ngay trước nút là con
 /// trực tiếp của nó; các cây con còn lại sau nút cuối là con của lớp chính ([`tree_parents`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TreeNode {
+pub(crate) struct TreeNode<'a> {
     pub(crate) kind: NodeKind,
     pub(crate) desc: TargetDesc,
     pub(crate) slot: PoolSlot,
     /// Màu xoá của pass (premultiplied tuyến tính): nền của viewport, trong suốt với lớp.
     pub(crate) clear: [f64; 4],
     pub(crate) children: u32,
+    /// Hiệu ứng chạy trên target của nút, ngay sau pass của nó; cha lấy mẫu ảnh cuối (WP-BLUR 3.5).
+    pub(crate) effects: Option<&'a NodeEffects>,
 }
 
 /// Cha của từng nút trong danh sách hậu tố có số con `children` (`None`: con của lớp chính), dựng bằng một ngăn xếp.
@@ -426,6 +429,7 @@ impl FramePlan {
             slot,
             clear,
             children: 0,
+            effects: None,
         };
         self.node(&node, layer, Vec::new())
     }
@@ -435,7 +439,7 @@ impl FramePlan {
     /// timestamp theo loại. Trả tham chiếu để cha đưa vào `reads`. Lỗi của `declare` thì không thêm gì.
     pub(crate) fn node(
         &mut self,
-        node: &TreeNode,
+        node: &TreeNode<'_>,
         layer: LayerIndex,
         reads: Vec<TargetRef>,
     ) -> Result<TargetRef, DeclareError> {
@@ -466,7 +470,7 @@ impl FramePlan {
     /// được rừng hậu tố (lỗi của bộ dựng): mọi nút bị bỏ.
     pub(crate) fn tree(
         &mut self,
-        nodes: &[TreeNode],
+        nodes: &[TreeNode<'_>],
         skipped: &mut [bool],
         strict: bool,
         mut attach: impl FnMut(&mut Self, usize, (u32, u32)) -> Result<Option<TargetId>, DeclareError>,
@@ -497,6 +501,8 @@ impl FramePlan {
         }
         let mut reads: Vec<Vec<TargetRef>> = vec![Vec::new(); nodes.len()];
         let mut marks = Vec::with_capacity(nodes.len());
+        // Ô uniform kế tiếp của khung; bỏ một cây con để lại ô trống, không trùng ô.
+        let mut uniform_slot = 0;
         for (i, node) in nodes.iter().enumerate() {
             marks.push((self.passes.len(), self.transients.len()));
             if skipped[i] {
@@ -509,7 +515,10 @@ impl FramePlan {
                     if let Some(id) = attach(self, i, node.desc.size)? {
                         self.draw_last_through(id);
                     }
-                    Ok(target)
+                    match node.effects {
+                        Some(effects) => effects.push(self, index, target, &mut uniform_slot),
+                        None => Ok(target),
+                    }
                 });
             match declared {
                 Ok(target) => match parents[i] {
