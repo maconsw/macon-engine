@@ -565,6 +565,17 @@ class LockTableTest(Base):
         code, out = parse_main("--verdict", path, path, "--gauge", write("same-g.log", gauge))
         self.expect_error(code, out, "run.distinct")
 
+    def test_runs_are_reported_by_label_not_by_argument_order(self):
+        # P1 thiếu vòng, P2 đủ: đảo hai đối số không được đổi `p1=` với `p2=` (và báo cáo giống hệt từng byte).
+        p1, p2, gauge = (lines_of(x) for x in self.base())
+        a = write("order-a.log", join(m_gpu(list(p1), 2, "Off", "H3", instance_bytes="7")))
+        b, g = write("order-b.log", join(p2)), write("order-g.log", join(gauge))
+        code, out = parse_main("--verdict", a, b, "--gauge", g)
+        swapped_code, swapped = parse_main("--verdict", b, a, "--gauge", g)
+        self.assertEqual((code, swapped_code), (1, 1), swapped)
+        self.assertIn("RTX_VERDICT row=gpu_chart_10k label=CHƯA_ĐĂNG_KÝ p1=THIẾU_VÒNG p2=ĐỦ_3_VÒNG", swapped)
+        self.assertEqual(out, swapped)
+
     def test_det_diff_makes_the_registered_row_insufficient(self):
         p1, p2, gauge = (lines_of(x) for x in self.base())
         a = m_gpu(list(p1), 2, "Off", "H3", instance_bytes="7")

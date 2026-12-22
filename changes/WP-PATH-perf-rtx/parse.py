@@ -1275,8 +1275,10 @@ def verdict_report(paths, gauge_path):
     a, b = paths
     if os.path.abspath(a) == os.path.abspath(b):
         fail(a, 1, "hai đầu vào là cùng một tệp", "run.distinct")
-    runs = [load_measure(p) for p in paths]
-    labels = sorted(r["meta"]["run"] for r in runs)
+    # Theo NHÃN của lượt, không theo thứ tự đối số: mọi báo cáo dưới đây (`p1=`, `p2=`) lấy lượt theo vị trí.
+    runs = sorted((load_measure(p) for p in paths), key=lambda r: r["meta"]["run"])
+    a, b = (r["path"] for r in runs)
+    labels = [r["meta"]["run"] for r in runs]
     if labels != K.RUNS:
         fail(b, 1, f"hai lượt phải là P1 và P2, có {labels}", "meta.pair")
     for k in PAIR_KEYS:
