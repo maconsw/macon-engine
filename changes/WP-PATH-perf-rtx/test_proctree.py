@@ -1910,6 +1910,177 @@ class SwallowRuleTest(unittest.TestCase):
                 self.assertFalse([n for n in ast.walk(funcs[name]) if isinstance(n, ast.Return)])
 
 
+# --- Mọi chỗ tạo tiến trình đi qua một khung vòng đời: quy tắc nguồn (Codex pathb9rtx-r10) ----------------------------
+#
+# Lớp lỗi "một chỗ tạo tiến trình không đi qua khung thu hồi" (r9: `spawn` trước `try`; r10: `cmd_gauge` thu hồi sau
+# `except`) được chặn theo cấu trúc: MỌI chỗ tạo tiến trình của `LIFECYCLE_FILES` là một trong ba loại:
+# (i) `spawn(argv, X, ...)` trong thân của `with child_scope(...) as X`, đúng danh sách X của phạm vi đó;
+# (ii) `FRAME_SITES`: chính khung (`spawn` → `proctree.start` → `ProcessTree` → `Popen`);
+# (iii) `AUX_SITES`: lệnh phụ ngắn qua `subprocess.run` có `timeout=` (tự dừng và thu hồi tiến trình trực tiếp ở mọi ngoại
+# lệ), và mỗi lời gọi hàm phụ nêu tên lệnh là hằng trong danh sách của nó.
+# Nhắc tới `subprocess.Popen` mà không gọi (gán bí danh), hay import tên/bí danh từ `subprocess`, cũng là vi phạm.
+
+LIFECYCLE_FILES = ("run.py", "proctree.py", "provenance.py", "gpulock.py")
+CREATORS = {
+    "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
+    "os": {"system", "popen", "fork", "forkpty", "posix_spawn", "posix_spawnp", "startfile", "spawnl", "spawnle",
+           "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "execl", "execle", "execlp", "execlpe",
+           "execv", "execve", "execvp", "execvpe"},
+    "T": {"start", "ProcessTree"},
+}
+# Tên gọi thẳng, theo tệp (`spawn` ở gpulock.py là hàm gọi lại của người gọi, không tạo tiến trình).
+NAME_CREATORS = {"run.py": {"spawn"}, "proctree.py": {"start", "ProcessTree"}}
+FRAME_SITES = {
+    ("run.py", "spawn", "T.start"): "cửa vào duy nhất của khung, nhận danh sách của `child_scope`",
+    ("proctree.py", "start", "ProcessTree"): "dựng cây với cơ chế của hệ điều hành",
+    ("proctree.py", "ProcessTree.__init__", "subprocess.Popen"): "cây đã ghi vào danh sách, trong khối bảo vệ hoàn tác",
+}
+AUX_SITES = {
+    ("run.py", "capture", "subprocess.run"): {"powercfg", "tasklist", "nvidia-smi"},
+    ("provenance.py", "_run", "subprocess.run"): {"git", "rustc", "cargo"},
+    ("proctree.py", "GroupApi.group_size", "subprocess.run"): {"ps"},
+    ("gpulock.py", "run_ps", "subprocess.run"): {"ps"},
+}
+
+
+def _command(call):
+    """Tên lệnh (phần tử đầu, hằng chữ) của đối số argv đầu tiên, hay None."""
+    argv = call.args[0] if call.args else None
+    first = argv.elts[0] if isinstance(argv, ast.List) and argv.elts else None
+    return first.value if isinstance(first, ast.Constant) else None
+
+
+def process_sites(src, file):
+    """`[(tệp, hàm, chỗ tạo, dòng, trong child_scope, lời gọi hay None)]` của mọi chỗ tạo tiến trình, và lời gọi các hàm
+    phụ của `AUX_SITES` (chỗ tạo = `aux <hàm>`)."""
+    found = []
+    helpers = {func for f, func, _ in AUX_SITES if f == file and "." not in func}
+
+    def creator(node):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and \
+                node.attr in CREATORS.get(node.value.id, ()):
+            return f"{node.value.id}.{node.attr}"
+        return None
+
+    def visit(node, scope, managed):
+        where = ".".join(scope)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            # Thân của hàm lồng nhau chạy lúc khác, có thể ngoài phạm vi.
+            scope, managed = [*scope, getattr(node, "name", "<lambda>")], frozenset()
+        elif isinstance(node, ast.With):
+            for item in node.items:
+                visit(item, scope, managed)
+            names = {i.optional_vars.id for i in node.items if isinstance(i.context_expr, ast.Call)
+                     and _call_name(i.context_expr) == "child_scope" and isinstance(i.optional_vars, ast.Name)}
+            for stmt in node.body:
+                visit(stmt, scope, managed | names)
+            return
+        elif isinstance(node, ast.Call):
+            name = creator(node.func)
+            if name is None and isinstance(node.func, ast.Name):
+                if node.func.id in NAME_CREATORS.get(file, ()):
+                    name = node.func.id
+                elif node.func.id in helpers:
+                    name = f"aux {node.func.id}"
+            if name is not None:
+                trees = node.args[1] if len(node.args) > 1 else None
+                inside = name == "spawn" and isinstance(trees, ast.Name) and trees.id in managed
+                found.append((file, where, name, node.lineno, inside, node))
+                for child in [*node.args, *node.keywords]:
+                    visit(child, scope, managed)
+                return
+        elif creator(node) is not None:
+            found.append((file, where, f"tham chiếu {creator(node)}", node.lineno, False, None))
+        elif isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "os", "proctree", "multiprocessing"):
+            found.append((file, where, f"from {node.module} import", node.lineno, False, None))
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name in ("multiprocessing", "pty") or a.name in ("subprocess", "os") and a.asname:
+                    found.append((file, where, f"import {a.name}", node.lineno, False, None))
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope, managed)
+
+    visit(ast.parse(src), [], frozenset())
+    return found
+
+
+def lifecycle_report(sources):
+    """`(vi phạm, mục khung/lệnh phụ đã gặp, số chỗ trong child_scope, số chỗ tạo, số lời gọi hàm phụ)`."""
+    bad, listed, inside_n, total, helper_calls = [], [], 0, 0, 0
+    aux = {func: names for (_, func, _), names in AUX_SITES.items()}
+    for file, src in sources.items():
+        for file_, func, name, line, inside, call in process_sites(src, file):
+            key = (file_, func, name)
+            if name.startswith("aux "):
+                helper_calls += 1
+                ok = _command(call) in aux[name[4:]]
+            else:
+                total += 1
+                inside_n += inside
+                ok = inside or key in FRAME_SITES or key in AUX_SITES
+                if ok and not inside:
+                    listed.append(key)
+                if key in AUX_SITES:
+                    ok = any(k.arg == "timeout" for k in call.keywords)
+                    ok = ok and ("." not in func or _command(call) in AUX_SITES[key])
+            if not ok:
+                bad.append(f"{file_}:{line} {func} {name}")
+    return bad, listed, inside_n, total, helper_calls
+
+
+def lifecycle_sources():
+    sources = {}
+    for file in LIFECYCLE_FILES:
+        with open(os.path.join(HERE, file), encoding="utf-8") as f:
+            sources[file] = f.read()
+    return sources
+
+
+class LifecycleRuleTest(unittest.TestCase):
+    def test_every_process_is_created_in_a_child_scope(self):
+        bad, listed, inside, total, helper_calls = lifecycle_report(lifecycle_sources())
+        self.assertEqual(bad, [], "chỗ tạo tiến trình ngoài `with child_scope(...) as X` + `spawn(argv, X)`")
+        self.assertEqual(sorted(listed), sorted([*FRAME_SITES, *AUX_SITES]), "danh sách trắng phải khớp đúng, không thừa")
+        self.assertEqual((len(FRAME_SITES), len(AUX_SITES)), (3, 4), "danh sách trắng chỉ được NHỎ: đổi số phải có lý do")
+        self.assertEqual(inside, 4, "lần chạy, build, kiểm adapter, tiến trình bận")
+        print(f"\nLIFECYCLE_RULE chỗ_tạo={total} trong_child_scope={inside} khung={len(FRAME_SITES)} "
+              f"lệnh_phụ={len(AUX_SITES)} lời_gọi_hàm_phụ={helper_calls} vi_phạm=0", file=sys.stderr)
+
+    def test_rule_catches_unmanaged_creation(self):
+        sources = lifecycle_sources()
+        cases = [
+            ("run.py", "def _m(trees):\n    spawn(['x'], trees)\n"),
+            ("run.py", "def _m():\n    with child_scope('x') as trees:\n        spawn(['x'], [])\n"),
+            ("run.py", "def _m():\n    with child_scope('x') as trees:\n        pass\n    spawn(['x'], trees)\n"),
+            ("run.py", "def _m():\n    with child_scope('x') as trees:\n        return lambda: spawn(['x'], trees)\n"),
+            ("run.py", "def _m():\n    with open('x') as trees:\n        spawn(['x'], trees)\n"),
+            ("run.py", "def _m():\n    T.start(['x'])\n"),
+            ("run.py", "def _m():\n    return subprocess.Popen(['x'])\n"),
+            ("run.py", "def _m():\n    make = subprocess.Popen\n    return make(['x'])\n"),
+            ("run.py", "from subprocess import Popen\n"),
+            ("run.py", "def _m():\n    return capture([sys.executable, 'run.py', 'spin'])\n"),
+            ("provenance.py", "def _m():\n    return subprocess.check_output(['git'], timeout=1)\n"),
+            ("proctree.py", "def _m():\n    os.system('x')\n"),
+            ("gpulock.py", "def _m():\n    subprocess.run(['ps'], timeout=1)\n"),
+        ]
+        for file, text in cases:
+            with self.subTest(text):
+                bad, _, _, _, _ = lifecycle_report({**sources, file: sources[file] + "\n\n" + text})
+                self.assertEqual(len(bad), 1, bad)
+        for file, old, new in (
+                ("run.py", "], spinners)", "], [])"),
+                ("proctree.py", "timeout=min(timeout, PS_TIMEOUT)", "check=False")):
+            with self.subTest(new):
+                self.assertEqual(sources[file].count(old), 1)
+                bad, _, _, _, _ = lifecycle_report({**sources, file: sources[file].replace(old, new)})
+                self.assertEqual(len(bad), 1, bad)
+        # Lời gọi thứ hai trong một hàm đã có tên ở danh sách trắng không được che: số mục phải khớp đúng.
+        twice = sources["run.py"].replace("        return T.start(argv, trees=trees, **kw)\n",
+                                          "        T.start(argv)\n        return T.start(argv, trees=trees, **kw)\n")
+        _, listed, _, _, _ = lifecycle_report({**sources, "run.py": twice})
+        self.assertNotEqual(sorted(listed), sorted([*FRAME_SITES, *AUX_SITES]))
+
+
 # Đột biến của cơ chế thu hồi: mỗi cái phải làm ít nhất một kiểm của `TREE_CHECKS` sai.
 TREE_MUTANTS = [
     ("proctree.py", "bỏ KILL_ON_JOB_CLOSE",

@@ -330,6 +330,14 @@ trắng có 4 mục, mỗi mục một lý do (`SWALLOW_ALLOWED`: ESRCH và EPER
 một lát chờ của `wait_watched`, quá hạn của `run_child` được ghi vào kết quả); test đếm đúng 4 và tự kiểm bằng đột biến
 (chèn `except OSError: pass` ⇒ đỏ).
 
+**Quy tắc nguồn "một khung vòng đời"** (Codex pathb9rtx-r10; r9 `spawn` trước `try`, r10 `cmd_gauge` thu hồi sau
+`except` cùng một lớp lỗi: chỗ tạo tiến trình không đi qua khung). `test_proctree.LifecycleRuleTest` đọc AST của `run.py`,
+`proctree.py`, `provenance.py`, `gpulock.py` và xếp mọi chỗ tạo tiến trình (`subprocess.*`, `os.system`/`fork`/`exec*`...,
+`spawn`, `T.start`, `ProcessTree`) vào đúng một loại: 4 chỗ là `spawn(argv, X)` trong `with child_scope(...) as X`; 3 chỗ
+là chính khung (`FRAME_SITES`); 4 hàm lệnh phụ (`AUX_SITES`: `run.capture`, `provenance._run`, `gpulock.run_ps`,
+`GroupApi.group_size`) dùng `subprocess.run` có `timeout=`, và mỗi lời gọi chúng phải nêu tên lệnh là hằng trong danh sách
+(`powercfg`, `tasklist`, `nvidia-smi`; `git`, `rustc`, `cargo`; `ps`). Khác đi, hay danh sách thừa/thiếu mục ⇒ đỏ.
+
 | bước | điểm lỗi | bước này lỗi ⇒ tiến trình | handle job (Windows) | báo, mã |
 |---|---|---|---|---|
 | spawn: tạo job | `create` | chưa tạo | chưa có | `TreeError` ⇒ mã 6 |
@@ -732,7 +740,7 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   tạo tiến trình con, tiến trình thật) ⇒ cây đã dừng, KeyboardInterrupt được ném tiếp. Mục 1 của r10: Ctrl+C sau từng
   bước của vòng thước đo (tiến trình thật), và ở MỌI dòng của `run.py`/`proctree.py` mà lượt `gauge` chạy qua
   (`sys.settrace` trên tiến trình giả; hai cơ chế, và khi đang hoàn tác một lần gán job lỗi; in `INTERRUPT_POINTS`) ⇒
-  không còn tiến trình sống.
+  không còn tiến trình sống. Chưa chèn Ctrl+C theo dòng vào lượt `measure`: nó dùng cùng khung, giữ bằng quy tắc nguồn.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,
