@@ -5733,6 +5733,20 @@
           "path": "src/graphics/blur_ref/tests.rs"
         },
         {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Tham chiếu CPU của clip bo góc (WP-CLIP c0, `changes/WP-CLIP.md` 3.2, 3.3; chỉ test, không thuộc API, không gọi mã vẽ của engine).",
+          "doc_items": [],
+          "path": "src/graphics/clip_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của tham chiếu CPU clip bo góc: ca tính tay (T01) và golden `clip_*.png`.",
+          "doc_items": [],
+          "path": "src/graphics/clip_ref/tests.rs"
+        },
+        {
           "class": "production",
           "declared": true,
           "doc": "Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`).",
@@ -6365,7 +6379,7 @@
             "tests": 20
           }
         ],
-        "unit": 243
+        "unit": 246
       },
       "used_by": [
         "display_list",
@@ -11566,7 +11580,7 @@
       ]
     }
   ],
-  "src_tests": 1356,
+  "src_tests": 1359,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
