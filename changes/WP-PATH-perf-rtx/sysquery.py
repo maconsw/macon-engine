@@ -19,8 +19,8 @@ Lệnh tay (mục 7, bước 5 và 6), thay cho lệnh PowerShell mà "không in
 
     python sysquery.py tree|fake
 
-in mỗi tiến trình còn sót một dòng `LEFTOVER pid=... cmd=...`, mỗi tiến trình KHÔNG RÕ một dòng `LEFTOVER_UNREADABLE
-pid=... name=...`, rồi ĐÚNG một dòng `LEFTOVER_ALL none|found|unknown ...`. Mã thoát: 0 không còn, 1 còn sót, 2 không xác
+in mỗi tiến trình còn sót một dòng `LEFTOVER pid=... cmd=...` (dòng lệnh đã che, `brief`), mỗi tiến trình KHÔNG RÕ
+một dòng `LEFTOVER_UNREADABLE pid=... name=...`, rồi ĐÚNG một dòng `LEFTOVER_ALL none|found|unknown ...`. Mã thoát: 0 không còn, 1 còn sót, 2 không xác
 minh được. `started=`/`ended=` của dòng này là giờ UTC ngay trước và ngay sau truy vấn: parser đòi truy vấn bắt đầu sau khi
 các kiểm của bước 6 xong, và xong trước khi lượt đo bắt đầu [tree.gate].
 
@@ -68,6 +68,23 @@ exit 0
 """
 
 
+# Phần của dòng lệnh được in nguyên (`brief`): shell, trình thông dịch Python, `timeout`, và tên tệp `.py`/`.sh`/`.exe`.
+_SHOWN = re.compile(r"(?:ba|da)?sh|python[0-9.]*|timeout|[A-Za-z0-9_.+-]+\.(?:py|sh|exe)", re.IGNORECASE)
+
+
+def brief(cmd, keep=()):
+    """Dòng lệnh rút gọn để in ra log (log được lưu và gửi đi): mỗi phần tách theo khoảng trắng chỉ còn TÊN tệp (không đường
+    dẫn) nếu thuộc `_SHOWN`, dấu của lần kiểm (`MARKERS`) nếu có, hay nguyên chữ nếu thuộc `keep` (tên lượt); mọi phần khác
+    thành `*`. Danh sách cho phép, không phải danh sách cấm: đối số lạ (mật khẩu, khoá, thư mục cá nhân) không bao giờ lọt.
+    Chỉ để in: mọi phép kiểm dùng dòng lệnh gốc."""
+    out = []
+    for token in cmd.split():
+        base = re.split(r"[\\/]", token.strip("\"'"))[-1]
+        mark = re.search(r"rtx-tree-[0-9A-Za-z]*|fake_frame_report\.py", token)
+        out.append(token if token in keep else mark.group(0) if mark else base if _SHOWN.fullmatch(base) else "*")
+    return " ".join(out)[:300]
+
+
 class QueryError(Exception):
     """Truy vấn không chứng minh được là đã thành công: KHÔNG có câu trả lời (không phải "không có tiến trình nào")."""
 
@@ -113,7 +130,7 @@ def _posix_table(text):
     for line in _lines(text):
         m = _POSIX_ROW.fullmatch(line)
         if not m:
-            raise QueryError(f"ps: dòng sai dạng {line[:200]!r}")
+            raise QueryError(f"ps: dòng sai dạng ({len(line)} ký tự): {brief(line)!r}")
         table[int(m.group(1))] = (m.group(2), (m.group(3) or "").strip() or None)
     # Zombie đã thoát: bỏ SAU khi đọc đủ bảng.
     return {pid: (None, cmd) for pid, (stat, cmd) in table.items() if not stat.startswith("Z")}
@@ -127,14 +144,14 @@ def _cim_table(text):
     *rows, last = _lines(text)
     end = _CIM_END.fullmatch(last)
     if not end or int(end.group(1)) != len(rows):
-        raise QueryError(f"powershell: dòng cuối {last[:200]!r} không xác nhận đủ {len(rows)} dòng")
+        raise QueryError(f"powershell: dòng cuối {brief(last)!r} không xác nhận đủ {len(rows)} dòng")
     table = {}
     for line in rows:
         m = _CIM_ROW.fullmatch(line)
         try:
             table[int(m.group(1))] = (_b64(m.group(2)), _b64(m.group(3)))
         except (AttributeError, binascii.Error) as e:
-            raise QueryError(f"powershell: dòng sai dạng {line[:200]!r}") from e
+            raise QueryError(f"powershell: dòng sai dạng ({len(line)} ký tự): {brief(line)!r}") from e
     return table
 
 
@@ -197,7 +214,7 @@ def main(argv):
     ended = K.utc_now()
     left, unclear = search(table, marker)
     for pid, cmd in sorted(left.items()):
-        print(f"LEFTOVER pid={pid} cmd={cmd[:300]!r}")
+        print(f"LEFTOVER pid={pid} cmd={brief(cmd)!r}")
     for pid, name in sorted(unclear.items()):
         print(f"LEFTOVER_UNREADABLE pid={pid} name={name!r}")
     unreadable = sum(cmd is None for _, cmd in table.values())

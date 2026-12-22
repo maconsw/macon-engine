@@ -284,6 +284,11 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
   của `ps -e -f`, `ps -e -l` (MSYS) là pid MSYS; `os.getpid()` của Python là pid Windows (cột WINPID của `ps -e -l`).
   Driver đổi pid Windows của nó sang pid MSYS (`gpulock.msys_pid`), rồi đi chuỗi PPID và đọc dòng lệnh ở `ps -e -f`.
   Trên POSIX chỉ có một không gian (`ps -A -ww -o pid=,ppid=,args=`).
+- **Dòng lệnh của tiến trình in ra log được che** (`sysquery.brief`, danh sách cho phép): chỉ còn tên shell, Python, `timeout`,
+  tên tệp `.py`/`.sh`/`.exe` không kèm thư mục, dấu của lần kiểm và tên lượt; mọi phần khác thành `*`. Áp dụng cho `LOCK_STATUS
+  chain`, lý do `not_gpu_run`, `LEFTOVER ... cmd=` và thông báo dòng sai dạng của truy vấn. Phép kiểm dùng dòng lệnh gốc.
+  KHÔNG che: đường dẫn của chính lượt đo (`argv=`, `target_dir=`, `host=` trong log thô, đường dẫn khoá): xem log trước khi
+  gửi ra ngoài.
 - **Thu hồi cả cây tiến trình** (mục 1, 2 của Codex pathb9rtx-r6; `proctree.py`, chi tiết ở docstring của nó). Cơ chế
   cũ (r5: chụp bảng tiến trình, liệt kê pid của cây, dừng và kiểm theo TỪNG pid) đã bị bỏ hẳn vì sai về cấu trúc: tiến
   trình trung gian đã thoát làm mất dấu hậu duệ của nó (Codex tái hiện cây `10 → 11 → 12`, 11 đã thoát: chỉ thấy
@@ -659,7 +664,7 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   MACON_GPU_LOCK=<pm>/gpu.lock MACON_GPU_LOCK_TAG="gpu-x 00:00:00 pid=1" python changes/WP-PATH-perf-rtx/run.py lock-status; echo "mã=$?"
 
   # 2. Trong gpu-run.sh thật. Đúng: log có `LOCK_STATUS code=ok`, `ps_pid` khác `None`, một dòng `LOCK_STATUS chain`
-  #    chứa `gpu-run.sh <worktree> pathb9-rtx-lockcheck`, và `GPU_EXIT=0`.
+  #    chứa `gpu-run.sh * pathb9-rtx-lockcheck` (đường dẫn và đối số khác được che bằng `*`), và `GPU_EXIT=0`.
   bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-lockcheck "python changes/WP-PATH-perf-rtx/run.py lock-status" 300
   cat <gpu-logs>/gpu-pathb9-rtx-lockcheck.log
 
@@ -810,7 +815,7 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   bước của vòng thước đo (tiến trình thật), và ở MỌI dòng của `run.py`/`proctree.py` mà lượt `gauge` chạy qua
   (`sys.settrace` trên tiến trình giả; hai cơ chế, và khi đang hoàn tác một lần gán job lỗi; in `INTERRUPT_POINTS`) ⇒
   không còn tiến trình sống. Chưa chèn Ctrl+C theo dòng vào lượt `measure`: nó dùng cùng khung, giữ bằng quy tắc nguồn.
-- `test_sysquery.py` (mục 3.3, truy vấn trạng thái bằng lệnh ngoài): 14 ca hỏi × 8 dạng lỗi (không chạy được, quá hạn, mã
+- `test_sysquery.py` (mục 3.3, truy vấn trạng thái bằng lệnh ngoài; dòng lệnh in ra đã che): 14 ca hỏi × 8 dạng lỗi (không chạy được, quá hạn, mã
   khác 0 có và không có stdout, stderr, stdout rỗng, chỉ khoảng trắng, đầu ra cụt) tiêm ở `subprocess.run`, mỗi ca phải cho
   đúng kết quả "không chắc" của nó, và phải trả lời đúng khi không lỗi; 16 bảng mã 0 thiếu dấu hiệu dương hay sai dạng; các
   dạng lỗi của `ask` với tiến trình con thật; một tiến trình thật còn sống rồi đã chết. 20 đột biến phải bị bắt. Trên Windows

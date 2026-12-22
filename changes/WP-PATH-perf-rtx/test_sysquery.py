@@ -326,6 +326,39 @@ class QueryTest(unittest.TestCase):
                 with self.subTest(text):
                     self.assertEqual(outcome(lambda: TP.read_pids(path), AssertionError), want or UNCERTAIN)
 
+    def test_printed_command_lines_are_masked(self):
+        secret = ["hunter2", "Nguyen", "/home/ai", "C:\\Users", "D:/du-an", "token"]
+        for cmd, keep, want in [
+                ("bash /home/ai/pm/gpu-run.sh /home/ai/wt p1 token=hunter2", ("p1",), "bash gpu-run.sh * p1 *"),
+                ('"C:\\Users\\Nguyen Van\\Python\\python.exe" D:/du-an/x.py --token hunter2', (), "* python.exe x.py * *"),
+                (f"python3.10 -c import time {MARK} /home/ai/pid", (), f"python3.10 * * * {MARK} *"),
+                (f"/home/ai/{MARK}/hunter2", (), MARK),
+                ("https://ai:hunter2@may.sh", (), "*"),
+                ("--file=hunter2.sh", (), "*"),
+                ("", (), "")]:
+            with self.subTest(cmd):
+                got = Q.brief(cmd, keep)
+                self.assertEqual(got, want)
+                self.assertFalse([s for s in secret if s in got])
+        # Mọi đường in của kit: tiến trình còn sót, dòng sai dạng, chuỗi tổ tiên và lý do từ chối của khoá.
+        left = f"0 {PY} {b64('python /home/ai/x.py hunter2 ' + MARK)}\r\n"
+        with answering(lambda argv: done(argv, CIM_OUT.replace(CIM_ROWS[0], left).encode("utf-8"))), \
+                mock.patch.object(Q, "WINDOWS", True), contextlib.redirect_stdout(io.StringIO()) as out:
+            Q.main(["tree"])
+        self.assertIn(f"LEFTOVER pid=0 cmd='python x.py * {MARK}'\n", out.getvalue())
+        with self.assertRaises(Q.QueryError) as bad:
+            Q._posix_table("x /home/ai/hunter2\n")
+        table = G.Table({5: (1, "bash /home/ai/gpu-run.sh.bak hunter2"), ME: (5, "python /home/ai/run.py hunter2")}, ME)
+        tag = "gpu-p1 10:00:00 pid=5"
+        with mock.patch.object(G, "process_table", lambda: table), mock.patch.object(G, "read_lock", lambda path: tag), \
+                mock.patch.object(G, "ps_pid", lambda pid: pid):
+            verdict = G.verify("gpu.lock", tag)
+            chain = "\n".join(G.describe("gpu.lock", tag))
+        self.assertEqual(verdict.code, G.NOT_GPU_RUN)
+        self.assertIn("cmd='python run.py *'", chain)
+        for text in (out.getvalue(), str(bad.exception), verdict.text, chain):
+            self.assertNotRegex(text, "hunter2|/home/ai")
+
     def test_leftover_command(self):
         clean = CIM_OUT.replace(CIM_ROWS[2], f"{CHILD} {b64('svchost.exe')} -\r\n")
         with answering(lambda argv: done(argv, clean.encode("utf-8"))), mock.patch.object(Q, "WINDOWS", True):
@@ -352,7 +385,7 @@ MUTANTS = [
      '        raise QueryError(f"{name}: {type(e).__name__}: {e}") from e\n', '        return "\\n"\n'),
     ("sysquery.py", "bỏ dấu hiệu dương (tiến trình đang hỏi)", "    if os.getpid() not in table:\n", "    if False:\n"),
     ("sysquery.py", "bỏ so số đếm của PowerShell", " or int(end.group(1)) != len(rows):\n", ":\n"),
-    ("sysquery.py", "bỏ dòng sai dạng của ps", '            raise QueryError(f"ps: dòng sai dạng {line[:200]!r}")\n',
+    ("sysquery.py", "bỏ dòng sai dạng của ps", '            raise QueryError(f"ps: dòng sai dạng ({len(line)} ký tự): {brief(line)!r}")\n',
      "            continue\n"),
     ("sysquery.py", "không đọc được dòng lệnh thành đã chết", "    if cmd is None:\n        raise",
      "    if cmd is None:\n        return False\n        raise"),

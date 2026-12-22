@@ -185,11 +185,14 @@ def ancestors(table, limit=32):
 
 def describe(path, tag):
     """Dòng chữ cho kiểm tay (`run.py lock-status`): pid của driver ở hai không gian, khoá, chuỗi tổ tiên kèm dòng
-    lệnh. Chỉ in, không phải một lần kiểm (lần kiểm là `Guard.check`)."""
+    lệnh đã che (`sysquery.brief`: tên chương trình, script và tên lượt, còn lại là `*`). Chỉ in, không phải
+    một lần kiểm (lần kiểm là `Guard.check`)."""
     table = process_table()
+    m = TAG.fullmatch(tag or "")
+    keep = m.groups()[:1] if m else ()
     lines = [f"os_pid={os.getpid()} ps_pid={ps_pid(os.getpid())} me={table.me if table else None} lock={path!r} "
              f"tag={tag!r}"]
-    return lines + [f"chain pid={pid} cmd={cmd[:160]!r}" for pid, cmd in ancestors(table)]
+    return lines + [f"chain pid={pid} cmd={Q.brief(cmd, keep)!r}" for pid, cmd in ancestors(table)]
 
 
 def _base(token):
@@ -239,7 +242,7 @@ def verify(path, tag):
         p = procs[p][0]
     if not is_gpu_run(procs[pid][1], name):
         return Verdict(NOT_GPU_RUN, f"tổ tiên pid={pid} không phải `gpu-run.sh <worktree> {name}` (dòng lệnh "
-                                    f"{procs[pid][1][:200]!r})", content)
+                                    f"{Q.brief(procs[pid][1], (name,))!r})", content)
     content = read_lock(path)
     return _content_problem(path, tag, content) or Verdict(None, "", content)
 
