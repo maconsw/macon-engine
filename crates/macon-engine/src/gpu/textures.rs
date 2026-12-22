@@ -256,6 +256,15 @@ impl TextureStore {
         }
     }
 
+    /// Kết quả của một lời gọi tạo, cập nhật hay chờ GPU. Lỗi mà device đã mất (kể cả mất **giữa** lời gọi) thì ghi
+    /// nhận ngay ở đây (L3): byte chờ không ở lại tới lời gọi sau.
+    fn noting_loss<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        if result.is_err() && self.device_lost() {
+            self.note_lost();
+        }
+        result
+    }
+
     /// Ngân sách của sổ cho lời gọi này: phần ngân sách bộ vẽ chưa dùng bởi tài nguyên khác.
     fn fit_budget(&mut self, budget: ResourceBudget) {
         self.ledger.set_budget(budget);
@@ -302,16 +311,15 @@ impl TextureStore {
             // Chính lần rút có thể là chỗ thấy mất device: báo nó, không báo `Budget`.
             self.check_health()?;
         }
-        let op = match self.try_create(device, queue, image) {
+        let made = match self.try_create(device, queue, image) {
             // Byte của texture đã huỷ chỉ về khi GPU xong: chờ một lần rồi thử lại, chỉ khi việc đó
             // làm yêu cầu vừa ngân sách.
-            Err(Error::Budget(_)) if self.reclaim_would_fit(image) => {
-                self.reclaim(device, queue)?;
-                self.try_create(device, queue, image)
-            }
+            Err(Error::Budget(_)) if self.reclaim_would_fit(image) => self
+                .reclaim(device, queue)
+                .and_then(|_| self.try_create(device, queue, image)),
             other => other,
-        }?;
-        Ok(op.texture())
+        };
+        self.noting_loss(made).map(TextureOp::texture)
     }
 
     /// Lấy lại byte của texture đã huỷ có làm `image` vừa ngân sách không: đang thiếu ngân sách GPU,
@@ -365,7 +373,8 @@ impl TextureStore {
             if !self.marks.waiting(&self.ledger) {
                 return;
             }
-            poll_progress(device, &self.health);
+            // Lỗi duy nhất đáng kể là mất device, đọc ngay dưới đây.
+            let _ = poll_checked(device, &self.health, wgpu::PollType::Poll);
         }
         if self.device_lost() {
             self.note_lost();
@@ -386,7 +395,8 @@ impl TextureStore {
             return Ok(false);
         }
         self.check_health()?;
-        wait_idle(device, queue, &self.health)?;
+        let waited = wait_idle(device, queue, &self.health);
+        self.noting_loss(waited)?;
         self.marks.issue();
         self.gpu_idle();
         Ok(true)
@@ -407,6 +417,7 @@ impl TextureStore {
         let op = self
             .textures
             .create(&mut self.ledger, &NoPins, image, |bytes| {
+                fault::hit(fault::Point::Prepare, device);
                 if let Some(message) = health.lost_message() {
                     return Err(lost(&message));
                 }
@@ -455,7 +466,7 @@ impl TextureStore {
         let health = &self.health;
         let over_cap = self.marks.over_cap(incoming);
         let marks = &mut self.marks;
-        let op = self.textures.update(
+        let updated = self.textures.update(
             &mut self.ledger,
             &NoPins,
             texture,
@@ -463,10 +474,13 @@ impl TextureStore {
             image,
             // Giai đoạn có thể lỗi: không nhận phần GPU; đọc sức khoẻ device, rồi đẩy upload chờ
             // submit nếu lần ghi này làm chúng vượt trần (hết hạn chờ ⇒ `Budget`, không gì đổi).
-            |_, _| match health.lost_message() {
-                Some(message) => Err(lost(&message)),
-                None if over_cap => wait_idle(device, queue, health).map(|()| true),
-                None => Ok(false),
+            |_, _| {
+                fault::hit(fault::Point::Prepare, device);
+                match health.lost_message() {
+                    Some(message) => Err(lost(&message)),
+                    None if over_cap => wait_idle(device, queue, health).map(|()| true),
+                    None => Ok(false),
+                }
             },
             |gpu, region, bytes, flushed| {
                 waited = flushed;
@@ -479,7 +493,8 @@ impl TextureStore {
                 fault::scope(fault::Point::ApplyAfterWrite, &mut errors);
                 scope = Some(errors);
             },
-        )?;
+        );
+        let op = self.noting_loss(updated)?;
         if waited {
             self.gpu_idle();
         }
@@ -520,6 +535,12 @@ impl TextureStore {
             return Err(lost(&message));
         }
         self.textures.info(texture)
+    }
+
+    /// Chờ GPU xong mọi việc đã gửi, không hạn (lượt đọc ảnh của offscreen). Không submit, không báo sổ. Mất device trong
+    /// lúc chờ ⇒ `Error::DeviceLost`.
+    pub(crate) fn wait_submitted(&self, device: &wgpu::Device) -> Result<(), Error> {
+        poll_checked(device, &self.health, wgpu::PollType::wait_indefinitely())
     }
 
     /// Phân giải kết quả GPU của mọi thao tác đã nhận (mất device ⇒ `DeviceLost` cho các kết quả còn `Ok`).
@@ -758,18 +779,26 @@ fn make_room_for_upload(
     Ok(true)
 }
 
-/// `poll` không chờ: chạy callback của các submit đã xong. Khi driver báo mất device ngay trong lời gọi này (Vulkan đọc fence),
-/// wgpu 31 gọi callback mất device rồi **panic** thay vì trả `Err` (`handle_error_fatal` trong `Device::poll`); đường cửa sổ gọi
-/// hàm này trước mọi việc khác của khung, nên panic đó phải thành mất device đã ghi nhận. Panic khi device còn sống thì ném tiếp.
-fn poll_progress(device: &wgpu::Device, health: &GpuHealth) {
+/// `Device::poll` mà mất device là lỗi, không phải panic (issue #250). Khi driver báo mất device ngay trong lời gọi này
+/// (Vulkan đọc hay chờ fence), wgpu 31 gọi callback mất device rồi **panic** thay vì trả `Err` (`handle_error_fatal` trong
+/// `Device::poll`). Panic khi device còn sống thì ném tiếp. Ứng dụng build `panic = "abort"` vẫn sập ở đó, và panic hook vẫn chạy.
+fn poll_checked(
+    device: &wgpu::Device,
+    health: &GpuHealth,
+    how: wgpu::PollType,
+) -> Result<(), Error> {
     let polled = catch_unwind(AssertUnwindSafe(|| {
-        let _ = device.poll(wgpu::PollType::Poll);
+        let polled = device.poll(how);
         fault::hit(fault::Point::Poll, device);
+        polled
     }));
-    if let Err(panic) = polled
-        && !health.is_lost()
-    {
-        resume_unwind(panic);
+    match polled {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(wait_error(&e, health.lost_message())),
+        Err(panic) => match health.lost_message() {
+            Some(reason) => Err(lost(&reason)),
+            None => resume_unwind(panic),
+        },
     }
 }
 
@@ -781,13 +810,11 @@ const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// [`GPU_WAIT_LIMIT`]. Không xong ⇒ [`wait_error`].
 fn wait_idle(device: &wgpu::Device, queue: &wgpu::Queue, health: &GpuHealth) -> Result<(), Error> {
     queue.submit([]);
-    match device.poll(wgpu::PollType::Wait {
+    let how = wgpu::PollType::Wait {
         submission_index: None,
         timeout: Some(GPU_WAIT_LIMIT),
-    }) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(wait_error(&e, health.lost_message())),
-    }
+    };
+    poll_checked(device, health, how)
 }
 
 /// Lỗi của một lần chờ GPU không xong. Device đã mất (`lost`, kể cả ghi nhận trong lúc chờ) ⇒ `Error::DeviceLost`; hết
@@ -810,11 +837,13 @@ mod fault {
     /// Chỗ tiêm.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum Point {
+        /// Đầu bước cuối còn có thể lỗi của lần tạo hay cập nhật, ngay trước khi đọc sức khoẻ device.
+        Prepare,
         /// Trong `make`, sau khi tạo đối tượng, trước khi ghi.
         Make,
         /// Trong `apply`, sau khi ghi.
         ApplyAfterWrite,
-        /// Ngay sau `poll` không chờ của lần rút tiến độ, chỗ wgpu panic khi mất device.
+        /// Ngay sau `poll` của `poll_checked` (rút tiến độ hay chờ GPU), chỗ wgpu panic khi mất device.
         Poll,
     }
 
@@ -826,6 +855,8 @@ mod fault {
         Validation,
         /// Panic (unwind không in thông điệp).
         Panic,
+        /// Huỷ device rồi chờ callback mất device của nó: device mất **giữa** lời gọi.
+        DeviceLost,
         /// Kết quả error scope của thao tác báo hết bộ nhớ (Codex wpt2-r2 #3): đi qua đúng đường
         /// phân loại và công bố của lỗi OOM thật, tất định trên mọi adapter.
         OutOfMemory,
@@ -870,6 +901,13 @@ mod fault {
                 });
             }
             Fault::Panic => std::panic::resume_unwind(Box::new("injected GPU-side panic")),
+            Fault::DeviceLost => {
+                device.destroy();
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(super::GPU_WAIT_LIMIT),
+                });
+            }
             Fault::OutOfMemory => unreachable!("left armed for `scope`"),
         }
     }

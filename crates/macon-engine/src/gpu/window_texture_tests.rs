@@ -445,6 +445,39 @@ fn create_reports_a_device_loss_found_while_draining() {
     assert_eq!(gpu.textures.upload_pending(), 0, "the loss is noted");
 }
 
+/// L3, issue #250: device mất **giữa** lời gọi (ở bước cuối còn có thể lỗi, hay trong lúc chờ GPU, chỗ wgpu panic) thì chính lời
+/// gọi đó trả `DeviceLost` và ghi nhận: byte chờ về 0 ngay, không đợi lời gọi sau.
+#[test]
+fn device_loss_inside_a_call_is_noted_by_that_call() {
+    let _gpu = crate::gpu::test_gpu();
+    let img = image(2, [1, 2, 3, 255]);
+    for op in ["create", "update", "wait"] {
+        let Some(mut gpu) = window() else { return };
+        let kept = gpu.create_texture(&img).expect("accepted");
+        let gone = gpu.create_texture(&img).expect("accepted");
+        gpu.destroy_texture(gone).expect("live");
+        assert_eq!(gpu.textures.ledger().pending_release(), 16);
+        let result = if op == "wait" {
+            gpu.core.device.destroy();
+            assert!(!gpu.textures.device_lost(), "nobody knows yet");
+            arm_fault(FaultPoint::Poll, Fault::Panic);
+            gpu.reclaim_textures().map(drop)
+        } else {
+            arm_fault(FaultPoint::Prepare, Fault::DeviceLost);
+            if op == "create" {
+                gpu.create_texture(&img).map(drop)
+            } else {
+                gpu.update_texture(kept, (0, 0), &img)
+            }
+        };
+        assert!(
+            matches!(result, Err(Error::DeviceLost(_))),
+            "{op}: {result:?}"
+        );
+        assert_eq!(store_state(&gpu), (16, 0, 0, 0), "{op}: noted");
+    }
+}
+
 /// T17 (V24, B1, U1): lần thử vẽ bị bỏ trước submit không cấp mốc: byte chờ hai loại ở nguyên dù GPU rảnh.
 #[test]
 fn dropped_attempt_keeps_texture_bytes_waiting() {

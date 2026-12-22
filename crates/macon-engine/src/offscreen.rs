@@ -40,6 +40,8 @@ thread_local! {
     /// Móc test: adapter của bộ vẽ tạo trên luồng này coi như không có 4 mẫu ở định dạng đích (mọi adapter thật có:
     /// WebGPU bảo đảm cho `Rgba8UnormSrgb`).
     static NO_MSAA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Móc test: device của bộ vẽ tạo kế tiếp trên luồng này mất ngay trước khi `new` trả về.
+    static LOSE_NEW_DEVICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Cờ khả năng của định dạng đích trên `adapter` (dưới móc test `NO_MSAA`: không có 4 mẫu).
@@ -287,6 +289,7 @@ impl OffscreenRenderer {
     /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp, và luôn như vậy trên `wasm32` (chưa hỗ
     /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng). `Error::Unsupported` nếu cấu hình là
     /// [`Msaa::X4`] mà adapter không vẽ được 4 mẫu ở định dạng của ảnh (thông báo nêu tên adapter và định dạng).
+    /// `Error::DeviceLost` nếu thiết bị GPU mất trong lúc tạo.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
         // `block_on` không chạy được trên web: báo lỗi thay vì panic. `cfg!` để phần dưới vẫn được biên dịch.
         if cfg!(target_arch = "wasm32") {
@@ -325,6 +328,13 @@ impl OffscreenRenderer {
             .set_enabled(config.retained_target)
             .map_err(|e| Error::Budget(e.to_string()))?;
         gpu.create_benchmark_timer();
+        #[cfg(test)]
+        if LOSE_NEW_DEVICE.with(|f| f.replace(false)) {
+            gpu.core.device.destroy();
+            let _ = gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        // Mất device lúc tạo không thành lỗi của lệnh nào, chỉ vào callback: đừng trả một bộ vẽ đã chết (ADR 0013 QĐ-9).
+        gpu.check_device()?;
         Ok(Self {
             gpu: Serialized(Some(gpu)),
             adapter_name,
@@ -921,11 +931,7 @@ impl OffscreenRenderer {
                 // Bên nhận luôn còn sống tới khi recv trả về; lỗi gửi chỉ xảy ra khi đã bỏ cuộc.
                 let _ = sender.send(result);
             });
-        self.gpu
-            .core
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Device(e.to_string()))?;
+        self.gpu.textures.wait_submitted(&self.gpu.core.device)?;
         receiver
             .recv()
             .map_err(|e| Error::Device(e.to_string()))?

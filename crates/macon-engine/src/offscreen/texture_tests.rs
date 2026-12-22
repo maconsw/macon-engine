@@ -518,6 +518,28 @@ fn offscreen_texture_device_loss_contract() {
     assert_eq!((s.used, s.live, s.open_grants), (0, 0, 0));
 }
 
+/// Issue #250: device mất mà chưa ai biết, `poll` lúc chờ đọc ảnh là chỗ đầu tiên thấy, và wgpu panic ở đó: `render` trả
+/// `DeviceLost`. Bộ vẽ có device mất ngay lúc tạo thì `new` báo lỗi, không trả một bộ vẽ đã chết.
+#[test]
+fn offscreen_device_loss_while_waiting_or_creating_is_an_error() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    frame(&mut r);
+    {
+        let _gpu = lock_gpu();
+        r.gpu.core.device.destroy();
+    }
+    assert!(!r.gpu.textures.device_lost(), "nobody knows yet");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let list = DisplayList::new();
+    let drawn = r.render(&list, Size::new(4.0, 4.0), 1.0, Color::BLACK, None);
+    assert!(matches!(drawn, Err(Error::DeviceLost(_))), "{drawn:?}");
+    drop(r);
+    LOSE_NEW_DEVICE.with(|f| f.set(true));
+    let made = OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true));
+    assert!(matches!(made.err(), Some(Error::DeviceLost(_))));
+}
+
 /// Kiểm (A): 1.000 vòng tạo/huỷ (ảnh đục và có alpha, `Pending` và `Ready`) với ngân sách chỉ đủ bốn
 /// texture (một lần vẽ 4×4 cần thêm 1.088 byte): byte của texture đã huỷ về khi GPU rảnh (tạo bị từ chối thì kho chờ GPU một lần rồi thử
 /// lại); cuối cùng sổ về 0 byte và `gpu_bytes_held` về đúng mức ban đầu.

@@ -387,7 +387,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:175`): `new` L176, `ensure_pipelines` L232, `color_atlas_bytes` L261, `color_bind_group` L269, `glyphs_dropped` L273, `glyphs_unsupported` L277, `texts_skipped` L281, `uploaded_bytes` L286, `set_counters` L290, `cache_entries` L296, `reset_if_overflowed` L301, `distrust` L324, `overflowed` L331, `fill_atlas` L338 (test-only), `queue_text` L350
   - `SubmitMarks` (`src/gpu/textures.rs:105`): `next` L107, `issue` L112, `cell` L118, `add_upload` L123, `waiting` L150, `drain` L155, `device_lost` L168, `upload_total` L176 (test-only)
-  - `TextureStore` (`src/gpu/textures.rs:192`): `new` L194, `bytes` L209, `max_dimension` L214, `device_lost` L219, `lost_message` L224, `simulate_device_lost` L230 (test-only), `health` L236 (test-only), `create` L290, `note_submit` L350, `drain_progress` L363, `reclaim` L380, `update` L437, `destroy` L494, `info` L518, `settle` L528, `take_damage` L545, `report_mark` L551, `next_report` L557, `gpu_idle` L563, `upload_pending` L574 (test-only), `idle_count` L580 (test-only), `gpu_texture` L586 (test-only), `status` L592 (test-only), `revision` L601 (test-only), `len` L607 (test-only), `ledger` L613 (test-only), `metadata_len` L620 (test-only)
+  - `TextureStore` (`src/gpu/textures.rs:192`): `new` L194, `bytes` L209, `max_dimension` L214, `device_lost` L219, `lost_message` L224, `simulate_device_lost` L230 (test-only), `health` L236 (test-only), `create` L299, `note_submit` L358, `drain_progress` L371, `reclaim` L389, `update` L448, `destroy` L509, `info` L533, `wait_submitted` L542, `settle` L549, `take_damage` L566, `report_mark` L572, `next_report` L578, `gpu_idle` L584, `upload_pending` L595 (test-only), `idle_count` L601 (test-only), `gpu_texture` L607 (test-only), `status` L613 (test-only), `revision` L622 (test-only), `len` L628 (test-only), `ledger` L634 (test-only), `metadata_len` L641 (test-only)
   - `GpuTimer` (`src/gpu/timer.rs:70`): `new` L73, `reserve` L96, `distrust` L112, `next_pass` L119, `writes` L127, `rewind` L136, `resolve` L142, `collect` L164, `take_total_ns` L201
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L182, `draw` L232, `resolve` L264
 - `impl Trait for Type`:
@@ -405,7 +405,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 410
+- Test đơn vị trong module (`#[test]`): 411
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -551,18 +551,18 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen/submit_tests.rs` (test-only): Số lần gửi lệnh lên queue của một lần thử offscreen (WP-RT1 b1–b3, bảng 3.6, bất biến S-1): bộ đếm nội bộ `FrameWork::submits`, đếm ở `Gpu::submit_frame`. Từ b3 mọi việc của một lần thử (mọi pass, chép `R`, resolve timestamp của profiler và của timer cũ, chép ảnh về) nằm trong một encoder, một submit; lần vẽ bị bỏ vì atlas đầy không submit. Mỗi trường hợp in một dòng `MEASURED rt1 submits` để số đo vào được `changes/WP-RT1.md` mục 11.
   - `src/offscreen/texture_tests.rs` (test-only): Texture của ứng dụng trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): V4, V5, V6 của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ, 100.000 vòng tạo/huỷ không vẽ. Bảng: `changes/WP-T2.md` mục 1.
 - API (mục `pub` cấp tệp gốc `src/offscreen.rs`):
-  - struct: `Image` [L225](../crates/macon-engine/src/offscreen.rs#L225), `OffscreenConfig` [L117](../crates/macon-engine/src/offscreen.rs#L117), `OffscreenRenderer` [L275](../crates/macon-engine/src/offscreen.rs#L275)
+  - struct: `Image` [L227](../crates/macon-engine/src/offscreen.rs#L227), `OffscreenConfig` [L119](../crates/macon-engine/src/offscreen.rs#L119), `OffscreenRenderer` [L277](../crates/macon-engine/src/offscreen.rs#L277)
 - Phương thức (`impl Type`):
-  - `OffscreenConfig` (`src/offscreen.rs:130`): `new` L142, `with_prefer_software` L153, `with_profile_level` L171, `with_retained_target` L198, `with_msaa` L215
-  - `Image` (`src/offscreen.rs:234`): `pixel` L236, `max_channel_diff` L251, `write_png` L263
-  - `OffscreenRenderer` (`src/offscreen.rs:286`): `new` L290, `set_profile_level` L368, `last_frame_stats` L375, `resource_stats` L380, `set_gpu_timing` L387, `take_gpu_time_ns` L398, `adapter_name` L403, `render` L426, `set_budget` L659, `create_texture` L697, `update_texture` L713, `destroy_texture` L726, `texture_info` L733, `max_texture_dimension` L738
+  - `OffscreenConfig` (`src/offscreen.rs:132`): `new` L144, `with_prefer_software` L155, `with_profile_level` L173, `with_retained_target` L200, `with_msaa` L217
+  - `Image` (`src/offscreen.rs:236`): `pixel` L238, `max_channel_diff` L253, `write_png` L265
+  - `OffscreenRenderer` (`src/offscreen.rs:288`): `new` L293, `set_profile_level` L378, `last_frame_stats` L385, `resource_stats` L390, `set_gpu_timing` L397, `take_gpu_time_ns` L408, `adapter_name` L413, `render` L436, `set_budget` L669, `create_texture` L707, `update_texture` L723, `destroy_texture` L736, `texture_info` L743, `max_texture_dimension` L748
 - `impl Trait for Type`:
-  - `std::ops::Deref for Serialized` (`src/offscreen.rs:85`): `deref`
-  - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:92`): `deref_mut`
-  - `Drop for Serialized` (`src/offscreen.rs:98`): `drop`
+  - `std::ops::Deref for Serialized` (`src/offscreen.rs:87`): `deref`
+  - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:94`): `deref_mut`
+  - `Drop for Serialized` (`src/offscreen.rs:100`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 251
+- Test đơn vị trong module (`#[test]`): 252
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
