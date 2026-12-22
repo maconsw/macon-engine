@@ -9,9 +9,12 @@
 //! - Mỗi `--report` giây in: số khung, khung/giây, số lần `Resized`, kết quả khung khác thường (không present, thử lại,
 //!   hết tài nguyên, lỗi GPU), RSS (MiB), `gpu_bytes_held`, số mục cache glyph.
 //! - Kết thúc đo RSS MỚI ngay trong vòng lặp, khi cửa sổ và bộ vẽ còn sống, rồi so với RSS sau 20% thời gian đầu.
-//! - Thoát mã 1 khi: RSS tăng hơn `--max-growth-mib`; có khung `GpuError`; không vẽ khung nào; hai chu kỳ báo cáo liền
-//!   nhau không có khung (treo vẽ; vì vậy mỗi lần thu nhỏ/che phải ngắn hơn một chu kỳ); cửa sổ bị đóng trước hạn;
-//!   hoặc vòng lặp không trả về sau `--seconds` + 120 s (treo, do luồng canh).
+//! - "Khung" để xét đạt/trượt là khung ĐÃ PRESENT: lượt vẽ mà engine báo `Frame` (không present, thử lại, hết tài
+//!   nguyên, lỗi GPU) không được tính.
+//! - Thoát mã 1 khi: RSS tăng hơn `--max-growth-mib`, hoặc đo được RSS mà không có mốc đầu; có khung `GpuError`;
+//!   không present khung nào; hai chu kỳ báo cáo liền nhau không có khung (treo vẽ; vì vậy mỗi lần thu nhỏ/che phải
+//!   ngắn hơn một chu kỳ); lúc kết thúc đã quá một chu kỳ báo cáo (tối đa nửa `--seconds`) không có khung; cửa sổ bị
+//!   đóng trước hạn; hoặc vòng lặp không trả về sau `--seconds` + 120 s (treo, do luồng canh).
 //! - RSS không đo được (ngoài Windows/Linux): in `n/a` và không kết luận về rò rỉ.
 //! - Không có adapter: in `SKIPPED` và thoát 0, trừ khi đặt `MACON_REQUIRE_GPU` (khi đó là lỗi).
 
@@ -34,7 +37,10 @@ const MAX_IDLE_INTERVALS: u32 = 2;
 struct Summary {
     /// Đã chạy đủ `--seconds` (không bị đóng sớm).
     completed: bool,
+    /// Số lượt vẽ (`RedrawRequested`), kể cả lượt không ra màn hình.
     frames: u64,
+    /// Số khung đã vẽ mà không có `Frame` nào báo là không present trọn vẹn.
+    presented: u64,
     resizes: u64,
     unpresented: u64,
     retries: u64,
@@ -45,6 +51,10 @@ struct Summary {
     baseline_mib: Option<f64>,
     peak_mib: f64,
     final_mib: Option<f64>,
+    /// Thời gian từ khung present cuối tới lúc kết thúc.
+    tail_gap: Duration,
+    /// Đuôi không khung dài hơn mức này là trượt.
+    tail_limit: Duration,
 }
 
 /// Mọi lý do làm lượt chạy trượt; rỗng là đạt.
@@ -53,8 +63,16 @@ fn failures(s: &Summary, max_growth: f64) -> Vec<String> {
     if !s.completed {
         out.push("dừng trước khi đủ thời lượng".to_string());
     }
-    if s.frames == 0 {
-        out.push("không vẽ được khung nào".to_string());
+    if s.presented == 0 {
+        out.push(format!(
+            "không present được khung nào ({} lượt vẽ)",
+            s.frames
+        ));
+    } else if s.tail_gap > s.tail_limit {
+        out.push(format!(
+            "không present khung nào trong {} s cuối",
+            s.tail_gap.as_secs()
+        ));
     }
     if s.gpu_errors > 0 {
         out.push(format!("{} khung lỗi GPU", s.gpu_errors));
@@ -65,10 +83,14 @@ fn failures(s: &Summary, max_growth: f64) -> Vec<String> {
             s.longest_idle
         ));
     }
-    if let (Some(base), Some(end)) = (s.baseline_mib, s.final_mib)
-        && end - base > max_growth
-    {
-        out.push(format!("RSS tăng {:.0} MiB quá ngưỡng", end - base));
+    match (s.baseline_mib, s.final_mib) {
+        (Some(base), Some(end)) if end - base > max_growth => {
+            out.push(format!("RSS tăng {:.0} MiB quá ngưỡng", end - base));
+        }
+        (None, Some(_)) => {
+            out.push("không có mốc RSS: không vẽ khung nào sau 20% thời gian đầu".to_string());
+        }
+        _ => {}
     }
     out
 }
@@ -81,12 +103,61 @@ struct SoakWindow<'a> {
     last_report: Instant,
     window_frames: u64,
     idle: u32,
+    /// Lượt vẽ đang chờ: `Frame` (nếu có) tới ngay sau `RedrawRequested`; không có nghĩa là đã present.
+    pending: Option<Instant>,
+    last_presented: Option<Instant>,
     out: &'a mut Summary,
 }
 
 impl SoakWindow<'_> {
+    /// Ghi một lượt vẽ.
+    fn drawn(&mut self, now: Instant) {
+        self.settle();
+        self.out.frames += 1;
+        self.pending = Some(now);
+    }
+
+    /// Tính lượt vẽ đang chờ (nếu còn) là một khung đã present.
+    fn settle(&mut self) {
+        if let Some(at) = self.pending.take() {
+            self.out.presented += 1;
+            self.window_frames += 1;
+            self.last_presented = Some(at);
+        }
+    }
+
+    /// Ghi kết quả khung mà engine báo về cho lượt vẽ vừa rồi.
+    fn frame_outcome(&mut self, outcome: FrameOutcome) {
+        // Engine chỉ phát `Frame` khi khung KHÔNG present trọn vẹn, nên lượt vẽ đang chờ không được tính.
+        self.pending = None;
+        match outcome {
+            FrameOutcome::Success { .. } => self.out.unpresented += 1,
+            FrameOutcome::NeedsRetry(_) => self.out.retries += 1,
+            FrameOutcome::ResourceExhausted => self.out.exhausted += 1,
+            FrameOutcome::GpuError(e) => {
+                if self.out.gpu_errors == 0 {
+                    eprintln!("lỗi GPU đầu tiên: {e}");
+                }
+                self.out.gpu_errors += 1;
+            }
+            _ => {}
+        }
+    }
+
+    /// Kết thúc đủ thời lượng.
+    fn finish(&mut self, now: Instant) {
+        self.settle();
+        if let Some(since) = self.last_presented.or(self.start) {
+            self.out.tail_gap = now.saturating_duration_since(since);
+        }
+        // Một lần ẩn hợp lệ ngắn hơn một chu kỳ báo cáo; chu kỳ dài hơn nửa lượt chạy thì lấy nửa lượt chạy.
+        self.out.tail_limit = self.report.min(self.seconds / 2);
+        self.out.completed = true;
+    }
+
     /// In một dòng báo cáo và cập nhật chuỗi chu kỳ không có khung.
     fn print_report(&mut self, now: Instant, elapsed: Duration, ctx: &Context) {
+        self.settle();
         let rss = rss_mib();
         if let Some(r) = rss {
             self.out.peak_mib = self.out.peak_mib.max(r);
@@ -94,9 +165,10 @@ impl SoakWindow<'_> {
         let stats = ctx.resource_stats();
         let o = &self.out;
         println!(
-            "t={:>4.0}s frames={} fps={:.1} resized={} unpresented={} retry={} exhausted={} gpu_error={} rss={} MiB gpu_bytes_held={} glyph_cache={}",
+            "t={:>4.0}s frames={} presented={} fps={:.1} resized={} unpresented={} retry={} exhausted={} gpu_error={} rss={} MiB gpu_bytes_held={} glyph_cache={}",
             elapsed.as_secs_f64(),
             o.frames,
+            o.presented,
             self.window_frames as f64 / (now - self.last_report).as_secs_f64(),
             o.resizes,
             o.unpresented,
@@ -141,7 +213,7 @@ impl SoakWindow<'_> {
         if elapsed >= self.seconds {
             // Đo ở đây, khi cửa sổ và bộ vẽ còn sống: sau `platform::run` chúng đã bị huỷ.
             self.out.final_mib = rss_mib();
-            self.out.completed = true;
+            self.finish(now);
             println!("diagnostics: {:?}", ctx.resource_stats().diagnostics);
             ctx.exit();
         } else {
@@ -173,26 +245,14 @@ impl App for SoakWindow<'_> {
             PlatformEvent::RedrawRequested => {
                 ctx.clear(Color::BLACK);
                 ctx.draw(scene(self.out.frames));
-                self.out.frames += 1;
-                self.window_frames += 1;
+                self.drawn(Instant::now());
                 if self.out.baseline_mib.is_none()
                     && self.start.is_some_and(|s| s.elapsed() >= self.seconds / 5)
                 {
                     self.out.baseline_mib = rss_mib();
                 }
             }
-            PlatformEvent::Frame(outcome) => match outcome {
-                FrameOutcome::Success { .. } => self.out.unpresented += 1,
-                FrameOutcome::NeedsRetry(_) => self.out.retries += 1,
-                FrameOutcome::ResourceExhausted => self.out.exhausted += 1,
-                FrameOutcome::GpuError(e) => {
-                    if self.out.gpu_errors == 0 {
-                        eprintln!("lỗi GPU đầu tiên: {e}");
-                    }
-                    self.out.gpu_errors += 1;
-                }
-                _ => {}
-            },
+            PlatformEvent::Frame(outcome) => self.frame_outcome(outcome),
             PlatformEvent::MemoryPressure(level) => println!("áp lực bộ nhớ: {level:?}"),
             PlatformEvent::Timer(_) => self.tick(ctx),
             _ => {}
@@ -228,6 +288,8 @@ fn main() -> Result<(), Error> {
         last_report: now,
         window_frames: 0,
         idle: 0,
+        pending: None,
+        last_presented: None,
         out: &mut out,
     };
     match platform::run(WindowConfig::new("Macon soak_window", SIZE), app) {
@@ -239,7 +301,10 @@ fn main() -> Result<(), Error> {
         Err(e) => return Err(e),
     }
 
-    println!("{} khung, {} lần Resized", out.frames, out.resizes);
+    println!(
+        "{} lượt vẽ, {} khung đã present, {} lần Resized",
+        out.frames, out.presented, out.resizes
+    );
     let measured = out.baseline_mib.zip(out.final_mib);
     if let Some((base, end)) = measured {
         println!(
@@ -266,15 +331,88 @@ fn main() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use macon_engine::RetryReason;
 
     fn healthy() -> Summary {
         Summary {
             completed: true,
             frames: 100,
+            presented: 100,
             baseline_mib: Some(100.0),
             final_mib: Some(132.0),
             ..Summary::default()
         }
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    /// Chạy giả `--seconds 90 --report 60`: mỗi giây một lượt vẽ, `outcome(giây)` là `Frame` engine báo (nếu có).
+    fn simulate(draw_until: u64, outcome: impl Fn(u64) -> Option<FrameOutcome>) -> Summary {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = SoakWindow {
+            seconds: secs(90),
+            report: secs(60),
+            start: Some(start),
+            next_report: start + secs(60),
+            last_report: start,
+            window_frames: 0,
+            idle: 0,
+            pending: None,
+            last_presented: None,
+            out: &mut out,
+        };
+        for t in 0..draw_until {
+            app.drawn(start + secs(t));
+            if let Some(o) = outcome(t) {
+                app.frame_outcome(o);
+            }
+        }
+        app.finish(start + secs(90));
+        out
+    }
+
+    #[test]
+    fn drawing_to_the_end_passes() {
+        let s = simulate(90, |_| None);
+        assert_eq!(s.presented, 90);
+        assert_eq!(failures(&s, 32.0), Vec::<String>::new());
+    }
+
+    #[test]
+    fn frames_that_never_reach_the_screen_are_not_a_pass() {
+        let rejected = [
+            FrameOutcome::Success { presented: false },
+            FrameOutcome::NeedsRetry(RetryReason::SurfaceTimeout),
+            FrameOutcome::ResourceExhausted,
+        ];
+        for o in rejected {
+            let s = simulate(90, |_| Some(o.clone()));
+            assert_eq!(s.presented, 0, "{o:?}");
+            assert!(!failures(&s, 32.0).is_empty(), "{o:?}");
+        }
+    }
+
+    #[test]
+    fn rejected_frames_in_the_tail_do_not_count_as_drawing() {
+        let s = simulate(90, |t| (t >= 10).then_some(FrameOutcome::ResourceExhausted));
+        assert_eq!(s.presented, 10);
+        assert!(!failures(&s, 32.0).is_empty());
+    }
+
+    #[test]
+    fn drawing_that_stops_before_the_end_fails() {
+        let s = simulate(10, |_| None);
+        assert!(!failures(&s, 32.0).is_empty());
+    }
+
+    #[test]
+    fn measurable_rss_without_a_baseline_fails() {
+        let mut s = healthy();
+        s.baseline_mib = None;
+        assert_eq!(failures(&s, 32.0).len(), 1);
     }
 
     #[test]
@@ -286,7 +424,7 @@ mod tests {
     fn each_broken_condition_fails_alone() {
         let cases: [fn(&mut Summary); 5] = [
             |s| s.completed = false,
-            |s| s.frames = 0,
+            |s| s.presented = 0,
             |s| s.gpu_errors = 1,
             |s| s.longest_idle = MAX_IDLE_INTERVALS,
             |s| s.final_mib = Some(132.5),

@@ -26,7 +26,7 @@ Mục tiêu: tìm rò rỉ bộ nhớ và hành vi tài nguyên khi vẽ liên t
    ```
    cargo run --release --example soak_window -- --seconds 28800 --report 60   # 8 giờ (tiêu chí production 2)
    ```
-   Thoát mã 1 khi RSS tăng quá `--max-growth-mib` (mặc định 32), có khung `GpuError`, không vẽ khung nào, hai chu kỳ báo cáo liền nhau không có khung, cửa sổ bị đóng trước hạn, hoặc vòng lặp không trả về sau `--seconds` + 120 s. `exhausted` và `retry` chỉ được in, không làm trượt: phải đọc.
+   Thoát mã 1 khi RSS tăng quá `--max-growth-mib` (mặc định 32), đo được RSS mà không có mốc đầu, có khung `GpuError`, không present khung nào, hai chu kỳ báo cáo liền nhau không có khung, lúc kết thúc đã quá một chu kỳ báo cáo (tối đa nửa `--seconds`) không có khung, cửa sổ bị đóng trước hạn, hoặc vòng lặp không trả về sau `--seconds` + 120 s. Lượt vẽ bị `unpresented`/`retry`/`exhausted` không được tính là khung; chỉ cần còn khung present xen kẽ thì chúng không tự làm trượt: phải đọc.
 
    **Đổi cỡ và thu nhỏ/khôi phục không tự động được**: API công khai không có lệnh nào cho việc đó (`Context` chỉ có vẽ, hẹn giờ, con trỏ, tiêu đề, IME, clipboard, `exit`...). Phải lái từ ngoài: trên desktop thật thì bằng tay hoặc công cụ của hệ điều hành; trên Xvfb thì gọi Xlib `XResizeWindow`, và `XUnmapWindow`/`XMapWindow` lên cửa sổ tên `Macon soak_window`. Cột `resized` phải tăng, nếu không thì việc lái không có tác dụng. Mỗi lần ẩn phải ngắn hơn `--report`. Xvfb không có trình quản lý cửa sổ nên unmap/map **không phải** thu nhỏ thật (không có iconify).
    ```
@@ -54,7 +54,7 @@ Kết luận có bằng chứng: trong các lần chạy ngắn trên (60-322 s)
 
 ## Thử `soak_window` trên Xvfb (home1, 2026-12-23)
 
-Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung.
+Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản hiện tại chưa chạy lại trên cửa sổ thật.
 
 | Lần chạy | Kết quả |
 |---|---|
