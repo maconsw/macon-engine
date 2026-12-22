@@ -116,10 +116,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for DisplayList` (`src/display_list.rs:857`): `drop`
   - `PartialEq for DisplayList` (`src/display_list.rs:882`): `eq`
   - `Iterator for FlatIter` (`src/display_list.rs:1242`): `next`
-  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:182`): `eq`
+  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:183`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 39
+- Test đơn vị trong module (`#[test]`): 40
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
