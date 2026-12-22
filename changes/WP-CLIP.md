@@ -195,7 +195,10 @@ trả phí shader.
 - Không ghi đè buffer của khung trước và không giữ buffer qua khung, nên không có tranh chấp với khung GPU chưa vẽ xong và không có
   luật thu hồi riêng. Giá là một buffer và một bind group mỗi pass có clip mỗi khung, như paint hôm nay.
 - Bước 256 B là giá trị mặc định của `min_uniform_buffer_offset_alignment`; c2 kiểm 256 chia hết cho giới hạn thật của device.
-- Bản ghi mới làm buffer vượt `max_buffer_size` thì xử lý như thiếu ngân sách (3.3). Kiểm đó cũng giữ offset trong `u32`.
+- Ba giới hạn kiểm riêng cho mỗi bản ghi mới, trong một hàm thuần của `gpu/clip.rs` (T18); hỏng cái nào cũng xử lý như thiếu
+  ngân sách (3.3): kích thước `số bản ghi × 256` nhân có kiểm tràn ở `u64`; kích thước đó `<= max_buffer_size`; offset của bản ghi
+  cuối, `(số bản ghi − 1) × 256`, đổi được sang `u32` (`u32::try_from`). Giới hạn đầu không kéo theo giới hạn cuối:
+  `max_buffer_size` là `u64`, và bản ghi thứ `2^24 + 1` có offset `2^32`.
 - Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:419`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
 
 ### 3.5 Damage: chỗ dễ sai nhất
@@ -238,7 +241,8 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
 - [ ] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
   (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09; PM duyệt ảnh. Xong khi T01 xanh.
 - [ ] **c1 (M), phần CPU, chưa đổi hành vi.** `ClipState`, `ClipSet`, `ClipSetId`, luật bỏ hình thừa trong `gpu/clip.rs`; `Batch.clip`;
-  `ClipInterner` và `Clip` mới trong `damage.rs`. Chưa có hình nào tạo ra tập khác rỗng. Xong khi T02–T05 và T16 xanh, A/B lệch 0 byte.
+  `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
+  T02–T05, T16 và T18 xanh, A/B lệch 0 byte.
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
   API ở 3.1; sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
   PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`, CODEMAP. Xong khi T06–T14 và T17 xanh.
@@ -320,6 +324,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | T15 | `random_rounded_clips_match_the_cpu_reference` | c3 | GPU | ≥ 2.000 cảnh màu đặc, 1 và 4 mẫu (4 mẫu theo 7.4), ≤ 3/255; giữ `R` bằng vẽ mới |
 | T16 | `rounded_clips_outside_the_domain_use_the_box` | c1 | CPU | V8 trên cả hai trục, theo bảng ca của mô hình: đúng ±2^15 còn bản ghi; vượt ở `x`, chỉ ở `w`, chỉ ở `x + w` (`32767 + 1,001`), chỉ sau khi nhân scale 2, và tích tràn `f32`: 0 bản ghi, scissor đúng bằng hộp ngoài, không panic |
 | T17 | `clip_buffers_do_not_accumulate` | c2 | GPU | 300 khung liên tiếp, bán kính đổi mỗi khung, 3 tập, một viewport có clip: mỗi khung thêm đúng 2 buffer so với cùng cảnh không clip, `instance_bytes` thêm đúng 256 B mỗi bản ghi; từ khung 2, `gpu_bytes_held` không tăng và không tạo pipeline. Ngân sách vừa đủ cho một khung thì cả 300 khung `Ok` |
+| T18 | `clip_buffer_limits_are_checked` | c1 | CPU | 3.4, hàm thuần, không cấp phát: đúng `max_buffer_size` được, hơn một bản ghi thì không; `2^24` bản ghi được (offset cuối `2^32 − 256`), `2^24 + 1` thì không dù `max_buffer_size = u64::MAX`; số bản ghi làm tích tràn `u64` thì không, không panic |
 
 `tests/clip.rs` đã có trong `GPU_TESTS`, nên không phải sửa CI.
 
@@ -339,6 +344,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Gộp lượt chỉ theo scissor | T04, T15 |
 | Danh tính damage chỉ theo hộp | T13 |
 | Xoá bảng mà không vẽ toàn khung | T05 |
+| Bỏ một trong ba giới hạn buffer ở 3.4 | T18 |
 | `rounded_rect` dùng `f32::clamp` | T07 |
 | Một pipeline quên biến thể có clip | T10 |
 | Viewport con thừa kế clip ngoài | T10, T15 |
