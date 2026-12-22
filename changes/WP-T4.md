@@ -23,7 +23,7 @@ của pool (#195).
 | `textures` | Số tay cầm sống của ứng dụng, gồm cả `Pending` và `Failed` (chưa huỷ) | 0 |
 | `texture_bytes` | Byte GPU của các texture đó: `held + reserved` của sổ kho | 0 |
 | `pending_release_bytes` | Byte đã vô hiệu, chờ GPU xong. Hôm nay chỉ kho texture; thêm pool khi #195 có sổ pool | 0 |
-| `gpu_layer_bytes` | Byte engine giữ qua khung và bỏ được: `R` cộng ô rảnh của pool. Cache lớp cộng thêm khi có WP-FXCACHE | 0 |
+| `gpu_layer_bytes` | Byte engine giữ qua khung và bỏ được: `R` cộng ô của pool, đọc từ `TargetPool::bytes` (`gpu/targets.rs:472`), nơi `R` được đếm đúng một lần. Cache lớp cộng thêm khi có WP-FXCACHE | 0 |
 | `transient_peak_bytes` | Đỉnh byte target tạm của khung gần nhất, cùng nguồn với `FrameStats::transient_peak_bytes` (`profile.rs:351`), có ở mọi mức đo | 0 trước khung đầu |
 
 Bất biến:
@@ -69,7 +69,7 @@ một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
 | Bước | Nội dung | Hoàn thành khi |
 |---|---|---|
 | **t4a** | Ba trường của ADR 0013 QĐ-11 trong `Gpu::stats`; sửa `///` của `gpu_bytes_held` | S1–S3, S5; P8; cổng đầy đủ xanh |
-| **t4b** | `gpu_layer_bytes`, `transient_peak_bytes` | S4; hàm đọc hôm nay chỉ có ở `cfg(test)` (`pool_held_and_quota`) được thay bằng hàm sản phẩm một nơi đọc |
+| **t4b** | `gpu_layer_bytes`, `transient_peak_bytes` | S4; không đọc `PoolBook::held` (`gpu/targets/book.rs:763`): đó là byte đặt trước danh nghĩa, không phải bộ nhớ GPU thật |
 | **t4c** | Ví dụ `texture_window` in các trường mới; `docs/SDK.md` bảng thống kê; `docs/RELEASE_NOTES.md`; `check_user_docs`; `engine_contract` của macon-ui | `engine-compat` xanh trên commit cuối, trước khi merge |
 
 Cần WP-T3 xong t3c (byte chờ trả đúng trên cửa sổ) trước t4a, và xong t3g trước t4c. t4a và t4b không phụ thuộc nhau.
@@ -88,7 +88,7 @@ chạy `engine-compat` trước t4c.
 | Trường | #195 chưa có pb2 | Sau pb2 |
 |---|---|---|
 | `pending_release_bytes` | Chỉ kho texture | Cộng `pending_release` của sổ pool, qua `accounted()` |
-| `gpu_layer_bytes` | Số giữ của `PoolBook` cộng byte `R` | Cùng nghĩa, đọc từ sổ pool; byte chờ của pool **không** tính ở đây |
+| `gpu_layer_bytes` | `TargetPool::bytes` | Cùng nghĩa, đọc từ sổ pool; byte chờ của pool **không** tính ở đây |
 
 Bên merge sau sửa phép cộng và test S1. Kế hoạch #195 giữ quy tắc "một nơi đọc" cho byte pool, nên t4b phải đi qua đúng hàm đó
 nếu pb2 đã merge. Không cần #195 để bắt đầu WP-T4.
@@ -103,7 +103,5 @@ nếu pb2 đã merge. Không cần #195 để bắt đầu WP-T4.
 
 ## 8. Việc chuyển sang WP triển khai
 
-- `PoolBook::held` có gồm byte `R` không: hai cache đăng ký riêng (`macon.viewport_pool`, `macon.scene_target`), nên kế hoạch giả
-  định là không. t4b phải kiểm trước khi cộng, nếu không `R` bị đếm hai lần.
 - `transient_peak_bytes` khi khung bị bỏ trước submit hoặc vẽ lại vì atlas đầy: giữ số của lần thử gần nhất, như `FrameStats`.
 - Các mẫu dựng `ResourceStats` trong test của macon-ui, nếu có.

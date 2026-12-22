@@ -44,7 +44,7 @@ ITEMS = {
     'ResourceStats::texture_bytes': ('t4a', 'texture_bytes: u64', A15, '`ResourceLedger::snapshot`'),
     'ResourceStats::pending_release_bytes': ('t4a', 'pending_release_bytes: u64', A15,
                                              '`ResourceLedger::pending_release`'),
-    'ResourceStats::gpu_layer_bytes': ('t4b', 'gpu_layer_bytes: u64', A15, '`PoolBook::held`, `scene_bytes`'),
+    'ResourceStats::gpu_layer_bytes': ('t4b', 'gpu_layer_bytes: u64', A15, '`TargetPool::bytes`'),
     'ResourceStats::transient_peak_bytes': ('t4b', 'transient_peak_bytes: u64', A15,
                                             '`FrameWork::transient_peak_bytes`'),
 }
@@ -163,6 +163,7 @@ ANCHORS = [
     ('graphics/texture.rs', 121, 'pub(crate) struct PixelRegion'), ('graphics/texture.rs', 132, 'MAX_OUTSTANDING_OPS'),
     ('graphics/texture.rs', 183, 'fn push('), ('graphics/texture.rs', 707, 'fn record('),
     ('graphics/texture.rs', 750, 'fn take_damage('), ('graphics/texture.rs', 987, 'fn resolve('),
+    ('gpu/targets.rs', 472, 'fn bytes('), ('gpu/targets/book.rs', 763, 'fn held('),
     ('resource/mod.rs', 143, 'effects_skipped'), ('resource/mod.rs', 149, 'effects_degraded'),
     ('resource/mod.rs', 174, 'pub struct ResourceStats'), ('resource/ledger.rs', 1146, 'fn note_completed('),
     ('resource/ledger.rs', 1158, 'fn maintain('), ('profile.rs', 351, 'transient_peak_bytes'),
