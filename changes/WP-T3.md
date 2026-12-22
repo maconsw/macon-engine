@@ -31,7 +31,7 @@ Chữ ký chép từ ADR 0013 mục 4.1; `check_plan.py` so từng chữ ký (t�
 `TextureStatus`, `TextureFailure`, `TextureInfo` đã công khai từ WP-T1/T2.
 
 <!-- gen:counts -->
-Số mục `pub` mới: WP-T3 13, WP-T4 5. Test mới: WP-T3 71 (gồm 13 doctest), WP-T4 8.
+Cho Beta, số mục `pub` mới: WP-T3 13, WP-T4 3; test mới: WP-T3 71 (gồm 13 doctest), WP-T4 6. Sau Beta thêm 2 mục, 2 test.
 <!-- /gen -->
 
 <!-- gen:items-t3 -->
@@ -52,8 +52,9 @@ Số mục `pub` mới: WP-T3 13, WP-T4 5. Test mới: WP-T3 71 (gồm 13 doctes
 | `Context::update_texture_blocking` | ADR 0013 4.1 | t3g | t3g | `Context::service` |
 <!-- /gen -->
 
-- **Lỗi:** không biến thể `Error` mới (ADR 0013 QĐ-9). Bản blocking đổi `OutOfMemory` ⇒ `Budget`, `Validation` và
-  `DeviceLost` ⇒ `Device`.
+- **Lỗi:** mất device luôn là `Error::DeviceLost`, ở mọi lời gọi, kể cả bản blocking. `Error::Device` chỉ còn cho `Context` không có bộ
+  vẽ và lỗi validation. Bản blocking đổi `OutOfMemory` ⇒ `Budget`, `Validation` ⇒ `Device`, `DeviceLost` ⇒ `DeviceLost`. WP này không tự
+  thêm biến thể: một PR riêng thêm nó cho cả engine, sau khi ADR được sửa (mục 9 và 12).
 - **wasm32:** bốn hàm `*_blocking` có `cfg(not(target_arch = "wasm32"))`, kể cả phương thức trait tương ứng; tài liệu
   mở đầu bằng `Native-only, blocking`.
 - **Tài liệu:** mỗi phương thức có `///` tiếng Việt, mục lỗi, và doctest `no_run`.
@@ -112,9 +113,9 @@ hàng của 3.3.
 | **D** | `Ok`, `Pending`, revision +1 | `Ok`, `Ready`, revision +1 | `Err(InvalidHandle)` | `Err(InvalidHandle)` | `Err(InvalidHandle)` | `Err(InvalidHandle)` | không sự kiện |
 | **DG** | `Ok`, `Pending`, revision +1 | `Ok`, `Ready`, revision +1 | `Err(InvalidHandle)` | `Err(InvalidHandle)` | `Err(InvalidHandle)` | `Err(InvalidHandle)` | không sự kiện |
 | **X** | `Ok`, `Pending`, revision +1 | `Ok`, `Ready`, revision +1 | `Err(InvalidHandle)` | `Err(InvalidHandle)` | `Err(InvalidHandle)` | `Err(InvalidHandle)` | không sự kiện |
-| **L** | `Err(Device)` | `Err(Device)` | `Err(Device)` | `Err(Device)` | `Ok` | `Err(Device)` | không sự kiện |
-| **LP** | `Err(Device)` | `Err(Device)` | `Err(Device)` | `Err(Device)` | `Ok` | `Err(Device)` | sự kiện `Failed(DeviceLost)` |
-| **LD** | `Err(Device)` | `Err(Device)` | `Err(Device)` | `Err(Device)` | `Err(InvalidHandle)` | `Err(Device)` | không sự kiện |
+| **L** | `Err(DeviceLost)` | `Err(DeviceLost)` | `Err(DeviceLost)` | `Err(DeviceLost)` | `Ok` | `Err(DeviceLost)` | không sự kiện |
+| **LP** | `Err(DeviceLost)` | `Err(DeviceLost)` | `Err(DeviceLost)` | `Err(DeviceLost)` | `Ok` | `Err(DeviceLost)` | sự kiện `Failed(DeviceLost)` |
+| **LD** | `Err(DeviceLost)` | `Err(DeviceLost)` | `Err(DeviceLost)` | `Err(DeviceLost)` | `Err(InvalidHandle)` | `Err(DeviceLost)` | không sự kiện |
 <!-- /gen -->
 
 ### 3.3 Hậu điều kiện đầy đủ
@@ -136,14 +137,14 @@ texture đó ở lượt phát kế tiếp, hoặc ở chính lượt đó. Hàn
 | lượt phát | H0 | — | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T45, t3f, trong crate |
 | `create` | P PU R F D0 D DG X | `Ok` | `Pending` | +1 | +1 | +cỡ texture | 0 | — | 0 | `Ready` | T30, t3e, trong crate |
 | `create_blocking` | P PU R F D0 D DG X | `Ok` | `Ready` | +1 | +1 | +cỡ texture | 0 | — | 0 | `Ready` | T30, t3e, trong crate |
-| `create`, `create_blocking` | L LP | `Err(Device)` | không có tay cầm | — | 0 | 0 | 0 | có | 0 | không | T25, t3d, trong crate |
-| `create`, `create_blocking` | LD | `Err(Device)` | không có tay cầm | — | 0 | 0 | −cỡ texture | có | 0 | không | T25, t3d, trong crate |
+| `create`, `create_blocking` | L LP | `Err(DeviceLost)` | không có tay cầm | — | 0 | 0 | 0 | có | 0 | không | T25, t3d, trong crate |
+| `create`, `create_blocking` | LD | `Err(DeviceLost)` | không có tay cầm | — | 0 | 0 | −cỡ texture | có | 0 | không | T25, t3d, trong crate |
 | `create` (`OutOfMemory`) | E | `Ok` | `Pending` | +1 | +1 | +cỡ texture | 0 | — | 0 | `Failed(OutOfMemory)` | T20, t3d, trong crate |
 | `create` (`Validation`) | E | `Ok` | `Pending` | +1 | +1 | +cỡ texture | 0 | — | 0 | `Failed(Validation)` | T20, t3d, trong crate |
-| `create` (`DeviceLost`) | E | `Ok` | `Err(Device)` | +1 | +1 | +cỡ texture | 0 | **không** | 0 | `Failed(DeviceLost)` | T26, t3d, trong crate |
+| `create` (`DeviceLost`) | E | `Ok` | `Err(DeviceLost)` | +1 | +1 | +cỡ texture | 0 | **không** | 0 | `Failed(DeviceLost)` | T26, t3d, trong crate |
 | `create_blocking` (`OutOfMemory`) | E | `Err(Budget)` | không có tay cầm | — | 0 | 0 | +cỡ texture | — | 0 | không | T24, t3d, trong crate |
 | `create_blocking` (`Validation`) | E | `Err(Device)` | không có tay cầm | — | 0 | 0 | +cỡ texture | — | 0 | không | T24, t3d, trong crate |
-| `create_blocking` (`DeviceLost`) | E | `Err(Device)` | không có tay cầm | — | 0 | 0 | 0 | có | 0 | không | T24, t3d, trong crate |
+| `create_blocking` (`DeviceLost`) | E | `Err(DeviceLost)` | không có tay cầm | — | 0 | 0 | 0 | có | 0 | không | T24, t3d, trong crate |
 | `create`, `create_blocking` | B | `Err(Budget)` | không có tay cầm | — | 0 | 0 | 0 | — | 0 | không | T24, t3d, trong crate |
 | `create` | BD | `Ok` | `Pending` | +1 | +1 | +cỡ texture | −cỡ texture | — | 1 | `Ready` | T15, t3c, trong crate |
 | `create` | BG | `Ok` | `Pending` | +1 | +1 | +cỡ texture | −cỡ texture | — | 0 | `Ready` | T15, t3c, trong crate |
@@ -153,61 +154,61 @@ texture đó ở lượt phát kế tiếp, hoặc ở chính lượt đó. Hàn
 | `update_blocking` | P PU R | `Ok` | `Ready` | +1 | +1 | 0 | 0 | — | 0 | `Ready` | T30, t3e, trong crate |
 | `update`, `update_blocking` | F | `Err(InvalidHandle)` | `Failed(Validation)` | 0 | 0 | 0 | 0 | — | 0 | không | T30, t3e, trong crate |
 | `update`, `update_blocking` | D0 D DG X | `Err(InvalidHandle)` | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T30, t3e, trong crate |
-| `update`, `update_blocking` | L | `Err(Device)` | `Err(Device)` | 0 | 0 | 0 | 0 | có | 0 | không | T25, t3d, trong crate |
-| `update`, `update_blocking` | LP | `Err(Device)` | `Err(Device)` | 0 | 0 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
-| `update`, `update_blocking` | LD | `Err(Device)` | `Err(Device)` | — | 0 | 0 | −cỡ texture | có | 0 | không | T25, t3d, trong crate |
+| `update`, `update_blocking` | L | `Err(DeviceLost)` | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | có | 0 | không | T25, t3d, trong crate |
+| `update`, `update_blocking` | LP | `Err(DeviceLost)` | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
+| `update`, `update_blocking` | LD | `Err(DeviceLost)` | `Err(DeviceLost)` | — | 0 | 0 | −cỡ texture | có | 0 | không | T25, t3d, trong crate |
 | `update`, `update_blocking` | PC | `Err(Budget)` | `Pending` | 0 | 0 | 0 | 0 | — | 0 | `Ready` | T24, t3d, trong crate |
 | `update` (`OutOfMemory`) | R | `Ok` | `Pending` | +1 | +1 | 0 | 0 | — | 0 | `Failed(OutOfMemory)` | T20, t3d, trong crate |
 | `update` (`Validation`) | R | `Ok` | `Pending` | +1 | +1 | 0 | 0 | — | 0 | `Failed(Validation)` | T20, t3d, trong crate |
-| `update` (`DeviceLost`) | R | `Ok` | `Err(Device)` | +1 | +1 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T26, t3d, trong crate |
+| `update` (`DeviceLost`) | R | `Ok` | `Err(DeviceLost)` | +1 | +1 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T26, t3d, trong crate |
 | `update_blocking` (`OutOfMemory`) | R | `Err(Budget)` | `Failed(OutOfMemory)` | +2 | +2 | 0 | 0 | — | 0 | `Failed(OutOfMemory)` | T24, t3d, trong crate |
 | `update_blocking` (`Validation`) | R | `Err(Device)` | `Failed(Validation)` | +2 | +2 | 0 | 0 | — | 0 | `Failed(Validation)` | T24, t3d, trong crate |
-| `update_blocking` (`DeviceLost`) | R | `Err(Device)` | `Err(Device)` | +2 | +2 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T24, t3d, trong crate |
+| `update_blocking` (`DeviceLost`) | R | `Err(DeviceLost)` | `Err(DeviceLost)` | +2 | +2 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T24, t3d, trong crate |
 | `update_blocking` | PV | `Err(Device)` | `Failed(Validation)` | +2 | +2 | 0 | 0 | — | 0 | `Failed(Validation)` | T24, t3d, trong crate |
 | `destroy` | P | `Ok` | `Err(InvalidHandle)` | — | −1 | −cỡ texture | +cỡ texture | — | 0 | không | T30, t3e, trong crate |
 | `destroy` | PU R F | `Ok` | `Err(InvalidHandle)` | — | +1 | −cỡ texture | +cỡ texture | — | 0 | không | T30, t3e, trong crate |
 | `destroy` | D0 D DG X | `Err(InvalidHandle)` | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T30, t3e, trong crate |
-| `destroy` | L | `Ok` | `Err(Device)` | — | +1 | −cỡ texture | 0 | có | 0 | không | T25, t3d, trong crate |
-| `destroy` | LP | `Ok` | `Err(Device)` | — | −1 | −cỡ texture | 0 | có | 0 | không | T25, t3d, trong crate |
-| `destroy` | LD | `Err(InvalidHandle)` | `Err(Device)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
+| `destroy` | L | `Ok` | `Err(DeviceLost)` | — | +1 | −cỡ texture | 0 | có | 0 | không | T25, t3d, trong crate |
+| `destroy` | LP | `Ok` | `Err(DeviceLost)` | — | −1 | −cỡ texture | 0 | có | 0 | không | T25, t3d, trong crate |
+| `destroy` | LD | `Err(InvalidHandle)` | `Err(DeviceLost)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
 | hàm đọc | P PU | `Pending` | `Pending` | 0 | 0 | 0 | 0 | — | 0 | `Ready` | T30, t3e, trong crate |
 | hàm đọc | R | `Ready` | `Ready` | 0 | 0 | 0 | 0 | — | 0 | không | T30, t3e, trong crate |
 | hàm đọc | F | `Failed(Validation)` | `Failed(Validation)` | 0 | 0 | 0 | 0 | — | 0 | không | T30, t3e, trong crate |
 | hàm đọc | D0 D DG X | `Err(InvalidHandle)` | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T30, t3e, trong crate |
-| hàm đọc | L | `Err(Device)` | `Err(Device)` | 0 | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
-| hàm đọc | LP | `Err(Device)` | `Err(Device)` | 0 | 0 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
-| hàm đọc | LD | `Err(Device)` | `Err(Device)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
+| hàm đọc | L | `Err(DeviceLost)` | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
+| hàm đọc | LP | `Err(DeviceLost)` | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
+| hàm đọc | LD | `Err(DeviceLost)` | `Err(DeviceLost)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
 | lượt phát | P PU | — | `Ready` | 0 | 0 | 0 | 0 | — | 0 | `Ready` | T40, t3f, trong crate |
 | lượt phát | R | — | `Ready` | 0 | 0 | 0 | 0 | — | 0 | không | T40, t3f, trong crate |
 | lượt phát | F | — | `Failed(Validation)` | 0 | 0 | 0 | 0 | — | 0 | không | T40, t3f, trong crate |
 | lượt phát | D0 D X | — | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T42, t3f, trong crate |
 | lượt phát | DG | — | `Err(InvalidHandle)` | — | 0 | 0 | −cỡ texture | — | 0 | không | T46, t3f, trong crate |
-| lượt phát | L | — | `Err(Device)` | 0 | 0 | 0 | 0 | có | 0 | không | T49, t3f, trong crate |
-| lượt phát | LP | — | `Err(Device)` | +1 | +1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T49, t3f, trong crate |
-| lượt phát | LD | — | `Err(Device)` | — | 0 | 0 | −cỡ texture | có | 0 | không | T49, t3f, trong crate |
+| lượt phát | L | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | có | 0 | không | T49, t3f, trong crate |
+| lượt phát | LP | — | `Err(DeviceLost)` | +1 | +1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T49, t3f, trong crate |
+| lượt phát | LD | — | `Err(DeviceLost)` | — | 0 | 0 | −cỡ texture | có | 0 | không | T49, t3f, trong crate |
 | lần thử vẽ | P PU | — | `Pending` | 0 | −1 | 0 | 0 | — | 0 | `Ready` | T07, t3b, trong crate |
 | lần thử vẽ | R | — | `Ready` | 0 | 0 | 0 | 0 | — | 0 | không | T07, t3b, trong crate |
 | lần thử vẽ | F | — | `Failed(Validation)` | 0 | 0 | 0 | 0 | — | 0 | không | T07, t3b, trong crate |
 | lần thử vẽ | D0 X | — | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T14, t3c, trong crate |
 | lần thử vẽ | D | — | `Err(InvalidHandle)` | — | −1 | 0 | 0 | — | 0 | không | T14, t3c, trong crate |
 | lần thử vẽ | DG | — | `Err(InvalidHandle)` | — | 0 | 0 | −cỡ texture | — | 0 | không | T14, t3c, trong crate |
-| lần thử vẽ | L | — | `Err(Device)` | 0 | 0 | 0 | 0 | có | 0 | không | T25, t3d, trong crate |
-| lần thử vẽ | LP | — | `Err(Device)` | 0 | −1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
-| lần thử vẽ | LD | — | `Err(Device)` | — | −1 | 0 | −cỡ texture | có | 0 | không | T25, t3d, trong crate |
+| lần thử vẽ | L | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | có | 0 | không | T25, t3d, trong crate |
+| lần thử vẽ | LP | — | `Err(DeviceLost)` | 0 | −1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
+| lần thử vẽ | LD | — | `Err(DeviceLost)` | — | −1 | 0 | −cỡ texture | có | 0 | không | T25, t3d, trong crate |
 | lần thử vẽ | Po | — | `Ready` | 0 | −1 | 0 | 0 | — | 0 | `Ready` | T08, t3b, trong crate |
 | lần thử vẽ | Fo | — | `Failed(Validation)` | +1 | −1 | 0 | 0 | — | 0 | `Failed(Validation)` | T08, t3b, trong crate |
 | lần thử vẽ | Do | — | `Err(InvalidHandle)` | — | −1 | 0 | −cỡ texture | — | 0 | không | cũ `offscreen_texture_create_destroy_cycles_return_every_byte`, t3c, trong crate |
-| lần thử vẽ | LPo | — | `Err(Device)` | +1 | −1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T27, t3d, trong crate |
+| lần thử vẽ | LPo | — | `Err(DeviceLost)` | +1 | −1 | 0 | 0 | có | 0 | `Failed(DeviceLost)` | T27, t3d, trong crate |
 | GPU xong | P PU | — | `Pending` | 0 | 0 | 0 | 0 | — | 0 | `Ready` | T12, t3c, trong crate |
 | GPU xong | R | — | `Ready` | 0 | 0 | 0 | 0 | — | 0 | không | T12, t3c, trong crate |
 | GPU xong | F | — | `Failed(Validation)` | 0 | 0 | 0 | 0 | — | 0 | không | T12, t3c, trong crate |
 | GPU xong | D0 D DG X | — | `Err(InvalidHandle)` | — | 0 | 0 | 0 | — | 0 | không | T12, t3c, trong crate |
-| GPU xong | L | — | `Err(Device)` | 0 | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
-| GPU xong | LP | — | `Err(Device)` | 0 | 0 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
-| GPU xong | LD | — | `Err(Device)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
-| mất device | P PU | — | `Err(Device)` | 0 | 0 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
-| mất device | R F | — | `Err(Device)` | 0 | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
-| mất device | D0 D DG X | — | `Err(Device)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
+| GPU xong | L | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
+| GPU xong | LP | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
+| GPU xong | LD | — | `Err(DeviceLost)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
+| mất device | P PU | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | **không** | 0 | `Failed(DeviceLost)` | T25, t3d, trong crate |
+| mất device | R F | — | `Err(DeviceLost)` | 0 | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
+| mất device | D0 D DG X | — | `Err(DeviceLost)` | — | 0 | 0 | 0 | **không** | 0 | không | T25, t3d, trong crate |
 <!-- /gen -->
 
 Các ô ngoài bảng:
@@ -240,7 +241,7 @@ Các ô ngoài bảng:
   như `stats`. Vì vậy 13 chỗ dựng `Context` trong test không phải sửa; chỉ hai chỗ thật gán trường này:
   `platform/mod.rs:292` và `headless.rs:1184`.
 - `Context::service()` (`pub(crate)`) trả `Err(Error::Device("no GPU renderer in this context"))` khi trường là `None`.
-  Đây là đường test trước bước t3g.
+  Đây là đường test trước bước t3g. Không có bộ vẽ không phải là mất device, nên lỗi này giữ `Error::Device`.
 - **Cửa sổ:** `platform` cài trait cho `Renderer`, uỷ quyền xuống `Gpu`. `state`, `text`, `memory`, `timers` là các trường
   rời nên mượn song song được. Trong test, `window_gpu` (`gpu/surface.rs:408`) dựng `Gpu` đúng đường cửa sổ mà không
   cần cửa sổ; trait cài cho `Gpu` để dùng được ở đó.
@@ -254,7 +255,7 @@ Các ô ngoài bảng:
   **H2** sau khi `event` trả về, sổ `Context::memory` của runner thấy mọi cache của bộ vẽ lười. **A1** `Context` giữ nguyên
   các auto trait nó có ở `main`.
 - **Khoá GPU:** cửa sổ không lấy `lock_gpu`, như `Renderer::render` hôm nay. Offscreen và headless lấy khoá trong từng
-  phương thức, như hiện có. Xem câu hỏi Q1.
+  phương thức, như hiện có. `docs/SDK.md` ghi: chạy `OffscreenRenderer` ở luồng khác cùng lúc với cửa sổ là chưa kiểm (Q1).
 
 ### 4.2 Phân giải và phát sự kiện (Q2)
 
@@ -265,7 +266,7 @@ Phần cần quyết là **khi nào** nó thành trạng thái công khai.
    `about_to_wait` (`platform/mod.rs:471`), nơi đã có tiền lệ phát `MemoryPressure`. Headless: một nguồn việc mới trong
    `Driver::step` (`headless.rs:1408`), mốc là lúc callback bắt đầu, dấu tạo là lúc callback trả về, như `Woken`.
 2. Trong một `event`, texture vừa tạo luôn là `Pending`. Trừ bản blocking, không kết quả GPU nào được công bố giữa chừng một
-   `event`: trạng thái chỉ đổi vì chính lời gọi của ứng dụng, hoặc thành `Err(Device)` khi mất device.
+   `event`: trạng thái chỉ đổi vì chính lời gọi của ứng dụng, hoặc thành `Err(DeviceLost)` khi mất device.
 3. Một lượt làm theo thứ tự: rút tiến độ GPU, phân giải mọi thao tác chờ, rồi phát các báo cáo **có sẵn lúc bắt đầu
    lượt**. Báo cáo sinh trong lúc phát để lượt sau (E4); cửa sổ khi đó đặt `ControlFlow::WaitUntil(bây giờ)`, không đệ
    quy (G-5). Headless phát mỗi báo cáo ở một bước và tính vào `max_events`.
@@ -348,7 +349,7 @@ Bất biến sự kiện:
 - **B2** Cửa sổ vẽ khung bình thường thì byte chờ về ở lần rút kế tiếp sau khi GPU xong, không lần nào chờ GPU **vì byte
   chờ** (lần chờ do trần upload 64 MiB là chuyện khác, xem dưới). `create` rút tiến độ trước, chỉ chờ khi vẫn
   thiếu và khoản chờ đủ bù (điều kiện hiện có của `reclaim_would_fit`).
-- Cửa sổ đứng yên: không thêm lần đánh thức nào. Byte về ở sự kiện hoặc khung kế tiếp (Q6).
+- Cửa sổ đứng yên: không thêm lần đánh thức nào. Byte về ở sự kiện hoặc khung kế tiếp (Q6); `docs/SDK.md` ghi điều này.
 - **U1** Byte của một lần ghi chỉ rời `upload_pending` theo đúng điều kiện của B1, tính từ lần ghi đó. Submit có **trước** lần
   ghi mà xong thì không trả nó.
 - **U2** Lần ghi chỉ chờ GPU khi đã rút tiến độ mà tổng vẫn vượt trần. Cửa sổ vẽ khung và GPU theo kịp thì không lần ghi nào chờ, dù
@@ -360,7 +361,7 @@ Bất biến sự kiện:
 
 - `set_budget` vẫn là lệnh hoãn (ADR 0013 K9). Service headless đọc ngân sách đang hiệu lực lúc `event` bắt đầu, kể cả
   khi chính lời gọi đó tạo bộ vẽ.
-- **L1** Sau mất device, khi bộ vẽ đã có: tạo, cập nhật và hai hàm đọc trả `Err(Device)`, kể cả với tay cầm chết;
+- **L1** Sau mất device, khi bộ vẽ đã có: tạo, cập nhật và hai hàm đọc trả `Err(DeviceLost)`, kể cả với tay cầm chết;
   `destroy_texture` trả `Ok` cho tay cầm sống và `InvalidHandle` cho tay cầm chết. Texture còn thao tác chờ được báo `Failed`
   đúng một lần, qua sự kiện hoặc `flush_resources`, trừ khi bị huỷ trước hoặc ứng dụng `exit`. Texture đã `Ready` hay đã
   báo `Failed` không sinh thêm sự kiện (Q3); báo cáo đã vào hàng trước khi mất device vẫn được phát.
@@ -371,7 +372,7 @@ Bất biến sự kiện:
 
   Lỗi của texture là lỗi của thao tác hỏng đầu tiên theo thứ tự **nhận**. Ví dụ: tạo sạch, cập nhật `Validation`, mất
   device, phân giải ⇒ `DeviceLost`, vì lần tạo được nhận trước. Đây là hành vi đã merge: `classify` (`gpu/textures.rs:171`)
-  và `publish` (`gpu/textures.rs:377`, `result.and(Err(DeviceLost))`). ADR không nêu thứ tự này, xem Q8.
+  và `publish` (`gpu/textures.rs:377`, `result.and(Err(DeviceLost))`). ADR hôm nay không nêu thứ tự này; Q8 đã quyết giữ nó.
 
 ### 4.6 Bản blocking và `flush_resources`
 
@@ -387,9 +388,11 @@ Bất biến sự kiện:
 
 - `flush_resources` phân giải mọi thao tác rồi trả mọi chuyển trạng thái **chưa báo**, gồm cả những cái `render` đã
   phân giải trước đó. Nó không submit và không chờ GPU chép xong. Sau mất device: còn chuyển trạng thái chưa báo ⇒ `Ok`
-  với danh sách đó (loại lỗi theo L2); không còn ⇒ `Err(Device)`.
+  với danh sách đó (loại lỗi theo L2); không còn ⇒ `Err(DeviceLost)`.
 
-## 5. Diễn giải ADR (không đổi ADR; chủ dự án có thể bác khi review)
+## 5. Diễn giải ADR (không đổi ADR)
+
+Cả bảy diễn giải đã được đồng ý ngày 2026-12-22, quyết theo ủy quyền của chủ dự án (mục 12).
 
 | # | Chỗ ADR để ngỏ | Kế hoạch chọn |
 |---|---|---|
@@ -437,7 +440,7 @@ ca viết tay: 24 chuỗi, 2 ca tay cầm, 4 ca upload, 40 vòng tạo rồi hu�
 ngân sách, cửa sổ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
 ngân sách, headless, chưa có bộ vẽ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
 damage, 20000 texture và 80000 cập nhật một texture: duyệt 1.22 mục mỗi mục ghi (nén ngay: 16.40)
-đột biến: 35/35 bị bắt
+đột biến: 38/38 bị bắt
 ```
 <!-- /gen -->
 
@@ -479,6 +482,9 @@ damage, 20000 texture và 80000 cập nhật một texture: duyệt 1.22 mục m
 | `upload_only_with_release` | `window: create → frame → gpu_done → frame` | byte upload |
 | `upload_one_bucket` | `window: frame → create_blocking(Validation) → gpu_done → turn(block_other)` | byte upload |
 | `upload_waits_before_poll` | `window: create_blocking → update_blocking(0) → frame → gpu_done → create → update(1, Validation) → create → update_blocking(2, OutOfMemory) → update_blocking(1, OutOfMemory)` | byte upload |
+| `lost_is_device` | `window: create_blocking(DeviceLost)` | trạng thái |
+| `blocking_lost_is_device` | `window: create_blocking(DeviceLost)` | create_blocking |
+| `no_renderer_is_lost` | `ô hợp đồng` | ô N × create (None) |
 <!-- /gen -->
 
 Mô hình thu nhỏ: trần thao tác chờ là 3, tối đa 4 texture cùng cỡ (trừ chuỗi tạo rồi huỷ), ngân sách 0, 2 hoặc 3 texture, trần upload là 6 lần ghi. Nó không mô tả:
@@ -589,6 +595,9 @@ không vẽ khung sau khi hạ trần: headless trả `Error::Budget` từ `run`
 **Đột biến Rust (t3h):** mỗi đột biến của bảng ở mục 6 một đột biến ứng với nó, cộng: bỏ gắn sổ của bộ vẽ lười, bỏ kiểm thế
 hệ ở ô tiến độ, phát sự kiện sau `exit`. Mỗi đột biến phải bị một test nêu tên bắt.
 
+`offscreen_texture_device_loss_contract` hôm nay đòi `Error::Device(_)`. PR thêm `Error::DeviceLost` đổi kỳ vọng đó sang biến thể mới; t3d chạy
+lại bản đã đổi.
+
 ## 8. Ngân sách hiệu năng (đăng ký trước khi đo; không nới)
 
 P1, P2, P5, P6, P9 và mức 64 ms của P7 là số đề xuất của kế hoạch, không phải của ADR. Trượt thì ghi "KHÔNG ĐẠT" và hỏi chủ dự
@@ -620,7 +629,29 @@ P7 không chặn merge nhưng chặn việc tuyên bố đạt trên GPU thật.
 
 Mỗi bước là một PR. Hoàn thành khi test của bước ở mục 7 xanh, test cũ xanh, cổng đầy đủ trên home1 xanh với
 `MACON_REQUIRE_GPU=1`, `cargo check` cho `wasm32-unknown-unknown` (có và không `--tests`) sạch cảnh báo, và codemap khớp.
-Thứ tự: mỗi bước t3 cần bước ngay trước nó; phụ thuộc của t4 ở `changes/WP-T4.md` mục 5.
+Thứ tự của cả hai WP, sinh từ `DEPS` trong `check_plan.py`:
+
+<!-- gen:deps -->
+| Bước | Chỉ merge sau |
+|---|---|
+| **t3a** | `main` |
+| **t3b** | t3a |
+| **t3c** | t3b |
+| **t3d** | t3c, PR sửa ADR 0013 và 0014, PR thêm `Error::DeviceLost` |
+| **t3e** | t3d, PR sửa ADR 0013 và 0014, PR thêm `Error::DeviceLost` |
+| **t3f** | t3e |
+| **t3g** | t3f |
+| **t3h** | t3g |
+| **t4a** | t3d |
+| **t4b** (sau Beta) | `main` |
+| **t4c** | t3g, t4a |
+<!-- /gen -->
+
+- **t3d và t3e chỉ merge sau hai PR**, theo đúng thứ tự: PR sửa ADR 0013 và 0014 (chủ dự án merge), rồi PR thêm `Error::DeviceLost` ở mọi chỗ
+  engine báo mất device. Lý do: chữ ADR hôm nay cấm biến thể `Error` mới và đòi G2 kết luận trước; và t3d là bước đầu tiên có test đòi
+  `Err(DeviceLost)`. `check_plan.py` từ chối ô `Err(DeviceLost)` nào được giao cho test đứng trước PR thứ hai.
+- Các bước sau t3d (t3f, t3g, t3h, t4a, t4c) chờ hai PR đó qua t3d. Viết mã trước trên nhánh thì được; merge thì không.
+- t3a, t3b, t3c không chờ PR nào ngoài chúng. t4b hoãn sau Beta (`changes/WP-T4.md` mục 5).
 
 | Bước | Nội dung | Điều kiện hoàn thành thêm |
 |---|---|---|
@@ -630,7 +661,7 @@ Thứ tự: mỗi bước t3 cần bước ngay trước nó; phụ thuộc củ
 | **t3d** | Công khai bốn phương thức của `OffscreenRenderer` | Doctest; R1, R2, L1–L3; sửa `///` nói "`render` là mốc công bố" ở `create_texture`, `update_texture` |
 | **t3e** | `ResourceService`, trường `resources`, hai cài đặt, headless lười, bốn ca ngân sách | V7, V8, V9; P2 |
 | **t3f** | Biến thể `PlatformEvent::TextureStatus`, lượt phát ở cửa sổ và headless | E1–E5, L1, L2; P1; `engine_owned_name` (`headless.rs:390`) coi sự kiện là của engine; tài liệu "Thứ tự phát" cập nhật |
-| **t3g** | Công khai tám phương thức của `Context`; ví dụ `texture_window`; `docs/SDK.md` (mẫu luồng nền giải mã rồi `Proxy::wake`), tài liệu của `Context` và câu "không vẽ thì không cần adapter" | V7–V10, V15; P2; ví dụ biên dịch trên CI |
+| **t3g** | Công khai tám phương thức của `Context`; ví dụ `texture_window`; `docs/SDK.md` (mẫu luồng nền giải mã rồi `Proxy::wake`; các câu mà Q1, Q2, Q6 ở mục 12 đòi), tài liệu của `Context` và câu "không vẽ thì không cần adapter" | V7–V10, V15; P2; ví dụ biên dịch trên CI |
 | **t3h** | P3, P4 và kết luận hiệu năng, đột biến, V13, người chạy ví dụ cửa sổ, `docs/RELEASE_NOTES.md` cho phần WP-T3 | Mọi ngưỡng có kết luận; biên bản V10 |
 
 Sự kiện (t3f) đứng trước phương thức `Context` (t3g) để API công khai ra đời đã đủ hợp đồng. Ghi chú phát hành có hai đổi
@@ -667,7 +698,7 @@ Cả hai là kế hoạch, chưa có mã.
 
 - **Giả định:** WP-T3 không cần #195 merge trước, và không cần mã nào của #193. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
 - **Thứ tự đề xuất:** t3a, t3b, t3c trước pb1 nếu được. t3e và t3f không chạy song song với WP nào sửa `Context` hoặc
-  `Commands`. #199 (WP-LAYER b4) sửa `gpu/context.rs`, `offscreen.rs`, `resource/mod.rs`: merge nó trước t3c rồi rebase. #206, #207, #208 là PR ADR đang chờ duyệt; kế hoạch này không dựa vào chúng.
+  `Commands`. #199 (WP-LAYER b4) sửa `gpu/context.rs`, `offscreen.rs`, `resource/mod.rs`: merge nó trước t3c rồi rebase. #206, #207, #208 là PR ADR khác; kế hoạch này không dựa vào chúng. PR ADR mà t3d chờ là PR riêng, nêu ở mục 9.
 
 ## 11. Rủi ro
 
@@ -676,19 +707,26 @@ Cả hai là kế hoạch, chưa có mã.
 - Thêm `dyn` vào `Context` có thể làm mất `Send` hoặc tính hiệp biến của kiểu công khai này. t3a kiểm, test
   `context_keeps_its_auto_traits` giữ (A1).
 
-## 12. Câu hỏi cho chủ dự án
+## 12. Quyết định
 
-| # | Câu hỏi | Khuyến nghị | Hệ quả |
-|---|---|---|---|
-| **Q1** | ADR 0013 (mục 9) và ENGINE-FX-PLAN đòi "G2 kết luận" trước khi merge đường cửa sổ của WP-T3. G2 chưa bắt đầu và cần người ngồi máy. Có bỏ điều kiện này không? | **Bỏ cho WP-T3.** Cửa sổ tiếp tục không lấy khoá GPU, đúng như khung cửa sổ hôm nay; G2 khi làm phải đưa cả `ResourceService` vào gate | Không bỏ: t3a–t3d vẫn merge được; từ t3e, đường cửa sổ chờ G2, tức Desktop Beta chờ G2 |
-| **Q2** | ADR 0013 QĐ-5 nói trạng thái phân giải "khi error scope của khung chứa thao tác trả về", headless "ở lần `render` kế tiếp". Có cho phân giải ngay sau `App::event`, không cần khung? | **Có** (mục 4.2) | Giữ nguyên chữ: ứng dụng chờ `Ready` mới vẽ sẽ không bao giờ nhận sự kiện nếu không tự xin khung; headless không vẽ thì `Pending` mãi. Chặn t3f |
-| **Q3** | K7 nói sau mất device mọi thao tác trả `Error::Device`; QĐ-9 nói `Failed(DeviceLost)` báo qua `texture_status`. Hai câu không cùng đúng | `texture_status` và `texture_info` trả `Err(Device)`; `Failed(DeviceLost)` tới qua sự kiện và `flush_resources` | Khớp `texture_info` đã merge ở WP-T2. Chọn ngược lại phải đổi hành vi đã có |
-| **Q4** | ADR đòi một sự kiện "mỗi lần chuyển". Bản blocking có thể chuyển nhiều lần trong một `event` | Gộp: mỗi texture một sự kiện mỗi lượt, mang trạng thái lúc phát | Không gộp thì hàng chờ lớn theo số lời gọi, trái bất biến B1 của WP-T2 |
-| **Q5** | `Diagnostics::images_skipped` thuộc WP-T4 hay WP-IMG? ENGINE-FX-PLAN ghi ở cả hai | **WP-IMG** | Ở WP-T4 nó luôn bằng 0 vì chưa có `Primitive::Image`; ADR 0014 5.4 khuyên tránh trường như vậy |
-| **Q6** | Cửa sổ đứng yên có cần tự thức để trả byte texture không? | **Không ở WP-T3**; dùng hẹn bảo trì của #195 khi có | Tới lúc đó, `gpu_bytes_held` của cửa sổ đứng yên chỉ giảm ở sự kiện kế tiếp; lần tạo kế tiếp vẫn đúng |
-| **Q8** | Thao tác đã bị error scope báo `OutOfMemory` hoặc `Validation`, rồi mất device trước lúc phân giải: báo lỗi nào? ADR 0013 QĐ-9 có hai hàng cùng khớp và không nêu thứ tự | **Giữ lỗi đã ghi** (L2) | Đúng với mã đã merge và cho biết nguyên nhân thật; ứng dụng vẫn thấy mất device qua `Err(Device)` ở lời gọi kế tiếp. Chọn `DeviceLost` luôn thắng: phải sửa `publish` đã merge, L2 và mô hình |
+Ngày 2026-12-22, các câu hỏi dưới đây được **quyết theo ủy quyền của chủ dự án**: chủ dự án giao Opus review và duyệt. Đây không phải lời
+của chủ dự án. Ủy quyền này không duyệt trước chữ ADR: PR sửa ADR vẫn do chủ dự án merge.
 
-Q1 chặn t3e, Q2 và Q4 chặn t3f, Q3 và Q8 chặn t3d. Q6 không chặn. Q5 chỉ ảnh hưởng WP-T4.
+| # | Câu hỏi | Quyết | Lý do | Kéo theo |
+|---|---|---|---|---|
+| **Q1** | ADR 0013 mục 9 đòi "G2 kết luận" trước khi merge đường cửa sổ. Bỏ cho WP-T3? | **Bỏ** | G2 chưa bắt đầu, cần người ngồi máy, và không có trong điều kiện Beta. Khung cửa sổ hôm nay cũng không lấy `lock_gpu`, nên khoá riêng lời gọi texture không bảo vệ được gì | SDK ghi: `OffscreenRenderer` ở luồng khác chạy cùng lúc với cửa sổ là chưa kiểm. G2 sau này phải bao cả `ResourceService`. Sửa ADR 0013 mục 9 |
+| **Q2** | Phân giải ngay sau `App::event`, không cần khung (4.2)? | **Có** | Kết quả error scope đã có khi lời gọi trả về (native). Giữ chữ cũ thì ứng dụng chờ `Ready` mới vẽ sẽ kẹt | SDK mô tả lượt phát. Sửa ADR 0013 QĐ-5 |
+| **Q3** | Hàm đọc sau mất device trả gì? | **`Err`**, loại `DeviceLost` | Khớp `TextureStore::info` đã merge (`gpu/textures.rs:368`), vốn trả `Err` khi mất device; loại lỗi theo quyết định `DeviceLost` bên dưới | `Failed(DeviceLost)` tới qua sự kiện và `flush_resources` (L1). Sửa ADR 0013 QĐ-9, K7 |
+| **Q4** | Gộp sự kiện? | **Gộp**: mỗi texture một sự kiện mỗi lượt, mang trạng thái lúc phát | V15 của ADR đã đòi hai `update` liên tiếp gộp một sự kiện | E1, E4. Sửa câu "mỗi lần chuyển" ở ADR 0013 QĐ-5 |
+| **Q5** | `Diagnostics::images_skipped` thuộc WP nào? | **WP-IMG**, bước i2 | Ở WP-T4 nó luôn bằng 0 vì chưa có `Primitive::Image` | Không ảnh hưởng WP-T3 |
+| **Q6** | Cửa sổ đứng yên tự thức để trả byte? | **Không** ở WP-T3 | Dùng hẹn bảo trì của #195 khi có | SDK ghi: byte về ở sự kiện hoặc khung kế tiếp |
+| **Q7** | `gpu_layer_bytes`, `transient_peak_bytes` | **Hoãn sau Beta**, trái khuyến nghị của kế hoạch | Ở `changes/WP-T4.md` mục 7 | t4c không chờ t4b |
+| **Q8** | Lỗi đã ghi rồi mất device: báo lỗi nào? | **Giữ lỗi đã ghi** (L2) | Đúng mã đã merge: `result.and(Err(DeviceLost))` trong `publish` (`gpu/textures.rs:377`) | Sửa ADR 0013 QĐ-9 để nêu thứ tự |
+| **DeviceLost** | Loại lỗi khi mất device | **Thêm `Error::DeviceLost(String)`**, dùng ở mọi chỗ báo mất device: khung cửa sổ, offscreen, texture (gồm bản blocking), khởi tạo | Hôm nay nhiều nơi tự ghép thông báo vào `Error::Device`, nên ứng dụng không phân biệt được mất device với lỗi khác; chỉ đổi ở cửa sổ thì vẫn mơ hồ. `Error::Device` giữ cho validation, tạo device thất bại, và `Context` không có bộ vẽ | PR riêng, sau PR ADR. Đổi hành vi ở bản alpha: mã bắt `Error::Device(_)` khi mất device phải sửa, nên phải có trong ghi chú phát hành. Sửa ADR 0013 (QĐ-9, K7) và ADR 0014 4.3 |
+
+Bảy diễn giải I-1..I-7 ở mục 5: đồng ý.
+
+Không còn câu hỏi nào chặn t3a–t3c. Từ t3d trở đi còn chờ hai PR ở mục 9.
 
 ## 13. Việc chuyển sang WP triển khai
 
@@ -769,7 +807,7 @@ Bảy phát hiện đều đúng khi đối chiếu với mã và đã sửa. Ha
 
 | Lỗi | Rà cả lớp | Kết quả |
 |---|---|---|
-| t4c viết tài liệu cho hai trường của t4b mà không chờ t4b | Mọi bước viết SDK, ví dụ, ghi chú phát hành (t3g, t3h, t4c) so với mọi bước giao mục `pub` | Chỉ t4c thiếu. Luật `DOC_STEPS` giữ điều này |
+| t4c viết tài liệu cho hai trường của t4b mà không chờ t4b | Mọi bước viết SDK, ví dụ, ghi chú phát hành (t3g, t3h, t4c) so với mọi bước giao mục `pub` | Chỉ t4c thiếu. Luật `DOC_STEPS` giữ điều này (t4b sau đó được hoãn, xem 14.5) |
 | Theo dõi tiến độ chỉ gắn với byte chờ trả, nên byte upload không về | Mọi loại byte chờ của kho (chờ trả, upload, CPU tạm) × mọi nơi sinh, đăng ký, rút, chờ, mất device | Upload thiếu ở đăng ký, ở điều kiện `poll` và ở lần rút trước khi chờ. Viết lại 4.4; U1, U2; mô hình có `uploads` |
 
 Năm phát hiện còn lại:
@@ -781,6 +819,13 @@ Năm phát hiện còn lại:
 - `--write` chỉ ghi khi mọi phép kiểm trên nội dung mới đều xanh.
 
 Bảng 3.3 không có cột byte upload: mô hình so nó giữa hai bên sau mỗi bước, và so với bốn ca viết tay.
+
+### 14.5 Ghi quyết định 2026-12-22
+
+- Hợp đồng và mô hình từng dùng chung `Err(Device)` cho "không có bộ vẽ", validation và mất device, nên không phép kiểm nào thấy được nhầm lẫn giữa
+  chúng. Nay mất device là `Err(DeviceLost)`; ba đột biến `lost_is_device`, `blocking_lost_is_device`, `no_renderer_is_lost` giữ ranh giới này.
+- `check_plan.py`: hai PR ngoài WP nằm trong đồ thị bước; t4b nằm trong danh sách hoãn. Không bước Beta nào được chờ bước hoãn, và test của bước hoãn
+  không được tính cho tiêu chí Beta. Mỗi luật có ca self-test làm nó đỏ.
 
 ## 15. Đã chạy
 

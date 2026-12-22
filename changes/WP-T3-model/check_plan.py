@@ -16,12 +16,16 @@ import rust_scan  # noqa: E402
 
 SRC = 'crates/macon-engine/src/'
 DOCS = ['changes/WP-T3.md', 'changes/WP-T4.md']
-# Bước -> các bước phải merge trước. `main`: đã có trước hai WP.
-DEPS = {'main': [], 't3a': ['main'], 't3b': ['t3a'], 't3c': ['t3b'], 't3d': ['t3c'], 't3e': ['t3d'], 't3f': ['t3e'],
-        't3g': ['t3f'], 't3h': ['t3g'], 't4a': ['t3d'], 't4b': ['main'], 't4c': ['t3g', 't4a', 't4b']}
-# Bước viết SDK, ví dụ, ghi chú phát hành cho mục pub của mỗi WP: phải sau mọi bước giao mục đó.
+# Việc ngoài hai WP này. `main`: đã có trước chúng.
+OUTSIDE = {'main': '`main`', 'adr': 'PR sửa ADR 0013 và 0014', 'lost': 'PR thêm `Error::DeviceLost`'}
+# Bước -> các bước phải merge trước.
+DEPS = {'main': [], 'adr': ['main'], 'lost': ['adr'], 't3a': ['main'], 't3b': ['t3a'], 't3c': ['t3b'],
+        't3d': ['t3c', 'adr', 'lost'], 't3e': ['t3d', 'adr', 'lost'], 't3f': ['t3e'],
+        't3g': ['t3f'], 't3h': ['t3g'], 't4a': ['t3d'], 't4b': ['main'], 't4c': ['t3g', 't4a']}
+LATER = ['t4b']  # hoãn sau Beta: không bước nào khác được chờ, không tiêu chí Beta nào được dựa vào
+# Bước viết SDK, ví dụ, ghi chú phát hành cho mục pub của mỗi WP: phải sau mọi bước giao mục đó, trừ bước ở LATER.
 DOC_STEPS = {'t3': ['t3g', 't3h'], 't4': ['t4c']}
-STEPS = [s for s in DEPS if s != 'main']
+STEPS = [s for s in DEPS if s not in OUTSIDE]
 CTX, OFF = 'Context::', 'OffscreenRenderer::'
 CREATE = 'create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>'
 UPDATE_ARGS = '(&mut self, texture: TextureHandle, origin: (u32, u32), image: &DecodedImage) -> Result<(), Error>'
@@ -209,11 +213,13 @@ EXISTING = {
     'offscreen_texture_device_loss_contract': ('t3d', TT, AGAIN, 'V6'),
     'headless_context_reports_real_resource_stats_after_the_first_frame': (
         't3e', 'src/headless.rs', AGAIN, 'ảnh chụp đầu sự kiện'),
-    'fixed_scene_stats_are_pinned': ('t4a', 'tests/resource_snapshot.rs', 'đã có, mở rộng ở t4a và t4b',
+    'fixed_scene_stats_are_pinned': ('t4a', 'tests/resource_snapshot.rs', 'đã có, mở rộng ở t4a',
                                      'trường cũ giữ giá trị'),
 }
-REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', '4.2', 'P1', 'P2', 'P3', 'P5', 'P6', 'P8', 'P9',
-            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S4', 'S5',
+# Tiêu chí Beta: phải có test ở một bước không thuộc LATER. AFTER_BETA: tiêu chí của các bước LATER.
+AFTER_BETA = ['4.2', 'S4']
+REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', 'P1', 'P2', 'P3', 'P5', 'P6', 'P8', 'P9',
+            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
 # Neo mã ở 1cc7927: (tệp, dòng, chuỗi phải có trên dòng đó)
@@ -270,7 +276,7 @@ def problems(items, tests):
         if not ready(INTERNAL[via], step):
             out.append('%s: đường nội bộ %s có sau bước %s' % (name, via, step))
         out += ['bước tài liệu %s không chờ %s, nơi giao %s' % (d, step, name) for d in DOC_STEPS.get(step[:2], ())
-                if not ready(step, d)]
+                if step not in LATER and not ready(step, d)]
     for name, (step, kind, used, via, _covers) in tests.items():
         if not used and not via:
             out.append('%s: không nêu mục pub hay đường nội bộ' % name)
@@ -286,8 +292,10 @@ def problems(items, tests):
                 out.append('%s: đường nội bộ lạ %s' % (name, path))
             elif not ready(INTERNAL[path], step):
                 out.append('%s: dùng %s ở %s, có ở %s' % (name, path, step, INTERNAL[path]))
+    out += ['bước Beta %s chờ %s, bước sau Beta' % (s, d) for s in STEPS for d in LATER if s not in LATER and ready(d, s)]
     covered = set().union(*(goals(t[4]) for t in tests.values()))
-    out += ['tiêu chí %s chưa có test' % r for r in REQUIRED if r not in covered]
+    beta = set().union(*(goals(t[4]) for t in tests.values() if t[0] not in LATER))
+    out += ['tiêu chí %s chưa có test' % r for r in REQUIRED + AFTER_BETA if r not in (beta if r in REQUIRED else covered)]
     out += ['bước %s không có test' % s for s in STEPS if s not in {t[0] for t in tests.values()} | {'t3h'}]
     return out
 
@@ -322,14 +330,16 @@ def cell_tests():
 
 
 def row_problems(tests, pairs=None):
-    """Mỗi ô của hợp đồng có test đã tới được nó: đủ bước, đủ mục pub khai báo, đúng loại đường (công khai hay trong crate)."""
-    out = []
+    """Mỗi ô của hợp đồng có test đã tới được nó: đủ bước, đủ mục pub khai báo, đúng loại đường (công khai hay trong crate).
+    Ô trả `Err(DeviceLost)` cần PR thêm biến thể đó."""
+    out, lost = [], {(op, f, s) for op, f, s, r in contract.cells() if contract.LOST in (r.out.result, r.out.status)}
     for op, fault, state, test in pairs or cell_tests():
         where, step = 'ô %s × %s' % (state, op), step_of(test, tests)
         if step is None:
             out.append('%s: không có test %s' % (where, test))
             continue
         needs = {OP_STEP.get(op, 'main')} | {OP_STEP[a[0]] for a in contract.STATES[state][1] if a[0] == 'gpu_done'}
+        needs |= {'lost'} if (op, fault, state) in lost else set()
         out += ['%s: %s ở %s cần bước %s' % (where, test, step, n) for n in sorted(needs) if not ready(n, step)]
         used = tests[test][2] if test in tests else []
         if op in OP_ITEM and any(u.startswith(OFF) for u in used) and OP_ITEM[op] not in used:
@@ -370,7 +380,7 @@ def doc_problems(text, tests):
     """Mọi bất biến định nghĩa bằng chữ đậm có test; mọi điều kiện ở thang bước có test hay phép đo ở bước đó hoặc trước nó."""
     prose, out = MARK.sub('', text), []
     for code in sorted(set(re.findall(r'\*\*(%s)\*\*' % CODE, prose)) - set(contract.STATES)):
-        if code not in REQUIRED:
+        if code not in REQUIRED + AFTER_BETA:
             out.append('%s được định nghĩa nhưng không nằm trong REQUIRED' % code)
     for step, cond in re.findall(r'^\| \*\*(t\d\w)\*\* \|.*\| ([^|]*) \|$', prose, re.M):
         if step not in STEPS:
@@ -478,14 +488,22 @@ def table(head, rows):
     return ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)] + ['| ' + ' | '.join(r) + ' |' for r in rows]
 
 
+def step_name(step):
+    return step + (' (sau Beta)' if step in LATER else '')
+
+
+def deps_table():
+    return table(['Bước', 'Chỉ merge sau'], [['**%s**%s' % (s, step_name(s)[len(s):]), ', '.join(OUTSIDE.get(d, d) for d in DEPS[s])] for s in STEPS])
+
+
 def items_table(wp):
     return table(['Mục `pub` mới', 'Nguồn', 'Bước giao', 'Bước dùng đầu tiên', 'Trước bước giao, test dùng'],
-                 [['`%s`' % n, 'ADR 0013 4.1' if adr == A13 else 'ADR 0015 4.2', s, STEPS[first_use(n, TESTS)], '`%s`' % via]
+                 [['`%s`' % n, 'ADR 0013 4.1' if adr == A13 else 'ADR 0015 4.2', step_name(s), STEPS[first_use(n, TESTS)], '`%s`' % via]
                   for n, (s, _sig, adr, via) in ITEMS.items() if s.startswith(wp)])
 
 
 def tests_table(wp):
-    rows = [[code_of(n), '`%s`' % n if not n.startswith('doctest') else 'doctest `%s`' % n[8:], s, kind,
+    rows = [[code_of(n), '`%s`' % n if not n.startswith('doctest') else 'doctest `%s`' % n[8:], step_name(s), kind,
              ', '.join('`%s`' % u for u in used) if len(used) < 4 else '%d mục' % len(used), ', '.join('`%s`' % v for v in via.split(', ')) if via else '—', 'công khai' if n in PUBLIC else 'trong crate'
              if kind in (CPU, GPU, BENCH, 'biên dịch') else '—', covers]
             for n, (s, kind, used, via, covers) in TESTS.items() if s.startswith(wp)]
@@ -582,6 +600,10 @@ def mutants_table():
 LINES = []
 
 
+def count(what, wp):
+    return sum(v[0].startswith(wp) and v[0] not in LATER for v in what.values())
+
+
 def lines():
     """`model.check()` chạy một lần cho cả hai khối dùng nó."""
     if not LINES:
@@ -590,15 +612,15 @@ def lines():
 
 
 BLOCKS = {
+    'deps': deps_table,
     'states': state_table, 'rows': rows_table, 'life': life_table, 'mutants': mutants_table,
     'perf-t3': lambda: perf_table('t3'), 'perf-t4': lambda: perf_table('t4'),
     'items-t3': lambda: items_table('t3'), 'items-t4': lambda: items_table('t4'), 'tests-t3': lambda: tests_table('t3'),
     'tests-t4': lambda: tests_table('t4'), 'matrix': matrix_table,
     'model': lambda: ['```text'] + lines() + ['```'],
-    'counts': lambda: ['Số mục `pub` mới: WP-T3 %d, WP-T4 %d. Test mới: WP-T3 %d (gồm %d doctest), WP-T4 %d.' % (
-        sum(v[0] < 't4' for v in ITEMS.values()), sum(v[0] > 't4' for v in ITEMS.values()),
-        sum(v[0] < 't4' for v in TESTS.values()), sum(n.startswith('doctest') for n in TESTS),
-        sum(v[0] > 't4' for v in TESTS.values()))],
+    'counts': lambda: ['Cho Beta, số mục `pub` mới: WP-T3 %d, WP-T4 %d; test mới: WP-T3 %d (gồm %d doctest), WP-T4 %d. Sau Beta thêm %d mục, %d test.' % (
+        count(ITEMS, 't3'), count(ITEMS, 't4'), count(TESTS, 't3'), sum(n.startswith('doctest') for n in TESTS), count(TESTS, 't4'),
+        sum(v[0] in LATER for v in ITEMS.values()), sum(v[0] in LATER for v in TESTS.values()))],
 }
 MARK = re.compile(r'(<!-- gen:([\w-]+) -->\n)(.*?)(<!-- /gen -->)', re.S)
 
@@ -626,7 +648,7 @@ def self_test():
         if 'doctest ' + name in TESTS:
             expect(problems(ITEMS, {k: t for k, t in TESTS.items() if k != 'doctest ' + name}),
                    ['%s: thiếu doctest' % name], 'bỏ doctest ' + name)
-    for goal in REQUIRED:
+    for goal in REQUIRED + AFTER_BETA:
         rest = {k: t[:4] + (', '.join(c for c in t[4].split(', ') if c != goal),) for k, t in TESTS.items()}
         expect(problems(ITEMS, rest), ['tiêu chí %s chưa có test' % goal], 'bỏ tiêu chí ' + goal)
     window = 'examples/texture_window.rs'
@@ -662,11 +684,22 @@ def self_test():
     # Codex r4: mã con đứng riêng trong thang bước, và khoảng của chúng.
     expect(doc_problems('| **t3d** | y | V7a |', TESTS), ['thang bước t3d: V7a chưa có test tới bước này'], 'mã con')
     expect(doc_problems('| **t3e** | y | V7a–V7d |', part), ['thang bước t3e: V7b chưa có test tới bước này'], 'khoảng mã con')
-    keep, DEPS['t4c'] = DEPS['t4c'], ['t3g', 't4a']
+    keep, DOC_STEPS['t3'] = DOC_STEPS['t3'], ['t3f']
     early = problems(ITEMS, TESTS)
-    DEPS['t4c'] = keep
-    expect(early, ['bước tài liệu t4c không chờ t4b, nơi giao ResourceStats::' + f for f in ('gpu_layer_bytes', 'transient_peak_bytes')],
-           'tài liệu trước mục pub')
+    DOC_STEPS['t3'] = keep
+    expect(early, ['bước tài liệu t3f không chờ t3g, nơi giao ' + k for k in CTX_ITEMS], 'tài liệu trước mục pub')
+    # Hoãn t4b sau Beta: không bước Beta nào chờ nó, và test của nó không thay được test của tiêu chí Beta.
+    DEPS['t4c'].append('t4b')
+    early = problems(ITEMS, TESTS)
+    DEPS['t4c'].remove('t4b')
+    expect(early, ['bước Beta t4c chờ t4b, bước sau Beta'], 'Beta chờ bước hoãn')
+    late = with_test('gpu_layer_bytes_sums_what_the_pool_keeps', covers='4.2, S4, P8')
+    late['resource_stats_cost_timing'] = TESTS['resource_stats_cost_timing'][:4] + ('x',)
+    expect(problems(ITEMS, late), ['tiêu chí P8 chưa có test'], 'tiêu chí Beta dựa vào bước hoãn')
+    DEPS['t3d'].remove('lost')
+    early = row_problems(TESTS, [('read', None, 'L', contract.T_NOTED)])
+    DEPS['t3d'].append('lost')
+    expect(early, ['ô L × read: %s ở t3d cần bước lost' % contract.T_NOTED], 'mất device trước PR DeviceLost')
     # Chữ ký chỉ còn ở mục của kiểu kia thì mục này phải đỏ, mục kia vẫn xanh.
     adr = read(A13)
     cut = adr.replace('pub fn ' + STATUS, 'pub fn gone()', 1)

@@ -3,8 +3,11 @@
 ENGINE-FX-PLAN hàng WP-T4. Nguồn: ADR 0013 QĐ-11, ADR 0015 mục 4.2, `changes/WP-T3.md`. Mã đọc bằng Strix ở `1cc7927`.
 Các bảng giữa `<!-- gen:… -->` do `changes/WP-T3-model/check_plan.py --write` sinh.
 
-KHÔNG làm: `Diagnostics::images_skipped` (WP-IMG, câu hỏi Q5 của `changes/WP-T3.md`); đổi nghĩa trường cũ; đổi kế toán
+KHÔNG làm: `Diagnostics::images_skipped` (WP-IMG, Q5 ở `changes/WP-T3.md` mục 12); đổi nghĩa trường cũ; đổi kế toán
 của pool (#195).
+
+**Phạm vi Beta:** t4a và t4c, tức ba trường của ADR 0013 QĐ-11. Bước t4b (`gpu_layer_bytes`, `transient_peak_bytes`) hoãn sau Beta (mục 7); phần
+thiết kế của nó giữ lại ở đây cho lúc làm.
 
 ## 1. Hiện trạng
 
@@ -21,8 +24,8 @@ của pool (#195).
 | `ResourceStats::textures` | ADR 0015 4.2 | t4a | t4a | `TextureStore::len` |
 | `ResourceStats::texture_bytes` | ADR 0015 4.2 | t4a | t4a | `ResourceLedger::snapshot` |
 | `ResourceStats::pending_release_bytes` | ADR 0015 4.2 | t4a | t4a | `ResourceLedger::pending_release` |
-| `ResourceStats::gpu_layer_bytes` | ADR 0015 4.2 | t4b | t4b | `TargetPool::bytes` |
-| `ResourceStats::transient_peak_bytes` | ADR 0015 4.2 | t4b | t4b | `FrameWork::transient_peak_bytes` |
+| `ResourceStats::gpu_layer_bytes` | ADR 0015 4.2 | t4b (sau Beta) | t4b | `TargetPool::bytes` |
+| `ResourceStats::transient_peak_bytes` | ADR 0015 4.2 | t4b (sau Beta) | t4b | `FrameWork::transient_peak_bytes` |
 <!-- /gen -->
 
 | Trường | Nghĩa chính xác | Khi không có |
@@ -39,7 +42,7 @@ Bất biến:
 - **S2** Sổ kho: `texture_bytes + phần chờ của kho = TextureStore::bytes()` sau mọi thao tác.
 - **S3** `textures = 0` ⇒ `texture_bytes = 0`. Phần chờ của kho bằng 0 sau khi **engine đã xử lý** việc GPU xong một submit
   sau lần huỷ cuối. GPU xong mà engine chưa xử lý thì phần chờ còn nguyên (S5: đọc không `poll`).
-- **S4** `gpu_layer_bytes ≥ scene_target_bytes`.
+- **S4** (sau Beta, t4b) `gpu_layer_bytes ≥ scene_target_bytes`.
 - **S5** Đọc thống kê là O(1), không khoá GPU và không `poll`. `Context::resource_stats` vẫn là ảnh chụp đầu sự kiện: texture
   tạo trong chính sự kiện đó chưa thấy. Tài liệu phải nói rõ.
 
@@ -123,9 +126,9 @@ Bảng không có hàng nào chạm trần upload 64 MiB: khi đó tạo và c�
 | T62 | `resource_stats_cost_timing` | t4a | đo (`#[ignore]`) | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | trong crate | P8 |
 | T63 | `texture_fields_settle_at_the_event_turn` | t4c | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | `window_gpu`, `TextureStore::simulate_device_lost`, `Gpu::next_texture_report` | trong crate | QĐ-11, S3 |
 | T64 | `stats_snapshot_is_taken_before_the_event` | t4c | GPU lavapipe | 4 mục | — | công khai | S5 |
-| T65 | `gpu_layer_bytes_sums_what_the_pool_keeps` | t4b | GPU lavapipe | `ResourceStats::gpu_layer_bytes` | — | công khai | 4.2, S4 |
-| T66 | `transient_peak_equals_the_last_frame_stats` | t4b | GPU lavapipe | `ResourceStats::transient_peak_bytes` | — | công khai | 4.2 |
-| cũ | `fixed_scene_stats_are_pinned` | t4a | đã có, mở rộng ở t4a và t4b | — | — | — | trường cũ giữ giá trị |
+| T65 | `gpu_layer_bytes_sums_what_the_pool_keeps` | t4b (sau Beta) | GPU lavapipe | `ResourceStats::gpu_layer_bytes` | — | công khai | 4.2, S4 |
+| T66 | `transient_peak_equals_the_last_frame_stats` | t4b (sau Beta) | GPU lavapipe | `ResourceStats::transient_peak_bytes` | — | công khai | 4.2 |
+| cũ | `fixed_scene_stats_are_pinned` | t4a | đã có, mở rộng ở t4a | — | — | — | trường cũ giữ giá trị |
 <!-- /gen -->
 
 - Ba test chia nhau **mọi** hàng của bảng ở mục 2, so từng trường của `ResourceStats` với giá trị trong bảng:
@@ -137,7 +140,7 @@ Bảng không có hàng nào chạm trần upload 64 MiB: khi đó tạo và c�
   - `texture_fields_settle_at_the_event_turn` (t4c, trong crate): hàng "lượt phát", chỉ có từ t3f.
 - `stats_snapshot_is_taken_before_the_event` ở t4c, vì phải tạo texture trong một sự kiện.
 - `fixed_scene_stats_are_pinned` là test đã có nhưng phải **mở rộng**, không chạy lại nguyên trạng. t4a thêm: `textures` và
-  `texture_bytes` bằng 0 ở cảnh không texture; `pending_release_bytes` bằng phần chờ của pool, hôm nay là 0. t4b thêm: hai
+  `texture_bytes` bằng 0 ở cảnh không texture; `pending_release_bytes` bằng phần chờ của pool, hôm nay là 0. Sau Beta, t4b thêm: hai
   trường mới có giá trị tính tay từ kích thước viewport của cảnh.
 
 ## 4. Ngân sách hiệu năng (đăng ký trước khi đo)
@@ -158,12 +161,15 @@ một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
 | Bước | Nội dung | Hoàn thành khi |
 |---|---|---|
 | **t4a** | Ba trường của ADR 0013 QĐ-11 trong `Gpu::stats`; sửa `///` của `gpu_bytes_held` | S1–S3; P4, P8; cổng đầy đủ xanh |
-| **t4b** | `gpu_layer_bytes`, `transient_peak_bytes` | S4; không đọc `PoolBook::held` (`gpu/targets/book.rs:763`): đó là byte đặt trước danh nghĩa, không phải bộ nhớ GPU thật |
-| **t4c** | Ví dụ `texture_window` in các trường mới; `docs/SDK.md` bảng thống kê; `docs/RELEASE_NOTES.md`; `check_user_docs`; `engine_contract` của macon-ui | S5; hàng "lượt phát" của bảng ở mục 2; `engine-compat` xanh trên commit cuối, trước khi merge |
+| **t4b** | **Sau Beta.** `gpu_layer_bytes`, `transient_peak_bytes`, kèm tài liệu, ví dụ và ghi chú phát hành của chính chúng | S4; không đọc `PoolBook::held` (`gpu/targets/book.rs:763`): đó là byte đặt trước danh nghĩa, không phải bộ nhớ GPU thật |
+| **t4c** | Ví dụ `texture_window` in ba trường của t4a; `docs/SDK.md` bảng thống kê; `docs/RELEASE_NOTES.md`; `check_user_docs`; `engine_contract` của macon-ui | S5; hàng "lượt phát" của bảng ở mục 2; `engine-compat` xanh trên commit cuối, trước khi merge |
 
-Phụ thuộc: t4a cần t3d (byte chờ trả đúng trên cửa sổ từ t3c, bản blocking của `OffscreenRenderer` từ t3d); t4c cần t3g, t4a và
-t4b, vì tài liệu, ví dụ và ghi chú phát hành của nó nêu cả năm trường; t4b không cần bước nào. t4a và t4b không phụ thuộc nhau. `check_plan.py` giữ đồ thị này (`DEPS`).
-Vì t4a cần t3d, câu hỏi Q3 và Q8 của `changes/WP-T3.md` (chặn t3d) cũng chặn t4a.
+Phụ thuộc (bảng sinh ở `changes/WP-T3.md` mục 9):
+
+- t4a cần t3d: byte chờ trả đúng trên cửa sổ từ t3c, bản blocking của `OffscreenRenderer` từ t3d. Vì vậy t4a cũng chờ PR sửa ADR 0013 và 0014 và PR
+  thêm `Error::DeviceLost`, như t3d.
+- t4c cần t3g và t4a. Tài liệu, ví dụ và ghi chú phát hành của nó chỉ nêu ba trường của t4a, nên **không** chờ t4b.
+- t4b không cần bước nào và không bước nào chờ nó. Beta không đòi S4 hay hai test của nó.
 
 **Ghi chú phát hành:** t3h viết phần của WP-T3, t4c thêm phần của WP-T4. Nội dung chung: các mục `pub` mới của hai WP; `Context` thao tác tài nguyên có hiệu lực ngay; headless cần adapter khi
 tạo tài nguyên; `gpu_bytes_held` tăng theo texture và byte chờ trả, nên ngân sách sát có thể bỏ primitive khác sớm hơn;
@@ -185,13 +191,15 @@ chạy `engine-compat` trước t4c.
 Bên merge sau sửa phép cộng, test S1, và mọi chỗ so `pending_release_bytes` với 0 (`fixed_scene_stats_are_pinned`, `engine_contract`). Kế hoạch #195 giữ quy tắc "một nơi đọc" cho byte pool, nên t4b phải đi qua đúng hàm đó
 nếu pb2 đã merge. Không cần #195 để bắt đầu WP-T4.
 
-## 7. Câu hỏi cho chủ dự án
+## 7. Quyết định
 
-| # | Câu hỏi | Khuyến nghị | Hệ quả |
+Quyết theo ủy quyền của chủ dự án, 2026-12-22 (cách ghi như `changes/WP-T3.md` mục 12).
+
+| # | Câu hỏi | Quyết | Lý do |
 |---|---|---|---|
-| **Q7** | Có giao `gpu_layer_bytes` và `transient_peak_bytes` ngay ở WP-T4 không? ADR 0015 4.2 đã duyệt chúng, nhưng không liên quan texture, và `transient_peak_bytes` đã có trong `FrameStats` | **Có**, ở bước riêng t4b | Hoãn: Beta vẫn đủ cho Texture API; t4a không đổi; t4c bỏ phụ thuộc t4b và không nêu hai trường đó |
+| **Q7** | Có giao `gpu_layer_bytes` và `transient_peak_bytes` ngay ở WP-T4 không? | **Hoãn sau Beta**, trái khuyến nghị của kế hoạch | ADR 0013 QĐ-11 chỉ cần ba trường của t4a, nên t4b không giúp gì cho điều kiện Beta mà lại chặn t4c. `transient_peak_bytes` đã có trong `FrameStats`. Cách đếm byte của pool còn đang đổi ở #195 và #207: công khai bây giờ là khoá nghĩa quá sớm. `ResourceStats` là `#[non_exhaustive]` nên thêm sau vẫn là cộng thêm |
 
-`images_skipped`: xem Q5 của `changes/WP-T3.md`.
+ADR 0015 4.2 không đổi: nó vẫn duyệt hai trường, chỉ thời điểm giao lùi lại. t4b cần một issue riêng để không bị quên; issue chưa được mở khi viết dòng này.
 
 ## 8. Việc chuyển sang WP triển khai
 
