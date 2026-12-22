@@ -168,6 +168,14 @@ fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<bool, String> {
     let mut last = None;
     for i in 0..RETRY_AFTER_FRAMES + 2 {
         last = Some(frame(&mut r, &mut text).map_err(|e| format!("lượt {i} sau lỗi: {e}"))?);
+        if i == 0 && stage == Stage::Attachment {
+            check(r.gpu.drawn_samples.iter().all(|&n| n == 1), || {
+                format!(
+                    "lượt ngay sau lỗi cấp attachment phải vẽ 1 mẫu, được {:?}",
+                    r.gpu.drawn_samples
+                )
+            })?;
+        }
     }
     check(
         last.and_then(|image| image.max_channel_diff(&reference)) == Some(0),
