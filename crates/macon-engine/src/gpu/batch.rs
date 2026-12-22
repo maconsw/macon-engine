@@ -1,8 +1,6 @@
 //! Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer
 //! không vượt giới hạn của device.
 
-use wgpu::util::DeviceExt;
-
 #[cfg(test)]
 use crate::resource::BYTES_PER_QUAD;
 
@@ -118,6 +116,30 @@ pub(super) fn split_range(
     parts
 }
 
+/// Buffer `usage` chứa `contents` (không rỗng), như `DeviceExt::create_buffer_init` của wgpu nhưng không panic khi buffer
+/// không tạo được (GPU hết bộ nhớ, hay device mất giữa khung; issue #202): trả buffer hỏng, lỗi nằm ở error scope của
+/// khung hoặc ở callback mất device.
+pub(super) fn filled_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let len = contents.len() as wgpu::BufferAddress;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: len.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+        usage,
+        mapped_at_creation: true,
+    });
+    if let Ok(mut view) = buffer.get_mapped_range_mut(..) {
+        view.slice(..contents.len()).copy_from_slice(contents);
+        drop(view);
+        buffer.unmap();
+    }
+    buffer
+}
+
 pub(super) struct InstanceBuffers {
     chunks: Vec<wgpu::Buffer>,
     per_chunk: u32,
@@ -145,11 +167,7 @@ impl InstanceBuffers {
             .chunks(per_chunk as usize * stride)
             .map(|chunk| {
                 buffers_created.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: chunk,
-                    usage,
-                })
+                filled_buffer(device, label, chunk, usage)
             })
             .collect();
         Some(Self { chunks, per_chunk })
