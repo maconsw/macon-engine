@@ -26,6 +26,7 @@ use crate::runtime::input::{Modifiers, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::title::apply_title;
+pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
 
@@ -801,6 +802,25 @@ mod tests {
         // Không gọi thì không có lệnh.
         let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(ctx.into_commands().title, None);
+    }
+
+    #[test]
+    fn window_command_records_the_last_call_and_is_absent_by_default() {
+        let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWake);
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
+        assert_eq!(ctx.commands.window, None, "không gọi: không có lệnh");
+        ctx.window_command(WindowCommand::Minimize);
+        ctx.window_command(WindowCommand::show_menu(Point::new(3.0, 4.0)));
+        assert_eq!(
+            ctx.into_commands().window,
+            Some(WindowCommand::ShowMenu {
+                position: Point::new(3.0, 4.0)
+            }),
+            "lần cuối thắng"
+        );
     }
 
     #[test]

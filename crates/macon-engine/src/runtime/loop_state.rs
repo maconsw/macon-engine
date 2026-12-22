@@ -12,6 +12,7 @@ use crate::runtime::clipboard::PendingWrite;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
+use crate::runtime::window::WindowCommand;
 use crate::time::Instant;
 
 /// Thời gian cửa sổ phải ẩn (bị che hoặc thu nhỏ) LIÊN TỤC trước khi engine áp
@@ -209,6 +210,9 @@ pub(crate) struct Commands {
     pub(crate) clipboard_write: Option<PendingWrite>,
     /// App đã gọi `Context::request_clipboard_text` trong sự kiện này.
     pub(crate) clipboard_read: bool,
+    /// Lệnh cửa sổ (`Context::window_command`, lần gọi cuối thắng). H2 (`changes/WIN-FRAME.md`) dùng.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) window: Option<WindowCommand>,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
