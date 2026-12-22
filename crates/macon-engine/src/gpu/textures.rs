@@ -4,15 +4,15 @@
 //! - **Sức khoẻ device trước mọi thao tác.** Tạo, cập nhật, đọc thông tin kiểm `GpuHealth` trước khi
 //!   chạm device: mất device ⇒ `Error::Device`, không gọi wgpu. Huỷ vẫn chạy (`Ok`, ADR 0013 K7).
 //!   Lần đầu thấy mất device, sổ được báo (`ResourceLedger::device_lost`) đúng một lần.
-//! - **Một error scope cho mỗi thao tác.** `create_texture` + `write_texture` của lần tạo, và
+//! - **Một error scope cho mỗi thao tác.** `create_texture`, `write_texture` và bind group của lần tạo, và
 //!   `write_texture` của mỗi cập nhật, chạy trong `with_frame_scopes` của **chính** thao tác đó; lỗi
 //!   hết bộ nhớ hay validation vì thế gắn đúng định danh `TextureOp` của nó. Kết quả được công bố ở
-//!   lần vẽ kế tiếp (`publish`), lúc đó mất device biến mọi kết quả còn `Ok` thành `DeviceLost`.
+//!   lần vẽ kế tiếp (`publish`, hay `settle` ở đầu `draw_frame`), lúc đó mất device biến mọi kết quả còn `Ok` thành `DeviceLost`.
 //! - **Hợp đồng của `make`.** `make` trả `Err` (mất device thấy ngay trước khi tạo) trước khi có
 //!   đối tượng nào; nếu panic sau khi đã tạo đối tượng, đối tượng là biến cục bộ nên bị thả khi
 //!   unwind, trước mọi lần submit (lần ghi chưa xảy ra; scope bị thả cũng tự pop).
 //! - **Không bản sao tay cầm GPU ngoài kho.** `wgpu::Texture` chỉ nằm trong `GpuTexture`, kín trong
-//!   module con `sealed` (trường riêng, không trả tay cầm ngoài `cfg(test)`); `GpuTexture` không
+//!   module con `sealed` cùng bind group vẽ nó (trường riêng, không trả tay cầm ngoài `cfg(test)`); `GpuTexture` không
 //!   `Clone`, kiểm lúc biên dịch. `prepare` của cập nhật chỉ bắt `GpuHealth`. Giới hạn: xem
 //!   `GpuTexture` (Codex wpt2-r2 #6).
 //! - **Byte.** `bytes` = `used` của sổ: texture sống, texture chờ kết quả tạo, texture đã huỷ mà GPU có
@@ -43,12 +43,13 @@ use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{
     BYTES_PER_TEXEL, ByTexture, PixelRegion, ResourceDamage, StatusChange, TextureFailure,
-    TextureHandle, TextureInfo, TextureOp, Textures, scratch_bytes, texture_bytes,
+    TextureHandle, TextureInfo, TextureOp, TextureStatus, Textures, scratch_bytes, texture_bytes,
 };
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
 
+use super::pipeline::image_texture_layout;
 use super::scope::{ScopeErrors, with_frame_scopes};
 
 /// Định dạng lưu (ADR 0013 QĐ-3 (b)): sRGB 8 bit, byte đã nhân alpha tuyến tính.
@@ -76,6 +77,8 @@ pub(crate) struct Published {
 /// Kho texture thật của một bộ vẽ.
 pub(crate) struct TextureStore {
     textures: Textures<GpuTexture>,
+    /// Layout của bind group mà mỗi texture mang (nhóm 0 của `image.wgsl`).
+    layout: wgpu::BindGroupLayout,
     ledger: ResourceLedger,
     health: Arc<GpuHealth>,
     /// Đã báo mất device cho sổ.
@@ -89,6 +92,9 @@ pub(crate) struct TextureStore {
     /// ≤ `max(MAX_PENDING_UPLOAD_BYTES, cỡ lần ghi cuối)`: một lần ghi lớn hơn trần được nhận khi
     /// không còn gì chờ (khi đó bằng đúng lần ghi đó).
     upload_pending: u64,
+    /// Đang giữ kết quả GPU lại ([`Self::withhold_results`]).
+    #[cfg(test)]
+    withheld: bool,
 }
 
 /// Trần byte upload chờ submit (Codex wpt2-r2 #2). `write_texture` chép dữ liệu vào bộ đệm staging
@@ -103,17 +109,21 @@ pub(crate) struct TextureStore {
 pub(crate) const MAX_PENDING_UPLOAD_BYTES: u64 = 64 << 20;
 
 impl TextureStore {
-    /// Kho rỗng, cạnh tối đa `max_dimension` (giới hạn device), theo dõi `health` của device.
-    pub(crate) fn new(max_dimension: u32, health: Arc<GpuHealth>) -> Self {
+    /// Kho rỗng của `device` (cạnh tối đa theo giới hạn của nó), theo dõi `health` của device.
+    pub(crate) fn new(device: &wgpu::Device, health: Arc<GpuHealth>) -> Self {
+        let max_dimension = device.limits().max_texture_dimension_2d;
         let ledger = ResourceLedger::new(ResourceBudget::default());
         Self {
             textures: Textures::new(next_renderer_id(), max_dimension, &ledger),
+            layout: image_texture_layout(device),
             ledger,
             health,
             lost_noted: false,
             results: ByTexture::default(),
             idles: 0,
             upload_pending: 0,
+            #[cfg(test)]
+            withheld: false,
         }
     }
 
@@ -267,6 +277,7 @@ impl TextureStore {
         let mut scope = None;
         let mut waited = false;
         let health = &self.health;
+        let bind = &self.layout;
         let upload = &mut self.upload_pending;
         let op = self
             .textures
@@ -276,8 +287,9 @@ impl TextureStore {
                 }
                 // Bước cuối có thể lỗi (hết hạn chờ GPU): chưa có đối tượng GPU nào.
                 waited = make_room_for_upload(device, queue, upload, incoming)?;
-                let (texture, mut errors) =
-                    with_frame_scopes(device, || GpuTexture::make(device, queue, size, bytes));
+                let (texture, mut errors) = with_frame_scopes(device, || {
+                    GpuTexture::make(device, queue, bind, size, bytes)
+                });
                 fault::scope(fault::Point::Make, &mut errors);
                 *upload += incoming;
                 scope = Some(errors);
@@ -378,9 +390,21 @@ impl TextureStore {
         self.textures.info(texture)
     }
 
-    /// Đầu mỗi lần vẽ: công bố kết quả GPU của mọi thao tác đã nhận (mất device ⇒ `DeviceLost` cho
-    /// các kết quả còn `Ok`) và lấy bản ghi damage.
+    /// Đầu mỗi lần vẽ: phân giải ([`Self::settle`]) và lấy bản ghi damage.
     pub(crate) fn publish(&mut self) -> Published {
+        Published {
+            changes: self.settle(),
+            damage: self.textures.take_damage(),
+        }
+    }
+
+    /// Phân giải kết quả GPU của mọi thao tác đã nhận (mất device ⇒ `DeviceLost` cho các kết quả còn `Ok`); trả các lần
+    /// chuyển trạng thái. Không lấy bản ghi damage. Không còn kết quả nào chờ thì không làm gì.
+    pub(crate) fn settle(&mut self) -> Vec<StatusChange> {
+        #[cfg(test)]
+        if self.withheld {
+            return Vec::new();
+        }
         let lost = self.health.lost_message().is_some();
         if lost {
             self.note_lost();
@@ -394,10 +418,33 @@ impl TextureStore {
             };
             changes.extend(self.textures.resolve(op, result));
         }
-        Published {
-            changes,
-            damage: self.textures.take_damage(),
+        changes
+    }
+
+    /// Cỡ (texel) của `texture` nếu vẽ được: tay cầm sống, của chính kho này, chưa `Failed` (S2). `Pending` vẽ được: lệnh
+    /// vẽ đứng sau mọi lần ghi đã nhận trong hàng đợi GPU.
+    pub(super) fn drawable(&self, texture: TextureHandle) -> Option<(u32, u32)> {
+        let info = self.textures.info(texture).ok()?;
+        match info.status {
+            TextureStatus::Pending | TextureStatus::Ready => Some((info.width, info.height)),
+            TextureStatus::Failed(_) => None,
         }
+    }
+
+    /// Layout nhóm 0 của pipeline ảnh.
+    pub(super) fn bind_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
+    /// Gắn `texture` vào nhóm 0 của `pass`; `false` (không gắn gì) nếu tay cầm không còn sống.
+    pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>, texture: TextureHandle) -> bool {
+        self.textures.gpu(texture).map(|gpu| gpu.bind(pass)).is_ok()
+    }
+
+    /// `true`: giữ mọi kết quả GPU ở trạng thái chờ, như khi chúng chưa tới lúc vẽ (web); `false`: thôi giữ.
+    #[cfg(test)]
+    pub(crate) fn withhold_results(&mut self, withheld: bool) {
+        self.withheld = withheld;
     }
 
     /// GPU đã xong mọi việc đã submit (bộ vẽ vừa chờ nó): báo mốc cho sổ, byte của texture đã huỷ về.
@@ -491,15 +538,19 @@ fn layout(width: u32, height: u32) -> wgpu::TexelCopyBufferLayout {
 ///
 /// `wgpu::Texture` là `Clone` (đếm tham chiếu), nên không kiểu nào chặn được bản sao của chính nó.
 /// Thay vào đó: trường của `GpuTexture` riêng của module con, và ngoài `cfg(test)` không phương thức
-/// nào trả `&wgpu::Texture`; phần còn lại của crate (kể cả phần còn lại của tệp này) chỉ tạo, ghi và
-/// thả nó, không cầm được tay cầm GPU để chép. `GpuTexture` không `Clone` (nên không `Copy`): kiểm
-/// lúc biên dịch ngay dưới. Giới hạn: bên trong module con (`make`, `write`), `self.0.clone()` vẫn
+/// nào trả `&wgpu::Texture` hay bind group (cũng giữ texture); phần còn lại của crate (kể cả phần còn lại của tệp này) chỉ
+/// tạo, ghi, gắn vào render pass và thả nó, không cầm được tay cầm GPU để chép. `GpuTexture` không `Clone` (nên không `Copy`): kiểm
+/// lúc biên dịch ngay dưới. Giới hạn: bên trong module con (`make`, `write`), `self.texture.clone()` vẫn
 /// biên dịch được; phần đó giữ bằng review.
 mod sealed {
     use super::{PixelRegion, TEXTURE_FORMAT, USAGE, extent, fault, layout};
 
     /// Phần GPU của một texture. Chỉ kho giữ.
-    pub(super) struct GpuTexture(wgpu::Texture);
+    pub(super) struct GpuTexture {
+        texture: wgpu::Texture,
+        /// Nhóm 0 của `image.wgsl`, tạo cùng texture nên lỗi thuộc đúng texture này.
+        group: wgpu::BindGroup,
+    }
 
     // Kiểm lúc biên dịch rằng `GpuTexture` không `Clone` (cách của `assert_not_impl_any!` trong
     // crate `static_assertions`): nếu nó `Clone`, cả hai impl cùng khớp, tham số `_` mơ hồ và crate
@@ -517,17 +568,18 @@ mod sealed {
 
     impl GpuTexture {
         /// Tạo texture `size` rồi ghi `bytes` (premultiplied) vào. Người gọi chạy nó trong error
-        /// scope của lần tạo.
+        /// scope của lần tạo. `layout`: layout của bind group (`image_texture_layout`).
         pub(super) fn make(
             device: &wgpu::Device,
             queue: &wgpu::Queue,
+            bind: &wgpu::BindGroupLayout,
             size: (u32, u32),
             bytes: &[u8],
         ) -> Self {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("app texture"),
                 size: extent(size),
-                mip_level_count: 1,
+                mip_level_count: fault::mips(fault::Point::Make),
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: TEXTURE_FORMAT,
@@ -542,7 +594,16 @@ mod sealed {
                 layout(size.0, size.1),
                 extent(size),
             );
-            Self(texture)
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("app texture"),
+                layout: bind,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            Self { texture, group }
         }
 
         /// Ghi `bytes` vào vùng `region`. Người gọi chạy nó trong error scope của cập nhật.
@@ -555,7 +616,7 @@ mod sealed {
         ) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.0,
+                    texture: &self.texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
                         x: region.x,
@@ -571,10 +632,15 @@ mod sealed {
             fault::hit(fault::Point::ApplyAfterWrite, device);
         }
 
+        /// Gắn texture vào nhóm 0 của `pass`.
+        pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+            pass.set_bind_group(0, &self.group, &[]);
+        }
+
         /// `wgpu::Texture` bên trong (chỉ test: đọc ngược nội dung).
         #[cfg(test)]
         pub(super) fn texture(&self) -> &wgpu::Texture {
-            &self.0
+            &self.texture
         }
     }
 }
@@ -643,6 +709,8 @@ mod fault {
     pub(crate) enum Fault {
         /// Gây một lỗi validation thật (tạo texture rộng 0) trong scope của thao tác.
         Validation,
+        /// Texture của lần tạo hỏng thật (0 mức mip): dùng nó trong lệnh vẽ là lỗi validation của cả khung.
+        BrokenTexture,
         /// Panic (unwind không in thông điệp).
         Panic,
         /// Kết quả error scope của thao tác báo hết bộ nhớ (Codex wpt2-r2 #3): đi qua đúng đường
@@ -666,7 +734,7 @@ mod fault {
         let Some((armed, fault)) = ARMED.get() else {
             return;
         };
-        if armed != point || fault == Fault::OutOfMemory {
+        if armed != point || matches!(fault, Fault::OutOfMemory | Fault::BrokenTexture) {
             return;
         }
         ARMED.set(None);
@@ -690,7 +758,18 @@ mod fault {
             }
             Fault::Panic => std::panic::resume_unwind(Box::new("injected GPU-side panic")),
             Fault::OutOfMemory => unreachable!("left armed for `scope`"),
+            Fault::BrokenTexture => unreachable!("taken by `mips`"),
         }
+    }
+
+    /// Số mức mip của texture tạo ở `point`: 0 (không hợp lệ) nếu đã tiêm `BrokenTexture` ở đó (một lần), ngược lại 1.
+    #[cfg(test)]
+    pub(super) fn mips(point: Point) -> u32 {
+        if ARMED.get() == Some((point, Fault::BrokenTexture)) {
+            ARMED.set(None);
+            return 0;
+        }
+        1
     }
 
     /// Kết quả error scope của thao tác ở `point`: nếu đã tiêm `OutOfMemory` ở đó thì báo hết bộ nhớ
@@ -701,6 +780,12 @@ mod fault {
             ARMED.set(None);
             errors.out_of_memory = true;
         }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    pub(super) fn mips(_: Point) -> u32 {
+        1
     }
 
     #[cfg(not(test))]
@@ -858,7 +943,7 @@ mod tests {
             eprintln!("uncaptured: {error}");
         }));
         let health = Arc::new(GpuHealth::default());
-        let mut store = TextureStore::new(device.limits().max_texture_dimension_2d, health);
+        let mut store = TextureStore::new(&device, health);
         let image =
             DecodedImage::from_rgba8(SIDE, SIDE, [1, 2, 3, 255].repeat((BYTES / 4) as usize))
                 .expect("image");

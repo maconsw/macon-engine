@@ -129,22 +129,28 @@ pub struct TextureInfo {
 }
 
 /// Vùng chữ nhật theo pixel của texture: `[x, x + width) × [y, y + height)`.
+///
+/// Dùng làm vùng nguồn của ảnh ([`ImagePrimitive::with_source`]).
+///
+/// ```
+/// use macon_engine::graphics::texture::PixelRegion;
+///
+/// // Sprite 16 × 16 thứ ba ở hàng đầu của một atlas.
+/// let sprite = PixelRegion { x: 32, y: 0, width: 16, height: 16 };
+/// assert_eq!(sprite.x + sprite.width, 48);
+/// ```
+///
+/// [`ImagePrimitive::with_source`]: crate::display_list::ImagePrimitive::with_source
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct PixelRegion {
-    pub(crate) x: u32,
-    pub(crate) y: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-/// Cách lấy mẫu texture khi vẽ ảnh (ADR 0013 4.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) enum ImageSampling {
-    /// Nội suy hai chiều giữa bốn texel gần nhất.
-    #[default]
-    Linear,
-    /// Lấy đúng một texel, không nội suy.
-    Nearest,
+pub struct PixelRegion {
+    /// Cạnh trái (pixel của texture).
+    pub x: u32,
+    /// Cạnh trên.
+    pub y: u32,
+    /// Bề rộng.
+    pub width: u32,
+    /// Chiều cao.
+    pub height: u32,
 }
 
 /// Số thao tác tối đa của **một** texture được chờ kết quả GPU cùng lúc. Đạt trần ⇒ cập nhật bị từ

@@ -4,7 +4,8 @@
 #[cfg(test)]
 use crate::resource::BYTES_PER_QUAD;
 
-use crate::graphics::texture::{ImageSampling, TextureHandle};
+use crate::display_list::ImageSampling;
+use crate::graphics::texture::TextureHandle;
 
 use super::clip::PixelRect;
 
@@ -25,13 +26,6 @@ pub(super) enum BatchKind {
     Path,
     /// Quad ảnh (instance 64 B của `gpu/image.rs`). Mang texture và cách lấy mẫu, nên phép so `kind` trong
     /// [`BatchPlan::push`] chỉ gộp ảnh với lượt ngay trước khi cả hai trùng (WP-IMG, B1).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "WP-IMG i1: `Primitive::Image` dựng lượt này từ i2, bước gỡ dòng này"
-        )
-    )]
     Image {
         texture: TextureHandle,
         sampling: ImageSampling,

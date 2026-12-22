@@ -666,8 +666,8 @@ impl OffscreenRenderer {
     /// vừa [`ResourceBudget`] (cùng ngân sách với `render`) ⇒ `Error::Budget`; mất device ⇒
     /// `Error::Device`. Lời gọi làm việc GPU đồng bộ (tạo texture, ghi dữ liệu, lấy kết quả error
     /// scope của chính nó) nhưng không chờ GPU chép xong. Trạng thái công khai (`TextureStatus`) đổi
-    /// ở lần [`render`](Self::render) kế tiếp (ở bản này `render` là mốc công bố trạng thái; texture
-    /// chưa vẽ được lên display list): trước đó texture là `Pending`. Byte của texture tính vào
+    /// ở lần [`render`](Self::render) kế tiếp (ở bản này `render` là mốc công bố trạng thái): trước đó texture là
+    /// `Pending`. Vẽ texture bằng [`DisplayList::push_image`]. Byte của texture tính vào
     /// `ResourceStats::gpu_bytes_held` tới khi huỷ.
     ///
     /// Lỗi trả về không đổi gì, trừ một tác dụng phụ có chủ đích: khi **chỉ** thiếu ngân sách GPU và
@@ -1066,6 +1066,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 mod fault_tests;
 #[cfg(test)]
 mod idle_tests;
+#[cfg(test)]
+mod image_tests;
 #[cfg(test)]
 mod msaa_budget_tests;
 #[cfg(test)]

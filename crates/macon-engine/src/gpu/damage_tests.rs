@@ -306,7 +306,9 @@ impl Walk<'_> {
                         None => self.list(segment.content(), clip),
                     }
                 }
-                Primitive::Path(_) => panic!("mô hình damage chưa có path"),
+                Primitive::Path(_) | Primitive::Image(_) => {
+                    panic!("mô hình damage chưa có path và ảnh")
+                }
                 // Như `Gpu::add_list` ở WP-LAYER b2: lớp chưa vẽ, lá damage rỗng.
                 Primitive::Layer(_) => self.leaf(|| None),
             }

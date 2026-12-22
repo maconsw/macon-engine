@@ -348,3 +348,64 @@ fn each_pipeline_builds_for_one_and_four_samples() {
         "đối chứng: pipeline 1 mẫu trong pass 4 mẫu phải là lỗi validation"
     );
 }
+
+/// M2: bộ vẽ mới và danh sách không ảnh (kể cả ảnh không vẽ được) không tạo pipeline, sampler hay buffer nào của ảnh; khung
+/// đầu có ảnh vẽ được tạo đúng một pipeline, khung sau không tạo thêm.
+#[test]
+fn lists_without_images_create_no_image_pipeline() {
+    use crate::display_list::{ImagePrimitive, ImageSampling};
+    use crate::graphics::image::DecodedImage;
+
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let mut gpu = Gpu::new(device.clone(), queue, FORMAT).expect("bộ vẽ");
+    let pixels = DecodedImage::from_rgba8(1, 1, vec![255; 4]).expect("image");
+    let texture = gpu.create_texture(&pixels).expect("create");
+    let target = crate::gpu::unpremultiply::surface_stand_in(&device, SURFACE);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut plain = DisplayList::new();
+    plain.push_rect(RectPrimitive::new(rect(2.0, 2.0, 9.0, 9.0), Color::WHITE));
+    let mut hidden = plain.clone();
+    let image = ImagePrimitive::new(texture, rect(4.0, 4.0, 8.0, 8.0));
+    hidden.push_image(image.with_opacity(0.0));
+    let mut shown = plain.clone();
+    shown.push_image(image);
+    // (danh sách, đã có pipeline và sampler, pipeline tạo ở khung này, buffer tạo ở khung này)
+    for (name, list, ready, pipelines, buffers) in [
+        ("không ảnh", &plain, false, 0, 1),
+        ("ảnh ẩn", &hidden, false, 0, 1),
+        ("có ảnh", &shown, true, 1, 2),
+        ("có ảnh, khung hai", &shown, true, 0, 2),
+        ("lại không ảnh", &plain, true, 0, 1),
+    ] {
+        let created = created_pipelines();
+        let count = |gpu: &Gpu| {
+            let counter = &gpu.acct.buffers_created;
+            counter.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let before = count(&gpu);
+        let ((), errors) = with_frame_scopes(&device, || {
+            gpu.draw(&view, Color::BLACK, list, None, 1.0, SURFACE);
+            gpu.submit_frame(&crate::time::Instant::now);
+        });
+        assert_eq!(errors, Default::default(), "{name}");
+        let now = created_pipelines();
+        assert_eq!(
+            (now.0 - created.0, now.1 - created.1),
+            (pipelines, 0),
+            "{name}"
+        );
+        assert_eq!(count(&gpu) - before, buffers, "{name}: buffer");
+        assert_eq!(gpu.image.pipeline(1).is_some(), ready, "{name}: pipeline");
+        assert!(gpu.image.pipeline(4).is_none(), "{name}: pipeline 4 mẫu");
+        for sampling in [ImageSampling::Linear, ImageSampling::Nearest] {
+            assert_eq!(
+                gpu.image.sampler(sampling).is_some(),
+                ready,
+                "{name}: sampler"
+            );
+        }
+    }
+}

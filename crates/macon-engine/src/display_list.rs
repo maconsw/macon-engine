@@ -30,6 +30,7 @@ use crate::geometry::{Color, Point, Rect};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::graphics::path::{FillRule, Path, PathStyle, StrokeStyle};
+use crate::graphics::texture::{PixelRegion, TextureHandle};
 use crate::text::{Span, TextLayoutError, TextStyle};
 
 pub(crate) mod layer;
@@ -659,6 +660,105 @@ impl PartialEq for SegmentPrimitive {
     }
 }
 
+/// Cách lấy mẫu texture khi vẽ ảnh ([`ImagePrimitive::with_sampling`]).
+///
+/// ```
+/// use macon_engine::display_list::ImageSampling;
+///
+/// assert_eq!(ImageSampling::default(), ImageSampling::Linear);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ImageSampling {
+    /// Nội suy hai chiều giữa bốn texel gần nhất.
+    #[default]
+    Linear,
+    /// Lấy đúng một texel, không nội suy. Tâm pixel rơi đúng biên hai texel thì lấy texel bên phải, bên dưới.
+    Nearest,
+}
+
+/// Ảnh: vẽ một texture của ứng dụng (hay một vùng của nó) vào `rect` (dp), co giãn cho vừa.
+///
+/// Đích theo lưới pixel như [`ViewportPrimitive`]: gốc làm tròn, cỡ làm tròn lên; cạnh ảnh không khử răng cưa. Texture phải
+/// do chính bộ vẽ đang vẽ tạo ra. Mẫu `Linear` không lấy màu ngoài vùng nguồn, nên các sprite sát nhau trong một atlas
+/// không lẫn vào nhau.
+///
+/// Ảnh nhìn thấy được mà không vẽ được thì bị bỏ, không làm hỏng khung, và đếm ở `Diagnostics::images_skipped`: texture đã
+/// huỷ, của bộ vẽ khác hay ở trạng thái `Failed`; vùng nguồn không còn texel nào sau khi kẹp vào texture; hoặc thiếu
+/// `ResourceBudget` (đếm thêm `over_budget`, bộ vẽ offscreen trả lỗi). Ảnh không nhìn thấy (đích rỗng hay toạ độ không hữu
+/// hạn, opacity 0, nằm ngoài clip hay ngoài đích) thì không vẽ và không đếm.
+///
+/// Struct `#[non_exhaustive]`: ngoài crate dựng bằng [`ImagePrimitive::new`] và các hàm `with_*`.
+///
+/// ```no_run
+/// use macon_engine::display_list::{ImagePrimitive, ImageSampling};
+/// use macon_engine::geometry::{Point, Rect, Size};
+/// use macon_engine::graphics::texture::{PixelRegion, TextureHandle};
+///
+/// fn sprite(atlas: TextureHandle) -> ImagePrimitive {
+///     ImagePrimitive::new(atlas, Rect::new(Point::new(10.0, 10.0), Size::new(32.0, 32.0)))
+///         .with_source(PixelRegion { x: 16, y: 0, width: 16, height: 16 })
+///         .with_sampling(ImageSampling::Nearest)
+///         .with_opacity(0.5)
+/// }
+/// # let _ = sprite;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ImagePrimitive {
+    /// Texture cần vẽ.
+    pub texture: TextureHandle,
+    /// Đích (dp).
+    pub rect: Rect,
+    /// Vùng nguồn, kẹp vào texture khi vẽ; `None`: cả texture.
+    pub source: Option<PixelRegion>,
+    /// Cách lấy mẫu.
+    pub sampling: ImageSampling,
+    /// Độ đục, nhân vào màu và alpha của ảnh. Gán thẳng ngoài `[0, 1]` thì bộ vẽ kẹp; NaN thành 0.
+    pub opacity: f32,
+}
+
+impl ImagePrimitive {
+    /// Cả `texture` vẽ vào `rect` (dp), lấy mẫu `Linear`, opacity 1.
+    pub const fn new(texture: TextureHandle, rect: Rect) -> Self {
+        Self {
+            texture,
+            rect,
+            source: None,
+            sampling: ImageSampling::Linear,
+            opacity: 1.0,
+        }
+    }
+
+    /// Chỉ vẽ vùng `source` của texture.
+    pub const fn with_source(mut self, source: PixelRegion) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// Đặt cách lấy mẫu.
+    pub const fn with_sampling(mut self, sampling: ImageSampling) -> Self {
+        self.sampling = sampling;
+        self
+    }
+
+    /// Đặt opacity, kẹp vào `[0, 1]`; NaN thành 0.
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self.opacity = self.effective_opacity();
+        self
+    }
+
+    /// Opacity thật khi vẽ: `opacity` kẹp vào `[0, 1]`, NaN thành 0.
+    pub(crate) fn effective_opacity(&self) -> f32 {
+        if self.opacity.is_nan() {
+            0.0
+        } else {
+            self.opacity.clamp(0.0, 1.0)
+        }
+    }
+}
+
 /// Một lệnh vẽ.
 ///
 /// `#[non_exhaustive]`: sẽ thêm biến thể (clip, ảnh, path...), nên bên ngoài crate `match` phải có
@@ -706,6 +806,8 @@ pub enum Primitive {
     Segment(SegmentPrimitive),
     /// Path 2D tô hoặc vẽ nét.
     Path(PathPrimitive),
+    /// Ảnh: texture của ứng dụng.
+    Image(ImagePrimitive),
     /// Lớp (WP-LAYER, chưa công khai: ngoài crate không dựng được; xem `display_list/layer.rs`).
     #[doc(hidden)]
     Layer(LayerPrimitive),
@@ -719,7 +821,9 @@ impl Primitive {
             Primitive::Clip(group) => Some(&group.content),
             Primitive::Viewport(viewport) => Some(&viewport.content),
             Primitive::Layer(layer) => Some(&layer.content),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
+                None
+            }
         }
     }
 
@@ -801,7 +905,7 @@ impl Primitive {
                     layer.depth = 1 + layer.content.layer_depth;
                 }
             }
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => {}
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {}
         }
     }
 }
@@ -846,7 +950,10 @@ impl Drop for DisplayList {
                 Primitive::Layer(LayerPrimitive { content, .. }) => Arc::into_inner(content),
                 Primitive::Clip(ClipGroup { content, .. }) => Some(*content),
                 Primitive::Viewport(ViewportPrimitive { content, .. }) => Some(*content),
-                Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
+                Primitive::Rect(_)
+                | Primitive::Text(_)
+                | Primitive::Path(_)
+                | Primitive::Image(_) => None,
             };
             // `inner` rỗng sau khi dời: huỷ nó không đi vào nhánh này nữa.
             if let Some(mut inner) = inner {
@@ -873,6 +980,7 @@ impl PartialEq for DisplayList {
                     Primitive::Rect(a) => matches!(b, Primitive::Rect(b) if a == b),
                     Primitive::Text(a) => matches!(b, Primitive::Text(b) if a == b),
                     Primitive::Path(a) => matches!(b, Primitive::Path(b) if a == b),
+                    Primitive::Image(a) => matches!(b, Primitive::Image(b) if a == b),
                     Primitive::Viewport(a) => match b {
                         Primitive::Viewport(b)
                             if a.rect == b.rect && a.background == b.background =>
@@ -966,6 +1074,31 @@ impl DisplayList {
     /// Thêm một path lên trên cùng.
     pub fn push_path(&mut self, path: PathPrimitive) {
         self.push(Primitive::Path(path));
+    }
+
+    /// Thêm một ảnh lên trên cùng.
+    ///
+    /// ```no_run
+    /// use macon_engine::display_list::{DisplayList, ImagePrimitive};
+    /// use macon_engine::geometry::{Color, Point, Rect, Size};
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+    ///
+    /// let mut renderer = OffscreenRenderer::new(OffscreenConfig::new())?;
+    /// let pixels = DecodedImage::from_rgba8(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])?;
+    /// let texture = renderer.create_texture(&pixels)?;
+    ///
+    /// let mut list = DisplayList::new();
+    /// list.push_image(ImagePrimitive::new(
+    ///     texture,
+    ///     Rect::new(Point::new(8.0, 8.0), Size::new(64.0, 32.0)),
+    /// ));
+    /// renderer.render(&list, Size::new(80.0, 48.0), 1.0, Color::WHITE, None)?;
+    /// assert_eq!(renderer.resource_stats().diagnostics.images_skipped, 0);
+    /// # Ok::<(), macon_engine::Error>(())
+    /// ```
+    pub fn push_image(&mut self, image: ImagePrimitive) {
+        self.push(Primitive::Image(image));
     }
 
     /// Thêm một viewport lên trên cùng.
@@ -2036,7 +2169,9 @@ pub(crate) mod deep {
             Primitive::Clip(g) => Some((Kind::Clip, &*g.content)),
             Primitive::Viewport(v) => Some((Kind::Viewport, &*v.content)),
             Primitive::Layer(l) => Some((Kind::Layer, &*l.content)),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
+                None
+            }
         }
     }
 
