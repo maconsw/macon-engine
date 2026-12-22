@@ -772,7 +772,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::error::Error for TextLayoutError` (`src/text/layout.rs:98`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 100
+- Test đơn vị trong module (`#[test]`): 101
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)

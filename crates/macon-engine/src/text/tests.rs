@@ -470,6 +470,23 @@ fn text_wrapped_at_its_measured_width_stays_on_one_line_at_every_scale() {
     assert!(wrapped.is_empty(), "{} ca: {wrapped:?}", wrapped.len());
 }
 
+/// RTL với `max_width` hữu hạn cực lớn không tràn số khi đặt glyph (issue #235, T-7).
+#[test]
+fn huge_max_width_does_not_overflow_rtl_glyph_positions() {
+    let font = include_bytes!("../../tests/fonts/MaconTestHebrew.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).unwrap();
+    let unlimited = system.layout("\u{5D0}", &STYLE, 1.0);
+    for width in [f32::MAX, 1e10, 3e9] {
+        for scale in [1.0, 1.5] {
+            let glyphs = system.layout("\u{5D0}", &STYLE.with_max_width(width), scale);
+            assert_eq!(glyphs.len(), 1);
+            if scale == 1.0 {
+                assert_eq!(glyphs[0].x, unlimited[0].x, "{width}");
+            }
+        }
+    }
+}
+
 #[test]
 fn spans_for_draw_clips_to_the_cut_text_and_drops_bad_spans() {
     let red = Color::rgb(1.0, 0.0, 0.0);
