@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use cosmic_text::{Attrs, AttrsList, Buffer, BufferLine, Family, LineEnding, Metrics, Shaping};
 
-use super::style::{effective_size, line_height};
+use super::style::{effective_size, line_height, wrap_limit};
 use super::{FontFamily, Span, TextStyle, TextSystem};
 
 /// Ký tự ngắt dòng cứng: mọi ký tự ngắt đoạn BiDi (lớp B). Phải gồm đủ lớp B, vì cosmic-text panic
@@ -96,8 +96,9 @@ impl TextSystem {
         let mut buffer = Buffer::new_empty(Metrics::new(size, line_height(size)));
         let max_width = style
             .max_width
+            .and_then(wrap_limit)
             .map(|w| w * scale)
-            .filter(|w| w.is_finite() && *w >= 0.0);
+            .filter(|w| w.is_finite());
         buffer.set_size(max_width, None);
         let family = match style.family {
             FontFamily::SansSerif => Family::SansSerif,

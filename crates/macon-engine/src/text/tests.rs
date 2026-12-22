@@ -435,6 +435,41 @@ fn span_colours_follow_glyphs_after_every_line_break() {
     }
 }
 
+/// `max_width` đúng bằng bề rộng đã `measure` thì vẽ ở mọi scale vẫn cùng số dòng (issue #234).
+#[test]
+fn text_wrapped_at_its_measured_width_stays_on_one_line_at_every_scale() {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).unwrap();
+    let mut wrapped = Vec::new();
+    let long = "The quick brown fox jumps over the lazy dog ".repeat(20);
+    for text in [
+        long.trim_end(),
+        "Lưu thay đổi",
+        "Save changes",
+        "Huỷ bỏ",
+        "Mở tệp gần đây",
+        "Cài đặt nâng cao",
+        "Open recent file",
+        "Đăng nhập bằng tài khoản khác",
+        "The quick brown fox jumps over the lazy dog",
+    ] {
+        for size in [11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0] {
+            let style = TextStyle::new(size);
+            let fit = style.with_max_width(system.measure(text, &style).width);
+            for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
+                let lines = system
+                    .build_layout(text, &fit, &[], scale)
+                    .unwrap()
+                    .line_count();
+                if lines != 1 {
+                    wrapped.push((text, size, scale));
+                }
+            }
+        }
+    }
+    assert!(wrapped.is_empty(), "{} ca: {wrapped:?}", wrapped.len());
+}
+
 #[test]
 fn spans_for_draw_clips_to_the_cut_text_and_drops_bad_spans() {
     let red = Color::rgb(1.0, 0.0, 0.0);
