@@ -2,7 +2,7 @@
 # test, bước, phép đo) và từ model.py (kết quả chạy); rồi kiểm mọi test chỉ cần thứ đã giao ở bước của nó hoặc trước đó.
 # Chạy từ gốc repo: python3 -I -X utf8 changes/WP-T3-model/check_plan.py [--write | --static]
 #   không cờ: mọi khối sinh trong hai tài liệu phải trùng từng dòng, mọi luật ở `problems` và `sources` phải đúng;
-#   --write: ghi lại các khối sinh; --static: chỉ kiểm luật và nguồn, không chạy mô hình.
+#   --write: ghi lại các khối sinh, chỉ khi mọi phép kiểm trên nội dung mới đều xanh; --static: chỉ kiểm luật và nguồn, không chạy mô hình.
 import os
 import re
 import sys
@@ -18,7 +18,9 @@ SRC = 'crates/macon-engine/src/'
 DOCS = ['changes/WP-T3.md', 'changes/WP-T4.md']
 # Bước -> các bước phải merge trước. `main`: đã có trước hai WP.
 DEPS = {'main': [], 't3a': ['main'], 't3b': ['t3a'], 't3c': ['t3b'], 't3d': ['t3c'], 't3e': ['t3d'], 't3f': ['t3e'],
-        't3g': ['t3f'], 't3h': ['t3g'], 't4a': ['t3d'], 't4b': ['main'], 't4c': ['t3g', 't4a']}
+        't3g': ['t3f'], 't3h': ['t3g'], 't4a': ['t3d'], 't4b': ['main'], 't4c': ['t3g', 't4a', 't4b']}
+# Bước viết SDK, ví dụ, ghi chú phát hành cho mục pub của mỗi WP: phải sau mọi bước giao mục đó.
+DOC_STEPS = {'t3': ['t3g', 't3h'], 't4': ['t4c']}
 STEPS = [s for s in DEPS if s != 'main']
 CTX, OFF = 'Context::', 'OffscreenRenderer::'
 CREATE = 'create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>'
@@ -79,6 +81,12 @@ TESTS = {
     'window_gpu_returns_texture_bytes_without_waiting': ('t3c', GPU, [], 'window_gpu, Gpu::submit_frame', 'B2'),
     'create_polls_before_it_waits': ('t3c', GPU, [], 'TextureStore::idle_count', 'B2'),
     'texture_progress_poll_timing': ('t3c', BENCH, [], 'TextureStore::drain_progress', 'P6'),
+    'dropped_attempt_keeps_texture_bytes_waiting': (
+        't3c', GPU, [], 'window_gpu, Gpu::discard_frame, TextureStore::drain_progress, TextureStore::upload_pending', 'B1, U1'),
+    'older_submit_does_not_return_newer_uploads': (
+        't3c', GPU, [], 'window_gpu, TextureStore::drain_progress, TextureStore::upload_pending', 'U1'),
+    'window_uploads_without_a_destroy_never_wait': (
+        't3c', GPU, [], 'window_gpu, Gpu::submit_frame, TextureStore::idle_count, TextureStore::upload_pending', 'U2'),
     'offscreen_texture_status_follows_the_contract': ('t3d', GPU, [OFF + 'texture_status'], '', 'V15'),
     'offscreen_flush_reports_each_transition_once': (
         't3d', GPU, [OFF + 'flush_resources', OFF + 'texture_status'], '', 'V15, E1'),
@@ -124,6 +132,7 @@ TESTS = {
     'public_create_in_the_first_event_before_any_frame': ('t3g', GPU, [CTX + 'create_texture'], '', 'V8'),
     'public_texture_call_overhead_timing': (
         't3g', BENCH, [CTX + 'create_texture', CTX + 'destroy_texture'], '', 'P2'),
+    'public_texture_upload_timing': ('t3h', BENCH, [CTX + 'create_texture', CTX + 'destroy_texture'], '', 'P3'),
     'examples/texture_window.rs': ('t3g', 'cửa sổ thật, người xem', CTX_ITEMS + [EVENT], '', 'V10'),
     'texture_fields_follow_the_life_cycle': (
         't4a', GPU, STATS_A + [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'], '',
@@ -155,7 +164,8 @@ INTERNAL = {
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
     'TextureStore::len': 'main', 'TextureStore::bytes': 'main', 'TextureStore::simulate_device_lost': 'main',
     'ResourceLedger::snapshot': 'main', 'ResourceLedger::pending_release': 'main', 'TargetPool::bytes': 'main',
-    'FrameWork::transient_peak_bytes': 'main', 'window_gpu': 'main', 'Gpu::submit_frame': 'main', 'Context': 'main',
+    'FrameWork::transient_peak_bytes': 'main', 'window_gpu': 'main', 'Gpu::submit_frame': 'main', 'Gpu::discard_frame': 'main',
+    'TextureStore::upload_pending': 'main', 'Context': 'main',
     'Textures::next_report': 't3b', 'Gpu::next_texture_report': 't3b', SETTLE: 't3b',
     'TextureStore::note_submit': 't3c', 'TextureStore::drain_progress': 't3c', SERVICE: 't3e',
 }
@@ -174,12 +184,12 @@ PERF = {
            [('t3a', 'texture_call_overhead_timing')],
            [('t3e', 'texture_service_overhead_timing'), ('t3g', 'public_texture_call_overhead_timing')], LAVA, 't3'),
     'P3': ('Tạo ảnh 1024² qua `Context`, cột "lời gọi"', 'có alpha p95 ≤ 4 ms; đục p95 ≤ 2 ms (ADR 0013 6.2)',
-           [('t3a', UPLOAD)], [('t3h', UPLOAD)], LAVA, 't3'),
+           [('t3a', UPLOAD)], [('t3h', 'public_texture_upload_timing')], LAVA, 't3'),
     'P4': ('Khung không dùng texture', 'p95 ≤ +5%', [('t3a', REPORT)], [('t4a', REPORT), ('t3h', REPORT)], LAVA, 't3'),
     'P5': ('Phân giải và lấy N báo cáo', 'tỉ lệ 100k/10k ≤ 14', [], [('t3b', 'texture_report_cost_timing')], CPU1, 't3'),
     'P9': ('Thời gian mỗi lần đổi revision khi một texture được cập nhật liên tục, không lấy damage, cạnh N texture đứng yên',
            'tỉ lệ N = 100k / N = 1k ≤ 2', [], [('t3b', 'damage_compaction_cost_timing')], CPU1, 't3'),
-    'P6': ('Rút tiến độ khi có byte chờ', 'p95 ≤ 50 µs', [], [('t3c', 'texture_progress_poll_timing')], LAVA, 't3'),
+    'P6': ('Rút tiến độ khi có byte chờ (huỷ hoặc upload)', 'p95 ≤ 50 µs', [], [('t3c', 'texture_progress_poll_timing')], LAVA, 't3'),
     'P7': ('Luồng UI bị chặn trong `create_texture` ở cửa sổ (R-4, X-M)', '1024² như P3; 4096² có alpha p95 ≤ 64 ms', [],
            [('t3h', 'examples/texture_window.rs')], 'RTX 5060, người ngồi máy (#116)', 't3'),
     'P8': ('Thời gian thêm của một lần `resource_stats` với 10.000 texture sống so với 0', 'p50 ≤ +100 ns (đề xuất)', [],
@@ -193,6 +203,8 @@ EXISTING = {
     'offscreen_texture_create_destroy_without_render_keeps_metadata_bounded': ('t3b', TT, AGAIN, 'D2'),
     'offscreen_texture_reclaim_waits_only_when_it_can_help': ('t3c', TT, AGAIN, 'B2'),
     'offscreen_texture_create_destroy_cycles_return_every_byte': ('t3c', TT, AGAIN, 'B1'),
+    'offscreen_texture_update_storm_keeps_pending_uploads_capped': ('t3c', TT, AGAIN, 'U1'),
+    'offscreen_texture_single_write_over_upload_cap_is_taken_whole': ('t3c', TT, AGAIN, 'U1'),
     'queue_submit_lives_only_in_submit_frame_and_wait_idle': ('t3c', 'src/gpu/context.rs', AGAIN, 'S-1 của WP-RT1'),
     'offscreen_texture_device_loss_contract': ('t3d', TT, AGAIN, 'V6'),
     'headless_context_reports_real_resource_stats_after_the_first_frame': (
@@ -200,8 +212,9 @@ EXISTING = {
     'fixed_scene_stats_are_pinned': ('t4a', 'tests/resource_snapshot.rs', 'đã có, mở rộng ở t4a và t4b',
                                      'trường cũ giữ giá trị'),
 }
-REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', '4.2', 'P1', 'P2', 'P5', 'P6', 'P8', 'P9',
-            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S4', 'S5']
+REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', '4.2', 'P1', 'P2', 'P3', 'P5', 'P6', 'P8', 'P9',
+            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S4', 'S5',
+            'U1', 'U2']
 
 # Neo mã ở 1cc7927: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
@@ -220,7 +233,7 @@ ANCHORS = [
     ('gpu/textures.rs', 239, 'fn reclaim('), ('gpu/textures.rs', 344, 'fn destroy('),
     ('gpu/textures.rs', 368, 'fn info('), ('gpu/textures.rs', 377, 'fn publish('),
     ('gpu/textures.rs', 398, 'fn gpu_idle('), ('gpu/textures.rs', 405, 'fn note_idle('),
-    ('gpu/textures.rs', 608, 'fn wait_idle('), ('offscreen.rs', 457, 'publish_textures()'),
+    ('gpu/textures.rs', 587, 'fn make_room_for_upload('), ('gpu/textures.rs', 608, 'fn wait_idle('), ('offscreen.rs', 457, 'publish_textures()'),
     ('offscreen.rs', 524, 'gpu_idle()'), ('offscreen.rs', 761, 'reclaim_textures()'),
     ('graphics/texture.rs', 121, 'pub(crate) struct PixelRegion'), ('graphics/texture.rs', 132, 'MAX_OUTSTANDING_OPS'),
     ('graphics/texture.rs', 183, 'fn push('), ('graphics/texture.rs', 707, 'fn record('),
@@ -256,6 +269,8 @@ def problems(items, tests):
             out.append('%s: thiếu doctest' % name)
         if not ready(INTERNAL[via], step):
             out.append('%s: đường nội bộ %s có sau bước %s' % (name, via, step))
+        out += ['bước tài liệu %s không chờ %s, nơi giao %s' % (d, step, name) for d in DOC_STEPS.get(step[:2], ())
+                if not ready(step, d)]
     for name, (step, kind, used, via, _covers) in tests.items():
         if not used and not via:
             out.append('%s: không nêu mục pub hay đường nội bộ' % name)
@@ -338,14 +353,16 @@ def perf_problems(tests, perf):
     return out
 
 
-CODE = r'(?!Q)[A-Z]\d+'
+CODE = r'(?!Q)[A-Z]\d+[a-z]?'
 
 
 def spans(text):
-    """Mã tiêu chí trong câu, kể cả khoảng `E1–E5`."""
+    """Mã tiêu chí trong câu, kể cả mã con `V7a` và các khoảng `E1–E5`, `V7a–V7d`."""
     out = set(re.findall(r'\b%s\b' % CODE, text))
     for letter, a, b in re.findall(r'\b([A-Z])(\d+)–(?:[A-Z])?(\d+)\b', text):
         out |= {'%s%d' % (letter, n) for n in range(int(a), int(b) + 1)}
+    for code, a, b in re.findall(r'\b([A-Z]\d+)([a-z])–(?:\1)?([a-z])\b', text):
+        out |= {code + chr(n) for n in range(ord(a), ord(b) + 1)}
     return out
 
 
@@ -413,11 +430,11 @@ def existing_problem(name, path, text):
     return [] if found else ['test cũ %s không phải `#[test]` trong %s' % (name, path)]
 
 
-def docs():
-    return [p for doc in DOCS for p in doc_problems(read(doc), TESTS)]
+def docs(texts):
+    return [p for doc in DOCS for p in doc_problems(texts[doc], TESTS)]
 
 
-def sources():
+def sources(texts):
     """Chữ ký ở đúng mục ADR, neo mã đúng dòng, test cũ là `#[test]` ở đúng tệp, tên test mới chưa bị dùng.
     Đường nội bộ chỉ được so TÊN CUỐI với mọi hàm, trường, struct: `Kiểu::tên` của kiểu khác cũng làm nó xanh.
     Không kiểm được: test có thật sự phủ tiêu chí của nó hay không, và nội dung mã quanh neo."""
@@ -447,7 +464,7 @@ def sources():
     out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns]
     known = set(TESTS) | fns | set(model.MUTANTS)
     for doc in DOCS:
-        for word in set(re.findall(r'`([a-z0-9]+(?:_[a-z0-9]+){3,})`', read(doc))):
+        for word in set(re.findall(r'`([a-z0-9]+(?:_[a-z0-9]+){3,})`', texts[doc])):
             if word not in known and word not in code:
                 out.append('%s nhắc `%s`: không có trong bảng test hay mã' % (doc, word))
     return out
@@ -642,6 +659,14 @@ def self_test():
            ['Z9 được định nghĩa nhưng không nằm trong REQUIRED', 'thang bước t3b: E3 chưa có test tới bước này'], 'tiêu chí trong tài liệu')
     part = {k: t[:4] + (t[4].replace('V7b', 'x'),) for k, t in TESTS.items()}
     expect(doc_problems('| **t3e** | y | V7 |', part), ['thang bước t3e: V7 chưa có test tới bước này'], 'V7 thiếu một ca')
+    # Codex r4: mã con đứng riêng trong thang bước, và khoảng của chúng.
+    expect(doc_problems('| **t3d** | y | V7a |', TESTS), ['thang bước t3d: V7a chưa có test tới bước này'], 'mã con')
+    expect(doc_problems('| **t3e** | y | V7a–V7d |', part), ['thang bước t3e: V7b chưa có test tới bước này'], 'khoảng mã con')
+    keep, DEPS['t4c'] = DEPS['t4c'], ['t3g', 't4a']
+    early = problems(ITEMS, TESTS)
+    DEPS['t4c'] = keep
+    expect(early, ['bước tài liệu t4c không chờ t4b, nơi giao ResourceStats::' + f for f in ('gpu_layer_bytes', 'transient_peak_bytes')],
+           'tài liệu trước mục pub')
     # Chữ ký chỉ còn ở mục của kiểu kia thì mục này phải đỏ, mục kia vẫn xanh.
     adr = read(A13)
     cut = adr.replace('pub fn ' + STATUS, 'pub fn gone()', 1)
@@ -668,24 +693,24 @@ def main():
         print('\n'.join(bad))
         sys.exit(1)
     self_test()
+    old = {doc: read(doc) for doc in DOCS}
     if '--static' in sys.argv:
-        bad += docs() + sources()
+        bad += docs(old) + sources(old)
         print('\n'.join(bad) or 'check_plan --static: OK')
         sys.exit(1 if bad else 0)
-    for doc in DOCS:
-        text = read(doc)
 
-        def fill(m):
-            body = built.setdefault(m.group(2), None) or '\n'.join(BLOCKS[m.group(2)]()) + '\n'
-            built[m.group(2)] = body
-            return m.group(1) + body + m.group(4)
-        new = MARK.sub(fill, text)
-        if write:
+    def fill(m):
+        if m.group(2) not in built:
+            built[m.group(2)] = '\n'.join(BLOCKS[m.group(2)]()) + '\n'
+        return m.group(1) + built[m.group(2)] + m.group(4)
+    new = {doc: MARK.sub(fill, old[doc]) for doc in DOCS}
+    bad += docs(new) + sources(new) + ['khối %s không nằm trong tài liệu nào' % b for b in BLOCKS if b not in built]
+    if not write:
+        bad += ['%s: khối sinh lệch dữ liệu (chạy --write)' % doc for doc in DOCS if new[doc] != old[doc]]
+    elif not bad:  # chỉ ghi khi nội dung mới đã qua mọi phép kiểm
+        for doc in DOCS:
             with open(os.path.join(ROOT, doc), 'w', encoding='utf-8', newline='\n') as f:
-                f.write(new)
-        elif new != text:
-            bad.append('%s: khối sinh lệch dữ liệu (chạy --write)' % doc)
-    bad += docs() + sources() + ['khối %s không nằm trong tài liệu nào' % b for b in BLOCKS if b not in built]
+                f.write(new[doc])
     print('\n'.join(bad) or 'check_plan: OK (%d mục, %d test, %d neo mã)' % (len(ITEMS), len(TESTS), len(ANCHORS)))
     sys.exit(1 if bad else 0)
 
