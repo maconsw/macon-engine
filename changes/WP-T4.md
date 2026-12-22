@@ -12,7 +12,7 @@ thiết kế của nó giữ lại ở đây cho lúc làm.
 ## 1. Hiện trạng
 
 - `ResourceStats` (`resource/mod.rs:174`) là `#[non_exhaustive]`, dựng ở đúng một chỗ: `Gpu::stats`
-  (`gpu/context.rs:1121`). Thêm trường là cộng thêm.
+  (`gpu/context.rs:1120`). Thêm trường là cộng thêm.
 - `Diagnostics::effects_skipped` và `effects_degraded` của ADR 0015 4.2 **đã có** (`resource/mod.rs:143`, `:149`).
 - `gpu_bytes_held` đã gồm mọi byte của kho texture, kể cả byte chờ trả. WP này chỉ tách nó ra để đọc được.
 

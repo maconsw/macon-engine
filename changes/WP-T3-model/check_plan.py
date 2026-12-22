@@ -85,7 +85,7 @@ TESTS = {
     'window_gpu_returns_texture_bytes_without_waiting': (
         't3c', GPU, [], 'window_gpu, Gpu::open_texture_attempt, Gpu::submit_frame', 'B2'),
     'create_polls_before_it_waits': ('t3c', GPU, [], 'TextureStore::idle_count', 'B2'),
-    'texture_progress_poll_timing': ('t3c', BENCH, [], 'TextureStore::drain_progress', 'P6'),
+    'texture_progress_poll_timing': ('t3c', BENCH, [], 'TextureStore::poll_progress', 'P6'),
     'dropped_attempt_keeps_texture_bytes_waiting': (
         't3c', GPU, [], 'window_gpu, Gpu::open_texture_attempt, Gpu::discard_frame, TextureStore::drain_progress, TextureStore::upload_pending',
         'B1, U1'),
@@ -167,7 +167,7 @@ PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} 
 
 # Đường nội bộ -> bước giao. `main`: TÊN CUỐI phải có trong mã hôm nay; ngược lại chưa được có. Script không kiểm kiểu mang nó.
 # Bước đã làm trên nhánh này: test và đường nội bộ của chúng PHẢI có trong mã.
-DONE = ['t3a', 't3b', 't3c', 't3d', 't3e']
+DONE = ['t3a', 't3b', 't3c', 't3d', 't3e', 't3f']
 INTERNAL = {
     'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
@@ -177,7 +177,7 @@ INTERNAL = {
     'TextureStore::upload_pending': 'main', 'Context': 'main',
     'Textures::next_report': 't3b', 'Gpu::next_texture_report': 't3b', SETTLE: 't3b',
     'Gpu::open_texture_attempt': 't3b',
-    'TextureStore::note_submit': 't3c', 'TextureStore::drain_progress': 't3c', SERVICE: 't3e',
+    'TextureStore::note_submit': 't3c', 'TextureStore::drain_progress': 't3c', 'TextureStore::poll_progress': 't3c', SERVICE: 't3e',
 }
 
 # Hàng của hợp đồng cần gì: thao tác -> bước giao nó; bản blocking trên bộ vẽ offscreen là mục pub của t3d.
@@ -228,34 +228,34 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
             'A1', 'B1', 'B2', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
-# Neo mã trên nhánh t3d/t3e: (tệp, dòng, chuỗi phải có trên dòng đó)
+# Neo mã trên nhánh t3f: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
     ('runtime/context.rs', 26, 'pub struct Context<'), ('runtime/context.rs', 45, 'fn new('),
     ('runtime/context.rs', 138, 'fn set_budget('), ('runtime/loop_state.rs', 223, 'struct Commands'),
-    ('platform/mod.rs', 58, 'fn deliver_to_app('), ('platform/mod.rs', 388, 'fn dispatch_event('),
-    ('platform/mod.rs', 408, 'Context::new('), ('platform/mod.rs', 657, 'fn about_to_wait('),
-    ('headless.rs', 394, 'fn engine_owned_name('), ('headless.rs', 1162, 'fn deliver('),
-    ('headless.rs', 1191, 'Context::new('), ('headless.rs', 1302, 'fn draw_frame('),
-    ('headless.rs', 1406, 'fn step('), ('headless.rs', 948, 'fn run('), ('gpu/draw.rs', 540, 'fn draw_frame('),
-    ('gpu/surface.rs', 227, 'fn render('), ('gpu/surface.rs', 474, 'fn window_gpu('),
+    ('platform/mod.rs', 59, 'fn deliver_to_app('), ('platform/mod.rs', 389, 'fn dispatch_event('),
+    ('platform/mod.rs', 409, 'Context::new('), ('platform/mod.rs', 658, 'fn about_to_wait('),
+    ('headless.rs', 395, 'fn engine_owned_name('), ('headless.rs', 1177, 'fn deliver('),
+    ('headless.rs', 1206, 'Context::new('), ('headless.rs', 1322, 'fn draw_frame('),
+    ('headless.rs', 1428, 'fn step('), ('headless.rs', 955, 'fn run('), ('gpu/draw.rs', 540, 'fn draw_frame('),
+    ('gpu/surface.rs', 232, 'fn render('), ('gpu/surface.rs', 479, 'fn window_gpu('),
     ('gpu/context.rs', 393, 'fn submit_frame('), ('gpu/context.rs', 758, 'fn texture_budget('),
     ('gpu/context.rs', 772, 'fn with_texture_budget<'), ('gpu/context.rs', 834, 'fn reclaim_textures('),
-    ('gpu/context.rs', 848, 'fn open_texture_attempt('), ('gpu/context.rs', 1121, 'fn stats('),
-    ('gpu/textures.rs', 191, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 300, 'fn create('),
-    ('gpu/textures.rs', 411, 'fn reclaim('), ('gpu/textures.rs', 566, 'fn destroy('),
-    ('gpu/textures.rs', 590, 'fn info('), ('gpu/textures.rs', 630, 'fn resolve_all('),
-    ('gpu/textures.rs', 677, 'fn gpu_idle('), ('gpu/textures.rs', 910, 'fn make_room_for_upload('),
-    ('gpu/textures.rs', 953, 'fn wait_idle('), ('offscreen.rs', 491, 'open_texture_attempt()'),
-    ('offscreen.rs', 570, 'gpu_idle()'), ('offscreen.rs', 936, 'reclaim_textures()'),
+    ('gpu/context.rs', 848, 'fn open_texture_attempt('), ('gpu/context.rs', 1120, 'fn stats('),
+    ('gpu/textures.rs', 192, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 301, 'fn create('),
+    ('gpu/textures.rs', 416, 'fn reclaim('), ('gpu/textures.rs', 571, 'fn destroy('),
+    ('gpu/textures.rs', 595, 'fn info('), ('gpu/textures.rs', 635, 'fn resolve_all('),
+    ('gpu/textures.rs', 687, 'fn gpu_idle('), ('gpu/textures.rs', 920, 'fn make_room_for_upload('),
+    ('gpu/textures.rs', 963, 'fn wait_idle('), ('offscreen.rs', 495, 'open_texture_attempt()'),
+    ('offscreen.rs', 574, 'gpu_idle()'), ('offscreen.rs', 956, 'reclaim_textures()'),
     ('graphics/texture.rs', 139, 'pub(crate) struct PixelRegion'),
     ('graphics/texture.rs', 160, 'MAX_OUTSTANDING_OPS'), ('graphics/texture.rs', 224, 'fn push('),
-    ('graphics/texture.rs', 850, 'fn record('), ('graphics/texture.rs', 873, 'fn record_destroy('),
-    ('graphics/texture.rs', 945, 'fn take_damage('), ('graphics/texture.rs', 1188, 'fn resolve('),
+    ('graphics/texture.rs', 861, 'fn record('), ('graphics/texture.rs', 884, 'fn record_destroy('),
+    ('graphics/texture.rs', 961, 'fn take_damage('), ('graphics/texture.rs', 1204, 'fn resolve('),
     ('gpu/targets.rs', 487, 'fn bytes('), ('gpu/targets/book.rs', 790, 'fn held('),
     ('resource/mod.rs', 143, 'effects_skipped'), ('resource/mod.rs', 149, 'effects_degraded'),
     ('resource/mod.rs', 174, 'pub struct ResourceStats'), ('resource/ledger.rs', 1146, 'fn note_completed('),
     ('resource/ledger.rs', 1158, 'fn maintain('), ('profile.rs', 352, 'transient_peak_bytes'),
-    ('gpu/textures.rs', 276, 'fn classify('),
+    ('gpu/textures.rs', 277, 'fn classify('),
 ]
 
 # Điều mà kế hoạch này dựa vào ở kế hoạch khác: (tệp, chuỗi phải còn trong tệp). Đổi bên kia thì phải xem lại bên này.
@@ -460,8 +460,8 @@ def existing_problem(name, path, text):
 
 
 def doctest_problem(name, step, code):
-    """Doctest của bước đã làm: ngay trên `pub fn` có tài liệu chứa khối `no_run`. So tên cuối, không so kiểu mang nó."""
-    found = re.search(r'/// ```no_run\n(?:[ \t]*(?:///|#\[)[^\n]*\n)*[ \t]*pub fn %s\(' % name.split('::')[-1], code)
+    """Doctest của bước đã làm: ngay trên `pub fn` (hoặc biến thể có trường của enum) có tài liệu chứa khối `no_run`. So tên cuối, không so kiểu mang nó."""
+    found = re.search(r'/// ```no_run\n(?:[ \t]*(?:///|#\[)[^\n]*\n)*[ \t]*(?:pub fn %s\(|%s \{)' % ((name.split('::')[-1],) * 2), code)
     return [] if found else ['thiếu %s của bước đã làm %s' % (name, step)]
 
 
@@ -748,6 +748,7 @@ def self_test():
     expect(doctest_problem('doctest A::f', 't3d', fence + '#[cfg(x)]\npub fn f('), [], 'doctest thật')
     expect(doctest_problem('doctest A::f', 't3d', fence + 'pub fn g() {}\npub fn f('), ['thiếu doctest A::f của bước đã làm t3d'],
            'doctest của hàm khác')
+    expect(doctest_problem('doctest E::V', 't3f', fence + '    V {'), [], 'doctest của biến thể')
     expect(existing_problem('t', 'a.rs', '#[test]\n// c\n#[ignore]\nfn t() {}'), [], 'test thật')
     expect(existing_problem('t', 'a.rs', '// #[test]\nfn t() {}'), ['test cũ t không phải `#[test]` trong a.rs'], '#[test] trong chú thích')
     expect(existing_problem('t', 'a.rs', '#[test]\nfn u() {}\nfn t() {}'),
