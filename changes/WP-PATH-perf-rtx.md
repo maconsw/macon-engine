@@ -298,10 +298,14 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
     không đi qua `ProcessTree`: quá hạn thì chỉ chính tiến trình đó bị dừng. (4) Ctrl+C đến khi chính
     `subprocess.Popen` của Python đang tạo tiến trình (hệ điều hành đã tạo, `Popen` chưa trả về): driver chưa có handle
     của tiến trình nên không dừng được nó (Windows: nó còn treo, chưa chạy lệnh nào).
-  - **Cây được ghi trước khi có tiến trình con** (mục 3 của Codex pathb9rtx-r9). Mỗi chỗ tạo tiến trình con mở một phạm vi
-    `run.child_scope` (lần chạy, build, kiểm adapter) hay khối `try` của vòng thước đo, rồi gọi `spawn(argv, trees)` BÊN
-    TRONG: `ProcessTree` tự ghi mình vào `trees` trước khi tạo tiến trình. Ctrl+C ngay sau khi `proctree.start` hay
-    `spawn` trả về, khi người gọi chưa nhận được cây, vẫn dừng và thu hồi cây rồi mới ném tiếp.
+  - **Một khung vòng đời** (mục 3 của Codex pathb9rtx-r9, mục 1 của r10). MỌI chỗ tạo cây (lần chạy, build, kiểm adapter,
+    tiến trình bận của thước đo) là `spawn(argv, trees)` trong thân của `with run.child_scope(...) as trees`:
+    `ProcessTree` tự ghi mình vào `trees` trước khi tạo tiến trình, và `child_scope.__exit__` dừng, xác minh, thu hồi mọi
+    cây đã ghi trên MỌI đường ra khỏi thân (xong, lỗi, `Stop`, Ctrl+C ở bất kỳ dòng nào); không chỗ gọi nào tự thu hồi
+    sau khối của nó. Ctrl+C đến trong lúc thu hồi được ghi lại, việc thu hồi chạy lại tới khi xong rồi mới ném
+    KeyboardInterrupt; Ctrl+C trúng đúng lúc vào `__exit__` thì lưới cuối của `run.main` (`close_scopes`) thu hồi mọi phạm
+    vi chưa đóng (không ghi `RTX_END`: parser từ chối log thiếu nó). Còn lại: giới hạn (4) ở trên, và hai Ctrl+C liên
+    tiếp mà cái đầu trúng lúc vào `__exit__`, cái sau trúng vài dòng của lưới cuối trước khi nó bắt đầu dừng cây.
   - **An toàn lỗi của khởi tạo và đường dọn** (mục 1-3 của Codex pathb9rtx-r7). Mọi bước từ `Popen` (tạo, gán vào cây,
     chạy tiếp, tạo từng luồng đọc ống và luồng chờ gốc) nằm trong MỘT khối bảo vệ của `ProcessTree`; lỗi ở bất kỳ bước
     nào ⇒ hoàn tác (`_undo_all`): dừng cây và gốc qua handle, thu hồi gốc, xác minh cây trống bằng cùng thước của
@@ -714,7 +718,7 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   không còn tiến trình (kiểm bằng `ps` của test); `waitid` lỗi ⇒ vẫn dừng và xác minh được. Mọi tên điểm ở cột 2 của
   bảng trạng thái phải đã được chèn lỗi. Ở phần Job Object, thế giới giả nằm DƯỚI lớp ctypes: `JobApi` thật chạy trên
   `kernel32` giả (`WorldKernel32`: hàm lỗi chỉ trả giá trị lỗi như Win32), nên bỏ kiểm giá trị trả về là đỏ (mục 1 của
-  Codex pathb9rtx-r9). 37 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
+  Codex pathb9rtx-r9). 42 đột biến (`TREE_MUTANTS`: bỏ KILL_ON_JOB_CLOSE, bỏ CREATE_SUSPENDED, gán lỗi
   vẫn chạy tiếp, bỏ kiểm `ActiveProcesses`, kiểm chỉ cha, killpg thành kill(pid), bỏ `start_new_session`, chờ gốc bằng
   `wait()`, killpg khi gốc đã thu hồi, bỏ kết quả xác minh, đường thường không dừng cây, build không hạn; và của r7: bỏ
   khối bảo vệ quanh `t.start()`, hoàn tác nuốt lỗi vẫn báo đã dừng, đặt `job = None` trước khi đóng, bỏ gom lỗi dọn,
@@ -723,8 +727,12 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   không đóng lại handle; của r9: bỏ kiểm giá trị trả về của `CloseHandle`, đóng handle luồng hay snapshot không kiểm,
   tạo cây ngoài phạm vi quản lý ở từng chỗ tạo (4), cây chỉ được ghi sau khi `start` trả về hay không tự ghi mình,
   `child_scope` không thu hồi; của r10: coi mọi giá trị 0 của `Thread32First`/`Thread32Next` là hết danh sách, coi hết
-  danh sách là lỗi) phải bị bắt. Ctrl+C ngay sau `proctree.start` và ngay sau `run.spawn` (chèn ở cả năm chỗ
-  tạo tiến trình con, tiến trình thật) ⇒ cây đã dừng, KeyboardInterrupt được ném tiếp.
+  danh sách là lỗi, thước đo thu hồi ngoài phạm vi, không có lưới cuối ở `main`, Ctrl+C bỏ dở việc thu hồi, hoàn tác bị
+  cắt ngang không dừng gốc qua handle, ngắt giữa `Popen` và `attach` không biết nhóm) phải bị bắt. Ctrl+C ngay sau `proctree.start` và ngay sau `run.spawn` (chèn ở cả năm chỗ
+  tạo tiến trình con, tiến trình thật) ⇒ cây đã dừng, KeyboardInterrupt được ném tiếp. Mục 1 của r10: Ctrl+C sau từng
+  bước của vòng thước đo (tiến trình thật), và ở MỌI dòng của `run.py`/`proctree.py` mà lượt `gauge` chạy qua
+  (`sys.settrace` trên tiến trình giả; hai cơ chế, và khi đang hoàn tác một lần gán job lỗi; in `INTERRUPT_POINTS`) ⇒
+  không còn tiến trình sống.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,

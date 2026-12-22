@@ -1280,6 +1280,245 @@ def check_interrupt_right_after_spawn(Rm, tmp):
     return None
 
 
+def check_gauge_interrupted_between_steps(Rm, tmp):
+    """Mục 1 của Codex pathb9rtx-r10, tiến trình thật: Ctrl+C ngay sau từng bước của một vòng thước đo (đặt tải ngoài,
+    ảnh chụp đầu, lần chạy `busy`, ảnh chụp cuối, bỏ tải ngoài) ⇒ mọi tiến trình đã tạo chết (kiểm độc lập) và được thu
+    hồi, KeyboardInterrupt được ném tiếp."""
+    steps = [(Rm.FakeSampler, "set_external", 1), (Rm, "snapshot", 1), (Rm, "run_child", 1), (Rm, "snapshot", 2),
+             (Rm.FakeSampler, "set_external", 2)]
+    for owner, attr, nth in steps:
+        made, calls, real, real_start = [], [], getattr(owner, attr), Rm.T.start
+
+        def recorded(argv, *args, **kw):
+            tree = real_start(argv, *args, **kw)
+            made.append(tree)
+            return tree
+
+        def interrupted(*args, **kw):
+            result = real(*args, **kw)
+            calls.append(attr)
+            if len(calls) == nth:
+                raise KeyboardInterrupt
+            return result
+
+        error = None
+        with mock.patch.object(Rm.T, "start", recorded), mock.patch.object(owner, attr, interrupted), \
+                mock.patch.object(K, "GAUGE_SPINNERS", [1]), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                Rm.main(["gauge", "--fake", "--fake-counters", "--seconds", "0.1", "--out",
+                         os.path.join(tmp, uuid.uuid4().hex)])
+            except BaseException as e:  # noqa: BLE001 - lỗi của driver là kết quả cần kiểm
+                error = e
+        alive = [t.proc.args[-1] for t in made if pid_alive(t.pid, "run.py")]
+        reaped = all(t.proc.returncode is not None for t in made)
+        for tree in made:
+            tree.stop_and_verify(10.0)
+        if not made or alive or not reaped or not isinstance(error, KeyboardInterrupt):
+            return f"ngắt sau {attr} lần {nth}: {len(made)} cây, còn sống {alive}, đã thu hồi={reaped}, lỗi {error!r}"
+    return None
+
+
+# Ctrl+C tại MỌI dòng của thước đo (mục 1 của Codex pathb9rtx-r10): driver thật từ `run.main`, tiến trình giả (`StepWorld`,
+# nhiều cây cùng lúc). `sys.settrace` ném KeyboardInterrupt ở sự kiện thứ n (vào hàm hay sang dòng) của mã `run.py` và
+# `proctree.py` trên luồng chính, n = 1, 2, ... tới khi lượt chạy xong mà không bị ngắt.
+
+
+class StepWorld:
+    """Tiến trình giả: `spin` sống tới khi bị dừng, lần chạy khác tự thoát ngay. `assign_fail`: lần gán vào job thứ n
+    lỗi (tiến trình còn treo NGOÀI job)."""
+
+    def __init__(self, assign_fail=None):
+        self.procs, self.jobs, self.assigned, self.assign_fail = [], [], 0, assign_fail
+
+    def popen(self):
+        world = self
+
+        class StepPopen:
+            def __init__(self, args, **kw):
+                self.args, self.returncode, self.stdin, self.dead = args, None, None, threading.Event()
+                self.pid = self._handle = 5000 + len(world.procs)
+                for name in ("stdout", "stderr"):
+                    setattr(self, name, io.BytesIO(b"") if kw.get(name) == subprocess.PIPE else None)
+                if args[-1] != "spin":
+                    self.dead.set()
+                world.procs.append(self)
+
+            def wait(self, timeout=None):
+                if not self.dead.wait(timeout):
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                if self.returncode is None:
+                    self.returncode = 0
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.dead.set()
+
+        return StepPopen
+
+    def find(self, pid):
+        return next(p for p in self.procs if p.pid == pid)
+
+    def alive(self):
+        return [f"{p.args[-1]} pid {p.pid}" for p in self.procs if not p.dead.is_set()]
+
+    def backend(self, Tm, kind):
+        return Tm.JobBackend(StepJobApi(self)) if kind == "job" else Tm.GroupBackend(StepGroupApi(self))
+
+
+class StepGroupApi:
+    def __init__(self, world):
+        self.world = world
+
+    def kill(self, pgid):
+        self.world.find(pgid).kill()
+
+    def group_size(self, pgid, timeout):
+        return int(not self.world.find(pgid).dead.is_set())
+
+
+class StepJobApi:
+    def __init__(self, world):
+        self.world = world
+
+    def create(self):
+        self.world.jobs.append([])
+        return len(self.world.jobs)
+
+    def set_limit_flags(self, job, flags):
+        pass
+
+    def assign(self, job, handle):
+        self.world.assigned += 1
+        if self.world.assigned == self.world.assign_fail:
+            raise OSError(5, "giả lập: assign lỗi")
+        self.world.jobs[job - 1].append(self.world.find(handle))
+
+    def resume(self, pid):
+        pass
+
+    def terminate(self, job, code):
+        for proc in self.world.jobs[job - 1]:
+            proc.kill()
+
+    def active_processes(self, job):
+        return sum(not proc.dead.is_set() for proc in self.world.jobs[job - 1])
+
+    def close(self, job):
+        pass
+
+
+class StepOs:
+    """`os` của `proctree`: `waitid` chờ tiến trình giả, còn lại là `os` thật."""
+
+    P_PID, WEXITED, WNOWAIT = OsProxy.P_PID, OsProxy.WEXITED, OsProxy.WNOWAIT
+
+    def __init__(self, world):
+        self.world = world
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def waitid(self, kind, pid, options):
+        self.world.find(pid).dead.wait()
+
+
+class LineInterrupt:
+    """Hàm theo dõi (`sys.settrace`) ném KeyboardInterrupt ở sự kiện thứ `at` của `run.py`/`proctree.py` (None: không
+    ném). `where`: chỗ đã ném."""
+
+    def __init__(self, at):
+        self.at, self.count, self.where, self.funcs = at, 0, None, set()
+
+    def trace(self, frame, event, arg):
+        code = frame.f_code
+        if os.path.basename(code.co_filename) not in ("run.py", "proctree.py"):
+            return None
+        if event in ("call", "line"):
+            self.count += 1
+            self.funcs.add(code.co_name)
+            if self.count == self.at:
+                self.where = f"{os.path.basename(code.co_filename)}:{frame.f_lineno} {code.co_name} ({event})"
+                raise KeyboardInterrupt
+        return self.trace
+
+
+def step_gauge(Rm, tmp, kind, at=None, assign_fail=None, reap_interrupts=0):
+    """Một lượt `gauge --fake` (vòng không tiến trình bận, vòng hai tiến trình bận) trên `StepWorld`, ngắt ở sự kiện
+    `at`; `reap_interrupts`: số lần đầu dừng cây của tiến trình bận bị Ctrl+C. Trả (chỗ ngắt, mã, lỗi, còn sống, hàm)."""
+    Tm, world, probe = Rm.T, StepWorld(assign_fail), LineInterrupt(at)
+    real_stop, stops = Tm.ProcessTree.stop_and_verify, []
+
+    def stop(tree, timeout):
+        if tree.proc is not None and tree.proc.args[-1] == "spin" and len(stops) < reap_interrupts:
+            stops.append(tree)
+            raise KeyboardInterrupt
+        return real_stop(tree, timeout)
+
+    code = error = None
+    pin = {"head": "h", "tree": "t", "dirty": [], "rustc": "r", "cargo": "c", "workload": "w"}
+    clock = types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic, process_time_ns=time.process_time_ns,
+                                  perf_counter_ns=time.perf_counter_ns)
+    patches = [(Tm, "default_backend", lambda: world.backend(Tm, kind)), (Tm.subprocess, "Popen", world.popen()),
+               (Tm, "os", StepOs(world)), (Tm, "ABORT_TIMEOUT", 0.2), (Rm, "REAP_TIMEOUT", 0.2), (Rm, "time", clock),
+               (Rm, "exempt_of", lambda args, repo: []), (Rm, "source_pin", lambda repo, exempt: pin),
+               (Rm, "meta_line", lambda *a, **kw: "RTX_META"), (Rm, "others", lambda fake: (0, "-")),
+               (K, "GAUGE_SPINNERS", [0, 2])]
+    if reap_interrupts:
+        patches.append((Tm.ProcessTree, "stop_and_verify", stop))
+    with contextlib.ExitStack() as stack:
+        for owner, name, value in patches:
+            stack.enter_context(mock.patch.object(owner, name, value))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        argv = ["gauge", "--fake", "--fake-counters", "--seconds", "0.1", "--out", os.path.join(tmp, uuid.uuid4().hex)]
+        before = sys.gettrace()
+        sys.settrace(probe.trace)
+        try:
+            code = Rm.main(argv)
+        except BaseException as e:  # noqa: BLE001 - lỗi của driver là kết quả cần kiểm
+            error = e
+        finally:
+            sys.settrace(before)
+        alive = world.alive()
+        for proc in world.procs:
+            proc.kill()
+    return probe.where, code, error, alive, probe.funcs
+
+
+INTERRUPT_POINTS = {}
+
+
+def check_interrupt_at_every_gauge_line(Rm, tmp):
+    """Ctrl+C tại mọi dòng của thước đo, trên cả hai cơ chế, và khi đang hoàn tác một cây không gán được vào job ⇒ không
+    còn tiến trình sống; không có lỗi khác thì đúng KeyboardInterrupt được ném tiếp. Nhiều Ctrl+C liên tiếp trong lúc thu
+    hồi cũng vậy."""
+    want = {"cmd_gauge", "run_child", "spawn", "stop_all", "stop_and_verify", "_halt", "_close"}
+    for kind, assign_fail in (("group", None), ("job", None), ("job", 3)):
+        label = f"{kind}{' gán job lỗi' if assign_fail else ''}"
+        at = 0
+        while True:
+            at += 1
+            where, code, error, alive, funcs = step_gauge(Rm, tmp, kind, at, assign_fail)
+            if alive:
+                return f"{label}: Ctrl+C ở {where} (điểm {at}): còn sống {alive}, mã {code}, lỗi {error!r}"
+            if where is None:
+                break
+            if not isinstance(error, KeyboardInterrupt) and (assign_fail is None or not code):
+                return f"{label}: Ctrl+C ở {where} (điểm {at}) bị nuốt: mã {code}, lỗi {error!r}"
+        if error is not None or code != (6 if assign_fail else 0):
+            return f"{label}: lượt không bị ngắt có mã {code}, lỗi {error!r}"
+        if not want <= funcs:
+            return f"{label}: điểm ngắt không tới {sorted(want - funcs)}"
+        INTERRUPT_POINTS[label] = at - 1
+        _, code, error, alive, _ = step_gauge(Rm, tmp, kind, reap_interrupts=3)
+        if alive or not isinstance(error, KeyboardInterrupt):
+            return f"{kind}: ba Ctrl+C liên tiếp trong lúc thu hồi: còn sống {alive}, mã {code}, lỗi {error!r}"
+    return None
+
+
 def check_breakaway_is_refused(Rm, tmp):
     """Windows: cháu xin ra khỏi job (`CREATE_BREAKAWAY_FROM_JOB`) bị từ chối (job không có BREAKAWAY_OK), hay nếu
     tạo được thì vẫn bị dừng cùng cây. POSIX: không áp dụng (giới hạn của killpg, xem `PosixTreeTest`)."""
@@ -1298,8 +1537,10 @@ LOGIC_CHECKS = [check_job_is_ready_before_the_child_runs, check_job_survivors_ar
 REAL_CHECKS = [check_group_kill_needs_an_unreaped_root, check_three_level_tree_is_reaped, check_failed_stop_is_reported,
                check_partial_stop_is_reported, check_normal_exit_reaps_leftovers, check_timed_out_run,
                check_build_timeout, check_interrupt_right_after_spawn, check_breakaway_is_refused,
-               check_real_start_faults, check_real_communicate_faults]
-TREE_CHECKS = LOGIC_CHECKS + REAL_CHECKS
+               check_real_start_faults, check_real_communicate_faults, check_gauge_interrupted_between_steps]
+# Sau cùng: vét cạn, chậm nhất; đột biến mà kiểm khác bắt được thì không phải chạy tới đây.
+STEP_CHECKS = [check_interrupt_at_every_gauge_line]
+TREE_CHECKS = LOGIC_CHECKS + REAL_CHECKS + STEP_CHECKS
 
 
 def run_checks(Rm, checks, tmp):
@@ -1361,6 +1602,11 @@ class JobLogicTest(unittest.TestCase):
             f"{kind}: điểm={s['points']} đơn={s['points']} cặp={s['pairs']} nền={','.join(s['background'])} "
             f"communicate: nền={','.join(s['comm_background'])} lượt={s['comm_runs']}"
             for kind, s in stats.items()), file=sys.stderr)
+
+    def test_interrupt_at_every_gauge_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(check_interrupt_at_every_gauge_line(R, tmp))
+        print(f"\nINTERRUPT_POINTS {sum(INTERRUPT_POINTS.values())} {INTERRUPT_POINTS}", file=sys.stderr)
 
     def test_count_respects_deadline(self):
         self.assertIsNone(check_count_respects_deadline(R, None))
@@ -1500,6 +1746,9 @@ class PosixTreeTest(unittest.TestCase):
     def test_interrupt_right_after_spawn(self):
         self.assertIsNone(check_interrupt_right_after_spawn(R, self.tmp.name))
 
+    def test_gauge_interrupted_between_steps(self):
+        self.assertIsNone(check_gauge_interrupted_between_steps(R, self.tmp.name))
+
     def test_real_start_faults(self):
         self.assertIsNone(check_real_start_faults(R, self.tmp.name))
 
@@ -1580,8 +1829,7 @@ def _handler_ok(handler):
 
 def except_handlers(src, file):
     """`[(tệp, hàm, kiểu bắt, dòng, đúng quy tắc)]` của mọi `except` trong phạm vi quy tắc: cả `proctree.py`; ở tệp khác
-    chỉ `try` có lời gọi thao tác cây tiến trình (`PROCESS_CALLS`) hay `yield` (thân của `run.child_scope`)
-    trong thân."""
+    chỉ `try` có lời gọi thao tác cây tiến trình (`PROCESS_CALLS`) trong thân."""
     found = []
 
     def visit(node, scope):
@@ -1591,7 +1839,7 @@ def except_handlers(src, file):
                 continue
             if isinstance(child, ast.Try):
                 in_scope = file == "proctree.py" or any(
-                    isinstance(n, ast.Yield) or isinstance(n, ast.Call) and _call_name(n) in PROCESS_CALLS
+                    isinstance(n, ast.Call) and _call_name(n) in PROCESS_CALLS
                     for stmt in child.body for n in ast.walk(stmt))
                 if in_scope:
                     for h in child.handlers:
@@ -1706,7 +1954,7 @@ TREE_MUTANTS = [
     ("proctree.py", "ps không nhận hạn còn lại", [("timeout=min(timeout, PS_TIMEOUT))", "timeout=PS_TIMEOUT)")]),
     # Mục 3 của Codex pathb9rtx-r8 (gọi lại khi handle còn giữ phải đóng lại):
     ("proctree.py", "gọi lại trả kết quả cũ, không đóng lại handle",
-     [("        elif not self._unclosed:\n", "        else:\n")]),
+     [("        if self._result is not None and not self._unclosed:\n", "        if self._result is not None:\n")]),
     # Mục 1 của Codex pathb9rtx-r9 (một đường đóng handle có kiểm):
     ("proctree.py", "bỏ kiểm giá trị trả về của CloseHandle",
      [("        if not self._close(handle):\n            raise self._error(\"CloseHandle\")\n",
@@ -1731,8 +1979,8 @@ TREE_MUTANTS = [
        "        if False:\n            raise TreeError(")]),
     ("run.py", "bỏ kết quả xác minh", [("        left += tree.stop_and_verify(REAP_TIMEOUT)\n",
                                        "        tree.stop_and_verify(REAP_TIMEOUT)\n")]),
-    ("run.py", "đường thường không dừng cây", [("        if not timed_out:\n            reap_all([tree], context)\n",
-                                                "")]),
+    ("run.py", "đường thường không dừng cây",
+     [("        self.close(error)\n", "        if error is not None:\n            self.close(error)\n")]),
     ("run.py", "build không hạn", [("tree.communicate(timeout=BUILD_TIMEOUT)", "tree.communicate()")]),
     # Mục 3 của Codex pathb9rtx-r9 (tạo và dùng cây trong cùng một phạm vi vòng đời):
     ("run.py", "run_child: spawn ngoài phạm vi quản lý",
@@ -1757,7 +2005,21 @@ TREE_MUTANTS = [
     ("run.py", "cây chỉ được ghi sau khi start trả về",
      [("        return T.start(argv, trees=trees, **kw)\n",
        "        tree = T.start(argv, **kw)\n        trees.append(tree)\n        return tree\n")]),
-    ("run.py", "child_scope không thu hồi", [("        reap_all(trees, context, e)\n", "")]),
+    ("run.py", "child_scope không thu hồi",
+     [("        left, cleanup = self.stop()\n", "        left, cleanup = [], []\n")]),
+    # Mục 1 của Codex pathb9rtx-r10 (mọi đường thoát thu hồi trong `__exit__`, Ctrl+C ở bất kỳ dòng nào):
+    ("run.py", "thước đo thu hồi ngoài finally",
+     [("            with child_scope(f\"tiến trình bận của vòng {r} thước đo\") as spinners:\n",
+       "            spinners = []\n            if True:\n"),
+      ("        if code != 0:\n            finish(log, path, \"failed\")\n            raise Stop(4, f\"vòng {r} của thước đo",
+       "        reap_all(spinners, \"thước đo\")\n        if code != 0:\n            finish(log, path, \"failed\")\n"
+       "            raise Stop(4, f\"vòng {r} của thước đo")]),
+    ("run.py", "không có lưới cuối ở main", [("            close_scopes(e)\n", "")]),
+    ("run.py", "Ctrl+C bỏ dở việc thu hồi", [("                cleanup.append(e)\n", "                raise\n")]),
+    ("proctree.py", "hoàn tác bị cắt ngang không dừng gốc qua handle",
+     [("undo=not self._ready)", "undo=False)")]),
+    ("proctree.py", "ngắt giữa Popen và attach không biết nhóm",
+     [("        if self.pgid is None:", "        if False:")]),
     ("proctree.py", "cây không tự ghi mình", [("            trees.append(self)\n", "            pass\n")]),
 ]
 

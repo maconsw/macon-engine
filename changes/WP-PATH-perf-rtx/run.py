@@ -49,7 +49,6 @@ driver ở hai không gian và chuỗi tổ tiên; để PM kiểm tay trên Win
 """
 
 import argparse
-import contextlib
 import datetime
 import hashlib
 import json
@@ -284,20 +283,58 @@ def reap_all(trees, context, error=None):
         give_up(left, context, error)
 
 
-@contextlib.contextmanager
-def child_scope(context):
-    """Phạm vi vòng đời của các cây tiến trình con tạo bằng `spawn(argv, trees, ...)` trong khối `with ... as trees`:
-    huỷ (Ctrl+C), khoá mất hay lỗi bất kỳ ⇒ dừng và thu hồi mọi cây đã ghi (`reap_all`; không xong ⇒ `Stop(6)` nêu lỗi
-    gốc) rồi ném tiếp lỗi gốc. `Stop` đi thẳng: chỗ ném nó (`reap`, `reap_all`, `spawn`) đã thu hồi hay đã báo cây còn
-    sót. Đường thường: người gọi tự `reap_all` trước khi ra khỏi khối."""
-    trees = []
-    try:
-        yield trees
-    except Stop:
-        raise
-    except BaseException as e:
-        reap_all(trees, context, e)
-        raise
+# Các phạm vi đang mở, ngoài trước trong sau; lưới cuối của `main` (`close_scopes`).
+SCOPES = []
+
+
+class child_scope:  # noqa: N801 - dùng như một hàm: `with child_scope(...) as trees`
+    """Khung vòng đời DUY NHẤT của các cây tiến trình con (mục 1 của Codex pathb9rtx-r10): `with child_scope(context) as
+    trees:`, mọi cây tạo bằng `spawn(argv, trees, ...)` trong thân. Ra khỏi thân bằng BẤT KỲ đường nào (xong, lỗi, `Stop`,
+    Ctrl+C ở bất kỳ dòng nào) ⇒ `__exit__` dừng, xác minh và thu hồi mọi cây đã ghi, rồi mới đi tiếp hay ném tiếp lỗi gốc;
+    còn sót ⇒ `Stop(6)` nêu lỗi gốc (`give_up`). Người gọi không phải tự thu hồi. Ctrl+C trúng chính `__exit__` ⇒ phạm vi
+    còn trong `SCOPES` và `close_scopes` thu hồi lại."""
+
+    def __init__(self, context):
+        self.context, self.trees = context, []
+
+    def __enter__(self):
+        SCOPES.append(self)
+        return self.trees
+
+    def __exit__(self, kind, error, traceback):
+        self.close(error)
+
+    def close(self, error):
+        left, cleanup = self.stop()
+        if self in SCOPES:
+            SCOPES.remove(self)
+        # `Stop` đã nêu đủ các mục còn sót (`reap`, `spawn`) thì đi thẳng, không bọc thêm một lần.
+        if left and not (isinstance(error, Stop) and all(item in str(error) for item in left)):
+            give_up(left, self.context, error if error is not None else cleanup[0] if cleanup else None)
+        if cleanup and error is None:
+            raise cleanup[0]
+
+    def stop(self):
+        """`(mục còn sót, các Ctrl+C đến trong lúc thu hồi)`: Ctrl+C không bỏ dở việc thu hồi, nó được ghi lại, thu hồi
+        chạy lại từ đầu (`stop_and_verify` gọi lại được) và `close` ném nó sau."""
+        cleanup = []
+        while True:
+            try:
+                return stop_all(self.trees), cleanup
+            except KeyboardInterrupt as e:
+                cleanup.append(e)
+
+
+def close_scopes(error):
+    """Lưới cuối của `main`: lệnh thoát vì `error` mà còn phạm vi chưa đóng (Ctrl+C trúng `child_scope.__exit__`) ⇒ thu
+    hồi mọi cây của chúng; còn sót ⇒ `Stop(6)`."""
+    if SCOPES:
+        last = child_scope("phạm vi chưa đóng lúc driver thoát")
+        last.trees = [tree for scope in SCOPES for tree in scope.trees]
+        try:
+            last.close(error)
+        finally:
+            SCOPES.clear()
 
 
 def reap(tree, context):
@@ -333,10 +370,10 @@ def no_watch():
 def run_child(log, sampler, argv, env, timeout, r, i, mode, kind, watch=no_watch):
     """Chạy một lần, ghi đầu phần, stdout nguyên byte, `RUN_END` và stderr. Trả `(exit, cpu)`; quá hạn ⇒ exit = -1
     (thu hồi ở `reap`: không xong ⇒ `Stop(6)`, không chờ vô hạn). Trong lúc chờ gọi `watch()` mỗi ≤ 1 s
-    (`wait_watched`). Thoát bình thường ⇒ vẫn dừng và xác minh cả cây (`reap_all`): hậu duệ còn sót bị dừng, không
+    (`wait_watched`). Thoát bình thường ⇒ vẫn dừng và xác minh cả cây (`child_scope`): hậu duệ còn sót bị dừng, không
     thành tải ngoài của lần sau. Huỷ (Ctrl+C), lỗi khi đọc ống hay khoá mất trong lúc chạy (`LockLost` từ `watch`) ⇒
-    dừng và thu hồi cây tiến trình con (`reap_all`: không thu hồi được ⇒ `Stop(6)` nêu cây và lỗi gốc) rồi ném tiếp lỗi
-    gốc (log không có `RUN_END`, parser từ chối)."""
+    dừng và thu hồi cây tiến trình con (`child_scope`: không thu hồi được ⇒ `Stop(6)` nêu cây và lỗi gốc) rồi ném tiếp
+    lỗi gốc (log không có `RUN_END`, parser từ chối)."""
     log.line(f"=== round {r} run {i} mode {mode} kind {kind} argv={K.enc(shlex.join(argv))}")
     token = sampler.start_child()
     t0 = time.perf_counter_ns()
@@ -350,8 +387,6 @@ def run_child(log, sampler, argv, env, timeout, r, i, mode, kind, watch=no_watch
             timed_out = True
             out, err = reap(tree, context)
         wall = time.perf_counter_ns() - t0
-        if not timed_out:
-            reap_all([tree], context)
     cpu = sampler.child_cpu(tree.proc, token)
     code = -1 if timed_out else tree.proc.returncode
     log.raw(out)
@@ -537,7 +572,7 @@ def build(cmd=BUILD_CMD):
     """Build release `frame_report`; trả đường dẫn tệp chạy (từ thông điệp JSON của cargo). Hạn `BUILD_TIMEOUT` giây
     nằm trong driver (mục 2 của Codex pathb9rtx-r5): quá hạn ⇒ dừng và xác minh cả cây tiến trình của cargo (`reap`;
     còn sót ⇒ `Stop(6)`) rồi `Stop(11)`; xong ⇒ vẫn dừng và xác minh cây; huỷ hay lỗi khi đọc ống ⇒ thu hồi cây
-    (`reap_all`) rồi ném tiếp lỗi gốc. stderr của cargo đi thẳng ra màn hình."""
+    (`child_scope`) rồi ném tiếp lỗi gốc. stderr của cargo đi thẳng ra màn hình."""
     say("build: " + shlex.join(cmd))
     with child_scope("build") as trees:
         tree = spawn(cmd, trees, stdout=subprocess.PIPE, cwd=REPO)
@@ -546,7 +581,6 @@ def build(cmd=BUILD_CMD):
         except subprocess.TimeoutExpired:
             reap(tree, "build")
             raise Stop(11, f"build quá hạn ({BUILD_TIMEOUT:g} s): đã dừng và thu hồi cây tiến trình của cargo") from None
-        reap_all([tree], "build")
     exe = None
     for line in out.decode("utf-8", errors="replace").splitlines():
         try:
@@ -725,7 +759,7 @@ def finish(log, path, status):
 def adapter_check(argv, env, timeout, watch):
     """`frame_report path-gpu --adapter-only`: `(mã thoát, stdout)`. Chờ có giám sát khoá (`wait_watched`) như mọi
     tiến trình dùng GPU; quá hạn ⇒ thu hồi (`reap`) rồi `Stop(2)` (chưa mở log); xong ⇒ dừng và xác minh cây; khoá mất
-    trong lúc chạy hay huỷ ⇒ dừng và thu hồi cây tiến trình (`reap_all`) rồi ném tiếp lỗi gốc."""
+    trong lúc chạy hay huỷ ⇒ dừng và thu hồi cây tiến trình (`child_scope`) rồi ném tiếp lỗi gốc."""
     context = "kiểm adapter"
     with child_scope(context) as trees:
         tree = spawn(argv, trees, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=REPO)
@@ -734,7 +768,6 @@ def adapter_check(argv, env, timeout, watch):
         except subprocess.TimeoutExpired:
             reap(tree, context)
             raise Stop(2, f"kiểm adapter quá hạn ({timeout:g} s)") from None
-        reap_all([tree], context)
     return tree.proc.returncode, out
 
 
@@ -850,35 +883,21 @@ def cmd_gauge(args):
     children = 0
     me = os.path.abspath(__file__)
     for r, k in enumerate(K.GAUGE_SPINNERS):
-        spinners = []
-        context = f"tiến trình bận của vòng {r} thước đo"
         try:
-            # Tạo từng tiến trình bận TRONG khối bảo vệ: tạo cái sau lỗi thì cái đã tạo vẫn bị dừng ở `except`.
-            for _ in range(k):
-                spawn([sys.executable, me, "spin"], spinners)
-            sampler.set_external(k)
-            time.sleep(0.5)
-            log.line(f"== round {r} spinners {k}")
-            snapshot(log, sampler, r, "start", children)
-            argv = [sys.executable, me, "busy", "--seconds", str(seconds)]
-            code, cpu = run_child(log, sampler, argv, None, max(60, 10 * seconds), r, 0, "-", "busy")
-            children += cpu
-            sampler.children = children
-            snapshot(log, sampler, r, "done", children)
-        except BaseException as e:
-            sampler.set_external(0)
-            try:
-                reap_all(spinners, context, e)
-            except Stop:
-                finish(log, path, "failed")
-                raise
-            if isinstance(e, Stop):
-                finish(log, path, "failed")
-            raise
-        # Tiến trình bận còn sót sẽ thành tải ngoài của vòng sau: không thu hồi được ⇒ dừng (mã 6), không đo tiếp.
-        sampler.set_external(0)
-        try:
-            reap_all(spinners, context)
+            # Tiến trình bận còn sót sẽ thành tải ngoài của vòng sau: không thu hồi được ⇒ `child_scope` ném `Stop(6)`.
+            with child_scope(f"tiến trình bận của vòng {r} thước đo") as spinners:
+                for _ in range(k):
+                    spawn([sys.executable, me, "spin"], spinners)
+                sampler.set_external(k)
+                time.sleep(0.5)
+                log.line(f"== round {r} spinners {k}")
+                snapshot(log, sampler, r, "start", children)
+                argv = [sys.executable, me, "busy", "--seconds", str(seconds)]
+                code, cpu = run_child(log, sampler, argv, None, max(60, 10 * seconds), r, 0, "-", "busy")
+                children += cpu
+                sampler.children = children
+                snapshot(log, sampler, r, "done", children)
+                sampler.set_external(0)
         except Stop:
             finish(log, path, "failed")
             raise
@@ -985,8 +1004,12 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", newline="\n")
     args = parser().parse_args(argv)
     try:
-        return {"measure": cmd_measure, "gauge": cmd_gauge, "busy": cmd_busy, "spin": cmd_spin,
-                "lock-status": cmd_lock_status}[args.cmd](args)
+        try:
+            return {"measure": cmd_measure, "gauge": cmd_gauge, "busy": cmd_busy, "spin": cmd_spin,
+                    "lock-status": cmd_lock_status}[args.cmd](args)
+        except BaseException as e:
+            close_scopes(e)
+            raise
     except Stop as e:
         say(f"RTX_STOP code={e.code} reason={K.enc(str(e))}")
         print(f"lỗi: {e}", file=sys.stderr)

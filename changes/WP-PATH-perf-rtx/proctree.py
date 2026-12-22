@@ -366,6 +366,8 @@ class GroupBackend:
         os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
 
     def kill(self, proc):
+        if self.pgid is None:  # Ctrl+C giữa `Popen` và `attach`: nhóm đã có từ lúc tạo tiến trình
+            self.attach(proc)
         if proc.returncode is not None:
             raise TreeError(f"gốc pid {proc.pid} đã được thu hồi trước khi dừng cây: không gửi killpg (nhóm {self.pgid} "
                             "có thể đã bị dùng lại)")
@@ -398,7 +400,7 @@ class ProcessTree:
     def __init__(self, argv, backend, trees=None, **kw):
         self.backend = backend
         self.proc = self.pid = self._result = self._stopped = self._tool = None
-        self._unclosed = False
+        self._unclosed = self._ready = False
         self._out, self._threads, self._handed, self._errors = {}, [], set(), []
         # Đăng ký TRƯỚC khi có tiến trình con (mục 3 của Codex pathb9rtx-r9): không có khoảng nào giữa lúc cây được tạo và
         # lúc người gọi nhận được nó mà Ctrl+C làm mất dấu cây.
@@ -418,6 +420,7 @@ class ProcessTree:
             if failure is error:
                 raise
             raise failure from error
+        self._ready = True
 
     def _start_threads(self):
         for name in ("stdout", "stderr"):
@@ -576,11 +579,13 @@ class ProcessTree:
         sót (rỗng = đã dừng, đã xác minh VÀ đã đóng handle); lỗi của công cụ dừng/đếm chỉ kèm theo khi còn sót (cây trống
         đã xác minh thì không tin mã của công cụ), lỗi đóng handle luôn là một mục. Gọi lại: handle đã đóng ⇒ đúng kết
         quả lần trước, không làm gì; handle còn giữ vì đóng lỗi ⇒ CHỈ thử đóng lại (không dừng lại cây) và trả kết quả
-        cập nhật (mục 3 của Codex pathb9rtx-r8)."""
-        if self._result is None:
-            self._stopped, self._tool = self._halt(timeout, undo=False)
-        elif not self._unclosed:
+        cập nhật (mục 3 của Codex pathb9rtx-r8). Lần gọi trước bị Ctrl+C cắt ngang ⇒ làm lại bước chưa xong; cây chưa
+        khởi tạo xong (hoàn tác bị cắt ngang) ⇒ dừng cả gốc qua handle, vì gốc có thể còn treo ngoài job (mục 1 của Codex
+        pathb9rtx-r10)."""
+        if self._result is not None and not self._unclosed:
             return list(self._result)
+        if self._stopped is None:
+            self._stopped, self._tool = self._halt(timeout, undo=not self._ready)
         left = list(self._stopped)
         self._close(left)
         if left and self._tool:
