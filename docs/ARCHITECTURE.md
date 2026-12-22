@@ -51,7 +51,9 @@ flowchart TD
 
 1. **Khởi động.** `platform::run` (`platform/mod.rs`) tạo `EventLoop`, `TextSystem` và `MemoryLedger`, rồi chạy
    `Runner`. Ở `resumed`, `Runner::create` gọi `Renderer::new` (`gpu/surface.rs`), dựng `Gpu` (`gpu/context.rs`) và
-   gắn sổ cái bộ nhớ (`Renderer::attach_memory` → `Gpu::attach_memory`).
+   gắn sổ cái bộ nhớ (`Renderer::attach_memory` → `Gpu::attach_memory`). Cửa sổ được tạo ẩn; `dispatch_start` phát
+   `Resized` rồi khung đầu ngay trong `resumed` (Windows không gửi `WM_PAINT` cho cửa sổ ẩn), và `reveal_after` hiện
+   cửa sổ sau lần thử khung đầu, dù khung đó có present được hay không.
 2. **Sự kiện tới ứng dụng.** `Runner::dispatch_event` (`platform/mod.rs`) mở lần thử khung khi là `RedrawRequested`
    (`Renderer::begin_attempt` → `Gpu::begin_attempt`), dựng `Context` và gọi `App::event` qua `deliver_to_app`.
    Ứng dụng dựng `DisplayList` (`display_list.rs`) và gọi `Context::draw` (`runtime/context.rs`), hàm này chỉ ghi
