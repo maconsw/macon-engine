@@ -465,7 +465,9 @@ impl Gpu {
     /// về (C-10: không thêm lần chờ); đường cửa sổ không có timer cũ.
     pub(crate) fn collect_legacy_timer(&mut self) {
         if let Some(timer) = &mut self.timer {
-            timer.collect(&self.core.device);
+            timer.collect(&self.core.device, |device| {
+                self.textures.wait_submitted(device)
+            });
         }
     }
 
