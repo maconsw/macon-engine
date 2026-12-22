@@ -206,9 +206,22 @@ def parse(path):
     cur = None
     part = None
     section = None
+    gpu_rows = []
 
     def fail(n, reason):
         raise DataError(f"{path}:{n}: {reason}")
+
+    def close_run(n):
+        """Hết lần chạy đang đọc (dòng cấu trúc kế tiếp hay hết log): phải đã qua đủ ba phần, phần cuối đủ hàng."""
+        if cur is not None and (part != "vpgpu" or gpu_rows != [f"M={m}" for m in VIEWPORTS]):
+            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]} (dòng {where[cur]['head']}): đầu ra thiếu hay cắt cụt: cần đủ "
+                    f"ba phần overhead, viewports, viewports GpuTimings, phần cuối đủ hàng M={VIEWPORTS} (có "
+                    f"{gpu_rows}) [abba.sections]")
+
+    def header(n, name, before, after):
+        if part != before:
+            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `{name}` lặp lại hay sai chỗ (cần đúng một lần, "
+                    f"{after}) [abba.sections]")
 
     def put(n, key, text):
         if key in runs[cur]:
@@ -258,6 +271,7 @@ def parse(path):
                 continue
             m = HEAD.match(line)
             if m:
+                close_run(n)
                 key = (int(m.group(1)), m.group(2), int(m.group(3)))
                 if key in runs:
                     fail(n, f"vòng {key[0]}: nhãn trùng {key[1]} {key[2]} (đã có ở dòng {where[key]['head']})")
@@ -268,10 +282,11 @@ def parse(path):
                     fail(n, f"vòng {key[0]}: thứ tự {m.group(4)} khác thứ tự {order} ở dòng {first}")
                 cur = key
                 runs[key], frames[key], where[key] = {}, {}, {"head": n}
-                part, section = "overhead", None
+                part, section, gpu_rows = None, None, []
                 continue
             m = SPIN_LINE.match(line)
             if m:
+                close_run(n)
                 r = int(m.group(1))
                 if r in spinners:
                     fail(n, f"vòng {r}: dòng spinners lặp lại (dòng {spinners[r][1]})")
@@ -281,6 +296,7 @@ def parse(path):
                 cur = None
                 continue
             if SNAP_PREFIX.match(line):
+                close_run(n)
                 m = SNAP_LINE.match(line)
                 r = int(SNAP_PREFIX.match(line).group(1))
                 if not m:
@@ -296,41 +312,47 @@ def parse(path):
                     fail(n, f"vòng {r}: dòng {kind} lặp lại (dòng {seen[kind].line})")
                 if kind == "done" and "start" not in seen:
                     fail(n, f"vòng {r}: dòng done trước dòng start")
+                if kind == "start" and open_round is not None:
+                    fail(n, f"vòng {r} bắt đầu khi vòng {open_round} chưa có dòng done [snap.order]")
                 seen[kind] = Snap(load, uptime, cpu, tree, n)
                 open_round = r if kind == "start" else None
                 cur = None
                 continue
             if line.startswith("=== ") or line.startswith("== "):
+                close_run(n)
                 cur = None
                 continue
             if cur is None:
                 continue
             # Ba phần của một lần chạy theo đúng thứ tự overhead → viewports → viewports GpuTimings, mỗi phần một lần
-            # (b9 fix3: đột biến hoá tìm ra dòng đầu phần nhân đôi vẫn được nhận) [abba.sections].
+            # (b9 fix3: đột biến hoá tìm ra dòng đầu phần nhân đôi vẫn được nhận; b9 fix9, #176: phần overhead cũng phải
+            # có dòng đầu phần, và `close_run` đòi đủ ba phần khi hết lần chạy) [abba.sections].
+            if line.startswith("## overhead:"):
+                header(n, "overhead", None, "ngay sau dòng đầu lần chạy")
+                part = "overhead"
+                continue
             if line.startswith("## viewports, mức GpuTimings"):
-                if part != "vp":
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `viewports, mức GpuTimings` lặp lại "
-                            f"hay sai chỗ (cần đúng một lần, sau phần viewports) [abba.sections]")
+                header(n, "viewports, mức GpuTimings", "vp", "sau phần viewports")
                 part = "vpgpu"
                 continue
             if line.startswith("## viewports:"):
-                if part != "overhead":
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `viewports` lặp lại hay sai chỗ (cần "
-                            f"đúng một lần, sau phần overhead) [abba.sections]")
+                header(n, "viewports", "overhead", "sau phần overhead")
                 part, section = "vp", None
                 continue
             m = LAST.match(line)
             if m:
                 section = m.group(1)
                 if part != "overhead" or section not in LEVELS:
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ: {line.strip()}")
+                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ hay ngoài phần overhead: "
+                            f"{line.strip()} [abba.sections]")
                 frame(n, section, m.group(2))
                 continue
             m = VP_LAST.match(line)
             if m:
                 item = f"M{m.group(1)}"
                 if part != "vp" or item not in FRAMES:
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ: {line.strip()}")
+                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ hay ngoài phần viewports: "
+                            f"{line.strip()} [abba.sections]")
                 frame(n, item, m.group(2))
                 continue
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -346,6 +368,9 @@ def parse(path):
                 put(n, f"vp:render:{item}", cells[1])
                 put(n, f"vp:render95:{item}", cells[2])
                 put(n, f"vp:encode:{item}", cells[5])
+            elif part == "vpgpu" and cells and cells[0].startswith("M="):
+                gpu_rows.append(cells[0])
+    close_run(n)
     where["eof"] = n
     return runs, frames, orders, snaps, where, clk, spinners
 
@@ -1124,6 +1149,7 @@ def verdict_one_report(path, rounds_wanted):
 # lẫn đầu ra đầy đủ của run.sh (dòng khác bị bỏ qua). Mỗi nhóm dòng có trạng thái kết thúc riêng (`PART_GROUPS`, b9 fix3):
 # PATHM chỉ trước `PATHM done`; `tess`, `acount` chỉ trước `PROBE end tess`; `hitv`, `ip9`, `ip9sum` chỉ giữa `PROBE end
 # tess` và `PROBE end frame`; dòng kết thúc đúng phần, đúng thứ tự, một lần [probe.order].
+# Phần probe chỉ bắt đầu sau `PATHM done` của cùng vòng [part.order] (b9 fix9, #176).
 #
 # Ba loại kết quả của một ô ràng buộc, tách rõ (mã ô trong ngoặc vuông ở cuối mỗi thông báo, `CROSS_RULES`):
 # - E, log sai: PARSE_ERROR, mã 2, không in kết luận. Gồm: thiếu vòng, phần, dòng kết thúc hay dòng của một khoá; trường
@@ -1223,6 +1249,7 @@ CROSS_RULES = {
     "run.others_lines": ("E", "đúng một OTHERS_START trước vòng đầu và một OTHERS_END sau vòng cuối, giá trị uint"),
     "run.others_zero": ("E", "OTHERS_START = OTHERS_END = 0 (7.1 Máy), không thì lượt không dùng"),
     "run.skipped": ("E", "không dòng SKIPPED nào trong một vòng (không adapter là không đo)"),
+    "part.order": ("E", "mỗi vòng: phần frame_report, `PATHM done`, rồi mới tới phần probe (thứ tự của run.sh, #176)"),
     "probe.order": ("E", "dòng dữ liệu trong đúng nhóm: PATHM trước `PATHM done`; tess, acount trước `PROBE end tess`; "
                          "hitv, ip9, ip9sum sau `PROBE end tess`, trước `PROBE end frame`; dòng kết thúc đúng phần, đúng "
                          "thứ tự, một lần"),
@@ -1524,6 +1551,9 @@ def parse_path(path, schemas=SCHEMA):
                 data = rounds.setdefault(r, new_round())
                 if part in data["parts"]:
                     fail(n, f"vòng {r}: phần {part} lặp lại")
+                if part == "probe" and "done" not in data["flags"]:
+                    fail(n, f"vòng {r}: phần probe bắt đầu khi phần frame_report chưa có dòng `PATHM done` (run.sh chạy "
+                            f"frame_report xong rồi mới chạy probe) [part.order]")
                 data["parts"][part] = n
                 continue
             m = END_LINE.match(line) or KV.match(line)

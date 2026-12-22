@@ -559,7 +559,8 @@ def render_abba(run):
             w = (i, k)
             v = rn["vals"]
             add(f"=== round {i} run {rn['label']} {rn['n']} order {rd['order']}", "marker", w)
-            for line in ["## overhead: lưới 60x200 (12000 ô), 60 khung x 2 vòng mỗi mức, adapter giả", "",
+            add("## overhead: lưới 60x200 (12000 ô), 60 khung x 2 vòng mỗi mức, adapter giả", "marker", w)
+            for line in ["",
                          "| mức | render p50 ms | p95 ms | p99 ms | n | p50 so với Off | trung bình ms | trung bình so với Off |",
                          "|---|---:|---:|---:|---:|---:|---:|---:|"]:
                 add(line, "ignore", w)
@@ -591,7 +592,7 @@ def render_abba(run):
                              "CPU p99 ms | n |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]:
                 add(line, "ignore", w)
             for m in A_VPS:
-                add(f"| M={m} | {1 + m} | 9.0 | 9.5 | 9.9 | 200 | 1.0 | 1.1 | 1.2 | 200 |", "ignore", w)
+                add(f"| M={m} | {1 + m} | 9.0 | 9.5 | 9.9 | 200 | 1.0 | 1.1 | 1.2 | 200 |", "data", w)
         add(snap_text(i, "done", done), "marker", (i, None))
     add(f"OTHERS_END={run['others'][1]}", "marker")
     return out

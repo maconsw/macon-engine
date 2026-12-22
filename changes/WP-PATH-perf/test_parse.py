@@ -10,6 +10,7 @@ import ast
 import contextlib
 import hashlib
 import io
+import itertools
 import os
 import re
 import shutil
@@ -1008,6 +1009,60 @@ class SectionHeaderTest(unittest.TestCase):
                 self.assertEqual(code, 2, out + err)
                 self.assertIn("[abba.sections]", err)
 
+    HEADS = ("## overhead:", "## viewports:", "## viewports, mức GpuTimings")
+
+    def edit_run(self, fn, head="=== round 1 run B 1 "):
+        """Log ba vòng với đầu ra của đúng một lần chạy (sau dòng `head`) thay bằng `fn(ba phần)`; mỗi phần là list
+        dòng bắt đầu bằng dòng đầu phần của nó."""
+        lines = log_lines(3)
+        a = next(k for k, line in enumerate(lines) if line.startswith(head)) + 1
+        z = next(k for k in range(a, len(lines)) if lines[k].startswith("=="))
+        block = lines[a:z]
+        at = [next(k for k, line in enumerate(block) if line.startswith(h)) for h in self.HEADS] + [len(block)]
+        self.assertEqual(at[0], 0)
+        parts = [block[i:j] for i, j in zip(at, at[1:])]
+        return lines[:a] + [line for part in fn(parts) for line in part] + lines[z:]
+
+    def rejected(self, lines, tag="[abba.sections]"):
+        code, out, err = call([write(self.folder, "bench.log", lines), "--rounds", "3"])
+        self.assertEqual(code, 2, out[-600:] + err)
+        self.assertIn(tag, err)
+
+    def test_whole_parts_in_another_order(self):
+        # #176 mục 1: đảo nguyên khối. Giữ nguyên thứ tự ⇒ nhận (mốc của chính phép dựng log).
+        code, out, err = call([write(self.folder, "bench.log", self.edit_run(lambda p: p)), "--rounds", "3"])
+        self.assertEqual(code, 0, out + err)
+        for order in itertools.permutations(range(3)):
+            if order != (0, 1, 2):
+                with self.subTest(order=order):
+                    self.rejected(self.edit_run(lambda p: [p[k] for k in order]))
+
+    def test_missing_or_cut_part(self):
+        for k, head in enumerate(self.HEADS):
+            with self.subTest(missing_header=head):
+                # Mất đầu phần GpuTimings: các hàng M= của nó thành số đo lặp của phần viewports.
+                self.rejected(self.edit_run(lambda p: p[:k] + [p[k][1:]] + p[k + 1:]),
+                              "số đo vp:render:M0 lặp lại" if k == 2 else "[abba.sections]")
+            with self.subTest(missing_part=head):
+                self.rejected(self.edit_run(lambda p: p[:k] + p[k + 1:]))
+        with self.subTest("overhead lặp"):
+            self.rejected(self.edit_run(lambda p: [p[0][:1]] + p))
+        # Phần cuối cắt cụt: mất hàng M=15, rồi mất mọi hàng.
+        for keep in (-1, -3):
+            with self.subTest(cut=keep):
+                self.rejected(self.edit_run(lambda p: p[:2] + [p[2][:keep]]))
+        # Lần chạy cuối của lượt (kết thúc bằng dòng ảnh chụp done, không phải đầu lần chạy khác).
+        with self.subTest("lần chạy cuối vòng"):
+            last = f"=== round 2 run {parse.schedule(2)[-1]} 2 "
+            self.rejected(self.edit_run(lambda p: p[:2], head=last))
+
+    def test_rounds_must_not_overlap(self):
+        # start 1 đứng trước done 0: mỗi vòng vẫn đủ cặp ảnh chụp và đủ sáu lần chạy của nó.
+        lines = log_lines(3)
+        k = next(k for k, line in enumerate(lines) if line.startswith("== round 0 done"))
+        z = next(k for k, line in enumerate(lines) if line.startswith("== round 1 done"))
+        self.rejected(lines[:k] + lines[k + 1:z + 1] + [lines[k]] + lines[z + 1:], "[snap.order]")
+
 
 class SnapshotRuleTest(unittest.TestCase):
     """Ô ảnh chụp mới của b9 fix3 (phần B: định luật đột biến tìm ra; các vòng trước chưa thấy). Một trường ảnh chụp hỏng
@@ -1670,6 +1725,13 @@ def _all_ip9_bounds(value):
     return L(ip9=lambda n, k, r: {"bound": value}, ip9sum=lambda n, r: {"bound": value})
 
 
+def swap_parts(lines, r):
+    """Đảo nguyên hai khối `frame_report` và `probe` (kèm dòng đầu phần, dòng kết thúc) của vòng `r`."""
+    a, b = lines.index(f"=== round {r} path frame_report"), lines.index(f"=== round {r} path probe")
+    z = next(k for k in range(b, len(lines)) if lines[k].startswith(f"== round {r} done"))
+    return lines[:a] + lines[b:z] + lines[a:b] + lines[z:]
+
+
 # Bảng ràng buộc chéo (b9 fix2): MỖI ô của `parse.CROSS_RULES` có đúng một đột biến ở đây. Loại: "E" = log sai
 # (PARSE_ERROR, mã 2, không kết luận), "D" = số tất định lệch giữa các vòng (mã 1, dòng `PATH_DETERMINISTIC_DIFF`
 # mang mã ô), "I" = log đúng dạng nhưng điều kiện dùng số không thoả (mã 0, khoá CHƯA ĐỦ DỮ LIỆU mang mã ô).
@@ -1679,6 +1741,7 @@ CROSS_MUTATIONS = {
     "run.others_zero": ("E", lambda: L(others=(0, 1)), None),
     "run.skipped": ("E", lambda: _insert_after(L(), "=== round 1 path probe", "SKIPPED: không có adapter"), None),
     "probe.order": ("E", lambda: move_line(L(), "PROBE end tess", -1, round_=2), None),
+    "part.order": ("E", lambda: swap_parts(L(), 1), None),
     "run.registered_rounds": ("V", lambda: PathLog(rounds=4).lines(), None),
     "run.distinct": ("V", lambda: L(), None),
     "snap.clk": ("E", lambda: [("CLK_TCK 1000" if line.startswith("CLK_TCK") else line) for line in L()], None),
@@ -2030,7 +2093,8 @@ class PathSchemaTest(PathCase):
                  "result phải là ok hay err")
 
     def test_missing_end_lines(self):
-        self.bad(drop_lines(PathLog().lines(), lambda l: l == "PATHM done", 2), "vòng 2: thiếu dòng `PATHM done`")
+        self.bad(drop_lines(PathLog().lines(), lambda l: l == "PATHM done", 2),
+                 "vòng 2: phần probe bắt đầu khi phần frame_report chưa có dòng `PATHM done`", "[part.order]")
         # Thiếu `PROBE end tess`: dòng hitv đầu tiên rơi vào nhóm tess còn mở (b9 fix3: nhóm theo thứ tự).
         self.bad(drop_lines(PathLog().lines(), lambda l: l == "PROBE end tess", 2),
                  "vòng 2: dòng PROBE hitv trước dòng kết thúc `end_tess`", "[probe.order]")
@@ -2126,12 +2190,21 @@ class PathMarkerTest(PathCase):
         lines[k1], lines[k2] = lines[k2], lines[k1]
         self.bad(lines, "[probe.order]")
 
+    def test_probe_starts_only_after_the_report_is_done(self):
+        # #176 mục 1: `PATHM done` phải đứng trước đầu phần probe; đảo nguyên hai khối ở mọi vòng cũng bị từ chối.
+        lines = PathLog().lines()
+        for r in range(5):
+            with self.subTest(round=r):
+                self.bad(swap_parts(lines, r), "[part.order]")
+        self.bad(drop_lines(lines, lambda x: x == "PATHM done", 2), "[part.order]")
+
     def test_end_line_of_another_part(self):
         # Phần frame_report mất `PATHM done`, phần probe có `PROBE done`: bản cũ lưu cờ `done` bất kể phần ⇒ ĐẠT.
         lines = drop_lines(L(), lambda l: l == "PATHM done", 2)
         k = next(k for k, line in enumerate(lines) if line == "=== round 2 path probe")
         lines.insert(k + 1, "PROBE done")
-        self.bad(lines, "[probe.order]")
+        self.bad(lines, "[part.order]")
+        self.bad(_insert_after(L(), "=== round 2 path probe", "PROBE done"), "[probe.order]")
         self.bad(edit_line(L(), "PATHM done", "PATHM done", "PATHM end tess", round_=1), "[probe.order]")
 
     def test_data_line_after_the_last_end_line(self):
