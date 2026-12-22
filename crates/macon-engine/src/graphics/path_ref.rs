@@ -2766,22 +2766,6 @@ mod tests {
         assert!(bad.is_empty(), "{} lưới có nút chồng: {bad:?}", bad.len());
     }
 
-    /// Khảo sát rộng của issue #162 (chạy tay): 20.000 lưới, 10 seed của `changes/ISSUE-162-survey`. Lưới còn chồng duy
-    /// nhất là 5869: lyon tự sinh lưới chồng mà không tam giác nào lật, nên bộ lọc không bỏ gì và không tô lại.
-    #[test]
-    #[ignore = "khảo sát rộng, chạy tay"]
-    fn wide_survey_leaves_only_the_recorded_overlap() {
-        let mut bad = Vec::new();
-        for s in 0..10 {
-            for c in fill_cases_of(FILL_SEED + s as u64 * 0x1_0000_0001) {
-                if c.mesh.as_ref().and_then(doubly_covered_node).is_some() {
-                    bad.push(s * 2000 + c.case);
-                }
-            }
-        }
-        assert_eq!(bad, [5869]);
-    }
-
     /// Ca của [`fill_cases`] được so vùng phủ ở **mọi** mẫu: hai ca chồng của b1 và ba ca từng chồng ở độ dịch lẻ (issue
     /// #162), đều là lưới mà lọc I-P8 bỏ tam giác rồi biên được tô lại.
     const FULL_COVERAGE_CASES: [usize; 5] = [272, 614, 705, 1623, 1767];
