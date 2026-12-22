@@ -590,7 +590,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ApplicationHandler for Runner` (`src/platform/mod.rs:431`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 81
+- Test đơn vị trong module (`#[test]`): 82
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 16 test)

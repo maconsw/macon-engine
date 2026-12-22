@@ -553,7 +553,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.focused = focused;
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                if input::is_synthetic_press(event.state, is_synthetic) {
+                    return;
+                }
                 let (key_event, text) = input::keyboard_events(
                     event.state,
                     &event.logical_key,
