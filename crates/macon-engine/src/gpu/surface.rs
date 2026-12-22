@@ -22,7 +22,7 @@ use super::target::is_drawable;
 use super::targets::require_msaa;
 use super::unpremultiply::PostMultipliedOutput;
 use crate::runtime::frame::FrameOutcome;
-use crate::runtime::resources::ResourceService;
+use crate::runtime::resources::{ResourceService, TextureTurns};
 
 /// `desired_maximum_frame_latency` của bề mặt; vòng timestamp của profiler có thêm một bộ
 /// (`frame_timer::FRAME_TIMER_SETS`).
@@ -169,6 +169,11 @@ impl Renderer {
 
     /// Bộ vẽ cho các lời gọi texture của `Context`.
     pub(crate) fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
+        &mut self.gpu
+    }
+
+    /// Nguồn sự kiện texture của lượt phát.
+    pub(crate) fn texture_turns(&mut self) -> &mut dyn TextureTurns {
         &mut self.gpu
     }
 

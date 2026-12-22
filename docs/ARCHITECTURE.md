@@ -159,6 +159,9 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Mất device: đường cửa sổ trả lỗi GPU, không tạo lại device (`Renderer::render`); chưa khung nào báo thì callback đánh
   thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
   lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.
+- Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
+  (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
+  của `Driver::step`. Báo cáo sinh trong lúc phát để lượt sau. Đầu khung và lượt phát không gọi `Device::poll`.
 - Damage (`damage.rs`, `DamageTracker` do `Gpu` giữ) hiện CHỈ BÁO qua `FrameStats`: mọi khung vẫn vẽ toàn bộ. Khi
   `R` bật, `FrameDamage` còn là đầu vào của `choose_path`.
 

@@ -857,7 +857,6 @@ impl Gpu {
     }
 
     /// Báo cáo trạng thái texture kế tiếp tới mốc `until` của `TextureStore::report_mark` (xem `Textures::next_report`).
-    #[cfg_attr(not(test), allow(dead_code))] // Người gọi: lượt phát (WP-T3 t3f).
     pub(crate) fn next_texture_report(&mut self, until: u64) -> Option<StatusChange> {
         self.textures.next_report(until)
     }

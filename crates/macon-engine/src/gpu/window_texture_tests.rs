@@ -21,6 +21,7 @@ use crate::graphics::texture::{
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
+use crate::runtime::resources::TextureTurns;
 use crate::time::Instant;
 
 const SIZE: (u32, u32) = (16, 16);
@@ -401,7 +402,7 @@ fn create_polls_before_it_waits() {
 
 /// B1, L3: device mất mà chưa ai biết, rồi `poll` của lời gọi thiếu chỗ là chỗ đầu tiên thấy. wgpu gọi callback mất device
 /// rồi panic (Vulkan); kho phải ghi nhận mất device chứ không sập. Panic khi device còn sống thì không bị nuốt. Đầu lần thử
-/// vẽ không `poll` (W-7, issue #266): lỗi đã tiêm vẫn còn nguyên sau nó.
+/// vẽ và lượt phát không `poll` (W-7, issue #266): lỗi đã tiêm vẫn còn nguyên sau chúng.
 #[test]
 fn device_loss_found_by_the_progress_poll_is_noted() {
     let _gpu = crate::gpu::test_gpu();
@@ -410,6 +411,7 @@ fn device_loss_found_by_the_progress_poll_is_noted() {
     let texture = gpu.create_texture(&img).expect("accepted");
     arm_fault(FaultPoint::Poll, Fault::Panic);
     let _ = gpu.open_texture_attempt();
+    gpu.open_turn();
     assert!(gpu.textures.upload_pending() > 0, "a poll would have run");
     let alive = catch_unwind(AssertUnwindSafe(|| {
         gpu.textures.poll_progress(&gpu.core.device);

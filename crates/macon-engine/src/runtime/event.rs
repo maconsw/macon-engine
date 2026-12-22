@@ -2,6 +2,7 @@
 
 use crate::geometry::{Point, Size};
 use crate::graphics::msaa::Msaa;
+use crate::graphics::texture::{TextureHandle, TextureStatus};
 use crate::memory::MemoryPressure;
 use crate::runtime::clipboard::ClipboardError;
 use crate::runtime::context::Context;
@@ -378,6 +379,45 @@ pub enum PlatformEvent {
     /// Trên X11 hệ thống có thể cập nhật trễ, khi đó sự kiện đến trước `RedrawRequested` kế tiếp. Thu nhỏ rồi mở
     /// lại một cửa sổ đang phóng to không phát gì. Headless: chỉ có khi kịch bản đưa vào.
     MaximizedChanged(bool),
+    /// Các thao tác GPU đang chờ của một texture đã có kết quả: texture thành `Ready` hoặc `Failed`.
+    ///
+    /// Engine phát sau khi `App::event` đã trả về, không cần ứng dụng vẽ khung nào. Mỗi texture có tối đa một sự kiện mỗi
+    /// lượt phát, nên nhiều lần cập nhật liên tiếp gộp thành một. Khung vẽ ngay sau `App::event` có thể dùng trạng thái mới
+    /// trước khi sự kiện tới. Thứ tự giữa các texture không phải là hợp đồng.
+    ///
+    /// Không phát cho texture đã huỷ, và không phát gì sau `exit`. Mất device không sinh sự kiện cho texture đã `Ready`: nó
+    /// báo qua [`Frame`](PlatformEvent::Frame) hoặc qua lỗi của lời gọi. Kết quả có từ trước lúc mất device vẫn được phát,
+    /// nên `Ready` có thể tới sau khi khung đã báo mất device. Sự kiện này không tự xin khung: cần hiện kết quả thì gọi
+    /// [`Context::request_redraw`].
+    ///
+    /// Trên Windows, trong lúc người dùng giữ thanh tiêu đề, kéo đổi cỡ hay mở menu hệ thống, sự kiện chờ tới khi thao tác
+    /// đó kết thúc.
+    ///
+    /// Do engine sở hữu: không đưa được vào kịch bản headless.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::texture::TextureStatus;
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer;
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if let PlatformEvent::TextureStatus { texture, status } = event {
+    ///             match status {
+    ///                 TextureStatus::Ready => ctx.request_redraw(),
+    ///                 TextureStatus::Failed(why) => eprintln!("{texture:?} hỏng: {why:?}"),
+    ///                 _ => {}
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    TextureStatus {
+        /// Texture vừa đổi trạng thái; còn sống lúc phát.
+        texture: TextureHandle,
+        /// Trạng thái lúc phát, không bao giờ là `Pending`.
+        status: TextureStatus,
+    },
 }
 
 impl PlatformEvent {

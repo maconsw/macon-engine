@@ -672,6 +672,11 @@ impl TextureStore {
         self.textures.report_mark()
     }
 
+    /// Còn việc cho một lượt phát sau mốc `after`: kết quả chưa phân giải, hoặc báo cáo ghi sau mốc đó.
+    pub(crate) fn has_turn_work(&self, after: u64) -> bool {
+        !self.results.is_empty() || self.textures.has_report_after(after)
+    }
+
     /// Báo cáo trạng thái kế tiếp tới mốc `until` (xem `Textures::next_report`).
     pub(crate) fn next_report(&mut self, until: u64) -> Option<StatusChange> {
         self.textures.next_report(until)

@@ -65,7 +65,7 @@ impl<'a> Context<'a> {
 
     /// Bộ vẽ nhận các lời gọi texture. Không có bộ vẽ không phải là mất device, nên lỗi là `Error::Device`.
     #[cfg_attr(
-        any(not(test), target_arch = "wasm32"),
+        not(test),
         expect(
             dead_code,
             reason = "các phương thức texture của `Context` dùng nó từ bước t3g"

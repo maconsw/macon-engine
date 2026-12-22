@@ -1,15 +1,16 @@
-//! T28, T29 của `changes/WP-T3.md`: `Context` không có bộ vẽ, và các tính chất kiểu của `Context`. `with_context` dùng
-//! chung với test của hai cài đặt.
+//! T28, T29 của `changes/WP-T3.md`: `Context` không có bộ vẽ, và các tính chất kiểu của `Context`; lượt phát texture
+//! trên kho không GPU. `with_context` và `CpuTextures` dùng chung với test của hai cài đặt và của vòng lặp cửa sổ.
 
-use super::ResourceService;
+use super::{ResourceService, TextureTurns, texture_turn};
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
-use crate::graphics::texture::{TextureHandle, Textures};
+use crate::graphics::texture::{TextureHandle, TextureInfo, TextureOp, TextureStatus, Textures};
 use crate::memory::MemoryLedger;
 use crate::resource::ResourceBudget;
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::runtime::context::Context;
+use crate::runtime::event::PlatformEvent;
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::text::TextSystem;
 use crate::time::Instant;
@@ -57,11 +58,13 @@ fn context_without_renderer_refuses_every_texture_call() {
     with_context(None, |ctx| {
         let results = [
             ctx.service().and_then(|s| s.create_texture(&img)).map(drop),
+            #[cfg(not(target_arch = "wasm32"))]
             ctx.service()
                 .and_then(|s| s.create_texture_blocking(&img))
                 .map(drop),
             ctx.service()
                 .and_then(|s| s.update_texture(texture, (0, 0), &img)),
+            #[cfg(not(target_arch = "wasm32"))]
             ctx.service()
                 .and_then(|s| s.update_texture_blocking(texture, (0, 0), &img)),
             ctx.service().and_then(|s| s.destroy_texture(texture)),
@@ -80,7 +83,8 @@ fn context_without_renderer_refuses_every_texture_call() {
 }
 
 /// T29 (A1): trường `dyn` không làm `Context` mất auto trait hay tính hiệp biến nào nó có trước t3e. Là phép kiểm lúc
-/// biên dịch; `Context` chưa bao giờ `UnwindSafe`.
+/// biên dịch; `Context` chưa bao giờ `UnwindSafe`. Trên `wasm32` dịch vụ texture không `Send`, vì kiểu của wgpu không `Send`.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn context_keeps_its_auto_traits() {
     fn auto_traits<T: Send + Sync + Unpin>() {}
@@ -95,4 +99,154 @@ fn context_keeps_its_auto_traits() {
         let held = Borrowed(ctx);
         assert!(held.0.resources.is_none());
     });
+}
+
+/// Kho texture không GPU: mọi thao tác có kết quả tốt ngay, chờ lượt phát phân giải. Bản blocking không dùng.
+pub(crate) struct CpuTextures {
+    ledger: ResourceLedger,
+    textures: Textures<Vec<u8>>,
+    waiting: Vec<TextureOp>,
+}
+
+impl CpuTextures {
+    pub(crate) fn new() -> Self {
+        let ledger = ResourceLedger::new(ResourceBudget::new(1 << 20, 1 << 20));
+        Self {
+            textures: Textures::new(next_renderer_id(), 64, &ledger),
+            ledger,
+            waiting: Vec::new(),
+        }
+    }
+}
+
+impl ResourceService for CpuTextures {
+    fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
+        let make = |bytes: &[u8]| Ok(bytes.to_vec());
+        let op = self
+            .textures
+            .create(&mut self.ledger, &NoPins, image, make)?;
+        self.waiting.push(op);
+        Ok(op.texture())
+    }
+
+    fn update_texture(
+        &mut self,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+    ) -> Result<(), Error> {
+        let op = self.textures.update(
+            &mut self.ledger,
+            &NoPins,
+            texture,
+            origin,
+            image,
+            |_, _| Ok(()),
+            |_, _, _, ()| {},
+        )?;
+        self.waiting.push(op);
+        Ok(())
+    }
+
+    fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
+        let destroyed = self.textures.destroy(&mut self.ledger, texture, 0)?;
+        assert!(destroyed.release(&mut self.ledger).is_ok());
+        self.waiting.retain(|op| op.texture() != texture);
+        Ok(())
+    }
+
+    fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error> {
+        self.textures.info(texture)
+    }
+
+    fn texture_status(&self, texture: TextureHandle) -> Result<TextureStatus, Error> {
+        self.textures.status(texture)
+    }
+
+    fn max_texture_dimension(&self) -> Option<u32> {
+        Some(self.textures.max_dimension())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn create_texture_blocking(&mut self, _: &DecodedImage) -> Result<TextureHandle, Error> {
+        unimplemented!()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn update_texture_blocking(
+        &mut self,
+        _: TextureHandle,
+        _: (u32, u32),
+        _: &DecodedImage,
+    ) -> Result<(), Error> {
+        unimplemented!()
+    }
+}
+
+impl TextureTurns for CpuTextures {
+    fn open_turn(&mut self) -> u64 {
+        for op in std::mem::take(&mut self.waiting) {
+            self.textures.resolve(op, Ok(()));
+        }
+        self.textures.report_mark()
+    }
+
+    fn next_event(&mut self, until: u64) -> Option<PlatformEvent> {
+        let change = self.textures.next_report(until)?;
+        Some(PlatformEvent::TextureStatus {
+            texture: change.texture,
+            status: change.status,
+        })
+    }
+
+    fn has_work(&self, after: u64) -> bool {
+        !self.waiting.is_empty() || self.textures.has_report_after(after)
+    }
+}
+
+/// E4, G-5: ứng dụng cập nhật texture ở mỗi sự kiện: mỗi lượt đúng một sự kiện rồi trả quyền cho vòng lặp, không đệ quy.
+/// Hết việc thì không đòi lượt nữa.
+#[test]
+fn turn_leaves_new_reports_for_the_next_one() {
+    let mut store = CpuTextures::new();
+    let texture = store.create_texture(&pixel()).expect("created");
+    for round in 0..4 {
+        let mut sent = 0;
+        let again = texture_turn(
+            &mut store,
+            |s| Some(s),
+            |s, event| {
+                let status = TextureStatus::Ready;
+                assert_eq!(event, PlatformEvent::TextureStatus { texture, status });
+                sent += 1;
+                if round < 3 {
+                    s.update_texture(texture, (0, 0), &pixel())
+                        .expect("accepted");
+                }
+                false
+            },
+        );
+        assert_eq!((sent, again), (1, round < 3), "round {round}");
+    }
+    let idle = texture_turn(&mut store, |s| Some(s), |_, event| panic!("{event:?}"));
+    assert!(!idle);
+}
+
+/// Mục 4.2 điểm 5: thoát ở một sự kiện texture thì các báo cáo còn lại không được phát, và không đòi lượt nữa.
+#[test]
+fn turn_stops_when_the_app_exits() {
+    let mut store = CpuTextures::new();
+    for _ in 0..3 {
+        store.create_texture(&pixel()).expect("created");
+    }
+    let mut sent = 0;
+    let again = texture_turn(
+        &mut store,
+        |s| Some(s),
+        |_, _| {
+            sent += 1;
+            sent == 2
+        },
+    );
+    assert_eq!((sent, again), (2, false));
 }

@@ -27,6 +27,7 @@ pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Modifiers, PointerButton, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
+use crate::runtime::resources::texture_turn;
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::title::apply_title;
 pub use crate::runtime::window::{WindowCommand, WindowFrame};
@@ -659,8 +660,20 @@ impl<A: App> ApplicationHandler for Runner<A> {
         // trước khi ngủ, không để "quá hạn mà chưa áp" đi kèm "không có lịch thức". Đọc hẹn giờ SAU
         // bước này vì app có thể hẹn giờ khi nhận `MemoryPressure`.
         let hidden = self.update_pressure(event_loop, SystemClock.now());
+        // SAU `MemoryPressure`: ứng dụng có thể tạo texture khi nhận nó. Báo cáo sinh trong lượt này chờ lượt sau, nên vòng
+        // lặp thức lại ngay thay vì phát tiếp ở đây: sự kiện của hệ điều hành không bị chặn (E4, G-5).
+        let again = !event_loop.exiting()
+            && texture_turn(
+                self,
+                |runner| Some(runner.state.as_mut()?.renderer.texture_turns()),
+                |runner, event| runner.dispatch_event(event_loop, event),
+            );
         let next = earliest(self.timers.next_deadline(), hidden);
-        event_loop.set_control_flow(control_flow(next));
+        event_loop.set_control_flow(control_flow(if again {
+            Some(SystemClock.now())
+        } else {
+            next
+        }));
         // Từ đây winit tự ngủ tới hẹn; `new_events` đặt lại chuông trước khi có thông điệp nào được chuyển.
         self.alarm.set(None);
     }
@@ -853,6 +866,7 @@ mod tests {
     use crate::resource::ResourceBudget;
     use crate::runtime::frame::FrameOutcome;
     use crate::runtime::loop_state::{HiddenSync, Outcome};
+    use crate::runtime::resources::tests::CpuTextures;
     use crate::runtime::scheduler::TimerId;
 
     fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
@@ -1758,18 +1772,21 @@ mod tests {
     }
 
     /// Số đo P1 của `changes/WP-T3.md` (không phải cổng CI): thời gian một sự kiện không đụng texture đi hết đường giao của
-    /// cửa sổ (`Context::new`, ứng dụng, `LoopState::apply`, sự kiện theo sau). 401 mẫu, mỗi mẫu 1.000 sự kiện. Chạy:
+    /// cửa sổ (`Context::new`, ứng dụng, `LoopState::apply`, sự kiện theo sau, một lượt phát texture không có việc). 401 mẫu, mỗi mẫu 1.000 sự kiện. Chạy:
     /// `cargo test --release -p macon-engine --lib context_event_overhead_timing -- --ignored --nocapture`.
     #[test]
     #[ignore = "đo, chạy tay (release)"]
     fn context_event_overhead_timing() {
         const EVENTS: u32 = 1_000;
         let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "");
+        let mut textures = CpuTextures::new();
         let mut sample = || {
             sim.app.seen.clear();
             let start = Instant::now();
             for _ in 0..EVENTS {
                 std::hint::black_box(sim.dispatch(std::hint::black_box(PlatformEvent::Woken)));
+                let idle = std::hint::black_box(&mut textures);
+                std::hint::black_box(texture_turn(idle, |t| Some(t), |_, _| true));
             }
             let ns = start.elapsed().as_secs_f64() * 1e9 / f64::from(EVENTS);
             assert_eq!(sim.app.seen.len(), EVENTS as usize);
@@ -2295,6 +2312,8 @@ mod tests {
         frames: u32,
         timer_events: Vec<TimerId>,
         redraw_pending: bool,
+        /// Thay cho bộ vẽ của cửa sổ trong các lời gọi texture.
+        textures: Option<CpuTextures>,
     }
 
     impl<A: App> TimedSim<A> {
@@ -2321,6 +2340,7 @@ mod tests {
                 frames: 0,
                 timer_events: Vec::new(),
                 redraw_pending: false,
+                textures: None,
             })
         }
 
@@ -2339,11 +2359,29 @@ mod tests {
                 &self.proxy,
                 self.clock.now(),
             );
+            ctx.resources = self.textures.as_mut().map(|t| t as _);
             self.app.event(event, &mut ctx);
             let mut commands = ctx.commands;
             settle(is_redraw, &mut commands);
             let outcome = self.state.apply(&commands, true, false);
             self.redraw_pending |= outcome.request_redraw;
+        }
+
+        /// Các lượt phát của `about_to_wait` tới khi vòng lặp được ngủ; trả số lượt.
+        fn wait(&mut self) -> u32 {
+            let mut turns = 1;
+            while texture_turn(
+                self,
+                |sim| sim.textures.as_mut().map(|t| t as _),
+                |sim, event| {
+                    sim.deliver(event);
+                    false
+                },
+            ) {
+                turns += 1;
+                assert!(turns < 100, "the loop never sleeps");
+            }
+            turns
         }
 
         /// Phát các khung đang chờ (tối đa `cap` để vòng liên tục không treo test).
@@ -2523,6 +2561,26 @@ mod tests {
         sim.step(PlatformEvent::Woken);
         sim.advance(Duration::from_secs(60));
         assert_eq!(sim.frames, 0, "idle = 0 khung kể cả khi Woken");
+    }
+
+    /// T50 của `changes/WP-T3.md` (V15, E3): cùng ứng dụng, cùng chuỗi như `headless_sends_the_conformance_texture_events`.
+    /// Lần cập nhật trong lúc phát chờ lượt thứ hai (E4).
+    #[test]
+    fn window_simulation_matches_headless_texture_events() {
+        use crate::runtime::conformance::*;
+        let Some(mut sim) = TimedSim::new(TextureApp::default()) else {
+            return;
+        };
+        sim.textures = Some(CpuTextures::new());
+        sim.step(PlatformEvent::Resized {
+            size: size(),
+            scale_factor: 1.0,
+        });
+        assert_eq!(sim.wait(), 2);
+        sim.advance(PERIOD);
+        assert_eq!(sim.wait(), 1);
+        assert_eq!(sim.app.log, expected_textures());
+        assert_eq!(sim.frames, 0);
     }
 
     #[test]
