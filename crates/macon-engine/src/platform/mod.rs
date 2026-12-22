@@ -30,7 +30,7 @@ use crate::runtime::title::apply_title;
 pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
-use window_frame::{FrameState, frame_attributes};
+use window_frame::{FrameState, Reaction, frame_attributes};
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
@@ -128,6 +128,11 @@ fn drag_release(position: Point) -> PlatformEvent {
     }
 }
 
+/// Cỡ vùng client của `window` (dp).
+fn client_size(window: &Window) -> Size {
+    physical_to_logical(window.inner_size(), window.scale_factor())
+}
+
 /// Đổi kích thước vật lý sang dp.
 fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     Size::new(
@@ -157,6 +162,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
     let mut runner = Runner {
         last_title: Some(config.title.clone()),
+        frame: FrameState::new(config.frame),
         config,
         app,
         text,
@@ -168,7 +174,6 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         focused: DEFAULT_FOCUSED,
         clipboard: clipboard::SystemClipboard::default(),
         loop_state: LoopState::default(),
-        frame: FrameState::default(),
         timers: Timers::default(),
         proxy,
         profiler: FrameProfiler::default(),
@@ -348,8 +353,10 @@ impl<A: App> Runner<A> {
         if let Some(budget) = commands.budget {
             gfx.renderer.set_budget(budget);
         }
-        if let Some(icon) = commands.cursor {
-            gfx.window.set_cursor(input::map_cursor(icon));
+        if let Some(icon) = commands.cursor
+            && let Some(icon) = self.frame.app_cursor(icon)
+        {
+            gfx.window.set_cursor(icon);
         }
         apply_title(&mut self.last_title, commands.title.take(), |title| {
             gfx.window.set_title(title);
@@ -420,6 +427,18 @@ impl<A: App> Runner<A> {
 }
 
 impl<A: App> Runner<A> {
+    /// Đặt hình con trỏ rồi giao sự kiện của `reaction`. Trả `true` nếu app đã thoát.
+    fn react(&mut self, event_loop: &ActiveEventLoop, reaction: Reaction) -> bool {
+        if let Some(cursor) = reaction.cursor
+            && let Some(gfx) = self.state.as_ref()
+        {
+            gfx.window.set_cursor(cursor);
+        }
+        dispatch_in_order(reaction.event, |event| {
+            self.dispatch_event(event_loop, event)
+        })
+    }
+
     /// Xử lý yêu cầu từ `Proxy`. Chưa có cửa sổ thì giữ lại (không xoá) tới `resumed`.
     fn drain_proxy(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
@@ -577,14 +596,23 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     return;
                 }
                 self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
-                let position = self.pointer;
-                self.dispatch(event_loop, PlatformEvent::PointerMoved { position });
+                let reaction = self
+                    .frame
+                    .pointer_moved(self.pointer, || client_size(&gfx.window));
+                self.react(event_loop, reaction);
             }
-            WindowEvent::CursorLeft { .. } => self.dispatch(event_loop, PlatformEvent::PointerLeft),
+            WindowEvent::CursorLeft { .. } => {
+                let reaction = self.frame.pointer_left();
+                self.react(event_loop, reaction);
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let (button, state) = (input::map_button(button), input::map_state(state));
-                if self.frame.button(button, state) {
-                    let position = self.pointer;
+                let position = self.pointer;
+                let size = || client_size(&gfx.window);
+                let (reaction, deliver) =
+                    self.frame
+                        .button(&*gfx.window, button, state, position, size);
+                if !self.react(event_loop, reaction) && deliver {
                     let event = PlatformEvent::PointerButton {
                         button,
                         state,
@@ -593,6 +621,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     self.dispatch(event_loop, event);
                 }
             }
+            WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
                 let event = PlatformEvent::Scroll {
                     delta: input::map_scroll(delta, gfx.window.scale_factor()),
@@ -1075,8 +1104,12 @@ mod tests {
         /// Như nhánh `WindowEvent::MouseInput` với nút trái.
         fn left(&mut self, state: ButtonState) {
             let button = PointerButton::Primary;
-            if self.frame_state.button(button, state) {
-                let position = Point::default();
+            let position = Point::default();
+            let size = || Size::new(100.0, 100.0);
+            let (_, deliver) = self
+                .frame_state
+                .button(&self.window, button, state, position, size);
+            if deliver {
                 self.dispatch(PlatformEvent::PointerButton {
                     button,
                     state,

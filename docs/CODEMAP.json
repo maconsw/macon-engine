@@ -7605,7 +7605,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 145,
+          "line": 150,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7706,7 +7706,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, và trạng thái phóng to. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.",
+          "doc": "Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.",
           "doc_items": [],
           "path": "src/platform/window_frame.rs"
         },
@@ -7766,11 +7766,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 189,
+          "line": 194,
           "methods": [
             {
               "class": "production",
-              "line": 190,
+              "line": 195,
               "name": "wake",
               "vis": ""
             }
@@ -7782,35 +7782,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 470,
+          "line": 489,
           "methods": [
             {
               "class": "production",
-              "line": 471,
+              "line": 490,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 501,
+              "line": 520,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 505,
+              "line": 524,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 511,
+              "line": 530,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 523,
+              "line": 542,
               "name": "window_event",
               "vis": ""
             }
@@ -7822,41 +7822,47 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 24,
+          "line": 32,
           "methods": [
             {
               "class": "production",
-              "line": 25,
+              "line": 33,
               "name": "drag",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 29,
+              "line": 37,
+              "name": "drag_resize",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 42,
               "name": "minimize",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 33,
+              "line": 46,
               "name": "set_maximized",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 37,
+              "line": 50,
               "name": "is_maximized",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 41,
+              "line": 54,
               "name": "is_minimized",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 46,
+              "line": 59,
               "name": "show_menu",
               "vis": ""
             }
@@ -7897,7 +7903,7 @@
             "tests": 9
           }
         ],
-        "unit": 100
+        "unit": 111
       },
       "used_by": [],
       "visibility": "pub"
@@ -10047,11 +10053,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 68,
+          "line": 72,
           "methods": [
             {
               "class": "production",
-              "line": 79,
+              "line": 83,
               "name": "show_menu",
               "vis": "pub"
             }
@@ -11685,7 +11691,7 @@
       ]
     }
   ],
-  "src_tests": 1371,
+  "src_tests": 1382,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

@@ -19,6 +19,10 @@ pub enum WindowFrame {
     /// - macOS: hệ điều hành vẫn vẽ ba nút đóng, thu nhỏ, phóng to ở góc trên trái, đè lên nội dung; ứng dụng không vẽ
     ///   nút của mình và chừa chỗ cho chúng. Chưa kiểm trên máy thật.
     /// - Web: không có tác dụng.
+    ///
+    /// Trên Windows và Linux, engine lo việc đổi cỡ: dải 4 dp sát mép (trừ khi đang phóng to hoặc ứng dụng đang giữ một
+    /// nút chuột) không giao chuột cho ứng dụng. Con trỏ vào dải thì ứng dụng nhận `PointerLeft`. Đừng đặt thứ cần bấm
+    /// trong dải; thanh cuộn sát mép phải chừa lề 4 dp.
     Custom,
 }
 

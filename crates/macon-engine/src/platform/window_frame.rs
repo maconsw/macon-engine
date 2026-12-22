@@ -1,18 +1,26 @@
-//! Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, và trạng thái phóng to. Phần quyết định không
+//! Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không
 //! chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
 
 use winit::dpi::{LogicalPosition, PhysicalPosition};
-use winit::window::{Window, WindowAttributes};
+use winit::window::{CursorIcon as WinitCursor, ResizeDirection, Window, WindowAttributes};
 
-use crate::geometry::Point;
+use super::input::map_cursor;
+use crate::geometry::{Point, Size};
 use crate::runtime::event::PlatformEvent;
-use crate::runtime::input::{ButtonState, PointerButton};
+use crate::runtime::input::{ButtonState, CursorIcon, PointerButton};
 use crate::runtime::window::{WindowCommand, WindowFrame};
+
+/// Bề rộng dải đổi cỡ sát mép (dp). Hẹp hơn thanh cuộn 6 dp của UI, để thanh cuộn chừa lề 4 dp vẫn kéo được.
+const EDGE_BAND: f32 = 4.0;
+/// Phần của dải ở gần góc (dp) đổi cỡ cả hai chiều.
+const EDGE_CORNER: f32 = 12.0;
 
 /// Các lời gọi cửa sổ mà khung tự vẽ cần.
 pub(super) trait FrameWindow {
     /// Bắt đầu kéo cửa sổ; `false` nếu hệ thống từ chối hoặc không hỗ trợ.
     fn drag(&self) -> bool;
+    /// Bắt đầu kéo cạnh hoặc góc `direction`.
+    fn drag_resize(&self, direction: ResizeDirection);
     fn minimize(&self);
     fn set_maximized(&self, maximized: bool);
     fn is_maximized(&self) -> bool;
@@ -24,6 +32,11 @@ pub(super) trait FrameWindow {
 impl FrameWindow for Window {
     fn drag(&self) -> bool {
         self.drag_window().is_ok()
+    }
+
+    fn drag_resize(&self, direction: ResizeDirection) {
+        // Hệ thống từ chối thì không có gì để làm: lần nhấn trong dải vẫn không thuộc về ứng dụng.
+        let _ = self.drag_resize_window(direction);
     }
 
     fn minimize(&self) {
@@ -91,20 +104,146 @@ fn custom_attributes(attributes: WindowAttributes) -> WindowAttributes {
     attributes.with_decorations(false)
 }
 
+/// Đầu nào của một chiều.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Start,
+    End,
+}
+
+/// `at` cách đầu nào của đoạn `[0, length]` không quá `reach`; đoạn ngắn hơn hai dải thì lấy đầu gần hơn.
+fn near_side(at: f32, length: f32, reach: f32) -> Option<Side> {
+    let far = length - at;
+    if at < reach && at <= far {
+        Some(Side::Start)
+    } else if far <= reach {
+        Some(Side::End)
+    } else {
+        None
+    }
+}
+
+/// Hướng đổi cỡ khi con trỏ ở `at` trong cửa sổ cỡ `size` (dp), `None` nếu không ở dải mép, ở ngoài cửa sổ, hoặc toạ độ
+/// không phải số.
+fn resize_edge(at: Point, size: Size) -> Option<ResizeDirection> {
+    let inside = (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y);
+    let near = |reach| {
+        (
+            near_side(at.x, size.width, reach),
+            near_side(at.y, size.height, reach),
+        )
+    };
+    if !inside || near(EDGE_BAND) == (None, None) {
+        return None;
+    }
+    // Đã ở trong dải của ít nhất một mép; gần cả hai mép trong tầm góc thì là góc.
+    match near(EDGE_CORNER) {
+        (Some(Side::Start), Some(Side::Start)) => Some(ResizeDirection::NorthWest),
+        (Some(Side::End), Some(Side::Start)) => Some(ResizeDirection::NorthEast),
+        (Some(Side::Start), Some(Side::End)) => Some(ResizeDirection::SouthWest),
+        (Some(Side::End), Some(Side::End)) => Some(ResizeDirection::SouthEast),
+        (Some(Side::Start), None) => Some(ResizeDirection::West),
+        (Some(Side::End), None) => Some(ResizeDirection::East),
+        (None, Some(Side::Start)) => Some(ResizeDirection::North),
+        (None, Some(Side::End)) => Some(ResizeDirection::South),
+        (None, None) => None,
+    }
+}
+
+/// Việc phải làm sau khi con trỏ đổi chỗ: đặt hình con trỏ, rồi giao sự kiện cho ứng dụng.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Reaction {
+    pub(super) cursor: Option<WinitCursor>,
+    pub(super) event: Option<PlatformEvent>,
+}
+
 /// Trạng thái khung của một cửa sổ.
 #[derive(Debug, Default)]
 pub(super) struct FrameState {
+    /// Engine lo dải đổi cỡ ở mép (khung tự vẽ trên Windows, Linux; macOS tự lo).
+    edges: bool,
+    /// Con trỏ đang ở dải nào. Khi khác `None`, ứng dụng coi như con trỏ đã rời cửa sổ.
+    edge: Option<ResizeDirection>,
+    /// Ứng dụng đã nhận `PointerMoved` và chưa nhận `PointerLeft` sau đó.
+    app_has_pointer: bool,
+    /// Đã biết vị trí con trỏ (trước lần di chuột đầu tiên thì vị trí là (0, 0) giả).
+    pointer_known: bool,
+    /// Hình con trỏ ứng dụng xin lần cuối; áp lại khi rời dải.
+    app_cursor: CursorIcon,
     /// Giá trị `MaximizedChanged` cuối cùng đã phát; cửa sổ mở ra coi như `false`.
     maximized: bool,
     /// Còn phải đọc lại trạng thái phóng to ở khung kế tiếp (X11 cập nhật trễ).
     recheck: bool,
     /// Nút mà ứng dụng đã thấy nhấn và chưa thấy nhả.
     held: Vec<PointerButton>,
-    /// Nút mà lần nhả kế tiếp phải bị nuốt: ứng dụng đã nhận lần nhả tổng hợp.
+    /// Nút mà lần nhả kế tiếp phải bị nuốt: ứng dụng đã nhận lần nhả tổng hợp, hoặc chưa hề thấy lần nhấn.
     swallowed: Vec<PointerButton>,
 }
 
 impl FrameState {
+    pub(super) fn new(frame: WindowFrame) -> Self {
+        let engine_resizes = !cfg!(any(target_os = "macos", target_arch = "wasm32"));
+        Self {
+            edges: frame == WindowFrame::Custom && engine_resizes,
+            ..Self::default()
+        }
+    }
+
+    /// Con trỏ tới `at`. `size` là cỡ cửa sổ (dp), chỉ tính khi cần.
+    pub(super) fn pointer_moved(&mut self, at: Point, size: impl FnOnce() -> Size) -> Reaction {
+        self.pointer_known = true;
+        let edge = self.edge_at(at, size);
+        self.point_at(at, edge)
+    }
+
+    /// Con trỏ rời cửa sổ. Đang ở dải mép thì ứng dụng đã nhận `PointerLeft` rồi.
+    pub(super) fn pointer_left(&mut self) -> Reaction {
+        self.app_has_pointer = false;
+        match self.edge.take() {
+            Some(_) => Reaction {
+                cursor: Some(map_cursor(self.app_cursor)),
+                event: None,
+            },
+            None => Reaction {
+                cursor: None,
+                event: Some(PlatformEvent::PointerLeft),
+            },
+        }
+    }
+
+    /// Ứng dụng xin hình con trỏ `icon`. Trả hình phải áp ngay; trong dải mép thì chỉ ghi nhớ.
+    pub(super) fn app_cursor(&mut self, icon: CursorIcon) -> Option<WinitCursor> {
+        self.app_cursor = icon;
+        self.edge.is_none().then(|| map_cursor(icon))
+    }
+
+    /// Con trỏ đang ở dải mép: cuộn không thuộc về ứng dụng.
+    pub(super) fn is_on_edge(&self) -> bool {
+        self.edge.is_some()
+    }
+
+    /// Dải mép tại `at`. Không có dải khi đang phóng to, hoặc khi ứng dụng đang giữ một nút (đang kéo thứ của nó).
+    fn edge_at(&self, at: Point, size: impl FnOnce() -> Size) -> Option<ResizeDirection> {
+        if !self.edges || self.maximized || !self.held.is_empty() {
+            return None;
+        }
+        resize_edge(at, size())
+    }
+
+    fn point_at(&mut self, at: Point, edge: Option<ResizeDirection>) -> Reaction {
+        let before = std::mem::replace(&mut self.edge, edge);
+        let cursor = (before != edge).then(|| match edge {
+            Some(direction) => direction.into(),
+            None => map_cursor(self.app_cursor),
+        });
+        let had_pointer = std::mem::replace(&mut self.app_has_pointer, edge.is_none());
+        let event = match edge {
+            Some(_) => had_pointer.then_some(PlatformEvent::PointerLeft),
+            None => Some(PlatformEvent::PointerMoved { position: at }),
+        };
+        Reaction { cursor, event }
+    }
+
     /// Áp `command` lên `window`. Trả `true` nếu đã bắt đầu kéo: người gọi phải phát một lần nhả nút chính cho ứng
     /// dụng, sau các sự kiện đi kèm khác của lần phát này. Lần nhả thật kế tiếp sẽ bị `button` nuốt.
     pub(super) fn run(&mut self, window: &impl FrameWindow, command: WindowCommand) -> bool {
@@ -133,20 +272,42 @@ impl FrameState {
         false
     }
 
-    /// Ghi nhận một lần nhấn hoặc nhả từ hệ điều hành. Trả `true` nếu phải giao cho ứng dụng.
-    pub(super) fn button(&mut self, button: PointerButton, state: ButtonState) -> bool {
-        match state {
-            ButtonState::Pressed => {
-                // Lần nhấn mới: lần nhả đang chờ nuốt đã không tới (X11, Wayland).
-                release(&mut self.swallowed, button);
-                hold(&mut self.held, button);
-                true
-            }
-            ButtonState::Released => {
-                release(&mut self.held, button);
-                !release(&mut self.swallowed, button)
-            }
+    /// Ghi nhận một lần nhấn hoặc nhả từ hệ điều hành, con trỏ ở `at`. Nhấn trong dải mép thì ứng dụng không nhận gì,
+    /// kể cả lần nhả; nút chính bắt đầu đổi cỡ. Trả việc phải làm trước, và có giao lần nhấn/nhả cho ứng dụng không.
+    pub(super) fn button(
+        &mut self,
+        window: &impl FrameWindow,
+        button: PointerButton,
+        state: ButtonState,
+        at: Point,
+        size: impl FnOnce() -> Size,
+    ) -> (Reaction, bool) {
+        if state == ButtonState::Released {
+            release(&mut self.held, button);
+            return (Reaction::default(), !release(&mut self.swallowed, button));
         }
+        // Lần nhấn mới: lần nhả đang chờ nuốt đã không tới (X11, Wayland).
+        release(&mut self.swallowed, button);
+        // Dải có thể đã đổi mà con trỏ không di chuyển: cửa sổ đổi cỡ, phóng to, hoặc ứng dụng vừa thả nút khác.
+        let edge = if self.pointer_known {
+            self.edge_at(at, size)
+        } else {
+            None
+        };
+        let reaction = if edge == self.edge {
+            Reaction::default()
+        } else {
+            self.point_at(at, edge)
+        };
+        let Some(direction) = edge else {
+            hold(&mut self.held, button);
+            return (reaction, true);
+        };
+        hold(&mut self.swallowed, button);
+        if button == PointerButton::Primary {
+            window.drag_resize(direction);
+        }
+        (reaction, false)
     }
 
     /// Cửa sổ nhận hoặc mất focus. Mất focus thì lần nhả có thể không tới: coi như không còn nút nào giữ.
