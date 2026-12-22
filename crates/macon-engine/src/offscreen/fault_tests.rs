@@ -129,7 +129,7 @@ fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<bool, String> {
     let reference = frame(&mut healthy, &mut text).map_err(|e| format!("ảnh đối chiếu: {e}"))?;
     let before = r.resource_stats();
 
-    arm(stage, fault);
+    arm(stage, fault, r.gpu.textures.health());
     let result = catch_unwind(AssertUnwindSafe(|| frame(&mut r, &mut text)));
     if disarm() {
         return Ok(false);

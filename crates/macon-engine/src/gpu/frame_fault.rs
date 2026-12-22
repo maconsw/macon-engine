@@ -4,9 +4,16 @@
 //! Tài nguyên hỏng là hỏng THẬT: chặng bị tiêm tạo nó với mô tả sai (buffer không `usage`, texture 0 mip, query set 0 query), wgpu báo lỗi validation và
 //! trả tài nguyên không hợp lệ, như khi cấp phát thất bại, nên mọi bước sau đó chạy đúng đường của lỗi thật. Phần duy
 //! nhất giả là phân loại hết bộ nhớ: [`take_out_of_memory`] cho scope `OutOfMemory` của lượt một lỗi dựng sẵn. Mất
-//! device cũng thật (`device.destroy()` rồi chờ callback).
+//! device cũng thật (`device.destroy()` rồi chờ callback, có hạn [`LOST_WAIT_LIMIT`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::resource::GpuHealth;
+
+/// Hạn chờ callback mất device sau `device.destroy()`, bằng hạn chờ GPU của `textures.rs` (`GPU_WAIT_LIMIT`).
+const LOST_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 /// Chặng của lượt vẽ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,33 +57,42 @@ pub(crate) enum FrameFault {
     Lost,
 }
 
+/// Lỗi đã đặt, chờ lượt vẽ tới `stage`.
+struct Armed {
+    stage: Stage,
+    fault: FrameFault,
+    /// Tình trạng device của bộ vẽ bị tiêm, để biết callback mất device đã chạy.
+    health: Arc<GpuHealth>,
+}
+
 thread_local! {
-    static ARMED: Cell<Option<(Stage, FrameFault)>> = const { Cell::new(None) };
+    static ARMED: RefCell<Option<Armed>> = const { RefCell::new(None) };
     static OUT_OF_MEMORY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Lần đầu lượt vẽ trên luồng này tới `stage` thì gặp `fault` (một lần).
-pub(crate) fn arm(stage: Stage, fault: FrameFault) {
-    ARMED.with(|a| a.set(Some((stage, fault))));
+/// Lần đầu lượt vẽ trên luồng này tới `stage` thì gặp `fault` (một lần). `health`: tình trạng device của bộ vẽ đó.
+pub(crate) fn arm(stage: Stage, fault: FrameFault, health: Arc<GpuHealth>) {
+    ARMED.with(|a| {
+        a.replace(Some(Armed {
+            stage,
+            fault,
+            health,
+        }))
+    });
     OUT_OF_MEMORY.with(|o| o.set(false));
 }
 
 /// Gỡ lỗi tiêm; `true` nếu nó chưa được dùng.
 pub(crate) fn disarm() -> bool {
     OUT_OF_MEMORY.with(|o| o.set(false));
-    ARMED.with(Cell::take).is_some()
+    ARMED.with(RefCell::take).is_some()
 }
 
 /// Lượt vẽ tới `stage`. `true`: người gọi phải làm hỏng tài nguyên nó sắp tạo (hay lệnh nó sắp gửi). Mất device thì
-/// device đã bị huỷ khi hàm trả về, và callback của nó đã chạy.
+/// device đã bị huỷ khi hàm trả về, và callback của nó đã chạy ([`lose`]).
 pub(crate) fn hit(stage: Stage, device: &wgpu::Device) -> bool {
-    let Some(fault) = ARMED.with(|a| match a.get() {
-        Some((at, fault)) if at == stage => {
-            a.set(None);
-            Some(fault)
-        }
-        _ => None,
-    }) else {
+    let armed = ARMED.with(|a| a.borrow_mut().take_if(|armed| armed.stage == stage));
+    let Some(Armed { fault, health, .. }) = armed else {
         return false;
     };
     if fault == FrameFault::OutOfMemory {
@@ -85,10 +101,26 @@ pub(crate) fn hit(stage: Stage, device: &wgpu::Device) -> bool {
     let lost =
         fault == FrameFault::Lost || (fault, stage) == (FrameFault::OutOfMemory, Stage::Submit);
     if lost {
-        device.destroy();
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        lose(device, &health);
     }
     !lost
+}
+
+/// Huỷ `device` rồi chờ callback mất device của nó, tối đa [`LOST_WAIT_LIMIT`]. Panic (test đỏ, nêu lý do) nếu `poll`
+/// lỗi, hết hạn, hay callback chưa ghi vào `health`: khi đó ca test không thử được điều nó nói.
+fn lose(device: &wgpu::Device, health: &GpuHealth) {
+    device.destroy();
+    let polled = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(LOST_WAIT_LIMIT),
+    });
+    if let Err(e) = polled {
+        panic!("móc tiêm: chờ device bị huỷ (hạn {LOST_WAIT_LIMIT:?}) lỗi: {e}");
+    }
+    assert!(
+        health.is_lost(),
+        "móc tiêm: device đã bị huỷ nhưng callback mất device chưa chạy"
+    );
 }
 
 /// Số mip của texture sắp tạo ở `stage`; 0 nếu lỗi được tiêm. Không làm hỏng `usage`: texture hỏng vì thiếu bộ nhớ vẫn
