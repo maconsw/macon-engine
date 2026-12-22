@@ -1829,6 +1829,82 @@ offscreen_`.
 - `cargo test`: 37 dòng `test result: ok`, 1556 qua, 0 hỏng, 30 bỏ qua theo `#[ignore]` có sẵn, 36 lọc bởi
   `--skip offscreen_`; không dòng `FAILED`, `panicked` hay `error`.
 
+## b9 fix8 (2026-12-22): băm và kiểm mọi đầu vào thật của lượt đo (không đo thêm)
+
+Nguồn: bình luận PR #171 (2026-12-21) và việc `b9kit-fix`. Mã: `313febd` và commit test đi sau. Hai lỗ hổng được nêu đều
+ĐÚNG, và rà cùng lớp lỗi ra thêm ba chỗ:
+
+| # | Lỗ hổng trên kit fix7 | Nay |
+|---|---|---|
+| 1 | `KIT_META` chỉ băm `frame_report.rs` và 7 tệp kit; `path_fixtures.rs` (hình đo) không được băm. | Trường `inputs=`: băm của bảng mọi tệp được biên dịch vào đúng nhị phân đo. |
+| 2 | `prepare.sh path` không so `rust-toolchain.toml` của HEAD với A. | So thêm `rust-toolchain.toml`, `rust-toolchain`, `.cargo`, `build.rs`; khác ⇒ mã 2, nêu tên tệp. |
+| 3 | `abba`, `auto` không so cấu hình trình biên dịch giữa A và B. | `prepare.sh` so (mã 2); `inputs.py collect` kiểm lại sau khi dựng, kể cả `rustc -vV`. |
+| 4 | `run.sh` chỉ `cmp` `frame_report.rs` giữa ba cây; `term_grid_bench/workload.rs` và font `include_bytes!` không được so. | A' phải giống A ở mọi đầu vào; B phải giống A ở mọi đầu vào không phải mã sản phẩm. |
+| 5 | Cây bị sửa sau `prepare.sh` (hay trong lúc dựng) không bị phát hiện. | `.bench/manifest` (SHA-256 mọi tệp của cây); `verify` trước khi dựng, `collect` so lại sau khi dựng. |
+
+**Danh sách tệp tự sinh.** `inputs.py collect` đọc dep-info (`.d`) mà cargo/rustc ghi cho đúng các nhị phân được đo, nên
+thêm một `mod`, `#[path]` hay `include_*!` là tệp đó tự vào bảng. Phần dep-info không ghi được thêm theo quy tắc:
+`Cargo.toml` ở các thư mục cha của tệp được biên dịch, `Cargo.lock`, `rust-toolchain[.toml]`, `.cargo/config[.toml]` (trong
+cây, ở thư mục cha, ở `CARGO_HOME`) và `rustc -vV` (kênh là `stable`, nên tệp toolchain không cố định trình biên dịch).
+`run.sh` in bảng `KIT_INPUT <cây> <sha256> <tên>`; `INPUTS_ONLY=1` dựng, in bảng rồi dừng, không đo.
+
+Bảng thật (home1, `INPUTS_ONLY=1`, cây do `prepare.sh` dựng từ `313febd`, A `9e3c9eb`, B `78b0fb4`), số tệp:
+
+| Đầu vào | path A | auto A | auto B | auto A' | Kit fix7 có băm hay kiểm không |
+|---|---:|---:|---:|---:|---|
+| `crates/macon-engine/src/**` (path: gồm hai probe) | 137 | 82 | 81 | 82 | path: `git diff` với A lúc dựng cây; abba: chỉ qua SHA commit |
+| `examples/frame_report.rs` | 1 | 1 | 1 | 1 | có (`fr=`, `cmp`) |
+| `examples/frame_report/path_fixtures.rs` | 1 | – | – | – | **không** (lỗ hổng 1) |
+| `examples/term_grid_bench/workload.rs` | 1 | 1 | 1 | 1 | **không** |
+| `tests/fonts/**` | 12 | 1 | 1 | 1 | **không** |
+| `tests/common/scissor_probe.rs` (bản test của lib) | 1 | – | – | – | **không** |
+| `Cargo.toml` ×2, `Cargo.lock` | 3 | 3 | 3 | 3 | path: có; abba: chỉ qua SHA commit |
+| `rust-toolchain.toml` | 1 | 1 | 1 | 1 | **không** (lỗ hổng 2) |
+| `rustc -vV` | 1 | 1 | 1 | 1 | **không** |
+| Cấu hình cargo ngoài cây | 0 | 0 | 0 | 0 | **không** (home1 hiện không có) |
+
+A hiện tại (`9e3c9eb`) chưa có `path_fixtures.rs`, nên tệp này chỉ có ở cây `path`.
+
+**Metadata.** `KIT_META` lên `meta=2`, thêm `inputs=`. Parser đòi trường này, đòi hai lượt cùng `inputs` ([meta.same]) và từ
+chối `meta=1`. Log `meta=1` (kit `a02b471`) đọc bằng `parse.py` của chính kit đó.
+
+### Số đo cũ còn hiệu lực không
+
+Không số nào sai vì năm lỗ hổng trên. Căn cứ:
+
+- Mọi cây đều dựng từ commit cố định. `rust-toolchain.toml` (`73cb934`), `Cargo.lock` (`7114b5e`) và `path_fixtures.rs`
+  (`d1e03e4`) là cùng blob ở `5542440`, `e4c994d`, `a02b471` và HEAD; toolchain và lock của A, B cũng vậy.
+- Dựng lại hôm nay bằng kit mới ra nhị phân `frame_report` **trùng từng byte** với các lượt cũ: `path` `e62d088c…` (= pfix1,
+  pfix2), `Auto` A = A' `af85b5ff…`, B `fad9d668…` (= `auto1`; B cũng là B của các lượt `Off`). Vậy trình biên dịch và mọi
+  đầu vào của các nhị phân này không đổi. Không dựng lại A cấu hình `Off`.
+- Bản test của probe nhúng đường dẫn cây nên không so băm được; hai lượt pfix dùng cùng commit `e4c994d`.
+
+| Hàng của 7.1 | Trạng thái | Phải đo lại? |
+|---|---|---|
+| CPU `render` p50, `Off` (hai lượt ABBA) | số hợp lệ, kết luận CHƯA ĐỦ DỮ LIỆU | **Có**, hai lượt mới. Lý do là phép đo chưa phân giải, không phải lỗ hổng kit. `off-1` ngày 2026-12-20 bị ngắt ở vòng 19 (`exit 143`), không dùng được. |
+| CPU `render` p50, `Auto` | số hợp lệ, kết luận CHƯA ĐỦ DỮ LIỆU | **Có**, cùng lý do. |
+| Kiểm thước đo | `GAUGE=PASS` (gồm `gauge-1` ở kit `a02b471`) | **Chạy lại** một lượt trước ABBA: kit đổi, 7.1 đòi thước đo đạt trước. |
+| Các hàng `path` (cache trúng, trượt, tessellation, đếm `A`, I-P9, I-P11) | số pfix1, pfix2 còn hiệu lực | Không, xét về các lỗ hổng này. Log của chúng không có `KIT_META` nên vẫn là "lịch sử" theo fix5; có đòi bằng chứng `meta=2` hay không là quyết định của PM. |
+
+Dựng mọi cây của đợt đo từ cùng một HEAD sau khi kit đã chốt: hai lượt của một kết luận phải cùng `tools`, `kit`, `inputs`.
+
+### Test và đột biến
+
+`test_inputs.py`: các test "đổi một byte" lặp trên chính bảng `collect` sinh ra, không trên danh sách viết tay; phần
+`prepare.sh`, `run.sh` chạy script thật (cargo và rustc giả). Trên kit cũ: 29 FAIL. Đột biến (home1, `b9kitfix-m`): 34/34 đỏ
+(19 ở `inputs.py`, 6 `prepare.sh`, 5 `run.sh`, 4 `parse.py`); lượt đầu có hai đột biến sống (đầu vào ngoài manifest, dòng
+manifest sai bị bỏ qua), đã thêm test. Trên cây `path` thật, thêm một byte vào `path_fixtures.rs` ⇒ `INPUTS_FAILED` trước
+khi dựng.
+
+### Còn lại
+
+- Không băm: thư viện hệ thống (Mesa/llvmpipe, nhân), biến môi trường (`RUSTFLAGS`, `CARGO_PROFILE_*`), mã crate đăng ký
+  (dựa vào checksum của `Cargo.lock` và `--locked`).
+- `Cargo.toml`, `Cargo.lock` của B được phép khác A (là phần của sản phẩm), nên khác `[profile]` chỉ thấy trong bảng.
+- Manifest chống nhầm, không chống giả, như `KIT_META`.
+- PR #203 ghim SHA-256 của `parse.py` này; khi rebase phải đối chiếu lại và cập nhật chỗ ghim.
+- Các mục của issue #176 chưa sửa.
+
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 
 ### Số thô (ms) từng lần chạy
