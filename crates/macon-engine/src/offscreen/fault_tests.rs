@@ -210,8 +210,8 @@ fn a_gpu_fault_with_msaa_and_a_retained_target_is_an_error() {
         retained: true,
         ..PLAIN
     };
-    run(setup, &COMMON, false);
-    run(setup, &[Stage::Scene, Stage::Attachment], false);
+    let stages = [&COMMON[..], &[Stage::Scene, Stage::Attachment]].concat();
+    run(setup, &stages, false);
 }
 
 #[test]
@@ -222,6 +222,11 @@ fn a_gpu_fault_while_creating_a_timer_is_an_error() {
         ..PLAIN
     };
     run(profiled, &[Stage::FrameTimer], true);
+}
+
+#[test]
+fn a_gpu_fault_while_growing_the_benchmark_timer_is_an_error() {
+    let _watchdog = crate::gpu::test_watchdog();
     let benchmark = Setup {
         legacy_timer: true,
         ..PLAIN

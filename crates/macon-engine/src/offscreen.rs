@@ -795,8 +795,9 @@ impl OffscreenRenderer {
             usage |= wgpu::TextureUsages::COPY_DST;
         }
         let device = &self.gpu.core.device;
+        let mips = 1;
         #[cfg(test)]
-        let usage = frame_fault::texture_usage(frame_fault::Stage::Target, device, usage);
+        let mips = mips * frame_fault::texture_mips(frame_fault::Stage::Target, device);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
             size: wgpu::Extent3d {
@@ -804,7 +805,7 @@ impl OffscreenRenderer {
                 height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,

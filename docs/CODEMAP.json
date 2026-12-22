@@ -4383,127 +4383,127 @@
             },
             {
               "class": "production",
-              "line": 388,
+              "line": 390,
               "name": "release_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 397,
+              "line": 399,
               "name": "release_next_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 405,
+              "line": 407,
               "name": "idle_reclaimable",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 410,
+              "line": 412,
               "name": "release_idle_msaa",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 420,
+              "line": 422,
               "name": "unreserve_msaa",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 428,
+              "line": 430,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 440,
+              "line": 442,
               "name": "fit_to_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 446,
+              "line": 448,
               "name": "idle_deadline",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 452,
+              "line": 454,
               "name": "over_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 457,
+              "line": 459,
               "name": "format",
               "vis": "pub(super)"
             },
             {
               "class": "test-only",
-              "line": 464,
+              "line": 466,
               "name": "set_transient_attachments",
               "vis": "pub(super)"
             },
             {
               "class": "test-only",
-              "line": 470,
+              "line": 472,
               "name": "slot_of",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 480,
+              "line": 482,
               "name": "output",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 485,
+              "line": 487,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 490,
+              "line": 492,
               "name": "bytes_transient",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 495,
+              "line": 497,
               "name": "viewport_count",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 500,
+              "line": 502,
               "name": "created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 505,
+              "line": 507,
               "name": "viewport_created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 510,
+              "line": 512,
               "name": "book",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 522,
+              "line": 524,
               "name": "view",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 527,
+              "line": 529,
               "name": "bind_group",
               "vis": "pub(crate)"
             }
@@ -7487,7 +7487,7 @@
             "tests": 4
           }
         ],
-        "unit": 244
+        "unit": 245
       },
       "used_by": [
         "headless"
@@ -11437,7 +11437,7 @@
       ]
     }
   ],
-  "src_tests": 1318,
+  "src_tests": 1319,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

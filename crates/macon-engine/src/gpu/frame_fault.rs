@@ -1,7 +1,7 @@
 //! Lỗi GPU tiêm vào một lượt vẽ (chỉ test, issue #202): làm hỏng đúng một chặng của khung mà không cần GPU hết bộ nhớ
 //! thật, tất định trên mọi adapter.
 //!
-//! Tài nguyên hỏng là hỏng THẬT: chặng bị tiêm tạo nó với `usage` rỗng (query set: 0 query), wgpu báo lỗi validation và
+//! Tài nguyên hỏng là hỏng THẬT: chặng bị tiêm tạo nó với mô tả sai (buffer không `usage`, texture 0 mip, query set 0 query), wgpu báo lỗi validation và
 //! trả tài nguyên không hợp lệ, như khi cấp phát thất bại, nên mọi bước sau đó chạy đúng đường của lỗi thật. Phần duy
 //! nhất giả là phân loại hết bộ nhớ: [`take_out_of_memory`] cho scope `OutOfMemory` của lượt một lỗi dựng sẵn. Mất
 //! device cũng thật (`device.destroy()` rồi chờ callback).
@@ -91,17 +91,10 @@ pub(crate) fn hit(stage: Stage, device: &wgpu::Device) -> bool {
     !lost
 }
 
-/// `usage` của texture sắp tạo ở `stage`; rỗng nếu lỗi được tiêm.
-pub(crate) fn texture_usage(
-    stage: Stage,
-    device: &wgpu::Device,
-    usage: wgpu::TextureUsages,
-) -> wgpu::TextureUsages {
-    if hit(stage, device) {
-        wgpu::TextureUsages::empty()
-    } else {
-        usage
-    }
+/// Số mip của texture sắp tạo ở `stage`; 0 nếu lỗi được tiêm. Không làm hỏng `usage`: texture hỏng vì thiếu bộ nhớ vẫn
+/// trả lời đúng `usage` đã xin, và bộ kiểm kế hoạch khung đọc nó.
+pub(crate) fn texture_mips(stage: Stage, device: &wgpu::Device) -> u32 {
+    if hit(stage, device) { 0 } else { 1 }
 }
 
 /// `usage` của buffer sắp tạo ở `stage`; rỗng nếu lỗi được tiêm.

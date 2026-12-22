@@ -330,9 +330,11 @@ impl TargetPool {
                 usage |= wgpu_flag;
             }
         }
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut mips = 1;
         #[cfg(test)]
         {
-            use super::frame_fault::{Stage, texture_usage};
+            use super::frame_fault::{Stage, texture_mips};
             let stage = match label {
                 "viewport" => Some(Stage::Viewport),
                 "scene target" => Some(Stage::Scene),
@@ -340,7 +342,7 @@ impl TargetPool {
                 _ => None,
             };
             if let Some(stage) = stage {
-                usage = texture_usage(stage, device, usage);
+                mips = texture_mips(stage, device);
             }
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -350,7 +352,7 @@ impl TargetPool {
                 height: desc.size.1,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mips,
             sample_count: desc.samples,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
