@@ -7624,7 +7624,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 165,
+          "line": 214,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7785,11 +7785,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 209,
+          "line": 259,
           "methods": [
             {
               "class": "production",
-              "line": 210,
+              "line": 260,
               "name": "wake",
               "vis": ""
             }
@@ -7801,35 +7801,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 503,
+          "line": 567,
           "methods": [
             {
               "class": "production",
-              "line": 504,
+              "line": 568,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 535,
+              "line": 593,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 539,
+              "line": 597,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 545,
+              "line": 603,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 557,
+              "line": 615,
               "name": "window_event",
               "vis": ""
             }
@@ -7928,7 +7928,7 @@
             "tests": 9
           }
         ],
-        "unit": 116
+        "unit": 120
       },
       "used_by": [],
       "visibility": "pub"
@@ -11726,7 +11726,7 @@
       ]
     }
   ],
-  "src_tests": 1394,
+  "src_tests": 1398,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

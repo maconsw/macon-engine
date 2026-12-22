@@ -97,6 +97,55 @@ fn dispatch_then<T>(
     exited
 }
 
+/// Việc phải làm với cửa sổ (được tạo ẩn, issue #252) sau một sự kiện.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reveal {
+    /// Giữ nguyên: đã hiện rồi, chưa thử vẽ khung nào, hoặc app đang thoát.
+    Keep,
+    /// Hiện cửa sổ.
+    Show,
+    /// Hiện cửa sổ rồi xin một khung: khung đầu bị bỏ vì cửa sổ chưa thấy được.
+    ShowAndRedraw,
+}
+
+/// Quyết định hiện cửa sổ sau khi xử lý xong một sự kiện. `attempt`: kết quả lần thử khung, `None` nếu sự kiện
+/// không phải `RedrawRequested`. Lần thử đầu tiên LUÔN hiện cửa sổ, kể cả khi lỗi hay app không vẽ gì: cửa sổ
+/// ẩn có thể không bao giờ nhận `RedrawRequested` nữa (xem `dispatch_start`), chờ lần sau là ẩn mãi.
+fn reveal_after(shown: &mut bool, attempt: Option<FrameAttemptOutcome>, exit: bool) -> Reveal {
+    let Some(attempt) = attempt else {
+        return Reveal::Keep;
+    };
+    if *shown || exit {
+        return Reveal::Keep;
+    }
+    *shown = true;
+    if attempt == FrameAttemptOutcome::SkippedHidden {
+        Reveal::ShowAndRedraw
+    } else {
+        Reveal::Show
+    }
+}
+
+/// Chuỗi sự kiện đầu tiên khi vừa có cửa sổ (còn ẩn): `Resized`, `wake` đang chờ (`drain`), rồi khung đầu. Khung
+/// đầu phát THẲNG, không qua `request_redraw`: trên Windows winit phát `RedrawRequested` từ `WM_PAINT`, mà hệ
+/// điều hành không gửi `WM_PAINT` cho cửa sổ ẩn. App thoát ở bước nào thì các bước sau không phát.
+fn dispatch_start<T>(
+    target: &mut T,
+    resized: PlatformEvent,
+    dispatch: impl Fn(&mut T, PlatformEvent) -> bool,
+    drain: impl FnOnce(&mut T),
+) {
+    dispatch_then(
+        target,
+        |target| dispatch(target, resized),
+        |target| {
+            drain(target);
+            // App thoát ở `Woken` thì `dispatch` tự bỏ qua (`LoopState::has_exited`).
+            dispatch(target, PlatformEvent::RedrawRequested);
+        },
+    );
+}
+
 /// Phát các sự kiện do engine sinh ra NGAY SAU một sự kiện, theo thứ tự cố định: phản hồi clipboard của
 /// chính sự kiện đó, rồi `Frame` của khung vừa vẽ (nếu có), rồi `drag_release` (lần nhả nút chính khi app vừa bắt đầu
 /// kéo cửa sổ). Mỗi sự kiện được phát đầy đủ (kể cả phản hồi
@@ -193,6 +242,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         proxy,
         profiler: FrameProfiler::default(),
         state: None,
+        shown: false,
         error: None,
     };
     let result = event_loop
@@ -245,12 +295,17 @@ struct Runner<A: App> {
     /// Id khung và `FrameStats` của cửa sổ (ADR 0017 QĐ-14.1).
     profiler: FrameProfiler,
     state: Option<Gfx>,
+    /// Cửa sổ đã được hiện chưa (tạo ẩn; xem `reveal_after`).
+    shown: bool,
     error: Option<Error>,
 }
 
 impl<A: App> Runner<A> {
     fn create(&self, event_loop: &ActiveEventLoop) -> Result<Gfx, Error> {
+        // Tạo ẩn: hiện ngay thì người dùng thấy khung trắng suốt lúc khởi tạo GPU (issue #252). Khởi tạo lỗi thì
+        // cửa sổ bị huỷ và `run` trả lỗi, không có gì để hiện.
         let attributes = Window::default_attributes()
+            .with_visible(false)
             .with_title(self.config.title.clone())
             .with_inner_size(LogicalSize::new(
                 f64::from(self.config.size.width),
@@ -423,7 +478,16 @@ impl<A: App> Runner<A> {
             has_area(physical),
             needs_redraw,
         );
-        if outcome.request_redraw {
+        let reveal = reveal_after(
+            &mut self.shown,
+            attempt.map(|_| attempt_outcome),
+            outcome.exit,
+        );
+        // Hiện TRƯỚC khi xin khung: yêu cầu vẽ lúc cửa sổ còn ẩn có thể bị mất trên Windows.
+        if reveal != Reveal::Keep {
+            gfx.window.set_visible(true);
+        }
+        if outcome.request_redraw || reveal == Reveal::ShowAndRedraw {
             gfx.window.request_redraw();
         }
         if outcome.exit {
@@ -510,18 +574,12 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 let physical = self.frame.physical_size(&*gfx.window);
                 let size = physical_to_logical(physical, gfx.window.scale_factor());
                 let scale_factor = gfx.window.scale_factor() as f32;
-                gfx.window.request_redraw();
                 self.state = Some(gfx);
-                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`, trừ khi app
-                // đã `exit` ở chính `Resized` (khi đó không phát `Woken`).
-                dispatch_then(
+                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`.
+                dispatch_start(
                     self,
-                    |runner| {
-                        runner.dispatch_event(
-                            event_loop,
-                            PlatformEvent::Resized { size, scale_factor },
-                        )
-                    },
+                    PlatformEvent::Resized { size, scale_factor },
+                    |runner, event| runner.dispatch_event(event_loop, event),
                     |runner| runner.drain_proxy(event_loop),
                 );
             }
@@ -1068,6 +1126,12 @@ mod tests {
         frame: Option<FrameOutcome>,
         window: FakeWindow,
         frame_state: FrameState,
+        /// Kết quả lần thử khung mà "bộ vẽ" báo cho mỗi `RedrawRequested`.
+        attempt: FrameAttemptOutcome,
+        /// Như `Runner::shown`.
+        shown: bool,
+        /// Các lần `reveal_after` đòi hiện cửa sổ, kèm số sự kiện app đã nhận lúc đó.
+        reveals: Vec<(Reveal, usize)>,
     }
 
     impl ClipboardSim {
@@ -1087,6 +1151,9 @@ mod tests {
                 frame: None,
                 window: FakeWindow::default(),
                 frame_state: FrameState::default(),
+                attempt: FrameAttemptOutcome::Presented,
+                shown: false,
+                reveals: Vec::new(),
             }
         }
 
@@ -1107,7 +1174,12 @@ mod tests {
                 deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
             settle(is_redraw, &mut commands);
             let drawable = has_area(self.frame_state.physical_size(&self.window));
-            if self.loop_state.apply(&commands, drawable, false).exit {
+            let exit = self.loop_state.apply(&commands, drawable, false).exit;
+            let reveal = reveal_after(&mut self.shown, is_redraw.then_some(self.attempt), exit);
+            if reveal != Reveal::Keep {
+                self.reveals.push((reveal, self.app.seen.len()));
+            }
+            if exit {
                 return true;
             }
             let frame = if is_redraw { self.frame.clone() } else { None };
@@ -1161,22 +1233,19 @@ mod tests {
             dispatch_in_order(events, |event| self.dispatch(event))
         }
 
-        /// Như `Runner::resumed` (sau khi có cửa sổ): `Resized`, rồi xử lý `wake` đang chờ bằng cùng
-        /// `dispatch_then` với `Runner::drain_proxy`. Trả `true` nếu app đã thoát.
+        /// Như `Runner::resumed` (sau khi có cửa sổ), bằng cùng `dispatch_start`: `Resized`, `wake` đang chờ, rồi
+        /// khung đầu. Trả `true` nếu app đã thoát.
         fn resume(&mut self) -> bool {
             let resized = PlatformEvent::Resized {
                 size: Size::new(100.0, 100.0),
                 scale_factor: 1.0,
             };
-            dispatch_then(
-                self,
-                |sim| sim.dispatch(resized),
-                |sim| {
-                    if sim.proxy.take().woken {
-                        sim.dispatch(PlatformEvent::Woken);
-                    }
-                },
-            )
+            dispatch_start(self, resized, Self::dispatch, |sim| {
+                if sim.proxy.take().woken {
+                    sim.dispatch(PlatformEvent::Woken);
+                }
+            });
+            self.loop_state.has_exited()
         }
 
         /// Như nhánh `WindowEvent::Focused`: ghi nhận focus TRƯỚC khi phát.
@@ -1300,7 +1369,75 @@ mod tests {
         let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
         sim.proxy.wake().unwrap();
         assert!(!sim.resume());
-        assert_eq!(sim.kinds(), ["Resized", "Woken"]);
+        assert_eq!(sim.kinds(), ["Resized", "Woken", "Redraw"]);
+    }
+
+    #[test]
+    fn first_frame_is_drawn_at_start_without_waiting_for_the_os() {
+        // Issue #252: cửa sổ còn ẩn, mà Windows không gửi `WM_PAINT` (nguồn của `RedrawRequested`) cho cửa sổ ẩn.
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        assert!(!sim.resume());
+        assert_eq!(sim.kinds(), ["Resized", "Redraw"]);
+        assert_eq!(sim.reveals, [(Reveal::Show, 2)], "hiện sau khung đầu");
+        assert!(!sim.dispatch(PlatformEvent::RedrawRequested));
+        assert_eq!(sim.reveals.len(), 1, "chỉ hiện một lần");
+    }
+
+    #[test]
+    fn window_is_shown_before_the_first_frame_error_reaches_the_app() {
+        // App có thể mở hộp thoại lỗi ngay trong `Frame`: khi đó cửa sổ phải hiện rồi.
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &["Frame"]), "x");
+        sim.attempt = FrameAttemptOutcome::Failed;
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        assert!(sim.resume(), "app thoát ở Frame");
+        assert_eq!(sim.kinds(), ["Resized", "Redraw", "Frame"]);
+        assert_eq!(sim.reveals, [(Reveal::Show, 2)]);
+    }
+
+    #[test]
+    fn app_that_exits_at_start_never_shows_the_window() {
+        for (exit_on, seen) in [
+            (&["Resized"][..], &["Resized"][..]),
+            (&["Woken"], &["Resized", "Woken"]),
+            (&["Redraw"], &["Resized", "Woken", "Redraw"]),
+        ] {
+            let mut sim = ClipboardSim::new(ClipApp::new(&[], exit_on), "x");
+            sim.proxy.wake().unwrap();
+            assert!(sim.resume(), "app thoát ở {exit_on:?}");
+            assert_eq!(sim.kinds(), seen);
+            assert_eq!(sim.reveals, [], "thoát ở {exit_on:?}: không nháy cửa sổ");
+        }
+    }
+
+    #[test]
+    fn every_first_attempt_shows_the_window() {
+        use FrameAttemptOutcome as A;
+        // Khung không present được vẫn phải hiện: cửa sổ ẩn có thể không bao giờ nhận `RedrawRequested` nữa.
+        for (attempt, expected) in [
+            (A::Presented, Reveal::Show),
+            (A::PresentedNeedsRetry, Reveal::Show),
+            (A::PresentedWithError, Reveal::Show),
+            (A::NotDrawn, Reveal::Show),
+            (A::SkippedHidden, Reveal::ShowAndRedraw),
+            (A::SkippedNoDamage, Reveal::Show),
+            (A::SurfaceLost, Reveal::Show),
+            (A::SurfaceOutdated, Reveal::Show),
+            (A::SurfaceTimeout, Reveal::Show),
+            (A::Failed, Reveal::Show),
+        ] {
+            let mut shown = false;
+            assert_eq!(reveal_after(&mut shown, None, false), Reveal::Keep);
+            assert_eq!(
+                reveal_after(&mut shown, Some(attempt), false),
+                expected,
+                "{attempt:?}"
+            );
+            assert_eq!(
+                reveal_after(&mut shown, Some(attempt), false),
+                Reveal::Keep,
+                "{attempt:?}: chỉ hiện một lần"
+            );
+        }
     }
 
     #[test]
