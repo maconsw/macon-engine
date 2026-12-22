@@ -200,6 +200,18 @@ fn a_refused_drag_keeps_the_press() {
 }
 
 #[test]
+fn opening_the_menu_on_a_press_does_not_lose_the_band() {
+    let window = FakeWindow::default();
+    let mut state = custom();
+    state.pointer_moved(MIDDLE, || SIZE);
+    // Menu hệ thống nuốt lần nhả của lần nhấn đã mở nó.
+    click(&mut state, &window, PointerButton::Secondary, DOWN);
+    state.run(&window, WindowCommand::show_menu(MIDDLE));
+    state.pointer_moved(TOP, || SIZE);
+    assert!(state.is_on_edge());
+}
+
+#[test]
 fn a_new_press_clears_a_release_that_never_came() {
     let window = FakeWindow::default();
     let mut state = FrameState::default();

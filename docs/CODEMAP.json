@@ -7923,7 +7923,7 @@
             "tests": 9
           }
         ],
-        "unit": 115
+        "unit": 116
       },
       "used_by": [],
       "visibility": "pub"
@@ -11711,7 +11711,7 @@
       ]
     }
   ],
-  "src_tests": 1389,
+  "src_tests": 1390,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

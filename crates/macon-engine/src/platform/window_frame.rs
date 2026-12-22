@@ -280,6 +280,8 @@ impl FrameState {
             WindowCommand::ShowMenu { position } => {
                 if position.x.is_finite() && position.y.is_finite() {
                     window.show_menu(position);
+                    // Menu nuốt lần nhả của lần nhấn đã mở nó; coi nút còn giữ thì dải đổi cỡ mất tới lần bấm kế tiếp.
+                    self.held.clear();
                 }
             }
         }
