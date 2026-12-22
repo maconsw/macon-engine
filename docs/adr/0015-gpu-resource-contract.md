@@ -180,7 +180,7 @@ Hai nhóm vòng đời quyết định ngân sách:
 - **Thang từ chối** khi tầng 1 hoặc 2 thiếu chỗ (mỗi bước rồi thử lại một lần):
   1. thả mục rảnh của pool (như `release_idle` hiện nay, `gpu/viewport.rs:145-151`), kèm `MemoryLedger::release`;
   2. thu hồi `LayerCache` theo LRU, **chỉ mục không bị pin** (QĐ-14);
-  3. thả `R` **nếu khung hiện hành không dùng nó** (QĐ-14; về Vắng, ADR 0017 QĐ-9.1 hàng "trần cứng không còn chỗ": `R` bị thả **trước** khi engine bỏ bất kỳ primitive nào);
+  3. thả `R` **nếu khung hiện hành không dùng nó** (QĐ-14; về Vắng, ADR 0017 QĐ-9.1 hàng "trần cứng không còn chỗ": `R` bị thả **trước** khi engine bỏ bất kỳ primitive nào). **Khung có pass đọc cảnh (`scene_reads`)**, sửa 15 (2026-12-22; chủ dự án quyết 2026-12-21, WP-BACKDROP Q-K14): `R` được cấp **trước khi dựng** khung và coi là đang dùng trong cả khung, nên thang không thả `R` mà hạ bậc backdrop (bước 5) trước. Trước đây bước này không nói `R` được coi là đang dùng từ lúc nào. Không vượt trần cứng; không cấp được `R` ⇒ backdrop dùng phương án lùi (QĐ-9);
   4. chạy một lần bảo trì giải phóng chờ (QĐ-5);
   5. với `EffectTransient`/`MsaaAttachment`: hạ chất lượng (QĐ-10);
   6. từ chối: tài nguyên nhóm Khung ⇒ bỏ phần đó, đếm `Diagnostics` (cửa sổ) hoặc `Error::Budget` (offscreen, như nay); `AppTexture` ⇒ `Error::Budget`.
@@ -715,6 +715,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-14 (issue #112, chỉ sửa chữ, không đổi quyết định): điều kiện "`a = 0` ⇒ C" của khung có backdrop ở QĐ-9 (quy tắc), QĐ-15 (bảng đường vẽ, hàng `a = 0` không đến hạn) và T-backdrop thêm "chỉ khi cờ damage rendering bật" (và `R` Hợp lệ); cờ tắt ⇒ F. Lý do: ADR 0017 QĐ-8, QĐ-9 (hàng C) và bộ chọn QĐ-9.2 (đã sửa sau review Codex của PR #102) trả F trước khi xét C khi cờ tắt; chữ cũ ở đây viết vô điều kiện.
 - 2026-12-15 (sửa 13): **ngoại lệ tạm thời E-D3a** (chủ dự án duyệt có điều kiện 2026-12-15). QĐ-7 thêm đoạn "Ngoại lệ tạm thời E-D3a": `R` ở `gpu/retained.rs`, một chủ, mô tả bằng các trường `TargetDesc`, sổ cái qua cache riêng `macon.scene_target`; bắt buộc chuyển thành `TargetOwner::Scene` trong WP-RT1; cấm duy trì hai hệ thống quản lý render target; đóng khi WP-RT1 merge. Thêm dòng trỏ ở đầu tài liệu và 1.6 bước 6. Không đổi quyết định nào khác.
 - 2026-12-18 (sửa 14): **đồng bộ chữ với thiết kế và API đã có** (chủ dự án duyệt chủ trương 2026-12-17: gom vào một PR tài liệu riêng, không mở rộng phạm vi; từng chỗ chờ chủ dự án xem trong PR đó). Không thêm quyết định. Nguồn WP-RT1 (`changes/WP-RT1.md` mục 1, Q-9): 1.6 bước 5, 6 (C-1), vị trí mới của bốn trích dẫn ở đầu tài liệu (C-3), định nghĩa `idle` ở QĐ-5 (C-4), ghép viewport ở QĐ-7 (C-7), pin `R` ở cả đường F ở QĐ-14 (C-18). Nguồn WP-MSAA (`changes/WP-MSAA.md` mục 1): QĐ-10 ghi đúng bước 5 của thang QĐ-4 (C-6), oracle của đường P thuộc E-D3b (C-7), "MSAA bật" theo số mẫu của pass gốc (Q-M14, I-9, I-10). Nguồn WP-PATH (`changes/WP-PATH.md` mục 1): số mẫu theo pass ở QĐ-10 (C-P4), hai hàng mới ở bảng QĐ-3 (C-P5, C-P6).
+- 2026-12-22 (sửa 15): ghi quyết định của chủ dự án 2026-12-21 cho WP-BACKDROP Q-K14 (`changes/WP-BACKDROP.md` 8.2; PR #194, bình luận `7899091975`). QĐ-4, thang từ chối bước 3: khung có `scene_reads` cấp `R` trước khi dựng và giữ `R` cả khung, hạ bậc backdrop trước. Không đổi trần cứng, không đổi bước khác của thang.
 
 ## Phản biện review
 
