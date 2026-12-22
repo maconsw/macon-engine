@@ -1,8 +1,8 @@
 // Pass hiệu ứng của lớp (WP-BLUR 3.5, 3.7): tam giác phủ cả đích, đọc nguồn bằng `textureLoad` (texel nguyên, không
 // sampler). Mọi giá trị là premultiplied tuyến tính; texel ngoài nguồn là 0.
 
-// Bố trí U-B: offset từng trường là hằng của `gpu/effect_draw.rs`. `color`, `mask_*`, `origin`, `offset`, `flags` dành cho
-// bóng đổ và mặt nạ hình (bl6).
+// Bố trí U-B: offset từng trường là hằng của `gpu/effect_draw.rs`. `mask_*`, `origin`, `flags` dành cho
+// mặt nạ hình (cần pipeline hình của lớp, WP-LAYER b5).
 struct EffectParams {
     weights: array<vec4<f32>, 33>, // w_j ở [j / 4][j % 4], 0 <= j <= k <= 128
     color: vec4<f32>,
@@ -18,6 +18,7 @@ struct EffectParams {
 
 @group(0) @binding(0) var<uniform> params: EffectParams;
 @group(1) @binding(0) var source: texture_2d<f32>;
+@group(1) @binding(1) var shadow: texture_2d<f32>; // chỉ `fs_merge`; dùng kênh alpha
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -70,4 +71,25 @@ fn fs_up(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let top = mix(texel(p), texel(p + vec2(1, 0)), f.x);
     let bottom = mix(texel(p + vec2(0, 1)), texel(p + vec2(1, 1)), f.x);
     return mix(top, bottom, f.y);
+}
+
+fn shadow_alpha(p: vec2<i32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(shadow));
+    if any(p < vec2(0)) || any(p >= size) {
+        return 0.0;
+    }
+    return textureLoad(shadow, p, 0).a;
+}
+
+// Ảnh hiện tại trên bóng: bóng là alpha của ảnh mức `d`, dịch `offset` px bằng song tuyến, tô `color`.
+@fragment
+fn fs_merge(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let current = texel(vec2<i32>(position.xy));
+    let u = (floor(position.xy) + 0.5 - params.offset) / f32(params.d) - 0.5;
+    let base = floor(u);
+    let f = u - base;
+    let p = vec2<i32>(base);
+    let top = mix(shadow_alpha(p), shadow_alpha(p + vec2(1, 0)), f.x);
+    let bottom = mix(shadow_alpha(p + vec2(0, 1)), shadow_alpha(p + vec2(1, 1)), f.x);
+    return current + (1.0 - current.a) * mix(top, bottom, f.y) * params.color;
 }

@@ -16,12 +16,14 @@ mod tests;
 /// Cỡ một khối tham số (byte).
 const PARAMS_BYTES: usize = EFFECT_PARAMS_SIZE as usize;
 /// Offset các trường của `EffectParams` (3.7, A.7 (1)); `weights` ở 0.
+const COLOR_AT: usize = 528;
+const OFFSET_AT: usize = 584;
 const DIR_AT: usize = 592;
 const K_AT: usize = 600;
 const D_AT: usize = 604;
 
 /// Tham số của một pass: một `EffectParams` theo bố trí WGSL, phần đệm và trường không dùng là 0.
-fn params(pass: &EffectPass, weights: &[f32]) -> [u8; PARAMS_BYTES] {
+fn params(pass: &EffectPass, step: &StepPx, weights: &[f32]) -> [u8; PARAMS_BYTES] {
     let mut out = [0; PARAMS_BYTES];
     let mut put = |at: usize, word: [u8; 4]| out[at..at + 4].copy_from_slice(&word);
     let dir: [i32; 2] = match pass.kind {
@@ -35,6 +37,13 @@ fn params(pass: &EffectPass, weights: &[f32]) -> [u8; PARAMS_BYTES] {
             put(j * 4, w.to_le_bytes());
         }
         put(K_AT, (weights.len() as u32 - 1).to_le_bytes());
+    }
+    if let (EffectPassKind::Merge, StepPx::DropShadow { offset, color, .. }) = (pass.kind, step) {
+        for (c, v) in super::draw::clear_rgba(*color).into_iter().enumerate() {
+            put(COLOR_AT + c * 4, (v.clamp(0.0, 1.0) as f32).to_le_bytes());
+        }
+        put(OFFSET_AT, offset[0].to_le_bytes());
+        put(OFFSET_AT + 4, offset[1].to_le_bytes());
     }
     put(DIR_AT, dir[0].to_le_bytes());
     put(DIR_AT + 4, dir[1].to_le_bytes());
@@ -124,6 +133,7 @@ pub(super) struct EffectPipelines {
     pub(super) blur: wgpu::RenderPipeline,
     pub(super) down: wgpu::RenderPipeline,
     pub(super) up: wgpu::RenderPipeline,
+    pub(super) merge: wgpu::RenderPipeline,
 }
 
 /// Trạng thái hiệu ứng của một bộ vẽ: pipeline tạo ở khung đầu tiên có pass hiệu ứng (khung không hiệu ứng không tạo gì).
@@ -175,7 +185,7 @@ impl Gpu {
             let step = effects.get(layer as usize)?.as_ref()?.step(effect.step)?;
             Some((
                 effect.uniform_slot,
-                params(&effect, kernel.get(step, effect.divisor)),
+                params(&effect, step, kernel.get(step, effect.divisor)),
             ))
         }));
         if chunks.is_empty() {
@@ -250,21 +260,31 @@ impl Gpu {
             EffectPassKind::H | EffectPassKind::V => &pipelines.blur,
             EffectPassKind::Down => &pipelines.down,
             EffectPassKind::Up => &pipelines.up,
-            EffectPassKind::Merge => {
-                debug_assert!(false, "Merge: bl6");
+            EffectPassKind::Merge => &pipelines.merge,
+        };
+        let entry = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let shadow = pass.reads.get(1).copied().and_then(view);
+        let (layout, entries) = match (effect.kind, shadow) {
+            (EffectPassKind::Merge, Some(shadow)) => (
+                &pipelines.layouts.merge,
+                vec![entry(0, source), entry(1, shadow)],
+            ),
+            (EffectPassKind::Merge, None) => {
+                debug_assert!(false, "Merge thiếu ảnh bóng");
                 return;
             }
+            _ => (&pipelines.layouts.source, vec![entry(0, source)]),
         };
         let source = self
             .core
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("effect source"),
-                layout: &pipelines.layouts.source,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                }],
+                layout,
+                entries: &entries,
             });
         {
             let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

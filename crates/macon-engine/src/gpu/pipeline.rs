@@ -370,46 +370,49 @@ pub(super) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLa
     })
 }
 
-/// Layout nhóm của pass hiệu ứng (`gpu/effect.wgsl`): nhóm 0 là tham số, nhóm 1 là ảnh nguồn.
+/// Layout nhóm của pass hiệu ứng (`gpu/effect.wgsl`): nhóm 0 là tham số, nhóm 1 là ảnh nguồn
+/// (`Merge`: ảnh hiện tại và ảnh bóng).
 pub(super) struct EffectLayouts {
     pub(super) params: wgpu::BindGroupLayout,
     pub(super) source: wgpu::BindGroupLayout,
+    pub(super) merge: wgpu::BindGroupLayout,
 }
 
 /// Layout của pass hiệu ứng; `params_size`: cỡ cửa sổ uniform mà mỗi pass bind (dynamic offset).
 pub(super) fn effect_layouts(device: &wgpu::Device, params_size: u64) -> EffectLayouts {
-    let layout = |label, ty| {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some(label),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+    let layout = |label, types: &[wgpu::BindingType]| {
+        let entries: Vec<_> = (0..)
+            .zip(types)
+            .map(|(binding, &ty)| wgpu::BindGroupLayoutEntry {
+                binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty,
                 count: None,
-            }],
+            })
+            .collect();
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &entries,
         })
     };
+    let params = wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Uniform,
+        has_dynamic_offset: true,
+        min_binding_size: std::num::NonZeroU64::new(params_size),
+    };
+    let image = wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
     EffectLayouts {
-        params: layout(
-            "effect uniforms",
-            wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: true,
-                min_binding_size: std::num::NonZeroU64::new(params_size),
-            },
-        ),
-        source: layout(
-            "effect source",
-            wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-        ),
+        params: layout("effect uniforms", &[params]),
+        source: layout("effect source", &[image]),
+        merge: layout("effect merge", &[image, image]),
     }
 }
 
-/// Ba pipeline của pass hiệu ứng (một shader, ba entry), 1 mẫu, ghi đè đích.
+/// Bốn pipeline của pass hiệu ứng (một shader, bốn entry), 1 mẫu, ghi đè đích.
 pub(super) fn create_effect_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -419,12 +422,12 @@ pub(super) fn create_effect_pipelines(
         label: Some("effect"),
         source: wgpu::ShaderSource::Wgsl(include_str!("effect.wgsl").into()),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("effect"),
-        bind_group_layouts: &[Some(&layouts.params), Some(&layouts.source)],
-        ..Default::default()
-    });
-    let create = |entry: &str| {
+    let create = |entry: &str, images: &wgpu::BindGroupLayout| {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(entry),
+            bind_group_layouts: &[Some(&layouts.params), Some(images)],
+            ..Default::default()
+        });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&layout),
@@ -451,12 +454,16 @@ pub(super) fn create_effect_pipelines(
             cache: None,
         })
     };
-    let (blur, down, up) = (create("fs_blur"), create("fs_down"), create("fs_up"));
+    let blur = create("fs_blur", &layouts.source);
+    let down = create("fs_down", &layouts.source);
+    let up = create("fs_up", &layouts.source);
+    let merge = create("fs_merge", &layouts.merge);
     super::effect_draw::EffectPipelines {
         layouts,
         blur,
         down,
         up,
+        merge,
     }
 }
 

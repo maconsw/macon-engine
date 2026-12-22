@@ -44,8 +44,8 @@ use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::effect_bounds::quad_pixels;
 use crate::gpu::effect_passes::NodeEffects;
 use crate::gpu::effect_plan::{
-    EffectChain, EffectLimits, EffectOutcome, StepPx, effect_target, effect_targets,
-    effective_chain, plan_effects, uniform_stride,
+    EffectChain, EffectLimits, EffectOutcome, effect_target, effect_targets, effective_chain,
+    plan_effects, uniform_stride,
 };
 use crate::gpu::instance::write_floats;
 use crate::gpu::layer_bounds::{
@@ -214,15 +214,7 @@ impl Gpu {
         let k = clip.pixel_box();
         let opacity = OpacityClass::of(layer.opacity());
         let shape = layer_shape_box(layer.shape(), scale);
-        // Bóng đổ chưa vẽ được (WP-BLUR bl6): chuỗi có nó vẽ như không có hiệu ứng.
-        let mut chain = effective_chain(layer.effects(), scale);
-        if chain
-            .steps
-            .iter()
-            .any(|step| matches!(step, StepPx::DropShadow { .. }))
-        {
-            chain = EffectChain::default();
-        }
+        let chain = effective_chain(layer.effects(), scale);
         let mut facts = LayerFacts {
             bounds: ContentBounds::default(),
             ink: Ink::NotBuilt,

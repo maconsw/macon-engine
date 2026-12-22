@@ -561,7 +561,7 @@ fn every_pass_requests(msaa: Msaa) -> bool {
 }
 
 /// Màu xoá của kế hoạch (premultiplied tuyến tính, QĐ-8): đúng giá trị `clear_value` mà render pass dùng.
-fn clear_rgba(color: Color) -> [f64; 4] {
+pub(super) fn clear_rgba(color: Color) -> [f64; 4] {
     let c = clear_value(color);
     [c.r, c.g, c.b, c.a]
 }

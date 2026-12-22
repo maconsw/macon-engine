@@ -8,7 +8,7 @@
 use super::*;
 use crate::gpu::effect_hooks;
 use crate::graphics::blur_ref::{self as br, Bounds, StepPx, Store};
-use crate::graphics::effect::{Blur, Effect};
+use crate::graphics::effect::{Blur, DropShadow, Effect};
 
 /// Cặp màu nội dung / nền (6.1).
 const RED_WHITE: ([u8; 3], [u8; 3]) = ([220, 40, 40], [255; 3]);
@@ -645,4 +645,186 @@ fn adapter_srgb_error_within_model() {
     assert!(store.iter().all(|e| *e < br::STORE_EPS), "ghi {store:?}");
     assert!(load[..3].iter().all(|e| *e < br::LOAD_EPS), "đọc {load:?}");
     assert!(load[3] < 1e-3, "đọc alpha {load:?}");
+}
+
+/// Bóng của test bl6: offset (px), σ (px), màu sRGB 8 bit và alpha.
+#[derive(Clone, Copy, Debug)]
+enum Fx {
+    Blur(f32),
+    Shadow([f32; 2], f32, [u8; 3], f32),
+}
+
+impl Fx {
+    fn effect(self) -> Effect {
+        match self {
+            Self::Blur(sigma) => Blur::new(sigma).into(),
+            Self::Shadow([dx, dy], sigma, c, alpha) => {
+                let c = Color {
+                    a: alpha,
+                    ..color(c)
+                };
+                DropShadow::new(Point::new(dx, dy), sigma, c).into()
+            }
+        }
+    }
+
+    fn step(self) -> StepPx {
+        match self {
+            Self::Blur(sigma) => StepPx::Blur {
+                sigma: f64::from(sigma),
+            },
+            Self::Shadow(offset, sigma, c, alpha) => StepPx::DropShadow {
+                offset: offset.map(f64::from),
+                sigma: f64::from(sigma),
+                color: lr::opaque(c).map(|v| v * f64::from(alpha)),
+            },
+        }
+    }
+}
+
+/// [`check_chain_alpha`] với nội dung đục.
+fn check_chain_gpu(rig: &mut Rig, fg: [u8; 3], bg: [u8; 3], chain: &[Fx]) -> Image {
+    check_chain_alpha(rig, (fg, 1.0), bg, chain)
+}
+
+/// Một cảnh `chain` trên hình vuông 32 px màu `fg` alpha `a` giữa đích 96 px, kiểm G-B2, trả ảnh.
+fn check_chain_alpha(rig: &mut Rig, (fg, a): ([u8; 3], f32), bg: [u8; 3], chain: &[Fx]) -> Image {
+    let what = format!("{fg:?} alpha {a} trên {bg:?}, {chain:?}");
+    let fill = Color { a, ..color(fg) };
+    let content = list_of(&[solid(rect(32.0, 32.0, 64.0, 64.0), fill)]);
+    let list = scene([layer(content, 1.0)
+        .with_effects(chain.iter().map(|fx| fx.effect()))
+        .expect("chuỗi hợp lệ")]);
+    let (image, _) = rig.draw(&list, (96.0, 96.0), 1.0, color(bg));
+    let steps: Vec<(StepPx, u32)> = chain
+        .iter()
+        .map(|fx| (fx.step(), fx.step().full_level()))
+        .collect();
+    let t = only_record(&what).target.expect("T");
+    let (w, h) = ((t.x1 - t.x0) as usize, (t.y1 - t.y0) as usize);
+    let (x, y) = ((32 - t.x0) as usize, (32 - t.y0) as usize);
+    let lin = lr::load(opaque(fg)).map(|v| v * f64::from(a));
+    let content = |upper: bool| {
+        let code = [0, 1, 2, 3].map(|c| {
+            let v = if c == 3 { lin[c] } else { lr::encode(lin[c]) };
+            let (lo, hi) = lr::round_options(v * 255.0, br::STORE_EPS);
+            if upper { hi } else { lo }
+        });
+        let read = br::read_color(code, upper, br::LOAD_EPS);
+        br::rect_image(w, h, [x, y, x + 32, y + 32], read)
+    };
+    let content = Bounds {
+        lo: content(false),
+        hi: content(true),
+    };
+    let run = br::run(&content, None, &steps, MODEL).expect("mô hình");
+    assert_eq!(
+        rig.r.gpu.layer_counts.effect_passes, run.passes,
+        "{what}: effect_passes"
+    );
+    let model = br::composite(opaque(bg), &run.image, 1.0, MODEL).expect("ghép");
+    let mut bad = Vec::new();
+    for py in 0..96u32 {
+        for px in 0..96u32 {
+            let got = image.pixel(px, py);
+            let (lo, hi) = if contains(t, px, py) {
+                let i = (i64::from(py) - t.y0) as usize * w + (i64::from(px) - t.x0) as usize;
+                (model.lo[i], model.hi[i])
+            } else {
+                (opaque(bg), opaque(bg))
+            };
+            if (0..4).any(|c| got[c] < lo[c] || got[c] > hi[c]) {
+                bad.push((px, py, got, lo, hi));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{what}: {} pixel ngoài khoảng (G-B2), đầu: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(4)]
+    );
+    image
+}
+
+/// G-B2 của `DropShadow`: bóng sắc, `d = 1`, `d > 1`, offset nguyên và lẻ, alpha màu dưới 1, bóng tối và sáng.
+#[test]
+fn dropshadow_gpu_in_interval() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    for offset in [[0.0, 0.0], [6.0, 9.0], [-7.25, 4.5], [40.0, -3.0]] {
+        for sigma in [0.0, 1.0, 4.0, 12.0, 24.0, 48.0] {
+            for (fg, bg, c, alpha) in [
+                ([220, 40, 40], [255; 3], [0; 3], 0.5),
+                ([40, 90, 220], [0; 3], [255, 200, 90], 1.0),
+            ] {
+                check_chain_gpu(&mut rig, fg, bg, &[Fx::Shadow(offset, sigma, c, alpha)]);
+            }
+        }
+    }
+}
+
+/// Bóng dưới nội dung nửa trong suốt: thấy qua nội dung đúng `1 − a` (PB-20).
+#[test]
+fn dropshadow_under_translucent_content() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    for sigma in [0.0, 3.0, 12.0] {
+        for a in [0.25, 0.6] {
+            let shadow = Fx::Shadow([5.0, 2.5], sigma, [0, 40, 160], 0.7);
+            check_chain_alpha(&mut rig, ([240, 200, 60], a), [255; 3], &[shadow]);
+        }
+    }
+}
+
+/// Bóng sắc tính tay: hình đỏ đục, bóng đen alpha 1 dịch (8, 0) nằm dưới hình và thò ra bên phải 8 px.
+#[test]
+fn dropshadow_sharp_by_hand() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let red = [220, 40, 40];
+    let image = check_chain_gpu(
+        &mut rig,
+        red,
+        [255; 3],
+        &[Fx::Shadow([8.0, 0.0], 0.0, [0; 3], 1.0)],
+    );
+    for (x, want) in [
+        (31, [255; 3]),
+        (32, red),
+        (63, red),
+        (64, [0; 3]),
+        (71, [0; 3]),
+        (72, [255; 3]),
+    ] {
+        assert_eq!(image.pixel(x, 48), opaque(want), "cột {x}");
+    }
+}
+
+/// Chuỗi 2–4 bước, và thứ tự bước đổi ảnh (X14 (c)).
+#[test]
+fn chain_four_steps_in_interval() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let near = Fx::Shadow([3.0, 5.0], 2.0, [0; 3], 0.6);
+    let far = Fx::Shadow([-10.5, 12.0], 14.0, [30, 60, 200], 0.8);
+    let sharp = Fx::Shadow([4.0, -6.0], 0.0, [200, 0, 90], 1.0);
+    let (fg, bg) = ([250, 230, 40], [255; 3]);
+    let first = check_chain_gpu(&mut rig, fg, bg, &[near, Fx::Blur(3.0)]);
+    let second = check_chain_gpu(&mut rig, fg, bg, &[Fx::Blur(3.0), near]);
+    assert!(first.rgba != second.rgba, "thứ tự bước không đổi ảnh");
+    check_chain_gpu(&mut rig, fg, bg, &[sharp, far, near]);
+    check_chain_gpu(&mut rig, fg, bg, &[near, Fx::Blur(12.0), sharp, far]);
 }

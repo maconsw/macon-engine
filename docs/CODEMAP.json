@@ -3364,11 +3364,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 135,
+          "line": 145,
           "methods": [
             {
               "class": "production",
-              "line": 136,
+              "line": 146,
               "name": "new",
               "vis": "pub(super)"
             }
@@ -3380,17 +3380,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 157,
+          "line": 167,
           "methods": [
             {
               "class": "production",
-              "line": 160,
+              "line": 170,
               "name": "effect_uniforms",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 222,
+              "line": 232,
               "name": "encode_effect",
               "vis": "pub(super)"
             }
@@ -6031,7 +6031,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 409
+        "unit": 410
       },
       "used_by": [
         "offscreen",
@@ -8020,7 +8020,7 @@
             "tests": 4
           }
         ],
-        "unit": 305
+        "unit": 309
       },
       "used_by": [
         "headless"
@@ -11756,23 +11756,28 @@
       "doc": "Pass hiệu ứng của lớp (WP-BLUR 3.5, 3.7): tam giác phủ cả đích, đọc nguồn bằng `textureLoad` (texel nguyên, không sampler). Mọi giá trị là premultiplied tuyến tính; texel ngoài nguồn là 0.",
       "entry_points": [
         {
-          "line": 23,
+          "line": 24,
           "name": "vs_main",
           "stage": "vertex"
         },
         {
-          "line": 39,
+          "line": 40,
           "name": "fs_blur",
           "stage": "fragment"
         },
         {
-          "line": 51,
+          "line": 52,
           "name": "fs_down",
           "stage": "fragment"
         },
         {
-          "line": 65,
+          "line": 66,
           "name": "fs_up",
+          "stage": "fragment"
+        },
+        {
+          "line": 86,
+          "name": "fs_merge",
           "stage": "fragment"
         }
       ],
@@ -11781,7 +11786,7 @@
         {
           "class": "production",
           "item": "create_effect_pipelines",
-          "line": 420,
+          "line": 423,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         }
@@ -11820,7 +11825,7 @@
         {
           "class": "test-only",
           "item": "paint_fragment_reads_no_interpolated_varying",
-          "line": 549,
+          "line": 556,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         }
@@ -11905,7 +11910,7 @@
         {
           "class": "test-only",
           "item": "rect_fragment_reads_no_interpolated_varying",
-          "line": 577,
+          "line": 584,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         }
@@ -11937,7 +11942,7 @@
         {
           "class": "test-only",
           "item": "shadow_fragment_reads_no_interpolated_varying",
-          "line": 605,
+          "line": 612,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         },
@@ -12040,7 +12045,7 @@
       ]
     }
   ],
-  "src_tests": 1430,
+  "src_tests": 1435,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

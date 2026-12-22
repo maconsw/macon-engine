@@ -44,11 +44,12 @@ fn uniform_slots_do_not_overlap() {
                 let slots = UniformSlots::new(alignment, max_buffer);
                 assert_eq!(slots.stride % u64::from(alignment), 0);
                 assert!(slots.stride >= SIZE as u64);
-                let chunks = slots.pack(
-                    passes
-                        .iter()
-                        .map(|(pass, weights)| (pass.uniform_slot, params(pass, weights))),
-                );
+                let chunks = slots.pack(passes.iter().map(|(pass, weights)| {
+                    (
+                        pass.uniform_slot,
+                        params(pass, &StepPx::Blur { sigma: 1.0 }, weights),
+                    )
+                }));
                 assert!(chunks.iter().all(|c| c.len() as u64 <= max_buffer));
                 for (pass, weights) in &passes {
                     let what = format!("khung {frame} ô {} align {alignment}", pass.uniform_slot);
@@ -86,4 +87,27 @@ fn uniform_chunk_capacity() {
     assert_eq!(slots.locate(349_525), (1, 0));
     assert_eq!(UniformSlots::new(256, 2 * 768 + 624).per_chunk, 3);
     assert_eq!(UniformSlots::new(256, 2 * 768 + 623).per_chunk, 2);
+}
+
+/// Tham số `Merge`: màu tuyến tính premultiplied, offset, bậc; không trọng số.
+#[test]
+fn merge_params_hold_premultiplied_color() {
+    let step = StepPx::DropShadow {
+        offset: [2.25, -3.5],
+        sigma: 12.0,
+        color: crate::geometry::Color::new(1.0, 0.0, 0.0, 0.5),
+    };
+    let pass = EffectPass {
+        layer: LayerIndex(0),
+        kind: EffectPassKind::Merge,
+        step: 0,
+        divisor: 2,
+        uniform_slot: 0,
+    };
+    let bytes = params(&pass, &step, &[0.5, 0.25]);
+    let f = |at| f32::from_le_bytes(get(&bytes, at));
+    assert_eq!([f(528), f(532), f(536), f(540)], [0.5, 0.0, 0.0, 0.5]);
+    assert_eq!([f(584), f(588)], [2.25, -3.5]);
+    assert_eq!(u32::from_le_bytes(get(&bytes, 604)), 2);
+    assert!(bytes[..528].iter().all(|b| *b == 0));
 }
