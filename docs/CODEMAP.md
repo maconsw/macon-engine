@@ -581,16 +581,16 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L130](../crates/macon-engine/src/platform/mod.rs#L130)
+  - fn: `run` [L179](../crates/macon-engine/src/platform/mod.rs#L179)
   - `pub use`: `App` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `Context` [L21](../crates/macon-engine/src/platform/mod.rs#L21), `PlatformEvent` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `RedrawMode` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `WindowConfig` [L23](../crates/macon-engine/src/platform/mod.rs#L23)
 - `impl Trait for Type`:
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:173`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:435`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:223`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:499`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 83
+- Test đơn vị trong module (`#[test]`): 87
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 16 test)
