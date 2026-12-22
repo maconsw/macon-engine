@@ -1436,7 +1436,7 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `tra
 
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
-| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1, chưa đo: cần home1 |
+| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: `render` ĐẠT, `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix) |
 | N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt sau b4, **trước** b13 (Q-L8, PM quyết 2026-12-20) | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
 | N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
@@ -4058,3 +4058,29 @@ home1 chặn `perf_event` (`perf_event_paranoid` = 4) và không có `perf`, `va
   đúng một lượt (tiêu chí chỉ dùng tải); lượt parser từ chối hoặc tiến trình lỗi thì chạy lại. Mọi lượt đều báo cáo.
 - Bản đo vẫn là bản test release như lần trước, để so được. Bản release không `cfg(test)` chỉ có bằng chứng số lệnh ở trên.
 - Không đo lại N-2, N-5. KHÔNG ĐẠT hay CHƯA ĐỦ DỮ LIỆU: dừng, báo số; ngoại lệ do chủ dự án quyết.
+
+### Kết quả N-1 (`n1-4`, `n1-5`, home1, độc quyền): KHÔNG ĐẠT
+
+Parser đăng ký, hai lượt hợp lệ (21/24 và 16/24 vòng dưới ngưỡng tải, không cần lượt bù). Chênh = HEAD so `main`, trung
+vị các vòng sạch.
+
+| Số đo | `n1-4` | `n1-5` | Kết luận (+2 %) |
+|---|---:|---:|---|
+| `direct:render` | +0,31 % | +0,23 % | ĐẠT |
+| `direct:encode` | **+6,94 %** | **+7,19 %** | **KHÔNG ĐẠT** |
+| `s0:render` | +0,81 % | +0,67 % | ĐẠT |
+| `s0:encode` | **+5,05 %** | **+5,73 %** | **KHÔNG ĐẠT** |
+
+- Tuyệt đối: khoảng +8 µs (`direct`, 115 → 123) và +4 tới +5 µs (`s0`, 83 → 87) mỗi khung. Phân tích thăm dò sau kết
+  quả: chênh gần như nhau ở p1, p10, p50, nên là chênh có hệ thống, không phải khung lẻ.
+- **Giả thuyết "số lệnh user mỗi hình là nguyên nhân" bị bác bỏ:** mã crate mỗi hình đã bằng hoặc ít hơn `main` mà
+  `encode` vẫn chậm hơn. Bản sửa bỏ được phần lệnh thừa, không sửa được N-1. Chênh lớn hơn lần đo ở `46710cb`; chưa biết
+  do bản sửa, do `main` mới hay do bố trí nhị phân (hai lần đo khác cả hai cây).
+- Bộ đếm không thấy thời gian trong nhân (page fault khi `Vec` lớn dần rồi trả lại) và IPC (bố trí mã, cache). Ở bản
+  test, cảnh S20-thẳng, một khung của HEAD chép thêm ~34 KB trong libc so với `main` (`realloc` chép thay vì nới tại chỗ);
+  cảnh `s0` không có chênh này. Các hướng này chưa kiểm.
+- Dừng sau một vòng sửa. N-1 còn mở; ngoại lệ hay vòng tiếp theo do chủ dự án quyết.
+
+A/B I-L1 (Phụ lục B, bản vá v3): A = `4214f36`, B = `2dc7ebb`: `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng
+`9a148d92…5b2906` ở cả hai. Gate đủ trên `2dc7ebb` đạt. Đột biến M3, M50, M51: 3/3 KILLED (46 đột biến còn lại không chạy
+lại; mọi neo vẫn khớp đúng một chỗ).
