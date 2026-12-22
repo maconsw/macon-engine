@@ -80,7 +80,7 @@ import provenance as PV  # noqa: E402
 
 LINUX_PARSE_PATH = os.path.normpath(os.path.join(K.HERE, "..", "WP-PATH-perf", "parse.py"))
 # SHA-256 (CRLF đổi LF) của `changes/WP-PATH-perf/parse.py` mà phần dùng chung ở đây đã được đối chiếu.
-LINUX_PARSE_SHA256 = "f3dc12483000a46154ede4352f2c7189d2877843b05b46d141622ee337a0ead9"
+LINUX_PARSE_SHA256 = "5c2ddb6defb188941c4dd2b6617b2016fbea10f1402cbf78b9f01182c069b24c"
 
 
 class KitError(Exception):
