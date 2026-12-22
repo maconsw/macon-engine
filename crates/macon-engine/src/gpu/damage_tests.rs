@@ -160,7 +160,7 @@ pub(crate) fn fresh_arcs(list: &DisplayList) -> DisplayList {
                 out.push_segment(SegmentPrimitive::new(s.key(), fresh_arcs(s.content())));
             }
             Primitive::Clip(group) => out.push_clip(
-                ClipGroup::new(*group.shape(), fresh_arcs(group.content())).expect("clip"),
+                ClipGroup::new(group.shape().clone(), fresh_arcs(group.content())).expect("clip"),
             ),
             other => out.push(other.clone()),
         }

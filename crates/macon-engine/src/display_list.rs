@@ -492,7 +492,30 @@ impl ViewportPrimitive {
 }
 
 /// Hình của một vùng clip. `#[non_exhaustive]`: sẽ thêm hình bo góc và path.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// Không `Copy`, chỉ `Clone`: hình path sẽ giữ dữ liệu dùng chung (`Arc`). Muốn dùng tiếp thì
+/// `clone` trước khi chuyển quyền:
+///
+/// ```
+/// use macon_engine::display_list::ClipShape;
+/// use macon_engine::geometry::{Point, Rect, Size};
+///
+/// let shape = ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)));
+/// let moved = shape.clone();
+/// assert_eq!(shape, moved);
+/// ```
+///
+/// Dùng lại sau khi đã chuyển quyền là lỗi biên dịch:
+///
+/// ```compile_fail,E0382
+/// use macon_engine::display_list::ClipShape;
+/// use macon_engine::geometry::{Point, Rect, Size};
+///
+/// let shape = ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)));
+/// let moved = shape;
+/// assert_eq!(shape, moved);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ClipShape {
     /// Hình chữ nhật (dp). Cạnh cứng theo pixel vật lý (scissor), không khử răng cưa.
@@ -1140,7 +1163,7 @@ impl DisplayList {
                     let content = group.content.loose_skeleton();
                     let depth = 1 + content.max_clip_depth();
                     skeleton.push(Primitive::Clip(ClipGroup {
-                        shape: group.shape,
+                        shape: group.shape.clone(),
                         content: Box::new(content),
                         depth,
                     }));
