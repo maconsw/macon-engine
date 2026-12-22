@@ -63,8 +63,10 @@ TESTS = {
     'settling_without_a_frame_keeps_damage': ('t3b', CPU, [], '`Textures::take_damage`', 'V16, D1'),
     'damage_stays_bounded_without_frames': ('t3b', CPU, [], '`Textures::damage_len`', 'D2'),
     'offscreen_render_queues_reports': ('t3b', GPU, [], '`Gpu::next_texture_report`', 'V15'),
+    'damage_compaction_cost_timing': ('t3b', BENCH, [], '`Textures::damage_len`', 'P9'),
     'texture_report_cost_timing': ('t3b', BENCH, [], '`Textures::next_report`', 'P5'),
     'release_needs_a_submit_after_the_destroy': ('t3c', CPU, [], '`TextureStore::note_submit`', 'B1'),
+    'completed_bytes_stay_pending_until_drained': ('t3c', CPU, [], '`TextureStore::drain_progress`', 'B1'),
     'late_progress_of_a_lost_device_is_ignored': ('t3c', CPU, [], '`TextureStore::drain_progress`', 'B1'),
     'window_gpu_returns_texture_bytes_without_waiting': ('t3c', GPU, [], '`window_gpu`, `Gpu::submit_frame`', 'B2'),
     'create_polls_before_it_waits': ('t3c', GPU, [], '`TextureStore::idle_count`', 'B2'),
@@ -75,6 +77,10 @@ TESTS = {
     'offscreen_blocking_matches_async_plus_flush': (
         't3d', GPU, OFF_ITEMS, '', 'V15'),
     'offscreen_blocking_create_failure_frees_the_slot': ('t3d', GPU, [OFF + 'create_texture_blocking'], '', 'V15'),
+    'offscreen_blocking_errors_leave_the_listed_state': (
+        't3d', GPU, [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'], '',
+        'V15'),
+    'offscreen_device_loss_keeps_recorded_failures': ('t3d', GPU, [OFF + 'flush_resources'], '', 'L1'),
     'offscreen_flush_after_device_loss': ('t3d', GPU, [OFF + 'flush_resources'], '', 'V15, L1'),
     'context_without_renderer_refuses_every_texture_call': ('t3e', CPU, [], SERVICE, 'V9'),
     'context_keeps_its_auto_traits': ('t3e', 'biên dịch', [], '`Context`', 'A1'),
@@ -115,18 +121,21 @@ TESTS['doctest ' + EVENT] = ('t3f', DOC, [EVENT], '', 'tài liệu')
 for _k in CTX_ITEMS:
     TESTS['doctest ' + _k] = ('t3g', DOC, [_k], '', 'tài liệu')
 
-# Test đã có, chạy lại không đổi: tên -> (bước, tiêu chí)
+# Test đã có: tên -> (bước, tệp, cách dùng, tiêu chí). `AGAIN`: chạy lại nguyên trạng; ngược lại nêu bước phải mở rộng.
+AGAIN, TT = 'đã có, chạy lại', 'src/offscreen/texture_tests.rs'
 EXISTING = {
-    'virtual_ten_seconds_runs_to_the_end': ('t3e', 'V8 (app không vẽ, không tạo tài nguyên)'),
-    'offscreen_texture_create_destroy_without_render_keeps_metadata_bounded': ('t3b', 'D2'),
-    'offscreen_texture_reclaim_waits_only_when_it_can_help': ('t3c', 'B2'),
-    'offscreen_texture_create_destroy_cycles_return_every_byte': ('t3c', 'B1'),
-    'queue_submit_lives_only_in_submit_frame_and_wait_idle': ('t3c', 'S-1 của WP-RT1'),
-    'offscreen_texture_device_loss_contract': ('t3d', 'V6'),
-    'headless_context_reports_real_resource_stats_after_the_first_frame': ('t3e', 'ảnh chụp đầu sự kiện'),
-    'fixed_scene_stats_are_pinned': ('t4a', 'trường cũ giữ giá trị'),
+    'virtual_ten_seconds_runs_to_the_end': ('t3e', 'src/headless.rs', AGAIN, 'V8 (app không vẽ, không tạo tài nguyên)'),
+    'offscreen_texture_create_destroy_without_render_keeps_metadata_bounded': ('t3b', TT, AGAIN, 'D2'),
+    'offscreen_texture_reclaim_waits_only_when_it_can_help': ('t3c', TT, AGAIN, 'B2'),
+    'offscreen_texture_create_destroy_cycles_return_every_byte': ('t3c', TT, AGAIN, 'B1'),
+    'queue_submit_lives_only_in_submit_frame_and_wait_idle': ('t3c', 'src/gpu/context.rs', AGAIN, 'S-1 của WP-RT1'),
+    'offscreen_texture_device_loss_contract': ('t3d', TT, AGAIN, 'V6'),
+    'headless_context_reports_real_resource_stats_after_the_first_frame': (
+        't3e', 'src/headless.rs', AGAIN, 'ảnh chụp đầu sự kiện'),
+    'fixed_scene_stats_are_pinned': ('t4a', 'tests/resource_snapshot.rs', 'đã có, mở rộng ở t4a và t4b',
+                                     'trường cũ giữ giá trị'),
 }
-REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', '4.2', 'P1', 'P2', 'P5', 'P6', 'P8',
+REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', '4.2', 'P1', 'P2', 'P5', 'P6', 'P8', 'P9',
             'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'S1', 'S2', 'S3', 'S4', 'S5']
 
 MATRIX_TEST = 'texture_call_matrix_matches_the_contract'
@@ -207,16 +216,48 @@ def flat(text):
     return text
 
 
+# Phần của ADR được phép chứa chữ ký của mỗi kiểu: (tệp, dòng mở đầu, dòng kết thúc).
+SECTIONS = {
+    'Context': (A13, "// runtime/context.rs — impl Context<'_>", '// offscreen.rs — impl OffscreenRenderer'),
+    'OffscreenRenderer': (A13, '// offscreen.rs — impl OffscreenRenderer', '// platform: sự kiện'),
+    'PlatformEvent': (A13, '// platform: sự kiện', '// display_list.rs'),
+    'ResourceStats': (A15, '// ResourceStats {', '// Diagnostics {'),
+}
+
+
+def signature_problem(name, sig, adr, text):
+    """Chữ ký phải nằm trong đúng mục của kiểu mang nó."""
+    path, start, end = SECTIONS[name.split('::')[0]]
+    if adr != path or text.count(start) != 1 or end not in text.split(start)[1]:
+        return ['%s: không thấy đúng một mục %r trong %s' % (name, start, adr)]
+    section = flat(text.split(start)[1].split(end)[0])
+    return [] if re.search(r'(?<!\w)' + re.escape(sig), section) else ['%s: chữ ký không có trong mục của nó ở %s' % (name, adr)]
+
+
+def anchor_problem(path, line, needle, text):
+    lines = text.split('\n')
+    if not 0 < line <= len(lines):
+        return ['neo %s:%d ngoài tệp (%d dòng)' % (path, line, len(lines))]
+    got = lines[line - 1]
+    return [] if needle in got else ['neo %s:%d không chứa %r: %r' % (path, line, needle, got.strip())]
+
+
+def existing_problem(name, path, text):
+    """Hàm phải mang `#[test]` (giữa hai dòng chỉ có thuộc tính khác hoặc chú thích)."""
+    found = re.search(r'#\[test\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*fn %s\(' % name, text)
+    return [] if found else ['test cũ %s không phải `#[test]` trong %s' % (name, path)]
+
+
 def sources():
-    """Chữ ký có trong ADR, neo mã đúng dòng, test cũ có thật, tên test mới chưa bị dùng."""
+    """Chữ ký ở đúng mục ADR, neo mã đúng dòng, test cũ là `#[test]` ở đúng tệp, tên test mới chưa bị dùng.
+    Không kiểm được: test có thật sự phủ tiêu chí của nó hay không, và nội dung mã quanh neo."""
     out = []
     for name, (_s, sig, adr, _via) in ITEMS.items():
-        if sig not in flat(read(adr)):
-            out.append('%s: chữ ký không có trong %s' % (name, adr))
+        out += signature_problem(name, sig, adr, read(adr))
     for path, line, needle in ANCHORS:
-        got = read(SRC + path).split('\n')[line - 1]
-        if needle not in got:
-            out.append('neo %s:%d không chứa %r: %r' % (path, line, needle, got.strip()))
+        out += anchor_problem(path, line, needle, read(SRC + path))
+    for name, (_s, path, _how, _c) in EXISTING.items():
+        out += existing_problem(name, path, read('crates/macon-engine/' + path))
     code = ''
     for top in ('src', 'tests', 'examples'):
         for base, _d, files in os.walk(os.path.join(ROOT, 'crates/macon-engine', top)):
@@ -224,9 +265,8 @@ def sources():
                 if f.endswith('.rs'):
                     code += read(os.path.relpath(os.path.join(base, f), ROOT))
     fns = set(re.findall(r'\bfn (\w+)', code))
-    out += ['test cũ %s không có trong mã' % n for n in EXISTING if n not in fns]
     out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns]
-    known = set(TESTS) | fns
+    known = set(TESTS) | fns | set(model.MUTANTS)
     for doc in DOCS:
         for word in set(re.findall(r'`([a-z0-9]+(?:_[a-z0-9]+){3,})`', read(doc))):
             if word not in known and word not in code:
@@ -252,7 +292,7 @@ def tests_table(wp):
     rows = [[code_of(n), '`%s`' % n if not n.startswith('doctest') else 'doctest `%s`' % n[8:], s, kind,
              ', '.join('`%s`' % u for u in used) if len(used) < 4 else '%d mục' % len(used), via or '—', covers]
             for n, (s, kind, used, via, covers) in TESTS.items() if s.startswith(wp)]
-    rows += [['cũ', '`%s`' % n, s, 'đã có', '—', '—', covers] for n, (s, covers) in EXISTING.items()
+    rows += [['cũ', '`%s`' % n, s, how, '—', '—', covers] for n, (s, _path, how, covers) in EXISTING.items()
              if s.startswith(wp)]
     return table(['Mã', 'Test', 'Bước', 'Loại', 'Mục `pub` dùng', 'Đường nội bộ', 'Tiêu chí'], rows)
 
@@ -271,10 +311,38 @@ def matrix_table():
     return table(['Trạng thái'] + ['`%s`' % o if o != 'turn' else 'lượt phát' for o in model.OPS], rows)
 
 
+def post_table():
+    head = ['Lời gọi trả `Err`', 'Lỗi', 'Texture sau đó', 'Revision', 'Damage', 'Byte sống', 'Byte chờ', 'Sự kiện ở lượt phát']
+    rows = []
+    for label, (err, status, rev, dmg, live, waiting, events) in model.post_cases():
+        rows.append([label, '`%s`' % err, status if ' ' in status else '`%s`' % status,
+                     '—' if rev is None else '+%d' % rev if rev else 'không đổi', 'thêm mục' if dmg else 'không đổi',
+                     '+%d' % live if live else 'không đổi', '+cỡ texture' if waiting else 'không đổi',
+                     ', '.join('`%s`' % e for e in events) or 'không'])
+    return table(head, rows)
+
+
+def mutants_table():
+    lines()
+    return table(['Đột biến', 'Phản ví dụ đã rút gọn', 'Sai lệch'],
+                 [['`%s`' % n, '`%s`' % seq, why] for n, (seq, why) in model.KILLS.items()])
+
+
+LINES = []
+
+
+def lines():
+    """`model.check()` chạy một lần cho cả hai khối dùng nó."""
+    if not LINES:
+        LINES.extend(model.check())
+    return LINES
+
+
 BLOCKS = {
+    'post': post_table, 'mutants': mutants_table,
     'items-t3': lambda: items_table('t3'), 'items-t4': lambda: items_table('t4'), 'tests-t3': lambda: tests_table('t3'),
     'tests-t4': lambda: tests_table('t4'), 'matrix': matrix_table,
-    'model': lambda: ['```text'] + model.check() + ['```'],
+    'model': lambda: ['```text'] + lines() + ['```'],
     'counts': lambda: ['Số mục `pub` mới: WP-T3 %d, WP-T4 %d. Test mới: WP-T3 %d (gồm %d doctest), WP-T4 %d.' % (
         sum(v[0] < 't4' for v in ITEMS.values()), sum(v[0] > 't4' for v in ITEMS.values()),
         sum(v[0] < 't4' for v in TESTS.values()), sum(n.startswith('doctest') for n in TESTS),
@@ -284,13 +352,43 @@ MARK = re.compile(r'(<!-- gen:([\w-]+) -->\n)(.*?)(<!-- /gen -->)', re.S)
 
 
 def self_test():
-    """Bộ luật phải đỏ khi giao một mục sau lần dùng đầu tiên của nó, khi bỏ một test mang tiêu chí duy nhất."""
+    """Mỗi luật phải đỏ với đúng lỗi của nó khi chỉ luật đó bị phạm."""
+    def expect(got, want, what):
+        assert got == want, 'đột biến %s: có %r, cần %r' % (what, got, want)
+
+    def with_test(name, **change):
+        fields = dict(zip(('step', 'kind', 'used', 'via', 'covers'), TESTS[name]), **change)
+        return {**TESTS, name: tuple(fields.values())}
     for name, v in ITEMS.items():
-        later = STEPS[min(first_use(name, TESTS) + 1, len(STEPS) - 1)]
-        assert problems({**ITEMS, name: (later,) + v[1:]}, TESTS), 'đột biến sống: %s giao ở %s' % (name, later)
-    for name in ('context_without_renderer_refuses_every_texture_call', 'examples/texture_window.rs'):
-        rest = {k: v for k, v in TESTS.items() if k != name and 'V9' not in v[4]}
-        assert problems(ITEMS, rest), 'đột biến sống: bỏ %s' % name
+        use = first_use(name, TESTS)
+        expect(problems({**ITEMS, name: (STEPS[use + 1],) + v[1:]}, TESTS),
+               ['%s: dùng ở %s trước khi giao ở %s' % (name, STEPS[use], STEPS[use + 1])], 'giao muộn ' + name)
+        unused = {k: t[:2] + ([u for u in t[2] if u != name], t[3] or 'x') + t[4:] for k, t in TESTS.items()}
+        expect(problems(ITEMS, unused), ['%s: không test nào dùng' % name], 'không dùng ' + name)
+        if 'doctest ' + name in TESTS:
+            expect(problems(ITEMS, {k: t for k, t in TESTS.items() if k != 'doctest ' + name}),
+                   ['%s: thiếu doctest' % name], 'bỏ doctest ' + name)
+    for goal in REQUIRED:
+        rest = {k: t[:4] + (', '.join(c for c in t[4].split(', ') if c != goal),) for k, t in TESTS.items()}
+        expect(problems(ITEMS, rest), ['tiêu chí %s chưa có test' % goal], 'bỏ tiêu chí ' + goal)
+    window = 'examples/texture_window.rs'
+    expect(problems(ITEMS, {k: t for k, t in TESTS.items() if k != window}), ['tiêu chí V10 chưa có test'], 'bỏ ' + window)
+    bare = 'context_without_renderer_refuses_every_texture_call'
+    expect(problems(ITEMS, with_test(bare, via='')), ['%s: không nêu mục pub hay đường nội bộ' % bare], 'bỏ đường nội bộ')
+    expect(problems(ITEMS, with_test(bare, used=['X::y'])), ['%s: mục lạ X::y' % bare], 'mục lạ')
+    moved = {k: (('t3c',) + t[1:] if t[0] == 't3b' else t) for k, t in TESTS.items()}
+    expect(problems(ITEMS, moved), ['bước t3b không có test'], 'bước trống')
+    # Chữ ký chỉ còn ở mục của kiểu kia thì mục này phải đỏ, mục kia vẫn xanh.
+    adr = read(A13)
+    cut = adr.replace('pub fn ' + STATUS, 'pub fn gone()', 1)
+    expect(signature_problem(CTX + 'texture_status', STATUS, A13, cut),
+           ['%stexture_status: chữ ký không có trong mục của nó ở %s' % (CTX, A13)], 'chữ ký sai mục')
+    expect(signature_problem(OFF + 'texture_status', STATUS, A13, cut), [], 'chữ ký mục kia')
+    expect(anchor_problem('a.rs', 9, 'x', 'x\n'), ['neo a.rs:9 ngoài tệp (2 dòng)'], 'neo ngoài tệp')
+    expect(anchor_problem('a.rs', 1, 'y', 'x\n'), ["neo a.rs:1 không chứa 'y': 'x'"], 'neo lệch')
+    expect(existing_problem('t', 'a.rs', '#[test]\n// c\n#[ignore]\nfn t() {}'), [], 'test thật')
+    expect(existing_problem('t', 'a.rs', '#[test]\nfn u() {}\nfn t() {}'),
+           ['test cũ t không phải `#[test]` trong a.rs'], 'hàm không phải test')
 
 
 def main():
