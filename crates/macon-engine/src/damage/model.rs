@@ -396,8 +396,9 @@ pub(crate) fn flatten(list: &DisplayList) -> DisplayList {
     let mut out = DisplayList::new();
     for primitive in list.iter_flat() {
         match primitive {
-            Primitive::Clip(group) => out
-                .push_clip(ClipGroup::new(*group.shape(), flatten(group.content())).expect("clip")),
+            Primitive::Clip(group) => out.push_clip(
+                ClipGroup::new(group.shape().clone(), flatten(group.content())).expect("clip"),
+            ),
             Primitive::Viewport(v) => out.push_viewport(ViewportPrimitive::new(
                 v.rect,
                 v.background,

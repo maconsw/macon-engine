@@ -408,7 +408,7 @@ impl OffscreenRenderer {
     /// là `None` nếu `list` không có chữ; ngược lại trả `Error::Font`.
     ///
     /// Mất thiết bị GPU (driver reset, device bị huỷ) đã được ghi nhận (callback mất device của wgpu đã chạy) trước
-    /// lần kiểm ở đầu lần gọi ⇒ `Error::Device` nêu "thiết bị GPU đã mất", ở lần gọi này và mọi lần sau, kiểm TRƯỚC
+    /// lần kiểm ở đầu lần gọi ⇒ `Error::DeviceLost`, ở lần gọi này và mọi lần sau, kiểm TRƯỚC
     /// mọi việc chạm GPU: không vẽ, không panic, lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Bộ vẽ không tạo lại
     /// device: tạo `OffscreenRenderer` mới.
     ///
@@ -416,12 +416,12 @@ impl OffscreenRenderer {
     /// lỗi trả về là lỗi đầu tiên có trong thứ tự:
     ///
     /// 1. GPU hết bộ nhớ (ngân sách không biết VRAM thật) ⇒ `Error::Budget`, kể cả khi device cũng đã mất: khi đó lần gọi
-    ///    sau trả `Error::Device`;
-    /// 2. mất device đã được ghi nhận tới lần kiểm này ⇒ `Error::Device` nêu "thiết bị GPU đã mất";
+    ///    sau trả `Error::DeviceLost`;
+    /// 2. mất device đã được ghi nhận tới lần kiểm này ⇒ `Error::DeviceLost`;
     /// 3. lỗi validation ⇒ `Error::Device`.
     ///
     /// Mất device được ghi nhận SAU lần kiểm này (lúc `render` đang dựng ảnh) không đổi kết quả của lần gọi: ảnh đã đọc
-    /// xong vẫn được trả, lần gọi sau trả `Error::Device`. Sau lỗi, bộ vẽ không dùng lại các tài nguyên có thể đã hỏng; nếu
+    /// xong vẫn được trả, lần gọi sau trả `Error::DeviceLost`. Sau lỗi, bộ vẽ không dùng lại các tài nguyên có thể đã hỏng; nếu
     /// device còn thì lần gọi sau tạo lại chúng.
     pub fn render(
         &mut self,
@@ -473,10 +473,10 @@ impl OffscreenRenderer {
     ) -> (Result<Image, Error>, FrameWork) {
         let _gpu = lock_gpu();
         // Kết quả GPU của các thao tác texture từ lần vẽ trước (ADR 0013 QĐ-5: offscreen phân giải ở
-        // lần `render` kế tiếp). Damage của texture đã sang bản ghi của bộ vẽ; sự kiện chưa có người nhận (WP-T3).
-        let _published = self.gpu.publish_textures();
+        // lần `render` kế tiếp). Báo cáo trạng thái ở lại trong hàng; damage đã được đánh dấu cho khung kế tiếp.
+        self.gpu.open_texture_attempt();
         // Mất device (issue #128): kiểm TRƯỚC mọi việc chạm device (tạo timer, error scope, đích, buffer). Device còn:
-        // một lần đọc nguyên tử. Mất device đã được callback ghi nhận: `Error::Device` ở lần thử này và mọi lần sau,
+        // một lần đọc nguyên tử. Mất device đã được callback ghi nhận: `Error::DeviceLost` ở lần thử này và mọi lần sau,
         // không panic. Device mất sau lần kiểm này: kiểm lại ở cuối lần thử.
         #[cfg(test)]
         let check = !crate::gpu::retained_mutated(crate::gpu::Mutation::NoDeviceCheck);
@@ -664,7 +664,7 @@ impl OffscreenRenderer {
     ///
     /// Lỗi CPU trả `Err`: cạnh 0 hoặc vượt [`max_texture_dimension`] ⇒ `Error::InvalidSize`; không
     /// vừa [`ResourceBudget`] (cùng ngân sách với `render`) ⇒ `Error::Budget`; mất device ⇒
-    /// `Error::Device`. Lời gọi làm việc GPU đồng bộ (tạo texture, ghi dữ liệu, lấy kết quả error
+    /// `Error::DeviceLost`. Lời gọi làm việc GPU đồng bộ (tạo texture, ghi dữ liệu, lấy kết quả error
     /// scope của chính nó) nhưng không chờ GPU chép xong. Trạng thái công khai (`TextureStatus`) đổi
     /// ở lần [`render`](Self::render) kế tiếp (ở bản này `render` là mốc công bố trạng thái): trước đó texture là
     /// `Pending`. Vẽ texture bằng [`DisplayList::push_image`]. Byte của texture tính vào
@@ -729,7 +729,7 @@ impl OffscreenRenderer {
     }
 
     /// Kích thước, byte và trạng thái của `texture`. Tay cầm không hợp lệ ⇒ `Error::InvalidHandle`;
-    /// mất device ⇒ `Error::Device`.
+    /// mất device ⇒ `Error::DeviceLost`.
     pub fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error> {
         self.gpu.texture_info(texture)
     }

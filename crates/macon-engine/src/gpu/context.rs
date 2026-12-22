@@ -10,7 +10,7 @@ use crate::damage::DamageTracker;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
-use crate::graphics::texture::{TextureHandle, TextureInfo};
+use crate::graphics::texture::{ResourceDamage, StatusChange, TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
@@ -31,7 +31,7 @@ use super::targets::book::{FramePins, pinned_over_quota};
 use super::targets::book::{PoolSlot, TargetDesc};
 use super::targets::{TargetPool, output_format};
 use super::text_render::TextRenderer;
-use super::textures::{Published, TextureStore};
+use super::textures::TextureStore;
 
 /// Encoder của khung đang mở (WP-RT1 3.4): `Gpu::draw_frame` ghi mọi pass vào đây; người gọi thêm việc của khung
 /// (chép ảnh về, pass chia alpha) qua [`Gpu::encode_in_frame`], rồi [`Gpu::submit_frame`] gửi MỘT lần, hoặc
@@ -194,7 +194,11 @@ impl Gpu {
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
-        let textures = TextureStore::new(&device, health);
+        let textures = TextureStore::new(
+            &device,
+            super::target::scene_texture_limit(&device.limits()),
+            health,
+        );
         Ok(Self {
             core: GpuCore {
                 device,
@@ -412,6 +416,7 @@ impl Gpu {
         super::frame_fault::submit(&self.core.device, &mut encoder);
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
+        self.textures.note_submit(&self.core.queue);
         self.advance(PlanStep::Submit);
         self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
@@ -508,7 +513,7 @@ impl Gpu {
             }
             // Luôn thu mẫu đã sẵn sàng, kể cả sau khi hạ mức (vòng query không rò); `FrameProfiler::finish`
             // quyết định mức nào được công bố chúng.
-            let harvest = timer.harvest(&self.core.device);
+            let harvest = timer.harvest();
             if let Some(sample) = harvest.newest {
                 self.gpu_groups = Some((sample.attempt_id, harvest.groups));
             }
@@ -636,14 +641,13 @@ impl Gpu {
     }
 
     /// Device đã mất (callback `set_device_lost_callback` của wgpu đã ghi `GpuHealth`, issue #128) ⇒
-    /// `Error::Device` nêu "thiết bị GPU đã mất" kèm lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá,
-    /// không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
+    /// `Error::DeviceLost` mang lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá, không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
     /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng.
     /// Gọi lại MỘT lần sau lần vẽ (`render_attempt`, trước khi dựng ảnh): device mất giữa chừng cũng chỉ lộ ra ở đây.
     pub(crate) fn check_device(&self) -> Result<(), Error> {
         match self.textures.lost_message() {
             None => Ok(()),
-            Some(reason) => Err(Error::Device(format!("thiết bị GPU đã mất: {reason}"))),
+            Some(reason) => Err(Error::DeviceLost(reason)),
         }
     }
 
@@ -691,6 +695,11 @@ impl Gpu {
         if self.attachment_retry.end_attempt(failed, budget) {
             self.release_idle_attachments();
         }
+    }
+
+    /// Bỏ vòng timer vừa tạo lỗi, trước khi lần thử ghi gì vào nó; lần thử sau ở `GpuTimings` tạo lại.
+    pub(crate) fn drop_frame_timer(&mut self) {
+        self.frame_timer = None;
     }
 
     /// Lượt vẽ vừa gặp lỗi GPU (error scope hoặc mất device; issue #202): tài nguyên tạo trong lượt có thể hỏng mà wgpu
@@ -817,22 +826,38 @@ impl Gpu {
         self.textures.info(texture)
     }
 
-    /// Công bố kết quả GPU của các thao tác texture (xem `TextureStore::publish`) và báo mọi texture đổi cho damage. Điểm
-    /// DUY NHẤT lấy damage của kho: dấu chuyển ngay sang bản ghi của `DamageTracker`, nên lần thử lỗi sau đó không làm mất
-    /// (WP-IMG D3).
-    pub(crate) fn publish_textures(&mut self) -> Published {
-        let published = self.textures.publish();
-        for change in &published.damage {
-            self.damage.texture_changed(change.texture);
-        }
-        published
+    /// Đầu MỌI lần thử vẽ, ở mọi máy chủ và trước phép kiểm mất device (WP-T3 D3, L3): rút tiến độ GPU
+    /// (byte chờ mà GPU đã xong về sổ, không chờ GPU), phân giải kết quả GPU của các thao tác texture, RỒI lấy bản ghi
+    /// damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó. Damage đã được đánh dấu cho khung kế
+    /// tiếp ([`Gpu::take_texture_damage`]); giá trị trả về chỉ để xem, người gọi không phải chuyển nó đi đâu.
+    /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
+    pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
+        self.textures.drain_progress(&self.core.device);
+        self.take_texture_damage()
     }
 
-    /// Đầu `draw_frame`, điểm chung của offscreen và cửa sổ (WP-IMG S1): phân giải mọi kết quả GPU đã biết, để texture
-    /// hỏng không tới lệnh vẽ nào, và lấy damage của chúng cho chính khung này. Các lần chuyển trạng thái chưa có người
-    /// nhận (WP-T3).
-    pub(super) fn settle_textures(&mut self) {
-        let _unreported = self.publish_textures();
+    /// Phân giải, lấy damage của kho và báo từng texture đổi cho `DamageTracker`. Điểm DUY NHẤT lấy damage của kho: dấu nằm
+    /// trên bản ghi của khung trước tới khi một khung khép xong, nên lần thử lỗi trước khi vẽ không làm mất nó (WP-IMG D3).
+    /// `draw_frame` gọi lại ở đầu (S1): kết quả tới sau khi lần thử mở không đưa texture hỏng tới lệnh vẽ, và khung bỏ ảnh
+    /// có ngay damage của nó.
+    pub(super) fn take_texture_damage(&mut self) -> Vec<ResourceDamage> {
+        self.settle_textures();
+        let damage = self.textures.take_damage();
+        for change in &damage {
+            self.damage.texture_changed(change.texture);
+        }
+        damage
+    }
+
+    /// Phân giải mọi kết quả GPU đã biết của các thao tác texture; không lấy damage (xem `TextureStore::settle`).
+    pub(crate) fn settle_textures(&mut self) {
+        self.textures.settle();
+    }
+
+    /// Báo cáo trạng thái texture kế tiếp tới mốc `until` của `TextureStore::report_mark` (xem `Textures::next_report`).
+    #[cfg_attr(not(test), allow(dead_code))] // Người gọi: lượt phát (WP-T3 t3f).
+    pub(crate) fn next_texture_report(&mut self, until: u64) -> Option<StatusChange> {
+        self.textures.next_report(until)
     }
 
     /// Số cặp query của lần resolve gần nhất của vòng profiler (chỉ test, T-2); `None` nếu chưa có vòng.

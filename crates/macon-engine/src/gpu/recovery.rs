@@ -5,7 +5,9 @@
 enum FrameStatus {
     /// Có khung để vẽ.
     Ready,
-    /// Bề mặt mất hoặc lỗi thời: cấu hình lại rồi vẽ lại.
+    /// Bề mặt mất: tạo lại từ cửa sổ, cấu hình rồi vẽ lại (wgpu đòi vậy, cấu hình lại bề mặt cũ không đủ).
+    Recreate,
+    /// Bề mặt lỗi thời: cấu hình lại rồi vẽ lại.
     Reconfigure,
     /// Hết thời gian chờ khung: thử lại.
     Retry,
@@ -19,9 +21,8 @@ fn frame_status(result: &wgpu::CurrentSurfaceTexture) -> FrameStatus {
         wgpu::CurrentSurfaceTexture::Success(_) | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
             FrameStatus::Ready
         }
-        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-            FrameStatus::Reconfigure
-        }
+        wgpu::CurrentSurfaceTexture::Lost => FrameStatus::Recreate,
+        wgpu::CurrentSurfaceTexture::Outdated => FrameStatus::Reconfigure,
         wgpu::CurrentSurfaceTexture::Timeout => FrameStatus::Retry,
         _ => FrameStatus::Drop,
     }
@@ -33,6 +34,8 @@ pub(crate) const MAX_FRAME_RETRIES: u32 = 3;
 /// Việc phải làm sau khi lấy texture của bề mặt thất bại.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Recovery {
+    /// Tạo lại bề mặt từ cửa sổ trước khi cấu hình.
+    pub(crate) recreate: bool,
     /// Cấu hình lại bề mặt.
     pub(crate) reconfigure: bool,
     /// Vẽ lại khung này (nếu không, chế độ theo sự kiện sẽ để màn hình trống tới sự kiện sau).
@@ -47,15 +50,23 @@ pub(crate) fn recovery_after(
 ) -> Recovery {
     let may_retry = failures_before < MAX_FRAME_RETRIES;
     match frame_status(result) {
+        FrameStatus::Recreate => Recovery {
+            recreate: true,
+            reconfigure: true,
+            redraw: may_retry,
+        },
         FrameStatus::Reconfigure => Recovery {
+            recreate: false,
             reconfigure: true,
             redraw: may_retry,
         },
         FrameStatus::Retry => Recovery {
+            recreate: false,
             reconfigure: false,
             redraw: may_retry,
         },
         FrameStatus::Ready | FrameStatus::Drop => Recovery {
+            recreate: false,
             reconfigure: false,
             redraw: false,
         },
@@ -80,15 +91,29 @@ mod tests {
     }
 
     #[test]
-    fn lost_and_outdated_reconfigure() {
+    fn lost_recreates_and_outdated_reconfigures() {
         assert_eq!(
             frame_status(&wgpu::CurrentSurfaceTexture::Lost),
-            FrameStatus::Reconfigure
+            FrameStatus::Recreate
         );
         assert_eq!(
             frame_status(&wgpu::CurrentSurfaceTexture::Outdated),
             FrameStatus::Reconfigure
         );
+    }
+
+    /// W-9: wgpu đòi tạo lại bề mặt khi `Lost`; `Outdated` chỉ cần cấu hình lại. Hết lượt thử vẫn tạo lại, để khung do một sự
+    /// kiện sau gây ra có bề mặt mới.
+    #[test]
+    fn only_a_lost_surface_is_recreated() {
+        use wgpu::CurrentSurfaceTexture as T;
+        for failures in [0, MAX_FRAME_RETRIES] {
+            assert!(recovery_after(&T::Lost, failures).recreate);
+            assert!(recovery_after(&T::Lost, failures).reconfigure);
+            for other in [T::Outdated, T::Timeout, T::Occluded, T::Validation] {
+                assert!(!recovery_after(&other, failures).recreate, "{other:?}");
+            }
+        }
     }
 
     #[test]
