@@ -138,21 +138,20 @@ fn warm_frame(stage: Stage) -> (DisplayList, Size) {
     }
 }
 
-/// Bộ vẽ của `setup`; `run` đã kiểm máy có adapter.
-fn new_renderer(setup: Setup) -> Result<OffscreenRenderer, String> {
+/// Bộ vẽ của `setup`; `run` đã kiểm máy có adapter. `None`: `setup` cần timer mà chính adapter của bộ vẽ này không có
+/// timestamp query, lý do duy nhất được bỏ qua ca. Engine quên xin tính năng, hay không tạo timer nữa, thì ca phải đỏ.
+fn new_renderer(setup: Setup) -> Result<Option<OffscreenRenderer>, String> {
     let mut r = renderer(setup.samples, setup.retained).ok_or("không tạo được bộ vẽ")?;
     r.set_profile_level(setup.level);
-    if setup.timed() {
-        check(r.adapter_timestamps, || {
-            "adapter của bộ vẽ này không có timestamp query dù bộ vẽ hỏi trước đó có".into()
-        })?;
+    if setup.timed() && !r.adapter_timestamps {
+        return Ok(None);
     }
     if setup.legacy_timer {
         check(r.set_gpu_timing(true), || {
             "không bật được timer cũ dù adapter có timestamp query".into()
         })?;
     }
-    Ok(r)
+    Ok(Some(r))
 }
 
 fn draw(
@@ -211,7 +210,7 @@ fn expect_error(result: Result<Image, Error>, fault: FrameFault) -> Result<(), S
     })
 }
 
-/// Ảnh của bộ vẽ chưa gặp lỗi.
+/// Ảnh của bộ vẽ chưa gặp lỗi, không đo thời gian (ảnh không phụ thuộc timer).
 struct References {
     /// Vẽ 1 mẫu.
     single: Image,
@@ -223,7 +222,7 @@ impl References {
     fn new(setup: Setup) -> Result<Self, String> {
         let image = |samples| {
             let mut text = TextSystem::with_font_data(EMOJI.to_vec()).map_err(|e| e.to_string())?;
-            let mut healthy = new_renderer(Setup { samples, ..setup })?;
+            let mut healthy = renderer(samples, setup.retained).ok_or("không tạo được bộ vẽ")?;
             frame(&mut healthy, &mut text).map_err(|e| format!("ảnh đối chiếu: {e}"))
         };
         let (single, full) = (image(1)?, image(setup.samples)?);
@@ -272,8 +271,9 @@ fn warm_up(
     check_timed(setup, r, passes)
 }
 
-/// Một ca. Lượt vẽ không tới `stage` là lỗi của ca.
+/// Một ca trên `r`, bộ vẽ mới của `setup` ([`new_renderer`]). Lượt vẽ không tới `stage` là lỗi của ca.
 fn case(
+    mut r: OffscreenRenderer,
     setup: Setup,
     references: &References,
     start: Start,
@@ -281,7 +281,6 @@ fn case(
     fault: FrameFault,
 ) -> Result<(), String> {
     let mut text = TextSystem::with_font_data(EMOJI.to_vec()).map_err(|e| e.to_string())?;
-    let mut r = new_renderer(setup)?;
     let before = r.resource_stats();
     if start == Start::Warm {
         warm_up(setup, stage, &mut r, &mut text)?;
@@ -387,7 +386,8 @@ fn case(
 }
 
 /// Chạy mọi ca của `stages` × [`FAULTS`], in kết quả từng ca, và đỏ nếu có ca sai hay không tới chặng của nó. Chỉ bỏ qua
-/// khi máy không có adapter (`renderer` in `SKIPPED`; `MACON_REQUIRE_GPU` thì đỏ).
+/// khi máy không có adapter (`renderer` in `SKIPPED`; `MACON_REQUIRE_GPU` thì đỏ), hay từng ca mà [`new_renderer`] trả
+/// `None` (`SKIPPED-CAPABILITY`).
 fn run(setup: Setup, start: Start, stages: &[Stage]) {
     if renderer(1, false).is_none() {
         return;
@@ -397,28 +397,20 @@ fn run(setup: Setup, start: Start, stages: &[Stage]) {
     for &stage in stages {
         for fault in FAULTS {
             let name = format!("{start:?} {stage:?} {fault:?}");
-            match case(setup, &references, start, stage, fault) {
-                Ok(()) => eprintln!("{name}: đạt"),
+            let result = new_renderer(setup).and_then(|r| {
+                r.map(|r| case(r, setup, &references, start, stage, fault))
+                    .transpose()
+            });
+            match result {
+                Ok(Some(())) => eprintln!("{name}: đạt"),
+                Ok(None) => {
+                    eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY ({name})");
+                }
                 Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
     }
     assert!(failed.is_empty(), "{setup:?}\n{}", failed.join("\n"));
-}
-
-/// Như [`run`] cho bộ vẽ có timer GPU: chỉ được bỏ qua khi chính adapter đã tạo bộ vẽ không có timestamp query. Engine
-/// quên xin tính năng, hay không tạo timer nữa, thì ca phải đỏ.
-fn run_timer(setup: Setup, start: Start, stages: &[Stage]) {
-    let Some(probe) = renderer(1, false) else {
-        return;
-    };
-    let supported = probe.adapter_timestamps;
-    drop(probe);
-    if supported {
-        run(setup, start, stages);
-    } else {
-        eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY ({stages:?})");
-    }
 }
 
 const MSAA_RETAINED: Setup = Setup {
@@ -466,27 +458,27 @@ fn a_gpu_fault_on_a_warm_msaa_renderer_keeps_only_the_retained_target() {
 #[test]
 fn a_gpu_fault_while_creating_a_timer_is_an_error() {
     let _watchdog = crate::gpu::test_watchdog();
-    run_timer(PROFILED, Start::Cold, &[Stage::FrameTimer]);
+    run(PROFILED, Start::Cold, &[Stage::FrameTimer]);
 }
 
 #[test]
 fn a_gpu_fault_while_growing_the_benchmark_timer_is_an_error() {
     let _watchdog = crate::gpu::test_watchdog();
-    run_timer(BENCHMARK, Start::Cold, &[Stage::LegacyTimer]);
+    run(BENCHMARK, Start::Cold, &[Stage::LegacyTimer]);
 }
 
 /// Timer đã đo được một khung, rồi lỗi ở chặng khác: vòng cũ bị bỏ, vòng mới phải đo lại từ lượt đầu tiên.
 #[test]
 fn a_running_profiler_timer_measures_again_after_a_gpu_fault() {
     let _watchdog = crate::gpu::test_watchdog();
-    run_timer(PROFILED, Start::Warm, &[Stage::Instances, Stage::Submit]);
+    run(PROFILED, Start::Warm, &[Stage::Instances, Stage::Submit]);
 }
 
 /// Như trên cho timer cũ, thêm lỗi lúc nới set đang dùng.
 #[test]
 fn a_running_benchmark_timer_measures_again_after_a_gpu_fault() {
     let _watchdog = crate::gpu::test_watchdog();
-    run_timer(
+    run(
         BENCHMARK,
         Start::Warm,
         &[Stage::LegacyTimer, Stage::Instances, Stage::Submit],
@@ -502,7 +494,11 @@ fn a_device_lost_after_the_readback_returns_no_image() {
     }
     let references = References::new(PLAIN).expect("ảnh đối chiếu");
     for start in [Start::Cold, Start::Warm] {
-        if let Err(e) = case(PLAIN, &references, start, Stage::Returned, FrameFault::Lost) {
+        let r = new_renderer(PLAIN)
+            .expect("bộ vẽ")
+            .expect("PLAIN không cần timer");
+        let (stage, fault) = (Stage::Returned, FrameFault::Lost);
+        if let Err(e) = case(r, PLAIN, &references, start, stage, fault) {
             panic!("{start:?}: {e}");
         }
     }
