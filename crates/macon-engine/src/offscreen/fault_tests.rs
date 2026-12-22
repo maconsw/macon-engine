@@ -1,6 +1,7 @@
 //! Lượt vẽ gặp lỗi GPU ở từng chặng (issue #202, bảng ở `changes/FIX-202.md`): `render` phải trả đúng loại `Err`, không
 //! panic, không trả ảnh; byte GPU đang giữ về giá trị trước lượt; lượt kế tiếp vẽ đúng (hoặc báo mất device, nếu lỗi là
-//! mất device). Lỗi tiêm bằng `gpu::frame_fault`, không cần GPU hết bộ nhớ thật.
+//! mất device). Lỗi tiêm bằng `gpu::frame_fault`, không cần GPU hết bộ nhớ thật. Mỗi chặng chạy ở hai trạng thái
+//! ([`Start`]): bộ vẽ mới, và bộ vẽ đã vẽ đúng một khung nên đang giữ viewport, atlas, `R`, attachment, timer.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -13,6 +14,7 @@ use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
 use crate::gpu::{MSAA_SAMPLES, RETRY_AFTER_FRAMES};
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::path::FillRule;
+use crate::profile::SceneTargetState;
 use crate::text::TextStyle;
 
 /// Font chỉ có emoji màu (CBDT): glyph cần atlas màu.
@@ -25,13 +27,14 @@ const FAULTS: [FrameFault; 3] = [
 ];
 
 /// Chặng có ở mọi cấu hình.
-const COMMON: [Stage; 8] = [
+const COMMON: [Stage; 9] = [
     Stage::Target,
     Stage::Viewport,
     Stage::ColorAtlas,
     Stage::Instances,
     Stage::Paint,
     Stage::Path,
+    Stage::Mapping,
     Stage::Submit,
     Stage::Readback,
 ];
@@ -45,6 +48,13 @@ struct Setup {
     legacy_timer: bool,
 }
 
+impl Setup {
+    /// Có đo thời gian GPU không (vòng của profiler hay timer cũ).
+    fn timed(self) -> bool {
+        self.legacy_timer || self.level == ProfileLevel::GpuTimings
+    }
+}
+
 const PLAIN: Setup = Setup {
     samples: 1,
     retained: false,
@@ -52,9 +62,26 @@ const PLAIN: Setup = Setup {
     legacy_timer: false,
 };
 
+/// Số render pass của [`scene`]: viewport và lớp chính.
+const PASSES: u32 = 2;
+
+/// Trạng thái của bộ vẽ khi lỗi tới.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// Lỗi ở lượt vẽ đầu tiên.
+    Cold,
+    /// Đã vẽ xong một khung ([`warm_frame`]).
+    Warm,
+}
+
 /// Cảnh dùng mọi loại tài nguyên của bộ vẽ: hình, path gradient, viewport, emoji (atlas màu). Path có cạnh xiên: ảnh 1 mẫu
 /// và ảnh 4 mẫu khác nhau.
 fn scene() -> DisplayList {
+    scene_with(Some(Size::new(40.0, 30.0)), true)
+}
+
+/// [`scene`] với viewport cỡ `viewport` (`None`: không có), có emoji hay không.
+fn scene_with(viewport: Option<Size>, emoji: bool) -> DisplayList {
     let mut list = rects(5);
     let stops = vec![
         GradientStop::new(0.0, Color::rgb(1.0, 0.1, 0.1)),
@@ -70,54 +97,100 @@ fn scene() -> DisplayList {
         )
         .with_paint(ramp),
     );
-    let mut content = DisplayList::new();
-    content.push_rect(RectPrimitive::new(
-        Rect::new(Point::new(2.0, 2.0), Size::new(6.0, 6.0)),
-        Color::rgb(1.0, 0.0, 0.0),
-    ));
-    list.push_viewport(ViewportPrimitive::new(
-        Rect::new(Point::new(5.0, 40.0), Size::new(40.0, 30.0)),
-        Color::rgb(0.0, 0.0, 1.0),
-        content,
-    ));
-    list.push_text(TextPrimitive::new(
-        Point::new(110.0, 40.0),
-        "😀",
-        Color::WHITE,
-        TextStyle::new(24.0),
-    ));
+    if let Some(size) = viewport {
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(2.0, 2.0), Size::new(6.0, 6.0)),
+            Color::rgb(1.0, 0.0, 0.0),
+        ));
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(5.0, 40.0), size),
+            Color::rgb(0.0, 0.0, 1.0),
+            content,
+        ));
+    }
+    if emoji {
+        list.push_text(TextPrimitive::new(
+            Point::new(110.0, 40.0),
+            "😀",
+            Color::WHITE,
+            TextStyle::new(24.0),
+        ));
+    }
     list
 }
 
-/// Bộ vẽ của `setup`; `run` đã kiểm máy có adapter.
-fn new_renderer(setup: Setup) -> Result<OffscreenRenderer, String> {
+fn full_size() -> Size {
+    Size::new(SIZE.0 as f32, SIZE.1 as f32)
+}
+
+/// Khung vẽ trước lỗi ở [`Start::Warm`]: giữ được nhiều tài nguyên nhất mà lượt [`scene`] kế tiếp vẫn phải tạo mới tài
+/// nguyên của `stage`.
+fn warm_frame(stage: Stage) -> (DisplayList, Size) {
+    match stage {
+        Stage::Viewport => (scene_with(Some(Size::new(30.0, 20.0)), true), full_size()),
+        Stage::ColorAtlas => (scene_with(Some(Size::new(40.0, 30.0)), false), full_size()),
+        // Một pass: set ban đầu đủ, chưa phải nới.
+        Stage::LegacyTimer => (scene_with(None, true), full_size()),
+        // Đổi cỡ thì tạo lại attachment (và bỏ `R`: khung đổi cỡ vẽ thẳng).
+        Stage::Attachment => (scene(), Size::new(SIZE.0 as f32, SIZE.1 as f32 / 2.0)),
+        _ => (scene(), full_size()),
+    }
+}
+
+/// Bộ vẽ của `setup`; `run` đã kiểm máy có adapter. `None`: `setup` cần timer mà chính adapter của bộ vẽ này không có
+/// timestamp query, lý do duy nhất được bỏ qua ca. Engine quên xin tính năng, hay không tạo timer nữa, thì ca phải đỏ.
+fn new_renderer(setup: Setup) -> Result<Option<OffscreenRenderer>, String> {
     let mut r = renderer(setup.samples, setup.retained).ok_or("không tạo được bộ vẽ")?;
     r.set_profile_level(setup.level);
+    if setup.timed() && !r.adapter_timestamps {
+        return Ok(None);
+    }
     if setup.legacy_timer {
         check(r.set_gpu_timing(true), || {
             "không bật được timer cũ dù adapter có timestamp query".into()
         })?;
     }
-    Ok(r)
+    Ok(Some(r))
 }
 
-/// ADAPTER (không phải device của engine) có `TIMESTAMP_QUERY` không. Hỏi thẳng adapter mà `renderer` dùng: engine quên
-/// xin tính năng, hay không tạo timer nữa, thì ca timer phải đỏ chứ không được bỏ qua. `None`: không có adapter.
-fn adapter_has_timestamps() -> Option<bool> {
-    renderer(1, false)?;
-    let _gpu = lock_gpu();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        force_fallback_adapter: true,
-        ..Default::default()
-    }))
-    .expect("bộ vẽ vừa dùng adapter này");
-    Some(adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY))
+fn draw(
+    r: &mut OffscreenRenderer,
+    text: &mut TextSystem,
+    list: &DisplayList,
+    size: Size,
+) -> Result<Image, Error> {
+    // Số cặp của khung trước không được tính cho khung này.
+    if let Some(timer) = &mut r.gpu.timer {
+        timer.last_resolved = 0;
+    }
+    r.render(list, size, 1.0, BACKGROUND, Some(text))
 }
 
 fn frame(r: &mut OffscreenRenderer, text: &mut TextSystem) -> Result<Image, Error> {
-    let size = Size::new(SIZE.0 as f32, SIZE.1 as f32);
-    r.render(&scene(), size, 1.0, BACKGROUND, Some(text))
+    draw(r, text, &scene(), full_size())
+}
+
+/// Khung vừa vẽ xong có `passes` pass và timer của `setup` đã đo đủ chúng, trong chính khung đó. Không xét giá trị thời
+/// gian (adapter có thể trả 0).
+fn check_timed(setup: Setup, r: &OffscreenRenderer, passes: u32) -> Result<(), String> {
+    if setup.legacy_timer {
+        let pairs = r.gpu.timer.as_ref().map(|t| t.last_resolved);
+        check(pairs == Some(passes), || {
+            format!("timer cũ đo {pairs:?} pass, khung có {passes}")
+        })?;
+    }
+    if setup.level == ProfileLevel::GpuTimings {
+        let sample = r
+            .gpu
+            .gpu_groups
+            .map(|(id, times)| (id, times.passes.iter().sum::<u32>()));
+        let expected = Some((r.last_frame_stats().frame_attempt_id, passes));
+        check(sample == expected, || {
+            format!("mẫu (lần thử, số pass) của profiler là {sample:?}, phải là {expected:?}")
+        })?;
+    }
+    Ok(())
 }
 
 fn check(ok: bool, what: impl FnOnce() -> String) -> Result<(), String> {
@@ -137,7 +210,7 @@ fn expect_error(result: Result<Image, Error>, fault: FrameFault) -> Result<(), S
     })
 }
 
-/// Ảnh của bộ vẽ chưa gặp lỗi.
+/// Ảnh của bộ vẽ chưa gặp lỗi, không đo thời gian (ảnh không phụ thuộc timer).
 struct References {
     /// Vẽ 1 mẫu.
     single: Image,
@@ -149,7 +222,7 @@ impl References {
     fn new(setup: Setup) -> Result<Self, String> {
         let image = |samples| {
             let mut text = TextSystem::with_font_data(EMOJI.to_vec()).map_err(|e| e.to_string())?;
-            let mut healthy = new_renderer(Setup { samples, ..setup })?;
+            let mut healthy = renderer(samples, setup.retained).ok_or("không tạo được bộ vẽ")?;
             frame(&mut healthy, &mut text).map_err(|e| format!("ảnh đối chiếu: {e}"))
         };
         let (single, full) = (image(1)?, image(setup.samples)?);
@@ -161,16 +234,66 @@ impl References {
     }
 }
 
-/// Một ca. Lượt vẽ không tới `stage` là lỗi của ca.
+/// Vẽ khung của [`warm_frame`] và kiểm bộ vẽ đang giữ thật những gì ca `stage` cần, để ca không đạt rỗng.
+fn warm_up(
+    setup: Setup,
+    stage: Stage,
+    r: &mut OffscreenRenderer,
+    text: &mut TextSystem,
+) -> Result<(), String> {
+    let (list, size) = warm_frame(stage);
+    // Chặng `Scene`: `R` chỉ được bật sau khung này, nên lượt lỗi phải cấp nó trong khi mọi thứ khác đã có.
+    let with_scene = setup.retained && stage != Stage::Scene;
+    if setup.retained != with_scene {
+        r.set_retained_target(with_scene);
+    }
+    draw(r, text, &list, size).map_err(|e| format!("khung trước lỗi: {e}"))?;
+    let held = r.resource_stats();
+    if setup.retained != with_scene {
+        r.set_retained_target(setup.retained);
+    }
+    let ok = (stage == Stage::LegacyTimer || held.viewport_textures > 0)
+        && (stage == Stage::ColorAtlas || held.glyph_cache_entries > 0)
+        && with_scene == (held.scene_target_bytes > 0);
+    check(ok, || {
+        format!("khung trước lỗi không để lại đủ tài nguyên: {held:?}")
+    })?;
+    let drawn = &r.gpu.drawn_samples;
+    check(
+        !drawn.is_empty() && drawn.iter().all(|&n| n == setup.samples),
+        || format!("khung trước lỗi vẽ {drawn:?} mẫu"),
+    )?;
+    let passes = if stage == Stage::LegacyTimer {
+        1
+    } else {
+        PASSES
+    };
+    check_timed(setup, r, passes)
+}
+
+/// Một ca trên `r`, bộ vẽ mới của `setup` ([`new_renderer`]). Lượt vẽ không tới `stage` là lỗi của ca.
 fn case(
+    mut r: OffscreenRenderer,
     setup: Setup,
     references: &References,
+    start: Start,
     stage: Stage,
     fault: FrameFault,
 ) -> Result<(), String> {
     let mut text = TextSystem::with_font_data(EMOJI.to_vec()).map_err(|e| e.to_string())?;
-    let mut r = new_renderer(setup)?;
     let before = r.resource_stats();
+    if start == Start::Warm {
+        warm_up(setup, stage, &mut r, &mut text)?;
+    }
+    // Lượt lỗi có TẠO attachment không: bộ vẽ mới, cỡ đích vừa đổi, hay viewport cỡ mới (mỗi cỡ pass một attachment).
+    let fresh_attachment =
+        start == Start::Cold || matches!(stage, Stage::Attachment | Stage::Viewport);
+    // `R` có từ khung trước, đúng cỡ, là tài nguyên phải GIỮ (chỉ thành Cũ). Mọi thứ khác về như bộ vẽ mới.
+    let kept_scene = if start == Start::Cold || stage == Stage::Attachment {
+        0
+    } else {
+        r.resource_stats().scene_target_bytes
+    };
 
     arm(stage, fault, r.gpu.textures.health());
     let result = catch_unwind(AssertUnwindSafe(|| frame(&mut r, &mut text)));
@@ -189,37 +312,71 @@ fn case(
         r.last_frame_stats().outcome == FrameAttemptOutcome::Failed,
         || "lần thử phải Failed".into(),
     )?;
+    let lost =
+        fault == FrameFault::Lost || (stage, fault) == (Stage::Submit, FrameFault::OutOfMemory);
     let after = r.resource_stats();
-    check(after.gpu_bytes_held == before.gpu_bytes_held, || {
+    // Device mất trước khi lượt chọn đường vẽ thì `R` bị thả ngay trong lượt, không đợi lượt sau.
+    let scene_ok = after.scene_target_bytes == kept_scene || lost && after.scene_target_bytes == 0;
+    check(scene_ok, || {
         format!(
-            "byte GPU đang giữ: {} trước lượt, {} sau lỗi",
-            before.gpu_bytes_held, after.gpu_bytes_held
+            "`R` giữ {} byte sau lỗi, phải là {kept_scene}",
+            after.scene_target_bytes
         )
+    })?;
+    // Kiểm trạng thái, không chỉ ảnh: bộ vẽ chưa có đường vẽ một phần, nên ảnh đúng cả khi nội dung cũ bị coi là còn dùng được.
+    let state = r.last_frame_stats().scene_target;
+    let expected = if after.scene_target_bytes > 0 {
+        SceneTargetState::Stale
+    } else {
+        SceneTargetState::Absent
+    };
+    check(state == expected, || {
+        format!("`R` sau lỗi là {state:?}, phải là {expected:?}")
+    })?;
+    let expected = before.gpu_bytes_held + after.scene_target_bytes;
+    check(after.gpu_bytes_held == expected, || {
+        format!(
+            "byte GPU đang giữ sau lỗi: {}, phải là {expected}",
+            after.gpu_bytes_held
+        )
+    })?;
+    check(after.glyph_cache_entries == 0, || {
+        format!("còn nhớ {} glyph", after.glyph_cache_entries)
     })?;
     check(after.viewport_textures == 0, || {
         format!("còn {} texture viewport", after.viewport_textures)
     })?;
 
-    if fault == FrameFault::Lost || (stage, fault) == (Stage::Submit, FrameFault::OutOfMemory) {
+    if lost {
         for _ in 0..2 {
             expect_error(frame(&mut r, &mut text), FrameFault::Lost)
                 .map_err(|e| format!("lượt sau khi mất device: {e}"))?;
         }
-        return Ok(());
+        let held = r.resource_stats().scene_target_bytes;
+        return check(held == 0, || {
+            format!("`R` còn {held} byte trên device đã mất")
+        });
     }
-    // MỌI lượt sau lỗi, kể cả lượt đầu, phải ra đúng ảnh. Bộ vẽ còn mới nên lượt lỗi nào cũng là lượt vừa tạo attachment:
-    // `RETRY_AFTER_FRAMES` lượt kế vẽ 1 mẫu (`AttachmentRetry`), rồi vẽ lại ở số mẫu của ca. `R` thử lại cùng nhịp.
+    // MỌI lượt sau lỗi, kể cả lượt đầu, phải ra đúng ảnh. Lượt lỗi vừa TẠO attachment: `RETRY_AFTER_FRAMES` lượt kế vẽ 1
+    // mẫu (`AttachmentRetry`), rồi vẽ lại ở số mẫu của ca. Attachment có từ trước: không phải lỗi cấp, không chờ. `R` thử
+    // lại cùng nhịp.
+    let single = if fresh_attachment {
+        RETRY_AFTER_FRAMES
+    } else {
+        0
+    };
     for i in 0..RETRY_AFTER_FRAMES + 2 {
         let image = frame(&mut r, &mut text).map_err(|e| format!("lượt {i} sau lỗi: {e}"))?;
-        let (samples, reference) = if i < RETRY_AFTER_FRAMES {
+        let (samples, reference) = if i < single {
             (1, &references.single)
         } else {
             (setup.samples, &references.full)
         };
         let drawn = &r.gpu.drawn_samples;
-        check(drawn.iter().all(|&n| n == samples), || {
-            format!("lượt {i} sau lỗi phải vẽ {samples} mẫu, được {drawn:?}")
+        check(*drawn == [samples; PASSES as usize], || {
+            format!("lượt {i} sau lỗi phải vẽ {PASSES} pass {samples} mẫu, được {drawn:?}")
         })?;
+        check_timed(setup, &r, PASSES).map_err(|e| format!("lượt {i} sau lỗi: {e}"))?;
         let diff = image.max_channel_diff(reference);
         check(diff == Some(0), || {
             format!("ảnh của lượt {i} sau lỗi lệch {diff:?} so với bộ vẽ chưa gặp lỗi")
@@ -229,8 +386,9 @@ fn case(
 }
 
 /// Chạy mọi ca của `stages` × [`FAULTS`], in kết quả từng ca, và đỏ nếu có ca sai hay không tới chặng của nó. Chỉ bỏ qua
-/// khi máy không có adapter (`renderer` in `SKIPPED`; `MACON_REQUIRE_GPU` thì đỏ).
-fn run(setup: Setup, stages: &[Stage]) {
+/// khi máy không có adapter (`renderer` in `SKIPPED`; `MACON_REQUIRE_GPU` thì đỏ), hay từng ca mà [`new_renderer`] trả
+/// `None` (`SKIPPED-CAPABILITY`).
+fn run(setup: Setup, start: Start, stages: &[Stage]) {
     if renderer(1, false).is_none() {
         return;
     }
@@ -238,9 +396,16 @@ fn run(setup: Setup, stages: &[Stage]) {
     let mut failed = Vec::new();
     for &stage in stages {
         for fault in FAULTS {
-            let name = format!("{stage:?} {fault:?}");
-            match case(setup, &references, stage, fault) {
-                Ok(()) => eprintln!("{name}: đạt"),
+            let name = format!("{start:?} {stage:?} {fault:?}");
+            let result = new_renderer(setup).and_then(|r| {
+                r.map(|r| case(r, setup, &references, start, stage, fault))
+                    .transpose()
+            });
+            match result {
+                Ok(Some(())) => eprintln!("{name}: đạt"),
+                Ok(None) => {
+                    eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY ({name})");
+                }
                 Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
@@ -248,51 +413,76 @@ fn run(setup: Setup, stages: &[Stage]) {
     assert!(failed.is_empty(), "{setup:?}\n{}", failed.join("\n"));
 }
 
-/// Như [`run`] cho chặng của timer GPU: chỉ được bỏ qua khi chính adapter không có timestamp query.
-fn run_timer(setup: Setup, stage: Stage) {
-    match adapter_has_timestamps() {
-        Some(true) => run(setup, &[stage]),
-        Some(false) => eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY ({stage:?})"),
-        None => {}
-    }
-}
+const MSAA_RETAINED: Setup = Setup {
+    samples: MSAA_SAMPLES,
+    retained: true,
+    ..PLAIN
+};
+
+const PROFILED: Setup = Setup {
+    level: ProfileLevel::GpuTimings,
+    ..PLAIN
+};
+
+const BENCHMARK: Setup = Setup {
+    legacy_timer: true,
+    ..PLAIN
+};
 
 #[test]
 fn a_gpu_fault_at_any_stage_is_an_error_and_the_next_frame_recovers() {
     let _watchdog = crate::gpu::test_watchdog();
-    run(PLAIN, &COMMON);
+    run(PLAIN, Start::Cold, &COMMON);
+}
+
+#[test]
+fn a_gpu_fault_on_a_warm_renderer_drops_its_caches_and_recovers() {
+    let _watchdog = crate::gpu::test_watchdog();
+    run(PLAIN, Start::Warm, &COMMON);
 }
 
 #[test]
 fn a_gpu_fault_with_msaa_and_a_retained_target_is_an_error() {
     let _watchdog = crate::gpu::test_watchdog();
-    let setup = Setup {
-        samples: MSAA_SAMPLES,
-        retained: true,
-        ..PLAIN
-    };
     let stages = [&COMMON[..], &[Stage::Scene, Stage::Attachment]].concat();
-    run(setup, &stages);
+    run(MSAA_RETAINED, Start::Cold, &stages);
+}
+
+#[test]
+fn a_gpu_fault_on_a_warm_msaa_renderer_keeps_only_the_retained_target() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let stages = [&COMMON[..], &[Stage::Scene, Stage::Attachment]].concat();
+    run(MSAA_RETAINED, Start::Warm, &stages);
 }
 
 #[test]
 fn a_gpu_fault_while_creating_a_timer_is_an_error() {
     let _watchdog = crate::gpu::test_watchdog();
-    let profiled = Setup {
-        level: ProfileLevel::GpuTimings,
-        ..PLAIN
-    };
-    run_timer(profiled, Stage::FrameTimer);
+    run(PROFILED, Start::Cold, &[Stage::FrameTimer]);
 }
 
 #[test]
 fn a_gpu_fault_while_growing_the_benchmark_timer_is_an_error() {
     let _watchdog = crate::gpu::test_watchdog();
-    let benchmark = Setup {
-        legacy_timer: true,
-        ..PLAIN
-    };
-    run_timer(benchmark, Stage::LegacyTimer);
+    run(BENCHMARK, Start::Cold, &[Stage::LegacyTimer]);
+}
+
+/// Timer đã đo được một khung, rồi lỗi ở chặng khác: vòng cũ bị bỏ, vòng mới phải đo lại từ lượt đầu tiên.
+#[test]
+fn a_running_profiler_timer_measures_again_after_a_gpu_fault() {
+    let _watchdog = crate::gpu::test_watchdog();
+    run(PROFILED, Start::Warm, &[Stage::Instances, Stage::Submit]);
+}
+
+/// Như trên cho timer cũ, thêm lỗi lúc nới set đang dùng.
+#[test]
+fn a_running_benchmark_timer_measures_again_after_a_gpu_fault() {
+    let _watchdog = crate::gpu::test_watchdog();
+    run(
+        BENCHMARK,
+        Start::Warm,
+        &[Stage::LegacyTimer, Stage::Instances, Stage::Submit],
+    );
 }
 
 /// Device mất sau khi đã đọc xong byte: không lệnh nào báo lỗi nữa, chỉ callback biết. Không được trả ảnh.
@@ -303,7 +493,13 @@ fn a_device_lost_after_the_readback_returns_no_image() {
         return;
     }
     let references = References::new(PLAIN).expect("ảnh đối chiếu");
-    if let Err(e) = case(PLAIN, &references, Stage::Returned, FrameFault::Lost) {
-        panic!("{e}");
+    for start in [Start::Cold, Start::Warm] {
+        let r = new_renderer(PLAIN)
+            .expect("bộ vẽ")
+            .expect("PLAIN không cần timer");
+        let (stage, fault) = (Stage::Returned, FrameFault::Lost);
+        if let Err(e) = case(r, PLAIN, &references, start, stage, fault) {
+            panic!("{start:?}: {e}");
+        }
     }
 }

@@ -117,8 +117,14 @@ pub(super) fn split_range(
 }
 
 /// Buffer `usage` chứa `contents` (không rỗng), như `DeviceExt::create_buffer_init` của wgpu nhưng không panic khi buffer
-/// không tạo được (GPU hết bộ nhớ, hay device mất giữa khung; issue #202): trả buffer hỏng, lỗi nằm ở error scope của
-/// khung hoặc ở callback mất device.
+/// không tạo được (GPU hết bộ nhớ, hay device mất giữa khung; issue #202).
+///
+/// Bỏ qua `Err` của `get_mapped_range_mut` không làm mất lỗi nào (đọc wgpu-core 31.0.1):
+/// - buffer không hợp lệ: `Device::create_buffer` đã báo lỗi vào error scope của khung, hoặc device đã mất (callback);
+/// - buffer đã bị huỷ: chỉ xảy ra khi device mất (callback);
+/// - mọi lỗi khác: buffer KHÔNG được `unmap` nên còn ở trạng thái map, và `submit` từ chối lệnh dùng nó
+///   (`QueueSubmitError::BufferStillMapped`, lỗi validation vào error scope). Vì vậy không gọi `unmap` ở nhánh lỗi: buffer
+///   toàn 0 sẽ được vẽ như thật (chặng `Mapping` của `offscreen/fault_tests.rs`).
 pub(super) fn filled_buffer(
     device: &wgpu::Device,
     label: &str,
@@ -132,7 +138,11 @@ pub(super) fn filled_buffer(
         usage,
         mapped_at_creation: true,
     });
-    if let Ok(mut view) = buffer.get_mapped_range_mut(..) {
+    #[cfg(not(test))]
+    let mapped = true;
+    #[cfg(test)]
+    let mapped = !super::frame_fault::hit(super::frame_fault::Stage::Mapping, device);
+    if mapped && let Ok(mut view) = buffer.get_mapped_range_mut(..) {
         view.slice(..contents.len()).copy_from_slice(contents);
         drop(view);
         buffer.unmap();

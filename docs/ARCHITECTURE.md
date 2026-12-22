@@ -171,7 +171,7 @@ bằng `cfg!`); các enum và struct cấu hình công khai là `#[non_exhaustiv
 
 ## 6. Trạng thái tính năng
 
-Trạng thái lấy từ mã và hồ sơ `changes/` (dòng "Trạng thái" ở đầu vài hồ sơ đã cũ; mục lịch sử cuối hồ sơ và lịch sử
+Trạng thái lấy từ mã và hồ sơ `changes/` (dòng "Trạng thái" ở đầu hồ sơ có thể chưa cập nhật; mục lịch sử cuối hồ sơ và lịch sử
 merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests/`, test đơn vị ở `src/`.
 
 | Tính năng | Trạng thái | Ghi chú | Chứng minh |
@@ -187,7 +187,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Render target bền vững `R` (E-D3) | Một phần | Chỉ offscreen, tắt mặc định; mới có đường D và F (E-D3a), chưa có vẽ một phần (E-D3b) | `tests/offscreen/rt1_ab.rs`, `src/offscreen/retained_tests.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
 | MSAA | Hoạt động | `Msaa::Off`, `X4`, `Auto` cho offscreen, headless, cửa sổ | `tests/offscreen/msaa.rs`, `src/offscreen/msaa_tests.rs`, `src/gpu/window_msaa_tests.rs`; SDK "MSAA (offscreen, headless và cửa sổ)"; `changes/WP-MSAA.md` |
 | Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
-| Blur, Effect API (WP-BLUR) | Chưa có | Chỉ có kế hoạch; trường dự trữ `effects` trong lớp luôn `None` | `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
+| Blur, Effect API (WP-BLUR) | Chưa có | bl1 (tham chiếu CPU, chỉ test) và bl2 (kế hoạch blur và biên hiệu ứng, hàm thuần; `blur_plan` chưa nối vào bộ vẽ) đã merge. Chưa có API `Effect`, chưa vẽ blur; trường dự trữ `effects` trong lớp luôn `None` | `src/graphics/blur_ref.rs`, `src/gpu/blur_plan.rs`, `src/gpu/effect_bounds.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
 | Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật, huỷ, đọc thông tin trên `OffscreenRenderer`; chưa vẽ được từ display list, chưa có trên `Context` | `src/offscreen/texture_tests.rs`; SDK "Texture của ứng dụng (offscreen)"; `changes/WP-T1.md`, `changes/WP-T2.md` |
 | Offscreen và đọc ảnh | Hoạt động | `OffscreenRenderer::render` trả `Image` alpha thẳng | `tests/offscreen.rs`, `tests/lifecycle.rs`, `src/offscreen/submit_tests.rs`; SDK mục 5 |
 | Headless | Hoạt động | `headless::run`, `HeadlessRunner`, `InputScript`, thời gian thật hoặc ảo | `tests/headless.rs`, `tests/headless_script.rs`; SDK mục 5 |

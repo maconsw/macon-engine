@@ -7,6 +7,7 @@ Hướng dẫn cho người và công cụ làm việc trong repo `macon-engine`
 - Một workspace, một crate: `crates/macon-engine` (version `0.1.0-alpha.1`, edition 2024, `MIT OR Apache-2.0`, `publish = false`).
 - Engine là nền tảng runtime và đồ họa 2D dùng chung (wgpu, winit, cosmic-text). Không biết widget.
 - Quan hệ một chiều: `macon-ui` phụ thuộc engine, không ngược lại.
+- `docs/ARCHITECTURE.md` là tổng quan viết tay: các tầng, đường đi một khung, vòng đời tài nguyên, ranh giới, trạng thái tính năng.
 - `docs/CODEMAP.md` là bản đồ module (tự sinh, kèm `docs/CODEMAP.json` máy đọc). Cách dùng engine: `docs/SDK.md`. Số đo và nghiên cứu: `docs/research/`.
 - `docs/architecture/DEPENDENCY_RULES.md` và `docs/research/e6-spike.md` được mã và tài liệu tham chiếu nhưng KHÔNG có trong repo này. Đừng tìm hay tạo nội dung thay thế.
 
