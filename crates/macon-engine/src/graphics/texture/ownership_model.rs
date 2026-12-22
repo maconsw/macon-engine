@@ -39,6 +39,8 @@
 //! Không phải bước nào cũng lấy damage (Codex wpt2-r1 #1): trong cửa sổ không lấy, texture sinh và
 //! huỷ giữa hai lần lấy không để lại mục nào, và sau mọi bước số mục chưa lấy bằng đúng số mục mô
 //! hình chờ (bản ghi không lớn theo số vòng tạo/huỷ).
+//! Phân giải tách khỏi lấy damage (WP-T3 t3b): lượt phát chạy ở bước bất kỳ, lấy đúng một báo cáo cho mỗi
+//! texture sống đã hết thao tác chờ từ lượt trước, theo thứ tự phân giải, và không đụng bản ghi damage.
 //!
 //! Tiêm lỗi tại mọi điểm: `make` trả lỗi hoặc panic (bắt unwind), kết quả tạo `Ok`/`OutOfMemory`/
 //! `Validation`/`DeviceLost` (mất device báo trước, sau hoặc không báo cho sổ), tạo và huỷ với sổ
@@ -200,6 +202,12 @@ struct Coverage {
     destroyed_unseen: u64,
     /// Texture đã có ở lần lấy damage trước bị huỷ khi bản ghi còn mục chưa lấy.
     destroyed_seen_with_pending_damage: u64,
+    /// Lượt phát lấy được báo cáo khi bản ghi còn mục damage chưa lấy (WP-T3 D1).
+    reported_with_pending_damage: u64,
+    /// Texture bị huỷ khi còn báo cáo trong hàng.
+    destroyed_with_report: u64,
+    /// Báo cáo bị bỏ vì texture lại `Pending`.
+    report_superseded: u64,
 }
 
 impl Coverage {
@@ -210,7 +218,7 @@ impl Coverage {
         }
     }
 
-    fn all(&self) -> [u64; 19] {
+    fn all(&self) -> [u64; 22] {
         [
             self.budget_lowered,
             self.budget_raised,
@@ -231,10 +239,13 @@ impl Coverage {
             self.failed_after_update,
             self.destroyed_unseen,
             self.destroyed_seen_with_pending_damage,
+            self.reported_with_pending_damage,
+            self.destroyed_with_report,
+            self.report_superseded,
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut u64; 19] {
+    fn all_mut(&mut self) -> [&mut u64; 22] {
         [
             &mut self.budget_lowered,
             &mut self.budget_raised,
@@ -255,6 +266,9 @@ impl Coverage {
             &mut self.failed_after_update,
             &mut self.destroyed_unseen,
             &mut self.destroyed_seen_with_pending_damage,
+            &mut self.reported_with_pending_damage,
+            &mut self.destroyed_with_report,
+            &mut self.report_superseded,
         ]
     }
 }
@@ -364,6 +378,8 @@ struct Run {
     abandoned: HashSet<TextureOp>,
     /// Texture mà mô hình chờ nội dung quan sát được đổi trong bước này, theo thứ tự.
     changes: Vec<TextureHandle>,
+    /// Texture có báo cáo chờ, theo thứ tự phân giải (mỗi texture một lần).
+    reports: Vec<TextureHandle>,
     /// Revision cuối mà bản ghi damage báo cho mỗi texture.
     revisions: HashMap<TextureHandle, u64>,
     destroyed: Vec<Destroyed<Gpu>>,
@@ -417,6 +433,7 @@ impl Run {
             results: Vec::new(),
             abandoned: HashSet::new(),
             changes: Vec::new(),
+            reports: Vec::new(),
             revisions: HashMap::new(),
             destroyed: Vec::new(),
             tickets: Vec::new(),
@@ -897,6 +914,10 @@ impl Run {
                 if self.chance(20) {
                     self.wrong_ledger_destroy(handle, &context);
                 }
+                if self.reports.contains(&handle) {
+                    self.reports.retain(|&h| h != handle);
+                    self.coverage.destroyed_with_report += 1;
+                }
                 if m.fresh {
                     // Sinh và huỷ giữa hai lần lấy damage: chưa khung nào vẽ nó và không khung nào
                     // vẽ được nữa, nên không mục nào của nó còn lại (Codex wpt2-r1 #1).
@@ -1159,6 +1180,15 @@ impl Run {
             110..=124 if !self.textures.is_empty() => self.update(&context),
             _ => {}
         }
+        if step.is_multiple_of(29) {
+            self.take_reports(&context);
+        }
+        let (live, physical) = self.store.reports_len();
+        assert_eq!(live, self.reports.len(), "{context}: waiting reports");
+        assert!(
+            physical < 2 * live || physical == 0,
+            "{context}: {physical} report slots for {live} reports"
+        );
         // Không phải bước nào cũng là một khung: cửa sổ 200 bước lấy damage mỗi bước xen với cửa sổ
         // chỉ lấy mỗi 37 bước, để có chuỗi tạo/cập nhật/huỷ dài không vẽ (Codex wpt2-r1 #1). Bản ghi
         // chưa lấy luôn có đúng các mục mô hình chờ: không mục thừa của texture đã huỷ.
@@ -1176,6 +1206,29 @@ impl Run {
             "{context}: {footprint} damage slots for {live} live entries"
         );
         self.check(&context);
+    }
+
+    /// Một lượt phát: báo cáo lấy được là đúng các texture mà mô hình chờ, trừ texture lại `Pending`, với trạng thái lúc này.
+    fn take_reports(&mut self, context: &str) {
+        let waiting = std::mem::take(&mut self.reports);
+        let mut expected = Vec::new();
+        for handle in waiting {
+            let m = self.textures.iter().find(|m| m.handle == handle);
+            match m.expect("a destroyed texture has no report").status() {
+                TextureStatus::Pending => self.coverage.report_superseded += 1,
+                status => expected.push((handle, status)),
+            }
+        }
+        let damage = self.store.damage_len();
+        let until = self.store.report_mark();
+        let taken: Vec<_> = std::iter::from_fn(|| self.store.next_report(until))
+            .map(|c| (c.texture, c.status))
+            .collect();
+        assert_eq!(taken, expected, "{context}: reports");
+        assert_eq!(self.store.damage_len(), damage, "{context}: D1");
+        if !taken.is_empty() && damage > 0 {
+            self.coverage.reported_with_pending_damage += 1;
+        }
     }
 
     /// Kết quả GPU ngẫu nhiên của một thao tác.
@@ -1241,6 +1294,9 @@ impl Run {
             (m.handle, status),
             "{context}: event"
         );
+        if !self.reports.contains(&m.handle) {
+            self.reports.push(m.handle);
+        }
         if let TextureStatus::Failed(_) = status {
             self.changes.push(m.handle);
             if m.writes > 0 {
