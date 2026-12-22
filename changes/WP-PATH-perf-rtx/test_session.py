@@ -417,11 +417,11 @@ class RealStepsTest(Base):
         write(os.path.join(self.bin, "python"), f'#!/bin/bash\n[ "$1" != -c ] || exit 3\nexec "{sys.executable}" "$@"\n')
         for name in ("rustc", "cargo"):
             write(os.path.join(self.bin, name), f"#!/bin/bash\necho '{name} 1.0.0 (test)'\n")
-        # `ps` thật, bỏ tiến trình giả của lượt test khác đang chạy trên cùng máy.
-        write(os.path.join(self.bin, "ps"), f"""#!/bin/bash
-set -o pipefail
-"{shutil.which("ps")}" "$@" | awk '!index($0, "fake_frame_report.py") || index($0, "{self.tmp}/")'
-""")
+        # `ps` thật, bỏ tiến trình giả của lượt test khác đang chạy trên cùng máy. Chương trình awk nằm trong tệp: để ở dòng
+        # lệnh thì chính awk mang dấu `fake_frame_report.py` và bị đếm là còn sót.
+        rows = os.path.join(self.tmp, "rows.awk")
+        write(rows, f'!index($0, "fake_frame_report.py") || index($0, "{self.tmp}/")\n')
+        write(os.path.join(self.bin, "ps"), f'#!/bin/bash\nset -o pipefail\n"{shutil.which("ps")}" "$@" | awk -f "{rows}"\n')
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
         def git(*args):
