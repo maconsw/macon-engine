@@ -272,8 +272,12 @@ impl<A: App> Runner<A> {
     }
 
     /// Phát một sự kiện, áp lệnh của app, rồi phát các sự kiện theo sau (xem `dispatch_follow_ups`).
-    /// Trả `true` nếu app đã yêu cầu thoát (khi đó không phát gì thêm).
+    /// Trả `true` nếu app đã yêu cầu thoát (khi đó không phát gì thêm, kể cả ở các callback sau).
     fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) -> bool {
+        // winit phát nốt hàng đợi sau `exit()`: chặn ở đây cho mọi callback.
+        if self.loop_state.has_exited() {
+            return true;
+        }
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
         // Cache bị drop mà chưa hủy đăng ký: trả hạn mức trước khi app chạy.
         self.memory.sweep_orphans();
@@ -566,7 +570,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.focused = focused;
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                if input::is_synthetic_press(event.state, is_synthetic) {
+                    return;
+                }
                 let (key_event, text) = input::keyboard_events(
                     event.state,
                     &event.logical_key,
@@ -956,6 +967,9 @@ mod tests {
 
         /// Như `Runner::dispatch_event`. Trả `true` nếu app đã thoát.
         fn dispatch(&mut self, event: PlatformEvent) -> bool {
+            if self.loop_state.has_exited() {
+                return true;
+            }
             let is_redraw = event == PlatformEvent::RedrawRequested;
             let ctx = Context::new(
                 &mut self.text,
@@ -1131,6 +1145,18 @@ mod tests {
         sim.proxy.wake().unwrap();
         assert!(sim.resume(), "app đã thoát");
         assert_eq!(sim.kinds(), ["Resized"], "không phát Woken sau exit");
+    }
+
+    #[test]
+    fn events_buffered_by_winit_are_dropped_after_exit() {
+        // winit phát nốt hàng đợi sau `exit` (vd. `Focused` sinh lúc tạo cửa sổ): mỗi sự kiện là một callback
+        // riêng, nên `dispatch_in_order`/`dispatch_then` không chặn được (issue #231).
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &["Resized"]), "x");
+        assert!(sim.resume(), "app đã thoát");
+        sim.focus(true);
+        assert!(sim.key_with_text(key_press(), "v"), "vẫn báo đã thoát");
+        assert!(sim.dispatch(PlatformEvent::RedrawRequested));
+        assert_eq!(sim.kinds(), ["Resized"], "không sự kiện nào sau exit");
     }
 
     #[test]

@@ -7752,35 +7752,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 443,
+          "line": 447,
           "methods": [
             {
               "class": "production",
-              "line": 444,
+              "line": 448,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 474,
+              "line": 478,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 478,
+              "line": 482,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 484,
+              "line": 488,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 496,
+              "line": 500,
               "name": "window_event",
               "vis": ""
             }
@@ -7821,7 +7821,7 @@
             "tests": 8
           }
         ],
-        "unit": 81
+        "unit": 83
       },
       "used_by": [],
       "visibility": "pub"
@@ -9694,59 +9694,65 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 46,
+          "line": 48,
           "methods": [
             {
               "class": "production",
-              "line": 49,
+              "line": 51,
               "name": "apply",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 65,
-              "name": "is_continuous",
-              "vis": "pub(crate)"
-            },
-            {
-              "class": "production",
               "line": 69,
-              "name": "wants_continuous_frame",
+              "name": "has_exited",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
               "line": 73,
+              "name": "is_continuous",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 77,
+              "name": "wants_continuous_frame",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 81,
               "name": "set_surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 78,
+              "line": 86,
               "name": "set_occluded",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 85,
+              "line": 93,
               "name": "set_minimized",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 100,
+              "line": 108,
               "name": "memory_pressure",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 113,
+              "line": 121,
               "name": "hidden_wakeup",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 149,
+              "line": 157,
               "name": "sync_hidden",
               "vis": "pub(crate)"
             }
@@ -11560,7 +11566,7 @@
       ]
     }
   ],
-  "src_tests": 1352,
+  "src_tests": 1354,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
