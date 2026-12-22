@@ -215,7 +215,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_caret.rs` (theo import; 15 test)
   - `text_color.rs` (theo import; 18 test)
   - `text_layout.rs` (theo import; 12 test)
-  - `text_line_breaks.rs` (theo import; 5 test)
+  - `text_line_breaks.rs` (theo import; 6 test)
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
@@ -753,7 +753,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - struct: `TextSystem` [L39](../crates/macon-engine/src/text/mod.rs#L39)
   - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontConfig` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontFamily` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontId` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontMode` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32), `FontWeight` [L32](../crates/macon-engine/src/text/mod.rs#L32), `GlyphReport` [L31](../crates/macon-engine/src/text/mod.rs#L31), `MAX_FONTS` [L26](../crates/macon-engine/src/text/mod.rs#L26), `MAX_FONT_DP` [L32](../crates/macon-engine/src/text/mod.rs#L32), `Span` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayout` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayoutError` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextStats` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32)
 - Phương thức (`impl Type`):
-  - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L292, `hit_test` L326, `selection_rects` L387
+  - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L303, `hit_test` L337, `selection_rects` L398
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
   - `TextSystem` (`src/text/font.rs:147`): `load_font` L157, `system_font` L225, `is_monospace` L282, `font_by_name` L294, `set_generic` L328, `set_font_config` L364, `font_config` L398, `set_font_byte_budget` L404, `font_byte_budget` L416
   - `Span` (`src/text/layout.rs:31`): `new` L33, `with_size` L43, `with_color` L50
@@ -780,7 +780,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_cjk.rs` (theo tên; 5 test)
   - `text_color.rs` (theo tên; 18 test)
   - `text_layout.rs` (theo tên; 12 test)
-  - `text_line_breaks.rs` (theo tên; 5 test)
+  - `text_line_breaks.rs` (theo tên; 6 test)
   - `text_pin.rs` (theo tên; 1 test)
   - `text_rtl_golden.rs` (theo tên; 2 test)
   - `text_scripts.rs` (theo tên; 7 test)
@@ -820,7 +820,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_bidi_marks.rs` (theo import; 4 test)
   - `text_caret.rs` (theo import; 15 test)
   - `text_cjk.rs` (theo import; 5 test)
-  - `text_line_breaks.rs` (theo import; 5 test)
+  - `text_line_breaks.rs` (theo import; 6 test)
   - `text_scripts.rs` (theo import; 7 test)
 
 ## time

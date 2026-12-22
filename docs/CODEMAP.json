@@ -1396,7 +1396,7 @@
           {
             "file": "tests/text_line_breaks.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/text_rtl_golden.rs",
@@ -10294,19 +10294,19 @@
           "methods": [
             {
               "class": "production",
-              "line": 292,
+              "line": 303,
               "name": "caret_rect",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 326,
+              "line": 337,
               "name": "hit_test",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 387,
+              "line": 398,
               "name": "selection_rects",
               "vis": "pub"
             }
@@ -10773,7 +10773,7 @@
           {
             "file": "tests/text_line_breaks.rs",
             "match": "name",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/text_pin.rs",
@@ -11075,7 +11075,7 @@
           {
             "file": "tests/text_line_breaks.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/text_scripts.rs",

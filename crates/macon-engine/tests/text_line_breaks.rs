@@ -1,4 +1,5 @@
-//! Ngắt dòng cứng theo MỘT quy tắc (issue #232, #233, #235). Font nhúng, xác định, không GPU.
+//! Ngắt dòng cứng theo MỘT quy tắc (issue #232, #233, #235) và dấu cách ở chỗ xuống dòng
+//! mềm. Font nhúng, xác định, không GPU.
 
 use macon_engine::geometry::{Color, Point};
 use macon_engine::text::{Affinity, Span, TextLayout, TextStyle, TextSystem};
@@ -134,4 +135,22 @@ fn empty_line_after_a_sized_span_keeps_its_height() {
     };
     assert_eq!(heights(&mut s, "a\n\nb", 1), 40.0 + 40.0 + 20.0);
     assert_eq!(heights(&mut s, "a\n", 1), 40.0 + 40.0);
+}
+
+#[test]
+fn every_boundary_between_spaces_at_a_soft_wrap_has_a_caret() {
+    let mut s = system();
+    for text in ["aaaa bbbb", "aaaa  bbbb", "aaaa   bbbb", "aaaa    bbbb cc"] {
+        let full = s.measure(text, &STYLE).width;
+        for step in 0..=(full * 2.0) as usize {
+            let style = STYLE.with_max_width(step as f32 * 0.5);
+            let layout = s.layout_text(text, &style, &[]).unwrap();
+            for i in boundaries(text) {
+                for affinity in BOTH {
+                    let rect = layout.caret_rect(i, affinity);
+                    assert!(rect.is_ok(), "{text:?} {style:?} @{i}: {rect:?}");
+                }
+            }
+        }
+    }
 }
