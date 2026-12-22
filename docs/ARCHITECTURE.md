@@ -63,7 +63,7 @@ flowchart TD
    hoặc device đã mất. `Renderer::resize` cấu hình lại bề mặt nếu cần; chưa cấu hình được thì khung trả lỗi đó và không
    lấy texture (`unready_outcome`). Phần còn lại chạy trong `with_frame_scopes` (`gpu/scope.rs`: error scope validation
    và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` lấy texture
-   (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`), vẽ bằng `Gpu::draw` (hoặc
+   (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`; `Lost` thì `recover_surface` tạo lại bề mặt), vẽ bằng `Gpu::draw` (hoặc
    `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
    Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
    đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.

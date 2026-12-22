@@ -25,7 +25,7 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | W-8 | Cao, cần quyết định | Mất device là hết: engine không tạo lại device, app cũng không có API để làm; `platform::run` lần hai trong tiến trình bị winit từ chối (`EventLoopError::RecreationAttempt`) | `Frame(GpuError(Device))`, mỗi khung được yêu cầu | không | chỉ đọc mã; hợp đồng đã ghi ở SDK và ADR 0014 |
 | W-3 (đã sửa, xem 6.1) | Trung bình (chỉ khi bật `GpuTimings`) | `begin_attempt` (`platform/mod.rs:287`) tạo vòng query TRƯỚC scope, và trước khi `render` đọc bộ đếm lỗi (`gpu/surface.rs:210`) | lỗi gốc: chỉ stderr; vòng hỏng được giữ nên mọi khung đo sau đó lỗi | không | test, đỏ trên #211: 6/6 khung sau vẫn lỗi |
 | W-7 (đã sửa, xem 6.1) | Trung bình (chỉ `GpuTimings`, backend Vulkan) | `FrameTimer::harvest` gọi `device.poll` (`gpu/frame_timer.rs:312`); fence trả mất device thì wgpu gọi `handle_error_fatal`. `let _ =` không chặn được | **panic** | không | chỉ đọc mã. DX12 không đi đường này: `get_fence_value` luôn `Ok` |
-| W-9 | Trung bình | Bề mặt `Lost`: engine chỉ `configure` lại (`gpu/surface.rs:308`), wgpu đòi tạo lại surface | thử lại, rồi `GpuError(Surface)`; cửa sổ có thể không hiện lại được | không | chỉ đọc mã; ADR 0014 mục 9 đã nêu "Hỏng surface" |
+| W-9 (đã sửa, xem 6.2) | Trung bình | Bề mặt `Lost`: engine chỉ `configure` lại (`gpu/surface.rs:308`), wgpu đòi tạo lại surface | thử lại, rồi `GpuError(Surface)`; cửa sổ có thể không hiện lại được | không | chỉ đọc mã; ADR 0014 mục 9 đã nêu "Hỏng surface" |
 | W-10 (đã sửa phần lớn, xem 6.1) | Trung bình | Mất device khi app theo sự kiện đang rảnh: callback chỉ ghi `GpuHealth`, không đánh thức vòng lặp (`gpu/surface.rs:546`) | app chỉ biết ở khung kế, có thể rất lâu sau | không | chỉ đọc mã |
 | W-11 | Thấp | App không phân biệt được mất device với validation, trừ khi so chuỗi: cả hai là `Error::Device(String)`, và chuỗi khác offscreen ("GPU device lost" so với "thiết bị GPU đã mất") | tới app, nhưng mơ hồ | không | `gpu/frame.rs:107`, `gpu/context.rs:637` |
 | W-12 (đã sửa, xem 6.2) | Thấp | Lỗi của `present` không làm mất device: chạy sau khi bộ đếm đã đọc (`gpu/surface.rs:216`, `:244`) | chỉ stderr; khung báo `Success`. wgpu còn bỏ hẳn trạng thái `Lost`/`Outdated` của present, lần lấy texture kế mới thấy | không | chỉ đọc mã |
@@ -181,6 +181,10 @@ Kiểm bằng test đơn vị và quét nguồn trên adapter phần mềm. Chư
   (`wgpu_core.rs:1916`), lần lấy texture kế mới thấy; engine không đọc được.
 - **W-13.** `window_gpu` xin `max_texture_dimension_2d` thật của adapter. Texture của app và viewport giữ 8192
   (`target::scene_texture_limit`). Cửa sổ vượt cả giới hạn thật thì vẫn lỗi ở mọi khung như trước.
+- **W-9.** `recovery_after` tách `Lost` khỏi `Outdated`; `surface::recover_surface` tạo bề mặt mới từ cửa sổ, thả bề mặt cũ rồi
+  mới cấu hình. Cấu hình lỗi thì `configured` về `None`, nên khung sau cấu hình lại trước khi lấy texture (không panic như W-5).
+  **Còn lại:** không phục hồi mất device (W-8); định dạng bề mặt giữ như lúc mở cửa sổ, nên nếu bề mặt mới không nhận định
+  dạng đó thì khung báo lỗi cấu hình.
 
 ## 7. Câu hỏi cho chủ dự án
 

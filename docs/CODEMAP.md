@@ -372,7 +372,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ScopeErrors` (`src/gpu/scope.rs:13`): `then` L15
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
-  - `Renderer` (`src/gpu/surface.rs:56`): `new` L60, `resize` L118, `attach_memory` L144, `fit_memory` L152, `set_budget` L158, `stats` L163, `begin_attempt` L168, `end_attempt` L174, `wants_path_frame` L180, `has_deferred_paths` L186, `on_device_lost` L192, `take_loss_report` L197, `surface_stalled` L202, `render` L214
+  - `Renderer` (`src/gpu/surface.rs:58`): `new` L62, `resize` L125, `attach_memory` L151, `fit_memory` L159, `set_budget` L165, `stats` L170, `begin_attempt` L175, `end_attempt` L181, `wants_path_frame` L187, `has_deferred_paths` L193, `on_device_lost` L199, `take_loss_report` L204, `surface_stalled` L209, `render` L221
   - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L152, `attach` L163, `detach` L180, `begin_frame` L186, `acquire` L196, `ensure_scene` L219, `drop_scene` L252, `scene_bytes` L261, `scene_view` L273, `copy_scene_to` L279, `release_idle` L390, `release_next_idle` L399, `idle_reclaimable` L407, `release_idle_msaa` L412, `unreserve_msaa` L422, `end_frame` L430, `fit_to_quota` L442, `idle_deadline` L448, `over_quota` L454, `format` L459, `set_transient_attachments` L466 (test-only), `slot_of` L472 (test-only), `output` L482, `bytes` L487, `bytes_transient` L492, `viewport_count` L497, `created` L502, `viewport_created` L507, `book` L512, `view` L524, `bind_group` L529
   - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
   - `TargetUsage` (`src/gpu/targets/book.rs:70`): `union` L88, `contains` L93
@@ -401,7 +401,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 402
+- Test đơn vị trong module (`#[test]`): 405
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
