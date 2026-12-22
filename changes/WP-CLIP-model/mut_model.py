@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Kiểm rằng model.py biết báo lỗi: mỗi đột biến phải sinh đúng thông báo dự kiến, bản không đột biến phải im lặng.
+Chỉ thư viện chuẩn, Python 3.8 trở lên; không sửa tệp nào trong repo. Các ca độc lập nên chạy bằng nhiều tiến trình.
+
+  mut_model.py        thoát 1 nếu có đột biến sống hoặc bản gốc báo lỗi
+"""
+
+import ast
+import concurrent.futures
+import contextlib
+import io
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MODEL = HERE / "model.py"
+SEED = 20261222
+
+ROUND_BOX = (
+    "(math.floor(shape[0]), math.floor(shape[1]), math.ceil(shape[2]), math.ceil(shape[3]))",
+    "tuple(round(v) for v in shape[:4])",
+)
+BAND = "if abs(min(inside(s, x + 0.5, y + 0.5) for s in shapes)) >= math.sqrt(0.5):"
+
+CALLS = {
+    "f32": lambda m: m.check_f32_leak_cases(),
+    "hộp": lambda m: m.check_boxes(random.Random(SEED), 1000),
+    "lớn": lambda m: m.check_large(random.Random(SEED), 4000),
+    "xa": lambda m: m.check_far_leak(random.Random(SEED), 4000),
+    "lưới": lambda m: m.check_grid(random.Random(SEED), 200),
+    "lồng": lambda m: m.compare_nesting(random.Random(SEED), 8),
+    "lồng rỗng": lambda m: m.compare_nesting(random.Random(SEED), 0),
+    "damage": lambda m: m.check_damage(random.Random(SEED), 300, 10),
+    "bảng": lambda m: m.check_interner(),
+    "neo": lambda m: m.check_anchors(m.PLAN.read_text(encoding="utf-8")),
+}
+
+# (tên, phép kiểm, chuỗi cũ, chuỗi mới, một phần thông báo lỗi phải thấy)
+MUTANTS = [
+    ("hộp ngoài làm tròn", "hộp", *ROUND_BOX, "mặt nạ khác 0 ngoài hộp ngoài"),
+    ("hộp ngoài làm tròn, hình xa", "xa", *ROUND_BOX, "hình xa: mặt nạ khác 0"),
+    ("bỏ clip khi góc sâu 0 px", "hộp", ">= 0.5 + SLACK for cx", ">= 0.0 for cx", "bỏ nhầm clip"),
+    ("không có phần nới", "lớn", "SLACK = 1.0 / 64.0", "SLACK = 0.0", "vượt phần nới"),
+    ("f32 không làm tròn", "f32", 'return struct.unpack("<f", struct.pack("<f", v))[0]', "return v", "f32 không cho"),
+    ("chỉ kiểm rò bằng f64", "xa", "got = mask(shape, xs[i], ys[j], f32)", "got = mask(shape, xs[i], ys[j])", "không gặp ca f32"),
+    ("quên chuyển hình trên lưới", "lưới", "return shape[4] == 0.0 and all(", "return False and all(", "bản ghi clip"),
+    ("chuyển cả hình ngoài lưới", "lưới", "all(float(v).is_integer() for v in shape[:4])", "True", "ngoài lưới"),
+    ("chuyển cả hình bo góc", "lưới", "return shape[4] == 0.0 and all(", "return all(", "ngoài lưới"),
+    ("nhân thay vì lấy nhỏ nhất", "lồng", '("min", min(ms))', '("min", math.prod(ms))', "min không tốt hơn"),
+    ("lọc pixel theo mặt nạ", "lồng", BAND, "if min(mask(s, x + 0.5, y + 0.5) for s in shapes) in (0.0, 1.0):", "không xét pixel"),
+    ("damage bỏ qua clip của segment", "damage", "if a is None or a[0] != b[0]:", "if a is None:", "để ảnh cũ"),
+    ("damage bỏ qua segment con", "damage", "if a[2] != b[2]:", "if False:", "để ảnh cũ"),
+    ("dùng lại nhánh không so clip", "damage", "if a and a[0] == place and", "if a and", "để ảnh cũ"),
+    ("thiết kế chỉ so scissor", "damage", 'def stale(frames, identity="tập"', 'def stale(frames, identity="scissor"', "ca lồng cố định để ảnh cũ"),
+    ("thiết kế chỉ so hình trong cùng", "damage", 'def stale(frames, identity="tập"', 'def stale(frames, identity="cuối"', "ca lồng cố định để ảnh cũ"),
+    ("thiết kế xoá bảng mà không vẽ toàn khung", "damage", "reset_forces_full=True", "reset_forces_full=False", "ca xoá bảng cố định để ảnh cũ"),
+    ("đột biến damage bị vô hiệu", "damage", '"cuối": kept[-1:]', '"cuối": kept', "sống"),
+    ("xoá bảng giữa khung", "bảng", "return self.ids.setdefault(kept,", "len(self.ids) >= self.limit and self.ids.clear()\n        return self.ids.setdefault(kept,", "trùng số"),
+    ("ngưỡng cố định", "bảng", "adaptive=True", "adaptive=False", "cảnh tĩnh"),
+    ("ngưỡng lệch một", "bảng", "len(self.ids) >= self.limit or", "len(self.ids) > self.limit + 1 or", "ngưỡng bảng sai"),
+]
+
+
+def load(old=None, new=None):
+    source = MODEL.read_text(encoding="utf-8")
+    if old is not None:
+        if source.count(old) != 1:
+            raise ValueError(f"chuỗi cần đột biến xuất hiện {source.count(old)} lần: {old}")
+        source = source.replace(old, new)
+    module = types.ModuleType("clip_model")
+    module.__file__ = str(MODEL)
+    exec(compile(source, str(MODEL), "exec"), module.__dict__)
+    return module
+
+
+def judge(name, errors, want):
+    """Trả lỗi (hoặc None). `want` rỗng: phải không có lỗi nào."""
+    if want is None:
+        return f"{name}: bản gốc báo lỗi {errors[:2]}" if errors else None
+    return None if any(want in e for e in errors) else f"{name}: SỐNG, lỗi thấy được {errors[:2]}"
+
+
+def run_clean(call):
+    module = load()
+    CALLS[call](module)
+    return judge(f"nền '{call}'", module.ERRORS, "không có pixel mép" if call == "lồng rỗng" else None)
+
+
+def run_mutant(index):
+    name, call, old, new, want = MUTANTS[index]
+    module = load(old, new)
+    CALLS[call](module)
+    return judge(name, module.ERRORS, want)
+
+
+def run_anchors(_):
+    """Đột biến phía tài liệu và phép nhận khai báo."""
+    problems = []
+    plan = load().PLAN.read_text(encoding="utf-8")
+    good = "`DamageTracker::enter` (`damage.rs:484`)"
+    cases = [
+        ("neo lệch một dòng", good.replace("484", "485"), "neo lệch"),
+        ("neo quá cuối tệp", good.replace("484", "999999"), "neo lệch"),
+        ("neo sai kiểu chứa", good.replace("DamageTracker", "Diff"), "neo lệch"),
+        ("neo tới tệp không có", good.replace("damage.rs", "missing.rs"), "neo lệch"),
+        ("neo sai dạng", "(`DamageTracker::enter`, `damage.rs:484`)", "không ở dạng"),
+        ("neo bị xoá", "", "khác dự kiến"),
+    ]
+    if plan.count(good) != 1:
+        return f"kế hoạch không còn đúng một neo {good}"
+    for name, new, want in cases:
+        module = load()
+        module.check_anchors(plan.replace(good, new))
+        problems.append(judge(name, module.ERRORS, want))
+    declares = load().declares
+    for line, name, want in (
+        ("fn enter(", "enter", True),
+        ("    pub(crate) used: u64,", "used", True),
+        ("fn reenter(", "enter", False),
+        ("fn enter_all(", "enter", False),
+        ("// fn enter(", "enter", False),
+        ("self.enter(segment);", "enter", False),
+    ):
+        if declares([line], 1, name) != want:
+            problems.append(f"nhận khai báo sai: {line!r}")
+    return "; ".join(p for p in problems if p) or None
+
+
+def run_main(_):
+    """`--write` chỉ ghi khi mọi thứ đạt; `--check` không bao giờ ghi. `report` được thay để chạy nhanh."""
+    problems = []
+    original = load().PLAN.read_bytes()
+    broken = original.replace(b"damage.rs:484", b"damage.rs:485")
+    unblocked = original.replace(b"<!-- gen:model -->", b"")
+    cases = [
+        ("ghi khi mô hình lỗi", original, ["--write"], True, 1, False),
+        ("ghi khi neo lệch", broken, ["--write"], False, 1, False),
+        ("ghi khi thiếu khối", unblocked, ["--write"], False, 1, False),
+        ("so khi khối lệch", original, ["--check"], False, 1, False),
+        ("tham số lạ", original, ["--wirte"], False, 2, False),
+        ("ghi khi đạt", original, ["--write"], False, 0, True),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, content, argv, fails, want_code, want_write in cases:
+            module = load()
+            module.PLAN = Path(tmp) / "WP-CLIP.md"
+            module.PLAN.write_bytes(content)
+
+            def report(module=module, fails=fails):
+                module.need(not fails, "lỗi giả")
+                return "nội dung mới"
+
+            module.report = report
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = module.main(argv)
+            written = module.PLAN.read_bytes() != content
+            if (code, written) != (want_code, want_write):
+                problems.append(f"{name}: thoát {code}, ghi {written}")
+    return "; ".join(problems) or None
+
+
+def run_optimized(_):
+    """Chạy thật cả chương trình đã đột biến bằng `python -O ... --write`: phải thoát 1 và không ghi."""
+    source = MODEL.read_text(encoding="utf-8").replace(*ROUND_BOX)
+    clean = load()
+    source = source.replace(
+        'SRC = HERE.parent.parent / "crates" / "macon-engine" / "src"', f"SRC = Path({str(clean.SRC)!r})"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        model, plan = Path(tmp) / "m" / "model.py", Path(tmp) / "WP-CLIP.md"
+        model.parent.mkdir()
+        model.write_bytes(source.encode("utf-8"))
+        before = clean.PLAN.read_bytes()
+        plan.write_bytes(before)
+        done = subprocess.run([sys.executable, "-O", str(model), "--write"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out = done.stdout.decode("utf-8")
+        if done.returncode != 1 or plan.read_bytes() != before or "mặt nạ khác 0 ngoài hộp ngoài" not in out:
+            return f"python -O: thoát {done.returncode}, ghi {plan.read_bytes() != before}: {out[-300:]}"
+    return None
+
+
+def main():
+    problems = []
+    for path in (MODEL, Path(__file__)):
+        if any(isinstance(node, ast.Assert) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))):
+            problems.append(f"{path.name} dùng assert")
+    # Ca dài nhất vào trước để các tiến trình kết thúc gần nhau.
+    jobs = [(run_optimized, 0), (run_anchors, 0), (run_main, 0)]
+    jobs += [(run_mutant, i) for i in sorted(range(len(MUTANTS)), key=lambda i: MUTANTS[i][1] != "damage")]
+    jobs += [(run_clean, call) for call in CALLS]
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        futures = [pool.submit(job, argument) for job, argument in jobs]
+        problems += [f.result() for f in futures]
+    problems = [p for p in problems if p]
+    for problem in problems:
+        print(f"LỖI: {problem}")
+    print(f"mut_model: {len(MUTANTS)} đột biến mô hình, {len(jobs) - len(MUTANTS)} ca khác: " + ("LỖI" if problems else "OK"))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main())

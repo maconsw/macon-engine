@@ -5,7 +5,7 @@ mép mượt, không tốn target.
 
 Trạng thái: kế hoạch, chờ chủ dự án trả lời mục 9. Chưa viết mã sản phẩm, chưa biên dịch thử. Mã đọc bằng Strix ở `2505922`;
 đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
-sinh; không sửa tay.
+sinh; không sửa tay. `mut_model.py` cùng thư mục kiểm rằng mô hình biết báo lỗi.
 
 Nguồn: `docs/RELEASE_ALPHA_BETA.md` mục 0; ADR 0013 QĐ-7; ADR 0015; ADR 0017 QĐ-8; ADR 0019 QĐ-3, QĐ-8, mục 9;
 `changes/WP-LAYER.md`; `changes/WP-IMG.md`; spike E5.2 (`docs/research/e5-2-clip-spike.md`, chỉ có trên nhánh
@@ -153,7 +153,7 @@ trả phí shader.
 - Nguồn của biến thể sinh lúc tạo pipeline: `clipped_source(wgsl, entry)` biến entry fragment cũ thành hàm thường (WGSL không cho
   gọi entry point) rồi nối `clip.wgsl`. Hàm chịu được cả `\n` lẫn `\r\n`, và test đòi thay đúng một chỗ ở mỗi shader.
 - `clip.wgsl` có hàm khoảng cách tên riêng để không trùng với `rect.wgsl` khi ghép module; test so thân hai hàm.
-- Pipeline không dùng group 0 (`create_rect_pipeline`, `gpu/pipeline.rs:100`) khai `[None, Some(clip)]`. Kiểu của wgpu 31 nhận
+- Pipeline không dùng group 0 như `create_rect_pipeline` (`gpu/pipeline.rs:100`) khai `[None, Some(clip)]`. Kiểu của wgpu 31 nhận
   `Option`, nhưng **chưa chạy thử**. Nếu bị từ chối thì dùng một layout rỗng ở group 0.
 
 ### 3.5 Damage: chỗ dễ sai nhất
@@ -207,15 +207,21 @@ Dừng sau c0 hoặc c1 không để lại API hay hành vi mới.
 
 <!-- gen:model -->
 ```text
-hộp ngoài: 4000 hình, 0 pixel có mặt nạ khác 0 nằm ngoài
+hộp ngoài, hình nhỏ: 4000 hình; ngoài hộp: f64 0 pixel khác 0, f32 lớn nhất 0.0000000
+hộp ngoài, hình tới 2^15 px: 20000 hình; ngoài hộp: f64 0 pixel khác 0, f32 4591 pixel khác 0, lớn nhất 0.0020
+hộp ngoài, ca biên cố định: 2 ca, f64 cho 0, f32 cho 0.0009765625
 bỏ clip thừa: 1555/4000 ca được bỏ, 0 ca bỏ nhầm (mặt nạ tính bằng f32)
-hình tới 2^15 px: 2887/20000 ca được bỏ, 0 bỏ nhầm; sai số f32 của mặt nạ tối đa 0.0014 (phần nới 0.0156)
-hai clip trùng nhau, sai số so diện tích thật: min trung bình 0.018, lớn nhất 0.241; tích trung bình 0.171, lớn nhất 0.278
-hai clip chung cạnh, sai số so diện tích thật: min trung bình 0.020, lớn nhất 0.217; tích trung bình 0.093, lớn nhất 0.272
-hai clip bất kỳ, sai số so diện tích thật: min trung bình 0.019, lớn nhất 0.239; tích trung bình 0.019, lớn nhất 0.192
-damage: 5728 chuỗi khung, 0 ảnh cũ
-đột biến 'chỉ so scissor' như mã hôm nay: 4469 chuỗi để ảnh cũ
-đột biến 'xoá bảng mà không vẽ toàn khung': 165 chuỗi để ảnh cũ
+hình tới 2^15 px: 2887/20000 ca được bỏ, 0 pixel bỏ nhầm; sai số f32 của mặt nạ tối đa 0.0014 (phần nới 0.0156)
+bán kính 0 trên lưới: 2001 hình, 0 pixel khác scissor, 0 bản ghi clip; không có luật chuyển thành scissor: 2001 bản ghi
+hai clip trùng nhau, 1863 pixel mép (555 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.013, lớn nhất 0.218; tích trung bình 0.113, lớn nhất 0.278
+hai clip chung cạnh, 1279 pixel mép (325 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.015, lớn nhất 0.240; tích trung bình 0.081, lớn nhất 0.276
+hai clip bất kỳ, 632 pixel mép (185 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.017, lớn nhất 0.283; tích trung bình 0.014, lớn nhất 0.187
+damage: 11664 cặp khung (đủ), 4000 chuỗi 12 khung (ngẫu nhiên), 3 ca cố định: 0 chuỗi để ảnh cũ
+đột biến 'chỉ so scissor (mã hôm nay)': 2575 chuỗi để ảnh cũ
+đột biến 'chỉ so hình trong cùng': 281 chuỗi để ảnh cũ
+đột biến 'xoá bảng mà không vẽ toàn khung': 13 chuỗi để ảnh cũ
+đột biến 'cấp số lại mỗi khung': 1276 chuỗi để ảnh cũ
+bảng số, cảnh tĩnh 1.100 tập, 10 khung: xoá 0 lần; đột biến 'ngưỡng cố định 1.024': 9 lần
 mép phủ 0,5, 1 hình đục chồng nhau: phủ 0.500, màu bị che lộ 0.000
 mép phủ 0,5, 2 hình đục chồng nhau: phủ 0.750, màu bị che lộ 0.250
 mép phủ 0,5, 3 hình đục chồng nhau: phủ 0.875, màu bị che lộ 0.375
@@ -223,9 +229,16 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 ```
 <!-- /gen -->
 
-- Phần damage là mô hình thu nhỏ (hai hộp, ba bán kính, hai nội dung, bảng ba mục). Nó chứng minh **luật** 3.5, không chứng minh mã
-  Rust. Con số của đột biến chỉ cho thấy phép kiểm bắt được lỗi, không phải tần suất ngoài thực tế.
-- "Diện tích thật" lấy 16×16 mẫu mỗi pixel.
+- Phần damage kiểm luật 3.5 **trên mô hình thu nhỏ và các chuỗi đã xét**; không phải chứng minh, và không nói gì về mã Rust. Mô hình
+  có chín dãy clip ngoài (gồm clip lồng và clip làm hình ngoài thành thừa), ba dãy clip trong, segment lồng một tầng, nhánh dùng
+  lại, 0 đến 2 segment và bảng ba mục. Mọi cặp hai khung của một segment được xét đủ; chuỗi 12 khung là mẫu ngẫu nhiên. Hai ca cố
+  định: chỉ bán kính của hình ngoài đổi mà scissor giữ nguyên; bảng bị xoá rồi cấp lại đúng số cũ cho tập khác. Không có thứ tự
+  vẽ, khoá trùng, hay lớp. Con số của đột biến chỉ cho thấy phép kiểm bắt được lỗi, không phải tần suất ngoài thực tế.
+- "Diện tích thật" lấy 16×16 mẫu mỗi pixel. "Pixel mép" là pixel có tâm cách mép vùng giao dưới √½ px, kể cả khi mặt nạ đoán 0
+  hoặc 1. Ngoài dải đó cả hai cách ghép đều đúng nên không tính vào trung bình.
+- `model.py` kiểm **vị trí** khai báo của các neo mã trong văn bản, không xác minh chữ ký hay hành vi. Neo tới tệp `.md` được in ra
+  là không kiểm.
+- Cần Python 3.8 trở lên. Có bất kỳ lỗi nào thì `--write` thoát 1 và không ghi.
 - Mô hình không có GPU, chữ, hay thứ tự lượt vẽ.
 
 ## 7. Kiểm chứng
