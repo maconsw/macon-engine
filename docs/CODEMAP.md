@@ -704,7 +704,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Context` (`src/runtime/context.rs:38`): `new` L40, `into_commands` L61
   - `Context` (`src/runtime/context.rs:66`): `request_redraw` L68, `proxy` L73, `request_redraw_after` L79, `request_redraw_at` L84, `set_timer_after` L89, `set_timer_at` L94, `cancel_timer` L99, `set_redraw_mode` L104, `resource_stats` L111, `set_budget` L118, `frame_stats` L128, `frame_attempt_id` L136, `set_profile_level` L142, `exit` L147, `draw` L155, `clear` L160, `set_cursor` L165, `set_title` L181, `set_ime_cursor_area` L191, `set_ime_allowed` L221, `set_clipboard_text` L241, `request_clipboard_text` L307, `measure_text` L312, `load_font` L326, `font_by_name` L333, `system_font` L368, `is_monospace` L374, `set_generic` L380, `set_font_config` L386, `text_generation` L415, `register_cache` L514, `unregister_cache` L520, `set_cache_weight` L526, `try_reserve` L531, `release` L536, `report_cache` L541, `cache_quota` L546, `memory_profile` L551, `set_memory_profile` L559, `memory_pressure` L564, `memory_stats` L569
   - `WindowConfig` (`src/runtime/event.rs:55`): `new` L68, `with_title` L78, `with_size` L85, `with_msaa` L105
-  - `PlatformEvent` (`src/runtime/event.rs:356`): `key` L400, `key_with_physical` L434, `with_text` L474
+  - `PlatformEvent` (`src/runtime/event.rs:357`): `key` L401, `key_with_physical` L435, `with_text` L475
   - `FrameOutcome` (`src/runtime/frame.rs:50`): `wants_redraw` L52, `into_failure` L57, `should_report` L62
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:738`): `accept_key` L739, `accept_ime` L743, `key_released` L748, `may_drop_key_text` L755

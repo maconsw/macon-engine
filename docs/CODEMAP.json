@@ -9576,23 +9576,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 356,
+          "line": 357,
           "methods": [
             {
               "class": "production",
-              "line": 400,
+              "line": 401,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 434,
+              "line": 435,
               "name": "key_with_physical",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 474,
+              "line": 475,
               "name": "with_text",
               "vis": "pub"
             }

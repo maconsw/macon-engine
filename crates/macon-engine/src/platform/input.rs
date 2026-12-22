@@ -113,6 +113,10 @@ pub(crate) struct KeyInput<'a> {
 /// NHẤN giả (Windows, X11); chúng không phải phím hay chữ gửi cho app, nên lần nhấn giả và mọi lần lặp thật
 /// sau đó bị bỏ tới khi phím được nhả. Lần nhả (kể cả nhả giả lúc mất focus) luôn được phát, nếu không phím
 /// nhấn trong app sẽ kẹt. Modifier không phụ thuộc vào đây: nó đến từ `ModifiersChanged`.
+///
+/// Phím được so theo phím vật lý. Trên Windows, winit 0.30 báo giả Enter bàn số và cụm mũi tên/Home/End/
+/// PageUp/PageDown/Insert/Delete bằng phím vật lý khác (Enter chính, phím bàn số), nên lần lặp thật của các
+/// phím này không khớp và vẫn được phát.
 #[derive(Debug)]
 pub(crate) struct HeldKeys {
     keys: Vec<WinitPhysical>,
@@ -650,8 +654,8 @@ mod tests {
 
     #[test]
     fn an_unflagged_press_is_a_new_press_where_repeats_are_always_flagged() {
-        // Windows: lần nhả có thể không khớp phím vật lý của lần nhấn giả (Enter bàn số), nên phím còn ghi là
-        // giữ. Lần nhấn mới (`repeat = false`) vẫn phải tới app, và các lần lặp của nó cũng vậy.
+        // Windows: lần nhả có thể không khớp phím vật lý của lần nhấn giả (Enter bàn số, cụm mũi tên/Home/End/
+        // PageUp/PageDown/Insert/Delete), nên phím còn ghi là giữ. Lần nhấn mới (`repeat = false`) vẫn phải tới app, và các lần lặp của nó cũng vậy.
         let mut held = HeldKeys::new(true);
         let enter = KeyCode::Enter;
         assert_eq!(typed(&mut held, enter, DOWN, false, true), "không");
