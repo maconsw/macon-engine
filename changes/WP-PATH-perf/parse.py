@@ -1,10 +1,16 @@
 """Tách số của `changes/WP-PATH-perf/run.sh` (WP-PATH b9) và kết luận theo quy tắc đăng ký trước khi đo
 (`changes/WP-PATH.md` mục 7.1, "Đăng ký b9"). Phần ABBA và kiểm thước đo kế thừa từ `changes/WP-MSAA-perf/parse.py`
 (quy tắc WP-MSAA 7.3: cùng hằng `NOISE`, `LOAD`, `BUDGET`, `MIN_CLEAN`, cùng cách tính `tải_ngoài`, chênh, IQR, kết luận
-hai lượt), với đúng hai chỗ khác, cả hai là sửa theo review chứ không đổi quy tắc 7.3:
+hai lượt). Quy tắc 7.3 không đổi; các chỗ khác bản đó đều là sửa theo review, chỉ siết việc nhận log hay cách tính:
 - b9 fix1: cận trên của dải k = 0 ở `--gauge` là MỞ (`tải_ngoài` < 0,25 như đăng ký; bản chép đọc 0,25 là đạt), xem
   `GAUGE_OPEN_UPPER`;
-- b9 fix2: mọi chế độ đòi dòng `OTHERS_START=0` và `OTHERS_END=0` (7.1 "Máy", `machine_check`), xem dưới.
+- b9 fix2: mọi chế độ đòi dòng `OTHERS_START=0` và `OTHERS_END=0` (7.1 "Máy", `machine_check`), xem dưới;
+- b9 fix3: số học hữu tỉ chính xác (`Fraction`), ảnh chụp phải như máy thật (`check_snapshots`), hai lượt của một kết luận
+  phải là hai lượt đo khác nhau (`distinct_runs`), dòng máy đọc nằm sau bảng;
+- b9 fix5, fix6, fix7, fix8: metadata `KIT_META`, kit của log = kit của parser, log lịch sử, băm đầu vào, xem dưới;
+- b9 fix9 (#176): mỗi lần chạy ABBA phải đủ ba phần overhead, viewports, viewports GpuTimings theo đúng thứ tự
+  [abba.sections], các vòng không lồng nhau [snap.order]; ở `path`, phần probe chỉ sau `PATHM done` [part.order] và số
+  lần lặp phải là chỗ probe dừng được [tess.target], [acount.target]; mỗi log chỉ đọc một lần (`read_log`).
 Thêm `--verdict-one` (lượt `Auto` duy nhất) và phần `--path`, `--path-verdict` (chế độ `path` của `frame_report` cộng
 probe nội bộ của kit), ở cuối tệp.
 
@@ -18,14 +24,14 @@ Dùng:
                                                                                  kết luận hai lượt `path` (5 vòng, 7.1)
   Thêm `--legacy-log NHÃN` vào mọi dạng trên: đọc log LỊCH SỬ (đo trước b9 fix5, không có dòng `KIT_META`); kết quả ghi
   rõ là lịch sử, KHÔNG dùng làm bằng chứng nghiệm thu (mã thoát 3/4, không 0). `--fix1-log` (log `path` của kit b9
-  fix1) chỉ đi cùng `--legacy-log`.
+  fix1) chỉ đi cùng `--legacy-log`. Thêm `--allow-kit-mismatch`: đọc log của kit khác để đối chiếu (mã 5/6, không 0).
 
 Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex): run.sh ghi ở đầu log bench đúng một dòng máy đọc
-`KIT_META meta=1 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
-kit=<băm kit> fr=<SHA-256 của frame_report.rs> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒ PARSE_ERROR, không kết
-luận) và kiểm: mode đúng chế độ, cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`;
+`KIT_META meta=2 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
+kit=<băm kit> fr=<SHA-256 của frame_report.rs> inputs=<băm đầu vào> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒
+PARSE_ERROR, không kết luận) và kiểm: mode đúng chế độ, cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`;
 `path`: `path`), cặp SHA, `rounds` = `--rounds`; hai lượt của một kết luận phải cùng mọi trường (cùng cấu hình, cùng cặp
-SHA, cùng kit, cùng frame_report.rs). Tiêu đề báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
+SHA, cùng kit, cùng frame_report.rs, cùng `inputs`). Tiêu đề báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
 b9 fix6 (mục 5 của QC pathb9-fix5): `kit` phải bằng băm kit của CHÍNH parser này (`own_kit_hash`, các tệp cạnh
 parse.py), để kết luận do đúng parser của kit đã đo; khác ⇒ [meta.kit]: đọc bằng parse.py của cây đo hay của worktree ở
 SHA `tools`. `--allow-kit-mismatch` chỉ đọc để đối chiếu (cảnh báo ra stderr, tiêu đề ghi "KHÁC kit của parser này",
@@ -101,6 +107,7 @@ dùng tiền tố `LEGACY_`, còn chứa `VERDICT=`: mục 4 của QC pathb9-fix
 """
 
 import hashlib
+import io
 import os
 import re
 import statistics
@@ -196,6 +203,24 @@ LAST = re.compile(r"^### FrameReport mức (\w+) \(khung cuối: (.*)\)")
 VP_LAST = re.compile(r"^### viewports M=([0-9]+) \(khung cuối: (.*)\)")
 
 
+def read_log(path):
+    """Byte của log. Trong một lần gọi `main`, mỗi đường dẫn chỉ được đọc MỘT lần (b9 fix9, #176): mọi bước kiểm, định
+    danh và báo cáo dùng cùng một bản, kể cả khi tệp đổi giữa chừng. Ngoài `main` (test gọi thẳng hàm): không giữ lại."""
+    logs = _RUN["logs"]
+    if logs is None or path not in logs:
+        with open(path, "rb") as f:
+            data = f.read()
+        if logs is None:
+            return data
+        logs[path] = data
+    return logs[path]
+
+
+def read_text(path):
+    """Log dưới dạng tệp văn bản (UTF-8, byte sai thành U+FFFD) trên các byte của `read_log`."""
+    return io.TextIOWrapper(io.BytesIO(read_log(path)), encoding="utf-8", errors="replace")
+
+
 def parse(path):
     """Đọc log, kiểm từng dòng. Trả `(runs, frames, orders, snaps, where, clk, spinners)`:
     `runs[(vòng, nhãn, lần)] = {khoá: ms}`, `frames[(vòng, nhãn, lần)] = {mục: dòng khung cuối}`,
@@ -206,9 +231,22 @@ def parse(path):
     cur = None
     part = None
     section = None
+    gpu_rows = []
 
     def fail(n, reason):
         raise DataError(f"{path}:{n}: {reason}")
+
+    def close_run(n):
+        """Hết lần chạy đang đọc (dòng cấu trúc kế tiếp hay hết log): phải đã qua đủ ba phần, phần cuối đủ hàng."""
+        if cur is not None and (part != "vpgpu" or gpu_rows != [f"M={m}" for m in VIEWPORTS]):
+            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]} (dòng {where[cur]['head']}): đầu ra thiếu hay cắt cụt: cần đủ "
+                    f"ba phần overhead, viewports, viewports GpuTimings, phần cuối đủ hàng M={VIEWPORTS} (có "
+                    f"{gpu_rows}) [abba.sections]")
+
+    def header(n, name, before, after):
+        if part != before:
+            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `{name}` lặp lại hay sai chỗ (cần đúng một lần, "
+                    f"{after}) [abba.sections]")
 
     def put(n, key, text):
         if key in runs[cur]:
@@ -239,7 +277,7 @@ def parse(path):
 
     n = 0
     open_round = None
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             if line.startswith("RUN_FAILED"):
                 fail(n, f"lần chạy lỗi: {line.strip()}")
@@ -258,6 +296,7 @@ def parse(path):
                 continue
             m = HEAD.match(line)
             if m:
+                close_run(n)
                 key = (int(m.group(1)), m.group(2), int(m.group(3)))
                 if key in runs:
                     fail(n, f"vòng {key[0]}: nhãn trùng {key[1]} {key[2]} (đã có ở dòng {where[key]['head']})")
@@ -268,10 +307,11 @@ def parse(path):
                     fail(n, f"vòng {key[0]}: thứ tự {m.group(4)} khác thứ tự {order} ở dòng {first}")
                 cur = key
                 runs[key], frames[key], where[key] = {}, {}, {"head": n}
-                part, section = "overhead", None
+                part, section, gpu_rows = None, None, []
                 continue
             m = SPIN_LINE.match(line)
             if m:
+                close_run(n)
                 r = int(m.group(1))
                 if r in spinners:
                     fail(n, f"vòng {r}: dòng spinners lặp lại (dòng {spinners[r][1]})")
@@ -281,6 +321,7 @@ def parse(path):
                 cur = None
                 continue
             if SNAP_PREFIX.match(line):
+                close_run(n)
                 m = SNAP_LINE.match(line)
                 r = int(SNAP_PREFIX.match(line).group(1))
                 if not m:
@@ -296,41 +337,47 @@ def parse(path):
                     fail(n, f"vòng {r}: dòng {kind} lặp lại (dòng {seen[kind].line})")
                 if kind == "done" and "start" not in seen:
                     fail(n, f"vòng {r}: dòng done trước dòng start")
+                if kind == "start" and open_round is not None:
+                    fail(n, f"vòng {r} bắt đầu khi vòng {open_round} chưa có dòng done [snap.order]")
                 seen[kind] = Snap(load, uptime, cpu, tree, n)
                 open_round = r if kind == "start" else None
                 cur = None
                 continue
             if line.startswith("=== ") or line.startswith("== "):
+                close_run(n)
                 cur = None
                 continue
             if cur is None:
                 continue
             # Ba phần của một lần chạy theo đúng thứ tự overhead → viewports → viewports GpuTimings, mỗi phần một lần
-            # (b9 fix3: đột biến hoá tìm ra dòng đầu phần nhân đôi vẫn được nhận) [abba.sections].
+            # (b9 fix3: đột biến hoá tìm ra dòng đầu phần nhân đôi vẫn được nhận; b9 fix9, #176: phần overhead cũng phải
+            # có dòng đầu phần, và `close_run` đòi đủ ba phần khi hết lần chạy) [abba.sections].
+            if line.startswith("## overhead:"):
+                header(n, "overhead", None, "ngay sau dòng đầu lần chạy")
+                part = "overhead"
+                continue
             if line.startswith("## viewports, mức GpuTimings"):
-                if part != "vp":
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `viewports, mức GpuTimings` lặp lại "
-                            f"hay sai chỗ (cần đúng một lần, sau phần viewports) [abba.sections]")
+                header(n, "viewports, mức GpuTimings", "vp", "sau phần viewports")
                 part = "vpgpu"
                 continue
             if line.startswith("## viewports:"):
-                if part != "overhead":
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng đầu phần `viewports` lặp lại hay sai chỗ (cần "
-                            f"đúng một lần, sau phần overhead) [abba.sections]")
+                header(n, "viewports", "overhead", "sau phần overhead")
                 part, section = "vp", None
                 continue
             m = LAST.match(line)
             if m:
                 section = m.group(1)
                 if part != "overhead" or section not in LEVELS:
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ: {line.strip()}")
+                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ hay ngoài phần overhead: "
+                            f"{line.strip()} [abba.sections]")
                 frame(n, section, m.group(2))
                 continue
             m = VP_LAST.match(line)
             if m:
                 item = f"M{m.group(1)}"
                 if part != "vp" or item not in FRAMES:
-                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ: {line.strip()}")
+                    fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: dòng khung cuối lạ hay ngoài phần viewports: "
+                            f"{line.strip()} [abba.sections]")
                 frame(n, item, m.group(2))
                 continue
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -346,6 +393,9 @@ def parse(path):
                 put(n, f"vp:render:{item}", cells[1])
                 put(n, f"vp:render95:{item}", cells[2])
                 put(n, f"vp:encode:{item}", cells[5])
+            elif part == "vpgpu" and cells and cells[0].startswith("M="):
+                gpu_rows.append(cells[0])
+    close_run(n)
     where["eof"] = n
     return runs, frames, orders, snaps, where, clk, spinners
 
@@ -652,8 +702,8 @@ META_RULES = {
                     "--legacy-log, kết quả không dùng nghiệm thu",
     "meta.lines": "đúng một dòng KIT_META, đứng trước mọi dòng cấu trúc (OTHERS_*, CLK_TCK, spinners, ảnh chụp, đầu lần "
                   "chạy hay phần)",
-    "meta.fields": "đúng tập trường meta, mode, config, a, b, tools, kit, fr, rounds, mỗi trường một lần, đúng miền (meta "
-                   "= 1; SHA 40 chữ số hex thường; kit, fr 64 chữ số hex thường; rounds nguyên dương viết chuẩn)",
+    "meta.fields": "đúng tập trường meta, mode, config, a, b, tools, kit, fr, inputs, rounds, mỗi trường một lần, đúng miền "
+                   "(meta = 2, từ b9 fix8; SHA 40 chữ số hex thường; kit, fr, inputs 64 chữ số hex thường; rounds nguyên dương viết chuẩn)",
     "meta.mode": "mode của log = chế độ của parser (abba: báo cáo, --verdict, --verdict-one; gauge; path)",
     "meta.config": "cấu hình hợp với mode và với kết luận: --verdict Off, --verdict-one Auto, --gauge Off, path path",
     "meta.commits": "abba, gauge: b là SHA và a ≠ b; path: b = -",
@@ -661,12 +711,14 @@ META_RULES = {
     "meta.kit": "kit của log = kit của chính parser này (băm `KIT_FILES` cạnh parse.py, như `kit_meta` của run.sh); khác "
                 "⇒ từ chối; --allow-kit-mismatch chỉ đọc để đối chiếu (cảnh báo, EVIDENCE=kit-mismatch, dòng máy đọc "
                 "`KIT-MISMATCH ` không có `=`, mã 5/6, không bao giờ 0)",
-    "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, frame_report.rs, số vòng",
+    "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, frame_report.rs, đầu vào "
+                 "thật của nhị phân (inputs), số vòng",
     "meta.legacy": "--legacy-log chỉ cho log KHÔNG có KIT_META",
 }
-META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "rounds"]
+META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "inputs", "rounds"]
 # Tệp của kit tính vào băm kit, đúng thứ tự `KIT_FILES` của run.sh (test_parse.py so hai danh sách).
-KIT_FILES = ["parse.py", "prepare.sh", "probe_frame.rs", "probe_tess.rs", "run.sh", "test_parse.py", "test_property.py"]
+KIT_FILES = ["inputs.py", "parse.py", "prepare.sh", "probe_frame.rs", "probe_tess.rs", "run.sh", "test_inputs.py",
+             "test_parse.py", "test_property.py"]
 META_MODES = {"abba": ("Off", "Auto"), "gauge": ("Off",), "path": ("path",)}
 SHA_HEX = re.compile(r"[0-9a-f]{40}")
 KIT_HEX = re.compile(r"[0-9a-f]{64}")
@@ -674,8 +726,9 @@ KIT_HEX = re.compile(r"[0-9a-f]{64}")
 ROUNDS_TEXT = re.compile(r"[1-9][0-9]*")
 LEGACY_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 # Trạng thái của một lần gọi `main` (đặt và trả lại trong `main`): nhãn `--legacy-log` hay None; có `--allow-kit-mismatch`
-# không; các log có kit khác kit của parser (chỉ khi được cho phép).
-_RUN = {"legacy": None, "allow_kit": False, "kit_mismatch": []}
+# không; các log có kit khác kit của parser (chỉ khi được cho phép); byte của các log đã đọc (`read_log`), None ngoài
+# `main`.
+_RUN = {"legacy": None, "allow_kit": False, "kit_mismatch": [], "logs": None}
 # Mã thoát của lượt lịch sử = mã gốc (0, 1) + 3 (b9 fix6).
 LEGACY_EXIT = 3
 # Mã thoát khi kit của log khác kit của parser (`--allow-kit-mismatch`) = mã gốc (0, 1) + 5 (b9 fix7).
@@ -685,7 +738,7 @@ KIT_MISMATCH_EXIT = 5
 def _meta_value(name, text):
     """Miền của một trường KIT_META. Sai ⇒ `ValueError`."""
     if name == "meta":
-        ok = text == "1"
+        ok = text == "2"
     elif name == "mode":
         ok = text in META_MODES
     elif name == "config":
@@ -694,7 +747,7 @@ def _meta_value(name, text):
         ok = bool(SHA_HEX.fullmatch(text))
     elif name == "b":
         ok = text == "-" or bool(SHA_HEX.fullmatch(text))
-    elif name in ("kit", "fr"):
+    elif name in ("kit", "fr", "inputs"):
         ok = bool(KIT_HEX.fullmatch(text))
     else:  # rounds
         ok = bool(ROUNDS_TEXT.fullmatch(text))
@@ -712,7 +765,7 @@ def read_meta(path):
     """Dòng KIT_META của log: `(trường → chữ, số dòng)`, hay None khi log không có dòng nào bắt đầu bằng `KIT_META`.
     Sai dạng, lặp, đứng sau dòng cấu trúc ⇒ `DataError` [meta.lines] / [meta.fields]."""
     found, first = [], None
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             if line.startswith("KIT_META"):
                 found.append((n, line.rstrip()))
@@ -816,7 +869,8 @@ def same_meta(paths, metas):
         if diff:
             parts = ", ".join(f"{k} {metas[0][k]} ≠ {meta[k]}" for k in diff)
             raise DataError(f"{path}:{meta['line']}: metadata khác lượt 1 ({paths[0]}): {parts}; hai lượt của một kết "
-                            f"luận phải cùng cấu hình, cùng cặp SHA, cùng kit [meta.same]")
+                            f"luận phải cùng cấu hình, cùng cặp SHA, cùng kit, cùng đầu vào (khác `inputs`: so các dòng KIT_INPUT "
+                            f"trong hai đầu ra của run.sh) [meta.same]")
 
 
 def meta_text(meta):
@@ -830,7 +884,7 @@ def meta_text(meta):
            f"(KHÁC kit của parser này `{own}`: cho qua vì --allow-kit-mismatch, KHÔNG phải kết luận của kit đã đo)")
     return (f"Metadata (`KIT_META`): MODE `{meta['mode']}`, cấu hình `{meta['config']}`, A `{meta['a']}`, B {b}, "
             f"công cụ `{meta['tools']}`, kit `{meta['kit']}` {kit}, frame_report.rs `{meta['fr']}`, "
-            f"{meta['rounds']} vòng.")
+            f"đầu vào `{meta['inputs']}`, {meta['rounds']} vòng.")
 
 
 def config_name(meta):
@@ -987,8 +1041,7 @@ def distinct_runs(paths, path_mode=False, fix1=False):
     lượt kia, thành "hai lượt"). Sai ⇒ `DataError` [run.distinct]."""
     seen = []
     for path in paths:
-        with open(path, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
+        digest = hashlib.sha256(read_log(path)).hexdigest()
         snaps = parse_path(path, SCHEMA_FIX1 if fix1 else SCHEMA)[1] if path_mode else parse(path)[3]
         keys = snapshot_keys(snaps)
         for other, other_digest, other_keys in seen:
@@ -1121,6 +1174,7 @@ def verdict_one_report(path, rounds_wanted):
 # lẫn đầu ra đầy đủ của run.sh (dòng khác bị bỏ qua). Mỗi nhóm dòng có trạng thái kết thúc riêng (`PART_GROUPS`, b9 fix3):
 # PATHM chỉ trước `PATHM done`; `tess`, `acount` chỉ trước `PROBE end tess`; `hitv`, `ip9`, `ip9sum` chỉ giữa `PROBE end
 # tess` và `PROBE end frame`; dòng kết thúc đúng phần, đúng thứ tự, một lần [probe.order].
+# Phần probe chỉ bắt đầu sau `PATHM done` của cùng vòng [part.order] (b9 fix9, #176).
 #
 # Ba loại kết quả của một ô ràng buộc, tách rõ (mã ô trong ngoặc vuông ở cuối mỗi thông báo, `CROSS_RULES`):
 # - E, log sai: PARSE_ERROR, mã 2, không in kết luận. Gồm: thiếu vòng, phần, dòng kết thúc hay dòng của một khoá; trường
@@ -1145,8 +1199,8 @@ def verdict_one_report(path, rounds_wanted):
 # | `reject` | scenario: B4; round, paths, frames: uint; encode/render_p50_ns: uint hay `-`; errors, budget_errors, dropped: uint | budget_errors ≤ errors ≤ frames [reject.errors]; dropped ≤ frames · paths [reject.dropped] | (paths, frames, errors, budget_errors, dropped) giống mọi vòng [reject.det, D] | paths = 10 [reject.paths]; frames = 60 |
 # | `bframe` | scenario: B1..B3; scale: real > 0; burst, frame: uint; frame_ns, encode_ns, upload_ns: uint hay `-`; deferred, dropped, instance_bytes: uint; outcome: chữ (chỉ báo) | deferred ≤ paths, dropped ≤ paths [bframe.counts] | có `bsum` cùng (kịch bản, đợt) [bframe.burst]; khung 1..N liền, N = `frames` của `bsum`, khung N hết hoãn, khung trước còn hoãn [bframe.frames]; Σdeferred, Σdropped của đợt 1 giống mọi vòng [bframe.det, D] | scale = `BURST_SCALES` (B3 = 2) [bframe.scale] |
 # | `bsum` | scenario: B1..B3; burst, paths, frames, app_requested: uint | — | burst ∈ {0, 1}; (frames, app_requested) đợt 1 giống mọi vòng [bsum.det, D] | paths = `BURSTS` [bsum.paths] |
-# | `tess` | case: enum `TESS_CASES`; segments: uint > 0; scale, tol: real > 0; result: ok/err; verts, indices: uint hay `-`; reps, ns_max: uint > 0; ns_median: real > 0 (trung bình hai phần tử giữa khi số lần chẵn, b9 fix2); units: uint; u_full: uint hay `-` | ok ⇔ verts, indices là số, > 0, indices chia hết cho 3; err ⇔ cả hai `-` [tess.result]; ok ⇒ u_full = units ≤ `U_PATH`; err ⇒ units ≤ `U_PATH` và u_full `-` hay > `U_PATH` [tess.units]; reps 3..30 [tess.reps]; ns_max ≥ ns_median [tess.ns]; reps lẻ ⇒ ns_median nguyên, chẵn ⇒ bội 0,5 [tess.median] | (segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng [tess.det, D] | scale = hậu tố tên ca [tess.scale]; segments = `tess_segments(ca)` [tess.segments] |
-# | `acount` ok | case: enum; steps, reps, ns_median > 0; activity, weight: uint; ns_per_step: real ≥ 0 | ns_per_step = ns_median/steps ± 0,006 [acount.ns_per_step]; reps 3..30 [acount.reps]; reps lẻ ⇒ ns_median nguyên, chẵn ⇒ bội 0,5 [acount.median] | (result, steps, activity) giống mọi vòng [acount.det, D] | weight = 170 [acount.weight] |
+# | `tess` | case: enum `TESS_CASES`; segments: uint > 0; scale, tol: real > 0; result: ok/err; verts, indices: uint hay `-`; reps, ns_max: uint > 0; ns_median: real > 0 (trung bình hai phần tử giữa khi số lần chẵn, b9 fix2); units: uint; u_full: uint hay `-` | ok ⇔ verts, indices là số, > 0, indices chia hết cho 3; err ⇔ cả hai `-` [tess.result]; ok ⇒ u_full = units ≤ `U_PATH`; err ⇒ units ≤ `U_PATH` và u_full `-` hay > `U_PATH` [tess.units]; reps 3..30 [tess.reps]; ns_max ≥ ns_median [tess.ns]; reps lẻ ⇒ ns_median nguyên, chẵn ⇒ bội 0,5 [tess.median]; reps khớp điều kiện dừng `TARGET_NS` của probe [tess.target] | (segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng [tess.det, D] | scale = hậu tố tên ca [tess.scale]; segments = `tess_segments(ca)` [tess.segments] |
+# | `acount` ok | case: enum; steps, reps, ns_median > 0; activity, weight: uint; ns_per_step: real ≥ 0 | ns_per_step = ns_median/steps ± 0,006 [acount.ns_per_step]; reps 3..30 [acount.reps]; reps lẻ ⇒ ns_median nguyên, chẵn ⇒ bội 0,5 [acount.median]; reps không quá điều kiện dừng [acount.target] | (result, steps, activity) giống mọi vòng [acount.det, D] | weight = 170 [acount.weight] |
 # | `acount` err | case; reason: chữ | — | như trên | khoá không có số ⇒ CHƯA ĐỦ |
 # | `hitv` | scene: H1..H3; paths: uint > 0; verts, indices, hits, misses, culled, dropped, bytes, instance_bytes: uint; closed_verts: uint hay `-` | bytes = 12V+4I+32P [hitv.bytes]; indices chia hết cho 3, V = 0 ⇔ I = 0 [hitv.mesh]; hits = paths, misses = culled = dropped = 0 [hitv.cache, I]; closed_verts là số ⇒ = V [hitv.v_closed, I]; instance_bytes = bytes [hit.bytes, I] | cả dòng giống mọi vòng [hitv.det, D] | paths = `HIT_PATHS` [hitv.paths]; closed_verts = `HIT_CLOSED` [hitv.closed] |
 # | `ip9` | scenario: B1..B4; frame: uint > 0; units, bound, deferred, misses, hits: uint; result: ok/budget | hits + misses ≤ paths, deferred ≤ misses [ip9.counts] | khung 1..N liền, N = `frames` của `ip9sum` ≤ 1.000, khung N hết hoãn, khung trước còn hoãn [ip9.frames]; bound = `bound` tóm tắt [ip9.bound_line]; chuỗi (units, deferred, misses, hits, result) giống mọi vòng [ip9.det, D] | result = ok, B4 ok hay budget [ip9.result] |
@@ -1187,6 +1241,7 @@ PATH_FRAMES = 60  # `frame_report path --frames 60` (7.1)
 PATH_ROUNDS = 5  # `MODE=path`: 5 vòng (7.1)
 IP9_MAX_FRAMES = 1_000  # probe_frame.rs `IP9_MAX_FRAMES`
 TESS_REPS = (3, 30)  # probe_tess.rs `MIN_REPS`, `MAX_REPS`
+TARGET_NS = 200_000_000  # probe_tess.rs `TARGET_NS`: lặp tới khi tổng ≥ 0,2 s (hay đủ `MAX_REPS` lần)
 HIT_SCENES = ["H1", "H2", "H3"]
 HIT_ALL = ["base"] + HIT_SCENES
 # 7.1: H1 = nền + 100 đa giác lồi 64 đỉnh (V = 6.400), H2 = nền + một đa giác 10.000 đỉnh, H3 = nền + một nét (V không có
@@ -1220,6 +1275,7 @@ CROSS_RULES = {
     "run.others_lines": ("E", "đúng một OTHERS_START trước vòng đầu và một OTHERS_END sau vòng cuối, giá trị uint"),
     "run.others_zero": ("E", "OTHERS_START = OTHERS_END = 0 (7.1 Máy), không thì lượt không dùng"),
     "run.skipped": ("E", "không dòng SKIPPED nào trong một vòng (không adapter là không đo)"),
+    "part.order": ("E", "mỗi vòng: phần frame_report, `PATHM done`, rồi mới tới phần probe (thứ tự của run.sh, #176)"),
     "probe.order": ("E", "dòng dữ liệu trong đúng nhóm: PATHM trước `PATHM done`; tess, acount trước `PROBE end tess`; "
                          "hitv, ip9, ip9sum sau `PROBE end tess`, trước `PROBE end frame`; dòng kết thúc đúng phần, đúng "
                          "thứ tự, một lần"),
@@ -1268,7 +1324,10 @@ CROSS_RULES = {
     "tess.median": ("E", "reps lẻ ⇒ ns_median nguyên; reps chẵn ⇒ 2·ns_median nguyên (trung vị probe, b9 fix3)"),
     "tess.det": ("D", "(segments, scale, tol, result, verts, indices, units, u_full) giống mọi vòng"),
     "acount.weight": ("E", "weight = 170"),
+    "tess.target": ("E", "reps khớp điều kiện dừng của probe (tổng ≥ TARGET_NS hay đủ 30 lần): reps < 30 ⇒ tổng lớn nhất có "
+                         "thể từ ns_median, ns_max ≥ TARGET_NS; reps > 3 ⇒ tổng nhỏ nhất của reps − 1 lần đầu < TARGET_NS"),
     "acount.reps": ("E", "reps 3..30"),
+    "acount.target": ("E", "như [tess.target], chỉ chiều reps > 3 (dòng acount không có ns_max)"),
     "acount.median": ("E", "reps lẻ ⇒ ns_median nguyên; reps chẵn ⇒ 2·ns_median nguyên (trung vị probe, b9 fix3)"),
     "acount.ns_per_step": ("E", "ns_per_step = ns_median/steps ± 0,006"),
     "acount.det": ("D", "(result, steps, activity) giống mọi vòng"),
@@ -1438,7 +1497,7 @@ def machine_check(path, snaps):
     bench (b9 fix2); log bench tách từ lượt cũ không có chúng: đọc đầu ra đầy đủ của run.sh của lượt đó, nơi hai dòng
     đã in. Sai ⇒ `DataError` (lượt không dùng)."""
     found = {"START": [], "END": []}
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             m = OTHERS_LINE.match(line)
             if m:
@@ -1478,7 +1537,7 @@ def parse_path(path, schemas=SCHEMA):
     def fail(n, reason):
         raise DataError(f"{path}:{n}: {reason}")
 
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             if line.startswith("RUN_FAILED") or line.startswith("RUN_TIMEOUT"):
                 fail(n, f"lần chạy lỗi: {line.strip()}")
@@ -1521,6 +1580,9 @@ def parse_path(path, schemas=SCHEMA):
                 data = rounds.setdefault(r, new_round())
                 if part in data["parts"]:
                     fail(n, f"vòng {r}: phần {part} lặp lại")
+                if part == "probe" and "done" not in data["flags"]:
+                    fail(n, f"vòng {r}: phần probe bắt đầu khi phần frame_report chưa có dòng `PATHM done` (run.sh chạy "
+                            f"frame_report xong rồi mới chạy probe) [part.order]")
                 data["parts"][part] = n
                 continue
             m = END_LINE.match(line) or KV.match(line)
@@ -1570,6 +1632,25 @@ def median_fits_reps(f):
     nguyên): reps lẻ ⇒ ns_median nguyên; reps chẵn ⇒ 2·ns_median nguyên (b9 fix3, mục 8 của Codex pathb9-r3)."""
     m = Fraction(f["ns_median"])
     return (m.denominator == 1) if f["reps"] % 2 else ((2 * m).denominator == 1)
+
+
+def stop_rule_problem(reps, median, ns_max=None):
+    """Số lần lặp có thể là chỗ dừng của probe không (`repeat` của probe_tess.rs: ít nhất 3 lần, dừng khi tổng ≥
+    `TARGET_NS` hay đủ 30 lần; b9 fix9, #176). Chỉ biết trung vị và lần chậm nhất, nên xét cận của tổng:
+    - reps < 30 ⇒ đã đạt đích: ⌊reps/2⌋ + 1 lần ≤ trung vị (reps chẵn: hai phần tử giữa có tổng 2 · trung vị), các lần còn
+      lại ≤ ns_max; cận trên này (≤ reps · ns_max) phải ≥ `TARGET_NS`;
+    - reps > 3 ⇒ reps − 1 lần đầu chưa đạt đích: ít nhất ⌊(reps − 1)/2⌋ trong số đó ≥ trung vị (đúng cả với trung vị "phần tử
+      giữa trên" của probe fix1).
+    Trả lý do, hay None."""
+    if ns_max is not None and reps < TESS_REPS[1]:
+        most = (reps // 2 + 1) * median + ((reps - 1) // 2) * ns_max
+        if most < TARGET_NS:
+            return f"dừng ở lần {reps} nhưng tổng nhiều nhất {num(most, '.1f')} ns < {TARGET_NS}"
+    if reps > TESS_REPS[0]:
+        least = ((reps - 1) // 2) * median
+        if least >= TARGET_NS:
+            return f"lặp tới lần {reps} dù {reps - 1} lần đầu đã ≥ {num(least, '.1f')} ns ≥ {TARGET_NS}"
+    return None
 
 
 def _frames_of(path, rows, label, want_frames, rule, max_frames=None):
@@ -1768,6 +1849,10 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
             if not median_fits_reps(f):
                 raise DataError(f"{at}: ns_median={num(f['ns_median'], 'f')} không là trung vị của {f['reps']} lần đo ns "
                                 f"nguyên (lẻ ⇒ nguyên, chẵn ⇒ bội 0,5) [tess.median]")
+            why = stop_rule_problem(f["reps"], f["ns_median"], f["ns_max"])
+            if why:
+                raise DataError(f"{at}: probe không thể {why} (ns_median={num(f['ns_median'], 'f')}, ns_max={f['ns_max']}) "
+                                f"[tess.target]")
             if f["scale"] != tess_scale(c):
                 raise DataError(f"{at}: scale={float(f['scale']):g} khác hậu tố tên ca (scale {float(tess_scale(c)):g}) "
                                 f"[tess.scale]")
@@ -1804,6 +1889,9 @@ def validate_path(path, rounds_wanted, rounds, snaps, clk, eof, check_order=True
                     raise DataError(f"{path}:{n}: vòng {r}: acount {c} ns_median={num(f['ns_median'], 'f')} không là "
                                     f"trung vị của {f['reps']} lần đo ns nguyên (lẻ ⇒ nguyên, chẵn ⇒ bội 0,5) "
                                     f"[acount.median]")
+                why = stop_rule_problem(f["reps"], f["ns_median"])
+                if why:
+                    raise DataError(f"{path}:{n}: vòng {r}: acount {c}: probe không thể {why} [acount.target]")
                 if abs(f["ns_per_step"] - f["ns_median"] / f["steps"]) > Q(0.006):
                     raise DataError(f"{path}:{n}: vòng {r}: acount {c} ns_per_step={float(f['ns_per_step'])} khác "
                                     f"ns_median/steps = {num(f['ns_median'] / f['steps'], '.4f')} [acount.ns_per_step]")
@@ -2344,7 +2432,7 @@ def main(argv):
     if fix1 and (rest[:1] not in (["--path"], ["--path-verdict"]) or legacy is None):
         print(usage, file=sys.stderr)
         return 2
-    _RUN.update(legacy=legacy, allow_kit=allow_kit, kit_mismatch=[])
+    _RUN.update(legacy=legacy, allow_kit=allow_kit, kit_mismatch=[], logs={})
     try:
         if legacy is not None:
             print(f"**LỊCH SỬ, KHÔNG CÓ METADATA** (`--legacy-log {legacy}`): log đo trước b9 fix5, không có dòng "
@@ -2371,7 +2459,7 @@ def main(argv):
                                             for _, k in _RUN["kit_mismatch"]) + "\n```")
         return code
     finally:
-        _RUN.update(legacy=None, allow_kit=False, kit_mismatch=[])
+        _RUN.update(legacy=None, allow_kit=False, kit_mismatch=[], logs=None)
 
 
 def _dispatch(rest, rounds_wanted, rows, fix1, usage):

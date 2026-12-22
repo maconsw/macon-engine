@@ -14,9 +14,9 @@
 # Chế độ:
 #   MODE=abba (mặc định): ROUNDS vòng (mặc định 24), 6 lần mỗi vòng: vòng chẵn A B B A, vòng lẻ B A A B, hai lần A2
 #     chèn đối xứng, vị trí xoay theo k = (vòng / 2) mod 3 (như RT1). Mỗi lần: `frame_report overhead --software
-#     --rounds 2` rồi `frame_report viewports --software --rounds 2`, taskset 4 lõi cuối, LP_NUM_THREADS=4.
+#     --rounds 2` rồi `frame_report viewports --software --rounds 2`, taskset 4 lõi cuối trong các CPU được phép (affinity), LP_NUM_THREADS=4.
 #   MODE=gauge: kiểm thước đo (WP-MSAA 7.3). ROUNDS vòng (mặc định 6) cùng lịch và cùng bench; vòng i có
-#     k = (0 1 2 2 1 0)[i mod 6] tiến trình bận một lõi, ghim lõi 0..k-1, ngoài lõi của bench, chạy suốt vòng.
+#     k = (0 1 2 2 1 0)[i mod 6] tiến trình bận một lõi, ghim k lõi đầu trong các CPU được phép, ngoài lõi của bench, chạy suốt vòng.
 #   MODE=path: ROUNDS vòng (mặc định 5), mỗi vòng i `frame_report path --software --rounds 1 --first-round i --frames 60`
 #     rồi bản test `perf_probe --nocapture --test-threads=1 --skip kit_` (MACON_REQUIRE_GPU=1), cùng taskset và
 #     LP_NUM_THREADS.
@@ -30,13 +30,17 @@
 # (`OTHERS_END`, sau vòng cuối) ghi vào log bench, mỗi dòng đúng một lần; khác 0 ⇒ lượt chạy XONG nhưng KHÔNG dùng được:
 # dòng `RUN_ELIGIBLE=0 ...`, mã 10, không gọi parser. Chạy xong và dùng được là hai điều tách rời: `BENCH_RC=0` là chạy
 # xong, `RUN_ELIGIBLE=1` là dùng được; parser cũng tự kiểm hai dòng này (`machine_check`).
-# Metadata (b9 fix5, mục chặn 2 của Codex): dòng ĐẦU TIÊN của log bench là `KIT_META meta=1 mode=.. config=.. a=..
-# b=.. tools=.. kit=.. fr=.. rounds=..` (hàm `kit_meta`): MODE, cấu hình của cây (.bench/config), SHA đầy đủ của A, B
+# Metadata (b9 fix5, mục chặn 2 của Codex): dòng ĐẦU TIÊN của log bench là `KIT_META meta=2 mode=.. config=.. a=..
+# b=.. tools=.. kit=.. fr=.. inputs=.. rounds=..` (hàm `kit_meta`): MODE, cấu hình của cây (.bench/config), SHA đầy đủ của A, B
 # (`-` ở cây path) và công cụ (.bench/commits), băm kit (`KIT_FILES` của changes/WP-PATH-perf trong cây), SHA-256 của
 # frame_report.rs của gốc cây (b9 fix6), số vòng. parser đòi dòng này ở mọi chế độ, kiểm cấu hình theo kết luận, kiểm
 # `kit` bằng băm kit của chính nó (b9 fix6) và so hai lượt; log thiếu nó chỉ đọc được như lịch sử (`--legacy-log`), không
 # dùng nghiệm thu.
-# Mã thoát: 3 dựng lỗi, nhị phân không chứng minh được cây hay không dựng được KIT_META; 7 một lần chạy bench lỗi hay quá
+# Đầu vào (b9 fix8, `inputs.py`): trước khi dựng, cây phải đúng từng byte với `.bench/manifest`; sau khi dựng, bảng
+# `KIT_INPUT` liệt kê mọi tệp mà dep-info của đúng nhị phân được đo nêu, cộng cấu hình dựng và rustc; băm của bảng là
+# `inputs=` của KIT_META. `INPUTS_ONLY=1`: dựng, in bảng và dòng KIT_META rồi thoát 0, KHÔNG đo (kiểm kit).
+# Mã thoát: 3 dựng lỗi, đầu vào sai (`INPUTS_FAILED`), nhị phân không chứng minh được cây hay không dựng được KIT_META;
+# 7 một lần chạy bench lỗi hay quá
 # hạn; 10 lượt không dùng được (7.1 Máy); 8 parser báo dữ liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau (1); 9 thước
 # đo không đạt (MODE=gauge); còn lại mã của lệnh lỗi qua `set -e`. 0 khi đo xong, dùng được VÀ parser trả 0 (`RUN_DONE`).
 #
@@ -94,15 +98,16 @@ bench() {
 
 # Bảng tiến trình từ /proc (b9 fix3, mục 6, 7 của Codex pathb9-r3), mỗi tiến trình một dòng, cột cách nhau bằng tab:
 # pid, ppid, tuổi (s), tên chương trình (`/proc/<pid>/comm`, ký tự ngoài [A-Za-z0-9._+-] thành `_`), đối số thật
-# (`/proc/<pid>/cmdline`, NUL thành dấu cách). Chỉ builtin của bash (không fork mỗi tiến trình); tiến trình biến mất
+# (`/proc/<pid>/cmdline`; b9 fix9, #176: các đối số cách nhau bằng byte US 0x1f, nên đối số có dấu cách vẫn là một đối
+# số; tab, xuống dòng, US nằm trong đối số thành dấu cách). $1: thư mục thay cho /proc (test). Chỉ builtin của bash (không fork mỗi tiến trình); tiến trình biến mất
 # giữa chừng bị bỏ qua.
 proc_records() {
-  local d pid comm stat start up rest clk args argv
+  local root=${1:-/proc} d pid comm stat start up rest clk args argv
   clk=$(getconf CLK_TCK)
-  read -r up rest < /proc/uptime
+  read -r up rest < "$root/uptime"
   up=${up%.*}
-  for d in /proc/[0-9]*; do
-    pid=${d#/proc/}
+  for d in "$root"/[0-9]*; do
+    pid=${d##*/}
     { read -r comm < "$d/comm" && read -r stat < "$d/stat"; } 2>/dev/null || continue
     comm=${comm//[^A-Za-z0-9._+-]/_}
     stat=${stat##*) }
@@ -110,16 +115,17 @@ proc_records() {
     start=${20}
     argv=()
     mapfile -d '' -t argv < "$d/cmdline" 2>/dev/null || true
-    args="${argv[*]}"
-    args=${args//[$'\t\n']/ }
+    argv=("${argv[@]//[$'\t\n\037']/ }")
+    args=$(IFS=$'\037'; printf "%s" "${argv[*]}")
     printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$2" "$((up - start / clk))" "$comm" "$args"
   done
 }
 
 # 7.1 "Máy": tiến trình khác trong bảng `proc_records` ở stdin, phân loại theo TÊN chương trình và đối số thật (không
-# khớp chuỗi trên cả dòng lệnh): `cargo` với lệnh con build|test|run|check|clippy|doc (bỏ qua `+toolchain` và cờ),
+# khớp chuỗi trên cả dòng lệnh): `cargo` với lệnh con build|test|run|check|clippy|doc|bench hay bí danh b|t|r|c|d (bỏ qua
+# `+toolchain`, cờ, và giá trị rời của `--color`, `--config`, `-C`, `-Z`; b9 fix9),
 # `rustc`, `frame_report`, bản test của engine (`macon_engine-*`) chạy với đối số `perf_probe`, `measure.sh`, `bisect.sh`
-# (chạy thẳng hay qua bash/sh/dash, không tính `-c`). Loại ĐÚNG PID $1 (run.sh) và mọi hậu duệ của nó (ps, awk, subshell
+# (chạy thẳng hay qua bash/sh/dash, không tính `-c` kể cả cụm như `-lc`; bỏ qua giá trị của `-o`, `-O`, `--rcfile`). Loại ĐÚNG PID $1 (run.sh) và mọi hậu duệ của nó (ps, awk, subshell
 # của chính phép kiểm). In mỗi tiến trình một dòng `pid=.. comm=.. age=..s`: KHÔNG in dòng lệnh (có thể chứa bí mật).
 others_in() {
   awk -F '\t' -v root="$1" '
@@ -129,11 +135,14 @@ others_in() {
       return 0
     }
     function counted(i,   a, n, k, prog, sc, word) {
-      n = split(args[i], a, " ")
+      n = split(args[i], a, "\037")
       prog = comm[i]
       if (prog == "cargo") {
-        for (k = 2; k <= n; k++) if (a[k] !~ /^[-+]/) { sc = a[k]; break }
-        return sc ~ /^(build|test|run|check|clippy|doc)$/
+        for (k = 2; k <= n; k++) {
+          if (a[k] ~ /^(--color|--config|-C|-Z)$/) { k++; continue }
+          if (a[k] !~ /^[-+]/) { sc = a[k]; break }
+        }
+        return sc ~ /^(build|test|run|check|clippy|doc|bench|b|t|r|c|d)$/
       }
       if (prog == "rustc" || prog == "frame_report" || prog == "measure.sh" || prog == "bisect.sh") return 1
       if (prog ~ /^macon_engine-/) {
@@ -142,8 +151,9 @@ others_in() {
       }
       if (prog ~ /^(bash|sh|dash)$/) {
         for (k = 2; k <= n; k++) {
-          if (a[k] == "-c") return 0
-          if (a[k] !~ /^-/) { word = a[k]; sub(/.*\//, "", word); return word ~ /^(measure|bisect)\.sh$/ }
+          if (a[k] ~ /^-[A-Za-z]*c[A-Za-z]*$/) return 0
+          if (a[k] ~ /^([-+][oO]|--rcfile|--init-file)$/) { k++; continue }
+          if (a[k] !~ /^[-+]/) { word = a[k]; sub(/.*\//, "", word); return word ~ /^(measure|bisect)\.sh$/ }
         }
       }
       return 0
@@ -153,6 +163,48 @@ others_in() {
         if (pid[i] != root && !own(ppid[pid[i]]) && counted(i))
           printf "pid=%s comm=%s age=%ss\n", pid[i], comm[i], age[i]
     }'
+}
+
+# Danh sách CPU mà tiến trình này được phép dùng (dạng của nhân, vd. `0-3,8-15`).
+allowed_cpus() {
+  local k v
+  while read -r k v; do
+    if [ "$k" = Cpus_allowed_list: ]; then echo "$v"; return 0; fi
+  done < /proc/self/status
+  return 1
+}
+
+# Khai triển danh sách CPU $1 thành các số cách nhau bằng dấu cách, giữ thứ tự; sai dạng ⇒ trả 1, không in gì.
+expand_cpus() {
+  local item items lo hi out=()
+  IFS=, read -r -a items <<< "$1"
+  for item in "${items[@]}"; do
+    [[ $item =~ ^(0|[1-9][0-9]*)(-(0|[1-9][0-9]*))?$ ]] || return 1
+    lo=${BASH_REMATCH[1]} hi=${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}
+    [ "$lo" -le "$hi" ] || return 1
+    for ((; lo <= hi; lo++)); do out+=("$lo"); done
+  done
+  echo "${out[*]}"
+}
+
+# Chọn lõi từ danh sách CPU được phép $1 (b9 fix9, #176: `nproc` chỉ cho SỐ lõi, không cho biết lõi nào): `CORES` = bốn
+# lõi cuối (bench, dạng `taskset -c`), `SPIN_CORES` = hai lõi đầu (tiến trình bận của MODE=gauge). Dưới 8 lõi hay danh
+# sách sai dạng ⇒ trả 1, hai biến rỗng.
+pick_cores() {
+  local list cpus n
+  CORES="" SPIN_CORES=()
+  list=$(expand_cpus "$1") || return 1
+  read -r -a cpus <<< "$list"
+  n=${#cpus[@]}
+  [ "$n" -ge 8 ] || return 1
+  CORES="${cpus[n - 4]},${cpus[n - 3]},${cpus[n - 2]},${cpus[n - 1]}"
+  SPIN_CORES=("${cpus[0]}" "${cpus[1]}")
+}
+
+# Mọi PID trong đối số còn sống (không đối số ⇒ 0).
+all_alive() {
+  local p
+  for p in "$@"; do kill -0 "$p" 2>/dev/null || return 1; done
 }
 
 # Số dòng khác rỗng của $1 (0 khi rỗng).
@@ -171,7 +223,7 @@ eligible() {
 }
 
 # Tệp của kit tính vào băm kit (thứ tự cố định; test_parse.py kiểm danh sách này khớp các tệp của kit).
-KIT_FILES="parse.py prepare.sh probe_frame.rs probe_tess.rs run.sh test_parse.py test_property.py"
+KIT_FILES="inputs.py parse.py prepare.sh probe_frame.rs probe_tess.rs run.sh test_inputs.py test_parse.py test_property.py"
 
 # $1 có đúng $2 ký tự, mọi ký tự là chữ số hex thường (liệt kê tường minh, không phụ thuộc locale).
 is_hex() {
@@ -198,10 +250,12 @@ sha_of() {
 # `KIT_FILES` (không phụ thuộc dạng in của sha256sum). Thiếu tệp, tệp không đọc được, băm sai miền, SHA không phải 40
 # chữ số hex thường (b = `-` đúng khi và chỉ khi MODE=path), số vòng không viết chuẩn (b9 fix6, mục 7, 8 của QC
 # pathb9-fix5: kiểm TRƯỚC khi dựng, cùng miền với parser) ⇒ trả 1, không in gì ra stdout. $6 (b9 fix6, mục 5): tệp
-# frame_report.rs của gốc cây; `fr=` là SHA-256 của nó (mã đo của chế độ path; parser so `fr` giữa hai lượt).
+# frame_report.rs của gốc cây; `fr=` là SHA-256 của nó (mã đo của chế độ path; parser so `fr` giữa hai lượt). $7 (b9
+# fix8): băm mọi đầu vào thật của nhị phân (`INPUTS_SHA256` của `inputs.py collect`); parser so `inputs` giữa hai lượt.
 kit_meta() {
-  local mode=$1 config=$2 commits=$3 kit=$4 rounds=$5 frfile=$6 k v a="" b="-" tools="" f h lines="" hash fr
+  local mode=$1 config=$2 commits=$3 kit=$4 rounds=$5 frfile=$6 inputs=$7 k v a="" b="-" tools="" f h lines="" hash fr
   is_count "$rounds" || { echo "kit_meta: số vòng phải là số nguyên dương viết chuẩn: $rounds" >&2; return 1; }
+  is_hex "$inputs" 64 || { echo "kit_meta: băm đầu vào sai dạng: $inputs" >&2; return 1; }
   while read -r k v; do
     case $k in A) a=$v ;; B) b=$v ;; tools) tools=$v ;; esac
   done < "$commits" || return 1
@@ -221,7 +275,7 @@ kit_meta() {
   hash=$(printf "%s" "$lines" | sha_of) || { echo "kit_meta: không băm được danh sách kit" >&2; return 1; }
   [ -f "$frfile" ] || { echo "kit_meta: thiếu $frfile" >&2; return 1; }
   fr=$(sha_of < "$frfile") || { echo "kit_meta: không băm được $frfile" >&2; return 1; }
-  echo "KIT_META meta=1 mode=$mode config=$config a=$a b=$b tools=$tools kit=$hash fr=$fr rounds=$rounds"
+  echo "KIT_META meta=2 mode=$mode config=$config a=$a b=$b tools=$tools kit=$hash fr=$fr inputs=$inputs rounds=$rounds"
 }
 
 if [ "${RUN_SH_FUNCTIONS_ONLY:-0}" = 1 ]; then
@@ -248,30 +302,31 @@ esac
 is_count "$ROUNDS" || { echo "ROUNDS phải là số nguyên dương viết chuẩn (không có số 0 đứng đầu): $ROUNDS"; exit 2; }
 RUN_TIMEOUT=${RUN_TIMEOUT:-900}
 top=$PWD
-N=$(nproc)
-if [ "$N" -ge 8 ]; then CORES="$((N - 4))-$((N - 1))"; else echo "cần >= 8 lõi để tách lõi bench và lõi bận"; exit 2; fi
+ALLOWED=$(allowed_cpus) || { echo "không đọc được danh sách CPU được phép (/proc/self/status)"; exit 2; }
+pick_cores "$ALLOWED" || { echo "cần >= 8 lõi được phép để tách lõi bench và lõi bận (có: $ALLOWED)"; exit 2; }
 CLK=$(getconf CLK_TCK)
 CONFIG=$(cat .bench/config)
-echo "== MODE $MODE, config $CONFIG, nproc $N, ghim lõi $CORES, $ROUNDS vòng, CLK_TCK $CLK"
+echo "== MODE $MODE, config $CONFIG, CPU được phép $ALLOWED, ghim lõi $CORES, $ROUNDS vòng, CLK_TCK $CLK"
 cat .bench/commits
 case "$MODE/$CONFIG" in
   path/path|abba/Off|abba/Auto|gauge/Off) ;;
   *) echo "MODE $MODE không dùng cây $CONFIG"; exit 2 ;;
 esac
 fr=crates/macon-engine/examples/frame_report.rs
-meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr") \
+inputs=changes/WP-PATH-perf/inputs.py
+# Mọi giá trị trừ băm đầu vào kiểm được TRƯỚC khi dựng (băm giả toàn số 0, không ghi vào đâu); dòng thật ghi sau khi dựng.
+kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr" "$(printf "%064d" 0)" > /dev/null \
   || { echo "KIT_META_FAILED"; exit 3; }
-# Dòng đầu của log bench (`>`: tạo mới); mọi dòng sau nối thêm.
-echo "$meta" > "$tmp/bench.log"
+# b9 fix8: cây đo đúng từng byte với manifest của prepare.sh.
+python3 -B "$inputs" verify . || { echo "INPUTS_FAILED"; exit 3; }
 uptime
 echo "== other cargo/rustc/bench processes at start (pid, tên, tuổi; không in dòng lệnh):"
 others=$(proc_records | others_in "$$")
 echo "${others:-(none)}"
-# Dòng OTHERS_START vào log bench (không in riêng ra stdout): đầu ra đầy đủ có đúng một dòng.
 others_start=$(count_lines "$others")
-echo "OTHERS_START=$others_start" >> "$tmp/bench.log"
 
 declare -A BIN
+DEPS=()
 if [ "$MODE" = path ]; then
   dir=$(pwd)
   echo "== build path tree in $dir, CARGO_TARGET_DIR=$top/target/P"
@@ -284,6 +339,8 @@ if [ "$MODE" = path ]; then
   [ -n "${BIN[T]}" ] || { tail -20 "$tmp/build-T.log"; echo "TREE_CHECK_FAILED: no test executable"; exit 3; }
   case ${BIN[T]} in /*) ;; *) BIN[T]=$top/${BIN[T]} ;; esac
   sha256sum "${BIN[P]}" "${BIN[T]}"
+  rustc -vV > "$tmp/rustc-A"
+  DEPS=(--tree A . "$tmp/rustc-A" "${BIN[P]}.d" "${BIN[T]}.d")
   grep -q "^mod perf_probe;" crates/macon-engine/src/graphics/path.rs || { echo "TREE_CHECK_FAILED: no probe"; exit 3; }
   grep -q "^mod perf_probe;" crates/macon-engine/src/offscreen.rs || { echo "TREE_CHECK_FAILED: no probe"; exit 3; }
   echo "TREE_CHECK_OK"
@@ -299,6 +356,8 @@ else
     [[ $line == *"($dir/crates/macon-engine)"* ]] || { echo "TREE_CHECK_FAILED $w: Compiling line is not of $dir"; exit 3; }
     BIN[$w]=$top/target/$w/release/examples/frame_report
     sha256sum "${BIN[$w]}"
+    (cd "$dir" && rustc -vV) > "$tmp/rustc-$w"
+    DEPS+=(--tree "$w" "${TREE[$w]}" "$tmp/rustc-$w" "${BIN[$w]}.d")
   done
   cmp "$fr" ".bench/a2/$fr"
   if [ "$CONFIG" = Off ]; then
@@ -315,6 +374,20 @@ else
   [ "$sha_a" != "$sha_b" ] || { echo "TREE_CHECK_FAILED: A and B binaries are identical"; exit 3; }
   echo "TREE_CHECK_OK"
 fi
+# b9 fix8: bảng mọi đầu vào thật (dep-info của đúng các nhị phân trên, cấu hình dựng, rustc), kiểm chéo giữa các cây.
+python3 -B "$inputs" collect . "$CONFIG" "${DEPS[@]}" > "$tmp/inputs.txt" || { echo "INPUTS_FAILED"; exit 3; }
+cat "$tmp/inputs.txt"
+meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr" \
+  "$(sed -n "s/^INPUTS_SHA256=//p" "$tmp/inputs.txt")") || { echo "KIT_META_FAILED"; exit 3; }
+if [ "${INPUTS_ONLY:-0}" = 1 ]; then
+  echo "$meta"
+  echo "INPUTS_ONLY: dừng trước khi đo"
+  exit 0
+fi
+# Dòng đầu của log bench (`>`: tạo mới); mọi dòng sau nối thêm.
+echo "$meta" > "$tmp/bench.log"
+# Dòng OTHERS_START vào log bench (không in riêng ra stdout): đầu ra đầy đủ có đúng một dòng.
+echo "OTHERS_START=$others_start" >> "$tmp/bench.log"
 
 echo "== wait for loadavg < 0.30"
 ok=0
@@ -338,10 +411,13 @@ for i in $(seq 0 $((ROUNDS - 1))); do
     echo "== round $i spinners $k" >> "$tmp/bench.log"
     spin_pids=()
     for c in $(seq 0 $((k - 1))); do
-      taskset -c "$c" bash -c "while :; do :; done" &
+      taskset -c "${SPIN_CORES[$c]}" bash -c "while :; do :; done" &
       spin_pids+=($!)
     done
     sleep 2
+    # Tiến trình bận chết sớm (vd. taskset lỗi) ⇒ vòng không có tải đã khai: lượt lỗi, không đo.
+    all_alive "${spin_pids[@]}" \
+      || { echo "RUN_FAILED round $i spinners: tiến trình bận đã chết" >> "$tmp/bench.log"; rc=1; break; }
   fi
   snap start "$i" >> "$tmp/bench.log"
   if [ "$MODE" = path ]; then

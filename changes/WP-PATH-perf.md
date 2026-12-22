@@ -1,7 +1,8 @@
 # WP-PATH b9: số đo hiệu năng theo đăng ký 7.1
 
-Đầu ra nguyên văn của `changes/WP-PATH-perf/parse.py` cho các lượt home1 ngày 2026-12-19 (giờ home1); chỉ tiêu đề Markdown
-của đầu ra được hạ một bậc (thêm một `#`) để nằm dưới tiêu đề mục của tệp này. Quy tắc, đăng ký
+Đầu ra của `changes/WP-PATH-perf/parse.py` cho các lượt home1 ngày 2026-12-19 (giờ home1), số giữ nguyên văn. Bố cục có
+hai chỗ sửa: tiêu đề Markdown hạ một bậc (thêm một `#`) để nằm dưới tiêu đề mục của tệp này, và từ b9 fix3 các dòng máy đọc
+được dời xuống khối mã sau bảng. Quy tắc, đăng ký
 trước khi đo: `WP-PATH.md` mục 7.1 (commit `5542440`; kit `8de3d95`, chế độ `path` của `frame_report` `57219d3`). Kết
 luận và cách đọc: `WP-PATH.md` mục 10, b9.
 
@@ -1828,6 +1829,170 @@ offscreen_`.
 - unittest kit: 251 OK (243 `test_parse.py`, 8 `test_property.py`), 347 s. unittest `tools`: 282 OK.
 - `cargo test`: 37 dòng `test result: ok`, 1556 qua, 0 hỏng, 30 bỏ qua theo `#[ignore]` có sẵn, 36 lọc bởi
   `--skip offscreen_`; không dòng `FAILED`, `panicked` hay `error`.
+
+## b9 fix8 (2026-12-22): băm và kiểm mọi đầu vào thật của lượt đo (không đo thêm)
+
+Nguồn: bình luận PR #171 (2026-12-21) và việc `b9kit-fix`. Mã: `313febd` và commit test đi sau. Hai lỗ hổng được nêu đều
+ĐÚNG, và rà cùng lớp lỗi ra thêm ba chỗ:
+
+| # | Lỗ hổng trên kit fix7 | Nay |
+|---|---|---|
+| 1 | `KIT_META` chỉ băm `frame_report.rs` và 7 tệp kit; `path_fixtures.rs` (hình đo) không được băm. | Trường `inputs=`: băm của bảng mọi tệp được biên dịch vào đúng nhị phân đo. |
+| 2 | `prepare.sh path` không so `rust-toolchain.toml` của HEAD với A. | So thêm `rust-toolchain.toml`, `rust-toolchain`, `.cargo`, `build.rs`; khác ⇒ mã 2, nêu tên tệp. |
+| 3 | `abba`, `auto` không so cấu hình trình biên dịch giữa A và B. | `prepare.sh` so (mã 2); `inputs.py collect` kiểm lại sau khi dựng, kể cả `rustc -vV`. |
+| 4 | `run.sh` chỉ `cmp` `frame_report.rs` giữa ba cây; `term_grid_bench/workload.rs` và font `include_bytes!` không được so. | A' phải giống A ở mọi đầu vào; B phải giống A ở mọi đầu vào không phải mã sản phẩm. |
+| 5 | Cây bị sửa sau `prepare.sh` (hay trong lúc dựng) không bị phát hiện. | `.bench/manifest` (SHA-256 mọi tệp của cây); `verify` trước khi dựng, `collect` so lại sau khi dựng. |
+
+**Danh sách tệp tự sinh.** `inputs.py collect` đọc dep-info (`.d`) mà cargo/rustc ghi cho đúng các nhị phân được đo, nên
+thêm một `mod`, `#[path]` hay `include_*!` là tệp đó tự vào bảng. Phần dep-info không ghi được thêm theo quy tắc:
+`Cargo.toml` ở các thư mục cha của tệp được biên dịch, `Cargo.lock`, `rust-toolchain[.toml]`, `.cargo/config[.toml]` (trong
+cây, ở thư mục cha, ở `CARGO_HOME`) và `rustc -vV` (kênh là `stable`, nên tệp toolchain không cố định trình biên dịch).
+`run.sh` in bảng `KIT_INPUT <cây> <sha256> <tên>`; `INPUTS_ONLY=1` dựng, in bảng rồi dừng, không đo.
+
+Bảng thật (home1, `INPUTS_ONLY=1`, cây do `prepare.sh` dựng từ `313febd`, A `9e3c9eb`, B `78b0fb4`), số tệp:
+
+| Đầu vào | path A | auto A | auto B | auto A' | Kit fix7 có băm hay kiểm không |
+|---|---:|---:|---:|---:|---|
+| `crates/macon-engine/src/**` (path: gồm hai probe) | 137 | 82 | 81 | 82 | path: `git diff` với A lúc dựng cây; abba: chỉ qua SHA commit |
+| `examples/frame_report.rs` | 1 | 1 | 1 | 1 | có (`fr=`, `cmp`) |
+| `examples/frame_report/path_fixtures.rs` | 1 | – | – | – | **không** (lỗ hổng 1) |
+| `examples/term_grid_bench/workload.rs` | 1 | 1 | 1 | 1 | **không** |
+| `tests/fonts/**` | 12 | 1 | 1 | 1 | **không** |
+| `tests/common/scissor_probe.rs` (bản test của lib) | 1 | – | – | – | **không** |
+| `Cargo.toml` ×2, `Cargo.lock` | 3 | 3 | 3 | 3 | path: có; abba: chỉ qua SHA commit |
+| `rust-toolchain.toml` | 1 | 1 | 1 | 1 | **không** (lỗ hổng 2) |
+| `rustc -vV` | 1 | 1 | 1 | 1 | **không** |
+| Cấu hình cargo ngoài cây | 0 | 0 | 0 | 0 | **không** (home1 hiện không có) |
+
+A hiện tại (`9e3c9eb`) chưa có `path_fixtures.rs`, nên tệp này chỉ có ở cây `path`.
+
+**Metadata.** `KIT_META` lên `meta=2`, thêm `inputs=`. Parser đòi trường này, đòi hai lượt cùng `inputs` ([meta.same]) và từ
+chối `meta=1`. Log `meta=1` (kit `a02b471`) đọc bằng `parse.py` của chính kit đó.
+
+### Số đo cũ còn hiệu lực không
+
+Không số nào sai vì năm lỗ hổng trên. Căn cứ:
+
+- Mọi cây đều dựng từ commit cố định. `rust-toolchain.toml` (`73cb934`), `Cargo.lock` (`7114b5e`) và `path_fixtures.rs`
+  (`d1e03e4`) là cùng blob ở `5542440`, `e4c994d`, `a02b471` và HEAD; toolchain và lock của A, B cũng vậy.
+- Dựng lại hôm nay bằng kit mới ra nhị phân `frame_report` **trùng từng byte** với các lượt cũ: `path` `e62d088c…` (= pfix1,
+  pfix2), `Auto` A = A' `af85b5ff…`, B `fad9d668…` (= `auto1`; B cũng là B của các lượt `Off`). Vậy trình biên dịch và mọi
+  đầu vào của các nhị phân này không đổi. Không dựng lại A cấu hình `Off`.
+- Bản test của probe nhúng đường dẫn cây nên không so băm được; hai lượt pfix dùng cùng commit `e4c994d`.
+
+| Hàng của 7.1 | Trạng thái | Phải đo lại? |
+|---|---|---|
+| CPU `render` p50, `Off` (hai lượt ABBA) | số hợp lệ, kết luận CHƯA ĐỦ DỮ LIỆU | **Có**, hai lượt mới. Lý do là phép đo chưa phân giải, không phải lỗ hổng kit. `off-1` ngày 2026-12-20 bị ngắt ở vòng 19 (`exit 143`), không dùng được. |
+| CPU `render` p50, `Auto` | số hợp lệ, kết luận CHƯA ĐỦ DỮ LIỆU | **Có**, cùng lý do. |
+| Kiểm thước đo | `GAUGE=PASS` (gồm `gauge-1` ở kit `a02b471`) | **Chạy lại** một lượt trước ABBA: kit đổi, 7.1 đòi thước đo đạt trước. |
+| Các hàng `path` (cache trúng, trượt, tessellation, đếm `A`, I-P9, I-P11) | số pfix1, pfix2 còn hiệu lực | Không, xét về các lỗ hổng này. Log của chúng không có `KIT_META` nên vẫn là "lịch sử" theo fix5; có đòi bằng chứng `meta=2` hay không là quyết định của PM. |
+
+Dựng mọi cây của đợt đo từ cùng một HEAD sau khi kit đã chốt: hai lượt của một kết luận phải cùng `tools`, `kit`, `inputs`.
+
+### Test và đột biến
+
+`test_inputs.py`: các test "đổi một byte" lặp trên chính bảng `collect` sinh ra, không trên danh sách viết tay; phần
+`prepare.sh`, `run.sh` chạy script thật (cargo và rustc giả). Trên kit cũ: 29 FAIL. Đột biến (home1, `b9kitfix-m`): 34/34 đỏ
+(19 ở `inputs.py`, 6 `prepare.sh`, 5 `run.sh`, 4 `parse.py`); lượt đầu có hai đột biến sống (đầu vào ngoài manifest, dòng
+manifest sai bị bỏ qua), đã thêm test. Trên cây `path` thật, thêm một byte vào `path_fixtures.rs` ⇒ `INPUTS_FAILED` trước
+khi dựng.
+
+### Còn lại
+
+- Không băm: thư viện hệ thống (Mesa/llvmpipe, nhân), biến môi trường (`RUSTFLAGS`, `CARGO_PROFILE_*`), mã crate đăng ký
+  (dựa vào checksum của `Cargo.lock` và `--locked`).
+- `Cargo.toml`, `Cargo.lock` của B được phép khác A (là phần của sản phẩm), nên khác `[profile]` chỉ thấy trong bảng.
+- Manifest chống nhầm, không chống giả, như `KIT_META`.
+- PR #203 ghim SHA-256 của `parse.py` này; khi rebase phải đối chiếu lại và cập nhật chỗ ghim.
+- Các mục của issue #176: sửa ở b9 fix9, mục dưới.
+
+## b9 fix9 (2026-12-22): năm mục còn lại của review r4, r5 (issue #176, không đo thêm)
+
+Cả năm mục kiểm lại trên kit fix8 đều ĐÚNG, mỗi mục có test đỏ trên kit cũ.
+
+| # | Trên kit fix8 | Nay | Commit |
+|---|---|---|---|
+| 1 | ABBA: xoá hay cắt cụt cả phần GpuTimings, bỏ hay lặp dòng `## overhead` vẫn mã 0; hai vòng lồng nhau vẫn mã 0. `path`: đảo nguyên khối `probe` lên trước `frame_report` vẫn mã 0. | Mỗi lần chạy phải đủ ba phần, đúng thứ tự, phần cuối đủ ba hàng [abba.sections]; vòng không lồng nhau [snap.order]; `probe` chỉ sau `PATHM done` [part.order]. | `4669e61` |
+| 2 | `reps=5`, lần chậm nhất 502.010 ns được nhận, dù probe chỉ dừng khi tổng ≥ 0,2 s hay đủ 30 lần. | [tess.target], [acount.target]: xem dưới. | `49c578e` |
+| 3 | `argv` gộp bằng dấu cách: `cargo --color always test` không được đếm, `cargo --color build metadata` bị đếm nhầm. Lõi chọn theo `nproc`: affinity 8–15 thì chọn 4–7. | Đối số giữ ranh giới (byte 0x1f), bỏ qua giá trị của cờ cargo và bash; đếm thêm bí danh `b t r c d` và `cargo bench` (7.1: "không cargo ... hay bench khác"). Lõi lấy từ `Cpus_allowed_list`; tiến trình bận của gauge phải còn sống trước khi đo. | `9da9e87` |
+| 4 | Mỗi log bị mở nhiều lần trong một lần gọi parser; docstring còn ghi "đúng hai chỗ khác". | `read_log`: một lần đọc cho mọi bước. Docstring có test đối chiếu với cờ, trường và mã luật. | `c056cb5` |
+| 5 | `probe_frame.rs` chép `U_PATH = 16_000_000`. | Dùng `crate::graphics::path::U_PATH`. | `a394f27` |
+
+**Luật số lần lặp.** Log chỉ có trung vị `m`, lần chậm nhất `M`, số lần `n`, nên parser xét cận của tổng:
+
+- `n < 30`: `(⌊n/2⌋ + 1)·m + ⌊(n − 1)/2⌋·M ≥ 0,2 s`. Cận này chặt hơn `n·M ≥ 0,2 s` mà review đề xuất.
+- `n > 3`: `⌊(n − 1)/2⌋·m < 0,2 s`, vì `n − 1` lần đầu chưa đạt đích. `acount` không in `M` nên chỉ có chiều này.
+
+Đây là điều kiện cần, không đủ: log giả tinh vi hơn vẫn qua được. Muốn kiểm trọn phải in thêm tổng thời gian; chưa làm vì
+đổi dạng dòng `PROBE`. 860 dòng `tess`, `acount` thật (`p1`, `p2`, `pfix1`, `pfix2`) đều thoả, sát nhất 1,03 lần đích.
+
+### Số đo cũ còn hiệu lực không
+
+Còn. Parser fix8 (`1f69efb`) và fix9 cho đầu ra **giống nhau từng byte** trên mọi log thật còn dùng, đọc bằng `--legacy-log`:
+
+| Log | Kết luận (không đổi) | Hiệu lực |
+|---|---|---|
+| `gauge`, `gauge-1` | `GAUGE: PASS` | Còn. Vẫn phải chạy lại một lượt trước ABBA mới vì kit đổi (7.1). |
+| `off1` + `off2b` | CHƯA ĐỦ DỮ LIỆU | Số còn; hàng vẫn phải đo lại vì chưa phân giải, như fix8. |
+| `auto1` | CHƯA ĐỦ DỮ LIỆU | Như trên. |
+| `pfix1` + `pfix2` | sáu hàng ĐẠT, `create_buffer_init` BÁO SỐ | Còn, ở dạng lịch sử (không có `KIT_META`), như fix8. |
+| `p1`, `p2`, `off2`, `off-1` | đã bỏ từ trước | Không dùng, lý do cũ. |
+
+- **Lõi:** home1 có 28 CPU, các lượt cũ ghim 24–27 và spinner ở 0, 1. Với danh sách `0-27`, cách chọn mới ra đúng các lõi đó.
+- **`U_PATH`:** cùng giá trị 16.000.000, nên mã đo không đổi hành vi.
+- **`OTHERS_*` của lượt cũ:** lọc cũ có thể đã bỏ sót `cargo --color ... test`, bí danh hay `cargo bench` ở hai đầu lượt. Log chỉ
+  ghi số đếm nên không kiểm lại được. `rustc` con vẫn được đếm và `tải_ngoài` từng vòng vẫn loại vòng có tải, nên không có
+  căn cứ để bỏ số nào.
+
+### Test và đột biến
+
+Đột biến trên bản chép của kit: 43/43 đỏ (20 `parse.py`, 1 docstring, 20 `run.sh`, 2 `probe_frame.rs`). Lượt đầu có hai cái
+sống, đã siết test. Mô hình độc lập của `test_property.py` có thêm hai luật này và bộ sinh log theo đúng vòng lặp của probe.
+
+### Tệp mà #203 (kit RTX) ghim
+
+#203 chỉ ghim **một** tệp của nhánh này: `parse.py`, ở `LINUX_PARSE_SHA256` (`changes/WP-PATH-perf-rtx/parse.py`). Chỗ ghim đang
+là bản fix7, tức đã lệch từ fix8.
+
+| `changes/WP-PATH-perf/parse.py` | SHA-256 (LF) |
+|---|---|
+| #203 đang ghim (`29a54df`, fix7) | `f3dc12483000a46154ede4352f2c7189d2877843b05b46d141622ee337a0ead9` |
+| fix8 (`313febd`) | `8e258b4a7403a97ca29f873dc83261181f3948cfd0ddb3917b5117ed34b3fe51` |
+| **fix9, ghim giá trị này** | `5c2ddb6defb188941c4dd2b6617b2016fbea10f1402cbf78b9f01182c069b24c` |
+
+SHA-256 các tệp kit khác (không bị ghim; băm kit `b03e411396a7c7a6041058fb96ea1adab4f33a7bd37a7f62b80d87c3b25e2142`):
+
+```text
+0b6cf7f4eb3977e90e1aad6ab7df1e3f6249b3b02bb7230923a9554092264da6  inputs.py
+ed6f2b7842ad7ef6a4756e6e2e79e4481b9ade9f4f7e58fc0135fd3b481efe5e  prepare.sh
+7bc21743c8ccca1cff0eeb0d1e1684be43d31b8f051e259a3c06d4b2282247cf  probe_frame.rs
+eb55952a144fe4049d9461ec63b14f987a3ceeb87548fab8722b724634247b0b  probe_tess.rs
+e3def272bebbf4a0bef2b151d19434a3e9e679df50cad9daba33cd353354660d  run.sh
+60f6fb3ffda01365e296d92ec31bf25a3732b0e0f0f57823447ac3f621c241a9  test_inputs.py
+593df167334a0620319f33c50388572227941be86e2ce3020510f791650c1366  test_parse.py
+445857f94bd4631707bec20fbaa20c081b524bad4269cac05886dba1cc8b689c  test_property.py
+5c5f039ce27db0a01a90d8eaf59f3b81a25c269e3a045d20d5957ce0c70a2e22  real_snaps.txt
+```
+
+Kiểm với kit #203: chạy trên bản chép của `a24b5f8` (home1; không sửa nhánh #203), `python3 -B -m unittest test_parse test_property`.
+
+| `parse.py` | ghim trong bản chép | kết quả |
+|---|---|---|
+| bản này | đổi sang SHA-256 mới | 46 test, OK |
+| bản fix7 (đối chứng) | giữ nguyên | 46 test, OK |
+
+Vậy #203 chỉ cần đổi `LINUX_PARSE_SHA256` (và SHA commit nguồn đi kèm) để dùng bản này.
+
+Cổng home1 của fix9, mọi lượt `REMOTE_EXIT=0`:
+
+- cổng đủ (`fmt`, `clippy`, `doc`, `test --workspace` bỏ `offscreen_`, ranh giới): 37 nhị phân, 1556 qua, 0 đỏ, 30 bỏ qua (`ignored`);
+- cây path có hai probe (dựng bằng `prepare.sh`): `clippy --all-targets` sạch, 6 test `kit_` qua;
+- Python: `test_parse` 259, `test_inputs` 22, `tools` 282 và mọi test thuộc tính qua.
+
+### Còn lại
+
+- `== round <i> spinners <k>` với vòng ngoài số vòng đã cấu hình (mục nhỏ của r4) không nằm trong #176 và chưa sửa.
+- Bộ lọc tiến trình chỉ chạy ở đầu và cuối lượt; tiến trình ngắn ở giữa chỉ lộ qua `tải_ngoài`.
 
 ## Số thô ABBA `Off` lượt 1 (`path-b9-off1`, `parse.py --rows`)
 

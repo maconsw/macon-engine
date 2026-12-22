@@ -11,11 +11,13 @@
 #   bộ vẽ của `overhead` và `viewports` ở A, A' là `Auto`. B (`main` trước b3) không có path nên giữ `Off`. run.sh kiểm
 #   rằng hai tệp khác nhau đúng ở dòng đó.
 # path: gốc = git archive HEAD (công cụ: chế độ `path` của frame_report và các tệp kit); phải có cùng `crates/macon-engine/src`
-#   với A (kiểm bằng git diff). Chép hai probe `cfg(test)` của kit vào gốc: probe_tess.rs thành
+#   (và Cargo.*, build.rs, rust-toolchain*, .cargo; b9 fix8) với A (kiểm bằng git diff). Chép hai probe `cfg(test)` của
+#   kit vào gốc: probe_tess.rs thành
 #   src/graphics/path/perf_probe.rs, probe_frame.rs thành src/offscreen/perf_probe.rs, và thêm `#[cfg(test)] mod perf_probe;`
 #   vào cuối src/graphics/path.rs, src/offscreen.rs. Chỉ cây đo bị sửa; bản build không phải test không có hai module đó.
 # Công cụ đo (chỉ thư mục changes/WP-PATH-perf) lấy từ HEAD (git archive, không từ cây làm việc). `.bench/commits` ghi SHA đầy đủ, `.bench/config`
-# ghi chế độ dựng (Off, Auto, path) để run.sh in ra và kiểm.
+# ghi chế độ dựng (Off, Auto, path) để run.sh in ra và kiểm. `.bench/manifest` (b9 fix8): SHA-256 của mọi tệp trong cây;
+# `.bench/a-diff` (path): tên tệp HEAD khác A. abba, auto: A và B phải cùng rust-toolchain*, .cargo.
 # Xuống dòng (b9 fix6, mục 1 của QC pathb9-fix5): `git archive <commit>:<thư mục con>` không mang `.gitattributes` của
 # gốc (`* text=auto eol=lf`), nên trên máy `core.autocrlf=true` kit ra CRLF và run.sh lỗi cú pháp trên home1. Mọi
 # `git archive` chạy qua hàm `archive` với `core.autocrlf=false`, `core.eol=lf` (không đổi LF thành CRLF); sau khi giải
@@ -84,6 +86,19 @@ kit_lf() {
     ! LC_ALL=C grep -qU -e "$cr" -- "$f" || die "$f có ký tự CR (\\r): kit phải giữ LF như trong git"
   done
 }
+# Hai commit $1, $2 giống nhau ở các đường dẫn $4..; khác ⇒ mã 2 với thông báo $3 và tên tệp (b9 fix8).
+same() {
+  local a=$1 b=$2 why=$3 names
+  shift 3
+  names=$(git -c core.quotePath=false diff --name-only --no-renames "$a" "$b" -- "$@") || die "git diff lỗi"
+  [ -z "$names" ] || die "$why: ${names//$'\n'/, }"
+}
+# Băm mọi tệp của cây đo vào `.bench/manifest` (b9 fix8), bước CUỐI: `inputs.py verify` của run.sh đòi cây đúng từng byte.
+manifest() {
+  guard "$out/.bench/manifest"
+  (cd -P -- "$out" && find . -type f ! -path ./.bench/manifest -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) \
+    > "$out/.bench/manifest" || die "không ghi được manifest"
+}
 a=$(git rev-parse --verify "$3^{commit}")
 tools=$(git rev-parse --verify HEAD)
 if [ "$kind" != path ]; then b=$(git rev-parse --verify "$4^{commit}"); fi
@@ -92,10 +107,12 @@ mkdir -- "$out" || die "không tạo được $out (đã có?)"
 src=crates/macon-engine/src
 fr=crates/macon-engine/examples/frame_report.rs
 kit=changes/WP-PATH-perf
+# Cấu hình chọn trình biên dịch và cờ dựng (b9 fix8): không có trong dep-info; khác nhau ⇒ số đo so hai trình biên dịch.
+toolchain=(rust-toolchain.toml rust-toolchain .cargo)
 if [ "$kind" = path ]; then
   # Cây path là HEAD: mã sản phẩm phải đúng là của A.
-  git diff --quiet "$a" "$tools" -- "$src" crates/macon-engine/Cargo.toml Cargo.toml Cargo.lock \
-    || { echo "HEAD khác A trong $src, Cargo.toml hay Cargo.lock: cây path không đo đúng mã của A"; exit 2; }
+  same "$a" "$tools" "HEAD khác A, cây path không đo đúng mã của A" "$src" crates/macon-engine/Cargo.toml \
+    crates/macon-engine/build.rs Cargo.toml Cargo.lock "${toolchain[@]}"
   archive "$tools" | tar -x -C "$out"
   kit_lf "$out/$kit"
   newdir "$out/.bench"
@@ -119,7 +136,11 @@ if [ "$kind" = path ]; then
   printf "A  %s\nHEAD %s\ntools %s\n" "$a" "$tools" "$tools" > "$out/.bench/commits"
   guard "$out/.bench/config"
   echo path > "$out/.bench/config"
+  # Tên mọi tệp HEAD khác A (b9 fix8): `inputs.py collect` đối chiếu với tập tệp thật được biên dịch.
+  guard "$out/.bench/a-diff"
+  git -c core.quotePath=false diff --name-only --no-renames "$a" "$tools" > "$out/.bench/a-diff"
 else
+  same "$a" "$b" "A và B khác cấu hình trình biên dịch" "${toolchain[@]}"
   # Gốc = A trừ kit (loại ngay trong archive, không xoá sau giải nén); kit của HEAD vào thư mục riêng vừa tạo.
   archive "$a" -- . ":(exclude)$kit" | tar -x -C "$out"
   newdir "$out/.bench"
@@ -149,4 +170,5 @@ else
   guard "$out/.bench/commits"
   printf "A  %s\nB  %s\nA2 %s\ntools %s\n" "$a" "$b" "$a" "$tools" > "$out/.bench/commits"
 fi
+manifest
 cat "$out/.bench/commits" "$out/.bench/config"

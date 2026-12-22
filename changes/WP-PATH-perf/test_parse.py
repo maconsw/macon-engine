@@ -7,9 +7,11 @@ Chạy từ gốc repo: python -m unittest discover -s changes/WP-PATH-perf -p "
 """
 
 import ast
+import builtins
 import contextlib
 import hashlib
 import io
+import itertools
 import os
 import re
 import shutil
@@ -18,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from decimal import Decimal
+from unittest import mock
 
 import parse
 
@@ -122,13 +125,14 @@ SHA_B = "b" * 39 + "2"
 SHA_T = "c" * 39 + "3"
 KIT_HASH = kit_hash()
 FR_HASH = "e" * 63 + "5"
+IN_HASH = "f" * 63 + "6"
 OTHER_KIT = "1" * 64
 
 
 def meta_line(mode="abba", config="Off", rounds=24, over=None):
     """Dòng `KIT_META` của run.sh; `over` (dict) ghi đè trường (giá trị `None` ⇒ bỏ trường đó)."""
-    fields = {"meta": 1, "mode": mode, "config": config, "a": SHA_A, "b": "-" if mode == "path" else SHA_B,
-              "tools": SHA_T, "kit": KIT_HASH, "fr": FR_HASH, "rounds": rounds}
+    fields = {"meta": 2, "mode": mode, "config": config, "a": SHA_A, "b": "-" if mode == "path" else SHA_B,
+              "tools": SHA_T, "kit": KIT_HASH, "fr": FR_HASH, "inputs": IN_HASH, "rounds": rounds}
     fields.update(over or {})
     return "KIT_META " + " ".join(f"{k}={v}" for k, v in fields.items() if v is not None)
 
@@ -1007,6 +1011,60 @@ class SectionHeaderTest(unittest.TestCase):
                 self.assertEqual(code, 2, out + err)
                 self.assertIn("[abba.sections]", err)
 
+    HEADS = ("## overhead:", "## viewports:", "## viewports, mức GpuTimings")
+
+    def edit_run(self, fn, head="=== round 1 run B 1 "):
+        """Log ba vòng với đầu ra của đúng một lần chạy (sau dòng `head`) thay bằng `fn(ba phần)`; mỗi phần là list
+        dòng bắt đầu bằng dòng đầu phần của nó."""
+        lines = log_lines(3)
+        a = next(k for k, line in enumerate(lines) if line.startswith(head)) + 1
+        z = next(k for k in range(a, len(lines)) if lines[k].startswith("=="))
+        block = lines[a:z]
+        at = [next(k for k, line in enumerate(block) if line.startswith(h)) for h in self.HEADS] + [len(block)]
+        self.assertEqual(at[0], 0)
+        parts = [block[i:j] for i, j in zip(at, at[1:])]
+        return lines[:a] + [line for part in fn(parts) for line in part] + lines[z:]
+
+    def rejected(self, lines, tag="[abba.sections]"):
+        code, out, err = call([write(self.folder, "bench.log", lines), "--rounds", "3"])
+        self.assertEqual(code, 2, out[-600:] + err)
+        self.assertIn(tag, err)
+
+    def test_whole_parts_in_another_order(self):
+        # #176 mục 1: đảo nguyên khối. Giữ nguyên thứ tự ⇒ nhận (mốc của chính phép dựng log).
+        code, out, err = call([write(self.folder, "bench.log", self.edit_run(lambda p: p)), "--rounds", "3"])
+        self.assertEqual(code, 0, out + err)
+        for order in itertools.permutations(range(3)):
+            if order != (0, 1, 2):
+                with self.subTest(order=order):
+                    self.rejected(self.edit_run(lambda p: [p[k] for k in order]))
+
+    def test_missing_or_cut_part(self):
+        for k, head in enumerate(self.HEADS):
+            with self.subTest(missing_header=head):
+                # Mất đầu phần GpuTimings: các hàng M= của nó thành số đo lặp của phần viewports.
+                self.rejected(self.edit_run(lambda p: p[:k] + [p[k][1:]] + p[k + 1:]),
+                              "số đo vp:render:M0 lặp lại" if k == 2 else "[abba.sections]")
+            with self.subTest(missing_part=head):
+                self.rejected(self.edit_run(lambda p: p[:k] + p[k + 1:]))
+        with self.subTest("overhead lặp"):
+            self.rejected(self.edit_run(lambda p: [p[0][:1]] + p))
+        # Phần cuối cắt cụt: mất hàng M=15, rồi mất mọi hàng.
+        for keep in (-1, -3):
+            with self.subTest(cut=keep):
+                self.rejected(self.edit_run(lambda p: p[:2] + [p[2][:keep]]))
+        # Lần chạy cuối của lượt (kết thúc bằng dòng ảnh chụp done, không phải đầu lần chạy khác).
+        with self.subTest("lần chạy cuối vòng"):
+            last = f"=== round 2 run {parse.schedule(2)[-1]} 2 "
+            self.rejected(self.edit_run(lambda p: p[:2], head=last))
+
+    def test_rounds_must_not_overlap(self):
+        # start 1 đứng trước done 0: mỗi vòng vẫn đủ cặp ảnh chụp và đủ sáu lần chạy của nó.
+        lines = log_lines(3)
+        k = next(k for k, line in enumerate(lines) if line.startswith("== round 0 done"))
+        z = next(k for k, line in enumerate(lines) if line.startswith("== round 1 done"))
+        self.rejected(lines[:k] + lines[k + 1:z + 1] + [lines[k]] + lines[z + 1:], "[snap.order]")
+
 
 class SnapshotRuleTest(unittest.TestCase):
     """Ô ảnh chụp mới của b9 fix3 (phần B: định luật đột biến tìm ra; các vòng trước chưa thấy). Một trường ảnh chụp hỏng
@@ -1310,6 +1368,15 @@ def tess_units(case):
     return 150 * segs if segs >= 100_000 else 1000 * segs
 
 
+def probe_reps(ns):
+    """Số lần lặp của probe khi mọi lần dài `ns` (vòng lặp `repeat` của probe_tess.rs): ít nhất 3, dừng khi tổng ≥ 0,2 s
+    hay đủ 30 lần."""
+    n = 3
+    while n < 30 and n * ns < 200_000_000:
+        n += 1
+    return n
+
+
 def hit_bytes(scene):
     v, i, p = HIT_VIP[scene]
     return 12 * v + 4 * i + 32 * p
@@ -1428,13 +1495,14 @@ class PathLog:
             ns = round(self.ratio(r, case) * units)
             fields = {"case": case, "segments": segs, "scale": case[-1], "tol": 0.05,
                       "result": "err" if rejected else "ok", "verts": "-" if rejected else 3 * segs,
-                      "indices": "-" if rejected else 6 * segs, "reps": 5, "ns_median": ns, "ns_max": ns + 10,
+                      "indices": "-" if rejected else 6 * segs, "reps": probe_reps(ns), "ns_median": ns, "ns_max": ns + 10,
                       "units": units, "u_full": "-" if rejected else units}
             fields.update(self.tess(r, case))
             out.append(self.kv("PROBE tess", fields))
         for case in parse.ACOUNT_CASES:
             ns_per_step = self.acount_ns(r, case)
-            fields = {"case": case, "result": "ok", "steps": ACOUNT_STEPS, "activity": 5, "reps": 5,
+            fields = {"case": case, "result": "ok", "steps": ACOUNT_STEPS, "activity": 5,
+                      "reps": probe_reps(ns_per_step * ACOUNT_STEPS),
                       "ns_median": ns_per_step * ACOUNT_STEPS, "ns_per_step": f"{ns_per_step:.2f}", "weight": 170}
             over = self.acount(r, case)
             if over.get("result") == "err":
@@ -1622,8 +1690,11 @@ class PathPureTest(unittest.TestCase):
             self.assertEqual(parse.tess_segments(parse.MISS_PROBE[case]), lines + 1, case)
         with open(os.path.join(root, "src", "graphics", "path.rs"), encoding="utf-8") as f:
             self.assertIn(f"pub(crate) const U_PATH: u64 = {parse.U_PATH:_};", f.read())
+        # Probe dùng thẳng hằng của crate, không chép số (#176 mục 5).
         with open(os.path.join(HERE, "probe_frame.rs"), encoding="utf-8") as f:
-            self.assertIn(f"const U_PATH: u64 = {parse.U_PATH:_};", f.read())
+            probe = f.read()
+        self.assertNotRegex(probe, r"\bconst U_PATH\b|16_?000_?000")
+        self.assertRegex(probe, r"(?m)^use crate::graphics::path::\{[^}]*\bU_PATH\b[^}]*\};")
 
 
 class PathCase(unittest.TestCase):
@@ -1669,6 +1740,13 @@ def _all_ip9_bounds(value):
     return L(ip9=lambda n, k, r: {"bound": value}, ip9sum=lambda n, r: {"bound": value})
 
 
+def swap_parts(lines, r):
+    """Đảo nguyên hai khối `frame_report` và `probe` (kèm dòng đầu phần, dòng kết thúc) của vòng `r`."""
+    a, b = lines.index(f"=== round {r} path frame_report"), lines.index(f"=== round {r} path probe")
+    z = next(k for k in range(b, len(lines)) if lines[k].startswith(f"== round {r} done"))
+    return lines[:a] + lines[b:z] + lines[a:b] + lines[z:]
+
+
 # Bảng ràng buộc chéo (b9 fix2): MỖI ô của `parse.CROSS_RULES` có đúng một đột biến ở đây. Loại: "E" = log sai
 # (PARSE_ERROR, mã 2, không kết luận), "D" = số tất định lệch giữa các vòng (mã 1, dòng `PATH_DETERMINISTIC_DIFF`
 # mang mã ô), "I" = log đúng dạng nhưng điều kiện dùng số không thoả (mã 0, khoá CHƯA ĐỦ DỮ LIỆU mang mã ô).
@@ -1678,6 +1756,7 @@ CROSS_MUTATIONS = {
     "run.others_zero": ("E", lambda: L(others=(0, 1)), None),
     "run.skipped": ("E", lambda: _insert_after(L(), "=== round 1 path probe", "SKIPPED: không có adapter"), None),
     "probe.order": ("E", lambda: move_line(L(), "PROBE end tess", -1, round_=2), None),
+    "part.order": ("E", lambda: swap_parts(L(), 1), None),
     "run.registered_rounds": ("V", lambda: PathLog(rounds=4).lines(), None),
     "run.distinct": ("V", lambda: L(), None),
     "snap.clk": ("E", lambda: [("CLK_TCK 1000" if line.startswith("CLK_TCK") else line) for line in L()], None),
@@ -1734,11 +1813,14 @@ CROSS_MUTATIONS = {
     "tess.units": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"u_full": 1_004_001})), None),
     "tess.reps": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"reps": 31})), None),
     "tess.ns": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_max": 1})), None),
-    "tess.median": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_median": "502000.5"})), None),
+    "tess.median": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_median": "502000.25"})), None),
+    "tess.target": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"reps": 5})), None),
     "tess.det": ("D", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1" and r == 2, {"verts": 3013})), "ns_le_u"),
     "acount.weight": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"weight": 171})), None),
     "acount.reps": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"reps": 2})), None),
-    "acount.median": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_median": "600000.5"})), None),
+    "acount.median": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_median": "600000.25"})), None),
+    "acount.target": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {
+        "steps": 10 ** 6, "ns_median": 60 * 10 ** 6, "reps": 9})), None),
     "acount.ns_per_step": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_per_step": "61.00"})), None),
     "acount.det": ("D", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1" and r == 1, {
         "steps": 20_000, "ns_median": 60 * 20_000})), "acount"),
@@ -1907,11 +1989,46 @@ class PathFix2Test(PathCase):
         # Mục 8: probe lấy trung bình hai phần tử giữa khi số lần lặp CHẴN ⇒ `ns_median` có thể là x,5 (b9 fix3, mục 8
         # của Codex pathb9-r3: test cũ dùng reps=5, số lần lẻ thì probe thật chỉ cho số nguyên).
         v, _, out = self.run_log(PathLog(tess=lambda r, c: _only(c == "poly-fill-1k-s1",
-                                                                  {"reps": 6, "ns_median": "502000.5", "ns_max": 502011})))
+                                                                  {"reps": 30, "ns_median": "502000.5", "ns_max": 502011})))
         self.assertEqual(v["ns_le_u"], parse.PASS)
         v, _, _ = self.run_log(PathLog(acount=lambda r, c: _only(c == "ring-1000-s1", {
             "reps": 6, "ns_median": "600000.5", "ns_per_step": "60.00"})))
         self.assertEqual(v["acount"], parse.PASS)
+
+    def test_rep_count_must_be_where_the_probe_stops(self):
+        # #176 mục 2: probe lặp tới khi tổng ≥ TARGET_NS (0,2 s) hay đủ 30 lần. Log giả cũ (5 lần, lần chậm nhất 502.010
+        # ns, tổng ≤ 2,6 ms) không thể do probe in ra. Tính tay với trung vị m, lớn nhất M, n lần:
+        #   tổng ≤ (⌊n/2⌋ + 1)·m + ⌊(n − 1)/2⌋·M  phải ≥ 0,2 s khi n < 30;
+        #   tổng của n − 1 lần đầu ≥ ⌊(n − 1)/2⌋·m  phải < 0,2 s khi n > 3.
+        case = "poly-fill-1k-s1"
+
+        def log(**f):
+            return L(tess=lambda r, c: _only(c == case, f))
+        for f in (dict(reps=5, ns_median=502_000, ns_max=502_010),
+                  dict(reps=29, ns_median=502_000, ns_max=502_010),
+                  dict(reps=3, ns_median=50_000_000, ns_max=99_999_999),    # 2·50 + 99,999999 ms < 200 ms
+                  dict(reps=4, ns_median=40_000_000, ns_max=79_999_999),    # 3·40 + 79,999999 ms
+                  dict(reps=5, ns_median=100_000_000, ns_max=100_000_000),  # 4 lần đầu đã ≥ 2·100 ms
+                  dict(reps=30, ns_median=15_000_000, ns_max=15_000_000)):  # 29 lần đầu ≥ 14·15 ms
+            with self.subTest(**f):
+                self.bad(log(**f), "[tess.target]")
+        for f in (dict(reps=3, ns_median=50_000_000, ns_max=100_000_000),
+                  dict(reps=4, ns_median=40_000_000, ns_max=80_000_000),
+                  dict(reps=5, ns_median=99_999_999, ns_max=99_999_999),
+                  dict(reps=3, ns_median=900_000_000, ns_max=900_000_000),
+                  dict(reps=30, ns_median=1, ns_max=1)):
+            with self.subTest(ok=True, **f):
+                code, out, err = path_call(self.folder, log(**f))
+                self.assertEqual(code, 0, out + err)
+        # `acount` không in lần chậm nhất: chỉ kiểm được chiều "lặp thừa".
+        self.bad(L(acount=lambda r, c: _only(c == "ring-1000-s1", {
+            "steps": 10 ** 6, "ns_median": 60 * 10 ** 6, "reps": 9})), "[acount.target]")
+
+    def test_target_is_the_one_of_the_probe(self):
+        with open(os.path.join(HERE, "probe_tess.rs"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(f"const TARGET_NS: u128 = {parse.TARGET_NS:_};", text)
+        self.assertIn("while times.len() < MIN_REPS || (total < TARGET_NS && times.len() < MAX_REPS) {", text)
 
     def test_median_must_be_possible_for_the_rep_count(self):
         # Số lần lẻ ⇒ trung vị là một phần tử (u128) ⇒ số nguyên; chẵn ⇒ trung bình hai phần tử ⇒ bội của 0,5.
@@ -2029,7 +2146,8 @@ class PathSchemaTest(PathCase):
                  "result phải là ok hay err")
 
     def test_missing_end_lines(self):
-        self.bad(drop_lines(PathLog().lines(), lambda l: l == "PATHM done", 2), "vòng 2: thiếu dòng `PATHM done`")
+        self.bad(drop_lines(PathLog().lines(), lambda l: l == "PATHM done", 2),
+                 "vòng 2: phần probe bắt đầu khi phần frame_report chưa có dòng `PATHM done`", "[part.order]")
         # Thiếu `PROBE end tess`: dòng hitv đầu tiên rơi vào nhóm tess còn mở (b9 fix3: nhóm theo thứ tự).
         self.bad(drop_lines(PathLog().lines(), lambda l: l == "PROBE end tess", 2),
                  "vòng 2: dòng PROBE hitv trước dòng kết thúc `end_tess`", "[probe.order]")
@@ -2125,12 +2243,21 @@ class PathMarkerTest(PathCase):
         lines[k1], lines[k2] = lines[k2], lines[k1]
         self.bad(lines, "[probe.order]")
 
+    def test_probe_starts_only_after_the_report_is_done(self):
+        # #176 mục 1: `PATHM done` phải đứng trước đầu phần probe; đảo nguyên hai khối ở mọi vòng cũng bị từ chối.
+        lines = PathLog().lines()
+        for r in range(5):
+            with self.subTest(round=r):
+                self.bad(swap_parts(lines, r), "[part.order]")
+        self.bad(drop_lines(lines, lambda x: x == "PATHM done", 2), "[part.order]")
+
     def test_end_line_of_another_part(self):
         # Phần frame_report mất `PATHM done`, phần probe có `PROBE done`: bản cũ lưu cờ `done` bất kể phần ⇒ ĐẠT.
         lines = drop_lines(L(), lambda l: l == "PATHM done", 2)
         k = next(k for k, line in enumerate(lines) if line == "=== round 2 path probe")
         lines.insert(k + 1, "PROBE done")
-        self.bad(lines, "[probe.order]")
+        self.bad(lines, "[part.order]")
+        self.bad(_insert_after(L(), "=== round 2 path probe", "PROBE done"), "[probe.order]")
         self.bad(edit_line(L(), "PATHM done", "PATHM done", "PATHM end tess", round_=1), "[probe.order]")
 
     def test_data_line_after_the_last_end_line(self):
@@ -2654,6 +2781,88 @@ class PathVerdictTest(unittest.TestCase):
             self.assertEqual(code, 2, args)
 
 
+class ReadOnceTest(unittest.TestCase):
+    """#176 mục 4: mỗi log chỉ được đọc MỘT lần trong một lần gọi parser, nên dữ liệu được kiểm và dữ liệu được báo cáo là
+    một, kể cả khi tệp đổi giữa chừng."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def cases(self):
+        """(đối số, {đường dẫn: các dòng của log khác, cũng hợp lệ, thay vào sau lần đọc đầu})."""
+        w = lambda name, lines: write(self.folder, name, lines)  # noqa: E731
+        slow = pattern(3, 0.5)
+        off = [w(f"off{k}.log", log_lines(run=k)) for k in (0, 1)]
+        path = [w(f"path{k}.log", PathLog(run=k).lines()) for k in (0, 1)]
+        bad_path = [PathLog(run=k, hit_ns=lambda r, s: 150).lines() for k in (0, 1)]
+        ks = [0, 1, 2]
+        yield [off[0], "--rows", "--rounds", "24"], {off[0]: log_lines(factor=slow)}
+        yield ["--verdict", *off, "--rounds", "24"], {p: log_lines(run=k, factor=slow) for k, p in enumerate(off)}
+        auto = w("auto.log", log_lines(config="Auto"))
+        yield ["--verdict-one", auto, "--rounds", "24"], {auto: log_lines(config="Auto", factor=slow)}
+        gauge = w("gauge.log", log_lines(3, spinners=lambda i: ks[i], external=lambda i: ks[i] + 0.0))
+        yield (["--gauge", gauge, "--rounds", "3"],
+               {gauge: log_lines(3, spinners=lambda i: ks[i], external=lambda i: ks[i] + 0.4)})
+        yield ["--path", path[0], "--rounds", "5"], {path[0]: bad_path[0]}
+        yield ["--path-verdict", *path, "--rounds", "5"], dict(zip(path, bad_path))
+
+    def test_every_mode_reads_each_log_once(self):
+        real = builtins.open
+        for args, swaps in self.cases():
+            with self.subTest(mode=args[0] if args[0].startswith("--") else "báo cáo"):
+                want = call(args)
+                self.assertEqual(want[0], 0, want[1] + want[2])
+                reads = {p: 0 for p in swaps}
+
+                def spy(file, *a, **kw):
+                    if file in reads:
+                        reads[file] += 1
+                        if reads[file] > 1:
+                            data = "\n".join(swaps[file]) + "\n"
+                            return io.BytesIO(data.encode()) if "b" in "".join(a[:1]) else io.StringIO(data)
+                    return real(file, *a, **kw)
+                with mock.patch.object(builtins, "open", spy):
+                    got = call(args)
+                self.assertEqual(set(reads.values()), {1}, reads)
+                self.assertEqual(got, want)
+
+    def test_the_next_call_reads_the_file_again(self):
+        path = write(self.folder, "a.log", PathLog().lines())
+        first = call(["--path", path, "--rounds", "5"])
+        write(self.folder, "a.log", PathLog(hit_ns=lambda r, s: 150).lines())
+        second = call(["--path", path, "--rounds", "5"])
+        self.assertIsNone(parse._RUN["logs"])
+        self.assertEqual(path_verdicts(first[1])["hit_cpu_per_vertex"], parse.PASS)
+        self.assertEqual(path_verdicts(second[1])["hit_cpu_per_vertex"], parse.FAIL)
+
+
+class DocstringTest(unittest.TestCase):
+    """#176 mục 4: docstring của parse.py đối chiếu với chính mã."""
+
+    DOC = parse.__doc__
+
+    def test_no_stale_claim_about_the_msaa_copy(self):
+        # Từ b9 fix3 phần ABBA khác bản WP-MSAA ở nhiều chỗ hơn "đúng hai chỗ".
+        self.assertNotIn("đúng hai chỗ khác", self.DOC)
+
+    def test_usage_lists_every_flag(self):
+        _, _, err = call([])
+        flags = set(re.findall(r"--[a-z0-9-]+", err))
+        self.assertIn("--verdict-one", flags)
+        usage = self.DOC[self.DOC.index("Dùng:"):self.DOC.index("Metadata của lượt đo")]
+        self.assertEqual(flags - set(re.findall(r"--[a-z0-9-]+", usage)), set())
+
+    def test_metadata_fields_and_rule_tags_exist(self):
+        text = re.search(r"`(KIT_META meta=[^`]*)`", self.DOC).group(1)
+        self.assertEqual(re.findall(r"(\w+)=", text), parse.META_FIELDS)
+        known = set(parse.META_RULES) | set(parse.CROSS_RULES) | {"abba.sections"}
+        tags = set(re.findall(r"\[([a-z0-9]+\.[a-z_]+)\]", self.DOC))
+        self.assertEqual(tags - known, set())
+        self.assertLessEqual({"abba.sections", "part.order", "tess.target", "acount.target"}, tags)
+
+
 class MetadataTest(unittest.TestCase):
     """b9 fix5, mục chặn 2 của Codex: `load_abba` chỉ phân biệt log có `spinners`, không kiểm cấu hình `Off`/`Auto`, cặp
     SHA hay phiên bản kit; `--verdict-one` luôn in tiêu đề `Auto`. Nay mọi chế độ đòi dòng `KIT_META` của run.sh; log lịch
@@ -2740,7 +2949,8 @@ class MetadataTest(unittest.TestCase):
 
     def test_two_runs_must_share_the_metadata(self):
         # `kit` khác kit của parser bị [meta.kit] trước (b9 fix6); cho phép kit khác thì vẫn phải cùng kit giữa hai lượt.
-        other = {"a": "e" * 40, "b": "f" * 40, "tools": "0" * 40, "kit": OTHER_KIT, "fr": "2" * 64}
+        other = {"a": "e" * 40, "b": "f" * 40, "tools": "0" * 40, "kit": OTHER_KIT, "fr": "2" * 64,
+                 "inputs": "3" * 64}
         for field, value in other.items():
             with self.subTest(field=field):
                 extra = ["--allow-kit-mismatch"] if field == "kit" else []
@@ -2773,9 +2983,10 @@ class MetadataTest(unittest.TestCase):
         k_snap = next(k for k, line in enumerate(abba) if line.startswith("== round 0 start"))
         head = abba[1]
         rows = lambda lines: [self.w(lines), "--rounds", "8"]  # noqa: E731
-        bad_values = {"meta": ["2", "", "01"], "mode": ["ABBA", "x", ""], "config": ["off", "AUTO", ""],
+        bad_values = {"meta": ["1", "", "02"], "mode": ["ABBA", "x", ""], "config": ["off", "AUTO", ""],
                       "a": ["a" * 39, "A" * 40, "g" * 40, "-", ""], "b": ["b" * 41, "B" * 40, ""],
                       "tools": ["c" * 39, "-"], "kit": ["d" * 40, "D" * 64, "-"], "fr": ["e" * 63, "E" * 64, "-", ""],
+                      "inputs": ["f" * 63, "F" * 64, "-", ""],
                       "rounds": ["08", "0", "-1", "8.0", ""]}
         return {
             "meta.missing": [rows(self.abba(meta=None))],
@@ -2784,7 +2995,7 @@ class MetadataTest(unittest.TestCase):
                            rows(abba[:1] + abba[2:k_snap] + [head] + abba[k_snap:]),
                            rows(abba[:1] + abba[2:] + [head]),
                            rows(abba[:1] + ["KIT_META"] + abba[2:]),
-                           rows(abba[:1] + ["KIT_METAX meta=1"] + abba[2:]),
+                           rows(abba[:1] + ["KIT_METAX meta=2"] + abba[2:]),
                            rows(abba[:1] + [head, head] + abba[2:])],
             "meta.fields": ([rows(self.abba(meta={f: v})) for f, vs in bad_values.items() for v in vs]
                             + [rows(self.abba(meta={f: None})) for f in parse.META_FIELDS]
@@ -3090,7 +3301,8 @@ class RunShTest(unittest.TestCase):
         # Mục 6, 7 của Codex pathb9-r3. Bản cũ (`grep -E "$OTHERS" | grep -v grep` trên `ps -eo etime,user,cmd`) bỏ
         # `cargo test ... grep_filter` (có chữ grep) và đếm dòng `bash -c ... cargo clippy` của ssh; còn in nguyên dòng
         # lệnh. Nay: theo tên chương trình và đối số thật, loại đúng run.sh (PID 100) và cây con của nó.
-        table = "\n".join("\t".join(row) for row in self.PROCS)
+        # Đối số cách nhau bằng byte US như `proc_records` ghi (b9 fix9).
+        table = "\n".join("\t".join(row[:4] + (row[4].replace(" ", "\x1f"),)) for row in self.PROCS)
         out = self.sh('lines=$(printf "%s\\n" "$PROCS" | others_in 100); printf "%s\\n" "$lines"; '
                       'echo "N=$(count_lines "$lines")"; echo "E=$(count_lines "")"', env={"PROCS": table})
         got = out.splitlines()
@@ -3103,6 +3315,98 @@ class RunShTest(unittest.TestCase):
         # Mục 7: không bao giờ in đối số (có thể chứa bí mật).
         self.assertNotIn("SECRET123", out)
         self.assertNotIn("--", out)
+
+    def counted(self, procs):
+        """PID mà `proc_records | others_in` đếm, trên một /proc giả: `procs` = [(pid, comm, argv)], ppid 1."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with open(os.path.join(folder.name, "uptime"), "w", newline="\n") as f:
+            f.write("5000.00 1.00\n")
+        for pid, comm, argv in procs:
+            d = os.path.join(folder.name, str(pid))
+            os.mkdir(d)
+            for name, data in (("comm", comm + "\n"), ("stat", f"{pid} ({comm}) S 1" + " 0" * 17 + " 400000 0\n"),
+                               ("cmdline", "".join(a + "\0" for a in argv))):
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data.encode("utf-8"))
+        out = self.sh('proc_records "$FAKE_PROC" | others_in 100', env={"FAKE_PROC": folder.name.replace("\\", "/")})
+        self.assertNotIn("SECRET", out)
+        return [int(p) for p in re.findall(r"(?m)^pid=([0-9]+) comm=\S+ age=[0-9]+s$", out)]
+
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_other_processes_are_classified_by_real_arguments(self):
+        # #176 mục 3: `argv` gộp bằng dấu cách làm mất ranh giới đối số, và giá trị của cờ cargo bị nhận là lệnh con.
+        yes = [
+            ("cargo", ["cargo", "--color", "always", "test"]),
+            ("cargo", ["cargo", "--config", "net.offline = true", "build", "--release"]),
+            ("cargo", ["cargo", "--config", "/home/u/my dir/c.toml", "clippy"]),
+            ("cargo", ["cargo", "+stable", "-C", "/tmp/a b", "-Z", "unstable-options", "check"]),
+            ("cargo", ["cargo", "--color=always", "-q", "doc"]),
+            ("cargo", ["/opt/rust tools/bin/cargo", "run", "--", "--token=SECRET"]),
+            ("cargo", ["cargo", "t"]), ("cargo", ["cargo", "b", "-r"]), ("cargo", ["cargo", "bench"]),
+            ("bash", ["bash", "/home/u/my dir/measure.sh"]),
+            ("bash", ["bash", "-o", "pipefail", "bisect.sh", "SECRET"]),
+            ("bash", ["bash", "--rcfile", "/dev/null", "-x", "measure.sh"]),
+            ("macon_engine-1a", ["/t/my dir/macon_engine-1a2b", "--nocapture", "perf_probe"]),
+        ]
+        no = [
+            ("cargo", ["cargo", "--color", "build", "metadata"]),
+            ("cargo", ["cargo", "--config", "build.jobs = 2", "tree"]),
+            ("cargo", ["cargo", "--config", "test", "--version"]),
+            ("cargo", ["cargo", "metadata", "test"]), ("cargo", ["cargo"]), ("cargo", []),
+            ("cargo", ["cargo", "-q\x1ftest"]), ("cargo", ["cargo", "--config=a\n9999\t1\t1\trustc\tx"]),
+            ("bash", ["bash", "-lc", "cd /x && ./measure.sh"]),
+            ("bash", ["bash", "-c", "cargo test", "measure.sh"]),
+            ("bash", ["bash", "notes.txt measure.sh"]),
+            ("macon_engine-1a", ["/t/perf_probe dir/macon_engine-1a2b", "not perf_probe"]),
+        ]
+        procs = [(1000 + k, comm, argv) for k, (comm, argv) in enumerate(yes + no)]
+        got = set(self.counted(procs))
+        self.assertNotIn(9999, got)  # đối số có xuống dòng và tab không giả được một dòng của bảng
+        for pid, _, argv in procs:
+            with self.subTest(argv=argv):
+                self.assertEqual(pid in got, pid < 1000 + len(yes))
+
+    # --- chọn lõi (#176 mục 3) ---
+
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_cores_come_from_the_allowed_list(self):
+        def pick(allowed, code=0):
+            return self.sh('pick_cores "$ALLOWED"; rc=$?; echo "$CORES|${SPIN_CORES[*]}"; exit $rc', env={"ALLOWED": allowed},
+                           code=code).splitlines()[-1]
+        self.assertEqual(pick("0-27"), "24,25,26,27|0 1")          # home1: như trước (24-27, spinner 0 và 1)
+        self.assertEqual(pick("8-15"), "12,13,14,15|8 9")          # nproc = 8 từng chọn 4-7 và 0, 1: ngoài affinity
+        self.assertEqual(pick("0,2,4-6,9,12-14"), "9,12,13,14|0 2")
+        # Dưới 8 lõi, hay danh sách sai dạng: không chọn gì.
+        for bad in ("3-9", "0-2,5", "", "a-b", "0-7,x", "9-2,0-7"):
+            with self.subTest(bad=bad):
+                self.assertEqual(pick(bad, code=1), "|")
+
+    @unittest.skipUnless(BASH and shutil.which("taskset") and os.path.exists("/proc/self/status"), "cần Linux, taskset")
+    def test_allowed_list_follows_the_real_affinity(self):
+        cpus = sorted(os.sched_getaffinity(0))
+        some = cpus[-1:]
+        proc = subprocess.run(["taskset", "-c", ",".join(map(str, some)), BASH, "-c",
+                               "RUN_SH_FUNCTIONS_ONLY=1 source ./run.sh; expand_cpus \"$(allowed_cpus)\""], cwd=HERE,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.stdout.split(), [str(c) for c in some], proc.stderr)
+
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_spinners_must_be_alive(self):
+        # `b` tự thoát (không dùng kill: Git Bash có thể làm rơi tín hiệu gửi ngay sau khi tạo tiến trình).
+        out = self.sh('sleep 20 & a=$!; sh -c "exit 0" & b=$!; wait $b; all_alive; echo "none=$?"\n'
+                      'all_alive $a; echo "live=$?"; all_alive $a $b; echo "dead_last=$?"; all_alive $b $a; '
+                      'echo "dead_first=$?"; kill $a; true')
+        self.assertEqual(out.split(), ["none=0", "live=0", "dead_last=1", "dead_first=1"])
+
+    def test_run_uses_the_picked_cores(self):
+        text = self.read()
+        body = text[text.index("set -euo pipefail"):]
+        self.assertNotIn("$(nproc)", body)
+        self.assertIn('ALLOWED=$(allowed_cpus) ||', body)
+        self.assertIn('pick_cores "$ALLOWED" ||', body)
+        self.assertIn('taskset -c "${SPIN_CORES[$c]}" bash -c "while :; do :; done" &', body)
+        self.assertLess(body.index('all_alive "${spin_pids[@]}"'), body.index('snap start "$i"'))
 
     def test_run_sh_never_prints_command_lines(self):
         text = self.read()
@@ -3118,7 +3422,7 @@ class RunShTest(unittest.TestCase):
         self.assertEqual(len(rows), 2, out)
         self.assertTrue(all(len(r) == 5 for r in rows), out)
         sleep = next(r for r in rows if r[3] == "sleep")
-        self.assertEqual(sleep[4], "sleep 30")
+        self.assertEqual(sleep[4], "sleep\x1f30")
         self.assertTrue(sleep[2].isdigit(), sleep)
 
     @unittest.skipUnless(BASH, "cần bash")
@@ -3154,16 +3458,18 @@ class RunShTest(unittest.TestCase):
         for mode, config, commits, b in (("abba", "Auto", "ABBA", SHA_B), ("gauge", "Off", "ABBA", SHA_B),
                                           ("path", "path", "PATHC", "-")):
             with self.subTest(mode=mode):
-                out = self.sh(conv + f'kit_meta {mode} {config} "$(c "${commits}")" . 7 "$(c "$FR")"', env=env)
-                self.assertEqual(out, f"KIT_META meta=1 mode={mode} config={config} a={SHA_A} b={b} tools={SHA_T} "
-                                      f"kit={KIT_HASH} fr={fr_hash} rounds=7\n")
+                out = self.sh(conv + f'kit_meta {mode} {config} "$(c "${commits}")" . 7 "$(c "$FR")" {IN_HASH}', env=env)
+                self.assertEqual(out, f"KIT_META meta=2 mode={mode} config={config} a={SHA_A} b={b} tools={SHA_T} "
+                                      f"kit={KIT_HASH} fr={fr_hash} inputs={IN_HASH} rounds=7\n")
                 p = write(folder.name, "meta.log", [out.strip()])
                 # b9 fix6: parser nhận dòng vì `kit` là kit của chính nó (cùng thư mục kit).
                 meta = parse.check_meta(p, mode, parse.META_MODES[mode], 7)
                 self.assertEqual((meta["kit"], meta["fr"]), (KIT_HASH, fr_hash))
         # Thiếu tệp kit, thiếu SHA hay thiếu frame_report.rs: trả 1, không in dòng nào ra stdout.
-        for args in ('"$(c "$ABBA")" /no/such/kit 7 "$(c "$FR")"', '/dev/null . 7 "$(c "$FR")"',
-                     '"$(c "$ABBA")" . 7 /no/such/frame_report.rs', '"$(c "$ABBA")" . 7'):
+        for args in ('"$(c "$ABBA")" /no/such/kit 7 "$(c "$FR")" ' + IN_HASH,
+                     '/dev/null . 7 "$(c "$FR")" ' + IN_HASH, '"$(c "$ABBA")" . 7 "$(c "$FR")"',
+                     '"$(c "$ABBA")" . 7 "$(c "$FR")" ' + IN_HASH[1:],
+                     '"$(c "$ABBA")" . 7 /no/such/frame_report.rs ' + IN_HASH, '"$(c "$ABBA")" . 7'):
             with self.subTest(args=args):
                 out = self.sh(conv + f'kit_meta abba Off {args} || echo rc=$?', env=env)
                 self.assertEqual(out, "rc=1\n")
@@ -3190,12 +3496,12 @@ class RunShTest(unittest.TestCase):
                  ("path", f"A  {SHA_A}\nB  {SHA_B}\ntools {SHA_T}\n", "7")]
         for mode, text, rounds in cases:
             with self.subTest(mode=mode, rounds=rounds, commits=text.splitlines()[0][:12]):
-                out = self.sh(conv + f'kit_meta {mode} Off "$(c "$CM")" . "$R" ./run.sh || echo rc=$?',
+                out = self.sh(conv + f'kit_meta {mode} Off "$(c "$CM")" . "$R" ./run.sh {IN_HASH} || echo rc=$?',
                               env={"CM": commits(text), "R": rounds})
                 self.assertEqual(out, "rc=1\n")
         # Đối chứng: cùng tệp commits hợp lệ ⇒ một dòng KIT_META.
-        out = self.sh(conv + 'kit_meta abba Off "$(c "$CM")" . 7 ./run.sh', env={"CM": commits(good)})
-        self.assertTrue(out.startswith("KIT_META meta=1 mode=abba"), out)
+        out = self.sh(conv + f'kit_meta abba Off "$(c "$CM")" . 7 ./run.sh {IN_HASH}', env={"CM": commits(good)})
+        self.assertTrue(out.startswith("KIT_META meta=2 mode=abba"), out)
         # sha256sum lỗi (không đọc được tệp): bản cũ in `kit=` của nội dung rỗng với mã 0.
         stub = os.path.join(folder.name, "bin")
         os.mkdir(stub)
@@ -3203,7 +3509,7 @@ class RunShTest(unittest.TestCase):
             f.write("#!/bin/sh\necho 'sha256sum: -: Input/output error' >&2\nexit 1\n")
         os.chmod(os.path.join(stub, "sha256sum"), 0o755)
         out = self.sh(conv + 'export PATH="$(c "$STUB"):$PATH"; kit_meta abba Off "$(c "$CM")" . 7 ./run.sh '
-                      '|| echo rc=$?',
+                      + IN_HASH + ' || echo rc=$?',
                       env={"CM": commits(good), "STUB": stub})
         self.assertEqual(out, "rc=1\n")
 
@@ -3221,7 +3527,7 @@ class RunShTest(unittest.TestCase):
         cm = os.path.join(folder.name, "commits")
         with open(cm, "w", encoding="utf-8", newline="\n") as f:
             f.write(f"A  {SHA_A}\nB  {SHA_B}\ntools {SHA_T}\n")
-        out = self.sh('kit_meta abba Off "$CM" "$KIT" 7 "$KIT/run.sh" || echo rc=$?', env={"CM": cm, "KIT": folder.name})
+        out = self.sh(f'kit_meta abba Off "$CM" "$KIT" 7 "$KIT/run.sh" {IN_HASH} || echo rc=$?', env={"CM": cm, "KIT": folder.name})
         self.assertEqual(out, "rc=1\n")
 
     @unittest.skipUnless(BASH, "cần bash")
@@ -3286,14 +3592,22 @@ class RunShTest(unittest.TestCase):
         text = self.read()
         body = text[text.index("set -euo pipefail"):]
         self.assertEqual(re.findall(r'[^>]> "\$tmp/bench\.log"', body), [' > "$tmp/bench.log"'])
-        meta = body.index('meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr") \\\n'
-                          '  || { echo "KIT_META_FAILED"; exit 3; }')
-        self.assertLess(body.index("fr=crates/macon-engine/examples/frame_report.rs"), meta)
+        call = 'kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr" '
+        # b9 fix8: gọi hai lần: trước khi dựng chỉ để kiểm, sau khi dựng với băm đầu vào thật.
+        self.assertEqual(body.count(call), 2)
+        check, meta = body.index(call), body.index("meta=$(" + call)
+        self.assertEqual(body.count('{ echo "KIT_META_FAILED"; exit 3; }'), 2)
+        build = body.index("cargo build --release")
+        self.assertLess(check, body.index('"$inputs" verify .'))
+        self.assertLess(body.index('"$inputs" verify .'), build)
+        self.assertLess(body.rindex("cargo build --release"), body.index('"$inputs" collect .'))
+        self.assertLess(body.index('"$inputs" collect .'), meta)
+        self.assertLess(body.index("fr=crates/macon-engine/examples/frame_report.rs"), check)
         first = body.index('echo "$meta" > "$tmp/bench.log"')
         appends = [m.start() for m in re.finditer(r'>> "\$tmp/bench\.log"', body)]
         self.assertLess(meta, first)
         self.assertLess(first, min(appends))
-        self.assertLess(body.index('case "$MODE/$CONFIG" in'), meta)
+        self.assertLess(body.index('case "$MODE/$CONFIG" in'), check)
         # run.sh không bao giờ đọc lượt của chính nó như log lịch sử (chỉ chú thích nhắc tới cờ).
         self.assertEqual(re.findall(r"(?m)^[^#\n]*--legacy-log.*$", text), [])
 
@@ -3486,7 +3800,7 @@ class RunShTest(unittest.TestCase):
         self.assertIn("black_box(prepared.sweep_activity(black_box(tolerance)))", acount)
 
     def test_kit_has_no_absolute_paths_or_addresses(self):
-        for name in ("run.sh", "prepare.sh", "parse.py", "probe_tess.rs", "probe_frame.rs"):
+        for name in ("run.sh", "prepare.sh", "parse.py", "inputs.py", "probe_tess.rs", "probe_frame.rs"):
             text = self.read(name)
             self.assertNotRegex(text, r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", name)
             self.assertNotRegex(text, r"(/home/|/d/maconsw|[A-Z]:[\\/])", name)
