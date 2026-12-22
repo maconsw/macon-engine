@@ -38,6 +38,7 @@ Không thêm lệnh `Close` (đã có `Context::exit`) và không bật/tắt kh
 - **Cỡ khi thu nhỏ.** Engine coi cỡ có cạnh 0 là thu nhỏ. Windows báo 0 x 0 cho cửa sổ có khung hệ thống, nhưng 160 x 28 cho cửa sổ `Custom`
   (winit lấy cả khung ngoài làm vùng client ở `WM_NCCALCSIZE`). `FrameState::physical_size` và `resized` quy đổi về (0, 0) khi
   `is_minimized()`; mọi chỗ cần cỡ để vẽ hoặc báo ứng dụng đi qua đó. Chỉ hỏi `is_minimized()` với `Custom` trên Windows.
+- **Giới hạn.** Hẹn giờ đứng khi menu hệ thống đang mở (issue #271).
 - **Menu.** Mở menu thì mọi nút coi như không còn giữ: menu nuốt lần nhả của lần nhấn đã mở nó.
 
 ## 4. Dải đổi cỡ ở mép
