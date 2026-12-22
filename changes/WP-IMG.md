@@ -378,11 +378,22 @@ Q4 và Q5 chốt ngày 2026-12-22: i1 không chờ #199, và dải sai số củ
 
 **i0.** `rect_frame_baseline_timing` (`tests/lifecycle.rs`, test tích hợp nên thư viện được dựng không `cfg(test)`) đo
 `encode_ns + upload_ns` của 1.000 hình 64² trên 1920 × 1080, 200 mẫu mỗi cảnh, xen kẽ ABBA: `rects` (một lượt vẽ, mẫu so của
-P2) và `clipped` (1.000 lượt vẽ, cho P3 thấy chi phí mỗi lượt). **Chưa chạy**: số nền hai lượt sẽ ghi ở đây.
+P2) và `clipped` (1.000 lượt vẽ, cho P3 thấy chi phí mỗi lượt).
 
 ```sh
 cargo test --release --locked -p macon-engine --test lifecycle rect_frame_baseline_timing -- --ignored --nocapture
 ```
+
+Số nền của P3, đo ngày 2026-12-22 ở `596ff9e` (có bench, chưa có mã i1, vì `BatchKind::Image` làm mọi `Batch` to lên). home1, 28
+luồng, llvmpipe (LLVM 15.0.7), cổng đo độc quyền, hai lượt liền nhau trên cùng binary:
+
+| Cảnh | Lượt vẽ | Lượt 1: p50 / p95 (µs) | Lượt 2: p50 / p95 (µs) |
+|---|---|---|---|
+| `rects` | 1 | 886,7 / 923,9 | 884,0 / 918,4 |
+| `clipped` | 1.000 | 1.276,6 / 1.366,4 | 1.244,1 / 1.324,5 |
+
+Hai lượt lệch p95 0,6% (`rects`) và 3,2% (`clipped`), tức cùng cỡ với ngưỡng +5% của P3. Vì vậy i4 không được so với bảng này mà
+phải đo lại `596ff9e` xen kẽ ABBA với head trong cùng một cổng; bảng chỉ cho biết cỡ số và độ nhiễu.
 
 **i1.** `gpu/image.rs` có `ImageQuad::place`, `ImageQuad::instance` và `clamp_source`; `BatchKind::Image` mang tay cầm và cách
 lấy mẫu. Bộ vẽ chưa dùng chúng, nên `gpu/image.rs` và biến thể mang `expect(dead_code)`: i2 dùng tới thì trình biên dịch đòi
