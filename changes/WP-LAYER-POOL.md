@@ -1238,6 +1238,11 @@ trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước m�
   số lần `poll` sau khi cờ đã bật; (3) `-B` cho mọi lệnh Python, kiểm không sinh `__pycache__`; (4) tiêu đề 6.5 ghi số dòng
   PP thật, đếm từ bảng, bỏ cụm miễn. Mục nhỏ (5): `f7f272c` và `ab2676f` gộp nhiều ý, đã đẩy nên giữ nguyên; lượt này mỗi
   ý một commit, số đếm ngữ cảnh đăng ký lại ở commit cuối. Q-P17 vẫn chưa quyết.
+- 2026-12-22 (fix10, áp quyết định Q-P17 = A của chủ dự án, bình luận #195 `7932811648`, review head `7f77d012`): Q-P17
+  chuyển từ điểm còn chờ sang đã quyết ở mọi nơi (đầu tệp, 3.3.3, 5 và 5.1, 6.5, 6.7, mục 7, RP-4, 8.2 nguyên văn, 8.3,
+  8.5); gỡ chặn merge pb1/pc1 với điều kiện native đạt và hai lệnh `cargo check` wasm32 xanh; test trình duyệt WebGPU
+  thật thành cổng nghiệm thu WP (issue #204), chưa chạy, không miễn, không ghi PASS. Hai câu ghi trạng thái cũ ở fix8 và
+  fix9 giữ nguyên vì là lịch sử. Không đổi thiết kế, mô hình hay phạm vi E-W1.
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 

@@ -820,19 +820,19 @@ CONTEXTS = [
 # Mỗi ngữ cảnh: (số token, 12 ký tự đầu SHA-256 của dãy token nối bằng U+001F), đếm trên kế hoạch hiện tại; thêm, bớt hay
 # đổi một token ngữ cảnh mà không sửa khai báo ⇒ đỏ. Cập nhật: chạy `--scan-report`, xem từng token, chép số và dấu mới.
 CONTEXT_COUNT = {
-    'ngày giờ': (110, '5e273a58299f'),
-    'commit, seed': (102, 'fd390fd324be'),
+    'ngày giờ': (113, 'a5bf0c9fbc5f'),
+    'commit, seed': (106, '520aeab06c38'),
     'tệp:dòng': (396, '8fded4efd373'),
     'số tài liệu': (38, '9a30474c3837'),
-    'định danh': (1916, '5c0e7631ab60'),
-    'mục': (488, 'b7d56f918dac'),
+    'định danh': (1928, 'e6c34b083635'),
+    'mục': (496, '0fe7dbeceab1'),
     'thứ tự': (91, 'd2a255e995e9'),
     'mã thoát': (6, '10d9f51c572c'),
     'phiên bản': (3, '60a11321b022'),
     'số mẫu MSAA': (23, '5162a8465d0a'),
     'số không': (46, '639475bd44c3'),
     'biểu thức': (19, 'a0844baa475d'),
-    'bản ghi lịch sử': (23, '9bbe47eb88cb'),
+    'bản ghi lịch sử': (24, '84748897eb7e'),
 }
 
 
