@@ -73,7 +73,8 @@ impl LoopState {
     /// lại: lần gọi kế tiếp với cửa sổ vẽ được (sau `Resized`), hoặc `set_occluded(false)`.
     pub(crate) fn admit_redraw(&mut self, wanted: bool, drawable: bool) -> bool {
         let wanted = wanted || self.redraw_deferred;
-        let visible = drawable && !self.occluded;
+        // `drawable` chưa đủ: cửa sổ `Custom` thu nhỏ trên Windows vẫn có cỡ khác 0.
+        let visible = drawable && !self.occluded && !self.minimized;
         self.redraw_deferred = wanted && !visible;
         wanted && visible
     }

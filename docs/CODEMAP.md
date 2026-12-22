@@ -596,7 +596,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ApplicationHandler for Runner` (`src/platform/mod.rs:476`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 88
+- Test đơn vị trong module (`#[test]`): 89
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 16 test)
@@ -713,7 +713,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameOutcome` (`src/runtime/frame.rs:50`): `wants_redraw` L52, `into_failure` L57, `should_report` L62
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:723`): `accept_key` L724, `accept_ime` L728, `key_released` L733, `may_drop_key_text` L740
-  - `LoopState` (`src/runtime/loop_state.rs:50`): `apply` L53, `admit_redraw` L74, `has_exited` L82, `is_continuous` L86, `wants_continuous_frame` L90, `set_surface_stalled` L94, `set_occluded` L100, `set_minimized` L111, `memory_pressure` L126, `hidden_wakeup` L139, `alarm_deadline` L149, `sync_hidden` L188
+  - `LoopState` (`src/runtime/loop_state.rs:50`): `apply` L53, `admit_redraw` L74, `has_exited` L83, `is_continuous` L87, `wants_continuous_frame` L91, `set_surface_stalled` L95, `set_occluded` L101, `set_minimized` L112, `memory_pressure` L127, `hidden_wakeup` L140, `alarm_deadline` L150, `sync_hidden` L189
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
   - `Proxy` (`src/runtime/scheduler.rs:253`): `new` L254, `wake` L279, `request_redraw` L284, `device_lost` L289, `take` L294, `close` L304

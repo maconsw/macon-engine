@@ -1641,6 +1641,17 @@ mod tests {
         assert_eq!(state.alarm_deadline(None, level), None, "mốc ẩn lâu");
     }
 
+    /// Cửa sổ `Custom` thu nhỏ trên Windows vẫn báo `inner_size` khác 0 (160 x 28): trạng thái thu nhỏ phải tự chặn.
+    #[test]
+    fn a_minimized_window_holds_the_redraw_request_even_with_a_nonzero_size() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        state.set_minimized(true, now);
+        assert!(!state.admit_redraw(true, true), "còn thu nhỏ");
+        state.set_minimized(false, now);
+        assert!(state.admit_redraw(false, true), "lời xin được giữ");
+    }
+
     /// Vẽ (clear + draw) ở MỌI sự kiện, kể cả chuột/phím.
     struct DrawsOnEveryEvent;
     impl App for DrawsOnEveryEvent {
