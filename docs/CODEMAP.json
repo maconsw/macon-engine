@@ -5550,7 +5550,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 372
+        "unit": 375
       },
       "used_by": [
         "offscreen",
@@ -7505,7 +7505,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 129,
+          "line": 130,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7636,11 +7636,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 172,
+          "line": 173,
           "methods": [
             {
               "class": "production",
-              "line": 173,
+              "line": 174,
               "name": "wake",
               "vis": ""
             }
@@ -7652,35 +7652,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 430,
+          "line": 431,
           "methods": [
             {
               "class": "production",
-              "line": 431,
+              "line": 432,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 461,
+              "line": 462,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 465,
+              "line": 466,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 471,
+              "line": 472,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 483,
+              "line": 484,
               "name": "window_event",
               "vis": ""
             }
@@ -11443,7 +11443,7 @@
       ]
     }
   ],
-  "src_tests": 1322,
+  "src_tests": 1325,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

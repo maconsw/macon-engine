@@ -17,7 +17,7 @@ use super::frame::{
     surface_failure_outcome,
 };
 use super::recovery::{MAX_FRAME_RETRIES, recovery_after, should_retry};
-use super::scope::with_frame_scopes;
+use super::scope::{ScopeErrors, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
 use super::unpremultiply::PostMultipliedOutput;
@@ -401,7 +401,7 @@ thread_local! {
 /// định dạng khác của offscreen) TRƯỚC khi xin device, không hỗ trợ thì `Error::Unsupported` nêu tên adapter và định
 /// dạng; `Msaa::Off` không hỏi gì. Rồi xin device, gắn `health`, tạo `Gpu` (định dạng không có số byte mỗi pixel bị
 /// từ chối ở đó, trước texture nào: 7.1, không có đường tính byte riêng cho cửa sổ), đặt số mẫu, và tạo pass chia
-/// alpha nếu bề mặt là `PostMultiplied`.
+/// alpha nếu bề mặt là `PostMultiplied`. Lỗi GPU lúc tạo hai thứ sau là `Err` (`build_checked`).
 pub(super) fn window_gpu(
     adapter: &wgpu::Adapter,
     formats: &[wgpu::TextureFormat],
@@ -429,17 +429,59 @@ pub(super) fn window_gpu(
     let alpha_mode = choose_alpha_mode(alpha_modes);
     // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
     // texture nào (WP-MSAA 7.1).
-    let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
-    gpu.set_msaa(msaa);
-    let post = needs_unpremultiply(alpha_mode)
-        .then(|| PostMultipliedOutput::new(&gpu.core.device, format))
-        .transpose()?;
+    let (gpu, post) = build_checked(&device.clone(), health, || {
+        let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
+        gpu.set_msaa(msaa);
+        let post = needs_unpremultiply(alpha_mode)
+            .then(|| PostMultipliedOutput::new(&gpu.core.device, format))
+            .transpose()?;
+        Ok((gpu, post))
+    })?;
     Ok(WindowGpu {
         gpu,
         format,
         alpha_mode,
         post,
     })
+}
+
+/// Chạy `build` (tạo đối tượng GPU của bộ vẽ) và đổi mọi lỗi GPU của nó thành `Err`. Error scope không đủ: lỗi
+/// `Internal` của wgpu (vd. driver không biên dịch được pipeline) chỉ tới lưới an toàn của `health`, còn mất device chỉ
+/// tới callback của nó. `health` phải đã gắn vào `device` (`attach_health`).
+fn build_checked<T>(
+    device: &wgpu::Device,
+    health: &GpuHealth,
+    build: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let uncaptured_before = health.uncaptured_count();
+    let (built, errors) = with_frame_scopes(device, build);
+    let uncaptured = health.uncaptured_count() - uncaptured_before;
+    match build_error(&errors, uncaptured, health.lost_message().as_deref()) {
+        Some(error) => Err(error),
+        None => built,
+    }
+}
+
+/// Lỗi GPU lúc tạo bộ vẽ; `None` nếu sạch. Hết bộ nhớ đứng trước (như offscreen): nó kéo theo mất device hoặc lỗi
+/// validation của đối tượng dùng tài nguyên hỏng, nên là nguyên nhân gốc.
+fn build_error(errors: &ScopeErrors, uncaptured: u64, lost: Option<&str>) -> Option<Error> {
+    if errors.out_of_memory {
+        return Some(Error::Budget(
+            "GPU out of memory while creating the window renderer".into(),
+        ));
+    }
+    let detail = if let Some(reason) = lost {
+        format!("GPU device lost: {reason}")
+    } else if let Some(message) = &errors.validation {
+        format!("GPU validation error: {message}")
+    } else if uncaptured > 0 {
+        format!(
+            "{uncaptured} uncaptured GPU error(s) while creating the window renderer, see stderr"
+        )
+    } else {
+        return None;
+    };
+    Some(Error::Device(detail))
 }
 
 /// Sau error scope của khung (`scope_failed`: scope báo lỗi): đích trung gian `PostMultiplied` tạo trong scope lỗi bị thả
@@ -892,6 +934,63 @@ mod tests {
         let draw = after(check, "self.prepare_and_draw(");
         let body = after(draw, "fn prepare_and_draw(");
         after(body, ".get_current_texture()");
+    }
+
+    /// W-6: mọi loại lỗi GPU lúc tạo bộ vẽ thành `Err`, trên device thật: validation (scope), lỗi không vào scope nào
+    /// (`Internal`, ghi thẳng vào `health` như handler của wgpu), mất device (callback). Lỗi cũ hơn `build` không tính.
+    #[test]
+    fn gpu_errors_while_building_are_returned() {
+        let _gpu = crate::gpu::test_gpu();
+        let Some((device, _queue)) = super::super::unpremultiply::software_device() else {
+            return;
+        };
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
+        health.record_uncaptured("older than the build");
+        assert_eq!(build_checked(&device, &health, || Ok(7)), Ok(7));
+        let own = Error::Surface("own".into());
+        assert_eq!(
+            build_checked(&device, &health, || Err::<(), _>(own.clone())),
+            Err(own)
+        );
+        let device_error = |built: Result<(), Error>, what: &str| {
+            assert!(
+                matches!(&built, Err(Error::Device(m)) if m.contains(what)),
+                "kỳ vọng Error::Device nêu {what:?}, được {built:?}"
+            );
+        };
+        let invalid = build_checked(&device, &health, || {
+            let _ = device.create_sampler(&wgpu::SamplerDescriptor {
+                lod_min_clamp: -1.0,
+                ..Default::default()
+            });
+            Ok(())
+        });
+        device_error(invalid, "validation");
+        let internal = build_checked(&device, &health, || {
+            health.record_uncaptured("internal");
+            Ok(())
+        });
+        device_error(internal, "1 uncaptured");
+        let lost = build_checked(&device, &health, || {
+            device.destroy();
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            Ok(())
+        });
+        device_error(lost, "device lost");
+    }
+
+    /// Hết bộ nhớ là nguyên nhân gốc: thắng mất device và validation mà nó kéo theo.
+    #[test]
+    fn out_of_memory_while_building_is_a_budget_error() {
+        let errors = ScopeErrors {
+            out_of_memory: true,
+            validation: Some("bad texture".into()),
+        };
+        assert!(matches!(
+            build_error(&errors, 1, Some("lost")),
+            Some(Error::Budget(_))
+        ));
     }
 
     /// QA #866: hai resize liên tiếp (lỗi rồi sạch) không được ghi đè lỗi đầu bằng `None`.
