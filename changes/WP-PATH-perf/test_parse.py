@@ -1366,6 +1366,15 @@ def tess_units(case):
     return 150 * segs if segs >= 100_000 else 1000 * segs
 
 
+def probe_reps(ns):
+    """Số lần lặp của probe khi mọi lần dài `ns` (vòng lặp `repeat` của probe_tess.rs): ít nhất 3, dừng khi tổng ≥ 0,2 s
+    hay đủ 30 lần."""
+    n = 3
+    while n < 30 and n * ns < 200_000_000:
+        n += 1
+    return n
+
+
 def hit_bytes(scene):
     v, i, p = HIT_VIP[scene]
     return 12 * v + 4 * i + 32 * p
@@ -1484,13 +1493,14 @@ class PathLog:
             ns = round(self.ratio(r, case) * units)
             fields = {"case": case, "segments": segs, "scale": case[-1], "tol": 0.05,
                       "result": "err" if rejected else "ok", "verts": "-" if rejected else 3 * segs,
-                      "indices": "-" if rejected else 6 * segs, "reps": 5, "ns_median": ns, "ns_max": ns + 10,
+                      "indices": "-" if rejected else 6 * segs, "reps": probe_reps(ns), "ns_median": ns, "ns_max": ns + 10,
                       "units": units, "u_full": "-" if rejected else units}
             fields.update(self.tess(r, case))
             out.append(self.kv("PROBE tess", fields))
         for case in parse.ACOUNT_CASES:
             ns_per_step = self.acount_ns(r, case)
-            fields = {"case": case, "result": "ok", "steps": ACOUNT_STEPS, "activity": 5, "reps": 5,
+            fields = {"case": case, "result": "ok", "steps": ACOUNT_STEPS, "activity": 5,
+                      "reps": probe_reps(ns_per_step * ACOUNT_STEPS),
                       "ns_median": ns_per_step * ACOUNT_STEPS, "ns_per_step": f"{ns_per_step:.2f}", "weight": 170}
             over = self.acount(r, case)
             if over.get("result") == "err":
@@ -1798,11 +1808,14 @@ CROSS_MUTATIONS = {
     "tess.units": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"u_full": 1_004_001})), None),
     "tess.reps": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"reps": 31})), None),
     "tess.ns": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_max": 1})), None),
-    "tess.median": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_median": "502000.5"})), None),
+    "tess.median": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"ns_median": "502000.25"})), None),
+    "tess.target": ("E", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1", {"reps": 5})), None),
     "tess.det": ("D", lambda: L(tess=lambda r, c: _only(c == "poly-fill-1k-s1" and r == 2, {"verts": 3013})), "ns_le_u"),
     "acount.weight": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"weight": 171})), None),
     "acount.reps": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"reps": 2})), None),
-    "acount.median": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_median": "600000.5"})), None),
+    "acount.median": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_median": "600000.25"})), None),
+    "acount.target": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {
+        "steps": 10 ** 6, "ns_median": 60 * 10 ** 6, "reps": 9})), None),
     "acount.ns_per_step": ("E", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1", {"ns_per_step": "61.00"})), None),
     "acount.det": ("D", lambda: L(acount=lambda r, c: _only(c == "ring-1000-s1" and r == 1, {
         "steps": 20_000, "ns_median": 60 * 20_000})), "acount"),
@@ -1971,11 +1984,46 @@ class PathFix2Test(PathCase):
         # Mục 8: probe lấy trung bình hai phần tử giữa khi số lần lặp CHẴN ⇒ `ns_median` có thể là x,5 (b9 fix3, mục 8
         # của Codex pathb9-r3: test cũ dùng reps=5, số lần lẻ thì probe thật chỉ cho số nguyên).
         v, _, out = self.run_log(PathLog(tess=lambda r, c: _only(c == "poly-fill-1k-s1",
-                                                                  {"reps": 6, "ns_median": "502000.5", "ns_max": 502011})))
+                                                                  {"reps": 30, "ns_median": "502000.5", "ns_max": 502011})))
         self.assertEqual(v["ns_le_u"], parse.PASS)
         v, _, _ = self.run_log(PathLog(acount=lambda r, c: _only(c == "ring-1000-s1", {
             "reps": 6, "ns_median": "600000.5", "ns_per_step": "60.00"})))
         self.assertEqual(v["acount"], parse.PASS)
+
+    def test_rep_count_must_be_where_the_probe_stops(self):
+        # #176 mục 2: probe lặp tới khi tổng ≥ TARGET_NS (0,2 s) hay đủ 30 lần. Log giả cũ (5 lần, lần chậm nhất 502.010
+        # ns, tổng ≤ 2,6 ms) không thể do probe in ra. Tính tay với trung vị m, lớn nhất M, n lần:
+        #   tổng ≤ (⌊n/2⌋ + 1)·m + ⌊(n − 1)/2⌋·M  phải ≥ 0,2 s khi n < 30;
+        #   tổng của n − 1 lần đầu ≥ ⌊(n − 1)/2⌋·m  phải < 0,2 s khi n > 3.
+        case = "poly-fill-1k-s1"
+
+        def log(**f):
+            return L(tess=lambda r, c: _only(c == case, f))
+        for f in (dict(reps=5, ns_median=502_000, ns_max=502_010),
+                  dict(reps=29, ns_median=502_000, ns_max=502_010),
+                  dict(reps=3, ns_median=50_000_000, ns_max=99_999_999),    # 2·50 + 99,999999 ms < 200 ms
+                  dict(reps=4, ns_median=40_000_000, ns_max=79_999_999),    # 3·40 + 79,999999 ms
+                  dict(reps=5, ns_median=100_000_000, ns_max=100_000_000),  # 4 lần đầu đã ≥ 2·100 ms
+                  dict(reps=30, ns_median=15_000_000, ns_max=15_000_000)):  # 29 lần đầu ≥ 14·15 ms
+            with self.subTest(**f):
+                self.bad(log(**f), "[tess.target]")
+        for f in (dict(reps=3, ns_median=50_000_000, ns_max=100_000_000),
+                  dict(reps=4, ns_median=40_000_000, ns_max=80_000_000),
+                  dict(reps=5, ns_median=99_999_999, ns_max=99_999_999),
+                  dict(reps=3, ns_median=900_000_000, ns_max=900_000_000),
+                  dict(reps=30, ns_median=1, ns_max=1)):
+            with self.subTest(ok=True, **f):
+                code, out, err = path_call(self.folder, log(**f))
+                self.assertEqual(code, 0, out + err)
+        # `acount` không in lần chậm nhất: chỉ kiểm được chiều "lặp thừa".
+        self.bad(L(acount=lambda r, c: _only(c == "ring-1000-s1", {
+            "steps": 10 ** 6, "ns_median": 60 * 10 ** 6, "reps": 9})), "[acount.target]")
+
+    def test_target_is_the_one_of_the_probe(self):
+        with open(os.path.join(HERE, "probe_tess.rs"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(f"const TARGET_NS: u128 = {parse.TARGET_NS:_};", text)
+        self.assertIn("while times.len() < MIN_REPS || (total < TARGET_NS && times.len() < MAX_REPS) {", text)
 
     def test_median_must_be_possible_for_the_rep_count(self):
         # Số lần lẻ ⇒ trung vị là một phần tử (u128) ⇒ số nguyên; chẵn ⇒ trung bình hai phần tử ⇒ bội của 0,5.

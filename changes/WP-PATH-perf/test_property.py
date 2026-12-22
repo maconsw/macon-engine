@@ -774,6 +774,7 @@ TESS = ([f"poly-{k}-{n}-s{s}" for s in (1, 2) for n in ("1k", "10k", "100k") for
         + [f"bez-{k}-{n}-s{s}" for s in (1, 2) for n in ("1k", "10k") for k in STYLES])
 ACOUNT = [c for c in TESS if "-fill-" in c] + [f"ring-{n}-s1" for n in (1000, 10000, 99999)]
 FRAME_UNITS, U_PATH, FRAMES, IP9_MAX = 4_000_000, 16_000_000, 60, 1000
+PROBE_TARGET = 200_000_000  # ns: probe lặp tới khi tổng đạt mức này (3..30 lần)
 LIM_HIT, LIM_MISS, LIM_RATIO, LIM_ACOUNT, MIN_PATH = 100, 2000, 1, 170, 3
 PATH_ROWS = ["hit_cpu_per_vertex", "miss_stroke_per_segment", "ns_le_u", "acount", "ip9", "ip11_frames",
              "create_buffer_init"]
@@ -859,6 +860,13 @@ M_SCHEMA = {
 
 
 # --- path: bộ sinh ----------------------------------------------------------------------------------------------------
+
+def slowest(reps, med):
+    """Lần chậm nhất nhỏ nhất (> trung vị) để probe dừng được ở `reps` lần."""
+    half = (reps - 1) // 2
+    need = 0 if reps == 30 else -((med * (reps - half) - PROBE_TARGET) // half)
+    return max(med.numerator // med.denominator + 1, int(need))
+
 
 def gen_path(rng, rounds, run_id, knobs=None, cpus=None):
     """Một lượt `path` dưới dạng cấu trúc: `rounds[r]` = {"fr": [(phần, {trường: chữ})], "pt": [...], "pf": [...]},
@@ -1063,12 +1071,14 @@ def gen_path(rng, rounds, run_id, knobs=None, cpus=None):
             if jitter:
                 ns = ns * (1 + rng.choice([0, 0, Fr(1, 1000), Fr(-1, 1000)]))
             ns = max(Fr(1), Fr((ns + Fr(1, 2)).numerator // (ns + Fr(1, 2)).denominator))
+            while not stops_there(reps, ns + 1):
+                reps -= 1
             if reps % 2 == 0 and ch(0.5):
                 ns += Fr(1, 2)
             f = dict(case=c, segments=segs, scale=c[-1], tol="0.05", result=result[c],
                      verts=3 * segs if result[c] == "ok" else "-", indices=6 * segs if result[c] == "ok" else "-",
                      reps=reps, ns_median=show(ns, 1) if ns.denominator == 2 else str(ns.numerator),
-                     ns_max=ns.numerator // ns.denominator + 1 + rng.randrange(0, 1000), units=units[c], u_full=ufull[c])
+                     ns_max=slowest(reps, ns) + rng.randrange(0, 1000), units=units[c], u_full=ufull[c])
             if d_tess and d_tess[:2] == (r, c):
                 if d_tess[2] == "tol":
                     f["tol"] = "0.06"
@@ -1084,6 +1094,8 @@ def gen_path(rng, rounds, run_id, knobs=None, cpus=None):
             reps = rng.randint(3, 30)
             per = a_center[c] + (rng.randint(-1, 1) if jitter else 0)
             ns = Fr(per * a_steps[c])
+            while not stops_there(reps, ns + 1):
+                reps -= 1
             if reps % 2 == 0 and ch(0.3):
                 ns += Fr(1, 2)
             pt.append(("acount", dict(case=c, result="ok", steps=a_steps[c],
@@ -1175,6 +1187,15 @@ def fits_reps(f):
     return m.denominator == 1 if f["reps"] % 2 else (2 * m).denominator == 1
 
 
+def stops_there(reps, med, top=None):
+    """Có dãy thời gian nào với trung vị `med` (lớn nhất `top`) làm vòng lặp của probe dừng đúng ở `reps` lần không: dựng
+    dãy dài nhất (phải đạt 0,2 s nếu reps < 30) và dãy ngắn nhất (bỏ lần dài nhất, phải chưa đạt nếu reps > 3)."""
+    half = (reps - 1) // 2
+    if top is not None and reps < 30 and sum([med] * (reps - half) + [top] * half) < PROBE_TARGET:
+        return False
+    return reps == 3 or sum([0] * (reps - 1 - half) + [med] * half) < PROBE_TARGET
+
+
 def frames_ok(rows, n, max_frames=None):
     """Dãy khung 1..N liền theo thứ tự log, N = tóm tắt, khung N hết hoãn, các khung trước còn hoãn."""
     if not rows or [f["frame"] for f in rows] != list(range(1, len(rows) + 1)) or len(rows) != n:
@@ -1248,6 +1269,8 @@ def model_path_read(run, rounds):
         for c, f in tess.items():
             if not 3 <= f["reps"] <= 30 or f["ns_max"] < f["ns_median"] or not fits_reps(f):
                 raise Reject("tess")
+            if not stops_there(f["reps"], f["ns_median"], f["ns_max"]):
+                raise Reject("tess.target")
             if f["scale"] != int(c[-1]) or f["segments"] != segments(c):
                 raise Reject("tess")
             v, i = f["verts"], f["indices"]
@@ -1262,6 +1285,8 @@ def model_path_read(run, rounds):
             if f["result"] == "ok":
                 if f["weight"] != LIM_ACOUNT or not 3 <= f["reps"] <= 30 or not fits_reps(f):
                     raise Reject("acount")
+                if not stops_there(f["reps"], f["ns_median"]):
+                    raise Reject("acount.target")
                 if abs(f["ns_per_step"] - f["ns_median"] / f["steps"]) > Fr(6, 1000):
                     raise Reject("acount.ns_per_step")
         hitv = keyed(pf, "hitv", lambda f: f["scene"], HIT_SCENES)
@@ -1518,7 +1543,7 @@ MEANINGLESS = {
     ("bframe", "encode_ns"): "chỉ cột `encode_ns` lớn nhất (báo số)",
     ("bframe", "instance_bytes"): "không dùng",
     ("bframe", "outcome"): "chữ trạng thái khung, chỉ báo",
-    ("tess", "ns_max"): "lần chậm nhất: chỉ báo số (7.1 kết luận theo trung vị); vẫn phải ≥ ns_median [tess.ns]",
+    ("tess", "ns_max"): "lần chậm nhất: chỉ báo số (7.1 kết luận theo trung vị); vẫn phải ≥ ns_median [tess.ns], đủ lớn cho reps [tess.target]",
     ("acount", "ns_per_step"): "bản in sẵn của ns_median/steps; parser tính lại từ ns_median, steps [acount.ns_per_step]",
     ("acount", "reason"): "lý do lỗi của `prepare`, chỉ báo",
 }
