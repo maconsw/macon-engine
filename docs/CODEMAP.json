@@ -46,7 +46,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 255,
+          "line": 258,
           "name": "Damage",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -54,7 +54,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 419,
+          "line": 422,
           "name": "DamageTracker",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -62,7 +62,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 215,
+          "line": 218,
           "name": "FrameEnv",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -70,7 +70,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 246,
+          "line": 249,
           "name": "FrameEvents",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -86,7 +86,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 190,
+          "line": 193,
           "name": "FullReason",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -94,7 +94,7 @@
         {
           "class": "test-only",
           "kind": "enum",
-          "line": 1273,
+          "line": 1276,
           "name": "Mutation",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -102,7 +102,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 167,
+          "line": 170,
           "name": "add_glyph_ink",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -110,7 +110,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 145,
+          "line": 148,
           "name": "quad_box",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -118,7 +118,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 177,
+          "line": 180,
           "name": "rect_raster_quad",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -126,7 +126,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 1205,
+          "line": 1208,
           "name": "union_area",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -150,7 +150,7 @@
         {
           "class": "production",
           "kind": "mod",
-          "line": 1315,
+          "line": 1318,
           "name": "merge",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -158,7 +158,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 1317,
+          "line": 1320,
           "name": "model",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -166,7 +166,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 923,
+          "line": 926,
           "name": "stack_probe",
           "path": "src/damage.rs",
           "vis": "pub(crate)"
@@ -266,11 +266,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 223,
+          "line": 226,
           "methods": [
             {
               "class": "production",
-              "line": 224,
+              "line": 227,
               "name": "new",
               "vis": "pub(crate)"
             }
@@ -282,53 +282,53 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 453,
+          "line": 456,
           "methods": [
             {
               "class": "production",
-              "line": 457,
+              "line": 460,
               "name": "begin",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 484,
+              "line": 487,
               "name": "enter",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 664,
+              "line": 667,
               "name": "leaf",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 674,
+              "line": 677,
               "name": "clip_group",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 681,
+              "line": 684,
               "name": "leave",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 723,
+              "line": 726,
               "name": "forget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 738,
+              "line": 741,
               "name": "finish",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 877,
+              "line": 880,
               "name": "recorded",
               "vis": "pub(crate)"
             }
@@ -3099,23 +3099,23 @@
         {
           "class": "test-only",
           "impl": "inherent",
-          "line": 416,
+          "line": 432,
           "methods": [
             {
               "class": "test-only",
-              "line": 419,
+              "line": 435,
               "name": "path_room_base",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 429,
+              "line": 445,
               "name": "probe_path_room",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 461,
+              "line": 477,
               "name": "probe_add_path",
               "vis": "pub(crate)"
             }
@@ -3127,17 +3127,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 629,
+          "line": 645,
           "methods": [
             {
               "class": "production",
-              "line": 633,
+              "line": 649,
               "name": "draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 659,
+              "line": 675,
               "name": "draw_frame",
               "vis": "pub(crate)"
             }
@@ -5497,17 +5497,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 376,
+          "line": 392,
           "methods": [
             {
               "class": "production",
-              "line": 377,
+              "line": 393,
               "name": "fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 384,
+              "line": 400,
               "name": "admit",
               "vis": ""
             }
@@ -5519,11 +5519,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 591,
+          "line": 607,
           "methods": [
             {
               "class": "production",
-              "line": 592,
+              "line": 608,
               "name": "pool",
               "vis": ""
             }
@@ -5535,35 +5535,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 597,
+          "line": 613,
           "methods": [
             {
               "class": "production",
-              "line": 598,
+              "line": 614,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 610,
+              "line": 626,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 614,
+              "line": 630,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 616,
+              "line": 632,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 620,
+              "line": 636,
               "name": "evict_idle",
               "vis": ""
             }

@@ -172,7 +172,8 @@ struct LayerBuild<'a> {
     /// Mực của lá đã phát khi `tracks_ink` (toạ độ khung, cắt theo clip của lá, không cắt theo target).
     ink: Option<PixelBox>,
     /// Đang dựng nội dung một lớp (target, làm phẳng hay lùi): b4 vẽ lớp một tầng, nên viewport và lớp gặp trong đó
-    /// bị bỏ và đếm (`LayerCounters::nested_skipped`, 3.1).
+    /// bị bỏ và đếm (`LayerCounters::nested_skipped`, 3.1). `false` thì mọi trường lớp khác ở giá trị mặc định
+    /// ([`LayerBuild::is_plain`]), nên đường vẽ hình của khung không lớp chỉ xét cờ này (N-1).
     in_layer: bool,
     /// Build của MỘT target lớp: clip (toạ độ khung, chỉ nằm trong đích của cha) phải kẹp vào target, kể cả khi gốc là
     /// `(0, 0)`.
@@ -236,6 +237,11 @@ impl<'a> LayerBuild<'a> {
         )
     }
 
+    /// Gốc 0, hệ số 1, không kẹp scissor, không tính mực: lá ghi nguyên như trước WP-LAYER.
+    fn is_plain(&self) -> bool {
+        self.origin == (0, 0) && self.alpha == 1.0 && !self.layer_target && !self.tracks_ink
+    }
+
     /// Instance hình (16 `f32`, toạ độ khung) dời về target và nhân hệ số vào alpha của nền và viền (alpha thẳng,
     /// `rect.wgsl` tự nhân). Gốc 0 và hệ số 1: không tính gì.
     fn place_rect(&self, instance: &mut [f32; crate::resource::FLOATS_PER_QUAD]) {
@@ -247,6 +253,16 @@ impl<'a> LayerBuild<'a> {
             instance[7] *= self.alpha;
             instance[11] *= self.alpha;
         }
+    }
+
+    /// Instance hình và scissor của nó trong target của build đang dựng nội dung lớp.
+    fn placed_rect(
+        &self,
+        mut instance: [f32; crate::resource::FLOATS_PER_QUAD],
+        clip: PixelRect,
+    ) -> ([f32; crate::resource::FLOATS_PER_QUAD], PixelRect) {
+        self.place_rect(&mut instance);
+        (instance, self.local(clip))
     }
 
     /// Chỗ đặt gradient của build ([`Place`]).
@@ -1594,9 +1610,12 @@ impl Gpu {
         crate::damage::stack_probe::note();
         // Lệnh lồng bị kẹp khỏi list này lúc dựng (sâu hơn trần): không còn gì để vẽ, chỉ đếm, mỗi lần vẽ.
         self.acct.diagnostics.nested_too_deep += list.too_deep() as u64;
+        // Đọc một lần: `leaves_into_parent` trả cờ về như cũ, nên cờ không đổi trong suốt list này.
+        let in_layer = build.in_layer;
+        debug_assert!(in_layer || build.is_plain(), "trạng thái lớp ngoài lớp");
         for primitive in list.iter() {
             self.work.primitives += 1;
-            if build.in_layer && !DRAW_NESTING.draws(primitive) {
+            if in_layer && !DRAW_NESTING.draws(primitive) {
                 // Nội dung lớp (target, làm phẳng hay lùi): lá lồng mà b4 không vẽ (3.1; b6 vẽ được) bị bỏ, đếm, ghi
                 // một lá damage rỗng. Cùng một quy tắc với lượt biên (`gpu/layer_bounds.rs`), nên lá bị bỏ ở đây
                 // không bao giờ góp biên của lớp.
@@ -1609,9 +1628,13 @@ impl Gpu {
                     if rect.shadow.is_some() || rect.inner_shadow.is_some() {
                         self.add_shadowed_rect(build, rect, clip);
                     } else {
-                        let quad = self.add_rect_shape(build, rect, clip);
-                        // Chỉ tính biên khi build đang tính mực (như nhánh bóng).
-                        if build.tracks_ink {
+                        let quad = if in_layer {
+                            self.add_rect_shape::<true>(build, rect, clip)
+                        } else {
+                            self.add_rect_shape::<false>(build, rect, clip)
+                        };
+                        // Chỉ tính biên khi build đang tính mực: `tracks_ink` chỉ bật trong nội dung lớp.
+                        if in_layer {
                             build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
                         }
                         self.record_leaf(build, || {
@@ -1883,15 +1906,21 @@ impl Gpu {
     /// Ghi hình `rect` (tô màu đặc, hoặc gradient qua [`Gpu::add_gradient_rect`]), chưa báo damage. Trả quad
     /// instance `[x, y, rộng, cao]` của hình đã ghi; `None` nếu hình bị bỏ vì ngân sách (`rects_dropped`,
     /// `over_budget`).
-    fn add_rect_shape(
+    ///
+    /// `IN_LAYER` = `build.in_layer`. Tham số hằng để bản ngoài lớp không có lệnh nào của gốc, hệ số hay scissor lớp
+    /// (N-1: hàm chạy cho mọi hình của mọi khung).
+    fn add_rect_shape<const IN_LAYER: bool>(
         &mut self,
         build: &mut LayerBuild<'_>,
         rect: &RectPrimitive,
         clip: PixelRect,
     ) -> Option<[f32; 4]> {
+        debug_assert_eq!(IN_LAYER, build.in_layer);
         let paint = rect.paint.as_deref();
-        let place = build.paint_place();
-        if let Some(gradient) = paint.and_then(|p| encode_placed(p, build.scale, place)) {
+        // Chỗ đặt chỉ tính khi hình có paint.
+        if let Some(gradient) =
+            paint.and_then(|p| encode_placed(p, build.scale, build.paint_place()))
+        {
             return self.add_gradient_rect(build, rect, &gradient, clip);
         }
         // Không có paint, hoặc `Paint::Solid(c)` gán thẳng vào trường: tô màu đặc (`c` thay `fill`).
@@ -1905,13 +1934,17 @@ impl Gpu {
             self.acct.diagnostics.over_budget += 1;
             return None;
         }
-        let mut instance = rect_instance_filled(rect, fill, build.scale, build.physical);
-        let quad = [instance[0], instance[1], instance[2], instance[3]];
-        build.place_rect(&mut instance);
-        write_floats(&instance, &mut build.rect_bytes);
-        let scissor = build.local(clip);
+        let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
+        let placed;
+        let (words, scissor) = if IN_LAYER {
+            placed = build.placed_rect(instance, clip);
+            (&placed.0, placed.1)
+        } else {
+            (&instance, clip)
+        };
+        write_floats(words, &mut build.rect_bytes);
         build.plan.push(BatchKind::Rect, 1, scissor);
-        Some(quad)
+        Some([instance[0], instance[1], instance[2], instance[3]])
     }
 
     /// Byte paint MỚI mà hình `rect` thật sự cần: phần của hình trong nhu cầu chung với bóng. 0 nếu không
@@ -2011,7 +2044,11 @@ impl Gpu {
         if let Some((g, quad)) = outer {
             self.push_shadow(build, &g, quad, clip);
         }
-        let shape = self.add_rect_shape(build, rect, clip);
+        let shape = if build.in_layer {
+            self.add_rect_shape::<true>(build, rect, clip)
+        } else {
+            self.add_rect_shape::<false>(build, rect, clip)
+        };
         if let (Some((g, quad)), Some(_)) = (inner, shape) {
             self.push_shadow(build, &g, quad, clip);
         }
