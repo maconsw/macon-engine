@@ -61,10 +61,14 @@ Không đổi API công khai, không thêm biến thể `Error`.
 home1, llvmpipe, `MACON_REQUIRE_GPU=1`: 4 test của `window_fault_tests` và test đơn vị đều đạt. Gate đủ (fmt, clippy, doc,
 test cả workspace trừ `offscreen_`, kiểm Python) chạy thành hai phần song song, cả hai in `GATE_ALL_OK`.
 
+Vòng review 1 thêm: ca khung lỗi sau 2 khung tốt (viewport và submit, `GpuTimings`), kiểm số mẫu GPU (công bố + bị bỏ = đã
+submit), kiểm cả hai tín hiệu lỗi của ca hết bộ nhớ, và lỗi không vào scope nào của cả lần thử. Trên mã chưa đếm mẫu bị bỏ, 2
+trong 6 test đỏ (3 mẫu đã submit, 1 công bố, 0 bị bỏ); sau khi sửa cả 6 đạt, gate đủ in `GATE_ALL_OK`.
+
 ## 6. Chưa kiểm
 
 - Cửa sổ thật. Test chạy các hàm mà `Renderer::render` gọi, trên texture đại diện cho bề mặt. Không test nào chạy chính
-  `Renderer::render`, nên lời gọi `settle_frame` ở đó chỉ được kiểm bằng đọc mã.
+  `Renderer::render`; lời gọi `settle_frame` ở đó chỉ được kiểm bằng quét nguồn (`render_settles_the_frame_after_its_scopes`).
 - Card thật và DX12. Mọi lượt chạy ở trên là llvmpipe (Vulkan). Trong test đã commit, texture hỏng là thật còn nhãn "hết bộ
   nhớ" là giả; phép dò dùng lỗi thật của ngưỡng cấp phát trong wgpu, không phải driver hết VRAM.
 - Tài nguyên tạo lúc khởi tạo (atlas chữ một kênh, pipeline) và pipeline tạo lười mà hỏng thì vẫn không được tạo lại; đó là
