@@ -112,6 +112,9 @@ trên nền trắng; GPU ở mục 2 khớp trong 1 mã.
 Người dùng thấy một chấm đậm đơn lẻ, đổi chỗ hoặc nhấp nháy khi cuộn. Ở `X4` lệch tối đa 13 mã trong bảng; ở `Off`
 lệch tới 64 mã nên dễ thấy hơn, dù hiếm hơn 2 đến 4 lần (mục 4).
 
+Ca 5869 (lyon tự chồng, mục 3) là ngoại lệ, không phải một chấm: ở dịch 0, GPU cho 12 pixel lệch ở `X4` (tới 31 mã) và
+5 pixel ở `Off` (tới 89 mã), ở alpha 0,5.
+
 ## 6. Phương án
 
 ### A. Tô lại biên khi bộ lọc có bỏ tam giác (khuyến nghị)
