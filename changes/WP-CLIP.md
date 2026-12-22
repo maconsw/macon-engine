@@ -1,0 +1,309 @@
+# WP-CLIP: clip bo góc cho `ClipGroup` (E5.2; kế hoạch, BƯỚC 0)
+
+**Mục tiêu:** ứng dụng cắt được nội dung bất kỳ (hình, chữ, path, bóng, viewport, sau này là ảnh) theo hình chữ nhật bo góc,
+mép mượt, không tốn target.
+
+Trạng thái: kế hoạch, chờ chủ dự án trả lời mục 9. Chưa viết mã sản phẩm, chưa biên dịch thử. Mã đọc bằng Strix ở `2505922`;
+đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
+sinh; không sửa tay.
+
+Nguồn: `docs/RELEASE_ALPHA_BETA.md` mục 0; ADR 0013 QĐ-7; ADR 0015; ADR 0017 QĐ-8; ADR 0019 QĐ-3, QĐ-8, mục 9;
+`changes/WP-LAYER.md`; `changes/WP-IMG.md`; spike E5.2 (`docs/research/e5-2-clip-spike.md`, chỉ có trên nhánh
+`e5-2-spike`, commit `ff9ebb3`); SCOPE v2 của PM (ngoài repo).
+
+## 1. Trả lời trước
+
+### 1.1 Clip bo góc có phải điều kiện Beta không?
+
+**Có, theo SCOPE v2. Chữ trong repo thì chưa nói rõ.**
+
+| Nguồn | Nguyên văn | Đọc ra |
+|---|---|---|
+| `docs/RELEASE_ALPHA_BETA.md:14` | "**E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất" | Chỉ ghi "clip", không nói loại nào |
+| SCOPE v2, mục 1 (chủ dự án duyệt có điều kiện 2026-12-12) | "E5 Graphics 2D (ảnh, path, gradient trên GPU, MSAA, clip bo góc)" | Nêu đích danh |
+| SCOPE v2, mục 3, hàng 12 | "E5-CLIP-R … P1 … quyết định API (Q2)" | Trong phạm vi, ưu tiên sau ảnh; API chưa duyệt |
+| `docs/RELEASE_NOTES.md:120`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
+| `docs/RELEASE_NOTES.md:138` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Danh sách còn thiếu cho Beta **không** có clip |
+
+Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặc quyết định loại khỏi Beta". Vì vậy cần Q1. Clip theo path không nằm
+trong điều kiện Beta: SCOPE v2 không nêu.
+
+### 1.2 Layer có hình đã phủ nhu cầu này chưa?
+
+**Chưa, và theo quyết định hiện có thì không kịp Beta.**
+
+| Câu hỏi | Trả lời | Bằng chứng |
+|---|---|---|
+| Kiểu đã có? | Có, nhưng ngoài crate không dựng được | `LayerShape` (`display_list/layer.rs:32`), `LayerPrimitive` (`display_list/layer.rs:88`); hàm dựng `pub(crate)` |
+| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1492`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:160`) |
+| Bước nào vẽ hình? | b5, sau b4 (PR #199, còn mở, chỉ lớp không hình) | `changes/WP-LAYER.md` mục 5 |
+| Khi nào ứng dụng dùng được? | Cuối b8, công khai một đợt | `changes/WP-LAYER.md` 3.1 |
+| Có thuộc Beta? | Không | ADR 0019 mục 9: "WP-LAYER, WP-BLUR và mọi WP sau chúng thuộc 0.2.x (Q2), không chặn Beta" |
+| ADR 0019 có nhận việc clip bo góc? | Không, ghi ngoài phạm vi | `docs/adr/0019-effects-api.md:8`: "clip bo góc/path cho `ClipGroup`" |
+
+Về hình ảnh, Layer b5 **sẽ** cắt được nội dung theo góc bo, và ở mép còn đúng hơn (2.2). Giá là một target và một pass cho mỗi vùng.
+Khi thiếu ngân sách, Layer lùi về cắt vuông (ADR 0019 QĐ-8).
+
+## 2. Phương án
+
+| | A. `ClipShape::RoundedRect` | B. Chỉ dùng Layer | C. Hoãn sau Beta |
+|---|---|---|---|
+| Cách làm | Shader nhân độ phủ của clip vào từng lệnh | Ứng dụng bọc nội dung trong `LayerPrimitive` có hình | Giữ clip vuông |
+| API mới | Một biến thể, một hàm dựng, một hằng | Không thêm gì ngoài API lớp | Không |
+| Việc còn lại tới khi dùng được | c0–c4 (mục 5): S, M, L, M, S | b4 (#199), b5–b8: bốn bước M nữa | 0 |
+| Bộ nhớ mỗi vùng 400×300 dp ở 1,5x | 256 B | 1.080.000 B, cộng một pass | 0 |
+| Thiếu ngân sách | Chỉ thiếu khi hết chỗ cho 256 B | Dễ gặp hơn; góc thành vuông | — |
+| Mép khi nhiều hình đục chồng nhau | Sai có giới hạn (2.2) | Đúng | Cạnh cứng, góc vuông |
+| Rủi ro chính | Chạm mọi pipeline và danh tính clip của damage | Kéo WP-LAYER vào đường găng Beta, trái quyết định Q1, Q2 của ADR 0019 | Phải sửa SCOPE v2; Panel và ScrollView bo góc bị lòi góc, ảnh bo góc không có |
+
+### 2.1 Khuyến nghị: A
+
+1. Là đường ngắn nhất tới điều kiện Beta mà không đổi thứ tự MSAA/PATH trước Layer đã chốt.
+2. Hai cơ chế không thừa nhau. A dành cho cắt thường gặp (thẻ, danh sách cuộn, ảnh đại diện); Layer dành cho nhóm có opacity,
+   hiệu ứng, hoặc cần mép đúng tuyệt đối.
+3. A trả lời luôn câu ADR 0013 QĐ-7 để ngỏ: ảnh bo góc là ảnh đặt trong clip bo góc. `ImagePrimitive` không cần `corner_radius`.
+4. Pipeline ghép có clip của c2 cho cùng công thức `o · M · C` mà b5 cần, nên b5 có thể không phải viết `layer.wgsl`. Đây là gợi ý
+   cho WP-LAYER, không phải thay đổi của WP này.
+
+Stencil bị loại theo spike: ở 1 mẫu cạnh cứng (sai số lớn nhất 0,469, còn độ phủ là 0,040), và mọi pass cần thêm attachment.
+
+Số của spike (RTX 5060, cảnh tổng hợp xấu nhất, 200 quad lớn; chỉ để so tương đối): ở 3840×2160, 1 mẫu, không clip 3,25 ms; độ phủ
+với 1, 4, 16 clip là 3,22, 6,74, 22,84 ms. Một clip gần như miễn phí, nhiều clip lồng thì đắt. Đó là lý do có trần 4 và luật bỏ
+clip thừa (3.3).
+
+### 2.2 Điểm yếu của A, nói trước
+
+Độ phủ nhân vào **từng** lệnh. Ở pixel mép phủ 0,5, hai hình đục chồng nhau phủ 0,75 thay vì 0,5, và 0,25 màu của hình bên dưới
+lộ ra. Chỉ dải khử răng cưa bị ảnh hưởng (khoảng một pixel); bên trong và bên ngoài đều đúng. Dễ thấy nhất khi nền thẻ và nội
+dung tương phản mạnh, ví dụ hàng chọn màu trắng trên thẻ đỏ. `RectPrimitive` bo góc xếp chồng hôm nay cũng vậy. Tài liệu API phải
+nêu điều này và chỉ sang Layer khi Layer công khai.
+
+## 3. Thiết kế
+
+### 3.1 API công khai (cần duyệt: Q2)
+
+```rust
+// display_list.rs
+pub const MAX_ROUNDED_CLIP_DEPTH: usize = 4;
+
+#[non_exhaustive]
+pub enum ClipShape {
+    Rect(Rect),                                              // không đổi: scissor, cạnh cứng
+    #[non_exhaustive]
+    RoundedRect { rect: Rect, radius: f32 },                 // mới: cạnh và góc khử răng cưa
+}
+impl ClipShape {
+    pub fn rounded_rect(rect: Rect, radius: f32) -> Self;    // NaN thành 0; kẹp [0, min(w, h) / 2]
+}
+// ClipGroup::new giữ chữ ký; Error::InvalidClip thêm một lý do: quá MAX_ROUNDED_CLIP_DEPTH
+```
+
+- Chỉ cộng thêm: enum đã `#[non_exhaustive]`, nên mã ngoài crate đã phải có nhánh `_`. macon-ui cần xem lại các nhánh `_` đó khi
+  nâng `rev`, vì hình mới sẽ rơi vào đấy.
+- Biến thể cũng `#[non_exhaustive]`, để sau này thêm bán kính riêng từng góc mà không phá API. Vì vậy phải có hàm dựng.
+- `rounded_rect` không trả lỗi. `ClipGroup::new` vẫn là chỗ duy nhất kiểm hình (hữu hạn, cạnh dương) như với `Rect`.
+- Trần 4 kiểm lúc dựng, đi xuyên `Segment`, `Clip` và `Layer`, đặt lại ở `Viewport`, đúng như `DisplayList::max_clip_depth`
+  (`display_list.rs:1044`). Bộ vẽ không bao giờ gặp clip quá trần, nên không có đường lùi im lặng. `MAX_CLIP_DEPTH`
+  (`display_list.rs:42`) vẫn tính cả hai loại.
+
+### 3.2 Hợp đồng hình ảnh
+
+| Mã | Luật |
+|---|---|
+| **V1** | Mặt nạ `M = clamp(0,5 − d, 0, 1)`, `d` là khoảng cách có dấu tới mép tại tâm pixel, cùng biểu thức `outer_cover` của `rect.wgsl`. Thẻ và clip cùng `rect`, cùng bán kính thì có cùng mép |
+| **V2** | Cạnh thẳng **không** làm tròn về lưới, khác `ClipShape::Rect`. Bán kính 0 trên lưới pixel cho đúng ảnh của `Rect` cùng vùng; ngoài lưới thì cạnh mượt |
+| **V3** | Đầu ra premultiplied nhân cả RGBA với `M`. Đúng cho mọi loại lệnh vì mọi pipeline dùng cùng blend |
+| **V4** | Clip bo góc lồng nhau: lấy `M` **nhỏ nhất**, không nhân. Giao với clip chữ nhật vẫn là scissor |
+| **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`): không pixel nào có `M > 0` nằm ngoài |
+| **V6** | Ở 4 mẫu, `M` tính một lần tại tâm pixel và áp cho mọi mẫu. Ngoài sai lệch vốn có của path, 1 và 4 mẫu cho cùng mép clip |
+| **V7** | List không có clip bo góc: cùng byte ảnh, cùng số pipeline, buffer, lượt vẽ như trước |
+| **V8** | Hình có toạ độ pixel vượt 2^15 (miền số của bóng, WP-SHADOW): chỉ cắt theo hộp ngoài, góc vuông. Có tài liệu, không đếm |
+
+Vì sao V4 lấy nhỏ nhất: hai clip trùng hoặc chung cạnh là ca thường gặp (danh sách bo góc nằm khít trong thẻ bo góc). Phép nhân làm
+mép mỏng đi mỗi lần lồng. Ở hai clip đặt bất kỳ, trung bình hai cách ngang nhau, còn sai số lớn nhất của min cao hơn (mục 6).
+
+### 3.3 Từ list tới lượt vẽ (CPU)
+
+Tham số `clip: PixelRect` của `Gpu::add_list` và các hàm con đổi thành `ClipState { scissor: PixelRect, set: ClipSetId }`.
+
+Gặp nhóm `RoundedRect`:
+
+1. `scissor' = scissor ∩ hộp ngoài`. Rỗng thì bỏ cả nhóm, như clip chữ nhật hôm nay.
+2. Tập hình = các hình của clip cha cộng hình này, ở pixel vật lý.
+3. **Bỏ hình thừa:** hình bị bỏ khi tâm bốn pixel góc của `scissor'` đều sâu hơn mép ít nhất `0,5 + 1/64` px. Đủ, vì tập điểm sâu ít
+   nhất 0,5 px của một hình bo góc là tập lồi; 1/64 bù sai số `f32` của shader.
+4. Tập rỗng thì `ClipSetId::NONE`: các lệnh bên trong đi đúng đường không clip. Ngược lại thêm một bản ghi 256 B, trừ khi bằng bản
+   ghi cuối.
+
+Gặp nhóm `Rect`: thu scissor rồi làm lại bước 3 và 4. Nhờ vậy hàng nằm giữa danh sách cuộn, có clip riêng không chạm góc, không
+trả phí shader.
+
+- `Batch` (`gpu/batch.rs:31`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:58`) chỉ gộp khi cả scissor và `clip` bằng nhau.
+- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:201`), ngân sách instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó
+  chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:931`).
+- Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
+- `content_bounds` (`gpu/layer_bounds.rs:41`) dùng hộp ngoài, nên biên lớp vẫn bảo thủ.
+
+### 3.4 Shader và pipeline (GPU)
+
+- `gpu/clip.wgsl` mới: `@group(1) @binding(0) var<uniform>` gồm `rects: array<vec4<f32>, 4>`, `radii: vec4<f32>`,
+  `count: vec4<u32>` (96 B, bước 256 B, dynamic offset), hàm `rounded_clip_mask(p)` và entry `fs_clipped`.
+- Mỗi pipeline của `encode_pass` (`gpu/draw.rs:1262`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
+  Pipeline và WGSL hiện có **không đổi một byte**: đó là lý do V7 đúng theo cách dựng.
+- Nguồn của biến thể sinh lúc tạo pipeline: `clipped_source(wgsl, entry)` biến entry fragment cũ thành hàm thường (WGSL không cho
+  gọi entry point) rồi nối `clip.wgsl`. Hàm chịu được cả `\n` lẫn `\r\n`, và test đòi thay đúng một chỗ ở mỗi shader.
+- `clip.wgsl` có hàm khoảng cách tên riêng để không trùng với `rect.wgsl` khi ghép module; test so thân hai hàm.
+- Pipeline không dùng group 0 (`create_rect_pipeline`, `gpu/pipeline.rs:100`) khai `[None, Some(clip)]`. Kiểu của wgpu 31 nhận
+  `Option`, nhưng **chưa chạy thử**. Nếu bị từ chối thì dùng một layout rỗng ở group 0.
+
+### 3.5 Damage: chỗ dễ sai nhất
+
+Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của scissor: `Clip` (`damage.rs:334`), so bằng `same_clip`
+(`damage.rs:352`). Đổi bán kính mà giữ nguyên hộp thì segment được coi là không đổi, damage thiếu và ảnh cũ còn lại.
+
+- `Clip` thành `{ box: [u32; 4], shape: u32 }`. Ba chỗ so (`DamageTracker::enter` (`damage.rs:484`),
+  `DamageTracker::reuse_in_place` (`damage.rs:558`), `Diff::pair` (`damage.rs:1102`)) đều đi qua phép so này.
+- `shape` là số do `ClipInterner` của `DamageTracker` cấp cho **giá trị** tập hình sau khi bỏ hình thừa, so đủ bit (không kết luận
+  theo hash). 0 là không clip.
+- Số sống qua khung, vì nhánh dùng lại giữ `Child` của khung cũ. Bảng đạt 1.024 mục (đề xuất) thì đầu khung xoá bảng, bỏ bản ghi khung
+  trước và vẽ toàn khung.
+- Lệnh rời không cần sửa: `loose_eq` (`damage.rs:892`) đã so `ClipShape`.
+
+### 3.6 KHÔNG làm
+
+Clip theo path, bán kính riêng từng góc, clip dưới phép xoay, `corner_radius` cho ảnh, hit-test theo góc bo (việc của macon-ui),
+đổi cách làm tròn của `ClipShape::Rect`.
+
+## 4. Phụ thuộc và thứ tự
+
+| Việc khác | Đụng ở đâu | Đề xuất |
+|---|---|---|
+| WP-LAYER b4 (#199, mở) | `add_list`, `LayerBuild`, `layer_bounds` | Merge #199 **trước** c1. Sau đó: tập hình trừ gốc của target lớp; lớp có target bắt đầu với `NONE` và quad ghép mang clip ngoài; lớp làm phẳng hoặc lùi giữ clip của cha |
+| WP-IMG i1, i2 | `add_list`, `BatchKind`, pipeline mới | Ảnh trước (SCOPE v2: P0 so với P1). c2 khi đó phủ thêm pipeline ảnh. Nếu đảo lại, i2 nhận việc này |
+| WP-LAYER b5 | Mặt nạ hình | Có thể dùng lại pipeline ghép có clip của c2. Chủ của b5 quyết |
+| WP-PATH-PERF2 | `gpu/path.rs`, pipeline path | Cùng làn `gpu/draw.rs`: không làm song song |
+
+Phát hiện thêm: ADR 0019 QĐ-8 cho lớp có hình lùi về cắt **vuông**. Có WP này thì có thể lùi về clip bo góc. Đó là đổi ADR, để
+WP-LAYER nêu, không làm ở đây.
+
+## 5. Các bước
+
+Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md mục 2. Cỡ gồm test: S < 300 dòng, M 300–700, L > 700.
+
+- [ ] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
+  (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09; PM duyệt ảnh. Xong khi T01 xanh.
+- [ ] **c1 (M), phần CPU, chưa đổi hành vi.** `ClipState`, `ClipSet`, `ClipSetId`, luật bỏ hình thừa trong `gpu/clip.rs`; `Batch.clip`;
+  `ClipInterner` và `Clip` mới trong `damage.rs`. Chưa có hình nào tạo ra tập khác rỗng. Xong khi T02–T05 xanh, A/B lệch 0 byte.
+- [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
+  API ở 3.1; sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
+  PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`, CODEMAP. Xong khi T06–T14 xanh.
+- [ ] **c3 (M), ngẫu nhiên và đột biến.** T15 và bộ đột biến `changes/WP-CLIP-mutations/run.py` theo mẫu của WP-SHADOW. Xong khi mọi
+  đột biến ở 7.2 bị bắt.
+- [ ] **c4 (S), đo.** Ghi cảnh, số lượt và ngưỡng **trước** khi đo. Đo mục 8 trên home1. Số ms GPU chờ RTX (#116), không chặn merge.
+
+Dừng sau c0 hoặc c1 không để lại API hay hành vi mới.
+
+## 6. Mô hình tham chiếu
+
+<!-- gen:model -->
+```text
+hộp ngoài: 4000 hình, 0 pixel có mặt nạ khác 0 nằm ngoài
+bỏ clip thừa: 1555/4000 ca được bỏ, 0 ca bỏ nhầm (mặt nạ tính bằng f32)
+hình tới 2^15 px: 2887/20000 ca được bỏ, 0 bỏ nhầm; sai số f32 của mặt nạ tối đa 0.0014 (phần nới 0.0156)
+hai clip trùng nhau, sai số so diện tích thật: min trung bình 0.018, lớn nhất 0.241; tích trung bình 0.171, lớn nhất 0.278
+hai clip chung cạnh, sai số so diện tích thật: min trung bình 0.020, lớn nhất 0.217; tích trung bình 0.093, lớn nhất 0.272
+hai clip bất kỳ, sai số so diện tích thật: min trung bình 0.019, lớn nhất 0.239; tích trung bình 0.019, lớn nhất 0.192
+damage: 5728 chuỗi khung, 0 ảnh cũ
+đột biến 'chỉ so scissor' như mã hôm nay: 4469 chuỗi để ảnh cũ
+đột biến 'xoá bảng mà không vẽ toàn khung': 165 chuỗi để ảnh cũ
+mép phủ 0,5, 1 hình đục chồng nhau: phủ 0.500, màu bị che lộ 0.000
+mép phủ 0,5, 2 hình đục chồng nhau: phủ 0.750, màu bị che lộ 0.250
+mép phủ 0,5, 3 hình đục chồng nhau: phủ 0.875, màu bị che lộ 0.375
+một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 256 B
+```
+<!-- /gen -->
+
+- Phần damage là mô hình thu nhỏ (hai hộp, ba bán kính, hai nội dung, bảng ba mục). Nó chứng minh **luật** 3.5, không chứng minh mã
+  Rust. Con số của đột biến chỉ cho thấy phép kiểm bắt được lỗi, không phải tần suất ngoài thực tế.
+- "Diện tích thật" lấy 16×16 mẫu mỗi pixel.
+- Mô hình không có GPU, chữ, hay thứ tự lượt vẽ.
+
+## 7. Kiểm chứng
+
+### 7.1 Test
+
+| Mã | Test | Bước | Loại | Khẳng định |
+|---|---|---|---|---|
+| T01 | `clip_ref_matches_hand_cases` | c0 | CPU | cạnh ở 10,3: tâm 9,5 cho `M = 0`, tâm 10,5 cho 0,7; hai clip trùng nhau bằng một clip |
+| T02 | `rounded_clip_outer_box_covers_the_mask` | c1 | CPU | V5 ở bốn scale, hình ngẫu nhiên |
+| T03 | `redundant_rounded_clips_are_dropped_exactly` | c1 | CPU | clip bị bỏ thì `M == 1` (`f32`) ở mọi pixel của scissor; tập rỗng cho `NONE` |
+| T04 | `clip_sets_split_and_merge_batches` | c1 | CPU | cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp |
+| T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | mục thứ 1.025: khung toàn phần, khung sau trở lại bình thường |
+| T06 | `clipped_sources_replace_exactly_one_entry` | c2 | CPU | mọi shader, `\n` và `\r\n`; hàm khoảng cách giống `rect.wgsl` |
+| T07 | `rounded_clip_rejects_bad_shapes_and_depth` | c2 | CPU | rect NaN hoặc cạnh ≤ 0 lỗi; bán kính NaN, âm, vô cực được kẹp; tầng 4 được, tầng 5 lỗi, kể cả khi xuyên `Segment` |
+| T08 | `lists_without_rounded_clips_are_unchanged` | c2 | GPU | V7: A/B 0 byte lệch, bộ đếm bằng nhau, 0 pipeline có clip |
+| T09 | `rounded_clip_goldens` | c2 | GPU, `tests/clip.rs` | thẻ, danh sách cuộn, clip lồng, góc nửa cạnh; 1x, 1,25x, 1,5x, 2x; ≤ 3/255 |
+| T10 | `every_primitive_kind_is_clipped` | c2 | GPU | hình, gradient, bóng ngoài và trong, chữ, emoji, path, viewport (và ảnh nếu đã có): ngoài góc là nền, trong là nội dung |
+| T11 | `rounded_clip_matches_a_rounded_rect_edge` | c2 | GPU | V1: hình phủ kín trong clip bằng `RectPrimitive` bo góc cùng cỡ, ≤ 1/255 |
+| T12 | `zero_radius_on_grid_equals_rect_clip` | c2 | GPU | V2: 0 byte lệch, `instance_bytes` bằng nhau |
+| T13 | `radius_change_damages_an_unchanged_segment` | c2 | GPU | cùng `Arc`, cùng hộp, khác bán kính: damage khác rỗng; ảnh giữ `R` bằng ảnh vẽ mới từng byte |
+| T14 | `rounded_clip_over_budget_is_reported` | c2 | GPU | thiếu đúng 1 byte: offscreen trả `Error::Budget`, `over_budget == 1`; đủ byte thì `Ok` |
+| T15 | `random_rounded_clips_match_the_cpu_reference` | c3 | GPU | ≥ 2.000 cảnh màu đặc, 1 và 4 mẫu, ≤ 3/255; giữ `R` bằng vẽ mới |
+
+`tests/clip.rs` đã có trong `GPU_TESTS`, nên không phải sửa CI.
+
+### 7.2 Đột biến phải bị bắt
+
+| Đột biến | Test bắt |
+|---|---|
+| Nhân mặt nạ thay vì lấy nhỏ nhất | T01, T15 |
+| Hộp ngoài làm tròn như `PixelRect::from_clip` (`gpu/clip.rs:34`) | T02, T09 |
+| Bỏ clip khi góc chỉ sâu 0 px | T03 |
+| Gộp lượt chỉ theo scissor | T04, T15 |
+| Danh tính damage chỉ theo hộp | T13 |
+| Xoá bảng mà không vẽ toàn khung | T05 |
+| Một pipeline quên biến thể có clip | T10 |
+| Viewport con thừa kế clip ngoài | T10, T15 |
+| Chỉ nhân alpha, quên RGB | T09, T11 |
+
+### 7.3 Điều dễ vấp nhất với người dùng
+
+1. Đổi bán kính trong hoạt ảnh mà nội dung giữ nguyên: phải thấy ngay ở khung sau (T13).
+2. Danh sách bo góc nằm khít trong thẻ bo góc: mép không mỏng đi (T01, T15).
+3. Clip ở toạ độ lẻ, màn hình 125 %: mép khớp với nền thẻ (T09, T11).
+4. Clip cao hoặc rộng 0 khi thu gọn: `Err` lúc dựng, như `Rect` hôm nay; tài liệu nhắc bỏ nhóm (T07).
+5. Emoji và chữ chạm góc: bị cắt mượt, không lòi (T10).
+
+## 8. Ngân sách (đề xuất, chưa đo)
+
+| Mã | Hạng mục | Ngưỡng | Kiểm ở |
+|---|---|---|---|
+| P1 | Khung không có clip bo góc: ảnh, pipeline, buffer, lượt vẽ | bằng `main` | T08, CI |
+| P2 | Khung không có clip bo góc: `encode_ns` | trung vị ≤ +2 % so với `main` | c4, home1 |
+| P3 | Mỗi tập clip còn tác dụng | 256 B; 0 target, 0 pass thêm | bộ đếm, CI |
+| P4 | 200 thẻ bo góc, mỗi thẻ 10 lệnh: `encode_ns` | ≤ +10 % so với cùng cảnh dùng `ClipShape::Rect` | c4, home1 |
+| P5 | 20 vùng 400×300 dp ở 1,5x, 1080p, một clip: GPU | ≤ 0,1 ms thêm | RTX, nợ #116 |
+| P6 | `size_of::<Primitive>()` | không tăng | test, CI |
+| P7 | So damage 10.000 segment không đổi (`Child` lớn thêm) | ≤ +5 % | c4, home1 |
+
+Home1 từng không phân giải được mức 2 % ở WP-SHADOW. P2 không kết luận được thì ghi "không kết luận", không ghi "đạt".
+
+## 9. Câu hỏi cho chủ dự án
+
+| # | Câu hỏi | Khuyến nghị | Nếu chọn khác |
+|---|---|---|---|
+| **Q1** | "Clip" của điều kiện Beta có gồm clip bo góc không? | **Có**, giữ như SCOPE v2; sửa `RELEASE_ALPHA_BETA.md:14` thành "clip (chữ nhật và bo góc)" | Không: chọn phương án C, sửa SCOPE v2 và ghi giới hạn vào ghi chú phát hành. Chặn mọi bước |
+| **Q2** | Duyệt API công khai ở 3.1 (biến thể `RoundedRect`, hàm `rounded_rect`, hằng `MAX_ROUNDED_CLIP_DEPTH`)? | **Duyệt**, một bán kính cho cả bốn góc | Bốn bán kính ngay từ đầu: thêm 64 B mỗi bản ghi và công thức góc riêng. Chặn c2 |
+| **Q3** | Trần 4 clip bo góc lồng nhau, quá thì `Err` lúc dựng? | **Có**: người viết thấy lỗi ngay, bộ vẽ không lùi im lặng | Lùi về góc vuông lúc vẽ và đếm trong `Diagnostics`. Chặn c2 |
+| **Q4** | Chấp nhận mép lộ màu ở 2.2 cho clip thường, và chỉ sang Layer khi cần đúng tuyệt đối? | **Chấp nhận**; xem golden của c0 trước khi chốt | Không: phải đi đường Layer (phương án B), Beta chờ thêm b5–b8. Chặn c2 |
+| **Q5** | Thứ tự: #199, rồi WP-IMG i1–i2, rồi WP-CLIP? | **Có** | Clip trước ảnh: được về kỹ thuật, i2 làm thêm biến thể ảnh. Không chặn |
+
+Q1, Q2 và Q4 cần chủ dự án. Q3 và Q5 PM quyết được nếu chủ dự án không có ý kiến.
+
+## 10. Chưa kiểm
+
+- `[None, Some(layout)]` chạy được trên Vulkan, DX12 và trên trình duyệt (3.4).
+- Độ khựng khi biến thể pipeline được tạo ở khung đầu tiên có clip bo góc. Gradient và bóng đã theo cách này.
+- Chi phí shader trên cảnh thật và trên GPU tích hợp. Spike chỉ đo RTX 5060 và WARP; WARP rất chậm (một clip: 144 ms so với 17,4 ms ở
+  1280×800), nên cảnh test phải nhỏ.
+- Phần nối với #199 viết theo nhánh đang mở; phải đọc lại khi nhánh đó merge.
