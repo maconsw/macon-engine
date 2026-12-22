@@ -946,3 +946,37 @@ fn offscreen_texture_upload_timing() {
         );
     }
 }
+
+/// Số đo P2 của `changes/WP-T3.md` (không phải cổng CI): tạo rồi huỷ một ảnh 1×1 đục qua `OffscreenRenderer`, 401 mẫu, mỗi mẫu
+/// 64 cặp; giữa hai mẫu có một lần `render` (không tính giờ) để byte về. Bản test có chi phí của khoá GPU báo watchdog.
+/// `cargo test --release -p macon-engine --lib texture_call_overhead_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn texture_call_overhead_timing() {
+    const PAIRS: u32 = 64;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    println!("adapter: {}", r.adapter_name());
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let mut sample = || {
+        let start = Instant::now();
+        for _ in 0..PAIRS {
+            let texture = r.create_texture(&img).expect("create");
+            r.destroy_texture(texture).expect("destroy");
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(PAIRS);
+        frame(&mut r);
+        us
+    };
+    for _ in 0..20 {
+        sample();
+    }
+    let mut us: Vec<f64> = (0..401).map(|_| sample()).collect();
+    us.sort_by(f64::total_cmp);
+    println!(
+        "texture_call_overhead: create + destroy 1x1 p50 {:.3} us p95 {:.3} us ({} samples)",
+        us[200],
+        us[380],
+        us.len()
+    );
+}

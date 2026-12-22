@@ -1194,6 +1194,38 @@ mod tests {
         );
     }
 
+    /// Số đo P1 của `changes/WP-T3.md` (không phải cổng CI): thời gian một sự kiện không đụng texture đi hết đường giao của
+    /// cửa sổ (`Context::new`, ứng dụng, `LoopState::apply`, sự kiện theo sau). 401 mẫu, mỗi mẫu 1.000 sự kiện. Chạy:
+    /// `cargo test --release -p macon-engine --lib context_event_overhead_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "đo, chạy tay (release)"]
+    fn context_event_overhead_timing() {
+        const EVENTS: u32 = 1_000;
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "");
+        let mut sample = || {
+            sim.app.seen.clear();
+            let start = Instant::now();
+            for _ in 0..EVENTS {
+                std::hint::black_box(sim.dispatch(std::hint::black_box(PlatformEvent::Woken)));
+            }
+            let ns = start.elapsed().as_secs_f64() * 1e9 / f64::from(EVENTS);
+            assert_eq!(sim.app.seen.len(), EVENTS as usize);
+            ns
+        };
+        // Khởi động: cấp phát của `seen`.
+        for _ in 0..20 {
+            sample();
+        }
+        let mut ns: Vec<f64> = (0..401).map(|_| sample()).collect();
+        ns.sort_by(f64::total_cmp);
+        println!(
+            "context_event_overhead: p50 {:.1} ns p95 {:.1} ns per event ({} samples)",
+            ns[200],
+            ns[380],
+            ns.len()
+        );
+    }
+
     #[test]
     fn ime_enabled_and_disabled_map_to_events() {
         assert_eq!(map_ime(Ime::Enabled), Some(PlatformEvent::ImeEnabled));
