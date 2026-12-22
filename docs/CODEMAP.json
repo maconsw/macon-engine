@@ -7565,7 +7565,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 130,
+          "line": 137,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7696,11 +7696,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 174,
+          "line": 181,
           "methods": [
             {
               "class": "production",
-              "line": 175,
+              "line": 182,
               "name": "wake",
               "vis": ""
             }
@@ -7712,35 +7712,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 437,
+          "line": 449,
           "methods": [
             {
               "class": "production",
-              "line": 438,
+              "line": 450,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 468,
+              "line": 480,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 472,
+              "line": 484,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 478,
+              "line": 490,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 490,
+              "line": 502,
               "name": "window_event",
               "vis": ""
             }

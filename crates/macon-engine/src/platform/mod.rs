@@ -47,13 +47,20 @@ fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
 /// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
 /// (hợp đồng đã chọn) nhưng KHÔNG đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích. Dùng chung với vòng
 /// lặp mô phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
+///
+/// `None`: app đã gọi `exit` ở một sự kiện trước nên KHÔNG được gọi nữa (winit phát nốt hàng đợi sau `exit()`).
+/// Đây là chỗ duy nhất của đường cửa sổ gọi `App::event`, nên kiểm ở đây chặn mọi callback.
 fn deliver_to_app(
     app: &mut impl App,
     event: PlatformEvent,
     mut ctx: Context<'_>,
     clipboard: &mut impl ClipboardBackend,
     focused: bool,
-) -> (Commands, Option<PlatformEvent>) {
+    loop_state: &LoopState,
+) -> Option<(Commands, Option<PlatformEvent>)> {
+    if loop_state.has_exited() {
+        return None;
+    }
     let origin = EventOrigin::of(&event);
     app.event(event, &mut ctx);
     let mut commands = ctx.commands;
@@ -64,7 +71,7 @@ fn deliver_to_app(
         origin,
         focused,
     );
-    (commands, reply)
+    Some((commands, reply))
 }
 
 /// Phát lần lượt `events`, dừng ngay sau sự kiện đầu tiên làm app thoát (`dispatch` trả `true`): các sự
@@ -273,10 +280,6 @@ impl<A: App> Runner<A> {
     /// Phát một sự kiện, áp lệnh của app, rồi phát các sự kiện theo sau (xem `dispatch_follow_ups`).
     /// Trả `true` nếu app đã yêu cầu thoát (khi đó không phát gì thêm, kể cả ở các callback sau).
     fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) -> bool {
-        // winit phát nốt hàng đợi sau `exit()`: chặn ở đây cho mọi callback.
-        if self.loop_state.has_exited() {
-            return true;
-        }
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
         // Cache bị drop mà chưa hủy đăng ký: trả hạn mức trước khi app chạy.
         self.memory.sweep_orphans();
@@ -307,8 +310,17 @@ impl<A: App> Runner<A> {
         ctx.frame_stats = self.profiler.last();
         ctx.frame_attempt = attempt;
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
-        let (mut commands, clipboard_reply) =
-            deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
+        // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
+        let Some((mut commands, clipboard_reply)) = deliver_to_app(
+            &mut self.app,
+            event,
+            ctx,
+            &mut self.clipboard,
+            self.focused,
+            &self.loop_state,
+        ) else {
+            return true;
+        };
         let render = settle(is_redraw_event, &mut commands);
         if let Some(profile) = commands.memory_profile.take()
             && profile != self.memory.memory_profile()
@@ -972,9 +984,6 @@ mod tests {
 
         /// Như `Runner::dispatch_event`. Trả `true` nếu app đã thoát.
         fn dispatch(&mut self, event: PlatformEvent) -> bool {
-            if self.loop_state.has_exited() {
-                return true;
-            }
             let is_redraw = event == PlatformEvent::RedrawRequested;
             let ctx = Context::new(
                 &mut self.text,
@@ -983,8 +992,16 @@ mod tests {
                 &self.proxy,
                 Instant::now(),
             );
-            let (mut commands, reply) =
-                deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
+            let Some((mut commands, reply)) = deliver_to_app(
+                &mut self.app,
+                event,
+                ctx,
+                &mut self.clipboard,
+                self.focused,
+                &self.loop_state,
+            ) else {
+                return true;
+            };
             settle(is_redraw, &mut commands);
             if self.loop_state.apply(&commands, true, false).exit {
                 return true;
@@ -1184,7 +1201,16 @@ mod tests {
         };
         let mut memory = MemoryLedger::new();
         let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
-        let (_, reply) = deliver_to_app(&mut WriteExit, key_press(), ctx, &mut backend, true);
+        let running = LoopState::default();
+        let (_, reply) = deliver_to_app(
+            &mut WriteExit,
+            key_press(),
+            ctx,
+            &mut backend,
+            true,
+            &running,
+        )
+        .expect("app chưa thoát");
         assert!(reply.is_none());
         assert_eq!(backend.gets, 0);
         assert_eq!(backend.text, "ghi");
