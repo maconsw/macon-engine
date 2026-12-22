@@ -143,6 +143,12 @@ impl TextureStore {
         self.health.record_lost("simulated by test");
     }
 
+    /// Tình trạng device mà callback của wgpu ghi vào (chỉ test: `frame_fault` kiểm callback đã chạy).
+    #[cfg(test)]
+    pub(crate) fn health(&self) -> Arc<GpuHealth> {
+        Arc::clone(&self.health)
+    }
+
     /// Mất device ⇒ `Error::Device` (sổ được báo một lần). Gọi **trước** mọi việc chạm device.
     fn check_health(&mut self) -> Result<(), Error> {
         match self.health.lost_message() {

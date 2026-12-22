@@ -375,7 +375,8 @@ fn color_glyphs_are_never_lost_silently() {
 }
 
 /// Ngân sách không biết VRAM thật: đặt ngân sách khổng lồ rồi xin nhiều hơn VRAM. GPU hết bộ nhớ
-/// phải thành `Error`, không panic. (Nếu adapter đủ bộ nhớ cho cả cảnh thì render thành công: cũng đạt.)
+/// phải thành `Error::Budget` của GPU, không panic; lỗi khác là đỏ. (Nếu adapter đủ bộ nhớ cho cả cảnh thì render thành
+/// công: cũng đạt, nhưng log ghi `OOM-INCONCLUSIVE`.)
 #[test]
 fn gpu_out_of_memory_is_an_error_not_a_panic() {
     let _watchdog = common::watchdog!(300);
@@ -403,7 +404,14 @@ fn gpu_out_of_memory_is_an_error_not_a_panic() {
         ));
     }
     let first = r.render(&list, Size::new(8192.0, 64.0), 1.0, Color::BLACK, None);
-    eprintln!("lần 1: {:?}", first.map(|_| ()));
+    // `Ok` không chứng minh gì về OOM (driver cấp đủ): nói rõ trong log, để không đọc nhầm "đạt" thành "đã kiểm OOM".
+    let evidence = match &first {
+        Err(Error::Budget(m)) if m.starts_with("GPU out of memory") => "OOM-OBSERVED",
+        Ok(_) => "OOM-INCONCLUSIVE (driver cấp đủ, không có lỗi)",
+        // Mất device, validation, ngân sách của engine: không phải lỗi mà test này đòi.
+        Err(e) => panic!("OOM-INCONCLUSIVE: lần 1 phải là lỗi hết bộ nhớ GPU, được {e:?}"),
+    };
+    eprintln!("{evidence}: lần 1: {:?}", first.map(|_| ()));
     // Còn dùng được sau đó.
     r.set_budget(ResourceBudget::default());
     let second = r.render(

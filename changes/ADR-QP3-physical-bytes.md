@@ -30,7 +30,7 @@ Số của S20 lấy từ Q-P1, cùng bình luận: "S20 21.600.000→1.080.000 
 ## Thêm so với quyết định Q-P3: `U_k` (ADR 0019 mục 8.2)
 
 Q-P3 không nói tới `U_k`, `P_sạch`, `B_eff` hay X18. Phần dưới theo QC chéo ADR (phát hiện F2) và phán quyết của review
-độc lập ngày 2026-12-22 (mục 2c). Đây không phải quyết định của chủ dự án: chủ dự án duyệt khi review PR.
+độc lập ngày 2026-12-22 (mục 2c). Đây không phải quyết định của chủ dự án: duyệt theo ủy quyền của chủ dự án cho Opus (2026-12-22).
 
 | Chỗ sửa (ADR 0019) | Nội dung |
 |---|---|

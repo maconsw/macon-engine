@@ -6,8 +6,9 @@ ADR 0018 mục 3; `ENGINE-FX-PLAN.md` (PM, ngoài repo) dòng WP-PATH (`:134`), 
 `changes/WP-RT1.md` (mẫu cấu trúc, buffer paint, golden, kit đột biến). Nhánh `feat/wp-path-plan` từ `origin/main`
 `3acba33`.
 
-**Trạng thái: kế hoạch đã được duyệt, chưa có mã sản phẩm.** Chủ dự án duyệt Q-P1 đến Q-P12, Q-P18 và Q-P19 theo khuyến nghị
-(2026-12-17, 8.5); PM đã trả lời Q-P13 đến Q-P17 (8.4). Chưa chạy cargo nào cho kế hoạch này: home1 đang dành cho một lượt đo
+**Trạng thái (2026-12-22): b0–b8 đã merge (PR #153, #156, #159, #161, #163, #166, #168, #169, #170; mục 10). b9 (đo,
+PR #171) và bộ đo RTX 5060 (PR #203) chưa merge.** Kế hoạch đã được duyệt: chủ dự án duyệt Q-P1 đến Q-P12, Q-P18 và Q-P19 theo khuyến nghị
+(2026-12-17, 8.5); PM đã trả lời Q-P13 đến Q-P17 (8.4). Khi viết kế hoạch chưa chạy cargo nào: home1 lúc đó đang dành cho một lượt đo
 của repo khác, máy dev không chạy cargo (đề bài). Mọi số cần GPU hay cần chạy Rust ghi "chưa đo: cần home1" và nằm trong
 bước b0.
 

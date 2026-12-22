@@ -64,6 +64,8 @@ flowchart TD
    nhớ quanh MỘT khung): `prepare_and_draw` cấu hình lại bề mặt nếu cần, lấy texture
    (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`), vẽ bằng `Gpu::draw` (hoặc
    `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
+   Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
+   đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.
    `queue.present` nằm NGOÀI scope. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).
 5. **Vẽ.** `Gpu::draw` (`gpu/draw.rs`) gọi `Gpu::draw_frame` với `output = None`: bộ vẽ cửa sổ luôn đi đường D (vẽ
    thẳng), không có `R`. `draw_frame` lần lượt:
@@ -133,7 +135,7 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 | Render target bền vững `R` | `Retained` (`gpu/retained.rs`) với máy trạng thái `SceneMachine` (`gpu/retained/policy.rs`); texture là một ô bền của pool | `ensure_persistent`/`TargetPool::ensure_scene` khi chọn đường qua `R` | thả trước mọi tài nguyên khác khi thiếu chỗ (`Admit::admit`, `gpu/admit.rs`), `drop_persistent` | cache `macon.scene_target` |
 | Texture của ứng dụng | `TextureStore` (`gpu/textures.rs`) trên kho thuần CPU `Textures` (`graphics/texture.rs`) | `create`, `update` (trạng thái `Pending` → `Ready` hoặc `Failed`) | `destroy`, `reclaim`; byte chỉ trả khi GPU xong việc (`gpu_idle`) | `ResourceLedger` riêng của kho (`resource/ledger.rs`) |
 | Lưới path | `PathCache` trong `PathState` (`gpu/path.rs`) | tessellate khi gặp path mới, ghim tập đang dùng của khung | `end_frame`; `set_pressure`: `Low` bỏ mục không dùng, `Hidden` xoá hết | cache `macon.path_mesh` |
-| Atlas glyph | `TextRenderer` (`gpu/text_render.rs`) | atlas R8 lúc tạo bộ vẽ; atlas RGBA8 cho glyph màu tạo lười | đầy thì đặt lại ở đầu khung sau và vẽ lại khung (`reset_if_overflowed`) | byte cố định của bộ vẽ (`Gpu::fixed_bytes`, `gpu/context.rs`), tính vào `ResourceBudget` |
+| Atlas glyph | `TextRenderer` (`gpu/text_render.rs`) | atlas R8 lúc tạo bộ vẽ; atlas RGBA8 cho glyph màu tạo lười | đầy thì đặt lại ở đầu khung sau và vẽ lại khung (`reset_if_overflowed`); sau khung lỗi GPU thì thả atlas màu và quên vị trí mọi glyph (`distrust`), khung sau nạp lại | byte cố định của bộ vẽ (`Gpu::fixed_bytes`, `gpu/context.rs`), tính vào `ResourceBudget` |
 | Bố cục chữ | cache của `TextSystem` (`text/cache.rs`) | khi dàn chữ (đặt trước byte trong sổ) | đuổi LRU khi sổ từ chối | cache `macon.text_layout` (loại `TextLayout`) |
 
 - `ResourceBudget` (`resource/`) là ngân sách của một bộ vẽ cho tài nguyên engine tự quản lý (ước tính, không phải
@@ -169,7 +171,7 @@ bằng `cfg!`); các enum và struct cấu hình công khai là `#[non_exhaustiv
 
 ## 6. Trạng thái tính năng
 
-Trạng thái lấy từ mã và hồ sơ `changes/` (dòng "Trạng thái" ở đầu vài hồ sơ đã cũ; mục lịch sử cuối hồ sơ và lịch sử
+Trạng thái lấy từ mã và hồ sơ `changes/` (dòng "Trạng thái" ở đầu hồ sơ có thể chưa cập nhật; mục lịch sử cuối hồ sơ và lịch sử
 merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests/`, test đơn vị ở `src/`.
 
 | Tính năng | Trạng thái | Ghi chú | Chứng minh |
@@ -185,7 +187,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Render target bền vững `R` (E-D3) | Một phần | Chỉ offscreen, tắt mặc định; mới có đường D và F (E-D3a), chưa có vẽ một phần (E-D3b) | `tests/offscreen/rt1_ab.rs`, `src/offscreen/retained_tests.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
 | MSAA | Hoạt động | `Msaa::Off`, `X4`, `Auto` cho offscreen, headless, cửa sổ | `tests/offscreen/msaa.rs`, `src/offscreen/msaa_tests.rs`, `src/gpu/window_msaa_tests.rs`; SDK "MSAA (offscreen, headless và cửa sổ)"; `changes/WP-MSAA.md` |
 | Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
-| Blur, Effect API (WP-BLUR) | Chưa có | Chỉ có kế hoạch; trường dự trữ `effects` trong lớp luôn `None` | `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
+| Blur, Effect API (WP-BLUR) | Chưa có | bl1 (tham chiếu CPU, chỉ test) và bl2 (kế hoạch blur và biên hiệu ứng, hàm thuần; `blur_plan` chưa nối vào bộ vẽ) đã merge. Chưa có API `Effect`, chưa vẽ blur; trường dự trữ `effects` trong lớp luôn `None` | `src/graphics/blur_ref.rs`, `src/gpu/blur_plan.rs`, `src/gpu/effect_bounds.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
 | Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật, huỷ, đọc thông tin trên `OffscreenRenderer`; chưa vẽ được từ display list, chưa có trên `Context` | `src/offscreen/texture_tests.rs`; SDK "Texture của ứng dụng (offscreen)"; `changes/WP-T1.md`, `changes/WP-T2.md` |
 | Offscreen và đọc ảnh | Hoạt động | `OffscreenRenderer::render` trả `Image` alpha thẳng | `tests/offscreen.rs`, `tests/lifecycle.rs`, `src/offscreen/submit_tests.rs`; SDK mục 5 |
 | Headless | Hoạt động | `headless::run`, `HeadlessRunner`, `InputScript`, thời gian thật hoặc ảo | `tests/headless.rs`, `tests/headless_script.rs`; SDK mục 5 |

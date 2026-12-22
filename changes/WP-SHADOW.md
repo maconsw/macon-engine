@@ -5,7 +5,8 @@ mục 9 "Làn mã", mục 10 Q3/Q14/Q20), ADR 0018 QĐ-7, ADR 0015 QĐ-6/QĐ-8; 
 CPU-REF-SHADOW), mục 5 (M-V1), mục 6; `changes/WP-GRAD.md` (làm mẫu), `changes/CPU-REF-SHADOW.md` (tham chiếu CPU đã
 merge), `docs/research/odo-ram-before.md`. Mốc: `origin/main` `64be8e5` (đã có WP-GRAD a và b). Nhánh `feat/wp-shadow`.
 
-**Trạng thái hiện tại (2026-12-15): SHADOW-a ĐÃ CÀI** trên nhánh `feat/wp-shadow` (PR #132): kiểu, bộ vẽ, shader, golden
+**Trạng thái hiện tại (2026-12-22): SHADOW-a đã merge (PR #132), SHADOW-b đã merge (PR #133).** Ghi chép ngày
+2026-12-15 và 16: **SHADOW-a ĐÃ CÀI** trên nhánh `feat/wp-shadow` (PR #132): kiểu, bộ vẽ, shader, golden
 GPU và bộ đếm; kết quả đo ở mục 10, sửa sau Codex shadow-r1 ở mục 10.9, r2 ở 10.10, miền số thiết kế lại sau r3 ở
 10.11 (thay 10.10 mục 1), thu hẹp miền theo ngân sách mã hoá `f32` sau r4 ở 10.12 (thay các cận của 10.11).
 **SHADOW-b ĐÃ LÀM (2026-12-16)** trên nhánh `feat/wp-shadow-b`: ngẫu nhiên GPU 2.000 ca (có 1/4 hình gradient), 23
