@@ -243,7 +243,8 @@ mất sự kiện. Các trường `textures`, `texture_bytes` chỉ có từ WP-
 
 ## 10. Tương tác với PR đang mở
 
-Đọc ở head `7f77d012` (#195) và `927f009b` (#193). Cả hai là kế hoạch, chưa có mã.
+#195 đọc ở head `7f77d012`, còn mở. #193 **đã merge** vào `main` (`23aa323`) sau khi nhánh này tách ra; đối chiếu bản đã merge.
+Cả hai là kế hoạch, chưa có mã.
 
 | Điểm chạm | Phía WP-T3 | Phía kia | Quy tắc |
 |---|---|---|---|
@@ -251,12 +252,12 @@ mất sự kiện. Các trường `textures`, `texture_bytes` chỉ có từ WP-
 | Hẹn bảo trì khi cửa sổ đứng yên | Không thêm (Q6) | #195 Q-P16 (a): chỉ cho sổ pool | Khi pb1 có, thêm điều kiện "sổ texture còn byte chờ" vào hẹn đó |
 | `about_to_wait` (`platform/mod.rs:471`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
 | Ngân sách kho: `texture_budget` (`gpu/context.rs:734`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |
-| `reclaim_textures` (`gpu/context.rs:789`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:524` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. f4 của #193 còn chờ một ADR riêng nên t3c gần như chắc chắn tới trước |
+| `reclaim_textures` (`gpu/context.rs:789`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:524` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. f4 còn chờ ADR (#206) nên t3c nhiều khả năng tới trước |
 | Một sổ chung texture và pool | Không làm | #195 để lại cho WP riêng sau pb2 | WP-T3 chỉ dùng sổ hiện có của kho |
 
-- **Giả định:** WP-T3 không cần #195 hay #193 merge trước. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
+- **Giả định:** WP-T3 không cần #195 merge trước, và không cần mã nào của #193. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
 - **Thứ tự đề xuất:** t3a, t3b, t3c trước pb1 nếu được. t3e và t3f không chạy song song với WP nào sửa `Context` hoặc
-  `Commands`. #199 (WP-LAYER b4) sửa `gpu/context.rs`, `offscreen.rs`, `resource/mod.rs`: merge nó trước t3c rồi rebase.
+  `Commands`. #199 (WP-LAYER b4) sửa `gpu/context.rs`, `offscreen.rs`, `resource/mod.rs`: merge nó trước t3c rồi rebase. #206, #207, #208 là PR ADR đang chờ duyệt; kế hoạch này không dựa vào chúng.
 
 ## 11. Rủi ro
 
