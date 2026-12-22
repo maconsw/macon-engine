@@ -234,11 +234,18 @@ class InputsTest(unittest.TestCase):
         self.refused(t.verify(), "crates/target/x")
 
     def test_bad_manifest_lines_are_refused(self):
-        for bad in ("zz  ./README.md\n", "", "0" * 64 + "  README.md\n"):
+        for bad in ("zz  ./x\n", "\n", "0" * 64 + "  x\n"):
             with self.subTest(line=bad):
                 t = Tree(self)
-                put(t.path(".bench/manifest"), bad)
-                self.refused(t.verify())
+                with open(t.path(".bench/manifest"), encoding="utf-8") as f:
+                    good = f.read()
+                # Mọi dòng khác đúng: chỉ dòng xấu (hay dòng lặp) làm từ chối.
+                put(t.path(".bench/manifest"), good + bad)
+                self.refused(t.verify(), "manifest sai dạng")
+                put(t.path(".bench/manifest"), good + good.splitlines(True)[0])
+                self.refused(t.verify(), "lặp")
+                put(t.path(".bench/manifest"), "")
+                self.refused(t.verify(), "manifest rỗng")
 
     def test_a_and_a2_must_have_the_same_inputs(self):
         t = Tree(self)
@@ -303,6 +310,8 @@ class InputsTest(unittest.TestCase):
         # Dạng của rustc (đường dẫn tương đối, dòng `tệp:` rỗng, `# env-dep`), `..`, dấu cách thoát.
         put(t.path(f"{ENGINE}/src/a b.rs"), "// s\n")
         write_manifest(t.top)
+        # Tệp sinh lúc dựng: có thật nhưng không trong manifest.
+        put(t.path("target/gen.rs"), "// gen\n")
         put(dep, f"/t/x.d: {FR} {ENGINE}/src/../tests/fonts/F.ttf {ENGINE}/src/a\\ b.rs\n\n{FR}:\n# env-dep:X=/y\n")
         names = {n for _, n in table(self.ok(t.collect()))}
         self.assertEqual({n for n in names if n.endswith((".rs", ".ttf"))}, {FR, FONT, f"{ENGINE}/src/a b.rs"})
