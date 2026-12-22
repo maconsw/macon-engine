@@ -200,6 +200,9 @@ impl Renderer {
                 FrameAttemptOutcome::SkippedHidden,
             );
         }
+        // Trước mọi đường trả sớm vì mất device: lần thử trên device đã mất vẫn phân giải texture và trả sổ (WP-T3 L3).
+        // Damage chưa có người nhận (WP-IMG i3).
+        let _damage = self.gpu.open_texture_attempt();
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn). Cấu hình TRƯỚC khung,
         // trong scope riêng của `resize`: phải biết kết quả trước khi lấy texture (`acquire_permit`).
         self.resize(physical.0, physical.1);

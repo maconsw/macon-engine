@@ -6,8 +6,10 @@
 //!   Lần đầu thấy mất device, sổ được báo (`ResourceLedger::device_lost`) đúng một lần.
 //! - **Một error scope cho mỗi thao tác.** `create_texture` + `write_texture` của lần tạo, và
 //!   `write_texture` của mỗi cập nhật, chạy trong `with_frame_scopes` của **chính** thao tác đó; lỗi
-//!   hết bộ nhớ hay validation vì thế gắn đúng định danh `TextureOp` của nó. Kết quả được công bố ở
-//!   lần vẽ kế tiếp (`publish`), lúc đó mất device biến mọi kết quả còn `Ok` thành `DeviceLost`.
+//!   hết bộ nhớ hay validation vì thế gắn đúng định danh `TextureOp` của nó. Kết quả được phân giải ở
+//!   đầu lần thử vẽ kế tiếp (`settle`), lúc đó mất device biến mọi kết quả còn `Ok` thành `DeviceLost`. Phân
+//!   giải ghi báo cáo vào hàng của `Textures` và **không** lấy damage (WP-T3 D1); đầu lần thử vẽ lấy damage
+//!   ngay sau đó (`Gpu::open_texture_attempt`, D3).
 //! - **Hợp đồng của `make`.** `make` trả `Err` (mất device thấy ngay trước khi tạo) trước khi có
 //!   đối tượng nào; nếu panic sau khi đã tạo đối tượng, đối tượng là biến cục bộ nên bị thả khi
 //!   unwind, trước mọi lần submit (lần ghi chưa xảy ra; scope bị thả cũng tự pop).
@@ -24,12 +26,12 @@
 //!   đưa tổng vượt `MAX_PENDING_UPLOAD_BYTES` thì trước đó kho submit và chờ GPU, có hạn
 //!   `GPU_WAIT_LIMIT`. Không còn gì chờ thì lần ghi được nhận dù lớn hơn trần: trần thực tế là
 //!   `max(MAX_PENDING_UPLOAD_BYTES, cỡ một lần ghi)`.
-//! - **Metadata CPU bị chặn (Codex wpt2-r1 #1).** Kết quả chờ công bố (`results`) và bản ghi damage
-//!   chỉ được lấy ở `publish`, nên lặp tạo/huỷ không vẽ không được làm chúng lớn theo số vòng. Huỷ bỏ
+//! - **Metadata CPU bị chặn (Codex wpt2-r1 #1).** Kết quả chờ phân giải (`results`) và bản ghi damage
+//!   chỉ được lấy ở lần thử vẽ, nên lặp tạo/huỷ không vẽ không được làm chúng lớn theo số vòng. Huỷ bỏ
 //!   ngay mọi kết quả của texture (`resolve` vốn bỏ chúng, nên không mất kết quả nào quan sát được),
-//!   và `Textures` bỏ damage của texture sinh và huỷ giữa hai lần công bố. Vì thế `results` có tối
+//!   và `Textures` bỏ damage của texture sinh và huỷ giữa hai lần lấy damage. Vì thế `results` có tối
 //!   đa `MAX_OUTSTANDING_OPS` mục cho mỗi texture sống, và damage bị chặn theo số texture sống cộng
-//!   số texture sống ở lần công bố trước (xem `graphics::texture`). Không cần trần riêng: số texture
+//!   số texture sống ở lần lấy trước (xem `graphics::texture`). Không cần trần riêng: số texture
 //!   sống đã bị ngân sách và bảng giới hạn.
 //! - **Huỷ O(1) khấu hao (Codex wpt2-r2 #4).** Kết quả chờ và damage nằm trong `ByTexture` (bỏ theo
 //!   texture bằng bia mộ, nén khấu hao; độ dài vật lý < 2 × phần tử sống); huỷ chỉ bảo trì sổ khi
@@ -63,15 +65,6 @@ const USAGE: wgpu::TextureUsages =
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::COPY_DST)
     .union(wgpu::TextureUsages::COPY_SRC);
-
-/// Kết quả công bố ở một lần vẽ: các lần chuyển trạng thái (sự kiện của WP-T3) và bản ghi damage do
-/// tài nguyên (bên vẽ ảnh của WP-IMG cộng biên các quad dùng texture trong đó).
-#[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // Người nhận: sự kiện (WP-T3), quad ảnh (WP-IMG).
-pub(crate) struct Published {
-    pub(crate) changes: Vec<StatusChange>,
-    pub(crate) damage: Vec<ResourceDamage>,
-}
 
 /// Kho texture thật của một bộ vẽ.
 pub(crate) struct TextureStore {
@@ -352,13 +345,13 @@ impl TextureStore {
             .textures
             .destroy(&mut self.ledger, texture, self.idles + 1)?;
         // Mỗi thao tác được nhận vào danh sách chờ của texture đúng lúc kết quả của nó vào `results`
-        // (cập nhật có `apply` panic rời cả hai), và `publish` lấy hết cả hai: số kết quả của texture
+        // (cập nhật có `apply` panic rời cả hai), và `settle` lấy hết cả hai: số kết quả của texture
         // trong `results` bằng số thao tác nó còn chờ (lần nén của `ByTexture` kiểm lại).
         let pending = destroyed.pending_ops();
         destroyed
             .release(&mut self.ledger)
             .map_err(|rejected| rejected.error)?;
-        // `resolve` bỏ mọi kết quả của texture đã huỷ: bỏ ngay, không giữ tới lần công bố.
+        // `resolve` bỏ mọi kết quả của texture đã huỷ: bỏ ngay, không giữ tới lần phân giải.
         self.results.remove(texture, pending);
         // Device còn sống: khoản vừa nộp chờ mốc `idles + 1`, chưa tới, nên bảo trì (quét mọi khoản
         // chờ GPU của sổ) không trả được gì; byte về ở `gpu_idle`. Device đã mất: mọi khoản chờ đều
@@ -378,26 +371,40 @@ impl TextureStore {
         self.textures.info(texture)
     }
 
-    /// Đầu mỗi lần vẽ: công bố kết quả GPU của mọi thao tác đã nhận (mất device ⇒ `DeviceLost` cho
-    /// các kết quả còn `Ok`) và lấy bản ghi damage.
-    pub(crate) fn publish(&mut self) -> Published {
+    /// Phân giải kết quả GPU của mọi thao tác đã nhận (mất device ⇒ `DeviceLost` cho các kết quả còn `Ok`).
+    /// Chuyển trạng thái vào hàng báo cáo ([`next_report`](Self::next_report)); bản ghi damage ở nguyên.
+    /// Không còn kết quả nào chờ thì không làm gì.
+    pub(crate) fn settle(&mut self) {
         let lost = self.health.lost_message().is_some();
         if lost {
             self.note_lost();
         }
-        let mut changes = Vec::new();
         for (op, result) in self.results.take() {
             let result = if lost {
                 result.and(Err(TextureFailure::DeviceLost))
             } else {
                 result
             };
-            changes.extend(self.textures.resolve(op, result));
+            self.textures.resolve(op, result);
         }
-        Published {
-            changes,
-            damage: self.textures.take_damage(),
-        }
+    }
+
+    /// Lấy bản ghi damage do tài nguyên. Gọi **sau** [`settle`](Self::settle): texture vừa `Failed` ghi thêm
+    /// một mục, và khung bỏ ảnh của nó phải thấy mục đó.
+    pub(crate) fn take_damage(&mut self) -> Vec<ResourceDamage> {
+        self.textures.take_damage()
+    }
+
+    /// Mốc của hàng báo cáo lúc này (xem `Textures::report_mark`).
+    #[cfg_attr(not(test), allow(dead_code))] // Người gọi: lượt phát (WP-T3 t3f).
+    pub(crate) fn report_mark(&self) -> u64 {
+        self.textures.report_mark()
+    }
+
+    /// Báo cáo trạng thái kế tiếp tới mốc `until` (xem `Textures::next_report`).
+    #[cfg_attr(not(test), allow(dead_code))] // Người gọi: lượt phát (WP-T3 t3f).
+    pub(crate) fn next_report(&mut self, until: u64) -> Option<StatusChange> {
+        self.textures.next_report(until)
     }
 
     /// GPU đã xong mọi việc đã submit (bộ vẽ vừa chờ nó): báo mốc cho sổ, byte của texture đã huỷ về.
@@ -876,11 +883,13 @@ mod tests {
             held += u64::from(image.width()) * u64::from(image.height()) * 4;
             // Bản chép đang chờ không dồn lại giữa các lần tạo.
             wait_idle(&device, &queue).expect("idle");
-            let published = store.publish();
+            store.settle();
+            let until = store.report_mark();
+            let changes: Vec<_> = std::iter::from_fn(|| store.next_report(until)).collect();
             match store.status(texture).expect("live") {
                 TextureStatus::Ready => {}
                 TextureStatus::Failed(TextureFailure::OutOfMemory) => {
-                    assert_eq!(published.changes.len(), 1, "{:?}", published.changes);
+                    assert_eq!(changes.len(), 1, "{changes:?}");
                     failed = true;
                     break;
                 }

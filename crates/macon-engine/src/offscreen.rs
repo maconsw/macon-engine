@@ -473,8 +473,8 @@ impl OffscreenRenderer {
     ) -> (Result<Image, Error>, FrameWork) {
         let _gpu = lock_gpu();
         // Kết quả GPU của các thao tác texture từ lần vẽ trước (ADR 0013 QĐ-5: offscreen phân giải ở
-        // lần `render` kế tiếp). Sự kiện và damage của texture chưa có người nhận (WP-T3, WP-IMG).
-        let _published = self.gpu.publish_textures();
+        // lần `render` kế tiếp). Báo cáo trạng thái ở lại trong hàng; damage chưa có người nhận (WP-IMG i3).
+        let _damage = self.gpu.open_texture_attempt();
         // Mất device (issue #128): kiểm TRƯỚC mọi việc chạm device (tạo timer, error scope, đích, buffer). Device còn:
         // một lần đọc nguyên tử. Mất device đã được callback ghi nhận: `Error::Device` ở lần thử này và mọi lần sau,
         // không panic. Device mất sau lần kiểm này: kiểm lại ở cuối lần thử.

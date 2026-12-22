@@ -10,7 +10,7 @@ use crate::damage::DamageTracker;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
-use crate::graphics::texture::{TextureHandle, TextureInfo};
+use crate::graphics::texture::{ResourceDamage, StatusChange, TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
@@ -30,7 +30,7 @@ use super::targets::book::{FramePins, pinned_over_quota};
 use super::targets::book::{PoolSlot, TargetDesc};
 use super::targets::{TargetPool, output_format};
 use super::text_render::TextRenderer;
-use super::textures::{Published, TextureStore};
+use super::textures::TextureStore;
 
 /// Encoder của khung đang mở (WP-RT1 3.4): `Gpu::draw_frame` ghi mọi pass vào đây; người gọi thêm việc của khung
 /// (chép ảnh về, pass chia alpha) qua [`Gpu::encode_in_frame`], rồi [`Gpu::submit_frame`] gửi MỘT lần, hoặc
@@ -813,9 +813,24 @@ impl Gpu {
         self.textures.info(texture)
     }
 
-    /// Đầu lần vẽ: công bố kết quả GPU của các thao tác texture (xem `TextureStore::publish`).
-    pub(crate) fn publish_textures(&mut self) -> Published {
-        self.textures.publish()
+    /// Đầu MỌI lần thử vẽ, ở mọi máy chủ và trước phép kiểm mất device (WP-T3 D3, L3): phân giải kết quả GPU của các
+    /// thao tác texture, RỒI lấy bản ghi damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó.
+    /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
+    #[must_use = "the damage is taken from the store: the frame must account for it"]
+    pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
+        self.settle_textures();
+        self.textures.take_damage()
+    }
+
+    /// Phân giải mọi kết quả GPU đã biết của các thao tác texture; không lấy damage (xem `TextureStore::settle`).
+    pub(crate) fn settle_textures(&mut self) {
+        self.textures.settle();
+    }
+
+    /// Báo cáo trạng thái texture kế tiếp tới mốc `until` của `TextureStore::report_mark` (xem `Textures::next_report`).
+    #[cfg_attr(not(test), allow(dead_code))] // Người gọi: lượt phát (WP-T3 t3f).
+    pub(crate) fn next_texture_report(&mut self, until: u64) -> Option<StatusChange> {
+        self.textures.next_report(until)
     }
 
     /// Số cặp query của lần resolve gần nhất của vòng profiler (chỉ test, T-2); `None` nếu chưa có vòng.
