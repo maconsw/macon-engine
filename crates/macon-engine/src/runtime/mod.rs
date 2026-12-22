@@ -12,3 +12,4 @@ pub mod input;
 pub mod loop_state;
 pub mod scheduler;
 pub(crate) mod title;
+pub mod window;

@@ -1,0 +1,258 @@
+//! Mép của hình chữ nhật rỗng và hình rất dài, và clip rất lớn (issue #236, #237, #238). Module con của
+//! `tests/offscreen.rs` (tệp đã có trong danh sách test GPU của CI).
+//!
+//! Kỳ vọng ở đây KHÔNG tính lại công thức độ phủ của shader (tham chiếu CPU của `paint.rs` chép đúng công thức đó nên
+//! không thấy các lỗi này): hoặc là màu suy thẳng từ hình học (pixel nằm trọn trong hình thì đục, nằm trọn ngoài thì là
+//! nền), hoặc là ảnh của một cảnh khác phải trông y hệt (list rỗng, hình ngắn hơn cùng mép).
+
+use macon_engine::display_list::{ClipGroup, ClipShape, DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::effect::BoxShadow;
+use macon_engine::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
+use macon_engine::offscreen::{Image, OffscreenRenderer};
+
+use crate::common::{self, renderer};
+
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const RED: Color = Color::rgb(1.0, 0.0, 0.0);
+/// Đích 100 × 300 px.
+const TARGET: (u32, u32) = (100, 300);
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(Point::new(x, y), Size::new(w, h))
+}
+
+fn one(shape: RectPrimitive) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(shape);
+    list
+}
+
+/// Gradient đen sang đen: đi đường `paint_rect.wgsl`, ảnh phải như màu đen đặc.
+fn black_gradient() -> Paint {
+    let stops = vec![
+        GradientStop::new(0.0, Color::BLACK),
+        GradientStop::new(1.0, Color::BLACK),
+    ];
+    Paint::Linear(
+        LinearGradient::new(
+            Point::new(0.0, 0.0),
+            Point::new(50.0, 30.0),
+            stops,
+            Spread::Clamp,
+        )
+        .expect("gradient"),
+    )
+}
+
+/// Vẽ lên nền trắng, đích đúng [`TARGET`] pixel ở `scale` là luỹ thừa của 2.
+fn draw(r: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Image {
+    let size = Size::new(TARGET.0 as f32 / scale, TARGET.1 as f32 / scale);
+    let image = r
+        .render(list, size, scale, Color::WHITE, None)
+        .expect("render");
+    assert_eq!((image.width, image.height), TARGET, "scale {scale}");
+    image
+}
+
+/// Một pixel `(x, y, màu)`.
+type Pixel = (u32, u32, [u8; 4]);
+
+/// Số pixel mà `ok(x, y, pixel)` sai, và ca đầu tiên.
+fn wrong_pixels(image: &Image, ok: impl Fn(u32, u32, [u8; 4]) -> bool) -> Option<(usize, Pixel)> {
+    let mut wrong = (0..image.height)
+        .flat_map(|y| (0..image.width).map(move |x| (x, y)))
+        .map(|(x, y)| (x, y, image.pixel(x, y)))
+        .filter(|&(x, y, p)| !ok(x, y, p));
+    let first = wrong.next()?;
+    Some((1 + wrong.count(), first))
+}
+
+fn assert_no_failures(failures: &[String]) {
+    assert!(
+        failures.is_empty(),
+        "{} ca sai:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// #236: hình có cạnh không dương (hay NaN) không phủ pixel nào, dù mép của nó rơi giữa pixel.
+#[test]
+fn empty_rects_draw_nothing_at_every_scale() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let sizes = [
+        (0.0, 20.0),
+        (20.0, 0.0),
+        (0.0, 0.0),
+        (-5.0, 20.0),
+        (20.0, -5.0),
+        (f32::NAN, 20.0),
+    ];
+    let canvas = Size::new(40.0, 40.0);
+    let mut failures = Vec::new();
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        for (w, h) in sizes {
+            // 7,5 dp ở scale 1 và 7 dp ở các scale lẻ đều cho mép giữa pixel.
+            for origin in [7.0, 7.5] {
+                let base = RectPrimitive::new(rect(origin, origin, w, h), Color::BLACK);
+                let shapes = [
+                    ("đặc", base.clone()),
+                    ("đặc, viền", base.clone().bordered(2.0, RED)),
+                    ("gradient", base.clone().with_paint(black_gradient())),
+                    (
+                        "gradient, viền",
+                        base.with_paint(black_gradient()).bordered(2.0, RED),
+                    ),
+                ];
+                for (label, shape) in shapes {
+                    let image = r
+                        .render(&one(shape), canvas, scale, Color::WHITE, None)
+                        .expect("render");
+                    if let Some((n, first)) = wrong_pixels(&image, |_, _, p| p == WHITE) {
+                        failures.push(format!(
+                            "{label} {w} x {h} tại {origin} dp, scale {scale}: {n} pixel khác nền, đầu tiên {first:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert_no_failures(&failures);
+}
+
+/// #236: bỏ hình rỗng không bỏ bóng ngoài có `spread` dương của nó (hình bóng 8 × 28 px quanh đường x = 20,
+/// góc bo 4 px vì bán kính cộng `spread`: không xét bốn góc).
+#[test]
+fn outer_shadow_with_spread_survives_an_empty_rect() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let shadow = BoxShadow::new(Point::new(0.0, 0.0), 0.0, Color::BLACK).with_spread(4.0);
+    let shape = RectPrimitive::new(rect(20.0, 20.0, 0.0, 20.0), RED).with_shadow(shadow);
+    let image = draw(&mut r, &one(shape), 1.0);
+    let wrong = wrong_pixels(&image, |x, y, p| {
+        let inside = (16..24).contains(&x) && (16..44).contains(&y);
+        let corner = inside && !(20..40).contains(&y);
+        corner || p == if inside { BLACK } else { WHITE }
+    });
+    assert_eq!(wrong, None);
+}
+
+/// #238: hình phủ kín đích thì mọi pixel đục, dù hình dài bao nhiêu và về phía nào.
+#[test]
+fn huge_rects_cover_the_whole_target() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let mut areas = Vec::new();
+    for length in [2.4e7, 3e8, 1e10, 1e30, f32::MAX, f32::INFINITY] {
+        areas.push(rect(0.0, 0.0, 100.0, length));
+        areas.push(rect(0.0, 0.0, length, 300.0));
+        areas.push(rect(0.0, 0.0, length, length));
+    }
+    for far in [2.4e7, 1e10, 1e30, f32::MAX / 2.0] {
+        areas.push(rect(-far, -far, 2.0 * far, 2.0 * far));
+    }
+    let mut failures = Vec::new();
+    for scale in [1.0, 2.0] {
+        for area in &areas {
+            let solid = RectPrimitive::new(*area, Color::BLACK);
+            let gradient = solid.clone().with_paint(black_gradient());
+            for (label, shape) in [("đặc", solid), ("gradient", gradient)] {
+                let image = draw(&mut r, &one(shape), scale);
+                if let Some((n, first)) = wrong_pixels(&image, |_, _, p| p == BLACK) {
+                    failures.push(format!(
+                        "{label} {area:?}, scale {scale}: {n} pixel không đục, đầu tiên {first:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert_no_failures(&failures);
+}
+
+/// #238: mép nằm trong đích của hình rất dài giữ đúng chỗ: hình dài trông y hệt hình 1.000 px có cùng mép đó, kể cả
+/// mép giữa pixel, viền và góc bo.
+#[test]
+fn a_huge_rect_keeps_its_visible_edges() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let mut failures = Vec::new();
+    let mut compare = |label: &str, long: Rect, short: Rect| {
+        let base = |area| RectPrimitive::new(area, Color::BLACK);
+        type Style = fn(RectPrimitive) -> RectPrimitive;
+        let styles: [(&str, Style); 4] = [
+            ("trơn", |s| s),
+            ("viền", |s| s.bordered(4.0, RED)),
+            ("bo góc, viền", |s| s.rounded(20.0).bordered(4.0, RED)),
+            ("gradient, bo góc, viền", |s| {
+                s.rounded(20.0)
+                    .bordered(4.0, RED)
+                    .with_paint(black_gradient())
+            }),
+        ];
+        for (style, apply) in styles {
+            let want = draw(&mut r, &one(apply(base(short))), 1.0);
+            let got = draw(&mut r, &one(apply(base(long))), 1.0);
+            // Một mã: làm tròn f32 của chính phép tính trong shader ở hai cỡ hình khác nhau.
+            let same = |x, y, p: [u8; 4]| {
+                let w = want.pixel(x, y);
+                p.iter().zip(w).all(|(a, b)| a.abs_diff(b) <= 1)
+            };
+            if let Some((n, first)) = wrong_pixels(&got, same) {
+                failures.push(format!(
+                    "{label}, {style}: {n} pixel lệch, đầu tiên {first:?}"
+                ));
+            }
+        }
+    };
+    compare(
+        "mép trên ở 10,5",
+        rect(10.0, 10.5, 60.0, 2.4e7),
+        rect(10.0, 10.5, 60.0, 1000.0),
+    );
+    compare(
+        "mép trên ở 10,5, dài vô cực",
+        rect(10.0, 10.5, 60.0, f32::INFINITY),
+        rect(10.0, 10.5, 60.0, 1000.0),
+    );
+    // -24.000.000 + 24.000.200 = 200, cả hai số đúng trong f32.
+    compare(
+        "mép dưới ở 200",
+        rect(10.0, -24_000_000.0, 60.0, 24_000_200.0),
+        rect(10.0, -800.0, 60.0, 1000.0),
+    );
+    compare(
+        "mép trái ở 10,5",
+        rect(10.5, 10.0, 2.4e7, 200.0),
+        rect(10.5, 10.0, 1000.0, 200.0),
+    );
+    assert_no_failures(&failures);
+}
+
+/// #237: clip kiểu "không giới hạn" không cắt gì.
+#[test]
+fn an_enormous_clip_keeps_its_content() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let mut failures = Vec::new();
+    for far in [1e9, 1e10, 1.7e38] {
+        for scale in [1.0, 2.0, 4.0] {
+            let content = one(RectPrimitive::new(
+                rect(0.0, 0.0, 100.0, 300.0),
+                Color::BLACK,
+            ));
+            let shape = ClipShape::Rect(rect(-far, -far, 2.0 * far, 2.0 * far));
+            let mut list = DisplayList::new();
+            list.push_clip(ClipGroup::new(shape, content).expect("valid clip"));
+            let image = draw(&mut r, &list, scale);
+            if let Some((n, first)) = wrong_pixels(&image, |_, _, p| p == BLACK) {
+                failures.push(format!(
+                    "±{far:e} dp, scale {scale}: mất {n} pixel, đầu tiên {first:?}"
+                ));
+            }
+        }
+    }
+    assert_no_failures(&failures);
+}

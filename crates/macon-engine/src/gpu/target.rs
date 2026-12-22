@@ -34,6 +34,15 @@ pub(crate) fn checked_target_size(
     Ok((width, height))
 }
 
+/// Cạnh lớn nhất của texture của app và của viewport. Cửa sổ xin giới hạn thật của adapter để bề mặt được rộng hơn (W-13),
+/// nhưng nội dung cảnh giữ giới hạn mặc định của wgpu ở mọi đường: cùng một cảnh vẽ như nhau trên mọi máy và khi offscreen.
+const MAX_SCENE_TEXTURE: u32 = 8192;
+
+/// Cạnh lớn nhất của texture của app và của viewport trên device có `limits`.
+pub(super) fn scene_texture_limit(limits: &wgpu::Limits) -> u32 {
+    limits.max_texture_dimension_2d.min(MAX_SCENE_TEXTURE)
+}
+
 /// Vị trí (pixel vật lý, làm tròn) và kích thước texture của một viewport; `None` nếu viewport
 /// rỗng hoặc lớn hơn giới hạn texture của GPU (khi đó bỏ qua, không vẽ).
 pub(super) fn viewport_placement(
