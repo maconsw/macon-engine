@@ -880,15 +880,15 @@ không biết một điểm chạm chưa được liệt kê.
 
 ## 15. Đã chạy
 
-Bản sửa sau review Opus (14.6), commit `bbceb4e`, chạy trên home1 qua `remote-check.sh`, bốn cổng song song. Sau đó chỉ mục này đổi;
+Bản sửa sau review Opus (14.6), commit `e29aeb2`, chạy trên home1 qua `remote-check.sh`, bốn cổng song song. Sau đó chỉ mục này đổi;
 `check_plan.py --static` chạy lại trên máy dev: OK.
 
 | Lệnh | Kết quả |
 |---|---|
-| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 79 test, 51 neo mã, 0 lỗi; mô hình như khối ở mục 6 |
+| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 80 test, 51 neo mã, 0 lỗi; mô hình như khối ở mục 6 |
 | `python3 -O model.py --check`, `python3 -O check_plan.py --static` | xanh, 41/41 đột biến bị bắt: không phép kiểm nào dựa vào `assert` |
 | `cargo fmt --check`, `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` | xanh |
 | `python3 -m unittest discover -s tools -p test_*.py` | 307 test, OK |
-| `changes/WP-IMG-model/check_plan.py --static` | **đỏ**: neo mã của WP-IMG lệch với `main`. Có sẵn trên `main`, không do nhánh này; không sửa ở đây |
+| `changes/WP-IMG-model/check_plan.py --static` | **đỏ** (chạy ở `bbceb4e`): neo mã của WP-IMG lệch với `main`. Có sẵn trên `main`, không do nhánh này; không sửa ở đây |
 
 Gate nhẹ, vì diff chỉ có `changes/**`: không chạy clippy, test Rust hay build.
