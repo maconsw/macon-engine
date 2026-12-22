@@ -330,11 +330,14 @@ class WorldKernel32:
     cuối (`last`), như Win32: chỉ người gọi KIỂM giá trị trả về mới thấy lỗi."""
 
     JOB, THREAD, SNAPSHOT, TID = 0x5A, 0x71, 0x72, 7
+    NO_MORE_FILES = 18  # ERROR_NO_MORE_FILES viết lại ở đây (không lấy từ `proctree`)
     POINTS = {JOB: "close", THREAD: "close_thread", SNAPSHOT: "close_snapshot"}
     FAILED = {"CreateToolhelp32Snapshot": ctypes.c_void_p(-1).value, "ResumeThread": 0xFFFFFFFF}
 
     def __init__(self, world, faults):
-        self.world, self.faults, self.last = world, faults, ""
+        self.world, self.faults, self.last, self.code = world, faults, "", 0
+        # `(pid chủ, tid)` của snapshot luồng: luồng chính của gốc, rồi một luồng của tiến trình khác.
+        self.threads, self.walk = [(World.PID, self.TID), (World.PID + 1, self.TID + 1)], iter(())
 
     def __getattr__(self, name):
         impl = getattr(type(self), "do_" + name)
@@ -343,7 +346,7 @@ class WorldKernel32:
             try:
                 return impl(self, *args)
             except OSError as e:
-                self.last = str(e)
+                self.last, self.code = str(e), e.errno
                 return self.FAILED.get(name, 0)
 
         return call
@@ -367,12 +370,22 @@ class WorldKernel32:
         self.world.handles.append(self.SNAPSHOT)
         return self.SNAPSHOT
 
-    def do_Thread32First(self, snap, entry):
-        entry._obj.th32OwnerProcessID, entry._obj.th32ThreadID = World.PID, self.TID  # noqa: SLF001 - đích của byref
+    def _walk(self, entry):
+        """Mục kế tiếp của snapshot; hết ⇒ 0 và ERROR_NO_MORE_FILES, như Win32."""
+        found = next(self.walk, None)
+        if found is None:
+            raise OSError(self.NO_MORE_FILES, "hết danh sách")
+        entry._obj.th32OwnerProcessID, entry._obj.th32ThreadID = found  # noqa: SLF001 - đích của byref
         return 1
 
+    def do_Thread32First(self, snap, entry):
+        self.faults.hit("thread_first")
+        self.walk = iter(self.threads)
+        return self._walk(entry)
+
     def do_Thread32Next(self, snap, entry):
-        return 0
+        self.faults.hit("thread_next")
+        return self._walk(entry)
 
     def do_OpenThread(self, access, inherit, tid):
         self.faults.hit("open_thread")
@@ -421,7 +434,7 @@ class CtypesProxy:
         return self.k32
 
     def get_last_error(self):
-        return 5
+        return self.k32.code
 
     def FormatError(self, code):  # noqa: N802 - tên của ctypes
         return self.k32.last
@@ -1388,6 +1401,43 @@ class JobLogicTest(unittest.TestCase):
                 for name in names:
                     self.assertIn(fault_text((name, 1)), str(e.exception))
 
+    def test_thread_walk_errors_are_not_the_end_of_the_list(self):
+        # Mục 2 của Codex pathb9rtx-r10: `Thread32First`/`Thread32Next` trả 0 là HẾT DANH SÁCH chỉ khi mã lỗi cuối là
+        # ERROR_NO_MORE_FILES; mã khác ⇒ `TreeError` nêu lỗi, kể cả khi đã chạy tiếp được một luồng. Handle luôn đóng.
+        mine, other = (World.PID, WorldKernel32.TID), (World.PID + 1, 9)
+        cases = [  # (snapshot, điểm lỗi, chữ phải có trong lỗi hay None = xong, số luồng đã chạy tiếp)
+            ([mine], None, None, 1),
+            ([other, mine], None, None, 1),
+            ([mine, other], ("thread_first", 1), "Thread32First", 0),
+            ([mine, other], ("thread_next", 1), "Thread32Next", 1),
+            ([mine, other], ("thread_next", 2), "Thread32Next", 1),
+            ([other, mine], ("thread_next", 1), "Thread32Next", 0),
+            ([], None, "không thấy luồng nào", 0),
+            ([other], None, "không thấy luồng nào", 0),
+        ]
+        for threads, fault, want, resumed in cases:
+            world = World()
+            world.root = WorldProc(world, True, None)
+            faults = Faults({fault} if fault else ())
+            k32 = WorldKernel32(world, faults)
+            k32.threads = threads
+            with self.subTest(threads=threads, fault=fault), mock.patch.object(T, "ctypes", CtypesProxy(k32)):
+                error = None
+                try:
+                    T.JobApi().resume(World.PID)
+                except T.TreeError as e:
+                    error = e
+                self.assertEqual(faults.counts.get("resume", 0), resumed)
+                self.assertEqual(world.handles, [])
+                if want is None:
+                    self.assertIsNone(error)
+                    continue
+                self.assertIsNotNone(error, "lỗi duyệt snapshot bị coi là hết danh sách")
+                self.assertEqual(len(error.errors), 1, error)
+                self.assertIn(want, str(error))
+                if fault:
+                    self.assertIn(fault_text(fault), str(error))
+
     def test_stop_is_idempotent(self):
         api = FakeJobApi(active=(1,))
         tree = job_start(T, api)
@@ -1665,6 +1715,11 @@ TREE_MUTANTS = [
      [("self._close_into(cleanup, \"đóng handle luồng\", thread)", "self._close(thread)")]),
     ("proctree.py", "đóng handle snapshot không kiểm",
      [("self._close_into(cleanup, \"đóng handle snapshot\", snap)", "self._close(snap)")]),
+    # Mục 2 của Codex pathb9rtx-r10 (hết danh sách luồng khác lỗi duyệt):
+    ("proctree.py", "coi mọi 0 của Thread32First/Next là hết danh sách",
+     [("        if ctypes.get_last_error() == ERROR_NO_MORE_FILES:\n", "        if True:\n")]),
+    ("proctree.py", "coi hết danh sách luồng là lỗi",
+     [("        if ctypes.get_last_error() == ERROR_NO_MORE_FILES:\n", "        if False:\n")]),
     ("proctree.py", "đổi killpg thành kill(pid)",
      [("        os.killpg(pgid, signal.SIGKILL)\n", "        os.kill(pgid, signal.SIGKILL)\n")]),
     ("proctree.py", "bỏ start_new_session",

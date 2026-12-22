@@ -70,6 +70,7 @@ JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1  # JOBOBJECTINFOCLASS
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 TH32CS_SNAPTHREAD = 0x00000004
 THREAD_SUSPEND_RESUME = 0x0002
+ERROR_NO_MORE_FILES = 18
 
 DWORD = ctypes.c_uint32
 
@@ -194,12 +195,23 @@ class JobApi:
             failure.errors = cleanup
             raise failure from cleanup[0][1]
 
+    def _more(self, what, ok):
+        """Kết quả của `Thread32First`/`Thread32Next` (`what`): có mục ⇒ True; hết danh sách (mã lỗi cuối là
+        ERROR_NO_MORE_FILES) ⇒ False; mã khác ⇒ ném lỗi (mục 2 của Codex pathb9rtx-r10: 0 không luôn là hết danh sách).
+        Gọi NGAY sau hàm Win32, trước mọi lời gọi khác có thể đổi mã lỗi cuối."""
+        if ok:
+            return True
+        if ctypes.get_last_error() == ERROR_NO_MORE_FILES:
+            return False
+        raise self._error(what)
+
     def _resume_threads(self, snap, pid, cleanup):
-        """Thân của `resume`: lỗi đóng handle luồng được gom vào `cleanup`, lỗi khác được ném."""
+        """Thân của `resume`: lỗi đóng handle luồng được gom vào `cleanup`, lỗi khác (kể cả lỗi duyệt snapshot sau khi đã
+        chạy tiếp một luồng) được ném."""
         entry = THREADENTRY32()
         entry.dwSize = ctypes.sizeof(THREADENTRY32)
         resumed = 0
-        more = self._first(snap, ctypes.byref(entry))
+        more = self._more("Thread32First", self._first(snap, ctypes.byref(entry)))
         while more:
             if entry.th32OwnerProcessID == pid:
                 thread = self._open_thread(THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
@@ -211,7 +223,7 @@ class JobApi:
                 finally:
                     self._close_into(cleanup, "đóng handle luồng", thread)
                 resumed += 1
-            more = self._next(snap, ctypes.byref(entry))
+            more = self._more("Thread32Next", self._next(snap, ctypes.byref(entry)))
         if not resumed:
             raise OSError(0, "ResumeThread: không thấy luồng nào của tiến trình con")
 
