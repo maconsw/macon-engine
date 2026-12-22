@@ -29,7 +29,7 @@ của pool (#195).
 |---|---|---|
 | `textures` | Số tay cầm sống của ứng dụng, gồm cả `Pending` và `Failed` (chưa huỷ) | 0 |
 | `texture_bytes` | Byte GPU của các texture đó: `held + reserved` của sổ kho | 0 |
-| `pending_release_bytes` | Byte đã vô hiệu, chờ GPU xong. Hôm nay chỉ kho texture; thêm pool khi #195 có sổ pool | 0 |
+| `pending_release_bytes` | Byte đã vô hiệu mà engine chưa xử lý xong: chờ GPU, hoặc GPU đã xong nhưng engine chưa rút tiến độ (`changes/WP-T3.md` 4.4). Hôm nay chỉ kho texture; thêm pool khi #195 có sổ pool | 0 |
 | `gpu_layer_bytes` | Byte engine giữ qua khung và bỏ được: `R` cộng ô của pool, đọc từ `TargetPool::bytes` (`gpu/targets.rs:472`), nơi `R` được đếm đúng một lần. Cache lớp cộng thêm khi có WP-FXCACHE | 0 |
 | `transient_peak_bytes` | Đỉnh byte target tạm của khung gần nhất, cùng nguồn với `FrameStats::transient_peak_bytes` (`profile.rs:351`), có ở mọi mức đo | 0 trước khung đầu |
 
@@ -37,38 +37,52 @@ Bất biến:
 
 - **S1** `texture_bytes` và `pending_release_bytes` không chồng nhau; tổng hai số ≤ `gpu_bytes_held`.
 - **S2** Sổ kho: `texture_bytes + phần chờ của kho = TextureStore::bytes()` sau mọi thao tác.
-- **S3** `textures = 0` và GPU đã xong ⇒ `texture_bytes = 0` và phần chờ của kho bằng 0.
+- **S3** `textures = 0` ⇒ `texture_bytes = 0`. Phần chờ của kho bằng 0 sau khi **engine đã xử lý** việc GPU xong một submit
+  sau lần huỷ cuối. GPU xong mà engine chưa xử lý thì phần chờ còn nguyên (S5: đọc không `poll`).
 - **S4** `gpu_layer_bytes ≥ scene_target_bytes`.
 - **S5** Đọc thống kê là O(1), không khoá GPU và không `poll`. `Context::resource_stats` vẫn là ảnh chụp đầu sự kiện: texture
   tạo trong chính sự kiện đó chưa thấy. Tài liệu phải nói rõ.
 
-| Trạng thái × thao tác | `textures` | `texture_bytes` | `pending_release_bytes` |
+| Thao tác hoặc thời điểm | `textures` | `texture_bytes` | phần chờ của kho |
 |---|---|---|---|
-| Tạo được nhận | tăng một | tăng cỡ texture | không đổi |
-| Tạo bị từ chối, hoặc bản blocking của lần tạo thất bại | không đổi | không đổi | không đổi; blocking thất bại: tăng cỡ texture tới khi GPU xong |
-| Cập nhật, `Ready`, `Failed` | không đổi | không đổi | không đổi |
+| Tạo được nhận | tăng một | tăng cỡ texture | không đổi (\*) |
+| Tạo hoặc cập nhật bị từ chối | không đổi | không đổi | không đổi (\*) |
+| `create_texture_blocking` hỏng sau khi được nhận | không đổi | không đổi | tăng cỡ texture (\*); mất device: về 0 |
+| Cập nhật được nhận | không đổi | không đổi | không đổi (\*) |
+| `Ready`, `Failed` | không đổi | không đổi | không đổi |
 | Huỷ | giảm một | giảm cỡ texture | tăng cỡ texture |
-| GPU xong submit sau lần huỷ | không đổi | không đổi | giảm cỡ texture |
-| Mất device | không đổi tới khi huỷ | không đổi tới khi huỷ | về 0 ở lần bảo trì kế tiếp |
+| GPU xong submit sau lần huỷ, engine **chưa** xử lý | không đổi | không đổi | **không đổi** |
+| Engine xử lý lần xong đó: cửa sổ ở lượt phát, đầu lần thử vẽ, hoặc lần tạo thiếu chỗ; offscreen ở cuối `render` | không đổi | không đổi | giảm cỡ texture |
+| Mất device, engine chưa ghi nhận | không đổi | không đổi | không đổi |
+| Engine ghi nhận mất device: lượt phát, lần thử vẽ, tạo, cập nhật, huỷ | không đổi tới khi huỷ | không đổi tới khi huỷ | về 0 |
+| Huỷ sau mất device | giảm một | giảm cỡ texture | 0 ngay khi lời gọi trả về |
+
+(\*) Lời gọi có thể đồng thời xử lý khoản chờ **cũ**: tạo khi thiếu chỗ rút tiến độ hoặc chờ GPU, tạo và cập nhật khi chạm trần
+upload chờ GPU. Khi đó phần chờ giảm thêm đúng các khoản đã xong. Bảng là phần chờ của kho texture; `pending_release_bytes` bằng nó
+cho tới khi #195 cộng phần của pool (mục 6).
 
 ## 3. Test
 
 <!-- gen:tests-t4 -->
 | Mã | Test | Bước | Loại | Mục `pub` dùng | Đường nội bộ | Tiêu chí |
 |---|---|---|---|---|---|---|
-| T44 | `texture_fields_follow_the_life_cycle` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S3 |
-| T45 | `texture_fields_never_overlap` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S1, S2 |
-| T46 | `stats_snapshot_is_taken_before_the_event` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | S5 |
-| T47 | `resource_stats_cost_timing` | t4a | đo (`#[ignore]`) | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | P8, S5 |
-| T48 | `gpu_layer_bytes_sums_what_the_pool_keeps` | t4b | GPU lavapipe | `ResourceStats::gpu_layer_bytes` | — | 4.2, S4 |
-| T49 | `transient_peak_equals_the_last_frame_stats` | t4b | GPU lavapipe | `ResourceStats::transient_peak_bytes` | — | 4.2 |
-| cũ | `fixed_scene_stats_are_pinned` | t4a | đã có | — | — | trường cũ giữ giá trị |
+| T48 | `texture_fields_follow_the_life_cycle` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S3 |
+| T49 | `texture_fields_never_overlap` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S1, S2 |
+| T50 | `stats_snapshot_is_taken_before_the_event` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | S5 |
+| T51 | `resource_stats_cost_timing` | t4a | đo (`#[ignore]`) | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | P8, S5 |
+| T52 | `gpu_layer_bytes_sums_what_the_pool_keeps` | t4b | GPU lavapipe | `ResourceStats::gpu_layer_bytes` | — | 4.2, S4 |
+| T53 | `transient_peak_equals_the_last_frame_stats` | t4b | GPU lavapipe | `ResourceStats::transient_peak_bytes` | — | 4.2 |
+| cũ | `fixed_scene_stats_are_pinned` | t4a | đã có, mở rộng ở t4a và t4b | — | — | trường cũ giữ giá trị |
 <!-- /gen -->
 
 - `texture_fields_follow_the_life_cycle` đi qua từng hàng của bảng trên và so **từng trường** của `ResourceStats` với giá
-  trị viết tay. Nó nằm ở `tests/resource_snapshot.rs` (đã có trong `GPU_TESTS`) cùng test S1–S3.
-- `fixed_scene_stats_are_pinned` thêm: ba trường texture bằng 0 ở cảnh không texture; hai trường t4b có giá trị tính tay
-  từ kích thước viewport của cảnh.
+  trị viết tay. Hai hàng "GPU xong" và "engine xử lý" kiểm ở hai thời điểm riêng, trên `window_gpu`: chờ GPU bằng `poll` của
+  device mà không rút ô tiến độ, đọc thống kê, rồi mới rút. Phần này là test nội bộ của crate vì API công khai không tách được
+  hai mốc. Phần còn lại
+  nằm ở `tests/resource_snapshot.rs` (đã có trong `GPU_TESTS`) cùng test S1–S3.
+- `fixed_scene_stats_are_pinned` là test đã có nhưng phải **mở rộng**, không chạy lại nguyên trạng. t4a thêm: `textures` và
+  `texture_bytes` bằng 0 ở cảnh không texture; `pending_release_bytes` bằng phần chờ của pool, hôm nay là 0. t4b thêm: hai
+  trường mới có giá trị tính tay từ kích thước viewport của cảnh.
 
 ## 4. Ngân sách hiệu năng (đăng ký trước khi đo)
 
@@ -95,8 +109,9 @@ tạo tài nguyên; `gpu_bytes_held` tăng theo texture và byte chờ trả, n�
 commit cuối trước thay đổi để người dùng ghim.
 
 **`engine_contract`:** thêm ca trong repo macon-ui, không ở repo này. Ca tối thiểu: ứng dụng UI không vẽ và không tạo texture vẫn
-chạy khi thiếu adapter; `match` trên `PlatformEvent` có nhánh `_` nên biến thể mới không làm hỏng biên dịch; ba trường mới bằng 0
-khi UI không dùng texture. Tôi **chưa đọc** repo macon-ui khi soạn kế hoạch này: WP triển khai phải đối chiếu tên test và cách
+chạy khi thiếu adapter; `match` trên `PlatformEvent` có nhánh `_` nên biến thể mới không làm hỏng biên dịch; `textures` và
+`texture_bytes` bằng 0 khi UI không dùng texture. `pending_release_bytes` chỉ được so với 0 khi chưa có pb2 của #195: sau đó
+đổi kích thước cửa sổ cũng làm nó khác 0 dù không có texture nào. Tôi **chưa đọc** repo macon-ui khi soạn kế hoạch này: WP triển khai phải đối chiếu tên test và cách
 chạy `engine-compat` trước t4c.
 
 ## 6. Tương tác với #195
@@ -106,7 +121,7 @@ chạy `engine-compat` trước t4c.
 | `pending_release_bytes` | Chỉ kho texture | Cộng `pending_release` của sổ pool, qua `accounted()` |
 | `gpu_layer_bytes` | `TargetPool::bytes` | Cùng nghĩa, đọc từ sổ pool; byte chờ của pool **không** tính ở đây |
 
-Bên merge sau sửa phép cộng và test S1. Kế hoạch #195 giữ quy tắc "một nơi đọc" cho byte pool, nên t4b phải đi qua đúng hàm đó
+Bên merge sau sửa phép cộng, test S1, và mọi chỗ so `pending_release_bytes` với 0 (`fixed_scene_stats_are_pinned`, `engine_contract`). Kế hoạch #195 giữ quy tắc "một nơi đọc" cho byte pool, nên t4b phải đi qua đúng hàm đó
 nếu pb2 đã merge. Không cần #195 để bắt đầu WP-T4.
 
 ## 7. Câu hỏi cho chủ dự án
