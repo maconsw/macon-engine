@@ -11,12 +11,12 @@ Bản tóm tắt để chủ dự án review. PR này chỉ sửa tài liệu, c
 | # | Chỗ sửa | Chữ cũ | Chữ mới | Trái chữ cũ? | Nguồn |
 |---|---|---|---|---|---|
 | 1 | 0013 mục 9; QĐ-5 mục 4 | Merge WP-T3 cần kết luận G2 | Không chờ G2. SDK phải ghi: chạy `OffscreenRenderer` ở luồng khác cùng lúc với cửa sổ là chưa kiểm. G2 sau này phải bao cả `ResourceService` | **Có** | QĐ-UQ 2, WP-T3 Q1 |
-| 2 | 0013 QĐ-5; V16 (a) | Trạng thái phân giải khi scope của khung trả về; headless ở lần `render` kế tiếp | Cửa sổ native và headless: sau `App::event`, không cần khung. `OffscreenRenderer` dùng trực tiếp và web không đổi | **Có** | QĐ-UQ 2, WP-T3 Q2 |
+| 2 | 0013 QĐ-5; V16 (a) | Trạng thái phân giải khi scope của khung trả về; headless ở lần `render` kế tiếp | Cửa sổ native và headless: sau `App::event`, hoặc ở đầu lần thử vẽ nếu lần thử vẽ tới trước (sự kiện vẫn phát ở lượt phát); không cần khung. `OffscreenRenderer` dùng trực tiếp và web không đổi | **Có** | QĐ-UQ 2, WP-T3 Q2 |
 | 3 | 0013 QĐ-5, 4.1 | Một sự kiện mỗi lần chuyển trạng thái | Tối đa một sự kiện mỗi texture mỗi lượt, mang trạng thái lúc phát | **Có** | QĐ-UQ 2, WP-T3 Q4 |
 | 4 | 0013 QĐ-9 | Kết quả GPU báo qua `texture_status`, không nói gì riêng cho mất device | Sau khi mất device, `texture_info` và `texture_status` trả `Err`. `Failed(DeviceLost)` tới qua sự kiện hoặc `flush_resources` | **Có**, với `texture_status` | QĐ-UQ 2, WP-T3 Q3 |
 | 5 | 0013 QĐ-9 | Không nêu thứ tự | Thao tác đã có lỗi rồi mới mất device: giữ lỗi đã ghi | Không, bổ sung | QĐ-UQ 2, WP-T3 Q8 |
 | 6 | 0013 K7, QĐ-2, QĐ-9, 4.1, mục 5, V6 | Không thêm biến thể `Error` ở Beta; mất device là `Error::Device` | Thêm `Error::DeviceLost(String)`, dùng ở mọi chỗ báo mất device. `Error::Device` giữ cho validation, tạo device thất bại, `Context` không có bộ vẽ | **Có** | QĐ-UQ 3.4 |
-| 7 | 0014 4.3 | `Error::Device("device lost: …")` | `Error::DeviceLost(…)` ở cửa sổ, offscreen, headless, texture, khởi tạo | **Có** | QĐ-UQ 3.4 |
+| 7 | 0014 4.3; X-J (4.10) | `Error::Device("device lost: …")` | `Error::DeviceLost(…)` ở cửa sổ, offscreen, headless, texture, khởi tạo | **Có** | QĐ-UQ 3.4 |
 
 **Ảnh hưởng tới ứng dụng (dòng 6, 7):** mã bắt `Error::Device(_)` để nhận biết mất device vẫn biên dịch nhưng không còn khớp. QĐ-UQ nói macon-ui không có chỗ nào như vậy; tôi chưa kiểm lại điều này.
 
@@ -29,11 +29,18 @@ Bản tóm tắt để chủ dự án review. PR này chỉ sửa tài liệu, c
 | Hàm đọc trả `Err` sau khi mất device | `TextureStore::info`, `gpu/textures.rs:374` | Khớp; hôm nay loại lỗi là `Error::Device` |
 | Giữ lỗi đã ghi | `publish`, `gpu/textures.rs:391`; thứ tự lúc scope đóng ở `classify`, `:177` | Khớp |
 | Ba nơi tự ghép thông báo mất device | `gpu/frame.rs:109`, `gpu/context.rs:642`, `gpu/textures.rs:471` | Đúng ba nơi |
+| Đầu lần thử vẽ phân giải trước khi lấy damage | Offscreen: `offscreen.rs:477`; cửa sổ: chưa gọi | Cửa sổ là việc của WP-IMG (S1) |
 | Phân giải sau `App::event`, sự kiện `TextureStatus`, `texture_status`, `flush_resources`, `Error::DeviceLost` | Chưa có | Là việc của WP-T3 và PR `Error::DeviceLost` |
 
 Không thấy chỗ nào mã đã merge mâu thuẫn với quyết định, ngoài phần chưa cài ở hàng cuối.
 
 ## 3. Điểm cần chủ dự án để ý khi review
+
+**Phần người soạn thêm, không có trong QĐ-UQ** (đã gắn nhãn trong ADR):
+
+- 0013 QĐ-5: mốc đầu lần thử vẽ và nguyên tắc "phân giải trước khi lấy damage" ở mọi máy chủ; `OffscreenRenderer` dùng trực tiếp và web không đổi; ứng dụng không được đếm sự kiện.
+- 0013 QĐ-9: mất device lúc scope đóng thắng lỗi scope; lỗi của thao tác hỏng đầu tiên; chỉ texture còn thao tác chờ mới có sự kiện `Failed`.
+- 0014 4.3: ba ca tạo device giữ `Error::Device` (điểm 3 dưới đây).
 
 1. **Quy ước ADR.** `docs/adr/README.md` ghi "ADR đã chấp nhận không sửa lại ý nghĩa", đổi quyết định thì viết ADR mới. PR này sửa tại chỗ như QĐ-UQ mục 6 yêu cầu, và như ADR 0013 "sửa 2" đã làm. Nếu muốn giữ đúng quy ước thì cần một ADR mới.
 2. **G2.5.** ADR 0015 1.6 bước 5 còn xếp WP-T2/T3 sau G2.5, là một gói của G2. Tôi hiểu "bỏ G2" gồm cả G2.5 và ghi rõ trong ADR 0013 rằng đó là cách đọc của người soạn. Nếu không đúng ý, chỉ cần bỏ gạch cuối của đoạn "Bỏ điều kiện G2".
