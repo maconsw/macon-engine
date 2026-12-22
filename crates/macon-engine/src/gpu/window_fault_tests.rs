@@ -119,7 +119,7 @@ impl Window {
             .validation
             .or((stray > 0).then(|| format!("{stray} uncaptured GPU error(s)")));
         settle_frame(gpu, None, out_of_memory || validation.is_some());
-        let lost = gpu.check_device().err().map(|e| e.to_string());
+        let lost = gpu.textures.lost_message();
         let outcome = frame_after_draw(DrawReport {
             lost: lost.as_deref(),
             out_of_memory,
@@ -254,7 +254,12 @@ fn check(
     let outcome = failed.outcome;
     let reported = match fault {
         FrameFault::OutOfMemory => outcome == FrameOutcome::ResourceExhausted,
-        _ => matches!(outcome, FrameOutcome::GpuError(_)),
+        FrameFault::Validation => {
+            matches!(outcome, FrameOutcome::GpuError(crate::Error::Device(_)))
+        }
+        FrameFault::Lost => {
+            matches!(outcome, FrameOutcome::GpuError(crate::Error::DeviceLost(_)))
+        }
     };
     let recovered = after.iter().all(|(o, same)| *o == PRESENTED && *same);
     assert!(
@@ -413,7 +418,7 @@ fn timers_are_served_while_windows_runs_its_own_loop() {
     assert!(new_events.ends_with("self.arm_alarm();}"), "new_events");
     let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
     assert!(sleep.contains("self.alarm.set(None);"), "about_to_wait");
-    let window = body(&platform, "fnwindow_event(", "fnime_commit_event(");
+    let window = body(&platform, "fnwindow_event(", "fnime_event(");
     assert!(window.ends_with("self.arm_alarm();}}"), "window_event");
 }
 
