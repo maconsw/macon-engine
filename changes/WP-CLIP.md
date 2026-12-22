@@ -254,9 +254,13 @@ WP-LAYER nêu, không làm ở đây.
 
 Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md mục 2. Cỡ gồm test: S < 300 dòng, M 300–700, L > 700.
 
-- [ ] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
+- [x] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
   (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09, gồm ca xấu của 2.2 (hàng trắng trên thẻ đỏ);
   PM duyệt ảnh, và **chủ dự án xem golden này trước c2** (Q4). Xong khi T01 xanh.
+  Cảnh đã chọn: `clip_{1x,1_25x,1_5x,2x}.png`, 216 × 112 dp, 3 × 2 ô 72 × 56 dp, trang `(235, 236, 240)`. Ô 0 thẻ trắng bán
+  kính 10; ô 1 danh sách cuộn bán kính 8, một hàng có clip `Rect`; ô 2 hai clip lồng chung ba cạnh, bán kính 12; ô 3 góc nửa cạnh
+  (tròn 24 dp, viên thuốc 12 × 24 dp); ô 4 hàng trắng trên thẻ đỏ `(214, 40, 40)`, bán kính 12 (ca xấu); ô 5 cùng hai màu trên nền
+  `(24, 26, 32)`, clip bán kính 0 lệch lưới. Nguồn: `golden_scene` trong `graphics/clip_ref.rs`. Gốc A/B: `changes/WP-CLIP-baseline.md`.
 - [ ] **c1 (M), phần CPU, chưa đổi hành vi.** `ClipState`, `ClipSet`, `ClipSetId`, luật bỏ hình thừa trong `gpu/clip.rs`; `Batch.clip`;
   `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
   T02–T05, T16 và T18 xanh, A/B lệch 0 byte. Bắt đầu sau i3. c1 đổi tham số clip của mọi hàm lá, đúng loại thay đổi đã làm #199
