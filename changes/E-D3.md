@@ -6,8 +6,9 @@ Sau E-D1 (bản ghi damage), E-D2 (gộp vùng), WP-T1 (sổ tài nguyên), WP-T
 
 ## 0. Quyết định đã có, không đổi trong WP này
 
-- E-D2 dùng `<=` và `damage_px_merged`; K = 8, ngưỡng gộp 25 %, trần 32 vùng là giá trị TẠM tới E-D4
-  (chủ dự án, 2026-12-14, issue #111). Không đổi.
+- E-D2 dùng `<=` và `damage_px_merged`; K = 8, ngưỡng gộp 25 %, trần 32 vùng (chủ dự án,
+  2026-12-14, issue #111, khi đó cả ba là giá trị TẠM tới E-D4). Không đổi trong WP này. Cập nhật 2026-12-20:
+  K = 8 và trần 32 vùng đã chốt (ADR 0017 QĐ-8); chỉ ngưỡng gộp 25 % còn tạm.
 - `a` của QĐ-9 = `damage_px_merged / (rộng × cao vật lý)`; mọi kích hoạt toàn khung của QĐ-8 cho `a = 1`.
 - QĐ-11 / Q2 (a): damage rỗng VẪN present (đường C chép `R`), không bỏ present.
 - Cờ damage rendering MẶC ĐỊNH TẮT. Cờ tắt ⇒ đường D, hành vi và ảnh y hệt hôm nay; golden không đổi.
