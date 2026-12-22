@@ -12,6 +12,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `run.py` | driver: một lượt đo (`measure`) hay thước đo tải nền (`gauge`), ghi log THÔ |
 | `gpulock.py` | NƠI DUY NHẤT kiểm khoá GPU: bảng điều kiện, `Guard.with_gpu_lock` quanh mọi tiến trình dùng GPU (mục 3.3) |
 | `proctree.py` | cây tiến trình con do hệ điều hành giữ: Windows Job Object (KILL_ON_JOB_CLOSE, tạo treo rồi gán, xác minh `ActiveProcesses` = 0), POSIX nhóm tiến trình riêng (`killpg`, xác minh nhóm trống); không dừng hay kiểm theo pid (mục 3.3) |
+| `sysquery.py` | đường DUY NHẤT hỏi trạng thái tiến trình/GPU bằng lệnh ngoài: truy vấn không chứng minh được là đã thành công ⇒ lỗi, không bao giờ thành "0 tiến trình" (mục 3.3); lệnh tay tìm tiến trình còn sót (mục 7, bước 5, 6) |
 | `provenance.py` | NƠI DUY NHẤT kiểm cây sạch và ghim đầu vào build theo git: HEAD, tree, toolchain, băm tệp chạy (mục 3.0) |
 | `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, báo số liệu (không kết luận, mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
@@ -20,6 +21,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `test_property.py` | mô hình tham chiếu ngẫu nhiên viết độc lập, đột biến cấu trúc và văn bản |
 | `test_run.py` | lịch, mã hoá, từ chối adapter, khoá (tệp, thẻ), tiến trình con không thu hồi được (mã 6), cờ thời gian, ghim HEAD, chạy trọn `--fake` |
 | `test_proctree.py` | thu hồi cả cây: logic Job Object với `JobApi` giả, cây ba cấp thật trên POSIX (trung gian đã thoát, cháu còn sống), lần chạy và build quá hạn, chèn lỗi vét cạn theo bảng trạng thái (mục 3.3), đột biến của cơ chế; kiểm tay Windows (mục 7, bước 6) |
+| `test_sysquery.py` | tiêm lỗi vào từng chỗ hỏi trạng thái bằng lệnh ngoài, đột biến của các phép kiểm |
 | `test_gpulock.py` | bảng trạng thái khoá × điểm kiểm, mô hình tham chiếu ngẫu nhiên, đột biến, gpu-run.sh giả với `ps` thật |
 | `test_provenance.py` | repo git nhỏ: ca cây bẩn bắt buộc, mô hình tham chiếu ngẫu nhiên của `git status`, đột biến |
 
@@ -315,6 +317,30 @@ bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf
     đóng lỗi ⇒ handle vẫn được giữ và lỗi LUÔN được báo (một mục còn sót, kể cả khi cây đã trống). Trạng thái cuối của
     từng bước khi nó lỗi: bảng dưới.
 
+**Truy vấn trạng thái bằng lệnh ngoài** (yêu cầu của chủ dự án ở PR #203 trước khi nhận bằng chứng bước 6). Lớp lỗi: lệnh
+hỏi bị lỗi mà đầu ra rỗng bị đọc thành "0 tiến trình" hay "đã chết". Mọi chỗ hỏi trạng thái tiến trình hay GPU đi qua
+`sysquery.ask`, hàm ném `QueryError` khi lệnh không chạy được, quá hạn, mã khác 0, có stderr, stdout rỗng, hay stdout
+không kết thúc bằng xuống dòng. Bảng tiến trình còn phải có dấu hiệu dương (cột 3). Khoá GPU được đọc bằng tệp
+(`gpulock.read_lock`, lỗi đọc ⇒ `absent` ⇒ từ chối), không bằng lệnh ngoài; chỉ chủ khoá được hỏi bằng `ps`.
+
+| chỗ hỏi | lệnh | dấu hiệu dương, ngoài `ask` | trước khi sửa, truy vấn lỗi thành | nay |
+|---|---|---|---|---|
+| `test_proctree.pid_alive` (Windows) | PowerShell `Get-CimInstance` | dòng cuối `RTX_QUERY_OK n=` khớp số dòng; có tiến trình đang hỏi | "đã chết" | `QueryError` ⇒ `TREE_CHECK` sai |
+| `test_proctree.pid_alive` (POSIX) | `ps` | mọi dòng đúng dạng; có tiến trình đang hỏi | "đã chết" | `QueryError` |
+| `pid_alive`, `read_pids` khi không có pid của cháu | không | không | "đã chết" (kiểm đạt dù cháu chưa từng được tạo) | lỗi; chỉ ca `CREATE_BREAKAWAY_FROM_JOB` nhận cháu bị từ chối |
+| `test_proctree.marked_pids` | `ps` | như trên | "không còn tiến trình" | `QueryError` |
+| lệnh tay của bước 5, 6 (mục 7) | PowerShell | như `pid_alive`; in `LEFTOVER_ALL` kèm số đếm | không in dòng nào = đạt | `sysquery.py tree\|fake`, mã 2 |
+| `GroupApi.group_size` | `ps` | mọi dòng đúng dạng; có nhóm của driver | stdout rỗng, mã 0 ⇒ 0 tiến trình; mã khác 0 ⇒ không đếm được | `TreeError` ⇒ không xác minh được, mã 6 |
+| `run.others` | `tasklist` | mọi dòng 5 trường; có driver | stdout rỗng hay lạ, mã 0 ⇒ 0 tiến trình build khác | mã 2 |
+| `gpulock.process_table`, `ps_pid` | `ps` | có dòng đúng dạng; thiếu driver ⇒ `no_driver` | từ chối, nhưng có thể sai lý do (`dead`) | từ chối, `no_table` |
+| `run.nvsmi` | `nvidia-smi` | mỗi dòng đủ trường | đầu ra rỗng hay thông báo ⇒ `ok=1` | `ok=0` (chỉ để tham khảo) |
+| `run.power_plan` | `powercfg` | không | `-` | `-` (chỉ để tham khảo) |
+
+Không đổi: `provenance._run` (`git`, `rustc`, `cargo`) hỏi cây làm việc và toolchain, không hỏi tiến trình hay GPU; lỗi hay
+mã khác 0 ⇒ None ⇒ lượt bị từ chối. Nó chưa kiểm stderr: cảnh báo của `git status` với mã 0 (vd. thư mục không đọc được)
+không làm cây bẩn. Giới hạn: bảng `ps`/`tasklist` cụt đúng ở ranh giới dòng, mã 0, mà vẫn có dòng của tiến trình đang hỏi thì
+không phân biệt được với bảng đủ.
+
 **Bảng trạng thái của vòng đời cây.** Cột 2 là tên điểm lỗi trong `test_proctree.py`: test tự sinh điểm lỗi từ vết của
 bản giả, chèn lỗi từng điểm và MỌI cặp điểm, kiểm bất biến trên thế giới giả độc lập, và kiểm rằng mọi tên ở cột 2 đều đã
 được chèn lỗi (số điểm tự sinh không ít hơn số điểm khai báo). Điểm của luồng phụ (đọc ống, chờ gốc) được chèn trong
@@ -334,9 +360,9 @@ một lát chờ của `wait_watched`, quá hạn của `run_child` được ghi
 `except` cùng một lớp lỗi: chỗ tạo tiến trình không đi qua khung). `test_proctree.LifecycleRuleTest` đọc AST của `run.py`,
 `proctree.py`, `provenance.py`, `gpulock.py` và xếp mọi chỗ tạo tiến trình (`subprocess.*`, `os.system`/`fork`/`exec*`...,
 `spawn`, `T.start`, `ProcessTree`) vào đúng một loại: 4 chỗ là `spawn(argv, X)` trong `with child_scope(...) as X`; 3 chỗ
-là chính khung (`FRAME_SITES`); 4 hàm lệnh phụ (`AUX_SITES`: `run.capture`, `provenance._run`, `gpulock.run_ps`,
-`GroupApi.group_size`) dùng `subprocess.run` có `timeout=`, và mỗi lời gọi chúng phải nêu tên lệnh là hằng trong danh sách
-(`powercfg`, `tasklist`, `nvidia-smi`; `git`, `rustc`, `cargo`; `ps`). Khác đi, hay danh sách thừa/thiếu mục ⇒ đỏ.
+là chính khung (`FRAME_SITES`); 2 hàm lệnh phụ (`AUX_SITES`: `sysquery.ask`, `provenance._run`) dùng `subprocess.run` có
+`timeout=`, và mỗi lời gọi chúng phải nêu tên lệnh là hằng trong danh sách của tệp gọi (`AUX_COMMANDS`). Khác đi, hay danh
+sách thừa/thiếu mục ⇒ đỏ.
 
 | bước | điểm lỗi | bước này lỗi ⇒ tiến trình | handle job (Windows) | báo, mã |
 |---|---|---|---|---|
@@ -584,8 +610,9 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   gọi ctypes thật, bố cục struct ngoài phép đo kích thước x64, và việc Windows có thật sự dồn cháu vào job hay không
   đều chưa được kiểm); bước 6 dưới là lần chạy đầu. Chèn lỗi vét cạn (mục 1-3 của Codex pathb9rtx-r7) cũng chỉ chạy
   logic Windows trên bản giả. Mục 5 của r7 đề nghị hoàn thành bước 6: đó là ĐIỀU KIỆN TRƯỚC khi dùng kit thu số liệu
-  chính thức, nhưng bước 6 là bước PM cần chủ dự án cho phép dùng máy dev, và hiện CHƯA được cho phép: chưa chạy, không
-  được coi là đã kiểm.
+  chính thức. Chủ dự án đã cho phép PM chạy bước 6 và buổi kiểm `--fake` (PR #203, 2026-12-22), với điều kiện sửa phép
+  hỏi tiến trình như mục 3.3; bước 6 CHƯA chạy, không được coi là đã kiểm. Riêng truy vấn của `sysquery.py` (PowerShell,
+  `tasklist`; chỉ đọc danh sách tiến trình) đã chạy thử trên máy dev 2026-12-22, cả ca `Get-CimInstance` lỗi.
 
   Kịch bản cho PM (bước PM, cần chủ dự án cho phép dùng máy dev; không cần GPU: mọi bước dùng `--fake`). Chạy trong Git
   Bash, từ `<worktree>` ở đúng commit sẽ đo, tuần tự. Chỗ giữ chỗ như mục 3, thêm: `<pm>` là thư mục chứa `gpu.lock`
@@ -641,10 +668,11 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   rm <pm>/gpu.lock; date +%T
   #    Đúng: A kết thúc trong vài giây sau `rm`; <gpu-logs>/gpu-pathb9-rtx-watch.log có `GPU_EXIT=10`, dòng
   #    `RTX_STOP code=10 ...` và dòng `lỗi: ...` chứa `điểm kiểm during_adapter` (hay `during_r0_0`) và `[lock:absent]`
-  #    (hay `[lock:other]` nếu một lượt gpu-run.sh khác vừa lấy khoá). Không còn tiến trình giả: lệnh PowerShell dưới
-  #    không in dòng nào (mẫu tách đôi để lệnh không tự khớp chính nó).
+  #    (hay `[lock:other]` nếu một lượt gpu-run.sh khác vừa lấy khoá). Không còn tiến trình giả: lệnh `sysquery.py`
+  #    dưới in `LEFTOVER_ALL none mark=fake_frame_report.py left=0 total=<số, khác 0> ...` và `mã=0`. `mã=1`: còn sót (các
+  #    dòng `LEFTOVER`); `mã=2` hay không có dòng `LEFTOVER_ALL`: truy vấn lỗi, KHÔNG phải là không còn tiến trình.
   cat <gpu-logs>/gpu-pathb9-rtx-watch.log
-  powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*fake_frame' + '_report.py*') } | Select-Object ProcessId,CommandLine"
+  python changes/WP-PATH-perf-rtx/sysquery.py fake; echo "mã=$?"
 
   # 6. Thu hồi cả cây bằng Job Object THẬT (mục 3.3, `proctree.py`; không khoá, không GPU, ~1-2 phút): mọi kiểm
   #    `TREE_CHECKS` của `test_proctree.py` với tiến trình thật. Cây ba cấp: gốc → trung gian ĐÃ THOÁT → cháu ngủ
@@ -653,11 +681,12 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    phải báo `còn 2 tiến trình`; chỉ dừng gốc ⇒ phải báo `còn 1 tiến trình`; lần chạy thoát bình thường để lại cháu
   #    ⇒ cháu bị dừng; lần chạy và build quá hạn; cháu xin `CREATE_BREAKAWAY_FROM_JOB` bị từ chối hay vẫn bị dừng; logic
   #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: 18 dòng `TREE_CHECK <tên> ok`, dòng
-  #    `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi lệnh PowerShell không in dòng nào (không còn tiến trình nào
-  #    của bước này). Một dòng `ngoại lệ TreeError ...`
+  #    `TREE_CHECK_ALL ok platform=win32` và `mã=0`; rồi `LEFTOVER_ALL none mark=rtx-tree- left=0 total=<số, khác 0>
+  #    ...` và `mã=0` (không còn tiến trình nào của bước này; cách đọc mã như bước 5). Một dòng `ngoại lệ QueryError ...`
+  #    nghĩa là truy vấn tiến trình lỗi: bước 6 không đạt, không phải cháu đã chết. Một dòng `ngoại lệ TreeError ...`
   #    (gán vào job hay chạy tiếp lỗi) nghĩa là driver sẽ từ chối chạy (mã 6) trên máy này: gửi lại nguyên văn.
   python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_proctree as t; sys.exit(t.manual_tree_check())"; echo "mã=$?"
-  powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like ('*rtx-tree' + '-*') } | Select-Object ProcessId,CommandLine"
+  python changes/WP-PATH-perf-rtx/sysquery.py tree; echo "mã=$?"
   ```
 
   Cách đọc: bước 0, 1 chỉ đọc. Bước 2 là đường khoá thật (đổi pid Windows ⇒ MSYS, chuỗi tổ tiên tới gpu-run.sh thật).
@@ -741,6 +770,11 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   bước của vòng thước đo (tiến trình thật), và ở MỌI dòng của `run.py`/`proctree.py` mà lượt `gauge` chạy qua
   (`sys.settrace` trên tiến trình giả; hai cơ chế, và khi đang hoàn tác một lần gán job lỗi; in `INTERRUPT_POINTS`) ⇒
   không còn tiến trình sống. Chưa chèn Ctrl+C theo dòng vào lượt `measure`: nó dùng cùng khung, giữ bằng quy tắc nguồn.
+- `test_sysquery.py` (mục 3.3, truy vấn trạng thái bằng lệnh ngoài): 14 ca hỏi × 8 dạng lỗi (không chạy được, quá hạn, mã
+  khác 0 có và không có stdout, stderr, stdout rỗng, chỉ khoảng trắng, đầu ra cụt) tiêm ở `subprocess.run`, mỗi ca phải cho
+  đúng kết quả "không chắc" của nó, và phải trả lời đúng khi không lỗi; 15 bảng mã 0 thiếu dấu hiệu dương hay sai dạng; các
+  dạng lỗi của `ask` với tiến trình con thật; một tiến trình thật còn sống rồi đã chết. 17 đột biến phải bị bắt. Trên Windows
+  thêm ca `Get-CimInstance` lỗi thật; trên home1 kịch bản PowerShell chỉ được kiểm bằng chữ và đầu ra giả.
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa
   `Cargo.lock`, `.cargo/config.toml` mới, `.rs` mới chưa theo dõi, `.rs` đã sửa, tệp bị xoá, thay đổi đã stage ⇒ mã 8,
