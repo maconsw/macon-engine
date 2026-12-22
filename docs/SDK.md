@@ -251,7 +251,7 @@ Hẹn lỗi (`Error::Budget`) khi tràn `Instant` hoặc quá nhiều hẹn đan
 
 ## 4. `DisplayList`
 
-`DisplayList` là dữ liệu thuần (không cần GPU), vẽ theo thứ tự thêm vào. `Primitive` có sáu biến thể: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path` (`#[non_exhaustive]`).
+`DisplayList` là dữ liệu thuần (không cần GPU), vẽ theo thứ tự thêm vào. `Primitive` (`#[non_exhaustive]`) có sáu biến thể dùng được: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path`. Biến thể thứ bảy `Layer` là `#[doc(hidden)]`: ngoài crate không dựng được và bộ vẽ chưa vẽ.
 
 - Rect: `RectPrimitive::new(rect, fill)`, thêm `.rounded(r)`, `.bordered(width, color)`, `.with_paint(paint)` (gradient, xem "Gradient" bên dưới), `.with_shadow(shadow)` và `.with_inner_shadow(shadow)` (xem "Bóng" bên dưới). Bán kính và độ dày viền được kẹp vào `[0, min(w, h) / 2]`. Struct là `#[non_exhaustive]`: dùng hàm dựng, không dùng cú pháp literal. `RectPrimitive` là `Clone` nhưng KHÔNG `Copy`: chép bằng `.clone()` (không cấp phát).
 - Chữ: `TextPrimitive::new(origin, text, color, TextStyle)`; `TextStyle::new(size)` (sans-serif, không xuống dòng), `.with_max_width(max_width)`, `.with_family(FontFamily)` (hai tên cũ `.wrapped(..)`, `.family(..)` còn dùng được, sẽ `#[deprecated]` ở lần đổi API phá tương thích kế tiếp của phần chữ; mã mới dùng `with_*`); cỡ không hợp lệ thì không vẽ, lớn hơn `MAX_FONT_DP` bị kẹp. Cỡ/màu theo khoảng byte: `TextPrimitive::with_spans`.
