@@ -219,6 +219,8 @@ pub(crate) trait Waker: Send + Sync {
 
 const BIT_WAKE: u8 = 1;
 const BIT_REDRAW: u8 = 2;
+/// Nội bộ: GPU đã mất device (không phát `Woken`).
+const BIT_DEVICE_LOST: u8 = 4;
 
 struct ProxyShared {
     /// Yêu cầu chưa được vòng lặp xử lý. Chỉ gửi đánh thức khi chuyển từ 0 sang khác 0.
@@ -245,6 +247,7 @@ impl std::fmt::Debug for Proxy {
 pub(crate) struct Requests {
     pub woken: bool,
     pub redraw: bool,
+    pub device_lost: bool,
 }
 
 impl Proxy {
@@ -282,12 +285,18 @@ impl Proxy {
         self.post(BIT_REDRAW)
     }
 
+    /// Callback mất device của GPU: đánh thức vòng lặp để nó báo ứng dụng, không phát `Woken`. Vòng lặp đã đóng thì bỏ qua.
+    pub(crate) fn device_lost(&self) {
+        let _ = self.post(BIT_DEVICE_LOST);
+    }
+
     /// Lấy và xoá các yêu cầu đang chờ (chỉ vòng lặp gọi).
     pub(crate) fn take(&self) -> Requests {
         let bits = self.shared.pending.swap(0, Ordering::AcqRel);
         Requests {
             woken: bits & BIT_WAKE != 0,
             redraw: bits & BIT_REDRAW != 0,
+            device_lost: bits & BIT_DEVICE_LOST != 0,
         }
     }
 
@@ -547,7 +556,7 @@ mod tests {
             proxy.take(),
             Requests {
                 woken: true,
-                redraw: false
+                ..Requests::default()
             }
         );
         assert_eq!(proxy.take(), Requests::default());
@@ -567,9 +576,29 @@ mod tests {
             proxy.take(),
             Requests {
                 woken: true,
-                redraw: true
+                redraw: true,
+                ..Requests::default()
             }
         );
+    }
+
+    /// W-10: mất device đánh thức vòng lặp nhưng ứng dụng không nhận `Woken`; vòng lặp đã đóng thì không đánh thức.
+    #[test]
+    fn device_loss_wakes_the_loop_without_a_woken_event() {
+        let waker = CountingWaker::open();
+        let proxy = Proxy::new(waker.clone());
+        proxy.device_lost();
+        assert_eq!(waker.sent.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            proxy.take(),
+            Requests {
+                device_lost: true,
+                ..Requests::default()
+            }
+        );
+        proxy.close();
+        proxy.device_lost();
+        assert_eq!(waker.sent.load(Ordering::SeqCst), 1);
     }
 
     #[test]
