@@ -47,7 +47,8 @@ OPS = {'create': '`create`', 'create_blocking': '`create_blocking`', 'update': '
        'update_blocking': '`update_blocking`', 'destroy': '`destroy`', 'read': 'hàm đọc', 'turn': 'lượt phát',
        'frame': 'lần thử vẽ', 'gpu_done': 'GPU xong', 'lose': 'mất device'}
 ENGINE_OPS = ('frame', 'gpu_done', 'lose')
-# Ô không tồn tại: chưa có bộ vẽ thì không có việc GPU; device chỉ mất một lần.
+# Ô không có trong bảng: chưa có bộ vẽ thì không có việc GPU; device chỉ mất một lần. Khung đầu ở H0 dựng bộ vẽ (H1), nên
+# không phải một ô của H0: các chuỗi headless của model.py kiểm nó.
 ABSENT = {(s, op) for s in ('N', 'H0') for op in ENGINE_OPS} | {(s, 'lose') for s in ('L', 'LP', 'LD')}
 
 # Kết quả một ô. `status`: điều `texture_status` trả sau đó (None: không có tay cầm). `rev`: revision thêm (None: tay cầm chết
@@ -194,7 +195,8 @@ def cells(rows=ROWS):
 
 
 def coverage_problems(rows=ROWS):
-    """Mỗi ô có đúng một hàng; mọi thao tác × trạng thái chính đều có ô."""
+    """Không ô nào trùng; mọi thao tác KHÔNG lỗi tiêm × trạng thái chính đều có ô; mọi trạng thái có ít nhất một hàng.
+    Không biết khi thiếu một hàng có lỗi tiêm, hay một thao tác ở trạng thái phụ."""
     seen, bad = set(), []
     for op, fault, s, _r in cells(rows):
         if (op, fault, s) in seen:

@@ -145,7 +145,7 @@ Bảng không có hàng nào chạm trần upload 64 MiB: khi đó tạo và c�
 | P8 | Thời gian thêm của một lần `resource_stats` với 10.000 texture sống so với 0 | p50 ≤ +100 ns (đề xuất) | không cần | t4a: `resource_stats_cost_timing` | home1, lavapipe |
 <!-- /gen -->
 
-P4 (khung không dùng texture) chạy lại ở t4a với ngưỡng của `changes/WP-T3.md` mục 8.
+P4 (khung không dùng texture) chạy lại ở t4a; ngưỡng và số nền ở bảng của `changes/WP-T3.md` mục 8.
 
 `ResourceLedger::snapshot` có một phép cộng theo số phiếu chưa nộp. Kho nộp phiếu ngay khi huỷ nên số đó nhiều nhất là
 một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
@@ -154,7 +154,7 @@ một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
 
 | Bước | Nội dung | Hoàn thành khi |
 |---|---|---|
-| **t4a** | Ba trường của ADR 0013 QĐ-11 trong `Gpu::stats`; sửa `///` của `gpu_bytes_held` | S1–S3; P8; cổng đầy đủ xanh |
+| **t4a** | Ba trường của ADR 0013 QĐ-11 trong `Gpu::stats`; sửa `///` của `gpu_bytes_held` | S1–S3; P4, P8; cổng đầy đủ xanh |
 | **t4b** | `gpu_layer_bytes`, `transient_peak_bytes` | S4; không đọc `PoolBook::held` (`gpu/targets/book.rs:763`): đó là byte đặt trước danh nghĩa, không phải bộ nhớ GPU thật |
 | **t4c** | Ví dụ `texture_window` in các trường mới; `docs/SDK.md` bảng thống kê; `docs/RELEASE_NOTES.md`; `check_user_docs`; `engine_contract` của macon-ui | S5; hàng "lượt phát" của bảng ở mục 2; `engine-compat` xanh trên commit cuối, trước khi merge |
 

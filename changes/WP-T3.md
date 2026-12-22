@@ -26,7 +26,7 @@ kho nhưng chưa gọi được. Đọc mã cho thấy nối thẳng API vào `C
 
 ## 2. Mục công khai
 
-Chữ ký chép từ ADR 0013 mục 4.1; `check_plan.py` so từng chữ ký với văn bản ADR. Không có mục `pub` nào ngoài ADR.
+Chữ ký chép từ ADR 0013 mục 4.1; `check_plan.py` so từng chữ ký (tên, tham số, kiểu trả về; không so từ khoá `pub`) với văn bản ADR. Không có mục `pub` nào ngoài ADR.
 `flush_resources` chỉ có trên `OffscreenRenderer` (ADR không đặt nó trên `Context`). Các kiểu `TextureHandle`,
 `TextureStatus`, `TextureFailure`, `TextureInfo` đã công khai từ WP-T1/T2.
 
@@ -396,7 +396,8 @@ Bất biến sự kiện:
 `Machine` và `Oracle` được so với hợp đồng riêng rẽ, rồi so với nhau sau mỗi bước của mọi chuỗi. Ba bên do cùng người viết, nên
 một hiểu sai chung về ADR vẫn lọt.
 
-- **Hợp đồng:** mọi thao tác × mọi trạng thái chính có đúng một ô; thiếu hay trùng là lỗi.
+- **Hợp đồng:** mọi thao tác không có lỗi tiêm × mọi trạng thái chính có đúng một ô; thiếu hay trùng là lỗi. Hàng có lỗi tiêm và
+  hàng của trạng thái phụ là danh sách chọn tay: bộ kiểm không biết khi thiếu một hàng như vậy.
 - **Vét cạn:** mọi chuỗi đúng 4 thao tác, từ máy rỗng, ở cửa sổ, offscreen và headless (bắt đầu từ H0), trên các thao tác của
   hàm `actions`: khung, GPU xong, mất device (hai việc này chỉ khi đã có bộ vẽ), bốn kiểu lượt phát, ba mức ngân sách, huỷ; tạo với kết quả sạch, `OutOfMemory`, mất device giữa lời gọi; `create_blocking`
   sạch, `Validation`, mất device; cập nhật sạch, `Validation`; `update_blocking` sạch, `OutOfMemory`, mất device. Các tổ hợp
@@ -571,7 +572,7 @@ P1, P2, P5, P6, P9 và mức 64 ms của P7 là số đề xuất của kế ho�
 | P1 | Thời gian thêm của một sự kiện không đụng texture | p50 ≤ +100 ns | t3a: `context_event_overhead_timing` | t3f: `context_event_overhead_timing` | home1, CPU |
 | P2 | Thời gian thêm của tạo rồi huỷ ảnh 1×1 qua `Context` so với gọi thẳng `OffscreenRenderer` | p50 ≤ +1 µs | t3a: `texture_call_overhead_timing` | t3e: `texture_service_overhead_timing`; t3g: `public_texture_call_overhead_timing` | home1, lavapipe |
 | P3 | Tạo ảnh 1024² qua `Context`, cột "lời gọi" | có alpha p95 ≤ 4 ms; đục p95 ≤ 2 ms (ADR 0013 6.2) | t3a: `offscreen_texture_upload_timing` | t3h: `offscreen_texture_upload_timing` | home1, lavapipe |
-| P4 | Khung không dùng texture | p95 ≤ +5% | t3a: `examples/frame_report.rs` | t3h: `examples/frame_report.rs` | home1, lavapipe |
+| P4 | Khung không dùng texture | p95 ≤ +5% | t3a: `examples/frame_report.rs` | t4a: `examples/frame_report.rs`; t3h: `examples/frame_report.rs` | home1, lavapipe |
 | P5 | Phân giải và lấy N báo cáo | tỉ lệ 100k/10k ≤ 14 | không cần | t3b: `texture_report_cost_timing` | home1, CPU |
 | P9 | Thời gian mỗi lần đổi revision khi một texture được cập nhật liên tục, không lấy damage, cạnh N texture đứng yên | tỉ lệ N = 100k / N = 1k ≤ 2 | không cần | t3b: `damage_compaction_cost_timing` | home1, CPU |
 | P6 | Rút tiến độ khi có byte chờ | p95 ≤ 50 µs | không cần | t3c: `texture_progress_poll_timing` | home1, lavapipe |
@@ -712,6 +713,23 @@ Luật mới tìm thêm các lỗi cùng lớp mà r2 chưa nêu:
 
 **Phạm vi của bộ kiểm:** nó chứng minh các bảng, hai bên mô hình và kế hoạch test nhất quán với nhau. Nó không chứng minh hợp đồng
 đúng với ADR, không đọc được câu văn, và không biết một test có thật sự kiểm ô được giao hay không.
+
+### 14.3 Codex r3
+
+Hai lỗi chặn đều có thật, tái hiện được trên mô hình cũ, và cùng lớp "mô hình lệch hợp đồng":
+
+| Lỗi | Vì sao lọt | Sửa |
+|---|---|---|
+| Oracle suy "có bộ vẽ" từ số texture, trái R1 và H1 | Chuỗi vét cạn và ngẫu nhiên chỉ chạy cửa sổ và offscreen | Oracle suy từ lời gọi tạo hoặc khung đầu tiên; headless vào cả hai loại chuỗi; đột biến `refused_drops_renderer` |
+| Hàng báo cáo của `Machine` lớn theo lịch sử tạo và huỷ, trái 4.3 | Trần đem so là số texture **từng** tạo | Bia mộ và nén như 4.3; trần theo texture còn sống; đột biến `destroy_keeps_report`, `reports_never_compact` |
+
+Giới hạn 50 sự kiện mỗi lượt của `Machine` không có trong hợp đồng, đã bỏ. Hai lỗ hổng ở dữ liệu hay luật được sửa: V7 ở thang bước
+cần đủ V7a–V7d, và P4 ở t4a có trong bảng phép đo. Ba điểm còn lại của r3 về bộ kiểm chỉ **thu hẹp tuyên bố**, không thêm luật:
+
+- đường nội bộ chỉ được so tên cuối, không so kiểu mang nó. Các đường `main` được đối chiếu đầy đủ `Kiểu::tên` bằng Strix một
+  lần, ở lần sửa này;
+- chữ ký không được so từ khoá `pub`;
+- hàng có lỗi tiêm bị thiếu không bị phát hiện (mục 6).
 
 ## 15. Đã chạy
 

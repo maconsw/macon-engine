@@ -149,7 +149,7 @@ PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} 
     'texture_fields_follow_the_life_cycle', 'stats_snapshot_is_taken_before_the_event',
     'gpu_layer_bytes_sums_what_the_pool_keeps', 'transient_peak_equals_the_last_frame_stats'}
 
-# Đường nội bộ -> bước giao. `main`: phải có trong mã hôm nay; ngược lại chưa được có.
+# Đường nội bộ -> bước giao. `main`: TÊN CUỐI phải có trong mã hôm nay; ngược lại chưa được có. Script không kiểm kiểu mang nó.
 INTERNAL = {
     'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
@@ -175,7 +175,7 @@ PERF = {
            [('t3e', 'texture_service_overhead_timing'), ('t3g', 'public_texture_call_overhead_timing')], LAVA, 't3'),
     'P3': ('Tạo ảnh 1024² qua `Context`, cột "lời gọi"', 'có alpha p95 ≤ 4 ms; đục p95 ≤ 2 ms (ADR 0013 6.2)',
            [('t3a', UPLOAD)], [('t3h', UPLOAD)], LAVA, 't3'),
-    'P4': ('Khung không dùng texture', 'p95 ≤ +5%', [('t3a', REPORT)], [('t3h', REPORT)], LAVA, 't3'),
+    'P4': ('Khung không dùng texture', 'p95 ≤ +5%', [('t3a', REPORT)], [('t4a', REPORT), ('t3h', REPORT)], LAVA, 't3'),
     'P5': ('Phân giải và lấy N báo cáo', 'tỉ lệ 100k/10k ≤ 14', [], [('t3b', 'texture_report_cost_timing')], CPU1, 't3'),
     'P9': ('Thời gian mỗi lần đổi revision khi một texture được cập nhật liên tục, không lấy damage, cạnh N texture đứng yên',
            'tỉ lệ N = 100k / N = 1k ≤ 2', [], [('t3b', 'damage_compaction_cost_timing')], CPU1, 't3'),
@@ -360,7 +360,7 @@ def doc_problems(text, tests):
             out.append('thang bước: bước lạ %s' % step)
             continue
         have = set().union(*(goals(t[4]) for t in tests.values() if ready(t[0], step)))
-        have |= {re.sub('[a-d]$', '', g) for g in have}
+        have |= {'V7'} if {'V7a', 'V7b', 'V7c', 'V7d'} <= have else set()
         have |= {c for c, p in PERF.items() if any(ready(s, step) for s, _b in p[3])}
         out += ['thang bước %s: %s chưa có test tới bước này' % (step, c) for c in sorted(spans(cond) - have)]
     return out
@@ -390,7 +390,7 @@ SECTIONS = {
 
 
 def signature_problem(name, sig, adr, text):
-    """Chữ ký phải nằm trong đúng mục của kiểu mang nó."""
+    """Chữ ký (tên, tham số, kiểu trả về) phải nằm trong đúng mục của kiểu mang nó. Không kiểm từ khoá `pub`."""
     path, start, end, commented = SECTIONS[name.split('::')[0]]
     if adr != path or text.count(start) != 1 or end not in text.split(start)[1]:
         return ['%s: không thấy đúng một mục %r trong %s' % (name, start, adr)]
@@ -419,6 +419,7 @@ def docs():
 
 def sources():
     """Chữ ký ở đúng mục ADR, neo mã đúng dòng, test cũ là `#[test]` ở đúng tệp, tên test mới chưa bị dùng.
+    Đường nội bộ chỉ được so TÊN CUỐI với mọi hàm, trường, struct: `Kiểu::tên` của kiểu khác cũng làm nó xanh.
     Không kiểm được: test có thật sự phủ tiêu chí của nó hay không, và nội dung mã quanh neo."""
     out = []
     for name, (_s, sig, adr, _via) in ITEMS.items():
@@ -639,6 +640,8 @@ def self_test():
                                        '', 't3')}), ['P0: public_texture_call_overhead_timing ở t3a, có ở t3g'], 'số nền dùng API chưa có')
     expect(doc_problems('**Z9** x\n| **t3b** | y | D1, E1–E3 |', TESTS),
            ['Z9 được định nghĩa nhưng không nằm trong REQUIRED', 'thang bước t3b: E3 chưa có test tới bước này'], 'tiêu chí trong tài liệu')
+    part = {k: t[:4] + (t[4].replace('V7b', 'x'),) for k, t in TESTS.items()}
+    expect(doc_problems('| **t3e** | y | V7 |', part), ['thang bước t3e: V7 chưa có test tới bước này'], 'V7 thiếu một ca')
     # Chữ ký chỉ còn ở mục của kiểu kia thì mục này phải đỏ, mục kia vẫn xanh.
     adr = read(A13)
     cut = adr.replace('pub fn ' + STATUS, 'pub fn gone()', 1)
