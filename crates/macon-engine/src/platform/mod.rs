@@ -494,8 +494,9 @@ impl<A: App> Runner<A> {
             event_loop.exit();
             return true;
         }
-        let release = window_command
-            .is_some_and(|command| self.frame.run(&*gfx.window, command))
+        let release = self
+            .frame
+            .command(&*gfx.window, window_command, self.shown)
             .then(|| drag_release(self.pointer));
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
         dispatch_follow_ups(clipboard_reply, frame_report, release, |event| {
@@ -1055,8 +1056,8 @@ mod tests {
     struct ClipApp {
         requests: &'static [&'static str],
         exit_on: &'static [&'static str],
-        /// Lệnh cửa sổ gửi ở sự kiện có tên này.
-        command: Option<(&'static str, WindowCommand)>,
+        /// Lệnh cửa sổ gửi ở sự kiện có tên tương ứng.
+        window_commands: Vec<(&'static str, WindowCommand)>,
         seen: Vec<PlatformEvent>,
     }
 
@@ -1065,7 +1066,7 @@ mod tests {
             Self {
                 requests,
                 exit_on,
-                command: None,
+                window_commands: Vec::new(),
                 seen: Vec::new(),
             }
         }
@@ -1101,10 +1102,10 @@ mod tests {
             if self.exit_on.contains(&name) {
                 ctx.exit();
             }
-            if let Some((on, command)) = self.command
-                && on == name
-            {
-                ctx.window_command(command);
+            for &(on, command) in &self.window_commands {
+                if on == name {
+                    ctx.window_command(command);
+                }
             }
             self.seen.push(event);
         }
@@ -1178,14 +1179,15 @@ mod tests {
             let reveal = reveal_after(&mut self.shown, is_redraw.then_some(self.attempt), exit);
             if reveal != Reveal::Keep {
                 self.reveals.push((reveal, self.app.seen.len()));
+                self.window.calls.borrow_mut().push("show".into());
             }
             if exit {
                 return true;
             }
             let frame = if is_redraw { self.frame.clone() } else { None };
-            let release = commands
-                .window
-                .is_some_and(|command| self.frame_state.run(&self.window, command))
+            let release = self
+                .frame_state
+                .command(&self.window, commands.window, self.shown)
                 .then(|| drag_release(Point::default()));
             // Tách mượn: `dispatch_follow_ups` gọi lại `self.dispatch`.
             dispatch_follow_ups(reply, frame, release, |event| self.dispatch(event))
@@ -1464,8 +1466,9 @@ mod tests {
     #[test]
     fn a_window_drag_releases_the_button_after_the_other_follow_ups() {
         let mut app = ClipApp::new(&["Button"], &[]);
-        app.command = Some(("Button", WindowCommand::Drag));
+        app.window_commands = vec![("Button", WindowCommand::Drag)];
         let mut sim = ClipboardSim::new(app, "x");
+        sim.shown = true;
         sim.left(ButtonState::Pressed);
         assert_eq!(sim.kinds(), ["Button", "Clipboard", "Release"]);
         sim.left(ButtonState::Released);
@@ -1478,8 +1481,9 @@ mod tests {
     #[test]
     fn a_refused_window_drag_leaves_the_real_release_to_the_app() {
         let mut app = ClipApp::new(&[], &[]);
-        app.command = Some(("Button", WindowCommand::Drag));
+        app.window_commands = vec![("Button", WindowCommand::Drag)];
         let mut sim = ClipboardSim::new(app, "x");
+        sim.shown = true;
         sim.window.refuses_drag.set(true);
         sim.left(ButtonState::Pressed);
         assert_eq!(sim.kinds(), ["Button"]);
@@ -1490,10 +1494,62 @@ mod tests {
     #[test]
     fn window_commands_are_dropped_when_the_app_exits() {
         let mut app = ClipApp::new(&[], &["Focus"]);
-        app.command = Some(("Focus", WindowCommand::Minimize));
+        app.window_commands = vec![("Focus", WindowCommand::Minimize)];
         let mut sim = ClipboardSim::new(app, "x");
+        sim.shown = true;
         sim.focus(true);
         assert!(sim.window.take().is_empty());
+    }
+
+    /// Chạy lúc khởi động với một `wake` đang chờ; trả các lời gọi tới cửa sổ, kể cả sau sự kiện focus kế tiếp.
+    fn window_calls_at_start(
+        commands: &[(&'static str, WindowCommand)],
+        exit_on: &'static [&'static str],
+    ) -> Vec<String> {
+        let mut app = ClipApp::new(&[], exit_on);
+        app.window_commands = commands.to_vec();
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.proxy.wake().unwrap();
+        sim.resume();
+        sim.focus(true);
+        sim.window.take()
+    }
+
+    #[test]
+    fn window_commands_sent_while_hidden_run_once_after_the_window_is_shown() {
+        // Chạy lúc còn ẩn thì trên Windows `Maximize` nháy cửa sổ trắng (issue #252), `Minimize` mất lúc hiện.
+        for (command, call) in [
+            (WindowCommand::Maximize, "maximized true"),
+            (WindowCommand::Minimize, "minimize"),
+        ] {
+            for on in ["Resized", "Woken", "Redraw"] {
+                assert_eq!(
+                    window_calls_at_start(&[(on, command)], &[]),
+                    ["show", call],
+                    "{command:?} ở {on}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_window_command_sent_while_hidden_wins() {
+        let maximize = ("Resized", WindowCommand::Maximize);
+        for on in ["Woken", "Redraw"] {
+            assert_eq!(
+                window_calls_at_start(&[maximize, (on, WindowCommand::Minimize)], &[]),
+                ["show", "minimize"],
+                "lệnh sau ở {on}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_commands_sent_while_hidden_are_dropped_when_the_app_exits() {
+        for exit_on in [&["Resized"][..], &["Woken"], &["Redraw"]] {
+            let calls = window_calls_at_start(&[("Resized", WindowCommand::Maximize)], exit_on);
+            assert!(calls.is_empty(), "thoát ở {exit_on:?}: {calls:?}");
+        }
     }
 
     #[test]

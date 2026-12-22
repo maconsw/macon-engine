@@ -26,6 +26,8 @@ Không thêm lệnh `Close` (đã có `Context::exit`) và không bật/tắt kh
 - **Thuộc tính.** Windows: tắt khung, xin lại bóng và góc bo. Linux: tắt khung. macOS: thanh gốc trong suốt, ẩn chữ, nội dung tràn lên
   (tắt khung thì mất ba nút). Web: không đổi.
 - **Lúc áp.** Sau khi kiểm `exit`, trước các sự kiện đi kèm. Đang thu nhỏ thì chỉ nhận `Minimize`.
+- **Cửa sổ còn ẩn.** Cửa sổ chỉ hiện sau khung đầu (issue #252). Lệnh gửi trước đó được giữ lại, lần cuối thắng, và áp ngay sau
+  `set_visible(true)`; ứng dụng `exit` trước đó thì bỏ. Áp sớm thì trên Windows `Maximize` nháy cửa sổ trắng, `Minimize` có thể mất.
 - **Kéo.** Hệ thống nhận kéo thì ứng dụng nhận ngay một lần nhả nút trái (sau `ClipboardText` và `Frame` của cùng lần phát), và engine
   nuốt một lần nhả thật kế tiếp. Windows gửi lần nhả đó khi kéo xong; X11 và Wayland có thể không gửi, nên lần nhấn mới xoá cờ nuốt.
   Hệ thống từ chối thì không phát, không nuốt.

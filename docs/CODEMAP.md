@@ -593,11 +593,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
   - `Waker for WinitWaker` (`src/platform/mod.rs:259`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:567`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:568`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 120
+- Test đơn vị trong module (`#[test]`): 123
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)

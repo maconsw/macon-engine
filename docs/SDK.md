@@ -236,6 +236,7 @@ fn title_bar(event: &PlatformEvent, press: &mut Option<Point>, ctx: &mut Context
 | `WindowCommand::show_menu(điểm)` | Menu hệ thống tại điểm (dp). Windows và Wayland; nơi khác không làm gì. Gửi ở lần NHẢ nút phải: gửi lúc nhấn thì ứng dụng mất lần nhả. |
 
 - Đang thu nhỏ thì mọi lệnh trừ `Minimize` bị bỏ qua. Gọi `exit` trong cùng sự kiện thì lệnh bị bỏ.
+- Cửa sổ chỉ hiện sau khung đầu tiên. Lệnh gửi trước đó (vd. `Maximize` ở `Resized` đầu tiên) được giữ lại, lệnh cuối thắng, và chạy ngay khi cửa sổ hiện.
 - `PlatformEvent::MaximizedChanged(bool)` đến ngay trước `Resized` khi cửa sổ được phóng to hoặc thôi phóng to: dùng nó để đổi biểu tượng nút. Cửa sổ mở ra coi như `false`. Sự kiện này có với cả khung hệ thống.
 - **Đổi cỡ do engine lo** (Windows, Linux): dải 4 dp sát mép, phần gần góc 12 dp đổi cỡ hai chiều. Chuột trong dải không tới ứng dụng: vào dải thì ứng dụng nhận `PointerLeft`, nhấn và cuộn trong dải bị bỏ. Đừng đặt thứ cần bấm ở đó; **thanh cuộn sát mép phải phải chừa lề ít nhất 4 dp**, nếu không nó bị che một phần. Không có dải khi đang phóng to.
 - **Nút đóng**: gọi cùng một hàm với `PlatformEvent::CloseRequested`. `exit` thoát ngay, không phát `CloseRequested`, nên nút gọi thẳng `exit` sẽ bỏ qua hộp hỏi lưu của ứng dụng.

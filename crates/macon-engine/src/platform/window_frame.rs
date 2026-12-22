@@ -191,6 +191,8 @@ pub(super) struct FrameState {
     held: Vec<PointerButton>,
     /// Nút mà lần nhả kế tiếp phải bị nuốt: ứng dụng đã nhận lần nhả tổng hợp, hoặc chưa hề thấy lần nhấn.
     swallowed: Vec<PointerButton>,
+    /// Lệnh gửi khi cửa sổ còn ẩn, chờ tới lúc hiện (lần cuối thắng).
+    pending: Option<WindowCommand>,
 }
 
 impl FrameState {
@@ -256,6 +258,23 @@ impl FrameState {
             None => Some(PlatformEvent::PointerMoved { position: at }),
         };
         Reaction { cursor, event }
+    }
+
+    /// Nhận lệnh của một sự kiện, sau khi đã kiểm `exit` và đã hiện cửa sổ (nếu tới lúc). Cửa sổ còn ẩn
+    /// (`shown = false`) thì giữ lại: trên Windows `Maximize` làm nháy cửa sổ ẩn, `Minimize` mất lúc hiện.
+    /// Trả như `run`.
+    pub(super) fn command(
+        &mut self,
+        window: &impl FrameWindow,
+        command: Option<WindowCommand>,
+        shown: bool,
+    ) -> bool {
+        self.pending = command.or(self.pending);
+        shown
+            && self
+                .pending
+                .take()
+                .is_some_and(|command| self.run(window, command))
     }
 
     /// Áp `command` lên `window`. Trả `true` nếu đã bắt đầu kéo: người gọi phải phát một lần nhả nút chính cho ứng

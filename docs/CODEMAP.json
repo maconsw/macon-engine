@@ -7801,35 +7801,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 567,
+          "line": 568,
           "methods": [
             {
               "class": "production",
-              "line": 568,
+              "line": 569,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 593,
+              "line": 594,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 597,
+              "line": 598,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 603,
+              "line": 604,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 615,
+              "line": 616,
               "name": "window_event",
               "vis": ""
             }
@@ -7928,7 +7928,7 @@
             "tests": 9
           }
         ],
-        "unit": 120
+        "unit": 123
       },
       "used_by": [],
       "visibility": "pub"
@@ -11726,7 +11726,7 @@
       ]
     }
   ],
-  "src_tests": 1398,
+  "src_tests": 1401,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
