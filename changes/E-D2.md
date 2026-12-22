@@ -2,8 +2,9 @@
 
 ADR 0017 QĐ-8 "Gộp vùng (E-D2)", QĐ-9 (định nghĩa `a`), mục 7.5 hàng E-D2. Sau E-D1. Gộp danh sách hình
 chữ nhật hỏng (pixel vật lý, đã là cũ ∪ mới) thành nhiều nhất K hình. CHỈ phía CPU: cách vẽ không đổi,
-mọi khung vẫn vẽ toàn bộ; ảnh, golden, headless không đổi. K, ngưỡng và trần đầu vào là số đo từ bench
-CPU, **CHƯA CHỐT**: E-D4 chốt cùng bench đường vẽ GPU.
+mọi khung vẫn vẽ toàn bộ; ảnh, golden, headless không đổi. K, ngưỡng và trần đầu vào chọn từ bench
+CPU. **K = 8 và trần 32 vùng ĐÃ CHỐT** (chủ dự án, 2026-12-20, issue #111; ADR 0017 QĐ-8); chỉ ngưỡng gộp
+25 % còn tạm, E-D4 chốt bằng benchmark RTX 5060.
 
 ## 1. Thay đổi
 
@@ -77,7 +78,7 @@ CPU, **CHƯA CHỐT**: E-D4 chốt cùng bench đường vẽ GPU.
   trường gợi ý. Chưa sửa ADR (ngoài phạm vi); E-D4 cần chọn và ghi rõ. **Đã chốt** (chủ dự án,
   2026-12-17, nhắc lại 2026-12-20, issue #111): `a` dùng `damage_px_merged`; ADR 0017 QĐ-9 ghi
   `a = damage_px_merged / (rộng × cao vật lý)`.
-- **Đề xuất mặc định K = 8, ngưỡng 25 %** (số trong `MergeConfig::DEFAULT`, chưa chốt):
+- **Mặc định K = 8 (đã chốt 2026-12-20), ngưỡng 25 % (còn tạm, chờ E-D4)** (số trong `MergeConfig::DEFAULT`):
   - K: từ 8 lên 16 chỉ giảm thừa vừa phải ở hình dạng rải (đường chéo 45 → 30 %, hai cụm (ngưỡng 0–10 %)
     25 → 16,7 %, 24 hàng chữ 80 → 40 %) mà gấp đôi số vùng tối đa (mỗi vùng là một vùng scissor/pass của
     đường vẽ một phần); xuống 4 thì thừa tăng rõ (đường chéo 52,5 %, hai cụm 45,8 %, 24 hàng 100 %).
@@ -226,7 +227,8 @@ E-D2 0,088–0,120 ms p50 nóng: vẫn đạt.
 
 ## 5. Chưa kiểm / giới hạn
 
-- Số mặc định (K 8, ngưỡng 25 %, trần 32) mới chọn theo bench CPU và hình dạng tổng hợp; chi phí mỗi
+- Số mặc định (K 8, ngưỡng 25 %, trần 32) chọn theo bench CPU và hình dạng tổng hợp (K và trần đã chốt
+  2026-12-20 trên cơ sở đó; ngưỡng còn tạm, issue #111); chi phí mỗi
   vùng và mỗi pixel trên GPU chưa đo (E-D4). Chưa có hình dạng lấy từ app thật (Settings, terminal 12 000 ô
   của R0).
 - Đầu vào vượt trần gộp thẳng về MỘT hình bao: hai cụm xa nhau với hơn 32 vùng sẽ ra hình bao gần cả
