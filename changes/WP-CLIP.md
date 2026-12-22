@@ -114,7 +114,7 @@ impl ClipShape {
 | **V2** | Cạnh thẳng **không** làm tròn về lưới, khác `ClipShape::Rect`. Bán kính 0 trên lưới pixel vật lý cho đúng ảnh và đúng số byte của `Rect` cùng vùng (3.3 bước 1); ngoài lưới thì cạnh mượt |
 | **V3** | Đầu ra premultiplied nhân cả RGBA với `M`. Đúng cho mọi loại lệnh vì mọi pipeline dùng cùng blend |
 | **V4** | Clip bo góc lồng nhau: lấy `M` **nhỏ nhất**, không nhân. Giao với clip chữ nhật vẫn là scissor |
-| **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`, bảng "Số học" ở 3.3). Với `d` tính bằng `f64`, mọi pixel ngoài hộp có `M = 0`. Với `f32` của shader, `M` ngoài hộp có thể dương nhưng nhỏ hơn 1/64; scissor bỏ các pixel đó, nên kết quả vẫn là 0 như khi tính bằng `f64` |
+| **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`, bảng "Số học" ở 3.3). Với `d` tính bằng `f64`, mọi pixel ngoài hộp có `M = 0`. Với `f32` của shader, `M` ngoài hộp có thể dương nhưng nhỏ hơn 1/64; scissor bỏ các pixel đó, nên kết quả vẫn là 0 như khi tính bằng `f64`. Bảo đảm này dựa vào scissor đúng; adapter lọt scissor xem 7.4 |
 | **V6** | Ở 4 mẫu, `M` tính một lần tại tâm pixel và áp cho mọi mẫu. Ngoài sai lệch vốn có của path, 1 và 4 mẫu cho cùng mép clip. Không đúng trên adapter lọt scissor ở 4 mẫu, xem 7.4 |
 | **V7** | List không có clip bo góc: cùng byte ảnh, cùng số pipeline, buffer, lượt vẽ như trước |
 | **V8** | Hình có một trong `\|x\|, \|y\|, w, h, \|x + w\|, \|y + h\|` vượt 2^15 px (miền số của bóng, WP-SHADOW): chỉ cắt theo hộp ngoài, góc vuông, không có bản ghi. Đúng 2^15 vẫn trong miền. Có tài liệu, không đếm |
@@ -252,7 +252,7 @@ Dừng sau c0 hoặc c1 không để lại API hay hành vi mới.
 ```text
 hộp ngoài, hình nhỏ: 4000 hình; ngoài hộp: f64 0 pixel khác 0, f32 lớn nhất 0.0000000
 hộp ngoài, hình tới 2^15 px: 20000 hình; ngoài hộp: f64 0 pixel khác 0, f32 3709 pixel khác 0, lớn nhất 0.0010
-hộp ngoài, ca biên cố định: 4 ca, f64 cho 0, f32 cho 0.0009765625 hoặc 0.0002441406
+hộp ngoài, ca biên cố định: 6 ca, f64 cho 0, f32 cho 0.0009765625 hoặc 0.0002441406
 số học: 24 ca cố định đúng hộp và số bản ghi; 4000 hình quanh lưới, 2004 trên lưới, đều có hộp bằng hộp của `Rect`
 bỏ clip thừa: 1555/4000 ca được bỏ, 0 ca bỏ nhầm (mặt nạ tính bằng f32)
 hình tới 2^15 px: 2838/20000 ca được bỏ, 0 pixel bỏ nhầm; sai số f32 của mặt nạ tối đa 0.0014, sau khi trừ gốc lớp 0.0041 (phần nới 0.0156)
@@ -311,7 +311,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | T08 | `lists_without_rounded_clips_are_unchanged` | c2 | GPU | V7: A/B 0 byte lệch, bộ đếm bằng nhau, 0 pipeline có clip |
 | T09 | `rounded_clip_goldens` | c2 | GPU, `tests/clip.rs` | thẻ, danh sách cuộn, clip lồng, góc nửa cạnh; 1x, 1,25x, 1,5x, 2x; ≤ 3/255 |
 | T10 | `every_primitive_kind_is_clipped` | c2 | GPU | hình, gradient, bóng ngoài và trong, chữ, emoji, path, viewport (và ảnh nếu đã có): ngoài góc là nền, trong là nội dung |
-| T11 | `rounded_clip_matches_a_rounded_rect_edge` | c2 | GPU | V1: hình phủ kín trong clip bằng `RectPrimitive` bo góc cùng cỡ, ≤ 1/255 |
+| T11 | `rounded_clip_matches_a_rounded_rect_edge` | c2 | GPU | V1: hình phủ kín trong clip bằng `RectPrimitive` bo góc cùng cỡ, ≤ 1/255. Thêm ca mặt nạ dương ngoài hộp (7.4): clip `x = y = 4`, `w = h = 32763,994140625`, bán kính 0, target nhỏ; mô hình cho `M = 2^-10` ở cột `x = 3` và hàng `y = 3` |
 | T12 | `zero_radius_on_grid_equals_rect_clip` | c2 | GPU | V2: 0 byte lệch, `instance_bytes` bằng nhau, 0 pipeline có clip (nhờ 3.3 bước 1; phần CPU ở T03) |
 | T13 | `radius_change_damages_an_unchanged_segment` | c2 | GPU | cùng `Arc`, cùng hộp, khác bán kính: damage khác rỗng; ảnh giữ `R` bằng ảnh vẽ mới từng byte |
 | T14 | `rounded_clip_over_budget_is_reported` | c2 | GPU | thiếu đúng 1 byte: offscreen trả `Error::Budget`, `over_budget == 1`; đủ byte thì `Ok`. Có `R`, cảnh **tĩnh** có clip bo góc, ngân sách đủ → thiếu → đủ → đủ (thiếu cả sau khi `Gpu::admit` đã thả `R`): `Ok`, `Err`, `Ok`, `Ok`; ảnh khung 3 và 4 bằng ảnh vẽ mới từng byte (góc bo trở lại); khung 2 và 3 vẽ toàn khung, khung 4 damage rỗng |
@@ -357,8 +357,12 @@ llvmpipe LLVM 15.0.7 (home1) lem một hàng trên và một cột trái của s
 - Mỗi test GPU chạy phần 1 mẫu và đòi đúng **trước**, trên mọi adapter.
 - Phần 4 mẫu hỏi phép dò `tests/common/scissor_probe.rs`, không hỏi tên adapter. `Clean`: chạy thật. `KnownLeak`: chỉ ca mà **scissor**
   là thứ cắt được bỏ, in một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak`, và phần lệch phải chỉ nằm ở hàng trên và cột trái. `Other`: đỏ.
-- Ca mà **mặt nạ** cắt (hình bo góc còn trong tập) không được bỏ: ngoài hộp `M` bằng 0 nên pixel lem vẫn là nền. Đây là dự kiến
-  theo V5, chưa chạy; c2 kiểm bằng T11 trên home1. Nếu sai thì báo PM, không nới ngưỡng.
+- Ca mà **mặt nạ** cắt (hình bo góc còn trong tập) không được bỏ. Pixel lem nhận màu nguồn nhân `M` của chính nó, và theo V5
+  `M` ngoài hộp **không chắc bằng 0**. Phần lớn hình cho đúng 0, pixel lem vẫn là nền. Ca mặt nạ dương của T11 thì không: ở
+  `Clean`, hàng `y = 3` và cột `x = 3` đúng từng byte bằng nền; ở `KnownLeak`, mỗi kênh của chúng nằm giữa nền và phép ghép với
+  độ phủ `2^-9` (biên gấp đôi số của mô hình), sai thêm tối đa 1/255. Target là sRGB nên trên nền tối `2^-10` đã là khoảng 3 mức:
+  không được đòi các pixel này bằng nền. Đây là dự kiến, chưa chạy; c2 kiểm bằng T11 trên home1. Nếu sai thì báo PM, không nới
+  ngưỡng.
 
 | Test | Có phần 4 mẫu | Trên adapter `KnownLeak` |
 |---|---|---|
