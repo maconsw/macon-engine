@@ -162,6 +162,19 @@ llvmpipe, chưa thử trên card thật.
 
 Các đề xuất này chưa được viết hay chạy thử. Mục 2 đến 5 là thay đổi nhỏ, tách được thành từng PR. Tôi đề nghị coi mục 1 đến 5 là điều kiện của beta.
 
+### 6.1. Đã sửa ở nhánh `fix/window-redraw-loop` (2026-12-22)
+
+- **Issue #226.** `Gpu::wants_path_frame` đọc van path, van chỉ đổi khi có khung submit. `surface::path_frame_due` chỉ nghe nó
+  khi chính lần thử này đã submit và vòng lặp không dừng tự vẽ. Cửa sổ bị che cũng không submit, nên lúc nó hiện lại
+  (`Occluded(false)`) `platform` xin một khung nếu còn path bị hoãn (`Renderer::has_deferred_paths`).
+- **W-3.** `surface::begin_attempt` bọc phần tạo vòng timer bằng scope có đếm lỗi, bỏ ngay vòng hỏng; lỗi tính vào khung. Từ
+  #218, `settle_frame` đã bỏ vòng hỏng sau khung lỗi, nên phần còn lại của W-3 là lỗi gốc bị mất và khung bị từ chối.
+- **W-7.** Bỏ hẳn `device.poll` thay vì hỏi mất device trước nó. `Queue::submit` của wgpu-core 31.0.1 tự gọi
+  `Device::maintain(Poll)` và chạy callback map; lỗi ở đó không đi qua `handle_error_fatal`.
+- **W-10.** `GpuHealth::on_lost` → `Proxy::device_lost` → `Runner::drain_proxy` phát đúng một `Frame`; `LossReport` nhớ khung nào
+  đã báo. **Còn lại:** wgpu chỉ gọi callback bên trong một lời gọi của engine (`Device::lose`, `maintain`). App đứng yên hoàn
+  toàn không gọi gì, nên vẫn chưa biết ngay; muốn vậy phải dò định kỳ, chưa làm.
+
 ## 7. Câu hỏi cho chủ dự án
 
 1. **Mất device ở beta:** chấp nhận "báo lỗi, người dùng mở lại app", hay engine phải tự tạo lại device? Đề nghị: beta chỉ báo
