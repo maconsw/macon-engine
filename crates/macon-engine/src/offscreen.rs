@@ -406,7 +406,7 @@ impl OffscreenRenderer {
     /// tạo `OffscreenRenderer` mới.
     ///
     /// GPU hết bộ nhớ trong lần vẽ (ngân sách không biết VRAM thật) ⇒ `Error::Budget`; lỗi validation ⇒ `Error::Device`.
-    /// Lần vẽ gặp lỗi GPU không bao giờ trả ảnh; bộ vẽ bỏ các tài nguyên có thể đã hỏng và lần gọi sau tạo lại chúng.
+    /// Lần vẽ mà wgpu báo lỗi thì không trả ảnh; bộ vẽ bỏ các tài nguyên có thể đã hỏng và lần gọi sau tạo lại chúng.
     pub fn render(
         &mut self,
         list: &DisplayList,
@@ -856,7 +856,8 @@ impl OffscreenRenderer {
 
     /// Chép target về CPU trong encoder của khung, submit khung MỘT lần (WP-RT1 3.6: vẽ, chép `R`, resolve
     /// timestamp và chép ảnh về chung một submit), chờ GPU rồi trả byte như trong đích (đã nhân alpha). Người gọi
-    /// chỉ đổi chúng thành ảnh ([`into_straight`]) sau khi biết lượt không gặp lỗi GPU. `now`: nguồn thời gian của host cho pool target (cuối khung).
+    /// chỉ đổi chúng thành ảnh ([`into_straight`]) sau khi biết lượt không gặp lỗi GPU. `now`: nguồn thời gian của host cho pool
+    /// target (cuối khung).
     fn read_back(
         &mut self,
         texture: &wgpu::Texture,
