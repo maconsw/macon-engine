@@ -14,15 +14,13 @@ use crate::resource::Demand;
 
 use super::blur_plan;
 use super::effect_bounds::{EffectStep, Insets, effect_chain_bounds};
+use super::targets::book::{TargetDesc, TargetFormat};
 
 #[cfg(test)]
 mod tests;
 
 /// Cạnh ô lưới hạ mẫu (px): `T` là bội của số này tính từ gốc neo, nên `T / d` nguyên ở mọi bậc `d`.
 const GRID_PX: i64 = blur_plan::MAX_DIVISOR as i64;
-
-/// Byte mỗi texel của target hiệu ứng (8 bit mỗi kênh, ADR 0015 QĐ-10).
-const BYTES_PER_TEXEL: u64 = 4;
 
 /// Cỡ `EffectParams` (byte) theo luật bố trí uniform của WGSL (3.7, A.7 (1)).
 pub(crate) const EFFECT_PARAMS_SIZE: u64 = 624;
@@ -63,7 +61,7 @@ impl StepPx {
     }
 
     /// Bóng sắc: không mờ, không có bậc.
-    fn is_sharp(&self) -> bool {
+    pub(crate) fn is_sharp(&self) -> bool {
         match *self {
             Self::Blur { .. } => false,
             Self::DropShadow { sigma, .. } => blur_plan::is_identity(sigma),
@@ -154,6 +152,8 @@ pub(crate) struct EffectLimits {
     pub(crate) max_dimension: u32,
     /// Stride ô uniform ([`uniform_stride`]).
     pub(crate) uniform_stride: u64,
+    /// Định dạng của mọi target hiệu ứng: định dạng đích của bộ vẽ (C-B7).
+    pub(crate) format: TargetFormat,
 }
 
 /// Kế hoạch `P(m, k)` được chọn (3.6): `m = divisors.len()` bước đầu của `E*` chạy, các bước sau bị bỏ.
@@ -201,13 +201,14 @@ pub(crate) fn plan_effects(
         too_large,
         skipped: 1 + steps.len() as u32,
     };
-    let (w, h) = (
-        (target.x1 - target.x0) as u64,
-        (target.y1 - target.y0) as u64,
-    );
-    if w.max(h) > u64::from(limits.max_dimension) {
+    let side = |length: i64| {
+        u32::try_from(length)
+            .ok()
+            .filter(|v| *v <= limits.max_dimension)
+    };
+    let (Some(w), Some(h)) = (side(target.x1 - target.x0), side(target.y1 - target.y0)) else {
         return fallback(true);
-    }
+    };
     for running in (0..=steps.len()).rev() {
         let steps_run = &steps[..running];
         let mut previous = None;
@@ -222,7 +223,7 @@ pub(crate) fn plan_effects(
                 .map(|(s, &d)| s.passes(d))
                 .sum();
             let demand = Demand {
-                gpu: target_bytes((w, h), steps_run, &divisors),
+                gpu: target_bytes(steps_run, &divisors, (w, h), limits.format),
                 instance: u64::from(passes) * limits.uniform_stride,
             };
             if fits(demand) {
@@ -246,8 +247,27 @@ pub(crate) fn plan_effects(
     fallback(false)
 }
 
-/// Byte target của lớp (3.5): `C`, `X`, `Z` cỡ `T`, và một cặp `T / d` cho mỗi bậc `d > 1` có mặt.
-fn target_bytes((w, h): (u64, u64), steps: &[StepPx], divisors: &[u32]) -> u64 {
+/// Target trung gian của một lớp (3.5), dùng chung cho mọi bước. `T` là mô tả target khi tính, tham chiếu trong kế hoạch
+/// khi lập pass.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EffectTargets<T> {
+    /// Ảnh kia của cặp luân phiên với target nội dung `C`, cỡ `T`.
+    pub(crate) x: Option<T>,
+    /// Bóng mờ ở `d = 1`, cỡ `T`.
+    pub(crate) z: Option<T>,
+    /// Cặp `L1_d`, `L2_d` cỡ `T / d` cho mỗi bậc `d > 1` có mặt.
+    pub(crate) low: Vec<(u32, [T; 2])>,
+}
+
+/// Target mà các bước `steps` ở bậc `divisors` cần, ngoài `C`. Nguồn duy nhất của byte ngân sách và của target được cấp.
+pub(crate) fn effect_targets(
+    steps: &[StepPx],
+    divisors: &[u32],
+    size: (u32, u32),
+    format: TargetFormat,
+) -> EffectTargets<TargetDesc> {
+    // Cùng mô tả với target viewport và lớp, nên ô rảnh của pool dùng lại được.
+    let at = |d: u32| TargetDesc::viewport((size.0 / d, size.1 / d), format);
     let (mut x, mut z) = (false, false);
     for (step, &d) in steps.iter().zip(divisors) {
         match step {
@@ -258,10 +278,23 @@ fn target_bytes((w, h): (u64, u64), steps: &[StepPx], divisors: &[u32]) -> u64 {
             }
         }
     }
-    let low: u64 = blur_plan::DIVISORS
-        .into_iter()
-        .filter(|d| *d > 1 && divisors.contains(d))
-        .map(|d| 2 * (w / u64::from(d)) * (h / u64::from(d)))
-        .sum();
-    (w * h * (1 + u64::from(x) + u64::from(z)) + low) * BYTES_PER_TEXEL
+    EffectTargets {
+        x: x.then(|| at(1)),
+        z: z.then(|| at(1)),
+        low: blur_plan::DIVISORS
+            .into_iter()
+            .filter(|d| *d > 1 && divisors.contains(d))
+            .map(|d| (d, [at(d); 2]))
+            .collect(),
+    }
+}
+
+/// Byte target của lớp (3.5): `C` và mọi target của [`effect_targets`].
+fn target_bytes(steps: &[StepPx], divisors: &[u32], size: (u32, u32), format: TargetFormat) -> u64 {
+    let targets = effect_targets(steps, divisors, size, format);
+    std::iter::once(TargetDesc::viewport(size, format))
+        .chain(targets.x)
+        .chain(targets.z)
+        .chain(targets.low.into_iter().flat_map(|(_, pair)| pair))
+        .fold(0, |sum, desc| sum.saturating_add(desc.bytes()))
 }

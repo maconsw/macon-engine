@@ -10,6 +10,7 @@ use crate::graphics::effect::{Blur, DropShadow};
 const LIMITS: EffectLimits = EffectLimits {
     max_dimension: 8192,
     uniform_stride: 768,
+    format: TargetFormat::Output { bytes_per_pixel: 4 },
 };
 
 /// SplitMix64.
@@ -430,4 +431,30 @@ fn effect_ladder_counts_uniform_bytes() {
         assert_eq!(blur_ref::slot_stride(u64::from(alignment)), stride);
     }
     assert_eq!(blur_ref::effect_params_layout().1, EFFECT_PARAMS_SIZE);
+}
+
+/// Byte target theo số byte mỗi pixel THẬT của định dạng đích (WP-MSAA 7.1), không giả định 4: đích 8 B/px tốn gấp đôi
+/// ở mọi nấc; byte uniform không đổi.
+#[test]
+fn effect_ladder_uses_the_format_size() {
+    let t = px(0, 0, 256, 256);
+    let steps = effective_chain(&[blur(12.0), shadow((0.0, 4.0), 4.0, 1.0)], 1.0).steps;
+    let wide = EffectLimits {
+        format: TargetFormat::Output { bytes_per_pixel: 8 },
+        ..LIMITS
+    };
+    let ask = |limits| {
+        let mut asked = Vec::new();
+        plan_effects(t, &steps, limits, |d| {
+            asked.push(d);
+            false
+        });
+        asked
+    };
+    let (narrow, wide) = (ask(LIMITS), ask(wide));
+    assert_eq!(narrow[0].gpu, 917_504);
+    assert_eq!(narrow.len(), wide.len());
+    for (n, w) in narrow.iter().zip(&wide) {
+        assert_eq!((2 * n.gpu, n.instance), (w.gpu, w.instance));
+    }
 }
