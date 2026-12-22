@@ -42,6 +42,8 @@ pub(crate) struct Renderer {
     hard_failures: u32,
     /// Lỗi bắt được lúc cấu hình lại bề mặt ngoài khung (sự kiện resize); báo ở khung kế tiếp.
     deferred: Option<FrameOutcome>,
+    /// Lỗi GPU lúc bắt đầu lần thử (`begin_attempt`); tính vào khung kế tiếp được vẽ.
+    begin_errors: ScopeErrors,
     /// Mất device và lỗi không bị scope bắt (callback của wgpu ghi vào đây).
     health: Arc<GpuHealth>,
     /// Chỉ bề mặt `PostMultiplied`: khung vẽ vào đích trung gian rồi pass cuối chia alpha lên bề mặt.
@@ -98,6 +100,7 @@ impl Renderer {
             failed_frames: 0,
             hard_failures: 0,
             deferred: None,
+            begin_errors: ScopeErrors::default(),
             health,
             post,
             gpu,
@@ -160,7 +163,8 @@ impl Renderer {
 
     /// Bắt đầu lần thử khung `attempt` ở mức đo `level` (profiler, QĐ-14.1).
     pub(crate) fn begin_attempt(&mut self, attempt: u64, level: ProfileLevel) {
-        self.gpu.begin_attempt(attempt, level);
+        let errors = begin_attempt(&mut self.gpu, &self.health, attempt, level);
+        self.begin_errors = std::mem::take(&mut self.begin_errors).then(errors);
     }
 
     /// Kết thúc lần thử: bộ đếm, thời gian các pha và mẫu GPU đã sẵn sàng. Không chờ GPU.
@@ -217,6 +221,7 @@ impl Renderer {
         let (step, errors) = with_counted_scopes(&device, &health, || {
             self.prepare_and_draw(permit, color, list, text_system, scale, physical)
         });
+        let errors = std::mem::take(&mut self.begin_errors).then(errors);
         let validation = errors.validation;
         let scope_failed = errors.out_of_memory || validation.is_some();
         settle_frame(&mut self.gpu, self.post.as_mut(), scope_failed);
@@ -520,6 +525,26 @@ pub(super) fn settle_frame(
     if scope_failed {
         gpu.distrust_frame_resources();
     }
+}
+
+/// `Gpu::begin_attempt` của cửa sổ; trả lỗi GPU của nó để tính vào khung của lần thử. Chỉ mức `GpuTimings` chạm device
+/// (tạo vòng timer). Vòng tạo lỗi bị bỏ ngay: lần thử không được đo nhưng vẽ bình thường, lần sau tạo lại.
+pub(super) fn begin_attempt(
+    gpu: &mut Gpu,
+    health: &GpuHealth,
+    attempt: u64,
+    level: ProfileLevel,
+) -> ScopeErrors {
+    if !level.gpu_times() {
+        gpu.begin_attempt(attempt, level);
+        return ScopeErrors::default();
+    }
+    let device = gpu.core.device.clone();
+    let ((), errors) = with_counted_scopes(&device, health, || gpu.begin_attempt(attempt, level));
+    if errors != ScopeErrors::default() {
+        gpu.drop_frame_timer();
+    }
+    errors
 }
 
 /// Khung đã vẽ xong nhưng chưa present.

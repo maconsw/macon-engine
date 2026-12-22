@@ -689,6 +689,11 @@ impl Gpu {
         }
     }
 
+    /// Bỏ vòng timer vừa tạo lỗi, trước khi lần thử ghi gì vào nó; lần thử sau ở `GpuTimings` tạo lại.
+    pub(crate) fn drop_frame_timer(&mut self) {
+        self.frame_timer = None;
+    }
+
     /// Lượt vẽ vừa gặp lỗi GPU (error scope hoặc mất device; issue #202): tài nguyên tạo trong lượt có thể hỏng mà wgpu
     /// không cho hỏi từng cái, nên bỏ mọi thứ sống qua khung có thể đã được tạo trong lượt; lượt sau tạo lại. Gọi khi
     /// khung đã đóng, không ô nào bị pin: offscreen gọi sau `end_attempt`, cửa sổ gọi trước nó (`surface::settle_frame`),

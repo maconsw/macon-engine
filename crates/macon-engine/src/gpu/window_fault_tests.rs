@@ -12,7 +12,7 @@ use super::context::Gpu;
 use super::frame::{DrawReport, frame_after_draw};
 use super::frame_fault::{FrameFault, Stage, arm, disarm, take_out_of_memory};
 use super::scope::with_frame_scopes;
-use super::surface::settle_frame;
+use super::surface::{begin_attempt, settle_frame};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
 use crate::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Color, Point, Rect, Size};
@@ -94,7 +94,8 @@ impl Window {
     fn frame(&mut self, list: &DisplayList, text: &mut TextSystem, level: ProfileLevel) -> Attempt {
         self.attempt += 1;
         let at_start = self.uncaptured.load(Ordering::Relaxed);
-        self.gpu.begin_attempt(self.attempt, level);
+        let health = self.gpu.textures.health();
+        let begun = begin_attempt(&mut self.gpu, &health, self.attempt, level);
         let before = self.uncaptured.load(Ordering::Relaxed);
         let target = surface_stand_in(&self.device, SIZE);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -104,6 +105,7 @@ impl Window {
             gpu.submit_frame(&Instant::now);
             overflowed
         });
+        let errors = begun.then(errors);
         // Lỗi tiêm "hết bộ nhớ" là lỗi validation thật kèm cờ này, thay cho scope `OutOfMemory`.
         let out_of_memory = errors.out_of_memory | take_out_of_memory().is_some();
         let stray = self.uncaptured.load(Ordering::Relaxed) - before;
@@ -217,12 +219,17 @@ fn check(
         (fault == FrameFault::OutOfMemory, true),
         "{name}: tín hiệu lỗi (hết bộ nhớ, validation) của khung lỗi"
     );
+    // Vòng timer hỏng bị bỏ ngay: khung vẫn vẽ đúng, chỉ không được đo.
+    let unmeasured = usize::from(stage == Stage::FrameTimer);
+    if unmeasured > 0 {
+        assert!(failed.image == want, "{name}: khung không đo vẽ sai ảnh");
+    }
     // Vòng timer bị bỏ ở khung lỗi: mọi mẫu đã submit tới đó đều đã công bố hoặc được đếm là bị bỏ.
     let timed = level.gpu_times()
         && w.device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
-    let submitted = if timed { works.len() } else { 0 };
+    let submitted = if timed { works.len() - unmeasured } else { 0 };
     let published = works.iter().filter(|work| work.gpu.is_some()).count();
     let dropped: u32 = works.iter().map(|work| work.gpu_samples_dropped).sum();
     assert_eq!(
@@ -313,6 +320,34 @@ fn render_settles_the_frame_after_its_scopes() {
     assert_eq!(code.matches(call).count(), 1);
 }
 
+/// Điểm nối của W-3, kiểm bằng quét nguồn vì không có cửa sổ thật: `Renderer::render` tính lỗi của `begin_attempt` vào khung.
+#[test]
+fn the_window_wires_begin_errors() {
+    let code = |source: &'static str| {
+        super::non_test_lines(source)
+            .iter()
+            .flat_map(|line| {
+                line.split("//")
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+            })
+            .collect::<String>()
+    };
+    let body = |code: &str, from: &str, to: &str| {
+        let start = code.find(from).unwrap_or_else(|| panic!("thiếu `{from}`"));
+        let end = code[start..]
+            .find(to)
+            .unwrap_or_else(|| panic!("thiếu `{to}`"));
+        code[start..start + end].to_owned()
+    };
+    let surface = code(include_str!("surface.rs"));
+    let render = body(&surface, "fnrender(", "fnprepare_and_draw(");
+    let merged = render.find("take(&mutself.begin_errors).then(errors);");
+    let failed = render.find("letscope_failed=");
+    assert!(merged.is_some() && merged < failed, "lỗi của begin_attempt");
+}
+
 #[test]
 fn a_window_frame_with_a_broken_color_atlas_does_not_poison_later_frames() {
     let _gpu = crate::gpu::test_gpu();
@@ -355,6 +390,32 @@ fn a_window_frame_out_of_memory_is_resource_exhausted() {
             ProfileLevel::Counters,
             stage,
             FrameFault::OutOfMemory,
+        );
+    }
+}
+
+/// W-3: vòng timer của profiler không tạo được. Lỗi thuộc về khung đó, và các khung sau tạo lại vòng.
+#[test]
+fn a_window_frame_with_a_broken_timer_reports_it_and_does_not_poison_later_frames() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(w) = Window::new() else { return };
+    if !w
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        println!("SKIPPED-CAPABILITY: no TIMESTAMP_QUERY");
+        return;
+    }
+    drop(w);
+    for fault in [FrameFault::Validation, FrameFault::OutOfMemory] {
+        check(
+            LATIN,
+            None,
+            &viewport_scene(VIEWPORT),
+            ProfileLevel::GpuTimings,
+            Stage::FrameTimer,
+            fault,
         );
     }
 }
