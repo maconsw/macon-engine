@@ -808,14 +808,17 @@ class GaugeOrderTest(Base):
     ]
 
     def problems(self, Pm):
-        """Các ca `Pm` (parse.py hay một đột biến) xử lý sai; mỗi ca chạy với cả hai thứ tự đối số của hai lượt."""
+        """Các ca `Pm` (parse.py hay một đột biến) xử lý sai; mỗi ca chạy với cả hai thứ tự đối số của hai
+        lượt, và khi P2 chạy trước P1 (parser xét các lượt theo nhãn, không theo giờ hay thứ tự đối số)."""
         p1, p2, g = (lines_of(x) for x in self.base())
         a = write("go-a.log", join(set_span(p1, "2026-12-21T09:00:00.000000Z", "2026-12-21T10:00:00.000000Z")))
         b = write("go-b.log", join(set_span(p2, "2026-12-21T11:00:00.000000Z", "2026-12-21T12:00:00.000000Z")))
+        late = write("go-a2.log", join(set_span(p1, "2026-12-21T11:00:00.000000Z", "2026-12-21T12:00:00.000000Z")))
+        early = write("go-b2.log", join(set_span(p2, "2026-12-21T09:00:00.000000Z", "2026-12-21T10:00:00.000000Z")))
         bad = []
         for label, started, ended, ok in self.CASES:
             path = write("go-g.log", join(set_span(g, f"2026-12-21T{started}Z", f"2026-12-21T{ended}Z")))
-            for pair in ((a, b), (b, a)):
+            for pair in ((a, b), (b, a), (late, early)):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
                     code = Pm.main(["parse.py", "--verdict", *pair, "--gauge", path])
