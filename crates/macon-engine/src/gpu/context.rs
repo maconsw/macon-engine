@@ -690,12 +690,16 @@ impl Gpu {
     }
 
     /// Lượt vẽ vừa gặp lỗi GPU (error scope hoặc mất device; issue #202): tài nguyên tạo trong lượt có thể hỏng mà wgpu
-    /// không cho hỏi từng cái, nên bỏ mọi thứ sống qua khung có thể đã được tạo trong lượt; lượt sau tạo lại. Gọi sau
-    /// `end_attempt` (khung đã đóng, không ô nào bị pin). `R` do `finish_scene` xử lý.
+    /// không cho hỏi từng cái, nên bỏ mọi thứ sống qua khung có thể đã được tạo trong lượt; lượt sau tạo lại. Gọi khi
+    /// khung đã đóng, không ô nào bị pin: offscreen gọi sau `end_attempt`, cửa sổ gọi trước nó (`surface::settle_frame`),
+    /// khi đó lần thử lỗi không có mẫu thời gian GPU và `end_attempt` trả số mẫu bị bỏ theo vòng timer. `R` do
+    /// `finish_scene` xử lý.
     pub(crate) fn distrust_frame_resources(&mut self) {
         self.release_idle_viewports();
         self.text.distrust();
-        self.frame_timer = None;
+        if let Some(timer) = self.frame_timer.take() {
+            self.work.gpu_samples_dropped += timer.in_flight();
+        }
         if let Some(timer) = &mut self.timer {
             timer.distrust();
         }
