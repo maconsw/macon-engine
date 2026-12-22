@@ -121,6 +121,9 @@ impl FrameTimer {
         }
         let queries = MAX_TIMED_PASSES * 2;
         let bytes = u64::from(queries) * TIMESTAMP_BYTES;
+        #[cfg(test)]
+        let queries =
+            super::frame_fault::query_count(super::frame_fault::Stage::FrameTimer, device, queries);
         let sets = (0..FRAME_TIMER_SETS)
             .map(|_| QuerySlot {
                 query_set: device.create_query_set(&wgpu::QuerySetDescriptor {

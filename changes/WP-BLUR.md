@@ -15,11 +15,13 @@ vào chữ của PR đó.
 ca lỗi X2 mà WP-LAYER đã hoãn), `Effect::Blur{σ}` và `Effect::DropShadow` trên lớp, biên (`effect_chain_bounds`), cache
 (chỉ phần không đổi khoá), damage. **Không** `Backdrop`, **không** Glass.
 
-**Trạng thái: kế hoạch, mọi câu hỏi 8.2 đã quyết (Q-B3, Q-B7, Q-B11, Q-B15 chủ dự án 2026-12-20; Q-B1, Q-B2, Q-B4–Q-B6,
-Q-B8–Q-B10, Q-B12–Q-B14 PM quyết 2026-12-20 theo khuyến nghị); chưa có mã sản phẩm.** Điều kiện bắt đầu implementation:
-5.1; giao việc: 5.2. WP-LAYER mới có mã tới `L-b2` (PR #183, #185); các bước khác của nó là kế hoạch, nên mọi phụ thuộc
+**Trạng thái (2026-12-22): đang triển khai; mọi câu hỏi 8.2 đã quyết (Q-B3, Q-B7, Q-B11, Q-B15 chủ dự án 2026-12-20; Q-B1, Q-B2, Q-B4–Q-B6,
+Q-B8–Q-B10, Q-B12–Q-B14 PM quyết 2026-12-20 theo khuyến nghị).
+Mã đã merge (2026-12-22): bl1 (PR #200, tham chiếu CPU, chỉ test), bl2 (PR #198, hàm thuần, `blur_plan` chưa nối vào bộ
+vẽ); chưa có API `Effect`, chưa vẽ blur.** Điều kiện bắt đầu implementation:
+5.1; giao việc: 5.2. Khi viết kế hoạch, WP-LAYER mới có mã tới `L-b2` (PR #183, #185); các bước khác của nó là kế hoạch, nên mọi phụ thuộc
 ở đây là vào **bước kế hoạch** của WP-LAYER, ghi `L-b0`..`L-b13` (`changes/WP-LAYER.md` mục 5); bước của kế hoạch này
-ghi `bl0`..`bl14`. Chưa chạy cargo nào cho kế hoạch này (chỉ tài liệu).
+ghi `bl0`..`bl14`. Khi viết kế hoạch chưa chạy cargo nào (chỉ tài liệu).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã ở `da2aff4`, chưa chạy. "tính" = số học tay hoặc `fractions.Fraction`. "mô
 hình" = Python cục bộ, `f64`/numpy, lệnh nguyên văn ở phụ lục A (không ghi tệp vào repo). "chưa đo: cần home1" = bước ghi
@@ -83,7 +85,7 @@ trong 2.3. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run` (n�
 | C-B16 | ADR 0019 QĐ-6 (`0019:196`) "dịch `offset`" | `offset` lẻ pixel (không làm tròn, QĐ-1) dịch một ảnh rời rạc: ADR không nói cách lấy mẫu | Lấy mẫu song tuyến tâm pixel tại `p − offset` (3.7 `Merge`). Lề của ADR (`⌈r ∓ dx⌉⁺`) phủ đúng vết đó ở mọi bậc (A.1 (3): 9.768 tổ hợp, 0 vi phạm) |
 | C-B17 | ADR 0019 QĐ-1, 4.2 (bỏ bóng khi alpha màu 0); QĐ-6 không nói cho `DropShadow` | `DropShadow` màu alpha 0 không đổi ảnh nhưng vẫn có lề nếu tính | Q-B8: "chuỗi hiệu dụng" bỏ `Blur` có `σ_px < SIGMA_IDENTITY_PX` (ADR có sẵn) **và** `DropShadow` alpha `<= 0` (cùng quy tắc 1 của `BoxShadow` như mã cài: `alpha <= 0`, `gpu/shadow.rs:204`; NaN không tới được đây, C-B22), cả ảnh, biên, bộ đếm; chuỗi hiệu dụng rỗng thì lớp theo D-L nguyên văn (làm phẳng được) |
 | C-B18 | `graphics/effect.rs:17-26` `SIGMA_IDENTITY_PX = 0,25` "WP-BLUR có thể đổi", ADR "chốt ở WP-BLUR bằng golden" | Bước nhảy của `Blur` ở ngưỡng (tính, A.4 (1) và tính tay): nhân `K = ⌈4 × 0,25⌉ = 1`, trọng số cạnh `3,3524e-4`, đổi pixel mép tối đa 1 mã (trắng trên đen: 0 → 1; đen trên trắng: 0 → 1) | Giữ 0,25 px. `bl5` kiểm trên GPU (`blur_identity_threshold_jump`) |
-| C-B19 | WP-LAYER `L-b0`..`L-b13`: lúc viết bản đầu chưa có mã; nay chỉ `L-b2` có mã (`display_list/layer.rs`, `Error::InvalidEffect`; PR #183, #185) | Mọi tên hàm, móc và test của WP-LAYER trích ở đây (trừ phần của `L-b2`) là **kế hoạch**; WP-LAYER đổi khi cài thì kế hoạch này phải đối chiếu lại | Rủi ro R-B1; mỗi bước `bl*` bắt đầu bằng đối chiếu tên với mã đã merge (5.1) |
+| C-B19 | WP-LAYER `L-b0`..`L-b13`: lúc viết bản đầu chưa có mã; khi cập nhật bản đó chỉ `L-b2` có mã (`display_list/layer.rs`, `Error::InvalidEffect`; PR #183, #185); nay `L-b1`..`L-b3` đã merge (`changes/WP-LAYER.md`) | Mọi tên hàm, móc và test của WP-LAYER trích ở đây (trừ phần của `L-b2`) là **kế hoạch**; WP-LAYER đổi khi cài thì kế hoạch này phải đối chiếu lại | Rủi ro R-B1; mỗi bước `bl*` bắt đầu bằng đối chiếu tên với mã đã merge (5.1) |
 | C-B20 | `ENGINE-FX-PLAN.md:141` ước lượng 3 (2,5–5) V | Kế hoạch có 15 bước (`bl0`–`bl14`): 2 S, 10 M, 3 L (mục 5), và bám nhịp WP-LAYER | Q-B12 (PM quyết 2026-12-20 theo khuyến nghị): PM xem lại sau `bl0` |
 | C-B21 | ADR 0015 hàng "Buffer vẽ của khung" (`0015:137`: đếm bằng `Demand::instance`); ADR 0019 không nói buffer tham số của pass hiệu ứng | Mỗi pass hiệu ứng cần một ô uniform 624 B, stride 768 B ở `Limits::default()` (3.7). Bản đầu kế hoạch đặt ô cách đúng `min_uniform_buffer_offset_alignment` (256 B): ô chồng nhau (Codex blurplan r1). Số pass của khung không có trần: bỏ byte uniform khỏi ngân sách thì khung nhiều lớp nhỏ vượt ngân sách (A.7 (7)) | Bố trí U-B (3.7): stride = `roundUp(alignment, SIZE)`, khối theo `max_buffer_size` như buffer instance; byte uniform vào `kiểm` qua `Demand::instance` (3.6); test `uniform_slots_do_not_overlap` và ba test GPU ở `bl5`, `effect_ladder_counts_uniform_bytes` ở `bl4`; đột biến PB-27, PB-28 |
 | C-B22 | ADR 0019 QĐ-9 bảng 1 (`0019:260`: số không hữu hạn trong tham số ⇒ kẹp, không lỗi; danh sách σ, offset, spread, opacity, amount, ior, "…", không nêu màu); 4.2 (`BoxShadow` giữ màu); `Color` derive `PartialEq`, trường `f32` công khai (`geometry.rs:59-71`) | Màu không có giá trị trung tính để kẹp. `DropShadow` giữ màu NaN thì `==` của lớp sai với chính bản sao (NaN ở **bất kỳ** kênh, kể cả alpha mà bản trước coi là bước đồng nhất): lớp "đổi" mỗi khung, DM1 thành DM2 (Codex blurplan r2). `±∞` không làm hỏng `==` nhưng cho NaN trong shader (nhân premultiplied, `(1 − a)`). Tiền lệ trong mã: `StopTable::new` từ chối màu stop không hữu hạn (`graphics/gradient.rs:103`, `InvalidGradient`); WP-LAYER từ chối rect hình không hữu hạn (`InvalidEffect`, ADR `0019:266`); cả hai ở hàm dựng trả `Result` | Q-B15 (chủ dự án 2026-12-20: duyệt (a)): `with_effects` (trả `Result`, cửa duy nhất vào danh sách riêng tư) trả `InvalidEffect` khi một `DropShadow` có kênh màu NaN hoặc `±∞`; `DropShadow::new`/`css` (trả `Self`) giữ màu như `BoxShadow`. σ, offset vẫn kẹp (ADR). Kênh hữu hạn giữ nguyên bit; alpha `<= 0` (gồm `−0,0`, âm) ⇒ bước đồng nhất như `plan_shadow` (`gpu/shadow.rs:204`). Bất biến I-B14; test 3.1; đột biến PB-29, PB-30. Quyết định khác chữ ADR QĐ-9 bảng 1 ("kẹp, không lỗi"): ADR cập nhật ở PR riêng `docs/adr-blur-decisions` (sửa 11); `bl3` không merge trước PR đó (5.1) |
@@ -692,7 +694,7 @@ gọi hàm nào của `gpu/`. Bốn phần:
   trong `1e-12`. Đây **không** phải Gaussian liên tục của pixel hộp (khác rõ ở σ < 1 px); Q4 đọc theo nghĩa rời rạc này
   (8.3).
 - **(b) Thuật toán:** đúng P-B ở `f64`: Down hộp, nhân `⌈4σ'⌉` chuẩn hoá (tính **lại** trong `blur_ref`, không dùng
-  `blur_plan::kernel_weights`; test so hai bản ≤ 1e-7 là `blur_ref_kernel_independent_matches_plan`, **chưa có ở `bl2`**: nó cần `blur_ref.rs` của `bl1` (PR #200) chưa merge; viết và chạy ngay sau khi `bl1` vào `main`, trước `bl3`, xem 11.1 ghi chú 4), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của
+  `blur_plan::kernel_weights`; test so hai bản ≤ 1e-7 là `blur_ref_kernel_independent_matches_plan`, **chưa có**: `bl1` (PR #200) đã merge nhưng test này chưa được viết; phải viết và chạy trước `bl3`, xem 11.1 ghi chú 4), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của
   3.5 (`M(q)` nhân vào từng texel ở bước đầu, trước trung bình, chập và nội suy; nguồn bóng là `α(src)`), đọc ngoài `T` = 0.
 - **(c) Khoảng:** như (b) nhưng mỗi lần ghi target 8 bit sinh `[lo, hi]` theo `EPS_Q` (mở rộng `layer_ref` của `L-b1`:
   dùng chung hàm lượng tử khoảng, một định nghĩa).
@@ -903,7 +905,7 @@ quả nếu không" giữ chữ lúc hỏi (trừ chỗ trỏ "N-10" của Q-B15
   rect bán kính 0 (tâm texel cách cạnh nguyên 0,5 px: `M` = 1 trong, 0 ngoài; điểm trên cạnh: 1/2) và sai số `ε_M` của
   `L-b5` không làm đổi mã 8 bit của pixel kỳ vọng bằng nền; `L-b5` chưa có mã.
 - Tên và móc WP-LAYER (`kiểm`, `DENY_LAYER_TARGETS`, `layer_budget_fallbacks`, `content_bounds`, `decide`, `EPS_Q`,
-  `L-b11` hạ tầng ngẫu nhiên): là kế hoạch, chưa có mã (C-B19; `main` mới có `L-b2`). Chỗ dự trữ `effects` của `L-b2` có
+  `L-b11` hạ tầng ngẫu nhiên): là kế hoạch, chưa có mã (C-B19; lúc đó `main` mới có `L-b2`). Chỗ dự trữ `effects` của `L-b2` có
   trên `main` (`display_list/layer.rs`: `Option<Arc<[EffectSlot]>>`); kiểu lưu của `bl3` (3.1) chưa đối chiếu với nó
   (`bl0`).
 - Giới hạn hiệu lực bằng `Limits::default()`: suy ra từ mã (2.1), chưa in `device.limits()` trên llvmpipe home1 và adapter
@@ -1064,7 +1066,7 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
    `±2^14` px) tính tích trong `f64`, kẹp, rồi đổi `f32` một lần: biên và bước vẽ (bl6) phải dùng **cùng** giá trị
    `f32` này, vì `⌈r ∓ dx⌉` tính trên tích chính xác có thể nhỏ hơn 1 so với trên `dx` đã làm tròn `f32` mà GPU dùng.
 4. **`blur_ref_kernel_independent_matches_plan`** (hàng `bl1`, "chạy ở `bl2`") chưa chạy: `graphics/blur_ref.rs` chưa
-   có (bl1 chưa merge). Test đó thuộc PR merge sau trong hai PR `bl1`, `bl2`. Thay thế tạm trong `bl2`:
+   có (khi viết ghi chú này bl1 chưa merge; 2026-12-22: bl1 đã merge, test vẫn chưa viết, phải viết trước bl3). Test đó thuộc PR merge sau trong hai PR `bl1`, `bl2`. Thay thế tạm trong `bl2`:
    `blur_kernel_weights_sum_symmetric` so tỉ số `w_j / w_0` với `exp(−j²/(2σ'²))` tính độc lập và phương sai nhân.
 5. **A.1 (3) bằng PRNG Rust.** `dropshadow_insets_cover_footprint` dùng xorshift64* seed cố định (không chép được
    `random.Random` của Python), scale 1, 2, 4 với tham số chọn để σ px `n/16`, offset px `m/8` chính xác; số tổ hợp khác
