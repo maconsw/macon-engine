@@ -505,7 +505,9 @@ fn build_error(errors: &ScopeErrors, uncaptured: u64, lost: Option<&str>) -> Opt
 
 /// Sau error scope của khung (`scope_failed`: scope báo lỗi): đích trung gian `PostMultiplied` tạo trong scope lỗi bị thả
 /// (`PostMultipliedOutput::settle`), và attachment nhiều mẫu vừa tạo trong scope lỗi bị thả rồi vài khung vẽ 1 mẫu
-/// (`Gpu::finish_attachments`, như offscreen). `Renderer::render` và test của đường cửa sổ cùng gọi hàm này.
+/// (`Gpu::finish_attachments`, như offscreen). Mọi tài nguyên khác sống qua khung có thể hỏng cũng bị bỏ
+/// (`Gpu::distrust_frame_resources`), nếu không các khung sau dùng lại chúng và lỗi mãi. Khung phải đã submit hoặc chưa
+/// mở. `Renderer::render` và test của đường cửa sổ cùng gọi hàm này.
 pub(super) fn settle_frame(
     gpu: &mut Gpu,
     post: Option<&mut PostMultipliedOutput>,
@@ -515,6 +517,9 @@ pub(super) fn settle_frame(
         post.settle(scope_failed, &mut gpu.acct);
     }
     gpu.finish_attachments(scope_failed);
+    if scope_failed {
+        gpu.distrust_frame_resources();
+    }
 }
 
 /// Khung đã vẽ xong nhưng chưa present.
