@@ -446,7 +446,10 @@ class Interner:
         return full and self.reset_forces_full
 
     def get(self, kept):
-        return self.ids.setdefault(kept, len(self.ids) + 1) if kept else 0
+        if not kept:
+            return 0
+        key = b"".join(struct.pack("<5f", *s) for s in kept)  # bit f32: -0 khác +0, như mục 3.5
+        return self.ids.setdefault(key, len(self.ids) + 1)
 
 
 def squared(groups):
@@ -574,10 +577,18 @@ def check_interner():
             log.append((full, len(table.ids)))
         return log
 
+    table = Interner()
+    plus, minus = (((z, 0.0, 10.0, 10.0, 2.0),) for z in (0.0, -0.0))
+    ids = [table.get(s) for s in (plus, minus, plus)]
+    need(ids == [1, 2, 1], f"+0 và -0 phải là hai tập: {ids}")
+
+    def one(i):
+        return ((float(i), 0.0, 10.0, 10.0, 2.0),)
+
     # Khung đầu 1 tập; các khung sau thêm dần tới 1.023; rồi thêm hai mục trong một khung; rồi hai khung một tập.
-    grow = play([[(0,)], [(i,) for i in range(1, 1023)], [(2000,), (2001,)], [(0,)], [(0,)]])
+    grow = play([[one(0)], [one(i) for i in range(1, 1023)], [one(2000), one(2001)], [one(0)], [one(0)]])
     need(grow == [(False, 1), (False, 1023), (False, 1025), (True, 1), (False, 1)], f"ngưỡng bảng sai: {grow}")
-    static = [[(i,) for i in range(1100)]] * 10
+    static = [[one(i) for i in range(1100)]] * 10
     resets = sum(full for full, _ in play(static))
     fixed = sum(full for full, _ in play(static, adaptive=False))
     need(resets == 0, f"cảnh tĩnh 1.100 tập xoá bảng {resets} lần")

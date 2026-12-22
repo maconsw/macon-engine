@@ -86,7 +86,8 @@ MUTANTS = [
     ("thiết kế chỉ so hình trong cùng", "damage", 'def stale(frames, identity="tập"', 'def stale(frames, identity="cuối"', "ca lồng cố định để ảnh cũ"),
     ("thiết kế xoá bảng mà không vẽ toàn khung", "damage", "reset_forces_full=True", "reset_forces_full=False", "ca xoá bảng cố định để ảnh cũ"),
     ("đột biến damage bị vô hiệu", "damage", '"cuối": kept[-1:]', '"cuối": kept', "sống"),
-    ("xoá bảng giữa khung", "bảng", "return self.ids.setdefault(kept,", "len(self.ids) >= self.limit and self.ids.clear()\n        return self.ids.setdefault(kept,", "trùng số"),
+    ("xoá bảng giữa khung", "bảng", "return self.ids.setdefault(key,", "len(self.ids) >= self.limit and self.ids.clear()\n        return self.ids.setdefault(key,", "trùng số"),
+    ("danh tính tập theo giá trị, không theo bit", "bảng", 'b"".join(struct.pack("<5f", *s) for s in kept)', "kept", "+0 và -0"),
     ("ngưỡng cố định", "bảng", "adaptive=True", "adaptive=False", "cảnh tĩnh"),
     ("ngưỡng lệch một", "bảng", "len(self.ids) >= self.limit or", "len(self.ids) > self.limit + 1 or", "ngưỡng bảng sai"),
 ]

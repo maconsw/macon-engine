@@ -213,7 +213,10 @@ Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của 
 - Số sống qua khung, vì nhánh dùng lại giữ `Child` của khung cũ.
 - **Ngưỡng của bảng chỉ xét ở đầu khung**, không phải giới hạn cứng. Đầu khung mà bảng có từ `ngưỡng` mục trở lên thì xoá bảng, bỏ
   bản ghi khung trước và vẽ toàn khung. Trong khung, bảng được vượt ngưỡng: xoá giữa khung sẽ cho hai tập khác nhau cùng một số.
-- `ngưỡng = max(1.024, 2 × số mục sau khung gần nhất dựng bảng từ rỗng)` (1.024 là đề xuất). Nếu cố định 1.024, một cảnh tĩnh có
+- Số là `u32`, bắt đầu từ 1. Hết số (bảng đã có `u32::MAX` mục) mà gặp tập mới thì không xoá giữa khung và không dùng lại số:
+  nhóm đó lùi về scissor như thiếu ngân sách (3.3: `over_budget`, `drop_mark`). Ngưỡng kẹp ở `u32::MAX`, nên đầu khung sau xoá
+  bảng. Cỡ bảng không tới được mức này trên máy thật; quy định để mã không tràn hay quay vòng.
+- `ngưỡng = min(max(1.024, 2 × số mục sau khung gần nhất dựng bảng từ rỗng), u32::MAX)`, phép nhân bão hoà (1.024 là đề xuất). Nếu cố định 1.024, một cảnh tĩnh có
   hơn 1.024 tập sẽ vẽ toàn khung ở mọi khung.
 - Lệnh rời không cần sửa: `loose_eq` (`damage.rs:892`) đã so `ClipShape`.
 
@@ -311,7 +314,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | T02 | `rounded_clip_outer_box_covers_the_mask` | c1 | CPU | V5 ở bốn scale, hình ngẫu nhiên và các ca biên `f32` của mô hình: `f64` cho 0, `f32` cho dưới 1/64 ở mọi pixel ngoài hộp. `x = 10`, `w = 1,0000001192092896`: hộp tới 12, không phải 11 |
 | T03 | `redundant_rounded_clips_are_dropped_exactly` | c1 | CPU | clip bị bỏ thì `M == 1` (`f32`) ở mọi pixel của scissor; tập rỗng cho `NONE`. `(0,0,10,10)` bán kính 0, scissor trùng hình: `NONE`, 0 bản ghi, scissor bằng của `Rect`; lệch lưới 0,25 px, bán kính 2, hoặc `x = 10`, `w = 1,0000001192092896` (cạnh phải `f32` là 11) thì còn một bản ghi; `x = 0,8` dp ở 1,25x thì trên lưới |
 | T04 | `clip_sets_split_and_merge_batches` | c1 | CPU | cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp |
-| T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | khung đầu 1 tập (ngưỡng 1.024); khung N từ 1.023 lên 1.025 mục: không xoá, damage bình thường; đầu khung N+1: xoá, vẽ toàn khung; khung N+2 trở lại bình thường. Cảnh tĩnh 1.100 tập: không khung nào sau khung đầu phải vẽ toàn khung |
+| T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | khung đầu 1 tập (ngưỡng 1.024); khung N từ 1.023 lên 1.025 mục: không xoá, damage bình thường; đầu khung N+1: xoá, vẽ toàn khung; khung N+2 trở lại bình thường. Cảnh tĩnh 1.100 tập: không khung nào sau khung đầu phải vẽ toàn khung. Tập chỉ khác `+0`/`-0` có hai số. Hàm thuần cấp số và tính ngưỡng ở biên: bảng `u32::MAX − 1` mục cấp được `u32::MAX`, bảng `u32::MAX` mục thì không cấp; `2 × 2^31` cho ngưỡng `u32::MAX` |
 | T06 | `clipped_sources_replace_exactly_one_entry` | c2 | CPU | mọi shader, `\n` và `\r\n`; hàm khoảng cách giống `rect.wgsl` |
 | T07 | `rounded_clip_rejects_bad_shapes_and_depth` | c2 | CPU | `rounded_rect` không panic với `w = -2`, `w = 0`, `w = h = NaN`, cạnh vô cực; sau đó `ClipGroup::new` lỗi như rect NaN hoặc cạnh ≤ 0. Bán kính NaN, âm thành 0, `+∞` thành nửa cạnh ngắn; tầng 4 được, tầng 5 lỗi, kể cả khi xuyên `Segment` |
 | T08 | `lists_without_rounded_clips_are_unchanged` | c2 | GPU | V7: A/B 0 byte lệch, bộ đếm bằng nhau, 0 pipeline có clip |
@@ -345,6 +348,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Danh tính damage chỉ theo hộp | T13 |
 | Xoá bảng mà không vẽ toàn khung | T05 |
 | Bỏ một trong ba giới hạn buffer ở 3.4 | T18 |
+| Cấp số tràn hoặc ngưỡng quay vòng | T05 |
 | `rounded_rect` dùng `f32::clamp` | T07 |
 | Một pipeline quên biến thể có clip | T10 |
 | Viewport con thừa kế clip ngoài | T10, T15 |
