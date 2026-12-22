@@ -5733,6 +5733,20 @@
           "path": "src/graphics/blur_ref/tests.rs"
         },
         {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Tham chiếu CPU của clip bo góc (WP-CLIP c0, `changes/WP-CLIP.md` 3.2, 3.3; chỉ test, không thuộc API, không gọi mã vẽ của engine).",
+          "doc_items": [],
+          "path": "src/graphics/clip_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của tham chiếu CPU clip bo góc: ca tính tay (T01) và golden `clip_*.png`.",
+          "doc_items": [],
+          "path": "src/graphics/clip_ref/tests.rs"
+        },
+        {
           "class": "production",
           "declared": true,
           "doc": "Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`).",
@@ -6365,7 +6379,7 @@
             "tests": 20
           }
         ],
-        "unit": 243
+        "unit": 246
       },
       "used_by": [
         "display_list",
@@ -7775,35 +7789,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 471,
+          "line": 475,
           "methods": [
             {
               "class": "production",
-              "line": 472,
+              "line": 476,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 502,
+              "line": 506,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 513,
+              "line": 517,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 521,
+              "line": 525,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 532,
+              "line": 536,
               "name": "window_event",
               "vis": ""
             }
@@ -7844,7 +7858,7 @@
             "tests": 8
           }
         ],
-        "unit": 85
+        "unit": 87
       },
       "used_by": [],
       "visibility": "pub"
@@ -9717,65 +9731,71 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 48,
+          "line": 50,
           "methods": [
             {
               "class": "production",
-              "line": 51,
+              "line": 53,
               "name": "apply",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 71,
+              "line": 74,
               "name": "admit_redraw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 78,
-              "name": "is_continuous",
-              "vis": "pub(crate)"
-            },
-            {
-              "class": "production",
               "line": 82,
-              "name": "wants_continuous_frame",
+              "name": "has_exited",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
               "line": 86,
+              "name": "is_continuous",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 90,
+              "name": "wants_continuous_frame",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 94,
               "name": "set_surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 92,
+              "line": 100,
               "name": "set_occluded",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 103,
+              "line": 111,
               "name": "set_minimized",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 118,
+              "line": 126,
               "name": "memory_pressure",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 131,
+              "line": 139,
               "name": "hidden_wakeup",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 167,
+              "line": 175,
               "name": "sync_hidden",
               "vis": "pub(crate)"
             }
@@ -11589,7 +11609,7 @@
       ]
     }
   ],
-  "src_tests": 1365,
+  "src_tests": 1370,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
