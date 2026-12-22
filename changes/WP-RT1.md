@@ -8,8 +8,8 @@ dòng WP-RT1 mục 4.2; `changes/E-D3.md`, `changes/WP-GRAD.md`, `changes/WP-SHA
 
 **Trạng thái: RT1-a đã cài (mục 10: phần CPU thuần `gpu/plan.rs`, `gpu/targets/book.rs`, mô hình tham chiếu, kit
 đột biến), đã sửa theo Codex review r1 của RT1-a (10.8). RT1-b đã làm b1–b9 (mục 11: viewport và `R` chạy qua kế
-hoạch, một submit mỗi khung, chính sách rảnh của ADR) và đã sửa theo Codex review rt1b-r1/rt1b-r2main (11.19); chờ
-merge (PR #136).** Các mục 0–9 dưới đây là kế hoạch viết TRƯỚC khi cài; chỗ bản cài khác kế hoạch ghi ở mục 10–11. Kế hoạch đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Test đo hiện trạng
+hoạch, một submit mỗi khung, chính sách rảnh của ADR) và đã sửa theo Codex review rt1b-r1/rt1b-r2main (11.19). Đã
+merge: RT1-a PR #135, RT1-b PR #136.** Các mục 0–9 dưới đây là kế hoạch viết TRƯỚC khi cài; chỗ bản cài khác kế hoạch ghi ở mục 10–11. Kế hoạch đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Test đo hiện trạng
 `tests/offscreen/rt1_baseline.rs` giữ nguyên (mọi test `#[ignore]`, chỉ in dòng `MEASURED`, không khẳng định hành vi).
 Số ghi "đo" có nguồn ở mục 2.3. Số ghi "suy ra từ mã" chưa được đo; số ghi "mô hình" là giá trị mô hình tham chiếu
 của kế hoạch này sẽ cho, chưa chạy.

@@ -666,25 +666,25 @@ impl Gpu {
         }
     }
 
-    /// Kết cục của lần thử đối với `R` (`scope_error`: error scope của lần thử báo lỗi; lỗi ở lần thử vừa
+    /// Kết cục của lần thử đối với `R` (`failed`: lần thử gặp lỗi GPU, từ error scope hoặc mất device; lỗi ở lần thử vừa
     /// cấp `R` là lỗi cấp `R`), rồi trả nợ hạn mức của `R` (3.8, D-1: pin đã nhả, `R` vượt hạn mức thì bị bỏ,
     /// khung sau vẽ thẳng), rồi trạng thái và byte của `R` sau đó, cho `FrameStats`.
-    pub(crate) fn finish_scene(&mut self, scope_error: bool) -> (SceneTargetState, u64) {
+    pub(crate) fn finish_scene(&mut self, failed: bool) -> (SceneTargetState, u64) {
         let (retained, pool) = self.scene_pool();
-        retained.end_attempt(scope_error, pool);
+        retained.end_attempt(failed, pool);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
         (self.retained.state(), self.targets.scene_bytes())
     }
 
-    /// Kết cục của lần thử đối với attachment nhiều mẫu (`scope_error`: error scope của lần thử báo lỗi). Lần thử vừa TẠO
-    /// attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
+    /// Kết cục của lần thử đối với attachment nhiều mẫu (`failed`: lần thử gặp lỗi GPU, từ error scope hoặc, ở offscreen,
+    /// mất device). Lần thử vừa TẠO attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
     /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó (trước khi biết lỗi) được giữ: chúng không
     /// gắn với texture attachment nào và được dùng lại ở lần thử lại (đã kiểm với cờ lỗi tiêm,
     /// `OffscreenRenderer::force_scope_error`; với lỗi GPU thật thì chưa kiểm). `Off` không tạo attachment: không làm gì.
-    pub(crate) fn finish_attachments(&mut self, scope_error: bool) {
+    pub(crate) fn finish_attachments(&mut self, failed: bool) {
         let budget = self.budget_key();
-        if self.attachment_retry.end_attempt(scope_error, budget) {
+        if self.attachment_retry.end_attempt(failed, budget) {
             self.release_idle_attachments();
         }
     }

@@ -1,0 +1,131 @@
+# cây: stage.sh 43b3039 <đích> fault
+# lệnh (home1): MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked window_fault_tests -- --test-threads=1 --nocapture
+# mã thoát: dòng REMOTE_EXIT cuối tệp
+
+warning: unused workspace dependency `macon-engine`
+  --> Cargo.toml:12:1
+   |
+12 | macon-engine = { path = "crates/macon-engine" }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `macon-engine`
+warning: workspace (manifest) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 57.27s
+     Running unittests src/lib.rs (target/debug/build/macon-engine/fe78108f0082b82d/out/macon_engine-fe78108f0082b82d)
+
+running 5 tests
+test gpu::window_fault_tests::a_broken_color_atlas_does_not_poison_later_frames ...   adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung 0: Success { presented: true }
+  khung 1: Success { presented: true }
+  khung 2: Success { presented: true }
+  khung 3: Success { presented: true }
+  khung 4: Success { presented: true }
+  khung 5: Success { presented: true }
+  khung 6: Success { presented: true }
+tiêm ColorAtlas:
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung 0: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'color glyph atlas'\n    Texture descriptor mip level count 0 is invalid, maximum allowed is 11\n"))
+  khung 1: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a set_bind_group command\n      BindGroup with 'color glyph atlas' label is invalid\n"))
+  khung 2: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a set_bind_group command\n      BindGroup with 'color glyph atlas' label is invalid\n"))
+  khung 3: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a set_bind_group command\n      BindGroup with 'color glyph atlas' label is invalid\n"))
+  khung 4: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a set_bind_group command\n      BindGroup with 'color glyph atlas' label is invalid\n"))
+  khung 5: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a set_bind_group command\n      BindGroup with 'color glyph atlas' label is invalid\n"))
+  khung 6: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a set_bind_group command\n      BindGroup with 'color glyph atlas' label is invalid\n"))
+
+thread 'gpu::window_fault_tests::a_broken_color_atlas_does_not_poison_later_frames' (934516) panicked at crates/macon-engine/src/gpu/window_fault_tests.rs:97:5:
+assertion `left == right` failed: W-2 atlas màu: 6/6 khung SAU khung lỗi vẫn lỗi
+  left: 6
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test gpu::window_fault_tests::a_broken_frame_timer_does_not_poison_later_frames ...   adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung 0: Success { presented: true }
+  khung 1: Success { presented: true }
+  khung 2: Success { presented: true }
+  khung 3: Success { presented: true }
+  khung 4: Success { presented: true }
+  khung 5: Success { presented: true }
+  khung 6: Success { presented: true }
+tiêm FrameTimer:
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  ngoài scope: Validation Error |  | Caused by: |   In Device::create_query_set, label = 'frame timer'
+  ngoài scope: Validation Error |  | Caused by: |   In Device::create_query_set, label = 'frame timer'
+  ngoài scope: Validation Error |  | Caused by: |   In Device::create_query_set, label = 'frame timer'
+  khung 0: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      QuerySet with 'frame timer' label is invalid\n"))
+  khung 1: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      QuerySet with 'frame timer' label is invalid\n"))
+  khung 2: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      QuerySet with 'frame timer' label is invalid\n"))
+  khung 3: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      QuerySet with 'frame timer' label is invalid\n"))
+  khung 4: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      QuerySet with 'frame timer' label is invalid\n"))
+  khung 5: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      QuerySet with 'frame timer' label is invalid\n"))
+  khung 6: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      QuerySet with 'frame timer' label is invalid\n"))
+FAILED
+test gpu::window_fault_tests::a_broken_viewport_target_does_not_poison_later_frames ...
+thread 'gpu::window_fault_tests::a_broken_frame_timer_does_not_poison_later_frames' (934738) panicked at crates/macon-engine/src/gpu/window_fault_tests.rs:97:5:
+assertion `left == right` failed: W-3 timer: 6/6 khung SAU khung lỗi vẫn lỗi
+  left: 6
+ right: 0
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung 0: Success { presented: true }
+  khung 1: Success { presented: true }
+  khung 2: Success { presented: true }
+  khung 3: Success { presented: true }
+  khung 4: Success { presented: true }
+  khung 5: Success { presented: true }
+  khung 6: Success { presented: true }
+tiêm Viewport:
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung 0: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'viewport'\n    Texture descriptor mip level count 0 is invalid, maximum allowed is 6\n"))
+  khung 1: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      TextureView with '' label is invalid\n"))
+  khung 2: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      TextureView with '' label is invalid\n"))
+  khung 3: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      TextureView with '' label is invalid\n"))
+  khung 4: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      TextureView with '' label is invalid\n"))
+  khung 5: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      TextureView with '' label is invalid\n"))
+  khung 6: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    In a pass parameter\n      TextureView with '' label is invalid\n"))
+FAILED
+test gpu::window_fault_tests::glyphs_uploaded_in_a_rejected_frame_are_drawn_later ...
+thread 'gpu::window_fault_tests::a_broken_viewport_target_does_not_poison_later_frames' (934961) panicked at crates/macon-engine/src/gpu/window_fault_tests.rs:97:5:
+assertion `left == right` failed: W-2 viewport: 6/6 khung SAU khung lỗi vẫn lỗi
+  left: 6
+ right: 0
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung 0: Success { presented: true }
+  khung 1: Success { presented: true }
+  khung 2: Success { presented: true }
+  khung 3: Success { presented: true }
+  khung 4: Success { presented: true }
+  khung 5: Success { presented: true }
+  khung 6: Success { presented: true }
+tiêm Submit:
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung 0: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In CommandEncoder::finish, label = 'frame'\n    Source and destination cannot be the same buffer\n"))
+  khung 1: Success { presented: true }
+  khung 2: Success { presented: true }
+  khung 3: Success { presented: true }
+  khung 4: Success { presented: true }
+  khung 5: Success { presented: true }
+  khung 6: Success { presented: true }
+ok
+test gpu::window_fault_tests::out_of_memory_is_reported_as_resource_exhausted ...   adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+  khung OOM: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'viewport'\n    Texture descriptor mip level count 0 is invalid, maximum allowed is 6\n"))
+
+thread 'gpu::window_fault_tests::out_of_memory_is_reported_as_resource_exhausted' (935204) panicked at crates/macon-engine/src/gpu/window_fault_tests.rs:190:5:
+assertion `left == right` failed: W-4
+  left: GpuError(Device("GPU validation error: Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'viewport'\n    Texture descriptor mip level count 0 is invalid, maximum allowed is 6\n"))
+ right: ResourceExhausted
+FAILED
+
+failures:
+
+failures:
+    gpu::window_fault_tests::a_broken_color_atlas_does_not_poison_later_frames
+    gpu::window_fault_tests::a_broken_frame_timer_does_not_poison_later_frames
+    gpu::window_fault_tests::a_broken_viewport_target_does_not_poison_later_frames
+    gpu::window_fault_tests::out_of_memory_is_reported_as_resource_exhausted
+
+test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 1320 filtered out; finished in 1.25s
+
+error: test failed, to rerun pass `-p macon-engine --lib`
+REMOTE_EXIT=101

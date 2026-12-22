@@ -275,6 +275,10 @@ impl Image {
 pub struct OffscreenRenderer {
     gpu: Serialized,
     adapter_name: String,
+    /// ADAPTER đã tạo device của bộ vẽ này có `TIMESTAMP_QUERY` không, dù device có xin nó hay không (chỉ test: ca timer
+    /// chỉ được bỏ qua vì adapter).
+    #[cfg(test)]
+    adapter_timestamps: bool,
     /// Id và `FrameStats` của các lần `render` công khai (mỗi lần gọi là một lần thử).
     profiler: FrameProfiler,
 }
@@ -299,6 +303,8 @@ impl OffscreenRenderer {
         if config.msaa != Msaa::Off {
             require_msaa(target_features(&adapter), &adapter_name, FORMAT)?;
         }
+        #[cfg(test)]
+        let adapter_timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         // Timestamp query chỉ để benchmark; xin nếu adapter có, không có thì vẫn chạy.
         let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -322,6 +328,8 @@ impl OffscreenRenderer {
         Ok(Self {
             gpu: Serialized(Some(gpu)),
             adapter_name,
+            #[cfg(test)]
+            adapter_timestamps,
             profiler: FrameProfiler::new(config.profile_level),
         })
     }
