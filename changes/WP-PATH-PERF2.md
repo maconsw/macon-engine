@@ -1263,8 +1263,9 @@ khỏi phần riêng của cây.
      Cherry-pick xung đột thì dừng, báo PM; không tự ghim lại lần nữa.
 - **Kit** `changes/WP-PATH-PERF2-ab/` (ngoài `crates/`, như probe b9; commit ở f0, trước mọi lượt A/B):
   - `path_ab.rs`: module `#[cfg(test)]` `offscreen::path_ab`, test `#[ignore]` `path_ab`. Chỉ dùng mục có ở **cả hai** cây:
-    `OffscreenRenderer::{new, render, last_frame_stats, set_budget, attach_memory, fit_memory}`,
-    `MemoryLedger::set_memory_pressure` (`memory/mod.rs:945`), `Diagnostics`, `ResourceBudget::default()`, `Msaa`;
+    `OffscreenRenderer::{new, render, last_frame_stats, set_budget}` (công khai), `OffscreenRenderer::{attach_memory,
+    fit_memory}` (`pub(crate)`, `offscreen.rs:339`, `:353`; module test nằm trong crate nên gọi được),
+    `MemoryLedger::set_memory_pressure` (công khai, `memory/mod.rs:945`), `Diagnostics`, `ResourceBudget::default()`, `Msaa`;
     cộng bốn hàm của module `hooks` dưới đây. Ghi ảnh (PNG) và một dòng JSON mỗi (cảnh, chế độ, scale, ngân sách,
     khung), các trường (sửa review r4: bản trước thiếu hai trường mà H5 so):
     - `scene`, `mode`, `scale`, `budget` (`full` hay `tight`), `frame`, `result` (`ok` hay tên biến thể `Error`);
@@ -1295,8 +1296,8 @@ khỏi phần riêng của cây.
     `resident_len`: 0, P', P' với P' = số path đứng riêng theo phân loại cuối; H1: P' = 0, fix8); ở B và A không kho: ba khung thường (cache CPU trúng từ khung 2);
   - khung 4 "sau thu hồi LRU": `hooks::evict_resident`, rồi `render`. A có kho: mục rảnh bị thu hồi, khung 4 là khung
     không thường trú (trúng cache CPU). B: thao tác tương ứng là **không làm gì** (không có kho), khung 4 là khung thường;
-  - khung 5 "sau áp lực": `set_memory_pressure(Hidden)`, `fit_memory`, `set_memory_pressure(Normal)`, rồi `render`. Cùng API
-    công khai ở hai cây: cả hai thả cache lưới CPU (và A thả kho, xoá lịch sử), khung 5 là khung trượt cache ở cả hai.
+  - khung 5 "sau áp lực": `set_memory_pressure(Hidden)`, `fit_memory`, `set_memory_pressure(Normal)`, rồi `render`. Cùng lời gọi
+    ở hai cây (`fit_memory` là `pub(crate)`, không phải API công khai): cả hai thả cache lưới CPU (và A thả kho, xoá lịch sử), khung 5 là khung trượt cache ở cả hai.
   So ảnh A với B **cùng (cảnh, chế độ, scale, khung)**. Thao tác khác nhau giữa hai cây chỉ là `hooks::evict_resident`,
   mà ở B là no-op, nên mọi khác biệt ảnh là của mã sản phẩm.
 - **Cảnh**: 6 ô `path_*` × 4 scale × {`Off`, `X4`, `Auto`}; ô paint (#9–#11), alpha (#12), cực trị (#13); 500 ca đầu của bộ
