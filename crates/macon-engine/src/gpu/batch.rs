@@ -4,6 +4,8 @@
 #[cfg(test)]
 use crate::resource::BYTES_PER_QUAD;
 
+use crate::graphics::texture::{ImageSampling, TextureHandle};
+
 use super::clip::PixelRect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,19 @@ pub(super) enum BatchKind {
     /// Lưới path (pipeline `path`, WP-PATH): `count` là số **chỉ số** (không phải instance), `first` là chỉ số đầu
     /// trong buffer chỉ số của lớp; vẽ bằng `draw_indexed`.
     Path,
+    /// Quad ảnh (instance 64 B của `gpu/image.rs`). Mang texture và cách lấy mẫu, nên phép so `kind` trong
+    /// [`BatchPlan::push`] chỉ gộp ảnh với lượt ngay trước khi cả hai trùng (WP-IMG, B1).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "WP-IMG i1: `Primitive::Image` dựng lượt này từ i2, bước gỡ dòng này"
+        )
+    )]
+    Image {
+        texture: TextureHandle,
+        sampling: ImageSampling,
+    },
 }
 
 /// Một lượt vẽ liên tiếp cùng loại và cùng vùng clip: `count` instance bắt đầu từ `first` trong
@@ -45,6 +60,7 @@ pub(super) struct BatchPlan {
     color_glyphs: u32,
     viewports: u32,
     path_indices: u32,
+    images: u32,
 }
 
 impl BatchPlan {
@@ -65,6 +81,7 @@ impl BatchPlan {
             BatchKind::ColorGlyph => &mut self.color_glyphs,
             BatchKind::Viewport => &mut self.viewports,
             BatchKind::Path => &mut self.path_indices,
+            BatchKind::Image { .. } => &mut self.images,
         };
         let first = *total;
         *total += count;
@@ -254,5 +271,57 @@ mod tests {
         plan.push(BatchKind::Viewport, 1, FULL);
         assert_eq!(plan.batches.len(), 2);
         assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
+    }
+
+    /// B1: mọi dãy tới 4 lệnh trên 10 khoá, so với phép nhóm hiển nhiên (`check_batches` của
+    /// `changes/WP-IMG-model/model.py`).
+    #[test]
+    fn image_batches_merge_only_equal_neighbours() {
+        let inner = PixelRect::new(10, 10, 20, 20);
+        let mut keys = vec![(BatchKind::Rect, FULL), (BatchKind::Viewport, FULL)];
+        for texture in [TextureHandle::fake(0), TextureHandle::fake(1)] {
+            for sampling in [ImageSampling::Linear, ImageSampling::Nearest] {
+                for scissor in [FULL, inner] {
+                    keys.push((BatchKind::Image { texture, sampling }, scissor));
+                }
+            }
+        }
+        // Loại của lệnh: mỗi loại có buffer instance, tức dãy chỉ số, riêng.
+        let class = |kind: BatchKind| std::mem::discriminant(&kind);
+        let mut sequences = 0;
+        for len in 0..=4_u32 {
+            for code in 0..keys.len().pow(len) {
+                let commands: Vec<_> = (0..len)
+                    .map(|i| keys[code / keys.len().pow(i) % keys.len()])
+                    .collect();
+                let mut plan = BatchPlan::default();
+                for &(kind, scissor) in &commands {
+                    plan.push(kind, 1, scissor);
+                }
+                // Trải các lượt ra từng instance: đúng dãy lệnh, và instance thứ mấy của loại đó.
+                let drawn: Vec<_> = plan
+                    .batches
+                    .iter()
+                    .flat_map(|b| (b.first..b.first + b.count).map(|i| (b.kind, b.scissor, i)))
+                    .collect();
+                let ordered: Vec<_> = commands
+                    .iter()
+                    .enumerate()
+                    .map(|(at, &(kind, scissor))| {
+                        let before = commands[..at].iter().filter(|c| class(c.0) == class(kind));
+                        (kind, scissor, before.count() as u32)
+                    })
+                    .collect();
+                assert_eq!(drawn, ordered);
+                let breaks = commands
+                    .windows(2)
+                    .filter(|w| w[0] != w[1] || w[0].0 == BatchKind::Viewport)
+                    .count();
+                let runs = breaks + usize::from(!commands.is_empty());
+                assert_eq!(plan.batches.len(), runs, "{commands:?}");
+                sequences += 1;
+            }
+        }
+        assert_eq!(sequences, 11_111);
     }
 }

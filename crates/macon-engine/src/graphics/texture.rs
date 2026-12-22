@@ -71,6 +71,18 @@ pub(crate) const BYTES_PER_TEXEL: u64 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureHandle(RawHandle);
 
+#[cfg(test)]
+impl TextureHandle {
+    /// Tay cầm giả cho test không cần kho texture.
+    pub(crate) const fn fake(index: u32) -> Self {
+        Self(RawHandle {
+            context: 0,
+            index,
+            generation: 0,
+        })
+    }
+}
+
 /// Trạng thái kết quả GPU của các thao tác đã được nhận trên một texture (tạo, cập nhật).
 ///
 /// Lời gọi tạo/cập nhật kiểm phần CPU (kích thước, ngân sách, tay cầm), rồi làm việc GPU đồng bộ và
@@ -123,6 +135,16 @@ pub(crate) struct PixelRegion {
     pub(crate) y: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
+}
+
+/// Cách lấy mẫu texture khi vẽ ảnh (ADR 0013 4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum ImageSampling {
+    /// Nội suy hai chiều giữa bốn texel gần nhất.
+    #[default]
+    Linear,
+    /// Lấy đúng một texel, không nội suy.
+    Nearest,
 }
 
 /// Số thao tác tối đa của **một** texture được chờ kết quả GPU cùng lúc. Đạt trần ⇒ cập nhật bị từ

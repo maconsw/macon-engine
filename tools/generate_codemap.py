@@ -152,7 +152,7 @@ FILE_GROUPS = {
     "gpu": (
         ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "lock", "scope")),
         ("Bề mặt cửa sổ và kết quả khung", ("surface", "recovery", "frame", "unpremultiply")),
-        ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "clip", "target")),
+        ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "image", "clip", "target")),
         ("Kế hoạch khung (`FramePlan`)", ("plan",)),
         ("Pipeline", ("pipeline", "pipeline_tests")),
         ("Gradient và bóng", ("paint", "shadow")),
