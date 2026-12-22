@@ -182,10 +182,10 @@ Cổng đề xuất cho PR của A:
 
 - **CI thường xuyên:** 0 lưới có nút chồng trên 2.000 lưới của test I-P8. Không cần duyệt 2.000 × 65.536 tổ hợp: mẫu dời
   theo từng nút 1/256 px, nên "không chồng ở mọi pha" tương đương "không có nút chồng", một lượt dò cặp mỗi lưới. Lưới hiện
-  nay cho 21 lưới chồng, mất 0,21 s để dò (một lần chạy, profile không tối ưu, không phải benchmark). Đề xuất trần 30 s
+  nay cho 21 lưới chồng, mất 0,21–0,23 s để dò (hai lần chạy, profile không tối ưu, không phải benchmark). Đề xuất trần 30 s
   cho test này trên CI; vượt thì xem lại cách dò.
 - **Khảo sát mở rộng, chạy tay:** 10 seed và tập UI bằng mã ở `ISSUE-162-survey/` (ca còn lại ghi tên). Không đưa vào CI:
-  các test khảo sát gồm cả GPU chạy 532 s ở cùng điều kiện.
+  các test khảo sát gồm cả GPU chạy khoảng 530 s ở cùng điều kiện.
 - Golden giống từng byte; mẫu mất/thêm được đối chiếu với oracle số vòng quấn; đo thời gian của lưới được tô lại.
 
 ## 8. Câu hỏi cho chủ dự án
@@ -197,7 +197,7 @@ Cổng đề xuất cho PR của A:
 
 ## 9. Chưa kiểm
 
-- Chưa đo thời gian (không chạy phép đo độc quyền trên home1).
+- Chưa benchmark chi phí tessellate. Các thời gian ở mục 7 chỉ là thời gian chạy test trên máy dùng chung.
 - Chưa phân loại 93 mẫu mất và 15 mẫu thêm của A: có thể là phần V0 phủ thừa ngoài biên, có thể là lyon phủ thiếu.
 - GPU chỉ kiểm trên llvmpipe. Backend khác (D3D12/WARP, Metal, GPU thật) chưa kiểm: độ chính xác snap, luật làm tròn hay
   phép đổi toạ độ khác có thể cho tập ca khác, và có thể không giữ nguyên vùng chồng theo độ dịch.
