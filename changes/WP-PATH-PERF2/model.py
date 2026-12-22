@@ -755,8 +755,7 @@ class StoreModel:
                 tuple(sorted(self.buffers.values())), tuple(sorted(self.deferred)), tuple(sorted(self.waves.items())),
                 tuple(sorted((k, tuple(e[:3])) for k, e in self.kept)), self.ledger, self.submitted, self.completed,
                 self.gpu_done, self.frame, self.in_attempt, tuple(sorted(self.pinned)), self.window, self.epoch,
-                self.budget, self.other, self.cpu_budget, self.reserved_cpu, self.pending_instance, tuple(self.pool),
-                self.scene,
+                self.budgets(), self.other, self.reserved_cpu, self.pending_instance, tuple(self.pool), self.scene,
                 tuple(sorted(self.prev)), tuple(sorted(self.cur)), self.oracle.sig(),
                 self.linked, self.registered, self.reported, self.tex_pending, self.path_free, self.pf_diverged,
                 self.bad) + ((tuple(sorted(self.uses.items())), self.tentative) if self.converts else ())
@@ -800,9 +799,10 @@ class StoreModel:
                 if held != self.waves.get((self.epoch, mark), 0):
                     raise Violation(f"thao tác {step} ({op}): mốc {mark}: GPU còn giữ {held:,} B ≠ đợt chờ trả "
                                     f"{self.waves.get((self.epoch, mark), 0):,} B")
-        if allocated and self.held() + self.pending_instance + self.frame > self.budget:
+        gpu_ok, cpu_ok = self.within(self.held()) if allocated else (True, True)
+        if not gpu_ok:
             raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách")
-        if allocated and self.reserved_cpu + self.pending_instance + self.frame > self.cpu_budget:
+        if not cpu_ok:
             raise Violation(f"thao tác {step} ({op}): cấp phát vượt ngân sách CPU")
         if self.oracle.bad:
             raise Violation(f"thao tác {step} ({op}): {self.oracle.bad}")
@@ -950,47 +950,61 @@ class StoreModel:
         """Byte GPU đang giữ ngoài lớp đang dựng: phần khác, ô rảnh của pool, `R`, byte kho (sống + chờ trả)."""
         return self.other + sum(self.pool) + self.scene + self.ledger
 
-    def cpu_fits(self, inst):
-        """Phía CPU của `Accounting::fits` (`Accounting::totals`, `resource/mod.rs:395-398`, `:404`): `reserved_cpu +
-        live ≤ max_cpu_bytes`, `live = pending_instance + used_here + demand.instance`. Lưới của kho là buffer GPU, không
-        tốn CPU; byte instance tốn cả hai phía. Fix11 (review r11 mục 2: bản fix10 gộp hai thành phần đầu thành
-        `cpu_other`, luôn 0, nên bỏ chúng không đổi đầu ra nào): mỗi thành phần là một số hạng riêng; đột biến
-        `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`, `cpu_no_demand` bỏ đúng một số hạng ở phía CPU."""
-        if "no_cpu_limit" in self.mutations:
-            return True
-        terms = (("cpu_no_reserved", self.reserved_cpu), ("cpu_no_pending", self.pending_instance),
-                 ("cpu_no_used_here", self.frame), ("cpu_no_demand", inst))
-        return sum(b for name, b in terms if name not in self.mutations) <= self.cpu_budget
+    def budgets(self):
+        """(ngân sách GPU, CPU) đang đặt: chỉ để ghi lại và so BẰNG (`begin`, `signature`, `a9_verdict`)."""
+        return self.budget, self.cpu_budget
 
-    def gpu_fits(self, gpu, inst):
-        """Phía GPU (`resource/mod.rs:399-403`, `:388`): phần giữ + `pending_instance` + instance của lớp + nhu cầu ≤
-        `max_gpu_bytes` (`pending_instance` nằm trong `live`, nên vào cả hai phía)."""
-        return ("no_gpu_limit" in self.mutations
-                or self.held() + self.pending_instance + self.frame + gpu + inst <= self.budget)
+    def totals(self, held, gpu=0, inst=0, drop=()):
+        """`Accounting::totals` (`resource/mod.rs:394-406`), phép cộng DUY NHẤT của mô hình (issue #205 mục 1): `live =
+        pending_instance + used_here + demand.instance`; tổng GPU = `reserved_gpu + held + live + demand.gpu` (không gồm
+        `R` trừ khi `held` gồm nó; `reserved_gpu` nằm trong `other`); phía CPU: `reserved_cpu + live ≤ max_cpu_bytes`
+        (lưới của kho là buffer GPU, không tốn CPU). `used_here` = `frame`. Trả (tổng GPU, CPU vừa). `drop`: đột biến bỏ
+        đúng một số hạng ở một phía (`gpu_no_pending`; `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`,
+        `cpu_no_demand`)."""
+        live = self.pending_instance + self.frame + inst
+        gpu_total, cpu_total = held + live + gpu, self.reserved_cpu + live
+        if "gpu_no_pending" in drop:
+            gpu_total -= self.pending_instance
+        for name, term in (("cpu_no_reserved", self.reserved_cpu), ("cpu_no_pending", self.pending_instance),
+                           ("cpu_no_used_here", self.frame), ("cpu_no_demand", inst)) if drop else ():
+            if name in drop:
+                cpu_total -= term
+        return gpu_total, cpu_total <= self.cpu_budget
+
+    def within(self, held, gpu=0, inst=0, drop=()):
+        """(GPU vừa, CPU vừa) khi giữ `held`: phép so DUY NHẤT của `totals` với `max_gpu_bytes`. Mọi phép nhận chỗ, phép
+        đối chiếu với chuỗi kho tắt và bất biến "không cấp phát vượt" đi qua đây (kiểm tĩnh: `budget_offenders`)."""
+        total, cpu_ok = self.totals(held, gpu, inst, drop)
+        return total <= self.budget, cpu_ok
+
+    def gpu_over_budget(self):
+        """`Accounting::gpu_over_budget` (`resource/mod.rs:430-432`): chỉ phần giữ, không gồm `live`."""
+        return self.held() > self.budget
 
     def fits(self, gpu=0, inst=0):
         """`Accounting::fits` (`resource/mod.rs:386-389`): `cpu_ok && gpu ≤ max_gpu_bytes` (fix10, review r10 mục 2:
         bản trước chỉ kiểm GPU). `gpu` = byte GPU cố định (`Demand::gpu`: lưới của mục kho mới), `inst` = byte instance
-        (`Demand::instance`). Đột biến `no_cpu_limit`, `no_gpu_limit`: bỏ một phía."""
-        return self.cpu_fits(inst) and self.gpu_fits(gpu, inst)
+        (`Demand::instance`). Đột biến `no_cpu_limit`, `no_gpu_limit`: bỏ một phía; đột biến số hạng: `totals`."""
+        gpu_ok, cpu_ok = self.within(self.held(), gpu, inst, self.mutations)
+        return (cpu_ok or "no_cpu_limit" in self.mutations) and (gpu_ok or "no_gpu_limit" in self.mutations)
 
     def gpu_short(self, n):
         """`Accounting::gpu_short` (`resource/mod.rs:379-382`): phía GPU (gồm `R`) thiếu chỗ cho `n` byte instance."""
-        return self.held() + self.pending_instance + self.frame + n > self.budget
+        return not self.within(self.held(), 0, n)[0]
 
     # --- thao tác của lần thử ------------------------------------------------------------------------------------
     def begin(self, window):
         # Fix11 (review r11 chặn): cờ vòng đời "ngân sách đặt trước begin": ngân sách (GPU, CPU) mà lần thử này mở với;
         # ca A.9 đòi ngân sách không đổi sau đó (`a9_verdict`), vì `set_budget` chỉ xảy ra giữa hai khung (I-F4 (c)).
-        self.begun_with = (self.budget, self.cpu_budget)
+        self.begun_with = self.budgets()
         self.in_attempt, self.frame, self.pinned, self.window = True, 0, set(), window
         self.evicted_in_attempt, self.uses, self.tentative = 0, {}, None
         self.path_free, self.pf_diverged = True, False
         if window and (self.entries or self.waves):
             self.learn()  # `poll(Poll)` mỗi lần vẽ khi kho có mục (sống hay chờ trả), độc lập GPU timing
-        if self.held() > self.budget:  # ngân sách vừa giảm (I-F4 (c)): chỉ mục trả ngay được
+        if self.gpu_over_budget():  # ngân sách vừa giảm (I-F4 (c)): chỉ mục trả ngay được
             for key in self.idle_releasable():
-                if self.held() <= self.budget:
+                if not self.gpu_over_budget():
                     break
                 self.evict(key)
 
@@ -1175,9 +1189,13 @@ class StoreModel:
 
     def reserve(self, n):
         """Phép nhận chỗ của primitive khác path (`admit`). Ở lần thử chưa vẽ path nào (list không path) so với chuỗi kho
-        tắt (I-F3 (b) và I-F10 (c), review r5 mục 2)."""
-        store_off = self.other + self.frame + n <= self.budget and self.cpu_fits(n)
-        in_scope = (self.held() + self.frame + n <= self.budget
+        tắt (I-F3 (b) và I-F10 (c), review r5 mục 2). Issue #205 mục 1 (review r12): chuỗi kho tắt và phạm vi (b-i) dùng
+        cùng `totals` với phép nhận chỗ; bản trước cộng tay và quên `pending_instance` ở phía GPU (đột biến
+        `store_off_no_pending`, `scope_no_pending`)."""
+        def drop(name):
+            return ("gpu_no_pending",) if name in self.mutations else ()
+        store_off = all(self.within(self.other, 0, n, drop("store_off_no_pending")))
+        in_scope = (self.within(self.held(), 0, n, drop("scope_no_pending"))[0]
                     or (not self.waves and all(e[1] <= self.completed for e in self.entries.values())))
         ok = self.admit(n)
         if self.path_free and not self.pf_diverged and ok != store_off:
@@ -3054,8 +3072,8 @@ A9_LIFECYCLE_MUTANTS = (
 
 
 def a9_verdict(s, step, allocated=False):
-    if A9_FLAG[0] and s.begun_with != (s.budget, s.cpu_budget):
-        return (f"ngân sách đổi sau begin: mở lần thử với {s.begun_with}, nay {(s.budget, s.cpu_budget)} (cờ vòng đời "
+    if A9_FLAG[0] and s.begun_with != s.budgets():
+        return (f"ngân sách đổi sau begin: mở lần thử với {s.begun_with}, nay {s.budgets()} (cờ vòng đời "
                 f"'ngân sách đặt trước begin')")
     s.report()
     try:
@@ -3219,7 +3237,12 @@ A9_CASES = {
         ("CPU: used_here 20 B, biên đủ", lambda tb: a9_admit(a9_used(a9_store((), 1_000, cpu=80), 20), tb, 60),
          (True, (), (), 0, 80, 0, None)),
         ("CPU: used_here 20 B, thiếu 1 B", lambda tb: a9_admit(a9_used(a9_store((), 1_000, cpu=79), 20), tb, 60),
-         (False, (), (), 0, 20, 1, None))),
+         (False, (), (), 0, 20, 1, None)),
+        # Issue #205 mục 1 (review r12): `pending_instance` cũng ở phía GPU (`live`), CPU dư.
+        ("GPU: pending_instance 20 B, biên đủ", lambda tb: a9_admit(a9_store((), 80, pend=20), tb, 60),
+         (True, (), (), 0, 60, 0, None)),
+        ("GPU: pending_instance 20 B, thiếu 1 B", lambda tb: a9_admit(a9_store((), 79, pend=20), tb, 60),
+         (False, (), (), 0, 0, 1, None))),
     # Room của A.7 (review r10 mục 4): ngân sách 100 B, bậc ô rảnh 40 B, `R`.
     "room": (
         ("vừa", lambda tb: a9_room(tb, (60,), 100, 40), ((True,), (40,), 0, 0, None)),
@@ -3250,7 +3273,114 @@ A9_CASES = {
 A9_NAMED = (("no_cpu_limit", ("use", "promote", "admit")), ("no_gpu_limit", ("use", "promote", "admit")),
             ("wait_clears_deferred", ("reclaim",)), ("release_only_if_enough", ("room",)),
             ("budget_after_begin", ("use", "admit")), ("cpu_no_reserved", ("admit",)), ("cpu_no_pending", ("admit",)),
-            ("cpu_no_used_here", ("admit",)), ("cpu_no_demand", ("use", "promote", "admit")))
+            ("cpu_no_used_here", ("admit",)), ("cpu_no_demand", ("use", "promote", "admit")),
+            ("gpu_no_pending", ("admit",)))
+
+# Issue #205 mục 1 (review r12): phép đối chiếu với chuỗi kho tắt (`StoreModel.reserve`, I-F3 (b) giao I-F10 (c)) khi
+# `pending_instance` = 20 B. Quan sát: (kho nhận, mục còn, `over_budget`, trong phạm vi, khác biệt I-F10 (c), vi phạm).
+RESERVE_CASES = (
+    ("kho rỗng, biên đủ (20 + 80 = 100)", lambda: a9_reserve(a9_store((), 100, pend=20), 80),
+     (True, (), 0, 1, 0, None)),
+    ("kho rỗng, thiếu 1 B (20 + 80 > 99)", lambda: a9_reserve(a9_store((), 99, pend=20), 80),
+     (False, (), 1, 1, 0, None)),
+    ("ca Codex r12: kho rỗng, ngân sách 100 B, xin 90 B", lambda: a9_reserve(a9_store((), 100, pend=20), 90),
+     (False, (), 1, 1, 0, None)),
+    ("A 100 B còn bay, biên đủ (b-i: 100 + 20 + 60 = 180)", lambda: a9_reserve(a9_store("A", 180, done=False, pend=20), 60),
+     (True, ("A",), 0, 1, 0, None)),
+    ("A còn bay, thiếu 1 B (179 B): ngoài phạm vi, I-F10 (c)", lambda: a9_reserve(a9_store("A", 179, done=False, pend=20), 60),
+     (False, ("A",), 1, 0, 1, None)),
+    ("A đã xong, 179 B: thang thu hồi A (b-ii)", lambda: a9_reserve(a9_store("A", 179, pend=20), 60),
+     (True, (), 0, 1, 0, None)),
+)
+RESERVE_MUTATIONS = ("store_off_no_pending", "scope_no_pending", "gpu_no_pending")
+
+# `totals`/`within` so với số viết tay. Bốn hàng đầu là số của test Rust có sẵn (`resource/mod.rs`:
+# `admission_subtracts_reserved_held_and_live`, `admission_uses_both_gpu_and_cpu_and_never_overflows`; `other` gộp
+# `reserved_gpu` + `held`); hai hàng sau theo `viewport_demand_counts_the_blit_instance_on_both_sides` (`Demand::gpu` chỉ
+# ở phía GPU); hai hàng cuối: `pending_instance` ở phía CPU. (ngân sách GPU, CPU, other, reserved_cpu, pending_instance,
+# used_here, gpu, inst) → (tổng GPU, GPU vừa, CPU vừa).
+TOTALS_CASES = (
+    ((1_000, 1_000, 300, 0, 50, 30, 0, 620), (1_000, True, True)),
+    ((1_000, 1_000, 300, 0, 50, 30, 0, 621), (1_001, False, True)),
+    ((1_000, 100, 0, 90, 0, 0, 0, 10), (10, True, True)),
+    ((1_000, 100, 0, 90, 0, 0, 0, 11), (11, True, False)),
+    ((1_064, 64, 0, 0, 0, 0, 1_000, 64), (1_064, True, True)),
+    ((1_064, 63, 0, 0, 0, 0, 1_001, 64), (1_065, False, False)),
+    ((1_000, 80, 0, 0, 20, 0, 0, 60), (80, True, True)),
+    ((1_000, 79, 0, 0, 20, 0, 0, 60), (80, True, False)),
+)
+
+
+def a9_reserve(s, n):
+    ok = s.reserve(n)
+    return (ok, tuple(sorted(s.entries)), s.over_budget, s.stats["path_free_in_scope"], s.stats["path_free_differs"],
+            a9_verdict(s, 0, ok))
+
+
+def reserve_first_red(mutation=None):
+    A9_MUT[0] = mutation
+    try:
+        return next((name for name, run, want in RESERVE_CASES if run() != want), None)
+    finally:
+        A9_MUT[0] = None
+
+
+def totals_case(case):
+    budget, cpu, other, rcpu, pend, used, gpu, inst = case
+    s = StoreModel(HUGE, budget)
+    s.cpu_budget, s.other, s.reserved_cpu, s.pending_instance, s.frame = cpu, other, rcpu, pend, used
+    return (s.totals(s.held(), gpu, inst)[0], *s.within(s.held(), gpu, inst))
+
+
+# Nơi được ĐỌC từng thuộc tính ngân sách (kiểm tĩnh, issue #205 mục 1). `Room` (A.7) có ngân sách trừu tượng riêng,
+# không phải bản chép của `Accounting`.
+BUDGET_READERS = {
+    "budget": {"StoreModel.within", "StoreModel.gpu_over_budget", "StoreModel.budgets", "Room.free", "Room.room"},
+    "cpu_budget": {"StoreModel.totals", "StoreModel.budgets"},
+    "pending_instance": {"StoreModel.totals", "StoreModel.signature"},
+    "reserved_cpu": {"StoreModel.totals", "StoreModel.signature"},
+}
+
+
+def budget_offenders(source=None):
+    """Kiểm tĩnh (AST): mọi phép so ngân sách của `StoreModel` đi qua `totals`. (i) `budget`, `cpu_budget`,
+    `pending_instance`, `reserved_cpu` chỉ được đọc ở `BUDGET_READERS`; (ii) `within` gọi `totals`; (iii) `budgets()` chỉ
+    được gọi ở `begin`, `signature`, `a9_verdict`. Trả [(nơi, dòng, tên)]."""
+    import ast
+    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8") if source is None else source)
+    bad = []
+
+    def scan(node, scope):
+        called = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Load):
+                if sub.attr in BUDGET_READERS and scope not in BUDGET_READERS[sub.attr]:
+                    bad.append((scope, sub.lineno, sub.attr))
+                if sub.attr == "budgets" and scope not in ("StoreModel.begin", "StoreModel.signature", "a9_verdict"):
+                    bad.append((scope, sub.lineno, sub.attr))
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                called.add(sub.func.attr)
+        if scope == "StoreModel.within" and "totals" not in called:
+            bad.append((scope, node.lineno, "không gọi totals"))
+
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                scan(item, f"{node.name}.{getattr(item, 'name', '')}")
+        else:
+            scan(node, getattr(node, "name", "cấp tệp"))
+    return bad
+
+
+# Đột biến của phép kiểm tĩnh (mỗi đoạn thêm vào cuối mã phải bị bắt): phép so tay của bản trước #205 trong `reserve`,
+# phép so ở một hàm ngoài lớp, ngân sách qua biến cục bộ, `within` không qua `totals`, `budgets()` dùng để so.
+BUDGET_MUTANTS = (
+    "\n\nclass StoreModel:\n    def reserve(self, n):\n        return self.other + self.frame + n <= self.budget\n",
+    "\n\ndef helper(s, n):\n    return s.reserved_cpu + n <= s.cpu_budget\n",
+    "\n\nclass StoreModel:\n    def admit(self, n):\n        b = self.budget\n        return self.held() + n <= b\n",
+    "\n\nclass StoreModel:\n    def within(self, held, n):\n        return held + n <= self.budget\n",
+    "\n\ndef helper(s, n):\n    return s.held() + n <= s.budgets()[0]\n",
+)
 
 
 def step_mutants(op):
@@ -3355,6 +3485,19 @@ def part_a9(out, reg):
                f"{list(offenders) or 'không có'}; đột biến mã bị phép kiểm tĩnh bắt {caught}/{len(A9_LIFECYCLE_MUTANTS)}; "
                f"'budget_after_begin' khi tắt cờ (chỉ hành vi): ca đỏ đầu tiên "
                f"{behaviour[0] + ': ' + behaviour[1] if behaviour else 'KHÔNG đỏ'}")
+    # Issue #205 mục 1 (review r12): `totals` duy nhất, phép đối chiếu với chuỗi kho tắt, kiểm tĩnh.
+    exact = sum(totals_case(case) == want for case, want in TOTALS_CASES)
+    held = sum(run() == want for _, run, want in RESERVE_CASES)
+    reds = tuple(reserve_first_red(mu) for mu in RESERVE_MUTATIONS)
+    strays = tuple(budget_offenders())
+    stray_caught = sum(bool(set(budget_offenders(source + extra)) - set(strays)) for extra in BUDGET_MUTANTS)
+    reg.update({"a9.totals": (exact, len(TOTALS_CASES)), "a9.reserve": (held, len(RESERVE_CASES)),
+                "a9.reserve.mut": reds, "a9.budget_ast": (strays, stray_caught, len(BUDGET_MUTANTS))})
+    out.append(f"- totals (issue #205): khớp số viết tay {exact}/{len(TOTALS_CASES)}; đọc ngân sách ngoài totals/within: "
+               f"{list(strays) or 'không có'}; đột biến mã bị phép kiểm tĩnh bắt {stray_caught}/{len(BUDGET_MUTANTS)}")
+    out.append(f"- đối chiếu với chuỗi kho tắt khi pending_instance 20 B: {held}/{len(RESERVE_CASES)} ca đúng kỳ vọng; "
+               f"đột biến (ca đỏ đầu tiên): " + "; ".join(f"{mu}: {red or 'KHÔNG đỏ'}"
+                                                         for mu, red in zip(RESERVE_MUTATIONS, reds)))
     methods = step_methods()
     reg.update({"a9.ops": len(STEP_ORDER), "a9.steps": sum(len(o) for o in STEP_ORDER.values()), "a9.cases": cases,
                 "a9.design": design, "a9.mutants": mutants, "a9.red": red, "a9.named": tuple(named),
@@ -3384,15 +3527,20 @@ EXPECTED = {
     # Fix11 (review r11): `use` 7 → 8 ca (ca "thu hồi B vẫn thiếu 1 B" của fix10 không xảy ra khi ngân sách đặt trước
     # `begin`: thành ca Codex r11, thêm ca "B còn bay"), `admit` 9 → 15 ca (sáu ca CPU từng thành phần); năm đột biến có
     # tên mới; vòng đời ca: không vi phạm, 4/4 đoạn mã đột biến bị bắt, `budget_after_begin` đỏ bằng hành vi.
-    "a9.ops": 8, "a9.steps": 26, "a9.cases": 43, "a9.design": 43, "a9.mutants": 44, "a9.red": 44,
+    "a9.ops": 8, "a9.steps": 26, "a9.cases": 45, "a9.design": 45, "a9.mutants": 44, "a9.red": 44,
     "a9.named": (("use", "CPU thiếu 1 B: không thả gì"), ("use", "ca Codex r10: thang thu hồi B (ngân sách 200 B)"),
                  ("reclaim", "ca Codex r10: mục vừa nâng rồi chuyển (đợt submitted + 1)"),
                  ("room", "thả hết vẫn thiếu (tác dụng phụ)"), ("use", "vừa, không thả"),
                  ("admit", "CPU: reserved_cpu 20 B, thiếu 1 B"), ("admit", "CPU: pending_instance 20 B, thiếu 1 B"),
-                 ("admit", "CPU: used_here 20 B, thiếu 1 B"), ("use", "CPU thiếu 1 B: không thả gì")),
+                 ("admit", "CPU: used_here 20 B, thiếu 1 B"), ("use", "CPU thiếu 1 B: không thả gì"),
+                 ("admit", "GPU: pending_instance 20 B, thiếu 1 B")),
+    # Issue #205 mục 1: `admit` 15 → 17 ca (`pending_instance` ở phía GPU), `totals` duy nhất, đối chiếu kho tắt.
+    "a9.totals": (8, 8), "a9.reserve": (6, 6), "a9.budget_ast": ((), 5, 5),
+    "a9.reserve.mut": ("kho rỗng, thiếu 1 B (20 + 80 > 99)", "A còn bay, thiếu 1 B (179 B): ngoài phạm vi, I-F10 (c)",
+                       "kho rỗng, thiếu 1 B (20 + 80 > 99)"),
     "a9.lifecycle": ((), 4, 4, ("use", "ca Codex r11: ngân sách 135 B < byte giữ: đầu khung thu hồi A (LRU), A không "
                                        "thường trú, thang thu hồi B vẫn thiếu 1 B")),
-    "a9.methods": (), "a9.use": (3, 8, 8, 5, 5), "a9.promote": (3, 5, 5, 5, 5), "a9.admit": (6, 15, 15, 11, 11),
+    "a9.methods": (), "a9.use": (3, 8, 8, 5, 5), "a9.promote": (3, 5, 5, 5, 5), "a9.admit": (6, 17, 17, 11, 11),
     "a9.room": (5, 8, 8, 9, 9), "a9.release": (2, 2, 2, 3, 3), "a9.reclaim": (3, 3, 3, 5, 5),
     "a9.read_back": (2, 1, 1, 3, 3), "a9.poll": (2, 1, 1, 3, 3),
     "a1.1000.a_y": 121_454, "a1.1000.a_y_probe": 121_454, "a1.1000.a_x": 999, "a1.1000.rest": 6_009,
@@ -4121,6 +4269,11 @@ def main():
     if not (offenders == () and caught == total > 0 and behaviour is not None):
         errs.append("A.9 vòng đời ca (fix11): có ca gọi begin hay gán ngân sách ngoài a9_begin_frame, phép kiểm tĩnh bỏ "
                     "sót đột biến mã, hay đột biến budget_after_begin không đỏ bằng hành vi")
+    strays, caught, total = reg["a9.budget_ast"]
+    if not (strays == () and caught == total > 0 and all(reg["a9.reserve.mut"])
+            and all(ok == n > 0 for ok, n in (reg["a9.totals"], reg["a9.reserve"]))):
+        errs.append("A.9 ngân sách (issue #205): totals khác số viết tay, có phép so ngân sách ngoài totals/within, phép "
+                    "đối chiếu với chuỗi kho tắt sai khi pending_instance > 0, hay một đột biến không bị bắt")
     if not errs:
         line, ok = pin_line()
         out.append(line)

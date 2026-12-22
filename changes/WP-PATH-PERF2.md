@@ -862,7 +862,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
     mục 2: bản trước không nêu, nên giao với I-F10 (c)): ảnh và bộ đếm của khung (`instance_bytes`, `buffers_created`,
     `batches`, Δ`Diagnostics`) giống hệt cùng chuỗi khi kho tắt (móc của `resident_images_equal_non_resident_images`) khi,
     ở mỗi phép nhận chỗ của khung, một trong hai điều sau đúng: (b-i) **ngân sách đủ chứa kho**: phần giữ ngoài kho + byte
-    khung đã nhận + yêu cầu + byte kho (sống và chờ trả) ≤ `max_gpu_bytes`, tức chuỗi kho tắt chạy với ngân sách
+    khung đã nhận (gồm `pending_instance` của lớp ngoài) + yêu cầu + byte kho (sống và chờ trả) ≤ `max_gpu_bytes`, tức chuỗi kho tắt chạy với ngân sách
     `max_gpu_bytes − byte kho` cũng nhận; hay (b-ii) **mọi byte kho trả ngay được**: không đợt chờ trả, mọi mục
     `last_submit ≤ completed` (offscreen sau một `render` thành công: luôn đúng, vì `read_back` đã chờ GPU), nên bước (2)
     của thang thả đủ chỗ mà chuỗi kho tắt vốn có. Ngoài phạm vi đó (cửa sổ, mục còn bay hay byte chờ trả, ngân sách sát
@@ -1139,7 +1139,9 @@ chối) và đòi **mọi** đột biến bước (bỏ một bước; đổi ch
 các đột biến có tên `no_cpu_limit`, `no_gpu_limit` (bỏ một phía của `Accounting::fits`), `wait_clears_deferred` (lần
 chờ xoá hết khoản chờ), `release_only_if_enough` (`Room` bản trước), và (fix11, review r11) `budget_after_begin` (ca gán
 ngân sách sau `begin`, bỏ qua thu hồi đầu khung của I-F4 (c)), `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`,
-`cpu_no_demand` (bỏ một số hạng ở phía CPU của `Accounting::totals`). Mọi ca mở lần thử qua một hàm chung
+`cpu_no_demand` (bỏ một số hạng ở phía CPU của `Accounting::totals`), và (issue #205) `gpu_no_pending` (bỏ
+`pending_instance` ở phía GPU). Mọi phép so ngân sách của mô hình đi qua **một** hàm `totals()` chép `Accounting::totals`,
+có phép kiểm tĩnh (phụ lục A, A.9). Mọi ca mở lần thử qua một hàm chung
 (`a9_begin_frame`: ngân sách đặt trước `begin`), có phép kiểm tĩnh (AST) và cờ vòng đời (phụ lục A, A.9). Số dòng của
 cột thứ tư đối chiếu lại một lượt ở fix11 (review r11 mục nhỏ: bản fix10 lệch ở `gpu/textures.rs`, `gpu/draw.rs`,
 `gpu/admit.rs`, `offscreen.rs`, `gpu/targets.rs`, `resource/mod.rs`) bằng Strix 0.2.12 (`body`, `refs`, `outline`) ở
@@ -1960,7 +1962,7 @@ review r4 H2 của D2 thành 999.999), số đột biến bị bắt in ở dòn
 (fix8) so bảng 7.4 (giữa hai dấu `bảng sinh A.8`) với các dòng bảng của A.8 trong đầu ra, và tự kiểm bằng đột biến đổi
 chữ số cuối của từng số trong bảng 7.4 (in cùng dòng `số ghim theo hàng`).
 Dòng 15.000–25.000 đoạn là ước lượng về **nghĩa** (phần đếm cặp lấy tỉ lệ theo đoạn), còn phép tính tất định nên số được
-kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
+kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, issue #205):
 
 ```text
 ## A.1 Hoạt động quét A của vùng tô biểu đồ (dọc so ngang) và công u
@@ -2091,7 +2093,7 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
 ## A.9 Trình tự bước của thao tác kho và phép nhận chỗ (4.1; fix10, review r10)
 - use (3 bước: pin → admit → settle): 8 ca, thiết kế đúng kỳ vọng 8/8; đột biến bước (ca đỏ đầu tiên): bỏ pin: vừa, không thả; bỏ admit: vừa, không thả; bỏ settle: vừa, không thả; đổi pin↔admit: ca Codex r10: thang thu hồi B (ngân sách 200 B); đổi admit↔settle: vừa, không thả
 - promote (3 bước: cap → budget → create): 5 ca, thiết kế đúng kỳ vọng 5/5; đột biến bước (ca đỏ đầu tiên): bỏ cap: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; bỏ budget: GPU thiếu 1 B; bỏ create: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; đổi cap↔budget: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; đổi budget↔create: GPU thiếu 1 B
-- admit (6 bước: fits → gpu_short → pool → store → scene → reject): 15 ca, thiết kế đúng kỳ vọng 15/15; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU: không thả gì; bỏ pool: bậc ô rảnh trước kho; bỏ store: bậc kho trước R; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU: không thả gì; đổi pool↔store: bậc ô rảnh trước kho; đổi store↔scene: bậc kho trước R; đổi scene↔reject: bậc R
+- admit (6 bước: fits → gpu_short → pool → store → scene → reject): 17 ca, thiết kế đúng kỳ vọng 17/17; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU: không thả gì; bỏ pool: bậc ô rảnh trước kho; bỏ store: bậc kho trước R; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU: không thả gì; đổi pool↔store: bậc ô rảnh trước kho; đổi store↔scene: bậc kho trước R; đổi scene↔reject: bậc R
 - room (5 bước: fits → gpu_short → pool → scene → reject): 8 ca, thiết kế đúng kỳ vọng 8/8; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU; bỏ pool: thả một bậc; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU; đổi pool↔scene: bậc ô rảnh trước R; đổi scene↔reject: bậc R
 - release (2 bước: unlink → refund): 2 ca, thiết kế đúng kỳ vọng 2/2; đột biến bước (ca đỏ đầu tiên): bỏ unlink: mục GPU đã xong: trả ngay; bỏ refund: mục GPU đã xong: trả ngay; đổi unlink↔refund: mục GPU đã xong: trả ngay
 - reclaim (3 bước: pending → wait → idle): 3 ca, thiết kế đúng kỳ vọng 3/3; đột biến bước (ca đỏ đầu tiên): bỏ pending: không texture chờ: Ok(false), không chờ; bỏ wait: có texture chờ: chờ, Ok(true); bỏ idle: có texture chờ: chờ, Ok(true); đổi pending↔wait: không texture chờ: Ok(false), không chờ; đổi wait↔idle: có texture chờ: chờ, Ok(true)
@@ -2106,8 +2108,11 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
 - đột biến 'cpu_no_pending': ca đỏ đầu tiên admit: CPU: pending_instance 20 B, thiếu 1 B
 - đột biến 'cpu_no_used_here': ca đỏ đầu tiên admit: CPU: used_here 20 B, thiếu 1 B
 - đột biến 'cpu_no_demand': ca đỏ đầu tiên use: CPU thiếu 1 B: không thả gì
+- đột biến 'gpu_no_pending': ca đỏ đầu tiên admit: GPU: pending_instance 20 B, thiếu 1 B
 - vòng đời ca (fix11): lời gọi begin/gán ngân sách ngoài a9_begin_frame: không có; đột biến mã bị phép kiểm tĩnh bắt 4/4; 'budget_after_begin' khi tắt cờ (chỉ hành vi): ca đỏ đầu tiên use: ca Codex r11: ngân sách 135 B < byte giữ: đầu khung thu hồi A (LRU), A không thường trú, thang thu hồi B vẫn thiếu 1 B
-- tổng: 8 thao tác, 26 bước, 43 ca (thiết kế đúng 43); đột biến bước đỏ 44/44; tên bước của bảng 4.1 khớp phương thức mô hình: có
+- totals (issue #205): khớp số viết tay 8/8; đọc ngân sách ngoài totals/within: không có; đột biến mã bị phép kiểm tĩnh bắt 5/5
+- đối chiếu với chuỗi kho tắt khi pending_instance 20 B: 6/6 ca đúng kỳ vọng; đột biến (ca đỏ đầu tiên): store_off_no_pending: kho rỗng, thiếu 1 B (20 + 80 > 99); scope_no_pending: A còn bay, thiếu 1 B (179 B): ngoài phạm vi, I-F10 (c); gpu_no_pending: kho rỗng, thiếu 1 B (20 + 80 > 99)
+- tổng: 8 thao tác, 26 bước, 45 ca (thiết kế đúng 45); đột biến bước đỏ 44/44; tên bước của bảng 4.1 khớp phương thức mô hình: có
 - số ghim theo hàng: 73 hàng, 200 trường; đột biến chủ ý (đổi chữ số cuối của từng số trong đúng hàng của nó, bản sao trong bộ nhớ): bắt 200/200; ví dụ review r4 (H2 của D2 thành 999.999): bắt: True; bảng 7.4 (bảng sinh A.8): đổi từng số, bắt 235/235; bảng 4.1 (bảng sinh trình tự bước): bỏ từng hàng bước, đổi chỗ từng cặp hàng kề nhau, bắt 51/51
 MODEL_CHECK=OK
 ```
@@ -2247,3 +2252,12 @@ MODEL_CHECK=OK
   `live` của `Accounting::totals`; sáu ca `admit` mới: `reserved_cpu`, `pending_instance`, `used_here` 20 B, mỗi cái
   biên đủ và thiếu 1 B; đột biến `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`, `cpu_no_demand` (bỏ một số
   hạng ở phía CPU) đều đỏ.
+  Issue #205 mục 1 (review r12): `StoreModel.reserve` tự cộng ngân sách của chuỗi kho tắt và quên `pending_instance` ở phía
+  GPU, nên báo sai I-F3 (b) ngay cả khi kho rỗng; phép kiểm phạm vi (b-i) cùng hàm thiếu cùng số hạng. Nay `totals()` là
+  phép cộng duy nhất, `within()` là phép so duy nhất với `max_gpu_bytes` cho mọi phép nhận chỗ, phép đối chiếu và bất biến
+  "không cấp phát vượt" (riêng phần giữ: `gpu_over_budget`, như mã Rust). Kiểm: (i) tám hàng số viết tay cho `totals`,
+  bốn hàng đầu là số của test Rust có sẵn trong `resource/mod.rs`; (ii) sáu ca `reserve` và hai ca `admit` với
+  `pending_instance` 20 B, biên đủ và thiếu 1 B, gồm ca Codex r12; (iii) đột biến `store_off_no_pending` (lỗi cũ),
+  `scope_no_pending`, `gpu_no_pending` đều đỏ; (iv) phép kiểm tĩnh trên AST: `budget`, `cpu_budget`, `pending_instance`,
+  `reserved_cpu` chỉ được đọc trong các hàm đó, tự kiểm bằng năm đoạn mã đột biến. Phần ngẫu nhiên và vét cạn của A.6 vẫn
+  chạy với `pending_instance` = 0.
