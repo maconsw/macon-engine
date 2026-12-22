@@ -34,6 +34,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 
 EXAMPLES = "crates/macon-engine/examples"
 WORKLOAD_SPECS = [f":(glob){EXAMPLES}/frame_report*", f":(glob){EXAMPLES}/frame_report*/**"]
@@ -53,12 +54,17 @@ class Invalid(Exception):
 
 
 def _run(argv, repo):
-    """stdout (bytes) của một lệnh chạy ở `repo`, hay None nếu lỗi."""
+    """stdout (bytes) của một lệnh chạy ở `repo`, hay None nếu lỗi. Mã 0 mà có stderr cũng là lỗi: cảnh báo như `could not
+    open directory` của `git status` nghĩa là câu trả lời thiếu, cây "sạch" chưa được chứng minh. Cảnh báo được in ra."""
     try:
         p = subprocess.run(argv, capture_output=True, timeout=120, cwd=repo)
     except (OSError, subprocess.SubprocessError):
         return None
-    return p.stdout if p.returncode == 0 else None
+    err = p.stderr.decode("utf-8", errors="replace").strip()
+    if err:
+        print(f"provenance: {' '.join(argv[:3])}: mã {p.returncode}, stderr {err[:500]!r}: không tin kết quả",
+              file=sys.stderr)
+    return p.stdout if p.returncode == 0 and not err else None
 
 
 def _same(a, b):

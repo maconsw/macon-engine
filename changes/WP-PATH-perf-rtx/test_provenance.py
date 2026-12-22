@@ -471,7 +471,29 @@ def check_exempt_rules(Rm, tmp):
     return None
 
 
-CHECKS = [check_required_dirty, check_required_clean, check_meta, check_dirty_after_build, check_dirty_mid_run,
+def check_git_warning_is_refused(Rm, tmp):
+    """`git status` hay `git ls-files` mã 0 nhưng có cảnh báo ở stderr ⇒ không đọc được cây ⇒ mã 2, chưa ghi log, cảnh
+    báo tới được người chạy."""
+    warning = b"warning: could not open directory 'x/': Permission denied\n"
+    real = subprocess.run
+    for i, (command, option) in enumerate((("status", "--porcelain=v1"), ("ls-files", "-v"))):
+        repo = make_repo(os.path.join(tmp, f"warn{i}"))
+
+        def run(argv, *args, **kw):
+            p = real(argv, *args, **kw)
+            if list(argv[:3]) == ["git", command, option]:
+                p.stderr = warning
+            return p
+
+        out = os.path.join(tmp, f"warn{i}-out")
+        with mock.patch.object(subprocess, "run", run):
+            code, err = measure(Rm, repo, out)
+        if code != 2 or "could not open directory" not in err or read_log(out) is not None:
+            return f"git {command} có cảnh báo: mã {code} (cần 2, nêu cảnh báo, chưa ghi log): {err[-300:]}"
+    return None
+
+
+CHECKS = [check_git_warning_is_refused, check_required_dirty, check_required_clean, check_meta, check_dirty_after_build, check_dirty_mid_run,
           check_pin_change_mid_run, check_binary_changed, check_exempt_rules, check_workload, check_hidden_flags,
           check_line_endings, check_gauge_clean]
 
@@ -483,6 +505,9 @@ class ProvenanceDriverTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rtx-prov-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_git_warnings_are_refused(self):
+        self.assertIsNone(check_git_warning_is_refused(R, self.tmp))
 
     def test_required_dirty_cases_are_refused(self):
         self.assertIsNone(check_required_dirty(R, self.tmp))
@@ -709,6 +734,7 @@ MUTANTS = [
      [("    if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:\n", "    if True:\n")]),
     ("provenance.py", "không đổi CRLF tệp văn bản",
      [("    if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:\n", "    if False:\n")]),
+    ("provenance.py", "bỏ kiểm stderr của lệnh git", [("p.returncode == 0 and not err else None", "p.returncode == 0 else None")]),
     ("run.py", "bỏ kiểm sạch ở thước đo", [('    require_clean(pin, not args.fake, "trước thước đo")\n', "")]),
 ]
 
