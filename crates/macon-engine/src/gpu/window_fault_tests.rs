@@ -419,3 +419,42 @@ fn a_window_frame_with_a_broken_timer_reports_it_and_does_not_poison_later_frame
         );
     }
 }
+
+/// W-7: mẫu GPU về nhờ chính `submit` của các khung sau, không cần `Device::poll` (test này không gọi nó).
+#[test]
+fn window_timer_samples_arrive_without_polling_the_device() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    if !w
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        println!("SKIPPED-CAPABILITY: no TIMESTAMP_QUERY");
+        return;
+    }
+    let list = viewport_scene(VIEWPORT);
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    let health = w.gpu.textures.health();
+    let started = Instant::now();
+    let sample = loop {
+        w.attempt += 1;
+        begin_attempt(&mut w.gpu, &health, w.attempt, ProfileLevel::GpuTimings);
+        let target = surface_stand_in(&w.device, SIZE);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        w.gpu
+            .draw(&view, Color::BLACK, &list, Some(&mut text), 1.0, SIZE);
+        w.gpu.submit_frame(&Instant::now);
+        settle_frame(&mut w.gpu, None, false);
+        if let Some(sample) = w.gpu.end_attempt().gpu {
+            break sample;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "không mẫu nào về sau {} khung",
+            w.attempt
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(sample.attempt_id < w.attempt, "mẫu của một khung trước");
+}

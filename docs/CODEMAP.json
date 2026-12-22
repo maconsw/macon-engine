@@ -3141,11 +3141,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 65,
+          "line": 66,
           "methods": [
             {
               "class": "production",
-              "line": 67,
+              "line": 68,
               "name": "total_ns",
               "vis": "pub(crate)"
             }
@@ -3157,83 +3157,83 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 116,
+          "line": 117,
           "methods": [
             {
               "class": "production",
-              "line": 118,
+              "line": 119,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 162,
+              "line": 163,
               "name": "begin",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 181,
+              "line": 182,
               "name": "next_pass",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 202,
+              "line": 203,
               "name": "mark",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 215,
+              "line": 216,
               "name": "rewind",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 225,
+              "line": 226,
               "name": "writes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 238,
+              "line": 239,
               "name": "finish_recording",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 257,
+              "line": 258,
               "name": "encode_resolve",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 265,
+              "line": 266,
               "name": "after_submit",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 293,
+              "line": 294,
               "name": "release",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 298,
+              "line": 299,
               "name": "take_untimed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 303,
+              "line": 304,
               "name": "in_flight",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 312,
+              "line": 313,
               "name": "harvest",
               "vis": "pub(crate)"
             }
@@ -5632,7 +5632,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 392
+        "unit": 393
       },
       "used_by": [
         "offscreen",
@@ -11530,7 +11530,7 @@
       ]
     }
   ],
-  "src_tests": 1346,
+  "src_tests": 1347,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

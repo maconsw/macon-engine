@@ -340,8 +340,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L92, `grow` L102
   - `EffectStep` (`src/gpu/effect_bounds.rs:160`): `box_shadow_outer` L162, `insets` L171
   - `ShapeBounds` (`src/gpu/effect_bounds.rs:278`): `paint` L281
-  - `GroupTimes` (`src/gpu/frame_timer.rs:65`): `total_ns` L67
-  - `FrameTimer` (`src/gpu/frame_timer.rs:116`): `new` L118, `begin` L162, `next_pass` L181, `mark` L202, `rewind` L215, `writes` L225, `finish_recording` L238, `encode_resolve` L257, `after_submit` L265, `release` L293, `take_untimed` L298, `in_flight` L303, `harvest` L312
+  - `GroupTimes` (`src/gpu/frame_timer.rs:66`): `total_ns` L68
+  - `FrameTimer` (`src/gpu/frame_timer.rs:117`): `new` L119, `begin` L163, `next_pass` L182, `mark` L203, `rewind` L216, `writes` L226, `finish_recording` L239, `encode_resolve` L258, `after_submit` L266, `release` L294, `take_untimed` L299, `in_flight` L304, `harvest` L313
   - `ImageQuad` (`src/gpu/image.rs:44`): `place` L47, `instance` L62
   - `ContentBounds` (`src/gpu/layer_decide.rs:37`): `merge` L39
   - `OpacityClass` (`src/gpu/layer_decide.rs:62`): `of` L64
@@ -401,7 +401,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 392
+- Test đơn vị trong module (`#[test]`): 393
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

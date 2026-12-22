@@ -504,7 +504,7 @@ impl Gpu {
             }
             // Luôn thu mẫu đã sẵn sàng, kể cả sau khi hạ mức (vòng query không rò); `FrameProfiler::finish`
             // quyết định mức nào được công bố chúng.
-            let harvest = timer.harvest(&self.core.device);
+            let harvest = timer.harvest();
             if let Some(sample) = harvest.newest {
                 self.gpu_groups = Some((sample.attempt_id, harvest.groups));
             }
