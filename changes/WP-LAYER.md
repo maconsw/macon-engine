@@ -4008,3 +4008,53 @@ Gate đủ (diff có `.rs`) chạy trên commit cuối của vòng này, sau com
 **Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) và job `wasm` của CI; hiệu năng S20 (Phụ lục C, PM đo ở nghiệm thu);
 nhánh Windows của bộ kit đã bỏ (không còn gì để kiểm); ca "atlas màu vừa ở lần dựng đầu mà không vừa ở lần phát lại"
 chỉ được lập luận là không dựng được (trên), không có test.
+
+## Nhật ký sửa layerb4-n1fix (2026-12-22)
+
+Lý do: N-1 (7.1) KHÔNG ĐẠT ở `46710cb` (`<pm>/macon-engine/results/layerb4-s20b-report.md` mục 1): `encode` +3,16 %
+(`direct`) và +4,31 % (`s0`), khoảng 3,5 µs mỗi khung; `render` đạt. Phán quyết ngoài repo
+(`opus-decisions-2026-12-22.md` 1b): tìm và sửa trước, đo lại, giữ trần +2 %.
+
+### Chẩn đoán: số lệnh máy
+
+home1 chặn `perf_event` (`perf_event_paranoid` = 4) và không có `perf`, `valgrind`. Bộ đếm tạm (không commit,
+`<pm>/tmp/layerb4-n1fix/diag/`) chạy từng lệnh bằng `ptrace` trên luồng gọi `draw_frame`, một khung sau 20 khung khởi
+động, và quy từng lệnh về hàm. Cảnh: 0, 400, 1.600, 6.400 hình, S20-thẳng, 20 dòng chữ; cả bản release không `cfg(test)`
+(example) lẫn bản test release (bản mà N-1 đo). Bảng: lệnh trong mã của crate mỗi hình ở pha dựng, cảnh 6.400 hình
+(gồm `ceilf`, `floorf`; không gồm libc, phần này đổi theo bố trí heap vì `realloc` chép).
+
+| Cây | release | bản test |
+|---|---:|---:|
+| `main` `9eae74a` | 751,3 | 768,3 |
+| nhánh trước khi sửa `5ec2551` | 771,3 | 810,3 |
+| nhánh sau khi sửa (`9b65eac`) | 751,3 | 757,3 |
+
+- **Không có chi phí cố định:** khung 0 hình 348 so 339 lệnh ở pha dựng (`other` như nhau).
+- **+20 lệnh mỗi hình ở cả hai bản.** Tắt từng nghi phạm (bản release): `paint_place()` tính trước khi biết có paint 6;
+  `place_rect`, bản sao quad và `local` 10; kiểm `in_layer` 3; kiểm `tracks_ink` 2.
+- **Thêm ~22 lệnh chỉ ở bản test:** `damage::quad_box` không còn được nhúng vào `add_list`. Bản release vẫn nhúng, nên
+  N-1 đo trên bản test đã phóng to phần chậm của bản phát hành.
+- **Bác bỏ:** "`add_list` phình vì nhánh lớp". Bỏ nhánh `add_layer` làm `add_list` nhiều hơn 8 lệnh mỗi hình.
+- Quy số lệnh ra µs là suy luận, chưa đo; phép đo N-1 dưới đây mới kết luận.
+
+### Sửa (`9b65eac`)
+
+- `Gpu::add_rect_shape::<IN_LAYER>`: gốc, hệ số và scissor của lớp chỉ có trong bản `true`; chỗ đặt gradient chỉ tính khi
+  hình có paint. `add_list` đọc `in_layer` một lần. Bất biến "ngoài nội dung lớp mọi trường lớp ở mặc định"
+  (`LayerBuild::is_plain`) có `debug_assert` ở `add_list`.
+- `#[inline]` cho `damage::quad_box`.
+- Không đổi hành vi, golden hay API công khai. Đã thử, không dùng: tham số hằng cho cả `add_list` (bớt thêm 5–8 lệnh mỗi
+  hình, nhân đôi một hàm lớn).
+- Bộ kit thêm M50, M51 (hình đặc trong nội dung lớp đi đường ngoài lớp; mực của nó không ghi): 49 đột biến.
+
+### Đăng ký bổ sung cho N-1 (ghi TRƯỚC khi có số đo nào của cây đã sửa)
+
+- Cây: A, A' = `origin/main` `4214f362f3b6683671263cac02af2f1eb62b4bcc`; B = `2dc7ebb7d6c6984687be6908cdda62653394b02b`
+  (đã gộp `main` đó). Commit sau B trên nhánh chỉ đổi tài liệu.
+- Bộ đo, cảnh, lịch 24 vòng, `NOISE`, `LOAD`, "đủ phân giải", ba kết luận và **trần +2 % không đổi**: `PLAN.md` của
+  layerb4-s20 nguyên văn. SHA-256: `run.sh` `c109e2df…f5ef`, `parse.py` `4044b6bd…af57`, `s20_measure.rs`
+  `8c1c76be…979c`, `PLAN.md` `c357aee4…c8df`. Chỉ `prepare.sh` đổi hai SHA. Test của parser 9/9.
+- Hai lượt độc quyền mới, `n1-4` và `n1-5`; không gộp với lượt cũ. Lượt có ít hơn 8 vòng `tải_ngoài` < 1,0 được bù bằng
+  đúng một lượt (tiêu chí chỉ dùng tải); lượt parser từ chối hoặc tiến trình lỗi thì chạy lại. Mọi lượt đều báo cáo.
+- Bản đo vẫn là bản test release như lần trước, để so được. Bản release không `cfg(test)` chỉ có bằng chứng số lệnh ở trên.
+- Không đo lại N-2, N-5. KHÔNG ĐẠT hay CHƯA ĐỦ DỮ LIỆU: dừng, báo số; ngoại lệ do chủ dự án quyết.
