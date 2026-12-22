@@ -14,9 +14,9 @@
 # Chế độ:
 #   MODE=abba (mặc định): ROUNDS vòng (mặc định 24), 6 lần mỗi vòng: vòng chẵn A B B A, vòng lẻ B A A B, hai lần A2
 #     chèn đối xứng, vị trí xoay theo k = (vòng / 2) mod 3 (như RT1). Mỗi lần: `frame_report overhead --software
-#     --rounds 2` rồi `frame_report viewports --software --rounds 2`, taskset 4 lõi cuối, LP_NUM_THREADS=4.
+#     --rounds 2` rồi `frame_report viewports --software --rounds 2`, taskset 4 lõi cuối trong các CPU được phép (affinity), LP_NUM_THREADS=4.
 #   MODE=gauge: kiểm thước đo (WP-MSAA 7.3). ROUNDS vòng (mặc định 6) cùng lịch và cùng bench; vòng i có
-#     k = (0 1 2 2 1 0)[i mod 6] tiến trình bận một lõi, ghim lõi 0..k-1, ngoài lõi của bench, chạy suốt vòng.
+#     k = (0 1 2 2 1 0)[i mod 6] tiến trình bận một lõi, ghim k lõi đầu trong các CPU được phép, ngoài lõi của bench, chạy suốt vòng.
 #   MODE=path: ROUNDS vòng (mặc định 5), mỗi vòng i `frame_report path --software --rounds 1 --first-round i --frames 60`
 #     rồi bản test `perf_probe --nocapture --test-threads=1 --skip kit_` (MACON_REQUIRE_GPU=1), cùng taskset và
 #     LP_NUM_THREADS.
@@ -98,15 +98,16 @@ bench() {
 
 # Bảng tiến trình từ /proc (b9 fix3, mục 6, 7 của Codex pathb9-r3), mỗi tiến trình một dòng, cột cách nhau bằng tab:
 # pid, ppid, tuổi (s), tên chương trình (`/proc/<pid>/comm`, ký tự ngoài [A-Za-z0-9._+-] thành `_`), đối số thật
-# (`/proc/<pid>/cmdline`, NUL thành dấu cách). Chỉ builtin của bash (không fork mỗi tiến trình); tiến trình biến mất
+# (`/proc/<pid>/cmdline`; b9 fix9, #176: các đối số cách nhau bằng byte US 0x1f, nên đối số có dấu cách vẫn là một đối
+# số; tab, xuống dòng, US nằm trong đối số thành dấu cách). $1: thư mục thay cho /proc (test). Chỉ builtin của bash (không fork mỗi tiến trình); tiến trình biến mất
 # giữa chừng bị bỏ qua.
 proc_records() {
-  local d pid comm stat start up rest clk args argv
+  local root=${1:-/proc} d pid comm stat start up rest clk args argv
   clk=$(getconf CLK_TCK)
-  read -r up rest < /proc/uptime
+  read -r up rest < "$root/uptime"
   up=${up%.*}
-  for d in /proc/[0-9]*; do
-    pid=${d#/proc/}
+  for d in "$root"/[0-9]*; do
+    pid=${d##*/}
     { read -r comm < "$d/comm" && read -r stat < "$d/stat"; } 2>/dev/null || continue
     comm=${comm//[^A-Za-z0-9._+-]/_}
     stat=${stat##*) }
@@ -114,16 +115,17 @@ proc_records() {
     start=${20}
     argv=()
     mapfile -d '' -t argv < "$d/cmdline" 2>/dev/null || true
-    args="${argv[*]}"
-    args=${args//[$'\t\n']/ }
+    argv=("${argv[@]//[$'\t\n\037']/ }")
+    args=$(IFS=$'\037'; printf "%s" "${argv[*]}")
     printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$2" "$((up - start / clk))" "$comm" "$args"
   done
 }
 
 # 7.1 "Máy": tiến trình khác trong bảng `proc_records` ở stdin, phân loại theo TÊN chương trình và đối số thật (không
-# khớp chuỗi trên cả dòng lệnh): `cargo` với lệnh con build|test|run|check|clippy|doc (bỏ qua `+toolchain` và cờ),
+# khớp chuỗi trên cả dòng lệnh): `cargo` với lệnh con build|test|run|check|clippy|doc|bench hay bí danh b|t|r|c|d (bỏ qua
+# `+toolchain`, cờ, và giá trị rời của `--color`, `--config`, `-C`, `-Z`; b9 fix9),
 # `rustc`, `frame_report`, bản test của engine (`macon_engine-*`) chạy với đối số `perf_probe`, `measure.sh`, `bisect.sh`
-# (chạy thẳng hay qua bash/sh/dash, không tính `-c`). Loại ĐÚNG PID $1 (run.sh) và mọi hậu duệ của nó (ps, awk, subshell
+# (chạy thẳng hay qua bash/sh/dash, không tính `-c` kể cả cụm như `-lc`; bỏ qua giá trị của `-o`, `-O`, `--rcfile`). Loại ĐÚNG PID $1 (run.sh) và mọi hậu duệ của nó (ps, awk, subshell
 # của chính phép kiểm). In mỗi tiến trình một dòng `pid=.. comm=.. age=..s`: KHÔNG in dòng lệnh (có thể chứa bí mật).
 others_in() {
   awk -F '\t' -v root="$1" '
@@ -133,11 +135,14 @@ others_in() {
       return 0
     }
     function counted(i,   a, n, k, prog, sc, word) {
-      n = split(args[i], a, " ")
+      n = split(args[i], a, "\037")
       prog = comm[i]
       if (prog == "cargo") {
-        for (k = 2; k <= n; k++) if (a[k] !~ /^[-+]/) { sc = a[k]; break }
-        return sc ~ /^(build|test|run|check|clippy|doc)$/
+        for (k = 2; k <= n; k++) {
+          if (a[k] ~ /^(--color|--config|-C|-Z)$/) { k++; continue }
+          if (a[k] !~ /^[-+]/) { sc = a[k]; break }
+        }
+        return sc ~ /^(build|test|run|check|clippy|doc|bench|b|t|r|c|d)$/
       }
       if (prog == "rustc" || prog == "frame_report" || prog == "measure.sh" || prog == "bisect.sh") return 1
       if (prog ~ /^macon_engine-/) {
@@ -146,8 +151,9 @@ others_in() {
       }
       if (prog ~ /^(bash|sh|dash)$/) {
         for (k = 2; k <= n; k++) {
-          if (a[k] == "-c") return 0
-          if (a[k] !~ /^-/) { word = a[k]; sub(/.*\//, "", word); return word ~ /^(measure|bisect)\.sh$/ }
+          if (a[k] ~ /^-[A-Za-z]*c[A-Za-z]*$/) return 0
+          if (a[k] ~ /^([-+][oO]|--rcfile|--init-file)$/) { k++; continue }
+          if (a[k] !~ /^[-+]/) { word = a[k]; sub(/.*\//, "", word); return word ~ /^(measure|bisect)\.sh$/ }
         }
       }
       return 0
@@ -157,6 +163,48 @@ others_in() {
         if (pid[i] != root && !own(ppid[pid[i]]) && counted(i))
           printf "pid=%s comm=%s age=%ss\n", pid[i], comm[i], age[i]
     }'
+}
+
+# Danh sách CPU mà tiến trình này được phép dùng (dạng của nhân, vd. `0-3,8-15`).
+allowed_cpus() {
+  local k v
+  while read -r k v; do
+    if [ "$k" = Cpus_allowed_list: ]; then echo "$v"; return 0; fi
+  done < /proc/self/status
+  return 1
+}
+
+# Khai triển danh sách CPU $1 thành các số cách nhau bằng dấu cách, giữ thứ tự; sai dạng ⇒ trả 1, không in gì.
+expand_cpus() {
+  local item items lo hi out=()
+  IFS=, read -r -a items <<< "$1"
+  for item in "${items[@]}"; do
+    [[ $item =~ ^(0|[1-9][0-9]*)(-(0|[1-9][0-9]*))?$ ]] || return 1
+    lo=${BASH_REMATCH[1]} hi=${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}
+    [ "$lo" -le "$hi" ] || return 1
+    for ((; lo <= hi; lo++)); do out+=("$lo"); done
+  done
+  echo "${out[*]}"
+}
+
+# Chọn lõi từ danh sách CPU được phép $1 (b9 fix9, #176: `nproc` chỉ cho SỐ lõi, không cho biết lõi nào): `CORES` = bốn
+# lõi cuối (bench, dạng `taskset -c`), `SPIN_CORES` = hai lõi đầu (tiến trình bận của MODE=gauge). Dưới 8 lõi hay danh
+# sách sai dạng ⇒ trả 1, hai biến rỗng.
+pick_cores() {
+  local list cpus n
+  CORES="" SPIN_CORES=()
+  list=$(expand_cpus "$1") || return 1
+  read -r -a cpus <<< "$list"
+  n=${#cpus[@]}
+  [ "$n" -ge 8 ] || return 1
+  CORES="${cpus[n - 4]},${cpus[n - 3]},${cpus[n - 2]},${cpus[n - 1]}"
+  SPIN_CORES=("${cpus[0]}" "${cpus[1]}")
+}
+
+# Mọi PID trong đối số còn sống (không đối số ⇒ 0).
+all_alive() {
+  local p
+  for p in "$@"; do kill -0 "$p" 2>/dev/null || return 1; done
 }
 
 # Số dòng khác rỗng của $1 (0 khi rỗng).
@@ -254,11 +302,11 @@ esac
 is_count "$ROUNDS" || { echo "ROUNDS phải là số nguyên dương viết chuẩn (không có số 0 đứng đầu): $ROUNDS"; exit 2; }
 RUN_TIMEOUT=${RUN_TIMEOUT:-900}
 top=$PWD
-N=$(nproc)
-if [ "$N" -ge 8 ]; then CORES="$((N - 4))-$((N - 1))"; else echo "cần >= 8 lõi để tách lõi bench và lõi bận"; exit 2; fi
+ALLOWED=$(allowed_cpus) || { echo "không đọc được danh sách CPU được phép (/proc/self/status)"; exit 2; }
+pick_cores "$ALLOWED" || { echo "cần >= 8 lõi được phép để tách lõi bench và lõi bận (có: $ALLOWED)"; exit 2; }
 CLK=$(getconf CLK_TCK)
 CONFIG=$(cat .bench/config)
-echo "== MODE $MODE, config $CONFIG, nproc $N, ghim lõi $CORES, $ROUNDS vòng, CLK_TCK $CLK"
+echo "== MODE $MODE, config $CONFIG, CPU được phép $ALLOWED, ghim lõi $CORES, $ROUNDS vòng, CLK_TCK $CLK"
 cat .bench/commits
 case "$MODE/$CONFIG" in
   path/path|abba/Off|abba/Auto|gauge/Off) ;;
@@ -363,10 +411,13 @@ for i in $(seq 0 $((ROUNDS - 1))); do
     echo "== round $i spinners $k" >> "$tmp/bench.log"
     spin_pids=()
     for c in $(seq 0 $((k - 1))); do
-      taskset -c "$c" bash -c "while :; do :; done" &
+      taskset -c "${SPIN_CORES[$c]}" bash -c "while :; do :; done" &
       spin_pids+=($!)
     done
     sleep 2
+    # Tiến trình bận chết sớm (vd. taskset lỗi) ⇒ vòng không có tải đã khai: lượt lỗi, không đo.
+    all_alive "${spin_pids[@]}" \
+      || { echo "RUN_FAILED round $i spinners: tiến trình bận đã chết" >> "$tmp/bench.log"; rc=1; break; }
   fi
   snap start "$i" >> "$tmp/bench.log"
   if [ "$MODE" = path ]; then

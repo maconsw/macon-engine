@@ -3214,7 +3214,8 @@ class RunShTest(unittest.TestCase):
         # Mục 6, 7 của Codex pathb9-r3. Bản cũ (`grep -E "$OTHERS" | grep -v grep` trên `ps -eo etime,user,cmd`) bỏ
         # `cargo test ... grep_filter` (có chữ grep) và đếm dòng `bash -c ... cargo clippy` của ssh; còn in nguyên dòng
         # lệnh. Nay: theo tên chương trình và đối số thật, loại đúng run.sh (PID 100) và cây con của nó.
-        table = "\n".join("\t".join(row) for row in self.PROCS)
+        # Đối số cách nhau bằng byte US như `proc_records` ghi (b9 fix9).
+        table = "\n".join("\t".join(row[:4] + (row[4].replace(" ", "\x1f"),)) for row in self.PROCS)
         out = self.sh('lines=$(printf "%s\\n" "$PROCS" | others_in 100); printf "%s\\n" "$lines"; '
                       'echo "N=$(count_lines "$lines")"; echo "E=$(count_lines "")"', env={"PROCS": table})
         got = out.splitlines()
@@ -3227,6 +3228,96 @@ class RunShTest(unittest.TestCase):
         # Mục 7: không bao giờ in đối số (có thể chứa bí mật).
         self.assertNotIn("SECRET123", out)
         self.assertNotIn("--", out)
+
+    def counted(self, procs):
+        """PID mà `proc_records | others_in` đếm, trên một /proc giả: `procs` = [(pid, comm, argv)], ppid 1."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with open(os.path.join(folder.name, "uptime"), "w", newline="\n") as f:
+            f.write("5000.00 1.00\n")
+        for pid, comm, argv in procs:
+            d = os.path.join(folder.name, str(pid))
+            os.mkdir(d)
+            for name, data in (("comm", comm + "\n"), ("stat", f"{pid} ({comm}) S 1" + " 0" * 17 + " 400000 0\n"),
+                               ("cmdline", "".join(a + "\0" for a in argv))):
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(data.encode("utf-8"))
+        out = self.sh('proc_records "$FAKE_PROC" | others_in 100', env={"FAKE_PROC": folder.name.replace("\\", "/")})
+        self.assertNotIn("SECRET", out)
+        return [int(p) for p in re.findall(r"(?m)^pid=([0-9]+) comm=\S+ age=[0-9]+s$", out)]
+
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_other_processes_are_classified_by_real_arguments(self):
+        # #176 mục 3: `argv` gộp bằng dấu cách làm mất ranh giới đối số, và giá trị của cờ cargo bị nhận là lệnh con.
+        yes = [
+            ("cargo", ["cargo", "--color", "always", "test"]),
+            ("cargo", ["cargo", "--config", "net.offline = true", "build", "--release"]),
+            ("cargo", ["cargo", "--config", "/home/u/my dir/c.toml", "clippy"]),
+            ("cargo", ["cargo", "+stable", "-C", "/tmp/a b", "-Z", "unstable-options", "check"]),
+            ("cargo", ["cargo", "--color=always", "-q", "doc"]),
+            ("cargo", ["/opt/rust tools/bin/cargo", "run", "--", "--token=SECRET"]),
+            ("cargo", ["cargo", "t"]), ("cargo", ["cargo", "b", "-r"]), ("cargo", ["cargo", "bench"]),
+            ("bash", ["bash", "/home/u/my dir/measure.sh"]),
+            ("bash", ["bash", "-o", "pipefail", "bisect.sh", "SECRET"]),
+            ("bash", ["bash", "--rcfile", "/dev/null", "-x", "measure.sh"]),
+            ("macon_engine-1a", ["/t/my dir/macon_engine-1a2b", "--nocapture", "perf_probe"]),
+        ]
+        no = [
+            ("cargo", ["cargo", "--color", "build", "metadata"]),
+            ("cargo", ["cargo", "--config", "build.jobs = 2", "tree"]),
+            ("cargo", ["cargo", "--config", "test", "--version"]),
+            ("cargo", ["cargo", "metadata", "test"]), ("cargo", ["cargo"]), ("cargo", []),
+            ("bash", ["bash", "-lc", "cd /x && ./measure.sh"]),
+            ("bash", ["bash", "-c", "cargo test", "measure.sh"]),
+            ("bash", ["bash", "notes.txt measure.sh"]),
+            ("macon_engine-1a", ["/t/perf_probe dir/macon_engine-1a2b", "not perf_probe"]),
+        ]
+        procs = [(1000 + k, comm, argv) for k, (comm, argv) in enumerate(yes + no)]
+        got = set(self.counted(procs))
+        for pid, _, argv in procs:
+            with self.subTest(argv=argv):
+                self.assertEqual(pid in got, pid < 1000 + len(yes))
+
+    # --- chọn lõi (#176 mục 3) ---
+
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_cores_come_from_the_allowed_list(self):
+        def pick(allowed, code=0):
+            return self.sh('pick_cores "$ALLOWED"; rc=$?; echo "$CORES|${SPIN_CORES[*]}"; exit $rc', env={"ALLOWED": allowed},
+                           code=code).splitlines()[-1]
+        self.assertEqual(pick("0-27"), "24,25,26,27|0 1")          # home1: như trước (24-27, spinner 0 và 1)
+        self.assertEqual(pick("8-15"), "12,13,14,15|8 9")          # nproc = 8 từng chọn 4-7 và 0, 1: ngoài affinity
+        self.assertEqual(pick("0,2,4-6,9,12-14"), "9,12,13,14|0 2")
+        # Dưới 8 lõi, hay danh sách sai dạng: không chọn gì.
+        for bad in ("3-9", "0-2,5", "", "a-b", "0-7,x", "9-2,0-7"):
+            with self.subTest(bad=bad):
+                self.assertEqual(pick(bad, code=1), "|")
+
+    @unittest.skipUnless(BASH and shutil.which("taskset") and os.path.exists("/proc/self/status"), "cần Linux, taskset")
+    def test_allowed_list_follows_the_real_affinity(self):
+        cpus = sorted(os.sched_getaffinity(0))
+        some = cpus[-1:]
+        proc = subprocess.run(["taskset", "-c", ",".join(map(str, some)), BASH, "-c",
+                               "RUN_SH_FUNCTIONS_ONLY=1 source ./run.sh; expand_cpus \"$(allowed_cpus)\""], cwd=HERE,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.stdout.split(), [str(c) for c in some], proc.stderr)
+
+    @unittest.skipUnless(BASH, "cần bash")
+    def test_spinners_must_be_alive(self):
+        # `b` tự thoát (không dùng kill: Git Bash có thể làm rơi tín hiệu gửi ngay sau khi tạo tiến trình).
+        out = self.sh('sleep 20 & a=$!; sh -c "exit 0" & b=$!; wait $b; all_alive; echo "none=$?"\n'
+                      'all_alive $a; echo "live=$?"; all_alive $a $b; echo "dead_last=$?"; all_alive $b $a; '
+                      'echo "dead_first=$?"; kill $a; true')
+        self.assertEqual(out.split(), ["none=0", "live=0", "dead_last=1", "dead_first=1"])
+
+    def test_run_uses_the_picked_cores(self):
+        text = self.read()
+        body = text[text.index("set -euo pipefail"):]
+        self.assertNotIn("$(nproc)", body)
+        self.assertIn('ALLOWED=$(allowed_cpus) ||', body)
+        self.assertIn('pick_cores "$ALLOWED" ||', body)
+        self.assertIn('taskset -c "${SPIN_CORES[$c]}" bash -c "while :; do :; done" &', body)
+        self.assertLess(body.index('all_alive "${spin_pids[@]}"'), body.index('snap start "$i"'))
 
     def test_run_sh_never_prints_command_lines(self):
         text = self.read()
@@ -3242,7 +3333,7 @@ class RunShTest(unittest.TestCase):
         self.assertEqual(len(rows), 2, out)
         self.assertTrue(all(len(r) == 5 for r in rows), out)
         sleep = next(r for r in rows if r[3] == "sleep")
-        self.assertEqual(sleep[4], "sleep 30")
+        self.assertEqual(sleep[4], "sleep\x1f30")
         self.assertTrue(sleep[2].isdigit(), sleep)
 
     @unittest.skipUnless(BASH, "cần bash")
