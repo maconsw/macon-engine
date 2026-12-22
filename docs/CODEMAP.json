@@ -5650,7 +5650,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 398
+        "unit": 399
       },
       "used_by": [
         "offscreen",
@@ -7605,7 +7605,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 130,
+          "line": 132,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7613,7 +7613,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 25,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7621,7 +7621,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 21,
+          "line": 23,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7629,7 +7629,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 25,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7637,7 +7637,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 25,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7645,7 +7645,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 25,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7669,6 +7669,13 @@
         {
           "class": "production",
           "declared": true,
+          "doc": "Chuông báo hẹn giờ cho lúc vòng lặp của winit không quay.",
+          "doc_items": [],
+          "path": "src/platform/alarm.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
           "doc": "Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.",
           "doc_items": [],
           "path": "src/platform/clipboard.rs"
@@ -7689,6 +7696,22 @@
         }
       ],
       "methods": [
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 119,
+          "methods": [
+            {
+              "class": "production",
+              "line": 120,
+              "name": "drop",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/alarm.rs",
+          "trait": "Drop",
+          "type": "Alarm"
+        },
         {
           "class": "production",
           "impl": "trait",
@@ -7736,11 +7759,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 173,
+          "line": 180,
           "methods": [
             {
               "class": "production",
-              "line": 174,
+              "line": 181,
               "name": "wake",
               "vis": ""
             }
@@ -7752,35 +7775,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 450,
+          "line": 471,
           "methods": [
             {
               "class": "production",
-              "line": 451,
+              "line": 472,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 481,
+              "line": 502,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 485,
+              "line": 513,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 491,
+              "line": 521,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 503,
+              "line": 532,
               "name": "window_event",
               "vis": ""
             }
@@ -7821,7 +7844,7 @@
             "tests": 8
           }
         ],
-        "unit": 82
+        "unit": 85
       },
       "used_by": [],
       "visibility": "pub"
@@ -11566,7 +11589,7 @@
       ]
     }
   ],
-  "src_tests": 1355,
+  "src_tests": 1359,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

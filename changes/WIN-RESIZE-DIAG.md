@@ -265,7 +265,7 @@ Việc cần người ngồi máy (đặt vào issue kiểu #116):
   `request_redraw` dù cửa sổ không vẽ được; `render` trả `SkippedHidden` không chờ gì (`gpu/surface.rs:191-196`). Ví dụ
   `msaa_window --seconds` xin khung mỗi lần nên quay khoảng 1 700 lần/giây khi thu nhỏ (`fps-x4.log`, `p50=0,03 ms`).
   Ứng dụng vẽ liên tục bằng `request_redraw` sẽ tốn CPU khi thu nhỏ; `RedrawMode::Continuous` thì không (`:69-71`).
-- **Hẹn giờ đứng khi kéo.** winit 0.30.13 không phát `NewEvents`/`AboutToWait` trong vòng modal (2.1), nên
+- **Hẹn giờ đứng khi kéo (đã sửa, issue #230: `platform/alarm.rs`).** winit 0.30.13 không phát `NewEvents`/`AboutToWait` trong vòng modal (2.1), nên
   `request_redraw_after` và `MemoryPressure` không đến hạn trong lúc kéo hay di chuyển cửa sổ (`platform/mod.rs:464-480`).
   Hoạt ảnh dựa vào hẹn giờ sẽ dừng khi kéo.
 - **`WGPU_BACKEND` không có tác dụng.** Engine dùng `new_without_display_handle()`, không dùng bản `_from_env`

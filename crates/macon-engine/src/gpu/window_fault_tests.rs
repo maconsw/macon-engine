@@ -400,6 +400,23 @@ fn timer_and_proxy_frames_wait_for_a_visible_window() {
     }
 }
 
+/// Issue #230, kiểm bằng quét nguồn: trong vòng lặp riêng của Windows chỉ `user_event` và `window_event` được gọi. Lời đánh
+/// thức phải xử lý hẹn đến hạn, và sau mỗi callback chuông được đặt lại theo hẹn mới nhất; lúc winit tự ngủ tới hẹn thì tắt.
+#[test]
+fn timers_are_served_while_windows_runs_its_own_loop() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let user = body(&platform, "fnuser_event(", "fnnew_events(");
+    let fired = user.find("self.fire_due_timers(event_loop);");
+    let armed = user.find("self.arm_alarm();");
+    assert!(fired.is_some() && fired < armed, "user_event");
+    let new_events = body(&platform, "fnnew_events(", "fnabout_to_wait(");
+    assert!(new_events.ends_with("self.arm_alarm();}"), "new_events");
+    let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
+    assert!(sleep.contains("self.alarm.set(None);"), "about_to_wait");
+    let window = body(&platform, "fnwindow_event(", "fnime_commit_event(");
+    assert!(window.ends_with("self.arm_alarm();}}"), "window_event");
+}
+
 #[test]
 fn a_window_frame_with_a_broken_color_atlas_does_not_poison_later_frames() {
     let _gpu = crate::gpu::test_gpu();
