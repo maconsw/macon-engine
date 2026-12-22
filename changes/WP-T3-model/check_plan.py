@@ -1,4 +1,5 @@
-# Bảng của changes/WP-T3.md và changes/WP-T4.md: sinh từ dữ liệu dưới đây và từ model.py, rồi kiểm thứ tự bước.
+# Bảng của changes/WP-T3.md và changes/WP-T4.md: sinh từ contract.py (hậu điều kiện, vòng đời), từ dữ liệu dưới đây (mục pub,
+# test, bước, phép đo) và từ model.py (kết quả chạy); rồi kiểm mọi test chỉ cần thứ đã giao ở bước của nó hoặc trước đó.
 # Chạy từ gốc repo: python3 -I -X utf8 changes/WP-T3-model/check_plan.py [--write | --static]
 #   không cờ: mọi khối sinh trong hai tài liệu phải trùng từng dòng, mọi luật ở `problems` và `sources` phải đúng;
 #   --write: ghi lại các khối sinh; --static: chỉ kiểm luật và nguồn, không chạy mô hình.
@@ -7,13 +8,18 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import model  # noqa: E402
-
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
+sys.path[:0] = [HERE, os.path.join(ROOT, 'tools')]
+import contract  # noqa: E402
+import model  # noqa: E402
+import rust_scan  # noqa: E402
+
 SRC = 'crates/macon-engine/src/'
 DOCS = ['changes/WP-T3.md', 'changes/WP-T4.md']
-STEPS = ['t3a', 't3b', 't3c', 't3d', 't3e', 't3f', 't3g', 't3h', 't4a', 't4b', 't4c']
+# Bước -> các bước phải merge trước. `main`: đã có trước hai WP.
+DEPS = {'main': [], 't3a': ['main'], 't3b': ['t3a'], 't3c': ['t3b'], 't3d': ['t3c'], 't3e': ['t3d'], 't3f': ['t3e'],
+        't3g': ['t3f'], 't3h': ['t3g'], 't4a': ['t3d'], 't4b': ['main'], 't4c': ['t3g', 't4a']}
+STEPS = [s for s in DEPS if s != 'main']
 CTX, OFF = 'Context::', 'OffscreenRenderer::'
 CREATE = 'create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>'
 UPDATE_ARGS = '(&mut self, texture: TextureHandle, origin: (u32, u32), image: &DecodedImage) -> Result<(), Error>'
@@ -21,15 +27,15 @@ STATUS = 'texture_status(&self, texture: TextureHandle) -> Result<TextureStatus,
 
 # Mục pub mới: tên -> (bước giao, chữ ký phải có trong ADR, tệp ADR, đường nội bộ trước bước giao)
 A13, A15 = 'docs/adr/0013-texture-api.md', 'docs/adr/0015-gpu-resource-contract.md'
-STORE, SERVICE = '`Textures` / `TextureStore`', '`Context::service()`'
+SERVICE, SETTLE = 'Context::service', 'Gpu::settle_textures'
 ITEMS = {
-    OFF + 'texture_status': ('t3d', STATUS, A13, '`TextureStore::status`'),
+    OFF + 'texture_status': ('t3d', STATUS, A13, 'TextureStore::status'),
     OFF + 'flush_resources': ('t3d', 'flush_resources(&mut self) -> Result<Vec<(TextureHandle, TextureStatus)>, Error>',
-                              A13, '`Gpu::settle_textures`'),
-    OFF + 'create_texture_blocking': ('t3d', CREATE.replace('texture(', 'texture_blocking('), A13, STORE),
-    OFF + 'update_texture_blocking': ('t3d', 'update_texture_blocking' + UPDATE_ARGS, A13, STORE),
+                              A13, 'Gpu::settle_textures'),
+    OFF + 'create_texture_blocking': ('t3d', CREATE.replace('texture(', 'texture_blocking('), A13, SETTLE),
+    OFF + 'update_texture_blocking': ('t3d', 'update_texture_blocking' + UPDATE_ARGS, A13, SETTLE),
     'PlatformEvent::TextureStatus': ('t3f', 'PlatformEvent::TextureStatus { texture: TextureHandle, status: '
-                                            'TextureStatus }', A13, '`Gpu::next_texture_report`'),
+                                            'TextureStatus }', A13, 'Gpu::next_texture_report'),
     CTX + 'create_texture': ('t3g', CREATE, A13, SERVICE),
     CTX + 'update_texture': ('t3g', 'update_texture' + UPDATE_ARGS, A13, SERVICE),
     CTX + 'destroy_texture': ('t3g', 'destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error>', A13,
@@ -40,37 +46,39 @@ ITEMS = {
     CTX + 'max_texture_dimension': ('t3g', 'max_texture_dimension(&self) -> Option<u32>', A13, SERVICE),
     CTX + 'create_texture_blocking': ('t3g', CREATE.replace('texture(', 'texture_blocking('), A13, SERVICE),
     CTX + 'update_texture_blocking': ('t3g', 'update_texture_blocking' + UPDATE_ARGS, A13, SERVICE),
-    'ResourceStats::textures': ('t4a', 'textures: u64', A15, '`TextureStore::len`'),
-    'ResourceStats::texture_bytes': ('t4a', 'texture_bytes: u64', A15, '`ResourceLedger::snapshot`'),
+    'ResourceStats::textures': ('t4a', 'textures: u64', A15, 'TextureStore::len'),
+    'ResourceStats::texture_bytes': ('t4a', 'texture_bytes: u64', A15, 'ResourceLedger::snapshot'),
     'ResourceStats::pending_release_bytes': ('t4a', 'pending_release_bytes: u64', A15,
-                                             '`ResourceLedger::pending_release`'),
-    'ResourceStats::gpu_layer_bytes': ('t4b', 'gpu_layer_bytes: u64', A15, '`TargetPool::bytes`'),
+                                             'ResourceLedger::pending_release'),
+    'ResourceStats::gpu_layer_bytes': ('t4b', 'gpu_layer_bytes: u64', A15, 'TargetPool::bytes'),
     'ResourceStats::transient_peak_bytes': ('t4b', 'transient_peak_bytes: u64', A15,
-                                            '`FrameWork::transient_peak_bytes`'),
+                                            'FrameWork::transient_peak_bytes'),
 }
 CTX_ITEMS = [k for k in ITEMS if k.startswith(CTX)]
 OFF_ITEMS = [k for k in ITEMS if k.startswith(OFF)]
 EVENT = 'PlatformEvent::TextureStatus'
 STATS_A = ['ResourceStats::textures', 'ResourceStats::texture_bytes', 'ResourceStats::pending_release_bytes']
 
-# Test mới: tên -> (bước, loại, mục pub dùng, đường nội bộ, tiêu chí)
-CPU, GPU, BOTH, BENCH, DOC = 'CPU', 'GPU lavapipe', 'CPU + GPU lavapipe', 'đo (`#[ignore]`)', 'doctest `no_run`'
+# Test mới: tên -> (bước, loại, mục pub MỚI dùng, đường nội bộ cách nhau bằng ', ', tiêu chí)
+CPU, GPU, BENCH, DOC = 'CPU', 'GPU lavapipe', 'đo (`#[ignore]`)', 'doctest `no_run`'
 TESTS = {
-    'context_event_overhead_timing': ('t3a', BENCH, [], '`ClipboardSim::dispatch`', 'P1'),
-    'texture_call_overhead_timing': ('t3a', BENCH, [], '`OffscreenRenderer::create_texture` (đã có)', 'P2'),
-    'reports_coalesce_to_one_per_texture': ('t3b', CPU, [], '`Textures::next_report`', 'V15, E1'),
-    'reports_skip_destroyed_and_pending_textures': ('t3b', CPU, [], '`Textures::next_report`', 'V15, E2'),
-    'settling_without_a_frame_keeps_damage': ('t3b', CPU, [], '`Textures::take_damage`', 'V16, D1'),
-    'damage_stays_bounded_without_frames': ('t3b', CPU, [], '`Textures::damage_len`', 'D2'),
-    'offscreen_render_queues_reports': ('t3b', GPU, [], '`Gpu::next_texture_report`', 'V15'),
-    'damage_compaction_cost_timing': ('t3b', BENCH, [], '`Textures::damage_len`', 'P9'),
-    'texture_report_cost_timing': ('t3b', BENCH, [], '`Textures::next_report`', 'P5'),
-    'release_needs_a_submit_after_the_destroy': ('t3c', CPU, [], '`TextureStore::note_submit`', 'B1'),
-    'completed_bytes_stay_pending_until_drained': ('t3c', CPU, [], '`TextureStore::drain_progress`', 'B1'),
-    'late_progress_of_a_lost_device_is_ignored': ('t3c', CPU, [], '`TextureStore::drain_progress`', 'B1'),
-    'window_gpu_returns_texture_bytes_without_waiting': ('t3c', GPU, [], '`window_gpu`, `Gpu::submit_frame`', 'B2'),
-    'create_polls_before_it_waits': ('t3c', GPU, [], '`TextureStore::idle_count`', 'B2'),
-    'texture_progress_poll_timing': ('t3c', BENCH, [], '`TextureStore::drain_progress`', 'P6'),
+    'context_event_overhead_timing': ('t3a', BENCH, [], 'ClipboardSim::dispatch', 'P1'),
+    'texture_call_overhead_timing': ('t3a', BENCH, [], OFF + 'create_texture', 'P2'),
+    'reports_coalesce_to_one_per_texture': ('t3b', CPU, [], 'Textures::next_report', 'V15, E1'),
+    'reports_skip_destroyed_and_pending_textures': ('t3b', CPU, [], 'Textures::next_report', 'V15, E2'),
+    'settling_without_a_frame_keeps_damage': ('t3b', CPU, [], 'Textures::take_damage', 'V16, D1'),
+    'damage_stays_bounded_without_frames': ('t3b', CPU, [], 'Textures::damage_len', 'D2'),
+    'window_frame_takes_damage_without_settling': (
+        't3b', GPU, [], 'window_gpu, Gpu::submit_frame, Textures::take_damage', 'V16, D1'),
+    'offscreen_render_queues_reports': ('t3b', GPU, [], 'Gpu::next_texture_report', 'V15'),
+    'damage_compaction_cost_timing': ('t3b', BENCH, [], 'Textures::damage_len', 'P9'),
+    'texture_report_cost_timing': ('t3b', BENCH, [], 'Textures::next_report', 'P5'),
+    'release_needs_a_submit_after_the_destroy': ('t3c', CPU, [], 'TextureStore::note_submit', 'B1'),
+    'completed_bytes_stay_pending_until_drained': ('t3c', CPU, [], 'TextureStore::drain_progress', 'B1'),
+    'late_progress_of_a_lost_device_is_ignored': ('t3c', CPU, [], 'TextureStore::drain_progress', 'B1'),
+    'window_gpu_returns_texture_bytes_without_waiting': ('t3c', GPU, [], 'window_gpu, Gpu::submit_frame', 'B2'),
+    'create_polls_before_it_waits': ('t3c', GPU, [], 'TextureStore::idle_count', 'B2'),
+    'texture_progress_poll_timing': ('t3c', BENCH, [], 'TextureStore::drain_progress', 'P6'),
     'offscreen_texture_status_follows_the_contract': ('t3d', GPU, [OFF + 'texture_status'], '', 'V15'),
     'offscreen_flush_reports_each_transition_once': (
         't3d', GPU, [OFF + 'flush_resources', OFF + 'texture_status'], '', 'V15, E1'),
@@ -79,39 +87,55 @@ TESTS = {
     'offscreen_blocking_create_failure_frees_the_slot': ('t3d', GPU, [OFF + 'create_texture_blocking'], '', 'V15'),
     'offscreen_blocking_errors_leave_the_listed_state': (
         't3d', GPU, [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'], '',
-        'V15'),
-    'offscreen_device_loss_keeps_recorded_failures': ('t3d', GPU, [OFF + 'flush_resources'], '', 'L1'),
+        'V15, R1, R2'),
+    'device_loss_is_noted_only_by_the_listed_calls': (
+        't3d', GPU, [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'],
+        'window_gpu, TextureStore::simulate_device_lost, TextureStore::drain_progress', 'L1, L3, B1'),
+    'offscreen_device_loss_keeps_recorded_failures': ('t3d', GPU, [OFF + 'flush_resources'], '', 'L1, L2'),
     'offscreen_flush_after_device_loss': ('t3d', GPU, [OFF + 'flush_resources'], '', 'V15, L1'),
     'context_without_renderer_refuses_every_texture_call': ('t3e', CPU, [], SERVICE, 'V9'),
-    'context_keeps_its_auto_traits': ('t3e', 'biên dịch', [], '`Context`', 'A1'),
-    'texture_call_matrix_matches_the_contract': ('t3e', GPU, [], SERVICE, 'V15, V16'),
+    'context_keeps_its_auto_traits': ('t3e', 'biên dịch', [], 'Context', 'A1'),
+    'texture_call_matrix_matches_the_contract': ('t3e', GPU, [], SERVICE, 'V15, V16, R1, D2'),
     'headless_first_resource_call_creates_the_renderer': ('t3e', GPU, [], SERVICE, 'V8, H1'),
     'headless_queries_do_not_create_the_renderer': ('t3e', CPU, [], SERVICE, 'V8, H1'),
-    'headless_create_reports_a_missing_adapter': ('t3e', CPU, [], SERVICE + ', hàm dựng tiêm lỗi', 'V8, H1'),
+    'headless_create_reports_a_missing_adapter': ('t3e', CPU, [], SERVICE, 'V8, H1'),
     'headless_lazy_renderer_joins_the_runner_ledger': ('t3e', GPU, [], SERVICE, 'H2'),
     'budget_raise_takes_effect_in_the_next_event': ('t3e', GPU, [], SERVICE, 'V7a'),
     'budget_cut_takes_effect_in_the_next_event': ('t3e', GPU, [], SERVICE, 'V7b'),
     'budget_call_order_inside_an_event_is_irrelevant': ('t3e', GPU, [], SERVICE, 'V7c'),
     'budget_order_holds_before_the_lazy_renderer': ('t3e', GPU, [], SERVICE, 'V7d'),
+    'texture_service_overhead_timing': ('t3e', BENCH, [], SERVICE, 'P2'),
     'headless_sends_one_event_per_transition': ('t3f', GPU, [EVENT], SERVICE, 'V15, E1'),
     'headless_app_that_never_draws_gets_its_event': ('t3f', GPU, [EVENT], SERVICE, 'V8, E3'),
     'destroy_while_pending_sends_no_event': ('t3f', GPU, [EVENT], SERVICE, 'V15, E2'),
     'handler_that_updates_does_not_starve_the_loop': ('t3f', GPU, [EVENT], SERVICE, 'E4'),
+    'handler_that_settles_another_texture_sends_its_new_status': ('t3f', GPU, [EVENT], SERVICE, 'E1, E4'),
+    'turn_without_a_renderer_sends_nothing': ('t3f', CPU, [EVENT], SERVICE, 'H1, E2'),
+    'turn_returns_finished_texture_bytes': ('t3f', GPU, [], 'window_gpu, TextureStore::drain_progress', 'B1, B2'),
     'texture_event_order_with_timers_and_frames': ('t3f', GPU, [EVENT], SERVICE, 'E3'),
     'ready_event_requests_no_frame': ('t3f', GPU, [EVENT], SERVICE, 'V16, E5'),
     'device_loss_reports_pending_textures_once': ('t3f', GPU, [EVENT], SERVICE, 'V15, L1'),
-    'window_simulation_matches_headless_texture_events': ('t3f', CPU, [EVENT], '`Textures::next_report`', 'V15, E3'),
+    'window_simulation_matches_headless_texture_events': ('t3f', CPU, [EVENT], 'Textures::next_report', 'V15, E3'),
     'script_rejects_texture_status_events': ('t3f', CPU, [EVENT], '', 'E3'),
     'public_texture_round_trip': ('t3g', GPU, [k for k in CTX_ITEMS] + [EVENT], '', 'V15'),
     'public_texture_errors_match_the_contract': ('t3g', GPU, CTX_ITEMS, '', 'V9, V15'),
     'public_budget_order_in_one_event': ('t3g', GPU, [CTX + 'create_texture', CTX + 'destroy_texture'], '',
                                          'V7a, V7b, V7c, V7d'),
     'public_create_in_the_first_event_before_any_frame': ('t3g', GPU, [CTX + 'create_texture'], '', 'V8'),
+    'public_texture_call_overhead_timing': (
+        't3g', BENCH, [CTX + 'create_texture', CTX + 'destroy_texture'], '', 'P2'),
     'examples/texture_window.rs': ('t3g', 'cửa sổ thật, người xem', CTX_ITEMS + [EVENT], '', 'V10'),
-    'texture_fields_follow_the_life_cycle': ('t4a', GPU, STATS_A, '', 'QĐ-11, S3'),
-    'texture_fields_never_overlap': ('t4a', GPU, STATS_A, '', 'QĐ-11, S1, S2'),
-    'stats_snapshot_is_taken_before_the_event': ('t4a', GPU, STATS_A, '', 'S5'),
-    'resource_stats_cost_timing': ('t4a', BENCH, STATS_A, '', 'P8, S5'),
+    'texture_fields_follow_the_life_cycle': (
+        't4a', GPU, STATS_A + [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'], '',
+        'QĐ-11, S3'),
+    'texture_fields_match_the_internal_rows': (
+        't4a', GPU, STATS_A + [OFF + 'create_texture_blocking', OFF + 'update_texture_blocking', OFF + 'texture_status'],
+        'window_gpu, TextureStore::simulate_device_lost, TextureStore::drain_progress', 'QĐ-11, S3'),
+    'texture_fields_never_overlap': ('t4a', GPU, STATS_A, 'TextureStore::bytes', 'QĐ-11, S1, S2'),
+    'resource_stats_cost_timing': ('t4a', BENCH, STATS_A, '', 'P8'),
+    'texture_fields_settle_at_the_event_turn': (
+        't4c', GPU, STATS_A, 'window_gpu, TextureStore::simulate_device_lost, Gpu::next_texture_report', 'QĐ-11, S3'),
+    'stats_snapshot_is_taken_before_the_event': ('t4c', GPU, STATS_A + [CTX + 'create_texture'], '', 'S5'),
     'gpu_layer_bytes_sums_what_the_pool_keeps': ('t4b', GPU, ['ResourceStats::gpu_layer_bytes'], '', '4.2, S4'),
     'transient_peak_equals_the_last_frame_stats': ('t4b', GPU, ['ResourceStats::transient_peak_bytes'], '', '4.2'),
 }
@@ -120,6 +144,47 @@ for _k in OFF_ITEMS:
 TESTS['doctest ' + EVENT] = ('t3f', DOC, [EVENT], '', 'tài liệu')
 for _k in CTX_ITEMS:
     TESTS['doctest ' + _k] = ('t3g', DOC, [_k], '', 'tài liệu')
+# Test tích hợp trong `crates/macon-engine/tests/`: chỉ thấy API công khai. Test khác nằm trong crate.
+PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} | {
+    'texture_fields_follow_the_life_cycle', 'stats_snapshot_is_taken_before_the_event',
+    'gpu_layer_bytes_sums_what_the_pool_keeps', 'transient_peak_equals_the_last_frame_stats'}
+
+# Đường nội bộ -> bước giao. `main`: phải có trong mã hôm nay; ngược lại chưa được có.
+INTERNAL = {
+    'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
+    'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
+    'TextureStore::len': 'main', 'TextureStore::bytes': 'main', 'TextureStore::simulate_device_lost': 'main',
+    'ResourceLedger::snapshot': 'main', 'ResourceLedger::pending_release': 'main', 'TargetPool::bytes': 'main',
+    'FrameWork::transient_peak_bytes': 'main', 'window_gpu': 'main', 'Gpu::submit_frame': 'main', 'Context': 'main',
+    'Textures::next_report': 't3b', 'Gpu::next_texture_report': 't3b', SETTLE: 't3b',
+    'TextureStore::note_submit': 't3c', 'TextureStore::drain_progress': 't3c', SERVICE: 't3e',
+}
+
+# Hàng của hợp đồng cần gì: thao tác -> bước giao nó; bản blocking trên bộ vẽ offscreen là mục pub của t3d.
+OP_STEP = {'create_blocking': 't3d', 'update_blocking': 't3d', 'turn': 't3f', 'gpu_done': 't3c'}
+OP_ITEM = {'create_blocking': OFF + 'create_texture_blocking', 'update_blocking': OFF + 'update_texture_blocking'}
+
+# Phép đo: mã -> (đo gì, ngưỡng, số nền, phép so, máy, WP). Số nền và phép so: danh sách (bước, test hoặc ví dụ).
+CPU1, LAVA = 'home1, CPU', 'home1, lavapipe'
+UPLOAD, REPORT = 'offscreen_texture_upload_timing', 'examples/frame_report.rs'
+PERF = {
+    'P1': ('Thời gian thêm của một sự kiện không đụng texture', 'p50 ≤ +100 ns', [('t3a', 'context_event_overhead_timing')],
+           [('t3f', 'context_event_overhead_timing')], CPU1, 't3'),
+    'P2': ('Thời gian thêm của tạo rồi huỷ ảnh 1×1 qua `Context` so với gọi thẳng `OffscreenRenderer`', 'p50 ≤ +1 µs',
+           [('t3a', 'texture_call_overhead_timing')],
+           [('t3e', 'texture_service_overhead_timing'), ('t3g', 'public_texture_call_overhead_timing')], LAVA, 't3'),
+    'P3': ('Tạo ảnh 1024² qua `Context`, cột "lời gọi"', 'có alpha p95 ≤ 4 ms; đục p95 ≤ 2 ms (ADR 0013 6.2)',
+           [('t3a', UPLOAD)], [('t3h', UPLOAD)], LAVA, 't3'),
+    'P4': ('Khung không dùng texture', 'p95 ≤ +5%', [('t3a', REPORT)], [('t3h', REPORT)], LAVA, 't3'),
+    'P5': ('Phân giải và lấy N báo cáo', 'tỉ lệ 100k/10k ≤ 14', [], [('t3b', 'texture_report_cost_timing')], CPU1, 't3'),
+    'P9': ('Thời gian mỗi lần đổi revision khi một texture được cập nhật liên tục, không lấy damage, cạnh N texture đứng yên',
+           'tỉ lệ N = 100k / N = 1k ≤ 2', [], [('t3b', 'damage_compaction_cost_timing')], CPU1, 't3'),
+    'P6': ('Rút tiến độ khi có byte chờ', 'p95 ≤ 50 µs', [], [('t3c', 'texture_progress_poll_timing')], LAVA, 't3'),
+    'P7': ('Luồng UI bị chặn trong `create_texture` ở cửa sổ (R-4, X-M)', '1024² như P3; 4096² có alpha p95 ≤ 64 ms', [],
+           [('t3h', 'examples/texture_window.rs')], 'RTX 5060, người ngồi máy (#116)', 't3'),
+    'P8': ('Thời gian thêm của một lần `resource_stats` với 10.000 texture sống so với 0', 'p50 ≤ +100 ns (đề xuất)', [],
+           [('t4a', 'resource_stats_cost_timing')], LAVA, 't4'),
+}
 
 # Test đã có: tên -> (bước, tệp, cách dùng, tiêu chí). `AGAIN`: chạy lại nguyên trạng; ngược lại nêu bước phải mở rộng.
 AGAIN, TT = 'đã có, chạy lại', 'src/offscreen/texture_tests.rs'
@@ -136,19 +201,7 @@ EXISTING = {
                                      'trường cũ giữ giá trị'),
 }
 REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', '4.2', 'P1', 'P2', 'P5', 'P6', 'P8', 'P9',
-            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'S1', 'S2', 'S3', 'S4', 'S5']
-
-MATRIX_TEST = 'texture_call_matrix_matches_the_contract'
-CELL_TEST = {('N', None): 'context_without_renderer_refuses_every_texture_call',
-             ('H0', None): 'headless_queries_do_not_create_the_renderer',
-             ('H0', 'create'): 'headless_first_resource_call_creates_the_renderer',
-             ('H0', 'create_blocking'): 'headless_first_resource_call_creates_the_renderer',
-             ('LP', 'turn'): 'device_loss_reports_pending_textures_once',
-             ('F', 'turn'): 'headless_sends_one_event_per_transition',
-             ('P', 'turn'): 'headless_sends_one_event_per_transition',
-             ('PU', 'turn'): 'headless_sends_one_event_per_transition',
-             ('R', 'turn'): 'headless_sends_one_event_per_transition',
-             ('D', 'turn'): 'destroy_while_pending_sends_no_event'}
+            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S4', 'S5']
 
 # Neo mã ở 1cc7927: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
@@ -171,6 +224,7 @@ ANCHORS = [
     ('offscreen.rs', 524, 'gpu_idle()'), ('offscreen.rs', 761, 'reclaim_textures()'),
     ('graphics/texture.rs', 121, 'pub(crate) struct PixelRegion'), ('graphics/texture.rs', 132, 'MAX_OUTSTANDING_OPS'),
     ('graphics/texture.rs', 183, 'fn push('), ('graphics/texture.rs', 707, 'fn record('),
+    ('graphics/texture.rs', 722, 'fn record_destroy('),
     ('graphics/texture.rs', 750, 'fn take_damage('), ('graphics/texture.rs', 987, 'fn resolve('),
     ('gpu/targets.rs', 472, 'fn bytes('), ('gpu/targets/book.rs', 763, 'fn held('),
     ('resource/mod.rs', 143, 'effects_skipped'), ('resource/mod.rs', 149, 'effects_degraded'),
@@ -179,30 +233,136 @@ ANCHORS = [
 ]
 
 
+def ready(step, by):
+    """`step` đã merge khi làm bước `by`."""
+    return step == by or any(ready(step, d) for d in DEPS[by])
+
+
 def first_use(item, tests):
     return min((STEPS.index(t[0]) for t in tests.values() if item in t[2]), default=None)
 
 
+def goals(cell):
+    return set(cell.split(', '))
+
+
 def problems(items, tests):
-    """Luật thứ tự: mọi mục pub được dùng, không dùng trước bước giao, đủ doctest, đủ tiêu chí, có đường nội bộ."""
+    """Mọi mục pub được dùng và có doctest; không test nào dùng mục pub hay đường nội bộ của bước chưa merge; đủ tiêu chí."""
     out = []
-    for name, (step, *_rest) in items.items():
-        use = first_use(name, tests)
-        if use is None:
+    for name, (step, _sig, _adr, via) in items.items():
+        if first_use(name, tests) is None:
             out.append('%s: không test nào dùng' % name)
-        elif use < STEPS.index(step):
-            out.append('%s: dùng ở %s trước khi giao ở %s' % (name, STEPS[use], step))
-        if '::' in name and not name.startswith('ResourceStats') and 'doctest ' + name not in tests:
+        if not name.startswith('ResourceStats') and 'doctest ' + name not in tests:
             out.append('%s: thiếu doctest' % name)
+        if not ready(INTERNAL[via], step):
+            out.append('%s: đường nội bộ %s có sau bước %s' % (name, via, step))
     for name, (step, kind, used, via, _covers) in tests.items():
         if not used and not via:
             out.append('%s: không nêu mục pub hay đường nội bộ' % name)
+        if name in PUBLIC and via:
+            out.append('%s: test công khai dùng đường nội bộ' % name)
         for item in used:
             if item not in items:
                 out.append('%s: mục lạ %s' % (name, item))
-    covered = {c for t in tests.values() for c in re.split(r', ', t[4])}
+            elif not ready(items[item][0], step):
+                out.append('%s: dùng %s ở %s, giao ở %s' % (name, item, step, items[item][0]))
+        for path in via.split(', ') if via else ():
+            if path not in INTERNAL:
+                out.append('%s: đường nội bộ lạ %s' % (name, path))
+            elif not ready(INTERNAL[path], step):
+                out.append('%s: dùng %s ở %s, có ở %s' % (name, path, step, INTERNAL[path]))
+    covered = set().union(*(goals(t[4]) for t in tests.values()))
     out += ['tiêu chí %s chưa có test' % r for r in REQUIRED if r not in covered]
-    out += ['bước %s không có test' % s for s in STEPS if s not in {t[0] for t in tests.values()} | {'t3h', 't4c'}]
+    out += ['bước %s không có test' % s for s in STEPS if s not in {t[0] for t in tests.values()} | {'t3h'}]
+    return out
+
+
+def step_of(test, tests):
+    return tests[test][0] if test in tests else EXISTING[test][0] if test in EXISTING else None
+
+
+def internal_only(op, fault, state):
+    """Hàng cần tiêm lỗi, mất device, cửa sổ thật hay mốc GPU tách khỏi engine: API công khai không dựng được."""
+    host, setup, _why = contract.STATES[state]
+    steps = setup + [(op, fault)]
+    return state == 'X' or any(a[0] in ('lose', 'gpu_done') or {'OutOfMemory', 'Validation', 'DeviceLost'} & set(a) for a in steps) or (
+        host == 'window' and (op == 'frame' or any(a[0] == 'frame' for a in setup[len(contract.READY):])))
+
+
+LIFE, LIFE_IN, LIFE_TURN = ('texture_fields_follow_the_life_cycle', 'texture_fields_match_the_internal_rows',
+                            'texture_fields_settle_at_the_event_turn')
+
+
+def life_test(op, fault, state):
+    """Test của WP-T4 kiểm ba trường thống kê ở ô này."""
+    return LIFE_TURN if op == 'turn' else LIFE_IN if internal_only(op, fault, state) else LIFE
+
+
+def cell_tests():
+    """(ô, test) cho cả hai WP. N và H0 chưa có bộ vẽ nên không có thống kê texture."""
+    for op, fault, state, row in contract.cells():
+        yield op, fault, state, row.test
+        if state not in ('N', 'H0'):
+            yield op, fault, state, life_test(op, fault, state)
+
+
+def row_problems(tests, pairs=None):
+    """Mỗi ô của hợp đồng có test đã tới được nó: đủ bước, đủ mục pub khai báo, đúng loại đường (công khai hay trong crate)."""
+    out = []
+    for op, fault, state, test in pairs or cell_tests():
+        where, step = 'ô %s × %s' % (state, op), step_of(test, tests)
+        if step is None:
+            out.append('%s: không có test %s' % (where, test))
+            continue
+        needs = {OP_STEP.get(op, 'main')} | {OP_STEP[a[0]] for a in contract.STATES[state][1] if a[0] == 'gpu_done'}
+        out += ['%s: %s ở %s cần bước %s' % (where, test, step, n) for n in sorted(needs) if not ready(n, step)]
+        used = tests[test][2] if test in tests else []
+        if op in OP_ITEM and any(u.startswith(OFF) for u in used) and OP_ITEM[op] not in used:
+            out.append('%s: %s không khai báo %s' % (where, test, OP_ITEM[op]))
+        if op in OP_ITEM and test in PUBLIC and OP_ITEM[op] not in used:
+            out.append('%s: test công khai %s không khai báo %s' % (where, test, OP_ITEM[op]))
+        if test in PUBLIC and internal_only(op, fault, state):
+            out.append('%s: test công khai %s không dựng được ô này' % (where, test))
+    return sorted(set(out))
+
+
+def perf_problems(tests, perf):
+    """Số nền chỉ dùng thứ có sẵn ở bước của nó; phép so đứng sau số nền."""
+    out = []
+    for code, (_what, _limit, base, compare, _where, _wp) in perf.items():
+        for step, bench in base + compare:
+            have = step_of(bench, tests) or 'main'  # `sources` kiểm bench của `main` có thật
+            if not ready(have, step):
+                out.append('%s: %s ở %s, có ở %s' % (code, bench, step, have))
+        out += ['%s: phép so ở %s trước số nền ở %s' % (code, c[0], b[0]) for b in base for c in compare if not ready(b[0], c[0])]
+    return out
+
+
+CODE = r'(?!Q)[A-Z]\d+'
+
+
+def spans(text):
+    """Mã tiêu chí trong câu, kể cả khoảng `E1–E5`."""
+    out = set(re.findall(r'\b%s\b' % CODE, text))
+    for letter, a, b in re.findall(r'\b([A-Z])(\d+)–(?:[A-Z])?(\d+)\b', text):
+        out |= {'%s%d' % (letter, n) for n in range(int(a), int(b) + 1)}
+    return out
+
+
+def doc_problems(text, tests):
+    """Mọi bất biến định nghĩa bằng chữ đậm có test; mọi điều kiện ở thang bước có test hay phép đo ở bước đó hoặc trước nó."""
+    prose, out = MARK.sub('', text), []
+    for code in sorted(set(re.findall(r'\*\*(%s)\*\*' % CODE, prose)) - set(contract.STATES)):
+        if code not in REQUIRED:
+            out.append('%s được định nghĩa nhưng không nằm trong REQUIRED' % code)
+    for step, cond in re.findall(r'^\| \*\*(t\d\w)\*\* \|.*\| ([^|]*) \|$', prose, re.M):
+        if step not in STEPS:
+            out.append('thang bước: bước lạ %s' % step)
+            continue
+        have = set().union(*(goals(t[4]) for t in tests.values() if ready(t[0], step)))
+        have |= {re.sub('[a-d]$', '', g) for g in have}
+        have |= {c for c, p in PERF.items() if any(ready(s, step) for s, _b in p[3])}
+        out += ['thang bước %s: %s chưa có test tới bước này' % (step, c) for c in sorted(spans(cond) - have)]
     return out
 
 
@@ -212,25 +372,30 @@ def read(path):
 
 
 def flat(text):
-    text = re.sub(r'\s+', ' ', re.sub(r'//[^\n]*', ' ', text) + ' ' + text)
-    return text
+    return re.sub(r'\s+', ' ', text)
 
 
-# Phần của ADR được phép chứa chữ ký của mỗi kiểu: (tệp, dòng mở đầu, dòng kết thúc).
+def unmark(text):
+    """Mục ADR viết mã trong chú thích: bỏ `//` đầu dòng, rồi bỏ chú thích còn lại ở cuối dòng."""
+    return '\n'.join(re.sub(r'^\s*//', '', line).split('//')[0] for line in text.split('\n'))
+
+
+# Phần của ADR được phép chứa chữ ký của mỗi kiểu: (tệp, dòng mở đầu, dòng kết thúc, ADR viết khai báo trong chú thích).
 SECTIONS = {
-    'Context': (A13, "// runtime/context.rs — impl Context<'_>", '// offscreen.rs — impl OffscreenRenderer'),
-    'OffscreenRenderer': (A13, '// offscreen.rs — impl OffscreenRenderer', '// platform: sự kiện'),
-    'PlatformEvent': (A13, '// platform: sự kiện', '// display_list.rs'),
-    'ResourceStats': (A15, '// ResourceStats {', '// Diagnostics {'),
+    'Context': (A13, "// runtime/context.rs — impl Context<'_>", '// offscreen.rs — impl OffscreenRenderer', False),
+    'OffscreenRenderer': (A13, '// offscreen.rs — impl OffscreenRenderer', '// platform: sự kiện', False),
+    'PlatformEvent': (A13, '// platform: sự kiện', '// display_list.rs', True),
+    'ResourceStats': (A15, '// ResourceStats {', '// Diagnostics {', True),
 }
 
 
 def signature_problem(name, sig, adr, text):
     """Chữ ký phải nằm trong đúng mục của kiểu mang nó."""
-    path, start, end = SECTIONS[name.split('::')[0]]
+    path, start, end, commented = SECTIONS[name.split('::')[0]]
     if adr != path or text.count(start) != 1 or end not in text.split(start)[1]:
         return ['%s: không thấy đúng một mục %r trong %s' % (name, start, adr)]
-    section = flat(text.split(start)[1].split(end)[0])
+    section = text.split(start)[1].split(end)[0]
+    section = flat(unmark(section) if commented else rust_scan.mask(section[section.index('\n'):]))
     return [] if re.search(r'(?<!\w)' + re.escape(sig), section) else ['%s: chữ ký không có trong mục của nó ở %s' % (name, adr)]
 
 
@@ -243,9 +408,13 @@ def anchor_problem(path, line, needle, text):
 
 
 def existing_problem(name, path, text):
-    """Hàm phải mang `#[test]` (giữa hai dòng chỉ có thuộc tính khác hoặc chú thích)."""
-    found = re.search(r'#\[test\](?:\s*(?:#\[[^\]]*\]|//[^\n]*))*\s*fn %s\(' % name, text)
+    """Hàm phải mang `#[test]` (giữa hai dòng chỉ có thuộc tính khác), tính trên mã đã bỏ chú thích và chuỗi."""
+    found = re.search(r'#\[test\](?:\s*#\[[^\]]*\])*\s*fn %s\(' % name, rust_scan.mask(text))
     return [] if found else ['test cũ %s không phải `#[test]` trong %s' % (name, path)]
+
+
+def docs():
+    return [p for doc in DOCS for p in doc_problems(read(doc), TESTS)]
 
 
 def sources():
@@ -264,7 +433,16 @@ def sources():
             for f in files:
                 if f.endswith('.rs'):
                     code += read(os.path.relpath(os.path.join(base, f), ROOT))
-    fns = set(re.findall(r'\bfn (\w+)', code))
+    masked = rust_scan.mask(code)
+    fns = set(re.findall(r'\bfn (\w+)', masked))
+    names = fns | set(re.findall(r'\b(\w+)\s*:', masked)) | set(re.findall(r'\bstruct (\w+)', masked))
+    for path, step in INTERNAL.items():
+        if (path.split('::')[-1] in names) != (step == 'main'):
+            out.append('đường nội bộ %s: khai có ở %s, trái với mã' % (path, step))
+    for code_name, p in PERF.items():
+        for _step, bench in p[2] + p[3]:
+            known = bench in TESTS or bench in fns or os.path.exists(os.path.join(ROOT, 'crates/macon-engine', bench))
+            out += [] if known else ['%s: không có phép đo %s' % (code_name, bench)]
     out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns]
     known = set(TESTS) | fns | set(model.MUTANTS)
     for doc in DOCS:
@@ -284,42 +462,97 @@ def table(head, rows):
 
 def items_table(wp):
     return table(['Mục `pub` mới', 'Nguồn', 'Bước giao', 'Bước dùng đầu tiên', 'Trước bước giao, test dùng'],
-                 [['`%s`' % n, 'ADR 0013 4.1' if adr == A13 else 'ADR 0015 4.2', s, STEPS[first_use(n, TESTS)], via]
+                 [['`%s`' % n, 'ADR 0013 4.1' if adr == A13 else 'ADR 0015 4.2', s, STEPS[first_use(n, TESTS)], '`%s`' % via]
                   for n, (s, _sig, adr, via) in ITEMS.items() if s.startswith(wp)])
 
 
 def tests_table(wp):
     rows = [[code_of(n), '`%s`' % n if not n.startswith('doctest') else 'doctest `%s`' % n[8:], s, kind,
-             ', '.join('`%s`' % u for u in used) if len(used) < 4 else '%d mục' % len(used), via or '—', covers]
+             ', '.join('`%s`' % u for u in used) if len(used) < 4 else '%d mục' % len(used), ', '.join('`%s`' % v for v in via.split(', ')) if via else '—', 'công khai' if n in PUBLIC else 'trong crate'
+             if kind in (CPU, GPU, BENCH, 'biên dịch') else '—', covers]
             for n, (s, kind, used, via, covers) in TESTS.items() if s.startswith(wp)]
-    rows += [['cũ', '`%s`' % n, s, how, '—', '—', covers] for n, (s, _path, how, covers) in EXISTING.items()
+    rows += [['cũ', '`%s`' % n, s, how, '—', '—', '—', covers] for n, (s, _path, how, covers) in EXISTING.items()
              if s.startswith(wp)]
-    return table(['Mã', 'Test', 'Bước', 'Loại', 'Mục `pub` dùng', 'Đường nội bộ', 'Tiêu chí'], rows)
+    return table(['Mã', 'Test', 'Bước', 'Loại', 'Mục `pub` dùng', 'Đường nội bộ', 'Nơi', 'Tiêu chí'], rows)
+
+
+def tick(x):
+    return '`%s`' % x
+
+
+def delta(n, unit=None):
+    """Byte in theo cỡ texture; số đếm in nguyên."""
+    sign = '+' if n > 0 else '−'
+    return '0' if n == 0 else '%s%d' % (sign, abs(n)) if unit is None else sign + 'cỡ texture'
+
+
+def state_table():
+    rows = [['**%s**' % s, host if host == 'none' else {'window': 'cửa sổ'}.get(host, host), why,
+             ' → '.join(tick(model.show(a)) for a in setup) or 'không', 'có' if s in contract.BASE else 'không']
+            for s, (host, setup, why) in contract.STATES.items()]
+    return table(['Trạng thái', 'Máy chủ', 'Nghĩa', 'Dựng bằng', 'Đủ mọi thao tác'], rows)
 
 
 def matrix_table():
-    cells = model.matrix()
-    rows = []
-    for s in model.STATES:
-        row = ['**%s**' % s]
-        for op in model.OPS:
-            test = CELL_TEST.get((s, op)) or CELL_TEST.get((s, None)) or MATRIX_TEST
-            if op == 'turn' and test == MATRIX_TEST:
-                test = 'headless_sends_one_event_per_transition'
-            row.append('%s (%s)' % (cells[op, s], code_of(test)))
-        rows.append(row)
-    return table(['Trạng thái'] + ['`%s`' % o if o != 'turn' else 'lượt phát' for o in model.OPS], rows)
+    ops = [o for o in contract.OPS if o not in contract.ENGINE_OPS]
+    at = {(s, op): r.out for op, fault, s, r in contract.cells() if fault is None}
+
+    def text(op, o):
+        if op == 'turn':
+            return 'sự kiện `%s`' % o.event if o.event else 'không sự kiện'
+        return tick(o.result) if op in ('read', 'destroy') or o.result != 'Ok' else '`Ok`, `%s`, revision +%d' % (o.status, o.rev)
+    return table(['Trạng thái'] + [contract.OPS[o] for o in ops],
+                 [['**%s**' % s] + [text(op, at[s, op]) for op in ops] for s in contract.BASE])
 
 
-def post_table():
-    head = ['Lời gọi trả `Err`', 'Lỗi', 'Texture sau đó', 'Revision', 'Damage', 'Byte sống', 'Byte chờ', 'Sự kiện ở lượt phát']
+def where(test):
+    code = code_of(test) if test in TESTS else 'cũ `%s`' % test
+    return '%s, %s, %s' % (code, step_of(test, TESTS), 'công khai' if test in PUBLIC else 'trong crate')
+
+
+def op_text(op, fault):
+    return contract.OPS[op] + (' (`%s`)' % fault if fault else '')
+
+
+NOTED = {None: '—', True: 'có', False: '**không**'}
+
+
+def rows_table():
+    """Hậu điều kiện đầy đủ: mỗi hàng của contract.ROWS một dòng, không gộp thêm."""
+    head = ['Thao tác', 'Trạng thái', 'Kết quả', '`texture_status` sau đó', 'Revision', 'Damage (mục)', 'Byte sống', 'Byte chờ',
+            'Đã ghi nhận mất device', 'Lần chờ GPU', 'Sự kiện', 'Kiểm bằng']
     rows = []
-    for label, (err, status, rev, dmg, live, waiting, events) in model.post_cases():
-        rows.append([label, '`%s`' % err, status if ' ' in status else '`%s`' % status,
-                     '—' if rev is None else '+%d' % rev if rev else 'không đổi', 'thêm mục' if dmg else 'không đổi',
-                     '+%d' % live if live else 'không đổi', '+cỡ texture' if waiting else 'không đổi',
-                     ', '.join('`%s`' % e for e in events) or 'không'])
+    for r in contract.ROWS:
+        o = r.out
+        rows.append([', '.join(op_text(op, r.fault) for op in r.ops), ' '.join(r.states), tick(o.result) if o.result else '—',
+                     tick(o.status) if o.status else 'không có tay cầm', '—' if o.rev is None else delta(o.rev), delta(o.damage),
+                     delta(o.live, 'byte'), delta(o.pending, 'byte'), NOTED[o.noted], str(o.waits),
+                     tick(o.event) if o.event else 'không', where(r.test)])
     return table(head, rows)
+
+
+def life_table():
+    """Ba trường thống kê của WP-T4: chiếu của contract.ROWS, gộp các ô cùng thao tác có cùng thay đổi và cùng test."""
+    groups = {}
+    for op, fault, state, r in contract.cells():
+        if state in ('N', 'H0'):
+            continue
+        o = r.out
+        key = (op, fault, 'nhận' if o.result == 'Ok' else 'từ chối hoặc hỏng' if o.result and op != 'read' else '—',
+               o.live, o.pending, o.noted, life_test(op, fault, state))
+        groups.setdefault(key, []).append(state)
+    return table(['Thao tác hoặc thời điểm', 'Trạng thái', 'Lời gọi', '`textures`', '`texture_bytes`', 'Phần chờ của kho',
+                  'Đã ghi nhận mất device', 'Kiểm bằng'],
+                 [[op_text(op, fault), ' '.join(states), res, delta(live // contract.SIZE), delta(live, 'byte'), delta(pend, 'byte'),
+                   NOTED[noted], where(test)] for (op, fault, res, live, pend, noted, test), states in groups.items()])
+
+
+def perf_table(wp):
+    def show(runs):
+        return '; '.join('%s: `%s`' % r for r in runs) or 'không cần'
+    return table(['Mã', 'Đo gì', 'Ngưỡng', 'Số nền', 'Phép so', 'Máy'],
+                 [[code, what, limit, show(base), show(compare), machine]
+                  for code, (what, limit, base, compare, machine, w) in PERF.items() if w == wp])
 
 
 def mutants_table():
@@ -339,7 +572,8 @@ def lines():
 
 
 BLOCKS = {
-    'post': post_table, 'mutants': mutants_table,
+    'states': state_table, 'rows': rows_table, 'life': life_table, 'mutants': mutants_table,
+    'perf-t3': lambda: perf_table('t3'), 'perf-t4': lambda: perf_table('t4'),
     'items-t3': lambda: items_table('t3'), 'items-t4': lambda: items_table('t4'), 'tests-t3': lambda: tests_table('t3'),
     'tests-t4': lambda: tests_table('t4'), 'matrix': matrix_table,
     'model': lambda: ['```text'] + lines() + ['```'],
@@ -354,17 +588,23 @@ MARK = re.compile(r'(<!-- gen:([\w-]+) -->\n)(.*?)(<!-- /gen -->)', re.S)
 def self_test():
     """Mỗi luật phải đỏ với đúng lỗi của nó khi chỉ luật đó bị phạm."""
     def expect(got, want, what):
-        assert got == want, 'đột biến %s: có %r, cần %r' % (what, got, want)
+        if got != want:
+            raise SystemExit('self-test %s: có %r, cần %r' % (what, got, want))
 
     def with_test(name, **change):
         fields = dict(zip(('step', 'kind', 'used', 'via', 'covers'), TESTS[name]), **change)
         return {**TESTS, name: tuple(fields.values())}
     for name, v in ITEMS.items():
-        use = first_use(name, TESTS)
-        expect(problems({**ITEMS, name: (STEPS[use + 1],) + v[1:]}, TESTS),
-               ['%s: dùng ở %s trước khi giao ở %s' % (name, STEPS[use], STEPS[use + 1])], 'giao muộn ' + name)
-        unused = {k: t[:2] + ([u for u in t[2] if u != name], t[3] or 'x') + t[4:] for k, t in TESTS.items()}
-        expect(problems(ITEMS, unused), ['%s: không test nào dùng' % name], 'không dùng ' + name)
+        users = [(k, t[0]) for k, t in TESTS.items() if name in t[2]]
+        late = {**DEPS, 'cuối': ['t3h', 't4b', 't4c']}
+        DEPS.update(late)
+        expect(problems({**ITEMS, name: ('cuối',) + v[1:]}, TESTS),
+               ['%s: dùng %s ở %s, giao ở cuối' % (k, name, s) for k, s in users], 'giao muộn ' + name)
+        del DEPS['cuối']
+        unused = {k: t[:2] + ([u for u in t[2] if u != name], t[3] or ('' if k in PUBLIC else 'Context')) + t[4:]
+                  for k, t in TESTS.items()}
+        bare = ['%s: không nêu mục pub hay đường nội bộ' % k for k, t in unused.items() if not t[2] and not t[3]]
+        expect(problems(ITEMS, unused), ['%s: không test nào dùng' % name] + bare, 'không dùng ' + name)
         if 'doctest ' + name in TESTS:
             expect(problems(ITEMS, {k: t for k, t in TESTS.items() if k != 'doctest ' + name}),
                    ['%s: thiếu doctest' % name], 'bỏ doctest ' + name)
@@ -378,24 +618,55 @@ def self_test():
     expect(problems(ITEMS, with_test(bare, used=['X::y'])), ['%s: mục lạ X::y' % bare], 'mục lạ')
     moved = {k: (('t3c',) + t[1:] if t[0] == 't3b' else t) for k, t in TESTS.items()}
     expect(problems(ITEMS, moved), ['bước t3b không có test'], 'bước trống')
+    expect(problems(ITEMS, with_test('reports_coalesce_to_one_per_texture', via='TextureStore::drain_progress')),
+           ['reports_coalesce_to_one_per_texture: dùng TextureStore::drain_progress ở t3b, có ở t3c'], 'đường nội bộ tới sau')
+    expect(problems(ITEMS, with_test(LIFE, via='window_gpu')), ['%s: test công khai dùng đường nội bộ' % LIFE], 'công khai')
+    # Hàng của hợp đồng: ba lỗi mà Codex r2 thấy ở T48, mỗi lỗi một ca.
+    keep, DEPS['t4a'] = DEPS['t4a'], ['t3c']
+    early = row_problems(TESTS, [('create_blocking', None, 'R', LIFE)])
+    DEPS['t4a'] = keep
+    expect(early, ['ô R × create_blocking: %s ở t4a cần bước t3d' % LIFE], 'test trước bước giao API')
+    expect(row_problems(with_test(LIFE, used=STATS_A), [('create_blocking', None, 'R', LIFE)]),
+           ['ô R × create_blocking: test công khai %s không khai báo %screate_texture_blocking' % (LIFE, OFF)], 'thiếu khai báo')
+    expect(row_problems(TESTS, [('create_blocking', 'OutOfMemory', 'E', LIFE)]),
+           ['ô E × create_blocking: test công khai %s không dựng được ô này' % LIFE], 'tiêm lỗi từ test công khai')
+    expect(row_problems(TESTS, [('read', None, 'R', 'x')]), ['ô R × read: không có test x'], 'test lạ')
+    first = contract.ROWS[0]
+    expect(contract.coverage_problems(contract.ROWS + [first._replace(ops=('create',))]), ['hợp đồng: trùng ô N × create (None)'], 'trùng ô')
+    expect(contract.coverage_problems(contract.ROWS[1:]),
+           ['hợp đồng: thiếu ô N × create', 'hợp đồng: thiếu ô N × create_blocking'], 'thiếu ô')
+    expect(perf_problems(TESTS, {'P0': ('', '', [('t3a', 'public_texture_call_overhead_timing')], [('t3g', 'texture_call_overhead_timing')],
+                                       '', 't3')}), ['P0: public_texture_call_overhead_timing ở t3a, có ở t3g'], 'số nền dùng API chưa có')
+    expect(doc_problems('**Z9** x\n| **t3b** | y | D1, E1–E3 |', TESTS),
+           ['Z9 được định nghĩa nhưng không nằm trong REQUIRED', 'thang bước t3b: E3 chưa có test tới bước này'], 'tiêu chí trong tài liệu')
     # Chữ ký chỉ còn ở mục của kiểu kia thì mục này phải đỏ, mục kia vẫn xanh.
     adr = read(A13)
     cut = adr.replace('pub fn ' + STATUS, 'pub fn gone()', 1)
     expect(signature_problem(CTX + 'texture_status', STATUS, A13, cut),
            ['%stexture_status: chữ ký không có trong mục của nó ở %s' % (CTX, A13)], 'chữ ký sai mục')
     expect(signature_problem(OFF + 'texture_status', STATUS, A13, cut), [], 'chữ ký mục kia')
+    dead = adr.replace('pub fn ' + STATUS, '// pub fn ' + STATUS)
+    expect(signature_problem(CTX + 'texture_status', STATUS, A13, dead),
+           ['%stexture_status: chữ ký không có trong mục của nó ở %s' % (CTX, A13)], 'chữ ký trong chú thích')
     expect(anchor_problem('a.rs', 9, 'x', 'x\n'), ['neo a.rs:9 ngoài tệp (2 dòng)'], 'neo ngoài tệp')
     expect(anchor_problem('a.rs', 1, 'y', 'x\n'), ["neo a.rs:1 không chứa 'y': 'x'"], 'neo lệch')
     expect(existing_problem('t', 'a.rs', '#[test]\n// c\n#[ignore]\nfn t() {}'), [], 'test thật')
+    expect(existing_problem('t', 'a.rs', '// #[test]\nfn t() {}'), ['test cũ t không phải `#[test]` trong a.rs'], '#[test] trong chú thích')
     expect(existing_problem('t', 'a.rs', '#[test]\nfn u() {}\nfn t() {}'),
            ['test cũ t không phải `#[test]` trong a.rs'], 'hàm không phải test')
 
 
 def main():
-    write, bad, built = '--write' in sys.argv, problems(ITEMS, TESTS), {}
+    write, built = '--write' in sys.argv, {}
+    bad = contract.coverage_problems() + problems(ITEMS, TESTS)
+    if not bad:
+        bad += row_problems(TESTS) + perf_problems(TESTS, PERF)
+    if bad:  # dữ liệu sai: báo trước, self-test và bảng sinh dựa trên dữ liệu đúng
+        print('\n'.join(bad))
+        sys.exit(1)
     self_test()
     if '--static' in sys.argv:
-        bad += sources()
+        bad += docs() + sources()
         print('\n'.join(bad) or 'check_plan --static: OK')
         sys.exit(1 if bad else 0)
     for doc in DOCS:
@@ -411,7 +682,7 @@ def main():
                 f.write(new)
         elif new != text:
             bad.append('%s: khối sinh lệch dữ liệu (chạy --write)' % doc)
-    bad += sources() + ['khối %s không nằm trong tài liệu nào' % b for b in BLOCKS if b not in built]
+    bad += docs() + sources() + ['khối %s không nằm trong tài liệu nào' % b for b in BLOCKS if b not in built]
     print('\n'.join(bad) or 'check_plan: OK (%d mục, %d test, %d neo mã)' % (len(ITEMS), len(TESTS), len(ANCHORS)))
     sys.exit(1 if bad else 0)
 

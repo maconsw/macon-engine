@@ -43,53 +43,109 @@ Bất biến:
 - **S5** Đọc thống kê là O(1), không khoá GPU và không `poll`. `Context::resource_stats` vẫn là ảnh chụp đầu sự kiện: texture
   tạo trong chính sự kiện đó chưa thấy. Tài liệu phải nói rõ.
 
-| Thao tác hoặc thời điểm | `textures` | `texture_bytes` | phần chờ của kho |
-|---|---|---|---|
-| Tạo được nhận | tăng một | tăng cỡ texture | không đổi (\*) |
-| Tạo hoặc cập nhật bị từ chối | không đổi | không đổi | không đổi (\*) |
-| `create_texture_blocking` hỏng sau khi được nhận | không đổi | không đổi | tăng cỡ texture (\*); mất device: về 0 |
-| Cập nhật được nhận | không đổi | không đổi | không đổi (\*) |
-| `Ready`, `Failed` | không đổi | không đổi | không đổi |
-| Huỷ | giảm một | giảm cỡ texture | tăng cỡ texture |
-| GPU xong submit sau lần huỷ, engine **chưa** xử lý | không đổi | không đổi | **không đổi** |
-| Engine xử lý lần xong đó: cửa sổ ở lượt phát, đầu lần thử vẽ, hoặc lần tạo thiếu chỗ; offscreen ở cuối `render` | không đổi | không đổi | giảm cỡ texture |
-| Mất device, engine chưa ghi nhận | không đổi | không đổi | không đổi |
-| Engine ghi nhận mất device: lượt phát, lần thử vẽ, tạo, cập nhật, huỷ | không đổi tới khi huỷ | không đổi tới khi huỷ | về 0 |
-| Huỷ sau mất device | giảm một | giảm cỡ texture | 0 ngay khi lời gọi trả về |
+Vòng đời của ba trường ở t4a, chiếu từ cùng nguồn với `changes/WP-T3.md` 3.3 (tên trạng thái ở 3.1). Các cột số là thay đổi trong
+thao tác. "Phần chờ của kho" bằng `pending_release_bytes` cho tới khi #195 cộng phần của pool (mục 6).
 
-(\*) Lời gọi có thể đồng thời xử lý khoản chờ **cũ**: tạo khi thiếu chỗ rút tiến độ hoặc chờ GPU, tạo và cập nhật khi chạm trần
-upload chờ GPU. Khi đó phần chờ giảm thêm đúng các khoản đã xong. Bảng là phần chờ của kho texture; `pending_release_bytes` bằng nó
-cho tới khi #195 cộng phần của pool (mục 6).
+<!-- gen:life -->
+| Thao tác hoặc thời điểm | Trạng thái | Lời gọi | `textures` | `texture_bytes` | Phần chờ của kho | Đã ghi nhận mất device | Kiểm bằng |
+|---|---|---|---|---|---|---|---|
+| `create` | P PU R D0 D | nhận | +1 | +cỡ texture | 0 | — | T55, t4a, công khai |
+| `create` | F DG X | nhận | +1 | +cỡ texture | 0 | — | T56, t4a, trong crate |
+| `create_blocking` | P PU R D0 D | nhận | +1 | +cỡ texture | 0 | — | T55, t4a, công khai |
+| `create_blocking` | F DG X | nhận | +1 | +cỡ texture | 0 | — | T56, t4a, trong crate |
+| `create` | L LP | từ chối hoặc hỏng | 0 | 0 | 0 | có | T56, t4a, trong crate |
+| `create_blocking` | L LP | từ chối hoặc hỏng | 0 | 0 | 0 | có | T56, t4a, trong crate |
+| `create` | LD | từ chối hoặc hỏng | 0 | 0 | −cỡ texture | có | T56, t4a, trong crate |
+| `create_blocking` | LD | từ chối hoặc hỏng | 0 | 0 | −cỡ texture | có | T56, t4a, trong crate |
+| `create` (`OutOfMemory`) | E | nhận | +1 | +cỡ texture | 0 | — | T56, t4a, trong crate |
+| `create` (`Validation`) | E | nhận | +1 | +cỡ texture | 0 | — | T56, t4a, trong crate |
+| `create` (`DeviceLost`) | E | nhận | +1 | +cỡ texture | 0 | **không** | T56, t4a, trong crate |
+| `create_blocking` (`OutOfMemory`) | E | từ chối hoặc hỏng | 0 | 0 | +cỡ texture | — | T56, t4a, trong crate |
+| `create_blocking` (`Validation`) | E | từ chối hoặc hỏng | 0 | 0 | +cỡ texture | — | T56, t4a, trong crate |
+| `create_blocking` (`DeviceLost`) | E | từ chối hoặc hỏng | 0 | 0 | 0 | có | T56, t4a, trong crate |
+| `create` | B BS | từ chối hoặc hỏng | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `create_blocking` | B | từ chối hoặc hỏng | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `create` | BD BG | nhận | +1 | +cỡ texture | −cỡ texture | — | T56, t4a, trong crate |
+| `create` | BSG | từ chối hoặc hỏng | 0 | 0 | −cỡ texture | — | T56, t4a, trong crate |
+| `update` | P PU R | nhận | 0 | 0 | 0 | — | T55, t4a, công khai |
+| `update_blocking` | P PU R | nhận | 0 | 0 | 0 | — | T55, t4a, công khai |
+| `update` | F DG X | từ chối hoặc hỏng | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `update_blocking` | F DG X PV | từ chối hoặc hỏng | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `update` | D0 D PC | từ chối hoặc hỏng | 0 | 0 | 0 | — | T55, t4a, công khai |
+| `update_blocking` | D0 D PC | từ chối hoặc hỏng | 0 | 0 | 0 | — | T55, t4a, công khai |
+| `update` | L LP | từ chối hoặc hỏng | 0 | 0 | 0 | có | T56, t4a, trong crate |
+| `update_blocking` | L LP | từ chối hoặc hỏng | 0 | 0 | 0 | có | T56, t4a, trong crate |
+| `update` | LD | từ chối hoặc hỏng | 0 | 0 | −cỡ texture | có | T56, t4a, trong crate |
+| `update_blocking` | LD | từ chối hoặc hỏng | 0 | 0 | −cỡ texture | có | T56, t4a, trong crate |
+| `update` (`OutOfMemory`) | R | nhận | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `update` (`Validation`) | R | nhận | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `update` (`DeviceLost`) | R | nhận | 0 | 0 | 0 | **không** | T56, t4a, trong crate |
+| `update_blocking` (`OutOfMemory`) | R | từ chối hoặc hỏng | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `update_blocking` (`Validation`) | R | từ chối hoặc hỏng | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `update_blocking` (`DeviceLost`) | R | từ chối hoặc hỏng | 0 | 0 | 0 | có | T56, t4a, trong crate |
+| `destroy` | P PU R | nhận | −1 | −cỡ texture | +cỡ texture | — | T55, t4a, công khai |
+| `destroy` | F | nhận | −1 | −cỡ texture | +cỡ texture | — | T56, t4a, trong crate |
+| `destroy` | D0 D | từ chối hoặc hỏng | 0 | 0 | 0 | — | T55, t4a, công khai |
+| `destroy` | DG X | từ chối hoặc hỏng | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| `destroy` | L LP | nhận | −1 | −cỡ texture | 0 | có | T56, t4a, trong crate |
+| `destroy` | LD | từ chối hoặc hỏng | 0 | 0 | 0 | **không** | T56, t4a, trong crate |
+| hàm đọc | P PU R D0 D | — | 0 | 0 | 0 | — | T55, t4a, công khai |
+| hàm đọc | F DG X | — | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| hàm đọc | L LP LD | — | 0 | 0 | 0 | **không** | T56, t4a, trong crate |
+| lượt phát | P PU R F D0 D X | — | 0 | 0 | 0 | — | T59, t4c, trong crate |
+| lượt phát | DG | — | 0 | 0 | −cỡ texture | — | T59, t4c, trong crate |
+| lượt phát | L LP | — | 0 | 0 | 0 | có | T59, t4c, trong crate |
+| lượt phát | LD | — | 0 | 0 | −cỡ texture | có | T59, t4c, trong crate |
+| lần thử vẽ | P PU R F D0 X D Fo | — | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| lần thử vẽ | DG | — | 0 | 0 | −cỡ texture | — | T56, t4a, trong crate |
+| lần thử vẽ | L LP LPo | — | 0 | 0 | 0 | có | T56, t4a, trong crate |
+| lần thử vẽ | LD | — | 0 | 0 | −cỡ texture | có | T56, t4a, trong crate |
+| lần thử vẽ | Po | — | 0 | 0 | 0 | — | T55, t4a, công khai |
+| lần thử vẽ | Do | — | 0 | 0 | −cỡ texture | — | T55, t4a, công khai |
+| GPU xong | P PU R F D0 D DG X | — | 0 | 0 | 0 | — | T56, t4a, trong crate |
+| GPU xong | L LP LD | — | 0 | 0 | 0 | **không** | T56, t4a, trong crate |
+| mất device | P PU R F D0 D DG X | — | 0 | 0 | 0 | **không** | T56, t4a, trong crate |
+<!-- /gen -->
+
+Bảng không có hàng nào chạm trần upload 64 MiB: khi đó tạo và cập nhật chờ GPU trước khi ghi, nên phần chờ **cũ** cũng về.
 
 ## 3. Test
 
 <!-- gen:tests-t4 -->
-| Mã | Test | Bước | Loại | Mục `pub` dùng | Đường nội bộ | Tiêu chí |
-|---|---|---|---|---|---|---|
-| T48 | `texture_fields_follow_the_life_cycle` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S3 |
-| T49 | `texture_fields_never_overlap` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S1, S2 |
-| T50 | `stats_snapshot_is_taken_before_the_event` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | S5 |
-| T51 | `resource_stats_cost_timing` | t4a | đo (`#[ignore]`) | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | P8, S5 |
-| T52 | `gpu_layer_bytes_sums_what_the_pool_keeps` | t4b | GPU lavapipe | `ResourceStats::gpu_layer_bytes` | — | 4.2, S4 |
-| T53 | `transient_peak_equals_the_last_frame_stats` | t4b | GPU lavapipe | `ResourceStats::transient_peak_bytes` | — | 4.2 |
-| cũ | `fixed_scene_stats_are_pinned` | t4a | đã có, mở rộng ở t4a và t4b | — | — | trường cũ giữ giá trị |
+| Mã | Test | Bước | Loại | Mục `pub` dùng | Đường nội bộ | Nơi | Tiêu chí |
+|---|---|---|---|---|---|---|---|
+| T55 | `texture_fields_follow_the_life_cycle` | t4a | GPU lavapipe | 6 mục | — | công khai | QĐ-11, S3 |
+| T56 | `texture_fields_match_the_internal_rows` | t4a | GPU lavapipe | 6 mục | `window_gpu`, `TextureStore::simulate_device_lost`, `TextureStore::drain_progress` | trong crate | QĐ-11, S3 |
+| T57 | `texture_fields_never_overlap` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | `TextureStore::bytes` | trong crate | QĐ-11, S1, S2 |
+| T58 | `resource_stats_cost_timing` | t4a | đo (`#[ignore]`) | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | trong crate | P8 |
+| T59 | `texture_fields_settle_at_the_event_turn` | t4c | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | `window_gpu`, `TextureStore::simulate_device_lost`, `Gpu::next_texture_report` | trong crate | QĐ-11, S3 |
+| T60 | `stats_snapshot_is_taken_before_the_event` | t4c | GPU lavapipe | 4 mục | — | công khai | S5 |
+| T61 | `gpu_layer_bytes_sums_what_the_pool_keeps` | t4b | GPU lavapipe | `ResourceStats::gpu_layer_bytes` | — | công khai | 4.2, S4 |
+| T62 | `transient_peak_equals_the_last_frame_stats` | t4b | GPU lavapipe | `ResourceStats::transient_peak_bytes` | — | công khai | 4.2 |
+| cũ | `fixed_scene_stats_are_pinned` | t4a | đã có, mở rộng ở t4a và t4b | — | — | — | trường cũ giữ giá trị |
 <!-- /gen -->
 
-- `texture_fields_follow_the_life_cycle` đi qua từng hàng của bảng trên và so **từng trường** của `ResourceStats` với giá
-  trị viết tay. Hai hàng "GPU xong" và "engine xử lý" kiểm ở hai thời điểm riêng, trên `window_gpu`: chờ GPU bằng `poll` của
-  device mà không rút ô tiến độ, đọc thống kê, rồi mới rút. Phần này là test nội bộ của crate vì API công khai không tách được
-  hai mốc. Phần còn lại
-  nằm ở `tests/resource_snapshot.rs` (đã có trong `GPU_TESTS`) cùng test S1–S3.
+- Ba test chia nhau **mọi** hàng của bảng ở mục 2, so từng trường của `ResourceStats` với giá trị trong bảng:
+  - `texture_fields_follow_the_life_cycle` (t4a, `tests/resource_snapshot.rs`, đã có trong `GPU_TESTS`): hàng dựng được bằng API công
+    khai của `OffscreenRenderer`, gồm cả hai hàm `*_blocking` thành công. Vì vậy t4a cần t3d;
+  - `texture_fields_match_the_internal_rows` (t4a, trong crate): hàng cần tiêm lỗi, mất device giả, hoặc hai mốc "GPU xong" và "engine
+    rút tiến độ" tách nhau. Hai mốc kiểm trên `window_gpu`: chờ GPU bằng `poll` của device mà không rút ô tiến độ, đọc
+    thống kê, rồi mới rút;
+  - `texture_fields_settle_at_the_event_turn` (t4c, trong crate): hàng "lượt phát", chỉ có từ t3f.
+- `stats_snapshot_is_taken_before_the_event` ở t4c, vì phải tạo texture trong một sự kiện.
 - `fixed_scene_stats_are_pinned` là test đã có nhưng phải **mở rộng**, không chạy lại nguyên trạng. t4a thêm: `textures` và
   `texture_bytes` bằng 0 ở cảnh không texture; `pending_release_bytes` bằng phần chờ của pool, hôm nay là 0. t4b thêm: hai
   trường mới có giá trị tính tay từ kích thước viewport của cảnh.
 
 ## 4. Ngân sách hiệu năng (đăng ký trước khi đo)
 
-| Mã | Đo gì | Ngưỡng | Đo bằng | Máy |
-|---|---|---|---|---|
-| P8 | Thời gian thêm của một lần `resource_stats` với 10.000 texture sống so với 0 | p50 ≤ +100 ns (đề xuất) | `resource_stats_cost_timing` | home1, lavapipe |
-| P4 | Khung không dùng texture, như `changes/WP-T3.md` | p95 ≤ +5% | `frame_report` | home1, lavapipe |
+<!-- gen:perf-t4 -->
+| Mã | Đo gì | Ngưỡng | Số nền | Phép so | Máy |
+|---|---|---|---|---|---|
+| P8 | Thời gian thêm của một lần `resource_stats` với 10.000 texture sống so với 0 | p50 ≤ +100 ns (đề xuất) | không cần | t4a: `resource_stats_cost_timing` | home1, lavapipe |
+<!-- /gen -->
+
+P4 (khung không dùng texture) chạy lại ở t4a với ngưỡng của `changes/WP-T3.md` mục 8.
 
 `ResourceLedger::snapshot` có một phép cộng theo số phiếu chưa nộp. Kho nộp phiếu ngay khi huỷ nên số đó nhiều nhất là
 một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
@@ -98,11 +154,13 @@ một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
 
 | Bước | Nội dung | Hoàn thành khi |
 |---|---|---|
-| **t4a** | Ba trường của ADR 0013 QĐ-11 trong `Gpu::stats`; sửa `///` của `gpu_bytes_held` | S1–S3, S5; P8; cổng đầy đủ xanh |
+| **t4a** | Ba trường của ADR 0013 QĐ-11 trong `Gpu::stats`; sửa `///` của `gpu_bytes_held` | S1–S3; P8; cổng đầy đủ xanh |
 | **t4b** | `gpu_layer_bytes`, `transient_peak_bytes` | S4; không đọc `PoolBook::held` (`gpu/targets/book.rs:763`): đó là byte đặt trước danh nghĩa, không phải bộ nhớ GPU thật |
-| **t4c** | Ví dụ `texture_window` in các trường mới; `docs/SDK.md` bảng thống kê; `docs/RELEASE_NOTES.md`; `check_user_docs`; `engine_contract` của macon-ui | `engine-compat` xanh trên commit cuối, trước khi merge |
+| **t4c** | Ví dụ `texture_window` in các trường mới; `docs/SDK.md` bảng thống kê; `docs/RELEASE_NOTES.md`; `check_user_docs`; `engine_contract` của macon-ui | S5; hàng "lượt phát" của bảng ở mục 2; `engine-compat` xanh trên commit cuối, trước khi merge |
 
-Cần WP-T3 xong t3c (byte chờ trả đúng trên cửa sổ) trước t4a, và xong t3g trước t4c. t4a và t4b không phụ thuộc nhau.
+Phụ thuộc: t4a cần t3d (byte chờ trả đúng trên cửa sổ từ t3c, bản blocking của `OffscreenRenderer` từ t3d); t4c cần t3g và t4a; t4b
+không cần bước nào. t4a và t4b không phụ thuộc nhau. `check_plan.py` giữ đồ thị này (`DEPS`).
+Vì t4a cần t3d, câu hỏi Q3 và Q8 của `changes/WP-T3.md` (chặn t3d) cũng chặn t4a.
 
 **Ghi chú phát hành:** các mục `pub` mới của hai WP; `Context` thao tác tài nguyên có hiệu lực ngay; headless cần adapter khi
 tạo tài nguyên; `gpu_bytes_held` tăng theo texture và byte chờ trả, nên ngân sách sát có thể bỏ primitive khác sớm hơn;

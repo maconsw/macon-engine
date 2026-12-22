@@ -1,26 +1,31 @@
 # Mô hình tham chiếu của hợp đồng texture trong `Context` (changes/WP-T3.md mục 3, 6). Thuần CPU, không đọc mã Rust.
-# Chạy: python3 -I -X utf8 changes/WP-T3-model/model.py [--check | --matrix | --diag]
+# Chạy: python3 -I -X utf8 changes/WP-T3-model/model.py [--check | --diag]
 #
-# Hai bên độc lập:
+# Ba bên:
+#  - `contract.py`: hậu điều kiện viết tay của từng ô (thao tác x trạng thái), nguồn của mọi bảng trong tài liệu;
 #  - `Machine`: máy trạng thái tăng dần, cùng cấu trúc với thiết kế (thao tác chờ, hàng báo cáo, damage, mốc GPU);
-#  - `Oracle`: chỉ giữ NHẬT KÝ (thao tác được nhận, huỷ, lần phân giải, khung, GPU xong, mất device) và tính lại mọi
-#    đại lượng từ đầu, không có trạng thái nào của `Machine`.
-# Ngoài hai bên đó, `HAND` và `WANT_POST` là kỳ vọng viết tay từ văn bản hợp đồng: hai bên cùng sai vẫn bị bắt.
-# `--check`: mọi chuỗi độ dài DEPTH trên các thao tác của `actions`, tính từ máy rỗng, và RANDOM_RUNS chuỗi ngẫu nhiên
-# phải khớp; mọi ca viết tay phải đúng; mọi đột biến phải bị bắt bằng `Mismatch` (ngoại lệ khác là lỗi của bộ kiểm).
+#  - `Oracle`: chỉ giữ NHẬT KÝ các lời gọi và sự việc bên ngoài, tính mọi đại lượng bằng định nghĩa trên nhật ký. Nó tự
+#    quyết kết quả của lời gọi, không nhận gì từ `Machine`.
+# `--check`: hai bên khớp từng ô của hợp đồng, mỗi bên một lượt riêng; hai bên khớp nhau sau mỗi bước trên mọi chuỗi độ dài
+# DEPTH của các thao tác trong `actions` tính từ máy rỗng, và trên RANDOM_RUNS chuỗi ngẫu nhiên; mọi ca viết tay đúng; mọi
+# đột biến của `Machine` bị bắt bằng `Mismatch` (ngoại lệ khác là lỗi của bộ kiểm). Không dùng `assert`: `-O` bỏ nó.
+import os
 import random
 import sys
+from collections import deque, namedtuple
 from concurrent.futures import ProcessPoolExecutor
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import contract  # noqa: E402
+from contract import BIG, CAP, DONE, FRAME, KILL, LOSE, NEW, SIZE, SMALL, TURN, UP  # noqa: E402
 
 DEPTH = 4
 RANDOM_RUNS = 500
 WORKERS = 8
 RANDOM_LEN = 40
 SEED = 20261222
-CAP = 3  # MAX_OUTSTANDING_OPS thu nhỏ
-SIZE = 4  # byte GPU mỗi texture
-SMALL, BIG = 8, 12  # hai mức ngân sách: 2 hay 3 texture
 STRIDE = 1000  # tay cầm = số bộ vẽ * STRIDE + ô; bộ vẽ số 0 có tay cầm bằng số ô
+FOREIGN = STRIDE  # tay cầm ô 0 của bộ vẽ số 1
 FAIL_TO_ERR = {'OutOfMemory': 'Budget', 'Validation': 'Device', 'DeviceLost': 'Device'}
 
 
@@ -86,10 +91,10 @@ class Machine:
     def __init__(self, host='window', adapter=True, mut=None, rid=0):
         self.host, self.adapter, self.mut, self.rid = host, adapter, mut, rid
         self.renderer = host in ('window', 'offscreen')
-        self.tex, self.queue, self.damage = [], [], DamageList(lazy=mut == 'damage_never_compacts')
+        self.tex, self.queue, self.damage = [], deque(), DamageList(lazy=mut == 'damage_never_compacts')
         self.pending = []  # (byte, mốc) của texture đã huỷ
         self.issued = self.done = self.frames = self.waits = 0
-        self.lost = False
+        self.lost = self.noted = False  # đã mất; engine đã ghi nhận
         self.budget, self.next_budget = BIG, None
 
     # --- phần chung
@@ -114,6 +119,7 @@ class Machine:
 
     def poll(self):
         """Engine rút tiến độ GPU rồi bảo trì sổ, không chờ."""
+        self.noted = self.noted or self.lost
         done = 10 ** 9 if self.lost else self.done
         self.pending = [(b, m) for b, m in self.pending if m > done]
 
@@ -155,7 +161,7 @@ class Machine:
             if not self.adapter:
                 return 'NoAdapter'
             self.renderer = True
-        if self.lost and writes:  # lần đầu thấy mất device thì sổ được báo và trả khoản chờ
+        if self.lost and (writes or self.mut == 'read_notes_loss'):  # lần đầu thấy mất device thì sổ được báo và trả khoản chờ
             self.poll()
         return 'Device' if self.lost else None
 
@@ -164,6 +170,8 @@ class Machine:
         err = self.guard(True)
         if err:
             return ('Err', err)
+        if self.mut == 'wait_before_poll' and self.used() + SIZE > self.budget and self.pending:
+            self.wait()
         if self.used() + SIZE > self.budget:
             self.poll()
         back = sum(b for b, _ in self.pending)
@@ -199,13 +207,15 @@ class Machine:
     def destroy(self, h):
         if self.host == 'none':
             return ('Err', 'Device')
+        if self.mut == 'dead_destroy_notes_loss' and self.lost:
+            self.poll()
         i = self.slot(h)
-        if i is None:
+        if i is None:  # kiểm tay cầm trước: không ghi nhận mất device
             return ('Err', 'InvalidHandle')
         t = self.tex[i]
         t.alive = False
         self.pending.append((SIZE, self.issued + (0 if self.mut == 'early_release' else 1)))
-        if t.born == self.frames:  # chưa khung nào vẽ nó: không để lại damage
+        if t.born == self.frames and self.mut != 'destroy_always_records':  # sinh sau lần lấy damage trước: bỏ hết mục
             self.damage.remove(i, t.dmg)
         else:
             self.bump(i)
@@ -270,7 +280,7 @@ class Machine:
         return set(taken)
 
     def turn(self, react=None):
-        """Hết sự kiện: áp ngân sách, rút tiến độ, phân giải, phát báo cáo CÓ SẴN lúc bắt đầu lượt."""
+        """Hết sự kiện: áp ngân sách, rút tiến độ, phân giải, phát báo cáo CÓ SẴN lúc bắt đầu lượt, với trạng thái LÚC PHÁT."""
         if self.next_budget is not None:
             self.budget, self.next_budget = self.next_budget, None
         self.poll()
@@ -278,291 +288,294 @@ class Machine:
         if self.mut == 'turn_takes_damage':
             self.damage.take()
         out, left = [], len(self.queue)
+        stale = [t.status() for t in self.tex] if self.mut == 'event_status_is_stale' else None
         while self.queue and (left > 0 or self.mut == 'drain_until_empty') and len(out) < 50:
             left -= 1
-            i = self.queue.pop(0)
+            i = self.queue.popleft()
             t = self.tex[i]
             t.queued = False
             if (not t.alive and self.mut != 'event_after_destroy') or t.out:
                 continue
-            out.append((i, t.status()))
+            out.append((i, stale[i] if stale else t.status()))
             if react:
-                react(self, i)
+                react(*out[-1])
                 if self.mut == 'drain_until_empty':
                     self.resolve()
         return out
 
 
+Entry = namedtuple('Entry', 'kind i res acc short wait')  # texture, lỗi tiêm, được nhận, thiếu chỗ, phải chờ GPU
+WRITES = ('create', 'create_blocking', 'update', 'update_blocking')
+BLOCKING = ('create_blocking', 'update_blocking')
+
+
+def fact(f):
+    """Câu trả lời chỉ phụ thuộc nhật ký: nhớ lại tới lần ghi kế tiếp."""
+    def ask(self, *args):
+        key = f.__name__, args
+        if key not in self.known:
+            self.known[key] = f(self, *args)
+        return self.known[key]
+    return ask
+
+
 class Oracle:
-    """Tính lại mọi thứ từ nhật ký `log`: ('acc', i, res) | ('des', i) | ('res', i hoặc None) | ('ev', i) |
-    ('frame',) | ('done',) | ('lost',) | ('turn',) | ('set', b) | ('wait',)."""
+    """Định nghĩa trên nhật ký, không có trạng thái dồn. Mỗi hàm trả lời một câu về lịch sử; `n` là vị trí trong nhật ký."""
 
-    def __init__(self, host):
-        self.host, self.log = host, []
+    def __init__(self, host='window', adapter=True):
+        self.host, self.adapter, self.log, self.known = host, adapter, [], {}
 
-    def at(self, kind, i=None):
-        return [n for n, e in enumerate(self.log) if e[0] == kind and (i is None or e[1] == i)]
+    def add(self, kind, i=None, res=None, acc=True, short=False, wait=False):
+        self.known = {}
+        self.log.append(Entry(kind, i, res, acc, short, wait))
 
-    def dead(self, i):
-        return bool(self.at('des', i)) or not self.at('acc', i)
+    def where(self, *kinds):
+        return [n for n, e in enumerate(self.log) if e.kind in kinds]
 
-    def resolves(self, i):
-        """Các lần phân giải chạm texture i; huỷ bỏ luôn kết quả chưa phân giải của nó."""
-        end = min(self.at('des', i), default=len(self.log))
-        return [n for n, e in enumerate(self.log[:end]) if e[0] == 'res' and e[1] in (None, i)]
+    # --- mất device
+    @fact
+    def loss(self):
+        """Lúc mất: sự việc bên ngoài, hoặc giữa một lời gọi đã được nhận."""
+        return next((n for n, e in enumerate(self.log) if e.kind == 'lose' or e.acc and e.res == 'DeviceLost'), None)
 
-    def last_resolve(self, i):
-        return max(self.resolves(i), default=-1)
+    @fact
+    def notes(self):
+        """Các lúc engine ghi nhận mất device (L3)."""
+        lost = self.loss()
+        if lost is None:
+            return []
+        seen = [n for n in self.where('turn', 'frame', *WRITES) if n > lost or n == lost and self.log[n].kind in BLOCKING]
+        return seen + [n for n in self.where('destroy') if n > lost and self.log[n].acc]
 
-    def outcome(self, i, n):
-        """(lúc phân giải, lỗi) của thao tác nhận ở `n`: nguyên nhân hỏng có mốc sớm nhất trước lúc phân giải. Lỗi
-        của error scope có mốc là chính lời gọi; mất device có mốc của nó."""
-        settled = min((r for r in self.resolves(i) if r > n), default=None)
-        if settled is None:
-            return None, None
-        causes = [(n, self.log[n][2])] if self.log[n][2] else []
-        causes += [(k, 'DeviceLost') for k in self.at('lost') if k < settled]
-        return settled, min(causes)[1] if causes else None
-
-    def failure(self, i):
-        """Lỗi của thao tác hỏng đầu tiên theo thứ tự NHẬN."""
-        return next((f for f in (self.outcome(i, n)[1] for n in self.at('acc', i)) if f), None)
-
-    def waiting(self, i):
-        return sum(n > self.last_resolve(i) for n in self.at('acc', i))
-
-    def status(self, i):
-        if self.waiting(i):
-            return 'Pending'
-        f = self.failure(i)
-        return 'Failed(%s)' % f if f else 'Ready'
-
-    def owes(self, i):
-        """Có lần phân giải kết thúc một thao tác mà sự kiện gần nhất chưa báo."""
-        told = max(self.at('ev', i), default=-1)
-        return not self.dead(i) and not self.waiting(i) and any(
-            min(r for r in self.resolves(i) if r > n) > told
-            for n in self.at('acc', i))
-
+    # --- texture
+    @fact
     def ids(self):
-        return sorted({e[1] for e in self.log if e[0] == 'acc'})
+        return range(sum(e.acc for e in self.log if e.kind in ('create', 'create_blocking')))
 
-    def used(self, polled):
-        """Byte: texture sống, cộng texture đã huỷ mà chưa có (submit sau lần huỷ, rồi GPU xong submit đó) trước lần
-        rút tiến độ `polled`."""
-        total = 0
-        for i in self.ids():
-            gone = self.at('des', i)
-            if gone and self.freed(gone[0], polled):
-                continue
-            total += SIZE
-        return total
+    @fact
+    def ops(self, i):
+        return [n for n, e in enumerate(self.log) if e.kind in WRITES and e.i == i and e.acc]
 
-    def freed(self, d, polled):
-        p = max(polled, default=-1)  # mọi điều kiện dưới đây chỉ thêm theo thời gian: lần rút cuối là đủ
-        if p < d:
-            return False
-        if any(n < p for n in self.at('lost')) or any(d < w < p for w in self.at('wait')):
-            return True
-        subs = [f for f in self.at('frame') if d < f < p]
-        return bool(subs) and (self.host == 'offscreen' or any(subs[0] < g < p for g in self.at('done')))
+    @fact
+    def death(self, i):
+        """Ứng dụng huỷ, hoặc bản tạo blocking hỏng tự huỷ."""
+        return next((n for n, e in enumerate(self.log) if e.i == i and e.acc and (
+            e.kind == 'destroy' or e.kind == 'create_blocking' and e.res)), None)
 
-    def budget(self):
-        turns = self.at('turn')
-        live = [e[1] for n, e in enumerate(self.log) if e[0] == 'set' and any(t > n for t in turns)]
-        return live[-1] if live else BIG
+    @fact
+    def settled(self, i, n):
+        """Lúc thao tác nhận ở `n` được phân giải: chính lời gọi nếu blocking, hoặc lần phân giải đầu tiên sau đó."""
+        if self.log[n].kind in BLOCKING:
+            return n
+        dead = self.death(i)
+        for k in range(n + 1, len(self.log) if dead is None else dead):
+            e = self.log[k]
+            if e.kind == 'turn' or e.kind == 'frame' and self.host == 'offscreen' or (
+                    e.kind == 'update_blocking' and e.i == i and e.acc):
+                return k
+        return None
 
-    def damage(self):
-        """Texture có nội dung đổi từ khung trước; texture sinh và huỷ giữa hai khung không tính."""
-        last = max(self.at('frame'), default=-1)
-        out = set()
-        for i in self.ids():
-            born, gone = self.at('acc', i)[0], self.at('des', i)
-            if gone and (gone[0] < last or born > last):
-                continue
-            changed = [n for n in self.at('acc', i) + gone if n > last]
-            f = self.failure(i)
-            if f and self.fail_time(i) > last:
-                changed.append(0)
-            if changed:
-                out.add(i)
-        return out
+    def error(self, i, n):
+        """L2: lỗi tới trước. Lỗi của error scope tới cùng lời gọi; mất device chỉ tính khi tới trước lúc phân giải."""
+        if self.log[n].res:
+            return self.log[n].res
+        lost = self.loss()
+        return 'DeviceLost' if lost is not None and lost <= self.settled(i, n) else None
 
-    def fail_time(self, i):
-        return next((r for r, f in (self.outcome(i, n) for n in self.at('acc', i)) if f), -1)
+    @fact
+    def waiting(self, i):
+        return [n for n in self.ops(i) if self.settled(i, n) is None]
+
+    @fact
+    def failure(self, i):
+        """(lúc phân giải, lỗi) của thao tác hỏng đầu tiên theo thứ tự NHẬN."""
+        done = ((self.settled(i, n), self.error(i, n)) for n in self.ops(i) if self.settled(i, n) is not None)
+        return next((x for x in done if x[1]), (None, None))
+
+    def content(self, i):
+        fail = self.failure(i)[1]
+        return 'Pending' if self.waiting(i) else 'Failed(%s)' % fail if fail else 'Ready'
 
     def revision(self, i):
-        return len(self.at('acc', i)) + len(self.at('des', i)) + (1 if self.failure(i) else 0)
+        return len(self.ops(i)) + (self.failure(i)[1] is not None) + (self.death(i) is not None)
+
+    def owes(self, i):
+        """Có thao tác phân giải xong sau sự kiện gần nhất của texture còn sống, và không còn thao tác nào chờ."""
+        told = max((n for n in self.where('told') if self.log[n].i == i), default=-1)
+        return self.death(i) is None and not self.waiting(i) and any(self.settled(i, n) > told for n in self.ops(i))
+
+    # --- damage
+    def records(self, i, since, until):
+        """Số lần revision đổi mà lần vẽ ở `since` chưa lấy, tính tới `until`; 0 nếu cả đời texture nằm trong khoảng đó."""
+        dead, failed = self.death(i), self.failure(i)[0]
+        if self.ops(i)[0] > since and dead is not None and dead <= until:
+            return 0
+        return sum(since < n <= until for n in self.ops(i) + [k for k in (dead, failed) if k is not None])
+
+    def damage(self):
+        since = max(self.where('frame'), default=-1)
+        return {i: k for i in self.ids() if (k := self.records(i, since, len(self.log)))}
+
+    def taken(self):
+        """Damage mà lần vẽ cuối đã lấy."""
+        since, until = ([-1] + self.where('frame'))[-2:]
+        return {i for i in self.ids() if self.records(i, since, until)}
+
+    # --- byte
+    @fact
+    def freed(self, i):
+        """B1: sau lần huỷ có một submit, GPU xong nó, rồi engine rút tiến độ; hoặc engine chờ GPU; hoặc ghi nhận mất device."""
+        dead, lost = self.death(i), self.loss()
+        if any(n >= dead for n in self.notes()) or any(e.wait for e in self.log[dead + 1:]):
+            return True
+        submit = next((n for n in self.where('frame') if n > dead and (lost is None or n < lost)), None)
+        if submit is None or self.host == 'offscreen':
+            return submit is not None
+        done = next((n for n in self.where('gpu_done') if n > submit), None)
+        return done is not None and any(e.kind in ('turn', 'frame') or e.short for e in self.log[done + 1:])
+
+    def live(self):
+        return SIZE * sum(self.death(i) is None for i in self.ids())
+
+    def pending(self):
+        return SIZE * sum(self.death(i) is not None and not self.freed(i) for i in self.ids())
+
+    def budget(self):
+        last = max(self.where('turn'), default=-1)
+        return next((e.i for e in reversed(self.log[:last + 1]) if e.kind == 'budget'), BIG)
+
+    # --- lời gọi: tự quyết kết quả rồi ghi nhật ký
+    def refusal(self, kind, i):
+        """Lý do từ chối, theo thứ tự ưu tiên của mục 3; None là được nhận."""
+        drawn = self.host != 'headless' or len(self.ids()) > 0
+        dead = i is None or i not in self.ids() or self.death(i) is not None
+        checks = [(self.host == 'none', 'Device')]
+        if kind in ('create', 'create_blocking'):
+            checks += [(not drawn and not self.adapter, 'NoAdapter'), (self.loss() is not None, 'Device'),
+                       (self.live() + SIZE > self.budget(), 'Budget')]
+        else:
+            checks += [(not drawn, 'InvalidHandle'), (kind != 'destroy' and self.loss() is not None, 'Device'),
+                       (dead, 'InvalidHandle')]
+            if kind in ('update', 'update_blocking') and not dead:
+                checks += [(self.failure(i)[1] is not None, 'InvalidHandle'), (len(self.waiting(i)) >= CAP, 'Budget')]
+        return next((err for bad, err in checks if bad), None)
+
+    def call(self, kind, *args):
+        """Cùng chữ ký và dạng kết quả với `Machine`: ('Ok', giá trị) hoặc ('Err', loại)."""
+        i, res = (None, *args) if kind.startswith('create') else (*args, None)[:2]
+        why = self.refusal(kind, i)
+        if kind == 'status':
+            return ('Err', why) if why else ('Ok', self.content(i))
+        short = wait = False
+        if kind in ('create', 'create_blocking'):
+            i = len(self.ids())
+            if why in (None, 'Budget'):
+                room = self.budget() - self.live() - SIZE
+                short = self.pending() > room
+                self.add('drain', short=short)  # lần rút tiến độ nằm trong lời gọi
+                wait = why is None and self.pending() > room
+                self.log.pop()
+                self.known = {}
+        self.add(kind, i, res, why is None, short, wait)
+        if why:
+            return ('Err', why)
+        fail = self.failure(i)[1] if kind in BLOCKING else None
+        return ('Err', FAIL_TO_ERR[fail]) if fail else ('Ok', i if kind.startswith('create') else None)
+
+
+REACTIONS = {'destroy_other': ('destroy', 1), 'update_self': ('update', 0, None), 'block_other': ('update_blocking', 1, None),
+             'fail_other': ('update_blocking', 1, 'OutOfMemory')}
 
 
 class Run:
     """Một chuỗi: đưa cùng thao tác cho hai bên, so sau mỗi bước."""
 
     def __init__(self, host, mut=None):
-        self.m, self.o, self.polls, self.events = Machine(host, mut=mut), Oracle(host), [], 0
+        self.m, self.o, self.events = Machine(host, mut=mut), Oracle(host), 0
 
     def same(self, what, got, want):
         if got != want:
-            raise Mismatch('%s: máy %r, oracle %r; %r' % (what, got, want, self.o.log))
-
-    def note(self, *e):
-        self.o.log.append(e)
-
-    def polled(self):
-        self.polls.append(len(self.o.log))
-
-    def polled_if_lost(self):
-        if self.o.at('lost'):
-            self.polled()
-
-    def accept(self, i, res):
-        self.note('acc', i, res)
-        if res == 'DeviceLost':
-            self.note('lost')
+            raise Mismatch('%s: máy %r, oracle %r; %r' % (what, got, want, [tuple(e[:4]) for e in self.o.log]))
 
     def frozen(self):
-        """Mọi thứ một lời gọi bị từ chối không được đổi (byte chờ trả là ngoại lệ, so riêng)."""
+        """Mọi thứ một lời gọi bị từ chối không được đổi (R1; byte chờ trả là ngoại lệ, so riêng)."""
         m = self.m
         return [(t.alive, list(t.out), t.fail, t.rev, t.queued) for t in m.tex], list(m.queue), m.damage.live(), m.frames
 
-    def want_create(self):
-        o = self.o
-        if o.at('lost'):
-            self.polled()
-            return 'Device'
-        room = o.budget() - SIZE
-        if o.used(self.polls) > room:
-            self.polled()
-        if o.used(self.polls) > room:
-            if SIZE * sum(not o.dead(i) for i in o.ids()) > room:
-                return 'Budget'
-            self.note('wait')
-            self.polled()
-        return None
+    def call(self, kind, *args):
+        before, held, notes = self.frozen(), self.m.used(), len(self.o.log)
+        got, want = getattr(self.m, kind)(*args), self.o.call(kind, *args)
+        self.same(kind, got, want)
+        if not self.o.log[notes].acc:
+            self.same('bị từ chối mà đổi trạng thái', self.frozen(), before)
+            if self.m.used() > held:
+                raise Mismatch('bị từ chối mà byte tăng')
+        return got
 
-    def want_update(self, i):
-        o = self.o
-        if o.at('lost'):
-            self.polled()
-            return 'Device'
-        if o.dead(i) or o.status(i).startswith('Failed'):
-            return 'InvalidHandle'
-        return 'Budget' if o.waiting(i) >= CAP else None
-
-    def step(self, a):
+    def step(self, a, check=True):
         """Một thao tác trên cả hai bên; trả kết quả của máy."""
         m, o, kind, got = self.m, self.o, a[0], None
-        before, held, refused = self.frozen(), m.used(), False
-        if kind in ('create', 'create_blocking'):
-            want, new = self.want_create(), len(o.ids())
-            refused = want is not None
-            got = getattr(m, kind)(a[1])
-            if not refused:
-                self.accept(new, a[1])
-                if kind == 'create_blocking':
-                    self.note('res', new)
-                    self.polled_if_lost()
-                    f = o.failure(new)
-                    if f:
-                        want = FAIL_TO_ERR[f]
-                        self.note('des', new)
-                        self.polled_if_lost()
-            self.same(kind, got, ('Err', want) if want else ('Ok', new))
-        elif kind in ('update', 'update_blocking'):
-            want = self.want_update(a[1])
-            refused = want is not None
-            got = getattr(m, kind)(a[1], a[2])
-            if not refused:
-                self.accept(a[1], a[2])
-                if kind == 'update_blocking':
-                    self.note('res', a[1])
-                    self.polled_if_lost()
-                    f = o.failure(a[1])
-                    want = FAIL_TO_ERR[f] if f else None
-            self.same(kind, got, ('Err', want) if want else ('Ok', None))
-        elif kind == 'destroy':
-            refused = o.dead(a[1])
-            want, got = ('Err', 'InvalidHandle') if refused else ('Ok', None), m.destroy(a[1])
-            self.same(kind, got, want)
-            if not refused:
-                self.note('des', a[1])
-                self.polled_if_lost()
+        if kind == 'turn':
+            got = self.turn(a[1])
         elif kind == 'frame':
-            self.polled()
-            if m.host == 'offscreen':
-                self.note('res', None)
-            want, got = o.damage(), m.frame()
-            self.same('damage', got, want)
-            self.note('frame')
-            if m.host == 'offscreen' and not o.at('lost'):
-                self.polled()
+            got = m.frame()
+            o.add('frame')
+            self.same('damage', got, o.taken())
         elif kind == 'gpu_done':
             m.gpu_done()
-            self.note('done')
+            o.add(kind)
         elif kind == 'lose':
             m.lost = True
-            self.note('lost')
+            o.add(kind)
         elif kind == 'budget':
             m.set_budget(a[1])
-            self.note('set', a[1])
-        elif kind == 'turn':
-            got = self.turn(a[1])
-        if refused:
-            self.same('bị từ chối mà đổi trạng thái', self.frozen(), before)
-            if m.used() > held:
-                raise Mismatch('bị từ chối mà byte tăng')
-        self.check()
+            o.add(kind, a[1])
+        else:
+            got = self.call(*a)
+        if check:
+            self.check()
         return got
 
     def turn(self, reaction):
-        o = self.o
-        self.note('turn')
-        self.polled()
-        self.note('res', None)
+        """Thứ tự giữa các texture trong một lượt không thuộc hợp đồng: oracle chỉ kiểm tập sự kiện và trạng thái lúc phát."""
+        o, seen = self.o, []
+        o.add('turn')
         owed = {i for i in o.ids() if o.owes(i)}
-        seen = []
 
-        def react(m, i):
-            self.same('sự kiện %d' % i, i in owed and o.owes(i), True)
+        def react(i, status):
+            self.same('sự kiện', i in owed and i not in seen and o.owes(i), True)
+            self.same('trạng thái sự kiện', status, o.content(i))
             seen.append(i)
-            self.note('ev', i)
-            j = i ^ 1 if reaction == 'destroy_other' else i
-            if reaction == 'destroy_other':
-                want = ('Err', 'InvalidHandle') if o.dead(j) else ('Ok', None)
-                self.same('phản ứng', m.destroy(j), want)
-                if want[0] == 'Ok':
-                    self.note('des', j)
-                    self.polled_if_lost()
-            elif reaction == 'update_self':
-                want = self.want_update(j)
-                self.same('phản ứng', m.update(j, None), ('Err', want) if want else ('Ok', None))
-                if want is None:
-                    self.note('acc', j, None)
+            o.add('told', i)
+            if reaction:
+                kind, other, *res = REACTIONS[reaction]
+                self.call(kind, i ^ other, *res)
 
-        expect = {i: o.status(i) for i in owed}
         out = self.m.turn(react)
         self.events += len(out)
         self.same('số sự kiện', len(out), len(seen))
-        self.same('trạng thái sự kiện', out, [(i, expect[i]) for i in seen])
         self.same('sự kiện sót', [i for i in owed if i not in seen and o.owes(i)], [])
         return out
 
     def check(self):
         m, o = self.m, self.o
-        lost, records = bool(o.at('lost')), m.damage.live()
+        lost, records, damage = o.loss() is not None, m.damage.live(), o.damage()
         self.same('số texture', len(m.tex), len(o.ids()))
+        last = max(o.where('frame'), default=-1)
         for i in o.ids():
-            want = ('Err', 'Device') if lost else ('Err', 'InvalidHandle') if o.dead(i) else ('Ok', o.status(i))
-            self.same('trạng thái %d' % i, m.status(i), want)
-            if not o.dead(i) or o.at('des', i)[0] > max(o.at('frame'), default=-1) > o.at('acc', i)[0]:
-                self.same('revision %d' % i, m.tex[i].rev, o.revision(i))
-            # D2: lần tạo và mỗi thao tác chờ một mục; texture đã huỷ thêm đúng mục huỷ.
-            if records.count(i) > CAP + 1 + (1 if o.dead(i) else 0):
-                raise Mismatch('damage của texture %d vượt trần' % i)
-        self.same('damage chờ', set(records), o.damage())
+            dead = o.death(i) is not None
+            self.same('trạng thái', m.status(i), o.call('status', i))
+            if not dead or o.death(i) > last > o.ops(i)[0]:
+                self.same('revision', m.tex[i].rev, o.revision(i))
+            # D2: lần tạo và mỗi thao tác chờ một mục; huỷ sau khi đã qua khung thêm đúng một mục.
+            if records.count(i) > CAP + 1 + (1 if dead else 0):
+                raise Mismatch('damage của texture vượt trần: %d' % i)
+        self.same('damage chờ', set(records), set(damage))
         if len(m.damage.items) > 2 * len(records):
             raise Mismatch('damage vật lý lớn hơn hai lần phần còn giữ')
-        self.same('byte', m.used(), o.used(self.polls))
+        self.same('byte', (SIZE * sum(t.alive for t in m.tex), sum(b for b, _ in m.pending)), (o.live(), o.pending()))
+        self.same('ghi nhận mất device', m.noted, lost and bool(o.notes()))
+        self.same('số lần chờ GPU', m.waits, sum(e.wait for e in o.log))
         if len(m.queue) > len(m.tex):
             raise Mismatch('hàng báo cáo lớn hơn số texture')
 
@@ -570,7 +583,7 @@ class Run:
 def actions(run):
     n = len(run.m.tex)
     out = [('frame',), ('gpu_done',), ('lose',), ('turn', None), ('turn', 'destroy_other'), ('turn', 'update_self'),
-           ('budget', SMALL), ('budget', BIG)]
+           ('turn', 'block_other'), ('budget', SMALL), ('budget', BIG)]
     if n < 4:
         out += [('create', r) for r in (None, 'OutOfMemory', 'DeviceLost')]
         out += [('create_blocking', r) for r in (None, 'Validation', 'DeviceLost')]
@@ -580,10 +593,11 @@ def actions(run):
     return out
 
 
-def replay(host, seq, mut=None):
+def replay(host, seq, mut=None, known=0):
+    """`known`: số bước đầu đã được kiểm ở lượt trước, chỉ chạy lại."""
     run = Run(host, mut)
-    for a in seq:
-        run.step(a)
+    for n, a in enumerate(seq):
+        run.step(a, n >= known)
     return run
 
 
@@ -593,7 +607,7 @@ def exhaustive(host, root, depth):
     stack = [[actions(Run(host))[root]]]
     while stack:
         seq = stack.pop()
-        run = replay(host, seq)
+        run = replay(host, seq, known=len(seq) - 1)
         if len(seq) == depth:
             total += 1
             events += run.events
@@ -642,9 +656,7 @@ def shrink(host, seq, mut):
 
 # Ca viết tay: (tên, máy chủ, [(thao tác, kỳ vọng)]). Kỳ vọng: (kết quả, trạng thái texture 0, revision, byte sống,
 # byte chờ); None = không xét. Kết quả của `turn` là danh sách sự kiện. Viết từ L1, S3, B1, mục 4.6 và bảng của WP-T4.
-OK, DEV = ('Ok', None), ('Err', 'Device')
-GONE, TURN, DONE, FRAME, LOSE = ('Err', 'InvalidHandle'), ('turn', None), ('gpu_done',), ('frame',), ('lose',)
-NEW, KILL, UP = ('create', None), ('destroy', 0), ('update', 0, None)
+OK, DEV, GONE = ('Ok', None), ('Err', 'Device'), ('Err', 'InvalidHandle')
 
 
 def lost_case(res, told):
@@ -689,6 +701,16 @@ HAND = [
         (NEW, None), (KILL, None), (LOSE, (None, DEV, None, 0, 4)), (NEW, (DEV, DEV, None, 0, 0))]),
     ('mất device rồi huỷ', 'window', [
         (NEW, None), (TURN, None), (LOSE, (None, DEV, 1, 4, 0)), (KILL, (OK, DEV, None, 0, 0))]),
+    ('huỷ tay cầm chết không ghi nhận mất device', 'window', [
+        (NEW, None), (KILL, (OK, GONE, None, 0, 4)), (LOSE, (None, DEV, None, 0, 4)), (KILL, (GONE, DEV, None, 0, 4)),
+        (('update', 0, None), (DEV, DEV, None, 0, 0))]),
+    ('E4: cập nhật blocking texture đang chờ phát', 'window', [  # B phát ngay lượt này, trạng thái mới; phản ứng của B lên A để lượt sau
+        (('create', 'Validation'), None), (NEW, None),
+        (('turn', 'block_other'), ([(0, 'Failed(Validation)'), (1, 'Ready')], 'Failed(Validation)', 2, 8, 0)),
+        (TURN, ([], 'Failed(Validation)', 2, 8, 0))]),
+    ('E4: trạng thái lúc phát và báo cáo để lượt sau', 'window', [
+        (NEW, None), (NEW, None), (('turn', 'fail_other'), ([(0, 'Ready'), (1, 'Failed(OutOfMemory)')], 'Failed(OutOfMemory)', 3, 8, 0)),
+        (TURN, ([(0, 'Failed(OutOfMemory)')], 'Failed(OutOfMemory)', 3, 8, 0)), (TURN, ([], 'Failed(OutOfMemory)', 3, 8, 0))]),
     ('V10: số sự kiện mỗi bước', 'window', [
         (NEW, None), (TURN, ([(0, 'Ready')], 'Ready', 1, 4, 0)), (UP, None), (TURN, ([(0, 'Ready')], 'Ready', 2, 4, 0)),
         (UP, None), (UP, None), (UP, None), (TURN, ([(0, 'Ready')], 'Ready', 5, 4, 0)),
@@ -728,58 +750,110 @@ def foreign_case(mut=None):
             raise Mismatch('ca viết tay "tay cầm của bộ vẽ khác": %r' % got)
 
 
-# Hậu điều kiện của `Err` (mục 4.6), viết tay. Khoá: (nhãn, chuẩn bị, lời gọi). Giá trị: lỗi; trạng thái texture đích;
-# revision thêm; damage có thêm mục; byte sống thêm; byte chờ thêm; sự kiện ở lượt phát kế tiếp.
-READY = [NEW, TURN, FRAME]
-WANT_POST = [
-    ('`update_blocking`, `OutOfMemory`', READY, ('update_blocking', 0, 'OutOfMemory'),
-     ('Budget', 'Failed(OutOfMemory)', 2, True, 0, 0, ['Failed(OutOfMemory)'])),
-    ('`update_blocking`, `Validation`', READY, ('update_blocking', 0, 'Validation'),
-     ('Device', 'Failed(Validation)', 2, True, 0, 0, ['Failed(Validation)'])),
-    ('`update_blocking`, mất device giữa lời gọi', READY, ('update_blocking', 0, 'DeviceLost'),
-     ('Device', 'Err(Device)', 2, True, 0, 0, ['Failed(DeviceLost)'])),
-    ('`update_blocking` thành công, cập nhật chờ trước đó hỏng `Validation`', READY + [('update', 0, 'Validation')],
-     ('update_blocking', 0, None), ('Device', 'Failed(Validation)', 2, True, 0, 0, ['Failed(Validation)'])),
-    ('`create_blocking`, `OutOfMemory`', [], ('create_blocking', 'OutOfMemory'),
-     ('Budget', 'không có tay cầm', None, False, 0, 4, [])),
-    ('`create_blocking`, `Validation`', [], ('create_blocking', 'Validation'),
-     ('Device', 'không có tay cầm', None, False, 0, 4, [])),
-    ('`create_blocking`, mất device giữa lời gọi', [], ('create_blocking', 'DeviceLost'),
-     ('Device', 'không có tay cầm', None, False, 0, 0, [])),
-    ('Từ chối: `update_blocking` khi đã `Failed`', [('create', 'Validation'), TURN, FRAME], ('update_blocking', 0, None),
-     ('InvalidHandle', 'Failed(Validation)', 0, False, 0, 0, [])),
-    ('Từ chối: `update_blocking` khi đủ trần thao tác chờ', READY + [UP] * CAP + [FRAME], ('update_blocking', 0, None),
-     ('Budget', 'Pending', 0, False, 0, 0, ['Ready'])),
-    ('Từ chối: `create_blocking` vượt ngân sách', [NEW] * 3 + [TURN, FRAME], ('create_blocking', None),
-     ('Budget', 'không có tay cầm', None, False, 0, 0, [])),
-    ('Từ chối: `update_blocking` sau khi mất device', READY + [LOSE], ('update_blocking', 0, None),
-     ('Device', 'Err(Device)', 0, False, 0, 0, [])),
-]
+class MachineSide:
+    """Một ô của hợp đồng nhìn từ `Machine`."""
+
+    def __init__(self, host, mut=None):
+        self.m = Machine(host, mut=mut)
+
+    def act(self, a):
+        m, kind = self.m, a[0]
+        if kind in ('turn', 'frame', 'gpu_done'):
+            return getattr(m, kind)()
+        if kind == 'lose':
+            m.lost = True
+        elif kind == 'budget':
+            m.set_budget(a[1])
+        else:
+            return getattr(m, kind)(*a[1:])
+
+    def alive(self, i):
+        return i is not None and i < len(self.m.tex) and self.m.tex[i].alive
+
+    def revision(self, i):
+        return self.m.tex[i].rev
+
+    def totals(self):
+        m = self.m
+        return len(m.damage.live()), SIZE * sum(t.alive for t in m.tex), sum(b for b, _ in m.pending), m.waits
+
+    def noted(self):
+        return self.m.noted if self.m.lost else None
 
 
-def post_case(setup, call, mut=None):
-    run = replay('window', setup, mut)
-    m = run.m
+class OracleSide:
+    """Cùng ô đó nhìn từ `Oracle`; không dùng `Machine`."""
 
-    def now():
-        return (m.tex[0].rev if m.tex else 0, len(m.damage.live()), SIZE * sum(t.alive for t in m.tex),
-                sum(b for b, _ in m.pending))
-    before, (_kind, err) = now(), run.step(call)
-    diff = [b - a for a, b in zip(before, now())]
-    kind, value = m.status(0)
-    own = call[0] == 'update_blocking'
-    status = (value if kind == 'Ok' else 'Err(%s)' % value) if own else 'không có tay cầm'
-    return (err, status, diff[0] if own else None, diff[1] > 0, diff[2], diff[3], [s for _i, s in run.step(TURN)])
+    def __init__(self, host, mut=None):
+        self.o = Oracle(host)
+
+    def act(self, a):
+        o, kind = self.o, a[0]
+        if kind == 'turn':
+            o.add('turn')
+            told = [(i, o.content(i)) for i in o.ids() if o.owes(i)]
+            for i, _s in told:
+                o.add('told', i)
+            return told
+        if kind in ('frame', 'gpu_done', 'lose'):
+            o.add(kind)
+        elif kind == 'budget':
+            o.add('budget', a[1])
+        else:
+            return o.call(*a)
+
+    def alive(self, i):
+        return i is not None and i in self.o.ids() and self.o.death(i) is None
+
+    def revision(self, i):
+        return self.o.revision(i)
+
+    def totals(self):
+        o = self.o
+        return sum(o.damage().values()), o.live(), o.pending(), sum(e.wait for e in o.log)
+
+    def noted(self):
+        return bool(self.o.notes()) if self.o.loss() is not None else None
 
 
-def post_cases(mut=None):
-    out = []
-    for label, setup, call, want in WANT_POST:
-        got = post_case(setup, call, mut)
-        if got != want:
-            raise Mismatch('hậu điều kiện %s: có %r, cần %r' % (label, got, want))
-        out.append((label, got))
-    return out
+def shown(r):
+    return r[1] if r[0] == 'Ok' and r[1] is not None else 'Ok' if r[0] == 'Ok' else 'Err(%s)' % r[1]
+
+
+def cell(side, op, fault, state, mut=None):
+    """`contract.Out` của một ô, tính bằng một bên."""
+    host, setup, _why = contract.STATES[state]
+    s = side(host, mut)
+    for a in setup:
+        s.act(a)
+    creates, h = op.startswith('create'), FOREIGN if state == 'X' else 0
+    was = s.revision(h) if s.alive(h) and not creates else 0
+    before = s.totals()
+    args = {'create': (fault,), 'create_blocking': (fault,), 'update': (h, fault), 'update_blocking': (h, fault), 'destroy': (h,),
+            'read': (h,)}.get(op, ())
+    got = s.act(('status' if op == 'read' else op,) + args)
+    if creates:
+        h = got[1] if got[0] == 'Ok' else None
+    result = None if op in contract.ENGINE_OPS + ('turn',) else 'Ok' if creates and got[0] == 'Ok' else shown(got)
+    gain = [b - a for a, b in zip(before, s.totals())]
+    noted = s.noted()
+    status = None if h is None else shown(s.act(('status', h)))
+    rev = s.revision(h) - was if s.alive(h) else None
+    told = got if op == 'turn' else s.act(TURN)
+    return contract.Out(result, status, rev, gain[0], gain[1], gain[2], noted, dict(told).get(h), gain[3])
+
+
+def contract_cells(mut=None, sides=(MachineSide, OracleSide)):
+    """Từng ô của hợp đồng trên từng bên; trả số ô."""
+    bad = contract.coverage_problems()
+    if bad:
+        raise Mismatch('; '.join(bad))
+    for op, fault, state, row in contract.cells():
+        for side in sides:
+            got = cell(side, op, fault, state, mut)
+            if got != row.out:
+                raise Mismatch('ô %s × %s (%s): %s có %r, hợp đồng %r' % (state, op, fault, side.__name__, got, row.out))
+    return len(contract.cells())
 
 
 def damage_cost(textures, updates, cap=1024, eager=False):
@@ -796,8 +870,9 @@ def damage_cost(textures, updates, cap=1024, eager=False):
     return d.visits / d.seq
 
 
-MUTANTS = ['no_coalescing', 'event_after_destroy', 'drain_until_empty', 'turn_takes_damage', 'damage_uncapped',
-           'damage_cap_plus_one', 'damage_never_compacts', 'early_release', 'done_is_processed', 'frame_skips_drain',
+MUTANTS = ['no_coalescing', 'event_after_destroy', 'drain_until_empty', 'event_status_is_stale', 'turn_takes_damage',
+           'damage_uncapped', 'damage_cap_plus_one', 'damage_never_compacts', 'destroy_always_records', 'early_release',
+           'done_is_processed', 'frame_skips_drain', 'wait_before_poll', 'read_notes_loss', 'dead_destroy_notes_loss',
            'ready_bumps', 'failed_keeps_revision', 'last_failure', 'lost_is_ready', 'lost_overrides', 'resolve_at_call',
            'blocking_leaks', 'blocking_err_rolls_back', 'refused_bumps', 'budget_now', 'query_creates', 'ignores_owner']
 
@@ -847,58 +922,12 @@ def killed(mut):
         if seq:
             seq = shrink(host, seq, mut)
             return '%s: %s' % (host, ' → '.join(map(show, seq))), mismatch(host, seq, mut)
-    try:
-        hand_cases(mut)
-    except Mismatch as e:
-        return 'ca viết tay', str(e).split(':')[0]
+    for name, cases in (('ca viết tay', hand_cases), ('ô hợp đồng', contract_cells)):
+        try:
+            cases(mut)
+        except Mismatch as e:
+            return name, str(e).split(':')[0]
     return None
-
-
-STATES = ['N', 'H0', 'P', 'PU', 'R', 'F', 'D', 'X', 'L', 'LP', 'LD']
-OPS = ['create', 'create_blocking', 'update', 'update_blocking', 'destroy', 'texture_status', 'turn']
-
-
-def prepare(state):
-    """(máy, tay cầm) ở trạng thái `state` của mục 3."""
-    if state == 'N':
-        return Machine('none'), 0
-    if state == 'H0':
-        return Machine('headless'), 0
-    m = Machine('window')
-    m.create('Validation' if state == 'F' else None)
-    if state not in ('P', 'LP'):
-        m.turn()
-    if state == 'PU':
-        m.update(0)
-    if state in ('D', 'LD'):
-        m.destroy(0)
-    if state in ('L', 'LP', 'LD'):
-        m.lost = True
-    if state == 'X':  # tay cầm hợp lệ của bộ vẽ khác, trùng số ô với texture sống của máy này
-        return m, Machine('window', rid=1).create()[1]
-    return m, 0
-
-
-def cell(op, state):
-    m, h = prepare(state)
-    rev = m.tex[0].rev if m.tex else 0
-    if op == 'turn':
-        ev = m.turn()
-        return 'sự kiện `%s`' % ev[0][1] if ev else 'không sự kiện'
-    args = {'create': (None,), 'create_blocking': (None,), 'texture_status': (h,), 'destroy': (h,)}.get(op, (h, None))
-    r = getattr(m, 'status' if op == 'texture_status' else op)(*args)
-    if r[0] == 'Err':
-        return '`Err(%s)`' % r[1]
-    if op == 'texture_status':
-        return '`%s`' % r[1]
-    if op == 'destroy':
-        return '`Ok`, tay cầm chết'
-    i = m.slot(r[1] if op.startswith('create') else h)
-    return '`Ok`, `%s`, revision +%d' % (m.tex[i].status(), m.tex[i].rev - (0 if op.startswith('create') else rev))
-
-
-def matrix():
-    return {(op, s): cell(op, s) for op in OPS for s in STATES}
 
 
 def diag():
@@ -916,34 +945,40 @@ def diag():
     return ['%s %s' % kv for kv in seen.items()] or ['diag: 0 lệch']
 
 
+def need(ok, what):
+    if not ok:
+        raise Mismatch(what)
+
+
 def check():
-    """Các dòng kết quả; `AssertionError` hoặc `Mismatch` khi có gì sai."""
+    """Các dòng kết quả; `Mismatch` khi có gì sai."""
     lines, hosts = [], ('window', 'offscreen')
+    lines.append('hợp đồng: %d ô, Machine và Oracle khớp riêng từng ô' % contract_cells())
     roots = len(actions(Run('window')))
     with ProcessPoolExecutor(WORKERS) as pool:
         full = [[pool.submit(exhaustive, h, n, DEPTH) for n in range(roots)] for h in hosts]
         rand = [pool.submit(fuzz, h, RANDOM_RUNS) for h in hosts]
-        dead = list(pool.map(killed, MUTANTS))
+        dead = dict(zip(MUTANTS, pool.map(killed, MUTANTS)))
     for host, f, r in zip(hosts, full, rand):
         total, events = (sum(x) for x in zip(*(g.result() for g in f)))
         lines.append('%s: %d chuỗi độ dài %d từ máy rỗng, %d sự kiện, 0 lệch' % (host, total, DEPTH, events))
         lines.append('%s: %d chuỗi ngẫu nhiên độ dài %d, %d sự kiện, 0 lệch' % (
             host, RANDOM_RUNS, RANDOM_LEN, r.result()[0]))
     hand_cases()
-    lines.append('ca viết tay: %d chuỗi, %d hậu điều kiện của Err, 2 ca tay cầm, đều đúng' % (len(HAND), len(post_cases())))
-    for (label, mut), rows in budget_cases().items():
+    lines.append('ca viết tay: %d chuỗi, 2 ca tay cầm, đều đúng' % len(HAND))
+    budgets = budget_cases()
+    for (label, mut), rows in budgets.items():
         if mut is None:
-            assert all(r == WANT_BUDGET for r in rows), (label, rows)
+            need(all(r == WANT_BUDGET for r in rows), 'ngân sách %s: %r' % (label, rows))
             lines.append('ngân sách, %s: hai thứ tự gọi cùng cho %s' % (label, ', '.join(WANT_BUDGET)))
-    assert any(r != WANT_BUDGET for k, v in budget_cases().items() if k[1] for r in v), 'budget_now sống ở bốn ca'
+    need(any(r != WANT_BUDGET for k, v in budgets.items() if k[1] for r in v), 'budget_now sống ở bốn ca')
     lazy, eager = damage_cost(20000, 80000), damage_cost(20000, 80000, eager=True)
-    assert lazy <= 2 < eager, (lazy, eager)
+    need(lazy <= 2 < eager, 'chi phí nén damage: %r' % ((lazy, eager),))
     lines.append('damage, 20000 texture và 80000 cập nhật một texture: duyệt %.2f mục mỗi mục ghi (nén ngay: %.2f)' % (
         lazy, eager))
-    alive = [m for m, k in zip(MUTANTS, dead) if not k]
-    assert not alive, 'đột biến sống: %s' % alive
-    lines.append('đột biến: %d/%d bị bắt' % (len(MUTANTS), len(MUTANTS)))
-    KILLS.update(zip(MUTANTS, dead))
+    KILLS.update((m, why) for m, why in dead.items() if why)
+    lines.append('đột biến: %d/%d bị bắt' % (len(KILLS), len(MUTANTS)))
+    need(len(KILLS) == len(MUTANTS), 'đột biến sống: %s' % [m for m in MUTANTS if m not in KILLS])
     return lines
 
 
@@ -953,9 +988,6 @@ KILLS = {}  # điền bởi `check`: đột biến -> (chuỗi phản ví dụ, 
 if __name__ == '__main__':
     if '--diag' in sys.argv:
         print('\n'.join(diag()))
-    elif '--matrix' in sys.argv:
-        for key, value in matrix().items():
-            print(key, value)
     else:
         print('\n'.join(check()))
         for name, why in KILLS.items():
