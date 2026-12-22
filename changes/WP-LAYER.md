@@ -7,10 +7,11 @@ ADR 0018 mục 3; `ENGINE-FX-PLAN.md` (PM, ngoài repo) hàng WP-LAYER (`:140`),
 `feat/wp-path-b9`), `changes/WP-GRAD.md` (G-9), `changes/WP-SHADOW.md`, `changes/WP-RT1.md` (mẫu cấu trúc, kit đột biến,
 A/B 82 ca). Nhánh `docs/wp-layer-plan` từ `origin/main` `adea5f5`.
 
-**Trạng thái: kế hoạch, mọi câu hỏi 8.2 đã quyết (2026-12-20: Q-L1–Q-L4, Q-L11 chủ dự án; Q-L5–Q-L10 PM theo
-khuyến nghị); chờ review và CI của PR #173; chưa có mã sản phẩm.** Điều kiện bắt đầu implementation: 5.1. Chưa chạy
-cargo nào cho kế hoạch này: máy dev không chạy cargo,
-home1 đang dùng cho PR khác và không được đo hiệu năng lúc này (đề bài). Mọi số cần GPU hay cần chạy Rust ghi
+**Trạng thái (2026-12-22): kế hoạch đã merge (PR #173). Mã đã merge: b1 (PR #186, chỉ test), b2 (PR #183, #185), b3
+(PR #187); bộ vẽ trên `main` chưa vẽ lớp. b4 (PR #199) chưa merge. Hồ sơ chưa có kết quả b0.** Mọi câu hỏi 8.2 đã quyết (2026-12-20: Q-L1–Q-L4, Q-L11 chủ dự án; Q-L5–Q-L10 PM theo
+khuyến nghị). Điều kiện bắt đầu implementation: 5.1. Khi viết kế hoạch chưa chạy
+cargo nào: máy dev không chạy cargo,
+home1 lúc đó đang dùng cho PR khác và không được đo hiệu năng lúc này (đề bài). Mọi số cần GPU hay cần chạy Rust ghi
 "chưa đo: cần home1" và nằm ở bước ghi trong 2.3 (b0 chỉ đo baseline trên `main`; số sau thay đổi đo ở b2–b4).
 
 **Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = số học hoặc mô hình Python cục bộ (lệnh ở phụ lục A).

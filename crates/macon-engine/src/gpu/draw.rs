@@ -53,7 +53,7 @@ use crate::text::TextSystem;
 use crate::time::Instant;
 
 use super::admit::{Admit, Item, SceneHolder};
-use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
+use super::batch::{BatchKind, BatchPlan, InstanceBuffers, filled_buffer};
 use super::clip::PixelRect;
 use super::context::Gpu;
 use super::effect_bounds::rect_shadow_bounds;
@@ -2333,19 +2333,18 @@ impl Gpu {
     /// pipeline gradient và path; `None` nếu lớp không có gradient hay bản ghi path, hoặc chưa có pipeline nào dùng
     /// layout. Buffer tính vào `buffers_created`.
     fn paint_bind_group(&self, bytes: &[u8]) -> Option<wgpu::BindGroup> {
-        use wgpu::util::DeviceExt;
         let layout = self.paint.layout().filter(|_| !bytes.is_empty())?;
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let buffer = self
-            .core
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("paint buffer"),
-                contents: bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+        let usage = wgpu::BufferUsages::STORAGE;
+        #[cfg(test)]
+        let usage = super::frame_fault::buffer_usage(
+            super::frame_fault::Stage::Paint,
+            &self.core.device,
+            usage,
+        );
+        let buffer = filled_buffer(&self.core.device, "paint buffer", bytes, usage);
         Some(
             self.core
                 .device
@@ -2362,17 +2361,16 @@ impl Gpu {
 
     /// Một buffer `usage` chứa `bytes` (đỉnh hay chỉ số path của lớp, không rỗng); tính vào `buffers_created`.
     fn path_buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        use wgpu::util::DeviceExt;
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.core
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage,
-            })
+        #[cfg(test)]
+        let usage = super::frame_fault::buffer_usage(
+            super::frame_fault::Stage::Path,
+            &self.core.device,
+            usage,
+        );
+        filled_buffer(&self.core.device, label, bytes, usage)
     }
 
     /// Instance chia thành nhiều buffer, mỗi buffer không vượt `max_buffer_size` của device.

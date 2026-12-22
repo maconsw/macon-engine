@@ -308,7 +308,7 @@ pub struct FrameStats {
     /// mọi khung vẫn được vẽ toàn bộ. Lần thử không vẽ (`NotDrawn`, `Skipped*`, `Surface*`) để `false`.
     pub full_redraw: bool,
     /// Số hình chữ nhật damage (pixel vật lý) so với lần vẽ trước của cùng bộ vẽ, SAU KHI GỘP: các vùng
-    /// hỏng được gộp thành nhiều nhất K hình (K và ngưỡng gộp chưa chốt, hiện K = 8), có thể chồng nhau,
+    /// hỏng được gộp thành nhiều nhất K hình (K = 8; ngưỡng gộp 25 % còn tạm), có thể chồng nhau,
     /// cùng phủ mọi pixel hỏng. Toàn khung: 1. Không có gì đổi hoặc lần thử không vẽ: 0.
     pub damage_rects: u32,
     /// Số pixel vật lý trong HỢP các vùng hỏng TRƯỚC khi gộp (mỗi pixel đếm một lần): diện tích hỏng thật,

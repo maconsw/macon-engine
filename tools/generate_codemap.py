@@ -169,7 +169,7 @@ FILE_GROUPS = {
         )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),
-        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "limits_probe")),
+        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "limits_probe")),
     ),
 }
 

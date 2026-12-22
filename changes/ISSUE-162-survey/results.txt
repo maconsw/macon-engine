@@ -1,0 +1,103 @@
+# Đầu ra đã lọc của lệnh trong README.md: cây 23aa323 + mã khảo sát, Linux, llvmpipe (LLVM 15.0.7).
+S162 theo_pha=[(272, 2, [1, 0]), (614, 3, [1, 0]), (1623, 1, [0, 1])] da_biet=[(272, 2, [1, 0]), (614, 3, [1, 0]), (1623, 1, [0, 1])]
+S162 ca 272: tam_giac_tho=53 sau_loc=52 nut=789 nut_do_lat=789 P[X4,Off]=[0.0482,0.0120] dich0=[false, false]
+S162   cap (46, 45) nut=789 rong=1/256 dt_truoc=0.000e0 dt_sau=1.2055e-2 (boi_tho, so_vong, boi_sau_loc)=Some((3, -1, 2))
+S162 ca 614: tam_giac_tho=181 sau_loc=180 nut=1108 nut_do_lat=1108 P[X4,Off]=[0.0676,0.0169] dich0=[false, false]
+S162   cap (68, 69) nut=415 rong=1/256 dt_truoc=0.000e0 dt_sau=6.3712e-3 (boi_tho, so_vong, boi_sau_loc)=Some((3, -1, 2))
+S162   cap (69, 67) nut=693 rong=2/256 dt_truoc=0.000e0 dt_sau=1.0553e-2 (boi_tho, so_vong, boi_sau_loc)=Some((3, -1, 2))
+S162 ca 1623: tam_giac_tho=55 sau_loc=54 nut=122 nut_do_lat=122 P[X4,Off]=[0.0074,0.0019] dich0=[false, false]
+S162   cap (15, 14) nut=122 rong=2/256 dt_truoc=0.000e0 dt_sau=1.8614e-3 (boi_tho, so_vong, boi_sau_loc)=Some((3, -1, 2))
+S162 NGAU_NHIEN V0_nay loai0: luoi=3340 chong=2 P[X4,Off]=[6.579e-7,1.645e-7] Pmax=[0.0021,0.0005] mau_xau_nhat=[1, 1] dich0=[0, 0] nut=36 nut_do_lat=36 mau=24944183 mat=0 them=0
+S162 NGAU_NHIEN V0_nay loai1: luoi=3340 chong=1 P[X4,Off]=[7.017e-6,1.754e-6] Pmax=[0.0234,0.0059] mau_xau_nhat=[1, 1] dich0=[0, 0] nut=384 nut_do_lat=384 mau=70657992 mat=0 them=0
+S162 NGAU_NHIEN V0_nay loai2: luoi=3330 chong=163 P[X4,Off]=[6.513e-4,1.779e-4] Pmax=[0.4669,0.1630] mau_xau_nhat=[10, 3] dich0=[2, 0] nut=58845 nut_do_lat=28140 mau=32606059 mat=0 them=0
+S162 NGAU_NHIEN V0_nay loai3: luoi=3330 chong=68 P[X4,Off]=[5.733e-4,3.687e-4] Pmax=[1.0000,1.0000] mau_xau_nhat=[58, 16] dich0=[1, 1] nut=682995 nut_do_lat=14942 mau=23364802 mat=0 them=0
+S162 NGAU_NHIEN V0_nay loai4: luoi=3330 chong=8 P[X4,Off]=[9.714e-7,2.429e-7] Pmax=[0.0009,0.0002] mau_xau_nhat=[1, 1] dich0=[0, 0] nut=53 nut_do_lat=53 mau=6369 mat=0 them=0
+S162 NGAU_NHIEN V0_nay loai5: luoi=3330 chong=1 P[X4,Off]=[1.065e-5,2.662e-6] Pmax=[0.0355,0.0089] mau_xau_nhat=[1, 1] dich0=[0, 0] nut=581 nut_do_lat=581 mau=37375924 mat=0 them=0
+S162 NGAU_NHIEN V0_nay TONG: luoi=20000 chong=243 P[X4,Off]=[2.071e-4,9.182e-5] Pmax=[1.0000,1.0000] mau_xau_nhat=[58, 16] dich0=[3, 1] nut=742894 nut_do_lat=44136 mau=188955329 mat=0 them=0
+S162 NGAU_NHIEN V1_khong_loc TONG: luoi=20000 chong=767 P[X4,Off]=[6.671e-4,2.155e-4] Pmax=[1.0000,1.0000] mau_xau_nhat=[58, 16] dich0=[11, 13] nut=1001594 nut_do_lat=0 mau=188955329 mat=0 them=3
+S162 NGAU_NHIEN V2_lam_tron_vao TONG: luoi=20000 chong=91 P[X4,Off]=[9.860e-5,6.459e-5] Pmax=[1.0000,1.0000] mau_xau_nhat=[58, 16] dich0=[2, 1] nut=707198 nut_do_lat=0 mau=188955329 mat=5030 them=5051
+S162 NGAU_NHIEN A_to_lai_khi_bo TONG: luoi=20000 chong=1 P[X4,Off]=[5.000e-5,5.000e-5] Pmax=[1.0000,1.0000] mau_xau_nhat=[58, 16] dich0=[1, 1] nut=668052 nut_do_lat=0 mau=188955329 mat=69 them=15
+S162 NGAU_NHIEN Ap_to_lai_khi_chong TONG: luoi=20000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=188955329 mat=6 them=4
+S162 NGAU_NHIEN CHI_LUOI_TO_LAI V0_nay: luoi=789 chong=242 P[X4,Off]=[3.983e-3,1.060e-3] Pmax=[0.4669,0.1630] mau_xau_nhat=[10, 3] dich0=[2, 0] nut=74842 nut_do_lat=44136 mau=7783800 mat=0 them=0
+S162 NGAU_NHIEN CHI_LUOI_TO_LAI A: luoi=789 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=7783800 mat=69 them=15
+S162 NGAU_NHIEN loi=0 Ap_so_luoi_to_lai=243 Ap_so_luot_nhieu_nhat=1
+S162 NGAU_NHIEN V0_nay luoi 5869 loai 3 NonZero scale 2 bo=0 nut=668052 nut_do_lat=0 rong=81/256 dt_truoc=3.261e0 dt_sau=3.260e0 P[X4,Off]=[1.00000,1.00000]
+S162 NGAU_NHIEN A_to_lai_khi_bo luoi 5869 loai 3 NonZero scale 2 bo=0 nut=668052 nut_do_lat=0 rong=81/256 dt_truoc=3.261e0 dt_sau=3.260e0 P[X4,Off]=[1.00000,1.00000]
+S162 NGAU_NHIEN V0_nay luoi 14675 loai 3 NonZero scale 2 bo=1 nut=53 nut_do_lat=52 rong=1/256 dt_truoc=0.000e0 dt_sau=6.195e-4 P[X4,Off]=[0.00323,0.00081]
+S162 NGAU_NHIEN V0_nay luoi 17088 loai 2 NonZero scale 2 bo=1 nut=30705 nut_do_lat=0 rong=29/256 dt_truoc=1.618e-1 dt_sau=1.630e-1 P[X4,Off]=[0.46686,0.16301]
+S162 UI V0_nay tron: luoi=2000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=33475079 mat=0 them=0
+S162 UI V0_nay vanh_khuyen: luoi=2000 chong=13 P[X4,Off]=[1.533e-4,3.936e-5] Pmax=[0.1012,0.0258] mau_xau_nhat=[2, 2] dich0=[2, 0] nut=5184 nut_do_lat=5184 mau=16912412 mat=0 them=0
+S162 UI V0_nay bo_goc: luoi=2000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=30712116 mat=0 them=0
+S162 UI V0_nay sao: luoi=2000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=12597805 mat=0 them=0
+S162 UI V0_nay dau_tich: luoi=2000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=6596694 mat=0 them=0
+S162 UI V0_nay mui_ten: luoi=2000 chong=322 P[X4,Off]=[3.065e-3,7.689e-4] Pmax=[0.0907,0.0227] mau_xau_nhat=[8, 4] dich0=[13, 1] nut=102018 nut_do_lat=102018 mau=10597099 mat=0 them=0
+S162 UI V0_nay trai_tim: luoi=2000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=19196046 mat=0 them=0
+S162 UI V0_nay bieu_do: luoi=2000 chong=8 P[X4,Off]=[3.220e-5,8.049e-6] Pmax=[0.0217,0.0054] mau_xau_nhat=[1, 1] dich0=[0, 0] nut=1055 nut_do_lat=1055 mau=27111666 mat=0 them=0
+S162 UI V0_nay TONG: luoi=16000 chong=343 P[X4,Off]=[4.063e-4,1.020e-4] Pmax=[0.1012,0.0258] mau_xau_nhat=[8, 4] dich0=[15, 1] nut=108257 nut_do_lat=108257 mau=157198917 mat=0 them=0
+S162 UI V1_khong_loc TONG: luoi=16000 chong=349 P[X4,Off]=[7.589e-4,1.924e-4] Pmax=[0.1802,0.0450] mau_xau_nhat=[31, 16] dich0=[20, 3] nut=420726 nut_do_lat=0 mau=157198917 mat=0 them=0
+S162 UI V2_lam_tron_vao TONG: luoi=16000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=157198917 mat=889 them=925
+S162 UI A_to_lai_khi_bo TONG: luoi=16000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=157198917 mat=24 them=0
+S162 UI Ap_to_lai_khi_chong TONG: luoi=16000 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=157198917 mat=24 them=0
+S162 UI CHI_LUOI_TO_LAI V0_nay: luoi=352 chong=343 P[X4,Off]=[1.847e-2,4.638e-3] Pmax=[0.1012,0.0258] mau_xau_nhat=[8, 4] dich0=[15, 1] nut=108257 nut_do_lat=108257 mau=1857491 mat=0 them=0
+S162 UI CHI_LUOI_TO_LAI A: luoi=352 chong=0 P[X4,Off]=[0.000e0,0.000e0] Pmax=[0.0000,0.0000] mau_xau_nhat=[0, 0] dich0=[0, 0] nut=0 nut_do_lat=0 mau=1857491 mat=24 them=0
+S162 UI loi=0 Ap_so_luoi_to_lai=343 Ap_so_luot_nhieu_nhat=1
+S162 GPU adapter=llvmpipe (LLVM 15.0.7, 256 bits) X4
+S162 GPU ca 272 X4 dich2 mong_doi_mau=1
+S162   pixel (60, 20) phu=1/4 alpha1=225 alpha05_khong_chong=240 alpha05_GPU=233 alpha05_CPU_co_chong=233
+S162 GPU ca 272 X4 dich_da_ghi: lan_ve=1 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 272 X4 dich_ngau_nhien: lan_ve=64 CPU_du_doan_chong=7 GPU_thay_chong=7 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 272 X4 dich_du_doan_chong: lan_ve=64 CPU_du_doan_chong=64 GPU_thay_chong=64 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 614 X4 dich3 mong_doi_mau=1
+S162   pixel (35, 34) phu=4/4 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=176 alpha05_CPU_co_chong=177
+S162 GPU ca 614 X4 dich_da_ghi: lan_ve=1 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 614 X4 dich_ngau_nhien: lan_ve=64 CPU_du_doan_chong=7 GPU_thay_chong=7 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 614 X4 dich_du_doan_chong: lan_ve=64 CPU_du_doan_chong=64 GPU_thay_chong=64 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 1623 X4 dich1 mong_doi_mau=0
+S162 GPU ca 1623 X4 dich_da_ghi: lan_ve=1 CPU_du_doan_chong=0 GPU_thay_chong=0 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 1623 X4 dich_ngau_nhien: lan_ve=64 CPU_du_doan_chong=0 GPU_thay_chong=0 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 1623 X4 dich_du_doan_chong: lan_ve=64 CPU_du_doan_chong=64 GPU_thay_chong=64 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU luoi 4218 X4 dich0
+S162   pixel (37, 20) phu=4/4 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=176 alpha05_CPU_co_chong=177
+S162 GPU luoi 4218 X4 dich0: lan_ve=1 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU luoi 5869 X4 dich0
+S162   pixel (46, 37) phu=3/4 alpha1=137 alpha05_khong_chong=207 alpha05_GPU=176 alpha05_CPU_co_chong=177
+S162   pixel (46, 39) phu=1/4 alpha1=225 alpha05_khong_chong=240 alpha05_GPU=233 alpha05_CPU_co_chong=233
+S162   pixel (47, 40) phu=3/4 alpha1=137 alpha05_khong_chong=207 alpha05_GPU=197 alpha05_CPU_co_chong=198
+S162   pixel (47, 41) phu=4/4 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=176 alpha05_CPU_co_chong=177
+S162   pixel (47, 42) phu=3/4 alpha1=137 alpha05_khong_chong=207 alpha05_GPU=192 alpha05_CPU_co_chong=193
+S162   pixel (47, 43) phu=3/4 alpha1=137 alpha05_khong_chong=207 alpha05_GPU=182 alpha05_CPU_co_chong=182
+S162   pixel (47, 45) phu=1/4 alpha1=225 alpha05_khong_chong=240 alpha05_GPU=229 alpha05_CPU_co_chong=229
+S162   pixel (48, 46) phu=4/4 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=170 alpha05_CPU_co_chong=171
+S162   pixel (48, 47) phu=4/4 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=170 alpha05_CPU_co_chong=171
+S162   pixel (48, 48) phu=4/4 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=170 alpha05_CPU_co_chong=171
+S162   pixel (48, 49) phu=3/4 alpha1=137 alpha05_khong_chong=207 alpha05_GPU=192 alpha05_CPU_co_chong=193
+S162   pixel (48, 51) phu=2/4 alpha1=187 alpha05_khong_chong=225 alpha05_GPU=211 alpha05_CPU_co_chong=212
+S162 GPU luoi 5869 X4 dich0: lan_ve=1 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU luoi 17088 X4 dich0
+S162   pixel (29, 21) phu=2/4 alpha1=187 alpha05_khong_chong=225 alpha05_GPU=211 alpha05_CPU_co_chong=212
+S162   pixel (29, 22) phu=4/4 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=170 alpha05_CPU_co_chong=171
+S162 GPU luoi 17088 X4 dich0: lan_ve=1 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU adapter=llvmpipe (LLVM 15.0.7, 256 bits) Off
+S162 GPU ca 272 Off dich2 mong_doi_mau=0
+S162 GPU ca 272 Off dich_da_ghi: lan_ve=1 CPU_du_doan_chong=0 GPU_thay_chong=0 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 272 Off dich_ngau_nhien: lan_ve=64 CPU_du_doan_chong=0 GPU_thay_chong=0 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 272 Off dich_du_doan_chong: lan_ve=64 CPU_du_doan_chong=64 GPU_thay_chong=64 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 614 Off dich3 mong_doi_mau=0
+S162 GPU ca 614 Off dich_da_ghi: lan_ve=1 CPU_du_doan_chong=0 GPU_thay_chong=0 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 614 Off dich_ngau_nhien: lan_ve=64 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 614 Off dich_du_doan_chong: lan_ve=64 CPU_du_doan_chong=64 GPU_thay_chong=64 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 1623 Off dich1 mong_doi_mau=1
+S162   pixel (50, 28) phu=1/1 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=136 alpha05_CPU_co_chong=137
+S162 GPU ca 1623 Off dich_da_ghi: lan_ve=1 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 1623 Off dich_ngau_nhien: lan_ve=64 CPU_du_doan_chong=0 GPU_thay_chong=0 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU ca 1623 Off dich_du_doan_chong: lan_ve=64 CPU_du_doan_chong=64 GPU_thay_chong=64 khop=64 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 GPU luoi 5869 Off dich0
+S162   pixel (46, 37) phu=1/1 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=99 alpha05_CPU_co_chong=99
+S162   pixel (47, 42) phu=1/1 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=99 alpha05_CPU_co_chong=99
+S162   pixel (47, 43) phu=1/1 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=136 alpha05_CPU_co_chong=137
+S162   pixel (48, 49) phu=1/1 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=99 alpha05_CPU_co_chong=99
+S162   pixel (49, 55) phu=1/1 alpha1=0 alpha05_khong_chong=188 alpha05_GPU=99 alpha05_CPU_co_chong=99
+S162 GPU luoi 5869 Off dich0: lan_ve=1 CPU_du_doan_chong=1 GPU_thay_chong=1 khop=1 pixel_lech_du_doan_alpha05=0 pixel_lech_do_phu_alpha1=0
+S162 kiem_moi_pha luoi=2000 luoi_chong=21 thoi_gian=0.23s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 1314 filtered out; finished in 526.10s
+test_qua=16 test_co_dung_luoi=7 lan_loc=175 luoi_bi_bo_tam_giac=0

@@ -405,6 +405,8 @@ impl Gpu {
         if let Some(timer) = &mut self.timer {
             timer.resolve(&mut encoder);
         }
+        #[cfg(test)]
+        super::frame_fault::submit(&self.core.device, &mut encoder);
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
         self.advance(PlanStep::Submit);
@@ -633,8 +635,8 @@ impl Gpu {
     /// Device đã mất (callback `set_device_lost_callback` của wgpu đã ghi `GpuHealth`, issue #128) ⇒
     /// `Error::Device` nêu "thiết bị GPU đã mất" kèm lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá,
     /// không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
-    /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng, và
-    /// `create_buffer_init` panic khi map buffer hỏng.
+    /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng.
+    /// Gọi lại MỘT lần sau lần vẽ (`render_attempt`, trước khi dựng ảnh): device mất giữa chừng cũng chỉ lộ ra ở đây.
     pub(crate) fn check_device(&self) -> Result<(), Error> {
         match self.textures.lost_message() {
             None => Ok(()),
@@ -665,26 +667,38 @@ impl Gpu {
         }
     }
 
-    /// Kết cục của lần thử đối với `R` (`scope_error`: error scope của lần thử báo lỗi; lỗi ở lần thử vừa
+    /// Kết cục của lần thử đối với `R` (`failed`: lần thử gặp lỗi GPU, từ error scope hoặc mất device; lỗi ở lần thử vừa
     /// cấp `R` là lỗi cấp `R`), rồi trả nợ hạn mức của `R` (3.8, D-1: pin đã nhả, `R` vượt hạn mức thì bị bỏ,
     /// khung sau vẽ thẳng), rồi trạng thái và byte của `R` sau đó, cho `FrameStats`.
-    pub(crate) fn finish_scene(&mut self, scope_error: bool) -> (SceneTargetState, u64) {
+    pub(crate) fn finish_scene(&mut self, failed: bool) -> (SceneTargetState, u64) {
         let (retained, pool) = self.scene_pool();
-        retained.end_attempt(scope_error, pool);
+        retained.end_attempt(failed, pool);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
         (self.retained.state(), self.targets.scene_bytes())
     }
 
-    /// Kết cục của lần thử đối với attachment nhiều mẫu (`scope_error`: error scope của lần thử báo lỗi). Lần thử vừa TẠO
-    /// attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
+    /// Kết cục của lần thử đối với attachment nhiều mẫu (`failed`: lần thử gặp lỗi GPU, từ error scope hoặc, ở offscreen,
+    /// mất device). Lần thử vừa TẠO attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
     /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó (trước khi biết lỗi) được giữ: chúng không
     /// gắn với texture attachment nào và được dùng lại ở lần thử lại (đã kiểm với cờ lỗi tiêm,
     /// `OffscreenRenderer::force_scope_error`; với lỗi GPU thật thì chưa kiểm). `Off` không tạo attachment: không làm gì.
-    pub(crate) fn finish_attachments(&mut self, scope_error: bool) {
+    pub(crate) fn finish_attachments(&mut self, failed: bool) {
         let budget = self.budget_key();
-        if self.attachment_retry.end_attempt(scope_error, budget) {
+        if self.attachment_retry.end_attempt(failed, budget) {
             self.release_idle_attachments();
+        }
+    }
+
+    /// Lượt vẽ vừa gặp lỗi GPU (error scope hoặc mất device; issue #202): tài nguyên tạo trong lượt có thể hỏng mà wgpu
+    /// không cho hỏi từng cái, nên bỏ mọi thứ sống qua khung có thể đã được tạo trong lượt; lượt sau tạo lại. Gọi sau
+    /// `end_attempt` (khung đã đóng, không ô nào bị pin). `R` do `finish_scene` xử lý.
+    pub(crate) fn distrust_frame_resources(&mut self) {
+        self.release_idle_viewports();
+        self.text.distrust();
+        self.frame_timer = None;
+        if let Some(timer) = &mut self.timer {
+            timer.distrust();
         }
     }
 

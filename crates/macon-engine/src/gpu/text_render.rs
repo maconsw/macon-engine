@@ -468,15 +468,27 @@ impl TextRenderer {
         // cỡ chữ đổi liên tục): vượt ngưỡng thì dựng lại từ đầu.
         let reset = self.atlas_full || self.slots.len() >= MAX_CACHE_ENTRIES;
         if reset {
-            self.atlas_full = false;
-            self.packer.reset();
-            if let Some(atlas) = &mut self.color_atlas {
-                atlas.packer.reset();
-            }
-            self.slots.clear();
-            self.unsupported.clear();
+            self.reset();
         }
         reset
+    }
+
+    /// Quên mọi glyph đã nạp; texture của atlas giữ nguyên.
+    fn reset(&mut self) {
+        self.atlas_full = false;
+        self.packer.reset();
+        if let Some(atlas) = &mut self.color_atlas {
+            atlas.packer.reset();
+        }
+        self.slots.clear();
+        self.unsupported.clear();
+    }
+
+    /// Lượt vẽ gặp lỗi GPU (issue #202): glyph nạp trong lượt có thể chưa tới atlas, và atlas màu có thể là texture hỏng.
+    /// Bỏ atlas màu và quên mọi glyph; khung sau nạp lại từ đầu.
+    pub(crate) fn distrust(&mut self) {
+        self.color_atlas = None;
+        self.reset();
     }
 
     /// Cuối khung: atlas có hết chỗ trong khung này không. Nếu có, khung này thiếu glyph và cần vẽ
@@ -792,6 +804,10 @@ impl TextRenderer {
 
 impl ColorAtlas {
     fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler) -> Self {
+        let mips = 1;
+        #[cfg(test)]
+        let mips =
+            mips * super::frame_fault::texture_mips(super::frame_fault::Stage::ColorAtlas, device);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("color glyph atlas"),
             size: wgpu::Extent3d {
@@ -799,7 +815,7 @@ impl ColorAtlas {
                 height: COLOR_ATLAS_SIZE,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             // Không phải `*Srgb`: shader tự giải nén sRGB sau khi bỏ nhân alpha (xem text_color.wgsl).
