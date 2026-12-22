@@ -20,7 +20,7 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | W-1 | Chặn beta | Mất device hay hết bộ nhớ khi tạo buffer của khung: `create_buffer_init` `expect` (`gpu/batch.rs:144`, `gpu/draw.rs:2169`, `:2196`) | **panic**, app chết | có | test, đỏ trên `main` |
 | W-2 | Chặn beta | Khung lỗi để lại tài nguyên hỏng (viewport trong pool, atlas màu): `settle_frame` (`gpu/surface.rs:451`) chỉ thả đích trung gian và attachment nhiều mẫu | báo `GpuError` ở khung lỗi VÀ mọi khung sau có dùng nó, dù GPU đã có chỗ | không: `distrust_frame_resources` chỉ được offscreen gọi | test, đỏ trên #211: 6/6 khung sau vẫn lỗi, cả viewport lẫn atlas màu |
 | W-5 | Cao | Lần `configure` ĐẦU TIÊN thất bại (vd. cửa sổ rộng hơn 8192 px, swapchain không tạo được) rồi vẽ: `get_current_texture` (`gpu/surface.rs:300`) khi chưa cấu hình thành công lần nào là lỗi chí tử của wgpu | **panic** | không | chỉ đọc mã, xem 2.1 |
-| W-4 | Cao | Hết bộ nhớ khi tạo texture bị báo là lỗi validation: `frame_after_draw` xét validation trước (`gpu/frame.rs:107`), mà texture hỏng luôn kéo theo validation ở submit | `GpuError(Device("GPU validation error…"))` thay vì `ResourceExhausted` như SDK hứa | không (offscreen thì có) | test, đỏ trên #211 (xem giới hạn ở mục 5) |
+| W-4 | Cao | Hết bộ nhớ có kèm lỗi validation trong cùng khung bị báo là validation: `frame_after_draw` xét validation trước (`gpu/frame.rs:107`). Với OOM thật khi tạo texture, việc có lỗi kèm đó là SUY LUẬN, chưa xác minh (mục 5) | `GpuError(Device("GPU validation error…"))` thay vì `ResourceExhausted` như SDK hứa | không (offscreen thì có) | test, đỏ trên #211 (xem giới hạn ở mục 5) |
 | W-6 | Cao | Lỗi GPU lúc tạo bộ vẽ (pipeline, atlas chữ 1 kênh, pass chia alpha) không nằm trong scope: `Renderer::new` (`gpu/surface.rs:56`), `window_gpu` (`:408`) | chỉ **stderr** (`GpuHealth::record_uncaptured`, `resource/mod.rs:261`); `run` không trả `Err`, mọi khung dùng tài nguyên hỏng lỗi mãi | không; `distrust` của nó cũng không tạo lại atlas chữ 1 kênh | chỉ đọc mã |
 | W-8 | Cao, cần quyết định | Mất device là hết: engine không tạo lại device, app cũng không có API để làm; `platform::run` lần hai trong tiến trình bị winit từ chối (`EventLoopError::RecreationAttempt`) | `Frame(GpuError(Device))`, mỗi khung được yêu cầu | không | chỉ đọc mã; hợp đồng đã ghi ở SDK và ADR 0014 |
 | W-3 | Trung bình (chỉ khi bật `GpuTimings`) | `begin_attempt` (`platform/mod.rs:287`) tạo vòng query TRƯỚC scope, và trước khi `render` đọc bộ đếm lỗi (`gpu/surface.rs:210`) | lỗi gốc: chỉ stderr; vòng hỏng được giữ nên mọi khung đo sau đó lỗi | không | test, đỏ trên #211: 6/6 khung sau vẫn lỗi |
@@ -111,8 +111,13 @@ móc tiêm lỗi của test.
 Test nằm ngoài `src/` vì chúng đòi hành vi đúng nên đang đỏ; `stage.sh` ghép chúng vào một cây tạm. Khung chạy các hàm thật của
 `Renderer::render` trên texture đại diện cho bề mặt. Không có `configure`, `get_current_texture`, `present`.
 
-Chạy trên home1 (llvmpipe, `MACON_REQUIRE_GPU=1`, một luồng test). Mỗi ca lỗi có ca đối chứng không tiêm lỗi, và sau khung lỗi là 6
-khung bình thường.
+Chạy trên home1 (llvmpipe, `MACON_REQUIRE_GPU=1`, một luồng test). Đầu ra gốc, mã thoát và adapter: `WINDOW-ERRORS-repro/logs/`.
+Cách kiểm của từng ca:
+
+- **W-2 (viewport, atlas màu), W-3, glyph:** một lượt đối chứng không tiêm (1 khung tiêm + 6 khung, đều phải đạt, ảnh không
+  rỗng), rồi một lượt tiêm: khung lỗi, sau đó 6 khung bình thường, ảnh cuối so với đối chứng.
+- **W-1:** một khung đối chứng và một khung mất device, cùng một bộ vẽ. Không có khung sau (device đã mất).
+- **W-4:** một khung đối chứng, rồi một khung tiêm trên bộ vẽ mới. Chỉ kiểm khung đó.
 
 | Test | `main` `16a3008` | #211 `43b3039` |
 |---|---|---|
@@ -126,9 +131,10 @@ khung bình thường.
 (1) Cần móc `gpu::frame_fault` chỉ có ở #211. Mã `settle_frame`, `begin_attempt` và `frame_after_draw` của cửa sổ không đổi giữa
 hai cây, nên suy ra `main` cũng vậy.
 
-W-4: móc tiêm tạo texture bằng một mô tả sai, nên chính lệnh tạo đã sinh lỗi validation mà lần hết bộ nhớ thật không có. Bằng
-chứng cho trường hợp thật là các khung sau: chúng không tạo gì, chỉ dùng texture hỏng, và vẫn báo validation
-(`TextureView … is invalid`).
+Giới hạn của W-4: móc tiêm tạo texture bằng một mô tả sai và tự đặt cờ hết bộ nhớ. Test chỉ chứng minh: khi một khung có CẢ
+cờ hết bộ nhớ lẫn lỗi validation thì cửa sổ báo validation. Ở lượt W-2 viewport, các khung sau không tạo lại texture, chỉ dùng
+texture hỏng, và báo validation (`TextureView … is invalid`); đó là khung KHÁC khung cấp phát. Chuỗi "OOM thật → lỗi validation
+ngay trong cùng khung" CHƯA được xác minh.
 
 Bản đầu của test W-1 báo `Success` trên #211 vì móc không chờ callback mất device. Đó đúng là độ trễ đã ghi ở `runtime/frame.rs:32`
 (khung kế mới báo lỗi), không phải lỗ hổng mới.
