@@ -1202,6 +1202,7 @@ GpuUnavailable(Error),
 - **Nơi chạy:** một chỗ trong vòng lặp, ngoài mọi `dispatch_event`. Engine chỉ đổi bộ vẽ giữa hai sự kiện, nên trong một lần `App::event` tay cầm không đổi nghĩa.
 - **Lịch thử (số tạm, chưa đo):** ở 0; 0,25; 1; 3; 8 giây sau khi mất. Hết năm lần thì sang **Ngừng**. Giữa các lần, vòng lặp ngủ theo hẹn giờ.
 - **Chặn lặp (số tạm):** đã phục hồi ba lần trong 5 phút mà mất lần thứ tư thì **Ngừng**. Tính theo cửa sổ trượt 5 phút trên các lần phục hồi thành công, **gồm** lần thử ở trạng thái Ngừng. Bộ đếm không đặt lại khi vào Ngừng hay khi focus lại; lần phục hồi cũ hơn 5 phút tự rơi ra.
+- **Mất device do hết bộ nhớ GPU:** wgpu-core đánh dấu mất device khi hết bộ nhớ ở phần lớn thao tác, vd. submit, ghi lệnh, tạo pipeline (`handle_hal_error`, `src/device/resource.rs:897`). Riêng tạo buffer, texture, sampler và query set thì **không** (`handle_hal_error_with_nonfatal_oom`, `:909`). Ứng dụng nạp lại đủ ảnh trong `GpuRestored` có thể lại hết bộ nhớ và mất device tiếp; giới hạn chặn lặp ở trên dừng vòng đó. Engine không tự giảm ngân sách. SDK phải khuyên nạp lại dần hoặc ít hơn khi lý do mất là hết bộ nhớ.
 - **Ở Ngừng:** giữ cửa sổ, thử lại đúng một lần mỗi khi cửa sổ được focus lại hoặc hiện lại. Lần này tính như lần thử cuối: nhận cả card phần mềm. Kết quả báo theo 9.13.2.
 - **Trong lúc phục hồi:** ứng dụng vẫn nhận chuột, phím, hẹn giờ, đổi cỡ. Không phát `RedrawRequested`; yêu cầu vẽ gộp thành một khung sau `GpuRestored`. Chế độ vẽ liên tục tạm dừng.
 - **Chỉ còn card phần mềm** trong khi trước đó là card thật: coi là chưa sẵn sàng và thử tiếp; chỉ lần thử cuối mới nhận. Lý do: wgpu tạo thử device khi liệt kê card và bỏ qua card tạo lỗi (`Adapter::expose`, wgpu-hal-31.0.1 `src/dx12/adapter.rs:157`), nên card thật có thể tạm vắng mặt mà không có lỗi nào. Lý do này đọc từ đường DX12; Vulkan chưa đọc.
@@ -1231,7 +1232,7 @@ Tần suất chưa biết. Đọc wgpu-hal 31.0.1: Vulkan trả `Lost` khi `ERRO
 
 Bằng chứng nghiệm thu là `device.destroy()` và lỗi tiêm. Không đòi gây mất GPU thật, reset driver hay TDR. Phải có (**chưa viết**):
 
-- CPU, đồng hồ ảo, nhà máy bộ vẽ giả: lịch thử, giới hạn, focus lại, thứ tự sự kiện, tạo thất bại N lần, card phần mềm, `Unsupported`, thoát giữa chừng.
+- CPU, đồng hồ ảo, nhà máy bộ vẽ giả: lịch thử, giới hạn, focus lại, thứ tự sự kiện, tạo thất bại N lần, card phần mềm, `Unsupported`, thoát giữa chừng; ứng dụng nạp lại ảnh rồi lại mất device vì hết bộ nhớ, tới khi Ngừng.
 - GPU phần mềm (lavapipe, WARP): mất device ở từng chặng `frame_fault::Stage`, dựng lại, ảnh giống từng byte ảnh đối chứng; vật canh chết sau khi thả bộ vẽ (mục dưới); ngân sách giữ nguyên, bộ đếm không giảm; 50 vòng không tăng dần; texture theo ADR 0013 QĐ-6.
 - **Vật canh "device cũ đã được thả"**, khác nhau theo đường:
   - Cửa sổ: `Weak<GpuHealth>`. Hàm `on_uncaptured_error` giữ một `Arc` (`attach_health`, `gpu/surface.rs:660`) và nằm trong device của wgpu-core (`src/error.rs:203`) tới khi device đó bị huỷ.
