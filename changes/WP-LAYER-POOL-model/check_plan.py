@@ -513,7 +513,7 @@ TABLE_EXEMPT = {
     'RP-1': 'rủi ro, văn xuôi',
     'Q-P1': 'quyết định nguyên văn của chủ dự án, văn xuôi; số tính có neo (Q-P1, Q-P10)',
     'Q-P6-PM': 'quyết định PM, văn xuôi',
-    'Q-P17 (mới)': 'điểm còn chờ, văn xuôi',
+    'Q-P10, Q-P11': 'điểm còn chờ (hoãn), văn xuôi: tên câu hỏi',
     'Đổi cỡ, tắt cờ, không cò': 'đường bỏ `R` (Q-P15, 3.3.4): điều kiện, tệp:dòng, văn xuôi',
     'Tách pass cha 4 mẫu (att': 'nợ kỹ thuật, văn xuôi',
 }
@@ -677,7 +677,7 @@ NUM_EXEMPT = [
     ('WP-BLUR (5, thứ tự', 1, 'số mục (mục 5)'),
     ('ABBA 24 vòng', 1, 'quy tắc đo của WP-LAYER 7.3 (đăng ký trước)'),
     ('Q-P10/11', 1, 'tên hai câu hỏi Q-P10, Q-P11'),
-    (', 5 (', 9, 'số mục 5 (các bước) trong cột "Áp dụng ở" của bảng quyết định'),
+    (', 5 (', 10, 'số mục 5 (các bước) trong cột "Áp dụng ở" của bảng quyết định'),
     ('| 5 (', 1, 'số mục 5 (các bước) trong cột "Áp dụng ở" của bảng quyết định'),
     ('4 (I-X1)', 1, 'số mục 4 (bất biến) trong cột "Áp dụng ở" của bảng quyết định'),
     ('`1000 / T_MIN`', 1, 'công thức (một giây chia `T_MIN`); giá trị ghim vào `1000 / T_MIN`'),
@@ -820,17 +820,17 @@ CONTEXTS = [
 # Mỗi ngữ cảnh: (số token, 12 ký tự đầu SHA-256 của dãy token nối bằng U+001F), đếm trên kế hoạch hiện tại; thêm, bớt hay
 # đổi một token ngữ cảnh mà không sửa khai báo ⇒ đỏ. Cập nhật: chạy `--scan-report`, xem từng token, chép số và dấu mới.
 CONTEXT_COUNT = {
-    'ngày giờ': (101, '924ca22aa296'),
-    'commit, seed': (91, '901d5f3c7c03'),
-    'tệp:dòng': (396, '242a6da157a4'),
-    'số tài liệu': (38, 'f3f9613bf35a'),
-    'định danh': (1874, '24c0714f61f7'),
-    'mục': (474, '3c60536d848a'),
+    'ngày giờ': (110, '5e273a58299f'),
+    'commit, seed': (102, 'fd390fd324be'),
+    'tệp:dòng': (396, '8fded4efd373'),
+    'số tài liệu': (38, '9a30474c3837'),
+    'định danh': (1916, '5c0e7631ab60'),
+    'mục': (488, 'b7d56f918dac'),
     'thứ tự': (91, 'd2a255e995e9'),
     'mã thoát': (6, '10d9f51c572c'),
     'phiên bản': (3, '60a11321b022'),
     'số mẫu MSAA': (23, '5162a8465d0a'),
-    'số không': (45, '6e9e876d0118'),
+    'số không': (46, '639475bd44c3'),
     'biểu thức': (19, 'a0844baa475d'),
     'bản ghi lịch sử': (23, '9bbe47eb88cb'),
 }
