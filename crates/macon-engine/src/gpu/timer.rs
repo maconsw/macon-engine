@@ -38,6 +38,10 @@ pub(crate) struct GpuTimer {
 /// Query set `2·pairs` query và hai buffer cỡ `pairs` cặp.
 fn sets(device: &wgpu::Device, pairs: u32) -> (wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer) {
     let bytes = u64::from(pairs) * PAIR_BYTES;
+    let count = pairs * 2;
+    #[cfg(test)]
+    let count =
+        super::frame_fault::query_count(super::frame_fault::Stage::LegacyTimer, device, count);
     let buffer = |label, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -50,7 +54,7 @@ fn sets(device: &wgpu::Device, pairs: u32) -> (wgpu::QuerySet, wgpu::Buffer, wgp
         device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("gpu timer"),
             ty: wgpu::QueryType::Timestamp,
-            count: pairs * 2,
+            count,
         }),
         buffer(
             "gpu timer resolve",

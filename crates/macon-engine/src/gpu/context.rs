@@ -404,6 +404,8 @@ impl Gpu {
         if let Some(timer) = &mut self.timer {
             timer.resolve(&mut encoder);
         }
+        #[cfg(test)]
+        super::frame_fault::submit(&self.core.device, &mut encoder);
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
         self.advance(PlanStep::Submit);

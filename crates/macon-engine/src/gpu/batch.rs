@@ -137,6 +137,10 @@ impl InstanceBuffers {
             return None;
         }
         let per_chunk = instances_per_chunk_of(device.limits().max_buffer_size, stride);
+        let usage = wgpu::BufferUsages::VERTEX;
+        #[cfg(test)]
+        let usage =
+            super::frame_fault::buffer_usage(super::frame_fault::Stage::Instances, device, usage);
         let chunks = bytes
             .chunks(per_chunk as usize * stride)
             .map(|chunk| {
@@ -144,7 +148,7 @@ impl InstanceBuffers {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
                     contents: chunk,
-                    usage: wgpu::BufferUsages::VERTEX,
+                    usage,
                 })
             })
             .collect();

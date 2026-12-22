@@ -578,6 +578,10 @@ impl TextRenderer {
 
 impl ColorAtlas {
     fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler) -> Self {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        #[cfg(test)]
+        let usage =
+            super::frame_fault::texture_usage(super::frame_fault::Stage::ColorAtlas, device, usage);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("color glyph atlas"),
             size: wgpu::Extent3d {
@@ -590,7 +594,7 @@ impl ColorAtlas {
             dimension: wgpu::TextureDimension::D2,
             // Không phải `*Srgb`: shader tự giải nén sRGB sau khi bỏ nhân alpha (xem text_color.wgsl).
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });

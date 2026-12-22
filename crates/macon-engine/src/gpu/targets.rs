@@ -330,6 +330,19 @@ impl TargetPool {
                 usage |= wgpu_flag;
             }
         }
+        #[cfg(test)]
+        {
+            use super::frame_fault::{Stage, texture_usage};
+            let stage = match label {
+                "viewport" => Some(Stage::Viewport),
+                "scene target" => Some(Stage::Scene),
+                "msaa attachment" => Some(Stage::Attachment),
+                _ => None,
+            };
+            if let Some(stage) = stage {
+                usage = texture_usage(stage, device, usage);
+            }
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {

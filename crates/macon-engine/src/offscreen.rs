@@ -8,6 +8,8 @@ use std::sync::{OnceLock, mpsc};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
+#[cfg(test)]
+use crate::gpu::frame_fault;
 use crate::gpu::{Gpu, checked_target_size, lock_gpu, require_msaa};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
@@ -502,6 +504,8 @@ impl OffscreenRenderer {
         let out_of_memory = pollster::block_on(memory_scope.pop());
         let validation = pollster::block_on(validation_scope.pop());
         #[cfg(test)]
+        let out_of_memory = out_of_memory.or_else(frame_fault::take_out_of_memory);
+        #[cfg(test)]
         let scope_error = out_of_memory.is_some()
             || validation.is_some()
             || FORCE_SCOPE_ERROR.with(|f| f.replace(false));
@@ -780,6 +784,8 @@ impl OffscreenRenderer {
             usage |= wgpu::TextureUsages::COPY_DST;
         }
         let device = &self.gpu.core.device;
+        #[cfg(test)]
+        let usage = frame_fault::texture_usage(frame_fault::Stage::Target, device, usage);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
             size: wgpu::Extent3d {
@@ -849,10 +855,14 @@ impl OffscreenRenderer {
         now: &dyn Fn() -> Instant,
     ) -> Result<Image, Error> {
         let padded = padded_bytes_per_row(width);
+        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        #[cfg(test)]
+        let usage =
+            frame_fault::buffer_usage(frame_fault::Stage::Readback, &self.gpu.core.device, usage);
         let buffer = self.gpu.core.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen readback"),
             size: u64::from(padded) * u64::from(height),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            usage,
             mapped_at_creation: false,
         });
         self.gpu.encode_in_frame(|_, encoder| {
@@ -901,6 +911,8 @@ impl OffscreenRenderer {
             unpad_rows(&view, width, height, padded)
         };
         buffer.unmap();
+        #[cfg(test)]
+        frame_fault::hit(frame_fault::Stage::Returned, &self.gpu.core.device);
         // Biên hợp đồng màu: bên trong premultiplied tuyến tính, `Image` hứa alpha thẳng. Nền xoá đục thì mọi
         // pixel đục (mọi pipeline trộn `A = As + Ad·(1 − As)`, với `Ad = 1` ra 1) và phép đổi là đồng nhất, nên
         // bỏ hẳn lượt duyệt CPU (ảnh nền đục không tốn thêm gì so với trước). Bản debug kiểm bất biến này.
@@ -1000,6 +1012,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
     out
 }
 
+#[cfg(test)]
+mod fault_tests;
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]

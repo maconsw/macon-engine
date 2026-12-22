@@ -2163,13 +2163,20 @@ impl Gpu {
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let usage = wgpu::BufferUsages::STORAGE;
+        #[cfg(test)]
+        let usage = super::frame_fault::buffer_usage(
+            super::frame_fault::Stage::Paint,
+            &self.core.device,
+            usage,
+        );
         let buffer = self
             .core
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("paint buffer"),
                 contents: bytes,
-                usage: wgpu::BufferUsages::STORAGE,
+                usage,
             });
         Some(
             self.core
@@ -2191,6 +2198,12 @@ impl Gpu {
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        let usage = super::frame_fault::buffer_usage(
+            super::frame_fault::Stage::Path,
+            &self.core.device,
+            usage,
+        );
         self.core
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {

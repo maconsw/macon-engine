@@ -29,6 +29,7 @@
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //! - `format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo
 //!   định dạng thật.
+//! - `frame_fault` (chỉ test, issue #202): lỗi GPU tiêm vào từng chặng của một lượt vẽ.
 //! - `pipeline_tests` (chỉ test, WP-MSAA b2): bảng pipeline theo số mẫu (`PerSamples`) và số pipeline bộ vẽ tạo
 //!   ở cấu hình `Off`.
 //! - `window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu
@@ -50,6 +51,8 @@ mod effect_bounds;
 #[cfg(test)]
 mod format_tests;
 mod frame;
+#[cfg(test)]
+pub(crate) mod frame_fault;
 mod frame_timer;
 mod instance;
 mod layer_bounds;
