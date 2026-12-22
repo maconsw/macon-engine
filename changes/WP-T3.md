@@ -29,9 +29,25 @@ Chữ ký chép từ ADR 0013 mục 4.1; `check_plan.py` so từng chữ ký v�
 `TextureStatus`, `TextureFailure`, `TextureInfo` đã công khai từ WP-T1/T2.
 
 <!-- gen:counts -->
+Số mục `pub` mới: WP-T3 13, WP-T4 5. Test mới: WP-T3 56 (gồm 13 doctest), WP-T4 6.
 <!-- /gen -->
 
 <!-- gen:items-t3 -->
+| Mục `pub` mới | Nguồn | Bước giao | Bước dùng đầu tiên | Trước bước giao, test dùng |
+|---|---|---|---|---|
+| `OffscreenRenderer::texture_status` | ADR 0013 4.1 | t3d | t3d | `TextureStore::status` |
+| `OffscreenRenderer::flush_resources` | ADR 0013 4.1 | t3d | t3d | `Gpu::settle_textures` |
+| `OffscreenRenderer::create_texture_blocking` | ADR 0013 4.1 | t3d | t3d | `Textures` / `TextureStore` |
+| `OffscreenRenderer::update_texture_blocking` | ADR 0013 4.1 | t3d | t3d | `Textures` / `TextureStore` |
+| `PlatformEvent::TextureStatus` | ADR 0013 4.1 | t3f | t3f | `Gpu::next_texture_report` |
+| `Context::create_texture` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
+| `Context::update_texture` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
+| `Context::destroy_texture` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
+| `Context::texture_info` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
+| `Context::texture_status` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
+| `Context::max_texture_dimension` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
+| `Context::create_texture_blocking` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
+| `Context::update_texture_blocking` | ADR 0013 4.1 | t3g | t3g | `Context::service()` |
 <!-- /gen -->
 
 - **Lỗi:** không biến thể `Error` mới (ADR 0013 QĐ-9). Bản blocking đổi `OutOfMemory` ⇒ `Budget`, `Validation` và
@@ -48,6 +64,19 @@ sau khi `Ready`; **LP** mất device khi đang chờ; **LD** đã huỷ rồi m�
 kiện (mục 4.2). Ô do mô hình (mục 6) tính; mã test ở mục 7.
 
 <!-- gen:matrix -->
+| Trạng thái | `create` | `create_blocking` | `update` | `update_blocking` | `destroy` | `texture_status` | lượt phát |
+|---|---|---|---|---|---|---|---|
+| **N** | `Err(Device)` (T19) | `Err(Device)` (T19) | `Err(Device)` (T19) | `Err(Device)` (T19) | `Err(Device)` (T19) | `Err(Device)` (T19) | không sự kiện (T19) |
+| **H0** | `Ok`, `Pending`, revision +1 (T22) | `Ok`, `Ready`, revision +1 (T22) | `Err(InvalidHandle)` (T23) | `Err(InvalidHandle)` (T23) | `Err(InvalidHandle)` (T23) | `Err(InvalidHandle)` (T23) | không sự kiện (T23) |
+| **P** | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Ok`, tay cầm chết (T21) | `Pending` (T21) | sự kiện `Ready` (T30) |
+| **PU** | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Ok`, tay cầm chết (T21) | `Pending` (T21) | sự kiện `Ready` (T30) |
+| **R** | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Ok`, tay cầm chết (T21) | `Ready` (T21) | không sự kiện (T30) |
+| **F** | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Err(InvalidHandle)` (T21) | `Err(InvalidHandle)` (T21) | `Ok`, tay cầm chết (T21) | `Failed(Validation)` (T21) | không sự kiện (T30) |
+| **D** | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Err(InvalidHandle)` (T21) | `Err(InvalidHandle)` (T21) | `Err(InvalidHandle)` (T21) | `Err(InvalidHandle)` (T21) | không sự kiện (T32) |
+| **X** | `Ok`, `Pending`, revision +1 (T21) | `Ok`, `Ready`, revision +1 (T21) | `Err(InvalidHandle)` (T21) | `Err(InvalidHandle)` (T21) | `Err(InvalidHandle)` (T21) | `Err(InvalidHandle)` (T21) | không sự kiện (T30) |
+| **L** | `Err(Device)` (T21) | `Err(Device)` (T21) | `Err(Device)` (T21) | `Err(Device)` (T21) | `Ok`, tay cầm chết (T21) | `Err(Device)` (T21) | không sự kiện (T30) |
+| **LP** | `Err(Device)` (T21) | `Err(Device)` (T21) | `Err(Device)` (T21) | `Err(Device)` (T21) | `Ok`, tay cầm chết (T21) | `Err(Device)` (T21) | sự kiện `Failed(DeviceLost)` (T36) |
+| **LD** | `Err(Device)` (T21) | `Err(Device)` (T21) | `Err(Device)` (T21) | `Err(Device)` (T21) | `Err(InvalidHandle)` (T21) | `Err(Device)` (T21) | không sự kiện (T30) |
 <!-- /gen -->
 
 Các ô ngoài bảng:
@@ -176,6 +205,15 @@ bằng nhau. Phép thử gồm mọi chuỗi ngắn, chuỗi ngẫu nhiên có s
 ADR 0014 5.3, và đột biến của `Machine`.
 
 <!-- gen:model -->
+```text
+window: 9824 chuỗi độ dài 4, 4648 sự kiện, 0 lệch
+window: 500 chuỗi ngẫu nhiên độ dài 40, 1397 sự kiện, 0 lệch
+offscreen: 9824 chuỗi độ dài 4, 4648 sự kiện, 0 lệch
+offscreen: 500 chuỗi ngẫu nhiên độ dài 40, 1397 sự kiện, 0 lệch
+ngân sách, cửa sổ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
+ngân sách, headless, chưa có bộ vẽ: hai thứ tự gọi cùng cho Budget, Ok, Ok, Budget
+đột biến: 14/14 bị bắt
+```
 <!-- /gen -->
 
 Mô hình thu nhỏ: trần thao tác chờ là 3, tối đa 4 texture cùng cỡ. Nó không mô tả panic trong `apply` (mô hình Rust của
@@ -187,6 +225,71 @@ Test tích hợp công khai nằm ở `crates/macon-engine/tests/texture_context
 đi qua đường nội bộ ghi trong bảng.
 
 <!-- gen:tests-t3 -->
+| Mã | Test | Bước | Loại | Mục `pub` dùng | Đường nội bộ | Tiêu chí |
+|---|---|---|---|---|---|---|
+| T01 | `context_event_overhead_timing` | t3a | đo (`#[ignore]`) |  | `ClipboardSim::dispatch` | P1 |
+| T02 | `texture_call_overhead_timing` | t3a | đo (`#[ignore]`) |  | `OffscreenRenderer::create_texture` (đã có) | P2 |
+| T03 | `reports_coalesce_to_one_per_texture` | t3b | CPU |  | `Textures::next_report` | V15, E1 |
+| T04 | `reports_skip_destroyed_and_pending_textures` | t3b | CPU |  | `Textures::next_report` | V15, E2 |
+| T05 | `settling_without_a_frame_keeps_damage` | t3b | CPU |  | `Textures::take_damage` | V16, D1 |
+| T06 | `damage_stays_bounded_without_frames` | t3b | CPU |  | `Textures::damage_len` | D2 |
+| T07 | `offscreen_render_queues_reports` | t3b | GPU lavapipe |  | `Gpu::next_texture_report` | V15 |
+| T08 | `texture_report_cost_timing` | t3b | đo (`#[ignore]`) |  | `Textures::next_report` | P5 |
+| T09 | `release_needs_a_submit_after_the_destroy` | t3c | CPU |  | `TextureStore::note_submit` | B1 |
+| T10 | `late_progress_of_a_lost_device_is_ignored` | t3c | CPU |  | `TextureStore::drain_progress` | B1 |
+| T11 | `window_gpu_returns_texture_bytes_without_waiting` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::submit_frame` | B2 |
+| T12 | `create_polls_before_it_waits` | t3c | GPU lavapipe |  | `TextureStore::idle_count` | B2 |
+| T13 | `texture_progress_poll_timing` | t3c | đo (`#[ignore]`) |  | `TextureStore::drain_progress` | P6 |
+| T14 | `offscreen_texture_status_follows_the_contract` | t3d | GPU lavapipe | `OffscreenRenderer::texture_status` | — | V15 |
+| T15 | `offscreen_flush_reports_each_transition_once` | t3d | GPU lavapipe | `OffscreenRenderer::flush_resources`, `OffscreenRenderer::texture_status` | — | V15, E1 |
+| T16 | `offscreen_blocking_matches_async_plus_flush` | t3d | GPU lavapipe | 4 mục | — | V15 |
+| T17 | `offscreen_blocking_create_failure_frees_the_slot` | t3d | GPU lavapipe | `OffscreenRenderer::create_texture_blocking` | — | V15 |
+| T18 | `offscreen_flush_after_device_loss` | t3d | GPU lavapipe | `OffscreenRenderer::flush_resources` | — | V15, L1 |
+| T19 | `context_without_renderer_refuses_every_texture_call` | t3e | CPU |  | `Context::service()` | V9 |
+| T20 | `context_keeps_its_auto_traits` | t3e | biên dịch |  | `Context` | A1 |
+| T21 | `texture_call_matrix_matches_the_contract` | t3e | GPU lavapipe |  | `Context::service()` | V15, V16 |
+| T22 | `headless_first_resource_call_creates_the_renderer` | t3e | GPU lavapipe |  | `Context::service()` | V8, H1 |
+| T23 | `headless_queries_do_not_create_the_renderer` | t3e | CPU |  | `Context::service()` | V8, H1 |
+| T24 | `headless_create_reports_a_missing_adapter` | t3e | CPU |  | `Context::service()`, hàm dựng tiêm lỗi | V8, H1 |
+| T25 | `headless_lazy_renderer_joins_the_runner_ledger` | t3e | GPU lavapipe |  | `Context::service()` | H2 |
+| T26 | `budget_raise_takes_effect_in_the_next_event` | t3e | GPU lavapipe |  | `Context::service()` | V7a |
+| T27 | `budget_cut_takes_effect_in_the_next_event` | t3e | GPU lavapipe |  | `Context::service()` | V7b |
+| T28 | `budget_call_order_inside_an_event_is_irrelevant` | t3e | GPU lavapipe |  | `Context::service()` | V7c |
+| T29 | `budget_order_holds_before_the_lazy_renderer` | t3e | GPU lavapipe |  | `Context::service()` | V7d |
+| T30 | `headless_sends_one_event_per_transition` | t3f | GPU lavapipe | `PlatformEvent::TextureStatus` | `Context::service()` | V15, E1 |
+| T31 | `headless_app_that_never_draws_gets_its_event` | t3f | GPU lavapipe | `PlatformEvent::TextureStatus` | `Context::service()` | V8, E3 |
+| T32 | `destroy_while_pending_sends_no_event` | t3f | GPU lavapipe | `PlatformEvent::TextureStatus` | `Context::service()` | V15, E2 |
+| T33 | `handler_that_updates_does_not_starve_the_loop` | t3f | GPU lavapipe | `PlatformEvent::TextureStatus` | `Context::service()` | E4 |
+| T34 | `texture_event_order_with_timers_and_frames` | t3f | GPU lavapipe | `PlatformEvent::TextureStatus` | `Context::service()` | E3 |
+| T35 | `ready_event_requests_no_frame` | t3f | GPU lavapipe | `PlatformEvent::TextureStatus` | `Context::service()` | V16, E5 |
+| T36 | `device_loss_reports_pending_textures_once` | t3f | GPU lavapipe | `PlatformEvent::TextureStatus` | `Context::service()` | V15, L1 |
+| T37 | `window_simulation_matches_headless_texture_events` | t3f | CPU | `PlatformEvent::TextureStatus` | `Textures::next_report` | V15, E3 |
+| T38 | `script_rejects_texture_status_events` | t3f | CPU | `PlatformEvent::TextureStatus` | — | E3 |
+| T39 | `public_texture_round_trip` | t3g | GPU lavapipe | 9 mục | — | V15 |
+| T40 | `public_texture_errors_match_the_contract` | t3g | GPU lavapipe | 8 mục | — | V9, V15 |
+| T41 | `public_budget_order_in_one_event` | t3g | GPU lavapipe | `Context::create_texture`, `Context::destroy_texture` | — | V7a, V7b, V7c, V7d |
+| T42 | `public_create_in_the_first_event_before_any_frame` | t3g | GPU lavapipe | `Context::create_texture` | — | V8 |
+| T43 | `examples/texture_window.rs` | t3g | cửa sổ thật, người xem | 9 mục | — | V10 |
+| T50 | doctest `OffscreenRenderer::texture_status` | t3d | doctest `no_run` | `OffscreenRenderer::texture_status` | — | tài liệu |
+| T51 | doctest `OffscreenRenderer::flush_resources` | t3d | doctest `no_run` | `OffscreenRenderer::flush_resources` | — | tài liệu |
+| T52 | doctest `OffscreenRenderer::create_texture_blocking` | t3d | doctest `no_run` | `OffscreenRenderer::create_texture_blocking` | — | tài liệu |
+| T53 | doctest `OffscreenRenderer::update_texture_blocking` | t3d | doctest `no_run` | `OffscreenRenderer::update_texture_blocking` | — | tài liệu |
+| T54 | doctest `PlatformEvent::TextureStatus` | t3f | doctest `no_run` | `PlatformEvent::TextureStatus` | — | tài liệu |
+| T55 | doctest `Context::create_texture` | t3g | doctest `no_run` | `Context::create_texture` | — | tài liệu |
+| T56 | doctest `Context::update_texture` | t3g | doctest `no_run` | `Context::update_texture` | — | tài liệu |
+| T57 | doctest `Context::destroy_texture` | t3g | doctest `no_run` | `Context::destroy_texture` | — | tài liệu |
+| T58 | doctest `Context::texture_info` | t3g | doctest `no_run` | `Context::texture_info` | — | tài liệu |
+| T59 | doctest `Context::texture_status` | t3g | doctest `no_run` | `Context::texture_status` | — | tài liệu |
+| T60 | doctest `Context::max_texture_dimension` | t3g | doctest `no_run` | `Context::max_texture_dimension` | — | tài liệu |
+| T61 | doctest `Context::create_texture_blocking` | t3g | doctest `no_run` | `Context::create_texture_blocking` | — | tài liệu |
+| T62 | doctest `Context::update_texture_blocking` | t3g | doctest `no_run` | `Context::update_texture_blocking` | — | tài liệu |
+| cũ | `virtual_ten_seconds_runs_to_the_end` | t3e | đã có | — | — | V8 (app không vẽ, không tạo tài nguyên) |
+| cũ | `offscreen_texture_create_destroy_without_render_keeps_metadata_bounded` | t3b | đã có | — | — | D2 |
+| cũ | `offscreen_texture_reclaim_waits_only_when_it_can_help` | t3c | đã có | — | — | B2 |
+| cũ | `offscreen_texture_create_destroy_cycles_return_every_byte` | t3c | đã có | — | — | B1 |
+| cũ | `queue_submit_lives_only_in_submit_frame_and_wait_idle` | t3c | đã có | — | — | S-1 của WP-RT1 |
+| cũ | `offscreen_texture_device_loss_contract` | t3d | đã có | — | — | V6 |
+| cũ | `headless_context_reports_real_resource_stats_after_the_first_frame` | t3e | đã có | — | — | ảnh chụp đầu sự kiện |
 <!-- /gen -->
 
 Tiêu chí V của ADR 0013 ở WP này: V7, V8, V9, V10, V15 trọn; V16 phần trạng thái, revision, damage; V13 chạy lại. V1–V6 đã có ở
@@ -287,3 +390,17 @@ Q1 chặn t3e, Q2 và Q4 chặn t3f, Q3 chặn t3d. Q6 không chặn. Q5 chỉ �
 - Bao nhiêu khung trễ giữa lần huỷ và lúc byte về, trên cửa sổ thật (t3h, ghi cùng V10).
 - OOM thật trên đường cửa sổ: chỉ kiểm bằng tiêm lỗi như WP-T2. Issue #202 (OOM thật với ảnh không đục) do việc khác xử
   lý; t3d phải rebase lên bản sửa đó nếu nó đã merge.
+
+## 14. Đã chạy khi soạn kế hoạch
+
+Mọi lệnh chạy trên home1 qua `remote-check.sh`; máy dev không chạy cargo hay Python.
+
+| Lệnh | Kết quả |
+|---|---|
+| `check_plan.py --static` rồi `check_plan.py --write` | 18 mục, 62 test, 48 neo mã, 0 lỗi; mô hình như khối ở mục 6; 4,7 s |
+| `cargo fmt --check`, `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` | xanh |
+| `python3 -m unittest discover -s tools -p test_*.py` | 307 test, OK |
+
+Gate nhẹ, vì diff chỉ có `changes/**`: không chạy clippy, test Rust hay build. Mô hình đã bắt hai lỗi của chính oracle khi soạn
+(vẫn phân giải kết quả của texture đã huỷ; tính một lần rút tiến độ không có sau khi mất device), không lỗi nào của thiết kế.
+Lỗi thứ hai tìm bằng đọc lại mã, lỗi thứ nhất bằng chuỗi vét cạn.

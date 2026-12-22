@@ -16,6 +16,13 @@ của pool (#195).
 ## 2. Mục công khai và nghĩa
 
 <!-- gen:items-t4 -->
+| Mục `pub` mới | Nguồn | Bước giao | Bước dùng đầu tiên | Trước bước giao, test dùng |
+|---|---|---|---|---|
+| `ResourceStats::textures` | ADR 0015 4.2 | t4a | t4a | `TextureStore::len` |
+| `ResourceStats::texture_bytes` | ADR 0015 4.2 | t4a | t4a | `ResourceLedger::snapshot` |
+| `ResourceStats::pending_release_bytes` | ADR 0015 4.2 | t4a | t4a | `ResourceLedger::pending_release` |
+| `ResourceStats::gpu_layer_bytes` | ADR 0015 4.2 | t4b | t4b | `TargetPool::bytes` |
+| `ResourceStats::transient_peak_bytes` | ADR 0015 4.2 | t4b | t4b | `FrameWork::transient_peak_bytes` |
 <!-- /gen -->
 
 | Trường | Nghĩa chính xác | Khi không có |
@@ -47,6 +54,15 @@ Bất biến:
 ## 3. Test
 
 <!-- gen:tests-t4 -->
+| Mã | Test | Bước | Loại | Mục `pub` dùng | Đường nội bộ | Tiêu chí |
+|---|---|---|---|---|---|---|
+| T44 | `texture_fields_follow_the_life_cycle` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S3 |
+| T45 | `texture_fields_never_overlap` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | QĐ-11, S1, S2 |
+| T46 | `stats_snapshot_is_taken_before_the_event` | t4a | GPU lavapipe | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | S5 |
+| T47 | `resource_stats_cost_timing` | t4a | đo (`#[ignore]`) | `ResourceStats::textures`, `ResourceStats::texture_bytes`, `ResourceStats::pending_release_bytes` | — | P8, S5 |
+| T48 | `gpu_layer_bytes_sums_what_the_pool_keeps` | t4b | GPU lavapipe | `ResourceStats::gpu_layer_bytes` | — | 4.2, S4 |
+| T49 | `transient_peak_equals_the_last_frame_stats` | t4b | GPU lavapipe | `ResourceStats::transient_peak_bytes` | — | 4.2 |
+| cũ | `fixed_scene_stats_are_pinned` | t4a | đã có | — | — | trường cũ giữ giá trị |
 <!-- /gen -->
 
 - `texture_fields_follow_the_life_cycle` đi qua từng hàng của bảng trên và so **từng trường** của `ResourceStats` với giá
