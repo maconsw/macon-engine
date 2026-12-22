@@ -235,15 +235,17 @@ Ngoài dải tải, parser kiểm thời lượng của từng lần chạy busy
 ### 3.3 Hai lượt đo (GPU thật, mỗi lượt một lần `gpu-run.sh`)
 
 ```sh
+export MACON_GPU_KEEP_TARGET=1   # P2 phải dùng lại tệp chạy của P1 (dưới)
 bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p1 "python changes/WP-PATH-perf-rtx/run.py measure --run P1 --out <results>/pathb9-rtx" 5400
 bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf-rtx/run.py measure --run P2 --out <results>/pathb9-rtx" 5400
+unset MACON_GPU_KEEP_TARGET; rm -rf <worktree>/target-gpu
 ```
 
 - Chạy P2 sau khi P1 xong, không cùng lúc. Nên nghỉ 5–10 phút giữa hai lượt để GPU nguội.
 - `gpu-run.sh` lấy `gpu.lock` NGUYÊN TỬ (noclobber: tạo tệp độc quyền; khoá đang có thì chờ), ghi thẻ
   `gpu-<tên> HH:MM:SS pid=<pid>` (giờ lấy khoá, `pid` = `$$` của gpu-run.sh) làm nội dung tệp khoá, đặt
   `CARGO_TARGET_DIR=<worktree>/target-gpu` và `CARGO_BUILD_JOBS=2`, ghi `results/gpu-<tên>.log`, và khi thoát (kể cả bị
-  ngắt) chỉ xoá khoá nếu nội dung vẫn là thẻ của nó, rồi xoá `target-gpu`. Nó xuất hai biến cho driver:
+  ngắt) chỉ xoá khoá nếu nội dung vẫn là thẻ của nó, rồi xoá `target-gpu` (trừ khi có `MACON_GPU_KEEP_TARGET=1`). Nó xuất hai biến cho driver:
   `MACON_GPU_LOCK` (đường dẫn khoá) và `MACON_GPU_LOCK_TAG` (thẻ). Khoá có ⇒ chính là của lượt gpu-run.sh đang giữ; hai
   lượt không thể cùng giữ.
 - Driver chỉ ĐỌC tệp khoá, không tạo, sửa hay xoá nó, và mọi phép kiểm khoá nằm ở `gpulock.py` (mục 1-3 của Codex
@@ -410,9 +412,14 @@ Một phạm vi có nhiều cây (tiến trình bận của thước đo): cây 
 và các cây sau VẪN được dừng và xác minh (`run.stop_all`).
 
 - `--fake` không có `MACON_GPU_LOCK_TAG` thì chạy ngoài khoá (`lock_tag=-`). Có thẻ thì kiểm khoá y như lượt thật.
-- Mỗi lượt build release lại, vì `target-gpu` bị xoá sau lượt trước. Build nằm NGOÀI ảnh chụp tải.
+- **Hai lượt đo CÙNG một tệp chạy.** Parser đòi `bin` (SHA-256 của tệp chạy) của P1 và P2 trùng nhau [meta.pair]. link.exe của
+  MSVC ghi giờ và GUID vào tệp chạy, nên build lại từ đầu cho SHA khác dù cùng nguồn. Vì vậy đặt `MACON_GPU_KEEP_TARGET=1` cho cả
+  hai lượt: gpu-run.sh giữ `target-gpu`, P2 vẫn gọi `cargo build` nhưng cargo thấy mọi thứ còn mới nên không biên dịch hay liên
+  kết lại. Giữa hai lượt không sửa hay `touch` tệp nguồn, không đổi toolchain hay biến môi trường của cargo. `target-gpu` không có
+  trong `.gitignore`: cây vẫn sạch với driver nhờ miễn trừ `CARGO_TARGET_DIR` (mục 3.0), nhưng `git status` chạy tay thì thấy
+  nó. Tự xoá sau P2; cần khoảng 4 GB đĩa trống. Build nằm NGOÀI ảnh chụp tải.
 - Thời gian dự kiến cho mỗi lượt (ước lượng, chưa đo trên máy này):
-  - build release `frame_report` với 2 job: ~5–15 phút;
+  - build release `frame_report` với 2 job: ~5–15 phút (chỉ P1);
   - 5 vòng × 3 cấu hình × (`path` 60 khung + `path-gpu` 4 cảnh × 213 khung): ~5–20 phút.
   - Timeout 5400 s là để dư. Gặp `GPU_EXIT=124` nghĩa là quá hạn: xem log.
 - Lượt 1 có thể in tên RTX khác "RTX 5060" (ví dụ "NVIDIA GeForce RTX 5060 Laptop GPU"). Tên chỉ cần CHỨA chuỗi
@@ -482,7 +489,7 @@ bash <worktree>/changes/WP-PATH-perf-rtx/session.sh <worktree> <results> <pm-too
 
   | bước | script tự kiểm |
   |---|---|
-  | 0 | `git status` rỗng (trước khi tạo thư mục kết quả; bẩn ⇒ mã 2) |
+  | 0 | `git status` rỗng (trước khi tạo thư mục kết quả; bẩn ⇒ mã 2). Cùng lúc, sai cũng là mã 2: ổ chứa worktree còn ≥ 4 GiB, chưa có `target-gpu`, gpu-run.sh có `MACON_GPU_KEEP_TARGET` |
   | 1 | mã 2; `ps_pid` là số; có dòng `chain`; `code=absent` hay `code=other` |
   | 2 | `GPU_EXIT=0`; `code=ok`; `ps_pid` là số; đúng một dòng `chain` của gpu-run.sh với tên lượt |
   | 3 | `GPU_EXIT=0`; `tree_clean`, `head`, `tree`, `workload`, `rustc`, `cargo`, `lock_tag`; đúng 7 `LOCK_CHECK` đúng thứ tự; `RTX_END status=ok`; parser in `FAKE`, mã 7 hay 8 |
@@ -490,16 +497,26 @@ bash <worktree>/changes/WP-PATH-perf-rtx/session.sh <worktree> <results> <pm-too
   | 5 | xoá khoá khi tiến trình giả đang chạy ⇒ lượt giả kết thúc trong ≤ 10 s ("vài giây" của mục 7), `GPU_EXIT=10`, `RTX_STOP code=10`, `during_adapter` hay `during_r0_0` với `[lock:absent]` hay `[lock:other]`, `LEFTOVER_ALL none` |
   | 6 | hai lệnh mã 0; parser kiểm lại từng dòng của `tree-check.txt` [tree.gate] |
 
+- **P2 dùng tệp chạy của P1** (mục 3.3): script đặt `MACON_GPU_KEEP_TARGET=1` từ P1, và ngay trước P2 kiểm tệp chạy trong
+  `target-gpu` còn đúng SHA-256 `bin` của log P1 (sai ⇒ dừng, không đo P2 vô ích). Nó tự xoá `<worktree>/target-gpu` sau P2 và trên mọi
+  đường ra từ P1 trở đi; `target-gpu` có từ trước buổi đo thì script từ chối chạy (mã 2), không xoá.
+- gpu-run.sh dọn dẹp lỗi (mã khác 0) mà log có `GPU_EXIT=0` ⇒ chỉ cảnh báo, lượt vẫn dùng.
 - **Bước 5 tự động.** Script chạy gpu-run.sh ở nền với lượt giả ngủ 30 s, chờ (≤ 120 s) tới khi khoá là của lượt đó VÀ
   `sysquery.py fake` thấy tiến trình giả, rồi mới xoá khoá. Khoá chỉ bị xoá khi nội dung ghi đúng tên lượt (có giờ của buổi) và đúng
   pid của gpu-run.sh mà script vừa tạo, đọc ngay trước khi xoá. Có tiến trình giả từ trước ⇒ KHÔNG ĐẠT, không đụng tới nó.
 - **Khoá đang do lượt khác giữ thì dừng**: trước mỗi lần gọi gpu-run.sh, tệp khoá đã có ⇒ mã 1, không chờ, không xoá. Lượt khác lấy
   khoá đúng giữa phép kiểm này và gpu-run.sh thì gpu-run.sh chờ (ở bước 5: dừng sau 120 s). Đường dẫn khoá đọc từ dòng
   `export MACON_GPU_LOCK=` của gpu-run.sh; không đọc được ⇒ mã 2.
-- **Hoàn tác** trên mọi đường ra, kể cả Ctrl+C: xoá tệp thử và bỏ cờ `skip-worktree` của bước 4 (chỉ khi chính script đã đặt); ở
-  bước 5, báo gpu-run.sh nền dừng, xoá khoá nếu là của nó, chờ nó thoát (đóng cửa sổ Git Bash: gpu-run.sh thoát ngay và trả khoá,
-  driver tự dừng vài giây sau). Bị dừng cứng (mất điện, đóng tiến trình bash bằng Task
-  Manager) thì không hoàn tác được: chạy `git status` và `git ls-files -v Cargo.lock` (phải là `H`).
+- **Hoàn tác** trên mọi đường ra, kể cả Ctrl+C: xoá tệp thử và bỏ cờ `skip-worktree` của bước 4 (chỉ khi chính script đã đặt); báo
+  lượt gpu-run.sh đang chạy (bước 2, 3, 5, P1, P2: luôn chạy ở nền) dừng, xoá khoá nếu là của nó, chờ nó thoát; xoá `target-gpu` của
+  buổi. Driver thấy mất khoá thì tự dừng sau vài giây. Ngoại lệ: Ctrl+C lúc P1 đang BUILD thì phải chờ build xong (khoảng 5-15 phút;
+  driver chỉ kiểm khoá sau build). Đóng cửa sổ Git Bash: gpu-run.sh thoát ngay và trả khoá, driver tự dừng vài giây sau.
+- **Bị dừng cứng** (mất điện, đóng tiến trình bash bằng Task Manager) thì không hoàn tác được. Kiểm bằng tay:
+  - `git status` và `git ls-files -v Cargo.lock` (phải là `H`);
+  - `<worktree>/target-gpu` còn thì xoá;
+  - khoá mồ côi: `cat` tệp khoá, lấy số ở `pid=`, chạy `ps -p <số>` trong Git Bash. Không có dòng nào (hay dòng đó không phải `bash`) thì
+    không ai giữ khoá: xoá tệp khoá. Còn `bash` thì có thể lượt đó đang chạy: không xoá.
+- Trong buổi đo, không chạy `verify-engine-wt.sh`: nó ghi và xoá tệp khoá mà không xét chủ.
 - Bước nào lỗi thì dừng ngay, mã 1 (`DỪNG: ...`), kể cả thước đo `FAIL` và parser mã 1 (số tất định lệch). Đối số sai hay cây
   bẩn: mã 2, chưa chạy gì. Script không đụng tiến trình, khoá hay tệp nào không do nó tạo, không chạy ca hết bộ nhớ, không chạy
   tiếp từ giữa chừng: chạy lại là một buổi mới.
@@ -891,8 +908,9 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   thêm ca `Get-CimInstance` lỗi thật; trên home1 kịch bản PowerShell chỉ được kiểm bằng chữ và đầu ra giả.
 - `test_session.py`: `session.sh` thật với lệnh giả ghi lại lời gọi: đúng thứ tự và đối số; mỗi lời gọi lỗi, hay thoát 0 ở chỗ phải
   bị từ chối ⇒ dừng; đầu ra sai ở từng tiêu chí của bước 1-5 ⇒ `KHÔNG ĐẠT` ở đúng bước đó; khoá của lượt khác (có từ trước, lấy
-  trước lượt nền, thay ngay trước khi xoá) còn nguyên; SIGINT/SIGTERM/SIGHUP ở bước 4, 5 ⇒ tệp thử, cờ, khoá và lượt nền không
-  còn; hai đột biến (xoá khoá không xét chủ, không hoàn tác) phải bị bắt; đối số sai hay cây bẩn ⇒ mã 2 và chưa chạy gì. Bước 0-5
+  trước lượt nền, thay ngay trước khi xoá) còn nguyên; SIGINT/SIGTERM/SIGHUP ở bước 2-5, P1, lúc nghỉ và P2 ⇒ dừng ngay, tệp thử,
+  cờ, khoá, lượt nền và `target-gpu` không còn; P2 đo đúng tệp chạy của P1 dù mỗi lần build giả ra một tệp khác (bỏ việc giữ
+  `target-gpu` thì phải bị bắt); gpu-run.sh dọn dẹp lỗi mà `GPU_EXIT=0` ⇒ chạy tiếp; thiếu chỗ trống ⇒ mã 2; hai đột biến (xoá khoá không xét chủ, không hoàn tác) phải bị bắt; đối số sai hay cây bẩn ⇒ mã 2 và chưa chạy gì. Bước 0-5
   còn chạy với `run.py`, `parse.py`, `sysquery.py`, `git`, `ps` thật trong một repo tạm (gpu-run.sh, `rustc`, `cargo` giả).
 - `test_provenance.py` (mục 1 của Codex pathb9rtx-r4): repo git nhỏ dựng trong thư mục tạm, cấu hình git toàn cục tắt.
   Ca bắt buộc qua `run.main` thật (`--fake --repo`, kiểm cây như lượt thật): sửa `rust-toolchain.toml`, sửa

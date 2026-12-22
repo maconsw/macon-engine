@@ -6,8 +6,10 @@ công cụ chạy.
 - Đúng thứ tự và đúng đối số của mọi bước; lời gọi thứ k lỗi (mọi k) ⇒ dừng ngay, mã khác 0. Bước 0-6 in ĐẠT hay KHÔNG ĐẠT.
 - Mỗi tiêu chí của bước 1-5: đầu ra sai ở đúng tiêu chí đó ⇒ KHÔNG ĐẠT ở đúng bước đó, không bước nào sau nó chạy.
 - Khoá của lượt khác (có từ trước, lấy trước lượt giả nền, hay thay khoá ngay trước khi xoá) còn nguyên. Mọi đường ra, kể cả
-  tín hiệu ở mỗi lời gọi của bước 4, 5: tệp thử, cờ `skip-worktree` và lượt giả nền không còn.
-- gpu-run.sh thoát 0 mà `GPU_EXIT` khác 0, hay không có log ⇒ dừng. Đối số hay cây sai ⇒ mã 2, chưa chạy gì.
+  tín hiệu ở lời gọi của bước 2-5, P1, lúc nghỉ và P2: tệp thử, cờ `skip-worktree` và lượt giả nền không còn.
+- gpu-run.sh thoát 0 mà `GPU_EXIT` khác 0, hay không có log ⇒ dừng; `GPU_EXIT=0` mà gpu-run.sh dọn dẹp lỗi ⇒ chạy tiếp.
+- P2 đo đúng tệp chạy của P1 (chỉ một lần build; mỗi lần build giả ra một tệp khác, như link.exe); `target-gpu` không còn trên mọi
+  đường ra. Đối số, cây, chỗ trống hay gpu-run.sh sai ⇒ mã 2, chưa chạy gì.
 
 `RealStepsTest`: bước 0-5 với `run.py`, `parse.py`, `sysquery.py`, `git`, `ps` THẬT trong một repo tạm; chỉ gpu-run.sh, `rustc`,
 `cargo` là giả.
@@ -48,9 +50,16 @@ esac
 echo "$me" >> "$CALLS"
 n=$(wc -l < "$CALLS")
 [ "$n" -ne "${FAIL_N:-0}" ] || exit "${FAIL_CODE:-3}"
-[ "$n" -ne "${HANG_N:-0}" ] || { : > "$HUNG"; exec "$REAL_SLEEP" 60; }
 out=${!#}
 tag=${MACON_GPU_LOCK_TAG:-}
+if [ "$n" -eq "${HANG_N:-0}" ]; then
+  case "$me" in *"measure --run "*) mkdir -p target-gpu && : > target-gpu/partial ;; esac
+  : > "$HUNG"
+  [ -n "$tag" ] || exec "$REAL_SLEEP" 60
+  # Trong gpu-run.sh: như driver thật, chỉ dừng khi mất khoá.
+  while [ "$(cat "$LOCK" 2>/dev/null)" = "$tag" ]; do "$REAL_SLEEP" 0.02; done
+  exit 10
+fi
 name=${tag%% *} name=${name#gpu-}
 say() { printf '%s\n' "$@" | sed -e "${EDIT:-}"; }
 ids="LOCK_STATUS os_pid=7 ps_pid=8 me=8"
@@ -96,13 +105,25 @@ case "$me" in
       exit 1
     fi
     say "LEFTOVER_ALL none mark=fake_frame_report.py left=0 unclear=0 total=9 unreadable=0" ;;
+  *"measure --run "*)
+    exe=target-gpu/release/examples/frame_report.exe
+    if [ ! -e "$exe" ]; then
+      mkdir -p "${exe%/*}"
+      echo "build $n" | tee "$exe" >> "$BUILDS"
+    fi
+    sha=$(sha256sum < "$exe") run=${me#*--run }
+    mkdir -p "$out"
+    echo "RTX_META meta=1 workload=w bin=${sha%% *} host=h" > "$out/rtx-${run%% *}.log" ;;
+  "sleep 300") [ -z "${TAMPER:-}" ] || echo x >> target-gpu/release/examples/frame_report.exe ;;
+  *"parse.py --verdict "*)
+    [ "$(cat "$4")" = "$(cat "$3")" ] || { echo "bin khác giữa hai lượt [meta.pair]"; exit 1; } ;;
   *--allow-fake*) say "FAKE VERDICT: CHỈ_DỮ_LIỆU"; exit "${FAKE_CODE:-7}" ;;
   *) echo "đầu ra của lời gọi $n" ;;
 esac
 exit 0
 """
 # Như bản thật: khoá nguyên tử, chờ khi khoá đang có, chỉ trả khoá còn là thẻ của nó; mã của lệnh chỉ nằm ở `GPU_EXIT=` của log,
-# bản thân script thoát 0. TAKEN: một lượt khác lấy khoá ngay trước lượt giả nền của bước 5.
+# bản thân script thoát 0 (RM_FAIL: 1, như khi `rm -rf` lỗi). TAKEN: một lượt khác lấy khoá ngay trước lượt giả nền của bước 5.
 GPU_RUN = r"""#!/bin/bash
 export MACON_GPU_LOCK=@LOCK@
 echo "gpu-run $1 $2 $4" >> "$CALLS"
@@ -124,8 +145,11 @@ trap release_lock EXIT
 trap 'exit 130' INT TERM
 { timeout "$4" bash -c "$3"; echo "GPU_EXIT=$?"; echo "== done"; } > "$LOGS/gpu-$2.log" 2>&1
 release_lock
-exit 0
+[ "${MACON_GPU_KEEP_TARGET:-}" = 1 ] || rm -rf "$1/target-gpu"
+exit "${RM_FAIL:-0}"
 """
+# `df -k --output=avail`: FREE_KB KiB còn trống (mặc định dư).
+DF = "#!/bin/bash\necho '   Avail'\necho \"  ${FREE_KB:-99999999}\"\n"
 
 
 def write(path, text):
@@ -149,13 +173,14 @@ class Base(unittest.TestCase):
         self.wt, self.results, self.logs, self.bin = (os.path.join(self.tmp, x) for x in ("wt", "results", "logs", "bin"))
         for d in (self.wt, self.logs, self.bin):
             os.makedirs(d)
-        self.lock, self.calls, self.running, self.flag, self.hung = (
-            os.path.join(self.tmp, x) for x in ("gpu.lock", "calls", "running", "flag", "hung"))
+        self.lock, self.calls, self.running, self.flag, self.hung, self.builds = (
+            os.path.join(self.tmp, x) for x in ("gpu.lock", "calls", "running", "flag", "hung", "builds"))
+        self.target = os.path.join(self.wt, "target-gpu")
         self.probe = os.path.join(self.wt, PROBE)
         self.gpu_run = os.path.join(self.tmp, "gpu-run.sh")
         write(self.gpu_run, GPU_RUN.replace("@LOCK@", self.lock))
         self.env = {**os.environ, "PATH": self.bin + os.pathsep + os.environ["PATH"], "CALLS": self.calls, "LOGS": self.logs,
-                    "LOCK": self.lock, "RUNNING": self.running, "FLAG": self.flag, "HUNG": self.hung, "PROBE": PROBE,
+                    "LOCK": self.lock, "RUNNING": self.running, "FLAG": self.flag, "HUNG": self.hung, "BUILDS": self.builds, "PROBE": PROBE,
                     "REAL_SLEEP": shutil.which("sleep")}
 
 
@@ -167,6 +192,7 @@ class SessionTest(Base):
         os.makedirs(os.path.dirname(self.probe))
         for name in ("python", "git", "sleep"):
             write(os.path.join(self.bin, name), STUB)
+        write(os.path.join(self.bin, "df"), DF)
 
     def session(self, *args, lock=None, script=SCRIPT, stop=None, **env):
         """`(mã, đầu ra, các lời gọi)`; mỗi lần một thư mục kết quả và log mới, giờ của buổi thay bằng `STAMP`. `lock`: nội
@@ -175,7 +201,7 @@ class SessionTest(Base):
         for d in (self.results, self.logs):
             shutil.rmtree(d, True)
         os.makedirs(self.logs)
-        for f in (self.lock, self.hung):
+        for f in (self.lock, self.hung, self.builds):
             if os.path.exists(f):
                 os.remove(f)
         if lock:
@@ -202,7 +228,7 @@ class SessionTest(Base):
         deadline = time.monotonic() + (10 if stop == signal.SIGHUP else 0)
         while os.path.exists(self.running) and time.monotonic() < deadline:
             time.sleep(0.02)
-        for left in (self.probe, self.flag, self.running):
+        for left in (self.probe, self.flag, self.running, self.target):
             self.assertFalse(os.path.exists(left), f"còn {left}\n{text}")
         self.assertIn(read(self.lock) if os.path.exists(self.lock) else None, (None, FOREIGN), text)
         return p.returncode, text, re.sub(r"[0-9]{8}-[0-9]{6}", "STAMP", read(self.calls)).splitlines()
@@ -346,7 +372,9 @@ class SessionTest(Base):
 
     def test_signals_undo_everything(self):
         want = self.expected()
-        for n in (11, 12, 15, 19, 22):  # treo trong bước 4 (tệp thử, cờ) và bước 5 (trước khi chạy nền, khi lượt nền giữ khoá)
+        # Treo trong gpu-run.sh ở bước 2, 3; bước 4 (tệp thử, cờ); bước 5 (trước khi chạy nền, khi lượt nền giữ khoá); P1, lúc
+        # nghỉ, P2 (`target-gpu` đang có). Trong gpu-run.sh, lệnh giả chỉ thoát khi mất khoá: buổi đo phải dừng ngay, không chờ hết lượt.
+        for n in (5, 7, 11, 12, 15, 19, 22, 29, 31, 33):
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 with self.subTest(call=want[n - 1], signal=sig.name):
                     code, text, calls = self.session(stop=sig, HANG_N=str(n))
@@ -359,6 +387,54 @@ class SessionTest(Base):
         for fake, want in (("8", 0), ("0", 1), ("2", 1)):
             with self.subTest(fake):
                 self.assertEqual(self.session(FAKE_CODE=fake)[0], want)
+
+    def test_both_runs_measure_one_binary(self):
+        code, text, _ = self.session()
+        self.assertEqual((code, read(self.builds)), (0, "build 29\n"), text)
+        text = read(SCRIPT)
+        line = "  export MACON_GPU_KEEP_TARGET=1\n"
+        self.assertEqual(text.count(line), 1)
+        mutant = os.path.join(self.tmp, "mutant.sh")
+        write(mutant, text.replace(line, ""))
+        code, text, calls = self.session(script=mutant)
+        self.assertEqual((code, len(calls)), (1, 31), "không giữ target-gpu: dừng trước P2\n" + text)
+        write(mutant, read(mutant).replace('  same_bin "$real/rtx-P1.log"\n', ""))
+        code, text, _ = self.session(script=mutant)
+        self.assertEqual((code, read(self.builds)), (1, "build 29\nbuild 33\n"), text)
+        self.assertIn("[meta.pair]", text)
+
+    def test_changed_binary_stops_before_p2(self):
+        code, text, calls = self.session(TAMPER="1")
+        self.assertEqual((code, len(calls)), (1, 31), text)
+        self.assertIn("không còn là tệp chạy của P1", text)
+
+    def test_gpu_run_cleanup_failure_keeps_a_good_run(self):
+        code, text, calls = self.session(RM_FAIL="1")
+        self.assertEqual((code, calls), (0, self.expected()), text)
+        self.assertEqual(len(re.findall(r"CẢNH BÁO: gpu-run.sh (?:lockcheck|fake|p1|p2) dọn dẹp lỗi", text)), 4, text)
+        code, text, calls = self.session(RM_FAIL="1", FAIL_N="29")
+        self.assertEqual((code, len(calls)), (1, 29), text)
+
+    def test_bad_conditions_run_nothing(self):
+        with self.subTest("thiếu chỗ trống"):
+            code, text, calls = self.session(FREE_KB=str(4 * 1024 * 1024 - 1))
+            self.assertEqual((code, calls), (2, []), text)
+            self.assertIn("4095 MiB", text)
+        with self.subTest("vừa đủ chỗ trống"):
+            self.assertEqual(self.session(FREE_KB=str(4 * 1024 * 1024))[0], 0)
+        with self.subTest("không đọc được chỗ trống"):
+            self.assertEqual(self.session(FREE_KB="-")[::2], (2, []))
+        with self.subTest("gpu-run.sh không giữ được target-gpu"):
+            write(self.gpu_run, read(self.gpu_run).replace("MACON_GPU_KEEP_TARGET", "X"))
+            self.assertEqual(self.session()[::2], (2, []))
+            write(self.gpu_run, GPU_RUN.replace("@LOCK@", self.lock))
+        with self.subTest("target-gpu có từ trước: không xoá"):
+            keep = os.path.join(self.target, "x")
+            write(keep, "")
+            p = subprocess.run([BASH, SCRIPT, self.wt, self.results, self.gpu_run, self.logs], env=self.env, timeout=60,
+                               capture_output=True)
+            self.assertEqual(p.returncode, 2)
+            self.assertTrue(os.path.exists(keep))
 
     def test_missing_gpu_log_stops(self):
         code, text, calls = self.session(NO_LOG="1")
@@ -391,17 +467,14 @@ class SessionTest(Base):
                 code, out, calls = self.session()
                 self.assertEqual((code, calls), (2, []), out)
 
-    def test_dirty_tree_runs_nothing(self):
-        code, text, calls = self.session(DIRTY="?? x.rs")
-        self.assertEqual((code, len(calls)), (2, 1), text)
-        self.assertIn("?? x.rs", text)
-
     def test_source_touches_no_process_or_file_of_others(self):
         code = "\n".join(x for x in read(SCRIPT).splitlines() if not x.lstrip().startswith("#"))
         self.assertNotRegex(code, r"(?i)\b(pkill|killall|taskkill|mv|stash|checkout|oom)\b")
-        # `kill`, `rm`: chỉ lượt nền của bước 5, khoá của nó (sau `own_lock`) và tệp thử của bước 4.
-        self.assertEqual(re.findall(r"\bkill\b.*", code), ['kill "$watch_pid"'])
-        self.assertEqual(re.findall(r"\brm\b.*", code), ['rm -f -- "$lock" && return 0', 'rm -f -- "$probe" && probe=; }'])
+        # `kill`, `rm`: chỉ lượt gpu-run.sh đang chạy, khoá của nó (sau `own_lock`), tệp thử của bước 4 và target-gpu của buổi.
+        self.assertEqual(re.findall(r"\bkill\b.*", code), ['kill "$gpu_pid"; }'])
+        self.assertEqual(re.findall(r"\brm\b.*", code), [
+            'rm -f -- "$lock" && return 0', 'rm -f -- "$probe" && probe=; }', 'rm -rf -- "$target" 2>/dev/null'])
+        self.assertEqual(re.findall(r"(?m)^ *target=.*", code), ['target="$wt/target-gpu" # CARGO_TARGET_DIR mà gpu-run.sh đặt'])
 
 
 @unittest.skipUnless(BASH and sys.platform != "win32" and shutil.which("git"), "cần bash và git trên POSIX")

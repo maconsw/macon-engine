@@ -13,18 +13,23 @@
 # nhớ, không chạy tiếp từ giữa chừng: chạy lại là một buổi mới, thư mục mới.
 #
 # Script chỉ đụng thứ do CHÍNH nó tạo, và hoàn tác trên mọi đường ra, kể cả Ctrl+C (`cleanup`): tệp thử và cờ skip-worktree của
-# bước 4; lượt giả chạy nền và khoá của lượt đó ở bước 5. Khoá đang do lượt khác giữ thì dừng, không chờ, không xoá.
+# bước 4; lượt gpu-run.sh đang chạy và khoá của lượt đó; `<worktree>/target-gpu`, giữ lại từ P1 để P2 đo ĐÚNG tệp chạy của P1
+# (link.exe ghi giờ vào tệp chạy: build lại từ đầu thì SHA-256 khác, `--verdict` từ chối). Khoá đang do lượt khác giữ thì dừng,
+# không chờ, không xoá.
 set -u -o pipefail
 
 KIT=changes/WP-PATH-perf-rtx
 # Bước 5, "kết thúc trong vài giây sau khi xoá khoá": giám sát đọc khoá mỗi giây, cộng dừng cây tiến trình.
 WATCH_LIMIT=10
+# Chỗ trống tối thiểu cho build release trong target-gpu (KiB): 4 GiB.
+DISK_KB=$((4 * 1024 * 1024))
 
 check=     # bước kiểm đang chạy (rỗng: ngoài kịch bản kiểm)
 probe=     # tệp thử của bước 4, khi còn trên đĩa
 flagged=   # khác rỗng: bước 4 đang đặt cờ skip-worktree cho Cargo.lock
-watch_name=
-watch_pid= # gpu-run.sh chạy nền của bước 5, khi chưa thu hồi
+gpu_name=
+gpu_pid=   # gpu-run.sh đang chạy (luôn ở nền), khi chưa thu hồi
+kept=      # khác rỗng: target-gpu là của buổi này và được giữ giữa P1 và P2
 
 die() {
   [ -z "$check" ] || echo "KHÔNG ĐẠT $check" >&2
@@ -73,43 +78,59 @@ need() {
 }
 
 lock_free() {
-  [ ! -e "$lock" ] || die "khoá $lock đang do lượt khác giữ ($(cat "$lock" 2>/dev/null)): không chờ, không xoá"
+  [ ! -e "$lock" ] || die "khoá $lock đang do lượt khác giữ ($(cat "$lock" 2>/dev/null)): không chờ, không xoá (khoá mồ côi sau khi máy bị dừng cứng: tài liệu mục 3.5)"
 }
 
 gpu_code() {
   sed -n 's/^GPU_EXIT=\([0-9][0-9]*\).*$/\1/p' "$1" | tail -n 1
 }
 
-# gpu <tên> <hạn giây> <lệnh>: chạy dưới gpu-run.sh, log ở `$log`. Script đó luôn thoát 0 khi lệnh của nó lỗi: mã thật là
-# `GPU_EXIT=` trong log.
-gpu() {
-  local name="pathb9-rtx-$stamp-$1" rc code
-  log="$gpu_logs/gpu-$name.log"
+# gpu_start <tên> <hạn giây> <lệnh>: chạy dưới gpu-run.sh, log ở `$log`. Ở NỀN rồi `wait`: bash chỉ chạy trap sau khi lệnh tiền
+# cảnh thoát, nên chạy ở tiền cảnh thì Ctrl+C phải chờ hết lượt.
+gpu_start() {
+  gpu_name="pathb9-rtx-$stamp-$1"
+  log="$gpu_logs/gpu-$gpu_name.log"
   [ ! -e "$log" ] || die "đã có $log"
   lock_free
   echo "log: $log"
-  bash "$gpu_run" "$wt" "$name" "$3" "$2"
-  rc=$?
-  [ -f "$log" ] || die "gpu-run.sh $1: mã $rc, không có log $log"
-  code=$(gpu_code "$log")
-  if [ "$rc" -ne 0 ] || [ "$code" != 0 ]; then
-    tail -n 30 "$log"
-    die "gpu-run.sh $1: mã $rc, GPU_EXIT=${code:-không có}. Có [lock:no_table]: còn phiên claude đang mở (tài liệu mục 7)"
-  fi
+  bash "$gpu_run" "$wt" "$gpu_name" "$3" "$2" &
+  gpu_pid=$!
 }
 
-# Lượt chạy nền của bước 5 còn chạy.
+# Chờ lượt của `gpu_start`: `gpu_rc` là mã của gpu-run.sh.
+gpu_wait() {
+  wait "$gpu_pid"
+  gpu_rc=$?
+  gpu_pid=
+  [ -f "$log" ] || die "$gpu_name: gpu-run.sh thoát mã $gpu_rc, không có log $log"
+}
+
+# gpu <tên> <hạn giây> <lệnh>: một lượt trọn vẹn. Mã thật của lệnh là `GPU_EXIT=` trong log; mã của gpu-run.sh chỉ là của việc
+# dọn dẹp sau lệnh, nên khác 0 mà `GPU_EXIT=0` thì lượt vẫn dùng được.
+gpu() {
+  local code
+  gpu_start "$@"
+  gpu_wait
+  code=$(gpu_code "$log")
+  if [ "$code" != 0 ]; then
+    tail -n 30 "$log"
+    die "gpu-run.sh $1: mã $gpu_rc, GPU_EXIT=${code:-không có}. Có [lock:no_table]: còn phiên claude đang mở (tài liệu mục 7)"
+  fi
+  [ "$gpu_rc" -eq 0 ] || echo "CẢNH BÁO: gpu-run.sh $1 dọn dẹp lỗi (mã $gpu_rc); GPU_EXIT=0 nên lượt vẫn dùng" >&2
+}
+
+# Lượt gpu-run.sh ở nền còn chạy.
 watching() {
   [ -n "$(jobs -rp)" ]
 }
 
-# Khoá là của lượt chạy nền của bước 5: đúng tên lượt (có giờ của buổi) VÀ đúng pid của gpu-run.sh mà script này đã tạo.
+# Khoá là của lượt gpu-run.sh đang chạy: đúng tên lượt (có giờ của buổi) VÀ đúng pid của gpu-run.sh mà script này đã tạo.
 own_lock() {
-  [ -n "$watch_pid" ] || return 1
-  [[ $(cat "$lock" 2>/dev/null) =~ ^gpu-$watch_name\ [0-9]{2}:[0-9]{2}:[0-9]{2}\ pid=$watch_pid$ ]]
+  [ -n "$gpu_pid" ] || return 1
+  [[ $(cat "$lock" 2>/dev/null) =~ ^gpu-$gpu_name\ [0-9]{2}:[0-9]{2}:[0-9]{2}\ pid=$gpu_pid$ ]]
 }
 
-# Xoá khoá, CHỈ khi nó là của lượt chạy nền của bước 5 (thử lại: Windows có thể từ chối khi driver đang đọc tệp).
+# Xoá khoá, CHỈ khi nó là của lượt gpu-run.sh đang chạy (thử lại: Windows có thể từ chối khi driver đang đọc tệp).
 drop_lock() {
   local try
   for try in 1 2 3; do
@@ -128,18 +149,49 @@ undo_flag() {
   [ -z "$flagged" ] || { git update-index --no-skip-worktree Cargo.lock && flagged=; }
 }
 
-# Mọi đường ra của buổi đo: trả lại cây làm việc và dừng lượt chạy nền của bước 5. Mất khoá thì driver tự dừng cây tiến trình
+# Từ đây gpu-run.sh giữ target-gpu cho lượt kế, và script này xoá nó (`drop_target`).
+keep_target() {
+  [ ! -e "$target" ] || die "đã có $target, không phải do buổi này tạo"
+  kept=1
+  export MACON_GPU_KEEP_TARGET=1
+}
+
+# Tệp chạy còn trong target-gpu phải đúng là tệp P1 đã đo. Cargo thấy nó còn mới (nguồn, toolchain, môi trường không đổi) thì
+# không build lại; dù vậy `--verdict` vẫn so SHA-256 của hai lượt.
+same_bin() {
+  local want got exe="$target/release/examples/frame_report"
+  want=$(head -n 1 "$1" | sed -n 's/^RTX_META .* bin=\([0-9a-f]\{64\}\) .*$/\1/p')
+  [ -f "$exe" ] || exe="$exe.exe"
+  got=$(sha256sum < "$exe") || die "không đọc được $exe"
+  [ -n "$want" ] && [ "${got%% *}" = "$want" ] || die "$exe không còn là tệp chạy của P1 (${got%% *}, cần ${want:-không có})"
+  echo "P2 dùng lại tệp chạy của P1: $want"
+}
+
+# Xoá target-gpu của buổi này. Thử lại: Windows từ chối khi Defender hay tiến trình đang dừng còn giữ tệp.
+drop_target() {
+  local try
+  [ -n "$kept" ] || return 0
+  for try in {1..30}; do
+    rm -rf -- "$target" 2>/dev/null
+    [ -e "$target" ] || { kept=; return 0; }
+    sleep 1
+  done
+  echo "CẢNH BÁO: chưa xoá được $target, xoá bằng tay" >&2
+}
+
+# Mọi đường ra của buổi đo: trả lại cây làm việc và dừng lượt gpu-run.sh đang chạy. Mất khoá thì driver tự dừng cây tiến trình
 # của nó (tài liệu mục 3.3); tín hiệu tới gpu-run.sh là cho lúc nó còn chờ khoá của lượt khác (chưa có khoá để xoá).
 cleanup() {
   trap '' INT TERM HUP PIPE
   undo_probe || echo "CẢNH BÁO: chưa xoá được $probe, xoá bằng tay" >&2
   undo_flag || echo "CẢNH BÁO: chạy tay: git update-index --no-skip-worktree Cargo.lock" >&2
-  if [ -n "$watch_pid" ]; then
-    ! watching || kill "$watch_pid"
+  if [ -n "$gpu_pid" ]; then
+    ! watching || { echo "Đang dừng $gpu_name: vài giây, hay tới khi build xong nếu đang build (khoảng 5-15 phút)" >&2; kill "$gpu_pid"; }
     drop_lock
     # Lặp: `wait` trả về ngay một lần khi tín hiệu vừa bẫy còn được ghi nhận, dù lượt nền chưa thoát.
-    while watching; do wait "$watch_pid"; done
+    while watching; do wait "$gpu_pid"; done
   fi
+  drop_target # sau khi lượt đã thoát: tệp chạy không còn bị giữ
 }
 
 step_1() {
@@ -228,16 +280,10 @@ no_fake_left() {
 }
 
 step_5() {
-  local t took rc
+  local t took
   begin 5 "giám sát khoá: xoá khoá của chính lượt giả đang chạy"
   no_fake_left "$out/step5-before.txt" # tiến trình giả có từ trước: không phân biệt được với của bước này
-  watch_name="pathb9-rtx-$stamp-watch"
-  log="$gpu_logs/gpu-$watch_name.log"
-  [ ! -e "$log" ] || die "đã có $log"
-  lock_free
-  echo "log: $log"
-  bash "$gpu_run" "$wt" "$watch_name" "python $KIT/run.py measure --fake --fake-sleep 30 --run P1 --out $out/watch" 900 &
-  watch_pid=$!
+  gpu_start watch 900 "python $KIT/run.py measure --fake --fake-sleep 30 --run P1 --out $out/watch"
   t=$SECONDS
   # Chờ tới khi khoá là của lượt này và một tiến trình giả (ngủ 30 s) đang chạy: khoá mất lúc đó phải do giám sát bắt.
   until own_lock && { python "$KIT/sysquery.py" fake > "$out/step5-running.txt" 2>&1; [ $? -eq 1 ]; }; do
@@ -248,12 +294,9 @@ step_5() {
   cat "$out/step5-running.txt"
   t=$SECONDS
   drop_lock || die "khoá không còn là của lượt giả này hay không xoá được: $(cat "$lock" 2>/dev/null)"
-  echo "$(date +%T) đã xoá khoá của lượt giả gpu-$watch_name"
-  wait "$watch_pid"
-  rc=$?
-  watch_pid=
+  echo "$(date +%T) đã xoá khoá của lượt giả gpu-$gpu_name"
+  gpu_wait
   took=$((SECONDS - t))
-  [ -f "$log" ] || die "gpu-run.sh watch: mã $rc, không có log $log"
   cat "$log"
   echo "lượt giả kết thúc sau $took s"
   [ "$took" -le "$WATCH_LIMIT" ] || die "lượt giả kết thúc sau $took s, cần <= $WATCH_LIMIT s"
@@ -300,6 +343,7 @@ session() {
   run "đọc thước đo" python "$KIT/parse.py" --gauge "$real/rtx-gauge.log" --tree-check "$tree_check"
 
   step "đo 2/5: lượt P1"
+  keep_target
   gpu p1 5400 "python $KIT/run.py measure --run P1 --out $real"
   run "đọc P1" python "$KIT/parse.py" --run "$real/rtx-P1.log" --tree-check "$tree_check"
 
@@ -307,7 +351,9 @@ session() {
   run "nghỉ" sleep 300
 
   step "đo 4/5: lượt P2"
+  same_bin "$real/rtx-P1.log"
   gpu p2 5400 "python $KIT/run.py measure --run P2 --out $real"
+  drop_target
   run "đọc P2" python "$KIT/parse.py" --run "$real/rtx-P2.log" --tree-check "$tree_check"
 
   step "đo 5/5: số liệu hai lượt"
@@ -330,11 +376,18 @@ lock=$(sed -n 's/^export MACON_GPU_LOCK=//p' "$gpu_run" | tr -d '\r')
 [[ $lock =~ ^/[A-Za-z0-9._/+-]+$ ]] || die "không đọc được đúng một dòng 'export MACON_GPU_LOCK=/...' trong $gpu_run" 2
 [ -d "$gpu_logs" ] || die "không có thư mục $gpu_logs" 2
 cd "$wt" && [ -f "$KIT/run.py" ] || die "không phải worktree có bộ công cụ: $wt" 2
+target="$wt/target-gpu" # CARGO_TARGET_DIR mà gpu-run.sh đặt
+grep -q MACON_GPU_KEEP_TARGET "$gpu_run" || die "$gpu_run không có MACON_GPU_KEEP_TARGET: P2 sẽ build ra tệp chạy khác P1" 2
+[ ! -e "$target" ] || die "đã có $target (buổi trước bị dừng cứng?): không còn lượt nào chạy thì xoá bằng tay" 2
+free=$(df -k --output=avail "$wt" | tail -n 1 | tr -d ' \r')
+[[ $free =~ ^[0-9]+$ ]] || die "không đọc được chỗ trống của ổ chứa $wt" 2
+[ "$free" -ge "$DISK_KB" ] || die "ổ chứa $wt còn $((free / 1024)) MiB, cần ít nhất $((DISK_KB / 1024)) MiB cho target-gpu" 2
 dirty=$(git status --porcelain --untracked-files=all) || die "git status lỗi ở $wt" 2
 [ -z "$dirty" ] || die "cây làm việc không sạch (tài liệu mục 3.0):
 $dirty" 2
 
 unset MACON_GPU_LOCK MACON_GPU_LOCK_TAG # chỉ gpu-run.sh (và bước 1) đặt hai biến này
+unset MACON_GPU_KEEP_TARGET             # chỉ `keep_target` đặt
 stamp=$(date +%Y%m%d-%H%M%S)
 out="$results/pathb9-rtx-$stamp"
 mkdir -p "$results" && mkdir "$out" || die "không tạo được $out" 2
