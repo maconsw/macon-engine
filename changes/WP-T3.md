@@ -731,7 +731,8 @@ Các trường `textures`, `texture_bytes` chỉ có từ WP-T4, nên ví dụ i
 - **Thứ tự với WP-IMG:** đã quyết (2026-12-22, theo ủy quyền) là i1–i4 merge trước WP-T3. Không bước nào của WP-T3 cần mã của WP-IMG, nên thứ tự
   này không nằm trong `DEPS`; nếu t3b tới trước i2 thì i2 rebase theo cùng quy tắc ở bảng.
 - **Thứ tự đề xuất:** t3a, t3b, t3c trước pb1 nếu được. t3e và t3f không chạy song song với WP nào sửa `Context` hoặc
-  `Commands`. #199 (WP-LAYER b4) sửa `gpu/context.rs`, `offscreen.rs`, `resource/mod.rs`: merge nó trước t3c rồi rebase. #206, #207, #208 là PR ADR khác; kế hoạch này không dựa vào chúng. PR ADR mà t3d chờ là PR riêng, nêu ở mục 9.
+  `Commands`. #199 (WP-LAYER b4) sửa `gpu/context.rs`, `offscreen.rs`, `resource/mod.rs` nhưng **không** chặn t3c: nó merge khi
+  đạt, bên sau rebase (quyết 2026-12-22). #207, #208 là PR ADR khác; kế hoạch này không dựa vào chúng. PR ADR mà t3d chờ là #225.
 
 ## 11. Rủi ro
 
@@ -767,8 +768,8 @@ Không còn câu hỏi nào chặn t3a–t3c. Từ t3d trở đi còn chờ hai 
 - Hàm dựng bộ vẽ headless nhận lỗi tiêm để test thiếu adapter mà không cần máy không có adapter (t3e).
 - `poll(PollType::Poll)` có chạy callback của submit vừa xong trên lavapipe và DX12 đúng như tài liệu wgpu không (t3c).
 - Bao nhiêu khung trễ giữa lần huỷ và lúc byte về, trên cửa sổ thật (t3h, ghi cùng V10).
-- OOM thật trên đường cửa sổ: chỉ kiểm bằng tiêm lỗi như WP-T2. Issue #202 (OOM thật với ảnh không đục) do việc khác xử
-  lý; t3d phải rebase lên bản sửa đó nếu nó đã merge.
+- OOM thật trên đường cửa sổ: chỉ kiểm bằng tiêm lỗi như WP-T2. Issue #202 (OOM thật với ảnh không đục) đã
+  sửa ở #211, đã có trong `main`; t3d viết trên bản đó.
 
 ## 14. Rà cùng lớp sau review
 

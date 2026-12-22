@@ -199,7 +199,7 @@ Quyết theo ủy quyền của chủ dự án, 2026-12-22 (cách ghi như `chan
 |---|---|---|---|
 | **Q7** | Có giao `gpu_layer_bytes` và `transient_peak_bytes` ngay ở WP-T4 không? | **Hoãn sau Beta**, trái khuyến nghị của kế hoạch | ADR 0013 QĐ-11 chỉ cần ba trường của t4a, nên t4b không giúp gì cho điều kiện Beta mà lại chặn t4c. `transient_peak_bytes` đã có trong `FrameStats`. Cách đếm byte của pool còn đang đổi ở #195 và #207: công khai bây giờ là khoá nghĩa quá sớm. `ResourceStats` là `#[non_exhaustive]` nên thêm sau vẫn là cộng thêm |
 
-ADR 0015 4.2 không đổi: nó vẫn duyệt hai trường, chỉ thời điểm giao lùi lại. t4b cần một issue riêng để không bị quên; issue chưa được mở khi viết dòng này.
+ADR 0015 4.2 không đổi: nó vẫn duyệt hai trường, chỉ thời điểm giao lùi lại. Issue #219 giữ t4b.
 
 ## 8. Việc chuyển sang WP triển khai
 
