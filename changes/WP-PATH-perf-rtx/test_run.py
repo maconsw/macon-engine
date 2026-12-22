@@ -133,6 +133,26 @@ class AdapterRefusalTest(unittest.TestCase):
             with self.subTest(label):
                 self.assertIn(words, R.adapter_refusal(out, "RTX 5060") or "")
 
+    def test_malformed_output_is_refused_before_measuring(self):
+        good = config_line()
+        line = good.split(b"\n")[0]
+        other = config_line(name="llvmpipe").split(b"\n")[0]
+        cases = {
+            "hai dòng config": line + b"\n" + good,
+            "dòng config sau che dòng trước": other + b"\n" + good,
+            "trường lặp": line + b" software_flag=0\nPATHG done\n",
+            "trường lặp che giá trị trước": line.replace(b"software_flag=0", b"software_flag=1 software_flag=0")
+            + b"\nPATHG done\n",
+            "thiếu dấu kết thúc": line + b"\n",
+            "dòng sau dấu kết thúc": good + b"x\n",
+            "cấu hình khác": config_line(msaa="X4"),
+            "chế độ khác": config_line(mode="path"),
+        }
+        for label, out in cases.items():
+            with self.subTest(label):
+                self.assertIsNotNone(R.adapter_refusal(out, "RTX 5060"))
+        self.assertIsNone(R.adapter_refusal(good.replace(b"\n", b"\r\n"), "RTX 5060"), "stdout CRLF của Windows")
+
     def test_a_claimed_backend_is_refused(self):
         # Mục 1 của Codex pathb9rtx-r2: bộ vẽ chỉ cho TÊN adapter; một dòng ghi backend cụ thể là tuyên bố không ai
         # kiểm được (đã từng lấy từ một lần chọn adapter riêng, không phải của bộ vẽ đang đo) ⇒ từ chối.

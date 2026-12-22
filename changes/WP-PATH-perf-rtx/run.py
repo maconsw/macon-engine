@@ -610,21 +610,30 @@ CONFIG_FIELDS = ["mode", "msaa", "adapter", "backend", "software_flag"]
 
 
 def adapter_refusal(stdout, expect):
-    """Lý do từ chối (chữ) từ đầu ra `path-gpu --adapter-only`, hay None nếu adapter dùng được.
+    """Lý do từ chối (chữ) từ đầu ra `path-gpu --adapter-only --msaa off`, hay None nếu adapter dùng được. Cấu trúc được
+    đòi như parser ([run.adapter_check]): đúng một dòng config, mỗi trường đúng một lần, kết thúc bằng `PATHG done`; đầu
+    ra mà parser sẽ từ chối thì không đo.
 
     Định danh của lượt là tên adapter do CHÍNH bộ vẽ báo (`OffscreenRenderer::adapter_name`, API công khai duy nhất
     của bộ vẽ về adapter). Không có truy vấn adapter độc lập: dòng config có trường của một truy vấn như vậy (loại thiết
     bị, `same_name`...) hay ghi backend khác `unverified` là tuyên bố không kiểm được ⇒ từ chối. Loại thiết bị và
     timestamp vì thế không kiểm ở đây: GPU tích hợp hay GPU khác bị từ chối vì tên không chứa `expect`; adapter không có
     timestamp cho `samples=0`, vòng không dùng được [gpu.valid]."""
-    config = None
-    for line in stdout.decode("utf-8", errors="replace").splitlines():
-        if line.startswith("PATHG config "):
-            config = dict(item.partition("=")[::2] for item in line.split()[2:])
-    if config is None:
+    lines = stdout.decode("utf-8", errors="replace").splitlines()
+    configs = [line for line in lines if line.startswith("PATHG config ")]
+    if not configs:
         return "không có dòng PATHG config"
-    if sorted(config) != sorted(CONFIG_FIELDS):
-        return f"dòng PATHG config có trường {sorted(config)}, cần đúng {CONFIG_FIELDS} (không truy vấn adapter riêng)"
+    if len(configs) > 1:
+        return f"{len(configs)} dòng PATHG config, cần đúng một"
+    if lines[-1] != "PATHG done":
+        return "đầu ra không kết thúc bằng `PATHG done` (bị cắt?)"
+    items = [item.partition("=")[::2] for item in configs[0].split()[2:]]
+    names = sorted(name for name, _ in items)
+    if names != sorted(CONFIG_FIELDS):
+        return f"dòng PATHG config có trường {names}, cần đúng {CONFIG_FIELDS} (không truy vấn adapter riêng)"
+    config = dict(items)
+    if (config["mode"], config["msaa"]) != ("path-gpu", "Off"):
+        return f"dòng PATHG config mode={config['mode']} msaa={config['msaa']}, cần path-gpu Off"
     try:
         name = K.dec(config["adapter"])
     except ValueError:
