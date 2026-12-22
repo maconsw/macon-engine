@@ -10,7 +10,7 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 
 - **#211 chặn được phần panic khi tạo buffer (W-1)**, vì cửa sổ dùng chung mã đó. Nó không sửa các lỗ hổng còn lại.
 - **Nặng nhất sau #211 là W-2:** một lần cấp texture thất bại làm hỏng mọi khung sau có dùng texture đó, dù GPU đã có chỗ.
-- **Còn hai đường panic trong wgpu (W-5, W-7)**, chỉ thấy bằng đọc mã.
+- **Còn hai đường panic trong wgpu (W-5, W-7)**, chỉ thấy bằng đọc mã. Cả hai đã sửa: W-5 ở PR #217 (`FIX-WIN-INIT.md`), W-7 ở mục 6.1.
 - **Mất device thì app chỉ còn cách mở lại tiến trình (W-8).** Đây là quyết định sản phẩm, không phải lỗi mã.
 
 ## 2. Lỗ hổng
@@ -23,10 +23,10 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | W-4 | Cao | Hết bộ nhớ có kèm lỗi validation trong cùng khung bị báo là validation: `frame_after_draw` xét validation trước (`gpu/frame.rs:107`). Với OOM thật khi tạo texture, việc có lỗi kèm đó là SUY LUẬN, chưa xác minh (mục 5) | `GpuError(Device("GPU validation error…"))` thay vì `ResourceExhausted` như SDK hứa | không (offscreen thì có) | test, đỏ trên #211 (xem giới hạn ở mục 5) |
 | W-6 | Cao | Lỗi GPU lúc tạo bộ vẽ (pipeline, atlas chữ 1 kênh, pass chia alpha) không nằm trong scope: `Renderer::new` (`gpu/surface.rs:56`), `window_gpu` (`:408`) | chỉ **stderr** (`GpuHealth::record_uncaptured`, `resource/mod.rs:261`); `run` không trả `Err`, mọi khung dùng tài nguyên hỏng lỗi mãi | không; `distrust` của nó cũng không tạo lại atlas chữ 1 kênh | chỉ đọc mã |
 | W-8 | Cao, cần quyết định | Mất device là hết: engine không tạo lại device, app cũng không có API để làm; `platform::run` lần hai trong tiến trình bị winit từ chối (`EventLoopError::RecreationAttempt`) | `Frame(GpuError(Device))`, mỗi khung được yêu cầu | không | chỉ đọc mã; hợp đồng đã ghi ở SDK và ADR 0014 |
-| W-3 | Trung bình (chỉ khi bật `GpuTimings`) | `begin_attempt` (`platform/mod.rs:287`) tạo vòng query TRƯỚC scope, và trước khi `render` đọc bộ đếm lỗi (`gpu/surface.rs:210`) | lỗi gốc: chỉ stderr; vòng hỏng được giữ nên mọi khung đo sau đó lỗi | không | test, đỏ trên #211: 6/6 khung sau vẫn lỗi |
-| W-7 | Trung bình (chỉ `GpuTimings`, backend Vulkan) | `FrameTimer::harvest` gọi `device.poll` (`gpu/frame_timer.rs:312`); fence trả mất device thì wgpu gọi `handle_error_fatal`. `let _ =` không chặn được | **panic** | không | chỉ đọc mã. DX12 không đi đường này: `get_fence_value` luôn `Ok` |
+| W-3 (đã sửa, xem 6.1) | Trung bình (chỉ khi bật `GpuTimings`) | `begin_attempt` (`platform/mod.rs:287`) tạo vòng query TRƯỚC scope, và trước khi `render` đọc bộ đếm lỗi (`gpu/surface.rs:210`) | lỗi gốc: chỉ stderr; vòng hỏng được giữ nên mọi khung đo sau đó lỗi | không | test, đỏ trên #211: 6/6 khung sau vẫn lỗi |
+| W-7 (đã sửa, xem 6.1) | Trung bình (chỉ `GpuTimings`, backend Vulkan) | `FrameTimer::harvest` gọi `device.poll` (`gpu/frame_timer.rs:312`); fence trả mất device thì wgpu gọi `handle_error_fatal`. `let _ =` không chặn được | **panic** | không | chỉ đọc mã. DX12 không đi đường này: `get_fence_value` luôn `Ok` |
 | W-9 | Trung bình | Bề mặt `Lost`: engine chỉ `configure` lại (`gpu/surface.rs:308`), wgpu đòi tạo lại surface | thử lại, rồi `GpuError(Surface)`; cửa sổ có thể không hiện lại được | không | chỉ đọc mã; ADR 0014 mục 9 đã nêu "Hỏng surface" |
-| W-10 | Trung bình | Mất device khi app theo sự kiện đang rảnh: callback chỉ ghi `GpuHealth`, không đánh thức vòng lặp (`gpu/surface.rs:546`) | app chỉ biết ở khung kế, có thể rất lâu sau | không | chỉ đọc mã |
+| W-10 (đã sửa phần lớn, xem 6.1) | Trung bình | Mất device khi app theo sự kiện đang rảnh: callback chỉ ghi `GpuHealth`, không đánh thức vòng lặp (`gpu/surface.rs:546`) | app chỉ biết ở khung kế, có thể rất lâu sau | không | chỉ đọc mã |
 | W-11 | Thấp | App không phân biệt được mất device với validation, trừ khi so chuỗi: cả hai là `Error::Device(String)`, và chuỗi khác offscreen ("GPU device lost" so với "thiết bị GPU đã mất") | tới app, nhưng mơ hồ | không | `gpu/frame.rs:107`, `gpu/context.rs:637` |
 | W-12 | Thấp | Lỗi của `present` không làm mất device: chạy sau khi bộ đếm đã đọc (`gpu/surface.rs:216`, `:244`) | chỉ stderr; khung báo `Success`. wgpu còn bỏ hẳn trạng thái `Lost`/`Outdated` của present, lần lấy texture kế mới thấy | không | chỉ đọc mã |
 | W-13 | Thấp | Cửa sổ kéo rộng hơn `max_texture_dimension_2d` (8192, giới hạn mặc định mà engine xin) sau khi đã chạy | `GpuError` validation ở mọi khung tới khi thu nhỏ; thông báo đúng nhưng loại lỗi không gợi ý cách xử lý | không | chỉ đọc mã |
@@ -63,9 +63,9 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | `submit` | `gpu/context.rs:392` | validation; OOM (kéo theo mất device) | `GpuError` |
 | `present` | `gpu/surface.rs:244` | lỗi device | mất device, đọc lại ngay sau đó: `GpuError` |
 | như trên | như trên | lỗi khác | stderr (**W-12**) |
-| Tạo vòng timer | `gpu/context.rs:263`, `gpu/frame_timer.rs:118` | OOM, validation | stderr (**W-3**) |
+| Tạo vòng timer | `gpu/context.rs:263`, `gpu/frame_timer.rs:118` | OOM, validation | stderr (**W-3**, đã sửa, xem 6.1) |
 | `map_async` của timer | `gpu/frame_timer.rs:278` | lỗi map | đếm `gpu_samples_dropped`, không ảnh hưởng khung |
-| `poll` của timer | `gpu/frame_timer.rs:312` | mất device | **panic** trên Vulkan (**W-7**) |
+| `poll` của timer | `gpu/frame_timer.rs:312` | mất device | **panic** trên Vulkan (**W-7**, đã sửa: bỏ hẳn `poll`, xem 6.1) |
 | Hẹn giờ, `wake`, clipboard | `runtime/scheduler.rs:261`, `platform/mod.rs:50` | quá số hẹn, vòng lặp đã đóng, clipboard lỗi | `Err` hoặc sự kiện cho app |
 
 Hành vi có chủ đích, đã ghi ở `runtime/frame.rs:32`: khung lỗi vẫn được `present` (có thể là khung đen), và engine không tự
@@ -79,7 +79,7 @@ trạng thái không tự ra được: mỗi khung app xin thêm lại lỗi vì
 Liệt kê bằng `strix refs`, bỏ mã test. Chưa tìm chỉ số ngoài mảng, chia cho 0 và panic bên trong thư viện (trừ các đường
 wgpu đã nêu).
 
-**Lỗi GPU kích hoạt được:** ba chỗ `create_buffer_init` (W-1), `get_current_texture` (W-5), `device.poll` (W-7).
+**Lỗi GPU kích hoạt được:** ba chỗ `create_buffer_init` (W-1), `get_current_texture` (W-5), `device.poll` (W-7, đã bỏ, xem 6.1).
 
 **`expect`, `unreachable!`, `assert!` chạy cả ở release.** Đều là bất biến nội bộ; không thấy lỗi GPU nào làm sai chúng:
 
@@ -157,7 +157,7 @@ llvmpipe, chưa thử trên card thật.
    sau `present`.
 8. **W-8, W-9:** tạo lại surface, rồi device. Việc lớn, cần quyết định trước.
 
-Các đề xuất này chưa được viết hay chạy thử. Mục 2 đến 5 là thay đổi nhỏ, tách được thành từng PR. Tôi đề nghị coi mục 1 đến 5 là điều kiện của beta.
+Lúc kiểm toán, các đề xuất này chưa được viết hay chạy thử; phần đã làm sau đó ghi ở 6.1 trở đi. Mục 2 đến 5 là thay đổi nhỏ, tách được thành từng PR. Tôi đề nghị coi mục 1 đến 5 là điều kiện của beta.
 
 ### 6.1. Đã sửa ở nhánh `fix/window-redraw-loop` (2026-12-22)
 
