@@ -37,9 +37,10 @@
 //! - **Huỷ O(1) khấu hao (Codex wpt2-r2 #4).** Kết quả chờ và damage nằm trong `ByTexture` (bỏ theo
 //!   texture bằng bia mộ, nén khấu hao; độ dài vật lý < 2 × phần tử sống); huỷ chỉ bảo trì sổ khi
 //!   device đã mất. Bất biến và bảng "thứ được giữ → sổ → trần → ai giải phóng": `changes/WP-T2.md`
-//!   mục 8.
+//!   mục 8, trừ mốc GPU, hàng báo cáo và trần damage: `changes/WP-T3.md` mục 4.3 và 4.4.
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -298,6 +299,8 @@ impl TextureStore {
         let incoming = upload_bytes((image.width(), image.height()));
         if self.marks.over_cap(incoming) || self.gpu_shortage(image).is_some() {
             self.drain_progress(device);
+            // Chính lần rút có thể là chỗ thấy mất device: báo nó, không báo `Budget`.
+            self.check_health()?;
         }
         let op = match self.try_create(device, queue, image) {
             // Byte của texture đã huỷ chỉ về khi GPU xong: chờ một lần rồi thử lại, chỉ khi việc đó
@@ -362,8 +365,7 @@ impl TextureStore {
             if !self.marks.waiting(&self.ledger) {
                 return;
             }
-            // Lỗi của `poll` không chặn chỉ có thể là mất device: đọc từ `GpuHealth` ngay dưới.
-            let _ = device.poll(wgpu::PollType::Poll);
+            poll_progress(device, &self.health);
         }
         if self.device_lost() {
             self.note_lost();
@@ -446,6 +448,7 @@ impl TextureStore {
         let incoming = upload_bytes((image.width(), image.height()));
         if self.marks.over_cap(incoming) {
             self.drain_progress(device);
+            self.check_health()?;
         }
         let mut scope = None;
         let mut waited = false;
@@ -754,6 +757,21 @@ fn make_room_for_upload(
     Ok(true)
 }
 
+/// `poll` không chờ: chạy callback của các submit đã xong. Khi driver báo mất device ngay trong lời gọi này (Vulkan đọc fence),
+/// wgpu 31 gọi callback mất device rồi **panic** thay vì trả `Err` (`handle_error_fatal` trong `Device::poll`); đường cửa sổ gọi
+/// hàm này trước mọi việc khác của khung, nên panic đó phải thành mất device đã ghi nhận. Panic khi device còn sống thì ném tiếp.
+fn poll_progress(device: &wgpu::Device, health: &GpuHealth) {
+    let polled = catch_unwind(AssertUnwindSafe(|| {
+        let _ = device.poll(wgpu::PollType::Poll);
+        fault::hit(fault::Point::Poll, device);
+    }));
+    if let Err(panic) = polled
+        && !health.is_lost()
+    {
+        resume_unwind(panic);
+    }
+}
+
 /// Hạn của một lần kho chờ GPU (thu hồi byte của texture đã huỷ, đẩy upload chờ submit). Lời gọi
 /// đang giữ khoá GPU nên không được chờ vô hạn.
 const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -785,6 +803,8 @@ mod fault {
         Make,
         /// Trong `apply`, sau khi ghi.
         ApplyAfterWrite,
+        /// Ngay sau `poll` không chờ của lần rút tiến độ, chỗ wgpu panic khi mất device.
+        Poll,
     }
 
     /// Việc tiêm ở một chỗ.

@@ -2,6 +2,7 @@
 //! `Renderer::new`, khung chạy các hàm mà `Renderer::render` gọi, lên texture đại diện cho bề mặt. Việc `render` gọi
 //! `Gpu::open_texture_attempt` đúng chỗ kiểm bằng quét nguồn.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -396,6 +397,52 @@ fn create_polls_before_it_waits() {
             "{name}"
         );
     }
+}
+
+/// B1, L3: device mất mà chưa ai biết, rồi `poll` của lần rút là chỗ đầu tiên thấy. wgpu gọi callback mất device rồi panic
+/// (Vulkan); lần thử vẽ phải ghi nhận mất device chứ không sập. Panic khi device còn sống thì không bị nuốt.
+#[test]
+fn device_loss_found_by_the_progress_poll_is_noted() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let img = image(2, [1, 2, 3, 255]);
+    let texture = gpu.create_texture(&img).expect("accepted");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let alive = catch_unwind(AssertUnwindSafe(|| {
+        gpu.textures.drain_progress(&gpu.core.device);
+    }));
+    assert!(alive.is_err(), "not a device loss: it must propagate");
+    frame(&mut gpu);
+    gpu.destroy_texture(texture).expect("destroy");
+    let pending = gpu.create_texture(&img).expect("accepted");
+    gpu_done(&gpu);
+    gpu.core.device.destroy();
+    assert!(!gpu.textures.device_lost(), "nobody knows yet");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let _ = gpu.open_texture_attempt();
+    assert!(gpu.textures.device_lost());
+    assert_eq!(store_state(&gpu), (16, 0, 0, 0), "nothing waits any more");
+    let changes = reports(&mut gpu);
+    let lost = TextureStatus::Failed(TextureFailure::DeviceLost);
+    assert_eq!(changes.len(), 1);
+    assert_eq!((changes[0].texture, changes[0].status), (pending, lost));
+}
+
+/// L3: `create` thiếu ngân sách rút tiến độ, và chính lần rút thấy device đã mất: lỗi là mất device, không phải `Budget`.
+#[test]
+fn create_reports_a_device_loss_found_while_draining() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let img = image(2, [1, 2, 3, 255]);
+    gpu.create_texture(&img).expect("accepted");
+    gpu_done(&gpu);
+    gpu.core.device.destroy();
+    assert!(!gpu.textures.device_lost(), "nobody knows yet");
+    let (device, queue) = (&gpu.core.device, &gpu.core.queue);
+    let full = ResourceBudget::new(16, 1 << 20);
+    let made = gpu.textures.create(device, queue, full, &img);
+    assert!(matches!(made, Err(Error::Device(_))), "{made:?}");
+    assert_eq!(gpu.textures.upload_pending(), 0, "the loss is noted");
 }
 
 /// T17 (V24, B1, U1): lần thử vẽ bị bỏ trước submit không cấp mốc: byte chờ hai loại ở nguyên dù GPU rảnh.

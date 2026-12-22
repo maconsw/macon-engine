@@ -384,8 +384,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolBook` (`src/gpu/targets/book.rs:484`): `new` L486, `detach` L506, `attach` L522, `begin_frame` L538, `acquire` L546, `ensure_persistent` L601, `drop_persistent` L632, `persistent` L644, `release_idle` L650, `release_idle_msaa` L656, `unreserve_msaa` L665, `idle_reclaimable` L682, `end_frame` L715, `fit_to_quota` L744, `idle_deadline` L772, `over_quota` L777, `quota` L785 (test-only), `held` L790, `bytes` L800, `bytes_of` L805, `bytes_transient` L813, `transient_bytes` L819, `has_idle` L836, `transient_count` L844, `created` L853, `viewport_created` L858, `slot` L863, `slot_count` L868, `msaa_slots` L874 (test-only), `slots_scanned` L880 (test-only)
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:175`): `new` L176, `ensure_pipelines` L232, `color_atlas_bytes` L261, `color_bind_group` L269, `glyphs_dropped` L273, `glyphs_unsupported` L277, `texts_skipped` L281, `uploaded_bytes` L286, `set_counters` L290, `cache_entries` L296, `reset_if_overflowed` L301, `distrust` L324, `overflowed` L331, `fill_atlas` L338 (test-only), `queue_text` L350
-  - `SubmitMarks` (`src/gpu/textures.rs:104`): `next` L106, `issue` L111, `cell` L117, `add_upload` L122, `waiting` L149, `drain` L154, `device_lost` L167, `upload_total` L175 (test-only)
-  - `TextureStore` (`src/gpu/textures.rs:191`): `new` L193, `bytes` L208, `max_dimension` L213, `device_lost` L218, `lost_message` L223, `simulate_device_lost` L229 (test-only), `health` L235 (test-only), `create` L289, `note_submit` L347, `drain_progress` L360, `reclaim` L378, `update` L435, `destroy` L491, `info` L515, `settle` L525, `take_damage` L542, `report_mark` L548, `next_report` L554, `gpu_idle` L560, `upload_pending` L571 (test-only), `idle_count` L577 (test-only), `gpu_texture` L583 (test-only), `status` L589 (test-only), `revision` L598 (test-only), `len` L604 (test-only), `ledger` L610 (test-only), `metadata_len` L617 (test-only)
+  - `SubmitMarks` (`src/gpu/textures.rs:105`): `next` L107, `issue` L112, `cell` L118, `add_upload` L123, `waiting` L150, `drain` L155, `device_lost` L168, `upload_total` L176 (test-only)
+  - `TextureStore` (`src/gpu/textures.rs:192`): `new` L194, `bytes` L209, `max_dimension` L214, `device_lost` L219, `lost_message` L224, `simulate_device_lost` L230 (test-only), `health` L236 (test-only), `create` L290, `note_submit` L350, `drain_progress` L363, `reclaim` L380, `update` L437, `destroy` L494, `info` L518, `settle` L528, `take_damage` L545, `report_mark` L551, `next_report` L557, `gpu_idle` L563, `upload_pending` L574 (test-only), `idle_count` L580 (test-only), `gpu_texture` L586 (test-only), `status` L592 (test-only), `revision` L601 (test-only), `len` L607 (test-only), `ledger` L613 (test-only), `metadata_len` L620 (test-only)
   - `GpuTimer` (`src/gpu/timer.rs:70`): `new` L73, `reserve` L96, `distrust` L112, `next_pass` L119, `writes` L127, `rewind` L136, `resolve` L142, `collect` L164, `take_total_ns` L201
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L182, `draw` L232, `resolve` L264
 - `impl Trait for Type`:
@@ -403,7 +403,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 401
+- Test đơn vị trong module (`#[test]`): 403
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
