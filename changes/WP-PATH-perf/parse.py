@@ -1,10 +1,16 @@
 """Tách số của `changes/WP-PATH-perf/run.sh` (WP-PATH b9) và kết luận theo quy tắc đăng ký trước khi đo
 (`changes/WP-PATH.md` mục 7.1, "Đăng ký b9"). Phần ABBA và kiểm thước đo kế thừa từ `changes/WP-MSAA-perf/parse.py`
 (quy tắc WP-MSAA 7.3: cùng hằng `NOISE`, `LOAD`, `BUDGET`, `MIN_CLEAN`, cùng cách tính `tải_ngoài`, chênh, IQR, kết luận
-hai lượt), với đúng hai chỗ khác, cả hai là sửa theo review chứ không đổi quy tắc 7.3:
+hai lượt). Quy tắc 7.3 không đổi; các chỗ khác bản đó đều là sửa theo review, chỉ siết việc nhận log hay cách tính:
 - b9 fix1: cận trên của dải k = 0 ở `--gauge` là MỞ (`tải_ngoài` < 0,25 như đăng ký; bản chép đọc 0,25 là đạt), xem
   `GAUGE_OPEN_UPPER`;
-- b9 fix2: mọi chế độ đòi dòng `OTHERS_START=0` và `OTHERS_END=0` (7.1 "Máy", `machine_check`), xem dưới.
+- b9 fix2: mọi chế độ đòi dòng `OTHERS_START=0` và `OTHERS_END=0` (7.1 "Máy", `machine_check`), xem dưới;
+- b9 fix3: số học hữu tỉ chính xác (`Fraction`), ảnh chụp phải như máy thật (`check_snapshots`), hai lượt của một kết luận
+  phải là hai lượt đo khác nhau (`distinct_runs`), dòng máy đọc nằm sau bảng;
+- b9 fix5, fix6, fix7, fix8: metadata `KIT_META`, kit của log = kit của parser, log lịch sử, băm đầu vào, xem dưới;
+- b9 fix9 (#176): mỗi lần chạy ABBA phải đủ ba phần overhead, viewports, viewports GpuTimings theo đúng thứ tự
+  [abba.sections], các vòng không lồng nhau [snap.order]; ở `path`, phần probe chỉ sau `PATHM done` [part.order] và số
+  lần lặp phải là chỗ probe dừng được [tess.target], [acount.target]; mỗi log chỉ đọc một lần (`read_log`).
 Thêm `--verdict-one` (lượt `Auto` duy nhất) và phần `--path`, `--path-verdict` (chế độ `path` của `frame_report` cộng
 probe nội bộ của kit), ở cuối tệp.
 
@@ -18,14 +24,14 @@ Dùng:
                                                                                  kết luận hai lượt `path` (5 vòng, 7.1)
   Thêm `--legacy-log NHÃN` vào mọi dạng trên: đọc log LỊCH SỬ (đo trước b9 fix5, không có dòng `KIT_META`); kết quả ghi
   rõ là lịch sử, KHÔNG dùng làm bằng chứng nghiệm thu (mã thoát 3/4, không 0). `--fix1-log` (log `path` của kit b9
-  fix1) chỉ đi cùng `--legacy-log`.
+  fix1) chỉ đi cùng `--legacy-log`. Thêm `--allow-kit-mismatch`: đọc log của kit khác để đối chiếu (mã 5/6, không 0).
 
 Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex): run.sh ghi ở đầu log bench đúng một dòng máy đọc
 `KIT_META meta=2 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
-kit=<băm kit> fr=<SHA-256 của frame_report.rs> inputs=<băm đầu vào> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒ PARSE_ERROR, không kết
-luận) và kiểm: mode đúng chế độ, cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`;
+kit=<băm kit> fr=<SHA-256 của frame_report.rs> inputs=<băm đầu vào> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒
+PARSE_ERROR, không kết luận) và kiểm: mode đúng chế độ, cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`;
 `path`: `path`), cặp SHA, `rounds` = `--rounds`; hai lượt của một kết luận phải cùng mọi trường (cùng cấu hình, cùng cặp
-SHA, cùng kit, cùng frame_report.rs). Tiêu đề báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
+SHA, cùng kit, cùng frame_report.rs, cùng `inputs`). Tiêu đề báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
 b9 fix6 (mục 5 của QC pathb9-fix5): `kit` phải bằng băm kit của CHÍNH parser này (`own_kit_hash`, các tệp cạnh
 parse.py), để kết luận do đúng parser của kit đã đo; khác ⇒ [meta.kit]: đọc bằng parse.py của cây đo hay của worktree ở
 SHA `tools`. `--allow-kit-mismatch` chỉ đọc để đối chiếu (cảnh báo ra stderr, tiêu đề ghi "KHÁC kit của parser này",
@@ -101,6 +107,7 @@ dùng tiền tố `LEGACY_`, còn chứa `VERDICT=`: mục 4 của QC pathb9-fix
 """
 
 import hashlib
+import io
 import os
 import re
 import statistics
@@ -196,6 +203,24 @@ LAST = re.compile(r"^### FrameReport mức (\w+) \(khung cuối: (.*)\)")
 VP_LAST = re.compile(r"^### viewports M=([0-9]+) \(khung cuối: (.*)\)")
 
 
+def read_log(path):
+    """Byte của log. Trong một lần gọi `main`, mỗi đường dẫn chỉ được đọc MỘT lần (b9 fix9, #176): mọi bước kiểm, định
+    danh và báo cáo dùng cùng một bản, kể cả khi tệp đổi giữa chừng. Ngoài `main` (test gọi thẳng hàm): không giữ lại."""
+    logs = _RUN["logs"]
+    if logs is None or path not in logs:
+        with open(path, "rb") as f:
+            data = f.read()
+        if logs is None:
+            return data
+        logs[path] = data
+    return logs[path]
+
+
+def read_text(path):
+    """Log dưới dạng tệp văn bản (UTF-8, byte sai thành U+FFFD) trên các byte của `read_log`."""
+    return io.TextIOWrapper(io.BytesIO(read_log(path)), encoding="utf-8", errors="replace")
+
+
 def parse(path):
     """Đọc log, kiểm từng dòng. Trả `(runs, frames, orders, snaps, where, clk, spinners)`:
     `runs[(vòng, nhãn, lần)] = {khoá: ms}`, `frames[(vòng, nhãn, lần)] = {mục: dòng khung cuối}`,
@@ -252,7 +277,7 @@ def parse(path):
 
     n = 0
     open_round = None
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             if line.startswith("RUN_FAILED"):
                 fail(n, f"lần chạy lỗi: {line.strip()}")
@@ -701,8 +726,9 @@ KIT_HEX = re.compile(r"[0-9a-f]{64}")
 ROUNDS_TEXT = re.compile(r"[1-9][0-9]*")
 LEGACY_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 # Trạng thái của một lần gọi `main` (đặt và trả lại trong `main`): nhãn `--legacy-log` hay None; có `--allow-kit-mismatch`
-# không; các log có kit khác kit của parser (chỉ khi được cho phép).
-_RUN = {"legacy": None, "allow_kit": False, "kit_mismatch": []}
+# không; các log có kit khác kit của parser (chỉ khi được cho phép); byte của các log đã đọc (`read_log`), None ngoài
+# `main`.
+_RUN = {"legacy": None, "allow_kit": False, "kit_mismatch": [], "logs": None}
 # Mã thoát của lượt lịch sử = mã gốc (0, 1) + 3 (b9 fix6).
 LEGACY_EXIT = 3
 # Mã thoát khi kit của log khác kit của parser (`--allow-kit-mismatch`) = mã gốc (0, 1) + 5 (b9 fix7).
@@ -739,7 +765,7 @@ def read_meta(path):
     """Dòng KIT_META của log: `(trường → chữ, số dòng)`, hay None khi log không có dòng nào bắt đầu bằng `KIT_META`.
     Sai dạng, lặp, đứng sau dòng cấu trúc ⇒ `DataError` [meta.lines] / [meta.fields]."""
     found, first = [], None
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             if line.startswith("KIT_META"):
                 found.append((n, line.rstrip()))
@@ -1015,8 +1041,7 @@ def distinct_runs(paths, path_mode=False, fix1=False):
     lượt kia, thành "hai lượt"). Sai ⇒ `DataError` [run.distinct]."""
     seen = []
     for path in paths:
-        with open(path, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
+        digest = hashlib.sha256(read_log(path)).hexdigest()
         snaps = parse_path(path, SCHEMA_FIX1 if fix1 else SCHEMA)[1] if path_mode else parse(path)[3]
         keys = snapshot_keys(snaps)
         for other, other_digest, other_keys in seen:
@@ -1472,7 +1497,7 @@ def machine_check(path, snaps):
     bench (b9 fix2); log bench tách từ lượt cũ không có chúng: đọc đầu ra đầy đủ của run.sh của lượt đó, nơi hai dòng
     đã in. Sai ⇒ `DataError` (lượt không dùng)."""
     found = {"START": [], "END": []}
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             m = OTHERS_LINE.match(line)
             if m:
@@ -1512,7 +1537,7 @@ def parse_path(path, schemas=SCHEMA):
     def fail(n, reason):
         raise DataError(f"{path}:{n}: {reason}")
 
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with read_text(path) as f:
         for n, line in enumerate(f, 1):
             if line.startswith("RUN_FAILED") or line.startswith("RUN_TIMEOUT"):
                 fail(n, f"lần chạy lỗi: {line.strip()}")
@@ -2407,7 +2432,7 @@ def main(argv):
     if fix1 and (rest[:1] not in (["--path"], ["--path-verdict"]) or legacy is None):
         print(usage, file=sys.stderr)
         return 2
-    _RUN.update(legacy=legacy, allow_kit=allow_kit, kit_mismatch=[])
+    _RUN.update(legacy=legacy, allow_kit=allow_kit, kit_mismatch=[], logs={})
     try:
         if legacy is not None:
             print(f"**LỊCH SỬ, KHÔNG CÓ METADATA** (`--legacy-log {legacy}`): log đo trước b9 fix5, không có dòng "
@@ -2434,7 +2459,7 @@ def main(argv):
                                             for _, k in _RUN["kit_mismatch"]) + "\n```")
         return code
     finally:
-        _RUN.update(legacy=None, allow_kit=False, kit_mismatch=[])
+        _RUN.update(legacy=None, allow_kit=False, kit_mismatch=[], logs=None)
 
 
 def _dispatch(rest, rounds_wanted, rows, fix1, usage):

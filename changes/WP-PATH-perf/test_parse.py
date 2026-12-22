@@ -7,6 +7,7 @@ Chạy từ gốc repo: python -m unittest discover -s changes/WP-PATH-perf -p "
 """
 
 import ast
+import builtins
 import contextlib
 import hashlib
 import io
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from decimal import Decimal
+from unittest import mock
 
 import parse
 
@@ -2777,6 +2779,87 @@ class PathVerdictTest(unittest.TestCase):
                      ["--verdict-one", "--rounds", "5"]):
             code, _, _ = call(args)
             self.assertEqual(code, 2, args)
+
+
+class ReadOnceTest(unittest.TestCase):
+    """#176 mục 4: mỗi log chỉ được đọc MỘT lần trong một lần gọi parser, nên dữ liệu được kiểm và dữ liệu được báo cáo là
+    một, kể cả khi tệp đổi giữa chừng."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def cases(self):
+        """(đối số, {đường dẫn: các dòng của log khác, cũng hợp lệ, thay vào sau lần đọc đầu})."""
+        w = lambda name, lines: write(self.folder, name, lines)  # noqa: E731
+        slow = pattern(3, 0.5)
+        off = [w(f"off{k}.log", log_lines(run=k)) for k in (0, 1)]
+        path = [w(f"path{k}.log", PathLog(run=k).lines()) for k in (0, 1)]
+        bad_path = [PathLog(run=k, hit_ns=lambda r, s: 150).lines() for k in (0, 1)]
+        ks = [0, 1, 2]
+        yield [off[0], "--rows", "--rounds", "24"], {off[0]: log_lines(factor=slow)}
+        yield ["--verdict", *off, "--rounds", "24"], {p: log_lines(run=k, factor=slow) for k, p in enumerate(off)}
+        auto = w("auto.log", log_lines(config="Auto"))
+        yield ["--verdict-one", auto, "--rounds", "24"], {auto: log_lines(config="Auto", factor=slow)}
+        gauge = w("gauge.log", log_lines(3, spinners=lambda i: ks[i], external=lambda i: ks[i] + 0.0))
+        yield (["--gauge", gauge, "--rounds", "3"],
+               {gauge: log_lines(3, spinners=lambda i: ks[i], external=lambda i: ks[i] + 0.4)})
+        yield ["--path", path[0], "--rounds", "5"], {path[0]: bad_path[0]}
+        yield ["--path-verdict", *path, "--rounds", "5"], dict(zip(path, bad_path))
+
+    def test_every_mode_reads_each_log_once(self):
+        real = builtins.open
+        for args, swaps in self.cases():
+            with self.subTest(mode=args[0] if args[0].startswith("--") else "báo cáo"):
+                want = call(args)
+                self.assertEqual(want[0], 0, want[1] + want[2])
+                reads = {p: 0 for p in swaps}
+
+                def spy(file, *a, **kw):
+                    if file in reads:
+                        reads[file] += 1
+                        if reads[file] > 1:
+                            data = "\n".join(swaps[file]) + "\n"
+                            return io.BytesIO(data.encode()) if "b" in "".join(a[:1]) else io.StringIO(data)
+                    return real(file, *a, **kw)
+                with mock.patch.object(builtins, "open", spy):
+                    got = call(args)
+                self.assertEqual(set(reads.values()), {1}, reads)
+                self.assertEqual(got, want)
+
+    def test_the_next_call_reads_the_file_again(self):
+        path = write(self.folder, "a.log", PathLog().lines())
+        first = call(["--path", path, "--rounds", "5"])
+        write(self.folder, "a.log", PathLog(hit_ns=lambda r, s: 150).lines())
+        second = call(["--path", path, "--rounds", "5"])
+        self.assertEqual(path_verdicts(first[1])["hit_cpu_per_vertex"], parse.PASS)
+        self.assertEqual(path_verdicts(second[1])["hit_cpu_per_vertex"], parse.FAIL)
+
+
+class DocstringTest(unittest.TestCase):
+    """#176 mục 4: docstring của parse.py đối chiếu với chính mã."""
+
+    DOC = parse.__doc__
+
+    def test_no_stale_claim_about_the_msaa_copy(self):
+        # Từ b9 fix3 phần ABBA khác bản WP-MSAA ở nhiều chỗ hơn "đúng hai chỗ".
+        self.assertNotIn("đúng hai chỗ khác", self.DOC)
+
+    def test_usage_lists_every_flag(self):
+        _, _, err = call([])
+        flags = set(re.findall(r"--[a-z0-9-]+", err))
+        self.assertIn("--verdict-one", flags)
+        usage = self.DOC[self.DOC.index("Dùng:"):self.DOC.index("Metadata của lượt đo")]
+        self.assertEqual(flags - set(re.findall(r"--[a-z0-9-]+", usage)), set())
+
+    def test_metadata_fields_and_rule_tags_exist(self):
+        text = re.search(r"`(KIT_META meta=[^`]*)`", self.DOC).group(1)
+        self.assertEqual(re.findall(r"(\w+)=", text), parse.META_FIELDS)
+        known = set(parse.META_RULES) | set(parse.CROSS_RULES) | {"abba.sections"}
+        tags = set(re.findall(r"\[([a-z0-9]+\.[a-z_]+)\]", self.DOC))
+        self.assertEqual(tags - known, set())
+        self.assertLessEqual({"abba.sections", "part.order", "tess.target", "acount.target"}, tags)
 
 
 class MetadataTest(unittest.TestCase):
