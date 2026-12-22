@@ -123,12 +123,13 @@ b0 chạy trên `main` trước mọi thay đổi, nên chỉ đo được **bas
 
 **Phác thảo chữ ký, không biên dịch nguyên văn:** thân hàm lược thành `;`, thiếu `///` và `use`. Derive ghi đủ vì là
 một phần API (`Default` cần cho `#[default]`; `Copy` cần vì `cache_hint` trả theo giá trị; `Rect`, `SegmentKey` đều
-`Copy`, `geometry.rs:22`, `display_list.rs:562`).
+`Copy`, `geometry.rs:22`, `display_list.rs:562`). `LayerShape` KHÔNG `Copy` (#243, sửa 2026-12-22): hình path sẽ giữ
+`Arc`, bỏ `Copy` sau khi công khai là phá API.
 
 ```rust
 // display_list.rs
 pub const MAX_LAYER_DEPTH: usize = 8;                 // đề xuất, Q17; chốt ở WP (không freeze)
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive] pub enum LayerShape { #[non_exhaustive] RoundedRect { rect: Rect, radius: f32 } }
 impl LayerShape { pub fn rounded_rect(rect: Rect, radius: f32) -> Result<Self, Error>; }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

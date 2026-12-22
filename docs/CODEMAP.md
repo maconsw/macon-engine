@@ -100,27 +100,27 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/display_list/layer.rs`: Lớp (`Primitive::Layer`, WP-LAYER, ADR 0019 QĐ-3): một nhóm lệnh vẽ vào target tạm rồi ghép một lần với opacity nhóm và hình tuỳ chọn. Bước b2 (`changes/WP-LAYER.md` 3.3) chỉ có mô hình dữ liệu: độ sâu lớp (`MAX_LAYER_DEPTH`, `DisplayList::layer_depth`), số lớp (`DisplayList::layer_count`) và các nhánh `Layer` của display list. Bộ vẽ CHƯA vẽ lớp: lớp bị bỏ qua cả khối (chỉ test đếm, `Gpu::layers_not_drawn`); b4 thay bằng bộ đếm 3.13.
   - `src/display_list/layer_tests.rs` (test-only): Test của WP-LAYER b2 (`changes/WP-LAYER.md` 3.3, hàng b2 của mục 5): mô hình dữ liệu của lớp trong display list. ADR 0019 X1 phần opacity; X2 trừ các ca lỗi của `with_effects` (hoãn sang WP-BLUR, Q-L3): độ sâu lớp xuyên `Clip`, `Segment`, `Viewport` (gồm `ViewportPrimitive::content` gán thẳng), độ sâu clip xuyên `Layer`, trần lồng chung có định danh hai đầu, ca stack 10 000 tầng trên luồng 1 MiB, ca vượt trần lớp, mô hình tham chiếu không kẹp mở rộng thêm nút lớp, và các đột biến `DEPTH_MUTATION` của X2; cộng `layer_count` (3.3). Phần "vẽ" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ) chờ bộ vẽ có lớp (b4, b6): ở b2 bộ vẽ bỏ qua cả lớp.
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` [L87](../crates/macon-engine/src/display_list.rs#L87), `ClipGroup` [L515](../crates/macon-engine/src/display_list.rs#L515), `DisplayList` [L923](../crates/macon-engine/src/display_list.rs#L923), `ImagePrimitive` [L708](../crates/macon-engine/src/display_list.rs#L708), `PathPrimitive` [L353](../crates/macon-engine/src/display_list.rs#L353), `RectPrimitive` [L147](../crates/macon-engine/src/display_list.rs#L147), `SegmentKey` [L570](../crates/macon-engine/src/display_list.rs#L570), `SegmentPrimitive` [L624](../crates/macon-engine/src/display_list.rs#L624), `TextPrimitive` [L425](../crates/macon-engine/src/display_list.rs#L425), `ViewportPrimitive` [L475](../crates/macon-engine/src/display_list.rs#L475)
-  - enum: `ClipShape` [L498](../crates/macon-engine/src/display_list.rs#L498), `ImageSampling` [L672](../crates/macon-engine/src/display_list.rs#L672), `Primitive` [L795](../crates/macon-engine/src/display_list.rs#L795)
+  - struct: `Border` [L87](../crates/macon-engine/src/display_list.rs#L87), `ClipGroup` [L538](../crates/macon-engine/src/display_list.rs#L538), `DisplayList` [L946](../crates/macon-engine/src/display_list.rs#L946), `ImagePrimitive` [L731](../crates/macon-engine/src/display_list.rs#L731), `PathPrimitive` [L353](../crates/macon-engine/src/display_list.rs#L353), `RectPrimitive` [L147](../crates/macon-engine/src/display_list.rs#L147), `SegmentKey` [L593](../crates/macon-engine/src/display_list.rs#L593), `SegmentPrimitive` [L647](../crates/macon-engine/src/display_list.rs#L647), `TextPrimitive` [L425](../crates/macon-engine/src/display_list.rs#L425), `ViewportPrimitive` [L475](../crates/macon-engine/src/display_list.rs#L475)
+  - enum: `ClipShape` [L521](../crates/macon-engine/src/display_list.rs#L521), `ImageSampling` [L695](../crates/macon-engine/src/display_list.rs#L695), `Primitive` [L818](../crates/macon-engine/src/display_list.rs#L818)
   - const: `MAX_CLIP_DEPTH` [L43](../crates/macon-engine/src/display_list.rs#L43), `MAX_SEGMENT_DEPTH` [L82](../crates/macon-engine/src/display_list.rs#L82)
 - Phương thức (`impl Type`):
   - `RectPrimitive` (`src/display_list.rs:172`): `new` L174, `with_paint` L212, `with_shadow` L241, `with_inner_shadow` L249, `rounded` L256, `bordered` L263, `effective_corner_radius` L274, `effective_border_width` L279
   - `PathPrimitive` (`src/display_list.rs:368`): `fill` L370, `stroke` L375, `with_paint` L392, `with_offset` L405
   - `TextPrimitive` (`src/display_list.rs:440`): `new` L442, `with_spans` L454
   - `ViewportPrimitive` (`src/display_list.rs:484`): `new` L486
-  - `ClipGroup` (`src/display_list.rs:522`): `new` L527, `shape` L556, `content` L561
-  - `SegmentPrimitive` (`src/display_list.rs:632`): `new` L635, `key` L646, `content` L651
-  - `ImagePrimitive` (`src/display_list.rs:721`): `new` L723, `with_source` L734, `with_sampling` L740, `with_opacity` L746
-  - `DisplayList` (`src/display_list.rs:1028`): `new` L1030, `push` L1039, `push_rect` L1065, `push_text` L1070, `push_path` L1075, `push_image` L1100, `push_viewport` L1105, `push_clip` L1110, `push_segment` L1115, `depth` L1126, `iter` L1210, `iter_flat` L1256, `len` L1288, `is_empty` L1293, `clear` L1298
+  - `ClipGroup` (`src/display_list.rs:545`): `new` L550, `shape` L579, `content` L584
+  - `SegmentPrimitive` (`src/display_list.rs:655`): `new` L658, `key` L669, `content` L674
+  - `ImagePrimitive` (`src/display_list.rs:744`): `new` L746, `with_source` L757, `with_sampling` L763, `with_opacity` L769
+  - `DisplayList` (`src/display_list.rs:1051`): `new` L1053, `push` L1062, `push_rect` L1088, `push_text` L1093, `push_path` L1098, `push_image` L1123, `push_viewport` L1128, `push_clip` L1133, `push_segment` L1138, `depth` L1149, `iter` L1233, `iter_flat` L1279, `len` L1311, `is_empty` L1316, `clear` L1321
 - `impl Trait for Type`:
-  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:656`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:938`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:966`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:1352`): `next`
-  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:182`): `eq`
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:679`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:961`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:989`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:1375`): `next`
+  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:183`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 39
+- Test đơn vị trong module (`#[test]`): 40
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
@@ -219,6 +219,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_caret.rs` (theo import; 15 test)
   - `text_color.rs` (theo import; 18 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_line_breaks.rs` (theo import; 6 test)
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
@@ -765,26 +766,26 @@ Không thiếu `//!` trong các tệp được kiểm.
   - struct: `TextSystem` [L39](../crates/macon-engine/src/text/mod.rs#L39)
   - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontConfig` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontFamily` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontId` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontMode` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32), `FontWeight` [L32](../crates/macon-engine/src/text/mod.rs#L32), `GlyphReport` [L31](../crates/macon-engine/src/text/mod.rs#L31), `MAX_FONTS` [L26](../crates/macon-engine/src/text/mod.rs#L26), `MAX_FONT_DP` [L32](../crates/macon-engine/src/text/mod.rs#L32), `Span` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayout` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayoutError` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextStats` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32)
 - Phương thức (`impl Type`):
-  - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L292, `hit_test` L326, `selection_rects` L387
+  - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L303, `hit_test` L337, `selection_rects` L398
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
   - `TextSystem` (`src/text/font.rs:147`): `load_font` L157, `system_font` L225, `is_monospace` L282, `font_by_name` L294, `set_generic` L328, `set_font_config` L364, `font_config` L398, `set_font_byte_budget` L404, `font_byte_budget` L416
-  - `Span` (`src/text/layout.rs:30`): `new` L32, `with_size` L42, `with_color` L49
-  - `TextLayout` (`src/text/layout.rs:133`): `glyph_report` L135, `size` L140, `line_count` L145
-  - `TextSystem` (`src/text/layout.rs:277`): `measure` L284, `layout_text` L428
+  - `Span` (`src/text/layout.rs:31`): `new` L33, `with_size` L43, `with_color` L50
+  - `TextLayout` (`src/text/layout.rs:134`): `glyph_report` L136, `size` L141, `line_count` L146
+  - `TextSystem` (`src/text/layout.rs:278`): `measure` L285, `layout_text` L429
   - `TextSystem` (`src/text/mod.rs:72`): `new` L97, `deterministic` L114, `with_font_data` L130
   - `TextSystem` (`src/text/report.rs:51`): `stats` L53, `validate` L63
-  - `TextStyle` (`src/text/style.rs:24`): `new` L26, `with_max_width` L36, `with_family` L43, `wrapped` L51, `family` L58
-  - `FontWeight` (`src/text/style.rs:71`): `new` L97, `value` L108
+  - `TextStyle` (`src/text/style.rs:27`): `new` L29, `with_max_width` L39, `with_family` L46, `wrapped` L54, `family` L61
+  - `FontWeight` (`src/text/style.rs:74`): `new` L100, `value` L111
 - `impl Trait for Type`:
   - `Hasher for FxHasher` (`src/text/cache.rs:70`): `write`, `write_u8`, `write_u32`, `write_u64`, `write_usize`, `finish`
   - `Hasher for PassThrough` (`src/text/cache.rs:111`): `write`, `write_u64`, `finish`
   - `Default for ScanResistantCache` (`src/text/cache.rs:631`): `default`
   - `Fallback for AppFallback` (`src/text/fallback.rs:22`): `common_fallback`, `forbidden_fallback`, `script_fallback`
-  - `fmt::Display for TextLayoutError` (`src/text/layout.rs:82`): `fmt`
-  - `std::error::Error for TextLayoutError` (`src/text/layout.rs:97`): (không có `fn`)
+  - `fmt::Display for TextLayoutError` (`src/text/layout.rs:83`): `fmt`
+  - `std::error::Error for TextLayoutError` (`src/text/layout.rs:98`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 98
+- Test đơn vị trong module (`#[test]`): 101
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)
@@ -792,6 +793,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_cjk.rs` (theo tên; 5 test)
   - `text_color.rs` (theo tên; 18 test)
   - `text_layout.rs` (theo tên; 12 test)
+  - `text_line_breaks.rs` (theo tên; 6 test)
   - `text_pin.rs` (theo tên; 1 test)
   - `text_rtl_golden.rs` (theo tên; 2 test)
   - `text_scripts.rs` (theo tên; 7 test)
@@ -831,6 +833,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_bidi_marks.rs` (theo import; 4 test)
   - `text_caret.rs` (theo import; 15 test)
   - `text_cjk.rs` (theo import; 5 test)
+  - `text_line_breaks.rs` (theo import; 6 test)
   - `text_scripts.rs` (theo import; 7 test)
 
 ## time
