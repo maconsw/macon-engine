@@ -98,6 +98,13 @@ pub(crate) fn map_key_event(
     }
 }
 
+/// Lần NHẤN giả mà winit sinh cho phím đang giữ lúc cửa sổ nhận focus (Windows, X11): người dùng nhấn nó ở
+/// cửa sổ khác, nên không phải phím hay chữ gửi cho app. Lần NHẢ giả lúc mất focus thì phải giữ, nếu không
+/// phím nhấn trong app sẽ kẹt. Modifier không phụ thuộc vào đây: nó đến từ `ModifiersChanged`.
+pub(crate) fn is_synthetic_press(state: ElementState, is_synthetic: bool) -> bool {
+    is_synthetic && state == ElementState::Pressed
+}
+
 /// Một lần gõ của winit (các trường của `KeyEvent`) sang các sự kiện gửi ứng dụng, theo thứ tự:
 /// `Key`, rồi `TextInput` nếu lần gõ sinh văn bản chưa trùng với IME. `Key::text` là đúng chuỗi của
 /// `TextInput` đó (sau `TextDedup`), `None` nếu không có: đó là nguồn của `TextInput` mà app đọc.
@@ -500,6 +507,20 @@ mod tests {
                 logo: false
             }
         );
+    }
+
+    #[test]
+    fn only_the_synthetic_press_is_dropped() {
+        assert!(
+            is_synthetic_press(ElementState::Pressed, true),
+            "phím giữ từ cửa sổ khác không phải phím của app"
+        );
+        assert!(
+            !is_synthetic_press(ElementState::Released, true),
+            "bỏ lần nhả giả thì phím kẹt sau khi mất focus"
+        );
+        assert!(!is_synthetic_press(ElementState::Pressed, false));
+        assert!(!is_synthetic_press(ElementState::Released, false));
     }
 
     #[test]
