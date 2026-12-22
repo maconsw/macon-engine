@@ -5757,7 +5757,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 396
+        "unit": 397
       },
       "used_by": [
         "offscreen",
@@ -6421,11 +6421,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 198,
+          "line": 204,
           "methods": [
             {
               "class": "production",
-              "line": 199,
+              "line": 205,
               "name": "default",
               "vis": ""
             }
@@ -6437,11 +6437,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 614,
+          "line": 620,
           "methods": [
             {
               "class": "production",
-              "line": 615,
+              "line": 621,
               "name": "drop",
               "vis": ""
             }
@@ -11721,7 +11721,7 @@
       ]
     }
   ],
-  "src_tests": 1357,
+  "src_tests": 1358,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

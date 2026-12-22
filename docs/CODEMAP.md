@@ -405,7 +405,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 396
+- Test đơn vị trong module (`#[test]`): 397
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -453,8 +453,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:996`): `add_fill_vertex`
   - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1005`): `add_stroke_vertex`
   - `From<Error> for Stop` (`src/graphics/path.rs:1314`): `from`
-  - `Default for ByTexture` (`src/graphics/texture.rs:198`): `default`
-  - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:614`): `drop`
+  - `Default for ByTexture` (`src/graphics/texture.rs:204`): `default`
+  - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:620`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 243

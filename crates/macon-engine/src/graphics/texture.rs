@@ -75,10 +75,16 @@ pub struct TextureHandle(RawHandle);
 impl TextureHandle {
     /// Tay cầm giả cho test không cần kho texture.
     pub(crate) const fn fake(index: u32) -> Self {
+        Self::fake_generation(index, 0)
+    }
+
+    /// Như [`Self::fake`], ở thế hệ `generation` của ô `index` (ô được dùng lại sau khi huỷ).
+    #[cfg(test)]
+    pub(crate) const fn fake_generation(index: u32, generation: u32) -> Self {
         Self(RawHandle {
             context: 0,
             index,
-            generation: 0,
+            generation,
         })
     }
 }

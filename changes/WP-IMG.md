@@ -409,6 +409,7 @@ nó. Khác hay rõ hơn bản kế hoạch:
 - **`encode_pass`** có nhánh `BatchKind::Image` và không còn `_`: loại lượt mới mà quên nối thì không biên dịch.
 - **Độ dời 1/256:** `the_shader_uses_the_same_nearest_bias` so hằng trong `image.wgsl` với hằng của test;
   `nearest_bias_is_one_part_in_256` kiểm trên GPU rằng độ dời nằm giữa 1/258 và 1/254.
+- **Gộp lượt:** `image_batches_split_on_a_reused_slot` kiểm hai tay cầm cùng ô, khác thế hệ.
 - **Hàng P** của bảng 2.1 được thử cả khi kết quả GPU chưa tới (`TextureStore::withhold_results`, chỉ test).
 
 Còn lại của i2: dòng `image` trong `GPU_TESTS` của `ci.yml`, và người xem duyệt bốn ảnh golden của I08.

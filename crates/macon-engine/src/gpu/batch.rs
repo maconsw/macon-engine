@@ -267,6 +267,25 @@ mod tests {
         assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
     }
 
+    /// B1 với ô của kho được dùng lại: cùng `index`, khác `generation` là hai texture, không gộp.
+    #[test]
+    fn image_batches_split_on_a_reused_slot() {
+        let image = |generation| BatchKind::Image {
+            texture: TextureHandle::fake_generation(3, generation),
+            sampling: ImageSampling::Linear,
+        };
+        let mut plan = BatchPlan::default();
+        for generation in [0, 0, 1, 1, 1, 0] {
+            plan.push(image(generation), 1, FULL);
+        }
+        let got: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (b.kind, b.first, b.count))
+            .collect();
+        assert_eq!(got, [(image(0), 0, 2), (image(1), 2, 3), (image(0), 5, 1)]);
+    }
+
     /// B1: mọi dãy tới 4 lệnh trên 10 khoá, so với phép nhóm hiển nhiên (`check_batches` của
     /// `changes/WP-IMG-model/model.py`).
     #[test]
