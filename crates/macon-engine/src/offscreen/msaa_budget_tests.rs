@@ -604,10 +604,10 @@ fn draw_with_drops(
         .gpu
         .draw_frame(&view, None, BACKGROUND, list, Some(text), 1.0, size);
     assert!(!full, "atlas glyph không đầy");
-    let image = r.read_back(&texture, size.0, size.1, true, &|| *START);
+    let image = r.read_back(&texture, size.0, size.1, &|| *START);
     r.gpu.end_attempt();
     r.gpu.acct.clear_reservations();
-    image.expect("đọc ảnh")
+    into_straight(image.expect("đọc ảnh"), true)
 }
 
 /// Cảnh nhiều loại nội dung xen kẽ, mỗi primitive nằm trong một ô riêng không chồng nhau: hình, glyph (mỗi chữ một
