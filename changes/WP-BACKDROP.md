@@ -641,7 +641,8 @@ sống): khung `Ok`, offscreen `Ok`, không cộng `over_budget` (`0019:268`). M
 **Mất device không phải phương án lùi** (ADR 0019 QĐ-9 bảng 2 hàng (f), `0019:282`; ADR 0015 QĐ-5). Khi device mất, `R`
 không còn vì target pool, cache lớp và `R` thành `Dead`, không vì ngân sách; bộ chọn đi D `Disabled`
 (`profile.rs:176-180`), không phải `NoBudget`. Hợp đồng giữ nguyên như hôm nay: offscreen `Err(Error::Device)`; cửa sổ
-theo `GpuHealth` (khung có thể vẫn báo `Success` nếu callback chưa chạy, khung sau báo lỗi); web `PlatformEvent::GpuLost`;
+theo `GpuHealth` (khung có thể vẫn báo `Success` nếu callback chưa chạy, khung sau báo lỗi); web `PlatformEvent::GpuLost`
+(đề xuất 2026-12-22, chờ duyệt: bỏ `GpuLost`, dùng tên sự kiện chung với native, ADR 0014 9.13);
 dựng lại từ `DisplayList` sau khi tạo device mới. WP này **không** hứa `Ok`, không hứa ảnh lùi F1, không cộng
 `effects_skipped` cho khung có device đã mất. Hiện trạng: ở `2518887` vẽ một khung hợp lệ sau khi device bị huỷ thật còn
 panic trong wgpu (`create_buffer_init`, issue #128); `fix128` đã merge vào `main` (PR #196, `1f99b1f`: `render_attempt`
