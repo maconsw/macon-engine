@@ -1,4 +1,4 @@
-# ADR Q-K: các thay đổi hợp đồng của WP-BACKDROP (ADR 0019 sửa 12, ADR 0015 sửa 15)
+# ADR Q-K: các thay đổi hợp đồng của WP-BACKDROP (ADR 0019 sửa 12, ADR 0015 sửa 16, ADR 0017)
 
 PR tài liệu, không đổi mã. Chỉ ghi quyết định đã có; chủ dự án review trước khi merge.
 
@@ -21,10 +21,11 @@ Số dòng ADR là số sau khi sửa. Mã tra bằng Strix ở `23aa323`. `Effe
 | Q-K5 (C-K5) | 0019 QĐ-5 "Trần" (`:192`) | Đếm backdrop chạy thật ⇒ hạng tiền tố, backdrop đủ điều kiện, xếp trước ngân sách, không nhường chỗ | `bk3` | chưa có |
 | Q-K7 (C-K1) | 0019 QĐ-3 bước 1 (`:124`), bước 4 (`:140`), số target (`:143`), QĐ-5 "Đọc gốc" (`:188`), X19 (c) (`:731`) | Gốc không phải `R` chép vùng thu và dùng làm `B̂` ⇒ đọc thẳng gốc; `B̂` luôn là bản chép hộp hình | `bk3` | `gpu/plan.rs:58` (`PassWork::Copy`), `:616` (K3), `:686` (K8); `gpu/targets/book.rs:109` (`TargetDesc::viewport` chưa có usage `COPY_SRC`) |
 | Q-K10 (C-K3, C-K4, C-K22) | 0019 mục 6 hàng Backdrop (`:680`) | Tạm ≤ 2 MiB ngoài `R` ⇒ byte bằng đúng mô hình P-K, gồm `B̂`; số ms giữ nguyên, nghiệm thu bằng RTX | `bk3` | chưa có |
-| Q-K14 | 0015 QĐ-4 thang từ chối bước 3 (`:183`) | Không nói `R` được coi là đang dùng từ lúc nào ⇒ khung có `scene_reads` cấp `R` trước khi dựng, giữ cả khung, hạ bậc backdrop trước | `bk5` | `gpu/retained.rs:246` (`begin_frame` truyền `scene_reads` = `false`), `gpu/retained/policy.rs:417`, `gpu/admit.rs:220` (`admit_with_scene` thả `R` khi thiếu chỗ) |
+| Q-K14 | 0015 QĐ-4 thang từ chối bước 3 (`:184` sau khi #206 merge), QĐ-15 "Điều kiện thử lại"; 0017 QĐ-9.1, QĐ-9.2, QĐ-12.3 | Không nói `R` được coi là đang dùng từ lúc nào ⇒ khung có `scene_reads` cấp `R` trước khi dựng, giữ khi còn backdrop đọc nó, hạ bậc backdrop trước | `bk5` | `gpu/retained.rs:246` (`begin_frame` truyền `scene_reads` = `false`), `gpu/retained/policy.rs:417`, `gpu/admit.rs:220` (`admit_with_scene` thả `R` khi thiếu chỗ) |
 | Q-K15 (C-K24) | 0019 QĐ-3 bước 4, gạch mới (`:141`) | Không nói tới gốc nhiều mẫu ⇒ đọc nền đã resolve, ghi mẫu đồng nhất trong vùng ghép; giới hạn và điều kiện xem ảnh | `bk8` | `gpu/plan.rs:677` (K13) |
+| Q-K13 (C-K20) | 0017 bảng "bỏ `R`", mã giả QĐ-9.2, QĐ-12.3, E-D5 (thêm một gạch ở "Quay lại dùng `R`") | Khung đổi cỡ có `R` Vắng đi D ⇒ khung có `scene_reads` thử cấp `R` cỡ mới, thiếu thì D và phương án lùi; không chờ GPU, không làm nặng #154 | `bk5`, `gl6` | `gpu/retained/policy.rs:439` (`select` trả `Resizing`), `:414` (`begin_frame` thả `R` khi đổi cỡ) |
 
-Hai mục "Lịch sử" ghi "sửa 12" (0019) và "sửa 15" (0015).
+Mục "Lịch sử" ghi "sửa 12" (0019), "sửa 16" (0015) và một gạch ngày 2026-12-22 (0017, không đánh số).
 
 Ghi chú cách đọc:
 
@@ -34,6 +35,31 @@ Ghi chú cách đọc:
   3.3 kẹp ở hàm đọc, không cắt vùng thu. Không sửa QĐ-12.
 - ADR 0015 mục 6.1 "tạm blur 1/4 ≤ 2 MiB" chỉ nói phần blur, vẫn đúng (1.799.680 B). Không sửa.
 - Q-K8 (attachment 4 mẫu `Store`/`Load` khi cắt pass) do PM quyết và không nằm trong danh sách PR ADR nên không ghi vào ADR.
+
+## Phần thêm ngoài lời quyết định (xin chủ dự án review)
+
+Q-K13 **không** nằm trong danh sách PR ADR của chủ dự án (`changes/WP-BACKDROP.md` 5.1 (1)). Nó được thêm vào PR này vì
+thiếu nó thì câu Q-K14 trái ADR 0017. Mô tả PR phải nói rõ điều này.
+
+Lời quyết định Q-K14: "ưu tiên R cho scene_reads, giữ R đã cấp trong khung, hạ bậc backdrop trước; không vượt hard cap,
+thiếu R thì fallback". Những điểm sau **không** có trong lời đó. Chúng đến từ khuyến nghị QC chéo ba PR ADR và phán quyết
+độc lập ngày 2026-12-22, chủ dự án cho làm mục đã được đồng ý:
+
+1. **Giới hạn chữ "giữ R".** `R` chỉ được giữ khi còn backdrop gốc `R` đọc nó. Hết thì dựng lại một lần không `R` (đường D)
+   trước khi bỏ primitive. Giữ `R` vô điều kiện thì offscreen có thể trả `Error::Budget` chỉ vì có backdrop.
+2. **Trần dựng lại.** Lượt đó là lượt duy nhất của QĐ-14; đã dùng hoặc vẫn thiếu thì bỏ primitive và đếm như hôm nay.
+3. **Chống dao động.** Sau khi lùi chỉ cấp `R` lại khi `budget_generation` đổi hoặc tới `T_RETRY` (QĐ-15). Điểm này đè lên
+   hàng `a > 0` của bảng QĐ-15 và câu "mỗi khung hỏi lại" của ADR 0017 QĐ-9.2, chỉ cho ca đã lùi.
+4. **Chi tiết do người soạn thêm để điểm 3 có tác dụng.** QĐ-15 tính "`R` về/đi" là đổi `budget_generation`. Vì vậy ADR ghi
+   thay đổi do chính lần lùi không tính; nếu tính thì khung kế cấp lại ngay.
+5. **Phạm vi của "backdrop đọc nó".** Backdrop lồng không đọc `R` (ADR 0019 QĐ-5), nên khung chỉ có backdrop lồng cũng thả
+   `R` được bằng lượt dựng lại đó.
+
+F3 (câu Q-K5) không thêm quyết định: "không phụ thuộc ngân sách" nói quá, vì điều kiện "gốc có target" vẫn tuỳ việc `R` có
+được cấp hay không. Nay ghi "không phụ thuộc kết quả thang ngân sách của các backdrop đã xếp hạng".
+
+Ba điểm 1–3 cần test ở `bk5` (đã ghi vào `changes/WP-BACKDROP.md`). Mã hiện hành chưa có phần nào: `begin_frame` truyền
+`scene_reads = false`.
 
 ## Giao điểm với hai PR ADR song song
 
@@ -46,15 +72,11 @@ Ghi chú cách đọc:
 | A, B, C | Cuối mục "Lịch sử" của 0015; cả ba cùng dùng số "sửa 15" | Có, xung đột khi merge |
 | B, C | Cuối mục "Lịch sử" của 0019; cả hai cùng dùng số "sửa 12" | Có, xung đột khi merge |
 
-**Thứ tự merge đề xuất: A, B, C.** PR sau giữ cả hai dòng lịch sử và tăng số "sửa N" của mình ở mọi chỗ trong ADR. Nếu theo
-thứ tự này thì PR này thành "sửa 16" ở 0015 và giữ "sửa 12" ở 0019. C đi cuối vì tiêu chí của nó áp sau #174.
+**Thứ tự merge: A (#206), B (PR này, #208), C (#207).** PR sau giữ cả hai dòng lịch sử. PR này đã đánh số theo thứ tự đó:
+"sửa 16" ở 0015, "sửa 12" ở 0019. Trước khi #206 merge, 0015 thiếu "sửa 15" trên nhánh này; đó là chủ ý. Khi gộp, cuối
+"Lịch sử" của 0015 xung đột: giữ cả hai dòng, dòng của #206 trước.
 
 ## Câu hỏi cho chủ dự án
 
-1. **ADR 0017 QĐ-9.1** ghi khi trần cứng hết chỗ thì `R` "bị thả **trước** khi engine bỏ bất kỳ primitive nào". Q-K14 giữ `R`
-   trong khung có `scene_reads` và chỉ nói hạ bậc **backdrop** trước. Nếu đã hạ hết backdrop mà primitive thường vẫn thiếu
-   chỗ, giữ `R` hay thả `R`? ADR 0015 QĐ-14 (pin `R`) nghiêng về giữ. PR này không sửa 0017.
-2. **Q-K13** (khung đổi cỡ có `scene_reads` thử cấp `R` cỡ mới) đã quyết nhưng không nằm trong danh sách PR ADR, trong khi ADR
-   0017 QĐ-9.1 ghi không tạo lại `R` trong khung có đổi cỡ. Có cần PR ADR riêng cho 0017 không?
-3. **Q-K10 và Q-P3:** sau #174, target có thể dùng lại giữa các bảng nên byte vật lý thấp hơn tổng của P-K. Lúc đó hàng Backdrop
+1. **Q-K10 và Q-P3:** sau #174, target có thể dùng lại giữa các bảng nên byte vật lý thấp hơn tổng của P-K. Lúc đó hàng Backdrop
    vẫn nghiệm thu theo P-K hay chuyển sang tiêu chí byte vật lý của Q-P3? Q-K10 chỉ nói V1.
