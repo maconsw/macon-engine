@@ -500,6 +500,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Test danh sách hiệu ứng của lớp (WP-BLUR bl3: `LayerPrimitive::with_effects`, `effects()`, `==`): thuần dữ liệu, không GPU. Luật cấu trúc theo thẻ (`check_chain`) có test ở `graphics/effect.rs`.",
+          "doc_items": [],
+          "path": "src/display_list/layer/effect_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Test của WP-LAYER b2 (`changes/WP-LAYER.md` 3.3, hàng b2 của mục 5): mô hình dữ liệu của lớp trong display list. ADR 0019 X1 phần opacity; X2 trừ các ca lỗi của `with_effects` (hoãn sang WP-BLUR, Q-L3): độ sâu lớp xuyên `Clip`, `Segment`, `Viewport` (gồm `ViewportPrimitive::content` gán thẳng), độ sâu clip xuyên `Layer`, trần lồng chung có định danh hai đầu, ca stack 10 000 tầng trên luồng 1 MiB, ca vượt trần lớp, mô hình tham chiếu không kẹp mở rộng thêm nút lớp, và các đột biến `DEPTH_MUTATION` của X2; cộng `layer_count` (3.3). Phần \"vẽ\" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ) chờ bộ vẽ có lớp (b4, b6): ở b2 bộ vẽ bỏ qua cả lớp.",
           "doc_items": [],
           "path": "src/display_list/layer_tests.rs"
@@ -853,11 +860,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 182,
+          "line": 215,
           "methods": [
             {
               "class": "production",
-              "line": 183,
+              "line": 216,
               "name": "eq",
               "vis": ""
             }
@@ -973,7 +980,7 @@
             "tests": 4
           }
         ],
-        "unit": 39
+        "unit": 44
       },
       "used_by": [
         "damage",
@@ -5695,7 +5702,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`).",
+          "doc": "Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`). Bộ lọc nội dung của lớp (`Effect`: `Blur`, `DropShadow`, WP-BLUR) chưa công khai: mới có kiểu dữ liệu và luật danh sách.",
           "doc_items": [],
           "path": "src/graphics/effect.rs"
         },
@@ -5802,23 +5809,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 98,
+          "line": 99,
           "methods": [
             {
               "class": "production",
-              "line": 100,
+              "line": 101,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 111,
+              "line": 112,
               "name": "css",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 123,
+              "line": 124,
               "name": "with_spread",
               "vis": "pub"
             }
@@ -6114,6 +6121,38 @@
         {
           "class": "production",
           "impl": "trait",
+          "line": 203,
+          "methods": [
+            {
+              "class": "production",
+              "line": 204,
+              "name": "from",
+              "vis": ""
+            }
+          ],
+          "path": "src/graphics/effect.rs",
+          "trait": "From<Blur>",
+          "type": "Effect"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 209,
+          "methods": [
+            {
+              "class": "production",
+              "line": 210,
+              "name": "from",
+              "vis": ""
+            }
+          ],
+          "path": "src/graphics/effect.rs",
+          "trait": "From<DropShadow>",
+          "type": "Effect"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
           "line": 369,
           "methods": [
             {
@@ -6325,7 +6364,7 @@
             "tests": 20
           }
         ],
-        "unit": 243
+        "unit": 247
       },
       "used_by": [
         "display_list",
@@ -11508,7 +11547,7 @@
       ]
     }
   ],
-  "src_tests": 1344,
+  "src_tests": 1353,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
