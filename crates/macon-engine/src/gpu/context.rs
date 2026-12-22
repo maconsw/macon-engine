@@ -504,7 +504,7 @@ impl Gpu {
             }
             // Luôn thu mẫu đã sẵn sàng, kể cả sau khi hạ mức (vòng query không rò); `FrameProfiler::finish`
             // quyết định mức nào được công bố chúng.
-            let harvest = timer.harvest(&self.core.device);
+            let harvest = timer.harvest();
             if let Some(sample) = harvest.newest {
                 self.gpu_groups = Some((sample.attempt_id, harvest.groups));
             }
@@ -687,6 +687,11 @@ impl Gpu {
         if self.attachment_retry.end_attempt(failed, budget) {
             self.release_idle_attachments();
         }
+    }
+
+    /// Bỏ vòng timer vừa tạo lỗi, trước khi lần thử ghi gì vào nó; lần thử sau ở `GpuTimings` tạo lại.
+    pub(crate) fn drop_frame_timer(&mut self) {
+        self.frame_timer = None;
     }
 
     /// Lượt vẽ vừa gặp lỗi GPU (error scope hoặc mất device; issue #202): tài nguyên tạo trong lượt có thể hỏng mà wgpu
