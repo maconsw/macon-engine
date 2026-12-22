@@ -44,7 +44,7 @@ khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) v�
 - **Mọi mục mới là `pub(crate)`.** Chỗ nào cần API công khai hay đổi hợp đồng công khai (giá trị bộ đếm công khai, nghĩa
   của `ResourceBudget`, hành vi của `headless::run`) đều nêu thành câu hỏi cho chủ dự án ở 8.2, không tự quyết. Chủ dự án
   đã quyết Q-F1..Q-F5 và Q-F10 (2026-12-21, 8.2); ADR cho kho GPU: đã quyết và đã merge (C-F1); điều còn chờ
-  chủ dự án là Q-F11 (8.2), không tự quyết.
+  chủ dự án là Q-F11 và Q-F12 (8.2), không tự quyết.
 - **Ngoài phạm vi** (issue #175 có nêu, nhưng không thuộc năm hướng của đề bài): hai hàng CPU `render` `Off`/`Auto` "chưa
   đủ dữ liệu" (đang đo lại theo b9; số GPU thật là #116); `ns/u` của lần lặp chậm nhất 1,01–1,08 (đã báo ở b9, quy tắc D-4
   dùng trung vị); mọi số RTX (#116); chạy trên trình duyệt.
@@ -1571,22 +1571,41 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
       theo byte thực của bố cục mới (đỉnh 8 B của path đứng riêng ở buffer riêng, bản ghi 4 B mỗi path đứng riêng), nên
       một path trước đây bị bỏ vì giới hạn này nay có thể được vẽ, và (sau đó) một path khác có thể bị bỏ; vẫn không
       `over_budget`, `render` vẫn `Ok`. `docs/RELEASE_NOTES.md`, cùng mục "Thay đổi hành vi": một câu cùng ý.
-  - **Điều kiện mở WP riêng (QC 3; ngưỡng đã chốt: quyết định chủ dự án 2026-12-21 ngay dưới, thay đề xuất của
-    đoạn này ở chỗ hai bên khác nhau)**. Quét S-Q10 ở f7 (đăng ký ở
-    f0, một lượt, cả hai cây, offscreen): cảnh có hiệu ứng (ô paint #9–#11, hai ca "sát ngân sách" của 6.2, 50 ca đầu
-    của bộ ngẫu nhiên b7 có gradient hay bóng), mỗi cảnh 128 mức ngân sách đều từ phần giữ tới nhu cầu đủ của `main`;
-    một mức là **hồi quy** khi `main` `Ok` mà HEAD `Err(Budget)`, là **lợi ích** khi ngược lại. Đề xuất mở WP "ưu tiên
-    primitive trước hiệu ứng trang trí" khi một trong ba: (i) có cảnh mà mức hồi quy > 1 % số mức đã quét của cảnh đó;
-    (ii) tổng mức hồi quy > 10 % tổng mức lợi ích; (iii) có báo cáo từ ứng dụng thật (`macon-ui` hay người dùng) về
-    primitive bị bỏ do hệ quả này. Cơ sở: A.7 có 2 hồi quy trên 3.000 list ngẫu nhiên (175 lợi ích). Kết quả quét ghi
-    mục 9; chạm ngưỡng ⇒ PM báo chủ dự án, không tự sửa trong WP này.
-  - **Quyết định chủ dự án 2026-12-21** (PR #193, bình luận 7916548559; ghi ở fix11 theo bản PM chuyển, chỉ sao chép,
-    không thêm phạm vi). Mở WP "ưu tiên primitive" nếu một trong ba: (1) số mức ngân sách có primitive bị bỏ thêm (kể
-    cả `main` `Ok` → HEAD `Err(Budget)`) > 1 % số mức đã đăng ký của **bất kỳ** cảnh; (2) tổng số mức hồi quy > 10 %
-    tổng số mức lợi ích (lợi ích = 0 mà có hồi quy thì mở WP); (3) ứng dụng thật có hồi quy tái hiện được. Ghim
-    **trước f0** tập cảnh và khoảng/mức ngân sách; cặp (cảnh, mức) duy nhất; báo tử/mẫu tuyệt đối R/B/N; không trộn
-    lợi ích hiệu ứng với giữ primitive; không đổi thước sau khi đo. Đây chỉ là ngưỡng mở WP, không miễn correctness,
-    hard cap hay golden.
+  - **Đặc tả S-Q10: điều kiện mở WP "ưu tiên primitive trước hiệu ứng trang trí" (QC 3).** Đây là đặc tả **duy nhất**
+    (issue #205 mục 3): nó chép quyết định của chủ dự án 2026-12-21 (PR #193, bình luận 7916548559) và thay đề xuất cũ của
+    kế hoạch (đếm `main` `Ok` → HEAD `Err(Budget)`, đăng ký ở f0). Ngưỡng không đổi so với quyết định.
+    - **Cảnh, ghim ở đây, trước f0** (55 cảnh, mỗi cảnh một lần; `Msaa::Off`, scale 1x, khung 1 của một
+      `OffscreenRenderer` mới): ba ô paint `path_*` #9–#11; hai ca "gradient sát ngân sách" và "bóng sát ngân sách" của
+      6.2 (list, không phải mức ngân sách của 6.2); 50 ca đầu theo `index` tăng dần của bộ sinh b7
+      (`offscreen/path_tests/random/generator.rs`, `generate`, `SEED` = `0x5eed_b007_0064_2000`, scale 1x) có ít nhất một
+      lớp với `paint` là gradient (bộ sinh này không sinh bóng). Kit in danh sách `index` ở commit đăng ký f0.
+    - **Mức ngân sách, ghim ở đây, trước f0**: `H + ⌊k·D/127⌋`, `k` = 0..127, bỏ mức trùng. `H` = phần giữ, `D` = byte
+      instance để `main` vẽ đủ cảnh (gồm hiệu ứng), cả hai đọc ở cây B, tất định; cùng giá trị ngân sách ở hai cây. Kit ghi `H`, `D`,
+      danh sách mức vào commit đăng ký trước lượt quét đầu tiên; ghim lại cây B (6.2) thì chỉ tính lại `H`, `D` theo cùng
+      công thức.
+    - **Đơn vị đếm**: cặp (cảnh, mức) duy nhất. `N` = số mức duy nhất của cảnh.
+    - **Hồi quy `R`**: mức có ít nhất một primitive mà HEAD bỏ còn `main` vẽ, **kể cả khi cả hai cây cùng `Err(Budget)`**
+      (gồm `main` `Ok` → HEAD `Err(Budget)`). **Lợi ích `B`**: đối xứng, mức có ít nhất một primitive mà `main` bỏ còn HEAD
+      vẽ. Một mức có cả hai thì tính vào **cả** `R` lẫn `B`; không bù trừ trong mức, trong cảnh hay giữa các cảnh.
+    - **Hiệu ứng không tính** vào `R` hay `B` (gradient lùi về màu đặc, bóng bị bỏ): báo riêng bằng `effects_skipped`.
+    - **So theo từng primitive, không so tổng** (tổng bằng nhau vẫn có thể là hai primitive khác nhau). Không cần móc: phép
+      nhận chỗ đi theo thứ tự vẽ và không rút lại quyết định cũ, nên kết cục của primitive `i` là hiệu của
+      `paths_dropped` + `rects_dropped` + `glyphs_dropped` + `texts_skipped` + `viewports_skipped` giữa lượt vẽ
+      tiền tố `i` primitive và tiền tố `i − 1`, cùng mức, bộ vẽ mới. Tự kiểm: tổng các hiệu phải bằng bộ đếm của list đầy đủ;
+      lệch thì dừng, báo PM.
+    - **Mở WP nếu một trong ba**: (1) có cảnh mà `R > 1 %` của `N` cảnh đó; (2) tổng `R` > 10 % tổng `B` của mọi cảnh (tổng
+      `B` = 0 mà có hồi quy thì mở); (3) ứng dụng thật có hồi quy tái hiện được.
+    - **Báo**: tử và mẫu tuyệt đối `R`/`B`/`N` từng cảnh và tổng, kèm số mức vừa `R` vừa `B`. Không đổi thước sau khi đo. Quét
+      một lượt ở f7, kết quả ghi mục 9; chạm ngưỡng thì PM báo chủ dự án, không tự sửa trong WP này. Đây chỉ là
+      ngưỡng mở WP, không miễn correctness, hard cap hay golden.
+    - **Dự báo của mô hình** (A.7, chưa phải số đo): "gradient sát ngân sách" `R` = 12, `B` = 16, `N` = 128; "bóng sát ngân
+      sách" `R` = 10, `B` = 18, `N` = 128. Hai cảnh này được dựng để chạm hệ quả I-F10 (d), nên điều kiện (1) gần như chắc chắn
+      đạt với tập đã ghim: xem Q-F12.
+- **Q-F12** (mở 2026-12-22, issue #205 mục 3; **chưa quyết, chờ chủ dự án; không chặn f0**). Theo dự báo trên, hai ca "sát ngân
+  sách" vượt ngưỡng 1 % ngay từ thiết kế (9,4 % và 7,8 % số mức), nên S-Q10 sẽ đòi mở WP "ưu tiên primitive" bất kể 53 cảnh còn
+  lại. Giữ tập cảnh này (và chấp nhận WP đó gần như chắc chắn mở), hay bỏ hai ca đó khỏi S-Q10 (chúng vẫn là ca khẳng
+  định của 6.2)? **Khuyến nghị: bỏ hai ca đó khỏi S-Q10**, vì ngưỡng khi đó mới phân biệt được cảnh thường với ca dựng sẵn.
+  Kế hoạch không tự đổi: tập đã ghim là đủ 55 cảnh; chỉ đổi được nếu chủ dự án trả lời **trước** commit đăng ký f0.
 - **Duyệt hướng fix8 và điều kiện chặn của f4** (chủ dự án 2026-12-21, cùng bình luận 7916548559; ghi ở fix11, chỉ sao
   chép). Duyệt hướng fix8: lượt `Path` logic thực sự vẽ (không dùng độ dài buffer chung); pipeline/binding theo
   `PathDraw`; byte vật lý theo buffer. f4 **CHẶN** nếu thiếu: hai test f4 đã ghi; kiểm `Off`/`X4`/`Auto` ở khung trước
@@ -1948,6 +1967,14 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   tools/check_user_docs.py` ⇒ OK; `python3 tools/check_boundaries.py` ⇒ OK ⇒ `REMOTE_EXIT=0`. Không chạy clippy,
   `cargo doc`, `cargo test` (không có mã sản phẩm).
 
+- 2026-12-22: issue #205 (năm mục còn lại của review Codex r12), chỉ `changes/WP-PATH-PERF2.md` và `model.py`. Kiểm từng
+  mục bằng mã ở `61bbb0e` (Strix 0.4.0): cả năm đúng. (1) `reserve()` thiếu `pending_instance` ở phía GPU của phép đối chiếu;
+  phép kiểm phạm vi (b-i) cùng hàm cũng thiếu (review chưa nêu). Sửa bằng một `totals()` duy nhất, ca biên và phép kiểm
+  AST (phụ lục A, A.9). Số cũ của A.1–A.8 không đổi; A.9: 43 → 45 ca, thêm sáu ca đối chiếu và ba đột biến. (2) Lịch ghim
+  cây B: B1 sau WP-LAYER b4, trước mã PERF2 (6.2, mục 5). (3) Một đặc tả S-Q10 (8.2), cảnh và mức ngân sách ghim ở đây;
+  A.7 thêm dự báo của hai ca "sát ngân sách", dẫn tới câu hỏi Q-F12. (4) ADR 0015: đã quyết cần ADR, và ADR đã merge
+  (PR #206) sau khi issue được viết, nên ghi trạng thái mới. (5) `attach_memory`, `fit_memory` là `pub(crate)`.
+
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
 Lệnh (từ gốc repo): `python -X utf8 changes/WP-PATH-PERF2/model.py --check` (`-X utf8` cần trên Windows: bảng mã mặc
@@ -2051,6 +2078,8 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, issue #205):
 - ngân sách lone_between (1,292 B): hạng main (0,), over_budget 1; hạng fix3 (2,), over_budget 0, lượt fix3 1
 - Q-F10 = A, ca gradient_then_rect (HEAD giữ hiệu ứng từ 188 B, main từ 200 B; HEAD vẽ đủ từ 252 B); mỗi ngân sách: (hạng, over_budget, effects_skipped, rects_dropped, paths_dropped) của main / HEAD: 187 B: ((1, 2), 0, 1, 0, 0) / ((1, 2), 0, 1, 0, 0); 188 B: ((1, 2), 0, 1, 0, 0) / ((2, 0), 1, 0, 1, 0); 190 B: ((1, 2), 0, 1, 0, 0) / ((2, 0), 1, 0, 1, 0); 199 B: ((1, 2), 0, 1, 0, 0) / ((2, 0), 1, 0, 1, 0); 200 B: ((2, 0), 1, 0, 1, 0) / ((2, 0), 1, 0, 1, 0); 251 B: ((2, 0), 1, 0, 1, 0) / ((2, 0), 1, 0, 1, 0); 252 B: ((2, 0), 1, 0, 1, 0) / ((2, 2), 0, 0, 0, 0)
 - Q-F10 = A, ca shadow_then_rect (HEAD giữ hiệu ứng từ 252 B, main từ 264 B; HEAD vẽ đủ từ 316 B); mỗi ngân sách: (hạng, over_budget, effects_skipped, rects_dropped, paths_dropped) của main / HEAD: 251 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 0, 2, 2), 0, 1, 0, 0); 252 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 254 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 263 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 264 B: ((2, 2, 2, 0), 1, 0, 1, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 315 B: ((2, 2, 2, 0), 1, 0, 1, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 316 B: ((2, 2, 2, 0), 1, 0, 1, 0) / ((2, 2, 2, 2), 0, 0, 0, 0)
+- dự báo S-Q10 (8.2, issue #205), cảnh gradient_then_rect: nhu cầu đủ của main 264 B, N = 128 mức duy nhất, R = 12, B = 16 (vừa R vừa B: 6, không bù trừ); mức main Ok mà HEAD Err(Budget): 6
+- dự báo S-Q10 (8.2, issue #205), cảnh shadow_then_rect: nhu cầu đủ của main 328 B, N = 128 mức duy nhất, R = 10, B = 18 (vừa R vừa B: 5, không bù trừ); mức main Ok mà HEAD Err(Budget): 5
 - 3,000 list ngẫu nhiên (hạt giống 0xBA7C; path cull/rỗng/lỗi/gradient/thường trú, chữ rỗng, hình gradient, bóng, nhóm clip rỗng, lồng; trần buffer paint ngẫu nhiên): ngân sách đủ: cây khác quyết định 0, lệch lượt/lời gọi/byte 0; r3 khác số lượt main 146 (list không trần paint)
 - cùng list, ngân sách ngẫu nhiên (cộng byte thả được theo thang 0/256/1.024 B): 769 list có quyết định khác nhau; khác biệt đầu tiên mà HEAD khắt khe hơn main: 0; theo loại của khác biệt đầu tiên: {'bóng 0→2': 74, 'glyph 0→2': 25, 'hình 0→2': 18, 'hình gradient 0→1': 9, 'hình gradient 0→2': 16, 'hình gradient 1→2': 19, 'path 0→1': 74, 'path 0→2': 475, 'path 1→2': 59}; sau khác biệt đầu tiên có primitive HEAD khắt khe hơn main: 227 list; main không bỏ gì mà HEAD bỏ (offscreen: main `Ok`, HEAD `Err(Budget)`): 2 list, trong đó khác biệt đầu tiên không phải hiệu ứng lùi: 0; chiều ngược (main bỏ, HEAD không bỏ gì: lợi ích Q-F4): 175 list
 - list không khác quyết định: lệch lượt, lời gọi path, byte theo phân loại cuối, byte HEAD > main, hay byte xin ≠ byte ghi, hay vượt ngân sách: 0; nhánh đã chạy: lượt nhiều path 479, hiệu ứng lùi ở main 698, bỏ bóng 874, path bỏ vì trần paint 188, list có thả theo thang khác nhau 76, lưới rỗng được nhận 1,603

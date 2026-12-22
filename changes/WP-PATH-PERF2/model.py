@@ -2555,6 +2555,30 @@ EFFECT_CASES = {
     "gradient_then_rect": ([P(grad=2, **QUAD_PATH), ("rect", 1, None, 0, 0)], gradient_bytes(2)),
     "shadow_then_rect": ([P(**QUAD_PATH), ("rect", 1, None, 1, 0), ("rect", 1, None, 0, 0)], QUAD_BYTES + SHADOW_BYTES),
 }
+SQ10_LEVELS = 128
+
+
+def sq10_levels(need):
+    """Mức ngân sách của S-Q10 (kế hoạch 8.2), tính sau phần giữ: ⌊k·need/127⌋, k = 0..127, bỏ mức trùng."""
+    return sorted({k * need // (SQ10_LEVELS - 1) for k in range(SQ10_LEVELS)})
+
+
+def sq10_forecast(prims):
+    """Đếm S-Q10 của một cảnh bằng mô hình nhận chỗ (issue #205 mục 3): một mức là hồi quy khi có primitive HEAD bỏ mà
+    main vẽ, là lợi ích khi có primitive main bỏ mà HEAD vẽ; một mức có thể là cả hai (không bù trừ). Hiệu ứng (gradient
+    lùi, bóng bỏ) không tính. Trả (nhu cầu đủ của main, N, R, B, mức vừa R vừa B, mức main `Ok` mà HEAD `Err`)."""
+    def lost(layer):
+        return {n for n, kind, rank in layer.decisions if rank == 0 and kind != "bóng"}
+    need = MainLayer(HUGE, 0, HUGE).run(prims).used_bytes()
+    levels = sq10_levels(need)
+    worse = better = both = ok_err = 0
+    for budget in levels:
+        m, h = lost(MainLayer(budget, 0, HUGE).run(prims)), lost(Fix3Layer(budget, 0, HUGE).run(prims))
+        worse, better, both = worse + bool(h - m), better + bool(m - h), both + bool(h - m and m - h)
+        ok_err += not m and bool(h)
+    return need, len(levels), worse, better, both, ok_err
+
+
 BATCH_RANDOM_LISTS = 3_000
 FIX3_MUTATIONS = ("no_conversion", "lone_empty", "lone_never_merges")
 # Giới hạn buffer của lớp (review r7 mục 1): ca biên cho từng bố cục, path hình chữ nhật tô V = 4, I = 6, ngân sách đủ.
@@ -2711,6 +2735,11 @@ def part_a7(out, reg):
                    f"{keep + QUAD_BYTES:,} B); mỗi "
                    f"ngân sách: (hạng, over_budget, effects_skipped, rects_dropped, paths_dropped) của main / HEAD: "
                    + "; ".join(f"{b:,} B: {mm} / {hh}" for b, mm, hh in rows))
+    for name, (prims, _) in EFFECT_CASES.items():
+        need, n, worse, better, both, ok_err = reg[f"a7.sq10.{name}"] = sq10_forecast(prims)
+        out.append(f"- dự báo S-Q10 (8.2, issue #205), cảnh {name}: nhu cầu đủ của main {need:,} B, N = {n} mức duy nhất, "
+                   f"R = {worse}, B = {better} (vừa R vừa B: {both}, không bù trừ); mức main Ok mà HEAD Err(Budget): "
+                   f"{ok_err}")
     rng = SplitMix(0xBA7C)
     lists = []
     for _ in range(BATCH_RANDOM_LISTS):
@@ -3527,6 +3556,7 @@ EXPECTED = {
     # Fix11 (review r11): `use` 7 → 8 ca (ca "thu hồi B vẫn thiếu 1 B" của fix10 không xảy ra khi ngân sách đặt trước
     # `begin`: thành ca Codex r11, thêm ca "B còn bay"), `admit` 9 → 15 ca (sáu ca CPU từng thành phần); năm đột biến có
     # tên mới; vòng đời ca: không vi phạm, 4/4 đoạn mã đột biến bị bắt, `budget_after_begin` đỏ bằng hành vi.
+    "a7.sq10.gradient_then_rect": (264, 128, 12, 16, 6, 6), "a7.sq10.shadow_then_rect": (328, 128, 10, 18, 5, 5),
     "a9.ops": 8, "a9.steps": 26, "a9.cases": 45, "a9.design": 45, "a9.mutants": 44, "a9.red": 44,
     "a9.named": (("use", "CPU thiếu 1 B: không thả gì"), ("use", "ca Codex r10: thang thu hồi B (ngân sách 200 B)"),
                  ("reclaim", "ca Codex r10: mục vừa nâng rồi chuyển (đợt submitted + 1)"),
@@ -4269,6 +4299,9 @@ def main():
     if not (offenders == () and caught == total > 0 and behaviour is not None):
         errs.append("A.9 vòng đời ca (fix11): có ca gọi begin hay gán ngân sách ngoài a9_begin_frame, phép kiểm tĩnh bỏ "
                     "sót đột biến mã, hay đột biến budget_after_begin không đỏ bằng hành vi")
+    # S-Q10 (issue #205 mục 3): hai ca "sát ngân sách" vượt ngưỡng (1) 1 % ngay ở mô hình, và có mức vừa R vừa B (Q-F12).
+    if not all(100 * reg[f"a7.sq10.{k}"][2] > reg[f"a7.sq10.{k}"][1] and reg[f"a7.sq10.{k}"][4] > 0 for k in EFFECT_CASES):
+        errs.append("A.7 dự báo S-Q10: ca sát ngân sách phải vượt 1 % và có mức vừa R vừa B (8.2, Q-F12)")
     strays, caught, total = reg["a9.budget_ast"]
     if not (strays == () and caught == total > 0 and all(reg["a9.reserve.mut"])
             and all(ok == n > 0 for ok, n in (reg["a9.totals"], reg["a9.reserve"]))):
