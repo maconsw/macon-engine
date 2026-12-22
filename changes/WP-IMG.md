@@ -1,7 +1,3 @@
-
-real	0m17.050s
-user	0m17.015s
-sys	0m0.032s
 # WP-IMG: `Primitive::Image` (kế hoạch, BƯỚC 0)
 
 **Mục tiêu:** ứng dụng vẽ được texture của mình trong `DisplayList`, và ảnh đổi nội dung thì khung sau hiện đúng dù danh
