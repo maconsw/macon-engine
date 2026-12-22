@@ -333,7 +333,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Admit` (`src/gpu/admit.rs:99`): `new` L101, `absent` L107, `reclaim` L132, `room` L165, `admit` L172
   - `BatchPlan` (`src/gpu/batch.rs:66`): `has_path` L68, `push` L72
   - `InstanceBuffers` (`src/gpu/batch.rs:175`): `create` L178, `draw` L203
-  - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
+  - `PixelRect` (`src/gpu/clip.rs:14`): `new` L16 (test-only), `full` L21, `from_clip` L32, `pixel_box` L50, `intersect` L60, `scissor` L69
   - `Gpu` (`src/gpu/context.rs:163`): `new` L166, `with_health` L182, `create_benchmark_timer` L257, `begin_attempt` L263, `times` L288, `legacy_timer` L294, `next_timed_pass` L301, `pass_timestamps` L314, `begin_plan` L326, `advance` L336, `open_frame` L349, `hold_frame` L364, `timer_mark` L370, `encode_in_frame` L376, `submit_frame` L392, `discard_frame` L421, `note_transient_peak` L458, `collect_legacy_timer` L464, `timed` L471, `end_attempt` L486, `attach_memory` L547, `scene_pool` L569, `fit_memory` L583, `fit_path_memory` L592, `memory_over_quota` L597, `idle_deadline` L603, `admit` L609, `scene_events` L627, `check_device` L639, `budget_key` L647, `holds_scene` L654, `scene_hold` L659, `finish_scene` L672, `finish_attachments` L685, `distrust_frame_resources` L697, `release_idle_attachments` L710, `release_idle_viewports` L716, `gpu_bytes_held` L724, `held_without_scene` L732, `held_outside_pool` L738, `create_texture` L778, `update_texture` L788, `destroy_texture` L801, `reclaim_textures` L807, `texture_info` L812, `publish_textures` L817, `frame_timer_pairs` L823 (test-only), `has_scene_texture` L829 (test-only), `pool_held_and_quota` L836 (test-only), `pool_slots_scanned` L843 (test-only), `pool_bytes` L849 (test-only), `set_msaa` L862, `set_samples` L871 (test-only), `ensure_scene_pipelines` L876, `set_transient_attachments` L888 (test-only), `msaa_targets` L894 (test-only), `release_scene_while_pinned` L907 (test-only), `plan_retired` L924 (test-only), `damage_reused` L930 (test-only), `fill_glyph_atlas` L936 (test-only), `drop_mark` L949, `set_path_frame_budget` L964, `wants_path_frame` L969, `paint_fallbacks` L976 (test-only), `shadow_pipeline_created` L982 (test-only), `shadow_budget_fallbacks` L990 (test-only), `path_counters` L996 (test-only), `set_path_buffer_limit` L1003 (test-only), `set_paint_byte_cap` L1010 (test-only), `path_room_drops` L1016 (test-only), `four_sample_pipelines` L1023 (test-only), `layer_flags_capacity` L1041 (test-only), `path_pipeline_created` L1047 (test-only), `paint_pipeline_created` L1055 (test-only), `restore_diagnostics` L1063, `stats` L1077
   - `Gpu` (`src/gpu/draw.rs:297`) (test-only): `path_room_base` L300, `probe_path_room` L310, `probe_add_path` L342
   - `Gpu` (`src/gpu/draw.rs:510`): `draw` L514, `draw_frame` L540
@@ -400,7 +400,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 390
+- Test đơn vị trong module (`#[test]`): 392
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

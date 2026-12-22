@@ -2501,41 +2501,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 16,
+          "line": 14,
           "methods": [
             {
               "class": "test-only",
-              "line": 18,
+              "line": 16,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 23,
+              "line": 21,
               "name": "full",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 34,
+              "line": 32,
               "name": "from_clip",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 48,
+              "line": 50,
               "name": "pixel_box",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 58,
+              "line": 60,
               "name": "intersect",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 67,
+              "line": 69,
               "name": "scissor",
               "vis": "pub(crate)"
             }
@@ -5610,7 +5610,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 390
+        "unit": 392
       },
       "used_by": [
         "offscreen",
@@ -11508,7 +11508,7 @@
       ]
     }
   ],
-  "src_tests": 1344,
+  "src_tests": 1346,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
