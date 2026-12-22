@@ -17,7 +17,7 @@ Các khối giữa `<!-- gen:… -->` do `changes/WP-IMG-model/check_plan.py --w
 | # | Hiện trạng | Bằng chứng | Bước |
 |---|---|---|---|
 | H-1 | Kho texture cố ý không cho phần còn lại của crate cầm `wgpu::Texture`; chỉ test đọc được | `mod sealed` (`gpu/textures.rs:539`), `gpu_texture` (`gpu/textures.rs:476`) | i2 |
-| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs:188`; chỗ gọi duy nhất ngoài test: `offscreen.rs:477` | i2 |
+| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs:214`; chỗ gọi duy nhất ngoài test: `offscreen.rs:477` | i2 |
 | H-3 | Offscreen lấy danh sách texture đổi nội dung rồi **bỏ** | `_published` (`offscreen.rs:477`) | i3 |
 | H-4 | Damage chỉ nhìn danh sách. Segment cùng `Arc` được dùng lại nguyên, nên ảnh trong đó đổi mà damage rỗng | `enter` (`damage.rs:484`), `finish` (`damage.rs:738`) | i3 |
 | H-5 | Đầu lần thử lấy damage của kho, nhưng lần thử có thể lỗi trước khi vẽ (thiếu font, cỡ sai, vượt ngân sách). Thay đổi khi đó mất | `publish` (`gpu/textures.rs:392`) chạy trước `draw_frame` (`gpu/draw.rs:553`) | i3 |
@@ -190,7 +190,7 @@ Giao diện hai bên phải khớp:
 
 | Điểm chạm | WP-T3 | WP-IMG | Quy tắc |
 |---|---|---|---|
-| Tách `publish_textures` (`gpu/context.rs:821`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
+| Tách `publish_textures` (`gpu/context.rs:826`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
 | Nén damage, giữ mục mới nhất mỗi texture | t3b | Chỉ cần tập tay cầm | Tương thích |
 | Trạng thái phân giải ngay sau `App::event` | t3f, chờ Q2 của WP-T3 | S1 không phụ thuộc: đầu khung vẫn phân giải | Kết quả Q2 nào cũng đúng |
 | `images_skipped` | Q5 của WP-T3 đề nghị giao WP-IMG | i2 giao | Kế hoạch này giả định đề nghị đó được duyệt |
