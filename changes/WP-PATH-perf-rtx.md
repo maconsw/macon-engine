@@ -30,14 +30,14 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 ## 1. Điều gì đo, điều gì kết luận
 
 Đăng ký không đổi. Số vòng, số khung, phép lọc vòng sạch lấy nguyên từ 7.1. **Bộ công cụ không kết luận gì**: nó không
-tự đặt tiêu chí nghiệm thu (quyết định của PM, mục 4 của Codex pathb9rtx-r1). 7.1 chưa đăng ký tiêu chí nào áp dụng được
-cho các hàng ở đây: GPU RTX nằm ở "Chưa đo ở b9", và các hàng CPU đăng ký gắn với home1 (1 đơn vị công = 1 ns release
-home1). Bảng mục 7 có ngưỡng "GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms (1080p, RTX)", nhưng 7.1 chưa đăng ký đại lượng nào
-được so với nó (cảnh, phân vị, cách gộp vòng và lượt). Parser vì thế chỉ báo số liệu.
+tự đặt tiêu chí nghiệm thu (quyết định của PM, mục 4 của Codex pathb9rtx-r1). Từ 2026-12-22, 7.1 có tiêu chí cho MỘT hàng ở
+đây, `gpu_chart_10k` (mục 1.1), đăng ký trước mọi số đo. Parser CHƯA cài tiêu chí đó: nó vẫn in nhãn `CHƯA_ĐĂNG_KÝ` cho cả bốn
+hàng và chỉ báo số liệu; thêm hàng vào `CONCLUDED_ROWS` là việc sau. Các hàng khác không có tiêu chí áp dụng được: X4/Auto,
+H1, H2 chỉ là số liệu, và các hàng CPU đăng ký gắn với home1 (1 đơn vị công = 1 ns release home1).
 
 | hàng | nguồn | parser in |
 |---|---|---|
-| `gpu_chart_10k` | bảng mục 7 (ngưỡng), 7.1 "Chưa đo ở b9" (chưa đăng ký cách đo) | số liệu `Off:H3`, `Off:H3-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
+| `gpu_chart_10k` | bảng mục 7 (ngưỡng), 7.1 (tiêu chí đăng ký 2026-12-22, parser chưa cài) | số liệu `Off:H3`, `Off:H3-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
 | `gpu_chart_10k_msaa` | 7.1 "Chưa đo ở b9": GPU path ở `X4`/`Auto` | số liệu `X4`/`Auto` × `H3`, `H3-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
 | `gpu_path_modes` | 7.1 "Chưa đo ở b9": GPU path ở Off/X4/Auto | số liệu ba cấu hình × `blank`, `H1`, `H2`, `H1-blank`, `H2-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
 | `cpu_path_modes` | CPU của `frame_report path` ở ba cấu hình (máy dev) | số liệu, nhãn `CHƯA_ĐĂNG_KÝ`; KHÔNG thay số đăng ký của home1 |
@@ -63,10 +63,10 @@ kết luận, cả bốn chỉ là dữ liệu. Thiếu lượt, thước đo kh
 lường nào cho thấy `p50(H3) − p50(blank)` là cận dưới hay cận trên của chi phí GPU của nét. Bản trước của parser dùng nó
 làm cận dưới để trả KHÔNG ĐẠT; nhánh đó đã bỏ. Δ chỉ còn là một con số để đọc.
 
-### 1.1 Đề xuất tiêu chí GPU (CHƯA đăng ký; PM đăng ký TRƯỚC lượt đo, nếu muốn có kết luận)
+### 1.1 Tiêu chí GPU (PM đã đăng ký 2026-12-22, trước mọi số đo)
 
-Đây chỉ là đề xuất, không có trong parser. Nếu PM đăng ký (ở `changes/WP-PATH.md` mục 7.1, commit riêng, trước lượt
-đo), parser mới thêm hàng vào `CONCLUDED_ROWS` cùng test, trong một thay đổi được duyệt riêng.
+Bản có hiệu lực là `changes/WP-PATH.md` mục 7.1 (commit riêng, chưa có số nào khi đăng ký); phần dưới là đề xuất mà nó theo.
+Parser chưa cài: thêm hàng vào `CONCLUDED_ROWS` cùng test là một thay đổi được duyệt riêng.
 
 - Đại lượng: p50 thời gian GPU theo `GpuTimings` của mỗi vòng, cảnh `H3` (biểu đồ 10.000 đoạn, chỉ nét), 1920 × 1080 px,
   `Msaa::Off`, 200 khung sau 5 khung khởi động; vòng dùng được như trên.
@@ -75,8 +75,8 @@ làm cận dưới để trả KHÔNG ĐẠT; nhánh đó đã bỏ. Δ chỉ c�
   Hai lượt: cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, còn lại CHƯA ĐỦ DỮ LIỆU.
 - Lý do chọn khung `H3` toàn phần chứ không phải Δ: `GpuTimings` đo các lượt vẽ của khung có biểu đồ; đó là đại lượng
   "đo bằng `GpuTimings`" của bảng mục 7. Số này gồm cả phần cố định của khung (xoá đích, một lượt vẽ), nên ĐẠT chặt hơn
-  đòi hỏi, còn KHÔNG ĐẠT có thể do phần cố định. PM cân nhắc điều này trước khi đăng ký.
-- `X4`, `Auto`, `H1`, `H2`: đề xuất giữ là số liệu, vì bảng mục 7 không có ngưỡng cho chúng.
+  đòi hỏi, còn KHÔNG ĐẠT có thể do phần cố định.
+- `X4`, `Auto`, `H1`, `H2`: giữ là số liệu, vì bảng mục 7 không có ngưỡng cho chúng.
 
 **"1080p".** Cảnh của `frame_report` là 1280 × 720 dp; `path-gpu` vẽ ở scale 1,5 nên đích là 1920 × 1080 px. Parser
 kiểm `width=1920 height=1080 scale=1.5` [gpu.size].
@@ -462,7 +462,8 @@ Mã thoát và dòng cần đọc:
 - **2**: log bị từ chối (`PARSE_ERROR ... [mã ô]`). Lượt đó không dùng. Chạy lại lượt mới vào thư mục mới, không sửa log.
   Riêng [tree.gate]: chưa có bằng chứng bước 6 hợp lệ (cổng chấp nhận); đo trước khi bước 6 đạt thì phải đo lại.
 
-Báo cáo ghi số liệu là số liệu, "chưa đăng ký tiêu chí", không suy ra ĐẠT hay KHÔNG ĐẠT.
+Báo cáo ghi số liệu là số liệu, không suy ra ĐẠT hay KHÔNG ĐẠT từ đầu ra của parser. Riêng `gpu_chart_10k` có tiêu chí đăng ký
+(mục 1.1): kết luận theo đúng quy tắc của 7.1, khi parser đã cài nó.
 
 Báo cáo ghi nguyên văn đầu ra của `--verdict`, kèm `gpu-pathb9-rtx-p1.log` và `gpu-pathb9-rtx-p2.log` của `gpu-run.sh`.
 
