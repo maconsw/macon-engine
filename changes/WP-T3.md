@@ -733,12 +733,12 @@ cần đủ V7a–V7d, và P4 ở t4a có trong bảng phép đo. Ba điểm cò
 
 ## 15. Đã chạy
 
-Bản sau r2, chạy trên home1 qua `remote-check.sh`, ba cổng song song, đều `REMOTE_EXIT=0`. Sau khi gửi mã lên, chỉ phần văn của tệp này đổi;
+Bản sau r3, chạy trên home1 qua `remote-check.sh`, ba cổng song song, đều `REMOTE_EXIT=0`. Sau khi gửi mã lên, chỉ mục này đổi;
 `check_plan.py --static` chạy lại trên máy dev: OK.
 
 | Lệnh | Kết quả |
 |---|---|
-| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 75 test, 49 neo mã, 0 lỗi; mô hình như khối ở mục 6; 21 s với 8 tiến trình |
+| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 75 test, 49 neo mã, 0 lỗi; mô hình như khối ở mục 6; 28 s với 8 tiến trình |
 | `python3 -O model.py --check`, `python3 -O check_plan.py --static` | xanh: không phép kiểm nào dựa vào `assert` |
 | `cargo fmt --check`, `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` | xanh |
 | `python3 -m unittest discover -s tools -p test_*.py` | 307 test, OK |
