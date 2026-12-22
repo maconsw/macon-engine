@@ -7652,17 +7652,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 25,
+          "line": 26,
           "methods": [
             {
               "class": "production",
-              "line": 26,
+              "line": 27,
               "name": "get_text",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 30,
+              "line": 31,
               "name": "set_text",
               "vis": ""
             }
@@ -7674,17 +7674,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 56,
+          "line": 57,
           "methods": [
             {
               "class": "production",
-              "line": 60,
+              "line": 61,
               "name": "get_text",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 64,
+              "line": 65,
               "name": "set_text",
               "vis": ""
             }

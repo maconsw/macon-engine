@@ -584,8 +584,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - fn: `run` [L130](../crates/macon-engine/src/platform/mod.rs#L130)
   - `pub use`: `App` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `Context` [L21](../crates/macon-engine/src/platform/mod.rs#L21), `PlatformEvent` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `RedrawMode` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `WindowConfig` [L23](../crates/macon-engine/src/platform/mod.rs#L23)
 - `impl Trait for Type`:
-  - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
-  - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
+  - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
+  - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
   - `Waker for WinitWaker` (`src/platform/mod.rs:173`): `wake`
   - `ApplicationHandler for Runner` (`src/platform/mod.rs:431`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
