@@ -7696,11 +7696,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 173,
+          "line": 174,
           "methods": [
             {
               "class": "production",
-              "line": 174,
+              "line": 175,
               "name": "wake",
               "vis": ""
             }
@@ -7712,35 +7712,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 435,
+          "line": 437,
           "methods": [
             {
               "class": "production",
-              "line": 436,
+              "line": 438,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 466,
+              "line": 468,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 470,
+              "line": 472,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 476,
+              "line": 478,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 488,
+              "line": 490,
               "name": "window_event",
               "vis": ""
             }
@@ -7781,7 +7781,7 @@
             "tests": 8
           }
         ],
-        "unit": 83
+        "unit": 86
       },
       "used_by": [],
       "visibility": "pub"
@@ -9530,23 +9530,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 352,
+          "line": 356,
           "methods": [
             {
               "class": "production",
-              "line": 396,
+              "line": 400,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 430,
+              "line": 434,
               "name": "key_with_physical",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 469,
+              "line": 473,
               "name": "with_text",
               "vis": "pub"
             }
@@ -11514,7 +11514,7 @@
       ]
     }
   ],
-  "src_tests": 1346,
+  "src_tests": 1349,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

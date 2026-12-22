@@ -197,6 +197,10 @@ pub enum PlatformEvent {
     /// Ghép lần nhấn với lần nhả bằng `physical`, KHÔNG bằng `key`: phím logic của lần nhả có thể
     /// khác lần nhấn (nhấn Shift+1 ra `"!"`, thả Shift rồi nhả 1 ra `"1"`).
     ///
+    /// App có thể nhận lần NHẢ mà không có lần nhấn trước đó: phím đã được nhấn ở cửa sổ khác và còn giữ lúc
+    /// cửa sổ nhận focus thì lần nhấn và các lần lặp của nó không được phát, chỉ lần nhả được phát. Đừng coi
+    /// lần nhả là dấu hiệu phím vừa được nhấn trong app.
+    ///
     /// Nguồn của [`TextInput`](PlatformEvent::TextInput) đọc từ `text` (xem trường đó).
     ///
     /// ```compile_fail,E0639
