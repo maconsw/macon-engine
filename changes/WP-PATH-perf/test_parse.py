@@ -1688,8 +1688,11 @@ class PathPureTest(unittest.TestCase):
             self.assertEqual(parse.tess_segments(parse.MISS_PROBE[case]), lines + 1, case)
         with open(os.path.join(root, "src", "graphics", "path.rs"), encoding="utf-8") as f:
             self.assertIn(f"pub(crate) const U_PATH: u64 = {parse.U_PATH:_};", f.read())
+        # Probe dùng thẳng hằng của crate, không chép số (#176 mục 5).
         with open(os.path.join(HERE, "probe_frame.rs"), encoding="utf-8") as f:
-            self.assertIn(f"const U_PATH: u64 = {parse.U_PATH:_};", f.read())
+            probe = f.read()
+        self.assertNotRegex(probe, r"\bconst U_PATH\b|16_?000_?000")
+        self.assertRegex(probe, r"(?m)^use crate::graphics::path::\{[^}]*\bU_PATH\b[^}]*\};")
 
 
 class PathCase(unittest.TestCase):

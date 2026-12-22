@@ -14,21 +14,18 @@ use crate::Error;
 use crate::display_list::{DisplayList, PathPrimitive, Primitive};
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::{FRAME_TESSELLATION_UNITS, effective_tolerance};
-use crate::graphics::path::{FillRule, LineCap, LineJoin, Path, PathBuilder, StrokeStyle};
+use crate::graphics::path::{FillRule, LineCap, LineJoin, Path, PathBuilder, StrokeStyle, U_PATH};
 
 #[allow(clippy::duplicate_mod)] // probe_tess.rs cũng nạp tệp hình này (cùng bản test).
 #[path = "../../examples/frame_report/path_fixtures.rs"]
 mod fixtures;
 
-/// Trần công một path (`graphics::path::U_PATH`, `pub(crate)` ở module khác): chép số để chặn công của path mà
-/// `work_split` không tính được (kiểm trước từ chối sớm).
-const U_PATH: u64 = 16_000_000;
-
 fn target() -> Size {
     Size::new(fixtures::TARGET_W, fixtures::TARGET_H)
 }
 
-/// Công (đơn vị 3.5) tối đa một path của list có thể tiêu: `min(u, U_PATH)`, `U_PATH` khi không tính được.
+/// Công (đơn vị 3.5) tối đa một path của list có thể tiêu: `min(u, U_PATH)`, `U_PATH` khi không tính được
+/// (`work_split` lỗi: kiểm trước từ chối sớm).
 fn path_caps(list: &DisplayList, scale: f32) -> Vec<u64> {
     list.iter()
         .map(|p| {
