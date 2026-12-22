@@ -1622,9 +1622,11 @@ def run_checks(Rm, checks, tmp):
 
 def manual_tree_check():
     """Kiểm tay của PM trên Windows (tài liệu mục 7, bước 6): mọi kiểm của `TREE_CHECKS` với Job Object THẬT (ctypes)
-    và tiến trình thật. In `TREE_META` (băm kit, máy, giờ bắt đầu), `TREE_CHECK <tên> ok|<chỗ sai>` mỗi kiểm và
+    và tiến trình thật. In `TREE_META` (băm kit, HEAD và tree của worktree, máy, giờ bắt đầu; git lỗi ⇒
+    `-`, parser từ chối), `TREE_CHECK <tên> ok|<chỗ sai>` mỗi kiểm và
     `TREE_CHECK_ALL ok|failed`; trả mã thoát. Đầu ra này là bằng chứng mà `parse.py --tree-check` đòi [tree.gate]."""
-    print(f"TREE_META kit={K.kit_hash()} platform={sys.platform} host={K.enc(platform.node())} "
+    print(f"TREE_META kit={K.kit_hash()} head={R.P.head(R.REPO) or '-'} tree={R.P.tree(R.REPO) or '-'} "
+          f"platform={sys.platform} host={K.enc(platform.node())} "
           f"os={K.enc(platform.platform())} python={K.enc(platform.python_version())} started={R.utc_now()}", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         results = run_checks(R, TREE_CHECKS, tmp)

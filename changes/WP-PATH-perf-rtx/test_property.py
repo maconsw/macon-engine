@@ -229,10 +229,11 @@ def sha(lines):
     return hashlib.sha256("".join(x + "\n" for x in lines).encode("utf-8")).hexdigest()
 
 
-def tree_check_text(host="may", os_="Windows", python="3", started="2026-12-20T00:00:00.000000Z",
-                    ended="2026-12-20T00:02:00.000000Z"):
+def tree_check_text(host="may", os_="Windows", python="3", head="b" * 40, tree="a" * 40,
+                    started="2026-12-20T00:00:00.000000Z", ended="2026-12-20T00:02:00.000000Z"):
     """Bằng chứng bước 6 đạt, đúng kit này; `host`, `os_`, `python` đã mã hoá."""
-    lines = [f"TREE_META kit={K.kit_hash()} platform=win32 host={host} os={os_} python={python} started={started}"]
+    lines = [f"TREE_META kit={K.kit_hash()} head={head} tree={tree} platform=win32 host={host} os={os_} python={python} "
+             f"started={started}"]
     lines += [f"TREE_CHECK {name} ok" for name in K.TREE_CHECK_NAMES]
     lines += [f"TREE_CHECK_ALL ok platform=win32 ended={ended}", "mã=0",
               "LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0 total=300 unreadable=120 platform=win32"]
@@ -243,14 +244,15 @@ EVIDENCE = {}
 
 
 def tree_args(log):
-    """`["--tree-check", <tệp>]` đạt cho máy ghi ở dòng đầu của `log` (test của những ô khác đi qua cổng [tree.gate])."""
+    """`["--tree-check", <tệp>]` đạt cho máy, HEAD và tree ghi ở dòng đầu của `log` (test của những ô khác đi qua cổng
+    [tree.gate])."""
     try:
         with open(log, encoding="utf-8", errors="replace") as f:
             first = f.readline()
     except OSError:
         first = ""
     key = []
-    for name, default in (("host", "may"), ("os", "Windows"), ("python", "3")):
+    for name, default in (("host", "may"), ("os", "Windows"), ("python", "3"), ("head", "b" * 40), ("tree", "a" * 40)):
         m = re.search(rf" {name}=(\S+)", first)
         key.append(m.group(1) if m else default)
     if tuple(key) not in EVIDENCE:
@@ -258,11 +260,11 @@ def tree_args(log):
     return ["--tree-check", EVIDENCE[tuple(key)]]
 
 
-def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU, os_="Windows", python="3"):
+def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU, os_="Windows", python="3", head="b" * 40, tree="a" * 40):
     """Log thước đo THẬT hợp lệ (fake=0, 10 s mỗi lần chạy busy như đăng ký), mọi vòng trong dải; `host`, `cpu_name`
-    (đã mã hoá), `ncpu` để khớp [gauge.pair] với log của test khác."""
-    meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- seconds=10.0 head=" + "b" * 40
-            + " tree=" + "a" * 40 + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
+    (đã mã hoá), `ncpu` để khớp [gauge.pair], `head`, `tree` để khớp [tree.gate] với log của test khác."""
+    meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- seconds=10.0 head=" + head
+            + " tree=" + tree + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
             + f" workload=- bin=- fake=0 counters=windows host={host} os={os_} python={python} cpu_name={cpu_name} "
             f"ncpu={ncpu} rustc=rustc cargo=cargo power_plan=x ac_power=1 expect_adapter=x lock=- lock_tag=- target_dir=t "
             "started=2026-12-21T00:00:00Z")

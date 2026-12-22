@@ -170,8 +170,9 @@ Parser cưỡng chế phần của bước 6 [tree.gate]: `--gauge`, `--run`, `-
 `--tree-check <tệp>`, tệp chứa đầu ra của hai lệnh ở bước 6. Thiếu hay sai một điều dưới ⇒ `PARSE_ERROR ... [tree.gate]`, mã
 2, không in số nào:
 
-- `TREE_META`: băm kit = kit của parser (đổi một tệp `.py` của kit là phải chạy lại bước 6); `platform=win32`; `host`, `os`,
-  `python` trùng `RTX_META` của mọi log;
+- `TREE_META`: băm kit = kit của parser (đổi một tệp `.py` của kit là phải chạy lại bước 6); `platform=win32`; `head`
+  (HEAD), `tree` (`HEAD^{tree}`), `host`, `os`, `python` trùng `RTX_META` của mọi log, kể cả thước đo (commit mới ⇒ chạy lại
+  bước 6);
 - đủ, đúng thứ tự, mọi dòng `TREE_CHECK <tên> ok` của `kitlib.TREE_CHECK_NAMES`, rồi `TREE_CHECK_ALL ok`;
 - đúng một `LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0`, không dòng `LEFTOVER` nào khác;
 - bước 6 kết thúc trước giờ bắt đầu của mọi log, kể cả thước đo.
@@ -710,7 +711,7 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    `rtx-tree-<số>` riêng của lần kiểm trong dòng lệnh), gốc còn chạy hay đã thoát. Thêm: dừng cây giả thất bại ⇒
   #    phải báo `còn 2 tiến trình`; chỉ dừng gốc ⇒ phải báo `còn 1 tiến trình`; lần chạy thoát bình thường để lại cháu
   #    ⇒ cháu bị dừng; lần chạy và build quá hạn; cháu xin `CREATE_BREAKAWAY_FROM_JOB` bị từ chối hay vẫn bị dừng; logic
-  #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: dòng `TREE_META kit=...`, 22 dòng `TREE_CHECK <tên> ok`,
+  #    với `JobApi` giả, chèn lỗi vét cạn trên thế giới giả. Đúng: dòng `TREE_META kit=... head=<HEAD> tree=<tree> ...`, 22 dòng `TREE_CHECK <tên> ok`,
   #    dòng `TREE_CHECK_ALL ok platform=win32 ...` và `mã=0`; rồi `LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0
   #    total=<số, khác 0> ...` và `mã=0` (không còn tiến trình nào của bước này; cách đọc mã như bước 5). Một dòng `ngoại lệ QueryError ...`
   #    nghĩa là truy vấn tiến trình lỗi: bước 6 không đạt, không phải cháu đã chết. Một dòng `ngoại lệ TreeError ...`
@@ -757,7 +758,7 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   Số GPU rất lớn hay rất nhỏ so với 0,5 ms vẫn chỉ là số liệu (không ĐẠT, không KHÔNG ĐẠT); mọi vòng bẩn ⇒
   `used=0/5`. Stdout CRLF và lẫn LF/CRLF; khoá (thẻ, `LOCK_CHECK`, hai driver cùng lúc); thời lượng thước đo.
 - `test_parse.py` (cổng chấp nhận, `TreeGateTest`): log thật ở cả ba chế độ mà thiếu bằng chứng bước 6 ⇒ [tree.gate], không in số;
-  21 dạng bằng chứng hỏng (nền tảng, kit, máy khác, thiếu/lặp/lỗi một kiểm, tệp cụt, còn sót, không rõ, xong sau khi lượt
+  25 dạng bằng chứng hỏng (nền tảng, kit, HEAD, tree, máy khác, thiếu/lặp/lỗi một kiểm, tệp cụt, còn sót, không rõ, xong sau khi lượt
   bắt đầu...) bị từ chối; đầu ra của chính `manual_tree_check` và `sysquery.py` được nhận; log giả không cần.
 - `test_property.py`: bộ sinh log và mô hình tham chiếu viết độc lập với parser (trung vị, hạng gần nhất, làm tròn của
   riêng nó). Parser phải cho đúng từng dòng `RTX_DATA` của khoá GPU. Các số quanh 0,5 ms và quanh tải 1,0 lõi. Đột

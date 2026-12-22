@@ -144,7 +144,7 @@ def real_gauge(measure):
     hoá được: parser đòi đúng 10 s ở thước đo thật [gauge.seconds]."""
     meta = lines_of(measure)[0]
     return TP.gauge_text(get_field(meta, "host"), get_field(meta, "cpu_name"), int(get_field(meta, "ncpu")),
-                         get_field(meta, "os"), get_field(meta, "python"))
+                         get_field(meta, "os"), get_field(meta, "python"), get_field(meta, "head"), get_field(meta, "tree"))
 
 
 def find(lines, pred, nth=0):
@@ -564,6 +564,10 @@ class TreeGateTest(Base):
             "dòng LEFTOVER thừa": lambda x: [*x, "LEFTOVER pid=1 cmd='x'"],
             "hai lần chạy một tệp": lambda x: x + x,
             "máy khác": lambda x: [re.sub(r" host=\S+", " host=khac", y) for y in x],
+            "HEAD khác": lambda x: [re.sub(r" head=\S+", " head=" + "9" * 40, y) for y in x],
+            "tree khác": lambda x: [re.sub(r" tree=\S+", " tree=" + "9" * 40, y) for y in x],
+            "không đọc được HEAD": lambda x: [re.sub(r" head=\S+", " head=-", y) for y in x],
+            "thiếu HEAD": lambda x: [re.sub(r" head=\S+", "", y) for y in x],
             "Python khác": lambda x: [re.sub(r" python=\S+", " python=2.7", y) for y in x],
             "bản Windows khác": lambda x: [re.sub(r" os=\S+", " os=khac", y) for y in x],
             "giờ hỏng": lambda x: [re.sub(r" ended=\S+", " ended=x", y) for y in x],
@@ -583,6 +587,15 @@ class TreeGateTest(Base):
         started = get_field(lines_of(self.base()[0])[0], "started")
         late = tree_file(self.p1, lambda x: [re.sub(r" ended=\S+", f" ended={started}", y) for y in x])
         self.refused(self.modes[2], "--tree-check", late)
+
+    def test_every_log_of_a_pair_needs_the_same_commit(self):
+        # Thước đo ở commit khác hai lượt: `gauge.pair` không so HEAD, cổng này so từng log với bước 6.
+        for key in ("head", "tree"):
+            with self.subTest(key), open(self.g, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+                lines[0] = set_field(lines[0], key, "9" * 40)
+                self.refused(("--verdict", self.p1, self.p2, "--gauge", write(f"tg-g-{key}.log", join(lines))),
+                             *TP.tree_args(self.p1))
 
     def test_windows_redirection_formats(self):
         # `>` của Git Bash: UTF-8, CRLF của Python được nhận; `>` của PowerShell 5 (UTF-16) không phải UTF-8 ⇒ từ chối.
@@ -605,6 +618,8 @@ class TreeGateTest(Base):
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), mock.patch.object(TT, "TREE_CHECKS", [named(n) for n in K.TREE_CHECK_NAMES]), \
+                mock.patch.object(TT.R.P, "head", lambda repo: "a" * 40), \
+                mock.patch.object(TT.R.P, "tree", lambda repo: "c" * 40), \
                 mock.patch.object(TT.Q, "processes", lambda: {1: ("a.exe", "a"), 2: ("svchost.exe", None)}):
             self.assertEqual(TT.manual_tree_check(), 0)
             self.assertEqual(TT.Q.main(["tree"]), 0)

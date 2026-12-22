@@ -16,7 +16,8 @@ Dùng (từ gốc repo):
                                                                                    kiểm dạng đầu ra của MỘT lần chạy
                                                                                    frame_report (không kết luận)
   Log thật (`fake=0`) ở ba dạng đầu cần thêm `--tree-check <tệp>`: đầu ra ĐẠT của bước 6 (thu hồi cả cây trên chính máy
-  Windows đó, đúng kit này, xong trước khi log bắt đầu; tài liệu mục 7); thiếu hay không đạt ⇒ không báo số nào [tree.gate].
+  Windows đó, đúng kit này, cùng HEAD và tree với log, xong trước khi log bắt đầu; tài liệu mục 7); thiếu hay không
+  đạt ⇒ không báo số nào [tree.gate].
   Thêm `--allow-fake` để đọc log `fake=1` (dữ liệu giả của `run.py --fake`): mỗi dòng máy đọc thành `FAKE <dòng>` với
   mọi `=` đổi thành `: ` (không token `VERDICT=` nào) và mã thoát = mã gốc + 7 (7 hay 8), không bao giờ 0.
 
@@ -175,7 +176,7 @@ CROSS_RULES = {
     "gauge.pass": ("V", "thước đo GAUGE=PASS (mọi vòng trong dải) mới báo số liệu hai lượt"),
     "tree.gate": ("V", "cổng chấp nhận: log thật chỉ được báo số khi có `--tree-check` là đầu ra đạt của bước 6 trên win32: "
                        "đúng băm kit, đủ mọi dòng TREE_CHECK theo kitlib.TREE_CHECK_NAMES đều ok, TREE_CHECK_ALL ok, rồi "
-                       "LEFTOVER_ALL none; cùng host, os, python với log và kết thúc trước khi log bắt đầu"),
+                       "LEFTOVER_ALL none; cùng HEAD, tree, host, os, python với log và kết thúc trước khi log bắt đầu"),
     # Cấu trúc log của driver.
     "log.stray": ("E", "ngoài khối stdout của một lần chạy chỉ có dòng của driver; dòng là UTF-8; STDERR theo sau "
                        "RUN_END của đúng lần chạy, đúng số stderr_lines"),
@@ -378,7 +379,8 @@ def schemas():
                            "ncpu": pu, "rustc": _enc, "cargo": _enc, "power_plan": _enc, "ac_power": en(["0", "1", "-"]),
                            "expect_adapter": _enc, "lock": _enc, "lock_tag": _enc, "target_dir": _enc,
                            "started": _iso}
-    s[("TREE_META", "")] = {"kit": _hex(HEX64), "platform": tx, "host": _enc, "os": _enc, "python": _enc, "started": _iso}
+    s[("TREE_META", "")] = {"kit": _hex(HEX64), "head": _hex(HEX40), "tree": _hex(HEX40), "platform": tx,
+                            "host": _enc, "os": _enc, "python": _enc, "started": _iso}
     s[("TREE_CHECK_ALL", "")] = {"platform": tx, "ended": _iso}
     s[("SNAP", "")] = {k: (pu if k == "ncpu" else u) for k in SNAP_FIELDS}
     s[("RUN_END", "")] = {"round": u, "run": u, "mode": en(K.MODES + ["-"]), "kind": en(K.KINDS + ["busy"]),
@@ -1207,8 +1209,8 @@ LEFTOVER_NONE = re.compile(r"LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0 t
 
 def load_tree_check(path):
     """Bằng chứng bước 6 (đầu ra của `test_proctree.manual_tree_check`, rồi của `sysquery.py tree`, nối vào một tệp): dict
-    host, os, python, started, ended, sha256; không đạt ⇒ `DataError` [tree.gate]. Dòng không phải `TREE_*`/`LEFTOVER*`
-    (vd. `mã=0`) được bỏ qua. Giới hạn: tệp văn bản do người chạy giữ, parser không chứng minh được nó không bị viết tay."""
+    head, tree, host, os, python, started, ended, sha256; không đạt ⇒ `DataError` [tree.gate]. Dòng không phải
+    `TREE_*`/`LEFTOVER*` (vd. `mã=0`) được bỏ qua. Giới hạn: tệp văn bản do người chạy giữ, parser không chứng minh được nó không bị viết tay."""
     try:
         data, raw = read_lines(path)
     except OSError as e:
@@ -1248,7 +1250,7 @@ def tree_gate(logs):
                                  "bước 6 (thu hồi cả cây trên Windows thật) chưa đạt", "tree.gate")
     tree = load_tree_check(_RUN["tree_check"])
     for log in real:
-        for k in ("host", "os", "python"):
+        for k in ("head", "tree", "host", "os", "python"):
             if tree[k] != log["meta"][k]:
                 fail(log["path"], 1, f"{k}={log['meta'][k]!r}, bước 6 chạy với {tree[k]!r}: chạy lại bước 6", "tree.gate")
         if not ended_before(tree["ended"], log["meta"]["started"]):
