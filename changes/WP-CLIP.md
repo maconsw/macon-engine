@@ -3,13 +3,14 @@
 **Mục tiêu:** ứng dụng cắt được nội dung bất kỳ (hình, chữ, path, bóng, viewport, sau này là ảnh) theo hình chữ nhật bo góc,
 mép mượt, không tốn target.
 
-Trạng thái: kế hoạch, chờ chủ dự án trả lời mục 9. Chưa viết mã sản phẩm, chưa biên dịch thử. Mã đọc bằng Strix ở `2505922`;
+Trạng thái: kế hoạch; câu hỏi ở mục 9 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
+Chưa viết mã sản phẩm, chưa biên dịch thử. Mã đọc bằng Strix ở `2505922`;
 đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
 sinh; không sửa tay. `mut_model.py` cùng thư mục kiểm rằng mô hình biết báo lỗi.
 
 Nguồn: `docs/RELEASE_ALPHA_BETA.md` mục 0; ADR 0013 QĐ-7; ADR 0015; ADR 0017 QĐ-8; ADR 0019 QĐ-3, QĐ-8, mục 9;
 `changes/WP-LAYER.md`; `changes/WP-IMG.md`; spike E5.2 (`docs/research/e5-2-clip-spike.md`, chỉ có trên nhánh
-`e5-2-spike`, commit `ff9ebb3`); SCOPE v2 của PM (ngoài repo).
+`e5-2-spike`, commit `ff9ebb3`); SCOPE v2 của PM và hai phán quyết Opus ngày 2026-12-22 (đều ngoài repo).
 
 ## 1. Trả lời trước
 
@@ -25,8 +26,8 @@ Nguồn: `docs/RELEASE_ALPHA_BETA.md` mục 0; ADR 0013 QĐ-7; ADR 0015; ADR 001
 | `docs/RELEASE_NOTES.md:120`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
 | `docs/RELEASE_NOTES.md:138` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Danh sách còn thiếu cho Beta **không** có clip |
 
-Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặc quyết định loại khỏi Beta". Vì vậy cần Q1. Clip theo path không nằm
-trong điều kiện Beta: SCOPE v2 không nêu.
+Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặc quyết định loại khỏi Beta". Q1 (mục 9) đã chốt: clip bo góc là
+điều kiện Beta. Clip theo path không nằm trong điều kiện Beta: SCOPE v2 không nêu.
 
 ### 1.2 Layer có hình đã phủ nhu cầu này chưa?
 
@@ -80,7 +81,9 @@ nêu điều này và chỉ sang Layer khi Layer công khai.
 
 ## 3. Thiết kế
 
-### 3.1 API công khai (cần duyệt: Q2)
+### 3.1 API công khai (đã duyệt theo ủy quyền của chủ dự án: Q2)
+
+Duyệt đúng ba mục: biến thể `ClipShape::RoundedRect`, hàm `ClipShape::rounded_rect`, hằng `MAX_ROUNDED_CLIP_DEPTH`, với chữ ký dưới đây.
 
 ```rust
 // display_list.rs
@@ -93,7 +96,7 @@ pub enum ClipShape {
     RoundedRect { rect: Rect, radius: f32 },                 // mới: cạnh và góc khử răng cưa
 }
 impl ClipShape {
-    pub fn rounded_rect(rect: Rect, radius: f32) -> Self;    // NaN thành 0; kẹp [0, max(min(w, h) / 2, 0)]
+    pub fn rounded_rect(rect: Rect, radius: f32) -> Self;    // không trả Result, không panic; bán kính NaN thành 0
 }
 // ClipGroup::new giữ chữ ký; Error::InvalidClip thêm một lý do: quá MAX_ROUNDED_CLIP_DEPTH
 ```
@@ -102,8 +105,14 @@ impl ClipShape {
   nâng `rev`, vì hình mới sẽ rơi vào đấy.
 - Biến thể cũng `#[non_exhaustive]`, để sau này thêm bán kính riêng từng góc mà không phá API. Vì vậy phải có hàm dựng.
 - `rounded_rect` không trả lỗi và không panic với mọi đầu vào. `ClipGroup::new` vẫn là chỗ duy nhất kiểm hình (hữu hạn, cạnh
-  dương) như với `Rect`; hàm dựng giữ nguyên `rect` sai để `new` báo. Bán kính là `radius.max(0.0).min((w.min(h) * 0.5).max(0.0))`,
+  dương) như với `Rect`; hàm dựng giữ nguyên `rect` sai để `new` báo. Bán kính là `radius.max(0.0).min((w.min(h) / 2.0).max(0.0))`,
   **không** dùng `f32::clamp`: nó panic khi cận trên âm (`w = -2`) hoặc NaN (`w = h = NaN`).
+- `LayerShape::rounded_rect` (`display_list/layer.rs:46`) trả `Result`, còn hàm này trả `Self`: `ClipGroup::new` đằng nào cũng phải
+  kiểm `Rect`, nên chỉ giữ một chỗ báo lỗi.
+- Rustdoc phải nói: hình sai bị từ chối ở `ClipGroup::new`; clip bán kính 0 vẫn tính vào trần; trần có thể **tăng** ở bản sau;
+  gặp `Err` vì quá trần thì ứng dụng lùi về `ClipShape::Rect`. macon-ui phải có đường lùi đó.
+- Trần giữ ở 4. 8 hình vẫn vừa bước 256 B với bản ghi hôm nay (176 B) nhưng không còn vừa khi thêm bốn bán kính (272 B); tăng
+  trần sau không phá API.
 - Trần 4 kiểm lúc dựng, đi xuyên `Segment`, `Clip` và `Layer`, đặt lại ở `Viewport`, đúng như `DisplayList::max_clip_depth`
   (`display_list.rs:1044`). Bộ vẽ không bao giờ gặp clip quá trần, nên không có đường lùi im lặng. `MAX_CLIP_DEPTH`
   (`display_list.rs:42`) vẫn tính cả hai loại.
@@ -229,10 +238,14 @@ Clip theo path, bán kính riêng từng góc, clip dưới phép xoay, `corner_
 
 | Việc khác | Đụng ở đâu | Đề xuất |
 |---|---|---|
-| WP-LAYER b4 (#199, mở) | `add_list`, `LayerBuild`, `layer_bounds` | Merge #199 **trước** c1. Sau đó: tập hình trừ gốc của target lớp (3.3, "Số học"); lớp có target bắt đầu với `NONE` và quad ghép mang clip ngoài; lớp làm phẳng hoặc lùi giữ clip của cha |
-| WP-IMG i1, i2 | `add_list`, `BatchKind`, pipeline mới | Ảnh trước (SCOPE v2: P0 so với P1). c2 khi đó phủ thêm pipeline ảnh. Nếu đảo lại, i2 nhận việc này |
+| WP-LAYER b4 (#199, mở) | `add_list`, `LayerBuild`, `layer_bounds` | **Không** nằm trên đường găng: c1 không chờ #199; bên merge sau rebase. Khi hai bên gặp nhau: tập hình trừ gốc của target lớp (3.3, "Số học"); lớp có target bắt đầu với `NONE` và quad ghép mang clip ngoài; lớp làm phẳng hoặc lùi giữ clip của cha |
+| WP-IMG i1, i2 | `add_list`, `BatchKind`, pipeline mới | Ảnh trước. c1 đưa `ClipState` qua cả lá ảnh; c2 phủ thêm pipeline ảnh |
+| WP-IMG i3 | `damage.rs`, cũng là tệp c1 sửa | i3 merge **trước** khi bắt đầu c1; hai bước **không** chạy song song |
 | WP-LAYER b5 | Mặt nạ hình | Có thể dùng lại pipeline ghép có clip của c2. Chủ của b5 quyết |
 | WP-PATH-PERF2 | `gpu/path.rs`, pipeline path | Cùng làn `gpu/draw.rs`: không làm song song |
+
+**Thứ tự đã quyết** (Q5): WP-IMG i1 → i2 → i3 → WP-CLIP c1 → c2. c0 làm được ngay vì không đụng sản phẩm. #199 merge khi đạt, ở
+bất kỳ điểm nào.
 
 Phát hiện thêm: ADR 0019 QĐ-8 cho lớp có hình lùi về cắt **vuông**. Có WP này thì có thể lùi về clip bo góc. Đó là đổi ADR, để
 WP-LAYER nêu, không làm ở đây.
@@ -242,16 +255,21 @@ WP-LAYER nêu, không làm ở đây.
 Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md mục 2. Cỡ gồm test: S < 300 dòng, M 300–700, L > 700.
 
 - [ ] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
-  (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09; PM duyệt ảnh. Xong khi T01 xanh.
+  (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09, gồm ca xấu của 2.2 (hàng trắng trên thẻ đỏ);
+  PM duyệt ảnh, và **chủ dự án xem golden này trước c2** (Q4). Xong khi T01 xanh.
 - [ ] **c1 (M), phần CPU, chưa đổi hành vi.** `ClipState`, `ClipSet`, `ClipSetId`, luật bỏ hình thừa trong `gpu/clip.rs`; `Batch.clip`;
   `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
-  T02–T05, T16 và T18 xanh, A/B lệch 0 byte.
+  T02–T05, T16 và T18 xanh, A/B lệch 0 byte. Bắt đầu sau i3. c1 đổi tham số clip của mọi hàm lá, đúng loại thay đổi đã làm #199
+  trượt ngưỡng +2 %, nên **đo P2 ngay ở c1**, trên bản không `cfg(test)`, không đợi c4.
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
-  API ở 3.1; sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
-  PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`, CODEMAP. Xong khi T06–T14 và T17 xanh.
+  API ở 3.1. Chỉ bắt đầu khi chủ dự án đã xem golden c0.
+  Sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
+  PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2 và các ý rustdoc của 3.1), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md` (cả
+  danh sách còn thiếu cho Beta), `RELEASE_ALPHA_BETA.md` (Q1), CODEMAP. Xong khi T06–T14 và T17 xanh.
 - [ ] **c3 (M), ngẫu nhiên và đột biến.** T15 và bộ đột biến `changes/WP-CLIP-mutations/run.py` theo mẫu của WP-SHADOW. Xong khi mọi
   đột biến ở 7.2 bị bắt.
-- [ ] **c4 (S), đo.** Ghi cảnh, số lượt và ngưỡng **trước** khi đo. Đo mục 8 trên home1. Số ms GPU chờ RTX (#116), không chặn merge.
+- [ ] **c4 (S), đo.** Ghi cảnh, số lượt và ngưỡng **trước** khi đo (P2 ghi trước lượt đo ở c1). Đo mục 8 trên home1, P2 đo lại
+  trên bản cuối. Số ms GPU chờ RTX (#116), không chặn merge.
 
 Dừng sau c0 hoặc c1 không để lại API hay hành vi mới.
 
@@ -316,10 +334,10 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | T04 | `clip_sets_split_and_merge_batches` | c1 | CPU | cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp |
 | T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | khung đầu 1 tập (ngưỡng 1.024); khung N từ 1.023 lên 1.025 mục: không xoá, damage bình thường; đầu khung N+1: xoá, vẽ toàn khung; khung N+2 trở lại bình thường. Cảnh tĩnh 1.100 tập: không khung nào sau khung đầu phải vẽ toàn khung. Tập chỉ khác `+0`/`-0` có hai số. Hàm thuần cấp số và tính ngưỡng ở biên: bảng `u32::MAX − 1` mục cấp được `u32::MAX`, bảng `u32::MAX` mục thì không cấp; `2 × 2^31` cho ngưỡng `u32::MAX` |
 | T06 | `clipped_sources_replace_exactly_one_entry` | c2 | CPU | mọi shader, `\n` và `\r\n`; hàm khoảng cách giống `rect.wgsl` |
-| T07 | `rounded_clip_rejects_bad_shapes_and_depth` | c2 | CPU | `rounded_rect` không panic với `w = -2`, `w = 0`, `w = h = NaN`, cạnh vô cực; sau đó `ClipGroup::new` lỗi như rect NaN hoặc cạnh ≤ 0. Bán kính NaN, âm thành 0, `+∞` thành nửa cạnh ngắn; tầng 4 được, tầng 5 lỗi, kể cả khi xuyên `Segment` |
+| T07 | `rounded_clip_rejects_bad_shapes_and_depth` | c2 | CPU | `rounded_rect` không panic với mọi tổ hợp: `w`, `h` âm, 0, NaN, `±∞` (từng cạnh và cả hai); `x`, `y` NaN, `±∞`; bán kính âm, 0, NaN, `±∞`. `ClipGroup::new` từ chối mọi rect không hữu hạn hoặc cạnh ≤ 0, như với `Rect`. Trên rect hợp lệ: bán kính âm, 0, NaN, `-∞` thành 0; `+∞` thành nửa cạnh ngắn; tầng 4 được, tầng 5 lỗi, kể cả khi xuyên `Segment` |
 | T08 | `lists_without_rounded_clips_are_unchanged` | c2 | GPU | V7: A/B 0 byte lệch, bộ đếm bằng nhau, 0 pipeline có clip |
-| T09 | `rounded_clip_goldens` | c2 | GPU, `tests/clip.rs` | thẻ, danh sách cuộn, clip lồng, góc nửa cạnh; 1x, 1,25x, 1,5x, 2x; ≤ 3/255 |
-| T10 | `every_primitive_kind_is_clipped` | c2 | GPU | hình, gradient, bóng ngoài và trong, chữ, emoji, path, viewport (và ảnh nếu đã có): ngoài góc là nền, trong là nội dung |
+| T09 | `rounded_clip_goldens` | c2 | GPU, `tests/clip.rs` | thẻ, danh sách cuộn, clip lồng, góc nửa cạnh, hàng trắng trên thẻ đỏ; 1x, 1,25x, 1,5x, 2x; ≤ 3/255 |
+| T10 | `every_primitive_kind_is_clipped` | c2 | GPU | hình, gradient, bóng ngoài và trong, chữ, emoji, path, ảnh, viewport: ngoài góc là nền, trong là nội dung |
 | T11 | `rounded_clip_matches_a_rounded_rect_edge` | c2 | GPU | V1: hình phủ kín trong clip bằng `RectPrimitive` bo góc cùng cỡ, ≤ 1/255. Thêm ca mặt nạ dương ngoài hộp (7.4): clip `x = y = 4`, `w = h = 32763,994140625`, bán kính 0, target nhỏ; mô hình cho `M = 2^-10` ở cột `x = 3` và hàng `y = 3` |
 | T12 | `zero_radius_on_grid_equals_rect_clip` | c2 | GPU | V2: 0 byte lệch, `instance_bytes` bằng nhau, 0 pipeline có clip (nhờ 3.3 bước 1; phần CPU ở T03) |
 | T13 | `radius_change_damages_an_unchanged_segment` | c2 | GPU | cùng `Arc`, cùng hộp, khác bán kính: damage khác rỗng; ảnh giữ `R` bằng ảnh vẽ mới từng byte |
@@ -391,7 +409,7 @@ V6 chỉ coi là đã kiểm khi có ít nhất một adapter `Clean` chạy đ�
 | Mã | Hạng mục | Ngưỡng | Kiểm ở |
 |---|---|---|---|
 | P1 | Khung không có clip bo góc: ảnh, pipeline, buffer, lượt vẽ | bằng `main` | T08, CI |
-| P2 | Khung không có clip bo góc: `encode_ns` | trung vị ≤ +2 % so với `main` | c4, home1 |
+| P2 | Khung không có clip bo góc: `encode_ns`, bản không `cfg(test)` | trung vị ≤ +2 % so với `main` | c1, rồi c4; home1 |
 | P3 | Mỗi tập clip còn tác dụng | 256 B; 0 target, 0 pass thêm | bộ đếm, CI |
 | P4 | 200 thẻ bo góc, mỗi thẻ 10 lệnh: `encode_ns` | ≤ +10 % so với cùng cảnh dùng `ClipShape::Rect` | c4, home1 |
 | P5 | 20 vùng 400×300 dp ở 1,5x, 1080p, một clip: GPU | ≤ 0,1 ms thêm | RTX, nợ #116 |
@@ -400,17 +418,18 @@ V6 chỉ coi là đã kiểm khi có ít nhất một adapter `Clean` chạy đ�
 
 Home1 từng không phân giải được mức 2 % ở WP-SHADOW. P2 không kết luận được thì ghi "không kết luận", không ghi "đạt".
 
-## 9. Câu hỏi cho chủ dự án
+## 9. Quyết định
 
-| # | Câu hỏi | Khuyến nghị | Nếu chọn khác |
+Năm câu dưới đây **quyết theo ủy quyền của chủ dự án** (2026-12-22: chủ dự án giao Opus review và duyệt). Đây không phải lời trực tiếp
+của chủ dự án.
+
+| # | Câu hỏi | Quyết định | Điều kiện, lý do |
 |---|---|---|---|
-| **Q1** | "Clip" của điều kiện Beta có gồm clip bo góc không? | **Có**, giữ như SCOPE v2; sửa `RELEASE_ALPHA_BETA.md:14` thành "clip (chữ nhật và bo góc)" | Không: chọn phương án C, sửa SCOPE v2 và ghi giới hạn vào ghi chú phát hành. Chặn mọi bước |
-| **Q2** | Duyệt API công khai ở 3.1 (biến thể `RoundedRect`, hàm `rounded_rect`, hằng `MAX_ROUNDED_CLIP_DEPTH`)? | **Duyệt**, một bán kính cho cả bốn góc | Bốn bán kính ngay từ đầu: phần bán kính từ 16 lên 64 B, dữ liệu mỗi bản ghi từ 96 lên 144 B (thêm 48 B), vẫn trong bước 256 B nên bộ nhớ không đổi; thêm công thức góc riêng. Chặn c2 |
-| **Q3** | Trần 4 clip bo góc lồng nhau, quá thì `Err` lúc dựng? | **Có**: người viết thấy lỗi ngay, bộ vẽ không lùi im lặng | Lùi về góc vuông lúc vẽ và đếm trong `Diagnostics`. Chặn c2 |
-| **Q4** | Chấp nhận mép lộ màu ở 2.2 cho clip thường, và chỉ sang Layer khi cần đúng tuyệt đối? | **Chấp nhận**; xem golden của c0 trước khi chốt | Không: phải đi đường Layer (phương án B), Beta chờ thêm b5–b8. Chặn c2 |
-| **Q5** | Thứ tự: #199, rồi WP-IMG i1–i2, rồi WP-CLIP? | **Có** | Clip trước ảnh: được về kỹ thuật, i2 làm thêm biến thể ảnh. Không chặn |
-
-Q1, Q2 và Q4 cần chủ dự án. Q3 và Q5 PM quyết được nếu chủ dự án không có ý kiến.
+| **Q1** | "Clip" của điều kiện Beta có gồm clip bo góc không? | **Có** | SCOPE v2 nêu đích danh; Layer không thay được vì không thuộc Beta. Sửa `RELEASE_ALPHA_BETA.md` mục 0 và danh sách còn thiếu trong `RELEASE_NOTES.md` |
+| **Q2** | API công khai ở 3.1? | **Duyệt** đúng ba mục, một bán kính cho cả bốn góc | Cộng thêm, không phá API; biến thể `#[non_exhaustive]` nên thêm bốn bán kính sau được |
+| **Q3** | Trần 4 clip bo góc lồng nhau, quá thì `Err` lúc dựng? | **Có** | Người viết thấy lỗi ngay, bộ vẽ không lùi im lặng. Rustdoc theo 3.1 |
+| **Q4** | Chấp nhận mép lộ màu khoảng 1 px ở 2.2? | **Chấp nhận** | Chủ dự án vẫn xem golden c0, gồm ca xấu, trước c2. Tài liệu chưa chỉ sang Layer khi Layer chưa công khai |
+| **Q5** | Thứ tự việc? | WP-IMG i1 → i2 → i3 → WP-CLIP c1 → c2; #199 **không** nằm trên đường găng | #199 không thuộc Beta và đang trượt ngưỡng đo, không để hai điều kiện Beta chờ nó. i3 và c1 cùng sửa `damage.rs`: không song song |
 
 ## 10. Chưa kiểm
 

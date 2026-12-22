@@ -675,6 +675,7 @@ EXPECTED_ANCHORS = (
     "LayerBuild::used",
     "LayerPrimitive",
     "LayerShape",
+    "LayerShape::rounded_rect",
     "MAX_CLIP_DEPTH",
     "PixelRect::from_clip",
     "content_bounds",
