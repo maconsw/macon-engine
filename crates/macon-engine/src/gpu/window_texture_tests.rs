@@ -441,7 +441,7 @@ fn create_reports_a_device_loss_found_while_draining() {
     let (device, queue) = (&gpu.core.device, &gpu.core.queue);
     let full = ResourceBudget::new(16, 1 << 20);
     let made = gpu.textures.create(device, queue, full, &img);
-    assert!(matches!(made, Err(Error::Device(_))), "{made:?}");
+    assert!(matches!(made, Err(Error::DeviceLost(_))), "{made:?}");
     assert_eq!(gpu.textures.upload_pending(), 0, "the loss is noted");
 }
 

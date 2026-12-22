@@ -202,7 +202,7 @@ fn expect_error(result: Result<Image, Error>, fault: FrameFault) -> Result<(), S
     let ok = match (&result, fault) {
         (Err(Error::Budget(m)), FrameFault::OutOfMemory) => m.starts_with("GPU out of memory"),
         (Err(Error::Device(m)), FrameFault::Validation) => m.starts_with("GPU validation error"),
-        (Err(Error::Device(m)), FrameFault::Lost) => m.starts_with("thiết bị GPU đã mất"),
+        (Err(Error::DeviceLost(m)), FrameFault::Lost) => m.starts_with("Destroyed"),
         _ => false,
     };
     check(ok, || {
