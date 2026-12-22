@@ -176,7 +176,8 @@ CROSS_RULES = {
     "gauge.pass": ("V", "thước đo GAUGE=PASS (mọi vòng trong dải) mới báo số liệu hai lượt"),
     "tree.gate": ("V", "cổng chấp nhận: log thật chỉ được báo số khi có `--tree-check` là đầu ra đạt của bước 6 trên win32: "
                        "đúng băm kit, đủ mọi dòng TREE_CHECK theo kitlib.TREE_CHECK_NAMES đều ok, TREE_CHECK_ALL ok, rồi "
-                       "LEFTOVER_ALL none; cùng HEAD, tree, host, os, python với log và kết thúc trước khi log bắt đầu"),
+                       "LEFTOVER_ALL none; các giờ theo đúng thứ tự; cùng HEAD, tree, host, os, python với log và cả hai lệnh "
+                       "xong trước khi log bắt đầu"),
     # Cấu trúc log của driver.
     "log.stray": ("E", "ngoài khối stdout của một lần chạy chỉ có dòng của driver; dòng là UTF-8; STDERR theo sau "
                        "RUN_END của đúng lần chạy, đúng số stderr_lines"),
@@ -382,6 +383,8 @@ def schemas():
     s[("TREE_META", "")] = {"kit": _hex(HEX64), "head": _hex(HEX40), "tree": _hex(HEX40), "platform": tx,
                             "host": _enc, "os": _enc, "python": _enc, "started": _iso}
     s[("TREE_CHECK_ALL", "")] = {"platform": tx, "ended": _iso}
+    s[("LEFTOVER_ALL", "")] = {"mark": tx, "left": u, "unclear": u, "total": pu, "unreadable": u, "platform": tx,
+                               "started": _iso, "ended": _iso}
     s[("SNAP", "")] = {k: (pu if k == "ncpu" else u) for k in SNAP_FIELDS}
     s[("RUN_END", "")] = {"round": u, "run": u, "mode": en(K.MODES + ["-"]), "kind": en(K.KINDS + ["busy"]),
                           "exit": _int, "timeout": en(["0", "1"]), "cpu": u, "wall_ns": pu, "stdout_lines": u,
@@ -1203,14 +1206,12 @@ def emit(line):
 
 # --- Cổng chấp nhận: bước 6 của kịch bản kiểm tay ---------------------------------------------------------------------
 
-LEFTOVER_NONE = re.compile(r"LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0 total=[1-9][0-9]* unreadable=[0-9]+ "
-                           r"platform=win32")
-
 
 def load_tree_check(path):
     """Bằng chứng bước 6 (đầu ra của `test_proctree.manual_tree_check`, rồi của `sysquery.py tree`, nối vào một tệp): dict
-    head, tree, host, os, python, started, ended, sha256; không đạt ⇒ `DataError` [tree.gate]. Dòng không phải
-    `TREE_*`/`LEFTOVER*` (vd. `mã=0`) được bỏ qua. Giới hạn: tệp văn bản do người chạy giữ, parser không chứng minh được nó không bị viết tay."""
+    head, tree, host, os, python, started, ended (xong cả hai lệnh), sha256; không đạt ⇒ `DataError` [tree.gate].
+    Dòng không phải `TREE_*`/`LEFTOVER*` (vd. `mã=0`) được bỏ qua. Giới hạn: tệp văn bản do người chạy giữ, parser không
+    chứng minh được nó không bị viết tay."""
     try:
         data, raw = read_lines(path)
     except OSError as e:
@@ -1231,13 +1232,19 @@ def load_tree_check(path):
     try:
         meta = fields(path, n0, "TREE_META", "", first[len("TREE_META"):])
         end = fields(path, n1, "TREE_CHECK_ALL", "", last[len("TREE_CHECK_ALL ok"):])
+        left = fields(path, n2, "LEFTOVER_ALL", "", leftover[len("LEFTOVER_ALL none"):])
     except DataError as e:
         raise DataError(f"{e} [tree.gate]") from None
-    if (meta["platform"], end["platform"]) != ("win32", "win32") or not LEFTOVER_NONE.fullmatch(leftover):
+    if {meta["platform"], end["platform"], left["platform"]} != {"win32"} \
+            or (left["mark"], left["left"], left["unclear"]) != ("rtx-tree-", 0, 0):
         fail(path, n2, f"bước 6 phải chạy trên win32 và không còn sót tiến trình nào: {leftover[:200]!r}", "tree.gate")
     if meta["kit"] != K.kit_hash():
         fail(path, n0, f"bước 6 chạy với kit {meta['kit']}, kit này là {K.kit_hash()}: chạy lại bước 6", "tree.gate")
-    return {**meta, "ended": end["ended"], "sha256": hashlib.sha256(data).hexdigest()}
+    times = [meta["started"], end["ended"], left["started"], left["ended"]]
+    if not all(ended_before(a, b) for a, b in zip(times, times[1:])):
+        fail(path, n2, f"bước 6: giờ bắt đầu kiểm, xong kiểm, bắt đầu và xong tìm tiến trình còn sót không theo thứ tự: {times}",
+             "tree.gate")
+    return {**meta, "ended": left["ended"], "sha256": hashlib.sha256(data).hexdigest()}
 
 
 def tree_gate(logs):

@@ -49,7 +49,6 @@ driver ở hai không gian và chuỗi tổ tiên; để PM kiểm tay trên Win
 """
 
 import argparse
-import datetime
 import hashlib
 import json
 import math
@@ -526,18 +525,12 @@ def nvsmi(log, phase):
         log.line(f"NVSMI phase={phase} ok=0 text=-")
 
 
-def utc_now():
-    """Giờ UTC tới micro giây (`2026-12-21T10:00:00.123456Z`), cho `started`/`ended` (mục 6 của Codex pathb9rtx-r3:
-    giờ tới giây để hai lượt chồng nhau trong cùng một giây lọt qua [run.overlap])."""
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
 def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None, pin=None, started=None):
     """Dòng `RTX_META`. `guard`: khoá của lượt (`gpulock.Guard`) hay None (thước đo): lượt giữ khoá ghi `lock` = nội
     dung tệp khoá ở lần kiểm khoá gần nhất, `lock_tag` = thẻ; ngoài khoá ⇒ cả hai `-`. `seconds`: thời lượng mỗi lần
     chạy busy của thước đo (cùng chữ với `--seconds` mà lần chạy busy nhận và in lại), `-` ở lượt measure. `pin`: phần
     ghim trước build của lượt measure (`source_pin`, toàn cây theo git); thước đo truyền ghim của lúc nó bắt đầu.
-    `started`: giờ bắt đầu lượt (`utc_now` lúc bắt đầu `measure`, trước build và kiểm adapter); None ⇒ lúc này.
+    `started`: giờ bắt đầu lượt (`kitlib.utc_now` lúc bắt đầu `measure`, trước build và kiểm adapter); None ⇒ lúc này.
     Bằng chứng binary đo là của HEAD sạch: `head`, `tree` (`HEAD^{tree}`), `tree_clean` (1 = không mục bẩn nào),
     `rustc` (`rustc -Vv`), `cargo` (`cargo -V`), `workload` (`provenance.workload`: frame_report.rs, frame_report/*,
     tệp được nạp qua `#[path]`/`include_*!`) và `bin` (SHA-256 của tệp chạy ngay sau build, kiểm lại trước mỗi lần chạy
@@ -562,7 +555,7 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None,
         ("ac_power", ac_power()), ("expect_adapter", K.enc(args.expect_adapter)),
         ("lock", K.enc(lock)), ("lock_tag", K.enc(tag or "")),
         ("target_dir", K.enc(os.environ.get("CARGO_TARGET_DIR", "-"))),
-        ("started", started or utc_now()),
+        ("started", started or K.utc_now()),
     ]
     return "RTX_META " + kv(fields)
 
@@ -766,7 +759,7 @@ def finish(log, path, status):
     làm gì."""
     if log.closed:
         return
-    log.line(f"RTX_END status={status} ended={utc_now()}")
+    log.line(f"RTX_END status={status} ended={K.utc_now()}")
     log.close()
     say(f"RTX_LOG path={path} sha256={sha_or_dash(path)} status={status}")
 
@@ -796,7 +789,7 @@ def cmd_measure(args):
     """Một lượt đo (docstring của mô-đun). Điểm kiểm khoá theo thứ tự: `begin`, `pre_adapter`/`post_adapter` quanh lần
     kiểm adapter (sau build: khoá mất trong lúc build bị bắt ở `pre_adapter`, TRƯỚC khi tạo tiến trình dùng GPU),
     `start`, rồi mỗi vòng r: `pre_r<r>_<i>`/`post_r<r>_<i>` quanh lần chạy thứ i và `round<r>`; cuối là `end`."""
-    started = utc_now()
+    started = K.utc_now()
     if args.run not in K.RUNS:
         raise Stop(2, f"--run phải là một trong {K.RUNS}")
     if args.fake_counters and not args.fake:

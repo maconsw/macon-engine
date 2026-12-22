@@ -230,13 +230,15 @@ def sha(lines):
 
 
 def tree_check_text(host="may", os_="Windows", python="3", head="b" * 40, tree="a" * 40,
-                    started="2026-12-20T00:00:00.000000Z", ended="2026-12-20T00:02:00.000000Z"):
-    """Bằng chứng bước 6 đạt, đúng kit này; `host`, `os_`, `python` đã mã hoá."""
+                    started="2026-12-20T00:00:00.000000Z", ended="2026-12-20T00:02:00.000000Z",
+                    left=("2026-12-20T00:02:01.000000Z", "2026-12-20T00:02:03.000000Z")):
+    """Bằng chứng bước 6 đạt, đúng kit này; `host`, `os_`, `python` đã mã hoá; `left`: giờ bắt đầu, xong của lệnh tìm tiến trình còn sót."""
     lines = [f"TREE_META kit={K.kit_hash()} head={head} tree={tree} platform=win32 host={host} os={os_} python={python} "
              f"started={started}"]
     lines += [f"TREE_CHECK {name} ok" for name in K.TREE_CHECK_NAMES]
     lines += [f"TREE_CHECK_ALL ok platform=win32 ended={ended}", "mã=0",
-              "LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0 total=300 unreadable=120 platform=win32"]
+              "LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0 total=300 unreadable=120 platform=win32 "
+              f"started={left[0]} ended={left[1]}"]
     return "\n".join(lines) + "\n"
 
 

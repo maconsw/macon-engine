@@ -21,7 +21,8 @@ Lệnh tay (mục 7, bước 5 và 6), thay cho lệnh PowerShell mà "không in
 
 in mỗi tiến trình còn sót một dòng `LEFTOVER pid=... cmd=...`, mỗi tiến trình KHÔNG RÕ một dòng `LEFTOVER_UNREADABLE
 pid=... name=...`, rồi ĐÚNG một dòng `LEFTOVER_ALL none|found|unknown ...`. Mã thoát: 0 không còn, 1 còn sót, 2 không xác
-minh được.
+minh được. `started=`/`ended=` của dòng này là giờ UTC ngay trước và ngay sau truy vấn: parser đòi truy vấn bắt đầu sau khi
+các kiểm của bước 6 xong, và xong trước khi lượt đo bắt đầu [tree.gate].
 
 Không đọc được dòng lệnh (Windows không cho đọc `CommandLine` của tiến trình hệ thống hay của người dùng khác) thì không
 biết tiến trình có dấu của lần kiểm hay không. Nguồn thứ hai để loại trừ là TÊN ẢNH (`Win32_Process.Name`): mọi tiến trình
@@ -36,6 +37,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kitlib as K  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
 # Dấu trong dòng lệnh của các tiến trình thử. Lệnh tay chọn theo TÊN nên dòng lệnh của chính nó không chứa dấu.
@@ -184,11 +188,13 @@ def main(argv):
         print(f"dùng: sysquery.py {'|'.join(MARKERS)}", file=sys.stderr)
         return 2
     marker = MARKERS[argv[0]]
+    started = K.utc_now()
     try:
         table = processes()
     except QueryError as e:
         print(f"LEFTOVER_ALL unknown mark={marker} platform={sys.platform} error={str(e)!r}", flush=True)
         return 2
+    ended = K.utc_now()
     left, unclear = search(table, marker)
     for pid, cmd in sorted(left.items()):
         print(f"LEFTOVER pid={pid} cmd={cmd[:300]!r}")
@@ -197,7 +203,7 @@ def main(argv):
     unreadable = sum(cmd is None for _, cmd in table.values())
     state, code = ("found", 1) if left else ("unknown", 2) if unclear else ("none", 0)
     print(f"LEFTOVER_ALL {state} mark={marker} left={len(left)} unclear={len(unclear)} total={len(table)} "
-          f"unreadable={unreadable} platform={sys.platform}", flush=True)
+          f"unreadable={unreadable} platform={sys.platform} started={started} ended={ended}", flush=True)
     return code
 
 

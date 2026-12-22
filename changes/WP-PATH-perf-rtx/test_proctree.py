@@ -1627,13 +1627,13 @@ def manual_tree_check():
     `TREE_CHECK_ALL ok|failed`; trả mã thoát. Đầu ra này là bằng chứng mà `parse.py --tree-check` đòi [tree.gate]."""
     print(f"TREE_META kit={K.kit_hash()} head={R.P.head(R.REPO) or '-'} tree={R.P.tree(R.REPO) or '-'} "
           f"platform={sys.platform} host={K.enc(platform.node())} "
-          f"os={K.enc(platform.platform())} python={K.enc(platform.python_version())} started={R.utc_now()}", flush=True)
+          f"os={K.enc(platform.platform())} python={K.enc(platform.python_version())} started={K.utc_now()}", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         results = run_checks(R, TREE_CHECKS, tmp)
     for name, problem in results:
         print(f"TREE_CHECK {name} {'ok' if problem is None else K.enc(problem)}", flush=True)
     bad = sum(problem is not None for _, problem in results)
-    print(f"TREE_CHECK_ALL {'ok' if bad == 0 else 'failed'} platform={sys.platform} ended={R.utc_now()}", flush=True)
+    print(f"TREE_CHECK_ALL {'ok' if bad == 0 else 'failed'} platform={sys.platform} ended={K.utc_now()}", flush=True)
     return 0 if bad == 0 else 1
 
 

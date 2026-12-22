@@ -175,7 +175,8 @@ Parser cưỡng chế phần của bước 6 [tree.gate]: `--gauge`, `--run`, `-
   bước 6);
 - đủ, đúng thứ tự, mọi dòng `TREE_CHECK <tên> ok` của `kitlib.TREE_CHECK_NAMES`, rồi `TREE_CHECK_ALL ok`;
 - đúng một `LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0`, không dòng `LEFTOVER` nào khác;
-- bước 6 kết thúc trước giờ bắt đầu của mọi log, kể cả thước đo.
+- các giờ theo thứ tự: `TREE_META started` ≤ `TREE_CHECK_ALL ended` ≤ `LEFTOVER_ALL started` ≤ `LEFTOVER_ALL ended` ≤ giờ
+  bắt đầu của mọi log, kể cả thước đo (tức cả hai lệnh của bước 6 xong trước mọi số đo).
 
 SHA-256 của tệp này nằm ở cuối dòng `VERDICT=` (`tree_check=`). Điều parser KHÔNG cưỡng chế được: bước 0-5 (người chạy đối
 chiếu và lưu đầu ra), và việc tệp không bị viết hay sửa tay (văn bản không có chữ ký). Log giả (`--allow-fake`) không cần
@@ -758,7 +759,7 @@ python3 -m unittest discover -s changes/WP-PATH-perf-rtx -p "test_*.py"
   Số GPU rất lớn hay rất nhỏ so với 0,5 ms vẫn chỉ là số liệu (không ĐẠT, không KHÔNG ĐẠT); mọi vòng bẩn ⇒
   `used=0/5`. Stdout CRLF và lẫn LF/CRLF; khoá (thẻ, `LOCK_CHECK`, hai driver cùng lúc); thời lượng thước đo.
 - `test_parse.py` (cổng chấp nhận, `TreeGateTest`): log thật ở cả ba chế độ mà thiếu bằng chứng bước 6 ⇒ [tree.gate], không in số;
-  25 dạng bằng chứng hỏng (nền tảng, kit, HEAD, tree, máy khác, thiếu/lặp/lỗi một kiểm, tệp cụt, còn sót, không rõ, xong sau khi lượt
+  30 dạng bằng chứng hỏng (nền tảng, kit, HEAD, tree, máy khác, thiếu/lặp/lỗi một kiểm, tệp cụt, còn sót, không rõ, xong sau khi lượt
   bắt đầu...) bị từ chối; đầu ra của chính `manual_tree_check` và `sysquery.py` được nhận; log giả không cần.
 - `test_property.py`: bộ sinh log và mô hình tham chiếu viết độc lập với parser (trung vị, hạng gần nhất, làm tròn của
   riêng nó). Parser phải cho đúng từng dòng `RTX_DATA` của khoá GPU. Các số quanh 0,5 ms và quanh tải 1,0 lõi. Đột

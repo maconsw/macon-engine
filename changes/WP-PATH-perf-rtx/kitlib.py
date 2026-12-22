@@ -5,6 +5,7 @@ parser đòi là MỘT hàm (`schedule`), không phải hai bản chép. Chỉ d
 Tài liệu: `changes/WP-PATH-perf-rtx.md`.
 """
 
+import datetime
 import hashlib
 import os
 import re
@@ -86,6 +87,12 @@ def dec(value):
     if enc(text) != value:
         raise ValueError("không phải dạng chuẩn (byte an toàn bị viết %XX)")
     return text
+
+
+def utc_now():
+    """Giờ UTC tới micro giây (`2026-12-21T10:00:00.123456Z`), cho `started`/`ended` (mục 6 của Codex pathb9rtx-r3:
+    giờ tới giây để hai lượt chồng nhau trong cùng một giây lọt qua [run.overlap])."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def file_sha256(path):

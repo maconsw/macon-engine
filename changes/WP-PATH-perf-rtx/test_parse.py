@@ -571,21 +571,27 @@ class TreeGateTest(Base):
             "Python khác": lambda x: [re.sub(r" python=\S+", " python=2.7", y) for y in x],
             "bản Windows khác": lambda x: [re.sub(r" os=\S+", " os=khac", y) for y in x],
             "giờ hỏng": lambda x: [re.sub(r" ended=\S+", " ended=x", y) for y in x],
-            "xong sau khi lượt bắt đầu": lambda x: [re.sub(r" ended=\S+", " ended=2099-01-01T00:00:00Z", y) for y in x],
+            "xong sau khi lượt bắt đầu": lambda x: x[:-1] + [set_field(x[-1], "ended", "2099-01-01T00:00:00Z")],
+            "tìm còn sót khi kiểm chưa xong": lambda x: x[:-1] + [set_field(x[-1], "started", "2026-12-20T00:01:59.999999Z")],
+            "tìm còn sót từ lần trước": lambda x: x[:-1] + [set_field(set_field(
+                x[-1], "started", "2026-12-19T00:00:00Z"), "ended", "2026-12-19T00:00:02Z")],
+            "LEFTOVER_ALL xong trước khi bắt đầu": lambda x: x[:-1] + [set_field(x[-1], "ended", "2026-12-20T00:02:00.500000Z")],
+            "LEFTOVER_ALL không có giờ": lambda x: x[:-1] + [re.sub(r" (started|ended)=\S+", "", x[-1])],
+            "kiểm xong trước khi bắt đầu": lambda x: [set_field(x[0], "started", "2026-12-20T00:02:00.500000Z"), *x[1:]],
             "rỗng": lambda x: [],
         }
         for label, change in cases.items():
             with self.subTest(label):
                 self.refused(self.modes[0], "--tree-check", tree_file(self.p1, change))
         with self.subTest("chạm lúc bắt đầu"):
-            touch = tree_file(self.p1, lambda x: [re.sub(r" ended=\S+", f" ended={started}", y) for y in x])
+            touch = tree_file(self.p1, lambda x: x[:-1] + [set_field(x[-1], "ended", started)])
             code, out = parse_main(*self.modes[0], "--tree-check", touch, tree=False)
             self.assertEqual(code, 0, out)
 
     def test_order_applies_to_the_gauge_of_a_pair(self):
         # Bước 6 xong giữa thước đo và hai lượt đo: thước đo đã chạy khi cơ chế chưa được kiểm.
         started = get_field(lines_of(self.base()[0])[0], "started")
-        late = tree_file(self.p1, lambda x: [re.sub(r" ended=\S+", f" ended={started}", y) for y in x])
+        late = tree_file(self.p1, lambda x: x[:-1] + [set_field(x[-1], "ended", started)])
         self.refused(self.modes[2], "--tree-check", late)
 
     def test_every_log_of_a_pair_needs_the_same_commit(self):
