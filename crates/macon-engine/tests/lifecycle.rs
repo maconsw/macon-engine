@@ -2,9 +2,12 @@
 
 mod common;
 
-use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
+use macon_engine::display_list::{
+    ClipGroup, ClipShape, DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive,
+};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::offscreen::OffscreenRenderer;
+use macon_engine::profile::ProfileLevel;
 use macon_engine::text::{TextStyle, TextSystem};
 
 fn renderer() -> Option<OffscreenRenderer> {
@@ -122,4 +125,72 @@ fn gpu_timing_is_off_by_default_and_measures_when_enabled() {
     r.render(&scene(60.0), SIZE, 1.0, Color::BLACK, None)
         .unwrap();
     assert_eq!(r.take_gpu_time_ns(), Some(0.0));
+}
+
+/// 1.000 hình 64 × 64 trên 1920 × 1080 (lưới 40 × 25, chồng nhau). `clipped`: mỗi hình nằm trong một clip riêng,
+/// nên khung có 1.000 lượt vẽ thay vì một.
+fn thousand_rects(clipped: bool) -> DisplayList {
+    let mut list = DisplayList::new();
+    for i in 0..1000 {
+        let origin = Point::new((i % 40) as f32 * 47.0, (i / 40) as f32 * 42.0);
+        let area = Rect::new(origin, Size::new(64.0, 64.0));
+        let rect = RectPrimitive::new(area, Color::rgb(0.2, 0.3, 0.4));
+        if clipped {
+            let mut content = DisplayList::new();
+            content.push_rect(rect);
+            list.push_clip(ClipGroup::new(ClipShape::Rect(area), content).unwrap());
+        } else {
+            list.push_rect(rect);
+        }
+    }
+    list
+}
+
+/// Số nền P2, P3 của `changes/WP-IMG.md` mục 7 (không phải cổng CI): `encode_ns + upload_ns` của khung không có
+/// ảnh, một lượt vẽ và 1.000 lượt vẽ, xen kẽ ABBA. Nằm ở test tích hợp để đo thư viện dựng **không** `cfg(test)`.
+/// Chạy (release, adapter phần mềm):
+/// `cargo test --release --locked -p macon-engine --test lifecycle rect_frame_baseline_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay"]
+fn rect_frame_baseline_timing() {
+    const TARGET: Size = Size::new(1920.0, 1080.0);
+    const ROUNDS: usize = 100;
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer() else { return };
+    println!("adapter: {}", r.adapter_name());
+    r.set_profile_level(ProfileLevel::Timings);
+    let scenes = [
+        ("rects", 1, thousand_rects(false)),
+        ("clipped", 1000, thousand_rects(true)),
+    ];
+    let mut times = [Vec::new(), Vec::new()];
+    // Mười vòng đầu là khởi động.
+    for round in 0..ROUNDS + 10 {
+        let order = if round % 2 == 0 {
+            [0, 1, 1, 0]
+        } else {
+            [1, 0, 0, 1]
+        };
+        for scene in order {
+            let (name, batches, list) = &scenes[scene];
+            r.render(list, TARGET, 1.0, Color::BLACK, None).unwrap();
+            let stats = r.last_frame_stats();
+            assert_eq!(stats.batches, *batches, "{name}");
+            let encode = stats.encode_ns.expect("mức Timings đo encode");
+            let upload = stats.upload_ns.expect("mức Timings đo upload");
+            if round >= 10 {
+                times[scene].push(encode + upload);
+            }
+        }
+    }
+    for ((name, batches, _), times) in scenes.iter().zip(&mut times) {
+        times.sort_unstable();
+        let at = |p: usize| times[(times.len() - 1) * p / 100] as f64 / 1e3;
+        println!(
+            "rect_frame_baseline_timing {name}: batches {batches} p50 {:.1} us p95 {:.1} us ({} samples)",
+            at(50),
+            at(95),
+            times.len()
+        );
+    }
 }
