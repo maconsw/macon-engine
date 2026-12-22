@@ -252,7 +252,8 @@ impl<A: App> Runner<A> {
                 f64::from(self.config.size.height),
             ));
         let custom = self.config.frame == WindowFrame::Custom;
-        let attributes = attributes.with_decorations(!custom);
+        // Tạo ẩn, chỉ hiện sau khung đầu tiên (issue #252: tránh cửa sổ trắng lúc khởi tạo GPU).
+        let attributes = attributes.with_decorations(!custom).with_visible(false);
         #[cfg(windows)]
         let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows;
@@ -549,6 +550,17 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     },
                     |runner| runner.drain_proxy(event_loop),
                 );
+                // Windows không gửi WM_PAINT cho cửa sổ ẩn: tự vẽ khung đầu rồi mới hiện. Hiện cả khi
+                // khung đó lỗi hoặc app không vẽ gì, để cửa sổ không bao giờ ẩn mãi.
+                if !event_loop.exiting() {
+                    self.dispatch(event_loop, PlatformEvent::RedrawRequested);
+                }
+                if let Some(gfx) = self.state.as_ref()
+                    && !event_loop.exiting()
+                {
+                    gfx.window.set_visible(true);
+                    gfx.window.request_redraw();
+                }
             }
             Err(e) => {
                 self.error = Some(e);
