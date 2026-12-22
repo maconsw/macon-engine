@@ -82,6 +82,9 @@ Các ô ngoài bảng:
 - **G-4:** bộ vẽ tạo trong `event` dùng sổ riêng mà `OffscreenRenderer::new` đã gắn sẵn; ngay sau khi `event` trả về và
   trước mọi việc khác, driver gọi `attach_memory(&self.memory)`. `draw_frame` và service dùng chung một hàm dựng.
   Lỗi gắn sổ làm `run` trả `Err`, như hôm nay.
+- Bất biến: **H1** headless chỉ tạo bộ vẽ ở lời gọi tạo hoặc ở khung đầu, lỗi trả qua chính lời gọi, lần sau được thử lại.
+  **H2** sau khi `event` trả về, sổ `Context::memory` của runner thấy mọi cache của bộ vẽ lười. **A1** `Context` giữ nguyên
+  các auto trait nó có ở `main`.
 - **Khoá GPU:** cửa sổ không lấy `lock_gpu`, như `Renderer::render` hôm nay. Offscreen và headless lấy khoá trong từng
   phương thức, như hiện có. Xem câu hỏi Q1.
 
@@ -186,6 +189,9 @@ Test tích hợp công khai nằm ở `crates/macon-engine/tests/texture_context
 <!-- gen:tests-t3 -->
 <!-- /gen -->
 
+Tiêu chí V của ADR 0013 ở WP này: V7, V8, V9, V10, V15 trọn; V16 phần trạng thái, revision, damage; V13 chạy lại. V1–V6 đã có ở
+WP-T1/T2, chỉ chạy lại. V11, V12, V14 và phần pixel của V16 ở WP-IMG.
+
 **V13:** mọi golden hiện có không đổi. Lệnh: các tệp golden trong `GPU_TESTS` với `MACON_REQUIRE_GPU=1`, không đặt
 `MACON_UPDATE_GOLDEN`, và `git status` sạch sau khi chạy. Chạy ở t3h, sau commit mã cuối.
 
@@ -206,8 +212,8 @@ P1, P2, P5, P6 và mức 64 ms của P7 là số đề xuất của kế hoạch
 | P2 | Thời gian thêm của tạo rồi huỷ ảnh 1×1 qua `Context` so với gọi thẳng `OffscreenRenderer` | p50 ≤ +1 µs | `texture_call_overhead_timing` | home1, lavapipe |
 | P3 | Tạo ảnh 1024² qua `Context`, cột "lời gọi" | có alpha p95 ≤ 4 ms; đục p95 ≤ 2 ms (ADR 0013 6.2) | `offscreen_texture_upload_timing` mở rộng | home1, lavapipe |
 | P4 | Khung không dùng texture | p95 ≤ +5% | ví dụ `frame_report` | home1, lavapipe |
-| P5 | Phân giải và lấy N báo cáo | tỉ lệ 100k/10k ≤ 14 | bench cạnh `offscreen_texture_mass_destroy_timing` | home1, CPU |
-| P6 | Rút tiến độ khi có byte chờ | p95 ≤ 50 µs | như trên | home1, lavapipe |
+| P5 | Phân giải và lấy N báo cáo | tỉ lệ 100k/10k ≤ 14 | `texture_report_cost_timing` | home1, CPU |
+| P6 | Rút tiến độ khi có byte chờ | p95 ≤ 50 µs | `texture_progress_poll_timing` | home1, lavapipe |
 | P7 | Luồng UI bị chặn trong `create_texture` ở cửa sổ (R-4, X-M) | 1024² như P3; 4096² có alpha p95 ≤ 64 ms | ví dụ `texture_window`, chế độ đo | RTX 5060, người ngồi máy (#116) |
 
 P7 không chặn merge nhưng chặn việc tuyên bố đạt trên GPU thật.
@@ -257,7 +263,7 @@ mất sự kiện. Các trường `textures`, `texture_bytes` chỉ có từ WP-
 - Lời gọi tạo ảnh lớn chặn luồng UI (nhân alpha, chờ error scope). P7 đo; tài liệu khuyên giải mã ở luồng nền.
 - Trên Windows, vòng lặp kéo giãn cửa sổ có thể hoãn `about_to_wait`: sự kiện texture tới muộn, không mất.
 - Thêm `dyn` vào `Context` có thể làm mất `Send` hoặc tính hiệp biến của kiểu công khai này. t3a kiểm, test
-  `context_keeps_its_auto_traits` giữ.
+  `context_keeps_its_auto_traits` giữ (A1).
 
 ## 12. Câu hỏi cho chủ dự án
 

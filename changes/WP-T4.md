@@ -58,7 +58,7 @@ Bất biến:
 
 | Mã | Đo gì | Ngưỡng | Đo bằng | Máy |
 |---|---|---|---|---|
-| P8 | Thời gian thêm của một lần `resource_stats` với 10.000 texture sống so với 0 | p50 ≤ +100 ns (đề xuất) | bench cạnh P1 | home1, lavapipe |
+| P8 | Thời gian thêm của một lần `resource_stats` với 10.000 texture sống so với 0 | p50 ≤ +100 ns (đề xuất) | `resource_stats_cost_timing` | home1, lavapipe |
 | P4 | Khung không dùng texture, như `changes/WP-T3.md` | p95 ≤ +5% | `frame_report` | home1, lavapipe |
 
 `ResourceLedger::snapshot` có một phép cộng theo số phiếu chưa nộp. Kho nộp phiếu ngay khi huỷ nên số đó nhiều nhất là

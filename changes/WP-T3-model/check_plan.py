@@ -1,7 +1,7 @@
 # Bảng của changes/WP-T3.md và changes/WP-T4.md: sinh từ dữ liệu dưới đây và từ model.py, rồi kiểm thứ tự bước.
-# Chạy từ gốc repo: python3 -I -X utf8 changes/WP-T3-model/check_plan.py [--write]
+# Chạy từ gốc repo: python3 -I -X utf8 changes/WP-T3-model/check_plan.py [--write | --static]
 #   không cờ: mọi khối sinh trong hai tài liệu phải trùng từng dòng, mọi luật ở `problems` và `sources` phải đúng;
-#   --write: ghi lại các khối sinh.
+#   --write: ghi lại các khối sinh; --static: chỉ kiểm luật và nguồn, không chạy mô hình.
 import os
 import re
 import sys
@@ -63,10 +63,12 @@ TESTS = {
     'settling_without_a_frame_keeps_damage': ('t3b', CPU, [], '`Textures::take_damage`', 'V16, D1'),
     'damage_stays_bounded_without_frames': ('t3b', CPU, [], '`Textures::damage_len`', 'D2'),
     'offscreen_render_queues_reports': ('t3b', GPU, [], '`Gpu::next_texture_report`', 'V15'),
+    'texture_report_cost_timing': ('t3b', BENCH, [], '`Textures::next_report`', 'P5'),
     'release_needs_a_submit_after_the_destroy': ('t3c', CPU, [], '`TextureStore::note_submit`', 'B1'),
     'late_progress_of_a_lost_device_is_ignored': ('t3c', CPU, [], '`TextureStore::drain_progress`', 'B1'),
     'window_gpu_returns_texture_bytes_without_waiting': ('t3c', GPU, [], '`window_gpu`, `Gpu::submit_frame`', 'B2'),
     'create_polls_before_it_waits': ('t3c', GPU, [], '`TextureStore::idle_count`', 'B2'),
+    'texture_progress_poll_timing': ('t3c', BENCH, [], '`TextureStore::drain_progress`', 'P6'),
     'offscreen_texture_status_follows_the_contract': ('t3d', GPU, [OFF + 'texture_status'], '', 'V15'),
     'offscreen_flush_reports_each_transition_once': (
         't3d', GPU, [OFF + 'flush_resources', OFF + 'texture_status'], '', 'V15, E1'),
@@ -75,7 +77,7 @@ TESTS = {
     'offscreen_blocking_create_failure_frees_the_slot': ('t3d', GPU, [OFF + 'create_texture_blocking'], '', 'V15'),
     'offscreen_flush_after_device_loss': ('t3d', GPU, [OFF + 'flush_resources'], '', 'V15, L1'),
     'context_without_renderer_refuses_every_texture_call': ('t3e', CPU, [], SERVICE, 'V9'),
-    'context_keeps_its_auto_traits': ('t3e', 'biên dịch', [], '`Context`', 'S1'),
+    'context_keeps_its_auto_traits': ('t3e', 'biên dịch', [], '`Context`', 'A1'),
     'texture_call_matrix_matches_the_contract': ('t3e', GPU, [], SERVICE, 'V15, V16'),
     'headless_first_resource_call_creates_the_renderer': ('t3e', GPU, [], SERVICE, 'V8, H1'),
     'headless_queries_do_not_create_the_renderer': ('t3e', CPU, [], SERVICE, 'V8, H1'),
@@ -100,9 +102,11 @@ TESTS = {
                                          'V7a, V7b, V7c, V7d'),
     'public_create_in_the_first_event_before_any_frame': ('t3g', GPU, [CTX + 'create_texture'], '', 'V8'),
     'examples/texture_window.rs': ('t3g', 'cửa sổ thật, người xem', CTX_ITEMS + [EVENT], '', 'V10'),
-    'texture_fields_follow_the_life_cycle': ('t4a', GPU, STATS_A, '', 'Q11'),
-    'texture_fields_never_overlap': ('t4a', GPU, STATS_A, '', 'Q11'),
-    'gpu_layer_bytes_sums_what_the_pool_keeps': ('t4b', GPU, ['ResourceStats::gpu_layer_bytes'], '', '4.2'),
+    'texture_fields_follow_the_life_cycle': ('t4a', GPU, STATS_A, '', 'QĐ-11, S3'),
+    'texture_fields_never_overlap': ('t4a', GPU, STATS_A, '', 'QĐ-11, S1, S2'),
+    'stats_snapshot_is_taken_before_the_event': ('t4a', GPU, STATS_A, '', 'S5'),
+    'resource_stats_cost_timing': ('t4a', BENCH, STATS_A, '', 'P8, S5'),
+    'gpu_layer_bytes_sums_what_the_pool_keeps': ('t4b', GPU, ['ResourceStats::gpu_layer_bytes'], '', '4.2, S4'),
     'transient_peak_equals_the_last_frame_stats': ('t4b', GPU, ['ResourceStats::transient_peak_bytes'], '', '4.2'),
 }
 for _k in OFF_ITEMS:
@@ -122,7 +126,8 @@ EXISTING = {
     'headless_context_reports_real_resource_stats_after_the_first_frame': ('t3e', 'ảnh chụp đầu sự kiện'),
     'fixed_scene_stats_are_pinned': ('t4a', 'trường cũ giữ giá trị'),
 }
-REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'Q11', '4.2', 'P1', 'P2']
+REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11', '4.2', 'P1', 'P2', 'P5', 'P6', 'P8',
+            'A1', 'B1', 'B2', 'D1', 'D2', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'S1', 'S2', 'S3', 'S4', 'S5']
 
 MATRIX_TEST = 'texture_call_matrix_matches_the_contract'
 CELL_TEST = {('N', None): 'context_without_renderer_refuses_every_texture_call',
@@ -290,6 +295,10 @@ def self_test():
 def main():
     write, bad, built = '--write' in sys.argv, problems(ITEMS, TESTS), {}
     self_test()
+    if '--static' in sys.argv:
+        bad += sources()
+        print('\n'.join(bad) or 'check_plan --static: OK')
+        sys.exit(1 if bad else 0)
     for doc in DOCS:
         text = read(doc)
 

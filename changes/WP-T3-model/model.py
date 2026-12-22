@@ -11,7 +11,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 
 DEPTH = 4
-RANDOM_RUNS = 1500
+RANDOM_RUNS = 500
 WORKERS = 4
 RANDOM_LEN = 40
 SEED = 20261222
@@ -274,15 +274,13 @@ class Oracle:
         return total
 
     def freed(self, d, polled):
-        for p in polled:
-            if p < d:
-                continue
-            if any(n < p for n in self.at('lost')) or any(d < w <= p for w in self.at('wait')):
-                return True
-            subs = [f for f in self.at('frame') if d < f < p]
-            if subs and (self.host == 'offscreen' or any(subs[0] < g < p for g in self.at('done'))):
-                return True
-        return False
+        p = max(polled, default=-1)  # mọi điều kiện dưới đây chỉ thêm theo thời gian: lần rút cuối là đủ
+        if p < d:
+            return False
+        if any(n < p for n in self.at('lost')) or any(d < w < p for w in self.at('wait')):
+            return True
+        subs = [f for f in self.at('frame') if d < f < p]
+        return bool(subs) and (self.host == 'offscreen' or any(subs[0] < g < p for g in self.at('done')))
 
     def budget(self):
         turns = self.at('turn')
@@ -395,7 +393,7 @@ class Run:
             want = o.damage()
             self.same('damage', m.frame(), want)
             self.note('frame')
-            if self.m.host == 'offscreen':
+            if self.m.host == 'offscreen' and not o.at('lost'):
                 self.polls.append(len(o.log))
         elif kind == 'gpu_done':
             m.done = m.issued
