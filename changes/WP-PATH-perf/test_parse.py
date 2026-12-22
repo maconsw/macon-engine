@@ -122,13 +122,14 @@ SHA_B = "b" * 39 + "2"
 SHA_T = "c" * 39 + "3"
 KIT_HASH = kit_hash()
 FR_HASH = "e" * 63 + "5"
+IN_HASH = "f" * 63 + "6"
 OTHER_KIT = "1" * 64
 
 
 def meta_line(mode="abba", config="Off", rounds=24, over=None):
     """Dòng `KIT_META` của run.sh; `over` (dict) ghi đè trường (giá trị `None` ⇒ bỏ trường đó)."""
-    fields = {"meta": 1, "mode": mode, "config": config, "a": SHA_A, "b": "-" if mode == "path" else SHA_B,
-              "tools": SHA_T, "kit": KIT_HASH, "fr": FR_HASH, "rounds": rounds}
+    fields = {"meta": 2, "mode": mode, "config": config, "a": SHA_A, "b": "-" if mode == "path" else SHA_B,
+              "tools": SHA_T, "kit": KIT_HASH, "fr": FR_HASH, "inputs": IN_HASH, "rounds": rounds}
     fields.update(over or {})
     return "KIT_META " + " ".join(f"{k}={v}" for k, v in fields.items() if v is not None)
 
@@ -2740,7 +2741,8 @@ class MetadataTest(unittest.TestCase):
 
     def test_two_runs_must_share_the_metadata(self):
         # `kit` khác kit của parser bị [meta.kit] trước (b9 fix6); cho phép kit khác thì vẫn phải cùng kit giữa hai lượt.
-        other = {"a": "e" * 40, "b": "f" * 40, "tools": "0" * 40, "kit": OTHER_KIT, "fr": "2" * 64}
+        other = {"a": "e" * 40, "b": "f" * 40, "tools": "0" * 40, "kit": OTHER_KIT, "fr": "2" * 64,
+                 "inputs": "3" * 64}
         for field, value in other.items():
             with self.subTest(field=field):
                 extra = ["--allow-kit-mismatch"] if field == "kit" else []
@@ -2773,9 +2775,10 @@ class MetadataTest(unittest.TestCase):
         k_snap = next(k for k, line in enumerate(abba) if line.startswith("== round 0 start"))
         head = abba[1]
         rows = lambda lines: [self.w(lines), "--rounds", "8"]  # noqa: E731
-        bad_values = {"meta": ["2", "", "01"], "mode": ["ABBA", "x", ""], "config": ["off", "AUTO", ""],
+        bad_values = {"meta": ["1", "", "02"], "mode": ["ABBA", "x", ""], "config": ["off", "AUTO", ""],
                       "a": ["a" * 39, "A" * 40, "g" * 40, "-", ""], "b": ["b" * 41, "B" * 40, ""],
                       "tools": ["c" * 39, "-"], "kit": ["d" * 40, "D" * 64, "-"], "fr": ["e" * 63, "E" * 64, "-", ""],
+                      "inputs": ["f" * 63, "F" * 64, "-", ""],
                       "rounds": ["08", "0", "-1", "8.0", ""]}
         return {
             "meta.missing": [rows(self.abba(meta=None))],
@@ -2784,7 +2787,7 @@ class MetadataTest(unittest.TestCase):
                            rows(abba[:1] + abba[2:k_snap] + [head] + abba[k_snap:]),
                            rows(abba[:1] + abba[2:] + [head]),
                            rows(abba[:1] + ["KIT_META"] + abba[2:]),
-                           rows(abba[:1] + ["KIT_METAX meta=1"] + abba[2:]),
+                           rows(abba[:1] + ["KIT_METAX meta=2"] + abba[2:]),
                            rows(abba[:1] + [head, head] + abba[2:])],
             "meta.fields": ([rows(self.abba(meta={f: v})) for f, vs in bad_values.items() for v in vs]
                             + [rows(self.abba(meta={f: None})) for f in parse.META_FIELDS]
@@ -3154,16 +3157,18 @@ class RunShTest(unittest.TestCase):
         for mode, config, commits, b in (("abba", "Auto", "ABBA", SHA_B), ("gauge", "Off", "ABBA", SHA_B),
                                           ("path", "path", "PATHC", "-")):
             with self.subTest(mode=mode):
-                out = self.sh(conv + f'kit_meta {mode} {config} "$(c "${commits}")" . 7 "$(c "$FR")"', env=env)
-                self.assertEqual(out, f"KIT_META meta=1 mode={mode} config={config} a={SHA_A} b={b} tools={SHA_T} "
-                                      f"kit={KIT_HASH} fr={fr_hash} rounds=7\n")
+                out = self.sh(conv + f'kit_meta {mode} {config} "$(c "${commits}")" . 7 "$(c "$FR")" {IN_HASH}', env=env)
+                self.assertEqual(out, f"KIT_META meta=2 mode={mode} config={config} a={SHA_A} b={b} tools={SHA_T} "
+                                      f"kit={KIT_HASH} fr={fr_hash} inputs={IN_HASH} rounds=7\n")
                 p = write(folder.name, "meta.log", [out.strip()])
                 # b9 fix6: parser nhận dòng vì `kit` là kit của chính nó (cùng thư mục kit).
                 meta = parse.check_meta(p, mode, parse.META_MODES[mode], 7)
                 self.assertEqual((meta["kit"], meta["fr"]), (KIT_HASH, fr_hash))
         # Thiếu tệp kit, thiếu SHA hay thiếu frame_report.rs: trả 1, không in dòng nào ra stdout.
-        for args in ('"$(c "$ABBA")" /no/such/kit 7 "$(c "$FR")"', '/dev/null . 7 "$(c "$FR")"',
-                     '"$(c "$ABBA")" . 7 /no/such/frame_report.rs', '"$(c "$ABBA")" . 7'):
+        for args in ('"$(c "$ABBA")" /no/such/kit 7 "$(c "$FR")" ' + IN_HASH,
+                     '/dev/null . 7 "$(c "$FR")" ' + IN_HASH, '"$(c "$ABBA")" . 7 "$(c "$FR")"',
+                     '"$(c "$ABBA")" . 7 "$(c "$FR")" ' + IN_HASH[1:],
+                     '"$(c "$ABBA")" . 7 /no/such/frame_report.rs ' + IN_HASH, '"$(c "$ABBA")" . 7'):
             with self.subTest(args=args):
                 out = self.sh(conv + f'kit_meta abba Off {args} || echo rc=$?', env=env)
                 self.assertEqual(out, "rc=1\n")
@@ -3190,12 +3195,12 @@ class RunShTest(unittest.TestCase):
                  ("path", f"A  {SHA_A}\nB  {SHA_B}\ntools {SHA_T}\n", "7")]
         for mode, text, rounds in cases:
             with self.subTest(mode=mode, rounds=rounds, commits=text.splitlines()[0][:12]):
-                out = self.sh(conv + f'kit_meta {mode} Off "$(c "$CM")" . "$R" ./run.sh || echo rc=$?',
+                out = self.sh(conv + f'kit_meta {mode} Off "$(c "$CM")" . "$R" ./run.sh {IN_HASH} || echo rc=$?',
                               env={"CM": commits(text), "R": rounds})
                 self.assertEqual(out, "rc=1\n")
         # Đối chứng: cùng tệp commits hợp lệ ⇒ một dòng KIT_META.
-        out = self.sh(conv + 'kit_meta abba Off "$(c "$CM")" . 7 ./run.sh', env={"CM": commits(good)})
-        self.assertTrue(out.startswith("KIT_META meta=1 mode=abba"), out)
+        out = self.sh(conv + f'kit_meta abba Off "$(c "$CM")" . 7 ./run.sh {IN_HASH}', env={"CM": commits(good)})
+        self.assertTrue(out.startswith("KIT_META meta=2 mode=abba"), out)
         # sha256sum lỗi (không đọc được tệp): bản cũ in `kit=` của nội dung rỗng với mã 0.
         stub = os.path.join(folder.name, "bin")
         os.mkdir(stub)
@@ -3203,7 +3208,7 @@ class RunShTest(unittest.TestCase):
             f.write("#!/bin/sh\necho 'sha256sum: -: Input/output error' >&2\nexit 1\n")
         os.chmod(os.path.join(stub, "sha256sum"), 0o755)
         out = self.sh(conv + 'export PATH="$(c "$STUB"):$PATH"; kit_meta abba Off "$(c "$CM")" . 7 ./run.sh '
-                      '|| echo rc=$?',
+                      + IN_HASH + ' || echo rc=$?',
                       env={"CM": commits(good), "STUB": stub})
         self.assertEqual(out, "rc=1\n")
 
@@ -3221,7 +3226,7 @@ class RunShTest(unittest.TestCase):
         cm = os.path.join(folder.name, "commits")
         with open(cm, "w", encoding="utf-8", newline="\n") as f:
             f.write(f"A  {SHA_A}\nB  {SHA_B}\ntools {SHA_T}\n")
-        out = self.sh('kit_meta abba Off "$CM" "$KIT" 7 "$KIT/run.sh" || echo rc=$?', env={"CM": cm, "KIT": folder.name})
+        out = self.sh(f'kit_meta abba Off "$CM" "$KIT" 7 "$KIT/run.sh" {IN_HASH} || echo rc=$?', env={"CM": cm, "KIT": folder.name})
         self.assertEqual(out, "rc=1\n")
 
     @unittest.skipUnless(BASH, "cần bash")
@@ -3286,14 +3291,22 @@ class RunShTest(unittest.TestCase):
         text = self.read()
         body = text[text.index("set -euo pipefail"):]
         self.assertEqual(re.findall(r'[^>]> "\$tmp/bench\.log"', body), [' > "$tmp/bench.log"'])
-        meta = body.index('meta=$(kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr") \\\n'
-                          '  || { echo "KIT_META_FAILED"; exit 3; }')
-        self.assertLess(body.index("fr=crates/macon-engine/examples/frame_report.rs"), meta)
+        call = 'kit_meta "$MODE" "$CONFIG" .bench/commits changes/WP-PATH-perf "$ROUNDS" "$fr" '
+        # b9 fix8: gọi hai lần: trước khi dựng chỉ để kiểm, sau khi dựng với băm đầu vào thật.
+        self.assertEqual(body.count(call), 2)
+        check, meta = body.index(call), body.index("meta=$(" + call)
+        self.assertEqual(body.count('{ echo "KIT_META_FAILED"; exit 3; }'), 2)
+        build = body.index("cargo build --release")
+        self.assertLess(check, body.index('"$inputs" verify .'))
+        self.assertLess(body.index('"$inputs" verify .'), build)
+        self.assertLess(body.rindex("cargo build --release"), body.index('"$inputs" collect .'))
+        self.assertLess(body.index('"$inputs" collect .'), meta)
+        self.assertLess(body.index("fr=crates/macon-engine/examples/frame_report.rs"), check)
         first = body.index('echo "$meta" > "$tmp/bench.log"')
         appends = [m.start() for m in re.finditer(r'>> "\$tmp/bench\.log"', body)]
         self.assertLess(meta, first)
         self.assertLess(first, min(appends))
-        self.assertLess(body.index('case "$MODE/$CONFIG" in'), meta)
+        self.assertLess(body.index('case "$MODE/$CONFIG" in'), check)
         # run.sh không bao giờ đọc lượt của chính nó như log lịch sử (chỉ chú thích nhắc tới cờ).
         self.assertEqual(re.findall(r"(?m)^[^#\n]*--legacy-log.*$", text), [])
 
@@ -3486,7 +3499,7 @@ class RunShTest(unittest.TestCase):
         self.assertIn("black_box(prepared.sweep_activity(black_box(tolerance)))", acount)
 
     def test_kit_has_no_absolute_paths_or_addresses(self):
-        for name in ("run.sh", "prepare.sh", "parse.py", "probe_tess.rs", "probe_frame.rs"):
+        for name in ("run.sh", "prepare.sh", "parse.py", "inputs.py", "probe_tess.rs", "probe_frame.rs"):
             text = self.read(name)
             self.assertNotRegex(text, r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", name)
             self.assertNotRegex(text, r"(/home/|/d/maconsw|[A-Z]:[\\/])", name)

@@ -392,8 +392,9 @@ def load_rows(loads):
 # b9 fix6 (mục 5 của QC pathb9-fix5): thêm khoá `fr` (SHA-256 của frame_report.rs, 64 chữ số hex thường), và `kit` phải
 # bằng băm kit của chính parser được kiểm (`PARSER_KIT`, mô hình tự tính từ các tệp cạnh parser theo `KIT_FILES` của
 # run.sh: SHA-256 của các dòng `<tên> <SHA-256 của tệp>`).
+# b9 fix8: meta = 2, thêm khoá `inputs` (băm mọi đầu vào thật, 64 chữ số hex thường).
 
-META_KEYS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "rounds"]
+META_KEYS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "inputs", "rounds"]
 META_OF_MODE = {"--verdict": ("abba", "Off"), "--verdict-one": ("abba", "Auto"), "--gauge": ("gauge", "Off"),
                 "--path": ("path", "path"), "--path-verdict": ("path", "path")}
 HEX = "0123456789abcdef"
@@ -424,9 +425,9 @@ def hexs(rng, n):
 
 def gen_meta(rng, mode, rounds):
     kind, config = META_OF_MODE[mode]
-    return [["meta", "1"], ["mode", kind], ["config", config], ["a", hexs(rng, 40)],
+    return [["meta", "2"], ["mode", kind], ["config", config], ["a", hexs(rng, 40)],
             ["b", "-" if kind == "path" else hexs(rng, 40)], ["tools", hexs(rng, 40)], ["kit", PARSER_KIT or "0" * 64],
-            ["fr", hexs(rng, 64)], ["rounds", str(rounds)]]
+            ["fr", hexs(rng, 64)], ["inputs", hexs(rng, 64)], ["rounds", str(rounds)]]
 
 
 def with_meta(mode, runs, rounds, rng):
@@ -454,8 +455,9 @@ def model_meta(run, mode, rounds):
     m = dict(pairs)
     kind, config = META_OF_MODE[mode]
     hex_ok = lambda t, n: len(t) == n and all(c in HEX for c in t)  # noqa: E731
-    ok = (m["meta"] == "1" and m["mode"] == kind and m["config"] == config and hex_ok(m["a"], 40)
-          and hex_ok(m["tools"], 40) and m["kit"] == PARSER_KIT and hex_ok(m["fr"], 64) and m["rounds"] == str(rounds))
+    ok = (m["meta"] == "2" and m["mode"] == kind and m["config"] == config and hex_ok(m["a"], 40)
+          and hex_ok(m["tools"], 40) and m["kit"] == PARSER_KIT and hex_ok(m["fr"], 64) and hex_ok(m["inputs"], 64)
+          and m["rounds"] == str(rounds))
     ok = ok and (m["b"] == "-" if kind == "path" else hex_ok(m["b"], 40) and m["b"] != m["a"])
     if not ok:
         raise Reject("meta")
@@ -1868,10 +1870,10 @@ def meta_values(rng, key, old, pairs):
     """Giá trị thay cho một khoá KIT_META: biên chung (`TOKENS`), giá trị hợp lệ khác (mode, cấu hình, SHA, kit khác; SHA
     của khoá kia), dạng gần đúng (chữ hoa, thiếu/thừa một chữ số, số vòng ±1, số 0 đứng đầu)."""
     m = dict((k, v) for k, v in pairs if k in META_KEYS)
-    near = {"meta": ["2", "01", "0"], "mode": ["abba", "gauge", "path", "ABBA"],
+    near = {"meta": ["1", "02", "0"], "mode": ["abba", "gauge", "path", "ABBA"],
             "config": ["Off", "Auto", "path", "off", "auto"],
             "kit": [hexs(rng, 64), hexs(rng, 40), old.upper(), old[:-1], old + "0"]}
-    if key == "fr":
+    if key in ("fr", "inputs"):
         near[key] = [hexs(rng, 64), hexs(rng, 40), old.upper(), old[:-1], old + "0", m.get("kit", "-")]
     if key in ("a", "b", "tools"):
         near[key] = [hexs(rng, 40), old.upper(), old[:-1], old + "0", "-"] + [m[k] for k in ("a", "b", "tools") if k in m]

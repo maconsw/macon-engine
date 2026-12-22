@@ -21,8 +21,8 @@ Dùng:
   fix1) chỉ đi cùng `--legacy-log`.
 
 Metadata của lượt đo (b9 fix5, mục chặn 2 của Codex): run.sh ghi ở đầu log bench đúng một dòng máy đọc
-`KIT_META meta=1 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
-kit=<băm kit> fr=<SHA-256 của frame_report.rs> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒ PARSE_ERROR, không kết
+`KIT_META meta=2 mode=<abba|gauge|path> config=<Off|Auto|path> a=<SHA A> b=<SHA B hay -> tools=<SHA công cụ>
+kit=<băm kit> fr=<SHA-256 của frame_report.rs> inputs=<băm đầu vào> rounds=<N>`. Mọi chế độ đòi dòng này (thiếu ⇒ PARSE_ERROR, không kết
 luận) và kiểm: mode đúng chế độ, cấu hình đúng kết luận (`--verdict`: `Off`; `--verdict-one`: `Auto`; `--gauge`: `Off`;
 `path`: `path`), cặp SHA, `rounds` = `--rounds`; hai lượt của một kết luận phải cùng mọi trường (cùng cấu hình, cùng cặp
 SHA, cùng kit, cùng frame_report.rs). Tiêu đề báo cáo lấy cấu hình và SHA từ metadata. Bảng luật: `META_RULES`.
@@ -652,8 +652,8 @@ META_RULES = {
                     "--legacy-log, kết quả không dùng nghiệm thu",
     "meta.lines": "đúng một dòng KIT_META, đứng trước mọi dòng cấu trúc (OTHERS_*, CLK_TCK, spinners, ảnh chụp, đầu lần "
                   "chạy hay phần)",
-    "meta.fields": "đúng tập trường meta, mode, config, a, b, tools, kit, fr, rounds, mỗi trường một lần, đúng miền (meta "
-                   "= 1; SHA 40 chữ số hex thường; kit, fr 64 chữ số hex thường; rounds nguyên dương viết chuẩn)",
+    "meta.fields": "đúng tập trường meta, mode, config, a, b, tools, kit, fr, inputs, rounds, mỗi trường một lần, đúng miền "
+                   "(meta = 2, từ b9 fix8; SHA 40 chữ số hex thường; kit, fr, inputs 64 chữ số hex thường; rounds nguyên dương viết chuẩn)",
     "meta.mode": "mode của log = chế độ của parser (abba: báo cáo, --verdict, --verdict-one; gauge; path)",
     "meta.config": "cấu hình hợp với mode và với kết luận: --verdict Off, --verdict-one Auto, --gauge Off, path path",
     "meta.commits": "abba, gauge: b là SHA và a ≠ b; path: b = -",
@@ -661,12 +661,14 @@ META_RULES = {
     "meta.kit": "kit của log = kit của chính parser này (băm `KIT_FILES` cạnh parse.py, như `kit_meta` của run.sh); khác "
                 "⇒ từ chối; --allow-kit-mismatch chỉ đọc để đối chiếu (cảnh báo, EVIDENCE=kit-mismatch, dòng máy đọc "
                 "`KIT-MISMATCH ` không có `=`, mã 5/6, không bao giờ 0)",
-    "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, frame_report.rs, số vòng",
+    "meta.same": "hai lượt của một kết luận cùng mọi trường: cấu hình, cặp SHA, công cụ, kit, frame_report.rs, đầu vào "
+                 "thật của nhị phân (inputs), số vòng",
     "meta.legacy": "--legacy-log chỉ cho log KHÔNG có KIT_META",
 }
-META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "rounds"]
+META_FIELDS = ["meta", "mode", "config", "a", "b", "tools", "kit", "fr", "inputs", "rounds"]
 # Tệp của kit tính vào băm kit, đúng thứ tự `KIT_FILES` của run.sh (test_parse.py so hai danh sách).
-KIT_FILES = ["parse.py", "prepare.sh", "probe_frame.rs", "probe_tess.rs", "run.sh", "test_parse.py", "test_property.py"]
+KIT_FILES = ["inputs.py", "parse.py", "prepare.sh", "probe_frame.rs", "probe_tess.rs", "run.sh", "test_inputs.py",
+             "test_parse.py", "test_property.py"]
 META_MODES = {"abba": ("Off", "Auto"), "gauge": ("Off",), "path": ("path",)}
 SHA_HEX = re.compile(r"[0-9a-f]{40}")
 KIT_HEX = re.compile(r"[0-9a-f]{64}")
@@ -685,7 +687,7 @@ KIT_MISMATCH_EXIT = 5
 def _meta_value(name, text):
     """Miền của một trường KIT_META. Sai ⇒ `ValueError`."""
     if name == "meta":
-        ok = text == "1"
+        ok = text == "2"
     elif name == "mode":
         ok = text in META_MODES
     elif name == "config":
@@ -694,7 +696,7 @@ def _meta_value(name, text):
         ok = bool(SHA_HEX.fullmatch(text))
     elif name == "b":
         ok = text == "-" or bool(SHA_HEX.fullmatch(text))
-    elif name in ("kit", "fr"):
+    elif name in ("kit", "fr", "inputs"):
         ok = bool(KIT_HEX.fullmatch(text))
     else:  # rounds
         ok = bool(ROUNDS_TEXT.fullmatch(text))
@@ -816,7 +818,8 @@ def same_meta(paths, metas):
         if diff:
             parts = ", ".join(f"{k} {metas[0][k]} ≠ {meta[k]}" for k in diff)
             raise DataError(f"{path}:{meta['line']}: metadata khác lượt 1 ({paths[0]}): {parts}; hai lượt của một kết "
-                            f"luận phải cùng cấu hình, cùng cặp SHA, cùng kit [meta.same]")
+                            f"luận phải cùng cấu hình, cùng cặp SHA, cùng kit, cùng đầu vào (khác `inputs`: so các dòng KIT_INPUT "
+                            f"trong hai đầu ra của run.sh) [meta.same]")
 
 
 def meta_text(meta):
@@ -830,7 +833,7 @@ def meta_text(meta):
            f"(KHÁC kit của parser này `{own}`: cho qua vì --allow-kit-mismatch, KHÔNG phải kết luận của kit đã đo)")
     return (f"Metadata (`KIT_META`): MODE `{meta['mode']}`, cấu hình `{meta['config']}`, A `{meta['a']}`, B {b}, "
             f"công cụ `{meta['tools']}`, kit `{meta['kit']}` {kit}, frame_report.rs `{meta['fr']}`, "
-            f"{meta['rounds']} vòng.")
+            f"đầu vào `{meta['inputs']}`, {meta['rounds']} vòng.")
 
 
 def config_name(meta):
