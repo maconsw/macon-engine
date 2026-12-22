@@ -18,6 +18,7 @@ import contextlib
 import ctypes
 import io
 import os
+import platform
 import re
 import signal
 import subprocess
@@ -1621,13 +1622,16 @@ def run_checks(Rm, checks, tmp):
 
 def manual_tree_check():
     """Kiểm tay của PM trên Windows (tài liệu mục 7, bước 6): mọi kiểm của `TREE_CHECKS` với Job Object THẬT (ctypes)
-    và tiến trình thật. In `TREE_CHECK <tên> ok|<chỗ sai>` mỗi kiểm và `TREE_CHECK_ALL ok|failed`; trả mã thoát."""
+    và tiến trình thật. In `TREE_META` (băm kit, máy, giờ bắt đầu), `TREE_CHECK <tên> ok|<chỗ sai>` mỗi kiểm và
+    `TREE_CHECK_ALL ok|failed`; trả mã thoát. Đầu ra này là bằng chứng mà `parse.py --tree-check` đòi [tree.gate]."""
+    print(f"TREE_META kit={K.kit_hash()} platform={sys.platform} host={K.enc(platform.node())} "
+          f"os={K.enc(platform.platform())} python={K.enc(platform.python_version())} started={R.utc_now()}", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         results = run_checks(R, TREE_CHECKS, tmp)
     for name, problem in results:
         print(f"TREE_CHECK {name} {'ok' if problem is None else K.enc(problem)}", flush=True)
     bad = sum(problem is not None for _, problem in results)
-    print(f"TREE_CHECK_ALL {'ok' if bad == 0 else 'failed'} platform={sys.platform}", flush=True)
+    print(f"TREE_CHECK_ALL {'ok' if bad == 0 else 'failed'} platform={sys.platform} ended={R.utc_now()}", flush=True)
     return 0 if bad == 0 else 1
 
 
@@ -1666,6 +1670,9 @@ class JobLogicTest(unittest.TestCase):
             f"{kind}: điểm={s['points']} đơn={s['points']} cặp={s['pairs']} nền={','.join(s['background'])} "
             f"communicate: nền={','.join(s['comm_background'])} lượt={s['comm_runs']}"
             for kind, s in stats.items()), file=sys.stderr)
+
+    def test_check_names_match_the_parser_gate(self):
+        self.assertEqual([check.__name__ for check in TREE_CHECKS], K.TREE_CHECK_NAMES)
 
     def test_interrupt_at_every_gauge_line(self):
         with tempfile.TemporaryDirectory() as tmp:

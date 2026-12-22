@@ -32,6 +32,16 @@ GPU_SCENES = ["blank", "H1", "H2", "H3"]
 # Thước đo tải ngoài (`run.py gauge`): số tiến trình bận mỗi vòng, như `MODE=gauge` của kit Linux (WP-MSAA 7.3).
 GAUGE_SPINNERS = [0, 1, 2, 2, 1, 0]
 GAUGE_SECONDS = 10
+# Mọi kiểm của bước 6 (thu hồi cả cây trên Windows thật, tài liệu mục 7), theo thứ tự chạy của
+# `test_proctree.TREE_CHECKS` (test so hai danh sách). Parser đòi đủ các dòng này trước khi báo số của log thật [tree.gate].
+TREE_CHECK_NAMES = [
+    "check_job_is_ready_before_the_child_runs", "check_job_survivors_are_reported", "check_job_failures_refuse_to_run",
+    "check_fault_injection_job", "check_fault_injection_group", "check_count_respects_deadline", "check_close_is_retried",
+    "check_one_failing_tree_does_not_hide_the_others", "check_side_threads_end_with_the_tree",
+    "check_group_kill_needs_an_unreaped_root", "check_three_level_tree_is_reaped", "check_failed_stop_is_reported",
+    "check_partial_stop_is_reported", "check_normal_exit_reaps_leftovers", "check_timed_out_run", "check_build_timeout",
+    "check_interrupt_right_after_spawn", "check_breakaway_is_refused", "check_real_start_faults",
+    "check_real_communicate_faults", "check_gauge_interrupted_between_steps", "check_interrupt_at_every_gauge_line"]
 
 
 def schedule(r):

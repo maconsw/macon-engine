@@ -27,12 +27,14 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kitlib as K  # noqa: E402
 import parse as P  # noqa: E402
 import test_gpulock as TG  # noqa: E402
+import test_proctree as TT  # noqa: E402
 import test_property as TP  # noqa: E402
 
 TMP = None
@@ -123,7 +125,7 @@ RUSTC, CARGO = "rustc 1.0.0 (test)\nhost: x86_64-pc-windows-msvc", "cargo 1.0.0 
 # Đuôi dòng VERDICT của lượt đã `realify`: bằng chứng binary đo là của HEAD sạch (HEAD, tree, workload, tệp chạy,
 # toolchain).
 PROVENANCE = (rf" head=a{{40}} tree=c{{40}} workload=d{{64}} bin=[0-9a-f]{{64}} "
-              rf"toolchain={P.PV.toolchain_sha256(RUSTC, CARGO)}")
+              rf"toolchain={P.PV.toolchain_sha256(RUSTC, CARGO)} tree_check=[0-9a-f]{{64}}")
 
 
 def realify(data, **meta):
@@ -141,7 +143,8 @@ def real_gauge(measure):
     `measure` [gauge.pair]. Thước đo giả của driver chạy 0,2 s (`--seconds` chỉ đổi được ở `--fake`), nên không thật
     hoá được: parser đòi đúng 10 s ở thước đo thật [gauge.seconds]."""
     meta = lines_of(measure)[0]
-    return TP.gauge_text(get_field(meta, "host"), get_field(meta, "cpu_name"), int(get_field(meta, "ncpu")))
+    return TP.gauge_text(get_field(meta, "host"), get_field(meta, "cpu_name"), int(get_field(meta, "ncpu")),
+                         get_field(meta, "os"), get_field(meta, "python"))
 
 
 def find(lines, pred, nth=0):
@@ -163,7 +166,10 @@ def in_block(lines, r, mode, kind, pred, nth=0):
     return i + 1 + find(lines[i + 1:j], pred, nth)
 
 
-def parse_main(*args):
+def parse_main(*args, tree=True):
+    """`parse.main`; `tree`: kèm bằng chứng bước 6 đạt của đúng máy ghi trong log (`test_property.tree_args`)."""
+    if tree and args[0] in ("--run", "--gauge", "--verdict"):
+        args = (*args, *TP.tree_args(args[1]))
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
         code = P.main(["parse.py", *args])
@@ -430,6 +436,7 @@ MUTATIONS = {
     "gauge.pair": ("pair", lambda a, b, g: (a, b, m_meta(list(g), host="khac"))),
     "gauge.order": ("pair", m_gauge_during_run),
     "gauge.pass": ("pair", m_pair_gauge_failed),
+    "tree.gate": ("tree", lambda x: [y.replace("TREE_CHECK_ALL ok", "TREE_CHECK_ALL failed") for y in x]),
     # Chèn NGOÀI mọi khối stdout (ngay trước OTHERS_START): trong khối, dòng chữ tự do là đầu ra hợp lệ.
     "log.stray": ("P1", lambda x: m_insert(x, find(x, lambda y: y.startswith("OTHERS_START=")), "dòng lạ")),
     "log.schema": ("P1", lambda x: m_gpu(x, 0, "Off", "H1", paths="1 x=1")),
@@ -502,6 +509,120 @@ MUTATIONS = {
 }
 
 
+def tree_file(log, change=lambda lines: lines, name="tree-m.txt"):
+    """Tệp bằng chứng bước 6 của máy ghi trong `log`, các dòng qua `change`."""
+    with open(TP.tree_args(log)[1], encoding="utf-8") as f:
+        return write(name, join(change(f.read().splitlines())))
+
+
+class TreeGateTest(Base):
+    """Cổng chấp nhận [tree.gate] (mục CHẶN 3 của Codex pathb9rtx-r6b): không số nào của log thật được báo khi bước 6 chưa
+    đạt trên chính máy Windows đó, với đúng kit, TRƯỚC khi log bắt đầu."""
+
+    def setUp(self):
+        p1, p2, gauge = self.base()
+        self.p1, self.p2, self.g = write("tg-1.log", p1), write("tg-2.log", p2), write("tg-g.log", gauge)
+        self.modes = [("--run", self.p1), ("--gauge", self.g), ("--verdict", self.p1, self.p2, "--gauge", self.g)]
+
+    def refused(self, args, *evidence):
+        code, out = parse_main(*args, *evidence, tree=False)
+        self.expect_error(code, out, "tree.gate")
+        for word in ("GAUGE=", "RTX_DATA", "RTX_ROW", "| vòng |"):
+            self.assertNotIn(word, out)
+
+    def test_every_report_of_a_real_log_needs_the_evidence(self):
+        for args in self.modes:
+            with self.subTest(args[0]):
+                self.refused(args)
+                self.refused(args, "--tree-check", os.path.join(TMP, "khong-co.txt"))
+                code, out = parse_main(*args)
+                self.assertEqual(code, 0, out)
+
+    def test_bad_evidence_is_refused(self):
+        def edit(old, new):
+            def change(lines):
+                self.assertTrue(any(old in x for x in lines), old)
+                return [x.replace(old, new) for x in lines]
+            return change
+
+        name = K.TREE_CHECK_NAMES[10]
+        started = get_field(lines_of(self.base()[0])[0], "started")
+        cases = {
+            "platform": edit("platform=win32", "platform=linux"),
+            "kit khác": edit(f"kit={K.kit_hash()}", "kit=" + "0" * 64),
+            "một kiểm lỗi": edit(f"{name} ok", f"{name} con%20song"),
+            "thiếu một kiểm": lambda x: [y for y in x if name not in y],
+            "kiểm lặp": lambda x: [z for y in x for z in ([y, y] if name in y else [y])],
+            "tổng lỗi": edit("TREE_CHECK_ALL ok", "TREE_CHECK_ALL failed"),
+            "thiếu META": lambda x: x[1:],
+            "bị cắt": lambda x: x[:-3],
+            "thiếu LEFTOVER_ALL": lambda x: x[:-1],
+            "còn sót": edit("none mark=rtx-tree- left=0", "found mark=rtx-tree- left=1"),
+            "không rõ": edit("none mark=rtx-tree- left=0 unclear=0", "unknown mark=rtx-tree- left=0 unclear=2"),
+            "none nhưng còn mục không rõ": edit("unclear=0", "unclear=2"),
+            "dấu của bước 5": edit("mark=rtx-tree-", "mark=fake_frame_report.py"),
+            "dòng LEFTOVER thừa": lambda x: [*x, "LEFTOVER pid=1 cmd='x'"],
+            "hai lần chạy một tệp": lambda x: x + x,
+            "máy khác": lambda x: [re.sub(r" host=\S+", " host=khac", y) for y in x],
+            "Python khác": lambda x: [re.sub(r" python=\S+", " python=2.7", y) for y in x],
+            "bản Windows khác": lambda x: [re.sub(r" os=\S+", " os=khac", y) for y in x],
+            "giờ hỏng": lambda x: [re.sub(r" ended=\S+", " ended=x", y) for y in x],
+            "xong sau khi lượt bắt đầu": lambda x: [re.sub(r" ended=\S+", " ended=2099-01-01T00:00:00Z", y) for y in x],
+            "rỗng": lambda x: [],
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.refused(self.modes[0], "--tree-check", tree_file(self.p1, change))
+        with self.subTest("chạm lúc bắt đầu"):
+            touch = tree_file(self.p1, lambda x: [re.sub(r" ended=\S+", f" ended={started}", y) for y in x])
+            code, out = parse_main(*self.modes[0], "--tree-check", touch, tree=False)
+            self.assertEqual(code, 0, out)
+
+    def test_order_applies_to_the_gauge_of_a_pair(self):
+        # Bước 6 xong giữa thước đo và hai lượt đo: thước đo đã chạy khi cơ chế chưa được kiểm.
+        started = get_field(lines_of(self.base()[0])[0], "started")
+        late = tree_file(self.p1, lambda x: [re.sub(r" ended=\S+", f" ended={started}", y) for y in x])
+        self.refused(self.modes[2], "--tree-check", late)
+
+    def test_windows_redirection_formats(self):
+        # `>` của Git Bash: UTF-8, CRLF của Python được nhận; `>` của PowerShell 5 (UTF-16) không phải UTF-8 ⇒ từ chối.
+        with open(tree_file(self.p1), encoding="utf-8") as f:
+            text = f.read()
+        crlf = write("tree-crlf.txt", text.replace("\n", "\r\n").encode("utf-8"))
+        code, out = parse_main(*self.modes[0], "--tree-check", crlf, tree=False)
+        self.assertEqual(code, 0, out)
+        code, out = parse_main(*self.modes[0], "--tree-check", write("tree-16.txt", text.encode("utf-16")), tree=False)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("RTX_DATA", out)
+
+    def test_real_output_of_step_6_is_understood(self):
+        # Đúng dạng mà mã thật in ra (`manual_tree_check`, `sysquery.main`); chỉ các kiểm và nền tảng là giả.
+        def named(name):
+            def check(Rm, tmp):
+                return None
+            check.__name__ = name
+            return check
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(TT, "TREE_CHECKS", [named(n) for n in K.TREE_CHECK_NAMES]), \
+                mock.patch.object(TT.Q, "processes", lambda: {1: ("a.exe", "a"), 2: ("svchost.exe", None)}):
+            self.assertEqual(TT.manual_tree_check(), 0)
+            self.assertEqual(TT.Q.main(["tree"]), 0)
+        text = buf.getvalue().replace(f"platform={sys.platform}", "platform=win32")
+        p1 = lines_of(self.base()[0])
+        host = re.search(r" host=(\S+) os=(\S+) python=(\S+)", text)
+        p1[0] = set_field(set_field(set_field(p1[0], "host", host[1]), "os", host[2]), "python", host[3])
+        p1 = set_span(p1, "2098-01-01T00:00:00.000000Z", "2098-01-01T01:00:00.000000Z")
+        code, out = parse_main("--run", write("tg-real.log", join(p1)), "--tree-check",
+                               write("tree-real.txt", text.encode("utf-8")), tree=False)
+        self.assertEqual(code, 0, out)
+
+    def test_fake_logs_do_not_need_it(self):
+        code, out = parse_main("--run", write("tg-fake.log", fake_log("base-P1", "measure", "--run", "P1")[1]),
+                               "--allow-fake", tree=False)
+        self.assertEqual(code, 7, out)
+
+
 class LockTableTest(Base):
     def test_every_rule_has_a_mutation(self):
         self.assertEqual(sorted(MUTATIONS), sorted(P.CROSS_RULES))
@@ -544,6 +665,9 @@ class LockTableTest(Base):
                     continue
                 if target == "P1":
                     out_code, out = parse_main("--run", write(f"m-{code}.log", join(fn(list(p1)))))
+                elif target == "tree":
+                    path = write("m-tree.log", join(p1))
+                    out_code, out = parse_main("--run", path, "--tree-check", tree_file(path, fn), tree=False)
                 elif target == "gauge":
                     out_code, out = parse_main("--gauge", write(f"m-{code}.log", join(fn(list(gauge)))))
                 else:
@@ -821,7 +945,7 @@ class GaugeOrderTest(Base):
             for pair in ((a, b), (b, a), (late, early)):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
-                    code = Pm.main(["parse.py", "--verdict", *pair, "--gauge", path])
+                    code = Pm.main(["parse.py", "--verdict", *pair, "--gauge", path, *TP.tree_args(a)])
                 out = buf.getvalue()
                 right = (code == 0 and "VERDICT=" in out) if ok else (
                     code == 2 and "[gauge.order]" in out and "VERDICT=" not in out)

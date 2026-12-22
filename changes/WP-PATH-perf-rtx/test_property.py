@@ -24,6 +24,7 @@ import hashlib
 import io
 import os
 import random
+import re
 import sys
 import tempfile
 import unittest
@@ -228,12 +229,41 @@ def sha(lines):
     return hashlib.sha256("".join(x + "\n" for x in lines).encode("utf-8")).hexdigest()
 
 
-def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU):
+def tree_check_text(host="may", os_="Windows", python="3", started="2026-12-20T00:00:00.000000Z",
+                    ended="2026-12-20T00:02:00.000000Z"):
+    """Bằng chứng bước 6 đạt, đúng kit này; `host`, `os_`, `python` đã mã hoá."""
+    lines = [f"TREE_META kit={K.kit_hash()} platform=win32 host={host} os={os_} python={python} started={started}"]
+    lines += [f"TREE_CHECK {name} ok" for name in K.TREE_CHECK_NAMES]
+    lines += [f"TREE_CHECK_ALL ok platform=win32 ended={ended}", "mã=0",
+              "LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0 total=300 unreadable=120 platform=win32"]
+    return "\n".join(lines) + "\n"
+
+
+EVIDENCE = {}
+
+
+def tree_args(log):
+    """`["--tree-check", <tệp>]` đạt cho máy ghi ở dòng đầu của `log` (test của những ô khác đi qua cổng [tree.gate])."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            first = f.readline()
+    except OSError:
+        first = ""
+    key = []
+    for name, default in (("host", "may"), ("os", "Windows"), ("python", "3")):
+        m = re.search(rf" {name}=(\S+)", first)
+        key.append(m.group(1) if m else default)
+    if tuple(key) not in EVIDENCE:
+        EVIDENCE[tuple(key)] = write(f"tree-{len(EVIDENCE)}.txt", tree_check_text(*key).encode("utf-8"))
+    return ["--tree-check", EVIDENCE[tuple(key)]]
+
+
+def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU, os_="Windows", python="3"):
     """Log thước đo THẬT hợp lệ (fake=0, 10 s mỗi lần chạy busy như đăng ký), mọi vòng trong dải; `host`, `cpu_name`
     (đã mã hoá), `ncpu` để khớp [gauge.pair] với log của test khác."""
     meta = ("RTX_META meta=1 kind=gauge run=G rounds=6 modes=- frames=- seconds=10.0 head=" + "b" * 40
             + " tree=" + "a" * 40 + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
-            + f" workload=- bin=- fake=0 counters=windows host={host} os=Windows python=3 cpu_name={cpu_name} "
+            + f" workload=- bin=- fake=0 counters=windows host={host} os={os_} python={python} cpu_name={cpu_name} "
             f"ncpu={ncpu} rustc=rustc cargo=cargo power_plan=x ac_power=1 expect_adapter=x lock=- lock_tag=- target_dir=t "
             "started=2026-12-21T00:00:00Z")
     out = [meta, "OTHERS_START=0 names=-"]
@@ -300,7 +330,7 @@ TMP = tempfile.TemporaryDirectory()
 def parse(*args):
     buf, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-        code = P.main(["parse.py", *args])
+        code = P.main(["parse.py", *args, *tree_args(args[1])])
     return code, buf.getvalue(), err.getvalue()
 
 
@@ -315,6 +345,8 @@ class ModelTest(unittest.TestCase):
     def test_random_runs_match_the_model(self):
         rng = random.Random(SEED)
         g = write("g.log", gauge_text())
+        with open(tree_args(g)[1], "rb") as f:
+            evidence = hashlib.sha256(f.read()).hexdigest()
         for case in range(max(1, int(30 * SCALE))):
             centre = {m: rng.choice([400_000, 480_000, 500_000, 520_000, 540_000, 600_000]) for m in MODES}
             a, b = gen_run(rng, "P1", centre), gen_run(rng, "P2", centre)
@@ -333,7 +365,7 @@ class ModelTest(unittest.TestCase):
                     self.assertIn(f"RTX_VERDICT row={row} label={UNREG} p1={ma[row]} p2={mb[row]}\n", out)
                 self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(ROWS)} adapter={K.enc(CONFIG_NAME)} "
                               f"identity=renderer_name backend=unverified burst_identity=none head={'b' * 40} "
-                              f"tree={'a' * 40} workload={'c' * 64} bin={'e' * 64} toolchain={TOOLCHAIN}\n", out)
+                              f"tree={'a' * 40} workload={'c' * 64} bin={'e' * 64} toolchain={TOOLCHAIN} tree_check={evidence}\n", out)
                 self.assertNotIn("ĐẠT", out)
 
     def test_structural_mutations_follow_the_model(self):

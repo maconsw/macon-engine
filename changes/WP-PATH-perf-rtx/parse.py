@@ -15,6 +15,8 @@ Dùng (từ gốc repo):
   python changes/WP-PATH-perf-rtx/parse.py --lint <stdout> --kind path|path-gpu --msaa Off|X4|Auto --round R
                                                                                    kiểm dạng đầu ra của MỘT lần chạy
                                                                                    frame_report (không kết luận)
+  Log thật (`fake=0`) ở ba dạng đầu cần thêm `--tree-check <tệp>`: đầu ra ĐẠT của bước 6 (thu hồi cả cây trên chính máy
+  Windows đó, đúng kit này, xong trước khi log bắt đầu; tài liệu mục 7); thiếu hay không đạt ⇒ không báo số nào [tree.gate].
   Thêm `--allow-fake` để đọc log `fake=1` (dữ liệu giả của `run.py --fake`): mỗi dòng máy đọc thành `FAKE <dòng>` với
   mọi `=` đổi thành `: ` (không token `VERDICT=` nào) và mã thoát = mã gốc + 7 (7 hay 8), không bao giờ 0.
 
@@ -26,7 +28,7 @@ TÁI DÙNG KIT LINUX (chống lệch). Phần dùng chung với `changes/WP-PATH
 `MISS_CASES`, `BURSTS`, `BURST_SCALES`, `LOAD`, `MIN_CLEAN_PATH`, dải thước đo `GAUGE_BANDS`, số học hữu tỉ, trung vị
 `stats`, kiểm chuỗi khung `_frames_of`) được IMPORT từ chính tệp đó, không chép. Trước khi
 import, parser so SHA-256 của tệp (CRLF đổi LF) với `LINUX_PARSE_SHA256` ghim dưới; khác ⇒ PARSE_ERROR [kit.linux], mã
-2: mọi sửa ở kit Linux buộc người sửa xem lại phần dùng chung ở đây rồi ghim lại (test `test_pins_the_linux_parser`).
+2: mọi sửa ở kit Linux buộc người sửa xem lại phần dùng chung ở đây rồi ghim lại (test `test_linux_parser_pin`).
 Băm này cũng nằm ở `RTX_META linux_parse=` của mọi log và phải khớp [meta.linux]. Phần riêng của đường Windows (dòng
 `PATHG`, ảnh chụp CPU của Windows, metadata, lịch ba cấu hình MSAA) viết ở đây, mã ô của phần `PATHM` giữ đúng tên ô
 của kit Linux để đối chiếu.
@@ -171,6 +173,9 @@ CROSS_RULES = {
                          "nhau tới micro giây được nhận; giờ tới giây (log cũ) là khoảng [t, t + 1 s), từ chối "
                          "nếu CÓ THỂ chồng"),
     "gauge.pass": ("V", "thước đo GAUGE=PASS (mọi vòng trong dải) mới báo số liệu hai lượt"),
+    "tree.gate": ("V", "cổng chấp nhận: log thật chỉ được báo số khi có `--tree-check` là đầu ra đạt của bước 6 trên win32: "
+                       "đúng băm kit, đủ mọi dòng TREE_CHECK theo kitlib.TREE_CHECK_NAMES đều ok, TREE_CHECK_ALL ok, rồi "
+                       "LEFTOVER_ALL none; cùng host, os, python với log và kết thúc trước khi log bắt đầu"),
     # Cấu trúc log của driver.
     "log.stray": ("E", "ngoài khối stdout của một lần chạy chỉ có dòng của driver; dòng là UTF-8; STDERR theo sau "
                        "RUN_END của đúng lần chạy, đúng số stderr_lines"),
@@ -274,7 +279,7 @@ SNAP_FIELDS = ["wall_ns", "idle", "kernel", "user", "self", "children", "ncpu"]
 # Giá trị của trường định danh mà frame_report không lấy được từ bộ vẽ (backend; tên adapter của phần burst).
 UNVERIFIED = "unverified"
 
-_RUN = {"fake": False}
+_RUN = {"fake": False, "tree_check": None}
 
 
 def fail(path, n, reason, rule=None):
@@ -373,6 +378,8 @@ def schemas():
                            "ncpu": pu, "rustc": _enc, "cargo": _enc, "power_plan": _enc, "ac_power": en(["0", "1", "-"]),
                            "expect_adapter": _enc, "lock": _enc, "lock_tag": _enc, "target_dir": _enc,
                            "started": _iso}
+    s[("TREE_META", "")] = {"kit": _hex(HEX64), "platform": tx, "host": _enc, "os": _enc, "python": _enc, "started": _iso}
+    s[("TREE_CHECK_ALL", "")] = {"platform": tx, "ended": _iso}
     s[("SNAP", "")] = {k: (pu if k == "ncpu" else u) for k in SNAP_FIELDS}
     s[("RUN_END", "")] = {"round": u, "run": u, "mode": en(K.MODES + ["-"]), "kind": en(K.KINDS + ["busy"]),
                           "exit": _int, "timeout": en(["0", "1"]), "cpu": u, "wall_ns": pu, "stdout_lines": u,
@@ -1192,9 +1199,69 @@ def emit(line):
     print(line)
 
 
+# --- Cổng chấp nhận: bước 6 của kịch bản kiểm tay ---------------------------------------------------------------------
+
+LEFTOVER_NONE = re.compile(r"LEFTOVER_ALL none mark=rtx-tree- left=0 unclear=0 total=[1-9][0-9]* unreadable=[0-9]+ "
+                           r"platform=win32")
+
+
+def load_tree_check(path):
+    """Bằng chứng bước 6 (đầu ra của `test_proctree.manual_tree_check`, rồi của `sysquery.py tree`, nối vào một tệp): dict
+    host, os, python, started, ended, sha256; không đạt ⇒ `DataError` [tree.gate]. Dòng không phải `TREE_*`/`LEFTOVER*`
+    (vd. `mã=0`) được bỏ qua. Giới hạn: tệp văn bản do người chạy giữ, parser không chứng minh được nó không bị viết tay."""
+    try:
+        data, raw = read_lines(path)
+    except OSError as e:
+        fail(path, 1, f"không đọc được bằng chứng bước 6: {e}", "tree.gate")
+    rows = []
+    for n, line in enumerate(raw, 1):
+        text = text_of(path, n, line, True)
+        if text.startswith(("TREE_", "LEFTOVER")):
+            rows.append((n, text))
+    want = ["TREE_META", *(f"TREE_CHECK {name} ok" for name in K.TREE_CHECK_NAMES), "TREE_CHECK_ALL ok", "LEFTOVER_ALL none"]
+    for i, head in enumerate(want):
+        n, text = rows[i] if i < len(rows) else (len(raw) + 1, "")
+        if text != head and (head.startswith("TREE_CHECK ") or not text.startswith(head + " ")):
+            fail(path, n, f"bước 6 chưa đạt: cần `{head}`, có {text[:200]!r}", "tree.gate")
+    if len(rows) != len(want):
+        fail(path, rows[len(want)][0], f"bước 6: dòng thừa {rows[len(want)][1][:200]!r} (mỗi lần chạy một tệp)", "tree.gate")
+    (n0, first), (n1, last), (n2, leftover) = rows[0], rows[-2], rows[-1]
+    try:
+        meta = fields(path, n0, "TREE_META", "", first[len("TREE_META"):])
+        end = fields(path, n1, "TREE_CHECK_ALL", "", last[len("TREE_CHECK_ALL ok"):])
+    except DataError as e:
+        raise DataError(f"{e} [tree.gate]") from None
+    if (meta["platform"], end["platform"]) != ("win32", "win32") or not LEFTOVER_NONE.fullmatch(leftover):
+        fail(path, n2, f"bước 6 phải chạy trên win32 và không còn sót tiến trình nào: {leftover[:200]!r}", "tree.gate")
+    if meta["kit"] != K.kit_hash():
+        fail(path, n0, f"bước 6 chạy với kit {meta['kit']}, kit này là {K.kit_hash()}: chạy lại bước 6", "tree.gate")
+    return {**meta, "ended": end["ended"], "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def tree_gate(logs):
+    """[tree.gate] của các log sắp được báo số: trả SHA-256 của bằng chứng bước 6, hay None khi mọi log là dữ liệu giả."""
+    real = [log for log in logs if log["meta"]["fake"] == "0"]
+    if not real:
+        return None
+    if _RUN["tree_check"] is None:
+        fail(real[0]["path"], 1, "log thật nhưng thiếu `--tree-check <đầu ra bước 6>`: chưa được dùng số nào của kit khi "
+                                 "bước 6 (thu hồi cả cây trên Windows thật) chưa đạt", "tree.gate")
+    tree = load_tree_check(_RUN["tree_check"])
+    for log in real:
+        for k in ("host", "os", "python"):
+            if tree[k] != log["meta"][k]:
+                fail(log["path"], 1, f"{k}={log['meta'][k]!r}, bước 6 chạy với {tree[k]!r}: chạy lại bước 6", "tree.gate")
+        if not ended_before(tree["ended"], log["meta"]["started"]):
+            fail(log["path"], 1, f"bắt đầu {log['meta']['started']}, không sau khi bước 6 kết thúc {tree['ended']}: số đo "
+                                 "trước khi bước 6 đạt không được dùng", "tree.gate")
+    print(f"Bước 6 (thu hồi cả cây trên Windows): đạt, kết thúc {tree['ended']}, bằng chứng SHA-256 {tree['sha256']}")
+    return tree["sha256"]
+
+
 def run_report(path):
     run = load_measure(path)
     out, rows, machine, diffs = analyse(run)
+    tree_gate([run["log"]])
     for line in header(run) + out:
         print(line)
     for line in machine:
@@ -1251,6 +1318,7 @@ def load_gauge(path):
 
 def gauge_report(path):
     log, verdicts = load_gauge(path)
+    tree_gate([log])
     if log["meta"]["fake"] == "1":
         print("DỮ LIỆU GIẢ (fake=1), KHÔNG PHẢI SỐ ĐO")
     print(f"# Thước đo tải nền (Windows, GetSystemTimes): {path}")
@@ -1305,6 +1373,7 @@ def verdict_report(paths, gauge_path):
                                              f"bắt đầu {started}: thước đo phải xong trước cả hai lượt đo", "gauge.order")
     if not all(ok for *_, ok in gverdicts):
         fail(gauge_path, 1, "thước đo không đạt: không báo số liệu hai lượt (chạy lại khi máy yên)", "gauge.pass")
+    tree_sha = tree_gate([glog, *(r["log"] for r in runs)])
     results, code = [], 0
     for run in runs:
         out, rows, machine, diffs = analyse(run)
@@ -1324,7 +1393,7 @@ def verdict_report(paths, gauge_path):
     emit(f"VERDICT=CHỈ_DỮ_LIỆU concluded={','.join(CONCLUDED_ROWS) or '-'} data_only={','.join(data_only)} "
          f"adapter={K.enc(runs[0]['ident'])} identity=renderer_name backend={UNVERIFIED} burst_identity=none "
          f"head={m['head'] or '-'} tree={m['tree'] or '-'} workload={m['workload'] or '-'} bin={m['bin'] or '-'} "
-         f"toolchain={toolchain(m) or '-'}")
+         f"toolchain={toolchain(m) or '-'} tree_check={tree_sha or '-'}")
     return code
 
 
@@ -1357,6 +1426,11 @@ def main(argv):
     _RUN["fake"] = False
     _RUN["allow_fake"] = "--allow-fake" in args
     args = [x for x in args if x != "--allow-fake"]
+    _RUN["tree_check"] = None
+    if "--tree-check" in args[:-1]:
+        i = args.index("--tree-check")
+        _RUN["tree_check"] = args[i + 1]
+        del args[i:i + 2]
     code = 2
     try:
         if LINUX_ERROR:
