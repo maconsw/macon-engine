@@ -1158,13 +1158,17 @@ Còn lại cho chủ dự án sau QC: M-14 (khuyến nghị duyệt), CM-3, CM-4
 
 #### 9.13.1 Cách làm: thả trước, tạo sau
 
-Thả hẳn `Renderer` cũ, rồi dựng `Renderer` mới (instance, surface, adapter, device, pipeline) từ cùng cửa sổ. Không vá từng phần của bộ vẽ cũ. Cửa sổ, ứng dụng, `TextSystem`, `Timers` và `MemoryLedger` của `Runner` giữ nguyên. Phải thả trước vì:
+Thả hẳn `Renderer` cũ, rồi dựng `Renderer` mới (instance, surface, adapter, device, pipeline) từ cùng cửa sổ. Không vá từng phần của bộ vẽ cũ. Cửa sổ, ứng dụng, `TextSystem`, `Timers` và `MemoryLedger` của `Runner` giữ nguyên.
 
-1. **D3D12 có một device cho mỗi adapter trong một tiến trình.** Device cũ đã bị gỡ mà còn được giữ thì `D3D12CreateDevice` **thất bại**, không trả device mới ([tài liệu Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice), mục Remarks). wgpu dùng hàm này khi không cấu hình Agility SDK (`DeviceFactory::Legacy`, wgpu-hal-31.0.1 `src/auxil/dxgi/device_factory.rs:37`, `:154`); engine không cấu hình.
+**Backend mặc định trên Windows là Vulkan nếu máy có driver Vulkan dùng được với cửa sổ, không phải DX12** (suy từ mã). Engine bật mọi backend và không đặt `PowerPreference` (`gpu/surface.rs:65`, `:69`); wgpu-core 31.0.1 giữ thứ tự Vulkan, Metal, DX12, GL (`src/instance.rs:125`, `:532`; `changes/WIN-RESIZE-DIAG.md` mục 1). Chưa in ra backend thật trên máy của chủ dự án.
+
+Phải thả trước vì (lý do 1 chỉ áp cho DX12; lý do 2 và 3 áp cho mọi backend):
+
+1. **Chỉ DX12: D3D12 có một device cho mỗi adapter trong một tiến trình.** Device cũ đã bị gỡ mà còn được giữ thì `D3D12CreateDevice` **thất bại**, không trả device mới ([tài liệu Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice), mục Remarks). wgpu dùng hàm này khi không cấu hình Agility SDK (`DeviceFactory::Legacy`, wgpu-hal-31.0.1 `src/auxil/dxgi/device_factory.rs:37`, `:154`); engine không cấu hình. Tài liệu **không** nói thả hết device cũ là đủ để tạo được device mới; đó là suy luận, chưa kiểm. Với Vulkan: chưa biết device đã mất mà còn bị giữ có cản việc tạo device mới hay không.
 2. Swapchain cũ phải rời cửa sổ trước khi gắn swapchain mới (chưa kiểm bằng chạy thử).
 3. `MemoryLedger` từ chối đăng ký trùng tên khi chủ cũ còn sống (`Gpu::attach_memory`, `gpu/context.rs:547`; `memory/mod.rs:495`).
 
-**Giới hạn từ lý do 1:** ứng dụng còn giữ `OffscreenRenderer` trên cùng card thì cửa sổ có thể không phục hồi được trên DX12. Engine không với tới bộ vẽ đó, nên SDK phải ghi rõ. Mẫu `*r = OffscreenRenderer::new(..)?` cũng sai, vì nó tạo cái mới khi cái cũ còn sống.
+**Giới hạn từ lý do 1:** ứng dụng còn giữ `OffscreenRenderer` trên cùng card thì cửa sổ có thể không phục hồi được trên DX12; với Vulkan thì chưa biết. Engine không với tới bộ vẽ đó, nên SDK phải ghi rõ. Mẫu `*r = OffscreenRenderer::new(..)?` cũng sai, vì nó tạo cái mới khi cái cũ còn sống.
 
 **Chép sang bộ vẽ mới:** ngân sách ứng dụng đã đặt, `Msaa`, mức profiler. Bộ đếm cộng dồn (`Diagnostics`, `*_created`…) **cộng nối tiếp**, không về 0. Phần còn lại (atlas, lưới path, pool target, `R`, lịch sử damage) dựng lại khi cần; khung đầu vẽ toàn bộ (ADR 0017 QĐ-8). Texture của ứng dụng do **ứng dụng** nạp lại (ADR 0013 K4, QĐ-6).
 
@@ -1195,11 +1199,12 @@ GpuUnavailable(Error),
 - **Chặn lặp (số tạm):** đã phục hồi ba lần trong 5 phút mà mất lần thứ tư thì **Ngừng**.
 - **Ở Ngừng:** giữ cửa sổ, thử lại đúng một lần mỗi khi cửa sổ được focus lại hoặc hiện lại.
 - **Trong lúc phục hồi:** ứng dụng vẫn nhận chuột, phím, hẹn giờ, đổi cỡ. Không phát `RedrawRequested`; yêu cầu vẽ gộp thành một khung sau `GpuRestored`. Chế độ vẽ liên tục tạm dừng.
-- **Chỉ còn card phần mềm** trong khi trước đó là card thật: coi là chưa sẵn sàng và thử tiếp; chỉ lần thử cuối mới nhận. Lý do: wgpu tạo thử device khi liệt kê card và bỏ qua card tạo lỗi (`Adapter::expose`, wgpu-hal-31.0.1 `src/dx12/adapter.rs:157`), nên card thật có thể tạm vắng mặt mà không có lỗi nào.
+- **Chỉ còn card phần mềm** trong khi trước đó là card thật: coi là chưa sẵn sàng và thử tiếp; chỉ lần thử cuối mới nhận. Lý do: wgpu tạo thử device khi liệt kê card và bỏ qua card tạo lỗi (`Adapter::expose`, wgpu-hal-31.0.1 `src/dx12/adapter.rs:157`), nên card thật có thể tạm vắng mặt mà không có lỗi nào. Lý do này đọc từ đường DX12; Vulkan chưa đọc.
+- **Đổi backend hoặc sang card thật khác:** instance mới liệt kê lại từ đầu, nên có thể chọn backend khác (vd. Vulkan sang DX12) hoặc card thật khác. **Chấp nhận** ở mọi lần thử, không chờ card cũ; dòng nhật ký ghi backend và card trước, sau. Giới hạn của device và định dạng bề mặt có thể đổi, nên ứng dụng đọc lại `max_texture_dimension` khi nhận `GpuRestored`.
 - **`Msaa::X4` không còn được hỗ trợ:** `GpuUnavailable(Error::Unsupported(..))`, không âm thầm hạ chất lượng.
 - **Ứng dụng đang thoát, hoặc engine tự huỷ device:** không phục hồi.
 - Mỗi lần thử chặn luồng UI khi tạo device và pipeline. 1.5 ghi khoảng 0,2 giây cho adapter và device; phải đo lại.
-- Mỗi lần phục hồi ghi một dòng ra stderr: lý do, lần thử, tên card, kết quả.
+- Mỗi lần phục hồi ghi một dòng ra stderr: lý do, lần thử, backend và tên card (trước, sau), kết quả.
 - **Headless** theo cùng quy tắc, cộng một bước kịch bản "mất GPU" công khai để ứng dụng, UI và SDK tự kiểm việc nạp lại ảnh. Hình dạng API của bước đó chưa thiết kế, chốt ở PR cài nó.
 
 #### 9.13.4 Bề mặt `Lost` mà device còn sống (W-9 của `changes/WINDOW-ERRORS.md`)
@@ -1232,7 +1237,8 @@ Bằng chứng nghiệm thu là `device.destroy()` và lỗi tiêm. Không đòi
 3. **Callback tới trễ hoặc không tới.** Móc tiêm `frame_fault::lose` chờ callback xong rồi mới chạy tiếp.
 4. **Card vắng mặt tạm thời, đổi card, cập nhật driver, ngủ/thức máy, rút eGPU.** Chỉ phủ bằng nhà máy giả; năm mốc thử là phỏng đoán.
 5. **Driver có trả hết bộ nhớ GPU của device cũ hay không.**
-6. **Vulkan mất device thật, và khác biệt AMD/Intel.**
+6. **Vulkan mất device thật, và khác biệt AMD/Intel.** Đây là khoảng trống **quan trọng nhất** trên Windows, vì Vulkan nhiều khả năng là đường mặc định (9.13.1).
+7. **Đổi backend khi phục hồi**, gồm gắn swapchain DX12 vào cửa sổ từng có swapchain Vulkan. Nhà máy giả chỉ phủ quy tắc chọn.
 
 Khi xong chỉ được ghi "tự phục hồi đã kiểm bằng giả lập", không ghi "đã kiểm với mất GPU thật".
 
@@ -1246,6 +1252,7 @@ Khi xong chỉ được ghi "tự phục hồi đã kiểm bằng giả lập", 
 | Q4 | Chỉ còn card phần mềm? | Nhận ở lần thử cuối | Từ chối: cửa sổ không vẽ |
 | Q5 | 5 lần trong 8 giây; tối đa 3 lần phục hồi mỗi 5 phút? | Dùng tạm; hằng nội bộ, chỉnh sau không đổi API | — |
 | Q6 | Bước "mất GPU" trong kịch bản headless công khai? | Có | Chỉ engine tự kiểm được |
+| Q7 | Sau phục hồi GPU chạy bằng backend khác hoặc card thật khác? | Chấp nhận, ghi nhật ký | Chờ đúng card cũ: có thể hết lượt thử dù còn card dùng được |
 
 ---
 
