@@ -105,7 +105,7 @@ impl App for Demo {
                     Point::new(12.0, 9.0),
                     "Macon — thanh tiêu đề tự vẽ",
                     Color::WHITE,
-                    style.clone(),
+                    style,
                 ));
                 let labels = ["—", if self.maximized { "❐" } else { "□" }, "×"];
                 for (i, label) in labels.into_iter().enumerate() {
@@ -122,7 +122,7 @@ impl App for Demo {
                         Point::new(x + 16.0, 9.0),
                         label,
                         Color::WHITE,
-                        style.clone(),
+                        style,
                     ));
                 }
                 ctx.clear(Color::rgb(0.10, 0.10, 0.12));
