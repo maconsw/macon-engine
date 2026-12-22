@@ -473,7 +473,7 @@ impl OffscreenRenderer {
     ) -> (Result<Image, Error>, FrameWork) {
         let _gpu = lock_gpu();
         // Kết quả GPU của các thao tác texture từ lần vẽ trước (ADR 0013 QĐ-5: offscreen phân giải ở
-        // lần `render` kế tiếp). Sự kiện và damage của texture chưa có người nhận (WP-T3, WP-IMG).
+        // lần `render` kế tiếp). Damage của texture đã sang bản ghi của bộ vẽ; sự kiện chưa có người nhận (WP-T3).
         let _published = self.gpu.publish_textures();
         // Mất device (issue #128): kiểm TRƯỚC mọi việc chạm device (tạo timer, error scope, đích, buffer). Device còn:
         // một lần đọc nguyên tử. Mất device đã được callback ghi nhận: `Error::Device` ở lần thử này và mọi lần sau,
@@ -709,7 +709,7 @@ impl OffscreenRenderer {
     /// gọi phải đẩy dữ liệu tải lên chờ GPU chép (còn dữ liệu chờ và lần ghi này đưa tổng vượt
     /// 64 MiB; trần như ở [`create_texture`](Self::create_texture)): thử lại sau. Lỗi trả về không
     /// đổi gì. Được nhận ⇒ texture về `Pending` tới lần [`render`](Self::render) kế tiếp, là mốc
-    /// công bố trạng thái ở bản này (texture chưa vẽ được lên display list).
+    /// công bố trạng thái ở bản này; lần đó đã vẽ nội dung mới, kể cả khi danh sách không đổi.
     pub fn update_texture(
         &mut self,
         texture: TextureHandle,

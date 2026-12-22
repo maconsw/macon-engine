@@ -817,15 +817,22 @@ impl Gpu {
         self.textures.info(texture)
     }
 
-    /// Đầu lần vẽ: công bố kết quả GPU của các thao tác texture (xem `TextureStore::publish`).
+    /// Công bố kết quả GPU của các thao tác texture (xem `TextureStore::publish`) và báo mọi texture đổi cho damage. Điểm
+    /// DUY NHẤT lấy damage của kho: dấu chuyển ngay sang bản ghi của `DamageTracker`, nên lần thử lỗi sau đó không làm mất
+    /// (WP-IMG D3).
     pub(crate) fn publish_textures(&mut self) -> Published {
-        self.textures.publish()
+        let published = self.textures.publish();
+        for change in &published.damage {
+            self.damage.texture_changed(change.texture);
+        }
+        published
     }
 
     /// Đầu `draw_frame`, điểm chung của offscreen và cửa sổ (WP-IMG S1): phân giải mọi kết quả GPU đã biết, để texture
-    /// hỏng không tới lệnh vẽ nào. Các lần chuyển trạng thái chưa có người nhận (WP-T3); damage vẫn ở trong kho (i3).
+    /// hỏng không tới lệnh vẽ nào, và lấy damage của chúng cho chính khung này. Các lần chuyển trạng thái chưa có người
+    /// nhận (WP-T3).
     pub(super) fn settle_textures(&mut self) {
-        let _unreported = self.textures.settle();
+        let _unreported = self.publish_textures();
     }
 
     /// Số cặp query của lần resolve gần nhất của vòng profiler (chỉ test, T-2); `None` nếu chưa có vòng.

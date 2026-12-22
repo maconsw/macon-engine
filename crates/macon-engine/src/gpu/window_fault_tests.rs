@@ -400,3 +400,34 @@ fn window_gpu_settles_textures_before_it_builds() {
     let control = w.frame(&without, &mut text, ProfileLevel::Counters);
     assert_eq!(attempt.image, control.image);
 }
+
+/// WP-IMG D1 ở bộ vẽ cửa sổ, nơi không ai gọi `publish_textures` ngoài `draw_frame`: texture đổi dưới danh sách không đổi vẫn
+/// thành damage của khung kế tiếp, và chỉ của khung đó.
+#[test]
+fn window_gpu_reports_texture_damage() {
+    use crate::display_list::ImagePrimitive;
+    use crate::graphics::image::DecodedImage;
+
+    let _gpu = super::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    let pixels = |g| DecodedImage::from_rgba8(1, 1, vec![0, g, 0, 255]).expect("image");
+    let texture = w.gpu.create_texture(&pixels(255)).expect("create");
+    let mut list = DisplayList::new();
+    let area = Rect::new(Point::new(4.0, 4.0), Size::new(8.0, 8.0));
+    list.push_image(ImagePrimitive::new(texture, area));
+    let mut damage = |w: &mut Window| {
+        let work = w.frame(&list, &mut text, ProfileLevel::Counters).work;
+        (work.full_redraw, work.resource_damage_rects, work.damage_px)
+    };
+    assert!(damage(&mut w).0);
+    assert_eq!(damage(&mut w), (false, 0, 0));
+    w.gpu
+        .update_texture(texture, (0, 0), &pixels(90))
+        .expect("update");
+    assert_eq!(damage(&mut w), (false, 1, 64));
+    assert_eq!(damage(&mut w), (false, 0, 0));
+    w.gpu.destroy_texture(texture).expect("destroy");
+    assert_eq!(damage(&mut w), (false, 1, 64));
+    assert_eq!(damage(&mut w), (false, 0, 0));
+}

@@ -1,15 +1,16 @@
 //! Cảnh ngẫu nhiên có thể đột biến cho test damage (chỉ test): PRNG tự viết (splitmix64, hạt cố định),
-//! cây lệnh gồm hình, chữ, viewport, nhóm clip và segment lồng; mỗi segment giữ `Arc<DisplayList>` của
+//! cây lệnh gồm hình, chữ, ảnh (tuỳ chọn), viewport, nhóm clip và segment lồng; mỗi segment giữ `Arc<DisplayList>` của
 //! lần dựng trước cho tới khi nhánh của nó bị sửa, nên khung sau dùng lại đúng con trỏ như lớp UI có
 //! cache (U-P1). Dùng chung cho mô hình CPU (`gpu/damage_tests.rs`) và test GPU (`offscreen.rs`).
 
 use std::sync::Arc;
 
 use crate::display_list::{
-    ClipGroup, ClipShape, DisplayList, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
-    TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, DisplayList, ImagePrimitive, Primitive, RectPrimitive, SegmentKey,
+    SegmentPrimitive, TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::texture::TextureHandle;
 use crate::text::TextStyle;
 
 /// splitmix64: tất định, không phụ thuộc crate ngoài (ADR 0017 Q7).
@@ -54,6 +55,7 @@ impl Rng {
 pub(crate) enum Item {
     Rect(RectPrimitive),
     Text(TextPrimitive),
+    Image(ImagePrimitive),
     Viewport(ViewportPrimitive),
     Clip(Rect, Vec<Item>),
     Seg(u64, Group),
@@ -95,6 +97,8 @@ pub(crate) struct Scene {
     /// Kích thước khung (dp).
     pub(crate) size: Size,
     text: bool,
+    /// Texture mà ảnh của cảnh dùng; rỗng: cảnh không có ảnh (và dãy số ngẫu nhiên y như khi chưa có ảnh).
+    textures: Vec<TextureHandle>,
 }
 
 /// Kết quả một bước đột biến (để in khi test đỏ).
@@ -103,11 +107,22 @@ pub(crate) type Op = &'static str;
 impl Scene {
     /// Cảnh ngẫu nhiên khung `size` dp; `text`: có sinh chữ không (cần `TextSystem` khi vẽ).
     pub(crate) fn random(rng: &mut Rng, size: Size, text: bool) -> Self {
+        Self::with_images(rng, size, text, Vec::new())
+    }
+
+    /// Như [`Self::random`], thêm ảnh dùng `textures`: ở mọi mức và trong nội dung viewport.
+    pub(crate) fn with_images(
+        rng: &mut Rng,
+        size: Size,
+        text: bool,
+        textures: Vec<TextureHandle>,
+    ) -> Self {
         let mut scene = Self {
             root: Vec::new(),
             next_key: 1,
             size,
             text,
+            textures,
         };
         let count = 3 + rng.below(6);
         for _ in 0..count {
@@ -131,7 +146,20 @@ impl Scene {
         )
     }
 
+    /// Ảnh ngẫu nhiên, nếu cảnh có ảnh; gồm cả opacity 0 (không nhìn thấy).
+    fn image(&self, rng: &mut Rng, num: u64, den: u64) -> Option<ImagePrimitive> {
+        if self.textures.is_empty() || !rng.chance(num, den) {
+            return None;
+        }
+        let texture = self.textures[rng.below(self.textures.len())];
+        let opacity = [1.0, 0.5, 0.0][rng.below(3)];
+        Some(ImagePrimitive::new(texture, self.rect(rng)).with_opacity(opacity))
+    }
+
     fn leaf(&mut self, rng: &mut Rng) -> Item {
+        if let Some(image) = self.image(rng, 1, 3) {
+            return Item::Image(image);
+        }
         match rng.below(if self.text { 8 } else { 5 }) {
             0..=3 => {
                 let mut r = RectPrimitive::new(self.rect(rng), Self::color(rng));
@@ -146,6 +174,11 @@ impl Scene {
             4 => {
                 let mut content = DisplayList::new();
                 content.push_rect(RectPrimitive::new(self.rect(rng), Self::color(rng)));
+                if let Some(mut image) = self.image(rng, 2, 3) {
+                    // Gần gốc của viewport, để thường nằm trong nó.
+                    image.rect.origin = Point::new(rng.range(-4.0, 12.0), rng.range(-4.0, 12.0));
+                    content.push_image(image);
+                }
                 if rng.chance(1, 3) {
                     // Viewport lồng (bị bỏ) và segment trong nội dung viewport (vẽ như tại chỗ).
                     content.push_viewport(ViewportPrimitive::new(
@@ -267,9 +300,7 @@ impl Scene {
                 let leaf = self.leaf(rng);
                 let target = self.container_mut(&path);
                 let leaves: Vec<usize> = (0..target.len())
-                    .filter(|&i| {
-                        matches!(target[i], Item::Rect(_) | Item::Text(_) | Item::Viewport(_))
-                    })
+                    .filter(|&i| !matches!(target[i], Item::Clip(..) | Item::Seg(..)))
                     .collect();
                 if leaves.is_empty() {
                     return "noop";
@@ -341,6 +372,7 @@ fn build(items: &mut [Item]) -> DisplayList {
         match item {
             Item::Rect(r) => list.push_rect(r.clone()),
             Item::Text(t) => list.push_text(t.clone()),
+            Item::Image(i) => list.push_image(*i),
             Item::Viewport(v) => list.push_viewport(v.clone()),
             Item::Clip(rect, inner) => list.push_clip(
                 ClipGroup::new(ClipShape::Rect(*rect), build(inner)).expect("clip hợp lệ"),

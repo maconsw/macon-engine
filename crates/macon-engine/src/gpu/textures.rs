@@ -68,7 +68,7 @@ const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
 /// Kết quả công bố ở một lần vẽ: các lần chuyển trạng thái (sự kiện của WP-T3) và bản ghi damage do
 /// tài nguyên (bên vẽ ảnh của WP-IMG cộng biên các quad dùng texture trong đó).
 #[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))] // Người nhận: sự kiện (WP-T3), quad ảnh (WP-IMG).
+#[cfg_attr(not(test), allow(dead_code))] // `damage`: `Gpu::publish_textures`; `changes` chờ sự kiện của WP-T3.
 pub(crate) struct Published {
     pub(crate) changes: Vec<StatusChange>,
     pub(crate) damage: Vec<ResourceDamage>,

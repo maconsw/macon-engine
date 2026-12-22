@@ -15,6 +15,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::damage::Damage;
 use crate::text::TextSystem;
 use crate::time::Instant;
 
@@ -328,6 +329,11 @@ pub struct FrameStats {
     /// Lần thử vẽ list hai lần (offscreen vẽ lại một lần khi atlas glyph đầy giữa khung) báo số của lần vẽ
     /// sau, không cộng hai lần: vẫn là số khoá trùng của chính list đó.
     pub duplicate_segment_keys: u32,
+    /// Số vùng (hộp pixel khác nhau, TRƯỚC khi gộp) cộng vào damage vì texture của ảnh đã vẽ ở lần trước đổi nội dung,
+    /// hỏng (`TextureStatus::Failed`) hoặc bị huỷ (ADR 0015 QĐ-12, QĐ-13), dù danh sách có đổi hay không. Ảnh trong
+    /// viewport tính hộp của cả viewport. `Pending` sang `Ready` và lời gọi trả lỗi không sinh vùng nào. 0 khi damage là
+    /// toàn khung (`full_redraw`), khi lần thử không vẽ và ở mức `Off`.
+    pub resource_damage_rects: u32,
     /// Đường vẽ của lần vẽ cuối trong lần thử (ADR 0017 QĐ-9.2). `None` nếu lần thử không vẽ hoặc ở mức
     /// `Off`.
     pub render_path: Option<RenderPath>,
@@ -393,6 +399,7 @@ pub(crate) struct FrameWork {
     pub(crate) damage_px: u64,
     pub(crate) damage_px_merged: u64,
     pub(crate) duplicate_segment_keys: u32,
+    pub(crate) resource_damage_rects: u32,
     /// Đường, lý do và `a` của lần vẽ cuối trong lần thử; trạng thái và byte của `R` sau lần vẽ đó.
     pub(crate) render_path: Option<RenderPath>,
     pub(crate) direct_reason: Option<DirectReason>,
@@ -413,23 +420,18 @@ impl FrameWork {
     /// của list vẽ lần sau (cùng list với lần đầu): ghi đè, KHÔNG cộng, để một khoá trùng không bị đếm hai
     /// lần khi vẽ lại.
     ///
-    /// `rects`: số hình SAU gộp; `px`: diện tích hợp trước gộp; `px_merged`: diện tích hợp sau gộp.
-    pub(crate) fn add_damage(
-        &mut self,
-        full: bool,
-        rects: usize,
-        px: u64,
-        px_merged: u64,
-        duplicates: u32,
-    ) {
-        self.duplicate_segment_keys = duplicates;
+    /// Các số là của `Damage` cùng tên; `damage.rects` là các hình SAU gộp.
+    pub(crate) fn add_damage(&mut self, damage: &Damage) {
+        self.duplicate_segment_keys = damage.duplicate_keys;
+        let full = damage.full.is_some();
         if self.full_redraw && !full {
             return;
         }
         self.full_redraw = full;
-        self.damage_rects = u32::try_from(rects).unwrap_or(u32::MAX);
-        self.damage_px = px;
-        self.damage_px_merged = px_merged;
+        self.damage_rects = u32::try_from(damage.rects.len()).unwrap_or(u32::MAX);
+        self.damage_px = damage.px;
+        self.damage_px_merged = damage.px_merged;
+        self.resource_damage_rects = damage.resource_rects;
     }
 }
 
@@ -596,6 +598,11 @@ impl FrameProfiler {
             damage_px_merged: pick(work.damage_px_merged),
             duplicate_segment_keys: if counted {
                 work.duplicate_segment_keys
+            } else {
+                0
+            },
+            resource_damage_rects: if counted {
+                work.resource_damage_rects
             } else {
                 0
             },
