@@ -698,6 +698,14 @@ home1, bản `--release`, hai lượt, máy đang có việc khác (tải khoả
 
 Số mục duyệt mỗi lần ghi của P9 (không phụ thuộc máy): 1,97 ở N = 1k và 1,50 ở N = 100k, dưới trần 2 của 4.3.
 
+### 8.4 Kết quả ở t3c
+
+Cùng lần chạy với 8.3; 2.000 mẫu mỗi lượt, mỗi mẫu còn byte chờ cả hai loại:
+
+| Mã | Lượt 1 | Lượt 2 | Ngưỡng | Kết luận |
+|---|---|---|---|---|
+| P6 | p50 1,08 µs, p95 1,30 µs, lớn nhất 2,55 µs | p50 0,97 µs, p95 1,28 µs, lớn nhất 11,14 µs | p95 ≤ 50 µs | đạt |
+
 ## 9. Thang bước
 
 Mỗi bước là một PR. Hoàn thành khi test của bước ở mục 7 xanh, test cũ xanh, cổng đầy đủ trên home1 xanh với
@@ -810,7 +818,8 @@ Không còn câu hỏi nào chặn t3a–t3c. Từ t3d trở đi còn chờ hai 
 
 - `Context` có `Send` hôm nay không, và trait có cần giới hạn `Send` trên native không (t3a). **Đã trả lời:** có, và cần (8.2).
 - Hàm dựng bộ vẽ headless nhận lỗi tiêm để test thiếu adapter mà không cần máy không có adapter (t3e).
-- `poll(PollType::Poll)` có chạy callback của submit vừa xong trên lavapipe và DX12 đúng như tài liệu wgpu không (t3c).
+- `poll(PollType::Poll)` có chạy callback của submit vừa xong trên lavapipe và DX12 đúng như tài liệu wgpu không (t3c). **Trên lavapipe: có**
+  (T14, đoạn không ai khác `poll` hay submit). DX12 chưa kiểm: cần CI Windows hoặc máy thật.
 - Bao nhiêu khung trễ giữa lần huỷ và lúc byte về, trên cửa sổ thật (t3h, ghi cùng V10).
 - OOM thật trên đường cửa sổ: chỉ kiểm bằng tiêm lỗi như WP-T2. Issue #202 (OOM thật với ảnh không đục) đã
   sửa ở #211, đã có trong `main`; t3d viết trên bản đó.

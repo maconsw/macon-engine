@@ -87,6 +87,7 @@ flowchart TD
    - encode: `encode_plan` mở encoder (`Gpu::open_frame`), mỗi pass vẽ qua `encode_pass` (tạo buffer instance, đặt
      pipeline, vẽ từng lượt), pass chép `R` qua `TargetPool::copy_scene_to`. Mọi pass vào MỘT encoder.
 6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung, rồi
+   `TextureStore::note_submit` (cấp mốc submit; còn byte texture chờ thì đăng ký callback ghi mốc khi GPU xong),
    `TargetPool::end_frame` (nhả pin). Đường cửa sổ không huỷ khung khi atlas glyph đầy: khung vẫn được submit
    (`gpu/surface.rs`, `prepare_and_draw`) và present (`queue.present`), rồi `should_retry` (`gpu/recovery.rs`) cho
    `NeedsRetry(AtlasReset)` một lần để `platform` xin thêm một khung; lần đầy thứ hai liên tiếp cho
@@ -103,7 +104,7 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 - `OffscreenRenderer::new` (`offscreen.rs`) dựng `Gpu::new`, gắn sổ cái bộ nhớ riêng và bật `R` nếu
   `OffscreenConfig::with_retained_target`.
 - `OffscreenRenderer::render` gọi `render_attempt`: khoá GPU (`lock_gpu`, `gpu/lock.rs`), `Gpu::open_texture_attempt`
-  (phân giải thao tác texture rồi lấy damage của chúng; `Renderer::render` của cửa sổ gọi cùng hàm), mở error
+  (rút tiến độ GPU không chờ, phân giải thao tác texture rồi lấy damage của chúng; `Renderer::render` của cửa sổ gọi cùng hàm), mở error
   scope ngay trong hàm (không qua `with_frame_scopes`), rồi `render_locked`: kiểm ngân sách và thang giải phóng
   (`release_idle_viewports`, `admit`, `reclaim_textures`), tạo texture đích, gọi `Gpu::draw_frame` (với
   `output = Some(..)` khi khung đi qua `R`), rồi `read_back`: chép texture sang buffer, `submit_frame`, chờ map và đổi
@@ -135,7 +136,7 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 |------------|------------|-----|------------|----|
 | Target tạm (viewport, attachment nhiều mẫu) | `TargetPool` (`gpu/targets.rs`), sổ thuần CPU `PoolBook` (`gpu/targets/book.rs`) | `acquire`: dùng lại ô rảnh cùng mô tả hoặc tạo mới, ghim cho khung | `end_frame` nhả pin; ô rảnh quá hạn hoặc thừa bị thả (`release_idle`, `fit_to_quota`) | cache `macon.viewport_pool` trong `MemoryLedger` |
 | Render target bền vững `R` | `Retained` (`gpu/retained.rs`) với máy trạng thái `SceneMachine` (`gpu/retained/policy.rs`); texture là một ô bền của pool | `ensure_persistent`/`TargetPool::ensure_scene` khi chọn đường qua `R` | thả trước mọi tài nguyên khác khi thiếu chỗ (`Admit::admit`, `gpu/admit.rs`), `drop_persistent` | cache `macon.scene_target` |
-| Texture của ứng dụng | `TextureStore` (`gpu/textures.rs`) trên kho thuần CPU `Textures` (`graphics/texture.rs`) | `create`, `update` (trạng thái `Pending` → `Ready` hoặc `Failed`) | `destroy`, `reclaim`; byte chỉ trả khi GPU xong việc (`gpu_idle`) | `ResourceLedger` riêng của kho (`resource/ledger.rs`) |
+| Texture của ứng dụng | `TextureStore` (`gpu/textures.rs`) trên kho thuần CPU `Textures` (`graphics/texture.rs`) | `create`, `update` (trạng thái `Pending` → `Ready` hoặc `Failed`) | `destroy`, `reclaim`; byte chỉ trả khi GPU xong submit đầu tiên sau lần huỷ **và** kho xử lý tiến độ đó: `drain_progress` (không chờ, đầu mỗi lần thử vẽ và khi `create` thiếu chỗ) hoặc `gpu_idle` (sau khi đã chờ GPU) | `ResourceLedger` riêng của kho (`resource/ledger.rs`) |
 | Lưới path | `PathCache` trong `PathState` (`gpu/path.rs`) | tessellate khi gặp path mới, ghim tập đang dùng của khung | `end_frame`; `set_pressure`: `Low` bỏ mục không dùng, `Hidden` xoá hết | cache `macon.path_mesh` |
 | Atlas glyph | `TextRenderer` (`gpu/text_render.rs`) | atlas R8 lúc tạo bộ vẽ; atlas RGBA8 cho glyph màu tạo lười | đầy thì đặt lại ở đầu khung sau và vẽ lại khung (`reset_if_overflowed`); sau khung lỗi GPU thì thả atlas màu và quên vị trí mọi glyph (`distrust`), khung sau nạp lại | byte cố định của bộ vẽ (`Gpu::fixed_bytes`, `gpu/context.rs`), tính vào `ResourceBudget` |
 | Bố cục chữ | cache của `TextSystem` (`text/cache.rs`) | khi dàn chữ (đặt trước byte trong sổ) | đuổi LRU khi sổ từ chối | cache `macon.text_layout` (loại `TextLayout`) |
