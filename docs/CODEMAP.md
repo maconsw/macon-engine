@@ -215,6 +215,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_caret.rs` (theo import; 15 test)
   - `text_color.rs` (theo import; 18 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_line_breaks.rs` (theo import; 5 test)
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
@@ -755,9 +756,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L292, `hit_test` L326, `selection_rects` L387
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
   - `TextSystem` (`src/text/font.rs:147`): `load_font` L157, `system_font` L225, `is_monospace` L282, `font_by_name` L294, `set_generic` L328, `set_font_config` L364, `font_config` L398, `set_font_byte_budget` L404, `font_byte_budget` L416
-  - `Span` (`src/text/layout.rs:30`): `new` L32, `with_size` L42, `with_color` L49
-  - `TextLayout` (`src/text/layout.rs:133`): `glyph_report` L135, `size` L140, `line_count` L145
-  - `TextSystem` (`src/text/layout.rs:277`): `measure` L284, `layout_text` L428
+  - `Span` (`src/text/layout.rs:31`): `new` L33, `with_size` L43, `with_color` L50
+  - `TextLayout` (`src/text/layout.rs:134`): `glyph_report` L136, `size` L141, `line_count` L146
+  - `TextSystem` (`src/text/layout.rs:278`): `measure` L285, `layout_text` L429
   - `TextSystem` (`src/text/mod.rs:72`): `new` L97, `deterministic` L114, `with_font_data` L130
   - `TextSystem` (`src/text/report.rs:51`): `stats` L53, `validate` L63
   - `TextStyle` (`src/text/style.rs:24`): `new` L26, `with_max_width` L36, `with_family` L43, `wrapped` L51, `family` L58
@@ -767,11 +768,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Hasher for PassThrough` (`src/text/cache.rs:111`): `write`, `write_u64`, `finish`
   - `Default for ScanResistantCache` (`src/text/cache.rs:631`): `default`
   - `Fallback for AppFallback` (`src/text/fallback.rs:22`): `common_fallback`, `forbidden_fallback`, `script_fallback`
-  - `fmt::Display for TextLayoutError` (`src/text/layout.rs:82`): `fmt`
-  - `std::error::Error for TextLayoutError` (`src/text/layout.rs:97`): (không có `fn`)
+  - `fmt::Display for TextLayoutError` (`src/text/layout.rs:83`): `fmt`
+  - `std::error::Error for TextLayoutError` (`src/text/layout.rs:98`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 98
+- Test đơn vị trong module (`#[test]`): 99
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)
@@ -779,6 +780,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_cjk.rs` (theo tên; 5 test)
   - `text_color.rs` (theo tên; 18 test)
   - `text_layout.rs` (theo tên; 12 test)
+  - `text_line_breaks.rs` (theo tên; 5 test)
   - `text_pin.rs` (theo tên; 1 test)
   - `text_rtl_golden.rs` (theo tên; 2 test)
   - `text_scripts.rs` (theo tên; 7 test)
@@ -818,6 +820,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_bidi_marks.rs` (theo import; 4 test)
   - `text_caret.rs` (theo import; 15 test)
   - `text_cjk.rs` (theo import; 5 test)
+  - `text_line_breaks.rs` (theo import; 5 test)
   - `text_scripts.rs` (theo import; 7 test)
 
 ## time

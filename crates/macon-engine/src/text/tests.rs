@@ -413,6 +413,28 @@ fn layout_box_is_stable_across_scales_for_rich_text() {
     }
 }
 
+/// Màu tra theo offset của chuỗi gốc, kể cả khi dấu ngắt dòng dài hơn một byte (issue #233).
+#[test]
+fn span_colours_follow_glyphs_after_every_line_break() {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).unwrap();
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    for text in [
+        "a\nb",
+        "a\r\nb",
+        "a\r\n\r\nb",
+        "Tiếng\r\nb",
+        "a\u{85}b",
+        "a\u{2029}b",
+    ] {
+        let spans = [Span::new(text.len() - 1..text.len()).with_color(red)];
+        let glyphs = system.layout_spans(text, &STYLE, &spans, 1.0);
+        let (last, rest) = glyphs.split_last().unwrap();
+        assert_eq!(last.color, Some(red), "{text:?}");
+        assert!(rest.iter().all(|g| g.color.is_none()), "{text:?}");
+    }
+}
+
 #[test]
 fn spans_for_draw_clips_to_the_cut_text_and_drops_bad_spans() {
     let red = Color::rgb(1.0, 0.0, 0.0);
