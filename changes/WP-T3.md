@@ -244,17 +244,16 @@ Các ô ngoài bảng:
 
 - `pub(crate) trait ResourceService` ở `runtime/resources.rs` (tệp mới, chỉ dữ liệu thuần, không import `gpu`). Phương
   thức trùng tám phương thức của `Context`.
-- `Context` thêm trường `resources: Option<&'a mut dyn ResourceService>`, mặc định `None` trong `Context::new`, gán sau
+- `Context` thêm trường `resources: Option<&'a mut (dyn ResourceService + 'static)>`, mặc định `None` trong `Context::new`, gán sau
   như `stats`. Vì vậy 13 chỗ dựng `Context` trong test không phải sửa; chỉ hai chỗ thật gán trường này:
-  `platform/mod.rs:300` và `headless.rs:1184`.
+  `platform/mod.rs:300` và `headless.rs:1190`.
 - `Context::service()` (`pub(crate)`) trả `Err(Error::Device("no GPU renderer in this context"))` khi trường là `None`.
   Đây là đường test trước bước t3g. Không có bộ vẽ không phải là mất device, nên lỗi này giữ `Error::Device`.
-- **Cửa sổ:** `platform` cài trait cho `Renderer`, uỷ quyền xuống `Gpu`. `state`, `text`, `memory`, `timers` là các trường
-  rời nên mượn song song được. Trong test, `window_gpu` (`gpu/surface.rs:438`) dựng `Gpu` đúng đường cửa sổ mà không
-  cần cửa sổ; trait cài cho `Gpu` để dùng được ở đó.
-- **Headless:** kiểu riêng giữ `&mut Option<OffscreenRenderer>`, cấu hình, mức đo và ngân sách đang hiệu lực. Chỉ hai
-  hàm **tạo** dựng bộ vẽ; lỗi `NoAdapter` trả qua chính lời gọi. Các hàm khác khi chưa có bộ vẽ trả `InvalidHandle`:
-  mọi tay cầm lúc đó chắc chắn không thuộc bộ vẽ này.
+- **Cửa sổ:** `Gpu` cài trait (`gpu/service.rs`); `Renderer::resources` đưa `Gpu` cho `platform`. `state`, `text`, `memory`, `timers` là
+  các trường rời nên mượn song song được. Trong test, `window_gpu` (`gpu/surface.rs:444`) dựng `Gpu` đúng đường cửa sổ mà không cần cửa sổ.
+- **Headless:** `HeadlessResources` (`headless/resources.rs`) **sở hữu** `Option<OffscreenRenderer>`, cấu hình, mức đo và ngân sách đang hiệu
+  lực. Chỉ hai hàm **tạo** dựng bộ vẽ; lỗi `NoAdapter` trả qua chính lời gọi. Các hàm có tay cầm, khi chưa có bộ vẽ, trả `InvalidHandle`: mọi
+  tay cầm lúc đó chắc chắn không thuộc bộ vẽ này. `max_texture_dimension` trả `None` (ADR 0013 4.1).
 - **G-4:** bộ vẽ tạo trong `event` dùng sổ riêng mà `OffscreenRenderer::new` đã gắn sẵn; ngay sau khi `event` trả về và
   trước mọi việc khác, driver gọi `attach_memory(&self.memory)`. `draw_frame` và service dùng chung một hàm dựng.
   Lỗi gắn sổ làm `run` trả `Err`, như hôm nay.
@@ -270,8 +269,8 @@ Kết quả error scope của từng thao tác đã có ngay khi lời gọi tr�
 Phần cần quyết là **khi nào** nó thành trạng thái công khai.
 
 1. **Lượt phát** xảy ra khi `App::event` đã trả về và mọi lệnh hoãn (gồm `set_budget`) đã áp. Cửa sổ: trong
-   `about_to_wait` (`platform/mod.rs:488`), nơi đã có tiền lệ phát `MemoryPressure`. Headless: một nguồn việc mới trong
-   `Driver::step` (`headless.rs:1408`), mốc là lúc callback bắt đầu, dấu tạo là lúc callback trả về, như `Woken`.
+   `about_to_wait` (`platform/mod.rs:489`), nơi đã có tiền lệ phát `MemoryPressure`. Headless: một nguồn việc mới trong
+   `Driver::step` (`headless.rs:1405`), mốc là lúc callback bắt đầu, dấu tạo là lúc callback trả về, như `Woken`.
 2. Trong một `event`, texture vừa tạo luôn là `Pending`. Trừ bản blocking, không kết quả GPU nào được công bố giữa chừng một
    `event`: trạng thái chỉ đổi vì chính lời gọi của ứng dụng, hoặc thành `Err(DeviceLost)` khi mất device.
    Khung của `RedrawRequested` vẽ ngay sau khi `App::event` trả về (`Runner::dispatch_event`), **trước** lượt phát, nên nó tự phân giải ở đầu
@@ -313,7 +312,7 @@ Bất biến sự kiện:
 - **D3** Đầu mọi lần thử vẽ, ở **mọi** máy chủ, theo đúng thứ tự: rút tiến độ GPU, phân giải, rồi mới lấy damage. Đảo hai bước sau thì khung
   bỏ ảnh vừa `Failed` lại không có damage cho nó: revision tăng sau khi damage đã lấy.
 - **Chỗ đặt D3:** một hàm `Gpu::open_texture_attempt` (t3b; t3c thêm bước rút tiến độ), trả damage đã lấy. Hai nơi gọi:
-  - offscreen và headless: đầu `render_attempt` (`offscreen.rs:487`), trước phép kiểm mất device;
+  - offscreen và headless: đầu `render_attempt` (`offscreen.rs:491`), trước phép kiểm mất device;
   - cửa sổ: trong `Renderer::render`, ngay sau phép kiểm khung ẩn, **trước** phép kiểm mất device và trước khi lấy texture bề mặt. Cả hai đều
     trả về sớm; đặt muộn hơn thì lần thử trên device đã mất không ghi nhận gì, trái L3.
 
@@ -692,6 +691,10 @@ Chèn hàm kiểm vào `runtime/context.rs` của một cây tạm, `cargo check
 Kéo theo cho t3e: trait phải mang `Send` trên native để không bỏ mất `Send` mà `Context` đang có. Tính hiệp biến thì mất với cách mượn này; t3e phải quyết đó có là
 đổi hành vi biên dịch của API công khai không.
 
+**Quyết ở t3e:** có, nên không để mất. Kiểu `struct Borrowed<'a>(&'a Context<'a>)` của ứng dụng dựng được từ `&mut Context` chỉ nhờ tính hiệp biến. `&'a mut (dyn
+ResourceService + 'static)` vẫn hiệp biến theo `'a`; đổi lại, bên cài phải là `'static`, nên headless sở hữu bộ vẽ thay vì mượn. `Context` cũng đang có
+`Sync`, nên trait đòi cả `Send` lẫn `Sync` trên native. Cả hai có test `context_keeps_its_auto_traits`.
+
 ### 8.3 Kết quả ở t3b
 
 home1, bản `--release`, hai lượt, máy đang có việc khác (tải khoảng 42–47):
@@ -746,7 +749,7 @@ Thứ tự của cả hai WP, sinh từ `DEPS` trong `check_plan.py`:
 | **t3c** | Mốc submit, ô tiến độ, `poll` không chặn, cho cả byte chờ trả và byte upload (4.4) | B1, B2, U1, U2; P6; `reclaim` vẫn trả `Ok(false)` ngay khi không có byte chờ |
 | **t3d** | Công khai bốn phương thức của `OffscreenRenderer` | Doctest; R1, R2, L1–L3; sửa `///` nói "`render` là mốc công bố" ở `create_texture`, `update_texture` |
 | **t3e** | `ResourceService`, trường `resources`, hai cài đặt, headless lười, bốn ca ngân sách | V7, V8, V9; P2 |
-| **t3f** | Biến thể `PlatformEvent::TextureStatus`, lượt phát ở cửa sổ và headless | E1–E5, L1, L2; P1; `engine_owned_name` (`headless.rs:390`) coi sự kiện là của engine; tài liệu "Thứ tự phát" cập nhật |
+| **t3f** | Biến thể `PlatformEvent::TextureStatus`, lượt phát ở cửa sổ và headless | E1–E5, L1, L2; P1; `engine_owned_name` (`headless.rs:394`) coi sự kiện là của engine; tài liệu "Thứ tự phát" cập nhật |
 | **t3g** | Công khai tám phương thức của `Context`; ví dụ `texture_window`; `docs/SDK.md` (mẫu luồng nền giải mã rồi `Proxy::wake`; các câu mà Q1, Q2, Q6 ở mục 12 đòi), tài liệu của `Context` và câu "không vẽ thì không cần adapter" | V7–V10, V15; P2; ví dụ biên dịch trên CI |
 | **t3h** | P3, P4 và kết luận hiệu năng, đột biến, V13, người chạy ví dụ cửa sổ, `docs/RELEASE_NOTES.md` cho phần WP-T3 | Mọi ngưỡng có kết luận; biên bản V10 |
 
@@ -779,9 +782,9 @@ Các trường `textures`, `texture_bytes` chỉ có từ WP-T4, nên ví dụ i
 | Xin khung khi ảnh đang hiện sang `Failed` | t3f có lượt phát, không xin khung | WP-IMG i5 (R1) | i5 chờ t3b, t3f, t3g; WP-T3 không chờ i5 |
 | Ô tiến độ và `Queue::on_submitted_work_done` | t3c, `Gpu::submit_frame` (`gpu/context.rs:392`) | #195 bước pb1, mục 3.3.3: cùng cơ chế cho sổ pool | Một ô duy nhất trong `Gpu`. Bên merge trước giao ô; bên sau thêm sổ của mình vào chỗ rút và vào điều kiện đăng ký callback (còn byte chờ ở bất kỳ sổ nào, hoặc còn byte upload). Quy tắc rút: `note_completed` rồi một `maintain`. Ô giữ mốc lớn nhất (4.4) cho cùng kết quả với ghi từng báo, vì `note_completed` lấy max |
 | Hẹn bảo trì khi cửa sổ đứng yên | Không thêm (Q6) | #195 Q-P16 (a): chỉ cho sổ pool | Khi pb1 có, thêm điều kiện "sổ texture còn byte chờ" vào hẹn đó |
-| `about_to_wait` (`platform/mod.rs:488`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
+| `about_to_wait` (`platform/mod.rs:489`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
 | Ngân sách kho: `texture_budget` (`gpu/context.rs:757`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |
-| `reclaim_textures` (`gpu/context.rs:833`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:566` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. ADR mà f4 chờ (#206) đã merge, nên không giả định t3c tới trước: bên sau rebase |
+| `reclaim_textures` (`gpu/context.rs:833`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:570` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. ADR mà f4 chờ (#206) đã merge, nên không giả định t3c tới trước: bên sau rebase |
 | Một sổ chung texture và pool | Không làm | #195 để lại cho WP riêng sau pb2 | WP-T3 chỉ dùng sổ hiện có của kho |
 
 - **Giả định:** WP-T3 không cần mã nào của #195 hay #193. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
@@ -958,9 +961,30 @@ không biết một điểm chạm chưa được liệt kê.
 
 Test có tên trong bảng mục 7 kiểm đường cửa sổ của L1, L3; phần qua `OffscreenRenderer` nằm ở `offscreen_device_loss_is_noted_by_blocking_calls`.
 
+### 14.9 Quyết định ở t3e
+
+| Điểm | Quyết |
+|---|---|
+| Hiệp biến, `Send`, `Sync` của `Context` | Giữ cả ba trên native (8.2). Trên `wasm32`, `Context` không còn `Send` và `Sync` vì tài nguyên wgpu ở đó gắn với một luồng; web hiện chỉ biên dịch |
+| Mục `pub` mới | Không có. Các lời gọi vẫn là `pub(crate)`; `Context` công khai chúng ở t3g |
+| Trait cài cho `Gpu`, không cho `Renderer` | Một bản cài thay vì hai; test không cần cửa sổ |
+| Tài liệu người dùng về bộ vẽ lười của headless | Để t3g: trước đó ứng dụng không có cách gọi |
+| Chỗ `platform` gán trường `resources` | Chưa có test: cần `ActiveEventLoop` thật. Phần dưới nó (`Gpu` qua `Context::service`) có T30. Ví dụ `texture_window` của t3g và V10 phủ chỗ này |
+| Lỗi gắn sổ sau `App::event` | `run` trả `Err`, như ở `draw_frame`; không có test vì không dựng được lỗi đó (cặp tên và bản thể luôn mới) |
+| P2 | `texture_service_overhead_timing` đã viết theo 8.1 (401 cặp ABBA, cùng một bộ vẽ) và chạy được. **Chưa đo**: cần máy rảnh |
+
 ## 15. Đã chạy
 
-### 15.0 t3d
+### 15.0 t3e
+
+Cổng đầy đủ (có `.rs`) ở commit mã `95b96e0`, sáu phần song song trên hai máy, mỗi phần `REMOTE_EXIT=0`: cùng các lệnh như 15.1. Test đơn vị,
+binary và ví dụ: 1.388 qua, 0 hỏng, 21 bỏ qua (`#[ignore]`); doctest 57 và 18 qua; test tích hợp 0 hỏng; `check_plan.py` đầy đủ đạt.
+
+Đột biến: bảy trên mã (hỏi cũng tạo bộ vẽ, bản blocking gọi bản thường, ngân sách không áp lúc tạo, không gắn sổ sau `App::event`, lỗi `DeviceLost` khi
+không có bộ vẽ, `update` phân giải ngay, ngân sách không áp cho bộ vẽ đang sống) và hai lúc biên dịch (bỏ `'static`, bỏ `Sync`); tất cả đều bị bắt.
+`texture_service_overhead_timing` chỉ chạy thử ở bản debug để biết nó chạy được; P2 chưa đo.
+
+### 15.1 t3d
 
 Cổng đầy đủ (có `.rs`) ở commit mã `00feb72`, sáu phần song song, mỗi phần `REMOTE_EXIT=0`. Test tích hợp chạy ở máy thứ hai để không có hai tiến trình test GPU trên một máy.
 
@@ -975,7 +999,7 @@ Cổng đầy đủ (có `.rs`) ở commit mã `00feb72`, sáu phần song song,
 
 Chín đột biến trên mã t3d đều bị test bắt. Chưa chạy trên DX12 và cửa sổ thật. P2 chưa đo (cần máy rảnh, mục 8.1).
 
-### 15.1 t3a–t3c
+### 15.2 t3a–t3c
 
 Cổng đầy đủ trên home1 ở commit mã cuối `ffd7422`, bốn phần song song, mỗi phần `REMOTE_EXIT=0`:
 
@@ -992,7 +1016,7 @@ submit và giữ ô cũ, và riêng T13 khi chỉ giữ ô cũ; bản sửa 14.7
 Neo mã của tài liệu này và `ANCHORS` đã đồng bộ ở t3d (chưa có WP-IMG i1–i4). `DONE` cho `check_plan.py` biết test và đường nội bộ của các bước đã làm phải
 có trong mã.
 
-### 15.2 Bản kế hoạch
+### 15.3 Bản kế hoạch
 
 Bản sửa sau review Opus (14.6), commit `e29aeb2`, chạy trên home1 qua `remote-check.sh`, bốn cổng song song. Sau đó chỉ mục này đổi;
 `check_plan.py --static` chạy lại trên máy dev: OK.

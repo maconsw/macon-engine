@@ -167,7 +167,7 @@ PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} 
 
 # Đường nội bộ -> bước giao. `main`: TÊN CUỐI phải có trong mã hôm nay; ngược lại chưa được có. Script không kiểm kiểu mang nó.
 # Bước đã làm trên nhánh này: test và đường nội bộ của chúng PHẢI có trong mã.
-DONE = ['t3a', 't3b', 't3c', 't3d']
+DONE = ['t3a', 't3b', 't3c', 't3d', 't3e']
 INTERNAL = {
     'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
@@ -228,25 +228,25 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
             'A1', 'B1', 'B2', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
-# Neo mã trên nhánh t3d: (tệp, dòng, chuỗi phải có trên dòng đó)
+# Neo mã trên nhánh t3d/t3e: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
-    ('runtime/context.rs', 24, 'pub struct Context<'), ('runtime/context.rs', 40, 'fn new('),
-    ('runtime/context.rs', 118, 'fn set_budget('), ('runtime/loop_state.rs', 190, 'struct Commands'),
+    ('runtime/context.rs', 25, 'pub struct Context<'), ('runtime/context.rs', 44, 'fn new('),
+    ('runtime/context.rs', 137, 'fn set_budget('), ('runtime/loop_state.rs', 190, 'struct Commands'),
     ('platform/mod.rs', 50, 'fn deliver_to_app('), ('platform/mod.rs', 276, 'fn dispatch_event('),
-    ('platform/mod.rs', 300, 'Context::new('), ('platform/mod.rs', 488, 'fn about_to_wait('),
-    ('headless.rs', 390, 'fn engine_owned_name('), ('headless.rs', 1155, 'fn deliver('),
-    ('headless.rs', 1184, 'Context::new('), ('headless.rs', 1293, 'fn draw_frame('),
-    ('headless.rs', 1408, 'fn step('), ('headless.rs', 1471, 'fn run('), ('gpu/draw.rs', 540, 'fn draw_frame('),
-    ('gpu/surface.rs', 214, 'fn render('), ('gpu/surface.rs', 438, 'fn window_gpu('),
+    ('platform/mod.rs', 300, 'Context::new('), ('platform/mod.rs', 489, 'fn about_to_wait('),
+    ('headless.rs', 394, 'fn engine_owned_name('), ('headless.rs', 1161, 'fn deliver('),
+    ('headless.rs', 1190, 'Context::new('), ('headless.rs', 1301, 'fn draw_frame('),
+    ('headless.rs', 1405, 'fn step('), ('headless.rs', 947, 'fn run('), ('gpu/draw.rs', 540, 'fn draw_frame('),
+    ('gpu/surface.rs', 220, 'fn render('), ('gpu/surface.rs', 444, 'fn window_gpu('),
     ('gpu/context.rs', 392, 'fn submit_frame('), ('gpu/context.rs', 757, 'fn texture_budget('),
     ('gpu/context.rs', 771, 'fn with_texture_budget<'), ('gpu/context.rs', 833, 'fn reclaim_textures('),
     ('gpu/context.rs', 847, 'fn open_texture_attempt('), ('gpu/context.rs', 1120, 'fn stats('),
     ('gpu/textures.rs', 191, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 300, 'fn create('),
     ('gpu/textures.rs', 411, 'fn reclaim('), ('gpu/textures.rs', 566, 'fn destroy('),
     ('gpu/textures.rs', 590, 'fn info('), ('gpu/textures.rs', 630, 'fn resolve_all('),
-    ('gpu/textures.rs', 677, 'fn gpu_idle('), ('gpu/textures.rs', 899, 'fn make_room_for_upload('),
-    ('gpu/textures.rs', 942, 'fn wait_idle('), ('offscreen.rs', 487, 'open_texture_attempt()'),
-    ('offscreen.rs', 566, 'gpu_idle()'), ('offscreen.rs', 926, 'reclaim_textures()'),
+    ('gpu/textures.rs', 677, 'fn gpu_idle('), ('gpu/textures.rs', 910, 'fn make_room_for_upload('),
+    ('gpu/textures.rs', 953, 'fn wait_idle('), ('offscreen.rs', 491, 'open_texture_attempt()'),
+    ('offscreen.rs', 570, 'gpu_idle()'), ('offscreen.rs', 936, 'reclaim_textures()'),
     ('graphics/texture.rs', 139, 'pub(crate) struct PixelRegion'),
     ('graphics/texture.rs', 160, 'MAX_OUTSTANDING_OPS'), ('graphics/texture.rs', 224, 'fn push('),
     ('graphics/texture.rs', 850, 'fn record('), ('graphics/texture.rs', 873, 'fn record_destroy('),
