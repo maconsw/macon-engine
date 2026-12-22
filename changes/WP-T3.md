@@ -707,15 +707,14 @@ Luật mới tìm thêm các lỗi cùng lớp mà r2 chưa nêu:
 
 ## 15. Đã chạy
 
-Bản sau r2 chạy trên máy dev, chỉ Python, không cargo. Cùng các lệnh trên home1 qua `remote-check.sh` còn nằm trong hàng đợi khi viết
-dòng này: **chưa có kết quả home1 cho bản này**.
+Bản sau r2, chạy trên home1 qua `remote-check.sh`, ba cổng song song, đều `REMOTE_EXIT=0`. Sau khi gửi mã lên, chỉ phần văn của tệp này đổi;
+`check_plan.py --static` chạy lại trên máy dev: OK.
 
-| Lệnh | Kết quả trên máy dev |
+| Lệnh | Kết quả |
 |---|---|
-| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 75 test, 49 neo mã, 0 lỗi; mô hình như khối ở mục 6; 18 s với 8 tiến trình |
-| `python -O check_plan.py --static` | OK: không phép kiểm nào dựa vào `assert` |
-| `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` | xanh |
-| `python -m unittest discover -s tools -p test_*.py` | 306/307; test `--help` của `generate_codemap.py` đỏ vì console Windows cp1252, chạy riêng với `PYTHONUTF8=1` thì xanh |
+| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 75 test, 49 neo mã, 0 lỗi; mô hình như khối ở mục 6; 21 s với 8 tiến trình |
+| `python3 -O model.py --check`, `python3 -O check_plan.py --static` | xanh: không phép kiểm nào dựa vào `assert` |
+| `cargo fmt --check`, `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` | xanh |
+| `python3 -m unittest discover -s tools -p test_*.py` | 307 test, OK |
 
-Gate nhẹ, vì diff chỉ có `changes/**`: không chạy clippy, test Rust hay build. Chưa chạy `cargo fmt --check` cho bản này; diff không có tệp
-`.rs`.
+Gate nhẹ, vì diff chỉ có `changes/**`: không chạy clippy, test Rust hay build.
