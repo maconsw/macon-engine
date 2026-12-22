@@ -992,6 +992,23 @@ mod tests {
         assert!(state.wants_continuous_frame(true));
     }
 
+    /// Cấu hình vừa hết bộ nhớ vừa có lỗi khác (validation, hoặc lỗi không vào scope nào mà `with_counted_scopes` đếm): khung
+    /// kế tiếp báo hết bộ nhớ, nguyên nhân gốc, và bề mặt coi như chưa cấu hình.
+    #[test]
+    fn out_of_memory_while_configuring_beats_the_error_it_causes() {
+        let (mut configured, mut deferred) = (Some((800, 600)), None);
+        let errors = ScopeErrors {
+            out_of_memory: true,
+            validation: Some("1 uncaptured GPU error(s)".into()),
+        };
+        record_configure(&mut configured, &mut deferred, &errors);
+        assert_eq!(configured, None);
+        assert!(matches!(
+            acquire_permit(None, configured, &mut deferred),
+            Err(FrameOutcome::ResourceExhausted)
+        ));
+    }
+
     /// Lỗi không vào scope nào trong lúc cấu hình (ghi thẳng vào `health` như handler của wgpu) làm hỏng lần cấu hình đó, và
     /// khung kế tiếp báo nó. Lỗi cũ hơn không tính; lỗi scope vẫn giữ thông điệp của wgpu.
     #[test]

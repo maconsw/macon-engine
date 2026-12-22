@@ -46,6 +46,11 @@ Thứ tự khi có nhiều lỗi: hết bộ nhớ, mất device, validation (nh
 
 Không đổi chữ ký API công khai, không thêm biến thể `Error`.
 
+**Gộp với #218** (cùng sửa `gpu/surface.rs`). Lỗi của `configure` và của khung đều đi qua `frame_after_draw`, nên theo thứ tự
+của #218: mất device, hết bộ nhớ, validation, vượt ngân sách. Lỗi không vào scope nào được đếm như lỗi validation, nên đứng
+sau hết bộ nhớ. `configure` lỗi trước khung thì khung không mở và không tạo tài nguyên nào, nên không cần `settle_frame`.
+Riêng lúc tạo bộ vẽ (`build_error`) giữ thứ tự của offscreen ở trên.
+
 ## 3. Test
 
 | Test | Kiểm |
@@ -53,6 +58,7 @@ Không đổi chữ ký API công khai, không thêm biến thể `Error`.
 | `an_unconfigured_surface_is_never_acquired` | bảng của `unready_outcome`, gồm mất device khi `configured` là `Some` |
 | `a_surface_too_large_from_the_start_reports_until_it_shrinks` | chuỗi khung với bề mặt giả: báo lỗi mỗi khung và không lấy texture, vòng liên tục (`LoopState`) dừng; thu nhỏ thì present và vòng chạy tiếp |
 | `an_uncaptured_error_while_configuring_fails_the_configuration` | lỗi không vào scope trong lúc cấu hình huỷ `configured` và được khung kế tiếp báo |
+| `out_of_memory_while_configuring_beats_the_error_it_causes` | thêm sau khi gộp #218: `configure` vừa hết bộ nhớ vừa có lỗi khác thì khung báo `ResourceExhausted` |
 | `render_checks_the_surface_before_acquiring` | quét nguồn: `render` cấu hình rồi mới xin giấy phép; chỉ một nơi lấy texture; `with_frame_scopes` chỉ gọi qua hai hàm có đếm lỗi |
 | `a_renderer_that_fails_to_build_is_an_error` | `window_gpu` với pipeline hỏng thật |
 | `gpu_errors_while_building_are_returned` | validation và mất device thật; lỗi không vào scope là ghi thẳng vào `GpuHealth` |
