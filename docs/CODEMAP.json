@@ -2447,17 +2447,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 148,
+          "line": 158,
           "methods": [
             {
               "class": "production",
-              "line": 151,
+              "line": 161,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 186,
               "name": "draw",
               "vis": "pub(super)"
             }
@@ -7046,7 +7046,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Lượt vẽ gặp lỗi GPU ở từng chặng (issue #202, bảng ở `changes/FIX-202.md`): `render` phải trả đúng loại `Err`, không panic, không trả ảnh; byte GPU đang giữ về giá trị trước lượt; lượt kế tiếp vẽ đúng (hoặc báo mất device, nếu lỗi là mất device). Lỗi tiêm bằng `gpu::frame_fault`, không cần GPU hết bộ nhớ thật.",
+          "doc": "Lượt vẽ gặp lỗi GPU ở từng chặng (issue #202, bảng ở `changes/FIX-202.md`): `render` phải trả đúng loại `Err`, không panic, không trả ảnh; byte GPU đang giữ về giá trị trước lượt; lượt kế tiếp vẽ đúng (hoặc báo mất device, nếu lỗi là mất device). Lỗi tiêm bằng `gpu::frame_fault`, không cần GPU hết bộ nhớ thật. Mỗi chặng chạy ở hai trạng thái ([`Start`]): bộ vẽ mới, và bộ vẽ đã vẽ đúng một khung nên đang giữ viewport, atlas, `R`, attachment, timer.",
           "doc_items": [],
           "path": "src/offscreen/fault_tests.rs"
         },
@@ -7277,89 +7277,89 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 282,
+          "line": 286,
           "methods": [
             {
               "class": "production",
-              "line": 286,
+              "line": 290,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 360,
+              "line": 368,
               "name": "set_profile_level",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 367,
+              "line": 375,
               "name": "last_frame_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 372,
+              "line": 380,
               "name": "resource_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 379,
+              "line": 387,
               "name": "set_gpu_timing",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 390,
+              "line": 398,
               "name": "take_gpu_time_ns",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 395,
+              "line": 403,
               "name": "adapter_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 418,
+              "line": 426,
               "name": "render",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 651,
+              "line": 659,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 689,
+              "line": 697,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 705,
+              "line": 713,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 718,
+              "line": 726,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 725,
+              "line": 733,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 730,
+              "line": 738,
               "name": "max_texture_dimension",
               "vis": "pub"
             }
@@ -7493,7 +7493,7 @@
             "tests": 4
           }
         ],
-        "unit": 245
+        "unit": 249
       },
       "used_by": [
         "headless"
@@ -11443,7 +11443,7 @@
       ]
     }
   ],
-  "src_tests": 1319,
+  "src_tests": 1323,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
