@@ -248,7 +248,7 @@ Cả hai là kế hoạch, chưa có mã.
 
 | Điểm chạm | Phía WP-T3 | Phía kia | Quy tắc |
 |---|---|---|---|
-| Ô tiến độ và `on_submitted_work_done` | t3c, `Gpu::submit_frame` (`gpu/context.rs:392`) | #195 bước pb1, mục 3.3.3: cùng cơ chế cho sổ pool | Một ô duy nhất trong `Gpu`. Bên merge trước giao ô; bên sau thêm sổ của mình vào chỗ rút. t3c dùng cùng quy tắc `note_completed` từng báo rồi một `maintain` |
+| Ô tiến độ và `Queue::on_submitted_work_done` | t3c, `Gpu::submit_frame` (`gpu/context.rs:392`) | #195 bước pb1, mục 3.3.3: cùng cơ chế cho sổ pool | Một ô duy nhất trong `Gpu`. Bên merge trước giao ô; bên sau thêm sổ của mình vào chỗ rút. t3c dùng cùng quy tắc `note_completed` từng báo rồi một `maintain` |
 | Hẹn bảo trì khi cửa sổ đứng yên | Không thêm (Q6) | #195 Q-P16 (a): chỉ cho sổ pool | Khi pb1 có, thêm điều kiện "sổ texture còn byte chờ" vào hẹn đó |
 | `about_to_wait` (`platform/mod.rs:471`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
 | Ngân sách kho: `texture_budget` (`gpu/context.rs:734`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |

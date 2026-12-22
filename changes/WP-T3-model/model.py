@@ -1,5 +1,5 @@
 # Mô hình tham chiếu của hợp đồng texture trong `Context` (changes/WP-T3.md mục 3, 6). Thuần CPU, không đọc mã Rust.
-# Chạy: python3 -I -X utf8 changes/WP-T3-model/model.py [--check | --matrix]
+# Chạy: python3 -I -X utf8 changes/WP-T3-model/model.py [--check | --matrix | --diag]
 #
 # Hai bên độc lập:
 #  - `Machine`: máy trạng thái tăng dần, cùng cấu trúc với thiết kế (thao tác chờ, hàng báo cáo, damage, mốc GPU);
@@ -227,12 +227,17 @@ class Oracle:
     def dead(self, i):
         return bool(self.at('des', i)) or not self.at('acc', i)
 
+    def resolves(self, i):
+        """Các lần phân giải chạm texture i; huỷ bỏ luôn kết quả chưa phân giải của nó."""
+        end = min(self.at('des', i), default=len(self.log))
+        return [n for n, e in enumerate(self.log[:end]) if e[0] == 'res' and e[1] in (None, i)]
+
     def last_resolve(self, i):
-        return max([n for n, e in enumerate(self.log) if e[0] == 'res' and e[1] in (None, i)], default=-1)
+        return max(self.resolves(i), default=-1)
 
     def failure(self, i):
         lost = min(self.at('lost'), default=10 ** 9)
-        resolves = [n for n, e in enumerate(self.log) if e[0] == 'res' and e[1] in (None, i)]
+        resolves = self.resolves(i)
         for n in self.at('acc', i):
             settled = min([r for r in resolves if r > n], default=None)
             if settled is None:
@@ -256,7 +261,7 @@ class Oracle:
         """Có lần phân giải kết thúc một thao tác mà sự kiện gần nhất chưa báo."""
         told = max(self.at('ev', i), default=-1)
         return not self.dead(i) and not self.waiting(i) and any(
-            min(r for r in range(n, len(self.log)) if self.log[r][0] == 'res' and self.log[r][1] in (None, i)) > told
+            min(r for r in self.resolves(i) if r > n) > told
             for n in self.at('acc', i))
 
     def ids(self):
@@ -306,11 +311,9 @@ class Oracle:
     def fail_time(self, i):
         lost = min(self.at('lost'), default=10 ** 9)
         for n in self.at('acc', i):
-            for r in range(n, len(self.log)):
-                if self.log[r][0] == 'res' and self.log[r][1] in (None, i):
-                    if self.log[n][2] or lost < r:
-                        return r
-                    break
+            r = min((r for r in self.resolves(i) if r > n), default=None)
+            if r is not None and (self.log[n][2] or lost < r):
+                return r
         return -1
 
     def revision(self, i):
@@ -599,6 +602,21 @@ def matrix():
     return {(op, s): cell(op, s) for op in OPS for s in STATES}
 
 
+def diag():
+    """Gỡ lỗi: nhật ký ngắn nhất của mỗi loại lệch, thay vì dừng ở lệch đầu tiên."""
+    rng, seen = random.Random(1), {}
+    for n in range(1500):
+        run = Run(('window', 'offscreen')[n % 2])
+        try:
+            for _ in range(12):
+                run.step(rng.choice(actions(run)))
+        except Mismatch as e:
+            key = run.m.host, str(e).split(':')[0].rstrip('0123456789 ')
+            if key not in seen or len(str(e)) < len(seen[key]):
+                seen[key] = str(e)
+    return ['%s %s' % kv for kv in seen.items()] or ['diag: 0 lệch']
+
+
 def check():
     lines, hosts = [], ('window', 'offscreen')
     with ProcessPoolExecutor(WORKERS) as pool:
@@ -620,7 +638,9 @@ def check():
 
 
 if __name__ == '__main__':
-    if '--matrix' in sys.argv:
+    if '--diag' in sys.argv:
+        print('\n'.join(diag()))
+    elif '--matrix' in sys.argv:
         for key, value in matrix().items():
             print(key, value)
     else:
