@@ -101,15 +101,18 @@ pub(crate) struct DrawReport<'a> {
     pub(crate) over_budget_dropped: u64,
 }
 
-/// Kết quả khung cửa sổ sau khi vẽ, tính cả sức khoẻ thiết bị. Thứ tự ưu tiên: mất device > lỗi validation >
-/// hết bộ nhớ GPU > vượt ngân sách giữ cố định > như `drawn_outcome`. Mất device, validation, hết bộ nhớ và
-/// vượt ngân sách không bao giờ thử lại.
+/// Kết quả khung cửa sổ sau khi vẽ, tính cả sức khoẻ thiết bị. Thứ tự ưu tiên: mất device > hết bộ nhớ GPU >
+/// lỗi validation > vượt ngân sách giữ cố định > như `drawn_outcome`. Hết bộ nhớ đứng trước validation vì tài nguyên
+/// không tạo được làm lệnh dùng nó lỗi validation theo. Mất device, validation, hết bộ nhớ và vượt ngân sách không
+/// bao giờ thử lại.
 pub(crate) fn frame_after_draw(report: DrawReport<'_>) -> FrameOutcome {
     if let Some(reason) = report.lost {
         FrameOutcome::GpuError(Error::Device(format!("GPU device lost: {reason}")))
+    } else if report.out_of_memory {
+        FrameOutcome::ResourceExhausted
     } else if let Some(message) = report.validation {
         FrameOutcome::GpuError(Error::Device(format!("GPU validation error: {message}")))
-    } else if report.out_of_memory || report.held_over_budget {
+    } else if report.held_over_budget {
         FrameOutcome::ResourceExhausted
     } else {
         drawn_outcome(report.retry, report.overflowed, report.over_budget_dropped)
@@ -307,14 +310,15 @@ mod tests {
         assert!(!out.wants_redraw());
     }
 
+    /// Tài nguyên không tạo được vì hết bộ nhớ kéo theo lỗi validation ở lệnh dùng nó: báo nguyên nhân.
     #[test]
-    fn validation_beats_out_of_memory() {
+    fn out_of_memory_beats_the_validation_error_it_causes() {
         let out = frame_after_draw(DrawReport {
             validation: Some("x"),
             out_of_memory: true,
             ..clean()
         });
-        assert!(matches!(out, FrameOutcome::GpuError(_)));
+        assert_eq!(out, FrameOutcome::ResourceExhausted);
     }
 
     #[test]
