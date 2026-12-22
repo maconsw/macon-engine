@@ -153,6 +153,7 @@ TESTS = {
     'stats_snapshot_is_taken_before_the_event': ('t4c', GPU, STATS_A + [CTX + 'create_texture'], '', 'S5'),
     'gpu_layer_bytes_sums_what_the_pool_keeps': ('t4b', GPU, ['ResourceStats::gpu_layer_bytes'], '', '4.2, S4'),
     'transient_peak_equals_the_last_frame_stats': ('t4b', GPU, ['ResourceStats::transient_peak_bytes'], '', '4.2'),
+    'window_render_opens_the_texture_attempt_first': ('t3b', CPU, [], 'Gpu::open_texture_attempt', 'D3, L3'),
 }
 for _k in OFF_ITEMS:
     TESTS['doctest ' + _k] = ('t3d', DOC, [_k], '', 'tài liệu')
@@ -225,7 +226,7 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
             'A1', 'B1', 'B2', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
-# Neo mã ở 938c9fd: (tệp, dòng, chuỗi phải có trên dòng đó)
+# Neo mã ở 4214f36: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
     ('runtime/context.rs', 24, 'pub struct Context<'), ('runtime/context.rs', 40, 'fn new('),
     ('runtime/context.rs', 118, 'fn set_budget('), ('runtime/loop_state.rs', 182, 'struct Commands'),
@@ -235,9 +236,9 @@ ANCHORS = [
     ('headless.rs', 1184, 'Context::new('), ('headless.rs', 1293, 'fn draw_frame('),
     ('headless.rs', 1408, 'fn step('), ('headless.rs', 1471, 'fn run('),
     ('gpu/draw.rs', 540, 'fn draw_frame('), ('gpu/surface.rs', 188, 'fn render('), ('gpu/surface.rs', 408, 'fn window_gpu('),
-    ('gpu/context.rs', 392, 'fn submit_frame('), ('gpu/context.rs', 748, 'fn texture_budget('),
-    ('gpu/context.rs', 762, 'fn with_texture_budget<'), ('gpu/context.rs', 803, 'fn reclaim_textures('),
-    ('gpu/context.rs', 813, 'fn publish_textures('), ('gpu/context.rs', 1073, 'fn stats('),
+    ('gpu/context.rs', 392, 'fn submit_frame('), ('gpu/context.rs', 752, 'fn texture_budget('),
+    ('gpu/context.rs', 766, 'fn with_texture_budget<'), ('gpu/context.rs', 807, 'fn reclaim_textures('),
+    ('gpu/context.rs', 817, 'fn publish_textures('), ('gpu/context.rs', 1077, 'fn stats('),
     ('gpu/textures.rs', 103, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 198, 'fn create('),
     ('gpu/textures.rs', 245, 'fn reclaim('), ('gpu/textures.rs', 350, 'fn destroy('),
     ('gpu/textures.rs', 374, 'fn info('), ('gpu/textures.rs', 383, 'fn publish('),
@@ -251,7 +252,7 @@ ANCHORS = [
     ('gpu/targets.rs', 487, 'fn bytes('), ('gpu/targets/book.rs', 763, 'fn held('),
     ('resource/mod.rs', 143, 'effects_skipped'), ('resource/mod.rs', 149, 'effects_degraded'),
     ('resource/mod.rs', 174, 'pub struct ResourceStats'), ('resource/ledger.rs', 1146, 'fn note_completed('),
-    ('resource/ledger.rs', 1158, 'fn maintain('), ('profile.rs', 351, 'transient_peak_bytes'),
+    ('resource/ledger.rs', 1158, 'fn maintain('), ('profile.rs', 352, 'transient_peak_bytes'),
 ]
 
 # Điều mà kế hoạch này dựa vào ở kế hoạch khác: (tệp, chuỗi phải còn trong tệp). Đổi bên kia thì phải xem lại bên này.

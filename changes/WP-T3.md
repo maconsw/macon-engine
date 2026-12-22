@@ -2,7 +2,7 @@
 
 ENGINE-FX-PLAN hàng WP-T3. Nguồn: ADR 0013 (QĐ-5, QĐ-6, QĐ-8..QĐ-10, 4.1, V7–V10, V13, V15, V16), ADR 0014
 mục 5.3, ADR 0015 (QĐ-5, QĐ-13), ADR 0018 (QĐ-9, QĐ-13), `changes/WP-T2.md` mục 8. Mã đọc bằng Strix ở
-`938c9fd`; đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Chưa viết mã, chưa biên dịch thử.
+`4214f36`; đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Chưa viết mã, chưa biên dịch thử.
 
 KHÔNG làm: `Primitive::Image`, `images_skipped`, `PixelRegion` công khai (WP-IMG); `TargetPool`/RT1; trường
 thống kê mới (WP-T4); `create_render_texture`; nâng trần 8192.
@@ -18,7 +18,7 @@ kho nhưng chưa gọi được. Đọc mã cho thấy nối thẳng API vào `C
 
 | # | Lỗ hổng | Bằng chứng | Đóng ở |
 |---|---|---|---|
-| G-1 | Cửa sổ không bao giờ công bố kết quả: texture ở `Pending` mãi. Offscreen công bố rồi **bỏ** danh sách chuyển trạng thái | `publish_textures` (`gpu/context.rs:813`) chỉ được gọi ở `offscreen.rs:477`, kết quả vào `_published`; `Renderer::render` (`gpu/surface.rs:188`) không gọi | t3b, t3f |
+| G-1 | Cửa sổ không bao giờ công bố kết quả: texture ở `Pending` mãi. Offscreen công bố rồi **bỏ** danh sách chuyển trạng thái | `publish_textures` (`gpu/context.rs:817`) chỉ được gọi ở `offscreen.rs:477`, kết quả vào `_published`; `Renderer::render` (`gpu/surface.rs:188`) không gọi | t3b, t3f |
 | G-2 | Cửa sổ không bao giờ báo "GPU xong": byte của texture đã huỷ nằm mãi ở `pending_release`, vẫn tính vào trần, tới khi một lần tạo thiếu chỗ phải chờ GPU (tối đa 10 s, trên luồng UI). `upload_pending` cũng không bao giờ giảm: cửa sổ chỉ cập nhật texture, không huỷ gì, vẫn chờ GPU sau mỗi 64 MiB đã ghi, dù GPU đã chép xong từ lâu | `gpu_idle` (`gpu/textures.rs:404`) chỉ được gọi ở `offscreen.rs:556` và trong `reclaim` (`gpu/textures.rs:245`); ngoài `gpu_idle`, chỉ lần chờ ở `make_room_for_upload` (`gpu/textures.rs:593`) đặt lại `upload_pending` | t3c |
 | G-3 | Phân giải kết quả mà không vẽ khung làm bản ghi damage lớn không trần. Hôm nay trần đến từ `MAX_OUTSTANDING_OPS`, chỉ đúng vì phân giải và lấy damage luôn đi cùng nhau | `publish` (`gpu/textures.rs:383`) làm cả hai; `record` (`graphics/texture.rs:707`) thêm một mục mỗi lần đổi revision | t3b |
 | G-4 | Headless tạo bộ vẽ lười trong lúc `Context` đang mượn `&mut` sổ bộ nhớ, còn `attach_memory` cần chính sổ đó | `Driver::draw_frame` (`headless.rs:1293`) gọi `attach_memory(&self.memory)`; `Context` giữ `memory` (`runtime/context.rs:24`) | t3e |
@@ -31,7 +31,7 @@ Chữ ký chép từ ADR 0013 mục 4.1; `check_plan.py` so từng chữ ký (t�
 `TextureStatus`, `TextureFailure`, `TextureInfo` đã công khai từ WP-T1/T2.
 
 <!-- gen:counts -->
-Cho Beta, số mục `pub` mới: WP-T3 13, WP-T4 3; test mới: WP-T3 71 (gồm 13 doctest), WP-T4 6. Sau Beta thêm 2 mục, 2 test.
+Cho Beta, số mục `pub` mới: WP-T3 13, WP-T4 3; test mới: WP-T3 72 (gồm 13 doctest), WP-T4 6. Sau Beta thêm 2 mục, 2 test.
 <!-- /gen -->
 
 <!-- gen:items-t3 -->
@@ -583,19 +583,20 @@ Test "trong crate" được dùng cả đường nội bộ. "Mục `pub` dùng"
 | T56 | `public_texture_call_overhead_timing` | t3g | đo (`#[ignore]`) | `Context::create_texture`, `Context::destroy_texture` | — | trong crate | P2 |
 | T57 | `public_texture_upload_timing` | t3h | đo (`#[ignore]`) | `Context::create_texture`, `Context::destroy_texture` | — | trong crate | P3 |
 | T58 | `examples/texture_window.rs` | t3g | cửa sổ thật, người xem | 9 mục | — | — | V10 |
-| T67 | doctest `OffscreenRenderer::texture_status` | t3d | doctest `no_run` | `OffscreenRenderer::texture_status` | — | — | tài liệu |
-| T68 | doctest `OffscreenRenderer::flush_resources` | t3d | doctest `no_run` | `OffscreenRenderer::flush_resources` | — | — | tài liệu |
-| T69 | doctest `OffscreenRenderer::create_texture_blocking` | t3d | doctest `no_run` | `OffscreenRenderer::create_texture_blocking` | — | — | tài liệu |
-| T70 | doctest `OffscreenRenderer::update_texture_blocking` | t3d | doctest `no_run` | `OffscreenRenderer::update_texture_blocking` | — | — | tài liệu |
-| T71 | doctest `PlatformEvent::TextureStatus` | t3f | doctest `no_run` | `PlatformEvent::TextureStatus` | — | — | tài liệu |
-| T72 | doctest `Context::create_texture` | t3g | doctest `no_run` | `Context::create_texture` | — | — | tài liệu |
-| T73 | doctest `Context::update_texture` | t3g | doctest `no_run` | `Context::update_texture` | — | — | tài liệu |
-| T74 | doctest `Context::destroy_texture` | t3g | doctest `no_run` | `Context::destroy_texture` | — | — | tài liệu |
-| T75 | doctest `Context::texture_info` | t3g | doctest `no_run` | `Context::texture_info` | — | — | tài liệu |
-| T76 | doctest `Context::texture_status` | t3g | doctest `no_run` | `Context::texture_status` | — | — | tài liệu |
-| T77 | doctest `Context::max_texture_dimension` | t3g | doctest `no_run` | `Context::max_texture_dimension` | — | — | tài liệu |
-| T78 | doctest `Context::create_texture_blocking` | t3g | doctest `no_run` | `Context::create_texture_blocking` | — | — | tài liệu |
-| T79 | doctest `Context::update_texture_blocking` | t3g | doctest `no_run` | `Context::update_texture_blocking` | — | — | tài liệu |
+| T67 | `window_render_opens_the_texture_attempt_first` | t3b | CPU |  | `Gpu::open_texture_attempt` | trong crate | D3, L3 |
+| T68 | doctest `OffscreenRenderer::texture_status` | t3d | doctest `no_run` | `OffscreenRenderer::texture_status` | — | — | tài liệu |
+| T69 | doctest `OffscreenRenderer::flush_resources` | t3d | doctest `no_run` | `OffscreenRenderer::flush_resources` | — | — | tài liệu |
+| T70 | doctest `OffscreenRenderer::create_texture_blocking` | t3d | doctest `no_run` | `OffscreenRenderer::create_texture_blocking` | — | — | tài liệu |
+| T71 | doctest `OffscreenRenderer::update_texture_blocking` | t3d | doctest `no_run` | `OffscreenRenderer::update_texture_blocking` | — | — | tài liệu |
+| T72 | doctest `PlatformEvent::TextureStatus` | t3f | doctest `no_run` | `PlatformEvent::TextureStatus` | — | — | tài liệu |
+| T73 | doctest `Context::create_texture` | t3g | doctest `no_run` | `Context::create_texture` | — | — | tài liệu |
+| T74 | doctest `Context::update_texture` | t3g | doctest `no_run` | `Context::update_texture` | — | — | tài liệu |
+| T75 | doctest `Context::destroy_texture` | t3g | doctest `no_run` | `Context::destroy_texture` | — | — | tài liệu |
+| T76 | doctest `Context::texture_info` | t3g | doctest `no_run` | `Context::texture_info` | — | — | tài liệu |
+| T77 | doctest `Context::texture_status` | t3g | doctest `no_run` | `Context::texture_status` | — | — | tài liệu |
+| T78 | doctest `Context::max_texture_dimension` | t3g | doctest `no_run` | `Context::max_texture_dimension` | — | — | tài liệu |
+| T79 | doctest `Context::create_texture_blocking` | t3g | doctest `no_run` | `Context::create_texture_blocking` | — | — | tài liệu |
+| T80 | doctest `Context::update_texture_blocking` | t3g | doctest `no_run` | `Context::update_texture_blocking` | — | — | tài liệu |
 | cũ | `virtual_ten_seconds_runs_to_the_end` | t3e | đã có, chạy lại | — | — | — | V8 (app không vẽ, không tạo tài nguyên) |
 | cũ | `offscreen_texture_create_destroy_without_render_keeps_metadata_bounded` | t3b | đã có, chạy lại | — | — | — | D2 |
 | cũ | `offscreen_texture_reclaim_waits_only_when_it_can_help` | t3c | đã có, chạy lại | — | — | — | B2 |
@@ -607,9 +608,9 @@ Test "trong crate" được dùng cả đường nội bộ. "Mục `pub` dùng"
 | cũ | `headless_context_reports_real_resource_stats_after_the_first_frame` | t3e | đã có, chạy lại | — | — | — | ảnh chụp đầu sự kiện |
 <!-- /gen -->
 
-`window_gpu` dựng `Gpu`, không có `Renderer`. T07 vì vậy kiểm `Gpu::open_texture_attempt` và thứ tự bên trong nó; việc `Renderer::render` gọi hàm
-đó đúng chỗ (4.3) không test nào ở đây tới được, phải kiểm khi review t3b và bằng ví dụ cửa sổ ở t3g. I13 của WP-IMG kiểm phần còn lại:
-khung không hỏng vì một lần tạo hỏng.
+`window_gpu` dựng `Gpu`, không có `Renderer`. T07 vì vậy kiểm `Gpu::open_texture_attempt` và thứ tự bên trong nó. Việc `Renderer::render` gọi hàm
+đó đúng chỗ (4.3) kiểm bằng quét nguồn, như `render_settles_the_frame_after_its_scopes` của #218: `window_render_opens_the_texture_attempt_first`
+đòi đúng một lời gọi, sau phép kiểm khung ẩn và trước `lost_message`. I13 của WP-IMG kiểm phần còn lại: khung không hỏng vì một lần tạo hỏng.
 
 Tiêu chí V của ADR 0013 ở WP này: V7, V8, V9, V10, V15 trọn; V16 phần trạng thái, revision, damage; V13 chạy lại. V1–V6 đã có ở
 WP-T1/T2, chỉ chạy lại. V11, V12, V14 và phần pixel của V16 ở WP-IMG.
@@ -712,19 +713,18 @@ Các trường `textures`, `texture_bytes` chỉ có từ WP-T4, nên ví dụ i
 
 ## 10. Tương tác với PR đang mở
 
-Đối chiếu ở `main` `938c9fd`. #193, #195, #206 và kế hoạch WP-IMG **đã merge**; #195 là `changes/WP-LAYER-POOL.md`. Cả ba kế hoạch chưa có mã trên
-`main`. Còn mở: #199, #218, #224 (WP-IMG i1), #225.
+Đối chiếu ở `main` `4214f36`. #193, #195, #206, #218 và kế hoạch WP-IMG **đã merge**; #195 là `changes/WP-LAYER-POOL.md`. Ba kế hoạch
+#193, #195, WP-IMG chưa có mã trên `main`. Còn mở: #199, #224 (WP-IMG i1), #225.
 
 | Điểm chạm | Phía WP-T3 | Phía kia | Quy tắc |
 |---|---|---|---|
-| Phân giải và lấy damage: `publish_textures` (`gpu/context.rs:813`) | t3b tách nó, thêm `open_texture_attempt` (4.3) | WP-IMG i2 phân giải ở đầu `draw_frame` (S1, I13); i3 đánh dấu damage đã lấy trên bản ghi ảnh của khung trước (D3 **của WP-IMG**: lần thử lỗi không nuốt thay đổi) | Theo S1: mọi đường vẽ phân giải trước khi dựng. i2, i3 dự kiến merge trước; t3b rebase, giữ I13 xanh, đổi lời gọi ở `draw_frame` thành chỉ phân giải, và đưa damage mà `open_texture_attempt` trả về vào đúng chỗ đánh dấu của i3. Báo cáo sinh ở mọi lần phân giải phải vào hàng, không bị bỏ như `_published` hôm nay |
+| Phân giải và lấy damage: `publish_textures` (`gpu/context.rs:817`) | t3b tách nó, thêm `open_texture_attempt` (4.3) | WP-IMG i2 phân giải ở đầu `draw_frame` (S1, I13); i3 đánh dấu damage đã lấy trên bản ghi ảnh của khung trước (D3 **của WP-IMG**: lần thử lỗi không nuốt thay đổi) | Theo S1: mọi đường vẽ phân giải trước khi dựng. i2, i3 dự kiến merge trước; t3b rebase, giữ I13 xanh, đổi lời gọi ở `draw_frame` thành chỉ phân giải, và đưa damage mà `open_texture_attempt` trả về vào đúng chỗ đánh dấu của i3. Báo cáo sinh ở mọi lần phân giải phải vào hàng, không bị bỏ như `_published` hôm nay |
 | Xin khung khi ảnh đang hiện sang `Failed` | t3f có lượt phát, không xin khung | WP-IMG i5 (R1) | i5 chờ t3b, t3f, t3g; WP-T3 không chờ i5 |
-| `Renderer::render` (`gpu/surface.rs:188`) | t3b thêm một lời gọi sau phép kiểm khung ẩn | #218 sửa cách xử lý khung lỗi ở cùng tệp | Bên sau rebase |
 | Ô tiến độ và `Queue::on_submitted_work_done` | t3c, `Gpu::submit_frame` (`gpu/context.rs:392`) | #195 bước pb1, mục 3.3.3: cùng cơ chế cho sổ pool | Một ô duy nhất trong `Gpu`. Bên merge trước giao ô; bên sau thêm sổ của mình vào chỗ rút và vào điều kiện đăng ký callback (còn byte chờ ở bất kỳ sổ nào, hoặc còn byte upload). Quy tắc rút: `note_completed` rồi một `maintain`. Ô giữ mốc lớn nhất (4.4) cho cùng kết quả với ghi từng báo, vì `note_completed` lấy max |
 | Hẹn bảo trì khi cửa sổ đứng yên | Không thêm (Q6) | #195 Q-P16 (a): chỉ cho sổ pool | Khi pb1 có, thêm điều kiện "sổ texture còn byte chờ" vào hẹn đó |
 | `about_to_wait` (`platform/mod.rs:471`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
-| Ngân sách kho: `texture_budget` (`gpu/context.rs:748`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |
-| `reclaim_textures` (`gpu/context.rs:803`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:556` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. ADR mà f4 chờ (#206) đã merge, nên không giả định t3c tới trước: bên sau rebase |
+| Ngân sách kho: `texture_budget` (`gpu/context.rs:752`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |
+| `reclaim_textures` (`gpu/context.rs:807`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:556` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. ADR mà f4 chờ (#206) đã merge, nên không giả định t3c tới trước: bên sau rebase |
 | Một sổ chung texture và pool | Không làm | #195 để lại cho WP riêng sau pb2 | WP-T3 chỉ dùng sổ hiện có của kho |
 
 - **Giả định:** WP-T3 không cần mã nào của #195 hay #193. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
@@ -868,7 +868,7 @@ Bảng 3.3 không có cột byte upload: mô hình so nó giữa hai bên sau m�
 | A1 (chặn): kế hoạch nói khung cửa sổ không phân giải, WP-IMG đã merge nói có | Đúng: `Runner::dispatch_event` gọi `Renderer::render` ngay sau `App::event`, trước `about_to_wait` | D3; hàng P, PU, LP của "lần thử vẽ"; hàng mới PE, PV; ba đột biến `window_skips_settle`, `damage_before_settle`, `frame_drops_reports`; WP-IMG vào mục 10 |
 | A2: #199 không chặn t3c | Đúng | Mục 10 |
 | A3: "chưa có primitive nào hiện texture" sẽ sai sau i2 | Đúng | 4.2 mục 6 |
-| A4: 18 trên 50 neo lệch với `main` | Đúng | Gộp `main`, sửa neo trong văn và trong `ANCHORS` |
+| A4: 18 trên 50 neo lệch với `main` | Đúng | Gộp `main` (tới #218), sửa neo trong văn và trong `ANCHORS` |
 | Nhỏ: #202, issue của t4b, khung ẩn | Đúng: #211 đã merge, issue #219 đã mở, `is_drawable` trả về trước khi chạm kho | Mục 13; WP-T4 mục 7; 3.3 |
 
 Chỗ đặt lời gọi khác đề xuất ở một điểm: chỉ đặt ở đầu `draw_frame` như S1 thì đủ cho WP-IMG nhưng không đủ cho L3, vì `Renderer::render` trả về
@@ -880,14 +880,15 @@ không biết một điểm chạm chưa được liệt kê.
 
 ## 15. Đã chạy
 
-Bản ghi quyết định (14.5), commit `fc1336e`, chạy trên home1 qua `remote-check.sh`, ba cổng song song, đều `REMOTE_EXIT=0`. Sau khi gửi mã lên, chỉ mục này đổi;
+Bản sửa sau review Opus (14.6), commit `bbceb4e`, chạy trên home1 qua `remote-check.sh`, bốn cổng song song. Sau đó chỉ mục này đổi;
 `check_plan.py --static` chạy lại trên máy dev: OK.
 
 | Lệnh | Kết quả |
 |---|---|
-| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 79 test, 50 neo mã, 0 lỗi; mô hình như khối ở mục 6 |
-| `python3 -O model.py --check`, `python3 -O check_plan.py --static` | xanh, 38/38 đột biến bị bắt: không phép kiểm nào dựa vào `assert` |
+| `check_plan.py` (gồm toàn bộ `model.py --check`) | 18 mục, 79 test, 51 neo mã, 0 lỗi; mô hình như khối ở mục 6 |
+| `python3 -O model.py --check`, `python3 -O check_plan.py --static` | xanh, 41/41 đột biến bị bắt: không phép kiểm nào dựa vào `assert` |
 | `cargo fmt --check`, `generate_codemap.py --check`, `check_user_docs.py`, `check_boundaries.py` | xanh |
 | `python3 -m unittest discover -s tools -p test_*.py` | 307 test, OK |
+| `changes/WP-IMG-model/check_plan.py --static` | **đỏ**: neo mã của WP-IMG lệch với `main`. Có sẵn trên `main`, không do nhánh này; không sửa ở đây |
 
 Gate nhẹ, vì diff chỉ có `changes/**`: không chạy clippy, test Rust hay build.
