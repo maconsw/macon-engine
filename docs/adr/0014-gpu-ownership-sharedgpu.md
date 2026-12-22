@@ -613,7 +613,7 @@ Hệ quả công khai của (1)/(2): một bộ vẽ có thể nhận `Error::Bu
 | Ngừng **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** | cửa sổ, phần chép sang | surface, device, phần riêng, handle G3 | cửa sổ được focus lại hoặc hiện lại ⇒ thử một lần: được ⇒ `GpuRestored` ⇒ **Hoạt động**; không được ⇒ vẫn ở Ngừng, không phát sự kiện (9.13.2) |
 
 - Trong Treo: không `get_current_texture`, không vẽ, không present; yêu cầu vẽ lại bị bỏ; bộ hẹn giờ giữ như cũ; hạn bảo trì nội bộ (9.5 (b), vòng 3) tiếp tục chạy tới khi hết khoản chờ (không cần surface). Tạo tài nguyên qua `Context` (G3) khi Treo: đề xuất cho phép vì device còn, nhưng chưa kiểm trên GPU mobile chạy nền.
-- Mất device khi đang Treo: `health` ghi nhận; báo ở khung đầu tiên sau `resumed` (bước (1): không `configure` trên device đã mất). **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Báo xong thì sang **Đang phục hồi**; không thử tạo bộ vẽ mới khi còn Treo, vì chưa có cửa sổ để gắn surface.
+- Mất device khi đang Treo: `health` ghi nhận; báo ở khung đầu tiên sau `resumed` (bước (1): không `configure` trên device đã mất). **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Báo xong thì sang **Đang phục hồi**; không thử tạo bộ vẽ mới khi còn Treo, vì Treo không được giữ surface.
 - **Resume đổi định dạng (vòng 2):** phần phụ thuộc định dạng gồm pipeline rect, `TextRenderer`, và **`ViewportPool`** — pool giữ `format` và các texture đã tạo theo định dạng cũ (`gpu/viewport.rs:14-24`), nên phải thả toàn bộ mục pool (theo 9.4, qua `pending_release`) và dựng lại pipeline của pool; sau G6a, mọi target Persistent cùng định dạng surface cũng phải tạo lại. Handle G3 có định dạng riêng của ứng dụng không bị ảnh hưởng. Kế toán của các mục bị thả đi qua sổ (9.5), không rò.
 - **Alpha mode khi resume:** chọn lại từ capabilities mới như `gpu/surface.rs:73-77`; nếu alpha mode khác trước (vd `Opaque` ↔ `PreMultiplied`), quy ước alpha đầu ra của khung phải khớp alpha mode mới (quy ước alpha: ADR G6a, dự kiến). Chưa kiểm trên nền tảng nào.
 - Minimize trên desktop (kích thước 0) **không** phải Treo: giữ surface, bỏ qua `configure` như hiện nay (`gpu/surface.rs:98-102`).
@@ -1263,8 +1263,8 @@ Khi xong chỉ được ghi "tự phục hồi đã kiểm bằng giả lập", 
 | Q4 | Chỉ còn card phần mềm? | Nhận ở lần thử cuối | Từ chối: cửa sổ không vẽ |
 | Q5 | 5 lần trong 8 giây; tối đa 3 lần phục hồi mỗi 5 phút? | Dùng tạm; hằng nội bộ, chỉnh sau không đổi API | — |
 | Q6 | Bước "mất GPU" trong kịch bản headless công khai? | Có | Chỉ engine tự kiểm được |
-| Q8 | `GpuRestored` được phép tới sau `GpuUnavailable`; thử hỏng không phát lại? | Có | Ứng dụng không biết GPU đã trở lại, hoặc bị báo lỗi lặp mỗi lần focus |
 | Q7 | Sau phục hồi GPU chạy bằng backend khác hoặc card thật khác? | Chấp nhận, ghi nhật ký | Chờ đúng card cũ: có thể hết lượt thử dù còn card dùng được |
+| Q8 | `GpuRestored` được phép tới sau `GpuUnavailable`; thử hỏng không phát lại? | Có | Ứng dụng không biết GPU đã trở lại, hoặc bị báo lỗi lặp mỗi lần focus |
 
 ---
 
