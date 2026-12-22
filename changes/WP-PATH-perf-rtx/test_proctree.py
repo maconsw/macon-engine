@@ -1628,7 +1628,7 @@ def manual_tree_check():
     print(f"TREE_META kit={K.kit_hash()} head={R.P.head(R.REPO) or '-'} tree={R.P.tree(R.REPO) or '-'} "
           f"platform={sys.platform} host={K.enc(platform.node())} "
           f"os={K.enc(platform.platform())} python={K.enc(platform.python_version())} started={K.utc_now()}", flush=True)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         results = run_checks(R, TREE_CHECKS, tmp)
     for name, problem in results:
         print(f"TREE_CHECK {name} {'ok' if problem is None else K.enc(problem)}", flush=True)
