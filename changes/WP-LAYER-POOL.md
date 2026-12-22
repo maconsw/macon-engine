@@ -1221,6 +1221,14 @@ trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước m�
   trạng thái còn lượt (PP-69, PP-70); (4) Q-P17 không tự miễn: ghi chưa quyết, merge pb1/pc1 giữ test wasm thực theo
   Q-P16 (nhánh B) tới khi chủ dự án quyết, nhánh A là khuyến nghị (đầu tệp, 5, 5.1, 6.7, 8.2). Mục nhỏ: commit
   `f7f272c` giữ nguyên (đã đẩy); lượt này mỗi ý một commit.
+- 2026-12-22 (fix9, đáp review Codex r8, head `7f77d01`; r8 không còn mục chặn): (1) vòng lặp native của mô hình chỉ thức
+  vì sự kiện cửa sổ, hẹn bảo trì, khung xin hay hạn retry; bản trước để GPU xong và callback muộn đánh thức nó, tức mô
+  hình có cơ hội xử lý mà mã thật không có (`check_wake`, PP-71). Ca "mất device khi đứng yên, callback muộn" nay ghi nhận
+  ở hẹn kế tiếp thay vì lúc callback muộn; thêm ca thu nhỏ đánh thức vòng lặp trước hẹn; (2) PP-64 cũ tắt cả hai lần đọc
+  cờ cùng lúc: tách thành bỏ đọc sau `poll` (PP-64) và bỏ đọc trước `poll` (PP-72), thêm oracle `check_order` cho thứ tự và
+  số lần `poll` sau khi cờ đã bật; (3) `-B` cho mọi lệnh Python, kiểm không sinh `__pycache__`; (4) tiêu đề 6.5 ghi số dòng
+  PP thật, đếm từ bảng, bỏ cụm miễn. Mục nhỏ (5): `f7f272c` và `ab2676f` gộp nhiều ý, đã đẩy nên giữ nguyên; lượt này mỗi
+  ý một commit, số đếm ngữ cảnh đăng ký lại ở commit cuối. Q-P17 vẫn chưa quyết.
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
