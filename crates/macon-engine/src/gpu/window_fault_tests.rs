@@ -418,7 +418,7 @@ fn timers_are_served_while_windows_runs_its_own_loop() {
     assert!(new_events.ends_with("self.arm_alarm();}"), "new_events");
     let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
     assert!(sleep.contains("self.alarm.set(None);"), "about_to_wait");
-    let window = body(&platform, "fnwindow_event(", "fnime_commit_event(");
+    let window = body(&platform, "fnwindow_event(", "fnime_event(");
     assert!(window.ends_with("self.arm_alarm();}}"), "window_event");
 }
 
