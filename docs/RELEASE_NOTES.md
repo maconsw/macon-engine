@@ -89,6 +89,11 @@
 
 - Damage tính trong lượt dựng instance ở mức đo mặc định `Counters`: nhánh segment không đổi (giữ nguyên `Arc` nội dung, cùng clip, cùng vị trí) được dùng lại mà không ghi lại, mỗi segment ở gốc vẫn tốn khoảng 10 ns mỗi khung trên máy đo; khung có segment đổi tốn hơn (10 000 segment, đổi 1: khoảng 0,22 ms; đổi 10%: khoảng 0,56 ms). Bản ghi khoảng 180-370 byte mỗi segment. `ProfileLevel::Off` không ghi và không tính biên damage nào; chỉ còn xoá bản ghi rỗng mỗi khung (vài chục ns) và một phép kiểm cờ mỗi lệnh. Số đo: `changes/E-D1.md`.
 
+**Giới hạn đã biết của `main`** (chưa phát hành; cộng với mục "Giới hạn đã biết" của alpha.1 bên dưới, chỗ nào đã đổi thì theo các mục ở trên)
+- Engine chưa được kiểm trên GPU AMD và Intel (không có phần cứng). Desktop Beta không đòi kiểm hai hãng này.
+- Windows: chưa hỗ trợ màn cảm ứng và bút. Ứng dụng không nhận sự kiện nào từ chúng, và Windows cũng không đổi chúng thành chuột: chạm vào nút không có tác dụng, vuốt không cuộn. Chuột và touchpad hoạt động bình thường. (Suy từ mã, chưa thử trên máy có màn cảm ứng.) (issue #242)
+- Path tô (issue #162): lưới tô hiếm khi vẫn phủ hai lần một mẫu, làm hình bán trong suốt đậm hơn một chút ở pixel đó, trong hai trường hợp: thư viện tessellate tự sinh lưới chồng (1 trên 20.000 lưới của khảo sát), hoặc path quá phức tạp để tô lại biên. Chi tiết: `docs/SDK.md`, mục 4, "Path", "Cạnh".
+
 **Tài liệu**
 - Thiết kế quyền sở hữu GPU dùng chung (SharedGpu): mới ở mức thiết kế, chưa có mã.
 
