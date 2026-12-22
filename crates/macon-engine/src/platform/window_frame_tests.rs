@@ -5,7 +5,6 @@ use std::cell::{Cell, RefCell};
 use super::*;
 
 /// Cửa sổ giả: ghi lại lời gọi, trạng thái do test đặt.
-#[derive(Default)]
 pub(crate) struct FakeWindow {
     pub(crate) calls: RefCell<Vec<String>>,
     pub(crate) maximized: Cell<bool>,
@@ -14,6 +13,21 @@ pub(crate) struct FakeWindow {
     pub(crate) refuses_drag: Cell<bool>,
     /// Số lần đọc `is_maximized`.
     pub(crate) reads: Cell<u32>,
+    /// Cỡ mà hệ thống báo.
+    pub(crate) size: Cell<PhysicalSize<u32>>,
+}
+
+impl Default for FakeWindow {
+    fn default() -> Self {
+        Self {
+            calls: RefCell::default(),
+            maximized: Cell::default(),
+            minimized: Cell::default(),
+            refuses_drag: Cell::default(),
+            reads: Cell::default(),
+            size: Cell::new(PhysicalSize::new(100, 100)),
+        }
+    }
 }
 
 impl FakeWindow {
@@ -23,6 +37,20 @@ impl FakeWindow {
 
     pub(crate) fn take(&self) -> Vec<String> {
         self.calls.take()
+    }
+
+    /// Thu nhỏ như Windows: winit đặt cờ phóng to về `false`, hệ thống báo cỡ `size`.
+    pub(crate) fn iconify(&self, size: (u32, u32)) {
+        self.minimized.set(true);
+        self.maximized.set(false);
+        self.size.set(size.into());
+    }
+
+    /// Mở lại từ thanh tác vụ.
+    pub(crate) fn reopen(&self, maximized: bool) {
+        self.minimized.set(false);
+        self.maximized.set(maximized);
+        self.size.set(PhysicalSize::new(100, 100));
     }
 }
 
@@ -54,6 +82,10 @@ impl FrameWindow for FakeWindow {
         self.minimized.get()
     }
 
+    fn inner_size(&self) -> PhysicalSize<u32> {
+        self.size.get()
+    }
+
     fn show_menu(&self, position: Point) {
         self.log(format!("menu {} {}", position.x, position.y));
     }
@@ -64,6 +96,22 @@ const DOWN: ButtonState = ButtonState::Pressed;
 const UP: ButtonState = ButtonState::Released;
 const SIZE: Size = Size::new(200.0, 100.0);
 const MIDDLE: Point = Point::new(100.0, 50.0);
+
+/// Cỡ mà Windows báo cho cửa sổ `Custom` đang thu nhỏ (đo trên Windows 11; cửa sổ có khung hệ thống thì là 0 x 0).
+pub(crate) const ICONIC: (u32, u32) = (160, 28);
+
+/// Khung tự vẽ như trên Windows, ở mọi hệ điều hành chạy test.
+pub(crate) fn windows_custom() -> FrameState {
+    FrameState {
+        minimized_has_area: true,
+        ..custom()
+    }
+}
+
+/// Cửa sổ vừa đổi cỡ, hệ thống báo cỡ hiện tại của `window`.
+fn resize(state: &mut FrameState, window: &FakeWindow) -> Option<PlatformEvent> {
+    state.resized(window, window.size.get()).1
+}
 
 /// Nhấn/nhả ở giữa cửa sổ; trả `true` nếu giao cho ứng dụng.
 fn click(
@@ -195,42 +243,75 @@ fn maximized_is_reported_only_when_it_changes() {
     let window = FakeWindow::default();
     let mut state = FrameState::default();
     let changed = |maximized| Some(PlatformEvent::MaximizedChanged(maximized));
-    assert_eq!(state.resized(&window, true), None, "mở ra coi như false");
+    assert_eq!(resize(&mut state, &window), None, "mở ra coi như false");
     window.maximized.set(true);
-    assert_eq!(state.resized(&window, true), changed(true));
-    assert_eq!(state.resized(&window, true), None);
+    assert_eq!(resize(&mut state, &window), changed(true));
+    assert_eq!(resize(&mut state, &window), None);
     window.maximized.set(false);
-    assert_eq!(state.resized(&window, true), changed(false));
+    assert_eq!(resize(&mut state, &window), changed(false));
 }
 
 #[test]
 fn minimizing_a_maximized_window_reports_nothing() {
+    for (mut state, iconic) in [
+        (FrameState::default(), (0, 0)),
+        (windows_custom(), (0, 0)),
+        (windows_custom(), ICONIC),
+    ] {
+        let window = FakeWindow::default();
+        window.maximized.set(true);
+        resize(&mut state, &window);
+        window.reads.set(0);
+        window.iconify(iconic);
+        assert_eq!(resize(&mut state, &window), None, "{iconic:?}");
+        assert_eq!(state.before_redraw(&window), None, "{iconic:?}");
+        assert_eq!(window.reads.get(), 0, "không đọc khi thu nhỏ");
+        window.reopen(true);
+        assert_eq!(resize(&mut state, &window), None, "mở lại: vẫn phóng to");
+    }
+}
+
+#[test]
+fn minimizing_between_the_resize_and_the_frame_reports_nothing() {
     let window = FakeWindow::default();
-    let mut state = FrameState::default();
+    let mut state = windows_custom();
     window.maximized.set(true);
-    state.resized(&window, true);
-    window.reads.set(0);
-    // winit đặt cờ phóng to về `false` khi thu nhỏ.
-    window.maximized.set(false);
-    assert_eq!(state.resized(&window, false), None);
-    assert_eq!(state.before_redraw(&window, false), None);
-    assert_eq!(window.reads.get(), 0, "không đọc khi thu nhỏ");
-    window.maximized.set(true);
-    assert_eq!(state.resized(&window, true), None, "mở lại: vẫn phóng to");
+    resize(&mut state, &window);
+    window.iconify(ICONIC);
+    assert_eq!(state.before_redraw(&window), None);
+}
+
+#[test]
+fn a_minimized_custom_window_on_windows_has_no_size() {
+    let window = FakeWindow::default();
+    let state = windows_custom();
+    assert_eq!(state.physical_size(&window), PhysicalSize::new(100, 100));
+    window.iconify(ICONIC);
+    assert_eq!(state.physical_size(&window), PhysicalSize::new(0, 0));
+    window.reopen(false);
+    assert_eq!(state.physical_size(&window), PhysicalSize::new(100, 100));
+}
+
+#[test]
+fn only_the_custom_frame_on_windows_asks_whether_it_is_minimized() {
+    let asks = |frame| FrameState::new(frame).minimized_has_area;
+    assert!(!asks(WindowFrame::System));
+    // Trên X11 mỗi lần hỏi là một lượt hỏi máy chủ.
+    assert_eq!(asks(WindowFrame::Custom), cfg!(target_os = "windows"));
 }
 
 #[test]
 fn a_late_maximized_state_is_read_once_at_the_next_frame() {
     let window = FakeWindow::default();
     let mut state = FrameState::default();
-    assert_eq!(state.resized(&window, true), None);
+    assert_eq!(resize(&mut state, &window), None);
     window.maximized.set(true);
     assert_eq!(
-        state.before_redraw(&window, true),
+        state.before_redraw(&window),
         Some(PlatformEvent::MaximizedChanged(true))
     );
     window.reads.set(0);
-    assert_eq!(state.before_redraw(&window, true), None);
+    assert_eq!(state.before_redraw(&window), None);
     assert_eq!(window.reads.get(), 0, "không hỏi hệ thống ở mọi khung");
 }
 
@@ -422,7 +503,7 @@ fn a_maximized_window_and_a_system_frame_have_no_band() {
     window.maximized.set(true);
     let mut state = custom();
     state.pointer_moved(TOP, || SIZE);
-    state.resized(&window, true);
+    resize(&mut state, &window);
     // Phóng to bằng bàn phím khi con trỏ đứng yên trong dải: lần nhấn tới ứng dụng, sau một lần `PointerMoved`.
     let (reaction, deliver) = state.button(&window, LEFT, DOWN, TOP, || SIZE);
     assert!(deliver);

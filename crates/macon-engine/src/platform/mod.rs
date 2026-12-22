@@ -30,7 +30,7 @@ use crate::runtime::title::apply_title;
 pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
-use window_frame::{FrameState, Reaction, frame_attributes};
+use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
@@ -128,9 +128,24 @@ fn drag_release(position: Point) -> PlatformEvent {
     }
 }
 
-/// Cỡ vùng client của `window` (dp).
+/// Cỡ vùng client của `window` (dp), để dò dải mép dưới con trỏ (không có khi thu nhỏ). Cỡ để vẽ hoặc báo ứng dụng thì
+/// dùng `FrameState::physical_size`.
 fn client_size(window: &Window) -> Size {
     physical_to_logical(window.inner_size(), window.scale_factor())
+}
+
+/// Ghi nhận `WindowEvent::Resized(reported)`: thu nhỏ hay không vào `loop_state`, phóng to hay không vào `frame`. Trả cỡ
+/// vật lý phải dùng thay cho `reported`, và `MaximizedChanged` phải phát trước `Resized` (nếu có).
+fn window_resized(
+    frame: &mut FrameState,
+    loop_state: &mut LoopState,
+    window: &impl FrameWindow,
+    reported: PhysicalSize<u32>,
+    now: Instant,
+) -> (PhysicalSize<u32>, Option<PlatformEvent>) {
+    let (physical, maximized) = frame.resized(window, reported);
+    loop_state.set_minimized(!has_area(physical), now);
+    (physical, maximized)
 }
 
 /// Đổi kích thước vật lý sang dp.
@@ -248,7 +263,7 @@ impl<A: App> Runner<A> {
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
-        let size = window.inner_size();
+        let size = self.frame.physical_size(&*window);
         let mut renderer =
             Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
         renderer
@@ -369,7 +384,7 @@ impl<A: App> Runner<A> {
             gfx.window.set_ime_cursor_area(position, size);
         }
         let window_command = commands.window.take();
-        let physical = gfx.window.inner_size();
+        let physical = self.frame.physical_size(&*gfx.window);
         let mut needs_redraw = false;
         let mut frame_report = None;
         let mut attempt_outcome = FrameAttemptOutcome::NotDrawn;
@@ -397,7 +412,6 @@ impl<A: App> Runner<A> {
             self.profiler
                 .finish(attempt_outcome, work, text, Instant::now);
         }
-        let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
             .set_surface_stalled(gfx.renderer.surface_stalled());
         let outcome = self.loop_state.apply(
@@ -406,7 +420,7 @@ impl<A: App> Runner<A> {
                 list: None,
                 ..commands
             },
-            drawable,
+            has_area(physical),
             needs_redraw,
         );
         if outcome.request_redraw {
@@ -493,7 +507,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
         }
         match self.create(event_loop) {
             Ok(gfx) => {
-                let size = physical_to_logical(gfx.window.inner_size(), gfx.window.scale_factor());
+                let physical = self.frame.physical_size(&*gfx.window);
+                let size = physical_to_logical(physical, gfx.window.scale_factor());
                 let scale_factor = gfx.window.scale_factor() as f32;
                 gfx.window.request_redraw();
                 self.state = Some(gfx);
@@ -545,15 +560,19 @@ impl<A: App> ApplicationHandler for Runner<A> {
         };
         match event {
             WindowEvent::CloseRequested => self.dispatch(event_loop, PlatformEvent::CloseRequested),
-            WindowEvent::Resized(physical) => {
+            WindowEvent::Resized(reported) => {
+                let now = SystemClock.now();
+                let (physical, maximized) = window_resized(
+                    &mut self.frame,
+                    &mut self.loop_state,
+                    &*gfx.window,
+                    reported,
+                    now,
+                );
                 gfx.renderer.resize(physical.width, physical.height);
                 let scale = gfx.window.scale_factor();
                 let size = physical_to_logical(physical, scale);
                 let scale_factor = scale as f32;
-                let has_area = physical.width > 0 && physical.height > 0;
-                let maximized = self.frame.resized(&*gfx.window, has_area);
-                let now = SystemClock.now();
-                self.loop_state.set_minimized(!has_area, now);
                 self.update_pressure(event_loop, now);
                 // `exit` ở `MemoryPressure` vừa phát thì không phát `Resized`; ở `MaximizedChanged` cũng vậy.
                 if !event_loop.exiting() {
@@ -563,7 +582,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                let physical = gfx.window.inner_size();
+                let physical = self.frame.physical_size(&*gfx.window);
                 let size = physical_to_logical(physical, scale_factor);
                 self.dispatch(
                     event_loop,
@@ -574,11 +593,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 );
             }
             WindowEvent::RedrawRequested => {
-                let physical = gfx.window.inner_size();
-                let has_area = physical.width > 0 && physical.height > 0;
                 let events = self
                     .frame
-                    .before_redraw(&*gfx.window, has_area)
+                    .before_redraw(&*gfx.window)
                     .into_iter()
                     .chain([PlatformEvent::RedrawRequested]);
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
@@ -700,7 +717,7 @@ fn map_ime(ime: Ime) -> Option<PlatformEvent> {
 mod tests {
     use std::time::Duration;
 
-    use super::window_frame::tests::FakeWindow;
+    use super::window_frame::tests::{FakeWindow, ICONIC, windows_custom};
     use super::*;
     use crate::display_list::DisplayList;
     use crate::resource::ResourceBudget;
@@ -1089,7 +1106,8 @@ mod tests {
             let (mut commands, reply) =
                 deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
             settle(is_redraw, &mut commands);
-            if self.loop_state.apply(&commands, true, false).exit {
+            let drawable = has_area(self.frame_state.physical_size(&self.window));
+            if self.loop_state.apply(&commands, drawable, false).exit {
                 return true;
             }
             let frame = if is_redraw { self.frame.clone() } else { None };
@@ -1118,13 +1136,19 @@ mod tests {
             }
         }
 
-        /// Như nhánh `WindowEvent::Resized` (cửa sổ không thu nhỏ).
+        /// Như nhánh `WindowEvent::Resized`, với cỡ mà cửa sổ giả đang báo.
         fn resized(&mut self) -> bool {
+            let (physical, maximized) = window_resized(
+                &mut self.frame_state,
+                &mut self.loop_state,
+                &self.window,
+                self.window.size.get(),
+                Instant::now(),
+            );
             let resized = PlatformEvent::Resized {
-                size: Size::new(100.0, 100.0),
+                size: physical_to_logical(physical, 1.0),
                 scale_factor: 1.0,
             };
-            let maximized = self.frame_state.resized(&self.window, true);
             dispatch_in_order(maximized.into_iter().chain([resized]), |event| {
                 self.dispatch(event)
             })
@@ -1347,6 +1371,38 @@ mod tests {
         sim.window.maximized.set(true);
         assert!(sim.resized(), "app đã thoát");
         assert_eq!(sim.kinds(), ["Maximized"], "không phát Resized sau exit");
+    }
+
+    #[test]
+    fn a_minimized_custom_window_on_windows_counts_as_hidden() {
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        sim.frame_state = windows_custom();
+        sim.window.maximized.set(true);
+        sim.resized();
+        sim.window.iconify(ICONIC);
+        sim.resized();
+        assert_eq!(
+            sim.app.seen.last(),
+            Some(&PlatformEvent::Resized {
+                size: Size::new(0.0, 0.0),
+                scale_factor: 1.0
+            }),
+            "như cửa sổ có khung hệ thống"
+        );
+        let wakeup = |sim: &ClipboardSim| {
+            sim.loop_state
+                .hidden_wakeup(crate::memory::MemoryPressure::Normal)
+        };
+        assert!(wakeup(&sim).is_some(), "đang đếm giờ ẩn lâu");
+
+        sim.window.reopen(true);
+        sim.resized();
+        assert!(wakeup(&sim).is_none(), "đã hiện lại");
+        assert_eq!(
+            sim.kinds(),
+            ["Maximized", "Resized", "Resized", "Resized"],
+            "thu nhỏ rồi mở lại không phát MaximizedChanged"
+        );
     }
 
     #[test]

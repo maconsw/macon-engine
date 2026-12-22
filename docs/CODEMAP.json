@@ -7619,7 +7619,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 150,
+          "line": 165,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7780,11 +7780,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 194,
+          "line": 209,
           "methods": [
             {
               "class": "production",
-              "line": 195,
+              "line": 210,
               "name": "wake",
               "vis": ""
             }
@@ -7796,35 +7796,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 489,
+          "line": 503,
           "methods": [
             {
               "class": "production",
-              "line": 490,
+              "line": 504,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 520,
+              "line": 535,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 524,
+              "line": 539,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 530,
+              "line": 545,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 542,
+              "line": 557,
               "name": "window_event",
               "vis": ""
             }
@@ -7836,47 +7836,53 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 32,
+          "line": 34,
           "methods": [
             {
               "class": "production",
-              "line": 33,
+              "line": 35,
               "name": "drag",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 37,
+              "line": 39,
               "name": "drag_resize",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 42,
+              "line": 44,
               "name": "minimize",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 46,
+              "line": 48,
               "name": "set_maximized",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 50,
+              "line": 52,
               "name": "is_maximized",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 54,
+              "line": 56,
               "name": "is_minimized",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 59,
+              "line": 61,
+              "name": "inner_size",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 65,
               "name": "show_menu",
               "vis": ""
             }
@@ -7917,7 +7923,7 @@
             "tests": 9
           }
         ],
-        "unit": 111
+        "unit": 115
       },
       "used_by": [],
       "visibility": "pub"
@@ -11705,7 +11711,7 @@
       ]
     }
   ],
-  "src_tests": 1385,
+  "src_tests": 1389,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

@@ -1,7 +1,7 @@
 //! Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không
 //! chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
 
-use winit::dpi::{LogicalPosition, PhysicalPosition};
+use winit::dpi::{LogicalPosition, PhysicalPosition, PhysicalSize};
 use winit::window::{CursorIcon as WinitCursor, ResizeDirection, Window, WindowAttributes};
 
 use super::input::map_cursor;
@@ -25,6 +25,8 @@ pub(super) trait FrameWindow {
     fn set_maximized(&self, maximized: bool);
     fn is_maximized(&self) -> bool;
     fn is_minimized(&self) -> bool;
+    /// Cỡ vùng client (pixel vật lý) đúng như hệ thống báo; phần còn lại của engine dùng `FrameState::physical_size`.
+    fn inner_size(&self) -> PhysicalSize<u32>;
     /// Mở menu hệ thống tại `position` (dp).
     fn show_menu(&self, position: Point);
 }
@@ -54,6 +56,10 @@ impl FrameWindow for Window {
     fn is_minimized(&self) -> bool {
         // Wayland không cho biết (`None`): coi như không thu nhỏ.
         Window::is_minimized(self).unwrap_or(false)
+    }
+
+    fn inner_size(&self) -> PhysicalSize<u32> {
+        Window::inner_size(self)
     }
 
     fn show_menu(&self, position: Point) {
@@ -157,11 +163,18 @@ pub(super) struct Reaction {
     pub(super) event: Option<PlatformEvent>,
 }
 
+/// Cửa sổ có gì để vẽ: cả hai cạnh khác 0. Engine coi cỡ có cạnh 0 là đang thu nhỏ.
+pub(super) fn has_area(physical: PhysicalSize<u32>) -> bool {
+    physical.width > 0 && physical.height > 0
+}
+
 /// Trạng thái khung của một cửa sổ.
 #[derive(Debug, Default)]
 pub(super) struct FrameState {
     /// Engine lo dải đổi cỡ ở mép (khung tự vẽ trên Windows, Linux; macOS tự lo).
     edges: bool,
+    /// Hệ thống báo cỡ khác 0 khi cửa sổ thu nhỏ, nên phải hỏi riêng (xem `drawn_size`).
+    minimized_has_area: bool,
     /// Con trỏ đang ở dải nào. Khi khác `None`, ứng dụng coi như con trỏ đã rời cửa sổ.
     edge: Option<ResizeDirection>,
     /// Ứng dụng đã nhận `PointerMoved` và chưa nhận `PointerLeft` sau đó.
@@ -185,6 +198,7 @@ impl FrameState {
         let engine_resizes = !cfg!(any(target_os = "macos", target_arch = "wasm32"));
         Self {
             edges: frame == WindowFrame::Custom && engine_resizes,
+            minimized_has_area: frame == WindowFrame::Custom && cfg!(target_os = "windows"),
             ..Self::default()
         }
     }
@@ -323,36 +337,54 @@ impl FrameState {
         position.x == 0.0 && position.y == 0.0 && self.swallowed.contains(&PointerButton::Primary)
     }
 
-    /// Cửa sổ đổi cỡ: `MaximizedChanged` phải phát ngay trước `Resized`, nếu trạng thái đổi. `has_area` là `false` khi
-    /// cỡ vật lý có cạnh 0 (thu nhỏ): khi đó winit báo "không phóng to" dù cửa sổ sẽ mở lại ở cỡ phóng to, nên bỏ qua.
+    /// Cỡ vật lý hiện tại của `window`, (0, 0) khi thu nhỏ. MỌI chỗ cần cỡ để vẽ hoặc báo ứng dụng dùng hàm này, không
+    /// dùng thẳng `Window::inner_size`.
+    pub(super) fn physical_size(&self, window: &impl FrameWindow) -> PhysicalSize<u32> {
+        self.drawn_size(window, window.inner_size())
+    }
+
+    /// Quy đổi cỡ `reported` mà hệ thống báo: (0, 0) khi thu nhỏ. Windows báo 160 x 28 cho cửa sổ `Custom` đang thu nhỏ,
+    /// vì winit lấy cả khung ngoài làm vùng client (`WM_NCCALCSIZE`); cửa sổ có khung hệ thống thì đã là 0 x 0.
+    fn drawn_size(
+        &self,
+        window: &impl FrameWindow,
+        reported: PhysicalSize<u32>,
+    ) -> PhysicalSize<u32> {
+        if self.minimized_has_area && window.is_minimized() {
+            PhysicalSize::new(0, 0)
+        } else {
+            reported
+        }
+    }
+
+    /// Cửa sổ đổi cỡ, hệ thống báo `reported`. Trả cỡ phải dùng thay cho `reported` (xem `physical_size`), và
+    /// `MaximizedChanged` phải phát ngay trước `Resized` nếu trạng thái đổi. Đang thu nhỏ thì không đọc: khi đó winit báo
+    /// "không phóng to" dù cửa sổ sẽ mở lại ở cỡ phóng to.
     pub(super) fn resized(
         &mut self,
         window: &impl FrameWindow,
-        has_area: bool,
-    ) -> Option<PlatformEvent> {
-        self.recheck = has_area;
-        self.read_maximized(window, has_area)
+        reported: PhysicalSize<u32>,
+    ) -> (PhysicalSize<u32>, Option<PlatformEvent>) {
+        let physical = self.drawn_size(window, reported);
+        self.recheck = has_area(physical);
+        (physical, self.read_maximized(window, physical))
     }
 
     /// Trước một khung: đọc lại trạng thái phóng to đúng MỘT lần sau mỗi lần đổi cỡ (trên X11 mỗi lần đọc là một lượt
     /// hỏi máy chủ).
-    pub(super) fn before_redraw(
-        &mut self,
-        window: &impl FrameWindow,
-        has_area: bool,
-    ) -> Option<PlatformEvent> {
+    pub(super) fn before_redraw(&mut self, window: &impl FrameWindow) -> Option<PlatformEvent> {
         if !std::mem::take(&mut self.recheck) {
             return None;
         }
-        self.read_maximized(window, has_area)
+        self.read_maximized(window, self.physical_size(window))
     }
 
     fn read_maximized(
         &mut self,
         window: &impl FrameWindow,
-        has_area: bool,
+        physical: PhysicalSize<u32>,
     ) -> Option<PlatformEvent> {
-        if !has_area {
+        if !has_area(physical) {
             return None;
         }
         let maximized = window.is_maximized();
