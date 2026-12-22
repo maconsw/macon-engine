@@ -29,7 +29,7 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | W-10 (đã sửa phần lớn, xem 6.1) | Trung bình | Mất device khi app theo sự kiện đang rảnh: callback chỉ ghi `GpuHealth`, không đánh thức vòng lặp (`gpu/surface.rs:546`) | app chỉ biết ở khung kế, có thể rất lâu sau | không | chỉ đọc mã |
 | W-11 | Thấp | App không phân biệt được mất device với validation, trừ khi so chuỗi: cả hai là `Error::Device(String)`, và chuỗi khác offscreen ("GPU device lost" so với "thiết bị GPU đã mất") | tới app, nhưng mơ hồ | không | `gpu/frame.rs:107`, `gpu/context.rs:637` |
 | W-12 (đã sửa, xem 6.2) | Thấp | Lỗi của `present` không làm mất device: chạy sau khi bộ đếm đã đọc (`gpu/surface.rs:216`, `:244`) | chỉ stderr; khung báo `Success`. wgpu còn bỏ hẳn trạng thái `Lost`/`Outdated` của present, lần lấy texture kế mới thấy | không | chỉ đọc mã |
-| W-13 | Thấp | Cửa sổ kéo rộng hơn `max_texture_dimension_2d` (8192, giới hạn mặc định mà engine xin) sau khi đã chạy | `GpuError` validation ở mọi khung tới khi thu nhỏ; thông báo đúng nhưng loại lỗi không gợi ý cách xử lý | không | chỉ đọc mã |
+| W-13 (đã sửa, xem 6.2) | Thấp | Cửa sổ kéo rộng hơn `max_texture_dimension_2d` (8192, giới hạn mặc định mà engine xin) sau khi đã chạy | `GpuError` validation ở mọi khung tới khi thu nhỏ; thông báo đúng nhưng loại lỗi không gợi ý cách xử lý | không | chỉ đọc mã |
 
 ### 2.1. Vì sao W-1 và W-5 xảy ra được ngoài đời
 
@@ -179,6 +179,8 @@ Kiểm bằng test đơn vị và quét nguồn trên adapter phần mềm. Chư
 - **W-12.** `surface::present_checked` present trong scope riêng có đếm lỗi: lỗi thành kết quả của khung, là lỗi cứng, và bề
   mặt được cấu hình lại ở khung sau. **Còn lại:** wgpu 31.0.1 bỏ trạng thái `Lost`/`Outdated` của present
   (`wgpu_core.rs:1916`), lần lấy texture kế mới thấy; engine không đọc được.
+- **W-13.** `window_gpu` xin `max_texture_dimension_2d` thật của adapter. Texture của app và viewport giữ 8192
+  (`target::scene_texture_limit`). Cửa sổ vượt cả giới hạn thật thì vẫn lỗi ở mọi khung như trước.
 
 ## 7. Câu hỏi cho chủ dự án
 
@@ -189,6 +191,6 @@ Kiểm bằng test đơn vị và quét nguồn trên adapter phần mềm. Chư
 3. **Sau `ResourceExhausted`**, engine có nên tự vẽ lại một lần không? Hiện app theo sự kiện có thể để khung đen tới sự kiện
    kế tiếp. Đề nghị: có, đúng một lần, sau khi W-2 đã sửa.
 4. **Biến thể lỗi mới** (vd. `Error::DeviceLost`): thêm bây giờ khi API còn alpha? `Error` đã `#[non_exhaustive]`.
-5. **Cửa sổ rộng hơn 8192 px:** xin giới hạn thật của adapter, hay kẹp kích thước và để hệ thống kéo giãn?
+5. **Cửa sổ rộng hơn 8192 px (đã quyết 2026-12-22: xin giới hạn thật, xem 6.2):** xin giới hạn thật của adapter, hay kẹp kích thước và để hệ thống kéo giãn?
 6. **Kiểm trên card thật:** cho phép một lượt gây GPU reset (`dxcap -forcetdr`) và một lượt hết VRAM với ví dụ cửa sổ không?
    Cả hai có thể làm gián đoạn máy.

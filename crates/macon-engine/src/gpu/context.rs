@@ -191,7 +191,8 @@ impl Gpu {
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
-        let textures = TextureStore::new(device.limits().max_texture_dimension_2d, health);
+        let textures =
+            TextureStore::new(super::target::scene_texture_limit(&device.limits()), health);
         Ok(Self {
             core: GpuCore {
                 device,

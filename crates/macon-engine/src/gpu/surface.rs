@@ -464,6 +464,12 @@ pub(super) fn window_gpu(
     let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: timestamps,
+        // Bề mặt được rộng tới giới hạn thật của adapter, không phải 8192 mặc định (W-13). Texture của app và viewport giữ
+        // 8192 (`target::scene_texture_limit`).
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+            ..wgpu::Limits::default()
+        },
         ..Default::default()
     }))
     .map_err(|e| Error::Device(e.to_string()))?;
