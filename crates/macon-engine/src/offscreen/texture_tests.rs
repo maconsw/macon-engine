@@ -541,6 +541,53 @@ fn offscreen_device_loss_while_waiting_or_creating_is_an_error() {
     assert!(matches!(made.err(), Some(Error::DeviceLost(_))));
 }
 
+/// Issue #250, timer GPU đồng bộ (`set_gpu_timing`): lần vẽ lỗi (ở đây hình bị bỏ vì hết ngân sách) không tới lần chờ
+/// đọc ảnh, nên lần chờ của timer là lần chờ đầu tiên của khung. Nó cũng phải đi qua `poll_checked`: mất device ở đó là
+/// `DeviceLost`, không phải panic. Device còn sống thì panic của `poll` được ném tiếp, và đó là dấu lần chờ đi qua đó
+/// (`destroy` không làm wgpu panic thật).
+#[test]
+fn offscreen_device_loss_in_the_gpu_timer_wait_is_an_error() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let mut list = DisplayList::new();
+    list.push_rect(crate::display_list::RectPrimitive::new(
+        crate::geometry::Rect::new(crate::geometry::Point::new(0.0, 0.0), Size::new(4.0, 4.0)),
+        Color::WHITE,
+    ));
+    let draw =
+        |r: &mut OffscreenRenderer| r.render(&list, Size::new(4.0, 4.0), 1.0, Color::BLACK, None);
+    // Ngân sách chỉ đủ đích 4×4 và buffer đọc về, không còn chỗ cho buffer instance.
+    let timed = || {
+        let mut r = renderer()?;
+        if !r.set_gpu_timing(true) {
+            eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY (legacy timer wait)");
+            return None;
+        }
+        let tight = held(&r) + 4 * 4 * 4 + 4 * 256;
+        r.set_budget(ResourceBudget::new(tight, 1 << 20));
+        Some(r)
+    };
+    let Some(mut r) = timed() else { return };
+    let dropped = draw(&mut r);
+    assert!(matches!(dropped, Err(Error::Budget(_))), "{dropped:?}");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let alive = catch_unwind(AssertUnwindSafe(|| draw(&mut r)));
+    assert!(
+        alive.is_err(),
+        "the timer did not wait through poll_checked: {alive:?}"
+    );
+    drop(r);
+
+    let Some(mut r) = timed() else { return };
+    {
+        let _gpu = lock_gpu();
+        r.gpu.core.device.destroy();
+    }
+    assert!(!r.gpu.textures.device_lost(), "nobody knows yet");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let lost = draw(&mut r);
+    assert!(matches!(lost, Err(Error::DeviceLost(_))), "{lost:?}");
+}
+
 /// Kiểm (A): 1.000 vòng tạo/huỷ (ảnh đục và có alpha, `Pending` và `Ready`) với ngân sách chỉ đủ bốn
 /// texture (một lần vẽ 4×4 cần thêm 1.088 byte): byte của texture đã huỷ về khi GPU rảnh (tạo bị từ chối thì kho chờ GPU một lần rồi thử
 /// lại); cuối cùng sổ về 0 byte và `gpu_bytes_held` về đúng mức ban đầu.
