@@ -430,9 +430,9 @@ class ProcessTree:
         for name in ("stdout", "stderr"):
             stream = getattr(self.proc, name)
             if stream is not None:
-                self._thread(self._drain, name, stream)
+                self._thread(f"đọc ống {name}", self._drain, name, stream)
                 self._handed.add(name)
-        self._thread(self._wait_exit)
+        self._thread(WAIT_EXIT, self._wait_exit)
 
     def _undo_all(self, error):
         """Hoàn tác khi `__init__` lỗi ở bất kỳ bước nào từ `Popen`: dừng cây VÀ gốc qua handle (gốc có thể còn treo
@@ -458,8 +458,8 @@ class ProcessTree:
         failure.left, failure.cleanup, failure.tree = left, tool, self
         return failure
 
-    def _thread(self, target, *args):
-        t = threading.Thread(target=target, args=args, daemon=True)
+    def _thread(self, name, target, *args):
+        t = threading.Thread(target=target, args=args, name=name, daemon=True)
         t.start()
         self._threads.append(t)
 
@@ -536,7 +536,9 @@ class ProcessTree:
         """Dừng cây (`backend.kill`; hoàn tác: thêm dừng gốc qua handle), xác minh cây TRỐNG theo cơ chế của hệ điều
         hành (`backend.count`), rồi thu hồi gốc, cùng MỘT hạn `timeout` giây tính từ trước khi dừng (mục 2 của Codex
         pathb9rtx-r8: phép đếm nhận thời gian còn lại; đếm trước nên chờ gốc không ăn hết hạn của phép đếm; cây trống thì
-        gốc đã thoát, chờ trả ngay); hoàn tác: đóng ống chưa giao cho luồng đọc. Handle được đóng sau đó (`_close`).
+        gốc đã thoát, chờ trả ngay); hoàn tác: đóng ống chưa giao cho luồng đọc. Cây đã xác minh trống thì các luồng phụ
+        phải kết thúc trong phần còn lại của hạn (còn chạy ⇒ mục còn sót: ống bị một tiến trình NGOÀI cây giữ); cây chưa
+        trống thì chúng còn chạy là đương nhiên và cây đã được báo. Handle được đóng sau đó (`_close`).
         Không nuốt lỗi: lỗi của từng bước dừng, đếm, đóng ống vào `tool`; mỗi điều CHƯA XÁC MINH được (gốc chưa thoát hay
         không chờ được, cây còn hay không đếm được) là một mục của `left`. Trả `(left, tool)`."""
         left, tool = [], []
@@ -563,6 +565,12 @@ class ProcessTree:
                     stream = getattr(self.proc, name, None)
                     if stream is not None and name not in self._handed:
                         attempt(tool, f"đóng {name}", stream.close)
+            if not left:
+                for t in self._threads:
+                    t.join(max(0.0, deadline - time.monotonic()))
+                    if t.is_alive():
+                        left.append(f"cây của pid {self.pid}: luồng {t.name} chưa kết thúc sau khi cả cây đã dừng (ống ra "
+                                    "vẫn mở: một tiến trình ngoài cây giữ nó?)")
         return left, tool
 
     def _close(self, left):

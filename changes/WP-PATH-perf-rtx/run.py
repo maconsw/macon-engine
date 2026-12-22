@@ -263,11 +263,14 @@ def spawn(argv, trees, **kw):
 
 
 def stop_all(trees):
-    """Dừng và xác minh từng cây (`ProcessTree.stop_and_verify`, tối đa `REAP_TIMEOUT` mỗi cây): lỗi ở một cây không bỏ
-    qua các cây còn lại. Trả danh sách mục chưa thu hồi được, gốc hay phần còn lại của cây (rỗng nếu đủ)."""
+    """Dừng và xác minh từng cây (`ProcessTree.stop_and_verify`, tối đa `REAP_TIMEOUT` mỗi cây): lỗi ở một cây, kể cả một
+    ngoại lệ thoát khỏi `stop_and_verify`, là một mục còn sót và không bỏ qua các cây còn lại. Trả danh sách mục chưa thu hồi được, gốc hay phần còn lại của cây (rỗng nếu đủ)."""
     left = []
     for tree in trees:
-        left += tree.stop_and_verify(REAP_TIMEOUT)
+        try:
+            left += tree.stop_and_verify(REAP_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 - cây này chưa xác minh được; vẫn phải dừng các cây sau
+            left.append(f"cây của pid {tree.pid}: dừng và xác minh lỗi ({type(e).__name__}: {e})")
     return left
 
 

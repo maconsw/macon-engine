@@ -900,6 +900,39 @@ def check_count_respects_deadline(Rm, tmp):
     return None
 
 
+def check_side_threads_end_with_the_tree(Rm, tmp):
+    """Cây trống ⇒ các luồng phụ (đọc ống, chờ gốc) cũng phải kết thúc trong hạn của `stop_and_verify`: ống xong muộn ⇒
+    được chờ; ống vẫn mở (một tiến trình ngoài cây giữ nó) ⇒ báo, không trả danh sách rỗng."""
+    for late, timeout in ((True, 30.0), (False, 0.3)):
+        api, gate = FakeJobApi(), threading.Event()
+
+        class Pipe(io.BytesIO):
+            def read(self, *args):
+                gate.wait(60)
+                return super().read(*args)
+
+        class Popen(fake_popen(api)):
+            def __init__(self, args, **kw):
+                super().__init__(args, **kw)
+                self.stdout = Pipe(b"x")
+
+        with mock.patch.object(Rm.T.subprocess, "Popen", Popen):
+            tree = Rm.T.start(["frame_report"], backend=Rm.T.JobBackend(api))
+        opener = threading.Timer(0.2, gate.set)
+        if late:
+            opener.start()
+        left = tree.stop_and_verify(timeout)
+        running = [t.name for t in tree._threads if t.is_alive()]  # noqa: SLF001 - điều cần kiểm
+        gate.set()
+        for t in tree._threads:  # noqa: SLF001
+            t.join(60)
+        if late and (left or running):
+            return f"ống xong muộn 0,2 s: báo {left}, luồng còn chạy {running}"
+        if not late and "luồng đọc ống stdout" not in " ".join(left):
+            return f"ống vẫn mở mà stop_and_verify trả {left}, luồng còn chạy {running}"
+    return None
+
+
 def check_close_is_retried(Rm, tmp):
     """Mục 3 của Codex pathb9rtx-r8, qua giao diện `ProcessTree`: CloseHandle lỗi ⇒ lỗi được báo, handle giữ; gọi lại
     `stop_and_verify` ⇒ THỬ ĐÓNG LẠI (không dừng lại cây); lại lỗi ⇒ báo lỗi mới, handle vẫn giữ; thành công ⇒ kết quả
@@ -1458,12 +1491,20 @@ def step_gauge(Rm, tmp, kind, at=None, assign_fail=None, reap_interrupts=0):
     clock = types.SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic, process_time_ns=time.process_time_ns,
                                   perf_counter_ns=time.perf_counter_ns)
     patches = [(Tm, "default_backend", lambda: world.backend(Tm, kind)), (Tm.subprocess, "Popen", world.popen()),
-               (Tm, "os", StepOs(world)), (Tm, "ABORT_TIMEOUT", 0.2), (Rm, "REAP_TIMEOUT", 0.2), (Rm, "time", clock),
+               (Tm, "os", StepOs(world)), (Tm, "ABORT_TIMEOUT", 10.0), (Rm, "REAP_TIMEOUT", 10.0), (Rm, "time", clock),
                (Rm, "exempt_of", lambda args, repo: []), (Rm, "source_pin", lambda repo, exempt: pin),
                (Rm, "meta_line", lambda *a, **kw: "RTX_META"), (Rm, "others", lambda fake: (0, "-")),
                (K, "GAUGE_SPINNERS", [0, 2])]
     if reap_interrupts:
         patches.append((Tm.ProcessTree, "stop_and_verify", stop))
+    # Lượt bị ngắt bỏ log còn mở (driver thật thoát ngay sau đó); Windows không xoá được thư mục tạm có tệp đang mở.
+    logs, real_log = [], Rm.Log
+
+    def open_log(path):
+        logs.append(real_log(path))
+        return logs[-1]
+
+    patches.append((Rm, "Log", open_log))
     with contextlib.ExitStack() as stack:
         for owner, name, value in patches:
             stack.enter_context(mock.patch.object(owner, name, value))
@@ -1481,6 +1522,8 @@ def step_gauge(Rm, tmp, kind, at=None, assign_fail=None, reap_interrupts=0):
         alive = world.alive()
         for proc in world.procs:
             proc.kill()
+        for log in logs:
+            log.close()
     return probe.where, code, error, alive, probe.funcs
 
 
@@ -1515,6 +1558,29 @@ def check_interrupt_at_every_gauge_line(Rm, tmp):
     return None
 
 
+def check_one_failing_tree_does_not_hide_the_others(Rm, tmp):
+    """`stop_and_verify` của cây đầu ném ngoại lệ ⇒ cây sau vẫn được dừng, lỗi là một mục còn sót."""
+    stopped = []
+
+    class Tree:
+        def __init__(self, pid, error=None):
+            self.pid, self.error = pid, error
+
+        def stop_and_verify(self, timeout):
+            stopped.append(self.pid)
+            if self.error:
+                raise self.error
+            return []
+
+    try:
+        left = Rm.stop_all([Tree(1, RuntimeError("giả lập: hỏng")), Tree(2)])
+    except RuntimeError as e:
+        return f"ngoại lệ của một cây thoát khỏi stop_all, đã dừng {stopped}: {e}"
+    if stopped != [1, 2] or len(left) != 1 or "giả lập: hỏng" not in left[0] or "pid 1" not in left[0]:
+        return f"đã dừng {stopped}, báo {left}"
+    return None
+
+
 def check_breakaway_is_refused(Rm, tmp):
     """Windows: cháu xin ra khỏi job (`CREATE_BREAKAWAY_FROM_JOB`) bị từ chối (job không có BREAKAWAY_OK), hay nếu
     tạo được thì vẫn bị dừng cùng cây. POSIX: không áp dụng (giới hạn của killpg, xem `PosixTreeTest`)."""
@@ -1530,7 +1596,8 @@ def check_breakaway_is_refused(Rm, tmp):
 
 LOGIC_CHECKS = [check_job_is_ready_before_the_child_runs, check_job_survivors_are_reported,
                 check_job_failures_refuse_to_run, check_fault_injection_job, check_fault_injection_group,
-                check_count_respects_deadline, check_close_is_retried]
+                check_count_respects_deadline, check_close_is_retried, check_one_failing_tree_does_not_hide_the_others,
+                check_side_threads_end_with_the_tree]
 REAL_CHECKS = [check_group_kill_needs_an_unreaped_root, check_three_level_tree_is_reaped, check_failed_stop_is_reported,
                check_partial_stop_is_reported, check_normal_exit_reaps_leftovers, check_timed_out_run,
                check_build_timeout, check_interrupt_right_after_spawn, check_breakaway_is_refused,
@@ -1607,6 +1674,12 @@ class JobLogicTest(unittest.TestCase):
 
     def test_count_respects_deadline(self):
         self.assertIsNone(check_count_respects_deadline(R, None))
+
+    def test_one_failing_tree_does_not_hide_the_others(self):
+        self.assertIsNone(check_one_failing_tree_does_not_hide_the_others(R, None))
+
+    def test_side_threads_end_with_the_tree(self):
+        self.assertIsNone(check_side_threads_end_with_the_tree(R, None))
 
     def test_close_is_retried(self):
         self.assertIsNone(check_close_is_retried(R, None))
@@ -2156,6 +2229,9 @@ TREE_MUTANTS = [
        "        if False:\n            raise TreeError(")]),
     ("run.py", "bỏ kết quả xác minh", [("        left += tree.stop_and_verify(REAP_TIMEOUT)\n",
                                        "        tree.stop_and_verify(REAP_TIMEOUT)\n")]),
+    ("run.py", "ngoại lệ của một cây bỏ qua các cây sau",
+     [("            left.append(f\"cây của pid {tree.pid}: dừng và xác minh lỗi (", "            raise\n            (f\"(")]),
+    ("proctree.py", "không chờ luồng phụ kết thúc", [("            if not left:\n", "            if False:\n")]),
     ("run.py", "đường thường không dừng cây",
      [("        self.close(error)\n", "        if error is not None:\n            self.close(error)\n")]),
     ("run.py", "build không hạn", [("tree.communicate(timeout=BUILD_TIMEOUT)", "tree.communicate()")]),
