@@ -654,6 +654,58 @@ headless. Ngưỡng áp cho phép đo này.
 
 P7 không chặn merge nhưng chặn việc tuyên bố đạt trên GPU thật.
 
+### 8.1 Số nền t3a
+
+Đo ở mã của `b01b948` (mã sản phẩm như `867aa8c`), home1, bản `--release`, llvmpipe (LLVM 15.0.7), hai lượt liền nhau, `gate.sh` giữ khoá độc quyền.
+Tải máy lúc bắt đầu lượt 1, lượt 2 và lúc xong: 1,98; 5,81; 3,71 (một phần là chính phép đo). Đây là số tham khảo: bước so phải đo lại nền cùng lúc
+với nhánh, xen kẽ, không so với số cũ.
+
+| Mã | Đại lượng | Lượt 1 | Lượt 2 |
+|---|---|---|---|
+| P1 | một sự kiện, p50 / p95 | 124,1 / 124,3 ns | 123,4 / 130,4 ns |
+| P2 | tạo rồi huỷ 1×1, p50 / p95 | 9,885 / 11,318 µs | 11,227 / 12,063 µs |
+| P3 | `create_texture` 1024² đục, p50 / p95 | 0,767 / 0,936 ms | 0,745 / 0,845 ms |
+| P3 | `create_texture` 1024² có alpha, p50 / p95 | 2,046 / 2,799 ms | 2,082 / 2,802 ms |
+| P4 | khung (CPU), không đo GPU, p50 / p95 | 23,467 / 25,616 ms | 23,476 / 25,156 ms |
+| P4 | khung (CPU), mức `GpuTimings`, p50 / p95 | 25,084 / 27,025 ms | 25,196 / 26,395 ms |
+
+P2 lệch 1,34 µs giữa hai lượt, **lớn hơn** ngưỡng +1 µs của nó: t3e và t3g phải so xen kẽ trong một lần chạy, không trừ hai số đo riêng.
+
+### 8.2 Biên dịch thử của t3a
+
+Chèn hàm kiểm vào `runtime/context.rs` của một cây tạm, `cargo check`, không đổi mã trong repo:
+
+| Câu hỏi | Kết quả |
+|---|---|
+| `Context` hôm nay có `Send`, `Sync`, và hiệp biến theo tham số thời gian sống không | có, cả ba |
+| `OffscreenRenderer` có `Send`, `Sync` không | có |
+| Cách mượn ở 4.1 với `&mut dyn` trong `Context` có biên dịch không | có |
+| Có trường `&mut dyn ResourceService` thì `Context` còn `Send` không | **không** (`E0277`) |
+| Với `&mut (dyn ResourceService + Send)` | còn `Send` |
+| Trường đó có giữ tính hiệp biến không | **không**: `&'c mut (dyn Trait + 'a)` làm `Context<'a>` bất biến theo `'a` |
+
+Kéo theo cho t3e: trait phải mang `Send` trên native để không bỏ mất `Send` mà `Context` đang có. Tính hiệp biến thì mất với cách mượn này; t3e phải quyết đó có là
+đổi hành vi biên dịch của API công khai không.
+
+### 8.3 Kết quả ở t3b
+
+home1, bản `--release`, hai lượt, máy đang có việc khác (tải khoảng 42–47):
+
+| Mã | Lượt 1 | Lượt 2 | Ngưỡng | Kết luận |
+|---|---|---|---|---|
+| P9 | 254,6 ns (N = 1k), 198,1 ns (N = 100k): tỉ lệ 0,78 | 176,5 và 183,3 ns: 1,04 | ≤ 2 | đạt |
+| P5 | 1,862 ms (10k), 20,886 ms (100k): tỉ lệ 11,22 | 2,579 và 25,787 ms: 10,00 | ≤ 14 | đạt |
+
+Số mục duyệt mỗi lần ghi của P9 (không phụ thuộc máy): 1,97 ở N = 1k và 1,50 ở N = 100k, dưới trần 2 của 4.3.
+
+### 8.4 Kết quả ở t3c
+
+Cùng lần chạy với 8.3; 2.000 mẫu mỗi lượt, mỗi mẫu còn byte chờ cả hai loại:
+
+| Mã | Lượt 1 | Lượt 2 | Ngưỡng | Kết luận |
+|---|---|---|---|---|
+| P6 | p50 1,08 µs, p95 1,30 µs, lớn nhất 2,55 µs | p50 0,97 µs, p95 1,28 µs, lớn nhất 11,14 µs | p95 ≤ 50 µs | đạt |
+
 ## 9. Thang bước
 
 Mỗi bước là một PR. Hoàn thành khi test của bước ở mục 7 xanh, test cũ xanh, cổng đầy đủ trên home1 xanh với
@@ -764,9 +816,10 @@ Không còn câu hỏi nào chặn t3a–t3c. Từ t3d trở đi còn chờ hai 
 
 ## 13. Việc chuyển sang WP triển khai
 
-- `Context` có `Send` hôm nay không, và trait có cần giới hạn `Send` trên native không (t3a).
+- `Context` có `Send` hôm nay không, và trait có cần giới hạn `Send` trên native không (t3a). **Đã trả lời:** có, và cần (8.2).
 - Hàm dựng bộ vẽ headless nhận lỗi tiêm để test thiếu adapter mà không cần máy không có adapter (t3e).
-- `poll(PollType::Poll)` có chạy callback của submit vừa xong trên lavapipe và DX12 đúng như tài liệu wgpu không (t3c).
+- `poll(PollType::Poll)` có chạy callback của submit vừa xong trên lavapipe và DX12 đúng như tài liệu wgpu không (t3c). **Trên lavapipe: có**
+  (T14, đoạn không ai khác `poll` hay submit). DX12 chưa kiểm: cần CI Windows hoặc máy thật.
 - Bao nhiêu khung trễ giữa lần huỷ và lúc byte về, trên cửa sổ thật (t3h, ghi cùng V10).
 - OOM thật trên đường cửa sổ: chỉ kiểm bằng tiêm lỗi như WP-T2. Issue #202 (OOM thật với ảnh không đục) đã
   sửa ở #211, đã có trong `main`; t3d viết trên bản đó.
@@ -878,7 +931,35 @@ A1 lọt vì hợp đồng, `Machine` và `Oracle` cùng chép một câu sai, v
 `NEIGHBOURS`: các câu của `changes/WP-IMG.md` mà kế hoạch này dựa vào phải còn nguyên chữ. Nó báo khi bên kia **đổi**, không hiểu được nghĩa, và
 không biết một điểm chạm chưa được liệt kê.
 
+### 14.7 Review mã t3a–t3c (Opus, bằng đọc mã)
+
+| Phát hiện | Kiểm bằng mã | Sửa |
+|---|---|---|
+| Quan trọng: `poll` của lần rút tiến độ có thể panic khi driver báo mất device | Đúng: `Device::poll` của wgpu 31 gọi `handle_error_fatal` cho mọi lỗi không phải hết hạn; Vulkan trả được lỗi đó khi đọc fence. Trước t3c đường cửa sổ không gọi `poll` ở đầu khung | `poll_progress`: panic mà device đã được ghi nhận là mất ⇒ mất device; panic khác ném tiếp. Test `device_loss_found_by_the_progress_poll_is_noted` |
+| Nhỏ: `create` trả `Budget` khi chính lần rút thấy mất device | Đúng | Kiểm lại sức khoẻ sau lần rút. Test `create_reports_a_device_loss_found_while_draining` |
+| Nhỏ: device mất **giữa** một lời gọi thì lời gọi trả lỗi nhưng chưa ghi nhận (L3); byte chờ về 0 ở lời gọi kế tiếp | Đúng, cửa sổ đua rất hẹp | Chưa sửa; việc của t3d, nơi L3 có test |
+| Nhỏ: `wait_idle` cũng panic như trên khi mất device lúc đang chờ | Đúng, có sẵn trên `main` | Chưa sửa; nên làm cùng `Error::DeviceLost` |
+
 ## 15. Đã chạy
+
+### 15.1 t3a–t3c
+
+Cổng đầy đủ trên home1 ở commit mã cuối `ffd7422`, bốn phần song song, mỗi phần `REMOTE_EXIT=0`:
+
+| Lệnh | Kết quả |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `check_boundaries.py`, `generate_codemap.py --check`, `check_user_docs.py`, `unittest discover -s tools` | xanh |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `RUSTFLAGS="-D warnings" cargo check -p macon-engine --target wasm32-unknown-unknown --locked`, có và không `--tests` | xanh |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --lib --bins --examples` | 1.347 qua, 0 hỏng, 20 bỏ qua (phép đo chạy tay) |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --test "*"`, rồi `cargo test --workspace --locked --doc` | xanh |
+
+Cây đỏ của từng bước (chép ra ngoài repo rồi bỏ hành vi mới): t3b hỏng 12 test; t3c hỏng 8 test khi cửa sổ không báo tiến độ, 7 test khi mốc lệch một
+submit và giữ ô cũ, và riêng T13 khi chỉ giữ ô cũ; bản sửa 14.7 hỏng đúng 2 test của nó. P6 đo lại sau 14.7: p95 1,28 µs.
+
+Neo mã của tài liệu này và `ANCHORS` vẫn ở `4214f36`: `main` `867aa8c` đã lệch 13 neo, ba bước này làm lệch thêm. Đồng bộ lại sau khi rebase lên WP-IMG
+i1–i4, trước t3d. Vì vậy `check_plan.py --static` còn đỏ, và chỉ đỏ ở neo dòng; `DONE` cho nó biết test và đường nội bộ của ba bước phải có trong mã.
+
+### 15.2 Bản kế hoạch
 
 Bản sửa sau review Opus (14.6), commit `e29aeb2`, chạy trên home1 qua `remote-check.sh`, bốn cổng song song. Sau đó chỉ mục này đổi;
 `check_plan.py --static` chạy lại trên máy dev: OK.

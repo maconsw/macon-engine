@@ -166,6 +166,8 @@ PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} 
     'gpu_layer_bytes_sums_what_the_pool_keeps', 'transient_peak_equals_the_last_frame_stats'}
 
 # Đường nội bộ -> bước giao. `main`: TÊN CUỐI phải có trong mã hôm nay; ngược lại chưa được có. Script không kiểm kiểu mang nó.
+# Bước đã làm trên nhánh này: test và đường nội bộ của chúng PHẢI có trong mã.
+DONE = ['t3a', 't3b', 't3c']
 INTERNAL = {
     'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
@@ -483,13 +485,14 @@ def sources(texts):
     fns = set(re.findall(r'\bfn (\w+)', masked))
     names = fns | set(re.findall(r'\b(\w+)\s*:', masked)) | set(re.findall(r'\bstruct (\w+)', masked))
     for path, step in INTERNAL.items():
-        if (path.split('::')[-1] in names) != (step == 'main'):
+        if (path.split('::')[-1] in names) != (step == 'main' or step in DONE):
             out.append('đường nội bộ %s: khai có ở %s, trái với mã' % (path, step))
     for code_name, p in PERF.items():
         for _step, bench in p[2] + p[3]:
             known = bench in TESTS or bench in fns or os.path.exists(os.path.join(ROOT, 'crates/macon-engine', bench))
             out += [] if known else ['%s: không có phép đo %s' % (code_name, bench)]
-    out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns]
+    out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns and TESTS[n][0] not in DONE]
+    out += ['thiếu test %s của bước đã làm %s' % (n, TESTS[n][0]) for n in TESTS if TESTS[n][0] in DONE and n not in fns]
     known = set(TESTS) | fns | set(model.MUTANTS)
     for doc in DOCS:
         for word in set(re.findall(r'`([a-z0-9]+(?:_[a-z0-9]+){3,})`', texts[doc])):

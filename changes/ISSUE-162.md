@@ -2,7 +2,7 @@
 
 Issue #162: I-P8 ("không mẫu nào của lưới tô bị phủ hai lần") chỉ được hứa ở `offset = 0`; bộ sinh của WP-PATH
 b3 có ba ca chồng ở độ dịch lẻ (`KNOWN_ODD_OFFSET_OVERLAPS`, `graphics/path_ref.rs:2628`). Tài liệu này chỉ chẩn
-đoán và đề xuất: chưa sửa mã sản phẩm, test hay golden. Số dòng đọc ở `23aa323`.
+đoán và đề xuất: chưa sửa mã sản phẩm, test hay golden. Số dòng đọc ở `23aa323`. (Cập nhật: đã sửa theo phương án tô lại biên ở PR #261; phần dưới giữ làm hồ sơ chẩn đoán.)
 
 ## 1. Kết luận
 
