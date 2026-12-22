@@ -11,7 +11,7 @@ use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMo
 use std::collections::HashSet;
 
 use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey, PointerButton};
-use macon_engine::platform::{App, Context, PlatformEvent};
+use macon_engine::platform::{App, Context, PlatformEvent, WindowCommand};
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -203,6 +203,39 @@ fn scripted_keys_and_pointer_events_are_delivered_unchanged() {
         return;
     }
     assert_eq!(log.lock().unwrap()[1..], [focus, moved, click, enter]);
+}
+
+/// Gửi lệnh cửa sổ ở mọi sự kiện.
+struct Commander(Log);
+
+impl App for Commander {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        ctx.window_command(WindowCommand::Drag);
+        ctx.window_command(WindowCommand::ToggleMaximize);
+        self.0.event(event, ctx);
+    }
+}
+
+#[test]
+fn scripts_may_carry_maximized_and_window_commands_do_nothing_headless() {
+    let press = PlatformEvent::PointerButton {
+        button: PointerButton::Primary,
+        state: ButtonState::Pressed,
+        position: Point::new(1.0, 1.0),
+    };
+    let maximized = PlatformEvent::MaximizedChanged(true);
+    let script = InputScript::new()
+        .with(ms(5), press.clone())
+        .unwrap()
+        .with(ms(10), maximized.clone())
+        .unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let runner = HeadlessRunner::new(config(ms(100))).with_script(script);
+    if finish(runner.run(Commander(Log(log.clone())), |_| {})).is_none() {
+        return;
+    }
+    // Không lần nhả tổng hợp, không `MaximizedChanged` nào do lệnh sinh ra.
+    assert_eq!(log.lock().unwrap()[1..], [press, maximized]);
 }
 
 /// Ghép nhấn/nhả như một ứng dụng: theo phím vật lý và (để đối chiếu) theo phím logic.

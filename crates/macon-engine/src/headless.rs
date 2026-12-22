@@ -402,6 +402,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         | PlatformEvent::ImePreedit { .. }
         | PlatformEvent::ModifiersChanged(_)
         | PlatformEvent::FocusChanged(_)
+        | PlatformEvent::MaximizedChanged(_)
         // Không có cửa sổ nên không có nguồn áp lực: kịch bản đưa vào, driver áp mức vào sổ trước.
         | PlatformEvent::MemoryPressure(_) => None,
         PlatformEvent::RedrawRequested => Some("RedrawRequested"),

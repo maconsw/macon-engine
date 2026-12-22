@@ -8,6 +8,7 @@ use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
+use crate::runtime::window::WindowFrame;
 
 /// `true` nếu `cursor` là `None` hoặc khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai
 /// ở ranh giới ký tự): điều kiện hợp đồng của [`PlatformEvent::ImePreedit`].
@@ -50,6 +51,8 @@ pub struct WindowConfig {
     pub size: Size,
     /// Số mẫu mỗi pixel khi vẽ cửa sổ. Mặc định `Msaa::Off`. Xem [`WindowConfig::with_msaa`].
     pub msaa: Msaa,
+    /// Ai vẽ khung cửa sổ. Mặc định `WindowFrame::System`. Xem [`WindowConfig::with_frame`].
+    pub frame: WindowFrame,
 }
 
 impl WindowConfig {
@@ -70,6 +73,7 @@ impl WindowConfig {
             title: title.into(),
             size,
             msaa: Msaa::Off,
+            frame: WindowFrame::System,
         }
     }
 
@@ -104,6 +108,22 @@ impl WindowConfig {
     #[must_use]
     pub const fn with_msaa(mut self, msaa: Msaa) -> Self {
         self.msaa = msaa;
+        self
+    }
+
+    /// Chọn ai vẽ khung cửa sổ (xem [`WindowFrame`]). **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::{WindowConfig, WindowFrame};
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0));
+    /// assert_eq!(config.frame, WindowFrame::System);
+    /// assert_eq!(config.with_frame(WindowFrame::Custom).frame, WindowFrame::Custom);
+    /// ```
+    #[must_use]
+    pub const fn with_frame(mut self, frame: WindowFrame) -> Self {
+        self.frame = frame;
         self
     }
 }
@@ -347,6 +367,12 @@ pub enum PlatformEvent {
     /// chỉ người dùng + focus). Do engine sở hữu: không đưa được vào kịch bản headless. `Ok` chứa đúng từng
     /// byte văn bản của clipboard; `Debug` của sự kiện `Ok` có in văn bản, đừng log nó.
     ClipboardText(Result<String, ClipboardError>),
+    /// Cửa sổ vừa được phóng to (`true`) hoặc thôi phóng to (`false`). **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Cửa sổ mở ra coi như `false`; sự kiện chỉ phát khi giá trị đổi, ngay trước `Resized` của lần đổi cỡ đó.
+    /// Trên X11 hệ thống có thể cập nhật trễ, khi đó sự kiện đến trước `RedrawRequested` kế tiếp. Thu nhỏ rồi mở
+    /// lại một cửa sổ đang phóng to không phát gì. Headless: chỉ có khi kịch bản đưa vào.
+    MaximizedChanged(bool),
 }
 
 impl PlatformEvent {

@@ -40,6 +40,7 @@
 //! - `window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu
 //!   của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung
 //!   gian và attachment rảnh).
+//! - `window_texture_tests` (chỉ test, WP-T3): kho texture trên đường cửa sổ: đầu lần thử vẽ (phân giải rồi lấy damage).
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
@@ -92,6 +93,8 @@ mod unpremultiply;
 mod window_fault_tests;
 #[cfg(test)]
 mod window_msaa_tests;
+#[cfg(test)]
+mod window_texture_tests;
 
 pub(crate) use admit::Item as AdmitItem;
 #[cfg(test)]
