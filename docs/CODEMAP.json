@@ -7605,7 +7605,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 131,
+          "line": 145,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7613,7 +7613,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 24,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7621,7 +7621,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 21,
+          "line": 22,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7629,7 +7629,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 24,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7637,7 +7637,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 24,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7645,7 +7645,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 30,
           "name": "WindowCommand",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7653,7 +7653,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 23,
+          "line": 24,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7661,7 +7661,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 30,
           "name": "WindowFrame",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -7702,6 +7702,20 @@
           "doc": "Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.",
           "doc_items": [],
           "path": "src/platform/mod.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, và trạng thái phóng to. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.",
+          "doc_items": [],
+          "path": "src/platform/window_frame.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.",
+          "doc_items": [],
+          "path": "src/platform/window_frame_tests.rs"
         }
       ],
       "methods": [
@@ -7752,11 +7766,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 174,
+          "line": 189,
           "methods": [
             {
               "class": "production",
-              "line": 175,
+              "line": 190,
               "name": "wake",
               "vis": ""
             }
@@ -7768,35 +7782,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 448,
+          "line": 470,
           "methods": [
             {
               "class": "production",
-              "line": 449,
+              "line": 471,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 479,
+              "line": 501,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 483,
+              "line": 505,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 489,
+              "line": 511,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 501,
+              "line": 523,
               "name": "window_event",
               "vis": ""
             }
@@ -7804,6 +7818,52 @@
           "path": "src/platform/mod.rs",
           "trait": "ApplicationHandler",
           "type": "Runner"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 24,
+          "methods": [
+            {
+              "class": "production",
+              "line": 25,
+              "name": "drag",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 29,
+              "name": "minimize",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 33,
+              "name": "set_maximized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 37,
+              "name": "is_maximized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 41,
+              "name": "is_minimized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 46,
+              "name": "show_menu",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/window_frame.rs",
+          "trait": "FrameWindow",
+          "type": "Window"
         }
       ],
       "name": "platform",
@@ -7837,7 +7897,7 @@
             "tests": 9
           }
         ],
-        "unit": 84
+        "unit": 100
       },
       "used_by": [],
       "visibility": "pub"
@@ -9987,11 +10047,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 64,
+          "line": 68,
           "methods": [
             {
               "class": "production",
-              "line": 75,
+              "line": 79,
               "name": "show_menu",
               "vis": "pub"
             }
@@ -11625,7 +11685,7 @@
       ]
     }
   ],
-  "src_tests": 1355,
+  "src_tests": 1371,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

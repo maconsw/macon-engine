@@ -210,8 +210,7 @@ pub(crate) struct Commands {
     pub(crate) clipboard_write: Option<PendingWrite>,
     /// App đã gọi `Context::request_clipboard_text` trong sự kiện này.
     pub(crate) clipboard_read: bool,
-    /// Lệnh cửa sổ (`Context::window_command`, lần gọi cuối thắng). H2 (`changes/WIN-FRAME.md`) dùng.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Lệnh cửa sổ (`Context::window_command`, lần gọi cuối thắng).
     pub(crate) window: Option<WindowCommand>,
 }
 

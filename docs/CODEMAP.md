@@ -581,17 +581,20 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, và trạng thái phóng to. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
+  - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L131](../crates/macon-engine/src/platform/mod.rs#L131)
-  - `pub use`: `App` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `Context` [L21](../crates/macon-engine/src/platform/mod.rs#L21), `PlatformEvent` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `RedrawMode` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `WindowCommand` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `WindowConfig` [L23](../crates/macon-engine/src/platform/mod.rs#L23), `WindowFrame` [L29](../crates/macon-engine/src/platform/mod.rs#L29)
+  - fn: `run` [L145](../crates/macon-engine/src/platform/mod.rs#L145)
+  - `pub use`: `App` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `Context` [L22](../crates/macon-engine/src/platform/mod.rs#L22), `PlatformEvent` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `RedrawMode` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `WindowCommand` [L30](../crates/macon-engine/src/platform/mod.rs#L30), `WindowConfig` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `WindowFrame` [L30](../crates/macon-engine/src/platform/mod.rs#L30)
 - `impl Trait for Type`:
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:174`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:448`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:189`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:470`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `FrameWindow for Window` (`src/platform/window_frame.rs:24`): `drag`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 84
+- Test đơn vị trong module (`#[test]`): 100
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -713,7 +716,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
   - `Proxy` (`src/runtime/scheduler.rs:253`): `new` L254, `wake` L279, `request_redraw` L284, `device_lost` L289, `take` L294, `close` L304
-  - `WindowCommand` (`src/runtime/window.rs:64`): `show_menu` L75
+  - `WindowCommand` (`src/runtime/window.rs:68`): `show_menu` L79
 - `impl Trait for Type`:
   - `fmt::Display for ClipboardError` (`src/runtime/clipboard.rs:81`): `fmt`
   - `std::error::Error for ClipboardError` (`src/runtime/clipboard.rs:99`): (không có `fn`)

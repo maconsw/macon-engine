@@ -14,7 +14,11 @@ pub enum WindowFrame {
     /// Ứng dụng vẽ thanh tiêu đề trong vùng client và điều khiển cửa sổ bằng
     /// [`Context::window_command`](crate::platform::Context::window_command).
     ///
-    /// CHƯA có tác dụng: cửa sổ vẫn mở với khung của hệ điều hành.
+    /// - Windows: không thanh tiêu đề, vẫn có bóng và góc bo; hệ điều hành vẽ một vạch 1 px ở mép trên.
+    /// - Linux: không thanh tiêu đề, không bóng, không góc bo.
+    /// - macOS: hệ điều hành vẫn vẽ ba nút đóng, thu nhỏ, phóng to ở góc trên trái, đè lên nội dung; ứng dụng không vẽ
+    ///   nút của mình và chừa chỗ cho chúng. Chưa kiểm trên máy thật.
+    /// - Web: không có tác dụng.
     Custom,
 }
 
