@@ -6,13 +6,14 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::context::Gpu;
 use super::frame::{DrawReport, frame_after_draw};
 use super::scope::with_frame_scopes;
 use super::surface::settle_frame;
 use super::unpremultiply::{FORMAT, half_green};
+use crate::Error;
 use crate::display_list::DisplayList;
 use crate::geometry::Color;
 use crate::profile::ProfileLevel;
@@ -47,6 +48,11 @@ impl Window {
             println!("SKIPPED: no software adapter");
             return None;
         };
+        let info = adapter.get_info();
+        println!(
+            "  adapter: {} | {:?} | {} {}",
+            info.name, info.backend, info.driver, info.driver_info
+        );
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             ..Default::default()
@@ -141,32 +147,47 @@ fn device_lost_mid_frame_is_reported_not_a_panic() {
         "đối chứng"
     );
     let device = w.device.clone();
+    // Móc không được panic: `catch_unwind` bên dưới sẽ lẫn nó với panic của đường dựng khung.
+    let injected = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&injected);
     w.gpu.mid_frame = Some(Box::new(move || {
         device.destroy();
         // Chờ (có hạn) để callback mất device chạy ngay trong khung, như khi driver báo mất device cho một lệnh.
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })
-            .expect("device bị huỷ vẫn poll được");
+        let polled = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        });
+        match polled {
+            Ok(_) => done.store(true, Ordering::SeqCst),
+            Err(e) => println!("  móc tiêm: poll lỗi: {e}"),
+        }
     }));
     let result = catch_unwind(AssertUnwindSafe(|| {
         w.frame(&list, &mut text, ProfileLevel::Counters, || false)
             .0
     }));
+    let injected = injected.load(Ordering::SeqCst);
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(_) => {
-            // Encoder còn mở trong `Gpu`: bỏ cả bộ vẽ, không chạy destructor trên trạng thái dở.
+            // Encoder còn mở trong `Gpu`: bỏ cả bộ vẽ, không chạy destructor trên trạng thái dở. Tài nguyên được thu hồi
+            // khi tiến trình kết thúc, nên chạy module này trong lệnh `cargo test` riêng (xem `stage.sh`).
             std::mem::forget(w);
+            assert!(
+                injected,
+                "khung PANIC trước khi móc tiêm xong: không kết luận được W-1"
+            );
             panic!("W-1: khung PANIC khi device mất giữa khung");
         }
     };
     println!("  khung mất device: {outcome:?}");
+    assert!(injected, "móc tiêm: chưa chạy hoặc poll lỗi");
     assert!(
         w.gpu.check_device().is_err(),
         "móc tiêm: callback chưa chạy"
     );
-    assert!(matches!(outcome, FrameOutcome::GpuError(_)), "{outcome:?}");
+    assert!(
+        matches!(&outcome, FrameOutcome::GpuError(Error::Device(m)) if m.starts_with("GPU device lost")),
+        "{outcome:?}"
+    );
 }
