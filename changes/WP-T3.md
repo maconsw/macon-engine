@@ -654,6 +654,39 @@ headless. Ngưỡng áp cho phép đo này.
 
 P7 không chặn merge nhưng chặn việc tuyên bố đạt trên GPU thật.
 
+### 8.1 Số nền t3a
+
+Đo ở mã của `b01b948` (mã sản phẩm như `867aa8c`), home1, bản `--release`, llvmpipe (LLVM 15.0.7), hai lượt liền nhau, `gate.sh` giữ khoá độc quyền.
+Tải máy lúc bắt đầu lượt 1, lượt 2 và lúc xong: 1,98; 5,81; 3,71 (một phần là chính phép đo). Đây là số tham khảo: bước so phải đo lại nền cùng lúc
+với nhánh, xen kẽ, không so với số cũ.
+
+| Mã | Đại lượng | Lượt 1 | Lượt 2 |
+|---|---|---|---|
+| P1 | một sự kiện, p50 / p95 | 124,1 / 124,3 ns | 123,4 / 130,4 ns |
+| P2 | tạo rồi huỷ 1×1, p50 / p95 | 9,885 / 11,318 µs | 11,227 / 12,063 µs |
+| P3 | `create_texture` 1024² đục, p50 / p95 | 0,767 / 0,936 ms | 0,745 / 0,845 ms |
+| P3 | `create_texture` 1024² có alpha, p50 / p95 | 2,046 / 2,799 ms | 2,082 / 2,802 ms |
+| P4 | khung (CPU), không đo GPU, p50 / p95 | 23,467 / 25,616 ms | 23,476 / 25,156 ms |
+| P4 | khung (CPU), mức `GpuTimings`, p50 / p95 | 25,084 / 27,025 ms | 25,196 / 26,395 ms |
+
+P2 lệch 1,34 µs giữa hai lượt, **lớn hơn** ngưỡng +1 µs của nó: t3e và t3g phải so xen kẽ trong một lần chạy, không trừ hai số đo riêng.
+
+### 8.2 Biên dịch thử của t3a
+
+Chèn hàm kiểm vào `runtime/context.rs` của một cây tạm, `cargo check`, không đổi mã trong repo:
+
+| Câu hỏi | Kết quả |
+|---|---|
+| `Context` hôm nay có `Send`, `Sync`, và hiệp biến theo tham số thời gian sống không | có, cả ba |
+| `OffscreenRenderer` có `Send`, `Sync` không | có |
+| Cách mượn ở 4.1 với `&mut dyn` trong `Context` có biên dịch không | có |
+| Có trường `&mut dyn ResourceService` thì `Context` còn `Send` không | **không** (`E0277`) |
+| Với `&mut (dyn ResourceService + Send)` | còn `Send` |
+| Trường đó có giữ tính hiệp biến không | **không**: `&'c mut (dyn Trait + 'a)` làm `Context<'a>` bất biến theo `'a` |
+
+Kéo theo cho t3e: trait phải mang `Send` trên native để không bỏ mất `Send` mà `Context` đang có. Tính hiệp biến thì mất với cách mượn này; t3e phải quyết đó có là
+đổi hành vi biên dịch của API công khai không.
+
 ## 9. Thang bước
 
 Mỗi bước là một PR. Hoàn thành khi test của bước ở mục 7 xanh, test cũ xanh, cổng đầy đủ trên home1 xanh với
@@ -764,7 +797,7 @@ Không còn câu hỏi nào chặn t3a–t3c. Từ t3d trở đi còn chờ hai 
 
 ## 13. Việc chuyển sang WP triển khai
 
-- `Context` có `Send` hôm nay không, và trait có cần giới hạn `Send` trên native không (t3a).
+- `Context` có `Send` hôm nay không, và trait có cần giới hạn `Send` trên native không (t3a). **Đã trả lời:** có, và cần (8.2).
 - Hàm dựng bộ vẽ headless nhận lỗi tiêm để test thiếu adapter mà không cần máy không có adapter (t3e).
 - `poll(PollType::Poll)` có chạy callback của submit vừa xong trên lavapipe và DX12 đúng như tài liệu wgpu không (t3c).
 - Bao nhiêu khung trễ giữa lần huỷ và lúc byte về, trên cửa sổ thật (t3h, ghi cùng V10).
