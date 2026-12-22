@@ -373,8 +373,9 @@ Bất biến sự kiện:
 - **B2** Cửa sổ vẽ khung bình thường thì byte chờ về ở lần rút kế tiếp sau khi GPU xong (callback chạy ở submit của một khung sau), không lần nào chờ GPU **vì byte
   chờ** (lần chờ do trần upload 64 MiB là chuyện khác, xem dưới). `create` rút tiến độ trước, chỉ chờ khi vẫn
   thiếu và khoản chờ đủ bù (điều kiện hiện có của `reclaim_would_fit`).
-- Cửa sổ đứng yên: không thêm lần đánh thức nào. Không có submit thì không có callback, nên byte về sau **khung** kế tiếp, không ở sự kiện
-  kế tiếp như Q6 đã viết; lời gọi tạo thiếu ngân sách vẫn tự lấy lại byte. `docs/SDK.md` ghi điều này (t3g).
+- Cửa sổ đứng yên: không thêm lần đánh thức nào. Callback của một submit được đăng ký **sau** submit đó, nên sớm nhất chạy trong submit của
+  khung sau: sau lần huỷ cần **ít nhất hai khung**, và GPU đã xong khung đầu, byte mới về. Cửa sổ đứng yên (kể cả đã vẽ đúng một khung sau lần
+  huỷ) giữ byte tới khi có thêm khung hoặc một lần tạo thiếu chỗ, không trả ở sự kiện kế tiếp như Q6 đã viết. `docs/SDK.md` ghi điều này (t3g).
 - **U1** Byte của một lần ghi chỉ rời `upload_pending` theo đúng điều kiện của B1, tính từ lần ghi đó. Submit có **trước** lần
   ghi mà xong thì không trả nó.
 - **U2** Lần ghi chỉ chờ GPU khi đã rút tiến độ mà tổng vẫn vượt trần. Cửa sổ vẽ khung và GPU theo kịp thì không lần ghi nào chờ, dù
@@ -818,7 +819,7 @@ của chủ dự án. Ủy quyền này không duyệt trước chữ ADR: PR s�
 | **Q3** | Hàm đọc sau mất device trả gì? | **`Err`**, loại `DeviceLost` | Khớp `TextureStore::info` đã merge (`gpu/textures.rs:595`), vốn trả `Err` khi mất device; loại lỗi theo quyết định `DeviceLost` bên dưới | `Failed(DeviceLost)` tới qua sự kiện và `flush_resources` (L1). Sửa ADR 0013 QĐ-9, K7 |
 | **Q4** | Gộp sự kiện? | **Gộp**: mỗi texture một sự kiện mỗi lượt, mang trạng thái lúc phát | V15 của ADR đã đòi hai `update` liên tiếp gộp một sự kiện | E1, E4. Sửa câu "mỗi lần chuyển" ở ADR 0013 QĐ-5 |
 | **Q5** | `Diagnostics::images_skipped` thuộc WP nào? | **WP-IMG**, bước i2 | Ở WP-T4 nó luôn bằng 0 vì chưa có `Primitive::Image` | Không ảnh hưởng WP-T3 |
-| **Q6** | Cửa sổ đứng yên tự thức để trả byte? | **Không** ở WP-T3 | Dùng hẹn bảo trì của #195 khi có | SDK ghi: byte về sau khung kế tiếp (sửa ở t3f, 14.10) |
+| **Q6** | Cửa sổ đứng yên tự thức để trả byte? | **Không** ở WP-T3 | Dùng hẹn bảo trì của #195 khi có | SDK ghi: sau lần huỷ cần ít nhất hai khung byte mới về; cửa sổ đứng yên giữ byte tới khi có thêm khung hoặc lần tạo thiếu chỗ (sửa ở t3f, 14.10) |
 | **Q7** | `gpu_layer_bytes`, `transient_peak_bytes` | **Hoãn sau Beta**, trái khuyến nghị của kế hoạch | Ở `changes/WP-T4.md` mục 7 | t4c không chờ t4b |
 | **Q8** | Lỗi đã ghi rồi mất device: báo lỗi nào? | **Giữ lỗi đã ghi** (L2) | Đúng mã đã merge: `result.and(Err(DeviceLost))` trong `resolve_all` (`gpu/textures.rs:635`) | Sửa ADR 0013 QĐ-9 để nêu thứ tự |
 | **DeviceLost** | Loại lỗi khi mất device | **Thêm `Error::DeviceLost(String)`**, dùng ở mọi chỗ báo mất device: khung cửa sổ, offscreen, texture (gồm bản blocking), khởi tạo | Hôm nay nhiều nơi tự ghép thông báo vào `Error::Device`, nên ứng dụng không phân biệt được mất device với lỗi khác; chỉ đổi ở cửa sổ thì vẫn mơ hồ. `Error::Device` giữ cho validation, tạo device thất bại, và `Context` không có bộ vẽ | PR riêng, sau PR ADR. Đổi hành vi ở bản alpha: mã bắt `Error::Device(_)` khi mất device phải sửa, nên phải có trong ghi chú phát hành. Sửa ADR 0013 (QĐ-9, K7) và ADR 0014 4.3 |
@@ -984,7 +985,7 @@ Test có tên trong bảng mục 7 kiểm đường cửa sổ của L1, L3; ph�
 |---|---|
 | Issue #266, `poll` ở đầu khung | Đúng, và lượt phát cũng sẽ mắc nếu dùng chung hàm rút. Tách: `drain_progress` chỉ đọc ô, `poll_progress` thêm `poll` và chỉ dùng ở `create`, `update` khi thiếu chỗ. Bảng 3.3 không đổi; định nghĩa "GPU xong" ở 4.4 nay gồm cả việc callback đã chạy |
 | `poll` còn lại trong `create`, `update` và các lần chờ | Giữ: không có nó thì ứng dụng không vẽ khung nào không lấy lại được byte. Mất device đúng lúc đó vẫn sập nếu ứng dụng đặt `panic = "abort"`, như #250 |
-| Byte khi cửa sổ đứng yên (Q6) | Về sau khung kế tiếp, không ở sự kiện kế tiếp: hệ quả của việc bỏ `poll`. t3g ghi vào SDK |
+| Byte khi cửa sổ đứng yên (Q6) | Sau lần huỷ cần ít nhất hai khung (callback của khung đầu chỉ chạy trong submit sau), nên cửa sổ đứng yên giữ byte tới khi có thêm khung hoặc lần tạo thiếu chỗ: hệ quả của việc bỏ `poll`. t3g ghi vào SDK |
 | Hàm lượt phát của cửa sổ | `texture_turn` ở `runtime/resources.rs`, không biết winit: test chạy trên kho không GPU. `about_to_wait` gọi nó sau `MemoryPressure` |
 | Khi nào cửa sổ thức lại ngay | Còn thao tác chưa phân giải hoặc báo cáo sinh sau mốc của lượt |
 | Headless không có việc texture | Không mở lượt, nên không rút tiến độ và không ghi nhận mất device ở đó. Khung và lời gọi tạo, cập nhật vẫn làm; `render` của offscreen tự chờ GPU |
