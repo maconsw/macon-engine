@@ -682,6 +682,7 @@ fn device_lost_scenario() -> Result<(), String> {
         "trước khi mất device: R Hợp lệ",
     )?;
     let created = on.resource_stats().scene_targets_created;
+    let buffers = on.resource_stats().buffers_created;
     on.simulate_device_lost();
     for frame in 0..3 {
         device_error(
@@ -699,6 +700,10 @@ fn device_lost_scenario() -> Result<(), String> {
             ),
         )?;
         let stats = on.resource_stats();
+        check(
+            stats.buffers_created == buffers,
+            &format!("khung {frame}: vẽ trên device đã mất"),
+        )?;
         check(
             stats.scene_targets_created == created && stats.scene_target_bytes == 0,
             &format!(
@@ -996,6 +1001,7 @@ fn early_return_scenario() -> Result<(), String> {
     // Mất device, rồi lần thử thiếu ngân sách CPU (GPU đủ nên thang đuổi không chạy).
     seed_scene(&mut on, size)?;
     let created = on.resource_stats().scene_targets_created;
+    let buffers = on.resource_stats().buffers_created;
     on.simulate_device_lost();
     on.set_budget(ResourceBudget::new(1 << 40, 1024));
     scene_drop_log::start();
@@ -1008,6 +1014,10 @@ fn early_return_scenario() -> Result<(), String> {
     for frame in 0..2 {
         let what = format!("khung {frame} sau mất device");
         device_error(on.render(&list, size, 1.0, Color::BLACK, None), &what)?;
+        check(
+            on.resource_stats().buffers_created == buffers,
+            &format!("{what}: vẽ trên device đã mất"),
+        )?;
         let last = on.last_frame_stats();
         check(
             last.scene_target == SceneTargetState::Absent
@@ -1026,8 +1036,8 @@ fn retained_early_return_handles_frame_events() {
 }
 
 /// Đột biến trên bộ vẽ thật: bỏ xử lý sự kiện đầu lần thử trước các đường trả sớm (`NoEventsBeforeEarlyReturn`,
-/// Codex ed3a-r4) và bỏ kiểm mất device đầu lần thử (`NoDeviceCheck`, issue #128: `render` vẽ tiếp, trả `Ok` hay
-/// lỗi khác) phải làm kịch bản đỏ. `NoDeviceCheck` chỉ chạy với mất device giả lập: trên device huỷ thật, bỏ kiểm
+/// Codex ed3a-r4) và bỏ kiểm mất device đầu lần thử (`NoDeviceCheck`, issue #128: `render` vẫn trả
+/// `Error::Device` nhờ lần kiểm ở cuối lần thử, issue #202, nhưng đã vẽ) phải làm kịch bản đỏ. `NoDeviceCheck` chỉ chạy với mất device giả lập: trên device huỷ thật, bỏ kiểm
 /// làm wgpu panic (đột biến tay, ghi ở `changes/fix128-device-lost.md`). Kiểm mất device SAU `begin_attempt`
 /// (`DeviceCheckAfterBeginAttempt`) chạy trên device huỷ thật ở `GpuTimings`: vẫn trả `Error::Device` nhưng đã gọi
 /// `FrameTimer::new`, bộ đếm `frame_timer_inits` phải bắt. `ReallocateAfterDeviceLost` không còn
@@ -1046,12 +1056,12 @@ fn device_lost_and_early_return_mutations_are_caught_on_the_gpu() {
         (
             Mutation::NoDeviceCheck,
             device_lost_scenario,
-            "phải Error::Device",
+            "vẽ trên device đã mất",
         ),
         (
             Mutation::NoDeviceCheck,
             early_return_scenario,
-            "phải Error::Device",
+            "vẽ trên device đã mất",
         ),
         (
             Mutation::NoEventsBeforeEarlyReturn,
