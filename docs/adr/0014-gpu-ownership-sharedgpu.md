@@ -1185,10 +1185,14 @@ GpuRestored,
 GpuUnavailable(Error),
 ```
 
-- **Báo lúc mất** dùng cái đã có: `Frame(GpuError(DeviceLost(lý do)))`, đúng một lần cho mỗi lần mất. Không thêm `GpuLost`.
+- **Báo lúc mất:** `Frame(GpuError(DeviceLost(lý do)))`, không thêm `GpuLost`. Sự kiện `Frame` đã có; biến thể `DeviceLost` chưa có trong mã. "Đúng một lần cho mỗi lần mất" là **hành vi mới**: hôm nay engine báo lại ở **mỗi khung được yêu cầu** (`unready_outcome`, `gpu/surface.rs:588`; `changes/WINDOW-ERRORS.md`, W-8).
 - Luôn bật, không có công tắc. Không có hàm "thử lại" công khai.
 - **Đổi hành vi:** ứng dụng nhận thêm sự kiện và cửa sổ tự vẽ lại; phải ghi vào ghi chú phát hành khi cài.
-- Thứ tự: `Frame(GpuError(DeviceLost))` → `TextureStatus(Failed)` của texture còn thao tác chờ (nếu có) → … → `GpuRestored` → `RedrawRequested`; hoặc kết thúc bằng `GpuUnavailable(lỗi)`.
+- Thứ tự: `Frame(GpuError(DeviceLost))` → `TextureStatus(Failed)` của texture còn thao tác chờ (nếu có) → … → `GpuRestored` → `RedrawRequested`; hoặc `GpuUnavailable(lỗi)` khi engine thôi tự thử.
+- **Sau `GpuUnavailable`:**
+  - `GpuRestored` **có thể** tới sau, khi lần thử lúc focus lại hoặc hiện lại thành công (9.13.3). Ứng dụng đóng thông báo lỗi và nạp lại texture ở đó.
+  - Lần thử lúc focus lại hoặc hiện lại mà hỏng thì **không** phát lại `GpuUnavailable`; chỉ ghi nhật ký. Giữa hai lần `GpuRestored` có nhiều nhất một `GpuUnavailable`.
+  - Mất GPU lần nữa sau `GpuRestored` là một lần mất mới: báo lại từ `Frame(GpuError(DeviceLost))`.
 
 #### 9.13.3 Hành vi
 
@@ -1197,8 +1201,8 @@ GpuUnavailable(Error),
 - **Phát hiện:** cờ `GpuHealth` cùng lời đánh thức vòng lặp (nhánh `fix/window-redraw-loop`, chưa có ở mốc này). wgpu chỉ báo mất device khi engine gọi nó, nên ứng dụng đứng yên hoàn toàn chỉ phục hồi ở lần dùng GPU kế tiếp. Không thêm lần hỏi định kỳ.
 - **Nơi chạy:** một chỗ trong vòng lặp, ngoài mọi `dispatch_event`. Engine chỉ đổi bộ vẽ giữa hai sự kiện, nên trong một lần `App::event` tay cầm không đổi nghĩa.
 - **Lịch thử (số tạm, chưa đo):** ở 0; 0,25; 1; 3; 8 giây sau khi mất. Hết năm lần thì sang **Ngừng**. Giữa các lần, vòng lặp ngủ theo hẹn giờ.
-- **Chặn lặp (số tạm):** đã phục hồi ba lần trong 5 phút mà mất lần thứ tư thì **Ngừng**.
-- **Ở Ngừng:** giữ cửa sổ, thử lại đúng một lần mỗi khi cửa sổ được focus lại hoặc hiện lại.
+- **Chặn lặp (số tạm):** đã phục hồi ba lần trong 5 phút mà mất lần thứ tư thì **Ngừng**. Tính theo cửa sổ trượt 5 phút trên các lần phục hồi thành công, **gồm** lần thử ở trạng thái Ngừng. Bộ đếm không đặt lại khi vào Ngừng hay khi focus lại; lần phục hồi cũ hơn 5 phút tự rơi ra.
+- **Ở Ngừng:** giữ cửa sổ, thử lại đúng một lần mỗi khi cửa sổ được focus lại hoặc hiện lại. Lần này tính như lần thử cuối: nhận cả card phần mềm. Kết quả báo theo 9.13.2.
 - **Trong lúc phục hồi:** ứng dụng vẫn nhận chuột, phím, hẹn giờ, đổi cỡ. Không phát `RedrawRequested`; yêu cầu vẽ gộp thành một khung sau `GpuRestored`. Chế độ vẽ liên tục tạm dừng.
 - **Chỉ còn card phần mềm** trong khi trước đó là card thật: coi là chưa sẵn sàng và thử tiếp; chỉ lần thử cuối mới nhận. Lý do: wgpu tạo thử device khi liệt kê card và bỏ qua card tạo lỗi (`Adapter::expose`, wgpu-hal-31.0.1 `src/dx12/adapter.rs:157`), nên card thật có thể tạm vắng mặt mà không có lỗi nào. Lý do này đọc từ đường DX12; Vulkan chưa đọc.
 - **Đổi backend hoặc sang card thật khác:** instance mới liệt kê lại từ đầu, nên có thể chọn backend khác (vd. Vulkan sang DX12) hoặc card thật khác. **Chấp nhận** ở mọi lần thử, không chờ card cũ; dòng nhật ký ghi backend và card trước, sau. Giới hạn của device và định dạng bề mặt có thể đổi, nên ứng dụng đọc lại `max_texture_dimension` khi nhận `GpuRestored`.
@@ -1258,6 +1262,7 @@ Khi xong chỉ được ghi "tự phục hồi đã kiểm bằng giả lập", 
 | Q4 | Chỉ còn card phần mềm? | Nhận ở lần thử cuối | Từ chối: cửa sổ không vẽ |
 | Q5 | 5 lần trong 8 giây; tối đa 3 lần phục hồi mỗi 5 phút? | Dùng tạm; hằng nội bộ, chỉnh sau không đổi API | — |
 | Q6 | Bước "mất GPU" trong kịch bản headless công khai? | Có | Chỉ engine tự kiểm được |
+| Q8 | `GpuRestored` được phép tới sau `GpuUnavailable`; thử hỏng không phát lại? | Có | Ứng dụng không biết GPU đã trở lại, hoặc bị báo lỗi lặp mỗi lần focus |
 | Q7 | Sau phục hồi GPU chạy bằng backend khác hoặc card thật khác? | Chấp nhận, ghi nhật ký | Chờ đúng card cũ: có thể hết lượt thử dù còn card dùng được |
 
 ---
