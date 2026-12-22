@@ -50,10 +50,9 @@ pub(crate) const MAX_PIXEL_COORD: f32 = 1.0e7;
 pub(crate) const OFFSET_STEPS_PER_PX: f64 = 256.0;
 
 /// Dịch pixel mà bộ vẽ cộng vào đỉnh của lưới trong cache cho `offset` (dp) của `PathPrimitive` ở `scale`: `offset ×
-/// scale` tính bằng `f64`, làm tròn về lưới [`OFFSET_STEPS_PER_PX`]. Lưới tô trong cache đã lọc tam giác lật theo snap ở
-/// dịch 0 (I-P8); dịch theo nút snap giữ hướng sau snap của các tam giác (trừ đỉnh đúng điểm giữa hai nút), dịch lẻ thì
-/// không. Đo trên 2.000 lưới × 4 dịch lẻ (WP-PATH b3): 6 lần có mẫu bội > 1 khi không làm tròn, 3 khi làm tròn; 3 lần
-/// còn lại là tam giác mảnh cùng hướng chồng nhau sau snap, làm tròn không bỏ được, nên I-P8 chỉ khẳng định ở dịch 0.
+/// scale` tính bằng `f64`, làm tròn về lưới [`OFFSET_STEPS_PER_PX`]. Lưới tô trong cache đã lọc tam giác lật và tô lại
+/// biên theo snap ở dịch 0 (I-P8, [`refill_outline`]); dịch theo nút snap dời nguyên khối lưới đã snap (trừ đỉnh đúng điểm
+/// giữa hai nút), nên lưới không có nút bị phủ hai lần thì không chồng ở mọi độ dịch. Dịch lẻ thì không giữ được điều đó.
 /// Hình lệch tối đa `1/512` px so với dịch chính xác. Không hữu hạn thì kết quả không hữu hạn (bên gọi coi là path lỗi).
 pub(crate) fn offset_pixels(offset: Point, scale: f32) -> [f64; 2] {
     let scale = f64::from(scale);
@@ -721,6 +720,21 @@ impl Prepared {
         Ok(())
     }
 
+    /// Mọi kiểm trước khi tô: trần bước, đếm cặp và hoạt động quét (công tiêu vào `meter` khi nó xảy ra). Trả công phần
+    /// lyon, chưa tiêu.
+    fn check_fill(
+        &self,
+        tolerance: f32,
+        limits: MeshLimits,
+        meter: &mut WorkMeter,
+    ) -> Result<u64, Stop> {
+        self.check_work(tolerance, 0)?;
+        let pairs = self.pair_count(limits.max_crossing_pairs, meter)?;
+        meter.charge(self.steps.saturating_mul(weights::ACTIVITY_COUNT))?;
+        let activity = self.sweep_activity(tolerance);
+        Ok(fill_lyon_units(self.steps, activity, pairs.far))
+    }
+
     /// Đếm cặp đoạn có hộp bao chồng nhau khi TÔ bằng quét theo trục dài hơn. Đoạn gồm cả cạnh đóng của mọi đường
     /// con. Chỉ hai đoạn THẲNG chung đầu mút và chỉ gặp nhau ở đó là không tính ([`Piece::only_touches`]); mọi cặp
     /// khác, kể cả kề nhau, là một cặp (`pairs`). Cặp xa (`far`) là cặp không được miễn ở chỗ nối
@@ -1147,8 +1161,17 @@ impl Path {
                     .tessellate_path(&prepared.path, &options, &mut out)
                     .map_err(map_tessellation_error)?;
                 let mut mesh = out.finish()?;
-                drop_folded_triangles(&mut mesh);
-                Ok(mesh)
+                let folded = drop_folded_triangles(&mut mesh);
+                if folded.is_empty() {
+                    return Ok(mesh);
+                }
+                match refill_outline(&mesh, &folded, tolerance, limits, meter) {
+                    Ok(refilled) => Ok(refilled),
+                    // Hoãn chứ không trả lưới chưa tô lại: lưới vào cache không được phụ thuộc ngân sách của khung.
+                    Err(Stop::Deferred) => Err(Stop::Deferred),
+                    // Tất định theo path (trần của path, đỉnh, chỉ số, lỗi lyon): giữ lưới đã lọc, vẫn vẽ được.
+                    Err(Stop::Failed(_)) => Ok(mesh),
+                }
             }
             Plan::Stroke { prepared, options } => {
                 lyon::StrokeTessellator::new()
@@ -1180,11 +1203,7 @@ impl Path {
                 let options = lyon::FillOptions::tolerance(tolerance).with_fill_rule(rule);
                 meter.charge(fill_front_units(segments))?;
                 let prepared = self.prepare(scale, tolerance)?;
-                prepared.check_work(tolerance, 0)?;
-                let pairs = prepared.pair_count(limits.max_crossing_pairs, meter)?;
-                meter.charge(prepared.steps.saturating_mul(weights::ACTIVITY_COUNT))?;
-                let activity = prepared.sweep_activity(tolerance);
-                let units = fill_lyon_units(prepared.steps, activity, pairs.far);
+                let units = prepared.check_fill(tolerance, limits, meter)?;
                 Ok((Plan::Fill { prepared, options }, units))
             }
             MeshStyle::Stroke(style) => {
@@ -1247,14 +1266,21 @@ enum Plan {
 /// Số nút snap trên một pixel: rasterizer đo ở b0 (llvmpipe) snap đỉnh về lưới 1/256 px (`b = 8`).
 const SNAP_NODES: f64 = 256.0;
 
+/// Toạ độ pixel `v` snap về lưới `1/256` px, đơn vị nút.
+fn snap_node(v: f32) -> i64 {
+    // |v| ≤ khoảng `MAX_PIXEL_COORD`, nên tích nằm xa giới hạn của `i64`.
+    (f64::from(v) * SNAP_NODES).round_ties_even() as i64
+}
+
 /// I-P8: bỏ khỏi lưới tô mọi tam giác mà, sau khi snap toạ độ pixel về lưới `1/256` px, có hướng ngược với hướng
-/// chung của lưới (dấu của tổng diện tích có hướng, trước snap). Lyon dựng mọi tam giác tô cùng một hướng; tam giác
-/// mảnh có thể đổi hướng vì sai số `f32` hay vì snap, và khi đó gập lên tam giác kề (mẫu bị phủ hai lần, mục 10 của
-/// WP-PATH, ca 705 và 1767). Bỏ tam giác ngược chiều không làm thủng lưới: ở mọi điểm nó phủ, số tam giác cùng hướng
-/// lớn hơn số tam giác ngược hướng (số vòng quấn của biên là 0 hoặc 1), nên vẫn còn tam giác phủ. Tam giác diện tích
-/// 0 sau snap không phủ mẫu nào nên giữ nguyên. Snap tính ở toạ độ của lưới (`offset = 0`); `offset` không là bội của
-/// `1/256` px có thể đổi kết quả snap của tam giác mảnh (chưa kiểm).
-fn drop_folded_triangles(mesh: &mut Mesh) {
+/// chung của lưới (dấu của tổng diện tích có hướng, trước snap), và trả các tam giác đã bỏ. Lyon dựng mọi tam giác tô
+/// cùng một hướng; tam giác mảnh có thể đổi hướng vì sai số `f32` hay vì snap, và khi đó gập lên tam giác kề (mẫu bị phủ
+/// nhiều lần, mục 10 của WP-PATH, ca 705 và 1767). Bỏ tam giác ngược chiều không làm thủng lưới: ở mọi điểm nó phủ, số tam
+/// giác cùng hướng lớn hơn số tam giác ngược hướng (số vòng quấn của biên là 0 hoặc 1), nên vẫn còn tam giác phủ. Nhưng
+/// hai tam giác kề nó vẫn chồng nhau trên vùng của nó: [`refill_outline`] sửa phần đó. Tam giác diện tích 0 sau snap không
+/// phủ mẫu nào nên giữ nguyên.
+fn drop_folded_triangles(mesh: &mut Mesh) -> Vec<[u32; 3]> {
+    let mut dropped = Vec::new();
     let positions = &mesh.positions;
     let exact = |t: &[u32; 3]| {
         let [a, b, c] = t.map(|i| positions[i as usize].map(f64::from));
@@ -1262,12 +1288,10 @@ fn drop_folded_triangles(mesh: &mut Mesh) {
     };
     let total: f64 = mesh.indices.as_chunks::<3>().0.iter().map(exact).sum();
     if total == 0.0 {
-        return;
+        return dropped;
     }
     let snapped = |t: &[u32; 3]| {
-        let [a, b, c] = t.map(|i| {
-            positions[i as usize].map(|v| (f64::from(v) * SNAP_NODES).round_ties_even() as i128)
-        });
+        let [a, b, c] = t.map(|i| positions[i as usize].map(|v| i128::from(snap_node(v))));
         (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
     };
     let positive = total > 0.0;
@@ -1282,9 +1306,144 @@ fn drop_folded_triangles(mesh: &mut Mesh) {
         if o == 0 || (o > 0) == positive {
             mesh.indices[3 * kept..3 * kept + 3].copy_from_slice(&tri);
             kept += 1;
+        } else {
+            dropped.push(tri);
         }
     }
     mesh.indices.truncate(3 * kept);
+    dropped
+}
+
+/// Một nút của lưới snap.
+type Node = [i64; 2];
+
+/// Biên có hướng của các tam giác `triangles` sau snap: cạnh đi ngược chiều nhau triệt tiêu, phần còn lại nối thành các
+/// vòng khép kín. Số vòng quấn của biên ở mọi điểm bằng tổng hướng của các tam giác phủ điểm đó.
+fn snapped_outline<'a>(
+    positions: &[[f32; 2]],
+    triangles: impl Iterator<Item = &'a [u32; 3]>,
+) -> Vec<Vec<Node>> {
+    let mut sides: Vec<(Node, Node, i32)> = Vec::new();
+    for t in triangles {
+        let nodes = t.map(|i| positions[i as usize].map(snap_node));
+        for (a, b) in [
+            (nodes[0], nodes[1]),
+            (nodes[1], nodes[2]),
+            (nodes[2], nodes[0]),
+        ] {
+            if a < b {
+                sides.push((a, b, 1));
+            } else if b < a {
+                sides.push((b, a, -1));
+            }
+        }
+    }
+    sides.sort_unstable();
+    let mut edges: Vec<(Node, Node)> = Vec::new();
+    for same in sides.chunk_by(|p, q| (p.0, p.1) == (q.0, q.1)) {
+        let (a, b, _) = same[0];
+        let net: i32 = same.iter().map(|side| side.2).sum();
+        let edge = if net > 0 { (a, b) } else { (b, a) };
+        edges.extend((0..net.unsigned_abs()).map(|_| edge));
+    }
+    edges.sort_unstable();
+    // `taken[k]`: số cạnh đã đi, trong các cạnh rời đỉnh có cạnh đầu tiên ở `k`.
+    let mut taken = vec![0_usize; edges.len()];
+    let mut rings = Vec::new();
+    for i in 0..edges.len() {
+        let start = edges[i].0;
+        let first = edges.partition_point(|e| e.0 < start);
+        if first + taken[first] > i {
+            continue;
+        }
+        // Mỗi tam giác khép kín, nên ở mọi đỉnh số cạnh vào bằng số cạnh ra: đường đi luôn quay về `start`.
+        let mut ring = Vec::new();
+        let mut at = start;
+        loop {
+            ring.push(at);
+            let first = edges.partition_point(|e| e.0 < at);
+            let next = edges[first + taken[first]].1;
+            taken[first] += 1;
+            at = next;
+            if at == start {
+                break;
+            }
+        }
+        rings.push(ring);
+    }
+    rings
+}
+
+impl Prepared {
+    /// Các vòng khép kín `rings` làm đầu vào của lyon: mọi đỉnh nằm đúng trên nút snap.
+    fn from_rings(rings: &[Vec<Node>]) -> Self {
+        let mut builder = lyon::path::Path::builder();
+        let mut bounds = Bounds::default();
+        let mut pieces = Vec::new();
+        for ring in rings {
+            let points: Vec<_> = ring
+                .iter()
+                .map(|n| n.map(|v| (v as f64 / SNAP_NODES) as f32))
+                .map(|[x, y]| {
+                    bounds.add(x, y);
+                    point(x, y)
+                })
+                .collect();
+            let span = [pieces.len(), pieces.len() + points.len() - 1];
+            for (k, &from) in points.iter().enumerate() {
+                if k == 0 {
+                    builder.begin(from);
+                } else {
+                    builder.line_to(from);
+                }
+                let mut piece = Piece::line(from, points[(k + 1) % points.len()]);
+                piece.ring = span;
+                pieces.push(piece);
+            }
+            builder.end(true);
+        }
+        Self {
+            path: builder.build(),
+            extent: bounds.extent(),
+            steps: pieces.len() as u64,
+            subpaths: rings.len() as u64,
+            drawn: pieces.len() as u64,
+            turns: 0,
+            pieces,
+        }
+    }
+}
+
+/// Issue #162: tô lại biên đã snap của một lưới có tam giác lật. Khi tam giác mảnh giữa hai tam giác A và B lật, A và B
+/// chồng nhau trên vùng của nó; bỏ nó đi thì mẫu ở đó vẫn bị phủ hai lần, ở độ dịch nào có mẫu rơi vào. Biên của lưới
+/// CHƯA lọc (`mesh` cộng `folded`) có số vòng quấn đúng (`1 + 1 − 1`), nên tô nó theo `NonZero` rồi lọc lại cho lưới phủ
+/// cùng vùng mà không chồng.
+///
+/// Chỉ chạy khi bộ lọc có bỏ tam giác, tức chỉ ở một phần nhỏ các lần trượt cache. Công tiêu vào `meter` như một path nữa:
+/// phí nền và phí đoạn cho ba cạnh mỗi tam giác (snap, sắp xếp), rồi mô hình tô thường trên các cạnh biên.
+fn refill_outline(
+    mesh: &Mesh,
+    folded: &[[u32; 3]],
+    tolerance: f32,
+    limits: MeshLimits,
+    meter: &mut WorkMeter,
+) -> Result<Mesh, Stop> {
+    let kept = mesh.indices.as_chunks::<3>().0;
+    let sides = 3 * (kept.len() + folded.len()) as u64;
+    meter.charge(fill_front_units(sides))?;
+    let rings = snapped_outline(&mesh.positions, kept.iter().chain(folded));
+    let outline = Prepared::from_rings(&rings);
+    let units = outline.check_fill(tolerance, limits, meter)?;
+    meter.charge(units)?;
+    let options =
+        lyon::FillOptions::tolerance(tolerance).with_fill_rule(lyon::path::FillRule::NonZero);
+    let mut out = limits.collector();
+    lyon::FillTessellator::new()
+        .tessellate_path(&outline.path, &options, &mut out)
+        .map_err(map_tessellation_error)?;
+    let mut refilled = out.finish()?;
+    drop_folded_triangles(&mut refilled);
+    Ok(refilled)
 }
 
 /// Cách vẽ một [`Path`]: tô theo luật, hay vẽ nét theo kiểu.
@@ -3081,6 +3240,62 @@ mod tests {
         (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
     }
 
+    /// Ca 1767 của bộ sinh I-P8: tô `EvenOdd` ở 2x thì bộ lọc bỏ tam giác, nên biên được tô lại (issue #162).
+    fn folded_path() -> Path {
+        let mut b = PathBuilder::new();
+        b.move_to(pt(22.0, 7.5))
+            .line_to(pt(17.212_56, 8.325_42))
+            .line_to(pt(7.5, 10.0))
+            .line_to(pt(5.5, 24.0));
+        b.finish().expect("path")
+    }
+
+    /// Lưới của [`folded_path`] và công đã tiêu với đồng hồ `meter`.
+    fn fill_folded(mut meter: WorkMeter, exempt: bool) -> (Result<Mesh, Stop>, u64) {
+        meter.begin_path(exempt);
+        let style = MeshStyle::Fill(FillRule::EvenOdd);
+        let mesh = folded_path().tessellate(&style, 2.0, 0.05, &mut meter);
+        (mesh, meter.path_units())
+    }
+
+    /// Công của [`folded_path`] khi chưa kể lượt tô lại biên.
+    fn first_pass_units() -> u64 {
+        let split = folded_path()
+            .work_split(&MeshStyle::Fill(FillRule::EvenOdd), 2.0, 0.05)
+            .expect("split");
+        split.check + split.lyon
+    }
+
+    #[test]
+    fn refill_work_counts_against_the_frame_budget() {
+        let (mesh, units) = fill_folded(WorkMeter::unlimited(), false);
+        assert!(mesh.is_ok() && units > first_pass_units(), "{units}");
+        assert_eq!(
+            fill_folded(WorkMeter::frame(units), false),
+            (mesh.clone(), units)
+        );
+        // Thiếu một đơn vị: hoãn, không trả lưới chưa tô lại (lưới trong cache không được phụ thuộc ngân sách khung).
+        let (deferred, used) = fill_folded(WorkMeter::frame(units - 1), false);
+        assert_eq!(deferred, Err(Stop::Deferred));
+        assert!((first_pass_units()..units).contains(&used), "{used}");
+        assert_eq!(fill_folded(WorkMeter::frame(1), true), (mesh, units));
+    }
+
+    #[test]
+    fn refill_over_the_path_cap_keeps_the_filtered_mesh() {
+        let (refilled, _) = fill_folded(WorkMeter::unlimited(), false);
+        let cap = first_pass_units();
+        let capped = WorkMeter {
+            path_cap: cap,
+            ..WorkMeter::unlimited()
+        };
+        let (kept, used) = fill_folded(capped, false);
+        assert_eq!(used, cap);
+        let kept = kept.expect("path vẽ được trước đây vẫn vẽ được");
+        assert!(!kept.indices.is_empty());
+        assert_ne!(Ok(kept), refilled);
+    }
+
     #[test]
     fn fill_meshes_keep_one_orientation_after_snapping() {
         // Hai ca rút gọn của b1 (mục 10): ca 705 (NonZero, 1,25x, hai tam giác mảnh chung cạnh cùng phía) và ca
@@ -3093,12 +3308,7 @@ mod tests {
             .line_to(pt(5.5, 24.5))
             .line_to(pt(2.0, 35.5));
         let case_705 = b.finish().expect("path");
-        let mut b = PathBuilder::new();
-        b.move_to(pt(22.0, 7.5))
-            .line_to(pt(17.212_56, 8.325_42))
-            .line_to(pt(7.5, 10.0))
-            .line_to(pt(5.5, 24.0));
-        let case_1767 = b.finish().expect("path");
+        let case_1767 = folded_path();
         for (path, rule, scale) in [
             (&case_705, FillRule::NonZero, 1.25),
             (&case_1767, FillRule::EvenOdd, 2.0),

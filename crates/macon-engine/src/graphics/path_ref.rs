@@ -2568,7 +2568,15 @@ mod tests {
 
     /// 2.000 lưới tô ngẫu nhiên của I-P8 (6 loại hình, toạ độ thực hoặc lưới 0,5 dp, NonZero/EvenOdd, 4 scale).
     fn fill_cases() -> Vec<FillCase> {
-        let mut rng = Rng(0x5eed_b100_f111);
+        fill_cases_of(FILL_SEED)
+    }
+
+    /// Seed của [`fill_cases`].
+    const FILL_SEED: u64 = 0x5eed_b100_f111;
+
+    /// Như [`fill_cases`], với seed khác.
+    fn fill_cases_of(seed: u64) -> Vec<FillCase> {
+        let mut rng = Rng(seed);
         (0..2000)
             .map(|case| {
                 let lattice = rng.chance(0.5);
@@ -2606,8 +2614,177 @@ mod tests {
         Mode::ALL.map(|mode| raster.multiplicity(mode).iter().filter(|&&c| c > 1).count())
     }
 
-    /// Ca của [`fill_cases`] được so vùng phủ ở **mọi** mẫu (hai ca chồng của b1, nơi lọc I-P8 bỏ tam giác).
-    const FULL_COVERAGE_CASES: [usize; 2] = [705, 1767];
+    /// Khoảng nút x `[lo, hi]` mà tam giác xoay dương `t` phủ ở hàng nút `y` (luật top-left, như [`inside_oriented`]).
+    fn covered_row(t: [[i64; 2]; 3], y: i64) -> Option<(i64, i64)> {
+        let (mut lo, mut hi) = (i64::MIN, i64::MAX);
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let c = dx * (y - a[1]);
+            if dy == 0 {
+                if c < 0 || (c == 0 && dx <= 0) {
+                    return None;
+                }
+            } else if dy < 0 {
+                lo = lo.max(a[0] - c.div_euclid(-dy));
+            } else {
+                hi = hi.min(a[0] - (-c).div_euclid(dy) - 1);
+            }
+        }
+        (lo <= hi).then_some((lo, hi))
+    }
+
+    /// Một cạnh của tam giác xoay dương `a` hay `b` tách hẳn hai tam giác: phần trong của chúng không giao nhau. Loại sớm
+    /// gần hết các cặp kề (chung cạnh hay đỉnh) trước khi quét từng hàng nút.
+    fn separated(a: [[i64; 2]; 3], b: [[i64; 2]; 3]) -> bool {
+        let by_side_of = |a: [[i64; 2]; 3], b: [[i64; 2]; 3]| {
+            (0..3).any(|k| {
+                b.iter()
+                    .all(|&p| edge_function(a[k], a[(k + 1) % 3], p) <= 0)
+            })
+        };
+        by_side_of(a, b) || by_side_of(b, a)
+    }
+
+    /// Một nút của lưới 1/256 px mà từ hai tam giác của `mesh` (đã snap) cùng phủ, nếu có. Bộ vẽ dịch lưới theo bội
+    /// 1/256 px ([`crate::graphics::path::offset_pixels`]), nên lưới đã snap dời nguyên khối và mẫu của mọi độ dịch luôn
+    /// rơi vào một nút: không có nút như vậy ⇔ không mẫu nào bị phủ hai lần ở **mọi** độ dịch (issue #162).
+    fn doubly_covered_node(mesh: &Mesh) -> Option<[i64; 2]> {
+        let mut triangles: Vec<([[i64; 2]; 3], [i64; 4])> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter_map(|t| {
+                let t = oriented(t.map(|i| {
+                    let p = mesh.positions[i as usize];
+                    [snap(f64::from(p[0])), snap(f64::from(p[1]))]
+                }))?;
+                let (x, y) = (t.map(|p| p[0]), t.map(|p| p[1]));
+                let low = |v: [i64; 3]| v[0].min(v[1]).min(v[2]);
+                let high = |v: [i64; 3]| v[0].max(v[1]).max(v[2]);
+                Some((t, [low(x), high(x), low(y), high(y)]))
+            })
+            .collect();
+        triangles.sort_unstable_by_key(|t| t.1[0]);
+        for (i, (a, box_a)) in triangles.iter().enumerate() {
+            for (b, box_b) in &triangles[i + 1..] {
+                if box_b[0] > box_a[1] {
+                    break;
+                }
+                if box_a[2].max(box_b[2]) > box_a[3].min(box_b[3]) || separated(*a, *b) {
+                    continue;
+                }
+                for y in box_a[2].max(box_b[2])..=box_a[3].min(box_b[3]) {
+                    let (Some(r), Some(s)) = (covered_row(*a, y), covered_row(*b, y)) else {
+                        continue;
+                    };
+                    let x = r.0.max(s.0);
+                    if x <= r.1.min(s.1) {
+                        let node = [x, y];
+                        assert!(inside_oriented(*a, node) && inside_oriented(*b, node));
+                        return Some(node);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn doubly_covered_node_sees_one_node_overlaps_and_not_shared_edges() {
+        let mesh = |nodes: &[[i64; 2]], indices: &[u32]| Mesh {
+            positions: nodes
+                .iter()
+                .map(|p| p.map(|v| (v as f64 / NODES as f64) as f32))
+                .collect(),
+            indices: indices.to_vec(),
+        };
+        // Hai nửa hình vuông chung đường chéo: không nút nào thuộc cả hai.
+        let square = [[0, 0], [40, 0], [40, 40], [0, 40]];
+        assert_eq!(
+            doubly_covered_node(&mesh(&square, &[0, 1, 2, 0, 2, 3])),
+            None
+        );
+        // Đỉnh thứ năm lấn qua đường chéo: có nút chồng, dù cách mọi vị trí mẫu ở dịch 0.
+        let lapped = [[0, 0], [40, 0], [40, 40], [0, 40], [22, 18]];
+        assert!(doubly_covered_node(&mesh(&lapped, &[0, 1, 2, 0, 4, 3])).is_some());
+    }
+
+    /// Mũi tên thứ `i` xoay góc bất kỳ, loại hình UI hay bị chồng nhất trong khảo sát issue #162.
+    fn arrow(rng: &mut Rng) -> Vec<Seg> {
+        let (cx, cy) = (rng.range(22.0, 30.0), rng.range(22.0, 30.0));
+        let (r, angle) = (rng.range(3.0, 18.0), rng.range(0.0, TAU));
+        let (c, s) = (angle.cos(), angle.sin());
+        let mut segs: Vec<Seg> = [
+            (-1.0, -0.2),
+            (0.2, -0.2),
+            (0.2, -0.6),
+            (1.0, 0.0),
+            (0.2, 0.6),
+            (0.2, 0.2),
+            (-1.0, 0.2),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y)): (usize, &(f64, f64))| {
+            let p = [cx + r * (x * c - y * s), cy + r * (x * s + y * c)];
+            if i == 0 { Seg::Move(p) } else { Seg::Line(p) }
+        })
+        .collect();
+        segs.push(Seg::Close);
+        segs
+    }
+
+    /// Issue #162: không độ dịch nào làm một mẫu của lưới tô bị phủ hai lần, trên 2.000 lưới của [`fill_cases`].
+    #[test]
+    fn fill_meshes_have_no_doubly_covered_node() {
+        let cases = fill_cases();
+        let bad: Vec<_> = cases
+            .iter()
+            .filter_map(|c| Some((c.case, doubly_covered_node(c.mesh.as_ref()?)?)))
+            .collect();
+        assert_eq!(cases.iter().filter(|c| c.mesh.is_some()).count(), 2000);
+        assert!(bad.is_empty(), "{} lưới có nút chồng: {bad:?}", bad.len());
+    }
+
+    /// Như trên với 2.000 mũi tên xoay.
+    #[test]
+    fn rotated_arrows_have_no_doubly_covered_node() {
+        let mut rng = Rng(0x162);
+        let mut bad = Vec::new();
+        for i in 0..2000 {
+            let path = build(&arrow(&mut rng)).expect("path");
+            let scale = SCALE_CHOICES[rng.below(4)];
+            let mesh = path
+                .fill_mesh(FillRule::NonZero, scale, MESH_TOLERANCE)
+                .expect("mesh");
+            if let Some(node) = doubly_covered_node(&mesh) {
+                bad.push((i, node));
+            }
+        }
+        assert!(bad.is_empty(), "{} lưới có nút chồng: {bad:?}", bad.len());
+    }
+
+    /// Khảo sát rộng của issue #162 (chạy tay): 20.000 lưới, 10 seed của `changes/ISSUE-162-survey`. Lưới còn chồng duy
+    /// nhất là 5869: lyon tự sinh lưới chồng mà không tam giác nào lật, nên bộ lọc không bỏ gì và không tô lại.
+    #[test]
+    #[ignore = "khảo sát rộng, chạy tay"]
+    fn wide_survey_leaves_only_the_recorded_overlap() {
+        let mut bad = Vec::new();
+        for s in 0..10 {
+            for c in fill_cases_of(FILL_SEED + s as u64 * 0x1_0000_0001) {
+                if c.mesh.as_ref().and_then(doubly_covered_node).is_some() {
+                    bad.push(s * 2000 + c.case);
+                }
+            }
+        }
+        assert_eq!(bad, [5869]);
+    }
+
+    /// Ca của [`fill_cases`] được so vùng phủ ở **mọi** mẫu: hai ca chồng của b1 và ba ca từng chồng ở độ dịch lẻ (issue
+    /// #162), đều là lưới mà lọc I-P8 bỏ tam giác rồi biên được tô lại.
+    const FULL_COVERAGE_CASES: [usize; 5] = [272, 614, 705, 1623, 1767];
     /// Số mẫu ngẫu nhiên so vùng phủ ở mỗi lưới khác của [`fill_cases`].
     const COVERAGE_SAMPLES: usize = 128;
 
@@ -2621,19 +2798,15 @@ mod tests {
     ];
 
     /// Ca chồng đã biết của [`fill_overlaps_at_odd_offsets_are_the_recorded_ones`]: `(ca, chỉ số trong [`ODD_OFFSETS`],
-    /// số mẫu bội > 1 theo [`Mode::ALL`])`. Cả ba là hai tam giác mảnh **cùng hướng**, không đỉnh nào gần điểm giữa hai
-    /// nút, chồng lên nhau sau snap (lượt chẩn đoán `path-b3-diag2-1218`): lọc I-P8 chỉ bỏ tam giác lật nên không bỏ được;
-    /// ở `offset = 0` không mẫu nào rơi vào phần chồng. Làm tròn dịch về lưới 1/256 px bỏ được ba ca khác (sáu ca khi
-    /// dịch không làm tròn, lượt `path-b3-red3-1218`).
-    const KNOWN_ODD_OFFSET_OVERLAPS: [(usize, usize, [usize; 2]); 3] =
-        [(272, 2, [1, 0]), (614, 3, [1, 0]), (1623, 1, [0, 1])];
+    /// số mẫu bội > 1 theo [`Mode::ALL`])`. Rỗng từ khi biên được tô lại (issue #162); trước đó là `(272, 2, [1, 0])`,
+    /// `(614, 3, [1, 0])`, `(1623, 1, [0, 1])`: hai tam giác kề một tam giác lật chồng lên nhau.
+    const KNOWN_ODD_OFFSET_OVERLAPS: [(usize, usize, [usize; 2]); 0] = [];
 
     /// I-P8 với `offset` (bắt buộc của b3, `changes/WP-PATH.md` mục 10): bộ vẽ cộng dịch pixel của `offset`
     /// (`path::offset_pixels`, cùng hàm bộ vẽ dùng, làm tròn về lưới 1/256 px) vào đỉnh pixel (`f64`) **trước** khi đổi
-    /// NDC, nên GPU snap đỉnh đã dịch. Trên mọi lưới của [`fill_cases`] (gồm hai ca 705, 1767) dịch theo
-    /// [`ODD_OFFSETS`], tập lần có mẫu bội > 1 (4 mẫu chuẩn và tâm) đúng bằng [`KNOWN_ODD_OFFSET_OVERLAPS`]: I-P8 chỉ
-    /// khẳng định ở `offset = 0`. PM đã quyết 2026-12-18: chấp nhận giới hạn này (theo dõi bằng issue); test giữ các ca tái
-    /// hiện và đỏ khi tập đổi, kể cả khi ca nào hết chồng.
+    /// NDC, nên GPU snap đỉnh đã dịch. Trên mọi lưới của [`fill_cases`] dịch theo [`ODD_OFFSETS`], tập lần có mẫu bội > 1
+    /// (4 mẫu chuẩn và tâm) đúng bằng [`KNOWN_ODD_OFFSET_OVERLAPS`]. Test này đi qua phép đổi NDC `f32` thật;
+    /// [`fill_meshes_have_no_doubly_covered_node`] kiểm mọi độ dịch nhưng coi lưới đã snap dời nguyên khối.
     #[test]
     fn fill_overlaps_at_odd_offsets_are_the_recorded_ones() {
         let cases = fill_cases();
@@ -2794,7 +2967,7 @@ mod tests {
             lost.len(),
             lost[..lost.len().min(5)].join("\n")
         );
-        // Không qua rỗng: hai ca so đủ có mẫu trong vùng tô, và phần ngẫu nhiên so đủ nhiều mẫu.
+        // Không qua rỗng: các ca so đủ có mẫu trong vùng tô, và phần ngẫu nhiên so đủ nhiều mẫu.
         for case in FULL_COVERAGE_CASES {
             let (n, i) = full.get(&case).copied().unwrap_or_default();
             assert!(n > 1000 && i > 100, "ca {case}: {n} mẫu so, {i} mẫu trong");
