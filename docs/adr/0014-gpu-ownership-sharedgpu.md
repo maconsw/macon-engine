@@ -10,6 +10,7 @@
   - Mục 9.10 — **Sửa đổi vòng 4 — nhận xét chủ dự án 2026-12-12**: khóa tương đương adapter khi định danh mơ hồ, chữ ký surface cuối cùng, quy tắc `live_devices` và huỷ device dưới gate, đo song song trên một device phần cứng (X-B), tách "không còn device sống" với "không còn entry". Không đổi quyết định 6.1.
   - Mục 9.11 — **Sửa đổi vòng 5 — nhận xét chủ dự án về bản `decd570`**: huỷ device thất bại đưa registry vào trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1); G2 tách thành sáu gói nghiệm thu G2.1–G2.6, mỗi gói một PR riêng — ADR vẫn là một quyết định, chỉ triển khai theo giai đoạn (9.11.2). Không đổi quyết định 6.1.
   - Mục 9.12 — **Sửa đổi vòng 6 — chủ dự án: ưu tiên độ ổn định, sửa các lỗi đã biết**: chủ dự án duyệt đánh đổi chính của M-13, ba điểm con (a), (b), (c) vẫn chờ (9.12.1; ghi vào 6.1 #17); khe "`Arc` cuối thả giữa lần kiểm và `request_device`" có thật, đã xử lý trong thiết kế bằng ghim mọi mục trong một lượt (I-3) và FS-1, FS-2 (9.12.2); X-L (iv) cần console theo quy ước cột, chủ dự án có thể nới (9.12.3); soát độ ổn định: đề xuất M-14 (panic khi huỷ `Creation`/`GateScoped` cũng `Poisoned`, không panic trước khi có gate; chờ xác nhận), các điểm còn mở CM-1…CM-6 (9.12.4); sửa sau QC vòng 6 (9.12.7); chỉ dẫn 9.11.2 ở lần nhắc G2.x đầu mỗi mục, danh sách mã bắt buộc của nhánh fail-safe tối thiểu trong G2.2 (9.12.5). Không đổi các quyết định 6.1 #1–#16.
+  - Mục 9.13 — **Sửa đổi 2026-12-22 — tự phục hồi khi mất GPU [ĐỀ XUẤT, chờ chủ dự án duyệt]**: cửa sổ và headless tự tạo lại bộ vẽ; hai sự kiện công khai mới. Nếu được duyệt thì **thay** quyết định 6.1 #4. Chưa có mã.
 - Số dòng mã (file:dòng) tính tại commit dd2c26a của `main`; có thể trôi theo thời gian. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi của wgpu đọc từ mã wgpu 31.0.1 (`wgpu-31.0.1`, `wgpu-types-31.0.1`, và từ sửa đổi vòng 2: `wgpu-core-31.0.1`, `wgpu-hal-31.0.1`), chưa thử chạy.
 - Phạm vi cấu trúc repo: engine và UI là hai repo độc lập; không tách crate; không công khai `GpuContext` hay kiểu wgpu trong G1/G2.
 
@@ -170,7 +171,7 @@ Bộ vẽ (cửa sổ `Renderer`, `OffscreenRenderer` → `Gpu`) giữ `Arc<Shar
   - Thứ tự khi một lần thử có nhiều lỗi không đổi. Offscreen báo hết bộ nhớ trước, lần gọi sau mới báo mất device (`offscreen.rs:547-552`); khung cửa sổ báo mất device trước (`gpu/frame.rs:107`).
   - Chỗ khác trong ADR này nói mất device ⇒ `Error::Device` (5.2, 6.3 hàng G1/G2, 9.5 (e)) đọc là `Error::DeviceLost`.
 - **Registry không trả device đã mất** *mà nó biết là đã mất*: bước 2/3 kiểm `health`. Giới hạn: callback có thể đến trễ (`runtime/frame.rs:27-29`) ⇒ một bộ vẽ mới có thể nhận device vừa mất mà chưa được ghi nhận; bộ vẽ báo mất từ **thao tác đầu tiên bắt đầu sau khi `health` đã ghi nhận** (sửa đổi 9.2; bản trước ghi "lần thao tác kế tiếp", mâu thuẫn với độ trễ callback). Không thể bảo đảm tuyệt đối; X-E/X-J đo cửa sổ thời gian này.
-- **Không tự phục hồi**: engine không tạo lại device cho bộ vẽ đang có, không upload lại tài nguyên (G3). Ứng dụng muốn phục hồi phải thả bộ vẽ cũ và tạo bộ vẽ mới (offscreen/headless). Đường cửa sổ hiện **không có cách** tạo lại `Renderer` ngoài chạy lại `platform::run` — giới hạn đã có, ghi rõ trong tài liệu.
+- **Không tự phục hồi**: engine không tạo lại device cho bộ vẽ đang có, không upload lại tài nguyên (G3). Ứng dụng muốn phục hồi phải thả bộ vẽ cũ và tạo bộ vẽ mới (offscreen/headless). Đường cửa sổ hiện **không có cách** tạo lại `Renderer` ngoài chạy lại `platform::run` — giới hạn đã có, ghi rõ trong tài liệu. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Đường cửa sổ và headless tự phục hồi bằng cách thả bộ vẽ cũ rồi tạo bộ vẽ mới; `OffscreenRenderer` dùng trực tiếp vẫn do ứng dụng (9.13). Engine vẫn không upload lại texture của ứng dụng.
 - **Kịch bản device mới khi bộ vẽ cũ còn giữ tài nguyên của device đã mất**: R1 giữ `Arc<SharedGpu(D1)>` + atlas/viewport/(sau G3: texture). D1 mất. R2 được tạo ⇒ registry bỏ qua D1, tạo D2. Lúc này D1 (đã mất, chưa giải phóng) + D2 cùng sống ⇒ trường hợp 2 (gate độc quyền). Thao tác của R1 ⇒ `Error::DeviceLost` (sửa 2026-12-22; chữ cũ: `Error::Device` (lost)); `destroy_*` của R1 vẫn `Ok` (theo spike, `docs/research/e4-texture-api-spike.md:9-24`); handle của R1 đưa cho R2 ⇒ `Error::InvalidHandle` (khác `RendererId`). Thả R1 ⇒ `Weak` của D1 chết; `Drop` của D1 huỷ đối tượng GPU dưới gate rồi mới giảm `live_devices` (9.10.3); **mục** chết còn trong registry tới lần tra/dọn sau (9.10.5). `Weak` chết chỉ chứng minh engine không còn giữ `Arc`, **không** chứng minh VRAM/bộ nhớ driver đã trả (sửa đổi 9.4). Không được `destroy()` D1 khi buffer đọc về còn map (panic, mục 1.4). Kiểm bằng X-J.
 - Lỗi uncaptured: gán cho **device**, không cho bộ vẽ. Cách hiện tại (so bộ đếm trước/sau khung, `gpu/surface.rs:167-175`) có thể gán nhầm lỗi của bộ vẽ khác cùng device khi chạy song song ⇒ giới hạn ghi rõ; X-M đo.
 
@@ -366,7 +367,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 | 1 | Phương án G1 | **B**, A dự phòng |
 | 2 | Phạm vi chia sẻ | Theo **adapter tương thích**; không giới hạn cứng toàn tiến trình |
 | 3 | Gỡ khóa render | Chỉ **sau khi G2 đạt**; bảo vệ đa device giữ tới khi có kiểm chứng riêng |
-| 4 | Chính sách mất device | Báo lỗi, **chưa tự phục hồi**; quản lý tập trung ở `SharedGpu` |
+| 4 | Chính sách mất device | Báo lỗi, **chưa tự phục hồi**; quản lý tập trung ở `SharedGpu`. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** thay phần "chưa tự phục hồi" bằng 9.13 cho cửa sổ và headless |
 | 5 | Vòng đời device | Registry **`Weak`**, không tạo trùng khi đồng thời |
 | 6 | `#[non_exhaustive]` | Đồng ý, **kèm constructor/`with_*` + migration test**, làm sớm (mục 7) |
 | 7 | `GpuContext` công khai | **Hoãn** tới quyết định Texture API; không công khai trong G1/G2 |
@@ -607,7 +608,8 @@ Hệ quả công khai của (1)/(2): một bộ vẽ có thể nhận `Error::Bu
 | Chưa có | — | cửa sổ, surface, device | `resumed` ⇒ tạo cửa sổ, lấy device + surface qua registry (9.1) ⇒ **Hoạt động** |
 | Hoạt động | cửa sổ, surface đã cấu hình, `Arc<SharedGpu>`, phần riêng (pipeline theo định dạng, atlas, viewport pool, sau G3: handle) | — | `suspended` ⇒ **Treo**; mất device (health) ⇒ báo như 4.3, vẫn ở Hoạt động |
 | Treo | `Arc<SharedGpu>`, phần riêng, handle G3 | surface, `SurfaceTexture` đang giữ (thả **trong** handler `suspended`) | `resumed` ⇒ (1) kiểm `health`: device đã mất ⇒ **không** `configure`, báo như 4.3, sang **Hỏng surface**; (2) tạo surface mới từ cửa sổ hiện tại bằng **Instance của device đang giữ** (`SharedGpu::create_surface(&dyn SurfaceSource)` dưới gate, vòng 4; không đi qua registry, không tạo Instance mới); `is_surface_supported` không đạt ⇒ **Hỏng surface**; (3) chọn lại định dạng và alpha mode từ capabilities mới; (4) định dạng khác trước ⇒ dựng lại **mọi phần phụ thuộc định dạng**, không chỉ pipeline (mục dưới); (5) `configure` dưới error scope, lỗi ⇒ **Hỏng surface** ⇒ **Hoạt động** |
-| Hỏng surface | như Treo | surface | Bộ vẽ không đổi device (4.1) ⇒ báo `FrameOutcome::GpuError(Error::Surface(..))`, dừng tự vẽ. Tạo bộ vẽ mới trên device khác = handle G3 chết = G9, ngoài phạm vi Beta |
+| Hỏng surface | như Treo | surface | Bộ vẽ không đổi device (4.1) ⇒ báo `FrameOutcome::GpuError(Error::Surface(..))`, dừng tự vẽ. Tạo bộ vẽ mới trên device khác = handle G3 chết = G9, ngoài phạm vi Beta. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Device còn sống: nấc 1 tạo surface mới trên cùng instance và device ⇒ **Hoạt động**; nấc 1 thất bại hoặc định dạng đổi ⇒ **Đang phục hồi** (9.13.4) |
+| Đang phục hồi **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** | cửa sổ, phần chép sang (9.13.1) | surface, device, phần riêng, handle G3 | vào khi mất device hoặc nấc 2 của 9.13.4; tạo được bộ vẽ mới ⇒ `GpuRestored` ⇒ **Hoạt động**; hết lượt thử ⇒ `GpuUnavailable`, thôi tự thử (9.13.3) |
 
 - Trong Treo: không `get_current_texture`, không vẽ, không present; yêu cầu vẽ lại bị bỏ; bộ hẹn giờ giữ như cũ; hạn bảo trì nội bộ (9.5 (b), vòng 3) tiếp tục chạy tới khi hết khoản chờ (không cần surface). Tạo tài nguyên qua `Context` (G3) khi Treo: đề xuất cho phép vì device còn, nhưng chưa kiểm trên GPU mobile chạy nền.
 - Mất device khi đang Treo: `health` ghi nhận; báo ở khung đầu tiên sau `resumed` (bước (1): không `configure` trên device đã mất).
@@ -889,7 +891,7 @@ Chủ dự án xem bản `decd570` và yêu cầu hai thay đổi: chính sách 
 
 **Handle đang sống trên device KHÁC (đề xuất, [chờ xác nhận M-13 (b)]).** `Arc<SharedGpu>` đã cấp trước đó cho device khác tiếp tục hoạt động bình thường (vẽ, submit, `poll`, `set_budget`, `create_surface` khi resume, huỷ khi thả), dưới gate độc quyền khi `live_devices ≥ 2`. Không có device mới, không phục hồi. Khi bộ vẽ cuối trên device đó được thả, device huỷ theo LD-2 như thường; cuối cùng `live_devices` = số mục `Failed`. Lý do: các device đó được tạo và kiểm trước sự cố; dừng chúng không làm giảm rủi ro của device hỏng mà chỉ mở rộng phần mất khả dụng. Phương án khác để chủ dự án chọn: (b2) sau `Poisoned`, mọi thao tác GPU trên mọi device trả `Error::Device`; (b3) abort tiến trình ngay khi huỷ thất bại.
 
-**Không tự phục hồi trong G2.** Không có đường đưa `RegistryHealth` về `Healthy`, không tạo lại device sau `Poisoned`. Phục hồi (tạo lại device sau khi registry hỏng) nằm ngoài phạm vi cho tới khi có một cơ chế đã kiểm chứng — tức có bằng chứng wgpu/driver đã trả device cũ, hiện không quan sát được (giả định 26). Việc đó thuộc phần **tự phục hồi** của G9, mà kế hoạch phạm vi dự án đã tách khỏi phần **báo lỗi có kiểm soát** (Beta); `Poisoned` thuộc phần báo lỗi có kiểm soát.
+**Không tự phục hồi trong G2.** Không có đường đưa `RegistryHealth` về `Healthy`, không tạo lại device sau `Poisoned`. Phục hồi (tạo lại device sau khi registry hỏng) nằm ngoài phạm vi cho tới khi có một cơ chế đã kiểm chứng — tức có bằng chứng wgpu/driver đã trả device cũ, hiện không quan sát được (giả định 26). Việc đó thuộc phần **tự phục hồi** của G9, mà kế hoạch phạm vi dự án đã tách khỏi phần **báo lỗi có kiểm soát** (Beta); `Poisoned` thuộc phần báo lỗi có kiểm soát. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Tự phục hồi của 9.13 không vượt rào này: nó phải đi qua registry, gặp `Poisoned` thì phát `GpuUnavailable` (9.13.5).
 
 **Quan sát.**
 - Nội bộ (đề xuất, không đổi API công khai; sửa sau QC vòng 6: cài ở G2.2 vì test của G2.2 đọc nó, 9.12.5): `pub(crate) fn registry_health() -> RegistryHealth` (bản sao); bộ đếm `teardown_failed_total`, số lần `acquire` bị từ chối vì `Poisoned` và nội dung `RegistryHealth` lộ cho `tests/` qua module `#[doc(hidden)]` của build thử nghiệm (4.10), chỉ số nguyên, cờ và chuỗi.
@@ -1143,6 +1145,108 @@ Một vòng QC độc lập trên các bản sửa vòng 6 nêu mười hai đi�
 
 Còn lại cho chủ dự án sau QC: M-14 (khuyến nghị duyệt), CM-3, CM-4, CM-6, FS-6 cùng M-13 (b), M-13 (a), (b), (c), và hai câu hỏi vòng 5 (nơi merge, bắt đầu trước console). Các sửa ở đây đều chỉ đọc văn bản; không biên dịch, không chạy.
 
+### 9.13 Sửa đổi 2026-12-22 — tự phục hồi khi mất GPU [ĐỀ XUẤT, chờ chủ dự án duyệt]
+
+**Trạng thái.** Cả mục này là **đề xuất**: chưa duyệt, **chưa có mã**, chưa chạy thử. Tới khi chủ dự án duyệt, quyết định 6.1 #4 ("báo lỗi, chưa tự phục hồi") vẫn hiệu lực. Riêng cách nghiệm thu bằng giả lập đã được chủ dự án đồng ý ngày 2026-12-22 (9.13.6). Nguồn: `macon-engine/plans/DEVICE-RECOVERY.md` trong thư mục PM (ngoài repo). Mã đối chiếu: `29865f5`.
+
+**Trái quyết định cũ.** Đề xuất này thay 6.1 #4 (2026-12-12) và gạch "Không tự phục hồi" ở 4.3 cho đường cửa sổ và headless. Lý do là tiêu chí production 2026-12-22: GPU mất thì cửa sổ tự vẽ lại được mà không mở lại ứng dụng, không panic, không vẽ sai âm thầm, không lặp vô hạn. `OffscreenRenderer` dùng trực tiếp vẫn do ứng dụng tự tạo lại.
+
+**Hiện trạng** (đọc mã):
+- Cửa sổ: `GpuHealth` chỉ ghi nhận mất device; `Renderer::surface_stalled` trả `true` nên vòng lặp thôi tự vẽ (`gpu/surface.rs:177`). `Runner::resumed` trả ngay khi đã có `state` (`platform/mod.rs:432`), nên không có đường tạo lại `Renderer`.
+- Headless: `render_attempt` lỗi thì `Driver::deliver` trả lỗi đó và lượt chạy kết thúc (`headless.rs:1155`, `:1293`).
+- `Error::DeviceLost` (4.3) chưa có ở mốc `29865f5`: mã còn trả `Error::Device`. Phục hồi cần biến thể đó trước.
+
+#### 9.13.1 Cách làm: thả trước, tạo sau
+
+Thả hẳn `Renderer` cũ, rồi dựng `Renderer` mới (instance, surface, adapter, device, pipeline) từ cùng cửa sổ. Không vá từng phần của bộ vẽ cũ. Cửa sổ, ứng dụng, `TextSystem`, `Timers` và `MemoryLedger` của `Runner` giữ nguyên. Phải thả trước vì:
+
+1. **D3D12 có một device cho mỗi adapter trong một tiến trình.** Device cũ đã bị gỡ mà còn được giữ thì `D3D12CreateDevice` **thất bại**, không trả device mới ([tài liệu Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice), mục Remarks). wgpu dùng hàm này khi không cấu hình Agility SDK (`DeviceFactory::Legacy`, wgpu-hal-31.0.1 `src/auxil/dxgi/device_factory.rs:37`, `:154`); engine không cấu hình.
+2. Swapchain cũ phải rời cửa sổ trước khi gắn swapchain mới (chưa kiểm bằng chạy thử).
+3. `MemoryLedger` từ chối đăng ký trùng tên khi chủ cũ còn sống (`Gpu::attach_memory`, `gpu/context.rs:547`; `memory/mod.rs:495`).
+
+**Giới hạn từ lý do 1:** ứng dụng còn giữ `OffscreenRenderer` trên cùng card thì cửa sổ có thể không phục hồi được trên DX12. Engine không với tới bộ vẽ đó, nên SDK phải ghi rõ. Mẫu `*r = OffscreenRenderer::new(..)?` cũng sai, vì nó tạo cái mới khi cái cũ còn sống.
+
+**Chép sang bộ vẽ mới:** ngân sách ứng dụng đã đặt, `Msaa`, mức profiler. Bộ đếm cộng dồn (`Diagnostics`, `*_created`…) **cộng nối tiếp**, không về 0. Phần còn lại (atlas, lưới path, pool target, `R`, lịch sử damage) dựng lại khi cần; khung đầu vẽ toàn bộ (ADR 0017 QĐ-8). Texture của ứng dụng do **ứng dụng** nạp lại (ADR 0013 K4, QĐ-6).
+
+#### 9.13.2 API công khai mới (cần chủ dự án duyệt)
+
+Thêm đúng hai biến thể vào `PlatformEvent` (đã `#[non_exhaustive]`, nên không phá biên dịch):
+
+```rust
+/// GPU đã được tạo lại sau khi mất. Mọi `TextureHandle` cũ đã chết: tạo lại texture ở đây.
+/// Engine tự xin một khung ngay sau sự kiện này.
+GpuRestored,
+/// Engine đã thôi tự thử tạo lại GPU. Cửa sổ còn sống nhưng không vẽ. Nên báo người dùng, lưu dữ liệu.
+GpuUnavailable(Error),
+```
+
+- **Báo lúc mất** dùng cái đã có: `Frame(GpuError(DeviceLost(lý do)))`, đúng một lần cho mỗi lần mất. Không thêm `GpuLost`.
+- Luôn bật, không có công tắc. Không có hàm "thử lại" công khai.
+- **Đổi hành vi:** ứng dụng nhận thêm sự kiện và cửa sổ tự vẽ lại; phải ghi vào ghi chú phát hành khi cài.
+- Thứ tự: `Frame(GpuError(DeviceLost))` → `TextureStatus(Failed)` của texture còn thao tác chờ (nếu có) → … → `GpuRestored` → `RedrawRequested`; hoặc kết thúc bằng `GpuUnavailable(lỗi)`.
+
+#### 9.13.3 Hành vi
+
+`Gfx` giữ cửa sổ và một trong ba trạng thái: **Có GPU**, **Đang phục hồi**, **Ngừng**.
+
+- **Phát hiện:** cờ `GpuHealth` cùng lời đánh thức vòng lặp (nhánh `fix/window-redraw-loop`, chưa có ở mốc này). wgpu chỉ báo mất device khi engine gọi nó, nên ứng dụng đứng yên hoàn toàn chỉ phục hồi ở lần dùng GPU kế tiếp. Không thêm lần hỏi định kỳ.
+- **Nơi chạy:** một chỗ trong vòng lặp, ngoài mọi `dispatch_event`. Engine chỉ đổi bộ vẽ giữa hai sự kiện, nên trong một lần `App::event` tay cầm không đổi nghĩa.
+- **Lịch thử (số tạm, chưa đo):** ở 0; 0,25; 1; 3; 8 giây sau khi mất. Hết năm lần thì sang **Ngừng**. Giữa các lần, vòng lặp ngủ theo hẹn giờ.
+- **Chặn lặp (số tạm):** đã phục hồi ba lần trong 5 phút mà mất lần thứ tư thì **Ngừng**.
+- **Ở Ngừng:** giữ cửa sổ, thử lại đúng một lần mỗi khi cửa sổ được focus lại hoặc hiện lại.
+- **Trong lúc phục hồi:** ứng dụng vẫn nhận chuột, phím, hẹn giờ, đổi cỡ. Không phát `RedrawRequested`; yêu cầu vẽ gộp thành một khung sau `GpuRestored`. Chế độ vẽ liên tục tạm dừng.
+- **Chỉ còn card phần mềm** trong khi trước đó là card thật: coi là chưa sẵn sàng và thử tiếp; chỉ lần thử cuối mới nhận. Lý do: wgpu tạo thử device khi liệt kê card và bỏ qua card tạo lỗi (`Adapter::expose`, wgpu-hal-31.0.1 `src/dx12/adapter.rs:157`), nên card thật có thể tạm vắng mặt mà không có lỗi nào.
+- **`Msaa::X4` không còn được hỗ trợ:** `GpuUnavailable(Error::Unsupported(..))`, không âm thầm hạ chất lượng.
+- **Ứng dụng đang thoát, hoặc engine tự huỷ device:** không phục hồi.
+- Mỗi lần thử chặn luồng UI khi tạo device và pipeline. 1.5 ghi khoảng 0,2 giây cho adapter và device; phải đo lại.
+- Mỗi lần phục hồi ghi một dòng ra stderr: lý do, lần thử, tên card, kết quả.
+- **Headless** theo cùng quy tắc, cộng một bước kịch bản "mất GPU" công khai để ứng dụng, UI và SDK tự kiểm việc nạp lại ảnh. Hình dạng API của bước đó chưa thiết kế, chốt ở PR cài nó.
+
+#### 9.13.4 Bề mặt `Lost` mà device còn sống (W-9 của `changes/WINDOW-ERRORS.md`)
+
+Hôm nay `Lost` và `Outdated` xử lý như nhau: `configure` lại, tối đa `MAX_FRAME_RETRIES` lần (`gpu/recovery.rs:17`, `:44`; `gpu/surface.rs:306`). Tài liệu wgpu đòi tạo surface mới khi `Lost` (`CurrentSurfaceTexture::Lost`, wgpu-31.0.1 `src/api/surface_texture.rs`). Đề xuất hai nấc:
+
+1. Hết số lần thử lại thì thả surface, tạo surface mới từ cùng cửa sổ với **cùng instance và device**. Texture của ứng dụng còn nguyên, không có sự kiện mới.
+2. Nấc 1 thất bại, hoặc định dạng bề mặt đổi, thì dựng lại toàn bộ như mất GPU, tính chung vào các giới hạn ở 9.13.3. Nấc này cũng đỡ ca callback mất device không tới mà surface báo lỗi liên tục.
+
+Tần suất chưa biết. Đọc wgpu-hal 31.0.1: Vulkan trả `Lost` khi `ERROR_SURFACE_LOST_KHR` (`src/vulkan/swapchain/native.rs:538`); DX12 chỉ trả khi lần chờ waitable của swapchain lỗi (`src/dx12/mod.rs:1389`, `src/auxil/dxgi/swapchain.rs:100`).
+
+#### 9.13.5 Quan hệ với `SharedGpu` và `Poisoned`
+
+- `gpu/shared.rs` chưa có trong mã; phục hồi ở trên làm trên device riêng của bộ vẽ như hiện nay và **không** thuộc gói G2 nào.
+- Khi G2 có registry, phục hồi phải tạo device **qua registry**, không có đường riêng. Registry `Poisoned` ⇒ `GpuUnavailable` mang lỗi của `acquire`, không thử theo lịch nữa. Fail-safe 6.1 #17 và 9.11.1 **không đổi**: phục hồi không bao giờ đưa registry về `Healthy`.
+- Với device dùng chung, "thả trước" chỉ xong khi **mọi** bộ vẽ trên device đó đã thả `Arc`. CM-4 (device đã mất và device thay thế cùng sống) phải được quyết cùng lúc.
+
+#### 9.13.6 Nghiệm thu bằng giả lập (chủ dự án đồng ý 2026-12-22)
+
+Bằng chứng nghiệm thu là `device.destroy()` và lỗi tiêm. Không đòi gây mất GPU thật, reset driver hay TDR. Phải có (**chưa viết**):
+
+- CPU, đồng hồ ảo, nhà máy bộ vẽ giả: lịch thử, giới hạn, focus lại, thứ tự sự kiện, tạo thất bại N lần, card phần mềm, `Unsupported`, thoát giữa chừng.
+- GPU phần mềm (lavapipe, WARP): mất device ở từng chặng `frame_fault::Stage`, dựng lại, ảnh giống từng byte ảnh đối chứng; `Weak<GpuHealth>` chết sau khi thả bộ vẽ; ngân sách giữ nguyên, bộ đếm không giảm; 50 vòng không tăng dần; texture theo ADR 0013 QĐ-6.
+- Cửa sổ thật (`#[ignore]`): `device.destroy()`, phục hồi, vẽ tiếp, 20 lần; trên WARP rồi RTX.
+
+**Giả lập KHÔNG bắt được** (rủi ro đã chấp nhận). `device.destroy()` chỉ làm hỏng device ở tầng wgpu; driver và device D3D12/Vulkan bên dưới vẫn khoẻ:
+
+1. **Device cũ còn bị giữ nên không tạo được cái mới** (9.13.1, lý do 1). D3D12 trả lại device cũ còn khoẻ, nên test **vẫn xanh dù còn rò**. Test `Weak` chỉ đỡ một phần, không phủ `OffscreenRenderer` do ứng dụng giữ.
+2. **Lỗi từ driver ở thời điểm bất kỳ**, gồm chỗ wgpu tự panic hoặc chờ không trả về khi thả surface. Chỉ các chặng có móc tiêm được phủ.
+3. **Callback tới trễ hoặc không tới.** Móc tiêm `frame_fault::lose` chờ callback xong rồi mới chạy tiếp.
+4. **Card vắng mặt tạm thời, đổi card, cập nhật driver, ngủ/thức máy, rút eGPU.** Chỉ phủ bằng nhà máy giả; năm mốc thử là phỏng đoán.
+5. **Driver có trả hết bộ nhớ GPU của device cũ hay không.**
+6. **Vulkan mất device thật, và khác biệt AMD/Intel.**
+
+Khi xong chỉ được ghi "tự phục hồi đã kiểm bằng giả lập", không ghi "đã kiểm với mất GPU thật".
+
+#### 9.13.7 Câu hỏi cho chủ dự án (văn bản viết theo cột "Đề xuất")
+
+| # | Câu hỏi | Đề xuất | Nếu chọn khác |
+|---|---|---|---|
+| Q1 | Hai sự kiện `GpuRestored`, `GpuUnavailable(Error)`? | Đồng ý, luôn bật | Ứng dụng không biết lúc nào nạp lại ảnh |
+| Q2 | Engine giữ bản sao ảnh trong RAM để tự nạp lại? | Không, giữ ADR 0013 K4 | Mỗi ảnh tốn thêm RAM bằng cỡ ảnh |
+| Q3 | Hết lượt thử thì sao? | Giữ cửa sổ, báo ứng dụng, thử lại khi focus hoặc hiện lại | Tự đóng: có thể mất dữ liệu chưa lưu |
+| Q4 | Chỉ còn card phần mềm? | Nhận ở lần thử cuối | Từ chối: cửa sổ không vẽ |
+| Q5 | 5 lần trong 8 giây; tối đa 3 lần phục hồi mỗi 5 phút? | Dùng tạm; hằng nội bộ, chỉnh sau không đổi API | — |
+| Q6 | Bước "mất GPU" trong kịch bản headless công khai? | Có | Chỉ engine tự kiểm được |
+
 ---
 
 ## Chưa kiểm chứng / giả định
@@ -1172,3 +1276,4 @@ Còn lại cho chủ dự án sau QC: M-14 (khuyến nghị duyệt), CM-3, CM-4
 - 2026-12-12 (sửa đổi vòng 6, mục 9.12, chủ dự án: ưu tiên độ ổn định, sửa các lỗi đã biết): chủ dự án duyệt đánh đổi chính của M-13 (không tạo device mới sau một lần huỷ thất bại tới khi khởi động lại tiến trình; 6.1 #17); M-13 (a), (b), (c) vẫn chờ. Khe "`Arc` cuối thả giữa lần kiểm và `request_device`" (để ngỏ ở 9.10.6) có thật theo văn bản; đã xử lý trong thiết kế bằng ghim mọi mục trong một lượt (I-3), `Poisoned` trước `Failed` (FS-1), gate liên tục khi tạo (FS-2); I-1 tính cả mục `Failed`; X-Q thêm điểm chèn (R) (G2.2). X-L (iv) cần console theo quy ước cột (G2.5), cùng X-P (a), (b) và các điểm X-Q có surface. Soát độ ổn định: đề xuất (sau QC vòng 6: chờ xác nhận M-14) panic khi huỷ `Creation` hoặc phần `GateScoped` cũng đặt `Poisoned` (FS-3), không panic trước khi `Drop` có gate — assert L10 thành abort (FS-4), phân loại mục không đọc `health` (FS-5), `Poisoned` buộc chế độ độc quyền nếu M-13 (b) được duyệt (FS-6); X-Q thêm (P-C), (P-S), (A); còn mở CM-1…CM-5, hai điểm cho chủ dự án quyết (CM-3, CM-4). Chỉ dẫn 9.11.2 ở lần nhắc G2.x đầu mỗi mục; G2.2 phải chứa đủ nhánh fail-safe tối thiểu (danh sách ở 9.12.5), G2.4 chỉ hoàn tất phần còn lại; nơi merge và bắt đầu trước console vẫn chưa quyết. Quyết định 6.1 #1–#16 và G0 không đổi.
 - 2026-12-12 (sửa sau QC vòng 6, mục 9.12.7): FS-3, FS-4 thành đề xuất M-14 chờ xác nhận (khuyến nghị duyệt); G2.2 tách phần bắt buộc ngay với phần chỉ khi M-14 được duyệt. Thêm CM-6 (huỷ device treo dưới gate chặn mọi thao tác GPU; đề xuất watchdog, chủ dự án quyết).
 - 2026-12-22 (sửa 4.3): mất device báo bằng `Error::DeviceLost` thay `Error::Device`; quyết theo ủy quyền của chủ dự án (nguồn ghi ở 4.3). Không đổi quyết định 6.1; chính sách "báo lỗi, chưa tự phục hồi" (6.1 #4) giữ nguyên.
+- 2026-12-22 (sửa đổi, mục 9.13, **đề xuất, chờ chủ dự án duyệt**): tự phục hồi khi mất GPU cho cửa sổ và headless; hai sự kiện công khai mới `GpuRestored`, `GpuUnavailable(Error)`; hai nấc cho bề mặt `Lost`; quan hệ với `Poisoned`. Nếu được duyệt thì thay 6.1 #4. Nghiệm thu bằng giả lập: chủ dự án đồng ý 2026-12-22. Chưa có mã.
