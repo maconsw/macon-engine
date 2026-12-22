@@ -269,6 +269,15 @@ MUTATIONS = [
     ("M49", "r9-3: atlas màu tạo sau lúc chụp: bộ xếp màu không về rỗng (giữ chỗ của lần dựng bị bỏ)", TEXT,
      "                .unwrap_or_else(|| ShelfPacker::new(COLOR_ATLAS_SIZE));",
      "                .unwrap_or_else(|| atlas.packer.clone());"),
+    # n1fix (N-1): đường hình đặc chỉ xét `in_layer` một lần.
+    ("M50", "n1fix: hình đặc trong nội dung lớp đi đường ngoài lớp (không gốc, hệ số, scissor)", DRAW,
+     "let (words, scissor) = if IN_LAYER {",
+     "let (words, scissor) = if IN_LAYER && build.physical.0 == 0 {"),
+    ("M51", "n1fix: mực của hình đặc trong nội dung lớp không ghi", DRAW,
+     """                        if in_layer {
+                            build.note_ink(""",
+     """                        if in_layer && build.physical.0 == 0 {
+                            build.note_ink("""),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
