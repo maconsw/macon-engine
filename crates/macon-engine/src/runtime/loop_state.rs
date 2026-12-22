@@ -34,6 +34,8 @@ pub(crate) struct LoopState {
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
     /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
     surface_stalled: bool,
+    /// Ứng dụng đã gọi `exit`; không bao giờ trở lại `false`.
+    exited: bool,
 }
 
 /// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
@@ -55,11 +57,17 @@ impl LoopState {
         if let Some(mode) = commands.mode {
             self.mode = mode;
         }
+        self.exited |= commands.exit;
         let continuous = self.wants_continuous_frame(drawable);
         Outcome {
             request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
             exit: commands.exit,
         }
+    }
+
+    /// Ứng dụng đã gọi `exit` ở một sự kiện trước: không phát thêm sự kiện nào cho nó.
+    pub(crate) fn has_exited(&self) -> bool {
+        self.exited
     }
 
     pub(crate) fn is_continuous(&self) -> bool {
