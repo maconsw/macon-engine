@@ -12,7 +12,7 @@
 import os
 import random
 import sys
-from collections import deque, namedtuple
+from collections import Counter, deque, namedtuple
 from concurrent.futures import ProcessPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,6 +27,8 @@ SEED = 20261222
 HOSTS = ('window', 'offscreen', 'headless')
 STRIDE = 1000  # tay cầm = số bộ vẽ * STRIDE + ô; bộ vẽ số 0 có tay cầm bằng số ô
 FOREIGN = STRIDE  # tay cầm ô 0 của bộ vẽ số 1
+UPLOAD_CAP = 6 * SIZE  # MAX_PENDING_UPLOAD_BYTES thu nhỏ: 6 lần ghi; không ô nào của hợp đồng chạm tới
+ATTEMPTS = ('frame', 'drop')  # lần thử vẽ có submit; lần thử bị bỏ trước submit
 FAIL_TO_ERR = {'OutOfMemory': 'Budget', 'Validation': 'Device', 'DeviceLost': 'Device'}
 
 
@@ -129,6 +131,7 @@ class Machine:
         self.renderer = host in ('window', 'offscreen')
         self.tex, self.queue, self.damage = [], Reports(mut == 'reports_never_compact'), DamageList(lazy=mut == 'damage_never_compacts')
         self.pending = []  # (byte, mốc) của texture đã huỷ
+        self.uploads = []  # (byte, mốc) của lần ghi mà engine chưa biết GPU đã chép xong
         self.issued = self.done = self.frames = self.waits = 0
         self.lost = self.noted = False  # đã mất; engine đã ghi nhận
         self.budget, self.next_budget = BIG, None
@@ -157,6 +160,8 @@ class Machine:
         """Engine rút tiến độ GPU rồi bảo trì sổ, không chờ."""
         self.noted = self.noted or self.lost
         done = 10 ** 9 if self.lost else self.done
+        if self.pending or self.mut != 'upload_only_with_release':
+            self.uploads = [] if self.mut == 'upload_one_bucket' and done else [(b, m) for b, m in self.uploads if m > done]
         self.pending = [(b, m) for b, m in self.pending if m > done]
 
     def wait(self):
@@ -164,6 +169,18 @@ class Machine:
         self.done = self.issued
         self.waits += 1
         self.poll()
+        self.uploads = []
+
+    def upload(self):
+        """Trước một lần ghi: tổng sẽ vượt trần thì rút tiến độ, vẫn vượt mới chờ GPU. Lần ghi chờ submit KẾ TIẾP."""
+        def over():
+            waiting = sum(b for b, _ in self.uploads)
+            return 0 < waiting and waiting + SIZE > UPLOAD_CAP
+        if over() and self.mut != 'upload_waits_before_poll':
+            self.poll()
+        if over():
+            self.wait()
+        self.uploads.append((SIZE, self.issued + 1))
 
     def resolve(self, only=None):
         for i, t in enumerate(self.tex):
@@ -217,6 +234,7 @@ class Machine:
             if self.mut == 'refused_drops_renderer':
                 self.renderer = self.host != 'headless' or len(self.tex) > 0
             return ('Err', 'Budget')
+        self.upload()
         self.tex.append(Tex(self.frames))
         i = len(self.tex) - 1
         self.tex[i].out.append(res)
@@ -237,6 +255,7 @@ class Machine:
             if self.mut == 'refused_bumps':
                 self.bump(i)
             return ('Err', 'Budget')
+        self.upload()
         self.tex[i].out.append(res)
         self.bump(i)
         self.lost = self.lost or res == 'DeviceLost'
@@ -259,6 +278,8 @@ class Machine:
             self.damage.remove(i, t.dmg)
         else:
             self.bump(i)
+            if self.mut == 'destroy_drops_waiting':
+                self.damage.cut(i, t.dmg - 1)
         if self.lost:
             self.poll()
         return ('Ok', None)
@@ -302,9 +323,9 @@ class Machine:
             self.budget = b
         self.next_budget = b
 
-    def frame(self):
+    def frame(self, submits=True):
         """Lần thử vẽ: rút tiến độ, lấy damage, một submit có mốc. Offscreen và headless còn phân giải và chờ GPU; khung
-        đầu của headless dựng bộ vẽ."""
+        đầu của headless dựng bộ vẽ. `submits=False`: lần thử bị bỏ trước submit, không cấp mốc và không chờ GPU."""
         self.renderer = self.renderer or self.host == 'headless' and self.adapter
         if self.mut != 'frame_skips_drain':
             self.poll()
@@ -314,7 +335,7 @@ class Machine:
         self.frames += 1
         for t in self.tex:
             t.dmg = 0
-        if not self.lost and self.renderer:
+        if not self.lost and self.renderer and (submits or self.mut == 'drop_counts_as_submit'):
             self.issued += 1
             if self.host != 'window':
                 self.done = self.issued
@@ -376,7 +397,7 @@ class Oracle:
     def drawn(self):
         """Có bộ vẽ (H1): headless có từ lời gọi tạo hay khung đầu tiên, kể cả khi lời gọi đó rồi bị từ chối."""
         if self.host == 'headless':
-            return self.adapter and bool(self.where('create', 'create_blocking', 'frame'))
+            return self.adapter and bool(self.where('create', 'create_blocking', *ATTEMPTS))
         return self.host != 'none'
 
     # --- mất device
@@ -391,7 +412,7 @@ class Oracle:
         lost = self.loss()
         if lost is None:
             return []
-        seen = [n for n in self.where('turn', 'frame', *WRITES) if n > lost or n == lost and self.log[n].kind in BLOCKING]
+        seen = [n for n in self.where('turn', *ATTEMPTS, *WRITES) if n > lost or n == lost and self.log[n].kind in BLOCKING]
         return seen + [n for n in self.where('destroy') if n > lost and self.log[n].acc]
 
     # --- texture
@@ -417,7 +438,7 @@ class Oracle:
         dead = self.death(i)
         for k in range(n + 1, len(self.log) if dead is None else dead):
             e = self.log[k]
-            if e.kind == 'turn' or e.kind == 'frame' and self.host != 'window' or (
+            if e.kind == 'turn' or e.kind in ATTEMPTS and self.host != 'window' or (
                     e.kind == 'update_blocking' and e.i == i and e.acc):
                 return k
         return None
@@ -460,32 +481,43 @@ class Oracle:
         return sum(since < n <= until for n in self.ops(i) + [k for k in (dead, failed) if k is not None])
 
     def damage(self):
-        since = max(self.where('frame'), default=-1)
-        return {i: k for i in self.ids() if (k := self.records(i, since, len(self.log)))}
+        """Số mục còn giữ của mỗi texture (D2): mục thứ CAP + 2 chỉ để lại chính nó, rồi đếm tiếp; mục huỷ luôn được thêm."""
+        since, out = max(self.where(*ATTEMPTS), default=-1), {}
+        for i in self.ids():
+            if total := self.records(i, since, len(self.log)):
+                dead = self.death(i)
+                last = dead is not None and dead > since
+                out[i] = (total - last - 1) % (CAP + 1) + 1 + last if total > last else 1
+        return out
 
     def taken(self):
         """Damage mà lần vẽ cuối đã lấy."""
-        since, until = ([-1] + self.where('frame'))[-2:]
+        since, until = ([-1] + self.where(*ATTEMPTS))[-2:]
         return {i for i in self.ids() if self.records(i, since, until)}
 
     # --- byte
     @fact
-    def freed(self, i):
-        """B1: sau lần huỷ có một submit, GPU xong nó, rồi engine rút tiến độ; hoặc engine chờ GPU; hoặc ghi nhận mất device."""
-        dead, lost = self.death(i), self.loss()
-        if any(n >= dead for n in self.notes()) or any(e.wait for e in self.log[dead + 1:]):
+    def returned(self, at):
+        """B1, U1: sau việc ở `at` (huỷ hay ghi) có một submit, GPU xong nó, rồi engine rút tiến độ; hoặc engine chờ GPU; hoặc
+        ghi nhận mất device. Lần thử vẽ bị bỏ trước submit không phải submit."""
+        lost = self.loss()
+        if any(n >= at for n in self.notes()) or any(e.wait for e in self.log[at + 1:]):
             return True
-        submit = next((n for n in self.where('frame') if n > dead and (lost is None or n < lost)), None)
+        submit = next((n for n in self.where('frame') if n > at and (lost is None or n < lost)), None)
         if submit is None or self.host != 'window':
             return submit is not None
         done = next((n for n in self.where('gpu_done') if n > submit), None)
-        return done is not None and any(e.kind in ('turn', 'frame') or e.short for e in self.log[done + 1:])
+        return done is not None and any(e.kind in ('turn', *ATTEMPTS) or e.short for e in self.log[done + 1:])
+
+    def uploading(self):
+        """Byte upload chờ: mọi lần ghi được nhận, kể cả của texture đã huỷ."""
+        return SIZE * sum(e.acc and not self.returned(n) for n, e in enumerate(self.log) if e.kind in WRITES)
 
     def live(self):
         return SIZE * sum(self.death(i) is None for i in self.ids())
 
     def pending(self):
-        return SIZE * sum(self.death(i) is not None and not self.freed(i) for i in self.ids())
+        return SIZE * sum(self.death(i) is not None and not self.returned(self.death(i)) for i in self.ids())
 
     def budget(self):
         last = max(self.where('turn'), default=-1)
@@ -507,6 +539,19 @@ class Oracle:
                 checks += [(self.failure(i)[1] is not None, 'InvalidHandle'), (len(self.waiting(i)) >= CAP, 'Budget')]
         return next((err for bad, err in checks if bad), None)
 
+    def during(self, ask, short, wait):
+        """Câu trả lời của `ask` giữa lời gọi, sau lần rút tiến độ (`short`) hay lần chờ GPU (`wait`) nằm trong nó."""
+        self.add('drain', short=short, wait=wait)
+        got = ask()
+        self.log.pop()
+        self.known = {}
+        return got
+
+    def crowded(self, short, wait):
+        """Còn byte upload chờ và thêm một lần ghi thì vượt trần."""
+        waiting = self.during(self.uploading, short, wait)
+        return 0 < waiting and waiting + SIZE > UPLOAD_CAP
+
     def call(self, kind, *args):
         """Cùng chữ ký và dạng kết quả với `Machine`: ('Ok', giá trị) hoặc ('Err', loại)."""
         i, res = (None, *args) if kind.startswith('create') else (*args, None)[:2]
@@ -519,10 +564,9 @@ class Oracle:
             if why in (None, 'Budget'):
                 room = self.budget() - self.live() - SIZE
                 short = self.pending() > room
-                self.add('drain', short=short)  # lần rút tiến độ nằm trong lời gọi
-                wait = why is None and self.pending() > room
-                self.log.pop()
-                self.known = {}
+                wait = why is None and self.during(self.pending, short, False) > room
+        if why is None and kind in WRITES and self.crowded(short, wait):
+            short, wait = True, wait or self.crowded(True, wait)
         self.add(kind, i, res, why is None, short, wait)
         if why:
             return ('Err', why)
@@ -564,9 +608,9 @@ class Run:
         m, o, kind, got = self.m, self.o, a[0], None
         if kind == 'turn':
             got = self.turn(a[1])
-        elif kind == 'frame':
-            got = m.frame()
-            o.add('frame')
+        elif kind in ATTEMPTS:
+            got = m.frame(submits=kind == 'frame')
+            o.add(kind)
             self.same('damage', got, o.taken())
         elif kind == 'gpu_done':
             m.gpu_done()
@@ -609,7 +653,7 @@ class Run:
         lost, records, damage = o.loss() is not None, m.damage.live(), o.damage()
         self.same('số texture', len(m.tex), len(o.ids()))
         self.same('có bộ vẽ', m.renderer, o.drawn())
-        last = max(o.where('frame'), default=-1)
+        last = max(o.where(*ATTEMPTS), default=-1)
         for i in o.ids():
             dead = o.death(i) is not None
             self.same('trạng thái', m.status(i), o.call('status', i))
@@ -618,10 +662,11 @@ class Run:
             # D2: lần tạo và mỗi thao tác chờ một mục; huỷ sau khi đã qua khung thêm đúng một mục.
             if records.count(i) > CAP + 1 + (1 if dead else 0):
                 raise Mismatch('damage của texture vượt trần: %d' % i)
-        self.same('damage chờ', set(records), set(damage))
+        self.same('damage chờ', dict(Counter(records)), damage)
         if len(m.damage.items) > 2 * len(records):
             raise Mismatch('damage vật lý lớn hơn hai lần phần còn giữ')
         self.same('byte', (SIZE * sum(t.alive for t in m.tex), sum(b for b, _ in m.pending)), (o.live(), o.pending()))
+        self.same('byte upload', sum(b for b, _ in m.uploads), o.uploading())
         self.same('ghi nhận mất device', m.noted, lost and bool(o.notes()))
         self.same('số lần chờ GPU', m.waits, sum(e.wait for e in o.log))
         reports = m.queue.live()
@@ -633,7 +678,7 @@ class Run:
 
 def actions(run):
     n = len(run.m.tex)
-    out = [('frame',), ('gpu_done',), ('lose',), ('turn', None), ('turn', 'destroy_other'), ('turn', 'update_self'),
+    out = [('frame',), ('drop',), ('gpu_done',), ('lose',), ('turn', None), ('turn', 'destroy_other'), ('turn', 'update_self'),
            ('turn', 'block_other'), ('budget', 0), ('budget', SMALL), ('budget', BIG)]
     if not run.o.drawn():  # chưa có bộ vẽ thì chưa có device để mất hay việc để xong
         out = [a for a in out if a[0] not in ('lose', 'gpu_done')]
@@ -709,6 +754,7 @@ def shrink(host, seq, mut):
 
 # Ca viết tay: (tên, máy chủ, [(thao tác, kỳ vọng)]). Kỳ vọng: (kết quả, trạng thái texture 0, revision, byte sống,
 # byte chờ); None = không xét. Kết quả của `turn` là danh sách sự kiện. Viết từ L1, S3, B1, mục 4.6 và bảng của WP-T4.
+DROP = ('drop',)
 OK, DEV, GONE = ('Ok', None), ('Err', 'Device'), ('Err', 'InvalidHandle')
 
 
@@ -746,6 +792,12 @@ HAND = [
     ('tạo thiếu chỗ rút tiến độ', 'window', [
         (NEW, None), (NEW, None), (NEW, (None, 'Pending', 1, 12, 0)), (KILL, (OK, GONE, None, 8, 4)), (FRAME, None),
         (DONE, (None, GONE, None, 8, 4)), (NEW, (('Ok', 3), GONE, None, 12, 0))]),
+    ('lần thử vẽ bị bỏ trước submit không trả byte', 'window', [  # Codex r4
+        (NEW, None), (KILL, None), (DROP, None), (DONE, None), (TURN, ([], GONE, None, 0, 4)), (FRAME, None), (DONE, None),
+        (TURN, ([], GONE, None, 0, 0))]),
+    ('offscreen: render lỗi trước submit không trả byte', 'offscreen', [
+        (NEW, None), (KILL, None), (DROP, (None, GONE, None, 0, 4)), (DONE, None), (TURN, ([], GONE, None, 0, 4)),
+        (FRAME, (None, GONE, None, 0, 0))]),
     ('offscreen: render chờ GPU nên byte về ngay', 'offscreen', [
         (NEW, None), (KILL, (OK, GONE, None, 0, 4)), (FRAME, (None, GONE, None, 0, 0))]),
     ('huỷ rồi mất device', 'window', [
@@ -789,13 +841,14 @@ def hand_cases(mut=None):
             kind, value = m.status(0)
             run.same('trạng thái', (kind, value), run.o.call('status', 0))
             live, waiting = SIZE * sum(t.alive for t in m.tex), sum(b for b, _ in m.pending)
-            seen = (got if a[0] != 'frame' else None, value if kind == 'Ok' else (kind, value), m.tex[0].rev if m.tex else None, live,
+            seen = (got if a[0] not in ATTEMPTS else None, value if kind == 'Ok' else (kind, value), m.tex[0].rev if m.tex else None, live,
                     waiting)
             for g, w in zip(seen, want):
                 if w is not None and g != w:
                     raise Mismatch('ca viết tay "%s", bước %d: có %r, cần %r' % (name, n + 1, seen, want))
     foreign_case(mut)
     churn_case(mut)
+    upload_case(mut)
     m = Machine('headless', adapter=False, mut=mut)
     if m.status(0) != GONE:
         raise Mismatch('ca viết tay "truy vấn không tạo bộ vẽ"')
@@ -824,6 +877,25 @@ def churn_case(mut=None):
                 raise Mismatch('ca viết tay "tạo rồi huỷ": %d báo cáo sau %d vòng' % (len(run.m.queue.items), i))
         if run.step(TURN) != [(0, 'Ready')]:
             raise Mismatch('ca viết tay "tạo rồi huỷ": sự kiện')
+
+
+def upload_case(mut=None):
+    """Codex r4: chỉ ghi, không huỷ texture nào. Có khung và GPU kịp thì không lần nào chờ, dù tổng ghi vượt trần nhiều lần."""
+    def run_all(steps):
+        run = Run('window', mut)
+        run.step(NEW)
+        for a in steps:
+            run.step(a)
+        return run.m.waits, sum(b for b, _ in run.m.uploads)
+    rounds = 4 * UPLOAD_CAP // SIZE
+    for what, steps, want in (
+            ('mỗi khung một lần ghi', [UP, TURN, FRAME, DONE] * rounds + [TURN], (0, 0)),
+            ('submit cũ không trả lần ghi mới', [FRAME, UP, DONE, TURN], (0, SIZE)),
+            ('ghi mà không có khung', [UP, TURN] * (UPLOAD_CAP // SIZE), (1, SIZE)),
+            ('lần thử bị bỏ không trả', [DROP, DONE, TURN], (0, SIZE))):
+        got = run_all(steps)
+        if got != want:
+            raise Mismatch('ca viết tay "upload, %s": có %r, cần %r' % (what, got, want))
 
 
 class MachineSide:
@@ -951,7 +1023,8 @@ MUTANTS = ['no_coalescing', 'event_after_destroy', 'drain_until_empty', 'event_s
            'done_is_processed', 'frame_skips_drain', 'wait_before_poll', 'read_notes_loss', 'dead_destroy_notes_loss',
            'ready_bumps', 'failed_keeps_revision', 'last_failure', 'lost_is_ready', 'lost_overrides', 'resolve_at_call',
            'blocking_leaks', 'blocking_err_rolls_back', 'refused_bumps', 'budget_now', 'query_creates', 'ignores_owner',
-           'destroy_keeps_report', 'reports_never_compact', 'refused_drops_renderer']
+           'destroy_keeps_report', 'reports_never_compact', 'refused_drops_renderer', 'destroy_drops_waiting',
+           'drop_counts_as_submit', 'upload_only_with_release', 'upload_one_bucket', 'upload_waits_before_poll']
 
 
 def budget_cases():
@@ -1041,7 +1114,7 @@ def check():
         lines.append('%s: %d chuỗi ngẫu nhiên độ dài %d, %d sự kiện, 0 lệch' % (
             host, RANDOM_RUNS, RANDOM_LEN, r.result()[0]))
     hand_cases()
-    lines.append('ca viết tay: %d chuỗi, 2 ca tay cầm, %d vòng tạo rồi huỷ, đều đúng' % (len(HAND), CHURN))
+    lines.append('ca viết tay: %d chuỗi, 2 ca tay cầm, 4 ca upload, %d vòng tạo rồi huỷ, đều đúng' % (len(HAND), CHURN))
     budgets = budget_cases()
     for (label, mut), rows in budgets.items():
         if mut is None:
