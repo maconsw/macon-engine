@@ -1,6 +1,19 @@
 # ADR Q-K: các thay đổi hợp đồng của WP-BACKDROP (ADR 0019 sửa 12, ADR 0015 sửa 16, ADR 0017)
 
-PR tài liệu, không đổi mã. Chỉ ghi quyết định đã có; chủ dự án review trước khi merge.
+## Mô tả PR
+
+PR tài liệu, không đổi mã. Ghi các quyết định đã có cho WP-BACKDROP vào hợp đồng, trước khi cài bước tương ứng.
+
+- **ADR 0019** (sửa 12): Q-K2, K3, K4, K5, K7, K10, K15.
+- **ADR 0015** (sửa 16): Q-K14, thang từ chối QĐ-4 bước 3 và ngoại lệ ở QĐ-15: khung có pass đọc cảnh ưu tiên `R`, giữ
+  `R` đã cấp, hạ bậc backdrop trước, không vượt trần cứng, thiếu `R` thì dùng phương án lùi.
+- **ADR 0017** (Lịch sử ngày 2026-12-22): Q-K13 (khung đổi cỡ có pass đọc cảnh thử cấp `R` cỡ mới) và ngoại lệ Q-K14 cho
+  thứ tự thả `R`. Chỉ áp cho khung có pass đọc cảnh.
+- **`changes/WP-BACKDROP.md`:** giới hạn giữ `R`, ba test ở `bk5`, ghi chú Q-K13.
+- **Phần thêm so với Q-K14** (quyết định không nói tới): chỉ giữ `R` khi còn backdrop đọc nó; hết thì dựng lại một lần
+  không `R`; chống dao động theo `budget_generation`/`T_RETRY`; thay đổi do chính việc thả `R` không tính; ngoại lệ ở
+  QĐ-15. Opus duyệt theo ủy quyền của chủ dự án (2026-12-22). Chi tiết ở mục "Phần thêm ngoài lời quyết định".
+- **Q-K13 không nằm trong danh sách PR ADR gốc.** Nó được thêm vì thiếu nó thì Q-K14 trái ADR 0017.
 
 **Nguồn:** `changes/WP-BACKDROP.md` 8.2 (cột "Quyết định"), 5.1 (1), NK-9; PR #194, bình luận `7899091975`
 (2026-12-21, head `aba01adb`): "Tạo PR ADR cho các thay đổi Q-K2/3/4/5/7/10/14/15, không triển khai bước có hợp đồng mới
@@ -36,14 +49,14 @@ Ghi chú cách đọc:
 - ADR 0015 mục 6.1 "tạm blur 1/4 ≤ 2 MiB" chỉ nói phần blur, vẫn đúng (1.799.680 B). Không sửa.
 - Q-K8 (attachment 4 mẫu `Store`/`Load` khi cắt pass) do PM quyết và không nằm trong danh sách PR ADR nên không ghi vào ADR.
 
-## Phần thêm ngoài lời quyết định (xin chủ dự án review)
+## Phần thêm ngoài lời quyết định
 
 Q-K13 **không** nằm trong danh sách PR ADR của chủ dự án (`changes/WP-BACKDROP.md` 5.1 (1)). Nó được thêm vào PR này vì
-thiếu nó thì câu Q-K14 trái ADR 0017. Mô tả PR phải nói rõ điều này.
+thiếu nó thì câu Q-K14 trái ADR 0017.
 
 Lời quyết định Q-K14: "ưu tiên R cho scene_reads, giữ R đã cấp trong khung, hạ bậc backdrop trước; không vượt hard cap,
 thiếu R thì fallback". Những điểm sau **không** có trong lời đó. Chúng đến từ khuyến nghị QC chéo ba PR ADR và phán quyết
-độc lập ngày 2026-12-22, chủ dự án cho làm mục đã được đồng ý:
+độc lập ngày 2026-12-22; Opus duyệt theo ủy quyền của chủ dự án (2026-12-22):
 
 1. **Giới hạn chữ "giữ R".** `R` chỉ được giữ khi còn backdrop gốc `R` đọc nó. Hết thì dựng lại một lần không `R` (đường D)
    trước khi bỏ primitive. Giữ `R` vô điều kiện thì offscreen có thể trả `Error::Budget` chỉ vì có backdrop.
