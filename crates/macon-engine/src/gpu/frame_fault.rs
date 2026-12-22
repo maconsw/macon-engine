@@ -1,7 +1,7 @@
 //! Lỗi GPU tiêm vào một lượt vẽ (chỉ test, issue #202): làm hỏng đúng một chặng của khung mà không cần GPU hết bộ nhớ
 //! thật, tất định trên mọi adapter.
 //!
-//! Tài nguyên hỏng là hỏng THẬT: chặng bị tiêm tạo nó với mô tả sai (buffer không `usage`, texture 0 mip, query set 0 query), wgpu báo lỗi validation và
+//! Tài nguyên hỏng là hỏng THẬT: chặng bị tiêm tạo nó với mô tả sai (buffer không `usage`, texture 0 mip, query set 0 query; ở `Mapping` là buffer tốt bị bỏ lại khi còn map), wgpu báo lỗi validation và
 //! trả tài nguyên không hợp lệ, như khi cấp phát thất bại, nên mọi bước sau đó chạy đúng đường của lỗi thật. Phần duy
 //! nhất giả là phân loại hết bộ nhớ: [`take_out_of_memory`] cho scope `OutOfMemory` của lượt một lỗi dựng sẵn. Mất
 //! device cũng thật (`device.destroy()` rồi chờ callback, có hạn [`LOST_WAIT_LIMIT`]).
@@ -38,6 +38,8 @@ pub(crate) enum Stage {
     Paint,
     /// Buffer đỉnh hay chỉ số của path.
     Path,
+    /// Ghi nội dung vào một buffer vừa tạo tốt (`batch::filled_buffer`): không map được.
+    Mapping,
     /// Ngay trước `queue.submit`.
     Submit,
     /// Buffer đọc ảnh về.
