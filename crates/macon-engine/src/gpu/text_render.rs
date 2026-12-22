@@ -303,22 +303,27 @@ impl TextRenderer {
         // cỡ chữ đổi liên tục): vượt ngưỡng thì dựng lại từ đầu.
         let reset = self.atlas_full || self.slots.len() >= MAX_CACHE_ENTRIES;
         if reset {
-            self.atlas_full = false;
-            self.packer.reset();
-            if let Some(atlas) = &mut self.color_atlas {
-                atlas.packer.reset();
-            }
-            self.slots.clear();
-            self.unsupported.clear();
+            self.reset();
         }
         reset
     }
 
+    /// Quên mọi glyph đã nạp; texture của atlas giữ nguyên.
+    fn reset(&mut self) {
+        self.atlas_full = false;
+        self.packer.reset();
+        if let Some(atlas) = &mut self.color_atlas {
+            atlas.packer.reset();
+        }
+        self.slots.clear();
+        self.unsupported.clear();
+    }
+
     /// Lượt vẽ gặp lỗi GPU (issue #202): glyph nạp trong lượt có thể chưa tới atlas, và atlas màu có thể là texture hỏng.
-    /// Bỏ atlas màu; khung sau dựng lại cả hai từ đầu, qua đường của atlas đầy.
+    /// Bỏ atlas màu và quên mọi glyph; khung sau nạp lại từ đầu.
     pub(crate) fn distrust(&mut self) {
         self.color_atlas = None;
-        self.atlas_full = true;
+        self.reset();
     }
 
     /// Cuối khung: atlas có hết chỗ trong khung này không. Nếu có, khung này thiếu glyph và cần vẽ
