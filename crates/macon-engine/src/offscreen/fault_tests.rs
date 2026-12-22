@@ -88,14 +88,30 @@ fn scene() -> DisplayList {
     list
 }
 
-fn new_renderer(setup: Setup) -> Option<OffscreenRenderer> {
-    let mut r = renderer(setup.samples, setup.retained)?;
+/// Bộ vẽ của `setup`; `run` đã kiểm máy có adapter.
+fn new_renderer(setup: Setup) -> Result<OffscreenRenderer, String> {
+    let mut r = renderer(setup.samples, setup.retained).ok_or("không tạo được bộ vẽ")?;
     r.set_profile_level(setup.level);
-    if setup.legacy_timer && !r.set_gpu_timing(true) {
-        eprintln!("SKIPPED: adapter không có timestamp query");
-        return None;
+    if setup.legacy_timer {
+        check(r.set_gpu_timing(true), || {
+            "không bật được timer cũ dù adapter có timestamp query".into()
+        })?;
     }
-    Some(r)
+    Ok(r)
+}
+
+/// ADAPTER (không phải device của engine) có `TIMESTAMP_QUERY` không. Hỏi thẳng adapter mà `renderer` dùng: engine quên
+/// xin tính năng, hay không tạo timer nữa, thì ca timer phải đỏ chứ không được bỏ qua. `None`: không có adapter.
+fn adapter_has_timestamps() -> Option<bool> {
+    renderer(1, false)?;
+    let _gpu = lock_gpu();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: true,
+        ..Default::default()
+    }))
+    .expect("bộ vẽ vừa dùng adapter này");
+    Some(adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY))
 }
 
 fn frame(r: &mut OffscreenRenderer, text: &mut TextSystem) -> Result<Image, Error> {
@@ -120,20 +136,17 @@ fn expect_error(result: Result<Image, Error>, fault: FrameFault) -> Result<(), S
     })
 }
 
-/// Một ca. `Ok(false)`: cấu hình này không tới `stage` (vd. adapter không có timestamp query).
-fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<bool, String> {
+/// Một ca. Lượt vẽ không tới `stage` là lỗi của ca.
+fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<(), String> {
     let mut text = TextSystem::with_font_data(EMOJI.to_vec()).map_err(|e| e.to_string())?;
-    let (Some(mut healthy), Some(mut r)) = (new_renderer(setup), new_renderer(setup)) else {
-        return Ok(false);
-    };
+    let (mut healthy, mut r) = (new_renderer(setup)?, new_renderer(setup)?);
     let reference = frame(&mut healthy, &mut text).map_err(|e| format!("ảnh đối chiếu: {e}"))?;
     let before = r.resource_stats();
 
     arm(stage, fault, r.gpu.textures.health());
     let result = catch_unwind(AssertUnwindSafe(|| frame(&mut r, &mut text)));
-    if disarm() {
-        return Ok(false);
-    }
+    let unused = disarm();
+    // Panic trước: nó có thể xảy ra trước khi lượt vẽ tới `stage`.
     let result = result.map_err(|panic| {
         let message = panic
             .downcast_ref::<String>()
@@ -141,6 +154,7 @@ fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<bool, String> {
             .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()));
         format!("panic: {}", message.unwrap_or_default())
     })?;
+    check(!unused, || "lượt vẽ không tới chặng này".into())?;
     expect_error(result, fault)?;
     check(
         r.last_frame_stats().outcome == FrameAttemptOutcome::Failed,
@@ -162,7 +176,7 @@ fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<bool, String> {
             expect_error(frame(&mut r, &mut text), FrameFault::Lost)
                 .map_err(|e| format!("lượt sau khi mất device: {e}"))?;
         }
-        return Ok(true);
+        return Ok(());
     }
     // Lỗi khi vừa tạo attachment hay `R`: vài khung sau vẽ không có chúng, rồi thử lại.
     let mut last = None;
@@ -180,23 +194,21 @@ fn case(setup: Setup, stage: Stage, fault: FrameFault) -> Result<bool, String> {
     check(
         last.and_then(|image| image.max_channel_diff(&reference)) == Some(0),
         || "ảnh sau khi phục hồi khác ảnh của bộ vẽ chưa gặp lỗi".into(),
-    )?;
-    Ok(true)
+    )
 }
 
-/// Chạy mọi ca của `stages` × [`FAULTS`], in kết quả từng ca, và đỏ nếu có ca sai. `optional`: chặng có thể không có
-/// trên adapter này.
-fn run(setup: Setup, stages: &[Stage], optional: bool) {
+/// Chạy mọi ca của `stages` × [`FAULTS`], in kết quả từng ca, và đỏ nếu có ca sai hay không tới chặng của nó. Chỉ bỏ qua
+/// khi máy không có adapter (`renderer` in `SKIPPED`; `MACON_REQUIRE_GPU` thì đỏ).
+fn run(setup: Setup, stages: &[Stage]) {
+    if renderer(1, false).is_none() {
+        return;
+    }
     let mut failed = Vec::new();
     for &stage in stages {
         for fault in FAULTS {
             let name = format!("{stage:?} {fault:?}");
             match case(setup, stage, fault) {
-                Ok(true) => eprintln!("{name}: đạt"),
-                Ok(false) if optional || renderer(1, false).is_none() => {
-                    eprintln!("SKIPPED: {name}: lượt vẽ không tới chặng này");
-                }
-                Ok(false) => failed.push(format!("{name}: lượt vẽ không tới chặng này")),
+                Ok(()) => eprintln!("{name}: đạt"),
                 Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
@@ -204,10 +216,19 @@ fn run(setup: Setup, stages: &[Stage], optional: bool) {
     assert!(failed.is_empty(), "{setup:?}\n{}", failed.join("\n"));
 }
 
+/// Như [`run`] cho chặng của timer GPU: chỉ được bỏ qua khi chính adapter không có timestamp query.
+fn run_timer(setup: Setup, stage: Stage) {
+    match adapter_has_timestamps() {
+        Some(true) => run(setup, &[stage]),
+        Some(false) => eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY ({stage:?})"),
+        None => {}
+    }
+}
+
 #[test]
 fn a_gpu_fault_at_any_stage_is_an_error_and_the_next_frame_recovers() {
     let _watchdog = crate::gpu::test_watchdog();
-    run(PLAIN, &COMMON, false);
+    run(PLAIN, &COMMON);
 }
 
 #[test]
@@ -219,7 +240,7 @@ fn a_gpu_fault_with_msaa_and_a_retained_target_is_an_error() {
         ..PLAIN
     };
     let stages = [&COMMON[..], &[Stage::Scene, Stage::Attachment]].concat();
-    run(setup, &stages, false);
+    run(setup, &stages);
 }
 
 #[test]
@@ -229,7 +250,7 @@ fn a_gpu_fault_while_creating_a_timer_is_an_error() {
         level: ProfileLevel::GpuTimings,
         ..PLAIN
     };
-    run(profiled, &[Stage::FrameTimer], true);
+    run_timer(profiled, Stage::FrameTimer);
 }
 
 #[test]
@@ -239,15 +260,17 @@ fn a_gpu_fault_while_growing_the_benchmark_timer_is_an_error() {
         legacy_timer: true,
         ..PLAIN
     };
-    run(benchmark, &[Stage::LegacyTimer], true);
+    run_timer(benchmark, Stage::LegacyTimer);
 }
 
 /// Device mất sau khi đã đọc xong byte: không lệnh nào báo lỗi nữa, chỉ callback biết. Không được trả ảnh.
 #[test]
 fn a_device_lost_after_the_readback_returns_no_image() {
     let _watchdog = crate::gpu::test_watchdog();
-    match case(PLAIN, Stage::Returned, FrameFault::Lost) {
-        Ok(reached) => assert!(reached || renderer(1, false).is_none()),
-        Err(e) => panic!("{e}"),
+    if renderer(1, false).is_none() {
+        return;
+    }
+    if let Err(e) = case(PLAIN, Stage::Returned, FrameFault::Lost) {
+        panic!("{e}");
     }
 }
