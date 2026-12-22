@@ -92,7 +92,8 @@ Những mục sau KHÔNG kết luận được ở đây. Kết luận của ch�
 - **Các hàng CPU đăng ký của 7.1**: `hit_cpu_per_vertex`, `miss_stroke_per_segment`, `ns_le_u`, `acount`, I-P9.
   Ngưỡng của chúng gắn với home1: 1 đơn vị công = 1 ns release trên home1. Các probe `cfg(test)` (`tessellate_units`,
   `sweep_activity`) chạy qua `cargo test` của kit Linux, không qua `frame_report`. Hàng `cpu_path_modes` ở đây chỉ báo
-  số CPU của máy dev; nó in kèm trạng thái so 2 µs/đoạn và I-P11 để tham khảo.
+  số CPU của máy dev, không so với ngưỡng nào (kể cả 2 µs/đoạn); số khung và số khung app tự xin của đợt 1 (đại lượng của
+  I-P11) in kèm để đọc, không kết luận.
 - **`path-clip-probe` trên adapter thật**: chưa có chế độ đo nào cho nó. Vẫn "chưa đo".
 - **`Msaa::Auto` làm mặc định** (nợ #116): ngoài phạm vi. Đây là quyết định sản phẩm, không phải số đo.
 - **Chống nhiễu kiểu Linux**: Windows không có `taskset` (ghim lõi), `/proc/loadavg`, `/proc/stat` hay
@@ -439,7 +440,7 @@ Cờ thời gian (`--child-timeout`, `--seconds`, `--fake-sleep`) phải là s�
 ```sh
 cd <worktree>
 R=<results>/pathb9-rtx
-T=<results>/pathb9-rtx-manual/tree-check.txt   # đầu ra của bước 6 (cổng chấp nhận, đầu mục 3.1)
+T=<results>/pathb9-rtx-manual/tree-check.txt   # đầu ra của bước 6 (cổng chấp nhận, cuối mục 3.0)
 python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P1.log --tree-check $T
 python changes/WP-PATH-perf-rtx/parse.py --run $R/rtx-P2.log --tree-check $T
 python changes/WP-PATH-perf-rtx/parse.py --verdict $R/rtx-P1.log $R/rtx-P2.log --gauge $R/rtx-gauge.log --tree-check $T
@@ -647,7 +648,7 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   chính thức. Chủ dự án đã cho phép PM chạy bước 6 và buổi kiểm `--fake` (PR #203, 2026-12-22), với điều kiện sửa phép
   hỏi tiến trình như mục 3.3; bước 6 CHƯA chạy, không được coi là đã kiểm. Riêng truy vấn của `sysquery.py` (PowerShell,
   `tasklist`; chỉ đọc danh sách tiến trình) đã chạy thử trên máy dev 2026-12-22, cả ca `Get-CimInstance` lỗi.
-  Parser từ chối báo số của log thật khi thiếu bằng chứng bước 6 (cổng chấp nhận, đầu mục 3.1).
+  Parser từ chối báo số của log thật khi thiếu bằng chứng bước 6 (cổng chấp nhận, cuối mục 3.0).
 
   Kịch bản cho PM (bước PM, cần chủ dự án cho phép dùng máy dev; không cần GPU: mọi bước dùng `--fake`). Chạy trong Git
   Bash, từ `<worktree>` ở đúng commit sẽ đo, tuần tự. Chỗ giữ chỗ như mục 3, thêm: `<pm>` là thư mục chứa `gpu.lock`
@@ -722,8 +723,8 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
   #    total=<số, khác 0> ...` và `mã=0` (không còn tiến trình nào của bước này; cách đọc mã như bước 5). Một dòng `ngoại lệ QueryError ...`
   #    nghĩa là truy vấn tiến trình lỗi: bước 6 không đạt, không phải cháu đã chết. Một dòng `ngoại lệ TreeError ...`
   #    (gán vào job hay chạy tiếp lỗi) nghĩa là driver sẽ từ chối chạy (mã 6) trên máy này: gửi lại nguyên văn.
-  #    Hai lệnh ghi vào MỘT tệp, mỗi lần chạy bước 6 một tệp mới: đó là `--tree-check` của parser (cổng chấp nhận, đầu mục
-  #    3.1). Chạy trong Git Bash: `>` của PowerShell 5 ghi UTF-16, parser từ chối.
+  #    Hai lệnh ghi vào MỘT tệp, mỗi lần chạy bước 6 một tệp mới: đó là `--tree-check` của parser (cổng chấp nhận, cuối mục
+  #    3.0). Chạy trong Git Bash: `>` của PowerShell 5 ghi UTF-16, parser từ chối.
   mkdir -p <results>/pathb9-rtx-manual; T=<results>/pathb9-rtx-manual/tree-check.txt; ls "$T"   # phải chưa có tệp
   python -c "import sys; sys.path.insert(0, 'changes/WP-PATH-perf-rtx'); import test_proctree as t; sys.exit(t.manual_tree_check())" > "$T"; echo "mã=$?"
   python changes/WP-PATH-perf-rtx/sysquery.py tree >> "$T"; echo "mã=$?"
@@ -752,6 +753,26 @@ Mọi chuỗi mà `changes/WP-PATH-perf/test_parse.py` kiểm trong `frame_repor
 - **Chưa kiểm trên Windows thật**: nhánh ctypes (gồm Job Object, `CREATE_SUSPENDED` + `AssignProcessToJobObject` +
   `ResumeThread` của `proctree.py`), `tasklist`, `powercfg`, `nvidia-smi`, `GetSystemPowerStatus` chỉ được
   viết theo tài liệu API. Test trên home1 (Linux) chạy nhánh giả. Bước 3.1 là lần đầu các nhánh này chạy.
+
+### 7.1 Còn lại (Codex pathb9rtx-r7, chưa sửa)
+
+Vòng sửa cuối của PR #203 chỉ đóng hai mục CHẶN về bằng chứng bước 6 (HEAD/tree, giờ của `LEFTOVER_ALL`), mục in dòng lệnh và hai
+mục nhỏ về tài liệu. Các mục sau CÒN NGUYÊN:
+
+- **CHẶN, chờ chạy thật**: nhánh Windows của `proctree.py` chưa chạy trên Windows lần nào; chỉ bước 6 đóng được mục này. Parser
+  không báo số nào của log thật trước đó.
+- `proctree.py` (`_thread`, `_halt`): `t.start()` chạy trước khi luồng được ghi vào `_threads` và trước khi `_handed` được cập
+  nhật. Ngắt đúng giữa các dòng đó thì thông tin sở hữu luồng/ống có thể lệch, và `stream.close()` của đường hoàn tác không có hạn.
+- `parse.py` (`check_snaps`, `load_gauge`): không đối chiếu tổng `wall_ns` của các lần chạy với khoảng giữa hai ảnh chụp của vòng.
+- `--expect-adapter` rỗng (hay chỉ khoảng trắng) được nhận và làm mất phép kiểm tên adapter. Đừng truyền cờ này: mặc định là
+  `RTX 5060`, và `session.sh` không truyền. `RTX_META expect_adapter=` ghi giá trị đã dùng.
+- `run.py` (`cmd_measure`, `cmd_gauge`): vài đường lỗi (vd. `tasklist` lỗi sau khi mở log) thoát mà không gọi `finish()`; tệp do
+  tiến trình thoát đóng, log thiếu `RTX_END` nên parser từ chối.
+- `test_gpulock.py` (`watch_problem`): đo bằng `time.time()` với ngưỡng cứng 3 s; máy chạy test bị lập lịch chậm hay chỉnh giờ thì
+  test có thể đỏ oan.
+
+Bác bỏ: "`enc("-")` và `enc("")` cùng cho `-`". `-` không thuộc bảng ký tự an toàn, nên `enc("-")` là `%2D`; hai chuỗi đi về
+đúng (`EncodingTest.test_round_trip_and_rust_alphabet` có cả hai ca).
 
 ## 8. Kiểm của bộ công cụ (home1, không GPU)
 
