@@ -1338,6 +1338,8 @@ impl Gpu {
                         self.targets.copy_scene_to(&mut encoder, output);
                     }
                 }
+                // Chưa nơi nào lập pass hiệu ứng cho khung thật (WP-BLUR bl5 encode).
+                PassWork::Effect(_) => debug_assert!(false, "pass hiệu ứng chưa có bộ vẽ"),
             }
         }
         self.hold_frame(encoder, mark);

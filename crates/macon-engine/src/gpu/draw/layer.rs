@@ -192,6 +192,8 @@ impl Gpu {
             pre_ok: true,
             fin_ok: true,
             rebuilt: None,
+            // Hiệu ứng của lớp chưa vẽ (WP-BLUR bl5): lớp vẽ như không có hiệu ứng.
+            effects: None,
         };
         // L1 (`o = 0`) và L2 (`SKD = S ∩ K ∩ D` rỗng: lớp ngoài vùng vẽ) không duyệt nội dung (3.14): hai dòng không đọc
         // biên, nên lượt biên (dàn chữ) chỉ chạy khi `o > 0` và `SKD ≠ ∅` (Codex layerb4-r7 mục 2). Chữ trong lượt biên

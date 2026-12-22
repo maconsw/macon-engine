@@ -53,13 +53,44 @@ pub(crate) enum Store {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LayerIndex(pub(crate) u32);
 
-/// Việc của pass. WP sau thêm `Downsample`, `Blur`, `Composite` (C-8).
+/// Loại pass hiệu ứng của một lớp (bảng P-B, `changes/WP-BLUR.md` 3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectPassKind {
+    /// Trung bình hộp `d × d` xuống mức `d`.
+    Down,
+    /// Nhân Gaussian theo trục x.
+    H,
+    /// Nhân Gaussian theo trục y.
+    V,
+    /// Song tuyến từ mức `d` lên cỡ `T`.
+    Up,
+    /// Ảnh hiện tại trên bóng đã tô màu và dịch.
+    Merge,
+}
+
+/// Một pass hiệu ứng: một tam giác phủ cả đích, 1 mẫu. Nguồn nằm ở `PassDesc::reads` theo thứ tự lấy mẫu: ảnh nguồn,
+/// rồi ảnh bóng (chỉ `Merge`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EffectPass {
+    pub(crate) kind: EffectPassKind,
+    /// Chỉ số bước trong chuỗi hiệu dụng `E*` của lớp.
+    pub(crate) step: u32,
+    /// Bậc `d` của bước.
+    pub(crate) divisor: u32,
+    /// Ô uniform trong khung, đánh liên tiếp theo thứ tự pass (3.7).
+    pub(crate) uniform_slot: u32,
+}
+
+/// Việc của pass (C-8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PassWork {
     /// Vẽ một lớp đã dựng vào `target` (render pass).
     Draw(LayerIndex),
     /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
     Copy { src: TargetRef, rect: PixelRect },
+    /// Pass hiệu ứng của một lớp (render pass). Bộ vẽ chưa encode (WP-BLUR bl5).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Effect(EffectPass),
 }
 
 /// Nhóm timestamp của pass (QĐ-12, 3.7). WP sau thêm `Blur`, `Composite`, ...
@@ -73,11 +104,14 @@ pub(crate) enum PassGroup {
     /// Pass vẽ nội dung của một lớp vào target của nó (WP-LAYER 3.5): tách khỏi `Viewport` để thời gian của hai loại
     /// không trộn.
     Layer,
+    /// Pass hiệu ứng của lớp (WP-BLUR 3.5). Bộ vẽ chưa encode (bl5).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Effect,
 }
 
 impl PassGroup {
     /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`).
-    pub(crate) const COUNT: usize = 3;
+    pub(crate) const COUNT: usize = 4;
 
     /// Chỉ số của nhóm trong mảng theo nhóm.
     pub(crate) const fn index(self) -> usize {
@@ -85,6 +119,7 @@ impl PassGroup {
             Self::Scene => 0,
             Self::Viewport => 1,
             Self::Layer => 2,
+            Self::Effect => 3,
         }
     }
 }
@@ -122,7 +157,7 @@ impl PassDesc {
     fn sources(&self) -> impl Iterator<Item = TargetRef> + '_ {
         let copy = match self.work {
             PassWork::Copy { src, .. } => Some(src),
-            PassWork::Draw(_) => None,
+            PassWork::Draw(_) | PassWork::Effect(_) => None,
         };
         self.reads.iter().copied().chain(copy)
     }
@@ -634,7 +669,8 @@ impl FramePlan {
             if pass.sources().any(|r| !content.has(r)) {
                 return fail(PlanErrorKind::ReadBeforeWrite);
             }
-            let is_draw = matches!(pass.work, PassWork::Draw(_));
+            // Render pass: `Draw` và pass hiệu ứng, cùng luật.
+            let is_draw = !matches!(pass.work, PassWork::Copy { .. });
             // K4
             if is_draw && pass.load == Load::Load && !content.has(pass.target) {
                 return fail(PlanErrorKind::LoadWithoutContent);
@@ -715,7 +751,7 @@ impl FramePlan {
             // toàn bộ khi `rect` phủ cả đích, hoặc khi đích vốn đã có; chép vùng con vào đích chưa có nội dung để
             // nó vẫn chưa có (đọc nó là lỗi K2).
             let stored = match pass.work {
-                PassWork::Draw(_) => pass.store == Store::Store,
+                PassWork::Draw(_) | PassWork::Effect(_) => pass.store == Store::Store,
                 PassWork::Copy { rect, .. } => {
                     rect == PixelRect::full(target.size) || content.has(pass.target)
                 }

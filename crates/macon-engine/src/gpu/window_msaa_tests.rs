@@ -247,6 +247,30 @@ fn window_x4_asks_the_real_surface_format() {
     );
 }
 
+/// W-6: lỗi GPU thật lúc tạo bộ vẽ là `Err` của `window_gpu`, không chỉ ra stderr. `Rgba32Float` có số byte mỗi pixel nên
+/// qua được bước chọn định dạng, nhưng không trộn màu được khi device không xin `FLOAT32_BLENDABLE`: pipeline lỗi.
+#[test]
+fn a_renderer_that_fails_to_build_is_an_error() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(adapter) = software_adapter() else {
+        return;
+    };
+    let health = Arc::new(GpuHealth::default());
+    let built = window_gpu(
+        &adapter,
+        &[wgpu::TextureFormat::Rgba32Float],
+        &[wgpu::CompositeAlphaMode::Opaque],
+        Msaa::Off,
+        &health,
+    )
+    .map(|_| ());
+    assert!(
+        matches!(&built, Err(Error::Device(m)) if m.contains("validation")),
+        "được {built:?}"
+    );
+    assert_eq!(health.uncaptured_count(), 0, "lỗi phải nằm trong scope");
+}
+
 /// Đường cửa sổ gọi `Gpu::finish_attachments` sau error scope của khung (`surface::settle_frame`, như offscreen): khung vừa
 /// TẠO attachment mà scope lỗi thì attachment bị thả ngay, và `RETRY_AFTER_FRAMES` lần thử sau vẽ 1 mẫu thay vì lỗi lại y
 /// hệt mỗi khung; sau đó 4 mẫu lại. Mỗi khung là một lần thử (`begin_attempt`/`end_attempt`, như vòng lặp của

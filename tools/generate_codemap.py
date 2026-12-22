@@ -152,7 +152,7 @@ FILE_GROUPS = {
     "gpu": (
         ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "lock", "scope")),
         ("Bề mặt cửa sổ và kết quả khung", ("surface", "recovery", "frame", "unpremultiply")),
-        ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "clip", "target")),
+        ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "image", "clip", "target")),
         ("Kế hoạch khung (`FramePlan`)", ("plan",)),
         ("Pipeline", ("pipeline", "pipeline_tests")),
         ("Gradient và bóng", ("paint", "shadow")),
@@ -165,7 +165,7 @@ FILE_GROUPS = {
         ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
         ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("layer_bounds", "layer_decide", "layer_plan_tests")),
         ("Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)", (
-            "blur_plan", "effect_bounds",
+            "blur_plan", "effect_bounds", "effect_passes", "effect_plan",
         )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),

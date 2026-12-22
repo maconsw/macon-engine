@@ -13,6 +13,7 @@ import model  # noqa: E402
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 SRC, DOC = 'crates/macon-engine/src/', 'changes/WP-IMG.md'
 STEPS = ['i0', 'i1', 'i2', 'i3', 'i4', 'i5']
+DELIVERED = ['i0', 'i1']                                 # bước đã có mã: test của nó phải có, test của bước sau thì chưa
 A13, A15 = 'docs/adr/0013-texture-api.md', 'docs/adr/0015-gpu-resource-contract.md'
 
 # Mục pub mới: tên -> (bước giao, khai báo, ADR, ADR ghi tới đâu)
@@ -95,13 +96,13 @@ ANCHORS = [
     ('gpu/draw.rs', 540, 'fn draw_frame('), ('gpu/draw.rs', 1262, 'fn encode_pass('),
     ('gpu/draw.rs', 1482, 'fn record_leaf('), ('gpu/draw.rs', 1492, 'fn add_list('),
     ('gpu/draw.rs', 1704, 'records_damage = false'), ('gpu/draw.rs', 1730, 'fn instance_fits('),
-    ('gpu/batch.rs', 12, 'enum BatchKind'), ('gpu/batch.rs', 58, 'fn push('), ('gpu/pipeline.rs', 20, 'struct PerSamples'),
+    ('gpu/batch.rs', 12, 'enum BatchKind'), ('gpu/batch.rs', 72, 'fn push('), ('gpu/pipeline.rs', 20, 'struct PerSamples'),
     ('gpu/pipeline.rs', 349, 'fn texture_sampler_layout('), ('gpu/pipeline.rs', 374, 'fn create_textured_quad_pipeline('),
-    ('gpu/textures.rs', 377, 'fn publish('), ('gpu/textures.rs', 425, 'fn gpu_texture('), ('gpu/textures.rs', 492, 'mod sealed'),
-    ('gpu/textures.rs', 515, 'fn make('), ('gpu/context.rs', 799, 'fn publish_textures('), ('gpu/context.rs', 931, 'fn drop_mark('),
+    ('gpu/textures.rs', 381, 'fn publish('), ('gpu/textures.rs', 429, 'fn gpu_texture('), ('gpu/textures.rs', 492, 'mod sealed'),
+    ('gpu/textures.rs', 519, 'fn make('), ('gpu/context.rs', 812, 'fn publish_textures('), ('gpu/context.rs', 936, 'fn drop_mark('),
     ('gpu/surface.rs', 188, 'fn render('), ('gpu/surface.rs', 408, 'fn window_gpu('), ('gpu/target.rs', 39, 'fn viewport_placement('),
-    ('gpu/clip.rs', 34, 'fn from_clip('), ('gpu/layer_bounds.rs', 86, 'fn add_list('), ('offscreen.rs', 457, '_published'),
-    ('graphics/texture.rs', 121, 'struct PixelRegion'), ('graphics/texture.rs', 707, 'fn record('),
+    ('gpu/clip.rs', 34, 'fn from_clip('), ('gpu/layer_bounds.rs', 86, 'fn add_list('), ('offscreen.rs', 477, '_published'),
+    ('graphics/texture.rs', 131, 'struct PixelRegion'), ('graphics/texture.rs', 727, 'fn record('),
     ('damage.rs', 457, 'fn begin('), ('damage.rs', 484, 'fn enter('), ('damage.rs', 723, 'fn forget('), ('damage.rs', 738, 'fn finish('),
     ('resource/mod.rs', 116, 'pub struct Diagnostics'), ('gpu/samples.rs', 14, 'fn requested_samples('),
 ]
@@ -177,7 +178,11 @@ def sources():
         for base, _d, files in os.walk(os.path.join(ROOT, 'crates/macon-engine', top)):
             code += ''.join(read(os.path.relpath(os.path.join(base, f), ROOT)) for f in files if f.endswith('.rs'))
     fns = set(re.findall(r'\bfn (\w+)', code))
-    out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns]
+    for name, (step, *_rest) in TESTS.items():
+        if name.endswith('.rs'):                        # ví dụ của i5, không phải hàm test
+            continue
+        if (name in fns) != (step in DELIVERED):
+            out.append('test %s của %s: %s trong mã' % (name, step, 'đã có' if name in fns else 'chưa có'))
     known = {(p, n) for p, n, _x in ANCHORS}
     for path, line in set(re.findall(r'`([\w/]+\.rs):(\d+)`', read(DOC))):
         if (path, int(line)) not in known:

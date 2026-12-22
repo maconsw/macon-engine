@@ -16,11 +16,11 @@ Các khối giữa `<!-- gen:… -->` do `changes/WP-IMG-model/check_plan.py --w
 
 | # | Hiện trạng | Bằng chứng | Bước |
 |---|---|---|---|
-| H-1 | Kho texture cố ý không cho phần còn lại của crate cầm `wgpu::Texture`; chỉ test đọc được | `mod sealed` (`gpu/textures.rs:492`), `gpu_texture` (`gpu/textures.rs:425`) | i2 |
-| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs:188`; chỗ gọi duy nhất ngoài test: `offscreen.rs:457` | i2 |
-| H-3 | Offscreen lấy danh sách texture đổi nội dung rồi **bỏ** | `_published` (`offscreen.rs:457`) | i3 |
+| H-1 | Kho texture cố ý không cho phần còn lại của crate cầm `wgpu::Texture`; chỉ test đọc được | `mod sealed` (`gpu/textures.rs:492`), `gpu_texture` (`gpu/textures.rs:429`) | i2 |
+| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs:188`; chỗ gọi duy nhất ngoài test: `offscreen.rs:477` | i2 |
+| H-3 | Offscreen lấy danh sách texture đổi nội dung rồi **bỏ** | `_published` (`offscreen.rs:477`) | i3 |
 | H-4 | Damage chỉ nhìn danh sách. Segment cùng `Arc` được dùng lại nguyên, nên ảnh trong đó đổi mà damage rỗng | `enter` (`damage.rs:484`), `finish` (`damage.rs:738`) | i3 |
-| H-5 | Đầu lần thử lấy damage của kho, nhưng lần thử có thể lỗi trước khi vẽ (thiếu font, cỡ sai, vượt ngân sách). Thay đổi khi đó mất | `publish` (`gpu/textures.rs:377`) chạy trước `draw_frame` (`gpu/draw.rs:540`) | i3 |
+| H-5 | Đầu lần thử lấy damage của kho, nhưng lần thử có thể lỗi trước khi vẽ (thiếu font, cỡ sai, vượt ngân sách). Thay đổi khi đó mất | `publish` (`gpu/textures.rs:381`) chạy trước `draw_frame` (`gpu/draw.rs:540`) | i3 |
 | H-6 | Shader ghép viewport nội suy UV từ đỉnh. Rasterizer D3D dời đỉnh về lưới 1/256 px nên UV lệch; hình, bóng và gradient đã bỏ cách này (`changes/RECT-LOCAL-131.md`) | `gpu/blit.wgsl`, `create_textured_quad_pipeline` (`gpu/pipeline.rs:374`) | i1, i2 |
 
 Hôm nay đường D và F đều vẽ lại toàn khung, nên H-4 chưa làm sai pixel. Nó làm sai `FrameStats`, sai đầu vào của bộ
@@ -93,7 +93,7 @@ struct đã công khai và biến thể của enum đã công khai; `pub` của 
 | `FrameStats::resource_damage_rects` | ADR 0015 QĐ-12 | chỉ tên, "đề xuất"; kiểu và `pub` chờ Q2 | i3 |
 <!-- /gen -->
 
-- `PixelRegion` đã có trong crate (`graphics/texture.rs:121`), chỉ đổi thành công khai.
+- `PixelRegion` đã có trong crate (`graphics/texture.rs:131`), chỉ đổi thành công khai.
 - `FrameStats::resource_damage_rects: u32`, cùng kiểu `damage_rects`: số hộp cộng vào damage vì texture đổi, trước khi gộp.
   ADR 0015 chỉ nêu tên và ghi "đề xuất": kiểu `u32` và việc công khai là đề nghị của kế hoạch này, chưa được duyệt (Q2).
 - Trường của `ImagePrimitive` gán thẳng được, nên bộ vẽ kẹp opacity lần nữa: ngoài `[0, 1]` thì kẹp, NaN thành 0.
@@ -132,17 +132,17 @@ Kiểm theo đúng thứ tự: nhìn thấy, tay cầm, vùng nguồn, ngân sá
 
 | Bất biến | |
 |---|---|
-| **S1** | Mọi kết quả GPU đã biết được phân giải trước khi dựng instance, ở mọi đường vẽ. Đặt ở đầu `draw_frame` (`gpu/draw.rs:540`), điểm chung của offscreen và cửa sổ; lần gọi ở `offscreen.rs:457` giữ lại |
+| **S1** | Mọi kết quả GPU đã biết được phân giải trước khi dựng instance, ở mọi đường vẽ. Đặt ở đầu `draw_frame` (`gpu/draw.rs:540`), điểm chung của offscreen và cửa sổ; lần gọi ở `offscreen.rs:477` giữ lại |
 | **S2** | Tay cầm chết, giả, của bộ vẽ khác hoặc `Failed` không bao giờ tới lệnh vẽ GPU |
 | **S3** | `images_skipped` tăng đúng số ảnh nhìn thấy mà bị bỏ, mỗi lần thử một lần, kể cả khi vẽ lại vì atlas đầy |
-| **S4** | Chỉ ảnh bị bỏ vì ngân sách cộng `over_budget`. Ảnh chết **không** vào `drop_mark` (`gpu/context.rs:931`): nó tất định theo danh sách và revision, nếu tính thì mọi khung có tay cầm chết đều hỏng toàn khung |
+| **S4** | Chỉ ảnh bị bỏ vì ngân sách cộng `over_budget`. Ảnh chết **không** vào `drop_mark` (`gpu/context.rs:936`): nó tất định theo danh sách và revision, nếu tính thì mọi khung có tay cầm chết đều hỏng toàn khung |
 | **S5** | Opacity luôn hữu hạn trong `[0, 1]` khi tới GPU |
 
 Phép nhận chỗ dùng `instance_fits` (`gpu/draw.rs:1730`) với 64 byte, như hình.
 
 ### 4.3 Texture, pipeline, gộp lượt
 
-- `GpuTexture::make` (`gpu/textures.rs:515`) tạo luôn **một** bind group cho texture, trong error scope của lần tạo: lỗi thuộc
+- `GpuTexture::make` (`gpu/textures.rs:519`) tạo luôn **một** bind group cho texture, trong error scope của lần tạo: lỗi thuộc
   đúng texture đó. Module kín có thêm một phương thức gắn bind group vào render pass; không trả tay cầm `wgpu` nào, nên
   sổ byte vẫn đúng (H-1).
 - Sampler ở nhóm 1: hai sampler dùng chung của bộ vẽ (ADR 0013 QĐ-4). Cần layout riêng, không dùng `texture_sampler_layout`
@@ -160,7 +160,7 @@ Phép nhận chỗ dùng `instance_fits` (`gpu/draw.rs:1730`) với 64 byte, nh�
 - Ảnh trong viewport ghi hộp của viewport (ADR 0015 QĐ-13). Ảnh trong lớp cũng vậy: hộp của lớp.
 - Khi lấy damage của kho, đánh dấu ngay trên bản ghi những tay cầm có trong đó. Dấu chỉ mất khi `finish` dùng nó hoặc khi
   `forget` (`damage.rs:723`) bỏ cả bản ghi. Bộ nhớ vì vậy bị chặn bởi số ảnh của khung trước (H-5).
-- Không cần so revision: mỗi lần revision tăng, kho đã ghi một mục (`record`, `graphics/texture.rs:707`), kể cả khi bộ đếm
+- Không cần so revision: mỗi lần revision tăng, kho đã ghi một mục (`record`, `graphics/texture.rs:727`), kể cả khi bộ đếm
   bão hoà. Hộp của khung trước là đủ, vì tay cầm chết hoặc `Failed` không sống lại và texture không đổi cỡ.
 
 | Bất biến | |
@@ -190,7 +190,7 @@ Giao diện hai bên phải khớp:
 
 | Điểm chạm | WP-T3 | WP-IMG | Quy tắc |
 |---|---|---|---|
-| Tách `publish_textures` (`gpu/context.rs:799`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
+| Tách `publish_textures` (`gpu/context.rs:812`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
 | Nén damage, giữ mục mới nhất mỗi texture | t3b | Chỉ cần tập tay cầm | Tương thích |
 | Trạng thái phân giải ngay sau `App::event` | t3f, chờ Q2 của WP-T3 | S1 không phụ thuộc: đầu khung vẫn phân giải | Kết quả Q2 nào cũng đúng |
 | `images_skipped` | Q5 của WP-T3 đề nghị giao WP-IMG | i2 giao | Kế hoạch này giả định đề nghị đó được duyệt |
@@ -352,8 +352,8 @@ i2 không tách nhỏ hơn: ADR 0013 QĐ-7 đòi biến thể công khai ra đ�
 | **Q1** | Cửa sổ đứng yên, ứng dụng gọi `update_texture` hoặc `destroy_texture` cho ảnh đang hiện. Engine có tự xin khung không? ADR chỉ nói rõ cho `Failed` | **Không.** Ứng dụng gọi `request_redraw`, như khi đổi danh sách; ghi rõ trong SDK | Tự xin thì video gọn hơn, nhưng ứng dụng nạp 100 ảnh rồi mới vẽ sẽ sinh khung thừa. Chặn i5 |
 | **Q2** | `FrameStats::resource_damage_rects` chỉ là "đề xuất" trong ADR 0015 QĐ-12, nhưng T-revision đòi nó. Có công khai không? | **Có**, ở i3 | Không: giữ nội bộ, test đọc qua đường trong crate. Chặn i3 |
 | **Q3** | Có merge i1–i4 trước WP-T3 không? Khi đó `Primitive::Image` công khai nhưng cửa sổ chưa tạo được texture | **Có.** Hai làn độc lập tới i5 | Không: Desktop Beta chờ hai WP nối tiếp |
-| **Q4** | i1 có chờ #199 merge không? | **Có** nếu #199 merge sớm; cả hai sửa `gpu/draw.rs` và `add_list` | Không chờ: bên merge sau rebase phần ảnh trong lớp (mục 5). Chặn i1 |
-| **Q5** | Chấp nhận dải sai số của G4 không? Nó chỉ chạm ảnh `Nearest` khác tỉ lệ 1:1, ở pixel có tâm gần như trúng ngưỡng | **Có.** Giữ quad cắt trên CPU, 64 byte | Không: chỉ cắt theo đích, để scissor lo clip. Khi đó kết quả không phụ thuộc clip, nhưng M1 dựa vào scissor, nơi lavapipe ở 4 mẫu từng rò một pixel. Chặn i1 |
+| **Q4** (đã chốt: không chờ) | i1 có chờ #199 merge không? | **Có** nếu #199 merge sớm; cả hai sửa `gpu/draw.rs` và `add_list` | Không chờ: bên merge sau rebase phần ảnh trong lớp (mục 5). Chặn i1 |
+| **Q5** (đã chốt: chấp nhận) | Chấp nhận dải sai số của G4 không? Nó chỉ chạm ảnh `Nearest` khác tỉ lệ 1:1, ở pixel có tâm gần như trúng ngưỡng | **Có.** Giữ quad cắt trên CPU, 64 byte | Không: chỉ cắt theo đích, để scissor lo clip. Khi đó kết quả không phụ thuộc clip, nhưng M1 dựa vào scissor, nơi lavapipe ở 4 mẫu từng rò một pixel. Chặn i1 |
 
 ## 12. Đã chạy khi soạn kế hoạch
 
@@ -372,3 +372,19 @@ sửa; không lỗi nào thuộc thiết kế.
 Sửa sau review r1: hàng P trước đây dựng như PU; texture tạo hỏng không bao giờ được vẽ trong mô hình; ô của hai bảng không qua
 Oracle. Sửa cả ba không đổi ô nào. Phép so trước và sau khi cắt quad thì bác G4 bản đầu ("không đổi texel của pixel nào"), nên G4
 đã được viết lại.
+
+## 13. Đã giao
+
+Q4 và Q5 chốt ngày 2026-12-22: i1 không chờ #199, và dải sai số của G4 được chấp nhận.
+
+**i0.** `rect_frame_baseline_timing` (`tests/lifecycle.rs`, test tích hợp nên thư viện được dựng không `cfg(test)`) đo
+`encode_ns + upload_ns` của 1.000 hình 64² trên 1920 × 1080, 200 mẫu mỗi cảnh, xen kẽ ABBA: `rects` (một lượt vẽ, mẫu so của
+P2) và `clipped` (1.000 lượt vẽ, cho P3 thấy chi phí mỗi lượt). **Chưa chạy**: số nền hai lượt sẽ ghi ở đây.
+
+```sh
+cargo test --release --locked -p macon-engine --test lifecycle rect_frame_baseline_timing -- --ignored --nocapture
+```
+
+**i1.** `gpu/image.rs` có `ImageQuad::place`, `ImageQuad::instance` và `clamp_source`; `BatchKind::Image` mang tay cầm và cách
+lấy mẫu. Bộ vẽ chưa dùng chúng, nên `gpu/image.rs` và biến thể mang `expect(dead_code)`: i2 dùng tới thì trình biên dịch đòi
+gỡ. `ImageSampling` nằm ở `graphics/texture.rs`, chưa công khai. Kẹp opacity (S5) thuộc i2.

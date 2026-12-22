@@ -14,12 +14,18 @@
 //! mục rảnh, bỏ `R`), nên người gọi chỉ kiểm khi cần: gọi `decide` với giá trị `true`, kiểm hộp của `Build { v: Some }`
 //! (giai đoạn A) hoặc của `Acquire` (B, C), và gọi lại với `false` nếu kiểm thất bại (bước khi đó là `Fallback`).
 //!
+//! Lớp có hiệu ứng (`effects = Some(ins)`, bảng D-B của `changes/WP-BLUR.md` 3.6) dùng cùng bảng với hai thay thế ở đây:
+//! không làm phẳng, và `SKD` thành `SKD_fx = S ∩ (KD ⊕ swap(ins))`. Thay thế thứ ba thuộc người gọi: target là `T`
+//! (`effect_plan::effect_target`) của hộp mà bước trả, nên `pre_ok` và `fin_ok` là kết quả kiểm trên `T`.
+//!
 //! Bộ vẽ gọi `decide` ở `gpu/draw/layer.rs` (b4). Các cột của bảng chỉ test đọc (số lần dựng, cỡ target, giai đoạn)
 //! không có người đọc ngoài test.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::damage::{PixelBox, union_opt};
+
+use super::effect_bounds::Insets;
 
 #[cfg(test)]
 mod tests;
@@ -131,6 +137,8 @@ pub(crate) struct LayerFacts {
     pub(crate) fin_ok: bool,
     /// `Some(V')` sau lần dựng lại (giai đoạn C).
     pub(crate) rebuilt: Option<PixelBox>,
+    /// Tổng lề `ins` của chuỗi hiệu dụng `E*`; `None`: `E* = ∅` (WP-BLUR 3.4).
+    pub(crate) effects: Option<Insets>,
 }
 
 /// Hình học của lớp suy từ [`LayerFacts`] (3.4): `SKD = S ∩ K ∩ D`, `V_p = E_p ∩ SKD`, `V_t = E_t ∩ SKD`, `V` = hộp bao
@@ -146,10 +154,15 @@ pub(crate) struct Geometry {
 impl LayerFacts {
     /// Hình học của lớp; người gọi dùng `v` để kiểm ngân sách trước khi dựng (3.6 (i)).
     pub(crate) fn geometry(&self) -> Geometry {
-        let skd = self
+        // `KD`; có hiệu ứng thì nới `swap(ins)`: nội dung ngoài clip còn góp vào pixel thấy (`SKD_fx`, WP-BLUR 3.4).
+        let kd = self
             .clip
-            .and_then(|k| self.shape.pixel_box().and_then(|s| k.intersect(s)))
-            .and_then(|sk| self.target.and_then(|d| sk.intersect(d)));
+            .and_then(|k| self.target.and_then(|d| k.intersect(d)));
+        let reached = match self.effects {
+            Some(insets) => kd.map(|kd| insets.swapped().grow(kd)),
+            None => kd,
+        };
+        let skd = reached.and_then(|r| self.shape.pixel_box().and_then(|s| r.intersect(s)));
         let cut = |b: Option<PixelBox>| b.and_then(|b| skd.and_then(|skd| b.intersect(skd)));
         let v_p = cut(self.bounds.proven);
         let v_t = cut(self.bounds.text_estimate);
@@ -205,6 +218,8 @@ pub(crate) struct Inputs {
     pub(crate) ink_inside: bool,
     pub(crate) pre_ok: bool,
     pub(crate) fin_ok: bool,
+    /// `E* ≠ ∅`.
+    pub(crate) effects: bool,
 }
 
 /// Dòng của bảng D-L.
@@ -261,9 +276,11 @@ pub(crate) struct RowSpec {
     pub(crate) target: TargetSize,
 }
 
-/// `F`: làm phẳng được (`o == 1`, không hiệu ứng, và không hình hoặc rect lưới).
+/// `F`: làm phẳng được (`o == 1`, `E* = ∅`, và không hình hoặc rect lưới).
 fn flat(i: &Inputs) -> bool {
-    i.opacity == OpacityClass::One && matches!(i.shape, ShapeClass::None | ShapeClass::GridRect)
+    i.opacity == OpacityClass::One
+        && !i.effects
+        && matches!(i.shape, ShapeClass::None | ShapeClass::GridRect)
 }
 
 /// `V ≠ ∅`.
@@ -410,6 +427,7 @@ pub(crate) fn decide(facts: &LayerFacts) -> Step {
         ink_inside: true,
         pre_ok: facts.pre_ok,
         fin_ok: facts.fin_ok,
+        effects: facts.effects.is_some(),
     };
     let ink = match facts.ink {
         Ink::NotBuilt => {

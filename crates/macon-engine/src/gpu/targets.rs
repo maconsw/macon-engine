@@ -311,6 +311,7 @@ impl TargetPool {
             TargetKind::Scene => "scene target",
             TargetKind::MsaaAttachment => "msaa attachment",
             TargetKind::Layer => "layer",
+            TargetKind::EffectTransient => "effect transient",
         };
         let mut usage = wgpu::TextureUsages::empty();
         for (flag, wgpu_flag) in [
@@ -339,7 +340,7 @@ impl TargetPool {
                 TargetKind::Viewport => Some(Stage::Viewport),
                 TargetKind::Scene => Some(Stage::Scene),
                 TargetKind::MsaaAttachment => Some(Stage::Attachment),
-                TargetKind::Layer => None,
+                TargetKind::Layer | TargetKind::EffectTransient => None,
             };
             if let Some(stage) = stage {
                 mips = texture_mips(stage, device);

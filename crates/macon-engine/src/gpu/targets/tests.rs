@@ -1030,6 +1030,30 @@ fn byte_sums_of_two_large_slots_saturate() {
     );
 }
 
+/// Tổng giữ sẵn không mất byte khi bão hoà: thả bớt ô thì về đúng tổng thật, `detach` đưa cả hai về 0.
+#[test]
+fn byte_totals_recover_after_saturating() {
+    let clock = Clock::new();
+    let big = TargetDesc::viewport((1 << 31, 1 << 30), FMT);
+    let mut book = new_book(IdlePolicy::ADR, None);
+    ensure(&mut book, TargetDesc::scene((30, 30), FMT));
+    frame(&mut book, clock.at(0), &[big, big, A]);
+    assert_eq!(book.bytes_transient(), u64::MAX);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    book.acquire(big, TargetKind::Viewport, &mut pins)
+        .expect("ô cùng khoá");
+    book.release_idle(&pins);
+    assert_eq!(book.bytes_transient(), 1 << 63);
+    assert_eq!(book.bytes_of(TargetOwner::Scene), 30 * 30 * 4);
+    end(&mut book, clock.at(1), pins);
+    book.detach();
+    assert_eq!(
+        (book.bytes_transient(), book.bytes_of(TargetOwner::Scene)),
+        (0, 0)
+    );
+}
+
 /// WP-MSAA 3.5: `release_idle_msaa` chỉ thả attachment nhiều mẫu rảnh (không đụng ô bị pin, texture viewport rảnh, `R`) và
 /// trả đúng số byte; `release_idle` thả nốt ô rảnh còn lại; cả hai trả byte đặt trước về sổ. `transient_bytes` đếm ô bị
 /// pin vào tổng, không vào phần rảnh; `has_idle` không tính ô đang cấp.
@@ -2478,6 +2502,22 @@ fn compare(
         .map(|s| s.desc.bytes())
         .sum();
     assert_eq!(book.bytes_of(TargetOwner::Scene), scene, "{at}: byte R");
+    // Tổng giữ sẵn (`bytes_transient`, `bytes_of`) so với phép cộng đầy đủ trên chính các ô của sổ.
+    let sum_where = |pick: fn(&Slot) -> bool| -> u64 {
+        (0..book.slot_count())
+            .filter_map(|i| book.slot(PoolSlot(i as u32)))
+            .filter(|s| pick(s))
+            .map(|s| s.desc.bytes())
+            .sum()
+    };
+    let transient = sum_where(|s| s.lifetime() == TargetLifetime::Transient);
+    let persistent = sum_where(|s| s.state == SlotState::Persistent(TargetOwner::Scene));
+    assert_eq!(book.bytes_transient(), transient, "{at}: byte tạm giữ sẵn");
+    assert_eq!(
+        book.bytes_of(TargetOwner::Scene),
+        persistent,
+        "{at}: byte bền giữ sẵn"
+    );
     assert_eq!(book.held(), model.reserved_sum(), "{at}: held");
     // Mốc hết tuổi lưu sẵn (điểm kiểm sau sự kiện) không bao giờ muộn hơn mốc thật của ô rảnh cũ nhất.
     let earliest = (0..book.slot_count())
