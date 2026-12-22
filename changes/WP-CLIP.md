@@ -93,7 +93,7 @@ pub enum ClipShape {
     RoundedRect { rect: Rect, radius: f32 },                 // mới: cạnh và góc khử răng cưa
 }
 impl ClipShape {
-    pub fn rounded_rect(rect: Rect, radius: f32) -> Self;    // NaN thành 0; kẹp [0, min(w, h) / 2]
+    pub fn rounded_rect(rect: Rect, radius: f32) -> Self;    // NaN thành 0; kẹp [0, max(min(w, h) / 2, 0)]
 }
 // ClipGroup::new giữ chữ ký; Error::InvalidClip thêm một lý do: quá MAX_ROUNDED_CLIP_DEPTH
 ```
@@ -101,7 +101,9 @@ impl ClipShape {
 - Chỉ cộng thêm: enum đã `#[non_exhaustive]`, nên mã ngoài crate đã phải có nhánh `_`. macon-ui cần xem lại các nhánh `_` đó khi
   nâng `rev`, vì hình mới sẽ rơi vào đấy.
 - Biến thể cũng `#[non_exhaustive]`, để sau này thêm bán kính riêng từng góc mà không phá API. Vì vậy phải có hàm dựng.
-- `rounded_rect` không trả lỗi. `ClipGroup::new` vẫn là chỗ duy nhất kiểm hình (hữu hạn, cạnh dương) như với `Rect`.
+- `rounded_rect` không trả lỗi và không panic với mọi đầu vào. `ClipGroup::new` vẫn là chỗ duy nhất kiểm hình (hữu hạn, cạnh
+  dương) như với `Rect`; hàm dựng giữ nguyên `rect` sai để `new` báo. Bán kính là `radius.max(0.0).min((w.min(h) * 0.5).max(0.0))`,
+  **không** dùng `f32::clamp`: nó panic khi cận trên âm (`w = -2`) hoặc NaN (`w = h = NaN`).
 - Trần 4 kiểm lúc dựng, đi xuyên `Segment`, `Clip` và `Layer`, đặt lại ở `Viewport`, đúng như `DisplayList::max_clip_depth`
   (`display_list.rs:1044`). Bộ vẽ không bao giờ gặp clip quá trần, nên không có đường lùi im lặng. `MAX_CLIP_DEPTH`
   (`display_list.rs:42`) vẫn tính cả hai loại.
@@ -307,7 +309,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | T04 | `clip_sets_split_and_merge_batches` | c1 | CPU | cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp |
 | T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | khung đầu 1 tập (ngưỡng 1.024); khung N từ 1.023 lên 1.025 mục: không xoá, damage bình thường; đầu khung N+1: xoá, vẽ toàn khung; khung N+2 trở lại bình thường. Cảnh tĩnh 1.100 tập: không khung nào sau khung đầu phải vẽ toàn khung |
 | T06 | `clipped_sources_replace_exactly_one_entry` | c2 | CPU | mọi shader, `\n` và `\r\n`; hàm khoảng cách giống `rect.wgsl` |
-| T07 | `rounded_clip_rejects_bad_shapes_and_depth` | c2 | CPU | rect NaN hoặc cạnh ≤ 0 lỗi; bán kính NaN, âm, vô cực được kẹp; tầng 4 được, tầng 5 lỗi, kể cả khi xuyên `Segment` |
+| T07 | `rounded_clip_rejects_bad_shapes_and_depth` | c2 | CPU | `rounded_rect` không panic với `w = -2`, `w = 0`, `w = h = NaN`, cạnh vô cực; sau đó `ClipGroup::new` lỗi như rect NaN hoặc cạnh ≤ 0. Bán kính NaN, âm thành 0, `+∞` thành nửa cạnh ngắn; tầng 4 được, tầng 5 lỗi, kể cả khi xuyên `Segment` |
 | T08 | `lists_without_rounded_clips_are_unchanged` | c2 | GPU | V7: A/B 0 byte lệch, bộ đếm bằng nhau, 0 pipeline có clip |
 | T09 | `rounded_clip_goldens` | c2 | GPU, `tests/clip.rs` | thẻ, danh sách cuộn, clip lồng, góc nửa cạnh; 1x, 1,25x, 1,5x, 2x; ≤ 3/255 |
 | T10 | `every_primitive_kind_is_clipped` | c2 | GPU | hình, gradient, bóng ngoài và trong, chữ, emoji, path, viewport (và ảnh nếu đã có): ngoài góc là nền, trong là nội dung |
@@ -337,6 +339,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Gộp lượt chỉ theo scissor | T04, T15 |
 | Danh tính damage chỉ theo hộp | T13 |
 | Xoá bảng mà không vẽ toàn khung | T05 |
+| `rounded_rect` dùng `f32::clamp` | T07 |
 | Một pipeline quên biến thể có clip | T10 |
 | Viewport con thừa kế clip ngoài | T10, T15 |
 | Chỉ nhân alpha, quên RGB | T09, T11 |
