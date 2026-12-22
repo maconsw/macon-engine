@@ -1394,6 +1394,11 @@
             "tests": 12
           },
           {
+            "file": "tests/text_line_breaks.rs",
+            "match": "import",
+            "tests": 6
+          },
+          {
             "file": "tests/text_rtl_golden.rs",
             "match": "import",
             "tests": 2
@@ -10390,19 +10395,19 @@
           "methods": [
             {
               "class": "production",
-              "line": 292,
+              "line": 303,
               "name": "caret_rect",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 326,
+              "line": 337,
               "name": "hit_test",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 387,
+              "line": 398,
               "name": "selection_rects",
               "vis": "pub"
             }
@@ -10500,23 +10505,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 30,
+          "line": 31,
           "methods": [
             {
               "class": "production",
-              "line": 32,
+              "line": 33,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 42,
+              "line": 43,
               "name": "with_size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 49,
+              "line": 50,
               "name": "with_color",
               "vis": "pub"
             }
@@ -10528,23 +10533,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 133,
+          "line": 134,
           "methods": [
             {
               "class": "production",
-              "line": 135,
+              "line": 136,
               "name": "glyph_report",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 140,
+              "line": 141,
               "name": "size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 145,
+              "line": 146,
               "name": "line_count",
               "vis": "pub"
             }
@@ -10556,17 +10561,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 277,
+          "line": 278,
           "methods": [
             {
               "class": "production",
-              "line": 284,
+              "line": 285,
               "name": "measure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 428,
+              "line": 429,
               "name": "layout_text",
               "vis": "pub"
             }
@@ -10628,35 +10633,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 24,
+          "line": 27,
           "methods": [
             {
               "class": "production",
-              "line": 26,
+              "line": 29,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 36,
+              "line": 39,
               "name": "with_max_width",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 43,
+              "line": 46,
               "name": "with_family",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 51,
+              "line": 54,
               "name": "wrapped",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 58,
+              "line": 61,
               "name": "family",
               "vis": "pub"
             }
@@ -10668,17 +10673,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 71,
+          "line": 74,
           "methods": [
             {
               "class": "production",
-              "line": 97,
+              "line": 100,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 108,
+              "line": 111,
               "name": "value",
               "vis": "pub"
             }
@@ -10808,11 +10813,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 82,
+          "line": 83,
           "methods": [
             {
               "class": "production",
-              "line": 83,
+              "line": 84,
               "name": "fmt",
               "vis": ""
             }
@@ -10824,7 +10829,7 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 97,
+          "line": 98,
           "methods": [],
           "path": "src/text/layout.rs",
           "trait": "std::error::Error",
@@ -10865,6 +10870,11 @@
             "file": "tests/text_layout.rs",
             "match": "name",
             "tests": 12
+          },
+          {
+            "file": "tests/text_line_breaks.rs",
+            "match": "name",
+            "tests": 6
           },
           {
             "file": "tests/text_pin.rs",
@@ -10957,7 +10967,7 @@
             "tests": 4
           }
         ],
-        "unit": 98
+        "unit": 101
       },
       "used_by": [
         "display_list",
@@ -11162,6 +11172,11 @@
             "file": "tests/text_cjk.rs",
             "match": "import",
             "tests": 5
+          },
+          {
+            "file": "tests/text_line_breaks.rs",
+            "match": "import",
+            "tests": 6
           },
           {
             "file": "tests/text_scripts.rs",
@@ -11609,7 +11624,7 @@
       ]
     }
   ],
-  "src_tests": 1370,
+  "src_tests": 1373,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
