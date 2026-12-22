@@ -214,6 +214,15 @@ pub(crate) fn surface_bytes_estimate(
         .checked_mul(u64::from(images))
 }
 
+/// Phần của [`GpuHealth`] sau khoá.
+#[derive(Default)]
+struct Loss {
+    /// Lý do mất device.
+    reason: Option<String>,
+    /// Lời báo chưa dùng ([`GpuHealth::on_lost`]).
+    notify: Option<Box<dyn FnOnce() + Send>>,
+}
+
 /// Tình trạng thiết bị GPU của bộ vẽ cửa sổ: mất device (chỉ ghi nhận, engine không tạo lại) và số lỗi
 /// không bị scope bắt (lưới an toàn bất đồng bộ; không biết thuộc khung nào). Chia sẻ qua `Arc` với các
 /// callback của wgpu (chạy ở luồng khác).
@@ -221,24 +230,44 @@ pub(crate) fn surface_bytes_estimate(
 /// Mất device có hai trường: cờ nguyên tử `is_lost` (đọc mỗi khung, một lần đọc `Acquire`, không khoá, không cấp
 /// phát) và lý do (sau `Mutex`, chỉ đọc khi cờ đã bật). Cờ bật SAU khi lý do đã ghi (`Release`), nên thấy cờ là
 /// thấy lý do.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct GpuHealth {
-    lost: std::sync::Mutex<Option<String>>,
+    lost: std::sync::Mutex<Loss>,
     is_lost: std::sync::atomic::AtomicBool,
     uncaptured: std::sync::atomic::AtomicU64,
 }
 
 impl GpuHealth {
-    /// Ghi nhận mất device; lần đầu thắng (lý do gốc).
-    pub(crate) fn record_lost(&self, message: &str) {
-        let mut lost = self
-            .lost
+    fn loss(&self) -> std::sync::MutexGuard<'_, Loss> {
+        self.lost
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        lost.get_or_insert_with(|| message.to_owned());
-        drop(lost);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Ghi nhận mất device; lần đầu thắng (lý do gốc) và chạy lời báo của `on_lost`.
+    pub(crate) fn record_lost(&self, message: &str) {
+        let mut loss = self.loss();
+        loss.reason.get_or_insert_with(|| message.to_owned());
+        let notify = loss.notify.take();
+        // Bật cờ khi còn giữ khoá: `on_lost` thấy lý do thì bên được báo cũng thấy cờ.
         self.is_lost
             .store(true, std::sync::atomic::Ordering::Release);
+        drop(loss);
+        if let Some(notify) = notify {
+            notify();
+        }
+    }
+
+    /// Đăng ký `notify`: chạy đúng một lần khi device mất, trên luồng ghi nhận nó; device đã mất thì chạy ngay. Chỉ giữ
+    /// lời báo đăng ký sau cùng.
+    pub(crate) fn on_lost(&self, notify: impl FnOnce() + Send + 'static) {
+        let mut loss = self.loss();
+        if loss.reason.is_none() {
+            loss.notify = Some(Box::new(notify));
+            return;
+        }
+        drop(loss);
+        notify();
     }
 
     /// Device đã mất chưa: một lần đọc nguyên tử, không khoá, không cấp phát (gọi được mỗi khung).
@@ -251,10 +280,7 @@ impl GpuHealth {
         if !self.is_lost() {
             return None;
         }
-        self.lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.loss().reason.clone()
     }
 
     /// Đếm một lỗi lọt ra ngoài mọi error scope và ghi ra stderr.
@@ -574,6 +600,28 @@ mod tests {
         // Cùng truy vấn với `gpu_held` đã gồm surface do Gpu cộng vào; ở đây kiểm Accounting giữ giá trị.
         assert_eq!(a.surface_bytes, 400);
         assert_eq!(a.headroom_split(400, 0), (600, 1000));
+    }
+
+    /// W-10: lời báo mất device chạy đúng một lần, kể cả khi device mất trước lúc đăng ký.
+    #[test]
+    fn losing_the_device_notifies_once_whatever_the_order() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        for lost_first in [false, true] {
+            let h = GpuHealth::default();
+            let calls = Arc::new(AtomicU32::new(0));
+            let counter = Arc::clone(&calls);
+            if lost_first {
+                h.record_lost("driver reset");
+            }
+            h.on_lost(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+            assert_eq!(calls.load(Ordering::Relaxed), u32::from(lost_first));
+            h.record_lost("driver reset");
+            h.record_lost("second");
+            assert_eq!(calls.load(Ordering::Relaxed), 1, "lost_first={lost_first}");
+        }
     }
 
     #[test]

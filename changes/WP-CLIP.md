@@ -4,7 +4,7 @@
 mép mượt, không tốn target.
 
 Trạng thái: kế hoạch; câu hỏi ở mục 9 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
-Chưa viết mã sản phẩm, chưa biên dịch thử. Mã đọc bằng Strix ở `2505922`;
+Chưa viết mã sản phẩm, chưa biên dịch thử. Mã đọc bằng Strix ở `2505922`; neo dòng theo `main` ở `61bbb0e`;
 đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
 sinh; không sửa tay. `mut_model.py` cùng thư mục kiểm rằng mô hình biết báo lỗi.
 
@@ -23,8 +23,8 @@ Nguồn: `docs/RELEASE_ALPHA_BETA.md` mục 0; ADR 0013 QĐ-7; ADR 0015; ADR 001
 | `docs/RELEASE_ALPHA_BETA.md:14` | "**E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất" | Chỉ ghi "clip", không nói loại nào |
 | SCOPE v2, mục 1 (chủ dự án duyệt có điều kiện 2026-12-12) | "E5 Graphics 2D (ảnh, path, gradient trên GPU, MSAA, clip bo góc)" | Nêu đích danh |
 | SCOPE v2, mục 3, hàng 12 | "E5-CLIP-R … P1 … quyết định API (Q2)" | Trong phạm vi, ưu tiên sau ảnh; API chưa duyệt |
-| `docs/RELEASE_NOTES.md:120`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
-| `docs/RELEASE_NOTES.md:138` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Danh sách còn thiếu cho Beta **không** có clip |
+| `docs/RELEASE_NOTES.md:123`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
+| `docs/RELEASE_NOTES.md:141` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Danh sách còn thiếu cho Beta **không** có clip |
 
 Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặc quyết định loại khỏi Beta". Q1 (mục 9) đã chốt: clip bo góc là
 điều kiện Beta. Clip theo path không nằm trong điều kiện Beta: SCOPE v2 không nêu.
@@ -173,9 +173,9 @@ Gặp nhóm `RoundedRect`:
 Gặp nhóm `Rect`: thu scissor rồi làm lại bước 3 và 4. Nhờ vậy hàng nằm giữa danh sách cuộn, có clip riêng không chạm góc, không
 trả phí shader.
 
-- `Batch` (`gpu/batch.rs:31`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:58`) chỉ gộp khi cả scissor và `clip` bằng nhau.
+- `Batch` (`gpu/batch.rs:44`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:72`) chỉ gộp khi cả scissor và `clip` bằng nhau.
 - Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:201`) và `BuiltLayer::used` (`gpu/draw.rs:446`), ngân sách
-  instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:931`). Nhờ đó khung thiếu **và** khung ngay sau nó
+  instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:949`). Nhờ đó khung thiếu **và** khung ngay sau nó
   đều vẽ toàn khung; danh tính clip không đổi nên damage một mình sẽ để ảnh góc vuông ở lại (T14).
 - Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
 - `content_bounds` (`gpu/layer_bounds.rs:41`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
@@ -208,7 +208,7 @@ trả phí shader.
   ngân sách (3.3): kích thước `số bản ghi × 256` nhân có kiểm tràn ở `u64`; kích thước đó `<= max_buffer_size`; offset của bản ghi
   cuối, `(số bản ghi − 1) × 256`, đổi được sang `u32` (`u32::try_from`). Giới hạn đầu không kéo theo giới hạn cuối:
   `max_buffer_size` là `u64`, và bản ghi thứ `2^24 + 1` có offset `2^32`.
-- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:419`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
+- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:421`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
 
 ### 3.5 Damage: chỗ dễ sai nhất
 
@@ -254,9 +254,13 @@ WP-LAYER nêu, không làm ở đây.
 
 Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md mục 2. Cỡ gồm test: S < 300 dòng, M 300–700, L > 700.
 
-- [ ] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
+- [x] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
   (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09, gồm ca xấu của 2.2 (hàng trắng trên thẻ đỏ);
   PM duyệt ảnh, và **chủ dự án xem golden này trước c2** (Q4). Xong khi T01 xanh.
+  Cảnh đã chọn: `clip_{1x,1_25x,1_5x,2x}.png`, 216 × 112 dp, 3 × 2 ô 72 × 56 dp, trang `(235, 236, 240)`. Ô 0 thẻ trắng bán
+  kính 10; ô 1 danh sách cuộn bán kính 8, một hàng có clip `Rect`; ô 2 hai clip lồng chung ba cạnh, bán kính 12; ô 3 góc nửa cạnh
+  (tròn 24 dp, viên thuốc 12 × 24 dp); ô 4 hàng trắng trên thẻ đỏ `(214, 40, 40)`, bán kính 12 (ca xấu); ô 5 cùng hai màu trên nền
+  `(24, 26, 32)`, clip bán kính 0 lệch lưới. Nguồn: `golden_scene` trong `graphics/clip_ref.rs`. Gốc A/B: `changes/WP-CLIP-baseline.md`.
 - [ ] **c1 (M), phần CPU, chưa đổi hành vi.** `ClipState`, `ClipSet`, `ClipSetId`, luật bỏ hình thừa trong `gpu/clip.rs`; `Batch.clip`;
   `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
   T02–T05, T16 và T18 xanh, A/B lệch 0 byte. Bắt đầu sau i3. c1 đổi tham số clip của mọi hàm lá, đúng loại thay đổi đã làm #199
@@ -383,7 +387,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 ### 7.4 Adapter lọt scissor ở 4 mẫu
 
 llvmpipe LLVM 15.0.7 (home1) lem một hàng trên và một cột trái của scissor ở 4 mẫu; WARP và llvmpipe LLVM 22.1.2 của CI đúng
-(`docs/RELEASE_NOTES.md:52`). Áp quy tắc `changes/WP-MSAA.md` 3.9, không nới dung sai chung:
+(`docs/RELEASE_NOTES.md:55`). Áp quy tắc `changes/WP-MSAA.md` 3.9, không nới dung sai chung:
 
 - Mỗi test GPU chạy phần 1 mẫu và đòi đúng **trước**, trên mọi adapter.
 - Phần 4 mẫu hỏi phép dò `tests/common/scissor_probe.rs`, không hỏi tên adapter. `Clean`: chạy thật. `KnownLeak`: chỉ ca mà **scissor**

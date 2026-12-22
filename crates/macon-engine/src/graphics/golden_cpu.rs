@@ -107,16 +107,29 @@ pub(crate) fn stored(name: &str) -> (u32, u32, Vec<u8>) {
 }
 
 fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+    // Ảnh màu phẳng nhỏ hơn hẳn khi không lọc, ảnh gradient thì ngược lại: giữ bản nhỏ hơn. Pixel như nhau.
+    let encode = |filter| {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::High);
+        encoder.set_filter(filter);
+        encoder
+            .write_header()
+            .expect("png header")
+            .write_image_data(rgba)
+            .expect("png data");
+        out
+    };
+    let (plain, adaptive) = (encode(png::Filter::NoFilter), encode(png::Filter::Adaptive));
+    let smaller = if plain.len() <= adaptive.len() {
+        plain
+    } else {
+        adaptive
+    };
     std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
-    let file = std::fs::File::create(path).expect("create golden");
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .expect("png header")
-        .write_image_data(rgba)
-        .expect("png data");
+    std::fs::write(path, smaller).expect("create golden");
 }
 
 /// Cho phép tối đa `outlier_permille` phần nghìn pixel lệch quá `CPU_TOLERANCE` (nhưng không quá
