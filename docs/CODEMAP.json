@@ -7794,35 +7794,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 475,
+          "line": 476,
           "methods": [
             {
               "class": "production",
-              "line": 476,
+              "line": 477,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 506,
+              "line": 507,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 517,
+              "line": 518,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 525,
+              "line": 526,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 536,
+              "line": 537,
               "name": "window_event",
               "vis": ""
             }
@@ -7863,7 +7863,7 @@
             "tests": 8
           }
         ],
-        "unit": 87
+        "unit": 88
       },
       "used_by": [],
       "visibility": "pub"
@@ -9800,7 +9800,13 @@
             },
             {
               "class": "production",
-              "line": 175,
+              "line": 149,
+              "name": "alarm_deadline",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 188,
               "name": "sync_hidden",
               "vis": "pub(crate)"
             }
@@ -11624,7 +11630,7 @@
       ]
     }
   ],
-  "src_tests": 1374,
+  "src_tests": 1375,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

@@ -144,6 +144,19 @@ impl LoopState {
         self.hidden_since?.checked_add(HIDDEN_LONG)
     }
 
+    /// Mốc chuông của luồng ngoài phải reo (Windows, lúc winit chạy vòng lặp riêng): sớm hơn giữa hẹn của app và
+    /// `hidden_wakeup`. `None` khi app đã `exit`: không còn ai lấy hẹn ra, nên mốc quá hạn sẽ làm chuông reo mãi.
+    pub(crate) fn alarm_deadline(
+        &self,
+        timer: Option<Instant>,
+        applied: MemoryPressure,
+    ) -> Option<Instant> {
+        if self.exited {
+            return None;
+        }
+        timer.into_iter().chain(self.hidden_wakeup(applied)).min()
+    }
+
     /// Đồng bộ bộ hẹn giờ "ẩn lâu" với sổ lúc `now`. Mọi callback của vòng lặp chạm tới trạng thái
     /// hiển thị (`new_events`, sự kiện che/thu nhỏ, `about_to_wait`) gọi hàm này; `about_to_wait` dùng
     /// thêm `wake_at` để quyết định ngủ tới đâu.

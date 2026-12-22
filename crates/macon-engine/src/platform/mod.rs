@@ -444,9 +444,10 @@ impl<A: App> Runner<A> {
 
     /// Đặt chuông theo hẹn gần nhất hiện tại (hẹn giờ của app, mốc "ẩn lâu").
     fn arm_alarm(&mut self) {
-        let hidden = self.loop_state.hidden_wakeup(self.memory.memory_pressure());
-        self.alarm
-            .set(earliest(self.timers.next_deadline(), hidden));
+        let next = self
+            .loop_state
+            .alarm_deadline(self.timers.next_deadline(), self.memory.memory_pressure());
+        self.alarm.set(next);
     }
 
     /// Xin một khung ngoài lượt xử lý sự kiện (hẹn giờ, `Proxy`); cửa sổ đang ẩn thì giữ lại (`LoopState::admit_redraw`).
@@ -670,6 +671,7 @@ mod tests {
 
     use super::*;
     use crate::display_list::DisplayList;
+    use crate::memory::MemoryPressure;
     use crate::resource::ResourceBudget;
     use crate::runtime::frame::FrameOutcome;
     use crate::runtime::loop_state::{HiddenSync, Outcome};
@@ -1619,6 +1621,24 @@ mod tests {
         // Ẩn mà không ai xin khung thì hiện lại không vẽ thừa.
         assert!(!state.set_occluded(true, now));
         assert!(!state.set_occluded(false, now));
+    }
+
+    /// `exit` lúc Windows đang chạy vòng lặp kéo: hẹn quá hạn không còn được lấy ra, nên đặt chuông cho nó thì chuông reo
+    /// ngay, đánh thức, đặt lại, quay bận CPU tới khi thả chuột.
+    #[test]
+    fn no_alarm_after_the_app_has_exited() {
+        let overdue = Instant::now();
+        let mut state = LoopState::default();
+        state.set_minimized(true, overdue);
+        let level = MemoryPressure::Normal;
+        assert_eq!(state.alarm_deadline(Some(overdue), level), Some(overdue));
+        state.apply(&commands(|c| c.exit = true), true, false);
+        assert_eq!(
+            state.alarm_deadline(Some(overdue), level),
+            None,
+            "hẹn của app"
+        );
+        assert_eq!(state.alarm_deadline(None, level), None, "mốc ẩn lâu");
     }
 
     /// Vẽ (clear + draw) ở MỌI sự kiện, kể cả chuột/phím.
