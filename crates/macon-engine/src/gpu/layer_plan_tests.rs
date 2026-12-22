@@ -435,6 +435,7 @@ impl Driver {
             pre_ok: true,
             fin_ok: true,
             rebuilt: None,
+            effects: None,
         };
         // Clip của nội dung lớp: clip tổ tiên ∩ hộp hình (scissor của làm phẳng, lùi, và `K` của lớp con).
         let inner = shape.pixel_box().and_then(|s| clip.intersect(s));
@@ -1331,6 +1332,7 @@ fn content_bounds_cost_report() {
             pre_ok: true,
             fin_ok: true,
             rebuilt: None,
+            effects: None,
         };
         let Step::Build { v: Some(v) } = decide(&facts) else {
             panic!("lớp S20 phải dựng");
