@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Kiểm rằng model.py biết báo lỗi: mỗi đột biến phải sinh đúng thông báo dự kiến, bản không đột biến phải im lặng.
-Chỉ thư viện chuẩn, Python 3.8 trở lên; không sửa tệp nào trong repo. Các ca độc lập nên chạy bằng nhiều tiến trình.
+Chỉ thư viện chuẩn, Python 3.8 trở lên; không sửa tệp nào trong repo. Mỗi ca là một tiến trình riêng có hạn giờ: quá hạn
+thì tiến trình bị giết và ca đó tính là LỖI, kể cả khi đột biến làm mô hình lặp vô hạn.
 
-  mut_model.py        thoát 1 nếu có đột biến sống hoặc bản gốc báo lỗi
+  mut_model.py            thoát 1 nếu có đột biến sống, ca quá hạn, hoặc bản gốc báo lỗi
+  mut_model.py --job N    chạy một ca (dùng nội bộ)
 """
 
 import ast
@@ -14,12 +16,14 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODEL = HERE / "model.py"
 SEED = 20261222
+JOB_SECONDS, INNER_SECONDS = 300, 240  # hạn trong ngắn hơn, để tiến trình cháu không sống sót khi ca bị giết
 
 ROUND_BOX = (
     "(math.floor(shape[0]), math.floor(shape[1]), math.ceil(shape[2]), math.ceil(shape[3]))",
@@ -177,32 +181,67 @@ def run_optimized(_):
         model.write_bytes(source.encode("utf-8"))
         before = clean.PLAN.read_bytes()
         plan.write_bytes(before)
-        done = subprocess.run([sys.executable, "-O", str(model), "--write"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        command = [sys.executable, "-O", str(model), "--write"]
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=INNER_SECONDS)
         out = done.stdout.decode("utf-8")
         if done.returncode != 1 or plan.read_bytes() != before or "mặt nạ khác 0 ngoài hộp ngoài" not in out:
             return f"python -O: thoát {done.returncode}, ghi {plan.read_bytes() != before}: {out[-300:]}"
     return None
 
 
-def main():
+def run_hang(_):
+    """Ca giả lặp quá lâu, để kiểm chính cơ chế hạn giờ."""
+    time.sleep(60)
+
+
+# Ca dài nhất vào trước để các tiến trình kết thúc gần nhau.
+JOBS = [(run_optimized, 0), (run_anchors, 0), (run_main, 0)]
+JOBS += [(run_mutant, i) for i in sorted(range(len(MUTANTS)), key=lambda i: MUTANTS[i][1] != "damage")]
+JOBS += [(run_clean, call) for call in CALLS]
+REAL = len(JOBS)
+JOBS.append((run_hang, 0))
+
+
+def launch(index, seconds=JOB_SECONDS):
+    """Chạy một ca trong tiến trình riêng. `subprocess.run` giết tiến trình khi quá hạn."""
+    job, argument = JOBS[index]
+    name = f"{job.__name__}({MUTANTS[argument][0] if job is run_mutant else argument})"
+    command = [sys.executable, "-B", str(Path(__file__).resolve()), "--job", str(index)]
+    try:
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return f"{name}: quá hạn {seconds} s, đã giết"
+    if done.returncode == 0:
+        return None
+    return f"{name}: " + (done.stdout or done.stderr[-600:]).decode("utf-8", "replace").strip()
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "--job":
+        job, argument = JOBS[int(argv[1])]
+        problem = job(argument)
+        if problem:
+            print(problem)
+        return 1 if problem else 0
+    if argv:
+        print("dùng: mut_model.py [--job N]")
+        return 2
     problems = []
     for path in (MODEL, Path(__file__)):
         if any(isinstance(node, ast.Assert) for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))):
             problems.append(f"{path.name} dùng assert")
-    # Ca dài nhất vào trước để các tiến trình kết thúc gần nhau.
-    jobs = [(run_optimized, 0), (run_anchors, 0), (run_main, 0)]
-    jobs += [(run_mutant, i) for i in sorted(range(len(MUTANTS)), key=lambda i: MUTANTS[i][1] != "damage")]
-    jobs += [(run_clean, call) for call in CALLS]
-    with concurrent.futures.ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
-        futures = [pool.submit(job, argument) for job, argument in jobs]
-        problems += [f.result() for f in futures]
+    hung = launch(REAL, 2)
+    if not hung or "quá hạn" not in hung:
+        problems.append(f"ca treo không bị giết đúng hạn: {hung}")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        problems += pool.map(launch, range(REAL))
     problems = [p for p in problems if p]
     for problem in problems:
         print(f"LỖI: {problem}")
-    print(f"mut_model: {len(MUTANTS)} đột biến mô hình, {len(jobs) - len(MUTANTS)} ca khác: " + ("LỖI" if problems else "OK"))
+    print(f"mut_model: {len(MUTANTS)} đột biến mô hình, {REAL - len(MUTANTS)} ca khác, 1 ca treo: " + ("LỖI" if problems else "OK"))
     return 1 if problems else 0
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

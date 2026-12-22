@@ -249,6 +249,8 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
   hoặc 1. Ngoài dải đó cả hai cách ghép đều đúng nên không tính vào trung bình.
 - `model.py` kiểm **vị trí** khai báo của các neo mã trong văn bản, không xác minh chữ ký hay hành vi. Neo tới tệp `.md` được in ra
   là không kiểm.
+- `mut_model.py` chạy mỗi ca trong một tiến trình có hạn 300 s; quá hạn thì giết tiến trình và tính là lỗi. Một ca treo giả kiểm chính
+  cơ chế này ở mỗi lượt chạy.
 - Cần Python 3.8 trở lên. Có bất kỳ lỗi nào thì `--write` thoát 1 và không ghi.
 - Mô hình không có GPU, chữ, hay thứ tự lượt vẽ.
 
