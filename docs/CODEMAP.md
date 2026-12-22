@@ -375,7 +375,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:175`): `new` L176, `ensure_pipelines` L232, `color_atlas_bytes` L261, `color_bind_group` L269, `glyphs_dropped` L273, `glyphs_unsupported` L277, `texts_skipped` L281, `uploaded_bytes` L286, `set_counters` L290, `cache_entries` L296, `reset_if_overflowed` L301, `distrust` L324, `overflowed` L331, `fill_atlas` L338 (test-only), `queue_text` L350
   - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `device_lost` L131, `lost_message` L136, `simulate_device_lost` L142 (test-only), `health` L148 (test-only), `create` L198, `reclaim` L245, `update` L298, `destroy` L350, `info` L374, `publish` L383, `gpu_idle` L404, `upload_pending` L419 (test-only), `idle_count` L425 (test-only), `gpu_texture` L431 (test-only), `status` L437 (test-only), `revision` L446 (test-only), `len` L452 (test-only), `ledger` L458 (test-only), `metadata_len` L465 (test-only)
-  - `GpuTimer` (`src/gpu/timer.rs:70`): `new` L73, `reserve` L96, `distrust` L110, `next_pass` L117, `writes` L125, `rewind` L134, `resolve` L140, `collect` L162, `take_total_ns` L199
+  - `GpuTimer` (`src/gpu/timer.rs:70`): `new` L73, `reserve` L96, `distrust` L112, `next_pass` L119, `writes` L127, `rewind` L136, `resolve` L142, `collect` L164, `take_total_ns` L201
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L182, `draw` L232, `resolve` L264
 - `impl Trait for Type`:
   - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:257`): `fits`, `admit`
@@ -540,7 +540,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:130`): `new` L142, `with_prefer_software` L153, `with_profile_level` L171, `with_retained_target` L198, `with_msaa` L215
   - `Image` (`src/offscreen.rs:234`): `pixel` L236, `max_channel_diff` L251, `write_png` L263
-  - `OffscreenRenderer` (`src/offscreen.rs:282`): `new` L286, `set_profile_level` L360, `last_frame_stats` L367, `resource_stats` L372, `set_gpu_timing` L379, `take_gpu_time_ns` L390, `adapter_name` L395, `render` L410, `set_budget` L642, `create_texture` L680, `update_texture` L696, `destroy_texture` L709, `texture_info` L716, `max_texture_dimension` L721
+  - `OffscreenRenderer` (`src/offscreen.rs:282`): `new` L286, `set_profile_level` L360, `last_frame_stats` L367, `resource_stats` L372, `set_gpu_timing` L379, `take_gpu_time_ns` L390, `adapter_name` L395, `render` L418, `set_budget` L651, `create_texture` L689, `update_texture` L705, `destroy_texture` L718, `texture_info` L725, `max_texture_dimension` L730
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:85`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:92`): `deref_mut`

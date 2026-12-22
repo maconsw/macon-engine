@@ -5141,43 +5141,43 @@
             },
             {
               "class": "production",
-              "line": 110,
+              "line": 112,
               "name": "distrust",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 117,
+              "line": 119,
               "name": "next_pass",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 125,
+              "line": 127,
               "name": "writes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 134,
+              "line": 136,
               "name": "rewind",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 140,
+              "line": 142,
               "name": "resolve",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 162,
+              "line": 164,
               "name": "collect",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 199,
+              "line": 201,
               "name": "take_total_ns",
               "vis": "pub(crate)"
             }
@@ -7323,43 +7323,43 @@
             },
             {
               "class": "production",
-              "line": 410,
+              "line": 418,
               "name": "render",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 642,
+              "line": 651,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 680,
+              "line": 689,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 696,
+              "line": 705,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 709,
+              "line": 718,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 716,
+              "line": 725,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 721,
+              "line": 730,
               "name": "max_texture_dimension",
               "vis": "pub"
             }

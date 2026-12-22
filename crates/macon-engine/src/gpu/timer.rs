@@ -106,7 +106,9 @@ impl GpuTimer {
         self.pending = 0;
     }
 
-    /// Lượt vẽ gặp lỗi GPU (issue #202): set có thể hỏng. Khung sau tạo lại nó (`reserve`).
+    /// Lượt vẽ gặp lỗi GPU (issue #202): set có thể hỏng nên không được dùng nữa. Chỉ VÔ HIỆU HOÁ: query set và hai buffer
+    /// cũ còn được giữ tới khi `reserve` của khung sau thay chúng (hay timer bị huỷ). Không thả ngay vì chúng nhỏ (tối đa
+    /// `MAX_LEGACY_PASSES` cặp, 32 KiB mỗi buffer), không tính vào `gpu_bytes_held`, và chỉ có ở benchmark.
     pub(crate) fn distrust(&mut self) {
         self.capacity = 0;
         self.used = 0;

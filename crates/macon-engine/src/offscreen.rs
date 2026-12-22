@@ -401,12 +401,20 @@ impl OffscreenRenderer {
     ///
     /// Mất thiết bị GPU (driver reset, device bị huỷ) đã được ghi nhận (callback mất device của wgpu đã chạy) trước
     /// lần kiểm ở đầu lần gọi ⇒ `Error::Device` nêu "thiết bị GPU đã mất", ở lần gọi này và mọi lần sau, kiểm TRƯỚC
-    /// mọi việc chạm GPU: không vẽ, không panic, lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Mất
-    /// giữa lần vẽ và đã được ghi nhận trước khi `render` trả về cũng là `Error::Device` đó. Bộ vẽ không tạo lại device:
-    /// tạo `OffscreenRenderer` mới.
+    /// mọi việc chạm GPU: không vẽ, không panic, lần thử `Failed`, `R` (nếu bật) bị bỏ và trả sổ. Bộ vẽ không tạo lại
+    /// device: tạo `OffscreenRenderer` mới.
     ///
-    /// GPU hết bộ nhớ trong lần vẽ (ngân sách không biết VRAM thật) ⇒ `Error::Budget`; lỗi validation ⇒ `Error::Device`.
-    /// Lần vẽ mà wgpu báo lỗi thì không trả ảnh; bộ vẽ bỏ các tài nguyên có thể đã hỏng và lần gọi sau tạo lại chúng.
+    /// Lỗi GPU giữa lần vẽ được kiểm MỘT lần, sau khi vẽ và đọc byte về, trước khi dựng ảnh. Có lỗi thì không trả ảnh, và
+    /// lỗi trả về là lỗi đầu tiên có trong thứ tự:
+    ///
+    /// 1. GPU hết bộ nhớ (ngân sách không biết VRAM thật) ⇒ `Error::Budget`, kể cả khi device cũng đã mất: khi đó lần gọi
+    ///    sau trả `Error::Device`;
+    /// 2. mất device đã được ghi nhận tới lần kiểm này ⇒ `Error::Device` nêu "thiết bị GPU đã mất";
+    /// 3. lỗi validation ⇒ `Error::Device`.
+    ///
+    /// Mất device được ghi nhận SAU lần kiểm này (lúc `render` đang dựng ảnh) không đổi kết quả của lần gọi: ảnh đã đọc
+    /// xong vẫn được trả, lần gọi sau trả `Error::Device`. Sau lỗi, bộ vẽ không dùng lại các tài nguyên có thể đã hỏng; nếu
+    /// device còn thì lần gọi sau tạo lại chúng.
     pub fn render(
         &mut self,
         list: &DisplayList,
@@ -514,7 +522,8 @@ impl OffscreenRenderer {
             || FORCE_SCOPE_ERROR.with(|f| f.replace(false));
         #[cfg(not(test))]
         let scope_error = out_of_memory.is_some() || validation.is_some();
-        // Mất device giữa lượt không vào scope nào của wgpu, chỉ vào callback: hỏi lại.
+        // Mất device giữa lượt không vào scope nào của wgpu, chỉ vào callback: hỏi lại. Đây là lần kiểm CUỐI: mất device
+        // ghi nhận sau dòng này thuộc lần thử kế (tài liệu của `render`).
         let device = self.gpu.check_device();
         let failed = scope_error || device.is_err();
         // Lỗi GPU trong lần thử ghi `R` ⇒ `R` Cũ (QĐ-9.1); khung sau gieo lại hoặc vẽ thẳng. Lần thử không
