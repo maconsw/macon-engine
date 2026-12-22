@@ -29,7 +29,7 @@ fn wait_gpu(device: &wgpu::Device) {
         .unwrap_or_else(|e| panic!("the GPU did not finish within {GPU_WAIT:?}: {e}"));
 }
 
-fn renderer() -> Option<OffscreenRenderer> {
+pub(super) fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
         Ok(renderer) => Some(renderer),
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
@@ -40,7 +40,7 @@ fn renderer() -> Option<OffscreenRenderer> {
     }
 }
 
-fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
+pub(super) fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
     DecodedImage::from_rgba8(width, height, texel.repeat((width * height) as usize)).expect("image")
 }
 
@@ -78,7 +78,7 @@ fn reports(r: &mut OffscreenRenderer) -> Vec<StatusChange> {
 }
 
 /// Một lần vẽ nhỏ: phân giải kết quả GPU của thao tác texture, rồi GPU rảnh (byte đã huỷ về sổ).
-fn frame(r: &mut OffscreenRenderer) {
+pub(super) fn frame(r: &mut OffscreenRenderer) {
     r.render(
         &DisplayList::new(),
         Size::new(4.0, 4.0),
@@ -93,7 +93,7 @@ fn status(r: &OffscreenRenderer, texture: TextureHandle) -> TextureStatus {
     r.texture_info(texture).expect("live").status
 }
 
-fn held(r: &OffscreenRenderer) -> u64 {
+pub(super) fn held(r: &OffscreenRenderer) -> u64 {
     r.resource_stats().gpu_bytes_held
 }
 
@@ -506,6 +506,7 @@ fn offscreen_texture_device_loss_contract() {
         Err(Error::DeviceLost(_))
     ));
     assert!(matches!(r.texture_info(ready), Err(Error::DeviceLost(_))));
+    assert!(matches!(r.texture_status(ready), Err(Error::DeviceLost(_))));
     r.destroy_texture(ready).expect("destroy after device loss");
     r.destroy_texture(pending)
         .expect("destroy a pending texture");

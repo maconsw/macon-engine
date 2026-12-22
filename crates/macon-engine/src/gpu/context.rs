@@ -781,10 +781,7 @@ impl Gpu {
 
     /// Tạo texture của ứng dụng (xem `TextureStore::create`). Người gọi giữ khoá GPU.
     pub(crate) fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
-        let gpu = u64::from(image.width())
-            .saturating_mul(u64::from(image.height()))
-            .saturating_mul(4);
-        self.with_texture_budget(gpu, |textures, core, budget| {
+        self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create(&core.device, &core.queue, budget, image)
         })
     }
@@ -799,6 +796,30 @@ impl Gpu {
         // Cập nhật không cấp GPU mới (chỉ CPU tạm, `R` không giúp được).
         self.with_texture_budget(0, |textures, core, budget| {
             textures.update(&core.device, &core.queue, budget, texture, origin, image)
+        })
+    }
+
+    /// Bản blocking của [`Gpu::create_texture`] (xem `TextureStore::create_blocking`). Người gọi giữ khoá GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn create_texture_blocking(
+        &mut self,
+        image: &DecodedImage,
+    ) -> Result<TextureHandle, Error> {
+        self.with_texture_budget(image_bytes(image), |textures, core, budget| {
+            textures.create_blocking(&core.device, &core.queue, budget, image)
+        })
+    }
+
+    /// Bản blocking của [`Gpu::update_texture`] (xem `TextureStore::update_blocking`). Người gọi giữ khoá GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn update_texture_blocking(
+        &mut self,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+    ) -> Result<(), Error> {
+        self.with_texture_budget(0, |textures, core, budget| {
+            textures.update_blocking(&core.device, &core.queue, budget, texture, origin, image)
         })
     }
 
@@ -1120,6 +1141,13 @@ impl Gpu {
             direct_no_budget_frames: counters.direct_no_budget,
         }
     }
+}
+
+/// Byte GPU của texture sẽ tạo từ `image`.
+fn image_bytes(image: &DecodedImage) -> u64 {
+    u64::from(image.width())
+        .saturating_mul(u64::from(image.height()))
+        .saturating_mul(4)
 }
 
 #[cfg(test)]

@@ -93,7 +93,7 @@ impl TextureHandle {
 ///
 /// Lời gọi tạo/cập nhật kiểm phần CPU (kích thước, ngân sách, tay cầm), rồi làm việc GPU đồng bộ và
 /// lấy kết quả error scope của chính nó; trạng thái công khai chỉ đổi khi bộ vẽ công bố kết quả đó
-/// (offscreen: ở lần `render` kế tiếp).
+/// (offscreen: ở lần `render` hoặc `flush_resources` kế tiếp; bản `*_blocking` công bố ngay trong lời gọi).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextureStatus {
@@ -286,6 +286,24 @@ impl<T> ByTexture<T> {
             .into_iter()
             .map(|(_, item)| item)
             .collect()
+    }
+
+    /// Lấy ra mọi phần tử của `texture`, mà người gọi biết là có đúng `count` phần tử, theo thứ tự ghi; khác
+    /// [`remove`](Self::remove), `texture` còn ghi tiếp được. Duyệt từ cuối danh sách tới phần tử cũ nhất của nó.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(crate) fn take_of(&mut self, texture: TextureHandle, count: usize) -> Vec<T>
+    where
+        T: Copy,
+    {
+        if count == 0 {
+            return Vec::new();
+        }
+        let of_texture = self.items.iter().rev().filter(|(t, _)| *t == texture);
+        let mut taken: Vec<T> = of_texture.take(count).map(|(_, item)| *item).collect();
+        taken.reverse();
+        self.floors.insert(texture, self.items.len());
+        self.drop_items(count);
+        taken
     }
 
     /// Số phần tử sống.
@@ -1218,6 +1236,12 @@ impl<G> Textures<G> {
             bytes: entry.bytes,
             status: entry.status(),
         })
+    }
+
+    /// Số thao tác của `texture` còn chờ kết quả GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pending_ops(&self, texture: TextureHandle) -> Result<usize, Error> {
+        self.table.get(texture.0).map(|e| e.outstanding.len())
     }
 
     /// Trạng thái của `texture`.
