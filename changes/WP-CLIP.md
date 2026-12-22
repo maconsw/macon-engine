@@ -114,29 +114,45 @@ impl ClipShape {
 | **V2** | Cạnh thẳng **không** làm tròn về lưới, khác `ClipShape::Rect`. Bán kính 0 trên lưới pixel vật lý cho đúng ảnh và đúng số byte của `Rect` cùng vùng (3.3 bước 1); ngoài lưới thì cạnh mượt |
 | **V3** | Đầu ra premultiplied nhân cả RGBA với `M`. Đúng cho mọi loại lệnh vì mọi pipeline dùng cùng blend |
 | **V4** | Clip bo góc lồng nhau: lấy `M` **nhỏ nhất**, không nhân. Giao với clip chữ nhật vẫn là scissor |
-| **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`). Với `d` chính xác, mọi pixel ngoài hộp có `M = 0`. Với `f32` của shader, `M` ngoài hộp có thể dương nhưng nhỏ hơn 1/64; scissor bỏ các pixel đó, nên kết quả vẫn là 0 như phép tính chính xác |
+| **V5** | Scissor của clip bo góc là hộp ngoài (`floor`/`ceil`, bảng "Số học" ở 3.3). Với `d` tính bằng `f64`, mọi pixel ngoài hộp có `M = 0`. Với `f32` của shader, `M` ngoài hộp có thể dương nhưng nhỏ hơn 1/64; scissor bỏ các pixel đó, nên kết quả vẫn là 0 như khi tính bằng `f64` |
 | **V6** | Ở 4 mẫu, `M` tính một lần tại tâm pixel và áp cho mọi mẫu. Ngoài sai lệch vốn có của path, 1 và 4 mẫu cho cùng mép clip |
 | **V7** | List không có clip bo góc: cùng byte ảnh, cùng số pipeline, buffer, lượt vẽ như trước |
-| **V8** | Hình có toạ độ pixel vượt 2^15 (miền số của bóng, WP-SHADOW): chỉ cắt theo hộp ngoài, góc vuông. Có tài liệu, không đếm |
+| **V8** | Hình có một trong `\|x\|, \|y\|, w, h, \|x + w\|, \|y + h\|` vượt 2^15 px (miền số của bóng, WP-SHADOW): chỉ cắt theo hộp ngoài, góc vuông, không có bản ghi. Đúng 2^15 vẫn trong miền. Có tài liệu, không đếm |
 
 Vì sao V4 lấy nhỏ nhất: hai clip trùng hoặc chung cạnh là ca thường gặp (danh sách bo góc nằm khít trong thẻ bo góc). Phép nhân làm
 mép mỏng đi mỗi lần lồng. Ở hai clip đặt bất kỳ, tích tốt hơn một chút ở trung bình và tốt hơn rõ ở sai số lớn nhất (mục 6).
 
-Ví dụ của V5: hình `(-16383,9990234375; 0; 1; 10)`, bán kính 0, pixel có tâm `(1,5; 5,5)` nằm ngoài hộp nhưng `f32` cho
-`M = 2^-10`. Phép làm tròn lấy theo mô hình (làm tròn sau từng phép tính); GPU có thể gộp phép tính nên số cụ thể có thể khác.
+Ví dụ của V5: hình `x = -5268,18994140625`, `w = 8191,18994140625`, `y = 0`, `h = 10`, bán kính 0. Cạnh phải đúng bằng 2923, nên
+pixel có tâm `(2923,5; 5,5)` nằm ngoài hộp, nhưng `x + w/2` bị làm tròn và `f32` cho `M = 2^-12`. Phép làm tròn lấy theo mô hình
+(sau từng phép tính); GPU có thể gộp phép tính nên số cụ thể có thể khác.
 
 ### 3.3 Từ list tới lượt vẽ (CPU)
 
 Tham số `clip: PixelRect` của `Gpu::add_list` và các hàm con đổi thành `ClipState { scissor: PixelRect, set: ClipSetId }`.
 
+**Số học.** Một hình clip ở pixel là đúng năm số `f32` `x, y, w, h, r`: tích `dp · scale` làm tròn một lần, như `rect_instance_filled`
+(`gpu/instance.rs:37`), tràn thì kẹp về số hữu hạn lớn nhất. Một hàm `clip_px` trong `gpu/clip.rs` tính năm số này. Scissor, luật
+trên lưới, V8, luật bỏ hình thừa, danh tính damage, `content_bounds` và bản ghi cho shader đều đọc chúng, không chỗ nào tính lại từ dp.
+Mục này là nơi duy nhất định nghĩa số học; các mục khác chỉ dẫn về đây.
+
+| Phép | Kiểu số | Ghi chú |
+|---|---|---|
+| Cạnh phải, cạnh dưới | `f64(x) + f64(w)`, `f64(y) + f64(h)` | Không cộng bằng `f32`: `10 + 1,0000001192092896` tròn thành 11, hộp thiếu một cột |
+| Hộp ngoài | `floor` gốc, `ceil` cạnh phải/dưới, ở `f64`; đổi `as i64` (bão hoà) | |
+| Luật trên lưới (bước 1) | so chính xác trên bốn `f32` `x, y, w, h` và `r == 0` | Không xét cạnh đã cộng, không có dung sai |
+| Miền V8 | `f64`, `<= 2^15` | `32767 + 1,001` vượt miền, dù cộng bằng `f32` cho đúng 32768 |
+| Bỏ hình thừa (bước 3) | `f64`, nới 1/64 px | |
+| Trừ gốc target lớp (mục 4) | `f32`, sau khi mọi quyết định ở trên đã xong | Sai số đo được ở mục 6, dưới phần nới |
+| Mặt nạ `M` | `f32` trong shader, từ `x, y, w, h, r` | Cùng thứ tự phép tính với `rect.wgsl` |
+| Danh tính damage, so với bản ghi cuối | bit của năm số `f32` | `-0` khác `0` chỉ gây vẽ thừa |
+
 Gặp nhóm `RoundedRect`:
 
-1. `scissor' = scissor ∩ hộp ngoài`. Rỗng thì bỏ cả nhóm, như clip chữ nhật hôm nay. **Hình trên lưới:** bán kính (sau khi kẹp)
-   bằng 0 và `x·scale`, `y·scale`, `rộng·scale`, `cao·scale` (`f32`) đều là số nguyên thì hình là đúng một scissor: không thêm vào
-   tập, đi thẳng tới bước 3. So bằng chính xác, không có dung sai. Xét trên bề rộng và cao, không xét trên cạnh phải và dưới đã
-   cộng, để hộp trùng với `PixelRect::from_clip` kể cả khi phép cộng `f32` làm tròn. Nhóm vẫn tính vào
-   `MAX_ROUNDED_CLIP_DEPTH`, vì lúc dựng chưa biết scale.
-2. Tập hình = các hình của clip cha cộng hình này (trừ hình trên lưới), ở pixel vật lý.
+1. `scissor' = scissor ∩ hộp ngoài`. Rỗng thì bỏ cả nhóm, như clip chữ nhật hôm nay. **Hình trên lưới:** `r = 0` và
+   `x, y, w, h` đều là số nguyên thì hình là đúng một scissor, hộp ngoài trùng với `PixelRect::from_clip`: không thêm vào tập, đi
+   thẳng tới bước 3. **Hình ngoài miền V8** cũng vậy, nhưng góc thành vuông. Nhóm vẫn tính vào `MAX_ROUNDED_CLIP_DEPTH`, vì lúc
+   dựng chưa biết scale.
+2. Tập hình = các hình của clip cha cộng hình này (trừ hai loại vừa nêu).
 3. **Bỏ hình thừa:** hình bị bỏ khi tâm bốn pixel góc của `scissor'` đều sâu hơn mép ít nhất `0,5 + 1/64` px. Đủ, vì tập điểm sâu ít
    nhất 0,5 px của một hình bo góc là tập lồi; 1/64 bù sai số `f32` của shader. Riêng luật này không bỏ được hình trên lưới khi
    scissor trùng hình (tâm pixel góc sâu đúng 0,5), nên bước 1 phải xét trước.
@@ -150,11 +166,11 @@ trả phí shader.
 - Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:201`), ngân sách instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó
   chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:931`).
 - Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
-- `content_bounds` (`gpu/layer_bounds.rs:41`) dùng hộp ngoài, nên biên lớp vẫn bảo thủ.
+- `content_bounds` (`gpu/layer_bounds.rs:41`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
 
 ### 3.4 Shader và pipeline (GPU)
 
-- `gpu/clip.wgsl` mới: `@group(1) @binding(0) var<uniform>` gồm `rects: array<vec4<f32>, 4>`, `radii: vec4<f32>`,
+- `gpu/clip.wgsl` mới: `@group(1) @binding(0) var<uniform>` gồm `rects: array<vec4<f32>, 4>` (`x, y, w, h`), `radii: vec4<f32>`,
   `count: vec4<u32>` (96 B, bước 256 B, dynamic offset), hàm `rounded_clip_mask(p)` và entry `fs_clipped`.
 - Mỗi pipeline của `encode_pass` (`gpu/draw.rs:1262`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
   Pipeline và WGSL hiện có **không đổi một byte**: đó là lý do V7 đúng theo cách dựng.
@@ -171,8 +187,8 @@ Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của 
 
 - `Clip` thành `{ box: [u32; 4], shape: u32 }`. Ba chỗ so (`DamageTracker::enter` (`damage.rs:484`),
   `DamageTracker::reuse_in_place` (`damage.rs:558`), `Diff::pair` (`damage.rs:1102`)) đều đi qua phép so này.
-- `shape` là số do `ClipInterner` của `DamageTracker` cấp cho **giá trị** tập hình sau khi bỏ hình thừa, so đủ bit (không kết luận
-  theo hash). 0 là không clip.
+- `shape` là số do `ClipInterner` của `DamageTracker` cấp cho **giá trị** tập hình sau khi bỏ hình thừa, so đủ bit của các số `f32` ở
+  3.3 (không kết luận theo hash). 0 là không clip.
 - Số sống qua khung, vì nhánh dùng lại giữ `Child` của khung cũ.
 - **Ngưỡng của bảng chỉ xét ở đầu khung**, không phải giới hạn cứng. Đầu khung mà bảng có từ `ngưỡng` mục trở lên thì xoá bảng, bỏ
   bản ghi khung trước và vẽ toàn khung. Trong khung, bảng được vượt ngưỡng: xoá giữa khung sẽ cho hai tập khác nhau cùng một số.
@@ -189,7 +205,7 @@ Clip theo path, bán kính riêng từng góc, clip dưới phép xoay, `corner_
 
 | Việc khác | Đụng ở đâu | Đề xuất |
 |---|---|---|
-| WP-LAYER b4 (#199, mở) | `add_list`, `LayerBuild`, `layer_bounds` | Merge #199 **trước** c1. Sau đó: tập hình trừ gốc của target lớp; lớp có target bắt đầu với `NONE` và quad ghép mang clip ngoài; lớp làm phẳng hoặc lùi giữ clip của cha |
+| WP-LAYER b4 (#199, mở) | `add_list`, `LayerBuild`, `layer_bounds` | Merge #199 **trước** c1. Sau đó: tập hình trừ gốc của target lớp (3.3, "Số học"); lớp có target bắt đầu với `NONE` và quad ghép mang clip ngoài; lớp làm phẳng hoặc lùi giữ clip của cha |
 | WP-IMG i1, i2 | `add_list`, `BatchKind`, pipeline mới | Ảnh trước (SCOPE v2: P0 so với P1). c2 khi đó phủ thêm pipeline ảnh. Nếu đảo lại, i2 nhận việc này |
 | WP-LAYER b5 | Mặt nạ hình | Có thể dùng lại pipeline ghép có clip của c2. Chủ của b5 quyết |
 | WP-PATH-PERF2 | `gpu/path.rs`, pipeline path | Cùng làn `gpu/draw.rs`: không làm song song |
@@ -204,7 +220,7 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
 - [ ] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
   (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09; PM duyệt ảnh. Xong khi T01 xanh.
 - [ ] **c1 (M), phần CPU, chưa đổi hành vi.** `ClipState`, `ClipSet`, `ClipSetId`, luật bỏ hình thừa trong `gpu/clip.rs`; `Batch.clip`;
-  `ClipInterner` và `Clip` mới trong `damage.rs`. Chưa có hình nào tạo ra tập khác rỗng. Xong khi T02–T05 xanh, A/B lệch 0 byte.
+  `ClipInterner` và `Clip` mới trong `damage.rs`. Chưa có hình nào tạo ra tập khác rỗng. Xong khi T02–T05 và T16 xanh, A/B lệch 0 byte.
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
   API ở 3.1; sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
   PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md`, CODEMAP. Xong khi T06–T14 xanh.
@@ -219,19 +235,20 @@ Dừng sau c0 hoặc c1 không để lại API hay hành vi mới.
 <!-- gen:model -->
 ```text
 hộp ngoài, hình nhỏ: 4000 hình; ngoài hộp: f64 0 pixel khác 0, f32 lớn nhất 0.0000000
-hộp ngoài, hình tới 2^15 px: 20000 hình; ngoài hộp: f64 0 pixel khác 0, f32 4591 pixel khác 0, lớn nhất 0.0020
-hộp ngoài, ca biên cố định: 2 ca, f64 cho 0, f32 cho 0.0009765625
+hộp ngoài, hình tới 2^15 px: 20000 hình; ngoài hộp: f64 0 pixel khác 0, f32 3709 pixel khác 0, lớn nhất 0.0010
+hộp ngoài, ca biên cố định: 4 ca, f64 cho 0, f32 cho 0.0009765625 hoặc 0.0002441406
+số học: 24 ca cố định đúng hộp và số bản ghi; 4000 hình quanh lưới, 2004 trên lưới, đều có hộp bằng hộp của `Rect`
 bỏ clip thừa: 1555/4000 ca được bỏ, 0 ca bỏ nhầm (mặt nạ tính bằng f32)
-hình tới 2^15 px: 2887/20000 ca được bỏ, 0 pixel bỏ nhầm; sai số f32 của mặt nạ tối đa 0.0014 (phần nới 0.0156)
+hình tới 2^15 px: 2838/20000 ca được bỏ, 0 pixel bỏ nhầm; sai số f32 của mặt nạ tối đa 0.0014, sau khi trừ gốc lớp 0.0041 (phần nới 0.0156)
 bán kính 0 trên lưới: 2001 hình, 0 pixel khác scissor, 0 bản ghi clip; không có luật chuyển thành scissor: 2001 bản ghi
-hai clip trùng nhau, 1863 pixel mép (555 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.013, lớn nhất 0.218; tích trung bình 0.113, lớn nhất 0.278
-hai clip chung cạnh, 1279 pixel mép (325 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.015, lớn nhất 0.240; tích trung bình 0.081, lớn nhất 0.276
-hai clip bất kỳ, 632 pixel mép (185 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.017, lớn nhất 0.283; tích trung bình 0.014, lớn nhất 0.187
+hai clip trùng nhau, 1783 pixel mép (567 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.014, lớn nhất 0.243; tích trung bình 0.109, lớn nhất 0.271
+hai clip chung cạnh, 1313 pixel mép (382 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.015, lớn nhất 0.180; tích trung bình 0.070, lớn nhất 0.277
+hai clip bất kỳ, 697 pixel mép (215 có min bằng 0 hoặc 1), sai số so diện tích thật: min trung bình 0.020, lớn nhất 0.341; tích trung bình 0.016, lớn nhất 0.226
 damage: 11664 cặp khung (đủ), 4000 chuỗi 12 khung (ngẫu nhiên), 3 ca cố định: 0 chuỗi để ảnh cũ
-đột biến 'chỉ so scissor (mã hôm nay)': 2575 chuỗi để ảnh cũ
-đột biến 'chỉ so hình trong cùng': 281 chuỗi để ảnh cũ
+đột biến 'chỉ so scissor (mã hôm nay)': 2610 chuỗi để ảnh cũ
+đột biến 'chỉ so hình trong cùng': 287 chuỗi để ảnh cũ
 đột biến 'xoá bảng mà không vẽ toàn khung': 13 chuỗi để ảnh cũ
-đột biến 'cấp số lại mỗi khung': 1276 chuỗi để ảnh cũ
+đột biến 'cấp số lại mỗi khung': 1304 chuỗi để ảnh cũ
 bảng số, cảnh tĩnh 1.100 tập, 10 khung: xoá 0 lần; đột biến 'ngưỡng cố định 1.024': 9 lần
 mép phủ 0,5, 1 hình đục chồng nhau: phủ 0.500, màu bị che lộ 0.000
 mép phủ 0,5, 2 hình đục chồng nhau: phủ 0.750, màu bị che lộ 0.250
@@ -240,6 +257,8 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 ```
 <!-- /gen -->
 
+- Phần số học kiểm bảng ở 3.3 bằng phản ví dụ cố định (cả hai trục) và hình ngẫu nhiên quanh lưới. "Mặt nạ `f32`" là mô phỏng làm
+  tròn sau từng phép tính, chưa phải kết quả của GPU thật.
 - Phần damage kiểm luật 3.5 **trên mô hình thu nhỏ và các chuỗi đã xét**; không phải chứng minh, và không nói gì về mã Rust. Mô hình
   có chín dãy clip ngoài (gồm clip lồng và clip làm hình ngoài thành thừa), ba dãy clip trong, segment lồng một tầng, nhánh dùng
   lại, 0 đến 2 segment và bảng ba mục. Mọi cặp hai khung của một segment được xét đủ; chuỗi 12 khung là mẫu ngẫu nhiên. Hai ca cố
@@ -261,8 +280,8 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Mã | Test | Bước | Loại | Khẳng định |
 |---|---|---|---|---|
 | T01 | `clip_ref_matches_hand_cases` | c0 | CPU | cạnh ở 10,3: tâm 9,5 cho `M = 0`, tâm 10,5 cho 0,7; hai clip trùng nhau bằng một clip |
-| T02 | `rounded_clip_outer_box_covers_the_mask` | c1 | CPU | V5 ở bốn scale, hình ngẫu nhiên và hai ca biên `f32` của mô hình: `f64` cho 0, `f32` cho dưới 1/64 ở mọi pixel ngoài hộp |
-| T03 | `redundant_rounded_clips_are_dropped_exactly` | c1 | CPU | clip bị bỏ thì `M == 1` (`f32`) ở mọi pixel của scissor; tập rỗng cho `NONE`. `(0,0,10,10)` bán kính 0, scissor trùng hình: `NONE`, 0 bản ghi, scissor bằng của `Rect`; lệch lưới 0,25 px hoặc bán kính 2 thì còn một bản ghi |
+| T02 | `rounded_clip_outer_box_covers_the_mask` | c1 | CPU | V5 ở bốn scale, hình ngẫu nhiên và các ca biên `f32` của mô hình: `f64` cho 0, `f32` cho dưới 1/64 ở mọi pixel ngoài hộp. `x = 10`, `w = 1,0000001192092896`: hộp tới 12, không phải 11 |
+| T03 | `redundant_rounded_clips_are_dropped_exactly` | c1 | CPU | clip bị bỏ thì `M == 1` (`f32`) ở mọi pixel của scissor; tập rỗng cho `NONE`. `(0,0,10,10)` bán kính 0, scissor trùng hình: `NONE`, 0 bản ghi, scissor bằng của `Rect`; lệch lưới 0,25 px, bán kính 2, hoặc `x = 10`, `w = 1,0000001192092896` (cạnh phải `f32` là 11) thì còn một bản ghi; `x = 0,8` dp ở 1,25x thì trên lưới |
 | T04 | `clip_sets_split_and_merge_batches` | c1 | CPU | cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp |
 | T05 | `clip_interner_reset_forces_a_full_frame` | c1 | CPU | khung đầu 1 tập (ngưỡng 1.024); khung N từ 1.023 lên 1.025 mục: không xoá, damage bình thường; đầu khung N+1: xoá, vẽ toàn khung; khung N+2 trở lại bình thường. Cảnh tĩnh 1.100 tập: không khung nào sau khung đầu phải vẽ toàn khung |
 | T06 | `clipped_sources_replace_exactly_one_entry` | c2 | CPU | mọi shader, `\n` và `\r\n`; hàm khoảng cách giống `rect.wgsl` |
@@ -275,6 +294,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | T13 | `radius_change_damages_an_unchanged_segment` | c2 | GPU | cùng `Arc`, cùng hộp, khác bán kính: damage khác rỗng; ảnh giữ `R` bằng ảnh vẽ mới từng byte |
 | T14 | `rounded_clip_over_budget_is_reported` | c2 | GPU | thiếu đúng 1 byte: offscreen trả `Error::Budget`, `over_budget == 1`; đủ byte thì `Ok` |
 | T15 | `random_rounded_clips_match_the_cpu_reference` | c3 | GPU | ≥ 2.000 cảnh màu đặc, 1 và 4 mẫu, ≤ 3/255; giữ `R` bằng vẽ mới |
+| T16 | `rounded_clips_outside_the_domain_use_the_box` | c1 | CPU | V8 trên cả hai trục, theo bảng ca của mô hình: đúng ±2^15 còn bản ghi; vượt ở `x`, chỉ ở `w`, chỉ ở `x + w` (`32767 + 1,001`), chỉ sau khi nhân scale 2, và tích tràn `f32`: 0 bản ghi, scissor đúng bằng hộp ngoài, không panic |
 
 `tests/clip.rs` đã có trong `GPU_TESTS`, nên không phải sửa CI.
 
@@ -286,6 +306,8 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Hộp ngoài làm tròn như `PixelRect::from_clip` (`gpu/clip.rs:34`) | T02, T09 |
 | Bỏ clip khi góc chỉ sâu 0 px | T03 |
 | Quên luật hình trên lưới (3.3 bước 1) | T03, T12 |
+| Xét lưới trên cạnh đã cộng `f32`, hoặc cộng cạnh bằng `f32` | T02, T03, T16 |
+| Bỏ kiểm miền V8, hoặc bỏ một vế của nó | T16 |
 | Xoá bảng giữa khung, hoặc ngưỡng cố định | T05 |
 | Gộp lượt chỉ theo scissor | T04, T15 |
 | Danh tính damage chỉ theo hộp | T13 |

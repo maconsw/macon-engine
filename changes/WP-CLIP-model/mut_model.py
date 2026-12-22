@@ -26,9 +26,13 @@ SEED = 20261222
 JOB_SECONDS, INNER_SECONDS = 300, 240  # hạn trong ngắn hơn, để tiến trình cháu không sống sót khi ca bị giết
 
 ROUND_BOX = (
-    "(math.floor(shape[0]), math.floor(shape[1]), math.ceil(shape[2]), math.ceil(shape[3]))",
-    "tuple(round(v) for v in shape[:4])",
+    "(cell(math.floor(shape[0])), cell(math.floor(shape[1])), cell(math.ceil(right)), cell(math.ceil(bottom)))",
+    "tuple(round(v) for v in (*shape[:2], right, bottom))",
 )
+FAR = "return shape[0] + shape[2], shape[1] + shape[3]"
+GRID_RULE = "shape[:4])\n\n\ndef in_domain"
+DOMAIN_RULE = "(*shape[:4], *far(shape))"
+RAISES = "OverflowError"  # đột biến làm mô hình ném lỗi thay vì ghi vào ERRORS
 BAND = "if abs(min(inside(s, x + 0.5, y + 0.5) for s in shapes)) >= math.sqrt(0.5):"
 
 CALLS = {
@@ -36,6 +40,7 @@ CALLS = {
     "hộp": lambda m: m.check_boxes(random.Random(SEED), 1000),
     "lớn": lambda m: m.check_large(random.Random(SEED), 4000),
     "xa": lambda m: m.check_far_leak(random.Random(SEED), 4000),
+    "số học": lambda m: m.check_units(random.Random(SEED), 1000),
     "lưới": lambda m: m.check_grid(random.Random(SEED), 200),
     "lồng": lambda m: m.compare_nesting(random.Random(SEED), 8),
     "lồng rỗng": lambda m: m.compare_nesting(random.Random(SEED), 0),
@@ -52,6 +57,18 @@ MUTANTS = [
     ("không có phần nới", "lớn", "SLACK = 1.0 / 64.0", "SLACK = 0.0", "vượt phần nới"),
     ("f32 không làm tròn", "f32", 'return struct.unpack("<f", struct.pack("<f", v))[0]', "return v", "f32 không cho"),
     ("chỉ kiểm rò bằng f64", "xa", "got = mask(shape, xs[i], ys[j], f32)", "got = mask(shape, xs[i], ys[j])", "không gặp ca f32"),
+    ("xét lưới trên cạnh đã cộng f32", "số học", GRID_RULE, "(*shape[:2], *map(f32, far(shape))))\n\n\ndef in_domain", "x + w tròn thành số nguyên"),
+    ("xét lưới có dung sai", "số học", "float(v).is_integer() for v", "abs(v - round(v)) < 1e-3 for v", "x + w tròn thành số nguyên"),
+    ("tích dp nhân scale không làm tròn về f32", "số học", "f32(min(max(f32(v) * f32(scale), -limit), limit))", "min(max(f32(v) * f32(scale), -limit), limit)", "tích f32 là số nguyên"),
+    ("tràn f32 không kẹp", "số học", "    limit = F32_MAX\n", "    limit = 2.0 * F32_MAX\n", RAISES),
+    ("cạnh phải cộng bằng f32", "số học", FAR, "return f32(shape[0] + shape[2]), f32(shape[1] + shape[3])", "f32 giấu mất"),
+    ("cạnh phải cộng bằng f32, hộp", "số học", FAR, "return f32(shape[0] + shape[2]), f32(shape[1] + shape[3])", "x + w tròn thành số nguyên"),
+    ("quên V8", "số học", "in_domain(group) and ", "", "gốc âm vượt miền"),
+    ("V8 loại cả giới hạn", "số học", "abs(v) <= DOMAIN", "abs(v) < DOMAIN", "đúng giới hạn âm và cỡ"),
+    ("V8 quên dấu âm", "số học", "abs(v) <= DOMAIN", "v <= DOMAIN", "gốc âm vượt miền"),
+    ("V8 quên cỡ", "số học", DOMAIN_RULE, "(*shape[:2], *far(shape))", "chỉ cỡ vượt miền"),
+    ("V8 quên cạnh xa", "số học", DOMAIN_RULE, "shape[:4]", "chỉ x + w vượt miền"),
+    ("bỏ clip theo sai số của hình chưa dời", "lớn", "moved = (f32(shape[0] - ox)", "moved = (f32(shape[0] - ox + SLACK)", "vượt phần nới"),
     ("quên chuyển hình trên lưới", "lưới", "return shape[4] == 0.0 and all(", "return False and all(", "bản ghi clip"),
     ("chuyển cả hình ngoài lưới", "lưới", "all(float(v).is_integer() for v in shape[:4])", "True", "ngoài lưới"),
     ("chuyển cả hình bo góc", "lưới", "return shape[4] == 0.0 and all(", "return all(", "ngoài lưới"),
@@ -98,7 +115,10 @@ def run_clean(call):
 def run_mutant(index):
     name, call, old, new, want = MUTANTS[index]
     module = load(old, new)
-    CALLS[call](module)
+    try:
+        CALLS[call](module)
+    except (OverflowError, ValueError) as error:
+        module.ERRORS.append(f"{type(error).__name__}: {error}")
     return judge(name, module.ERRORS, want)
 
 

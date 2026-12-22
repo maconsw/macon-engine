@@ -22,6 +22,8 @@ HERE = Path(__file__).resolve().parent
 PLAN = HERE.parent / "WP-CLIP.md"
 SRC = HERE.parent.parent / "crates" / "macon-engine" / "src"
 SLACK = 1.0 / 64.0  # nới của phép bỏ clip thừa, bù sai số f32 của shader
+DOMAIN = 32768.0  # V8: miền số của mặt nạ, như SHAPE_DOMAIN_PX của bóng
+F32_MAX = (2.0 - 2.0**-23) * 2.0**127
 
 ERRORS = []
 
@@ -35,15 +37,32 @@ def f32(v):
     return struct.unpack("<f", struct.pack("<f", v))[0]
 
 
-# --- Hình: (x0, y0, x1, y1, r) ở pixel vật lý ---------------------------------------------------------------
+# --- Hình: (x, y, w, h, r) ở pixel vật lý, mỗi số là một f32 ---------------------------------------------------
+# Đúng năm số mà shader nhận. Đây là nguồn DUY NHẤT của quy tắc số học (bảng "Số học" ở mục 3.3 của kế hoạch):
+#   to_px                          f32: dp nhân scale, làm tròn một lần
+#   far, outer_box, in_domain      f64 trên năm số đó; cạnh phải và dưới là x + w, y + h cộng bằng f64
+#   plain                          so chính xác trên x, y, w, h; không xét cạnh đã cộng
+#   redundant                      f64, có phần nới SLACK
+#   mask(.., f32)                  shader: làm tròn sau từng phép tính; mask(..) là f64 để đối chiếu
+
+
+def to_px(dp, scale):
+    """Chỗ đổi đơn vị duy nhất. Tràn f32 thì kẹp về số hữu hạn lớn nhất, để x + w không bao giờ là NaN."""
+    limit = F32_MAX
+    return tuple(f32(min(max(f32(v) * f32(scale), -limit), limit)) for v in dp)
+
+
+def far(shape):
+    """Cạnh phải và cạnh dưới (f64)."""
+    return shape[0] + shape[2], shape[1] + shape[3]
 
 
 def inside(shape, px, py, r=lambda v: v):
-    """Khoảng cách dương bên trong; `r` là phép làm tròn sau mỗi phép tính (f32 hoặc giữ nguyên)."""
-    x0, y0, x1, y1, radius = (r(v) for v in shape)
-    hx, hy = r(r(x1 - x0) * 0.5), r(r(y1 - y0) * 0.5)
-    qx = r(r(abs(r(px - r(x0 + hx))) - hx) + radius)
-    qy = r(r(abs(r(py - r(y0 + hy))) - hy) + radius)
+    """Khoảng cách dương bên trong, theo thứ tự phép tính của `rect.wgsl`; `r` làm tròn sau mỗi phép tính."""
+    x, y, w, h, radius = shape
+    hx, hy = r(w * 0.5), r(h * 0.5)
+    qx = r(r(abs(r(px - r(x + hx))) - hx) + radius)
+    qy = r(r(abs(r(py - r(y + hy))) - hy) + radius)
     ax, ay = max(qx, 0.0), max(qy, 0.0)
     corner = r(math.sqrt(r(r(ax * ax) + r(ay * ay))))
     return -r(r(corner + min(max(qx, qy), 0.0)) - radius)
@@ -57,8 +76,25 @@ def contains(shape, x, y):
     return inside(shape, x, y) >= 0.0
 
 
+def cell(v):
+    """`as i64` của Rust: bão hoà."""
+    return min(max(int(v), -(2**63)), 2**63 - 1)
+
+
 def outer_box(shape):
-    return (math.floor(shape[0]), math.floor(shape[1]), math.ceil(shape[2]), math.ceil(shape[3]))
+    right, bottom = far(shape)
+    return (cell(math.floor(shape[0])), cell(math.floor(shape[1])), cell(math.ceil(right)), cell(math.ceil(bottom)))
+
+
+def group_box(group):
+    """Hộp của một nhóm clip: nhóm chữ nhật (bốn số nguyên x0, y0, x1, y1) hoặc hình bo góc (năm số)."""
+    return group if len(group) == 4 else outer_box(group)
+
+
+def rect_clip_box(shape):
+    """`PixelRect::from_clip` trên cùng số pixel: gốc làm tròn, cỡ `ceil`."""
+    x, y = cell(math.floor(shape[0] + 0.5)), cell(math.floor(shape[1] + 0.5))
+    return (x, y, x + math.ceil(shape[2]), y + math.ceil(shape[3]))
 
 
 def redundant(shape, box):
@@ -71,50 +107,105 @@ def redundant(shape, box):
 
 
 def plain(shape):
-    """Bán kính 0 và cạnh nguyên: hình là đúng một scissor, không cần mặt nạ (T12)."""
+    """Bán kính 0, gốc và CỠ nguyên: hình là đúng một scissor, không cần mặt nạ (T12)."""
     return shape[4] == 0.0 and all(float(v).is_integer() for v in shape[:4])
+
+
+def in_domain(shape):
+    """V8: ngoài miền này thì không có mặt nạ, chỉ cắt theo hộp ngoài."""
+    return all(abs(v) <= DOMAIN for v in (*shape[:4], *far(shape)))
 
 
 def clip_state(groups, use_plain=True):
     """Mục 3.3: dãy nhóm từ ngoài vào trong thành (scissor, tập hình). Nhóm chữ nhật là hộp bốn số nguyên."""
     scissor, kept = None, ()
     for group in groups:
-        box = group if len(group) == 4 else outer_box(group)
+        box = group_box(group)
         if scissor is not None:
             box = (*map(max, scissor[:2], box[:2]), *map(min, scissor[2:], box[2:]))
         if box[0] >= box[2] or box[1] >= box[3]:
             return None, ()
         scissor = box
-        if len(group) == 5 and not (use_plain and plain(group)):
+        if len(group) == 5 and in_domain(group) and not (use_plain and plain(group)):
             kept += (group,)
         kept = tuple(s for s in kept if not redundant(s, scissor))
     return scissor, kept
 
 
 def random_shape(rng, size=24.0):
-    x0, y0 = rng.uniform(-2, size / 2), rng.uniform(-2, size / 2)
+    x, y = rng.uniform(-2, size / 2), rng.uniform(-2, size / 2)
     w, h = rng.uniform(3, size), rng.uniform(3, size)
-    return (x0, y0, x0 + w, y0 + h, rng.choice([0.0, rng.uniform(0, min(w, h) / 2), min(w, h) / 2]))
+    return (x, y, w, h, rng.choice([0.0, rng.uniform(0, min(w, h) / 2), min(w, h) / 2]))
 
 
 # --- 1. Hộp ngoài và phép bỏ clip thừa ----------------------------------------------------------------------
 
 
-# V5 với f32: cạnh phải (dưới) nguyên, cạnh kia xa. Tâm pixel sát ngoài hộp có M đúng bằng 2^-10, không phải 0.
+# V5 với f32: x + w là số nguyên nhưng x + w/2 bị làm tròn. Tâm pixel sát ngoài hộp có M dương, không phải 0.
 F32_LEAKS = (
-    ((-16383.9990234375, 0.0, 1.0, 10.0, 0.0), 1.5, 5.5),
-    ((0.0, -16383.9990234375, 10.0, 1.0, 0.0), 5.5, 1.5),
+    ((-12207.869140625, 0.0, 32767.869140625, 10.0, 0.0), 20560.5, 5.5, 2.0**-10),
+    ((-5268.18994140625, 0.0, 8191.18994140625, 10.0, 0.0), 2923.5, 5.5, 2.0**-12),
 )
+
+
+def swap(shape):
+    """Đổi vai hai trục."""
+    x, y, w, h, *rest = shape
+    return (y, x, h, w, *rest)
 
 
 def check_f32_leak_cases():
     """Ca biên cố định: số học chính xác cho 0, f32 cho số dương nhỏ hơn phần nới."""
-    for shape, px, py in F32_LEAKS:
+    cases = [*F32_LEAKS, *((swap(shape), py, px, want) for shape, px, py, want in F32_LEAKS)]
+    for shape, px, py, want in cases:
+        need(shape == tuple(map(f32, shape)) and in_domain(shape), f"ca biên {shape}: không phải f32 trong miền")
         x0, y0, x1, y1 = outer_box(shape)
         need(not (x0 <= px < x1 and y0 <= py < y1), f"ca biên {shape}: pixel không nằm ngoài hộp")
         need(mask(shape, px, py) == 0.0, f"ca biên {shape}: f64 khác 0")
-        need(mask(shape, px, py, f32) == 2.0**-10, f"ca biên {shape}: f32 không cho 2^-10")
-    return len(F32_LEAKS)
+        need(mask(shape, px, py, f32) == want, f"ca biên {shape}: f32 không cho {want}")
+    return len(cases)
+
+
+# (tên, dp (x, y, w, h, r), scale, hộp ngoài, số bản ghi clip). Mỗi ca chạy cả khi đổi vai hai trục.
+LOW, UP = -(2**63), 2.0**-8  # UP: bước f32 ngay trên 2^15
+UNITS = (
+    ("cỡ lẻ mà x + w tròn thành số nguyên ở f32", (10, 0, 1.0000001192092896, 10, 0), 1, (10, 0, 12, 10), 1),
+    ("tích f32 là số nguyên, tích f64 thì không", (0.8, 0, 8, 8, 0), 1.25, (1, 0, 11, 10), 0),
+    ("trên lưới, x + w không biểu diễn được ở f32", (2.0**24, 0, 1, 10, 0), 1, (2**24, 0, 2**24 + 1, 10), 0),
+    ("trên lưới nhưng bo góc", (0, 0, 10, 10, 2), 1, (0, 0, 10, 10), 1),
+    ("đúng giới hạn âm và cỡ", (-DOMAIN, 0.5, DOMAIN, 10, 0), 1, (-32768, 0, 0, 11), 1),
+    ("đúng giới hạn dương", (DOMAIN - 10, 0.5, 10, 10, 0), 1, (32758, 0, 32768, 11), 1),
+    ("gốc âm vượt miền", (-DOMAIN - UP, 0.5, 100, 10, 0), 1, (-32769, 0, -32668, 11), 0),
+    ("chỉ cỡ vượt miền", (-20000, 0.5, 40000, 10, 2), 1, (-20000, 0, 20000, 11), 0),
+    ("chỉ x + w vượt miền, f32 giấu mất", (32767, 0.5, 1.001, 10, 0), 1, (32767, 0, 32769, 11), 0),
+    ("nhân scale chưa vượt miền", (16383.5, 0, 0.5, 10, 2), 2, (32767, 0, 32768, 20), 1),
+    ("nhân scale vượt miền", (16384.5, 0, 10, 10, 2), 2, (32769, 0, 32789, 20), 0),
+    ("nhân scale tràn f32", (-3e38, 0, 3e38, 10, 2), 2, (LOW, 0, 0, 20), 0),
+)
+
+
+def check_units(rng, cases):
+    """Phản ví dụ của số học: phân loại lưới, hộp ngoài và miền V8 phải theo đúng năm số f32 của shader."""
+    for name, dp, scale, box, records in UNITS:
+        for turn in (tuple, swap):
+            shape = to_px(turn(dp), scale)
+            want = turn(box[:2] + (0, 0))[:2] + turn(box[2:] + (0, 0))[:2]
+            got, kept = clip_state([shape])
+            need(got == want, f"số học, {name}: hộp {got}, cần {want}")
+            need(len(kept) == records, f"số học, {name}: {len(kept)} bản ghi, cần {records}")
+    grid = 0
+    for _ in range(cases):
+        scale = rng.choice((1.0, 1.25, 1.5, 2.0))
+        dp = [rng.randint(-50, 50) / scale, rng.randint(-50, 50) / scale, rng.randint(1, 50) / scale, rng.randint(1, 50) / scale]
+        dp[rng.randrange(4)] *= 1.0 + rng.choice((0.0, 0.0, 2.0**-23, 2.0**-20))
+        shape = to_px((*dp, 0.0), scale)
+        if plain(shape):
+            grid += 1
+            need(outer_box(shape) == rect_clip_box(shape), f"trên lưới mà hộp khác `Rect`: {shape}")
+        else:
+            need(clip_state([shape])[1] == (shape,), f"ngoài lưới mà mất bản ghi: {shape}")
+    need(cases // 10 < grid < cases, "số học: thiếu ca trên lưới hoặc ngoài lưới, kiểm không có nghĩa")
+    return 2 * len(UNITS), cases, grid
 
 
 def check_boxes(rng, cases):
@@ -144,17 +235,28 @@ def check_boxes(rng, cases):
     return dropped, wrong_drop, leaked, leak32
 
 
+def far_axis(rng):
+    """(gốc, cỡ) của một trục, cạnh xa tới 2^15. Hai phần ba có cạnh xa nguyên; nửa số đó có cỡ sát dưới luỹ thừa
+    của 2, chỗ x + w/2 dễ bị làm tròn nhất."""
+    kind = rng.randrange(3)
+    if kind == 0:
+        size = 2.0 ** rng.randint(12, 15) - rng.random()
+        return f32(rng.randint(math.ceil(size) - 32768, 32768) - size), f32(size)
+    x = f32(rng.uniform(-32768, 32000))
+    end = rng.uniform(x + 8, min(32768, x + 32768))
+    return x, f32((math.ceil(end) if kind == 1 else end) - x)
+
+
 def check_far_leak(rng, cases):
-    """V5 ở toạ độ tới 2^15: tám pixel sát ngoài hộp. Nửa số cạnh phải/dưới là số nguyên, chỗ f32 dễ rò nhất."""
-    leaked = positive = 0
+    """V5 trong miền V8: tám pixel sát ngoài hộp."""
+    leaked = positive = used = 0
     worst = 0.0
     for _ in range(cases):
-        x0, y0 = rng.uniform(-32768, 32000), rng.uniform(-32768, 32000)
-        x1, y1 = rng.uniform(x0 + 8, 32768), rng.uniform(y0 + 8, 32768)
-        if rng.random() < 0.5:
-            x1, y1 = math.ceil(x1), math.ceil(y1)
-        radius = rng.choice([0.0, rng.uniform(0, min(x1 - x0, y1 - y0) / 2)])
-        shape = tuple(f32(v) for v in (x0, y0, x1, y1, radius))
+        (x, w), (y, h) = far_axis(rng), far_axis(rng)
+        shape = (x, y, w, h, f32(rng.choice([0.0, rng.uniform(0, min(w, h) / 2)])))
+        if not in_domain(shape):
+            continue
+        used += 1
         bx0, by0, bx1, by1 = outer_box(shape)
         xs = (bx0 - 0.5, (bx0 + bx1) // 2 + 0.5, bx1 + 0.5)
         ys = (by0 - 0.5, (by0 + by1) // 2 + 0.5, by1 + 0.5)
@@ -167,16 +269,18 @@ def check_far_leak(rng, cases):
     need(leaked == 0, f"hình xa: mặt nạ khác 0 ngoài hộp ngoài: {leaked} pixel")
     need(worst < SLACK, f"hình xa: mặt nạ f32 ngoài hộp tới {worst}, vượt phần nới")
     need(positive > 0, "hình xa: không gặp ca f32 rò nào, kiểm không có nghĩa")
-    return leaked, positive, worst
+    need(used > cases // 2, "hình xa: quá nhiều hình ngoài miền")
+    return used, leaked, positive, worst
 
 
 def check_grid(rng, cases):
-    """T12: bán kính 0, cạnh nguyên. Mặt nạ f32 đúng bằng scissor, nên không cần bản ghi clip."""
+    """T12: bán kính 0, gốc và cỡ nguyên. Mặt nạ f32 đúng bằng scissor, nên không cần bản ghi clip."""
     wrong = records = without_rule = 0
     shapes = [(0.0, 0.0, 10.0, 10.0, 0.0)]
     for _ in range(cases):
-        x0, y0 = rng.randint(-32768, 32700), rng.randint(-32768, 32700)
-        shapes.append((float(x0), float(y0), float(rng.randint(x0 + 1, 32768)), float(rng.randint(y0 + 1, 32768)), 0.0))
+        x, y = rng.randint(-32768, 32700), rng.randint(-32768, 32700)
+        w, h = rng.randint(1, min(32768, 32768 - x)), rng.randint(1, min(32768, 32768 - y))
+        shapes.append((float(x), float(y), float(w), float(h), 0.0))
     for shape in shapes:
         x0, y0, x1, y1 = outer_box(shape)
         for px in (x0 - 0.5, x0 + 0.5, x1 - 0.5, x1 + 0.5):
@@ -196,28 +300,34 @@ def check_grid(rng, cases):
 
 
 def check_large(rng, cases):
-    """Hình lớn hoặc nằm xa, toạ độ tới 2^15 px: sai số f32 lớn hơn, xét hộp nhỏ quanh một góc hình."""
+    """Hình lớn hoặc nằm xa, toạ độ tới 2^15 px: sai số f32 lớn hơn, xét hộp nhỏ quanh một góc hình. Xét cả hình đã
+    trừ gốc nguyên của target lớp bằng f32 (mục 4), trong khi quyết định bỏ clip dùng hình chưa trừ."""
     dropped = wrong_drop = 0
-    worst = 0.0
+    worst = worst_moved = 0.0
     for _ in range(cases):
         w, h = rng.uniform(8, 16000), rng.uniform(8, 16000)
         x0, y0 = rng.uniform(-32768, 32768 - w), rng.uniform(-32768, 32768 - h)
         radius = rng.uniform(0, min(w, h, 200) / 2)
-        shape = tuple(f32(v) for v in (x0, y0, x0 + w, y0 + h, radius))
-        cx = int(rng.choice([shape[0], shape[2] - 12])) + rng.randint(0, 8)
-        cy = int(rng.choice([shape[1], shape[3] - 12])) + rng.randint(0, 8)
+        shape = tuple(f32(v) for v in (x0, y0, w, h, radius))
+        ox, oy = rng.randint(0, 16384), rng.randint(0, 16384)
+        moved = (f32(shape[0] - ox), f32(shape[1] - oy), *shape[2:])
+        cx = int(rng.choice([shape[0], far(shape)[0] - 12])) + rng.randint(0, 8)
+        cy = int(rng.choice([shape[1], far(shape)[1] - 12])) + rng.randint(0, 8)
         box = (cx, cy, cx + rng.randint(1, 6), cy + rng.randint(1, 6))
         drop = redundant(shape, box)
         dropped += drop
         for y in range(box[1], box[3]):
             for x in range(box[0], box[2]):
                 got = mask(shape, x + 0.5, y + 0.5, f32)
-                worst = max(worst, abs(got - mask(shape, x + 0.5, y + 0.5)))
-                wrong_drop += drop and got != 1.0
+                got_moved = mask(moved, x - ox + 0.5, y - oy + 0.5, f32)
+                exact = mask(shape, x + 0.5, y + 0.5)
+                worst = max(worst, abs(got - exact))
+                worst_moved = max(worst_moved, abs(got_moved - exact))
+                wrong_drop += drop and not got == got_moved == 1.0
     need(wrong_drop == 0, f"hình lớn: bỏ nhầm {wrong_drop} pixel")
     need(dropped > cases // 20, "hình lớn: quá ít ca bỏ clip")
-    need(worst < SLACK, f"sai số f32 {worst} vượt phần nới")
-    return dropped, wrong_drop, worst
+    need(max(worst, worst_moved) < SLACK, f"sai số f32 {worst}, {worst_moved} vượt phần nới")
+    return dropped, wrong_drop, worst, worst_moved
 
 
 # --- 2. Ghép clip lồng: nhỏ nhất hay tích --------------------------------------------------------------------
@@ -239,8 +349,8 @@ def nested_scene(kind, rng):
     if kind == "trùng nhau":
         return [outer, outer]
     if kind == "chung cạnh":
-        x0, y0, x1, y1, r = outer
-        return [outer, (x0, y0, x1, y0 + (y1 - y0) * rng.uniform(0.4, 0.9), min(r, (y1 - y0) * 0.2))]
+        x, y, w, h, r = outer
+        return [outer, (x, y, w, h * rng.uniform(0.4, 0.9), min(r, h * 0.2))]
     return [outer, random_shape(rng)]
 
 
@@ -305,7 +415,8 @@ def pixels(groups):
         for x in range(SIDE):
             cover = 1.0
             for g in groups:
-                hit = outer_box(g)[0] <= x < outer_box(g)[2] and outer_box(g)[1] <= y < outer_box(g)[3]
+                x0, y0, x1, y1 = group_box(g)
+                hit = x0 <= x < x1 and y0 <= y < y1
                 cover = min(cover, (mask(g, x + 0.5, y + 0.5, f32) if len(g) == 5 else 1.0) if hit else 0.0)
             out.append(cover)
     return tuple(out)
@@ -458,23 +569,26 @@ def stacked(n, c=0.5):
 
 def report():
     rng = random.Random(20261222)
-    boxes, far = 4000, 20000
+    boxes, far_cases = 4000, 20000
     fixed_leaks = check_f32_leak_cases()
     dropped, wrong_drop, leaked, leak32 = check_boxes(rng, boxes)
-    large, large_wrong, f32_error = check_large(rng, far)
-    far_leaked, positive, far_leak32 = check_far_leak(rng, far)
+    large, large_wrong, f32_error, moved_error = check_large(rng, far_cases)
+    far_used, far_leaked, positive, far_leak32 = check_far_leak(rng, far_cases)
+    units, unit_cases, unit_grid = check_units(rng, 4000)
     grid, grid_wrong, records, without_rule = check_grid(rng, 2000)
     nesting = compare_nesting(rng, 25)
     pairs, sequences, fixed_runs, bad, caught = check_damage(rng)
     resets, fixed_resets = check_interner()
     lines = [
         f"hộp ngoài, hình nhỏ: {boxes} hình; ngoài hộp: f64 {leaked} pixel khác 0, f32 lớn nhất {leak32:.7f}",
-        f"hộp ngoài, hình tới 2^15 px: {far} hình; ngoài hộp: f64 {far_leaked} pixel khác 0,"
+        f"hộp ngoài, hình tới 2^15 px: {far_used} hình; ngoài hộp: f64 {far_leaked} pixel khác 0,"
         f" f32 {positive} pixel khác 0, lớn nhất {far_leak32:.4f}",
-        f"hộp ngoài, ca biên cố định: {fixed_leaks} ca, f64 cho 0, f32 cho {2.0**-10:.10f}",
+        f"hộp ngoài, ca biên cố định: {fixed_leaks} ca, f64 cho 0, f32 cho {2.0**-10:.10f} hoặc {2.0**-12:.10f}",
+        f"số học: {units} ca cố định đúng hộp và số bản ghi; {unit_cases} hình quanh lưới, {unit_grid} trên lưới,"
+        f" đều có hộp bằng hộp của `Rect`",
         f"bỏ clip thừa: {dropped}/{boxes} ca được bỏ, {wrong_drop} ca bỏ nhầm (mặt nạ tính bằng f32)",
-        f"hình tới 2^15 px: {large}/{far} ca được bỏ, {large_wrong} pixel bỏ nhầm; sai số f32 của mặt nạ tối đa"
-        f" {f32_error:.4f} (phần nới {SLACK:.4f})",
+        f"hình tới 2^15 px: {large}/{far_cases} ca được bỏ, {large_wrong} pixel bỏ nhầm; sai số f32 của mặt nạ tối đa"
+        f" {f32_error:.4f}, sau khi trừ gốc lớp {moved_error:.4f} (phần nới {SLACK:.4f})",
         f"bán kính 0 trên lưới: {grid} hình, {grid_wrong} pixel khác scissor, {records} bản ghi clip;"
         f" không có luật chuyển thành scissor: {without_rule} bản ghi",
     ]
@@ -525,6 +639,7 @@ EXPECTED_ANCHORS = (
     "encode_pass",
     "layers_not_drawn",
     "loose_eq",
+    "rect_instance_filled",
     "same_clip",
 )
 
