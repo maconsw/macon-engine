@@ -489,9 +489,10 @@ fn build_error(errors: &ScopeErrors, uncaptured: u64, lost: Option<&str>) -> Opt
             "GPU out of memory while creating the window renderer".into(),
         ));
     }
-    let detail = if let Some(reason) = lost {
-        format!("GPU device lost: {reason}")
-    } else if let Some(message) = &errors.validation {
+    if let Some(reason) = lost {
+        return Some(Error::DeviceLost(reason.to_owned()));
+    }
+    let detail = if let Some(message) = &errors.validation {
         format!("GPU validation error: {message}")
     } else if uncaptured > 0 {
         format!(
@@ -864,7 +865,7 @@ mod tests {
             FrameOutcome::NeedsRetry(crate::runtime::frame::RetryReason::SurfaceReconfigured);
         assert!(matches!(
             early_outcome(Some("lost"), false, None, retry.clone()),
-            FrameOutcome::GpuError(_)
+            FrameOutcome::GpuError(Error::DeviceLost(_))
         ));
         assert_eq!(early_outcome(None, false, None, retry.clone()), retry);
         assert_eq!(
@@ -925,7 +926,7 @@ mod tests {
         for configured in [None, size] {
             assert!(matches!(
                 unready_outcome(Some("gone"), configured, &mut None),
-                Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("gone")
+                Some(FrameOutcome::GpuError(Error::DeviceLost(m))) if m == "gone"
             ));
         }
     }
@@ -1110,7 +1111,10 @@ mod tests {
             crate::gpu::frame_fault::lose(&device, &health);
             Ok(())
         });
-        device_error(lost, "device lost");
+        assert!(
+            matches!(&lost, Err(Error::DeviceLost(m)) if m.contains("Destroyed")),
+            "{lost:?}"
+        );
     }
 
     /// Hết bộ nhớ là nguyên nhân gốc: thắng mất device và validation mà nó kéo theo.

@@ -407,7 +407,7 @@ fn offscreen_texture_update_a_pending_b_panics() {
     r.destroy_texture(texture).expect("destroy");
 }
 
-/// V6 (ADR 0013 K7): sau `device.destroy()`: tạo, cập nhật, đọc thông tin ⇒ `Error::Device` mà không
+/// V6 (ADR 0013 K7): sau `device.destroy()`: tạo, cập nhật, đọc thông tin ⇒ `Error::DeviceLost` mà không
 /// gọi wgpu; huỷ ⇒ `Ok` ở mọi trạng thái và byte rời sổ; 0 panic.
 #[test]
 fn offscreen_texture_device_loss_contract() {
@@ -427,13 +427,13 @@ fn offscreen_texture_device_loss_contract() {
     }
     assert!(matches!(
         r.create_texture(&image(2, 2, [1; 4])),
-        Err(Error::Device(_))
+        Err(Error::DeviceLost(_))
     ));
     assert!(matches!(
         r.update_texture(ready, (0, 0), &image(1, 1, [1; 4])),
-        Err(Error::Device(_))
+        Err(Error::DeviceLost(_))
     ));
-    assert!(matches!(r.texture_info(ready), Err(Error::Device(_))));
+    assert!(matches!(r.texture_info(ready), Err(Error::DeviceLost(_))));
     r.destroy_texture(ready).expect("destroy after device loss");
     r.destroy_texture(pending)
         .expect("destroy a pending texture");

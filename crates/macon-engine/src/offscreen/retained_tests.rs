@@ -650,13 +650,13 @@ fn ledger_scene_bytes(ledger: &MemoryLedger) -> Option<u64> {
         .map(|cache| cache.held)
 }
 
-/// Lần `render` trả `Error::Device` với thông báo BẮT ĐẦU bằng "thiết bị GPU đã mất" (hợp đồng ở `docs/SDK.md`,
-/// issue #128); khác (kể cả `Ok`) ⇒ lỗi nêu `what`.
+/// Lần `render` trả `Error::DeviceLost` có lý do (hợp đồng ở `docs/SDK.md`, issue #128); khác (kể cả `Ok`) ⇒ lỗi
+/// nêu `what`.
 fn device_error(result: Result<Image, Error>, what: &str) -> Result<(), String> {
     match result {
-        Err(Error::Device(message)) if message.starts_with("thiết bị GPU đã mất") => Ok(()),
+        Err(Error::DeviceLost(reason)) if !reason.is_empty() => Ok(()),
         other => Err(format!(
-            "{what}: phải Error::Device(\"thiết bị GPU đã mất: …\"), được {:?}",
+            "{what}: phải Error::DeviceLost(lý do), được {:?}",
             other.map(|_| ())
         )),
     }
@@ -664,7 +664,7 @@ fn device_error(result: Result<Image, Error>, what: &str) -> Result<(), String> 
 
 /// Codex ed3a-r4 #1, sửa theo issue #128: mất device (móc ghi `GpuHealth` như callback của wgpu; device thật vẫn
 /// chạy, xem `destroyed_device_render_returns_device_error` cho device hỏng thật) ⇒ `R` bị bỏ và trả sổ ở đầu lần
-/// thử kế, và mọi lần `render` từ đó trả `Error::Device` (lần thử `Failed`, không vẽ): `R` Vắng, sổ 0 byte,
+/// thử kế, và mọi lần `render` từ đó trả `Error::DeviceLost` (lần thử `Failed`, không vẽ): `R` Vắng, sổ 0 byte,
 /// `scene_targets_created` không tăng.
 fn device_lost_scenario() -> Result<(), String> {
     let Some(mut on) = renderer(true) else {
@@ -749,7 +749,7 @@ fn destroy_device(on: &OffscreenRenderer, at: &str) -> Result<(), String> {
 /// Issue #128, device hỏng THẬT ở một cấu hình (`msaa`, cờ `R` là `retained`): `device.destroy()` (như
 /// `offscreen_texture_device_loss_contract`) rồi `poll` để wgpu gọi callback mất device (wgpu-core 31
 /// `Device::destroy` chỉ đánh dấu device không hợp lệ; callback chạy ở lần `maintain` kế, khi hàng đợi rỗng). Rồi
-/// HAI lần `render` hợp lệ: mỗi lần trả `Error::Device` nêu "thiết bị GPU đã mất", KHÔNG panic (không
+/// HAI lần `render` hợp lệ: mỗi lần trả `Error::DeviceLost`, KHÔNG panic (không
 /// `catch_unwind`: panic là đỏ), bộ chọn không chạy (kiểm mất device trước mọi việc chạm device, nên nhật ký bộ chọn
 /// rỗng), lần thử `Failed` với `frame_attempt_id` tăng đúng một, `R` Vắng, sổ 0 byte, không texture,
 /// `scene_targets_created` không tăng. `Ok(false)`: adapter không có cấu hình này (in `SKIPPED`).
@@ -860,7 +860,7 @@ fn destroyed_device_render_returns_device_error() {
 /// query set, buffer) ở lần thử đầu có `GpuTimings`, nên kiểm mất device phải chạy TRƯỚC nó. Hai cách tới
 /// `GpuTimings` khi chưa có timer: `late` = bộ vẽ ở `Counters` vẽ một lần, device bị huỷ, RỒI mới bật `GpuTimings`;
 /// không `late` = bộ vẽ dựng ở `GpuTimings`, device bị huỷ trước lần vẽ đầu. Cả hai: hai lần `render` hợp lệ đều
-/// `Error::Device`, không panic, lần thử `Failed`, và bộ đếm `cfg(test)` `Gpu::frame_timer_inits` (số lần GỌI
+/// `Error::DeviceLost`, không panic, lần thử `Failed`, và bộ đếm `cfg(test)` `Gpu::frame_timer_inits` (số lần GỌI
 /// `FrameTimer::new`, đếm cả khi adapter không có `TIMESTAMP_QUERY`) vẫn 0, không có vòng timer
 /// (`frame_timer_pairs` là `None`). Quan sát trực tiếp lời gọi tạo timer, không phụ thuộc năng lực timestamp của
 /// adapter. `Ok(false)`: không có adapter (in `SKIPPED`).
@@ -947,8 +947,8 @@ fn destroyed_device_render_creates_no_gpu_timer() {
 /// Codex ed3a-r4 #2: sự kiện đầu lần thử (hạn mức tụt, mất device) được xử lý cả khi `render` trả lỗi TRƯỚC
 /// khi vẽ: thiếu `TextSystem` (`Error::Font`), kích thước sai (`Error::InvalidSize`), thiếu ngân sách CPU
 /// (`Error::Budget`, nhánh không qua thang đuổi nên không gì khác thả `R`). Mỗi lần: đúng một lần [thả texture,
-/// trả byte], `R` Vắng, sổ 0 byte. Mất device thắng lỗi ngân sách (issue #128: `Error::Device`, kiểm trước mọi việc
-/// chạm device), và mọi lần vẽ hợp lệ sau đó cũng trả `Error::Device` mà không cấp lại `R`.
+/// trả byte], `R` Vắng, sổ 0 byte. Mất device thắng lỗi ngân sách (issue #128: `Error::DeviceLost`, kiểm trước mọi việc
+/// chạm device), và mọi lần vẽ hợp lệ sau đó cũng trả `Error::DeviceLost` mà không cấp lại `R`.
 fn early_return_scenario() -> Result<(), String> {
     let Some(mut on) = renderer(true) else {
         return Ok(());
@@ -1037,9 +1037,9 @@ fn retained_early_return_handles_frame_events() {
 
 /// Đột biến trên bộ vẽ thật: bỏ xử lý sự kiện đầu lần thử trước các đường trả sớm (`NoEventsBeforeEarlyReturn`,
 /// Codex ed3a-r4) và bỏ kiểm mất device đầu lần thử (`NoDeviceCheck`, issue #128: `render` vẫn trả
-/// `Error::Device` nhờ lần kiểm ở cuối lần thử, issue #202, nhưng đã vẽ) phải làm kịch bản đỏ. `NoDeviceCheck` chỉ chạy với mất device giả lập: trên device huỷ thật, bỏ kiểm
+/// `Error::DeviceLost` nhờ lần kiểm ở cuối lần thử, issue #202, nhưng đã vẽ) phải làm kịch bản đỏ. `NoDeviceCheck` chỉ chạy với mất device giả lập: trên device huỷ thật, bỏ kiểm
 /// làm wgpu panic (đột biến tay, ghi ở `changes/fix128-device-lost.md`). Kiểm mất device SAU `begin_attempt`
-/// (`DeviceCheckAfterBeginAttempt`) chạy trên device huỷ thật ở `GpuTimings`: vẫn trả `Error::Device` nhưng đã gọi
+/// (`DeviceCheckAfterBeginAttempt`) chạy trên device huỷ thật ở `GpuTimings`: vẫn trả `Error::DeviceLost` nhưng đã gọi
 /// `FrameTimer::new`, bộ đếm `frame_timer_inits` phải bắt. `ReallocateAfterDeviceLost` không còn
 /// kiểm được qua `render`: sau mất device `render` trả lỗi trước bộ chọn; chốt "device mất" của máy trạng thái giữ
 /// test CPU (`gpu/retained/tests.rs`).
