@@ -3,19 +3,23 @@
 //! `Gpu::open_texture_attempt` đúng chỗ kiểm bằng quét nguồn.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::context::Gpu;
 use super::surface::window_gpu;
-use super::textures::{Fault, FaultPoint, arm_fault};
+use super::textures::{Fault, FaultPoint, SubmitMarks, arm_fault};
 use super::unpremultiply::{FORMAT, surface_stand_in};
 use crate::display_list::DisplayList;
+use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{
-    ResourceDamage, StatusChange, TextureFailure, TextureHandle, TextureStatus,
+    ResourceDamage, StatusChange, TextureFailure, TextureHandle, TextureStatus, Textures,
 };
-use crate::resource::GpuHealth;
+use crate::resource::ledger::{NoPins, ResourceLedger};
+use crate::resource::table::next_renderer_id;
+use crate::resource::{GpuHealth, ResourceBudget};
 use crate::time::Instant;
 
 const SIZE: (u32, u32) = (16, 16);
@@ -150,4 +154,356 @@ fn window_render_opens_the_texture_attempt_first() {
     let resize = after(render, "self.resize(");
     assert!(open < lost && open < resize, "{open} {lost} {resize}");
     assert_eq!(code.matches(call).count(), 1);
+}
+
+/// Kho không GPU dùng đúng phần CPU của [`super::textures::TextureStore`]: sổ, bảng texture và mốc submit.
+struct CpuStore {
+    ledger: ResourceLedger,
+    textures: Textures<Vec<u8>>,
+    marks: SubmitMarks,
+}
+
+impl CpuStore {
+    fn new() -> Self {
+        let ledger = ResourceLedger::new(ResourceBudget::new(1 << 20, 1 << 20));
+        Self {
+            textures: Textures::new(next_renderer_id(), 64, &ledger),
+            ledger,
+            marks: SubmitMarks::default(),
+        }
+    }
+
+    /// Texture 2×2 (16 byte), chưa phân giải.
+    fn create(&mut self) -> TextureHandle {
+        let img = image(2, [1, 2, 3, 255]);
+        let made = self
+            .textures
+            .create(&mut self.ledger, &NoPins, &img, |b| Ok(b.to_vec()));
+        self.marks.add_upload(16);
+        made.expect("create").texture()
+    }
+
+    fn destroy(&mut self, texture: TextureHandle) {
+        let mark = self.marks.next();
+        let destroyed = self.textures.destroy(&mut self.ledger, texture, mark);
+        let released = destroyed.expect("live").release(&mut self.ledger);
+        assert!(released.is_ok());
+    }
+
+    /// Submit một khung, và GPU xong nó ngay: ô tiến độ có mốc, kho chưa xử lý.
+    fn submit_done(&mut self) {
+        let mark = self.marks.issue();
+        self.marks.cell().fetch_max(mark, Ordering::Release);
+    }
+
+    fn drain(&mut self) {
+        self.marks.drain(&mut self.ledger);
+    }
+
+    /// (byte chờ trả, byte upload chờ)
+    fn waiting(&self) -> (u64, u64) {
+        (self.ledger.pending_release(), self.marks.upload_total())
+    }
+}
+
+/// T11 (V24, B1): submit trước lần huỷ mà xong thì chưa trả byte; submit đầu tiên sau lần huỷ mới trả. Nhiều callback, thứ
+/// tự nào cũng để lại mốc lớn nhất.
+#[test]
+fn release_needs_a_submit_after_the_destroy() {
+    let mut s = CpuStore::new();
+    let (a, b) = (s.create(), s.create());
+    s.submit_done();
+    s.destroy(a);
+    s.drain();
+    assert_eq!(s.waiting(), (16, 0), "only the uploads were in that submit");
+    let first = s.marks.issue();
+    s.destroy(b);
+    let second = s.marks.issue();
+    let cell = s.marks.cell();
+    cell.fetch_max(first, Ordering::Release);
+    s.drain();
+    assert_eq!(s.waiting(), (16, 0), "b was destroyed after it");
+    cell.fetch_max(second, Ordering::Release);
+    cell.fetch_max(first, Ordering::Release);
+    s.drain();
+    assert_eq!(s.waiting(), (0, 0), "a late older callback changes nothing");
+    assert_eq!(s.ledger.used(), 0);
+}
+
+/// T12 (B1, hàng "GPU xong" của 3.3): GPU xong mà kho chưa xử lý thì không gì đổi: byte, trạng thái, revision, damage.
+#[test]
+fn completed_bytes_stay_pending_until_drained() {
+    let mut s = CpuStore::new();
+    let img = image(2, [1, 2, 3, 255]);
+    let mut op = || {
+        s.textures
+            .create(&mut s.ledger, &NoPins, &img, |b| Ok(b.to_vec()))
+            .expect("create")
+    };
+    let (pending, ready, failed, dead) = (op(), op(), op(), op());
+    s.textures.resolve(ready, Ok(()));
+    s.textures.resolve(failed, Err(TextureFailure::Validation));
+    s.textures.resolve(dead, Ok(()));
+    s.marks.add_upload(64);
+    s.destroy(dead.texture());
+    let seen = |s: &CpuStore| {
+        let of = |t| (s.textures.status(t), s.textures.revision(t));
+        let all = [pending, ready, failed, dead].map(|op| of(op.texture()));
+        (all, s.textures.damage_len(), s.ledger.used(), s.waiting())
+    };
+    let before = seen(&s);
+    assert_eq!(before.0[0].0, Ok(TextureStatus::Pending));
+    assert!(matches!(before.0[3].0, Err(Error::InvalidHandle(_))));
+    assert_eq!(before.3, (16, 64));
+    s.submit_done();
+    assert_eq!(seen(&s), before, "the GPU finished, nothing was processed");
+    s.drain();
+    let after = seen(&s);
+    assert_eq!((after.0, after.1), (before.0, before.1));
+    assert_eq!((after.2, after.3), (before.2 - 16, (0, 0)));
+}
+
+/// T13 (B1): callback muộn của device đã mất ghi vào ô không ai đọc; texture huỷ ở thế hệ mới vẫn chờ submit của nó.
+#[test]
+fn late_progress_of_a_lost_device_is_ignored() {
+    let mut s = CpuStore::new();
+    let a = s.create();
+    s.destroy(a);
+    let old = s.marks.cell();
+    let mark = s.marks.issue();
+    s.marks.device_lost();
+    s.ledger.device_lost();
+    assert_eq!(s.waiting(), (0, 0), "nothing waits on a lost device");
+    // Sinh sau khi mất device: texture của thế hệ cũ thì sổ trả ngay lúc huỷ, không cần tiến độ nào.
+    let b = s.create();
+    s.destroy(b);
+    // Lớn hơn mọi mốc thật: chỉ việc đổi ô ngăn được nó.
+    old.fetch_max(mark + 100, Ordering::Release);
+    s.drain();
+    assert_eq!(s.waiting(), (16, 16));
+    s.submit_done();
+    s.drain();
+    assert_eq!(s.waiting(), (0, 0));
+}
+
+/// GPU xong mọi việc đã gửi, **ngoài** engine: callback chạy, kho chưa xử lý.
+fn gpu_done(gpu: &Gpu) {
+    let waited = gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
+    waited.expect("the GPU finishes");
+}
+
+/// (byte của kho, byte chờ trả, byte upload chờ, số lần chờ GPU)
+fn store_state(gpu: &Gpu) -> (u64, u64, u64, u64) {
+    let store = &gpu.textures;
+    let pending = store.ledger().pending_release();
+    (
+        store.bytes(),
+        pending,
+        store.upload_pending(),
+        store.idle_count(),
+    )
+}
+
+/// T14 (V5, B2), hàng "lần thử vẽ" của D0, X, D, DG: byte của texture đã huỷ về ở lần thử đầu tiên sau khi GPU xong submit
+/// sau lần huỷ, không lần nào chờ GPU.
+#[test]
+fn window_gpu_returns_texture_bytes_without_waiting() {
+    let _gpu = crate::gpu::test_gpu();
+    let (Some(mut gpu), Some(mut other)) = (window(), window()) else {
+        return;
+    };
+    let img = image(2, [1, 2, 3, 255]);
+    for framed in [false, true] {
+        let texture = gpu.create_texture(&img).expect("accepted");
+        if framed {
+            frame(&mut gpu);
+            gpu_done(&gpu);
+            let _ = gpu.open_texture_attempt();
+            assert_eq!(store_state(&gpu), (16, 0, 0, 0), "live, uploaded");
+        }
+        gpu.destroy_texture(texture).expect("destroy");
+        gpu_done(&gpu);
+        frame(&mut gpu);
+        let (bytes, pending, ..) = store_state(&gpu);
+        assert_eq!((bytes, pending), (16, 16), "no submit after the destroy");
+        gpu_done(&gpu);
+        let (bytes, pending, ..) = store_state(&gpu);
+        assert_eq!((bytes, pending), (16, 16), "finished, not yet processed");
+        frame(&mut gpu);
+        assert_eq!(store_state(&gpu), (0, 0, 0, 0), "framed: {framed}");
+    }
+    // Không ai khác `poll` hay submit: chính lần rút không chặn của kho chạy callback khi GPU xong.
+    let texture = gpu.create_texture(&img).expect("accepted");
+    gpu.destroy_texture(texture).expect("destroy");
+    frame(&mut gpu);
+    let start = Instant::now();
+    while gpu.textures.bytes() > 0 {
+        assert!(start.elapsed().as_secs() < 10, "the poll never ran it");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        gpu.textures.drain_progress(&gpu.core.device);
+    }
+    assert_eq!(store_state(&gpu), (0, 0, 0, 0));
+    // X: tay cầm của bộ vẽ khác không chạm texture trùng số ô ở đây.
+    let foreign = other.create_texture(&img).expect("accepted");
+    let here = gpu.create_texture(&img).expect("accepted");
+    assert!(matches!(
+        gpu.destroy_texture(foreign),
+        Err(Error::InvalidHandle(_))
+    ));
+    frame(&mut gpu);
+    assert_eq!(gpu.textures.status(here), Ok(TextureStatus::Ready));
+    assert_eq!(gpu.textures.bytes(), 16);
+}
+
+/// T15 (V14, B2), bốn hàng `create` BD, BG, BS, BSG: rút tiến độ trước; chỉ chờ GPU khi vẫn thiếu **và** byte chờ đủ bù.
+/// "GPU chưa xong" dựng bằng lần huỷ chưa có submit nào sau nó: không phụ thuộc tốc độ GPU.
+#[test]
+fn create_polls_before_it_waits() {
+    let _gpu = crate::gpu::test_gpu();
+    let img = image(2, [1, 2, 3, 255]);
+    // (tên, texture còn vừa ngân sách, GPU đã xong, nhận, byte sau lời gọi, byte chờ trả, số lần chờ)
+    let cases = [
+        ("BD", 3, false, true, 48, 0, 1),
+        ("BG", 3, true, true, 48, 0, 0),
+        ("BS", 2, false, false, 48, 16, 0),
+        ("BSG", 2, true, false, 32, 0, 0),
+    ];
+    for (name, room, done, accepted, bytes, pending, waits) in cases {
+        let Some(mut gpu) = window() else { return };
+        let first = gpu.create_texture(&img).expect("accepted");
+        for _ in 0..2 {
+            gpu.create_texture(&img).expect("accepted");
+        }
+        frame(&mut gpu);
+        gpu_done(&gpu);
+        gpu.destroy_texture(first).expect("destroy");
+        if done {
+            frame(&mut gpu);
+            gpu_done(&gpu);
+        }
+        assert_eq!(gpu.textures.ledger().pending_release(), 16, "{name}");
+        let budget = ResourceBudget::new(room * 16, 1 << 20);
+        let (device, queue) = (&gpu.core.device, &gpu.core.queue);
+        let made = gpu.textures.create(device, queue, budget, &img);
+        match &made {
+            Ok(_) => assert!(accepted, "{name}"),
+            Err(e) => assert!(!accepted && matches!(e, Error::Budget(_)), "{name}: {e:?}"),
+        }
+        let state = store_state(&gpu);
+        assert_eq!(
+            (state.0, state.1, state.3),
+            (bytes, pending, waits),
+            "{name}"
+        );
+    }
+}
+
+/// T17 (V24, B1, U1): lần thử vẽ bị bỏ trước submit không cấp mốc: byte chờ hai loại ở nguyên dù GPU rảnh.
+#[test]
+fn dropped_attempt_keeps_texture_bytes_waiting() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let img = image(2, [1, 2, 3, 255]);
+    let texture = gpu.create_texture(&img).expect("accepted");
+    gpu.create_texture(&img).expect("accepted");
+    gpu.destroy_texture(texture).expect("destroy");
+    let (_, _, uploads, _) = store_state(&gpu);
+    assert!(uploads > 0);
+    let _ = gpu.open_texture_attempt();
+    draw(&mut gpu);
+    gpu.discard_frame(&Instant::now);
+    gpu_done(&gpu);
+    gpu.textures.drain_progress(&gpu.core.device);
+    assert_eq!(store_state(&gpu), (32, 16, uploads, 0), "nothing submitted");
+    frame(&mut gpu);
+    gpu_done(&gpu);
+    gpu.textures.drain_progress(&gpu.core.device);
+    assert_eq!(store_state(&gpu), (16, 0, 0, 0));
+}
+
+/// T18 (V13, U1): submit có trước lần ghi mà xong thì chỉ trả byte của các lần ghi trước nó.
+#[test]
+fn older_submit_does_not_return_newer_uploads() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let texture = gpu
+        .create_texture(&image(4, [1, 2, 3, 255]))
+        .expect("accepted");
+    let (_, _, older, _) = store_state(&gpu);
+    frame(&mut gpu);
+    let dot = image(1, [9, 9, 9, 255]);
+    gpu.update_texture(texture, (0, 0), &dot).expect("accepted");
+    let (_, _, both, _) = store_state(&gpu);
+    let newer = both - older;
+    assert!(newer > 0 && newer < older);
+    gpu_done(&gpu);
+    gpu.textures.drain_progress(&gpu.core.device);
+    assert_eq!(gpu.textures.upload_pending(), newer);
+    frame(&mut gpu);
+    gpu_done(&gpu);
+    gpu.textures.drain_progress(&gpu.core.device);
+    assert_eq!(store_state(&gpu), (64, 0, 0, 0));
+}
+
+/// T19 (V13, U2): cửa sổ chỉ cập nhật, không huỷ gì, GPU theo kịp: không lần ghi nào chờ GPU dù tổng đã ghi vượt trần.
+#[test]
+fn window_uploads_without_a_destroy_never_wait() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let img = image(1024, [1, 2, 3, 255]);
+    let texture = gpu.create_texture(&img).expect("accepted");
+    let one = gpu.textures.upload_pending();
+    let writes = 2 * super::textures::MAX_PENDING_UPLOAD_BYTES / one + 1;
+    for write in 0..writes {
+        frame(&mut gpu);
+        gpu_done(&gpu);
+        gpu.update_texture(texture, (0, 0), &img).expect("accepted");
+        let (_, _, uploads, waits) = store_state(&gpu);
+        // Lần ghi của khung trước đã xong nhưng chưa có lần thử vẽ nào rút nó.
+        assert!(uploads <= 2 * one && waits == 0, "write {write}: {uploads}");
+    }
+    // Khung không rút tiến độ (GPU xong, chưa có lần thử mới) thì chính lần ghi rút: vẫn không chờ.
+    let fill = super::textures::MAX_PENDING_UPLOAD_BYTES / one;
+    for _ in 1..fill {
+        gpu.update_texture(texture, (0, 0), &img).expect("accepted");
+        let _ = gpu.open_texture_attempt();
+    }
+    assert_eq!(gpu.textures.upload_pending(), fill * one, "at the cap");
+    draw(&mut gpu);
+    gpu.submit_frame(&Instant::now);
+    gpu_done(&gpu);
+    gpu.update_texture(texture, (0, 0), &img).expect("accepted");
+    let (_, _, uploads, waits) = store_state(&gpu);
+    assert_eq!((uploads, waits), (one, 0));
+}
+
+/// T16, số đo P6 của `changes/WP-T3.md` (không phải cổng CI): một lần rút tiến độ khi có byte chờ cả hai loại. Ngưỡng: p95 ≤ 50 µs.
+/// `cargo test --release -p macon-engine --lib texture_progress_poll_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn texture_progress_poll_timing() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let img = image(2, [1, 2, 3, 255]);
+    let mut us = Vec::new();
+    for _ in 0..2_000 {
+        let texture = gpu.create_texture(&img).expect("accepted");
+        gpu.destroy_texture(texture).expect("destroy");
+        frame(&mut gpu);
+        let start = std::time::Instant::now();
+        gpu.textures.drain_progress(&gpu.core.device);
+        us.push(start.elapsed().as_secs_f64() * 1e6);
+        gpu_done(&gpu);
+        gpu.textures.drain_progress(&gpu.core.device);
+        assert_eq!(store_state(&gpu), (0, 0, 0, 0));
+    }
+    us.sort_by(f64::total_cmp);
+    let at = |q: f64| us[((us.len() - 1) as f64 * q) as usize];
+    println!(
+        "texture_progress: p50 {:.2} us, p95 {:.2} us, max {:.2} us; P6 (p95 <= 50): {}",
+        at(0.5),
+        at(0.95),
+        at(1.0),
+        if at(0.95) <= 50.0 { "met" } else { "NOT MET" }
+    );
 }

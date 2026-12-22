@@ -18,13 +18,14 @@
 //!   `Clone`, kiểm lúc biên dịch. `prepare` của cập nhật chỉ bắt `GpuHealth`. Giới hạn: xem
 //!   `GpuTexture` (Codex wpt2-r2 #6).
 //! - **Byte.** `bytes` = `used` của sổ: texture sống, texture chờ kết quả tạo, texture đã huỷ mà GPU có
-//!   thể chưa xong. Huỷ nộp phiếu với mốc "lần GPU rảnh kế tiếp"; `gpu_idle` (sau khi bộ vẽ đã chờ GPU
-//!   xong mọi việc) báo mốc đó cho sổ. Tạo bị từ chối vì ngân sách khi còn byte chờ trả thì kho chờ
-//!   GPU rảnh một lần rồi thử lại.
+//!   thể chưa xong. Huỷ nộp phiếu với mốc của submit **kế tiếp** (`SubmitMarks`): việc ghi còn treo của
+//!   texture có thể chỉ được submit lúc đó. Byte về ở lần kho **xử lý** tiến độ sau khi GPU xong mốc ấy:
+//!   `drain_progress` (không chặn: đầu lần thử vẽ, và trong `create`/`update` khi thiếu chỗ) hoặc `gpu_idle`
+//!   (bộ vẽ vừa chờ GPU xong). Tạo vẫn thiếu ngân sách mà byte chờ trả đủ bù thì kho chờ GPU một lần rồi thử lại.
 //! - **Upload chờ submit bị chặn (Codex wpt2-r2 #2).** Byte đã đưa cho `write_texture` (staging của
-//!   wgpu, giữ tới khi GPU chép xong) được đếm (`upload_pending`); khi còn byte chờ mà lần ghi sẽ
-//!   đưa tổng vượt `MAX_PENDING_UPLOAD_BYTES` thì trước đó kho submit và chờ GPU, có hạn
-//!   `GPU_WAIT_LIMIT`. Không còn gì chờ thì lần ghi được nhận dù lớn hơn trần: trần thực tế là
+//!   wgpu, giữ tới khi GPU chép xong) được đếm theo mốc submit (`upload_pending`); khi còn byte chờ mà
+//!   lần ghi sẽ đưa tổng vượt `MAX_PENDING_UPLOAD_BYTES` thì kho rút tiến độ, và nếu vẫn vượt thì submit rồi
+//!   chờ GPU, có hạn `GPU_WAIT_LIMIT`. Không còn gì chờ thì lần ghi được nhận dù lớn hơn trần: trần thực tế là
 //!   `max(MAX_PENDING_UPLOAD_BYTES, cỡ một lần ghi)`.
 //! - **Metadata CPU bị chặn (Codex wpt2-r1 #1).** Kết quả chờ phân giải (`results`) và bản ghi damage
 //!   chỉ được lấy ở lần thử vẽ, nên lặp tạo/huỷ không vẽ không được làm chúng lớn theo số vòng. Huỷ bỏ
@@ -38,7 +39,9 @@
 //!   device đã mất. Bất biến và bảng "thứ được giữ → sổ → trần → ai giải phóng": `changes/WP-T2.md`
 //!   mục 8.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::error::Error;
@@ -75,13 +78,103 @@ pub(crate) struct TextureStore {
     lost_noted: bool,
     /// Kết quả GPU của từng thao tác đã nhận, chờ công bố (theo texture: huỷ bỏ được O(1) khấu hao).
     results: ByTexture<(TextureOp, Result<(), TextureFailure>)>,
-    /// Số lần GPU đã được biết là rảnh (mốc submit của sổ).
+    /// Mốc submit, tiến độ GPU và byte upload chờ.
+    marks: SubmitMarks,
+    /// Số lần kho được biết GPU rảnh nhờ **chờ** nó (`gpu_idle`, `reclaim`, trần upload).
+    #[cfg(test)]
     idles: u64,
-    /// Byte đã đưa cho `write_texture` mà GPU chưa được biết là đã chép xong (bản sao staging của
-    /// wgpu). Cộng ở mỗi lần ghi; về 0 khi GPU rảnh. Sau mọi lời gọi
-    /// ≤ `max(MAX_PENDING_UPLOAD_BYTES, cỡ lần ghi cuối)`: một lần ghi lớn hơn trần được nhận khi
-    /// không còn gì chờ (khi đó bằng đúng lần ghi đó).
-    upload_pending: u64,
+}
+
+/// Số hiệu mốc submit của một bộ vẽ và tiến độ GPU theo mốc (`changes/WP-T3.md` 4.4), thuần CPU. Mỗi submit của khung và
+/// mỗi lần chờ GPU thành công cấp một số tăng dần; việc xảy ra bây giờ chỉ chắc chắn nằm trong submit [`next`](Self::next).
+#[derive(Debug, Default)]
+pub(super) struct SubmitMarks {
+    /// Mốc đã cấp gần nhất.
+    issued: u64,
+    /// Ô tiến độ của thế hệ device này: mốc lớn nhất mà GPU đã báo xong. Callback chỉ ghi vào đây, không chạm sổ.
+    progress: Arc<AtomicU64>,
+    /// Byte đã đưa cho `write_texture` mà kho chưa biết là GPU đã chép xong (bản sao staging của wgpu): (mốc, byte),
+    /// mốc tăng ngặt, nên số cặp ≤ số submit chưa rút cộng một.
+    uploads: VecDeque<(u64, u64)>,
+    /// Tổng byte của `uploads`. Sau mọi lời gọi ≤ `max(MAX_PENDING_UPLOAD_BYTES, cỡ lần ghi cuối)`: một lần ghi lớn
+    /// hơn trần được nhận khi không còn gì chờ (khi đó bằng đúng lần ghi đó).
+    upload_total: u64,
+}
+
+impl SubmitMarks {
+    /// Mốc của submit kế tiếp: submit đầu tiên chắc chắn chứa mọi việc đã ghi tới lúc này.
+    pub(super) fn next(&self) -> u64 {
+        self.issued + 1
+    }
+
+    /// Vừa submit: cấp mốc cho nó.
+    pub(super) fn issue(&mut self) -> u64 {
+        self.issued += 1;
+        self.issued
+    }
+
+    /// Ô mà callback của submit ghi mốc vào bằng `fetch_max`.
+    pub(super) fn cell(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.progress)
+    }
+
+    /// Ghi nhận một lần ghi `bytes` byte, chờ submit kế tiếp.
+    pub(super) fn add_upload(&mut self, bytes: u64) {
+        let mark = self.next();
+        match self.uploads.back_mut() {
+            Some((last, total)) if *last == mark => *total += bytes,
+            _ => self.uploads.push_back((mark, bytes)),
+        }
+        self.upload_total += bytes;
+    }
+
+    /// Lần ghi `incoming` byte có đưa byte chờ vượt trần không. Không còn gì chờ ⇒ không, dù `incoming` lớn hơn trần.
+    fn over_cap(&self, incoming: u64) -> bool {
+        self.upload_total > 0
+            && self.upload_total.saturating_add(incoming) > MAX_PENDING_UPLOAD_BYTES
+    }
+
+    /// GPU đã xong mọi submit tới `mark`: bỏ các khoản upload của chúng.
+    fn finish_uploads(&mut self, mark: u64) {
+        while let Some(&(at, bytes)) = self.uploads.front() {
+            if at > mark {
+                break;
+            }
+            self.uploads.pop_front();
+            self.upload_total -= bytes;
+        }
+    }
+
+    /// Còn byte chờ GPU không: của texture đã huỷ (`ledger`) hoặc của upload.
+    pub(super) fn waiting(&self, ledger: &ResourceLedger) -> bool {
+        self.upload_total > 0 || ledger.pending_release() > 0
+    }
+
+    /// Phần CPU của lần rút tiến độ: đọc ô, trả về sổ mọi byte có mốc đã xong, bỏ upload đã xong.
+    pub(super) fn drain(&mut self, ledger: &mut ResourceLedger) {
+        let done = self.progress.load(Ordering::Acquire);
+        self.finish(done, ledger);
+    }
+
+    /// GPU đã xong mọi submit tới `mark`.
+    fn finish(&mut self, mark: u64, ledger: &mut ResourceLedger) {
+        self.finish_uploads(mark);
+        let epoch = ledger.epoch();
+        ledger.complete_up_to(epoch, mark);
+    }
+
+    /// Mất device: không còn upload nào chờ. Ô mới, nên callback muộn của thế hệ cũ ghi vào ô không ai đọc.
+    pub(super) fn device_lost(&mut self) {
+        self.uploads.clear();
+        self.upload_total = 0;
+        self.progress = Arc::default();
+    }
+
+    /// Tổng byte upload chờ (test).
+    #[cfg(test)]
+    pub(super) fn upload_total(&self) -> u64 {
+        self.upload_total
+    }
 }
 
 /// Trần byte upload chờ submit (Codex wpt2-r2 #2). `write_texture` chép dữ liệu vào bộ đệm staging
@@ -105,8 +198,9 @@ impl TextureStore {
             health,
             lost_noted: false,
             results: ByTexture::default(),
+            marks: SubmitMarks::default(),
+            #[cfg(test)]
             idles: 0,
-            upload_pending: 0,
         }
     }
 
@@ -156,6 +250,7 @@ impl TextureStore {
     fn note_lost(&mut self) {
         if !self.lost_noted {
             self.lost_noted = true;
+            self.marks.device_lost();
             self.ledger.device_lost();
         }
     }
@@ -182,7 +277,10 @@ impl TextureStore {
     /// Tạo texture từ `image` (premultiplied tuyến tính). Lỗi CPU (kích thước, ngân sách `budget`,
     /// mất device) trả `Err`; lỗi GPU thành `Failed` ở lần công bố kế tiếp.
     ///
-    /// Lỗi trả về không đổi gì, trừ một ngoại lệ (Codex wpt2-r2 #1): bị từ chối vì ngân sách mà
+    /// Thiếu ngân sách GPU, hoặc lần ghi sẽ đưa byte upload chờ vượt trần, thì trước hết kho rút tiến độ GPU
+    /// (`drain_progress`, không chờ): byte mà GPU đã xong về sổ, kể cả khi lời gọi sau đó vẫn bị từ chối.
+    ///
+    /// Ngoài việc đó, lỗi trả về không đổi gì, trừ một ngoại lệ (Codex wpt2-r2 #1): bị từ chối vì ngân sách mà
     /// [`reclaim_would_fit`](Self::reclaim_would_fit) (chỉ thiếu GPU, byte của texture đã huỷ đang
     /// chờ đủ bù, CPU tạm vừa) thì kho chờ GPU (có hạn, `GPU_WAIT_LIMIT`), trả các byte đó về sổ rồi
     /// thử lại một lần. Nếu lần thử lại vẫn lỗi (không cấp được bộ đệm nhân alpha, bảng đầy, mất
@@ -197,6 +295,10 @@ impl TextureStore {
     ) -> Result<TextureHandle, Error> {
         self.check_health()?;
         self.fit_budget(budget);
+        let incoming = upload_bytes((image.width(), image.height()));
+        if self.marks.over_cap(incoming) || self.gpu_shortage(image).is_some() {
+            self.drain_progress(device);
+        }
         let op = match self.try_create(device, queue, image) {
             // Byte của texture đã huỷ chỉ về khi GPU xong: chờ một lần rồi thử lại, chỉ khi việc đó
             // làm yêu cầu vừa ngân sách.
@@ -213,23 +315,61 @@ impl TextureStore {
     /// phần thiếu ≤ byte chờ trả (`pending_release`), và CPU tạm của ảnh vừa ngân sách CPU (chờ GPU
     /// không trả được CPU). Chỉ đọc sổ; quét alpha của ảnh chỉ khi hai điều kiện GPU đã đúng.
     fn reclaim_would_fit(&self, image: &DecodedImage) -> bool {
-        let Ok(bytes) = texture_bytes(image.width(), image.height(), self.max_dimension()) else {
+        let Some(bytes) = self.gpu_shortage(image) else {
             return false;
         };
         let s = self.ledger.snapshot();
-        let max = s.budget.max_gpu_bytes;
-        let short = s.used.checked_add(bytes).is_none_or(|total| total > max);
         let fits_after = s
             .used
             .saturating_sub(s.pending_release)
             .checked_add(bytes)
-            .is_some_and(|total| total <= max);
+            .is_some_and(|total| total <= s.budget.max_gpu_bytes);
         s.pending_release > 0
-            && short
             && fits_after
             && s.cpu_reserved
                 .checked_add(scratch_bytes(image))
                 .is_some_and(|total| total <= s.budget.max_cpu_bytes)
+    }
+
+    /// Cỡ GPU của `image` nếu ngân sách hiện còn không đủ cho nó; `None` khi vừa, hoặc khi cỡ ảnh không hợp lệ.
+    fn gpu_shortage(&self, image: &DecodedImage) -> Option<u64> {
+        let bytes = texture_bytes(image.width(), image.height(), self.max_dimension()).ok()?;
+        let s = self.ledger.snapshot();
+        let short = s
+            .used
+            .checked_add(bytes)
+            .is_none_or(|total| total > s.budget.max_gpu_bytes);
+        short.then_some(bytes)
+    }
+
+    /// Khung vừa được submit: cấp mốc cho nó. Còn byte chờ thì đăng ký để GPU báo mốc khi xong; callback chỉ ghi ô tiến
+    /// độ, byte về ở [`drain_progress`](Self::drain_progress). Không còn byte chờ, hoặc đã mất device ⇒ không đăng ký.
+    pub(crate) fn note_submit(&mut self, queue: &wgpu::Queue) {
+        let mark = self.marks.issue();
+        if self.device_lost() || !self.marks.waiting(&self.ledger) {
+            return;
+        }
+        let cell = self.marks.cell();
+        queue.on_submitted_work_done(move || {
+            cell.fetch_max(mark, Ordering::Release);
+        });
+    }
+
+    /// Xử lý tiến độ GPU mà không chờ: byte (của texture đã huỷ, của upload) có submit đã xong rời sổ. Không còn byte chờ
+    /// ⇒ không `poll`. Mất device ⇒ ghi nhận, mọi byte chờ về 0. Người gọi giữ khoá GPU (offscreen).
+    pub(crate) fn drain_progress(&mut self, device: &wgpu::Device) {
+        if !self.device_lost() {
+            if !self.marks.waiting(&self.ledger) {
+                return;
+            }
+            // Lỗi của `poll` không chặn chỉ có thể là mất device: đọc từ `GpuHealth` ngay dưới.
+            let _ = device.poll(wgpu::PollType::Poll);
+        }
+        if self.device_lost() {
+            self.note_lost();
+        } else {
+            self.marks.drain(&mut self.ledger);
+        }
     }
 
     /// Còn byte của texture đã huỷ chờ GPU: chờ GPU rảnh (có hạn `GPU_WAIT_LIMIT`) rồi trả chúng về
@@ -245,6 +385,7 @@ impl TextureStore {
         }
         self.check_health()?;
         wait_idle(device, queue)?;
+        self.marks.issue();
         self.gpu_idle();
         Ok(true)
     }
@@ -260,7 +401,7 @@ impl TextureStore {
         let mut scope = None;
         let mut waited = false;
         let health = &self.health;
-        let upload = &mut self.upload_pending;
+        let marks = &mut self.marks;
         let op = self
             .textures
             .create(&mut self.ledger, &NoPins, image, |bytes| {
@@ -268,16 +409,19 @@ impl TextureStore {
                     return Err(lost(&message));
                 }
                 // Bước cuối có thể lỗi (hết hạn chờ GPU): chưa có đối tượng GPU nào.
-                waited = make_room_for_upload(device, queue, upload, incoming)?;
+                waited = make_room_for_upload(device, queue, marks, incoming)?;
+                if waited {
+                    marks.issue();
+                }
                 let (texture, mut errors) =
                     with_frame_scopes(device, || GpuTexture::make(device, queue, size, bytes));
                 fault::scope(fault::Point::Make, &mut errors);
-                *upload += incoming;
+                marks.add_upload(incoming);
                 scope = Some(errors);
                 Ok(texture)
             })?;
         if waited {
-            self.note_idle();
+            self.gpu_idle();
         }
         let result = scope.map_or(Ok(()), |errors| self.classify(&errors));
         self.results.push(op.texture(), (op, result));
@@ -286,8 +430,8 @@ impl TextureStore {
 
     /// Thay vùng kích thước `image` tại `origin`. Lỗi CPU (tay cầm, `Failed`, vùng, trần thao tác
     /// chờ, ngân sách CPU tạm, mất device) trả `Err` và không đổi gì; được nhận ⇒ `Pending`, revision
-    /// +1. Còn byte upload chờ submit mà lần ghi sẽ đưa tổng vượt [`MAX_PENDING_UPLOAD_BYTES`] thì
-    /// trước đó kho submit và chờ GPU (có hạn); hết hạn ⇒ `Budget`, không đổi gì.
+    /// +1. Còn byte upload chờ mà lần ghi sẽ đưa tổng vượt [`MAX_PENDING_UPLOAD_BYTES`] thì trước đó kho rút tiến độ GPU,
+    /// và nếu vẫn vượt thì submit rồi chờ GPU (có hạn); hết hạn ⇒ `Budget`, không đổi gì khác.
     pub(crate) fn update(
         &mut self,
         device: &wgpu::Device,
@@ -300,11 +444,14 @@ impl TextureStore {
         self.check_health()?;
         self.fit_budget(budget);
         let incoming = upload_bytes((image.width(), image.height()));
+        if self.marks.over_cap(incoming) {
+            self.drain_progress(device);
+        }
         let mut scope = None;
         let mut waited = false;
         let health = &self.health;
-        let mut pending = self.upload_pending;
-        let upload = &mut self.upload_pending;
+        let over_cap = self.marks.over_cap(incoming);
+        let marks = &mut self.marks;
         let op = self.textures.update(
             &mut self.ledger,
             &NoPins,
@@ -315,14 +462,15 @@ impl TextureStore {
             // submit nếu lần ghi này làm chúng vượt trần (hết hạn chờ ⇒ `Budget`, không gì đổi).
             |_, _| match health.lost_message() {
                 Some(message) => Err(lost(&message)),
-                None => make_room_for_upload(device, queue, &mut pending, incoming),
+                None if over_cap => wait_idle(device, queue).map(|()| true),
+                None => Ok(false),
             },
             |gpu, region, bytes, flushed| {
                 waited = flushed;
                 if flushed {
-                    *upload = 0;
+                    marks.issue();
                 }
-                *upload += incoming;
+                marks.add_upload(incoming);
                 let ((), mut errors) =
                     with_frame_scopes(device, || gpu.write(device, queue, region, bytes));
                 fault::scope(fault::Point::ApplyAfterWrite, &mut errors);
@@ -330,20 +478,20 @@ impl TextureStore {
             },
         )?;
         if waited {
-            self.note_idle();
+            self.gpu_idle();
         }
         let result = scope.map_or(Ok(()), |errors| self.classify(&errors));
         self.results.push(op.texture(), (op, result));
         Ok(())
     }
 
-    /// Huỷ `texture` ở mọi trạng thái, kể cả sau mất device (`Ok`). Byte về sổ khi GPU rảnh lần kế
-    /// tiếp (`gpu_idle`), hoặc ngay nếu device đã mất. O(1) khấu hao theo số texture (Codex wpt2-r2
+    /// Huỷ `texture` ở mọi trạng thái, kể cả sau mất device (`Ok`). Byte về sổ khi GPU xong submit kế tiếp và kho xử lý
+    /// tiến độ đó (`drain_progress`, `gpu_idle`), hoặc ngay nếu device đã mất. O(1) khấu hao theo số texture (Codex wpt2-r2
     /// #4): không quét kết quả chờ, bản ghi damage hay hàng chờ GPU của sổ.
     pub(crate) fn destroy(&mut self, texture: TextureHandle) -> Result<(), Error> {
         let destroyed = self
             .textures
-            .destroy(&mut self.ledger, texture, self.idles + 1)?;
+            .destroy(&mut self.ledger, texture, self.marks.next())?;
         // Mỗi thao tác được nhận vào danh sách chờ của texture đúng lúc kết quả của nó vào `results`
         // (cập nhật có `apply` panic rời cả hai), và `settle` lấy hết cả hai: số kết quả của texture
         // trong `results` bằng số thao tác nó còn chờ (lần nén của `ByTexture` kiểm lại).
@@ -353,8 +501,8 @@ impl TextureStore {
             .map_err(|rejected| rejected.error)?;
         // `resolve` bỏ mọi kết quả của texture đã huỷ: bỏ ngay, không giữ tới lần phân giải.
         self.results.remove(texture, pending);
-        // Device còn sống: khoản vừa nộp chờ mốc `idles + 1`, chưa tới, nên bảo trì (quét mọi khoản
-        // chờ GPU của sổ) không trả được gì; byte về ở `gpu_idle`. Device đã mất: mọi khoản chờ đều
+        // Device còn sống: khoản vừa nộp chờ submit kế tiếp, chưa có, nên bảo trì (quét mọi khoản
+        // chờ GPU của sổ) không trả được gì cho nó. Device đã mất: mọi khoản chờ đều
         // xong, bảo trì trả hết (hàng chờ rỗng sau đó, nên vẫn O(1) khấu hao).
         if self.health.lost_message().is_some() {
             self.note_lost();
@@ -407,24 +555,21 @@ impl TextureStore {
         self.textures.next_report(until)
     }
 
-    /// GPU đã xong mọi việc đã submit (bộ vẽ vừa chờ nó): báo mốc cho sổ, byte của texture đã huỷ về.
+    /// GPU đã xong mọi việc đã submit (người gọi vừa chờ nó): byte của texture huỷ **trước** submit cuối, và của upload
+    /// trước nó, về. Không cấp mốc: texture huỷ sau submit cuối vẫn chờ (B1).
     pub(crate) fn gpu_idle(&mut self) {
-        self.upload_pending = 0;
-        self.note_idle();
-    }
-
-    /// Báo mốc "GPU rảnh" cho sổ (byte của texture đã huỷ trước lần chờ về). Không đụng tới byte
-    /// upload chờ submit: người gọi tự đặt lại phần đã được chờ.
-    fn note_idle(&mut self) {
-        self.idles += 1;
-        let epoch = self.ledger.epoch();
-        self.ledger.complete_up_to(epoch, self.idles);
+        #[cfg(test)]
+        {
+            self.idles += 1;
+        }
+        let mark = self.marks.issued;
+        self.marks.finish(mark, &mut self.ledger);
     }
 
     /// Byte upload chờ submit (chỉ test).
     #[cfg(test)]
     pub(crate) fn upload_pending(&self) -> u64 {
-        self.upload_pending
+        self.marks.upload_total()
     }
 
     /// Số lần GPU đã được biết là rảnh (chỉ test: kiểm có chờ GPU hay không).
@@ -593,21 +738,19 @@ fn upload_bytes((width, height): (u32, u32)) -> u64 {
     u64::from(width) * u64::from(height) * BYTES_PER_TEXEL
 }
 
-/// Trước một lần ghi `incoming` byte: nếu `pending` (byte đã ghi, chờ submit) cộng `incoming` vượt
-/// [`MAX_PENDING_UPLOAD_BYTES`] và `pending > 0`, submit rồi chờ GPU xong (có hạn, [`wait_idle`]) để
-/// wgpu trả staging; `pending` về 0 và trả `true` (GPU vừa rảnh). Ngược lại không làm gì, `false`.
-/// Hết hạn chờ ⇒ `Error::Budget`, `pending` giữ nguyên.
+/// Trước một lần ghi `incoming` byte: nếu nó đưa byte upload chờ vượt trần ([`SubmitMarks::over_cap`]), submit rồi chờ GPU
+/// xong (có hạn, [`wait_idle`]) để wgpu trả staging, và trả `true`: người gọi cấp mốc cho submit đó. Ngược lại không làm
+/// gì, `false`. Hết hạn chờ ⇒ `Error::Budget`, không đổi gì.
 fn make_room_for_upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    pending: &mut u64,
+    marks: &SubmitMarks,
     incoming: u64,
 ) -> Result<bool, Error> {
-    if *pending == 0 || pending.saturating_add(incoming) <= MAX_PENDING_UPLOAD_BYTES {
+    if !marks.over_cap(incoming) {
         return Ok(false);
     }
     wait_idle(device, queue)?;
-    *pending = 0;
     Ok(true)
 }
 
@@ -913,7 +1056,8 @@ mod tests {
         for texture in created {
             store.destroy(texture).expect("destroy");
         }
-        store.gpu_idle();
+        // Huỷ sau submit cuối: cần một submit nữa rồi mới trả được byte.
+        assert_eq!(store.reclaim(&device, &queue), Ok(true));
         assert_eq!(store.bytes(), 0);
         run
     }

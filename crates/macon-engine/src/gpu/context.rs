@@ -408,6 +408,7 @@ impl Gpu {
         super::frame_fault::submit(&self.core.device, &mut encoder);
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
+        self.textures.note_submit(&self.core.queue);
         self.advance(PlanStep::Submit);
         self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
@@ -813,11 +814,13 @@ impl Gpu {
         self.textures.info(texture)
     }
 
-    /// Đầu MỌI lần thử vẽ, ở mọi máy chủ và trước phép kiểm mất device (WP-T3 D3, L3): phân giải kết quả GPU của các
-    /// thao tác texture, RỒI lấy bản ghi damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó.
+    /// Đầu MỌI lần thử vẽ, ở mọi máy chủ và trước phép kiểm mất device (WP-T3 D3, L3): rút tiến độ GPU
+    /// (byte chờ mà GPU đã xong về sổ, không chờ GPU), phân giải kết quả GPU của các thao tác texture, RỒI lấy bản ghi
+    /// damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó.
     /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
     #[must_use = "the damage is taken from the store: the frame must account for it"]
     pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
+        self.textures.drain_progress(&self.core.device);
         self.settle_textures();
         self.textures.take_damage()
     }
