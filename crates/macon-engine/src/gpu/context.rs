@@ -634,14 +634,13 @@ impl Gpu {
     }
 
     /// Device đã mất (callback `set_device_lost_callback` của wgpu đã ghi `GpuHealth`, issue #128) ⇒
-    /// `Error::Device` nêu "thiết bị GPU đã mất" kèm lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá,
-    /// không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
+    /// `Error::DeviceLost` mang lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá, không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
     /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng.
     /// Gọi lại MỘT lần sau lần vẽ (`render_attempt`, trước khi dựng ảnh): device mất giữa chừng cũng chỉ lộ ra ở đây.
     pub(crate) fn check_device(&self) -> Result<(), Error> {
         match self.textures.lost_message() {
             None => Ok(()),
-            Some(reason) => Err(Error::Device(format!("thiết bị GPU đã mất: {reason}"))),
+            Some(reason) => Err(Error::DeviceLost(reason)),
         }
     }
 

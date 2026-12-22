@@ -27,9 +27,12 @@ nhánh `fix/offscreen-oom-error` ở `43b3039`. Mã wgpu đọc là bản 31.0.1
 | W-7 (đã sửa, xem 6.1) | Trung bình (chỉ `GpuTimings`, backend Vulkan) | `FrameTimer::harvest` gọi `device.poll` (`gpu/frame_timer.rs:312`); fence trả mất device thì wgpu gọi `handle_error_fatal`. `let _ =` không chặn được | **panic** | không | chỉ đọc mã. DX12 không đi đường này: `get_fence_value` luôn `Ok` |
 | W-9 (đã sửa, xem 6.2) | Trung bình | Bề mặt `Lost`: engine chỉ `configure` lại (`gpu/surface.rs:308`), wgpu đòi tạo lại surface | thử lại, rồi `GpuError(Surface)`; cửa sổ có thể không hiện lại được | không | chỉ đọc mã; ADR 0014 mục 9 đã nêu "Hỏng surface" |
 | W-10 (đã sửa phần lớn, xem 6.1) | Trung bình | Mất device khi app theo sự kiện đang rảnh: callback chỉ ghi `GpuHealth`, không đánh thức vòng lặp (`gpu/surface.rs:546`) | app chỉ biết ở khung kế, có thể rất lâu sau | không | chỉ đọc mã |
-| W-11 | Thấp | App không phân biệt được mất device với validation, trừ khi so chuỗi: cả hai là `Error::Device(String)`, và chuỗi khác offscreen ("GPU device lost" so với "thiết bị GPU đã mất") | tới app, nhưng mơ hồ | không | `gpu/frame.rs:107`, `gpu/context.rs:637` |
+| W-11 (đã đóng, xem dưới bảng) | Thấp | App không phân biệt được mất device với validation, trừ khi so chuỗi: cả hai là `Error::Device(String)`, và chuỗi khác offscreen ("GPU device lost" so với "thiết bị GPU đã mất") | tới app, nhưng mơ hồ | không | `gpu/frame.rs:107`, `gpu/context.rs:637` |
 | W-12 (đã sửa, xem 6.2) | Thấp | Lỗi của `present` không làm mất device: chạy sau khi bộ đếm đã đọc (`gpu/surface.rs:216`, `:244`) | chỉ stderr; khung báo `Success`. wgpu còn bỏ hẳn trạng thái `Lost`/`Outdated` của present, lần lấy texture kế mới thấy | không | chỉ đọc mã |
 | W-13 (đã sửa, xem 6.2) | Thấp | Cửa sổ kéo rộng hơn `max_texture_dimension_2d` (8192, giới hạn mặc định mà engine xin) sau khi đã chạy | `GpuError` validation ở mọi khung tới khi thu nhỏ; thông báo đúng nhưng loại lỗi không gợi ý cách xử lý | không | chỉ đọc mã |
+
+**W-11 đã đóng:** mất device là biến thể riêng `Error::DeviceLost(String)` ở mọi đường (ADR 0013 QĐ-9, ADR 0014 4.3); app
+không còn phải so chuỗi. `Error::Device` giữ cho validation và lỗi tạo device.
 
 ### 2.1. Vì sao W-1 và W-5 xảy ra được ngoài đời
 

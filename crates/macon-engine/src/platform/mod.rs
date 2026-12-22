@@ -212,7 +212,7 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 /// Trên `wasm32` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): vòng lặp này chặn luồng và
 /// khởi tạo GPU đồng bộ. Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở
 /// định dạng của bề mặt cửa sổ (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ
-/// GPU, còn lại `Error::Device`.
+/// GPU, `Error::DeviceLost` nếu mất thiết bị, còn lại `Error::Device`.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 nên không sinh cảnh báo mã chết.
     if cfg!(target_arch = "wasm32") {
