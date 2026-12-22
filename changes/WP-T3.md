@@ -931,7 +931,35 @@ A1 lọt vì hợp đồng, `Machine` và `Oracle` cùng chép một câu sai, v
 `NEIGHBOURS`: các câu của `changes/WP-IMG.md` mà kế hoạch này dựa vào phải còn nguyên chữ. Nó báo khi bên kia **đổi**, không hiểu được nghĩa, và
 không biết một điểm chạm chưa được liệt kê.
 
+### 14.7 Review mã t3a–t3c (Opus, bằng đọc mã)
+
+| Phát hiện | Kiểm bằng mã | Sửa |
+|---|---|---|
+| Quan trọng: `poll` của lần rút tiến độ có thể panic khi driver báo mất device | Đúng: `Device::poll` của wgpu 31 gọi `handle_error_fatal` cho mọi lỗi không phải hết hạn; Vulkan trả được lỗi đó khi đọc fence. Trước t3c đường cửa sổ không gọi `poll` ở đầu khung | `poll_progress`: panic mà device đã được ghi nhận là mất ⇒ mất device; panic khác ném tiếp. Test `device_loss_found_by_the_progress_poll_is_noted` |
+| Nhỏ: `create` trả `Budget` khi chính lần rút thấy mất device | Đúng | Kiểm lại sức khoẻ sau lần rút. Test `create_reports_a_device_loss_found_while_draining` |
+| Nhỏ: device mất **giữa** một lời gọi thì lời gọi trả lỗi nhưng chưa ghi nhận (L3); byte chờ về 0 ở lời gọi kế tiếp | Đúng, cửa sổ đua rất hẹp | Chưa sửa; việc của t3d, nơi L3 có test |
+| Nhỏ: `wait_idle` cũng panic như trên khi mất device lúc đang chờ | Đúng, có sẵn trên `main` | Chưa sửa; nên làm cùng `Error::DeviceLost` |
+
 ## 15. Đã chạy
+
+### 15.1 t3a–t3c
+
+Cổng đầy đủ trên home1 ở commit mã cuối `ffd7422`, bốn phần song song, mỗi phần `REMOTE_EXIT=0`:
+
+| Lệnh | Kết quả |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `check_boundaries.py`, `generate_codemap.py --check`, `check_user_docs.py`, `unittest discover -s tools` | xanh |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`; `RUSTFLAGS="-D warnings" cargo check -p macon-engine --target wasm32-unknown-unknown --locked`, có và không `--tests` | xanh |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --lib --bins --examples` | 1.347 qua, 0 hỏng, 20 bỏ qua (phép đo chạy tay) |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --test "*"`, rồi `cargo test --workspace --locked --doc` | xanh |
+
+Cây đỏ của từng bước (chép ra ngoài repo rồi bỏ hành vi mới): t3b hỏng 12 test; t3c hỏng 8 test khi cửa sổ không báo tiến độ, 7 test khi mốc lệch một
+submit và giữ ô cũ, và riêng T13 khi chỉ giữ ô cũ; bản sửa 14.7 hỏng đúng 2 test của nó. P6 đo lại sau 14.7: p95 1,28 µs.
+
+Neo mã của tài liệu này và `ANCHORS` vẫn ở `4214f36`: `main` `867aa8c` đã lệch 13 neo, ba bước này làm lệch thêm. Đồng bộ lại sau khi rebase lên WP-IMG
+i1–i4, trước t3d. Vì vậy `check_plan.py --static` còn đỏ, và chỉ đỏ ở neo dòng; `DONE` cho nó biết test và đường nội bộ của ba bước phải có trong mã.
+
+### 15.2 Bản kế hoạch
 
 Bản sửa sau review Opus (14.6), commit `e29aeb2`, chạy trên home1 qua `remote-check.sh`, bốn cổng song song. Sau đó chỉ mục này đổi;
 `check_plan.py --static` chạy lại trên máy dev: OK.
