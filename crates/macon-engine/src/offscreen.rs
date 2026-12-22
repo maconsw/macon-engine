@@ -531,7 +531,7 @@ impl OffscreenRenderer {
             (Some(e), _, _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
             (None, Err(e), _) => Err(e),
             (None, Ok(()), Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
-            (None, Ok(()), None) => result.map(|image| into_straight(image, clear.a >= 1.0)),
+            (None, Ok(()), None) => result.map(|bytes| into_straight(bytes, clear.a >= 1.0)),
         };
         self.gpu.acct.clear_reservations();
         if result.is_ok() {
@@ -734,7 +734,7 @@ impl OffscreenRenderer {
         mut text: Option<&mut TextSystem>,
         through_scene: bool,
         now: &dyn Fn() -> Instant,
-    ) -> Result<Image, Error> {
+    ) -> Result<Readback, Error> {
         if text.is_none() && list.has_text() {
             return Err(Error::Font(
                 "display list has text but no TextSystem was given".into(),
@@ -865,7 +865,7 @@ impl OffscreenRenderer {
         width: u32,
         height: u32,
         now: &dyn Fn() -> Instant,
-    ) -> Result<Image, Error> {
+    ) -> Result<Readback, Error> {
         let padded = padded_bytes_per_row(width);
         let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
         #[cfg(test)]
@@ -915,7 +915,7 @@ impl OffscreenRenderer {
             .map_err(|e| Error::Device(e.to_string()))?;
         // GPU đã xong khung: timestamp của timer cũ đọc được mà không chờ thêm (C-10).
         self.gpu.collect_legacy_timer();
-        let rgba = {
+        let premultiplied = {
             let view = buffer
                 .slice(..)
                 .get_mapped_range()
@@ -925,27 +925,44 @@ impl OffscreenRenderer {
         buffer.unmap();
         #[cfg(test)]
         frame_fault::hit(frame_fault::Stage::Returned, &self.gpu.core.device);
-        Ok(Image {
+        Ok(Readback {
             width,
             height,
-            rgba,
+            premultiplied,
         })
     }
+}
+
+/// Byte đọc về từ đích (hàng liên tục, mã sRGB, đã nhân alpha), CHƯA phải [`Image`] (alpha thẳng): lượt vẽ có thể đã
+/// gặp lỗi GPU. Chỉ [`into_straight`] đổi thành ảnh.
+struct Readback {
+    width: u32,
+    height: u32,
+    premultiplied: Vec<u8>,
 }
 
 /// Biên hợp đồng màu: bên trong premultiplied tuyến tính, `Image` hứa alpha thẳng. `opaque_clear`: nền xoá có alpha 1;
 /// khi đó mọi pixel đục (mọi pipeline trộn `A = As + Ad·(1 − As)`, với `Ad = 1` ra 1) và phép đổi là đồng nhất, nên bỏ hẳn
 /// lượt duyệt CPU (ảnh nền đục không tốn thêm gì). Bản debug kiểm bất biến này, chỉ đúng cho lượt vẽ không gặp lỗi GPU.
-fn into_straight(mut image: Image, opaque_clear: bool) -> Image {
+fn into_straight(readback: Readback, opaque_clear: bool) -> Image {
+    let Readback {
+        width,
+        height,
+        premultiplied: mut rgba,
+    } = readback;
     if opaque_clear {
         debug_assert!(
-            image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+            rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
             "nền xoá đục nhưng ảnh có pixel không đục"
         );
     } else {
-        premultiplied_to_straight(&mut image.rgba);
+        premultiplied_to_straight(&mut rgba);
     }
-    image
+    Image {
+        width,
+        height,
+        rgba,
+    }
 }
 
 /// Đổi pixel đọc về từ target `Rgba8UnormSrgb` sang hợp đồng của [`Image`] (sRGB, alpha THẲNG).
