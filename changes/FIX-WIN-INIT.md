@@ -20,6 +20,14 @@ hàm thuần `unready_outcome`: mất device, hoặc chưa có cấu hình hợp
 tính là lỗi cứng như trước, nên vòng lặp liên tục dừng sau `MAX_FRAME_RETRIES`. Khung kế tiếp cấu hình lại, nên cửa sổ
 thu nhỏ về cỡ hợp lệ là vẽ được.
 
+`prepare_and_draw` đòi một `AcquirePermit`, chỉ `acquire_permit` (bọc `unready_outcome`) tạo: bỏ nhánh trả lỗi sớm trong
+`render` thì mã không biên dịch.
+
+Vì `configure` nay chạy trước khung, lỗi không vào scope nào trong lúc đó phải được đếm ở chính `resize`
+(`with_counted_scopes`, dùng chung cho `resize` và khung): có lỗi như vậy thì lần cấu hình coi là hỏng và khung báo nó, như
+trước bản sửa. Theo mã wgpu 31.0.1, lỗi của chính `configure` (`ConfigureSurfaceError::webgpu_error_type`) là validation,
+hết bộ nhớ hoặc mất device, nên đây là lưới an toàn, không phải đường lỗi đã gặp.
+
 Loại lỗi là loại của chính lần `configure`: `GpuError(Device("GPU validation error: …"))` nêu lý do của wgpu, không phải
 `GpuError(Surface)` như kiểm toán đề xuất. Lỗi `configure` sau khi đã chạy vốn báo như vậy.
 
@@ -43,16 +51,28 @@ Không đổi chữ ký API công khai, không thêm biến thể `Error`.
 | Test | Kiểm |
 |---|---|
 | `an_unconfigured_surface_is_never_acquired` | bảng của `unready_outcome`, gồm mất device khi `configured` là `Some` |
-| `a_surface_too_large_from_the_start_reports_until_it_shrinks` | chuỗi khung với bề mặt giả: báo lỗi mỗi khung, dừng, rồi phục hồi |
-| `render_checks_the_surface_before_acquiring` | quét nguồn: `render` cấu hình, hỏi, rồi mới lấy texture; chỉ một nơi lấy |
+| `a_surface_too_large_from_the_start_reports_until_it_shrinks` | chuỗi khung với bề mặt giả: báo lỗi mỗi khung và không lấy texture, vòng liên tục (`LoopState`) dừng; thu nhỏ thì present và vòng chạy tiếp |
+| `an_uncaptured_error_while_configuring_fails_the_configuration` | lỗi không vào scope trong lúc cấu hình huỷ `configured` và được khung kế tiếp báo |
+| `render_checks_the_surface_before_acquiring` | quét nguồn: `render` cấu hình rồi mới xin giấy phép; chỉ một nơi lấy texture; `with_frame_scopes` chỉ gọi qua hai hàm có đếm lỗi |
 | `a_renderer_that_fails_to_build_is_an_error` | `window_gpu` với pipeline hỏng thật |
 | `gpu_errors_while_building_are_returned` | validation và mất device thật; lỗi không vào scope là ghi thẳng vào `GpuHealth` |
 | `out_of_memory_while_building_is_a_budget_error` | thứ tự lỗi |
 
-Đỏ với logic cũ (home1, llvmpipe; cùng test, `unready_outcome` và `build_checked` cho qua như mã trước bản sửa): 20 qua,
-4 đỏ, là hai test đầu, `a_renderer_that_fails_to_build_is_an_error` (`được Ok(())`, lỗi chỉ ra stderr) và
-`gpu_errors_while_building_are_returned`. Hai test còn lại không chạm logic bị đổi đó nên xanh ở cả hai bên: một kiểm điểm
-nối, một kiểm thứ tự lỗi. Với bản sửa: 24 qua.
+Lệnh (home1, llvmpipe Mesa 23.2.1, Vulkan; 2026-12-22):
+
+```sh
+MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- gpu::surface gpu::window_msaa_tests
+```
+
+| Mã | Kết quả (mọi lượt: 0 ignored, 1305 bị lọc theo tên) |
+|---|---|
+| Bản sửa | 25 qua |
+| Logic cũ: `unready_outcome` và `build_checked` luôn cho qua | 20 qua, 5 đỏ: `an_unconfigured_surface_is_never_acquired`, `a_surface_too_large_from_the_start_reports_until_it_shrinks`, `an_uncaptured_error_while_configuring_fails_the_configuration`, `gpu_errors_while_building_are_returned`, `a_renderer_that_fails_to_build_is_an_error` |
+| `with_counted_scopes` không đếm lỗi ngoài scope | 24 qua, 1 đỏ: `an_uncaptured_error_while_configuring_fails_the_configuration` |
+| `render` bỏ `return` khi `acquire_permit` từ chối | không biên dịch (E0308) |
+
+Cả workspace, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --skip offscreen_`: không test nào đỏ. Một số kiểm clip
+ở 4 mẫu in `SKIPPED-CAPABILITY: msaa-scissor-leak` (lỗi đã biết của llvmpipe này), không liên quan bản sửa.
 
 ## 4. Không kiểm được
 
