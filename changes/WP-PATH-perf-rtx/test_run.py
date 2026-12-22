@@ -643,13 +643,13 @@ class TimeFlagTest(unittest.TestCase):
 
     def test_non_finite_and_non_positive_values_are_refused(self):
         for base, flag, positive in self.FLAGS:
-            bad = ["nan", "NaN", "inf", "-inf", "infinity", "-1", "-0.5", "x"] + (["0", "0.0", "-0"] if positive else [])
+            bad = ["nan", "NaN", "inf", "-inf", "infinity", "-1", "-0.5", "x", "86400.1", "1e300"] + (["0", "0.0", "-0"] if positive else [])
             for value in bad:
                 with self.subTest(flag=flag, cmd=base[0], value=value):
                     with self.assertRaises(SystemExit) as e:
                         self.parse([*base, f"{flag}={value}"])
                     self.assertEqual(e.exception.code, 2)
-            ok = ["0.5", "1800"] + ([] if positive else ["0"])
+            ok = ["0.5", "1800", "86400"] + ([] if positive else ["0"])
             for value in ok:
                 with self.subTest(flag=flag, cmd=base[0], value=value):
                     args = self.parse([*base, flag, value])

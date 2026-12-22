@@ -42,7 +42,7 @@ sạch trước build, sau build hay cuối lượt, hay trước thước đo (
 lúc một tiến trình dùng GPU đang chạy (giám sát mỗi ≤ 1 s): driver dừng cây tiến trình đó (log có `LOCK_CHECK
 phase=during_<lần chạy>` và `RTX_END status=failed` nếu đã mở); 11 build quá `BUILD_TIMEOUT` giây (cây tiến trình
 của cargo đã được dừng và xác minh; chưa ghi log). Cờ thời gian (`--child-timeout`, `--seconds`, `--fake-sleep`) phải
-là số hữu hạn (> 0; `--fake-sleep` ≥ 0), sai ⇒ mã 2.
+là số hữu hạn (> 0; `--fake-sleep` ≥ 0) không quá một ngày (`MAX_SECONDS`), sai ⇒ mã 2.
 
 `python run.py lock-status` (chạy qua gpu-run.sh): in kết quả một lần kiểm khoá (`LOCK_STATUS code=ok|<mã>`), pid của
 driver ở hai không gian và chuỗi tổ tiên; để PM kiểm tay trên Windows (tài liệu mục 7).
@@ -84,6 +84,9 @@ REAP_TIMEOUT = 30.0
 # Giây tối đa của build release `frame_report` (mục 2 của Codex pathb9rtx-r5: hạn nằm TRONG driver, không phụ thuộc
 # script bao ngoài); quá ⇒ dừng và xác minh cây tiến trình của cargo (`reap`), mã 11.
 BUILD_TIMEOUT = 3600.0
+# Giá trị lớn nhất của mọi cờ thời gian (giây): một ngày, trên mọi hạn thật của kit. Số hữu hạn lớn hơn nhiều làm tràn
+# phép đổi sang nano giây (`OverflowError`) hay hạn chờ của hệ điều hành (Windows: `threading.TIMEOUT_MAX` ≈ 49 ngày).
+MAX_SECONDS = 86_400.0
 # Giá trị duy nhất của trường `backend` mà `frame_report` in: bộ vẽ không cho backend qua API công khai.
 UNVERIFIED = "unverified"
 
@@ -959,7 +962,8 @@ def cmd_lock_status(args):
 
 def seconds_arg(minimum_excluded):
     """Kiểu argparse của một cờ thời gian (mục 6 của Codex pathb9rtx-r5): số HỮU HẠN (từ chối `nan`, `inf`: `nan` làm
-    mọi phép so `left <= 0` sai, hạn chờ không bao giờ tới), > 0 nếu `minimum_excluded`, ≥ 0 nếu không. Sai ⇒ argparse
+    mọi phép so `left <= 0` sai, hạn chờ không bao giờ tới), > 0 nếu `minimum_excluded`, ≥ 0 nếu không, và không quá
+    `MAX_SECONDS`. Sai ⇒ argparse
     báo lỗi, mã 2."""
 
     def parse(text):
@@ -969,6 +973,8 @@ def seconds_arg(minimum_excluded):
             raise argparse.ArgumentTypeError(f"{text!r} không phải số giây") from None
         if not math.isfinite(value) or value < 0 or (minimum_excluded and value == 0):
             raise argparse.ArgumentTypeError(f"{text!r}: cần số giây hữu hạn {'> 0' if minimum_excluded else '≥ 0'}")
+        if value > MAX_SECONDS:
+            raise argparse.ArgumentTypeError(f"{text!r}: tối đa {MAX_SECONDS:g} giây")
         return value
 
     parse.__name__ = "seconds"
