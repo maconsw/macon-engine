@@ -2872,16 +2872,23 @@ mod tests {
     fn shortcut_text_never_reaches_the_app() {
         use winit::event::ElementState::Pressed;
         use winit::keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysical};
-        // Ctrl và Logo là phím tắt: lần nhấn `text: None`, không `TextInput`. Ctrl+Alt là AltGr: giữ chữ.
+        // Ctrl, Logo và Alt (trừ macOS) là phím tắt: lần nhấn `text: None`, không `TextInput`. Ctrl+Alt là
+        // AltGr: giữ chữ. Trên bố cục có AltGr, winit bỏ cả Ctrl và Alt: ca `none`.
         // Cùng bộ lọc mà `InputScript::push` dùng (`key_text_allowed`).
         let none = Modifiers::default();
         let ctrl = Modifiers { ctrl: true, ..none };
         let logo = Modifiers { logo: true, ..none };
         let altgr = Modifiers { alt: true, ..ctrl };
+        let alt = Modifiers { alt: true, ..none };
+        let shift_alt = Modifiers { shift: true, ..alt };
+        let macos = cfg!(target_os = "macos");
         for (modifiers, text, expected) in [
             (ctrl, "c", None),
             (logo, "a", None),
+            (alt, "f", macos.then_some("f")),
+            (shift_alt, "F", macos.then_some("F")),
             (altgr, "€", Some("€")),
+            (none, "€", Some("€")),
             (none, "a", Some("a")),
         ] {
             let mut dedup = TextDedup::default();

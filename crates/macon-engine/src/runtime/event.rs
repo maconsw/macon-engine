@@ -236,7 +236,7 @@ pub enum PlatformEvent {
         ///   `ClipboardText` của chính sự kiện này có thể chen giữa; app gọi `exit` khi nhận sự
         ///   kiện này (hay phản hồi đó) thì `TextInput` không được phát.
         /// - `None`: không có `TextInput` nào thuộc lần nhấn này. Gồm lần nhả (luôn `None`), phím
-        ///   không sinh chữ (Enter, Tab, mũi tên, `Ctrl+C`...), phím mà IME đang xử lý (trên
+        ///   không sinh chữ (Enter, Tab, mũi tên, `Ctrl+C`, `Alt+F` trừ trên macOS...), phím mà IME đang xử lý (trên
         ///   Windows là `Key::Unidentified`, `VK_PROCESSKEY`), và phím có chữ trùng một commit
         ///   IME vừa tới (chữ đó đã tới dưới dạng `TextInput` độc lập, engine không phát lại).
         ///
@@ -452,7 +452,8 @@ impl PlatformEvent {
     /// cho sự kiện tổng hợp (test, kịch bản headless). Sự kiện không phải `Key` được trả nguyên.
     ///
     /// Engine chỉ đặt `text` ở lần nhấn, với chuỗi không rỗng, không có ký tự điều khiển và không
-    /// phải phím tắt (Ctrl không kèm Alt, hoặc Logo; Ctrl+Alt là AltGr nên được), và luôn phát
+    /// phải phím tắt (Ctrl không kèm Alt, Alt không kèm Ctrl trừ trên macOS, hoặc Logo; Ctrl+Alt là
+    /// AltGr nên được), và luôn phát
     /// `TextInput` cùng chuỗi ngay sau. Kịch bản headless từ chối `Key` vi phạm phần đầu ngay ở
     /// `InputScript::push` (cùng bộ lọc với đường cửa sổ), và khi chạy từ chối lần nhấn có `text`
     /// mà không có `TextInput(text)` cùng mốc đứng liền sau; người dựng kịch bản bằng tay phải tự

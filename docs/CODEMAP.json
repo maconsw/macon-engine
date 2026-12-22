@@ -9546,7 +9546,7 @@
             },
             {
               "class": "production",
-              "line": 473,
+              "line": 474,
               "name": "with_text",
               "vis": "pub"
             }
@@ -9614,29 +9614,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 723,
+          "line": 738,
           "methods": [
             {
               "class": "production",
-              "line": 724,
+              "line": 739,
               "name": "accept_key",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 728,
+              "line": 743,
               "name": "accept_ime",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 733,
+              "line": 748,
               "name": "key_released",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 740,
+              "line": 755,
               "name": "may_drop_key_text",
               "vis": "pub(crate)"
             }
@@ -10001,7 +10001,7 @@
             "tests": 8
           }
         ],
-        "unit": 53
+        "unit": 54
       },
       "used_by": [
         "gpu",
@@ -11514,7 +11514,7 @@
       ]
     }
   ],
-  "src_tests": 1349,
+  "src_tests": 1350,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
