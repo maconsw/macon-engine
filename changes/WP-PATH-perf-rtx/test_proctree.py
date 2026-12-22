@@ -718,7 +718,10 @@ def check_fault_injection_group(Rm, tmp):
 def marked_pids(marker):
     """Pid các tiến trình còn sống (không zombie) có `marker` trong dòng lệnh, độc lập với `proctree`; truy vấn lỗi ⇒
     `sysquery.QueryError`."""
-    return [pid for pid, cmd in Q.processes().items() if cmd is not None and marker in cmd]
+    found, unclear = Q.search(Q.processes(), marker)
+    if unclear:
+        raise Q.QueryError(f"không đọc được dòng lệnh của {unclear}")
+    return list(found)
 
 
 def real_lifecycle(Tm, tmp, fail=(), async_fail=()):

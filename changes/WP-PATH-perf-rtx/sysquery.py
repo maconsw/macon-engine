@@ -19,8 +19,14 @@ Lệnh tay (mục 7, bước 5 và 6), thay cho lệnh PowerShell mà "không in
 
     python sysquery.py tree|fake
 
-in mỗi tiến trình còn sót một dòng `LEFTOVER pid=... cmd=...` rồi ĐÚNG một dòng `LEFTOVER_ALL none|found|unknown ...`.
-Mã thoát: 0 không còn, 1 còn sót, 2 không xác minh được.
+in mỗi tiến trình còn sót một dòng `LEFTOVER pid=... cmd=...`, mỗi tiến trình KHÔNG RÕ một dòng `LEFTOVER_UNREADABLE
+pid=... name=...`, rồi ĐÚNG một dòng `LEFTOVER_ALL none|found|unknown ...`. Mã thoát: 0 không còn, 1 còn sót, 2 không xác
+minh được.
+
+Không đọc được dòng lệnh (Windows không cho đọc `CommandLine` của tiến trình hệ thống hay của người dùng khác) thì không
+biết tiến trình có dấu của lần kiểm hay không. Nguồn thứ hai để loại trừ là TÊN ẢNH (`Win32_Process.Name`): mọi tiến trình
+mang dấu do kit tạo đều là trình thông dịch Python (`sys.executable`), nên tên ảnh của một chương trình khác loại trừ được
+nó; tên của Python, hay không có tên ⇒ không rõ ⇒ `unknown`, mã 2 (`search`, `maybe_python`).
 """
 
 import base64
@@ -36,16 +42,18 @@ WINDOWS = sys.platform == "win32"
 MARKERS = {"tree": "rtx-tree-", "fake": "fake_frame_report.py"}
 QUERY_TIMEOUT = 120.0
 
-# Mọi tiến trình: `<pid> <dòng lệnh, UTF-8, base64>` (dòng lệnh có thể chứa xuống dòng), `-` khi Windows không cho đọc
-# dòng lệnh; rồi dòng xác nhận kèm số đếm, chỉ tới được khi `Get-CimInstance` xong. Lỗi bất kỳ ⇒ stderr và mã 3.
+# Mọi tiến trình: `<pid> <tên ảnh> <dòng lệnh>`, hai trường sau là base64 của UTF-8 (dòng lệnh có thể chứa xuống dòng),
+# `-` khi Windows không cho đọc; rồi dòng xác nhận kèm số đếm, chỉ tới được khi `Get-CimInstance` xong. Lỗi bất kỳ ⇒ stderr và mã 3.
 CIM_SCRIPT = r"""$ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 try {
   $rows = @(Get-CimInstance Win32_Process)
   foreach ($p in $rows) {
+    $name = '-'
+    if ($p.Name) { $name = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p.Name)) }
     $cmd = '-'
     if ($p.CommandLine) { $cmd = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($p.CommandLine)) }
-    [Console]::Out.WriteLine(('{0} {1}' -f $p.ProcessId, $cmd))
+    [Console]::Out.WriteLine(('{0} {1} {2}' -f $p.ProcessId, $name, $cmd))
   }
   [Console]::Out.WriteLine(('RTX_QUERY_OK n={0}' -f $rows.Count))
 } catch {
@@ -92,7 +100,7 @@ def _with_self(name, table):
 
 
 _POSIX_ROW = re.compile(r"\s*([0-9]+)\s+([A-Za-z]\S*)(?:\s(.*))?", re.DOTALL)
-_CIM_ROW = re.compile(r"([0-9]+) (-|[A-Za-z0-9+/]+=*)")
+_CIM_ROW = re.compile(r"([0-9]+) (-|[A-Za-z0-9+/]+=*) (-|[A-Za-z0-9+/]+=*)")
 _CIM_END = re.compile(r"RTX_QUERY_OK n=([0-9]+)")
 
 
@@ -102,9 +110,13 @@ def _posix_table(text):
         m = _POSIX_ROW.fullmatch(line)
         if not m:
             raise QueryError(f"ps: dòng sai dạng {line[:200]!r}")
-        table[int(m.group(1))] = (m.group(2), (m.group(3) or "").strip())
+        table[int(m.group(1))] = (m.group(2), (m.group(3) or "").strip() or None)
     # Zombie đã thoát: bỏ SAU khi đọc đủ bảng.
-    return {pid: cmd for pid, (stat, cmd) in table.items() if not stat.startswith("Z")}
+    return {pid: (None, cmd) for pid, (stat, cmd) in table.items() if not stat.startswith("Z")}
+
+
+def _b64(text):
+    return None if text == "-" else base64.b64decode(text, validate=True).decode("utf-8", errors="replace")
 
 
 def _cim_table(text):
@@ -116,20 +128,32 @@ def _cim_table(text):
     for line in rows:
         m = _CIM_ROW.fullmatch(line)
         try:
-            table[int(m.group(1))] = None if m.group(2) == "-" else \
-                base64.b64decode(m.group(2), validate=True).decode("utf-8", errors="replace")
+            table[int(m.group(1))] = (_b64(m.group(2)), _b64(m.group(3)))
         except (AttributeError, binascii.Error) as e:
             raise QueryError(f"powershell: dòng sai dạng {line[:200]!r}") from e
     return table
 
 
 def processes():
-    """`{pid của hệ điều hành: dòng lệnh}` của mọi tiến trình còn sống (POSIX bỏ zombie); dòng lệnh None khi Windows
-    không cho đọc. Không chứng minh được bảng là đúng ⇒ `QueryError`."""
+    """`{pid của hệ điều hành: (tên ảnh, dòng lệnh)}` của mọi tiến trình còn sống (POSIX bỏ zombie); phần không đọc được là
+    None (POSIX: tên luôn None, `ps` cho dòng lệnh của mọi tiến trình). Không chứng minh được bảng là đúng ⇒ `QueryError`."""
     if WINDOWS:
         return _with_self("powershell", _cim_table(ask(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", CIM_SCRIPT], timeout=QUERY_TIMEOUT)))
     return _with_self("ps", _posix_table(ask(["ps", "-A", "-ww", "-o", "pid=,stat=,args="], timeout=QUERY_TIMEOUT)))
+
+
+def maybe_python(name):
+    """Tên ảnh `name` (None: không đọc được) có thể là của một tiến trình Python không."""
+    return name is None or name.lower().startswith("py") or name.lower() == os.path.basename(sys.executable).lower()
+
+
+def search(table, marker):
+    """`({pid: dòng lệnh} có `marker`, {pid: tên ảnh} KHÔNG RÕ)` của bảng `processes`. Không rõ = không đọc được dòng lệnh
+    và tên ảnh không loại trừ được (`maybe_python`): còn mục nào thì "không có tiến trình nào" chưa được chứng minh."""
+    found = {pid: cmd for pid, (_, cmd) in table.items() if cmd is not None and marker in cmd}
+    unclear = {pid: name for pid, (name, cmd) in table.items() if cmd is None and maybe_python(name)}
+    return found, unclear
 
 
 def alive(pid, marker):
@@ -138,9 +162,10 @@ def alive(pid, marker):
     table = processes()
     if pid not in table:
         return False
-    if table[pid] is None:
+    cmd = table[pid][1]
+    if cmd is None:
         raise QueryError(f"pid {pid} còn sống nhưng không đọc được dòng lệnh")
-    return marker in table[pid]
+    return marker in cmd
 
 
 def image_names():
@@ -164,13 +189,16 @@ def main(argv):
     except QueryError as e:
         print(f"LEFTOVER_ALL unknown mark={marker} platform={sys.platform} error={str(e)!r}", flush=True)
         return 2
-    left = {pid: cmd for pid, cmd in table.items() if cmd is not None and marker in cmd}
+    left, unclear = search(table, marker)
     for pid, cmd in sorted(left.items()):
         print(f"LEFTOVER pid={pid} cmd={cmd[:300]!r}")
-    unreadable = sum(cmd is None for cmd in table.values())
-    print(f"LEFTOVER_ALL {'found' if left else 'none'} mark={marker} left={len(left)} total={len(table)} "
+    for pid, name in sorted(unclear.items()):
+        print(f"LEFTOVER_UNREADABLE pid={pid} name={name!r}")
+    unreadable = sum(cmd is None for _, cmd in table.values())
+    state, code = ("found", 1) if left else ("unknown", 2) if unclear else ("none", 0)
+    print(f"LEFTOVER_ALL {state} mark={marker} left={len(left)} unclear={len(unclear)} total={len(table)} "
           f"unreadable={unreadable} platform={sys.platform}", flush=True)
-    return 1 if left else 0
+    return code
 
 
 if __name__ == "__main__":

@@ -40,7 +40,9 @@ def b64(text):
 
 
 POSIX_OUT = f"    1 Ss   /sbin/init\n{ME} S+ python test\n{CHILD} S python -c x {MARK}\n900003 Z [python] {MARK}\n"
-CIM_ROWS = ["0 -\r\n", f"{ME} {b64('python test')}\r\n", f"{CHILD} {b64('python -c a' + chr(10) + 'b ' + MARK)}\r\n"]
+PY = b64("python.exe")
+CIM_ROWS = [f"0 {b64('System Idle Process')} -\r\n", f"{ME} {PY} {b64('python test')}\r\n",
+            f"{CHILD} {PY} {b64('python -c a' + chr(10) + 'b ' + MARK)}\r\n"]
 CIM_OUT = "".join(CIM_ROWS) + f"RTX_QUERY_OK n={len(CIM_ROWS)}\r\n"
 TASKLIST_OUT = (f'"System","4","Services","0","28,460 K"\r\n"python.exe","{ME}","Console","1","9 K"\r\n'
                 '"Cargo.exe","900001","Console","1","1,234 K"\r\n')
@@ -192,11 +194,12 @@ BAD_TABLES = [
     ("PowerShell thiếu dòng xác nhận", "pid_alive Windows, đã chết", "".join(CIM_ROWS)),
     ("PowerShell mất một dòng", "pid_alive Windows, đã chết", CIM_OUT.replace(CIM_ROWS[0], "")),
     ("PowerShell báo 0 dòng", "pid_alive Windows, đã chết", "RTX_QUERY_OK n=0\r\n"),
-    ("PowerShell không có tiến trình đang hỏi", "pid_alive Windows, đã chết", "0 -\r\nRTX_QUERY_OK n=1\r\n"),
-    ("PowerShell dòng sai dạng", "pid_alive Windows, đã chết", CIM_OUT.replace("0 -\r\n", "lạ\r\n")),
-    ("PowerShell base64 hỏng", "pid_alive Windows, đã chết", CIM_OUT.replace("0 -\r\n", "0 abcde\r\n")),
+    ("PowerShell không có tiến trình đang hỏi", "pid_alive Windows, đã chết", "0 - -\r\nRTX_QUERY_OK n=1\r\n"),
+    ("PowerShell dòng sai dạng", "pid_alive Windows, đã chết", CIM_OUT.replace(CIM_ROWS[0], "lạ\r\n")),
+    ("PowerShell base64 hỏng", "pid_alive Windows, đã chết", CIM_OUT.replace(CIM_ROWS[0], "0 - abcde\r\n")),
     ("PowerShell không đọc được dòng lệnh của pid đang xét", "pid_alive Windows, còn sống",
-     CIM_OUT.replace(CIM_ROWS[2], f"{CHILD} -\r\n")),
+     CIM_OUT.replace(CIM_ROWS[2], f"{CHILD} {PY} -\r\n")),
+    ("PowerShell thiếu cột tên ảnh", "pid_alive Windows, đã chết", CIM_OUT.replace(CIM_ROWS[0], "0 -\r\n")),
     ("ps không có tiến trình đang hỏi", "marked_pids", "1 Ss /sbin/init\n"),
     ("ps dòng sai dạng", "marked_pids", POSIX_OUT + "error: cannot read\n"),
     ("ps nhóm thiếu nhóm của driver", "GroupApi.group_size", " 1 Ss\n 88 S\n"),
@@ -254,7 +257,32 @@ def check_cim_script():
     return None
 
 
-CHECKS = [check_every_site_and_fault, check_tables_need_a_positive_sign, check_real_child_faults, check_cim_script]
+# Dòng của CHILD khi dòng lệnh không đọc được, theo tên ảnh ⇒ (mã, trạng thái) của `sysquery.py tree` (mục CHẶN 1 của Codex
+# pathb9rtx-r6b: `none` không được che một tiến trình chưa rõ danh tính).
+UNREADABLE = [
+    ("python.exe", b64("python.exe"), (2, "unknown")),
+    ("Python3.13.EXE", b64("Python3.13.EXE"), (2, "unknown")),
+    ("trình thông dịch đang chạy", b64(os.path.basename(sys.executable)), (2, "unknown")),
+    ("không có tên", "-", (2, "unknown")),
+    ("svchost.exe", b64("svchost.exe"), (0, "none")),
+]
+
+
+def check_unreadable_needs_identity():
+    """Tiến trình không đọc được dòng lệnh: chỉ tên ảnh khác Python mới loại trừ được nó."""
+    for label, name, want in UNREADABLE:
+        hidden = f"{CHILD} {name} -\r\n"
+        for out, expect in ((CIM_OUT.replace(CIM_ROWS[2], hidden), want),
+                            (CIM_OUT.replace(CIM_ROWS[0], hidden.replace(str(CHILD), "7")), (1, "found"))):
+            with answering(lambda argv: done(argv, out.encode("utf-8"))), mock.patch.object(Q, "WINDOWS", True):
+                got = ask_leftover()
+            if got != expect:
+                return f"không đọc được dòng lệnh, {label}: trả {got}, cần {expect}"
+    return None
+
+
+CHECKS = [check_every_site_and_fault, check_tables_need_a_positive_sign, check_real_child_faults, check_cim_script,
+          check_unreadable_needs_identity]
 
 
 class QueryTest(unittest.TestCase):
@@ -271,6 +299,9 @@ class QueryTest(unittest.TestCase):
 
     def test_cim_script(self):
         self.assertIsNone(check_cim_script())
+
+    def test_unreadable_needs_identity(self):
+        self.assertIsNone(check_unreadable_needs_identity())
 
     def test_real_process_is_alive_then_dead(self):
         # Truy vấn thật của máy này (POSIX `ps`, Windows PowerShell).
@@ -296,7 +327,7 @@ class QueryTest(unittest.TestCase):
                     self.assertEqual(outcome(lambda: TP.read_pids(path), AssertionError), want or UNCERTAIN)
 
     def test_leftover_command(self):
-        clean = CIM_OUT.replace(CIM_ROWS[2], f"{CHILD} -\r\n")
+        clean = CIM_OUT.replace(CIM_ROWS[2], f"{CHILD} {b64('svchost.exe')} -\r\n")
         with answering(lambda argv: done(argv, clean.encode("utf-8"))), mock.patch.object(Q, "WINDOWS", True):
             self.assertEqual(ask_leftover(), (0, "none"))
         with contextlib.redirect_stderr(io.StringIO()):
@@ -323,8 +354,11 @@ MUTANTS = [
     ("sysquery.py", "bỏ so số đếm của PowerShell", " or int(end.group(1)) != len(rows):\n", ":\n"),
     ("sysquery.py", "bỏ dòng sai dạng của ps", '            raise QueryError(f"ps: dòng sai dạng {line[:200]!r}")\n',
      "            continue\n"),
-    ("sysquery.py", "không đọc được dòng lệnh thành đã chết", "    if table[pid] is None:\n        raise",
-     "    if table[pid] is None:\n        return False\n        raise"),
+    ("sysquery.py", "không đọc được dòng lệnh thành đã chết", "    if cmd is None:\n        raise",
+     "    if cmd is None:\n        return False\n        raise"),
+    ("sysquery.py", "lệnh tay bỏ qua tiến trình không rõ", '("unknown", 2) if unclear else ', ""),
+    ("sysquery.py", "không có tên ảnh coi là không liên quan", "    return name is None or ", "    return name is not None and "),
+    ("sysquery.py", "chỉ nhận đúng tên trình thông dịch đang chạy", 'name.lower().startswith("py") or ', ""),
     ("sysquery.py", "bỏ dòng sai dạng của tasklist", "        if len(row) != 5 or not row[1].isdigit():\n            raise",
      "        if len(row) != 5 or not row[1].isdigit():\n            continue\n            raise"),
     ("sysquery.py", "lệnh tay coi truy vấn lỗi là không còn", "error={str(e)!r}\", flush=True)\n        return 2\n",
