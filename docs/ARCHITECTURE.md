@@ -148,7 +148,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   `MemoryPressure`.
 - Áp lực bộ nhớ: cửa sổ ẩn liên tục `HIDDEN_LONG` (30 s, `runtime/loop_state.rs`) thì `MemoryPressure::Hidden`, hạn
   mức lớp GPU về 0. Headless chỉ có áp lực khi kịch bản tiêm vào (`InputScript`).
-- Mất device: đường cửa sổ trả lỗi GPU, không tạo lại device (`Renderer::render`); `TextureStore` báo mất cho sổ một
+- Mất device: đường cửa sổ trả lỗi GPU, không tạo lại device (`Renderer::render`); chưa khung nào báo thì callback đánh
+  thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
   lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.
 - Damage (`damage.rs`, `DamageTracker` do `Gpu` giữ) hiện CHỈ BÁO qua `FrameStats`: mọi khung vẫn vẽ toàn bộ. Khi
   `R` bật, `FrameDamage` còn là đầu vào của `choose_path`.
