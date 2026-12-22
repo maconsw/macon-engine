@@ -579,11 +579,28 @@ fn layer_shape_and_parameters_are_validated_and_stored() {
     assert_eq!((base.shape(), base.cache_hint()), (None, CacheHint::None));
     let shape = LayerShape::rounded_rect(area(40.0, 20.0), 4.0).expect("hình");
     let layer = base
-        .with_shape(shape)
+        .with_shape(shape.clone())
         .with_cache_hint(CacheHint::Retain(SegmentKey(9)));
     assert_eq!(layer.shape(), Some(&shape));
     assert_eq!(layer.cache_hint(), CacheHint::Retain(SegmentKey(9)));
     assert_eq!(CacheHint::default(), CacheHint::None);
+}
+
+/// `LayerShape` không `Copy` (#243): hình path sẽ giữ `Arc`, bỏ `Copy` sau khi kiểu đã công khai là phá API.
+#[test]
+fn layer_shape_is_not_copy() {
+    // Hằng gắn trực tiếp (chỉ có khi `T: Copy`) thắng hằng của trait, nên đọc ra được `T` có `Copy` hay không.
+    struct Probe<T>(std::marker::PhantomData<T>);
+    trait NotCopy {
+        const IS_COPY: bool = false;
+    }
+    impl<T> NotCopy for Probe<T> {}
+    impl<T: Copy> Probe<T> {
+        const IS_COPY: bool = true;
+    }
+    let (control, shape) = (Probe::<Rect>::IS_COPY, Probe::<LayerShape>::IS_COPY);
+    assert!(control, "phép dò phải nhận ra kiểu Copy");
+    assert!(!shape, "LayerShape không được Copy");
 }
 
 /// `==` của lớp (như segment): tham số bằng nhau và cùng con trỏ `Arc` (kể cả nội dung có NaN) hoặc nội dung bằng
@@ -616,7 +633,7 @@ fn layer_equality_is_parameters_and_pointer_or_content() {
     let shape = LayerShape::rounded_rect(area(4.0, 4.0), 1.0).expect("hình");
     for changed in [
         b.clone().with_opacity(0.5),
-        b.clone().with_shape(shape),
+        b.clone().with_shape(shape.clone()),
         b.clone().with_cache_hint(CacheHint::Retain(SegmentKey(1))),
         layer(Arc::new(DisplayList::new())),
     ] {
