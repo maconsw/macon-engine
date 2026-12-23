@@ -42,7 +42,7 @@ Nguồn: đọc mã wgpu 31.0.1 (`wgpu-hal`, `wgpu-types`) và engine. **Không 
 | Bề mặt thứ hai trên một HWND | lượt 1 thất bại hoặc chỉ có WARP thì lượt sau tạo bề mặt khác trên cùng cửa sổ | | chưa lượt nào `configure` lúc đó, nên theo mã chưa có swapchain nào (ADR 0014, bằng chứng mã vòng 2) | **chưa kiểm** |
 | MSAA | cờ 4 mẫu lấy từ truy vấn định dạng của driver (`set_sample_count(4, ..)`) | như bên | `require_msaa` vẫn hỏi đúng adapter đã chọn. Vị trí mẫu và phép resolve có thể lệch pixel | GPU thật DX12 **chưa kiểm** |
 | Kích thước texture | 16384, hằng số | theo driver, có thể lớn hơn | cửa sổ rộng hoặc cao hơn 16384 pixel báo `GpuError` trên DX12; offscreen và viewport vẫn 8192 | đọc mã |
-| Giới hạn khác | storage buffer mỗi stage: 2 ở phần cứng binding tier 1 + feature level 11_0, từ 16 ở mức cao hơn | theo driver | engine xin `Limits::default()` (8): GPU ở mức thấp nhất đó có adapter mà `request_device` lỗi, và **không** rơi về Vulkan | **chưa kiểm**, không có phần cứng |
+| Giới hạn khác | wgpu không đưa ra adapter binding tier 1 (`wgpu-hal/src/dx12/adapter.rs`); từ tier 2 số storage buffer mỗi stage từ 16 | theo driver | engine xin `Limits::default()` (8): đủ. Máy chỉ có tier 1 không có adapter DX12 nên rơi về lượt sau | đọc mã; **chưa kiểm**, không có phần cứng |
 | Trình dịch shader | `Dx12Compiler::Auto`: DXC nếu có, không thì FXC | driver nhận SPIR-V | thời gian tạo pipeline lúc mở có thể khác; phép tính và làm tròn có thể lệch pixel | thời gian khởi động **chưa đo** |
 | Chọn GPU trên máy nhiều GPU | thứ tự của `IDXGIFactory1::EnumAdapters1` | thứ tự của driver Vulkan | engine lấy adapter đầu tiên (`PowerPreference::None`), nên có thể ra GPU khác | **chưa kiểm** |
 
