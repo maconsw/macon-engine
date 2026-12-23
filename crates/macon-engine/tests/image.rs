@@ -1,20 +1,23 @@
 //! Ảnh (`Primitive::Image`) qua API công khai: golden, sprite không rò màu, texture đã huỷ hay của bộ vẽ khác bị bỏ và đếm, ở
-//! offscreen và headless (ADR 0013 V11, V12). Cần adapter; thiếu thì `skip_required` (với `MACON_REQUIRE_GPU` là lỗi).
+//! offscreen và headless (ADR 0013 V11, V12); texture đổi dưới danh sách không đổi (V14, V16). Cần adapter; thiếu thì
+//! `skip_required` (với `MACON_REQUIRE_GPU` là lỗi).
 
 mod common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{renderer, skip_required as skip};
-use macon_engine::Error;
-use macon_engine::display_list::{DisplayList, ImagePrimitive, ImageSampling, RectPrimitive};
+use common::{renderer, renderer_with, skip_required as skip};
+use macon_engine::display_list::{
+    DisplayList, ImagePrimitive, ImageSampling, RectPrimitive, SegmentKey, SegmentPrimitive,
+};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::graphics::image::DecodedImage;
 use macon_engine::graphics::texture::{PixelRegion, TextureHandle};
 use macon_engine::headless::{HeadlessConfig, TimeMode, run};
-use macon_engine::offscreen::{Image, OffscreenRenderer};
+use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use macon_engine::platform::{App, Context, PlatformEvent};
+use macon_engine::{Error, ResourceBudget};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -209,6 +212,119 @@ fn headless_skips_a_foreign_texture() {
             .all(|p| *p == background)
     );
     assert_eq!(*seen.lock().unwrap(), [2]);
+}
+
+/// Bộ vẽ phần mềm, `R` tắt hay bật.
+fn retained(enabled: bool) -> Option<OffscreenRenderer> {
+    renderer_with(
+        OffscreenConfig::new()
+            .with_prefer_software(true)
+            .with_retained_target(enabled),
+    )
+}
+
+/// [`row`] nằm trong một segment: cùng `Arc` nội dung ở mọi khung.
+fn segment_row(textures: [TextureHandle; 3]) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_segment(SegmentPrimitive::new(SegmentKey(1), row(textures)));
+    list
+}
+
+/// V14, V16 (I19): cùng một `Arc<DisplayList>`, `R` tắt và bật, ảnh ở gốc và trong segment: cập nhật (cả texture hay một vùng)
+/// và huỷ hiện đúng ở khung kế tiếp, chỉ ảnh của texture đó đổi, và `FrameStats` báo đúng một vùng 8 × 8.
+#[test]
+fn texture_update_redraws_an_unchanged_list() {
+    let _watchdog = common::watchdog!();
+    for (enabled, make) in [
+        (false, row as fn([TextureHandle; 3]) -> DisplayList),
+        (true, row),
+        (false, segment_row),
+        (true, segment_row),
+    ] {
+        let Some(mut r) = retained(enabled) else {
+            return;
+        };
+        let [a, b, c] = [RED, BLUE, RED].map(|t| r.create_texture(&solid(t)).expect("create"));
+        let list = Arc::new(make([a, b, c]));
+        let draw = |r: &mut OffscreenRenderer| {
+            let image = r.render(&list, ROW, 1.0, Color::BLACK, None).expect("Ok");
+            let stats = r.last_frame_stats();
+            (image, stats.resource_damage_rects, stats.damage_px)
+        };
+        assert_row(&draw(&mut r).0, [RED, BLUE, RED]);
+        let (image, rects, px) = draw(&mut r);
+        assert_row(&image, [RED, BLUE, RED]);
+        assert_eq!((rects, px), (0, 0));
+
+        r.update_texture(b, (0, 0), &solid(RED)).expect("update");
+        let (image, rects, px) = draw(&mut r);
+        assert_row(&image, [RED, RED, RED]);
+        assert_eq!((rects, px), (1, 64));
+
+        // Một vùng: nửa trái (2 texel = 4 pixel) đổi, `Linear` chỉ trộn quanh ranh giới.
+        let half = DecodedImage::from_rgba8(2, 4, BLUE.repeat(8)).expect("image");
+        r.update_texture(b, (0, 0), &half).expect("update");
+        let (image, rects, px) = draw(&mut r);
+        assert_eq!((image.pixel(11, 5), image.pixel(18, 5)), (BLUE, RED));
+        assert_eq!((rects, px), (1, 64));
+
+        r.destroy_texture(b).expect("destroy");
+        let (image, rects, px) = draw(&mut r);
+        assert_row(&image, [RED, BLACK, RED]);
+        assert_eq!((rects, px), (1, 64));
+        let (image, rects, px) = draw(&mut r);
+        assert_row(&image, [RED, BLACK, RED]);
+        assert_eq!((rects, px), (0, 0));
+    }
+}
+
+/// V16 (I22): lời gọi texture bị từ chối (vùng ngoài texture, ngân sách CPU, tay cầm chết hay của bộ vẽ khác) không đổi ảnh
+/// và không sinh damage.
+#[test]
+fn refused_texture_calls_leave_the_image_alone() {
+    let _watchdog = common::watchdog!();
+    for enabled in [false, true] {
+        let (Some(mut r), Some(mut other)) = (retained(enabled), renderer(true)) else {
+            return;
+        };
+        let [a, b, gone] = [RED, BLUE, BLUE].map(|t| r.create_texture(&solid(t)).expect("create"));
+        let foreign = other.create_texture(&solid(BLUE)).expect("create");
+        r.destroy_texture(gone).expect("destroy");
+        let list = row([a, b, gone]);
+        let draw =
+            |r: &mut OffscreenRenderer| r.render(&list, ROW, 1.0, Color::BLACK, None).expect("Ok");
+        let before = draw(&mut r);
+        assert_row(&before, [RED, BLUE, BLACK]);
+
+        let new = solid(BLUE);
+        let refused = [
+            r.update_texture(a, (1, 0), &new),
+            r.update_texture(gone, (0, 0), &new),
+            r.update_texture(foreign, (0, 0), &new),
+            r.destroy_texture(gone),
+            r.destroy_texture(foreign),
+        ];
+        assert!(matches!(refused[0], Err(Error::InvalidSize(_))));
+        for result in &refused[1..] {
+            assert!(matches!(result, Err(Error::InvalidHandle(_))), "{result:?}");
+        }
+        // Alpha thật cần bộ đệm nhân alpha trên CPU: ngân sách 0 từ chối nó.
+        r.set_budget(ResourceBudget::new(1 << 30, 0));
+        let result = r.update_texture(a, (0, 0), &solid([0, 0, 255, 128]));
+        assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+        r.set_budget(ResourceBudget::default());
+
+        assert_eq!(draw(&mut r), before);
+        let stats = r.last_frame_stats();
+        assert_eq!(
+            (
+                stats.full_redraw,
+                stats.resource_damage_rects,
+                stats.damage_px
+            ),
+            (false, 0, 0)
+        );
+    }
 }
 
 /// Texture 12 × 10 của golden: ô bàn cờ hai màu đổi dần; `alpha`: alpha giảm dần theo hàng.
