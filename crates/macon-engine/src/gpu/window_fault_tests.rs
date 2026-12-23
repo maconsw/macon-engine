@@ -404,9 +404,11 @@ fn the_window_loop_drives_gpu_recovery() {
 fn the_window_loop_schedules_a_refused_frame() {
     let platform = compact(include_str!("../platform/mod.rs"));
     let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
-    let told = dispatch.find("self.loop_state.frame_refused(renderer.refused(),");
+    let told =
+        dispatch.find("lettold=self.loop_state.frame_refused(renderer.refused(),attempt_outcome,");
     let applied = dispatch.find("self.loop_state.apply(");
     assert!(told.is_some() && told < applied, "{told:?}, {applied:?}");
+    assert!(dispatch.contains("iftold&&frame.should_report()"));
     let timers = body(&platform, "fnfire_due_timers(", "fnarm_alarm(");
     assert!(timers.contains("self.loop_state.take_held_redraw(now)"));
     let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");

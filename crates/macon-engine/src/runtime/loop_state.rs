@@ -25,6 +25,10 @@ pub(crate) const HIDDEN_LONG: Duration = Duration::from_secs(30);
 /// phục vụ ngay (issue #315). Khoảng nửa khung ở 60 Hz; chưa đo.
 const REFUSED_PAUSE: Duration = Duration::from_millis(8);
 
+/// Số lần gấp đôi tối đa của `REFUSED_PAUSE` khi GPU mãi không trả byte (issue #329): trần 128 ms, khoảng 8 lần thử mỗi giây.
+/// Trần cũng là độ trễ thêm tối đa của khung đầu sau khi byte về; chưa đo.
+const REFUSED_DOUBLINGS: u32 = 4;
+
 /// Vì sao một khung bị từ chối trước khi vẽ: đích của nó không vừa ngân sách GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -65,6 +69,8 @@ pub(crate) struct LoopState {
     redraw_in_flight: bool,
     /// Khung cuối bị từ chối: giữ mọi lời xin khung tới hạn (xem `frame_refused`).
     held: Option<Held>,
+    /// Chuỗi khung bị từ chối đang diễn ra: số lần `WaitsForGpu` liên tiếp tới giờ. `None` khi khung cuối không bị từ chối.
+    refused_waits: Option<u32>,
     /// Ứng dụng đã gọi `exit`; không bao giờ trở lại `false`.
     exited: bool,
 }
@@ -124,12 +130,38 @@ impl LoopState {
     }
 
     /// Lần thử khung vừa vẽ có bị từ chối không. Gọi TRƯỚC `apply` của cùng sự kiện. Bị từ chối thì mọi lời xin khung chờ
-    /// `REFUSED_PAUSE`; chỉ chờ GPU trả byte thì engine tự xin khung kế tiếp, kể cả ở `OnDemand` (issue #315).
-    pub(crate) fn frame_refused(&mut self, refusal: Option<Refusal>, now: Instant) {
-        self.held = refusal.map(|refusal| Held {
-            until: now + REFUSED_PAUSE,
-            wanted: refusal == Refusal::WaitsForGpu,
+    /// `REFUSED_PAUSE`; chỉ chờ GPU trả byte thì engine tự xin khung kế tiếp, kể cả ở `OnDemand` (issue #315), và khoảng nghỉ
+    /// gấp đôi sau mỗi lần liên tiếp, tới trần. Lần thử bị bỏ vì cửa sổ ẩn không đổi gì: khung đang chờ vẫn chờ.
+    ///
+    /// Trả `false` nếu không báo kết quả khung cho ứng dụng: engine đang tự thử lại một khung đã báo (issue #329). `ForGood`
+    /// thì luôn báo: khung kế tiếp chỉ có khi ứng dụng xin, và nó có thể thả dần tài nguyên sau mỗi lần báo.
+    #[must_use]
+    pub(crate) fn frame_refused(
+        &mut self,
+        refusal: Option<Refusal>,
+        attempt: FrameAttemptOutcome,
+        now: Instant,
+    ) -> bool {
+        let Some(refusal) = refusal else {
+            if attempt != FrameAttemptOutcome::SkippedHidden {
+                self.held = None;
+                self.refused_waits = None;
+            }
+            return true;
+        };
+        let wanted = refusal == Refusal::WaitsForGpu;
+        let told = !wanted || self.refused_waits.is_none();
+        let waits = if wanted {
+            self.refused_waits.unwrap_or(0)
+        } else {
+            0
+        };
+        self.refused_waits = Some(waits.saturating_add(u32::from(wanted)));
+        self.held = Some(Held {
+            until: now + REFUSED_PAUSE * (1 << waits.min(REFUSED_DOUBLINGS)),
+            wanted,
         });
+        told
     }
 
     /// Lúc vòng lặp phải thức để gọi `take_held_redraw`.
@@ -420,12 +452,75 @@ mod tests {
         assert_eq!(state.memory_pressure(late), MemoryPressure::Normal);
     }
 
+    /// Một khung bị từ chối lúc `now`; trả (khoảng nghỉ, có báo ứng dụng không).
+    fn refuse(state: &mut LoopState, refusal: Refusal, now: Instant) -> (Duration, bool) {
+        let told = state.frame_refused(Some(refusal), FrameAttemptOutcome::Failed, now);
+        let due = state.held_until().expect("requests are held");
+        (due - now, told)
+    }
+
+    /// Issue #329: GPU chưa trả byte thì khoảng nghỉ gấp đôi tới trần, engine vẫn thử tiếp, và ứng dụng chỉ nghe một lần. Khung
+    /// vẽ được thì bắt đầu lại từ đầu.
+    #[test]
+    fn a_long_wait_for_the_gpu_backs_off_and_is_told_once() {
+        let mut now = Instant::now();
+        let mut state = LoopState::default();
+        for _ in 0..2 {
+            let mut pauses = Vec::new();
+            for attempt in 0..100 {
+                let (pause, told) = refuse(&mut state, Refusal::WaitsForGpu, now);
+                assert_eq!(told, attempt == 0, "attempt {attempt}");
+                pauses.push(pause.as_millis());
+                now += pause;
+                assert!(state.take_held_redraw(now), "attempt {attempt}: gave up");
+            }
+            assert_eq!(pauses[..6], [8, 16, 32, 64, 128, 128]);
+            assert!(pauses[6..].iter().all(|pause| *pause == 128));
+            assert!(state.frame_refused(None, FrameAttemptOutcome::Presented, now));
+        }
+    }
+
+    /// `ForGood` chờ ứng dụng, và ứng dụng có thể thả dần từng texture sau mỗi lần báo: lần nào cũng báo, không giãn nhịp. Lần
+    /// chờ GPU theo sau bắt đầu từ khoảng nghỉ ngắn nhất và không báo thêm.
+    #[test]
+    fn a_frame_refused_for_good_is_told_every_time() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        let short = REFUSED_PAUSE;
+        for _ in 0..3 {
+            assert_eq!(refuse(&mut state, Refusal::WaitsForGpu, now).0, short);
+            for _ in 0..3 {
+                let told = refuse(&mut state, Refusal::ForGood, now);
+                assert_eq!(told, (short, true));
+            }
+            let waits = refuse(&mut state, Refusal::WaitsForGpu, now);
+            assert_eq!(waits, (short, false));
+            assert!(state.frame_refused(None, FrameAttemptOutcome::Presented, now));
+        }
+    }
+
+    /// Hệ thống đòi vẽ lúc cửa sổ cỡ 0 hoặc bị che, giữa khoảng nghỉ: lần thử đó không vẽ gì nên khung đang chờ không mất, và
+    /// hạn không bị dời.
+    #[test]
+    fn a_hidden_attempt_keeps_the_waiting_frame() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        refuse(&mut state, Refusal::WaitsForGpu, now);
+        let due = state.held_until();
+        let later = now + Duration::from_millis(1);
+        assert!(state.frame_refused(None, FrameAttemptOutcome::SkippedHidden, later));
+        assert_eq!(state.held_until(), due);
+        assert!(state.take_held_redraw(now + REFUSED_PAUSE), "lost");
+        assert!(!state.admit_redraw(true, false), "size 0");
+        assert!(state.admit_redraw(false, true), "drawn once visible");
+    }
+
     /// Issue #315: `OnDemand` không mất khung bị từ chối vì chờ GPU; engine xin lại đúng một lần, tới hạn mới xin.
     #[test]
     fn a_frame_waiting_for_the_gpu_is_asked_for_again() {
         let now = Instant::now();
         let mut state = LoopState::default();
-        state.frame_refused(Some(Refusal::WaitsForGpu), now);
+        refuse(&mut state, Refusal::WaitsForGpu, now);
         let none = Commands::default();
         assert!(!state.apply(&none, true, false).request_redraw);
         let due = state.held_until().expect("a frame is scheduled");
@@ -457,7 +552,7 @@ mod tests {
         for refusal in [Refusal::WaitsForGpu, Refusal::ForGood] {
             for commands in [&ask, &continuous] {
                 let mut state = LoopState::default();
-                state.frame_refused(Some(refusal), now);
+                refuse(&mut state, refusal, now);
                 assert!(!state.apply(commands, true, false).request_redraw);
                 let due = state.held_until().expect("held");
                 assert!(state.take_held_redraw(due), "the request is kept");
@@ -469,7 +564,7 @@ mod tests {
     fn a_frame_refused_for_good_is_not_asked_for_again() {
         let now = Instant::now();
         let mut state = LoopState::default();
-        state.frame_refused(Some(Refusal::ForGood), now);
+        refuse(&mut state, Refusal::ForGood, now);
         let due = state.held_until().expect("later requests are paced");
         assert!(!state.take_held_redraw(due));
     }
@@ -479,9 +574,9 @@ mod tests {
     fn a_drawn_frame_ends_the_pause() {
         let now = Instant::now();
         let mut state = LoopState::default();
-        state.frame_refused(Some(Refusal::WaitsForGpu), now);
+        refuse(&mut state, Refusal::WaitsForGpu, now);
         assert!(state.held_until().is_some());
-        state.frame_refused(None, now);
+        assert!(state.frame_refused(None, FrameAttemptOutcome::Presented, now));
         assert_eq!(state.held_until(), None);
         assert!(state.admit_redraw(true, true));
     }
@@ -491,7 +586,7 @@ mod tests {
     fn a_held_redraw_waits_for_a_hidden_window() {
         let now = Instant::now();
         let mut state = LoopState::default();
-        state.frame_refused(Some(Refusal::WaitsForGpu), now);
+        refuse(&mut state, Refusal::WaitsForGpu, now);
         state.set_occluded(true, now);
         let due = state.held_until().expect("scheduled");
         assert!(state.take_held_redraw(due));
