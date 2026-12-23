@@ -14,6 +14,7 @@ import statistics
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(1, str(pathlib.Path(__file__).resolve().parent.parent / "WP-MSAA-perf"))
@@ -34,7 +35,8 @@ def say(*a):
 def build(tree, what):
     """Dựng một mục tiêu của cây `tree` (target riêng), kiểm cargo biên dịch đúng cây, trả đường dẫn nhị phân."""
     where = TOP / tree
-    env = dict(os.environ, CARGO_TARGET_DIR=str(TOP / "target" / tree), CARGO_TERM_COLOR="never")
+    env = dict(os.environ, CARGO_TARGET_DIR=str(TOP / "target" / tree), CARGO_TERM_COLOR="never",
+               CARGO_BUILD_JOBS="3" if SMOKE else "8")
     base = ["--release", "--locked", "-p", "macon-engine"]
     cmd = (["cargo", "test", *base, "--lib", "--no-run"] if what == "lib"
            else ["cargo", "build", *base, "--example", "frame_report"])
@@ -51,6 +53,24 @@ def build(tree, what):
         exe = TOP / "target" / tree / "release/examples/frame_report"
     say(f"{hashlib.sha256(exe.read_bytes()).hexdigest()}  {tree} {what}")
     return str(exe)
+
+
+def build_all(kinds):
+    """Dựng ba cây song song (mỗi cây một target riêng), xong hết mới đo. Trả `{loại: {cây: nhị phân}}`."""
+    trees = ("A", "B", "A2")
+    with ThreadPoolExecutor(len(trees)) as pool:
+        built = list(pool.map(lambda t: [build(t, k) for k in kinds], trees))
+    return {k: {t: b[i] for t, b in zip(trees, built)} for i, k in enumerate(kinds)}
+
+
+def smoke_lock():
+    """Hai lượt chạy thử gửi cùng lúc không dùng GPU cùng lúc. Khoá nhả khi tiến trình thoát."""
+    if not SMOKE:
+        return None
+    import fcntl
+    f = open(TOP.parent / "beta-budgets-smoke.lock", "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
 
 
 def run(cmd, pattern):
@@ -124,7 +144,8 @@ def wait_idle():
 
 
 def texture():
-    exe = {t: build(t, "lib") for t in ("A", "B", "A2")}
+    exe = build_all(["lib"])["lib"]
+    lock = smoke_lock()  # noqa: F841 (giữ tới hết hàm)
     wait_idle()
     say("loadavg", os.getloadavg())
     p1 = r"context_event_overhead: p50 ([\d.]+) ns p95 ([\d.]+) ns"
@@ -204,10 +225,9 @@ def judge_clip(s, limit):
 
 def clip():
     trees = ("A", "B", "A2")
-    exe = {t: build(t, "example") for t in trees}
-    lib = {t: build(t, "lib") for t in trees}
-    if exe["A"] == exe["B"]:
-        raise SystemExit(3)
+    built = build_all(["example", "lib"])
+    exe, lib = built["example"], built["lib"]
+    lock = smoke_lock()  # noqa: F841 (giữ tới hết hàm)
     wait_idle()
     say("loadavg", os.getloadavg())
     rounds, k2, k7 = (1, 2, 2) if SMOKE else (12, 31, 75)
