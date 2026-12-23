@@ -1437,7 +1437,7 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `tra
 
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
-| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: `render` ĐẠT, `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix) |
+| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: ở `2dc7ebb` `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix); ở `28813fb2` mọi lượt đủ đều trong trần, nhưng **CHƯA ĐỦ LƯỢT** theo đăng ký (nhật ký layer-n1) |
 | N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt sau b4, **trước** b13 (Q-L8, PM quyết 2026-12-20) | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
 | N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
@@ -4090,7 +4090,7 @@ lại; mọi neo vẫn khớp đúng một chỗ).
 
 ### Gộp `origin/main`
 
-Ba lần gộp (`d126944e`, `6e3404fb`, `22882454`; main tới `f0151734`). Chỗ cần quyết định, không chỉ ghép chữ:
+Bốn lần gộp (`d126944e`, `6e3404fb`, `22882454`, `28813fb2`; main tới `1badfca7`). Chỗ cần quyết định, không chỉ ghép chữ:
 
 - `Gpu::add_rect_shape`: giữ tham số `IN_LAYER` của nhánh và phép bỏ hình rỗng của main; hình rỗng trong lớp trả `None` nên
   không góp mực.
@@ -4098,6 +4098,12 @@ Ba lần gộp (`d126944e`, `6e3404fb`, `22882454`; main tới `f0151734`). Ch�
   hệ số lùi vào opacity, kẹp scissor vào target và ghi mực. `ImageState` thuộc loại "Giữ" ở `gpu/context/replay.rs`.
   Test `layer_images_match_direct` so cả ba đường (làm phẳng, target, lùi trước và sau dựng); đột biến M52–M55.
 - `layers_not_drawn` và test của nó bỏ hẳn (b4 đã vẽ lớp).
+- Damage theo texture (WP-IMG i3): ảnh trong nội dung lớp báo hộp của **chính ảnh** (`ImageArea::Own`), vì mực ở toạ độ khung
+  và lớp ghép 1:1, không hiệu ứng. Lần phát lại báo lại đúng hộp đó, phép so khử trùng. Khi lớp có blur (WP-BLUR bl5), mực lan
+  ra ngoài hộp ảnh: vùng này **phải** đổi thành `Out(L)`. Test `layer_image_texture_damage_is_the_image_box` (L4, L5, L7,
+  L8, L9, trong và ngoài segment); đột biến M56.
+- `Gpu::earlier` (phục hồi GPU) thuộc loại "Giữ", `FrameWork::resource_damage_rects` thuộc loại "Khôi phục" ở
+  `gpu/context/replay.rs`.
 
 ### N-1: chẩn đoán thêm
 
@@ -4113,7 +4119,7 @@ thu), nhị phân release không `cfg(test)`:
 - **Bác bỏ: page fault do glibc trả heap** (hướng để ngỏ ở layerb4-n1fix): trung vị 0 page fault mỗi khung ở mọi biến thể,
   và tắt việc trả heap (`MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_`) không đổi thứ tự.
 - Ba lượt N-1 trước (`n1-2`…`n1-5`) đo bản **test** release. Lượt thăm dò gợi ý phần chậm không có ở bản phát hành; phép đo
-  đăng ký dưới đây kiểm điều đó trên cả hai loại nhị phân.
+  đăng ký dưới đây đo cả hai loại nhị phân.
 
 ### Sửa (`f15b25db`)
 
@@ -4121,3 +4127,35 @@ Lớp chính của mỗi khung cấp phát lại `Vec` byte hình, byte glyph v�
 dung lượng của chúng giữa các khung, tối đa 256 KiB mỗi `Vec`; nội dung luôn rỗng nên không đổi ngân sách hay ảnh. Đây là tối ưu
 **chung** cho mọi khung, không phải bỏ một khoản mà lớp thêm vào: main cũng sẽ nhanh lên nếu có nó. Test:
 `build_spare_keeps_the_largest_empty_buffer_within_the_cap`, `reused_instance_buffers_do_not_change_the_image`.
+
+### Phép đo đăng ký (home1, độc quyền)
+
+Kế hoạch, bộ đo và log thô: `<pm>/macon-engine/results/layer-n1/` (`PLAN.md`, phụ lục 1 và 2 ghi trước số đo của mỗi đợt). Quy tắc và trần
++2 % không đổi: 24 vòng, vòng sạch, đủ phân giải, **hai lượt mỗi loại nhị phân**. A = `main`, B = nhánh, C = nhánh bỏ riêng
+`f15b25db`. Chênh so `main`, trung vị các vòng sạch; "IQR" là của B.
+
+| Lượt | Cây (`main` / nhánh) | Số đo | B | IQR | C |
+|---|---|---|---:|---|---:|
+| `test-1` | `1badfca7` / `28813fb2` | `direct` encode | −9,19 % (118,8 → 108,0 µs) | −9,82..−8,54 | −1,43 % |
+| | | `s0` encode | −9,11 % (88,5 → 80,4 µs) | −10,19..−8,30 | −3,81 % |
+| | | `direct` / `s0` render | +0,53 % / −0,21 % | | −0,11 % / −0,06 % |
+| `exe-2` | như trên | `direct` encode | −13,75 % (121,5 → 105,2 µs) | −14,90..−12,66 | −8,30 % |
+| | | `s0` encode | −9,97 % (87,2 → 78,7 µs) | −10,48..−9,51 | −7,33 % |
+| | | `direct` / `s0` render | −0,97 % / −0,41 % | | −0,36 % / −0,24 % |
+| `exe-1` | `f97f5a7c` / `6e3404fb` | `direct` encode | −16,37 % | −16,84..−15,95 | −7,17 % |
+| | | `s0` encode (6 vòng sạch, không đủ phân giải) | −11,28 % | −15,02..−9,37 | −6,93 % |
+
+`test-1` và `exe-2` đủ phân giải ở cả bốn số đo. `exe-1` là lượt trước khi đổi số khung và đổi cây, báo riêng, không gộp.
+
+**Kết luận: CHƯA ĐỦ LƯỢT.** `test-2` bị kết thúc từ ngoài giữa chừng (SIGTERM, các phép đo trên home1 đang được hoãn), `exe-3` chưa
+chạy. Phần dở của `test-2` không được phân tích. Một lượt `test-1` trước đó cũng dừng khi chưa có số nào. Để kết luận theo đăng
+ký, cần một lượt `test` và một lượt `exe` nữa trên đúng hai cây này.
+
+- Khoản +5..+7 % của `2dc7ebb` không còn thấy ở C, tức **trước** khi tính bản sửa `BuildSpare`. Chưa biết phần nào làm nó mất: hai
+  phía đều đã đổi nhiều qua các lần gộp, và bố trí nhị phân cũng khác. Không quy công này cho bản sửa.
+- `BuildSpare` bớt thêm khoảng 3 tới 8 điểm phần trăm (B so C), và là tối ưu chung (trên).
+- Bản test cho chênh nhỏ hơn bản phát hành ở C (−1,4 % so −8,3 % ở `direct`), khớp với nhận xét ở layerb4-n1fix rằng bản test
+  phóng to phần chậm của nhánh.
+
+Bộ kit thêm M52–M56, tổng 54 đột biến. M11, M15, M52–M55 (trước lần gộp cuối) và M50, M54, M56 (trên cây đã gộp) đều bị bắt; các
+đột biến còn lại không chạy lại.
