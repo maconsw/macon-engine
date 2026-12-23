@@ -5,7 +5,7 @@ use crate::geometry::Rect;
 /// Phần dư (pixel) trên một số nguyên được coi là sai số `f32`, không phải nội dung (issue #240). Cỡ của hình có hai mép đã
 /// đặt vào lưới pixel lệch tới 1/1024 px ở toạ độ 8192 px (mô phỏng scale 1,1 đến 3). Bỏ một phần dư nhỏ hơn 1/256 px mất
 /// chưa tới một mức màu 8 bit của độ phủ.
-const SIZE_TOLERANCE_PX: f64 = 1.0 / 256.0;
+pub(super) const SIZE_TOLERANCE_PX: f64 = 1.0 / 256.0;
 
 /// Cỡ `px` (pixel, chưa nguyên) làm tròn lên, bỏ phần dư tới [`SIZE_TOLERANCE_PX`]. Không âm (NaN cho 0); cỡ dương luôn ít
 /// nhất 1. Quy tắc chung của đích, viewport, clip và ảnh.

@@ -47,6 +47,25 @@ jobs:
       - run: cargo check -p macon-engine --target wasm32-unknown-unknown --locked
       - run: cargo check -p macon-engine --tests --target wasm32-unknown-unknown --locked
 
+  # Issue #323 (changes/WP-MOBILE.md M3): engine phải BIÊN DỊCH sạch cho Android và iOS. Chỉ `cargo check`: không link
+  # (không cần NDK hay Xcode, nên iOS chạy được trên ubuntu), không chạy gì trên thiết bị hay giả lập.
+  mobile:
+    name: mobile compile check (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, aarch64-apple-ios]
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo check -p macon-engine --target ${{ matrix.target }} --locked
+      - run: cargo check -p macon-engine --tests --target ${{ matrix.target }} --locked
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

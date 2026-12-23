@@ -60,7 +60,7 @@ use crate::text::TextSystem;
 use crate::time::Instant;
 
 use super::admit::{Admit, Item, SceneHolder};
-use super::batch::{BatchKind, BatchPlan, InstanceBuffers, filled_buffer};
+use super::batch::{BatchKind, BatchPlan, ImageSource, InstanceBuffers, filled_buffer};
 use super::clip::pipelines::{CLIP_GROUP, SharedLayouts};
 use super::clip::rounded::{ClipRecords, RECORD_STRIDE, clip_px};
 use super::clip::{ClipSetId, ClipState, PixelRect};
@@ -1573,11 +1573,13 @@ impl Gpu {
                             pass.draw_indexed(range, 0, 0..1);
                         }
                     }
-                    (BatchKind::Image { texture, sampling }, _, _) => {
-                        if let (Some(buffers), Some(pipeline), Some(sampler)) = (
+                    (BatchKind::Image { source }, _, _) => {
+                        let source = plan.image_source(source);
+                        debug_assert!(source.is_some(), "lượt ảnh không có nguồn trong bảng");
+                        if let (Some(buffers), Some(pipeline), Some((texture, sampler))) = (
                             &image_buffer,
                             choose(self.image.pipeline(samples)),
-                            self.image.sampler(sampling),
+                            source.and_then(|s| Some((s.texture, self.image.sampler(s.sampling)?))),
                         ) {
                             pass.set_pipeline(pipeline);
                             pass.set_bind_group(1, sampler, &[]);
@@ -1968,11 +1970,11 @@ impl Gpu {
         }
         let instance = quad.instance(source, image.sampling, opacity, build.physical);
         write_floats(&instance, &mut build.image_bytes);
-        let kind = BatchKind::Image {
+        let source = ImageSource {
             texture: image.texture,
             sampling: image.sampling,
         };
-        build.plan.push(kind, 1, clip);
+        build.plan.push_image(source, clip);
         Some(quad.visible())
     }
 
