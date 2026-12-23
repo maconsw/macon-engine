@@ -2424,7 +2424,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Biên cộng dồn của chuỗi hiệu ứng (ADR 0019 QĐ-12; WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.4): hàm DUY NHẤT [`effect_chain_bounds`] tính lề của mọi bước hiệu ứng, gồm bóng của `RectPrimitive` (quad bóng, culling, damage) và bộ lọc nội dung của lớp (`Blur`, `DropShadow`; lớp dùng từ bl4). Không chỗ nào khác được tự cộng `3σ`, `reach` hay `offset`.",
+          "doc": "Biên cộng dồn của chuỗi hiệu ứng (ADR 0019 QĐ-12; WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.4): hàm DUY NHẤT [`effect_chain_bounds`] tính lề của mọi bước hiệu ứng, gồm bóng của `RectPrimitive` (quad bóng, culling, damage) và bộ lọc nội dung của lớp (`Blur`, `DropShadow`; lớp dùng ở `effect_plan`). Không chỗ nào khác được tự cộng `3σ`, `reach` hay `offset`.",
           "doc_items": [],
           "path": "src/gpu/effect_bounds.rs"
         },
@@ -3703,13 +3703,13 @@
             },
             {
               "class": "production",
-              "line": 92,
+              "line": 90,
               "name": "swapped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 102,
+              "line": 100,
               "name": "grow",
               "vis": "pub(crate)"
             }
@@ -3721,17 +3721,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 160,
+          "line": 153,
           "methods": [
             {
               "class": "production",
-              "line": 162,
+              "line": 155,
               "name": "box_shadow_outer",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 171,
+              "line": 164,
               "name": "insets",
               "vis": "pub(crate)"
             }
@@ -3743,11 +3743,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 278,
+          "line": 271,
           "methods": [
             {
               "class": "production",
-              "line": 281,
+              "line": 274,
               "name": "paint",
               "vis": "pub(super)"
             }
@@ -4433,11 +4433,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 112,
+          "line": 110,
           "methods": [
             {
               "class": "production",
-              "line": 117,
+              "line": 115,
               "name": "index",
               "vis": "pub(crate)"
             }
@@ -4449,17 +4449,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 182,
+          "line": 180,
           "methods": [
             {
               "class": "production",
-              "line": 184,
+              "line": 182,
               "name": "target",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 192,
+              "line": 190,
               "name": "group",
               "vis": "pub(crate)"
             }
@@ -4471,17 +4471,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 330,
+          "line": 328,
           "methods": [
             {
               "class": "production",
-              "line": 334,
+              "line": 332,
               "name": "span",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 339,
+              "line": 337,
               "name": "peak_bytes",
               "vis": "pub(crate)"
             }
@@ -4493,89 +4493,89 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 354,
+          "line": 352,
           "methods": [
             {
               "class": "production",
-              "line": 356,
+              "line": 354,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 362,
+              "line": 360,
               "name": "limited",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 372,
+              "line": 370,
               "name": "declare",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 393,
+              "line": 391,
               "name": "push",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 398,
+              "line": 396,
               "name": "passes",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 404,
+              "line": 402,
               "name": "passes_mut",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 409,
+              "line": 407,
               "name": "transients",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 417,
+              "line": 415,
               "name": "viewport",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 437,
+              "line": 435,
               "name": "node",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 468,
+              "line": 466,
               "name": "tree",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 537,
+              "line": 535,
               "name": "draw_last_through",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 545,
+              "line": 543,
               "name": "root_samples",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 562,
+              "line": 560,
               "name": "root",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 615,
+              "line": 613,
               "name": "validate",
               "vis": "pub(crate)"
             }
@@ -4587,11 +4587,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 933,
+          "line": 931,
           "methods": [
             {
               "class": "production",
-              "line": 935,
+              "line": 933,
               "name": "step",
               "vis": "pub(crate)"
             }

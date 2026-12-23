@@ -89,7 +89,6 @@ pub(crate) enum PassWork {
     /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
     Copy { src: TargetRef, rect: PixelRect },
     /// Pass hiệu ứng của một lớp (render pass). Bộ vẽ chưa encode (WP-BLUR bl5).
-    #[cfg_attr(not(test), allow(dead_code))]
     Effect(EffectPass),
 }
 
@@ -105,7 +104,6 @@ pub(crate) enum PassGroup {
     /// không trộn.
     Layer,
     /// Pass hiệu ứng của lớp (WP-BLUR 3.5). Bộ vẽ chưa encode (bl5).
-    #[cfg_attr(not(test), allow(dead_code))]
     Effect,
 }
 

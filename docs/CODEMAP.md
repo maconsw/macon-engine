@@ -338,7 +338,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/blur_plan.rs`: Hằng và hàm thuần của làm mờ trên lớp (WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.3; ADR 0019 QĐ-6, QĐ-8, QĐ-12): σ ở pixel vật lý, bậc hạ mẫu `d_σ`, bán kính nhân `K`, trọng số Gaussian, tầm theo bậc và `reach`. Nguồn duy nhất của các số này cho biên (`gpu/effect_bounds.rs`), kế hoạch khung và shader của các bước sau.
     - `src/gpu/blur_plan/footprint.rs` (test-only): Mô hình vết lấy mẫu một trục của cài đặt làm mờ (chỉ test; bản Rust của `footprint`/`extents` ở phụ lục A.1 của `changes/WP-BLUR.md`), số học hữu tỉ chính xác trên số nguyên, viết từ văn bản kế hoạch, không gọi hàm nào của `blur_plan`.
     - `src/gpu/blur_plan/tests.rs` (test-only): (test đơn vị)
-    - `src/gpu/effect_bounds.rs`: Biên cộng dồn của chuỗi hiệu ứng (ADR 0019 QĐ-12; WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.4): hàm DUY NHẤT [`effect_chain_bounds`] tính lề của mọi bước hiệu ứng, gồm bóng của `RectPrimitive` (quad bóng, culling, damage) và bộ lọc nội dung của lớp (`Blur`, `DropShadow`; lớp dùng từ bl4). Không chỗ nào khác được tự cộng `3σ`, `reach` hay `offset`.
+    - `src/gpu/effect_bounds.rs`: Biên cộng dồn của chuỗi hiệu ứng (ADR 0019 QĐ-12; WP-BLUR bước bl2, `changes/WP-BLUR.md` mục 3.4): hàm DUY NHẤT [`effect_chain_bounds`] tính lề của mọi bước hiệu ứng, gồm bóng của `RectPrimitive` (quad bóng, culling, damage) và bộ lọc nội dung của lớp (`Blur`, `DropShadow`; lớp dùng ở `effect_plan`). Không chỗ nào khác được tự cộng `3σ`, `reach` hay `offset`.
     - `src/gpu/effect_bounds/tests.rs` (test-only): (test đơn vị)
     - `src/gpu/effect_passes.rs`: Pass hiệu ứng của một lớp trong kế hoạch khung (WP-BLUR 3.5, bảng P-B): từ các bước đã chọn bậc (`effect_plan`) và target đã khai tới danh sách `PassWork::Effect`. Thuần dữ liệu; `FramePlan::validate` kiểm như pass vẽ.
     - `src/gpu/effect_passes/tests.rs` (test-only): (test đơn vị)
@@ -375,9 +375,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/context.rs:173`): `new` L176, `with_health` L192, `create_benchmark_timer` L276, `begin_attempt` L282, `times` L307, `legacy_timer` L313, `next_timed_pass` L320, `pass_timestamps` L333, `begin_plan` L345, `advance` L355, `open_frame` L368, `hold_frame` L383, `timer_mark` L389, `encode_in_frame` L395, `submit_frame` L412, `discard_frame` L442, `note_transient_peak` L479, `collect_legacy_timer` L485, `timed` L494, `end_attempt` L509, `attach_memory` L570, `scene_pool` L592, `fit_memory` L606, `fit_path_memory` L615, `memory_over_quota` L620, `idle_deadline` L626, `admit` L632, `scene_events` L650, `check_device` L661, `budget_key` L669, `holds_scene` L676, `scene_hold` L681, `finish_scene` L694, `finish_attachments` L707, `drop_frame_timer` L715, `distrust_frame_resources` L724, `release_idle_attachments` L737, `release_idle_viewports` L743, `gpu_bytes_held` L751, `held_without_scene` L759, `held_outside_pool` L765, `create_texture` L805, `update_texture` L812, `create_texture_blocking` L826, `update_texture_blocking` L837, `destroy_texture` L849, `reclaim_textures` L855, `texture_info` L860, `open_texture_attempt` L869, `take_texture_damage` L878, `settle_textures` L888, `next_texture_report` L893, `frame_timer_pairs` L899 (test-only), `has_scene_texture` L905 (test-only), `pool_held_and_quota` L912 (test-only), `pool_slots_scanned` L919 (test-only), `pool_bytes` L925 (test-only), `set_msaa` L938, `set_samples` L947 (test-only), `ensure_scene_pipelines` L952, `set_transient_attachments` L964 (test-only), `msaa_targets` L970 (test-only), `release_scene_while_pinned` L983 (test-only), `plan_retired` L1000 (test-only), `damage_reused` L1006 (test-only), `fill_glyph_atlas` L1012 (test-only), `drop_mark` L1026, `set_path_frame_budget` L1041, `wants_path_frame` L1046, `paint_fallbacks` L1053 (test-only), `shadow_pipeline_created` L1059 (test-only), `shadow_budget_fallbacks` L1067 (test-only), `path_counters` L1073 (test-only), `set_path_buffer_limit` L1080 (test-only), `set_paint_byte_cap` L1087 (test-only), `path_room_drops` L1093 (test-only), `four_sample_pipelines` L1100 (test-only), `layer_flags_capacity` L1118 (test-only), `path_pipeline_created` L1124 (test-only), `paint_pipeline_created` L1132 (test-only), `restore_diagnostics` L1140, `handover` L1155, `take_over` L1163, `stats` L1168
   - `Gpu` (`src/gpu/draw.rs:328`) (test-only): `path_room_base` L331, `probe_path_room` L341, `probe_add_path` L373
   - `Gpu` (`src/gpu/draw.rs:551`): `draw` L555, `draw_frame` L581
-  - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L92, `grow` L102
-  - `EffectStep` (`src/gpu/effect_bounds.rs:160`): `box_shadow_outer` L162, `insets` L171
-  - `ShapeBounds` (`src/gpu/effect_bounds.rs:278`): `paint` L281
+  - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L90, `grow` L100
+  - `EffectStep` (`src/gpu/effect_bounds.rs:153`): `box_shadow_outer` L155, `insets` L164
+  - `ShapeBounds` (`src/gpu/effect_bounds.rs:271`): `paint` L274
   - `StepPx` (`src/gpu/effect_plan.rs:47`): `is_sharp` L64
   - `GroupTimes` (`src/gpu/frame_timer.rs:66`): `total_ns` L68
   - `FrameTimer` (`src/gpu/frame_timer.rs:117`): `new` L119, `begin` L163, `next_pass` L182, `mark` L203, `rewind` L216, `writes` L226, `finish_recording` L239, `encode_resolve` L258, `after_submit` L266, `release` L294, `take_untimed` L299, `in_flight` L304, `harvest` L313
@@ -398,11 +398,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `RedrawValve` (`src/gpu/path.rs:860`): `frame` L863, `wants` L896
   - `PathState` (`src/gpu/path.rs:926`): `new` L928, `attach` L943, `detach` L949, `fit_memory` L956, `begin_frame` L981, `end_frame` L990, `submitted` L1002, `discarded` L1009
   - `PerSamples` (`src/gpu/pipeline.rs:37`): `ensure` L50, `get` L62
-  - `PassGroup` (`src/gpu/plan.rs:112`): `index` L117
-  - `NodeKind` (`src/gpu/plan.rs:182`): `target` L184, `group` L192
-  - `Lifetimes` (`src/gpu/plan.rs:330`): `span` L334, `peak_bytes` L339
-  - `FramePlan` (`src/gpu/plan.rs:354`): `new` L356, `limited` L362 (test-only), `declare` L372, `push` L393, `passes` L398, `passes_mut` L404 (test-only), `transients` L409, `viewport` L417 (test-only), `node` L437, `tree` L468, `draw_last_through` L537, `root_samples` L545, `root` L562, `validate` L615
-  - `PlanPhase` (`src/gpu/plan.rs:933`): `step` L935
+  - `PassGroup` (`src/gpu/plan.rs:110`): `index` L115
+  - `NodeKind` (`src/gpu/plan.rs:180`): `target` L182, `group` L190
+  - `Lifetimes` (`src/gpu/plan.rs:328`): `span` L332, `peak_bytes` L337
+  - `FramePlan` (`src/gpu/plan.rs:352`): `new` L354, `limited` L360 (test-only), `declare` L370, `push` L391, `passes` L396, `passes_mut` L402 (test-only), `transients` L407, `viewport` L415 (test-only), `node` L435, `tree` L466, `draw_last_through` L535, `root_samples` L543, `root` L560, `validate` L613
+  - `PlanPhase` (`src/gpu/plan.rs:931`): `step` L933
   - `Retained` (`src/gpu/retained.rs:93`): `new` L95, `set_enabled` L107, `enabled` L131, `state` L136, `bytes` L142, `counters` L146, `attach` L152, `detach` L161, `held_and_quota` L169, `over_quota` L175, `leave_ledger` L185, `event` L191, `fit_to_quota` L200, `frame_events` L217, `begin_frame` L246, `select` L259, `record` L295, `settle_pending` L305, `end_attempt` L320, `ledger_held` L356 (test-only)
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:152`): `direct` L154, `writes_scene` L171
