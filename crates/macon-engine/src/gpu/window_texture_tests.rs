@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::context::Gpu;
-use super::surface::window_gpu;
+use super::surface::{WindowGpu, window_gpu};
 use super::textures::{Fault, FaultPoint, SubmitMarks, arm_fault};
-use super::unpremultiply::{FORMAT, surface_stand_in};
+use super::unpremultiply::{FORMAT, frame as post_frame, rgba_bytes, surface_stand_in};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
@@ -21,12 +21,18 @@ use crate::graphics::texture::{
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
+use crate::runtime::resources::TextureTurns;
 use crate::time::Instant;
 
 const SIZE: (u32, u32) = (16, 16);
 
 /// Bộ vẽ của cửa sổ trên adapter phần mềm; `None` (in `SKIPPED`) nếu máy không có, trừ khi `MACON_REQUIRE_GPU`.
 pub(super) fn window() -> Option<Gpu> {
+    window_for(wgpu::CompositeAlphaMode::Opaque).map(|window| window.gpu)
+}
+
+/// Như [`window`], cho bề mặt có đúng một alpha mode.
+fn window_for(alpha: wgpu::CompositeAlphaMode) -> Option<WindowGpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,
@@ -40,9 +46,8 @@ pub(super) fn window() -> Option<Gpu> {
         return None;
     };
     let health = Arc::new(GpuHealth::default());
-    let opaque = [wgpu::CompositeAlphaMode::Opaque];
-    let window = window_gpu(&adapter, &[FORMAT], &opaque, Msaa::Off, &health);
-    Some(window.expect("window renderer").gpu)
+    let window = window_gpu(&adapter, &[FORMAT], &[alpha], Msaa::Off, &health);
+    Some(window.expect("window renderer"))
 }
 
 pub(super) fn image(side: u32, texel: [u8; 4]) -> DecodedImage {
@@ -333,15 +338,15 @@ fn window_gpu_returns_texture_bytes_without_waiting() {
         frame(&mut gpu);
         assert_eq!(store_state(&gpu), (0, 0, 0, 0), "framed: {framed}");
     }
-    // Không ai khác `poll` hay submit: chính lần rút không chặn của kho chạy callback khi GPU xong.
+    // Không ai `poll`: chính lần submit của các khung sau chạy callback khi GPU xong (issue #266).
     let texture = gpu.create_texture(&img).expect("accepted");
     gpu.destroy_texture(texture).expect("destroy");
     frame(&mut gpu);
     let start = Instant::now();
     while gpu.textures.bytes() > 0 {
-        assert!(start.elapsed().as_secs() < 10, "the poll never ran it");
+        assert!(start.elapsed().as_secs() < 10, "no submit ever ran it");
         std::thread::sleep(std::time::Duration::from_millis(1));
-        gpu.textures.drain_progress(&gpu.core.device);
+        frame(&mut gpu);
     }
     assert_eq!(store_state(&gpu), (0, 0, 0, 0));
     // X: tay cầm của bộ vẽ khác không chạm texture trùng số ô ở đây.
@@ -354,6 +359,52 @@ fn window_gpu_returns_texture_bytes_without_waiting() {
     frame(&mut gpu);
     assert_eq!(gpu.textures.status(here), Ok(TextureStatus::Ready));
     assert_eq!(gpu.textures.bytes(), 16);
+}
+
+/// Issue #276: bề mặt `PostMultiplied` lớn lên, đích trung gian không vừa trần vì texture của ứng dụng nên khung bị bỏ
+/// trước submit. Ứng dụng huỷ texture để lấy chỗ: byte phải về dù chưa khung nào vẽ được, không chờ GPU, rồi khung vẽ lại
+/// được. Không ai `poll` ngoài engine.
+#[test]
+fn refused_post_multiplied_frames_still_return_destroyed_bytes() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(window) = window_for(wgpu::CompositeAlphaMode::PostMultiplied) else {
+        return;
+    };
+    let (mut gpu, mut post) = (window.gpu, window.post.expect("post-multiplied output"));
+    let device = gpu.core.device.clone();
+    let (small, large) = ((16, 16), (128, 128));
+    let mut attempt = |gpu: &mut Gpu, size| {
+        let _ = gpu.open_texture_attempt();
+        post.resized(size, &mut gpu.acct);
+        let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
+        assert_eq!(errors, Default::default());
+        drawn.is_some()
+    };
+    let texture = gpu.create_texture(&image(64, [1, 2, 3, 255]));
+    let texture = texture.expect("accepted");
+    assert!(attempt(&mut gpu, small), "the small surface fits");
+    // Trần đủ cho đích trung gian lớn và cảnh của khung, nhưng không đủ khi còn cả texture (16 KiB).
+    let without_texture = gpu.gpu_bytes_held() - rgba_bytes(small) - rgba_bytes((64, 64));
+    let cap = without_texture + rgba_bytes(large) + 8192;
+    gpu.acct.budget = ResourceBudget::new(cap, u64::MAX);
+    assert!(!attempt(&mut gpu, large), "the texture takes the room");
+    gpu.destroy_texture(texture).expect("destroy");
+    assert!(!attempt(&mut gpu, large), "the bytes are still pending");
+    let start = Instant::now();
+    while !attempt(&mut gpu, large) {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "refused forever: {:?}",
+            store_state(&gpu)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let (bytes, pending, _, waits) = store_state(&gpu);
+    assert_eq!(
+        (bytes, pending, waits),
+        (0, 0, 0),
+        "returned without waiting"
+    );
 }
 
 /// T15 (V14, B2), bốn hàng `create` BD, BG, BS, BSG: rút tiến độ trước; chỉ chờ GPU khi vẫn thiếu **và** byte chờ đủ bù.
@@ -399,8 +450,9 @@ fn create_polls_before_it_waits() {
     }
 }
 
-/// B1, L3: device mất mà chưa ai biết, rồi `poll` của lần rút là chỗ đầu tiên thấy. wgpu gọi callback mất device rồi panic
-/// (Vulkan); lần thử vẽ phải ghi nhận mất device chứ không sập. Panic khi device còn sống thì không bị nuốt.
+/// B1, L3: device mất mà chưa ai biết, rồi `poll` của lời gọi thiếu chỗ là chỗ đầu tiên thấy. wgpu gọi callback mất device
+/// rồi panic (Vulkan); kho phải ghi nhận mất device chứ không sập. Panic khi device còn sống thì không bị nuốt. Đầu lần thử
+/// vẽ và lượt phát không `poll` (W-7, issue #266): lỗi đã tiêm vẫn còn nguyên sau chúng.
 #[test]
 fn device_loss_found_by_the_progress_poll_is_noted() {
     let _gpu = crate::gpu::test_gpu();
@@ -408,8 +460,11 @@ fn device_loss_found_by_the_progress_poll_is_noted() {
     let img = image(2, [1, 2, 3, 255]);
     let texture = gpu.create_texture(&img).expect("accepted");
     arm_fault(FaultPoint::Poll, Fault::Panic);
+    let _ = gpu.open_texture_attempt();
+    gpu.open_turn();
+    assert!(gpu.textures.upload_pending() > 0, "a poll would have run");
     let alive = catch_unwind(AssertUnwindSafe(|| {
-        gpu.textures.drain_progress(&gpu.core.device);
+        gpu.textures.poll_progress(&gpu.core.device);
     }));
     assert!(alive.is_err(), "not a device loss: it must propagate");
     frame(&mut gpu);
@@ -419,7 +474,8 @@ fn device_loss_found_by_the_progress_poll_is_noted() {
     gpu.core.device.destroy();
     assert!(!gpu.textures.device_lost(), "nobody knows yet");
     arm_fault(FaultPoint::Poll, Fault::Panic);
-    let _ = gpu.open_texture_attempt();
+    gpu.textures.poll_progress(&gpu.core.device);
+    gpu.settle_textures();
     assert!(gpu.textures.device_lost());
     assert_eq!(store_state(&gpu), (16, 0, 0, 0), "nothing waits any more");
     let changes = reports(&mut gpu);
@@ -638,11 +694,11 @@ fn dropped_attempt_keeps_texture_bytes_waiting() {
     draw(&mut gpu);
     gpu.discard_frame(&Instant::now);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(store_state(&gpu), (32, 16, uploads, 0), "nothing submitted");
     frame(&mut gpu);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(store_state(&gpu), (16, 0, 0, 0));
 }
 
@@ -662,11 +718,11 @@ fn older_submit_does_not_return_newer_uploads() {
     let newer = both - older;
     assert!(newer > 0 && newer < older);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(gpu.textures.upload_pending(), newer);
     frame(&mut gpu);
     gpu_done(&gpu);
-    gpu.textures.drain_progress(&gpu.core.device);
+    gpu.textures.drain_progress();
     assert_eq!(store_state(&gpu), (64, 0, 0, 0));
 }
 
@@ -716,10 +772,10 @@ fn texture_progress_poll_timing() {
         gpu.destroy_texture(texture).expect("destroy");
         frame(&mut gpu);
         let start = std::time::Instant::now();
-        gpu.textures.drain_progress(&gpu.core.device);
+        gpu.textures.poll_progress(&gpu.core.device);
         us.push(start.elapsed().as_secs_f64() * 1e6);
         gpu_done(&gpu);
-        gpu.textures.drain_progress(&gpu.core.device);
+        gpu.textures.drain_progress();
         assert_eq!(store_state(&gpu), (0, 0, 0, 0));
     }
     us.sort_by(f64::total_cmp);

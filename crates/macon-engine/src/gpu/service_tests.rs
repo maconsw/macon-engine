@@ -1,12 +1,14 @@
-//! T30 của `changes/WP-T3.md`: ma trận trạng thái × lời gọi, qua `Context::service` xuống `Gpu` của cửa sổ.
+//! T30 và T46 của `changes/WP-T3.md`: ma trận trạng thái × lời gọi, qua `Context::service` xuống `Gpu` của cửa sổ, và lượt
+//! phát `PlatformEvent::TextureStatus` trên `Gpu` đó.
 
 use super::context::Gpu;
 use super::textures::{Fault, FaultPoint, arm_fault};
 use super::window_texture_tests::{frame, gpu_done, image, window};
 use crate::error::Error;
-use crate::graphics::texture::{TextureHandle, TextureStatus};
-use crate::runtime::resources::ResourceService;
+use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
+use crate::runtime::event::PlatformEvent;
 use crate::runtime::resources::tests::with_context;
+use crate::runtime::resources::{ResourceService, TextureTurns};
 
 /// Kết quả, trạng thái sau đó, revision, damage (mục), byte sống, byte chờ, sự kiện.
 type Row = (
@@ -55,6 +57,7 @@ fn contract(op: &str, state: &str) -> Row {
 fn error(e: &Error) -> String {
     match e {
         Error::InvalidHandle(_) => INVALID.into(),
+        Error::DeviceLost(_) => "DeviceLost".into(),
         other => format!("{other:?}"),
     }
 }
@@ -166,5 +169,91 @@ fn texture_call_matrix_matches_the_contract() {
             gpu_done(&gpu);
             frame(&mut gpu);
         }
+    }
+}
+
+/// Mở một lượt phát rồi lấy hết sự kiện của nó.
+fn turn(gpu: &mut Gpu) -> Vec<PlatformEvent> {
+    let until = gpu.open_turn();
+    let events = std::iter::from_fn(|| gpu.next_event(until)).collect();
+    assert!(!gpu.has_work(until), "nothing is left for another turn");
+    events
+}
+
+/// T46 (B1, B2), hàng DG của "lượt phát": lượt phát trả byte của texture đã huỷ khi GPU đã xong submit sau lần huỷ, không trả
+/// trước đó, và không chờ GPU. Khung kế tiếp không cần tới.
+#[test]
+fn turn_returns_finished_texture_bytes() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let texture = setup(&mut gpu, "D");
+    let bytes = |gpu: &Gpu| {
+        (
+            gpu.textures.bytes(),
+            gpu.textures.ledger().pending_release(),
+        )
+    };
+    assert_eq!(turn(&mut gpu), []);
+    assert_eq!(bytes(&gpu), (16, 16), "no submit after the destroy");
+    frame(&mut gpu);
+    gpu_done(&gpu);
+    assert_eq!(bytes(&gpu), (16, 16), "finished, not yet processed");
+    let before = gpu.textures.observe(texture);
+    assert_eq!(turn(&mut gpu), []);
+    assert_eq!(bytes(&gpu), (0, 0));
+    let change = gpu.textures.observe(texture).since(before);
+    assert_eq!(change, (None, 0, 0, -BYTES, false, 0));
+}
+
+/// Mọi hàng "lượt phát" của bảng 3.3 trừ N và H0 (`turn_without_a_renderer_sends_nothing`): trạng thái sau đó, revision,
+/// damage, byte sống, byte chờ, đã ghi nhận mất device, sự kiện. Lượt thứ hai không phát lại gì.
+#[test]
+fn window_turn_matches_the_contract() {
+    const LOST: &str = "DeviceLost";
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut other) = window() else { return };
+    let foreign = setup(&mut other, "R");
+    let ready = Some(TextureStatus::Ready);
+    let lost = Some(TextureStatus::Failed(TextureFailure::DeviceLost));
+    let gone = (INVALID, None, 0, 0, 0, false, None);
+    let rows = [
+        ("P", ("Ready", Some(0), 0, 0, 0, false, ready)),
+        ("PU", ("Ready", Some(0), 0, 0, 0, false, ready)),
+        ("R", ("Ready", Some(0), 0, 0, 0, false, None)),
+        ("F", ("Failed(Validation)", Some(0), 0, 0, 0, false, None)),
+        ("D0", gone),
+        ("D", gone),
+        ("X", gone),
+        ("DG", (INVALID, None, 0, 0, -BYTES, false, None)),
+        ("L", (LOST, Some(0), 0, 0, 0, true, None)),
+        ("LP", (LOST, Some(1), 1, 0, 0, true, lost)),
+        ("LD", (LOST, None, 0, 0, -BYTES, true, None)),
+    ];
+    for (name, want) in rows {
+        let Some(mut gpu) = window() else { return };
+        let state = match name {
+            "L" => "R",
+            "LP" => "P",
+            "LD" => "D",
+            other => other,
+        };
+        let own = setup(&mut gpu, state);
+        let texture = if name == "X" { foreign } else { own };
+        if name.starts_with('L') {
+            gpu.textures.simulate_device_lost();
+        }
+        let before = gpu.textures.observe(texture);
+        let events = turn(&mut gpu);
+        let (revision, damage, live, pending, noted, waits) =
+            gpu.textures.observe(texture).since(before);
+        let after = label(gpu.textures.status(texture));
+        let event = want
+            .6
+            .map(|status| PlatformEvent::TextureStatus { texture, status });
+        assert_eq!(events, Vec::from_iter(event), "{name}");
+        let got = (after.as_str(), revision, damage, live, pending, noted);
+        let numbers = (want.0, want.1, want.2, want.3, want.4, want.5);
+        assert_eq!((got, waits), (numbers, 0), "{name}");
+        assert_eq!(turn(&mut gpu), [], "{name}: a second turn");
     }
 }

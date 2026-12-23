@@ -3,7 +3,7 @@
 ENGINE-FX-PLAN hàng WP-T3. Nguồn: ADR 0013 (QĐ-5, QĐ-6, QĐ-8..QĐ-10, 4.1, V7–V10, V13, V15, V16), ADR 0014
 mục 5.3, ADR 0015 (QĐ-5, QĐ-13), ADR 0018 (QĐ-9, QĐ-13), `changes/WP-T2.md` mục 8. Mã đọc bằng Strix ở
 `4214f36`; đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Mục 1 giữ nguyên số dòng và tên hàm ở `4214f36` (mã trước WP này);
-từ mục 2 trở đi neo mã theo nhánh t3d. Đã làm: t3a–t3d (mục 15).
+từ mục 2 trở đi neo mã theo nhánh t3g. Đã làm: t3a–t3g (mục 15).
 
 KHÔNG làm: `Primitive::Image`, `images_skipped`, `PixelRegion` công khai (WP-IMG); `TargetPool`/RT1; trường
 thống kê mới (WP-T4); `create_render_texture`; nâng trần 8192.
@@ -78,7 +78,7 @@ hàng của 3.3.
 | **F** | cửa sổ | `Failed`, đã qua một khung | `create(Validation)` → `turn` → `frame` | có |
 | **D0** | cửa sổ | sinh và huỷ giữa hai khung | `create` → `destroy(0)` | có |
 | **D** | cửa sổ | đã huỷ, chưa có submit nào sau lần huỷ | `create` → `turn` → `frame` → `destroy(0)` | có |
-| **DG** | cửa sổ | đã huỷ, GPU đã xong submit sau lần huỷ, engine chưa rút tiến độ | `create` → `turn` → `frame` → `destroy(0)` → `frame` → `gpu_done` | có |
+| **DG** | cửa sổ | đã huỷ, GPU đã xong và đã báo submit sau lần huỷ, engine chưa rút tiến độ | `create` → `turn` → `frame` → `destroy(0)` → `frame` → `gpu_done` | có |
 | **X** | cửa sổ | tay cầm của bộ vẽ khác, trùng số ô với một texture sống ở đây | `create` → `turn` → `frame` | có |
 | **L** | cửa sổ | mất device sau khi `Ready`, engine chưa ghi nhận | `create` → `turn` → `frame` → `lose` | có |
 | **LP** | cửa sổ | mất device khi lần tạo đang chờ, engine chưa ghi nhận | `create` → `lose` | có |
@@ -221,7 +221,8 @@ Các ô ngoài bảng:
 - Cửa sổ và headless cho cùng kết quả ở mọi ô từ P trở đi, trừ một điểm ở hàng "lần thử vẽ": offscreen chờ GPU trong `render`, nên
   byte của texture đã huỷ về ngay (Do so với D). Test bảng chạy trên cả hai.
 - Hàng "lần thử vẽ" là lần thử **có submit**. Lần thử bị bỏ trước submit vẫn rút tiến độ, phân giải và lấy damage, nhưng không
-  cấp mốc và không chờ GPU: byte của D và Do ở lại phần chờ, kể cả sau "GPU xong" (B1).
+  cấp mốc và không chờ GPU: byte của D và Do ở lại phần chờ, kể cả sau "GPU xong" (B1). Ngoại lệ duy nhất: khung bị từ chối vì đích trung
+  gian `PostMultiplied` không vừa ngân sách, xem 4.4.
 - **Khung ẩn** của cửa sổ (bề mặt cỡ 0, `SkippedHidden`) **không** phải lần thử vẽ: `Renderer::render` trả về trước khi chạm kho. Nó không
   rút tiến độ, không phân giải, không lấy damage. Kết quả chờ lượt phát, damage chờ lần thử kế tiếp. Offscreen không có ca này:
   cỡ sai trả lỗi **sau** đầu lần thử, tức là một lần thử bị bỏ trước submit.
@@ -246,11 +247,11 @@ Các ô ngoài bảng:
   thức trùng tám phương thức của `Context`.
 - `Context` thêm trường `resources: Option<&'a mut (dyn ResourceService + 'static)>`, mặc định `None` trong `Context::new`, gán sau
   như `stats`. Vì vậy 13 chỗ dựng `Context` trong test không phải sửa; chỉ hai chỗ thật gán trường này:
-  `platform/mod.rs:408` và `headless.rs:1191`.
+  `platform/mod.rs:409` và `headless.rs:1206`.
 - `Context::service()` (`pub(crate)`) trả `Err(Error::Device("no GPU renderer in this context"))` khi trường là `None`.
   Đây là đường test trước bước t3g. Không có bộ vẽ không phải là mất device, nên lỗi này giữ `Error::Device`.
 - **Cửa sổ:** `Gpu` cài trait (`gpu/service.rs`); `Renderer::resources` đưa `Gpu` cho `platform`. `state`, `text`, `memory`, `timers` là
-  các trường rời nên mượn song song được. Trong test, `window_gpu` (`gpu/surface.rs:474`) dựng `Gpu` đúng đường cửa sổ mà không cần cửa sổ.
+  các trường rời nên mượn song song được. Trong test, `window_gpu` (`gpu/surface.rs:479`) dựng `Gpu` đúng đường cửa sổ mà không cần cửa sổ.
 - **Headless:** `HeadlessResources` (`headless/resources.rs`) **sở hữu** `Option<OffscreenRenderer>`, cấu hình, mức đo và ngân sách đang hiệu
   lực. Chỉ hai hàm **tạo** dựng bộ vẽ; lỗi `NoAdapter` trả qua chính lời gọi. Các hàm có tay cầm, khi chưa có bộ vẽ, trả `InvalidHandle`: mọi
   tay cầm lúc đó chắc chắn không thuộc bộ vẽ này. `max_texture_dimension` trả `None` (ADR 0013 4.1).
@@ -269,8 +270,8 @@ Kết quả error scope của từng thao tác đã có ngay khi lời gọi tr�
 Phần cần quyết là **khi nào** nó thành trạng thái công khai.
 
 1. **Lượt phát** xảy ra khi `App::event` đã trả về và mọi lệnh hoãn (gồm `set_budget`) đã áp. Cửa sổ: trong
-   `about_to_wait` (`platform/mod.rs:657`), nơi đã có tiền lệ phát `MemoryPressure`. Headless: một nguồn việc mới trong
-   `Driver::step` (`headless.rs:1406`), mốc là lúc callback bắt đầu, dấu tạo là lúc callback trả về, như `Woken`.
+   `about_to_wait` (`platform/mod.rs:658`), nơi đã có tiền lệ phát `MemoryPressure`. Headless: một nguồn việc mới trong
+   `Driver::step` (`headless.rs:1428`), mốc là lúc callback bắt đầu, dấu tạo là lúc callback trả về, như `Woken`.
 2. Trong một `event`, texture vừa tạo luôn là `Pending`. Trừ bản blocking, không kết quả GPU nào được công bố giữa chừng một
    `event`: trạng thái chỉ đổi vì chính lời gọi của ứng dụng, hoặc thành `Err(DeviceLost)` khi mất device.
    Khung của `RedrawRequested` vẽ ngay sau khi `App::event` trả về (`Runner::dispatch_event`), **trước** lượt phát, nên nó tự phân giải ở đầu
@@ -303,7 +304,7 @@ Bất biến sự kiện:
 
 ### 4.3 Hàng báo cáo và damage
 
-- `Textures` (`graphics/texture.rs`, thuần CPU) giữ hàng báo cáo: `resolve` (`:1188`) ghi texture vào hàng nếu chưa có;
+- `Textures` (`graphics/texture.rs`, thuần CPU) giữ hàng báo cáo: `resolve` (`:1216`) ghi texture vào hàng nếu chưa có;
   `next_report` lấy từng báo cáo theo 4.2 mục 4. Huỷ gỡ báo cáo bằng cùng cách bia mộ của `ByTexture`: số báo cáo ≤ số
   texture **còn sống**, số phần tử vật lý ≤ 2 × số báo cáo, dù tạo rồi huỷ bao nhiêu lần mà không có lượt phát nào.
   Nén có thể chạy giữa một lượt phát, nên E4 dừng theo **số thứ tự** của báo cáo cuối lúc bắt đầu lượt, không theo số phần tử.
@@ -312,7 +313,7 @@ Bất biến sự kiện:
 - **D3** Đầu mọi lần thử vẽ, ở **mọi** máy chủ, theo đúng thứ tự: rút tiến độ GPU, phân giải, rồi mới lấy damage. Đảo hai bước sau thì khung
   bỏ ảnh vừa `Failed` lại không có damage cho nó: revision tăng sau khi damage đã lấy.
 - **Chỗ đặt D3:** một hàm `Gpu::open_texture_attempt` (t3b; t3c thêm bước rút tiến độ), trả damage đã lấy. Hai nơi gọi:
-  - offscreen và headless: đầu `render_attempt` (`offscreen.rs:491`), trước phép kiểm mất device;
+  - offscreen và headless: đầu `render_attempt` (`offscreen.rs:495`), trước phép kiểm mất device;
   - cửa sổ: trong `Renderer::render`, ngay sau phép kiểm khung ẩn, **trước** phép kiểm mất device và trước khi lấy texture bề mặt. Cả hai đều
     trả về sớm; đặt muộn hơn thì lần thử trên device đã mất không ghi nhận gì, trái L3.
 
@@ -322,9 +323,9 @@ Bất biến sự kiện:
   - texture sinh **sau** lần lấy damage trước: bỏ hết mục của nó, không ghi mục huỷ (chưa khung nào vẽ nó);
   - texture đã qua một lần lấy damage: giữ các mục đang chờ và thêm đúng một mục huỷ.
 
-  Đây là hành vi đã merge (`record_destroy`, `graphics/texture.rs:885`). Bên đọc chỉ cần tập tay cầm có revision đổi (ADR 0015
+  Đây là hành vi đã merge (`record_destroy`, `graphics/texture.rs:896`). Bên đọc chỉ cần tập tay cầm có revision đổi (ADR 0015
   QĐ-13), nên texture chạm trần chỉ giữ mục mới nhất của nó. Không dùng lại `ByTexture::remove` cho việc
-  chạm trần: nó đánh dấu tay cầm là chết, và `push` (`:224`) có `debug_assert` cấm tay cầm đó quay lại.
+  chạm trần: nó đánh dấu tay cầm là chết, và `push` (`:236`) có `debug_assert` cấm tay cầm đó quay lại.
 - **Thuật toán nén** (Rust làm như lớp `DamageList` của mô hình). Mỗi mục có số thứ tự ghi. Texture chạm trần: ghi số thứ
   tự của mục mới nhất làm **sàn** của nó, cộng số mục cũ vào bộ đếm thừa, đặt `records` về 1, không duyệt danh sách. Chỉ
   duyệt khi mục thừa và mục chết chiếm ít nhất nửa danh sách; lượt duyệt bỏ chúng rồi xoá các sàn. Lấy damage bỏ qua mục
@@ -348,28 +349,36 @@ Bất biến sự kiện:
 
   `upload_pending` thành các cặp (mốc, byte), gộp theo mốc: số cặp ≤ số submit chưa rút cộng một. Byte CPU tạm của lần nhân alpha
   trả ngay trong lời gọi, không chờ GPU. "Còn byte chờ" dưới đây là còn **một trong hai** loại.
-- Sau submit của khung (`Gpu::submit_frame`, `gpu/context.rs:400`), khi kho còn byte chờ thì đăng ký
+- Sau submit của khung (`Gpu::submit_frame`, `gpu/context.rs:401`), khi kho còn byte chờ thì đăng ký
   `Queue::on_submitted_work_done`. Callback chỉ ghi mốc vào ô tiến độ nguyên tử, không chạm sổ. Lần thử vẽ bị bỏ trước submit
-  (`Gpu::discard_frame`, `render` lỗi sớm) không cấp mốc và không đăng ký gì.
+  (`Gpu::discard_frame`, `render` lỗi sớm) không cấp mốc và không đăng ký gì, trừ một ca (issue #276): đích trung gian của bề mặt
+  `PostMultiplied` không vừa ngân sách. Byte chờ nằm trong trần, nên khung bị từ chối vì chính byte đó và không submit nào trả nó. Ở đó
+  `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả: cấp mốc, không chờ, không `poll`.
 - **Ô tiến độ:** mỗi thế hệ device một `Arc<AtomicU64>`; callback giữ `Arc` của thế hệ đã đăng ký nó và gọi
   `fetch_max(mốc)`. Nhiều callback chạy trước một lần rút, theo thứ tự nào cũng để lại mốc lớn nhất. Thế hệ mới dùng ô mới,
   nên callback muộn ghi vào ô không ai đọc. `note_completed` (`resource/ledger.rs:1146`) kiểm thế hệ lần nữa và lấy max.
 - Luồng giữ bộ vẽ rút ô đó ở đầu lần thử vẽ, ở lượt phát, trong `create` khi thiếu ngân sách, và trong `create` hay `update` khi
-  lần ghi sẽ đưa `upload_pending` vượt trần. Mỗi lần rút: `poll(PollType::Poll)` không chặn, một `note_completed` với mốc đọc được,
-  một `maintain` (`:1158`), rồi bỏ các cặp upload có mốc đã xong. Không còn byte chờ loại nào thì không `poll`.
-- **Hai mốc khác nhau.** *GPU xong* là khi submit hoàn thành, ở bên ngoài engine. *Engine đã xử lý* là lần rút tiến độ đầu
+  lần ghi sẽ đưa `upload_pending` vượt trần. Mỗi lần rút: một `note_completed` với mốc đọc được, một `maintain` (`:1158`), rồi bỏ các
+  cặp upload có mốc đã xong.
+- **Không `poll` ở đầu khung và ở lượt phát** (W-7, issue #266): `Device::poll` panic khi driver báo mất device. Hai chỗ đó chỉ đọc ô
+  (`drain_progress`); callback chạy trong `Queue::submit` của một khung sau, vì wgpu tự bảo trì device ở mỗi submit. Riêng `create` và `update`
+  đang thiếu chỗ thì `poll(PollType::Poll)` không chặn trước khi đọc (`poll_progress`), nếu còn byte chờ. Test
+  `window_path_sources_never_wait_for_the_gpu` giữ danh sách hàm của `gpu/textures.rs` chạm tới `poll`.
+- **Hai mốc khác nhau.** *GPU xong* là khi submit hoàn thành **và** callback của nó đã chạy, ở bên ngoài engine. *Engine đã xử lý* là lần rút tiến độ đầu
   tiên sau đó. Giữa hai mốc byte **vẫn** nằm trong `pending_release`, trong `gpu_bytes_held` và trong trần; đọc thống kê
   không rút tiến độ. Offscreen: `render` thành công tự chờ GPU rồi báo mốc, nên hai mốc trùng nhau ở cuối `render`.
 - **L3** Mất device cũng có hai mốc: device mất, và **engine ghi nhận**. Cả hai loại byte chờ về 0 ở mốc thứ hai. Engine ghi nhận ở: lượt
   phát; lần thử vẽ; mọi lời gọi tạo hay cập nhật, kể cả bản blocking và kể cả khi bị từ chối; huỷ **thành công**. Engine không
   ghi nhận ở: hàm đọc (`texture_info`, `texture_status`, `resource_stats` nhận `&self`); huỷ tay cầm không hợp lệ, vì
-  `TextureStore::destroy` (`gpu/textures.rs:577`) kiểm tay cầm trước khi đọc sức khoẻ device.
+  `TextureStore::destroy` (`gpu/textures.rs:593`) kiểm tay cầm trước khi đọc sức khoẻ device.
 - **B1** Byte chỉ rời sổ ở một lần engine xử lý (rút tiến độ hoặc chờ GPU) mà trước đó đã có một submit sau lần huỷ và GPU
   đã xong submit đó, hoặc device đã mất.
-- **B2** Cửa sổ vẽ khung bình thường thì byte chờ về ở lần rút kế tiếp sau khi GPU xong, không lần nào chờ GPU **vì byte
+- **B2** Cửa sổ vẽ khung bình thường thì byte chờ về ở lần rút kế tiếp sau khi GPU xong (callback chạy ở submit của một khung sau), không lần nào chờ GPU **vì byte
   chờ** (lần chờ do trần upload 64 MiB là chuyện khác, xem dưới). `create` rút tiến độ trước, chỉ chờ khi vẫn
   thiếu và khoản chờ đủ bù (điều kiện hiện có của `reclaim_would_fit`).
-- Cửa sổ đứng yên: không thêm lần đánh thức nào. Byte về ở sự kiện hoặc khung kế tiếp (Q6); `docs/SDK.md` ghi điều này.
+- Cửa sổ đứng yên: không thêm lần đánh thức nào. Callback của một submit được đăng ký **sau** submit đó, nên sớm nhất chạy trong submit của
+  khung sau: sau lần huỷ cần **ít nhất hai khung**, và GPU đã xong khung đầu, byte mới về. Cửa sổ đứng yên (kể cả đã vẽ đúng một khung sau lần
+  huỷ) giữ byte tới khi có thêm khung hoặc một lần tạo thiếu chỗ, không trả ở sự kiện kế tiếp như Q6 đã viết. `docs/SDK.md` ghi điều này (t3g).
 - **U1** Byte của một lần ghi chỉ rời `upload_pending` theo đúng điều kiện của B1, tính từ lần ghi đó. Submit có **trước** lần
   ghi mà xong thì không trả nó.
 - **U2** Lần ghi chỉ chờ GPU khi đã rút tiến độ mà tổng vẫn vượt trần. Cửa sổ vẽ khung và GPU theo kịp thì không lần ghi nào chờ, dù
@@ -391,8 +400,8 @@ Bất biến sự kiện:
   3. scope sạch mà mất device trước lúc phân giải ⇒ `DeviceLost`.
 
   Lỗi của texture là lỗi của thao tác hỏng đầu tiên theo thứ tự **nhận**. Ví dụ: tạo sạch, cập nhật `Validation`, mất
-  device, phân giải ⇒ `DeviceLost`, vì lần tạo được nhận trước. Đây là hành vi đã merge: `classify` (`gpu/textures.rs:285`)
-  và `resolve_all` (`gpu/textures.rs:645`, `result.and(Err(DeviceLost))`). ADR hôm nay không nêu thứ tự này; Q8 đã quyết giữ nó.
+  device, phân giải ⇒ `DeviceLost`, vì lần tạo được nhận trước. Đây là hành vi đã merge: `classify` (`gpu/textures.rs:286`)
+  và `resolve_all` (`gpu/textures.rs:661`, `result.and(Err(DeviceLost))`). ADR hôm nay không nêu thứ tự này; Q8 đã quyết giữ nó.
 
 ### 4.6 Bản blocking và `flush_resources`
 
@@ -540,7 +549,7 @@ Test "trong crate" được dùng cả đường nội bộ. "Mục `pub` dùng"
 | T13 | `late_progress_of_a_lost_device_is_ignored` | t3c | CPU |  | `TextureStore::drain_progress` | trong crate | B1 |
 | T14 | `window_gpu_returns_texture_bytes_without_waiting` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::open_texture_attempt`, `Gpu::submit_frame` | trong crate | B2 |
 | T15 | `create_polls_before_it_waits` | t3c | GPU lavapipe |  | `TextureStore::idle_count` | trong crate | B2 |
-| T16 | `texture_progress_poll_timing` | t3c | đo (`#[ignore]`) |  | `TextureStore::drain_progress` | trong crate | P6 |
+| T16 | `texture_progress_poll_timing` | t3c | đo (`#[ignore]`) |  | `TextureStore::poll_progress` | trong crate | P6 |
 | T17 | `dropped_attempt_keeps_texture_bytes_waiting` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::open_texture_attempt`, `Gpu::discard_frame`, `TextureStore::drain_progress`, `TextureStore::upload_pending` | trong crate | B1, U1 |
 | T18 | `older_submit_does_not_return_newer_uploads` | t3c | GPU lavapipe |  | `window_gpu`, `TextureStore::drain_progress`, `TextureStore::upload_pending` | trong crate | U1 |
 | T19 | `window_uploads_without_a_destroy_never_wait` | t3c | GPU lavapipe |  | `window_gpu`, `Gpu::submit_frame`, `TextureStore::idle_count`, `TextureStore::upload_pending` | trong crate | U2 |
@@ -749,7 +758,7 @@ Thứ tự của cả hai WP, sinh từ `DEPS` trong `check_plan.py`:
 | **t3c** | Mốc submit, ô tiến độ, `poll` không chặn, cho cả byte chờ trả và byte upload (4.4) | B1, B2, U1, U2; P6; `reclaim` vẫn trả `Ok(false)` ngay khi không có byte chờ |
 | **t3d** | Công khai bốn phương thức của `OffscreenRenderer` | Doctest; R1, R2, L1–L3; sửa `///` nói "`render` là mốc công bố" ở `create_texture`, `update_texture` |
 | **t3e** | `ResourceService`, trường `resources`, hai cài đặt, headless lười, bốn ca ngân sách | V7, V8, V9; P2 |
-| **t3f** | Biến thể `PlatformEvent::TextureStatus`, lượt phát ở cửa sổ và headless | E1–E5, L1, L2; P1; `engine_owned_name` (`headless.rs:394`) coi sự kiện là của engine; tài liệu "Thứ tự phát" cập nhật |
+| **t3f** | Biến thể `PlatformEvent::TextureStatus`, lượt phát ở cửa sổ và headless | E1–E5, L1, L2; P1; `engine_owned_name` (`headless.rs:395`) coi sự kiện là của engine; tài liệu "Thứ tự phát" cập nhật |
 | **t3g** | Công khai tám phương thức của `Context`; ví dụ `texture_window`; `docs/SDK.md` (mẫu luồng nền giải mã rồi `Proxy::wake`; các câu mà Q1, Q2, Q6 ở mục 12 đòi), tài liệu của `Context` và câu "không vẽ thì không cần adapter" | V7–V10, V15; P2; ví dụ biên dịch trên CI |
 | **t3h** | P3, P4 và kết luận hiệu năng, đột biến, V13, người chạy ví dụ cửa sổ, `docs/RELEASE_NOTES.md` cho phần WP-T3 | Mọi ngưỡng có kết luận; biên bản V10 |
 
@@ -778,13 +787,13 @@ Các trường `textures`, `texture_bytes` chỉ có từ WP-T4, nên ví dụ i
 
 | Điểm chạm | Phía WP-T3 | Phía kia | Quy tắc |
 |---|---|---|---|
-| Phân giải và lấy damage: `open_texture_attempt` (`gpu/context.rs:857`) | t3b tách nó từ `publish_textures` (4.3) | WP-IMG i2 phân giải ở đầu `draw_frame` (S1, I13); i3 đánh dấu damage đã lấy trên bản ghi ảnh của khung trước (D3 **của WP-IMG**: lần thử lỗi không nuốt thay đổi) | Theo S1: mọi đường vẽ phân giải trước khi dựng. i2, i3 dự kiến merge trước; t3b rebase, giữ I13 xanh, đổi lời gọi ở `draw_frame` thành chỉ phân giải, và đưa damage mà `open_texture_attempt` trả về vào đúng chỗ đánh dấu của i3. Báo cáo sinh ở mọi lần phân giải phải vào hàng, không bị bỏ như `_published` hôm nay |
+| Phân giải và lấy damage: `open_texture_attempt` (`gpu/context.rs:858`) | t3b tách nó từ `publish_textures` (4.3) | WP-IMG i2 phân giải ở đầu `draw_frame` (S1, I13); i3 đánh dấu damage đã lấy trên bản ghi ảnh của khung trước (D3 **của WP-IMG**: lần thử lỗi không nuốt thay đổi) | Theo S1: mọi đường vẽ phân giải trước khi dựng. i2, i3 dự kiến merge trước; t3b rebase, giữ I13 xanh, đổi lời gọi ở `draw_frame` thành chỉ phân giải, và đưa damage mà `open_texture_attempt` trả về vào đúng chỗ đánh dấu của i3. Báo cáo sinh ở mọi lần phân giải phải vào hàng, không bị bỏ như `_published` hôm nay |
 | Xin khung khi ảnh đang hiện sang `Failed` | t3f có lượt phát, không xin khung | WP-IMG i5 (R1) | i5 chờ t3b, t3f, t3g; WP-T3 không chờ i5 |
-| Ô tiến độ và `Queue::on_submitted_work_done` | t3c, `Gpu::submit_frame` (`gpu/context.rs:400`) | #195 bước pb1, mục 3.3.3: cùng cơ chế cho sổ pool | Một ô duy nhất trong `Gpu`. Bên merge trước giao ô; bên sau thêm sổ của mình vào chỗ rút và vào điều kiện đăng ký callback (còn byte chờ ở bất kỳ sổ nào, hoặc còn byte upload). Quy tắc rút: `note_completed` rồi một `maintain`. Ô giữ mốc lớn nhất (4.4) cho cùng kết quả với ghi từng báo, vì `note_completed` lấy max |
+| Ô tiến độ và `Queue::on_submitted_work_done` | t3c, `Gpu::submit_frame` (`gpu/context.rs:401`) | #195 bước pb1, mục 3.3.3: cùng cơ chế cho sổ pool | Một ô duy nhất trong `Gpu`. Bên merge trước giao ô; bên sau thêm sổ của mình vào chỗ rút và vào điều kiện đăng ký callback (còn byte chờ ở bất kỳ sổ nào, hoặc còn byte upload). Quy tắc rút: `note_completed` rồi một `maintain`. Ô giữ mốc lớn nhất (4.4) cho cùng kết quả với ghi từng báo, vì `note_completed` lấy max |
 | Hẹn bảo trì khi cửa sổ đứng yên | Không thêm (Q6) | #195 Q-P16 (a): chỉ cho sổ pool | Khi pb1 có, thêm điều kiện "sổ texture còn byte chờ" vào hẹn đó |
-| `about_to_wait` (`platform/mod.rs:657`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
-| Ngân sách kho: `texture_budget` (`gpu/context.rs:767`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |
-| `reclaim_textures` (`gpu/context.rs:843`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:570` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. ADR mà f4 chờ (#206) đã merge, nên không giả định t3c tới trước: bên sau rebase |
+| `about_to_wait` (`platform/mod.rs:658`) | Lượt phát, `WaitUntil(bây giờ)` khi còn báo cáo | pb1, pc2 thêm hạn vào `min` | Mỗi bên thêm một vế; bên sau rebase |
+| Ngân sách kho: `texture_budget` (`gpu/context.rs:768`) | Không đổi công thức | #195 bước pb2 thay `targets.bytes()` bằng `accounted().total` (B2-3) | Độc lập. Sau pb2, bốn ca ngân sách phải chạy lại: byte chờ của pool làm trần kho nhỏ hơn |
+| `reclaim_textures` (`gpu/context.rs:844`) và mốc GPU rảnh | t3c đổi cách đánh số mốc | #193 mục 3.1 dựa vào `Ok(false)` khi không có byte chờ, vào `gpu_idle` ở `offscreen.rs:574` và `idle_count` | Giữ hai hành vi và ba chỗ gọi. Kho của f4 trên cửa sổ hôm nay không có mốc hoàn thành; khi t3c có trước, f4 đọc cùng ô tiến độ. ADR mà f4 chờ (#206) đã merge, nên không giả định t3c tới trước: bên sau rebase |
 | Một sổ chung texture và pool | Không làm | #195 để lại cho WP riêng sau pb2 | WP-T3 chỉ dùng sổ hiện có của kho |
 
 - **Giả định:** WP-T3 không cần mã nào của #195 hay #193. Sổ `ResourceLedger` mà kho dùng đã ở `main`.
@@ -810,12 +819,12 @@ của chủ dự án. Ủy quyền này không duyệt trước chữ ADR: PR s�
 |---|---|---|---|---|
 | **Q1** | ADR 0013 mục 9 đòi "G2 kết luận" trước khi merge đường cửa sổ. Bỏ cho WP-T3? | **Bỏ** | G2 chưa bắt đầu, cần người ngồi máy, và không có trong điều kiện Beta. Khung cửa sổ hôm nay cũng không lấy `lock_gpu`, nên khoá riêng lời gọi texture không bảo vệ được gì | SDK ghi: `OffscreenRenderer` ở luồng khác chạy cùng lúc với cửa sổ là chưa kiểm. G2 sau này phải bao cả `ResourceService`. Sửa ADR 0013 mục 9 |
 | **Q2** | Phân giải ngay sau `App::event`, không cần khung (4.2)? | **Có** | Kết quả error scope đã có khi lời gọi trả về (native). Giữ chữ cũ thì ứng dụng chờ `Ready` mới vẽ sẽ kẹt | SDK mô tả lượt phát. Sửa ADR 0013 QĐ-5 |
-| **Q3** | Hàm đọc sau mất device trả gì? | **`Err`**, loại `DeviceLost` | Khớp `TextureStore::info` đã merge (`gpu/textures.rs:601`), vốn trả `Err` khi mất device; loại lỗi theo quyết định `DeviceLost` bên dưới | `Failed(DeviceLost)` tới qua sự kiện và `flush_resources` (L1). Sửa ADR 0013 QĐ-9, K7 |
+| **Q3** | Hàm đọc sau mất device trả gì? | **`Err`**, loại `DeviceLost` | Khớp `TextureStore::info` đã merge (`gpu/textures.rs:617`), vốn trả `Err` khi mất device; loại lỗi theo quyết định `DeviceLost` bên dưới | `Failed(DeviceLost)` tới qua sự kiện và `flush_resources` (L1). Sửa ADR 0013 QĐ-9, K7 |
 | **Q4** | Gộp sự kiện? | **Gộp**: mỗi texture một sự kiện mỗi lượt, mang trạng thái lúc phát | V15 của ADR đã đòi hai `update` liên tiếp gộp một sự kiện | E1, E4. Sửa câu "mỗi lần chuyển" ở ADR 0013 QĐ-5 |
 | **Q5** | `Diagnostics::images_skipped` thuộc WP nào? | **WP-IMG**, bước i2 | Ở WP-T4 nó luôn bằng 0 vì chưa có `Primitive::Image` | Không ảnh hưởng WP-T3 |
-| **Q6** | Cửa sổ đứng yên tự thức để trả byte? | **Không** ở WP-T3 | Dùng hẹn bảo trì của #195 khi có | SDK ghi: byte về ở sự kiện hoặc khung kế tiếp |
+| **Q6** | Cửa sổ đứng yên tự thức để trả byte? | **Không** ở WP-T3 | Dùng hẹn bảo trì của #195 khi có | SDK ghi: sau lần huỷ cần ít nhất hai khung byte mới về; cửa sổ đứng yên giữ byte tới khi có thêm khung hoặc lần tạo thiếu chỗ (sửa ở t3f, 14.10) |
 | **Q7** | `gpu_layer_bytes`, `transient_peak_bytes` | **Hoãn sau Beta**, trái khuyến nghị của kế hoạch | Ở `changes/WP-T4.md` mục 7 | t4c không chờ t4b |
-| **Q8** | Lỗi đã ghi rồi mất device: báo lỗi nào? | **Giữ lỗi đã ghi** (L2) | Đúng mã đã merge: `result.and(Err(DeviceLost))` trong `resolve_all` (`gpu/textures.rs:645`) | Sửa ADR 0013 QĐ-9 để nêu thứ tự |
+| **Q8** | Lỗi đã ghi rồi mất device: báo lỗi nào? | **Giữ lỗi đã ghi** (L2) | Đúng mã đã merge: `result.and(Err(DeviceLost))` trong `resolve_all` (`gpu/textures.rs:661`) | Sửa ADR 0013 QĐ-9 để nêu thứ tự |
 | **DeviceLost** | Loại lỗi khi mất device | **Thêm `Error::DeviceLost(String)`**, dùng ở mọi chỗ báo mất device: khung cửa sổ, offscreen, texture (gồm bản blocking), khởi tạo | Hôm nay nhiều nơi tự ghép thông báo vào `Error::Device`, nên ứng dụng không phân biệt được mất device với lỗi khác; chỉ đổi ở cửa sổ thì vẫn mơ hồ. `Error::Device` giữ cho validation, tạo device thất bại, và `Context` không có bộ vẽ | PR riêng, sau PR ADR. Đổi hành vi ở bản alpha: mã bắt `Error::Device(_)` khi mất device phải sửa, nên phải có trong ghi chú phát hành. Sửa ADR 0013 (QĐ-9, K7) và ADR 0014 4.3 |
 
 Bảy diễn giải I-1..I-7 ở mục 5: đồng ý.
@@ -973,9 +982,78 @@ Test có tên trong bảng mục 7 kiểm đường cửa sổ của L1, L3; ph�
 | Lỗi gắn sổ sau `App::event` | `run` trả `Err`, như ở `draw_frame`; không có test vì không dựng được lỗi đó (cặp tên và bản thể luôn mới) |
 | P2 | `texture_service_overhead_timing` đã viết theo 8.1 (401 cặp ABBA, cùng một bộ vẽ) và chạy được. **Chưa đo**: cần máy rảnh |
 
+### 14.10 Quyết định ở t3f
+
+| Điểm | Quyết |
+|---|---|
+| Issue #266, `poll` ở đầu khung | Đúng, và lượt phát cũng sẽ mắc nếu dùng chung hàm rút. Tách: `drain_progress` chỉ đọc ô, `poll_progress` thêm `poll` và chỉ dùng ở `create`, `update` khi thiếu chỗ. Bảng 3.3 không đổi; định nghĩa "GPU xong" ở 4.4 nay gồm cả việc callback đã chạy |
+| `poll` còn lại trong `create`, `update` và các lần chờ | Giữ: không có nó thì ứng dụng không vẽ khung nào không lấy lại được byte. Mất device đúng lúc đó vẫn sập nếu ứng dụng đặt `panic = "abort"`, như #250 |
+| Byte khi cửa sổ đứng yên (Q6) | Sau lần huỷ cần ít nhất hai khung (callback của khung đầu chỉ chạy trong submit sau), nên cửa sổ đứng yên giữ byte tới khi có thêm khung hoặc lần tạo thiếu chỗ: hệ quả của việc bỏ `poll`. t3g ghi vào SDK |
+| Hàm lượt phát của cửa sổ | `texture_turn` ở `runtime/resources.rs`, không biết winit: test chạy trên kho không GPU. `about_to_wait` gọi nó sau `MemoryPressure` |
+| Khi nào cửa sổ thức lại ngay | Còn thao tác chưa phân giải hoặc báo cáo sinh sau mốc của lượt |
+| Headless không có việc texture | Không mở lượt, nên không rút tiến độ và không ghi nhận mất device ở đó. Khung và lời gọi tạo, cập nhật vẫn làm; `render` của offscreen tự chờ GPU |
+| Lượt phát và khung cùng mốc ở headless | Lượt phát trước khung mà chính callback đó xin. Ở cửa sổ thứ tự này do hệ điều hành quyết định, nên không phải hợp đồng |
+| T50 | Vòng lặp cửa sổ mô phỏng chạy trên kho không GPU, so với một chuỗi cố định; `headless_sends_the_conformance_texture_events` (GPU) so headless với cùng chuỗi |
+| Chỗ `about_to_wait` gọi lượt phát | Chưa có test: cần `ActiveEventLoop` thật. V10 phủ chỗ này |
+| P1 | `context_event_overhead_timing` nay gồm một lượt phát không có việc. **Chưa đo**: cần máy rảnh. P6 cũng cần đo lại vì phép đo nay gọi `poll_progress` |
+| Báo cáo đã xếp hàng rồi mới mất device | Vẫn phát (L1, mục 4.5), nên `Ready` có thể tới sau khung báo mất device. Rustdoc nói rõ điều này |
+| Vòng lặp modal của Windows (kéo, đổi cỡ, menu) | Lượt phát chờ tới khi thao tác kết thúc: winit không gọi `about_to_wait` ở đó. Rustdoc nói rõ điều này |
+| Review Opus bản chưa commit (bằng đọc mã) | 0 Critical, 0 Important, 4 Minor. Đã sửa ba: hai câu rustdoc ở trên, và test canh nay đếm cả chỗ gọi `textures.reclaim(`. Điểm thứ tư là hàng "Chỗ `about_to_wait` gọi lượt phát" |
+| Lệnh cửa sổ (thu nhỏ, phóng to) gọi trong `TextureStatus` trên Windows | Review nêu nghi ngờ `Resized` có thể chờ tới thông điệp kế tiếp, như với `MemoryPressure`. Chưa kiểm được: cần cửa sổ thật |
+
+### 14.11 Quyết định ở t3g
+
+| Điểm | Quyết |
+|---|---|
+| Issue #276, byte chờ không về trên bề mặt `PostMultiplied` | Tái hiện được bằng `refused_post_multiplied_frames_still_return_destroyed_bytes`: bề mặt lớn lên, khung bị từ chối, ứng dụng huỷ texture, mọi khung sau vẫn bị từ chối. Sửa bằng submit rỗng ở 4.4 |
+| Vì sao không trừ byte chờ khỏi phép kiểm trần, hay chờ GPU ở đó | Byte chờ vẫn là bộ nhớ GPU đang dùng, nên trừ đi là vượt trần thật. Chờ GPU trên đường cửa sổ bị cấm (W-7) |
+| Mục `pub` | Đúng tám phương thức của mục 2, chữ ký theo ADR 0013 mục 4.1. Không thêm mục nào khác |
+| `Context` không có bộ vẽ | `max_texture_dimension` trả `None`; bảy hàm kia trả `Error::Device`. T28 nay gọi qua phương thức công khai |
+| `GPU_TESTS` trong `ci.yml` | Đã thêm dòng `texture_context` (PM, 2026-12-23: sửa `.github` chỉ để đưa test của chính WP này vào job GPU). P1, P2, P6 chưa đo, dời sang t3h. |
+| P2 | `public_texture_call_overhead_timing` dùng chung thân với phép đo của t3e. **Chưa đo**: cần máy rảnh |
+| Ví dụ `texture_window` | Chỉ biên dịch. V10 cần người xem ở t3h |
+
 ## 15. Đã chạy
 
-### 15.0 t3e
+### 15.0b t3g
+
+Cổng đầy đủ (có `.rs`) ở commit `79c0a28`, chia phần chạy song song, mỗi phần `REMOTE_EXIT=0`; mỗi máy chỉ một tiến trình test GPU:
+
+| Phần | Kết quả |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` với `-D warnings` | đạt |
+| doctest | 69 và 19 qua |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --lib --bins --examples` | thư viện 1.472 qua, 0 hỏng, 22 bỏ qua (`#[ignore]`) |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --test "*"` | 36 binary, 321 qua, 0 hỏng |
+| `cargo check --target wasm32-unknown-unknown`, có và không `--tests`, `-D warnings` | đạt |
+| `check_plan.py` đầy đủ, `check_boundaries.py`, `generate_codemap.py --check`, `check_user_docs.py` | đạt |
+| Test của `tools/` (máy dev) | 306 trên 307 qua. Test `--help` của `tools/test_generate_codemap.py` hỏng vì console cp1252; đặt `PYTHONUTF8=1` thì tệp test đó qua cả 102 |
+
+Đỏ trước khi sửa: test của #276 dừng ở `refused forever` với 16.384 byte chờ; T52–T55 không biên dịch được vì thiếu phương thức.
+
+Chưa đo: P2 (cả hai phép so), P1 và P6 từ t3f. Chưa chạy ví dụ trên cửa sổ thật. Chưa chạy trên DX12.
+
+### 15.0 t3f
+
+Cổng đầy đủ (có `.rs`) ở commit mã `bb957e4`, các phần chạy song song, mỗi phần `REMOTE_EXIT=0`:
+
+| Phần | Kết quả |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` với `-D warnings` | đạt |
+| doctest | 60 và 19 qua |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --lib --bins --examples`, rồi `--test "*"` | 1.470 qua, 0 hỏng, 21 bỏ qua (`#[ignore]`) ở thư viện; 317 qua, 0 hỏng ở phần còn lại |
+| `check_boundaries.py`, `generate_codemap.py --check`, `check_user_docs.py`, `check_plan.py` đầy đủ, 307 test của `tools/` (máy dev) | đạt |
+| `cargo check --target wasm32-unknown-unknown`, có và không `--tests`, `-D warnings` | đạt, sau khi sửa ba lỗi chỉ có ở `--tests` |
+
+Commit `0398164` (chỉ bỏ `poll`) cũng đạt clippy, doc và 1.454 test `--lib` khi đứng một mình.
+
+Mười đột biến trên mã, tất cả biên dịch được và đều bị bắt (chạy ngay trước hai lần sửa cuối, vốn chỉ đổi `cfg` cho wasm): `poll` trở lại đầu khung, lượt không bao giờ hết,
+lượt quên việc mới, phát tiếp sau `exit`, headless phát cả báo cáo mới trong cùng lượt, chỉ coi báo cáo là việc, kịch bản nhận sự kiện của engine, lượt
+không phân giải, lượt không rút tiến độ, lượt lấy mất damage.
+
+Chưa đo: P1 và P6 (cần máy rảnh). Chưa chạy trên DX12 và cửa sổ thật.
+
+### 15.0a t3e
 
 Cổng đầy đủ (có `.rs`) ở commit mã `95b96e0`, sáu phần song song trên hai máy, mỗi phần `REMOTE_EXIT=0`: cùng các lệnh như 15.1. Test đơn vị,
 binary và ví dụ: 1.388 qua, 0 hỏng, 21 bỏ qua (`#[ignore]`); doctest 57 và 18 qua; test tích hợp 0 hỏng; `check_plan.py` đầy đủ đạt.

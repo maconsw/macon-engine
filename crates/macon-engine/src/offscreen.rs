@@ -10,6 +10,8 @@ use crate::error::Error;
 use crate::geometry::{Color, Size};
 #[cfg(test)]
 use crate::gpu::frame_fault;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use crate::gpu::{Fault, FaultPoint, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
 use crate::gpu::{Gpu, checked_target_size, lock_gpu, require_msaa};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
@@ -19,6 +21,8 @@ use crate::profile::{
     FrameAttemptOutcome, FrameProfiler, FrameStats, FrameWork, ProfileLevel, TextCounters,
 };
 use crate::resource::ResourceBudget;
+use crate::runtime::event::PlatformEvent;
+use crate::runtime::resources::TextureTurns;
 use crate::text::TextSystem;
 use crate::time::Instant;
 
@@ -614,6 +618,22 @@ impl OffscreenRenderer {
     /// `render`) là không giới hạn. Headless đặt công của cửa sổ qua đây; test bật nó cho offscreen.
     pub(crate) fn set_path_frame_budget(&mut self, budget: Option<u64>) {
         self.gpu.set_path_frame_budget(budget);
+    }
+
+    /// Mở một lượt phát sự kiện texture (xem [`TextureTurns::open_turn`]); headless gọi.
+    pub(crate) fn open_texture_turn(&mut self) -> u64 {
+        let _gpu = lock_gpu();
+        self.gpu.open_turn()
+    }
+
+    /// Sự kiện texture kế tiếp của lượt (xem [`TextureTurns::next_event`]).
+    pub(crate) fn next_texture_event(&mut self, until: u64) -> Option<PlatformEvent> {
+        self.gpu.next_event(until)
+    }
+
+    /// Cần một lượt phát sau mốc `after` không (xem [`TextureTurns::has_work`]).
+    pub(crate) fn has_texture_work(&self, after: u64) -> bool {
+        self.gpu.has_work(after)
     }
 
     /// Dùng công tessellation mỗi khung của cửa sổ (`FRAME_TESSELLATION_UNITS`) như bộ vẽ trên surface: headless gọi
