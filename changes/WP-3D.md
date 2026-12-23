@@ -17,6 +17,7 @@ Không có: API công khai, mã GPU, thay đổi ở `gpu/`. Ngoài test chưa a
 - Đường tính thứ hai: mỗi mẫu của ảnh so với vật gần nhất theo `pick`. `pick` không dùng raster. Mẫu mà tia ở bốn điểm cách nó 1/128 px không cho cùng
   kết quả thì bỏ qua (đỉnh snap về 1/256 px); số bỏ qua có trần trong test.
 - Đổi thứ tự ba khối đan nhau: ảnh và depth giống từng bit ở cả sáu thứ tự.
+- Hai tường trùng nhau tuyệt đối: vật đứng trước trong danh sách thắng ở mọi mẫu (ADR 0020 QĐ-3).
 
 Dung sai 1e-6 đơn vị cảnh của phép chiếu rồi chiếu ngược được ghi trước lần chạy đầu.
 

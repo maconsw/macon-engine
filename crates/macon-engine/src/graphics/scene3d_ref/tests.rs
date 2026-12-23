@@ -142,6 +142,29 @@ fn an_edge_through_a_pixel_covers_half_of_its_four_samples() {
 }
 
 #[test]
+fn coincident_walls_keep_the_first_in_the_list() {
+    // ADR 0020 QĐ-3: hai mặt trùng nhau tuyệt đối thì depth bằng nhau từng bit, vật đứng trước thắng.
+    let mesh = wall(2.0);
+    let camera = front(4.0, 1.0, 9.0);
+    for mode in Mode::ALL {
+        for (first, second) in [(RED, GREEN), (GREEN, RED)] {
+            let draw =
+                |objects: &[Object<'_>]| render(TARGET, mode, &camera, &FLAT, CLEAR, objects);
+            let both = draw(&[
+                object(&mesh, Mat4::IDENTITY, first),
+                object(&mesh, Mat4::IDENTITY, second),
+            ]);
+            assert_eq!(
+                both,
+                draw(&[object(&mesh, Mat4::IDENTITY, first)]),
+                "{mode:?}"
+            );
+            assert!(same(both.pixel(32, 24), opaque(first)), "{mode:?}");
+        }
+    }
+}
+
+#[test]
 fn crossing_walls_swap_at_their_intersection() {
     // Hai tường chéo nhau ở x = 0: nửa trái thấy tường này, nửa phải thấy tường kia, đường giao ở đúng giữa đích.
     let mesh = wall(3.0);
