@@ -206,7 +206,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Gradient tuyến tính, xuyên tâm | Hoạt động | Cho hình chữ nhật và path; chữ và viền chưa | `tests/offscreen/paint.rs`, `src/offscreen/paint_tests.rs`; SDK "Gradient"; `changes/WP-GRAD.md` |
 | Bóng ngoài, bóng trong | Hoạt động | Chỉ hình chữ nhật, giải tích trong shader | `src/offscreen/shadow_tests.rs`, `src/gpu/shadow/tests.rs`; SDK "Bóng"; `changes/WP-SHADOW.md` |
 | Path (tô, nét) | Hoạt động | `PathPrimitive::fill`/`stroke`, `push_path`; tessellate trên CPU, vẽ bằng `path.wgsl` | `tests/offscreen/path_random.rs`, `src/offscreen/path_tests.rs`; SDK "Path"; `changes/WP-PATH.md` |
-| Ảnh (`Primitive::Image`, WP-IMG) | Một phần | Vùng nguồn, `Linear`/`Nearest`, opacity; chỉ texture của `OffscreenRenderer`; damage theo texture và đường cửa sổ chưa có | `tests/image.rs` (golden 1x đến 2x); SDK mục 4; `changes/WP-IMG.md` |
+| Ảnh (`Primitive::Image`, WP-IMG) | Một phần | Vùng nguồn, `Linear`/`Nearest`, opacity; damage theo texture; cửa sổ, headless và offscreen; đường cửa sổ chưa kiểm tay | `tests/image.rs` (golden 1x đến 2x); ví dụ `image_window`; SDK mục 4; `changes/WP-IMG.md` |
 | Chữ | Hoạt động, một phần cho emoji | Glyph màu CBDT, sbix, COLR v0; COLR v1 và SVG không vẽ (đếm `glyphs_unsupported`) | `tests/text_layout.rs`, `tests/text_color.rs`; SDK mục 6 |
 | Clip | Một phần | `ClipShape::Rect` (scissor) và `RoundedRect` (scissor + mặt nạ trong shader); theo path chưa | `tests/clip.rs`, `src/offscreen/clip_tests.rs`; SDK mục 4; `changes/WP-CLIP.md` |
 | Viewport | Hoạt động | Viewport lồng bị bỏ và được đếm | `tests/viewport_text.rs`, `src/offscreen/scene_pool_tests.rs`; SDK mục 4 |

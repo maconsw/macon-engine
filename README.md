@@ -141,7 +141,7 @@ Run the headless example that CI runs (software adapter, compares each frame wit
 cargo run -p macon-engine --example runtime_headless -- --software --check
 ```
 
-Limits to know about: rectangles can be filled with linear or radial gradients (`RectPrimitive::with_paint`), and paths are drawn through the display list (`PathPrimitive::fill` or `PathPrimitive::stroke`, then `DisplayList::push_path`), but image decoding in the `graphics` module is CPU-side only for now and is not part of the display list, so decoded images cannot be drawn yet. See [`docs/SDK.md`](docs/SDK.md) for the full list.
+Limits to know about: rectangles can be filled with linear or radial gradients (`RectPrimitive::with_paint`), and paths are drawn through the display list (`PathPrimitive::fill` or `PathPrimitive::stroke`, then `DisplayList::push_path`), and images are drawn from application textures (`create_texture`, then `ImagePrimitive` and `DisplayList::push_image`; only PNG decoding is provided). See [`docs/SDK.md`](docs/SDK.md) for the full list.
 
 ## Documentation
 
