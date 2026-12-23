@@ -99,6 +99,8 @@ mod window_fault_tests;
 #[cfg(test)]
 mod window_msaa_tests;
 #[cfg(test)]
+mod window_recovery_tests;
+#[cfg(test)]
 mod window_texture_tests;
 
 pub(crate) use admit::Item as AdmitItem;

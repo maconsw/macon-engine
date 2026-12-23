@@ -200,6 +200,78 @@ pub struct ResourceStats {
     pub direct_no_budget_frames: u64,
 }
 
+impl ResourceStats {
+    /// Số liệu của bộ vẽ này nối tiếp bộ vẽ trước ở cùng cửa sổ: bộ đếm cộng thêm `earlier`, để ứng dụng lấy hiệu số không
+    /// bị âm khi GPU được tạo lại; số đang giữ là của riêng bộ vẽ này.
+    pub(crate) fn continuing(self, earlier: &Self) -> Self {
+        // Liệt kê đủ trường, không `..`: thêm trường mà quên quyết định nó cộng dồn hay không thì không biên dịch.
+        let Self {
+            glyph_cache_entries: _,
+            viewport_textures: _,
+            viewport_textures_created,
+            buffers_created,
+            diagnostics,
+            gpu_bytes_held: _,
+            scene_target_bytes: _,
+            scene_targets_created,
+            scene_seeds,
+            scene_copies,
+            direct_no_budget_frames,
+        } = *earlier;
+        Self {
+            viewport_textures_created: self.viewport_textures_created + viewport_textures_created,
+            buffers_created: self.buffers_created + buffers_created,
+            diagnostics: self.diagnostics.continuing(&diagnostics),
+            scene_targets_created: self.scene_targets_created + scene_targets_created,
+            scene_seeds: self.scene_seeds + scene_seeds,
+            scene_copies: self.scene_copies + scene_copies,
+            direct_no_budget_frames: self.direct_no_budget_frames + direct_no_budget_frames,
+            ..self
+        }
+    }
+}
+
+impl Diagnostics {
+    /// Như [`ResourceStats::continuing`]; mọi trường ở đây đều là bộ đếm.
+    fn continuing(self, earlier: &Self) -> Self {
+        let Self {
+            glyphs_dropped,
+            texts_skipped,
+            glyphs_unsupported,
+            viewports_skipped,
+            rects_dropped,
+            over_budget,
+            nested_too_deep,
+            effects_skipped,
+            effects_degraded,
+            paths_dropped,
+            paths_deferred,
+        } = *earlier;
+        Self {
+            glyphs_dropped: self.glyphs_dropped + glyphs_dropped,
+            texts_skipped: self.texts_skipped + texts_skipped,
+            glyphs_unsupported: self.glyphs_unsupported + glyphs_unsupported,
+            viewports_skipped: self.viewports_skipped + viewports_skipped,
+            rects_dropped: self.rects_dropped + rects_dropped,
+            over_budget: self.over_budget + over_budget,
+            nested_too_deep: self.nested_too_deep + nested_too_deep,
+            effects_skipped: self.effects_skipped + effects_skipped,
+            effects_degraded: self.effects_degraded + effects_degraded,
+            paths_dropped: self.paths_dropped + paths_dropped,
+            paths_deferred: self.paths_deferred + paths_deferred,
+        }
+    }
+}
+
+/// Phần của một bộ vẽ được chép sang bộ vẽ thay nó khi GPU mất. Mọi thứ khác dựng lại từ đầu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Handover {
+    /// Ngân sách ứng dụng đã đặt.
+    pub(crate) budget: ResourceBudget,
+    /// Số liệu lúc thả; chỉ các bộ đếm được dùng tiếp ([`ResourceStats::continuing`]).
+    pub(crate) counters: ResourceStats,
+}
+
 /// ƯỚC TÍNH byte của texture surface: `width × height × bytes_per_pixel × images`, với `images` =
 /// `desired_maximum_frame_latency + 1`. Driver/compositor có thể cấp khác; `None` nếu tràn `u64`.
 pub(crate) fn surface_bytes_estimate(
@@ -569,6 +641,47 @@ mod tests {
         assert_eq!((a.reserved_gpu, a.reserved_cpu), (0, 0));
         assert_eq!(a.budget.max_gpu_bytes, 10);
         assert_eq!(a.diagnostics.over_budget, 3);
+    }
+
+    /// Mọi trường mang giá trị khác nhau, để trường nào chép nhầm cũng lộ.
+    #[test]
+    fn counters_continue_and_held_amounts_do_not() {
+        let stats = |k: u64| ResourceStats {
+            glyph_cache_entries: k as usize,
+            viewport_textures: 2 * k as usize,
+            viewport_textures_created: 3 * k,
+            buffers_created: 4 * k,
+            diagnostics: Diagnostics {
+                glyphs_dropped: 5 * k,
+                texts_skipped: 6 * k,
+                glyphs_unsupported: 7 * k,
+                viewports_skipped: 8 * k,
+                rects_dropped: 9 * k,
+                over_budget: 10 * k,
+                nested_too_deep: 11 * k,
+                effects_skipped: 12 * k,
+                effects_degraded: 13 * k,
+                paths_dropped: 14 * k,
+                paths_deferred: 15 * k,
+            },
+            gpu_bytes_held: 16 * k,
+            scene_target_bytes: 17 * k,
+            scene_targets_created: 18 * k,
+            scene_seeds: 19 * k,
+            scene_copies: 20 * k,
+            direct_no_budget_frames: 21 * k,
+        };
+        let now = stats(1);
+        assert_eq!(
+            now.continuing(&stats(100)),
+            ResourceStats {
+                glyph_cache_entries: now.glyph_cache_entries,
+                viewport_textures: now.viewport_textures,
+                gpu_bytes_held: now.gpu_bytes_held,
+                scene_target_bytes: now.scene_target_bytes,
+                ..stats(101)
+            }
+        );
     }
 
     #[test]

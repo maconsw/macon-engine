@@ -107,7 +107,7 @@ fn call_arguments(rest: &str) -> Vec<String> {
 }
 
 /// Điểm nối `platform::run` → `Renderer::new` (Codex b7 vòng 1), kiểm bằng quét nguồn vì CI và home1 không mở được cửa
-/// sổ: phần mã không test của `platform/mod.rs` (bỏ comment) gọi `Renderer::new` đúng MỘT lần, đối số số mẫu (cuối)
+/// sổ: phần mã không test của `platform/mod.rs` (bỏ comment) gọi `Renderer::new` đúng MỘT lần, đối số số mẫu (thứ ba)
 /// là `self.config.msaa`, và `Runner` giữ nguyên `WindowConfig` mà `run` nhận (trường viết tắt `config,`). Không thay
 /// cho việc xem tay một cửa sổ thật (nợ #116).
 #[test]
@@ -131,8 +131,8 @@ fn platform_passes_the_window_msaa_to_the_renderer() {
     );
     assert_eq!(
         calls[0].len(),
-        3,
-        "{what}: `Renderer::new(cửa sổ, cỡ, msaa)`, được {:?}",
+        4,
+        "{what}: `Renderer::new(cửa sổ, cỡ, msaa, nhận card phần mềm)`, được {:?}",
         calls[0]
     );
     assert_eq!(

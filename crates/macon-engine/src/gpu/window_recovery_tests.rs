@@ -1,0 +1,212 @@
+//! Thay bộ vẽ của cửa sổ sau khi mất GPU: bộ vẽ mới vẽ đúng ảnh cũ, nhận phần chép sang, và không gì còn giữ device cũ.
+//!
+//! Không cần cửa sổ: bộ vẽ dựng bằng `window_gpu` như `Renderer::new`, khung vẽ lên texture đại diện cho bề mặt. Mất device là
+//! `device.destroy()` thật (`frame_fault::lose`): chỉ hỏng ở tầng wgpu, device D3D12/Vulkan bên dưới vẫn khoẻ.
+
+use std::sync::{Arc, Weak};
+
+use super::context::Gpu;
+use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
+use super::scope::with_frame_scopes;
+use super::surface::{settle_frame, window_gpu};
+use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
+use crate::display_list::{
+    DisplayList, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+};
+use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::msaa::Msaa;
+use crate::graphics::path::{FillRule, PathBuilder};
+use crate::memory::MemoryLedger;
+use crate::resource::{GpuHealth, ResourceBudget};
+use crate::text::{TextStyle, TextSystem};
+use crate::time::Instant;
+
+const LATIN: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+const SIZE: (u32, u32) = (64, 48);
+
+/// Bộ vẽ của một cửa sổ, chưa có bề mặt.
+struct Window {
+    gpu: Gpu,
+    health: Arc<GpuHealth>,
+}
+
+impl Window {
+    /// Bộ vẽ trên adapter phần mềm, gắn vào sổ của vòng lặp. `None` (in `SKIPPED`): máy không có adapter.
+    fn open(ledger: &MemoryLedger) -> Option<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: true,
+                ..Default::default()
+            }))
+        else {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "MACON_REQUIRE_GPU set but no software adapter"
+            );
+            println!("SKIPPED: no software adapter");
+            return None;
+        };
+        let health = Arc::new(GpuHealth::default());
+        let opaque = [wgpu::CompositeAlphaMode::Opaque];
+        let mut gpu = window_gpu(&adapter, &[FORMAT], &opaque, Msaa::Off, &health)
+            .expect("window renderer")
+            .gpu;
+        gpu.attach_memory(ledger)
+            .expect("bộ vẽ cũ phải đã rời sổ của vòng lặp");
+        Some(Self { gpu, health })
+    }
+
+    /// Vẽ một khung; `None` nếu device đã mất.
+    fn frame(&mut self, list: &DisplayList, text: &mut TextSystem) -> Option<Vec<u8>> {
+        let _damage = self.gpu.open_texture_attempt();
+        let device = self.gpu.core.device.clone();
+        let target = surface_stand_in(&device, SIZE);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let gpu = &mut self.gpu;
+        let ((), errors) = with_frame_scopes(&device, || {
+            gpu.draw(&view, Color::BLACK, list, Some(text), 1.0, SIZE);
+            gpu.submit_frame(&Instant::now);
+        });
+        let failed = errors.out_of_memory || errors.validation.is_some();
+        settle_frame(gpu, None, failed);
+        gpu.end_attempt();
+        if self.health.is_lost() {
+            return None;
+        }
+        assert!(!failed, "khung lỗi mà device còn sống");
+        Some(read_rgba(&device, &self.gpu.core.queue, &target))
+    }
+
+    /// Thả bộ vẽ; trả dấu vết của device cũ.
+    fn close(self) -> Weak<GpuHealth> {
+        Arc::downgrade(&self.health)
+    }
+}
+
+/// Chữ, viewport, hình bo góc và path: atlas, pool, buffer và lưới đều được dùng.
+fn scene() -> DisplayList {
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(2.0, 2.0), Size::new(6.0, 6.0)),
+        Color::rgb(1.0, 0.0, 0.0),
+    ));
+    let mut list = DisplayList::new();
+    list.push_viewport(ViewportPrimitive::new(
+        Rect::new(Point::new(30.0, 20.0), Size::new(30.0, 24.0)),
+        Color::rgb(0.0, 0.0, 1.0),
+        content,
+    ));
+    list.push_rect(
+        RectPrimitive::new(
+            Rect::new(Point::new(3.3, 24.6), Size::new(20.0, 18.0)),
+            Color::new(0.0, 1.0, 0.0, 0.5),
+        )
+        .rounded(5.0),
+    );
+    list.push_text(TextPrimitive::new(
+        Point::new(4.0, 2.0),
+        "Phở",
+        Color::WHITE,
+        TextStyle::new(16.0),
+    ));
+    let mut path = PathBuilder::new();
+    path.move_to(Point::new(44.0, 2.0));
+    path.line_to(Point::new(60.0, 4.0));
+    path.line_to(Point::new(48.0, 16.0));
+    path.close();
+    list.push_path(PathPrimitive::fill(
+        path.finish().expect("path"),
+        FillRule::NonZero,
+        Color::rgb(1.0, 1.0, 0.0),
+    ));
+    list
+}
+
+fn text_system() -> TextSystem {
+    TextSystem::with_font_data(LATIN.to_vec()).expect("font")
+}
+
+/// Mất rồi thay bộ vẽ nhiều lần: ảnh giống từng byte, ngân sách giữ nguyên, bộ đếm không giảm, và byte đang giữ (của bộ vẽ
+/// lẫn của sổ) không tăng dần.
+#[test]
+fn a_replacement_renderer_continues_where_the_lost_one_stopped() {
+    const ROUNDS: usize = 50;
+    let _gpu = super::test_gpu();
+    let ledger = MemoryLedger::new();
+    let Some(mut window) = Window::open(&ledger) else {
+        return;
+    };
+    let budget = ResourceBudget::default().with_max_gpu_bytes(123 << 20);
+    window.gpu.acct.budget = budget;
+    let (list, mut text) = (scene(), text_system());
+    let want = window.frame(&list, &mut text).expect("khung đầu");
+    let first = window.gpu.stats();
+    let ledger_first = ledger.memory_stats();
+    assert!(first.buffers_created > 0 && first.viewport_textures_created > 0);
+
+    for round in 1..=ROUNDS {
+        lose(&window.gpu.core.device, &window.health);
+        assert_eq!(window.frame(&list, &mut text), None, "lần {round}");
+        let handover = window.gpu.handover();
+        let old = window.close();
+        assert!(old.upgrade().is_none(), "lần {round}: còn ai giữ device cũ");
+
+        window = Window::open(&ledger).expect("vừa có adapter");
+        window.gpu.take_over(&handover);
+        assert_eq!(window.gpu.acct.budget, budget, "lần {round}");
+        let image = window.frame(&list, &mut text).expect("khung sau phục hồi");
+        assert!(image == want, "lần {round}: ảnh khác");
+        let now = window.gpu.stats();
+        let before = handover.counters;
+        assert!(
+            now.buffers_created > before.buffers_created
+                && now.viewport_textures_created > before.viewport_textures_created,
+            "lần {round}: {now:?} sau {before:?}"
+        );
+        assert_eq!(now.gpu_bytes_held, first.gpu_bytes_held, "lần {round}");
+        assert_eq!(
+            ledger.memory_stats().kinds,
+            ledger_first.kinds,
+            "lần {round}"
+        );
+    }
+}
+
+/// Mất device ở từng chặng của khung: thả bộ vẽ thì device cũ đi theo. `on_uncaptured_error` giữ `GpuHealth` và nằm trong
+/// device của wgpu, nên `Weak` chết nghĩa là device đã bị huỷ. D3D12 đòi điều đó mới cho tạo device mới trên cùng card.
+#[test]
+fn nothing_keeps_a_device_lost_in_the_middle_of_a_frame() {
+    let _gpu = super::test_gpu();
+    let (list, mut text) = (scene(), text_system());
+    for stage in [
+        Stage::Viewport,
+        Stage::Instances,
+        Stage::Path,
+        Stage::Mapping,
+        Stage::Submit,
+    ] {
+        let Some(mut window) = Window::open(&MemoryLedger::new()) else {
+            return;
+        };
+        arm(stage, FrameFault::Lost, Arc::clone(&window.health));
+        assert_eq!(window.frame(&list, &mut text), None, "{stage:?}");
+        assert!(!disarm(), "{stage:?}: khung không tới điểm tiêm");
+        assert!(window.close().upgrade().is_none(), "{stage:?}");
+    }
+}
+
+/// Đối chứng của hai test trên: một bản sao `wgpu::Device` còn sống thì dấu vết còn sống.
+#[test]
+fn a_device_kept_by_someone_is_noticed() {
+    let _gpu = super::test_gpu();
+    let Some(window) = Window::open(&MemoryLedger::new()) else {
+        return;
+    };
+    let kept = window.gpu.core.device.clone();
+    lose(&kept, &window.health);
+    let old = window.close();
+    assert!(old.upgrade().is_some(), "`Weak` không phát hiện rò");
+    drop(kept);
+    assert!(old.upgrade().is_none());
+}

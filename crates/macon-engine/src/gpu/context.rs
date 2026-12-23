@@ -13,7 +13,9 @@ use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{ResourceDamage, StatusChange, TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
-use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
+use crate::resource::{
+    Accounting, Demand, Diagnostics, GpuHealth, Handover, ResourceBudget, ResourceStats,
+};
 use crate::time::Instant;
 
 use super::admit::{Admit, Item};
@@ -78,6 +80,8 @@ pub(crate) struct Gpu {
     /// `OffscreenRenderer` tạo nó. Cửa sổ luôn `None`: đường cửa sổ không bao giờ chặn chờ GPU (QĐ-15).
     pub(crate) timer: Option<super::timer::GpuTimer>,
     pub(crate) acct: Accounting,
+    /// Số liệu của các bộ vẽ mà bộ vẽ này thay (`take_over`); `stats` nối tiếp chúng. Mặc định khi không thay ai.
+    earlier: ResourceStats,
     /// Vòng timestamp không chặn của profiler; tạo lười ở lần thử đầu có `GpuTimings`.
     frame_timer: Option<FrameTimer>,
     /// Thời gian theo nhóm pass của mẫu GPU mới nhất mà vòng profiler thu (`attempt_id` của mẫu, nhóm); WP-RT1
@@ -210,6 +214,7 @@ impl Gpu {
             textures,
             timer: None,
             acct: Accounting::default(),
+            earlier: ResourceStats::default(),
             frame_timer: None,
             gpu_groups: None,
             attempt_level: ProfileLevel::default(),
@@ -1120,6 +1125,20 @@ impl Gpu {
         };
     }
 
+    /// Phần được chép sang bộ vẽ thay bộ vẽ này.
+    pub(crate) fn handover(&self) -> Handover {
+        Handover {
+            budget: self.acct.budget,
+            counters: self.stats(),
+        }
+    }
+
+    /// Bộ vẽ này thay một bộ vẽ đã mất GPU: nhận phần chép sang, trước khung đầu tiên.
+    pub(crate) fn take_over(&mut self, handover: &Handover) {
+        self.acct.budget = handover.budget;
+        self.earlier = handover.counters;
+    }
+
     pub(crate) fn stats(&self) -> ResourceStats {
         let counters = self.retained.counters();
         ResourceStats {
@@ -1143,6 +1162,7 @@ impl Gpu {
             scene_copies: counters.copies,
             direct_no_budget_frames: counters.direct_no_budget,
         }
+        .continuing(&self.earlier)
     }
 }
 

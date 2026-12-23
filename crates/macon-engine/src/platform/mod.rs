@@ -338,8 +338,12 @@ impl<A: App> Runner<A> {
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
         let size = self.frame.physical_size(&*window);
-        let mut renderer =
-            Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
+        let mut renderer = Renderer::new(
+            window.clone(),
+            (size.width, size.height),
+            self.config.msaa,
+            true,
+        )?;
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;

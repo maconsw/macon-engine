@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::msaa::Msaa;
 use crate::profile::{FrameAttemptOutcome, FrameWork, ProfileLevel};
-use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_estimate};
+use crate::resource::{GpuHealth, Handover, ResourceBudget, ResourceStats, surface_bytes_estimate};
 use crate::text::TextSystem;
 use crate::time::Instant;
 
@@ -53,17 +53,22 @@ pub(crate) struct Renderer {
     health: Arc<GpuHealth>,
     /// Chỉ bề mặt `PostMultiplied`: khung vẽ vào đích trung gian rồi pass cuối chia alpha lên bề mặt.
     post: Option<PostMultipliedOutput>,
+    /// Tên adapter, để ghi nhật ký phục hồi.
+    adapter: String,
+    /// Adapter là bộ vẽ phần mềm.
+    software: bool,
     gpu: Gpu,
 }
 
 impl Renderer {
     /// `window` là đích của bề mặt (cửa sổ do `platform` sở hữu); `size` là kích thước vật lý hiện tại của nó; `msaa`
     /// là số mẫu của mọi khung (`WindowConfig::msaa`). `Error::Unsupported` nếu `msaa` là `Msaa::X4` mà adapter không vẽ
-    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`).
+    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`). `accept_software`: xem `check_adapter`.
     pub(crate) fn new(
         window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
         size: (u32, u32),
         msaa: Msaa,
+        accept_software: bool,
     ) -> Result<Self, Error> {
         // Xin adapter/device bằng `block_on` không chạy được trên web (ADR 0018, E-W1): báo lỗi thay vì panic.
         if cfg!(target_arch = "wasm32") {
@@ -82,6 +87,12 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
+        let adapter_info = adapter.get_info();
+        check_adapter(
+            adapter_info.device_type,
+            &adapter_info.name,
+            accept_software,
+        )?;
         let health = Arc::new(GpuHealth::default());
         let caps = surface.get_capabilities(&adapter);
         let WindowGpu {
@@ -114,6 +125,8 @@ impl Renderer {
             loss: LossReport::default(),
             health,
             post,
+            software: adapter_info.device_type == wgpu::DeviceType::Cpu,
+            adapter: adapter_info.name,
             gpu,
         };
         renderer.resize(size.0, size.1);
@@ -165,6 +178,31 @@ impl Renderer {
     /// Đặt ngân sách cho các khung sau.
     pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
+    }
+
+    /// Phần được chép sang bộ vẽ thay bộ vẽ này.
+    pub(crate) fn handover(&self) -> Handover {
+        self.gpu.handover()
+    }
+
+    /// Bộ vẽ này thay một bộ vẽ đã mất GPU: nhận phần chép sang, trước khung đầu tiên.
+    pub(crate) fn take_over(&mut self, handover: &Handover) {
+        self.gpu.take_over(handover);
+    }
+
+    /// Đang vẽ bằng bộ vẽ phần mềm.
+    pub(crate) fn is_software(&self) -> bool {
+        self.software
+    }
+
+    /// Tên adapter đang dùng.
+    pub(crate) fn adapter_name(&self) -> &str {
+        &self.adapter
+    }
+
+    /// Lý do mất device, nếu đã mất.
+    pub(crate) fn lost_reason(&self) -> Option<String> {
+        self.health.lost_message()
     }
 
     /// Bộ vẽ cho các lời gọi texture của `Context`.
@@ -438,6 +476,17 @@ pub(super) struct WindowGpu {
     pub(super) alpha_mode: wgpu::CompositeAlphaMode,
     /// Chỉ bề mặt `PostMultiplied` (`needs_unpremultiply`).
     pub(super) post: Option<PostMultipliedOutput>,
+}
+
+/// Có dùng adapter loại `device` không. Lúc tạo lại GPU, card thật có thể tạm vắng mặt mà không báo lỗi (wgpu bỏ qua card tạo
+/// lỗi khi liệt kê), khi đó chỉ còn bộ vẽ phần mềm: chưa nhận nó (`accept_software` là `false`) để lần thử sau gặp lại card.
+fn check_adapter(device: wgpu::DeviceType, name: &str, accept_software: bool) -> Result<(), Error> {
+    if device == wgpu::DeviceType::Cpu && !accept_software {
+        return Err(Error::NoAdapter(format!(
+            "only the software adapter {name} is available"
+        )));
+    }
+    Ok(())
 }
 
 /// Định dạng của bề mặt có `formats` (capabilities): định dạng sRGB đầu tiên, không có thì định dạng đầu tiên.
@@ -868,6 +917,20 @@ fn needs_configure(configured: Option<(u32, u32)>, target: (u32, u32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_software_adapter_is_taken_only_when_accepted() {
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        for device in [Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu] {
+            assert_eq!(check_adapter(device, "card", true), Ok(()), "{device:?}");
+            let refused = check_adapter(device, "card", false);
+            assert_eq!(
+                matches!(refused, Err(Error::NoAdapter(_))),
+                device == Cpu,
+                "{device:?}: {refused:?}"
+            );
+        }
+    }
 
     #[test]
     fn surface_lifecycle_minimize_restore_resize() {
