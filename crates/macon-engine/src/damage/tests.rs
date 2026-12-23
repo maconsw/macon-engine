@@ -411,3 +411,59 @@ fn ignoring_a_full_condition_is_visible() {
         assert_eq!(d.full, None, "{reason:?} bị bỏ thì không còn toàn khung");
     }
 }
+
+/// WP-IMG D4, P4 (I24): 100.000 ảnh, 1.000 texture xen kẽ; một texture đổi thì `finish` chỉ đọc đúng 100 mục của nó, và damage
+/// là đúng 100 hộp đó. Đánh dấu lặp lại hay đánh dấu texture không hiện không thêm việc.
+#[test]
+fn texture_change_lookup_visits_only_its_quads() {
+    const IMAGES: usize = 100_000;
+    const TEXTURES: usize = 1_000;
+    let area = |i: usize| {
+        let (x, y) = ((i % 400) as i64 * 4, (i / 400) as i64 * 4);
+        bx(x, y, x + 2, y + 2)
+    };
+    let mut t = DamageTracker::default();
+    let mut frame = |changed: &[u32]| {
+        for &texture in changed {
+            t.texture_changed(TextureHandle::fake(texture));
+        }
+        super::images::ENTRIES_READ.with(|n| n.set(0));
+        t.begin(env((1600, 1000)));
+        for i in 0..IMAGES {
+            t.image(TextureHandle::fake((i % TEXTURES) as u32), area(i));
+        }
+        let damage = t.finish(&DisplayList::new(), FrameEvents::default());
+        (
+            damage,
+            super::images::ENTRIES_READ.with(std::cell::Cell::get),
+        )
+    };
+    assert_eq!(frame(&[]).0.full, Some(FullReason::First));
+    let (damage, read) = frame(&[7, 7, 7, TEXTURES as u32 + 1]);
+    assert_eq!((damage.full, damage.resource_rects, read), (None, 100, 100));
+    let mut want: Vec<PixelBox> = (0..IMAGES).skip(7).step_by(TEXTURES).map(area).collect();
+    want.sort_unstable();
+    assert_eq!(damage.raw, want);
+    // Dấu đã dùng thì hết.
+    let (damage, read) = frame(&[]);
+    assert_eq!((damage.px, damage.resource_rects, read), (0, 0, 0));
+}
+
+/// Ảnh liền nhau cùng texture và cùng hộp (nhiều ảnh trong một viewport) là một vùng; hai texture chung một hộp cũng là một.
+#[test]
+fn images_sharing_one_area_count_once() {
+    let mut t = DamageTracker::default();
+    let block = bx(4, 4, 20, 20);
+    let frame = |t: &mut DamageTracker| {
+        t.begin(env((32, 32)));
+        for texture in [0, 0, 1, 0, 1] {
+            t.image(TextureHandle::fake(texture), block);
+        }
+        t.finish(&DisplayList::new(), FrameEvents::default())
+    };
+    frame(&mut t);
+    t.texture_changed(TextureHandle::fake(0));
+    t.texture_changed(TextureHandle::fake(1));
+    let damage = frame(&mut t);
+    assert_eq!((damage.raw, damage.resource_rects), (vec![block], 1));
+}
