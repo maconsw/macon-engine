@@ -1,7 +1,7 @@
 //! Test CPU của WP-LAYER b3 (6.4 CPU, 3.5, 3.6, 2.3): cây target hậu tố của kế hoạch khung so với một mô hình độc lập,
 //! lượt biên so với mực của từng lá, và số đo lượt biên trên S20.
 //!
-//! - `plan_tree_matches_model`: 10.000 cây lớp ngẫu nhiên (độ sâu lớp ≤ 8, ≤ 24 lớp, xen `Clip`, `Segment`,
+//! - `plan_tree_matches_model`: 10.000 cây lớp ngẫu nhiên (độ sâu lớp ≤ 8, ≤ 24 lớp, xen `Clip` chữ nhật và bo góc, `Segment`,
 //!   `Viewport`, opacity gồm 0 và 1, hình gồm rect lưới, lệch lưới và bo góc). **Bộ dựng** đi list bằng các hàm của
 //!   engine (`content_bounds`, `layer_shape_box`, `decide`, `FramePlan::tree`, `FramePlan::validate`) như bộ vẽ b4 sẽ
 //!   làm; **mô hình** viết riêng, không gọi `FramePlan`, `Lifetimes`, `content_bounds` hay `decide`, tính trực tiếp
@@ -19,8 +19,8 @@
 use crate::damage::PixelBox;
 use crate::display_list::layer::{CacheHint, LayerPrimitive, LayerShape};
 use crate::display_list::{
-    ClipGroup, ClipShape, DisplayList, PathPrimitive, Primitive, RectPrimitive, SegmentKey,
-    SegmentPrimitive, TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, DisplayList, MAX_ROUNDED_CLIP_DEPTH, PathPrimitive, Primitive,
+    RectPrimitive, SegmentKey, SegmentPrimitive, TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::effect::BoxShadow;
@@ -28,6 +28,7 @@ use crate::graphics::path::{FillRule, PathBuilder, PathStyle, StrokeStyle, offse
 use crate::text::{Span, TextStyle, TextSystem};
 
 use super::clip::PixelRect;
+use super::clip::rounded::clip_px;
 use super::layer_bounds::{content_bounds, layer_shape_box};
 use super::layer_decide::{Ink, LayerFacts, OpacityClass, Step, decide};
 use super::plan::{FramePlan, LayerIndex, NodeKind, PassGroup, PlanEnv, PlanPath, TreeNode};
@@ -115,6 +116,10 @@ struct Gen<'r> {
     rich: bool,
     /// Có sinh mực tràn và cờ từ chối (cây kế hoạch).
     faults: bool,
+    /// Số clip bo góc đang bao chỗ sinh (trần `MAX_ROUNDED_CLIP_DEPTH`).
+    rounded_above: usize,
+    /// Số clip bo góc đã sinh.
+    rounded: u32,
 }
 
 impl Gen<'_> {
@@ -127,8 +132,18 @@ impl Gen<'_> {
             match pick {
                 4 if nest => {
                     let r = self.random_rect(-8, 88, 4, 64);
+                    let round = self.rounded_above < MAX_ROUNDED_CLIP_DEPTH && self.rng.chance(50);
+                    let shape = if round {
+                        // Bán kính 0 và gốc, cỡ bội 0,25 dp: gồm cả hình lệch lưới.
+                        ClipShape::rounded_rect(r, self.rng.quarter(0, 16))
+                    } else {
+                        ClipShape::Rect(r)
+                    };
+                    self.rounded_above += usize::from(round);
+                    self.rounded += u32::from(round);
                     let content = self.list(depth + 1, layer_depth);
-                    list.push_clip(ClipGroup::new(ClipShape::Rect(r), content).expect("clip"));
+                    self.rounded_above -= usize::from(round);
+                    list.push_clip(ClipGroup::new(shape, content).expect("clip"));
                 }
                 5 if nest => {
                     let content = self.list(depth + 1, layer_depth);
@@ -385,12 +400,14 @@ impl Driver {
                     build.ink = union(build.ink, quad.and_then(|q| q.intersect(clip)));
                 }
                 Primitive::Clip(group) => {
-                    let ClipShape::Rect(r) = group.shape() else {
-                        panic!("mô hình lớp chưa có clip bo góc")
+                    // Như `content_bounds`: clip bo góc cắt theo hộp ngoài.
+                    let scissor = match group.shape() {
+                        ClipShape::Rect(r) => PixelRect::from_clip(r, self.scale),
+                        ClipShape::RoundedRect { rect, radius } => {
+                            clip_px(rect, *radius, self.scale).outer_box()
+                        }
                     };
-                    if let Some(inner) =
-                        clip.intersect(PixelRect::from_clip(r, self.scale).pixel_box())
-                    {
+                    if let Some(inner) = clip.intersect(scissor.pixel_box()) {
                         self.walk(group.content(), inner, target, in_viewport, build);
                     }
                 }
@@ -629,6 +646,27 @@ fn m_placed(r: &Rect, s: f32) -> B {
     )
 }
 
+/// Scissor của một clip: chữ nhật như [`m_placed`]; bo góc là hộp ngoài `floor` gốc, `ceil` cạnh xa (mép = tích `f32`,
+/// cộng ở `f64`), không phụ thuộc bán kính.
+fn m_clip(shape: &ClipShape, s: f32) -> B {
+    match shape {
+        ClipShape::Rect(r) => m_placed(r, s),
+        ClipShape::RoundedRect { rect, .. } => {
+            let (x, y) = (f64::from(rect.origin.x * s), f64::from(rect.origin.y * s));
+            let (w, h) = (
+                f64::from(rect.size.width * s),
+                f64::from(rect.size.height * s),
+            );
+            (
+                x.floor() as i64,
+                y.floor() as i64,
+                (x + w).ceil() as i64,
+                (y + h).ceil() as i64,
+            )
+        }
+    }
+}
+
 /// Hộp phủ của hình: mép `x · s`, `x · s + w · s` (tích `f32`), `floor`/`ceil`.
 fn m_rect(r: &RectPrimitive, s: f32) -> Option<B> {
     let (x, y) = (r.rect.origin.x * s, r.rect.origin.y * s);
@@ -684,13 +722,8 @@ fn m_bounds(list: &DisplayList, s: f32, clip: B) -> Option<B> {
                     None
                 }
             }
-            Primitive::Clip(g) => {
-                let ClipShape::Rect(r) = g.shape() else {
-                    panic!("mô hình lớp chưa có clip bo góc")
-                };
-                m_inter(Some(clip), Some(m_placed(r, s)))
-                    .and_then(|inner| m_bounds(g.content(), s, inner))
-            }
+            Primitive::Clip(g) => m_inter(Some(clip), Some(m_clip(g.shape(), s)))
+                .and_then(|inner| m_bounds(g.content(), s, inner)),
             Primitive::Segment(seg) => m_bounds(seg.content(), s, clip),
             Primitive::Layer(l) if l.opacity() > 0.0 => {
                 let (_, shape) = m_shape(l, s);
@@ -748,10 +781,7 @@ impl Model {
                     b.ink = m_hull(b.ink, m_inter(Some(q), Some(clip)));
                 }
                 Primitive::Clip(g) => {
-                    let ClipShape::Rect(r) = g.shape() else {
-                        panic!("mô hình lớp chưa có clip bo góc")
-                    };
-                    if let Some(inner) = m_inter(Some(clip), Some(m_placed(r, self.s))) {
+                    if let Some(inner) = m_inter(Some(clip), Some(m_clip(g.shape(), self.s))) {
                         self.walk(g.content(), inner, d, in_vp, b);
                     }
                 }
@@ -879,6 +909,7 @@ fn plan_tree_matches_model() {
     let mut rng = Rng(20_261_220_003);
     let mut total = Counts::default();
     let (mut max_targets, mut max_layers, mut deepest_peak) = (0, 0, 0);
+    let mut rounded = 0;
     for n in 0..TREES {
         let scale = SCALES[rng.below(4) as usize];
         let list = {
@@ -887,8 +918,12 @@ fn plan_tree_matches_model() {
                 layers_left: 24,
                 rich: false,
                 faults: true,
+                rounded_above: 0,
+                rounded: 0,
             };
-            generator.list(0, 0)
+            let list = generator.list(0, 0);
+            rounded += generator.rounded;
+            list
         };
         assert!(list.layer_depth() <= 8 && list.layer_count() <= 24);
         let got = drive(&list, scale);
@@ -932,6 +967,7 @@ fn plan_tree_matches_model() {
         ("fallback", total.fallback),
         ("rebuilds", total.rebuilds),
         ("viewports", total.viewports),
+        ("clip bo góc", rounded),
     ] {
         assert!(count > 100, "{what} gặp quá ít: {count}");
     }
@@ -1195,10 +1231,7 @@ impl InkOracle {
                     }
                 }
                 Primitive::Clip(g) => {
-                    let ClipShape::Rect(r) = g.shape() else {
-                        panic!("mô hình lớp chưa có clip bo góc")
-                    };
-                    if let Some(inner) = m_inter(Some(clip), Some(m_placed(r, s))) {
+                    if let Some(inner) = m_inter(Some(clip), Some(m_clip(g.shape(), s))) {
                         self.walk(g.content(), s, inner, system);
                     }
                 }
@@ -1227,15 +1260,19 @@ fn content_bounds_contains_ink() {
     let mut system = test_text_system();
     let mut rng = Rng(20_261_220_005);
     let (mut leaves, mut texts, mut exact_cases) = (0usize, 0usize, 0usize);
+    let mut rounded = 0;
     for n in 0..CASES {
         let s = SCALES[rng.below(4) as usize];
-        let list = Gen {
+        let mut generator = Gen {
             rng: &mut rng,
             layers_left: 8,
             rich: true,
             faults: false,
-        }
-        .list(0, 0);
+            rounded_above: 0,
+            rounded: 0,
+        };
+        let list = generator.list(0, 0);
+        rounded += generator.rounded;
         // Clip tổ tiên: cả đích, hoặc một hộp ngẫu nhiên (có thể lệch khỏi đích).
         let d = (0, 0, m_len(CANVAS.0, s), m_len(CANVAS.1, s));
         let k = if rng.chance(50) {
@@ -1290,7 +1327,7 @@ fn content_bounds_contains_ink() {
     println!(
         "MEASURED content_bounds_contains_ink cases={CASES} ink_boxes={leaves} glyph_boxes={texts} exact_cases={exact_cases}"
     );
-    assert!(texts > 1_000 && exact_cases > 100);
+    assert!(texts > 1_000 && exact_cases > 100 && rounded > 100);
 }
 
 /// Bố cục S20 (7.2, A.2): 20 lớp 400 × 300 dp ở 1,5x, gốc `(220·i, 140·j)` dp; mỗi lớp `o = 0,9`, 30 hình (nền phủ

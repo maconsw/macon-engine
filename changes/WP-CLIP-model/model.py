@@ -15,7 +15,6 @@ import random
 import re
 import struct
 import sys
-from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -657,7 +656,7 @@ def report():
 # --- Đối chiếu tài liệu ---------------------------------------------------------------------------------------
 
 BLOCK = re.compile(r"(<!-- gen:model -->\n```text\n)(.*?)(\n```\n<!-- /gen -->)", re.S)
-ANCHOR = re.compile(r"`([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)`\s*\(`([\w/]+\.(?:rs|wgsl)):(\d+)`\)")
+ANCHOR = re.compile(r"`([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)`\s*\(`([\w/]+\.(?:rs|wgsl))`\)")
 CODE_REF = re.compile(r"[\w/]+\.(?:rs|wgsl):\d+")
 DOC_REF = re.compile(r"[\w/.-]+\.md:\d+")
 EXPECTED_ANCHORS = (
@@ -712,36 +711,36 @@ def owner_of(header):
     return re.match(r"\s*(\w*)", found.group(2)).group(1)
 
 
-def declares(lines, number, name):
-    """Dòng `number` khai báo đúng tên (định danh trọn vẹn, ngoài comment và chuỗi); với `Kiểu::tên` thì khối trong cùng
+def declares(lines, name):
+    """Có dòng khai báo đúng tên (định danh trọn vẹn, ngoài comment và chuỗi); với `Kiểu::tên` thì khối trong cùng
     bao dòng đó phải là `impl Kiểu`, `impl Trait for Kiểu` hoặc `struct Kiểu`."""
-    if not 1 <= number <= len(lines):
-        return False
     owner, _, item = name.rpartition("::")
     masked = rust_scan.mask("\n".join(lines)).split("\n")
-    code = masked[number - 1]
     keyword = rf"\b(?:fn|struct|enum|type|const|static|trait|mod)\s+{re.escape(item)}\b"
     field = rf"^\s*(?:pub(?:\([^)]*\))?\s+)?{re.escape(item)}\s*:(?!:)"
-    found = re.search(keyword, code) or re.search(field, code)
-    if not found:
-        return False
-    if not owner:
-        return True
-    before = "\n".join([*masked[: number - 1], code[: found.start()]])
-    return owner_of(enclosing_header(before)) == owner
+    for number, code in enumerate(masked):
+        found = re.search(keyword, code) or re.search(field, code)
+        if not found:
+            continue
+        if not owner:
+            return True
+        before = "\n".join([*masked[:number], code[: found.start()]])
+        if owner_of(enclosing_header(before)) == owner:
+            return True
+    return False
 
 
 def check_anchors(text):
-    """Kiểm VỊ TRÍ khai báo trong văn bản mã. Không xác minh chữ ký, kiểu hay hành vi của API."""
+    """Kiểm khai báo CÒN trong tệp được nêu, không ghim số dòng. Không xác minh chữ ký, kiểu hay hành vi của API."""
+    pinned = sorted(set(CODE_REF.findall(text)))
+    need(not pinned, f"neo mã ghim số dòng, dùng `tên` (`tệp`): {pinned}")
     found = ANCHOR.findall(text)
-    unread = Counter(CODE_REF.findall(text)) - Counter(f"{path}:{line}" for _, path, line in found)
-    need(not unread, f"neo mã không ở dạng `tên` (`tệp:dòng`): {sorted(unread)}")
-    names = sorted({name for name, _, _ in found})
+    names = sorted({name for name, _ in found})
     need(names == sorted(EXPECTED_ANCHORS), f"danh sách neo khác dự kiến: {names}")
-    for name, path, line in found:
+    for name, path in found:
         source = SRC / path
-        ok = source.is_file() and declares(source.read_text(encoding="utf-8").splitlines(), int(line), name)
-        need(ok, f"neo lệch: {name} {path}:{line}")
+        ok = source.is_file() and declares(source.read_text(encoding="utf-8").splitlines(), name)
+        need(ok, f"neo lệch: {name} {path}")
     return len(found), sorted(set(DOC_REF.findall(text)))
 
 

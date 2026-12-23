@@ -16,12 +16,12 @@ Các khối giữa `<!-- gen:… -->` do `changes/WP-IMG-model/check_plan.py --w
 
 | # | Hiện trạng | Bằng chứng | Bước |
 |---|---|---|---|
-| H-1 | Kho texture cố ý không cho phần còn lại của crate cầm `wgpu::Texture`; chỉ test đọc được | `mod sealed` (`gpu/textures.rs:885`), `gpu_texture` (`gpu/textures.rs:769`) | i2 |
-| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs:339`; chỗ gọi duy nhất ngoài test: `offscreen.rs:495` | i2 |
-| H-3 | Offscreen lấy danh sách texture đổi nội dung rồi **bỏ** | `open_texture_attempt` (`offscreen.rs:495`) | i3 |
-| H-4 | Damage chỉ nhìn danh sách. Segment cùng `Arc` được dùng lại nguyên, nên ảnh trong đó đổi mà damage rỗng | `enter` (`damage.rs:524`), `finish` (`damage.rs:803`) | i3 |
-| H-5 | Đầu lần thử lấy damage của kho, nhưng lần thử có thể lỗi trước khi vẽ (thiếu font, cỡ sai, vượt ngân sách). Thay đổi khi đó mất | `take_damage` (`gpu/textures.rs:725`) chạy trước `draw_frame` (`gpu/draw.rs:581`) | i3 |
-| H-6 | Shader ghép viewport nội suy UV từ đỉnh. Rasterizer D3D dời đỉnh về lưới 1/256 px nên UV lệch; hình, bóng và gradient đã bỏ cách này (`changes/RECT-LOCAL-131.md`) | `gpu/blit.wgsl`, `create_textured_quad_pipeline` (`gpu/pipeline.rs:410`) | i1, i2 |
+| H-1 | Kho texture cố ý không cho phần còn lại của crate cầm `wgpu::Texture`; chỉ test đọc được | `mod sealed` (`gpu/textures.rs`), `gpu_texture` (`gpu/textures.rs`) | i2 |
+| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs`; chỗ gọi duy nhất ngoài test: `offscreen.rs` | i2 |
+| H-3 | Offscreen lấy danh sách texture đổi nội dung rồi **bỏ** | `open_texture_attempt` (`offscreen.rs`) | i3 |
+| H-4 | Damage chỉ nhìn danh sách. Segment cùng `Arc` được dùng lại nguyên, nên ảnh trong đó đổi mà damage rỗng | `enter` (`damage.rs`), `finish` (`damage.rs`) | i3 |
+| H-5 | Đầu lần thử lấy damage của kho, nhưng lần thử có thể lỗi trước khi vẽ (thiếu font, cỡ sai, vượt ngân sách). Thay đổi khi đó mất | `take_damage` (`gpu/textures.rs`) chạy trước `draw_frame` (`gpu/draw.rs`) | i3 |
+| H-6 | Shader ghép viewport nội suy UV từ đỉnh. Rasterizer D3D dời đỉnh về lưới 1/256 px nên UV lệch; hình, bóng và gradient đã bỏ cách này (`changes/RECT-LOCAL-131.md`) | `gpu/blit.wgsl`, `create_textured_quad_pipeline` (`gpu/pipeline.rs`) | i1, i2 |
 
 Hôm nay đường D và F đều vẽ lại toàn khung, nên H-4 chưa làm sai pixel. Nó làm sai `FrameStats`, sai đầu vào của bộ
 chọn đường, và sẽ thành pixel cũ khi E-D3b vẽ một phần. ADR 0015 QĐ-13 đòi đóng nó cùng `Primitive::Image`.
@@ -93,7 +93,7 @@ struct đã công khai và biến thể của enum đã công khai; `pub` của 
 | `FrameStats::resource_damage_rects` | ADR 0015 QĐ-12 | chỉ tên, "đề xuất"; kiểu và `pub` chờ Q2 | i3 |
 <!-- /gen -->
 
-- `PixelRegion` đã có trong crate (`graphics/texture.rs:157`), chỉ đổi thành công khai.
+- `PixelRegion` đã có trong crate (`graphics/texture.rs`), chỉ đổi thành công khai.
 - `FrameStats::resource_damage_rects: u32`, cùng kiểu `damage_rects`: số hộp cộng vào damage vì texture đổi, trước khi gộp.
   ADR 0015 chỉ nêu tên và ghi "đề xuất": kiểu `u32` và việc công khai là đề nghị của kế hoạch này, chưa được duyệt (Q2).
 - Trường của `ImagePrimitive` gán thẳng được, nên bộ vẽ kẹp opacity lần nữa: ngoài `[0, 1]` thì kẹp, NaN thành 0.
@@ -102,7 +102,7 @@ struct đã công khai và biến thể của enum đã công khai; `pub` của 
 
 ### 4.1 Hình học và lấy mẫu
 
-- Đích: `PixelRect::from_clip` (`gpu/clip.rs:73`), cùng quy tắc với `viewport_placement` (`gpu/target.rs:48`): gốc làm tròn,
+- Đích: `PixelRect::from_clip` (`gpu/clip.rs`), cùng quy tắc với `viewport_placement` (`gpu/target.rs`): gốc làm tròn,
   cỡ `ceil`. Không áp trần cạnh texture cho đích.
 - CPU cắt quad theo clip và đích, nên quad nằm trọn trên lưới pixel và ảnh phóng rất lớn không mất độ chính xác. Không có
   cạnh khử răng cưa.
@@ -132,35 +132,35 @@ Kiểm theo đúng thứ tự: nhìn thấy, tay cầm, vùng nguồn, ngân sá
 
 | Bất biến | |
 |---|---|
-| **S1** | Mọi kết quả GPU đã biết được phân giải trước khi dựng instance, ở mọi đường vẽ. Đặt ở đầu `draw_frame` (`gpu/draw.rs:581`), điểm chung của offscreen và cửa sổ; lần gọi ở `offscreen.rs:495` giữ lại |
+| **S1** | Mọi kết quả GPU đã biết được phân giải trước khi dựng instance, ở mọi đường vẽ. Đặt ở đầu `draw_frame` (`gpu/draw.rs`), điểm chung của offscreen và cửa sổ; lần gọi ở `offscreen.rs` giữ lại |
 | **S2** | Tay cầm chết, giả, của bộ vẽ khác hoặc `Failed` không bao giờ tới lệnh vẽ GPU |
 | **S3** | `images_skipped` tăng đúng số ảnh nhìn thấy mà bị bỏ, mỗi lần thử một lần, kể cả khi vẽ lại vì atlas đầy |
-| **S4** | Chỉ ảnh bị bỏ vì ngân sách cộng `over_budget`. Ảnh chết **không** vào `drop_mark` (`gpu/context.rs:1026`): nó tất định theo danh sách và revision, nếu tính thì mọi khung có tay cầm chết đều hỏng toàn khung |
+| **S4** | Chỉ ảnh bị bỏ vì ngân sách cộng `over_budget`. Ảnh chết **không** vào `drop_mark` (`gpu/context.rs`): nó tất định theo danh sách và revision, nếu tính thì mọi khung có tay cầm chết đều hỏng toàn khung |
 | **S5** | Opacity luôn hữu hạn trong `[0, 1]` khi tới GPU |
 
-Phép nhận chỗ dùng `instance_fits` (`gpu/draw.rs:1973`) với 64 byte, như hình.
+Phép nhận chỗ dùng `instance_fits` (`gpu/draw.rs`) với 64 byte, như hình.
 
 ### 4.3 Texture, pipeline, gộp lượt
 
-- `GpuTexture::make` (`gpu/textures.rs:912`) tạo luôn **một** bind group cho texture, trong error scope của lần tạo: lỗi thuộc
+- `GpuTexture::make` (`gpu/textures.rs`) tạo luôn **một** bind group cho texture, trong error scope của lần tạo: lỗi thuộc
   đúng texture đó. Module kín có thêm một phương thức gắn bind group vào render pass; không trả tay cầm `wgpu` nào, nên
   sổ byte vẫn đúng (H-1).
 - Sampler ở nhóm 1: hai sampler dùng chung của bộ vẽ (ADR 0013 QĐ-4). Cần layout riêng, không dùng `texture_sampler_layout`
-  (`gpu/pipeline.rs:385`).
-- Pipeline theo số mẫu qua `PerSamples` (`gpu/pipeline.rs:23`), tạo lười ở pass đầu tiên có ảnh, như bóng.
-- Lượt mới `BatchKind::Image` (`gpu/batch.rs:13`) mang tay cầm và chế độ lấy mẫu. **B1:** ảnh chỉ gộp với lượt ngay trước khi
+  (`gpu/pipeline.rs`).
+- Pipeline theo số mẫu qua `PerSamples` (`gpu/pipeline.rs`), tạo lười ở pass đầu tiên có ảnh, như bóng.
+- Lượt mới `BatchKind::Image` (`gpu/batch.rs`) mang tay cầm và chế độ lấy mẫu. **B1:** ảnh chỉ gộp với lượt ngay trước khi
   cùng texture, cùng lấy mẫu, cùng scissor; thứ tự vẽ giữ nguyên. Engine không sắp lại ảnh theo texture.
-- **M1:** `Msaa::X4` cho ảnh bằng `Off` từng byte; `Msaa::Auto` không lên 4 mẫu vì ảnh (`gpu/samples.rs:14`).
+- **M1:** `Msaa::X4` cho ảnh bằng `Off` từng byte; `Msaa::Auto` không lên 4 mẫu vì ảnh (`gpu/samples.rs`).
 - **M2:** danh sách không ảnh không tạo pipeline, sampler hay buffer nào thêm. Layout của texture tạo cùng kho.
 
 ### 4.4 Damage theo texture
 
 - `DamageTracker` giữ thêm bản ghi ảnh của khung trước: các mục `(tay cầm, hộp)`, nối thành chuỗi theo tay cầm. Dựng lại
-  mỗi khung khi duyệt danh sách, **kể cả** trong nhánh dùng lại (`records_damage = false`, `gpu/draw.rs:1848`).
+  mỗi khung khi duyệt danh sách, **kể cả** trong nhánh dùng lại (`records_damage = false`, `gpu/draw.rs`).
 - Ảnh trong viewport ghi hộp của viewport (ADR 0015 QĐ-13). Ảnh trong lớp cũng vậy: hộp của lớp.
 - Khi lấy damage của kho, đánh dấu ngay trên bản ghi những tay cầm có trong đó. Dấu chỉ mất khi `finish` dùng nó hoặc khi
-  `forget` (`damage.rs:785`) bỏ cả bản ghi. Bộ nhớ vì vậy bị chặn bởi số ảnh của khung trước (H-5).
-- Không cần so revision: mỗi lần revision tăng, kho đã ghi một mục (`record`, `graphics/texture.rs:873`), kể cả khi bộ đếm
+  `forget` (`damage.rs`) bỏ cả bản ghi. Bộ nhớ vì vậy bị chặn bởi số ảnh của khung trước (H-5).
+- Không cần so revision: mỗi lần revision tăng, kho đã ghi một mục (`record`, `graphics/texture.rs`), kể cả khi bộ đếm
   bão hoà. Hộp của khung trước là đủ, vì tay cầm chết hoặc `Failed` không sống lại và texture không đổi cỡ.
 
 | Bất biến | |
@@ -190,7 +190,7 @@ Giao diện hai bên phải khớp:
 
 | Điểm chạm | WP-T3 | WP-IMG | Quy tắc |
 |---|---|---|---|
-| Tách `publish_textures` (nay là `open_texture_attempt`, `gpu/context.rs:869`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
+| Tách `publish_textures` (nay là `open_texture_attempt`, `gpu/context.rs`) thành phân giải và lấy damage | t3b | i2 gọi phân giải ở `draw_frame`; i3 dùng damage | Bên sau rebase. i3 giữ "lấy damage" ở đầu lần thử, đúng D1 của WP-T3 |
 | Nén damage, giữ mục mới nhất mỗi texture | t3b | Chỉ cần tập tay cầm | Tương thích |
 | Trạng thái phân giải ngay sau `App::event` | t3f, chờ Q2 của WP-T3 | S1 không phụ thuộc: đầu khung vẫn phân giải | Kết quả Q2 nào cũng đúng |
 | `images_skipped` | Q5 của WP-T3 đề nghị giao WP-IMG | i2 giao | Kế hoạch này giả định đề nghị đó được duyệt |
@@ -236,7 +236,7 @@ Có: khai báo khớp ADR tới mức ghi ở mục 3; mỗi mục `pub` có tes
 giao cho WP-IMG, có test hoặc cổng nêu tên; neo mã còn đúng; khối sinh khớp mô hình; mỗi luật đỏ khi dữ liệu bị làm hỏng.
 
 Không: checker không biên dịch Rust, không so attribute (`derive`, `#[non_exhaustive]`), không xét test có thật sự kiểm tiêu chí
-của nó, và không chạy cổng V13. Neo mã là chuỗi tìm quanh một số dòng, nên lệch khi tệp nguồn đổi.
+của nó, và không chạy cổng V13. Neo mã là chuỗi phải còn trong mã của tệp, không ghim số dòng và không cho biết nó nằm ở đâu.
 
 ## 7. Test và ngân sách
 
@@ -318,9 +318,9 @@ thành khi cổng đầy đủ trên home1 xanh với `MACON_REQUIRE_GPU=1`, `ca
 | **i4** | Test ngẫu nhiên với tham chiếu CPU, đột biến, đo; `docs/SDK.md`, `docs/RELEASE_NOTES.md`, câu "ảnh chưa có" ở `lib.rs` và `display_list.rs` | (nghiệm thu) | Mọi ngưỡng có kết luận; V13 |
 | **i5** | R1; test headless; `examples/image_window.rs`. **Cần t3b, t3f, t3g** | Không khung nào được xin | V12, V16 trọn; biên bản của người xem |
 
-Nhánh phải thêm ở i2: `nested` (`display_list.rs:938`), `limit_content` (`display_list.rs:1001`), huỷ (`display_list.rs:1075`), so sánh
-(`display_list.rs:1102`), `add_list` (`gpu/draw.rs:1628`), biên lớp (`gpu/layer_bounds.rs:90`), và các `match` trong test. Byte
-instance ảnh phải vào cả hai hàm `used`, `instance_bytes` và `encode_pass` (`gpu/draw.rs:1315`).
+Nhánh phải thêm ở i2: `nested` (`display_list.rs`), `limit_content` (`display_list.rs`), huỷ (`display_list.rs`), so sánh
+(`display_list.rs`), `add_list` (`gpu/draw.rs`), biên lớp (`gpu/layer_bounds.rs`), và các `match` trong test. Byte
+instance ảnh phải vào cả hai hàm `used`, `instance_bytes` và `encode_pass` (`gpu/draw.rs`).
 
 i2 không tách nhỏ hơn: ADR 0013 QĐ-7 đòi biến thể công khai ra đời cùng pipeline vẽ nó.
 

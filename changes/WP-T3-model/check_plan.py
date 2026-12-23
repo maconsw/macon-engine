@@ -228,34 +228,34 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
             'A1', 'B1', 'B2', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
-# Neo mã trên cây đã gộp t3g và WP-IMG i2: (tệp, dòng, chuỗi phải có trên dòng đó)
+# Neo mã: (tệp, chuỗi phải còn trong mã của tệp, không tính chú thích và chuỗi). Không ghim số dòng: mã dời chỗ vẫn xanh.
 ANCHORS = [
-    ('runtime/context.rs', 33, 'pub struct Context<'), ('runtime/context.rs', 52, 'fn new('),
-    ('runtime/context.rs', 145, 'fn set_budget('), ('runtime/loop_state.rs', 263, 'struct Commands'),
-    ('platform/mod.rs', 70, 'fn deliver_to_app('), ('platform/mod.rs', 428, 'fn dispatch_event('),
-    ('platform/mod.rs', 449, 'Context::new('), ('platform/mod.rs', 827, 'fn about_to_wait('),
-    ('headless.rs', 395, 'fn engine_owned_name('), ('headless.rs', 1179, 'fn deliver('),
-    ('headless.rs', 1208, 'Context::new('), ('headless.rs', 1324, 'fn draw_frame('),
-    ('headless.rs', 1430, 'fn step('), ('headless.rs', 957, 'fn run('), ('gpu/draw.rs', 581, 'fn draw_frame('),
-    ('gpu/surface.rs', 339, 'fn render('), ('gpu/surface.rs', 608, 'fn window_gpu('),
-    ('gpu/context.rs', 412, 'fn submit_frame('), ('gpu/context.rs', 779, 'fn texture_budget('),
-    ('gpu/context.rs', 793, 'fn with_texture_budget<'), ('gpu/context.rs', 855, 'fn reclaim_textures('),
-    ('gpu/context.rs', 869, 'fn open_texture_attempt('), ('gpu/context.rs', 1168, 'fn stats('),
-    ('gpu/textures.rs', 198, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 315, 'fn create('),
-    ('gpu/textures.rs', 443, 'fn reclaim('), ('gpu/textures.rs', 600, 'fn destroy('),
-    ('gpu/textures.rs', 624, 'fn info('), ('gpu/textures.rs', 668, 'fn resolve_all('),
-    ('gpu/textures.rs', 746, 'fn gpu_idle('), ('gpu/textures.rs', 998, 'fn make_room_for_upload('),
-    ('gpu/textures.rs', 1041, 'fn wait_idle('), ('offscreen.rs', 495, 'open_texture_attempt()'),
-    ('offscreen.rs', 574, 'gpu_idle()'), ('offscreen.rs', 957, 'reclaim_textures()'),
-    ('graphics/texture.rs', 157, 'pub struct PixelRegion'),
-    ('graphics/texture.rs', 172, 'MAX_OUTSTANDING_OPS'), ('graphics/texture.rs', 236, 'fn push('),
-    ('graphics/texture.rs', 873, 'fn record('), ('graphics/texture.rs', 896, 'fn record_destroy('),
-    ('graphics/texture.rs', 973, 'fn take_damage('), ('graphics/texture.rs', 1216, 'fn resolve('),
-    ('gpu/targets.rs', 488, 'fn bytes('), ('gpu/targets/book.rs', 790, 'fn held('),
-    ('resource/mod.rs', 143, 'effects_skipped'), ('resource/mod.rs', 149, 'effects_degraded'),
-    ('resource/mod.rs', 179, 'pub struct ResourceStats'), ('resource/ledger.rs', 1146, 'fn note_completed('),
-    ('resource/ledger.rs', 1158, 'fn maintain('), ('profile.rs', 358, 'transient_peak_bytes'),
-    ('gpu/textures.rs', 291, 'fn classify('),
+    ('runtime/context.rs', 'pub struct Context<'), ('runtime/context.rs', 'fn new('),
+    ('runtime/context.rs', 'fn set_budget('), ('runtime/loop_state.rs', 'struct Commands'),
+    ('platform/mod.rs', 'fn deliver_to_app('), ('platform/mod.rs', 'fn dispatch_event('),
+    ('platform/mod.rs', 'Context::new('), ('platform/mod.rs', 'fn about_to_wait('),
+    ('headless.rs', 'fn engine_owned_name('), ('headless.rs', 'fn deliver('),
+    ('headless.rs', 'Context::new('), ('headless.rs', 'fn draw_frame('),
+    ('headless.rs', 'fn step('), ('headless.rs', 'fn run('), ('gpu/draw.rs', 'fn draw_frame('),
+    ('gpu/surface.rs', 'fn render('), ('gpu/surface.rs', 'fn window_gpu('),
+    ('gpu/context.rs', 'fn submit_frame('), ('gpu/context.rs', 'fn texture_budget('),
+    ('gpu/context.rs', 'fn with_texture_budget<'), ('gpu/context.rs', 'fn reclaim_textures('),
+    ('gpu/context.rs', 'fn open_texture_attempt('), ('gpu/context.rs', 'fn stats('),
+    ('gpu/textures.rs', 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 'fn create('),
+    ('gpu/textures.rs', 'fn reclaim('), ('gpu/textures.rs', 'fn destroy('),
+    ('gpu/textures.rs', 'fn info('), ('gpu/textures.rs', 'fn resolve_all('),
+    ('gpu/textures.rs', 'fn gpu_idle('), ('gpu/textures.rs', 'fn make_room_for_upload('),
+    ('gpu/textures.rs', 'fn wait_idle('), ('offscreen.rs', 'open_texture_attempt()'),
+    ('offscreen.rs', 'gpu_idle()'), ('offscreen.rs', 'reclaim_textures()'),
+    ('graphics/texture.rs', 'pub struct PixelRegion'),
+    ('graphics/texture.rs', 'MAX_OUTSTANDING_OPS'), ('graphics/texture.rs', 'fn push('),
+    ('graphics/texture.rs', 'fn record('), ('graphics/texture.rs', 'fn record_destroy('),
+    ('graphics/texture.rs', 'fn take_damage('), ('graphics/texture.rs', 'fn resolve('),
+    ('gpu/targets.rs', 'fn bytes('), ('gpu/targets/book.rs', 'fn held('),
+    ('resource/mod.rs', 'effects_skipped'), ('resource/mod.rs', 'effects_degraded'),
+    ('resource/mod.rs', 'pub struct ResourceStats'), ('resource/ledger.rs', 'fn note_completed('),
+    ('resource/ledger.rs', 'fn maintain('), ('profile.rs', 'transient_peak_bytes'),
+    ('gpu/textures.rs', 'fn classify('),
 ]
 
 # Điều mà kế hoạch này dựa vào ở kế hoạch khác: (tệp, chuỗi phải còn trong tệp). Đổi bên kia thì phải xem lại bên này.
@@ -441,12 +441,8 @@ def signature_problem(name, sig, adr, text):
     return [] if re.search(r'(?<!\w)' + re.escape(sig), section) else ['%s: chữ ký không có trong mục của nó ở %s' % (name, adr)]
 
 
-def anchor_problem(path, line, needle, text):
-    lines = text.split('\n')
-    if not 0 < line <= len(lines):
-        return ['neo %s:%d ngoài tệp (%d dòng)' % (path, line, len(lines))]
-    got = lines[line - 1]
-    return [] if needle in got else ['neo %s:%d không chứa %r: %r' % (path, line, needle, got.strip())]
+def anchor_problem(path, needle, text):
+    return [] if needle in rust_scan.mask(text) else ['%s không còn %r trong mã' % (path, needle)]
 
 
 def neighbour_problem(path, needle, text):
@@ -470,14 +466,14 @@ def docs(texts):
 
 
 def sources(texts):
-    """Chữ ký ở đúng mục ADR, neo mã đúng dòng, test cũ là `#[test]` ở đúng tệp, tên test mới chưa bị dùng.
+    """Chữ ký ở đúng mục ADR, neo mã còn trong tệp, test cũ là `#[test]` ở đúng tệp, tên test mới chưa bị dùng.
     Đường nội bộ chỉ được so TÊN CUỐI với mọi hàm, trường, struct: `Kiểu::tên` của kiểu khác cũng làm nó xanh.
     Không kiểm được: test có thật sự phủ tiêu chí của nó hay không, và nội dung mã quanh neo."""
     out = []
     for name, (_s, sig, adr, _via) in ITEMS.items():
         out += signature_problem(name, sig, adr, read(adr))
-    for path, line, needle in ANCHORS:
-        out += anchor_problem(path, line, needle, read(SRC + path))
+    for path, needle in ANCHORS:
+        out += anchor_problem(path, needle, read(SRC + path))
     for path, needle in NEIGHBOURS:
         out += neighbour_problem(path, needle, read(path))
     for name, (_s, path, _how, _c) in EXISTING.items():
@@ -742,8 +738,10 @@ def self_test():
     dead = adr.replace('pub fn ' + STATUS, '// pub fn ' + STATUS)
     expect(signature_problem(CTX + 'texture_status', STATUS, A13, dead),
            ['%stexture_status: chữ ký không có trong mục của nó ở %s' % (CTX, A13)], 'chữ ký trong chú thích')
-    expect(anchor_problem('a.rs', 9, 'x', 'x\n'), ['neo a.rs:9 ngoài tệp (2 dòng)'], 'neo ngoài tệp')
-    expect(anchor_problem('a.rs', 1, 'y', 'x\n'), ["neo a.rs:1 không chứa 'y': 'x'"], 'neo lệch')
+    expect(anchor_problem('a.rs', 'fn f(', '\n\n\nfn f() {}\n'), [], 'mã dời dòng')
+    expect(anchor_problem('a.rs', 'fn g(', 'fn f() {}\n'), ["a.rs không còn 'fn g(' trong mã"], 'neo mất')
+    expect(anchor_problem('a.rs', 'fn f(', '// fn f(\nlet s = "fn f(";\n'), ["a.rs không còn 'fn f(' trong mã"],
+           'neo chỉ còn trong chú thích, chuỗi')
     expect(neighbour_problem('b.md', 'S1', 'x'), ["b.md không còn chứa 'S1'"], 'kế hoạch bên cạnh đổi')
     fence = '/// ```no_run\n/// x\n/// ```\n'
     expect(doctest_problem('doctest A::f', 't3d', fence + '#[cfg(x)]\npub fn f('), [], 'doctest thật')
