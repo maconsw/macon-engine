@@ -20,11 +20,13 @@
 //! - `--max-fps N` (mặc định tắt: API không cho biết tần số quét): trượt khi trung bình một chu kỳ báo cáo quá N
 //!   khung/giây.
 //! - Thoát mã 1 còn khi: RSS tăng hơn `--max-growth-mib`, hoặc đo được RSS mà không có mốc đầu; có khung `GpuError`;
-//!   không present khung nào; cửa sổ bị đóng trước hạn; `--max-fps` không phải số dương; hoặc vòng lặp không trả về sau
-//!   `--seconds` + 120 s (treo, do luồng canh).
+//!   không present khung nào; cửa sổ bị đóng trước hạn; `--max-fps` không phải số dương; hoặc (do luồng canh) vòng
+//!   lặp im lặng quá `--max-stall` + 5 s (treo trong lời gọi GPU/driver) hay không trả về sau `--seconds` + 120 s.
 //! - RSS không đo được (ngoài Windows/Linux): in `n/a` và không kết luận về rò rỉ.
 //! - Không có adapter: in `SKIPPED` và thoát 0, trừ khi đặt `MACON_REQUIRE_GPU` (khi đó là lỗi).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use macon_engine::geometry::Color;
@@ -38,6 +40,8 @@ use soak_common::{SIZE, arg_value, rss_mib, scene};
 const HANG_GRACE: Duration = Duration::from_secs(120);
 /// `--max-stall` mặc định: số giây không present khung nào thì trượt.
 const DEFAULT_MAX_STALL_SECS: u64 = 10;
+/// Phần luồng canh chờ thêm sau `--max-stall`, để thông báo chi tiết của vòng lặp ra trước.
+const WATCHDOG_MARGIN: Duration = Duration::from_secs(5);
 
 /// `--max-stall` đang dùng: số đã yêu cầu (ít nhất 1 s), kẹp về nửa `--seconds` và hai chu kỳ báo cáo, để lượt ngắn
 /// hay ngưỡng quá lớn không làm phép kiểm lỏng đi.
@@ -83,6 +87,74 @@ fn fps_fault(frames: u64, period: Duration, max_fps: f64) -> Option<String> {
             period.as_secs_f64()
         )
     })
+}
+
+/// Mốc sống của vòng lặp, cho luồng canh đọc: số ms kể từ `epoch` cộng 1.
+struct Heartbeat {
+    epoch: Instant,
+    last: AtomicU64,
+}
+
+impl Heartbeat {
+    /// Chưa có mốc nào: lúc tạo GPU chỉ có giới hạn tổng.
+    const IDLE: u64 = 0;
+    /// Lượt đã xong: không canh mốc sống nữa (dọn dẹp chỉ còn giới hạn tổng).
+    const DISARMED: u64 = u64::MAX;
+
+    fn new(epoch: Instant) -> Self {
+        Self {
+            epoch,
+            last: AtomicU64::new(Self::IDLE),
+        }
+    }
+
+    /// Vòng lặp còn sống lúc `now`. Chỉ luồng vòng lặp ghi.
+    fn beat(&self, now: Instant) {
+        if self.last.load(Ordering::Relaxed) != Self::DISARMED {
+            let ms = now.saturating_duration_since(self.epoch).as_millis() as u64;
+            self.last.store(ms + 1, Ordering::Relaxed);
+        }
+    }
+
+    fn disarm(&self) {
+        self.last.store(Self::DISARMED, Ordering::Relaxed);
+    }
+
+    /// Thời gian im lặng tính tới `now`; `None` khi không canh.
+    fn silent(&self, now: Instant) -> Option<Duration> {
+        match self.last.load(Ordering::Relaxed) {
+            Self::IDLE | Self::DISARMED => None,
+            v => Some(
+                now.saturating_duration_since(self.epoch)
+                    .saturating_sub(Duration::from_millis(v - 1)),
+            ),
+        }
+    }
+}
+
+/// Luồng canh có nên trượt không, khi đã chạy `running` và vòng lặp im lặng `silent`.
+fn watchdog_fault(
+    running: Duration,
+    limit: Duration,
+    silent: Option<Duration>,
+    max_stall: Duration,
+) -> Option<String> {
+    if running >= limit {
+        return Some(format!(
+            "vòng lặp không trả về sau {} s (treo)",
+            limit.as_secs()
+        ));
+    }
+    silent
+        .filter(|s| *s > max_stall.saturating_add(WATCHDOG_MARGIN))
+        .map(|s| {
+            format!(
+                "vòng lặp không phản hồi trong {:.1} s, quá --max-stall {:.1} s (treo, vd. trong lời gọi GPU/driver), sau {:.0} s chạy",
+                s.as_secs_f64(),
+                max_stall.as_secs_f64(),
+                running.as_secs_f64()
+            )
+        })
 }
 
 /// Số liệu của cả lượt chạy.
@@ -172,6 +244,7 @@ struct SoakWindow<'a> {
     last_presented: Option<Instant>,
     /// Trần khung/giây của một chu kỳ báo cáo; `None` là không kiểm.
     max_fps: Option<f64>,
+    heartbeat: Arc<Heartbeat>,
     out: &'a mut Summary,
 }
 
@@ -256,6 +329,15 @@ impl SoakWindow<'_> {
             self.fail(now, reason);
         }
         frames as f64 / period.as_secs_f64()
+    }
+
+    /// Sau mỗi sự kiện: ghi mốc sống, hoặc thôi canh khi lượt đã xong.
+    fn alive(&self, now: Instant, closing: bool) {
+        if closing || self.out.completed || self.out.fault.is_some() {
+            self.heartbeat.disarm();
+        } else if self.start.is_some() {
+            self.heartbeat.beat(now);
+        }
     }
 
     /// Kết thúc đủ thời lượng.
@@ -347,6 +429,7 @@ impl SoakWindow<'_> {
 
 impl App for SoakWindow<'_> {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        let closing = matches!(event, PlatformEvent::CloseRequested);
         match event {
             PlatformEvent::CloseRequested => ctx.exit(),
             PlatformEvent::Resized { size, scale_factor } => {
@@ -383,6 +466,7 @@ impl App for SoakWindow<'_> {
         if self.out.fault.is_some() {
             ctx.exit();
         }
+        self.alive(Instant::now(), closing);
     }
 }
 
@@ -410,15 +494,21 @@ fn main() -> Result<(), Error> {
         config_line(seconds, report, requested, max_stall, max_fps)
     );
 
-    // Vòng lặp treo thì hẹn giờ trong app không chạy: canh từ luồng riêng.
+    // Vòng lặp treo (vd. kẹt trong lời gọi GPU) thì hẹn giờ trong app không chạy: canh từ luồng riêng.
+    let heartbeat = Arc::new(Heartbeat::new(Instant::now()));
+    let watched = Arc::clone(&heartbeat);
     let limit = Duration::from_secs(seconds).saturating_add(HANG_GRACE);
     std::thread::spawn(move || {
-        std::thread::sleep(limit);
-        eprintln!(
-            "FAIL: vòng lặp không trả về sau {} s (treo)",
-            limit.as_secs()
-        );
-        std::process::exit(1);
+        let began = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = Instant::now();
+            let running = now.saturating_duration_since(began);
+            if let Some(reason) = watchdog_fault(running, limit, watched.silent(now), max_stall) {
+                eprintln!("FAIL: {reason}");
+                std::process::exit(1);
+            }
+        }
     });
 
     let mut out = Summary::default();
@@ -434,6 +524,7 @@ fn main() -> Result<(), Error> {
         pending: None,
         last_presented: None,
         max_fps,
+        heartbeat,
         out: &mut out,
     };
     match platform::run(WindowConfig::new("Macon soak_window", SIZE), app) {
@@ -505,6 +596,7 @@ mod tests {
             pending: None,
             last_presented: None,
             max_fps: None,
+            heartbeat: Arc::new(Heartbeat::new(start)),
             out,
         }
     }
@@ -780,5 +872,52 @@ mod tests {
         draw_at(&mut app, start, 20, 21, 200);
         app.finish(start + secs(21));
         assert_eq!(out.fault, None);
+    }
+
+    #[test]
+    fn the_heartbeat_counts_silence_only_while_armed() {
+        let start = Instant::now();
+        let beat = Heartbeat::new(start);
+        assert_eq!(beat.silent(start + secs(50)), None);
+        beat.beat(start + secs(3));
+        assert_eq!(beat.silent(start + secs(10)), Some(secs(7)));
+        beat.disarm();
+        beat.beat(start + secs(11));
+        assert_eq!(beat.silent(start + secs(50)), None);
+    }
+
+    #[test]
+    fn the_watchdog_fails_a_silent_loop_soon_after_max_stall() {
+        let judge = |silent| watchdog_fault(secs(3600), secs(28920), silent, secs(10));
+        assert_eq!(judge(None), None);
+        // Để thông báo chi tiết của vòng lặp ra trước.
+        assert_eq!(judge(Some(secs(15))), None);
+        assert!(judge(Some(secs(16))).is_some());
+        assert!(watchdog_fault(secs(28920), secs(28920), None, secs(10)).is_some());
+    }
+
+    #[test]
+    fn the_loop_stops_reporting_alive_once_the_run_is_over() {
+        let start = Instant::now();
+        let ended: [fn(&mut SoakWindow<'_>) -> bool; 3] = [
+            |app| {
+                app.out.completed = true;
+                false
+            },
+            |app| {
+                app.out.fault = Some("x".to_string());
+                false
+            },
+            |_| true,
+        ];
+        for end in ended {
+            let mut out = Summary::default();
+            let mut app = window(start, &mut out);
+            app.alive(start + secs(1), false);
+            assert_eq!(app.heartbeat.silent(start + secs(3)), Some(secs(2)));
+            let closing = end(&mut app);
+            app.alive(start + secs(4), closing);
+            assert_eq!(app.heartbeat.silent(start + secs(30)), None);
+        }
     }
 }
