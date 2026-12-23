@@ -15,6 +15,7 @@ use crate::runtime::clipboard::{ClipboardError, PendingWrite, check_text_len};
 use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
 use crate::runtime::loop_state::Commands;
+use crate::runtime::resources::ResourceService;
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers};
 use crate::runtime::title::sanitize_title;
 use crate::runtime::window::WindowCommand;
@@ -34,6 +35,9 @@ pub struct Context<'a> {
     /// Id của lần thử khung đang chạy: `Some` chỉ trong dispatch `RedrawRequested`.
     pub(crate) frame_attempt: Option<u64>,
     pub(crate) commands: Commands,
+    /// Bộ vẽ giữ texture của ứng dụng; `None` khi `Context` không có bộ vẽ. `+ 'static` là bắt buộc: thiếu nó, giới hạn mặc
+    /// định của `dyn` là `'a` và `Context<'a>` mất tính hiệp biến theo `'a`.
+    pub(crate) resources: Option<&'a mut (dyn ResourceService + 'static)>,
 }
 
 impl<'a> Context<'a> {
@@ -55,7 +59,22 @@ impl<'a> Context<'a> {
             frame_stats: FrameStats::default(),
             frame_attempt: None,
             commands: Commands::default(),
+            resources: None,
         }
+    }
+
+    /// Bộ vẽ nhận các lời gọi texture. Không có bộ vẽ không phải là mất device, nên lỗi là `Error::Device`.
+    #[cfg_attr(
+        any(not(test), target_arch = "wasm32"),
+        expect(
+            dead_code,
+            reason = "các phương thức texture của `Context` dùng nó từ bước t3g"
+        )
+    )]
+    pub(crate) fn service(&mut self) -> Result<&mut (dyn ResourceService + 'static), Error> {
+        self.resources
+            .as_deref_mut()
+            .ok_or_else(|| Error::Device("no GPU renderer in this context".into()))
     }
 
     /// Lấy các lệnh ứng dụng đã ghi.

@@ -22,6 +22,7 @@ use super::target::is_drawable;
 use super::targets::require_msaa;
 use super::unpremultiply::PostMultipliedOutput;
 use crate::runtime::frame::FrameOutcome;
+use crate::runtime::resources::ResourceService;
 
 /// `desired_maximum_frame_latency` của bề mặt; vòng timestamp của profiler có thêm một bộ
 /// (`frame_timer::FRAME_TIMER_SETS`).
@@ -164,6 +165,11 @@ impl Renderer {
     /// Đặt ngân sách cho các khung sau.
     pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
+    }
+
+    /// Bộ vẽ cho các lời gọi texture của `Context`.
+    pub(crate) fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
+        &mut self.gpu
     }
 
     /// Số liệu tài nguyên hiện tại.

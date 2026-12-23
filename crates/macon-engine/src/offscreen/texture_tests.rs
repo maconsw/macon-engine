@@ -29,7 +29,7 @@ fn wait_gpu(device: &wgpu::Device) {
         .unwrap_or_else(|e| panic!("the GPU did not finish within {GPU_WAIT:?}: {e}"));
 }
 
-fn renderer() -> Option<OffscreenRenderer> {
+pub(super) fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
         Ok(renderer) => Some(renderer),
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
@@ -40,7 +40,7 @@ fn renderer() -> Option<OffscreenRenderer> {
     }
 }
 
-fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
+pub(super) fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
     DecodedImage::from_rgba8(width, height, texel.repeat((width * height) as usize)).expect("image")
 }
 
@@ -78,7 +78,7 @@ fn reports(r: &mut OffscreenRenderer) -> Vec<StatusChange> {
 }
 
 /// Một lần vẽ nhỏ: phân giải kết quả GPU của thao tác texture, rồi GPU rảnh (byte đã huỷ về sổ).
-fn frame(r: &mut OffscreenRenderer) {
+pub(super) fn frame(r: &mut OffscreenRenderer) {
     r.render(
         &DisplayList::new(),
         Size::new(4.0, 4.0),
@@ -93,7 +93,7 @@ fn status(r: &OffscreenRenderer, texture: TextureHandle) -> TextureStatus {
     r.texture_info(texture).expect("live").status
 }
 
-fn held(r: &OffscreenRenderer) -> u64 {
+pub(super) fn held(r: &OffscreenRenderer) -> u64 {
     r.resource_stats().gpu_bytes_held
 }
 
@@ -506,6 +506,7 @@ fn offscreen_texture_device_loss_contract() {
         Err(Error::DeviceLost(_))
     ));
     assert!(matches!(r.texture_info(ready), Err(Error::DeviceLost(_))));
+    assert!(matches!(r.texture_status(ready), Err(Error::DeviceLost(_))));
     r.destroy_texture(ready).expect("destroy after device loss");
     r.destroy_texture(pending)
         .expect("destroy a pending texture");
@@ -516,6 +517,75 @@ fn offscreen_texture_device_loss_contract() {
     assert_eq!(held(&r), base, "a lost device holds nothing");
     let s = r.gpu.textures.ledger().snapshot();
     assert_eq!((s.used, s.live, s.open_grants), (0, 0, 0));
+}
+
+/// Issue #250: device mất mà chưa ai biết, `poll` lúc chờ đọc ảnh là chỗ đầu tiên thấy, và wgpu panic ở đó: `render` trả
+/// `DeviceLost`. Bộ vẽ có device mất ngay lúc tạo thì `new` báo lỗi, không trả một bộ vẽ đã chết.
+#[test]
+fn offscreen_device_loss_while_waiting_or_creating_is_an_error() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    frame(&mut r);
+    {
+        let _gpu = lock_gpu();
+        r.gpu.core.device.destroy();
+    }
+    assert!(!r.gpu.textures.device_lost(), "nobody knows yet");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let list = DisplayList::new();
+    let drawn = r.render(&list, Size::new(4.0, 4.0), 1.0, Color::BLACK, None);
+    assert!(matches!(drawn, Err(Error::DeviceLost(_))), "{drawn:?}");
+    drop(r);
+    LOSE_NEW_DEVICE.with(|f| f.set(true));
+    let made = OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true));
+    assert!(matches!(made.err(), Some(Error::DeviceLost(_))));
+}
+
+/// Issue #250, timer GPU đồng bộ (`set_gpu_timing`): lần vẽ lỗi (ở đây hình bị bỏ vì hết ngân sách) không tới lần chờ
+/// đọc ảnh, nên lần chờ của timer là lần chờ đầu tiên của khung. Nó cũng phải đi qua `poll_checked`: mất device ở đó là
+/// `DeviceLost`, không phải panic. Device còn sống thì panic của `poll` được ném tiếp, và đó là dấu lần chờ đi qua đó
+/// (`destroy` không làm wgpu panic thật).
+#[test]
+fn offscreen_device_loss_in_the_gpu_timer_wait_is_an_error() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let mut list = DisplayList::new();
+    list.push_rect(crate::display_list::RectPrimitive::new(
+        crate::geometry::Rect::new(crate::geometry::Point::new(0.0, 0.0), Size::new(4.0, 4.0)),
+        Color::WHITE,
+    ));
+    let draw =
+        |r: &mut OffscreenRenderer| r.render(&list, Size::new(4.0, 4.0), 1.0, Color::BLACK, None);
+    // Ngân sách chỉ đủ đích 4×4 và buffer đọc về, không còn chỗ cho buffer instance.
+    let timed = || {
+        let mut r = renderer()?;
+        if !r.set_gpu_timing(true) {
+            eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY (legacy timer wait)");
+            return None;
+        }
+        let tight = held(&r) + 4 * 4 * 4 + 4 * 256;
+        r.set_budget(ResourceBudget::new(tight, 1 << 20));
+        Some(r)
+    };
+    let Some(mut r) = timed() else { return };
+    let dropped = draw(&mut r);
+    assert!(matches!(dropped, Err(Error::Budget(_))), "{dropped:?}");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let alive = catch_unwind(AssertUnwindSafe(|| draw(&mut r)));
+    assert!(
+        alive.is_err(),
+        "the timer did not wait through poll_checked: {alive:?}"
+    );
+    drop(r);
+
+    let Some(mut r) = timed() else { return };
+    {
+        let _gpu = lock_gpu();
+        r.gpu.core.device.destroy();
+    }
+    assert!(!r.gpu.textures.device_lost(), "nobody knows yet");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let lost = draw(&mut r);
+    assert!(matches!(lost, Err(Error::DeviceLost(_))), "{lost:?}");
 }
 
 /// Kiểm (A): 1.000 vòng tạo/huỷ (ảnh đục và có alpha, `Pending` và `Ready`) với ngân sách chỉ đủ bốn
