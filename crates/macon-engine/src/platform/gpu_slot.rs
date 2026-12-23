@@ -4,6 +4,8 @@
 //! Lúc nào thử là việc của [`GpuRecovery`]; ở đây là thứ tự các bước và sự kiện tới ứng dụng. Bộ vẽ và vòng lặp đi qua hai
 //! trait, nên thứ tự đó được test với bộ vẽ giả và đồng hồ ảo.
 
+use std::task::Poll;
+
 use crate::error::Error;
 use crate::gpu::{Card, CreateError, Renderer};
 use crate::resource::{Handover, ResourceBudget, ResourceStats};
@@ -71,6 +73,8 @@ pub(super) struct GpuSlot<R> {
     /// `None` từ lúc bộ vẽ cũ bị thả tới lúc có bộ vẽ mới.
     renderer: Option<R>,
     recovery: GpuRecovery,
+    /// Lần thử đang chờ GPU trả lời (chỉ web): `task_waker` của vòng lặp báo khi có tiến triển, không cần mốc thức.
+    waiting: bool,
     /// Phần chép sang bộ vẽ kế tiếp; chỉ có nghĩa khi `renderer` là `None`.
     handover: Handover,
     /// Card của bộ vẽ gần nhất.
@@ -85,6 +89,7 @@ impl<R: WindowRenderer> GpuSlot<R> {
             card: renderer.card().clone(),
             renderer: Some(renderer),
             recovery: GpuRecovery::default(),
+            waiting: false,
             handover: Handover::default(),
             lost: LostGpu::default(),
         }
@@ -122,8 +127,11 @@ impl<R: WindowRenderer> GpuSlot<R> {
         }
     }
 
-    /// Lúc vòng lặp phải thức để thử tạo lại bộ vẽ.
+    /// Lúc vòng lặp phải thức để thử tạo lại bộ vẽ; lần thử đang chờ thì không có (mốc của nó đã qua: vòng lặp sẽ quay bận).
     pub(super) fn next_attempt(&self) -> Option<Instant> {
+        if self.waiting {
+            return None;
+        }
         self.recovery.next_attempt()
     }
 
@@ -168,8 +176,9 @@ pub(super) trait GpuHost {
     fn now(&self) -> Instant;
     /// Ứng dụng đang thoát.
     fn exiting(&self) -> bool;
-    /// Tạo bộ vẽ mới cho cửa sổ. `accept_software`: chỉ còn card phần mềm cũng nhận.
-    fn create(&mut self, accept_software: bool) -> Result<Self::Renderer, CreateError>;
+    /// Tạo bộ vẽ mới cho cửa sổ. `accept_software`: chỉ còn card phần mềm cũng nhận. `Pending` (chỉ web, nơi không được chặn
+    /// luồng): việc tạo đang chạy, lần gọi sau hỏi lại chính nó.
+    fn create(&mut self, accept_software: bool) -> Poll<Result<Self::Renderer, CreateError>>;
     /// Phát một sự kiện; `true` nếu ứng dụng đã thoát.
     fn dispatch(&mut self, event: PlatformEvent) -> bool;
     fn request_frame(&mut self);
@@ -227,6 +236,11 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
     let created = host.create(accept_software);
     let now = host.now();
     let Some(slot) = host.slot() else {
+        return;
+    };
+    // Còn chờ thì lịch thử đứng yên: lần gọi sau thấy lại đúng lần thử này, kể cả sau khi bị treo rồi chạy lại.
+    slot.waiting = created.is_pending();
+    let Poll::Ready(created) = created else {
         return;
     };
     let number = attempt.number;
@@ -352,6 +366,8 @@ mod tests {
         Fails(Error),
         /// Hỏng sau khi đã chọn card này.
         FailsOn(&'static str, Error),
+        /// GPU chưa trả lời (web).
+        Waits,
     }
 
     fn card(name: &str) -> Card {
@@ -442,21 +458,24 @@ mod tests {
             self.exited
         }
 
-        fn create(&mut self, accept_software: bool) -> Result<FakeRenderer, CreateError> {
+        fn create(&mut self, accept_software: bool) -> Poll<Result<FakeRenderer, CreateError>> {
             assert!(!self.slot.recovery.is_suspended(), "đang treo");
             self.log.borrow_mut().push("create".into());
             let card = match self.next.clone() {
                 Next::Real => card("real"),
                 Next::Software if accept_software => card("software"),
-                Next::Software => return Err(Error::NoAdapter("software only".into()).into()),
-                Next::Fails(error) => return Err(error.into()),
+                Next::Software => {
+                    return Poll::Ready(Err(Error::NoAdapter("software only".into()).into()));
+                }
+                Next::Fails(error) => return Poll::Ready(Err(error.into())),
+                Next::Waits => return Poll::Pending,
                 Next::FailsOn(name, error) => {
                     let card = Some(card(name));
-                    return Err(CreateError { error, card });
+                    return Poll::Ready(Err(CreateError { error, card }));
                 }
             };
             self.created += 1;
-            Ok(FakeRenderer {
+            Poll::Ready(Ok(FakeRenderer {
                 id: self.created,
                 lost: false,
                 surface_broken: false,
@@ -466,7 +485,7 @@ mod tests {
                 earlier: ResourceStats::default(),
                 textures: CpuTextures::new(),
                 log: Rc::clone(&self.log),
-            })
+            }))
         }
 
         fn dispatch(&mut self, event: PlatformEvent) -> bool {
@@ -593,6 +612,38 @@ mod tests {
             ["1000 create", "1000 GpuRestored", "1000 frame"],
             "lần thứ tư, 3 giây sau lúc mất"
         );
+    }
+
+    /// Web: GPU trả lời muộn. Trong lúc chờ không có mốc thức nào (mốc đã qua làm vòng lặp quay bận), không tính là hỏng, và
+    /// bị treo thì không hỏi lại; có kết quả thì phục hồi hoặc sang lần thử kế tiếp như thường.
+    #[test]
+    fn an_attempt_that_waits_for_the_gpu_does_not_spin_or_fail() {
+        for next in [Next::Real, device_error()] {
+            let mut host = Host::new(Next::Waits);
+            host.lose();
+            serve_gpu(&mut host);
+            assert_eq!(host.take(), ["Frame", "drop 1", "create"]);
+            assert_eq!(host.slot.next_attempt(), None);
+
+            host.slot.suspend(host.clock.now());
+            assert_eq!(host.run(60), [""; 0], "đang treo");
+            host.slot.resume(host.clock.now());
+            assert_eq!(host.slot.next_attempt(), None);
+            serve_gpu(&mut host);
+            assert_eq!(host.take(), ["create"], "vẫn lần thử đó");
+
+            let restored = matches!(next, Next::Real);
+            host.next = next;
+            serve_gpu(&mut host);
+            if restored {
+                assert_eq!(host.take(), ["create", "GpuRestored", "frame"]);
+                assert_eq!(host.slot.next_attempt(), None);
+            } else {
+                assert_eq!(host.take(), ["create"]);
+                let second = host.clock.now() + Duration::from_millis(250);
+                assert_eq!(host.slot.next_attempt(), Some(second), "lần thứ hai");
+            }
+        }
     }
 
     #[test]

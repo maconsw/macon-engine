@@ -357,7 +357,10 @@ Bất biến sự kiện:
   `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả: cấp mốc, không chờ, không `poll`.
   Lần submit đó có thể chạy callback của lần trước, nên hàm rút ô tiến độ ngay và người gọi kiểm lại ngân sách (issue #281): để
   tới lần thử sau thì vòng `Continuous` đã dừng ở giới hạn lỗi liên tiếp. Byte vẫn chưa về mà trả hết là đủ chỗ thì lần từ chối
-  đó chỉ là chờ GPU, không tính là lỗi cứng (`PostMultipliedOutput::refused_for_good`).
+  đó chỉ là chờ GPU, không tính là lỗi cứng (`PostMultipliedOutput::refusal`).
+  Khung bị từ chối trước khi lấy texture của bề mặt (`acquire_within_budget`), và lần chờ GPU hẹn khung sau 8 ms ở mọi
+  `RedrawMode` (`LoopState::frame_refused`, issue #315). Trong 8 ms đó mọi lời xin khung khác cũng chờ: khung bị từ chối không
+  chờ vsync nên không gì khác chặn nhịp.
 - **Ô tiến độ:** mỗi thế hệ device một `Arc<AtomicU64>`; callback giữ `Arc` của thế hệ đã đăng ký nó và gọi
   `fetch_max(mốc)`. Nhiều callback chạy trước một lần rút, theo thứ tự nào cũng để lại mốc lớn nhất. Thế hệ mới dùng ô mới,
   nên callback muộn ghi vào ô không ai đọc. `note_completed` (`resource/ledger.rs:1146`) kiểm thế hệ lần nữa và lấy max.
