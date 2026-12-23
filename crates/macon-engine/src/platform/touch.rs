@@ -1,4 +1,4 @@
-//! Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.
+//! Cảm ứng thành sự kiện con trỏ (Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.
 
 use winit::event::TouchPhase;
 
@@ -6,9 +6,16 @@ use crate::geometry::Point;
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::input::{ButtonState, PointerButton};
 
-/// Đổi sự kiện chạm thành sự kiện con trỏ hay không. Chỉ nền tảng di động: trên desktop, cảm ứng vẫn chưa được hỗ trợ
-/// (issue #242).
-pub(super) const TOUCH_IS_POINTER: bool = cfg!(any(target_os = "android", target_os = "ios"));
+/// Đổi sự kiện chạm thành sự kiện con trỏ hay không. Bật trên nền tảng di động và web (winit web báo chạm bằng
+/// `WindowEvent::Touch`, không kèm sự kiện chuột); trên desktop native, cảm ứng vẫn chưa được hỗ trợ (issue #242).
+pub(super) const TOUCH_IS_POINTER: bool = touch_is_pointer(
+    cfg!(any(target_os = "android", target_os = "ios")),
+    cfg!(target_arch = "wasm32"),
+);
+
+const fn touch_is_pointer(mobile: bool, web: bool) -> bool {
+    mobile || web
+}
 
 /// Ngón đang đóng vai con trỏ. Các ngón khác bị bỏ qua tới khi ngón này rời màn hình; ngón còn lại không thế chỗ nó, chỉ
 /// một lần chạm mới mới thành con trỏ.
@@ -113,6 +120,13 @@ mod tests {
     }
 
     use ButtonState::{Pressed, Released};
+
+    #[test]
+    fn touch_becomes_the_pointer_on_mobile_and_web_only() {
+        assert!(touch_is_pointer(true, false), "di động");
+        assert!(touch_is_pointer(false, true), "web");
+        assert!(!touch_is_pointer(false, false), "desktop");
+    }
 
     #[test]
     fn a_tap_is_a_press_and_a_release_and_then_the_pointer_leaves() {
