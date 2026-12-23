@@ -6035,7 +6035,7 @@
         {
           "class": "production",
           "kind": "mod",
-          "line": 11,
+          "line": 14,
           "name": "texture",
           "path": "src/graphics/mod.rs",
           "vis": "pub"
@@ -6147,6 +6147,20 @@
           "doc": "Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).",
           "doc_items": [],
           "path": "src/graphics/path_ref.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Dữ liệu 3D ở CPU (ADR 0020, đề xuất): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, camera xoay quanh vật, tia chọn vật.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d/tests.rs"
         },
         {
           "class": "test-only",
@@ -6660,6 +6674,22 @@
         {
           "class": "production",
           "impl": "trait",
+          "line": 49,
+          "methods": [
+            {
+              "class": "production",
+              "line": 50,
+              "name": "fmt",
+              "vis": ""
+            }
+          ],
+          "path": "src/graphics/scene3d.rs",
+          "trait": "fmt::Display",
+          "type": "MeshError"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
           "line": 208,
           "methods": [
             {
@@ -6716,7 +6746,7 @@
             "tests": 4
           }
         ],
-        "unit": 258
+        "unit": 282
       },
       "used_by": [
         "display_list",
@@ -12352,7 +12382,7 @@
       ]
     }
   ],
-  "src_tests": 1494,
+  "src_tests": 1518,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
