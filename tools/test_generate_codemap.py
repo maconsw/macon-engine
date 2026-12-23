@@ -1090,7 +1090,9 @@ class Shaders(unittest.TestCase):
         self.assertTrue(on_disk)
         for path, s in shaders.items():
             stages = {e["stage"] for e in s["entry_points"]}
-            self.assertEqual(stages, {"vertex", "fragment"}, path)
+            # clip.wgsl được ghép sau shader khác (`clipped_source`): vertex là của shader đó.
+            want = {"fragment"} if path == "src/gpu/clip.wgsl" else {"vertex", "fragment"}
+            self.assertEqual(stages, want, path)
             self.assertTrue(all(e["name"].startswith(("vs_", "fs_")) for e in s["entry_points"]), path)
             self.assertTrue(any(u["class"] == "production" for u in s["used_by"]), path)
 
