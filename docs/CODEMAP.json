@@ -1121,7 +1121,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 1
+            "tests": 4
           },
           {
             "file": "tests/budget_total.rs",
@@ -1543,7 +1543,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 1
+            "tests": 4
           },
           {
             "file": "tests/budget_total.rs",
@@ -10610,7 +10610,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 1
+            "tests": 4
           },
           {
             "file": "tests/budget_total.rs",

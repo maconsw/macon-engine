@@ -347,6 +347,14 @@ impl Walk<'_> {
                         self.leaf(|| None);
                         continue;
                     };
+                    // Như `Gpu::add_list`: viewport không nhìn thấy không được dựng.
+                    if clip
+                        .intersect(PixelRect::from_clip(&viewport.rect, scale))
+                        .is_none()
+                    {
+                        self.leaf(|| None);
+                        continue;
+                    }
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     let identity = self.identity;
                     let mut images = Vec::new();
