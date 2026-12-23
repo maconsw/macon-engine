@@ -36,7 +36,7 @@ Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặ
 | Câu hỏi | Trả lời | Bằng chứng |
 |---|---|---|
 | Kiểu đã có? | Có, nhưng ngoài crate không dựng được | `LayerShape` (`display_list/layer.rs:33`), `LayerPrimitive` (`display_list/layer.rs:89`); hàm dựng `pub(crate)` |
-| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1628`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:166`) |
+| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1628`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:170`) |
 | Bước nào vẽ hình? | b5, sau b4 (PR #199, còn mở, chỉ lớp không hình) | `changes/WP-LAYER.md` mục 5 |
 | Khi nào ứng dụng dùng được? | Cuối b8, công khai một đợt | `changes/WP-LAYER.md` 3.1 |
 | Có thuộc Beta? | Không | ADR 0019 mục 9: "WP-LAYER, WP-BLUR và mọi WP sau chúng thuộc 0.2.x (Q2), không chặn Beta" |
@@ -177,7 +177,7 @@ trả phí shader.
 - `Batch` (`gpu/batch.rs:38`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:68`) chỉ gộp khi cả scissor và `clip` bằng nhau.
 - Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:230`) và `BuiltLayer::used` (`gpu/draw.rs:485`), ngân sách
   instance và `FrameStats::instance_bytes`. Không vừa thì hình của nhóm đó chỉ cắt theo hộp ngoài, tập clip bo góc
-  bên ngoài vẫn giữ (nó đã có bản ghi), `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:1021`). Nhờ đó khung thiếu **và** khung ngay sau nó
+  bên ngoài vẫn giữ (nó đã có bản ghi), `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:1026`). Nhờ đó khung thiếu **và** khung ngay sau nó
   đều vẽ toàn khung; danh tính clip không đổi nên damage một mình sẽ để ảnh góc vuông ở lại (T14).
 - Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
 - `content_bounds` (`gpu/layer_bounds.rs:45`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
@@ -211,7 +211,7 @@ trả phí shader.
   ngân sách (3.3): kích thước `số bản ghi × 256` nhân có kiểm tràn ở `u64`; kích thước đó `<= max_buffer_size`; offset của bản ghi
   cuối, `(số bản ghi − 1) × 256`, đổi được sang `u32` (`u32::try_from`). Giới hạn đầu không kéo theo giới hạn cuối:
   `max_buffer_size` là `u64`, và bản ghi thứ `2^24 + 1` có offset `2^32`.
-- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:437`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
+- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:442`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
 
 ### 3.5 Damage: chỗ dễ sai nhất
 

@@ -82,5 +82,65 @@ pub(crate) trait ResourceService: Shareable {
     ) -> Result<(), Error>;
 }
 
+/// Phía bộ vẽ của `Context` từ lúc GPU của cửa sổ mất tới lúc có GPU mới: như một bộ vẽ đã mất device. Texture cũ đã đi cùng
+/// bộ vẽ cũ nên huỷ là xong việc.
+#[derive(Debug, Default)]
+pub(crate) struct LostGpu {
+    /// Lý do mất, cho `Error::DeviceLost`.
+    pub(crate) reason: String,
+}
+
+impl LostGpu {
+    fn error<T>(&self) -> Result<T, Error> {
+        Err(Error::DeviceLost(self.reason.clone()))
+    }
+}
+
+impl ResourceService for LostGpu {
+    fn create_texture(&mut self, _: &DecodedImage) -> Result<TextureHandle, Error> {
+        self.error()
+    }
+
+    fn update_texture(
+        &mut self,
+        _: TextureHandle,
+        _: (u32, u32),
+        _: &DecodedImage,
+    ) -> Result<(), Error> {
+        self.error()
+    }
+
+    fn destroy_texture(&mut self, _: TextureHandle) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn texture_info(&self, _: TextureHandle) -> Result<TextureInfo, Error> {
+        self.error()
+    }
+
+    fn texture_status(&self, _: TextureHandle) -> Result<TextureStatus, Error> {
+        self.error()
+    }
+
+    fn max_texture_dimension(&self) -> Option<u32> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn create_texture_blocking(&mut self, _: &DecodedImage) -> Result<TextureHandle, Error> {
+        self.error()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn update_texture_blocking(
+        &mut self,
+        _: TextureHandle,
+        _: (u32, u32),
+        _: &DecodedImage,
+    ) -> Result<(), Error> {
+        self.error()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

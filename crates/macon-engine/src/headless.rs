@@ -416,6 +416,8 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         PlatformEvent::Frame(_) => Some("Frame"),
         PlatformEvent::ClipboardText(_) => Some("ClipboardText"),
         PlatformEvent::TextureStatus { .. } => Some("TextureStatus"),
+        PlatformEvent::GpuRestored => Some("GpuRestored"),
+        PlatformEvent::GpuUnavailable(_) => Some("GpuUnavailable"),
     }
 }
 
