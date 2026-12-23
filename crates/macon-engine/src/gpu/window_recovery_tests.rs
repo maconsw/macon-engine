@@ -19,6 +19,7 @@ use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::path::{FillRule, PathBuilder};
 use crate::memory::MemoryLedger;
+use crate::profile::{FrameWork, ProfileLevel};
 use crate::resource::{GpuHealth, ResourceBudget};
 use crate::text::{TextStyle, TextSystem};
 use crate::time::Instant;
@@ -61,7 +62,25 @@ impl Window {
 
     /// Vẽ một khung; `None` nếu device đã mất.
     fn frame(&mut self, list: &DisplayList, text: &mut TextSystem) -> Option<Vec<u8>> {
-        let _damage = self.gpu.open_texture_attempt();
+        self.attempt(list, text).0
+    }
+
+    /// Như [`Self::frame`], ở mức đo có bộ đếm; trả thêm số liệu của khung.
+    fn counted(
+        &mut self,
+        list: &DisplayList,
+        text: &mut TextSystem,
+    ) -> (Option<Vec<u8>>, FrameWork) {
+        self.gpu.begin_attempt(1, ProfileLevel::Counters);
+        self.attempt(list, text)
+    }
+
+    fn attempt(
+        &mut self,
+        list: &DisplayList,
+        text: &mut TextSystem,
+    ) -> (Option<Vec<u8>>, FrameWork) {
+        self.gpu.open_texture_attempt();
         let device = self.gpu.core.device.clone();
         let target = surface_stand_in(&device, SIZE);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -72,12 +91,13 @@ impl Window {
         });
         let failed = errors.out_of_memory || errors.validation.is_some();
         settle_frame(gpu, None, failed);
-        gpu.end_attempt();
+        let work = gpu.end_attempt();
         if self.health.is_lost() {
-            return None;
+            return (None, work);
         }
         assert!(!failed, "khung lỗi mà device còn sống");
-        Some(read_rgba(&device, &self.gpu.core.queue, &target))
+        let image = read_rgba(&device, &self.gpu.core.queue, &target);
+        (Some(image), work)
     }
 
     /// Thả bộ vẽ; trả dấu vết của device cũ.
@@ -230,6 +250,65 @@ fn an_image_comes_back_once_its_texture_is_recreated() {
     assert_eq!(window.gpu.stats().diagnostics.images_skipped, 1);
     assert_eq!(window.frame(&drawing(new), &mut text), before);
     assert_eq!(window.gpu.stats().diagnostics.images_skipped, 1);
+}
+
+/// Damage của ảnh qua một lần mất GPU (WP-IMG D1, D3). Thay đổi mà bộ vẽ cũ chưa kịp đưa vào khung nào đi cùng nó, nên khung đầu
+/// của bộ vẽ mới phải là toàn khung. Khung đó vẽ tay cầm cũ thì khung đổi sang tay cầm mới vẫn phủ chỗ của ảnh, và từ đó texture
+/// đổi hay bị huỷ dưới danh sách không đổi là damage của đúng một khung.
+#[test]
+fn image_damage_survives_a_replaced_renderer() {
+    const IMAGE_PX: u64 = 16 * 16;
+    let _gpu = super::test_gpu();
+    let pixels = |g| DecodedImage::from_rgba8(1, 1, vec![0, g, 0, 255]).expect("image");
+    let drawing = |texture| {
+        let mut list = DisplayList::new();
+        let rect = Rect::new(Point::new(8.0, 8.0), Size::new(16.0, 16.0));
+        list.push_image(ImagePrimitive::new(texture, rect));
+        list
+    };
+    let damage = |work: &FrameWork| (work.full_redraw, work.resource_damage_rects, work.damage_px);
+    let ledger = MemoryLedger::new();
+    let mut text = text_system();
+    let Some(mut window) = Window::open(&ledger) else {
+        return;
+    };
+    let old = window.gpu.create_texture(&pixels(255)).expect("texture cũ");
+    let (bright, work) = window.counted(&drawing(old), &mut text);
+    assert!(work.full_redraw);
+    let (_, work) = window.counted(&drawing(old), &mut text);
+    assert_eq!(damage(&work), (false, 0, 0));
+    // Cập nhật được nhận, rồi GPU mất trước khi có khung nào vẽ nó.
+    window
+        .gpu
+        .update_texture(old, (0, 0), &pixels(90))
+        .expect("update");
+    lose(&window.gpu.core.device, &window.health);
+    assert_eq!(window.counted(&drawing(old), &mut text).0, None);
+    let handover = window.gpu.handover();
+    window.close();
+
+    let mut window = Window::open(&ledger).expect("vừa có adapter");
+    window.gpu.take_over(&handover);
+    let new = window.gpu.create_texture(&pixels(90)).expect("texture mới");
+    let (missing, work) = window.counted(&drawing(old), &mut text);
+    assert!(work.full_redraw, "khung đầu của bộ vẽ mới");
+    let (dim, work) = window.counted(&drawing(new), &mut text);
+    assert_eq!(damage(&work), (false, 0, IMAGE_PX), "đổi tay cầm");
+    assert!(dim != missing && dim != bright, "nội dung mới phải hiện ra");
+    let (_, work) = window.counted(&drawing(new), &mut text);
+    assert_eq!(damage(&work), (false, 0, 0));
+
+    window
+        .gpu
+        .update_texture(new, (0, 0), &pixels(255))
+        .expect("update");
+    let (image, work) = window.counted(&drawing(new), &mut text);
+    assert_eq!(damage(&work), (false, 1, IMAGE_PX), "cập nhật");
+    assert!(image == bright, "ảnh sau cập nhật khác ảnh trước lúc mất");
+    window.gpu.destroy_texture(new).expect("destroy");
+    let (image, work) = window.counted(&drawing(new), &mut text);
+    assert_eq!(damage(&work), (false, 1, IMAGE_PX), "huỷ");
+    assert!(image == missing);
 }
 
 /// Mất device ở từng chặng của khung: thả bộ vẽ thì device cũ đi theo. `on_uncaptured_error` giữ `GpuHealth` và nằm trong
