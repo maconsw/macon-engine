@@ -19,6 +19,7 @@ use crate::resource::{
 use crate::time::Instant;
 
 use super::admit::{Admit, Item};
+use super::clip::pipelines::ClipPipelines;
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
 use super::image::ImageState;
 use super::paint::{PaintFallback, PaintState};
@@ -75,6 +76,8 @@ pub(crate) struct Gpu {
     pub(super) shadow: ShadowState,
     /// Ảnh (WP-IMG): pipeline và sampler tạo lười.
     pub(super) image: ImageState,
+    /// Pipeline có clip bo góc.
+    pub(crate) clip: ClipPipelines,
     /// Path (WP-PATH): cache lưới, công tối đa mỗi khung, van redraw tự xin.
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
@@ -194,7 +197,9 @@ impl Gpu {
     ) -> Result<Self, Error> {
         let output = output_format(format)?;
         let mut rect_pipelines = PerSamples::default();
-        rect_pipelines.ensure(1, |samples| create_rect_pipeline(&device, format, samples));
+        rect_pipelines.ensure(1, |samples| {
+            create_rect_pipeline(&device, format, samples, None)
+        });
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
@@ -217,6 +222,7 @@ impl Gpu {
             paint,
             shadow: ShadowState::new(format),
             image: ImageState::new(format),
+            clip: ClipPipelines::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
             timer: None,
@@ -948,7 +954,7 @@ impl Gpu {
         let device = &self.core.device;
         self.core
             .rect_pipelines
-            .ensure(samples, |n| create_rect_pipeline(device, format, n));
+            .ensure(samples, |n| create_rect_pipeline(device, format, n, None));
         self.text.ensure_pipelines(device, format, samples);
         self.targets.ensure_pipeline(device, samples);
     }

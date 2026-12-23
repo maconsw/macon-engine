@@ -58,6 +58,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 **Tính năng mới**
 - **Experimental:** `CursorIcon::ColResize` và `CursorIcon::RowResize` (module `input`): hình con trỏ cho vạch chia cột và hàng, đặt bằng `Context::set_cursor`. Chỉ cộng thêm (`CursorIcon` đã `#[non_exhaustive]`). Windows dùng con trỏ đổi cỡ của hệ thống; Linux và macOS dùng ánh xạ của winit, chưa kiểm. Hướng dẫn: `docs/SDK.md`, mục 2.
 - `Primitive::Image` (`ImagePrimitive`, `ImageSampling`, `DisplayList::push_image`): vẽ texture của ứng dụng, hoặc một vùng của nó, với lấy mẫu `Linear`/`Nearest` và opacity; ảnh không vẽ được đếm ở `Diagnostics::images_skipped`. Texture tạo bằng `OffscreenRenderer` hoặc `Context` (cửa sổ, headless); vẽ ảnh ở cửa sổ thật chưa kiểm. Số liệu damage của `FrameStats` tính cả việc nội dung texture đổi khi danh sách giữ nguyên. Hướng dẫn: `docs/SDK.md`, mục 4 và 5.
+- Clip bo góc: `ClipShape::rounded_rect(rect, radius)` (biến thể mới `ClipShape::RoundedRect`, `#[non_exhaustive]`) và hằng `display_list::MAX_ROUNDED_CLIP_DEPTH` (4). Mép khử răng cưa, cắt mọi loại nội dung, không tốn target; list không có clip bo góc vẽ như cũ. Giới hạn: nhiều hình đục chồng nhau trong clip để lộ màu bên dưới ở mép, dày khoảng 1 pixel. `ClipShape` vốn đã `#[non_exhaustive]` nên mã cũ vẫn biên dịch, nhưng hình mới rơi vào nhánh `_`: macon-ui cần xem lại các nhánh đó khi nâng `rev`. Chi tiết: `docs/SDK.md`, mục 4.
 
 **Thay đổi phá vỡ API**
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]`: ngoài crate không dựng được bằng struct literal, kể cả `Struct { a, ..Default::default() }` (lỗi `E0639`). Dựng bằng `new`/`with_*`/`default()` rồi gán trường công khai nếu cần; khi tách trường bằng pattern thì thêm `..`. Hướng dẫn chuyển đổi: `docs/SDK.md`, mục 1.
@@ -222,7 +223,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Không có workflow phát hành; tag và pre-release tạo thủ công.
 
 ## Chưa có (dành cho `0.1.0-beta.1`)
-E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA), Texture API công khai, Hardware Acceptance trên phần cứng thật ngoài máy hiện có (Intel/AMD, DPI khác 100%, mất surface thật). Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
+E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA, clip bo góc), Texture API công khai, Hardware Acceptance trên phần cứng thật ngoài máy hiện có (Intel/AMD, DPI khác 100%, mất surface thật). Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
 
 ## Kiểm lại trước khi cắt
 Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Khi cắt bản kế tiếp: viết lại tệp theo trạng thái thật của `main`, chuyển mục "Chưa phát hành" thành nội dung của bản đó, và gỡ mục này.
