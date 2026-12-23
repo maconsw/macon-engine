@@ -4,7 +4,7 @@
 mép mượt, không tốn target.
 
 Trạng thái: kế hoạch; câu hỏi ở mục 9 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
-Đã làm c0 và c1; c2 trở đi chưa có mã. Mã đọc bằng Strix ở `2505922`; neo dòng theo nhánh c1 (từ `main` ở `4e0bd392`);
+Đã làm c0 và c1; c2 trở đi chưa có mã. Mã đọc bằng Strix ở `2505922`; neo dòng theo nhánh c1 (gộp `main` ở `05f8a617`);
 đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
 sinh; không sửa tay. `mut_model.py` cùng thư mục kiểm rằng mô hình biết báo lỗi.
 
@@ -36,7 +36,7 @@ Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặ
 | Câu hỏi | Trả lời | Bằng chứng |
 |---|---|---|
 | Kiểu đã có? | Có, nhưng ngoài crate không dựng được | `LayerShape` (`display_list/layer.rs:33`), `LayerPrimitive` (`display_list/layer.rs:89`); hàm dựng `pub(crate)` |
-| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1500`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:160`) |
+| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1556`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:163`) |
 | Bước nào vẽ hình? | b5, sau b4 (PR #199, còn mở, chỉ lớp không hình) | `changes/WP-LAYER.md` mục 5 |
 | Khi nào ứng dụng dùng được? | Cuối b8, công khai một đợt | `changes/WP-LAYER.md` 3.1 |
 | Có thuộc Beta? | Không | ADR 0019 mục 9: "WP-LAYER, WP-BLUR và mọi WP sau chúng thuộc 0.2.x (Q2), không chặn Beta" |
@@ -114,8 +114,8 @@ impl ClipShape {
 - Trần giữ ở 4. 8 hình vẫn vừa bước 256 B với bản ghi hôm nay (176 B) nhưng không còn vừa khi thêm bốn bán kính (272 B); tăng
   trần sau không phá API.
 - Trần 4 kiểm lúc dựng, đi xuyên `Segment`, `Clip` và `Layer`, đặt lại ở `Viewport`, đúng như `DisplayList::max_clip_depth`
-  (`display_list.rs:1071`). Bộ vẽ không bao giờ gặp clip quá trần, nên không có đường lùi im lặng. `MAX_CLIP_DEPTH`
-  (`display_list.rs:42`) vẫn tính cả hai loại.
+  (`display_list.rs:1204`). Bộ vẽ không bao giờ gặp clip quá trần, nên không có đường lùi im lặng. `MAX_CLIP_DEPTH`
+  (`display_list.rs:43`) vẫn tính cả hai loại.
 
 ### 3.2 Hợp đồng hình ảnh
 
@@ -173,18 +173,18 @@ Gặp nhóm `RoundedRect`:
 Gặp nhóm `Rect`: thu scissor rồi làm lại bước 3 và 4. Nhờ vậy hàng nằm giữa danh sách cuộn, có clip riêng không chạm góc, không
 trả phí shader.
 
-- `Batch` (`gpu/batch.rs:44`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:74`) chỉ gộp khi cả scissor và `clip` bằng nhau.
-- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:201`) và `BuiltLayer::used` (`gpu/draw.rs:450`), ngân sách
-  instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:995`). Nhờ đó khung thiếu **và** khung ngay sau nó
+- `Batch` (`gpu/batch.rs:38`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:68`) chỉ gộp khi cả scissor và `clip` bằng nhau.
+- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:210`) và `BuiltLayer::used` (`gpu/draw.rs:462`), ngân sách
+  instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:1004`). Nhờ đó khung thiếu **và** khung ngay sau nó
   đều vẽ toàn khung; danh tính clip không đổi nên damage một mình sẽ để ảnh góc vuông ở lại (T14).
 - Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
-- `content_bounds` (`gpu/layer_bounds.rs:41`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
+- `content_bounds` (`gpu/layer_bounds.rs:44`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
 
 ### 3.4 Shader và pipeline (GPU)
 
 - `gpu/clip.wgsl` mới: `@group(1) @binding(0) var<uniform>` gồm `rects: array<vec4<f32>, 4>` (`x, y, w, h`), `radii: vec4<f32>`,
   `count: vec4<u32>` (96 B, bước 256 B, dynamic offset), hàm `rounded_clip_mask(p)` và entry `fs_clipped`.
-- Mỗi pipeline của `encode_pass` (`gpu/draw.rs:1270`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
+- Mỗi pipeline của `encode_pass` (`gpu/draw.rs:1286`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
   Pipeline và WGSL hiện có **không đổi một byte**: đó là lý do V7 đúng theo cách dựng.
 - Nguồn của biến thể sinh lúc tạo pipeline: `clipped_source(wgsl, entry)` biến entry fragment cũ thành hàm thường (WGSL không cho
   gọi entry point) rồi nối `clip.wgsl`. Hàm chịu được cả `\n` lẫn `\r\n`, và test đòi thay đúng một chỗ ở mỗi shader.
@@ -192,7 +192,7 @@ trả phí shader.
 - Pipeline không dùng group 0 như `create_rect_pipeline` (`gpu/pipeline.rs:100`) khai `[None, Some(clip)]`. Kiểu của wgpu 31 nhận
   `Option`, nhưng **chưa chạy thử**. Nếu bị từ chối thì dùng một layout rỗng ở group 0.
 
-**Vòng đời tài nguyên.** Theo đúng mẫu của buffer paint (`Gpu::paint_bind_group` (`gpu/draw.rs:2182`)), không thêm cơ chế tái sử dụng:
+**Vòng đời tài nguyên.** Theo đúng mẫu của buffer paint (`Gpu::paint_bind_group` (`gpu/draw.rs:2279`)), không thêm cơ chế tái sử dụng:
 
 | Tài nguyên | Tạo | Sống tới | Tính vào |
 |---|---|---|---|
@@ -208,7 +208,7 @@ trả phí shader.
   ngân sách (3.3): kích thước `số bản ghi × 256` nhân có kiểm tràn ở `u64`; kích thước đó `<= max_buffer_size`; offset của bản ghi
   cuối, `(số bản ghi − 1) × 256`, đổi được sang `u32` (`u32::try_from`). Giới hạn đầu không kéo theo giới hạn cuối:
   `max_buffer_size` là `u64`, và bản ghi thứ `2^24 + 1` có offset `2^32`.
-- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:424`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
+- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:431`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
 
 ### 3.5 Damage: chỗ dễ sai nhất
 
@@ -265,10 +265,10 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
   T02–T05, T16 và T18 xanh, A/B lệch 0 byte. Bắt đầu sau i3. c1 đổi tham số clip của mọi hàm lá, đúng loại thay đổi đã làm #199
   trượt ngưỡng +2 %, nên **đo P2 ngay ở c1**, trên bản không `cfg(test)`, không đợi c4.
-  **Đã làm** (2026-12-23), trước khi i2 (#251) và i3 merge, theo lệnh giao việc: bên merge sau rebase. Phần chưa nối vào bộ vẽ nằm ở
+  **Đã làm** (2026-12-23), sau i2 (#251) nhưng trước khi i3 merge, theo lệnh giao việc: bên merge sau rebase. Phần chưa nối vào bộ vẽ nằm ở
   `gpu/clip/rounded.rs` (một `expect(dead_code)` cho cả mô-đun, c2 gỡ), bảng số ở `damage/clips.rs`. Bộ vẽ truyền `ClipState` qua mọi
-  hàm lá nhưng `set` luôn là `NONE`. `MAX_ROUNDED_CLIP_DEPTH` còn là `pub(crate)`. Lá ảnh chưa có trên `main`: khi i2 merge thì
-  `add_image` nhận `ClipState` như các lá khác. T02–T05, T16, T18 đỏ trên khung hàm rỗng rồi xanh. A/B `rt1_ab` với `main` ở `4e0bd392`
+  hàm lá nhưng `set` luôn là `NONE`. `MAX_ROUNDED_CLIP_DEPTH` còn là `pub(crate)`. Lá ảnh
+  (`add_image`) cũng nhận `ClipState`. T02–T05, T16, T18 đỏ trên khung hàm rỗng rồi xanh. A/B `rt1_ab` với `main` ở `4e0bd392`
   trên home1: 164/164 tệp giống từng byte. Việc c2 phải làm khi nối: `Primitive::Segment` đưa số của `DamageTracker::clip_shape` vào
   `enter` (c1 luôn đưa `NONE`), và nhóm `Rect` gọi `enter_rect`.
   **Đăng ký P2 trước khi đo** (2026-12-23): bộ `changes/WP-MSAA-perf` (ABBA kèm A', bản release, llvmpipe, home1), A = nhánh c1,

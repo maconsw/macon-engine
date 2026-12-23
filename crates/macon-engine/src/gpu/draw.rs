@@ -13,6 +13,9 @@
 //! Path (WP-PATH) đi pipeline riêng (`BatchKind::Path`): lưới tam giác lấy từ cache (`gpu/path.rs`), đỉnh và chỉ số
 //! trong hai buffer của lớp, bản ghi màu 32 B trong buffer paint của lớp, vẽ bằng `draw_indexed` (`Gpu::add_path`).
 //!
+//! Ảnh (WP-IMG) đi pipeline riêng (`BatchKind::Image`, `gpu/image.rs`): mỗi lượt một texture và một cách lấy mẫu
+//! (`Gpu::add_image`).
+//!
 //! Hình có bóng (WP-SHADOW) vẽ theo thứ tự bóng ngoài → hình → bóng trong, cùng scissor; bóng đi pipeline
 //! riêng (`BatchKind::Shadow`, `gpu/shadow.rs`). Ngân sách không đủ cho hình cùng các bóng thì bỏ mọi bóng của
 //! hình và đếm `effects_skipped`; sau đó hình đi đường của hình không bóng: chỉ được vẽ khi ngân sách còn đủ cho
@@ -40,7 +43,9 @@
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
 
 use crate::damage::{ClipShapeId, FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
-use crate::display_list::{ClipShape, DisplayList, PathPrimitive, Primitive, RectPrimitive};
+use crate::display_list::{
+    ClipShape, DisplayList, ImagePrimitive, PathPrimitive, Primitive, RectPrimitive,
+};
 use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::effect::BoxShadow;
@@ -57,6 +62,7 @@ use super::batch::{BatchKind, BatchPlan, InstanceBuffers, filled_buffer};
 use super::clip::{ClipState, PixelRect};
 use super::context::Gpu;
 use super::effect_bounds::rect_shadow_bounds;
+use super::image::{BYTES_PER_IMAGE, ImageQuad, clamp_source};
 use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
 };
@@ -139,6 +145,8 @@ struct LayerBuild<'a> {
     /// Đỉnh path (12 B mỗi đỉnh, `gpu/path.rs`) và chỉ số path (`u32`, đã cộng gốc) của lớp.
     path_vertices: Vec<u8>,
     path_indices: Vec<u8>,
+    /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
+    image_bytes: Vec<u8>,
     /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
     /// thứ `k`). Chỉ lớp chính có (viewport không lồng).
     children: Vec<ChildLayer>,
@@ -176,6 +184,7 @@ impl<'a> LayerBuild<'a> {
             blit_bytes: Vec::new(),
             path_vertices: Vec::new(),
             path_indices: Vec::new(),
+            image_bytes: Vec::new(),
             children: Vec::new(),
             plan: BatchPlan::default(),
             text_system,
@@ -207,7 +216,8 @@ impl<'a> LayerBuild<'a> {
             + self.color_bytes.len()
             + self.blit_bytes.len()
             + self.path_vertices.len()
-            + self.path_indices.len()) as u64
+            + self.path_indices.len()
+            + self.image_bytes.len()) as u64
     }
 }
 
@@ -375,6 +385,8 @@ struct BuiltLayer {
     blit_bytes: Vec<u8>,
     path_vertices: Vec<u8>,
     path_indices: Vec<u8>,
+    /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
+    image_bytes: Vec<u8>,
     plan: BatchPlan,
 }
 
@@ -456,7 +468,8 @@ impl BuiltLayer {
             + self.color_bytes.len()
             + self.blit_bytes.len()
             + self.path_vertices.len()
-            + self.path_indices.len()) as u64
+            + self.path_indices.len()
+            + self.image_bytes.len()) as u64
     }
 }
 
@@ -557,6 +570,7 @@ impl Gpu {
             self.frame_pins == FramePins::EMPTY && self.frame.is_none(),
             "khung trước chưa submit hay bỏ (E-1)"
         );
+        self.settle_textures();
         self.begin_plan();
         self.targets.begin_frame();
         #[cfg(test)]
@@ -1241,6 +1255,7 @@ impl Gpu {
             blit_bytes,
             path_vertices,
             path_indices,
+            image_bytes,
             children,
             plan,
             ..
@@ -1255,6 +1270,7 @@ impl Gpu {
             blit_bytes,
             path_vertices,
             path_indices,
+            image_bytes,
             plan,
         };
         (built, children)
@@ -1286,6 +1302,7 @@ impl Gpu {
             blit_bytes,
             path_vertices,
             path_indices,
+            image_bytes,
             plan,
         } = built;
         let samples = target.samples;
@@ -1312,7 +1329,8 @@ impl Gpu {
             + color_bytes.len()
             + blit_bytes.len()
             + path_vertices.len()
-            + path_indices.len()) as u64;
+            + path_indices.len()
+            + image_bytes.len()) as u64;
         // Buffer paint có thể chỉ chứa bản ghi path: pipeline gradient chỉ tạo khi lớp có hình gradient, pipeline path
         // khi lớp có lưới (I-P1: list không path không tạo pipeline path).
         if !paint_rect_bytes.is_empty() {
@@ -1323,6 +1341,10 @@ impl Gpu {
         }
         if !shadow_bytes.is_empty() {
             self.shadow.ensure_pipeline(&self.core.device, samples);
+        }
+        if !image_bytes.is_empty() {
+            self.image
+                .ensure_pipeline(&self.core.device, self.textures.bind_layout(), samples);
         }
         debug_assert!(
             self.core.rect_pipelines.get(samples).is_some()
@@ -1369,6 +1391,23 @@ impl Gpu {
                         "shadow instances",
                         &shadow_bytes,
                         BYTES_PER_SHADOW,
+                    )
+                },
+            )
+        };
+        // Lớp không có ảnh: như bóng.
+        let image_buffer = if image_bytes.is_empty() {
+            None
+        } else {
+            self.timed(
+                |work| &mut work.upload_ns,
+                |gpu| {
+                    InstanceBuffers::create(
+                        &gpu.core.device,
+                        &gpu.acct.buffers_created,
+                        "image instances",
+                        &image_bytes,
+                        BYTES_PER_IMAGE,
                     )
                 },
             )
@@ -1478,7 +1517,24 @@ impl Gpu {
                             pass.draw_indexed(range, 0, 0..1);
                         }
                     }
-                    _ => {}
+                    (BatchKind::Image { texture, sampling }, _, _) => {
+                        if let (Some(buffers), Some(pipeline), Some(sampler)) = (
+                            &image_buffer,
+                            self.image.pipeline(samples),
+                            self.image.sampler(sampling),
+                        ) {
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(1, sampler, &[]);
+                            // Tay cầm đã kiểm lúc dựng, và không gì huỷ texture giữa dựng và encode.
+                            let bound = self.textures.bind(&mut pass, texture);
+                            debug_assert!(bound, "texture của lượt ảnh đã chết");
+                            if bound {
+                                buffers.draw(&mut pass, range);
+                            }
+                        }
+                    }
+                    // Lớp không có buffer của loại đó. Không dùng `_`: loại lượt mới phải có nhánh ở trên.
+                    (BatchKind::Rect | BatchKind::Glyph, _, _) => {}
                 }
             }
         }
@@ -1723,6 +1779,10 @@ impl Gpu {
                     }
                 }
                 Primitive::Path(path) => self.add_path(build, path, clip),
+                Primitive::Image(image) => {
+                    let ink = self.add_image(build, image, clip);
+                    self.record_leaf(build, || ink);
+                }
                 // WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 dựng lớp theo bảng D-L). Tối thiểu cho `match` đầy đủ, không có
                 // hành vi mới: bỏ qua cả lớp (không vẽ nội dung), lá damage rỗng như chữ không có `TextSystem`, và đếm
                 // ở bộ đếm chỉ test `layers_not_drawn` (b4 thay bằng bộ đếm 3.13). Ngoài crate không dựng được lớp
@@ -1736,6 +1796,43 @@ impl Gpu {
                 }
             }
         }
+    }
+
+    /// Ghi ảnh `image`, chưa báo damage; trả biên pixel đã vẽ. `None`: không vẽ, và nếu ảnh nhìn thấy được thì đếm
+    /// `images_skipped` (WP-IMG 4.2, theo đúng thứ tự: nhìn thấy, tay cầm, vùng nguồn, ngân sách).
+    fn add_image(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        image: &ImagePrimitive,
+        clip: ClipState,
+    ) -> Option<PixelBox> {
+        let opacity = image.effective_opacity();
+        if opacity <= 0.0 {
+            return None;
+        }
+        let quad = ImageQuad::place(&image.rect, build.scale, clip.scissor)?;
+        let source = self
+            .textures
+            .drawable(image.texture)
+            .and_then(|size| clamp_source(image.source, size));
+        let Some(source) = source else {
+            self.acct.diagnostics.images_skipped += 1;
+            return None;
+        };
+        let here = build.used();
+        if !self.instance_fits(build, here, BYTES_PER_IMAGE as u64) {
+            self.acct.diagnostics.images_skipped += 1;
+            self.acct.diagnostics.over_budget += 1;
+            return None;
+        }
+        let instance = quad.instance(source, image.sampling, opacity, build.physical);
+        write_floats(&instance, &mut build.image_bytes);
+        let kind = BatchKind::Image {
+            texture: image.texture,
+            sampling: image.sampling,
+        };
+        build.plan.push(kind, 1, clip);
+        Some(quad.visible())
     }
 
     /// Có chỗ cho `bytes` byte instance mới ở lớp `build` (đã dựng `here` byte) không: phép nhận chỗ đầy đủ

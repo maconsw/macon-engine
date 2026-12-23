@@ -12,7 +12,7 @@ Tổng quan kiến trúc (viết tay: các tầng, hành trình một khung, vò
 - Mô tả cảnh (dữ liệu thuần, theo dp): [`display_list`](#display_list), [`geometry`](#geometry), [`graphics`](#graphics), [`text`](#text), [`text_index`](#text_index)
 - Vẽ (GPU, offscreen, damage phía CPU): [`gpu`](#gpu), [`offscreen`](#offscreen), [`damage`](#damage)
 - Tài nguyên, bộ nhớ và chẩn đoán: [`resource`](#resource), [`memory`](#memory), [`profile`](#profile), [`error`](#error)
-- Shader: [Shader (WGSL)](#shader-wgsl) (8 tệp `.wgsl`)
+- Shader: [Shader (WGSL)](#shader-wgsl) (9 tệp `.wgsl`)
 
 Nguồn: cây module của `crates/macon-engine/src` (theo `mod x;` từ `lib.rs`: `foo.rs` cùng thư mục `foo/`, `foo/mod.rs`, tệp nạp bằng `#[path]`) và `crates/macon-engine/tests/*.rs`; không gồm `target/` hay dependency ngoài. Đường dẫn tương đối thư mục crate.
 
@@ -104,22 +104,23 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/display_list/layer.rs`: Lớp (`Primitive::Layer`, WP-LAYER, ADR 0019 QĐ-3): một nhóm lệnh vẽ vào target tạm rồi ghép một lần với opacity nhóm và hình tuỳ chọn. Bước b2 (`changes/WP-LAYER.md` 3.3) chỉ có mô hình dữ liệu: độ sâu lớp (`MAX_LAYER_DEPTH`, `DisplayList::layer_depth`), số lớp (`DisplayList::layer_count`) và các nhánh `Layer` của display list. Bộ vẽ CHƯA vẽ lớp: lớp bị bỏ qua cả khối (chỉ test đếm, `Gpu::layers_not_drawn`); b4 thay bằng bộ đếm 3.13.
   - `src/display_list/layer_tests.rs` (test-only): Test của WP-LAYER b2 (`changes/WP-LAYER.md` 3.3, hàng b2 của mục 5): mô hình dữ liệu của lớp trong display list. ADR 0019 X1 phần opacity; X2 trừ các ca lỗi của `with_effects` (hoãn sang WP-BLUR, Q-L3): độ sâu lớp xuyên `Clip`, `Segment`, `Viewport` (gồm `ViewportPrimitive::content` gán thẳng), độ sâu clip xuyên `Layer`, trần lồng chung có định danh hai đầu, ca stack 10 000 tầng trên luồng 1 MiB, ca vượt trần lớp, mô hình tham chiếu không kẹp mở rộng thêm nút lớp, và các đột biến `DEPTH_MUTATION` của X2; cộng `layer_count` (3.3). Phần "vẽ" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ) chờ bộ vẽ có lớp (b4, b6): ở b2 bộ vẽ bỏ qua cả lớp.
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` [L90](../crates/macon-engine/src/display_list.rs#L90), `ClipGroup` [L541](../crates/macon-engine/src/display_list.rs#L541), `DisplayList` [L846](../crates/macon-engine/src/display_list.rs#L846), `PathPrimitive` [L356](../crates/macon-engine/src/display_list.rs#L356), `RectPrimitive` [L150](../crates/macon-engine/src/display_list.rs#L150), `SegmentKey` [L596](../crates/macon-engine/src/display_list.rs#L596), `SegmentPrimitive` [L650](../crates/macon-engine/src/display_list.rs#L650), `TextPrimitive` [L428](../crates/macon-engine/src/display_list.rs#L428), `ViewportPrimitive` [L478](../crates/macon-engine/src/display_list.rs#L478)
-  - enum: `ClipShape` [L524](../crates/macon-engine/src/display_list.rs#L524), `Primitive` [L722](../crates/macon-engine/src/display_list.rs#L722)
-  - const: `MAX_CLIP_DEPTH` [L42](../crates/macon-engine/src/display_list.rs#L42), `MAX_SEGMENT_DEPTH` [L85](../crates/macon-engine/src/display_list.rs#L85)
+  - struct: `Border` [L91](../crates/macon-engine/src/display_list.rs#L91), `ClipGroup` [L542](../crates/macon-engine/src/display_list.rs#L542), `DisplayList` [L950](../crates/macon-engine/src/display_list.rs#L950), `ImagePrimitive` [L735](../crates/macon-engine/src/display_list.rs#L735), `PathPrimitive` [L357](../crates/macon-engine/src/display_list.rs#L357), `RectPrimitive` [L151](../crates/macon-engine/src/display_list.rs#L151), `SegmentKey` [L597](../crates/macon-engine/src/display_list.rs#L597), `SegmentPrimitive` [L651](../crates/macon-engine/src/display_list.rs#L651), `TextPrimitive` [L429](../crates/macon-engine/src/display_list.rs#L429), `ViewportPrimitive` [L479](../crates/macon-engine/src/display_list.rs#L479)
+  - enum: `ClipShape` [L525](../crates/macon-engine/src/display_list.rs#L525), `ImageSampling` [L699](../crates/macon-engine/src/display_list.rs#L699), `Primitive` [L822](../crates/macon-engine/src/display_list.rs#L822)
+  - const: `MAX_CLIP_DEPTH` [L43](../crates/macon-engine/src/display_list.rs#L43), `MAX_SEGMENT_DEPTH` [L86](../crates/macon-engine/src/display_list.rs#L86)
 - Phương thức (`impl Type`):
-  - `RectPrimitive` (`src/display_list.rs:175`): `new` L177, `with_paint` L215, `with_shadow` L244, `with_inner_shadow` L252, `rounded` L259, `bordered` L266, `effective_corner_radius` L277, `effective_border_width` L282
-  - `PathPrimitive` (`src/display_list.rs:371`): `fill` L373, `stroke` L378, `with_paint` L395, `with_offset` L408
-  - `TextPrimitive` (`src/display_list.rs:443`): `new` L445, `with_spans` L457
-  - `ViewportPrimitive` (`src/display_list.rs:487`): `new` L489
-  - `ClipGroup` (`src/display_list.rs:548`): `new` L553, `shape` L582, `content` L587
-  - `SegmentPrimitive` (`src/display_list.rs:658`): `new` L661, `key` L672, `content` L677
-  - `DisplayList` (`src/display_list.rs:947`): `new` L949, `push` L958, `push_rect` L984, `push_text` L989, `push_path` L994, `push_viewport` L999, `push_clip` L1004, `push_segment` L1009, `depth` L1020, `iter` L1104, `iter_flat` L1150, `len` L1182, `is_empty` L1187, `clear` L1192
+  - `RectPrimitive` (`src/display_list.rs:176`): `new` L178, `with_paint` L216, `with_shadow` L245, `with_inner_shadow` L253, `rounded` L260, `bordered` L267, `effective_corner_radius` L278, `effective_border_width` L283
+  - `PathPrimitive` (`src/display_list.rs:372`): `fill` L374, `stroke` L379, `with_paint` L396, `with_offset` L409
+  - `TextPrimitive` (`src/display_list.rs:444`): `new` L446, `with_spans` L458
+  - `ViewportPrimitive` (`src/display_list.rs:488`): `new` L490
+  - `ClipGroup` (`src/display_list.rs:549`): `new` L554, `shape` L583, `content` L588
+  - `SegmentPrimitive` (`src/display_list.rs:659`): `new` L662, `key` L673, `content` L678
+  - `ImagePrimitive` (`src/display_list.rs:748`): `new` L750, `with_source` L761, `with_sampling` L767, `with_opacity` L773
+  - `DisplayList` (`src/display_list.rs:1055`): `new` L1057, `push` L1066, `push_rect` L1092, `push_text` L1097, `push_path` L1102, `push_image` L1127, `push_viewport` L1132, `push_clip` L1137, `push_segment` L1142, `depth` L1153, `iter` L1237, `iter_flat` L1283, `len` L1315, `is_empty` L1320, `clear` L1325
 - `impl Trait for Type`:
-  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:682`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:861`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:886`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:1246`): `next`
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:683`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:965`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:993`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:1379`): `next`
   - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:183`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `headless`, `offscreen`, `runtime`
@@ -135,6 +136,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
+  - `image.rs` (theo import; 4 test)
   - `lifecycle.rs` (theo import; 5 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -171,6 +173,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 9 test)
+  - `image.rs` (theo import; 4 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -210,6 +213,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 9 test)
+  - `image.rs` (theo import; 4 test)
   - `lifecycle.rs` (theo import; 5 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -236,7 +240,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.
   - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor). `clip::rounded` (WP-CLIP c1, thuần CPU, chưa nối vào bộ vẽ): số học, luật bỏ hình thừa và bản ghi của clip bo góc.
   - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
-  - `image` (WP-IMG i1, thuần CPU, chưa nối vào bộ vẽ): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance.
+  - `image` (WP-IMG): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance; pipeline và sampler của ảnh.
   - `path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và chỉ số).
   - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).
   - `effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU, chưa nối vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`.
@@ -275,7 +279,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/clip/rounded.rs`: Clip bo góc, phần CPU (WP-CLIP c1): số học của hình ở pixel ([`clip_px`]), luật thu scissor và bỏ hình thừa ([`ClipSet`]), bản ghi clip của một lớp ([`ClipRecords`]) và giới hạn buffer của nó.
     - `src/gpu/clip/rounded/tests.rs` (test-only): (test đơn vị)
     - `src/gpu/draw.rs`: Vẽ một khung: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, dựng và kiểm kế hoạch khung (`FramePlan`, WP-RT1), ghi buffer và encode mọi pass vào một encoder, submit một lần. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
-    - `src/gpu/image.rs`: Quad ảnh, thuần CPU (WP-IMG i1, `changes/WP-IMG.md` 4.1): đặt đích trên lưới pixel, cắt theo clip, kẹp vùng nguồn và dựng instance cho shader.
+    - `src/gpu/image.rs`: Quad ảnh (WP-IMG, `changes/WP-IMG.md` 4.1): phần CPU đặt đích trên lưới pixel, cắt theo clip, kẹp vùng nguồn và dựng instance cho `image.wgsl`; [`ImageState`] giữ pipeline và sampler.
     - `src/gpu/image/tests.rs` (test-only): (test đơn vị)
     - `src/gpu/instance.rs`: Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.
     - `src/gpu/target.rs`: Kích thước đích vẽ theo pixel vật lý: đổi từ dp (một lần), kiểm giới hạn texture, đặt viewport.
@@ -345,22 +349,23 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `pub use`: `AdmitItem` [L105](../crates/macon-engine/src/gpu/mod.rs#L105), `FRAME_TESSELLATION_UNITS` [L124](../crates/macon-engine/src/gpu/mod.rs#L124), `Fault` [L166](../crates/macon-engine/src/gpu/mod.rs#L166) (test-only), `FaultPoint` [L166](../crates/macon-engine/src/gpu/mod.rs#L166) (test-only), `Gpu` [L110](../crates/macon-engine/src/gpu/mod.rs#L110), `MAX_CHAIN_RESTARTS` [L126](../crates/macon-engine/src/gpu/mod.rs#L126) (test-only), `MAX_FRAME_RETRIES` [L129](../crates/macon-engine/src/gpu/mod.rs#L129) (test-only), `MAX_PENDING_UPLOAD_BYTES` [L166](../crates/macon-engine/src/gpu/mod.rs#L166) (test-only), `MSAA_SAMPLES` [L145](../crates/macon-engine/src/gpu/mod.rs#L145) (test-only), `MUTATION` [L132](../crates/macon-engine/src/gpu/mod.rs#L132) (test-only), `Mutation` [L132](../crates/macon-engine/src/gpu/mod.rs#L132) (test-only), `Observed` [L148](../crates/macon-engine/src/gpu/mod.rs#L148), `PaintFallback` [L123](../crates/macon-engine/src/gpu/mod.rs#L123) (test-only), `PathCaps` [L132](../crates/macon-engine/src/gpu/mod.rs#L132) (test-only), `PathCounters` [L126](../crates/macon-engine/src/gpu/mod.rs#L126) (test-only), `PlanFault` [L112](../crates/macon-engine/src/gpu/mod.rs#L112) (test-only), `RETRY_AFTER_FRAMES` [L132](../crates/macon-engine/src/gpu/mod.rs#L132) (test-only), `Renderer` [L142](../crates/macon-engine/src/gpu/mod.rs#L142), `SCENE_TARGET_NAME` [L136](../crates/macon-engine/src/gpu/mod.rs#L136) (test-only), `TargetDesc` [L145](../crates/macon-engine/src/gpu/mod.rs#L145) (test-only), `TargetUsage` [L145](../crates/macon-engine/src/gpu/mod.rs#L145) (test-only), `admit_log` [L107](../crates/macon-engine/src/gpu/mod.rs#L107) (test-only), `admit_probe` [L109](../crates/macon-engine/src/gpu/mod.rs#L109) (test-only), `arm_fault` [L166](../crates/macon-engine/src/gpu/mod.rs#L166) (test-only), `checked_target_size` [L143](../crates/macon-engine/src/gpu/mod.rs#L143), `drawn_outcome` [L113](../crates/macon-engine/src/gpu/mod.rs#L113), `effective_tolerance` [L126](../crates/macon-engine/src/gpu/mod.rs#L126) (test-only), `lock_gpu` [L118](../crates/macon-engine/src/gpu/mod.rs#L118), `offscreen_result` [L113](../crates/macon-engine/src/gpu/mod.rs#L113), `presented_attempt_outcome` [L116](../crates/macon-engine/src/gpu/mod.rs#L116) (test-only), `recovery_after` [L129](../crates/macon-engine/src/gpu/mod.rs#L129) (test-only), `require_msaa` [L146](../crates/macon-engine/src/gpu/mod.rs#L146), `retained_mutated` [L132](../crates/macon-engine/src/gpu/mod.rs#L132) (test-only), `scene_drop_log` [L136](../crates/macon-engine/src/gpu/mod.rs#L136) (test-only), `scene_select_log` [L136](../crates/macon-engine/src/gpu/mod.rs#L136) (test-only), `set_destroy_hook` [L121](../crates/macon-engine/src/gpu/mod.rs#L121) (test-only), `set_lock_hook` [L121](../crates/macon-engine/src/gpu/mod.rs#L121) (test-only), `set_reserve_first` [L137](../crates/macon-engine/src/gpu/mod.rs#L137) (test-only), `set_test_blit_tint` [L112](../crates/macon-engine/src/gpu/mod.rs#L112) (test-only), `shadow_model` [L141](../crates/macon-engine/src/gpu/mod.rs#L141) (test-only), `surface_attempt_outcome` [L116](../crates/macon-engine/src/gpu/mod.rs#L116) (test-only), `surface_failure_outcome` [L116](../crates/macon-engine/src/gpu/mod.rs#L116) (test-only), `test_gpu` [L121](../crates/macon-engine/src/gpu/mod.rs#L121) (test-only), `test_watchdog` [L121](../crates/macon-engine/src/gpu/mod.rs#L121) (test-only), `write_mesh` [L126](../crates/macon-engine/src/gpu/mod.rs#L126) (test-only)
 - Phương thức (`impl Type`):
   - `Admit` (`src/gpu/admit.rs:99`): `new` L101, `absent` L107, `reclaim` L132, `room` L165, `admit` L172
-  - `BatchPlan` (`src/gpu/batch.rs:68`): `has_path` L70, `push` L74
-  - `InstanceBuffers` (`src/gpu/batch.rs:181`): `create` L184, `draw` L209
+  - `BatchPlan` (`src/gpu/batch.rs:62`): `has_path` L64, `push` L68
+  - `InstanceBuffers` (`src/gpu/batch.rs:175`): `create` L178, `draw` L203
   - `ClipState` (`src/gpu/clip.rs:30`): `scissor_only` L32
   - `PixelRect` (`src/gpu/clip.rs:49`): `new` L51 (test-only), `full` L56, `from_clip` L67, `pixel_box` L85, `intersect` L95, `scissor` L104
   - `ClipPx` (`src/gpu/clip/rounded.rs:45`): `outer_box` L55
   - `ClipSet` (`src/gpu/clip/rounded.rs:113`): `shapes` L115, `key` L120, `enter_rounded` L130, `enter_rect` L141
   - `ClipRecords` (`src/gpu/clip/rounded.rs:175`): `push` L178, `len` L192
-  - `Gpu` (`src/gpu/context.rs:163`): `new` L166, `with_health` L182, `create_benchmark_timer` L258, `begin_attempt` L264, `times` L289, `legacy_timer` L295, `next_timed_pass` L302, `pass_timestamps` L315, `begin_plan` L327, `advance` L337, `open_frame` L350, `hold_frame` L365, `timer_mark` L371, `encode_in_frame` L377, `submit_frame` L394, `discard_frame` L424, `note_transient_peak` L461, `collect_legacy_timer` L467, `timed` L476, `end_attempt` L491, `attach_memory` L552, `scene_pool` L574, `fit_memory` L588, `fit_path_memory` L597, `memory_over_quota` L602, `idle_deadline` L608, `admit` L614, `scene_events` L632, `check_device` L643, `budget_key` L651, `holds_scene` L658, `scene_hold` L663, `finish_scene` L676, `finish_attachments` L689, `drop_frame_timer` L697, `distrust_frame_resources` L706, `release_idle_attachments` L719, `release_idle_viewports` L725, `gpu_bytes_held` L733, `held_without_scene` L741, `held_outside_pool` L747, `create_texture` L787, `update_texture` L794, `create_texture_blocking` L808, `update_texture_blocking` L819, `destroy_texture` L831, `reclaim_textures` L837, `texture_info` L842, `open_texture_attempt` L851, `settle_textures` L858, `next_texture_report` L863, `frame_timer_pairs` L869 (test-only), `has_scene_texture` L875 (test-only), `pool_held_and_quota` L882 (test-only), `pool_slots_scanned` L889 (test-only), `pool_bytes` L895 (test-only), `set_msaa` L908, `set_samples` L917 (test-only), `ensure_scene_pipelines` L922, `set_transient_attachments` L934 (test-only), `msaa_targets` L940 (test-only), `release_scene_while_pinned` L953 (test-only), `plan_retired` L970 (test-only), `damage_reused` L976 (test-only), `fill_glyph_atlas` L982 (test-only), `drop_mark` L995, `set_path_frame_budget` L1010, `wants_path_frame` L1015, `paint_fallbacks` L1022 (test-only), `shadow_pipeline_created` L1028 (test-only), `shadow_budget_fallbacks` L1036 (test-only), `path_counters` L1042 (test-only), `set_path_buffer_limit` L1049 (test-only), `set_paint_byte_cap` L1056 (test-only), `path_room_drops` L1062 (test-only), `four_sample_pipelines` L1069 (test-only), `layer_flags_capacity` L1087 (test-only), `path_pipeline_created` L1093 (test-only), `paint_pipeline_created` L1101 (test-only), `restore_diagnostics` L1109, `stats` L1123
-  - `Gpu` (`src/gpu/draw.rs:297`) (test-only): `path_room_base` L300, `probe_path_room` L310, `probe_add_path` L342
-  - `Gpu` (`src/gpu/draw.rs:514`): `draw` L518, `draw_frame` L544
+  - `Gpu` (`src/gpu/context.rs:166`): `new` L169, `with_health` L185, `create_benchmark_timer` L265, `begin_attempt` L271, `times` L296, `legacy_timer` L302, `next_timed_pass` L309, `pass_timestamps` L322, `begin_plan` L334, `advance` L344, `open_frame` L357, `hold_frame` L372, `timer_mark` L378, `encode_in_frame` L384, `submit_frame` L401, `discard_frame` L431, `note_transient_peak` L468, `collect_legacy_timer` L474, `timed` L483, `end_attempt` L498, `attach_memory` L559, `scene_pool` L581, `fit_memory` L595, `fit_path_memory` L604, `memory_over_quota` L609, `idle_deadline` L615, `admit` L621, `scene_events` L639, `check_device` L650, `budget_key` L658, `holds_scene` L665, `scene_hold` L670, `finish_scene` L683, `finish_attachments` L696, `drop_frame_timer` L704, `distrust_frame_resources` L713, `release_idle_attachments` L726, `release_idle_viewports` L732, `gpu_bytes_held` L740, `held_without_scene` L748, `held_outside_pool` L754, `create_texture` L794, `update_texture` L801, `create_texture_blocking` L815, `update_texture_blocking` L826, `destroy_texture` L838, `reclaim_textures` L844, `texture_info` L849, `open_texture_attempt` L858, `settle_textures` L866, `next_texture_report` L871, `frame_timer_pairs` L877 (test-only), `has_scene_texture` L883 (test-only), `pool_held_and_quota` L890 (test-only), `pool_slots_scanned` L897 (test-only), `pool_bytes` L903 (test-only), `set_msaa` L916, `set_samples` L925 (test-only), `ensure_scene_pipelines` L930, `set_transient_attachments` L942 (test-only), `msaa_targets` L948 (test-only), `release_scene_while_pinned` L961 (test-only), `plan_retired` L978 (test-only), `damage_reused` L984 (test-only), `fill_glyph_atlas` L990 (test-only), `drop_mark` L1004, `set_path_frame_budget` L1019, `wants_path_frame` L1024, `paint_fallbacks` L1031 (test-only), `shadow_pipeline_created` L1037 (test-only), `shadow_budget_fallbacks` L1045 (test-only), `path_counters` L1051 (test-only), `set_path_buffer_limit` L1058 (test-only), `set_paint_byte_cap` L1065 (test-only), `path_room_drops` L1071 (test-only), `four_sample_pipelines` L1078 (test-only), `layer_flags_capacity` L1096 (test-only), `path_pipeline_created` L1102 (test-only), `paint_pipeline_created` L1110 (test-only), `restore_diagnostics` L1118, `stats` L1132
+  - `Gpu` (`src/gpu/draw.rs:307`) (test-only): `path_room_base` L310, `probe_path_room` L320, `probe_add_path` L352
+  - `Gpu` (`src/gpu/draw.rs:527`): `draw` L531, `draw_frame` L557
   - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L92, `grow` L102
   - `EffectStep` (`src/gpu/effect_bounds.rs:160`): `box_shadow_outer` L162, `insets` L171
   - `ShapeBounds` (`src/gpu/effect_bounds.rs:278`): `paint` L281
   - `GroupTimes` (`src/gpu/frame_timer.rs:66`): `total_ns` L68
   - `FrameTimer` (`src/gpu/frame_timer.rs:117`): `new` L119, `begin` L163, `next_pass` L182, `mark` L203, `rewind` L216, `writes` L226, `finish_recording` L239, `encode_resolve` L258, `after_submit` L266, `release` L294, `take_untimed` L299, `in_flight` L304, `harvest` L313
-  - `ImageQuad` (`src/gpu/image.rs:44`): `place` L47, `instance` L62
+  - `ImageState` (`src/gpu/image.rs:73`): `new` L75, `ensure_pipeline` L85, `pipeline` L99, `sampler` L104
+  - `ImageQuad` (`src/gpu/image.rs:122`): `visible` L124, `place` L130, `instance` L140
   - `ContentBounds` (`src/gpu/layer_decide.rs:37`): `merge` L39
   - `OpacityClass` (`src/gpu/layer_decide.rs:62`): `of` L64
   - `LayerShapeBox` (`src/gpu/layer_decide.rs:94`): `class` L96, `pixel_box` L105
@@ -401,15 +406,15 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolBook` (`src/gpu/targets/book.rs:484`): `new` L486, `detach` L506, `attach` L522, `begin_frame` L538, `acquire` L546, `ensure_persistent` L601, `drop_persistent` L632, `persistent` L644, `release_idle` L650, `release_idle_msaa` L656, `unreserve_msaa` L665, `idle_reclaimable` L682, `end_frame` L715, `fit_to_quota` L744, `idle_deadline` L772, `over_quota` L777, `quota` L785 (test-only), `held` L790, `bytes` L800, `bytes_of` L805, `bytes_transient` L813, `transient_bytes` L819, `has_idle` L836, `transient_count` L844, `created` L853, `viewport_created` L858, `slot` L863, `slot_count` L868, `msaa_slots` L874 (test-only), `slots_scanned` L880 (test-only)
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:175`): `new` L176, `ensure_pipelines` L232, `color_atlas_bytes` L261, `color_bind_group` L269, `glyphs_dropped` L273, `glyphs_unsupported` L277, `texts_skipped` L281, `uploaded_bytes` L286, `set_counters` L290, `cache_entries` L296, `reset_if_overflowed` L301, `distrust` L324, `overflowed` L331, `fill_atlas` L338 (test-only), `queue_text` L350
-  - `SubmitMarks` (`src/gpu/textures.rs:107`): `next` L109, `issue` L114, `cell` L120, `add_upload` L125, `waiting` L152, `drain` L157, `device_lost` L170, `upload_total` L178 (test-only)
-  - `TextureStore` (`src/gpu/textures.rs:194`): `new` L196, `bytes` L211, `max_dimension` L216, `device_lost` L221, `lost_message` L226, `simulate_device_lost` L232 (test-only), `health` L238 (test-only), `create` L301, `create_blocking` L331, `note_submit` L381, `submit_release` L396, `poll_progress` L407, `drain_progress` L418, `reclaim` L429, `update` L488, `update_blocking` L550, `destroy` L584, `info` L608, `status` L616, `wait_submitted` L625, `settle` L632, `flush` L665, `take_damage` L679, `report_mark` L684, `has_turn_work` L689, `next_report` L694, `gpu_idle` L700, `upload_pending` L711 (test-only), `idle_count` L717 (test-only), `gpu_texture` L723 (test-only), `revision` L729 (test-only), `len` L735 (test-only), `ledger` L741 (test-only), `observe` L747, `metadata_len` L763 (test-only)
-  - `Observed` (`src/gpu/textures.rs:788`): `before_create` L790, `since` L797
+  - `SubmitMarks` (`src/gpu/textures.rs:113`): `next` L115, `issue` L120, `cell` L126, `add_upload` L131, `waiting` L158, `drain` L163, `device_lost` L176, `upload_total` L184 (test-only)
+  - `TextureStore` (`src/gpu/textures.rs:200`): `new` L202, `bytes` L220, `max_dimension` L225, `device_lost` L230, `lost_message` L235, `simulate_device_lost` L241 (test-only), `health` L247 (test-only), `create` L310, `create_blocking` L340, `note_submit` L390, `submit_release` L405, `poll_progress` L416, `drain_progress` L427, `reclaim` L438, `update` L499, `update_blocking` L561, `destroy` L595, `info` L619, `status` L627, `wait_submitted` L636, `settle` L643, `drawable` L680, `bind_layout` L689, `bind` L694, `withhold_results` L700 (test-only), `flush` L706, `take_damage` L720, `report_mark` L725, `has_turn_work` L730, `next_report` L735, `gpu_idle` L741, `upload_pending` L752 (test-only), `idle_count` L758 (test-only), `gpu_texture` L764 (test-only), `revision` L770 (test-only), `len` L776 (test-only), `ledger` L782 (test-only), `observe` L788, `metadata_len` L804 (test-only)
+  - `Observed` (`src/gpu/textures.rs:829`): `before_create` L831, `since` L838
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L184, `draw` L237, `resolve` L269
 - `impl Trait for Type`:
-  - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:257`): `fits`, `admit`
-  - `SceneStore for SceneRoom` (`src/gpu/draw.rs:476`): `pool`
-  - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:482`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
+  - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:267`): `fits`, `admit`
+  - `SceneStore for SceneRoom` (`src/gpu/draw.rs:489`): `pool`
+  - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:495`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:294`) (test-only): `drop`
   - `Default for PerSamples` (`src/gpu/pipeline.rs:25`): `default`
@@ -423,7 +428,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 437
+- Test đơn vị trong module (`#[test]`): 444
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -473,14 +478,15 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1010`): `add_fill_vertex`
   - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1019`): `add_stroke_vertex`
   - `From<Error> for Stop` (`src/graphics/path.rs:1472`): `from`
-  - `Default for ByTexture` (`src/graphics/texture.rs:208`): `default`
-  - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:736`): `drop`
+  - `Default for ByTexture` (`src/graphics/texture.rs:220`): `default`
+  - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 258
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 11 test)
+  - `image.rs` (theo import; 4 test)
   - `image_decode.rs` (theo import; 20 test)
   - `texture_context.rs` (theo import; 4 test)
 
@@ -517,6 +523,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless_script.rs` (theo tên; 9 test)
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
+  - `image.rs` (theo import; 4 test)
   - `texture_context.rs` (theo import; 4 test)
 
 ## memory
@@ -555,6 +562,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen.rs`: (gốc module, mô tả ở trên)
   - `src/offscreen/fault_tests.rs` (test-only): Lượt vẽ gặp lỗi GPU ở từng chặng (issue #202, bảng ở `changes/FIX-202.md`): `render` phải trả đúng loại `Err`, không panic, không trả ảnh; byte GPU đang giữ về giá trị trước lượt; lượt kế tiếp vẽ đúng (hoặc báo mất device, nếu lỗi là mất device). Lỗi tiêm bằng `gpu::frame_fault`, không cần GPU hết bộ nhớ thật. Mỗi chặng chạy ở hai trạng thái ([`Start`]): bộ vẽ mới, và bộ vẽ đã vẽ đúng một khung nên đang giữ viewport, atlas, `R`, attachment, timer.
   - `src/offscreen/idle_tests.rs` (test-only): Chính sách mục rảnh của pool target trên GPU (WP-RT1 b5, 3.2, 7.2): `N_IDLE = 2`, `T_IDLE = 1 s`, tuổi đo bằng nguồn thời gian của host (`render_attempt` nhận `now`), ở đây là đồng hồ giả. Bảng 2.3 (c) trên GPU phải bằng dòng "Mô hình" của kế hoạch (cũng là số của mô hình CPU, `gpu::targets::tests`); T-idle-first: ô rảnh quá `T_IDLE` bị thả ở khung kế dù `idle ≤ N_IDLE`. Sau mỗi khung phần pool giữ ≤ hạn mức (P-1). Mỗi ca in một dòng `MEASURED rt1 b5` cho `changes/WP-RT1.md` mục 11.
+  - `src/offscreen/image_tests.rs` (test-only): Ảnh (`Primitive::Image`, WP-IMG) trên adapter thật: bảng vẽ hay bỏ của `changes/WP-IMG.md` 2.1, pixel so với tham chiếu CPU `f64`, ngân sách, vẽ lại vì atlas glyph đầy, MSAA và số lượt vẽ.
   - `src/offscreen/msaa_budget_tests.rs` (test-only): Ngân sách của vẽ 4 mẫu offscreen (WP-MSAA b4, `changes/WP-MSAA.md` 3.5, mục 4): khung xin chỗ cho attachment qua bốn nhánh N1–N4, hạ cả khung xuống 1 mẫu khi thiếu chỗ (đếm một lần mỗi lần thử), attachment rảnh không bao giờ làm bỏ primitive, và tổng byte giữ không vượt trần ở thời điểm nào. Bật 4 mẫu bằng `OffscreenConfig::with_msaa`; ca đổi số mẫu giữa hai khung gọi thẳng `Gpu::set_samples`.
   - `src/offscreen/msaa_random_tests.rs` (test-only): Bộ ngẫu nhiên GPU của WP-MSAA b8 (`changes/WP-MSAA.md` 6.3, 6.5): 2.000 ca, hạt giống cố định [`SEED`], mỗi ca vẽ cùng một display list ở `Off` và `X4`. Cảnh: hình (bo góc, viền, alpha), gradient tuyến tính và xuyên tâm, bóng ngoài và trong, chữ, 0–4 viewport (cỡ trùng nhau, trùng cỡ đích, và khác nhau; có chữ và clip bên trong), clip lồng tới ba mức (cả quanh viewport), bốn scale, nền đục và trong suốt, cờ `R`. Ngân sách theo sáu loại: đủ, thiếu vừa, thiếu nhiều, `R` vừa khít và `R` thiếu một byte (hai điều kiện của 6.5, trên cảnh có viewport và ô rảnh của khung trước), và ngẫu nhiên quanh các ngưỡng. Làn `R` lặp lại nguyên khung trước ở nửa số khung: cảnh mới mỗi khung là damage lớn liên tiếp, engine vẽ thẳng và bỏ `R` (`N_LARGE_STREAK`), nên không có ca 6.5 nào nếu không lặp. Cỡ chữ lấy từ một tập nhỏ để atlas glyph không đầy (khung vẽ lại thì `instance_bytes` cộng cả lần vẽ bỏ dở).
   - `src/offscreen/msaa_scene_tests.rs` (test-only): Vẽ 4 mẫu offscreen khi khung có viewport hoặc có `R` (WP-MSAA b5, `changes/WP-MSAA.md` 3.5–3.7, 6.5): attachment theo cỡ dùng chung, đường F resolve vào `R`, `R` và ngân sách, hạn mức lớp (bảng 3.7), đổi số mẫu giữa hai khung, và chuỗi khung ngẫu nhiên. Bật 4 mẫu như `msaa_budget_tests`.
@@ -589,7 +597,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:108`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 261
+- Test đơn vị trong module (`#[test]`): 268
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -599,6 +607,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
+  - `image.rs` (theo import; 4 test)
   - `lifecycle.rs` (theo import; 5 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -636,6 +645,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 9 test)
+  - `image.rs` (theo import; 4 test)
   - `texture_context.rs` (theo import; 4 test)
 
 ## profile
@@ -672,9 +682,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
   - `src/resource/table/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/resource/mod.rs`):
-  - struct: `Accounting` [L302](../crates/macon-engine/src/resource/mod.rs#L302), `Demand` [L321](../crates/macon-engine/src/resource/mod.rs#L321), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L234](../crates/macon-engine/src/resource/mod.rs#L234), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L174](../crates/macon-engine/src/resource/mod.rs#L174)
-  - enum: `Admission` [L340](../crates/macon-engine/src/resource/mod.rs#L340)
-  - fn: `admission_calls` [L475](../crates/macon-engine/src/resource/mod.rs#L475) (test-only), `surface_bytes_estimate` [L205](../crates/macon-engine/src/resource/mod.rs#L205)
+  - struct: `Accounting` [L307](../crates/macon-engine/src/resource/mod.rs#L307), `Demand` [L326](../crates/macon-engine/src/resource/mod.rs#L326), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L239](../crates/macon-engine/src/resource/mod.rs#L239), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L179](../crates/macon-engine/src/resource/mod.rs#L179)
+  - enum: `Admission` [L345](../crates/macon-engine/src/resource/mod.rs#L345)
+  - fn: `admission_calls` [L480](../crates/macon-engine/src/resource/mod.rs#L480) (test-only), `surface_bytes_estimate` [L210](../crates/macon-engine/src/resource/mod.rs#L210)
   - const: `BYTES_PER_QUAD` [L19](../crates/macon-engine/src/resource/mod.rs#L19), `FLOATS_PER_QUAD` [L17](../crates/macon-engine/src/resource/mod.rs#L17)
   - mod: `ledger` [L11](../crates/macon-engine/src/resource/mod.rs#L11), `table` [L13](../crates/macon-engine/src/resource/mod.rs#L13)
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
@@ -690,9 +700,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ResourceGrant` (`src/resource/ledger.rs:1308`): `gpu_bytes` L1324, `cpu_scratch_bytes` L1329, `soft_quota_bytes` L1334, `release_scratch` L1339, `object_created` L1351, `abort_before_object` L1359
   - `HeldGrant` (`src/resource/ledger.rs:1390`): `gpu_bytes` L1392, `cpu_scratch_bytes` L1397, `soft_quota_bytes` L1402, `release_scratch` L1407, `commit` L1414, `begin_release` L1421
   - `ResourceBudget` (`src/resource/mod.rs:65`): `new` L75, `with_max_gpu_bytes` L84, `with_max_cpu_bytes` L91
-  - `GpuHealth` (`src/resource/mod.rs:240`): `record_lost` L248, `on_lost` L263, `is_lost` L274, `lost_message` L279, `record_uncaptured` L287, `uncaptured_count` L294
-  - `Demand` (`src/resource/mod.rs:328`): `instance` L330
-  - `Accounting` (`src/resource/mod.rs:353`): `admission` L363, `checked_admission` L384, `gpu_short` L405, `fits` L412, `headroom` L436, `headroom_split` L444, `gpu_over_budget` L456, `clear_reservations` L461
+  - `GpuHealth` (`src/resource/mod.rs:245`): `record_lost` L253, `on_lost` L268, `is_lost` L279, `lost_message` L284, `record_uncaptured` L292, `uncaptured_count` L299
+  - `Demand` (`src/resource/mod.rs:333`): `instance` L335
+  - `Accounting` (`src/resource/mod.rs:358`): `admission` L368, `checked_admission` L389, `gpu_short` L410, `fits` L417, `headroom` L441, `headroom_split` L449, `gpu_over_budget` L461, `clear_reservations` L466
   - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
   - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
 - `impl Trait for Type`:
@@ -896,18 +906,21 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
 - [`src/gpu/blit.wgsl`](../crates/macon-engine/src/gpu/blit.wgsl): Ghép texture viewport lên khung: quad 1:1, lấy mẫu RGBA. Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L37)
   - Dùng bởi (`include_str!`): `src/gpu/targets.rs:144` `TargetPool::ensure_pipeline`; `src/gpu/pipeline_tests.rs:284` `pipelines_in_pass` (test-only)
+- [`src/gpu/image.wgsl`](../crates/macon-engine/src/gpu/image.wgsl): Quad ảnh của ứng dụng (WP-IMG, `gpu/image.rs`). Mọi giá trị ở pixel vật lý hoặc texel; quad đã cắt theo clip trên CPU.
+  - Điểm vào: `vs_image` (vertex, L31), `fs_image` (fragment, L45)
+  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:469`; `src/gpu/image/tests.rs:392` `the_shader_uses_the_same_nearest_bias` (test-only); `src/gpu/pipeline.rs:599` `image_fragment_reads_no_interpolated_varying` (test-only)
 - [`src/gpu/paint_rect.wgsl`](../crates/macon-engine/src/gpu/paint_rect.wgsl): Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-GRAD không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này.
   - Điểm vào: `vs_paint` (vertex, L33), `fs_paint` (fragment, L104)
-  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:169` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:229` `PATH_WGSL`; `src/gpu/pipeline.rs:459` `paint_fragment_reads_no_interpolated_varying` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:169` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:229` `PATH_WGSL`; `src/gpu/pipeline.rs:544` `paint_fragment_reads_no_interpolated_varying` (test-only)
 - [`src/gpu/path.wgsl`](../crates/macon-engine/src/gpu/path.wgsl): Path 2D (WP-PATH b3). Ghép SAU `rect.wgsl` và `paint_rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `paint_words` (buffer paint của lớp, cùng layout bind group với pipeline gradient) và `paint_f32`.
   - Điểm vào: `vs_path` (vertex, L24), `fs_path` (fragment, L32)
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:230` `PATH_WGSL`
 - [`src/gpu/rect.wgsl`](../crates/macon-engine/src/gpu/rect.wgsl): Hình chữ nhật bo góc + viền bằng khoảng cách có dấu (SDF). Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L46)
-  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:107` `create_rect_pipeline`; `src/gpu/pipeline.rs:169` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:228` `PATH_WGSL`; `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/damage/tests.rs:57` `rect_raster_quad_matches_the_shader_expansion` (test-only); `src/gpu/pipeline.rs:487` `rect_fragment_reads_no_interpolated_varying` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:107` `create_rect_pipeline`; `src/gpu/pipeline.rs:169` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:228` `PATH_WGSL`; `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/damage/tests.rs:57` `rect_raster_quad_matches_the_shader_expansion` (test-only); `src/gpu/pipeline.rs:572` `rect_fragment_reads_no_interpolated_varying` (test-only)
 - [`src/gpu/shadow.wgsl`](../crates/macon-engine/src/gpu/shadow.wgsl): Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-SHADOW không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.
   - Điểm vào: `vs_shadow` (vertex, L34), `fs_shadow` (fragment, L136)
-  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/gpu/pipeline.rs:515` `shadow_fragment_reads_no_interpolated_varying` (test-only); `src/gpu/shadow/tests.rs:972` `segment_count_is_the_smallest_that_meets_the_budget` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:291` `SHADOW_WGSL`; `src/gpu/pipeline.rs:622` `shadow_fragment_reads_no_interpolated_varying` (test-only); `src/gpu/shadow/tests.rs:972` `segment_count_is_the_smallest_that_meets_the_budget` (test-only)
 - [`src/gpu/text.wgsl`](../crates/macon-engine/src/gpu/text.wgsl): Glyph: quad có mặt nạ alpha từ atlas R8. Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L37)
   - Dùng bởi (`include_str!`): `src/gpu/text_render.rs:244` `TextRenderer::ensure_pipelines`; `src/gpu/pipeline_tests.rs:268` `pipelines_in_pass` (test-only)

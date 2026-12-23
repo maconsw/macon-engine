@@ -4,7 +4,8 @@
 #[cfg(test)]
 use crate::resource::BYTES_PER_QUAD;
 
-use crate::graphics::texture::{ImageSampling, TextureHandle};
+use crate::display_list::ImageSampling;
+use crate::graphics::texture::TextureHandle;
 
 use super::clip::{ClipSetId, ClipState, PixelRect};
 
@@ -25,13 +26,6 @@ pub(super) enum BatchKind {
     Path,
     /// Quad ảnh (instance 64 B của `gpu/image.rs`). Mang texture và cách lấy mẫu, nên phép so `kind` trong
     /// [`BatchPlan::push`] chỉ gộp ảnh với lượt ngay trước khi cả hai trùng (WP-IMG, B1).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "WP-IMG i1: `Primitive::Image` dựng lượt này từ i2, bước gỡ dòng này"
-        )
-    )]
     Image {
         texture: TextureHandle,
         sampling: ImageSampling,
@@ -310,6 +304,25 @@ mod tests {
         plan.push(BatchKind::Viewport, 1, FULL);
         assert_eq!(plan.batches.len(), 2);
         assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
+    }
+
+    /// B1 với ô của kho được dùng lại: cùng `index`, khác `generation` là hai texture, không gộp.
+    #[test]
+    fn image_batches_split_on_a_reused_slot() {
+        let image = |generation| BatchKind::Image {
+            texture: TextureHandle::fake_generation(3, generation),
+            sampling: ImageSampling::Linear,
+        };
+        let mut plan = BatchPlan::default();
+        for generation in [0, 0, 1, 1, 1, 0] {
+            plan.push(image(generation), 1, FULL);
+        }
+        let got: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (b.kind, b.first, b.count))
+            .collect();
+        assert_eq!(got, [(image(0), 0, 2), (image(1), 2, 3), (image(0), 5, 1)]);
     }
 
     /// B1: mọi dãy tới 4 lệnh trên 10 khoá, so với phép nhóm hiển nhiên (`check_batches` của
