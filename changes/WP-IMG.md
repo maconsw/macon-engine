@@ -412,4 +412,8 @@ nó. Khác hay rõ hơn bản kế hoạch:
 - **Gộp lượt:** `image_batches_split_on_a_reused_slot` kiểm hai tay cầm cùng ô, khác thế hệ.
 - **Hàng P** của bảng 2.1 được thử cả khi kết quả GPU chưa tới (`TextureStore::withhold_results`, chỉ test).
 
-`image` đã có trong `GPU_TESTS` của `ci.yml`. Còn lại của i2: người xem duyệt bốn ảnh golden của I08.
+`image` đã có trong `GPU_TESTS` của `ci.yml`.
+
+**Golden I08.** Chủ dự án duyệt bốn ảnh golden của I08 (`image_1x.png`, `image_1_25x.png`, `image_1_5x.png`, `image_2x.png`)
+ngày 2026-12-23. Ảnh commit trùng byte với bản đã duyệt, không sinh lại. Câu "ảnh chưa có" ở `lib.rs`, `docs/SDK.md`,
+`docs/RELEASE_NOTES.md` và `docs/ARCHITECTURE.md` được sửa cùng lúc (N-2 của review PR #251), sớm hơn i4.

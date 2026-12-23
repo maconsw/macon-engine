@@ -4,6 +4,9 @@
 
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
+**Tính năng mới**
+- `Primitive::Image` (`ImagePrimitive`, `ImageSampling`, `DisplayList::push_image`): vẽ texture của ứng dụng, hoặc một vùng của nó, với lấy mẫu `Linear`/`Nearest` và opacity; ảnh không vẽ được đếm ở `Diagnostics::images_skipped`. Hiện chỉ `OffscreenRenderer` tạo được texture; cửa sổ và headless chưa. Số liệu damage của `FrameStats` chưa tính việc nội dung texture đổi khi danh sách giữ nguyên. Hướng dẫn: `docs/SDK.md`, mục 4 và 5.
+
 **Thay đổi phá vỡ API**
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]`: ngoài crate không dựng được bằng struct literal, kể cả `Struct { a, ..Default::default() }` (lỗi `E0639`). Dựng bằng `new`/`with_*`/`default()` rồi gán trường công khai nếu cần; khi tách trường bằng pattern thì thêm `..`. Hướng dẫn chuyển đổi: `docs/SDK.md`, mục 1.
 - `NamedKey`, `Key` và `CursorIcon` (module `input`) là `#[non_exhaustive]`: ngoài crate, `match` đầy đủ mà không có nhánh `_` thành lỗi `E0004`. Chuyển đổi: thêm nhánh `_ => {}`; dựng giá trị và so sánh không đổi. Bản cũ (tag `v0.1.0-alpha.1`, rev `1f6d193`) vẫn dùng được, không phải di chuyển nếu giữ ghim. Hướng dẫn: `docs/SDK.md`, mục 1.
