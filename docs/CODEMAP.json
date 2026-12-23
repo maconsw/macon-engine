@@ -2868,11 +2868,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 12,
+          "line": 13,
           "methods": [
             {
               "class": "production",
-              "line": 22,
+              "line": 23,
               "name": "offset",
               "vis": "pub(crate)"
             }
@@ -2884,11 +2884,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 36,
+          "line": 37,
           "methods": [
             {
               "class": "production",
-              "line": 38,
+              "line": 39,
               "name": "scissor_only",
               "vis": "pub(crate)"
             }
@@ -2900,41 +2900,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 55,
+          "line": 56,
           "methods": [
             {
               "class": "test-only",
-              "line": 57,
+              "line": 58,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 62,
+              "line": 63,
               "name": "full",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 73,
+              "line": 74,
               "name": "from_clip",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 91,
+              "line": 92,
               "name": "pixel_box",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 101,
+              "line": 102,
               "name": "intersect",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 110,
+              "line": 111,
               "name": "scissor",
               "vis": "pub(crate)"
             }
@@ -6639,7 +6639,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 473
+        "unit": 477
       },
       "used_by": [
         "offscreen",
@@ -13630,7 +13630,7 @@
       ]
     }
   ],
-  "src_tests": 1714,
+  "src_tests": 1718,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

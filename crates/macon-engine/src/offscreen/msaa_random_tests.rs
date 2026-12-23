@@ -343,12 +343,19 @@ fn random_scene(rng: &mut Rng, area: Size) -> Scene {
 /// Hình pixel `[x0, x1) × [y0, y1)`.
 type Pixels = (i64, i64, i64, i64);
 
-/// Như `gpu/clip.rs` `PixelRect::from_clip`: gốc làm tròn, cỡ `ceil`.
+/// Cỡ pixel của cạnh `dp`, như `gpu/target.rs` `ceil_size`: làm tròn lên, phần dư tới 1/256 px bị bỏ.
+pub(super) fn length_px(dp: f32, scale: f32) -> i64 {
+    let px = (dp * scale).max(0.0);
+    let whole = px.floor();
+    whole as i64 + i64::from(px - whole > if whole > 0.0 { 1.0 / 256.0 } else { 0.0 })
+}
+
+/// Như `gpu/clip.rs` `PixelRect::from_clip`: gốc làm tròn, cỡ [`length_px`].
 fn from_clip(r: Rect, scale: f32) -> Pixels {
     let x0 = (r.origin.x * scale).round() as i64;
     let y0 = (r.origin.y * scale).round() as i64;
-    let w = (r.size.width * scale).max(0.0).ceil() as i64;
-    let h = (r.size.height * scale).max(0.0).ceil() as i64;
+    let w = length_px(r.size.width, scale);
+    let h = length_px(r.size.height, scale);
     (x0, y0, x0 + w, y0 + h)
 }
 

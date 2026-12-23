@@ -422,8 +422,8 @@ impl OffscreenRenderer {
         &self.adapter_name
     }
 
-    /// Vẽ `list` lên nền `clear`; ảnh có kích thước `ceil(size * scale_factor)` pixel. `text` có thể
-    /// là `None` nếu `list` không có chữ; ngược lại trả `Error::Font`.
+    /// Vẽ `list` lên nền `clear`; ảnh có kích thước `ceil(size * scale_factor)` pixel (phần dư tới 1/256 px, do sai
+    /// số `f32`, bị bỏ). `text` có thể là `None` nếu `list` không có chữ; ngược lại trả `Error::Font`.
     ///
     /// Mất thiết bị GPU (driver reset, device bị huỷ) đã được ghi nhận (callback mất device của wgpu đã chạy) trước
     /// lần kiểm ở đầu lần gọi ⇒ `Error::DeviceLost`, ở lần gọi này và mọi lần sau, kiểm TRƯỚC
