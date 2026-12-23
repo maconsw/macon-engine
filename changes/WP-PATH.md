@@ -934,7 +934,7 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Đại lượng | Ngưỡng | Cách đo | Trạng thái |
 |---|---|---|---|
 | Khung không path: ảnh, bộ đếm | 82/82 giống `main`; I-P1 | 6.3 | tất định, mọi bước từ b3 |
-| Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9: **chưa đủ dữ liệu** (3/7 khoá đạt, 4 không phân giải, 0 không đạt; trung vị A/B −0,68..+1,65 %; mục 10, b9). `Auto` một lượt: chưa đủ dữ liệu (3/7 đạt, 0 không đạt). b9 fix1: không đo thêm, 8/9 cặp (lượt, khoá) không phân giải do IQR A/A' vượt ±2 %, không do thiếu vòng (mục 10, b9 fix1) |
+| Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9: **chưa đủ dữ liệu** (3/7 khoá đạt, 4 không phân giải, 0 không đạt; trung vị A/B −0,68..+1,65 %; mục 10, b9). `Auto` một lượt: chưa đủ dữ liệu (3/7 đạt, 0 không đạt). b9 fix1: không đo thêm, 8/9 cặp (lượt, khoá) không phân giải do IQR A/A' vượt ±2 %, không do thiếu vòng (mục 10, b9 fix1). **Đo lại 2026-12-23** (thay kết luận trên): `Off` hai lượt vẫn **chưa đủ dữ liệu** (5/7 đạt, 0 không đạt; trung vị A/B −1,27..+0,81 %); `Auto` một lượt vẫn **chưa đủ dữ liệu** (6/7 đạt, 0 không đạt; −0,69..+0,31 %) |
 | Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3; b9 fix1 (`pfix1`, `pfix2`): khớp ở H1..H3 |
 | Ví dụ: nét polyline 10.000 đoạn (Miter/Butt, rộng 2) | **đo b0**: V = 30.665, I = 63.351 ⇒ 621.416 B ≈ 0,59 MiB mỗi khung (ước cũ theo dải 2 đỉnh mỗi điểm: V ≈ 20.002, I ≈ 60.000, 0,46 MiB) | bench b0 (mục 10) | đã đo |
 | Cache CPU | ≤ `max(PATH_CACHE_BYTES = 8 MiB, B_dùng)`, byte hạch toán thật (I-P6; đề xuất, Q-P19) | `path_cache_bytes` sau chuỗi thao tác ngẫu nhiên, gồm path lỗi và path bị từ chối chỗ | tất định |
@@ -4152,6 +4152,10 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - Bốn lượt, đúng thứ tự: `gauge-1` (6 vòng), `off-1`, `off-2` (24 vòng mỗi lượt), `auto-1` (24 vòng, MỘT lượt như 7.1). A `9e3c9eb`, B `78b0fb4`. Cả bốn cây dựng trước khi đo, từ chính commit ghi dòng này. Tên cổng có chữ `measure` (home1 chạy độc quyền), các lượt nối tiếp.
   - `gauge-1` không `GAUGE=PASS` ⇒ không chạy ABBA. Chỉ chạy lại một lượt khi nó không dùng được theo quy tắc sẵn có (`RUN_ELIGIBLE=0`, `RUN_FAILED`, lượt bị ngắt), không bao giờ vì kết luận; mọi lượt bỏ đều được ghi. `LOAD_WAIT=timeout` không tự nó loại lượt, nhưng phải nêu.
   - Kết luận chỉ từ các lượt mới, bằng `parse.py` trong cây đo: `--verdict off-1 off-2`, `--verdict-one auto-1`. Không gộp với lượt cũ. Dự kiến trước: phân tích giai đoạn C của fix1 cho thấy nhiễu A/A' của llvmpipe nằm sát biên ±2 %, nên CHƯA ĐỦ DỮ LIỆU vẫn là kết quả có thể xảy ra và sẽ được ghi đúng như vậy.
+- 2026-12-23, **b9 đo lại: kết quả** (`WP-PATH-perf.md`, mục "b9 đo lại"). `GAUGE=PASS`. `Off` (`off-1c`, `off-2b`): `VERDICT=CHƯA ĐỦ DỮ LIỆU`, 5/7 khoá ĐẠT, còn `render:GpuTimings` (lượt 2) và `vp:render:M4` (lượt 1). `Auto` (`auto-1`): `VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`, 6/7 khoá ĐẠT, còn `render:GpuTimings`. Không khoá nào KHÔNG ĐẠT; không hàng nào được gọi là đạt.
+  - Ba cặp (lượt, khoá) chưa phân giải đều đủ vòng sạch, chỉ hỏng ở IQR A/A' vượt ±2 %. Không chạy thêm lượt.
+  - Bỏ ba lượt, đều vì lý do có trước khi thấy số: `off-1` (`OTHERS_START=17`), `off-1b` và `off-2` (PM dừng để nhường máy).
+  - Còn chờ: PM quyết cách đóng hai hàng này; phần RTX (#116) chờ chủ dự án.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
