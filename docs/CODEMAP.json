@@ -11043,29 +11043,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 738,
+          "line": 744,
           "methods": [
             {
               "class": "production",
-              "line": 739,
+              "line": 745,
               "name": "accept_key",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 743,
+              "line": 749,
               "name": "accept_ime",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 748,
+              "line": 754,
               "name": "key_released",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 755,
+              "line": 761,
               "name": "may_drop_key_text",
               "vis": "pub(crate)"
             }
