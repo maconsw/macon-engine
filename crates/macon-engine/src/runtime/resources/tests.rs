@@ -1,7 +1,7 @@
 //! T28, T29 của `changes/WP-T3.md`: `Context` không có bộ vẽ, và các tính chất kiểu của `Context`; lượt phát texture
 //! trên kho không GPU. `with_context` và `CpuTextures` dùng chung với test của hai cài đặt và của vòng lặp cửa sổ.
 
-use super::{ResourceService, TextureTurns, texture_turn};
+use super::{LostGpu, ResourceService, TextureTurns, texture_turn};
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureOp, TextureStatus, Textures};
@@ -90,6 +90,32 @@ fn context_keeps_its_auto_traits() {
     with_context(None, |ctx| {
         let held = Borrowed(ctx);
         assert!(held.0.resources.is_none());
+    });
+}
+
+/// GPU của cửa sổ đang mất: mọi lời gọi là `DeviceLost` kèm lý do, trừ huỷ; như bộ vẽ đã mất device.
+#[test]
+fn a_lost_gpu_answers_like_a_lost_device() {
+    let (img, texture) = (pixel(), foreign_handle());
+    let mut lost = LostGpu {
+        reason: "gone".into(),
+    };
+    with_context(Some(&mut lost), |ctx| {
+        let results = [
+            ctx.create_texture(&img).map(drop),
+            #[cfg(not(target_arch = "wasm32"))]
+            ctx.create_texture_blocking(&img).map(drop),
+            ctx.update_texture(texture, (0, 0), &img),
+            #[cfg(not(target_arch = "wasm32"))]
+            ctx.update_texture_blocking(texture, (0, 0), &img),
+            ctx.texture_info(texture).map(drop),
+            ctx.texture_status(texture).map(drop),
+        ];
+        for (i, result) in results.into_iter().enumerate() {
+            assert_eq!(result, Err(Error::DeviceLost("gone".into())), "{i}");
+        }
+        assert_eq!(ctx.destroy_texture(texture), Ok(()));
+        assert_eq!(ctx.max_texture_dimension(), None);
     });
 }
 

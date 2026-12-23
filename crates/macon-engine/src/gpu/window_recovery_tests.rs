@@ -13,7 +13,9 @@ use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
 use crate::display_list::{
     DisplayList, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
 };
+use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::path::{FillRule, PathBuilder};
 use crate::memory::MemoryLedger;
@@ -171,6 +173,32 @@ fn a_replacement_renderer_continues_where_the_lost_one_stopped() {
             "lần {round}"
         );
     }
+}
+
+/// Tay cầm của bộ vẽ cũ không trỏ nhầm sang texture của bộ vẽ mới, kể cả khi số thứ tự trùng; tạo lại thì dùng được ngay.
+#[test]
+fn old_texture_handles_are_invalid_on_the_replacement() {
+    let _gpu = super::test_gpu();
+    let image = DecodedImage::from_rgba8(1, 1, vec![255; 4]).expect("image");
+    let ledger = MemoryLedger::new();
+    let Some(mut window) = Window::open(&ledger) else {
+        return;
+    };
+    let old = window.gpu.create_texture(&image).expect("texture cũ");
+    lose(&window.gpu.core.device, &window.health);
+    window.close();
+
+    let gpu = &mut Window::open(&ledger).expect("vừa có adapter").gpu;
+    let new = gpu.create_texture(&image).expect("texture mới");
+    let refused = [
+        gpu.texture_info(old).map(drop),
+        gpu.update_texture(old, (0, 0), &image),
+        gpu.destroy_texture(old),
+    ];
+    for result in refused {
+        assert!(matches!(result, Err(Error::InvalidHandle(_))), "{result:?}");
+    }
+    assert!(gpu.texture_info(new).is_ok());
 }
 
 /// Mất device ở từng chặng của khung: thả bộ vẽ thì device cũ đi theo. `on_uncaptured_error` giữ `GpuHealth` và nằm trong

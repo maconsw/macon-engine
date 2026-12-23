@@ -439,11 +439,7 @@ impl<A: App> Runner<A> {
         ctx.stats = stats;
         ctx.frame_stats = self.profiler.last();
         ctx.frame_attempt = attempt;
-        ctx.resources = self
-            .state
-            .as_mut()
-            .and_then(|gfx| gfx.gpu.renderer_mut())
-            .map(Renderer::resources);
+        ctx.resources = self.state.as_mut().map(|gfx| gfx.gpu.resources());
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
         let Some((mut commands, clipboard_reply)) = deliver_to_app(

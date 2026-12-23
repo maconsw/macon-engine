@@ -10,6 +10,7 @@ use crate::resource::{Handover, ResourceBudget, ResourceStats};
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::gpu_recovery::GpuRecovery;
+use crate::runtime::resources::{LostGpu, ResourceService, TextureTurns, texture_turn};
 use crate::time::Instant;
 
 /// Phần của bộ vẽ mà việc thay nó cần.
@@ -24,6 +25,8 @@ pub(super) trait WindowRenderer {
     fn stats(&self) -> ResourceStats;
     fn is_software(&self) -> bool;
     fn adapter_name(&self) -> &str;
+    fn resources(&mut self) -> &mut (dyn ResourceService + 'static);
+    fn texture_turns(&mut self) -> &mut dyn TextureTurns;
 }
 
 impl WindowRenderer for Renderer {
@@ -58,6 +61,14 @@ impl WindowRenderer for Renderer {
     fn adapter_name(&self) -> &str {
         self.adapter_name()
     }
+
+    fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
+        self.resources()
+    }
+
+    fn texture_turns(&mut self) -> &mut dyn TextureTurns {
+        self.texture_turns()
+    }
 }
 
 /// Bộ vẽ của cửa sổ, hoặc trạng thái chờ có lại nó.
@@ -69,8 +80,8 @@ pub(super) struct GpuSlot<R> {
     handover: Handover,
     /// Bộ vẽ gần nhất chạy trên card phần mềm: khi đó không có card thật nào để chờ.
     software: bool,
-    /// Lý do mất bộ vẽ gần nhất; `None` khi chưa mất lần nào.
-    reason: Option<Error>,
+    /// Nhận các lời gọi texture khi `renderer` là `None`; giữ lý do mất bộ vẽ gần nhất.
+    lost: LostGpu,
 }
 
 impl<R: WindowRenderer> GpuSlot<R> {
@@ -80,7 +91,7 @@ impl<R: WindowRenderer> GpuSlot<R> {
             renderer: Some(renderer),
             recovery: GpuRecovery::default(),
             handover: Handover::default(),
-            reason: None,
+            lost: LostGpu::default(),
         }
     }
 
@@ -90,6 +101,14 @@ impl<R: WindowRenderer> GpuSlot<R> {
 
     pub(super) fn renderer_mut(&mut self) -> Option<&mut R> {
         self.renderer.as_mut()
+    }
+
+    /// Bên nhận các lời gọi texture của `Context`.
+    pub(super) fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
+        match &mut self.renderer {
+            Some(renderer) => renderer.resources(),
+            None => &mut self.lost,
+        }
     }
 
     /// Số liệu của bộ vẽ. Lúc chưa có GPU: bộ đếm giữ nguyên, số đang giữ là 0.
@@ -119,12 +138,20 @@ impl<R: WindowRenderer> GpuSlot<R> {
     }
 
     /// Thả bộ vẽ đã hỏng vì `reason`. `false`: không thử tạo lại.
-    fn discard(&mut self, reason: Error, now: Instant) -> bool {
+    fn discard(&mut self, reason: String, now: Instant) -> bool {
         if let Some(renderer) = self.renderer.take() {
             self.handover = renderer.handover();
         }
-        self.reason = Some(reason);
+        self.lost.reason = reason;
         self.recovery.lost(now)
+    }
+}
+
+/// Lý do mất bộ vẽ, không kèm tên loại lỗi (`Error::DeviceLost` thêm lại nó).
+fn lost_text(error: &Error) -> String {
+    match error {
+        Error::DeviceLost(reason) | Error::Surface(reason) => reason.clone(),
+        other => other.to_string(),
     }
 }
 
@@ -162,10 +189,19 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
         {
             return;
         }
+        // Kết quả texture còn chờ phải tới ứng dụng trước khi kho texture bị thả cùng bộ vẽ.
+        texture_turn(
+            host,
+            |host| Some(host.slot()?.renderer_mut()?.texture_turns()),
+            H::dispatch,
+        );
+        if host.exiting() {
+            return;
+        }
         let Some(slot) = host.slot() else {
             return;
         };
-        if !slot.discard(reason.clone(), now) {
+        if !slot.discard(lost_text(&reason), now) {
             eprintln!("macon-engine: GPU lost too often, giving up: {reason}");
             host.dispatch(PlatformEvent::GpuUnavailable(reason));
             return;
@@ -184,8 +220,7 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
         return;
     };
     let number = attempt.number;
-    let reason = slot.reason.as_ref().map(Error::to_string);
-    let reason = reason.unwrap_or_default();
+    let reason = &slot.lost.reason;
     match created {
         Ok(mut renderer) => {
             eprintln!(
@@ -220,6 +255,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::graphics::texture::TextureStatus;
+    use crate::runtime::resources::tests::{CpuTextures, pixel};
     use crate::time::{Clock, ManualClock};
 
     type Log = Rc<RefCell<Vec<String>>>;
@@ -233,6 +270,7 @@ mod tests {
         software: bool,
         budget: ResourceBudget,
         earlier: ResourceStats,
+        textures: CpuTextures,
         log: Log,
     }
 
@@ -286,6 +324,14 @@ mod tests {
         fn adapter_name(&self) -> &str {
             "fake"
         }
+
+        fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
+            &mut self.textures
+        }
+
+        fn texture_turns(&mut self) -> &mut dyn TextureTurns {
+            &mut self.textures
+        }
     }
 
     /// Card mà lần tạo kế tiếp gặp.
@@ -319,6 +365,7 @@ mod tests {
                     software: matches!(card, Card::Software),
                     budget: ResourceBudget::default(),
                     earlier: ResourceStats::default(),
+                    textures: CpuTextures::new(),
                     log: Rc::clone(&log),
                 }),
                 clock: ManualClock::new(),
@@ -385,6 +432,7 @@ mod tests {
                 software,
                 budget: ResourceBudget::default(),
                 earlier: ResourceStats::default(),
+                textures: CpuTextures::new(),
                 log: Rc::clone(&self.log),
             })
         }
@@ -393,6 +441,10 @@ mod tests {
             let name = match event {
                 PlatformEvent::Frame(FrameOutcome::GpuError(Error::DeviceLost(_))) => "Frame",
                 PlatformEvent::GpuRestored => "GpuRestored",
+                PlatformEvent::TextureStatus { status, .. } => {
+                    assert_ne!(status, TextureStatus::Pending);
+                    "TextureStatus"
+                }
                 PlatformEvent::GpuUnavailable(Error::DeviceLost(_)) => "Unavailable(lost)",
                 PlatformEvent::GpuUnavailable(Error::Surface(_)) => "Unavailable(surface)",
                 PlatformEvent::GpuUnavailable(Error::Unsupported(_)) => "Unavailable(unsupported)",
@@ -433,6 +485,57 @@ mod tests {
         host.slot.renderer_mut().expect("có GPU").reported = true;
         serve_gpu(&mut host);
         assert_eq!(host.take(), ["drop 1", "create", "GpuRestored", "frame"]);
+    }
+
+    #[test]
+    fn waiting_texture_results_arrive_before_the_store_goes_away() {
+        let mut host = Host::new(Card::Real);
+        for _ in 0..2 {
+            host.slot
+                .resources()
+                .create_texture(&pixel())
+                .expect("created");
+        }
+        host.lose();
+        serve_gpu(&mut host);
+        assert_eq!(
+            host.take(),
+            [
+                "Frame",
+                "TextureStatus",
+                "TextureStatus",
+                "drop 1",
+                "create",
+                "GpuRestored",
+                "frame"
+            ]
+        );
+
+        let mut host = Host::new(Card::Real);
+        for _ in 0..2 {
+            host.slot
+                .resources()
+                .create_texture(&pixel())
+                .expect("created");
+        }
+        host.exit_on = "TextureStatus";
+        host.lose();
+        serve_gpu(&mut host);
+        assert_eq!(host.take(), ["Frame", "TextureStatus"], "đã thoát");
+    }
+
+    #[test]
+    fn textures_are_lost_until_the_gpu_is_back() {
+        let mut host = Host::new(device_error());
+        host.lose();
+        serve_gpu(&mut host);
+        assert_eq!(
+            host.slot.resources().create_texture(&pixel()),
+            Err(Error::DeviceLost("gone".into()))
+        );
+        host.card = Card::Real;
+        host.run(1);
+        assert!(host.slot.resources().create_texture(&pixel()).is_ok());
     }
 
     #[test]
