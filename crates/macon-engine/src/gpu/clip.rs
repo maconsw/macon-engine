@@ -1,6 +1,6 @@
 //! Vùng clip theo pixel vật lý cho scissor (E5.1) và trạng thái clip của một lệnh (WP-CLIP).
 
-use super::target::ceil_size;
+use super::target::{SIZE_TOLERANCE_PX, ceil_size};
 use crate::geometry::Rect;
 
 pub(crate) mod pipelines;
@@ -53,6 +53,25 @@ pub(crate) struct PixelRect {
     y1: i64,
 }
 
+/// Trần số đo (px) của đường nhanh trong [`PixelRect::from_clip`].
+const NEAR_PX: f32 = 1_073_741_824.0;
+
+/// `px.round()` cho `|px| < NEAR_PX`, không gọi hàm thư viện: cộng nửa đơn vị ra xa 0 rồi cắt. Tổng `f64` chỉ bị làm
+/// tròn khi `px` nhỏ hơn nhiều so với 0,5, lúc đó cắt vẫn cho 0.
+fn near_round(px: f32) -> i64 {
+    (f64::from(px) + 0.5_f64.copysign(f64::from(px))) as i64
+}
+
+/// [`ceil_size`] cho `|px| < NEAR_PX`, không gọi hàm thư viện.
+fn near_ceil_size(px: f32) -> i64 {
+    if px <= 0.0 {
+        return 0;
+    }
+    let px = f64::from(px) - SIZE_TOLERANCE_PX;
+    let whole = px as i64;
+    (whole + i64::from(px > whole as f64)).max(1)
+}
+
 impl PixelRect {
     #[cfg(test)]
     pub(crate) const fn new(x0: i64, y0: i64, x1: i64, y1: i64) -> Self {
@@ -71,7 +90,28 @@ impl PixelRect {
 
     /// Vùng clip `rect` (dp) ở `scale`: cùng quy tắc `viewport_placement` (gốc làm tròn, kích thước
     /// `ceil_size`), để clip và viewport khớp nhau ở 125%/150%. Mép xa tính trong `f64` nên clip rất lớn không bị cụt.
+    ///
+    /// Đường nhanh (issue #318): clip có mọi số đo dưới [`NEAR_PX`] tính bằng số nguyên, cùng kết quả.
+    #[inline]
     pub(crate) fn from_clip(rect: &Rect, scale: f32) -> Self {
+        let (x, y) = (rect.origin.x * scale, rect.origin.y * scale);
+        let (w, h) = (rect.size.width * scale, rect.size.height * scale);
+        // NaN và vô cực không qua phép so nào.
+        if x.abs() < NEAR_PX && y.abs() < NEAR_PX && w.abs() < NEAR_PX && h.abs() < NEAR_PX {
+            let (x0, y0) = (near_round(x), near_round(y));
+            return Self {
+                x0,
+                y0,
+                x1: x0 + near_ceil_size(w),
+                y1: y0 + near_ceil_size(h),
+            };
+        }
+        Self::from_far_clip(rect, scale)
+    }
+
+    /// Phần chậm của [`PixelRect::from_clip`], đúng cho mọi clip.
+    #[inline(never)]
+    fn from_far_clip(rect: &Rect, scale: f32) -> Self {
         // Tích `f32` như `physical_size`; chỉ khi nó tràn mới lấy tích `f64`.
         let px = |dp: f32| match dp * scale {
             p if p.is_finite() => f64::from(p),
@@ -236,6 +276,45 @@ mod tests {
             target.intersect(off).map(PixelRect::scissor),
             Some((0, 0, 20, 20))
         );
+    }
+
+    /// Đường nhanh của `from_clip` trùng phần chậm: quanh số nguyên, nửa đơn vị, dung sai cỡ, biên của nó và số đặc biệt.
+    #[test]
+    fn the_near_path_matches_the_far_path() {
+        use crate::geometry::{Point, Size};
+        let mut values = vec![0.0_f32, f32::MIN_POSITIVE, 1e-45, 1e-9, 1e30, f32::MAX];
+        values.extend([f32::INFINITY, f32::NAN]);
+        for base in [
+            0.5_f32,
+            1.0,
+            1.5,
+            2.0,
+            63.5,
+            64.0,
+            1919.5,
+            8192.0,
+            8_388_607.5,
+            NEAR_PX,
+        ] {
+            for offset in [0.0, 1.0 / 256.0, 1.0 / 128.0, 0.25] {
+                for value in [base - offset, base + offset] {
+                    values.extend([value.next_down(), value, value.next_up()]);
+                }
+            }
+        }
+        values.extend(values.clone().iter().map(|v| -v));
+        for &start in &values {
+            for &length in &values {
+                for scale in [0.5, 1.0, 1.2, 1.25, 1.5, 3.0] {
+                    let rect = Rect::new(Point::new(start, length), Size::new(length, start));
+                    assert_eq!(
+                        PixelRect::from_clip(&rect, scale),
+                        PixelRect::from_far_clip(&rect, scale),
+                        "{start} {length} scale {scale}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
