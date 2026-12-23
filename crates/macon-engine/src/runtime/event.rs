@@ -248,7 +248,8 @@ pub enum PlatformEvent {
         physical: PhysicalKey,
         /// Nhấn hay nhả.
         state: ButtonState,
-        /// Sự kiện do giữ phím lặp lại.
+        /// Sự kiện do giữ phím lặp lại. Trên đường cửa sổ, lần nhả luôn là `false`; sự kiện
+        /// tổng hợp giữ nguyên giá trị người dựng truyền vào.
         repeat: bool,
         /// Phím bổ trợ đang giữ.
         modifiers: Modifiers,
