@@ -59,7 +59,12 @@ impl FrameWindow for Window {
     }
 
     fn inner_size(&self) -> PhysicalSize<u32> {
-        Window::inner_size(self)
+        // iOS: `inner_size` của winit chỉ là vùng an toàn, còn bề mặt, `Resized` và toạ độ chạm tính theo cả cửa sổ.
+        if cfg!(target_os = "ios") {
+            Window::outer_size(self)
+        } else {
+            Window::inner_size(self)
+        }
     }
 
     fn show_menu(&self, position: Point) {

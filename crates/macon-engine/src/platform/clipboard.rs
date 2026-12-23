@@ -2,26 +2,27 @@
 //! quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và
 //! đổi lỗi.
 //!
-//! `arboard` không có nền `wasm32` (ADR 0018 mục 1.1): trên `wasm32` dùng stub `UnavailableClipboard`, luôn trả
-//! `ClipboardError::Unavailable`. Hiện app không tới được stub này: `platform::run` trả `Error::EventLoop` trên
-//! `wasm32` trước khi dựng backend. Clipboard bất đồng bộ của trình duyệt là việc của E-W2 (ADR 0018 QĐ-10).
+//! `arboard` không có nền `wasm32` (ADR 0018 mục 1.1), Android hay iOS (trên iOS nó biên dịch nhầm sang
+//! đường X11): trên ba đích này dùng stub `UnavailableClipboard`, luôn trả `ClipboardError::Unavailable`. Trên
+//! `wasm32` app hiện không tới được stub: `platform::run` trả `Error::EventLoop` trước khi dựng backend.
+//! Clipboard bất đồng bộ của trình duyệt là việc của E-W2 (ADR 0018 QĐ-10).
 
 use crate::runtime::clipboard::{ClipboardBackend, ClipboardError};
 
 /// Backend clipboard của đường cửa sổ trên nền đang biên dịch.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub(crate) type SystemClipboard = ArboardBackend;
-/// Backend clipboard của đường cửa sổ trên `wasm32`: chưa có (E-W2).
-#[cfg(target_arch = "wasm32")]
+/// Backend clipboard của đường cửa sổ trên `wasm32`, Android và iOS: chưa có.
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
 pub(crate) type SystemClipboard = UnavailableClipboard;
 
-/// Clipboard không có (`wasm32`, ADR 0018 E-W0): mọi lệnh trả `ClipboardError::Unavailable`, không chạm
-/// trình duyệt. Không chặn và không panic.
-#[cfg(target_arch = "wasm32")]
+/// Clipboard không có (`wasm32` theo ADR 0018 E-W0, Android, iOS): mọi lệnh trả
+/// `ClipboardError::Unavailable`, không chạm trình duyệt hay hệ điều hành. Không chặn và không panic.
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
 #[derive(Default)]
 pub(crate) struct UnavailableClipboard;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
 impl ClipboardBackend for UnavailableClipboard {
     fn get_text(&mut self) -> Result<String, ClipboardError> {
         Err(ClipboardError::Unavailable)
@@ -34,13 +35,13 @@ impl ClipboardBackend for UnavailableClipboard {
 
 /// Giữ MỘT `arboard::Clipboard` suốt vòng đời cửa sổ, tạo lười ở lần dùng đầu: trên X11 nội dung đã ghi
 /// mất khi đối tượng bị huỷ. Tạo lỗi thì thử lại ở lần dùng sau.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 #[derive(Default)]
 pub(crate) struct ArboardBackend {
     clipboard: Option<arboard::Clipboard>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 impl ArboardBackend {
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
         if self.clipboard.is_none() {
@@ -52,7 +53,7 @@ impl ArboardBackend {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 impl ClipboardBackend for ArboardBackend {
     /// `arboard` trả trọn chuỗi; trần 16 MiB (`MAX_CLIPBOARD_TEXT_BYTES`) chỉ áp SAU đó, ở `read_text`. Nó
     /// giới hạn dữ liệu trả cho ứng dụng, không giới hạn lượng `arboard` đọc hay cấp phát; chưa đo chi phí đọc
@@ -68,7 +69,7 @@ impl ClipboardBackend for ArboardBackend {
 
 /// Đổi lỗi của `arboard` sang `ClipboardError`. Thông điệp của `arboard` chỉ mô tả lỗi, không chứa nội
 /// dung clipboard.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 fn map_error(error: arboard::Error) -> ClipboardError {
     match error {
         // Rỗng hoặc không có định dạng văn bản; hoặc không đổi được sang UTF-8.
@@ -82,8 +83,11 @@ fn map_error(error: arboard::Error) -> ClipboardError {
     }
 }
 
-// Test của `map_error`: `arboard` và `map_error` chỉ có ngoài `wasm32`.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+// Test của `map_error`: `arboard` và `map_error` chỉ dùng ngoài `wasm32`, Android và iOS.
+#[cfg(all(
+    test,
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
 mod tests {
     use super::*;
 

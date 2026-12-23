@@ -132,6 +132,16 @@ impl<R: WindowRenderer> GpuSlot<R> {
         self.recovery.nudge(now);
     }
 
+    /// Hệ điều hành treo ứng dụng: từ đây tới `resume` bộ vẽ không được thay (Android không còn cửa sổ gốc để tạo bề mặt).
+    pub(super) fn suspend(&mut self, now: Instant) {
+        self.recovery.suspend(now);
+    }
+
+    /// Ứng dụng chạy lại; người gọi gọi `serve_gpu` sau đó để thay bộ vẽ hỏng trong lúc treo.
+    pub(super) fn resume(&mut self, now: Instant) {
+        self.recovery.resume(now);
+    }
+
     /// Thả bộ vẽ đã hỏng vì `reason`. `false`: không thử tạo lại.
     fn discard(&mut self, reason: String, now: Instant) -> bool {
         if let Some(renderer) = self.renderer.take() {
@@ -166,7 +176,8 @@ pub(super) trait GpuHost {
 }
 
 /// Thay bộ vẽ đã hỏng, và chạy lần thử tạo lại đã đến hẹn. Vòng lặp gọi nó giữa hai sự kiện, không trong `App::event`: nhờ
-/// vậy tay cầm texture không đổi nghĩa giữa một lần xử lý sự kiện. Không có gì để làm thì trả về ngay.
+/// vậy tay cầm texture không đổi nghĩa giữa một lần xử lý sự kiện. Không có gì để làm, hoặc ứng dụng đang bị treo, thì trả về
+/// ngay: bộ vẽ hỏng trong lúc treo được giữ tới lúc chạy lại.
 pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
     if host.exiting() {
         return;
@@ -175,6 +186,9 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
     let Some(slot) = host.slot() else {
         return;
     };
+    if slot.recovery.is_suspended() {
+        return;
+    }
     if let Some(renderer) = slot.renderer_mut() {
         let Some(reason) = renderer.broken() else {
             return;
@@ -429,6 +443,7 @@ mod tests {
         }
 
         fn create(&mut self, accept_software: bool) -> Result<FakeRenderer, CreateError> {
+            assert!(!self.slot.recovery.is_suspended(), "đang treo");
             self.log.borrow_mut().push("create".into());
             let card = match self.next.clone() {
                 Next::Real => card("real"),
@@ -700,6 +715,68 @@ mod tests {
             host.run(10),
             ["0 Frame", "0 drop 1", "0 create", "0 GpuRestored"]
         );
+    }
+
+    /// GPU mất khi đang treo: không thử, không có mốc thức nào, và lần mất không bị quên.
+    #[test]
+    fn a_gpu_lost_while_suspended_is_replaced_after_resuming() {
+        let mut host = Host::new(Next::Real);
+        host.slot.suspend(host.clock.now());
+        host.lose();
+        assert_eq!(host.run(60), [""; 0]);
+        assert_eq!(host.slot.next_attempt(), None);
+        host.slot.resume(host.clock.now());
+        assert_eq!(
+            host.run(60),
+            [
+                "0 Frame",
+                "0 drop 1",
+                "0 create",
+                "0 GpuRestored",
+                "0 frame"
+            ]
+        );
+    }
+
+    /// `drain_proxy` có thể đã báo lần mất khi đang treo.
+    #[test]
+    fn a_loss_reported_while_suspended_is_not_reported_again() {
+        let mut host = Host::new(Next::Real);
+        host.slot.suspend(host.clock.now());
+        host.lose();
+        let renderer = host.slot.renderer_mut().expect("có GPU");
+        assert!(renderer.take_loss_report().is_some());
+        host.run(1);
+        host.slot.resume(host.clock.now());
+        assert_eq!(
+            host.run(1),
+            ["0 drop 1", "0 create", "0 GpuRestored", "0 frame"]
+        );
+    }
+
+    /// Treo giữa hai lần thử: các lần còn lại giữ khoảng cách, không dồn vào lúc chạy lại; thôi thử chỉ báo một lần.
+    #[test]
+    fn a_suspension_does_not_use_up_the_attempts() {
+        let mut host = Host::new(device_error());
+        host.lose();
+        assert_eq!(host.run(2).len(), 5, "ba lần thử, ở 0; 0,25; 1 giây");
+        host.slot.suspend(host.clock.now());
+        assert_eq!(host.slot.next_attempt(), None);
+        assert_eq!(host.run(600), [""; 0]);
+        host.slot.resume(host.clock.now());
+        assert_eq!(
+            host.run(60),
+            ["1000 create", "6000 create", "6000 Unavailable(device)"]
+        );
+        // Đã thôi: mỗi lần chạy lại thử đúng một lần, hỏng thì không báo thêm.
+        host.slot.suspend(host.clock.now());
+        assert_eq!(host.run(60), [""; 0]);
+        host.slot.resume(host.clock.now());
+        assert_eq!(host.run(60), ["0 create"]);
+        host.next = Next::Real;
+        host.slot.suspend(host.clock.now());
+        host.slot.resume(host.clock.now());
+        assert_eq!(host.run(60), ["0 create", "0 GpuRestored", "0 frame"]);
     }
 
     #[test]

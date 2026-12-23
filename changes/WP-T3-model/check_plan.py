@@ -231,13 +231,13 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
 # Neo mã trên cây đã gộp t3g và WP-IMG i2: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
     ('runtime/context.rs', 33, 'pub struct Context<'), ('runtime/context.rs', 52, 'fn new('),
-    ('runtime/context.rs', 145, 'fn set_budget('), ('runtime/loop_state.rs', 244, 'struct Commands'),
-    ('platform/mod.rs', 61, 'fn deliver_to_app('), ('platform/mod.rs', 411, 'fn dispatch_event('),
-    ('platform/mod.rs', 432, 'Context::new('), ('platform/mod.rs', 752, 'fn about_to_wait('),
+    ('runtime/context.rs', 145, 'fn set_budget('), ('runtime/loop_state.rs', 263, 'struct Commands'),
+    ('platform/mod.rs', 70, 'fn deliver_to_app('), ('platform/mod.rs', 428, 'fn dispatch_event('),
+    ('platform/mod.rs', 449, 'Context::new('), ('platform/mod.rs', 827, 'fn about_to_wait('),
     ('headless.rs', 395, 'fn engine_owned_name('), ('headless.rs', 1179, 'fn deliver('),
     ('headless.rs', 1208, 'Context::new('), ('headless.rs', 1324, 'fn draw_frame('),
     ('headless.rs', 1430, 'fn step('), ('headless.rs', 957, 'fn run('), ('gpu/draw.rs', 568, 'fn draw_frame('),
-    ('gpu/surface.rs', 311, 'fn render('), ('gpu/surface.rs', 576, 'fn window_gpu('),
+    ('gpu/surface.rs', 339, 'fn render('), ('gpu/surface.rs', 606, 'fn window_gpu('),
     ('gpu/context.rs', 406, 'fn submit_frame('), ('gpu/context.rs', 773, 'fn texture_budget('),
     ('gpu/context.rs', 787, 'fn with_texture_budget<'), ('gpu/context.rs', 849, 'fn reclaim_textures('),
     ('gpu/context.rs', 863, 'fn open_texture_attempt('), ('gpu/context.rs', 1162, 'fn stats('),
