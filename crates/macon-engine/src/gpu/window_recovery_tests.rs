@@ -11,7 +11,7 @@ use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
 use crate::display_list::{
-    DisplayList, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+    DisplayList, ImagePrimitive, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
 };
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
@@ -199,6 +199,37 @@ fn old_texture_handles_are_invalid_on_the_replacement() {
         assert!(matches!(result, Err(Error::InvalidHandle(_))), "{result:?}");
     }
     assert!(gpu.texture_info(new).is_ok());
+}
+
+/// Ứng dụng quên đổi tay cầm thì ảnh bị bỏ và được đếm, không vẽ nhầm ảnh khác; đổi rồi thì khung kế đúng như trước lúc mất.
+#[test]
+fn an_image_comes_back_once_its_texture_is_recreated() {
+    let _gpu = super::test_gpu();
+    let image = DecodedImage::from_rgba8(1, 1, vec![0, 255, 0, 255]).expect("image");
+    let drawing = |texture| {
+        let mut list = DisplayList::new();
+        let rect = Rect::new(Point::new(8.0, 8.0), Size::new(16.0, 16.0));
+        list.push_image(ImagePrimitive::new(texture, rect));
+        list
+    };
+    let ledger = MemoryLedger::new();
+    let mut text = text_system();
+    let Some(mut window) = Window::open(&ledger) else {
+        return;
+    };
+    let empty = window.frame(&DisplayList::new(), &mut text);
+    let old = window.gpu.create_texture(&image).expect("texture cũ");
+    let before = window.frame(&drawing(old), &mut text);
+    assert_ne!(before, empty, "ảnh phải hiện ra");
+    lose(&window.gpu.core.device, &window.health);
+    window.close();
+
+    let mut window = Window::open(&ledger).expect("vừa có adapter");
+    let new = window.gpu.create_texture(&image).expect("texture mới");
+    assert_eq!(window.frame(&drawing(old), &mut text), empty);
+    assert_eq!(window.gpu.stats().diagnostics.images_skipped, 1);
+    assert_eq!(window.frame(&drawing(new), &mut text), before);
+    assert_eq!(window.gpu.stats().diagnostics.images_skipped, 1);
 }
 
 /// Mất device ở từng chặng của khung: thả bộ vẽ thì device cũ đi theo. `on_uncaptured_error` giữ `GpuHealth` và nằm trong
