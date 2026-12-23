@@ -466,8 +466,8 @@ mod tests {
                 concat!("PollType::", "Wait"),
                 ".poll(",
                 "poll_progress(",
-                "wait_submitted(",
                 "reclaim_textures()",
+                "collect_legacy_timer()",
             ];
             for word in forbidden {
                 assert!(
@@ -482,6 +482,9 @@ mod tests {
             let reclaims = code.iter().filter(|l| l.contains("textures.reclaim("));
             let expected = usize::from(name == "context.rs");
             assert_eq!(reclaims.count(), expected, "{name}: số chỗ gọi reclaim");
+            // Tương tự với `Gpu::collect_legacy_timer` của timer cũ (issue #250): nó chờ qua `wait_submitted`.
+            let waits = code.iter().filter(|l| l.contains("wait_submitted("));
+            assert_eq!(waits.count(), expected, "{name}: số chỗ chờ GPU không hạn");
         }
         let mut polling = std::collections::BTreeSet::new();
         let mut function = "";
