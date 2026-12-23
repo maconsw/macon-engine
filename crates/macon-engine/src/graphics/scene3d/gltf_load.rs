@@ -1,6 +1,6 @@
 //! Đọc mô hình `.glb` (ADR 0020) thành các lưới [`MeshData`] kèm ma trận và màu của từng vật.
 //!
-//! Đầu vào không tin cậy: tệp hỏng trả [`LoadError`], không panic, và có trần cỡ tệp, số vật, số đỉnh, số tam giác.
+//! Đầu vào không tin cậy: tệp hỏng trả [`LoadError`], không panic, và có trần cỡ tệp, cỡ khối JSON, số vật, số đỉnh, số tam giác.
 //!
 //! Đọc: cảnh mặc định (không có thì cảnh đầu), cây nút với phép biến đổi, lưới tam giác (`POSITION`, `NORMAL`, chỉ số),
 //! `baseColorFactor`. Dữ liệu chỉ lấy từ khối BIN trong tệp. Thiếu pháp tuyến thì tính pháp tuyến phẳng và bỏ tam giác
@@ -36,6 +36,8 @@ pub(crate) struct Part {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     pub(crate) file_bytes: usize,
+    /// Cỡ khối JSON (gồm đệm), kiểm trước khi giải mã: cấu trúc giải mã tốn bộ nhớ gấp nhiều lần văn bản.
+    pub(crate) json_bytes: usize,
     pub(crate) parts: usize,
     pub(crate) vertices: usize,
     pub(crate) triangles: usize,
@@ -45,6 +47,7 @@ impl Limits {
     /// Đề xuất, chưa đo.
     pub(crate) const DEFAULT: Self = Self {
         file_bytes: 256 << 20,
+        json_bytes: 4 << 20,
         parts: 4096,
         vertices: MAX_MESH_VERTICES,
         triangles: MAX_MESH_TRIANGLES,
@@ -84,7 +87,7 @@ pub(crate) fn load_with(bytes: &[u8], limits: &Limits) -> Result<Vec<Part>, Load
     if bytes.len() > limits.file_bytes {
         return Err(LoadError::TooLarge);
     }
-    let (document, bin) = parse(bytes)?;
+    let (document, bin) = parse(bytes, limits.json_bytes)?;
     let scene = document
         .default_scene()
         .or_else(|| document.scenes().next())
@@ -136,7 +139,7 @@ pub(crate) fn load_with(bytes: &[u8], limits: &Limits) -> Result<Vec<Part>, Load
 }
 
 /// Đầu tệp, JSON và khối BIN. `gltf` 1.4.1 có hai chỗ panic với tệp hỏng nên phải kiểm trước khi gọi.
-fn parse(bytes: &[u8]) -> Result<(gltf::Document, Vec<u8>), LoadError> {
+fn parse(bytes: &[u8], json_bytes: usize) -> Result<(gltf::Document, Vec<u8>), LoadError> {
     // 1. `Glb::from_slice` lấy độ dài ghi ở byte 8..12 trừ 12 mà không kiểm.
     let length = bytes
         .get(8..12)
@@ -145,6 +148,9 @@ fn parse(bytes: &[u8]) -> Result<(gltf::Document, Vec<u8>), LoadError> {
         return Err(LoadError::NotGlb);
     }
     let glb = gltf::binary::Glb::from_slice(bytes).map_err(|_| LoadError::NotGlb)?;
+    if glb.json.len() > json_bytes {
+        return Err(LoadError::TooLarge);
+    }
     let root: gltf::json::Root = gltf::json::deserialize::from_slice(&glb.json)
         .map_err(|e| LoadError::Invalid(e.to_string()))?;
     // 2. Bước kiểm của `gltf` lập chỉ số `accessors[POSITION]` không kiểm biên.
