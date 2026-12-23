@@ -36,7 +36,7 @@ Mã: `main` = `213f16c0` cộng commit bump version. Issue đọc cùng ngày. �
 | GPU AMD và Intel | MIỄN | Ngoại lệ 2026-12-22; đã ghi ở `docs/RELEASE_NOTES.md` (#292) |
 | Version, gói, `cargo deny` | ĐẠT một phần | Version đã bump, gói đo lại (mục 1), `cargo deny` đạt trên CI. Phải chạy lại trên commit phát hành; macon-ui chưa bump (#289) |
 
-Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space) và #333 (mô hình test kế hoạch lớp chưa phủ clip bo góc; sửa ở PR #335, chưa vào `main`). #297 đã sửa bằng PR #327 (đã merge); issue còn mở vì chưa kiểm trên cửa sổ thật. Với #330, chủ dự án chọn sửa trước Beta hoặc giữ trong giới hạn đã biết.
+Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space) và #333 (mô hình test kế hoạch lớp chưa phủ clip bo góc; sửa ở PR #335, chưa vào `main`). #297 đã sửa bằng PR #327 (đã merge); issue còn mở vì chưa kiểm trên cửa sổ thật. #330 đã sửa trong mã, còn phải kiểm tay trên cửa sổ Windows thật.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 

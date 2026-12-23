@@ -667,7 +667,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L292](../crates/macon-engine/src/platform/mod.rs#L292)
+  - fn: `run` [L296](../crates/macon-engine/src/platform/mod.rs#L296)
   - mod: `android` [L16](../crates/macon-engine/src/platform/mod.rs#L16)
   - `pub use`: `App` [L44](../crates/macon-engine/src/platform/mod.rs#L44), `Context` [L42](../crates/macon-engine/src/platform/mod.rs#L42), `PlatformEvent` [L44](../crates/macon-engine/src/platform/mod.rs#L44), `RedrawMode` [L44](../crates/macon-engine/src/platform/mod.rs#L44), `WindowCommand` [L51](../crates/macon-engine/src/platform/mod.rs#L51), `WindowConfig` [L44](../crates/macon-engine/src/platform/mod.rs#L44), `WindowFrame` [L51](../crates/macon-engine/src/platform/mod.rs#L51), `run_on_canvas` [L34](../crates/macon-engine/src/platform/mod.rs#L34)
 - `impl Trait for Type`:
@@ -677,16 +677,16 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:40`): `broken`, `take_loss_report`, `handover`, `take_over`, `close`, `release_surface`, `restore_surface`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
   - `Clone for MenuQueue` (`src/platform/menu.rs:33`): `clone`
   - `Default for MenuQueue` (`src/platform/menu.rs:41`): `default`
-  - `FrameWindow for MenuWindow` (`src/platform/menu.rs:136`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:333`): `wake`
-  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:343`): `wake`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:938`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `SuspendHost for WindowHost` (`src/platform/mod.rs:974`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1020`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
-  - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
+  - `FrameWindow for MenuWindow` (`src/platform/menu.rs:136`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:337`): `wake`
+  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:347`): `wake`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:942`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `SuspendHost for WindowHost` (`src/platform/mod.rs:978`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1024`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `FrameWindow for Window` (`src/platform/window_frame.rs:36`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 185
+- Test đơn vị trong module (`#[test]`): 187
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)

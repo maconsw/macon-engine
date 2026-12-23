@@ -228,6 +228,10 @@ fn finish_turn<W: FrameWindow>(
     if exit {
         // Menu chưa kịp mở thì thôi: đang thoát mà bật menu là giữ ứng dụng lại.
         menu.cancel();
+        // Đang trong vòng lặp riêng của Windows (vd. hẹn giờ gọi `exit` lúc menu mở) thì winit chỉ thoát khi nó kết thúc.
+        if shown {
+            window.leave_modal();
+        }
         return None;
     }
     Some(frame.command(&menu.window(window), command, shown))
@@ -2100,7 +2104,7 @@ mod tests {
         let mut sim = ClipboardSim::new(app, "x");
         sim.shown = true;
         sim.focus(true);
-        assert!(sim.window.take().is_empty());
+        assert_eq!(sim.window.take(), ["leave modal"]);
     }
 
     /// Ứng dụng xin menu khi nhận `Woken` và khi đổi focus; `exit_on` như ở `ClipApp`.
@@ -2139,6 +2143,23 @@ mod tests {
         sim.focus(true);
         sim.deliver_posted(false);
         assert_eq!(sim.window.take(), ["menu 3 4"]);
+    }
+
+    #[test]
+    fn exit_leaves_the_windows_loop_and_drops_the_waiting_menu() {
+        let mut sim = menu_sim(&["Woken"]);
+        sim.focus(true);
+        assert!(sim.dispatch(PlatformEvent::Woken));
+        sim.deliver_posted(false);
+        assert_eq!(sim.window.take(), ["leave modal"]);
+    }
+
+    #[test]
+    fn exit_before_the_window_is_shown_does_not_touch_it() {
+        let mut sim = menu_sim(&["Woken"]);
+        sim.shown = false;
+        assert!(sim.dispatch(PlatformEvent::Woken));
+        assert!(sim.window.take().is_empty());
     }
 
     /// Chạy lúc khởi động với một `wake` đang chờ; trả các lời gọi tới cửa sổ, kể cả sau sự kiện focus kế tiếp.

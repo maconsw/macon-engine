@@ -165,6 +165,10 @@ impl<W: FrameWindow> FrameWindow for MenuWindow<'_, W> {
     fn show_menu(&self, position: Point) {
         self.menu.request(self.window, position);
     }
+
+    fn leave_modal(&self) {
+        self.window.leave_modal();
+    }
 }
 
 #[cfg(test)]
