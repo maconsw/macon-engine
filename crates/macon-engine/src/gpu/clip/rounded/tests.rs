@@ -176,7 +176,10 @@ fn on_grid_square_clips_need_no_record() {
         assert_eq!(set.shapes().len(), records, "{dp:?} ở {scale}");
         let mut list = ClipRecords::default();
         let id = list.push(set, u64::MAX).expect("trong giới hạn");
-        assert_eq!((list.len(), id == ClipSetId::NONE), (records, records == 0));
+        assert_eq!(
+            (list.sets.len(), id == ClipSetId::NONE),
+            (records, records == 0)
+        );
         if records == 0 {
             let rect = Rect::new(Point::new(dp[0], dp[1]), Size::new(dp[2], dp[3]));
             assert_eq!(scissor, PixelRect::from_clip(&rect, scale), "{dp:?}");
@@ -274,12 +277,12 @@ fn equal_neighbour_sets_share_a_record() {
     let (a, again, b, back) = (push(0.0), push(0.0), push(-0.0), push(0.0));
     assert_eq!(a, again);
     assert!(a != b && b != back && a != back && a != ClipSetId::NONE);
-    assert_eq!(list.len(), 3);
+    assert_eq!(list.sets.len(), 3);
     let mut full = ClipRecords::default();
     assert!(full.push(set(0.0), RECORD_STRIDE).is_some());
     assert!(full.push(set(1.0), RECORD_STRIDE).is_none());
     assert_eq!(full.push(set(0.0), RECORD_STRIDE), Some(a));
-    assert_eq!(full.len(), 1);
+    assert_eq!(full.sets.len(), 1);
 }
 
 /// T18: hàm thuần, không cấp phát.

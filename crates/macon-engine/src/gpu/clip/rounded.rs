@@ -2,8 +2,7 @@
 //! ([`ClipSet`]), bản ghi clip của một lớp ([`ClipRecords`]) và giới hạn buffer của nó.
 //!
 //! Mọi quyết định đọc đúng năm số `f32` mà shader sẽ nhận (WP-CLIP 3.3, bảng "Số học"): cạnh phải và cạnh dưới cộng
-//! bằng `f64`, không chỗ nào tính lại từ dp. Chưa có hình nào dựng được clip bo góc (API đến ở c2), nên bộ vẽ chưa gọi
-//! mô-đun này.
+//! bằng `f64`, không chỗ nào tính lại từ dp. Bộ vẽ gọi từ `Gpu::enter_clip` (`gpu/draw.rs`).
 
 use super::{ClipSetId, PixelRect};
 use crate::damage::ClipKey;
@@ -18,6 +17,9 @@ const DOMAIN_PX: f64 = 32768.0;
 
 /// Bước của một bản ghi trong uniform buffer: mặc định của `min_uniform_buffer_offset_alignment`.
 pub(crate) const RECORD_STRIDE: u64 = 256;
+
+/// Byte có nghĩa của một bản ghi: struct `ClipShapes` của `clip.wgsl` (bốn hình, bốn bán kính, số hình).
+pub(crate) const RECORD_BYTES: u64 = 96;
 
 /// Hình clip ở pixel vật lý: đúng năm số mà shader nhận.
 #[derive(Debug, Clone, Copy, Default)]
@@ -125,6 +127,19 @@ impl ClipSet {
         )
     }
 
+    /// Ghi tập vào `record` (đủ [`RECORD_BYTES`]) theo bố cục `ClipShapes` của `clip.wgsl`. Ô không dùng để 0.
+    fn write(&self, record: &mut [u8]) {
+        let mut words = [0_u32; RECORD_BYTES as usize / 4];
+        for (i, s) in self.shapes().iter().enumerate() {
+            words[4 * i..4 * i + 4].copy_from_slice(&[s.x, s.y, s.w, s.h].map(f32::to_bits));
+            words[4 * MAX_ROUNDED_CLIP_DEPTH + i] = s.r.to_bits();
+        }
+        words[5 * MAX_ROUNDED_CLIP_DEPTH] = self.len as u32;
+        for (bytes, word) in record.chunks_exact_mut(4).zip(words) {
+            bytes.copy_from_slice(&word.to_ne_bytes());
+        }
+    }
+
     /// Vào nhóm clip bo góc `shape` từ `scissor` (WP-CLIP 3.3 bước 1 đến 3); `None` nếu giao rỗng. Hình trên lưới và hình
     /// ngoài miền số chỉ cắt bằng scissor.
     pub(crate) fn enter_rounded(
@@ -179,7 +194,7 @@ impl ClipRecords {
         if set.len == 0 {
             return Some(ClipSetId::NONE);
         }
-        if self.sets.last().is_none_or(|last| last.key() != set.key()) {
+        if self.needs_record(&set) {
             if !records_fit(self.sets.len() as u64 + 1, max_buffer_size) {
                 return None;
             }
@@ -188,9 +203,28 @@ impl ClipRecords {
         u32::try_from(self.sets.len()).ok().map(ClipSetId)
     }
 
-    /// Số bản ghi.
-    pub(crate) fn len(&self) -> usize {
-        self.sets.len()
+    /// Tập `set` có cần một bản ghi mới không (khác rỗng và khác bản ghi cuối).
+    pub(crate) fn needs_record(&self, set: &ClipSet) -> bool {
+        set.len > 0 && self.sets.last().is_none_or(|last| last.key() != set.key())
+    }
+
+    /// Tập có số `id`; `None` nếu là [`ClipSetId::NONE`].
+    pub(crate) fn get(&self, id: ClipSetId) -> Option<&ClipSet> {
+        self.sets.get(id.index()? as usize)
+    }
+
+    /// Byte của uniform buffer.
+    pub(crate) fn bytes(&self) -> usize {
+        self.sets.len() * RECORD_STRIDE as usize
+    }
+
+    /// Nội dung uniform buffer: mỗi bản ghi một bước [`RECORD_STRIDE`].
+    pub(crate) fn contents(&self) -> Vec<u8> {
+        let mut out = vec![0; self.bytes()];
+        for (record, set) in out.chunks_exact_mut(RECORD_STRIDE as usize).zip(&self.sets) {
+            set.write(record);
+        }
+        out
     }
 }
 

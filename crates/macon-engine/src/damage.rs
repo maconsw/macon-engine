@@ -498,13 +498,6 @@ impl DamageTracker {
 
     /// Số của tập clip bo góc có giá trị `key`, giữ nguyên qua các khung tới khi bảng bị xoá; `None` khi hết số (người gọi
     /// lùi về scissor và báo thiếu chỗ). Chỉ gọi giữa `begin` và `finish`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "WP-CLIP c1: bộ vẽ gọi từ c2, khi `ClipShape` có hình bo góc; c2 gỡ dòng này"
-        )
-    )]
     pub(crate) fn clip_shape(&mut self, key: ClipKey) -> Option<ClipShapeId> {
         self.clips.intern(key)
     }

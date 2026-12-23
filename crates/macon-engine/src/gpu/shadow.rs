@@ -347,7 +347,7 @@ impl ShadowState {
     pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
         let format = self.format;
         self.pipelines.ensure(samples, |samples| {
-            super::pipeline::create_shadow_pipeline(device, format, samples)
+            super::pipeline::create_shadow_pipeline(device, format, samples, None)
         });
     }
 

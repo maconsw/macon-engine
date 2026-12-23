@@ -277,7 +277,9 @@ impl Walk<'_> {
                     {
                         tracker.clip_group();
                     }
-                    let ClipShape::Rect(rect) = group.shape();
+                    let ClipShape::Rect(rect) = group.shape() else {
+                        panic!("mô hình damage chưa có clip bo góc")
+                    };
                     if let Some(inner) = clip.intersect(PixelRect::from_clip(rect, scale)) {
                         self.list(group.content(), inner);
                     }

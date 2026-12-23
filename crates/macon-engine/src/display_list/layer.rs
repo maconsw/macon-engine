@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use super::{DisplayList, SegmentKey};
+use super::{ClipDepths, DisplayList, SegmentKey};
 use crate::error::Error;
 use crate::geometry::Rect;
 
@@ -95,8 +95,8 @@ pub struct LayerPrimitive {
     cache_hint: CacheHint,
     /// Độ sâu lớp của chính lớp này: 1 cộng `content.layer_depth`, luôn `<= MAX_LAYER_DEPTH`; tính lại khi kẹp nội dung.
     pub(super) depth: usize,
-    /// Độ sâu clip lớn nhất của `content` (như `SegmentPrimitive::clip_depth`); tính lại khi kẹp nội dung.
-    pub(super) clip_depth: usize,
+    /// Độ sâu clip lớn nhất của `content` (như `SegmentPrimitive::clip_depths`); tính lại khi kẹp nội dung.
+    pub(super) clip_depths: ClipDepths,
     /// Dự trữ cho danh sách `Effect` (WP-BLUR, Q-L3), luôn `None`: giữ bố cục `Primitive` khi WP-BLUR thêm hiệu ứng.
     effects: Option<Arc<[EffectSlot]>>,
 }
@@ -115,7 +115,7 @@ impl LayerPrimitive {
             )));
         }
         Ok(Self {
-            clip_depth: content.max_clip_depth(),
+            clip_depths: content.clip_depths(),
             content,
             shape: None,
             opacity: 1.0,

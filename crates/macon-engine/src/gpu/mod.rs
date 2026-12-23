@@ -6,7 +6,8 @@
 //! - `backend`: backend đồ hoạ xin của wgpu (`WGPU_BACKEND`).
 //! - `scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
-//!   `clip::rounded` (WP-CLIP c1, thuần CPU, chưa nối vào bộ vẽ): số học, luật bỏ hình thừa và bản ghi của clip bo góc.
+//!   Clip bo góc (WP-CLIP): `clip::rounded` là số học, luật bỏ hình thừa và bản ghi; `clip::pipelines` là biến thể có
+//!   clip của mọi pipeline (`clip.wgsl`).
 //! - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
 //! - `image` (WP-IMG): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance; pipeline và sampler của ảnh.
 //! - `path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và

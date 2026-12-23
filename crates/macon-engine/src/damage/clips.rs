@@ -1,5 +1,6 @@
 //! Danh tính của tập clip bo góc trong damage (WP-CLIP 3.5): bảng đổi GIÁ TRỊ của tập (đủ bit của các số `f32`) thành một
-//! số nguyên sống qua khung, để mục segment chỉ thêm 4 byte.
+//! số nguyên sống qua khung, để mục segment chỉ mang thêm 4 byte
+//! thay vì cả tập (`damage::Child` lớn thêm 8 byte vì căn lề).
 //!
 //! Ngưỡng của bảng chỉ xét ở đầu khung ([`ClipInterner::is_over`]): xoá giữa khung sẽ cho hai tập khác nhau cùng một số.
 //! Xoá bảng luôn đi cùng bỏ bản ghi khung trước ([`super::DamageTracker::forget`]), nên số cũ không bao giờ được so với

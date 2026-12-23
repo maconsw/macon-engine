@@ -2,13 +2,7 @@
 
 use crate::geometry::Rect;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "WP-CLIP c1: bộ vẽ gọi từ c2, khi `ClipShape` có hình bo góc; c2 gỡ dòng này"
-    )
-)]
+pub(crate) mod pipelines;
 pub(crate) mod rounded;
 
 /// Số của một tập clip bo góc trong lớp đang dựng: bản ghi thứ `n - 1` của lớp.
@@ -18,6 +12,18 @@ pub(crate) struct ClipSetId(u32);
 impl ClipSetId {
     /// Không có clip bo góc nào còn tác dụng.
     pub(crate) const NONE: Self = Self(0);
+
+    /// Vị trí bản ghi của tập trong lớp; `None` nếu không có clip bo góc.
+    fn index(self) -> Option<u32> {
+        self.0.checked_sub(1)
+    }
+
+    /// Dynamic offset của bản ghi trong uniform buffer của pass; `None` nếu không có clip bo góc.
+    pub(crate) fn offset(self) -> Option<u32> {
+        // Không tràn: `rounded::records_fit` đã kiểm offset của bản ghi cuối.
+        self.index()
+            .map(|index| index.saturating_mul(rounded::RECORD_STRIDE as u32))
+    }
 }
 
 /// Clip của một lệnh: scissor (giao của mọi clip cha, nằm trong đích) và tập clip bo góc còn tác dụng trong đó.
@@ -136,6 +142,26 @@ mod tests {
             (px.x0, px.y0, px.x1 - px.x0, px.y1 - px.y0),
             (16, 31, 150, 75)
         );
+    }
+
+    /// `content_bounds` cắt theo hộp ngoài của clip bo góc (WP-CLIP 3.3), không theo cách làm tròn của clip chữ nhật.
+    #[test]
+    fn content_bounds_use_the_outer_box_of_a_rounded_clip() {
+        use crate::damage::PixelBox;
+        use crate::display_list::{ClipGroup, ClipShape, DisplayList, RectPrimitive};
+        use crate::geometry::{Color, Point, Size};
+        use crate::gpu::layer_bounds::content_bounds;
+        let at = |x, y, w, h| Rect::new(Point::new(x, y), Size::new(w, h));
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(
+            at(-50.0, -50.0, 200.0, 200.0),
+            Color::BLACK,
+        ));
+        let shape = ClipShape::rounded_rect(at(10.6, 4.4, 20.2, 8.7), 3.0);
+        let mut list = DisplayList::new();
+        list.push_clip(ClipGroup::new(shape, content).expect("clip"));
+        let bounds = content_bounds(&list, 1.0, PixelBox::EVERYTHING, None);
+        assert_eq!(bounds.proven, PixelBox::new(10, 4, 31, 14));
     }
 
     #[test]
