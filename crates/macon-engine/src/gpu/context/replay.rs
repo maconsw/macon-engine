@@ -28,7 +28,7 @@
 //! | `PathState` (`gpu/path.rs`) | `room_drops` | — | cấu hình, van và khung chờ submit (đổi sau phần dựng), sổ bộ nhớ |
 //! | `PathCache` (`gpu/path.rs`) | `keys`; `culled`, `deferred`, `vertices`, `indices` | `hits`, `misses`, `screens` | nội dung cache, lịch sử hoãn, đồng hồ công (`units`), quyền miễn đã dùng, byte giữ |
 //! | `TextSystem` (`text/mod.rs`) | `glyphs_missing`, `glyphs_fallback` | `layout_cache_hits` | `shapes` (shaping thật), font, cache bố cục, thế hệ |
-//! | `Gpu` (`gpu/context.rs`) | các struct trên | — | thiết bị, pool target và pin (không bỏ pin được), encoder, texture, damage (nội dung lớp không ghi lá), `R`, mốc của lần thử, cấu hình MSAA, móc test |
+//! | `Gpu` (`gpu/context.rs`) | các struct trên | — | thiết bị, pool target và pin (không bỏ pin được), encoder, texture, pipeline ảnh, damage (nội dung lớp không ghi lá), `R`, mốc của lần thử, cấu hình MSAA, móc test |
 //!
 //! # Phát hiện trường mới
 //! Mỗi hàm chụp (hay hàm khôi phục của struct `Copy` chụp nguyên giá trị) destructure ĐẦY ĐỦ struct của nó, không `..`:
@@ -82,13 +82,14 @@ impl Gpu {
             shadow,
             path,
             // Giữ: thiết bị, pool target và pin của khung (`FramePins` không bỏ pin được, 3.6 (iv)), encoder và trạng
-            // thái kế hoạch, texture của ứng dụng, timer.
+            // thái kế hoạch, texture của ứng dụng, pipeline và sampler ảnh (`ImageState` không đếm gì), timer.
             core: _,
             targets: _,
             frame_pins: _,
             frame: _,
             phase: _,
             textures: _,
+            image: _,
             timer: _,
             frame_timer: _,
             gpu_groups: _,

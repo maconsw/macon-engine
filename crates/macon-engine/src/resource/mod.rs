@@ -157,6 +157,11 @@ pub struct Diagnostics {
     /// khung tiếp (có giới hạn) để vẽ nó; không phải lỗi, không cộng `over_budget`. Chỉ cửa sổ và headless
     /// đặt công tối đa mỗi khung; `OffscreenRenderer::render` không hoãn path nên luôn 0 ở đó.
     pub paths_deferred: u64,
+    /// Ảnh (`Primitive::Image`) nhìn thấy được mà không vẽ, mỗi lần vẽ đếm một: texture đã huỷ, của bộ vẽ khác hay
+    /// `Failed`, vùng nguồn rỗng sau khi kẹp vào texture (ba ca này không phải lỗi, offscreen vẫn `Ok`), hoặc thiếu
+    /// ngân sách (cộng `over_budget`, offscreen trả lỗi). Ảnh không nhìn thấy (đích rỗng, opacity 0, ngoài clip hay
+    /// ngoài đích) thì KHÔNG đếm.
+    pub images_skipped: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.

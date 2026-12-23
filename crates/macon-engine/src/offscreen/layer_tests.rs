@@ -29,7 +29,8 @@ use super::*;
 use crate::damage::PixelBox;
 use crate::display_list::layer::{LayerPrimitive, LayerShape};
 use crate::display_list::{
-    ClipGroup, ClipShape, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, ImagePrimitive, ImageSampling, PathPrimitive, RectPrimitive,
+    TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
 use crate::gpu::damage_tests::FONT;
@@ -1504,6 +1505,84 @@ fn layer_rebuild_budget_fits_v_only() {
 }
 
 // ---------------------------------------------------------------- lùi (3.10)
+
+/// Ảnh (WP-IMG) trong nội dung lớp, hai cách lấy mẫu, có clip, scale 1,25, ở cả ba đường: làm phẳng (L4) bằng vẽ thẳng
+/// từng byte; trong target gốc khác 0 (L7) theo oracle `T_d ± 1`; lùi (L5) bằng ảnh có opacity tự nhân 0,5 từng byte.
+/// Ảnh không vẽ được trong nội dung bị dựng hai lần (lùi sau dựng) chỉ đếm `images_skipped` một lần.
+#[test]
+fn layer_images_match_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let texels: Vec<u8> = (0..9 * 7u32)
+        .flat_map(|i| {
+            let alpha = [255, 40, 128, 200][(i % 4) as usize];
+            [(i * 37) as u8, (i * 91) as u8, (i * 13) as u8, alpha]
+        })
+        .collect();
+    let decoded = DecodedImage::from_rgba8(9, 7, texels).expect("ảnh thử");
+    let texture = rig.r.create_texture(&decoded).expect("texture");
+    let images = |k: f32| {
+        let image = |r| ImagePrimitive::new(texture, r).with_opacity(k);
+        let mut list = DisplayList::new();
+        list.push_image(image(rect(12.3, 9.6, 34.0, 30.0)));
+        let mut inner = DisplayList::new();
+        inner.push_image(image(rect(40.0, 12.0, 80.0, 50.0)).with_sampling(ImageSampling::Nearest));
+        list.push_clip(clipped(rect(44.5, 15.0, 70.0, 45.0), inner));
+        list
+    };
+    let layered = |content: DisplayList, o: f32| {
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content, o));
+        list
+    };
+    let size = (96.0, 64.0);
+
+    let (direct, _) = rig.draw(&images(1.0), size, 1.25, Color::WHITE);
+    let (flat, _) = rig.draw(&layered(images(1.0), 1.0), size, 1.25, Color::WHITE);
+    assert_eq!(only_record("phẳng").row, LayerRow::L4);
+    same(&flat, &direct, "làm phẳng");
+
+    let (td, _) = rig.draw(&images(1.0), size, 1.25, TRANSPARENT);
+    let (image, _) = rig.draw(&layered(images(1.0), 0.5), size, 1.25, Color::WHITE);
+    let c = rig.r.gpu.layer_counts;
+    assert_eq!((c.layers, c.rebuilds), (1, 0), "bộ đếm");
+    let record = only_record("ảnh trong target");
+    assert_eq!(record.row, LayerRow::L7);
+    let t = record.target.expect("T_L");
+    assert!(t.x0 > 0 && t.y0 > 0, "gốc khác 0: {t:?}");
+    check_text(
+        &image,
+        &td,
+        t,
+        "ảnh trong target",
+        |_, _| true,
+        |_, _| Vec::new(),
+    );
+
+    let (want, _) = rig.draw(&images(0.5), size, 1.25, Color::WHITE);
+    for check in [LayerCheck::Pre, LayerCheck::Final] {
+        layer_hooks::set_deny(Some(Deny {
+            check,
+            cause: LayerDenial::Demand,
+            select: Select::All,
+        }));
+        let (got, _) = rig.draw(&layered(images(1.0), 0.5), size, 1.25, Color::WHITE);
+        assert_eq!(rig.r.gpu.layer_counts.fallbacks, 1, "{check:?}");
+        same(&got, &want, &format!("lùi {check:?}"));
+    }
+
+    rig.r.destroy_texture(texture).expect("huỷ texture");
+    let skipped = |rig: &Rig| rig.r.resource_stats().diagnostics.images_skipped;
+    let before = skipped(&rig);
+    let mut content = images(1.0);
+    content.push_rect(solid(rect(14.0, 10.0, 30.0, 28.0), Color::BLACK));
+    rig.draw(&layered(content, 0.5), size, 1.25, Color::WHITE);
+    assert_eq!(rig.r.gpu.layer_counts.fallbacks, 1, "lùi sau dựng");
+    assert_eq!(skipped(&rig) - before, 2, "mỗi ảnh chết đếm một lần");
+}
 
 /// `fallback_b4_budget_denied_matches_scaled_direct` (D-L L5, PL-18): lớp `o = 0,5` chứa một lá mỗi loại (rect có
 /// viền, rect có bóng, rect gradient, path, chữ), móc từ chối lần kiểm trước (`Demand`). Ảnh bằng cùng nội dung vẽ

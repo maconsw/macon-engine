@@ -16,6 +16,11 @@ workspace = true
 name = "soak_window"
 test = true
 
+# `test = true`: test hàm thuần (xoay, chiếu, bỏ mặt khuất, ánh sáng) của `cube` chạy trong `cargo test --workspace`.
+[[example]]
+name = "cube"
+test = true
+
 [dependencies]
 cosmic-text = "0.19"
 # Trực tiếp chỉ để `match` kiểu thật trên `swash::scale::Source` (cosmic-text không re-export); cùng bản 0.2.x mà cosmic-text kéo.

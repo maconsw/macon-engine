@@ -392,6 +392,20 @@ fn the_window_asks_for_a_path_frame_before_the_attempt_ends() {
     );
 }
 
+/// Issue #271, kiểm bằng quét nguồn: vòng lặp biết lần thử khung đã xong TRƯỚC khi áp lời xin mới của cùng sự kiện; ngược
+/// lại thì lời xin mới bị coi là đã phục vụ.
+#[test]
+fn the_loop_hears_about_the_attempt_before_new_requests() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let attempted = dispatch.find("self.loop_state.frame_attempted(attempt_outcome);");
+    let applied = dispatch.find("self.loop_state.apply(");
+    assert!(
+        attempted.is_some() && attempted < applied,
+        "báo {attempted:?}, áp {applied:?}"
+    );
+}
+
 /// Issue #229, kiểm bằng quét nguồn: khung do hẹn giờ và do `Proxy` xin cũng qua cổng "cửa sổ đang ẩn" của `LoopState`
 /// (`Runner::request_frame`), không xin thẳng winit.
 #[test]
@@ -466,6 +480,48 @@ fn a_window_frame_out_of_memory_is_resource_exhausted() {
             FrameFault::OutOfMemory,
         );
     }
+}
+
+/// WP-IMG S1: kết quả GPU có thể tới sau `open_texture_attempt`, nên chính `draw_frame` phải phân giải trước khi dựng
+/// instance. Texture tạo hỏng thật (vẽ nó là lỗi validation của cả khung) mà chưa ai công bố: khung vẫn hiện, ảnh hỏng bị bỏ
+/// và đếm, phần còn lại của khung đủ, và `Failed` đã được ghi nhận.
+#[test]
+fn window_gpu_settles_textures_before_it_builds() {
+    use crate::display_list::ImagePrimitive;
+    use crate::gpu::{Fault, FaultPoint, arm_fault};
+    use crate::graphics::image::DecodedImage;
+    use crate::graphics::texture::{TextureFailure, TextureStatus};
+
+    let _gpu = super::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    let pixels = DecodedImage::from_rgba8(1, 1, vec![0, 255, 0, 255]).expect("image");
+    let area = |x| Rect::new(Point::new(x, 4.0), Size::new(8.0, 8.0));
+    let healthy = w.gpu.create_texture(&pixels).expect("create");
+    arm_fault(FaultPoint::Make, Fault::BrokenTexture);
+    let broken = w.gpu.create_texture(&pixels).expect("accepted");
+    let mut without = DisplayList::new();
+    without.push_image(ImagePrimitive::new(healthy, area(4.0)));
+    let mut with = without.clone();
+    with.push_image(ImagePrimitive::new(broken, area(20.0)));
+
+    let status = |w: &Window, texture| w.gpu.texture_info(texture).expect("live").status;
+    assert_eq!(status(&w, broken), TextureStatus::Pending);
+    let attempt = w.frame(&with, &mut text, ProfileLevel::Counters);
+    assert!(!attempt.validation, "texture hỏng đã tới lệnh vẽ");
+    assert_eq!(attempt.outcome, PRESENTED);
+    assert_eq!(w.gpu.stats().diagnostics.images_skipped, 1);
+    assert_eq!(
+        status(&w, broken),
+        TextureStatus::Failed(TextureFailure::Validation)
+    );
+    let green = |image: &[u8]| {
+        let pixels = image.as_chunks::<4>().0;
+        pixels.iter().filter(|p| **p == [0, 255, 0, 255]).count()
+    };
+    assert_eq!(green(&attempt.image), 64);
+    let control = w.frame(&without, &mut text, ProfileLevel::Counters);
+    assert_eq!(attempt.image, control.image);
 }
 
 /// W-3: vòng timer của profiler không tạo được. Lỗi thuộc về khung đó, và các khung sau tạo lại vòng.

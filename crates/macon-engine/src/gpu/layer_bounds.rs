@@ -13,6 +13,8 @@
 //! - chữ (cần `TextSystem`, như đường vẽ): hộp bố cục, góc trên-trái là gốc chữ làm tròn pixel như đường vẽ, nới 1 em
 //!   (cỡ chữ lớn nhất của kiểu và span) mỗi phía, vào `E_t`; cờ chữ khi chuỗi không rỗng (xem [`text_bounds`]);
 //! - viewport: hộp ghép của nó (`viewport_placement`), vào `E_p`; chữ trong viewport bị hộp đó chặn, không đặt cờ;
+//! - ảnh: đích của nó (`gpu/image.rs`, `image_box`), kể cả khi texture không vẽ được; opacity 0 hay toạ độ không hữu hạn
+//!   thì không được vẽ nên không góp;
 //! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`); giao rỗng thì nhóm không được vẽ, không góp;
 //! - segment: như nội dung đặt tại chỗ;
 //! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp. Lớp con có chuỗi
@@ -38,6 +40,7 @@ use crate::text::TextSystem;
 use super::clip::PixelRect;
 use super::effect_bounds::{quad_pixels, rect_shadow_bounds};
 use super::effect_plan::{EffectChain, effective_chain};
+use super::image::image_box;
 use super::layer_decide::{ContentBounds, LayerShapeBox, OpacityClass};
 use super::path::PathRequest;
 use super::shadow::{ShadowKind, plan_shadow, shape_px};
@@ -67,6 +70,7 @@ impl Nesting {
             Primitive::Rect(_)
             | Primitive::Path(_)
             | Primitive::Text(_)
+            | Primitive::Image(_)
             | Primitive::Clip(_)
             | Primitive::Segment(_) => true,
             Primitive::Viewport(_) | Primitive::Layer(_) => match self {
@@ -232,6 +236,12 @@ fn add_list(
                     }
                 });
                 proven(out, b);
+            }
+            // Ảnh chết hay hỏng vẫn tính: biên chỉ cần chứa mọi mực.
+            Primitive::Image(image) => {
+                if image.effective_opacity() > 0.0 {
+                    proven(out, image_box(&image.rect, scale));
+                }
             }
             Primitive::Text(t) => {
                 if let Some(system) = text.as_deref_mut()
