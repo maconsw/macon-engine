@@ -2871,17 +2871,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 62,
+          "line": 71,
           "methods": [
             {
               "class": "production",
-              "line": 64,
+              "line": 73,
               "name": "has_path",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 68,
+              "line": 79,
+              "name": "push_image",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 88,
+              "name": "image_source",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 92,
               "name": "push",
               "vis": "pub(super)"
             }
@@ -2893,17 +2905,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 175,
+          "line": 199,
           "methods": [
             {
               "class": "production",
-              "line": 178,
+              "line": 202,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 203,
+              "line": 227,
               "name": "draw",
               "vis": "pub(super)"
             }
@@ -6748,7 +6760,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 509
+        "unit": 510
       },
       "used_by": [
         "offscreen",
@@ -13970,7 +13982,7 @@
       ]
     }
   ],
-  "src_tests": 1787,
+  "src_tests": 1788,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
