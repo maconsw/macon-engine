@@ -391,13 +391,14 @@ impl Renderer {
         scale: f32,
         physical: (u32, u32),
     ) -> (FrameOutcome, FrameAttemptOutcome) {
+        // Trước phép kiểm cỡ: khung cỡ 0 không bị từ chối (issue #329).
+        self.refused = None;
         if !is_drawable(physical) {
             return (
                 FrameOutcome::Success { presented: false },
                 FrameAttemptOutcome::SkippedHidden,
             );
         }
-        self.refused = None;
         // Trước mọi đường trả sớm vì mất device: lần thử trên device đã mất vẫn phân giải texture và trả sổ (WP-T3 L3).
         // Damage của texture đã được đánh dấu cho khung này (WP-IMG i3).
         self.gpu.open_texture_attempt();

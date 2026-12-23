@@ -708,9 +708,12 @@ impl<A: App> Runner<A> {
             attempt_outcome = outcome;
             // Atlas glyph vừa xoá, hoặc có path bị hoãn mà van còn cho xin khung (WP-PATH I-P11).
             needs_redraw = frame.wants_redraw() || renderer.wants_path_frame();
-            self.loop_state
-                .frame_refused(renderer.refused(), SystemClock.now());
-            if frame.should_report() {
+            let told = self.loop_state.frame_refused(
+                renderer.refused(),
+                attempt_outcome,
+                SystemClock.now(),
+            );
+            if told && frame.should_report() {
                 frame_report = Some(frame);
             }
             // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
