@@ -54,7 +54,7 @@ use crate::time::Instant;
 
 use super::admit::{Admit, Item, SceneHolder};
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers, filled_buffer};
-use super::clip::PixelRect;
+use super::clip::{ClipState, PixelRect};
 use super::context::Gpu;
 use super::effect_bounds::rect_shadow_bounds;
 use super::instance::{
@@ -349,7 +349,11 @@ impl Gpu {
         let live = self.targets.scene_bytes() > 0;
         let mut build = LayerBuild::new(None, 1.0, physical, true, false, live);
         self.path.begin_frame();
-        self.add_path(&mut build, path, PixelRect::full(physical));
+        self.add_path(
+            &mut build,
+            path,
+            ClipState::scissor_only(PixelRect::full(physical)),
+        );
         self.path.end_frame(1.0, physical);
         self.path.discarded();
         RoomProbe {
@@ -1222,7 +1226,11 @@ impl Gpu {
             allow_viewports && self.attempt_level.counts(),
             scene_live,
         );
-        self.add_list(&mut build, list, PixelRect::full(physical));
+        self.add_list(
+            &mut build,
+            list,
+            ClipState::scissor_only(PixelRect::full(physical)),
+        );
         let LayerBuild {
             rect_bytes,
             paint_rect_bytes,
@@ -1489,7 +1497,7 @@ impl Gpu {
     /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn), viewport dựng lớp con
     /// qua `build_layer`: độ sâu đệ quy không quá độ sâu của list, mà list luôn có độ sâu `<=`
     /// [`MAX_SEGMENT_DEPTH`](crate::display_list::MAX_SEGMENT_DEPTH) (kẹp lúc dựng, không kiểm ở đây).
-    fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: PixelRect) {
+    fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: ClipState) {
         #[cfg(test)]
         crate::damage::stack_probe::note();
         // Lệnh lồng bị kẹp khỏi list này lúc dựng (sâu hơn trần): không còn gì để vẽ, chỉ đếm, mỗi lần vẽ.
@@ -1503,7 +1511,9 @@ impl Gpu {
                     } else {
                         let quad = self.add_rect_shape(build, rect, clip);
                         self.record_leaf(build, || {
-                            quad.and_then(|q| quad_box(rect_raster_quad(q), clip.pixel_box()))
+                            quad.and_then(|q| {
+                                quad_box(rect_raster_quad(q), clip.scissor.pixel_box())
+                            })
                         });
                     }
                 }
@@ -1546,7 +1556,9 @@ impl Gpu {
                             .plan
                             .push(BatchKind::ColorGlyph, queued.color_glyphs, clip);
                         self.record_leaf(build, || {
-                            queued.ink.and_then(|ink| ink.intersect(clip.pixel_box()))
+                            queued
+                                .ink
+                                .and_then(|ink| ink.intersect(clip.scissor.pixel_box()))
                         });
                     } else {
                         self.record_leaf(build, || None);
@@ -1678,7 +1690,7 @@ impl Gpu {
                         &mut build.blit_bytes,
                     );
                     build.plan.push(BatchKind::Viewport, 1, clip);
-                    self.record_leaf(build, || quad_box(quad, clip.pixel_box()));
+                    self.record_leaf(build, || quad_box(quad, clip.scissor.pixel_box()));
                 }
                 Primitive::Clip(group) => match group.shape() {
                     ClipShape::Rect(rect) => {
@@ -1686,9 +1698,9 @@ impl Gpu {
                             self.damage.clip_group();
                         }
                         // Giao rỗng: cả nhóm không nhìn thấy, bỏ luôn (không dựng chữ/viewport).
-                        if let Some(inner) = clip.intersect(PixelRect::from_clip(rect, build.scale))
-                        {
-                            self.add_list(build, group.content(), inner);
+                        let rect = PixelRect::from_clip(rect, build.scale);
+                        if let Some(scissor) = clip.scissor.intersect(rect) {
+                            self.add_list(build, group.content(), ClipState { scissor, ..clip });
                         }
                     }
                 },
@@ -1696,7 +1708,11 @@ impl Gpu {
                 Primitive::Segment(segment) => {
                     if !build.records_damage {
                         self.add_list(build, segment.content(), clip);
-                    } else if self.damage.enter(segment, clip.pixel_box(), ClipShapeId::NONE) {
+                    } else if self.damage.enter(
+                        segment,
+                        clip.scissor.pixel_box(),
+                        ClipShapeId::NONE,
+                    ) {
                         self.add_list(build, segment.content(), clip);
                         self.damage.leave();
                     } else {
@@ -1774,7 +1790,7 @@ impl Gpu {
         &mut self,
         build: &mut LayerBuild<'_>,
         rect: &RectPrimitive,
-        clip: PixelRect,
+        clip: ClipState,
     ) -> Option<[f32; 4]> {
         let size = rect.rect.size;
         if !(size.width * build.scale > 0.0 && size.height * build.scale > 0.0) {
@@ -1857,7 +1873,7 @@ impl Gpu {
         &mut self,
         build: &mut LayerBuild<'_>,
         rect: &RectPrimitive,
-        clip: PixelRect,
+        clip: ClipState,
     ) {
         let scale = build.scale;
         let mut plan =
@@ -1873,8 +1889,8 @@ impl Gpu {
         let outer = plan(rect.shadow.as_deref(), ShadowKind::Outer);
         let inner = plan(rect.inner_shadow.as_deref(), ShadowKind::Inner);
         let bounds = rect_shadow_bounds(rect, scale, outer.as_ref());
-        let mut outer = outer.and_then(|g| Some((g, clip_quad(bounds.outer?, clip)?)));
-        let mut inner = inner.and_then(|g| Some((g, clip_quad(bounds.shape, clip)?)));
+        let mut outer = outer.and_then(|g| Some((g, clip_quad(bounds.outer?, clip.scissor)?)));
+        let mut inner = inner.and_then(|g| Some((g, clip_quad(bounds.shape, clip.scissor)?)));
         let count = u64::from(outer.is_some()) + u64::from(inner.is_some());
         if count > 0 {
             let here = build.used();
@@ -1898,7 +1914,7 @@ impl Gpu {
             self.push_shadow(build, &g, quad, clip);
         }
         self.record_leaf(build, || {
-            let clip_box = clip.pixel_box();
+            let clip_box = clip.scissor.pixel_box();
             match (shape, outer_drawn) {
                 (Some(_), true) => bounds.paint(clip_box),
                 (Some(_), false) => quad_box(bounds.shape, clip_box),
@@ -1914,7 +1930,7 @@ impl Gpu {
         build: &mut LayerBuild<'_>,
         geometry: &super::shadow::ShadowGeometry,
         quad: [f32; 4],
-        clip: PixelRect,
+        clip: ClipState,
     ) {
         let instance = shadow_instance(geometry, quad, build.physical);
         write_floats(&instance, &mut build.shadow_bytes);
@@ -1938,7 +1954,7 @@ impl Gpu {
         build: &mut LayerBuild<'_>,
         rect: &RectPrimitive,
         paint: &EncodedPaint<'_>,
-        clip: PixelRect,
+        clip: ClipState,
     ) -> Option<[f32; 4]> {
         let here = build.used();
         let quad = BYTES_PER_QUAD as u64;
@@ -1985,8 +2001,8 @@ impl Gpu {
     /// số của lớp không vượt `max_buffer_size`, kiểm TRƯỚC khi xin chỗ `12·V + 4·I + 32` byte, cộng byte gradient mới nếu
     /// có, bằng phép nhận chỗ của lớp). Vẽ thì ghi đỉnh (đã dịch), chỉ số, gradient (nếu chưa có trong lớp), bản ghi và báo
     /// hộp bao lưới đã dịch cho damage; không vẽ thì đếm theo 3.15 và báo `None`.
-    fn add_path(&mut self, build: &mut LayerBuild<'_>, path: &PathPrimitive, clip: PixelRect) {
-        let b = clip.pixel_box();
+    fn add_path(&mut self, build: &mut LayerBuild<'_>, path: &PathPrimitive, clip: ClipState) {
+        let b = clip.scissor.pixel_box();
         let request = PathRequest {
             path: &path.path,
             style: path.style,
@@ -1998,7 +2014,9 @@ impl Gpu {
         let mut cache = std::mem::replace(&mut self.path.cache, PathCache::new());
         let quad = self.place_path(build, path, &request, &mut cache, clip);
         self.path.cache = cache;
-        self.record_leaf(build, || quad.and_then(|q| quad_box(q, clip.pixel_box())));
+        self.record_leaf(build, || {
+            quad.and_then(|q| quad_box(q, clip.scissor.pixel_box()))
+        });
     }
 
     /// Phần quyết định của [`Gpu::add_path`]; trả quad `[x, y, rộng, cao]` (pixel) của hộp bao lưới đã dịch nếu vẽ. Thứ tự
@@ -2022,7 +2040,7 @@ impl Gpu {
         path: &PathPrimitive,
         request: &PathRequest<'_>,
         cache: &mut PathCache,
-        clip: PixelRect,
+        clip: ClipState,
     ) -> Option<[f32; 4]> {
         if let Some(early) = cache.screen(request) {
             return self.path_not_drawn(early);

@@ -1,6 +1,41 @@
-//! Vùng clip theo pixel vật lý cho scissor (E5.1).
+//! Vùng clip theo pixel vật lý cho scissor (E5.1) và trạng thái clip của một lệnh (WP-CLIP).
 
 use crate::geometry::Rect;
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "WP-CLIP c1: bộ vẽ gọi từ c2, khi `ClipShape` có hình bo góc; c2 gỡ dòng này"
+    )
+)]
+pub(crate) mod rounded;
+
+/// Số của một tập clip bo góc trong lớp đang dựng: bản ghi thứ `n - 1` của lớp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClipSetId(u32);
+
+impl ClipSetId {
+    /// Không có clip bo góc nào còn tác dụng.
+    pub(crate) const NONE: Self = Self(0);
+}
+
+/// Clip của một lệnh: scissor (giao của mọi clip cha, nằm trong đích) và tập clip bo góc còn tác dụng trong đó.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClipState {
+    pub(crate) scissor: PixelRect,
+    pub(crate) set: ClipSetId,
+}
+
+impl ClipState {
+    /// Chỉ có scissor.
+    pub(crate) const fn scissor_only(scissor: PixelRect) -> Self {
+        Self {
+            scissor,
+            set: ClipSetId::NONE,
+        }
+    }
+}
 
 /// Hình chữ nhật pixel vật lý `[x0, x1) x [y0, y1)` (gốc trên-trái), dùng cho scissor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
