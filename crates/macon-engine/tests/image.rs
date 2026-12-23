@@ -1,5 +1,6 @@
-//! Ảnh (`Primitive::Image`) qua API công khai: sprite không rò màu, texture đã huỷ hay của bộ vẽ khác bị bỏ và đếm, ở
-//! offscreen và headless (ADR 0013 V11, V12); texture đổi dưới danh sách không đổi (V14, V16). Cần adapter; thiếu thì `skip_required` (với `MACON_REQUIRE_GPU` là lỗi).
+//! Ảnh (`Primitive::Image`) qua API công khai: golden, sprite không rò màu, texture đã huỷ hay của bộ vẽ khác bị bỏ và đếm, ở
+//! offscreen và headless (ADR 0013 V11, V12); texture đổi dưới danh sách không đổi (V14, V16). Cần adapter; thiếu thì
+//! `skip_required` (với `MACON_REQUIRE_GPU` là lỗi).
 
 mod common;
 
@@ -7,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{renderer, renderer_with, skip_required as skip};
-use macon_engine::display_list::{DisplayList, ImagePrimitive, SegmentKey, SegmentPrimitive};
+use macon_engine::display_list::{
+    DisplayList, ImagePrimitive, ImageSampling, RectPrimitive, SegmentKey, SegmentPrimitive,
+};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::graphics::image::DecodedImage;
 use macon_engine::graphics::texture::{PixelRegion, TextureHandle};
@@ -321,5 +324,81 @@ fn refused_texture_calls_leave_the_image_alone() {
             ),
             (false, 0, 0)
         );
+    }
+}
+
+/// Texture 12 × 10 của golden: ô bàn cờ hai màu đổi dần; `alpha`: alpha giảm dần theo hàng.
+fn checker(alpha: bool) -> DecodedImage {
+    let rgba = (0..12 * 10_u32)
+        .flat_map(|i| {
+            let (x, y) = (i % 12, i / 12);
+            let a = if alpha { 255 - 25 * y } else { 255 };
+            let shade = (x * 20) as u8;
+            if (x / 2 + y / 2) % 2 == 0 {
+                [230, 60 + shade / 2, 30, a as u8]
+            } else {
+                [20, 90, 250 - shade, a as u8]
+            }
+        })
+        .collect();
+    DecodedImage::from_rgba8(12, 10, rgba).expect("image")
+}
+
+/// V11: golden ảnh ở 1x, 1,25x, 1,5x, 2x. Hàng trên: cả texture, `Linear` rồi `Nearest`, texture đục rồi có alpha. Hàng dưới:
+/// một vùng nguồn, `Linear` rồi `Nearest`; opacity 0,5 của texture đục rồi có alpha.
+#[test]
+fn image_goldens_cover_scales_alpha_source_sampling_opacity() {
+    let _watchdog = common::watchdog!();
+    let Some(mut renderers) = common::golden::renderers() else {
+        return;
+    };
+    let size = Size::new(112.0, 56.0);
+    for (scale, name) in [
+        (1.0, "image_1x.png"),
+        (1.25, "image_1_25x.png"),
+        (1.5, "image_1_5x.png"),
+        (2.0, "image_2x.png"),
+    ] {
+        common::golden::check(&mut renderers, name, 3, |renderer| {
+            let opaque = renderer.r.create_texture(&checker(false)).expect("create");
+            let alpha = renderer.r.create_texture(&checker(true)).expect("create");
+            let source = PixelRegion {
+                x: 3,
+                y: 2,
+                width: 5,
+                height: 4,
+            };
+            let mut list = DisplayList::new();
+            // Nền hai màu để thấy alpha và opacity.
+            list.push_rect(RectPrimitive::new(
+                rect(0.0, 28.0, 112.0, 28.0),
+                Color::rgb(0.2, 0.55, 0.3),
+            ));
+            let nearest = ImageSampling::Nearest;
+            let cell = |i: u8, y: f32, texture| {
+                ImagePrimitive::new(texture, rect(3.3 + 27.0 * f32::from(i), y, 24.0, 22.5))
+            };
+            for image in [
+                cell(0, 2.6, opaque),
+                cell(1, 2.6, opaque).with_sampling(nearest),
+                cell(2, 2.6, alpha),
+                cell(3, 2.6, alpha).with_sampling(nearest),
+                cell(0, 30.4, opaque).with_source(source),
+                cell(1, 30.4, opaque)
+                    .with_source(source)
+                    .with_sampling(nearest),
+                cell(2, 30.4, opaque).with_opacity(0.5),
+                cell(3, 30.4, alpha)
+                    .with_opacity(0.5)
+                    .with_sampling(nearest),
+            ] {
+                list.push_image(image);
+            }
+            let image = renderer.render(&list, size, scale, Color::rgb(0.9, 0.9, 0.85), None);
+            for texture in [opaque, alpha] {
+                renderer.r.destroy_texture(texture).expect("destroy");
+            }
+            image
+        });
     }
 }

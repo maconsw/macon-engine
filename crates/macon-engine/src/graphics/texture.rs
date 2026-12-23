@@ -99,7 +99,7 @@ impl TextureHandle {
 ///
 /// Lời gọi tạo/cập nhật kiểm phần CPU (kích thước, ngân sách, tay cầm), rồi làm việc GPU đồng bộ và
 /// lấy kết quả error scope của chính nó; trạng thái công khai chỉ đổi khi bộ vẽ công bố kết quả đó
-/// (offscreen: ở lần `render` kế tiếp).
+/// (offscreen: ở lần `render` hoặc `flush_resources` kế tiếp; bản `*_blocking` công bố ngay trong lời gọi).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextureStatus {
@@ -300,6 +300,29 @@ impl<T> ByTexture<T> {
             .collect()
     }
 
+    /// Lấy ra mọi phần tử của `texture`, mà người gọi biết là có đúng `count` phần tử, theo thứ tự ghi; khác
+    /// [`remove`](Self::remove), `texture` còn ghi tiếp được. Duyệt từ cuối danh sách tới phần tử cũ nhất của nó.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(crate) fn take_of(&mut self, texture: TextureHandle, count: usize) -> Vec<T>
+    where
+        T: Copy,
+    {
+        if count == 0 {
+            return Vec::new();
+        }
+        let of_texture = self.items.iter().rev().filter(|(t, _)| *t == texture);
+        let mut taken: Vec<T> = of_texture.take(count).map(|(_, item)| *item).collect();
+        taken.reverse();
+        self.floors.insert(texture, self.items.len());
+        self.drop_items(count);
+        taken
+    }
+
+    /// Không còn phần tử sống nào.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.len() == self.dead_items
+    }
+
     /// Số phần tử sống.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -350,6 +373,12 @@ impl Reports {
             let dead = std::mem::take(&mut self.dead);
             self.items.retain(|(_, texture)| !dead.contains(texture));
         }
+    }
+
+    /// Có báo cáo sống nào có số thứ tự > `after` không.
+    fn any_after(&self, after: u64) -> bool {
+        let newer = self.items.iter().rev().take_while(|(n, _)| *n > after);
+        newer.into_iter().any(|(_, t)| !self.dead.contains(t))
     }
 
     /// Báo cáo sống đầu tiên có số thứ tự ≤ `until`.
@@ -910,6 +939,11 @@ impl<G> Textures<G> {
         self.reports.last
     }
 
+    /// Có báo cáo nào ghi sau mốc `after` không.
+    pub(crate) fn has_report_after(&self, after: u64) -> bool {
+        self.reports.any_after(after)
+    }
+
     /// Lấy báo cáo kế tiếp tới mốc `until`, với trạng thái và revision **lúc này**. Texture lại `Pending`
     /// thì báo cáo của nó bị bỏ: lần phân giải sau ghi báo cáo mới.
     pub(crate) fn next_report(&mut self, until: u64) -> Option<StatusChange> {
@@ -1230,6 +1264,12 @@ impl<G> Textures<G> {
             bytes: entry.bytes,
             status: entry.status(),
         })
+    }
+
+    /// Số thao tác của `texture` còn chờ kết quả GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pending_ops(&self, texture: TextureHandle) -> Result<usize, Error> {
+        self.table.get(texture.0).map(|e| e.outstanding.len())
     }
 
     /// Trạng thái của `texture`.

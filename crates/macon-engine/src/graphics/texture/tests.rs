@@ -2584,7 +2584,7 @@ fn damage_stays_bounded_without_frames() {
     assert_eq!(t.damage_len(), CAP);
 }
 
-/// `ByTexture::keep_last` và `remove` xen nhau ngẫu nhiên so với danh sách ngây thơ (nén ngay): cùng phần tử, cùng thứ tự; độ
+/// `ByTexture::keep_last`, `remove` và `take_of` xen nhau ngẫu nhiên so với danh sách ngây thơ (nén ngay): cùng phần tử, cùng thứ tự; độ
 /// dài vật lý < 2 × phần sống; tổng số phần tử các lần nén duyệt ≤ 2 × số lần ghi (O(1) khấu hao).
 #[test]
 fn by_texture_matches_an_eagerly_compacted_list() {
@@ -2616,6 +2616,12 @@ fn by_texture_matches_an_eagerly_compacted_list() {
                 list.remove(h, count + 1);
                 naive.retain(|(t, _)| *t != h);
                 alive.swap_remove(i);
+            } else if rng.chance(4) {
+                // Lấy ra rồi ghi tiếp được, khác `remove`.
+                let of_h: Vec<u32> = naive.iter().filter(|e| e.0 == h).map(|e| e.1).collect();
+                assert_eq!(list.take_of(h, count + 1), of_h, "write {write}");
+                assert_eq!(list.take_of(h, 0), [], "write {write}");
+                naive.retain(|(t, _)| *t != h);
             }
             assert_eq!(list.len(), naive.len(), "seed {seed} write {write}");
             assert!(list.footprint() < 2 * list.len().max(1), "write {write}");

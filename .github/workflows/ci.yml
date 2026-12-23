@@ -94,6 +94,7 @@ jobs:
         resource_snapshot
         offscreen
         limits
+        texture_context
         lifecycle
         headless
         headless_script

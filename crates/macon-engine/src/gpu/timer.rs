@@ -9,6 +9,8 @@
 
 use std::sync::mpsc;
 
+use crate::error::Error;
+
 /// Số pass tối đa được đo mỗi khung: trần query của một query set trong wgpu (`QUERY_SET_MAX_QUERIES`, 4.096)
 /// chia hai.
 pub(crate) const MAX_LEGACY_PASSES: u32 = wgpu::QUERY_SET_MAX_QUERIES / 2;
@@ -160,8 +162,15 @@ impl GpuTimer {
     }
 
     /// Sau khi khung đã submit (offscreen gọi sau lần chờ đọc ảnh về, nên lần chờ ở đây không thêm thời gian
-    /// chờ): đọc các cặp đã resolve, cộng tổng (cuối − đầu) vào tổng. Lỗi đọc thì bỏ mẫu này.
-    pub(crate) fn collect(&mut self, device: &wgpu::Device) {
+    /// chờ): đọc các cặp đã resolve, cộng tổng (cuối − đầu) vào tổng. Lỗi chờ hay lỗi đọc thì bỏ mẫu này.
+    ///
+    /// `wait` là lần chờ GPU không hạn của người gọi: ở đường vẽ lỗi nó là lần chờ đầu tiên của khung, nên phải biến
+    /// mất device thành lỗi thay vì panic (issue #250). Mất device đó được lần kiểm cuối của `render` báo.
+    pub(crate) fn collect(
+        &mut self,
+        device: &wgpu::Device,
+        wait: impl FnOnce(&wgpu::Device) -> Result<(), Error>,
+    ) {
         let pairs = std::mem::take(&mut self.pending);
         if pairs == 0 {
             return;
@@ -173,7 +182,7 @@ impl GpuTimer {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-        if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+        if wait(device).is_err() {
             return;
         }
         if !matches!(receiver.recv(), Ok(Ok(()))) {
