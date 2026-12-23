@@ -24,4 +24,6 @@ pub(crate) mod layer_ref;
 #[cfg(test)]
 pub(crate) mod path_ref;
 #[cfg(test)]
+pub(crate) mod scene3d_ref;
+#[cfg(test)]
 pub(crate) mod shadow_ref;
