@@ -707,7 +707,7 @@ pub(crate) enum Mutation {
     /// trên device đã mất (issue #128).
     NoDeviceCheck,
     /// `OffscreenRenderer::render_attempt` kiểm mất device SAU `Gpu::begin_attempt` (thay vì trước): ở
-    /// `GpuTimings`, lần thử trên device đã mất tạo timer GPU trước khi trả `Error::Device` (fix128, Codex r1).
+    /// `GpuTimings`, lần thử trên device đã mất tạo timer GPU trước khi trả `Error::DeviceLost` (fix128, Codex r1).
     DeviceCheckAfterBeginAttempt,
 }
 

@@ -22,7 +22,18 @@ Mục tiêu: tìm rò rỉ bộ nhớ và hành vi tài nguyên khi vẽ liên t
      echo "$(date +%s),$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)" >> vram.csv; sleep 5; done
    ```
    Engine **không** đo được VRAM của riêng tiến trình: `gpu_bytes_held` là ước tính engine tự quản lý (atlas, texture viewport, buffer), không phải VRAM thật. Trên Windows/WDDM `nvidia-smi` không báo theo tiến trình cho tác vụ đồ hoạ, nên `memory.used` gồm cả ứng dụng khác (trình duyệt...): chỉ so sánh đầu/cuối khi máy rảnh.
-4. Khác đã có: `examples/offscreen_threads` (nhiều luồng/renderer), `examples/benchmark` và `tail_spikes` (độ trễ, đuôi), `spikes/gpu-stress` (wgpu thuần).
+4. **Example `soak_window`** (`crates/macon-engine/examples/soak_window.rs`): cùng cảnh với `soak` nhưng trên **cửa sổ thật** (`platform::run`, `RedrawMode::Continuous`, có present). In mỗi `--report` giây: số khung, khung/giây, số lần `Resized`, `unpresented`/`retry`/`exhausted`/`gpu_error` (từ `PlatformEvent::Frame`), RSS, `gpu_bytes_held`, cache glyph. RSS cuối đo khi cửa sổ và bộ vẽ còn sống.
+   ```
+   cargo run --release --example soak_window -- --seconds 28800 --report 60   # 8 giờ (tiêu chí production 2)
+   ```
+   Thoát mã 1 khi RSS tăng quá `--max-growth-mib` (mặc định 32), đo được RSS mà không có mốc đầu, có khung `GpuError`, không present khung nào, hai chu kỳ báo cáo liền nhau không có khung, lúc kết thúc đã quá một chu kỳ báo cáo (tối đa nửa `--seconds`) không có khung, cửa sổ bị đóng trước hạn, hoặc vòng lặp không trả về sau `--seconds` + 120 s. Lượt vẽ bị `unpresented`/`retry`/`exhausted` không được tính là khung; chỉ cần còn khung present xen kẽ thì chúng không tự làm trượt: phải đọc.
+
+   **Đổi cỡ và thu nhỏ/khôi phục không tự động được**: API công khai không có lệnh nào cho việc đó (`Context` chỉ có vẽ, hẹn giờ, con trỏ, tiêu đề, IME, clipboard, `exit`...). Phải lái từ ngoài: trên desktop thật thì bằng tay hoặc công cụ của hệ điều hành; trên Xvfb thì gọi Xlib `XResizeWindow`, và `XUnmapWindow`/`XMapWindow` lên cửa sổ tên `Macon soak_window`. Cột `resized` phải tăng, nếu không thì việc lái không có tác dụng. Mỗi lần ẩn phải ngắn hơn `--report`. Xvfb không có trình quản lý cửa sổ nên unmap/map **không phải** thu nhỏ thật (không có iconify).
+   ```
+   Xvfb :99 -screen 0 1600x1000x24 &
+   DISPLAY=:99 MACON_REQUIRE_GPU=1 cargo run --release --example soak_window -- --seconds 600 --report 30
+   ```
+5. Khác đã có: `examples/offscreen_threads` (nhiều luồng/renderer), `examples/benchmark` và `tail_spikes` (độ trễ, đuôi), `spikes/gpu-stress` (wgpu thuần).
 
 Thời lượng gợi ý: 10 phút cho mỗi lần chạy thường; 1 giờ cho kiểm trước phát hành. Số đo bên dưới chỉ 60-322 giây (chưa phải soak dài).
 
@@ -41,9 +52,91 @@ Mọi số dưới đây đến từ lần chạy mới trên máy ghi ở đầ
 
 Kết luận có bằng chứng: trong các lần chạy ngắn trên (60-322 s), RSS không tăng quá 2 MiB so với mức sau khởi động và bộ đếm tài nguyên engine phẳng. Chưa chứng minh gì về chạy hàng giờ, về VRAM thật của tiến trình, hay về các GPU khác.
 
+## Thử `soak_window` trên Xvfb (home1, 2026-12-23)
+
+Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản hiện tại chưa chạy lại trên cửa sổ thật.
+
+| Lần chạy | Kết quả |
+|---|---|
+| `--seconds 90 --report 5` + script lái (31 lần đổi cỡ, 7 cặp unmap/map trong 75 s đầu) | 4.218 khung, 32 lần `Resized`; `unpresented`/`retry`/`exhausted`/`gpu_error` đều 0; `Diagnostics` toàn 0; `gpu_bytes_held` đổi theo cỡ cửa sổ (7.698.304 đến 21.726.304 B), không tăng dần; RSS sau khởi động 152 -> cuối 159 MiB (tăng +7, đỉnh 165); `SOAK OK`, mã 0 |
+| `--seconds 15 --max-growth-mib -100000` | in `FAIL: RSS tăng ... quá ngưỡng`, mã 1 |
+| `DISPLAY` không tồn tại | `Error::EventLoop`, mã 1 |
+
+- 32 `Resized` = 1 lúc mở cửa sổ + 31 lần lái: đổi cỡ có tác dụng.
+- Unmap/map **không** để lại dấu hiệu nào ở ứng dụng (`unpresented` = 0, khung vẫn chạy), nên đường thu nhỏ/che rồi khôi phục **chưa được kiểm**.
+- RSS phụ thuộc cỡ cửa sổ: nên để việc lái kết thúc ở cùng cỡ với lúc lấy mốc, hoặc đọc cả chuỗi mẫu thay vì chỉ hiệu đầu/cuối.
+
+Script lái đã dùng (chạy cùng `DISPLAY`, tham số là số giây lái):
+
+```python
+# Lái cửa sổ "Macon soak_window" trên X11 không có trình quản lý cửa sổ: đổi cỡ, unmap/map (giả lập thu nhỏ/khôi phục).
+import ctypes as C
+import ctypes.util
+import sys
+import time
+
+x = C.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+P, W = C.c_void_p, C.c_ulong
+x.XOpenDisplay.restype = P
+x.XOpenDisplay.argtypes = [C.c_char_p]
+x.XDefaultRootWindow.restype = W
+x.XDefaultRootWindow.argtypes = [P]
+x.XQueryTree.argtypes = [P, W, C.POINTER(W), C.POINTER(W), C.POINTER(C.POINTER(W)), C.POINTER(C.c_uint)]
+x.XFetchName.argtypes = [P, W, C.POINTER(C.c_char_p)]
+x.XResizeWindow.argtypes = [P, W, C.c_uint, C.c_uint]
+x.XUnmapWindow.argtypes = [P, W]
+x.XMapWindow.argtypes = [P, W]
+x.XSync.argtypes = [P, C.c_int]
+d = x.XOpenDisplay(None)
+if not d:
+    sys.exit("drive: khong mo duoc DISPLAY")
+
+
+def find():
+    root, parent, kids, n = W(), W(), C.POINTER(W)(), C.c_uint()
+    x.XQueryTree(d, x.XDefaultRootWindow(d), C.byref(root), C.byref(parent), C.byref(kids), C.byref(n))
+    for i in range(n.value):
+        name = C.c_char_p()
+        if x.XFetchName(d, kids[i], C.byref(name)) and name.value == b"Macon soak_window":
+            return kids[i]
+    return None
+
+
+win = None
+for _ in range(600):
+    win = find()
+    if win:
+        break
+    time.sleep(0.1)
+if not win:
+    sys.exit("drive: khong thay cua so")
+sizes = [(900, 600), (1500, 950), (640, 400), (1280, 800)]
+resizes = hides = 0
+end = time.time() + float(sys.argv[1])
+while time.time() < end:
+    time.sleep(2)
+    x.XResizeWindow(d, win, *sizes[resizes % len(sizes)])
+    x.XSync(d, 0)
+    resizes += 1
+    if resizes % 4 == 0:
+        x.XUnmapWindow(d, win)
+        x.XSync(d, 0)
+        time.sleep(2)
+        x.XMapWindow(d, win)
+        x.XSync(d, 0)
+        hides += 1
+print(f"drive: resize={resizes} unmap_map={hides}", flush=True)
+```
+
+Còn phải nghiệm thu (tiêu chí production 2):
+
+- Chạy đủ **8 giờ** bằng `soak_window` (kèm lái đổi cỡ), trên GPU thật có màn hình.
+- Thu nhỏ/khôi phục thật trên desktop có trình quản lý cửa sổ (Windows, Linux), kể cả ẩn quá 30 s (mức `MemoryPressure::Hidden`; khi đó `--report` phải lớn hơn thời gian ẩn).
+- Sleep/resume, đổi màn hình/DPI, mất surface hay device.
+
 ## Giới hạn
 
 - Chỉ **một máy**: GPU NVIDIA RTX 5060 + WARP (Windows); lavapipe chạy ở CI nhưng không có số đo soak dài. **GPU Intel/AMD: BLOCKED** (không có phần cứng); macOS và Linux desktop thật: chưa chạy.
 - RSS chỉ đo được trên Windows (`tasklist`) và Linux (`/proc/self/status`).
-- Soak chạy đường offscreen; đường cửa sổ (present, surface lost, sleep/resume) cần chạy tay và chưa có số đo.
+- `soak` chạy đường offscreen; đường cửa sổ có `soak_window` nhưng mới chạy thử 90 s trên Xvfb (mục trên), chưa có soak dài.
 - Không có VRAM theo tiến trình (xem trên); số `nvidia-smi` là toàn máy.

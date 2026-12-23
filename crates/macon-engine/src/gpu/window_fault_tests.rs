@@ -119,7 +119,7 @@ impl Window {
             .validation
             .or((stray > 0).then(|| format!("{stray} uncaptured GPU error(s)")));
         settle_frame(gpu, None, out_of_memory || validation.is_some());
-        let lost = gpu.check_device().err().map(|e| e.to_string());
+        let lost = gpu.textures.lost_message();
         let outcome = frame_after_draw(DrawReport {
             lost: lost.as_deref(),
             out_of_memory,
@@ -254,7 +254,12 @@ fn check(
     let outcome = failed.outcome;
     let reported = match fault {
         FrameFault::OutOfMemory => outcome == FrameOutcome::ResourceExhausted,
-        _ => matches!(outcome, FrameOutcome::GpuError(_)),
+        FrameFault::Validation => {
+            matches!(outcome, FrameOutcome::GpuError(crate::Error::Device(_)))
+        }
+        FrameFault::Lost => {
+            matches!(outcome, FrameOutcome::GpuError(crate::Error::DeviceLost(_)))
+        }
     };
     let recovered = after.iter().all(|(o, same)| *o == PRESENTED && *same);
     assert!(
@@ -327,43 +332,108 @@ fn render_settles_the_frame_after_its_scopes() {
     assert_eq!(code.matches(call).count(), 1);
 }
 
+/// Mã ngoài test của `source`, bỏ chú thích và mọi khoảng trắng.
+fn compact(source: &str) -> String {
+    super::non_test_lines(source)
+        .iter()
+        .flat_map(|line| {
+            line.split("//")
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+        })
+        .collect()
+}
+
+/// Đoạn của `code` từ `from` tới trước `to`.
+fn body<'a>(code: &'a str, from: &str, to: &str) -> &'a str {
+    let start = code.find(from).unwrap_or_else(|| panic!("thiếu `{from}`"));
+    let len = code[start..]
+        .find(to)
+        .unwrap_or_else(|| panic!("thiếu `{to}`"));
+    &code[start..start + len]
+}
+
 /// Điểm nối của W-3, W-10 và issue #226, kiểm bằng quét nguồn vì không có cửa sổ thật: `Renderer::render` tính lỗi của
 /// `begin_attempt` vào khung và ghi nhận khung đã báo mất device ở cả hai lối ra; `platform` đăng ký lời đánh thức, phát kết
 /// quả, và xin khung khi cửa sổ hiện lại mà còn path bị hoãn.
 #[test]
 fn the_window_wires_begin_errors_and_device_loss() {
-    let code = |source: &'static str| {
-        super::non_test_lines(source)
-            .iter()
-            .flat_map(|line| {
-                line.split("//")
-                    .next()
-                    .unwrap_or_default()
-                    .split_whitespace()
-            })
-            .collect::<String>()
-    };
-    let body = |code: &str, from: &str, to: &str| {
-        let start = code.find(from).unwrap_or_else(|| panic!("thiếu `{from}`"));
-        let end = code[start..]
-            .find(to)
-            .unwrap_or_else(|| panic!("thiếu `{to}`"));
-        code[start..start + end].to_owned()
-    };
-    let surface = code(include_str!("surface.rs"));
+    let surface = compact(include_str!("surface.rs"));
     let render = body(&surface, "fnrender(", "fnprepare_and_draw(");
     let merged = render.find("take(&mutself.begin_errors).then(errors);");
     let failed = render.find("letscope_failed=");
     assert!(merged.is_some() && merged < failed, "lỗi của begin_attempt");
     assert_eq!(render.matches("self.loss.note(").count(), 2);
 
-    let platform = code(include_str!("../platform/mod.rs"));
+    let platform = compact(include_str!("../platform/mod.rs"));
     let create = body(&platform, "fncreate(", "fnfit_engine_caches(");
     assert!(create.contains("renderer.on_device_lost(move||proxy.device_lost());"));
     assert!(platform.contains("resume||(!occluded&&gfx.renderer.has_deferred_paths())"));
     let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
     assert!(drain.contains("requests.device_lost&&!event_loop.exiting()"));
     assert_eq!(drain.matches("take_loss_report()").count(), 1);
+}
+
+/// Hai điểm nối còn lại của issue #226, kiểm bằng quét nguồn. `path_frame_due` đọc số lần submit của lần thử nên phải được
+/// hỏi TRƯỚC `end_attempt` (hàm này đưa bộ đếm về 0: hỏi sau thì path hoãn không bao giờ được vẽ nốt), và phải biết vòng lặp
+/// có đang dừng tự vẽ không.
+#[test]
+fn the_window_asks_for_a_path_frame_before_the_attempt_ends() {
+    let surface = compact(include_str!("surface.rs"));
+    assert!(surface.contains("path_frame_due(&self.gpu,self.surface_stalled())"));
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let asked = dispatch.find("gfx.renderer.wants_path_frame()");
+    let ended = dispatch.find("gfx.renderer.end_attempt()");
+    assert!(
+        asked.is_some() && asked < ended,
+        "hỏi {asked:?}, kết thúc {ended:?}"
+    );
+}
+
+/// Issue #271, kiểm bằng quét nguồn: vòng lặp biết lần thử khung đã xong TRƯỚC khi áp lời xin mới của cùng sự kiện; ngược
+/// lại thì lời xin mới bị coi là đã phục vụ.
+#[test]
+fn the_loop_hears_about_the_attempt_before_new_requests() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let attempted = dispatch.find("self.loop_state.frame_attempted(attempt_outcome);");
+    let applied = dispatch.find("self.loop_state.apply(");
+    assert!(
+        attempted.is_some() && attempted < applied,
+        "báo {attempted:?}, áp {applied:?}"
+    );
+}
+
+/// Issue #229, kiểm bằng quét nguồn: khung do hẹn giờ và do `Proxy` xin cũng qua cổng "cửa sổ đang ẩn" của `LoopState`
+/// (`Runner::request_frame`), không xin thẳng winit.
+#[test]
+fn timer_and_proxy_frames_wait_for_a_visible_window() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
+    let timers = body(&platform, "fnfire_due_timers(", "fnrequest_frame(");
+    for (name, code) in [("drain_proxy", drain), ("fire_due_timers", timers)] {
+        assert!(code.contains("self.request_frame();"), "{name}");
+        assert!(!code.contains("window.request_redraw()"), "{name}");
+    }
+}
+
+/// Issue #230, kiểm bằng quét nguồn: trong vòng lặp riêng của Windows chỉ `user_event` và `window_event` được gọi. Lời đánh
+/// thức phải xử lý hẹn đến hạn, và sau mỗi callback chuông được đặt lại theo hẹn mới nhất; lúc winit tự ngủ tới hẹn thì tắt.
+#[test]
+fn timers_are_served_while_windows_runs_its_own_loop() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let user = body(&platform, "fnuser_event(", "fnnew_events(");
+    let fired = user.find("self.fire_due_timers(event_loop);");
+    let armed = user.find("self.arm_alarm();");
+    assert!(fired.is_some() && fired < armed, "user_event");
+    let new_events = body(&platform, "fnnew_events(", "fnabout_to_wait(");
+    assert!(new_events.ends_with("self.arm_alarm();}"), "new_events");
+    let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
+    assert!(sleep.contains("self.alarm.set(None);"), "about_to_wait");
+    let window = body(&platform, "fnwindow_event(", "fnime_event(");
+    assert!(window.ends_with("self.arm_alarm();}}"), "window_event");
 }
 
 #[test]
