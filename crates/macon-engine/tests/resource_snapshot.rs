@@ -10,6 +10,8 @@ mod common;
 
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::image::DecodedImage;
+use macon_engine::offscreen::OffscreenRenderer;
 use macon_engine::text::{TextStyle, TextSystem};
 use macon_engine::{Diagnostics, ResourceBudget, ResourceStats};
 
@@ -134,11 +136,73 @@ fn fixed_scene_stats_are_pinned() {
         only_nested.viewports_skipped = d.viewports_skipped;
         assert_eq!(d, only_nested);
         assert_eq!(stats.gpu_bytes_held, 4_194_304 + 6_400);
+        assert_eq!(texture_fields(&stats), (0, 0, 0), "no application texture");
     };
     check(one, 4);
     let (three, errors) = stats_after(3, None).expect("renderer");
     assert_eq!(errors, 0);
     check(three, 12);
+}
+
+/// (`textures`, `texture_bytes`, `pending_release_bytes`)
+fn texture_fields(stats: &ResourceStats) -> (u64, u64, u64) {
+    (
+        stats.textures,
+        stats.texture_bytes,
+        stats.pending_release_bytes,
+    )
+}
+
+/// ADR 0013 QĐ-11 (T59 của `changes/WP-T4.md`): ba trường theo vòng đời texture qua API công khai. Byte = rộng × cao × 4;
+/// `gpu_bytes_held` luôn gồm cả hai số byte; lời gọi bị từ chối không đổi gì.
+#[test]
+fn texture_fields_follow_the_life_cycle() {
+    let _wd = common::watchdog!();
+    let Some(mut r) = common::renderer(true) else {
+        return;
+    };
+    let image = |width: u32, height: u32| {
+        let rgba = [1, 2, 3, 255].repeat((width * height) as usize);
+        DecodedImage::from_rgba8(width, height, rgba).expect("image")
+    };
+    let base = r.resource_stats().gpu_bytes_held;
+    let check = |r: &OffscreenRenderer, want: (u64, u64, u64), context: &str| {
+        let stats = r.resource_stats();
+        assert_eq!(texture_fields(&stats), want, "{context}");
+        assert_eq!(stats.gpu_bytes_held, base + want.1 + want.2, "{context}");
+    };
+    check(&r, (0, 0, 0), "new renderer");
+    let small = r.create_texture(&image(3, 2)).expect("created");
+    check(&r, (1, 24, 0), "pending");
+    let large = r.create_texture_blocking(&image(4, 4)).expect("created");
+    check(&r, (2, 88, 0), "blocking");
+    r.update_texture(small, (0, 0), &image(1, 1))
+        .expect("updated");
+    r.update_texture_blocking(large, (0, 0), &image(4, 1))
+        .expect("updated");
+    check(&r, (2, 88, 0), "updates keep the size");
+    r.destroy_texture(small).expect("live");
+    check(&r, (1, 64, 24), "destroyed while pending");
+    r.destroy_texture(small).expect_err("dead handle");
+    r.update_texture(small, (0, 0), &image(1, 1))
+        .expect_err("dead handle");
+    check(&r, (1, 64, 24), "refused calls");
+    let frame = |r: &mut OffscreenRenderer| {
+        r.render(
+            &DisplayList::new(),
+            Size::new(4.0, 4.0),
+            1.0,
+            Color::BLACK,
+            None,
+        )
+        .expect("render");
+    };
+    frame(&mut r);
+    check(&r, (1, 64, 0), "released by the frame");
+    r.destroy_texture(large).expect("live");
+    check(&r, (0, 0, 64), "destroyed while ready");
+    frame(&mut r);
+    check(&r, (0, 0, 0), "everything returned");
 }
 
 /// ADR 0017 QĐ-10: viewport lồng bị bỏ nhưng mỗi khung đếm đúng một lần ở `viewports_skipped`; ngoài ra
