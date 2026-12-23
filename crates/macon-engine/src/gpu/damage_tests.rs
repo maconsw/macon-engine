@@ -26,8 +26,8 @@ use cosmic_text::CacheKey;
 use crate::damage::merge::MergeConfig;
 use crate::damage::model::{Rng, Scene};
 use crate::damage::{
-    Damage, DamageTracker, FrameEnv, FrameEvents, FullReason, MUTATION, Mutation, PixelBox,
-    add_glyph_ink, quad_box, rect_raster_quad,
+    ClipShapeId, Damage, DamageTracker, FrameEnv, FrameEvents, FullReason, MUTATION, Mutation,
+    PixelBox, add_glyph_ink, quad_box, rect_raster_quad,
 };
 use crate::display_list::{
     ClipGroup, ClipShape, DisplayList, ImagePrimitive, Primitive, RectPrimitive, SegmentKey,
@@ -306,7 +306,9 @@ impl Walk<'_> {
                     out.extend(drawn.map(|(_, revision)| (image.texture, revision)));
                 }
                 Primitive::Clip(group) => {
-                    let ClipShape::Rect(rect) = group.shape();
+                    let ClipShape::Rect(rect) = group.shape() else {
+                        panic!("cảnh ngẫu nhiên chỉ có clip chữ nhật");
+                    };
                     let inner = clip.intersect(PixelRect::from_clip(rect, self.target.scale));
                     if let Some(inner) = inner {
                         self.block_images(group.content(), inner, out);
@@ -368,7 +370,9 @@ impl Walk<'_> {
                     {
                         tracker.clip_group();
                     }
-                    let ClipShape::Rect(rect) = group.shape();
+                    let ClipShape::Rect(rect) = group.shape() else {
+                        panic!("mô hình damage chưa có clip bo góc")
+                    };
                     if let Some(inner) = clip.intersect(PixelRect::from_clip(rect, scale)) {
                         self.list(group.content(), inner);
                     }
@@ -376,7 +380,9 @@ impl Walk<'_> {
                 // Như `Gpu::add_list`: nhánh dùng lại được vẽ mà không ghi gì bên trong.
                 Primitive::Segment(segment) => {
                     let entered = match self.tracker.as_deref_mut() {
-                        Some(tracker) if !self.paused => Some(tracker.enter(segment, scissor)),
+                        Some(tracker) if !self.paused => {
+                            Some(tracker.enter(segment, scissor, ClipShapeId::NONE))
+                        }
                         _ => None,
                     };
                     match entered {

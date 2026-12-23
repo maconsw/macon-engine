@@ -92,6 +92,39 @@ fn content_bounds_includes_child_effect_insets() {
     }
 }
 
+/// Clip bo góc và hiệu ứng: clip bọc ngoài lớp cắt SAU khi nở (nội dung ngoài hộp clip vẫn góp qua bộ lọc), clip trong
+/// lớp cắt TRƯỚC khi nở; cả hai theo hộp ngoài của hình, làm tròn ra ngoài.
+#[test]
+fn effect_bounds_respect_rounded_clips() {
+    let far = px(-1000, -1000, 1000, 1000);
+    let rounded = |r: Rect, content: DisplayList| {
+        let mut list = DisplayList::new();
+        let shape = ClipShape::RoundedRect {
+            rect: r,
+            radius: 6.0,
+        };
+        list.push(Primitive::Clip(
+            ClipGroup::new(shape, content).expect("clip"),
+        ));
+        list
+    };
+    let base = filled(rect(100.0, 100.0, 50.0, 20.0));
+    let blur: Effect = Blur::new(10.0).into();
+
+    // Ngoài lớp: bóng của nội dung nằm hẳn ngoài clip rơi vào trong, rồi bị cắt theo hộp ngoài của clip.
+    let cast = holding(layer(base.clone(), &[shadow(100.0, 0.0, 1.0)]));
+    let outside = rounded(rect(180.5, 0.0, 60.0, 400.0), cast);
+    assert_eq!(proven(&outside, 1.0, far), Some(px(180, 100, 241, 120)));
+
+    // Trong lớp: nở `reach = 51` từ hộp ngoài [110, 131) × [100, 111), không từ nội dung; gốc neo cũng theo hộp đó.
+    let inside = layer(rounded(rect(110.5, 90.5, 20.0, 20.0), base), &[blur]);
+    assert_eq!(effect_anchor(&inside, 1.0, None), (110, 100));
+    assert_eq!(
+        proven(&holding(inside), 1.0, far),
+        Some(px(59, 49, 182, 162))
+    );
+}
+
 /// Q-B10: gốc neo là góc trên-trái của hình lớp, không hình thì của biên nội dung chưa cắt; làm tròn xuống pixel.
 #[test]
 fn effect_anchor_follows_the_layer() {

@@ -87,7 +87,7 @@ struct GpuTarget {
 pub(crate) struct TargetPool {
     /// Pipeline ghép viewport theo số mẫu của lớp CHA (WP-MSAA 3.8): biến thể 1 mẫu tạo cùng pool.
     pub(super) pipelines: PerSamples<wgpu::RenderPipeline>,
-    layout: wgpu::BindGroupLayout,
+    pub(super) layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
     /// `format` kèm số byte mỗi pixel thật (`output_format`): định dạng của mọi mô tả target của pool.
@@ -143,6 +143,7 @@ impl TargetPool {
                 "viewport blit",
                 include_str!("blit.wgsl"),
                 samples,
+                None,
             )
         });
     }

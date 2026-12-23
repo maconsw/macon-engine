@@ -15,7 +15,7 @@
 //! - viewport: hộp ghép của nó (`viewport_placement`), vào `E_p`; chữ trong viewport bị hộp đó chặn, không đặt cờ;
 //! - ảnh: đích của nó (`gpu/image.rs`, `image_box`), kể cả khi texture không vẽ được; opacity 0 hay toạ độ không hữu hạn
 //!   thì không được vẽ nên không góp;
-//! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`); giao rỗng thì nhóm không được vẽ, không góp;
+//! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`; clip bo góc: hộp ngoài của nó, `ClipPx::outer_box`); giao rỗng thì nhóm không được vẽ, không góp;
 //! - segment: như nội dung đặt tại chỗ;
 //! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp. Lớp con có chuỗi
 //!   hiệu dụng `E*` khác rỗng (WP-BLUR 3.4): biên đó nới tổng lề của `E*` rồi mới cắt theo clip.
@@ -31,6 +31,7 @@ use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive, Text
 use crate::text::TextSystem;
 
 use super::clip::PixelRect;
+use super::clip::rounded::clip_px;
 use super::effect_bounds::{quad_pixels, rect_shadow_bounds};
 use super::effect_plan::{EffectChain, effective_chain};
 use super::image::image_box;
@@ -168,6 +169,12 @@ fn add_list(
                 proven(out, b);
             }
             Primitive::Clip(group) => match group.shape() {
+                ClipShape::RoundedRect { rect, radius } => {
+                    let outer = clip_px(rect, *radius, scale).outer_box();
+                    if let Some(inner) = clip.intersect(outer.pixel_box()) {
+                        add_list(out, group.content(), scale, inner, text);
+                    }
+                }
                 ClipShape::Rect(rect) => {
                     if let Some(inner) =
                         clip.intersect(PixelRect::from_clip(rect, scale).pixel_box())
