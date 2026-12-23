@@ -6035,7 +6035,7 @@
         {
           "class": "production",
           "kind": "mod",
-          "line": 14,
+          "line": 11,
           "name": "texture",
           "path": "src/graphics/mod.rs",
           "vis": "pub"
@@ -6149,7 +6149,7 @@
           "path": "src/graphics/path_ref.rs"
         },
         {
-          "class": "production",
+          "class": "test-only",
           "declared": true,
           "doc": "Dữ liệu 3D ở CPU (ADR 0020, đề xuất): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.",
           "doc_items": [],
@@ -6684,22 +6684,6 @@
           "path": "src/graphics/path.rs",
           "trait": "From<Error>",
           "type": "Stop"
-        },
-        {
-          "class": "production",
-          "impl": "trait",
-          "line": 49,
-          "methods": [
-            {
-              "class": "production",
-              "line": 50,
-              "name": "fmt",
-              "vis": ""
-            }
-          ],
-          "path": "src/graphics/scene3d.rs",
-          "trait": "fmt::Display",
-          "type": "MeshError"
         },
         {
           "class": "production",

@@ -1,6 +1,7 @@
 # WP-3D: dữ liệu 3D và bộ vẽ chuẩn ở CPU
 
-Nguồn: kế hoạch 3D của PM (2026-12-23), bước 2, 3, 4. API đề xuất: ADR 0020, **chưa duyệt**. Nhánh `feat/wp-3d-core`, không merge trước Beta.
+Nguồn: kế hoạch 3D của PM (2026-12-23), bước 2, 3, 4. ADR 0020: hướng đã chấp nhận, API chưa chốt; chỉ biên dịch trong test, không vào bản Beta.
+Nhánh `feat/wp-3d-core`.
 
 ## 1. Có gì
 
@@ -9,7 +10,8 @@ Nguồn: kế hoạch 3D của PM (2026-12-23), bước 2, 3, 4. API đề xuấ
 - `graphics/scene3d_ref.rs`, chỉ cho test: vẽ lưới có depth từng mẫu, 1 hoặc 4 mẫu, một đèn hướng và ánh sáng nền. Dùng lại raster của `path_ref`.
 - `glam` 0.34.4, `default-features = false`, bật `std` và `f64`. Không kéo gói nào khác.
 
-Không có: API công khai, mã GPU, thay đổi ở `gpu/`. Ngoài test chưa ai gọi `scene3d`, nên module mang `allow(dead_code)`.
+Không có: API công khai, mã GPU, thay đổi ở `gpu/`. Ngoài test chưa ai gọi `scene3d`, nên cả hai module nằm sau `#[cfg(test)]` và
+`glam` ở `[dev-dependencies]`: bản phát hành không có mã 3D, ứng dụng dùng engine không kéo `glam`.
 
 ## 2. Kiểm bằng gì
 

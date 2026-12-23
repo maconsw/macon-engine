@@ -27,7 +27,10 @@ pollster = "1.0.3"
 wgpu = "31.0.1"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland"] }
 lyon_tessellation = "1"
-# Toán 3D (`graphics/scene3d`, ADR 0020 đề xuất). Không kéo gói nào khác; kiểu của nó không lộ ở API công khai.
+
+[dev-dependencies]
+# Toán 3D (`graphics/scene3d`, ADR 0020): module chỉ biên dịch trong test nên chưa vào `[dependencies]`. Không kéo gói
+# nào khác.
 glam = { version = "0.34.4", default-features = false, features = ["std", "f64"] }
 
 # Chỉ native (ADR 0018 E-W0): `arboard` không có nền wasm32; trên wasm32 clipboard là stub `Unavailable`.
