@@ -157,6 +157,11 @@ pub struct Diagnostics {
     /// khung tiếp (có giới hạn) để vẽ nó; không phải lỗi, không cộng `over_budget`. Chỉ cửa sổ và headless
     /// đặt công tối đa mỗi khung; `OffscreenRenderer::render` không hoãn path nên luôn 0 ở đó.
     pub paths_deferred: u64,
+    /// Ảnh (`Primitive::Image`) nhìn thấy được mà không vẽ, mỗi lần vẽ đếm một: texture đã huỷ, của bộ vẽ khác hay
+    /// `Failed`, vùng nguồn rỗng sau khi kẹp vào texture (ba ca này không phải lỗi, offscreen vẫn `Ok`), hoặc thiếu
+    /// ngân sách (cộng `over_budget`, offscreen trả lỗi). Ảnh không nhìn thấy (đích rỗng, opacity 0, ngoài clip hay
+    /// ngoài đích) thì KHÔNG đếm.
+    pub images_skipped: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
@@ -246,6 +251,7 @@ impl Diagnostics {
             effects_degraded,
             paths_dropped,
             paths_deferred,
+            images_skipped,
         } = *earlier;
         Self {
             glyphs_dropped: self.glyphs_dropped + glyphs_dropped,
@@ -259,6 +265,7 @@ impl Diagnostics {
             effects_degraded: self.effects_degraded + effects_degraded,
             paths_dropped: self.paths_dropped + paths_dropped,
             paths_deferred: self.paths_deferred + paths_deferred,
+            images_skipped: self.images_skipped + images_skipped,
         }
     }
 }
@@ -663,6 +670,7 @@ mod tests {
                 effects_degraded: 13 * k,
                 paths_dropped: 14 * k,
                 paths_deferred: 15 * k,
+                images_skipped: 22 * k,
             },
             gpu_bytes_held: 16 * k,
             scene_target_bytes: 17 * k,

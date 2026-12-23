@@ -20,6 +20,7 @@ use crate::time::Instant;
 
 use super::admit::{Admit, Item};
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
+use super::image::ImageState;
 use super::paint::{PaintFallback, PaintState};
 use super::path::{FRAME_TESSELLATION_UNITS, PathState};
 use super::pipeline::{PerSamples, create_rect_pipeline};
@@ -72,6 +73,8 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Ảnh (WP-IMG): pipeline và sampler tạo lười.
+    pub(super) image: ImageState,
     /// Path (WP-PATH): cache lưới, công tối đa mỗi khung, van redraw tự xin.
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
@@ -195,8 +198,11 @@ impl Gpu {
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
-        let textures =
-            TextureStore::new(super::target::scene_texture_limit(&device.limits()), health);
+        let textures = TextureStore::new(
+            &device,
+            super::target::scene_texture_limit(&device.limits()),
+            health,
+        );
         Ok(Self {
             core: GpuCore {
                 device,
@@ -210,6 +216,7 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            image: ImageState::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
             timer: None,
@@ -860,6 +867,7 @@ impl Gpu {
     }
 
     /// Phân giải mọi kết quả GPU đã biết của các thao tác texture; không lấy damage (xem `TextureStore::settle`).
+    /// `draw_frame` cũng gọi ở đầu (WP-IMG S1): kết quả tới sau khi lần thử mở không được để texture hỏng tới lệnh vẽ.
     pub(crate) fn settle_textures(&mut self) {
         self.textures.settle();
     }
@@ -995,7 +1003,8 @@ impl Gpu {
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
-    /// viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
+    /// `images_skipped` (ảnh thiếu ngân sách đã nằm trong `over_budget`; ảnh khác bị bỏ tất định theo list và trạng thái
+    /// texture), viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
     /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
