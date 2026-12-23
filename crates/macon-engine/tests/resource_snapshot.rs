@@ -10,7 +10,9 @@ mod common;
 
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
+#[cfg(not(target_arch = "wasm32"))]
 use macon_engine::graphics::image::DecodedImage;
+#[cfg(not(target_arch = "wasm32"))]
 use macon_engine::offscreen::OffscreenRenderer;
 use macon_engine::text::{TextStyle, TextSystem};
 use macon_engine::{Diagnostics, ResourceBudget, ResourceStats};
@@ -155,6 +157,8 @@ fn texture_fields(stats: &ResourceStats) -> (u64, u64, u64) {
 
 /// ADR 0013 QĐ-11 (T59 của `changes/WP-T4.md`): ba trường theo vòng đời texture qua API công khai. Byte = rộng × cao × 4;
 /// `gpu_bytes_held` luôn gồm cả hai số byte; lời gọi bị từ chối không đổi gì.
+// Bản `*_blocking` chỉ có trên native.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn texture_fields_follow_the_life_cycle() {
     let _wd = common::watchdog!();
