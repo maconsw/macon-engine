@@ -45,7 +45,9 @@ sửa thiết kế và đăng ký trước khi đo lại. Đăng ký mới:
   cũ `27f45e8f`/`e62036d4` đo cùng thay đổi trước khi merge; c4 đòi đo bản cuối.
 - 12 vòng, lịch ABBA kèm A' như cũ. **Đổi:** một lần chạy là nhiều tiến trình (31 cho P2, 75 cho P7), số của nó là trung bình sau khi
   bỏ 20 % nhỏ nhất và 20 % lớn nhất của các trung vị từng tiến trình.
-- P2 xét hai cảnh cũ, dựng bằng chính hàm của `frame_report`: lưới 12.000 ô chữ (60 khung sau 20 khung khởi động) và 400 hình không
-  viewport (120 khung sau 20), cùng mức `Timings`, in theo ns. P7 dùng nguyên phép dò `changes/WP-CLIP-perf/probe.py`.
+- P2 xét hai cảnh cũ, dựng bằng chính hàm của `frame_report`: lưới 12.000 ô chữ (30 khung sau 10 khung khởi động) và 400 hình không
+  viewport (60 khung sau 10), cùng mức `Timings`, in theo ns. P7 dùng nguyên phép dò `changes/WP-CLIP-perf/probe.py`.
 - Giữ nguyên quy tắc: vòng sạch khi hai lần cùng loại chênh ≤ 3 %; đủ phân giải khi có ≥ 8 vòng sạch ở A/B và ở A/A' và IQR của
   A/A' trong ±2 %. Đủ phân giải thì trung vị A/B so với ngưỡng; không đủ thì không kết luận được. P2 cần cả hai cảnh đạt.
+- Sửa trước khi đo: số khung mỗi tiến trình giảm một nửa so với bản đăng ký đầu (`65a01293`) để rút ngắn thời gian giữ máy. Lúc sửa
+  mới có lượt chạy thử, và lượt đó không in số đo.

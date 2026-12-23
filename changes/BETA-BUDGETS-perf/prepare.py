@@ -26,10 +26,10 @@ fn run_clip_p2(args: &Args) -> Result<(), String> {
     let mut text = text_system()?;
     let (list, size) = grid(&mut text, args.rows, args.cols, 0);
     let mut encode = Vec::new();
-    for i in 0..80 {
+    for i in 0..40 {
         r.render(&list, size, 1.0, Color::BLACK, Some(&mut text))
             .map_err(|e| e.to_string())?;
-        if i >= 20 {
+        if i >= 10 {
             encode.extend(r.last_frame_stats().encode_ns);
         }
     }
@@ -37,10 +37,10 @@ fn run_clip_p2(args: &Args) -> Result<(), String> {
     println!("P2_GRID_NS={} n={}", p.p50, p.count);
     let list = viewport_scene(0);
     let mut encode = Vec::new();
-    for i in 0..140 {
+    for i in 0..70 {
         r.render(&list, VIEWPORT_TARGET, 1.0, Color::rgb(0.95, 0.95, 0.95), None)
             .map_err(|e| e.to_string())?;
-        if i >= 20 {
+        if i >= 10 {
             encode.extend(r.last_frame_stats().encode_ns);
         }
     }

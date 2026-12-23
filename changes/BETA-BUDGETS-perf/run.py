@@ -240,7 +240,7 @@ def clip():
                 v = {"grid": [], "m0": [], "p7": []}
                 for _ in range(k2):
                     g, m = run([exe[t], "clip-p2", "--software"],
-                               r"P2_GRID_NS=(\d+) n=60\nP2_M0_NS=(\d+) n=120 adapter=.*llvmpipe")
+                               r"P2_GRID_NS=(\d+) n=30\nP2_M0_NS=(\d+) n=60 adapter=.*llvmpipe")
                     v["grid"].append(int(g))
                     v["m0"].append(int(m))
                 for _ in range(k7):
