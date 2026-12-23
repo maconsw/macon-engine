@@ -44,7 +44,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 **Chữ, giao diện, trợ năng**
 - Chưa đặt được chữ đậm hay nghiêng: `FontWeight`, `FontStyle` đã công khai nhưng `TextStyle` chưa có trường và dàn chữ chưa dùng. Chưa ép được hướng đoạn; emoji COLR v1 và SVG không được vẽ (issue #294).
 - Atlas emoji màu cố định 1024x1024. Thai không có từ điển ngắt từ; không có chữ dọc (`docs/research/e6b-text.md`).
-- Con trỏ chuột chỉ có `Default`, `Pointer`, `Text`, chưa có hình đổi cỡ cột/hàng (issue #295).
+- Con trỏ chuột chỉ có `Default`, `Pointer`, `Text` và hai hình đổi cỡ cột/hàng (Experimental, chưa xem trên cửa sổ thật); chưa có hình khác như nắm kéo hay cấm, chưa đặt được ảnh con trỏ riêng (issue #295).
 - **Không có cây trợ năng**: trình đọc màn hình không dùng được ứng dụng Macon (issue #293).
 - Chỉ vẽ 2D, chưa xem được mô hình 3D (issue #298).
 - Font CJK đầy đủ, font CJK của hệ thống và Hangul chưa kiểm; font emoji hệ thống trên Linux và macOS chưa kiểm.
@@ -56,6 +56,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
 **Tính năng mới**
+- **Experimental:** `CursorIcon::ColResize` và `CursorIcon::RowResize` (module `input`): hình con trỏ cho vạch chia cột và hàng, đặt bằng `Context::set_cursor`. Chỉ cộng thêm (`CursorIcon` đã `#[non_exhaustive]`). Windows dùng con trỏ đổi cỡ của hệ thống; Linux và macOS dùng ánh xạ của winit, chưa kiểm. Hướng dẫn: `docs/SDK.md`, mục 2.
 - `Primitive::Image` (`ImagePrimitive`, `ImageSampling`, `DisplayList::push_image`): vẽ texture của ứng dụng, hoặc một vùng của nó, với lấy mẫu `Linear`/`Nearest` và opacity; ảnh không vẽ được đếm ở `Diagnostics::images_skipped`. Texture tạo bằng `OffscreenRenderer` hoặc `Context` (cửa sổ, headless); vẽ ảnh ở cửa sổ thật chưa kiểm. Số liệu damage của `FrameStats` tính cả việc nội dung texture đổi khi danh sách giữ nguyên. Hướng dẫn: `docs/SDK.md`, mục 4 và 5.
 
 **Thay đổi phá vỡ API**

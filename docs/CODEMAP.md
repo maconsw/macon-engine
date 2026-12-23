@@ -771,7 +771,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameOutcome` (`src/runtime/frame.rs:51`): `wants_redraw` L53, `into_failure` L58, `should_report` L63
   - `GpuRecovery` (`src/runtime/gpu_recovery.rs:53`): `lost` L55, `next_attempt` L71, `due` L83, `restored` L98, `failed` L105, `nudge` L121, `suspend` L128, `is_suspended` L133, `resume` L139
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
-  - `TextDedup` (`src/runtime/input.rs:738`): `accept_key` L739, `accept_ime` L743, `key_released` L748, `may_drop_key_text` L755
+  - `TextDedup` (`src/runtime/input.rs:744`): `accept_key` L745, `accept_ime` L749, `key_released` L754, `may_drop_key_text` L761
   - `LoopState` (`src/runtime/loop_state.rs:56`): `apply` L59, `admit_redraw` L80, `frame_attempted` L92, `has_exited` L99, `is_continuous` L103, `wants_continuous_frame` L107, `set_surface_stalled` L115, `is_hidden` L120, `set_occluded` L126, `set_minimized` L139, `set_suspended` L146, `is_suspended` L153, `memory_pressure` L168, `hidden_wakeup` L181, `alarm_deadline` L191, `sync_hidden` L230
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201

@@ -84,7 +84,7 @@ Phương thức của `Context`:
 | `set_redraw_mode(mode)` | Đổi `OnDemand`/`Continuous`; giữ cho tới khi đổi lại. |
 | `draw(list)` / `clear(color)` | Đặt nội dung khung hiện tại (xem hợp đồng ở mục 1). |
 | `exit()` | Thoát vòng lặp. |
-| `set_cursor(icon)` | Đặt hình con trỏ chuột. |
+| `set_cursor(icon)` | Đặt hình con trỏ chuột (`CursorIcon`): `Default`, `Pointer`, `Text`; **Experimental:** `ColResize` (vạch chia dọc, kéo ngang) và `RowResize` (vạch chia ngang, kéo dọc). Lệnh hoãn, lần gọi cuối trong một sự kiện thắng; hình giữ tới khi đổi lại, nên rời vạch chia thì đặt lại `Default`, còn đang kéo thì giữ hình đổi cỡ. Headless không làm gì. Xem thử: `cargo run -p macon-engine --example input`. |
 | `set_title(title)` | Đổi tiêu đề cửa sổ sau khi `event` trả về (`impl AsRef<str>`); lần gọi cuối thắng; chỉ gọi hệ điều hành khi tiêu đề đổi. Lọc ký tự điều khiển, cắt ở 1024 ký tự và chỉ duyệt 8192 ký tự đầu vào (xem dưới); headless không làm gì. |
 | `window_command(command)` | **Experimental.** Kéo, thu nhỏ, phóng to, khôi phục cửa sổ, mở menu hệ thống (`WindowCommand`); lệnh hoãn, lần gọi cuối trong một sự kiện thắng; headless không làm gì. Xem "Thanh tiêu đề tự vẽ" dưới. |
 | `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
