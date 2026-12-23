@@ -258,7 +258,7 @@ Các ô ngoài bảng:
   trước mọi việc khác, driver gọi `attach_memory(&self.memory)`. `draw_frame` và service dùng chung một hàm dựng.
   Lỗi gắn sổ làm `run` trả `Err`, như hôm nay.
 - Bất biến: **H1** headless chỉ tạo bộ vẽ ở lời gọi tạo hoặc ở khung đầu, lỗi trả qua chính lời gọi, lần sau được thử lại.
-  **H2** sau khi `event` trả về, sổ `Context::memory` của runner thấy mọi cache của bộ vẽ lười. **A1** `Context` giữ nguyên
+  **H2** sau khi `event` trả về, sổ `Context::memory` của runner thấy mọi cache của bộ vẽ lười. **A1** (ngoại lệ chủ dự án chấp nhận 2026-12-23: trên `wasm32`, `Context` không còn `Send` và `Sync`) `Context` giữ nguyên
   các auto trait nó có ở `main`.
 - **Khoá GPU:** cửa sổ không lấy `lock_gpu`, như `Renderer::render` hôm nay. Offscreen và headless lấy khoá trong từng
   phương thức, như hiện có. `docs/SDK.md` ghi: chạy `OffscreenRenderer` ở luồng khác cùng lúc với cửa sổ là chưa kiểm (Q1).
