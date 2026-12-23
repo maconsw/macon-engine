@@ -15,7 +15,7 @@ use crate::time::Instant;
 /// Phần của bộ vẽ mà việc thay nó cần.
 pub(super) trait WindowRenderer {
     /// Lý do bộ vẽ này không vẽ được nữa và phải được thay.
-    fn broken(&self) -> Option<String>;
+    fn broken(&self) -> Option<Error>;
     /// Kết quả mất device mà ứng dụng chưa được báo; chỉ trả `Some` một lần.
     fn take_loss_report(&mut self) -> Option<FrameOutcome>;
     fn handover(&self) -> Handover;
@@ -27,8 +27,8 @@ pub(super) trait WindowRenderer {
 }
 
 impl WindowRenderer for Renderer {
-    fn broken(&self) -> Option<String> {
-        self.lost_reason()
+    fn broken(&self) -> Option<Error> {
+        self.broken()
     }
 
     fn take_loss_report(&mut self) -> Option<FrameOutcome> {
@@ -69,8 +69,8 @@ pub(super) struct GpuSlot<R> {
     handover: Handover,
     /// Bộ vẽ gần nhất chạy trên card phần mềm: khi đó không có card thật nào để chờ.
     software: bool,
-    /// Lý do mất bộ vẽ gần nhất.
-    reason: String,
+    /// Lý do mất bộ vẽ gần nhất; `None` khi chưa mất lần nào.
+    reason: Option<Error>,
 }
 
 impl<R: WindowRenderer> GpuSlot<R> {
@@ -80,7 +80,7 @@ impl<R: WindowRenderer> GpuSlot<R> {
             renderer: Some(renderer),
             recovery: GpuRecovery::default(),
             handover: Handover::default(),
-            reason: String::new(),
+            reason: None,
         }
     }
 
@@ -119,11 +119,11 @@ impl<R: WindowRenderer> GpuSlot<R> {
     }
 
     /// Thả bộ vẽ đã hỏng vì `reason`. `false`: không thử tạo lại.
-    fn discard(&mut self, reason: String, now: Instant) -> bool {
+    fn discard(&mut self, reason: Error, now: Instant) -> bool {
         if let Some(renderer) = self.renderer.take() {
             self.handover = renderer.handover();
         }
-        self.reason = reason;
+        self.reason = Some(reason);
         self.recovery.lost(now)
     }
 }
@@ -167,7 +167,7 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
         };
         if !slot.discard(reason.clone(), now) {
             eprintln!("macon-engine: GPU lost too often, giving up: {reason}");
-            host.dispatch(PlatformEvent::GpuUnavailable(Error::DeviceLost(reason)));
+            host.dispatch(PlatformEvent::GpuUnavailable(reason));
             return;
         }
     }
@@ -183,7 +183,9 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
     let Some(slot) = host.slot() else {
         return;
     };
-    let (number, reason) = (attempt.number, &slot.reason);
+    let number = attempt.number;
+    let reason = slot.reason.as_ref().map(Error::to_string);
+    let reason = reason.unwrap_or_default();
     match created {
         Ok(mut renderer) => {
             eprintln!(
@@ -225,6 +227,8 @@ mod tests {
     struct FakeRenderer {
         id: u32,
         lost: bool,
+        /// Bề mặt hỏng hẳn mà device còn sống.
+        surface_broken: bool,
         reported: bool,
         software: bool,
         budget: ResourceBudget,
@@ -239,12 +243,13 @@ mod tests {
     }
 
     impl WindowRenderer for FakeRenderer {
-        fn broken(&self) -> Option<String> {
-            self.lost.then(|| "gone".into())
+        fn broken(&self) -> Option<Error> {
+            let lost = self.lost.then(|| Error::DeviceLost("gone".into()));
+            lost.or_else(|| self.surface_broken.then(|| Error::Surface("gone".into())))
         }
 
         fn take_loss_report(&mut self) -> Option<FrameOutcome> {
-            (!std::mem::replace(&mut self.reported, true))
+            (self.lost && !std::mem::replace(&mut self.reported, true))
                 .then(|| FrameOutcome::GpuError(Error::DeviceLost("gone".into())))
         }
 
@@ -309,6 +314,7 @@ mod tests {
                 slot: GpuSlot::new(FakeRenderer {
                     id: 1,
                     lost: false,
+                    surface_broken: false,
                     reported: false,
                     software: matches!(card, Card::Software),
                     budget: ResourceBudget::default(),
@@ -374,6 +380,7 @@ mod tests {
             Ok(FakeRenderer {
                 id: self.created,
                 lost: false,
+                surface_broken: false,
                 reported: false,
                 software,
                 budget: ResourceBudget::default(),
@@ -387,6 +394,7 @@ mod tests {
                 PlatformEvent::Frame(FrameOutcome::GpuError(Error::DeviceLost(_))) => "Frame",
                 PlatformEvent::GpuRestored => "GpuRestored",
                 PlatformEvent::GpuUnavailable(Error::DeviceLost(_)) => "Unavailable(lost)",
+                PlatformEvent::GpuUnavailable(Error::Surface(_)) => "Unavailable(surface)",
                 PlatformEvent::GpuUnavailable(Error::Unsupported(_)) => "Unavailable(unsupported)",
                 PlatformEvent::GpuUnavailable(Error::Device(_)) => "Unavailable(device)",
                 other => panic!("sự kiện lạ: {other:?}"),
@@ -503,6 +511,19 @@ mod tests {
         }
         host.lose();
         assert_eq!(host.run(60), ["0 Frame", "0 drop 4", "0 Unavailable(lost)"]);
+    }
+
+    /// Bề mặt hỏng hẳn đi cùng một đường, tính chung vào các giới hạn. Không có `Frame` mất device: khung hỏng đã tự báo.
+    #[test]
+    fn a_hopeless_surface_replaces_the_renderer_within_the_same_limits() {
+        let mut host = Host::new(Card::Real);
+        for _ in 0..3 {
+            host.slot.renderer_mut().expect("có GPU").surface_broken = true;
+            let seen = host.run(1);
+            assert_eq!(seen[1..], ["0 create", "0 GpuRestored", "0 frame"]);
+        }
+        host.slot.renderer_mut().expect("có GPU").surface_broken = true;
+        assert_eq!(host.run(60), ["0 drop 4", "0 Unavailable(surface)"]);
     }
 
     #[test]
