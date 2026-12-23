@@ -6,10 +6,14 @@ use std::task::Poll;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{Ime, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{
+    ActiveEventLoop, ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy,
+};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 mod alarm;
+#[cfg(target_os = "android")]
+pub mod android;
 mod clipboard;
 mod gpu_slot;
 mod input;
@@ -241,22 +245,44 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     )
 }
 
+/// Thông điệp của `run` trên Android.
+const ANDROID_NEEDS_APP: &str =
+    "platform::run cannot start on Android: call platform::android::run with the AndroidApp";
+
+/// Vì sao `run` không mở được cửa sổ trên đích này, nếu không mở được. Nhận `bool` để test được trên máy host.
+fn run_refusal(web: bool, android: bool) -> Option<&'static str> {
+    if web {
+        Some(crate::error::WEB_UNSUPPORTED)
+    } else {
+        android.then_some(ANDROID_NEEDS_APP)
+    }
+}
+
 /// Mở cửa sổ và chạy vòng lặp tới khi `App` gọi `exit` hoặc cửa sổ đóng.
 ///
 /// Trên `wasm32` trả `Error::EventLoop` ngay: trình duyệt không cho chặn luồng (ADR 0018 QĐ-12). Trang web dùng
-/// `run_on_canvas` (chỉ có trên `wasm32`).
+/// `run_on_canvas` (chỉ có trên `wasm32`). Trên Android cũng trả `Error::EventLoop` ngay: vòng lặp ở đó cần
+/// `AndroidApp`, dùng `platform::android::run`.
 ///
 /// Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở định dạng của bề mặt cửa sổ
 /// (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ GPU, `Error::DeviceLost` nếu
 /// mất thiết bị, còn lại `Error::Device`.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
-    // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 nên không sinh cảnh báo mã chết.
-    if cfg!(target_arch = "wasm32") {
-        return Err(Error::EventLoop(crate::error::WEB_UNSUPPORTED.into()));
+    // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 và Android nên không sinh cảnh báo mã
+    // chết. Trên Android, `EventLoop::new()` của winit panic khi thiếu `AndroidApp`.
+    if let Some(why) = run_refusal(cfg!(target_arch = "wasm32"), cfg!(target_os = "android")) {
+        return Err(Error::EventLoop(why.into()));
     }
+    run_on(EventLoop::builder(), config, app)
+}
+
+/// Phần chung của `run` và `android::run`: dựng vòng lặp winit từ `builder` rồi chạy `app` trên đó.
+fn run_on(
+    #[cfg_attr(not(windows), allow(unused_mut))] mut builder: EventLoopBuilder<()>,
+    config: WindowConfig,
+    app: impl App,
+) -> Result<(), Error> {
     let menu = MenuQueue::default();
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut builder = EventLoop::builder();
     // Menu hệ thống của Windows phải mở ngoài handler sự kiện, nếu không hẹn giờ đứng (issue #297).
     #[cfg(windows)]
     menu.hook(&mut builder);
@@ -680,9 +706,12 @@ impl<A: App> Runner<A> {
             attempt_outcome = outcome;
             // Atlas glyph vừa xoá, hoặc có path bị hoãn mà van còn cho xin khung (WP-PATH I-P11).
             needs_redraw = frame.wants_redraw() || renderer.wants_path_frame();
-            self.loop_state
-                .frame_refused(renderer.refused(), SystemClock.now());
-            if frame.should_report() {
+            let told = self.loop_state.frame_refused(
+                renderer.refused(),
+                attempt_outcome,
+                SystemClock.now(),
+            );
+            if told && frame.should_report() {
                 frame_report = Some(frame);
             }
             // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
@@ -1243,6 +1272,17 @@ mod tests {
             initial_size(size, false),
             Some(LogicalSize::new(800.0, 600.0))
         );
+    }
+
+    /// `run` từ chối web (chưa hỗ trợ) và Android (vòng lặp cần `AndroidApp`, đi qua `platform::android::run`).
+    #[test]
+    fn run_refuses_the_targets_it_cannot_start_on() {
+        assert_eq!(run_refusal(false, false), None);
+        assert_eq!(
+            run_refusal(true, false),
+            Some(crate::error::WEB_UNSUPPORTED)
+        );
+        assert_eq!(run_refusal(false, true), Some(ANDROID_NEEDS_APP));
     }
 
     /// Khoá lời hứa "desktop không đổi": ba công tắc của đường di động phải tắt ngoài Android và iOS.

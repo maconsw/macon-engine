@@ -1208,6 +1208,104 @@ fn release_idle_never_frees_pinned_slots() {
 
 // ------------------------------------------------------------------------------------------- khác
 
+/// ADR 0020 QĐ-6, tính tay: depth 4 byte mỗi mẫu; cả ô 3D ở 4 mẫu (màu, depth, ảnh kết quả) tốn 36 byte mỗi pixel, tức
+/// 33.177.600 B ở 1280×720 và 74.649.600 B ở 1920×1080. Ở 1 mẫu tốn 8.
+#[test]
+fn depth_bytes_match_the_3d_budget_table() {
+    let scene = |size, samples| {
+        let color = TargetDesc::viewport(size, FMT).bytes();
+        let depth = TargetDesc::depth(size, samples).bytes();
+        let msaa = TargetDesc::msaa(size, FMT).bytes();
+        color + depth + if samples > 1 { msaa } else { 0 }
+    };
+    assert_eq!(TargetDesc::depth((1920, 1080), 1).bytes(), 8_294_400);
+    assert_eq!(TargetDesc::depth((1920, 1080), 4).bytes(), 33_177_600);
+    assert_eq!(scene((1280, 720), 4), 33_177_600);
+    assert_eq!(scene((1920, 1080), 4), 74_649_600);
+    assert_eq!(scene((1280, 720), 1), 1280 * 720 * 8);
+}
+
+/// Depth cùng cỡ, cùng số byte với target màu vẫn là khoá khác: không ô nào được dùng lẫn. Ô depth rảnh dùng lại được và
+/// byte của nó nằm trong phần giữ của sổ.
+#[test]
+fn idle_depth_is_reused_only_as_depth() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let color = TargetDesc::msaa((20, 20), FMT);
+    let depth = TargetDesc::depth((20, 20), 4);
+    assert_eq!(color.bytes(), depth.bytes());
+    let first = frame(&mut book, clock.at(0), &[depth])[0];
+    assert!(first.created);
+    assert_eq!(quota.held(), 6400, "20 × 20 × 4 mẫu × 4 byte");
+    let second = frame(&mut book, clock.at(8), &[color, depth]);
+    assert!(second[0].created, "màu không lấy ô depth");
+    assert!(!second[1].created, "depth lấy lại ô của nó");
+    assert_eq!(second[1].slot, first.slot);
+}
+
+/// Pool tạo texture `Depth32Float` thật ở 1 và 4 mẫu, không lỗi validation, đính được vào render pass cùng một màu với
+/// thao tác của ADR 0020 QĐ-3 (xoá về 0, bỏ sau pass).
+#[test]
+fn pool_creates_depth_textures_the_device_accepts() {
+    use crate::gpu::scope::with_frame_scopes;
+    use crate::gpu::targets::{TargetPool, output_format};
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = crate::gpu::format_tests::software_device() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let output = output_format(format).expect("4 B/px");
+    for samples in [1, 4] {
+        let (made, errors) = with_frame_scopes(&device, || {
+            let mut pool = TargetPool::new(&device, format, output);
+            let mut pins = FramePins::default();
+            pool.begin_frame();
+            let color = TargetDesc {
+                samples,
+                ..TargetDesc::msaa((20, 20), output)
+            };
+            let depth = TargetDesc::depth((20, 20), samples);
+            let color = pool
+                .acquire(&device, color, TargetKind::MsaaAttachment, &mut pins)
+                .expect("màu");
+            let depth = pool
+                .acquire(&device, depth, TargetKind::Depth, &mut pins)
+                .expect("depth");
+            let mut encoder = device.create_command_encoder(&Default::default());
+            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth attachment"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: pool.view(color),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: pool.view(depth),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            }));
+            queue.submit([encoder.finish()]);
+            let texture = &pool.target(depth).texture;
+            let made = (texture.format(), texture.sample_count(), pool.bytes());
+            pool.end_frame(Instant::now, pins);
+            made
+        });
+        assert_eq!(errors, Default::default(), "{samples} mẫu");
+        let bytes = 2 * 20 * 20 * 4 * u64::from(samples);
+        assert_eq!(made, (wgpu::TextureFormat::Depth32Float, samples, bytes));
+    }
+}
+
 #[test]
 fn target_bytes_follow_size_format_and_samples() {
     assert_eq!(TargetDesc::viewport((3, 5), FMT).bytes(), 60);
@@ -2380,10 +2478,10 @@ enum Op {
 /// Định dạng 8 byte mỗi pixel (`Rgba16Float`, WP-MSAA 7.1).
 const WIDE: TargetFormat = TargetFormat::Output { bytes_per_pixel: 8 };
 
-/// 10 khoá: 2 cỡ × (viewport, viewport có `COPY_SRC`, attachment 4 mẫu `TargetDesc::msaa`; ở 4 B/px) và (viewport,
+/// 14 khoá. Với mỗi cỡ: depth 1 và 4 mẫu (`TargetDesc::depth`), cộng 5 khoá màu: 2 cỡ × (viewport, viewport có `COPY_SRC`, attachment 4 mẫu `TargetDesc::msaa`; ở 4 B/px) và (viewport,
 /// attachment 4 mẫu; ở 8 B/px). Cùng cỡ khác định dạng là khoá khác.
-fn keys() -> [TargetDesc; 10] {
-    let mut out = [A; 10];
+fn keys() -> [TargetDesc; 14] {
+    let mut out = [A; 14];
     for (i, size) in [(20, 20), (24, 20)].into_iter().enumerate() {
         let base = TargetDesc::viewport(size, FMT);
         out[5 * i] = base;
@@ -2394,6 +2492,8 @@ fn keys() -> [TargetDesc; 10] {
         out[5 * i + 2] = TargetDesc::msaa(size, FMT);
         out[5 * i + 3] = TargetDesc::viewport(size, WIDE);
         out[5 * i + 4] = TargetDesc::msaa(size, WIDE);
+        out[10 + 2 * i] = TargetDesc::depth(size, 1);
+        out[11 + 2 * i] = TargetDesc::depth(size, 4);
     }
     out
 }

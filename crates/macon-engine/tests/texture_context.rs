@@ -78,6 +78,34 @@ fn image(width: u32, height: u32) -> DecodedImage {
     DecodedImage::from_rgba8(width, height, [10, 20, 30, 255].repeat(texels)).expect("image")
 }
 
+/// T64 (S5 của `changes/WP-T4.md`): `Context::resource_stats` là ảnh chụp lúc bắt đầu sự kiện, nên việc tạo và huỷ
+/// texture trong một sự kiện chỉ thấy từ sự kiện sau.
+#[test]
+fn stats_snapshot_is_taken_before_the_event() {
+    let _watchdog = common::watchdog!();
+    let fields = |ctx: &Context| {
+        let stats = ctx.resource_stats();
+        (
+            stats.textures,
+            stats.texture_bytes,
+            stats.pending_release_bytes,
+        )
+    };
+    let mut texture = None;
+    run_steps(2, |step, ctx| match step {
+        0 => {
+            texture = Some(ctx.create_texture(&image(3, 2)).expect("created"));
+            assert_eq!(fields(ctx), (0, 0, 0), "created in this event");
+        }
+        1 => {
+            assert_eq!(fields(ctx), (1, 24, 0), "created in an earlier event");
+            ctx.destroy_texture(texture.expect("step 0")).expect("live");
+            assert_eq!(fields(ctx), (1, 24, 0), "destroyed in this event");
+        }
+        _ => assert_eq!(fields(ctx), (0, 0, 24), "no frame since the destroy"),
+    });
+}
+
 /// T52 (V15): vòng đời đầy đủ qua chín mục công khai; cập nhật liền nhau gộp một sự kiện; byte rời số liệu sau khi huỷ.
 #[test]
 fn public_texture_round_trip() {

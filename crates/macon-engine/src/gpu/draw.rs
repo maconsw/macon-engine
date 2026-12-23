@@ -27,7 +27,7 @@
 //! Một khung đi theo thứ tự (WP-RT1 3.4): dựng instance (`build_layer`; viewport con được DỰNG, chưa encode,
 //! texture của nó cấp từ `TargetPool` và pin tới hết khung) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
 //! QĐ-9.2; E-D3) → kế hoạch (`FramePlan`: pass của từng viewport, rồi lớp chính lên đích (D) hoặc lên `R` và
-//! chép `R` sang đích (F)) → `FramePlan::validate` (K1–K13) TRƯỚC encode → encode mọi pass vào encoder của khung
+//! chép `R` sang đích (F)) → `FramePlan::validate` (K1–K14) TRƯỚC encode → encode mọi pass vào encoder của khung
 //! (`Gpu::frame`) → người gọi thêm việc của khung (chép ảnh về, pass chia alpha) → một submit
 //! (`Gpu::submit_frame`, cả resolve timestamp) → `TargetPool::end_frame`. Kế hoạch bị từ chối (bản phát hành): bỏ nhóm
 //! của viewport lỗi (`viewports_skipped`), lỗi ở lớp chính thì khung đi D (3.3); bản debug `debug_assert`.
@@ -1200,6 +1200,8 @@ impl Gpu {
         for pass in plan.passes() {
             match pass.work {
                 PassWork::Draw(LayerIndex(layer)) => {
+                    // Chưa nơi nào lập pass có depth cho khung thật (WP-3D bước 7 encode).
+                    debug_assert!(pass.depth.is_none(), "pass có depth chưa có bộ vẽ");
                     let layer = layer as usize;
                     // View và số mẫu của một target theo mô tả trong kế hoạch.
                     let view_of = |r: TargetRef| match r {

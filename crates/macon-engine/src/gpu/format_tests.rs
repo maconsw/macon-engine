@@ -15,7 +15,7 @@ const SURFACE: (u32, u32) = (32, 32);
 /// Cỡ viewport (dp = pixel ở scale 1, toạ độ nguyên nên không làm tròn).
 const VIEWPORT: (u32, u32) = (16, 8);
 
-fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+pub(super) fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,

@@ -20,6 +20,7 @@ use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{
     ResourceDamage, StatusChange, TextureFailure, TextureHandle, TextureStatus, Textures,
 };
+use crate::profile::FrameAttemptOutcome;
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
@@ -164,6 +165,17 @@ fn window_render_opens_the_texture_attempt_first() {
     let resize = after(render, "self.resize(");
     assert!(open < lost && open < resize, "{open} {lost} {resize}");
     assert_eq!(code.matches(call).count(), 1);
+}
+
+/// Issue #329, kiểm bằng quét nguồn: khung cỡ 0 trả sớm, nên cờ từ chối của khung trước phải được xoá TRƯỚC phép kiểm cỡ; để lại
+/// thì vòng lặp hẹn khung theo một lần từ chối đã cũ.
+#[test]
+fn a_zero_size_render_clears_the_refusal() {
+    let code = super::non_test_lines(include_str!("surface.rs")).join("\n");
+    let render = &code[code.find("fn render(").expect("render")..];
+    let cleared = render.find("self.refused = None;").expect("cleared");
+    let hidden = render.find("if !is_drawable(physical)").expect("size");
+    assert!(cleared < hidden, "{cleared} {hidden}");
 }
 
 /// Kho không GPU dùng đúng phần CPU của [`super::textures::TextureStore`]: sổ, bảng texture và mốc submit.
@@ -341,7 +353,12 @@ fn an_on_demand_frame_waiting_for_bytes_is_drawn_without_holding_a_surface_image
     loop {
         let (acquired, refused) = attempt(&mut gpu, large);
         assert_eq!(acquired, refused.is_none(), "{refused:?}");
-        state.frame_refused(refused, Instant::now());
+        let outcome = match refused {
+            Some(_) => FrameAttemptOutcome::Failed,
+            None => FrameAttemptOutcome::Presented,
+        };
+        let told = state.frame_refused(refused, outcome, Instant::now());
+        assert_eq!(told, refusals == 0 || refused.is_none(), "told once");
         let asked = state.apply(&Commands::default(), true, false);
         assert!(!asked.request_redraw, "nothing else asks for a frame");
         if refused.is_none() {
@@ -835,6 +852,81 @@ fn dropped_attempt_keeps_texture_bytes_waiting() {
     gpu_done(&gpu);
     gpu.textures.drain_progress();
     assert_eq!(store_state(&gpu), (16, 0, 0, 0));
+}
+
+/// Ba trường texture của `ResourceStats`, sau khi kiểm S1, S2 của `changes/WP-T4.md`: hai số byte không chồng nhau, cộng
+/// lại đúng bằng byte của kho và nằm trong `gpu_bytes_held`.
+fn texture_fields(gpu: &Gpu, context: &str) -> (u64, u64, u64) {
+    let stats = gpu.stats();
+    let sum = stats.texture_bytes + stats.pending_release_bytes;
+    assert_eq!(sum, gpu.textures.bytes(), "{context}: the store's bytes");
+    assert!(
+        sum <= stats.gpu_bytes_held,
+        "{context}: part of gpu_bytes_held"
+    );
+    (
+        stats.textures,
+        stats.texture_bytes,
+        stats.pending_release_bytes,
+    )
+}
+
+/// T60 (ADR 0013 QĐ-11), phần cần đường nội bộ: đọc không rút tiến độ, nên byte của texture đã huỷ còn ở
+/// `pending_release_bytes` tới khi engine xử lý việc GPU xong, dù GPU đã xong. Lần thử vẽ bị bỏ không trả gì.
+#[test]
+fn texture_fields_match_the_internal_rows() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    assert_eq!(texture_fields(&gpu, "empty"), (0, 0, 0));
+    let first = gpu
+        .create_texture(&image(2, [1, 2, 3, 255]))
+        .expect("accepted");
+    gpu.create_texture(&image(4, [1, 2, 3, 255]))
+        .expect("accepted");
+    assert_eq!(texture_fields(&gpu, "pending"), (2, 80, 0));
+    frame(&mut gpu);
+    assert_eq!(texture_fields(&gpu, "ready"), (2, 80, 0));
+    gpu.destroy_texture(first).expect("live");
+    assert_eq!(texture_fields(&gpu, "destroyed"), (1, 64, 16));
+    let _ = gpu.open_texture_attempt();
+    draw(&mut gpu);
+    gpu.discard_frame(&Instant::now);
+    gpu_done(&gpu);
+    gpu.textures.drain_progress();
+    assert_eq!(texture_fields(&gpu, "frame dropped"), (1, 64, 16));
+    frame(&mut gpu);
+    gpu_done(&gpu);
+    for _ in 0..2 {
+        assert_eq!(texture_fields(&gpu, "GPU done, not drained"), (1, 64, 16));
+    }
+    gpu.textures.drain_progress();
+    assert_eq!(texture_fields(&gpu, "drained"), (1, 64, 0));
+}
+
+/// T60: texture `Failed` vẫn đếm, với byte của nó, tới khi huỷ; mất device: đọc không đổi số nào, huỷ thì byte về ngay.
+#[test]
+fn texture_fields_count_failed_textures_and_survive_device_loss() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let img = image(2, [1, 2, 3, 255]);
+    arm_fault(FaultPoint::Make, Fault::OutOfMemory);
+    let broken = gpu.create_texture(&img).expect("accepted");
+    let kept = gpu.create_texture(&img).expect("accepted");
+    frame(&mut gpu);
+    assert_eq!(
+        gpu.textures.status(broken),
+        Ok(TextureStatus::Failed(TextureFailure::OutOfMemory))
+    );
+    assert_eq!(texture_fields(&gpu, "one failed"), (2, 32, 0));
+    gpu.destroy_texture(broken).expect("live");
+    assert_eq!(texture_fields(&gpu, "failed one destroyed"), (1, 16, 16));
+    gpu.textures.simulate_device_lost();
+    assert_eq!(
+        texture_fields(&gpu, "lost, not noted by a read"),
+        (1, 16, 16)
+    );
+    gpu.destroy_texture(kept).expect("works after device loss");
+    assert_eq!(texture_fields(&gpu, "all destroyed"), (0, 0, 0));
 }
 
 /// T18 (V13, U1): submit có trước lần ghi mà xong thì chỉ trả byte của các lần ghi trước nó.

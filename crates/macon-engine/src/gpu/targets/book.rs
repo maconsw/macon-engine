@@ -42,13 +42,16 @@ impl IdlePolicy {
     };
 }
 
-/// Định dạng target. WP-RT1 chỉ có định dạng đích của bộ vẽ (pipeline dựng theo nó). Mang số byte mỗi pixel
+/// Định dạng target. Màu luôn theo định dạng đích của bộ vẽ (pipeline dựng theo nó). Mang số byte mỗi pixel
 /// THẬT của định dạng đó (WP-MSAA 7.1): đọc một lần lúc tạo bộ vẽ (`targets::output_format`), không có hằng
 /// 4 B/px nào cho đích.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetFormat {
     /// Định dạng đích của bộ vẽ, `bytes_per_pixel` byte mỗi pixel của một mẫu.
     Output { bytes_per_pixel: u32 },
+    /// Depth của pass 3D (ADR 0020 QĐ-3): `f32`, 4 byte mỗi mẫu. Bộ vẽ chưa cấp (WP-3D bước 7).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Depth32Float,
 }
 
 impl TargetFormat {
@@ -56,6 +59,7 @@ impl TargetFormat {
     pub(crate) const fn bytes_per_pixel(self) -> u64 {
         match self {
             Self::Output { bytes_per_pixel } => bytes_per_pixel as u64,
+            Self::Depth32Float => 4,
         }
     }
 }
@@ -141,6 +145,19 @@ impl TargetDesc {
         }
     }
 
+    /// Depth của một pass vẽ vào đích cỡ `size`, `samples` mẫu (ADR 0020 QĐ-3, QĐ-6): chỉ `ATTACHMENT`, vì mỗi pass xoá
+    /// rồi bỏ depth, không ai lấy mẫu hay chép nó (K14). Cỡ phải khác 0, như [`TargetDesc::msaa`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn depth(size: (u32, u32), samples: u32) -> Self {
+        debug_assert!(size.0 != 0 && size.1 != 0, "depth cỡ khác 0");
+        Self {
+            size,
+            format: TargetFormat::Depth32Float,
+            samples,
+            usage: TargetUsage::ATTACHMENT,
+        }
+    }
+
     /// `w·h·bpp·samples`, hoặc `None` nếu tích tràn `u64`: mô tả không biểu diễn được, `acquire` và
     /// `ensure_persistent` từ chối nó (`TooLarge`), nên không ô nào của sổ có mô tả như vậy. Cỡ 0 cho `Some(0)`.
     /// Là byte danh nghĩa của texture, không gồm phụ trội của driver (căn hàng, metadata MSAA, tiling; WP-MSAA 7.1).
@@ -195,6 +212,10 @@ pub(crate) enum TargetKind {
     /// Bộ vẽ chưa cấp (bl5).
     #[cfg_attr(not(test), allow(dead_code))]
     EffectTransient,
+    /// Depth của một pass 3D (ADR 0020 QĐ-6, nhóm Khung của QĐ-3), mô tả `TargetDesc::depth`. Bộ vẽ chưa cấp (WP-3D
+    /// bước 7).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Depth,
 }
 
 /// Chỉ số ô; ổn định từ lúc cấp tới `end_frame` (không dồn ô giữa khung, P-8).
