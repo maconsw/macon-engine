@@ -1009,7 +1009,7 @@ Test có tên trong bảng mục 7 kiểm đường cửa sổ của L1, L3; ph�
 | Vì sao không trừ byte chờ khỏi phép kiểm trần, hay chờ GPU ở đó | Byte chờ vẫn là bộ nhớ GPU đang dùng, nên trừ đi là vượt trần thật. Chờ GPU trên đường cửa sổ bị cấm (W-7) |
 | Mục `pub` | Đúng tám phương thức của mục 2, chữ ký theo ADR 0013 mục 4.1. Không thêm mục nào khác |
 | `Context` không có bộ vẽ | `max_texture_dimension` trả `None`; bảy hàm kia trả `Error::Device`. T28 nay gọi qua phương thức công khai |
-| `GPU_TESTS` trong `ci.yml` | **Chưa thêm** dòng `texture_context`: việc được giao cấm sửa `.github`. Phải thêm trước khi merge, nếu không CI không chạy T52–T55 với `MACON_REQUIRE_GPU=1` |
+| `GPU_TESTS` trong `ci.yml` | Đã thêm dòng `texture_context` (PM, 2026-12-23: sửa `.github` chỉ để đưa test của chính WP này vào job GPU). P1, P2, P6 chưa đo, dời sang t3h. |
 | P2 | `public_texture_call_overhead_timing` dùng chung thân với phép đo của t3e. **Chưa đo**: cần máy rảnh |
 | Ví dụ `texture_window` | Chỉ biên dịch. V10 cần người xem ở t3h |
 
