@@ -12,6 +12,7 @@ mod alarm;
 mod clipboard;
 mod gpu_slot;
 mod input;
+mod touch;
 mod window_frame;
 
 use self::alarm::Alarm;
@@ -35,10 +36,18 @@ use crate::runtime::title::apply_title;
 pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
+use touch::{TOUCH_IS_POINTER, TouchPointer};
 use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
+
+/// Hệ điều hành di động: cửa sổ phủ màn hình.
+const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// Android huỷ cửa sổ gốc ngay sau `suspended`, nên mọi bề mặt phải được thả trước khi callback đó trả về (hợp đồng của
+/// winit). iOS giữ nguyên cửa sổ: chỉ ngừng vẽ.
+const SUSPEND_DROPS_SURFACE: bool = cfg!(target_os = "android");
 
 /// Focus khi chưa nhận `WindowEvent::Focused` nào: coi là có (ADR 0016 QĐ-8), dùng cho cổng clipboard.
 const DEFAULT_FOCUSED: bool = true;
@@ -209,6 +218,12 @@ fn window_resized(
     (physical, maximized)
 }
 
+/// Cỡ xin hệ điều hành khi mở cửa sổ. `fills_screen` (di động): không xin, cửa sổ phủ màn hình; iOS sẽ mở cửa sổ đúng cỡ
+/// được xin, nhỏ hơn màn hình.
+fn initial_size(size: Size, fills_screen: bool) -> Option<LogicalSize<f64>> {
+    (!fills_screen).then(|| LogicalSize::new(f64::from(size.width), f64::from(size.height)))
+}
+
 /// Đổi kích thước vật lý sang dp.
 fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     Size::new(
@@ -243,6 +258,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let mut runner = Runner {
         last_title: Some(config.title.clone()),
         frame: FrameState::new(config.frame),
+        touch: TouchPointer::default(),
         config,
         app,
         text,
@@ -308,6 +324,8 @@ struct Runner<A: App> {
     loop_state: LoopState,
     /// Kéo, phóng to và nút đang giữ của cửa sổ.
     frame: FrameState,
+    /// Ngón đang đóng vai con trỏ (chỉ di động, xem `TOUCH_IS_POINTER`).
+    touch: TouchPointer,
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
     alarm: Alarm,
@@ -326,13 +344,12 @@ impl<A: App> Runner<A> {
     fn create(&self, event_loop: &ActiveEventLoop) -> Result<Gfx, Error> {
         // Tạo ẩn: hiện ngay thì người dùng thấy khung trắng suốt lúc khởi tạo GPU (issue #252). Khởi tạo lỗi thì
         // cửa sổ bị huỷ và `run` trả lỗi, không có gì để hiện.
-        let attributes = Window::default_attributes()
+        let mut attributes = Window::default_attributes()
             .with_visible(false)
-            .with_title(self.config.title.clone())
-            .with_inner_size(LogicalSize::new(
-                f64::from(self.config.size.width),
-                f64::from(self.config.size.height),
-            ));
+            .with_title(self.config.title.clone());
+        if let Some(size) = initial_size(self.config.size, MOBILE) {
+            attributes = attributes.with_inner_size(size);
+        }
         let attributes = frame_attributes(attributes, self.config.frame);
         let window = Arc::new(
             event_loop
@@ -617,7 +634,44 @@ impl<A: App> Runner<A> {
         self.alarm.set(next);
     }
 
-    /// Lúc phải thức để thử tạo lại GPU đã mất.
+    /// Ứng dụng chạy lại sau `suspended`: tạo lại bề mặt nếu đã thả, báo cỡ và hệ số tỉ lệ hiện tại (có thể đã đổi trong lúc
+    /// treo mà không có sự kiện nào), thay bộ vẽ nếu GPU mất trong lúc treo hoặc bề mặt không tạo lại được, rồi xin một
+    /// khung. Không bị treo trước đó thì không làm gì.
+    fn resume_window(&mut self, event_loop: &ActiveEventLoop) {
+        let now = SystemClock.now();
+        let Some(gfx) = self.state.as_mut() else {
+            return;
+        };
+        if !self.loop_state.set_suspended(false, now) {
+            return;
+        }
+        gfx.gpu.resume(now);
+        let physical = self.frame.physical_size(&*gfx.window);
+        self.loop_state.set_minimized(!has_area(physical), now);
+        let renderer = gfx.gpu.renderer_mut();
+        let failed = renderer.and_then(|r| r.restore_surface(physical.width, physical.height));
+        let scale = gfx.window.scale_factor();
+        let resized = PlatformEvent::Resized {
+            size: physical_to_logical(physical, scale),
+            scale_factor: scale as f32,
+        };
+        self.update_pressure(event_loop, now);
+        let events = [resized]
+            .into_iter()
+            .chain(failed.map(PlatformEvent::Frame));
+        if !event_loop.exiting()
+            && !dispatch_in_order(events, |event| self.dispatch_event(event_loop, event))
+        {
+            // TRƯỚC khung: khung vẽ bằng bộ vẽ đã hỏng chỉ báo thêm lỗi.
+            self.serve_gpu(event_loop);
+            if !event_loop.exiting() {
+                self.request_frame();
+            }
+        }
+        self.arm_alarm();
+    }
+
+    /// Lúc phải thức để thử tạo lại GPU đã mất; đang treo thì không có.
     fn next_gpu_attempt(&self) -> Option<Instant> {
         self.state.as_ref()?.gpu.next_attempt()
     }
@@ -706,6 +760,7 @@ fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
 impl<A: App> ApplicationHandler for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
+            self.resume_window(event_loop);
             return;
         }
         match self.create(event_loop) {
@@ -727,6 +782,26 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 event_loop.exit();
             }
         }
+    }
+
+    /// Chỉ di động (và web) phát sự kiện này; desktop thì không bao giờ.
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        let now = SystemClock.now();
+        if self.state.is_none() || !self.loop_state.set_suspended(true, now) {
+            return;
+        }
+        // Không còn cửa sổ gốc để tạo bộ vẽ: lịch phục hồi GPU chờ tới `resume_window`.
+        if let Some(gfx) = self.state.as_mut() {
+            gfx.gpu.suspend(now);
+        }
+        // Lần chạm đang dở có thể không bao giờ có sự kiện nhấc ngón.
+        let cancelled = self.touch.cancel();
+        dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event));
+        // Kể cả khi ứng dụng vừa thoát: bề mặt không được sống qua callback này.
+        if SUSPEND_DROPS_SURFACE && let Some(renderer) = self.renderer_mut() {
+            renderer.release_surface();
+        }
+        self.arm_alarm();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
@@ -819,6 +894,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     },
                 );
             }
+            // Không có bề mặt để vẽ; `resume_window` luôn xin một khung.
+            WindowEvent::RedrawRequested if self.loop_state.is_suspended() => {}
             WindowEvent::RedrawRequested => {
                 // GPU đang mất thì không có khung nào để vẽ.
                 let redraw = gfx.gpu.renderer().map(|_| PlatformEvent::RedrawRequested);
@@ -872,6 +949,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     };
                     self.dispatch(event_loop, event);
                 }
+            }
+            WindowEvent::Touch(touch) if TOUCH_IS_POINTER => {
+                let position = input::physical_to_dp(touch.location, gfx.window.scale_factor());
+                let events = self.touch.event(touch.phase, touch.id, position);
+                if !events.is_empty() {
+                    self.pointer = position;
+                }
+                dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
@@ -981,6 +1066,27 @@ mod tests {
     use crate::runtime::loop_state::{HiddenSync, Outcome};
     use crate::runtime::resources::tests::CpuTextures;
     use crate::runtime::scheduler::TimerId;
+
+    #[test]
+    fn a_mobile_window_does_not_ask_for_a_size() {
+        let size = Size::new(800.0, 600.0);
+        assert_eq!(initial_size(size, true), None);
+        assert_eq!(
+            initial_size(size, false),
+            Some(LogicalSize::new(800.0, 600.0))
+        );
+    }
+
+    /// Khoá lời hứa "desktop không đổi": ba công tắc của đường di động phải tắt ngoài Android và iOS.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn the_desktop_keeps_the_mobile_switches_off() {
+        // So cả mảng để thông báo lỗi chỉ ra công tắc nào bật (và tránh lint `assertions_on_constants`).
+        assert_eq!(
+            [TOUCH_IS_POINTER, MOBILE, SUSPEND_DROPS_SURFACE],
+            [false, false, false]
+        );
+    }
 
     fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
         map_ime(Ime::Preedit(text.into(), cursor))

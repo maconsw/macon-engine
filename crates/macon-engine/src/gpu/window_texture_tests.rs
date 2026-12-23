@@ -410,13 +410,14 @@ fn refused_post_multiplied_frames_still_return_destroyed_bytes() {
 }
 
 /// Issue #281: vẽ `Continuous` trên bề mặt `PostMultiplied` vừa lớn lên, khung đầu bị từ chối vì texture của ứng dụng. Ứng
-/// dụng huỷ texture sau khung đó thì chuỗi khung phải vẽ lại được TRƯỚC khi vòng lặp dừng vì lỗi cứng liên tiếp. Không huỷ
-/// thì vẫn dừng đúng ở giới hạn: không vẽ lặp mãi. Vòng lặp chạy đúng `LoopState` và bộ đếm lỗi của `Renderer::render`.
+/// dụng huỷ texture sau một khung bị từ chối mà vòng lặp chưa dừng thì chuỗi khung phải vẽ lại được. Huỷ sau khung thứ hai
+/// thì khung thứ ba (giới hạn lỗi liên tiếp) chắc chắn còn chờ GPU trả byte: chờ không phải lỗi cứng. Không huỷ thì vẫn dừng
+/// đúng ở giới hạn: không vẽ lặp mãi. Vòng lặp chạy đúng `LoopState` và phép đếm lỗi của `Renderer::render`.
 #[test]
 fn a_continuous_loop_survives_a_refused_post_multiplied_frame() {
     const FRAMES: u32 = 10;
     let _gpu = crate::gpu::test_gpu();
-    for destroys in [true, false] {
+    for destroy_after in [Some(0), Some(1), None] {
         let Some(window) = window_for(wgpu::CompositeAlphaMode::PostMultiplied) else {
             return;
         };
@@ -427,12 +428,13 @@ fn a_continuous_loop_survives_a_refused_post_multiplied_frame() {
             post.resized(size, &mut gpu.acct);
             let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
             assert_eq!(errors, Default::default());
-            drawn.is_some()
+            let fits = drawn.is_some();
+            (fits, !fits && post.refused_for_good(gpu, size))
         };
         let (small, large) = ((16, 16), (128, 128));
         let texture = gpu.create_texture(&image(64, [1, 2, 3, 255]));
         let texture = texture.expect("accepted");
-        assert!(attempt(&mut gpu, small), "the small surface fits");
+        assert!(attempt(&mut gpu, small).0, "the small surface fits");
         // Như `refused_post_multiplied_frames_still_return_destroyed_bytes`: chỉ thiếu chỗ khi còn texture.
         let without_texture = gpu.gpu_bytes_held() - rgba_bytes(small) - rgba_bytes((64, 64));
         let cap = without_texture + rgba_bytes(large) + 8192;
@@ -446,13 +448,13 @@ fn a_continuous_loop_survives_a_refused_post_multiplied_frame() {
         let mut pending = state.apply(&start, true, false).request_redraw;
         let (mut hard, mut drawn) = (0, Vec::new());
         while pending && drawn.len() < FRAMES as usize {
-            let fits = attempt(&mut gpu, large);
-            hard = next_hard_failures(hard, !fits);
+            let (fits, for_good) = attempt(&mut gpu, large);
+            hard = next_hard_failures(hard, for_good);
             state.set_surface_stalled(hard_failures_stalled(hard));
             pending = state
                 .apply(&Commands::default(), true, false)
                 .request_redraw;
-            if drawn.is_empty() && destroys {
+            if destroy_after == Some(drawn.len()) {
                 gpu.destroy_texture(texture).expect("destroy");
             }
             drawn.push(fits);
@@ -461,9 +463,11 @@ fn a_continuous_loop_survives_a_refused_post_multiplied_frame() {
         }
         assert!(!drawn[0], "the texture takes the room");
         let limit = super::MAX_FRAME_RETRIES as usize;
-        if destroys {
+        if let Some(after) = destroy_after {
             assert_eq!(drawn.len(), FRAMES as usize, "the loop stopped: {drawn:?}");
-            assert!(drawn[limit - 1..].iter().all(|fits| *fits), "{drawn:?}");
+            // Khung ngay sau lần huỷ gửi mốc, khung kế tiếp nhận byte.
+            assert!(!drawn[after + 1], "still pending: {drawn:?}");
+            assert!(drawn[after + 2..].iter().all(|fits| *fits), "{drawn:?}");
         } else {
             assert_eq!(drawn, vec![false; limit], "refused for good");
         }

@@ -46,6 +46,8 @@ pub(crate) struct GpuRecovery {
     phase: Phase,
     /// Các lần phục hồi được trong `STORM_WINDOW` gần đây.
     restored: Vec<Instant>,
+    /// Hệ điều hành treo ứng dụng từ lúc này: không lần thử nào đến hạn.
+    suspended: Option<Instant>,
 }
 
 impl GpuRecovery {
@@ -67,6 +69,9 @@ impl GpuRecovery {
 
     /// Lúc phải thử lần kế tiếp; `None` khi không có gì để chờ.
     pub(crate) fn next_attempt(&self) -> Option<Instant> {
+        if self.suspended.is_some() {
+            return None;
+        }
         match self.phase {
             Phase::Ready | Phase::Stopped => None,
             Phase::Recovering { lost_at, failed } => Some(lost_at + ATTEMPT_DELAYS[failed]),
@@ -116,6 +121,31 @@ impl GpuRecovery {
     pub(crate) fn nudge(&mut self, now: Instant) {
         if self.phase == Phase::Stopped {
             self.phase = Phase::Nudged { at: now };
+        }
+    }
+
+    /// Hệ điều hành treo ứng dụng: lịch thử dừng ở đây tới `resume`.
+    pub(crate) fn suspend(&mut self, now: Instant) {
+        self.suspended.get_or_insert(now);
+    }
+
+    /// Đang treo: không được thay bộ vẽ.
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.suspended.is_some()
+    }
+
+    /// Ứng dụng chạy lại. Lịch thử đi tiếp từ chỗ đã dừng: thời gian treo không tính, nếu không thì mọi lần thử còn lại đến hạn
+    /// cùng lúc và hết trong một nhịp. Đã thôi thì đây cũng là lúc người dùng quay lại (`nudge`).
+    pub(crate) fn resume(&mut self, now: Instant) {
+        let Some(since) = self.suspended.take() else {
+            return;
+        };
+        match &mut self.phase {
+            Phase::Ready => {}
+            Phase::Recovering { lost_at, .. } => {
+                *lost_at += now.saturating_duration_since(since);
+            }
+            Phase::Stopped | Phase::Nudged { .. } => self.phase = Phase::Nudged { at: now },
         }
     }
 }
@@ -261,5 +291,48 @@ mod tests {
         recovery.nudge(fourth + ms(1000));
         recovery.restored(fourth + ms(1000));
         assert!(!recovery.lost(fourth + ms(2000)), "vẫn trong năm phút");
+    }
+
+    #[test]
+    fn a_suspension_pauses_the_schedule() {
+        let start = Instant::now();
+        let mut recovery = GpuRecovery::default();
+        assert!(recovery.lost(start));
+        assert!(!recovery.failed(false));
+        recovery.suspend(start + ms(100));
+        // Báo lặp: mốc đầu được giữ.
+        recovery.suspend(start + ms(60_000));
+        assert_eq!(recovery.next_attempt(), None);
+        assert_eq!(recovery.due(start + ms(3_600_000)), None);
+        let back = start + ms(3_600_100);
+        recovery.resume(back);
+        assert_eq!(recovery.next_attempt(), Some(back + ms(150)));
+        recovery.resume(back + ms(100));
+        assert_eq!(recovery.next_attempt(), Some(back + ms(150)), "báo lặp");
+        let attempt = recovery.due(back + ms(150)).expect("đến hạn");
+        assert_eq!((attempt.number, attempt.last), (2, false));
+    }
+
+    #[test]
+    fn resuming_is_a_nudge_only_when_stopped() {
+        let start = Instant::now();
+        let mut recovery = GpuRecovery::default();
+        recovery.suspend(start);
+        recovery.resume(start + ms(10));
+        assert_eq!(recovery.next_attempt(), None, "có GPU");
+
+        assert!(recovery.lost(start));
+        assert!(recovery.failed(true));
+        recovery.suspend(start + ms(20));
+        // Focus về trước khi chạy lại.
+        recovery.nudge(start + ms(30));
+        assert_eq!(recovery.next_attempt(), None);
+        recovery.resume(start + ms(40));
+        assert_eq!(recovery.next_attempt(), Some(start + ms(40)));
+        assert!(!recovery.failed(false), "không báo lại");
+        assert_eq!(recovery.next_attempt(), None);
+        recovery.suspend(start + ms(50));
+        recovery.resume(start + ms(60));
+        assert_eq!(recovery.next_attempt(), Some(start + ms(60)));
     }
 }
