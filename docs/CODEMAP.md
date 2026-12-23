@@ -405,7 +405,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ScopeErrors` (`src/gpu/scope.rs:13`): `then` L15
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
-  - `Renderer` (`src/gpu/surface.rs:108`): `new` L112, `release_surface` L185, `restore_surface` L193, `resize` L209, `attach_memory` L238, `fit_memory` L246, `set_budget` L252, `handover` L257, `take_over` L262, `card` L267, `broken` L272, `resources` L278, `texture_turns` L283, `stats` L288, `begin_attempt` L293, `end_attempt` L299, `wants_path_frame` L305, `has_deferred_paths` L311, `on_device_lost` L317, `take_loss_report` L322, `surface_stalled` L327, `render` L339
+  - `Renderer` (`src/gpu/surface.rs:112`): `new` L118, `open` L132, `release_surface` L214, `restore_surface` L222, `resize` L238, `attach_memory` L267, `fit_memory` L275, `set_budget` L281, `handover` L286, `take_over` L291, `card` L296, `broken` L301, `resources` L307, `texture_turns` L312, `stats` L317, `begin_attempt` L322, `end_attempt` L328, `wants_path_frame` L334, `has_deferred_paths` L340, `on_device_lost` L346, `take_loss_report` L351, `surface_stalled` L356, `render` L368
   - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L153, `attach` L164, `detach` L181, `begin_frame` L187, `acquire` L197, `ensure_scene` L220, `drop_scene` L253, `scene_bytes` L262, `scene_view` L274, `copy_scene_to` L280, `release_idle` L391, `release_next_idle` L400, `idle_reclaimable` L408, `release_idle_msaa` L413, `unreserve_msaa` L423, `end_frame` L431, `fit_to_quota` L443, `idle_deadline` L449, `over_quota` L455, `format` L460, `set_transient_attachments` L467 (test-only), `slot_of` L473 (test-only), `output` L483, `bytes` L488, `bytes_transient` L493, `viewport_count` L498, `created` L503, `viewport_created` L508, `book` L513, `view` L525, `bind_group` L530
   - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
   - `TargetUsage` (`src/gpu/targets/book.rs:70`): `union` L88, `contains` L93
@@ -440,7 +440,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 469
+- Test đơn vị trong module (`#[test]`): 471
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -645,25 +645,28 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/gpu_slot.rs`: Chỗ giữ bộ vẽ của cửa sổ, và việc thay nó khi GPU mất: thả bộ vẽ cũ TRƯỚC, tạo bộ vẽ mới SAU (D3D12 chỉ cho một device mỗi card trong một tiến trình, và một cửa sổ chỉ nhận một swapchain).
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/platform/opening.rs`: Việc bất đồng bộ do vòng lặp winit hỏi vòng (ADR 0018 QĐ-3): trên web, bộ vẽ được tạo mà không chặn luồng và không cần bộ chạy tác vụ riêng. Future gọi `Waker` khi có tiến triển; `Waker` gửi một sự kiện vào vòng lặp, và vòng lặp hỏi lại.
   - `src/platform/touch.rs`: Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.
+  - `src/platform/web.rs`: Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của trình duyệt, báo trạng thái khởi tạo ra trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L257](../crates/macon-engine/src/platform/mod.rs#L257)
-  - mod: `android` [L13](../crates/macon-engine/src/platform/mod.rs#L13)
-  - `pub use`: `App` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `Context` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `PlatformEvent` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `RedrawMode` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `WindowCommand` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `WindowConfig` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `WindowFrame` [L38](../crates/macon-engine/src/platform/mod.rs#L38)
+  - fn: `run` [L266](../crates/macon-engine/src/platform/mod.rs#L266)
+  - mod: `android` [L14](../crates/macon-engine/src/platform/mod.rs#L14)
+  - `pub use`: `App` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `Context` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `PlatformEvent` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `RedrawMode` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `WindowCommand` [L45](../crates/macon-engine/src/platform/mod.rs#L45), `WindowConfig` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `WindowFrame` [L45](../crates/macon-engine/src/platform/mod.rs#L45), `run_on_canvas` [L28](../crates/macon-engine/src/platform/mod.rs#L28)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
-  - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:31`): `broken`, `take_loss_report`, `handover`, `take_over`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:315`): `wake`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:739`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:782`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:33`): `broken`, `take_loss_report`, `handover`, `take_over`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:292`): `wake`
+  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:302`): `wake`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:882`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:928`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 161
+- Test đơn vị trong module (`#[test]`): 163
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
