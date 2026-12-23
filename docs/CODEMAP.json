@@ -8505,7 +8505,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 241,
+          "line": 243,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8513,7 +8513,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8521,7 +8521,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 27,
+          "line": 29,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8529,7 +8529,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8537,7 +8537,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8545,7 +8545,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 38,
           "name": "WindowCommand",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8553,7 +8553,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8561,7 +8561,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 38,
           "name": "WindowFrame",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8609,6 +8609,13 @@
           "doc": "Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).",
           "doc_items": [],
           "path": "src/platform/input.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Mở menu hệ thống NGOÀI handler sự kiện của winit (issue #297).",
+          "doc_items": [],
+          "path": "src/platform/menu.rs"
         },
         {
           "class": "production",
@@ -8767,11 +8774,101 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 293,
+          "line": 33,
           "methods": [
             {
               "class": "production",
-              "line": 294,
+              "line": 34,
+              "name": "clone",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/menu.rs",
+          "trait": "Clone",
+          "type": "MenuQueue"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 41,
+          "methods": [
+            {
+              "class": "production",
+              "line": 42,
+              "name": "default",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/menu.rs",
+          "trait": "Default",
+          "type": "MenuQueue"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 129,
+          "methods": [
+            {
+              "class": "production",
+              "line": 130,
+              "name": "drag",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 134,
+              "name": "drag_resize",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 138,
+              "name": "minimize",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 142,
+              "name": "set_maximized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 146,
+              "name": "is_maximized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 150,
+              "name": "is_minimized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 154,
+              "name": "inner_size",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 158,
+              "name": "show_menu",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/menu.rs",
+          "trait": "FrameWindow",
+          "type": "MenuWindow"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 307,
+          "methods": [
+            {
+              "class": "production",
+              "line": 308,
               "name": "wake",
               "vis": ""
             }
@@ -8783,41 +8880,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 717,
+          "line": 738,
           "methods": [
             {
               "class": "production",
-              "line": 720,
+              "line": 741,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 724,
+              "line": 745,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 728,
+              "line": 749,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 732,
+              "line": 753,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 741,
+              "line": 762,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 745,
+              "line": 766,
               "name": "request_frame",
               "vis": ""
             }
@@ -8829,41 +8926,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 760,
+          "line": 781,
           "methods": [
             {
               "class": "production",
-              "line": 761,
+              "line": 782,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 788,
+              "line": 809,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 807,
+              "line": 828,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 819,
+              "line": 840,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 827,
+              "line": 848,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 853,
+              "line": 874,
               "name": "window_event",
               "vis": ""
             }
@@ -8972,7 +9069,7 @@
             "tests": 4
           }
         ],
-        "unit": 160
+        "unit": 165
       },
       "used_by": [],
       "visibility": "pub"
@@ -13112,7 +13209,7 @@
       ]
     }
   ],
-  "src_tests": 1639,
+  "src_tests": 1644,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
