@@ -9,15 +9,25 @@ use cosmic_text::Buffer;
 
 use super::cache::{LAYOUT_CACHE_MAX_TEXT, LayoutKey};
 use super::report::{GlyphReport, report_of};
-use super::shaping::hard_lines;
+use super::shaping::{Shaped, hard_lines};
 use super::style::{effective_size, line_height};
-use super::{FontMode, PlacedGlyph, TextStyle, TextSystem, caret};
+use super::{FontMode, FontStyle, FontWeight, PlacedGlyph, TextStyle, TextSystem, caret};
 use crate::geometry::{Color, Size};
 
-/// Một khoảng của văn bản có thuộc tính riêng. Trong E6a các span dùng chung family/weight/style của
-/// [`TextStyle`] và chỉ đổi cỡ và/hoặc màu, nên không làm tách lần shaping (ligature, kerning, cụm
-/// ký tự đi xuyên ranh giới span).
+/// Một khoảng của văn bản có thuộc tính riêng. Mọi span dùng chung họ font của [`TextStyle`]. Span chỉ
+/// đổi cỡ và/hoặc màu không làm tách lần shaping (ligature, kerning, cụm ký tự đi xuyên ranh giới span);
+/// span đổi độ đậm hoặc kiểu nghiêng dùng face khác nên có tách. Ranh giới của nó nằm giữa một cụm ký
+/// tự thì cả cụm theo kiểu của ký tự đầu cụm.
+///
+/// `#[non_exhaustive]`: ngoài crate dựng bằng [`Span::new`] và `with_*`, không dùng struct literal.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::text::Span;
+///
+/// let _ = Span { range: 0..1, size: None, color: None, weight: None, style: None };
+/// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Span {
     /// Khoảng byte UTF-8 trong chuỗi; phải nằm trong chuỗi, ở ranh giới ký tự, không rỗng, không
     /// chồng span khác.
@@ -26,6 +36,10 @@ pub struct Span {
     pub size: Option<f32>,
     /// Màu của khoảng này; `None` dùng màu của đoạn chữ.
     pub color: Option<Color>,
+    /// Experimental: độ đậm của khoảng này; `None` dùng độ đậm của [`TextStyle`].
+    pub weight: Option<FontWeight>,
+    /// Experimental: kiểu nghiêng của khoảng này; `None` dùng kiểu nghiêng của [`TextStyle`].
+    pub style: Option<FontStyle>,
 }
 
 impl Span {
@@ -35,6 +49,8 @@ impl Span {
             range,
             size: None,
             color: None,
+            weight: None,
+            style: None,
         }
     }
 
@@ -49,6 +65,20 @@ impl Span {
     #[must_use]
     pub fn with_color(mut self, color: Color) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Experimental: đặt độ đậm (xem [`FontWeight`]).
+    #[must_use]
+    pub fn with_weight(mut self, weight: FontWeight) -> Self {
+        self.weight = Some(weight);
+        self
+    }
+
+    /// Experimental: đặt kiểu nghiêng (xem [`FontStyle`]).
+    #[must_use]
+    pub fn with_style(mut self, style: FontStyle) -> Self {
+        self.style = Some(style);
         self
     }
 }
@@ -384,8 +414,8 @@ impl TextSystem {
         spans: &[Span],
         scale: f32,
     ) -> Option<TextLayout> {
-        let buffer = self.shape_spans(text, style, spans, scale)?;
-        let report = report_of(&buffer, self.primary_font(style.family));
+        let Shaped { buffer, primaries } = self.shape_spans(text, style, spans, scale)?;
+        let report = report_of(&buffer, &primaries);
         let mut width = 0.0_f32;
         let mut lines = 0_usize;
         let mut runs_height = 0.0_f32;
@@ -419,7 +449,7 @@ impl TextSystem {
         })
     }
 
-    /// Dựng bố cục của `text` với `spans` (cỡ/màu theo khoảng) MỘT lần; số đo và glyph vẽ lấy từ
+    /// Dựng bố cục của `text` với `spans` (cỡ, màu, độ đậm, kiểu nghiêng theo khoảng) MỘT lần; số đo và glyph vẽ lấy từ
     /// chính bố cục này. Dữ liệu sai bị từ chối ngay.
     ///
     /// Ngắt dòng cứng (chung cho `measure`, `layout_text` và vẽ, có span hay không): `\r\n` là một

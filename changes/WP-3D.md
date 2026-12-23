@@ -40,3 +40,18 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 - Trần 2²² đỉnh và tam giác chưa đo.
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
 - Dung sai so với GPU ghi ở bước 7, trước khi chạy.
+
+## 5. Bộ đọc `.glb` (issue #298)
+
+`graphics/scene3d/gltf_load.rs`, `pub(crate)`, chỉ biên dịch trong test; `gltf` 1.4.1 ở `[dev-dependencies]`, `default-features = false`.
+`load(&[u8])` trả danh sách vật: `MeshData`, ma trận, `baseColorFactor` tuyến tính. Đọc gì, không đọc gì: `//!` đầu tệp.
+
+- **Lệch ADR 0020:** ADR ghi đọc tệp mô hình nằm ngoài engine (ứng dụng mẫu). Bản này đặt trong engine nhưng chỉ cho test, nên bản phát hành
+  vẫn không có mã đọc tệp và không kéo `gltf`. Khi đưa vào dùng thật phải quyết lại: chuyển ra ứng dụng mẫu hay sửa ADR.
+- `gltf` 1.4.1 panic ở hai chỗ với tệp hỏng, bộ đọc kiểm trước: độ dài `.glb` nhỏ hơn 12; `POSITION` trỏ ra ngoài `accessors`. Accessor được
+  đọc bằng mã riêng có kiểm biên, không qua `Reader` của `gltf`.
+- Trần (đề xuất, chưa đo): tệp 256 MiB, 4.096 vật; đỉnh và tam giác của cả mô hình bằng trần của một lưới (2²²).
+- Texture bị bỏ qua, không báo lỗi; vật lấy `baseColorFactor`.
+- Tệp mẫu của test được dựng bằng mã, không có tệp mô hình nào trong repo.
+- `serde_json` (đi theo `gltf`) thêm `impl PartialEq<Value>` cho số, làm một `assert_eq!` với `[]` ở test texture không suy được kiểu; đã ghi kiểu rõ.
+- Chưa chạy `cargo deny` ở máy kiểm (chưa cài); CI chạy.

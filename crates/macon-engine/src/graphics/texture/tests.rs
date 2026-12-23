@@ -2620,7 +2620,7 @@ fn by_texture_matches_an_eagerly_compacted_list() {
                 // Lấy ra rồi ghi tiếp được, khác `remove`.
                 let of_h: Vec<u32> = naive.iter().filter(|e| e.0 == h).map(|e| e.1).collect();
                 assert_eq!(list.take_of(h, count + 1), of_h, "write {write}");
-                assert_eq!(list.take_of(h, 0), [], "write {write}");
+                assert_eq!(list.take_of(h, 0), [0u32; 0], "write {write}");
                 naive.retain(|(t, _)| *t != h);
             }
             assert_eq!(list.len(), naive.len(), "seed {seed} write {write}");

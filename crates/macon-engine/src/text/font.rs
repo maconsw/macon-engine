@@ -7,7 +7,7 @@ use cosmic_text::fontdb;
 use cosmic_text::{Fallback, Family, FontSystem, PlatformFallback, SwashCache};
 
 use super::fallback::{AppFallback, intern};
-use super::{LOCALE, TextSystem};
+use super::{FontStyle, FontWeight, LOCALE, TextSystem};
 use crate::error::Error;
 
 /// Ngân sách mặc định (byte) cho font app nạp bằng `load_font`: 256 MiB.
@@ -113,6 +113,29 @@ pub(super) const WINDOWS_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
     (FontFamily::Serif, &["Times New Roman"]),
     (FontFamily::Monospace, &["Cascadia Mono", "Consolas"]),
 ];
+
+/// Thuộc tính truyền cho cosmic-text để nó chọn đúng một face có thật của một họ.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FaceAttrs {
+    pub(super) weight: fontdb::Weight,
+    pub(super) style: fontdb::Style,
+    pub(super) stretch: fontdb::Stretch,
+    /// Face được chọn; `None` nếu họ không có face nào.
+    pub(super) face: Option<fontdb::ID>,
+}
+
+impl FaceAttrs {
+    /// Thuộc tính của chính `info` (thường, thẳng nếu không có), với `face` là face được chọn.
+    pub(super) fn of(info: Option<&fontdb::FaceInfo>, face: Option<fontdb::ID>) -> Self {
+        let default = fontdb::Query::default();
+        Self {
+            weight: info.map_or(default.weight, |f| f.weight),
+            style: info.map_or(default.style, |f| f.style),
+            stretch: info.map_or(default.stretch, |f| f.stretch),
+            face,
+        }
+    }
+}
 
 pub(super) struct LoadedFont {
     pub(super) id: fontdb::ID,
@@ -430,8 +453,89 @@ impl TextSystem {
         self.fonts.db().face(self.font(id)?.id)
     }
 
-    /// Face font mà `family` yêu cầu; `None` nếu không có (id lạ, hoặc generic chưa gán và không có
-    /// font hệ thống phù hợp).
+    /// Họ của cosmic-text ứng với `family`. Id lạ: sans-serif (chế độ `Strict` báo lỗi ở `validate`).
+    pub(super) fn family_of(&self, family: FontFamily) -> Family<'_> {
+        match family {
+            FontFamily::SansSerif => Family::SansSerif,
+            FontFamily::Serif => Family::Serif,
+            FontFamily::Monospace => Family::Monospace,
+            FontFamily::Font(id) => self
+                .font(id)
+                .map_or(Family::SansSerif, |f| Family::Name(&f.family)),
+        }
+    }
+
+    /// Thuộc tính để dàn chữ của `family` theo độ đậm và kiểu nghiêng đã xin. Cả hai mặc định thì là
+    /// thuộc tính của face đã gán/đã xin (không có thì thường, thẳng), không tìm face gần nhất.
+    pub(super) fn requested_face(
+        &self,
+        family: FontFamily,
+        weight: FontWeight,
+        style: FontStyle,
+    ) -> FaceAttrs {
+        // Ghim đúng face đã gán/đã xin: cosmic-text chọn face theo họ và weight/kiểu/độ giãn nên
+        // truyền thuộc tính của chính face đó để hai face cùng họ không bị lẫn.
+        let own = FaceAttrs::of(self.pinned_face(family), self.primary_font(family));
+        self.nearest_face(self.family_of(family), own, weight, style)
+    }
+
+    /// Face của họ `family` gần nhất với độ đậm và kiểu nghiêng đã xin; giá trị mặc định lấy theo `own`.
+    ///
+    /// Phải tự tìm face có thật: khi không face nào có đúng độ đậm được truyền vào, cosmic-text bỏ qua
+    /// cả họ và lấy một họ khác có độ đậm đó.
+    pub(super) fn nearest_face(
+        &self,
+        family: Family<'_>,
+        own: FaceAttrs,
+        weight: FontWeight,
+        style: FontStyle,
+    ) -> FaceAttrs {
+        if weight == FontWeight::NORMAL && style == FontStyle::Normal {
+            return own;
+        }
+        let mut wanted = own;
+        if weight != FontWeight::NORMAL {
+            wanted.weight = fontdb::Weight(weight.value());
+        }
+        match style {
+            FontStyle::Normal => {}
+            FontStyle::Italic => wanted.style = fontdb::Style::Italic,
+            FontStyle::Oblique => wanted.style = fontdb::Style::Oblique,
+        }
+        let query = fontdb::Query {
+            families: &[family],
+            weight: wanted.weight,
+            stretch: wanted.stretch,
+            style: wanted.style,
+        };
+        let db = self.fonts.db();
+        if let Some(face) = db.query(&query).and_then(|id| db.face(id)) {
+            wanted.face = Some(face.id);
+            if face.weight != wanted.weight {
+                wanted.weight = self
+                    .on_weight_axis(face.id, wanted.weight)
+                    .unwrap_or(face.weight);
+            }
+        }
+        wanted
+    }
+
+    /// `weight` kẹp vào trục `wght` của face `id`; `None` nếu face không có trục đó.
+    fn on_weight_axis(&self, id: fontdb::ID, weight: fontdb::Weight) -> Option<fontdb::Weight> {
+        self.fonts
+            .db()
+            .with_face_data(id, |data, index| {
+                let axis = swash::FontRef::from_index(data, index as usize)?
+                    .variations()
+                    .find_by_tag(swash::tag_from_bytes(b"wght"))?;
+                let value = f32::from(weight.0).max(axis.min_value());
+                Some(fontdb::Weight(value.min(axis.max_value()) as u16))
+            })
+            .flatten()
+    }
+
+    /// Face font mà `family` yêu cầu ở độ đậm và kiểu nghiêng mặc định; `None` nếu không có (id lạ,
+    /// hoặc generic chưa gán và không có font hệ thống phù hợp).
     ///
     /// Với `FontFamily::Font(id)` đây là face mà `shape_spans` thực sự chọn (cùng truy vấn: họ của
     /// font cộng weight/kiểu/độ giãn của face), không phải `id` một cách máy móc: cosmic-text không
@@ -453,13 +557,11 @@ impl TextSystem {
             self.fonts.db().query(&query)
         };
         match family {
-            FontFamily::SansSerif => query(Family::SansSerif),
-            FontFamily::Serif => query(Family::Serif),
-            FontFamily::Monospace => query(Family::Monospace),
             FontFamily::Font(id) => {
                 let font = self.font(id)?;
                 query(Family::Name(&font.family)).or(Some(font.id))
             }
+            generic => query(self.family_of(generic)),
         }
     }
 }

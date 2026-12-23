@@ -37,6 +37,9 @@ lyon_tessellation = "1"
 # Toán 3D (`graphics/scene3d`, ADR 0020): module chỉ biên dịch trong test nên chưa vào `[dependencies]`. Không kéo gói
 # nào khác.
 glam = { version = "0.34.4", default-features = false, features = ["std", "f64"] }
+# Đọc mô hình `.glb` (`graphics/scene3d/gltf_load`), cùng lý do chỉ ở đây. Tắt `import`: nó kéo `image`, `base64`,
+# `urlencoding`; bộ đọc tự đọc dữ liệu từ khối BIN.
+gltf = { version = "1.4.1", default-features = false }
 
 # Chỉ desktop (ADR 0018 E-W0, changes/WP-MOBILE.md M2): `arboard` không có nền wasm32, Android (không biên dịch được)
 # hay iOS; trên ba đích này clipboard là stub `Unavailable`.

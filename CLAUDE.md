@@ -66,7 +66,7 @@ cargo run -p macon-engine --locked --example runtime_headless -- --software --ch
 - Thêm test GPU tích hợp thì thêm đúng một dòng (tên tệp, không `.rs`) vào `GPU_TESTS` trong `ci.yml`.
 - `PlatformEvent`, `Primitive`, `NamedKey`, `Key`, `PhysicalKey`, `CursorIcon`, `TextureStatus`, `TextureFailure`, `Msaa` (và `Error`) là `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`. Biến thể `PlatformEvent::Key` cũng `#[non_exhaustive]`: dựng bằng `PlatformEvent::key(..)`/`key_with_physical(..)`, pattern phải có `..`.
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats`, `Diagnostics` là `#[non_exhaustive]`: ngoài crate dựng bằng `new`/`with_*`/`default()`, không dùng struct literal.
-- `TextureInfo` là `#[non_exhaustive]` và chỉ để đọc (do `texture_info` trả về).
+- `TextureInfo` là `#[non_exhaustive]` và chỉ để đọc (do `texture_info` trả về). `GlyphReport`, `TextStats` cũng vậy (do `TextSystem` trả về); cần dựng ngoài crate thì `default()` rồi gán trường.
 - Ví dụ mở cửa sổ hoặc cần GPU trong rustdoc phải là ` ```no_run `; `cargo test --workspace` chạy doctest ở nơi không có GPU và không có màn hình.
 
 ## 4. Cảnh báo

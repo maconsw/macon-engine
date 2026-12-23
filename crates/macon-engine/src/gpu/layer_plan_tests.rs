@@ -239,11 +239,7 @@ impl Gen<'_> {
         if self.rng.chance(25) {
             // Span cỡ lớn hơn ở ký tự đầu: em của biên là cỡ lớn nhất.
             let end = s.chars().next().map_or(1, char::len_utf8);
-            let span = Span {
-                range: 0..end,
-                size: Some(size * 2.0),
-                color: None,
-            };
+            let span = Span::new(0..end).with_size(size * 2.0);
             return text.with_spans(vec![span]).expect("span");
         }
         text
