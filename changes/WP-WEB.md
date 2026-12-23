@@ -22,6 +22,7 @@ IME (QĐ-11) là E-W3, ngoài WP này.
 | # | Mục | Trạng thái |
 |---|---|---|
 | A-1 | `macon_engine::platform::run_on_canvas(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error>`, chỉ có trên `wasm32` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
+| A-1c | Hành vi thêm của A-1/A-1b (issue #320), không thêm mục API: yêu cầu GPU không được trả lời trong 30 s thì `failed`; lỗi `run_on_canvas` trả ngay cũng đặt `failed`; chạm đóng vai con trỏ | Đã duyệt (2026-12-23) |
 | A-1b | Thuộc tính trên canvas mà trang đọc: `data-macon-state` (`starting`, `ready`, `failed`), `data-macon-error` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
 | A-2 | `mount(..) -> AppHandle`, `AppHandle::unmount()` (QĐ-12). ADR ghi tham số `HtmlCanvasElement`; dạng đó làm lộ kiểu `web-sys` ở API công khai. Đề xuất nhận id như A-1 | Chưa viết |
 | A-3 | `read_pixels_async`, sự kiện nạp font, clipboard bất đồng bộ (sửa ADR 0016 QĐ-9) | Chưa viết |
@@ -95,8 +96,11 @@ Rồi mở `http://localhost:8080/`. WebGPU cần `https` hoặc `localhost`; m�
 - Mọi thứ lúc chạy trên trình duyệt: khởi tạo, màu, shader WGSL qua bộ biên dịch của Chrome, đổi cỡ, chuột, nhịp khung,
   mất GPU rồi phục hồi, rời trang rồi quay lại. Phần chờ của việc phục hồi chỉ có test với bộ vẽ giả trên native.
 - Bộ nhớ GPU của bộ vẽ cũ sau khi thay: `wgpu` trên web không huỷ device lúc thả, trình duyệt tự dọn.
-- Nhật ký phục hồi GPU ghi ra `stderr`, trên web không đi đâu cả.
-- Chạm: `TOUCH_IS_POINTER` chỉ bật trên Android và iOS, nên trình duyệt trên màn cảm ứng không nhận chạm.
+- Issue #320, đã sửa trong mã nhưng chỉ kiểm biên dịch `wasm32` và test logic native: hạn chờ 30 s khi trình duyệt không
+  trả lời yêu cầu GPU (cả lần đầu lẫn phục hồi), `data-macon-state=failed` cho lỗi trước khi xin GPU, nhật ký phục hồi ra
+  console, chạm đóng vai con trỏ.
+- Panic của `App` hay engine trên web không đổi `data-macon-state`. Phục hồi GPU bỏ cuộc (`GpuUnavailable`) cũng giữ
+  `ready`: `App` là bên được báo.
 - Kích thước gói sau `wasm-bindgen`, hiệu năng.
 - Trình duyệt ngoài Chrome.
 - Tạo texture khi upload chờ vượt 64 MiB: đường đó chờ GPU đồng bộ, trên web `wgpu` trả lỗi thay vì chờ.

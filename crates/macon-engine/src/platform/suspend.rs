@@ -12,6 +12,8 @@ pub(super) trait SuspendHost: GpuHost {
     fn mark_suspended(&mut self, suspended: bool, now: Instant) -> bool;
     /// Bỏ lần chạm đang dở; trả các sự kiện phải phát cho ứng dụng.
     fn cancel_touch(&mut self) -> Vec<PlatformEvent>;
+    /// Đếm lại hạn chờ của yêu cầu GPU đang chạy, nếu có (chỉ web): thời gian treo không tính.
+    fn restart_opening(&mut self, now: Instant);
     /// Đọc lại cỡ vật lý của cửa sổ, kèm `Resized` tương ứng. `None` khi chưa có cửa sổ.
     fn measure(&mut self, now: Instant) -> Option<((u32, u32), PlatformEvent)>;
     /// Áp mức áp lực bộ nhớ theo trạng thái ẩn hiện mới.
@@ -50,6 +52,8 @@ pub(super) fn resume<H: SuspendHost>(host: &mut H) {
     if let Some(slot) = host.slot() {
         slot.resume(now);
     }
+    // TRƯỚC `serve_gpu`: hạn đã qua trong lúc treo sẽ làm lần thử đang chờ hỏng ngay.
+    host.restart_opening(now);
     let Some((size, resized)) = host.measure(now) else {
         return;
     };
@@ -74,6 +78,7 @@ mod tests {
     use std::time::Duration;
 
     use super::super::gpu_slot::tests::{Host, Next, device_error};
+    use super::super::opening::ANSWER_LIMIT;
     use super::*;
     use crate::time::Clock;
 
@@ -185,6 +190,34 @@ mod tests {
             let log = host.take();
             assert!(log.contains(&"GpuRestored".into()), "{switch}: {log:?}");
         }
+    }
+
+    /// Web: trang bị treo giữa lúc chờ trình duyệt trả lời yêu cầu GPU. Chạy lại thì hỏi tiếp đúng lần thử đó; hết hạn chờ
+    /// (`ANSWER_LIMIT`) thì nó hỏng như mọi lần khác và lịch thử đi tiếp.
+    #[test]
+    fn an_attempt_the_browser_never_answers_fails_only_after_the_return() {
+        let mut host = Host::new(Next::Waits);
+        host.lose();
+        serve_gpu(&mut host);
+        assert_eq!(
+            away_and_back(&mut host),
+            ["pressure", "Resized", "create", "frame", "alarm"]
+        );
+        assert_eq!(host.slot.next_attempt(), None, "vẫn đang chờ");
+        let returned = host.clock.now();
+        assert_eq!(host.wait_restarted, [returned], "hạn chờ đếm lại");
+        resume(&mut host);
+        assert_eq!(host.wait_restarted, [returned], "báo lặp");
+
+        host.clock.advance(ANSWER_LIMIT);
+        host.next = device_error();
+        serve_gpu(&mut host);
+        assert_eq!(host.take(), ["create"], "hỏng nhưng chưa thôi");
+        assert!(host.slot.next_attempt().is_some(), "còn lần thử kế tiếp");
+
+        host.next = Next::Real;
+        serve_gpu(&mut host);
+        assert_eq!(host.take(), ["create", "GpuRestored", "frame"]);
     }
 
     /// Issue #316: đã thôi thử thì một lần quay lại chỉ thử một lần, dù hệ điều hành báo cả chạy lại lẫn focus.
