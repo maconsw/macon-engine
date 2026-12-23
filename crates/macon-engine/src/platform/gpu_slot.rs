@@ -4,6 +4,7 @@
 //! Lúc nào thử là việc của [`GpuRecovery`]; ở đây là thứ tự các bước và sự kiện tới ứng dụng. Bộ vẽ và vòng lặp đi qua hai
 //! trait, nên thứ tự đó được test với bộ vẽ giả và đồng hồ ảo.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::task::Poll;
 
 use crate::error::Error;
@@ -16,13 +17,15 @@ use crate::runtime::resources::{LostGpu, ResourceService, TextureTurns, texture_
 use crate::time::Instant;
 
 /// Phần của bộ vẽ mà việc thay nó cần.
-pub(super) trait WindowRenderer {
+pub(super) trait WindowRenderer: Sized {
     /// Lý do bộ vẽ này không vẽ được nữa và phải được thay.
     fn broken(&self) -> Option<Error>;
     /// Kết quả mất device mà ứng dụng chưa được báo; chỉ trả `Some` một lần.
     fn take_loss_report(&mut self) -> Option<FrameOutcome>;
     fn handover(&self) -> Handover;
     fn take_over(&mut self, handover: &Handover);
+    /// Thả bộ vẽ, giữ khoá GPU. Có thể panic nếu driver báo lỗi lạ.
+    fn close(self);
     fn set_budget(&mut self, budget: ResourceBudget);
     fn stats(&self) -> ResourceStats;
     fn card(&self) -> &Card;
@@ -45,6 +48,10 @@ impl WindowRenderer for Renderer {
 
     fn take_over(&mut self, handover: &Handover) {
         self.take_over(handover);
+    }
+
+    fn close(self) {
+        self.close();
     }
 
     fn set_budget(&mut self, budget: ResourceBudget) {
@@ -150,13 +157,27 @@ impl<R: WindowRenderer> GpuSlot<R> {
         self.recovery.resume(now);
     }
 
-    /// Thả bộ vẽ đã hỏng vì `reason`. `false`: không thử tạo lại.
-    fn discard(&mut self, reason: String, now: Instant) -> bool {
+    /// Thả bộ vẽ đã hỏng vì `reason`. `Err`: không thử tạo lại, vì lỗi này.
+    ///
+    /// wgpu panic khi driver trả một lỗi khác "mất device" lúc thả (issue #311). Panic đó không được làm sập ứng dụng, nhưng device
+    /// cũ có thể còn sống nên không tạo device nào nữa (ADR 0014 9.11.1). Không đỡ được: driver treo trong lúc thả, panic thứ hai
+    /// trong cùng lần thả, và bản dựng `panic = "abort"`.
+    fn discard(&mut self, reason: Error, now: Instant) -> Result<(), Error> {
+        self.lost.reason = lost_text(&reason);
         if let Some(renderer) = self.renderer.take() {
             self.handover = renderer.handover();
+            if catch_unwind(AssertUnwindSafe(|| renderer.close())).is_err() {
+                self.recovery.abandon();
+                return Err(Error::Device(format!(
+                    "the lost GPU could not be released, restart the application ({reason})"
+                )));
+            }
         }
-        self.lost.reason = reason;
-        self.recovery.lost(now)
+        if self.recovery.lost(now) {
+            Ok(())
+        } else {
+            Err(reason)
+        }
     }
 }
 
@@ -219,9 +240,9 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
         let Some(slot) = host.slot() else {
             return;
         };
-        if !slot.discard(lost_text(&reason), now) {
-            eprintln!("macon-engine: GPU lost too often, giving up: {reason}");
-            host.dispatch(PlatformEvent::GpuUnavailable(reason));
+        if let Err(error) = slot.discard(reason, now) {
+            eprintln!("macon-engine: giving up on the lost GPU: {error}");
+            host.dispatch(PlatformEvent::GpuUnavailable(error));
             return;
         }
     }
@@ -297,12 +318,18 @@ mod tests {
         budget: ResourceBudget,
         earlier: ResourceStats,
         textures: CpuTextures,
+        /// Driver làm wgpu panic lúc thả.
+        drop_panics: bool,
+        /// Được thả qua `close`, tức là giữ khoá GPU.
+        closed: bool,
         log: Log,
     }
 
     impl Drop for FakeRenderer {
         fn drop(&mut self) {
-            self.log.borrow_mut().push(format!("drop {}", self.id));
+            let how = if self.closed { "drop" } else { "unlocked drop" };
+            self.log.borrow_mut().push(format!("{how} {}", self.id));
+            assert!(!self.drop_panics, "injected by a test");
         }
     }
 
@@ -327,6 +354,10 @@ mod tests {
         fn take_over(&mut self, handover: &Handover) {
             self.budget = handover.budget;
             self.earlier = handover.counters;
+        }
+
+        fn close(mut self) {
+            self.closed = true;
         }
 
         fn set_budget(&mut self, budget: ResourceBudget) {
@@ -408,6 +439,8 @@ mod tests {
                     budget: ResourceBudget::default(),
                     earlier: ResourceStats::default(),
                     textures: CpuTextures::new(),
+                    drop_panics: false,
+                    closed: false,
                     log: Rc::clone(&log),
                 }),
                 clock: ManualClock::new(),
@@ -484,6 +517,8 @@ mod tests {
                 budget: ResourceBudget::default(),
                 earlier: ResourceStats::default(),
                 textures: CpuTextures::new(),
+                drop_panics: false,
+                closed: false,
                 log: Rc::clone(&self.log),
             }))
         }
@@ -828,6 +863,28 @@ mod tests {
         host.slot.suspend(host.clock.now());
         host.slot.resume(host.clock.now());
         assert_eq!(host.run(60), ["0 create", "0 GpuRestored", "0 frame"]);
+    }
+
+    /// wgpu có thể panic lúc thả bộ vẽ của một GPU đã mất (issue #311): cửa sổ và ứng dụng sống tiếp, được báo một lần, và không
+    /// device nào được tạo nữa vì device cũ có thể còn sống.
+    #[test]
+    fn a_panic_while_dropping_the_old_renderer_gives_up_for_good() {
+        let mut host = Host::new(Next::Real);
+        host.slot.renderer_mut().expect("có GPU").drop_panics = true;
+        host.lose();
+        assert_eq!(
+            host.run(60),
+            ["0 Frame", "0 drop 1", "0 Unavailable(device)"]
+        );
+        assert!(matches!(
+            host.slot.resources().create_texture(&pixel()),
+            Err(Error::DeviceLost(_))
+        ));
+        host.slot.nudge(host.clock.now());
+        assert_eq!(host.run(60), [""; 0], "focus không thử lại");
+        host.slot.suspend(host.clock.now());
+        host.slot.resume(host.clock.now());
+        assert_eq!(host.run(60), [""; 0], "chạy lại cũng không");
     }
 
     #[test]

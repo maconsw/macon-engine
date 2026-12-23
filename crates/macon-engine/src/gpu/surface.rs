@@ -16,6 +16,7 @@ use super::frame::{
     DrawReport, frame_after_draw, presented_attempt_outcome, surface_attempt_outcome,
     surface_failure_outcome,
 };
+use super::lock::lock_gpu;
 use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
@@ -128,7 +129,15 @@ impl Renderer {
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
+        // Một `OffscreenRenderer` ở luồng khác có thể đang tạo hay huỷ device (`gpu/lock.rs`).
+        let _creating = lock_gpu();
         pollster::block_on(Self::open(window, size, msaa, accept_software))
+    }
+
+    /// Thả bộ vẽ, giữ khoá GPU suốt lúc huỷ device.
+    pub(crate) fn close(self) {
+        let _gpu = lock_gpu();
+        drop(self);
     }
 
     /// Tạo bộ vẽ mà không chặn luồng (ADR 0018 QĐ-3); tham số và lỗi như [`new`](Self::new).
@@ -1221,6 +1230,43 @@ mod tests {
             let recovery = recovery_after(&other, last);
             assert_eq!(rebuild_reason(recovery, None), None, "{other:?}");
         }
+    }
+
+    /// Tạo bộ vẽ cửa sổ (lúc mở, lúc phục hồi) phải giữ khoá GPU: `OffscreenRenderer` ở luồng khác có thể đang tạo device. Cửa sổ
+    /// giả từ chối trao tay cầm, nên không cần màn hình hay adapter.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_window_renderer_is_created_under_the_gpu_lock() {
+        use wgpu::rwh;
+        thread_local! {
+            static HELD: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let note = || HELD.with(|h| h.borrow_mut().push(crate::gpu::lock::holds_gpu_lock()));
+        #[derive(Clone)]
+        struct NoWindow(fn());
+        impl rwh::HasWindowHandle for NoWindow {
+            fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+                (self.0)();
+                Err(rwh::HandleError::Unavailable)
+            }
+        }
+        impl rwh::HasDisplayHandle for NoWindow {
+            fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+                (self.0)();
+                Err(rwh::HandleError::Unavailable)
+            }
+        }
+        let created = Renderer::new(NoWindow(note), (8, 8), Msaa::Off, true);
+        assert!(matches!(
+            created.map(drop).map_err(|e| e.error),
+            Err(Error::Surface(_))
+        ));
+        let held = HELD.with(std::cell::RefCell::take);
+        assert!(
+            !held.is_empty() && held.iter().all(|held| *held),
+            "{held:?}"
+        );
+        assert!(!crate::gpu::lock::holds_gpu_lock(), "khoá được trả");
     }
 
     #[test]

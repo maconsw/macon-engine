@@ -42,6 +42,8 @@ enum Phase {
     Stopped,
     /// Đã thôi, nhưng người dùng vừa quay lại cửa sổ: thử đúng một lần, từ lúc `at`.
     Nudged { at: Instant },
+    /// Thôi hẳn, kể cả khi người dùng quay lại (`abandon`).
+    Abandoned,
 }
 
 /// Trạng thái phục hồi của một cửa sổ.
@@ -83,7 +85,7 @@ impl GpuRecovery {
             return None;
         }
         match self.phase {
-            Phase::Ready | Phase::Stopped => None,
+            Phase::Ready | Phase::Stopped | Phase::Abandoned => None,
             Phase::Recovering { lost_at, failed } => Some(lost_at + ATTEMPT_DELAYS[failed]),
             Phase::Nudged { at } => Some(at),
         }
@@ -130,6 +132,11 @@ impl GpuRecovery {
         }
     }
 
+    /// Bộ vẽ cũ không thả được trọn vẹn: device của nó có thể còn sống, nên không bao giờ tạo device nữa.
+    pub(crate) fn abandon(&mut self) {
+        self.phase = Phase::Abandoned;
+    }
+
     /// Ứng dụng vừa chạy lại sau lúc bị treo.
     fn just_returned(&self, now: Instant) -> bool {
         self.returned
@@ -162,7 +169,7 @@ impl GpuRecovery {
         };
         self.returned = Some(now);
         match &mut self.phase {
-            Phase::Ready => {}
+            Phase::Ready | Phase::Abandoned => {}
             Phase::Recovering { lost_at, .. } => {
                 *lost_at += now.saturating_duration_since(since);
             }
