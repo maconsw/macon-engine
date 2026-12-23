@@ -64,6 +64,23 @@ nguyên A, B, A', 12 vòng, lịch, 31 tiến trình mỗi lần chạy, cách g
 - Báo số của lượt này dù đạt, chưa đạt hay không kết luận được. Không đo thêm lượt để chọn; chỉ chạy lại nếu lượt hỏng vì công cụ
   hay cổng bị dừng, và ghi rõ.
 
+### 1.6 Clip P2, thiết kế mới (đăng ký 2026-12-24, trước khi có số của lượt này)
+
+**Thiết kế này được chọn SAU khi đã thấy số của hai lượt không kết luận được (phần 3 và 4)**, nên nó không độc lập với các số đó.
+Biết trước: mức loại 3 % bỏ phần lớn vòng của cảnh lưới chữ, và trung vị cũ của cảnh này không cho thấy A chậm hơn. Để bù lại, số
+cũ **không được gộp** vào lượt mới, và lượt mới là lượt cuối của P2 trước Beta. Quyết định do bản soát đưa ra (chủ dự án giao).
+
+- Giữ: A = `11fb27fa`, B = `5be570a8`, A' = A, lịch ABBA kèm A', hai cảnh, 31 tiến trình mỗi lần chạy, trung bình cắt 20 %, ngưỡng
+  +2 %, điều kiện chung ở 1.2. Lệnh: `python3 kit/run.py clip-p2-36` trên cây do `prepare.py clip` dựng.
+- **Đổi:** 36 vòng. Chỉ loại vòng có `tải_ngoài` ≥ 1 lõi; bỏ mức loại 3 % giữa hai lần cùng loại. Cần ≥ 30 vòng còn lại.
+- **Đổi:** số của vòng là chênh % giữa trung bình hai lần A và trung bình hai lần B. Lấy trung vị các chênh và khoảng tin cậy 95 %
+  theo thứ hạng (`median_ci`, như Texture P1). Mỗi cảnh: **ĐẠT** khi cận trên ≤ +2 %; **TRƯỢT** khi cận dưới > +2 %; còn lại
+  **KHÔNG KẾT LUẬN ĐƯỢC**. Khoảng tin cậy của A/A' phải nằm trọn trong ±2 %, nếu không thì cảnh đó không kết luận được.
+- P2 đạt khi cả hai cảnh đạt, trượt khi có một cảnh trượt, còn lại không kết luận được. Công cụ in "CHƯA ĐẠT" cho trượt.
+- **Đúng một lượt**, báo số dù kết quả thế nào. Chỉ chạy lại nếu lượt hỏng vì công cụ hay cổng bị dừng trước khi có kết luận, và ghi
+  rõ. Lượt chạy thử (`--smoke`) không in số đo.
+- Hệ quả định trước: trượt thì chặn Beta. Không kết luận được thì dừng đo, ghi là giới hạn đã biết và không chặn Beta.
+
 ## 2. Kết quả Texture API (2026-12-23, #288)
 
 Lượt `beta-measure-texture` trên home1, một lượt duy nhất, `REMOTE_EXIT=0`, công cụ ở `0e7aea0c`. Lệnh: `python3 kit/run.py texture`.
