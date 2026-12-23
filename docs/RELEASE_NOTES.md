@@ -4,7 +4,7 @@
 
 ## Giới hạn đã biết của `0.1.0-beta.1` (bản nháp, chưa phát hành)
 
-Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec85e11` (2026-12-23) cùng các issue còn mở lúc đó; phải rà lại trên đúng commit sẽ tag. Vài mục dưới đây vẫn đang là điều kiện của Desktop Beta (`docs/RELEASE_ALPHA_BETA.md` mục 0): liệt kê ở đây không có nghĩa là đã được chấp nhận.
+Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62036d4` (2026-12-23) cùng các issue còn mở lúc đó; phải rà lại trên đúng commit sẽ tag. Vài mục dưới đây vẫn đang là điều kiện của Desktop Beta (`docs/RELEASE_ALPHA_BETA.md` mục 0): liệt kê ở đây không có nghĩa là đã được chấp nhận.
 
 **Phần cứng và nền tảng**
 - **GPU AMD và Intel trên Windows: chưa kiểm** (không có phần cứng). Trên Windows mới kiểm với NVIDIA và adapter phần mềm. Một lượt chạy ngắn trên Linux với iGPU Intel và GPU NVIDIA qua các test, không kiểm cửa sổ. Desktop Beta không đòi kiểm hai hãng này (issue #292).
@@ -13,12 +13,15 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec
 - Windows: chưa hỗ trợ màn cảm ứng và bút. Ứng dụng không nhận sự kiện nào từ chúng, và Windows cũng không đổi chúng thành chuột: chạm vào nút không có tác dụng, vuốt không cuộn. Chuột và touchpad hoạt động bình thường. (Suy từ mã, chưa thử trên máy có màn cảm ứng.) (issue #242)
 - Windows: kéo giãn cửa sổ thì hình mờ và giật lúc đang kéo, rõ lại khi dừng (issue #154).
 - Windows: hẹn giờ của ứng dụng không chạy khi menu hệ thống do ứng dụng mở đang hiện (issue #297).
+- Mỗi ứng dụng một cửa sổ: `platform::run` mở một cửa sổ và `Context` không có lệnh mở thêm. Ứng dụng không nhận được tệp kéo thả vào cửa sổ.
+- `WGPU_BACKEND` nay có tác dụng và engine không tự lùi: biến đặt sai, hoặc đặt backend mà máy không có, thì không tạo được bộ vẽ (`docs/SDK.md` mục 8).
 
 **Ổn định**
 - **Không tự phục hồi khi mất device GPU** (driver reset, ...): engine báo `Error::DeviceLost`, không tạo lại device; ứng dụng phải khởi động lại (cửa sổ) hoặc tạo `OffscreenRenderer` mới (issue #291). Chưa có cách công khai để giả lập mất device trong test headless (issue #299).
 - **RSS tăng khoảng 16 byte mỗi khung trên Windows với Vulkan** (backend mặc định trên máy đo): soak offscreen 8 giờ (RTX 5060) tăng 86 MiB, quá ngưỡng 32 MiB. Byte GPU engine giữ và cache glyph đứng yên; không tái hiện được trên Linux (bộ vẽ phần mềm). Chương trình chỉ dùng wgpu, không có engine, cũng tăng khoảng 18 byte mỗi lần submit trên Vulkan và không tăng trên DX12, nên nguồn nhiều khả năng nằm dưới engine; chưa biết là wgpu, Vulkan loader hay driver. Mới đo trên một GPU và một driver. Đặt `WGPU_BACKEND=dx12` có thể tránh được, nhưng đường cửa sổ, ảnh golden và tốc độ khung trên DX12 với GPU thật chưa kiểm (issue #283, `changes/SOAK-RSS.md`).
 - Chưa chứng minh chạy cửa sổ dài giờ trên phần cứng thật: chưa lượt nào hoàn tất với cửa sổ luôn hiện (issue #284).
 - Tạo nhiều GPU device đồng thời từng treo hoặc crash, nguyên nhân gốc chưa xác định. Khoá toàn tiến trình chỉ bảo vệ `OffscreenRenderer`, không bảo vệ đường cửa sổ (`docs/research/gpu-concurrency.md`).
+- Bề mặt cửa sổ kiểu `PostMultiplied` ở chế độ `Continuous`: sau vài khung bị từ chối vì ngân sách, cửa sổ có thể ngừng tự vẽ cho tới khi có lời xin vẽ khác (issue #281; suy từ mã, chưa chạy).
 
 **Vẽ 2D**
 - Ảnh (`Primitive::Image`) đã vẽ được, nhưng: chưa xem trên cửa sổ thật; damage (`FrameStats`) chưa tính việc nội dung texture đổi khi danh sách giữ nguyên; chi phí mỗi khung cho cảnh không có ảnh chưa đo theo ngân sách (issue #286).
@@ -31,6 +34,10 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec
 - Viewport nằm ngoài clip hoặc ngoài đích vẫn chiếm texture và ngân sách, nên có thể làm viewport nhìn thấy bị bỏ hoặc `render` trả `Error::Budget` (issue #239; suy từ mã, chưa chạy trên GPU).
 - Path tô (issue #162): lưới tô hiếm khi vẫn phủ hai lần một mẫu, làm hình bán trong suốt đậm hơn một chút ở pixel đó, khi thư viện tessellate tự sinh lưới chồng (1 trên 20.000 lưới của khảo sát) hoặc path quá phức tạp để tô lại biên (`docs/SDK.md`, mục 4, "Path", "Cạnh").
 - Path lớn: ngân sách công từ chối, ví dụ, fill biểu đồ 10.000 điểm và fill 1.000 cubic Bézier; khung lớn đã trúng cache vẫn tốn khoảng 85-91 ms encode và 47-49 ms upload trên máy đo (issue #175).
+- Mỗi khung vẫn vẽ lại toàn bộ cửa sổ; số liệu damage trong `FrameStats` chỉ để báo.
+- Cạnh path có răng cưa ở mặc định `Msaa::Off`; muốn mịn thì bật `Msaa::Auto` hoặc `Msaa::X4`. Path tô gradient chưa kiểm ở 4 mẫu.
+- Nét path nối hoặc đầu kiểu `Round` không trùng hình học lý tưởng: nét rộng 48 px phủ thừa tới 4,46 px trên các ca đo; nét mảnh 1-4 px chưa đo (`docs/SDK.md` mục 9).
+- Giải mã ảnh chỉ có PNG. Texture chỉ vẽ được bằng chính bộ vẽ đã tạo ra nó.
 
 **Hiệu năng**
 - Phần lớn ngân sách hiệu năng GPU (gradient, bóng, MSAA, ảnh, clip, giữ chữ, pool viewport, texture) mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo trên card rời và GPU tích hợp với màn hình thật (issue #290). Chế độ `Continuous` trên cửa sổ thật mới có số từ hai lượt khoảng 25 phút, khoảng 60 khung/giây; chưa đo trên màn hình tần số quét cao, chưa đo độ trễ từ nhập đến hiển thị.
@@ -41,6 +48,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec
 - Con trỏ chuột chỉ có `Default`, `Pointer`, `Text`, chưa có hình đổi cỡ cột/hàng (issue #295).
 - **Không có cây trợ năng**: trình đọc màn hình không dùng được ứng dụng Macon (issue #293).
 - Chỉ vẽ 2D, chưa xem được mô hình 3D (issue #298).
+- Font CJK đầy đủ, font CJK của hệ thống và Hangul chưa kiểm; font emoji hệ thống trên Linux và macOS chưa kiểm.
 
 **Đóng gói và chuỗi cung ứng**
 - Chỉ phát hành mã nguồn (tag + GitHub pre-release), không lên crates.io. Lấy mã từ git tag: gói `.crate` không có `tests/`, `LICENSE-*` và README, nên không chạy được test từ `.crate` (`docs/RELEASE_ALPHA_BETA.md` mục 1).
