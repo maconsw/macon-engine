@@ -315,7 +315,7 @@ struct Runner<A: App> {
     loop_state: LoopState,
     /// Kéo, phóng to và nút đang giữ của cửa sổ.
     frame: FrameState,
-    /// Ngón đang đóng vai con trỏ (chỉ di động, xem `TOUCH_IS_POINTER`).
+    /// Ngón đang đóng vai con trỏ (di động và web, xem `TOUCH_IS_POINTER`).
     touch: TouchPointer,
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).

@@ -24,19 +24,21 @@ const ERROR: &str = "data-macon-error";
 /// CSS của canvas, `config.title` thành thuộc tính `alt`, `config.frame` không có tác dụng.
 ///
 /// Trang theo dõi thuộc tính `data-macon-state` của canvas: `starting`, rồi `ready` hoặc `failed` (kèm
-/// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt. Chữ trong `data-macon-error` chỉ để người đọc, mã của
+/// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt. Trình duyệt không trả lời yêu cầu GPU trong 30 giây
+/// thì là `failed`. Lỗi mà hàm trả ngay cũng ghi `failed`, trừ khi canvas đã mang trạng thái của lần chạy khác. Chữ trong `data-macon-error` chỉ để người đọc, mã của
 /// trang không nên phân tích nó. Trang phải bỏ qua giá trị `data-macon-state` lạ.
 ///
 /// Mất GPU: engine tự xin lại, cũng bất đồng bộ, và báo như trên native (`GpuRestored`, `GpuUnavailable`); thuộc tính
-/// `data-macon-state` giữ `ready`. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
+/// `data-macon-state` giữ `ready`, nhật ký phục hồi ra console. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
 /// tiếp.
 ///
-/// Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước khi vẽ chữ), IME, clipboard, chạm, gỡ khỏi trang. Lỗi
+/// Chạm: ngón đầu tiên đóng vai nút chính của chuột. Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước
+/// khi vẽ chữ), IME, clipboard, nhiều ngón, gỡ khỏi trang. Lỗi
 /// GPU của một khung được báo ở khung sau đó, không phải ở chính khung đó.
 ///
 /// # Errors
 /// `Error::Window` nếu trang không có canvas nào mang id đó; `Error::EventLoop` nếu trang đã có một vòng lặp. Lỗi khởi
-/// tạo GPU tới sau khi hàm đã trả về nên chỉ có ở trang và console.
+/// tạo GPU (kể cả không được trả lời) tới sau khi hàm đã trả về nên chỉ có ở trang và console.
 pub fn run_on_canvas(
     canvas_id: &str,
     config: WindowConfig,

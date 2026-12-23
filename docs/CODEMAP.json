@@ -8948,7 +8948,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 250,
+          "line": 252,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9078,7 +9078,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.",
+          "doc": "Cảm ứng thành sự kiện con trỏ (Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.",
           "doc_items": [],
           "path": "src/platform/touch.rs"
         },
@@ -9232,11 +9232,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 270,
+          "line": 272,
           "methods": [
             {
               "class": "production",
-              "line": 271,
+              "line": 273,
               "name": "wake",
               "vis": ""
             }
@@ -9248,11 +9248,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 280,
+          "line": 282,
           "methods": [
             {
               "class": "production",
-              "line": 281,
+              "line": 283,
               "name": "wake",
               "vis": ""
             }
@@ -9264,41 +9264,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 865,
+          "line": 888,
           "methods": [
             {
               "class": "production",
-              "line": 868,
+              "line": 891,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 872,
+              "line": 895,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 876,
+              "line": 899,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 880,
+              "line": 903,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 892,
+              "line": 915,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 896,
+              "line": 919,
               "name": "request_frame",
               "vis": ""
             }
@@ -9310,41 +9310,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 911,
+          "line": 934,
           "methods": [
             {
               "class": "production",
-              "line": 912,
+              "line": 935,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 930,
+              "line": 957,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 949,
+              "line": 976,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 962,
+              "line": 989,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 970,
+              "line": 997,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 997,
+              "line": 1027,
               "name": "window_event",
               "vis": ""
             }
@@ -9453,7 +9453,7 @@
             "tests": 4
           }
         ],
-        "unit": 162
+        "unit": 167
       },
       "used_by": [],
       "visibility": "pub"
@@ -13725,7 +13725,7 @@
       ]
     }
   ],
-  "src_tests": 1741,
+  "src_tests": 1746,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
