@@ -654,6 +654,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/gpu_slot.rs`: Chỗ giữ bộ vẽ của cửa sổ, và việc thay nó khi GPU mất: thả bộ vẽ cũ TRƯỚC, tạo bộ vẽ mới SAU (D3D12 chỉ cho một device mỗi card trong một tiến trình, và một cửa sổ chỉ nhận một swapchain).
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
+  - `src/platform/menu.rs`: Mở menu hệ thống NGOÀI handler sự kiện của winit (issue #297).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
   - `src/platform/opening.rs`: Việc bất đồng bộ do vòng lặp winit hỏi vòng (ADR 0018 QĐ-3): trên web, bộ vẽ được tạo mà không chặn luồng và không cần bộ chạy tác vụ riêng. Future gọi `Waker` khi có tiến triển; `Waker` gửi một sự kiện vào vòng lặp, và vòng lặp hỏi lại.
   - `src/platform/touch.rs`: Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.
@@ -661,21 +662,24 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L250](../crates/macon-engine/src/platform/mod.rs#L250)
-  - `pub use`: `App` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `Context` [L34](../crates/macon-engine/src/platform/mod.rs#L34), `PlatformEvent` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `RedrawMode` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowCommand` [L43](../crates/macon-engine/src/platform/mod.rs#L43), `WindowConfig` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowFrame` [L43](../crates/macon-engine/src/platform/mod.rs#L43), `run_on_canvas` [L26](../crates/macon-engine/src/platform/mod.rs#L26)
+  - fn: `run` [L252](../crates/macon-engine/src/platform/mod.rs#L252)
+  - `pub use`: `App` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `Context` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `PlatformEvent` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `RedrawMode` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `WindowCommand` [L45](../crates/macon-engine/src/platform/mod.rs#L45), `WindowConfig` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `WindowFrame` [L45](../crates/macon-engine/src/platform/mod.rs#L45), `run_on_canvas` [L28](../crates/macon-engine/src/platform/mod.rs#L28)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
   - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:33`): `broken`, `take_loss_report`, `handover`, `take_over`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:270`): `wake`
-  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:280`): `wake`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:868`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:914`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Clone for MenuQueue` (`src/platform/menu.rs:33`): `clone`
+  - `Default for MenuQueue` (`src/platform/menu.rs:41`): `default`
+  - `FrameWindow for MenuWindow` (`src/platform/menu.rs:129`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:285`): `wake`
+  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:295`): `wake`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:892`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:938`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 162
+- Test đơn vị trong module (`#[test]`): 167
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
