@@ -24,4 +24,4 @@ Mỗi ADR thêm một dòng ở mục "Lịch sử" (0015 sửa 18, 0019 sửa 1
 
 ## Mã hiện hành
 
-Trên nhánh này, `Error` (`crates/macon-engine/src/error.rs`) chưa có biến thể `DeviceLost`. Mã vẫn trả `Error::Device` khi mất device. ADR ghi hợp đồng đích. Việc đổi mã thuộc PR `Error::DeviceLost` (`changes/ADR-TEXTURE-DEVICE-LOST.md` mục 4).
+Trên `main` (từ PR #273), mã đã trả `Error::DeviceLost`; PR này chỉ đưa ADR về khớp mã.
