@@ -1,7 +1,7 @@
 # Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
 Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo. `v0.1.0-alpha.1` đã phát hành; với `0.1.0-beta.1` đã bump version, chưa tạo tag, chưa tạo release. Không có workflow phát hành.
-Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `cc482810` cộng commit bump version (2026-12-23). Chạy lại trên commit phát hành trước khi cắt thật.
+Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `213f16c0` cộng commit bump version (2026-12-23). Chạy lại trên commit phát hành trước khi cắt thật.
 
 ## 0. Hai mốc
 
@@ -18,7 +18,7 @@ Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `
 
 ### 0.1 Đối chiếu điều kiện Beta (2026-12-23)
 
-Mã: `main` = `cc482810` cộng commit bump version. Issue đọc cùng ngày. ĐẠT = có bằng chứng trong mã, CI hoặc lượt chạy; phần chưa ai làm hoặc chưa đo thì ghi CHƯA ĐẠT.
+Mã: `main` = `213f16c0` cộng commit bump version. Issue đọc cùng ngày. ĐẠT = có bằng chứng trong mã, CI hoặc lượt chạy; phần chưa ai làm hoặc chưa đo thì ghi CHƯA ĐẠT.
 
 | Điều kiện | Kết quả | Bằng chứng / còn thiếu |
 |---|---|---|
@@ -26,17 +26,17 @@ Mã: `main` = `cc482810` cộng commit bump version. Issue đọc cùng ngày. �
 | E5: ảnh | CHƯA ĐẠT | Vẽ được (#251, #269), golden `image_*` ở 100/125/150/200 % (`tests/image.rs`, đạt). Còn: chi phí khung không ảnh vượt ngưỡng 5 % (+6,0 % và +9,7 %, #318); chưa xem `image_window` trên cửa sổ thật (#286) |
 | E5: path, gradient, MSAA | ĐẠT | `Primitive::Path`, `RectPrimitive::with_paint`, `PathPrimitive::with_paint`, `Msaa::{Off, X4, Auto}`; golden `cpu/path_*`, `cpu/gradient_*`. Phép đo trên GPU thật thuộc mốc Production (#290) |
 | Texture API công khai (ADR 0013) | CHƯA ĐẠT | Có trên `Context` và `OffscreenRenderer`. Còn: ba trường `ResourceStats` của QĐ-11 (`textures`, `texture_bytes`, `pending_release_bytes`) chưa có trong mã (WP-T4 t4a, t4c); P1, P2, P6 chưa đo; `texture_window` chưa chạy trên cửa sổ thật (#288) |
-| Architecture Hardening | ĐẠT | `CYCLE_ALLOW = []`; `check_boundaries.py` đạt; CI của `cc482810` xanh cả 7 job |
+| Architecture Hardening | ĐẠT | `CYCLE_ALLOW = []`; `check_boundaries.py` đạt; CI của `213f16c0` xanh cả 7 job |
 | README và SDK usage | ĐẠT | `README.md` (Quick start), `docs/SDK.md`, rustdoc mức crate |
 | `cargo doc` không cảnh báo, engine | ĐẠT | Bước trong job `check`, ubuntu và windows |
-| `cargo doc` không cảnh báo, macon-ui | CHƯA ĐẠT | Chạy sạch trên Linux ở `9efc612`; bước CI đã commit ở nhánh `ci/cargo-doc`, chưa push, chưa merge |
+| `cargo doc` không cảnh báo, macon-ui | CHƯA ĐẠT | Bước CI ở PR macon-ui#102: đang mở, CI của PR xanh, chưa merge |
 | Kiểm tay trên Windows: DPI khác 100 %, thu nhỏ, mất surface thật | CHƯA ĐẠT | Chưa làm (#285; IME, clipboard, phím, tiêu đề ở #116); `docs/research/core-acceptance-status.md` |
 | Chạy cửa sổ dài giờ trên GPU thật | CHƯA ĐẠT | Chưa có lượt 8 giờ hợp lệ (#284) |
 | Bộ nhớ không tăng dần (soak 8 giờ, ngưỡng 32 MiB) | CHƯA ĐẠT | Tăng 86 MiB; nguồn ở phần Vulkan của NVIDIA, ngoài engine (#283). Cần sửa, đổi backend, hoặc chủ dự án chấp nhận bằng văn bản |
 | GPU AMD và Intel | MIỄN | Ngoại lệ 2026-12-22; đã ghi ở `docs/RELEASE_NOTES.md` (#292) |
 | Version, gói, `cargo deny` | ĐẠT một phần | Version đã bump, gói đo lại (mục 1), `cargo deny` đạt trên CI. Phải chạy lại trên commit phát hành; macon-ui chưa bump (#289) |
 
-Còn hai issue ghi mục tiêu Beta nhưng không nằm trong điều kiện ở trên: #297 (PR #327 đang mở) và #330 (menu hệ thống Windows). Chủ dự án chọn sửa trước Beta hoặc giữ trong giới hạn đã biết.
+Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space) và #333 (mô hình test kế hoạch lớp chưa phủ clip bo góc; sửa ở PR #335, chưa vào `main`). #297 đã sửa bằng PR #327 (đã merge); issue còn mở vì chưa kiểm trên cửa sổ thật. Với #330, chủ dự án chọn sửa trước Beta hoặc giữ trong giới hạn đã biết.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
@@ -44,9 +44,9 @@ Lệnh: `cargo package -p macon-engine --locked --allow-dirty` (có bước Veri
 
 | Kiểm | Kết quả |
 |---|---|
-| Đóng gói | 236 tệp, 6,2 MiB (1,6 MiB nén); đóng gói từ cây git có thêm `.cargo_vcs_info.json` (237 tệp). Bước Verify biên dịch thành công |
+| Đóng gói | 237 tệp, 6,2 MiB (1,6 MiB nén); đóng gói từ cây git có thêm `.cargo_vcs_info.json` (238 tệp). Bước Verify biên dịch thành công |
 | `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
-| Nội dung | `src/` (201 tệp, gồm cả module test), `examples/` (32 tệp), `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, và `.cargo_vcs_info.json` khi đóng gói từ cây git |
+| Nội dung | `src/` (202 tệp, gồm cả module test), `examples/` (32 tệp), `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, và `.cargo_vcs_info.json` khi đóng gói từ cây git |
 | `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
 | README | **không có trong gói**: `README.md` ở gốc repo, ngoài thư mục crate; `Cargo.toml` không khai báo `readme` |
 | Metadata | cảnh báo `manifest has no documentation, homepage or repository` |
@@ -65,7 +65,7 @@ Với macon-ui (chưa làm): `version` của workspace, `rev` của `macon-engin
 
 ## 3. cargo-deny và hạn RUSTSEC-2026-0192
 
-- CI của `main` tại `cc482810` (2026-12-23): job `cargo-deny` đạt. Chưa chạy sau khi bump version (máy kiểm không có `cargo-deny`); CI dùng bản 0.22.x, `unmaintained = "all"` đặt rõ trong `deny.toml`.
+- CI của `main` tại `213f16c0` (2026-12-23): job `cargo-deny` đạt. Chưa chạy sau khi bump version (máy kiểm không có `cargo-deny`); CI dùng bản 0.22.x, `unmaintained = "all"` đặt rõ trong `deny.toml`.
 - Chỉ một advisory được bỏ qua: **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; chưa có CVE, không có bản vá). Đường duy nhất: `macon-engine` → `cosmic-text 0.19.0` → `fontdb 0.23.0` → `ttf-parser 0.25.1`. `cargo tree -i ttf-parser --locked` xác nhận đường này (2026-12-23). Lần kiểm bản mới gần nhất (`cargo update --dry-run`, 2026-12-11) không đưa ra bản `cosmic-text`/`fontdb` nào bỏ `ttf-parser`; chưa kiểm lại.
 - **Hạn xem lại: trước 2027-03-10** (PM chốt). Việc cần làm khi tới hạn: kiểm `fontdb`/`cosmic-text` đã chuyển sang `skrifa` chưa; nếu rồi thì nâng và gỡ mục `ignore` ở **cả hai** repo (`macon-engine/deny.toml`, `macon-ui/deny.toml`); nếu chưa thì xem lại lý do và dời hạn bằng quyết định ghi lại.
 - Chạy lại `cargo deny --all-features check` ở cả hai repo trước khi tag.
