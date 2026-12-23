@@ -148,7 +148,8 @@ Phép nhận chỗ dùng `instance_fits` (`gpu/draw.rs`) với 64 byte, như hì
 - Sampler ở nhóm 1: hai sampler dùng chung của bộ vẽ (ADR 0013 QĐ-4). Cần layout riêng, không dùng `texture_sampler_layout`
   (`gpu/pipeline.rs`).
 - Pipeline theo số mẫu qua `PerSamples` (`gpu/pipeline.rs`), tạo lười ở pass đầu tiên có ảnh, như bóng.
-- Lượt mới `BatchKind::Image` (`gpu/batch.rs`) mang tay cầm và chế độ lấy mẫu. **B1:** ảnh chỉ gộp với lượt ngay trước khi
+- Lượt mới `BatchKind::Image` (`gpu/batch.rs`) mang vị trí của tay cầm và chế độ lấy mẫu trong bảng phụ của `BatchPlan`
+  (issue #318). **B1:** ảnh chỉ gộp với lượt ngay trước khi
   cùng texture, cùng lấy mẫu, cùng scissor; thứ tự vẽ giữ nguyên. Engine không sắp lại ảnh theo texture.
 - **M1:** `Msaa::X4` cho ảnh bằng `Off` từng byte; `Msaa::Auto` không lên 4 mẫu vì ảnh (`gpu/samples.rs`).
 - **M2:** danh sách không ảnh không tạo pipeline, sampler hay buffer nào thêm. Layout của texture tạo cùng kho.
@@ -434,6 +435,19 @@ công khai: Q2 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
   khung của E-D3a từ chối C khi có viewport (`UnusedTransient`). Damage của ảnh trong viewport do I20 và mô hình kiểm.
 - **Test chặn:** `partial_and_copy_paths_stay_off_until_they_are_proven` đỏ khi mặc định của `PathCaps` bật P hay C, và chú thích
   của nó liệt kê những gì E-D3b phải có trước.
+
+**P3 sau khi sửa (issue #318): ĐẠT**, đo ngày 2026-12-24, một lượt, cùng kit và cùng ngưỡng với lần trượt ghi ngay dưới.
+a = `596ff9e`, b = `0fc980f5`; 24 vòng ABBA, cổng độc quyền trên home1, không vòng nào bị tiến trình ngoài làm nhiễu.
+
+| Cảnh | a: p50 / p95 (µs) | b: p50 / p95 (µs) | b/a p50 | b/a p95 |
+|---|---|---|---|---|
+| `rects` | 892,8 / 930,1 | 901,8 / 942,1 | 1,010 | **1,013** |
+| `clipped` | 1.277,4 / 1.364,0 | 1.345,5 / 1.423,6 | 1,053 | **1,044** |
+
+Hai thay đổi: nguồn ảnh của lượt vẽ nằm ở bảng phụ của `BatchPlan` (`734918c1`); `axis_px` và `PixelRect::from_clip` có đường
+nhanh cho toạ độ thường, test so nó với phần chậm (`0fc980f5`). Lần đo gộp cả hai, không tách phần của từng cái. `clipped` chỉ
+còn cách ngưỡng 0,6 điểm phần trăm, và p50 của nó (không phải số quyết định) vẫn tăng 5,3%. Số thô:
+`changes/WP-IMG-perf/318-fix-raw.txt`.
 
 **P3 (phần đo của i4): KHÔNG ĐẠT**, đo ngày 2026-12-23. Khung không có ảnh, a = `596ff9e` (chưa có ảnh), b = `1badfca7`
 (`main`), `rect_frame_baseline_timing` bản release, A B B A × 24 vòng (mỗi bên 48 lượt, mỗi lượt 200 mẫu một cảnh), home1,
