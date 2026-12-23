@@ -6829,6 +6829,20 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Đọc mô hình `.glb` (ADR 0020) thành các lưới [`MeshData`] kèm ma trận và màu của từng vật.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d/gltf_load.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test bộ đọc `.glb`. Mọi tệp mẫu được dựng tại chỗ từ chuỗi JSON và byte, không lấy mô hình của ai.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d/gltf_load/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, camera xoay quanh vật, tia chọn vật.",
           "doc_items": [],
           "path": "src/graphics/scene3d/tests.rs"
@@ -7420,7 +7434,7 @@
             "tests": 4
           }
         ],
-        "unit": 314
+        "unit": 330
       },
       "used_by": [
         "damage",
@@ -13585,7 +13599,7 @@
       ]
     }
   ],
-  "src_tests": 1677,
+  "src_tests": 1693,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
