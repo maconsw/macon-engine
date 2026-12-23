@@ -1,7 +1,7 @@
 //! Cảnh động đơn giản chạy được cả trong trình duyệt (WebGPU, `wasm32`) lẫn trong cửa sổ native.
 //!
 //! Native: `cargo run -p macon-engine --example web_canvas`. Web: các lệnh dựng trang ở `changes/WP-WEB.md` mục 4; trang là
-//! `index.html` cạnh tệp này. Nhấn chuột (hay chạm) vào canvas để đổi màu nền.
+//! `index.html` cạnh tệp này. Nhấn chuột vào canvas để đổi màu nền.
 
 use std::time::Duration;
 

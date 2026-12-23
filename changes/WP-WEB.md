@@ -1,7 +1,7 @@
 # WP-WEB: engine chạy trên trình duyệt (WebGPU)
 
 ADR 0018 (E-W1, E-W1b, E-W2). Mục tiêu nhìn thấy được: một trang mở trong Chrome vẽ được cảnh đơn giản bằng engine qua
-WebGPU. Nhánh `feat/wp-web-runtime`; chủ dự án cho viết trước, merge sau. Hành vi native không đổi.
+WebGPU. Nhánh `feat/wp-web-runtime`. Hành vi native không đổi.
 
 Trạng thái: **bước w1 đã viết, chưa mở trong trình duyệt nào** (thiếu công cụ ở mục 4).
 
@@ -17,15 +17,24 @@ Trạng thái: **bước w1 đã viết, chưa mở trong trình duyệt nào** 
 
 IME (QĐ-11) là E-W3, ngoài WP này.
 
-## 2. API cần chủ dự án duyệt
+## 2. API và việc duyệt
 
 | # | Mục | Trạng thái |
 |---|---|---|
-| A-1 | `macon_engine::platform::run_on_canvas(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error>`, chỉ có trên `wasm32` | **Experimental, đã có trên nhánh** |
-| A-1b | Thuộc tính trên canvas mà trang đọc: `data-macon-state` (`starting`, `ready`, `failed`), `data-macon-error` | **Experimental, đã có trên nhánh** |
+| A-1 | `macon_engine::platform::run_on_canvas(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error>`, chỉ có trên `wasm32` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
+| A-1b | Thuộc tính trên canvas mà trang đọc: `data-macon-state` (`starting`, `ready`, `failed`), `data-macon-error` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
 | A-2 | `mount(..) -> AppHandle`, `AppHandle::unmount()` (QĐ-12). ADR ghi tham số `HtmlCanvasElement`; dạng đó làm lộ kiểu `web-sys` ở API công khai. Đề xuất nhận id như A-1 | Chưa viết |
 | A-3 | `read_pixels_async`, sự kiện nạp font, clipboard bất đồng bộ (sửa ADR 0016 QĐ-9) | Chưa viết |
 | A-4 | Đổi workflow: job dựng trang và smoke test; phụ thuộc trực tiếp `web-sys`/`wasm-bindgen` nếu không muốn dùng bản mà `wgpu` re-export (mục 3.5) | Chưa làm |
+
+A-2, A-3, A-4 vẫn chờ duyệt.
+
+Giới hạn của phần đã duyệt:
+
+- `run_on_canvas` không phải hợp đồng lâu dài: khi có `mount`/`unmount` (A-2) nó có thể bị bỏ hoặc thay mà không qua giai đoạn
+  ngừng dùng.
+- Chữ trong `data-macon-error` chỉ để người đọc. Trang phải bỏ qua giá trị `data-macon-state` lạ. Không thêm thuộc tính thứ ba
+  khi chưa hỏi.
 
 `platform::run` trên web vẫn trả `Error::EventLoop` (QĐ-12): hàm đó hứa chặn tới khi cửa sổ đóng, trình duyệt không cho.
 

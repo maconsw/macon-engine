@@ -17,14 +17,15 @@ const STATE: &str = "data-macon-state";
 const ERROR: &str = "data-macon-error";
 
 /// Chạy `app` trên `<canvas id="canvas_id">` của trang, vẽ bằng WebGPU. Chỉ có trên `wasm32`.
-/// **Experimental**: có thể đổi ở bản sau.
+/// **Experimental**: có thể đổi ở bản sau. Chưa mở trong trình duyệt nào.
 ///
 /// Hàm trả về ngay; vòng lặp chạy tiếp theo sự kiện của trình duyệt tới khi `App` gọi `exit`. GPU được xin bất đồng bộ:
 /// `App` nhận sự kiện đầu tiên (`Resized`) khi GPU đã sẵn sàng, sự kiện của trang trước lúc đó bị bỏ. `config.size` đặt cỡ
 /// CSS của canvas, `config.title` thành thuộc tính `alt`, `config.frame` không có tác dụng.
 ///
 /// Trang theo dõi thuộc tính `data-macon-state` của canvas: `starting`, rồi `ready` hoặc `failed` (kèm
-/// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt.
+/// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt. Chữ trong `data-macon-error` chỉ để người đọc, mã của
+/// trang không nên phân tích nó. Trang phải bỏ qua giá trị `data-macon-state` lạ.
 ///
 /// Mất GPU: engine tự xin lại, cũng bất đồng bộ, và báo như trên native (`GpuRestored`, `GpuUnavailable`); thuộc tính
 /// `data-macon-state` giữ `ready`. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
