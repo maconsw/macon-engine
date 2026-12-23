@@ -282,6 +282,14 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   vòng đầu: không có số nào. Không tự chạy lại vì phép đo giữ khoá độc quyền của home1. Ô c1 để trống tới khi có P2.
   **Sửa đăng ký trước khi đo** (theo soát #306, 2026-12-23): A = commit merge của #306, B = cha thứ nhất của nó; cảnh, số vòng và ngưỡng giữ
   nguyên; đo P7 cùng lượt. Hạn: trước khi merge c2. Vượt ngưỡng thì c2 không merge.
+  **Sửa đăng ký lần hai, trước khi đo** (theo soát #313, 2026-12-23; chưa có số nào). Thay A và B ở trên, vì #313 chứa trọn c1:
+  **A = `27f45e8f`** (đầu nhánh c2), **B = `e62036d4`** (`main` đã gộp vào A). Đạt thì tính cho cả c1 và c2.
+  Một lượt duy nhất, 12 vòng, bằng `changes/WP-CLIP-perf/prepare.sh` (lịch, bench và vòng sạch của `changes/WP-MSAA-perf`).
+  P2: ngưỡng và cảnh như trên. P7 cùng vòng, cùng thứ tự: phép dò `changes/WP-CLIP-perf/probe.py` (chỉ chèn vào cây đo), bản
+  release của test thư viện, 10.000 segment một hình ở gốc, mọi nhánh được dùng lại; số của một lần chạy là trung vị 301 khung
+  của `begin` + `enter` + `finish`. P7 đạt khi trung vị A/B ≤ +5 %, cùng điều kiện phân giải như P2 (≥ 8 vòng sạch ở A/B và
+  A/A', IQR của A/A' trong ±2 %). Đủ phân giải mà vượt ngưỡng là **trượt**: c2 không merge, đo thêm c1 riêng. Không đủ phân
+  giải là **không kết luận**: được merge, #307 để mở, c4 đo lại.
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
   API ở 3.1. Điều kiện xem golden c0: Opus xem theo ủy quyền ngày 2026-12-23 và chấp nhận.
   Sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
@@ -292,7 +300,8 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   (3.3); T09 và T12 trên adapter lọt scissor (7.4). `Stage::Clip` thêm vào test tiêm lỗi GPU.
   A/B `rt1_ab` với `main` ở `e62036d4` trên home1 (2026-12-23): 164/164 tệp (ảnh và bộ đếm) giống từng byte. Ảnh cũng bằng gốc c0;
   tệp `.stats` khác gốc c0 vì WP-IMG i3 thêm trường vào `FrameStats`.
-  Ô này để trống tới khi merge. **Điều kiện merge** (Opus, 2026-12-23): #269 và #306 đã vào `main`, P2 và P7 đã đo, một lượt Opus soát riêng.
+  Ô này để trống tới khi merge. **Điều kiện merge** (Opus, 2026-12-23): #269 đã vào `main`, P2 và P7 đã đo, một lượt Opus soát riêng.
+  Điều kiện "#306 đã vào `main`" bỏ: #313 chứa trọn c1.
 - [ ] **c3 (M), ngẫu nhiên và đột biến.** T15 và bộ đột biến `changes/WP-CLIP-mutations/run.py` theo mẫu của WP-SHADOW. Xong khi mọi
   đột biến ở 7.2 bị bắt.
 - [ ] **c4 (S), đo.** Ghi cảnh, số lượt và ngưỡng **trước** khi đo (P2 ghi trước lượt đo ở c1). Đo mục 8 trên home1, P2 đo lại
