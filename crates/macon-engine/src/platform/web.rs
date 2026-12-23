@@ -97,6 +97,11 @@ pub(super) fn failed(window: Option<&Window>, error: &Error) {
     set_state(window, "failed");
 }
 
+/// Cảnh báo ra console của trình duyệt (nhật ký phục hồi GPU).
+pub(super) fn warn(message: &str) {
+    web_sys::console::warn_1(&message.into());
+}
+
 /// `stderr` không đi đâu trên `wasm32-unknown-unknown`: lỗi phải ra console.
 fn log_error(error: &Error) {
     web_sys::console::error_1(&format!("macon-engine: {error}").into());
