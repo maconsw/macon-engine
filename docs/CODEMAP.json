@@ -1183,7 +1183,7 @@
           {
             "file": "tests/resource_snapshot.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/text_color.rs",
@@ -1358,7 +1358,7 @@
           {
             "file": "tests/resource_snapshot.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/text_color.rs",
@@ -1368,7 +1368,7 @@
           {
             "file": "tests/texture_context.rs",
             "match": "import",
-            "tests": 4
+            "tests": 5
           },
           {
             "file": "tests/viewport_text.rs",
@@ -1620,7 +1620,7 @@
           {
             "file": "tests/resource_snapshot.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/text_bidi.rs",
@@ -1670,7 +1670,7 @@
           {
             "file": "tests/texture_context.rs",
             "match": "import",
-            "tests": 4
+            "tests": 5
           },
           {
             "file": "tests/viewport_text.rs",
@@ -5910,222 +5910,228 @@
             {
               "class": "production",
               "line": 230,
+              "name": "live_bytes",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 235,
               "name": "max_dimension",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 235,
+              "line": 240,
               "name": "device_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 240,
+              "line": 245,
               "name": "lost_message",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 246,
+              "line": 251,
               "name": "simulate_device_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 252,
+              "line": 257,
               "name": "health",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 315,
+              "line": 320,
               "name": "create",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 345,
+              "line": 350,
               "name": "create_blocking",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 395,
+              "line": 400,
               "name": "note_submit",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 410,
+              "line": 415,
               "name": "submit_release",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 421,
+              "line": 426,
               "name": "poll_progress",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 432,
+              "line": 437,
               "name": "drain_progress",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 443,
+              "line": 448,
               "name": "reclaim",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 504,
+              "line": 509,
               "name": "update",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 566,
+              "line": 571,
               "name": "update_blocking",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 600,
+              "line": 605,
               "name": "destroy",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 624,
+              "line": 629,
               "name": "info",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 632,
+              "line": 637,
               "name": "status",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 641,
+              "line": 646,
               "name": "wait_submitted",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 648,
+              "line": 653,
               "name": "settle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 685,
+              "line": 690,
               "name": "drawable",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 694,
+              "line": 699,
               "name": "bind_layout",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 699,
+              "line": 704,
               "name": "bind",
               "vis": "pub(super)"
             },
             {
               "class": "test-only",
-              "line": 705,
+              "line": 710,
               "name": "withhold_results",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 711,
+              "line": 716,
               "name": "flush",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 725,
+              "line": 730,
               "name": "take_damage",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 730,
+              "line": 735,
               "name": "report_mark",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 735,
+              "line": 740,
               "name": "has_turn_work",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 740,
+              "line": 745,
               "name": "next_report",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 746,
+              "line": 751,
               "name": "gpu_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 757,
+              "line": 762,
               "name": "upload_pending",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 763,
+              "line": 768,
               "name": "idle_count",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 769,
+              "line": 774,
               "name": "gpu_texture",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 775,
+              "line": 780,
               "name": "revision",
               "vis": "pub(crate)"
             },
             {
-              "class": "test-only",
-              "line": 781,
+              "class": "production",
+              "line": 785,
               "name": "len",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 787,
+              "line": 791,
               "name": "ledger",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 793,
+              "line": 797,
               "name": "observe",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 809,
+              "line": 813,
               "name": "metadata_len",
               "vis": "pub(crate)"
             }
@@ -6137,17 +6143,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 834,
+          "line": 838,
           "methods": [
             {
               "class": "production",
-              "line": 836,
+              "line": 840,
               "name": "before_create",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 843,
+              "line": 847,
               "name": "since",
               "vis": "pub(crate)"
             }
@@ -6708,7 +6714,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 503
+        "unit": 505
       },
       "used_by": [
         "offscreen",
@@ -7530,9 +7536,14 @@
             "tests": 20
           },
           {
-            "file": "tests/texture_context.rs",
+            "file": "tests/resource_snapshot.rs",
             "match": "import",
             "tests": 4
+          },
+          {
+            "file": "tests/texture_context.rs",
+            "match": "import",
+            "tests": 5
           }
         ],
         "unit": 334
@@ -7985,7 +7996,7 @@
           {
             "file": "tests/texture_context.rs",
             "match": "import",
-            "tests": 4
+            "tests": 5
           }
         ],
         "unit": 96
@@ -8927,6 +8938,11 @@
             "tests": 4
           },
           {
+            "file": "tests/resource_snapshot.rs",
+            "match": "import",
+            "tests": 4
+          },
+          {
             "file": "tests/text_color.rs",
             "match": "import",
             "tests": 18
@@ -9568,7 +9584,7 @@
           {
             "file": "tests/texture_context.rs",
             "match": "import",
-            "tests": 4
+            "tests": 5
           }
         ],
         "unit": 168
@@ -9782,7 +9798,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 381,
+          "line": 393,
           "name": "Accounting",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -9790,7 +9806,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 400,
+          "line": 412,
           "name": "Demand",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -9806,7 +9822,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 313,
+          "line": 325,
           "name": "GpuHealth",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -9814,7 +9830,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 275,
+          "line": 287,
           "name": "Handover",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -9838,7 +9854,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 419,
+          "line": 431,
           "name": "Admission",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -9846,7 +9862,7 @@
         {
           "class": "test-only",
           "kind": "fn",
-          "line": 554,
+          "line": 566,
           "name": "admission_calls",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -9854,7 +9870,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 284,
+          "line": 296,
           "name": "surface_bytes_estimate",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -10350,11 +10366,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 208,
+          "line": 217,
           "methods": [
             {
               "class": "production",
-              "line": 211,
+              "line": 220,
               "name": "continuing",
               "vis": "pub(crate)"
             }
@@ -10366,41 +10382,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 319,
+          "line": 331,
           "methods": [
             {
               "class": "production",
-              "line": 327,
+              "line": 339,
               "name": "record_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 342,
+              "line": 354,
               "name": "on_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 353,
+              "line": 365,
               "name": "is_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 358,
+              "line": 370,
               "name": "lost_message",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 366,
+              "line": 378,
               "name": "record_uncaptured",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 373,
+              "line": 385,
               "name": "uncaptured_count",
               "vis": "pub(crate)"
             }
@@ -10412,11 +10428,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 407,
+          "line": 419,
           "methods": [
             {
               "class": "production",
-              "line": 409,
+              "line": 421,
               "name": "instance",
               "vis": "pub(crate)"
             }
@@ -10428,53 +10444,53 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 432,
+          "line": 444,
           "methods": [
             {
               "class": "production",
-              "line": 442,
+              "line": 454,
               "name": "admission",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 463,
+              "line": 475,
               "name": "checked_admission",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 484,
+              "line": 496,
               "name": "gpu_short",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 491,
+              "line": 503,
               "name": "fits",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 515,
+              "line": 527,
               "name": "headroom",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 523,
+              "line": 535,
               "name": "headroom_split",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 535,
+              "line": 547,
               "name": "gpu_over_budget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 540,
+              "line": 552,
               "name": "clear_reservations",
               "vis": "pub(crate)"
             }
@@ -10798,7 +10814,7 @@
           {
             "file": "tests/resource_snapshot.rs",
             "match": "name",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/api_hygiene.rs",
@@ -10853,7 +10869,7 @@
           {
             "file": "tests/texture_context.rs",
             "match": "import",
-            "tests": 4
+            "tests": 5
           }
         ],
         "unit": 59
@@ -13056,7 +13072,7 @@
           {
             "file": "tests/resource_snapshot.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/viewport_text.rs",
@@ -13843,7 +13859,7 @@
       ]
     }
   ],
-  "src_tests": 1759,
+  "src_tests": 1761,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
