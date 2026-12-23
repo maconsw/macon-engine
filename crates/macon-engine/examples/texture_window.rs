@@ -1,7 +1,7 @@
 //! Texture của ứng dụng ở cửa sổ thật: mỗi phím một thao tác, console in sự kiện và `gpu_bytes_held`.
 //!
 //! `cargo run -p macon-engine --example texture_window`. Cửa sổ thật không chạy được trên CI (chỉ biên dịch ở đó); người
-//! xem đối chiếu với bảng dưới. Texture chưa vẽ được lên display list, nên cửa sổ chỉ có màu nền.
+//! xem đối chiếu với bảng dưới. Ví dụ không vẽ texture nào, nên cửa sổ chỉ có màu nền.
 //!
 //! | Phím | Việc | Sự kiện sau phím đó | `gpu_bytes_held` |
 //! |---|---|---|---|
