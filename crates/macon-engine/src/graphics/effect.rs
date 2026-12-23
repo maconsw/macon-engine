@@ -142,6 +142,10 @@ impl BoxShadow {
 /// `Refraction` không tính vào trần này.
 pub(crate) const MAX_EFFECTS_PER_LAYER: usize = 4;
 
+/// Độ dài lớn nhất của một danh sách hợp lệ: đủ bộ lọc nội dung, một `Backdrop` và một `Refraction`. Danh sách dài hơn
+/// luôn trái một luật đếm của [`check_chain`].
+const MAX_CHAIN_LEN: usize = MAX_EFFECTS_PER_LAYER + 2;
+
 /// σ (dp) vào `[0, MAX_EFFECT_SIGMA_DP]`; NaN và số âm (kể cả −∞) thành 0.
 fn clamp_sigma(sigma: f32) -> f32 {
     // NaN và số âm không qua phép so sánh.
@@ -337,6 +341,20 @@ pub(crate) fn check_chain(kinds: &[EffectKind], has_shape: bool) -> Result<(), &
     }
 }
 
+/// Đọc danh sách hiệu ứng rồi kiểm bằng [`check_chain`]; `kind` là thẻ của một phần tử. Đọc tối đa
+/// `MAX_CHAIN_LEN + 1` phần tử: đủ để từ chối mọi danh sách quá dài, nên không cắt im lặng danh sách nào, và iterator
+/// vô hạn trả lỗi chứ không treo.
+pub(crate) fn collect_chain<T>(
+    items: impl IntoIterator<Item = T>,
+    kind: impl Fn(&T) -> EffectKind,
+    has_shape: bool,
+) -> Result<Vec<T>, &'static str> {
+    let items: Vec<T> = items.into_iter().take(MAX_CHAIN_LEN + 1).collect();
+    let kinds: Vec<EffectKind> = items.iter().map(kind).collect();
+    check_chain(&kinds, has_shape)?;
+    Ok(items)
+}
+
 const _: () = assert!(
     MAX_EFFECTS_PER_LAYER == 4,
     "thông điệp của check_chain ghi số 4"
@@ -488,6 +506,30 @@ mod tests {
         ] {
             let error = check_chain(kinds, has_shape).expect_err("phải lỗi");
             assert!(error.contains(reason), "{kinds:?}: {error}");
+        }
+    }
+
+    /// #325: danh sách hợp lệ dài nhất (bốn bộ lọc, `Backdrop`, `Refraction`) được giữ đủ, ở mọi vị trí của hai loại
+    /// không phải bộ lọc; thêm một phần tử bất kỳ là lỗi, không phải bị cắt im lặng. Iterator vô hạn trả lỗi.
+    #[test]
+    fn collect_chain_never_drops_entries_silently() {
+        use EffectKind::{Backdrop, Blur, ColorMatrix, DropShadow, Noise, Refraction};
+        let collect = |kinds: &[EffectKind]| collect_chain(kinds.iter().copied(), |k| *k, true);
+        for longest in [
+            [Blur, DropShadow, ColorMatrix, Noise, Backdrop, Refraction],
+            [Backdrop, Refraction, Blur, DropShadow, ColorMatrix, Noise],
+            [Blur, Backdrop, DropShadow, ColorMatrix, Refraction, Noise],
+        ] {
+            assert_eq!(collect(&longest), Ok(longest.to_vec()));
+            for extra in [Blur, DropShadow, ColorMatrix, Noise, Backdrop, Refraction] {
+                let mut kinds = longest.to_vec();
+                kinds.push(extra);
+                assert!(collect(&kinds).is_err(), "{kinds:?}");
+            }
+        }
+        for kind in [Blur, Backdrop, Refraction] {
+            let endless = collect_chain(std::iter::repeat(kind), |k| *k, true);
+            assert!(endless.is_err(), "{kind:?}");
         }
     }
 

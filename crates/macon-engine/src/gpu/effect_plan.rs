@@ -2,8 +2,8 @@
 //! `T` ([`effect_target`]), byte và số pass theo bảng P-B, thang hạ H-B ([`plan_effects`]).
 //!
 //! Không wgpu, không cấp phát target: phép kiểm ngân sách do người gọi đưa vào. Lề lấy từ `gpu/effect_bounds.rs`, σ px và
-//! bậc từ `gpu/blur_plan.rs`. Test so với mô hình độc lập `graphics/blur_ref.rs`. Chưa có bộ vẽ gọi: bl4 nối vào kế
-//! hoạch khung, bl5 vẽ.
+//! bậc từ `gpu/blur_plan.rs`. Test so với mô hình độc lập `graphics/blur_ref.rs`. Pass của kế hoạch này do
+//! `gpu/effect_passes.rs` dựng; chưa có bộ vẽ gọi (bl5).
 
 #![cfg_attr(not(test), allow(dead_code))]
 
