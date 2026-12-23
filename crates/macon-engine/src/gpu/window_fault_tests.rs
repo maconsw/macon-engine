@@ -398,6 +398,21 @@ fn the_window_loop_drives_gpu_recovery() {
     assert_eq!(window.matches("self.nudge_gpu();").count(), 3);
 }
 
+/// Điểm nối của issue #315, kiểm bằng quét nguồn: vòng lặp biết khung bị từ chối TRƯỚC khi áp lời xin mới, thức tới hạn ở cả
+/// hai cách ngủ (chuông: `LoopState::alarm_deadline`), và tới hạn thì xin khung.
+#[test]
+fn the_window_loop_schedules_a_refused_frame() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let told = dispatch.find("self.loop_state.frame_refused(renderer.refused(),");
+    let applied = dispatch.find("self.loop_state.apply(");
+    assert!(told.is_some() && told < applied, "{told:?}, {applied:?}");
+    let timers = body(&platform, "fnfire_due_timers(", "fnarm_alarm(");
+    assert!(timers.contains("self.loop_state.take_held_redraw(now)"));
+    let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
+    assert!(sleep.contains("self.loop_state.held_until()"));
+}
+
 /// Hai điểm nối còn lại của issue #226, kiểm bằng quét nguồn. `path_frame_due` đọc số lần submit của lần thử nên phải được
 /// hỏi TRƯỚC `end_attempt` (hàm này đưa bộ đếm về 0: hỏi sau thì path hoãn không bao giờ được vẽ nốt), và phải biết vòng lặp
 /// có đang dừng tự vẽ không.

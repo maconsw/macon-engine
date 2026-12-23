@@ -21,6 +21,27 @@ use crate::time::Instant;
 /// đổi.
 pub(crate) const HIDDEN_LONG: Duration = Duration::from_secs(30);
 
+/// Khoảng nghỉ sau một khung bị từ chối trước khi lấy ảnh của bề mặt. Khung đó không chờ vsync, nên lời xin khung không được
+/// phục vụ ngay (issue #315). Khoảng nửa khung ở 60 Hz; chưa đo.
+const REFUSED_PAUSE: Duration = Duration::from_millis(8);
+
+/// Vì sao một khung bị từ chối trước khi vẽ: đích của nó không vừa ngân sách GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Chỉ thiếu byte của texture đã huỷ mà GPU chưa xong: engine tự vẽ lại.
+    WaitsForGpu,
+    /// Vẫn không vừa kể cả khi các byte đó về hết: chờ ứng dụng.
+    ForGood,
+}
+
+/// Lời xin khung bị giữ sau một khung bị từ chối.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    until: Instant,
+    /// Tới hạn thì xin một khung.
+    wanted: bool,
+}
+
 /// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
 /// đếm khung mà không cần cửa sổ.
 #[derive(Debug, Default)]
@@ -42,6 +63,8 @@ pub(crate) struct LoopState {
     /// Đã xin winit một khung mà chưa lần thử khung nào phục vụ (issue #271). Cửa sổ ẩn lúc này thì lời xin thành
     /// `redraw_deferred`: winit có thể không giao nó, hoặc giao lúc khung không present được.
     redraw_in_flight: bool,
+    /// Khung cuối bị từ chối: giữ mọi lời xin khung tới hạn (xem `frame_refused`).
+    held: Option<Held>,
     /// Ứng dụng đã gọi `exit`; không bao giờ trở lại `false`.
     exited: bool,
 }
@@ -76,8 +99,13 @@ impl LoopState {
 
     /// Có xin winit một khung bây giờ không. Cửa sổ thu nhỏ hoặc bị che thì khung không present nên không gì chặn nhịp: app
     /// xin khung ở mỗi `RedrawRequested` sẽ quay bận CPU (issue #229). Khi đó mọi lời xin gộp thành MỘT lời, giữ tới lúc hiện
-    /// lại: lần gọi kế tiếp với cửa sổ vẽ được (sau `Resized`), hoặc `set_occluded(false)`.
+    /// lại: lần gọi kế tiếp với cửa sổ vẽ được (sau `Resized`), hoặc `set_occluded(false)`. Khung cuối bị từ chối thì lời xin
+    /// chờ tới hạn của `frame_refused`.
     pub(crate) fn admit_redraw(&mut self, wanted: bool, drawable: bool) -> bool {
+        if let Some(held) = &mut self.held {
+            held.wanted |= wanted;
+            return false;
+        }
         let wanted = wanted || self.redraw_deferred;
         // `drawable` chưa đủ: cửa sổ `Custom` thu nhỏ trên Windows vẫn có cỡ khác 0.
         let visible = drawable && !self.occluded && !self.minimized && !self.suspended;
@@ -93,6 +121,27 @@ impl LoopState {
         if outcome != FrameAttemptOutcome::SkippedHidden {
             self.redraw_in_flight = false;
         }
+    }
+
+    /// Lần thử khung vừa vẽ có bị từ chối không. Gọi TRƯỚC `apply` của cùng sự kiện. Bị từ chối thì mọi lời xin khung chờ
+    /// `REFUSED_PAUSE`; chỉ chờ GPU trả byte thì engine tự xin khung kế tiếp, kể cả ở `OnDemand` (issue #315).
+    pub(crate) fn frame_refused(&mut self, refusal: Option<Refusal>, now: Instant) {
+        self.held = refusal.map(|refusal| Held {
+            until: now + REFUSED_PAUSE,
+            wanted: refusal == Refusal::WaitsForGpu,
+        });
+    }
+
+    /// Lúc vòng lặp phải thức để gọi `take_held_redraw`.
+    pub(crate) fn held_until(&self) -> Option<Instant> {
+        self.held.map(|held| held.until)
+    }
+
+    /// Hết hạn giữ thì bỏ nó; `true` nếu phải xin một khung (qua `admit_redraw`: cửa sổ có thể đã ẩn).
+    pub(crate) fn take_held_redraw(&mut self, now: Instant) -> bool {
+        self.held
+            .take_if(|held| held.until <= now)
+            .is_some_and(|held| held.wanted)
     }
 
     /// Ứng dụng đã gọi `exit` ở một sự kiện trước: không phát thêm sự kiện nào cho nó.
@@ -186,8 +235,8 @@ impl LoopState {
         self.hidden_since?.checked_add(HIDDEN_LONG)
     }
 
-    /// Mốc chuông của luồng ngoài phải reo (Windows, lúc winit chạy vòng lặp riêng): sớm hơn giữa hẹn của app và
-    /// `hidden_wakeup`. `None` khi app đã `exit`: không còn ai lấy hẹn ra, nên mốc quá hạn sẽ làm chuông reo mãi.
+    /// Mốc chuông của luồng ngoài phải reo (Windows, lúc winit chạy vòng lặp riêng): sớm nhất giữa hẹn của app,
+    /// `held_until` và `hidden_wakeup`. `None` khi app đã `exit`: không còn ai lấy hẹn ra, nên mốc quá hạn sẽ làm chuông reo mãi.
     pub(crate) fn alarm_deadline(
         &self,
         timer: Option<Instant>,
@@ -196,7 +245,12 @@ impl LoopState {
         if self.exited {
             return None;
         }
-        timer.into_iter().chain(self.hidden_wakeup(applied)).min()
+        let hidden = self.hidden_wakeup(applied);
+        timer
+            .into_iter()
+            .chain(self.held_until())
+            .chain(hidden)
+            .min()
     }
 
     /// Đồng bộ bộ hẹn giờ "ẩn lâu" với sổ lúc `now`. Mọi callback của vòng lặp chạm tới trạng thái
@@ -364,5 +418,85 @@ mod tests {
         assert_eq!(state.memory_pressure(late), MemoryPressure::Hidden);
         state.set_suspended(false, late);
         assert_eq!(state.memory_pressure(late), MemoryPressure::Normal);
+    }
+
+    /// Issue #315: `OnDemand` không mất khung bị từ chối vì chờ GPU; engine xin lại đúng một lần, tới hạn mới xin.
+    #[test]
+    fn a_frame_waiting_for_the_gpu_is_asked_for_again() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        state.frame_refused(Some(Refusal::WaitsForGpu), now);
+        let none = Commands::default();
+        assert!(!state.apply(&none, true, false).request_redraw);
+        let due = state.held_until().expect("a frame is scheduled");
+        assert!(due > now);
+        assert_eq!(
+            state.alarm_deadline(None, MemoryPressure::Normal),
+            Some(due),
+            "Windows modal loop"
+        );
+        assert!(!state.take_held_redraw(now), "too early");
+        assert!(state.take_held_redraw(due));
+        assert!(state.admit_redraw(true, true));
+        assert!(!state.take_held_redraw(due), "asked twice");
+        assert_eq!(state.held_until(), None);
+    }
+
+    /// Khung bị từ chối không chờ vsync: ứng dụng xin khung ở mỗi `RedrawRequested`, hay `Continuous`, không được quay bận.
+    #[test]
+    fn requests_after_a_refused_frame_are_paced() {
+        let now = Instant::now();
+        let ask = Commands {
+            redraw: true,
+            ..Commands::default()
+        };
+        let continuous = Commands {
+            mode: Some(RedrawMode::Continuous),
+            ..Commands::default()
+        };
+        for refusal in [Refusal::WaitsForGpu, Refusal::ForGood] {
+            for commands in [&ask, &continuous] {
+                let mut state = LoopState::default();
+                state.frame_refused(Some(refusal), now);
+                assert!(!state.apply(commands, true, false).request_redraw);
+                let due = state.held_until().expect("held");
+                assert!(state.take_held_redraw(due), "the request is kept");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_refused_for_good_is_not_asked_for_again() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        state.frame_refused(Some(Refusal::ForGood), now);
+        let due = state.held_until().expect("later requests are paced");
+        assert!(!state.take_held_redraw(due));
+    }
+
+    /// Khung kế tiếp vẽ được thì không còn gì bị giữ.
+    #[test]
+    fn a_drawn_frame_ends_the_pause() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        state.frame_refused(Some(Refusal::WaitsForGpu), now);
+        assert!(state.held_until().is_some());
+        state.frame_refused(None, now);
+        assert_eq!(state.held_until(), None);
+        assert!(state.admit_redraw(true, true));
+    }
+
+    /// Cửa sổ ẩn trong lúc chờ: tới hạn thì lời xin được giữ tới lúc hiện lại, không quay bận.
+    #[test]
+    fn a_held_redraw_waits_for_a_hidden_window() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        state.frame_refused(Some(Refusal::WaitsForGpu), now);
+        state.set_occluded(true, now);
+        let due = state.held_until().expect("scheduled");
+        assert!(state.take_held_redraw(due));
+        assert!(!state.admit_redraw(true, true));
+        assert_eq!(state.held_until(), None);
+        assert!(state.set_occluded(false, due));
     }
 }

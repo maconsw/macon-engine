@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::context::Gpu;
-use super::surface::{WindowGpu, hard_failures_stalled, next_hard_failures, window_gpu};
+use super::surface::{
+    WindowGpu, acquire_within_budget, hard_failures_stalled, next_hard_failures, window_gpu,
+};
 use super::textures::{Fault, FaultPoint, SubmitMarks, arm_fault};
 use super::unpremultiply::{FORMAT, frame as post_frame, rgba_bytes, surface_stand_in};
 use crate::display_list::DisplayList;
@@ -22,7 +24,7 @@ use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
 use crate::runtime::event::RedrawMode;
-use crate::runtime::loop_state::{Commands, LoopState};
+use crate::runtime::loop_state::{Commands, LoopState, Refusal};
 use crate::runtime::resources::TextureTurns;
 use crate::time::Instant;
 
@@ -294,6 +296,70 @@ fn late_progress_of_a_lost_device_is_ignored() {
     assert_eq!(s.waiting(), (0, 0));
 }
 
+/// Issue #315, trên bề mặt `PostMultiplied` vừa lớn lên, ở `OnDemand`: ứng dụng huỷ texture chiếm chỗ rồi xin MỘT khung. Khung đó
+/// bị từ chối vì byte còn chờ GPU: không lần từ chối nào được lấy texture của bề mặt (nó không trả lại được cho swapchain),
+/// và engine tự hẹn khung sau tới khi vẽ được, ứng dụng không xin thêm.
+#[test]
+fn an_on_demand_frame_waiting_for_bytes_is_drawn_without_holding_a_surface_image() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(window) = window_for(wgpu::CompositeAlphaMode::PostMultiplied) else {
+        return;
+    };
+    let (mut gpu, mut post) = (window.gpu, window.post.expect("post-multiplied output"));
+    let device = gpu.core.device.clone();
+    let (small, large) = ((16, 16), (128, 128));
+    let texture = gpu.create_texture(&image(64, [1, 2, 3, 255]));
+    let texture = texture.expect("accepted");
+    // Như `Renderer::render`: cấu hình, lấy texture của bề mặt trong ngân sách, rồi vẽ.
+    let mut attempt = |gpu: &mut Gpu, size| {
+        let _ = gpu.open_texture_attempt();
+        post.resized(size, &mut gpu.acct);
+        let mut acquired = false;
+        let refused = acquire_within_budget(gpu, Some(&mut post), size, || acquired = true).err();
+        if refused.is_none() {
+            let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
+            assert_eq!((drawn, errors), (Some(false), Default::default()));
+        }
+        (acquired, refused)
+    };
+    assert_eq!(attempt(&mut gpu, small), (true, None));
+    let without_texture = gpu.gpu_bytes_held() - rgba_bytes(small) - rgba_bytes((64, 64));
+    let cap = without_texture + rgba_bytes(large) + 8192;
+    gpu.acct.budget = ResourceBudget::new(cap, u64::MAX);
+    let refused = attempt(&mut gpu, large);
+    assert_eq!(refused, (false, Some(Refusal::ForGood)), "texture alive");
+    gpu.destroy_texture(texture).expect("destroy");
+
+    let mut state = LoopState::default();
+    let ask = Commands {
+        redraw: true,
+        ..Commands::default()
+    };
+    assert!(state.apply(&ask, true, false).request_redraw);
+    let start = Instant::now();
+    let mut refusals = 0;
+    loop {
+        let (acquired, refused) = attempt(&mut gpu, large);
+        assert_eq!(acquired, refused.is_none(), "{refused:?}");
+        state.frame_refused(refused, Instant::now());
+        let asked = state.apply(&Commands::default(), true, false);
+        assert!(!asked.request_redraw, "nothing else asks for a frame");
+        if refused.is_none() {
+            break;
+        }
+        assert_eq!(refused, Some(Refusal::WaitsForGpu));
+        refusals += 1;
+        assert!(start.elapsed().as_secs() < 10, "refused forever");
+        let due = state.held_until().expect("the next frame is scheduled");
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        assert!(state.take_held_redraw(due), "the frame is lost");
+        assert!(state.admit_redraw(true, true));
+    }
+    assert!(refusals > 0, "the bytes were still pending");
+    assert_eq!(state.held_until(), None);
+    assert_eq!(gpu.textures.idle_count(), 0, "never waits for the GPU");
+}
+
 /// GPU xong mọi việc đã gửi, **ngoài** engine: callback chạy, kho chưa xử lý.
 pub(super) fn gpu_done(gpu: &Gpu) {
     let waited = gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
@@ -429,7 +495,8 @@ fn a_continuous_loop_survives_a_refused_post_multiplied_frame() {
             let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
             assert_eq!(errors, Default::default());
             let fits = drawn.is_some();
-            (fits, !fits && post.refused_for_good(gpu, size))
+            let for_good = !fits && post.refusal(gpu, size) == Refusal::ForGood;
+            (fits, for_good)
         };
         let (small, large) = ((16, 16), (128, 128));
         let texture = gpu.create_texture(&image(64, [1, 2, 3, 255]));
