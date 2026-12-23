@@ -40,6 +40,8 @@
 //! - `window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu
 //!   của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung
 //!   gian và attachment rảnh).
+//! - `service` (WP-T3 t3e): `ResourceService` cho `Gpu`, để `Context` của cửa sổ gọi được kho texture;
+//!   `service_tests` (chỉ test): ma trận trạng thái × lời gọi của hợp đồng.
 //! - `window_texture_tests` (chỉ test, WP-T3): kho texture trên đường cửa sổ: đầu lần thử vẽ (phân giải rồi lấy damage).
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
@@ -81,6 +83,9 @@ mod recovery;
 mod retained;
 mod samples;
 mod scope;
+mod service;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod service_tests;
 mod shadow;
 mod surface;
 mod target;
@@ -138,6 +143,8 @@ pub(crate) use target::checked_target_size;
 #[cfg(test)]
 pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};
 pub(crate) use targets::require_msaa;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use textures::Observed;
 
 /// Phần mã không test của tệp nguồn `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests
 /// {`). So theo dòng (đọc được cả tệp CRLF). Dùng cho test quét nguồn (S-1, QĐ-15).

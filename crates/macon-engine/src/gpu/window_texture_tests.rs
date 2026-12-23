@@ -26,7 +26,7 @@ use crate::time::Instant;
 const SIZE: (u32, u32) = (16, 16);
 
 /// Bộ vẽ của cửa sổ trên adapter phần mềm; `None` (in `SKIPPED`) nếu máy không có, trừ khi `MACON_REQUIRE_GPU`.
-fn window() -> Option<Gpu> {
+pub(super) fn window() -> Option<Gpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,
@@ -45,7 +45,7 @@ fn window() -> Option<Gpu> {
     Some(window.expect("window renderer").gpu)
 }
 
-fn image(side: u32, texel: [u8; 4]) -> DecodedImage {
+pub(super) fn image(side: u32, texel: [u8; 4]) -> DecodedImage {
     DecodedImage::from_rgba8(side, side, texel.repeat((side * side) as usize)).expect("image")
 }
 
@@ -57,7 +57,7 @@ fn draw(gpu: &mut Gpu) {
 }
 
 /// Một lần thử vẽ có submit, theo thứ tự của `Renderer::render`; trả damage đã lấy.
-fn frame(gpu: &mut Gpu) -> Vec<ResourceDamage> {
+pub(super) fn frame(gpu: &mut Gpu) -> Vec<ResourceDamage> {
     let damage = gpu.open_texture_attempt();
     draw(gpu);
     gpu.submit_frame(&Instant::now);
@@ -288,7 +288,7 @@ fn late_progress_of_a_lost_device_is_ignored() {
 }
 
 /// GPU xong mọi việc đã gửi, **ngoài** engine: callback chạy, kho chưa xử lý.
-fn gpu_done(gpu: &Gpu) {
+pub(super) fn gpu_done(gpu: &Gpu) {
     let waited = gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
     waited.expect("the GPU finishes");
 }
@@ -443,6 +443,184 @@ fn create_reports_a_device_loss_found_while_draining() {
     let made = gpu.textures.create(device, queue, full, &img);
     assert!(matches!(made, Err(Error::DeviceLost(_))), "{made:?}");
     assert_eq!(gpu.textures.upload_pending(), 0, "the loss is noted");
+}
+
+/// T25 (L1, L3, B1): mọi hàng của bảng 3.3 ở L, LP, LD và hàng "mất device" của mọi trạng thái, trên đường cửa sổ. Mỗi ô:
+/// (kết quả, revision, damage, byte sống, byte chờ, đã ghi nhận); trạng thái sau đó luôn là `Err(DeviceLost)`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn device_loss_is_noted_only_by_the_listed_calls() {
+    type Cell = (&'static str, Option<i64>, i64, i64, i64, bool);
+    let _gpu = crate::gpu::test_gpu();
+    let img = image(2, [1, 2, 3, 255]);
+    let kind = |result: Result<(), Error>| match result {
+        Ok(()) => "Ok",
+        Err(Error::DeviceLost(_)) => "DeviceLost",
+        Err(Error::InvalidHandle(_)) => "InvalidHandle",
+        Err(other) => panic!("{other:?}"),
+    };
+    let failed = TextureStatus::Failed(TextureFailure::DeviceLost);
+    let flush = |gpu: &mut Gpu| gpu.textures.flush().unwrap_or_default();
+    // Dựng trạng thái như `contract.py`, chưa mất device.
+    let setup = |gpu: &mut Gpu, state: &str| {
+        if state == "F" {
+            arm_fault(FaultPoint::Make, Fault::Validation);
+        }
+        let texture = gpu.create_texture(&img).expect("accepted");
+        if !["P", "D0"].contains(&state) {
+            assert_eq!(flush(gpu).len(), 1);
+            frame(gpu);
+        }
+        if state == "PU" {
+            gpu.update_texture(texture, (0, 0), &img).expect("accepted");
+        }
+        if ["D0", "D", "DG"].contains(&state) {
+            gpu.destroy_texture(texture).expect("live");
+        }
+        if state == "DG" {
+            frame(gpu);
+            gpu_done(gpu);
+        }
+        texture
+    };
+    let lost = "DeviceLost";
+    let ops = [
+        "create",
+        "create_blocking",
+        "update",
+        "update_blocking",
+        "destroy",
+        "read",
+        "frame",
+        "gpu_done",
+    ];
+    for op in ops {
+        let refused = ("DeviceLost", Some(0), 0, 0, 0, true);
+        // L, LP, LD.
+        let cells: [Cell; 3] = match op {
+            "destroy" => [
+                ("Ok", None, 1, -16, 0, true),
+                ("Ok", None, -1, -16, 0, true),
+                ("InvalidHandle", None, 0, 0, 0, false),
+            ],
+            "read" => [
+                (lost, Some(0), 0, 0, 0, false),
+                (lost, Some(0), 0, 0, 0, false),
+                (lost, None, 0, 0, 0, false),
+            ],
+            "frame" => [
+                ("Ok", Some(0), 0, 0, 0, true),
+                ("Ok", Some(1), -1, 0, 0, true),
+                ("Ok", None, -1, 0, -16, true),
+            ],
+            "gpu_done" => [
+                ("Ok", Some(0), 0, 0, 0, false),
+                ("Ok", Some(0), 0, 0, 0, false),
+                ("Ok", None, 0, 0, 0, false),
+            ],
+            _ => [refused, refused, (lost, None, 0, 0, -16, true)],
+        };
+        for ((name, state), want) in [("L", "R"), ("LP", "P"), ("LD", "D")]
+            .into_iter()
+            .zip(cells)
+        {
+            let Some(mut gpu) = window() else { return };
+            let texture = setup(&mut gpu, state);
+            gpu.textures.simulate_device_lost();
+            let before = gpu.textures.observe(texture);
+            let result = match op {
+                "create" => gpu.create_texture(&img).map(drop),
+                "create_blocking" => gpu.create_texture_blocking(&img).map(drop),
+                "update" => gpu.update_texture(texture, (0, 0), &img),
+                "update_blocking" => gpu.update_texture_blocking(texture, (0, 0), &img),
+                "destroy" => gpu.destroy_texture(texture),
+                "read" => {
+                    let info = gpu.texture_info(texture);
+                    assert!(matches!(info, Err(Error::DeviceLost(_))));
+                    gpu.textures.status(texture).map(drop)
+                }
+                "frame" => {
+                    let _ = gpu.open_texture_attempt();
+                    Ok(())
+                }
+                _ => {
+                    gpu_done(&gpu);
+                    Ok(())
+                }
+            };
+            let (revision, damage, live, pending, noted, waits) =
+                gpu.textures.observe(texture).since(before);
+            let got = (kind(result), revision, damage, live, pending, noted);
+            assert_eq!((got, waits), (want, 0), "{name} x {op}");
+            let status = gpu.textures.status(texture);
+            assert_eq!(kind(status.map(drop)), lost, "{name} x {op}");
+            let reported = name == "LP" && op != "destroy";
+            let events = if reported {
+                vec![(texture, failed)]
+            } else {
+                vec![]
+            };
+            assert_eq!(flush(&mut gpu), events, "{name} x {op}");
+        }
+    }
+    // Chính lúc mất device: engine chưa biết gì, chỉ hàm đọc đổi câu trả lời.
+    for state in ["P", "PU", "R", "F", "D0", "D", "DG", "X"] {
+        let (Some(mut gpu), Some(mut other)) = (window(), window()) else {
+            return;
+        };
+        let here = setup(&mut gpu, if state == "X" { "R" } else { state });
+        let texture = if state == "X" {
+            other.create_texture(&img).expect("accepted")
+        } else {
+            here
+        };
+        let before = gpu.textures.observe(texture);
+        gpu.textures.simulate_device_lost();
+        let change = gpu.textures.observe(texture).since(before);
+        let revision = ["P", "PU", "R", "F"].contains(&state).then_some(0);
+        assert_eq!(change, (revision, 0, 0, 0, false, 0), "{state}");
+        let status = gpu.textures.status(texture);
+        assert_eq!(kind(status.map(drop)), lost, "{state}");
+        let events = if ["P", "PU"].contains(&state) {
+            vec![(texture, failed)]
+        } else {
+            vec![]
+        };
+        assert_eq!(flush(&mut gpu), events, "{state}");
+    }
+}
+
+/// L3, issue #250: device mất **giữa** lời gọi (ở bước cuối còn có thể lỗi, hay trong lúc chờ GPU, chỗ wgpu panic) thì chính lời
+/// gọi đó trả `DeviceLost` và ghi nhận: byte chờ về 0 ngay, không đợi lời gọi sau.
+#[test]
+fn device_loss_inside_a_call_is_noted_by_that_call() {
+    let _gpu = crate::gpu::test_gpu();
+    let img = image(2, [1, 2, 3, 255]);
+    for op in ["create", "update", "wait"] {
+        let Some(mut gpu) = window() else { return };
+        let kept = gpu.create_texture(&img).expect("accepted");
+        let gone = gpu.create_texture(&img).expect("accepted");
+        gpu.destroy_texture(gone).expect("live");
+        assert_eq!(gpu.textures.ledger().pending_release(), 16);
+        let result = if op == "wait" {
+            gpu.core.device.destroy();
+            assert!(!gpu.textures.device_lost(), "nobody knows yet");
+            arm_fault(FaultPoint::Poll, Fault::Panic);
+            gpu.reclaim_textures().map(drop)
+        } else {
+            arm_fault(FaultPoint::Prepare, Fault::DeviceLost);
+            if op == "create" {
+                gpu.create_texture(&img).map(drop)
+            } else {
+                gpu.update_texture(kept, (0, 0), &img)
+            }
+        };
+        assert!(
+            matches!(result, Err(Error::DeviceLost(_))),
+            "{op}: {result:?}"
+        );
+        assert_eq!(store_state(&gpu), (16, 0, 0, 0), "{op}: noted");
+    }
 }
 
 /// T17 (V24, B1, U1): lần thử vẽ bị bỏ trước submit không cấp mốc: byte chờ hai loại ở nguyên dù GPU rảnh.
