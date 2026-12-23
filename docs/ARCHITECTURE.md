@@ -53,7 +53,9 @@ flowchart TD
    `Runner`. Ở `resumed`, `Runner::create` gọi `Renderer::new` (`gpu/surface.rs`), dựng `Gpu` (`gpu/context.rs`) và
    gắn sổ cái bộ nhớ (`Renderer::attach_memory` → `Gpu::attach_memory`). Cửa sổ được tạo ẩn; `dispatch_start` phát
    `Resized` rồi khung đầu ngay trong `resumed` (Windows không gửi `WM_PAINT` cho cửa sổ ẩn), và `reveal_after` hiện
-   cửa sổ sau lần thử khung đầu, dù khung đó có present được hay không.
+   cửa sổ sau lần thử khung đầu, dù khung đó có present được hay không. Web: `platform::run_on_canvas`
+   (`platform/web.rs`) chạy cùng `Runner`; `resumed` chỉ bắt đầu `Renderer::open` (bất đồng bộ), `poll_opening` hỏi lại
+   nó ở `user_event` và phát chuỗi đầu tiên khi GPU sẵn sàng.
 2. **Sự kiện tới ứng dụng.** `Runner::dispatch_event` (`platform/mod.rs`) mở lần thử khung khi là `RedrawRequested`
    (`Renderer::begin_attempt` → `Gpu::begin_attempt`), dựng `Context` và gọi `App::event` qua `deliver_to_app`.
    Ứng dụng dựng `DisplayList` (`display_list.rs`) và gọi `Context::draw` (`runtime/context.rs`), hàm này chỉ ghi
@@ -64,8 +66,8 @@ flowchart TD
 4. **Bề mặt.** `Renderer::render` (`gpu/surface.rs`) trả sớm nếu kích thước bằng 0 (`is_drawable`, `gpu/target.rs`)
    hoặc device đã mất. `Renderer::resize` cấu hình lại bề mặt nếu cần; chưa cấu hình được thì khung trả lỗi đó và không
    lấy texture (`unready_outcome`). Phần còn lại chạy trong `with_frame_scopes` (`gpu/scope.rs`: error scope validation
-   và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` lấy texture
-   (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`; `Lost` thì `recover_surface` tạo lại bề mặt), vẽ bằng `Gpu::draw` (hoặc
+   và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` giữ chỗ cho đích trung gian (bề mặt `PostMultiplied`) rồi mới lấy texture
+   (`acquire_within_budget`: khung không vừa ngân sách thì không lấy ảnh nào của swapchain; `get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`; `Lost` thì `recover_surface` tạo lại bề mặt), vẽ bằng `Gpu::draw` (hoặc
    `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
    Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
    đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.
@@ -91,7 +93,8 @@ flowchart TD
 6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung (khung bị từ chối trước đó vì đích
    trung gian `PostMultiplied` không vừa ngân sách thì `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả, đọc
    tiến độ rồi kiểm ngân sách lần cuối: byte vừa về đủ chỗ thì vẫn vẽ; chỉ còn thiếu byte đang chờ GPU thì lần từ chối
-   không tính vào giới hạn lỗi liên tiếp của `Continuous`), rồi
+   không tính vào giới hạn lỗi liên tiếp của `Continuous`, và vòng lặp tự hẹn khung sau, kể cả ở `OnDemand`:
+   `LoopState::frame_refused`), rồi
    `TextureStore::note_submit` (cấp mốc submit; còn byte texture chờ thì đăng ký callback ghi mốc khi GPU xong),
    `TargetPool::end_frame` (nhả pin). Đường cửa sổ không huỷ khung khi atlas glyph đầy: khung vẫn được submit
    (`gpu/surface.rs`, `prepare_and_draw`) và present (`queue.present`), rồi `should_retry` (`gpu/recovery.rs`) cho
@@ -169,7 +172,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   thả cả `Renderer`, rồi tạo `Renderer` mới từ cùng cửa sổ. Lịch thử và giới hạn: `GpuRecovery` (`runtime/gpu_recovery.rs`). Bộ vẽ
   mới chỉ nhận ngân sách và bộ đếm cộng dồn (`Handover`); lúc chưa có nó, `LostGpu` trả lời các lời gọi texture. Bề mặt không
   cứu được (`rebuild_reason`, `restore_surface`, `gpu/surface.rs`) đi cùng đường. Ứng dụng bị treo (di động) thì lịch thử dừng tới
-  lúc chạy lại.
+  lúc chạy lại. Web không được chặn luồng: `GpuHost::create` trả `Pending` trong lúc GPU được xin (`Runner::poll_renderer`), lần
+  thử đó được hỏi lại khi `Waker` đánh thức vòng lặp.
 - Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
   (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
   của `Driver::step`. Báo cáo sinh trong lúc phát để lượt sau. Đầu khung và lượt phát không gọi `Device::poll`.
@@ -216,14 +220,14 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
 | Blur, Effect API (WP-BLUR) | Chưa có | bl1 (tham chiếu CPU, chỉ test) và bl2 (kế hoạch blur và biên hiệu ứng, hàm thuần; `blur_plan` chưa nối vào bộ vẽ) đã merge. Chưa có API `Effect`, chưa vẽ blur; trường dự trữ `effects` trong lớp luôn `None` | `src/graphics/blur_ref.rs`, `src/gpu/blur_plan.rs`, `src/gpu/effect_bounds.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
 | Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật (thường và blocking), huỷ, đọc thông tin và trạng thái, `flush_resources` trên `OffscreenRenderer`; cùng các lời gọi đó trên `Context` (cửa sổ, headless), trừ `flush_resources`, kèm sự kiện `TextureStatus`; vẽ bằng `Primitive::Image`; cửa sổ thật chưa kiểm | `src/offscreen/texture_tests.rs`, `src/offscreen/texture_status_tests.rs`, `src/gpu/service_tests.rs`, `src/headless/resource_tests.rs`, `tests/texture_context.rs`, `tests/image.rs`; SDK mục 5, hai phần "Texture của ứng dụng"; `changes/WP-T1.md`, `changes/WP-T2.md`, `changes/WP-T3.md`, `changes/WP-IMG.md` |
-| Cảnh 3D (ADR 0020, chấp nhận hướng) | Chưa có | Chỉ có phần CPU `pub(crate)`: lưới, camera, tia chọn (`graphics/scene3d.rs`) và bộ vẽ chuẩn (`graphics/scene3d_ref.rs`), cả hai chỉ biên dịch trong test. Chưa vẽ trên GPU, chưa có API | `src/graphics/scene3d/tests.rs`, `src/graphics/scene3d_ref/tests.rs` |
+| Cảnh 3D (ADR 0020, chấp nhận hướng) | Chưa có | Chỉ có phần CPU `pub(crate)`: lưới, camera, tia chọn (`graphics/scene3d.rs`) và bộ đọc `.glb` (`graphics/scene3d/gltf_load.rs`), bộ vẽ chuẩn (`graphics/scene3d_ref.rs`), đều chỉ biên dịch trong test. Chưa vẽ trên GPU, chưa có API | `src/graphics/scene3d/tests.rs`, `src/graphics/scene3d/gltf_load/tests.rs`, `src/graphics/scene3d_ref/tests.rs` |
 | Offscreen và đọc ảnh | Hoạt động | `OffscreenRenderer::render` trả `Image` alpha thẳng | `tests/offscreen.rs`, `tests/lifecycle.rs`, `src/offscreen/submit_tests.rs`; SDK mục 5 |
 | Headless | Hoạt động | `headless::run`, `HeadlessRunner`, `InputScript`, thời gian thật hoặc ảo | `tests/headless.rs`, `tests/headless_script.rs`; SDK mục 5 |
 | Profiler khung, thời gian GPU | Hoạt động | `FrameStats`, `ProfileLevel::GpuTimings`, `FrameReport`; profiler cửa sổ mới kiểm tay | `tests/headless.rs`, `src/offscreen/stats_tests.rs`; SDK "Profiler khung", "Cần kiểm tay" |
 | Ngân sách tài nguyên, áp lực bộ nhớ | Hoạt động | Trần cứng `ResourceBudget`; `MemoryLedger` hợp tác | `tests/budget.rs`, `tests/resource_snapshot.rs`, `src/memory/tests.rs`; SDK mục 7, 7.1 |
 | Clipboard | Hoạt động (native) | Chỉ văn bản UTF-8; `wasm32` không có clipboard hệ thống | `tests/headless_clipboard.rs`; SDK "Clipboard" |
 | Bề mặt `PostMultiplied` | Một phần | Pass cuối `unpremultiply.wgsl`; mới kiểm trên texture đại diện, chưa xem trên cửa sổ thật | `src/gpu/window_msaa_tests.rs`, test trong `src/gpu/unpremultiply.rs`; `changes/WP-ALPHA.md` |
-| Web (`wasm32`, E-W0) | Chỉ biên dịch | `cargo check` trên CI; `platform::run`, `OffscreenRenderer::new`, headless thời gian thật trả lỗi trên `wasm32` | job `wasm` của CI; SDK mục 9; `changes/E-W0.md` |
+| Web (`wasm32`, E-W0, WP-WEB) | Experimental, chưa mở trong trình duyệt | `platform::run_on_canvas` (WebGPU trên canvas); CI chỉ `cargo check`; `platform::run`, `OffscreenRenderer::new`, headless thời gian thật trả lỗi trên `wasm32` | job `wasm` của CI; SDK mục 9; ví dụ `web_canvas`; `changes/E-W0.md`, `changes/WP-WEB.md` |
 
 ## 7. Giữ tài liệu đúng
 

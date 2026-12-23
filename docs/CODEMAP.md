@@ -412,7 +412,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ScopeErrors` (`src/gpu/scope.rs:13`): `then` L15
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
-  - `Renderer` (`src/gpu/surface.rs:108`): `new` L112, `release_surface` L185, `restore_surface` L193, `resize` L209, `attach_memory` L238, `fit_memory` L246, `set_budget` L252, `handover` L257, `take_over` L262, `card` L267, `broken` L272, `resources` L278, `texture_turns` L283, `stats` L288, `begin_attempt` L293, `end_attempt` L299, `wants_path_frame` L305, `has_deferred_paths` L311, `on_device_lost` L317, `take_loss_report` L322, `surface_stalled` L327, `render` L339
+  - `Renderer` (`src/gpu/surface.rs:115`): `new` L121, `open` L135, `release_surface` L218, `restore_surface` L226, `resize` L242, `attach_memory` L271, `fit_memory` L279, `set_budget` L285, `handover` L290, `take_over` L295, `card` L300, `broken` L305, `resources` L311, `texture_turns` L316, `stats` L321, `begin_attempt` L326, `end_attempt` L332, `wants_path_frame` L338, `has_deferred_paths` L344, `on_device_lost` L350, `take_loss_report` L355, `surface_stalled` L360, `refused` L367, `render` L377
   - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L153, `attach` L164, `detach` L181, `begin_frame` L187, `acquire` L197, `ensure_scene` L220, `drop_scene` L253, `scene_bytes` L262, `scene_view` L274, `copy_scene_to` L280, `release_idle` L392, `release_next_idle` L401, `idle_reclaimable` L409, `release_idle_msaa` L414, `unreserve_msaa` L424, `end_frame` L432, `fit_to_quota` L444, `idle_deadline` L450, `over_quota` L456, `format` L461, `set_transient_attachments` L468 (test-only), `slot_of` L474 (test-only), `output` L484, `bytes` L489, `bytes_transient` L494, `viewport_count` L499, `created` L504, `viewport_created` L509, `book` L514, `view` L526, `bind_group` L531
   - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
   - `TargetUsage` (`src/gpu/targets/book.rs:70`): `union` L88, `contains` L93
@@ -427,7 +427,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextureStore` (`src/gpu/textures.rs:200`): `new` L202, `bytes` L220, `pending_release` L225, `max_dimension` L230, `device_lost` L235, `lost_message` L240, `simulate_device_lost` L246 (test-only), `health` L252 (test-only), `create` L315, `create_blocking` L345, `note_submit` L395, `submit_release` L410, `poll_progress` L421, `drain_progress` L432, `reclaim` L443, `update` L504, `update_blocking` L566, `destroy` L600, `info` L624, `status` L632, `wait_submitted` L641, `settle` L648, `drawable` L685, `bind_layout` L694, `bind` L699, `withhold_results` L705 (test-only), `flush` L711, `take_damage` L725, `report_mark` L730, `has_turn_work` L735, `next_report` L740, `gpu_idle` L746, `upload_pending` L757 (test-only), `idle_count` L763 (test-only), `gpu_texture` L769 (test-only), `revision` L775 (test-only), `len` L781 (test-only), `ledger` L787 (test-only), `observe` L793, `metadata_len` L809 (test-only)
   - `Observed` (`src/gpu/textures.rs:834`): `before_create` L836, `since` L843
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
-  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L184, `refused_for_good` L234, `draw` L247, `resolve` L279
+  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:67`): `new` L70, `held_bytes` L136, `resized` L150, `settle` L165, `staging` L185, `refusal` L235, `draw` L252, `resolve` L284
 - `impl Trait for Type`:
   - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:288`): `fits`, `admit`
   - `SceneStore for SceneRoom` (`src/gpu/draw.rs:513`): `pool`
@@ -441,13 +441,13 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:405`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `ResourceService for Gpu` (`src/gpu/service.rs:11`): `create_texture`, `update_texture`, `destroy_texture`, `texture_info`, `texture_status`, `create_texture_blocking`, `update_texture_blocking`, `max_texture_dimension`
   - `TextureTurns for Gpu` (`src/gpu/service.rs:57`): `open_turn`, `next_event`, `has_work`
-  - `std::fmt::Display for Card` (`src/gpu/surface.rs:53`): `fmt`
-  - `From<Error> for CreateError` (`src/gpu/surface.rs:67`): `from`
+  - `std::fmt::Display for Card` (`src/gpu/surface.rs:54`): `fmt`
+  - `From<Error> for CreateError` (`src/gpu/surface.rs:68`): `from`
   - `Quota for CacheLink` (`src/gpu/targets/book.rs:266`): `quota`, `try_reserve`, `release`, `report`
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1087`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 487
+- Test đơn vị trong module (`#[test]`): 491
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -472,6 +472,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/graphics/path.rs`: Path 2D, phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`. Bộ vẽ (`gpu/path.rs`) giữ lưới qua khung và vẽ path của `Primitive::Path` (WP-PATH b3).
   - `src/graphics/path_ref.rs` (test-only): Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).
   - `src/graphics/scene3d.rs` (test-only): Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.
+  - `src/graphics/scene3d/gltf_load.rs` (test-only): Đọc mô hình `.glb` (ADR 0020) thành các lưới [`MeshData`] kèm ma trận và màu của từng vật.
+  - `src/graphics/scene3d/gltf_load/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/scene3d/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/scene3d_ref.rs` (test-only): Bộ vẽ 3D chuẩn ở CPU (chỉ cho test, ADR 0020 QĐ-9): ảnh mà pass 3D trên GPU phải khớp.
   - `src/graphics/scene3d_ref/tests.rs` (test-only): (test đơn vị)
@@ -509,7 +511,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 318
+- Test đơn vị trong module (`#[test]`): 334
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 12 test)
@@ -653,24 +655,27 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/gpu_slot.rs`: Chỗ giữ bộ vẽ của cửa sổ, và việc thay nó khi GPU mất: thả bộ vẽ cũ TRƯỚC, tạo bộ vẽ mới SAU (D3D12 chỉ cho một device mỗi card trong một tiến trình, và một cửa sổ chỉ nhận một swapchain).
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/platform/opening.rs`: Việc bất đồng bộ do vòng lặp winit hỏi vòng (ADR 0018 QĐ-3): trên web, bộ vẽ được tạo mà không chặn luồng và không cần bộ chạy tác vụ riêng. Future gọi `Waker` khi có tiến triển; `Waker` gửi một sự kiện vào vòng lặp, và vòng lặp hỏi lại.
   - `src/platform/touch.rs`: Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.
+  - `src/platform/web.rs`: Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của trình duyệt, báo trạng thái khởi tạo ra trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L241](../crates/macon-engine/src/platform/mod.rs#L241)
-  - `pub use`: `App` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `Context` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `PlatformEvent` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `RedrawMode` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `WindowCommand` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowConfig` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `WindowFrame` [L36](../crates/macon-engine/src/platform/mod.rs#L36)
+  - fn: `run` [L250](../crates/macon-engine/src/platform/mod.rs#L250)
+  - `pub use`: `App` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `Context` [L34](../crates/macon-engine/src/platform/mod.rs#L34), `PlatformEvent` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `RedrawMode` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowCommand` [L43](../crates/macon-engine/src/platform/mod.rs#L43), `WindowConfig` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowFrame` [L43](../crates/macon-engine/src/platform/mod.rs#L43), `run_on_canvas` [L26](../crates/macon-engine/src/platform/mod.rs#L26)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
-  - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:31`): `broken`, `take_loss_report`, `handover`, `take_over`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:293`): `wake`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:717`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:760`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:33`): `broken`, `take_loss_report`, `handover`, `take_over`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:270`): `wake`
+  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:280`): `wake`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:865`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:911`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 160
+- Test đơn vị trong module (`#[test]`): 162
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -797,7 +802,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GpuRecovery` (`src/runtime/gpu_recovery.rs:53`): `lost` L55, `next_attempt` L71, `due` L83, `restored` L98, `failed` L105, `nudge` L121, `suspend` L128, `is_suspended` L133, `resume` L139
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:744`): `accept_key` L745, `accept_ime` L749, `key_released` L754, `may_drop_key_text` L761
-  - `LoopState` (`src/runtime/loop_state.rs:56`): `apply` L59, `admit_redraw` L80, `frame_attempted` L92, `has_exited` L99, `is_continuous` L103, `wants_continuous_frame` L107, `set_surface_stalled` L115, `is_hidden` L120, `set_occluded` L126, `set_minimized` L139, `set_suspended` L146, `is_suspended` L153, `memory_pressure` L168, `hidden_wakeup` L181, `alarm_deadline` L191, `sync_hidden` L230
+  - `LoopState` (`src/runtime/loop_state.rs:79`): `apply` L82, `admit_redraw` L104, `frame_attempted` L120, `frame_refused` L128, `held_until` L136, `take_held_redraw` L141, `has_exited` L148, `is_continuous` L152, `wants_continuous_frame` L156, `set_surface_stalled` L164, `is_hidden` L169, `set_occluded` L175, `set_minimized` L188, `set_suspended` L195, `is_suspended` L202, `memory_pressure` L217, `hidden_wakeup` L230, `alarm_deadline` L240, `sync_hidden` L284
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
   - `Proxy` (`src/runtime/scheduler.rs:253`): `new` L254, `wake` L333, `request_redraw` L338, `device_lost` L343, `take` L348, `close` L358
@@ -813,7 +818,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:239`): `fmt`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 75
+- Test đơn vị trong module (`#[test]`): 80
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
@@ -969,7 +974,7 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
   - Dùng bởi (`include_str!`): `src/gpu/clip/pipelines.rs:107` `ClipPipelines::ensure`; `src/gpu/text_render.rs:255` `TextRenderer::ensure_pipelines`; `src/gpu/clip/pipelines/tests.rs:30` `clipped_sources_replace_exactly_one_entry` (test-only); `src/gpu/pipeline_tests.rs:282` `pipelines_in_pass` (test-only)
 - [`src/gpu/unpremultiply.wgsl`](../crates/macon-engine/src/gpu/unpremultiply.wgsl): Pass cuối của bề mặt `PostMultiplied` (ADR 0015 QĐ-8): đọc khung premultiplied tuyến tính từ đích trung gian (cùng định dạng với bề mặt), chia RGB cho alpha TRONG không gian tuyến tính rồi ghi lên bề mặt; với định dạng *Srgb, `textureLoad` giải mã và phần cứng mã hoá sRGB khi ghi (sau phép chia). `α = 0` ⇒ RGB = 0. Một tam giác phủ cả đích, pixel 1:1, không trộn.
   - Điểm vào: `vs_main` (vertex, L9), `fs_main` (fragment, L17)
-  - Dùng bởi (`include_str!`): `src/gpu/unpremultiply.rs:73` `PostMultipliedOutput::new`
+  - Dùng bởi (`include_str!`): `src/gpu/unpremultiply.rs:74` `PostMultipliedOutput::new`
 
 ## Test tích hợp không ghép được với module nào
 
