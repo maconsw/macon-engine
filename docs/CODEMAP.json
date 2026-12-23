@@ -6304,6 +6304,34 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, camera xoay quanh vật, tia chọn vật.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Bộ vẽ 3D chuẩn ở CPU (chỉ cho test, ADR 0020 QĐ-9): ảnh mà pass 3D trên GPU phải khớp.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của bộ vẽ chuẩn: so với giá trị tính tay và với tia chọn vật, một đường tính độc lập với raster.",
+          "doc_items": [],
+          "path": "src/graphics/scene3d_ref/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Tham chiếu CPU cho bóng đổ của hình chữ nhật bo góc (chỉ test, không thuộc API công khai, không đổi hành vi sản phẩm). Tất định, tính bằng `f64`, không cần GPU, không thêm phụ thuộc. Là đích so sánh cho bóng giải tích của bộ vẽ GPU (bóng ngoài/bóng trong của hình chữ nhật bo góc) và cho các test biên của chuỗi hiệu ứng.",
           "doc_items": [],
           "path": "src/graphics/shadow_ref.rs"
@@ -6874,7 +6902,7 @@
             "tests": 4
           }
         ],
-        "unit": 258
+        "unit": 296
       },
       "used_by": [
         "display_list",
@@ -12577,7 +12605,7 @@
       ]
     }
   ],
-  "src_tests": 1516,
+  "src_tests": 1554,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
