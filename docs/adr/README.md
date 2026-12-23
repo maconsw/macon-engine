@@ -33,6 +33,7 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 | 0017 | Retained UI và Incremental Rendering | Chấp nhận (2026-12-13) | [0017-retained-ui-incremental-rendering.md](0017-retained-ui-incremental-rendering.md) |
 | 0018 | Web platform: Macon trên trình duyệt (WASM + WebGPU) | Chấp nhận (2026-12-14); CI và phụ thuộc mới chờ duyệt riêng | [0018-web-platform-support.md](0018-web-platform-support.md) |
 | 0019 | API hiệu ứng công khai: paint, bóng, lớp và hiệu ứng lớp | Chấp nhận (2026-12-14) | [0019-effects-api.md](0019-effects-api.md) |
+| 0020 | API cảnh 3D: `Scene3d`, `create_mesh`, `destroy_mesh` | Chấp nhận hướng thiết kế (2026-12-23); API chờ chủ dự án duyệt ở bước 8 | [0020-scene3d-api.md](0020-scene3d-api.md) |
 
 ## Được tham chiếu nhưng chưa có văn bản trong repo này
 

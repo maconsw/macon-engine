@@ -42,8 +42,9 @@ pub enum FrameOutcome {
     NeedsRetry(RetryReason),
     /// Bỏ phần vượt ngân sách, atlas không đủ chỗ hoặc GPU hết bộ nhớ; số bị bỏ nằm ở `Diagnostics`.
     ResourceExhausted,
-    /// Lỗi validation/thiết bị hoặc bề mặt hỏng liên tục tới hết giới hạn thử lại. Mất device (`Error::DeviceLost`):
-    /// engine chỉ báo, KHÔNG tự tạo lại device và không quay vòng thử lại; ứng dụng tự quyết.
+    /// Lỗi validation/thiết bị hoặc bề mặt hỏng liên tục tới hết giới hạn thử lại. Mất device (`Error::DeviceLost`): engine
+    /// tự tạo lại GPU, rồi phát [`PlatformEvent::GpuRestored`](crate::platform::PlatformEvent::GpuRestored), hoặc
+    /// [`GpuUnavailable`](crate::platform::PlatformEvent::GpuUnavailable) nếu không được.
     GpuError(Error),
 }
 

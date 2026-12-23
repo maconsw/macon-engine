@@ -8,6 +8,7 @@ pub(crate) mod conformance;
 pub mod context;
 pub mod event;
 pub mod frame;
+pub(crate) mod gpu_recovery;
 pub mod input;
 pub mod loop_state;
 pub(crate) mod resources;

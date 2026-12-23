@@ -24,11 +24,15 @@ Mục tiêu: tìm rò rỉ bộ nhớ và hành vi tài nguyên khi vẽ liên t
    Engine **không** đo được VRAM của riêng tiến trình: `gpu_bytes_held` là ước tính engine tự quản lý (atlas, texture viewport, buffer), không phải VRAM thật. Trên Windows/WDDM `nvidia-smi` không báo theo tiến trình cho tác vụ đồ hoạ, nên `memory.used` gồm cả ứng dụng khác (trình duyệt...): chỉ so sánh đầu/cuối khi máy rảnh.
 4. **Example `soak_window`** (`crates/macon-engine/examples/soak_window.rs`): cùng cảnh với `soak` nhưng trên **cửa sổ thật** (`platform::run`, `RedrawMode::Continuous`, có present). In mỗi `--report` giây: số khung, khung/giây, số lần `Resized`, `unpresented`/`retry`/`exhausted`/`gpu_error` (từ `PlatformEvent::Frame`), RSS, `gpu_bytes_held`, cache glyph. RSS cuối đo khi cửa sổ và bộ vẽ còn sống.
    ```
-   cargo run --release --example soak_window -- --seconds 28800 --report 60   # 8 giờ (tiêu chí production 2)
+   cargo run --release --example soak_window -- --seconds 28800 --report 60 --max-fps 75 > soak-8h.log 2>&1   # 8 giờ (tiêu chí production 2), màn 59-60 Hz
    ```
-   Thoát mã 1 khi RSS tăng quá `--max-growth-mib` (mặc định 32), đo được RSS mà không có mốc đầu, có khung `GpuError`, không present khung nào, hai chu kỳ báo cáo liền nhau không có khung, lúc kết thúc đã quá một chu kỳ báo cáo (tối đa nửa `--seconds`) không có khung, cửa sổ bị đóng trước hạn, hoặc vòng lặp không trả về sau `--seconds` + 120 s. Lượt vẽ bị `unpresented`/`retry`/`exhausted` không được tính là khung; chỉ cần còn khung present xen kẽ thì chúng không tự làm trượt: phải đọc.
+   **Lượt chạy tự trượt ngay** (in `FAIL t=..s: lý do`, thoát, không đợi hết giờ) khi cửa sổ bị thu nhỏ (`Resized` cỡ 0), hoặc quá `--max-stall` giây (mặc định 10) không present khung nào (ẩn/che mà hệ điều hành ngừng cấp khung, treo vẽ, máy ngủ); khoảng ngừng đã hết rồi vẽ lại vẫn là trượt. Ngưỡng đang dùng = `--max-stall` kẹp về nửa `--seconds` và hai lần `--report` (in ở dòng đầu log, kèm số đã yêu cầu); lúc kết thúc, khoảng trống cuối còn không được dài hơn `--report`. Nếu vòng lặp kẹt hẳn (vd. trong lời gọi GPU/driver) thì luồng canh trượt sau ngưỡng đó + 5 s. Vì vậy trong lượt 8 giờ: **không thu nhỏ cửa sổ, không để máy ngủ, giữ cửa sổ nhìn thấy được**. Giới hạn: cửa sổ bị cửa sổ khác che kín mà vẫn present được thì **không phát hiện được** (winit 0.30 không báo `Occluded` trên Windows); tắt màn hình hay khoá máy cũng chưa kiểm. Người chạy phải tự bảo đảm các điều đó.
 
-   **Đổi cỡ và thu nhỏ/khôi phục không tự động được**: API công khai không có lệnh nào cho việc đó (`Context` chỉ có vẽ, hẹn giờ, con trỏ, tiêu đề, IME, clipboard, `exit`...). Phải lái từ ngoài: trên desktop thật thì bằng tay hoặc công cụ của hệ điều hành; trên Xvfb thì gọi Xlib `XResizeWindow`, và `XUnmapWindow`/`XMapWindow` lên cửa sổ tên `Macon soak_window`. Cột `resized` phải tăng, nếu không thì việc lái không có tác dụng. Mỗi lần ẩn phải ngắn hơn `--report`. Xvfb không có trình quản lý cửa sổ nên unmap/map **không phải** thu nhỏ thật (không có iconify).
+   Thoát mã 1 còn khi RSS tăng quá `--max-growth-mib` (mặc định 32), đo được RSS mà không có mốc đầu, có khung `GpuError`, không present khung nào, cửa sổ bị đóng trước hạn, `--max-fps` không phải số dương, hoặc vòng lặp không trả về sau `--seconds` + 120 s. Lượt vẽ bị `unpresented`/`retry`/`exhausted` không được tính là khung; chỉ cần còn khung present xen kẽ thì chúng không tự làm trượt: phải đọc.
+
+   `--max-fps N` (tuỳ chọn, mặc định tắt vì API không cho biết tần số quét) trượt khi trung bình **một chu kỳ báo cáo** quá N khung/giây; đoạn dở dang cuối chỉ được xét khi dài ít nhất nửa chu kỳ (hoặc nửa `--seconds` nếu lượt ngắn hơn chu kỳ). Màn 59-60 Hz dùng `--max-fps 75`; màn tần số khác thì đổi theo. Vẽ nhanh hơn tần số quét nghĩa là khung không bị vsync chặn, có thể do cửa sổ không còn hiển thị (**giả thuyết, chưa kiểm**). Chuyển đầu ra vào tệp như lệnh trên: bôi đen chữ trong console Windows có thể chặn `println!` và làm lượt chạy trượt.
+
+   **Đổi cỡ và thu nhỏ/khôi phục không tự động được**: API công khai không có lệnh nào cho việc đó (`Context` chỉ có vẽ, hẹn giờ, con trỏ, tiêu đề, IME, clipboard, `exit`...). Phải lái từ ngoài: trên desktop thật thì bằng tay hoặc công cụ của hệ điều hành; trên Xvfb thì gọi Xlib `XResizeWindow`, và `XUnmapWindow`/`XMapWindow` lên cửa sổ tên `Macon soak_window`. Cột `resized` phải tăng, nếu không thì việc lái không có tác dụng. Mỗi lần ẩn phải ngắn hơn ngưỡng ngừng đang dùng (dòng đầu log). Xvfb không có trình quản lý cửa sổ nên unmap/map **không phải** thu nhỏ thật (không có iconify).
    ```
    Xvfb :99 -screen 0 1600x1000x24 &
    DISPLAY=:99 MACON_REQUIRE_GPU=1 cargo run --release --example soak_window -- --seconds 600 --report 30
@@ -54,7 +58,7 @@ Kết luận có bằng chứng: trong các lần chạy ngắn trên (60-322 s)
 
 ## Thử `soak_window` trên Xvfb (home1, 2026-12-23)
 
-Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản hiện tại chưa chạy lại trên cửa sổ thật.
+Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản hiện tại (thêm trượt khi thu nhỏ hoặc ngừng trình khung) chưa chạy lại trên cửa sổ thật.
 
 | Lần chạy | Kết quả |
 |---|---|
@@ -131,7 +135,8 @@ print(f"drive: resize={resizes} unmap_map={hides}", flush=True)
 Còn phải nghiệm thu (tiêu chí production 2):
 
 - Chạy đủ **8 giờ** bằng `soak_window` (kèm lái đổi cỡ), trên GPU thật có màn hình.
-- Thu nhỏ/khôi phục thật trên desktop có trình quản lý cửa sổ (Windows, Linux), kể cả ẩn quá 30 s (mức `MemoryPressure::Hidden`; khi đó `--report` phải lớn hơn thời gian ẩn).
+- Trên desktop thật (Windows, Linux): kiểm rằng thu nhỏ làm `soak_window` in `FAIL` ngay.
+- Thu nhỏ rồi khôi phục, kể cả ẩn quá 30 s (mức `MemoryPressure::Hidden`): phải kiểm riêng, không dùng `soak_window` (nó trượt khi thu nhỏ).
 - Sleep/resume, đổi màn hình/DPI, mất surface hay device.
 
 ## Giới hạn

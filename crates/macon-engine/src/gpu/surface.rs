@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::msaa::Msaa;
 use crate::profile::{FrameAttemptOutcome, FrameWork, ProfileLevel};
-use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_estimate};
+use crate::resource::{GpuHealth, Handover, ResourceBudget, ResourceStats, surface_bytes_estimate};
 use crate::text::TextSystem;
 use crate::time::Instant;
 
@@ -28,14 +28,62 @@ use crate::runtime::resources::{ResourceService, TextureTurns};
 /// (`frame_timer::FRAME_TIMER_SETS`).
 pub(super) const FRAME_LATENCY: u32 = 2;
 
+/// Card và backend mà một bộ vẽ chạy trên đó.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Card {
+    pub(crate) name: String,
+    pub(crate) backend: String,
+    /// Khe PCI, để phân biệt hai card cùng tên; rỗng nếu backend không cho biết.
+    pub(crate) bus: String,
+    /// Bộ vẽ phần mềm.
+    pub(crate) software: bool,
+}
+
+impl Card {
+    fn of(info: &wgpu::AdapterInfo) -> Self {
+        Self {
+            name: info.name.clone(),
+            backend: info.backend.to_string(),
+            bus: info.device_pci_bus_id.clone(),
+            software: info.device_type == wgpu::DeviceType::Cpu,
+        }
+    }
+}
+
+impl std::fmt::Display for Card {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.name, self.backend)
+    }
+}
+
+/// Không tạo được bộ vẽ cửa sổ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateError {
+    pub(crate) error: Error,
+    /// Card đã chọn, nếu đã tới bước đó.
+    pub(crate) card: Option<Card>,
+}
+
+impl From<Error> for CreateError {
+    fn from(error: Error) -> Self {
+        Self { error, card: None }
+    }
+}
+
 /// Bề mặt của một cửa sổ cộng `Gpu` vẽ lên nó.
 pub(crate) struct Renderer {
-    surface: wgpu::Surface<'static>,
-    /// Tạo bề mặt mới cho cùng cửa sổ, khi bề mặt đang dùng bị `Lost` (W-9).
+    /// `None` khi ứng dụng bị treo trên Android (`release_surface`), hoặc không tạo lại được lúc chạy lại.
+    surface: Option<wgpu::Surface<'static>>,
+    /// Tạo bề mặt mới cho cùng cửa sổ: khi bề mặt đang dùng bị `Lost` (W-9), hoặc khi ứng dụng chạy lại sau lúc bị treo.
     create_surface: Box<dyn Fn() -> Result<wgpu::Surface<'static>, String>>,
     config: wgpu::SurfaceConfiguration,
     /// Định dạng của view vẽ khi khác định dạng bề mặt (chỉ web, `canvas_config`); `None`: view theo bề mặt.
     view_format: Option<wgpu::TextureFormat>,
+    /// Để hỏi khả năng của bề mặt vừa tạo lại.
+    adapter: wgpu::Adapter,
+    /// Bề mặt hỏng mà tạo lại nó không cứu được, dù device còn sống: phải thay cả bộ vẽ (`rebuild_reason`,
+    /// `restore_surface`).
+    surface_broken: Option<String>,
     /// Kích thước bề mặt đã cấu hình; `None` nếu chưa từng cấu hình (vd. tạo lúc đang minimized).
     configured: Option<(u32, u32)>,
     /// Khung trước đã vẽ lại vì atlas đầy mà vẫn đầy: cảnh quá lớn, ngừng thử lại.
@@ -57,25 +105,27 @@ pub(crate) struct Renderer {
     health: Arc<GpuHealth>,
     /// Chỉ bề mặt `PostMultiplied`: khung vẽ vào đích trung gian rồi pass cuối chia alpha lên bề mặt.
     post: Option<PostMultipliedOutput>,
+    card: Card,
     gpu: Gpu,
 }
 
 impl Renderer {
     /// `window` là đích của bề mặt (cửa sổ do `platform` sở hữu); `size` là kích thước vật lý hiện tại của nó; `msaa`
     /// là số mẫu của mọi khung (`WindowConfig::msaa`). `Error::Unsupported` nếu `msaa` là `Msaa::X4` mà adapter không vẽ
-    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`).
+    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu_async`). `accept_software`: xem `check_card`.
     ///
     /// Chỉ native: chặn luồng gọi tới khi [`open`](Self::open) xong. Web gọi thẳng `open`.
     pub(crate) fn new(
         window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
         size: (u32, u32),
         msaa: Msaa,
-    ) -> Result<Self, Error> {
+        accept_software: bool,
+    ) -> Result<Self, CreateError> {
         // `block_on` không chạy được trên web (ADR 0018 QĐ-3): báo lỗi thay vì panic.
         if cfg!(target_arch = "wasm32") {
-            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
+            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
-        pollster::block_on(Self::open(window, size, msaa))
+        pollster::block_on(Self::open(window, size, msaa, accept_software))
     }
 
     /// Tạo bộ vẽ mà không chặn luồng (ADR 0018 QĐ-3); tham số và lỗi như [`new`](Self::new).
@@ -83,8 +133,9 @@ impl Renderer {
         window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
         size: (u32, u32),
         msaa: Msaa,
-    ) -> Result<Self, Error> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        accept_software: bool,
+    ) -> Result<Self, CreateError> {
+        let instance = super::backend::wgpu_instance()?;
         let surfaces = instance.clone();
         let create_surface = Box::new(move || {
             surfaces
@@ -99,6 +150,12 @@ impl Renderer {
             })
             .await
             .map_err(|e| Error::NoAdapter(e.to_string()))?;
+        let card = Card::of(&adapter.get_info());
+        let on_card = |error| CreateError {
+            error,
+            card: Some(card.clone()),
+        };
+        check_card(&card, accept_software).map_err(on_card)?;
         let health = Arc::new(GpuHealth::default());
         let mut caps = surface.get_capabilities(&adapter);
         if cfg!(target_arch = "wasm32") {
@@ -109,7 +166,9 @@ impl Renderer {
             format,
             alpha_mode,
             post,
-        } = window_gpu_async(&adapter, &caps.formats, &caps.alpha_modes, msaa, &health).await?;
+        } = window_gpu_async(&adapter, &caps.formats, &caps.alpha_modes, msaa, &health)
+            .await
+            .map_err(on_card)?;
         let (format, view_format) = if cfg!(target_arch = "wasm32") {
             canvas_config(format)
         } else {
@@ -127,7 +186,7 @@ impl Renderer {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         let mut renderer = Self {
-            surface,
+            surface: Some(surface),
             create_surface,
             config,
             view_format,
@@ -141,18 +200,44 @@ impl Renderer {
             loss: LossReport::default(),
             health,
             post,
+            card,
+            adapter,
+            surface_broken: None,
             gpu,
         };
         renderer.resize(size.0, size.1);
         Ok(renderer)
     }
 
-    /// Cấu hình bề mặt theo kích thước vật lý mới; 0 (minimized), không đổi, hoặc device đã mất thì bỏ qua.
+    /// Thả bề mặt khi ứng dụng bị treo; device, atlas và texture giữ nguyên. Thả một bề mặt đã cấu hình thì wgpu chờ GPU
+    /// rảnh. Từ đây tới `restore_surface` không được vẽ.
+    pub(crate) fn release_surface(&mut self) {
+        release_surface(&mut self.surface, &mut self.configured);
+        self.gpu.acct.surface_bytes = 0;
+    }
+
+    /// Ứng dụng chạy lại với cửa sổ cỡ `width` x `height`: tạo lại bề mặt nếu đã thả, rồi cấu hình. `Some`: không tạo lại
+    /// được, kết quả này phải tới ứng dụng đúng một lần, và bộ vẽ phải được thay (`broken`). Device đã mất thì cũng phải thay
+    /// bộ vẽ, nên không tạo bề mặt cho nó.
+    pub(crate) fn restore_surface(&mut self, width: u32, height: u32) -> Option<FrameOutcome> {
+        let lost = self.health.lost_message().is_some();
+        let (create, adapter, config) = (&self.create_surface, &self.adapter, &self.config);
+        let failed = restore_surface(&mut self.surface, &mut self.surface_broken, lost, || {
+            create_matching(create, adapter, config)
+        });
+        // Lỗi của bề mặt cũ không tính cho bề mặt mới.
+        self.failed_frames = 0;
+        self.hard_failures = 0;
+        self.resize(width, height);
+        failed.map(|e| FrameOutcome::GpuError(Error::Surface(e)))
+    }
+
+    /// Cấu hình bề mặt theo kích thước vật lý mới; 0 (minimized), không đổi, không có bề mặt, hoặc device đã mất thì bỏ qua.
     /// Lệnh GPU nằm trong error scope; lỗi (hết bộ nhớ, validation, không vào scope nào) được báo ở khung kế tiếp
     /// (`deferred`).
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
         let lost = self.health.lost_message().is_some();
-        if !should_configure(self.configured, (width, height), lost) {
+        if self.surface.is_none() || !should_configure(self.configured, (width, height), lost) {
             return;
         }
         let device = self.gpu.core.device.clone();
@@ -164,6 +249,9 @@ impl Renderer {
 
     /// Ghi kích thước mới và gọi `configure` (KHÔNG có scope: người gọi phải bao trong `with_counted_scopes`).
     fn apply_config(&mut self, width: u32, height: u32) {
+        let Some(surface) = &self.surface else {
+            return;
+        };
         self.config.width = width;
         self.config.height = height;
         // `PostMultiplied`: đích trung gian cỡ cũ thả ngay (byte của nó ra khỏi sổ cùng lúc).
@@ -171,7 +259,7 @@ impl Renderer {
             post.resized((width, height), &mut self.gpu.acct);
         }
         self.gpu.acct.surface_bytes = surface_estimate(&self.config);
-        self.surface.configure(&self.gpu.core.device, &self.config);
+        surface.configure(&self.gpu.core.device, &self.config);
         self.configured = Some((width, height));
     }
 
@@ -192,6 +280,27 @@ impl Renderer {
     /// Đặt ngân sách cho các khung sau.
     pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
+    }
+
+    /// Phần được chép sang bộ vẽ thay bộ vẽ này.
+    pub(crate) fn handover(&self) -> Handover {
+        self.gpu.handover()
+    }
+
+    /// Bộ vẽ này thay một bộ vẽ đã mất GPU: nhận phần chép sang, trước khung đầu tiên.
+    pub(crate) fn take_over(&mut self, handover: &Handover) {
+        self.gpu.take_over(handover);
+    }
+
+    /// Card đang dùng.
+    pub(crate) fn card(&self) -> &Card {
+        &self.card
+    }
+
+    /// Lý do bộ vẽ này không vẽ được nữa và phải được thay: mất device, hoặc bề mặt hỏng hẳn.
+    pub(crate) fn broken(&self) -> Option<Error> {
+        let lost = self.health.lost_message().map(Error::DeviceLost);
+        lost.or_else(|| self.surface_broken.clone().map(Error::Surface))
     }
 
     /// Bộ vẽ cho các lời gọi texture của `Context`.
@@ -271,8 +380,8 @@ impl Renderer {
             );
         }
         // Trước mọi đường trả sớm vì mất device: lần thử trên device đã mất vẫn phân giải texture và trả sổ (WP-T3 L3).
-        // Damage chưa có người nhận (WP-IMG i3).
-        let _damage = self.gpu.open_texture_attempt();
+        // Damage của texture đã được đánh dấu cho khung này (WP-IMG i3).
+        self.gpu.open_texture_attempt();
         // Web: khung không có error scope (`with_frame_scopes`), nên lỗi của các khung trước tới đây.
         if cfg!(target_arch = "wasm32") {
             let late = late_errors(&self.health, &mut self.seen_uncaptured);
@@ -386,7 +495,14 @@ impl Renderer {
         scale: f32,
         physical: (u32, u32),
     ) -> Result<Drawn, (FrameOutcome, FrameAttemptOutcome, bool)> {
-        let surface = &self.surface;
+        // Không xảy ra: có giấy phép thì bề mặt đã cấu hình, và thả bề mặt thì xoá `configured`.
+        let Some(surface) = &self.surface else {
+            return Err((
+                FrameOutcome::GpuError(Error::Surface("the window has no surface".into())),
+                FrameAttemptOutcome::Failed,
+                false,
+            ));
+        };
         let acquired = self.gpu.timed(
             |work| &mut work.acquire_ns,
             |_| surface.get_current_texture(),
@@ -396,10 +512,12 @@ impl Renderer {
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
                 let recovery = recovery_after(&other, self.failed_frames);
-                let recovered =
-                    recover_surface(recovery, &mut self.surface, &self.create_surface, |new| {
-                        new.configure(&self.gpu.core.device, &self.config);
-                    });
+                let (create, adapter, config) = (&self.create_surface, &self.adapter, &self.config);
+                let create = || create_matching(create, adapter, config);
+                let recovered = recover_surface(recovery, &mut self.surface, create, |new| {
+                    new.configure(&self.gpu.core.device, config);
+                });
+                self.surface_broken = rebuild_reason(recovery, recovered.as_ref().err());
                 let outcome = surface_failure_outcome(&other, self.failed_frames);
                 self.failed_frames += 1;
                 return Err(match recovered {
@@ -471,6 +589,17 @@ pub(super) struct WindowGpu {
     pub(super) alpha_mode: wgpu::CompositeAlphaMode,
     /// Chỉ bề mặt `PostMultiplied` (`needs_unpremultiply`).
     pub(super) post: Option<PostMultipliedOutput>,
+}
+
+/// Có dùng `card` không. Lúc tạo lại GPU, card thật có thể tạm vắng mặt mà không báo lỗi (wgpu bỏ qua card tạo
+/// lỗi khi liệt kê), khi đó chỉ còn bộ vẽ phần mềm: chưa nhận nó (`accept_software` là `false`) để lần thử sau gặp lại card.
+fn check_card(card: &Card, accept_software: bool) -> Result<(), Error> {
+    if card.software && !accept_software {
+        return Err(Error::NoAdapter(format!(
+            "only the software adapter {card} is available"
+        )));
+    }
+    Ok(())
 }
 
 /// Định dạng của bề mặt có `formats` (capabilities): định dạng sRGB đầu tiên, không có thì định dạng đầu tiên.
@@ -762,17 +891,81 @@ fn lost_outcome(lost: &str) -> FrameOutcome {
 /// không nhận hai swapchain cùng lúc. `Err`: không tạo lại được, bề mặt cũ giữ nguyên.
 fn recover_surface<S>(
     recovery: Recovery,
-    surface: &mut S,
+    surface: &mut Option<S>,
     create: impl FnOnce() -> Result<S, String>,
     configure: impl FnOnce(&S),
 ) -> Result<(), String> {
     if recovery.recreate {
-        *surface = create()?;
+        *surface = Some(create()?);
     }
-    if recovery.reconfigure {
+    if recovery.reconfigure
+        && let Some(surface) = surface
+    {
         configure(surface);
     }
     Ok(())
+}
+
+/// Thả bề mặt khi ứng dụng bị treo: Android huỷ cửa sổ gốc ngay sau đó. Bề mặt mới phải được cấu hình lại từ đầu.
+fn release_surface<S>(surface: &mut Option<S>, configured: &mut Option<(u32, u32)>) {
+    *surface = None;
+    *configured = None;
+}
+
+/// Tạo lại bề mặt đã thả khi ứng dụng chạy lại; đang có bề mặt, hoặc device đã mất, thì không làm gì. Được thì bề mặt mới
+/// thay cho cả bề mặt cũ đã hỏng: xoá `broken`. Không được thì ghi lý do vào `broken` và trả nó.
+fn restore_surface<S>(
+    surface: &mut Option<S>,
+    broken: &mut Option<String>,
+    device_lost: bool,
+    create: impl FnOnce() -> Result<S, String>,
+) -> Option<String> {
+    if surface.is_some() || device_lost {
+        return None;
+    }
+    let created = create().map_err(|e| format!("no usable surface after resuming: {e}"));
+    *broken = created.as_ref().err().cloned();
+    *surface = created.ok();
+    broken.clone()
+}
+
+/// Bề mặt mới từ `create`, nếu bộ vẽ đang có dùng được nó (`check_surface`).
+fn create_matching(
+    create: impl FnOnce() -> Result<wgpu::Surface<'static>, String>,
+    adapter: &wgpu::Adapter,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<wgpu::Surface<'static>, String> {
+    let new = create()?;
+    let caps = new.get_capabilities(adapter);
+    check_surface(&caps.formats, &caps.alpha_modes, config)?;
+    Ok(new)
+}
+
+/// Bề mặt vừa tạo lại có dùng được với bộ vẽ đang có không: pipeline của nó gắn với định dạng và cách ghép alpha cũ.
+fn check_surface(
+    formats: &[wgpu::TextureFormat],
+    alpha_modes: &[wgpu::CompositeAlphaMode],
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    if !formats.contains(&config.format) {
+        return Err(format!("it no longer supports {:?}", config.format));
+    }
+    let auto = config.alpha_mode == wgpu::CompositeAlphaMode::Auto;
+    if !auto && !alpha_modes.contains(&config.alpha_mode) {
+        return Err(format!("it no longer supports {:?}", config.alpha_mode));
+    }
+    Ok(())
+}
+
+/// Lý do phải thay cả bộ vẽ sau khi xử lý một lần lấy texture hỏng theo `recovery`; `None`: bề mặt còn cứu được. `error`: lỗi
+/// lúc tạo lại bề mặt. Bề mặt mới mà vẫn `Lost` tới hết số lần thử thì hỏng ở tầng dưới, có thể là device mất mà wgpu không
+/// báo. `Outdated` và hết giờ không tính: thay bộ vẽ làm mất texture của ứng dụng.
+fn rebuild_reason(recovery: Recovery, error: Option<&String>) -> Option<String> {
+    if let Some(error) = error {
+        return Some(format!("the lost surface could not be recreated: {error}"));
+    }
+    (recovery.recreate && !recovery.redraw)
+        .then(|| "the surface is still lost after being recreated".into())
 }
 
 /// Khung đã vẽ xong nhưng chưa present.
@@ -841,7 +1034,7 @@ fn unready_outcome(
     deferred: &mut Option<FrameOutcome>,
 ) -> Option<FrameOutcome> {
     if let Some(lost) = lost {
-        // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
+        // Mất device: chỉ báo, không quay vòng thử lại (Q3). Vòng lặp cửa sổ thay cả bộ vẽ (`platform::gpu_slot`).
         return Some(lost_outcome(lost));
     }
     if configured.is_some() {
@@ -894,12 +1087,12 @@ fn should_configure(configured: Option<(u32, u32)>, target: (u32, u32), device_l
 }
 
 /// Số khung cứng liên tiếp sau một khung nữa (bão hoà, không tràn).
-fn next_hard_failures(previous: u32, hard: bool) -> u32 {
+pub(super) fn next_hard_failures(previous: u32, hard: bool) -> u32 {
     if hard { previous.saturating_add(1) } else { 0 }
 }
 
 /// Đủ khung cứng liên tiếp để vòng liên tục ngừng tự vẽ (một sự kiện bên ngoài vẫn gây khung mới).
-fn hard_failures_stalled(count: u32) -> bool {
+pub(super) fn hard_failures_stalled(count: u32) -> bool {
     count >= MAX_FRAME_RETRIES
 }
 
@@ -956,6 +1149,62 @@ fn needs_configure(configured: Option<(u32, u32)>, target: (u32, u32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recreated_surface_must_match_the_renderer() {
+        use wgpu::CompositeAlphaMode::{Auto, Opaque, PreMultiplied};
+        use wgpu::TextureFormat::{Bgra8UnormSrgb, Rgba8UnormSrgb, Rgba16Float};
+        let config = |alpha_mode| wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: Bgra8UnormSrgb,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: FRAME_LATENCY,
+            alpha_mode,
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        let same = [Rgba8UnormSrgb, Bgra8UnormSrgb];
+        assert_eq!(check_surface(&same, &[Opaque], &config(Opaque)), Ok(()));
+        // `Auto` chỉ được chọn khi bề mặt không liệt kê mode nào.
+        assert_eq!(check_surface(&same, &[], &config(Auto)), Ok(()));
+        assert!(check_surface(&[Rgba16Float], &[Opaque], &config(Opaque)).is_err());
+        assert!(check_surface(&same, &[PreMultiplied], &config(Opaque)).is_err());
+        assert!(check_surface(&[], &[], &config(Opaque)).is_err());
+    }
+
+    #[test]
+    fn only_a_hopeless_surface_replaces_the_renderer() {
+        use wgpu::CurrentSurfaceTexture as T;
+        let failed = "no window".to_owned();
+        let last = MAX_FRAME_RETRIES;
+        assert!(rebuild_reason(recovery_after(&T::Lost, 0), Some(&failed)).is_some());
+        for failures in 0..last {
+            let recovery = recovery_after(&T::Lost, failures);
+            assert_eq!(rebuild_reason(recovery, None), None, "{failures}");
+        }
+        assert!(rebuild_reason(recovery_after(&T::Lost, last), None).is_some());
+        for other in [T::Outdated, T::Timeout, T::Occluded, T::Validation] {
+            let recovery = recovery_after(&other, last);
+            assert_eq!(rebuild_reason(recovery, None), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_software_adapter_is_taken_only_when_accepted() {
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        for device in [Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu] {
+            let card = Card::of(&wgpu::AdapterInfo::new(device, wgpu::Backend::Vulkan));
+            assert_eq!(check_card(&card, true), Ok(()), "{device:?}");
+            let refused = check_card(&card, false);
+            assert_eq!(
+                matches!(refused, Err(Error::NoAdapter(_))),
+                device == Cpu,
+                "{device:?}: {refused:?}"
+            );
+        }
+    }
 
     #[test]
     fn surface_lifecycle_minimize_restore_resize() {
@@ -1476,7 +1725,7 @@ mod tests {
         }
         let run = |texture: wgpu::CurrentSurfaceTexture, created: bool| {
             let log = Log::default();
-            let mut surface = Fake("cũ", log.clone());
+            let mut surface = Some(Fake("cũ", log.clone()));
             let result = recover_surface(
                 recovery_after(&texture, 0),
                 &mut surface,
@@ -1492,18 +1741,57 @@ mod tests {
                 |s| log.borrow_mut().push(format!("cấu hình {}", s.0)),
             );
             let steps = log.borrow().join(", ");
-            (result, surface.0, steps)
+            (result, surface.as_ref().map(|s| s.0), steps)
         };
         use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Timeout};
         assert_eq!(
             run(Lost, true),
-            (Ok(()), "mới", "tạo, thả cũ, cấu hình mới".into())
+            (Ok(()), Some("mới"), "tạo, thả cũ, cấu hình mới".into())
         );
         let (failed, kept, steps) = run(Lost, false);
-        assert_eq!((failed, kept), (Err("no window".into()), "cũ"));
+        assert_eq!((failed, kept), (Err("no window".into()), Some("cũ")));
         assert!(!steps.contains("cấu hình"), "{steps}");
-        assert_eq!(run(Outdated, true), (Ok(()), "cũ", "cấu hình cũ".into()));
-        assert_eq!(run(Timeout, true), (Ok(()), "cũ", String::new()));
+        assert_eq!(
+            run(Outdated, true),
+            (Ok(()), Some("cũ"), "cấu hình cũ".into())
+        );
+        assert_eq!(run(Timeout, true), (Ok(()), Some("cũ"), String::new()));
+    }
+
+    #[test]
+    fn a_suspended_surface_is_dropped_and_forgets_its_configuration() {
+        let alive = std::rc::Rc::new(());
+        let (mut surface, mut configured) = (Some(alive.clone()), Some((800, 600)));
+        release_surface(&mut surface, &mut configured);
+        assert_eq!(std::rc::Rc::strong_count(&alive), 1, "bề mặt chưa bị thả");
+        assert_eq!((surface, configured), (None, None));
+    }
+
+    /// Bề mặt cũ hỏng trước lúc treo không làm mất texture nếu bề mặt mới dùng được; không dùng được thì bộ vẽ phải được thay.
+    #[test]
+    fn a_resumed_surface_is_created_only_when_it_is_missing_and_usable() {
+        let run = |old: Option<u8>, was_broken: bool, lost: bool, new: Result<u8, String>| {
+            let (mut surface, mut created) = (old, false);
+            let mut broken = was_broken.then(|| "old".to_owned());
+            let failed = restore_surface(&mut surface, &mut broken, lost, || {
+                created = true;
+                new
+            });
+            (surface, created, broken, failed)
+        };
+        let old = || Some("old".to_owned());
+        assert_eq!(run(None, false, false, Ok(2)), (Some(2), true, None, None));
+        assert_eq!(run(None, true, false, Ok(2)), (Some(2), true, None, None));
+        // Bề mặt không được thả (iOS): nó vẫn hỏng.
+        assert_eq!(
+            run(Some(1), true, false, Ok(2)),
+            (Some(1), false, old(), None)
+        );
+        assert_eq!(run(None, false, true, Ok(2)), (None, false, None, None));
+        let (surface, created, broken, failed) = run(None, false, false, Err("no window".into()));
+        assert_eq!((surface, created), (None, true));
+        assert!(failed.as_ref().is_some_and(|e| e.contains("no window")));
+        assert_eq!(broken, failed);
     }
 
     /// Điểm nối của W-9, kiểm bằng quét nguồn: `prepare_and_draw` phục hồi qua `recover_surface` với chính hàm đã tạo bề mặt
@@ -1520,7 +1808,55 @@ mod tests {
             })
             .collect();
         assert_eq!(code.matches(".create_surface(").count(), 1);
-        assert!(code.contains("recover_surface(recovery,&mutself.surface,&self.create_surface,"));
+        assert!(code.contains("let(create,adapter,config)=(&self.create_surface,"));
+        assert!(code.contains("recover_surface(recovery,&mutself.surface,create,"));
+    }
+
+    /// Điểm nối của vòng đời di động, kiểm bằng quét nguồn vì không có cửa sổ thật: `suspended` đánh dấu treo rồi thả bề mặt,
+    /// không trả về sớm ở giữa vì app thoát; chạy lại thì tạo lại bề mặt, báo cỡ và lỗi, thay bộ vẽ nếu
+    /// cần, rồi mới xin khung. Lịch phục hồi GPU dừng và chạy tiếp cùng lúc.
+    #[test]
+    fn the_window_loop_releases_and_restores_the_surface() {
+        let code = super::super::non_test_lines(include_str!("../platform/mod.rs"))
+            .iter()
+            .map(|line| line.split("//").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let steps = |function: &str, steps: &[&str]| {
+            let start = code.find(function).expect(function);
+            let body = &code[start..];
+            let body = &body[..body.find("\n    }").expect("hết hàm")];
+            let mut at = 0;
+            for step in steps {
+                let found = body[at..].find(step);
+                at += found.unwrap_or_else(|| panic!("thiếu `{step}` đúng thứ tự: {function}"));
+            }
+            body[..at].matches("return").count()
+        };
+        let suspended = [
+            ".set_suspended(true, now)",
+            ".gpu.suspend(now)",
+            "self.touch.cancel()",
+            "SUSPEND_DROPS_SURFACE",
+            ".release_surface()",
+        ];
+        // Chỉ một lần trả về sớm: chưa có cửa sổ hoặc đã treo rồi.
+        assert_eq!(steps("fn suspended(", &suspended), 1);
+        let resumed = [
+            ".set_suspended(false, now)",
+            ".gpu.resume(now)",
+            ".restore_surface(",
+            "[resized]",
+            ".chain(failed.map(PlatformEvent::Frame))",
+            "dispatch_in_order(events,",
+            "self.serve_gpu(event_loop)",
+            "self.request_frame()",
+        ];
+        steps("fn resume_window(", &resumed);
+        steps(
+            "fn resumed(",
+            &["self.resume_window(event_loop)", "self.create("],
+        );
     }
 
     /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình rồi mới xin giấy phép, và

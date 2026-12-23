@@ -26,7 +26,11 @@ const ERROR: &str = "data-macon-error";
 /// Trang theo dõi thuộc tính `data-macon-state` của canvas: `starting`, rồi `ready` hoặc `failed` (kèm
 /// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt.
 ///
-/// Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước khi vẽ chữ), IME, clipboard, gỡ khỏi trang. Lỗi
+/// Mất GPU: engine tự xin lại, cũng bất đồng bộ, và báo như trên native (`GpuRestored`, `GpuUnavailable`); thuộc tính
+/// `data-macon-state` giữ `ready`. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
+/// tiếp.
+///
+/// Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước khi vẽ chữ), IME, clipboard, chạm, gỡ khỏi trang. Lỗi
 /// GPU của một khung được báo ở khung sau đó, không phải ở chính khung đó.
 ///
 /// # Errors

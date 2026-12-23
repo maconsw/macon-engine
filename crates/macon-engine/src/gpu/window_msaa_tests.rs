@@ -107,8 +107,8 @@ fn call_arguments(rest: &str) -> Vec<String> {
 }
 
 /// Điểm nối `platform::run` → `Renderer::new` (Codex b7 vòng 1), kiểm bằng quét nguồn vì CI và home1 không mở được cửa
-/// sổ: phần mã không test của `platform/mod.rs` (bỏ comment) gọi `Renderer::new` đúng MỘT lần, đối số số mẫu (cuối)
-/// là `self.config.msaa`, và `Runner` giữ nguyên `WindowConfig` mà `run` nhận (trường viết tắt `config,`). Không thay
+/// sổ: phần mã không test của `platform/mod.rs` (bỏ comment) gọi `Renderer::new` (native) và `Renderer::open` (web) mỗi hàm
+/// đúng MỘT lần, đối số số mẫu (thứ ba) là `self.config.msaa`, và `Runner` giữ nguyên `WindowConfig` mà `run` nhận (trường viết tắt `config,`). Không thay
 /// cho việc xem tay một cửa sổ thật (nợ #116).
 #[test]
 fn platform_passes_the_window_msaa_to_the_renderer() {
@@ -119,27 +119,28 @@ fn platform_passes_the_window_msaa_to_the_renderer() {
         .collect::<Vec<_>>()
         .join("\n");
     let what = "test=platform_passes_the_window_msaa_to_the_renderer tệp=platform/mod.rs";
-    let call = "Renderer::new(";
-    let calls: Vec<Vec<String>> = code
-        .match_indices(call)
-        .map(|(at, _)| call_arguments(&code[at + call.len()..]))
-        .collect();
-    assert_eq!(
-        calls.len(),
-        1,
-        "{what}: phải gọi `{call}..)` đúng một lần, được {calls:?}"
-    );
-    assert_eq!(
-        calls[0].len(),
-        3,
-        "{what}: `Renderer::new(cửa sổ, cỡ, msaa)`, được {:?}",
-        calls[0]
-    );
-    assert_eq!(
-        calls[0][2], "self.config.msaa",
-        "{what}: số mẫu của bộ vẽ cửa sổ phải là `WindowConfig::msaa` của cấu hình, được {:?}",
-        calls[0]
-    );
+    for call in ["Renderer::new(", "Renderer::open("] {
+        let calls: Vec<Vec<String>> = code
+            .match_indices(call)
+            .map(|(at, _)| call_arguments(&code[at + call.len()..]))
+            .collect();
+        assert_eq!(
+            calls.len(),
+            1,
+            "{what}: phải gọi `{call}..)` đúng một lần, được {calls:?}"
+        );
+        assert_eq!(
+            calls[0].len(),
+            4,
+            "{what}: `{call}cửa sổ, cỡ, msaa, nhận card phần mềm)`, được {:?}",
+            calls[0]
+        );
+        assert_eq!(
+            calls[0][2], "self.config.msaa",
+            "{what}: số mẫu của bộ vẽ cửa sổ phải là `WindowConfig::msaa` của cấu hình, được {:?}",
+            calls[0]
+        );
+    }
     let stored = lines.iter().filter(|line| line.trim() == "config,").count();
     assert_eq!(
         stored, 1,

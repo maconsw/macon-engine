@@ -26,6 +26,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo check --workspace --locked
       - run: cargo test --workspace --locked
+      # Điều kiện Desktop Beta (issue #289): rustdoc không cảnh báo. Chạy ở cả hai hệ điều hành vì có mã theo cfg.
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # ADR 0018 E-W0 (chủ dự án duyệt 2026-12-14, issue #115): engine phải BIÊN DỊCH sạch cho web. Chỉ kiểm biên dịch,
   # không chạy gì trên trình duyệt (smoke test trình duyệt là E-W1, cần duyệt riêng). RUSTFLAGS -D warnings: cảnh báo
@@ -112,6 +116,7 @@ jobs:
         clip
         text_color
         alpha_pixels
+        image
     steps:
       - uses: actions/checkout@v4
       - run: rustup show

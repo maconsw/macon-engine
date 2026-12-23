@@ -1,6 +1,7 @@
 //! Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -10,19 +11,22 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 mod alarm;
 mod clipboard;
+mod gpu_slot;
 mod input;
 mod opening;
+mod touch;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod window_frame;
 
 use self::alarm::Alarm;
+use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
 use self::opening::Opening;
 #[cfg(target_arch = "wasm32")]
 pub use self::web::run_on_canvas;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
-use crate::gpu::Renderer;
+use crate::gpu::{CreateError, Renderer};
 use crate::memory::MemoryLedger;
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
@@ -39,10 +43,18 @@ use crate::runtime::title::apply_title;
 pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
+use touch::{TOUCH_IS_POINTER, TouchPointer};
 use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
+
+/// Hệ điều hành di động: cửa sổ phủ màn hình.
+const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// Android huỷ cửa sổ gốc ngay sau `suspended`, nên mọi bề mặt phải được thả trước khi callback đó trả về (hợp đồng của
+/// winit). iOS giữ nguyên cửa sổ: chỉ ngừng vẽ.
+const SUSPEND_DROPS_SURFACE: bool = cfg!(target_os = "android");
 
 /// Focus khi chưa nhận `WindowEvent::Focused` nào: coi là có (ADR 0016 QĐ-8), dùng cho cổng clipboard.
 const DEFAULT_FOCUSED: bool = true;
@@ -213,6 +225,12 @@ fn window_resized(
     (physical, maximized)
 }
 
+/// Cỡ xin hệ điều hành khi mở cửa sổ. `fills_screen` (di động): không xin, cửa sổ phủ màn hình; iOS sẽ mở cửa sổ đúng cỡ
+/// được xin, nhỏ hơn màn hình.
+fn initial_size(size: Size, fills_screen: bool) -> Option<LogicalSize<f64>> {
+    (!fills_screen).then(|| LogicalSize::new(f64::from(size.width), f64::from(size.height)))
+}
+
 /// Đổi kích thước vật lý sang dp.
 fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     Size::new(
@@ -266,11 +284,12 @@ impl std::task::Wake for WinitWaker {
 }
 
 /// Bộ vẽ đang được tạo bất đồng bộ.
-type OpeningRenderer = Opening<Result<Renderer, Error>>;
+type OpeningRenderer = Opening<Result<Renderer, CreateError>>;
 
 struct Gfx {
     window: Arc<Window>,
-    renderer: Renderer,
+    /// Bộ vẽ; tạm vắng từ lúc GPU mất tới lúc tạo lại được.
+    gpu: GpuSlot<Renderer>,
 }
 
 struct Runner<A: App> {
@@ -294,6 +313,8 @@ struct Runner<A: App> {
     loop_state: LoopState,
     /// Kéo, phóng to và nút đang giữ của cửa sổ.
     frame: FrameState,
+    /// Ngón đang đóng vai con trỏ (chỉ di động, xem `TOUCH_IS_POINTER`).
+    touch: TouchPointer,
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
     alarm: Alarm,
@@ -303,7 +324,8 @@ struct Runner<A: App> {
     /// Id khung và `FrameStats` của cửa sổ (ADR 0017 QĐ-14.1).
     profiler: FrameProfiler,
     state: Option<Gfx>,
-    /// Cửa sổ đang chờ bộ vẽ được tạo bất đồng bộ (chỉ web; native tạo xong ngay trong `resumed`).
+    /// Cửa sổ đang chờ bộ vẽ được tạo bất đồng bộ (chỉ web; native tạo xong ngay). `state` là `None`: bộ vẽ đầu tiên; có
+    /// `state`: bộ vẽ thay cái đã mất GPU.
     opening: Option<(Arc<Window>, OpeningRenderer)>,
     /// Đánh thức vòng lặp để hỏi lại `opening`.
     task_waker: std::task::Waker,
@@ -329,6 +351,7 @@ impl<A: App> Runner<A> {
         Ok(Self {
             last_title: Some(config.title.clone()),
             frame: FrameState::new(config.frame),
+            touch: TouchPointer::default(),
             config,
             attributes,
             app,
@@ -358,15 +381,14 @@ impl<A: App> Runner<A> {
     fn create_window(&self, event_loop: &ActiveEventLoop) -> Result<Arc<Window>, Error> {
         // Tạo ẩn: hiện ngay thì người dùng thấy khung trắng suốt lúc khởi tạo GPU (issue #252). Khởi tạo lỗi thì
         // cửa sổ bị huỷ và `run` trả lỗi, không có gì để hiện.
-        let attributes = self
+        let mut attributes = self
             .attributes
             .clone()
             .with_visible(false)
-            .with_title(self.config.title.clone())
-            .with_inner_size(LogicalSize::new(
-                f64::from(self.config.size.width),
-                f64::from(self.config.size.height),
-            ));
+            .with_title(self.config.title.clone());
+        if let Some(size) = initial_size(self.config.size, MOBILE) {
+            attributes = attributes.with_inner_size(size);
+        }
         let attributes = frame_attributes(attributes, self.config.frame);
         let window = Arc::new(
             event_loop
@@ -380,20 +402,67 @@ impl<A: App> Runner<A> {
     /// Cửa sổ và bộ vẽ, chặn luồng tới khi GPU sẵn sàng (native).
     fn create(&self, event_loop: &ActiveEventLoop) -> Result<Gfx, Error> {
         let window = self.create_window(event_loop)?;
-        let size = self.frame.physical_size(&*window);
-        let renderer = Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
-        self.attach(window, renderer)
+        let gpu = GpuSlot::new(self.create_renderer(&window, true).map_err(|e| e.error)?);
+        Ok(Gfx { window, gpu })
+    }
+
+    /// Bộ vẽ mới cho `window`, chặn luồng (native); bộ vẽ cũ của nó phải đã bị thả. `accept_software`: chỉ còn card phần
+    /// mềm cũng nhận.
+    fn create_renderer(
+        &self,
+        window: &Arc<Window>,
+        accept_software: bool,
+    ) -> Result<Renderer, CreateError> {
+        let size = self.frame.physical_size(&**window);
+        self.attach(Renderer::new(
+            window.clone(),
+            (size.width, size.height),
+            self.config.msaa,
+            accept_software,
+        )?)
+    }
+
+    /// Như `create_renderer` nhưng không chặn luồng (web, ADR 0018 QĐ-3): lần gọi đầu bắt đầu việc tạo, các lần sau hỏi lại
+    /// chính việc đó. `Pending`: `task_waker` đánh thức vòng lặp khi có tiến triển.
+    fn poll_renderer(
+        &mut self,
+        window: &Arc<Window>,
+        accept_software: bool,
+    ) -> Poll<Result<Renderer, CreateError>> {
+        let (window, mut opening) = self.opening.take().unwrap_or_else(|| {
+            let size = self.frame.physical_size(&**window);
+            let renderer = Renderer::open(
+                window.clone(),
+                (size.width, size.height),
+                self.config.msaa,
+                accept_software,
+            );
+            let opening = Opening::new(renderer, self.task_waker.clone());
+            (window.clone(), opening)
+        });
+        match opening.poll() {
+            Some(created) => Poll::Ready(created.and_then(|renderer| self.attach(renderer))),
+            None => {
+                self.opening = Some((window, opening));
+                Poll::Pending
+            }
+        }
     }
 
     /// Nối bộ vẽ vừa tạo vào sổ bộ nhớ và vòng lặp.
-    fn attach(&self, window: Arc<Window>, mut renderer: Renderer) -> Result<Gfx, Error> {
+    fn attach(&self, mut renderer: Renderer) -> Result<Renderer, CreateError> {
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;
         // Mất device lúc rảnh: đánh thức vòng lặp để `drain_proxy` báo ngay. Vòng lặp đã đóng thì `Proxy` bỏ qua.
         let proxy = self.proxy.clone();
         renderer.on_device_lost(move || proxy.device_lost());
-        Ok(Gfx { window, renderer })
+        Ok(renderer)
+    }
+
+    /// Bộ vẽ của cửa sổ; `None` khi chưa có cửa sổ hoặc GPU đang mất.
+    fn renderer_mut(&mut self) -> Option<&mut Renderer> {
+        self.state.as_mut()?.gpu.renderer_mut()
     }
 
     /// Gắn vào canvas rồi xin GPU mà không chặn luồng (web, ADR 0018 QĐ-3). `App` chưa nhận gì tới khi có bộ vẽ.
@@ -408,26 +477,34 @@ impl<A: App> Runner<A> {
         };
         #[cfg(target_arch = "wasm32")]
         web::opening(&window);
-        let size = self.frame.physical_size(&*window);
-        let renderer = Renderer::open(window.clone(), (size.width, size.height), self.config.msaa);
-        self.opening = Some((window, Opening::new(renderer, self.task_waker.clone())));
-        self.poll_opening(event_loop);
+        self.finish_opening(event_loop, window);
     }
 
-    /// Hỏi lại việc tạo bộ vẽ đang chờ (nếu có); xong thì chạy `App`.
+    /// Hỏi lại việc tạo bộ vẽ đầu tiên đang chờ (nếu có). Việc thay bộ vẽ đã mất GPU do `serve_gpu` hỏi.
     fn poll_opening(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(renderer) = self.opening.as_mut().and_then(|(_, o)| o.poll()) else {
+        if self.state.is_none()
+            && let Some((window, _)) = &self.opening
+        {
+            let window = window.clone();
+            self.finish_opening(event_loop, window);
+        }
+    }
+
+    /// Đẩy việc tạo bộ vẽ đầu tiên đi tiếp; xong thì chạy `App`.
+    fn finish_opening(&mut self, event_loop: &ActiveEventLoop, window: Arc<Window>) {
+        let Poll::Ready(renderer) = self.poll_renderer(&window, true) else {
             return;
         };
-        let Some((window, _)) = self.opening.take() else {
-            return;
-        };
-        let created = renderer.and_then(|renderer| self.attach(window.clone(), renderer));
+        let renderer = renderer.map_err(|e| e.error);
         #[cfg(target_arch = "wasm32")]
-        match &created {
+        match &renderer {
             Ok(_) => web::opened(&window),
             Err(e) => web::failed(Some(&window), e),
         }
+        let created = renderer.map(|renderer| Gfx {
+            window,
+            gpu: GpuSlot::new(renderer),
+        });
         self.start(event_loop, created);
     }
 
@@ -457,8 +534,8 @@ impl<A: App> Runner<A> {
     /// Cho cache của engine (chữ, pool viewport) đuổi về dưới hạn mức hiện tại của sổ, đồng bộ.
     fn fit_engine_caches(&mut self) {
         self.text.fit_memory();
-        if let Some(gfx) = self.state.as_mut() {
-            gfx.renderer.fit_memory();
+        if let Some(renderer) = self.renderer_mut() {
+            renderer.fit_memory();
         }
     }
 
@@ -498,15 +575,16 @@ impl<A: App> Runner<A> {
         let stats = self
             .state
             .as_ref()
-            .map_or_else(ResourceStats::default, |gfx| gfx.renderer.stats());
+            .map_or_else(ResourceStats::default, |gfx| gfx.gpu.stats());
         // Lần thử khung bắt đầu ở đầu dispatch `RedrawRequested`, TRƯỚC khi app được gọi (QĐ-14.1).
-        let attempt = match self.state.as_mut() {
-            Some(gfx) if is_redraw_event => {
+        let renderer = self.state.as_mut().and_then(|gfx| gfx.gpu.renderer_mut());
+        let attempt = match renderer {
+            Some(renderer) if is_redraw_event => {
                 let level = self.profiler.level();
                 let id = self
                     .profiler
                     .begin(Instant::now, TextCounters::read(Some(&self.text), level));
-                gfx.renderer.begin_attempt(id, level);
+                renderer.begin_attempt(id, level);
                 Some(id)
             }
             _ => None,
@@ -521,7 +599,7 @@ impl<A: App> Runner<A> {
         ctx.stats = stats;
         ctx.frame_stats = self.profiler.last();
         ctx.frame_attempt = attempt;
-        ctx.resources = self.state.as_mut().map(|gfx| gfx.renderer.resources());
+        ctx.resources = self.state.as_mut().map(|gfx| gfx.gpu.resources());
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
         let Some((mut commands, clipboard_reply)) = deliver_to_app(
@@ -551,7 +629,7 @@ impl<A: App> Runner<A> {
             return false;
         };
         if let Some(budget) = commands.budget {
-            gfx.renderer.set_budget(budget);
+            gfx.gpu.set_budget(budget);
         }
         if let Some(icon) = commands.cursor
             && let Some(icon) = self.frame.app_cursor(icon)
@@ -573,8 +651,8 @@ impl<A: App> Runner<A> {
         let mut needs_redraw = false;
         let mut frame_report = None;
         let mut attempt_outcome = FrameAttemptOutcome::NotDrawn;
-        if render {
-            let (frame, outcome) = gfx.renderer.render(
+        if render && let Some(renderer) = gfx.gpu.renderer_mut() {
+            let (frame, outcome) = renderer.render(
                 commands.clear.unwrap_or(Color::BLACK),
                 &commands.list.unwrap_or_default(),
                 &mut self.text,
@@ -583,22 +661,28 @@ impl<A: App> Runner<A> {
             );
             attempt_outcome = outcome;
             // Atlas glyph vừa xoá, hoặc có path bị hoãn mà van còn cho xin khung (WP-PATH I-P11).
-            needs_redraw = frame.wants_redraw() || gfx.renderer.wants_path_frame();
+            needs_redraw = frame.wants_redraw() || renderer.wants_path_frame();
             if frame.should_report() {
                 frame_report = Some(frame);
             }
             // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
             self.text.reconcile_memory();
         }
-        if attempt.is_some() {
-            let work = gfx.renderer.end_attempt();
+        if attempt.is_some()
+            && let Some(renderer) = gfx.gpu.renderer_mut()
+        {
+            let work = renderer.end_attempt();
             let level = self.profiler.attempt_level();
             let text = TextCounters::read(Some(&self.text), level);
             self.profiler
                 .finish(attempt_outcome, work, text, Instant::now);
+            self.loop_state.frame_attempted(attempt_outcome);
         }
+        let renderer = gfx.gpu.renderer();
+        // GPU đang mất: vòng liên tục ngừng, và lời xin khung bị bỏ (có GPU lại thì engine tự xin một khung).
+        let has_gpu = renderer.is_some();
         self.loop_state
-            .set_surface_stalled(gfx.renderer.surface_stalled());
+            .set_surface_stalled(renderer.is_none_or(Renderer::surface_stalled));
         let outcome = self.loop_state.apply(
             &Commands {
                 clear: None,
@@ -617,7 +701,7 @@ impl<A: App> Runner<A> {
         if reveal != Reveal::Keep {
             gfx.window.set_visible(true);
         }
-        if outcome.request_redraw || reveal == Reveal::ShowAndRedraw {
+        if has_gpu && (outcome.request_redraw || reveal == Reveal::ShowAndRedraw) {
             gfx.window.request_redraw();
         }
         if outcome.exit {
@@ -660,8 +744,8 @@ impl<A: App> Runner<A> {
         // Mất device mà chưa khung nào báo: phát đúng một `Frame`. App đang thoát thì không phát.
         if requests.device_lost
             && !event_loop.exiting()
-            && let Some(gfx) = self.state.as_mut()
-            && let Some(lost) = gfx.renderer.take_loss_report()
+            && let Some(renderer) = self.renderer_mut()
+            && let Some(lost) = renderer.take_loss_report()
             && self.dispatch_event(event_loop, PlatformEvent::Frame(lost))
         {
             return;
@@ -686,22 +770,126 @@ impl<A: App> Runner<A> {
 
     /// Đặt chuông theo hẹn gần nhất hiện tại (hẹn giờ của app, mốc "ẩn lâu").
     fn arm_alarm(&mut self) {
+        let timer = earliest(self.timers.next_deadline(), self.next_gpu_attempt());
         let next = self
             .loop_state
-            .alarm_deadline(self.timers.next_deadline(), self.memory.memory_pressure());
+            .alarm_deadline(timer, self.memory.memory_pressure());
         self.alarm.set(next);
     }
 
-    /// Xin một khung ngoài lượt xử lý sự kiện (hẹn giờ, `Proxy`); cửa sổ đang ẩn thì giữ lại (`LoopState::admit_redraw`).
+    /// Ứng dụng chạy lại sau `suspended`: tạo lại bề mặt nếu đã thả, báo cỡ và hệ số tỉ lệ hiện tại (có thể đã đổi trong lúc
+    /// treo mà không có sự kiện nào), thay bộ vẽ nếu GPU mất trong lúc treo hoặc bề mặt không tạo lại được, rồi xin một
+    /// khung. Không bị treo trước đó thì không làm gì.
+    fn resume_window(&mut self, event_loop: &ActiveEventLoop) {
+        let now = SystemClock.now();
+        let Some(gfx) = self.state.as_mut() else {
+            return;
+        };
+        if !self.loop_state.set_suspended(false, now) {
+            return;
+        }
+        gfx.gpu.resume(now);
+        let physical = self.frame.physical_size(&*gfx.window);
+        self.loop_state.set_minimized(!has_area(physical), now);
+        let renderer = gfx.gpu.renderer_mut();
+        let failed = renderer.and_then(|r| r.restore_surface(physical.width, physical.height));
+        let scale = gfx.window.scale_factor();
+        let resized = PlatformEvent::Resized {
+            size: physical_to_logical(physical, scale),
+            scale_factor: scale as f32,
+        };
+        self.update_pressure(event_loop, now);
+        let events = [resized]
+            .into_iter()
+            .chain(failed.map(PlatformEvent::Frame));
+        if !event_loop.exiting()
+            && !dispatch_in_order(events, |event| self.dispatch_event(event_loop, event))
+        {
+            // TRƯỚC khung: khung vẽ bằng bộ vẽ đã hỏng chỉ báo thêm lỗi.
+            self.serve_gpu(event_loop);
+            if !event_loop.exiting() {
+                self.request_frame();
+            }
+        }
+        self.arm_alarm();
+    }
+
+    /// Lúc phải thức để thử tạo lại GPU đã mất; đang treo thì không có.
+    fn next_gpu_attempt(&self) -> Option<Instant> {
+        self.state.as_ref()?.gpu.next_attempt()
+    }
+
+    /// Cửa sổ vừa được focus hoặc hiện lại: GPU mất mà engine đã thôi thử thì thử thêm một lần.
+    fn nudge_gpu(&mut self) {
+        if let Some(gfx) = self.state.as_mut() {
+            gfx.gpu.nudge(SystemClock.now());
+        }
+    }
+
+    /// Thay bộ vẽ nếu GPU đã mất (`serve_gpu`). Gọi giữa hai sự kiện.
+    fn serve_gpu(&mut self, event_loop: &ActiveEventLoop) {
+        serve_gpu(&mut WindowHost {
+            runner: self,
+            event_loop,
+        });
+    }
+
+    /// Xin một khung ngoài lượt xử lý sự kiện (hẹn giờ, `Proxy`, GPU vừa có lại); cửa sổ đang ẩn thì giữ lại
+    /// (`LoopState::admit_redraw`). GPU đang mất thì bỏ: có lại thì engine tự xin một khung.
     fn request_frame(&mut self) {
         let Some(gfx) = self.state.as_ref() else {
             return;
         };
+        if gfx.gpu.renderer().is_none() {
+            return;
+        }
         let physical = gfx.window.inner_size();
         let drawable = physical.width > 0 && physical.height > 0;
         if self.loop_state.admit_redraw(true, drawable) {
             gfx.window.request_redraw();
         }
+    }
+}
+
+/// Vòng lặp cửa sổ nhìn từ việc thay bộ vẽ.
+struct WindowHost<'r, A: App> {
+    runner: &'r mut Runner<A>,
+    event_loop: &'r ActiveEventLoop,
+}
+
+impl<A: App> GpuHost for WindowHost<'_, A> {
+    type Renderer = Renderer;
+
+    fn slot(&mut self) -> Option<&mut GpuSlot<Renderer>> {
+        Some(&mut self.runner.state.as_mut()?.gpu)
+    }
+
+    fn now(&self) -> Instant {
+        SystemClock.now()
+    }
+
+    fn exiting(&self) -> bool {
+        self.event_loop.exiting()
+    }
+
+    fn create(&mut self, accept_software: bool) -> Poll<Result<Renderer, CreateError>> {
+        let Some(gfx) = self.runner.state.as_ref() else {
+            return Poll::Ready(Err(Error::Window("no window".into()).into()));
+        };
+        let window = gfx.window.clone();
+        if cfg!(target_arch = "wasm32") {
+            self.runner.poll_renderer(&window, accept_software)
+        } else {
+            Poll::Ready(self.runner.create_renderer(&window, accept_software))
+        }
+    }
+
+    fn dispatch(&mut self, event: PlatformEvent) -> bool {
+        self.runner.dispatch_event(self.event_loop, event)
+    }
+
+    fn request_frame(&mut self) {
+        self.runner.request_frame();
     }
 }
 
@@ -717,7 +905,12 @@ fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
 
 impl<A: App> ApplicationHandler for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.state.is_some() || self.opening.is_some() {
+        if self.state.is_some() {
+            self.resume_window(event_loop);
+            return;
+        }
+        // Web: đang chờ bộ vẽ đầu tiên, `user_event` đi tiếp.
+        if self.opening.is_some() {
             return;
         }
         if cfg!(target_arch = "wasm32") {
@@ -728,6 +921,26 @@ impl<A: App> ApplicationHandler for Runner<A> {
         }
     }
 
+    /// Chỉ di động (và web) phát sự kiện này; desktop thì không bao giờ.
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        let now = SystemClock.now();
+        if self.state.is_none() || !self.loop_state.set_suspended(true, now) {
+            return;
+        }
+        // Không còn cửa sổ gốc để tạo bộ vẽ: lịch phục hồi GPU chờ tới `resume_window`.
+        if let Some(gfx) = self.state.as_mut() {
+            gfx.gpu.suspend(now);
+        }
+        // Lần chạm đang dở có thể không bao giờ có sự kiện nhấc ngón.
+        let cancelled = self.touch.cancel();
+        dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event));
+        // Kể cả khi ứng dụng vừa thoát: bề mặt không được sống qua callback này.
+        if SUSPEND_DROPS_SURFACE && let Some(renderer) = self.renderer_mut() {
+            renderer.release_surface();
+        }
+        self.arm_alarm();
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
         self.poll_opening(event_loop);
         self.drain_proxy(event_loop);
@@ -736,6 +949,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
         if !event_loop.exiting() {
             self.fire_due_timers(event_loop);
             self.update_pressure(event_loop, SystemClock.now());
+            self.serve_gpu(event_loop);
         }
         self.arm_alarm();
     }
@@ -749,6 +963,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Trước lượt phát texture bên dưới: texture ứng dụng tạo khi nhận `GpuRestored` được báo ngay trong lượt này.
+        self.serve_gpu(event_loop);
         // Mốc "ẩn lâu" có thể đã qua GIỮA `new_events` và lúc này (app xử lý lâu): áp `Hidden` ngay
         // trước khi ngủ, không để "quá hạn mà chưa áp" đi kèm "không có lịch thức". Đọc hẹn giờ SAU
         // bước này vì app có thể hẹn giờ khi nhận `MemoryPressure`.
@@ -758,10 +974,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
         let again = !event_loop.exiting()
             && texture_turn(
                 self,
-                |runner| Some(runner.state.as_mut()?.renderer.texture_turns()),
+                |runner| Some(runner.renderer_mut()?.texture_turns()),
                 |runner, event| runner.dispatch_event(event_loop, event),
             );
         let next = earliest(self.timers.next_deadline(), hidden);
+        let next = earliest(next, self.next_gpu_attempt());
         event_loop.set_control_flow(control_flow(if again {
             Some(SystemClock.now())
         } else {
@@ -779,6 +996,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::CloseRequested => self.dispatch(event_loop, PlatformEvent::CloseRequested),
             WindowEvent::Resized(reported) => {
                 let now = SystemClock.now();
+                let was_hidden = self.loop_state.is_hidden();
                 let (physical, maximized) = window_resized(
                     &mut self.frame,
                     &mut self.loop_state,
@@ -786,10 +1004,15 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     reported,
                     now,
                 );
-                gfx.renderer.resize(physical.width, physical.height);
+                if let Some(renderer) = gfx.gpu.renderer_mut() {
+                    renderer.resize(physical.width, physical.height);
+                }
                 let scale = gfx.window.scale_factor();
                 let size = physical_to_logical(physical, scale);
                 let scale_factor = scale as f32;
+                if was_hidden && !self.loop_state.is_hidden() {
+                    self.nudge_gpu();
+                }
                 self.update_pressure(event_loop, now);
                 // `exit` ở `MemoryPressure` vừa phát thì không phát `Resized`; ở `MaximizedChanged` cũng vậy.
                 if !event_loop.exiting() {
@@ -809,19 +1032,29 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     },
                 );
             }
+            // Không có bề mặt để vẽ; `resume_window` luôn xin một khung.
+            WindowEvent::RedrawRequested if self.loop_state.is_suspended() => {}
             WindowEvent::RedrawRequested => {
+                // GPU đang mất thì không có khung nào để vẽ.
+                let redraw = gfx.gpu.renderer().map(|_| PlatformEvent::RedrawRequested);
                 let events = self
                     .frame
                     .before_redraw(&*gfx.window)
                     .into_iter()
-                    .chain([PlatformEvent::RedrawRequested]);
+                    .chain(redraw);
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::Occluded(occluded) => {
                 let now = SystemClock.now();
+                let was_hidden = self.loop_state.is_hidden();
                 let resume = self.loop_state.set_occluded(occluded, now);
-                if resume || (!occluded && gfx.renderer.has_deferred_paths()) {
+                if let Some(renderer) = gfx.gpu.renderer()
+                    && (resume || (!occluded && renderer.has_deferred_paths()))
+                {
                     gfx.window.request_redraw();
+                }
+                if was_hidden && !self.loop_state.is_hidden() {
+                    self.nudge_gpu();
                 }
                 self.update_pressure(event_loop, now);
             }
@@ -855,6 +1088,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     self.dispatch(event_loop, event);
                 }
             }
+            WindowEvent::Touch(touch) if TOUCH_IS_POINTER => {
+                let position = input::physical_to_dp(touch.location, gfx.window.scale_factor());
+                let events = self.touch.event(touch.phase, touch.id, position);
+                if !events.is_empty() {
+                    self.pointer = position;
+                }
+                dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
+            }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
                 let event = PlatformEvent::Scroll {
@@ -875,6 +1116,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 // Chỉ lúc MẤT focus: trên Windows lần nhấn giả có thể tới trước `Focused(true)`.
                 if !focused {
                     self.held_keys.clear();
+                } else {
+                    self.nudge_gpu();
                 }
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
@@ -961,6 +1204,27 @@ mod tests {
     use crate::runtime::loop_state::{HiddenSync, Outcome};
     use crate::runtime::resources::tests::CpuTextures;
     use crate::runtime::scheduler::TimerId;
+
+    #[test]
+    fn a_mobile_window_does_not_ask_for_a_size() {
+        let size = Size::new(800.0, 600.0);
+        assert_eq!(initial_size(size, true), None);
+        assert_eq!(
+            initial_size(size, false),
+            Some(LogicalSize::new(800.0, 600.0))
+        );
+    }
+
+    /// Khoá lời hứa "desktop không đổi": ba công tắc của đường di động phải tắt ngoài Android và iOS.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn the_desktop_keeps_the_mobile_switches_off() {
+        // So cả mảng để thông báo lỗi chỉ ra công tắc nào bật (và tránh lint `assertions_on_constants`).
+        assert_eq!(
+            [TOUCH_IS_POINTER, MOBILE, SUSPEND_DROPS_SURFACE],
+            [false, false, false]
+        );
+    }
 
     fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
         map_ime(Ime::Preedit(text.into(), cursor))
@@ -2242,11 +2506,62 @@ mod tests {
         state.set_minimized(false, now);
         assert!(!state.set_occluded(true, now));
         assert!(state.set_occluded(false, now), "hiện lại");
+        state.frame_attempted(FrameAttemptOutcome::Presented);
         assert!(!state.apply(&quiet, true, false).request_redraw, "một lần");
 
         // Ẩn mà không ai xin khung thì hiện lại không vẽ thừa.
         assert!(!state.set_occluded(true, now));
         assert!(!state.set_occluded(false, now));
+    }
+
+    /// Issue #271: lời xin đã giao cho winit lúc cửa sổ còn hiện, nhưng cửa sổ ẩn trước khi khung được vẽ. Nó phải còn khi
+    /// cửa sổ hiện lại, đúng một lần, dù `RedrawRequested` không tới, tới lúc đã ẩn, hay tới trước tin báo ẩn.
+    #[test]
+    fn a_redraw_request_accepted_just_before_hiding_is_kept() {
+        const SKIPPED: FrameAttemptOutcome = FrameAttemptOutcome::SkippedHidden;
+        let now = Instant::now();
+        let quiet = Commands::default();
+        // Lần thử bị bỏ (nếu có) xảy ra trước hay sau tin báo ẩn.
+        for (before, after) in [(false, false), (false, true), (true, false)] {
+            for minimize in [false, true] {
+                let case = format!("trước {before}, sau {after}, thu nhỏ {minimize}");
+                let mut state = LoopState::default();
+                let ask = commands(|c| c.redraw = true);
+                assert!(state.apply(&ask, true, false).request_redraw, "{case}");
+                if before {
+                    state.frame_attempted(SKIPPED);
+                    // Chưa biết là ẩn: xin lại ngay thì vòng lặp quay bận.
+                    assert!(!state.apply(&quiet, true, false).request_redraw, "{case}");
+                }
+                if minimize {
+                    state.set_minimized(true, now);
+                } else {
+                    assert!(!state.set_occluded(true, now), "{case}");
+                }
+                if after {
+                    state.frame_attempted(SKIPPED);
+                }
+                for _ in 0..10 {
+                    let asked = state.apply(&quiet, !minimize, false).request_redraw;
+                    assert!(!asked, "đang ẩn: {case}");
+                }
+                let resumed = if minimize {
+                    state.set_minimized(false, now);
+                    state.apply(&quiet, true, false).request_redraw
+                } else {
+                    state.set_occluded(false, now)
+                };
+                assert!(resumed, "hiện lại: {case}");
+                state.frame_attempted(FrameAttemptOutcome::Presented);
+                for _ in 0..10 {
+                    let asked = state.apply(&quiet, true, false).request_redraw;
+                    assert!(!asked, "một lần: {case}");
+                }
+                // Khung đã vẽ thì ẩn rồi hiện không vẽ thừa.
+                assert!(!state.set_occluded(true, now), "{case}");
+                assert!(!state.set_occluded(false, now), "{case}");
+            }
+        }
     }
 
     /// `exit` lúc Windows đang chạy vòng lặp kéo: hẹn quá hạn không còn được lấy ra, nên đặt chuông cho nó thì chuông reo

@@ -150,7 +150,7 @@ UNGROUPED = "Chưa xếp nhóm"
 # bộ sinh dừng (`GroupError`, thoát 1, cả khi `--check`): sửa bảng cùng lúc với thêm/bỏ tệp.
 FILE_GROUPS = {
     "gpu": (
-        ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "lock", "scope")),
+        ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "backend", "lock", "scope")),
         ("Bề mặt cửa sổ và kết quả khung", ("surface", "service", "recovery", "frame", "unpremultiply")),
         ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "image", "clip", "target")),
         ("Kế hoạch khung (`FramePlan`)", ("plan",)),
@@ -169,7 +169,7 @@ FILE_GROUPS = {
         )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),
-        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "limits_probe", "window_fault_tests", "window_texture_tests", "service_tests")),
+        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "limits_probe", "window_fault_tests", "window_recovery_tests", "window_texture_tests", "service_tests")),
     ),
 }
 
