@@ -88,7 +88,8 @@ flowchart TD
      `Revalidate`);
    - encode: `encode_plan` mở encoder (`Gpu::open_frame`), mỗi pass vẽ qua `encode_pass` (tạo buffer instance, đặt
      pipeline, vẽ từng lượt), pass chép `R` qua `TargetPool::copy_scene_to`. Mọi pass vào MỘT encoder.
-6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung, rồi
+6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung (khung bị từ chối trước đó vì đích
+   trung gian `PostMultiplied` không vừa ngân sách thì `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả), rồi
    `TextureStore::note_submit` (cấp mốc submit; còn byte texture chờ thì đăng ký callback ghi mốc khi GPU xong),
    `TargetPool::end_frame` (nhả pin). Đường cửa sổ không huỷ khung khi atlas glyph đầy: khung vẫn được submit
    (`gpu/surface.rs`, `prepare_and_draw`) và present (`queue.present`), rồi `should_retry` (`gpu/recovery.rs`) cho
@@ -116,7 +117,7 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 - `headless` (`headless.rs`): `run` → `drive_with_clipboard` → `Driver::run` lặp sự kiện với thời gian thật hoặc ảo
   (`Pacer`). `Driver::deliver` làm như `dispatch_event` (gọi `App::event`, `settle`), `Driver::draw_frame` gọi
   `render_attempt`. `OffscreenRenderer` tạo lười trong `HeadlessResources` (`headless/resources.rs`): ở khung đầu, hoặc ở lời
-  gọi tạo texture đầu tiên qua `Context::service` (seam `ResourceService` ở `runtime/resources.rs`, nội bộ crate; bên cửa sổ
+  gọi tạo texture đầu tiên của `Context` (seam `ResourceService` ở `runtime/resources.rs`, nội bộ crate; bên cửa sổ
   do `gpu/service.rs` cài). `headless` không gọi `gpu` trực tiếp (mục 5).
 
 ### 3.3 Pipeline và shader
@@ -203,7 +204,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | MSAA | Hoạt động | `Msaa::Off`, `X4`, `Auto` cho offscreen, headless, cửa sổ | `tests/offscreen/msaa.rs`, `src/offscreen/msaa_tests.rs`, `src/gpu/window_msaa_tests.rs`; SDK "MSAA (offscreen, headless và cửa sổ)"; `changes/WP-MSAA.md` |
 | Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
 | Blur, Effect API (WP-BLUR) | Chưa có | bl1 (tham chiếu CPU, chỉ test) và bl2 (kế hoạch blur và biên hiệu ứng, hàm thuần; `blur_plan` chưa nối vào bộ vẽ) đã merge. Chưa có API `Effect`, chưa vẽ blur; trường dự trữ `effects` trong lớp luôn `None` | `src/graphics/blur_ref.rs`, `src/gpu/blur_plan.rs`, `src/gpu/effect_bounds.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
-| Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật (thường và blocking), huỷ, đọc thông tin và trạng thái, `flush_resources` trên `OffscreenRenderer`; chưa vẽ được từ display list, chưa có trên `Context` | `src/offscreen/texture_tests.rs`; SDK "Texture của ứng dụng (offscreen)"; `changes/WP-T1.md`, `changes/WP-T2.md` |
+| Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật (thường và blocking), huỷ, đọc thông tin và trạng thái, `flush_resources` trên `OffscreenRenderer`; cùng các lời gọi đó trên `Context` (cửa sổ, headless), trừ `flush_resources`, kèm sự kiện `TextureStatus`; chưa vẽ được từ display list; cửa sổ thật chưa kiểm | `src/offscreen/texture_tests.rs`, `src/gpu/service_tests.rs`, `src/headless/resource_tests.rs`, `tests/texture_context.rs`; SDK mục 5, hai phần "Texture của ứng dụng"; `changes/WP-T1.md`, `changes/WP-T2.md`, `changes/WP-T3.md` |
 | Offscreen và đọc ảnh | Hoạt động | `OffscreenRenderer::render` trả `Image` alpha thẳng | `tests/offscreen.rs`, `tests/lifecycle.rs`, `src/offscreen/submit_tests.rs`; SDK mục 5 |
 | Headless | Hoạt động | `headless::run`, `HeadlessRunner`, `InputScript`, thời gian thật hoặc ảo | `tests/headless.rs`, `tests/headless_script.rs`; SDK mục 5 |
 | Profiler khung, thời gian GPU | Hoạt động | `FrameStats`, `ProfileLevel::GpuTimings`, `FrameReport`; profiler cửa sổ mới kiểm tay | `tests/headless.rs`, `src/offscreen/stats_tests.rs`; SDK "Profiler khung", "Cần kiểm tay" |

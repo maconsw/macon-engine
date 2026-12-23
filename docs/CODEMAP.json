@@ -10649,31 +10649,31 @@
             },
             {
               "class": "production",
-              "line": 279,
+              "line": 333,
               "name": "wake",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 284,
+              "line": 338,
               "name": "request_redraw",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 289,
+              "line": 343,
               "name": "device_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 294,
+              "line": 348,
               "name": "take",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 304,
+              "line": 358,
               "name": "close",
               "vis": "pub(crate)"
             }

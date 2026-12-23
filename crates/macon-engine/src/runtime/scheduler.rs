@@ -276,6 +276,60 @@ impl Proxy {
 
     /// Đánh thức vòng lặp: ứng dụng nhận một `PlatformEvent::Woken`. Vòng lặp đã đóng thì
     /// `Err(Error::EventLoop("closed"))`; không panic, không chặn.
+    ///
+    /// Mẫu dùng: giải mã ảnh ở luồng nền, gửi kết quả qua kênh rồi `wake`; ứng dụng tạo texture khi nhận `Woken`.
+    ///
+    /// ```no_run
+    /// use std::sync::mpsc::{Receiver, channel};
+    ///
+    /// use macon_engine::graphics::image::{DecodeLimits, DecodedImage, decode_png};
+    /// use macon_engine::graphics::texture::{TextureHandle, TextureStatus};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// #[derive(Default)]
+    /// struct Viewer {
+    ///     decoded: Option<Receiver<DecodedImage>>,
+    ///     shown: Option<TextureHandle>,
+    /// }
+    ///
+    /// impl Viewer {
+    ///     fn open(&mut self, png: Vec<u8>, ctx: &mut Context) {
+    ///         let (sender, receiver) = channel();
+    ///         let proxy = ctx.proxy();
+    ///         self.decoded = Some(receiver);
+    ///         std::thread::spawn(move || match decode_png(&png, &DecodeLimits::default()) {
+    ///             Ok(image) => {
+    ///                 // Lỗi ở đây nghĩa là ứng dụng đã đóng.
+    ///                 if sender.send(image).is_ok() {
+    ///                     let _ = proxy.wake();
+    ///                 }
+    ///             }
+    ///             Err(e) => eprintln!("không giải mã được: {e}"),
+    ///         });
+    ///     }
+    /// }
+    ///
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             PlatformEvent::Woken => {
+    ///                 while let Some(image) = self.decoded.as_ref().and_then(|r| r.try_recv().ok()) {
+    ///                     match ctx.create_texture(&image) {
+    ///                         Ok(texture) => {
+    ///                             if let Some(old) = self.shown.replace(texture) {
+    ///                                 let _ = ctx.destroy_texture(old);
+    ///                             }
+    ///                         }
+    ///                         Err(e) => eprintln!("không tạo được texture: {e}"),
+    ///                     }
+    ///                 }
+    ///             }
+    ///             PlatformEvent::TextureStatus { status: TextureStatus::Ready, .. } => ctx.request_redraw(),
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
     pub fn wake(&self) -> Result<(), Error> {
         self.post(BIT_WAKE)
     }
