@@ -8988,15 +8988,23 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 254,
+          "line": 272,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
         },
         {
           "class": "production",
+          "kind": "mod",
+          "line": 16,
+          "name": "android",
+          "path": "src/platform/mod.rs",
+          "vis": "pub"
+        },
+        {
+          "class": "production",
           "kind": "use",
-          "line": 40,
+          "line": 44,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9004,7 +9012,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 38,
+          "line": 42,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9012,7 +9020,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 40,
+          "line": 44,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9020,7 +9028,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 40,
+          "line": 44,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9028,7 +9036,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 47,
+          "line": 51,
           "name": "WindowCommand",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9036,7 +9044,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 40,
+          "line": 44,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9044,7 +9052,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 47,
+          "line": 51,
           "name": "WindowFrame",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9052,7 +9060,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 34,
           "name": "run_on_canvas",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9079,6 +9087,13 @@
           "doc": "Chuông báo hẹn giờ cho lúc vòng lặp của winit không quay.",
           "doc_items": [],
           "path": "src/platform/alarm.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.",
+          "doc_items": [],
+          "path": "src/platform/android.rs"
         },
         {
           "class": "production",
@@ -9394,11 +9409,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 287,
+          "line": 313,
           "methods": [
             {
               "class": "production",
-              "line": 288,
+              "line": 314,
               "name": "wake",
               "vis": ""
             }
@@ -9410,11 +9425,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 297,
+          "line": 323,
           "methods": [
             {
               "class": "production",
-              "line": 298,
+              "line": 324,
               "name": "wake",
               "vis": ""
             }
@@ -9426,41 +9441,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 859,
+          "line": 885,
           "methods": [
             {
               "class": "production",
-              "line": 862,
+              "line": 888,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 866,
+              "line": 892,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 870,
+              "line": 896,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 874,
+              "line": 900,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 886,
+              "line": 912,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 890,
+              "line": 916,
               "name": "request_frame",
               "vis": ""
             }
@@ -9472,35 +9487,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 895,
+          "line": 921,
           "methods": [
             {
               "class": "production",
-              "line": 896,
+              "line": 922,
               "name": "mark_suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 900,
+              "line": 926,
               "name": "cancel_touch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 904,
+              "line": 930,
               "name": "measure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 918,
+              "line": 944,
               "name": "update_pressure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 922,
+              "line": 948,
               "name": "arm_alarm",
               "vis": ""
             }
@@ -9512,41 +9527,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 937,
+          "line": 963,
           "methods": [
             {
               "class": "production",
-              "line": 938,
+              "line": 964,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 956,
+              "line": 982,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 960,
+              "line": 986,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 973,
+              "line": 999,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 981,
+              "line": 1007,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1008,
+              "line": 1034,
               "name": "window_event",
               "vis": ""
             }
@@ -9655,7 +9670,7 @@
             "tests": 4
           }
         ],
-        "unit": 176
+        "unit": 177
       },
       "used_by": [],
       "visibility": "pub"
@@ -13933,7 +13948,7 @@
       ]
     }
   ],
-  "src_tests": 1770,
+  "src_tests": 1771,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

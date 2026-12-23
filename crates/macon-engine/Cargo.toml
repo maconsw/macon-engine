@@ -41,11 +41,17 @@ glam = { version = "0.34.4", default-features = false, features = ["std", "f64"]
 # `urlencoding`; bộ đọc tự đọc dữ liệu từ khối BIN.
 gltf = { version = "1.4.1", default-features = false }
 
-# Chỉ native (ADR 0018 E-W0): `arboard` không có nền wasm32; trên wasm32 clipboard là stub `Unavailable`.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Chỉ desktop (ADR 0018 E-W0, changes/WP-MOBILE.md M2): `arboard` không có nền wasm32, Android (không biên dịch được)
+# hay iOS; trên ba đích này clipboard là stub `Unavailable`.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # Clipboard văn bản (ADR 0016 QĐ-9, phương án A). Tắt `image-data` (kéo `image`); KHÔNG bật `wayland-data-control`.
 # Trên Windows kéo `clipboard-win` và `error-code` (BSL-1.0): ngoại lệ theo tên crate trong `deny.toml`.
 arboard = { version = "3.7", default-features = false }
+
+# Chỉ Android (WP-MOBILE M1): winit bắt chọn một loại Activity, thiếu thì `android-activity` dừng bằng `compile_error!`.
+# NativeActivity không cần Java hay Kotlin. Cargo gộp feature này với khai báo `winit` ở trên.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 # Chỉ wasm32 (ADR 0018 QĐ-2): `crate::time::Instant` là `web_time::Instant` (std `Instant::now()` panic trên
 # wasm32-unknown-unknown; `winit` nền web nhận kiểu này). Cùng bản 1.x mà `winit` đã kéo trên web (MIT OR Apache-2.0).
