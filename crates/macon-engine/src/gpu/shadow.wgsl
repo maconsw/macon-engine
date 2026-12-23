@@ -145,6 +145,9 @@ fn fs_shadow(in: ShadowOut) -> @location(0) vec4<f32> {
     if inner {
         // Vùng bên trong viền (`inner_cover` của `rect.wgsl`; không viền: độ phủ của hình).
         clip = clamp(0.5 - (d + in.params.w), 0.0, 1.0);
+    } else if in.shape.z <= 0.0 || in.shape.w <= 0.0 {
+        // Hình rỗng không phủ pixel nào nên không cắt bóng; công thức dưới cho 0,5 tại mép của nó (issue #262).
+        clip = 1.0;
     } else {
         // Bóng ngoài bị cắt trong vùng của chính hình.
         clip = 1.0 - clamp(0.5 - d, 0.0, 1.0);
