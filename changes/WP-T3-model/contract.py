@@ -22,7 +22,7 @@ STATES = {
     'F': ('window', [('create', 'Validation'), TURN, FRAME], '`Failed`, đã qua một khung'),
     'D0': ('window', [NEW, KILL], 'sinh và huỷ giữa hai khung'),
     'D': ('window', READY + [KILL], 'đã huỷ, chưa có submit nào sau lần huỷ'),
-    'DG': ('window', READY + [KILL, FRAME, DONE], 'đã huỷ, GPU đã xong submit sau lần huỷ, engine chưa rút tiến độ'),
+    'DG': ('window', READY + [KILL, FRAME, DONE], 'đã huỷ, GPU đã xong và đã báo submit sau lần huỷ, engine chưa rút tiến độ'),
     'X': ('window', READY, 'tay cầm của bộ vẽ khác, trùng số ô với một texture sống ở đây'),
     'L': ('window', READY + [LOSE], 'mất device sau khi `Ready`, engine chưa ghi nhận'),
     'LP': ('window', [NEW, LOSE], 'mất device khi lần tạo đang chờ, engine chưa ghi nhận'),

@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use super::*;
 use crate::gpu::{Fault, FaultPoint, arm_fault};
-use crate::graphics::texture::{TextureFailure, TextureStatus, upload_pixels};
+use crate::graphics::texture::{
+    ResourceDamage, StatusChange, TextureFailure, TextureStatus, upload_pixels,
+};
 
 /// Hạn của một lần chờ GPU trong test (chép, map buffer).
 const GPU_WAIT: Duration = Duration::from_secs(60);
@@ -27,7 +29,7 @@ fn wait_gpu(device: &wgpu::Device) {
         .unwrap_or_else(|e| panic!("the GPU did not finish within {GPU_WAIT:?}: {e}"));
 }
 
-fn renderer() -> Option<OffscreenRenderer> {
+pub(super) fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
         Ok(renderer) => Some(renderer),
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
@@ -38,7 +40,7 @@ fn renderer() -> Option<OffscreenRenderer> {
     }
 }
 
-fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
+pub(super) fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
     DecodedImage::from_rgba8(width, height, texel.repeat((width * height) as usize)).expect("image")
 }
 
@@ -53,8 +55,30 @@ fn mixed(width: u32, height: u32) -> DecodedImage {
     DecodedImage::from_rgba8(width, height, rgba).expect("image")
 }
 
-/// Một lần vẽ nhỏ: công bố kết quả GPU của thao tác texture, rồi GPU rảnh (byte đã huỷ về sổ).
-fn frame(r: &mut OffscreenRenderer) {
+/// Các lần chuyển trạng thái và bản ghi damage mà đầu một lần thử vẽ thấy.
+struct Published {
+    changes: Vec<StatusChange>,
+    damage: Vec<ResourceDamage>,
+}
+
+/// Đầu một lần thử vẽ (không vẽ): phân giải, lấy damage, rồi lấy mọi báo cáo chờ.
+fn publish(r: &mut OffscreenRenderer) -> Published {
+    let _gpu = lock_gpu();
+    let damage = r.gpu.open_texture_attempt();
+    Published {
+        changes: reports(r),
+        damage,
+    }
+}
+
+/// Mọi báo cáo trạng thái đang chờ.
+fn reports(r: &mut OffscreenRenderer) -> Vec<StatusChange> {
+    let until = r.gpu.textures.report_mark();
+    std::iter::from_fn(|| r.gpu.next_texture_report(until)).collect()
+}
+
+/// Một lần vẽ nhỏ: phân giải kết quả GPU của thao tác texture, rồi GPU rảnh (byte đã huỷ về sổ).
+pub(super) fn frame(r: &mut OffscreenRenderer) {
     r.render(
         &DisplayList::new(),
         Size::new(4.0, 4.0),
@@ -69,7 +93,7 @@ fn status(r: &OffscreenRenderer, texture: TextureHandle) -> TextureStatus {
     r.texture_info(texture).expect("live").status
 }
 
-fn held(r: &OffscreenRenderer) -> u64 {
+pub(super) fn held(r: &OffscreenRenderer) -> u64 {
     r.resource_stats().gpu_bytes_held
 }
 
@@ -269,7 +293,7 @@ fn offscreen_texture_injected_errors_are_attributed_to_their_operation() {
 
 /// Codex wpt2-r2 #3: OOM **tất định** trên mọi adapter. Tiêm "hết bộ nhớ" vào kết quả error scope của
 /// đúng một thao tác (`Fault::OutOfMemory`, chỉ `cfg(test)`), nên lỗi đi qua đúng đường phân loại và
-/// công bố của OOM thật (`classify`, `publish`). Lần tạo thứ hai trong ba ⇒ `Ok(handle)`; lần công
+/// phân giải của OOM thật (`classify`, `settle`). Lần tạo thứ hai trong ba ⇒ `Ok(handle)`; lần công
 /// bố kế tiếp: đúng một sự kiện `Failed(OutOfMemory)` và đó là của chính texture đó, hai texture kia
 /// `Ready`; byte của texture lỗi vẫn trong sổ tới khi huỷ. Cập nhật cũng vậy. Huỷ hết trả mọi byte.
 #[test]
@@ -277,10 +301,6 @@ fn offscreen_texture_injected_out_of_memory_fails_only_its_texture() {
     let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let base = held(&r);
-    let publish = |r: &mut OffscreenRenderer| {
-        let _gpu = lock_gpu();
-        r.gpu.publish_textures()
-    };
     let first = r.create_texture(&image(4, 4, [1; 4])).expect("create");
     arm_fault(FaultPoint::Make, Fault::OutOfMemory);
     let broken = r.create_texture(&image(4, 4, [2; 4])).expect("accepted");
@@ -378,6 +398,7 @@ fn offscreen_texture_update_a_pending_b_panics() {
         .create_texture(&image(4, 4, [10, 10, 10, 255]))
         .expect("create");
     frame(&mut r);
+    assert_eq!(reports(&mut r).len(), 1, "the creation");
     let r0 = r.gpu.textures.revision(texture).expect("live");
     arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
     r.update_texture(texture, (0, 0), &image(1, 1, [20, 20, 20, 255]))
@@ -391,10 +412,7 @@ fn offscreen_texture_update_a_pending_b_panics() {
     assert_eq!(status(&r, texture), TextureStatus::Pending, "A still waits");
     // B đã ghi: nội dung GPU có lần ghi của B.
     assert_eq!(&read_texture(&r, texture)[4..8], &[30, 30, 30, 255]);
-    let published = {
-        let _gpu = lock_gpu();
-        r.gpu.publish_textures()
-    };
+    let published = publish(&mut r);
     assert_eq!(published.changes.len(), 1, "{:?}", published.changes);
     assert_eq!(
         published.changes[0].status,
@@ -407,7 +425,61 @@ fn offscreen_texture_update_a_pending_b_panics() {
     r.destroy_texture(texture).expect("destroy");
 }
 
-/// V6 (ADR 0013 K7): sau `device.destroy()`: tạo, cập nhật, đọc thông tin ⇒ `Error::Device` mà không
+/// T08 của `changes/WP-T3.md` (V15, D3): `render` phân giải kết quả, lấy damage và để báo cáo lại trong hàng cho lượt phát,
+/// kể cả khi lần thử bị bỏ trước submit. Lần tạo hỏng thật ⇒ `Failed(Validation)`, revision +1; lần tạo sạch ⇒ `Ready`,
+/// revision giữ nguyên. Nhiều lần `render` không nhân báo cáo.
+#[test]
+fn offscreen_render_queues_reports() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    for submits in [true, false] {
+        let clean = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+        arm_fault(FaultPoint::Make, Fault::Validation);
+        let broken = r.create_texture(&image(4, 4, [2; 4])).expect("accepted");
+        let revision = |r: &OffscreenRenderer, t| r.gpu.textures.revision(t).expect("live");
+        let before = (revision(&r, clean), revision(&r, broken));
+        assert_eq!(reports(&mut r), [], "nothing settles without an attempt");
+        assert_eq!(r.gpu.textures.metadata_len(), (2, 2));
+        if submits {
+            frame(&mut r);
+            frame(&mut r);
+        } else {
+            let refused = r.render(
+                &DisplayList::new(),
+                Size::new(0.0, 0.0),
+                1.0,
+                Color::BLACK,
+                None,
+            );
+            assert!(matches!(refused, Err(Error::InvalidSize(_))));
+        }
+        assert_eq!(r.gpu.textures.metadata_len(), (0, 0), "damage was taken");
+        assert_eq!(
+            reports(&mut r),
+            [
+                StatusChange {
+                    texture: clean,
+                    status: TextureStatus::Ready,
+                    revision: before.0,
+                },
+                StatusChange {
+                    texture: broken,
+                    status: TextureStatus::Failed(TextureFailure::Validation),
+                    revision: revision(&r, broken),
+                },
+            ],
+            "submits {submits}"
+        );
+        assert!(revision(&r, broken) > before.1);
+        assert_eq!(reports(&mut r), [], "each report is taken once");
+        for texture in [clean, broken] {
+            r.destroy_texture(texture).expect("destroy");
+        }
+        frame(&mut r);
+    }
+}
+
+/// V6 (ADR 0013 K7): sau `device.destroy()`: tạo, cập nhật, đọc thông tin ⇒ `Error::DeviceLost` mà không
 /// gọi wgpu; huỷ ⇒ `Ok` ở mọi trạng thái và byte rời sổ; 0 panic.
 #[test]
 fn offscreen_texture_device_loss_contract() {
@@ -427,13 +499,14 @@ fn offscreen_texture_device_loss_contract() {
     }
     assert!(matches!(
         r.create_texture(&image(2, 2, [1; 4])),
-        Err(Error::Device(_))
+        Err(Error::DeviceLost(_))
     ));
     assert!(matches!(
         r.update_texture(ready, (0, 0), &image(1, 1, [1; 4])),
-        Err(Error::Device(_))
+        Err(Error::DeviceLost(_))
     ));
-    assert!(matches!(r.texture_info(ready), Err(Error::Device(_))));
+    assert!(matches!(r.texture_info(ready), Err(Error::DeviceLost(_))));
+    assert!(matches!(r.texture_status(ready), Err(Error::DeviceLost(_))));
     r.destroy_texture(ready).expect("destroy after device loss");
     r.destroy_texture(pending)
         .expect("destroy a pending texture");
@@ -444,6 +517,75 @@ fn offscreen_texture_device_loss_contract() {
     assert_eq!(held(&r), base, "a lost device holds nothing");
     let s = r.gpu.textures.ledger().snapshot();
     assert_eq!((s.used, s.live, s.open_grants), (0, 0, 0));
+}
+
+/// Issue #250: device mất mà chưa ai biết, `poll` lúc chờ đọc ảnh là chỗ đầu tiên thấy, và wgpu panic ở đó: `render` trả
+/// `DeviceLost`. Bộ vẽ có device mất ngay lúc tạo thì `new` báo lỗi, không trả một bộ vẽ đã chết.
+#[test]
+fn offscreen_device_loss_while_waiting_or_creating_is_an_error() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    frame(&mut r);
+    {
+        let _gpu = lock_gpu();
+        r.gpu.core.device.destroy();
+    }
+    assert!(!r.gpu.textures.device_lost(), "nobody knows yet");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let list = DisplayList::new();
+    let drawn = r.render(&list, Size::new(4.0, 4.0), 1.0, Color::BLACK, None);
+    assert!(matches!(drawn, Err(Error::DeviceLost(_))), "{drawn:?}");
+    drop(r);
+    LOSE_NEW_DEVICE.with(|f| f.set(true));
+    let made = OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true));
+    assert!(matches!(made.err(), Some(Error::DeviceLost(_))));
+}
+
+/// Issue #250, timer GPU đồng bộ (`set_gpu_timing`): lần vẽ lỗi (ở đây hình bị bỏ vì hết ngân sách) không tới lần chờ
+/// đọc ảnh, nên lần chờ của timer là lần chờ đầu tiên của khung. Nó cũng phải đi qua `poll_checked`: mất device ở đó là
+/// `DeviceLost`, không phải panic. Device còn sống thì panic của `poll` được ném tiếp, và đó là dấu lần chờ đi qua đó
+/// (`destroy` không làm wgpu panic thật).
+#[test]
+fn offscreen_device_loss_in_the_gpu_timer_wait_is_an_error() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let mut list = DisplayList::new();
+    list.push_rect(crate::display_list::RectPrimitive::new(
+        crate::geometry::Rect::new(crate::geometry::Point::new(0.0, 0.0), Size::new(4.0, 4.0)),
+        Color::WHITE,
+    ));
+    let draw =
+        |r: &mut OffscreenRenderer| r.render(&list, Size::new(4.0, 4.0), 1.0, Color::BLACK, None);
+    // Ngân sách chỉ đủ đích 4×4 và buffer đọc về, không còn chỗ cho buffer instance.
+    let timed = || {
+        let mut r = renderer()?;
+        if !r.set_gpu_timing(true) {
+            eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY (legacy timer wait)");
+            return None;
+        }
+        let tight = held(&r) + 4 * 4 * 4 + 4 * 256;
+        r.set_budget(ResourceBudget::new(tight, 1 << 20));
+        Some(r)
+    };
+    let Some(mut r) = timed() else { return };
+    let dropped = draw(&mut r);
+    assert!(matches!(dropped, Err(Error::Budget(_))), "{dropped:?}");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let alive = catch_unwind(AssertUnwindSafe(|| draw(&mut r)));
+    assert!(
+        alive.is_err(),
+        "the timer did not wait through poll_checked: {alive:?}"
+    );
+    drop(r);
+
+    let Some(mut r) = timed() else { return };
+    {
+        let _gpu = lock_gpu();
+        r.gpu.core.device.destroy();
+    }
+    assert!(!r.gpu.textures.device_lost(), "nobody knows yet");
+    arm_fault(FaultPoint::Poll, Fault::Panic);
+    let lost = draw(&mut r);
+    assert!(matches!(lost, Err(Error::DeviceLost(_))), "{lost:?}");
 }
 
 /// Kiểm (A): 1.000 vòng tạo/huỷ (ảnh đục và có alpha, `Pending` và `Ready`) với ngân sách chỉ đủ bốn
@@ -498,6 +640,7 @@ fn offscreen_texture_create_destroy_without_render_keeps_metadata_bounded() {
     // Ngân sách chỉ đủ bốn texture, chỉ quanh vòng không vẽ (một lần vẽ cần thêm 1.088 byte).
     let roomy = r.gpu.acct.budget;
     r.set_budget(ResourceBudget::new(base + 4 * bytes, 1 << 20));
+    assert_eq!(reports(&mut r).len(), 1, "the creation of `kept`");
     r.update_texture(kept, (0, 0), &image(1, 1, [2, 2, 2, 128]))
         .expect("update");
     let revision = r.gpu.textures.revision(kept).expect("live");
@@ -530,10 +673,7 @@ fn offscreen_texture_create_destroy_without_render_keeps_metadata_bounded() {
         start.elapsed()
     );
     r.set_budget(roomy);
-    let published = {
-        let _gpu = lock_gpu();
-        r.gpu.publish_textures()
-    };
+    let published = publish(&mut r);
     assert_eq!(published.changes.len(), 1, "{:?}", published.changes);
     assert_eq!(
         (published.changes[0].texture, published.changes[0].status),
@@ -945,4 +1085,38 @@ fn offscreen_texture_upload_timing() {
             call[kind].len()
         );
     }
+}
+
+/// Số đo P2 của `changes/WP-T3.md` (không phải cổng CI): tạo rồi huỷ một ảnh 1×1 đục qua `OffscreenRenderer`, 401 mẫu, mỗi mẫu
+/// 64 cặp; giữa hai mẫu có một lần `render` (không tính giờ) để byte về. Bản test có chi phí của khoá GPU báo watchdog.
+/// `cargo test --release -p macon-engine --lib texture_call_overhead_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn texture_call_overhead_timing() {
+    const PAIRS: u32 = 64;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    println!("adapter: {}", r.adapter_name());
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let mut sample = || {
+        let start = Instant::now();
+        for _ in 0..PAIRS {
+            let texture = r.create_texture(&img).expect("create");
+            r.destroy_texture(texture).expect("destroy");
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(PAIRS);
+        frame(&mut r);
+        us
+    };
+    for _ in 0..20 {
+        sample();
+    }
+    let mut us: Vec<f64> = (0..401).map(|_| sample()).collect();
+    us.sort_by(f64::total_cmp);
+    println!(
+        "texture_call_overhead: create + destroy 1x1 p50 {:.3} us p95 {:.3} us ({} samples)",
+        us[200],
+        us[380],
+        us.len()
+    );
 }

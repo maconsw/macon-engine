@@ -2,8 +2,6 @@
 
 use crate::geometry::Rect;
 
-use super::target::physical_size;
-
 /// Hình chữ nhật pixel vật lý `[x0, x1) x [y0, y1)` (gốc trên-trái), dùng cho scissor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PixelRect {
@@ -30,18 +28,22 @@ impl PixelRect {
     }
 
     /// Vùng clip `rect` (dp) ở `scale`: cùng quy tắc `viewport_placement` (gốc làm tròn, kích thước
-    /// `ceil`), để clip và viewport khớp nhau ở 125%/150%.
+    /// `ceil`), để clip và viewport khớp nhau ở 125%/150%. Mép xa tính trong `f64` nên clip rất lớn không bị cụt.
     pub(crate) fn from_clip(rect: &Rect, scale: f32) -> Self {
-        let (width, height) = physical_size(rect.size, scale);
-        // `as i64` từ f32 bão hoà, không tràn.
-        let x0 = (rect.origin.x * scale).round() as i64;
-        let y0 = (rect.origin.y * scale).round() as i64;
-        Self {
-            x0,
-            y0,
-            x1: x0.saturating_add(i64::from(width)),
-            y1: y0.saturating_add(i64::from(height)),
-        }
+        // Tích `f32` như `physical_size`; chỉ khi nó tràn mới lấy tích `f64`.
+        let px = |dp: f32| match dp * scale {
+            p if p.is_finite() => f64::from(p),
+            _ => f64::from(dp) * f64::from(scale),
+        };
+        // Kẹp ở ±2^61: hiệu hai mép không tràn `i64`.
+        let edge = |v: f64| v.clamp(-(2f64.powi(61)), 2f64.powi(61)) as i64;
+        let span = |start: f32, length: f32| {
+            let start = px(start).round();
+            (edge(start), edge(start + px(length).max(0.0).ceil()))
+        };
+        let (x0, x1) = span(rect.origin.x, rect.size.width);
+        let (y0, y1) = span(rect.origin.y, rect.size.height);
+        Self { x0, y0, x1, y1 }
     }
 
     /// Vùng của biên `b` (WP-LAYER 3.6: scissor trong target lớp); `None` cho vùng rỗng `[0, 0) × [0, 0)`, scissor
@@ -188,5 +190,20 @@ mod tests {
         let rect = Rect::new(Point::new(1e30, -1e30), Size::new(1e30, 1e30));
         let px = PixelRect::from_clip(&rect, 2.0);
         assert!(PixelRect::full((100, 100)).intersect(px).is_none());
+    }
+
+    #[test]
+    fn huge_clip_rect_around_the_target_keeps_all_of_it() {
+        use crate::geometry::{Point, Size};
+        let full = PixelRect::full((100, 100));
+        for far in [1e9, 5e9, 1e10, 1e30, 1.7e38] {
+            for scale in [0.5, 1.0, 1.25, 2.0, 8.0] {
+                let rect = Rect::new(Point::new(-far, -far), Size::new(2.0 * far, 2.0 * far));
+                let px = PixelRect::from_clip(&rect, scale);
+                assert_eq!(full.intersect(px), Some(full), "±{far:e} dp, scale {scale}");
+                // Người dùng hộp (`ImageQuad::instance`) lấy hiệu hai mép.
+                assert!(px.x1.checked_sub(px.x0).is_some(), "±{far:e} dp");
+            }
+        }
     }
 }

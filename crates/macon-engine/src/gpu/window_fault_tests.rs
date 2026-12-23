@@ -10,12 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::context::Gpu;
 use super::frame::{DrawReport, frame_after_draw};
-use super::frame_fault::{FrameFault, Stage, arm, disarm, take_out_of_memory};
+use super::frame_fault::{FrameFault, Stage, arm, disarm, lose, take_out_of_memory};
 use super::scope::with_frame_scopes;
-use super::surface::settle_frame;
+use super::surface::{begin_attempt, path_frame_due, settle_frame};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
-use crate::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
+use crate::display_list::{
+    DisplayList, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+};
 use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::path::{FillRule, PathBuilder};
 use crate::profile::{FrameWork, ProfileLevel};
 use crate::runtime::frame::FrameOutcome;
 use crate::text::{TextStyle, TextSystem};
@@ -41,6 +44,8 @@ struct Attempt {
     out_of_memory: bool,
     /// Scope validation của khung bắt được lỗi.
     validation: bool,
+    /// Engine tự xin khung tiếp vì path bị hoãn.
+    path_frame: bool,
 }
 
 /// Bộ vẽ của cửa sổ không có bề mặt.
@@ -94,7 +99,8 @@ impl Window {
     fn frame(&mut self, list: &DisplayList, text: &mut TextSystem, level: ProfileLevel) -> Attempt {
         self.attempt += 1;
         let at_start = self.uncaptured.load(Ordering::Relaxed);
-        self.gpu.begin_attempt(self.attempt, level);
+        let health = self.gpu.textures.health();
+        let begun = begin_attempt(&mut self.gpu, &health, self.attempt, level);
         let before = self.uncaptured.load(Ordering::Relaxed);
         let target = surface_stand_in(&self.device, SIZE);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -104,6 +110,7 @@ impl Window {
             gpu.submit_frame(&Instant::now);
             overflowed
         });
+        let errors = begun.then(errors);
         // Lỗi tiêm "hết bộ nhớ" là lỗi validation thật kèm cờ này, thay cho scope `OutOfMemory`.
         let out_of_memory = errors.out_of_memory | take_out_of_memory().is_some();
         let stray = self.uncaptured.load(Ordering::Relaxed) - before;
@@ -112,7 +119,7 @@ impl Window {
             .validation
             .or((stray > 0).then(|| format!("{stray} uncaptured GPU error(s)")));
         settle_frame(gpu, None, out_of_memory || validation.is_some());
-        let lost = gpu.check_device().err().map(|e| e.to_string());
+        let lost = gpu.textures.lost_message();
         let outcome = frame_after_draw(DrawReport {
             lost: lost.as_deref(),
             out_of_memory,
@@ -120,6 +127,7 @@ impl Window {
             overflowed,
             ..DrawReport::default()
         });
+        let path_frame = path_frame_due(gpu, lost.is_some());
         let work = gpu.end_attempt();
         let image = read_rgba(&self.device, &self.queue, &target);
         assert_eq!(
@@ -134,6 +142,7 @@ impl Window {
             work,
             out_of_memory,
             validation: scoped_validation,
+            path_frame,
         }
     }
 }
@@ -217,12 +226,17 @@ fn check(
         (fault == FrameFault::OutOfMemory, true),
         "{name}: tín hiệu lỗi (hết bộ nhớ, validation) của khung lỗi"
     );
+    // Vòng timer hỏng bị bỏ ngay: khung vẫn vẽ đúng, chỉ không được đo.
+    let unmeasured = usize::from(stage == Stage::FrameTimer);
+    if unmeasured > 0 {
+        assert!(failed.image == want, "{name}: khung không đo vẽ sai ảnh");
+    }
     // Vòng timer bị bỏ ở khung lỗi: mọi mẫu đã submit tới đó đều đã công bố hoặc được đếm là bị bỏ.
     let timed = level.gpu_times()
         && w.device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
-    let submitted = if timed { works.len() } else { 0 };
+    let submitted = if timed { works.len() - unmeasured } else { 0 };
     let published = works.iter().filter(|work| work.gpu.is_some()).count();
     let dropped: u32 = works.iter().map(|work| work.gpu_samples_dropped).sum();
     assert_eq!(
@@ -240,7 +254,12 @@ fn check(
     let outcome = failed.outcome;
     let reported = match fault {
         FrameFault::OutOfMemory => outcome == FrameOutcome::ResourceExhausted,
-        _ => matches!(outcome, FrameOutcome::GpuError(_)),
+        FrameFault::Validation => {
+            matches!(outcome, FrameOutcome::GpuError(crate::Error::Device(_)))
+        }
+        FrameFault::Lost => {
+            matches!(outcome, FrameOutcome::GpuError(crate::Error::DeviceLost(_)))
+        }
     };
     let recovered = after.iter().all(|(o, same)| *o == PRESENTED && *same);
     assert!(
@@ -313,6 +332,96 @@ fn render_settles_the_frame_after_its_scopes() {
     assert_eq!(code.matches(call).count(), 1);
 }
 
+/// Mã ngoài test của `source`, bỏ chú thích và mọi khoảng trắng.
+fn compact(source: &str) -> String {
+    super::non_test_lines(source)
+        .iter()
+        .flat_map(|line| {
+            line.split("//")
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+        })
+        .collect()
+}
+
+/// Đoạn của `code` từ `from` tới trước `to`.
+fn body<'a>(code: &'a str, from: &str, to: &str) -> &'a str {
+    let start = code.find(from).unwrap_or_else(|| panic!("thiếu `{from}`"));
+    let len = code[start..]
+        .find(to)
+        .unwrap_or_else(|| panic!("thiếu `{to}`"));
+    &code[start..start + len]
+}
+
+/// Điểm nối của W-3, W-10 và issue #226, kiểm bằng quét nguồn vì không có cửa sổ thật: `Renderer::render` tính lỗi của
+/// `begin_attempt` vào khung và ghi nhận khung đã báo mất device ở cả hai lối ra; `platform` đăng ký lời đánh thức, phát kết
+/// quả, và xin khung khi cửa sổ hiện lại mà còn path bị hoãn.
+#[test]
+fn the_window_wires_begin_errors_and_device_loss() {
+    let surface = compact(include_str!("surface.rs"));
+    let render = body(&surface, "fnrender(", "fnprepare_and_draw(");
+    let merged = render.find("take(&mutself.begin_errors).then(errors);");
+    let failed = render.find("letscope_failed=");
+    assert!(merged.is_some() && merged < failed, "lỗi của begin_attempt");
+    assert_eq!(render.matches("self.loss.note(").count(), 2);
+
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let create = body(&platform, "fncreate(", "fnfit_engine_caches(");
+    assert!(create.contains("renderer.on_device_lost(move||proxy.device_lost());"));
+    assert!(platform.contains("resume||(!occluded&&gfx.renderer.has_deferred_paths())"));
+    let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
+    assert!(drain.contains("requests.device_lost&&!event_loop.exiting()"));
+    assert_eq!(drain.matches("take_loss_report()").count(), 1);
+}
+
+/// Hai điểm nối còn lại của issue #226, kiểm bằng quét nguồn. `path_frame_due` đọc số lần submit của lần thử nên phải được
+/// hỏi TRƯỚC `end_attempt` (hàm này đưa bộ đếm về 0: hỏi sau thì path hoãn không bao giờ được vẽ nốt), và phải biết vòng lặp
+/// có đang dừng tự vẽ không.
+#[test]
+fn the_window_asks_for_a_path_frame_before_the_attempt_ends() {
+    let surface = compact(include_str!("surface.rs"));
+    assert!(surface.contains("path_frame_due(&self.gpu,self.surface_stalled())"));
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let asked = dispatch.find("gfx.renderer.wants_path_frame()");
+    let ended = dispatch.find("gfx.renderer.end_attempt()");
+    assert!(
+        asked.is_some() && asked < ended,
+        "hỏi {asked:?}, kết thúc {ended:?}"
+    );
+}
+
+/// Issue #229, kiểm bằng quét nguồn: khung do hẹn giờ và do `Proxy` xin cũng qua cổng "cửa sổ đang ẩn" của `LoopState`
+/// (`Runner::request_frame`), không xin thẳng winit.
+#[test]
+fn timer_and_proxy_frames_wait_for_a_visible_window() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
+    let timers = body(&platform, "fnfire_due_timers(", "fnrequest_frame(");
+    for (name, code) in [("drain_proxy", drain), ("fire_due_timers", timers)] {
+        assert!(code.contains("self.request_frame();"), "{name}");
+        assert!(!code.contains("window.request_redraw()"), "{name}");
+    }
+}
+
+/// Issue #230, kiểm bằng quét nguồn: trong vòng lặp riêng của Windows chỉ `user_event` và `window_event` được gọi. Lời đánh
+/// thức phải xử lý hẹn đến hạn, và sau mỗi callback chuông được đặt lại theo hẹn mới nhất; lúc winit tự ngủ tới hẹn thì tắt.
+#[test]
+fn timers_are_served_while_windows_runs_its_own_loop() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let user = body(&platform, "fnuser_event(", "fnnew_events(");
+    let fired = user.find("self.fire_due_timers(event_loop);");
+    let armed = user.find("self.arm_alarm();");
+    assert!(fired.is_some() && fired < armed, "user_event");
+    let new_events = body(&platform, "fnnew_events(", "fnabout_to_wait(");
+    assert!(new_events.ends_with("self.arm_alarm();}"), "new_events");
+    let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
+    assert!(sleep.contains("self.alarm.set(None);"), "about_to_wait");
+    let window = body(&platform, "fnwindow_event(", "fnime_event(");
+    assert!(window.ends_with("self.arm_alarm();}}"), "window_event");
+}
+
 #[test]
 fn a_window_frame_with_a_broken_color_atlas_does_not_poison_later_frames() {
     let _gpu = crate::gpu::test_gpu();
@@ -357,4 +466,159 @@ fn a_window_frame_out_of_memory_is_resource_exhausted() {
             FrameFault::OutOfMemory,
         );
     }
+}
+
+/// W-3: vòng timer của profiler không tạo được. Lỗi thuộc về khung đó, và các khung sau tạo lại vòng.
+#[test]
+fn a_window_frame_with_a_broken_timer_reports_it_and_does_not_poison_later_frames() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(w) = Window::new() else { return };
+    if !w
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        println!("SKIPPED-CAPABILITY: no TIMESTAMP_QUERY");
+        return;
+    }
+    drop(w);
+    for fault in [FrameFault::Validation, FrameFault::OutOfMemory] {
+        check(
+            LATIN,
+            None,
+            &viewport_scene(VIEWPORT),
+            ProfileLevel::GpuTimings,
+            Stage::FrameTimer,
+            fault,
+        );
+    }
+}
+
+/// W-7: mẫu GPU về nhờ chính `submit` của các khung sau, không cần `Device::poll` (test này không gọi nó).
+#[test]
+fn window_timer_samples_arrive_without_polling_the_device() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    if !w
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        println!("SKIPPED-CAPABILITY: no TIMESTAMP_QUERY");
+        return;
+    }
+    let list = viewport_scene(VIEWPORT);
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    let health = w.gpu.textures.health();
+    let started = Instant::now();
+    let sample = loop {
+        w.attempt += 1;
+        begin_attempt(&mut w.gpu, &health, w.attempt, ProfileLevel::GpuTimings);
+        let target = surface_stand_in(&w.device, SIZE);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        w.gpu
+            .draw(&view, Color::BLACK, &list, Some(&mut text), 1.0, SIZE);
+        w.gpu.submit_frame(&Instant::now);
+        settle_frame(&mut w.gpu, None, false);
+        if let Some(sample) = w.gpu.end_attempt().gpu {
+            break sample;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "không mẫu nào về sau {} khung",
+            w.attempt
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(sample.attempt_id < w.attempt, "mẫu của một khung trước");
+}
+
+/// Ba tam giác rời nhau. Với công tessellation 1 đơn vị mỗi khung, mỗi khung chỉ dựng lưới cho một path.
+fn deferred_paths_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    for i in 0..3 {
+        let x = 4.0 + 18.0 * i as f32;
+        let mut b = PathBuilder::new();
+        b.move_to(Point::new(x, 4.0));
+        b.line_to(Point::new(x + 14.0, 4.0));
+        b.line_to(Point::new(x, 30.0));
+        b.close();
+        list.push_path(PathPrimitive::fill(
+            b.finish().expect("path"),
+            FillRule::NonZero,
+            Color::WHITE,
+        ));
+    }
+    list
+}
+
+/// Issue #226: khung submit cuối còn path bị hoãn, rồi mọi lần thử sau dừng trước khi vẽ (bề mặt chưa cấu hình được, hoặc
+/// mất device, như `Renderer::render` trả sớm). Van path chỉ đổi khi có khung submit, nên engine không được đọc lại lời xin
+/// cũ: nếu không, nó tự xin khung mãi. Bề mặt dùng lại được thì chuỗi path chạy tiếp tới khi hết path hoãn.
+#[test]
+fn attempts_that_draw_nothing_do_not_repeat_the_path_redraw_request() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    let list = deferred_paths_scene();
+    let level = ProfileLevel::GpuTimings;
+    w.gpu.set_path_frame_budget(Some(1));
+    let undrawn = |w: &mut Window, lost: bool| {
+        (0..AFTER)
+            .filter(|_| {
+                w.attempt += 1;
+                let health = w.gpu.textures.health();
+                begin_attempt(&mut w.gpu, &health, w.attempt, level);
+                let asked = path_frame_due(&w.gpu, lost);
+                w.gpu.end_attempt();
+                asked
+            })
+            .count()
+    };
+
+    let first = w.frame(&list, &mut text, level);
+    assert_eq!((first.outcome, first.path_frame), (PRESENTED, true));
+    let unconfigured = undrawn(&mut w, false);
+    let second = w.frame(&list, &mut text, level);
+    assert_eq!((second.outcome, second.path_frame), (PRESENTED, true));
+    let health = w.gpu.textures.health();
+    lose(&w.device, &health);
+    let lost = undrawn(&mut w, true);
+    assert_eq!(
+        (unconfigured, lost),
+        (0, 0),
+        "số lần tự xin khung trong {AFTER} lần thử không vẽ (chưa cấu hình được, mất device)"
+    );
+
+    let mut w = Window::new().expect("vừa có adapter");
+    w.gpu.set_path_frame_budget(Some(1));
+    let asked: Vec<_> = (0..4)
+        .map(|_| w.frame(&list, &mut text, level).path_frame)
+        .collect();
+    assert_eq!(
+        asked,
+        [true, true, false, false],
+        "không lỗi: xin tới khi hết path hoãn"
+    );
+}
+
+/// Khung đã submit nhưng vòng lặp đang dừng tự vẽ (lỗi cứng liên tiếp, mất device ngay trong khung): không xin khung path.
+#[test]
+fn a_stalled_window_does_not_ask_for_a_path_frame() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    w.gpu.set_path_frame_budget(Some(1));
+    let health = w.gpu.textures.health();
+    begin_attempt(&mut w.gpu, &health, 1, ProfileLevel::Counters);
+    let target = surface_stand_in(&w.device, SIZE);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let list = deferred_paths_scene();
+    w.gpu
+        .draw(&view, Color::BLACK, &list, Some(&mut text), 1.0, SIZE);
+    w.gpu.submit_frame(&Instant::now);
+    settle_frame(&mut w.gpu, None, false);
+    assert!(path_frame_due(&w.gpu, false), "tiền đề: có path hoãn");
+    assert!(!path_frame_due(&w.gpu, true));
+    w.gpu.end_attempt();
 }

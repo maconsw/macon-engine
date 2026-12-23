@@ -696,10 +696,25 @@ pub(crate) fn key_text(text: Option<&str>, modifiers: Modifiers) -> Option<Strin
 
 /// Bộ lọc chữ của một lần nhấn, dùng CHUNG cho đường cửa sổ ([`key_text`]) và kịch bản headless
 /// (`InputScript::push` từ chối `Key::text` không qua bộ lọc này): `false` với chuỗi rỗng, có ký tự
-/// điều khiển, hay phím tắt. Ctrl (không kèm Alt) và logo là phím tắt; Ctrl+Alt giữ lại vì AltGr
-/// được báo như vậy.
+/// điều khiển, hay phím tắt. Ctrl một mình, Alt một mình (trừ macOS, xem [`ALT_TYPES_TEXT`]) và logo là
+/// phím tắt, có hay không kèm Shift; Ctrl+Alt giữ lại vì AltGr được báo như vậy.
 pub(crate) fn key_text_allowed(text: &str, modifiers: Modifiers) -> bool {
-    let is_shortcut = (modifiers.ctrl && !modifiers.alt) || modifiers.logo;
+    key_text_allowed_when(text, modifiers, ALT_TYPES_TEXT)
+}
+
+/// Alt một mình có gõ ra chữ không: chỉ trên macOS, nơi Option+phím là cách gõ ký tự (vd. Option+S ra "ß").
+/// Ở nơi khác Alt+chữ là phím tắt hay mnemonic, ô nhập chuẩn không chèn chữ.
+const ALT_TYPES_TEXT: bool = cfg!(target_os = "macos");
+
+/// [`key_text_allowed`] với `alt_types_text` cho trước, để test cả hai nhánh trên mọi máy.
+fn key_text_allowed_when(text: &str, modifiers: Modifiers, alt_types_text: bool) -> bool {
+    let is_shortcut = match (modifiers.ctrl, modifiers.alt) {
+        _ if modifiers.logo => true,
+        (true, false) => true,
+        (false, true) => !alt_types_text,
+        // Không giữ phím nào, hoặc Ctrl+Alt (AltGr).
+        _ => false,
+    };
     !is_shortcut && !text.is_empty() && !text.chars().any(char::is_control)
 }
 
@@ -910,13 +925,45 @@ mod tests {
             ..altgr
         };
         assert_eq!(key_text(Some("€"), altgr_logo), None);
-        // Shift/Alt một mình không phải phím tắt.
-        let shift_alt = Modifiers {
+        // Shift một mình không phải phím tắt.
+        let shift = Modifiers {
             shift: true,
-            alt: true,
             ..none
         };
-        assert_eq!(key_text(Some("A"), shift_alt), Some("A".into()));
+        assert_eq!(key_text(Some("A"), shift), Some("A".into()));
+        // Alt một mình (có hay không Shift): chỉ macOS gõ ra chữ.
+        let alt = Modifiers { alt: true, ..none };
+        let shift_alt = Modifiers { alt: true, ..shift };
+        let expected = cfg!(target_os = "macos").then(|| "f".to_owned());
+        assert_eq!(key_text(Some("f"), alt), expected);
+        assert_eq!(key_text(Some("f"), shift_alt), expected);
+    }
+
+    #[test]
+    fn only_alt_alone_depends_on_whether_alt_types_text() {
+        // Mọi tổ hợp phím bổ trợ, cả hai loại nền tảng.
+        for bits in 0..16u8 {
+            let modifiers = Modifiers {
+                shift: bits & 1 != 0,
+                ctrl: bits & 2 != 0,
+                alt: bits & 4 != 0,
+                logo: bits & 8 != 0,
+            };
+            for alt_types_text in [false, true] {
+                let expected = match (modifiers.logo, modifiers.ctrl, modifiers.alt) {
+                    (true, ..) => false,
+                    (false, ctrl, false) => !ctrl,
+                    (false, true, true) => true,
+                    (false, false, true) => alt_types_text,
+                };
+                assert_eq!(
+                    key_text_allowed_when("f", modifiers, alt_types_text),
+                    expected,
+                    "{modifiers:?}, alt_types_text = {alt_types_text}"
+                );
+                assert!(!key_text_allowed_when("\r", modifiers, alt_types_text));
+            }
+        }
     }
 
     #[test]

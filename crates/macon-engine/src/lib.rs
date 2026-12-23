@@ -72,8 +72,8 @@
 //! ```
 //!
 //! Không cửa sổ: [`headless::run`] chạy cùng loại `App` bằng thời gian ảo và đưa mỗi khung cho một
-//! hàm gọi lại. Cần adapter GPU chỉ khi app có vẽ (renderer tạo lười ở khung đầu có vẽ; máy không có
-//! adapter thì trả [`Error::NoAdapter`] lúc đó). Font hệ thống thì cần ngay lúc khởi tạo: máy không có
+//! hàm gọi lại. Cần adapter GPU chỉ khi app có vẽ hoặc tạo texture (renderer tạo lười ở khung đầu có vẽ hoặc lần
+//! tạo texture đầu; máy không có adapter thì trả [`Error::NoAdapter`] lúc đó). Font hệ thống thì cần ngay lúc khởi tạo: máy không có
 //! font thì trả [`Error::Font`], kể cả app không vẽ.
 //!
 //! ```no_run

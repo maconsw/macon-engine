@@ -9,6 +9,7 @@ use cosmic_text::Buffer;
 
 use super::cache::{LAYOUT_CACHE_MAX_TEXT, LayoutKey};
 use super::report::{GlyphReport, report_of};
+use super::shaping::hard_lines;
 use super::style::{effective_size, line_height};
 use super::{FontMode, PlacedGlyph, TextStyle, TextSystem, caret};
 use crate::geometry::{Color, Size};
@@ -400,12 +401,7 @@ impl TextSystem {
         } else {
             runs_height / scale
         };
-        let mut line_starts = Vec::with_capacity(buffer.lines.len());
-        let mut offset = 0;
-        for line in &buffer.lines {
-            line_starts.push(offset);
-            offset += line.text().len() + line.ending().as_str().len();
-        }
+        let line_starts: Arc<[usize]> = hard_lines(text).iter().map(|line| line.start).collect();
         Some(TextLayout {
             buffer: Arc::new(buffer),
             text: text.into(),
@@ -414,7 +410,7 @@ impl TextSystem {
             spans: spans.into(),
             placed: Arc::new(OnceLock::new()),
             lazy_built: None,
-            line_starts: line_starts.into(),
+            line_starts,
             scale,
             size: Size::new(width / scale, height),
             lines: lines.max(1),
@@ -424,6 +420,11 @@ impl TextSystem {
 
     /// Dựng bố cục của `text` với `spans` (cỡ/màu theo khoảng) MỘT lần; số đo và glyph vẽ lấy từ
     /// chính bố cục này. Dữ liệu sai bị từ chối ngay.
+    ///
+    /// Ngắt dòng cứng (chung cho `measure`, `layout_text` và vẽ, có span hay không): `\r\n` là một
+    /// ngắt; `\n`, `\r`, U+001C, U+001D, U+001E, U+0085 và U+2029 mỗi ký tự là một ngắt. Chuỗi kết
+    /// thúc bằng dấu ngắt có thêm một dòng trống cuối. Dòng trống cao theo span có cỡ cuối cùng chạm
+    /// cuối dòng trước hoặc dấu ngắt của nó, không có thì theo cỡ của `style`.
     pub fn layout_text(
         &mut self,
         text: &str,

@@ -1704,7 +1704,7 @@ impl Gpu {
                     let Some((dst, size)) = viewport_placement(
                         &viewport.rect,
                         build.scale,
-                        self.core.device.limits().max_texture_dimension_2d,
+                        super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.record_leaf(build, || None);
@@ -1906,8 +1906,8 @@ impl Gpu {
     }
 
     /// Ghi hình `rect` (tô màu đặc, hoặc gradient qua [`Gpu::add_gradient_rect`]), chưa báo damage. Trả quad
-    /// instance `[x, y, rộng, cao]` của hình đã ghi; `None` nếu hình bị bỏ vì ngân sách (`rects_dropped`,
-    /// `over_budget`).
+    /// instance `[x, y, rộng, cao]` của hình đã ghi; `None` nếu hình rỗng (không vẽ, không đếm: độ phủ của shader ở
+    /// mép hình rỗng là 0,5 chứ không phải 0) hoặc bị bỏ vì ngân sách (`rects_dropped`, `over_budget`).
     ///
     /// `IN_LAYER` = `build.in_layer`. Tham số hằng để bản ngoài lớp không có lệnh nào của gốc, hệ số hay scissor lớp
     /// (N-1: hàm chạy cho mọi hình của mọi khung).
@@ -1918,6 +1918,10 @@ impl Gpu {
         clip: PixelRect,
     ) -> Option<[f32; 4]> {
         debug_assert_eq!(IN_LAYER, build.in_layer);
+        let size = rect.rect.size;
+        if !(size.width * build.scale > 0.0 && size.height * build.scale > 0.0) {
+            return None;
+        }
         let paint = rect.paint.as_deref();
         // Chỗ đặt chỉ tính khi hình có paint.
         if let Some(gradient) =
