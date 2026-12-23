@@ -57,6 +57,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
 **Tính năng mới**
+- **Experimental:** điểm vào Android `platform::android::run(AndroidApp, WindowConfig, app)` (`NativeActivity`), `AndroidApp` re-export cùng module; `platform::run` trên Android trả `Error::EventLoop`. `arboard` không còn là phụ thuộc trên Android và iOS (clipboard trả `Unavailable`). Mới biên dịch cho `aarch64-linux-android` và `aarch64-apple-ios` (`cargo check`, chưa link), chưa chạy trên thiết bị hay giả lập, chưa có job CI (issue #296, `changes/WP-MOBILE.md`).
 - `Primitive::Image` (`ImagePrimitive`, `ImageSampling`, `DisplayList::push_image`): vẽ texture của ứng dụng, hoặc một vùng của nó, với lấy mẫu `Linear`/`Nearest` và opacity; ảnh không vẽ được đếm ở `Diagnostics::images_skipped`. Texture tạo bằng `OffscreenRenderer` hoặc `Context` (cửa sổ, headless); vẽ ảnh ở cửa sổ thật chưa kiểm. Số liệu damage của `FrameStats` tính cả việc nội dung texture đổi khi danh sách giữ nguyên. Hướng dẫn: `docs/SDK.md`, mục 4 và 5.
 
 **Thay đổi phá vỡ API**
