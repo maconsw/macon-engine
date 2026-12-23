@@ -1123,6 +1123,11 @@
             "tests": 18
           },
           {
+            "file": "tests/texture_context.rs",
+            "match": "import",
+            "tests": 4
+          },
+          {
             "file": "tests/viewport_text.rs",
             "match": "import",
             "tests": 4
@@ -1413,6 +1418,11 @@
             "file": "tests/text_spans_render.rs",
             "match": "import",
             "tests": 1
+          },
+          {
+            "file": "tests/texture_context.rs",
+            "match": "import",
+            "tests": 4
           },
           {
             "file": "tests/viewport_text.rs",
@@ -6699,6 +6709,11 @@
             "file": "tests/image_decode.rs",
             "match": "import",
             "tests": 20
+          },
+          {
+            "file": "tests/texture_context.rs",
+            "match": "import",
+            "tests": 4
           }
         ],
         "unit": 258
@@ -6798,7 +6813,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "T31–T49 của `changes/WP-T3.md`: bộ vẽ tạo lười của headless, thứ tự ngân sách so với lời gọi texture, và lượt phát `PlatformEvent::TextureStatus`.",
+          "doc": "T31–T49 của `changes/WP-T3.md`: bộ vẽ tạo lười của headless, thứ tự ngân sách so với lời gọi texture, và lượt phát `PlatformEvent::TextureStatus`; T56, số đo qua API công khai.",
           "doc_items": [],
           "path": "src/headless/resource_tests.rs"
         },
@@ -7012,11 +7027,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 45,
+          "line": 46,
           "methods": [
             {
               "class": "production",
-              "line": 46,
+              "line": 47,
               "name": "event",
               "vis": ""
             }
@@ -7141,9 +7156,14 @@
             "file": "tests/api_hygiene.rs",
             "match": "import",
             "tests": 18
+          },
+          {
+            "file": "tests/texture_context.rs",
+            "match": "import",
+            "tests": 4
           }
         ],
-        "unit": 95
+        "unit": 96
       },
       "used_by": [],
       "visibility": "pub"
@@ -8415,6 +8435,11 @@
             "file": "tests/headless_script.rs",
             "match": "import",
             "tests": 9
+          },
+          {
+            "file": "tests/texture_context.rs",
+            "match": "import",
+            "tests": 4
           }
         ],
         "unit": 134
@@ -9665,6 +9690,11 @@
             "file": "tests/text_color.rs",
             "match": "import",
             "tests": 18
+          },
+          {
+            "file": "tests/texture_context.rs",
+            "match": "import",
+            "tests": 4
           }
         ],
         "unit": 58
@@ -9897,11 +9927,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 43,
+          "line": 50,
           "methods": [
             {
               "class": "production",
-              "line": 45,
+              "line": 52,
               "name": "new",
               "vis": "pub(crate)"
             },
@@ -9913,7 +9943,7 @@
             },
             {
               "class": "production",
-              "line": 81,
+              "line": 84,
               "name": "into_commands",
               "vis": "pub(crate)"
             }
@@ -9925,257 +9955,305 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 86,
+          "line": 93,
           "methods": [
             {
               "class": "production",
-              "line": 88,
+              "line": 95,
               "name": "request_redraw",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 93,
+              "line": 100,
               "name": "proxy",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 99,
+              "line": 106,
               "name": "request_redraw_after",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 104,
+              "line": 111,
               "name": "request_redraw_at",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 109,
+              "line": 116,
               "name": "set_timer_after",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 114,
+              "line": 121,
               "name": "set_timer_at",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 119,
+              "line": 126,
               "name": "cancel_timer",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 124,
+              "line": 131,
               "name": "set_redraw_mode",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 131,
+              "line": 138,
               "name": "resource_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 138,
+              "line": 145,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 148,
-              "name": "frame_stats",
-              "vis": "pub"
-            },
-            {
-              "class": "production",
-              "line": 156,
-              "name": "frame_attempt_id",
-              "vis": "pub"
-            },
-            {
-              "class": "production",
-              "line": 162,
-              "name": "set_profile_level",
-              "vis": "pub"
-            },
-            {
-              "class": "production",
-              "line": 167,
-              "name": "exit",
-              "vis": "pub"
-            },
-            {
-              "class": "production",
-              "line": 175,
-              "name": "draw",
-              "vis": "pub"
-            },
-            {
-              "class": "production",
               "line": 180,
-              "name": "clear",
+              "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 185,
-              "name": "set_cursor",
+              "line": 206,
+              "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 201,
-              "name": "set_title",
+              "line": 235,
+              "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 210,
-              "name": "window_command",
-              "vis": "pub"
-            },
-            {
-              "class": "production",
-              "line": 220,
-              "name": "set_ime_cursor_area",
-              "vis": "pub"
-            },
-            {
-              "class": "production",
-              "line": 250,
-              "name": "set_ime_allowed",
+              "line": 252,
+              "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
               "line": 270,
-              "name": "set_clipboard_text",
+              "name": "texture_status",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 336,
-              "name": "request_clipboard_text",
+              "line": 286,
+              "name": "max_texture_dimension",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 341,
-              "name": "measure_text",
+              "line": 309,
+              "name": "create_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 355,
-              "name": "load_font",
+              "line": 344,
+              "name": "update_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 362,
-              "name": "font_by_name",
+              "line": 360,
+              "name": "frame_stats",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 368,
+              "name": "frame_attempt_id",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 374,
+              "name": "set_profile_level",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 379,
+              "name": "exit",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 387,
+              "name": "draw",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 392,
+              "name": "clear",
               "vis": "pub"
             },
             {
               "class": "production",
               "line": 397,
+              "name": "set_cursor",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 413,
+              "name": "set_title",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 422,
+              "name": "window_command",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 432,
+              "name": "set_ime_cursor_area",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 462,
+              "name": "set_ime_allowed",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 482,
+              "name": "set_clipboard_text",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 548,
+              "name": "request_clipboard_text",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 553,
+              "name": "measure_text",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 567,
+              "name": "load_font",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 574,
+              "name": "font_by_name",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 609,
               "name": "system_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 403,
+              "line": 615,
               "name": "is_monospace",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 409,
+              "line": 621,
               "name": "set_generic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 415,
+              "line": 627,
               "name": "set_font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 444,
+              "line": 656,
               "name": "text_generation",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 543,
+              "line": 755,
               "name": "register_cache",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 549,
+              "line": 761,
               "name": "unregister_cache",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 555,
+              "line": 767,
               "name": "set_cache_weight",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 560,
+              "line": 772,
               "name": "try_reserve",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 565,
+              "line": 777,
               "name": "release",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 570,
+              "line": 782,
               "name": "report_cache",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 575,
+              "line": 787,
               "name": "cache_quota",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 580,
+              "line": 792,
               "name": "memory_profile",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 588,
+              "line": 800,
               "name": "set_memory_profile",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 593,
+              "line": 805,
               "name": "memory_pressure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 598,
+              "line": 810,
               "name": "memory_stats",
               "vis": "pub"
             }
@@ -12274,7 +12352,7 @@
       ]
     }
   ],
-  "src_tests": 1493,
+  "src_tests": 1494,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

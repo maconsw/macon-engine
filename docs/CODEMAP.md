@@ -173,6 +173,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 3 test)
   - `text_color.rs` (theo import; 18 test)
+  - `texture_context.rs` (theo import; 4 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## geometry
@@ -219,6 +220,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
+  - `texture_context.rs` (theo import; 4 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## gpu
@@ -470,6 +472,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 11 test)
   - `image_decode.rs` (theo import; 20 test)
+  - `texture_context.rs` (theo import; 4 test)
 
 ## headless
 
@@ -477,7 +480,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp:
   - `src/headless.rs`: (gốc module, mô tả ở trên)
-  - `src/headless/resource_tests.rs`: T31–T49 của `changes/WP-T3.md`: bộ vẽ tạo lười của headless, thứ tự ngân sách so với lời gọi texture, và lượt phát `PlatformEvent::TextureStatus`.
+  - `src/headless/resource_tests.rs`: T31–T49 của `changes/WP-T3.md`: bộ vẽ tạo lười của headless, thứ tự ngân sách so với lời gọi texture, và lượt phát `PlatformEvent::TextureStatus`; T56, số đo qua API công khai.
   - `src/headless/resources.rs`: Bộ vẽ của một lần chạy headless, tạo lười: ở khung đầu, hoặc ở lời gọi tạo texture đầu tiên của ứng dụng (`changes/WP-T3.md` mục 4.1, H1 và H2).
 - API (mục `pub` cấp tệp gốc `src/headless.rs`):
   - struct: `HeadlessConfig` [L65](../crates/macon-engine/src/headless.rs#L65), `HeadlessRunner` [L926](../crates/macon-engine/src/headless.rs#L926), `InputScript` [L371](../crates/macon-engine/src/headless.rs#L371)
@@ -492,18 +495,19 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Waker for HeadlessWaker` (`src/headless.rs:186`): `wake`
   - `Pacer for RealPacer` (`src/headless.rs:207`): `now`, `wait`
   - `Pacer for VirtualPacer` (`src/headless.rs:242`): `now`, `wait`
-  - `App for Steps` (`src/headless/resource_tests.rs:45`): `event`
+  - `App for Steps` (`src/headless/resource_tests.rs:46`): `event`
   - `ResourceService for HeadlessResources` (`src/headless/resources.rs:99`): `create_texture`, `update_texture`, `destroy_texture`, `texture_info`, `texture_status`, `create_texture_blocking`, `update_texture_blocking`, `max_texture_dimension`
   - `TextureTurns for HeadlessResources` (`src/headless/resources.rs:163`): `open_turn`, `next_event`, `has_work`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `offscreen`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 95
+- Test đơn vị trong module (`#[test]`): 96
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 8 test)
   - `headless_clipboard.rs` (theo tên; 7 test)
   - `headless_script.rs` (theo tên; 9 test)
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
+  - `texture_context.rs` (theo import; 4 test)
 
 ## memory
 
@@ -622,6 +626,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 9 test)
+  - `texture_context.rs` (theo import; 4 test)
 
 ## profile
 
@@ -704,6 +709,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `lifecycle.rs` (theo import; 5 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)
+  - `texture_context.rs` (theo import; 4 test)
 
 ## runtime
 
@@ -728,8 +734,8 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `clipboard`, `input`, `scheduler`
 - Phương thức (`impl Type`):
   - `EventOrigin` (`src/runtime/clipboard.rs:160`): `of` L162
-  - `Context` (`src/runtime/context.rs:43`): `new` L45, `service` L74, `into_commands` L81
-  - `Context` (`src/runtime/context.rs:86`): `request_redraw` L88, `proxy` L93, `request_redraw_after` L99, `request_redraw_at` L104, `set_timer_after` L109, `set_timer_at` L114, `cancel_timer` L119, `set_redraw_mode` L124, `resource_stats` L131, `set_budget` L138, `frame_stats` L148, `frame_attempt_id` L156, `set_profile_level` L162, `exit` L167, `draw` L175, `clear` L180, `set_cursor` L185, `set_title` L201, `window_command` L210, `set_ime_cursor_area` L220, `set_ime_allowed` L250, `set_clipboard_text` L270, `request_clipboard_text` L336, `measure_text` L341, `load_font` L355, `font_by_name` L362, `system_font` L397, `is_monospace` L403, `set_generic` L409, `set_font_config` L415, `text_generation` L444, `register_cache` L543, `unregister_cache` L549, `set_cache_weight` L555, `try_reserve` L560, `release` L565, `report_cache` L570, `cache_quota` L575, `memory_profile` L580, `set_memory_profile` L588, `memory_pressure` L593, `memory_stats` L598
+  - `Context` (`src/runtime/context.rs:50`): `new` L52, `service` L74, `into_commands` L84
+  - `Context` (`src/runtime/context.rs:93`): `request_redraw` L95, `proxy` L100, `request_redraw_after` L106, `request_redraw_at` L111, `set_timer_after` L116, `set_timer_at` L121, `cancel_timer` L126, `set_redraw_mode` L131, `resource_stats` L138, `set_budget` L145, `create_texture` L180, `update_texture` L206, `destroy_texture` L235, `texture_info` L252, `texture_status` L270, `max_texture_dimension` L286, `create_texture_blocking` L309, `update_texture_blocking` L344, `frame_stats` L360, `frame_attempt_id` L368, `set_profile_level` L374, `exit` L379, `draw` L387, `clear` L392, `set_cursor` L397, `set_title` L413, `window_command` L422, `set_ime_cursor_area` L432, `set_ime_allowed` L462, `set_clipboard_text` L482, `request_clipboard_text` L548, `measure_text` L553, `load_font` L567, `font_by_name` L574, `system_font` L609, `is_monospace` L615, `set_generic` L621, `set_font_config` L627, `text_generation` L656, `register_cache` L755, `unregister_cache` L761, `set_cache_weight` L767, `try_reserve` L772, `release` L777, `report_cache` L782, `cache_quota` L787, `memory_profile` L792, `set_memory_profile` L800, `memory_pressure` L805, `memory_stats` L810
   - `WindowConfig` (`src/runtime/event.rs:59`): `new` L72, `with_title` L83, `with_size` L90, `with_msaa` L110, `with_frame` L126
   - `PlatformEvent` (`src/runtime/event.rs:423`): `key` L467, `key_with_physical` L501, `with_text` L541
   - `FrameOutcome` (`src/runtime/frame.rs:50`): `wants_redraw` L52, `into_failure` L57, `should_report` L62

@@ -1,5 +1,5 @@
 //! T31–T49 của `changes/WP-T3.md`: bộ vẽ tạo lười của headless, thứ tự ngân sách so với lời gọi texture, và lượt phát
-//! `PlatformEvent::TextureStatus`.
+//! `PlatformEvent::TextureStatus`; T56, số đo qua API công khai.
 
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use super::{HeadlessConfig, InputScript, TimeMode, VirtualPacer, drive_with};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
+use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
 use crate::offscreen::{Fault, FaultPoint, OffscreenConfig, OffscreenRenderer, arm_fault};
 use crate::resource::ResourceBudget;
@@ -352,13 +353,33 @@ fn budget_order_holds_before_the_lazy_renderer() {
     assert_eq!((seen, ran), (vec![false, true], (0, 1)));
 }
 
-/// Số đo P2 của `changes/WP-T3.md` (không phải cổng CI, cần máy rảnh): tạo rồi huỷ một ảnh 1×1, A gọi thẳng
-/// `OffscreenRenderer`, B qua `Context::service`, trên cùng một bộ vẽ. Mỗi cặp là ABBA; in trung vị các hiệu B − A và
-/// khoảng tin cậy 95 % theo thứ hạng.
+/// Số đo P2 của `changes/WP-T3.md` (không phải cổng CI, cần máy rảnh), qua `Context::service`.
 /// `cargo test --release -p macon-engine --lib texture_service_overhead_timing -- --ignored --nocapture`.
 #[test]
 #[ignore = "đo, chạy tay (release)"]
 fn texture_service_overhead_timing() {
+    texture_overhead("texture_service_overhead", |ctx, img| {
+        let texture = ctx.service().and_then(|s| s.create_texture(img));
+        ctx.service()
+            .and_then(|s| s.destroy_texture(texture.expect("create")))
+            .expect("destroy");
+    });
+}
+
+/// T56, số đo P2 của `changes/WP-T3.md`, qua API công khai của `Context`.
+/// `cargo test --release -p macon-engine --lib public_texture_call_overhead_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn public_texture_call_overhead_timing() {
+    texture_overhead("public_texture_call_overhead", |ctx, img| {
+        let texture = ctx.create_texture(img).expect("create");
+        ctx.destroy_texture(texture).expect("destroy");
+    });
+}
+
+/// Tạo rồi huỷ một ảnh 1×1: A gọi thẳng `OffscreenRenderer`, B là `call`, trên cùng một bộ vẽ. Mỗi cặp là ABBA; in trung vị
+/// các hiệu B − A và khoảng tin cậy 95 % theo thứ hạng.
+fn texture_overhead(name: &str, call: impl Fn(&mut Context, &DecodedImage)) {
     const CALLS: u32 = 64;
     const PAIRS: usize = 401;
     let _watchdog = crate::offscreen::test_watchdog();
@@ -399,17 +420,11 @@ fn texture_service_overhead_timing() {
         settle(resources);
         us
     };
-    let service = |resources: &mut HeadlessResources| {
+    let through = |resources: &mut HeadlessResources| {
         let us = with_context(Some(&mut *resources), |ctx| {
             let start = Instant::now();
             for _ in 0..CALLS {
-                let texture = ctx
-                    .service()
-                    .and_then(|s| s.create_texture(&img))
-                    .expect("create");
-                ctx.service()
-                    .and_then(|s| s.destroy_texture(texture))
-                    .expect("destroy");
+                call(ctx, &img);
             }
             per_call(start)
         });
@@ -418,8 +433,8 @@ fn texture_service_overhead_timing() {
     };
     let mut pair = || {
         let a1 = direct(&mut resources);
-        let b1 = service(&mut resources);
-        let b2 = service(&mut resources);
+        let b1 = through(&mut resources);
+        let b2 = through(&mut resources);
         let a2 = direct(&mut resources);
         (a1.midpoint(a2), b1.midpoint(b2))
     };
@@ -436,7 +451,7 @@ fn texture_service_overhead_timing() {
     // Hạng của khoảng tin cậy 95 % cho trung vị của 401 mẫu: 200 ± 1,96·√401/2.
     let (low, high) = (diff[180], diff[220]);
     println!(
-        "texture_service_overhead: direct p50 {:.3} us, service p50 {:.3} us, median difference {:.3} us, \
+        "{name}: direct p50 {:.3} us, context p50 {:.3} us, median difference {:.3} us, \
          95% CI [{low:.3}, {high:.3}] us ({PAIRS} ABBA pairs)",
         a[PAIRS / 2],
         b[PAIRS / 2],
