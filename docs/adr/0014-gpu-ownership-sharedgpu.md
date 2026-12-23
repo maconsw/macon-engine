@@ -608,7 +608,7 @@ Hệ quả công khai của (1)/(2): một bộ vẽ có thể nhận `Error::Bu
 | Chưa có | — | cửa sổ, surface, device | `resumed` ⇒ tạo cửa sổ, lấy device + surface qua registry (9.1) ⇒ **Hoạt động** |
 | Hoạt động | cửa sổ, surface đã cấu hình, `Arc<SharedGpu>`, phần riêng (pipeline theo định dạng, atlas, viewport pool, sau G3: handle) | — | `suspended` ⇒ **Treo**; mất device (health) ⇒ báo như 4.3, vẫn ở Hoạt động. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** thay bằng: báo như 4.3 rồi sang **Đang phục hồi** |
 | Treo | `Arc<SharedGpu>`, phần riêng, handle G3 | surface, `SurfaceTexture` đang giữ (thả **trong** handler `suspended`) | `resumed` ⇒ (1) kiểm `health`: device đã mất ⇒ **không** `configure`, báo như 4.3, sang **Hỏng surface**; (2) tạo surface mới từ cửa sổ hiện tại bằng **Instance của device đang giữ** (`SharedGpu::create_surface(&dyn SurfaceSource)` dưới gate, vòng 4; không đi qua registry, không tạo Instance mới); `is_surface_supported` không đạt ⇒ **Hỏng surface**; (3) chọn lại định dạng và alpha mode từ capabilities mới; (4) định dạng khác trước ⇒ dựng lại **mọi phần phụ thuộc định dạng**, không chỉ pipeline (mục dưới); (5) `configure` dưới error scope, lỗi ⇒ **Hỏng surface** ⇒ **Hoạt động**. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** bước (1) khi device đã mất: sang **Đang phục hồi**, không sang Hỏng surface |
-| Hỏng surface | như Treo | surface | Bộ vẽ không đổi device (4.1) ⇒ báo `FrameOutcome::GpuError(Error::Surface(..))`, dừng tự vẽ. Tạo bộ vẽ mới trên device khác = handle G3 chết = G9, ngoài phạm vi Beta. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Device còn sống: nấc 1 tạo surface mới trên cùng instance và device ⇒ **Hoạt động**; nấc 1 thất bại hoặc định dạng đổi ⇒ **Đang phục hồi** (9.13.4) |
+| Hỏng surface | như Treo | surface | Bộ vẽ không đổi device (4.1) ⇒ báo `FrameOutcome::GpuError(Error::Surface(..))`, dừng tự vẽ. Tạo bộ vẽ mới trên device khác = handle G3 chết = G9, ngoài phạm vi Beta. **Nấc 1 (đã có trong mã, PR #272):** `Lost` ⇒ tạo surface mới trên cùng instance và device rồi `configure`, vẫn ở **Hoạt động** (9.13.4). **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Device còn sống mà nấc 1 thất bại hoặc định dạng đổi ⇒ **Đang phục hồi** |
 | Đang phục hồi **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** | cửa sổ, phần chép sang (9.13.1) | surface, device, phần riêng, handle G3 | vào khi mất device hoặc nấc 2 của 9.13.4; tạo được bộ vẽ mới ⇒ `GpuRestored` ⇒ **Hoạt động**; hết lượt thử, vượt giới hạn chặn lặp, hoặc lỗi không thử lại được (9.13.3, 9.13.5) ⇒ `GpuUnavailable` ⇒ **Ngừng** |
 | Ngừng **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** | cửa sổ, phần chép sang | surface, device, phần riêng, handle G3 | cửa sổ được focus lại hoặc hiện lại ⇒ thử một lần: được ⇒ `GpuRestored` ⇒ **Hoạt động**; không được ⇒ vẫn ở Ngừng, không phát sự kiện (9.13.2) |
 
@@ -1155,13 +1155,13 @@ Còn lại cho chủ dự án sau QC: M-14 (khuyến nghị duyệt), CM-3, CM-4
 **Hiện trạng** (đọc mã):
 - Cửa sổ: `GpuHealth` chỉ ghi nhận mất device; `Renderer::surface_stalled` trả `true` nên vòng lặp thôi tự vẽ (`gpu/surface.rs:177`). `Runner::resumed` trả ngay khi đã có `state` (`platform/mod.rs:432`), nên không có đường tạo lại `Renderer`.
 - Headless: `render_attempt` lỗi thì `Driver::deliver` trả lỗi đó và lượt chạy kết thúc (`headless.rs:1155`, `:1293`).
-- `Error::DeviceLost` (4.3) chưa có ở mốc `29865f5`: mã còn trả `Error::Device`. Phục hồi cần biến thể đó trước.
+- `Error::DeviceLost` (4.3) chưa có ở mốc `29865f5` (mã lúc đó trả `Error::Device`); **đã có từ PR #273**. Phục hồi cần biến thể đó.
 
 #### 9.13.1 Cách làm: thả trước, tạo sau
 
 Thả hẳn `Renderer` cũ, rồi dựng `Renderer` mới (instance, surface, adapter, device, pipeline) từ cùng cửa sổ. Không vá từng phần của bộ vẽ cũ. Cửa sổ, ứng dụng, `TextSystem`, `Timers` và `MemoryLedger` của `Runner` giữ nguyên.
 
-**Backend mặc định trên Windows là Vulkan nếu máy có driver Vulkan dùng được với cửa sổ, không phải DX12** (suy từ mã). Engine bật mọi backend và không đặt `PowerPreference` (`gpu/surface.rs:65`, `:69`); wgpu-core 31.0.1 giữ thứ tự Vulkan, Metal, DX12, GL (`src/instance.rs:125`, `:532`; `changes/WIN-RESIZE-DIAG.md` mục 1). Chưa in ra backend thật trên máy của chủ dự án.
+**Backend mặc định trên Windows là Vulkan nếu máy có driver Vulkan dùng được với cửa sổ, không phải DX12** (suy từ mã). Engine bật mọi backend và không đặt `PowerPreference` (`gpu/surface.rs:65`, `:69`); wgpu-core 31.0.1 giữ thứ tự Vulkan, Metal, DX12, GL (`src/instance.rs:125`, `:532`; `changes/WIN-RESIZE-DIAG.md` mục 1). Chưa in ra backend thật trên máy của chủ dự án. Đoạn này đúng tính tới `bf8805e8`; PR #280 (thử DX12 trước), nếu được merge, đổi điều này, và giới hạn từ lý do 1 ở dưới thành ca thường gặp trên Windows.
 
 Phải thả trước vì (lý do 1 chỉ áp cho DX12; lý do 2 và 3 áp cho mọi backend):
 
@@ -1185,10 +1185,10 @@ GpuRestored,
 GpuUnavailable(Error),
 ```
 
-- **Báo lúc mất:** `Frame(GpuError(DeviceLost(lý do)))`, không thêm `GpuLost`. Sự kiện `Frame` đã có; biến thể `DeviceLost` chưa có trong mã. "Đúng một lần cho mỗi lần mất" là **hành vi mới**: hôm nay engine báo lại ở **mỗi khung được yêu cầu** (`unready_outcome`, `gpu/surface.rs:588`; `changes/WINDOW-ERRORS.md`, W-8).
+- **Báo lúc mất:** `Frame(GpuError(DeviceLost(lý do)))`, không thêm `GpuLost`. Sự kiện `Frame` và biến thể `DeviceLost` đã có trong mã (biến thể từ PR #273). "Đúng một lần cho mỗi lần mất" là **hành vi mới**: hôm nay engine báo lại ở **mỗi khung được yêu cầu** (`unready_outcome`, `gpu/surface.rs:750`; `changes/WINDOW-ERRORS.md`, W-8).
 - Luôn bật, không có công tắc. Không có hàm "thử lại" công khai.
 - **Đổi hành vi:** ứng dụng nhận thêm sự kiện và cửa sổ tự vẽ lại; phải ghi vào ghi chú phát hành khi cài.
-- Thứ tự: `Frame(GpuError(DeviceLost))` → `TextureStatus(Failed)` của texture còn thao tác chờ (nếu có) → … → `GpuRestored` → `RedrawRequested`; hoặc `GpuUnavailable(lỗi)` khi engine thôi tự thử.
+- Thứ tự: `Frame(GpuError(DeviceLost))` → `TextureStatus(Failed)` của texture còn thao tác chờ (nếu có) → … → `GpuRestored` → `RedrawRequested`; hoặc `GpuUnavailable(lỗi)` khi engine thôi tự thử. Vế `Frame` tới trước `TextureStatus` là **hành vi mới phải làm ở bước R3 và R5**: hôm nay lượt phát texture nằm ở `about_to_wait` (`platform/mod.rs:659`), còn báo mất device chờ `user_event` (`:640`), nên mất device lộ ra ngay trong lời gọi texture thì thứ tự có thể ngược (suy từ mã, chưa chạy).
 - **Sau `GpuUnavailable`:**
   - `GpuRestored` **có thể** tới sau, khi lần thử lúc focus lại hoặc hiện lại thành công (9.13.3). Ứng dụng đóng thông báo lỗi và nạp lại texture ở đó.
   - Lần thử lúc focus lại hoặc hiện lại mà hỏng thì **không** phát lại `GpuUnavailable`; chỉ ghi nhật ký. Giữa hai lần `GpuRestored` có nhiều nhất một `GpuUnavailable`.
@@ -1198,7 +1198,7 @@ GpuUnavailable(Error),
 
 `Gfx` giữ cửa sổ và một trong ba trạng thái: **Có GPU**, **Đang phục hồi**, **Ngừng**.
 
-- **Phát hiện:** cờ `GpuHealth` cùng lời đánh thức vòng lặp (nhánh `fix/window-redraw-loop`, chưa có ở mốc này). wgpu chỉ báo mất device khi engine gọi nó, nên ứng dụng đứng yên hoàn toàn chỉ phục hồi ở lần dùng GPU kế tiếp. Không thêm lần hỏi định kỳ.
+- **Phát hiện:** cờ `GpuHealth` cùng lời đánh thức vòng lặp (đã merge ở PR #247: đăng ký ở `platform/mod.rs:346-348`, báo ở `platform/mod.rs:557-563`). wgpu chỉ báo mất device khi engine gọi nó, nên ứng dụng đứng yên hoàn toàn chỉ phục hồi ở lần dùng GPU kế tiếp. Không thêm lần hỏi định kỳ.
 - **Nơi chạy:** một chỗ trong vòng lặp, ngoài mọi `dispatch_event`. Engine chỉ đổi bộ vẽ giữa hai sự kiện, nên trong một lần `App::event` tay cầm không đổi nghĩa.
 - **Lịch thử (số tạm, chưa đo):** ở 0; 0,25; 1; 3; 8 giây sau khi mất. Hết năm lần thì sang **Ngừng**. Giữa các lần, vòng lặp ngủ theo hẹn giờ.
 - **Chặn lặp (số tạm):** đã phục hồi ba lần trong 5 phút mà mất lần thứ tư thì **Ngừng**. Tính theo cửa sổ trượt 5 phút trên các lần phục hồi thành công, **gồm** lần thử ở trạng thái Ngừng. Bộ đếm không đặt lại khi vào Ngừng hay khi focus lại; lần phục hồi cũ hơn 5 phút tự rơi ra.
@@ -1215,10 +1215,10 @@ GpuUnavailable(Error),
 
 #### 9.13.4 Bề mặt `Lost` mà device còn sống (W-9 của `changes/WINDOW-ERRORS.md`)
 
-Hôm nay `Lost` và `Outdated` xử lý như nhau: `configure` lại, tối đa `MAX_FRAME_RETRIES` lần (`gpu/recovery.rs:17`, `:44`; `gpu/surface.rs:306`). Tài liệu wgpu đòi tạo surface mới khi `Lost` (`CurrentSurfaceTexture::Lost`, wgpu-31.0.1 `src/api/surface_texture.rs`). Đề xuất hai nấc:
+Trong mã (PR #272), `Lost` và `Outdated` xử lý khác nhau (`frame_status`, `gpu/recovery.rs:19`). `Outdated`: `configure` lại. `Lost`: tạo surface mới **ngay lần đầu và ở mọi lần `Lost`**, cùng instance và device (`gpu/recovery.rs:53-57`, `gpu/surface.rs:675-687`); tạo cái mới xong mới thả cái cũ, rồi mới `configure`. Tạo không được thì giữ surface cũ và báo `GpuError(Error::Surface(..))`. Số lần engine tự xin khung sau thất bại vẫn bị chặn bởi `MAX_FRAME_RETRIES` (`gpu/recovery.rs:32`). Cách này đúng với đòi hỏi của wgpu khi `Lost` (`CurrentSurfaceTexture::Lost`, wgpu-31.0.1 `src/api/surface_texture.rs`). Hai nấc:
 
-1. Hết số lần thử lại thì thả surface, tạo surface mới từ cùng cửa sổ với **cùng instance và device**. Texture của ứng dụng còn nguyên, không có sự kiện mới.
-2. Nấc 1 thất bại, hoặc định dạng bề mặt đổi, thì dựng lại toàn bộ như mất GPU, tính chung vào các giới hạn ở 9.13.3. Nấc này cũng đỡ ca callback mất device không tới mà surface báo lỗi liên tục.
+1. **Đã có trong mã:** tạo surface mới như trên. Texture của ứng dụng còn nguyên, không có sự kiện mới.
+2. **[ĐỀ XUẤT 2026-12-22, chờ duyệt]** Nấc 1 thất bại (không tạo được surface mới, hoặc hết `MAX_FRAME_RETRIES` lần mà vẫn không lấy được khung), hoặc định dạng bề mặt đổi (mã giữ định dạng chọn lúc mở cửa sổ), thì dựng lại toàn bộ như mất GPU, tính chung vào các giới hạn ở 9.13.3. Nấc này cũng đỡ ca callback mất device không tới mà surface báo lỗi liên tục.
 
 Tần suất chưa biết. Đọc wgpu-hal 31.0.1: Vulkan trả `Lost` khi `ERROR_SURFACE_LOST_KHR` (`src/vulkan/swapchain/native.rs:538`); DX12 chỉ trả khi lần chờ waitable của swapchain lỗi (`src/dx12/mod.rs:1389`, `src/auxil/dxgi/swapchain.rs:100`).
 
@@ -1248,7 +1248,7 @@ Bằng chứng nghiệm thu là `device.destroy()` và lỗi tiêm. Không đòi
 3. **Callback tới trễ hoặc không tới.** Móc tiêm `frame_fault::lose` chờ callback xong rồi mới chạy tiếp.
 4. **Card vắng mặt tạm thời, đổi card, cập nhật driver, ngủ/thức máy, rút eGPU.** Chỉ phủ bằng nhà máy giả; năm mốc thử là phỏng đoán.
 5. **Driver có trả hết bộ nhớ GPU của device cũ hay không.**
-6. **Vulkan mất device thật, và khác biệt AMD/Intel.** Đây là khoảng trống **quan trọng nhất** trên Windows, vì Vulkan nhiều khả năng là đường mặc định (9.13.1).
+6. **Vulkan mất device thật, và khác biệt AMD/Intel.** Đây là khoảng trống **quan trọng nhất** trên Windows, vì Vulkan nhiều khả năng là đường mặc định (9.13.1; tính tới `bf8805e8`, PR #280 nếu được merge đổi điều này).
 7. **Đổi backend khi phục hồi**, gồm gắn swapchain DX12 vào cửa sổ từng có swapchain Vulkan. Nhà máy giả chỉ phủ quy tắc chọn.
 
 Khi xong chỉ được ghi "tự phục hồi đã kiểm bằng giả lập", không ghi "đã kiểm với mất GPU thật".
