@@ -2,6 +2,7 @@
 //! đặt trên đích theo mô hình cắt của adapter, tham chiếu `path_ref::Frame` theo thứ tự list, và phép so G-1/G-2/G-4.
 
 use super::*;
+use crate::offscreen::msaa_random_tests::length_px;
 
 /// List của một lần vẽ: mỗi ca theo thứ tự, lớp theo thứ tự (`copies` lần mỗi lớp), trong chuỗi clip của ca.
 pub(super) fn batch_list(cases: &[Case]) -> DisplayList {
@@ -33,15 +34,15 @@ pub(super) fn batch_list(cases: &[Case]) -> DisplayList {
 }
 
 /// Scissor (pixel `[x0, x1) × [y0, y1)`) của chuỗi clip `chain` trên đích `size`: mỗi hình như `gpu/clip.rs`
-/// `PixelRect::from_clip` (gốc làm tròn, cỡ `ceil` như `physical_size`), giao dần từ cả đích; `None` khi rỗng.
+/// `PixelRect::from_clip` (gốc làm tròn, cỡ như `physical_size`), giao dần từ cả đích; `None` khi rỗng.
 pub(super) fn scissor(chain: &[Rect], scale: f32, (width, height): (u32, u32)) -> Option<[i64; 4]> {
     chain
         .iter()
         .try_fold([0, 0, i64::from(width), i64::from(height)], |acc, r| {
             let x0 = (r.origin.x * scale).round() as i64;
             let y0 = (r.origin.y * scale).round() as i64;
-            let w = (r.size.width * scale).max(0.0).ceil() as i64;
-            let h = (r.size.height * scale).max(0.0).ceil() as i64;
+            let w = length_px(r.size.width, scale);
+            let h = length_px(r.size.height, scale);
             let b = [
                 acc[0].max(x0),
                 acc[1].max(y0),

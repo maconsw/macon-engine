@@ -1,10 +1,10 @@
 //! P1.2: chỉ số slot của pool viewport phải ổn định suốt khung kể cả khi pool bị ép giải phóng texture
-//! rảnh bằng `ResourceBudget`.
+//! rảnh bằng `ResourceBudget`. Viewport không nhìn thấy không chiếm slot hay ngân sách (issue #239).
 
 mod common;
 
 use macon_engine::ResourceBudget;
-use macon_engine::display_list::{DisplayList, ViewportPrimitive};
+use macon_engine::display_list::{ClipGroup, ClipShape, DisplayList, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 
 /// Byte của atlas glyph R8 2048x2048 (luôn được giữ).
@@ -64,4 +64,70 @@ fn viewport_slots_stay_valid_when_the_pool_evicts_idle_textures_mid_frame() {
             "khung {frame}: viewport xanh vẽ sai texture"
         );
     }
+}
+
+/// Ngân sách của đích 64x32, atlas và đúng MỘT texture viewport 28x28.
+fn room_for_one_viewport() -> ResourceBudget {
+    ResourceBudget::new(16384 + ATLAS + 28 * 28 * 4 + 5 * BLIT, HUGE)
+}
+
+/// Vẽ viewport đỏ 28x28 bị che (`hidden`) rồi viewport xanh 28x28 nhìn thấy, khi ngân sách chỉ đủ một: viewport xanh phải
+/// được vẽ, và không texture nào được tạo cho viewport đỏ.
+fn assert_hidden_viewport_is_free(case: &str, hidden: DisplayList) {
+    let Some(mut r) = common::renderer(true) else {
+        return;
+    };
+    r.set_budget(room_for_one_viewport());
+    let mut list = hidden;
+    list.push_viewport(viewport_at(30.0, 28.0, 28.0, BLUE));
+    let image = r
+        .render(&list, Size::new(64.0, 32.0), 1.0, Color::BLACK, None)
+        .unwrap_or_else(|e| panic!("{case}: {e}"));
+    assert_eq!(&image.pixel(40, 5)[..3], &[0, 0, 255], "{case}");
+    let stats = r.resource_stats();
+    assert_eq!(stats.viewport_textures_created, 1, "{case}");
+    assert_eq!(stats.diagnostics.viewports_skipped, 0, "{case}");
+    assert_eq!(stats.diagnostics.over_budget, 0, "{case}");
+}
+
+/// Issue #239: viewport ngoài đích, kể cả khi chỉ chạm mép đích.
+#[test]
+fn viewport_outside_the_target_takes_no_texture_or_budget() {
+    let _wd = common::watchdog!();
+    for x in [-500.0, -28.0, 64.0, 500.0] {
+        let mut hidden = DisplayList::new();
+        hidden.push_viewport(viewport_at(x, 28.0, 28.0, RED));
+        assert_hidden_viewport_is_free(&format!("x = {x}"), hidden);
+    }
+}
+
+/// Issue #239: viewport trong đích nhưng ngoài clip, kể cả khi chỉ chạm mép clip.
+#[test]
+fn viewport_outside_its_clip_takes_no_texture_or_budget() {
+    let _wd = common::watchdog!();
+    for x in [10.0, 20.0] {
+        let mut content = DisplayList::new();
+        content.push_viewport(viewport_at(x, 28.0, 28.0, RED));
+        let shape = ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(10.0, 32.0)));
+        let mut hidden = DisplayList::new();
+        hidden.push_clip(ClipGroup::new(shape, content).expect("clip"));
+        assert_hidden_viewport_is_free(&format!("clip rộng 10, x = {x}"), hidden);
+    }
+}
+
+/// Viewport chỉ còn một cột pixel trong đích vẫn được vẽ.
+#[test]
+fn viewport_with_one_visible_column_is_drawn() {
+    let _wd = common::watchdog!();
+    let Some(mut r) = common::renderer(true) else {
+        return;
+    };
+    r.set_budget(room_for_one_viewport());
+    let mut list = DisplayList::new();
+    list.push_viewport(viewport_at(-27.0, 28.0, 28.0, RED));
+    let image = r
+        .render(&list, Size::new(64.0, 32.0), 1.0, Color::BLACK, None)
+        .expect("render");
+    assert_eq!(&image.pixel(0, 5)[..3], &[255, 0, 0]);
+    assert_eq!(&image.pixel(1, 5)[..3], &[0, 0, 0]);
 }
