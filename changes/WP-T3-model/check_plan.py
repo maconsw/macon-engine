@@ -85,7 +85,7 @@ TESTS = {
     'window_gpu_returns_texture_bytes_without_waiting': (
         't3c', GPU, [], 'window_gpu, Gpu::open_texture_attempt, Gpu::submit_frame', 'B2'),
     'create_polls_before_it_waits': ('t3c', GPU, [], 'TextureStore::idle_count', 'B2'),
-    'texture_progress_poll_timing': ('t3c', BENCH, [], 'TextureStore::drain_progress', 'P6'),
+    'texture_progress_poll_timing': ('t3c', BENCH, [], 'TextureStore::poll_progress', 'P6'),
     'dropped_attempt_keeps_texture_bytes_waiting': (
         't3c', GPU, [], 'window_gpu, Gpu::open_texture_attempt, Gpu::discard_frame, TextureStore::drain_progress, TextureStore::upload_pending',
         'B1, U1'),
@@ -166,6 +166,8 @@ PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} 
     'gpu_layer_bytes_sums_what_the_pool_keeps', 'transient_peak_equals_the_last_frame_stats'}
 
 # Đường nội bộ -> bước giao. `main`: TÊN CUỐI phải có trong mã hôm nay; ngược lại chưa được có. Script không kiểm kiểu mang nó.
+# Bước đã làm trên nhánh này: test và đường nội bộ của chúng PHẢI có trong mã.
+DONE = ['t3a', 't3b', 't3c', 't3d', 't3e', 't3f', 't3g']
 INTERNAL = {
     'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
@@ -175,7 +177,7 @@ INTERNAL = {
     'TextureStore::upload_pending': 'main', 'Context': 'main',
     'Textures::next_report': 't3b', 'Gpu::next_texture_report': 't3b', SETTLE: 't3b',
     'Gpu::open_texture_attempt': 't3b',
-    'TextureStore::note_submit': 't3c', 'TextureStore::drain_progress': 't3c', SERVICE: 't3e',
+    'TextureStore::note_submit': 't3c', 'TextureStore::drain_progress': 't3c', 'TextureStore::poll_progress': 't3c', SERVICE: 't3e',
 }
 
 # Hàng của hợp đồng cần gì: thao tác -> bước giao nó; bản blocking trên bộ vẽ offscreen là mục pub của t3d.
@@ -226,33 +228,34 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
             'A1', 'B1', 'B2', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
-# Neo mã ở 4214f36: (tệp, dòng, chuỗi phải có trên dòng đó)
+# Neo mã trên nhánh t3g: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
-    ('runtime/context.rs', 24, 'pub struct Context<'), ('runtime/context.rs', 40, 'fn new('),
-    ('runtime/context.rs', 118, 'fn set_budget('), ('runtime/loop_state.rs', 182, 'struct Commands'),
-    ('platform/mod.rs', 50, 'fn deliver_to_app('), ('platform/mod.rs', 272, 'fn dispatch_event('),
-    ('platform/mod.rs', 292, 'Context::new('), ('platform/mod.rs', 471, 'fn about_to_wait('),
-    ('headless.rs', 390, 'fn engine_owned_name('), ('headless.rs', 1155, 'fn deliver('),
-    ('headless.rs', 1184, 'Context::new('), ('headless.rs', 1293, 'fn draw_frame('),
-    ('headless.rs', 1408, 'fn step('), ('headless.rs', 1471, 'fn run('),
-    ('gpu/draw.rs', 540, 'fn draw_frame('), ('gpu/surface.rs', 188, 'fn render('), ('gpu/surface.rs', 408, 'fn window_gpu('),
-    ('gpu/context.rs', 392, 'fn submit_frame('), ('gpu/context.rs', 752, 'fn texture_budget('),
-    ('gpu/context.rs', 766, 'fn with_texture_budget<'), ('gpu/context.rs', 807, 'fn reclaim_textures('),
-    ('gpu/context.rs', 817, 'fn publish_textures('), ('gpu/context.rs', 1077, 'fn stats('),
-    ('gpu/textures.rs', 103, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 198, 'fn create('),
-    ('gpu/textures.rs', 245, 'fn reclaim('), ('gpu/textures.rs', 350, 'fn destroy('),
-    ('gpu/textures.rs', 374, 'fn info('), ('gpu/textures.rs', 383, 'fn publish('),
-    ('gpu/textures.rs', 404, 'fn gpu_idle('), ('gpu/textures.rs', 411, 'fn note_idle('),
-    ('gpu/textures.rs', 593, 'fn make_room_for_upload('), ('gpu/textures.rs', 614, 'fn wait_idle('), ('offscreen.rs', 477, 'publish_textures()'),
-    ('offscreen.rs', 556, 'gpu_idle()'), ('offscreen.rs', 793, 'reclaim_textures()'),
-    ('graphics/texture.rs', 121, 'pub(crate) struct PixelRegion'), ('graphics/texture.rs', 132, 'MAX_OUTSTANDING_OPS'),
-    ('graphics/texture.rs', 183, 'fn push('), ('graphics/texture.rs', 707, 'fn record('),
-    ('graphics/texture.rs', 722, 'fn record_destroy('),
-    ('graphics/texture.rs', 750, 'fn take_damage('), ('graphics/texture.rs', 987, 'fn resolve('),
-    ('gpu/targets.rs', 487, 'fn bytes('), ('gpu/targets/book.rs', 763, 'fn held('),
+    ('runtime/context.rs', 33, 'pub struct Context<'), ('runtime/context.rs', 52, 'fn new('),
+    ('runtime/context.rs', 145, 'fn set_budget('), ('runtime/loop_state.rs', 239, 'struct Commands'),
+    ('platform/mod.rs', 59, 'fn deliver_to_app('), ('platform/mod.rs', 389, 'fn dispatch_event('),
+    ('platform/mod.rs', 409, 'Context::new('), ('platform/mod.rs', 659, 'fn about_to_wait('),
+    ('headless.rs', 395, 'fn engine_owned_name('), ('headless.rs', 1177, 'fn deliver('),
+    ('headless.rs', 1206, 'Context::new('), ('headless.rs', 1322, 'fn draw_frame('),
+    ('headless.rs', 1428, 'fn step('), ('headless.rs', 955, 'fn run('), ('gpu/draw.rs', 540, 'fn draw_frame('),
+    ('gpu/surface.rs', 232, 'fn render('), ('gpu/surface.rs', 479, 'fn window_gpu('),
+    ('gpu/context.rs', 394, 'fn submit_frame('), ('gpu/context.rs', 761, 'fn texture_budget('),
+    ('gpu/context.rs', 775, 'fn with_texture_budget<'), ('gpu/context.rs', 837, 'fn reclaim_textures('),
+    ('gpu/context.rs', 851, 'fn open_texture_attempt('), ('gpu/context.rs', 1123, 'fn stats('),
+    ('gpu/textures.rs', 192, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 301, 'fn create('),
+    ('gpu/textures.rs', 429, 'fn reclaim('), ('gpu/textures.rs', 584, 'fn destroy('),
+    ('gpu/textures.rs', 608, 'fn info('), ('gpu/textures.rs', 648, 'fn resolve_all('),
+    ('gpu/textures.rs', 700, 'fn gpu_idle('), ('gpu/textures.rs', 933, 'fn make_room_for_upload('),
+    ('gpu/textures.rs', 976, 'fn wait_idle('), ('offscreen.rs', 495, 'open_texture_attempt()'),
+    ('offscreen.rs', 574, 'gpu_idle()'), ('offscreen.rs', 956, 'reclaim_textures()'),
+    ('graphics/texture.rs', 139, 'pub(crate) struct PixelRegion'),
+    ('graphics/texture.rs', 160, 'MAX_OUTSTANDING_OPS'), ('graphics/texture.rs', 224, 'fn push('),
+    ('graphics/texture.rs', 861, 'fn record('), ('graphics/texture.rs', 884, 'fn record_destroy('),
+    ('graphics/texture.rs', 961, 'fn take_damage('), ('graphics/texture.rs', 1204, 'fn resolve('),
+    ('gpu/targets.rs', 487, 'fn bytes('), ('gpu/targets/book.rs', 790, 'fn held('),
     ('resource/mod.rs', 143, 'effects_skipped'), ('resource/mod.rs', 149, 'effects_degraded'),
     ('resource/mod.rs', 174, 'pub struct ResourceStats'), ('resource/ledger.rs', 1146, 'fn note_completed('),
     ('resource/ledger.rs', 1158, 'fn maintain('), ('profile.rs', 352, 'transient_peak_bytes'),
+    ('gpu/textures.rs', 277, 'fn classify('),
 ]
 
 # Điều mà kế hoạch này dựa vào ở kế hoạch khác: (tệp, chuỗi phải còn trong tệp). Đổi bên kia thì phải xem lại bên này.
@@ -456,6 +459,12 @@ def existing_problem(name, path, text):
     return [] if found else ['test cũ %s không phải `#[test]` trong %s' % (name, path)]
 
 
+def doctest_problem(name, step, code):
+    """Doctest của bước đã làm: ngay trên `pub fn` (hoặc biến thể có trường của enum) có tài liệu chứa khối `no_run`. So tên cuối, không so kiểu mang nó."""
+    found = re.search(r'/// ```no_run\n(?:[ \t]*(?:///|#\[)[^\n]*\n)*[ \t]*(?:pub fn %s\(|%s \{)' % ((name.split('::')[-1],) * 2), code)
+    return [] if found else ['thiếu %s của bước đã làm %s' % (name, step)]
+
+
 def docs(texts):
     return [p for doc in DOCS for p in doc_problems(texts[doc], TESTS)]
 
@@ -483,13 +492,19 @@ def sources(texts):
     fns = set(re.findall(r'\bfn (\w+)', masked))
     names = fns | set(re.findall(r'\b(\w+)\s*:', masked)) | set(re.findall(r'\bstruct (\w+)', masked))
     for path, step in INTERNAL.items():
-        if (path.split('::')[-1] in names) != (step == 'main'):
+        if (path.split('::')[-1] in names) != (step == 'main' or step in DONE):
             out.append('đường nội bộ %s: khai có ở %s, trái với mã' % (path, step))
     for code_name, p in PERF.items():
         for _step, bench in p[2] + p[3]:
             known = bench in TESTS or bench in fns or os.path.exists(os.path.join(ROOT, 'crates/macon-engine', bench))
             out += [] if known else ['%s: không có phép đo %s' % (code_name, bench)]
-    out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns]
+    out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns and TESTS[n][0] not in DONE]
+    out += ['thiếu test %s của bước đã làm %s' % (n, TESTS[n][0]) for n in TESTS
+            if TESTS[n][0] in DONE and n not in fns and not n.startswith('doctest ')
+            and not os.path.isfile(os.path.join(ROOT, 'crates/macon-engine', n))]
+    for n in TESTS:
+        if TESTS[n][0] in DONE and n.startswith('doctest '):
+            out += doctest_problem(n, TESTS[n][0], code)
     known = set(TESTS) | fns | set(model.MUTANTS)
     for doc in DOCS:
         for word in set(re.findall(r'`([a-z0-9]+(?:_[a-z0-9]+){3,})`', texts[doc])):
@@ -730,6 +745,11 @@ def self_test():
     expect(anchor_problem('a.rs', 9, 'x', 'x\n'), ['neo a.rs:9 ngoài tệp (2 dòng)'], 'neo ngoài tệp')
     expect(anchor_problem('a.rs', 1, 'y', 'x\n'), ["neo a.rs:1 không chứa 'y': 'x'"], 'neo lệch')
     expect(neighbour_problem('b.md', 'S1', 'x'), ["b.md không còn chứa 'S1'"], 'kế hoạch bên cạnh đổi')
+    fence = '/// ```no_run\n/// x\n/// ```\n'
+    expect(doctest_problem('doctest A::f', 't3d', fence + '#[cfg(x)]\npub fn f('), [], 'doctest thật')
+    expect(doctest_problem('doctest A::f', 't3d', fence + 'pub fn g() {}\npub fn f('), ['thiếu doctest A::f của bước đã làm t3d'],
+           'doctest của hàm khác')
+    expect(doctest_problem('doctest E::V', 't3f', fence + '    V {'), [], 'doctest của biến thể')
     expect(existing_problem('t', 'a.rs', '#[test]\n// c\n#[ignore]\nfn t() {}'), [], 'test thật')
     expect(existing_problem('t', 'a.rs', '// #[test]\nfn t() {}'), ['test cũ t không phải `#[test]` trong a.rs'], '#[test] trong chú thích')
     expect(existing_problem('t', 'a.rs', '#[test]\nfn u() {}\nfn t() {}'),

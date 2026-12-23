@@ -244,7 +244,8 @@ impl TextLayout {
             } else {
                 0
             };
-            let hi = if soft_end {
+            // Cuối phần còn glyph của dòng.
+            let shown = if soft_end {
                 run.glyphs
                     .iter()
                     .map(|g| g.end)
@@ -253,9 +254,18 @@ impl TextLayout {
             } else {
                 run.text.len()
             };
-            // Chỉ các ranh giới nằm trong [line_start + lo, line_start + hi] (tìm nhị phân).
+            // cosmic-text bỏ glyph của các dấu cách ở chỗ xuống dòng mềm. Ranh giới nằm giữa chúng
+            // (trước đầu dòng dưới) thuộc dòng này và đứng ở cuối phần còn glyph.
+            let next = runs
+                .get(k + 1)
+                .filter(|_| soft_end)
+                .and_then(|n| n.glyphs.iter().map(|g| g.start).min())
+                .unwrap_or(shown);
+            // Ranh giới trong [line_start + lo, line_start + shown], thêm phần trước `next` (tìm nhị
+            // phân).
             let first = boundaries.partition_point(|&b| b < line_start + lo);
-            let last = boundaries.partition_point(|&b| b <= line_start + hi);
+            let last =
+                boundaries.partition_point(|&b| b <= line_start + shown || b < line_start + next);
             count_ops(last - first);
             let local: Vec<usize> = boundaries[first..last]
                 .iter()
@@ -265,8 +275,9 @@ impl TextLayout {
             let stops = boundaries[first..last]
                 .iter()
                 .map(|&b| {
-                    let up = index.x_at(b - line_start, true) / self.scale;
-                    let down = index.x_at(b - line_start, false) / self.scale;
+                    let at = (b - line_start).min(shown);
+                    let up = index.x_at(at, true) / self.scale;
+                    let down = index.x_at(at, false) / self.scale;
                     // Cùng một vị trí thì dùng đúng một giá trị (tránh lệch do làm tròn số thực).
                     let up = if (up - down).abs() > SAME_X { up } else { down };
                     Stop { index: b, up, down }

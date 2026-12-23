@@ -27,6 +27,9 @@ pub enum RetryReason {
 /// - Device lost được phát hiện qua callback của wgpu (`GpuHealth`), không qua error scope (tạo tài
 ///   nguyên trên device đã bị destroy không sinh lỗi). Nếu callback chưa kịp chạy, một khung có thể vẫn
 ///   báo `Success`; khung kế tiếp sẽ báo lỗi.
+/// - Mất device mà chưa khung nào báo: vòng lặp tự thức và phát đúng một `Frame(GpuError(Error::DeviceLost))`, không cần
+///   `RedrawRequested`. wgpu chỉ phát hiện mất device khi engine gọi nó, nên app đứng yên hoàn toàn vẫn chỉ biết ở lần
+///   engine dùng GPU kế tiếp.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FrameOutcome {
@@ -39,8 +42,8 @@ pub enum FrameOutcome {
     NeedsRetry(RetryReason),
     /// Bỏ phần vượt ngân sách, atlas không đủ chỗ hoặc GPU hết bộ nhớ; số bị bỏ nằm ở `Diagnostics`.
     ResourceExhausted,
-    /// Lỗi validation/thiết bị hoặc bề mặt hỏng liên tục tới hết giới hạn thử lại. Mất device (device
-    /// lost): engine chỉ báo, KHÔNG tự tạo lại device và không quay vòng thử lại; ứng dụng tự quyết.
+    /// Lỗi validation/thiết bị hoặc bề mặt hỏng liên tục tới hết giới hạn thử lại. Mất device (`Error::DeviceLost`):
+    /// engine chỉ báo, KHÔNG tự tạo lại device và không quay vòng thử lại; ứng dụng tự quyết.
     GpuError(Error),
 }
 
