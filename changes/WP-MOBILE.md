@@ -23,6 +23,7 @@ Vì vậy mã sau `cfg!(target_os = "android")` mới chỉ được biên dịc
 | Treo: không xin khung, không vẽ liên tục, giữ lời xin tới lúc chạy lại, tính là ẩn (`MemoryPressure::Hidden` sau 30 giây); chịu được sự kiện báo lặp | `LoopState::set_suspended` | test host |
 | Android: thả bề mặt ngay trong `suspended`, giữ device, atlas, texture | `Runner::suspended`, `Renderer::release_surface` | test host cho hàm thuần; điểm nối bằng quét nguồn |
 | Chạy lại: tạo bề mặt mới từ cùng cửa sổ, kiểm nó còn nhận định dạng và alpha mode đang dùng, cấu hình, phát `Resized` với cỡ và hệ số tỉ lệ mới, xin một khung | `Runner::resume_window`, `Renderer::restore_surface` | như trên |
+| Treo và tự phục hồi GPU (#310): đang treo thì không thay bộ vẽ và không đặt mốc thức nào; chạy lại thì lịch thử đi tiếp, thời gian treo không tính; đã thôi thử thì thử thêm một lần. GPU mất trong lúc treo được phục hồi khi chạy lại | `GpuRecovery::suspend`, `GpuRecovery::resume`, `serve_gpu` (`platform/gpu_slot.rs`) | test host với bộ vẽ giả và đồng hồ ảo; điểm nối bằng quét nguồn |
 | Ngón chạm đầu tiên thành con trỏ và nút chính; ngón khác bị bỏ qua | `platform/touch.rs` | test host |
 | Cửa sổ không xin cỡ (iOS mở cửa sổ đúng cỡ được xin, nhỏ hơn màn hình) | `initial_size` | test host |
 | iOS: cỡ vẽ là cả cửa sổ, không phải vùng an toàn, để khớp với `Resized`, bề mặt và toạ độ chạm | `FrameWindow::inner_size` | đọc mã, chưa kiểm |
@@ -36,8 +37,10 @@ trên Windows vẫn chưa được hỗ trợ (issue #242).
   vẫn còn. Engine chỉ ngừng vẽ.
 - **Không chờ GPU riêng lúc treo.** ADR 0014 mục 9.6 đòi chờ submit cuối. Trên Vulkan, thả một bề mặt đã cấu hình đã gọi
   `vkDeviceWaitIdle` (`wgpu-hal/src/vulkan/swapchain/native.rs`).
-- **Đổi định dạng khi chạy lại là lỗi, không dựng lại.** ADR 0014 mục 9.6 muốn dựng lại mọi phần phụ thuộc định dạng. Bản này giữ định dạng
-  cũ nếu bề mặt mới còn nhận; không thì khung kế tiếp báo `GpuError(Surface)`. Làm phần dựng lại nếu gặp thiết bị cần nó.
+- **Bề mặt không tạo lại được, hoặc đổi định dạng, khi chạy lại thì thay cả bộ vẽ** (đường tự phục hồi của ADR 0014 mục 9.13): ứng dụng nhận
+  `Resized`, một `Frame(GpuError(Error::Surface(..)))`, rồi `GpuRestored` hoặc `GpuUnavailable`, và phải nạp lại texture. Mục 9.6 muốn chỉ dựng lại
+  phần phụ thuộc định dạng để giữ texture: làm nếu gặp thiết bị cần nó.
+- **Bề mặt hỏng ngay trước khi treo** (cửa sổ gốc đang bị huỷ) không thay bộ vẽ nếu bề mặt mới dùng được: texture được giữ.
 - **Lần chạm bị huỷ** phát `PointerLeft` TRƯỚC lần nhả, khác một lần bấm (nhả rồi mới rời). macon-ui phải coi lần nhả tới sau
   `PointerLeft` là không bấm: chưa kiểm phía macon-ui.
 - **Vuốt không thành `Scroll`.** Ứng dụng nhận kéo chuột. Cuộn quán tính, chụm và nhiều ngón cần API riêng.
