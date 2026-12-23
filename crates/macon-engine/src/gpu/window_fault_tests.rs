@@ -369,10 +369,33 @@ fn the_window_wires_begin_errors_and_device_loss() {
     let platform = compact(include_str!("../platform/mod.rs"));
     let create = body(&platform, "fncreate(", "fnfit_engine_caches(");
     assert!(create.contains("renderer.on_device_lost(move||proxy.device_lost());"));
-    assert!(platform.contains("resume||(!occluded&&gfx.renderer.has_deferred_paths())"));
+    assert!(platform.contains("resume||(!occluded&&renderer.has_deferred_paths())"));
     let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
     assert!(drain.contains("requests.device_lost&&!event_loop.exiting()"));
     assert_eq!(drain.matches("take_loss_report()").count(), 1);
+}
+
+/// Điểm nối của việc tự phục hồi GPU, kiểm bằng quét nguồn: vòng lặp thay bộ vẽ ở cả hai chỗ nó có thể đang chạy (lượt thường
+/// và vòng lặp riêng của Windows), thức theo hẹn thử lại ở cả hai cách ngủ, không phát `RedrawRequested` khi chưa có GPU, và
+/// thử thêm khi cửa sổ được focus hay hiện lại.
+#[test]
+fn the_window_loop_drives_gpu_recovery() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let user = body(&platform, "fnuser_event(", "fnnew_events(");
+    let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
+    for (name, code) in [("user_event", user), ("about_to_wait", sleep)] {
+        assert_eq!(
+            code.matches("self.serve_gpu(event_loop);").count(),
+            1,
+            "{name}"
+        );
+    }
+    assert!(sleep.contains("self.next_gpu_attempt()"), "ngủ của winit");
+    let alarm = body(&platform, "fnarm_alarm(", "fnnext_gpu_attempt(");
+    assert!(alarm.contains("self.next_gpu_attempt()"), "chuông");
+    let window = body(&platform, "fnwindow_event(", "fnime_event(");
+    assert!(window.contains("gfx.gpu.renderer().map(|_|PlatformEvent::RedrawRequested)"));
+    assert_eq!(window.matches("self.nudge_gpu();").count(), 3);
 }
 
 /// Hai điểm nối còn lại của issue #226, kiểm bằng quét nguồn. `path_frame_due` đọc số lần submit của lần thử nên phải được
@@ -384,8 +407,8 @@ fn the_window_asks_for_a_path_frame_before_the_attempt_ends() {
     assert!(surface.contains("path_frame_due(&self.gpu,self.surface_stalled())"));
     let platform = compact(include_str!("../platform/mod.rs"));
     let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
-    let asked = dispatch.find("gfx.renderer.wants_path_frame()");
-    let ended = dispatch.find("gfx.renderer.end_attempt()");
+    let asked = dispatch.find("||renderer.wants_path_frame()");
+    let ended = dispatch.find("renderer.end_attempt()");
     assert!(
         asked.is_some() && asked < ended,
         "hỏi {asked:?}, kết thúc {ended:?}"

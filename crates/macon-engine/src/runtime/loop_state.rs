@@ -110,6 +110,11 @@ impl LoopState {
         self.surface_stalled = stalled;
     }
 
+    /// Cửa sổ đang bị che hoặc thu nhỏ.
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.occluded || self.minimized
+    }
+
     /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần xin một khung: đá lại vòng vẽ liên tục, hoặc trả
     /// lời xin đã giữ lúc ẩn (cửa sổ còn thu nhỏ thì giữ tiếp).
     pub(crate) fn set_occluded(&mut self, occluded: bool, now: Instant) -> bool {
