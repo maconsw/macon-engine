@@ -1702,6 +1702,14 @@
           "vis": "pub(crate)"
         },
         {
+          "class": "production",
+          "kind": "use",
+          "line": 111,
+          "name": "open_adapter",
+          "path": "src/gpu/mod.rs",
+          "vis": "pub(crate)"
+        },
+        {
           "class": "test-only",
           "kind": "use",
           "line": 118,
@@ -1822,14 +1830,6 @@
           "vis": "pub(crate)"
         },
         {
-          "class": "production",
-          "kind": "use",
-          "line": 111,
-          "name": "wgpu_instance",
-          "path": "src/gpu/mod.rs",
-          "vis": "pub(crate)"
-        },
-        {
           "class": "test-only",
           "kind": "use",
           "line": 128,
@@ -1855,7 +1855,7 @@
       "doc_items": [
         "`context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.",
         "`surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung; `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.",
-        "`backend`: backend đồ hoạ xin của wgpu (`WGPU_BACKEND`).",
+        "`backend`: backend đồ hoạ xin của wgpu (DX12 trước trên Windows, `WGPU_BACKEND` luôn thắng).",
         "`scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.",
         "`pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).",
         "`paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).",
@@ -1887,7 +1887,8 @@
             "src/gpu/backend.rs",
             "src/gpu/context.rs",
             "src/gpu/lock.rs",
-            "src/gpu/scope.rs"
+            "src/gpu/scope.rs",
+            "tests/common/probe_backend.rs"
           ],
           "title": "Ngữ cảnh thiết bị, khoá vòng đời, error scope"
         },
@@ -2021,6 +2022,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Adapter cho phép dò của test tích hợp: chọn backend theo đúng luật của engine (`src/gpu/backend.rs`, không công khai), để phép dò chạy trên cùng backend với bộ vẽ. Chỉ dùng `wgpu` và `pollster`, vì `src/gpu/backend.rs` cũng nạp tệp này để đối chiếu hai bản luật (`the_test_probe_picks_adapters_like_the_engine`).",
+          "doc_items": [],
+          "path": "tests/common/probe_backend.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Phép dò adapter bằng wgpu thuần cho WP-MSAA (b0, `changes/WP-MSAA.md` 3.9): vẽ vài cảnh nhỏ ở 1 và 4 mẫu, đọc ảnh đã resolve về và phân loại scissor 4 mẫu thành `Clean` (sạch), `KnownLeak` (lọt đúng một hàng trên và một cột trái, như llvmpipe ở mục 2.4) hoặc `Other` (mọi sai khác còn lại).",
           "doc_items": [],
           "path": "tests/common/scissor_probe.rs"
@@ -2049,7 +2057,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Backend đồ hoạ mà engine xin của wgpu. Biến môi trường `WGPU_BACKEND` chọn backend; các biến `WGPU_*` khác không được đọc.",
+          "doc": "Backend đồ hoạ mà engine xin của wgpu: trên Windows thử DX12 trước (changes/WIN-DX12.md), nơi khác theo mặc định của wgpu. Biến môi trường `WGPU_BACKEND` luôn thắng; các biến `WGPU_*` khác không được đọc.",
           "doc_items": [],
           "path": "src/gpu/backend.rs"
         },
@@ -2221,7 +2229,7 @@
           "doc_items": [
             "`context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.",
             "`surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung; `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.",
-            "`backend`: backend đồ hoạ xin của wgpu (`WGPU_BACKEND`).",
+            "`backend`: backend đồ hoạ xin của wgpu (DX12 trước trên Windows, `WGPU_BACKEND` luôn thắng).",
             "`scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.",
             "`pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).",
             "`paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).",
@@ -4397,101 +4405,101 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 59,
+          "line": 60,
           "methods": [
             {
               "class": "production",
-              "line": 63,
+              "line": 64,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 126,
+              "line": 131,
               "name": "resize",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 152,
+              "line": 157,
               "name": "attach_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 160,
+              "line": 165,
               "name": "fit_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 166,
+              "line": 171,
               "name": "set_budget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 171,
+              "line": 176,
               "name": "resources",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 181,
               "name": "texture_turns",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 181,
+              "line": 186,
               "name": "stats",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 186,
+              "line": 191,
               "name": "begin_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 192,
+              "line": 197,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 198,
+              "line": 203,
               "name": "wants_path_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 204,
+              "line": 209,
               "name": "has_deferred_paths",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 210,
+              "line": 215,
               "name": "on_device_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 215,
+              "line": 220,
               "name": "take_loss_report",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 220,
+              "line": 225,
               "name": "surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 232,
+              "line": 237,
               "name": "render",
               "vis": "pub(crate)"
             }
@@ -5984,7 +5992,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 431
+        "unit": 442
       },
       "used_by": [
         "offscreen",
@@ -7860,103 +7868,103 @@
             },
             {
               "class": "production",
-              "line": 386,
+              "line": 388,
               "name": "set_profile_level",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 393,
+              "line": 395,
               "name": "last_frame_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 398,
+              "line": 400,
               "name": "resource_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 405,
+              "line": 407,
               "name": "set_gpu_timing",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 416,
+              "line": 418,
               "name": "take_gpu_time_ns",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 421,
+              "line": 423,
               "name": "adapter_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 444,
+              "line": 446,
               "name": "render",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 693,
+              "line": 695,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 731,
+              "line": 733,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 747,
+              "line": 749,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 760,
+              "line": 762,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 767,
+              "line": 769,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 792,
+              "line": 794,
               "name": "texture_status",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 827,
+              "line": 829,
               "name": "flush_resources",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 852,
+              "line": 854,
               "name": "create_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 890,
+              "line": 892,
               "name": "update_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 901,
+              "line": 903,
               "name": "max_texture_dimension",
               "vis": "pub"
             }
@@ -12286,7 +12294,7 @@
       ]
     }
   ],
-  "src_tests": 1497,
+  "src_tests": 1508,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

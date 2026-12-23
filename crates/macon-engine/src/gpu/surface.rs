@@ -11,6 +11,7 @@ use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_es
 use crate::text::TextSystem;
 use crate::time::Instant;
 
+use super::backend::open_adapter;
 use super::context::Gpu;
 use super::frame::{
     DrawReport, frame_after_draw, presented_attempt_outcome, surface_attempt_outcome,
@@ -69,19 +70,23 @@ impl Renderer {
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
         }
-        let instance = super::backend::wgpu_instance()?;
-        let surfaces = instance.clone();
-        let create_surface = Box::new(move || {
-            surfaces
-                .create_surface(window.clone())
-                .map_err(|e| e.to_string())
-        });
-        let surface = create_surface().map_err(Error::Surface)?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .map_err(|e| Error::NoAdapter(e.to_string()))?;
+        // Bề mặt thuộc về instance đã tạo nó: mỗi lượt thử backend có bề mặt riêng.
+        let ((create_surface, surface), adapter) = open_adapter(false, |instance| {
+            let (surfaces, window) = (instance.clone(), window.clone());
+            let create_surface = Box::new(move || {
+                surfaces
+                    .create_surface(window.clone())
+                    .map_err(|e| e.to_string())
+            });
+            let surface = create_surface().map_err(Error::Surface)?;
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                }))
+                .map_err(|e| Error::NoAdapter(e.to_string()))?;
+            Ok(((create_surface, surface), adapter))
+        })?;
         let health = Arc::new(GpuHealth::default());
         let caps = surface.get_capabilities(&adapter);
         let WindowGpu {
