@@ -128,21 +128,28 @@ def run_mutant(index):
     return judge(name, module.ERRORS, want)
 
 
+def enter_line(plan):
+    """Số dòng của neo `DamageTracker::enter` trong kế hoạch (chuỗi); số này đổi mỗi lần mã dời dòng."""
+    found = re.findall(r"`DamageTracker::enter` \(`damage\.rs:(\d+)`\)", plan)
+    return found[0] if len(found) == 1 else None
+
+
 def run_anchors(_):
     """Đột biến phía tài liệu và phép nhận khai báo."""
     problems = []
     plan = load().PLAN.read_text(encoding="utf-8")
-    good = "`DamageTracker::enter` (`damage.rs:484`)"
+    line = enter_line(plan)
+    if line is None:
+        return "kế hoạch không còn đúng một neo `DamageTracker::enter`"
+    good = f"`DamageTracker::enter` (`damage.rs:{line}`)"
     cases = [
-        ("neo lệch một dòng", good.replace("484", "485"), "neo lệch"),
-        ("neo quá cuối tệp", good.replace("484", "999999"), "neo lệch"),
+        ("neo lệch một dòng", good.replace(line, str(int(line) + 1)), "neo lệch"),
+        ("neo quá cuối tệp", good.replace(line, "999999"), "neo lệch"),
         ("neo sai kiểu chứa", good.replace("DamageTracker", "Diff"), "neo lệch"),
         ("neo tới tệp không có", good.replace("damage.rs", "missing.rs"), "neo lệch"),
-        ("neo sai dạng", "(`DamageTracker::enter`, `damage.rs:484`)", "không ở dạng"),
+        ("neo sai dạng", f"(`DamageTracker::enter`, `damage.rs:{line}`)", "không ở dạng"),
         ("neo bị xoá", "", "khác dự kiến"),
     ]
-    if plan.count(good) != 1:
-        return f"kế hoạch không còn đúng một neo {good}"
     for name, new, want in cases:
         module = load()
         module.check_anchors(plan.replace(good, new))
@@ -179,7 +186,8 @@ def run_main(_):
     """`--write` chỉ ghi khi mọi thứ đạt; `--check` không bao giờ ghi. `report` được thay để chạy nhanh."""
     problems = []
     original = load().PLAN.read_bytes()
-    broken = original.replace(b"damage.rs:484", b"damage.rs:485")
+    line = int(enter_line(original.decode("utf-8")) or 0)
+    broken = original.replace(b"damage.rs:%d" % line, b"damage.rs:%d" % (line + 1))
     unblocked = original.replace(b"<!-- gen:model -->", b"")
     cases = [
         ("ghi khi mô hình lỗi", original, ["--write"], True, 1, False),

@@ -646,7 +646,7 @@ impl PhysicalKey {
 
 /// Hình con trỏ chuột.
 ///
-/// `#[non_exhaustive]`: sẽ còn thêm hình (vd. đổi cỡ), nên bên ngoài crate `match` phải có nhánh `_`.
+/// `#[non_exhaustive]`: sẽ còn thêm hình (vd. nắm kéo, cấm), nên bên ngoài crate `match` phải có nhánh `_`.
 ///
 /// ```compile_fail,E0004
 /// // Liệt kê MỌI hình hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được.
@@ -657,6 +657,8 @@ impl PhysicalKey {
 ///         CursorIcon::Default => "default",
 ///         CursorIcon::Pointer => "pointer",
 ///         CursorIcon::Text => "text",
+///         CursorIcon::ColResize => "col-resize",
+///         CursorIcon::RowResize => "row-resize",
 ///     }
 /// }
 /// ```
@@ -685,6 +687,10 @@ pub enum CursorIcon {
     Pointer,
     /// Chữ I (văn bản).
     Text,
+    /// Experimental: đổi bề rộng cột, tức vạch chia dọc kéo sang trái/phải. Trên Windows là mũi tên hai đầu nằm ngang.
+    ColResize,
+    /// Experimental: đổi chiều cao hàng, tức vạch chia ngang kéo lên/xuống. Trên Windows là mũi tên hai đầu thẳng đứng.
+    RowResize,
 }
 
 /// Văn bản nhập từ một lần nhấn phím, hoặc `None` nếu đó là phím điều khiển/tổ hợp phím tắt (bộ

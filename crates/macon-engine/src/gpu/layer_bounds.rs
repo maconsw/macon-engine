@@ -30,6 +30,7 @@ use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive, Text
 use crate::text::TextSystem;
 
 use super::clip::PixelRect;
+use super::clip::rounded::clip_px;
 use super::effect_bounds::{quad_pixels, rect_shadow_bounds};
 use super::image::image_box;
 use super::layer_decide::{ContentBounds, LayerShapeBox, OpacityClass};
@@ -146,6 +147,12 @@ fn add_list(
                 proven(out, b);
             }
             Primitive::Clip(group) => match group.shape() {
+                ClipShape::RoundedRect { rect, radius } => {
+                    let outer = clip_px(rect, *radius, scale).outer_box();
+                    if let Some(inner) = clip.intersect(outer.pixel_box()) {
+                        add_list(out, group.content(), scale, inner, text);
+                    }
+                }
                 ClipShape::Rect(rect) => {
                     if let Some(inner) =
                         clip.intersect(PixelRect::from_clip(rect, scale).pixel_box())
