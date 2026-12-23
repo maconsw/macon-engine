@@ -335,6 +335,7 @@ fn limits_stop_a_file_before_it_grows() {
     let file = glb(DOC, &quad_bin());
     let exact = Limits {
         file_bytes: file.len(),
+        json_bytes: DOC.len().next_multiple_of(4),
         parts: 1,
         vertices: 4,
         triangles: 2,
@@ -343,6 +344,10 @@ fn limits_stop_a_file_before_it_grows() {
     for limits in [
         Limits {
             file_bytes: file.len() - 1,
+            ..exact
+        },
+        Limits {
+            json_bytes: exact.json_bytes - 1,
             ..exact
         },
         Limits { parts: 0, ..exact },
@@ -369,6 +374,7 @@ fn limits_stop_a_file_before_it_grows() {
     );
     let roomy = Limits {
         file_bytes: twice.len(),
+        json_bytes: twice.len(),
         parts: 2,
         vertices: 8,
         triangles: 4,
@@ -390,6 +396,19 @@ fn limits_stop_a_file_before_it_grows() {
             "{limits:?}"
         );
     }
+}
+
+#[test]
+fn an_oversized_json_chunk_is_rejected_before_it_is_parsed() {
+    let cap = Limits::DEFAULT.json_bytes;
+    // Không phải JSON: `TooLarge` thay vì `Invalid` nghĩa là chưa giải mã.
+    let junk = glb(&"x".repeat(cap + 1), &quad_bin());
+    assert_eq!(load(&junk), Err(LoadError::TooLarge));
+    let at_cap = glb(
+        &(DOC.to_owned() + &" ".repeat(cap - DOC.len())),
+        &quad_bin(),
+    );
+    assert!(load(&at_cap).is_ok());
 }
 
 #[test]
