@@ -317,8 +317,9 @@ Bất biến sự kiện:
   - cửa sổ: trong `Renderer::render`, ngay sau phép kiểm khung ẩn, **trước** phép kiểm mất device và trước khi lấy texture bề mặt. Cả hai đều
     trả về sớm; đặt muộn hơn thì lần thử trên device đã mất không ghi nhận gì, trái L3.
 
-  Lời gọi phân giải mà WP-IMG đặt ở đầu `Gpu::draw_frame` (`gpu/draw.rs:553`, S1) giữ nguyên và **chỉ** phân giải, không lấy damage. Sau
-  `open_texture_attempt` nó không còn kết quả nào để xử lý; nó chặn đường vẽ nào quên gọi hàm đó.
+  Lời gọi mà WP-IMG đặt ở đầu `Gpu::draw_frame` (`gpu/draw.rs:568`, S1) giữ nguyên. Từ WP-IMG i3 nó phân giải **và** lấy damage
+  (`Gpu::take_texture_damage`, hàm mà `open_texture_attempt` cũng gọi): kết quả hỏng tới giữa hai lời gọi là damage của chính khung bỏ
+  ảnh. `Gpu` tự đánh dấu damage đã lấy; giá trị `open_texture_attempt` trả về chỉ để xem.
 - **D2** Số mục damage còn giữ của một texture sống ≤ 1 + `MAX_OUTSTANDING_OPS`, dù không khung nào được vẽ. Khi huỷ:
   - texture sinh **sau** lần lấy damage trước: bỏ hết mục của nó, không ghi mục huỷ (chưa khung nào vẽ nó);
   - texture đã qua một lần lấy damage: giữ các mục đang chờ và thêm đúng một mục huỷ.

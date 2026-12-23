@@ -1,0 +1,42 @@
+# WP-3D: dữ liệu 3D và bộ vẽ chuẩn ở CPU
+
+Nguồn: kế hoạch 3D của PM (2026-12-23), bước 2, 3, 4. ADR 0020: hướng đã chấp nhận, API chưa chốt; chỉ biên dịch trong test, không vào bản Beta.
+Nhánh `feat/wp-3d-core`.
+
+## 1. Có gì
+
+- `graphics/scene3d.rs`, `pub(crate)`: `MeshData` (kiểm rồi mới nhận, có trần cỡ, hộp bao, byte GPU), `Camera` (phép chiếu depth đảo, chiếu và chiếu
+  ngược, tia qua pixel), `pick` (tia chọn tam giác, kín ở cạnh chung), `OrbitCamera` (vừa khung, xoay, phóng, dời).
+- `graphics/scene3d_ref.rs`, chỉ cho test: vẽ lưới có depth từng mẫu, 1 hoặc 4 mẫu, một đèn hướng và ánh sáng nền. Dùng lại raster của `path_ref`.
+- `glam` 0.34.4, `default-features = false`, bật `std` và `f64`. Không kéo gói nào khác.
+
+Không có: API công khai, mã GPU, thay đổi ở `gpu/`. Ngoài test chưa ai gọi `scene3d`, nên cả hai module nằm sau `#[cfg(test)]` và
+`glam` ở `[dev-dependencies]`: bản phát hành không có mã 3D, ứng dụng dùng engine không kéo `glam`.
+
+## 2. Kiểm bằng gì
+
+- Giá trị tính tay: pixel và depth của điểm biết trước, cỡ và depth của tường, nửa pixel ở 4 mẫu, góc đèn, pháp tuyến khi kéo giãn không đều.
+- Đường tính thứ hai: mỗi mẫu của ảnh so với vật gần nhất theo `pick`. `pick` không dùng raster. Mẫu mà tia ở bốn điểm cách nó 1/128 px không cho cùng
+  kết quả thì bỏ qua (đỉnh snap về 1/256 px); số bỏ qua có trần trong test.
+- Đổi thứ tự ba khối đan nhau: ảnh và depth giống từng bit ở cả sáu thứ tự.
+- Hai tường trùng nhau tuyệt đối: vật đứng trước trong danh sách thắng ở mọi mẫu (ADR 0020 QĐ-3).
+
+Dung sai 1e-6 đơn vị cảnh của phép chiếu rồi chiếu ngược được ghi trước lần chạy đầu.
+
+## 3. Đột biến
+
+17 đột biến, chọn lúc chạy bằng biến môi trường trên một bản chép của cây; kit không commit. Lần đầu bốn cái sống:
+
+| Đột biến sống | Xử lý |
+|---|---|
+| Bỏ bù dấu của ma trận soi gương | Đoạn bù thừa: hai lần đảo dấu tự triệt tiêu. Đã bỏ khỏi mã |
+| Bỏ mặt cắt gần; `t_min` của tia không theo góc nhìn | Thiếu test. Thêm `near_and_far_planes_cut_a_cube_open`, nay đỏ |
+| Bỏ mặt cắt xa | Tương đương: điểm quá mặt xa có depth âm, phép so với nền 0 đã loại. Giữ mặt cắt cho giống GPU |
+
+Sau khi sửa: 16 đỏ, 1 tương đương.
+
+## 4. Còn lại
+
+- Trần 2²² đỉnh và tam giác chưa đo.
+- Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
+- Dung sai so với GPU ghi ở bước 7, trước khi chạy.

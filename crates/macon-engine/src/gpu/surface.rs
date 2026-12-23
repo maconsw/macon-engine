@@ -72,7 +72,7 @@ impl Renderer {
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = super::backend::wgpu_instance()?;
         let surfaces = instance.clone();
         let create_surface = Box::new(move || {
             surfaces
@@ -281,8 +281,8 @@ impl Renderer {
             );
         }
         // Trước mọi đường trả sớm vì mất device: lần thử trên device đã mất vẫn phân giải texture và trả sổ (WP-T3 L3).
-        // Damage chưa có người nhận (WP-IMG i3).
-        let _damage = self.gpu.open_texture_attempt();
+        // Damage của texture đã được đánh dấu cho khung này (WP-IMG i3).
+        self.gpu.open_texture_attempt();
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn). Cấu hình TRƯỚC khung,
         // trong scope riêng của `resize`: phải biết kết quả trước khi lấy texture (`acquire_permit`).
         self.resize(physical.0, physical.1);
