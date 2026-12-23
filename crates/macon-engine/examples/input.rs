@@ -1,5 +1,5 @@
 //! In sự kiện input ra console để kiểm tay: click, cuộn, phím, gõ chữ (kể cả tiếng Việt).
-//! Con trỏ đổi thành bàn tay khi ở nửa trái cửa sổ, chữ I ở nửa phải. Đóng cửa sổ hoặc nhấn Esc để thoát.
+//! Con trỏ đổi theo bốn dải dọc bằng nhau, từ trái: bàn tay, chữ I, đổi cỡ cột (↔), đổi cỡ hàng (↕). Đóng cửa sổ hoặc nhấn Esc để thoát.
 
 use macon_engine::geometry::{Color, Size};
 use macon_engine::input::{CursorIcon, Key, NamedKey};
@@ -18,10 +18,11 @@ impl App for InputApp {
                 ..
             } => ctx.exit(),
             PlatformEvent::PointerMoved { position } => {
-                let icon = if position.x < WIDTH_DP / 2.0 {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Text
+                let icon = match position.x / WIDTH_DP {
+                    x if x < 0.25 => CursorIcon::Pointer,
+                    x if x < 0.5 => CursorIcon::Text,
+                    x if x < 0.75 => CursorIcon::ColResize,
+                    _ => CursorIcon::RowResize,
                 };
                 ctx.set_cursor(icon);
             }
