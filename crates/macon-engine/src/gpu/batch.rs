@@ -7,7 +7,7 @@ use crate::resource::BYTES_PER_QUAD;
 use crate::display_list::ImageSampling;
 use crate::graphics::texture::TextureHandle;
 
-use super::clip::PixelRect;
+use super::clip::{ClipSetId, ClipState, PixelRect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchKind {
@@ -40,6 +40,8 @@ pub(super) struct Batch {
     pub(super) first: u32,
     pub(super) count: u32,
     pub(super) scissor: PixelRect,
+    /// Tập clip bo góc của lượt (WP-CLIP).
+    pub(super) clip: ClipSetId,
 }
 
 /// Gộp các lệnh liên tiếp cùng loại và cùng clip thành lượt vẽ, giữ đúng thứ tự xếp lớp của display
@@ -63,7 +65,7 @@ impl BatchPlan {
         self.path_indices > 0
     }
 
-    pub(super) fn push(&mut self, kind: BatchKind, count: u32, scissor: PixelRect) {
+    pub(super) fn push(&mut self, kind: BatchKind, count: u32, clip: ClipState) {
         if count == 0 {
             return;
         }
@@ -81,7 +83,10 @@ impl BatchPlan {
         *total += count;
         match self.batches.last_mut() {
             Some(last)
-                if last.kind == kind && last.scissor == scissor && kind != BatchKind::Viewport =>
+                if last.kind == kind
+                    && last.scissor == clip.scissor
+                    && last.clip == clip.set
+                    && kind != BatchKind::Viewport =>
             {
                 last.count += count;
             }
@@ -89,7 +94,8 @@ impl BatchPlan {
                 kind,
                 first,
                 count,
-                scissor,
+                scissor: clip.scissor,
+                clip: clip.set,
             }),
         }
     }
@@ -206,7 +212,7 @@ impl InstanceBuffers {
 mod tests {
     use super::*;
 
-    const FULL: PixelRect = PixelRect::new(0, 0, 100, 100);
+    const FULL: ClipState = ClipState::scissor_only(PixelRect::new(0, 0, 100, 100));
 
     #[test]
     fn split_range_follows_chunk_boundaries() {
@@ -244,7 +250,7 @@ mod tests {
 
     #[test]
     fn batch_plan_splits_on_clip_change_and_merges_same_clip() {
-        let inner = PixelRect::new(10, 10, 20, 20);
+        let inner = ClipState::scissor_only(PixelRect::new(10, 10, 20, 20));
         let mut plan = BatchPlan::default();
         plan.push(BatchKind::Rect, 1, FULL);
         plan.push(BatchKind::Rect, 1, inner);
@@ -253,9 +259,42 @@ mod tests {
         let got: Vec<_> = plan
             .batches
             .iter()
-            .map(|b| (b.first, b.count, b.scissor == inner))
+            .map(|b| (b.first, b.count, b.scissor == inner.scissor))
             .collect();
         assert_eq!(got, [(0, 1, false), (1, 2, true), (3, 1, false)]);
+    }
+
+    /// T04: cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp.
+    #[test]
+    fn clip_sets_split_and_merge_batches() {
+        use crate::gpu::clip::rounded::{ClipPx, ClipRecords, ClipSet};
+        let mut records = ClipRecords::default();
+        let mut group = |r: f32| {
+            let shape = ClipPx {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 100.0,
+                r,
+            };
+            let (scissor, set) = ClipSet::default()
+                .enter_rounded(FULL.scissor, shape)
+                .expect("giao");
+            let set = records.push(set, u64::MAX).expect("trong giới hạn");
+            ClipState { scissor, set }
+        };
+        let groups = [group(4.0), group(4.0), group(8.0)];
+        assert!(groups.iter().all(|g| g.scissor == FULL.scissor));
+        let mut plan = BatchPlan::default();
+        for clip in [FULL, groups[0], groups[1], groups[2], FULL] {
+            plan.push(BatchKind::Rect, 1, clip);
+        }
+        let got: Vec<_> = plan.batches.iter().map(|b| (b.count, b.clip)).collect();
+        let none = ClipSetId::NONE;
+        assert_eq!(
+            got,
+            [(1, none), (2, groups[0].set), (1, groups[2].set), (1, none)]
+        );
     }
 
     #[test]
@@ -290,7 +329,7 @@ mod tests {
     /// `changes/WP-IMG-model/model.py`).
     #[test]
     fn image_batches_merge_only_equal_neighbours() {
-        let inner = PixelRect::new(10, 10, 20, 20);
+        let inner = ClipState::scissor_only(PixelRect::new(10, 10, 20, 20));
         let mut keys = vec![(BatchKind::Rect, FULL), (BatchKind::Viewport, FULL)];
         for texture in [TextureHandle::fake(0), TextureHandle::fake(1)] {
             for sampling in [ImageSampling::Linear, ImageSampling::Nearest] {
@@ -322,7 +361,7 @@ mod tests {
                     .enumerate()
                     .map(|(at, &(kind, scissor))| {
                         let before = commands[..at].iter().filter(|c| class(c.0) == class(kind));
-                        (kind, scissor, before.count() as u32)
+                        (kind, scissor.scissor, before.count() as u32)
                     })
                     .collect();
                 assert_eq!(drawn, ordered);

@@ -150,7 +150,7 @@ pub(crate) struct TextRenderer {
     pub(crate) bind_group: wgpu::BindGroup,
     /// Pipeline chữ màu theo số mẫu, như `pipelines`.
     pub(super) color_pipelines: PerSamples<wgpu::RenderPipeline>,
-    layout: wgpu::BindGroupLayout,
+    pub(super) layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     color_atlas: Option<ColorAtlas>,
     /// Số glyph bỏ riêng vì ngân sách (atlas màu không vừa) trong lần `queue_text` hiện tại.
@@ -243,6 +243,7 @@ impl TextRenderer {
                 "text",
                 include_str!("text.wgsl"),
                 samples,
+                None,
             )
         });
         self.color_pipelines.ensure(samples, |samples| {
@@ -253,6 +254,7 @@ impl TextRenderer {
                 "text color",
                 include_str!("text_color.wgsl"),
                 samples,
+                None,
             )
         });
     }
